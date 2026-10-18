@@ -1,0 +1,39 @@
+:root { color-scheme: light dark; --bd: #8884; --accent: #3b6fd4; }
+* { box-sizing: border-box; }
+body { margin: 0; display: flex; min-height: 100vh; font: 15px/1.6 system-ui, "Microsoft YaHei", sans-serif; }
+aside { width: 240px; padding: 16px; border-right: 1px solid var(--bd); flex-shrink: 0; }
+main { flex: 1; padding: 16px 24px; max-width: 900px; }
+h1 { font-size: 18px; margin: 0 0 12px; }
+h2 { margin: 0; }
+ul { list-style: none; padding: 0; margin: 0 0 16px; }
+li.novel, li.chapter { padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+li.novel:hover, li.chapter:hover { background: var(--bd); }
+li.active { background: var(--bd); font-weight: 600; }
+input, textarea, button { font: inherit; padding: 6px 8px; border: 1px solid var(--bd); border-radius: 6px; background: transparent; color: inherit; }
+textarea { width: 100%; display: block; margin: 4px 0 8px; resize: vertical; }
+input { margin: 2px 0; }
+aside input, aside textarea { width: 100%; }
+button { cursor: pointer; background: var(--accent); color: #fff; border: 0; margin: 2px 0; }
+button:disabled { opacity: .5; cursor: wait; }
+nav { display: flex; gap: 4px; margin: 12px 0; border-bottom: 1px solid var(--bd); }
+nav button { background: transparent; color: inherit; border-radius: 6px 6px 0 0; }
+nav button.active { background: var(--accent); color: #fff; }
+label { display: block; margin-top: 12px; font-weight: 600; }
+.hint { opacity: .7; }
+.row { display: flex; gap: 8px; }
+.row input { flex: 1; }
+.card { border: 1px solid var(--bd); border-radius: 8px; padding: 8px 12px; margin: 8px 0; white-space: pre-wrap; }
+.fact button { font-size: 12px; padding: 1px 6px; }
+.fact.unconfirmed { opacity: .75; }
+.conflict { border-color: #c0392b; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pair b { display: block; font-size: 12px; opacity: .7; }
+.warn { color: #c0392b; font-weight: 600; }
+button.secondary { background: transparent; color: inherit; border: 1px solid var(--bd); }
+#new-facts label { display: block; margin: 2px 0; font-weight: normal; }
+#review h3 { margin: 16px 0 4px; }
+#status { min-height: 24px; color: #c0392b; }
+#status.ok { color: #2e8b57; }
+article { white-space: pre-wrap; margin-top: 16px; padding: 16px; border: 1px solid var(--bd); border-radius: 8px; }
+article:empty { display: none; }
+@media (max-width: 700px) { .pair { grid-template-columns: 1fr; } body { flex-direction: column; } aside { width: auto; border-right: 0; } main { padding: 12px; } }

@@ -11,3 +11,12 @@ dist/
 *.log
 .idea/
 .vscode/
+
+# runtime data
+data/
+
+# 与当前 LangGraph 版无关的东西
+old/
+*.egg-info/
+docs/architecture.md
+docs/handtype.md
