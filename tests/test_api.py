@@ -17,19 +17,18 @@ def start(client):
 def test_create_edit_generate_review_roundtrip(tmp_path):
     client = make_client(tmp_path, [CHAPTER])
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    assert client.put(f"/api/novels/{nid}/sections/setting", json={"body": "设定文本"}).status_code == 200
-    assert client.put(f"/api/novels/{nid}/sections/characters", json={"body": "人物文本"}).status_code == 200
+    assert client.get(f"/api/novels/{nid}/docs").json() == {"总纲": "", "主角卡": ""}  # 指导文件里的顺序，没写过的是空串
+    assert client.put(f"/api/novels/{nid}/docs/总纲", json={"body": "设定文本"}).json() == {"ok": True}
+    assert list(client.get(f"/api/novels/{nid}/docs").json().items()) == [("总纲", "设定文本"), ("主角卡", "")]
 
     gen = client.post(f"/api/novels/{nid}/chapters/generate", json={}).json()
-    assert gen["pending"] and gen["revision"] == 0 and len(gen["draft"]["new_facts"]) == 2
+    assert gen["pending"] and gen["revision"] == 0 and gen["draft"]["title"] == "初入山门"
     assert client.get(f"/api/novels/{nid}").json()["chapters"] == []  # 暂停时没有存
-    done = client.post(f"/api/novels/{nid}/chapters/review", json={"action": "approve", "accepted": []}).json()
+    done = client.post(f"/api/novels/{nid}/chapters/review", json={"action": "approve"}).json()
     assert done["saved"] and done["chapter"]["no"] == 1
 
     detail = client.get(f"/api/novels/{nid}").json()
-    state = detail["state"]
-    assert (state["title"], state["setting"], state["characters"]) == ("书", "设定文本", "人物文本")
-    assert len(state["facts"]) == 2
+    assert set(detail) == {"title", "chapters"} and detail["title"] == "书"
     assert [c["no"] for c in detail["chapters"]] == [1]
     assert client.get(f"/api/novels/{nid}/chapters/1").json()["body"].startswith("林风")
 
@@ -42,11 +41,10 @@ def test_generate_pending_then_approve_over_http(tmp_path):
     pending = client.get(f"{base}/pending").json()
     assert pending == gen and pending["pending"]
     assert client.post(f"{base}/generate", json={}).status_code == 400  # 已有待审阅
-    done = client.post(f"{base}/review", json={"action": "approve", "accepted": [0]}).json()
+    done = client.post(f"{base}/review", json={"action": "approve"}).json()
     assert done["saved"]
     assert client.get(f"{base}/pending").json() == {"pending": False}
-    facts = client.get(f"/api/novels/{nid}").json()["state"]["facts"]
-    assert [f["confirmed"] for f in facts] == [True, False]
+    assert [c["no"] for c in client.get(f"/api/novels/{nid}").json()["chapters"]] == [1]
 
 
 def test_revise_then_discard_over_http(tmp_path):
@@ -65,12 +63,12 @@ def test_generate_on_missing_novel_is_404_even_without_model(tmp_path):
     assert client.post(f"/api/novels/{'0' * 32}/chapters/generate", json={}).status_code == 404
 
 
-def test_broken_novel_db_does_not_break_the_list(tmp_path):
+def test_broken_novel_json_does_not_break_the_list(tmp_path):
     client = make_client(tmp_path)
     good = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     bad = tmp_path / ("1" * 32)
     bad.mkdir()
-    (bad / "novel.db").write_bytes(b"not a sqlite file")
+    (bad / "novel.json").write_text("not json", encoding="utf-8")
     assert [n["novel_id"] for n in client.get("/api/novels").json()] == [good]
 
 
@@ -79,20 +77,21 @@ def test_errors_map_to_http_status(tmp_path):
     assert client.get("/api/novels/" + "0" * 32).status_code == 404
     assert client.get("/api/novels/NOT-VALID-ID").status_code == 400
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    for bad in ("title", "world", "seed", "created_at"):  # 白名单只有 setting、characters
-        assert client.put(f"/api/novels/{nid}/sections/{bad}", json={"body": "x"}).status_code == 400
+    for bad in ("title", "world", "seed", "created_at"):  # 白名单只有指导文件里的 docs
+        assert client.put(f"/api/novels/{nid}/docs/{bad}", json={"body": "x"}).status_code == 400
+    assert client.get(f"/api/novels/{nid}/docs").json() == {"总纲": "", "主角卡": ""}  # 被拒的名字没有写进任何东西
     assert client.post(f"/api/novels/{nid}/chapters/generate", json={}).status_code == 502  # 模型没有预设响应
 
 
-def test_fact_endpoints_and_removed_routes(tmp_path):
+def test_removed_routes_are_gone(tmp_path):
     client = make_client(tmp_path)
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    fact = client.post(f"/api/novels/{nid}/facts", json={"chapter_no": 1, "text": "事实"}).json()
-    assert fact["confirmed"]
-    assert client.delete(f"/api/novels/{nid}/facts/{fact['id']}").status_code == 200
-    assert client.delete(f"/api/novels/{nid}/facts/{fact['id']}").status_code == 404
-    for method, path in (("post", "seed/accept"), ("post", "seed/questions"), ("post", "goals"), ("put", "characters")):
-        assert getattr(client, method)(f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405)
+    for method, path in (
+        ("POST", "facts"), ("POST", "facts/confirm"), ("DELETE", "facts/1"),
+        ("PUT", "sections/setting"), ("PUT", "sections/characters"),
+        ("POST", "seed/accept"), ("POST", "seed/questions"), ("POST", "goals"), ("PUT", "characters"),
+    ):
+        assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405)
 
 
 def test_review_validation_422_vs_business_400(tmp_path):
@@ -103,15 +102,12 @@ def test_review_validation_422_vs_business_400(tmp_path):
     client.post(f"{base}/generate", json={})
     for bad in (
         {"action": "yes"}, {}, {"action": "revise"}, {"action": "revise", "feedback": "  "},
-        {"action": "approve", "accepted": ["x"]}, {"action": "discard", "feedback": "x"},
+        {"action": "approve", "accepted": []}, {"action": "approve", "accepted": [0]},  # 多余字段：不再有 accepted
+        {"action": "discard", "feedback": "x"},
     ):
         assert client.post(url, json=bad).status_code == 422, bad  # 形状不对在入口拦下
-    for bad in ([True], ["1"], [1.0]):  # 不能被悄悄转成整数
-        assert client.post(url, json={"action": "approve", "accepted": bad}).status_code == 422, bad
-    for bad in ([9], [-1]):
-        assert client.post(url, json={"action": "approve", "accepted": bad}).status_code == 400  # 越界是业务校验
     assert client.get(f"{base}/pending").json()["pending"]  # 坏值没有污染断点
-    assert client.post(url, json={"action": "approve", "accepted": [0, 1]}).json()["saved"]
+    assert client.post(url, json={"action": "approve"}).json()["saved"]
 
 
 def test_old_resume_route_and_review_flag_are_gone(tmp_path):
@@ -136,6 +132,15 @@ def test_failed_generate_does_not_lock_the_novel_over_http(tmp_path):
 def test_blank_required_text_is_422(tmp_path, blank):
     client = make_client(tmp_path)
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    base = f"/api/novels/{nid}"
     assert client.post("/api/novels", json={"title": blank}).status_code == 422
-    assert client.post(f"{base}/facts", json={"chapter_no": 1, "text": blank}).status_code == 422
+
+
+def test_docs_gbk_file_is_400_not_500(tmp_path):
+    client = make_client(tmp_path)
+    nid = client.post('/api/novels', json={'title': '书'}).json()['novel_id']
+    d = tmp_path / nid / '设定'
+    d.mkdir()
+    (d / '总纲.md').write_bytes('中文设定'.encode('gbk'))
+    r = client.get(f'/api/novels/{nid}/docs')
+    assert r.status_code == 400
+    assert 'UTF-8' in r.json()['detail']

@@ -1,0 +1,289 @@
+"""存储：一本小说一个目录，里面全是文件（novel.json、设定/*.md、正文/*.md），外加一个 LangGraph 的断点库。
+
+对应施工图 2.1。只测 storage.py 自己，不依赖别的模块，写完 storage.py 就可以单独跑：
+  python -m pytest tests/test_storage.py -q
+"""
+
+import json
+import sqlite3
+
+import pytest
+
+from novel_platform import storage
+from novel_platform.errors import InvalidInput, NotFound
+
+NAMES = ["总纲", "主角卡", "世界观"]  # 文件名清单由调用方传入，storage 不认识具体名字
+BAD_IDS = ["../x", "a/b", "A" * 32, "x" * 31, "0" * 32 + "\n", "", "C:\\x"]
+MISSING = "0" * 32  # 形状合法但不存在
+
+
+def make_novel_json(root, novel_id, title, created_at):
+    d = root / novel_id
+    d.mkdir(parents=True)
+    (d / "novel.json").write_text(json.dumps({"title": title, "created_at": created_at}), encoding="utf-8")
+
+
+# ---- 小说本身 ----
+
+
+def test_create_writes_novel_json_and_no_database(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    data = json.loads((tmp_path / nid / "novel.json").read_text(encoding="utf-8"))
+    assert data["title"] == "甲" and data["created_at"]
+    assert storage.get_meta(tmp_path, nid) == {"title": "甲", "created_at": data["created_at"]}
+    assert not (tmp_path / nid / "novel.db").exists()
+
+
+@pytest.mark.parametrize("bad", BAD_IDS)
+def test_invalid_id_rejected_everywhere(tmp_path, bad):
+    for call in (
+        lambda: storage.get_meta(tmp_path, bad),
+        lambda: storage.read_docs(tmp_path, bad, NAMES),
+        lambda: storage.write_docs(tmp_path, bad, {"总纲": "x"}, NAMES),
+        lambda: storage.next_chapter_no(tmp_path, bad),
+        lambda: storage.add_chapter(tmp_path, bad, "T", "B"),
+        lambda: storage.checkpoints(tmp_path, bad).__enter__(),
+    ):
+        with pytest.raises(InvalidInput):
+            call()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
+    for call in (
+        lambda: storage.get_meta(tmp_path, MISSING),
+        lambda: storage.read_docs(tmp_path, MISSING, NAMES),
+        lambda: storage.write_docs(tmp_path, MISSING, {"总纲": "x"}, NAMES),
+        lambda: storage.next_chapter_no(tmp_path, MISSING),
+        lambda: storage.add_chapter(tmp_path, MISSING, "T", "B"),
+        lambda: storage.get_chapter(tmp_path, MISSING, 1),
+        lambda: storage.last_chapter(tmp_path, MISSING),
+        lambda: storage.list_chapters(tmp_path, MISSING),
+        lambda: storage.checkpoints(tmp_path, MISSING).__enter__(),
+    ):
+        with pytest.raises(NotFound):
+            call()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_list_all_sorted_by_created_at_and_skips_anything_broken(tmp_path):
+    make_novel_json(tmp_path, "b" * 32, "乙", "2026-10-02T00:00:00+00:00")
+    make_novel_json(tmp_path, "a" * 32, "甲", "2026-10-01T00:00:00+00:00")
+    (tmp_path / "junk").mkdir()  # 名字不是 id
+    (tmp_path / ("1" * 32)).mkdir()  # 没有 novel.json
+    bad_json = tmp_path / ("2" * 32)
+    bad_json.mkdir()
+    (bad_json / "novel.json").write_text("not json", encoding="utf-8")
+    not_object = tmp_path / ("3" * 32)
+    not_object.mkdir()
+    (not_object / "novel.json").write_text("[1, 2]", encoding="utf-8")
+    bad_utf8 = tmp_path / ("4" * 32)
+    bad_utf8.mkdir()
+    (bad_utf8 / "novel.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "stray.txt").write_text("x", encoding="utf-8")  # 根目录里的普通文件
+
+    got = storage.list_all(tmp_path)
+
+    assert [n["novel_id"] for n in got] == ["a" * 32, "b" * 32]
+    assert got[0] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00"}
+
+
+def test_list_all_on_missing_root_is_empty(tmp_path):
+    assert storage.list_all(tmp_path / "nope") == []
+
+
+# ---- 设定文件 ----
+
+
+def test_read_docs_gives_empty_string_for_missing_files_in_names_order(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    docs = storage.read_docs(tmp_path, nid, NAMES)
+    assert list(docs) == NAMES and set(docs.values()) == {""}
+
+
+def test_write_then_read_docs_roundtrip_overwrite_and_untouched_others(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.write_docs(tmp_path, nid, {"总纲": "旧总纲", "世界观": "世界观 v1"}, NAMES)
+    storage.write_docs(tmp_path, nid, {"总纲": "新总纲"}, NAMES)
+    assert storage.read_docs(tmp_path, nid, NAMES) == {"总纲": "新总纲", "主角卡": "", "世界观": "世界观 v1"}
+    assert (tmp_path / nid / "设定" / "总纲.md").is_file()
+
+
+def test_write_docs_rejects_unknown_name_before_writing_anything(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    with pytest.raises(InvalidInput):
+        storage.write_docs(tmp_path, nid, {"总纲": "x", "不存在": "y"}, NAMES)
+    assert storage.read_docs(tmp_path, nid, NAMES)["总纲"] == ""  # 合法的那份也没写
+    assert not list((tmp_path / nid).glob("设定/*"))
+
+
+def test_write_docs_uses_utf8_and_unix_newlines(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.write_docs(tmp_path, nid, {"总纲": "第一行\n第二行"}, NAMES)
+    assert (tmp_path / nid / "设定" / "总纲.md").read_bytes() == "第一行\n第二行".encode("utf-8")
+
+
+def test_read_docs_ignores_a_utf8_bom_added_by_notepad(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    (tmp_path / nid / "设定").mkdir()
+    (tmp_path / nid / "设定" / "总纲.md").write_bytes("﻿总纲正文".encode("utf-8"))
+    assert storage.read_docs(tmp_path, nid, NAMES)["总纲"] == "总纲正文"
+
+
+def test_write_docs_leaves_no_temporary_files(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.write_docs(tmp_path, nid, {"总纲": "a", "主角卡": "b"}, NAMES)
+    storage.write_docs(tmp_path, nid, {"总纲": "c"}, NAMES)
+    assert sorted(p.name for p in (tmp_path / nid / "设定").iterdir()) == ["主角卡.md", "总纲.md"]
+
+
+# ---- 章节文件 ----
+
+
+def test_new_novel_has_no_chapters(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    assert storage.next_chapter_no(tmp_path, nid) == 1
+    assert storage.last_chapter(tmp_path, nid) is None
+    assert storage.list_chapters(tmp_path, nid) == []
+
+
+def test_add_chapter_writes_a_numbered_file_with_title_on_the_first_line(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    ch = storage.add_chapter(tmp_path, nid, "初入山门", "林风走进青云山。")
+    assert ch == {"no": 1, "title": "初入山门", "body": "林风走进青云山。"}
+    assert (tmp_path / nid / "正文" / "0001.md").read_bytes() == "# 初入山门\n\n林风走进青云山。".encode("utf-8")
+
+
+def test_chapter_numbers_are_consecutive_and_get_chapter_roundtrips_the_body_exactly(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    body = "第一段\n\n第二段\n"
+    storage.add_chapter(tmp_path, nid, "一", body)
+    c2 = storage.add_chapter(tmp_path, nid, "二", "# 小标题开头的正文")
+    assert c2["no"] == 2 and storage.next_chapter_no(tmp_path, nid) == 3
+    assert storage.get_chapter(tmp_path, nid, 1) == {"no": 1, "title": "一", "body": body}
+    assert storage.get_chapter(tmp_path, nid, 2)["body"] == "# 小标题开头的正文"
+    assert storage.last_chapter(tmp_path, nid) == storage.get_chapter(tmp_path, nid, 2)
+
+
+def test_empty_body_roundtrips(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.add_chapter(tmp_path, nid, "空章", "")
+    assert storage.get_chapter(tmp_path, nid, 1) == {"no": 1, "title": "空章", "body": ""}
+
+
+def test_newline_in_title_becomes_a_space(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    ch = storage.add_chapter(tmp_path, nid, "第一行\n第二行", "正文")
+    assert ch["title"] == "第一行 第二行" and storage.get_chapter(tmp_path, nid, 1)["title"] == "第一行 第二行"
+
+
+def test_list_chapters_has_only_no_and_title_in_order(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.add_chapter(tmp_path, nid, "一", "a")
+    storage.add_chapter(tmp_path, nid, "二", "b")
+    assert storage.list_chapters(tmp_path, nid) == [{"no": 1, "title": "一"}, {"no": 2, "title": "二"}]
+
+
+def test_get_missing_chapter_is_not_found(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    with pytest.raises(NotFound):
+        storage.get_chapter(tmp_path, nid, 1)
+
+
+def test_hand_edited_chapter_without_title_line_is_all_body_and_does_not_raise(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    (tmp_path / nid / "正文").mkdir()
+    (tmp_path / nid / "正文" / "0001.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
+    assert storage.get_chapter(tmp_path, nid, 1) == {"no": 1, "title": "", "body": "没有标题行的正文\n第二行"}
+    assert storage.list_chapters(tmp_path, nid) == [{"no": 1, "title": ""}]
+
+
+def test_next_chapter_no_is_max_plus_one_and_ignores_other_files(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.add_chapter(tmp_path, nid, "一", "a")
+    storage.add_chapter(tmp_path, nid, "二", "b")
+    (tmp_path / nid / "正文" / "notes.md").write_text("x", encoding="utf-8")
+    (tmp_path / nid / "正文" / "0009.tmp").write_text("x", encoding="utf-8")
+    assert storage.next_chapter_no(tmp_path, nid) == 3
+    (tmp_path / nid / "正文" / "0001.md").unlink()  # 用户手动删了第一章：仍然是最大值加一
+    assert storage.next_chapter_no(tmp_path, nid) == 3
+    assert storage.add_chapter(tmp_path, nid, "三", "c")["no"] == 3
+    assert [c["no"] for c in storage.list_chapters(tmp_path, nid)] == [2, 3]
+
+
+def test_add_chapter_leaves_only_the_chapter_file(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    storage.add_chapter(tmp_path, nid, "一", "a")
+    assert [p.name for p in (tmp_path / nid / "正文").iterdir()] == ["0001.md"]
+
+
+# ---- 断点库（仍是 SQLite，不是作品内容）----
+
+
+def test_checkpoints_opens_a_sqlite_connection_in_the_novel_directory_and_closes_it(tmp_path):
+    nid = storage.create(tmp_path, "书")
+    with storage.checkpoints(tmp_path, nid) as cp:
+        assert isinstance(cp, sqlite3.Connection)
+        cp.execute("CREATE TABLE t (x)")
+    assert (tmp_path / nid / "checkpoints.db").is_file()
+    assert not (tmp_path / nid / "novel.db").exists()
+    with pytest.raises(sqlite3.ProgrammingError):  # 用完已关闭
+        cp.execute("SELECT 1")
+
+
+# ---- 排他写入 ----
+
+
+def test_write_text_exclusive_refuses_to_overwrite_but_creates_new_files(tmp_path):
+    existing = tmp_path / "a.md"
+    existing.write_text("旧内容", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        storage._write_text(existing, "x", exclusive=True)
+    assert existing.read_text(encoding="utf-8") == "旧内容"
+    fresh = tmp_path / "b.md"
+    storage._write_text(fresh, "新内容", exclusive=True)
+    assert fresh.read_text(encoding="utf-8") == "新内容"
+
+
+# ---- 手改后的文件：编码不对、JSON 坏了 ----
+
+
+def test_read_docs_gbk_file_raises_invalid_input(tmp_path):
+    nid = storage.create(tmp_path, '甲')
+    d = tmp_path / nid / '设定'
+    d.mkdir()
+    (d / '总纲.md').write_bytes('中文设定'.encode('gbk'))
+    with pytest.raises(InvalidInput, match='UTF-8'):
+        storage.read_docs(tmp_path, nid, NAMES)
+
+
+def test_get_chapter_gbk_file_raises_invalid_input(tmp_path):
+    nid = storage.create(tmp_path, '甲')
+    d = tmp_path / nid / '正文'
+    d.mkdir()
+    (d / '0001.md').write_bytes('# 标题\n\n正文内容'.encode('gbk'))
+    with pytest.raises(InvalidInput, match='UTF-8'):
+        storage.get_chapter(tmp_path, nid, 1)
+
+
+def test_get_meta_missing_title_gives_empty_string(tmp_path):
+    nid = storage.create(tmp_path, '甲')
+    (tmp_path / nid / 'novel.json').write_text('{}', encoding='utf-8')
+    assert storage.get_meta(tmp_path, nid) == {'title': '', 'created_at': ''}
+
+
+@pytest.mark.parametrize('content', [b'[1, 2]', b'{bad json', '{"title": "中文"}'.encode('gbk')])
+def test_get_meta_non_object_or_broken_json_raises_invalid_input(tmp_path, content):
+    nid = storage.create(tmp_path, '甲')
+    (tmp_path / nid / 'novel.json').write_bytes(content)
+    with pytest.raises(InvalidInput):
+        storage.get_meta(tmp_path, nid)
+
+
+def test_list_all_skips_broken_novel_json(tmp_path):
+    good = storage.create(tmp_path, '好')
+    for i, content in enumerate([b'[1, 2]', b'{bad json', '{"title": "中文"}'.encode('gbk')]):
+        bad = f'{i + 1:032x}'
+        (tmp_path / bad).mkdir()
+        (tmp_path / bad / 'novel.json').write_bytes(content)
+    assert [n['novel_id'] for n in storage.list_all(tmp_path)] == [good]

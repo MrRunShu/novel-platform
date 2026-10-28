@@ -75,6 +75,7 @@ function clearPanels() {
   $("feedback").value = "";
   $("reader").textContent = "";
   $("instruction").value = "";
+  $('docs').replaceChildren();
 }
 
 async function openNovel(id) {
@@ -87,56 +88,22 @@ async function openNovel(id) {
   await loadPending(); // 刷新页面、重启服务后，上次没处理完的章还在
 }
 
-// fillText：是否把设定、主要人物两个文本框也用服务器的值覆盖。平时不覆盖，否则改了设定没保存、
-// 又去点别的按钮（加事实、确认事实……）触发 refresh，未保存的输入就丢了。
+// fillText：是否把各份设定的文本框也用服务器的值覆盖（重新 loadDocs）。平时不覆盖，否则改了设定没保存、
+// 又去点别的按钮触发 refresh，未保存的输入就丢了。
 async function refresh(fillText = false) {
   // 请求回来时用户可能已经切到别的小说：丢弃过期的响应，避免界面显示 A、写入却发给 B。
   const id = novelId;
   const data = await api("GET", `/novels/${id}`);
   if (id !== novelId) return;
   current = data;
-  render(fillText);
+  render();
+  if (fillText) await loadDocs();
 }
 
 // ---------- 渲染 ----------
-function render(fillText) {
-  const s = current.state;
-  $("novel-title").textContent = s.title;
-  if (fillText) {
-    $("setting").value = s.setting;
-    $("characters").value = s.characters;
-  }
-  renderFacts(s.facts);
+function render() {
+  $("novel-title").textContent = current.title;
   renderChapters(current.chapters);
-}
-
-function renderFacts(facts) {
-  $("facts").replaceChildren(
-    ...(facts.length
-      ? facts.map((f) =>
-          el(
-            "div",
-            { class: "fact card" + (f.confirmed ? "" : " unconfirmed") },
-            `[第${f.chapter_no}章] ${f.text} `,
-            f.confirmed ? el("em", {}, "已确认 ") : el("button", { onclick: () => confirmFact(f.id) }, "确认"),
-            el("button", { onclick: () => deleteFact(f.id) }, "删除")
-          )
-        )
-      : ["（还没有事实）"])
-  );
-}
-
-function confirmFact(id) {
-  run(null, async () => {
-    await api("POST", `/novels/${novelId}/facts/confirm`, { fact_ids: [id] });
-    await refresh();
-  });
-}
-function deleteFact(id) {
-  run(null, async () => {
-    await api("DELETE", `/novels/${novelId}/facts/${id}`);
-    await refresh();
-  });
 }
 
 function renderChapters(chapters) {
@@ -153,26 +120,26 @@ async function readChapter(no) {
 }
 
 // ---------- 设定编辑 ----------
-const save = (btn, name) =>
-  $(btn).addEventListener("click", (ev) =>
-    run(ev.target, async () => {
-      await api("PUT", `/novels/${novelId}/sections/${name}`, { body: $(name).value });
-      say("已保存", true);
-      await refresh();
+// 每份设定一个文本框加一个保存按钮，按 GET /docs 返回的键（顺序即显示顺序）动态生成。
+async function loadDocs() {
+  const id = novelId;
+  const docs = await api('GET', `/novels/${id}/docs`);
+  if (id !== novelId) return;
+  $('docs').replaceChildren(
+    ...Object.entries(docs).flatMap(([name, text]) => {
+      const area = el('textarea', { rows: 10, value: text });
+      const btn = el('button', {
+        textContent: `保存${name}`,
+        onclick: () =>
+          run(btn, async () => {
+            await api('PUT', `/novels/${id}/docs/${encodeURIComponent(name)}`, { body: area.value });
+            say('已保存', true);
+          }),
+      });
+      return [el('label', { textContent: name }), area, btn];
     })
   );
-save("save-setting", "setting");
-save("save-characters", "characters");
-
-$("fact-form").addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  const f = ev.target;
-  run(null, async () => {
-    await api("POST", `/novels/${novelId}/facts`, { chapter_no: Number(f.chapter_no.value), text: f.text.value });
-    f.text.value = "";
-    await refresh();
-  });
-});
+}
 
 // ---------- 生成与审阅章节 ----------
 // pending：服务器上等待审阅的那一章（暂停时返回的内容），null 表示没有。审阅区只是它的展示。
@@ -182,43 +149,11 @@ function renderReview(p) {
   pending = p;
   $("review").hidden = !p;
   if (!p) {
-    for (const id of ["review-title", "draft", "check", "new-facts"]) $(id).replaceChildren();
+    for (const id of ["review-title", "draft"]) $(id).replaceChildren();
     return;
   }
   $("review-title").textContent = `${p.draft.title}${p.revision ? `（第 ${p.revision} 次重写）` : ""}`;
   $("draft").textContent = p.draft.body;
-  renderCheck(p);
-  $("new-facts").replaceChildren(
-    ...(p.draft.new_facts.length
-      ? p.draft.new_facts.map((t) => el("label", {}, el("input", { type: "checkbox" }), ` ${t}`))
-      : ["（本章没有新事实）"])
-  );
-}
-
-// 吃书检查只是提醒：冲突并排显示（左：被违背的已确认事实，右：本章里与之矛盾的原文），是否保存由用户决定
-function renderCheck(p) {
-  const box = $("check");
-  if (!p.checked_facts.length) {
-    box.replaceChildren(el("p", { class: "hint" }, "尚无已确认事实可核对，本章没有做吃书检查。"));
-    return;
-  }
-  const text = new Map(p.checked_facts.map((f) => [f.id, f.text]));
-  const conflicts = p.verdicts.filter((v) => v.verdict === "conflict");
-  if (!conflicts.length) {
-    box.replaceChildren(el("p", { class: "hint" }, `已核对 ${p.checked_facts.length} 条已确认事实，未发现冲突。`));
-    return;
-  }
-  box.replaceChildren(
-    el("p", { class: "warn" }, `发现 ${conflicts.length} 处可能的冲突（检查模型可能误判，是否保存由你决定）`),
-    ...conflicts.map((v) =>
-      el(
-        "div",
-        { class: "card conflict pair" },
-        el("div", {}, el("b", {}, `已确认事实 #${v.fact_id}`), text.get(v.fact_id) || ""),
-        el("div", {}, el("b", {}, "本章原文"), v.quote)
-      )
-    )
-  );
 }
 
 async function loadPending() {
@@ -231,7 +166,7 @@ async function loadPending() {
 $("generate").addEventListener("click", (ev) => {
   if (pending) return say("有一章正在等待审阅，请先同意、重新写或放弃。");
   run(ev.target, async () => {
-    say("正在写作并检查设定一致性，需要一两分钟……", true);
+    say("正在写作，需要一两分钟……", true);
     const id = novelId;
     const r = await api("POST", `/novels/${id}/chapters/generate`, { instruction: $("instruction").value });
     if (id !== novelId) return; // 生成期间用户切走了：草稿留在服务器上，回到这本小说时由 loadPending 找回
@@ -279,23 +214,13 @@ function submitReview(decision, busyMsg) {
   });
 }
 
-$("approve").addEventListener("click", () => {
-  const boxes = [...$("new-facts").querySelectorAll("input")];
-  const accepted = boxes.flatMap((b, i) => (b.checked ? [i] : []));
-  submitReview({ action: "approve", accepted }, "正在保存……");
-});
+$("approve").addEventListener("click", () => submitReview({ action: "approve" }, "正在保存……"));
 $("revise").addEventListener("click", () => {
   const feedback = $("feedback").value.trim();
   if (!feedback) return say("请先写下修改意见。");
-  submitReview({ action: "revise", feedback }, "正在按意见重写并重新检查，需要一两分钟……");
+  submitReview({ action: "revise", feedback }, "正在按意见重写，需要一两分钟……");
 });
 $("discard").addEventListener("click", () => submitReview({ action: "discard" }, "正在放弃……"));
-$("pick-all").addEventListener("click", () => {
-  const boxes = [...$("new-facts").querySelectorAll("input")];
-  const all = boxes.some((b) => !b.checked);
-  boxes.forEach((b) => (b.checked = all));
-});
-
 // ---------- 标签页 ----------
 $("tabs").addEventListener("click", (ev) => {
   const tab = ev.target.dataset.tab;

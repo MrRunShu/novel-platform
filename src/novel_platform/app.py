@@ -10,11 +10,12 @@ from typing import Annotated, Literal, Optional, Union
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from novel_platform import errors, storage
 from novel_platform.config import load_settings
-from novel_platform.llm import deepseek
+from novel_platform.llm import PROMPTS_DIR, deepseek
+from novel_platform.parsing import parse_guide
 from novel_platform.service import Service
 
 # ---- 请求体：只描述前端发来的 JSON，Pydantic 在入口检查字段和类型 ----
@@ -30,15 +31,6 @@ class BodyIn(BaseModel):
     body: str
 
 
-class FactIn(BaseModel):
-    chapter_no: int
-    text: NonBlank
-
-
-class FactIdsIn(BaseModel):
-    fact_ids: list[int]
-
-
 class GenerateIn(BaseModel):
     instruction: str = ""
 
@@ -49,7 +41,6 @@ class _Decision(BaseModel):
 
 class Approve(_Decision):
     action: Literal["approve"]
-    accepted: list[StrictInt] = []  # 要确认的新事实下标，其余存为未确认；下标是否越界由 Service 判断（400）
 
 
 class Revise(_Decision):
@@ -73,10 +64,6 @@ def _svc(request: Request) -> Service:
     return request.app.state.service
 
 
-def _db(request: Request, novel_id: str):
-    return storage.novel(_svc(request).root, novel_id)
-
-
 @router.get("/novels")
 def list_novels(request: Request):
     return storage.list_all(_svc(request).root)
@@ -89,34 +76,20 @@ def create_novel(body: NovelCreate, request: Request):
 
 @router.get("/novels/{novel_id}")
 def get_novel(novel_id: str, request: Request):
-    with _db(request, novel_id) as db:
-        return {"state": storage.snapshot(db), "chapters": storage.list_chapters(db)}
+    root = _svc(request).root
+    return {"title": storage.get_meta(root, novel_id)["title"], "chapters": storage.list_chapters(root, novel_id)}
 
 
-@router.put("/novels/{novel_id}/sections/{name}")
-def set_section(novel_id: str, name: str, body: BodyIn, request: Request):
-    with _db(request, novel_id) as db:
-        storage.set_section(db, name, body.body)
-    return {"ok": True}
+@router.get("/novels/{novel_id}/docs")
+def get_docs(novel_id: str, request: Request):
+    svc = _svc(request)
+    return storage.read_docs(svc.root, novel_id, svc.doc_names)
 
 
-@router.post("/novels/{novel_id}/facts")
-def add_fact(novel_id: str, body: FactIn, request: Request):
-    with _db(request, novel_id) as db:
-        return storage.add_fact(db, body.chapter_no, body.text, confirmed=True)
-
-
-@router.delete("/novels/{novel_id}/facts/{fact_id}")
-def delete_fact(novel_id: str, fact_id: int, request: Request):
-    with _db(request, novel_id) as db:
-        storage.delete_fact(db, fact_id)
-    return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/facts/confirm")
-def confirm_facts(novel_id: str, body: FactIdsIn, request: Request):
-    with _db(request, novel_id) as db:
-        storage.confirm_facts(db, body.fact_ids)
+@router.put("/novels/{novel_id}/docs/{name}")
+def put_doc(novel_id: str, name: str, body: BodyIn, request: Request):
+    svc = _svc(request)
+    storage.write_docs(svc.root, novel_id, {name: body.body}, svc.doc_names)
     return {"ok": True}
 
 
@@ -138,8 +111,7 @@ def review_chapter(novel_id: str, body: ReviewIn, request: Request):
 
 @router.get("/novels/{novel_id}/chapters/{no}")
 def get_chapter(novel_id: str, no: int, request: Request):
-    with _db(request, novel_id) as db:
-        return storage.get_chapter(db, no)
+    return storage.get_chapter(_svc(request).root, novel_id, no)
 
 
 # ---- 应用工厂 ----
@@ -158,7 +130,8 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     if service is None:
         s = load_settings()
         # 第一次用到时才创建模型：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；key 在启动时读入，补上 key 后需重启
-        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: deepseek(s.deepseek_api_key, s.deepseek_model)))
+        guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
+        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: deepseek(s.deepseek_api_key, s.deepseek_model)), guide)
 
     app = FastAPI(title="网文自动生成平台")
     app.state.service = service

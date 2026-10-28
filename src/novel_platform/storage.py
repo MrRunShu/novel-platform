@@ -1,99 +1,115 @@
-"""所有数据库访问都在这里：一本小说一个目录，目录里两个 SQLite 文件；书名、设定、主要人物、事实和章节的读写。别的模块不接触路径和 SQL。
+"""所有文件访问都在这里：一本小说一个目录，别的模块不接触文件路径。
 
-  novel.db        书名、设定、主要人物、事实、章节
-  checkpoints.db  LangGraph 的断点（生成流程暂停/崩溃后从这里恢复）
+  novel.json      书名、创建时间
+  设定/           五份设定，每份一个 md
+  正文/           每章一个 md，第一行是 "# 标题"
+  checkpoints.db  LangGraph 的断点（流程运行时的暂存，不是作品内容）
 
 这里只做 id 的输入校验，不做 Agent 沙盒（现在 Agent 没有文件/命令工具）。
-断点库为什么和 novel.db 分成两个文件？checkpointer 的 setup() 会把所在库切成 WAL，
-还会在拿到的连接上自己 commit，不该碰故事数据。放在小说目录里，删一本小说 = 删一个目录。
+断点放在小说目录里，删一本小说 = 删一个目录。
 """
 
+import json
+import os
 import re
 import sqlite3
+import tempfile
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
 
 from novel_platform.errors import InvalidInput, NotFound
 
-_SECTIONS = ("setting", "characters")  # 存在 meta 里的两段自由文本，名字也是 API 路径里的名字
-_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
+_ID = re.compile(r'[0-9a-f]{32}')  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
 
-_SCHEMA = """
-CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);  -- title、setting、characters、created_at
--- confirmed=0 是 Agent 提出的候选，人确认后才变 1；只有 confirmed=1 的进入后续章节的上下文
-CREATE TABLE facts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    chapter_no INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1))
-);
-CREATE TABLE chapters (no INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL);
-"""
 
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding='utf-8-sig')
+    except UnicodeDecodeError as exc:
+        raise InvalidInput(f'文件不是 UTF-8 编码：{path.name}，请另存为 UTF-8') from exc
+
+def _write_text(path: Path, text: str, exclusive: bool = False) -> None:
+    if exclusive:  # 排他创建：目标已存在就抛 FileExistsError，不覆盖
+        with open(path, 'x', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+        return
+    fmd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fmd, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+def write_docs(root: Path, novel_id: str, docs: dict, names) -> None:
+    for name in docs:
+        if name not in names:
+            raise InvalidInput(f'不认识的设定文件名{name!r}')
+    d = _docs_dir(root, novel_id)
+    d.mkdir(exist_ok=True)
+    for name in docs:
+        _write_text(d / f'{name}.md', docs[name])
+
+def read_docs(root: Path, novel_id: str, names) -> dict[str, str]:
+    d = _docs_dir(root, novel_id)
+    docs_dict = {}
+    for name in names:
+        file_path = d / f'{name}.md'
+        if file_path.is_file():
+            docs_dict[name] = _read_text(file_path)
+        else:
+            docs_dict[name] = ''
+
+    return docs_dict
+
+def _docs_dir(root: Path, novel_id: str) -> Path:
+    return _novel_dir(root, novel_id) / '设定'
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
 def _dir(root: Path, novel_id: str) -> Path:
     """根目录 + id -> 小说目录。id 必须是 32 位小写十六进制：这是唯一的输入校验，挡住 ../ 之类的路径。"""
     if not isinstance(novel_id, str) or not _ID.fullmatch(novel_id):
-        raise InvalidInput(f"非法的 novel_id: {novel_id!r}")
+        raise InvalidInput(f'非法的 novel_id: {novel_id!r}')
     return root / novel_id
 
+def _novel_dir(root: Path, novel_id: str) -> Path:
+    """检查这本小说存在，并返回目录"""
+    d = _dir(root, novel_id)
+    if not (d / 'novel.json').is_file():
+        raise NotFound(f'小说{novel_id}')
+    return d
 
-def _connect(path: Path, rows: bool) -> sqlite3.Connection:
-    # check_same_thread=False：LangGraph 可能在别的线程里跑节点；同一时刻只有一个线程在用它。
-    conn = sqlite3.connect(path, check_same_thread=False)
-    if rows:
-        conn.row_factory = sqlite3.Row  # 按列名取值
-        conn.execute("PRAGMA foreign_keys = ON")
-    return conn
-
+def get_meta(root: Path, novel_id: str) -> dict:
+    d = _novel_dir(root, novel_id)
+    d = d / 'novel.json'
+    try:
+        meta = json.loads(_read_text(d))
+    except ValueError as exc:  # JSON 坏了（UnicodeDecodeError 已在 _read_text 里转成 InvalidInput）
+        raise InvalidInput(f'novel.json 不是合法的 JSON：{exc}') from exc
+    if not isinstance(meta, dict):
+        raise InvalidInput('novel.json 的内容必须是对象')
+    return {'title': meta.get('title', ''), 'created_at': meta.get('created_at', '')}
 
 def create(root: Path, title: str) -> str:
     root.mkdir(parents=True, exist_ok=True)
-    novel_id = uuid.uuid4().hex  # id 由我们生成，不收外部传入
+    novel_id = uuid.uuid4().hex
     d = _dir(root, novel_id)
     d.mkdir()
-    conn = _connect(d / "novel.db", rows=True)
-    try:
-        conn.executescript(_SCHEMA)
-        with conn:
-            conn.executemany(
-                "INSERT INTO meta VALUES (?, ?)",
-                [("title", title), ("setting", ""), ("characters", ""), ("created_at", _now())],
-            )
-    finally:
-        conn.close()
+    _write_text(d / 'novel.json', json.dumps({'title': title, 'created_at': _now()}, ensure_ascii=False))
     return novel_id
-
-
-def _open(root: Path, novel_id: str, name: str, rows: bool) -> sqlite3.Connection:
-    d = _dir(root, novel_id)
-    # novel.db 必须已存在：sqlite3.connect 对不存在的文件会静默新建，打错 id 就会得到一本空小说。
-    if not (d / "novel.db").is_file():
-        raise NotFound(f"小说 {novel_id}")
-    return _connect(d / name, rows)
-
-
-@contextmanager
-def novel(root: Path, novel_id: str):
-    """打开这本小说的故事库（novel.db），用完关闭。"""
-    conn = _open(root, novel_id, "novel.db", rows=True)
-    try:
-        yield conn
-    finally:
-        conn.close()
 
 
 @contextmanager
 def checkpoints(root: Path, novel_id: str):
     """打开这本小说的断点库（checkpoints.db），给 LangGraph 的 SqliteSaver 用。"""
-    conn = _open(root, novel_id, "checkpoints.db", rows=False)
+    # check_same_thread=False：LangGraph 可能在别的线程里跑节点；同一时刻只有一个线程在用它。
+    conn = sqlite3.connect(_novel_dir(root, novel_id) / 'checkpoints.db', check_same_thread=False)
     try:
         yield conn
     finally:
@@ -106,90 +122,61 @@ def list_all(root: Path) -> list[dict]:
         if not _ID.fullmatch(entry.name):
             continue
         try:
-            with novel(root, entry.name) as db:
-                meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
-        except (NotFound, sqlite3.DatabaseError):  # 缺文件或损坏的库都跳过，不能让整个列表失败
-            continue  # 一个有问题的目录不能让整个列表失败
-        out.append({"novel_id": entry.name, "title": meta.get("title", ""), "created_at": meta.get("created_at", "")})
-    return sorted(out, key=lambda n: n["created_at"])
+            meta = get_meta(root, entry.name)
+        except (NotFound, InvalidInput, OSError):  # 缺文件、读不了、JSON 坏了或编码错：跳过，不让一个坏目录拖垮整个列表
+            continue
+        out.append({'novel_id': entry.name, 'title': meta['title'], 'created_at': meta['created_at']})
+    return sorted(out, key=lambda n: n['created_at'])
 
 
-# ---- 读写故事状态和章节（每个写函数一个事务：with db） ----
+# ---- 章节：正文/ 下每章一个 md ----
+
+def _chapters_dir(root: Path, novel_id: str) -> Path:
+    return _novel_dir(root, novel_id) / '正文'
+
+def _chapter_path(root: Path, novel_id, no) -> Path:
+    return _chapters_dir(root, novel_id) / f'{no:04d}.md'
+
+def _chapter_nos(root: Path, novel_id: str) -> list[int]:
+    """正文/ 里所有 NNNN.md 的章号，升序；目录不存在返回空列表。"""
+    d = _chapters_dir(root, novel_id)
+    if not d.is_dir():
+        return []
+    # 只认 ASCII 数字：str.isdigit() 对 "²" 这类字符也是 True，int() 会抛错
+    return sorted(int(p.stem) for p in d.glob('*.md') if p.stem.isascii() and p.stem.isdigit())
 
 
-def snapshot(db) -> dict:
-    meta = {r["key"]: r["value"] for r in db.execute("SELECT key, value FROM meta")}
-    return {
-        "title": meta.get("title", ""),
-        "setting": meta.get("setting", ""),
-        "characters": meta.get("characters", ""),
-        "facts": [
-            {**dict(r), "confirmed": bool(r["confirmed"])}
-            for r in db.execute("SELECT id, chapter_no, text, confirmed FROM facts ORDER BY chapter_no, id")
-        ],
-    }
+def next_chapter_no(root, novel_id) -> int:
+    return max(_chapter_nos(root, novel_id), default=0) + 1
 
 
-def set_section(db, name: str, body: str) -> None:
-    if name not in _SECTIONS:  # 名字来自网络请求，不能让它写别的键（比如 title）
-        raise InvalidInput(f"不认识的段落名: {name!r}")
-    with db:
-        db.execute("INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (name, body))
+def add_chapter(root: Path, novel_id: str, title: str, body: str) -> dict:
+    """新增一章，内容是 "# 标题"、空行、正文，原样写入。"""
+    title = title.replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')  # 标题只占一行
+    _chapters_dir(root, novel_id).mkdir(exist_ok=True)
+    no = next_chapter_no(root, novel_id)
+    _write_text(_chapter_path(root, novel_id, no), f'# {title}\n\n{body}', exclusive=True)
+    return {'no': no, 'title': title, 'body': body}
 
 
-def add_fact(db, chapter_no: int, text: str, confirmed: bool = False) -> dict:
-    with db:
-        cur = db.execute(
-            "INSERT INTO facts (chapter_no, text, confirmed) VALUES (?, ?, ?)", (chapter_no, text, int(confirmed))
-        )
-    return {"id": cur.lastrowid, "chapter_no": chapter_no, "text": text, "confirmed": confirmed}
+def get_chapter(root: Path, novel_id: str, no: int) -> dict:
+    path = _chapter_path(root, novel_id, no)
+    if not path.is_file():
+        raise NotFound(f'章节 {no}')
+    text = _read_text(path)
+    if not text.startswith('# '):  # 用户手改过，没有标题行：整个文件当正文
+        return {'no': no, 'title': '', 'body': text}
+    first, _, rest = text.partition('\n')
+    if rest.startswith('\n'):  # 标题后紧跟的那个空行不算正文
+        rest = rest[1:]
+    return {'no': no, 'title': first[2:], 'body': rest}
 
 
-def confirm_facts(db, fact_ids: list[int]) -> None:
-    with db:
-        for fid in fact_ids:
-            if db.execute("UPDATE facts SET confirmed = 1 WHERE id = ?", (fid,)).rowcount == 0:
-                raise NotFound(f"事实 {fid}")
+def last_chapter(root: Path, novel_id: str):
+    nos = _chapter_nos(root, novel_id)
+    return get_chapter(root, novel_id, nos[-1]) if nos else None
 
 
-def delete_fact(db, fact_id: int) -> None:
-    with db:
-        if db.execute("DELETE FROM facts WHERE id = ?", (fact_id,)).rowcount == 0:
-            raise NotFound(f"事实 {fact_id}")
-
-
-def next_chapter_no(db) -> int:
-    return db.execute("SELECT COALESCE(MAX(no), 0) + 1 FROM chapters").fetchone()[0]
-
-
-def add_chapter_with_facts(db, title: str, body: str, facts: list) -> dict:
-    """章节和它的新事实（[(文本, 是否已确认)]）放在同一个事务：不会留下"有章节没事实"的中间状态。"""
-    created = _now()
-    with db:
-        # 章号在 INSERT 里用子查询算：取最大值 + 1 和插入是同一条语句
-        no = db.execute(
-            "INSERT INTO chapters (no, title, body, created_at) "
-            "VALUES ((SELECT COALESCE(MAX(no), 0) + 1 FROM chapters), ?, ?, ?)",
-            (title, body, created),
-        ).lastrowid
-        db.executemany(
-            "INSERT INTO facts (chapter_no, text, confirmed) VALUES (?, ?, ?)", [(no, t, int(c)) for t, c in facts]
-        )
-    return {"no": no, "title": title, "body": body, "created_at": created}
-
-
-def get_chapter(db, no: int) -> dict:
-    row = db.execute("SELECT no, title, body, created_at FROM chapters WHERE no = ?", (no,)).fetchone()
-    if row is None:
-        raise NotFound(f"章节 {no}")
-    return dict(row)
-
-
-def last_chapter(db) -> Optional[dict]:
-    row = db.execute("SELECT no, title, body, created_at FROM chapters ORDER BY no DESC LIMIT 1").fetchone()
-    return dict(row) if row else None
-
-
-def list_chapters(db) -> list[dict]:
-    return [dict(r) for r in db.execute("SELECT no, title, created_at FROM chapters ORDER BY no")]
-
+def list_chapters(root: Path, novel_id: str) -> list[dict]:
+    chapters = (get_chapter(root, novel_id, no) for no in _chapter_nos(root, novel_id))
+    return [{'no': c['no'], 'title': c['title']} for c in chapters]

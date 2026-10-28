@@ -3,11 +3,11 @@ class NovelPlatformError(Exception):
 
 
 class NotFound(NovelPlatformError):
-    """要找的小说、事实、章节不存在。消息里写清是哪一种。"""
+    """要找的小说、章节不存在。消息里写清是哪一种。"""
 
 
 class InvalidInput(NovelPlatformError):
-    """调用方给的值不合法：novel_id 的形状不对、段落名不认识。"""
+    """调用方给的值不合法：novel_id 的形状不对、设定文件名不认识。"""
 
 
 # ---- LLM / Agent ----

@@ -8,7 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.errors import AgentOutputError, LLMError
 
-_PROMPTS = Path(__file__).with_name("prompts")
+PROMPTS_DIR = Path(__file__).with_name("prompts")
 
 
 def deepseek(api_key: str, model: str = "deepseek-chat") -> BaseChatModel:
@@ -22,7 +22,7 @@ def deepseek(api_key: str, model: str = "deepseek-chat") -> BaseChatModel:
 
 def ask(model: BaseChatModel, role: str, user: str, parse: Callable[[str], Any], format_retries: int = 0):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次。"""
-    system = (_PROMPTS / f"{role}.md").read_text(encoding="utf-8")
+    system = (PROMPTS_DIR / f"{role}.md").read_text(encoding="utf-8")
     for attempt in range(format_retries + 1):
         try:
             reply = model.invoke([SystemMessage(system), HumanMessage(user)]).text

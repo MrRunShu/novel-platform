@@ -22,28 +22,12 @@
       <div id="status" role="status"></div>
     </header>
     <nav id="tabs">
-      <button data-tab="setting" class="active">设定</button>
-      <button data-tab="facts">剧情事实</button>
+      <button data-tab="docs" class="active">世界观</button>
       <button data-tab="chapters">章节</button>
     </nav>
 
-    <section id="tab-setting">
-      <label>设定</label>
-      <textarea id="setting" rows="12" placeholder="世界观、等级体系、简介、当前想写的方向……想到什么写什么"></textarea>
-      <button id="save-setting">保存设定</button>
-      <label>主要人物</label>
-      <textarea id="characters" rows="8" placeholder="主要人物的名字、身份、性格、与主角的关系、掌握的能力……"></textarea>
-      <button id="save-characters">保存主要人物</button>
-    </section>
-
-    <section id="tab-facts" hidden>
-      <p class="hint">新章节产生的事实默认“未确认”，勾选确认后才会成为后续章节必须遵守的设定。</p>
-      <div id="facts"></div>
-      <form id="fact-form">
-        <input name="chapter_no" type="number" min="0" value="0" title="所属章号（0 表示背景设定）">
-        <input name="text" placeholder="手动添加一条已确认事实" required>
-        <button>添加</button>
-      </form>
+    <section id="tab-docs">
+      <div id="docs"></div>
     </section>
 
     <section id="tab-chapters" hidden>
@@ -54,11 +38,6 @@
       <div id="review" hidden>
         <h3 id="review-title"></h3>
         <div id="draft" class="card"></div>
-        <h3>核对提醒</h3>
-        <div id="check"></div>
-        <h3>本章新事实 <button id="pick-all" type="button">全选</button></h3>
-        <p class="hint">勾选的事实保存后成为“已确认”，其余存为“未确认”。</p>
-        <div id="new-facts"></div>
         <div class="row">
           <button id="approve">同意并保存</button>
           <button id="discard" class="secondary">放弃</button>
