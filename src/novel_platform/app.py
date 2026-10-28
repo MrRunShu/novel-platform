@@ -55,6 +55,12 @@ class Discard(_Decision):
 ReviewIn = Annotated[Union[Approve, Revise, Discard], Field(discriminator="action")]
 
 
+class WorldStartIn(BaseModel):
+    mode: str  # detailed / quick，由 service 校验
+    idea: str = ""
+    step: Optional[str] = None
+
+
 # ---- 路由 ----
 
 router = APIRouter(prefix="/api")
@@ -112,6 +118,22 @@ def review_chapter(novel_id: str, body: ReviewIn, request: Request):
 @router.get("/novels/{novel_id}/chapters/{no}")
 def get_chapter(novel_id: str, no: int, request: Request):
     return storage.get_chapter(_svc(request).root, novel_id, no)
+
+
+@router.post("/novels/{novel_id}/worldbuild/start")
+def start_worldbuild(novel_id: str, body: WorldStartIn, request: Request):
+    return _svc(request).start_worldbuild(novel_id, body.mode, body.idea, body.step)
+
+
+@router.get("/novels/{novel_id}/worldbuild/pending")
+def pending_worldbuild(novel_id: str, request: Request):
+    return _svc(request).pending_worldbuild(novel_id)
+
+
+@router.post("/novels/{novel_id}/worldbuild/reply")
+def reply_worldbuild(novel_id: str, body: dict, request: Request):
+    # 回复的形状由 service 校验（world_replies），这里原样转交，不合格是 400
+    return _svc(request).reply_worldbuild(novel_id, body)
 
 
 # ---- 应用工厂 ----

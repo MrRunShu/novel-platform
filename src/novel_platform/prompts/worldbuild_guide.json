@@ -1,94 +1,123 @@
 {
   "docs": [
-    {"name": "总纲", "spec": "书名、题材、目标规模；一句话故事；核心冲突（主角想要什么，什么在阻止他）；主线和暗线；全书结局的方向（一个看得见的终点）；按目标章数划分的卷，每卷写清这一卷要解决什么、卷末主角处在什么位置、发生了什么不可逆的变化；2 到 3 个关键的爽点里程碑；创意约束（一条反套路规则、2 到 3 条硬约束、开篇钩子）。"},
-    {"name": "主角卡", "spec": "姓名、身份和起点处境；欲望（他想要什么）；缺陷（会让他付出代价的性格或处境上的弱点）；和重要人物的关系；成长方向（从哪里走到哪里，要付出什么不可逆的代价）；金手指（如果有）：是什么、怎么用、别人看不看得见、代价和限制、怎么成长。"},
-    {"name": "反派设计", "spec": "按小、中、大分层，每个反派写清他想要什么（要有自洽的利益，不是为了给主角送经验）、手段和实力、和主角的冲突点；大反派和主角的镜像关系（相似的起点或欲望，不同的选择）。"},
-    {"name": "世界观", "spec": "世界规模和地理格局（中心和边缘在哪，为什么弱者去不了强者的地方）；几条不可违背的铁律，写明违背的后果；势力格局（谁定规矩、谁想打破规矩、谁保持中立），每个主要势力写定位、核心资源、内部矛盾、和主角的关系；社会阶层和资源怎么分配；几处能直接写进场景的感官细节（有代表性的景物、器物、风俗）。"},
-    {"name": "力量体系", "spec": "力量从哪来、要付出什么；等级划分（每一级的标志和大致能力，级数不宜太多）；越级取胜的条件（弱者在什么情况下能赢强者，要付出什么）；防止后期实力数值膨胀的限制；主角在这个体系里的起点。"}
+    {
+      "name": "总纲",
+      "spec": "书名、题材、目标规模；一句话故事；核心冲突（主角想要什么，什么在阻止他）；主线和暗线；全书结局的方向（一个看得见的终点）；按目标章数划分的卷，每卷写清这一卷要解决什么、卷末主角处在什么位置、发生了什么不可逆的变化；2 到 3 个关键的爽点里程碑；创意约束（一条反套路规则、2 到 3 条硬约束、开篇钩子）。"
+    },
+    {
+      "name": "主角卡",
+      "spec": "姓名、身份和起点处境；欲望（他想要什么）；缺陷（会让他付出代价的性格或处境上的弱点）；和重要人物的关系；成长方向（从哪里走到哪里，要付出什么不可逆的代价）；金手指（如果有）：是什么、怎么用、别人看不看得见、代价和限制、怎么成长。"
+    },
+    {
+      "name": "反派设计",
+      "spec": "按小、中、大分层，每个反派写清他想要什么（要有自洽的利益，不是为了给主角送经验）、手段和实力、和主角的冲突点；大反派和主角的镜像关系（相似的起点或欲望，不同的选择）。"
+    },
+    {
+      "name": "世界观",
+      "spec": "世界规模和地理格局（中心和边缘在哪，为什么弱者去不了强者的地方）；几条不可违背的铁律，写明违背的后果；势力格局（谁定规矩、谁想打破规矩、谁保持中立），每个主要势力写定位、核心资源、内部矛盾、和主角的关系；社会阶层和资源怎么分配；几处能直接写进场景的感官细节（有代表性的景物、器物、风俗）。"
+    },
+    {
+      "name": "力量体系",
+      "spec": "力量从哪来、要付出什么；等级划分（每一级的标志和大致能力，级数不宜太多）；越级取胜的条件（弱者在什么情况下能赢强者，要付出什么）；防止后期实力数值膨胀的限制；主角在这个体系里的起点。"
+    }
   ],
   "steps": [
     {
-      "id": "core", "title": "故事核", "docs": ["总纲"],
-      "questions": [
-        {"id": "genre", "header": "题材", "question": "这本书是什么题材？可以多选组合。", "multi": true, "options": [
-          {"label": "玄幻", "description": "架空世界，修炼或异能升级"},
-          {"label": "仙侠", "description": "修仙问道，宗门与长生"},
-          {"label": "都市", "description": "现代城市背景，现实里的逆袭"},
-          {"label": "科幻", "description": "未来、星际或科技设定"}]},
-        {"id": "scale", "header": "目标规模", "question": "打算写多长？", "multi": false, "options": [
-          {"label": "约 100 章", "description": "一个完整的故事，节奏紧"},
-          {"label": "约 300 章", "description": "两三卷的中长篇"},
-          {"label": "约 600 章", "description": "标准长篇连载"},
-          {"label": "1000 章以上", "description": "超长篇，世界要撑得住不断扩展"}]},
-        {"id": "one_liner", "header": "一句话故事", "question": "用一句话讲这本书：谁，遇到了什么，必须做什么？", "multi": false, "options": []},
-        {"id": "conflict", "header": "核心冲突", "question": "主角最想要的是什么？是什么在阻止他？", "multi": false, "options": []}
+      "id": "core",
+      "title": "故事核",
+      "docs": [
+        "总纲"
       ],
-      "required": ["genre", "scale", "one_liner", "conflict"]
+      "questions": [
+        {
+          "id": "idea",
+          "header": "想法",
+          "question": "你好！先说说你现在对这本书有什么想法？一句话也行。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
+      ]
     },
     {
-      "id": "cast", "title": "角色骨架与反派", "docs": ["主角卡", "反派设计"],
-      "questions": [
-        {"id": "hero", "header": "主角", "question": "主角叫什么、是什么身份、开篇时处境如何？", "multi": false, "options": []},
-        {"id": "desire", "header": "主角欲望", "question": "主角最想得到的是什么？", "multi": false, "options": []},
-        {"id": "flaw", "header": "主角缺陷", "question": "主角有什么缺陷，会让他在故事里付出代价？", "multi": false, "options": [
-          {"label": "傲慢", "description": "看不起对手，屡次因轻敌吃亏"},
-          {"label": "心软", "description": "下不了狠手，给敌人留下后患"},
-          {"label": "多疑", "description": "不信任别人，把盟友推开"},
-          {"label": "执念", "description": "为一个目标不惜代价，伤到身边的人"}]},
-        {"id": "villain", "header": "主要反派", "question": "主要反派是谁？他想要什么？", "multi": false, "options": []}
+      "id": "cast",
+      "title": "角色骨架与反派",
+      "docs": [
+        "主角卡",
+        "反派设计"
       ],
-      "required": ["hero", "desire", "flaw", "villain"]
+      "questions": [
+        {
+          "id": "idea",
+          "header": "角色",
+          "question": "说说你心里的主角和反派是什么样的？想到什么说什么。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
+      ]
     },
     {
-      "id": "power", "title": "金手指与代价", "docs": ["主角卡"],
-      "questions": [
-        {"id": "type", "header": "金手指类型", "question": "主角的金手指是什么类型？", "multi": false, "options": [
-          {"label": "系统", "description": "有面板、任务和奖励"},
-          {"label": "随身导师", "description": "老爷爷、器灵这类会说话的帮手"},
-          {"label": "先知", "description": "重生或穿越，知道未来会发生什么"},
-          {"label": "无金手指", "description": "全靠主角自己"}]},
-        {"id": "visibility", "header": "可见度", "question": "别人知道主角的金手指吗？", "multi": false, "options": [
-          {"label": "只有主角知道", "description": "要一直藏着，暴露就有危险"},
-          {"label": "少数人知道", "description": "知情人成为盟友或威胁"},
-          {"label": "公开", "description": "人尽皆知，靠实力守住"}]},
-        {"id": "cost", "header": "代价", "question": "动用金手指要付出什么不可逆的代价？", "multi": false, "options": []},
-        {"id": "growth", "header": "成长节奏", "question": "金手指怎么成长？", "multi": false, "options": [
-          {"label": "开局就强", "description": "前期爽快，后期要靠代价制造张力"},
-          {"label": "逐步解锁", "description": "跟着剧情一点点变强"},
-          {"label": "后期爆发", "description": "前期憋屈，后期一次性兑现"}]}
+      "id": "power",
+      "title": "金手指与代价",
+      "docs": [
+        "主角卡"
       ],
-      "required": ["type", "cost"]
+      "questions": [
+        {
+          "id": "idea",
+          "header": "金手指",
+          "question": "主角有金手指吗？有什么想法？",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
+      ]
     },
     {
-      "id": "world", "title": "世界观与力量体系", "docs": ["世界观", "力量体系"],
-      "questions": [
-        {"id": "size", "header": "世界规模", "question": "故事发生的世界有多大？", "multi": false, "options": [
-          {"label": "一座城", "description": "舞台集中，人物关系密"},
-          {"label": "一个大陆", "description": "多个国家和势力"},
-          {"label": "多个大陆", "description": "地图会随剧情不断打开"},
-          {"label": "多个位面", "description": "不同世界之间有通道"}]},
-        {"id": "power_type", "header": "力量体系", "question": "这个世界靠什么获得力量？可以多选。", "multi": true, "options": [
-          {"label": "修炼境界", "description": "按境界一层层往上修"},
-          {"label": "血脉异能", "description": "天生的能力，后天觉醒"},
-          {"label": "科技", "description": "装备、改造、机甲"},
-          {"label": "魔法", "description": "咒语、元素、契约"}]},
-        {"id": "factions", "header": "势力格局", "question": "世界上有哪几股主要势力？谁在定规矩，谁想打破规矩？", "multi": false, "options": []},
-        {"id": "iron_rule", "header": "铁律", "question": "这个世界有什么绝对不能违背的规则？违背了会怎样？", "multi": false, "options": []}
+      "id": "world",
+      "title": "世界观与力量体系",
+      "docs": [
+        "世界观",
+        "力量体系"
       ],
-      "required": ["size", "power_type", "factions"]
+      "questions": [
+        {
+          "id": "idea",
+          "header": "世界",
+          "question": "你想象中的世界是什么样的？",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
+      ]
     },
     {
-      "id": "twist", "title": "创意约束", "docs": ["总纲"],
-      "questions": [
-        {"id": "anti_trope", "header": "反套路", "question": "这本书想打破哪个常见套路？", "multi": false, "options": []},
-        {"id": "constraints", "header": "硬约束", "question": "写作时有哪些绝对要守住的限制？例如：主角不杀无辜。", "multi": false, "options": []},
-        {"id": "hook", "header": "开篇钩子", "question": "第一章用什么抓住读者？", "multi": false, "options": [
-          {"label": "一场危机", "description": "开篇就命悬一线"},
-          {"label": "一个谜团", "description": "抛出一个让人想知道答案的问题"},
-          {"label": "一个反差", "description": "身份、处境和能力的强烈落差"},
-          {"label": "一次打脸", "description": "被轻视后立刻反击"}]}
+      "id": "twist",
+      "title": "创意约束",
+      "docs": [
+        "总纲"
       ],
-      "required": ["anti_trope", "hook"]
+      "questions": [
+        {
+          "id": "idea",
+          "header": "创意",
+          "question": "有没有想打破的套路、必须守住的限制，或者开篇想怎么抓人？",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
+      ]
     }
   ]
 }

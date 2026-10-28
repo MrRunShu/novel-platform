@@ -1,0 +1,746 @@
+"""世界观补完流程的测试：只按契约写（Service.start_worldbuild / pending_worldbuild / reply_worldbuild），
+模型用 conftest 的 FakeChat 按顺序给回复，fake.calls 记录每次调用的 (系统提示词, 用户消息)。
+
+测试用指导文件：两份文件（总纲、主角卡），三步：
+  s1 写 总纲（问题 genre，两个单选项）
+  s2 写 主角卡（问题 hero，自由回答）
+  s3 写 总纲 和 主角卡（问题 cost，自由回答）；max_rounds = 2。
+"""
+
+import json
+
+import pytest
+
+from conftest import CHAPTER, FakeChat
+from novel_platform import storage
+from novel_platform.errors import InvalidInput
+from novel_platform.parsing import parse_guide
+from novel_platform.service import Service
+
+
+def _q(qid, header, options=()):
+    return {
+        'id': qid, 'header': header, 'question': f'{header}是什么？', 'multi': False,
+        'options': [{'label': label, 'description': f'{label}的说明'} for label in options],
+    }
+
+
+WORLD_GUIDE = parse_guide(json.dumps({
+    'docs': [{'name': '总纲', 'spec': '全书的方向'}, {'name': '主角卡', 'spec': '主角的样子'}],
+    'steps': [
+        {'id': 's1', 'title': '故事核', 'docs': ['总纲'], 'questions': [_q('genre', '题材', ['玄幻', '仙侠'])], 'required': []},
+        {'id': 's2', 'title': '主角', 'docs': ['主角卡'], 'questions': [_q('hero', '主角')], 'required': ['hero']},
+        {'id': 's3', 'title': '收束', 'docs': ['总纲', '主角卡'], 'questions': [_q('cost', '代价')], 'required': []},
+    ],
+    'max_rounds': 2,
+}, ensure_ascii=False))
+NAMES = ['总纲', '主角卡']
+
+
+# ---- 模型回复的小辅助 ----
+
+
+def followup_done():
+    return json.dumps({'done': True, 'card': None, 'suggestions': []}, ensure_ascii=False)
+
+
+def followup_card(qid='more'):
+    return json.dumps({'done': False, 'card': {'questions': [_q(qid, '追问')]}, 'suggestions': []}, ensure_ascii=False)
+
+
+def draft_reply(**docs):
+    return '\n'.join(f'【{name}】\n{text}' for name, text in docs.items())
+
+
+def review_reply(issues=()):
+    return json.dumps({'issues': list(issues)}, ensure_ascii=False)
+
+
+D1 = draft_reply(总纲='总纲一稿')
+D2 = draft_reply(主角卡='主角一稿')
+D3 = draft_reply(总纲='总纲终稿', 主角卡='主角终稿')
+BAD = '这不是约定的格式'
+
+
+# ---- 回复和环境的辅助 ----
+
+
+def ans(qid, text='随便写点'):
+    return {'action': 'answer', 'answers': {qid: {'choices': [], 'text': text}}}
+
+
+ANSWER = {
+    's1': {'action': 'answer', 'answers': {'genre': {'choices': ['玄幻'], 'text': '偏黑暗'}}},
+    's2': ans('hero'),
+    's3': ans('cost'),
+}
+APPROVE = {'action': 'approve'}
+CONFIRM = {'action': 'confirm'}
+RETRY = {'action': 'retry'}
+
+
+def make_world_service(tmp_path, responses, guide=None):
+    fake = FakeChat(responses=list(responses))
+    return Service(tmp_path, lambda: fake, guide or WORLD_GUIDE), fake
+
+
+def new_novel(svc, **docs):
+    nid = storage.create(svc.root, '测试')
+    if docs:
+        storage.write_docs(svc.root, nid, docs, svc.doc_names)
+    return nid
+
+
+def disk(tmp_path, nid):
+    return storage.read_docs(tmp_path, nid, NAMES)
+
+
+def checkpoint_rows(tmp_path, nid, thread):
+    with storage.checkpoints(tmp_path, nid) as cp:
+        return cp.execute('SELECT COUNT(*) FROM checkpoints WHERE thread_id=?', (thread,)).fetchone()[0]
+
+
+def run_detailed_step(svc, nid, step, r_question):
+    """一步走完：对固定卡作答 -> 追问判断完成 -> 起草 -> 返回 step_review 暂停。"""
+    assert r_question['kind'] == 'question' and r_question['step'] == step
+    return svc.reply_worldbuild(nid, ANSWER[step])
+
+
+# ---- 快速模式 ----
+
+
+def test_quick_mode_writes_every_step_and_stops_at_final(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, review_reply()])
+    nid = new_novel(svc)
+
+    r = svc.start_worldbuild(nid, 'quick', '一个少年修仙的故事')
+
+    assert r['pending'] and r['kind'] == 'final' and r['issues'] == []
+    assert len(fake.calls) == 4  # 三步各起草一次 + 通读一次，不发问题卡、不追问
+    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}  # 后一步覆盖前一步
+    assert '一个少年修仙的故事' in fake.calls[0][1]
+    assert '总纲一稿' in fake.calls[1][1]  # 第二步起草时，第一步已写盘的内容进了模型输入
+    assert svc.pending_worldbuild(nid)['kind'] == 'final'
+
+
+def test_quick_mode_with_empty_idea(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, review_reply()])
+    nid = new_novel(svc)
+    r = svc.start_worldbuild(nid, 'quick', '')
+    assert r['kind'] == 'final' and len(fake.calls) == 4
+    assert disk(tmp_path, nid)['主角卡'] == '主角终稿'
+
+
+def test_quick_mode_default_idea_argument(tmp_path):
+    svc, _ = make_world_service(tmp_path, [D1, D2, D3, review_reply()])
+    assert svc.start_worldbuild(new_novel(svc), 'quick')['kind'] == 'final'
+
+
+# ---- 详细模式：完整流程 ----
+
+
+def test_detailed_full_flow(tmp_path):
+    svc, fake = make_world_service(tmp_path, [
+        followup_done(), D1, followup_done(), D2, followup_done(), D3, review_reply(),
+    ])
+    nid = new_novel(svc)
+
+    r = svc.start_worldbuild(nid, 'detailed')
+    assert r['pending'] and r['kind'] == 'question' and r['step'] == 's1' and r['index'] == 0 and r['total'] == 3
+    assert [q['id'] for q in r['card']['questions']] == ['genre']  # 固定卡来自指导文件
+    assert fake.calls == []  # 固定问题卡不调模型
+
+    r = svc.reply_worldbuild(nid, ANSWER['s1'])
+    assert r['kind'] == 'step_review' and r['step'] == 's1'
+    assert r['docs'] == {'总纲': '总纲一稿'} and isinstance(r['suggestions'], list)
+    assert len(fake.calls) == 2  # followup + 起草
+    assert disk(tmp_path, nid) == {'总纲': '', '主角卡': ''}  # 审阅前磁盘上没有新稿
+
+    r = svc.reply_worldbuild(nid, APPROVE)
+    assert disk(tmp_path, nid)['总纲'] == '总纲一稿'  # 同意后才写盘
+    assert r['kind'] == 'question' and r['step'] == 's2' and r['index'] == 1
+    assert len(fake.calls) == 2  # 下一步先发固定卡，不调模型
+
+    r = run_detailed_step(svc, nid, 's2', r)
+    assert r['kind'] == 'step_review' and r['docs'] == {'主角卡': '主角一稿'}
+    r = svc.reply_worldbuild(nid, APPROVE)
+    r = run_detailed_step(svc, nid, 's3', r)
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲终稿', '主角卡': '主角终稿'}
+    assert disk(tmp_path, nid)['总纲'] == '总纲一稿'  # 第三步没同意之前，还是第一步的稿
+
+    r = svc.reply_worldbuild(nid, APPROVE)  # 最后一步写盘后通读
+    assert r['pending'] and r['kind'] == 'final' and r['issues'] == []
+    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}
+    assert len(fake.calls) == 7
+
+    assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
+    assert svc.pending_worldbuild(nid) == {'pending': False}
+
+
+def test_final_payload_carries_issues(tmp_path):
+    issue = {'doc': '总纲', 'problem': '和主角卡矛盾', 'quote': '总纲终稿'}
+    svc, _ = make_world_service(tmp_path, [D1, D2, D3, review_reply([issue])])
+    r = svc.start_worldbuild(new_novel(svc), 'quick', '')
+    assert r['issues'] == [issue]
+
+
+# ---- 追问 ----
+
+
+def test_followup_card_pauses_again_and_answer_leads_to_draft(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_card('more'), followup_done(), D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+
+    r = svc.reply_worldbuild(nid, ANSWER['s1'])
+    assert r['kind'] == 'question' and r['step'] == 's1'
+    assert [q['id'] for q in r['card']['questions']] == ['more']  # 追问卡来自模型
+    assert len(fake.calls) == 1
+
+    r = svc.reply_worldbuild(nid, ans('more'))
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲一稿'}
+    assert len(fake.calls) == 3
+
+
+def test_followup_stops_when_rounds_reach_max(tmp_path):
+    # max_rounds=2：两张追问卡之后不再调 followup，直接起草
+    svc, fake = make_world_service(tmp_path, [followup_card('a'), followup_card('b'), D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    assert svc.reply_worldbuild(nid, ANSWER['s1'])['card']['questions'][0]['id'] == 'a'
+    assert svc.reply_worldbuild(nid, ans('a'))['card']['questions'][0]['id'] == 'b'
+
+    r = svc.reply_worldbuild(nid, ans('b'))
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲一稿'}
+    assert len(fake.calls) == 3  # 两次追问 + 一次起草，没有第三次追问
+
+
+def test_followup_cap_with_missing_required_adds_missing_suggestion(tmp_path):
+    # 一步三道题，必需 hero 和 cost；max_rounds=1：追问一轮后到上限，程序自己生成「还缺：…」
+    guide = parse_guide(json.dumps({
+        'docs': [{'name': '总纲', 'spec': '全书的方向'}],
+        'steps': [{
+            'id': 's1', 'title': '故事核', 'docs': ['总纲'], 'required': ['hero', 'cost'],
+            'questions': [_q('genre', '题材', ['玄幻']), _q('hero', '主角'), _q('cost', '代价')],
+        }],
+        'max_rounds': 1,
+    }, ensure_ascii=False))
+    svc, fake = make_world_service(tmp_path, [followup_card('a'), D1], guide)
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    r = svc.reply_worldbuild(nid, ANSWER['s1'])
+    assert r['kind'] == 'question' and r['card']['questions'][0]['id'] == 'a'
+
+    r = svc.reply_worldbuild(nid, ans('a'))
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲一稿'}
+    assert r['suggestions'] == ['还缺：主角、代价']
+    assert len(fake.calls) == 2  # 一次追问 + 一次起草，到上限后没有再追问
+
+
+def test_rounds_reset_for_next_step(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_card('a'), followup_card('b'), D1, followup_done(), D2])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    svc.reply_worldbuild(nid, ans('a'))
+    svc.reply_worldbuild(nid, ans('b'))
+    svc.reply_worldbuild(nid, APPROVE)
+
+    r = svc.reply_worldbuild(nid, ANSWER['s2'])
+
+    assert r['kind'] == 'step_review' and r['step'] == 's2'
+    assert len(fake.calls) == 5  # 新的一步又可以先调 followup
+
+
+# ---- skip / rest_auto / back ----
+
+
+@pytest.mark.parametrize('empty', [
+    {'action': 'answer', 'answers': {}},
+    {'action': 'answer', 'answers': {'genre': {'choices': [], 'text': ''}}},
+    {'action': 'answer', 'answers': {'genre': {'text': '  \n'}}},
+], ids=['empty-dict', 'empty-fields', 'blank-text'])
+def test_empty_answer_is_treated_as_skip(tmp_path, empty):
+    svc, fake = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+
+    r = svc.reply_worldbuild(nid, empty)
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲一稿'}  # 没有再发同一张固定卡
+    assert len(fake.calls) == 1  # 只起草，不追问
+    assert '作者跳过' in fake.calls[0][1]
+
+
+def test_skip_drafts_without_followup(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+
+    r = svc.reply_worldbuild(nid, {'action': 'skip'})
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲一稿'}
+    assert len(fake.calls) == 1
+
+
+def test_rest_auto_drafts_everything_and_stops_at_final(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, review_reply()])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+
+    r = svc.reply_worldbuild(nid, {'action': 'rest_auto'})
+
+    assert r['kind'] == 'final' and len(fake.calls) == 4
+    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}
+
+
+def test_rest_auto_after_first_step(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1, D2, D3, review_reply()])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    svc.reply_worldbuild(nid, APPROVE)  # s1 已经人工审过
+
+    r = svc.reply_worldbuild(nid, {'action': 'rest_auto'})  # s2 起
+
+    assert r['kind'] == 'final' and len(fake.calls) == 5
+    assert disk(tmp_path, nid)['总纲'] == '总纲终稿'
+
+
+def test_back_returns_to_previous_step_review_with_disk_content(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    r = svc.reply_worldbuild(nid, APPROVE)
+    assert r['step'] == 's2'
+    calls_before = len(fake.calls)
+
+    r = svc.reply_worldbuild(nid, {'action': 'back'})
+
+    assert r['kind'] == 'step_review' and r['step'] == 's1' and r['index'] == 0
+    assert r['docs'] == {'总纲': '总纲一稿'}  # 来自磁盘上上一步的文件
+    assert len(fake.calls) == calls_before
+    r = svc.reply_worldbuild(nid, APPROVE)  # 再同意，回到 s2 的固定卡
+    assert r['kind'] == 'question' and r['step'] == 's2'
+
+
+def test_back_at_index_zero_is_rejected(tmp_path):
+    svc, _ = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    with pytest.raises(InvalidInput):
+        svc.reply_worldbuild(nid, {'action': 'back'})
+    assert svc.pending_worldbuild(nid)['kind'] == 'question'
+    assert svc.reply_worldbuild(nid, {'action': 'skip'})['kind'] == 'step_review'
+
+
+# ---- 不同意：带意见重写 ----
+
+
+def test_object_redrafts_with_feedback_and_previous_draft(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, draft_reply(总纲='总纲二稿'), draft_reply(总纲='总纲三稿')])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, {'action': 'skip'})
+
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '不要写成黑暗风格'})
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲二稿'}
+    msg = fake.calls[1][1]
+    assert '不要写成黑暗风格' in msg and '总纲一稿' in msg
+    assert disk(tmp_path, nid)['总纲'] == ''  # 重写不写盘
+
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '再短一点'})  # 可以反复
+    assert r['docs'] == {'总纲': '总纲三稿'}
+    msg = fake.calls[2][1]
+    assert '再短一点' in msg and '总纲二稿' in msg
+    assert disk(tmp_path, nid)['总纲'] == ''
+
+
+# ---- final：确认 / 重做某一步 ----
+
+
+def quick_to_final(tmp_path, extra=()):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, review_reply(), *extra])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'quick', '')
+    return svc, fake, nid
+
+
+def test_confirm_finishes_and_clears_checkpoint(tmp_path):
+    svc, _, nid = quick_to_final(tmp_path)
+    thread = f'{nid}:worldbuild'
+    assert checkpoint_rows(tmp_path, nid, thread) > 0  # 暂停中：断点在
+
+    assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
+
+    assert checkpoint_rows(tmp_path, nid, thread) == 0
+    assert svc.pending_worldbuild(nid) == {'pending': False}
+    with pytest.raises(InvalidInput):  # 已经结束
+        svc.reply_worldbuild(nid, CONFIRM)
+
+
+def test_redo_goes_back_to_fixed_card_and_keeps_files(tmp_path):
+    svc, fake, nid = quick_to_final(tmp_path, extra=[followup_done(), draft_reply(主角卡='主角重做稿')])
+    before = disk(tmp_path, nid)
+
+    r = svc.reply_worldbuild(nid, {'action': 'redo', 'step': 's2'})
+
+    assert r['kind'] == 'question' and r['step'] == 's2' and r['index'] == 1
+    assert [q['id'] for q in r['card']['questions']] == ['hero']  # 回到固定问题卡
+    assert disk(tmp_path, nid) == before  # 其他已写的文件保留
+    r = svc.reply_worldbuild(nid, ANSWER['s2'])
+    assert r['kind'] == 'step_review' and r['step'] == 's2' and r['docs'] == {'主角卡': '主角重做稿'}
+    assert disk(tmp_path, nid) == before  # 没同意之前不动磁盘
+
+
+def test_redo_then_continue_to_confirm(tmp_path):
+    # redo s2 之后是详细模式：s2 -> s3 逐步问答审阅，走完再通读、确认
+    svc, fake, nid = quick_to_final(tmp_path, extra=[
+        followup_done(), draft_reply(主角卡='主角重做稿'), followup_done(), D3, review_reply(),
+    ])
+    svc.reply_worldbuild(nid, {'action': 'redo', 'step': 's2'})
+
+    r = svc.reply_worldbuild(nid, ANSWER['s2'])
+    assert r['kind'] == 'step_review' and r['step'] == 's2'
+    r = svc.reply_worldbuild(nid, APPROVE)
+    assert disk(tmp_path, nid)['主角卡'] == '主角重做稿'
+    assert r['kind'] == 'question' and r['step'] == 's3'  # 重做之后接着走后面的步骤
+    r = svc.reply_worldbuild(nid, ANSWER['s3'])
+    assert r['kind'] == 'step_review' and r['step'] == 's3'
+    r = svc.reply_worldbuild(nid, APPROVE)
+    assert r['kind'] == 'final'
+
+    assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
+    assert svc.pending_worldbuild(nid) == {'pending': False}
+    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}  # s3 重写了两份
+
+
+# ---- 出错暂停与重试 ----
+
+
+def test_followup_error_pauses_and_retry_calls_model_again(tmp_path):
+    svc, fake = make_world_service(tmp_path, [])  # 预设回复用完 -> RuntimeError
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+
+    r = svc.reply_worldbuild(nid, ANSWER['s1'])
+
+    assert r['pending'] and r['kind'] == 'error' and isinstance(r['message'], str) and r['message']
+    assert svc.pending_worldbuild(nid)['kind'] == 'error'
+    fake.refill(followup_done(), D1)
+    r = svc.reply_worldbuild(nid, RETRY)
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲一稿'}
+    assert '偏黑暗' in fake.calls[-2][1]  # 重试的追问输入里，已有的回答没丢
+    assert '偏黑暗' in fake.calls[-1][1]  # 起草输入里也有
+
+
+def test_followup_malformed_twice_is_error(tmp_path):
+    svc, fake = make_world_service(tmp_path, [BAD, BAD])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    r = svc.reply_worldbuild(nid, ANSWER['s1'])
+    # 追问调模型时 format_retries=1：第一次格式错，重试一次仍错才算失败，所以恰好 1 + 1 = 2 次调用
+    assert r['kind'] == 'error' and len(fake.calls) == 2
+
+
+def test_draft_error_pauses_keeps_written_files_and_retry_redrafts(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1, followup_done(), BAD, BAD])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    svc.reply_worldbuild(nid, APPROVE)
+
+    r = svc.reply_worldbuild(nid, ANSWER['s2'])
+
+    assert r['kind'] == 'error' and r['message']
+    assert disk(tmp_path, nid)['总纲'] == '总纲一稿'  # 已写盘的文件还在
+    fake.refill(D2)
+    r = svc.reply_worldbuild(nid, RETRY)
+    assert r['kind'] == 'step_review' and r['step'] == 's2' and r['docs'] == {'主角卡': '主角一稿'}
+
+
+def test_review_error_pauses_after_files_written_and_retry_reaches_final(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, BAD, BAD])
+    nid = new_novel(svc)
+
+    r = svc.start_worldbuild(nid, 'quick', '')
+
+    assert r['kind'] == 'error' and r['message']
+    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}
+    fake.refill(review_reply())
+    r = svc.reply_worldbuild(nid, RETRY)
+    assert r['kind'] == 'final'
+    assert len(fake.calls) == 6  # 重试只重新通读，没有重新起草
+
+
+def test_error_survives_restart(tmp_path):
+    svc1, _ = make_world_service(tmp_path, [])
+    nid = new_novel(svc1)
+    svc1.start_worldbuild(nid, 'detailed')
+    svc1.reply_worldbuild(nid, ANSWER['s1'])
+    svc2, _ = make_world_service(tmp_path, [followup_done(), D1])
+    assert svc2.pending_worldbuild(nid)['kind'] == 'error'
+    assert svc2.reply_worldbuild(nid, RETRY)['kind'] == 'step_review'
+
+
+# ---- 回复校验：InvalidInput，且不污染断点 ----
+
+Q_BAD = [
+    'answer', None, ['answer'], 5, {},
+    {'action': None}, {'action': 5}, {'action': ['answer']}, {'action': 'bogus'},
+    {'action': 'approve'}, {'action': 'object', 'feedback': 'x'}, {'action': 'confirm'},
+    {'action': 'retry'}, {'action': 'redo', 'step': 's1'},
+    {'action': 'back'},  # index 0 不能回退
+    {'action': 'skip', 'answers': {}}, {'action': 'rest_auto', 'x': 1},
+    {'action': 'answer', 'answers': {'genre': {'choices': [], 'text': ''}}, 'x': 1},
+    {'action': 'answer', 'answers': {'nope': {'choices': [], 'text': 'x'}}},
+    {'action': 'answer', 'answers': {'genre': {'choices': ['科幻'], 'text': ''}}},
+    {'action': 'answer', 'answers': {'genre': {'choices': ['玄幻', '仙侠'], 'text': ''}}},  # 单选给了多个
+    {'action': 'answer', 'answers': []},
+    {'action': 'answer'}, {'action': 'answer', 'answers': 'x'}, {'text': 'x'},  # 形状：缺字段、answers 不是字典、缺 action
+    {'action': 'answer', 'answers': {'genre': 'x'}}, {'action': 'answer', 'answers': {'genre': {'choices': '玄幻'}}},
+    {'action': 'answer', 'answers': {'genre': {'choices': [1]}}}, {'action': 'answer', 'answers': {'genre': {'text': 5}}},
+]
+R_BAD = [
+    'approve', None, {}, {'action': None}, {'action': 5},
+    {'action': 'answer', 'answers': {}}, {'action': 'skip'}, {'action': 'back'}, {'action': 'confirm'},
+    {'action': 'object'}, {'action': 'object', 'feedback': ''}, {'action': 'object', 'feedback': ' \n\t'},
+    {'action': 'object', 'feedback': 5}, {'action': 'object', 'feedback': 'x', 'extra': 1},
+    {'action': 'approve', 'feedback': 'x'}, {'action': 'approve', 'step': 's1'},
+]
+F_BAD = [
+    'confirm', None, {}, {'action': None}, {'action': ['confirm']},
+    {'action': 'approve'}, {'action': 'answer', 'answers': {}}, {'action': 'retry'},
+    {'action': 'confirm', 'step': 's1'}, {'action': 'confirm', 'x': 1},
+    {'action': 'redo'}, {'action': 'redo', 'step': 'nope'}, {'action': 'redo', 'step': 5},
+    {'action': 'redo', 'step': 's1', 'x': 1},
+]
+E_BAD = [
+    'retry', None, {}, {'action': None}, {'action': 'approve'}, {'action': 'confirm'},
+    {'action': 'answer', 'answers': {}}, {'action': 'retry', 'x': 1},
+]
+
+
+def state_question(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    return svc, fake, nid, {'action': 'skip'}, 'step_review'
+
+
+def state_review(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, {'action': 'skip'})
+    return svc, fake, nid, APPROVE, 'question'
+
+
+def state_final(tmp_path):
+    svc, fake, nid = quick_to_final(tmp_path)
+    return svc, fake, nid, CONFIRM, None
+
+
+def state_error(tmp_path):
+    svc, fake = make_world_service(tmp_path, [])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    fake.refill(followup_done(), D1)
+    return svc, fake, nid, RETRY, 'step_review'
+
+
+CASES = [
+    (state_question, 'question', Q_BAD), (state_review, 'step_review', R_BAD),
+    (state_final, 'final', F_BAD), (state_error, 'error', E_BAD),
+]
+
+
+@pytest.mark.parametrize('state,kind,bads', CASES, ids=[c[1] for c in CASES])
+def test_invalid_replies_rejected_and_valid_one_still_works(tmp_path, state, kind, bads):
+    svc, fake, nid, valid, expect = state(tmp_path)
+    before = svc.pending_worldbuild(nid)
+    assert before['kind'] == kind
+    n_calls = len(fake.calls)
+    files = disk(tmp_path, nid)
+
+    for bad in bads:
+        with pytest.raises(InvalidInput):
+            svc.reply_worldbuild(nid, bad)
+        assert svc.pending_worldbuild(nid) == before  # 坏值没有污染断点
+    assert len(fake.calls) == n_calls and disk(tmp_path, nid) == files  # 没调模型、没写盘
+
+    r = svc.reply_worldbuild(nid, valid)
+    if expect is None:
+        assert r == {'done': True}
+    else:
+        assert r['pending'] and r['kind'] == expect
+
+
+@pytest.mark.parametrize('bad', [
+    {'answers': {}}, {}, {'action': 'skip', 'x': 1}, {'action': 'answer', 'answers': []},
+    {'action': 'answer', 'answers': 'x'}, {'action': 'answer', 'answers': {'genre': {'choices': 5}}},
+], ids=['no-action', 'empty', 'extra-field', 'answers-list', 'answers-str', 'choices-int'])
+def test_malformed_reply_shape_is_rejected_without_touching_checkpoint(tmp_path, bad):
+    svc, fake, nid, valid, _ = state_question(tmp_path)
+    before = svc.pending_worldbuild(nid)
+
+    with pytest.raises(InvalidInput, match='回复不合格'):
+        svc.reply_worldbuild(nid, bad)
+
+    assert svc.pending_worldbuild(nid) == before and fake.calls == []
+    assert svc.reply_worldbuild(nid, valid)['kind'] == 'step_review'
+
+
+def test_reply_without_running_worldbuild_is_rejected(tmp_path):
+    svc, fake = make_world_service(tmp_path, [])
+    nid = new_novel(svc)
+    assert svc.pending_worldbuild(nid) == {'pending': False}
+    for reply in (APPROVE, CONFIRM, RETRY, {'action': 'skip'}, ans('genre')):
+        with pytest.raises(InvalidInput):
+            svc.reply_worldbuild(nid, reply)
+    assert fake.calls == []
+
+
+# ---- start 的参数 ----
+
+
+@pytest.mark.parametrize('kwargs', [
+    {'mode': 'fast'}, {'mode': ''}, {'mode': None}, {'mode': 'Quick'},
+    {'mode': 'detailed', 'step_id': 'nope'}, {'mode': 'detailed', 'step_id': ''},
+])
+def test_start_with_bad_arguments_is_rejected_and_leaves_nothing(tmp_path, kwargs):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, review_reply()])
+    nid = new_novel(svc)
+    with pytest.raises(InvalidInput):
+        svc.start_worldbuild(nid, **kwargs)
+    assert svc.pending_worldbuild(nid) == {'pending': False}
+    assert fake.calls == []
+    assert svc.start_worldbuild(nid, 'quick', '')['kind'] == 'final'  # 之后合法的 start 仍然可用
+
+
+def test_start_at_given_step(tmp_path):
+    svc, _ = make_world_service(tmp_path, [])
+    nid = new_novel(svc)
+    r = svc.start_worldbuild(nid, 'detailed', step_id='s2')
+    assert r['kind'] == 'question' and r['step'] == 's2' and r['index'] == 1 and r['total'] == 3
+    assert [q['id'] for q in r['card']['questions']] == ['hero']
+
+
+def test_second_start_while_pending_is_rejected(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc)
+    first = svc.start_worldbuild(nid, 'detailed')
+    for mode in ('detailed', 'quick'):
+        with pytest.raises(InvalidInput):
+            svc.start_worldbuild(nid, mode, '想法')
+    assert fake.calls == [] and svc.pending_worldbuild(nid) == first
+    assert svc.reply_worldbuild(nid, {'action': 'skip'})['kind'] == 'step_review'  # 断点没被动过
+
+
+def test_can_start_again_after_done(tmp_path):
+    svc, _, nid = quick_to_final(tmp_path, extra=[D1, D2, D3, review_reply()])
+    svc.reply_worldbuild(nid, CONFIRM)
+    assert svc.start_worldbuild(nid, 'quick', '')['kind'] == 'final'
+
+
+# ---- 重启恢复 ----
+
+
+def test_pending_survives_process_restart(tmp_path):
+    svc1, _ = make_world_service(tmp_path, [followup_done(), D1])
+    nid = new_novel(svc1)
+    svc1.start_worldbuild(nid, 'detailed')
+    first = svc1.reply_worldbuild(nid, ANSWER['s1'])
+    assert first['kind'] == 'step_review'
+
+    svc2, fake2 = make_world_service(tmp_path, [])  # 全新的 Service 和模型，只共享磁盘
+    again = svc2.pending_worldbuild(nid)
+    assert again['pending'] and again['kind'] == 'step_review' and again['docs'] == first['docs']
+    assert fake2.calls == []  # 查询不调用模型
+    r = svc2.reply_worldbuild(nid, APPROVE)
+    assert r['kind'] == 'question' and r['step'] == 's2' and fake2.calls == []
+    assert disk(tmp_path, nid)['总纲'] == '总纲一稿'
+
+
+def test_question_with_followup_card_survives_restart(tmp_path):
+    svc1, _ = make_world_service(tmp_path, [followup_card('more')])
+    nid = new_novel(svc1)
+    svc1.start_worldbuild(nid, 'detailed')
+    svc1.reply_worldbuild(nid, ANSWER['s1'])
+    svc2, _ = make_world_service(tmp_path, [followup_done(), D1])
+    r = svc2.pending_worldbuild(nid)
+    assert r['kind'] == 'question' and r['card']['questions'][0]['id'] == 'more'
+    assert svc2.reply_worldbuild(nid, ans('more'))['kind'] == 'step_review'
+
+
+# ---- 设定是活文档 ----
+
+
+def test_user_edit_during_pause_shows_up_in_next_draft(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1, followup_done(), D2])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    svc.reply_worldbuild(nid, APPROVE)  # 暂停在 s2 的固定卡
+
+    storage.write_docs(tmp_path, nid, {'总纲': '作者亲手改过的总纲：灵气复苏'}, NAMES)
+    svc.reply_worldbuild(nid, ANSWER['s2'])
+
+    assert '作者亲手改过的总纲：灵气复苏' in fake.calls[-1][1]  # 起草读的是磁盘上的最新内容
+
+
+def test_existing_docs_are_in_the_draft_input(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1])
+    nid = new_novel(svc, 总纲='青云山修仙界', 主角卡='林风：少年')
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, {'action': 'skip'})
+    assert '青云山修仙界' in fake.calls[0][1] and '林风：少年' in fake.calls[0][1]
+
+
+def test_existing_docs_are_in_quick_draft_input(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, D2, D3, review_reply()])
+    nid = new_novel(svc, 总纲='青云山修仙界')
+    svc.start_worldbuild(nid, 'quick', '')
+    assert '青云山修仙界' in fake.calls[0][1]
+
+
+# ---- 与写章流程互不影响 ----
+
+
+def test_worldbuild_and_chapter_flows_are_independent(tmp_path):
+    svc, fake = make_world_service(tmp_path, [CHAPTER, D1, D2, D3, review_reply()])
+    nid = new_novel(svc)
+
+    ch = svc.generate_chapter(nid)
+    assert ch['pending'] and 'draft' in ch
+    wb = svc.start_worldbuild(nid, 'quick', '')  # 有待审阅的章，补完照常开始
+    assert wb['kind'] == 'final'
+
+    assert svc.pending_chapter(nid)['pending'] and svc.pending_worldbuild(nid)['kind'] == 'final'
+    assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
+    assert svc.pending_chapter(nid)['pending']  # 补完走完，章还在等审阅
+    assert checkpoint_rows(tmp_path, nid, f'{nid}:worldbuild') == 0
+    assert checkpoint_rows(tmp_path, nid, nid) > 0
+
+    done = svc.review_chapter(nid, {'action': 'approve'})
+    assert done['saved'] and done['chapter']['no'] == 1
+    assert svc.pending_worldbuild(nid) == {'pending': False}
+    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}
+
+
+def test_chapter_approval_does_not_touch_pending_worldbuild(tmp_path):
+    svc, _ = make_world_service(tmp_path, [CHAPTER, D1])
+    nid = new_novel(svc)
+    svc.generate_chapter(nid)
+    svc.start_worldbuild(nid, 'detailed')
+
+    assert svc.review_chapter(nid, {'action': 'approve'})['saved']
+
+    r = svc.pending_worldbuild(nid)
+    assert r['pending'] and r['kind'] == 'question' and r['step'] == 's1'
+    assert svc.reply_worldbuild(nid, {'action': 'skip'})['kind'] == 'step_review'

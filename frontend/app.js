@@ -76,6 +76,7 @@ function clearPanels() {
   $("reader").textContent = "";
   $("instruction").value = "";
   $('docs').replaceChildren();
+  $('world').replaceChildren();
 }
 
 async function openNovel(id) {
@@ -86,6 +87,7 @@ async function openNovel(id) {
   await refresh(true);
   await loadList();
   await loadPending(); // 刷新页面、重启服务后，上次没处理完的章还在
+  await loadWorldPending(); // 没补完的世界观也在
 }
 
 // fillText：是否把各份设定的文本框也用服务器的值覆盖（重新 loadDocs）。平时不覆盖，否则改了设定没保存、
@@ -140,6 +142,90 @@ async function loadDocs() {
     })
   );
 }
+
+// ---------- 世界观补完 ----------
+// p 是服务器上的暂停内容（kind：question / step_review / final / error），界面只是它的展示。
+function sendWorld(btn, reply) {
+  run(btn, async () => {
+    const id = novelId;
+    const r = await api('POST', `/novels/${id}/worldbuild/reply`, reply);
+    if (id !== novelId) return;
+    renderWorld(r);
+    await loadDocs();
+  });
+}
+
+const worldBtn = (text, reply) => el('button', { textContent: text, onclick: (ev) => sendWorld(ev.target, reply()) });
+
+function renderCard(box, p) {
+  const fields = p.card.questions.map((q) => {
+    const inputs = q.options.map((o) =>
+      el('label', { title: o.description }, el('input', { type: q.multi ? 'checkbox' : 'radio', name: q.id, value: o.label }), ` ${o.label}：${o.description}`)
+    );
+    const text = el('input', { placeholder: '自己写（可选）' });
+    box.append(el('div', { class: 'card' }, el('b', { textContent: `${q.header}：${q.question}` }), ...inputs, text));
+    return { q, text };
+  });
+  const collect = () => ({
+    action: 'answer',
+    answers: Object.fromEntries(
+      fields.map(({ q, text }) => [
+        q.id,
+        { choices: [...box.querySelectorAll(`input[name="${q.id}"]:checked`)].map((i) => i.value), text: text.value },
+      ])
+    ),
+  });
+  box.append(
+    worldBtn('提交', collect),
+    worldBtn('跳过', () => ({ action: 'skip' })),
+    worldBtn('剩下的你定', () => ({ action: 'rest_auto' }))
+  );
+  if (p.index > 0) box.append(worldBtn('返回上一步', () => ({ action: 'back' })));
+}
+
+function renderWorld(p) {
+  const box = $('world');
+  box.replaceChildren();
+  if (p.done) return say('世界观补完完成。', true);
+  if (!p.pending) return;
+  box.append(el('h3', { textContent: `步骤 ${p.index + 1}/${p.total}：${p.step}` }));
+  if (p.kind === 'question') return renderCard(box, p);
+  if (p.kind === 'error') {
+    box.append(el('p', { class: 'warn', textContent: `出错了：${p.message}。请再点一次。` }), worldBtn('重试', () => ({ action: 'retry' })));
+    return;
+  }
+  if (p.kind === 'step_review') {
+    for (const [name, text] of Object.entries(p.docs)) box.append(el('b', { textContent: name }), el('div', { class: 'card', textContent: text }));
+    if (p.suggestions.length) box.append(el('details', {}, el('summary', { textContent: '模型的建议' }), el('ul', {}, ...p.suggestions.map((s) => el('li', { textContent: s })))));
+    const feedback = el('input', { placeholder: '不满意？写下修改意见' });
+    box.append(
+      worldBtn('同意，下一步', () => ({ action: 'approve' })),
+      feedback,
+      el('button', { textContent: '反对并重写', onclick: (ev) => (feedback.value.trim() ? sendWorld(ev.target, { action: 'object', feedback: feedback.value }) : say('请先写下修改意见。')) })
+    );
+    return;
+  }
+  // final：通读结果只是提醒，是否确定由作者决定
+  box.append(el('p', { textContent: p.issues.length ? `通读发现 ${p.issues.length} 处可能的问题：` : '通读没有发现明显的问题。' }));
+  for (const i of p.issues) box.append(el('div', { class: 'card conflict', textContent: `【${i.doc}】${i.problem}\n原文：${i.quote}` }));
+  box.append(worldBtn('确定', () => ({ action: 'confirm' })));
+}
+
+async function loadWorldPending() {
+  const id = novelId;
+  const p = await api('GET', `/novels/${id}/worldbuild/pending`);
+  if (id === novelId) renderWorld(p);
+}
+
+$('world-go').addEventListener('click', (ev) =>
+  run(ev.target, async () => {
+    const id = novelId;
+    const r = await api('POST', `/novels/${id}/worldbuild/start`, { mode: $('world-mode').value, idea: $('world-idea').value });
+    if (id !== novelId) return;
+    renderWorld(r);
+    await loadDocs();
+  })
+);
 
 // ---------- 生成与审阅章节 ----------
 // pending：服务器上等待审阅的那一章（暂停时返回的内容），null 表示没有。审阅区只是它的展示。

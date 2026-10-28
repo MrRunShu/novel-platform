@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -144,3 +146,78 @@ def test_docs_gbk_file_is_400_not_500(tmp_path):
     r = client.get(f'/api/novels/{nid}/docs')
     assert r.status_code == 400
     assert 'UTF-8' in r.json()['detail']
+
+
+# ---- 世界观补完（conftest 的 GUIDE：一步 s1，写总纲，问题 genre）----
+
+DONE = json.dumps({'done': True, 'card': None, 'suggestions': []})
+DRAFT = '【总纲】\n总纲一稿'
+NO_ISSUES = json.dumps({'issues': []})
+GENRE = {'action': 'answer', 'answers': {'genre': {'choices': ['玄幻'], 'text': ''}}}
+
+
+def world_urls(client):
+    nid = client.post('/api/novels', json={'title': '书'}).json()['novel_id']
+    return nid, f'/api/novels/{nid}/worldbuild'
+
+
+def test_worldbuild_quick_start_returns_final_pause(tmp_path):
+    client = make_client(tmp_path, [DRAFT, NO_ISSUES])
+    nid, base = world_urls(client)
+
+    r = client.post(f'{base}/start', json={'mode': 'quick', 'idea': '少年修仙'})
+
+    assert r.status_code == 200
+    assert r.json()['pending'] and r.json()['kind'] == 'final' and r.json()['issues'] == []
+    assert client.get(f'/api/novels/{nid}/docs').json()['总纲'] == '总纲一稿'
+
+
+def test_worldbuild_detailed_walkthrough_and_pending(tmp_path):
+    client = make_client(tmp_path, [DONE, DRAFT, NO_ISSUES])
+    nid, base = world_urls(client)
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+
+    card = client.post(f'{base}/start', json={'mode': 'detailed'}).json()
+    assert card['kind'] == 'question' and card['step'] == 's1' and card['index'] == 0
+    assert client.get(f'{base}/pending').json() == card  # 查询返回当前暂停
+
+    review = client.post(f'{base}/reply', json=GENRE).json()
+    assert review['kind'] == 'step_review' and review['docs'] == {'总纲': '总纲一稿'}
+    assert client.get(f'{base}/pending').json() == review
+
+    final = client.post(f'{base}/reply', json={'action': 'approve'}).json()
+    assert final['kind'] == 'final'
+    assert client.post(f'{base}/reply', json={'action': 'confirm'}).json() == {'done': True}
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+
+
+def test_worldbuild_start_with_bad_mode_is_400(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = world_urls(client)
+    assert client.post(f'{base}/start', json={'mode': 'fast'}).status_code == 400
+    assert client.post(f'{base}/start', json={'mode': 'detailed', 'step': 'nope'}).status_code == 400
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+
+
+def test_worldbuild_invalid_replies_are_400_and_do_not_break_pause(tmp_path):
+    client = make_client(tmp_path, [DONE, DRAFT])
+    nid, base = world_urls(client)
+    assert client.post(f'{base}/reply', json={'action': 'skip'}).status_code == 400  # 没有进行中的补完
+    card = client.post(f'{base}/start', json={'mode': 'detailed'}).json()
+
+    for bad in (
+        {'action': 'approve'}, {'action': 'confirm'},  # 动作与当前暂停（问题卡）不匹配
+        {'action': 'skip', 'x': 1}, {}, {'action': 'answer', 'answers': []},  # 形状不合格：不是 422，而是 400
+        {'action': 'back'},  # 第一步不能返回
+    ):
+        assert client.post(f'{base}/reply', json=bad).status_code == 400, bad
+    assert client.get(f'{base}/pending').json() == card  # 坏值没有污染断点
+    assert client.post(f'{base}/reply', json=GENRE).json()['kind'] == 'step_review'
+
+
+def test_worldbuild_on_missing_novel_is_404(tmp_path):
+    client = make_client(tmp_path)
+    base = f"/api/novels/{'0' * 32}/worldbuild"
+    assert client.post(f'{base}/start', json={'mode': 'quick'}).status_code == 404
+    assert client.get(f'{base}/pending').status_code == 404
+    assert client.post(f'{base}/reply', json={'action': 'skip'}).status_code == 404

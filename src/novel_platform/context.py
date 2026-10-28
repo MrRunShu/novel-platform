@@ -5,6 +5,11 @@ from typing import Optional
 _EMPTY = "（未填写）"
 
 
+def _or_empty(text: str) -> str:
+    """去首尾空白；空的写「（未填写）」。"""
+    return text.strip() or _EMPTY
+
+
 def writer_input(
     title: str,
     docs: dict,
@@ -21,8 +26,7 @@ def writer_input(
     MVP 只有前 100 章，全塞进提示词最简单；检索等放不下时再做。
     """
     lines = [f"# 作品：{title}"]
-    for name, text in docs.items():
-        lines += ["", f"## {name}", text.strip() or _EMPTY]
+    lines += _docs_lines(docs, '##')
     if previous_tail:
         lines += ["", "## 上一章结尾（用于衔接）", previous_tail]
     lines += ["", "## 写作任务", f"请写第 {chapter_no} 章。"]
@@ -32,3 +36,66 @@ def writer_input(
         lines += ["", "## 上一版草稿", f"标题：{previous_draft['title']}", "", previous_draft["body"]]
         lines += ["", "## 作者的修改意见", feedback.strip()]
     return "\n".join(lines)
+
+
+def _qa_lines(answers: list) -> list:
+    """本步的问答：每条一问一答，作者跳过的也写出来；还没有就写「（还没有）」。"""
+    if not answers:
+        return ['（还没有）']
+    lines = []
+    for item in answers:
+        lines += [f"- 问：{item['question']}", f"  答：{item['answer']}"]
+    return lines
+
+
+def _docs_lines(docs: dict, heading: str = '###') -> list:
+    """已有设定：每份一段（标题级别由 heading 定），空的写「（未填写）」。同名文件的现有全文就是原稿。"""
+    lines = []
+    for name, text in docs.items():
+        lines += ['', f'{heading} {name}', _or_empty(text)]
+    return lines
+
+
+def followup_input(task: dict, answers: list, docs: dict) -> str:
+    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
+    task 是 {'title', 'required', 'docs', 'questions'}（见 worldbuild_graph.step_task）。"""
+    texts = {q['id']: q['question'] for q in task['questions']}
+    lines = ['## 本步任务', f"步骤：{task['title']}", '必需项（作者必须答到）：']
+    lines += [f'- {i}：{texts[i]}' for i in task['required']] or ['（没有）']
+    lines += ['', '## 本步已有的问答'] + _qa_lines(answers)
+    lines += ['', '## 前面步骤已定稿的设定'] + _docs_lines(docs)
+    return '\n'.join(lines)
+
+
+def draft_input(
+    task: dict,
+    answers: list,
+    idea: str,
+    docs: dict,
+    feedback: str,
+    previous: Optional[dict] = None,
+) -> str:
+    """起草的输入：本步要写的文件及说明 + 本步回答或作者的一句话想法 + 已有设定；
+    作者反对时再追加被反对的上一版稿子（previous，{文件名: 全文}）和反对意见。"""
+    lines = ['## 本步任务', f"步骤：{task['title']}", '本步要写的文件：']
+    for doc in task['docs']:
+        lines += ['', f"### {doc['name']}", doc['spec']]
+    if answers:
+        lines += ['', '## 本步回答'] + _qa_lines(answers)
+    if idea.strip():
+        lines += ['', '## 作者的一句话想法', idea.strip()]
+    if not answers and not idea.strip():
+        lines += ['', '## 作者的材料', '作者没有给任何材料，请按前面的设定和类型惯例补全']
+    lines += ['', '## 前面步骤已定稿的设定'] + _docs_lines(docs)
+    if feedback.strip():
+        if previous:
+            lines += ['', '## 你上一版的稿子']
+            for name, text in previous.items():
+                lines += [f'【{name}】', text.strip()]
+        lines += ['', '## 作者的反对意见', feedback.strip()]
+    return '\n'.join(lines)
+
+
+def review_input(docs: dict) -> str:
+    """通读的输入：全部设定，每份以『【文件名】』开头。"""
+    return '\n\n'.join(f"【{name}】\n{_or_empty(text)}" for name, text in docs.items())

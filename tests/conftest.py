@@ -24,6 +24,13 @@ class FakeChat(FakeListChatModel):
             raise RuntimeError("预设响应已用完")
         return super()._call(messages, stop, run_manager, **kwargs)
 
+    def refill(self, *replies: str) -> None:
+        """把预设回复整个换掉、下标归零。
+
+        FakeListChatModel 读到最后一条后会把下标绕回 0，所以出错暂停后往 responses 末尾追加的回复读不到。"""
+        self.responses[:] = list(replies)
+        self.i = 0
+
 
 # 测试用的小指导文件：两份设定、一步、一个问题
 GUIDE = parse_guide(json.dumps({

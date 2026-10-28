@@ -138,7 +138,7 @@ class Guide(BaseModel):
         return self
 
 
-def _describe(exc: ValidationError) -> str:
+def describe_errors(exc: ValidationError) -> str:
     """把 pydantic 的错误整理成一行中文说明：位置：原因；位置：原因。"""
     parts = []
     for err in exc.errors():
@@ -152,7 +152,7 @@ def _validate(model, data, what: str):
     try:
         return model.model_validate(data)
     except ValidationError as exc:
-        raise AgentOutputError(f'{what}不合格：{_describe(exc)}') from exc
+        raise AgentOutputError(f'{what}不合格：{describe_errors(exc)}') from exc
 
 
 def parse_card(data) -> dict:
@@ -238,7 +238,7 @@ def parse_guide(text: str) -> dict:
     try:
         guide = Guide.model_validate(data)
     except ValidationError as exc:
-        raise InvalidInput(f'指导文件：{_describe(exc)}') from exc
+        raise InvalidInput(f'指导文件：{describe_errors(exc)}') from exc
     return guide.model_dump()
 
 

@@ -1,4 +1,4 @@
-"""用户动作的流程编排：生成一章（LangGraph）。不碰 HTTP，也不碰文件路径。
+"""用户动作的流程编排：生成一章、补完世界观（LangGraph）。不碰 HTTP，也不碰文件路径。
 
 每个方法都是"开断点库 -> 调用 storage / 图 / 模型"。同一条流程（thread_id）的所有图操作（启动、审阅、查询）在同一把锁里串行。
 """
@@ -11,14 +11,17 @@ from typing import Callable, Optional
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
+from pydantic import ValidationError
 
-from novel_platform import errors, storage
+from novel_platform import errors, storage, worldbuild_graph
 from novel_platform.chapter_graph import build_chapter_graph, start_input
+from novel_platform.parsing import describe_errors
+from novel_platform.world_replies import WORLD_REPLY
 
 _EXTRA_FIELD = {"approve": None, "revise": "feedback", "discard": None}  # 每种决定允许的唯一附加字段
 
 
-def _check_decision(decision: object) -> None:
+def _check_decision(decision: object) -> dict:
     """必须在 resume 之前校验：坏值一旦送进去，会连同失败的节点一起留在断点里，之后再 resume 还会读到它。"""
     if not isinstance(decision, dict):
         raise errors.InvalidInput(f"决定必须是对象: {decision!r}")
@@ -32,6 +35,29 @@ def _check_decision(decision: object) -> None:
         feedback = decision.get("feedback")
         if not isinstance(feedback, str) or not feedback.strip():
             raise errors.InvalidInput("重新写需要非空的修改意见")
+    return decision
+
+
+# 世界观补完：每种暂停（kind）允许的回复动作（回复的形状由 world_replies 校验）
+_KIND_ACTIONS = {
+    'question': {'answer', 'skip', 'rest_auto', 'back'},
+    'step_review': {'approve', 'object'},
+    'final': {'confirm', 'redo'},
+    'error': {'retry'},
+}
+
+
+def _check_answers(answers: dict, card: dict) -> None:
+    """answers 里的问题 id 要在当前卡片里，选的项要在该问题的选项 label 里，单选题最多一项。"""
+    questions = {q['id']: q for q in card['questions']}
+    for qid, item in answers.items():
+        if qid not in questions:
+            raise errors.InvalidInput(f'卡片里没有这个问题: {qid!r}')
+        labels = {o['label'] for o in questions[qid]['options']}
+        if any(c not in labels for c in item.choices):
+            raise errors.InvalidInput(f'问题 {qid} 的选项不在卡片里: {item.choices}')
+        if not questions[qid]['multi'] and len(item.choices) > 1:
+            raise errors.InvalidInput(f'问题 {qid} 是单选题，只能选一项')
 
 
 def pending_review(graph, cfg) -> Optional[dict]:
@@ -78,6 +104,26 @@ class Service:
         saver.delete_thread(thread_id)  # 流程走完：断点没用了，不让断点库越积越大
         return None
 
+    def _pending(self, novel_id: str, thread_id: str, build: Callable[[SqliteSaver], object]) -> dict:
+        """这条流程当前是否停在暂停上；有则返回和暂停时一样的内容。"""
+        with self._flow(novel_id, thread_id, build) as (graph, _, cfg):
+            payload = pending_review(graph, cfg)
+        return {'pending': False} if payload is None else {'pending': True, **payload}
+
+    def _resume(
+        self, novel_id: str, thread_id: str, build: Callable[[SqliteSaver], object], reply: object,
+        check: Callable[[object, dict], dict], nothing_pending: str, finish: Callable[[dict], dict],
+    ) -> dict:
+        """提交对当前暂停的回复：没有待处理的就报错；check(回复, 暂停内容) 在 resume 之前校验（理由同 _check_decision），
+        并返回要送进图的回复；走完后返回什么由 finish(图的输出) 决定。"""
+        with self._flow(novel_id, thread_id, build) as (graph, saver, cfg):
+            payload = pending_review(graph, cfg)
+            if payload is None:
+                raise errors.InvalidInput(nothing_pending)
+            reply = check(reply, payload)
+            out = graph.invoke(Command(resume=reply), cfg)
+            return self._pending_or_clear(out, saver, thread_id) or finish(out)
+
     # ---- 生成一章：LangGraph ----
 
     def _chapter_build(self, novel_id: str) -> Callable[[SqliteSaver], object]:
@@ -99,16 +145,63 @@ class Service:
 
     def pending_chapter(self, novel_id: str) -> dict:
         """当前是否有待审阅的章；有则返回和暂停时一样的内容。"""
-        with self._flow(novel_id, novel_id, self._chapter_build(novel_id)) as (graph, _, cfg):
-            payload = pending_review(graph, cfg)
-        return {"pending": False} if payload is None else {"pending": True, **payload}
+        return self._pending(novel_id, novel_id, self._chapter_build(novel_id))
 
     def review_chapter(self, novel_id: str, decision: dict) -> dict:
         """提交审阅决定：approve 存章，revise 重新写并再次暂停，discard 放弃。"""
-        with self._flow(novel_id, novel_id, self._chapter_build(novel_id)) as (graph, saver, cfg):
-            payload = pending_review(graph, cfg)
-            if payload is None:
-                raise errors.InvalidInput("没有等待审阅的章节")
-            _check_decision(decision)
-            out = graph.invoke(Command(resume=decision), cfg)
-            return self._pending_or_clear(out, saver, novel_id) or self._chapter_result(out)
+        return self._resume(
+            novel_id, novel_id, self._chapter_build(novel_id), decision,
+            lambda d, _: _check_decision(d), "没有等待审阅的章节", self._chapter_result,
+        )
+
+    # ---- 世界观补完：LangGraph ----
+
+    @staticmethod
+    def _world_thread(novel_id: str) -> str:
+        return f'{novel_id}:worldbuild'  # 和写章的 thread_id 不同，两条流程互不排队
+
+    def _world_build(self, novel_id: str) -> Callable[[SqliteSaver], object]:
+        return lambda saver: worldbuild_graph.build_worldbuild_graph(
+            self.guide, self.root, novel_id, self.get_model, saver,
+        )
+
+    def start_worldbuild(self, novel_id: str, mode: str, idea: str = '', step_id: Optional[str] = None) -> dict:
+        """启动世界观补完，运行到第一次暂停（详细：第一张问题卡；快速：通读后的确认，或出错暂停）。"""
+        if mode not in ('detailed', 'quick'):
+            raise errors.InvalidInput(f'mode 必须是 detailed / quick: {mode!r}')
+        index = 0 if step_id is None else worldbuild_graph.step_index(self.guide, step_id)
+        thread_id = self._world_thread(novel_id)
+        with self._flow(novel_id, thread_id, self._world_build(novel_id)) as (graph, saver, cfg):
+            if pending_review(graph, cfg) is not None:  # 直接重新开始会悄悄丢掉进行中的补完
+                raise errors.InvalidInput('有一次补完正在进行，请先处理')
+            out = graph.invoke(worldbuild_graph.start_input(novel_id, mode, idea, index), cfg)
+            # 走完返回 done：设定在补完过程中已逐步写进文件
+            return self._pending_or_clear(out, saver, thread_id) or {'done': True}
+
+    def pending_worldbuild(self, novel_id: str) -> dict:
+        """当前是否有进行中的补完；有则返回和暂停时一样的内容。"""
+        return self._pending(novel_id, self._world_thread(novel_id), self._world_build(novel_id))
+
+    def reply_worldbuild(self, novel_id: str, reply: dict) -> dict:
+        """提交作者对当前暂停的回复，运行到下一次暂停或走完（走完返回 done）。"""
+        return self._resume(
+            novel_id, self._world_thread(novel_id), self._world_build(novel_id), reply,
+            self._check_world_reply, '没有进行中的补完', lambda out: {'done': True},
+        )
+
+    def _check_world_reply(self, reply: object, payload: dict) -> dict:
+        """先校验形状（world_replies），再校验依赖当前暂停状态的部分；返回规范化后要送进图的回复。"""
+        try:
+            parsed = WORLD_REPLY.validate_python(reply)
+        except ValidationError as exc:
+            raise errors.InvalidInput(f'回复不合格：{describe_errors(exc)}') from exc
+        allowed = _KIND_ACTIONS[payload['kind']]
+        if parsed.action not in allowed:
+            raise errors.InvalidInput(f"现在只能回复这些动作: {', '.join(sorted(allowed))}；收到 {parsed.action!r}")
+        if parsed.action == 'answer':
+            _check_answers(parsed.answers, payload['card'])
+        elif parsed.action == 'back' and payload['index'] == 0:
+            raise errors.InvalidInput('第一步没有上一步可以返回')
+        elif parsed.action == 'redo':
+            worldbuild_graph.step_index(self.guide, parsed.step)  # 步骤 id 不在指导文件里会抛 InvalidInput
+        return parsed.model_dump()
