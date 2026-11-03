@@ -1,7 +1,7 @@
 """所有文件访问都在这里：一本小说一个目录，别的模块不接触文件路径。
 
   novel.json      书名、创建时间
-  设定/           五份设定，每份一个 md
+  设定/           每份设定一个 md（份数和文件名以 prompts/worldbuild_guide.json 的 docs 为准）
   正文/           每章一个 md，第一行是 "# 标题"
   checkpoints.db  LangGraph 的断点（流程运行时的暂存，不是作品内容）
 

@@ -40,9 +40,10 @@ def _check_decision(decision: object) -> dict:
 
 # 世界观补完：每种暂停（kind）允许的回复动作（回复的形状由 world_replies 校验）
 _KIND_ACTIONS = {
-    'question': {'answer', 'skip', 'rest_auto', 'back'},
-    'step_review': {'approve', 'object'},
-    'final': {'confirm', 'redo'},
+    'question': {'answer', 'skip', 'rest_auto', 'back', 'back_round', 'goto'},
+    'step_review': {'approve', 'object', 'back_round', 'goto'},
+    'step_edit': {'save', 'cancel'},
+    'final': {'confirm', 'redo', 'goto'},
     'error': {'retry'},
 }
 
@@ -204,4 +205,17 @@ class Service:
             raise errors.InvalidInput('第一步没有上一步可以返回')
         elif parsed.action == 'redo':
             worldbuild_graph.step_index(self.guide, parsed.step)  # 步骤 id 不在指导文件里会抛 InvalidInput
+        elif parsed.action == 'goto':
+            if 'current' not in payload:
+                raise errors.InvalidInput('这次补完是旧版本创建的，请先走完或重开')
+            target = worldbuild_graph.step_index(self.guide, parsed.step)
+            if target >= payload['current']:
+                raise errors.InvalidInput('只能回到已经定稿的步骤')
+        elif parsed.action == 'back_round':
+            if 'round' not in payload:
+                raise errors.InvalidInput('这次补完是旧版本创建的，请先走完或重开')
+            if payload['round'] == 0 and payload['kind'] == 'question':
+                raise errors.InvalidInput('已经是这一站最早的一轮，没法再往回')
+        elif parsed.action == 'save' and set(parsed.docs) != set(payload['docs']):
+            raise errors.InvalidInput(f"保存的设定文件必须正好是本步这几份：{sorted(payload['docs'])}")
         return parsed.model_dump()

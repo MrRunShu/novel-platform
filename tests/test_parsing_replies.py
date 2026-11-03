@@ -101,10 +101,22 @@ def test_followup_done_must_be_bool(done):
         parse_followup(followup_reply(done=done))
 
 
-def test_followup_done_missing():
+def test_followup_done_missing_with_card_means_not_done():
     data = {'card': make_card(), 'suggestions': []}
-    with pytest.raises(AgentOutputError):
-        parse_followup(json.dumps(data, ensure_ascii=False))
+    out = parse_followup(json.dumps(data, ensure_ascii=False))
+    assert out['done'] is False
+    assert len(out['card']['questions']) == 2
+
+
+def test_followup_done_missing_without_card_means_done():
+    out = parse_followup(json.dumps({'suggestions': []}))
+    assert out['done'] is True
+    assert out['card'] is None
+
+
+def test_followup_explicit_done_beats_card():
+    out = parse_followup(followup_reply(done=True))
+    assert out['done'] is True
 
 
 @pytest.mark.parametrize('card', [None, {}, {'questions': []}, {'questions': [make_question('q1')] * 5}])

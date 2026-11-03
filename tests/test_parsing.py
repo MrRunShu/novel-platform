@@ -181,9 +181,11 @@ def test_card_invalid_raises_agent_output_error(data):
 
 def test_guide_real_file_passes():
     g = parse_guide(GUIDE_PATH.read_text(encoding='utf-8'))
-    assert len(g['docs']) == 5
+    assert len(g['docs']) == 6
     assert len(g['steps']) == 5
     assert g['max_rounds'] == 2
+    assert '主要角色' in next(s for s in g['steps'] if s['id'] == 'cast')['docs']
+    assert '卷' not in next(d for d in g['docs'] if d['name'] == '总纲')['spec']
 
 
 def test_guide_minimal_gets_default_max_rounds():

@@ -221,3 +221,34 @@ def test_worldbuild_on_missing_novel_is_404(tmp_path):
     assert client.post(f'{base}/start', json={'mode': 'quick'}).status_code == 404
     assert client.get(f'{base}/pending').status_code == 404
     assert client.post(f'{base}/reply', json={'action': 'skip'}).status_code == 404
+
+
+def test_worldbuild_goto_save_roundtrip_over_http(tmp_path):
+    client = make_client(tmp_path, [DRAFT, NO_ISSUES, NO_ISSUES])
+    nid, base = world_urls(client)
+    final = client.post(f'{base}/start', json={'mode': 'quick'}).json()
+    assert final['kind'] == 'final'
+
+    r = client.post(f'{base}/reply', json={'action': 'goto', 'step': 's1'})
+    assert r.status_code == 200
+    edit = r.json()
+    assert edit['kind'] == 'step_edit' and edit['step'] == 's1' and edit['docs'] == {'总纲': '总纲一稿'}
+    assert client.get(f'{base}/pending').json() == edit
+
+    r = client.post(f'{base}/reply', json={'action': 'save', 'docs': {'总纲': '手改总纲'}})
+    assert r.status_code == 200 and r.json()['kind'] == 'final'  # 只有一步，保存后直接重新通读
+    assert client.get(f'/api/novels/{nid}/docs').json()['总纲'] == '手改总纲'
+
+
+def test_worldbuild_goto_invalid_step_is_400_and_keeps_pause(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = world_urls(client)
+    card = client.post(f'{base}/start', json={'mode': 'detailed'}).json()
+
+    for bad in (
+        {'action': 'goto', 'step': 'nope'},  # 没有这个步骤
+        {'action': 'goto', 'step': 's1'},  # s1 还没定稿
+        {'action': 'goto'},  # 缺 step
+    ):
+        assert client.post(f'{base}/reply', json=bad).status_code == 400, bad
+    assert client.get(f'{base}/pending').json() == card

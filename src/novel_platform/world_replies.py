@@ -37,6 +37,23 @@ class CardBack(BaseModel):
     model_config = ConfigDict(extra='forbid')
     action: Literal['back']
 
+class CardBackRound(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['back_round']
+
+class Goto(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['goto']
+    step: NonEmptyStr
+
+class StepSave(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['save']
+    docs: dict[str, str]
+
+class StepCancel(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['cancel']
 
 class StepApprove(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -66,7 +83,7 @@ class ErrorRetry(BaseModel):
 
 
 WorldReply = Annotated[
-    Union[CardAnswer, CardSkip, CardRestAuto, CardBack, StepApprove, StepObject, FinalConfirm, FinalRedo, ErrorRetry],
+    Union[CardAnswer, CardSkip, CardRestAuto, CardBack, StepApprove, StepObject, FinalConfirm, FinalRedo, ErrorRetry, CardBackRound, Goto, StepSave, StepCancel],
     Field(discriminator='action'),
 ]
 

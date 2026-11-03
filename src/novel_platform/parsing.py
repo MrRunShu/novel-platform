@@ -165,6 +165,14 @@ class Followup(BaseModel):
     card: Optional[Card] = None
     suggestions: list[str] = []
 
+    @model_validator(mode='before')
+    @classmethod
+    def _infer_done(cls, value):
+        if isinstance(value,dict) and "done" not in value:
+            value = dict(value)
+            value["done"] = value.get("card") is None
+        return value
+
     @model_validator(mode='after')
     def _card_when_not_done(self):
         if not self.done and self.card is None:
