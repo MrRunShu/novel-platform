@@ -20,3 +20,6 @@ old/
 *.egg-info/
 docs/architecture.md
 docs/handtype.md
+
+# 本地工具配置，里面有 .env（密钥）
+.baoyu-skills/
