@@ -11,7 +11,6 @@
 - 回复的合法性由调用方（service）在 resume 之前校验，这里只管流向。
 """
 
-import functools
 from pathlib import Path
 from typing import Callable, Optional, TypedDict
 
@@ -20,11 +19,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from novel_platform import context, storage
-from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
+from novel_platform.discussion import SKIPPED, catch_model_errors, prefill, records, rounds_of
+from novel_platform.errors import InvalidInput
 from novel_platform.llm import ask
 from novel_platform.parsing import parse_docs, parse_followup, parse_issues
-
-_SKIPPED = {'id': '', 'question': '（本步问题）', 'answer': '作者跳过'}  # 作者跳过一张卡时记的那一条
 
 
 # total=False 只是让 TypedDict 允许缺字段；所有字段都由 start_input 初始化，节点里可以直接 state['x'] 读
@@ -89,28 +87,6 @@ def step_task(guide: dict, step_id: str) -> dict:
     }
 
 
-def _answer_text(answer: dict) -> str:
-    """一题的回答：选的项和自己写的拼成一段。"""
-    parts = []
-    if answer.get('choices'):
-        parts.append('、'.join(answer['choices']))
-    if answer.get('text', '').strip():
-        parts.append(answer['text'].strip())
-    return '；'.join(parts)
-
-
-def _records(card: dict, answers: dict, round: int) -> list:
-    """把作者对一张卡的回答整理成记录；没答的题不记。"""
-    records = []
-    for q in card['questions']:
-        text = _answer_text(answers.get(q['id'], {}))
-        item = answers.get(q['id'],{})
-        if text:
-            records.append({'id': q['id'], 'question': q['question'], 'answer': text,
-                            'round': round, 'choices':item.get('choices',[]), 'text': item.get('text','')})
-    return records
-
-
 def _card_at(state: WorldState, step: dict, round_no: int) -> dict:
     """某一步第 round_no 轮的问题卡：第 0 轮是指导文件里的固定卡（不存副本），其余从 state['cards'] 取。"""
     if round_no == 0:
@@ -118,23 +94,10 @@ def _card_at(state: WorldState, step: dict, round_no: int) -> dict:
     return state['cards'][step['id']][round_no]
 
 
-def _prefill(records: list, round_no: int) -> dict:
-    """把某一轮的记录还原成 {问题 id: {'choices', 'text'}}，前端点开时直接填好。"""
-    return {
-        r['id']: {'choices': r.get('choices', []), 'text': r.get('text', '')}
-        for r in records if r.get('round', 0) == round_no
-    }
-
-
 def _put_round(answers: dict, step_id: str, round_no: int, records: list) -> dict:
     """替换某一步某一轮的记录，其它轮保留，按轮次排序；同一张卡重复答不会越堆越多。"""
     kept = [r for r in answers.get(step_id, []) if r.get('round', 0) != round_no]
     return {**answers, step_id: sorted(kept + records, key=lambda r: r.get('round', 0))}
-
-
-def _rounds_of(records: list) -> int:
-    """这一步的问答里出现过的最大轮次；没有记录就是 0。"""
-    return max((r.get('round', 0) for r in records), default=0)
 
 
 def _missing(step: dict, records: list) -> list:
@@ -151,19 +114,6 @@ def _jump(state: WorldState, node:str, target:int) -> dict:
 def _walk_review(state: WorldState) -> bool:
     """「改完继续往下」途中已走过的站，只审阅磁盘上的稿子，不重写。"""
     return state.get('walk', False) and state['step'] < state['return_step']
-
-
-def _catch_model_errors(node: Callable) -> Callable:
-    """调模型的节点用：出错时不往外抛，把错误记进状态（转到 error_pause）；成功时清掉 error。"""
-
-    @functools.wraps(node)
-    def wrapper(state: WorldState) -> dict:
-        try:
-            return {**node(state), 'error': None}
-        except (LLMError, AgentOutputError) as exc:
-            return {'error': {'node': node.__name__, 'message': str(exc)}}
-
-    return wrapper
 
 
 def build_worldbuild_graph(guide: dict, root: Path, novel_id: str, get_model: Callable[[], BaseChatModel], checkpointer):
@@ -183,13 +133,13 @@ def build_worldbuild_graph(guide: dict, root: Path, novel_id: str, get_model: Ca
                 'current': state['step'],
                 'steps': [{'title': s['title'], 'id': s['id']} for s in steps]}
 
-    @_catch_model_errors
+    @catch_model_errors
     def question(state: WorldState) -> dict:
         step = steps[state['step']]
         records = state['answers'].get(step['id'])
         if not records:  # 固定问题还没发过：直接用指导文件里的问题，不调模型
             return {'card': {'questions': step['questions']}, 'suggestions': [], 'round': 0}
-        rounds = max(state.get('rounds', 0), _rounds_of(records))  # 老断点没有 rounds，用记录里的最大轮次兜底
+        rounds = max(state.get('rounds', 0), rounds_of(records))  # 老断点没有 rounds，用记录里的最大轮次兜底
         if rounds >= guide['max_rounds']:  # 追问上限由程序卡住，不再调模型
             return {'card': None, 'suggestions': _missing(step, records)}
         text = context.followup_input(
@@ -227,15 +177,15 @@ def build_worldbuild_graph(guide: dict, root: Path, novel_id: str, get_model: Ca
         step_id = steps[state['step']]['id']
         round_no = state.get('round', 0)
         reply = interrupt({'kind': 'question', **where(state), 'card': state['card'],
-                           'round': round_no, 'answers': _prefill(state['answers'].get(step_id, []), round_no)})
+                           'round': round_no, 'answers': prefill(state['answers'].get(step_id, []), round_no)})
         action = reply['action']
         if action == 'answer':
-            new = _records(state['card'], reply['answers'], round_no)
+            new = records(state['card'], reply['answers'], round_no)
             if new:
                 return {'decision': reply, 'answers': _put_round(state['answers'], step_id, round_no, new)}
             reply, action = {'action': 'skip'}, 'skip'  # 全空回答当作作者跳过，不再发同一张卡
         if action == 'skip':
-            skipped = {**_SKIPPED, 'round': round_no, 'choices': [], 'text': ''}
+            skipped = {**SKIPPED, 'round': round_no, 'choices': [], 'text': ''}
             return {'decision': reply, 'answers': _put_round(state['answers'], step_id, round_no, [skipped]), 'suggestions': []}
         if action == 'back_round':  # 当前这张卡还没答，退到上一轮
             return {'decision': reply, **_reopen_round(state, round_no - 1)}
@@ -249,7 +199,7 @@ def build_worldbuild_graph(guide: dict, root: Path, novel_id: str, get_model: Ca
     def after_answer(state: WorldState) -> str:
         return {'answer': 'question', 'skip': 'draft', 'rest_auto': 'draft', 'back': 'step_review', 'back_round': 'answer', 'goto': 'step_edit'}[state['decision']['action']]
 
-    @_catch_model_errors
+    @catch_model_errors
     def draft(state: WorldState) -> dict:
         step_id = steps[state['step']]['id']
         task = step_task(guide, step_id)
@@ -304,11 +254,11 @@ def build_worldbuild_graph(guide: dict, root: Path, novel_id: str, get_model: Ca
         docs = state['draft'] or storage.read_docs(root, novel_id, names)
         records = state['answers'].get(steps[state['step']]['id'], [])
         reply = interrupt({'kind': 'step_review', **where(state), 'docs': docs, 'suggestions': state['suggestions'],
-                           'round': _rounds_of(records)})
+                           'round': rounds_of(records)})
         if reply['action'] == 'object':
             return {'decision': reply, 'feedback': reply['feedback']}
         if reply['action'] == 'back_round':  # 退回「最后答的那一轮」，这张卡作者答过，答案预填
-            return {'decision': reply, **_reopen_round(state, _rounds_of(records))}
+            return {'decision': reply, **_reopen_round(state, rounds_of(records))}
         if reply['action'] == 'goto':
             return {**_jump(state, 'step_review', step_index(guide, reply['step'])), 'decision': reply}
         return {'decision': reply}
@@ -329,7 +279,7 @@ def build_worldbuild_graph(guide: dict, root: Path, novel_id: str, get_model: Ca
             return 'step_review'
         return 'draft' if state['mode'] == 'quick' else 'question'
 
-    @_catch_model_errors
+    @catch_model_errors
     def final_review(state: WorldState) -> dict:
         docs = storage.read_docs(root, novel_id, doc_names)
         text = context.review_input(docs)

@@ -2,7 +2,7 @@
 依赖当前暂停状态的检查（动作是否属于当前暂停、选项在不在卡片里等）在 service。
 """
 
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -89,3 +89,25 @@ WorldReply = Annotated[
 
 # 校验一份回复：WORLD_REPLY.validate_python(dict) 返回对应动作的对象，形状不合格抛 ValidationError
 WORLD_REPLY = TypeAdapter(WorldReply)
+
+
+class PlanEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['edit']
+    body: NonEmptyStr
+    # 只管形状；位置是否合法由 service 校验，所以这里不限制取值
+    position: Optional[str] = None
+
+
+class PlanDiscard(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    action: Literal['discard']
+
+
+PlanReply = Annotated[
+    Union[CardAnswer, CardSkip, CardBackRound, StepApprove, StepObject, PlanEdit, PlanDiscard, ErrorRetry],
+    Field(discriminator='action'),
+]
+
+# 用法同 WORLD_REPLY；章节规划（卷纲和故事卡）用它，不接受 goto/save/rest_auto 等世界观才有的动作
+PLAN_REPLY = TypeAdapter(PlanReply)

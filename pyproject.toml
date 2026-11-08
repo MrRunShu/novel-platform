@@ -16,6 +16,7 @@ dependencies = [
     "langgraph-checkpoint-sqlite>=3.0",
     "python-dotenv>=1.0",
     "pathvalidate>=3.0",
+    "python-frontmatter>=1.1",
 ]
 
 [project.optional-dependencies]

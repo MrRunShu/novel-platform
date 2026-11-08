@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from novel_platform import errors, storage
 from novel_platform.config import load_settings
 from novel_platform.llm import PROMPTS_DIR, deepseek
-from novel_platform.parsing import parse_guide
+from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 
 # ---- 请求体：只描述前端发来的 JSON，Pydantic 在入口检查字段和类型 ----
@@ -59,6 +59,16 @@ class WorldStartIn(BaseModel):
     mode: str  # detailed / quick，由 service 校验
     idea: str = ""
     step: Optional[str] = None
+
+
+class PlanStartIn(BaseModel):
+    target: Literal["outline", "card"]
+    idea: str = ""
+
+
+class CardIn(BaseModel):
+    position: str = ""  # 合法性由 storage 校验
+    body: NonBlank
 
 
 # ---- 路由 ----
@@ -136,6 +146,61 @@ def reply_worldbuild(novel_id: str, body: dict, request: Request):
     return _svc(request).reply_worldbuild(novel_id, body)
 
 
+# ---- 章节规划：固定段（outline、cards、start）与 {card_id} 不冲突 ----
+
+@router.get("/novels/{novel_id}/plan")
+def get_plan(novel_id: str, request: Request):
+    root = _svc(request).root
+    return {"outline": storage.read_outline(root, novel_id), "cards": storage.read_cards(root, novel_id)}
+
+
+@router.put("/novels/{novel_id}/plan/outline")
+def put_outline(novel_id: str, body: BodyIn, request: Request):
+    storage.write_outline(_svc(request).root, novel_id, body.body)
+    return {"ok": True}
+
+
+@router.post("/novels/{novel_id}/plan/cards")
+def add_card(novel_id: str, body: CardIn, request: Request):
+    root = _svc(request).root
+    card_id = storage.new_card_id(root, novel_id)
+    storage.add_card(root, novel_id, card_id, body.position, body.body)
+    return {"id": card_id}
+
+
+@router.put("/novels/{novel_id}/plan/cards/{card_id}")
+def put_card(novel_id: str, card_id: str, body: CardIn, request: Request):
+    storage.write_card(_svc(request).root, novel_id, card_id, body.position, body.body)
+    return {"ok": True}
+
+
+@router.post("/novels/{novel_id}/plan/start")
+def start_plan(novel_id: str, body: PlanStartIn, request: Request):
+    return _svc(request).start_plan(novel_id, body.target, body.idea)
+
+
+@router.get("/novels/{novel_id}/plan/pending")
+def pending_plan(novel_id: str, request: Request):
+    return _svc(request).pending_plan(novel_id)
+
+
+@router.post("/novels/{novel_id}/plan/reply")
+def reply_plan(novel_id: str, body: dict, request: Request):
+    # 回复的形状由 service 校验（world_replies.PLAN_REPLY），这里原样转交，不合格是 400
+    return _svc(request).reply_plan(novel_id, body)
+
+
+@router.get("/novels/{novel_id}/plan/cards/{card_id}")
+def get_card(novel_id: str, card_id: str, request: Request):
+    return storage.read_card(_svc(request).root, novel_id, card_id)
+
+
+@router.delete("/novels/{novel_id}/plan/cards/{card_id}")
+def delete_card(novel_id: str, card_id: str, request: Request):
+    storage.delete_card(_svc(request).root, novel_id, card_id)
+    return {"ok": True}
+
+
 # ---- 应用工厂 ----
 
 _FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
@@ -153,7 +218,8 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
         s = load_settings()
         # 第一次用到时才创建模型：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；key 在启动时读入，补上 key 后需重启
         guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
-        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: deepseek(s.deepseek_api_key, s.deepseek_model)), guide)
+        plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
+        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: deepseek(s.deepseek_api_key, s.deepseek_model)), guide, plan_guide)
 
     app = FastAPI(title="网文自动生成平台")
     app.state.service = service

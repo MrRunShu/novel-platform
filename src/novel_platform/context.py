@@ -67,6 +67,50 @@ def followup_input(task: dict, answers: list, docs: dict) -> str:
     return '\n'.join(lines)
 
 
+def plan_input(
+    task: dict,
+    docs: dict,
+    answers: list,
+    idea: str,
+    title: str,
+    outline: Optional[str] = None,
+    cards: Optional[list] = None,
+    feedback: str = '',
+    previous: Optional[str] = None,
+) -> str:
+    """章节规划的输入（追问和起草共用）：本次要生成什么 + 设定 + 本轮问答 + 一句话想法 + 书名；
+    生成故事卡时再带卷纲和这一卷已有的故事卡；重写时再带上一版稿子和作者的修改意见。
+    task 是 plan_guide.json 里一个目标的 {'title', 'spec', 'required', 'questions'}；
+    outline、cards 为 None 表示不传（生成卷纲时），对应段不出现；
+    cards 是 [{'id', 'position', 'title'}]，只放编号、位置和标题；previous 是上一版稿子全文。"""
+    lines = ['## 本次要生成', f"要写的东西：{task['title']}"]
+    lines += ['说明：', task['spec']]
+    lines += ['', '必需项（作者必须答到）：']
+    if not task['required']:
+        lines += ['（没有）']
+    for q in task['questions']:
+        if q['id'] in task['required']:
+            lines += [f"- {q['id']}：{q['question']}"]
+    lines += ['', '## 设定'] + _docs_lines(docs)
+    lines += ['', '## 本轮问答'] + _qa_lines(answers)
+    if idea.strip():
+        lines += ['', '## 作者的一句话想法', idea.strip()]
+    lines += ['', f"## 作品：{title}"]
+    if outline is not None:
+        lines += ['', '## 卷纲', _or_empty(outline)]
+    if cards is not None:
+        lines += ['', '## 这一卷已有的故事卡']
+        if not cards:
+            lines.append('（还没有）')
+        for card in cards:
+            lines += [f"- {card['id']}（{card['position'] or '不指定'}）{card['title']}"]
+    if previous is not None:
+        lines += ['', '## 你上一版的稿子', previous.strip()]
+    if feedback.strip():
+        lines += ['', '## 作者的修改意见', feedback.strip()]
+    return '\n'.join(lines)
+
+
 def draft_input(
     task: dict,
     answers: list,

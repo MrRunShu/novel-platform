@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -252,3 +253,286 @@ def test_worldbuild_goto_invalid_step_is_400_and_keeps_pause(tmp_path):
     ):
         assert client.post(f'{base}/reply', json=bad).status_code == 400, bad
     assert client.get(f'{base}/pending').json() == card
+
+
+# ---- 章节规划：卷纲与故事卡的读写、启动 ----
+
+def plan_novel(client):
+    nid = client.post('/api/novels', json={'title': '书'}).json()['novel_id']
+    return nid, f'/api/novels/{nid}/plan'
+
+
+def test_get_plan_empty_missing_and_invalid_novel(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    assert client.get(base).json() == {'outline': '', 'cards': []}
+    assert client.get(f"/api/novels/{'0' * 32}/plan").status_code == 404
+    assert client.get('/api/novels/NOT-VALID-ID/plan').status_code == 400
+
+
+def test_post_card_then_get_plan_lists_it(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    r = client.post(f'{base}/cards', json={'position': '开头', 'body': '# 初遇\n林风遇见陈玄'})
+    assert r.status_code == 200
+    card_id = r.json()['id']
+    assert set(r.json()) == {'id'} and re.fullmatch(r'[0-9a-z]{3}', card_id)
+    cards = client.get(base).json()['cards']
+    assert cards == [{'id': card_id, 'position': '开头', 'title': '初遇', 'body': '# 初遇\n林风遇见陈玄'}]
+
+    r = client.post(f'{base}/cards', json={'body': '\n\n## 无位置\n内容'})  # position 不填
+    other = r.json()['id']
+    by_id = {c['id']: c for c in client.get(base).json()['cards']}
+    assert by_id[other]['position'] == '' and by_id[other]['title'] == '无位置'
+
+
+def test_post_card_validation(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    assert client.post(f'{base}/cards', json={'position': '中间', 'body': '正文'}).status_code == 400
+    for blank in ('', '   ', '\n\t'):
+        assert client.post(f'{base}/cards', json={'body': blank}).status_code == 422, blank
+    assert client.post(f'{base}/cards', json={'position': '开头'}).status_code == 422
+    assert client.get(base).json()['cards'] == []  # 被拒的都没有落盘
+
+
+def test_cards_are_ordered_by_position(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    for pos in ('', '卷末尾', '卷中部', '开头'):
+        client.post(f'{base}/cards', json={'position': pos, 'body': f'卡-{pos or "未指定"}'})
+    assert [c['position'] for c in client.get(base).json()['cards']] == ['开头', '卷中部', '卷末尾', '']
+
+
+def test_put_card_updates_text_and_position(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    card_id = client.post(f'{base}/cards', json={'position': '开头', 'body': '旧'}).json()['id']
+
+    r = client.put(f'{base}/cards/{card_id}', json={'position': '卷末尾', 'body': '# 新标题\n新正文'})
+    assert r.json() == {'ok': True}
+    assert client.get(base).json()['cards'] == [
+        {'id': card_id, 'position': '卷末尾', 'title': '新标题', 'body': '# 新标题\n新正文'}]
+
+    assert client.put(f'{base}/cards/zzz', json={'body': 'x'}).status_code == 404
+    assert client.put(f'{base}/cards/{card_id}', json={'position': '中间', 'body': 'x'}).status_code == 400
+    assert client.put(f'{base}/cards/AB', json={'body': 'x'}).status_code == 400
+    assert client.get(base).json()['cards'][0]['body'] == '# 新标题\n新正文'  # 被拒的没有改动
+
+
+def test_put_outline_roundtrip_and_blank_is_400(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    assert client.put(f'{base}/outline', json={'body': '# 卷纲\n第一卷'}).json() == {'ok': True}
+    assert client.get(base).json()['outline'] == '# 卷纲\n第一卷'
+    for blank in ('', '  \n'):
+        assert client.put(f'{base}/outline', json={'body': blank}).status_code == 400
+    assert client.put(f'{base}/outline', json={}).status_code == 422
+    assert client.get(base).json()['outline'] == '# 卷纲\n第一卷'
+
+
+@pytest.mark.parametrize('target', ['outline', 'card'])
+def test_plan_start_pauses_on_first_question_without_model(tmp_path, target):
+    client = make_client(tmp_path)  # 没有预设响应：模型一调用就是 502
+    nid, base = plan_novel(client)
+    r = client.post(f'{base}/start', json={'target': target, 'idea': '想法'})
+    assert r.status_code == 200
+    out = r.json()
+    assert out['pending'] and out['kind'] == 'question' and out['target'] == target and out['round'] == 0
+
+
+def test_plan_start_validation_and_isolation(tmp_path):
+    client = make_client(tmp_path)
+    nid, base = plan_novel(client)
+    assert client.post(f'{base}/start', json={'target': 'volume'}).status_code == 422
+    assert client.post(f'{base}/start', json={}).status_code == 422
+    assert client.post(f'{base}/start', json={'target': 'outline'}).status_code == 200
+    assert client.post(f'{base}/start', json={'target': 'card'}).status_code == 400  # 已有进行中
+
+    nid2, base2 = plan_novel(client)  # 另一本小说不受影响
+    assert client.post(f'{base2}/start', json={'target': 'card'}).json()['target'] == 'card'
+
+
+def test_plan_and_chapter_flows_do_not_interfere(tmp_path):
+    client = make_client(tmp_path, [CHAPTER])
+    nid, base = plan_novel(client)
+    assert client.post(f'{base}/start', json={'target': 'outline'}).json()['pending']
+    gen = client.post(f'/api/novels/{nid}/chapters/generate', json={}).json()
+    assert gen['pending'] and gen['draft']['title'] == '初入山门'
+    assert client.post(f'/api/novels/{nid}/chapters/review', json={'action': 'approve'}).json()['saved']
+
+
+# ---- 章节规划：单张故事卡读删、暂停查询、回复、完整流程 ----
+
+OUTLINE_DRAFT = '# 第一卷\n主角入山门，最后下山'
+CARD_DRAFT = '【建议位置】\n卷中部\n【故事卡】\n# 山中试炼\n主角通过试炼'
+FUNCTION = {'action': 'answer', 'answers': {'function': {'choices': ['推动主线'], 'text': ''}}}
+STORY = {'action': 'answer', 'answers': {'story': {'choices': [], 'text': '主角入山门'}}}
+
+
+def plan_client(tmp_path, responses=()):
+    svc, fake = make_service(tmp_path, responses)
+    client = TestClient(create_app(svc))
+    nid, base = plan_novel(client)
+    return client, fake, nid, base
+
+
+def card_to_review(client, base):
+    """故事卡走到首个 review：start -> 答首卡 -> 追问 done -> 起草。需要预设 [DONE, CARD_DRAFT]。"""
+    client.post(f'{base}/start', json={'target': 'card'})
+    return client.post(f'{base}/reply', json=FUNCTION).json()
+
+
+def test_get_and_delete_single_card(tmp_path):
+    client, _, nid, base = plan_client(tmp_path)
+    card_id = client.post(f'{base}/cards', json={'position': '开头', 'body': '# 初遇\n林风'}).json()['id']
+
+    assert client.get(f'{base}/cards/{card_id}').json() == {
+        'id': card_id, 'position': '开头', 'title': '初遇', 'body': '# 初遇\n林风'}
+    assert client.get(f'{base}/cards/zzz').status_code == 404
+    assert client.get(f'{base}/cards/AB').status_code == 400
+
+    assert client.delete(f'{base}/cards/{card_id}').json() == {'ok': True}
+    assert client.get(f'{base}/cards/{card_id}').status_code == 404
+    assert card_id not in [c['id'] for c in client.get(base).json()['cards']]
+    assert client.delete(f'{base}/cards/{card_id}').status_code == 404
+    assert client.delete(f'{base}/cards/AB').status_code == 400
+
+
+def test_plan_pending_matches_start(tmp_path):
+    client, _, nid, base = plan_client(tmp_path)
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+    started = client.post(f'{base}/start', json={'target': 'card'}).json()
+    pending = client.get(f'{base}/pending').json()
+    assert pending == started
+    assert pending['pending'] is True and pending['kind'] == 'question' and pending['target'] == 'card'
+
+
+def test_plan_pending_and_reply_on_missing_novel_is_404(tmp_path):
+    client = make_client(tmp_path)
+    base = f"/api/novels/{'0' * 32}/plan"
+    assert client.get(f'{base}/pending').status_code == 404
+    assert client.post(f'{base}/reply', json={'action': 'skip'}).status_code == 404
+
+
+def test_plan_reply_invalid_is_400_and_keeps_pause(tmp_path):
+    client, _, nid, base = plan_client(tmp_path)
+    assert client.post(f'{base}/reply', json={'action': 'skip'}).status_code == 400  # 没有进行中的规划
+    card = client.post(f'{base}/start', json={'target': 'card'}).json()
+
+    for bad in (
+        {}, {'action': 'nope'}, {'action': 'skip', 'x': 1}, {'action': 'answer', 'answers': []},  # 形状不合格
+        {'action': 'approve'}, {'action': 'retry'},  # 动作不属于问题卡暂停
+        {'action': 'back_round'},  # 首卡没有上一轮
+        {'action': 'answer', 'answers': {'function': {'choices': ['不存在'], 'text': ''}}},  # 选项不在卡里
+        {'action': 'answer', 'answers': {'nope': {'choices': [], 'text': 'x'}}},  # 问题不在卡里
+    ):
+        assert client.post(f'{base}/reply', json=bad).status_code == 400, bad
+    assert client.get(f'{base}/pending').json() == card  # 坏值没有污染断点
+
+
+def test_plan_outline_full_flow_over_http(tmp_path):
+    client, _, nid, base = plan_client(tmp_path, [DONE, OUTLINE_DRAFT])
+    first = client.post(f'{base}/start', json={'target': 'outline'}).json()
+    assert first['kind'] == 'question' and first['card']['questions'][0]['id'] == 'story'
+
+    review = client.post(f'{base}/reply', json=STORY).json()
+    assert review['pending'] and review['kind'] == 'review' and review['target'] == 'outline'
+    assert review['draft']['body'] == OUTLINE_DRAFT
+    assert client.get(f'{base}/pending').json() == review
+    assert client.get(base).json()['outline'] == ''  # 审阅时还没写盘
+
+    assert client.post(f'{base}/reply', json={'action': 'approve'}).json() == {'done': True, 'target': 'outline'}
+    assert client.get(base).json()['outline'] == OUTLINE_DRAFT
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+
+
+def test_plan_card_full_flow_with_edit_over_http(tmp_path):
+    client, _, nid, base = plan_client(tmp_path, [DONE, CARD_DRAFT])
+    client.put(f'{base}/outline', json={'body': '# 卷纲\n第一卷'})
+    first = client.post(f'{base}/start', json={'target': 'card'}).json()
+    assert [q['id'] for q in first['card']['questions']] == ['function', 'idea']
+
+    review = client.post(f'{base}/reply', json=FUNCTION).json()
+    assert review['kind'] == 'review' and review['target'] == 'card'
+    draft = review['draft']
+    assert set(draft) >= {'id', 'position', 'body'} and draft['position'] == '卷中部'
+
+    edited = client.post(f'{base}/reply', json={'action': 'edit', 'body': '# 改后\n新正文'}).json()
+    assert edited['kind'] == 'review' and edited['draft']['body'] == '# 改后\n新正文'
+    assert edited['draft']['id'] == draft['id']
+    assert client.get(base).json()['cards'] == []  # 编辑不写盘
+
+    done = client.post(f'{base}/reply', json={'action': 'approve'}).json()
+    assert done == {'done': True, 'target': 'card', 'id': draft['id']}
+    assert client.get(f'{base}/cards/{draft["id"]}').json()['body'] == '# 改后\n新正文'
+    assert [c['id'] for c in client.get(base).json()['cards']] == [draft['id']]
+
+
+def test_plan_object_redrafts(tmp_path):
+    client, fake, nid, base = plan_client(tmp_path, [DONE, OUTLINE_DRAFT, '# 第一卷\n重写版'])
+    client.post(f'{base}/start', json={'target': 'outline'})
+    client.post(f'{base}/reply', json=STORY)
+
+    r = client.post(f'{base}/reply', json={'action': 'object', 'feedback': '太平淡'}).json()
+    assert r['kind'] == 'review' and r['revision'] == 1 and r['draft']['body'] == '# 第一卷\n重写版'
+
+
+def test_plan_back_round_from_review_and_first_card(tmp_path):
+    client, _, nid, base = plan_client(tmp_path, [DONE, CARD_DRAFT])
+    review = card_to_review(client, base)
+    assert review['kind'] == 'review' and review['can_back'] is True
+
+    back = client.post(f'{base}/reply', json={'action': 'back_round'}).json()
+    assert back['kind'] == 'question' and back['round'] == 0
+    assert 'function' in back['answers']  # 答案预填
+    assert back['can_back'] is False
+    assert client.post(f'{base}/reply', json={'action': 'back_round'}).status_code == 400  # 首卡不能再退
+
+
+def test_plan_discard_then_start_again(tmp_path):
+    client, _, nid, base = plan_client(tmp_path)
+    client.post(f'{base}/start', json={'target': 'card'})
+    assert client.post(f'{base}/reply', json={'action': 'discard'}).json() == {'done': True, 'discarded': True}
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+    assert client.get(base).json() == {'outline': '', 'cards': []}
+    assert client.post(f'{base}/start', json={'target': 'outline'}).json()['pending']
+
+
+def test_plan_error_pause_retry_back_and_discard(tmp_path):
+    bad = '没有标签的回复'
+    client, fake, nid, base = plan_client(tmp_path, [DONE, bad, bad])
+    client.post(f'{base}/start', json={'target': 'card'})
+    err = client.post(f'{base}/reply', json=FUNCTION).json()
+    assert err['pending'] and err['kind'] == 'error' and err['target'] == 'card' and err['message']
+    assert client.get(f'{base}/pending').json() == err
+
+    fake.refill(CARD_DRAFT)  # 预设用完会从头循环，所以整个换掉
+    review = client.post(f'{base}/reply', json={'action': 'retry'}).json()
+    assert review['kind'] == 'review' and review['draft']['position'] == '卷中部'
+    assert client.get(base).json()['cards'] == []
+
+    # 换一次新的规划，再出错一次，试试退回和放弃
+    client.post(f'{base}/reply', json={'action': 'discard'})
+    fake.refill(DONE, bad, bad)
+    client.post(f'{base}/start', json={'target': 'card'})
+    assert client.post(f'{base}/reply', json=FUNCTION).json()['kind'] == 'error'
+    back = client.post(f'{base}/reply', json={'action': 'back_round'}).json()
+    assert back['kind'] == 'question' and back['round'] == 0 and back['answers']
+
+    fake.refill(DONE, bad, bad)
+    assert client.post(f'{base}/reply', json=FUNCTION).json()['kind'] == 'error'
+    assert client.post(f'{base}/reply', json={'action': 'discard'}).json() == {'done': True, 'discarded': True}
+    assert client.get(f'{base}/pending').json() == {'pending': False}
+    assert client.get(base).json()['cards'] == []
+
+
+def test_plan_does_not_block_worldbuild_or_chapter(tmp_path):
+    client, _, nid, base = plan_client(tmp_path, [DRAFT, NO_ISSUES, CHAPTER])
+    assert client.post(f'{base}/start', json={'target': 'card'}).json()['pending']
+
+    world = client.post(f'/api/novels/{nid}/worldbuild/start', json={'mode': 'quick'}).json()
+    assert world['kind'] == 'final'
+    gen = client.post(f'/api/novels/{nid}/chapters/generate', json={}).json()
+    assert gen['pending'] and gen['draft']['title'] == '初入山门'
+    assert client.get(f'{base}/pending').json()['kind'] == 'question'  # 规划的断点还在

@@ -1,10 +1,11 @@
 import json
+from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import FakeListChatModel
 from pydantic import Field
 
-from novel_platform.parsing import parse_guide
+from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 
 CHAPTER = """【标题】初入山门
@@ -46,6 +47,11 @@ GUIDE = parse_guide(json.dumps({
 }, ensure_ascii=False))
 
 
-def make_service(tmp_path, responses):
+# 真实的规划指导文件
+PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / 'src' / 'novel_platform' / 'prompts' / 'plan_guide.json'
+PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding='utf-8'))
+
+
+def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
     fake = FakeChat(responses=list(responses))
-    return Service(tmp_path, lambda: fake, GUIDE), fake
+    return Service(tmp_path, lambda: fake, GUIDE, plan_guide=plan_guide), fake

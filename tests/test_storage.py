@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import sqlite3
 
 import pytest
@@ -287,3 +288,217 @@ def test_list_all_skips_broken_novel_json(tmp_path):
         (tmp_path / bad).mkdir()
         (tmp_path / bad / 'novel.json').write_bytes(content)
     assert [n['novel_id'] for n in storage.list_all(tmp_path)] == [good]
+
+
+# ---- 规划：卷纲与故事卡 ----
+
+
+def card_dir(root, nid):
+    return root / nid / "规划" / "卷01" / "故事卡"
+
+
+def test_outline_missing_is_empty_string(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    assert storage.read_outline(tmp_path, nid) == ""
+
+
+def test_outline_roundtrip_overwrite_and_location(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.write_outline(tmp_path, nid, "# 第一卷\n\n主线")
+    assert storage.read_outline(tmp_path, nid) == "# 第一卷\n\n主线"
+    assert (tmp_path / nid / "规划" / "卷01" / "卷纲.md").is_file()
+    storage.write_outline(tmp_path, nid, "新的")
+    assert storage.read_outline(tmp_path, nid) == "新的"
+
+
+@pytest.mark.parametrize("blank", ["", "  \n\t "])
+def test_outline_blank_rejected(tmp_path, blank):
+    nid = storage.create(tmp_path, "甲")
+    with pytest.raises(InvalidInput):
+        storage.write_outline(tmp_path, nid, blank)
+    assert storage.read_outline(tmp_path, nid) == ""
+
+
+def test_card_roundtrip_with_position(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    assert storage.add_card(tmp_path, nid, "abc", "开头", "  主角出场\n") == {
+        "id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场"}
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场"}
+    assert storage.read_cards(tmp_path, nid) == [{"id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场"}]
+    text = (card_dir(tmp_path, nid) / "abc.md").read_text(encoding="utf-8")
+    assert "position: 开头" in text
+
+
+def test_card_roundtrip_without_position_has_no_front_matter(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "随便一张")
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "", "title": "随便一张", "body": "随便一张"}
+    assert "---" not in (card_dir(tmp_path, nid) / "abc.md").read_text(encoding="utf-8")
+
+
+def test_read_cards_without_directory_is_empty(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    assert storage.read_cards(tmp_path, nid) == []
+
+
+def test_new_card_id_shape(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    for _ in range(50):
+        cid = storage.new_card_id(tmp_path, nid)
+        assert re.fullmatch(r"[0-9a-z]{3}", cid)
+
+
+def test_new_card_id_retries_on_collision(tmp_path, monkeypatch):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "aaa", "", "x")
+    chars = iter("aaabbb")  # 第一轮撞上 aaa，第二轮 bbb
+    monkeypatch.setattr(storage.secrets, "choice", lambda seq: next(chars))
+    assert storage.new_card_id(tmp_path, nid) == "bbb"
+
+
+def test_read_cards_order_by_position_then_id(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    for cid, pos in [("e55", ""), ("d44", "卷末尾"), ("c33", "卷中部"), ("b22", "开头"), ("a11", "")]:
+        storage.add_card(tmp_path, nid, cid, pos, "内容" + cid)
+    storage.add_card(tmp_path, nid, "a00", "开头", "x")
+    assert [c["id"] for c in storage.read_cards(tmp_path, nid)] == ["a00", "b22", "c33", "d44", "a11", "e55"]
+
+
+@pytest.mark.parametrize("pos", ["中间", "开头 ", "None"])
+def test_invalid_position_rejected(tmp_path, pos):
+    nid = storage.create(tmp_path, "甲")
+    with pytest.raises(InvalidInput):
+        storage.add_card(tmp_path, nid, "abc", pos, "x")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    with pytest.raises(InvalidInput):
+        storage.write_card(tmp_path, nid, "abc", pos, "y")
+
+
+@pytest.mark.parametrize("body", ["", " \n "])
+def test_empty_body_rejected(tmp_path, body):
+    nid = storage.create(tmp_path, "甲")
+    with pytest.raises(InvalidInput):
+        storage.add_card(tmp_path, nid, "abc", "", body)
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    with pytest.raises(InvalidInput):
+        storage.write_card(tmp_path, nid, "abc", "", body)
+
+
+@pytest.mark.parametrize("bad", ["../x", "ABC", "ab", "a" * 9, "a/b", "", "ab.", "ａｂｃ"])
+def test_invalid_card_id_rejected(tmp_path, bad):
+    nid = storage.create(tmp_path, "甲")
+    for call in (
+        lambda: storage.add_card(tmp_path, nid, bad, "", "x"),
+        lambda: storage.write_card(tmp_path, nid, bad, "", "x"),
+        lambda: storage.read_card(tmp_path, nid, bad),
+        lambda: storage.delete_card(tmp_path, nid, bad),
+    ):
+        with pytest.raises(InvalidInput):
+            call()
+
+
+def test_add_card_twice_is_invalid_input_and_keeps_original(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "原")
+    with pytest.raises(InvalidInput):
+        storage.add_card(tmp_path, nid, "abc", "", "新")
+    assert storage.read_card(tmp_path, nid, "abc")["body"] == "原"
+
+
+def test_write_card_overwrites_keeping_id(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "开头", "旧")
+    storage.write_card(tmp_path, nid, "abc", "卷末尾", "新")
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "卷末尾", "title": "新", "body": "新"}
+    storage.write_card(tmp_path, nid, "abc", "", "无位置")
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "", "title": "无位置", "body": "无位置"}
+    assert len(storage.read_cards(tmp_path, nid)) == 1
+
+
+def test_missing_card_is_not_found(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    with pytest.raises(NotFound):
+        storage.write_card(tmp_path, nid, "abc", "", "x")
+    with pytest.raises(NotFound):
+        storage.read_card(tmp_path, nid, "abc")
+    assert not card_dir(tmp_path, nid).exists()
+
+
+def test_delete_card(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    storage.delete_card(tmp_path, nid, "abc")
+    with pytest.raises(NotFound):
+        storage.read_card(tmp_path, nid, "abc")
+    assert storage.read_cards(tmp_path, nid) == []
+    with pytest.raises(NotFound):
+        storage.delete_card(tmp_path, nid, "abc")
+
+
+def test_read_cards_ignores_non_ascii_and_badly_shaped_names(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    d = card_dir(tmp_path, nid)
+    for name in ["笔记.md", "ａｂｃ.md", "ABC.md", "ab.md", "abc.txt", "abcdefghi.md"]:
+        (d / name).write_text("杂", encoding="utf-8")
+    assert [c["id"] for c in storage.read_cards(tmp_path, nid)] == ["abc"]
+
+
+def test_hand_edited_card_without_position_or_with_bad_position(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    d = card_dir(tmp_path, nid)
+    d.mkdir(parents=True)
+    (d / "aaa.md").write_text("---\ntitle: 手写\n---\n只有别的字段\n", encoding="utf-8")
+    (d / "bbb.md").write_text("---\nposition: 随便\n---\n位置乱写\n", encoding="utf-8")
+    assert storage.read_card(tmp_path, nid, "aaa") == {"id": "aaa", "position": "", "title": "只有别的字段", "body": "只有别的字段"}
+    assert storage.read_card(tmp_path, nid, "bbb") == {"id": "bbb", "position": "", "title": "位置乱写", "body": "位置乱写"}
+
+
+def test_hand_edited_card_with_broken_front_matter_is_all_body(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    d = card_dir(tmp_path, nid)
+    d.mkdir(parents=True)
+    raw = "---\nposition: [\n---\n正文"
+    (d / "abc.md").write_text(raw, encoding="utf-8")
+    card = storage.read_card(tmp_path, nid, "abc")
+    assert card["position"] == "" and card["body"] == raw
+    assert len(storage.read_cards(tmp_path, nid)) == 1
+
+
+def test_planning_on_missing_novel_is_not_found(tmp_path):
+    for call in (
+        lambda: storage.read_outline(tmp_path, MISSING),
+        lambda: storage.write_outline(tmp_path, MISSING, "x"),
+        lambda: storage.new_card_id(tmp_path, MISSING),
+        lambda: storage.add_card(tmp_path, MISSING, "abc", "", "x"),
+        lambda: storage.write_card(tmp_path, MISSING, "abc", "", "x"),
+        lambda: storage.delete_card(tmp_path, MISSING, "abc"),
+        lambda: storage.read_card(tmp_path, MISSING, "abc"),
+        lambda: storage.read_cards(tmp_path, MISSING),
+    ):
+        with pytest.raises(NotFound):
+            call()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("body, title", [
+    ("主角出场", "主角出场"),
+    ("# 第一章", "第一章"),
+    ("## 二级", "二级"),
+    ("###标题", "标题"),
+    ("\n  \n \t\n# 前面有空行\n正文", "前面有空行"),
+    ("  \n \t\n ", ""),
+    ("", ""),
+    ("第一行\n第二行\n# 第三行", "第一行"),
+    ("# 第1章 #号", "第1章 #号"),
+])
+def test_card_title(body, title):
+    assert storage.card_title(body) == title
+
+
+def test_card_title_in_add_read_card_and_read_cards(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    assert storage.add_card(tmp_path, nid, "abc", "开头", "\n## 标题行\n细节")["title"] == "标题行"
+    assert storage.read_card(tmp_path, nid, "abc")["title"] == "标题行"
+    storage.add_card(tmp_path, nid, "bcd", "", "无井号\n细节")
+    assert {c["id"]: c["title"] for c in storage.read_cards(tmp_path, nid)} == {"abc": "标题行", "bcd": "无井号"}

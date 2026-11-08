@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from novel_platform.errors import AgentOutputError, InvalidInput
+from novel_platform.storage import POSITIONS
 
 
 def extract_json(text: str) -> dict:
@@ -102,10 +103,9 @@ class DocSpec(BaseModel):
         return value
 
 
-class Step(BaseModel):
-    id: NonEmptyStr
-    title: NonEmptyStr
-    docs: Annotated[list[str], Field(min_length=1)]
+class QuestionSet(BaseModel):
+    """一组固定问题和其中必答的 id；世界观的步骤和章节规划的目标共用。"""
+
     questions: Questions
     required: list[str]
 
@@ -115,6 +115,31 @@ class Step(BaseModel):
         unknown = [r for r in self.required if r not in ids]
         if unknown:
             raise ValueError(f'required 里有不是本步问题的 id：{unknown}')
+        return self
+
+
+class Step(QuestionSet):
+    id: NonEmptyStr
+    title: NonEmptyStr
+    docs: Annotated[list[str], Field(min_length=1)]
+
+
+class PlanTarget(QuestionSet):
+    id: NonEmptyStr
+    title: NonEmptyStr
+    spec: NonEmptyStr
+
+
+class PlanGuide(BaseModel):
+    targets: list[PlanTarget]
+    max_rounds: Annotated[StrictInt, Field(gt=0)] = 1
+
+    @model_validator(mode='after')
+    def _exactly_outline_and_card(self):
+        # 规划流程只认这两个目标，多一个少一个都没有对应的处理
+        ids = sorted(t.id for t in self.targets)
+        if ids != ['card', 'outline']:
+            raise ValueError(f'targets 的 id 必须恰好是 outline 和 card 各一个，现在是：{ids}')
         return self
 
 
@@ -248,6 +273,40 @@ def parse_guide(text: str) -> dict:
     except ValidationError as exc:
         raise InvalidInput(f'指导文件：{describe_errors(exc)}') from exc
     return guide.model_dump()
+
+
+def parse_plan_guide(text: str) -> dict:
+    """校验规划指导文件（卷纲和故事卡两个目标），不合格抛 InvalidInput；缺省的 max_rounds 补成 1。"""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise InvalidInput(f'规划指导文件不是合法的 JSON：{exc}') from exc
+    try:
+        guide = PlanGuide.model_validate(data)
+    except ValidationError as exc:
+        raise InvalidInput(f'规划指导文件：{describe_errors(exc)}') from exc
+    return guide.model_dump()
+
+
+def parse_outline(reply: str) -> dict:
+    """{"body"}。卷纲是整段 Markdown，不带标签，原样返回；空的抛 AgentOutputError。"""
+    body = reply.strip()
+    if not body:
+        raise AgentOutputError('卷纲回复是空的')
+    return {'body': body}
+
+
+def parse_taskcard(reply: str) -> dict:
+    """{"position", "body"}。【建议位置】可整个缺省（position 为 ''），【故事卡】必须有且非空。"""
+    body = section(reply, '【故事卡】')
+    if not body:
+        raise AgentOutputError('故事卡缺少【故事卡】标签或正文是空的')
+    position = section(reply, '【建议位置】', '【故事卡】')
+    if position == '不指定':
+        position = ''
+    if position and position not in POSITIONS:
+        raise AgentOutputError(f'建议位置不合法：{position}')
+    return {'position': position, 'body': body}
 
 
 def parse_chapter(reply: str) -> dict:

@@ -9,9 +9,11 @@ import copy
 import json
 
 import pytest
+from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.parsing import parse_docs, parse_followup, parse_issues
+from novel_platform.world_replies import PLAN_REPLY
 
 
 # ---- 构造函数 ----
@@ -314,3 +316,56 @@ def test_docs_missing_file(reply):
 def test_docs_empty_content(reply):
     with pytest.raises(AgentOutputError):
         parse_docs(reply, NAMES)
+
+
+# ---- PLAN_REPLY（章节规划的回复形状） ----
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        {'action': 'answer', 'answers': {'q1': {'choices': ['玄幻'], 'text': ''}}},
+        {'action': 'skip'},
+        {'action': 'back_round'},
+        {'action': 'approve'},
+        {'action': 'object', 'feedback': '节奏太慢'},
+        {'action': 'edit', 'body': '新的正文'},
+        {'action': 'edit', 'body': '新的正文', 'position': '3'},
+        {'action': 'discard'},
+        {'action': 'retry'},
+    ],
+)
+def test_plan_reply_accepts(reply):
+    assert PLAN_REPLY.validate_python(reply).action == reply['action']
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        {'action': 'goto', 'step': 'x'},
+        {'action': 'save', 'docs': {}},
+        {'action': 'cancel'},
+        {'action': 'rest_auto'},
+        {'action': 'back'},
+        {'action': 'confirm'},
+        {'action': 'redo', 'step': 'x'},
+    ],
+)
+def test_plan_reply_rejects_world_only_actions(reply):
+    with pytest.raises(ValidationError):
+        PLAN_REPLY.validate_python(reply)
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        {'action': 'edit', 'body': ''},
+        {'action': 'edit', 'body': '  \n\t'},
+        {'action': 'edit'},
+        {'action': 'discard', 'extra': 1},
+        {'action': 'object', 'feedback': ''},
+    ],
+)
+def test_plan_reply_rejects_bad_shape(reply):
+    with pytest.raises(ValidationError):
+        PLAN_REPLY.validate_python(reply)

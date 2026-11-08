@@ -13,10 +13,11 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from novel_platform import errors, storage, worldbuild_graph
+from novel_platform import errors, plan_graph, storage, worldbuild_graph
 from novel_platform.chapter_graph import build_chapter_graph, start_input
 from novel_platform.parsing import describe_errors
-from novel_platform.world_replies import WORLD_REPLY
+from novel_platform.storage import POSITIONS
+from novel_platform.world_replies import PLAN_REPLY, WORLD_REPLY
 
 _EXTRA_FIELD = {"approve": None, "revise": "feedback", "discard": None}  # 每种决定允许的唯一附加字段
 
@@ -47,6 +48,13 @@ _KIND_ACTIONS = {
     'error': {'retry'},
 }
 
+# 章节规划：每种暂停（kind）允许的回复动作（回复的形状由 world_replies.PLAN_REPLY 校验）
+_PLAN_KIND_ACTIONS = {
+    'question': {'answer', 'skip', 'back_round', 'discard'},
+    'review': {'approve', 'object', 'edit', 'back_round', 'discard'},
+    'error': {'retry', 'back_round', 'discard'},
+}
+
 
 def _check_answers(answers: dict, card: dict) -> None:
     """answers 里的问题 id 要在当前卡片里，选的项要在该问题的选项 label 里，单选题最多一项。"""
@@ -71,10 +79,13 @@ def pending_review(graph, cfg) -> Optional[dict]:
 
 
 class Service:
-    def __init__(self, root: Path, get_model: Callable[[], BaseChatModel], guide: dict) -> None:
+    def __init__(self, root: Path, get_model: Callable[[], BaseChatModel], guide: dict, plan_guide: Optional[dict] = None) -> None:
         self.root = Path(root)
         self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
         self.guide = guide  # parse_guide 校验过的指导文件内容
+        # 规划指导文件（parse_plan_guide 校验过）。缺省为 None 是为了不改动已有直接构造 Service 的代码和测试；
+        # start_plan 遇到 None 会报错。
+        self.plan_guide = plan_guide
         # 每条流程（thread_id）一把锁：同时生成两章会读到同一个章号和上一章结尾。只在本进程内有效（MVP 单进程部署）。
         # 用 setdefault 取锁：它是原子的，两个线程不会各拿到一把不同的锁。
         self._locks: dict[str, threading.Lock] = {}
@@ -219,3 +230,65 @@ class Service:
         elif parsed.action == 'save' and set(parsed.docs) != set(payload['docs']):
             raise errors.InvalidInput(f"保存的设定文件必须正好是本步这几份：{sorted(payload['docs'])}")
         return parsed.model_dump()
+
+    # ---- 章节规划（卷纲 / 故事卡）：LangGraph ----
+
+    @staticmethod
+    def _plan_thread(novel_id: str) -> str:
+        return f'{novel_id}:plan'  # 与写章、世界观的 thread_id 都不同，三条流程互不排队
+
+    def _plan_build(self, novel_id: str) -> Callable[[SqliteSaver], object]:
+        return lambda saver: plan_graph.build_plan_graph(
+            self.plan_guide, self.root, novel_id, self.doc_names, self.get_model, saver,
+        )
+
+    @staticmethod
+    def _plan_result(out: dict) -> dict:
+        """图走完后的返回值，给 _resume 的 finish 参数用。commit 后 result 是 {'target', 'id'?}，
+        放弃是 {'discarded': True}；done 总是 True，其余字段照搬。"""
+        return {'done': True, **out['result']}
+
+    def start_plan(self, novel_id: str, target: str, idea: str = '') -> dict:
+        """启动一次规划（target: outline / card），运行到第一次暂停（第一张问题卡）。"""
+        if self.plan_guide is None:
+            raise errors.InvalidInput('未配置规划指导文件')
+        if target not in plan_graph.TARGETS:
+            raise errors.InvalidInput(f'target 必须是 {" / ".join(plan_graph.TARGETS)}：{target!r}')
+        thread_id = self._plan_thread(novel_id)
+        with self._flow(novel_id, thread_id, self._plan_build(novel_id)) as (graph, saver, cfg):
+            if pending_review(graph, cfg) is not None:  # 直接重新开始会悄悄丢掉进行中的规划
+                raise errors.InvalidInput('有一次规划正在进行，请先处理')
+            out = graph.invoke(plan_graph.start_input(novel_id, target, idea), cfg)
+            return self._pending_or_clear(out, saver, thread_id) or self._plan_result(out)
+
+    def pending_plan(self, novel_id: str) -> dict:
+        """当前是否有进行中的规划（卷纲或故事卡）；有则返回和暂停时一样的内容，没有返回 {'pending': False}。"""
+        return self._pending(novel_id, self._plan_thread(novel_id), self._plan_build(novel_id))
+
+    def reply_plan(self, novel_id: str, reply: dict) -> dict:
+        """提交作者对当前暂停的回复，运行到下一次暂停或走完（走完返回 done，存盘的带 target 和 id，放弃的带 discarded）。"""
+        return self._resume(novel_id, self._plan_thread(novel_id), self._plan_build(novel_id), reply, self._check_plan_reply, '没有进行中的规划', self._plan_result)
+
+    @staticmethod
+    def _check_plan_reply(reply: object, payload: dict) -> dict:
+        """先校验形状（PLAN_REPLY），再校验依赖当前暂停状态的部分；返回规范化后要送进图的回复。"""
+        try:
+            parsed = PLAN_REPLY.validate_python(reply)
+        except ValidationError as exc:
+            raise errors.InvalidInput(f'回复不合格：{describe_errors(exc)}') from exc
+        allowed = _PLAN_KIND_ACTIONS[payload['kind']]
+        if parsed.action not in allowed:
+            raise errors.InvalidInput(f"现在只能回复这些动作: {', '.join(sorted(allowed))}；收到 {parsed.action!r}")
+        if parsed.action == 'answer':
+            _check_answers(parsed.answers, payload['card'])
+        elif parsed.action == 'back_round':
+            if not payload.get('can_back'):
+                raise errors.InvalidInput('现在没有上一轮可以退回')
+        elif parsed.action == 'edit' and parsed.position is not None:
+            if payload['target'] != 'card':
+                raise errors.InvalidInput('卷纲没有位置可以改')
+            if parsed.position != '' and parsed.position not in POSITIONS:
+                raise errors.InvalidInput(f'位置必须是空或这几个之一 {list(POSITIONS)}：{parsed.position!r}')
+        # exclude_none：PlanEdit 的 position 缺省是 None，默认 model_dump 会带上 'position': None；
+        # 图的 review 节点用 'position' in reply 判断是否更新，None 会把故事卡原有位置覆盖成 None 并让写盘失败。
+        return parsed.model_dump(exclude_none=True)

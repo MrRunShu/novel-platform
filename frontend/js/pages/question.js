@@ -5,7 +5,8 @@ import { worldSpec, backPanel } from "./world_parts.js";
 
 const summarize = (a) => [a.choices.join("、"), a.text.trim()].filter(Boolean).join("；");
 
-export function questionSpec(p, send) {
+// 世界观补完和章节规划用同一张问题卡；世界观专用的侧栏（回头改、剩下的你定）不能带进规划，所以卡本身抽出来共用。
+export function questionBody(p, send) {
   const qs = p.card.questions;
   const ans = Object.fromEntries(
     qs.map((q) => {
@@ -92,7 +93,11 @@ export function questionSpec(p, send) {
   }
   drawSummary();
   drawCard();
+  return { card, summary };
+}
 
+export function questionSpec(p, send) {
+  const { card, summary } = questionBody(p, send);
   return worldSpec(p, "问题卡", `回答「${p.title}」这一站的问题`, {
     metaExtra: ` · 本站第 ${p.round + 1} 轮（最多追问 2 轮）`,
     main: [card],

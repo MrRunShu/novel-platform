@@ -3,6 +3,8 @@
   novel.json      书名、创建时间
   设定/           每份设定一个 md（份数和文件名以 prompts/worldbuild_guide.json 的 docs 为准）
   正文/           每章一个 md，第一行是 "# 标题"
+  规划/卷01/      卷纲.md 是卷纲（自由文本）
+  规划/卷01/故事卡/  每张故事卡一个 <编号>.md，位置写在 front matter
   checkpoints.db  LangGraph 的断点（流程运行时的暂存，不是作品内容）
 
 这里只做 id 的输入校验，不做 Agent 沙盒（现在 Agent 没有文件/命令工具）。
@@ -12,12 +14,16 @@
 import json
 import os
 import re
+import secrets
 import sqlite3
 import tempfile
+import string
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+
+import frontmatter
 
 from novel_platform.errors import InvalidInput, NotFound
 
@@ -180,3 +186,120 @@ def last_chapter(root: Path, novel_id: str):
 def list_chapters(root: Path, novel_id: str) -> list[dict]:
     chapters = (get_chapter(root, novel_id, no) for no in _chapter_nos(root, novel_id))
     return [{'no': c['no'], 'title': c['title']} for c in chapters]
+
+
+# ---- 规划：规划/卷01/ 下一份卷纲 + 每张故事卡一个 md ----
+
+POSITIONS = ('开头', '卷中部', '卷末尾')
+_VOLUME = '卷01'  # 现在只有第一卷，但路径里先留这一层，以后加卷不用搬文件
+_CARD_ID = re.compile(r'[0-9a-z]{3,8}')  # 挡住 ../ 之类路径；编号只是名字，不代表顺序
+_CARD_ID_CHARS = string.ascii_lowercase + string.digits
+
+def _plan_dir(root: Path, novel_id: str) -> Path:
+    return _novel_dir(root, novel_id) / '规划' / _VOLUME
+
+def _cards_dir(root: Path, novel_id: str) -> Path:
+    return _plan_dir(root, novel_id) / '故事卡'
+
+def _check_card_id(card_id) -> None:
+    if not isinstance(card_id, str) or not _CARD_ID.fullmatch(card_id):
+        raise InvalidInput(f'非法的 card_id: {card_id!r}')
+
+def _card_path(root: Path, novel_id: str, card_id: str) -> Path:
+    _check_card_id(card_id)
+    return _cards_dir(root, novel_id) / f'{card_id}.md'
+
+def _check_card_fields(card_id: str, position: str, body: str) -> str:
+    """校验故事卡的各字段，返回去掉首尾空白的正文。"""
+    _check_card_id(card_id)
+    if position != '' and position not in POSITIONS:
+        raise InvalidInput(f'非法的位置: {position!r}')
+    if not isinstance(body, str) or not body.strip():
+        raise InvalidInput('故事卡内容不能为空')
+    return body.strip()
+
+def _card_text(position: str, body: str) -> str:
+    if not position:  # 没有位置就不写 front matter，文件就是正文
+        return body + '\n'
+    return frontmatter.dumps(frontmatter.Post(body, position=position)) + '\n'
+
+def card_title(body: str) -> str:
+    """正文第一个非空行去掉行首 # 和空白。标题的约定只在这一处定义，模型提示和前端列表都用它，别处不要各写一份。"""
+    for line in body.split('\n'):
+        line = line.strip()
+        if line:
+            return line.lstrip('#').lstrip()
+    return ''
+
+def _parse_card(card_id: str, text: str) -> dict:
+    """用户可能手改过文件：front matter 坏了就整个文件当正文，位置缺失或不认识当未指定。"""
+    try:
+        post = frontmatter.loads(text)
+        body, meta = post.content, post.metadata
+        if not isinstance(meta, dict):
+            raise ValueError
+    except Exception:
+        body, meta = text, {}
+    position = meta.get('position')
+    if position not in POSITIONS:
+        position = ''
+    body = body.strip()
+    return {'id': card_id, 'position': position, 'title': card_title(body), 'body': body}
+
+def read_outline(root: Path, novel_id: str) -> str:
+    path = _plan_dir(root, novel_id) / '卷纲.md'
+    return _read_text(path) if path.is_file() else ''
+
+def write_outline(root: Path, novel_id: str, text: str) -> None:
+    d = _plan_dir(root, novel_id)
+    if not isinstance(text, str) or not text.strip():
+        raise InvalidInput('卷纲不能为空')
+    d.mkdir(parents=True, exist_ok=True)
+    _write_text(d / '卷纲.md', text)
+
+def new_card_id(root: Path, novel_id: str) -> str:
+    d = _cards_dir(root, novel_id)
+    while True:
+        card_id = ''.join(secrets.choice(_CARD_ID_CHARS) for _ in range(3))
+        if not (d / f'{card_id}.md').exists():
+            return card_id
+
+def add_card(root: Path, novel_id: str, card_id: str, position: str, body: str) -> dict:
+    body = _check_card_fields(card_id, position, body)
+    path = _card_path(root, novel_id, card_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _write_text(path, _card_text(position, body), exclusive=True)
+    except FileExistsError as exc:
+        raise InvalidInput(f'故事卡 {card_id} 已存在') from exc
+    return {'id': card_id, 'position': position, 'title': card_title(body), 'body': body}
+
+def write_card(root: Path, novel_id: str, card_id: str, position: str, body: str) -> None:
+    body = _check_card_fields(card_id, position, body)
+    path = _card_path(root, novel_id, card_id)
+    if not path.is_file():
+        raise NotFound(f'故事卡 {card_id}')
+    _write_text(path, _card_text(position, body))
+
+def delete_card(root: Path, novel_id: str, card_id: str) -> None:
+    path = _card_path(root, novel_id, card_id)
+    if not path.is_file():
+        raise NotFound(f'故事卡 {card_id}')
+    path.unlink()
+
+def read_card(root: Path, novel_id: str, card_id: str) -> dict:
+    path = _card_path(root, novel_id, card_id)
+    if not path.is_file():
+        raise NotFound(f'故事卡 {card_id}')
+    return _parse_card(card_id, _read_text(path))
+
+def read_cards(root: Path, novel_id: str) -> list[dict]:
+    """按位置分组（开头、卷中部、卷末尾、未指定），同组内按编号排：组内先后没有含义，只为顺序稳定。"""
+    d = _cards_dir(root, novel_id)
+    if not d.is_dir():
+        return []
+    # 只认 ASCII 且形状合格的文件名：isascii 先挡住非 ASCII，再用正则
+    ids = [p.stem for p in d.glob('*.md') if p.is_file() and p.stem.isascii() and _CARD_ID.fullmatch(p.stem)]
+    cards = [read_card(root, novel_id, i) for i in ids]
+    rank = {pos: n for n, pos in enumerate(POSITIONS)}
+    return sorted(cards, key=lambda c: (rank.get(c['position'], len(POSITIONS)), c['id']))

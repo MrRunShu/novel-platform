@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.parsing import parse_card, parse_guide
+from novel_platform.parsing import parse_card, parse_guide, parse_outline, parse_plan_guide, parse_taskcard
 
 GUIDE_PATH = Path(__file__).resolve().parents[1] / 'src' / 'novel_platform' / 'prompts' / 'worldbuild_guide.json'
 
@@ -292,3 +292,156 @@ def test_guide_bad_card_is_invalid_input_not_agent_output_error():
     with pytest.raises(InvalidInput) as info:
         parse_guide(text)
     assert not isinstance(info.value, AgentOutputError)
+
+
+# ---- parse_plan_guide ----
+
+PLAN_GUIDE_PATH = GUIDE_PATH.with_name('plan_guide.json')
+
+
+def make_plan_guide():
+    def target(tid):
+        return {
+            'id': tid,
+            'title': tid,
+            'spec': '说明',
+            'questions': [make_question('q1')],
+            'required': ['q1'],
+        }
+
+    return {'targets': [target('outline'), target('card')]}
+
+
+def plan_text(mutate=None):
+    data = make_plan_guide()
+    if mutate:
+        mutate(data)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def test_plan_guide_real_file_passes():
+    guide = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding='utf-8'))
+    assert guide['max_rounds'] == 1
+    assert sorted(t['id'] for t in guide['targets']) == ['card', 'outline']
+
+
+def test_plan_guide_default_max_rounds_is_1():
+    assert parse_plan_guide(plan_text())['max_rounds'] == 1
+
+
+def test_plan_guide_explicit_max_rounds_kept():
+    assert parse_plan_guide(plan_text(lambda d: d.update(max_rounds=3)))['max_rounds'] == 3
+
+
+def _set_target(i, **kv):
+    return lambda d: d['targets'][i].update(kv)
+
+
+def _targets(*ids):
+    def mutate(d):
+        base = d['targets'][0]
+        d['targets'] = [{**base, 'id': i} for i in ids]
+
+    return mutate
+
+
+PLAN_BAD = {
+    'not_json': '{',
+    'missing_outline': plan_text(_targets('card')),
+    'missing_card': plan_text(_targets('outline')),
+    'duplicate_card': plan_text(_targets('outline', 'card', 'card')),
+    'third_id': plan_text(_targets('outline', 'card', 'extra')),
+    'wrong_ids': plan_text(_targets('outline', 'other')),
+    'no_targets': plan_text(_targets()),
+    'required_unknown': plan_text(_set_target(0, required=['nope'])),
+    'max_rounds_zero': plan_text(lambda d: d.update(max_rounds=0)),
+    'max_rounds_string': plan_text(lambda d: d.update(max_rounds='a')),
+    'spec_empty': plan_text(_set_target(1, spec='')),
+    'spec_blank': plan_text(_set_target(1, spec='  ')),
+    'duplicate_question_id': plan_text(_set_target(0, questions=[make_question('q1'), make_question('q1')])),
+}
+
+
+@pytest.mark.parametrize('text', list(PLAN_BAD.values()), ids=list(PLAN_BAD))
+def test_plan_guide_invalid_raises_invalid_input(text):
+    with pytest.raises(InvalidInput):
+        parse_plan_guide(text)
+
+
+def test_plan_guide_error_has_prefix():
+    with pytest.raises(InvalidInput, match='规划指导文件：'):
+        parse_plan_guide(PLAN_BAD['third_id'])
+
+
+def test_guide_required_not_in_questions_still_invalid_input():
+    # QuestionSet 基类抽出后，世界观步骤的校验不变
+    with pytest.raises(InvalidInput, match='required 里有不是本步问题的 id'):
+        parse_guide(guide_text(set_step(0, required=['nope'])))
+
+
+# ---- parse_outline ----
+
+
+def test_outline_normal():
+    assert parse_outline('# 第一卷\n\n主角出山') == {'body': '# 第一卷\n\n主角出山'}
+
+
+def test_outline_strips_surrounding_whitespace():
+    assert parse_outline('\n  正文内容  \n\n')['body'] == '正文内容'
+
+
+def test_outline_without_tags_is_fine():
+    assert parse_outline('没有任何标签的一段话')['body'] == '没有任何标签的一段话'
+
+
+@pytest.mark.parametrize('reply', ['', '   ', '\n\t\n'])
+def test_outline_empty_raises(reply):
+    with pytest.raises(AgentOutputError, match='卷纲回复是空的'):
+        parse_outline(reply)
+
+
+# ---- parse_taskcard ----
+
+
+def test_taskcard_with_position():
+    assert parse_taskcard('【建议位置】\n卷中部\n【故事卡】\n这一轮要打赢') == {
+        'position': '卷中部',
+        'body': '这一轮要打赢',
+    }
+
+
+def test_taskcard_position_unspecified_gives_empty():
+    assert parse_taskcard('【建议位置】不指定\n【故事卡】\n内容')['position'] == ''
+
+
+def test_taskcard_missing_position_tag_gives_empty():
+    assert parse_taskcard('【故事卡】\n内容') == {'position': '', 'body': '内容'}
+
+
+def test_taskcard_empty_position_gives_empty():
+    assert parse_taskcard('【建议位置】\n\n【故事卡】\n内容')['position'] == ''
+
+
+def test_taskcard_invalid_position_raises():
+    with pytest.raises(AgentOutputError, match='建议位置不合法'):
+        parse_taskcard('【建议位置】中间\n【故事卡】\n内容')
+
+
+def test_taskcard_missing_card_tag_raises():
+    with pytest.raises(AgentOutputError):
+        parse_taskcard('【建议位置】开头\n只有这些')
+
+
+def test_taskcard_empty_body_raises():
+    with pytest.raises(AgentOutputError):
+        parse_taskcard('【建议位置】开头\n【故事卡】\n  \n')
+
+
+def test_taskcard_multiline_body_kept():
+    body = '第一段\n\n- 要点一\n- 要点二\n\n第三段'
+    assert parse_taskcard(f'【建议位置】卷末尾\n【故事卡】\n{body}\n')['body'] == body
+
+
+@pytest.mark.parametrize('pos', ['开头', '卷中部', '卷末尾'])
+def test_taskcard_all_valid_positions(pos):
+    assert parse_taskcard(f'【建议位置】{pos}\n【故事卡】x')['position'] == pos

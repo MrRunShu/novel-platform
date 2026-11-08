@@ -5,6 +5,7 @@ import { btn } from "./ui.js";
 const NAV = [
   { key: "library", label: "设定库" },
   { key: "world", label: "世界观补完" },
+  { key: "plan", label: "章节规划" },
   { key: "chapters", label: "章节" },
 ];
 const navLabel = (key) => NAV.find((n) => n.key === key)?.label;
@@ -136,11 +137,11 @@ export function createView({ alive, novelId, nav }) {
     document.title = `${spec.phase} · 网文平台`;
   }
 
-  // 等模型期间禁用内容区的按钮；结束后只恢复自己禁用的那些
+  // 等模型期间禁用内容区的按钮和下拉框（位置 select 也会发请求）；结束后只恢复自己禁用的那些
   let locked = [];
   function lock(on) {
     if (on) {
-      locked = [...content.querySelectorAll("button")].filter((b) => !b.disabled && !notice.contains(b));
+      locked = [...content.querySelectorAll("button, select")].filter((b) => !b.disabled && !notice.contains(b));
       locked.forEach((b) => (b.disabled = true));
     } else {
       locked.forEach((b) => (b.disabled = false));

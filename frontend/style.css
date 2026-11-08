@@ -174,6 +174,7 @@ textarea.auto { overflow: hidden; resize: none; }
 .doclist .panel-title { padding: 8px 12px; }
 .doc-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px 32px; border-bottom: 1px solid var(--line); background: #F9FBF8; }
 .doc-name { font-size: 20px; }
+.doc-head select { width: auto; min-height: 44px; padding: 0 12px; }
 .doc-edit { padding: 24px 32px; }
 .empty { padding: 48px 32px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .empty p { font-size: 20px; font-weight: 700; }
@@ -214,3 +215,31 @@ textarea.auto { overflow: hidden; resize: none; }
   .content.solo { padding-top: 24px; }
   .err-card.large { padding: 20px; }
 }
+
+/* 章节规划：整卷一览 / 手写页 */
+.plan-banner { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; background: var(--soft); border: 1px solid var(--line); border-left: 6px solid var(--accent); border-radius: 16px; padding: 14px 24px; }
+.plan-banner .small { flex: 1 1 200px; }
+.plan-nobar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; background: var(--warn-bg); border: 1px dashed var(--warn-line); border-radius: 16px; padding: 24px; color: var(--warn-ink); }
+.plan-nobar-text { flex: 1 1 260px; display: flex; flex-direction: column; gap: 4px; }
+.plan-nobar-text strong { font-size: 18px; }
+.plan-h { font-size: 18px; }
+.plan-h.big { font-size: 22px; }
+.plan-brief { color: var(--muted); white-space: pre-line; }
+.plan-cards-head { gap: 16px; }
+.plan-grid { display: flex; flex-wrap: wrap; gap: 16px; background: #F9FBF8; border: 1px dashed var(--line); border-radius: 16px; padding: 16px; }
+.plan-card { flex: 1 1 200px; max-width: 240px; min-height: 92px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; padding: 12px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.plan-card:hover { border-color: var(--accent); }
+.plan-card.on { border: 2px solid var(--accent); background: var(--soft); padding: 11px 15px; }
+.plan-empty { background: #F9FBF8; border: 1px dashed var(--line); border-radius: 16px; padding: 48px 24px; text-align: center; color: var(--muted); }
+.plan-detail { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px 24px; display: flex; flex-direction: column; gap: 12px; }
+.plan-detail.editing { border: 2px solid var(--accent); padding: 19px 23px; }
+.plan-title { font-size: 22px; }
+.plan-body { padding: 0; }
+.plan-mock { pointer-events: none; user-select: none; }
+.plan-mock text { font-family: inherit; }
+.plan-mask { position: fixed; inset: 0; z-index: 10; background: rgba(36, 49, 42, .4); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.plan-dialog { width: 100%; max-width: 440px; background: var(--surface); border-radius: 16px; border-left: 6px solid var(--err); padding: 28px; display: flex; flex-direction: column; gap: 14px; }
+.plan-dlg-title { font-size: 20px; color: var(--err); }
+.plan-dlg-actions { justify-content: flex-end; }
+.btn.danger.plan-confirm { background: var(--err); border-color: var(--err); color: #fff; font-weight: 700; }
+.plan-detail select { width: auto; min-height: 44px; padding: 0 12px; }
