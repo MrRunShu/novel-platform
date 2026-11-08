@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from novel_platform import errors, storage
 from novel_platform.config import load_settings
-from novel_platform.llm import PROMPTS_DIR, deepseek
+from novel_platform.llm import PROMPTS_DIR, make_model
 from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 
@@ -216,10 +216,10 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     """测试时传入用假模型的 Service；运行时不传，按 .env 配置创建。"""
     if service is None:
         s = load_settings()
-        # 第一次用到时才创建模型：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；key 在启动时读入，补上 key 后需重启
+        # 第一次用到时才创建模型：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；provider 和 key 都在启动时读入，改了或补上后需重启
         guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
         plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: deepseek(s.deepseek_api_key, s.deepseek_model)), guide, plan_guide)
+        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: make_model(s)), guide, plan_guide)
 
     app = FastAPI(title="网文自动生成平台")
     app.state.service = service

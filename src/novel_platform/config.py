@@ -10,6 +10,9 @@ class Settings:
     data_dir: Path
     deepseek_api_key: str
     deepseek_model: str
+    llm_provider: str
+    google_api_key: str
+    google_model: str
 
 
 def load_settings() -> Settings:
@@ -18,4 +21,7 @@ def load_settings() -> Settings:
         data_dir=Path(os.getenv("DATA_DIR", "data/novels")),
         deepseek_api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
+        llm_provider=os.getenv("LLM_PROVIDER", "deepseek"),
+        google_api_key=os.getenv("GOOGLE_API_KEY", ""),
+        google_model=os.getenv("GOOGLE_MODEL", ""),  # 不替用户定型号：型号名会过期
     )
