@@ -341,8 +341,8 @@ def test_back_at_index_zero_is_rejected(tmp_path):
 # ---- 不同意：带意见重写 ----
 
 
-def test_object_redrafts_with_feedback_and_previous_draft(tmp_path):
-    svc, fake = make_world_service(tmp_path, [D1, draft_reply(总纲='总纲二稿'), draft_reply(总纲='总纲三稿')])
+def test_object_asks_followup_then_redrafts_with_feedback_and_previous_draft(tmp_path):
+    svc, fake = make_world_service(tmp_path, [D1, followup_done(), draft_reply(总纲='总纲二稿'), followup_done(), draft_reply(总纲='总纲三稿')])
     nid = new_novel(svc)
     svc.start_worldbuild(nid, 'detailed')
     svc.reply_worldbuild(nid, {'action': 'skip'})
@@ -350,15 +350,72 @@ def test_object_redrafts_with_feedback_and_previous_draft(tmp_path):
     r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '不要写成黑暗风格'})
 
     assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲二稿'}
-    msg = fake.calls[1][1]
+    ask_in = fake.calls[1][1]  # 先调追问模型：输入含意见和当前稿子
+    assert '## 作者的修改意见\n不要写成黑暗风格' in ask_in and '## 当前稿子' in ask_in and '总纲一稿' in ask_in
+    msg = fake.calls[2][1]
     assert '不要写成黑暗风格' in msg and '总纲一稿' in msg
     assert disk(tmp_path, nid)['总纲'] == ''  # 重写不写盘
 
     r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '再短一点'})  # 可以反复
     assert r['docs'] == {'总纲': '总纲三稿'}
-    msg = fake.calls[2][1]
+    msg = fake.calls[4][1]
     assert '再短一点' in msg and '总纲二稿' in msg
     assert disk(tmp_path, nid)['总纲'] == ''
+
+
+def test_followup_input_without_feedback_has_no_opinion_sections(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    assert '作者的修改意见' not in fake.calls[0][1] and '当前稿子' not in fake.calls[0][1]
+
+
+def test_object_with_card_asks_author_then_redrafts_with_the_answers(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1, followup_card('tone'), draft_reply(总纲='总纲二稿')])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '太黑暗了'})
+
+    assert r['kind'] == 'question' and r['opinion'] is True and r['card']['questions'][0]['id'] == 'tone'
+    assert r['round'] == 1
+    assert len(fake.calls) == 3 and disk(tmp_path, nid)['总纲'] == ''
+    r = svc.reply_worldbuild(nid, ans('tone', '轻松一点'))  # 答完直接重写，不再追问
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲二稿'}
+    draft_in = fake.calls[-1][1]
+    assert '轻松一点' in draft_in and '太黑暗了' in draft_in and '总纲一稿' in draft_in
+    assert len(fake.calls) == 4
+    svc.reply_worldbuild(nid, APPROVE)
+    assert disk(tmp_path, nid)['总纲'] == '总纲二稿'
+
+
+def test_object_ignores_followup_round_cap(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_card('a'), followup_card('b'), D1, followup_card('c'), draft_reply(总纲='总纲二稿')])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+    svc.reply_worldbuild(nid, ans('a'))
+    r = svc.reply_worldbuild(nid, ans('b'))  # 追问已满 2 轮
+    assert r['kind'] == 'step_review'
+
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '改'})
+
+    assert r['kind'] == 'question' and r['card']['questions'][0]['id'] == 'c' and r['round'] == 3
+
+
+def test_object_error_pauses_and_retry_goes_back_to_the_followup(tmp_path):
+    svc, fake = make_world_service(tmp_path, [followup_done(), D1, BAD, BAD, followup_done(), draft_reply(总纲='总纲二稿')])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'detailed')
+    svc.reply_worldbuild(nid, ANSWER['s1'])
+
+    assert svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '改'})['kind'] == 'error'
+    r = svc.reply_worldbuild(nid, RETRY)
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲二稿'}
+    assert '改' in fake.calls[-1][1] and '总纲一稿' in fake.calls[-1][1]
 
 
 # ---- final：确认 / 重做某一步 ----
@@ -818,6 +875,7 @@ STEPS = [{'id': 's1', 'title': '故事核'}, {'id': 's2', 'title': '主角'}, {'
 TITLES = {'s1': '故事核', 's2': '主角', 's3': '收束'}
 GOTO_S1 = {'action': 'goto', 'step': 's1'}
 CANCEL = {'action': 'cancel'}
+NEXT = {'action': 'next'}
 
 
 def save(**docs):
@@ -945,7 +1003,7 @@ def test_back_round_at_round_zero_on_question_is_rejected(tmp_path):
 
 def test_back_round_after_object_does_not_carry_old_feedback_or_draft(tmp_path):
     svc, fake, nid, _ = at_question(tmp_path, 's1', extra=[
-        followup_done(), D1, draft_reply(总纲='总纲二稿'), followup_done(), draft_reply(总纲='总纲三稿'),
+        followup_done(), D1, followup_done(), draft_reply(总纲='总纲二稿'), followup_done(), draft_reply(总纲='总纲三稿'),
     ])
     svc.reply_worldbuild(nid, ANSWER['s1'])
     svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '不要写成黑暗风格'})
@@ -991,64 +1049,188 @@ def test_goto_from_final_reads_disk(tmp_path):
     assert r['kind'] == 'step_edit' and r['docs'] == {'主角卡': '主角终稿'}
 
 
-# ---- save ----
+# ---- 跳回页的出口：都回到跳走前的页面，不清空、不重问 ----
 
 
-def test_save_then_walk_to_final_costs_only_the_final_review_call(tmp_path):
-    svc, fake, nid = quick_to_final(tmp_path, extra=[review_reply()])
-    assert len(fake.calls) == 4
+def test_save_from_final_writes_and_returns_to_final_without_model_calls(tmp_path):
+    svc, fake, nid = quick_to_final(tmp_path)
+    before = svc.pending_worldbuild(nid)
     svc.reply_worldbuild(nid, GOTO_S1)
 
     r = svc.reply_worldbuild(nid, save(总纲='改后总纲'))
 
-    assert disk(tmp_path, nid)['总纲'] == '改后总纲'
-    assert r['kind'] == 'step_review' and r['step'] == 's2' and r['docs'] == {'主角卡': '主角终稿'}
-    assert len(fake.calls) == 4
-    r = svc.reply_worldbuild(nid, APPROVE)  # 同意已有稿子，不调模型
-    assert r['kind'] == 'step_review' and r['step'] == 's3'
-    assert r['docs'] == {'总纲': '改后总纲', '主角卡': '主角终稿'}
-    assert len(fake.calls) == 4
-    r = svc.reply_worldbuild(nid, APPROVE)
-    assert r['kind'] == 'final'
-    assert len(fake.calls) == 5  # 只多了最后的通读
-    assert disk(tmp_path, nid) == {'总纲': '改后总纲', '主角卡': '主角终稿'}
+    assert r == before and disk(tmp_path, nid)['总纲'] == '改后总纲'
+    assert len(fake.calls) == 4  # 不重新通读，中间的站也不再审阅
     assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
 
 
-def test_quick_walk_object_redrafts_back_to_review_with_disk_original(tmp_path):
-    svc, fake, nid = quick_to_final(tmp_path, extra=[draft_reply(主角卡='主角改稿'), review_reply()])
+def question_with_second_round(tmp_path, extra=()):
+    """s3 的第 2 轮追问卡（已答过第 1 轮）：跳走前的进行状态里有 answers / cards / card / round。"""
+    svc, fake, nid, _ = at_question(tmp_path, 's3', extra=[followup_card('more'), followup_card('again'), *extra])
+    svc.reply_worldbuild(nid, ans('cost', '旧答案'))
+    r = svc.reply_worldbuild(nid, ans('more', '第一轮追问的答案'))
+    assert r['kind'] == 'question' and r['round'] == 2
+    return svc, fake, nid, r
+
+
+def state_of(svc, nid):
+    with svc._flow(nid, svc._world_thread(nid), svc._world_build(nid)) as (graph, _, cfg):
+        return graph.get_state(cfg).values
+
+
+PARKED_KEYS = ('answers', 'cards', 'card', 'round', 'rounds', 'draft', 'feedback', 'suggestions', 'step')
+
+
+@pytest.mark.parametrize('exit_action', ['save', 'cancel', 'next-next'])
+def test_every_exit_from_step_edit_returns_to_the_second_round_card_untouched(tmp_path, exit_action):
+    svc, fake, nid, before = question_with_second_round(tmp_path)
+    parked = {k: state_of(svc, nid)[k] for k in PARKED_KEYS}
+    calls = len(fake.calls)
+    assert svc.reply_worldbuild(nid, GOTO_S1)['kind'] == 'step_edit'
+
+    if exit_action == 'save':
+        r = svc.reply_worldbuild(nid, save(总纲='改后总纲'))
+        assert disk(tmp_path, nid)['总纲'] == '改后总纲'
+    elif exit_action == 'cancel':
+        r = svc.reply_worldbuild(nid, CANCEL)
+    else:  # 看下一站（s2）再看下一站（就是跳走前的 s3）
+        r = svc.reply_worldbuild(nid, NEXT)
+        assert r['kind'] == 'step_edit' and r['step'] == 's2'
+        r = svc.reply_worldbuild(nid, NEXT)
+
+    assert r == before and r['round'] == 2
+    assert {k: state_of(svc, nid)[k] for k in PARKED_KEYS} == parked
+    assert state_of(svc, nid)['parked'] is None
+    assert len(fake.calls) == calls  # 不重问、不调模型
+
+
+def test_next_flips_through_stations_and_keeps_edits_per_station(tmp_path):
+    svc, _, nid, before = question_with_second_round(tmp_path)
     svc.reply_worldbuild(nid, GOTO_S1)
-    svc.reply_worldbuild(nid, save(总纲='改后总纲'))
+    r = svc.reply_worldbuild(nid, NEXT)
+    assert r['kind'] == 'step_edit' and r['step'] == 's2' and r['index'] == 1 and r['current'] == 2
+    assert r['docs'] == {'主角卡': '主角一稿'} and r['away'] is True
 
-    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '换个性格'})
+    r = svc.reply_worldbuild(nid, save(主角卡='改后主角'))
 
-    assert r['kind'] == 'step_review' and r['step'] == 's2' and r['docs'] == {'主角卡': '主角改稿'}
-    assert disk(tmp_path, nid)['主角卡'] == '主角终稿'  # 没同意之前不写盘
-    draft_in = fake.calls[-1][1]
-    assert '你上一版的稿子' in draft_in and '【主角卡】\n主角终稿' in draft_in  # 重写时带着磁盘上的原稿
-    svc.reply_worldbuild(nid, APPROVE)
-    assert disk(tmp_path, nid)['主角卡'] == '主角改稿'
-    svc.reply_worldbuild(nid, APPROVE)
-    assert svc.pending_worldbuild(nid)['kind'] == 'final'
+    assert r == before and disk(tmp_path, nid)['主角卡'] == '改后主角'
 
 
-def test_save_returning_to_in_progress_step_restarts_it_from_fixed_card(tmp_path):
-    svc, fake, nid, _ = at_question(tmp_path, 's3', extra=[followup_card('more'), followup_done(), D3])
-    r = svc.reply_worldbuild(nid, ans('cost', '旧答案'))
-    assert r['kind'] == 'question' and r['card']['questions'][0]['id'] == 'more'
+def test_object_on_step_edit_then_approve_returns_to_origin_with_state_intact(tmp_path):
+    svc, fake, nid, before = question_with_second_round(
+        tmp_path, extra=[followup_done(), draft_reply(总纲='模型改稿')])
+    parked = {k: state_of(svc, nid)[k] for k in PARKED_KEYS}
     svc.reply_worldbuild(nid, GOTO_S1)
-    svc.reply_worldbuild(nid, save(总纲='改后总纲'))
-    r = svc.reply_worldbuild(nid, APPROVE)  # s2 只审阅
     calls = len(fake.calls)
 
-    assert r['kind'] == 'question' and r['step'] == 's3' and r['round'] == 0
-    assert [q['id'] for q in r['card']['questions']] == ['cost']  # 固定卡
-    assert r['answers'] == {}  # 原有的答案被清空
-    assert len(fake.calls) == calls  # 不调追问模型
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '节奏再快一点', 'docs': {'总纲': '作者编辑后的总纲'}})
 
-    svc.reply_worldbuild(nid, ans('cost', '新答案'))
-    draft_in = fake.calls[-1][1]
-    assert '新答案' in draft_in and '旧答案' not in draft_in
+    assert r['kind'] == 'step_review' and r['step'] == 's1' and r['docs'] == {'总纲': '模型改稿'}
+    assert r['away'] is True and r['current'] == 2
+    assert len(fake.calls) == calls + 2  # 追问 + 重写
+    ask_in, draft_in = fake.calls[-2][1], fake.calls[-1][1]
+    assert '节奏再快一点' in ask_in and '作者编辑后的总纲' in ask_in
+    assert '你上一版的稿子' in draft_in and '【总纲】\n作者编辑后的总纲' in draft_in and '节奏再快一点' in draft_in
+    assert disk(tmp_path, nid)['总纲'] == '总纲一稿'  # 同意之前磁盘不变
+
+    r = svc.reply_worldbuild(nid, APPROVE)
+
+    assert disk(tmp_path, nid)['总纲'] == '模型改稿'
+    assert r == before  # 回到跳走前的第 2 轮问题卡
+    assert {k: state_of(svc, nid)[k] for k in PARKED_KEYS} == parked
+    assert len(fake.calls) == calls + 2
+
+
+def test_step_edit_object_with_card_answers_then_returns_home(tmp_path):
+    svc, fake, nid, before = question_with_second_round(
+        tmp_path, extra=[followup_card('tone'), draft_reply(总纲='模型改稿')])
+    parked = {k: state_of(svc, nid)[k] for k in PARKED_KEYS}
+    svc.reply_worldbuild(nid, GOTO_S1)
+
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '换个调子', 'docs': {'总纲': '总纲一稿'}})
+    assert r['kind'] == 'question' and r['step'] == 's1' and r['opinion'] and r['away']
+    r = svc.reply_worldbuild(nid, ans('tone', '幽默'))
+    assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '模型改稿'}
+    assert '幽默' in fake.calls[-1][1]
+    r = svc.reply_worldbuild(nid, APPROVE)
+
+    now = state_of(svc, nid)
+    assert r == before
+    assert {k: now[k] for k in PARKED_KEYS if k not in ('answers', 'cards')} == {k: v for k, v in parked.items() if k not in ('answers', 'cards')}
+    assert now['answers']['s3'] == parked['answers']['s3'] and now['cards']['s3'] == parked['cards']['s3']  # 跳走前那一站的问答不动
+    assert now['answers']['s1'][-1]['answer'] == '幽默'  # 意见卡的问答留在被改的那一站
+
+
+def test_step_edit_object_in_quick_mode_still_reviews_before_writing(tmp_path):
+    svc, fake, nid = quick_to_final(tmp_path, extra=[followup_done(), draft_reply(主角卡='主角改稿')])
+    svc.reply_worldbuild(nid, {'action': 'goto', 'step': 's2'})
+
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '换个性格', 'docs': {'主角卡': '主角终稿'}})
+
+    assert r['kind'] == 'step_review' and r['docs'] == {'主角卡': '主角改稿'}
+    assert disk(tmp_path, nid)['主角卡'] == '主角终稿'
+    assert svc.reply_worldbuild(nid, APPROVE)['kind'] == 'final'
+    assert disk(tmp_path, nid)['主角卡'] == '主角改稿'
+
+
+def test_return_from_step_edit_to_review_keeps_unsaved_draft(tmp_path):
+    svc, _, nid, _ = at_question(tmp_path, 's2', extra=[followup_done(), D2])
+    before = svc.reply_worldbuild(nid, ANSWER['s2'])
+    svc.reply_worldbuild(nid, GOTO_S1)
+    svc.reply_worldbuild(nid, save(总纲='改后总纲'))
+
+    r = svc.pending_worldbuild(nid)
+
+    assert r == before and r['docs'] == {'主角卡': '主角一稿'}
+    assert disk(tmp_path, nid)['主角卡'] == ''  # 跳走前那一站的稿子仍未写盘
+    assert svc.reply_worldbuild(nid, APPROVE)['step'] == 's3'
+
+
+def test_review_object_with_feedback_survives_goto_and_return(tmp_path):
+    svc, fake, nid, _ = at_question(tmp_path, 's2', extra=[followup_done(), D2, followup_card('tone')])
+    svc.reply_worldbuild(nid, ANSWER['s2'])
+    before = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '反派脸谱化'})
+    assert before['kind'] == 'question' and before['opinion']
+    svc.reply_worldbuild(nid, GOTO_S1)
+
+    r = svc.reply_worldbuild(nid, CANCEL)
+
+    assert r == before  # 走到一半的意见卡原样回来
+    assert state_of(svc, nid)['feedback'] == '反派脸谱化'
+
+
+@pytest.mark.parametrize('action', [
+    {'action': 'goto', 'step': 's1'}, {'action': 'back'}, {'action': 'back_round'}, {'action': 'rest_auto'},
+])
+def test_blocked_replies_while_away_are_rejected(tmp_path, action):
+    svc, _, nid, _ = question_with_second_round(tmp_path, extra=[followup_card('tone')])
+    svc.reply_worldbuild(nid, GOTO_S1)
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '改', 'docs': {'总纲': '总纲一稿'}})
+    assert r['kind'] == 'question' and r['away']
+
+    with pytest.raises(InvalidInput):
+        svc.reply_worldbuild(nid, action)
+    assert svc.pending_worldbuild(nid) == r
+
+
+def test_step_edit_object_docs_keys_must_match(check):
+    with pytest.raises(InvalidInput):
+        check({'action': 'object', 'feedback': '改', 'docs': {'总纲': 'x'}}, payload('step_edit'))
+    docs = {'总纲': 'x', '主角卡': 'y'}
+    assert check({'action': 'object', 'feedback': '改', 'docs': docs}, payload('step_edit'))['docs'] == docs
+
+
+def test_next_is_only_for_step_edit(check):
+    assert check({'action': 'next'}, payload('step_edit')) == {'action': 'next'}
+    with pytest.raises(InvalidInput):
+        check({'action': 'next'}, payload('step_review'))
+
+
+def test_step_edit_object_needs_feedback_and_docs(check):
+    for bad in ({'action': 'object', 'docs': {'总纲': 'x', '主角卡': 'y'}}, {'action': 'object', 'feedback': '改'},
+                {'action': 'object', 'feedback': ' ', 'docs': {'总纲': 'x', '主角卡': 'y'}}):
+        with pytest.raises(InvalidInput):
+            check(bad, payload('step_edit'))
 
 
 # ---- cancel ----
@@ -1094,17 +1276,13 @@ def test_cancel_from_final_returns_to_final(tmp_path):
     assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
 
 
-# ---- walk 标志要在 redo / 新一轮时重置 ----
+# ---- 跳回改完以后，redo / 新一轮都和没跳过一样 ----
 
 
-def test_redo_after_goto_walk_runs_like_a_fresh_pass(tmp_path):
-    svc, fake, nid = quick_to_final(tmp_path, extra=[
-        review_reply(), followup_done(), draft_reply(总纲='总纲重做稿'),
-    ])
+def test_redo_after_goto_and_save_runs_like_a_fresh_pass(tmp_path):
+    svc, fake, nid = quick_to_final(tmp_path, extra=[followup_done(), draft_reply(总纲='总纲重做稿')])
     svc.reply_worldbuild(nid, GOTO_S1)
     svc.reply_worldbuild(nid, save(总纲='改后总纲'))
-    svc.reply_worldbuild(nid, APPROVE)
-    assert svc.reply_worldbuild(nid, APPROVE)['kind'] == 'final'
 
     r = svc.reply_worldbuild(nid, {'action': 'redo', 'step': 's1'})
     assert r['kind'] == 'question' and r['step'] == 's1'
@@ -1112,18 +1290,13 @@ def test_redo_after_goto_walk_runs_like_a_fresh_pass(tmp_path):
     assert r['kind'] == 'step_review' and r['docs'] == {'总纲': '总纲重做稿'}
     r = svc.reply_worldbuild(nid, APPROVE)
 
-    # 重做之后接着走后面的步骤是详细模式的问答，而不是只审阅磁盘上的稿子
-    assert r['kind'] == 'question' and r['step'] == 's2'
+    assert r['kind'] == 'question' and r['step'] == 's2'  # 接着走后面的站是详细模式的问答
 
 
-def test_new_worldbuild_after_goto_walk_confirm_runs_like_a_fresh_pass(tmp_path):
-    svc, fake, nid = quick_to_final(tmp_path, extra=[
-        review_reply(), followup_done(), D1, followup_done(), D2,
-    ])
+def test_new_worldbuild_after_goto_and_confirm_runs_like_a_fresh_pass(tmp_path):
+    svc, fake, nid = quick_to_final(tmp_path, extra=[followup_done(), D1, followup_done(), D2])
     svc.reply_worldbuild(nid, GOTO_S1)
     svc.reply_worldbuild(nid, save(总纲='改后总纲'))
-    svc.reply_worldbuild(nid, APPROVE)
-    svc.reply_worldbuild(nid, APPROVE)
     assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
 
     r = svc.start_worldbuild(nid, 'detailed')
@@ -1135,7 +1308,7 @@ def test_new_worldbuild_after_goto_walk_confirm_runs_like_a_fresh_pass(tmp_path)
 
 # ---- 老断点：状态里没有第 2 轮新增的字段 ----
 
-NEW_FIELDS = {'round', 'cards', 'walk', 'return_node', 'return_step'}
+NEW_FIELDS = {'round', 'cards', 'return_node', 'return_step', 'parked'}
 
 
 def start_legacy(svc, nid):
@@ -1166,3 +1339,122 @@ def test_legacy_state_followup_card_does_not_crash(tmp_path):
     r = svc.reply_worldbuild(nid, ANSWER['s1'])
     assert r['kind'] == 'question' and r['card']['questions'][0]['id'] == 'more'
     assert svc.reply_worldbuild(nid, ans('more'))['kind'] == 'step_review'
+
+
+# ---- 通读问题跳回：focus_issue ----
+
+
+def test_goto_from_final_with_issue_shows_it_in_step_edit(tmp_path):
+    issue = {'doc': '总纲', 'problem': '和主角卡矛盾', 'quote': '总纲终稿'}
+    svc, _ = make_world_service(tmp_path, [D1, D2, D3, review_reply([issue])])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'quick', '')
+
+    r = svc.reply_worldbuild(nid, {'action': 'goto', 'step': 's1', 'issue': 0})
+
+    assert r['kind'] == 'step_edit' and r['issue'] == {**issue, 'step': 's1'}
+
+
+def test_goto_without_issue_has_no_issue_in_step_edit(tmp_path):
+    svc, _, nid = quick_to_final(tmp_path)
+    assert svc.reply_worldbuild(nid, {'action': 'goto', 'step': 's2'})['issue'] is None
+
+
+def test_check_goto_issue_must_exist_on_final(check):
+    final = payload('final', current=3, issues=[{'doc': '总纲', 'step': 's1'}])
+    assert check({'action': 'goto', 'step': 's1', 'issue': 0}, final)['issue'] == 0
+    for bad_reply, bad_payload in [
+        ({'action': 'goto', 'step': 's1', 'issue': 1}, final),
+        ({'action': 'goto', 'step': 's1', 'issue': -1}, final),
+        ({'action': 'goto', 'step': 's2', 'issue': 0}, final),  # 问题属于 s1，不能拿去跳 s2
+        ({'action': 'goto', 'step': 's1', 'issue': 0}, payload('step_review', current=1)),
+    ]:
+        with pytest.raises(InvalidInput):
+            check(bad_reply, bad_payload)
+
+
+def test_issue_does_not_stick_after_cancel_and_later_goto(tmp_path):
+    issue = {'doc': '总纲', 'problem': '矛盾', 'quote': '总纲终稿'}
+    svc, _ = make_world_service(tmp_path, [D1, D2, D3, review_reply([issue])])
+    nid = new_novel(svc)
+    svc.start_worldbuild(nid, 'quick', '')
+    assert svc.reply_worldbuild(nid, {'action': 'goto', 'step': 's1', 'issue': 0})['issue'] is not None
+    assert svc.reply_worldbuild(nid, {'action': 'cancel'})['kind'] == 'final'
+
+    assert svc.reply_worldbuild(nid, {'action': 'goto', 'step': 's2'})['issue'] is None
+
+
+# ---- 意见流程：不许 rest_auto；跳回期间可放弃修改 ----
+
+
+def test_rest_auto_on_opinion_card_is_rejected(tmp_path):
+    svc, _, nid, _ = at_question(tmp_path, 's2', extra=[followup_done(), D2, followup_card('tone')])
+    svc.reply_worldbuild(nid, ANSWER['s2'])
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '反派脸谱化'})
+    assert r['kind'] == 'question' and r['opinion'] and not r['away']
+
+    with pytest.raises(InvalidInput):
+        svc.reply_worldbuild(nid, {'action': 'rest_auto'})
+    assert svc.pending_worldbuild(nid) == r
+
+
+def test_cancel_outside_away_is_rejected(check):
+    with pytest.raises(InvalidInput):
+        check(CANCEL, payload('step_review', away=False))
+
+
+FLOW_KEYS = PARKED_KEYS + ('mode', 'decision')
+
+
+def abandon_from(tmp_path, kind):
+    """s3 第 2 轮卡跳去 s1 改，走到 kind（step_review 或意见卡 question）后放弃：回到原卡，状态和磁盘逐字段不变。"""
+    extra = [followup_card('tone'), draft_reply(总纲='模型改稿')] if kind == 'question' else [followup_done(), draft_reply(总纲='模型改稿')]
+    svc, fake, nid, before = question_with_second_round(tmp_path, extra=extra)
+    state = {k: state_of(svc, nid)[k] for k in PARKED_KEYS}
+    files = disk(tmp_path, nid)
+    svc.reply_worldbuild(nid, GOTO_S1)
+    r = svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '节奏再快一点', 'docs': {'总纲': '总纲一稿'}})
+    assert r['kind'] == kind and r['away']
+    calls = len(fake.calls)
+
+    assert svc.reply_worldbuild(nid, CANCEL) == before
+
+    now = state_of(svc, nid)
+    assert {k: now[k] for k in PARKED_KEYS} == state
+    assert now['parked'] is None and disk(tmp_path, nid) == files
+    assert len(fake.calls) == calls
+
+
+def test_abandon_from_away_review_restores_everything(tmp_path):
+    abandon_from(tmp_path, 'step_review')
+
+
+def test_abandon_from_away_opinion_card_restores_everything(tmp_path):
+    abandon_from(tmp_path, 'question')
+
+
+def test_abandon_drops_answers_and_cards_added_by_the_opinion_round(tmp_path):
+    svc, _, nid, before = question_with_second_round(tmp_path, extra=[followup_card('tone'), draft_reply(总纲='模型改稿')])
+    svc.reply_worldbuild(nid, GOTO_S1)
+    svc.reply_worldbuild(nid, {'action': 'object', 'feedback': '换个调子', 'docs': {'总纲': '总纲一稿'}})
+    r = svc.reply_worldbuild(nid, ans('tone', '幽默'))
+    assert r['kind'] == 'step_review'
+    assert state_of(svc, nid)['answers']['s1'][-1]['answer'] == '幽默'
+
+    assert svc.reply_worldbuild(nid, CANCEL) == before
+
+    assert not any(rec.get('answer') == '幽默' for rec in state_of(svc, nid)['answers'].get('s1', []))
+    assert len(state_of(svc, nid)['cards'].get('s1', [])) <= 1
+
+
+def test_come_home_without_parked_does_not_crash(tmp_path):
+    svc, _, nid, before = question_with_second_round(tmp_path)
+    svc.reply_worldbuild(nid, GOTO_S1)
+    with svc._flow(nid, svc._world_thread(nid), svc._world_build(nid)) as (graph, _, cfg):
+        # 模拟旧版 step_edit 的断点：没有 parked，已决定放弃
+        graph.update_state(cfg, {'parked': None, 'decision': CANCEL}, as_node='step_edit')
+        graph.invoke(None, cfg)
+
+    r = svc.pending_worldbuild(nid)
+
+    assert r['kind'] == 'question' and r['step'] == before['step']

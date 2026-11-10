@@ -1,7 +1,7 @@
 // 整卷一览：卷纲 + 故事卡工作台。数据以服务器为准，每次改动后重新取一遍。
 import { api, novelPath } from "../api.js";
 import { el, fill, mdBox, textarea } from "../dom.js";
-import { btn, panel, note, inlineError, showInline } from "../ui.js";
+import { btn, panel, note, inlineError, showInline, confirmDialog } from "../ui.js";
 import { POSITIONS } from "./plan_parts.js";
 
 // 概念图 17 左侧的「正文」章节链。拖拽成章、审阅都还没做，所以这里只是静态示意，
@@ -211,41 +211,15 @@ export async function planBoardPage({ id, view, go }) {
 
   // ---- 删除确认框 ----
   function askDelete(c) {
-    const opener = document.activeElement;
-    const close = () => {
-      dialog?.remove();
-      dialog = null;
-      if (opener?.isConnected) opener.focus();
-    };
-    const cancel = btn("取消", { onclick: close });
-    const confirm = btn("确认删除", {
-      kind: "danger",
-      cls: "plan-confirm",
-      onclick: () => {
-        close();
+    dialog = confirmDialog(view.root, {
+      title: `删除故事卡 ${c.id}？`,
+      text: `「${cardTitle(c)}」会被永久删除，不能恢复。`,
+      onConfirm: () => {
         selected = null;
         editing = false;
         mutate(() => api("DELETE", `${base}/cards/${encodeURIComponent(c.id)}`));
       },
     });
-    const box = el(
-      "div",
-      { class: "plan-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "plan-dlg-title" },
-      el("strong", { id: "plan-dlg-title", class: "plan-dlg-title" }, `删除故事卡 ${c.id}？`),
-      el("span", { class: "small" }, `「${cardTitle(c)}」会被永久删除，不能恢复。`),
-      el("div", { class: "actions plan-dlg-actions" }, cancel, confirm)
-    );
-    dialog = el("div", { class: "plan-mask", onclick: (ev) => ev.target === dialog && close() }, box);
-    // Esc 关闭；Tab 只在框内的两个按钮之间转
-    box.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") return close();
-      if (ev.key !== "Tab") return;
-      const [first, last] = [cancel, confirm];
-      if (ev.shiftKey && document.activeElement === first) (ev.preventDefault(), last.focus());
-      else if (!ev.shiftKey && document.activeElement === last) (ev.preventDefault(), first.focus());
-    });
-    view.root.append(dialog);
-    cancel.focus();
   }
 
   function draw() {

@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.parsing import parse_docs, parse_followup, parse_issues
-from novel_platform.world_replies import PLAN_REPLY
+from novel_platform.world_replies import PLAN_REPLY, STEP_EDIT_REPLY
 
 
 # ---- 构造函数 ----
@@ -369,3 +369,15 @@ def test_plan_reply_rejects_world_only_actions(reply):
 def test_plan_reply_rejects_bad_shape(reply):
     with pytest.raises(ValidationError):
         PLAN_REPLY.validate_python(reply)
+
+
+@pytest.mark.parametrize('reply', [{'action': 'object', 'docs': {'a': 'x'}}, {'action': 'object', 'feedback': '改'}, {'action': 'object', 'feedback': '', 'docs': {}}])
+def test_step_edit_object_requires_feedback_and_docs(reply):
+    with pytest.raises(ValidationError):
+        STEP_EDIT_REPLY.validate_python(reply)
+
+
+def test_step_next_takes_no_fields():
+    assert STEP_EDIT_REPLY.validate_python({'action': 'next'}).action == 'next'
+    with pytest.raises(ValidationError):
+        STEP_EDIT_REPLY.validate_python({'action': 'next', 'x': 1})

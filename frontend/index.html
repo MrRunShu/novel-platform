@@ -9,11 +9,42 @@
   <!-- 字体样式表默认阻塞渲染；先当 print 加载，到了再切成 all -->
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <noscript><link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet"></noscript>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=2">
+  <!-- 浏览器缓存里可能留着旧版本的模块，且同一个网址会一直被用下去；入口页每次都会重新验证，
+       所以在这里给每个模块换一个没被缓存过的网址，新旧模块就不会混在一起。以后改了模块不用动这里：
+       服务器对前端文件发 no-cache，同一个网址每次也会先验证。只有在要强制作废旧缓存时才把 v 加一。 -->
+  <script type="importmap">
+  {
+    "imports": {
+      "/js/api.js": "/js/api.js?v=2",
+      "/js/dom.js": "/js/dom.js?v=2",
+      "/js/layout.js": "/js/layout.js?v=2",
+      "/js/ui.js": "/js/ui.js?v=2",
+      "/js/pages/chapters.js": "/js/pages/chapters.js?v=2",
+      "/js/pages/edit.js": "/js/pages/edit.js?v=2",
+      "/js/pages/error.js": "/js/pages/error.js?v=2",
+      "/js/pages/final.js": "/js/pages/final.js?v=2",
+      "/js/pages/library.js": "/js/pages/library.js?v=2",
+      "/js/pages/novels.js": "/js/pages/novels.js?v=2",
+      "/js/pages/plan.js": "/js/pages/plan.js?v=2",
+      "/js/pages/plan_board.js": "/js/pages/plan_board.js?v=2",
+      "/js/pages/plan_error.js": "/js/pages/plan_error.js?v=2",
+      "/js/pages/plan_parts.js": "/js/pages/plan_parts.js?v=2",
+      "/js/pages/plan_question.js": "/js/pages/plan_question.js?v=2",
+      "/js/pages/plan_review.js": "/js/pages/plan_review.js?v=2",
+      "/js/pages/plan_write.js": "/js/pages/plan_write.js?v=2",
+      "/js/pages/question.js": "/js/pages/question.js?v=2",
+      "/js/pages/review.js": "/js/pages/review.js?v=2",
+      "/js/pages/start.js": "/js/pages/start.js?v=2",
+      "/js/pages/world.js": "/js/pages/world.js?v=2",
+      "/js/pages/world_parts.js": "/js/pages/world_parts.js?v=2"
+    }
+  }
+  </script>
 </head>
 <body>
   <div id="app"></div>
   <noscript>需要启用 JavaScript 才能使用。</noscript>
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js?v=2"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 // 问题卡：一次一题；答案存在这个闭包里，上一题/下一题不丢。
 import { el, fill, textarea } from "../dom.js";
 import { btn, panel, note } from "../ui.js";
-import { worldSpec, backPanel } from "./world_parts.js";
+import { worldSpec, backPanel, abandonPanel } from "./world_parts.js";
 
 const summarize = (a) => [a.choices.join("、"), a.text.trim()].filter(Boolean).join("；");
 
@@ -99,16 +99,20 @@ export function questionBody(p, send) {
 export function questionSpec(p, send) {
   const { card, summary } = questionBody(p, send);
   return worldSpec(p, "问题卡", `回答「${p.title}」这一站的问题`, {
-    metaExtra: ` · 本站第 ${p.round + 1} 轮（最多追问 2 轮）`,
+    metaExtra: p.opinion ? " · 针对你的修改意见" : ` · 本站第 ${p.round + 1} 轮（最多追问 2 轮）`,
     main: [card],
     side: [
       summary,
-      backPanel(p, send, p.round > 0),
-      panel(
-        { title: "不想一题题答？", cls: "warn" },
-        note("点下面，AI 替你补完剩下的所有站，最后给你通读一遍。"),
-        btn("剩下的你定", { kind: "warn", onclick: () => send({ action: "rest_auto" }) })
-      ),
+      // 跳回改某一站期间只回答这张意见卡；回头、剩下的你定都会打乱跳走前那一站的停放状态
+      !p.away && backPanel(p, send, p.round > 0, p.index > 0),
+      !p.away &&
+        !p.opinion &&
+        panel(
+          { title: "不想一题题答？", cls: "warn" },
+          note("点下面，AI 替你补完剩下的所有站，最后给你通读一遍。"),
+          btn("剩下的你定", { kind: "warn", onclick: () => send({ action: "rest_auto" }) })
+        ),
+      p.away && abandonPanel(send),
     ],
   });
 }

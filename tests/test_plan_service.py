@@ -22,7 +22,7 @@ def first_card_ids(target):
 # ---- start_plan ----
 
 
-@pytest.mark.parametrize('target, count', [('outline', 1), ('card', 2)])
+@pytest.mark.parametrize('target, count', [('outline', 3), ('card', 2)])
 def test_start_plan_returns_first_card_without_model(tmp_path, target, count):
     svc, fake = make_service(tmp_path, [])
     nid = new_novel(svc)

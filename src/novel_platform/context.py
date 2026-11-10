@@ -56,14 +56,17 @@ def _docs_lines(docs: dict, heading: str = '###') -> list:
     return lines
 
 
-def followup_input(task: dict, answers: list, docs: dict) -> str:
-    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
+def followup_input(task: dict, answers: list, docs: dict, draft: Optional[dict] = None, feedback: str = '') -> str:
+    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定；
+    作者对稿子提了意见时（feedback 非空）再追加「作者的修改意见」和「当前稿子」（draft，{文件名: 全文}）。
     task 是 {'title', 'required', 'docs', 'questions'}（见 worldbuild_graph.step_task）。"""
     texts = {q['id']: q['question'] for q in task['questions']}
     lines = ['## 本步任务', f"步骤：{task['title']}", '必需项（作者必须答到）：']
     lines += [f'- {i}：{texts[i]}' for i in task['required']] or ['（没有）']
     lines += ['', '## 本步已有的问答'] + _qa_lines(answers)
     lines += ['', '## 前面步骤已定稿的设定'] + _docs_lines(docs)
+    if feedback.strip():
+        lines += ['', '## 作者的修改意见', feedback.strip(), '', '## 当前稿子'] + _docs_lines(draft or {})
     return '\n'.join(lines)
 
 

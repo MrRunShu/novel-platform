@@ -25,7 +25,8 @@ BAD_CARD = '只有一段话，没有标签'
 
 ANSWER = {'action': 'answer', 'answers': {
     'function': {'choices': ['推动主线'], 'text': ''}, 'idea': {'choices': [], 'text': '主角入山'}}}
-ANSWER_OUTLINE = {'action': 'answer', 'answers': {'story': {'choices': [], 'text': '主角入山'}}}
+ANSWER_OUTLINE = {'action': 'answer', 'answers': {
+    'want': {'choices': [], 'text': '主角入山'}, 'block': {'choices': [], 'text': ''}, 'end': {'choices': [], 'text': ''}}}
 ANSWER_2 = {'action': 'answer', 'answers': {'q1': {'choices': ['甲'], 'text': ''}}}
 SKIP = {'action': 'skip'}
 BACK = {'action': 'back_round'}
@@ -57,11 +58,12 @@ class Chat(FakeChat):
 
 class Env:
     def __init__(self, tmp_path, responses, target='card', guide=None):
+        # 默认只追问一轮：下面的流程用例按"首卡一轮、追问一轮、起草"构造回复，与指导文件里的 max_rounds 无关
         self.root = tmp_path
         self.nid = storage.create(tmp_path, '测试')
         self.target = target
         self.fake = Chat(responses=list(responses))
-        self.graph = build_plan_graph(guide or GUIDE, tmp_path, self.nid, DOC_NAMES, lambda: self.fake, InMemorySaver())
+        self.graph = build_plan_graph(guide or guide_with_rounds(1), tmp_path, self.nid, DOC_NAMES, lambda: self.fake, InMemorySaver())
 
     def start(self):
         return self.graph.invoke(start_input(self.nid, self.target, ''), CFG)

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import string
@@ -49,6 +50,26 @@ def _write_text(path: Path, text: str, exclusive: bool = False) -> None:
     except BaseException:
         os.unlink(tmp)
         raise
+
+# ---- 页面选的模型：root/settings.json（只存提供方和型号，不存密钥）----
+
+def read_model_choice(root: Path):
+    """没有文件、读不了、JSON 坏了或字段不对都按"没有选择"返回 None：用户可能手改过。"""
+    try:
+        data = json.loads(_read_text(Path(root) / 'settings.json'))
+    except (OSError, ValueError, InvalidInput):
+        return None
+    if not isinstance(data, dict):
+        return None
+    provider, model = data.get('provider'), data.get('model')
+    if not (isinstance(provider, str) and isinstance(model, str) and provider and model):
+        return None
+    return {'provider': provider, 'model': model}
+
+def write_model_choice(root: Path, provider: str, model: str) -> None:
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    _write_text(root / 'settings.json', json.dumps({'provider': provider, 'model': model}, ensure_ascii=False))
 
 def write_docs(root: Path, novel_id: str, docs: dict, names) -> None:
     for name in docs:
@@ -109,6 +130,27 @@ def create(root: Path, title: str) -> str:
     d.mkdir()
     _write_text(d / 'novel.json', json.dumps({'title': title, 'created_at': _now()}, ensure_ascii=False))
     return novel_id
+
+
+def rename(root: Path, novel_id: str, title: str) -> None:
+    """只改书名，保留 created_at 和 novel.json 里的其他字段。"""
+    title = title.strip()
+    if not title:
+        raise InvalidInput('书名不能为空')
+    path = _novel_dir(root, novel_id) / 'novel.json'
+    try:
+        meta = json.loads(_read_text(path))
+    except ValueError as exc:
+        raise InvalidInput(f'novel.json 不是合法的 JSON：{exc}') from exc
+    if not isinstance(meta, dict):
+        raise InvalidInput('novel.json 的内容必须是对象')
+    meta['title'] = title
+    _write_text(path, json.dumps(meta, ensure_ascii=False))
+
+def delete(root: Path, novel_id: str) -> None:
+    """删掉整本小说（设定、正文、规划、断点库）。删除不可恢复，所以路径只来自校验过的 novel_id
+    （32 位十六进制，且目录里有 novel.json），不会误删 root 下别的目录。"""
+    shutil.rmtree(_novel_dir(root, novel_id))
 
 
 @contextmanager

@@ -1,12 +1,15 @@
 """模型：怎么拿到 ChatDeepSeek，以及所有 Agent 角色共用的一次调用 ask()。"""
 
+import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from novel_platform.errors import AgentOutputError, LLMError
+from novel_platform import storage
+from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 
 PROMPTS_DIR = Path(__file__).with_name("prompts")
 
@@ -30,13 +33,85 @@ def gemini(api_key: str, model: str) -> BaseChatModel:
     return ChatGoogleGenerativeAI(model=model, api_key=api_key, timeout=180, max_retries=1)
 
 
+# 提供方清单：id、显示名、密钥和默认型号取自 Settings 的哪个字段、密钥的环境变量名、创建函数。唯一一处定义。
+PROVIDERS = (
+    {"id": "deepseek", "label": "DeepSeek", "key_field": "deepseek_api_key", "model_field": "deepseek_model",
+     "env_key": "DEEPSEEK_API_KEY", "factory": deepseek},
+    {"id": "google", "label": "Google Gemini", "key_field": "google_api_key", "model_field": "google_model",
+     "env_key": "GOOGLE_API_KEY", "factory": gemini},
+)
+_BY_ID = {p["id"]: p for p in PROVIDERS}
+
+
 def make_model(settings) -> BaseChatModel:
     """按 settings.llm_provider 选模型提供方。"""
+    p = _BY_ID.get(settings.llm_provider)
+    if p is None:
+        raise LLMError(f"LLM_PROVIDER 必须是 {' / '.join(_BY_ID)}：{settings.llm_provider!r}")
+    return p["factory"](getattr(settings, p["key_field"]), getattr(settings, p["model_field"]))
+
+
+def describe_model(settings) -> str:
+    """"<provider> / <型号>"，不含任何 key。
+    启动时打印给用户，让他在终端确认读到的配置；make_model 是第一次调用才创建，没配好要到那时才报错。"""
     if settings.llm_provider == "deepseek":
-        return deepseek(settings.deepseek_api_key, settings.deepseek_model)
+        return f"deepseek / {settings.deepseek_model}"
     if settings.llm_provider == "google":
-        return gemini(settings.google_api_key, settings.google_model)
-    raise LLMError(f"LLM_PROVIDER 必须是 deepseek / google：{settings.llm_provider!r}")
+        return f"google / {settings.google_model or '（未设置）'}"
+    return f"{settings.llm_provider} / （未知）"
+
+
+class ModelSelector:
+    """运行时选模型：密钥只来自 settings（.env），页面只选"哪家 + 型号"，存在 root/settings.json；
+    没有页面选择时用 settings 里的 LLM_PROVIDER 和对应型号。"""
+
+    def __init__(self, settings, root: Path):
+        self._settings = settings
+        self._root = Path(root)
+        self._cache: dict = {}
+        self._lock = threading.Lock()
+
+    def current(self) -> dict:
+        choice = storage.read_model_choice(self._root)
+        if choice and choice["provider"] in _BY_ID:
+            return {"provider": choice["provider"], "model": choice["model"], "source": "页面选择"}
+        provider = self._settings.llm_provider
+        p = _BY_ID.get(provider)
+        model = getattr(self._settings, p["model_field"]) if p else ""
+        return {"provider": provider, "model": model, "source": "环境变量"}
+
+    def options(self) -> list:
+        s = self._settings
+        return [{"id": p["id"], "label": p["label"], "has_key": bool(getattr(s, p["key_field"])),
+                 "default_model": getattr(s, p["model_field"])} for p in PROVIDERS]
+
+    def choose(self, provider: str, model: str) -> dict:
+        p = _BY_ID.get(provider)
+        if p is None:
+            raise InvalidInput(f"未知的模型提供方：{provider!r}")
+        model = (model or "").strip()
+        if not model:
+            raise InvalidInput("型号不能为空")
+        if not getattr(self._settings, p["key_field"]):
+            raise InvalidInput(f"未配置 {p['env_key']}，请先在 .env 里加上并重启")
+        storage.write_model_choice(self._root, provider, model)
+        return self.current()
+
+    def get_model(self) -> BaseChatModel:
+        cur = self.current()
+        key = (cur["provider"], cur["model"])
+        with self._lock:
+            if key not in self._cache:  # make_model 抛错就不进缓存
+                p = _BY_ID.get(cur["provider"])
+                fields = {"llm_provider": cur["provider"]}
+                if p:
+                    fields[p["model_field"]] = cur["model"]
+                self._cache[key] = make_model(replace(self._settings, **fields))
+            return self._cache[key]
+
+    def describe(self) -> str:
+        cur = self.current()
+        return f"{cur['provider']} / {cur['model'] or '（未设置）'}（{cur['source']}）"
 
 
 def ask(model: BaseChatModel, role: str, user: str, parse: Callable[[str], Any], format_retries: int = 0):

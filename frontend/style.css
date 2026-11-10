@@ -199,6 +199,9 @@ textarea.auto { overflow: hidden; resize: none; }
 .mode input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
 .novel-card { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px 24px; text-decoration: none; color: var(--ink); min-height: 48px; }
 .novel-card:hover { border-color: var(--accent); }
+.novel-link { flex: 1 1 200px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; color: inherit; text-decoration: none; min-height: 48px; }
+.novel-link .novel-name { flex: 1 1 200px; }
+.novel-rename { flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px; }
 .novel-name { flex: 1 1 200px; display: flex; flex-direction: column; }
 .novel-name strong { font-size: 20px; }
 

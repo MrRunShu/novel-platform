@@ -321,7 +321,7 @@ def plan_text(mutate=None):
 
 def test_plan_guide_real_file_passes():
     guide = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding='utf-8'))
-    assert guide['max_rounds'] == 1
+    assert guide['max_rounds'] == 3
     assert sorted(t['id'] for t in guide['targets']) == ['card', 'outline']
 
 

@@ -3,7 +3,7 @@
 路由都用普通 def：FastAPI 放进线程池执行，生成一章要等模型几十秒，不会卡住别的请求。
 """
 
-from functools import lru_cache
+import logging
 from pathlib import Path
 from typing import Annotated, Literal, Optional, Union
 
@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from novel_platform import errors, storage
 from novel_platform.config import load_settings
-from novel_platform.llm import PROMPTS_DIR, make_model
+from novel_platform.llm import PROMPTS_DIR, ModelSelector
 from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 
@@ -29,6 +29,11 @@ class NovelCreate(BaseModel):
 
 class BodyIn(BaseModel):
     body: str
+
+
+class ModelChoiceIn(BaseModel):
+    provider: str
+    model: NonBlank
 
 
 class GenerateIn(BaseModel):
@@ -96,6 +101,18 @@ def get_novel(novel_id: str, request: Request):
     return {"title": storage.get_meta(root, novel_id)["title"], "chapters": storage.list_chapters(root, novel_id)}
 
 
+@router.put("/novels/{novel_id}")
+def rename_novel(novel_id: str, body: NovelCreate, request: Request):  # 字段和新建相同（title），复用
+    storage.rename(_svc(request).root, novel_id, body.title)
+    return {"ok": True}
+
+
+@router.delete("/novels/{novel_id}")
+def delete_novel(novel_id: str, request: Request):
+    _svc(request).delete_novel(novel_id)
+    return {"ok": True}
+
+
 @router.get("/novels/{novel_id}/docs")
 def get_docs(novel_id: str, request: Request):
     svc = _svc(request)
@@ -144,6 +161,28 @@ def pending_worldbuild(novel_id: str, request: Request):
 def reply_worldbuild(novel_id: str, body: dict, request: Request):
     # 回复的形状由 service 校验（world_replies），这里原样转交，不合格是 400
     return _svc(request).reply_worldbuild(novel_id, body)
+
+
+# ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----
+
+def _models(request: Request) -> ModelSelector:
+    models = request.app.state.models
+    if models is None:
+        raise errors.InvalidInput("未启用模型选择")
+    return models
+
+
+@router.get("/model")
+def get_model_choice(request: Request):
+    m = _models(request)
+    return {"current": m.current(), "options": m.options()}
+
+
+@router.put("/model")
+def put_model_choice(body: ModelChoiceIn, request: Request):
+    m = _models(request)
+    m.choose(body.provider, body.model)
+    return {"current": m.current(), "options": m.options()}
 
 
 # ---- 章节规划：固定段（outline、cards、start）与 {card_id} 不冲突 ----
@@ -204,6 +243,18 @@ def delete_card(novel_id: str, card_id: str, request: Request):
 # ---- 应用工厂 ----
 
 _FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """没有缓存头时浏览器会按启发式规则好一阵不重新验证，改了前端后会得到新旧 JS 模块混用而白屏。
+    no-cache 是"可缓存但每次用前必须验证"，仍能拿到 304。200 和 304 都经过 file_response，所以只重写它。"""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
     errors.InvalidInput: 400,
     errors.NotFound: 404,
@@ -212,17 +263,20 @@ _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
 }
 
 
-def create_app(service: Optional[Service] = None) -> FastAPI:
-    """测试时传入用假模型的 Service；运行时不传，按 .env 配置创建。"""
+def create_app(service: Optional[Service] = None, models: Optional[ModelSelector] = None) -> FastAPI:
+    """测试时传入用假模型的 Service（和可选的 ModelSelector）；运行时不传，按 .env 配置创建。"""
     if service is None:
         s = load_settings()
-        # 第一次用到时才创建模型：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；provider 和 key 都在启动时读入，改了或补上后需重启
+        models = ModelSelector(s, s.data_dir)
+        logging.getLogger("uvicorn.error").info(f"当前模型：{models.describe()}")  # uvicorn 默认把这个 logger 打到终端
+        # 每次取模型时才按当前选择创建（有缓存）：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；密钥只在启动时读入，补上后需重启
         guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
         plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-        service = Service(s.data_dir, lru_cache(maxsize=1)(lambda: make_model(s)), guide, plan_guide)
+        service = Service(s.data_dir, models.get_model, guide, plan_guide)
 
     app = FastAPI(title="网文自动生成平台")
     app.state.service = service
+    app.state.models = models
     app.include_router(router)
 
     @app.exception_handler(errors.NovelPlatformError)
@@ -231,5 +285,5 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
 
     if _FRONTEND_DIR.is_dir():
         # 必须最后挂载："/" 会匹配所有路径，先挂的话会盖住 /api
-        app.mount("/", StaticFiles(directory=_FRONTEND_DIR, html=True), name="frontend")
+        app.mount("/", NoCacheStaticFiles(directory=_FRONTEND_DIR, html=True), name="frontend")
     return app

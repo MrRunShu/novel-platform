@@ -502,3 +502,87 @@ def test_card_title_in_add_read_card_and_read_cards(tmp_path):
     assert storage.read_card(tmp_path, nid, "abc")["title"] == "标题行"
     storage.add_card(tmp_path, nid, "bcd", "", "无井号\n细节")
     assert {c["id"]: c["title"] for c in storage.read_cards(tmp_path, nid)} == {"abc": "标题行", "bcd": "无井号"}
+
+
+# ---- 改名 / 删除 ----
+
+def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
+    nid = storage.create(tmp_path, "旧名")
+    before = storage.get_meta(tmp_path, nid)
+    storage.rename(tmp_path, nid, "  新名  ")
+    after = storage.get_meta(tmp_path, nid)
+    assert after == {"title": "新名", "created_at": before["created_at"]}
+    assert [n["title"] for n in storage.list_all(tmp_path)] == ["新名"]
+    assert [p.name for p in (tmp_path / nid).iterdir()] == ["novel.json"]  # 没留下临时文件
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
+def test_rename_blank_title_is_invalid_and_keeps_old(tmp_path, blank):
+    nid = storage.create(tmp_path, "旧名")
+    with pytest.raises(InvalidInput):
+        storage.rename(tmp_path, nid, blank)
+    assert storage.get_meta(tmp_path, nid)["title"] == "旧名"
+
+
+def test_rename_missing_or_bad_id(tmp_path):
+    with pytest.raises(NotFound):
+        storage.rename(tmp_path, "0" * 32, "名")
+    with pytest.raises(InvalidInput):
+        storage.rename(tmp_path, "../x", "名")
+
+
+def test_delete_removes_whole_novel_dir_only(tmp_path):
+    a = storage.create(tmp_path, "甲")
+    b = storage.create(tmp_path, "乙")
+    storage.add_chapter(tmp_path, a, "章", "正文")
+    storage.write_docs(tmp_path, a, {"总纲": "x"}, ["总纲"])
+    with storage.checkpoints(tmp_path, a):
+        pass
+    (tmp_path / "other.txt").write_text("别动", encoding="utf-8")
+    storage.delete(tmp_path, a)
+    assert not (tmp_path / a).exists()
+    assert [n["novel_id"] for n in storage.list_all(tmp_path)] == [b]
+    assert (tmp_path / "other.txt").read_text(encoding="utf-8") == "别动"
+    assert storage.get_meta(tmp_path, b)["title"] == "乙"
+    with pytest.raises(NotFound):
+        storage.delete(tmp_path, a)
+
+
+def test_delete_bad_id_touches_nothing(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    for bad in ("..", "../" + nid, nid.upper(), ""):
+        with pytest.raises(InvalidInput):
+            storage.delete(tmp_path, bad)
+    assert (tmp_path / nid / "novel.json").is_file()
+
+
+# ---- 页面选的模型：root/settings.json ----
+
+def test_model_choice_roundtrip_and_missing(tmp_path):
+    assert storage.read_model_choice(tmp_path) is None
+    storage.write_model_choice(tmp_path, 'google', 'gem-1')
+    assert storage.read_model_choice(tmp_path) == {'provider': 'google', 'model': 'gem-1'}
+    storage.write_model_choice(tmp_path, 'deepseek', 'deepseek-chat')
+    assert storage.read_model_choice(tmp_path) == {'provider': 'deepseek', 'model': 'deepseek-chat'}
+
+
+@pytest.mark.parametrize('text', [
+    '{坏了', '[]', '"x"', '{}', '{"provider": "google"}', '{"model": "m"}',
+    '{"provider": 1, "model": "m"}', '{"provider": "google", "model": null}', '{"provider": "", "model": "m"}',
+])
+def test_model_choice_broken_file_is_none(tmp_path, text):
+    (tmp_path / 'settings.json').write_text(text, encoding='utf-8')
+    assert storage.read_model_choice(tmp_path) is None
+
+
+def test_model_choice_write_creates_missing_root(tmp_path):
+    root = tmp_path / 'a' / 'b'
+    storage.write_model_choice(root, 'google', 'm')
+    assert storage.read_model_choice(root) == {'provider': 'google', 'model': 'm'}
+
+
+def test_list_all_ignores_settings_json(tmp_path):
+    storage.write_model_choice(tmp_path, 'google', 'm')
+    assert storage.list_all(tmp_path) == []
+    nid = storage.create(tmp_path, '书')
+    assert [n['novel_id'] for n in storage.list_all(tmp_path)] == [nid]

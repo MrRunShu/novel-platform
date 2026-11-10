@@ -4,7 +4,7 @@
 """
 
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -17,7 +17,7 @@ from novel_platform import errors, plan_graph, storage, worldbuild_graph
 from novel_platform.chapter_graph import build_chapter_graph, start_input
 from novel_platform.parsing import describe_errors
 from novel_platform.storage import POSITIONS
-from novel_platform.world_replies import PLAN_REPLY, WORLD_REPLY
+from novel_platform.world_replies import PLAN_REPLY, STEP_EDIT_REPLY, WORLD_REPLY
 
 _EXTRA_FIELD = {"approve": None, "revise": "feedback", "discard": None}  # 每种决定允许的唯一附加字段
 
@@ -41,12 +41,16 @@ def _check_decision(decision: object) -> dict:
 
 # 世界观补完：每种暂停（kind）允许的回复动作（回复的形状由 world_replies 校验）
 _KIND_ACTIONS = {
-    'question': {'answer', 'skip', 'rest_auto', 'back', 'back_round', 'goto'},
-    'step_review': {'approve', 'object', 'back_round', 'goto'},
-    'step_edit': {'save', 'cancel'},
+    'question': {'answer', 'skip', 'rest_auto', 'back', 'back_round', 'goto', 'cancel'},
+    'step_review': {'approve', 'object', 'back_round', 'goto', 'cancel'},
+    'step_edit': {'save', 'cancel', 'next', 'object'},
     'final': {'confirm', 'redo', 'goto'},
     'error': {'retry'},
 }
+
+# 跳回改已定稿的站期间（payload 的 away）不能再跳走、退轮或交给模型包办：出口只有跳回页自己的几个，
+# 否则「回到跳走前的页面」的停放状态会被覆盖，或带着半截的站回去
+_AWAY_BLOCKED = {'back', 'back_round', 'goto', 'rest_auto'}
 
 # 章节规划：每种暂停（kind）允许的回复动作（回复的形状由 world_replies.PLAN_REPLY 校验）
 _PLAN_KIND_ACTIONS = {
@@ -136,6 +140,16 @@ class Service:
             out = graph.invoke(Command(resume=reply), cfg)
             return self._pending_or_clear(out, saver, thread_id) or finish(out)
 
+    def delete_novel(self, novel_id: str) -> None:
+        """删除整本小说。先按固定顺序拿齐三条流程的锁，免得删除时正好有流程在写文件；
+        Windows 上文件被占用等失败原样抛出。"""
+        storage.get_meta(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
+        threads = (novel_id, self._world_thread(novel_id), self._plan_thread(novel_id))
+        with ExitStack() as stack:
+            for t in threads:
+                stack.enter_context(self._locks.setdefault(t, threading.Lock()))
+            storage.delete(self.root, novel_id)
+
     # ---- 生成一章：LangGraph ----
 
     def _chapter_build(self, novel_id: str) -> Callable[[SqliteSaver], object]:
@@ -204,12 +218,18 @@ class Service:
     def _check_world_reply(self, reply: object, payload: dict) -> dict:
         """先校验形状（world_replies），再校验依赖当前暂停状态的部分；返回规范化后要送进图的回复。"""
         try:
-            parsed = WORLD_REPLY.validate_python(reply)
+            parsed = (STEP_EDIT_REPLY if payload['kind'] == 'step_edit' else WORLD_REPLY).validate_python(reply)
         except ValidationError as exc:
             raise errors.InvalidInput(f'回复不合格：{describe_errors(exc)}') from exc
         allowed = _KIND_ACTIONS[payload['kind']]
         if parsed.action not in allowed:
             raise errors.InvalidInput(f"现在只能回复这些动作: {', '.join(sorted(allowed))}；收到 {parsed.action!r}")
+        if payload.get('away') and parsed.action in _AWAY_BLOCKED:
+            raise errors.InvalidInput(f'跳回修改期间不能回复 {parsed.action!r}')
+        if parsed.action == 'cancel' and not payload.get('away'):
+            raise errors.InvalidInput('只有跳回修改期间才能放弃修改')
+        if parsed.action == 'rest_auto' and payload.get('opinion'):
+            raise errors.InvalidInput('正在按你的意见修改，不能让 AI 包办；先答完这张意见卡')
         if parsed.action == 'answer':
             _check_answers(parsed.answers, payload['card'])
         elif parsed.action == 'back' and payload['index'] == 0:
@@ -222,14 +242,19 @@ class Service:
             target = worldbuild_graph.step_index(self.guide, parsed.step)
             if target >= payload['current']:
                 raise errors.InvalidInput('只能回到已经定稿的步骤')
+            if parsed.issue is not None:
+                if not (payload['kind'] == 'final' and parsed.issue < len(payload['issues'])):
+                    raise errors.InvalidInput('issue 只能是通读页上存在的问题序号')
+                if payload['issues'][parsed.issue]['step'] != parsed.step:
+                    raise errors.InvalidInput('issue 所属的步骤和要回到的步骤不一致')
         elif parsed.action == 'back_round':
             if 'round' not in payload:
                 raise errors.InvalidInput('这次补完是旧版本创建的，请先走完或重开')
             if payload['round'] == 0 and payload['kind'] == 'question':
                 raise errors.InvalidInput('已经是这一站最早的一轮，没法再往回')
-        elif parsed.action == 'save' and set(parsed.docs) != set(payload['docs']):
-            raise errors.InvalidInput(f"保存的设定文件必须正好是本步这几份：{sorted(payload['docs'])}")
-        return parsed.model_dump()
+        elif parsed.action in ('save', 'object') and payload['kind'] == 'step_edit' and set(parsed.docs) != set(payload['docs']):
+            raise errors.InvalidInput(f"提交的设定文件必须正好是本步这几份：{sorted(payload['docs'])}")
+        return parsed.model_dump(exclude_none=True) if parsed.action == 'goto' else parsed.model_dump()  # 老的 goto 回复不带 issue 键
 
     # ---- 章节规划（卷纲 / 故事卡）：LangGraph ----
 

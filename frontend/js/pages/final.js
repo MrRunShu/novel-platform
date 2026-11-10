@@ -4,14 +4,14 @@ import { btn, panel, note, rowBtn } from "../ui.js";
 import { worldSpec, stationLabel } from "./world_parts.js";
 
 export function finalSpec(p, send) {
-  const issueCard = (it) => {
+  const issueCard = (it, n) => {
     const i = p.steps.findIndex((s) => s.id === it.step); // step 缺失或不在清单里就不给入口
     return el(
       "article",
       { class: "panel issue" },
       el("div", { class: "issue-head" }, el("span", { class: "tag warn" }, it.doc), el("strong", {}, `⚠ ${it.problem}`)),
       it.quote && el("blockquote", {}, `原文：${it.quote}`),
-      i >= 0 && btn(`去改：${stationLabel(p, i)} →`, { kind: "outline", onclick: () => send({ action: "goto", step: it.step }) })
+      i >= 0 && btn(`去改：${stationLabel(p, i)} →`, { kind: "outline", onclick: () => send({ action: "goto", step: it.step, issue: n }) })
     );
   };
   const n = p.issues.length;

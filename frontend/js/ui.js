@@ -20,6 +20,42 @@ export function showInline(node, text) {
   node.hidden = !text;
 }
 
+// 删除类确认框：挂到 parent 上并返回遮罩节点（调用方想强制关掉就 node.remove()）。
+// Esc / 点遮罩 / 取消 关闭并把焦点还给打开它的元素；初始焦点在「取消」；Tab 只在两个按钮间转。
+export function confirmDialog(parent, { title, text, confirmLabel = "确认删除", onConfirm }) {
+  const opener = document.activeElement;
+  const close = () => {
+    mask.remove();
+    if (opener?.isConnected) opener.focus();
+  };
+  const cancel = btn("取消", { onclick: close });
+  const confirm = btn(confirmLabel, {
+    kind: "danger",
+    cls: "plan-confirm",
+    onclick: () => {
+      close();
+      onConfirm();
+    },
+  });
+  const box = el(
+    "div",
+    { class: "plan-dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "plan-dlg-title" },
+    el("strong", { id: "plan-dlg-title", class: "plan-dlg-title" }, title),
+    el("span", { class: "small" }, text),
+    el("div", { class: "actions plan-dlg-actions" }, cancel, confirm)
+  );
+  const mask = el("div", { class: "plan-mask", onclick: (ev) => ev.target === mask && close() }, box);
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") return close();
+    if (ev.key !== "Tab") return;
+    if (ev.shiftKey && document.activeElement === cancel) (ev.preventDefault(), confirm.focus());
+    else if (!ev.shiftKey && document.activeElement === confirm) (ev.preventDefault(), cancel.focus());
+  });
+  parent.append(mask);
+  cancel.focus();
+  return mask;
+}
+
 // 按文档名动态生成的标签；多了自动换行
 export const docTabs = (names, current, onPick) =>
   el(

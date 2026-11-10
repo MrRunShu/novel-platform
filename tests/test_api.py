@@ -4,7 +4,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import CHAPTER, make_service
+from conftest import CHAPTER, PLAN_GUIDE, make_service
 from novel_platform.app import create_app
 
 
@@ -225,7 +225,7 @@ def test_worldbuild_on_missing_novel_is_404(tmp_path):
 
 
 def test_worldbuild_goto_save_roundtrip_over_http(tmp_path):
-    client = make_client(tmp_path, [DRAFT, NO_ISSUES, NO_ISSUES])
+    client = make_client(tmp_path, [DRAFT, NO_ISSUES])
     nid, base = world_urls(client)
     final = client.post(f'{base}/start', json={'mode': 'quick'}).json()
     assert final['kind'] == 'final'
@@ -237,8 +237,43 @@ def test_worldbuild_goto_save_roundtrip_over_http(tmp_path):
     assert client.get(f'{base}/pending').json() == edit
 
     r = client.post(f'{base}/reply', json={'action': 'save', 'docs': {'总纲': '手改总纲'}})
-    assert r.status_code == 200 and r.json()['kind'] == 'final'  # 只有一步，保存后直接重新通读
+    assert r.status_code == 200 and r.json() == final  # 保存后回到跳走前的通读页，不重新通读
     assert client.get(f'/api/novels/{nid}/docs').json()['总纲'] == '手改总纲'
+
+
+FOLLOWUP_DONE = '{"done": true, "card": null, "suggestions": []}'
+
+
+def test_worldbuild_step_edit_object_over_http(tmp_path):
+    client = make_client(tmp_path, [DRAFT, NO_ISSUES, FOLLOWUP_DONE, '【总纲】\n模型改稿'])
+    nid, base = world_urls(client)
+    final = client.post(f'{base}/start', json={'mode': 'quick'}).json()
+    client.post(f'{base}/reply', json={'action': 'goto', 'step': 's1'})
+
+    bad = {'action': 'object', 'docs': {'总纲': '手改'}}  # 缺 feedback
+    assert client.post(f'{base}/reply', json=bad).status_code == 400
+
+    r = client.post(f'{base}/reply', json={'action': 'object', 'feedback': '再短一点', 'docs': {'总纲': '手改'}})
+    assert r.status_code == 200 and r.json()['kind'] == 'step_review' and r.json()['docs'] == {'总纲': '模型改稿'}
+    assert r.json()['away'] is True
+    assert client.get(f'/api/novels/{nid}/docs').json()['总纲'] == '总纲一稿'  # 同意前不写盘
+    for blocked in ({'action': 'goto', 'step': 's1'}, {'action': 'back_round'}):
+        assert client.post(f'{base}/reply', json=blocked).status_code == 400  # 跳回期间不能再跳走
+
+    r = client.post(f'{base}/reply', json={'action': 'approve'})
+    assert r.json() == final  # 同意后回到跳走前的通读页
+    assert client.get(f'/api/novels/{nid}/docs').json()['总纲'] == '模型改稿'
+
+
+def test_worldbuild_step_edit_next_and_cancel_over_http(tmp_path):
+    client = make_client(tmp_path, [DRAFT, NO_ISSUES])
+    nid, base = world_urls(client)
+    final = client.post(f'{base}/start', json={'mode': 'quick'}).json()
+    client.post(f'{base}/reply', json={'action': 'goto', 'step': 's1'})
+
+    assert client.post(f'{base}/reply', json={'action': 'next'}).json() == final  # 只有一站，下一站就是跳走前的页面
+    client.post(f'{base}/reply', json={'action': 'goto', 'step': 's1'})
+    assert client.post(f'{base}/reply', json={'action': 'cancel'}).json() == final
 
 
 def test_worldbuild_goto_invalid_step_is_400_and_keeps_pause(tmp_path):
@@ -367,7 +402,8 @@ def test_plan_and_chapter_flows_do_not_interfere(tmp_path):
 OUTLINE_DRAFT = '# 第一卷\n主角入山门，最后下山'
 CARD_DRAFT = '【建议位置】\n卷中部\n【故事卡】\n# 山中试炼\n主角通过试炼'
 FUNCTION = {'action': 'answer', 'answers': {'function': {'choices': ['推动主线'], 'text': ''}}}
-STORY = {'action': 'answer', 'answers': {'story': {'choices': [], 'text': '主角入山门'}}}
+OUTLINE_IDS = [q['id'] for q in next(t for t in PLAN_GUIDE['targets'] if t['id'] == 'outline')['questions']]
+STORY = {'action': 'answer', 'answers': {OUTLINE_IDS[0]: {'choices': [], 'text': '主角入山门'}}}
 
 
 def plan_client(tmp_path, responses=()):
@@ -434,7 +470,7 @@ def test_plan_reply_invalid_is_400_and_keeps_pause(tmp_path):
 def test_plan_outline_full_flow_over_http(tmp_path):
     client, _, nid, base = plan_client(tmp_path, [DONE, OUTLINE_DRAFT])
     first = client.post(f'{base}/start', json={'target': 'outline'}).json()
-    assert first['kind'] == 'question' and first['card']['questions'][0]['id'] == 'story'
+    assert first['kind'] == 'question' and [q['id'] for q in first['card']['questions']] == OUTLINE_IDS
 
     review = client.post(f'{base}/reply', json=STORY).json()
     assert review['pending'] and review['kind'] == 'review' and review['target'] == 'outline'
@@ -536,3 +572,133 @@ def test_plan_does_not_block_worldbuild_or_chapter(tmp_path):
     gen = client.post(f'/api/novels/{nid}/chapters/generate', json={}).json()
     assert gen['pending'] and gen['draft']['title'] == '初入山门'
     assert client.get(f'{base}/pending').json()['kind'] == 'question'  # 规划的断点还在
+
+
+# ---- 改名 / 删除小说 ----
+
+def test_rename_novel_over_http(tmp_path):
+    client = make_client(tmp_path)
+    nid = client.post('/api/novels', json={'title': '旧名'}).json()['novel_id']
+    created = client.get('/api/novels').json()[0]['created_at']
+    assert client.put(f'/api/novels/{nid}', json={'title': ' 新名 '}).json() == {'ok': True}
+    assert client.get(f'/api/novels/{nid}').json()['title'] == '新名'
+    assert client.get('/api/novels').json() == [{'novel_id': nid, 'title': '新名', 'created_at': created}]
+
+
+@pytest.mark.parametrize('blank', ['', '   ', '\n\t'])
+def test_rename_blank_is_422_and_keeps_title(tmp_path, blank):
+    client = make_client(tmp_path)
+    nid = client.post('/api/novels', json={'title': '旧名'}).json()['novel_id']
+    assert client.put(f'/api/novels/{nid}', json={'title': blank}).status_code == 422
+    assert client.put(f'/api/novels/{nid}', json={}).status_code == 422
+    assert client.get(f'/api/novels/{nid}').json()['title'] == '旧名'
+
+
+def test_rename_and_delete_missing_or_bad_id(tmp_path):
+    client = make_client(tmp_path)
+    assert client.put('/api/novels/' + '0' * 32, json={'title': '名'}).status_code == 404
+    assert client.delete('/api/novels/' + '0' * 32).status_code == 404
+    assert client.put('/api/novels/ABC', json={'title': '名'}).status_code == 400
+    assert client.delete('/api/novels/ABC').status_code == 400
+
+
+def test_delete_novel_over_http(tmp_path):
+    client = make_client(tmp_path)
+    a = client.post('/api/novels', json={'title': '甲'}).json()['novel_id']
+    b = client.post('/api/novels', json={'title': '乙'}).json()['novel_id']
+    client.put(f'/api/novels/{a}/docs/总纲', json={'body': '设定'})
+    assert client.delete(f'/api/novels/{a}').json() == {'ok': True}
+
+    assert [n['novel_id'] for n in client.get('/api/novels').json()] == [b]
+    assert client.get(f'/api/novels/{a}').status_code == 404
+    assert client.delete(f'/api/novels/{a}').status_code == 404
+    assert client.get(f'/api/novels/{b}').json()['title'] == '乙'  # 另一本不受影响
+
+
+def test_delete_keeps_unrelated_files_in_data_root(tmp_path):
+    svc = make_service(tmp_path, [])[0]
+    client = TestClient(create_app(svc))
+    a = client.post('/api/novels', json={'title': '甲'}).json()['novel_id']
+    b = client.post('/api/novels', json={'title': '乙'}).json()['novel_id']
+    (svc.root / 'other.txt').write_text('别动', encoding='utf-8')
+    assert client.delete(f'/api/novels/{a}').status_code == 200
+    assert (svc.root / 'other.txt').read_text(encoding='utf-8') == '别动'
+    assert (svc.root / b / 'novel.json').is_file()
+
+
+def test_delete_novel_with_pending_world_and_plan_flows(tmp_path):
+    client = make_client(tmp_path, [DONE])
+    nid, base = world_urls(client)
+    assert client.post(f'{base}/start', json={'mode': 'detailed'}).json()['pending']
+    assert client.post(f'/api/novels/{nid}/plan/start', json={'target': 'outline'}).json()['pending']
+    assert client.get(f'/api/novels/{nid}/plan/pending').json()['pending']
+
+    assert client.delete(f'/api/novels/{nid}').status_code == 200
+    assert client.get(f'/api/novels/{nid}').status_code == 404
+    assert client.get(f'/api/novels/{nid}/worldbuild/pending').status_code == 404
+    assert client.get(f'/api/novels/{nid}/plan/pending').status_code == 404
+
+
+# ---- 模型选择 ----
+
+def model_client(tmp_path, google_key="gk"):
+    from novel_platform.config import Settings
+    from novel_platform.llm import ModelSelector
+
+    s = Settings(data_dir=tmp_path, deepseek_api_key="dk", deepseek_model="deepseek-chat",
+                 llm_provider="deepseek", google_api_key=google_key, google_model="gem")
+    service, _ = make_service(tmp_path, [])
+    return TestClient(create_app(service, models=ModelSelector(s, tmp_path)))
+
+
+def test_get_model_lists_current_and_options(tmp_path):
+    body = model_client(tmp_path).get("/api/model").json()
+    assert body["current"] == {"provider": "deepseek", "model": "deepseek-chat", "source": "环境变量"}
+    assert [(o["id"], o["has_key"]) for o in body["options"]] == [("deepseek", True), ("google", True)]
+    assert all(set(o) == {"id", "label", "has_key", "default_model"} for o in body["options"])
+
+
+def test_put_model_changes_current(tmp_path):
+    c = model_client(tmp_path)
+    r = c.put("/api/model", json={"provider": "google", "model": " gem-2 "})
+    assert r.status_code == 200
+    assert r.json()["current"] == {"provider": "google", "model": "gem-2", "source": "页面选择"}
+    assert c.get("/api/model").json()["current"]["model"] == "gem-2"
+
+
+def test_put_model_errors(tmp_path):
+    c = model_client(tmp_path, google_key="")
+    assert c.put("/api/model", json={"provider": "google", "model": "m"}).status_code == 400
+    assert c.put("/api/model", json={"provider": "openai", "model": "m"}).status_code == 400
+    assert c.put("/api/model", json={"provider": "deepseek", "model": "  "}).status_code == 422
+    assert c.get("/api/model").json()["current"]["source"] == "环境变量"
+
+
+def test_model_routes_without_selector_are_400(tmp_path):
+    c = make_client(tmp_path)
+    assert c.get("/api/model").status_code == 400
+    assert c.put("/api/model", json={"provider": "deepseek", "model": "m"}).status_code == 400
+
+
+def test_static_files_are_revalidated_every_time(tmp_path):
+    c = make_client(tmp_path)
+    for path in ("/", "/js/app.js"):
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["Cache-Control"] == "no-cache"
+    etag = r.headers["ETag"]
+    r304 = c.get("/js/app.js", headers={"If-None-Match": etag})
+    assert r304.status_code == 304 and r304.headers["Cache-Control"] == "no-cache"
+    assert c.get("/api/novels").status_code == 200
+
+
+def test_worldbuild_goto_with_issue_over_http(tmp_path):
+    issue = {'doc': '总纲', 'problem': '太空泛', 'quote': '总纲一稿'}
+    client = make_client(tmp_path, [DRAFT, json.dumps({'issues': [issue]})])
+    nid, base = world_urls(client)
+    assert client.post(f'{base}/start', json={'mode': 'quick'}).json()['kind'] == 'final'
+
+    r = client.post(f'{base}/reply', json={'action': 'goto', 'step': 's1', 'issue': 0})
+    assert r.status_code == 200 and r.json()['issue'] == {**issue, 'step': 's1'}
+
+    client.post(f'{base}/reply', json={'action': 'cancel'})
+    assert client.post(f'{base}/reply', json={'action': 'goto', 'step': 's1', 'issue': 5}).status_code == 400
