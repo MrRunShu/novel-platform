@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from conftest import CHAPTER, FakeChat
+from conftest import FakeChat
 from novel_platform import storage
 from novel_platform.errors import InvalidInput
 from novel_platform.parsing import parse_guide
@@ -765,43 +765,6 @@ def test_existing_docs_are_in_quick_draft_input(tmp_path):
     nid = new_novel(svc, 总纲='青云山修仙界')
     svc.start_worldbuild(nid, 'quick', '')
     assert '青云山修仙界' in fake.calls[0][1]
-
-
-# ---- 与写章流程互不影响 ----
-
-
-def test_worldbuild_and_chapter_flows_are_independent(tmp_path):
-    svc, fake = make_world_service(tmp_path, [CHAPTER, D1, D2, D3, review_reply()])
-    nid = new_novel(svc)
-
-    ch = svc.generate_chapter(nid)
-    assert ch['pending'] and 'draft' in ch
-    wb = svc.start_worldbuild(nid, 'quick', '')  # 有待审阅的章，补完照常开始
-    assert wb['kind'] == 'final'
-
-    assert svc.pending_chapter(nid)['pending'] and svc.pending_worldbuild(nid)['kind'] == 'final'
-    assert svc.reply_worldbuild(nid, CONFIRM) == {'done': True}
-    assert svc.pending_chapter(nid)['pending']  # 补完走完，章还在等审阅
-    assert checkpoint_rows(tmp_path, nid, f'{nid}:worldbuild') == 0
-    assert checkpoint_rows(tmp_path, nid, nid) > 0
-
-    done = svc.review_chapter(nid, {'action': 'approve'})
-    assert done['saved'] and done['chapter']['no'] == 1
-    assert svc.pending_worldbuild(nid) == {'pending': False}
-    assert disk(tmp_path, nid) == {'总纲': '总纲终稿', '主角卡': '主角终稿'}
-
-
-def test_chapter_approval_does_not_touch_pending_worldbuild(tmp_path):
-    svc, _ = make_world_service(tmp_path, [CHAPTER, D1])
-    nid = new_novel(svc)
-    svc.generate_chapter(nid)
-    svc.start_worldbuild(nid, 'detailed')
-
-    assert svc.review_chapter(nid, {'action': 'approve'})['saved']
-
-    r = svc.pending_worldbuild(nid)
-    assert r['pending'] and r['kind'] == 'question' and r['step'] == 's1'
-    assert svc.reply_worldbuild(nid, {'action': 'skip'})['kind'] == 'step_review'
 
 
 # ---- Service._check_world_reply：依赖暂停状态的校验，直接用手造的 payload ----

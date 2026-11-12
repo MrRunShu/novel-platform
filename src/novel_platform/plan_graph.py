@@ -10,8 +10,9 @@
   写盘只在 commit 里，它在 interrupt 之后。
 - 回复的合法性由调用方（service）在 resume 之前校验，这里只管流向。
 
-一张图服务两个目标：outline（卷纲，一卷一份整段文字）和 card（故事卡，一次一张）。
-两者的区别都放在 TARGETS 配置表里，图里不出现 if target == 'card' 这类分支：
+一张图服务四个目标：outline（卷纲，一卷一份整段文字）、card（故事卡，一次一张）、
+chapter（章，挂在某张故事卡下，一次一章）和 card_edit（按作者的意见改一张已有的故事卡）。
+它们的区别都放在 TARGETS 配置表里，图里不出现 if target == 'card' 这类分支：
 将来多一个目标只加一行配置，不用改流程。
 """
 
@@ -25,33 +26,47 @@ from langgraph.types import interrupt
 from novel_platform import context, storage
 from novel_platform.discussion import catch_model_errors, rounds_of, records, prefill, SKIPPED
 from novel_platform.errors import InvalidInput
-from novel_platform.llm import ask
-from novel_platform.parsing import parse_outline, parse_taskcard, parse_followup
+from novel_platform.llm import ask, load_prompt
+from novel_platform.parsing import parse_chapter, parse_outline, parse_taskcard, parse_followup
 
 
 # total=False 只是让 TypedDict 允许缺字段；所有字段都由 start_input 初始化，节点里可以直接 state['x'] 读
 class PlanState(TypedDict, total=False):
     novel_id: str
-    target: str  # 'outline' / 'card'
-    idea: str  # 作者的一句话想法，可空
+    target: str  # 'outline' / 'card' / 'chapter' / 'card_edit'
+    card_id: str  # chapter、card_edit 目标用：这一章属于 / 要改哪张故事卡；其余目标为 ''
+    idea: str  # 作者的一句话想法（写章时是这一章的要求），可空
     round: int  # 正在展示的问题卡是第几轮（0 = 指导文件里的固定首卡）
     cards: list  # 下标就是轮次：cards[0] 是 None 占位（首卡取自指导文件，不存副本），之后是模型追问出的卡
     answers: list  # 平铺的问答记录，每条 {'id', 'question', 'answer', 'round', 'choices', 'text'}，格式同 discussion.records 的输出
     card: Optional[dict]  # 等作者回答的问题卡 {'questions': [...]}；None 表示不用再问，进起草
-    draft: dict  # 当前草稿：outline 是 {'body'}；card 是 {'id', 'position', 'body'}，id 在首次起草时生成，重写沿用
+    draft: dict  # 当前草稿：outline 是 {'body'}；card 是 {'id', 'position', 'body'}，id 在首次起草时生成，重写沿用；chapter 是 {'title', 'body'}；card_edit 是 {'position', 'body'}（改的是已有的卡，id 取 card_id）
     feedback: str  # 作者对上一版草稿的修改意见
     revision: int  # 已重写几次
     decision: Optional[dict]  # 作者最近一次的回复（出错暂停时额外记 'node'，retry 回到它）
     error: Optional[dict]  # 模型出错时 {'node', 'message'}，没出错为 None
-    result: Optional[dict]  # 走完后的结果：同意写盘后是 {'target', 'id'}（outline 没有 id 则只有 target）；放弃是 {'discarded': True}
+    result: Optional[dict]  # 走完后的结果：同意写盘后是 {'target', 'id'}（outline 没有 id 则只有 target；chapter 是 {'target', 'card_id', 'no'}；card_edit 是 {'target', 'card_id'}）；放弃是 {'discarded': True}
 
 
-def start_input(novel_id: str, target: str, idea: str) -> dict:
+def start_input(novel_id: str, target: str, idea: str, card_id: str = '', guide: Optional[dict] = None) -> dict:
     """一次新运行的初始状态。同一个 thread_id 的状态通道会在两次运行之间保留（失败残留），
-    所以所有运行级字段都在这里显式重置。"""
+    所以所有运行级字段都在这里显式重置。
+    目标配置有 seed_answer_id 时，作者启动时写的话（idea）预填成首卡那道题的第 0 轮回答：
+    question 节点见已有回答就不再展示首卡，直接让模型判断够不够；回到首卡时意见还在，可以改。"""
+    answers = []
+    seed_id = TARGETS.get(target, {}).get('seed_answer_id')
+    if seed_id:
+        if guide is None:
+            raise InvalidInput(f'目标 {target!r} 需要规划指导文件才能预填回答')
+        question = next((q['question'] for q in plan_task(guide, target)['questions'] if q['id'] == seed_id), None)
+        if question is None:
+            raise InvalidInput(f'规划指导文件里目标 {target!r} 缺少 id 为 {seed_id!r} 的题')
+        text = idea.strip()
+        answers = [{'id': seed_id, 'question': question, 'answer': text,
+                    'round': 0, 'choices': [], 'text': text}]
     return {
-        'novel_id': novel_id, 'target': target, 'idea': idea,
-        'round': 0, 'cards': [None], 'answers': [], 'card': None,
+        'novel_id': novel_id, 'target': target, 'card_id': card_id, 'idea': idea,
+        'round': 0, 'cards': [None], 'answers': answers, 'card': None,
         'draft': {}, 'feedback': '', 'revision': 0,
         'decision': None, 'error': None, 'result': None,
     }
@@ -66,31 +81,136 @@ def plan_task(guide: dict, target: str) -> dict:
     raise InvalidInput(f'没有这个规划目标: {target!r}')
 
 
-def _write_outline(root: Path, novel_id: str, draft: dict) -> dict:
-    storage.write_outline(root, novel_id, draft['body'])
+def _write_outline(root: Path, novel_id: str, state: dict) -> dict:
+    storage.write_outline(root, novel_id, state['draft']['body'])
     return {}
 
 
-def _write_card(root: Path, novel_id: str, draft: dict) -> dict:
+def _write_card(root: Path, novel_id: str, state: dict) -> dict:
+    draft = state['draft']
     storage.add_card(root, novel_id, draft['id'], draft['position'], draft['body'])
     return {'id': draft['id']}
 
 
-# 两个目标的全部差异。图的流程对它们一视同仁，只通过这张表取值。
+def _write_card_edit(root: Path, novel_id: str, state: dict) -> dict:
+    draft = state['draft']
+    storage.write_card(root, novel_id, state['card_id'], draft['position'], draft['body'])
+    return {'card_id': state['card_id']}
+
+
+def _write_chapter(root: Path, novel_id: str, state: dict) -> dict:
+    draft = state['draft']
+    chapter = storage.add_card_chapter(root, novel_id, state['card_id'], draft['title'], draft['body'])
+    return {'card_id': state['card_id'], 'no': chapter['no']}
+
+
+def _revision_args(state: dict, revising: bool) -> dict:
+    """重写时才带上一版稿子和作者的修改意见；追问时（revising 为 False）两者都不带。
+    previous 为 None 表示没有上一版，不能传空稿子，否则会被当成有上一版。"""
+    if not revising:
+        return {'feedback': '', 'previous': None}
+    return {'feedback': state['feedback'], 'previous': state['draft'] if state['feedback'] else None}
+
+
+# 下面三个函数是 TARGETS 里的 input：把这个目标要给模型看的东西拼成文本，追问和起草共用。
+# ctx 是 {'root', 'novel_id', 'doc_names', 'task', 'title'}；revising 在追问时为 False、起草时为 True。
+def _plan_text(ctx: dict, state: dict, revising: bool, outline, cards) -> str:
+    args = _revision_args(state, revising)
+    previous = args['previous']['body'] if args['previous'] else None
+    docs = storage.read_docs(ctx['root'], ctx['novel_id'], ctx['doc_names'])
+    return context.plan_input(ctx['task'], docs, state['answers'], state['idea'], ctx['title'],
+                              outline=outline, cards=cards, feedback=args['feedback'], previous=previous)
+
+
+def _outline_input(ctx: dict, state: dict, revising: bool) -> str:
+    return _plan_text(ctx, state, revising, None, None)  # 卷纲是最上层，不需要参考别的规划文件
+
+
+def _card_input(ctx: dict, state: dict, revising: bool) -> str:
+    # 故事卡要对着卷纲和已有的故事卡写，才不会重复、脱节
+    return _plan_text(ctx, state, revising, storage.read_outline(ctx['root'], ctx['novel_id']),
+                      storage.read_cards(ctx['root'], ctx['novel_id']))
+
+
+def _card_as_draft_text(position: str, body: str) -> str:
+    """旧卡和上一版草稿都写成起草输出的格式，模型照着改，建议位置才不会在改的过程中丢掉。"""
+    return f"【建议位置】\n{position or '不指定'}\n【故事卡】\n{body}"
+
+
+def _edit_card_text(ctx: dict, state: dict, revising: bool) -> str:
+    """改已有的故事卡。不走 _revision_args：这个目标第一次起草时就有“上一版”（旧卡）。
+    三种状态，previous / feedback 各取：
+    - 追问（revising 为 False）：previous 是旧卡，feedback 为空，模型只判断意见够不够清楚；
+    - 首次起草（revising 且作者还没提重写意见）：previous 是旧卡，feedback 是作者的改卡意见；
+    - 重写（revising 且有 state['feedback']）：previous 是上一版草稿，feedback 是对草稿的意见，在草稿上接着改而不是回到旧卡。
+    意见取第 0 轮里的 change 回答；作者在首卡点了跳过时那条被换成“作者跳过”，退回启动时的原话。"""
+    root, novel_id = ctx['root'], ctx['novel_id']
+    old = storage.read_card(root, novel_id, state['card_id'])
+    opinion = next((a['answer'] for a in state['answers']
+                    if a['round'] == 0 and a['id'] == 'change'), state['idea'])
+    previous, feedback = _card_as_draft_text(old['position'], old['body']), ''
+    if revising and state['feedback']:
+        previous, feedback = _card_as_draft_text(state['draft']['position'], state['draft']['body']), state['feedback']
+    elif revising:
+        feedback = opinion
+    docs = storage.read_docs(root, novel_id, ctx['doc_names'])
+    others = [c for c in storage.read_cards(root, novel_id) if c['id'] != state['card_id']]  # 留着自己，模型会躲开自己
+    return context.plan_input(ctx['task'], docs, state['answers'], '', ctx['title'],
+                              outline=storage.read_outline(root, novel_id), cards=others,
+                              feedback=feedback, previous=previous)
+
+
+def _chapter_input(ctx: dict, state: dict, revising: bool) -> str:
+    root, novel_id = ctx['root'], ctx['novel_id']
+    docs = storage.read_docs(root, novel_id, ctx['doc_names'])
+    return context.chapter_input(
+        ctx['task'], docs, storage.read_outline(root, novel_id), storage.read_card(root, novel_id, state['card_id']),
+        storage.read_card_chapters(root, novel_id, state['card_id']), load_prompt('writing_skill'),
+        state['answers'], state['idea'], **_revision_args(state, revising),
+    )
+
+
+# 四个目标的全部差异。图的流程对它们一视同仁，只通过这张表取值。
+# editable：作者能不能直接改稿子；章不能，只能提意见让模型重写。
+# locks_card：进行中的这次规划占着 card_id 那张卡，删卡前要先放弃它。
+# seed_answer_id：启动时把作者写的话预填成首卡这道题的回答（见 start_input）。
 TARGETS = {
     'outline': {
         'draft_role': 'plan_outline_draft',
         'parse': parse_outline,
         'has_id': False,
-        'with_context': False,  # 卷纲是最上层，不需要参考别的规划文件
+        'editable': True,
+        'locks_card': False,
+        'input': _outline_input,
         'write': _write_outline,
     },
     'card': {
         'draft_role': 'plan_card_draft',
         'parse': parse_taskcard,
         'has_id': True,
-        'with_context': True,  # 故事卡要对着卷纲和已有的故事卡写，才不会重复、脱节
+        'editable': True,
+        'locks_card': False,
+        'input': _card_input,
         'write': _write_card,
+    },
+    'chapter': {
+        'draft_role': 'plan_chapter_draft',
+        'parse': parse_chapter,
+        'has_id': False,
+        'editable': False,
+        'locks_card': True,
+        'input': _chapter_input,
+        'write': _write_chapter,
+    },
+    'card_edit': {
+        'draft_role': 'plan_card_draft',
+        'parse': parse_taskcard,
+        'has_id': False,
+        'editable': True,
+        'locks_card': True,
+        'seed_answer_id': 'change',
+        'input': _edit_card_text,
+        'write': _write_card_edit,
     },
 }
 
@@ -127,11 +247,11 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
             'feedback': '', 'draft': {}, 'revision': 0,
         }
 
-    def _context_args(state: PlanState) -> dict:
-        """卷纲和已有故事卡是否进输入由目标配置决定；追问和起草共用。"""
-        if cfg_of(state)['with_context']:
-            return {'outline': storage.read_outline(root, novel_id), 'cards': storage.read_cards(root, novel_id)}
-        return {'outline': None, 'cards': None}
+    def model_input(state: PlanState, revising: bool) -> str:
+        """给模型的输入文本，怎么拼由目标配置里的 input 定。书名每次现读（作者可能中途改名）。"""
+        ctx = {'root': root, 'novel_id': novel_id, 'doc_names': doc_names, 'task': task_of(state),
+               'title': storage.get_meta(root, novel_id)['title']}
+        return cfg_of(state)['input'](ctx, state, revising)
 
     @catch_model_errors
     def question(state: PlanState) -> dict:
@@ -142,9 +262,8 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
         - 无作答记录（rounds_of(answers) == 0 且 answers 为空）：用指导文件里该目标的固定首卡
           plan_task(plan_guide, target)['questions']，不调模型，返回 card={'questions': ...}、round=0。
         - 已追问轮数（rounds_of(answers)）>= guide_max_rounds：不再调模型，返回 card=None（进起草）。
-        - 否则用 context.plan_input(...) 拼输入，再 ask(get_model(), 'plan_followup', text, parse_followup, format_retries=1)。
-          plan_input 的 outline / cards 传参规则同 draft（按 cfg['with_context']，可直接用 _context_args(state)），
-          previous 传 None，feedback 不传。
+        - 否则用 model_input(state, False) 拼输入（不带上一版稿子和修改意见），再
+          ask(get_model(), 'plan_followup', text, parse_followup, format_retries=1)。
         - 模型判 done：返回 card=None（进起草）。
         - 否则把新卡追加进 cards，返回 card=新卡、cards=追加后的列表、round=len(cards)-1。
         - card 为 None 表示不用再问，路由会进起草；出错由 catch_model_errors 记进 error。
@@ -153,7 +272,7 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
            return{'card': {'questions': plan_task(plan_guide, state['target'])['questions']}}
         if rounds_of(state['answers'])  >= guide_max_rounds:
             return {'card': None}
-        text = context.plan_input(task_of(state), storage.read_docs(root,novel_id,doc_names),state['answers'], state['idea'], storage.get_meta(root, novel_id)['title'], **_context_args(state))
+        text = model_input(state, False)
         new = ask(get_model(), 'plan_followup', text, parse_followup, format_retries=1)
         cards = state['cards'] + [new['card']]
         if new['done']:
@@ -177,7 +296,7 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
           否则 answers 仍为空，question 会再发同一张首卡，作者永远出不去（世界观的 answer 节点同样处理）。
         - interrupt 之前不能有副作用（恢复时节点从头重跑）。
         """
-        reply = interrupt({'kind': 'question', 'target': state['target'], 'card': state['card'], 'round': state['round'], 'answers': prefill(state['answers'], state['round']), 'can_back': state['round'] > 0})
+        reply = interrupt({'kind': 'question', 'target': state['target'], 'card_id': state.get('card_id', ''), 'card': state['card'], 'round': state['round'], 'answers': prefill(state['answers'], state['round']), 'can_back': state['round'] > 0})
         new = []
         if reply['action'] == 'answer':
             new = records(state['card'], reply['answers'], state['round'])
@@ -196,12 +315,7 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
     @catch_model_errors
     def draft(state: PlanState) -> dict:
         cfg = cfg_of(state)
-        previous = state['draft'].get('body') if state['feedback'] else None  # 不能传空串：plan_input 把空串当有上一版
-        text = context.plan_input(
-            task_of(state), storage.read_docs(root, novel_id, doc_names), state['answers'], state['idea'],
-            storage.get_meta(root, novel_id)['title'],
-            **_context_args(state), feedback=state['feedback'], previous=previous,
-        )
+        text = model_input(state, True)
         new = ask(get_model(), cfg['draft_role'], text, cfg['parse'], format_retries=1)
         if cfg['has_id']:  # 重写沿用第一次起草时生成的 id
             new = {**new, 'id': state['draft'].get('id') or storage.new_card_id(root, novel_id)}
@@ -223,7 +337,7 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
         - 所有分支都要返回 'decision': reply。
         - interrupt 之前不能有副作用。
         """
-        reply = interrupt({'kind': 'review', 'target': state['target'], 'draft': state['draft'], 'revision': state['revision'], 'round': rounds_of(state['answers']), 'can_back': can_back(state)})
+        reply = interrupt({'kind': 'review', 'target': state['target'], 'card_id': state.get('card_id', ''), 'draft': state['draft'], 'revision': state['revision'], 'round': rounds_of(state['answers']), 'can_back': can_back(state)})
         if reply['action'] == 'object':
             return {'decision': reply, 'feedback': reply['feedback'], 'revision': state['revision'] + 1}
         if reply['action'] == 'discard':
@@ -239,12 +353,12 @@ def build_plan_graph(plan_guide: dict, root: Path, novel_id: str, doc_names: lis
 
     def commit(state: PlanState) -> dict:
         # 唯一写盘的节点
-        result = {'target': state['target'], **cfg_of(state)['write'](root, novel_id, state['draft'])}
+        result = {'target': state['target'], **cfg_of(state)['write'](root, novel_id, state)}
         return {'result': result}
 
     def error_pause(state: PlanState) -> dict:
         error = state['error']
-        reply = interrupt({'kind': 'error', 'target': state['target'], 'message': error['message'],
+        reply = interrupt({'kind': 'error', 'target': state['target'], 'card_id': state.get('card_id', ''), 'message': error['message'],
                            'can_back': can_back(state)})
         update = {'decision': {**reply, 'node': error['node']}, 'error': None}
         if reply['action'] == 'back_round':  # 退回最后答的那一轮，答案预填

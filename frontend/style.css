@@ -167,7 +167,7 @@ textarea.auto { overflow: hidden; resize: none; }
 .preview { min-height: 520px; padding: 20px 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .preview .md { padding: 0; }
 
-/* 设定库 / 章节列表 */
+/* 设定库 */
 .doclist { padding: 16px; gap: 4px; }
 .doc-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 4px 12px; border-radius: 12px; text-decoration: none; border: 2px solid transparent; }
 .doc-item[aria-current="page"] { background: var(--soft); border-color: var(--accent); font-weight: 700; }
@@ -183,8 +183,6 @@ textarea.auto { overflow: hidden; resize: none; }
 .reading { padding: 32px 48px; gap: 16px; }
 .prose { max-width: 680px; font-size: 17px; line-height: 2; display: flex; flex-direction: column; gap: 14px; }
 .prose p { margin: 0; }
-.pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
-.pager a { display: inline-flex; align-items: center; min-height: 48px; padding: 0 16px; text-decoration: none; }
 
 /* 通读 */
 .issue { border-left: 6px solid var(--warn-mark); align-items: flex-start; }

@@ -1,11 +1,17 @@
-// 规划的审阅页：卷纲（概念图 11）和故事卡（概念图 13）。草稿同意前不写盘，直接编辑也只是换掉草稿。
-import { el, mdBox, textarea } from "../dom.js";
+// 规划的审阅页：卷纲（概念图 11）、故事卡（概念图 13）、章（概念图 24）和改卡（概念图 26）。草稿同意前不写盘，直接编辑也只是换掉草稿。
+import { el, mdBox, prose, textarea } from "../dom.js";
 import { btn, panel, note, docTabs, feedbackInput, inlineError, showInline } from "../ui.js";
-import { planSpec, POSITIONS } from "./plan_parts.js";
+import { planSpec, POSITIONS, CHAPTER_FLOW, CARD_EDIT_FLOW, cardPos } from "./plan_parts.js";
 
-const discardBtn = (send) => btn("放弃本次", { kind: "danger", cls: "block", onclick: () => send({ action: "discard" }) });
+const discardBtn = (send, label = "放弃本次") => btn(label, { kind: "danger", cls: "block", onclick: () => send({ action: "discard" }) });
 const backBtn = (p, send, label) => p.can_back && btn(label, { cls: "block", onclick: () => send({ action: "back_round" }) });
 const giveUp = () => note("结束这次流程，已经保存的内容不受影响。");
+
+// 「写意见重写」：意见为空时 take() 已就地提示，不发请求
+const objectAction = (feedback, send) => () => {
+  const text = feedback.take();
+  if (text) send({ action: "object", feedback: text });
+};
 
 // 正文区：查看 / 编辑两种状态。保存时空正文在这里拦住，不发请求。
 function bodyView(draftBody, { tabs, onSave }) {
@@ -59,10 +65,7 @@ function bodyView(draftBody, { tabs, onSave }) {
 function outlineSpec(p, send) {
   const view = bodyView(p.draft.body, { tabs: true, onSave: (body) => send({ action: "edit", body }) });
   const feedback = feedbackInput("比如：第一卷不要出现太强的敌人，卷末的关键战斗放小一点");
-  const object = () => {
-    const text = feedback.take();
-    if (text) send({ action: "object", feedback: text });
-  };
+  const object = objectAction(feedback, send);
   return planSpec(p, "卷纲审阅", "看第一卷的卷纲草稿，决定同意、直接改，还是写意见重写", {
     now: 0,
     meta: p.revision > 0 ? `已重写 ${p.revision} 次` : undefined,
@@ -84,15 +87,12 @@ function cardSpec(p, send) {
     POSITIONS.map((o) => el("option", { value: o.value, selected: o.value === pos }, o.label))
   );
   const feedback = feedbackInput("比如：关系升温太快，先只写搭伙冒险，兵器放到下一张卡");
-  const object = () => {
-    const text = feedback.take();
-    if (text) send({ action: "object", feedback: text });
-  };
+  const object = objectAction(feedback, send);
   const head = el(
     "div",
     { class: "doc-head" },
     el("span", { class: "tag" }, `#${p.draft.id}`),
-    note("编号是随机生成的，不代表顺序；放进正文后才有章号"),
+    note("编号是随机生成的，不代表顺序"),
     el("label", { class: "push actions" }, el("span", { class: "small" }, "建议位置（可不填）"), select)
   );
   return planSpec(p, "故事卡审阅", "看这张故事卡的草稿，决定同意、直接改，还是写意见重写", {
@@ -108,6 +108,58 @@ function cardSpec(p, send) {
   });
 }
 
-export function planReviewSpec(p, send) {
-  return p.target === "outline" ? outlineSpec(p, send) : cardSpec(p, send);
+// 章不能直接编辑：只有同意、写意见重写、放弃
+function chapterSpec(p, send) {
+  const feedback = feedbackInput("例如：开头太拖；两人对话再多一点");
+  const object = objectAction(feedback, send);
+  return planSpec(p, "章节审阅", "看模型写的这一章，决定同意、写意见重写，还是放弃", {
+    now: 1,
+    flow: CHAPTER_FLOW,
+    meta: p.revision > 0 ? `已重写 ${p.revision} 次` : undefined,
+    main: [
+      el(
+        "div",
+        { class: "panel reading" },
+        el("div", { class: "actions" }, el("span", { class: "tag" }, `草稿 · 故事卡 #${p.card_id}`)),
+        el("h1", {}, p.draft.title),
+        prose(p.draft.body)
+      ),
+    ],
+    side: [
+      panel({ title: "这一章可以吗？" }, btn("同意，存进这张卡", { kind: "primary", onclick: () => send({ action: "approve" }) }), note("存成这张卡的下一章，不编全书章号。")),
+      panel({ title: "不满意？写下修改意见" }, ...feedback.nodes, btn("按意见重新写", { kind: "outline", onclick: object }), note("必须写了意见才能重写。")),
+      panel({ title: "模型这次参考了" }, note("设定 · 前提提要（卷纲、这张卡、本卡已写的章） · 写作技巧 · 你的意见")),
+      discardBtn(send, "放弃这一章"),
+    ],
+  });
+}
+
+// 改卡：旧版和新稿左右并排，只能同意覆盖、写意见重改或放弃，不放直接编辑。
+// 旧卡和卡下的章由 plan.js 在这一步额外取回（extra）。
+function cardEditSpec(p, send, extra) {
+  const feedback = feedbackInput("比如：结局不要这么悲，保留两人的误会");
+  const version = (label, c) =>
+    el(
+      "section",
+      { class: "docbox", "aria-label": label },
+      el("div", { class: "doc-head" }, el("strong", {}, label), note(`建议位置：${cardPos(c)}`)),
+      mdBox(c.body)
+    );
+  const chapters = extra.chapters.length;
+  return planSpec(p, "改卡审阅", "对照旧版和 AI 写的新稿，决定同意覆盖、写意见重改，还是放弃", {
+    now: 1,
+    flow: CARD_EDIT_FLOW,
+    meta: p.revision > 0 ? `已重写 ${p.revision} 次` : undefined,
+    main: [el("div", { class: "editgrid" }, version("旧版", extra.card), version("新稿", p.draft))],
+    side: [
+      panel({ title: "这样改可以吗？" }, btn("同意，覆盖这张卡", { kind: "primary", onclick: () => send({ action: "approve" }) }), note("覆盖后编号和状态不变。")),
+      panel({ title: "不满意？写下修改意见" }, ...feedback.nodes, btn("再写意见重新改", { kind: "outline", onclick: objectAction(feedback, send) }), note("必须写了意见才能重改。")),
+      discardBtn(send, "放弃（保留旧版）"),
+      chapters > 0 && panel({ title: "提醒", cls: "warn" }, note(`改卡不会改已写的章。这张卡下的 ${chapters} 章原样保留。`)),
+    ],
+  });
+}
+
+export function planReviewSpec(p, send, extra) {
+  return { outline: outlineSpec, card: cardSpec, chapter: chapterSpec, card_edit: cardEditSpec }[p.target](p, send, extra);
 }

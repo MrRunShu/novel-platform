@@ -10,34 +10,6 @@ def _or_empty(text: str) -> str:
     return text.strip() or _EMPTY
 
 
-def writer_input(
-    title: str,
-    docs: dict,
-    chapter_no: int,
-    instruction: str = "",
-    previous_tail: str = "",
-    previous_draft: Optional[dict] = None,
-    feedback: str = "",
-) -> str:
-    """写章的输入：书名 + 各份设定 + 上一章结尾 + 写作任务；
-
-    重写时再追加用户不满意的上一版草稿和作者的修改意见。
-
-    MVP 只有前 100 章，全塞进提示词最简单；检索等放不下时再做。
-    """
-    lines = [f"# 作品：{title}"]
-    lines += _docs_lines(docs, '##')
-    if previous_tail:
-        lines += ["", "## 上一章结尾（用于衔接）", previous_tail]
-    lines += ["", "## 写作任务", f"请写第 {chapter_no} 章。"]
-    if instruction.strip():
-        lines.append(f"作者的额外要求：{instruction.strip()}")
-    if previous_draft:
-        lines += ["", "## 上一版草稿", f"标题：{previous_draft['title']}", "", previous_draft["body"]]
-        lines += ["", "## 作者的修改意见", feedback.strip()]
-    return "\n".join(lines)
-
-
 def _qa_lines(answers: list) -> list:
     """本步的问答：每条一问一答，作者跳过的也写出来；还没有就写「（还没有）」。"""
     if not answers:
@@ -54,6 +26,7 @@ def _docs_lines(docs: dict, heading: str = '###') -> list:
     for name, text in docs.items():
         lines += ['', f'{heading} {name}', _or_empty(text)]
     return lines
+
 
 
 def followup_input(task: dict, answers: list, docs: dict, draft: Optional[dict] = None, feedback: str = '') -> str:
@@ -113,6 +86,47 @@ def plan_input(
         lines += ['', '## 作者的修改意见', feedback.strip()]
     return '\n'.join(lines)
 
+def chapter_input(task, docs, outline, card, chapters, rag_skill, answers, idea,
+                  feedback='', previous=None) -> str:
+    """写章的输入（追问和起草共用）：本次要生成什么 + 设定 + 前情提要 + 写作技巧 + 作者的意见。
+    task 是 plan_guide.json 里 chapter 目标的 {'title', 'spec', 'required', 'questions'}；
+    docs 是 {设定文件名: 全文}；outline 是卷纲全文；card 是这张故事卡；chapters 是本卡已写的章 [{'no', 'title', 'body'}]；
+    idea 是作者启动时写的这一章的要求；重写时 previous 是上一版 {'title', 'body'}，feedback 是作者的修改意见。
+    各段按槽位表依次拼，内容为空的槽位整段不输出。"""
+    lines = ['## 本次要生成', f"要写的东西：{task['title']}"]
+    lines += ['说明：', task['spec']]
+    lines += ['','必需项（作者必须回答）：']
+    if not task['required']:
+        lines += ['没有必需项']
+    for q in task['questions']:
+        if q['id'] in task['required']:
+            lines += [f" - {q['id']}: {q['question']}"]
+    context = ['### 卷纲： ', _or_empty(outline)]
+    context += [f"#### 故事卡: {card['id']} {card['title']}", _or_empty(card['body']) ]
+    rag = [_or_empty(rag_skill)]
+    for chapter in chapters:
+        context += [f"##### 章节： {chapter['no']} {chapter['title']}", _or_empty(chapter['body'])]
+    opinion = ['### 本轮问答'] + _qa_lines(answers)
+    if idea.strip():
+        opinion += ['', '### 这一章的要求', idea.strip()]
+    if previous is not None:
+        opinion += ['', '### 你上一版的稿子', f"标题：{previous['title']}", '', previous['body'].strip()]
+    if feedback.strip():
+        opinion += ['', '### 作者的修改意见', feedback.strip()]
+
+    slots = [
+        ('设定', _docs_lines(docs)),
+        ('前情提要', context),
+        ('伏笔系统', []),  # 占位：伏笔系统另有设计，本轮不填
+        ('写作技巧', rag),
+        ('预留', []),  # 占位：给以后其它输入
+        ('作者的意见', opinion)
+    ]
+    for name, body in slots:
+        if not body:
+            continue
+        lines += ['', f"## {name}"] + body
+    return '\n'.join(lines)
 
 def draft_input(
     task: dict,

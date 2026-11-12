@@ -6,7 +6,6 @@ const NAV = [
   { key: "library", label: "设定库" },
   { key: "world", label: "世界观补完" },
   { key: "plan", label: "章节规划" },
-  { key: "chapters", label: "章节" },
 ];
 const navLabel = (key) => NAV.find((n) => n.key === key)?.label;
 

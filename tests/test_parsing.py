@@ -309,7 +309,7 @@ def make_plan_guide():
             'required': ['q1'],
         }
 
-    return {'targets': [target('outline'), target('card')]}
+    return {'targets': [target('outline'), target('card'), target('chapter'), target('card_edit')]}
 
 
 def plan_text(mutate=None):
@@ -322,7 +322,7 @@ def plan_text(mutate=None):
 def test_plan_guide_real_file_passes():
     guide = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding='utf-8'))
     assert guide['max_rounds'] == 3
-    assert sorted(t['id'] for t in guide['targets']) == ['card', 'outline']
+    assert sorted(t['id'] for t in guide['targets']) == ['card', 'card_edit', 'chapter', 'outline']
 
 
 def test_plan_guide_default_max_rounds_is_1():
@@ -347,11 +347,15 @@ def _targets(*ids):
 
 PLAN_BAD = {
     'not_json': '{',
-    'missing_outline': plan_text(_targets('card')),
-    'missing_card': plan_text(_targets('outline')),
-    'duplicate_card': plan_text(_targets('outline', 'card', 'card')),
-    'third_id': plan_text(_targets('outline', 'card', 'extra')),
-    'wrong_ids': plan_text(_targets('outline', 'other')),
+    'missing_outline': plan_text(_targets('card', 'chapter', 'card_edit')),
+    'missing_card': plan_text(_targets('outline', 'chapter', 'card_edit')),
+    'missing_chapter': plan_text(_targets('outline', 'card', 'card_edit')),
+    'missing_card_edit': plan_text(_targets('outline', 'card', 'chapter')),
+    'duplicate_card': plan_text(_targets('outline', 'card', 'chapter', 'card_edit', 'card')),
+    'duplicate_chapter': plan_text(_targets('outline', 'card', 'chapter', 'card_edit', 'chapter')),
+    'duplicate_card_edit': plan_text(_targets('outline', 'card', 'chapter', 'card_edit', 'card_edit')),
+    'fourth_id': plan_text(_targets('outline', 'card', 'chapter', 'card_edit', 'extra')),
+    'wrong_ids': plan_text(_targets('outline', 'card', 'chapter', 'other')),
     'no_targets': plan_text(_targets()),
     'required_unknown': plan_text(_set_target(0, required=['nope'])),
     'max_rounds_zero': plan_text(lambda d: d.update(max_rounds=0)),
@@ -370,7 +374,7 @@ def test_plan_guide_invalid_raises_invalid_input(text):
 
 def test_plan_guide_error_has_prefix():
     with pytest.raises(InvalidInput, match='规划指导文件：'):
-        parse_plan_guide(PLAN_BAD['third_id'])
+        parse_plan_guide(PLAN_BAD['fourth_id'])
 
 
 def test_guide_required_not_in_questions_still_invalid_input():

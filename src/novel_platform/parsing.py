@@ -135,11 +135,11 @@ class PlanGuide(BaseModel):
     max_rounds: Annotated[StrictInt, Field(gt=0)] = 1
 
     @model_validator(mode='after')
-    def _exactly_outline_and_card(self):
-        # 规划流程只认这两个目标，多一个少一个都没有对应的处理
+    def _exactly_four_targets(self):
+        # 规划流程只认这四个目标，多一个少一个都没有对应的处理
         ids = sorted(t.id for t in self.targets)
-        if ids != ['card', 'outline']:
-            raise ValueError(f'targets 的 id 必须恰好是 outline 和 card 各一个，现在是：{ids}')
+        if ids != ['card', 'card_edit', 'chapter', 'outline']:
+            raise ValueError(f'targets 的 id 必须恰好是 outline、card、chapter、card_edit 各一个，现在是：{ids}')
         return self
 
 
@@ -276,7 +276,7 @@ def parse_guide(text: str) -> dict:
 
 
 def parse_plan_guide(text: str) -> dict:
-    """校验规划指导文件（卷纲和故事卡两个目标），不合格抛 InvalidInput；缺省的 max_rounds 补成 1。"""
+    """校验规划指导文件（卷纲、故事卡、章和改故事卡四个目标），不合格抛 InvalidInput；缺省的 max_rounds 补成 1。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:

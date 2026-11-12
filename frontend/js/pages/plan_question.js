@@ -1,7 +1,7 @@
-// 规划的问题卡：卡本身和世界观共用（questionBody），侧栏按卷纲 / 故事卡各自配。
+// 规划的问题卡：卡本身和世界观共用（questionBody），侧栏按卷纲 / 故事卡 / 章 / 改卡各自配。
 import { el } from "../dom.js";
 import { btn, panel, note, rowBtn } from "../ui.js";
-import { planSpec } from "./plan_parts.js";
+import { planSpec, CHAPTER_FLOW, CARD_EDIT_FLOW } from "./plan_parts.js";
 
 const SUMMARY_LEN = 80;
 const brief = (s) => (s.length > SUMMARY_LEN ? `${s.slice(0, SUMMARY_LEN)}…` : s);
@@ -23,6 +23,29 @@ function build(p, send, extra) {
     return planSpec(p, "卷纲讨论", "和你商量这一卷想讲什么故事", {
       now: 0,
       meta: `本次第 ${p.round + 1} 轮`,
+      main: [card],
+      side: [panel({ title: "想回头改？" }, p.can_back && back("回到上一轮（答案会填好）"), discard(), giveUp)],
+    });
+  }
+
+  if (p.target === "chapter") {
+    return planSpec(p, "章节讨论", "和你商量这一章想怎么写", {
+      now: 0,
+      flow: CHAPTER_FLOW,
+      meta: `本次第 ${p.round + 1} 轮`,
+      main: [card],
+      side: [
+        panel({ title: "想回头改？" }, p.can_back && back("回到上一轮（答案会填好）"), discard(), giveUp),
+        panel({ title: "不想被问？", cls: "warn" }, note("点卡片下面的「跳过本卡」，模型直接写这一章。")),
+      ],
+    });
+  }
+
+  // 改卡的 extra 恒为 null，且第一张追问卡的 round 是 1（意见已预填为第 0 轮），所以不读 extra、不显示轮数
+  if (p.target === "card_edit") {
+    return planSpec(p, "改卡问询", "AI 对你的修改意见还想问几句", {
+      now: 0,
+      flow: CARD_EDIT_FLOW,
       main: [card],
       side: [panel({ title: "想回头改？" }, p.can_back && back("回到上一轮（答案会填好）"), discard(), giveUp)],
     });

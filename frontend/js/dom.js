@@ -70,3 +70,6 @@ export function mdBox(text, cls = "") {
   renderMarkdown(box, text);
   return box;
 }
+
+// 段落分行显示：模型的正文用换行分段
+export const prose = (body) => el("div", { class: "prose" }, body.split(/\n+/).filter((l) => l.trim()).map((l) => el("p", {}, l.trim())));

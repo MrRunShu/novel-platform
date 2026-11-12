@@ -7,17 +7,17 @@ import { worldPage } from "./pages/world.js";
 import { libraryPage } from "./pages/library.js";
 import { planPage } from "./pages/plan.js";
 import { planBoardPage } from "./pages/plan_board.js";
+import { cardChaptersPage } from "./pages/card_chapters.js";
 import { planWritePage } from "./pages/plan_write.js";
-import { chaptersPage } from "./pages/chapters.js";
 
 const ROUTES = [
   { re: /^\/$/, page: novelsPage },
   { re: /^\/n\/([^/]+)\/world$/, nav: "world", page: worldPage },
   { re: /^\/n\/([^/]+)\/plan$/, nav: "plan", page: planPage },
   { re: /^\/n\/([^/]+)\/plan\/board$/, nav: "plan", page: planBoardPage },
+  { re: /^\/n\/([^/]+)\/plan\/card\/([^/]+)$/, nav: "plan", page: cardChaptersPage },
   { re: /^\/n\/([^/]+)\/plan\/write$/, nav: "plan", page: planWritePage },
   { re: /^\/n\/([^/]+)\/library(?:\/([^/]+))?$/, nav: "library", page: libraryPage },
-  { re: /^\/n\/([^/]+)\/chapters(?:\/(\d+))?$/, nav: "chapters", page: chaptersPage },
 ];
 
 const app = document.getElementById("app");

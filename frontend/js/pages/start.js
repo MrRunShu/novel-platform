@@ -40,13 +40,13 @@ export function startSpec(start) {
 export function doneSpec(novelId) {
   return {
     phase: "补完完成",
-    doing: "世界观补完已经结束，去设定库看看，或者开始写章节",
+    doing: "世界观补完已经结束，去设定库看看，或者去做章节规划",
     cls: "solo",
     main: [
       panel(
         { title: "✓ 世界观补完已完成" },
         note("设定文档已经存好，随时可以在设定库里查看和修改。"),
-        el("div", { class: "actions" }, el("a", { class: "btn primary", href: `#/n/${novelId}/library` }, "去设定库"), el("a", { class: "btn secondary", href: `#/n/${novelId}/chapters` }, "去写章节"))
+        el("div", { class: "actions" }, el("a", { class: "btn primary", href: `#/n/${novelId}/library` }, "去设定库"), el("a", { class: "btn secondary", href: `#/n/${novelId}/plan` }, "去章节规划"))
       ),
     ],
   };

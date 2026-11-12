@@ -1,35 +1,11 @@
-"""写章输入、解析与验收规则（存储见 test_storage.py，指导文件和问题卡见 test_parsing.py）。"""
+"""解析与验收规则、规划输入（存储见 test_storage.py，指导文件和问题卡见 test_parsing.py）。"""
 
 import pytest
 
-from novel_platform import context
+from conftest import FakeChat
+from novel_platform import context, llm
 from novel_platform.errors import AgentOutputError
 from novel_platform.parsing import extract_json, parse_chapter
-
-
-# ---- 写章输入 ----
-
-
-def test_writer_input_has_title_docs_in_order_and_tail():
-    text = context.writer_input("测试小说", {"总纲": "青云山修仙界，想写拜师", "主角卡": "林风：少年主角"}, 2, "写短点", "上章结尾")
-    assert "# 作品：测试小说" in text
-    assert "## 总纲\n青云山修仙界，想写拜师" in text and "## 主角卡\n林风：少年主角" in text
-    assert text.index("## 总纲") < text.index("## 主角卡")
-    assert "上章结尾" in text and "请写第 2 章" in text and "写短点" in text
-
-
-def test_writer_input_appends_previous_draft_and_feedback_only_when_given():
-    plain = context.writer_input("书", {}, 1, "写短点")
-    assert "上一版草稿" not in plain and "修改意见" not in plain
-    text = context.writer_input("书", {}, 1, "写短点", "", {"title": "旧题", "body": "旧正文"}, " 少点对话 ")
-    assert text.startswith(plain)  # 只在末尾追加
-    assert text.endswith("\n".join(["## 上一版草稿", "标题：旧题", "", "旧正文", "", "## 作者的修改意见", "少点对话"]))
-
-
-def test_writer_input_marks_empty_sections():
-    text = context.writer_input("书", {"总纲": "  ", "主角卡": ""}, 1)
-    assert "## 总纲\n（未填写）" in text and "## 主角卡\n（未填写）" in text
-    assert "上一章结尾" not in text
 
 
 # ---- 解析与验收规则 ----
@@ -143,3 +119,119 @@ def test_plan_input_sections_in_order():
              "## 卷纲", "## 这一卷已有的故事卡", "## 你上一版的稿子", "## 作者的修改意见"]
     positions = [text.index(h) for h in heads]
     assert positions == sorted(positions)
+
+
+# ---- 写章输入 ----
+
+CHAPTER_TASK = {
+    "title": "章",
+    "spec": "写这张卡的下一章",
+    "required": ["q_goal"],
+    "questions": [
+        {"id": "q_opt", "header": "可选", "question": "可选问题文本", "options": [], "multi": False},
+        {"id": "q_goal", "header": "目标", "question": "必需问题文本", "options": [], "multi": False},
+    ],
+}
+CHAPTER_CARD = {"id": "abc", "position": "卷中部", "title": "初见", "body": "# 初见\n卡的正文"}
+CHAPTER_SLOTS = ["## 设定", "## 前情提要", "## 写作技巧", "## 作者的意见"]
+
+
+def _chapter(**kw):
+    args = dict(task=CHAPTER_TASK, docs=PLAN_DOCS, outline="卷纲全文", card=CHAPTER_CARD, chapters=[],
+                rag_skill="技巧全文", answers=[], idea="")
+    args.update(kw)
+    return context.chapter_input(**args)
+
+
+def test_chapter_input_slots_in_fixed_order():
+    text = _chapter()
+    positions = [text.index(h) for h in ["## 本次要生成"] + CHAPTER_SLOTS]
+    assert positions == sorted(positions)
+
+
+def test_chapter_input_empty_slots_are_not_written():
+    text = _chapter()
+    # 空槽位整段不输出，免得给模型一堆空标题
+    assert "## 伏笔系统" not in text and "## 预留" not in text
+
+
+def test_chapter_input_task_and_required_questions_only():
+    text = _chapter()
+    assert "要写的东西：章" in text and "写这张卡的下一章" in text
+    assert "q_goal: 必需问题文本" in text
+    assert "q_opt" not in text and "可选问题文本" not in text
+
+
+def test_chapter_input_docs_outline_and_card_go_into_their_slots():
+    text = _chapter()
+    setting = text.split("## 设定")[1].split("## 前情提要")[0]
+    assert "青云山修仙界" in setting and "林风：少年主角" in setting
+    recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]
+    assert "卷纲全文" in recap and "abc" in recap and "卡的正文" in recap
+
+
+def test_chapter_input_written_chapters_enter_in_full_and_in_order():
+    chapters = [{"no": 1, "title": "第一章名", "body": "第一章全文甲\n\n第一章全文乙"},
+                {"no": 2, "title": "第二章名", "body": "第二章全文"}]
+    text = _chapter(chapters=chapters)
+    recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]
+    assert "第一章名" in recap and "第一章全文甲\n\n第一章全文乙" in recap and "第二章全文" in recap
+    assert recap.index("第一章名") < recap.index("第二章名")
+    assert recap.index("卡的正文") < recap.index("第一章名")  # 先卡后章
+
+
+def test_chapter_input_skill_text_goes_into_skill_slot():
+    text = _chapter(rag_skill="写作技巧独有的一句话")
+    skill = text.split("## 写作技巧")[1].split("## 作者的意见")[0]
+    assert "写作技巧独有的一句话" in skill
+    assert "写作技巧独有的一句话" not in text.split("## 写作技巧")[0]
+
+
+def test_chapter_input_answers_and_idea_go_into_authors_opinion():
+    answers = [{"id": "q_goal", "question": "目标是什么", "answer": "拜师", "round": 1}]
+    text = _chapter(answers=answers, idea="  这章写比武  ")
+    opinion = text.split("## 作者的意见")[1]
+    assert "问：目标是什么" in opinion and "答：拜师" in opinion
+    assert "### 这一章的要求\n这章写比武" in opinion
+    assert "拜师" not in text.split("## 作者的意见")[0]
+
+
+def test_chapter_input_blank_idea_not_written_and_no_answers_marked():
+    text = _chapter(idea="  \n ")
+    assert "这一章的要求" not in text
+    assert "### 本轮问答\n（还没有）" in text
+
+
+def test_chapter_input_revision_carries_previous_title_body_and_feedback():
+    previous = {"title": "旧标题", "body": "  旧正文  "}
+    text = _chapter(previous=previous, feedback="  节奏太慢  ")
+    opinion = text.split("## 作者的意见")[1]
+    assert "### 你上一版的稿子" in opinion and "旧标题" in opinion and "旧正文" in opinion
+    assert "### 作者的修改意见\n节奏太慢" in opinion
+    assert opinion.index("旧标题") < opinion.index("旧正文") < opinion.index("节奏太慢")
+
+
+def test_chapter_input_first_draft_has_no_previous_or_feedback():
+    text = _chapter()
+    assert "你上一版的稿子" not in text and "作者的修改意见" not in text
+
+
+# ---- 提示词文件读取 ----
+
+
+def test_load_prompt_reads_real_prompt_files():
+    for name in ("plan_followup", "plan_chapter_draft", "writing_skill"):
+        text = llm.load_prompt(name)
+        assert text.strip()
+        assert text == (llm.PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+
+
+def test_load_prompt_missing_name_raises():
+    with pytest.raises(FileNotFoundError):
+        llm.load_prompt("不存在的提示词")
+
+
+def test_ask_still_sends_the_role_prompt_as_system_message():
+    fake = FakeChat(responses=["回复"])
+    assert llm.ask(fake, "plan_chapter_draft", "用户消息", lambda text: text) == "回复"
+    assert fake.calls == [(llm.load_prompt("plan_chapter_draft"), "用户消息")]

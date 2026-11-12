@@ -114,9 +114,14 @@ class ModelSelector:
         return f"{cur['provider']} / {cur['model'] or '（未设置）'}（{cur['source']}）"
 
 
+def load_prompt(name: str) -> str:
+    """读 prompts/{name}.md。读这个目录的文件只在这里写一处。"""
+    return (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+
+
 def ask(model: BaseChatModel, role: str, user: str, parse: Callable[[str], Any], format_retries: int = 0):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次。"""
-    system = (PROMPTS_DIR / f"{role}.md").read_text(encoding="utf-8")
+    system = load_prompt(role)
     for attempt in range(format_retries + 1):
         try:
             reply = model.invoke([SystemMessage(system), HumanMessage(user)]).text

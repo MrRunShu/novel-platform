@@ -1,4 +1,4 @@
-"""存储：一本小说一个目录，里面全是文件（novel.json、设定/*.md、正文/*.md），外加一个 LangGraph 的断点库。
+"""存储：一本小说一个目录，里面全是文件（novel.json、设定/*.md、规划/卷01/故事卡/<编号>/*.md），外加一个 LangGraph 的断点库。
 
 对应施工图 2.1。只测 storage.py 自己，不依赖别的模块，写完 storage.py 就可以单独跑：
   python -m pytest tests/test_storage.py -q
@@ -41,8 +41,8 @@ def test_invalid_id_rejected_everywhere(tmp_path, bad):
         lambda: storage.get_meta(tmp_path, bad),
         lambda: storage.read_docs(tmp_path, bad, NAMES),
         lambda: storage.write_docs(tmp_path, bad, {"总纲": "x"}, NAMES),
-        lambda: storage.next_chapter_no(tmp_path, bad),
-        lambda: storage.add_chapter(tmp_path, bad, "T", "B"),
+        lambda: storage.add_card_chapter(tmp_path, bad, "abc", "T", "B"),
+        lambda: storage.read_card_chapters(tmp_path, bad, "abc"),
         lambda: storage.checkpoints(tmp_path, bad).__enter__(),
     ):
         with pytest.raises(InvalidInput):
@@ -55,11 +55,9 @@ def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
         lambda: storage.get_meta(tmp_path, MISSING),
         lambda: storage.read_docs(tmp_path, MISSING, NAMES),
         lambda: storage.write_docs(tmp_path, MISSING, {"总纲": "x"}, NAMES),
-        lambda: storage.next_chapter_no(tmp_path, MISSING),
-        lambda: storage.add_chapter(tmp_path, MISSING, "T", "B"),
-        lambda: storage.get_chapter(tmp_path, MISSING, 1),
-        lambda: storage.last_chapter(tmp_path, MISSING),
-        lambda: storage.list_chapters(tmp_path, MISSING),
+        lambda: storage.add_card_chapter(tmp_path, MISSING, "abc", "T", "B"),
+        lambda: storage.read_card_chapters(tmp_path, MISSING, "abc"),
+        lambda: storage.set_card_status(tmp_path, MISSING, "abc", "已完成"),
         lambda: storage.checkpoints(tmp_path, MISSING).__enter__(),
     ):
         with pytest.raises(NotFound):
@@ -138,86 +136,6 @@ def test_write_docs_leaves_no_temporary_files(tmp_path):
     assert sorted(p.name for p in (tmp_path / nid / "设定").iterdir()) == ["主角卡.md", "总纲.md"]
 
 
-# ---- 章节文件 ----
-
-
-def test_new_novel_has_no_chapters(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    assert storage.next_chapter_no(tmp_path, nid) == 1
-    assert storage.last_chapter(tmp_path, nid) is None
-    assert storage.list_chapters(tmp_path, nid) == []
-
-
-def test_add_chapter_writes_a_numbered_file_with_title_on_the_first_line(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    ch = storage.add_chapter(tmp_path, nid, "初入山门", "林风走进青云山。")
-    assert ch == {"no": 1, "title": "初入山门", "body": "林风走进青云山。"}
-    assert (tmp_path / nid / "正文" / "0001.md").read_bytes() == "# 初入山门\n\n林风走进青云山。".encode("utf-8")
-
-
-def test_chapter_numbers_are_consecutive_and_get_chapter_roundtrips_the_body_exactly(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    body = "第一段\n\n第二段\n"
-    storage.add_chapter(tmp_path, nid, "一", body)
-    c2 = storage.add_chapter(tmp_path, nid, "二", "# 小标题开头的正文")
-    assert c2["no"] == 2 and storage.next_chapter_no(tmp_path, nid) == 3
-    assert storage.get_chapter(tmp_path, nid, 1) == {"no": 1, "title": "一", "body": body}
-    assert storage.get_chapter(tmp_path, nid, 2)["body"] == "# 小标题开头的正文"
-    assert storage.last_chapter(tmp_path, nid) == storage.get_chapter(tmp_path, nid, 2)
-
-
-def test_empty_body_roundtrips(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    storage.add_chapter(tmp_path, nid, "空章", "")
-    assert storage.get_chapter(tmp_path, nid, 1) == {"no": 1, "title": "空章", "body": ""}
-
-
-def test_newline_in_title_becomes_a_space(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    ch = storage.add_chapter(tmp_path, nid, "第一行\n第二行", "正文")
-    assert ch["title"] == "第一行 第二行" and storage.get_chapter(tmp_path, nid, 1)["title"] == "第一行 第二行"
-
-
-def test_list_chapters_has_only_no_and_title_in_order(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    storage.add_chapter(tmp_path, nid, "一", "a")
-    storage.add_chapter(tmp_path, nid, "二", "b")
-    assert storage.list_chapters(tmp_path, nid) == [{"no": 1, "title": "一"}, {"no": 2, "title": "二"}]
-
-
-def test_get_missing_chapter_is_not_found(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    with pytest.raises(NotFound):
-        storage.get_chapter(tmp_path, nid, 1)
-
-
-def test_hand_edited_chapter_without_title_line_is_all_body_and_does_not_raise(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    (tmp_path / nid / "正文").mkdir()
-    (tmp_path / nid / "正文" / "0001.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
-    assert storage.get_chapter(tmp_path, nid, 1) == {"no": 1, "title": "", "body": "没有标题行的正文\n第二行"}
-    assert storage.list_chapters(tmp_path, nid) == [{"no": 1, "title": ""}]
-
-
-def test_next_chapter_no_is_max_plus_one_and_ignores_other_files(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    storage.add_chapter(tmp_path, nid, "一", "a")
-    storage.add_chapter(tmp_path, nid, "二", "b")
-    (tmp_path / nid / "正文" / "notes.md").write_text("x", encoding="utf-8")
-    (tmp_path / nid / "正文" / "0009.tmp").write_text("x", encoding="utf-8")
-    assert storage.next_chapter_no(tmp_path, nid) == 3
-    (tmp_path / nid / "正文" / "0001.md").unlink()  # 用户手动删了第一章：仍然是最大值加一
-    assert storage.next_chapter_no(tmp_path, nid) == 3
-    assert storage.add_chapter(tmp_path, nid, "三", "c")["no"] == 3
-    assert [c["no"] for c in storage.list_chapters(tmp_path, nid)] == [2, 3]
-
-
-def test_add_chapter_leaves_only_the_chapter_file(tmp_path):
-    nid = storage.create(tmp_path, "书")
-    storage.add_chapter(tmp_path, nid, "一", "a")
-    assert [p.name for p in (tmp_path / nid / "正文").iterdir()] == ["0001.md"]
-
-
 # ---- 断点库（仍是 SQLite，不是作品内容）----
 
 
@@ -258,13 +176,14 @@ def test_read_docs_gbk_file_raises_invalid_input(tmp_path):
         storage.read_docs(tmp_path, nid, NAMES)
 
 
-def test_get_chapter_gbk_file_raises_invalid_input(tmp_path):
+def test_read_card_chapters_gbk_file_raises_invalid_input(tmp_path):
     nid = storage.create(tmp_path, '甲')
-    d = tmp_path / nid / '正文'
+    storage.add_card(tmp_path, nid, 'abc', '', '卡')
+    d = chapter_dir(tmp_path, nid, 'abc')
     d.mkdir()
     (d / '0001.md').write_bytes('# 标题\n\n正文内容'.encode('gbk'))
     with pytest.raises(InvalidInput, match='UTF-8'):
-        storage.get_chapter(tmp_path, nid, 1)
+        storage.read_card_chapters(tmp_path, nid, 'abc')
 
 
 def test_get_meta_missing_title_gives_empty_string(tmp_path):
@@ -297,6 +216,10 @@ def card_dir(root, nid):
     return root / nid / "规划" / "卷01" / "故事卡"
 
 
+def chapter_dir(root, nid, card_id):
+    return card_dir(root, nid) / card_id
+
+
 def test_outline_missing_is_empty_string(tmp_path):
     nid = storage.create(tmp_path, "甲")
     assert storage.read_outline(tmp_path, nid) == ""
@@ -322,9 +245,9 @@ def test_outline_blank_rejected(tmp_path, blank):
 def test_card_roundtrip_with_position(tmp_path):
     nid = storage.create(tmp_path, "甲")
     assert storage.add_card(tmp_path, nid, "abc", "开头", "  主角出场\n") == {
-        "id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场"}
-    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场"}
-    assert storage.read_cards(tmp_path, nid) == [{"id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场"}]
+        "id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场", "status": "施工中"}
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场", "status": "施工中"}
+    assert storage.read_cards(tmp_path, nid) == [{"id": "abc", "position": "开头", "title": "主角出场", "body": "主角出场", "status": "施工中"}]
     text = (card_dir(tmp_path, nid) / "abc.md").read_text(encoding="utf-8")
     assert "position: 开头" in text
 
@@ -332,7 +255,7 @@ def test_card_roundtrip_with_position(tmp_path):
 def test_card_roundtrip_without_position_has_no_front_matter(tmp_path):
     nid = storage.create(tmp_path, "甲")
     storage.add_card(tmp_path, nid, "abc", "", "随便一张")
-    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "", "title": "随便一张", "body": "随便一张"}
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "", "title": "随便一张", "body": "随便一张", "status": "施工中"}
     assert "---" not in (card_dir(tmp_path, nid) / "abc.md").read_text(encoding="utf-8")
 
 
@@ -409,9 +332,9 @@ def test_write_card_overwrites_keeping_id(tmp_path):
     nid = storage.create(tmp_path, "甲")
     storage.add_card(tmp_path, nid, "abc", "开头", "旧")
     storage.write_card(tmp_path, nid, "abc", "卷末尾", "新")
-    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "卷末尾", "title": "新", "body": "新"}
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "卷末尾", "title": "新", "body": "新", "status": "施工中"}
     storage.write_card(tmp_path, nid, "abc", "", "无位置")
-    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "", "title": "无位置", "body": "无位置"}
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "", "title": "无位置", "body": "无位置", "status": "施工中"}
     assert len(storage.read_cards(tmp_path, nid)) == 1
 
 
@@ -435,6 +358,24 @@ def test_delete_card(tmp_path):
         storage.delete_card(tmp_path, nid, "abc")
 
 
+def test_delete_card_also_deletes_its_chapter_folder(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    storage.add_card(tmp_path, nid, "def", "", "y")
+    storage.add_card_chapter(tmp_path, nid, "abc", "一", "a")
+    storage.add_card_chapter(tmp_path, nid, "def", "一", "b")
+    storage.delete_card(tmp_path, nid, "abc")
+    assert not chapter_dir(tmp_path, nid, "abc").exists()
+    assert [c["no"] for c in storage.read_card_chapters(tmp_path, nid, "def")] == [1]  # 别的卡的章不受影响
+
+
+def test_read_cards_does_not_treat_chapter_folder_as_a_card(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    storage.add_card_chapter(tmp_path, nid, "abc", "一", "a")
+    assert [c["id"] for c in storage.read_cards(tmp_path, nid)] == ["abc"]
+
+
 def test_read_cards_ignores_non_ascii_and_badly_shaped_names(tmp_path):
     nid = storage.create(tmp_path, "甲")
     storage.add_card(tmp_path, nid, "abc", "", "x")
@@ -450,8 +391,8 @@ def test_hand_edited_card_without_position_or_with_bad_position(tmp_path):
     d.mkdir(parents=True)
     (d / "aaa.md").write_text("---\ntitle: 手写\n---\n只有别的字段\n", encoding="utf-8")
     (d / "bbb.md").write_text("---\nposition: 随便\n---\n位置乱写\n", encoding="utf-8")
-    assert storage.read_card(tmp_path, nid, "aaa") == {"id": "aaa", "position": "", "title": "只有别的字段", "body": "只有别的字段"}
-    assert storage.read_card(tmp_path, nid, "bbb") == {"id": "bbb", "position": "", "title": "位置乱写", "body": "位置乱写"}
+    assert storage.read_card(tmp_path, nid, "aaa") == {"id": "aaa", "position": "", "title": "只有别的字段", "body": "只有别的字段", "status": "施工中"}
+    assert storage.read_card(tmp_path, nid, "bbb") == {"id": "bbb", "position": "", "title": "位置乱写", "body": "位置乱写", "status": "施工中"}
 
 
 def test_hand_edited_card_with_broken_front_matter_is_all_body(tmp_path):
@@ -534,7 +475,8 @@ def test_rename_missing_or_bad_id(tmp_path):
 def test_delete_removes_whole_novel_dir_only(tmp_path):
     a = storage.create(tmp_path, "甲")
     b = storage.create(tmp_path, "乙")
-    storage.add_chapter(tmp_path, a, "章", "正文")
+    storage.add_card(tmp_path, a, "abc", "", "卡")
+    storage.add_card_chapter(tmp_path, a, "abc", "章", "正文")
     storage.write_docs(tmp_path, a, {"总纲": "x"}, ["总纲"])
     with storage.checkpoints(tmp_path, a):
         pass
@@ -586,3 +528,141 @@ def test_list_all_ignores_settings_json(tmp_path):
     assert storage.list_all(tmp_path) == []
     nid = storage.create(tmp_path, '书')
     assert [n['novel_id'] for n in storage.list_all(tmp_path)] == [nid]
+
+
+# ---- 卡的状态 ----
+
+
+def test_card_status_defaults_to_in_progress_and_is_not_written(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    assert storage.add_card(tmp_path, nid, "abc", "开头", "x")["status"] == "施工中"
+    assert "status" not in (card_dir(tmp_path, nid) / "abc.md").read_text(encoding="utf-8")
+    assert storage.read_card(tmp_path, nid, "abc")["status"] == "施工中"
+
+
+def test_set_card_status_roundtrip_with_and_without_position(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "开头", "x")
+    storage.add_card(tmp_path, nid, "def", "", "y")
+    for cid in ("abc", "def"):
+        storage.set_card_status(tmp_path, nid, cid, "已完成")
+        assert storage.read_card(tmp_path, nid, cid)["status"] == "已完成"
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "开头", "title": "x", "body": "x", "status": "已完成"}
+    assert {c["id"]: c["status"] for c in storage.read_cards(tmp_path, nid)} == {"abc": "已完成", "def": "已完成"}
+    storage.set_card_status(tmp_path, nid, "def", "施工中")
+    assert storage.read_card(tmp_path, nid, "def") == {"id": "def", "position": "", "title": "y", "body": "y", "status": "施工中"}
+    assert "---" not in (card_dir(tmp_path, nid) / "def.md").read_text(encoding="utf-8")  # 改回默认值就不再落盘
+
+
+def test_set_card_status_rejects_bad_value_and_missing_card(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    with pytest.raises(InvalidInput):
+        storage.set_card_status(tmp_path, nid, "abc", "进行中")
+    assert storage.read_card(tmp_path, nid, "abc")["status"] == "施工中"
+    with pytest.raises(NotFound):
+        storage.set_card_status(tmp_path, nid, "zzz", "已完成")
+
+
+def test_write_card_keeps_status(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "开头", "旧")
+    storage.set_card_status(tmp_path, nid, "abc", "已完成")
+    storage.write_card(tmp_path, nid, "abc", "卷末尾", "新")
+    assert storage.read_card(tmp_path, nid, "abc") == {"id": "abc", "position": "卷末尾", "title": "新", "body": "新", "status": "已完成"}
+
+
+def test_hand_edited_card_with_bad_status_is_in_progress(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    d = card_dir(tmp_path, nid)
+    d.mkdir(parents=True)
+    (d / "abc.md").write_text("---\nstatus: 随便\n---\n正文\n", encoding="utf-8")
+    assert storage.read_card(tmp_path, nid, "abc")["status"] == "施工中"
+
+
+# ---- 卡下的章 ----
+
+
+def test_card_without_chapters_reads_empty_and_missing_card_is_not_found(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    assert storage.read_card_chapters(tmp_path, nid, "abc") == []
+    with pytest.raises(NotFound):
+        storage.read_card_chapters(tmp_path, nid, "zzz")
+    with pytest.raises(NotFound):
+        storage.add_card_chapter(tmp_path, nid, "zzz", "T", "B")
+    assert not chapter_dir(tmp_path, nid, "zzz").exists()
+
+
+def test_add_card_chapter_writes_a_numbered_file_with_title_on_the_first_line(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    ch = storage.add_card_chapter(tmp_path, nid, "abc", "初入山门", "林风走进青云山。")
+    assert ch == {"no": 1, "title": "初入山门", "body": "林风走进青云山。"}
+    assert (chapter_dir(tmp_path, nid, "abc") / "0001.md").read_bytes() == "# 初入山门\n\n林风走进青云山。".encode("utf-8")
+    assert [p.name for p in chapter_dir(tmp_path, nid, "abc").iterdir()] == ["0001.md"]
+
+
+def test_card_chapter_numbers_are_max_plus_one_and_body_roundtrips_exactly(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    body = "第一段\n\n第二段\n"
+    storage.add_card_chapter(tmp_path, nid, "abc", "一", body)
+    assert storage.add_card_chapter(tmp_path, nid, "abc", "二", "# 小标题开头的正文")["no"] == 2
+    assert storage.add_card_chapter(tmp_path, nid, "abc", "空章", "")["no"] == 3
+    assert storage.read_card_chapters(tmp_path, nid, "abc") == [
+        {"no": 1, "title": "一", "body": body},
+        {"no": 2, "title": "二", "body": "# 小标题开头的正文"},
+        {"no": 3, "title": "空章", "body": ""},
+    ]
+
+
+def test_card_chapter_no_ignores_other_files_and_survives_manual_deletion(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    storage.add_card_chapter(tmp_path, nid, "abc", "一", "a")
+    storage.add_card_chapter(tmp_path, nid, "abc", "二", "b")
+    d = chapter_dir(tmp_path, nid, "abc")
+    (d / "notes.md").write_text("x", encoding="utf-8")
+    (d / "0009.tmp").write_text("x", encoding="utf-8")
+    (d / "0001.md").unlink()  # 用户手动删了第一章：仍然是最大值加一
+    assert storage.add_card_chapter(tmp_path, nid, "abc", "三", "c")["no"] == 3
+    assert [c["no"] for c in storage.read_card_chapters(tmp_path, nid, "abc")] == [2, 3]
+
+
+def test_card_chapters_are_per_card(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    storage.add_card(tmp_path, nid, "def", "", "y")
+    storage.add_card_chapter(tmp_path, nid, "abc", "一", "a")
+    assert storage.add_card_chapter(tmp_path, nid, "def", "一", "b")["no"] == 1
+    assert [c["body"] for c in storage.read_card_chapters(tmp_path, nid, "def")] == ["b"]
+
+
+def test_newline_in_card_chapter_title_becomes_a_space(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    ch = storage.add_card_chapter(tmp_path, nid, "abc", "第一行\n第二行", "正文")
+    assert ch["title"] == "第一行 第二行" and storage.read_card_chapters(tmp_path, nid, "abc")[0]["title"] == "第一行 第二行"
+
+
+def test_hand_edited_card_chapter_without_title_line_is_all_body_and_does_not_raise(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    d = chapter_dir(tmp_path, nid, "abc")
+    d.mkdir()
+    (d / "0001.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
+    assert storage.read_card_chapters(tmp_path, nid, "abc") == [{"no": 1, "title": "", "body": "没有标题行的正文\n第二行"}]
+
+
+def test_card_chapter_blank_line_after_title_is_not_body(tmp_path):
+    nid = storage.create(tmp_path, "甲")
+    storage.add_card(tmp_path, nid, "abc", "", "x")
+    d = chapter_dir(tmp_path, nid, "abc")
+    d.mkdir()
+    (d / "0001.md").write_text("# 标题\n\n正文", encoding="utf-8")
+    (d / "0002.md").write_text("# 无空行\n正文", encoding="utf-8")
+    assert storage.read_card_chapters(tmp_path, nid, "abc") == [
+        {"no": 1, "title": "标题", "body": "正文"},
+        {"no": 2, "title": "无空行", "body": "正文"},
+    ]

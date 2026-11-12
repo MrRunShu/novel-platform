@@ -1,16 +1,16 @@
 """HTTP 入口：请求体、路由、应用工厂。运行：uvicorn --factory novel_platform.app:create_app
 
-路由都用普通 def：FastAPI 放进线程池执行，生成一章要等模型几十秒，不会卡住别的请求。
+路由都用普通 def：FastAPI 放进线程池执行，调模型要等几十秒，不会卡住别的请求。
 """
 
 import logging
 from pathlib import Path
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, StringConstraints
 
 from novel_platform import errors, storage
 from novel_platform.config import load_settings
@@ -36,30 +36,6 @@ class ModelChoiceIn(BaseModel):
     model: NonBlank
 
 
-class GenerateIn(BaseModel):
-    instruction: str = ""
-
-
-class _Decision(BaseModel):
-    model_config = ConfigDict(extra="forbid")  # 多余字段 422：决定里不能夹带别的东西
-
-
-class Approve(_Decision):
-    action: Literal["approve"]
-
-
-class Revise(_Decision):
-    action: Literal["revise"]
-    feedback: NonBlank
-
-
-class Discard(_Decision):
-    action: Literal["discard"]
-
-
-ReviewIn = Annotated[Union[Approve, Revise, Discard], Field(discriminator="action")]
-
-
 class WorldStartIn(BaseModel):
     mode: str  # detailed / quick，由 service 校验
     idea: str = ""
@@ -67,8 +43,13 @@ class WorldStartIn(BaseModel):
 
 
 class PlanStartIn(BaseModel):
-    target: Literal["outline", "card"]
+    target: Literal["outline", "card", "chapter", "card_edit"]
     idea: str = ""
+    card_id: str = ""  # chapter、card_edit 目标用，缺失或不存在由 service 报错
+
+
+class StatusIn(BaseModel):
+    status: Literal[tuple(storage.STATUSES)]  # 单一来源：取值只在 storage.STATUSES 定义
 
 
 class CardIn(BaseModel):
@@ -98,7 +79,7 @@ def create_novel(body: NovelCreate, request: Request):
 @router.get("/novels/{novel_id}")
 def get_novel(novel_id: str, request: Request):
     root = _svc(request).root
-    return {"title": storage.get_meta(root, novel_id)["title"], "chapters": storage.list_chapters(root, novel_id)}
+    return {"title": storage.get_meta(root, novel_id)["title"]}
 
 
 @router.put("/novels/{novel_id}")
@@ -124,27 +105,6 @@ def put_doc(novel_id: str, name: str, body: BodyIn, request: Request):
     svc = _svc(request)
     storage.write_docs(svc.root, novel_id, {name: body.body}, svc.doc_names)
     return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/chapters/generate")
-def generate_chapter(novel_id: str, body: GenerateIn, request: Request):
-    return _svc(request).generate_chapter(novel_id, body.instruction)
-
-
-# 必须注册在 /chapters/{no} 之前，否则 "pending" 会被当成章号
-@router.get("/novels/{novel_id}/chapters/pending")
-def pending_chapter(novel_id: str, request: Request):
-    return _svc(request).pending_chapter(novel_id)
-
-
-@router.post("/novels/{novel_id}/chapters/review")
-def review_chapter(novel_id: str, body: ReviewIn, request: Request):
-    return _svc(request).review_chapter(novel_id, body.model_dump())
-
-
-@router.get("/novels/{novel_id}/chapters/{no}")
-def get_chapter(novel_id: str, no: int, request: Request):
-    return storage.get_chapter(_svc(request).root, novel_id, no)
 
 
 @router.post("/novels/{novel_id}/worldbuild/start")
@@ -185,7 +145,7 @@ def put_model_choice(body: ModelChoiceIn, request: Request):
     return {"current": m.current(), "options": m.options()}
 
 
-# ---- 章节规划：固定段（outline、cards、start）与 {card_id} 不冲突 ----
+# ---- 章节规划（卷纲、故事卡、卡下的章）：固定段（outline、cards、start）与 {card_id} 不冲突 ----
 
 @router.get("/novels/{novel_id}/plan")
 def get_plan(novel_id: str, request: Request):
@@ -215,7 +175,7 @@ def put_card(novel_id: str, card_id: str, body: CardIn, request: Request):
 
 @router.post("/novels/{novel_id}/plan/start")
 def start_plan(novel_id: str, body: PlanStartIn, request: Request):
-    return _svc(request).start_plan(novel_id, body.target, body.idea)
+    return _svc(request).start_plan(novel_id, body.target, body.idea, body.card_id)
 
 
 @router.get("/novels/{novel_id}/plan/pending")
@@ -236,7 +196,18 @@ def get_card(novel_id: str, card_id: str, request: Request):
 
 @router.delete("/novels/{novel_id}/plan/cards/{card_id}")
 def delete_card(novel_id: str, card_id: str, request: Request):
-    storage.delete_card(_svc(request).root, novel_id, card_id)
+    _svc(request).delete_card(novel_id, card_id)
+    return {"ok": True}
+
+
+@router.get("/novels/{novel_id}/plan/cards/{card_id}/chapters")
+def get_card_chapters(novel_id: str, card_id: str, request: Request):
+    return storage.read_card_chapters(_svc(request).root, novel_id, card_id)
+
+
+@router.put("/novels/{novel_id}/plan/cards/{card_id}/status")
+def put_card_status(novel_id: str, card_id: str, body: StatusIn, request: Request):
+    storage.set_card_status(_svc(request).root, novel_id, card_id, body.status)
     return {"ok": True}
 
 

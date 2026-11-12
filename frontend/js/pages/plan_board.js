@@ -2,7 +2,7 @@
 import { api, novelPath } from "../api.js";
 import { el, fill, mdBox, textarea } from "../dom.js";
 import { btn, panel, note, inlineError, showInline, confirmDialog } from "../ui.js";
-import { POSITIONS } from "./plan_parts.js";
+import { POSITIONS, cardTitle, cardPos, bodyWithoutTitle } from "./plan_parts.js";
 
 // 概念图 17 左侧的「正文」章节链。拖拽成章、审阅都还没做，所以这里只是静态示意，
 // 不读任何数据、不可点击，免得让人以为已经能用。SVG 是下面的静态常量，可以用 innerHTML。
@@ -44,37 +44,35 @@ function outlineBrief(text) {
   return pick.length > 140 ? `${pick.slice(0, 140)}…` : pick;
 }
 
-const cardTitle = (c) => c.title || "（无标题）";
-// 标题就是正文第一行；详情里标题已单独显示，正文就不再重复这一行
-function bodyWithoutTitle(c) {
-  const lines = c.body.split("\n");
-  const i = lines.findIndex((l) => l.trim());
-  if (i >= 0 && lines[i].replace(/^#+\s*/, "").trim() === c.title) lines.splice(i, 1);
-  return lines.join("\n").trim() || c.body;
-}
-const cardPos = (c) => c.position || "不指定";
-
 export async function planBoardPage({ id, view, go }) {
   const base = novelPath(id, "/plan");
   const planHash = `#/n/${id}/plan`;
   let data = { outline: "", cards: [] };
   let pending = false;
+  let busyCard = null; // 被规划占着的卡 {id, target}：写章或改卡，删它会放弃这次流程，确认框要说清
   let outlineMode = "closed"; // closed / view / edit
   let selected = null; // 选中的卡 id
   let editing = false;
   let dialog = null; // 打开着的删除确认框
+  // 「让 AI 改」的意见框：状态放在闭包里，draw() 重绘不会清掉已经写的字
+  let aiOpen = false;
+  let aiIdea = "";
+  let aiHint = null;
 
   const noRetry4xx = (e) => !(e.status >= 400 && e.status < 500);
   const fetchAll = async () => {
     const [plan, p] = await Promise.all([api("GET", base), api("GET", base + "/pending")]);
-    return { plan, pending: !!p.pending };
+    return { plan, pending: !!p.pending, busyCard: p.pending && (p.target === "chapter" || p.target === "card_edit") ? { id: p.card_id, target: p.target } : null };
   };
   const apply = (r) => {
     data = r.plan;
     pending = r.pending;
+    busyCard = r.busyCard;
     if (!data.cards.some((c) => c.id === selected)) {
       selected = null;
       editing = false;
+      aiOpen = false;
+      aiIdea = "";
     }
     draw();
   };
@@ -83,6 +81,14 @@ export async function planBoardPage({ id, view, go }) {
   const mutate = (fn) => view.run(async () => (await fn(), fetchAll()), apply, { canRetry: noRetry4xx, onRetry: () => view.run(fetchAll, apply, { canRetry: noRetry4xx }) });
   // 只有后端同一时间允许一次规划，开始成功就去规划页接着走
   const start = (target) => view.run(() => api("POST", base + "/start", { target, idea: "" }), () => go(planHash), { wait: true, canRetry: noRetry4xx });
+
+  // 改卡要发作者的意见，所以不走固定发 idea:"" 的 start；意见为空在本地拦住
+  const startEdit = (c) => {
+    const idea = aiIdea.trim();
+    showInline(aiHint, idea ? "" : "请先写下你想怎么改这张卡。");
+    if (!idea) return;
+    view.run(() => api("POST", base + "/start", { target: "card_edit", card_id: c.id, idea }), () => go(planHash), { wait: true, canRetry: noRetry4xx });
+  };
 
   const gate = (label, target, kind = "secondary", cls = "") =>
     btn(label, { kind, cls, disabled: pending, title: pending ? "有一次规划正在进行，请先处理" : null, onclick: () => start(target) });
@@ -135,26 +141,49 @@ export async function planBoardPage({ id, view, go }) {
   // ---- 故事卡 ----
   function gridBlock() {
     if (!data.cards.length) return el("div", { class: "plan-empty" }, "还没有故事卡。点右上角「＋ 新增故事卡」开始。");
+    return [
+      note("单击选中看内容，双击进入这张卡写章"),
+      el(
+        "div",
+        { class: "plan-grid" },
+        data.cards.map((c) =>
+          el(
+            "button",
+            {
+              type: "button",
+              class: `plan-card ${c.id === selected ? "on" : ""}`,
+              "aria-pressed": String(c.id === selected),
+              onclick: () => {
+                if (c.id === selected) return;
+                selected = c.id;
+                editing = false;
+                aiOpen = false;
+                aiIdea = "";
+                draw();
+              },
+              ondblclick: () => go(`${planHash}/card/${encodeURIComponent(c.id)}`),
+            },
+            el("span", { class: "actions" }, el("span", { class: "tag" }, `#${c.id}`), note(cardPos(c)), c.status === "已完成" && el("span", { class: "tag warn" }, c.status)),
+            el("strong", {}, cardTitle(c))
+          )
+        )
+      ),
+    ];
+  }
+
+  function aiBox(c) {
+    const area = textarea({ rows: 3, class: "auto", value: aiIdea, "aria-label": "你想怎么改？", placeholder: "你想怎么改？比如：结局不要这么悲", oninput: () => (aiIdea = area.value) });
+    aiHint = inlineError();
     return el(
       "div",
-      { class: "plan-grid" },
-      data.cards.map((c) =>
-        el(
-          "button",
-          {
-            type: "button",
-            class: `plan-card ${c.id === selected ? "on" : ""}`,
-            "aria-pressed": String(c.id === selected),
-            onclick: () => {
-              if (c.id === selected) return;
-              selected = c.id;
-              editing = false;
-              draw();
-            },
-          },
-          el("span", { class: "actions" }, el("span", { class: "tag" }, `#${c.id}`), note(cardPos(c))),
-          el("strong", {}, cardTitle(c))
-        )
+      { class: "stack" },
+      area,
+      aiHint,
+      el(
+        "div",
+        { class: "actions" },
+        btn("让 AI 改", { kind: "outline", disabled: pending, title: pending ? "有一次规划正在进行，请先处理" : null, onclick: () => startEdit(c) }),
+        pending && note("有一次规划正在进行，处理完才能让 AI 改。")
       )
     );
   }
@@ -170,11 +199,20 @@ export async function planBoardPage({ id, view, go }) {
           "div",
           { class: "actions" },
           el("span", { class: "tag" }, `#${c.id}`),
-          note(`建议位置：${cardPos(c)}`),
-          el("span", { class: "push actions" }, btn("修改", { onclick: () => ((editing = true), draw()) }), btn("删除", { kind: "danger", onclick: () => askDelete(c) }))
+          note(`建议位置：${cardPos(c)}`)
         ),
         el("h2", { class: "plan-title" }, cardTitle(c)),
-        mdBox(bodyWithoutTitle(c), "plan-body")
+        mdBox(bodyWithoutTitle(c), "plan-body"),
+        el(
+          "div",
+          { class: "actions" },
+          // 进入写章只是跳转，不受进行中的规划影响
+          btn("进入这张卡写章", { kind: "primary", onclick: () => go(`${planHash}/card/${encodeURIComponent(c.id)}`) }),
+          btn("让 AI 帮我改这张卡", { kind: "outline", "aria-expanded": String(aiOpen), onclick: () => ((aiOpen = !aiOpen), draw()) }),
+          btn("修改", { onclick: () => ((editing = true), draw()) }),
+          btn("删除", { kind: "danger", onclick: () => askDelete(c) })
+        ),
+        aiOpen && aiBox(c)
       );
     }
     let pos = c.position;
@@ -210,13 +248,23 @@ export async function planBoardPage({ id, view, go }) {
   }
 
   // ---- 删除确认框 ----
+  function deleteWarning(c) {
+    if (c.id === busyCard?.id) {
+      const what = busyCard.target === "card_edit" ? "这张卡正在被 AI 修改，删除会放弃这次改卡" : "这张卡正在写章，删除会放弃这次写章";
+      return `${what}，已写的章也会一起删除。`;
+    }
+    return "这张卡下已写的章也会一起删除。";
+  }
+
   function askDelete(c) {
     dialog = confirmDialog(view.root, {
       title: `删除故事卡 ${c.id}？`,
-      text: `「${cardTitle(c)}」会被永久删除，不能恢复。`,
+      text: `「${cardTitle(c)}」会被永久删除，不能恢复。` + deleteWarning(c),
       onConfirm: () => {
         selected = null;
         editing = false;
+        aiOpen = false;
+        aiIdea = "";
         mutate(() => api("DELETE", `${base}/cards/${encodeURIComponent(c.id)}`));
       },
     });

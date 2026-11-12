@@ -3,7 +3,7 @@ class NovelPlatformError(Exception):
 
 
 class NotFound(NovelPlatformError):
-    """要找的小说、章节不存在。消息里写清是哪一种。"""
+    """要找的小说、故事卡不存在（章挂在故事卡下，没有单独的“章不存在”，卡不存在才报这个）。消息里写清是哪一种。"""
 
 
 class InvalidInput(NovelPlatformError):

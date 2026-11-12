@@ -2,9 +2,9 @@
 
   novel.json      书名、创建时间
   设定/           每份设定一个 md（份数和文件名以 prompts/worldbuild_guide.json 的 docs 为准）
-  正文/           每章一个 md，第一行是 "# 标题"
   规划/卷01/      卷纲.md 是卷纲（自由文本）
-  规划/卷01/故事卡/  每张故事卡一个 <编号>.md，位置写在 front matter
+  规划/卷01/故事卡/  每张故事卡一个 <编号>.md，位置和状态写在 front matter
+  规划/卷01/故事卡/<编号>/  这张卡下的章，每章一个 NNNN.md，第一行是 "# 标题"
   checkpoints.db  LangGraph 的断点（流程运行时的暂存，不是作品内容）
 
 这里只做 id 的输入校验，不做 Agent 沙盒（现在 Agent 没有文件/命令工具）。
@@ -177,62 +177,10 @@ def list_all(root: Path) -> list[dict]:
     return sorted(out, key=lambda n: n['created_at'])
 
 
-# ---- 章节：正文/ 下每章一个 md ----
-
-def _chapters_dir(root: Path, novel_id: str) -> Path:
-    return _novel_dir(root, novel_id) / '正文'
-
-def _chapter_path(root: Path, novel_id, no) -> Path:
-    return _chapters_dir(root, novel_id) / f'{no:04d}.md'
-
-def _chapter_nos(root: Path, novel_id: str) -> list[int]:
-    """正文/ 里所有 NNNN.md 的章号，升序；目录不存在返回空列表。"""
-    d = _chapters_dir(root, novel_id)
-    if not d.is_dir():
-        return []
-    # 只认 ASCII 数字：str.isdigit() 对 "²" 这类字符也是 True，int() 会抛错
-    return sorted(int(p.stem) for p in d.glob('*.md') if p.stem.isascii() and p.stem.isdigit())
-
-
-def next_chapter_no(root, novel_id) -> int:
-    return max(_chapter_nos(root, novel_id), default=0) + 1
-
-
-def add_chapter(root: Path, novel_id: str, title: str, body: str) -> dict:
-    """新增一章，内容是 "# 标题"、空行、正文，原样写入。"""
-    title = title.replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')  # 标题只占一行
-    _chapters_dir(root, novel_id).mkdir(exist_ok=True)
-    no = next_chapter_no(root, novel_id)
-    _write_text(_chapter_path(root, novel_id, no), f'# {title}\n\n{body}', exclusive=True)
-    return {'no': no, 'title': title, 'body': body}
-
-
-def get_chapter(root: Path, novel_id: str, no: int) -> dict:
-    path = _chapter_path(root, novel_id, no)
-    if not path.is_file():
-        raise NotFound(f'章节 {no}')
-    text = _read_text(path)
-    if not text.startswith('# '):  # 用户手改过，没有标题行：整个文件当正文
-        return {'no': no, 'title': '', 'body': text}
-    first, _, rest = text.partition('\n')
-    if rest.startswith('\n'):  # 标题后紧跟的那个空行不算正文
-        rest = rest[1:]
-    return {'no': no, 'title': first[2:], 'body': rest}
-
-
-def last_chapter(root: Path, novel_id: str):
-    nos = _chapter_nos(root, novel_id)
-    return get_chapter(root, novel_id, nos[-1]) if nos else None
-
-
-def list_chapters(root: Path, novel_id: str) -> list[dict]:
-    chapters = (get_chapter(root, novel_id, no) for no in _chapter_nos(root, novel_id))
-    return [{'no': c['no'], 'title': c['title']} for c in chapters]
-
-
-# ---- 规划：规划/卷01/ 下一份卷纲 + 每张故事卡一个 md ----
+# ---- 规划：规划/卷01/ 下一份卷纲 + 每张故事卡一个 md，卡下的章放在同名文件夹 ----
 
 POSITIONS = ('开头', '卷中部', '卷末尾')
+STATUSES = ('施工中', '已完成')  # 默认是第一个，只有第二个才写进文件
 _VOLUME = '卷01'  # 现在只有第一卷，但路径里先留这一层，以后加卷不用搬文件
 _CARD_ID = re.compile(r'[0-9a-z]{3,8}')  # 挡住 ../ 之类路径；编号只是名字，不代表顺序
 _CARD_ID_CHARS = string.ascii_lowercase + string.digits
@@ -260,10 +208,15 @@ def _check_card_fields(card_id: str, position: str, body: str) -> str:
         raise InvalidInput('故事卡内容不能为空')
     return body.strip()
 
-def _card_text(position: str, body: str) -> str:
-    if not position:  # 没有位置就不写 front matter，文件就是正文
+def _card_text(position: str, body: str, status: str = STATUSES[0]) -> str:
+    meta = {}
+    if position:
+        meta['position'] = position
+    if status != STATUSES[0]:  # 默认状态不落盘，卡文件保持简洁
+        meta['status'] = status
+    if not meta:  # 没有 front matter 字段，文件就是正文
         return body + '\n'
-    return frontmatter.dumps(frontmatter.Post(body, position=position)) + '\n'
+    return frontmatter.dumps(frontmatter.Post(body, **meta)) + '\n'
 
 def card_title(body: str) -> str:
     """正文第一个非空行去掉行首 # 和空白。标题的约定只在这一处定义，模型提示和前端列表都用它，别处不要各写一份。"""
@@ -274,7 +227,7 @@ def card_title(body: str) -> str:
     return ''
 
 def _parse_card(card_id: str, text: str) -> dict:
-    """用户可能手改过文件：front matter 坏了就整个文件当正文，位置缺失或不认识当未指定。"""
+    """用户可能手改过文件：front matter 坏了就整个文件当正文，位置缺失或不认识当未指定，状态缺失或不认识当施工中。"""
     try:
         post = frontmatter.loads(text)
         body, meta = post.content, post.metadata
@@ -285,8 +238,11 @@ def _parse_card(card_id: str, text: str) -> dict:
     position = meta.get('position')
     if position not in POSITIONS:
         position = ''
+    status = meta.get('status')
+    if status not in STATUSES:
+        status = STATUSES[0]
     body = body.strip()
-    return {'id': card_id, 'position': position, 'title': card_title(body), 'body': body}
+    return {'id': card_id, 'position': position, 'title': card_title(body), 'body': body, 'status': status}
 
 def read_outline(root: Path, novel_id: str) -> str:
     path = _plan_dir(root, novel_id) / '卷纲.md'
@@ -314,19 +270,31 @@ def add_card(root: Path, novel_id: str, card_id: str, position: str, body: str) 
         _write_text(path, _card_text(position, body), exclusive=True)
     except FileExistsError as exc:
         raise InvalidInput(f'故事卡 {card_id} 已存在') from exc
-    return {'id': card_id, 'position': position, 'title': card_title(body), 'body': body}
+    return {'id': card_id, 'position': position, 'title': card_title(body), 'body': body, 'status': STATUSES[0]}
 
 def write_card(root: Path, novel_id: str, card_id: str, position: str, body: str) -> None:
     body = _check_card_fields(card_id, position, body)
     path = _card_path(root, novel_id, card_id)
     if not path.is_file():
         raise NotFound(f'故事卡 {card_id}')
-    _write_text(path, _card_text(position, body))
+    status = _parse_card(card_id, _read_text(path))['status']  # 改内容不能把状态冲掉
+    _write_text(path, _card_text(position, body, status))
+
+def set_card_status(root: Path, novel_id: str, card_id: str, status: str) -> None:
+    if status not in STATUSES:
+        raise InvalidInput(f'状态必须是 {" / ".join(STATUSES)}：{status!r}')
+    card = read_card(root, novel_id, card_id)
+    _write_text(_card_path(root, novel_id, card_id), _card_text(card['position'], card['body'], status))
 
 def delete_card(root: Path, novel_id: str, card_id: str) -> None:
+    """连这张卡下的章一起删：章只属于这张卡，留下来没有任何入口能读到。"""
     path = _card_path(root, novel_id, card_id)
     if not path.is_file():
         raise NotFound(f'故事卡 {card_id}')
+    # 先删章再删卡：Windows 上章文件被占用时删除会报错、卡还在，不会留下读不到的孤儿章
+    chapters = _card_chapters_dir(root, novel_id, card_id)
+    if chapters.is_dir():
+        shutil.rmtree(chapters)
     path.unlink()
 
 def read_card(root: Path, novel_id: str, card_id: str) -> dict:
@@ -345,3 +313,47 @@ def read_cards(root: Path, novel_id: str) -> list[dict]:
     cards = [read_card(root, novel_id, i) for i in ids]
     rank = {pos: n for n, pos in enumerate(POSITIONS)}
     return sorted(cards, key=lambda c: (rank.get(c['position'], len(POSITIONS)), c['id']))
+
+
+# ---- 章：挂在故事卡下，没有全书章号，只有本卡第几章 ----
+
+def _card_chapters_dir(root: Path, novel_id: str, card_id: str) -> Path:
+    _check_card_id(card_id)
+    return _cards_dir(root, novel_id) / card_id
+
+def _chapter_nos(d: Path) -> list[int]:
+    """章文件夹里所有 NNNN.md 的章号，升序；文件夹不存在返回空列表。"""
+    if not d.is_dir():
+        return []
+    # 只认 ASCII 数字：str.isdigit() 对 "²" 这类字符也是 True，int() 会抛错
+    return sorted(int(p.stem) for p in d.glob('*.md') if p.stem.isascii() and p.stem.isdigit())
+
+def _read_chapter(d: Path, no: int) -> dict:
+    text = _read_text(d / f'{no:04d}.md')
+    if not text.startswith('# '):  # 用户手改过，没有标题行：整个文件当正文
+        return {'no': no, 'title': '', 'body': text}
+    first, _, rest = text.partition('\n')
+    if rest.startswith('\n'):  # 标题后紧跟的那个空行不算正文
+        rest = rest[1:]
+    return {'no': no, 'title': first[2:], 'body': rest}
+
+def add_card_chapter(root: Path, novel_id: str, card_id: str, title: str, body: str) -> dict:
+    """给这张卡新增一章，内容是 "# 标题"、空行、正文，原样写入。"""
+    if not _card_path(root, novel_id, card_id).is_file():
+        raise NotFound(f'故事卡 {card_id}')
+    title = title.replace('\r\n', ' ').replace('\n', ' ').replace('\r', ' ')  # 标题只占一行
+    d = _card_chapters_dir(root, novel_id, card_id)
+    d.mkdir(exist_ok=True)
+    no = max(_chapter_nos(d), default=0) + 1
+    try:
+        _write_text(d / f'{no:04d}.md', f'# {title}\n\n{body}', exclusive=True)
+    except FileExistsError as exc:
+        raise InvalidInput(f'故事卡 {card_id} 的第 {no} 章已存在') from exc
+    return {'no': no, 'title': title, 'body': body}
+
+def read_card_chapters(root: Path, novel_id: str, card_id: str) -> list[dict]:
+    """这张卡下的全部章，按章号升序。卡不存在要报错，免得和"还没有章"分不清。"""
+    if not _card_path(root, novel_id, card_id).is_file():
+        raise NotFound(f'故事卡 {card_id}')
+    d = _card_chapters_dir(root, novel_id, card_id)
+    return [_read_chapter(d, no) for no in _chapter_nos(d)]
