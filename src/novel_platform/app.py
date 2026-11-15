@@ -125,6 +125,7 @@ def reply_worldbuild(novel_id: str, body: dict, request: Request):
 
 # ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----
 
+
 def _models(request: Request) -> ModelSelector:
     models = request.app.state.models
     if models is None:
@@ -146,6 +147,7 @@ def put_model_choice(body: ModelChoiceIn, request: Request):
 
 
 # ---- 章节规划（卷纲、故事卡、卡下的章）：固定段（outline、cards、start）与 {card_id} 不冲突 ----
+
 
 @router.get("/novels/{novel_id}/plan")
 def get_plan(novel_id: str, request: Request):

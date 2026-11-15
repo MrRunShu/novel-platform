@@ -113,10 +113,23 @@ def test_plan_input_previous_and_feedback_sections():
 def test_plan_input_sections_in_order():
     text = _plan(
         answers=[{"id": "q_goal", "question": "问", "answer": "答", "round": 1}],
-        idea="想法", outline="总纲", cards=[], previous="旧", feedback="改",
+        idea="想法",
+        outline="总纲",
+        cards=[],
+        previous="旧",
+        feedback="改",
     )
-    heads = ["## 本次要生成", "## 设定", "## 本轮问答", "## 作者的一句话想法", "## 作品：测试小说",
-             "## 卷纲", "## 这一卷已有的故事卡", "## 你上一版的稿子", "## 作者的修改意见"]
+    heads = [
+        "## 本次要生成",
+        "## 设定",
+        "## 本轮问答",
+        "## 作者的一句话想法",
+        "## 作品：测试小说",
+        "## 卷纲",
+        "## 这一卷已有的故事卡",
+        "## 你上一版的稿子",
+        "## 作者的修改意见",
+    ]
     positions = [text.index(h) for h in heads]
     assert positions == sorted(positions)
 
@@ -137,8 +150,16 @@ CHAPTER_SLOTS = ["## 设定", "## 前情提要", "## 写作技巧", "## 作者�
 
 
 def _chapter(**kw):
-    args = dict(task=CHAPTER_TASK, docs=PLAN_DOCS, outline="卷纲全文", card=CHAPTER_CARD, chapters=[],
-                rag_skill="技巧全文", answers=[], idea="")
+    args = dict(
+        task=CHAPTER_TASK,
+        docs=PLAN_DOCS,
+        outline="卷纲全文",
+        card=CHAPTER_CARD,
+        chapters=[],
+        rag_skill="技巧全文",
+        answers=[],
+        idea="",
+    )
     args.update(kw)
     return context.chapter_input(**args)
 
@@ -171,8 +192,10 @@ def test_chapter_input_docs_outline_and_card_go_into_their_slots():
 
 
 def test_chapter_input_written_chapters_enter_in_full_and_in_order():
-    chapters = [{"no": 1, "title": "第一章名", "body": "第一章全文甲\n\n第一章全文乙"},
-                {"no": 2, "title": "第二章名", "body": "第二章全文"}]
+    chapters = [
+        {"no": 1, "title": "第一章名", "body": "第一章全文甲\n\n第一章全文乙"},
+        {"no": 2, "title": "第二章名", "body": "第二章全文"},
+    ]
     text = _chapter(chapters=chapters)
     recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]
     assert "第一章名" in recap and "第一章全文甲\n\n第一章全文乙" in recap and "第二章全文" in recap

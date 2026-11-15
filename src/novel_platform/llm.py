@@ -35,10 +35,22 @@ def gemini(api_key: str, model: str) -> BaseChatModel:
 
 # 提供方清单：id、显示名、密钥和默认型号取自 Settings 的哪个字段、密钥的环境变量名、创建函数。唯一一处定义。
 PROVIDERS = (
-    {"id": "deepseek", "label": "DeepSeek", "key_field": "deepseek_api_key", "model_field": "deepseek_model",
-     "env_key": "DEEPSEEK_API_KEY", "factory": deepseek},
-    {"id": "google", "label": "Google Gemini", "key_field": "google_api_key", "model_field": "google_model",
-     "env_key": "GOOGLE_API_KEY", "factory": gemini},
+    {
+        "id": "deepseek",
+        "label": "DeepSeek",
+        "key_field": "deepseek_api_key",
+        "model_field": "deepseek_model",
+        "env_key": "DEEPSEEK_API_KEY",
+        "factory": deepseek,
+    },
+    {
+        "id": "google",
+        "label": "Google Gemini",
+        "key_field": "google_api_key",
+        "model_field": "google_model",
+        "env_key": "GOOGLE_API_KEY",
+        "factory": gemini,
+    },
 )
 _BY_ID = {p["id"]: p for p in PROVIDERS}
 
@@ -52,7 +64,7 @@ def make_model(settings) -> BaseChatModel:
 
 
 def describe_model(settings) -> str:
-    """"<provider> / <型号>"，不含任何 key。
+    """ "<provider> / <型号>"，不含任何 key。
     启动时打印给用户，让他在终端确认读到的配置；make_model 是第一次调用才创建，没配好要到那时才报错。"""
     if settings.llm_provider == "deepseek":
         return f"deepseek / {settings.deepseek_model}"
@@ -82,8 +94,15 @@ class ModelSelector:
 
     def options(self) -> list:
         s = self._settings
-        return [{"id": p["id"], "label": p["label"], "has_key": bool(getattr(s, p["key_field"])),
-                 "default_model": getattr(s, p["model_field"])} for p in PROVIDERS]
+        return [
+            {
+                "id": p["id"],
+                "label": p["label"],
+                "has_key": bool(getattr(s, p["key_field"])),
+                "default_model": getattr(s, p["model_field"]),
+            }
+            for p in PROVIDERS
+        ]
 
     def choose(self, provider: str, model: str) -> dict:
         p = _BY_ID.get(provider)

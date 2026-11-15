@@ -34,22 +34,36 @@ class FakeChat(FakeListChatModel):
 
 
 # 测试用的小指导文件：两份设定、一步、一个问题
-GUIDE = parse_guide(json.dumps({
-    "docs": [{"name": "总纲", "spec": "全书的方向"}, {"name": "主角卡", "spec": "主角的样子"}],
-    "steps": [{
-        "id": "s1", "title": "故事核", "docs": ["总纲"],
-        "questions": [{
-            "id": "genre", "header": "题材", "question": "这本书是什么题材？",
-            "options": [{"label": "玄幻", "description": "修仙"}], "multi": False,
-        }],
-        "required": [],
-    }],
-}, ensure_ascii=False))
+GUIDE = parse_guide(
+    json.dumps(
+        {
+            "docs": [{"name": "总纲", "spec": "全书的方向"}, {"name": "主角卡", "spec": "主角的样子"}],
+            "steps": [
+                {
+                    "id": "s1",
+                    "title": "故事核",
+                    "docs": ["总纲"],
+                    "questions": [
+                        {
+                            "id": "genre",
+                            "header": "题材",
+                            "question": "这本书是什么题材？",
+                            "options": [{"label": "玄幻", "description": "修仙"}],
+                            "multi": False,
+                        }
+                    ],
+                    "required": [],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+)
 
 
 # 真实的规划指导文件
-PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / 'src' / 'novel_platform' / 'prompts' / 'plan_guide.json'
-PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding='utf-8'))
+PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "plan_guide.json"
+PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
 
 
 def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):

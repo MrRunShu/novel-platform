@@ -19,8 +19,14 @@ def clean_env(monkeypatch):
 
 
 def _settings(**kw):
-    base = dict(data_dir="x", deepseek_api_key="", deepseek_model="deepseek-chat",
-                llm_provider="deepseek", google_api_key="", google_model="")
+    base = dict(
+        data_dir="x",
+        deepseek_api_key="",
+        deepseek_model="deepseek-chat",
+        llm_provider="deepseek",
+        google_api_key="",
+        google_model="",
+    )
     base.update(kw)
     return Settings(**base)
 
@@ -150,6 +156,7 @@ def fakes(monkeypatch):
             def __init__(self, **kw):
                 self.name, self.kw = name, kw
                 made.append(self)
+
         return Fake
 
     monkeypatch.setattr(langchain_deepseek, "ChatDeepSeek", fake("deepseek"))
