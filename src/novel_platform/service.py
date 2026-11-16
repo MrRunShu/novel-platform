@@ -179,7 +179,13 @@ class Service:
         kind, volume = parse_scope(scope)
         with self._flow(novel_id, scope, kind, volume) as (graph, _, cfg):
             payload = pending_review(graph, cfg)
-        return {"pending": False} if payload is None else {"pending": True, **payload}
+        if payload is None:
+            return {"pending": False}
+        # 世界观里对应的站已经补完（比如迁移时按已有内容标成了完成）：这条断点是遗留的，当它不存在。
+        # 断点不删，下次真正启动补完会覆盖它
+        if kind == "world" and payload["task"] in state.world_done(self.root, novel_id):
+            return {"pending": False}
+        return {"pending": True, **payload}
 
     def reply_flow(self, novel_id: str, scope: str, reply: object) -> dict:
         """提交对当前暂停的回复，运行到下一次暂停或走完。"""

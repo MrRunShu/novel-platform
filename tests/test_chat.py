@@ -1,9 +1,11 @@
 """聊天 agent：用脚本化的假模型（FakeToolChat）驱动真实的 ChatManager 和工具，落到真实的小说目录上。"""
 
+import dataclasses
 import gc
 
 import pytest
 from conftest import FakeToolChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, ai_message, fake_id, pin_ids
+from test_flow_graph import CAST_GUIDE
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from novel_platform import chat as chat_module
@@ -39,9 +41,9 @@ def _clean_undo():
     undo._store.clear()
 
 
-def make(tmp_path, script, **kwargs):
+def make(tmp_path, script, guide=GUIDE, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, lambda: fake, guide, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     pin_ids(tmp_path, nid, svc.categories, {"总纲": DOC_ID})
     docs.write_doc(tmp_path, nid, DOC_ID, "原来的总纲")
@@ -891,3 +893,176 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
     writing_calls = fake.seen[1:]
     assert len(writing_calls) == 2  # 写章和概述
     assert not any(marker in str(m.content) for call in writing_calls for m in call)
+
+
+# ---- answer_pending_question ----
+
+PENDING_MARK = "当前有一张待答的问题卡："
+FLOW_DONE = ai_message('{"done": true, "card": null, "suggestions": []}')  # 流程追问环节：模型说够了
+DOC_S1 = ai_message("【总纲】\n总纲全文")
+OUTLINE_DRAFT = ai_message("这一卷讲主角入山。")
+CARD_DRAFT = ai_message("【建议位置】\n卷中部\n【故事卡】\n# 初见\n\n正文一")
+ANSWER = "answer_pending_question"
+
+
+def user_message(fake, call=0):
+    return next(m for m in reversed(fake.seen[call]) if isinstance(m, HumanMessage)).content
+
+
+def volume_scope(tmp_path, nid):
+    return f"volume:{plan.first_volume(tmp_path, nid)}"
+
+
+def answer_tool(svc, nid, scope="world", reply=None):
+    """真实工具表里的 answer_pending_question（没有待答卡时没有它）；reply 换掉向流程提交回复的那一步。"""
+    ctx = svc.chat._tool_context(nid, scope)
+    if reply is not None:
+        ctx = dataclasses.replace(ctx, reply_flow=reply)
+    return next((t for t in chat_tools_module.build_tools(ctx) if t.name == ANSWER), None)
+
+
+def test_pending_question_card_is_listed_in_the_context_and_no_card_means_no_section_and_no_tool(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("看到了"), ai_message("没有卡")])
+    assert answer_tool(svc, nid) is None
+    svc.start_flow(nid, "world", ["s1"])
+    say(svc, nid, "聊聊")
+    text = user_message(fake)
+    assert PENDING_MARK in text and "这本书是什么题材？" in text and "题目 id：genre" in text and "玄幻" in text
+    assert "单选" in text and "可不答" in text
+    assert text.index(PENDING_MARK) < text.index("## 作者说的话")
+    assert answer_tool(svc, nid).name == ANSWER
+
+    svc.reply_flow(nid, "world", {"action": "discard"})
+    say(svc, nid, "再聊")
+    assert PENDING_MARK not in user_message(fake, 1)
+    assert answer_tool(svc, nid) is None
+
+
+def test_volume_card_lists_required_questions_and_a_card_page_has_none(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("嗯")])
+    scope = volume_scope(tmp_path, nid)
+    svc.start_flow(nid, scope, ["outline"])
+    say(svc, nid, "嗯", scope=scope)
+    text = user_message(fake)
+    assert PENDING_MARK in text and text.count("必答") == 3  # 卷纲三题都必答
+    cid = new_card(tmp_path, nid)
+    assert answer_tool(svc, nid, f"card:{cid}") is None  # 卡页没有流程
+
+
+def test_a_stale_pending_world_flow_does_not_count(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("嗯")])
+    svc.start_flow(nid, "world", ["s1"])
+    state.mark_world_done(tmp_path, nid, "s1")  # 对应站已补完：断点是遗留的
+    say(svc, nid)
+    assert PENDING_MARK not in user_message(fake)
+    assert answer_tool(svc, nid) is None
+
+
+def test_model_answers_the_pending_card_and_the_flow_moves_on(tmp_path):
+    script = [ai_message("", (ANSWER, {"answer": "玄幻"})), FLOW_DONE, DOC_S1, ai_message("好，记下了。")]
+    svc, nid, fake = make(tmp_path, script)
+    svc.start_flow(nid, "world", ["s1"])
+    events = say(svc, nid, "玄幻吧")
+    assert "error" not in kinds(events) and kinds(events)[-1] == "done"
+    [flow] = [e for e in events if e["event"] == "flow"]
+    assert flow["data"]["result"]["done"] is True and flow["data"]["result"]["next"]["primary"]["action"] == "goto"
+    assert docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["text"] == "总纲全文"
+    assert svc.pending_flow(nid, "world") == {"pending": False}
+    assert "完成" in tool_texts(fake)[0]
+    shown = [m for m in svc.chat.history(nid, "world")["messages"] if m["role"] == "event"]
+    assert all(m["event"] != "flow" for m in shown)  # 刷新后由流程自己的 pending 还原，不重放
+
+
+def test_answering_a_card_that_leads_to_the_next_card_gives_that_card(tmp_path):
+    svc, nid, _ = make(
+        tmp_path, [ai_message("", (ANSWER, {"answer": "想法"})), FLOW_DONE, DOC_S1, ai_message("好")], guide=CAST_GUIDE
+    )
+    svc.start_flow(nid, "world", ["s1", "cast"])
+    events = say(svc, nid)
+    [flow] = [e for e in events if e["event"] == "flow"]
+    result = flow["data"]["result"]
+    assert result["pending"] and result["kind"] == "question" and result["task"] == "cast"
+    assert svc.pending_flow(nid, "world")["task"] == "cast"
+
+
+def test_option_label_is_recorded_as_a_choice_and_other_words_as_text(tmp_path):
+    svc, nid, _ = make(tmp_path, [])
+    svc.start_flow(nid, "world", ["s1"])
+    sent = []
+    tool = answer_tool(svc, nid, reply=lambda reply: sent.append(reply) or {"done": True})
+    tool.func(answer="玄幻")
+    assert sent == [{"action": "answer", "answers": {"genre": {"choices": ["玄幻"], "text": ""}}}]
+    answer_tool(svc, nid, reply=lambda reply: sent.append(reply) or {"done": True}).func(answer=" 想写个武侠 ")
+    assert sent[1]["answers"] == {"genre": {"choices": [], "text": "想写个武侠"}}
+
+
+def test_no_pending_card_at_call_time_fails_with_a_clear_reason(tmp_path):
+    svc, nid, fake = make(tmp_path, [])
+    svc.start_flow(nid, "world", ["s1"])
+    tool = answer_tool(svc, nid)
+    svc.reply_flow(nid, "world", {"action": "discard"})  # 卡在模型开口之前被别处处理掉了
+    text, events = tool.func(answer="玄幻")
+    assert "现在没有待答的问题卡" in text and events == []
+    assert fake.i == 0
+
+
+def test_the_card_changing_under_the_model_is_refused(tmp_path):
+    svc, nid, _ = make(tmp_path, [FLOW_DONE, DOC_S1], guide=CAST_GUIDE)
+    svc.start_flow(nid, "world", ["s1", "cast"])
+    tool = answer_tool(svc, nid)
+    svc.reply_flow(
+        nid, "world", {"action": "answer", "answers": {"idea": {"choices": [], "text": "x"}}}
+    )  # 流程已到下一站
+    text, events = tool.func(answer="玄幻")
+    assert "换了一张" in text and events == []
+    assert svc.pending_flow(nid, "world")["task"] == "cast"
+
+
+def test_a_second_call_in_the_same_turn_is_a_no_op(tmp_path):
+    svc, nid, fake = make(tmp_path, [FLOW_DONE, DOC_S1], guide=CAST_GUIDE)
+    svc.start_flow(nid, "world", ["s1", "cast"])
+    tool = answer_tool(svc, nid)
+    _, events = tool.func(answer="想法")
+    assert events and fake.i == 2  # 追问环节和起草
+    second, events = tool.func(answer="想法")  # 否则这句会答到下一站的卡上
+    assert "已经替作者回答过" in second and events == [] and fake.i == 2
+    assert svc.pending_flow(nid, "world")["task"] == "cast"
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        ({}, "没有给出任何答案"),
+        ({"answer": "活下来"}, "多道题"),  # 多题卡：answer 对应不到具体的题
+        ({"answers": {"want": "活下来", "nope": "x"}}, "nope"),
+        ({"answers": {"want": "活下来"}}, "必答的题还没回答"),
+        ({"answers": {"want": "活下来", "block": "山里的妖", "end": "  "}}, "答案是空的"),
+    ],
+)
+def test_failed_calls_change_nothing_and_the_model_can_retry(tmp_path, args, reason):
+    svc, nid, fake = make(tmp_path, [FLOW_DONE, OUTLINE_DRAFT])
+    scope = volume_scope(tmp_path, nid)
+    svc.start_flow(nid, scope, ["outline"])
+    tool = answer_tool(svc, nid, scope)
+    text, events = tool.func(**args)
+    assert reason in text and events == []
+    assert fake.i == 0 and svc.pending_flow(nid, scope)["pending"]
+    _, events = tool.func(answers={"want": "活下来", "block": "山里的妖", "end": "入宗"})  # 失败不占这一轮的那一次
+    assert events and plan.read_outline(tmp_path, nid, volume=plan.first_volume(tmp_path, nid)) == "这一卷讲主角入山。"
+
+
+def test_partial_answers_are_enough_when_the_required_ones_are_there(tmp_path):
+    svc, nid, _ = make(tmp_path, [FLOW_DONE, CARD_DRAFT])
+    scope = volume_scope(tmp_path, nid)
+    svc.start_flow(nid, scope, ["card"])
+    _, events = answer_tool(svc, nid, scope).func(answers={"function": "推动主线"})  # core、idea 可以不答
+    assert events and events[0]["data"]["result"]["done"] is True
+    assert len(plan.read_cards(tmp_path, nid, volume=plan.first_volume(tmp_path, nid))) == 1
+
+
+def test_a_flow_that_refuses_the_reply_comes_back_to_the_model_as_text(tmp_path):
+    svc, nid, _ = make(tmp_path, [])
+    svc.start_flow(nid, "world", ["s1"])
+    tool = answer_tool(svc, nid, reply=lambda reply: svc.reply_flow(nid, "world", {"action": "bogus"}))
+    text, events = tool.func(answer="玄幻")
+    assert text.startswith("没答成") and events == []

@@ -94,6 +94,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
             "round": state["round"],
             "answers": prefill(state["answers"].get(task.id, []), state["round"]),
             "must_ask": task.must_ask,
+            "required": list(task.required),
         }
 
     def reopen(state: FlowState, target_round: int) -> dict:

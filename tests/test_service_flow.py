@@ -90,6 +90,16 @@ def test_world_single_step_start_reply_done_with_next(tmp_path):
     assert docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["text"] == "总纲全文"
 
 
+def test_pending_world_flow_is_void_when_its_step_is_already_done(tmp_path):
+    svc, nid, _ = make(tmp_path)
+    out = svc.start_flow(nid, WORLD, ["s1"])
+    assert svc.pending_flow(nid, WORLD) == out  # 对应站没补完：有效
+    state.mark_world_done(tmp_path, nid, "s1")  # 比如迁移时按已有内容标成了完成
+    assert svc.pending_flow(nid, WORLD) == {"pending": False}  # 遗留的：当它不存在
+    with pytest.raises(InvalidInput):  # 断点还在，再次启动照常被拦；回复也仍可处理，不删用户的断点库
+        svc.start_flow(nid, WORLD, ["s1"])
+
+
 def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, DOC_S1, DONE, DOC_CAST], guide=CAST_GUIDE)
     out = svc.start_flow(nid, WORLD, ["s1", "cast"], idea="想法")

@@ -6,7 +6,7 @@ agent 每次发送时现建（模型和工具随小说、当前模型选择变�
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
-  open_write {card_ref, idea}；open_world {step}；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
+  open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 """
 
@@ -168,6 +168,17 @@ class ChatManager:
 
     # ---- 给模型的上下文 ----
 
+    def _pending_question(self, novel_id: str, kind: str, scope: str) -> Optional[dict]:
+        """这个对话对应的补完流程此刻停在问题卡上就返回它的暂停内容（含遗留作废的判断，见 Service.pending_flow）。
+        只有世界观和卷有流程；没配规划指导文件时卷的流程也查不了，都当作没有。"""
+        if kind == "card":
+            return None
+        try:
+            found = self._service.pending_flow(novel_id, scope)
+        except InvalidInput:
+            return None
+        return found if found["pending"] and found["kind"] == "question" else None
+
     def _location_and_related(
         self, novel_id: str, kind: str, volume: Optional[str], card_id: Optional[str]
     ) -> tuple[str, str]:
@@ -215,20 +226,34 @@ class ChatManager:
             ref = modifier.get("ref") if isinstance(modifier, dict) else None
             picked = (ref, refs.read_ref(self._service.root, novel_id, ref, self._service.categories))
         location, related = self._location_and_related(novel_id, kind, volume, card_id)
+        pending = self._pending_question(novel_id, kind, scope)
         shown = {
             "text": text.strip(),
             "quote": {"ref": quoted[0], "text": quoted[1]} if quoted else None,
             "modifier": picked[0] if picked else None,
         }
         return HumanMessage(
-            content=context.chat_input(location, related, picked, quoted, text), additional_kwargs={"chat": shown}
+            content=context.chat_input(location, related, picked, quoted, text, pending),
+            additional_kwargs={"chat": shown},
         )
 
     # ---- agent ----
 
-    def _agent(self, novel_id: str, model):
+    def _tool_context(self, novel_id: str, scope: str) -> ChatToolContext:
         svc = self._service
-        tools = build_tools(ChatToolContext(svc.root, novel_id, svc.categories, frozenset(s["id"] for s in svc.steps)))
+        kind = parse_chat_scope(scope)[0]
+        return ChatToolContext(
+            svc.root,
+            novel_id,
+            svc.categories,
+            frozenset(s["id"] for s in svc.steps),
+            question=self._pending_question(novel_id, kind, scope),
+            pending_question=lambda: self._pending_question(novel_id, kind, scope),
+            reply_flow=lambda reply: svc.reply_flow(novel_id, scope, reply),
+        )
+
+    def _agent(self, novel_id: str, scope: str, model):
+        tools = build_tools(self._tool_context(novel_id, scope))
         with warnings.catch_warnings():
             # langgraph 把 create_react_agent 标为弃用（要换成 langchain 包的 create_agent），只是警告；本项目没装 langchain 包，沿用
             warnings.filterwarnings("ignore", message="create_react_agent has been moved")
@@ -241,7 +266,7 @@ class ChatManager:
                 version="v2",  # 每个工具调用是独立任务：同轮里 ask_user 暂停再恢复时，已完成的 edit_content 不会重跑
             )
 
-    def _run(self, novel_id: str, thread_id: str, agent_input: object, claim: _Claim) -> Iterator[dict]:
+    def _run(self, novel_id: str, scope: str, thread_id: str, agent_input: object, claim: _Claim) -> Iterator[dict]:
         """跑一段并翻译成事件；出错变成 error 事件，不抛（流已经开始，抛出去客户端只会看到断开）。"""
         pending = None
         try:
@@ -252,7 +277,7 @@ class ChatManager:
                 "tags": [block_tag(_BLOCK)],
                 "callbacks": [self._service.usage_for(novel_id, model)],
             }
-            agent = self._agent(novel_id, model)
+            agent = self._agent(novel_id, scope, model)
             if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
                 self._close_interrupted_calls(agent, config)
             for mode, chunk in agent.stream(agent_input, config, stream_mode=_STREAM_MODES):
@@ -286,10 +311,10 @@ class ChatManager:
             notes = [ToolMessage(_INTERRUPTED, tool_call_id=c["id"], name=c["name"]) for c in dangling]
             agent.update_state(config, {"messages": notes}, as_node="tools")
 
-    def _start(self, novel_id: str, thread_id: str, agent_input: object) -> Iterator[dict]:
+    def _start(self, novel_id: str, scope: str, thread_id: str, agent_input: object) -> Iterator[dict]:
         """占住这个对话再返回事件流；流没被迭代就被丢掉时 finally 不会跑，所以另外登记一次释放。"""
         claim = self._claim(novel_id, thread_id)
-        events = self._run(novel_id, thread_id, agent_input, claim)
+        events = self._run(novel_id, scope, thread_id, agent_input, claim)
         claim.finalizer = weakref.finalize(events, self._release, thread_id, claim)
         claim.finalizer.atexit = False
         return events
@@ -313,7 +338,7 @@ class ChatManager:
         thread_id = self._thread_id(novel_id, scope)
         if self._pending(thread_id) is not None:
             raise InvalidInput("还有一张卡等你回答，请先回答（跳过也行）")
-        return self._start(novel_id, thread_id, {"messages": [message]})
+        return self._start(novel_id, scope, thread_id, {"messages": [message]})
 
     def answer(self, novel_id: str, scope: str, answer: object) -> Iterator[dict]:
         """回答当前停着的卡：问题卡 {answers: {题 id: {choices, text}}} 或 {skip: true}；确认卡 'primary' / 'secondary'。"""
@@ -323,7 +348,7 @@ class ChatManager:
         if payload is None:
             raise InvalidInput("没有等你回答的卡")
         # 先校验再恢复：坏值一旦送进去就留在记忆里了
-        return self._start(novel_id, thread_id, Command(resume=_check_reply(payload, answer)))
+        return self._start(novel_id, scope, thread_id, Command(resume=_check_reply(payload, answer)))
 
     def history(self, novel_id: str, scope: str) -> dict:
         """{'messages': [...最近 50 条], 'pending': 卡 | None}。消息三种：

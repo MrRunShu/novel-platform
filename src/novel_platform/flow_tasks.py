@@ -33,6 +33,7 @@ class Task:
     draft_input: Callable[[dict, dict], str]  # (ctx, state) -> 起草的输入文本
     write: Callable[[dict, dict], dict]  # (ctx, 草稿) -> {'written': [{'ref', 'change_id', ...}]}
     must_ask: bool = False  # 为真时 skip_questions 不能跳过它的问答
+    required: tuple = ()  # 必答题的 id（指导文件里的 required）；暂停内容带上它，聊天替作者答题时用来查缺
 
 
 def scope_of(task: Task, ctx: dict) -> str:
@@ -106,6 +107,7 @@ def _world_task(step: dict, specs: dict, categories: dict, max_rounds: int) -> T
         question_input=question_input,
         draft_input=draft_input,
         write=write,
+        required=tuple(step["required"]),
     )
 
 
@@ -203,6 +205,7 @@ def _plan_task(target: dict, max_rounds: int, config: dict) -> Task:
         draft_input=build_input,
         write=config["write"],
         must_ask=config["must_ask"],
+        required=tuple(target["required"]),
     )
 
 

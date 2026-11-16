@@ -64,11 +64,15 @@ export default {
     const label = computed(() => (volume.value ? volumeLabel(volume.value.position) : ""));
     const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
-    // 没有卷纲时只留聊天（聊天优先），并自动开始写卷纲；加载完才判断（loading 时显示占位），免得先闪一下
+    // 没有卷纲时只留聊天（聊天优先），聊天里问一句"现在聊聊吗"；加载完才判断（loading 时显示占位），免得先闪一下
     const loading = computed(() => !loaded.value && !error.value);
     const hasContent = computed(() => !loaded.value || hasOutline.value);
     const steps = computed(() => [{ id: "outline", title: "卷纲", done: hasOutline.value }]);
-    const autoStart = computed(() => loaded.value && !!volume.value && !hasOutline.value);
+    const offer = computed(() =>
+      loaded.value && volume.value && !hasOutline.value
+        ? { ask: { text: "这一卷还没有卷纲，现在聊聊吗？", label: "聊聊" }, resume: null }
+        : null,
+    );
     const chatModifier = computed(() =>
       hasOutline.value ? { ref: `outline:${vol.value}`, label: `${shownName.value} · 卷纲` } : null,
     );
@@ -109,7 +113,7 @@ export default {
     }
 
     return {
-      id, vol, volumes, outline, cards, error, loaded, hasOutline, hasContent, loading, steps, autoStart, chatModifier, crumbs, label,
+      id, vol, volumes, outline, cards, error, loaded, hasOutline, hasContent, loading, steps, offer, chatModifier, crumbs, label,
       volume, outlineOpen, adding, back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, renameVolume, removeCard, addVolume,
     };
@@ -124,7 +128,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :auto-start="autoStart" @changed="load" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :offer="offer" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

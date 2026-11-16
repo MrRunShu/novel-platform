@@ -5,7 +5,8 @@ import { hideRefs, worldRoute, writeRoute } from "./nodes.js";
 import { streamPost } from "./stream.js";
 
 // 一个对话（一个 scope）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
-// where() 返回当前 {novelId, scope}（它们会随页面变）；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js）。
+// where() 返回当前 {novelId, scope}（它们会随页面变）；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
+// flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）。
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 export const changeRow = (verb, what, changeId) => ({ kind: "change", verb, what, changeId, state: "applied", busy: false, reason: "" });
@@ -19,10 +20,8 @@ const createdWhat = (d) => {
 export function useChatSession(where, handlers) {
   const messages = ref([]);
   const busy = ref(false);
-  // 等回答的卡会锁住输入框；流程走完的确认卡只是个建议（"要写下一章吗？"），不挡着作者继续说话
-  const pending = computed(() =>
-    messages.value.some((m) => m.kind === "card" && m.reply === null && !(m.payload.source === "flow" && m.payload.type === "confirm")),
-  );
+  // 聊天 agent 等回答的卡会锁住输入框；流程的卡（问题卡、确认卡）都不挡着作者说话：说话时问题卡折起来（见 flowSession.fold）
+  const pending = computed(() => messages.value.some((m) => m.kind === "card" && m.reply === null && m.payload.source !== "flow"));
   let abort = null;
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let seq = 0;
@@ -107,6 +106,7 @@ export function useChatSession(where, handlers) {
         add(rowOf[event](data));
         handlers.changed();
       } else if (event === "card") add(cardOf(data));
+      else if (event === "flow") handlers.flow?.(data.result);
       else if (event === "error") errorRow(data.message, !!request.retryable);
       else if (event === "open_write") openWrite(data); else if (event === "open_world") {
         const status = handlers.go(worldRoute(where().novelId));

@@ -10,7 +10,9 @@ import ErrorNotice from "./ErrorNotice.js";
 
 // 与 AI 聊：对话区 + 输入区。对话本身的逻辑在 chatSession.js，这里只管画出来和滚动。
 // scope 决定是哪个对话（world、volume:<卷 id>、card:<卡 id>）；modifier 是当前页面的对象，随消息一起发。
-// flow 为真时，这个对话里还有一条补完流程（scope 同名）：steps 是它的站 [{id,title,done}]，autoStart 为真时（新书第一次进来）自动开始。
+// flow 为真时，这个对话里还有一条补完流程（scope 同名）：steps 是它的站 [{id,title,done}]。
+// 一打开聊天放什么，由页面给的 ready / autoStart / offer 决定（见 flowSession.open）：ready 为真才决定（页面数据到了）；
+// autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
   components: { ChatCard, Composer, ErrorNotice },
@@ -20,7 +22,9 @@ export default {
     modifier: { type: Object, default: null },
     flow: Boolean,
     steps: { type: Array, default: () => [] },
+    ready: { type: Boolean, default: true },
     autoStart: Boolean,
+    offer: { type: Object, default: null }, // {ask:{text,label}, resume:{text(title),label}|null}
     visit: { type: String, default: "" }, // 有值：每次进入都自动开始一次（见 flowSession.autoStart）
   },
   emits: ["changed", "flow-done"],
@@ -28,25 +32,26 @@ export default {
     const { go } = useGoto();
     const session = useChatSession(
       () => ({ novelId: props.novelId, scope: props.scope }),
-      { changed: () => emit("changed"), go },
+      { changed: () => emit("changed"), go, flow: (res) => flow.take(res) },
     );
     const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope }), {
       changed: () => emit("changed"),
       done: (res) => emit("flow-done", res),
     });
 
-    // 先还原聊天历史，再还原流程的暂停卡：load 会清空消息。
+    // 先还原聊天历史，再放流程相关的卡：load 会清空消息。
     // 没有流程的对话也要重置流程状态（上一个对话的忙碌、暂停、等待输入不能带过来）；连续换对话时只有最后一次能标记"还原完了"
     const settled = ref(false);
+    let opened = false; // 每次打开（每个对话）只决定一次放什么；之后页面数据变了也不再提
     const beginRestore = latestOnly();
     watch(
       () => [props.novelId, props.scope],
       async () => {
         const isLatest = beginRestore();
         settled.value = false;
+        opened = false;
         flow.reset();
         await session.load();
-        if (props.flow) await flow.resume();
         if (isLatest()) settled.value = true;
       },
       { immediate: true },
@@ -56,7 +61,15 @@ export default {
     const queueFrom = (i) => (i < 0 ? [] : props.steps.slice(i).map((s) => s.id));
     const nextIndex = computed(() => props.steps.findIndex((s) => !s.done));
     const handoverLabel = computed(() => props.steps[nextIndex.value]?.title ?? "");
-    watch([() => props.autoStart, settled], ([auto, ready]) => props.flow && auto && ready && flow.autoStart(queueFrom(0), props.visit), { immediate: true });
+    watch(
+      [settled, () => props.ready],
+      ([loaded, ready]) => {
+        if (!props.flow || !loaded || !ready || opened) return;
+        opened = true;
+        flow.open({ auto: props.autoStart, queue: queueFrom(props.autoStart ? 0 : nextIndex.value), visit: props.visit, offer: props.offer });
+      },
+      { immediate: true },
+    );
 
     // 页面放进信箱的消息：对话加载完才取（load 会清空消息），取走后从信箱删掉
     watch(
@@ -88,7 +101,10 @@ export default {
     function send(payload, restore) {
       stick = true;
       if (flow.waitingIdea.value) flow.sendIdea(payload.text);
-      else session.send(payload, restore);
+      else {
+        flow.fold();
+        session.send(payload, restore);
+      }
       nextTick(toBottom);
     }
 

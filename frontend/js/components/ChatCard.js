@@ -61,6 +61,7 @@ export default {
 
     // ---- 折起来之后的内容 ----
     const foldTitle = computed(() => {
+      if (props.reply?.folded) return "先放下了这张卡";
       if (props.reply?.skip) return "已跳过这张卡";
       if (props.reply?.rest) return "剩下的交给 AI 了";
       return `已回答 ${Object.keys(props.reply?.answers ?? {}).length} 个问题`;
@@ -82,7 +83,8 @@ export default {
       resolving = true;
       const to = which === "primary" ? await actionRoute(props.payload.primary, props.novelId).catch(() => null) : null;
       resolving = false;
-      if (which === "primary" && action !== "dismiss" && !to) {
+      // dismiss、local 不跳页：前者什么都不做，后者由 onReply 的调用方处理
+      if (which === "primary" && !["dismiss", "local"].includes(action) && !to) {
         hint.value = "这个操作现在做不了（缺少目标）";
         return;
       }

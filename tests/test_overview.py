@@ -130,6 +130,23 @@ def test_world_block_marks_done_steps_and_doc_content(tmp_path):
     ]
 
 
+def test_world_block_empty_only_for_a_book_with_no_settings_and_no_finished_step(tmp_path):
+    svc, nid = book(tmp_path)
+    world = lambda: overview.world_block(tmp_path, nid, STEPS, svc.categories)["empty"]  # noqa: E731
+    assert world() is True
+    state.mark_world_done(tmp_path, nid, "s1")
+    assert world() is False  # 做完过一站就不是全新的书
+
+    svc2, nid2 = book(tmp_path)
+    changes.apply_write(tmp_path, nid2, doc_ref(svc2, nid2), "有内容", "user", svc2.categories)
+    assert overview.world_block(tmp_path, nid2, STEPS, svc2.categories)["empty"] is False  # 有设定
+
+    svc3, nid3 = book(tmp_path)
+    faction = docs.create_faction(tmp_path, nid3, "一方", svc3.categories)
+    docs.add_person(tmp_path, nid3, faction["id"], {"name": "某人", "tags": [], "body": "一个人"})
+    assert overview.world_block(tmp_path, nid3, STEPS, svc3.categories)["empty"] is False  # 有人物
+
+
 def test_shelf_item_progress_counts_only_known_steps(tmp_path):
     _, nid = book(tmp_path)
     vol = plan.first_volume(tmp_path, nid)

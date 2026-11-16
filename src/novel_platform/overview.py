@@ -43,6 +43,7 @@ def volume_list(root: Path, novel_id: str) -> list[dict]:
 def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
     """世界观补完的站清单（是否做完）和各份设定有没有内容。steps 是指导文件里的 [{id, title}]。"""
     done = set(state.world_done(root, novel_id))
+    found = docs.list_docs(root, novel_id, categories)
     return {
         "steps": [{"id": s["id"], "title": s["title"], "done": s["id"] in done} for s in steps],
         "docs": [
@@ -53,8 +54,10 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
                 "category": d["category"],
                 "has_content": docs.has_content(d["text"]),
             }
-            for d in docs.list_docs(root, novel_id, categories)
+            for d in found
         ],
+        # 全新的书：设定、派系、人物都没写，也没补完过任何一站。聊天开场按它决定要不要自动开始补完
+        "empty": not done and not any(docs.has_content(d["text"]) or d.get("people") for d in found),
     }
 
 

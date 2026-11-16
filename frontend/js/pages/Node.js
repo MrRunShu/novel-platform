@@ -97,9 +97,18 @@ export default {
     const loading = computed(() => !docs.value && !error.value);
     const hasContent = computed(() => node.value.kind !== "world" || !docs.value || docs.value.some((d) => d.has_content));
 
-    // ---- 世界观补完：站清单来自总览；新书（没有内容、没有做完过任何一站）第一次进来自动开始 ----
+    // ---- 世界观补完：站清单和"全新的书"都来自总览（后端判定）；聊天一打开放什么见 flowSession.open ----
     const steps = computed(() => overview.value?.world.steps ?? []);
-    const autoStart = computed(() => !!docs.value && !hasContent.value && steps.value.length > 0 && !steps.value.some((s) => s.done));
+    const autoStart = computed(() => !!overview.value?.world.empty && steps.value.length > 0);
+    const firstUndone = computed(() => steps.value.find((s) => !s.done));
+    const offer = computed(() => {
+      const title = firstUndone.value?.title;
+      if (!title) return null;
+      return {
+        ask: { text: `还有“${title}”没补完，现在补吗？`, label: "补完它" },
+        resume: { text: (stopped) => `上次补到“${stopped}”还没补完，继续吗？`, label: "继续" },
+      };
+    });
 
     // ---- 聊天：这次说的话针对哪个对象（根页和类别页没有） ----
     const chatModifier = computed(() => {
@@ -192,7 +201,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      docs, steps, autoStart, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, groups,
+      docs, steps, autoStart, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY,
     };
@@ -208,7 +217,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" flow :steps="steps" :auto-start="autoStart" @changed="load" />
+          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :auto-start="autoStart" :offer="offer" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
