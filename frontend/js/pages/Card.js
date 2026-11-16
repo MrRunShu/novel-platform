@@ -387,7 +387,7 @@ export default {
             <template v-if="!outlineOpen">
               <section v-if="plan.length" class="plan" aria-label="章节安排（AI 的建议）">
                 <span class="plan__title">章节安排（AI 的建议）</span>
-                <ol class="plan__list"><li v-for="(p, i) in plan" :key="`${i}-${p.line}`" :class="{ 'plan__item--done': p.done }">{{ p.line }}</li></ol>
+                <ol class="plan__list"><li v-for="(p, i) in plan" :key="i + '-' + p.line" :class="{ 'plan__item--done': p.done }">{{ p.line }}</li></ol>
               </section>
 
               <ItemList class="card-chapters" :items="chapterItems" :add-label="readonly || busy ? '' : '＋ 写下一章'" :adding="asking" :on-add="() => (asking = true)">
