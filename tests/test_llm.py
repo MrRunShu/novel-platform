@@ -136,7 +136,7 @@ def test_create_app_logs_model(monkeypatch, caplog, tmp_path):
 
 import threading  # noqa: E402
 
-from novel_platform import storage  # noqa: E402
+from novel_platform.storage import novels  # noqa: E402
 from novel_platform.errors import InvalidInput  # noqa: E402
 from novel_platform.llm import ModelSelector  # noqa: E402
 
@@ -183,7 +183,7 @@ def test_selector_choose_switches_current_and_writes_file(tmp_path):
     out = sel.choose("google", "  gem-2 ")
     assert out == {"provider": "google", "model": "gem-2", "source": "页面选择"}
     assert sel.current() == out
-    assert storage.read_model_choice(tmp_path) == {"provider": "google", "model": "gem-2"}
+    assert novels.read_model_choice(tmp_path) == {"provider": "google", "model": "gem-2"}
     assert "页面选择" in sel.describe() and "gem-2" in sel.describe()
 
 
@@ -204,7 +204,7 @@ def test_selector_choose_invalid_input(tmp_path, provider, model):
 
 
 def test_selector_bad_saved_provider_falls_back_to_env(tmp_path):
-    storage.write_model_choice(tmp_path, "openai", "m")
+    novels.write_model_choice(tmp_path, "openai", "m")
     assert _selector(tmp_path).current()["source"] == "环境变量"
 
 

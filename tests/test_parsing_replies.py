@@ -1,6 +1,6 @@
-"""解析模型回复：parse_followup（追问回复）、parse_issues（审查问题）、parse_docs（按【文件名】分段）。
+"""解析模型回复：parse_followup（追问回复）、parse_docs（按【文件名】分段），以及 world_replies 里流程回复的形状。
 
-只测 parsing.py 这三个函数，坏了一律抛 AgentOutputError：
+解析函数坏了一律抛 AgentOutputError，回复形状不对抛 ValidationError：
   python -m pytest tests/test_parsing_replies.py -q
 反例都用「改一处」的办法从合法样例生成，保证每个反例只坏一个地方。
 """
@@ -12,8 +12,8 @@ import pytest
 from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.parsing import parse_docs, parse_followup, parse_issues
-from novel_platform.world_replies import PLAN_REPLY, STEP_EDIT_REPLY
+from novel_platform.parsing import parse_docs, parse_followup
+from novel_platform.world_replies import FLOW_REPLY
 
 
 # ---- 构造函数 ----
@@ -36,25 +36,9 @@ def make_card():
 
 
 def followup_reply(**over):
-    data = {"done": False, "card": make_card(), "suggestions": ["再加一个反派"]}
+    data = {"done": False, "card": make_card()}
     data.update(over)
     return json.dumps(data, ensure_ascii=False)
-
-
-DOCS = {
-    "总纲": "主角在雨夜离开村庄。\r\n他发誓复仇。",
-    "主角卡": "林远，十九岁，左手有旧伤。",
-}
-
-
-def issues_reply(issues):
-    return json.dumps({"issues": issues}, ensure_ascii=False)
-
-
-def make_issue(**over):
-    issue = {"doc": "总纲", "problem": "动机不足", "quote": "他发誓复仇"}
-    issue.update(over)
-    return issue
 
 
 # ---- parse_followup ----
@@ -64,7 +48,6 @@ def test_followup_not_done_with_card():
     out = parse_followup(followup_reply())
     assert out["done"] is False
     assert len(out["card"]["questions"]) == 2
-    assert out["suggestions"] == ["再加一个反派"]
 
 
 def test_followup_surrounding_text_ok():
@@ -74,21 +57,16 @@ def test_followup_surrounding_text_ok():
 
 
 def test_followup_done_card_null_or_missing():
-    out = parse_followup(json.dumps({"done": True, "card": None, "suggestions": []}))
-    assert out == {"done": True, "card": None, "suggestions": []}
+    out = parse_followup(json.dumps({"done": True, "card": None}))
+    assert out == {"done": True, "card": None}
     out = parse_followup(json.dumps({"done": True}))
     assert out["done"] is True
     assert out["card"] is None
 
 
-def test_followup_suggestions_default_empty():
-    data = {"done": False, "card": make_card()}
-    assert parse_followup(json.dumps(data, ensure_ascii=False))["suggestions"] == []
-
-
-def test_followup_returns_three_keys():
-    out = parse_followup(followup_reply())
-    assert {"done", "card", "suggestions"} <= set(out)
+def test_followup_returns_only_done_and_card_and_ignores_extra_keys():
+    out = parse_followup(followup_reply(suggestions=["模型多给的"]))
+    assert set(out) == {"done", "card"}
 
 
 @pytest.mark.parametrize("reply", ["", "没有任何 JSON", '{"done": false, '])
@@ -104,14 +82,14 @@ def test_followup_done_must_be_bool(done):
 
 
 def test_followup_done_missing_with_card_means_not_done():
-    data = {"card": make_card(), "suggestions": []}
+    data = {"card": make_card()}
     out = parse_followup(json.dumps(data, ensure_ascii=False))
     assert out["done"] is False
     assert len(out["card"]["questions"]) == 2
 
 
 def test_followup_done_missing_without_card_means_done():
-    out = parse_followup(json.dumps({"suggestions": []}))
+    out = parse_followup(json.dumps({}))
     assert out["done"] is True
     assert out["card"] is None
 
@@ -129,7 +107,7 @@ def test_followup_not_done_needs_valid_card(card):
 
 def test_followup_not_done_card_missing():
     with pytest.raises(AgentOutputError):
-        parse_followup(json.dumps({"done": False, "suggestions": []}))
+        parse_followup(json.dumps({"done": False}))
 
 
 def test_followup_bad_card_rejected():
@@ -139,95 +117,6 @@ def test_followup_bad_card_rejected():
     # 选项为空是合法的（开放式问题只让作者自己写），不是不合格的问题卡
     card = {"questions": [make_question("q1", options=[])]}
     assert parse_followup(followup_reply(done=False, card=card))["card"]["questions"][0]["options"] == []
-
-
-@pytest.mark.parametrize("suggestions", ["不是列表", [1, 2], ["好", 3], {"a": "b"}])
-def test_followup_suggestions_must_be_str_list(suggestions):
-    with pytest.raises(AgentOutputError):
-        parse_followup(followup_reply(suggestions=suggestions))
-
-
-# ---- parse_issues ----
-
-
-def test_issues_valid_kept():
-    out = parse_issues(issues_reply([make_issue()]), DOCS)
-    assert out == [make_issue()]
-
-
-def test_issues_surrounding_text_ok():
-    out = parse_issues("审查结果：\n" + issues_reply([make_issue()]) + "\n完毕", DOCS)
-    assert len(out) == 1
-
-
-def test_issues_empty_or_missing():
-    assert parse_issues(issues_reply([]), DOCS) == []
-    assert parse_issues("{}", DOCS) == []
-
-
-def test_issues_crlf_normalized():
-    # docs 里是 \r\n，quote 里是 \n（反过来也一样）
-    out = parse_issues(issues_reply([make_issue(quote="主角在雨夜离开村庄。\n他发誓复仇。")]), DOCS)
-    assert len(out) == 1
-    docs = {"总纲": "第一行\n第二行"}
-    out = parse_issues(issues_reply([make_issue(quote="第一行\r\n第二行")]), docs)
-    assert len(out) == 1
-
-
-def test_issues_drop_unknown_doc():
-    out = parse_issues(issues_reply([make_issue(doc="不存在的文件"), make_issue()]), DOCS)
-    assert len(out) == 1
-    assert out[0]["doc"] == "总纲"
-
-
-def test_issues_drop_quote_not_substring():
-    out = parse_issues(issues_reply([make_issue(quote="原文里没有的话"), make_issue()]), DOCS)
-    assert len(out) == 1
-    assert out[0]["quote"] == "他发誓复仇"
-
-
-def test_issues_quote_must_belong_to_its_doc():
-    # quote 在别的文件里，不在 doc 指的文件里
-    out = parse_issues(issues_reply([make_issue(doc="主角卡", quote="他发誓复仇")]), DOCS)
-    assert out == []
-
-
-def test_issues_all_dropped_gives_empty_list():
-    assert parse_issues(issues_reply([make_issue(doc="x")]), DOCS) == []
-
-
-def test_issues_keep_at_most_eight():
-    out = parse_issues(issues_reply([make_issue() for _ in range(10)]), DOCS)
-    assert len(out) == 8
-
-
-@pytest.mark.parametrize("reply", ["", "没有 JSON", '{"issues": ['])
-def test_issues_no_json(reply):
-    with pytest.raises(AgentOutputError):
-        parse_issues(reply, DOCS)
-
-
-@pytest.mark.parametrize("field", ["doc", "problem", "quote"])
-@pytest.mark.parametrize("bad", ["", "   ", "\n\t", None, 5, ["总纲"]])
-def test_issues_bad_field_fails_whole_reply(field, bad):
-    # 一条格式不合格，整个回复抛错（哪怕另一条是好的）
-    issues = [make_issue(), make_issue(**{field: bad})]
-    with pytest.raises(AgentOutputError):
-        parse_issues(issues_reply(issues), DOCS)
-
-
-@pytest.mark.parametrize("field", ["doc", "problem", "quote"])
-def test_issues_missing_field(field):
-    issue = make_issue()
-    del issue[field]
-    with pytest.raises(AgentOutputError):
-        parse_issues(issues_reply([issue]), DOCS)
-
-
-def test_issues_bad_format_beats_drop():
-    # 对不上文件的条目也要先过格式校验：problem 为空就抛错，不是丢弃
-    with pytest.raises(AgentOutputError):
-        parse_issues(issues_reply([make_issue(doc="不存在", problem="")]), DOCS)
 
 
 # ---- parse_docs ----
@@ -318,73 +207,148 @@ def test_docs_empty_content(reply):
         parse_docs(reply, NAMES)
 
 
-# ---- PLAN_REPLY（章节规划的回复形状） ----
+def test_docs_inline_label_is_not_a_separator():
+    reply = "【总纲】\n他喊出【总纲】两个字\n【主角卡】\n卡"
+    assert parse_docs(reply, NAMES)["总纲"] == "他喊出【总纲】两个字"
+    # 标签行首尾的空白允许，行内多余文字则不算标签
+    assert parse_docs("  【总纲】  \n全文\n\t【主角卡】\t\n卡", NAMES) == {"总纲": "全文", "主角卡": "卡"}
+    with pytest.raises(AgentOutputError):
+        parse_docs("【总纲】后面跟着字\n全文\n【主角卡】\n卡", NAMES)
+
+
+def test_docs_taken_names_none_ignores_unknown_labels():
+    reply = "【总纲】\n总纲全文\n【食人村】\n村子\n【主角卡】\n卡"
+    out = parse_docs(reply, NAMES)
+    assert list(out) == NAMES
+    assert "【食人村】" in out["总纲"]  # 不认识的标签不当边界
+
+
+def test_docs_new_file_recognised_and_bounds_previous_file():
+    reply = "【总纲】\n总纲全文\n【食人村】\n村子介绍\n## 村长\n【主角卡】\n卡\n【黑市】\n黑市介绍"
+    out = parse_docs(reply, NAMES, taken_names=set(NAMES))
+    assert list(out) == ["总纲", "主角卡", "食人村", "黑市"]  # names 在前，新文件按出现顺序
+    assert out["总纲"] == "总纲全文"  # 新文件标签也是前一份的边界
+    assert out["食人村"] == "村子介绍\n## 村长"
+    assert out["主角卡"] == "卡"
+
+
+def test_docs_new_file_name_clashing_with_existing_raises():
+    with pytest.raises(AgentOutputError, match="地名"):
+        parse_docs("【总纲】\n全\n【主角卡】\n卡\n【地名】\n内容", NAMES, taken_names={"总纲", "主角卡", "地名"})
+    # 带 .md 后缀也算同一个名字
+    with pytest.raises(AgentOutputError, match="地名"):
+        parse_docs("【总纲】\n全\n【主角卡】\n卡\n【地名.md】\n内容", NAMES, taken_names={"地名"})
+
+
+@pytest.mark.parametrize("bad", ["a:b", "x" * 31, "CON", "a?b"])
+def test_docs_new_file_with_illegal_name_is_not_a_separator(bad):
+    reply = f"【总纲】\n全\n【{bad}】\n尾巴\n【主角卡】\n卡"
+    out = parse_docs(reply, NAMES, taken_names=set(NAMES))
+    assert list(out) == NAMES
+    assert f"【{bad}】" in out["总纲"]
+
+
+def test_docs_new_file_empty_or_missing_names_raises():
+    with pytest.raises(AgentOutputError):
+        parse_docs("【总纲】\n全\n【主角卡】\n卡\n【食人村】\n  \n", NAMES, taken_names=set(NAMES))
+    with pytest.raises(AgentOutputError):
+        parse_docs("【总纲】\n全\n【食人村】\n村子", NAMES, taken_names=set(NAMES))  # 缺主角卡
+
+
+def test_docs_long_label_line_in_body_is_not_a_new_file():
+    # 新文件名最多 12 字：正文里单独成行的长技能名当正文
+    long_name = "一个很长很长很长很长的技能名字"
+    assert len(long_name) > 12
+    reply = f"【总纲】\n全\n【{long_name}】\n尾巴\n【主角卡】\n卡"
+    out = parse_docs(reply, NAMES, taken_names=set(NAMES))
+    assert list(out) == NAMES
+    assert f"【{long_name}】" in out["总纲"]
+
+
+def test_docs_new_file_name_of_twelve_characters_is_accepted():
+    name = "十二个字的名字也算新文件"
+    assert len(name) == 12
+    out = parse_docs(f"【总纲】\n全\n【主角卡】\n卡\n【{name}】\n内容", NAMES, taken_names=set(NAMES))
+    assert list(out) == [*NAMES, name]
+
+
+def test_docs_short_skill_name_is_still_taken_as_a_new_file():
+    # 已知局限：不超过 12 字的单独成行标签无法和新文件区分，由 Service 和提示词约束
+    out = parse_docs("【总纲】\n全\n【火球术】\n烧\n【主角卡】\n卡", NAMES, taken_names=set(NAMES))
+    assert "火球术" in out
+
+
+def test_docs_at_most_five_new_files_the_rest_is_body():
+    labels = "".join(f"【新{i}】\n内容{i}\n" for i in range(7))
+    out = parse_docs("【总纲】\n全\n【主角卡】\n卡\n" + labels, NAMES, taken_names=set(NAMES))
+    assert list(out) == [*NAMES, *(f"新{i}" for i in range(5))]
+    assert "【新5】" in out["新4"] and "【新6】" in out["新4"]
+
+
+def test_docs_repeated_label_keeps_first_occurrence():
+    reply = "【总纲】\n一\n【总纲】\n二\n【主角卡】\n卡"
+    assert parse_docs(reply, NAMES)["总纲"] == "一\n【总纲】\n二"
+
+
+# ---- FLOW_REPLY（流程回复的形状） ----
 
 
 @pytest.mark.parametrize(
     "reply",
     [
         {"action": "answer", "answers": {"q1": {"choices": ["玄幻"], "text": ""}}},
+        {"action": "answer", "answers": {"q1": {"text": "自己写的"}}},
+        {"action": "answer", "answers": {}},
         {"action": "skip"},
+        {"action": "rest_auto"},
         {"action": "back_round"},
-        {"action": "approve"},
-        {"action": "object", "feedback": "节奏太慢"},
-        {"action": "edit", "body": "新的正文"},
-        {"action": "edit", "body": "新的正文", "position": "3"},
         {"action": "discard"},
         {"action": "retry"},
     ],
 )
-def test_plan_reply_accepts(reply):
-    assert PLAN_REPLY.validate_python(reply).action == reply["action"]
+def test_flow_reply_accepts(reply):
+    assert FLOW_REPLY.validate_python(reply).action == reply["action"]
+
+
+def test_flow_reply_answer_fills_defaults():
+    item = FLOW_REPLY.validate_python({"action": "answer", "answers": {"q1": {}}}).answers["q1"]
+    assert item.choices == [] and item.text == ""
 
 
 @pytest.mark.parametrize(
     "reply",
     [
-        {"action": "goto", "step": "x"},
-        {"action": "save", "docs": {}},
-        {"action": "cancel"},
-        {"action": "rest_auto"},
+        {"action": "approve"},
+        {"action": "object", "feedback": "改"},
+        {"action": "edit", "body": "x"},
+        {"action": "goto", "step": "s1"},
         {"action": "back"},
         {"action": "confirm"},
-        {"action": "redo", "step": "x"},
+        {"action": "bogus"},
+        {},
+        {"action": None},
     ],
 )
-def test_plan_reply_rejects_world_only_actions(reply):
+def test_flow_reply_rejects_unknown_actions(reply):
     with pytest.raises(ValidationError):
-        PLAN_REPLY.validate_python(reply)
+        FLOW_REPLY.validate_python(reply)
 
 
 @pytest.mark.parametrize(
     "reply",
     [
-        {"action": "edit", "body": ""},
-        {"action": "edit", "body": "  \n\t"},
-        {"action": "edit"},
+        {"action": "answer"},  # 缺 answers
+        {"action": "answer", "answers": ["q1"]},
+        {"action": "answer", "answers": {"q1": {"choices": "玄幻"}}},
+        {"action": "answer", "answers": {"q1": {"text": 5}}},
+        {"action": "answer", "answers": {"q1": {"extra": 1}}},
+        {"action": "skip", "extra": 1},
+        {"action": "rest_auto", "extra": 1},
+        {"action": "back_round", "extra": 1},
         {"action": "discard", "extra": 1},
-        {"action": "object", "feedback": ""},
+        {"action": "retry", "extra": 1},
     ],
 )
-def test_plan_reply_rejects_bad_shape(reply):
+def test_flow_reply_rejects_bad_shape(reply):
     with pytest.raises(ValidationError):
-        PLAN_REPLY.validate_python(reply)
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        {"action": "object", "docs": {"a": "x"}},
-        {"action": "object", "feedback": "改"},
-        {"action": "object", "feedback": "", "docs": {}},
-    ],
-)
-def test_step_edit_object_requires_feedback_and_docs(reply):
-    with pytest.raises(ValidationError):
-        STEP_EDIT_REPLY.validate_python(reply)
-
-
-def test_step_next_takes_no_fields():
-    assert STEP_EDIT_REPLY.validate_python({"action": "next"}).action == "next"
-    with pytest.raises(ValidationError):
-        STEP_EDIT_REPLY.validate_python({"action": "next", "x": 1})
+        FLOW_REPLY.validate_python(reply)

@@ -1,0 +1,60 @@
+import json
+import os
+import tempfile
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from novel_platform.errors import InvalidInput
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise InvalidInput(f"文件不是 UTF-8 编码：{path.name}，请另存为 UTF-8") from exc
+
+
+def write_text(path: Path, text: str, exclusive: bool = False) -> None:
+    if exclusive:  # 排他创建：目标已存在就抛 FileExistsError，不覆盖
+        with open(path, "x", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        return
+    fmd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fmd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# 整本书的 jsonl、作者标记、撤销仓库会被写章线程、聊天、流程、用户手改同时访问；
+# 它们的"读—改—写"共用这一把锁。可重入：apply_write 持锁时还会调 record_change、撤销仓库。
+file_lock = threading.RLock()
+
+
+def append_jsonl(path: Path, record: dict) -> None:
+    with file_lock, open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    """文件可能被手改：坏行、不是对象的行、坏编码都跳过。"""
+    if not path.is_file():
+        return []
+    out = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                out.append(record)
+    return out

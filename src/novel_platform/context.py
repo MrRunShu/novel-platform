@@ -28,17 +28,14 @@ def _docs_lines(docs: dict, heading: str = "###") -> list:
     return lines
 
 
-def followup_input(task: dict, answers: list, docs: dict, draft: Optional[dict] = None, feedback: str = "") -> str:
-    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定；
-    作者对稿子提了意见时（feedback 非空）再追加「作者的修改意见」和「当前稿子」（draft，{文件名: 全文}）。
-    task 是 {'title', 'required', 'docs', 'questions'}（见 worldbuild_graph.step_task）。"""
+def followup_input(task: dict, answers: list, docs: dict) -> str:
+    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
+    task 是 {'title', 'required', 'docs', 'questions'}（见 flow_tasks._world_task 里的 brief）。"""
     texts = {q["id"]: q["question"] for q in task["questions"]}
     lines = ["## 本步任务", f"步骤：{task['title']}", "必需项（作者必须答到）："]
     lines += [f"- {i}：{texts[i]}" for i in task["required"]] or ["（没有）"]
     lines += ["", "## 本步已有的问答"] + _qa_lines(answers)
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
-    if feedback.strip():
-        lines += ["", "## 作者的修改意见", feedback.strip(), "", "## 当前稿子"] + _docs_lines(draft or {})
     return "\n".join(lines)
 
 
@@ -50,14 +47,12 @@ def plan_input(
     title: str,
     outline: Optional[str] = None,
     cards: Optional[list] = None,
-    feedback: str = "",
-    previous: Optional[str] = None,
 ) -> str:
     """章节规划的输入（追问和起草共用）：本次要生成什么 + 设定 + 本轮问答 + 一句话想法 + 书名；
-    生成故事卡时再带卷纲和这一卷已有的故事卡；重写时再带上一版稿子和作者的修改意见。
+    生成故事卡时再带卷纲和这一卷已有的故事卡。
     task 是 plan_guide.json 里一个目标的 {'title', 'spec', 'required', 'questions'}；
     outline、cards 为 None 表示不传（生成卷纲时），对应段不出现；
-    cards 是 [{'id', 'position', 'title'}]，只放编号、位置和标题；previous 是上一版稿子全文。"""
+    cards 是 [{'id', 'position', 'title'}]，只放编号、位置和标题。"""
     lines = ["## 本次要生成", f"要写的东西：{task['title']}"]
     lines += ["说明：", task["spec"]]
     lines += ["", "必需项（作者必须答到）："]
@@ -79,10 +74,6 @@ def plan_input(
             lines.append("（还没有）")
         for card in cards:
             lines += [f"- {card['id']}（{card['position'] or '不指定'}）{card['title']}"]
-    if previous is not None:
-        lines += ["", "## 你上一版的稿子", previous.strip()]
-    if feedback.strip():
-        lines += ["", "## 作者的修改意见", feedback.strip()]
     return "\n".join(lines)
 
 
@@ -128,16 +119,8 @@ def chapter_input(task, docs, outline, card, chapters, rag_skill, answers, idea,
     return "\n".join(lines)
 
 
-def draft_input(
-    task: dict,
-    answers: list,
-    idea: str,
-    docs: dict,
-    feedback: str,
-    previous: Optional[dict] = None,
-) -> str:
-    """起草的输入：本步要写的文件及说明 + 本步回答或作者的一句话想法 + 已有设定；
-    作者反对时再追加被反对的上一版稿子（previous，{文件名: 全文}）和反对意见。"""
+def draft_input(task: dict, answers: list, idea: str, docs: dict) -> str:
+    """起草的输入：本步要写的文件及说明 + 本步回答或作者的一句话想法 + 已有设定。"""
     lines = ["## 本步任务", f"步骤：{task['title']}", "本步要写的文件："]
     for doc in task["docs"]:
         lines += ["", f"### {doc['name']}", doc["spec"]]
@@ -148,15 +131,4 @@ def draft_input(
     if not answers and not idea.strip():
         lines += ["", "## 作者的材料", "作者没有给任何材料，请按前面的设定和类型惯例补全"]
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
-    if feedback.strip():
-        if previous:
-            lines += ["", "## 你上一版的稿子"]
-            for name, text in previous.items():
-                lines += [f"【{name}】", text.strip()]
-        lines += ["", "## 作者的反对意见", feedback.strip()]
     return "\n".join(lines)
-
-
-def review_input(docs: dict) -> str:
-    """通读的输入：全部设定，每份以『【文件名】』开头。"""
-    return "\n\n".join(f"【{name}】\n{_or_empty(text)}" for name, text in docs.items())

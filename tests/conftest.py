@@ -8,11 +8,6 @@ from pydantic import Field
 from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 
-CHAPTER = """【标题】初入山门
-【正文】
-林风走进青云山，见到了陈玄。
-"""
-
 
 class FakeChat(FakeListChatModel):
     """按顺序返回预设文本（用完即抛错，不循环），并记下每次收到的 (系统提示词, 用户消息)。"""
@@ -37,7 +32,10 @@ class FakeChat(FakeListChatModel):
 GUIDE = parse_guide(
     json.dumps(
         {
-            "docs": [{"name": "总纲", "spec": "全书的方向"}, {"name": "主角卡", "spec": "主角的样子"}],
+            "docs": [
+                {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
+                {"name": "主角卡", "spec": "主角的样子", "category": "故事基础"},
+            ],
             "steps": [
                 {
                     "id": "s1",

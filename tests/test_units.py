@@ -5,7 +5,7 @@ import pytest
 from conftest import FakeChat
 from novel_platform import context, llm
 from novel_platform.errors import AgentOutputError
-from novel_platform.parsing import extract_json, parse_chapter
+from novel_platform.parsing import extract_json
 
 
 # ---- 解析与验收规则 ----
@@ -15,15 +15,6 @@ def test_extract_json_ignores_trailing_text():
     assert extract_json('前言 {"a": 1} 后面还有 {无关}') == {"a": 1}
     with pytest.raises(AgentOutputError):
         extract_json("没有 json")
-
-
-def test_parse_chapter_returns_title_and_body_to_the_end():
-    d = parse_chapter("【标题】T\n【正文】\n第一段\n\n第二段\n")
-    assert d == {"title": "T", "body": "第一段\n\n第二段"}
-    with pytest.raises(AgentOutputError):
-        parse_chapter("【标题】T")
-    with pytest.raises(AgentOutputError):
-        parse_chapter("【正文】\n只有正文")
 
 
 # ---- 章节规划输入 ----
@@ -98,26 +89,12 @@ def test_plan_input_idea_only_when_non_blank():
     assert "## 作者的一句话想法\n想写拜师\n" in _plan(idea="  想写拜师  ") + "\n"
 
 
-def test_plan_input_previous_and_feedback_sections():
-    both = _plan(previous="  旧稿  ", feedback="  改短  ")
-    assert "## 你上一版的稿子\n旧稿\n" in both and both.endswith("## 作者的修改意见\n改短")
-    assert both.index("## 你上一版的稿子") < both.index("## 作者的修改意见")
-    only_prev = _plan(previous="旧稿")
-    assert "你上一版的稿子" in only_prev and "作者的修改意见" not in only_prev
-    only_fb = _plan(feedback="改短")
-    assert "作者的修改意见" in only_fb and "你上一版的稿子" not in only_fb
-    neither = _plan()
-    assert "你上一版的稿子" not in neither and "作者的修改意见" not in neither
-
-
 def test_plan_input_sections_in_order():
     text = _plan(
         answers=[{"id": "q_goal", "question": "问", "answer": "答", "round": 1}],
         idea="想法",
         outline="总纲",
         cards=[],
-        previous="旧",
-        feedback="改",
     )
     heads = [
         "## 本次要生成",
@@ -127,8 +104,6 @@ def test_plan_input_sections_in_order():
         "## 作品：测试小说",
         "## 卷纲",
         "## 这一卷已有的故事卡",
-        "## 你上一版的稿子",
-        "## 作者的修改意见",
     ]
     positions = [text.index(h) for h in heads]
     assert positions == sorted(positions)

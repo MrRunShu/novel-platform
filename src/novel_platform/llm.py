@@ -8,7 +8,7 @@ from typing import Any, Callable
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from novel_platform import storage
+from novel_platform.storage import novels
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 
 PROMPTS_DIR = Path(__file__).with_name("prompts")
@@ -84,7 +84,7 @@ class ModelSelector:
         self._lock = threading.Lock()
 
     def current(self) -> dict:
-        choice = storage.read_model_choice(self._root)
+        choice = novels.read_model_choice(self._root)
         if choice and choice["provider"] in _BY_ID:
             return {"provider": choice["provider"], "model": choice["model"], "source": "页面选择"}
         provider = self._settings.llm_provider
@@ -113,7 +113,7 @@ class ModelSelector:
             raise InvalidInput("型号不能为空")
         if not getattr(self._settings, p["key_field"]):
             raise InvalidInput(f"未配置 {p['env_key']}，请先在 .env 里加上并重启")
-        storage.write_model_choice(self._root, provider, model)
+        novels.write_model_choice(self._root, provider, model)
         return self.current()
 
     def get_model(self) -> BaseChatModel:

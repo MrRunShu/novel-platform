@@ -1,15 +1,14 @@
 """把模型的回复解析成结构化结果，以及验收规则：统一放在这里。
 
 模型回复解析失败抛 AgentOutputError；指导文件（配置）不合格抛 InvalidInput。
-具体到模型回复：parse_card、parse_followup、parse_docs 不合格都抛 AgentOutputError；
-parse_issues 找不到 JSON 或整体结构不合格抛 AgentOutputError，但对不上原文的单条问题直接丢弃、不抛错。
+具体到模型回复：parse_followup、parse_docs、parse_outline、parse_taskcard 不合格都抛 AgentOutputError。
 结果都是字典/列表（可直接进 LangGraph 的状态）。
 """
 
 import json
+import re
 from typing import Annotated, Optional
 
-import pathvalidate
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -23,7 +22,8 @@ from pydantic import (
 )
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.storage import POSITIONS
+from novel_platform.storage import docs
+from novel_platform.storage.plan import POSITIONS
 
 
 def extract_json(text: str) -> dict:
@@ -81,7 +81,7 @@ class Question(BaseModel):
     multi: StrictBool
 
 
-# 1~4 个问题，id 不重复；parse_card 和 Step 共用
+# 1~4 个问题，id 不重复；追问回复的 Card 和指导文件的步骤共用
 Questions = Annotated[list[Question], Field(min_length=1, max_length=4), AfterValidator(_check_unique_ids)]
 
 
@@ -92,15 +92,15 @@ class Card(BaseModel):
 class DocSpec(BaseModel):
     name: str  # 不去空白：结尾的空格要判为非法
     spec: NonEmptyStr
+    category: str  # 同样不去空白；名字规则和设定名一样，因为它是文件夹名
 
-    @field_validator("name")
+    @field_validator("name", "category")
     @classmethod
-    def _name_is_filename(cls, value: str) -> str:
+    def _is_filename(cls, value: str) -> str:
         try:
-            pathvalidate.validate_filename(value, platform="windows")
-        except pathvalidate.ValidationError as exc:
-            raise ValueError(str(exc))
-        return value
+            return docs.check_name(value)
+        except InvalidInput as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class QuestionSet(BaseModel):
@@ -128,6 +128,16 @@ class PlanTarget(QuestionSet):
     id: NonEmptyStr
     title: NonEmptyStr
     spec: NonEmptyStr
+    # 不用模块里的 Questions：它同时约束追问卡，放宽会让追问卡也能为空
+    questions: Annotated[list[Question], Field(max_length=4), AfterValidator(_check_unique_ids)]
+    target_words: Optional[Annotated[int, Field(gt=0)]] = None
+
+    @model_validator(mode="after")
+    def _questions_unless_chapter(self):
+        # 章直接按故事卡写，不问作者问题；卷纲和故事卡必须至少问一个
+        if self.id != "chapter" and not self.questions:
+            raise ValueError(f"目标 {self.id} 至少要有 1 个问题")
+        return self
 
 
 class PlanGuide(BaseModel):
@@ -135,11 +145,11 @@ class PlanGuide(BaseModel):
     max_rounds: Annotated[StrictInt, Field(gt=0)] = 1
 
     @model_validator(mode="after")
-    def _exactly_four_targets(self):
-        # 规划流程只认这四个目标，多一个少一个都没有对应的处理
+    def _exactly_three_targets(self):
+        # 规划流程只认这三个目标，多一个少一个都没有对应的处理
         ids = sorted(t.id for t in self.targets)
-        if ids != ["card", "card_edit", "chapter", "outline"]:
-            raise ValueError(f"targets 的 id 必须恰好是 outline、card、chapter、card_edit 各一个，现在是：{ids}")
+        if ids != ["card", "chapter", "outline"]:
+            raise ValueError(f"targets 的 id 必须恰好是 outline、card、chapter 各一个，现在是：{ids}")
         return self
 
 
@@ -180,15 +190,9 @@ def _validate(model, data, what: str):
         raise AgentOutputError(f"{what}不合格：{describe_errors(exc)}") from exc
 
 
-def parse_card(data) -> dict:
-    """问题卡：{'questions': [问题, …1~4 个]}。固定问题和模型追问共用；不合格抛 AgentOutputError。"""
-    return _validate(Card, data, "问题卡").model_dump()
-
-
 class Followup(BaseModel):
     done: StrictBool
     card: Optional[Card] = None
-    suggestions: list[str] = []
 
     @model_validator(mode="before")
     @classmethod
@@ -206,60 +210,60 @@ class Followup(BaseModel):
 
 
 def parse_followup(reply: str) -> dict:
-    """追问回复：{'done', 'card', 'suggestions'}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
+    """追问回复：{'done', 'card'}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
     return _validate(Followup, extract_json(reply), "追问回复").model_dump()
 
 
-# 通读一次最多保留的问题条数
-MAX_ISSUES = 8
+# 单独成行的【名】；正文行内的【火球术】不是分隔符
+_DOC_TAG = re.compile(r"^[ \t\r]*【([^【】\n]+)】[ \t\r]*$", re.MULTILINE)
+_NEW_DOC_NAME_MAX = 12  # 比设定名上限（30）严：正文里单独成行的长短语多半是小标题，不是新文件
+_NEW_DOC_MAX = 5
 
 
-class Issue(BaseModel):
-    doc: NonEmptyStr
-    problem: NonEmptyStr
-    quote: NonEmptyStr
+def _is_new_doc_name(name: str) -> bool:
+    if len(name) > _NEW_DOC_NAME_MAX:
+        return False
+    try:
+        docs.check_name(name)
+    except InvalidInput:
+        return False
+    return True
 
 
-class Issues(BaseModel):
-    issues: list[Issue] = []
-
-    @field_validator("issues", mode="before")
-    @classmethod
-    def _keep_first(cls, value):
-        # 多出的直接丢弃，不报错
-        return value[:MAX_ISSUES] if isinstance(value, list) else value
-
-
-def parse_issues(reply: str, docs: dict) -> list[dict]:
-    """通读回复：[{'doc', 'problem', 'quote'}]。结构不合格抛 AgentOutputError；
-    doc 不在 docs 里、或 quote 不是该文件原文子串的条目丢弃，不抛错（通读只是提醒）。"""
-    parsed = _validate(Issues, extract_json(reply), "通读回复")
-    kept = []
-    for issue in parsed.issues:
-        if issue.doc not in docs:
+def parse_docs(reply: str, names: list[str], taken_names: Optional[set[str]] = None) -> dict[str, str]:
+    """起草回复：按单独成行的【文件名】切分，返回 {文件名: 全文}：先 names 的顺序，再新文件按出现顺序。
+    【名.md】等价于【名】。names 里缺文件或内容为空抛 AgentOutputError。
+    taken_names 为 None：只认 names 里的名字，别的【…】不当分隔。
+    taken_names 不为 None：它是不允许占用的名字（已有的全部设定名）；名字合法且不超过 12 字的其它单独成行的【X】
+    当作新文件，一次回复最多 5 个，超出的当正文；X 与 names 或 taken_names 重名抛 AgentOutputError。
+    已知局限：正文里单独成行的短词（如【火球术】）仍会被当成新文件，这由 Service 和提示词约束（只在允许新增派系时才开这个模式）。"""
+    tags = []  # (名字, 标签行起点, 标签行终点)，同名只认第一次出现
+    seen = set()
+    for match in _DOC_TAG.finditer(reply):
+        name = match.group(1).strip().removesuffix(".md")
+        if name in seen:
             continue
-        text = docs[issue.doc].replace("\r\n", "\n")
-        if issue.quote.replace("\r\n", "\n") in text:
-            kept.append(issue.model_dump())
-    return kept
-
-
-def parse_docs(reply: str, names: list[str]) -> dict[str, str]:
-    """起草回复：按单独成段的【文件名】切分，返回 {文件名: 全文}（顺序同 names）。
-    只认 names 里的名字（带 .md 后缀也算），别的【…】不当分隔；缺文件或内容为空抛 AgentOutputError。"""
+        if name not in names:
+            if taken_names is None or not _is_new_doc_name(name):
+                continue
+            if name in taken_names:
+                raise AgentOutputError(f"新文件的名字和已有设定重名：{name}")
+            if len(seen - set(names)) >= _NEW_DOC_MAX:
+                continue
+        seen.add(name)
+        tags.append((name, match.start(), match.end()))
+    sections = {}
+    for i, (name, _, end) in enumerate(tags):
+        stop = tags[i + 1][1] if i + 1 < len(tags) else len(reply)
+        sections[name] = reply[end:stop].strip()
     for name in names:
-        reply = reply.replace(f"【{name}.md】", f"【{name}】")
-    tags = {name: f"【{name}】" for name in names}
-    positions = {name: reply.find(tag) for name, tag in tags.items()}
-    ordered = sorted((pos, name) for name, pos in positions.items() if pos != -1)
-    result = {}
-    for i, (_, name) in enumerate(ordered):
-        next_tag = tags[ordered[i + 1][1]] if i + 1 < len(ordered) else None
-        result[name] = section(reply, tags[name], next_tag)
-    for name in names:
-        if not result.get(name):
+        if not sections.get(name):
             raise AgentOutputError(f"起草回复缺少文件：{name}")
-    return {name: result[name] for name in names}
+    new_names = [name for name, _, _ in tags if name not in names]
+    for name in new_names:
+        if not sections[name]:
+            raise AgentOutputError(f"新文件内容是空的：{name}")
+    return {name: sections[name] for name in [*names, *new_names]}
 
 
 def parse_guide(text: str) -> dict:
@@ -276,7 +280,7 @@ def parse_guide(text: str) -> dict:
 
 
 def parse_plan_guide(text: str) -> dict:
-    """校验规划指导文件（卷纲、故事卡、章和改故事卡四个目标），不合格抛 InvalidInput；缺省的 max_rounds 补成 1。"""
+    """校验规划指导文件（卷纲、故事卡、章三个目标），不合格抛 InvalidInput；缺省的 max_rounds 补成 1。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -307,12 +311,3 @@ def parse_taskcard(reply: str) -> dict:
     if position and position not in POSITIONS:
         raise AgentOutputError(f"建议位置不合法：{position}")
     return {"position": position, "body": body}
-
-
-def parse_chapter(reply: str) -> dict:
-    """{"title", "body"}。长正文用【标签】而不是 JSON：引号和换行放进 JSON 字符串偶尔转义出错。"""
-    title = section(reply, "【标题】", "【正文】")
-    body = section(reply, "【正文】")
-    if not title or not body:
-        raise AgentOutputError("章节缺少【标题】或【正文】")
-    return {"title": title, "body": body}

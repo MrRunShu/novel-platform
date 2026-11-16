@@ -12,7 +12,9 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
-from novel_platform import errors, storage
+from novel_platform import errors
+from novel_platform.storage import changes, docs, novels, plan
+from novel_platform.api_flow import router_flow
 from novel_platform.config import load_settings
 from novel_platform.llm import PROMPTS_DIR, ModelSelector
 from novel_platform.parsing import parse_guide, parse_plan_guide
@@ -36,20 +38,8 @@ class ModelChoiceIn(BaseModel):
     model: NonBlank
 
 
-class WorldStartIn(BaseModel):
-    mode: str  # detailed / quick，由 service 校验
-    idea: str = ""
-    step: Optional[str] = None
-
-
-class PlanStartIn(BaseModel):
-    target: Literal["outline", "card", "chapter", "card_edit"]
-    idea: str = ""
-    card_id: str = ""  # chapter、card_edit 目标用，缺失或不存在由 service 报错
-
-
 class StatusIn(BaseModel):
-    status: Literal[tuple(storage.STATUSES)]  # 单一来源：取值只在 storage.STATUSES 定义
+    status: Literal[tuple(plan.STATUSES)]  # 单一来源：取值只在 plan.STATUSES 定义
 
 
 class CardIn(BaseModel):
@@ -68,23 +58,23 @@ def _svc(request: Request) -> Service:
 
 @router.get("/novels")
 def list_novels(request: Request):
-    return storage.list_all(_svc(request).root)
+    return novels.list_all(_svc(request).root)
 
 
 @router.post("/novels")
 def create_novel(body: NovelCreate, request: Request):
-    return {"novel_id": storage.create(_svc(request).root, body.title)}
+    return {"novel_id": _svc(request).create_novel(body.title)}
 
 
 @router.get("/novels/{novel_id}")
 def get_novel(novel_id: str, request: Request):
     root = _svc(request).root
-    return {"title": storage.get_meta(root, novel_id)["title"]}
+    return {"title": novels.get_meta(root, novel_id)["title"]}
 
 
 @router.put("/novels/{novel_id}")
 def rename_novel(novel_id: str, body: NovelCreate, request: Request):  # 字段和新建相同（title），复用
-    storage.rename(_svc(request).root, novel_id, body.title)
+    novels.rename(_svc(request).root, novel_id, body.title)
     return {"ok": True}
 
 
@@ -97,30 +87,14 @@ def delete_novel(novel_id: str, request: Request):
 @router.get("/novels/{novel_id}/docs")
 def get_docs(novel_id: str, request: Request):
     svc = _svc(request)
-    return storage.read_docs(svc.root, novel_id, svc.doc_names)
+    return docs.list_docs(svc.root, novel_id, svc.categories)
 
 
 @router.put("/novels/{novel_id}/docs/{name}")
 def put_doc(novel_id: str, name: str, body: BodyIn, request: Request):
     svc = _svc(request)
-    storage.write_docs(svc.root, novel_id, {name: body.body}, svc.doc_names)
+    changes.apply_write(svc.root, novel_id, f"doc:{name}", body.body, "user", svc.categories)
     return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/worldbuild/start")
-def start_worldbuild(novel_id: str, body: WorldStartIn, request: Request):
-    return _svc(request).start_worldbuild(novel_id, body.mode, body.idea, body.step)
-
-
-@router.get("/novels/{novel_id}/worldbuild/pending")
-def pending_worldbuild(novel_id: str, request: Request):
-    return _svc(request).pending_worldbuild(novel_id)
-
-
-@router.post("/novels/{novel_id}/worldbuild/reply")
-def reply_worldbuild(novel_id: str, body: dict, request: Request):
-    # 回复的形状由 service 校验（world_replies），这里原样转交，不合格是 400
-    return _svc(request).reply_worldbuild(novel_id, body)
 
 
 # ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----
@@ -152,48 +126,32 @@ def put_model_choice(body: ModelChoiceIn, request: Request):
 @router.get("/novels/{novel_id}/plan")
 def get_plan(novel_id: str, request: Request):
     root = _svc(request).root
-    return {"outline": storage.read_outline(root, novel_id), "cards": storage.read_cards(root, novel_id)}
+    return {"outline": plan.read_outline(root, novel_id), "cards": plan.read_cards(root, novel_id)}
 
 
 @router.put("/novels/{novel_id}/plan/outline")
 def put_outline(novel_id: str, body: BodyIn, request: Request):
-    storage.write_outline(_svc(request).root, novel_id, body.body)
+    plan.write_outline(_svc(request).root, novel_id, body.body)
     return {"ok": True}
 
 
 @router.post("/novels/{novel_id}/plan/cards")
 def add_card(novel_id: str, body: CardIn, request: Request):
     root = _svc(request).root
-    card_id = storage.new_card_id(root, novel_id)
-    storage.add_card(root, novel_id, card_id, body.position, body.body)
+    card_id = plan.new_card_id(root, novel_id)
+    plan.add_card(root, novel_id, card_id, body.position, body.body)
     return {"id": card_id}
 
 
 @router.put("/novels/{novel_id}/plan/cards/{card_id}")
 def put_card(novel_id: str, card_id: str, body: CardIn, request: Request):
-    storage.write_card(_svc(request).root, novel_id, card_id, body.position, body.body)
+    plan.write_card(_svc(request).root, novel_id, card_id, body.position, body.body)
     return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/plan/start")
-def start_plan(novel_id: str, body: PlanStartIn, request: Request):
-    return _svc(request).start_plan(novel_id, body.target, body.idea, body.card_id)
-
-
-@router.get("/novels/{novel_id}/plan/pending")
-def pending_plan(novel_id: str, request: Request):
-    return _svc(request).pending_plan(novel_id)
-
-
-@router.post("/novels/{novel_id}/plan/reply")
-def reply_plan(novel_id: str, body: dict, request: Request):
-    # 回复的形状由 service 校验（world_replies.PLAN_REPLY），这里原样转交，不合格是 400
-    return _svc(request).reply_plan(novel_id, body)
 
 
 @router.get("/novels/{novel_id}/plan/cards/{card_id}")
 def get_card(novel_id: str, card_id: str, request: Request):
-    return storage.read_card(_svc(request).root, novel_id, card_id)
+    return plan.read_card(_svc(request).root, novel_id, card_id)
 
 
 @router.delete("/novels/{novel_id}/plan/cards/{card_id}")
@@ -204,12 +162,12 @@ def delete_card(novel_id: str, card_id: str, request: Request):
 
 @router.get("/novels/{novel_id}/plan/cards/{card_id}/chapters")
 def get_card_chapters(novel_id: str, card_id: str, request: Request):
-    return storage.read_card_chapters(_svc(request).root, novel_id, card_id)
+    return plan.read_card_chapters(_svc(request).root, novel_id, card_id)
 
 
 @router.put("/novels/{novel_id}/plan/cards/{card_id}/status")
 def put_card_status(novel_id: str, card_id: str, body: StatusIn, request: Request):
-    storage.set_card_status(_svc(request).root, novel_id, card_id, body.status)
+    plan.set_card_status(_svc(request).root, novel_id, card_id, body.status)
     return {"ok": True}
 
 
@@ -251,6 +209,7 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
     app.state.service = service
     app.state.models = models
     app.include_router(router)
+    app.include_router(router_flow)
 
     @app.exception_handler(errors.NovelPlatformError)
     async def _handle(_: Request, exc: errors.NovelPlatformError):

@@ -1,6 +1,6 @@
-"""解析：parse_card（问题卡，模型输出/手写，坏了抛 AgentOutputError）和 parse_guide（指导文件，坏了抛 InvalidInput）。
+"""解析：问题卡（经 parse_followup，模型输出，坏了抛 AgentOutputError）和 parse_guide / parse_plan_guide（指导文件，坏了抛 InvalidInput）。
 
-只测 parsing.py 这两个函数，不依赖别的模块：
+只测 parsing.py，不依赖别的模块：
   python -m pytest tests/test_parsing.py -q
 坏输入都用「改一处」的办法从合法样例生成，保证每个反例只坏一个地方。
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.parsing import parse_card, parse_guide, parse_outline, parse_plan_guide, parse_taskcard
+from novel_platform.parsing import parse_followup, parse_guide, parse_outline, parse_plan_guide, parse_taskcard
 
 GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "worldbuild_guide.json"
 
@@ -41,8 +41,8 @@ def make_card(**over):
 def make_guide():
     return {
         "docs": [
-            {"name": "总纲", "spec": "故事主线"},
-            {"name": "主角卡", "spec": "主角设定"},
+            {"name": "总纲", "spec": "故事主线", "category": "故事基础"},
+            {"name": "主角卡", "spec": "主角设定", "category": "角色设计"},
         ],
         "steps": [
             {
@@ -105,29 +105,34 @@ def del_step(i, key):
     return f
 
 
-# ---- parse_card ----
+# ---- 问题卡（追问回复里的 card）----
+
+
+def card_of(data):
+    """让模型的追问回复带上这张卡，取回校验后的卡；卡不合格抛 AgentOutputError。"""
+    return parse_followup(json.dumps({"done": False, "card": data}, ensure_ascii=False))["card"]
 
 
 def test_card_valid_returns_questions():
     card = make_card()
-    assert parse_card(card) == {"questions": card["questions"]}
+    assert card_of(card) == {"questions": card["questions"]}
 
 
 def test_card_options_may_be_omitted():
     q = make_question()
     del q["options"]
     # 校验后补成统一的形状：缺省的 options 变成空列表，使用方（前端、追问节点）不用再判断有没有这个键
-    assert parse_card({"questions": [q]})["questions"][0]["options"] == []
+    assert card_of({"questions": [q]})["questions"][0]["options"] == []
 
 
 def test_card_four_questions_and_four_options_pass():
     q = make_question("q1", options=[{"label": str(i), "description": "d"} for i in range(4)])
     card = {"questions": [make_question(f"x{i}") for i in range(3)] + [q]}
-    assert len(parse_card(card)["questions"]) == 4
+    assert len(card_of(card)["questions"]) == 4
 
 
 def test_card_header_exactly_12_chars_passes():
-    assert parse_card({"questions": [make_question(header="一" * 12)]})
+    assert card_of({"questions": [make_question(header="一" * 12)]})
 
 
 def bad_card(mutate):
@@ -180,7 +185,7 @@ BAD_CARDS = {
 @pytest.mark.parametrize("data", list(BAD_CARDS.values()), ids=list(BAD_CARDS))
 def test_card_invalid_raises_agent_output_error(data):
     with pytest.raises(AgentOutputError):
-        parse_card(copy.deepcopy(data))
+        card_of(copy.deepcopy(data))
 
 
 # ---- parse_guide：合法 ----
@@ -188,17 +193,18 @@ def test_card_invalid_raises_agent_output_error(data):
 
 def test_guide_real_file_passes():
     g = parse_guide(GUIDE_PATH.read_text(encoding="utf-8"))
-    assert len(g["docs"]) == 6
-    assert len(g["steps"]) == 5
+    assert [d["name"] for d in g["docs"]] == ["总纲", "主角派系", "敌对派系", "世界观", "力量体系"]
+    assert all(d["category"] for d in g["docs"])
+    assert [s["id"] for s in g["steps"]] == ["core", "cast", "power", "world", "twist"]
     assert g["max_rounds"] == 2
-    assert "主要角色" in next(s for s in g["steps"] if s["id"] == "cast")["docs"]
-    assert "卷" not in next(d for d in g["docs"] if d["name"] == "总纲")["spec"]
+    assert next(s for s in g["steps"] if s["id"] == "cast")["docs"] == ["主角派系", "敌对派系"]
 
 
 def test_guide_minimal_gets_default_max_rounds():
     g = parse_guide(guide_text())
     assert g["max_rounds"] == 2
     assert [d["name"] for d in g["docs"]] == ["总纲", "主角卡"]
+    assert [d["category"] for d in g["docs"]] == ["故事基础", "角色设计"]
     assert [s["id"] for s in g["steps"]] == ["s1", "s2"]
 
 
@@ -208,8 +214,8 @@ def test_guide_explicit_max_rounds_kept():
 
 def test_guide_innocent_names_pass():
     # 看起来像保留名但不是：con 后面还有字符、带点的中间位置、LPT10、以点开头
-    for name in ("console", "a.b", "LPT10", ".总纲"):
-        parse_guide(guide_text(set_doc(0, name=name)).replace('"总纲"', json.dumps(name)))
+    for name in ("console", "a.b", "LPT10"):
+        parse_guide(guide_text(renamed_doc(name)))
 
 
 # ---- parse_guide：反例（每个都应抛 InvalidInput）----
@@ -252,6 +258,12 @@ BAD_TEXTS = {
     "name_newline": guide_text(renamed_doc("总\n纲")),
     "name_trailing_dot": guide_text(renamed_doc("总纲.")),
     "name_trailing_space": guide_text(renamed_doc("总纲 ")),
+    "name_dot_prefix": guide_text(renamed_doc(".总纲")),
+    "name_dotdot": guide_text(renamed_doc("..")),
+    "category_dotdot": guide_text(set_doc(0, category="..")),
+    "category_slash": guide_text(set_doc(0, category="a/b")),
+    "category_too_long": guide_text(set_doc(0, category="类" * 31)),
+    "category_trailing_space": guide_text(set_doc(0, category="类别 ")),
     "name_reserved_lower": guide_text(renamed_doc("con")),
     "name_reserved_upper": guide_text(renamed_doc("CON")),
     "name_reserved_mixed": guide_text(renamed_doc("Com1")),
@@ -259,6 +271,10 @@ BAD_TEXTS = {
     "name_reserved_nul": guide_text(renamed_doc("Nul")),
     "name_com0": guide_text(renamed_doc("COM0")),
     "name_too_long": guide_text(renamed_doc("总" * 300)),
+    "category_missing": guide_text(lambda g: g["docs"][0].pop("category")),
+    "category_empty": guide_text(set_doc(0, category="")),
+    "category_blank": guide_text(set_doc(0, category="  ")),
+    "category_not_string": guide_text(set_doc(0, category=1)),
     "spec_empty": guide_text(set_doc(0, spec="")),
     "spec_missing": guide_text(lambda g: g["docs"][0].pop("spec")),
     "step_not_dict": guide_text(set_top(steps=["x"])),
@@ -309,15 +325,11 @@ PLAN_GUIDE_PATH = GUIDE_PATH.with_name("plan_guide.json")
 
 def make_plan_guide():
     def target(tid):
-        return {
-            "id": tid,
-            "title": tid,
-            "spec": "说明",
-            "questions": [make_question("q1")],
-            "required": ["q1"],
-        }
+        # 章直接按故事卡写，不问作者问题
+        questions, required = ([], []) if tid == "chapter" else ([make_question("q1")], ["q1"])
+        return {"id": tid, "title": tid, "spec": "说明", "questions": questions, "required": required}
 
-    return {"targets": [target("outline"), target("card"), target("chapter"), target("card_edit")]}
+    return {"targets": [target("outline"), target("card"), target("chapter")]}
 
 
 def plan_text(mutate=None):
@@ -330,7 +342,10 @@ def plan_text(mutate=None):
 def test_plan_guide_real_file_passes():
     guide = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
     assert guide["max_rounds"] == 3
-    assert sorted(t["id"] for t in guide["targets"]) == ["card", "card_edit", "chapter", "outline"]
+    targets = {t["id"]: t for t in guide["targets"]}
+    assert sorted(targets) == ["card", "chapter", "outline"]
+    assert targets["chapter"]["questions"] == [] and targets["chapter"]["target_words"] == 2500
+    assert targets["outline"]["questions"] and targets["card"]["questions"]
 
 
 def test_plan_guide_default_max_rounds_is_1():
@@ -355,17 +370,19 @@ def _targets(*ids):
 
 PLAN_BAD = {
     "not_json": "{",
-    "missing_outline": plan_text(_targets("card", "chapter", "card_edit")),
-    "missing_card": plan_text(_targets("outline", "chapter", "card_edit")),
-    "missing_chapter": plan_text(_targets("outline", "card", "card_edit")),
-    "missing_card_edit": plan_text(_targets("outline", "card", "chapter")),
-    "duplicate_card": plan_text(_targets("outline", "card", "chapter", "card_edit", "card")),
-    "duplicate_chapter": plan_text(_targets("outline", "card", "chapter", "card_edit", "chapter")),
-    "duplicate_card_edit": plan_text(_targets("outline", "card", "chapter", "card_edit", "card_edit")),
-    "fourth_id": plan_text(_targets("outline", "card", "chapter", "card_edit", "extra")),
+    "missing_outline": plan_text(_targets("card", "chapter")),
+    "missing_card": plan_text(_targets("outline", "chapter")),
+    "missing_chapter": plan_text(_targets("outline", "card")),
+    "duplicate_card": plan_text(_targets("outline", "card", "chapter", "card")),
+    "duplicate_chapter": plan_text(_targets("outline", "card", "chapter", "chapter")),
+    "old_card_edit_target_is_rejected": plan_text(_targets("outline", "card", "chapter", "card_edit")),
+    "fourth_id": plan_text(_targets("outline", "card", "chapter", "extra")),
     "wrong_ids": plan_text(_targets("outline", "card", "chapter", "other")),
     "no_targets": plan_text(_targets()),
     "required_unknown": plan_text(_set_target(0, required=["nope"])),
+    "outline_without_questions": plan_text(_set_target(0, questions=[], required=[])),
+    "card_without_questions": plan_text(_set_target(1, questions=[], required=[])),
+    "target_words_zero": plan_text(_set_target(2, target_words=0)),
     "max_rounds_zero": plan_text(lambda d: d.update(max_rounds=0)),
     "max_rounds_string": plan_text(lambda d: d.update(max_rounds="a")),
     "spec_empty": plan_text(_set_target(1, spec="")),
@@ -378,6 +395,14 @@ PLAN_BAD = {
 def test_plan_guide_invalid_raises_invalid_input(text):
     with pytest.raises(InvalidInput):
         parse_plan_guide(text)
+
+
+def test_plan_guide_chapter_may_have_no_questions_and_target_words_is_kept():
+    guide = parse_plan_guide(plan_text(_set_target(2, target_words=2500)))
+    chapter = next(t for t in guide["targets"] if t["id"] == "chapter")
+    assert chapter["questions"] == [] and chapter["target_words"] == 2500
+    # 不写 target_words 就是没有字数要求
+    assert next(t for t in parse_plan_guide(plan_text())["targets"] if t["id"] == "chapter")["target_words"] is None
 
 
 def test_plan_guide_error_has_prefix():
