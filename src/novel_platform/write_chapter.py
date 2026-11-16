@@ -219,6 +219,9 @@ class _Draft:
         self._run = run
         self.raw = ""
         self.recorded = False
+        self.change_id: Optional[str] = None
+        # 自动存盘会改作者标记；撤销要回到写之前的标记，所以先留一份
+        self._start_marks = changes.marks_snapshot(run.service.root, run.novel_id, run.ref)
         self._backup: Optional[Path] = None
         self._backed_up = False
 
@@ -239,12 +242,19 @@ class _Draft:
         plan.write_chapter_partial(
             run.service.root, run.novel_id, run.card_id, title, body, no=run.target_no, volume=run.volume
         )
+        # 停止后再接着写：这些段落得已经是 ai，否则写完时会被当成"没标记的旧内容"算作者的
+        text = refs.read_ref(run.service.root, run.novel_id, run.ref, run.service.categories)
+        changes.mark_authors(run.service.root, run.novel_id, run.ref, text, "ai")
 
     def drop_backup(self) -> None:
         """原章已经记在撤销里（或写成了新章），备份没用了。"""
         if self._backup is not None:
             self._backup.unlink(missing_ok=True)
             self._backup = None
+
+    def change_data(self) -> dict:
+        """结束事件里带的改动编号：这次生成已经记过改动才有。"""
+        return {"change_id": self.change_id} if self.change_id else {}
 
     def save_interrupted(self, old_text: Optional[str]) -> None:
         """中断时存盘。重写会把原章覆盖成半成品，原文只在内存里：这时记一次改动，作者撤销才回得到原章。
@@ -256,10 +266,14 @@ class _Draft:
         self.recorded = True
         root = run.service.root
         new_text = refs.read_ref(root, run.novel_id, run.ref, run.service.categories)
-        changes.record_change(
-            root, run.novel_id, run.ref, "ai", f"AI 重写第 {run.target_no} 章（中途停止）", old_text, new_text
-        )
+        self.change_id = self.record(f"AI 重写第 {run.target_no} 章（中途停止）", old_text, new_text)
         self.drop_backup()
+
+    def record(self, summary: str, old_text: Optional[str], new_text: str) -> str:
+        run = self._run
+        return changes.record_change(
+            run.service.root, run.novel_id, run.ref, "ai", summary, old_text, new_text, self._start_marks
+        )
 
 
 def _clean_summary(reply: str) -> str:
@@ -326,7 +340,7 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
                     if draft.raw:
                         draft.save_interrupted(old_text)
                     settled = True
-                    yield _event("stopped", no=run.target_no, chars=len(draft.parts()[1]))
+                    yield _event("stopped", no=run.target_no, chars=len(draft.parts()[1]), **draft.change_data())
                     return
                 draft.raw += text
                 yield from _tokens(splitter, text)
@@ -338,7 +352,9 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
             if draft.raw:
                 draft.save_interrupted(old_text)
             settled = True
-            yield _event("error", message=str(exc), no=run.target_no, chars=len(draft.parts()[1]))
+            yield _event(
+                "error", message=str(exc), no=run.target_no, chars=len(draft.parts()[1]), **draft.change_data()
+            )
             return
         yield from _tokens(splitter, "", final=True)
 
@@ -349,9 +365,7 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         settled = True
         final_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
         verb = {"new": "写了", "continue": "续写了", "rewrite": "重写了"}[run.mode]
-        changes.record_change(
-            root, run.novel_id, run.ref, "ai", f"AI {verb}第 {run.target_no} 章", old_text, final_text
-        )
+        change_id = draft.change_id = draft.record(f"AI {verb}第 {run.target_no} 章", old_text, final_text)
         draft.drop_backup()
 
         summary = _summarize(model, final_text)
@@ -359,14 +373,14 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
             yield _event("summary", text=summary)
         card_ref = f"card:{run.volume}:{run.card_id}"
         next_ = next_step(root, run.novel_id, service.steps, event="chapter_written", card_ref=card_ref)
-        yield _event("done", no=run.target_no, title=title, chars=len(body), next=next_)
+        yield _event("done", no=run.target_no, title=title, chars=len(body), next=next_, change_id=change_id)
     except Exception as exc:  # 自动存盘的 OSError、卡被删的 NotFound 等：客户端要收到 error，不是一条断掉的流
         _log.warning("写章出错", exc_info=True)
         if not settled:
             settled = True
             _save_quietly(draft, old_text)
         message = str(exc) if isinstance(exc, NovelPlatformError) else f"写章出错: {exc}"
-        yield _event("error", message=message, no=run.target_no, chars=len(draft.parts()[1]))
+        yield _event("error", message=message, no=run.target_no, chars=len(draft.parts()[1]), **draft.change_data())
     finally:
         if chunks is not None:
             chunks.close()

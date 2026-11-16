@@ -110,6 +110,12 @@ def test_event_outline_done(tmp_path, nid):
     }
 
 
+def test_event_outline_done_targets_the_volume_it_happened_in(tmp_path, nid):
+    plan.create_volume(tmp_path, nid)  # 最后一卷是 02，但卷纲是在 01 写完的
+    got = next_step(tmp_path, nid, STEPS, event="outline_done", volume="01")
+    assert got["primary"]["target"] == card_page(nid, "new", vol="01")
+
+
 def test_event_card_done_targets_the_card_ref(tmp_path, nid):
     assert next_step(tmp_path, nid, STEPS, event="card_done", card_ref="card:01:abc") == {
         "text": "这张故事卡有了，要写第一章吗？",

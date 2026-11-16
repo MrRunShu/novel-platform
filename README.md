@@ -1,95 +1,8 @@
-# 网文自动生成平台（MVP）
+# 网文自动生成平台
 
-每本小说由书名、设定文件（总纲、主角卡、反派设计、主要角色、世界观、力量体系）和故事卡下的章组成；按这些设定，围绕一张张故事卡一章一章生成中文网文。个人自用，每本小说一个独立目录，里面是 `novel.json`、`设定/*.md`、`规划/卷01/…`（卷纲、故事卡和卡下的章）。
+AI 辅助的中文网文写作工具，个人自用。每本小说一个独立目录：书名、按类别存放的设定（含派系和人物）、分卷的卷纲和故事卡、故事卡下的章。围绕一张张故事卡，一章一章流式生成；也可以在页面里和 AI 聊，让它改内容、新建节点、带着走世界观补完。
 
-## 给一张故事卡写章
-
-章是挂在故事卡下面的，一次写一章，每一章都由你审阅后决定：
-
-1. 在“章节规划”的整卷一览里**单击选中一张故事卡**，点“进入这张卡写章”（和**双击**这张卡等价），进入这张卡的页面（左边是卡的内容，右边是这张卡下已写的章）。
-2. 点“写下一章”（输入框里可以先写下对这一章的要求）。模型可以先问你几个问题，你可以回答，也可以点“跳过本卡”让它直接写。
-3. 模型写出草稿，然后暂停，**什么都不保存**，审阅页显示草稿。
-4. 你三选一：
-   - **同意**：存进这张卡，成为这张卡的下一章，然后回到卡的页面，可以接着“写下一章”；
-   - **按意见重新写**：写下修改意见，模型在上一版草稿的基础上重写，可以反复（章不能直接手改，只能写意见让模型重写）；
-   - **放弃**：不存，结束这次写章。
-
-章只属于它所在的故事卡，**没有全书章号**，只有“本卡第几章”；全书章号要等以后“接入正文”才有，现在还没做。
-
-故事卡有两种状态：**施工中**（默认，可以写章）和 **已完成**（你觉得这段故事讲完了，在卡页面点“标成已完成”）。已完成的卡只读通读，不能再写章，点“重新打开，继续写”才改回施工中。改卡的内容不会改变它的状态。删除一张故事卡时，它下面已写的章也会一起删除，不能恢复。
-
-等待审阅的草稿保存在小说目录的断点库里，刷新页面、重启服务后仍在。同一时间一本小说只能有一次规划在进行（卷纲、故事卡、写章、改卡共用这一个名额）。若这张卡正停在写章的审阅上，这张卡不能被删除。
-
-## 让 AI 按意见改一张已有的故事卡
-
-在整卷一览里选中一张故事卡，下面有四个按钮：**进入这张卡写章**（上面讲过）、**让 AI 帮我改这张卡**、**修改**（自己动手改文字）、**删除**。
-
-点“让 AI 帮我改这张卡”，会展开一个输入框“你想怎么改？”，写下意见（比如“结局不要这么悲”），再点“让 AI 改”。意见不能是空的，空着会提示你先写，不会发出去。
-
-1. AI 会读这张旧卡、这本书的设定和卷纲，再加上你的意见。它**不会看这张卡下已写的章**。
-2. 意见写得具体，AI 就直接生成新稿；意见含糊，它才先问你一张问题卡，你答完再生成。
-3. 新稿进入审阅页，**旧版和新稿并排**摆着。如果这张卡下已经有章，页面会提醒“改卡不会改已写的章”。
-4. 你三选一：
-   - **同意**：新稿**覆盖原卡**。编号、状态（施工中／已完成）、这张卡下已写的章都不变；新稿里的建议位置也会一起换掉；
-   - **再写意见重新改**：写下新的意见，AI 在上一版新稿的基础上重改，可以反复；
-   - **放弃**：不改，旧版原样保留。
-
-几点限制：
-
-- 改卡审阅期间，这张卡不能同时写章；也不能开别的规划，因为同一时间一本小说只有一次规划，改卡也占这一个名额。有规划在进行时，“让 AI 改”按钮点不了（“进入这张卡写章”只是打开卡的页面，不受影响）。
-- 在审阅期间删除这张卡，会先放弃这次改卡，再删卡和它下面的章；删除前的确认框会写明。
-- 状态是“已完成”的卡也可以改，改完状态不变。
-- 审阅页没有直接改字的入口；如果审阅期间你用“修改”手改了这张卡，同意新稿后会被新稿覆盖。
-
-小说目录结构：
-
-```
-novel.json                       书名、创建时间
-设定/*.md                         各份设定
-规划/卷01/卷纲.md
-规划/卷01/故事卡/<编号>.md          故事卡（位置、状态写在文件开头；状态为“施工中”时不写这一项）
-规划/卷01/故事卡/<编号>/NNNN.md     这张卡下的章，NNNN 是本卡第几章，文件第一行是 “# 标题”
-checkpoints.db                   流程暂存的断点，不是作品内容
-```
-
-其他接口：`GET /api/novels/{id}`（返回 `{title}`）、`GET /api/novels/{id}/docs`（读各份设定）、`PUT /api/novels/{id}/docs/{name}`（请求体 `{"body": "…"}`，写一份设定）。
-
-## 章节规划与写章的接口
-
-- `GET /api/novels/{id}/plan`：返回卷纲和全部故事卡（每张卡带 `status`，`"施工中"` 或 `"已完成"`）；`GET .../plan/cards/{card_id}` 读一张卡。
-- `POST /api/novels/{id}/plan/start`：开始一次规划，请求体 `{"target": "outline" | "card" | "chapter" | "card_edit", "idea": "", "card_id": ""}`。`target` 为 `chapter` 时必须给 `card_id`：没给返回 400，卡不存在返回 404，卡是“已完成”返回 400。`target` 为 `card_edit`（让 AI 改一张已有的卡）时，`idea` 是你的修改意见，空白返回 400；`card_id` 必填，没给返回 400，卡不存在返回 404；已完成的卡也可以改。改卡同意后返回 `{"done": true, "target": "card_edit", "card_id": "…"}`；改卡审阅中放弃，旧卡原样保留。
-- `GET .../plan/pending`、`POST .../plan/reply`：读取当前暂停、回复。回复动作按暂停种类限定：问题卡 `answer` / `skip` / `back_round` / `discard`，审阅页 `approve` / `object`（附 `feedback`）/ `edit` / `back_round` / `discard`，出错页 `retry` / `back_round` / `discard`；写章不接受 `edit`（400）。暂停内容里带 `card_id`（非写章时是空串）。写章同意后返回 `{"done": true, "target": "chapter", "card_id": "…", "no": 本卡第几章}`。
-- `GET /api/novels/{id}/plan/cards/{card_id}/chapters`：返回这张卡下全部章 `[{"no", "title", "body"}]`，按章号升序；卡不存在返回 404。
-- `PUT /api/novels/{id}/plan/cards/{card_id}/status`：请求体 `{"status": "施工中" | "已完成"}`，改这张卡的状态。
-
-## 世界观补完
-
-按 `prompts/worldbuild_guide.json` 的步骤一站一站走：问询（详细模式）或直接起草（快速模式），每站起草设定稿后让作者审阅，同意才写进设定文件；走完后通读一遍给出问题清单，作者确认才结束。
-
-接口：`POST /api/novels/{id}/worldbuild/start`（`{"mode": "detailed"|"quick", "idea": "...", "step": 可选，从指定步骤开始}`）、`GET .../worldbuild/pending`、`POST .../worldbuild/reply`。同一时间一本小说只能有一次补完在进行；走完返回 `{"done": true}`。
-
-每次暂停带一个 `kind`，只接受该种类允许的回复动作：
-
-| kind | 动作 | 请求体 | 含义 |
-|---|---|---|---|
-| question | `answer` | `{"action": "answer", "answers": {题目id: {"choices": [label], "text": "..."}}}` | 回答问题卡（全空当作跳过） |
-| question | `skip` | `{"action": "skip"}` | 跳过这张卡 |
-| question | `rest_auto` | `{"action": "rest_auto"}` | 剩下的步骤改成快速模式 |
-| question | `back` | `{"action": "back"}` | 回上一步的审阅（第一步不可用） |
-| question | `back_round` | `{"action": "back_round"}` | 回到本站上一轮问询（已是最早一轮则不可用） |
-| step_review | `approve` | `{"action": "approve"}` | 同意本站稿子，写入设定文件 |
-| step_review | `object` | `{"action": "object", "feedback": "..."}` | 提反对意见，按意见重写 |
-| step_review | `back_round` | `{"action": "back_round"}` | 回到本站最后答的那一轮问询，答案预填 |
-| question / step_review / final | `goto` | `{"action": "goto", "step": 步骤id}` | 跳到已定稿的站，进入可编辑页（step_edit） |
-| step_edit | `save` | `{"action": "save", "docs": {文件名: 全文}}` | 保存；文件必须正好是本站那几份 |
-| step_edit | `cancel` | `{"action": "cancel"}` | 放弃编辑，回到跳走之前的暂停 |
-| final | `confirm` | `{"action": "confirm"}` | 确认，结束补完 |
-| final | `redo` | `{"action": "redo", "step": 步骤id}` | 从该步的固定问题卡重来，其他步骤的文件保留 |
-| error | `retry` | `{"action": "retry"}` | 模型出错后重试 |
-
-往回改不会删掉后面的设定文件。编辑保存后继续往下走时，已走过的站默认只审阅磁盘上已有的稿子，不重写；走到原来进行中的那一站才恢复正常流程。
-
-术语见 [CONTEXT.md](CONTEXT.md)，架构见 [docs/architecture.md](docs/architecture.md)。
+术语见 [CONTEXT.md](CONTEXT.md)。
 
 ## 运行
 
@@ -101,12 +14,153 @@ uvicorn --factory novel_platform.app:create_app
 
 打开 http://127.0.0.1:8000 。必须用 `-e`（可编辑安装）：前端文件按源码目录的相对位置找，装进 site-packages 后找不到。
 
-环境变量（写在 `.env`，也可直接设）：`DEEPSEEK_API_KEY`（必填，调用模型时才检查）、`DEEPSEEK_MODEL`（默认 `deepseek-chat`）、`DATA_DIR`（小说目录，默认 `data/novels`，相对启动时的工作目录）。
+前端是 `frontend/` 下的 Vue 3，不用打包、没有 npm：依赖（vue、vue-router、marked、dompurify、fetch-event-source）和字体经 CDN 加载（见 `frontend/index.html` 的 import map），所以**首次打开需要联网**。
 
-## 测试
+环境变量（写在 `.env`，也可直接设）：
 
-```bash
-pytest
+| 变量 | 含义 |
+|---|---|
+| `DEEPSEEK_API_KEY` | 用 DeepSeek 时必填，调用模型时才检查 |
+| `DEEPSEEK_MODEL` | 默认 `deepseek-chat` |
+| `LLM_PROVIDER` | `deepseek`（默认）或 `google`；页面里也可以切换，选择存在数据目录的 `settings.json`（只存提供方和型号，密钥只在 `.env`） |
+| `GOOGLE_API_KEY`、`GOOGLE_MODEL` | 用 google 时填，型号请查 Google 官方文档 |
+| `DATA_DIR` | 小说目录，默认 `data/novels`，相对启动时的工作目录 |
+
+## 目录结构
+
+```
+src/novel_platform/
+  app.py            应用工厂、异常到状态码的映射、挂载 frontend/
+  api_books.py      书的内容路由：书架、设定、派系和人物、卷、故事卡、章
+  api_meta.py       总览、上次位置、撤销、模板表、模型选择
+  api_flow.py       流程路由（世界观补完、卷纲、故事卡生成）
+  api_stream.py     流式路由：写章（SSE）、停止，聊天的发话、回答、历史
+  api_common.py     各路由文件共用的入口字段类型和取 service 的依赖
+  service.py        用户动作的编排：流程的启动、回复、查询，建书删书
+  flow_graph.py     合并后的流程图（LangGraph）：问几轮 -> 起草 -> 写盘
+  flow_tasks.py     流程图的任务配置表：世界观每一站、卷纲、故事卡各一条
+  world_replies.py  流程暂停时作者回复的形状（按 action 判别）
+  discussion.py     问答讨论的共用零件
+  write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
+  chat.py           聊天 agent 与 ChatManager（进程内记忆）
+  chat_tools.py     聊天 agent 的工具：读改内容、按模板建节点、问作者、启动写章和补完
+  scope.py          scope（world / volume:<NN> / card:<NN>:<编号>）的解析
+  templates.py      节点模板表与按模板创建节点，校验在一处
+  context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
+  parsing.py        解析模型回复，验收指导文件
+  llm.py            取模型（DeepSeek / Google）和所有角色共用的一次调用 ask()、模型选择
+  usage.py          token 用量记录（模型回调）
+  overview.py       总览页和书架要的聚合数据（只读）
+  next_step.py      下一步该做什么：用规则算，不调模型
+  config.py         读 .env 与环境变量
+  errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
+  storage/          所有文件访问都在这里，别的模块不碰路径
+    files.py          读写文本、jsonl、全局文件锁
+    novels.py         小说目录的增删改查、断点库、页面选的模型
+    docs.py           设定（按类别文件夹存）、派系与人物的拆分合并
+    plan.py           卷、卷纲、故事卡、章
+    refs.py           内容引用（ref）的解析，按种类读、写、删
+    changes.py        写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
+    undo.py           进程内撤销仓库
+    state.py          state.json 与 用量.jsonl
+  prompts/          提示词和指导文件
+    worldbuild_guide.json  设定清单（名字、类别、写什么）和世界观补完的步骤、固定问题
+    plan_guide.json        卷纲、故事卡的指导
+    templates.json         节点模板表
+    *.md                   各角色的提示词（起草、追问、写章、聊天、章概要、写作技巧）
+frontend/
+  index.html        入口，含 import map
+  css/              tokens.css（设计变量）、components.css
+  js/
+    main.js、router.js、api.js、stream.js   启动、路由、请求、SSE
+    pages/          Shelf（书架）、Overview（总览）、Node（世界观里的节点）、Volume（整卷）、Card（故事卡）
+    components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡、写章页脚等通用组件
+    stores/         novel.js（当前书的数据）、chat.js
+    chatSession.js、flowSession.js、writeSession.js   一个对话、一次流程、一次流式写章的状态
+    其余小模块：nodes、people、markdown、position、format、cardFilter、chapterInfo、autogrow、clipboard
+tests/              pytest，全部用假模型
 ```
 
-测试全部使用假模型，不需要 key、不花钱。
+## 数据目录
+
+`DATA_DIR`（默认 `data/novels`）下每本小说一个目录 `<id>/`，id 是 32 位小写十六进制：
+
+```
+novel.json                          书名、创建时间
+设定/<类别>/<名字>.md                 文件夹=类别，文件=一份设定；派系也是一份设定（在“角色设计”下）
+规划/卷NN/卷名.txt                    卷名（可无）
+规划/卷NN/卷纲.md
+规划/卷NN/故事卡/<编号>.md             故事卡（位置、状态、来源写在文件开头）
+规划/卷NN/故事卡/<编号>/NNNN.md       这张卡下的章，NNNN 是本卡第几章，第一行是 “# 标题”
+state.json                          进度、上次位置、各卡已看章数
+改动记录.jsonl                       谁改了什么（撤销仓库在进程内，重启后撤销不了）
+用量.jsonl                           每次模型调用的 token 数，带“块”名
+作者标记.json                        每段内容是 ai 还是 user 写的
+checkpoints.db                      流程暂停时的断点，不是作品内容
+```
+
+数据目录根下另有 `settings.json`，记页面选的模型。聊天记忆只在进程内，不落盘。
+
+## 测试与格式化
+
+```bash
+python -m pytest
+ruff format
+```
+
+测试全部使用假模型，不需要 key、不花钱。前端没有自动化测试，靠手点验证。
+
+## API 概览
+
+都在 `/api` 下；`{id}` 是小说 id，`{vol}` 是两位卷号。错误体是 `{error: 异常类名, detail}`。
+
+**api_books.py**
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`） |
+| `GET/PUT/DELETE /novels/{id}` | 读元数据；改书名；删除 |
+| `GET /novels/{id}/docs` | 读全部设定（含是否有内容、每段作者） |
+| `PUT /novels/{id}/docs/{name}` | 写一份设定（`{body}`） |
+| `POST /novels/{id}/factions` | 新增派系 |
+| `POST /novels/{id}/docs/{name}/people` | 在某派系下新增人物 |
+| `PUT /novels/{id}/docs/{name}/people/{person}` | 写一个人物（须已存在） |
+| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷 |
+| `PUT /novels/{id}/volumes/{vol}` | 改卷名 |
+| `GET/PUT /novels/{id}/volumes/{vol}/outline` | 读写卷纲 |
+| `GET/POST /novels/{id}/volumes/{vol}/cards` | 故事卡列表；新建 |
+| `GET/PUT/DELETE .../cards/{card_id}` | 读、写、删一张卡（删卡连带删它下面的章） |
+| `PUT .../cards/{card_id}/status` | 改状态（施工中 / 已完成） |
+| `POST .../cards/{card_id}/seen` | 记作者已看到第几章 |
+| `GET .../cards/{card_id}/chapters` | 这张卡下全部章 |
+| `PUT .../cards/{card_id}/chapters/{no}` | 手改一章 |
+
+**api_meta.py**
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /novels/{id}/overview` | 总览：进度、最近改动、用量、下一步确认卡 |
+| `PUT /novels/{id}/last-position` | 记“上次停在”哪个页面 |
+| `POST /novels/{id}/undo/{change_id}` | 撤销一次改动（仅本次进程内有效） |
+| `GET /templates` | 节点模板表 |
+| `GET/PUT /model` | 读、选模型提供方和型号 |
+
+**api_flow.py**（前缀 `/novels/{id}/flows`）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /start` | 开始流程：`{scope, queue, idea, skip_questions}`，scope 是 `world` 或 `volume:<NN>`，queue 是依次要做的任务 id |
+| `GET /pending?scope=` | 读当前暂停 |
+| `POST /reply?scope=` | 回复暂停：answer / skip / rest_auto / back_round / discard / retry |
+
+同一条流程（小说 + scope）同一时间只能有一次在进行。
+
+**api_stream.py**（流式接口返回 SSE）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /novels/{id}/volumes/{vol}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, no?, idea}` |
+| `POST .../chapters/stop` | 停止这张卡正在写的章 |
+| `POST /novels/{id}/chat/{scope}` | 聊天发话：`{text, quote?, modifier?}`，SSE 事件流 |
+| `POST /novels/{id}/chat/{scope}/answer` | 回答聊天里等着的问题卡或确认卡 |
+| `GET /novels/{id}/chat/{scope}` | 读聊天历史（进程内，重启清空） |

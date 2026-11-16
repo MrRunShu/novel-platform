@@ -1,0 +1,138 @@
+import { reactive, computed } from "vue";
+import { ApiError, api, errorText } from "./api.js";
+import { streamPost } from "./stream.js";
+
+const PREPARE_TICK = 700; // 准备清单每隔多久多出一条：后端只发一次 prepare，进度是页面自己演的
+const STOP_GRACE = 4000; // 点停止后等后端自己收尾（它存盘后才发 stopped）的最长时间，超时就直接断开
+
+// 最近一次"停止"请求：停止是即发即弃的，页面重进后马上开新的一章时，旧的停止请求可能还在路上，
+// 落地得比新的开始晚就会把新写的一章误停。所以开始前、结束后都等它落地。模块级：页面离开再回来是另一个实例。
+let pendingStop = Promise.resolve();
+
+// 一次流式写章的状态机：准备中 → 写作中 →（写完 / 中断 / 出错）。页面只读 state、调 start / stop。
+// where() 返回开始写章时的 {novelId, vol, card}；handlers：
+//   began({mode, no})        一开始调用（不论后端接不接受），页面据此换地址；
+//   started({no})            收到后端的 start，章号定了；
+//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', no, mode, message?, next?, summary?, changeId?, retry?}
+//                            页面在这里重新取数据；ended 返回之前 state 还保持原样，所以页面不会闪空。
+// 流结束后 state.phase 回到 idle：写出来的章从此以后由页面的数据负责显示。
+export function useWriteSession(where, handlers) {
+  const state = reactive({
+    phase: "idle", // idle | prepare | writing
+    mode: "",
+    no: null,
+    title: "",
+    text: "", // 到目前为止的正文（续写时包含已有的部分）
+    target: null,
+    steps: [],
+    stepIndex: 0,
+    error: null, // {message, retry}：上一次没有写成的原因
+  });
+  const active = computed(() => state.phase !== "idle");
+
+  let at = null; // 这次写章属于哪张卡：页面中途换了卡，停止和中止仍然指向它
+  let controller = null;
+  let ticker = null;
+  let stopTimer = null;
+  let stopping = false;
+  let epoch = 0; // 页面离开后，旧的结果不能再通知页面
+
+  const chaptersUrl = () =>
+    `/novels/${encodeURIComponent(at.novelId)}/volumes/${encodeURIComponent(at.vol)}/cards/${encodeURIComponent(at.card)}/chapters`;
+
+  function clearTimers() {
+    clearInterval(ticker);
+    clearTimeout(stopTimer);
+    ticker = stopTimer = null;
+  }
+
+  // seed：续写时已有的 {title, body}，正文接在它后面
+  async function start({ mode, no = null, idea = "", seed = null }) {
+    if (active.value) return;
+    const mine = ++epoch;
+    at = where();
+    Object.assign(state, {
+      phase: "prepare", mode, no, title: seed?.title ?? "", text: seed?.body ?? "", target: null, steps: [], stepIndex: 0, error: null,
+    });
+    stopping = false;
+    controller = new AbortController();
+    handlers.began?.({ mode, no });
+    await pendingStop;
+    if (mine !== epoch) return; // 等停止落地期间页面离开了
+
+    let end = null;
+    const onEvent = ({ event, data }) => {
+      if (event === "prepare") {
+        state.steps = data.steps;
+        ticker = setInterval(() => {
+          if (state.stepIndex < state.steps.length - 1) state.stepIndex++;
+        }, PREPARE_TICK);
+      } else if (event === "start") {
+        clearInterval(ticker);
+        Object.assign(state, { phase: "writing", no: data.no, target: data.target_words });
+        handlers.started?.({ no: data.no });
+      } else if (event === "title") state.title = data.text;
+      else if (event === "token") state.text += data.text;
+      else if (event === "summary") end = { ...end, summary: data.text };
+      else if (event === "done") end = { ...end, kind: "done", no: data.no, next: data.next, changeId: data.change_id };
+      else if (event === "stopped") end = { ...end, kind: "stopped", no: data.no };
+      else if (event === "error") end = { ...end, kind: "error", no: data.no, message: data.message, chars: data.chars };
+    };
+
+    try {
+      // 等停止落地期间点了停止：不再发起（已经 abort 的 signal 不会让 fetchEventSource 取消请求）
+      if (!controller.signal.aborted) {
+        await streamPost(chaptersUrl() + "/write", { mode, no: no ?? undefined, idea: idea || undefined }, { onEvent, signal: controller.signal });
+      }
+    } catch (e) {
+      // 开流前被拒绝（卡已完成、章不存在）是 ApiError，带后端的中文说明；其余是连接断了
+      end ??= { kind: "error", message: e instanceof ApiError ? errorText(e) : "连接中断了，请重试" };
+    } finally {
+      clearTimers();
+      controller = null;
+    }
+    if (mine !== epoch) return; // 页面已经离开：abort() 做过善后了
+
+    // 流没发结束事件就断了：自己点的停止算停止，否则是连接断了
+    end = end?.kind ? end : { ...end, kind: stopping ? "stopped" : "error", message: "连接中断了，已写的部分保留着" };
+    const result = { ...end, no: end.no ?? state.no, mode, retry: retryOf(end, { mode, no, idea }) };
+    state.error = result.kind === "error" ? { message: result.message, retry: result.retry } : null;
+    try {
+      if (stopping) await pendingStop; // 页面重新取数据前先等后端存好盘
+      await handlers.ended?.(result);
+    } finally {
+      state.phase = "idle";
+    }
+  }
+
+  // 出错后"重试"要做什么：已经有半章存着就接着写，否则原样再来一次
+  function retryOf(end, original) {
+    if (end.kind !== "error") return null;
+    const hasPartial = (end.chars ?? (state.text.trim() ? 1 : 0)) > 0 && state.no != null;
+    return hasPartial ? { mode: "continue", no: state.no } : original;
+  }
+
+  // 点"停止"：先让后端停（它存好盘才发 stopped，结果以那个事件为准）；久等不到就直接断开。
+  // 准备阶段后端还没写任何东西，没有"存盘后的 stopped"可等，直接断开
+  function stop() {
+    if (!active.value || stopping) return;
+    stopping = true;
+    pendingStop = api("POST", chaptersUrl() + "/stop").catch(() => {});
+    if (state.phase === "prepare") controller?.abort();
+    else stopTimer = setTimeout(() => controller?.abort(), STOP_GRACE);
+  }
+
+  // 离开页面：不等结果，直接断开并让后端停
+  function abort() {
+    if (!active.value) return;
+    epoch++;
+    pendingStop = api("POST", chaptersUrl() + "/stop").catch(() => {});
+    controller?.abort();
+    clearTimers();
+    state.phase = "idle";
+  }
+
+  const clearError = () => (state.error = null);
+
+  return { state, active, start, stop, abort, clearError };
+}

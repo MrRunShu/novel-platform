@@ -59,13 +59,20 @@ def _write_chapter(label: str, card_ref: str | None) -> dict:
 
 
 def next_step(
-    root: Path, novel_id: str, steps: list[dict], *, event: str | None = None, card_ref: str | None = None
+    root: Path,
+    novel_id: str,
+    steps: list[dict],
+    *,
+    event: str | None = None,
+    card_ref: str | None = None,
+    volume: str | None = None,
 ) -> dict:
     """steps 是指导文件里的 [{id, title}]；event 为 None 是总览，其余是刚发生的事：
-    world_done、outline_done、card_done（card_ref 是 card:<卷>:<卡>）、chapter_written。"""
+    world_done、outline_done、card_done（card_ref 是 card:<卷>:<卡>）、chapter_written。
+    volume 是事件发生的那一卷；不给就取最后一卷（世界观补完时还没有"当前卷"）。"""
     if event is None:
         return _overview(root, novel_id, steps)
-    volume = plan.list_volumes(root, novel_id)[-1]["id"]
+    volume = volume or plan.list_volumes(root, novel_id)[-1]["id"]
     if event == "world_done":
         primary = _goto("进入正文创作", _route(novel_id, "volume", volume))
         return _confirm("世界观补完了，进入正文创作吗？", primary, {"label": "再看看", "action": "dismiss"})

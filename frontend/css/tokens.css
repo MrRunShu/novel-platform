@@ -1,0 +1,98 @@
+/* 设计变量。值来自 docs/canvas_r5 的画布源码和设计系统；页面样式只引用这里的变量。 */
+:root {
+  /* 画布 :root 原值 */
+  --bg: #F2F1ED;
+  --surface: #FFFFFF;
+  --ink: #1F2A24;
+  --muted: #636A63;
+  --line: #E4E2DB;
+  --accent: #3F7455;
+  --accent-ink: #2F5D43;
+  --deep: #2F5D43;
+  --soft: #E7EFE9;
+  --tray: #F5F4F0;
+
+  /* 画布页面里内联出现的其他颜色 */
+  --track: #ECEAE3;            /* 进度条槽 */
+  --dashed: #D2CEC3;           /* 虚线占位、新建一本 */
+  --ring: #BBD3C0;             /* 悬停亮框 */
+  --link-hover: #24312A;       /* 链接悬停 */
+  --on-deep: #FFFFFF;          /* 深绿底上的字 */
+
+  /* 总览页内联出现的颜色 */
+  --spine: #A8C3B1;            /* 书脊（非最后一卷） */
+  --shelf-board: #C9D3CB;      /* 书架横板 */
+  --faint: #9A978E;            /* 未完成项 */
+  --faint-green: #8A988F;      /* 卷号小字 */
+  --badge-bg: #E3EAE1;         /* "以后"徽标底 */
+  --spine-lift: 0 10px 18px rgba(31, 42, 36, 0.22), 0 0 0 3px var(--ring);  /* 抽出来的书脊 */
+
+  /* 设计系统补全 */
+  --tray-2: #F7F6F2;           /* 普通回复、问题卡 */
+  --mid-green: #5E8B70;
+  --light-green: #BFDCC8;
+  --ai-bg: #F6EBB5;            /* AI 色：只给"AI 真改动的内容" */
+  --ai-ink: #7A5A14;
+  --ai-line: #E8D78A;
+  --ai-tag: #F0E3A0;
+  --honey: linear-gradient(135deg, #F6DE6E, #E7C443);  /* "交给 AI" */
+  --honey-ink: #3A2A08;
+  --honey-glow: 0 2px 10px rgba(231, 196, 67, 0.45);
+  --mine-bg: #F0EEE8;         /* 你改的 */
+  --mine-ink: #4A524C;
+  --delete-ink: #6B5A52;      /* 删除：暖灰褐，不用红 */
+  /* 出错：设计系统只规定"柔和的红、带图标和文字"，具体值是本步按这个原则选的 */
+  --err-bg: #FBEEEC;
+  --err-line: #EBC9C4;
+  --err-ink: #8C3A30;
+
+  /* 世界观页（节点页）内联出现的颜色 */
+  --block: #F6F5F1;            /* 纲块预览底 */
+  --label-gray: #8A8F88;       /* 纲块左上小标题 */
+  --soft-btn: rgba(31, 42, 36, 0.07);  /* 灰色胶囊按钮、标签底 */
+  --md-ink: #26302B;           /* Markdown 正文字色 */
+  --dashed-green: #A9C2AF;     /* "＋ 新增" 的虚线 */
+
+  /* 聊天面板（画布 WorldView2 对话区内联出现的颜色） */
+  --soft-2: #EEF3EC;           /* 选中的单选点内圈、选中的菜单项 */
+  --rule: rgba(31, 42, 36, 0.09);  /* 问题卡里的分隔线 */
+  --hover-wash: rgba(31, 42, 36, 0.04);  /* 问题卡选项行悬停（画布没有，设计系统要求能点的都有悬停） */
+  --shadow-menu: 0 16px 40px rgba(31, 42, 36, 0.2);
+
+  /* 整卷页（画布 Volume）内联出现的颜色 */
+  --chip-on-bg: #E1F0E5;       /* 选中的筛选条件底 */
+  --chip-line: #C9D3CB;        /* 未选中的筛选条件描边 */
+  --dashed-chip: #CFCBC0;      /* "＋ 筛选"的虚线 */
+  --tag-bg: rgba(31, 42, 36, 0.06);  /* 位置小标签底 */
+
+  /* 故事卡页 / 写章页（画布 Write）内联出现的颜色 */
+  --ai-deep: #E7C443;          /* 小金点、"写作中"的进度点 */
+  --paper: #FAF6EB;            /* 章正文框：微黄米白（稿纸色），只在正文是 AI 写的时用 */
+  --paper-mine: #F2F0EA;       /* 有人手改过：中性灰 */
+  --bar: #FBFAF7;              /* 底部操作条、手改文本框的底 */
+  --chip-mine: #E4E2DA;        /* "你改过"的章标签底 */
+  --mine-line: #D9D6CC;        /* 图例里"你改的"色块的描边 */
+
+  /* 字体 */
+  --font-ui: 'Noto Sans SC', system-ui, sans-serif;
+  --font-work: 'Noto Serif SC', serif;
+  --font-num: 'Space Grotesk', 'Noto Sans SC', system-ui, sans-serif;
+
+  /* 形状 */
+  --r-card: 28px;
+  --r-block: 24px;
+  --r-question: 20px;
+  --r-row: 12px;
+  --r-pill: 999px;
+  --shadow-card: 0 8px 24px rgba(31, 42, 36, 0.06);
+  --shadow-hover: 0 0 0 2px var(--ring), 0 8px 24px rgba(31, 42, 36, 0.06);
+  --shadow-ring-lg: 0 0 0 4px var(--ring);
+  --hit: 44px;                 /* 最小点击区 */
+  --ease: .12s;
+}
+
+/* 书架封面的四套淡色（画布 Shelf 的 covers），按书的顺序循环 */
+.cover-0 { --cover-bg: #DCEBDF; --cover-ink: #24402F; --cover-leaf: #A9CDB4; --cover-bar: #5E8B70; }
+.cover-1 { --cover-bg: #F6EBB5; --cover-ink: #5E4A12; --cover-leaf: #E3CE7E; --cover-bar: #C9A93A; }
+.cover-2 { --cover-bg: #E2E9E6; --cover-ink: #2F4A45; --cover-leaf: #B7CBC4; --cover-bar: #6E948B; }
+.cover-3 { --cover-bg: #EFE6D6; --cover-ink: #5A4632; --cover-leaf: #D9C7AB; --cover-bar: #B59A74; }

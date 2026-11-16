@@ -134,7 +134,9 @@ class Service:
             "done": True,
             "discarded": out["discarded"],
             "results": out["results"],
-            "next": next_step(self.root, novel_id, self.steps, event=event, card_ref=card_ref),
+            "next": next_step(
+                self.root, novel_id, self.steps, event=event, card_ref=card_ref, volume=parse_scope(scope)[1]
+            ),
         }
 
     def _finished_event(self, novel_id: str, kind: str, out: dict) -> tuple[Optional[str], Optional[str]]:

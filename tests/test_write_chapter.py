@@ -16,7 +16,7 @@ from novel_platform import llm
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, LLMError, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import changes, plan, state
+from novel_platform.storage import changes, plan, refs, state
 from novel_platform.write_chapter import ChapterWriters, write_chapter
 
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
@@ -726,3 +726,98 @@ def test_stop_route_stops_the_running_task(tmp_path):
     handle = svc.writers.start(_key(nid))
     assert client.post(_url(nid, tail="stop")).json() == {"ok": True}
     assert handle.stop.is_set()
+
+
+# ---- change_id 和作者标记 ----
+
+
+def _authors(svc, nid, no=1):
+    ref = f"chapter:01:abc:{no}"
+    text = refs.read_ref(svc.root, nid, ref, svc.categories)
+    return [p["author"] for p in changes.paragraph_authors(svc.root, nid, ref, text)]
+
+
+def _stop_after(svc, nid, tokens, **kw):
+    seen = []
+    ticks = itertools.count()
+    for event in _write(svc, nid, autosave_every=2, clock=lambda: next(ticks), **kw):
+        seen.append(event)
+        if _names(seen).count("token") == tokens:
+            svc.writers.stop(_key(nid))
+    return seen
+
+
+def test_done_carries_the_change_id_of_a_new_chapter(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述")
+    events = _run(svc, nid)
+    assert events[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
+
+
+def test_done_carries_the_change_id_of_a_rewrite(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 新标题\n\n新正文。", "概述")
+    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    events = _run(svc, nid, mode="rewrite", no=1)
+    assert events[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
+
+
+def test_stopped_rewrite_carries_change_id_but_stopped_new_does_not(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, LONG_TEXT)
+    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    seen = _stop_after(svc, nid, 6, mode="rewrite", no=1)
+    assert seen[-1]["event"] == "stopped"
+    assert seen[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
+    _released(svc, nid)
+
+    svc2, _, nid2 = _setup_fake(tmp_path / "b", LONG_TEXT)
+    seen = _stop_after(svc2, nid2, 3)
+    assert seen[-1]["event"] == "stopped" and "change_id" not in seen[-1]["data"]
+    _released(svc2, nid2)
+
+
+def test_error_event_carries_change_id_only_when_a_change_was_recorded(tmp_path):
+    svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
+    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    events = _run(svc, nid, mode="rewrite", no=1)
+    assert events[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
+    _released(svc, nid)
+
+    svc2, nid2 = _setup(tmp_path / "b", FlakyChat(responses=[LONG_TEXT], fail_after=3))
+    events = _run(svc2, nid2)
+    assert events[-1]["event"] == "error" and "change_id" not in events[-1]["data"]
+    _released(svc2, nid2)
+
+
+def test_continue_after_stop_marks_the_saved_partial_as_ai(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "\n\n接着写的一段。", "概述")
+    seen = _stop_after(svc, nid, 6)
+    assert seen[-1]["event"] == "stopped" and _chapters(svc, nid)[0]["partial"]
+    _released(svc, nid)
+    _run(svc, nid, mode="continue", no=1)
+    assert _authors(svc, nid) and set(_authors(svc, nid)) == {"ai"}
+
+
+def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "\n\n接着写的一段。", "概述")
+    plan.write_chapter_partial(svc.root, nid, "abc", "入席", "第一段。\n\n第二段。")
+    ref = "chapter:01:abc:1"
+    changes.mark_authors(svc.root, nid, ref, "第一段。\n\n第二段。", "ai")
+    old = refs.read_ref(svc.root, nid, ref, svc.categories)
+    plan.write_chapter_partial(svc.root, nid, "abc", "入席", "第一段。\n\n我改的第二段。", no=1)
+    new = refs.read_ref(svc.root, nid, ref, svc.categories)
+    changes.record_change(svc.root, nid, ref, "user", "手改", old, new)
+    _run(svc, nid, mode="continue", no=1)
+    assert _authors(svc, nid) == ["ai", "ai", "user", "ai"]  # 标题段、第一段、手改的一段、续写的一段
+
+
+def test_rewrite_midway_stop_marks_new_text_ai_and_undo_restores_original_marks(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
+    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    ref = "chapter:01:abc:1"
+    before = changes.marks_snapshot(svc.root, nid, ref)
+    seen = _stop_after(svc, nid, 6, mode="rewrite", no=1)
+    assert seen[-1]["event"] == "stopped"
+    assert set(_authors(svc, nid)) == {"ai"}
+    _undo_last(svc, nid)
+    assert changes.marks_snapshot(svc.root, nid, ref) == before
+    assert _authors(svc, nid) == ["user", "user"]  # 标题行和正文
+    _released(svc, nid)

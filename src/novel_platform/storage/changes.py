@@ -127,15 +127,46 @@ def _check_write(ref: str, who: str) -> None:
         raise InvalidInput(f"who 只能是 {' / '.join(WHO)}：{who!r}")
 
 
-def _record(root: Path, novel_id: str, ref: str, who: str, summary: str, old_text: str | None, new_text: str) -> str:
+_CURRENT = object()  # 撤销时还原"记录当下的标记"（默认）；调用方可以改给更早的快照
+
+
+def _update_marks(all_marks: dict[str, list[dict]], ref: str, who: str, old_text: str | None, new_text: str) -> None:
+    old_marks = all_marks.get(ref)
+    if old_marks is None:  # 这份内容在有标记之前就存在：旧段落算作者自己的，不能因为 AI 改了一段就全变成 AI
+        old_marks = _marks_for(old_text or "", ["user"] * len(_paragraphs(old_text or "")))
+    authors = _align(old_marks, [_hash(p) for p in _paragraphs(new_text)], who)
+    all_marks[ref] = _marks_for(new_text, authors)
+
+
+def marks_snapshot(root: Path, novel_id: str, ref: str) -> list[dict] | None:
+    """某个 ref 现在的作者标记；None 表示没有记录。"""
+    return _read_marks(root, novel_id).get(ref)
+
+
+def mark_authors(root: Path, novel_id: str, ref: str, text: str, who: str) -> None:
+    """只更新作者标记，不记改动、不进撤销仓库。给写到一半就存盘的内容用：
+    之后正式落笔时，这些段落才不会被当成"没有标记的旧内容"算到作者头上。"""
+    _check_write(ref, who)
     with file_lock:
         all_marks = _read_marks(root, novel_id)
-        old_marks = all_marks.get(ref)
-        if old_marks is None:  # 这份内容在有标记之前就存在：旧段落算作者自己的，不能因为 AI 改了一段就全变成 AI
-            old_marks = _marks_for(old_text or "", ["user"] * len(_paragraphs(old_text or "")))
-        authors = _align(old_marks, [_hash(p) for p in _paragraphs(new_text)], who)
-        saved_marks = all_marks.get(ref)
-        all_marks[ref] = _marks_for(new_text, authors)
+        _update_marks(all_marks, ref, who, None, text)
+        _write_marks(root, novel_id, all_marks)
+
+
+def _record(
+    root: Path,
+    novel_id: str,
+    ref: str,
+    who: str,
+    summary: str,
+    old_text: str | None,
+    new_text: str,
+    undo_marks=_CURRENT,
+) -> str:
+    with file_lock:
+        all_marks = _read_marks(root, novel_id)
+        saved_marks = all_marks.get(ref) if undo_marks is _CURRENT else undo_marks
+        _update_marks(all_marks, ref, who, old_text, new_text)
         _write_marks(root, novel_id, all_marks)
         change_id = append_log(root, novel_id, ref, who, summary)
         undo.add(novel_id, change_id, ref, old_text, new_text, saved_marks)
@@ -143,11 +174,19 @@ def _record(root: Path, novel_id: str, ref: str, who: str, summary: str, old_tex
 
 
 def record_change(
-    root: Path, novel_id: str, ref: str, who: str, summary: str, old_text: str | None, new_text: str
+    root: Path,
+    novel_id: str,
+    ref: str,
+    who: str,
+    summary: str,
+    old_text: str | None,
+    new_text: str,
+    undo_marks=_CURRENT,
 ) -> str:
-    """内容已经写好之后调用：更新作者标记、追加改动记录、把旧内容交给撤销仓库。old_text 为 None 表示新建。"""
+    """内容已经写好之后调用：更新作者标记、追加改动记录、把旧内容交给撤销仓库。old_text 为 None 表示新建。
+    undo_marks：撤销时要还原成的标记；中间用 mark_authors 改过标记时，传改之前的快照，不传就是记录当下的。"""
     _check_write(ref, who)
-    return _record(root, novel_id, ref, who, summary, old_text, new_text)
+    return _record(root, novel_id, ref, who, summary, old_text, new_text, undo_marks)
 
 
 def apply_write(

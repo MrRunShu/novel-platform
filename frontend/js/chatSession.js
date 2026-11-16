@@ -1,0 +1,164 @@
+import { ref, reactive, computed } from "vue";
+import { ApiError, api, errorText } from "./api.js";
+import { NO_ROUTE_TEXT } from "./navigation.js";
+import { refName, worldRoute, writeRoute } from "./nodes.js";
+import { streamPost } from "./stream.js";
+
+// 一个对话（一个 scope）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
+// where() 返回当前 {novelId, scope}（它们会随页面变）；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js）。
+// 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
+// "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
+export const changeRow = (verb, what, changeId) => ({ kind: "change", verb, what, changeId, state: "applied", busy: false, reason: "" });
+
+export function useChatSession(where, handlers) {
+  const messages = ref([]);
+  const busy = ref(false);
+  // 等回答的卡会锁住输入框；流程走完的确认卡只是个建议（"要写下一章吗？"），不挡着作者继续说话
+  const pending = computed(() =>
+    messages.value.some((m) => m.kind === "card" && m.reply === null && !(m.payload.source === "flow" && m.payload.type === "confirm")),
+  );
+  let abort = null;
+  let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
+  let seq = 0;
+
+  const base = () => {
+    const { novelId, scope } = where();
+    return `/novels/${encodeURIComponent(novelId)}/chat/${encodeURIComponent(scope)}`;
+  };
+  const add = (message) => {
+    const made = reactive({ id: ++seq, ...message });
+    messages.value.push(made);
+    return made;
+  };
+
+  const remove = (row) => {
+    messages.value = messages.value.filter((m) => m !== row);
+  };
+
+  const rowOf = {
+    changed: (d) => changeRow("已改", d.summary, d.change_id),
+    node_created: (d) => changeRow("已新建", refName(d.ref), d.change_id),
+  };
+  const cardOf = (payload) => ({ kind: "card", payload, reply: null });
+
+  function fromHistory(m) {
+    if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier };
+    if (m.role === "assistant") return { kind: "ai", text: m.text };
+    return rowOf[m.event](m.data);
+  }
+
+  function stop() {
+    abort?.abort();
+  }
+
+  async function load() {
+    const mine = ++epoch;
+    stop();
+    abort = null;
+    busy.value = false;
+    messages.value = [];
+    try {
+      const history = await api("GET", base());
+      if (mine !== epoch) return;
+      history.messages.forEach((m) => add(fromHistory(m)));
+      if (history.pending) add(cardOf(history.pending));
+    } catch (e) {
+      if (mine === epoch) add({ kind: "error", text: errorText(e), retryable: false });
+    }
+  }
+
+  // 一次流式请求。onRejected：服务器在开流前就拒绝时（还没产生任何内容）调用，让调用方撤回乐观更新。
+  // 出错行记着自己的请求，"重试"重发的就是那一次，不是最近一次
+  async function run(request) {
+    const controller = new AbortController();
+    abort = controller;
+    busy.value = true;
+    const mine = epoch;
+    let text = null; // 正在往里追加的 AI 文字；遇到别的事件就封口，后面的字另起一段
+
+    const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
+    const seal = () => {
+      if (text) text.streaming = false;
+      text = null;
+    };
+    const onEvent = ({ event, data }) => {
+      if (event === "token") {
+        text ??= add({ kind: "ai", text: "", streaming: true });
+        text.text += data.text;
+        return;
+      }
+      seal();
+      if (event in rowOf) {
+        add(rowOf[event](data));
+        handlers.changed();
+      } else if (event === "card") add(cardOf(data));
+      else if (event === "error") errorRow(data.message, !!request.retryable);
+      else if (event === "open_write") {
+        const status = data.card_ref ? handlers.go(writeRoute(where().novelId, data.card_ref, data.idea)) : { ok: false };
+        add({ kind: "note", text: status.ok ? "已带你去写章页" : NO_ROUTE_TEXT });
+      } else if (event === "open_world") {
+        const status = handlers.go(worldRoute(where().novelId));
+        add({ kind: "note", text: !status.ok ? NO_ROUTE_TEXT : status.here ? "已回到世界观补完" : "已带你去世界观补完" });
+      }
+      // done 只是结束标记
+    };
+
+    try {
+      await streamPost(request.path, request.body, { onEvent, signal: controller.signal });
+    } catch (e) {
+      seal();
+      if (mine !== epoch) return;
+      const rejected = e instanceof ApiError;
+      if (rejected) request.onRejected?.();
+      // 被拒绝又已经撤回了输入的（发言），重发同样的内容没有意义：让人改了再发
+      errorRow(rejected ? errorText(e) : "连接中断了，请重试", !!request.retryable && !(rejected && request.onRejected));
+    } finally {
+      seal();
+      if (abort === controller) {
+        abort = null;
+        busy.value = false;
+      }
+    }
+  }
+
+  // restore：被开流前拒绝时调用，把输入框里的字放回去
+  function send({ text, quote, modifier }, restore) {
+    const row = add({ kind: "user", text, quote, modifier });
+    return run({
+      retryable: true, // 重发答案可能让同一张卡答两次，所以只有"说话"能重试
+      path: base(),
+      body: { text, quote: quote ? { ref: quote.ref, text: quote.text } : undefined, modifier: modifier ? { ref: modifier.ref } : undefined },
+      onRejected: () => {
+        remove(row);
+        restore?.();
+      },
+    });
+  }
+
+  function answer(card, value) {
+    card.reply = value; // 先折起来；开流前被拒绝再展开
+    return run({ path: base() + "/answer", body: { answer: value }, onRejected: () => (card.reply = null) });
+  }
+
+  function retry(row) {
+    if (busy.value) return;
+    remove(row);
+    return run(row.request);
+  }
+
+  async function undo(row) {
+    Object.assign(row, { busy: true, reason: "" });
+    try {
+      await api("POST", `/novels/${encodeURIComponent(where().novelId)}/undo/${encodeURIComponent(row.changeId)}`);
+      row.state = "undone";
+      handlers.changed();
+    } catch (e) {
+      // 后端对"找不到"只回一个编号，没有说明；重新打开页面后撤销过的行会再出现，多半是这种情况
+      row.reason = e.status === 404 ? "这次改动已经撤销过了，或者找不到记录" : errorText(e);
+    } finally {
+      row.busy = false;
+    }
+  }
+
+  return { messages, busy, pending, add, remove, load, send, answer, retry, undo, stop };
+}
