@@ -1,7 +1,7 @@
 // 章页和目录、章列表共用的几个小算法。
 
-// "第 2 章　酒过三巡"；标题是全角空格隔开的，没有标题就只有章号
-export const chapterHeading = (no, title) => (title ? `第 ${no} 章　${title}` : `第 ${no} 章`);
+// "第 2 章　酒过三巡"；标题是全角空格隔开的，没有标题就只有章号（position 是第几章，不是章 id）
+export const chapterHeading = (position, title) => (title ? `第 ${position} 章　${title}` : `第 ${position} 章`);
 
 // 正文按空行切成段，每段配上作者（authors 是接口给的 [{text, author}]，可能含标题行）。
 // 同一段文字出现多次时按顺序一一对应；对不上的当作者自己写的，和后端"没有记录的段"的规则一致。

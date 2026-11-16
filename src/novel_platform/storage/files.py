@@ -32,11 +32,29 @@ def write_text(path: Path, text: str, exclusive: bool = False) -> None:
         raise
 
 
+def read_json(path: Path):
+    """结构记录文件可能被手改：缺失、坏编码、坏 JSON 都当没有（返回 None），调用方按缺省处理。"""
+    try:
+        with file_lock:
+            return json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path: Path, data) -> None:
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-# 整本书的 jsonl、作者标记、撤销仓库会被写章线程、聊天、流程、用户手改同时访问；
+def stamp() -> str:
+    """微秒精度：排"先后"用，秒级的 now() 会让同一秒里建的对象分不出顺序。"""
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+# 整本书的 jsonl、撤销仓库会被写章线程、聊天、流程、用户手改同时访问；
 # 它们的"读—改—写"共用这一把锁。可重入：apply_write 持锁时还会调 record_change、撤销仓库。
 file_lock = threading.RLock()
 

@@ -4,10 +4,10 @@ import { formatNumber, wordCount } from "./format.js";
 // 章页（ChapterView）要的 props。base 是两种章共有的几项（小字、依据、目标字数、引用、busy）。
 
 // 正在写的那一章：准备中显示清单，写作中显示逐段长出来的正文，不能编辑
-export function liveChapterProps(base, no, { phase, title, text, steps, stepIndex }) {
+export function liveChapterProps(base, position, { phase, title, text, steps, stepIndex }) {
   return {
     ...base,
-    heading: chapterHeading(no, title),
+    heading: chapterHeading(position, title),
     status: phase === "prepare" ? { text: "准备中", kind: "idle" } : { text: `AI 正在写 · ${formatNumber(wordCount(text))} 字`, kind: "ai" },
     steps: phase === "prepare" ? { list: steps, index: stepIndex } : null,
     paragraphs: paragraphsOf(text),
@@ -21,7 +21,7 @@ export function savedChapterProps(base, chapter, { readonly, busy, save }) {
   const tone = toneOf(chapter);
   return {
     ...base,
-    heading: chapterHeading(chapter.no, chapter.title),
+    heading: chapterHeading(chapter.position, chapter.title),
     status: {
       text: `${TONE_LABEL[tone]} · ${formatNumber(wordCount(chapter.body))} 字`,
       kind: tone === "ai" ? "ai" : tone === "partial" ? "idle" : "plain",

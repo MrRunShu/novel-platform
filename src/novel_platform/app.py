@@ -64,7 +64,10 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
 
     @app.exception_handler(errors.NovelPlatformError)
     async def _handle(_: Request, exc: errors.NovelPlatformError):
-        return JSONResponse({"error": type(exc).__name__, "detail": str(exc)}, status_code=_STATUS.get(type(exc), 500))
+        known = next((c for c in type(exc).__mro__ if c in _STATUS), None)  # 子类（如 BadId）按父类算
+        return JSONResponse(
+            {"error": (known or type(exc)).__name__, "detail": str(exc)}, status_code=_STATUS.get(known, 500)
+        )
 
     if _FRONTEND_DIR.is_dir():
         # 必须最后挂载："/" 会匹配所有路径，先挂的话会盖住 /api

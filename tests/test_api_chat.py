@@ -4,9 +4,9 @@ import json
 import threading
 
 import pytest
-from conftest import ai_message
+from conftest import ai_message, fake_id
 from fastapi.testclient import TestClient
-from test_chat import ASK_QUESTION, CONFIRM, DOC, EDIT, QCARD, make, new_card
+from test_chat import ASK_QUESTION, CONFIRM, DOC, DOC_ID, EDIT, QCARD, make, new_card
 
 from novel_platform.app import create_app
 from novel_platform.storage import docs, files, undo
@@ -64,7 +64,7 @@ def test_edit_shows_up_as_changed_in_overview_and_can_be_undone(tmp_path):
     listed = client.get(f"/api/novels/{nid}/overview").json()["changes"]
     assert changed["change_id"] in [c["change_id"] for c in listed]
     assert client.post(f"/api/novels/{nid}/undo/{changed['change_id']}").status_code == 200
-    assert docs.read_doc(tmp_path, nid, "总纲", svc.categories) == "原来的总纲"
+    assert docs.get_doc(tmp_path, nid, DOC_ID)["text"] == "原来的总纲"
 
 
 def test_question_card_then_answer_continues_the_stream(tmp_path):
@@ -100,7 +100,11 @@ def test_history_returns_messages(tmp_path):
 
 @pytest.mark.parametrize(
     ("scope", "status", "error"),
-    [("oops", 400, "InvalidInput"), ("volume:09", 404, "NotFound"), ("card:01:zzz", 404, "NotFound")],
+    [
+        ("oops", 400, "InvalidInput"),
+        (f"volume:{fake_id('zzzz')}", 404, "NotFound"),
+        (f"card:{fake_id('zzz')}", 404, "NotFound"),
+    ],
 )
 def test_bad_scope_fails_before_the_stream_as_json(tmp_path, scope, status, error):
     _, nid, _, client = _setup(tmp_path, [ai_message("x")])

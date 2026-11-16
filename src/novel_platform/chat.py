@@ -5,7 +5,7 @@ agent 每次发送时现建（模型和工具随小说、当前模型选择变�
 聊天内容不进写作输入：写章和流程的输入是 context 里的纯函数从文件拼的，从不读这里的消息。
 
 事件 {'event': 名, 'data': {...}}：
-  token {text}；changed {change_id, ref, summary}；node_created {ref, change_id, kind, category?}；
+  token {text}；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   open_write {card_ref, idea}；open_world {step}；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 """
@@ -139,10 +139,11 @@ class ChatManager:
         """形状和对象都在入口查一次：小说、卷、卡不存在报 NotFound。"""
         kind, volume, card_id = parse_chat_scope(scope)
         novels.novel_dir(self._service.root, novel_id)
-        if volume is not None:
-            plan.plan_dir(self._service.root, novel_id, volume)
+        root = self._service.root
         if card_id is not None:
-            plan.read_card(self._service.root, novel_id, card_id, volume=volume)
+            volume = plan.card_volume(root, novel_id, card_id)
+        if volume is not None:
+            plan.read_volume(root, novel_id, volume)
         return kind, volume, card_id
 
     @staticmethod
@@ -174,24 +175,34 @@ class ChatManager:
         svc = self._service
         root = svc.root
         if kind == "world":
-            lines = [
-                f"- {d['name']}（{d['category']}）：{'有内容' if docs.has_content(d['text']) else '还没写'}"
-                for d in docs.list_docs(root, novel_id, svc.categories)
-            ]
+            lines = []
+            for d in docs.list_docs(root, novel_id, svc.categories):
+                filled = "有内容" if docs.has_content(d["text"]) else "还没写"
+                lines.append(f"- {d['name']}（{refs.make_ref(d['kind'], d['id'])}，{d['category']}）：{filled}")
+                lines += [f"  - {p['name']}（{refs.make_ref(docs.PERSON, p['id'])}）" for p in d.get("people", [])]
             return "世界观页", "\n".join(lines)
         if kind == "volume":
             outline = plan.read_outline(root, novel_id, volume=volume)
-            lines = [f"卷纲：{plan.core_preview(outline) if docs.has_content(outline) else '（还没有）'}", "故事卡："]
+            # 给出卷纲的 ref：模型要改卷纲得有它，卷 id 不会出现在别处
+            lines = [
+                f"卷纲（{refs.outline_ref(volume)}）：{plan.core_preview(outline) if docs.has_content(outline) else '（还没有）'}",
+                "故事卡：",
+            ]
             cards = plan.read_cards(root, novel_id, volume=volume)
-            lines += [f"- {c['id']} {c['title']}：{c['preview']}" for c in cards[:_LIST_MAX]] or ["（还没有）"]
-            return f"第 {volume} 卷的整卷页", "\n".join(lines)
+            lines += [f"- {refs.card_ref(c['id'])} {c['title']}：{c['preview']}" for c in cards[:_LIST_MAX]] or [
+                "（还没有）"
+            ]
+            return f"第 {plan.read_volume(root, novel_id, volume)['position']} 卷的整卷页", "\n".join(lines)
         card = plan.read_card(root, novel_id, card_id, volume=volume)
-        lines = [card["body"], "", "已有的章："]
+        # 卡页也要给卷纲的 ref：模型要改卷纲得有它
+        lines = [card["body"], "", f"所属卷的卷纲：{refs.outline_ref(volume)}", "", "已有的章："]
         chapters = plan.read_card_chapters(root, novel_id, card_id, volume=volume)
         lines += [
-            f"- 第 {c['no']} 章 {c['title']}{'（未写完）' if c['partial'] else ''}" for c in chapters[:_LIST_MAX]
+            f"- 第 {c['position']} 章 {c['title']}（{refs.chapter_ref(c['id'])}）{'（未写完）' if c['partial'] else ''}"
+            for c in chapters[:_LIST_MAX]
         ] or ["（还没有）"]
-        return f"故事卡「{card['title']}」（第 {volume} 卷，{card_id}）的页面", "\n".join(lines)
+        number = plan.read_volume(root, novel_id, volume)["position"]
+        return f"故事卡「{card['title']}」（第 {number} 卷，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
 
     def _human_message(self, novel_id: str, scope: str, text: str, quote: object, modifier: object) -> HumanMessage:
         """入口校验作者这一轮的话，拼成给模型的用户消息；作者原话、引用、选中的对象记在 additional_kwargs 里给 history 用。"""

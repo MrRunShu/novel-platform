@@ -74,10 +74,14 @@ export default {
     // ---- 确认卡 ----
     // 去不了的动作（缺目标、路由不存在）不能当成"已回答"：在卡上留一行说明，让人还能点别的
     const hint = ref("");
-    function confirm(which) {
+    let resolving = false; // 查卡在哪一卷期间别重复点
+    async function confirm(which) {
+      if (resolving) return;
       hint.value = "";
       const { action } = props.payload.primary;
-      const to = which === "primary" ? actionRoute(props.payload.primary, props.novelId) : null;
+      resolving = true;
+      const to = which === "primary" ? await actionRoute(props.payload.primary, props.novelId).catch(() => null) : null;
+      resolving = false;
       if (which === "primary" && action !== "dismiss" && !to) {
         hint.value = "这个操作现在做不了（缺少目标）";
         return;

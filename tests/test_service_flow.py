@@ -1,10 +1,10 @@
 """Service 的流程部分：start / pending / reply 的校验与全流程，新建、删除小说，删卡。图本身的行为在 test_flow_graph。"""
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat
+from conftest import FakeChat, GUIDE, PLAN_GUIDE, all_marks, fake_id
 from test_flow_graph import CAST_GUIDE
 
-from novel_platform.storage import changes, docs, novels, plan, state, undo
+from novel_platform.storage import changes, docs, novels, plan, refs, state, undo
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service, parse_scope
 
@@ -18,7 +18,6 @@ ANSWER_IDEA = {"action": "answer", "answers": {"idea": {"choices": [], "text": "
 ANSWER_OUTLINE = {"action": "answer", "answers": {"want": {"choices": [], "text": "活下来"}}}
 ANSWER_CARD = {"action": "answer", "answers": {"function": {"choices": ["推动主线"], "text": ""}}}
 WORLD = "world"
-VOL = "volume:01"
 
 
 @pytest.fixture(autouse=True)
@@ -34,22 +33,33 @@ def make(tmp_path, responses=(), guide=GUIDE, plan_guide=PLAN_GUIDE):
     return svc, svc.create_novel("书"), fake
 
 
+def ref(svc, nid, name):
+    found = docs.find_by_name(svc.root, nid, name, svc.categories)
+    return refs.make_ref(found["kind"], found["id"])
+
+
+def vol_scope(tmp_path, nid):
+    return f"volume:{plan.first_volume(tmp_path, nid)}"
+
+
 # ---- scope ----
 
 
 def test_parse_scope():
     assert parse_scope("world") == ("world", None)
-    assert parse_scope("volume:02") == ("volume", "02")
+    assert parse_scope(f"volume:{fake_id('ab12')}") == ("volume", fake_id("ab12"))
     for bad in (
         "",
         "volume",
         "volume:",
-        "volume:1",
-        "volume:001",
-        "volume:0a",
-        "volume:01:x",
+        "volume:01",
+        "volume:abc",
+        f"volume:{fake_id('abc')}0",
+        f"volume:{fake_id('abc')[:-1]}",
+        "volume:ABCD",
+        "volume:ab12:x",
         "World",
-        "volume：01",
+        "volume：ab12",
         None,
     ):
         with pytest.raises(InvalidInput):
@@ -65,15 +75,19 @@ def test_world_single_step_start_reply_done_with_next(tmp_path):
     assert out["pending"] and out["kind"] == "question" and out["scope"] == "world" and out["task"] == "s1"
     assert fake.calls == []
     assert svc.pending_flow(nid, WORLD) == out
-    assert svc.pending_flow(nid, VOL) == {"pending": False}  # 另一条流程不受影响
+    assert svc.pending_flow(nid, vol_scope(tmp_path, nid)) == {"pending": False}  # 另一条流程不受影响
 
     done = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
     assert done["done"] is True and done["discarded"] is False
-    assert [r["ref"] for r in done["results"]] == ["doc:总纲"]
+    assert [r["ref"] for r in done["results"]] == [ref(svc, nid, "总纲")]
     assert done["next"]["text"] == "世界观补完了，进入正文创作吗？"  # GUIDE 只有一站，写完就全覆盖
-    assert done["next"]["primary"] == {"label": "进入正文创作", "action": "goto", "target": f"#/n/{nid}/volume/01"}
+    assert done["next"]["primary"] == {
+        "label": "进入正文创作",
+        "action": "goto",
+        "target": f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}",
+    }
     assert svc.pending_flow(nid, WORLD) == {"pending": False}  # 断点已清
-    assert docs.read_doc(tmp_path, nid, "总纲", svc.categories) == "总纲全文"
+    assert docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["text"] == "总纲全文"
 
 
 def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
@@ -83,7 +97,11 @@ def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
     out = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
     assert out["pending"] and out["task"] == "cast" and out["index"] == 1
     done = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
-    assert [r["ref"] for r in done["results"]] == ["doc:总纲", "doc:主角派系", "doc:敌对派系"]
+    assert [r["ref"] for r in done["results"]] == [
+        ref(svc, nid, "总纲"),
+        ref(svc, nid, "主角派系"),
+        ref(svc, nid, "敌对派系"),
+    ]
     assert done["next"]["text"] == "世界观补完了，进入正文创作吗？"
 
     svc2, nid2, _ = make(tmp_path / "b", [DONE, DOC_S1], guide=CAST_GUIDE)
@@ -121,43 +139,46 @@ def test_start_with_skip_questions(tmp_path):
 
 def test_outline_flow_done_next_points_to_new_card(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, OUTLINE])
-    out = svc.start_flow(nid, VOL, ["outline"])
-    assert out["scope"] == "volume:01" and out["task"] == "outline"
-    done = svc.reply_flow(nid, VOL, ANSWER_OUTLINE)
-    assert [r["ref"] for r in done["results"]] == ["outline:01"]
+    vol = plan.first_volume(tmp_path, nid)
+    out = svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])
+    assert out["scope"] == vol_scope(tmp_path, nid) and out["task"] == "outline"
+    done = svc.reply_flow(nid, vol_scope(tmp_path, nid), ANSWER_OUTLINE)
+    assert [r["ref"] for r in done["results"]] == [f"outline:{vol}"]
     assert done["next"]["text"] == "卷纲有了，先写一张故事卡试一试？"
-    assert done["next"]["primary"]["target"] == f"#/n/{nid}/card/01/new"
+    assert done["next"]["primary"]["target"] == f"#/n/{nid}/card/{plan.first_volume(tmp_path, nid)}/new"
     assert done["next"]["secondary"] == {"label": "先看看", "action": "dismiss"}
-    assert plan.read_outline(tmp_path, nid) == OUTLINE
+    assert plan.read_outline(tmp_path, nid, volume=vol) == OUTLINE
 
 
 def test_card_flow_done_next_writes_first_chapter_of_new_card(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, CARD])
-    out = svc.start_flow(nid, VOL, ["card"])
+    vol = plan.first_volume(tmp_path, nid)
+    out = svc.start_flow(nid, vol_scope(tmp_path, nid), ["card"])
     assert out["must_ask"] is True
-    done = svc.reply_flow(nid, VOL, ANSWER_CARD)
+    done = svc.reply_flow(nid, vol_scope(tmp_path, nid), ANSWER_CARD)
     (entry,) = done["results"]
-    assert plan.read_card(tmp_path, nid, entry["card_id"])["source"] == "ai"
+    assert plan.read_card(tmp_path, nid, entry["card_id"], volume=vol)["source"] == "ai"
     assert done["next"]["text"] == "这张故事卡有了，要写第一章吗？"
     assert done["next"]["primary"] == {"label": "写第一章", "action": "write_chapter", "target": entry["ref"]}
 
 
 def test_other_volume_scope_writes_into_that_volume(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, OUTLINE])
-    plan.create_volume(tmp_path, nid)
-    svc.start_flow(nid, "volume:02", ["outline"])
-    done = svc.reply_flow(nid, "volume:02", ANSWER_OUTLINE)
-    assert done["results"][0]["ref"] == "outline:02"
-    assert plan.read_outline(tmp_path, nid, volume="02") == OUTLINE
-    assert plan.read_outline(tmp_path, nid) == ""
+    vol = plan.first_volume(tmp_path, nid)
+    second = plan.create_volume(tmp_path, nid)
+    svc.start_flow(nid, f"volume:{second}", ["outline"])
+    done = svc.reply_flow(nid, f"volume:{second}", ANSWER_OUTLINE)
+    assert done["results"][0]["ref"] == f"outline:{second}"
+    assert plan.read_outline(tmp_path, nid, volume=second) == OUTLINE
+    assert plan.read_outline(tmp_path, nid, volume=vol) == ""
 
 
 def test_flows_in_different_scopes_do_not_block_each_other(tmp_path):
     svc, nid, _ = make(tmp_path)
     assert svc.start_flow(nid, WORLD, ["s1"])["pending"]
-    assert svc.start_flow(nid, VOL, ["outline"])["pending"]
-    plan.create_volume(tmp_path, nid)
-    assert svc.start_flow(nid, "volume:02", ["card"])["pending"]
+    assert svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])["pending"]
+    second = plan.create_volume(tmp_path, nid)
+    assert svc.start_flow(nid, f"volume:{second}", ["card"])["pending"]
 
 
 def test_other_novel_is_independent(tmp_path):
@@ -171,7 +192,7 @@ def test_other_novel_is_independent(tmp_path):
 # ---- start 的校验 ----
 
 
-@pytest.mark.parametrize("scope", ["bad", "volume:1", "volume:", "", "volume:01:x"])
+@pytest.mark.parametrize("scope", ["bad", "volume:1", "volume:", "", "volume:ab12:x"])
 def test_start_bad_scope_is_400(tmp_path, scope):
     svc, nid, _ = make(tmp_path)
     with pytest.raises(InvalidInput):
@@ -185,12 +206,13 @@ def test_start_bad_scope_is_400(tmp_path, scope):
         (WORLD, ["nope"]),
         (WORLD, ["s1", "nope"]),
         (WORLD, ["outline"]),  # 卷纲不是世界观任务
-        (VOL, ["s1"]),  # 世界观站不是卷任务
-        (VOL, ["outline", "chapter"]),  # 章不走这张图
+        ("volume", ["s1"]),  # 世界观站不是卷任务
+        ("volume", ["outline", "chapter"]),  # 章不走这张图
     ],
 )
 def test_start_bad_queue_is_400_and_leaves_nothing(tmp_path, scope, queue):
     svc, nid, _ = make(tmp_path)
+    scope = vol_scope(tmp_path, nid) if scope == "volume" else scope
     with pytest.raises(InvalidInput):
         svc.start_flow(nid, scope, queue)
     assert svc.pending_flow(nid, scope) == {"pending": False}
@@ -198,19 +220,19 @@ def test_start_bad_queue_is_400_and_leaves_nothing(tmp_path, scope, queue):
 
 def test_start_twice_is_400_and_keeps_first_pause(tmp_path):
     svc, nid, _ = make(tmp_path)
-    first = svc.start_flow(nid, VOL, ["outline"])
+    first = svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])
     with pytest.raises(InvalidInput, match="正在进行"):
-        svc.start_flow(nid, VOL, ["card"])
-    assert svc.pending_flow(nid, VOL) == first
+        svc.start_flow(nid, vol_scope(tmp_path, nid), ["card"])
+    assert svc.pending_flow(nid, vol_scope(tmp_path, nid)) == first
 
 
 def test_start_without_plan_guide_only_fails_for_volume_scope(tmp_path):
     svc, nid, _ = make(tmp_path, plan_guide=None)
     assert svc.start_flow(nid, WORLD, ["s1"])["pending"]
     with pytest.raises(InvalidInput, match="未配置规划指导文件"):
-        svc.start_flow(nid, VOL, ["outline"])
+        svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])
     with pytest.raises(InvalidInput, match="未配置规划指导文件"):
-        svc.pending_flow(nid, VOL)
+        svc.pending_flow(nid, vol_scope(tmp_path, nid))
 
 
 def test_missing_and_invalid_novel(tmp_path):
@@ -260,10 +282,10 @@ def test_bad_reply_is_400_and_keeps_pause(tmp_path, reply):
 
 def test_rest_auto_rejected_when_task_must_ask(tmp_path):
     svc, nid, _ = make(tmp_path)
-    first = svc.start_flow(nid, VOL, ["card"])
+    first = svc.start_flow(nid, vol_scope(tmp_path, nid), ["card"])
     with pytest.raises(InvalidInput, match="需要你来定"):
-        svc.reply_flow(nid, VOL, {"action": "rest_auto"})
-    assert svc.pending_flow(nid, VOL) == first
+        svc.reply_flow(nid, vol_scope(tmp_path, nid), {"action": "rest_auto"})
+    assert svc.pending_flow(nid, vol_scope(tmp_path, nid)) == first
 
 
 def test_back_round_needs_can_back(tmp_path):
@@ -292,7 +314,7 @@ def test_error_pause_allows_retry_back_discard_only(tmp_path):
 
     fake.refill(DONE, DOC_S1)
     done = svc.reply_flow(nid, WORLD, {"action": "retry"})
-    assert done["done"] and [r["ref"] for r in done["results"]] == ["doc:总纲"]
+    assert done["done"] and [r["ref"] for r in done["results"]] == [ref(svc, nid, "总纲")]
 
 
 def test_error_pause_without_history_cannot_back_round(tmp_path):
@@ -324,7 +346,7 @@ def test_question_pause_with_followup_card_survives_restart(tmp_path):
     assert svc2.pending_flow(nid, WORLD) == first
     assert fake2.calls == []  # 查询不调用模型
     done = svc2.reply_flow(nid, WORLD, ANSWER_MORE)
-    assert done["done"] and docs.read_doc(tmp_path, nid, "总纲", svc2.categories) == "总纲全文"
+    assert done["done"] and docs.find_by_name(tmp_path, nid, "总纲", svc2.categories)["text"] == "总纲全文"
 
 
 def test_error_pause_survives_restart_and_retry_continues(tmp_path):
@@ -342,7 +364,9 @@ def test_error_pause_survives_restart_and_retry_continues(tmp_path):
 def test_author_edit_during_pause_shows_up_in_the_draft_input(tmp_path):
     svc, nid, fake = make(tmp_path, [DONE, DOC_S1])
     svc.start_flow(nid, WORLD, ["s1"])
-    docs.write_doc(tmp_path, nid, "主角卡", "作者暂停时亲手写的主角：林风", svc.categories)
+    docs.write_doc(
+        tmp_path, nid, docs.find_by_name(tmp_path, nid, "主角卡", svc.categories)["id"], "作者暂停时亲手写的主角：林风"
+    )
     svc.reply_flow(nid, WORLD, ANSWER_GENRE)
     assert "作者暂停时亲手写的主角：林风" in fake.calls[-1][1]  # 起草读的是磁盘上的最新内容
 
@@ -350,13 +374,16 @@ def test_author_edit_during_pause_shows_up_in_the_draft_input(tmp_path):
 # ---- 新建、删除小说，删卡 ----
 
 
-def test_create_novel_makes_default_faction_files_with_zero_bytes(tmp_path):
+def test_new_novel_lists_every_registered_doc_and_faction_as_an_empty_object_with_an_id(tmp_path):
     svc, nid, _ = make(tmp_path, guide=CAST_GUIDE)
     assert novels.get_meta(tmp_path, nid)["title"] == "书"
-    for name in ("主角派系", "敌对派系"):
-        path = tmp_path / nid / "设定" / "角色设计" / f"{name}.md"
-        assert path.is_file() and path.stat().st_size == 0
-    assert not (tmp_path / nid / "设定" / "故事基础").exists()  # 只建派系，不建别的设定
+    listed = docs.list_docs(tmp_path, nid, svc.categories)
+    assert [(d["name"], d["kind"], d["text"]) for d in listed] == [
+        ("总纲", "doc", ""),
+        ("主角派系", "faction", ""),
+        ("敌对派系", "faction", ""),
+    ]
+    assert len({d["id"] for d in listed}) == 3
 
 
 def test_categories_follow_guide_order(tmp_path):
@@ -368,18 +395,18 @@ def test_delete_novel_with_pending_flows_and_undo_entries(tmp_path):
     svc, nid, _ = make(tmp_path)
     other = svc.create_novel("乙")
     svc.start_flow(nid, WORLD, ["s1"])
-    svc.start_flow(nid, VOL, ["outline"])
-    plan.create_volume(tmp_path, nid)
-    svc.start_flow(nid, "volume:02", ["card"])
-    changes.apply_write(tmp_path, nid, "doc:总纲", "内容", "user", svc.categories)
-    changes.apply_write(tmp_path, other, "doc:总纲", "内容", "user", svc.categories)
+    svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])
+    second = plan.create_volume(tmp_path, nid)
+    svc.start_flow(nid, f"volume:{second}", ["card"])
+    changes.apply_write(tmp_path, nid, ref(svc, nid, "总纲"), "内容", "user", svc.categories)
+    changes.apply_write(tmp_path, other, ref(svc, other, "总纲"), "内容", "user", svc.categories)
 
     svc.delete_novel(nid)
     assert not (tmp_path / nid).exists()
     assert nid not in undo._store and other in undo._store
     with pytest.raises(NotFound):
         svc.pending_flow(nid, WORLD)
-    assert (tmp_path / other / "novel.json").is_file()
+    assert (tmp_path / other / "book.db").is_file()
 
 
 def test_delete_novel_missing_or_invalid_id(tmp_path):
@@ -393,33 +420,97 @@ def test_delete_novel_missing_or_invalid_id(tmp_path):
 
 def test_delete_card_removes_chapters_undo_entries_and_marks(tmp_path):
     svc, nid, _ = make(tmp_path)
-    plan.add_card(tmp_path, nid, "aaa", "", "# 甲\n正文")
-    plan.add_card(tmp_path, nid, "bbb", "", "# 乙\n正文")
-    plan.add_card_chapter(tmp_path, nid, "aaa", "第一章", "章正文")
-    changes.apply_write(tmp_path, nid, "card:01:aaa", "# 甲\n改过", "user", svc.categories)
-    changes.apply_write(tmp_path, nid, "chapter:01:aaa:1", "# 第一章\n\n改过", "user", svc.categories)
-    changes.apply_write(tmp_path, nid, "card:01:bbb", "# 乙\n改过", "user", svc.categories)
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=vol)
+    plan.add_card(tmp_path, nid, fake_id("bbb"), "", "# 乙\n正文", volume=vol)
+    first = plan.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第一章", "章正文", volume=vol)["id"]
+    second = plan.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第二章", "章正文", volume=vol)["id"]
+    other = plan.add_card_chapter(tmp_path, nid, fake_id("bbb"), "乙的章", "章正文", volume=vol)["id"]
+    ref_a, ref_b, ref_other = (refs.chapter_ref(i) for i in (first, second, other))
+    changes.apply_write(tmp_path, nid, f"card:{fake_id('aaa')}", "# 甲\n改过", "user", svc.categories)
+    changes.apply_write(tmp_path, nid, ref_a, "# 第一章\n\n改过", "user", svc.categories)
+    changes.apply_write(tmp_path, nid, ref_b, "# 第二章\n\n改过", "ai", svc.categories)
+    changes.apply_write(tmp_path, nid, ref_other, "# 乙的章\n\n改过", "user", svc.categories)
+    changes.apply_write(tmp_path, nid, f"card:{fake_id('bbb')}", "# 乙\n改过", "user", svc.categories)
+    state.set_seen(tmp_path, nid, fake_id("aaa"), [first, second])
+    state.set_seen(tmp_path, nid, fake_id("bbb"), [other])
+    files = [tmp_path / nid / "chapters" / f"{i}.md" for i in (first, second)]
+    assert all(f.is_file() for f in files)
 
-    svc.delete_card(nid, "aaa")
-    assert [c["id"] for c in plan.read_cards(tmp_path, nid)] == ["bbb"]
+    svc.delete_card(nid, fake_id("aaa"), volume=vol)
+    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [fake_id("bbb")]
     with pytest.raises(NotFound):
-        plan.read_card_chapters(tmp_path, nid, "aaa")
-    assert {e.ref for e in undo._store[nid].values()} == {"card:01:bbb"}
-    assert set(changes._read_marks(tmp_path, nid)) == {"card:01:bbb"}
+        plan.read_card_chapters(tmp_path, nid, fake_id("aaa"), volume=vol)
+    assert not any(f.exists() for f in files)  # 章文件都没了
+    for chapter_id in (first, second):
+        with pytest.raises(NotFound):
+            plan.find_chapter(tmp_path, nid, chapter_id)
+    assert {e.ref for e in undo._store[nid].values()} == {f"card:{fake_id('bbb')}", ref_other}
+    assert set(all_marks(tmp_path, nid)) == {f"card:{fake_id('bbb')}", ref_other}
+    assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
+    assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {other}  # 别的卡不受影响
+    assert plan.find_chapter(tmp_path, nid, other) == (vol, fake_id("bbb"), 1)
+
+
+def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
+    svc, nid, _ = make(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=vol)
+    ids = [
+        plan.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "章正文", volume=vol)["id"] for t in ("一", "二", "三")
+    ]
+    refs_ = [refs.chapter_ref(i) for i in ids]
+    for ref in refs_:
+        changes.apply_write(tmp_path, nid, ref, "# 改\n\n过", "ai", svc.categories)
+    state.set_seen(tmp_path, nid, fake_id("aaa"), ids)
+
+    svc.delete_chapter(nid, vol, fake_id("aaa"), ids[1])
+    assert [(c["id"], c["position"]) for c in plan.read_card_chapters(tmp_path, nid, fake_id("aaa"), volume=vol)] == [
+        (ids[0], 1),
+        (ids[2], 2),
+    ]
+    assert {e.ref for e in undo._store[nid].values()} == {refs_[0], refs_[2]}  # 不做撤销
+    assert set(all_marks(tmp_path, nid)) == {refs_[0], refs_[2]}
+    assert state.get_seen(tmp_path, nid, fake_id("aaa")) == {ids[0], ids[2]}
+    for call in (
+        lambda: svc.delete_chapter(nid, vol, fake_id("aaa"), ids[1]),  # 已经删了
+        lambda: svc.delete_chapter(nid, vol, fake_id("zzz"), ids[0]),  # 没有这张卡
+    ):
+        with pytest.raises(NotFound):
+            call()
+    with pytest.raises(InvalidInput):
+        svc.delete_chapter(nid, vol, fake_id("aaa"), "不是id")
+
+
+def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
+    svc, nid, _ = make(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=vol)
+    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("aaa"), "一", "正文", volume=vol)["id"]
+    handle = svc.writers.start((nid, vol, fake_id("aaa")))
+    with pytest.raises(InvalidInput):
+        svc.delete_chapter(nid, vol, fake_id("aaa"), chapter_id)
+    assert [c["id"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("aaa"), volume=vol)] == [chapter_id]
+    svc.writers.release(handle)
+    svc.delete_chapter(nid, vol, fake_id("aaa"), chapter_id)
+    assert plan.read_card_chapters(tmp_path, nid, fake_id("aaa"), volume=vol) == []
 
 
 def test_delete_card_in_other_volume_and_errors(tmp_path):
     svc, nid, _ = make(tmp_path)
-    plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, "aaa", "", "# 甲\n正文", volume="02")
-    plan.add_card(tmp_path, nid, "aaa", "", "# 同名\n正文")
-    svc.delete_card(nid, "aaa", volume="02")
-    assert plan.read_cards(tmp_path, nid, volume="02") == []
-    assert [c["id"] for c in plan.read_cards(tmp_path, nid)] == ["aaa"]
+    vol = plan.first_volume(tmp_path, nid)
+    second = plan.create_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=second)
+    plan.add_card(tmp_path, nid, fake_id("bbb"), "", "# 另一张\n正文", volume=vol)
+    svc.delete_card(nid, fake_id("aaa"), volume=second)
+    assert plan.read_cards(tmp_path, nid, volume=second) == []
+    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [fake_id("bbb")]
     with pytest.raises(NotFound):
-        svc.delete_card(nid, "zzz")
+        svc.delete_card(nid, fake_id("zzz"), volume=vol)
+    with pytest.raises(NotFound):
+        svc.delete_card(nid, fake_id("bbb"), volume=second)  # 卡不在这一卷
     with pytest.raises(InvalidInput):
-        svc.delete_card(nid, "AB")
+        svc.delete_card(nid, "AB", volume=vol)
 
 
 def test_start_flow_rejects_duplicate_queue_ids(tmp_path):
@@ -432,16 +523,31 @@ def test_start_flow_rejects_duplicate_queue_ids(tmp_path):
 def test_start_flow_on_a_volume_that_does_not_exist_is_not_found(tmp_path):
     svc, nid, _ = make(tmp_path)
     with pytest.raises(NotFound):
-        svc.start_flow(nid, "volume:02", ["outline"])
-    assert not (tmp_path / nid / "规划").exists()
+        svc.start_flow(nid, f"volume:{fake_id('zzzz')}", ["outline"])
 
 
-def test_delete_card_forgets_its_seen_chapter_count(tmp_path):
+def test_delete_card_forgets_its_seen_chapters(tmp_path):
     svc, nid, _ = make(tmp_path)
-    plan.add_card(tmp_path, nid, "aaa", "", "# 甲\n正文")
-    plan.add_card(tmp_path, nid, "bbb", "", "# 乙\n正文")
-    state.set_seen(tmp_path, nid, "01", "aaa", 2)
-    state.set_seen(tmp_path, nid, "01", "bbb", 1)
-    svc.delete_card(nid, "aaa")
-    assert state.get_seen(tmp_path, nid, "01", "aaa") == 0
-    assert state.get_seen(tmp_path, nid, "01", "bbb") == 1
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=vol)
+    plan.add_card(tmp_path, nid, fake_id("bbb"), "", "# 乙\n正文", volume=vol)
+    mine = [plan.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "正文", volume=vol)["id"] for t in "一二"]
+    theirs = plan.add_card_chapter(tmp_path, nid, fake_id("bbb"), "三", "正文", volume=vol)["id"]
+    state.set_seen(tmp_path, nid, fake_id("aaa"), mine)
+    state.set_seen(tmp_path, nid, fake_id("bbb"), [theirs])
+    svc.delete_card(nid, fake_id("aaa"), volume=vol)
+    assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
+    assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {theirs}
+
+
+def test_create_novel_leaves_no_half_book_when_the_first_volume_fails(tmp_path, monkeypatch):
+    svc = Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE)
+
+    def boom(root, novel_id):
+        raise OSError("磁盘满了")
+
+    monkeypatch.setattr(plan, "create_volume", boom)
+    with pytest.raises(OSError):
+        svc.create_novel("书")
+    assert novels.list_all(tmp_path) == []
+    assert [d for d in tmp_path.iterdir() if not d.name.startswith(".deleting-")] == []

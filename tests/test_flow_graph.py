@@ -11,8 +11,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from conftest import GUIDE, PLAN_GUIDE, FakeChat
-from novel_platform.storage import changes, docs, novels, plan, state, undo
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from novel_platform.storage import changes, docs, novels, plan, refs, state, undo
 from novel_platform.discussion import SKIPPED
 from novel_platform.errors import InvalidInput
 from novel_platform.flow_graph import build_flow_graph, start_input
@@ -98,8 +98,8 @@ class Env:
     def __init__(self, tmp_path, responses, queue, guide=GUIDE, **start):
         self.root = tmp_path
         self.nid = novels.create(tmp_path, "测试")
+        self.vol = plan.create_volume(tmp_path, self.nid)
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}
-        docs.ensure_default_factions(tmp_path, self.nid, self.categories)
         self.fake = Chat(responses=list(responses))
         self.tasks = {**world_tasks(guide), **plan_tasks(PLAN_GUIDE)}
         self.queue = queue
@@ -108,7 +108,13 @@ class Env:
         self.graph = self.build()
 
     def build(self):
-        ctx = {"root": self.root, "novel_id": self.nid, "volume": "01", "categories": self.categories, "source": "ai"}
+        ctx = {
+            "root": self.root,
+            "novel_id": self.nid,
+            "volume": self.vol,
+            "categories": self.categories,
+            "source": "ai",
+        }
         return build_flow_graph(self.tasks, ctx, lambda: self.fake, self.saver)
 
     def start(self, idea=""):
@@ -120,8 +126,12 @@ class Env:
     def values(self):
         return self.graph.get_state(CFG).values
 
-    def doc_file(self, category, name):
-        return self.root / self.nid / "设定" / category / f"{name}.md"
+    def doc(self, name):
+        return docs.find_by_name(self.root, self.nid, name, self.categories)
+
+    def ref(self, name):
+        found = self.doc(name)
+        return refs.make_ref(found["kind"], found["id"])
 
     def changes(self):
         return changes.read_changes(self.root, self.nid)
@@ -157,11 +167,11 @@ def test_world_single_step_first_card_answer_draft_commit(tmp_path):
     assert out["discarded"] is False
     assert len(env.fake.calls) == 2  # 一次追问（done）、一次起草
 
-    assert env.doc_file("故事基础", "总纲").read_text(encoding="utf-8") == "总纲全文"
+    assert env.doc("总纲")["text"] == "总纲全文"
     assert state.world_done(tmp_path, env.nid) == ["s1"]
     log = env.changes()
-    assert len(log) == 1 and log[0]["ref"] == "doc:总纲" and log[0]["who"] == "ai"
-    assert out["results"] == [{"ref": "doc:总纲", "change_id": log[0]["change_id"]}]
+    assert len(log) == 1 and log[0]["ref"] == env.ref("总纲") and log[0]["who"] == "ai"
+    assert out["results"] == [{"ref": env.ref("总纲"), "change_id": log[0]["change_id"]}]
     changes.undo_change(tmp_path, env.nid, log[0]["change_id"], env.categories)  # 可撤销
 
 
@@ -169,7 +179,7 @@ def test_nothing_is_written_before_commit(tmp_path):
     env = Env(tmp_path, [DONE, DOC_S1], ["s1"])
     env.start()
     assert env.changes() == [] and state.world_done(tmp_path, env.nid) == []
-    assert not env.doc_file("故事基础", "总纲").exists()
+    assert env.doc("总纲")["text"] == ""  # 放弃了，没写进去
 
 
 def test_followup_round_then_draft(tmp_path):
@@ -300,12 +310,12 @@ def test_two_step_queue_clears_current_task_fields_after_commit(tmp_path):
     assert v["can_back"] is False  # 退不回上一个任务
     values = env.values()
     assert values["draft"] == {} and values["round"] == 0 and values["decision"]["action"] == "answer"
-    assert [r["ref"] for r in values["results"]] == ["doc:总纲"]
+    assert [r["ref"] for r in values["results"]] == [env.ref("总纲")]
     assert set(values["answers"]) == {"s1"}  # 只保留已走完任务的问答
 
     out = env.send(ANSWER_IDEA)
     assert "__interrupt__" not in out
-    assert [r["ref"] for r in out["results"]] == ["doc:总纲", "doc:主角派系", "doc:敌对派系"]
+    assert [r["ref"] for r in out["results"]] == [env.ref("总纲"), env.ref("主角派系"), env.ref("敌对派系")]
     assert state.world_done(tmp_path, env.nid) == ["s1", "cast"]
     assert len(env.changes()) == 3
 
@@ -316,7 +326,7 @@ def test_discard_in_second_task_keeps_first_results(tmp_path):
     env.send(ANSWER_IDEA)
     out = env.send(DISCARD)
     assert out["discarded"] is True
-    assert [r["ref"] for r in out["results"]] == ["doc:总纲"]
+    assert [r["ref"] for r in out["results"]] == [env.ref("总纲")]
 
 
 def test_rest_auto_skips_later_questions_but_must_ask_task_still_asks(tmp_path):
@@ -325,7 +335,7 @@ def test_rest_auto_skips_later_questions_but_must_ask_task_still_asks(tmp_path):
     env.start()
     v = pv(env.send(REST))
     assert env.values()["skip_questions"] is True
-    assert (v["task"], v["index"], v["must_ask"], v["scope"]) == ("card", 1, True, "volume:01")
+    assert (v["task"], v["index"], v["must_ask"], v["scope"]) == ("card", 1, True, f"volume:{env.vol}")
     assert v["round"] == 0 and [q["id"] for q in v["card"]["questions"]][0] == "function"
     assert state.world_done(tmp_path, env.nid) == ["s1"]  # s1 没有问就起草写盘了
     out = env.send(ANSWER_CARD)  # 故事卡自己的追问仍然会问（这里模型说够了）
@@ -338,7 +348,7 @@ def test_rest_auto_with_two_plain_tasks_never_pauses_again(tmp_path):
     env.start()
     out = env.send(REST)
     assert "__interrupt__" not in out
-    assert [r["ref"] for r in out["results"]] == ["doc:总纲", "doc:主角派系", "doc:敌对派系"]
+    assert [r["ref"] for r in out["results"]] == [env.ref("总纲"), env.ref("主角派系"), env.ref("敌对派系")]
     assert len(env.fake.calls) == 2  # 没有任何追问
 
 
@@ -373,15 +383,15 @@ def test_skip_only_skips_one_card_not_later_tasks(tmp_path):
 def test_outline_task(tmp_path):
     env = Env(tmp_path, [DONE, OUTLINE], ["outline"])
     v = pv(env.start())
-    assert (v["task"], v["scope"], v["must_ask"]) == ("outline", "volume:01", False)
+    assert (v["task"], v["scope"], v["must_ask"]) == ("outline", f"volume:{env.vol}", False)
     out = env.send(ANSWER_OUTLINE)
     assert "__interrupt__" not in out
-    assert plan.read_outline(tmp_path, env.nid) == OUTLINE
+    assert plan.read_outline(tmp_path, env.nid, volume=env.vol) == OUTLINE
     (entry,) = out["results"]
-    assert entry["ref"] == "outline:01"
+    assert entry["ref"] == f"outline:{env.vol}"
     assert env.changes()[0]["change_id"] == entry["change_id"]
     changes.undo_change(tmp_path, env.nid, entry["change_id"], env.categories)  # 第一次创建的卷纲撤销＝删除
-    assert plan.read_outline(tmp_path, env.nid) == ""
+    assert plan.read_outline(tmp_path, env.nid, volume=env.vol) == ""
 
 
 def test_card_task_creates_new_card_with_ai_source(tmp_path):
@@ -391,19 +401,18 @@ def test_card_task_creates_new_card_with_ai_source(tmp_path):
     env.send(ANSWER_CARD)
     out = env.values()
     (entry,) = out["results"]
-    card = plan.read_card(tmp_path, env.nid, entry["card_id"])
+    card = plan.read_card(tmp_path, env.nid, entry["card_id"], volume=env.vol)
     assert (card["source"], card["position"], card["title"], card["status"]) == ("ai", "卷中部", "初见", "施工中")
-    assert entry["ref"] == f"card:01:{entry['card_id']}"
+    assert entry["ref"] == f"card:{entry['card_id']}"
     assert env.changes()[0]["change_id"] == entry["change_id"]
-    assert (tmp_path / env.nid / "规划" / "卷01" / "故事卡" / f"{entry['card_id']}.md").is_file()
     changes.undo_change(tmp_path, env.nid, entry["change_id"], env.categories)
-    assert plan.read_cards(tmp_path, env.nid) == []
+    assert plan.read_cards(tmp_path, env.nid, volume=env.vol) == []
 
 
 def test_card_input_has_outline_and_existing_cards_but_outline_input_does_not(tmp_path):
     env = Env(tmp_path, [DONE, CARD], ["card"])
-    plan.write_outline(tmp_path, env.nid, "已有的卷纲")
-    plan.add_card(tmp_path, env.nid, "old", "开头", "# 旧卡\n\n内容")
+    plan.write_outline(tmp_path, env.nid, "已有的卷纲", volume=env.vol)
+    plan.add_card(tmp_path, env.nid, fake_id("old"), "开头", "# 旧卡\n\n内容", volume=env.vol)
     env.start()
     env.send(ANSWER_CARD)
     followup_input, draft_input = env.fake.calls[0][1], env.fake.calls[1][1]
@@ -411,7 +420,7 @@ def test_card_input_has_outline_and_existing_cards_but_outline_input_does_not(tm
     assert followup_input == draft_input  # 追问和起草看同一份材料
 
     env2 = Env(tmp_path / "b", [DONE, OUTLINE], ["outline"])
-    plan.add_card(tmp_path / "b", env2.nid, "old", "开头", "# 旧卡\n\n内容")
+    plan.add_card(tmp_path / "b", env2.nid, fake_id("old"), "开头", "# 旧卡\n\n内容", volume=env2.vol)
     env2.start()
     env2.send(ANSWER_OUTLINE)
     assert "旧卡" not in env2.fake.calls[1][1]
@@ -433,13 +442,14 @@ def test_cast_step_creates_new_faction_file_from_draft(tmp_path):
     env.start()
     out = env.send(ANSWER_IDEA)
     assert "__interrupt__" not in out
-    assert env.doc_file("角色设计", "食人村").read_text(encoding="utf-8") == "村子里的人吃人。"
-    assert [r["ref"] for r in out["results"]] == ["doc:主角派系", "doc:敌对派系", "doc:食人村"]
-    assert {c["ref"] for c in env.changes()} == {"doc:主角派系", "doc:敌对派系", "doc:食人村"}
+    assert env.doc("食人村")["text"] == "村子里的人吃人。\n"
+    assert env.doc("食人村")["kind"] == "faction"
+    assert [r["ref"] for r in out["results"]] == [env.ref("主角派系"), env.ref("敌对派系"), env.ref("食人村")]
+    assert {c["ref"] for c in env.changes()} == {env.ref("主角派系"), env.ref("敌对派系"), env.ref("食人村")}
     assert "食人村" in {d["name"] for d in docs.list_docs(tmp_path, env.nid, env.categories)}
-    new_change = next(r for r in out["results"] if r["ref"] == "doc:食人村")["change_id"]
-    changes.undo_change(tmp_path, env.nid, new_change, env.categories)  # 新建的派系撤销＝删除文件
-    assert not env.doc_file("角色设计", "食人村").exists()
+    new_change = next(r for r in out["results"] if r["ref"] == env.ref("食人村"))["change_id"]
+    changes.undo_change(tmp_path, env.nid, new_change, env.categories)  # 新建的派系撤销＝删除
+    assert env.doc("食人村") is None
 
 
 def test_new_faction_clashing_with_existing_doc_goes_to_error_pause(tmp_path):
@@ -468,7 +478,7 @@ def test_step_without_faction_docs_ignores_extra_labels(tmp_path):
     env = Env(tmp_path, [DONE, DOC_S1 + "\n【食人村】\n尾巴"], ["s1"], guide=CAST_GUIDE)
     env.start()
     env.send(ANSWER_IDEA)
-    assert not env.doc_file("角色设计", "食人村").exists()
+    assert env.doc("食人村") is None
 
 
 # ---- 任务配置与启动输入 ----

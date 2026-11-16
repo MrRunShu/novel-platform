@@ -1,48 +1,50 @@
-// 节点页的 ref：world、doc:<设定名>、person:<派系名>:<人名>、category:<类别名>（最后一种只在前端用）。
+import { findCardVolume } from "./cardVolume.js";
+
+// 节点页的 ref：world、doc:<设定id>、faction:<派系id>、person:<人物id>，和 category:<类别名>（最后一种只在前端用）。
 // ref 里有冒号，进路径前要编码。
 export const nodePath = (novelId, ref) => `/n/${encodeURIComponent(novelId)}/node/${encodeURIComponent(ref)}`;
 
-// ref 是路由已经解过一次码的（或后端给的原文）：不能再解码，否则名字里本来就有的 % 会被弄坏（「100%41」变成「100A」）
+export const objectRef = (kind, id) => `${kind}:${id}`;
+
+// ref 是路由已经解过一次码的：不能再解码。认不得的（旧链接里按名字的 ref 会被当成找不到的 id）由页面回退
 export function parseNodeRef(ref) {
   if (ref === "world") return { kind: "world" };
   const [kind, ...rest] = ref.split(":");
   const tail = rest.join(":");
-  if (kind === "doc" || kind === "category") return { kind, name: tail };
-  if (kind === "person") {
-    const [faction, ...name] = rest; // 人名里允许有冒号，只切第一个，和后端一致
-    return { kind, faction, name: name.join(":") };
-  }
+  if (kind === "category") return { kind, name: tail };
+  if (kind === "doc" || kind === "faction" || kind === "person") return { kind, id: tail };
   return { kind: "unknown" };
 }
 
-// 节点 ref 给人看的名字：设定、类别、人物都取最后的名字
-export const refName = (ref) => parseNodeRef(ref).name ?? ref;
+// 后端自动写的改动说明里会带 ref（"修改了 doc:ab12"）；界面不显示 id，换成这一种对象的名称
+const REF_WORD = { doc: "设定", faction: "派系", person: "人物", card: "故事卡", chapter: "章", outline: "卷纲" };
+export const hideRefs = (text) => text.replace(/\s?\b(doc|faction|person|card|chapter|outline):[0-9a-z]+/g, (_, kind) => REF_WORD[kind]);
+
+export const overviewRoute = (novelId) => `/n/${encodeURIComponent(novelId)}`;
 
 export const volumePath = (novelId, vol) => `/n/${encodeURIComponent(novelId)}/volume/${encodeURIComponent(vol)}`;
 
-// 故事卡页的路由；card 是编号，或 "new"（新增故事卡）
+// 故事卡页的路由；card 是卡 id，或 "new"（新增故事卡）
 export const cardRoute = (novelId, vol, card) =>
   `/n/${encodeURIComponent(novelId)}/card/${encodeURIComponent(vol)}/${encodeURIComponent(card)}`;
-
-// 故事卡 ref（card:<卷号>:<编号>）对应的页面路由
-function cardPath(novelId, ref) {
-  const [, vol, card] = ref.split(":");
-  return cardRoute(novelId, vol, card);
-}
 
 export const IDEA_MAX = 2000; // 和"本章要求"输入框的上限一致：地址里带过去的不能比输入框能写的更长
 
 // 写章动作（确认卡主按钮、聊天的 open_write）的统一落点：到卡页，卡页看到 chapter=new 就自动开始写下一章。
+// cardRef 是 card:<卡id>，路由里还要卷 id，所以要先查；卡找不到时返回 null。
 // idea 是这一章的要求，随地址带过去，卡页读完就从地址里去掉。
-export function writeRoute(novelId, cardRef, idea = "") {
+export async function writeRoute(novelId, cardRef, idea = "") {
+  const [kind, cardId] = cardRef.split(":");
+  const vol = kind === "card" && cardId ? await findCardVolume(novelId, cardId) : null;
+  if (!vol) return null;
   const query = new URLSearchParams({ chapter: "new", ...(idea ? { idea: idea.slice(0, IDEA_MAX) } : {}) });
-  return `${cardPath(novelId, cardRef)}?${query}`;
+  return `${cardRoute(novelId, vol, cardId)}?${query}`;
 }
 
 export const worldRoute = (novelId) => nodePath(novelId, "world");
 
 // 后端给的下一步动作（总览横幅、聊天确认卡）对应的前端路由；没有目标或认不得的动作（dismiss 等）返回 null
-export function actionRoute({ action, target }, novelId) {
+export async function actionRoute({ action, target }, novelId) {
   switch (action) {
     case "goto":
       return target?.replace(/^#/, "") || null; // 后端给的是 "#/n/..."，router 要不带 # 的

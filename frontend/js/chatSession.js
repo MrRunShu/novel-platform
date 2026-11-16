@@ -1,7 +1,7 @@
 import { ref, reactive, computed } from "vue";
 import { ApiError, api, errorText } from "./api.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
-import { refName, worldRoute, writeRoute } from "./nodes.js";
+import { hideRefs, worldRoute, writeRoute } from "./nodes.js";
 import { streamPost } from "./stream.js";
 
 // 一个对话（一个 scope）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
@@ -9,6 +9,12 @@ import { streamPost } from "./stream.js";
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 export const changeRow = (verb, what, changeId) => ({ kind: "change", verb, what, changeId, state: "applied", busy: false, reason: "" });
+
+const CREATED_KIND = { doc: "设定", faction: "派系", person: "人物" };
+const createdWhat = (d) => {
+  if (d.kind === "category") return `类别「${d.category}」`;
+  return CREATED_KIND[d.kind] ? `${CREATED_KIND[d.kind]}「${d.name}」` : "一个节点";
+};
 
 export function useChatSession(where, handlers) {
   const messages = ref([]);
@@ -36,8 +42,8 @@ export function useChatSession(where, handlers) {
   };
 
   const rowOf = {
-    changed: (d) => changeRow("已改", d.summary, d.change_id),
-    node_created: (d) => changeRow("已新建", refName(d.ref), d.change_id),
+    changed: (d) => changeRow("已改", hideRefs(d.summary), d.change_id),
+    node_created: (d) => changeRow("已新建", createdWhat(d), d.change_id),
   };
   const cardOf = (payload) => ({ kind: "card", payload, reply: null });
 
@@ -67,6 +73,15 @@ export function useChatSession(where, handlers) {
     }
   }
 
+  // 卡在哪一卷要查（writeRoute），所以跳转是异步的；note 等查到了再放
+  async function openWrite({ card_ref, idea }) {
+    const mine = epoch;
+    const to = card_ref ? await writeRoute(where().novelId, card_ref, idea).catch(() => null) : null;
+    if (mine !== epoch) return;
+    const status = to ? handlers.go(to) : { ok: false };
+    add({ kind: "note", text: status.ok ? "已带你去写章页" : NO_ROUTE_TEXT });
+  }
+
   // 一次流式请求。onRejected：服务器在开流前就拒绝时（还没产生任何内容）调用，让调用方撤回乐观更新。
   // 出错行记着自己的请求，"重试"重发的就是那一次，不是最近一次
   async function run(request) {
@@ -93,10 +108,7 @@ export function useChatSession(where, handlers) {
         handlers.changed();
       } else if (event === "card") add(cardOf(data));
       else if (event === "error") errorRow(data.message, !!request.retryable);
-      else if (event === "open_write") {
-        const status = data.card_ref ? handlers.go(writeRoute(where().novelId, data.card_ref, data.idea)) : { ok: false };
-        add({ kind: "note", text: status.ok ? "已带你去写章页" : NO_ROUTE_TEXT });
-      } else if (event === "open_world") {
+      else if (event === "open_write") openWrite(data); else if (event === "open_world") {
         const status = handlers.go(worldRoute(where().novelId));
         add({ kind: "note", text: !status.ok ? NO_ROUTE_TEXT : status.here ? "已回到世界观补完" : "已带你去世界观补完" });
       }

@@ -2,12 +2,13 @@ import BasisBar from "./BasisBar.js";
 import ChapterBody from "./ChapterBody.js";
 import PrepareSteps from "./PrepareSteps.js";
 
-// 一章的页面：标题和章标签、"依据"一行，然后是准备清单或正文框；写到一半时正文框下面是"写到一半停了"一栏。
+// 一章的页面：标题上方是回到故事卡纲视图的链接，然后是标题和章标签、"依据"一行，然后是准备清单或正文框；写到一半时正文框下面是"写到一半停了"一栏。
 // 它只显示，写章的动作（接着写、重写、保存）都交给上层。
 export default {
   components: { BasisBar, ChapterBody, PrepareSteps },
   props: {
-    kicker: { type: String, required: true }, // 标题上方的小字："故事卡 · 卡名"
+    kicker: { type: String, required: true }, // 标题上方的返回链接文字："← 故事卡 · 卡名"
+    backTo: { type: String, required: true }, // 卡的纲视图的路由
     heading: { type: String, required: true },
     status: { type: Object, required: true }, // {text, kind: ai | plain | idle}
     basis: { type: Array, required: true },
@@ -28,7 +29,7 @@ export default {
     <div class="chapter">
       <header class="doc-head">
         <div class="doc-head__text">
-          <span class="doc-head__kicker">{{ kicker }}</span>
+          <router-link class="doc-head__kicker doc-head__back" :to="backTo">{{ kicker }}</router-link>
           <h1 class="doc-head__title">{{ heading }}</h1>
         </div>
         <span class="status" :class="'status--' + status.kind">{{ status.text }}</span>

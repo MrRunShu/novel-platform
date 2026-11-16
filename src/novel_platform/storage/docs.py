@@ -1,25 +1,38 @@
+"""设定、派系、人物：book.db 里的对象，文字内容（设定文字、派系介绍、人物描述）是字段。
+
+对外一律是字典，不把 ORM 对象交给上层：
+  设定 {id, kind:'doc', name, category, text}
+  派系 {id, kind:'faction', name, category, text, people:[{id, name, tags, body}]}；text 是"介绍 + ## 人名 小节"的整段 Markdown
+  人物 {id, faction_id, name, tags, body}
+模型输出的整份派系文件、人物的 "标签：…" 首行，都由本模块里的纯文本函数（split_doc、join_doc、parse_person）和结构互转。
+"""
+
 import re
-from pathlib import Path
 
 from pathvalidate import ValidationError, validate_filename
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage.files import file_lock, read_text, write_text
-from novel_platform.storage.novels import novel_dir
+from novel_platform.storage import ids, marks, novels
+from novel_platform.storage.files import stamp
+from novel_platform.storage.models import Doc, Faction, Person
 
+DOC, FACTION, PERSON = "doc", "faction", "person"
+_MODELS = {DOC: Doc, FACTION: Faction, PERSON: Person}
+LABELS = {DOC: "设定", FACTION: "派系", PERSON: "人物"}
 
-def _docs_dir(root: Path, novel_id: str) -> Path:
-    return novel_dir(root, novel_id) / "设定"
-
-
-# ---- 按类别文件夹存设定：设定/<类别>/<名字>.md（文件夹=类别，文件=一份设定，派系也是一份设定）----
-# storage 不读指导文件：哪些设定属于哪个类别由调用方以 categories={名字: 类别} 传入（保持指导文件顺序）。
-
-FACTION_CATEGORY = "角色设计"  # 派系文件所在的类别；流程里"允许新增派系"也认这个类别
 _NAME_MAX = 30
 _TAG_LINE = re.compile(r"标签[：:]")
 _TAG_SPLIT = re.compile(r"[、,，]")
 _H2 = re.compile(r"^## ", re.MULTILINE)
+
+
+def faction_category() -> str:
+    """派系所在的类别，由节点模板表定。"""
+    from novel_platform import templates  # templates 反过来依赖本模块，放在顶部会成环
+
+    return templates.load_templates().faction_category()
 
 
 def has_content(text: str) -> bool:
@@ -28,8 +41,8 @@ def has_content(text: str) -> bool:
 
 
 def check_name(name: str) -> str:
-    """设定名和类别名共用：它们都会成为文件名/文件夹名，所以按 Windows 文件名规则校验，返回原名。
-    "."、".." 和点开头的名字也拒绝：它们指向当前目录、上级目录或隐藏文件。"""
+    """设定名、派系名和类别名共用，按 Windows 文件名规则校验（名字会出现在网址和界面里，保持简单），返回原名。
+    "."、".." 和点开头的名字也拒绝。"""
     if not isinstance(name, str) or not name.strip():
         raise InvalidInput("名字不能为空")
     if name.startswith("."):
@@ -45,108 +58,7 @@ def check_name(name: str) -> str:
     return name
 
 
-def _is_valid_name(name: str) -> bool:
-    try:
-        check_name(name)
-    except InvalidInput:
-        return False
-    return True
-
-
-def _doc_file(root: Path, novel_id: str, category: str, name: str) -> Path:
-    return _docs_dir(root, novel_id) / check_name(category) / f"{check_name(name)}.md"
-
-
-def _category_dirs(root: Path, novel_id: str, categories: dict[str, str]) -> list[Path]:
-    """已登记的类别在前（指导文件里首次出现的顺序），作者新建的类别在后（按文件夹创建时间、名字）。"""
-    d = _docs_dir(root, novel_id)
-    on_disk = {p.name: p for p in d.iterdir() if p.is_dir() and _is_valid_name(p.name)} if d.is_dir() else {}
-    registered = list(dict.fromkeys(categories.values()))
-    extra = sorted((p for n, p in on_disk.items() if n not in registered), key=lambda p: (p.stat().st_ctime, p.name))
-    return [d / c for c in registered] + extra
-
-
-def list_docs(root: Path, novel_id: str, categories: dict[str, str]) -> list[dict]:
-    """[{name, category, text}]：每个类别里先是指导文件登记的（文件不存在则 text 为空），再是作者新增的（按文件名）。"""
-    out, seen = [], set()
-    for cat_dir in _category_dirs(root, novel_id, categories):
-        cat = cat_dir.name
-        names = [n for n, c in categories.items() if c == cat]
-        if cat_dir.is_dir():
-            names += sorted(
-                p.stem
-                for p in cat_dir.glob("*.md")
-                if p.is_file() and _is_valid_name(p.stem) and p.stem not in categories
-            )
-        for name in names:
-            if name in seen:  # 全局唯一：手工复制出的同名文件只认先出现的
-                continue
-            seen.add(name)
-            path = cat_dir / f"{name}.md"
-            out.append({"name": name, "category": cat, "text": read_text(path) if path.is_file() else ""})
-    return out
-
-
-def doc_path(root: Path, novel_id: str, name: str, categories: dict[str, str]) -> Path:
-    """已登记的设定按 categories 定位（文件可以还不存在）；其余的到各类别文件夹里找，找不到 NotFound。"""
-    if name in categories:
-        return _doc_file(root, novel_id, categories[name], name)
-    for cat_dir in _category_dirs(root, novel_id, categories):
-        path = cat_dir / f"{check_name(name)}.md"
-        if path.is_file():
-            return path
-    raise NotFound(f"设定{name}")
-
-
-def read_doc(root: Path, novel_id: str, name: str, categories: dict[str, str]) -> str:
-    path = doc_path(root, novel_id, name, categories)
-    return read_text(path) if path.is_file() else ""
-
-
-def write_doc(root: Path, novel_id: str, name: str, text: str, categories: dict[str, str]) -> None:
-    path = doc_path(root, novel_id, name, categories)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text(path, text)
-
-
-def doc_exists(root: Path, novel_id: str, name: str, categories: dict[str, str]) -> bool:
-    try:
-        return doc_path(root, novel_id, name, categories).is_file()
-    except NotFound:
-        return False
-
-
-def create_doc(root: Path, novel_id: str, category: str, name: str, text: str, categories: dict[str, str]) -> None:
-    """新建一份设定。名字在整本书内唯一，不论类别；指导文件登记的名字也算占用。"""
-    path = _doc_file(root, novel_id, category, name)
-    if name in categories or doc_exists(root, novel_id, name, categories):
-        raise InvalidInput(f"已有同名设定：{name}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        write_text(path, text, exclusive=True)
-    except FileExistsError as exc:
-        raise InvalidInput(f"已有同名设定：{name}") from exc
-
-
-def create_faction(root: Path, novel_id: str, name: str, categories: dict[str, str]) -> None:
-    # 零字节而不是只写标题行：这样 has_content 为 False，页面不会误判成"已有内容"
-    create_doc(root, novel_id, FACTION_CATEGORY, name, "", categories)
-
-
-def ensure_default_factions(root: Path, novel_id: str, categories: dict[str, str]) -> None:
-    """新书创建后调用：把指导文件里属于角色设计的设定建成零字节文件，已有的不动。"""
-    for name, cat in categories.items():
-        if cat != FACTION_CATEGORY:
-            continue
-        path = _doc_file(root, novel_id, cat, name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            write_text(path, "", exclusive=True)
-        except FileExistsError:
-            pass
-
-
-# ---- 派系文件的内部结构：前言（派系介绍）+ 若干 "## 人名" 小节 ----
+# ---- 纯文本：派系的整份文本 = 前言（派系介绍）+ 若干 "## 人名" 小节 ----
 
 
 def _trim_blank_lines(lines: list[str]) -> str:
@@ -210,40 +122,264 @@ def check_person(person: dict) -> dict:
     return {"name": name.strip(), "tags": tags, "body": body.strip("\n")}
 
 
-def edit_faction(root: Path, novel_id: str, faction: str, categories: dict[str, str], edit) -> None:
-    """读—改—写一个派系文件。同一文件的多个编辑会并发（流程、聊天、手改），所以整个过程持锁。"""
-    with file_lock:
-        intro, people = split_doc(read_doc(root, novel_id, faction, categories))
-        intro, people = edit(intro, people)
-        write_doc(root, novel_id, faction, join_doc(intro, people), categories)
+# ---- 行 <-> 字典 ----
 
 
-def add_person(root: Path, novel_id: str, faction: str, person: dict, categories: dict[str, str]) -> None:
-    person = check_person(person)
-
-    def edit(intro, people):
-        if any(p["name"] == person["name"] for p in people):
-            raise InvalidInput(f"这个派系里已有人物：{person['name']}")
-        return intro, [*people, person]
-
-    edit_faction(root, novel_id, faction, categories, edit)
+def _person_dict(p: Person) -> dict:
+    return {"id": p.id, "name": p.name, "tags": list(p.tags), "body": p.body}
 
 
-def set_person(root: Path, novel_id: str, faction: str, name: str, person: dict, categories: dict[str, str]) -> None:
-    person = check_person(person)
-
-    def edit(intro, people):
-        idx = next((i for i, p in enumerate(people) if p["name"] == name), None)
-        if idx is None:
-            raise NotFound(f"人物{name}")
-        if any(p["name"] == person["name"] for i, p in enumerate(people) if i != idx):
-            raise InvalidInput(f"这个派系里已有人物：{person['name']}")
-        people[idx] = person
-        return intro, people
-
-    edit_faction(root, novel_id, faction, categories, edit)
+def _doc_entry(d: Doc) -> dict:
+    return {"id": d.id, "kind": DOC, "name": d.name, "category": d.category, "text": d.content}
 
 
-def set_faction_intro(root: Path, novel_id: str, faction: str, intro: str, categories: dict[str, str]) -> None:
+def _faction_entry(f: Faction) -> dict:
+    people = [_person_dict(p) for p in f.people]
+    return {
+        "id": f.id,
+        "kind": FACTION,
+        "name": f.name,
+        "category": faction_category(),
+        "text": join_doc(f.intro, people),
+        "people": people,
+    }
+
+
+# ---- 查找 ----
+
+
+def _get(s: Session, kind: str, obj_id: str):
+    ids.check_id(obj_id, LABELS[kind])
+    row = s.get(_MODELS[kind], obj_id)
+    if row is None:
+        raise NotFound(f"找不到这个{LABELS[kind]}")
+    return row
+
+
+def _restored_id(s: Session, old: dict | None) -> str:
+    """撤销时按旧快照还原人物行：旧 id 还空着就用它（并还原作者标记），被占用了就退化为新 id。"""
+    if old is None or not ids.is_free(s, old["id"]):
+        return ids.new_id(s)
+    if old["marks"] is not None:
+        marks.put(s, ids.make_ref(PERSON, old["id"]), old["marks"])
+    return old["id"]
+
+
+def _name_taken(s: Session, name: str) -> bool:
+    return any(s.scalar(select(m.id).where(m.name == name)) for m in (Doc, Faction))
+
+
+def _ensure_registered(s: Session, categories: dict[str, str]) -> None:
+    """指导文件登记的设定和派系都要有对象（零内容）：新书、或指导文件后来加了一份，都在这里补上。"""
+    existing = set(s.scalars(select(Doc.name))) | set(s.scalars(select(Faction.name)))
+    for name, category in categories.items():
+        if name in existing:
+            continue
+        if category == faction_category():
+            _new_faction(s, name, "")
+        else:
+            _new_doc(s, category, name, "")
+
+
+def _ordered(entries: list[tuple[tuple, dict]], categories: dict[str, str]) -> list[dict]:
+    """先是指导文件登记的类别（按登记顺序），再是作者新建的类别（按其中最早的对象）；
+    每个类别里先是指导文件登记的设定（按登记顺序），再是作者新增的（按创建先后）。"""
+    registered_cats = {c: i for i, c in enumerate(dict.fromkeys(categories.values()))}
+    registered_names = {n: i for i, n in enumerate(categories)}
+    earliest: dict[str, str] = {}
+    for (created, _), e in entries:
+        earliest[e["category"]] = min(earliest.get(e["category"], created), created)
+
+    def key(item):
+        (created, position), e = item
+        cat = e["category"]
+        cat_key = (0, registered_cats[cat], "") if cat in registered_cats else (1, 0, earliest[cat] + cat)
+        name_key = (0, registered_names[e["name"]], 0) if e["name"] in registered_names else (1, created, position)
+        return cat_key, name_key, e["name"]
+
+    return [e for _, e in sorted(entries, key=key)]
+
+
+def list_docs(root, novel_id: str, categories: dict[str, str]) -> list[dict]:
+    """全书设定和派系（派系带 people）。categories 是指导文件登记的 {名字: 类别}，不在库里的先补上。"""
+    with novels.session(root, novel_id) as s:
+        _ensure_registered(s, categories)
+        s.flush()
+        entries = [((d.created, 0), _doc_entry(d)) for d in s.scalars(select(Doc))]
+        entries += [((f.created, f.position), _faction_entry(f)) for f in s.scalars(select(Faction))]
+    return _ordered(entries, categories)
+
+
+def find_by_name(root, novel_id: str, name: str, categories: dict[str, str]) -> dict | None:
+    """按名字找设定或派系（名字全书唯一）；没有返回 None。给只知道名字的调用方（补完流程）用。"""
+    return next((d for d in list_docs(root, novel_id, categories) if d["name"] == name), None)
+
+
+def get_doc(root, novel_id: str, doc_id: str) -> dict:
+    with novels.session(root, novel_id) as s:
+        return _doc_entry(_get(s, DOC, doc_id))
+
+
+def get_faction(root, novel_id: str, faction_id: str) -> dict:
+    with novels.session(root, novel_id) as s:
+        return _faction_entry(_get(s, FACTION, faction_id))
+
+
+def get_person(root, novel_id: str, person_id: str) -> dict:
+    with novels.session(root, novel_id) as s:
+        person = _get(s, PERSON, person_id)
+        return {**_person_dict(person), "faction_id": person.faction_id}
+
+
+def find_object(root, novel_id: str, obj_id: str) -> tuple[str, dict]:
+    """('doc'|'faction'|'person', 对象字典)；id 形状不对 InvalidInput，哪张表都没有 NotFound。"""
+    ids.check_id(obj_id, "对象")
+    for kind, getter in ((DOC, get_doc), (FACTION, get_faction), (PERSON, get_person)):
+        try:
+            return kind, getter(root, novel_id, obj_id)
+        except NotFound:
+            continue
+    raise NotFound("找不到这个对象")
+
+
+# ---- 创建 ----
+
+
+def _new_doc(s: Session, category: str, name: str, content: str) -> Doc:
+    check_name(category)
+    if _name_taken(s, check_name(name)):
+        raise InvalidInput(f"已有同名设定：{name}")
+    now = stamp()
+    doc = Doc(id=ids.new_id(s), name=name, category=category, content=content, created=now, updated_at=now)
+    s.add(doc)
+    return doc
+
+
+def _new_faction(s: Session, name: str, text: str) -> Faction:
+    if _name_taken(s, check_name(name)):
+        raise InvalidInput(f"已有同名设定：{name}")
+    now = stamp()
+    count = s.scalar(select(func.count()).select_from(Faction))
+    faction = Faction(id=ids.new_id(s), position=count + 1, name=name, created=now, updated_at=now)
+    s.add(faction)
+    _apply_faction_text(s, faction, text)
+    return faction
+
+
+def create_doc(root, novel_id: str, category: str, name: str, text: str, categories: dict[str, str]) -> dict:
+    """新建一份设定（类别是派系类别时建派系，text 按整份派系文本解析）。名字在整本书内唯一，
+    不论类别；指导文件登记的名字也算占用。"""
+    with novels.session(root, novel_id) as s:
+        _ensure_registered(s, categories)
+        if category == faction_category():
+            return _faction_entry(_new_faction(s, name, text))
+        return _doc_entry(_new_doc(s, category, name, text))
+
+
+def create_faction(root, novel_id: str, name: str, categories: dict[str, str]) -> dict:
+    return create_doc(root, novel_id, faction_category(), name, "", categories)
+
+
+# ---- 写 ----
+
+
+def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[dict] | None = None) -> None:
+    """整份派系文本 -> 介绍 + 人物。人物按名字匹配：同名的保留 id、更新标签和描述，新名字新建，文本里没有的删掉；
+    这样模型重写整份文件时，人物 id（引用、作者标记）不会无故变化。
+    restore：撤销时给的旧人物 [{id, name, marks}]。新建的人物若在其中且旧 id 没被占用，就用回旧 id 和旧作者标记，
+    否则撤销"整份删人"会让人物换了 id，引用和作者标记都断。"""
+    intro, parsed = split_doc(text)
     _check_no_h2(intro, "派系介绍")
-    edit_faction(root, novel_id, faction, categories, lambda _old, people: (intro, people))
+    checked = [check_person(p) for p in parsed]
+    if len({p["name"] for p in checked}) != len(checked):
+        raise InvalidInput("派系文本里有重名的人物")
+    existing = {p.name: p for p in faction.people}
+    old = {r["name"]: r for r in restore or []}
+    now = stamp()
+    people = []
+    for position, person in enumerate(checked, 1):
+        row = existing.get(person["name"])
+        if row is None:
+            row = Person(
+                id=_restored_id(s, old.get(person["name"])), name=person["name"], position=position, created=now
+            )
+            faction.people.append(row)  # 先挂上：下一个新人物取 id 时 flush 才看得到它，也才有 faction_id
+        row.position, row.tags, row.body, row.updated_at = position, person["tags"], person["body"], now
+        people.append(row)
+    for name, row in existing.items():
+        if row not in people:  # 人物没了，它的作者标记也跟着清（和 delete_object 一致）
+            marks.drop(s, [ids.make_ref(PERSON, row.id)])
+    faction.intro, faction.updated_at = intro, now
+    faction.people = people
+
+
+def write_doc(root, novel_id: str, doc_id: str, text: str) -> None:
+    with novels.session(root, novel_id) as s:
+        doc = _get(s, DOC, doc_id)
+        doc.content, doc.updated_at = text, stamp()
+
+
+def write_faction(root, novel_id: str, faction_id: str, text: str, restore: list[dict] | None = None) -> None:
+    with novels.session(root, novel_id) as s:
+        _apply_faction_text(s, _get(s, FACTION, faction_id), text, restore)
+
+
+def people_snapshot(root, novel_id: str, faction_id: str) -> list[dict]:
+    """派系现有人物的 [{id, name, marks}]，给撤销用：整份写入可能删人，撤销要能原样把人请回来。"""
+    with novels.session(root, novel_id) as s:
+        return [
+            {"id": p.id, "name": p.name, "marks": marks.get(s, ids.make_ref(PERSON, p.id))}
+            for p in _get(s, FACTION, faction_id).people
+        ]
+
+
+def faction_text_with_intro(root, novel_id: str, faction_id: str, intro: str) -> str:
+    """现有人物原样 + 新介绍拼成整份文本；只改介绍时用，人物不会因此被动到。"""
+    _check_no_h2(intro, "派系介绍")
+    return join_doc(intro, get_faction(root, novel_id, faction_id)["people"])
+
+
+def add_person(root, novel_id: str, faction_id: str, person: dict) -> dict:
+    """给派系加一个人物（排在最后），返回含 id 的人物字典。"""
+    person = check_person(person)
+    with novels.session(root, novel_id) as s:
+        faction = _get(s, FACTION, faction_id)
+        if any(p.name == person["name"] for p in faction.people):
+            raise InvalidInput(f"这个派系里已有人物：{person['name']}")
+        now = stamp()
+        row = Person(
+            id=ids.new_id(s),
+            position=len(faction.people) + 1,
+            created=now,
+            updated_at=now,
+            **person,
+        )
+        faction.people.append(row)
+        return _person_dict(row)
+
+
+def set_person(root, novel_id: str, person_id: str, person: dict) -> None:
+    """整个人物（名字、标签、描述）换成给定的。"""
+    person = check_person(person)
+    with novels.session(root, novel_id) as s:
+        row = _get(s, PERSON, person_id)
+        if any(p.name == person["name"] and p.id != person_id for p in row.faction.people):
+            raise InvalidInput(f"这个派系里已有人物：{person['name']}")
+        row.name, row.tags, row.body, row.updated_at = person["name"], person["tags"], person["body"], stamp()
+
+
+def delete_object(root, novel_id: str, kind: str, obj_id: str) -> None:
+    """删设定、派系（连它的人物，外键级联）或人物，作者标记在同一事务里清。只用来撤销"新建"。"""
+    with novels.session(root, novel_id) as s:
+        row = _get(s, kind, obj_id)
+        dropped = [ids.make_ref(kind, obj_id)]
+        if kind == FACTION:
+            dropped += [ids.make_ref(PERSON, p.id) for p in row.people]
+        marks.drop(s, dropped)
+        if kind != PERSON:
+            s.delete(row)
+            return
+        faction = row.faction
+        faction.people.remove(row)  # delete-orphan 会删掉它；剩下的人物顺序接上
+        for position, p in enumerate(faction.people, 1):
+            p.position = position

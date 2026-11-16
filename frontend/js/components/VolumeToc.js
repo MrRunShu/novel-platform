@@ -8,8 +8,8 @@ export default {
   components: { PageToc },
   props: {
     novelId: { type: String, required: true },
-    volumes: { type: Array, required: true }, // GET /volumes 的 [{id, name, ...}]
-    current: { type: String, required: true }, // 当前卷号
+    volumes: { type: Array, required: true }, // GET /volumes 的 [{id, name, position, ...}]
+    current: { type: String, required: true }, // 当前卷 id
     back: { type: String, default: "" },
     adding: Boolean,
   },
@@ -20,7 +20,7 @@ export default {
       return next ? volumePath(props.novelId, next.id) : "";
     });
     const rows = computed(() =>
-      props.volumes.map((v) => ({ id: v.id, no: volumeLabel(v.id), name: v.name, to: volumePath(props.novelId, v.id) })),
+      props.volumes.map((v) => ({ id: v.id, no: volumeLabel(v.position), name: v.name, to: volumePath(props.novelId, v.id) })),
     );
     return { forward, rows, here: computed(() => volumePath(props.novelId, props.current)) };
   },

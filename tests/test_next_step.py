@@ -1,9 +1,8 @@
 """next_step：总览的四条规则和四种事件，用 storage 建真实目录。"""
 
-import os
-
 import pytest
 
+from conftest import fake_id
 from novel_platform.storage import novels, plan, state
 from novel_platform.errors import InvalidInput
 from novel_platform.next_step import next_step
@@ -13,10 +12,17 @@ STEPS = [{"id": "s1", "title": "故事核"}, {"id": "s2", "title": "角色"}]
 
 @pytest.fixture
 def nid(tmp_path):
-    return novels.create(tmp_path, "书")
+    novel_id = novels.create(tmp_path, "书")
+    plan.create_volume(tmp_path, novel_id)
+    return novel_id
 
 
-def card_page(nid, card, vol="01"):
+@pytest.fixture
+def vol(tmp_path, nid):
+    return plan.first_volume(tmp_path, nid)
+
+
+def card_page(nid, card, vol):
     return f"#/n/{nid}/card/{vol}/{card}"
 
 
@@ -40,94 +46,94 @@ def test_overview_world_done_order_does_not_matter_only_coverage(tmp_path, nid):
     assert next_step(tmp_path, nid, STEPS)["text"] == "补完世界观的下一步：故事核"
 
 
-def test_overview_without_outline_goes_to_current_volume(tmp_path, nid):
+def test_overview_without_outline_goes_to_current_volume(tmp_path, nid, vol):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])
     out = next_step(tmp_path, nid, STEPS)
     assert out["text"] == "该立这一卷的卷纲了"
-    assert out["primary"] == {"label": "继续创作", "action": "goto", "target": f"#/n/{nid}/volume/01"}
+    assert out["primary"] == {"label": "继续创作", "action": "goto", "target": f"#/n/{nid}/volume/{vol}"}
 
-    plan.create_volume(tmp_path, nid)  # 当前卷是最后一卷：卷 01 有卷纲也要看卷 02
-    plan.write_outline(tmp_path, nid, "卷一的卷纲")
-    assert next_step(tmp_path, nid, STEPS)["primary"]["target"] == f"#/n/{nid}/volume/02"
+    last = plan.create_volume(tmp_path, nid)  # 当前卷是最后一卷：第一卷有卷纲也要看最后一卷
+    plan.write_outline(tmp_path, nid, "卷一的卷纲", volume=vol)
+    assert next_step(tmp_path, nid, STEPS)["primary"]["target"] == f"#/n/{nid}/volume/{last}"
 
 
-def test_overview_outline_with_only_a_title_counts_as_no_outline(tmp_path, nid):
+def test_overview_outline_with_only_a_title_counts_as_no_outline(tmp_path, nid, vol):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])
-    plan.write_outline(tmp_path, nid, "# 卷纲\n")  # 和总览的"有内容"同一个判断：只有标题行不算
+    plan.write_outline(tmp_path, nid, "# 卷纲\n", volume=vol)  # 和总览的"有内容"同一个判断：只有标题行不算
     assert next_step(tmp_path, nid, STEPS)["text"] == "该立这一卷的卷纲了"
 
 
-def test_overview_without_cards_goes_to_new_card(tmp_path, nid):
+def test_overview_without_cards_goes_to_new_card(tmp_path, nid, vol):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])
-    plan.write_outline(tmp_path, nid, "卷纲")
+    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
     out = next_step(tmp_path, nid, STEPS)
     assert out["text"] == "新增一张故事卡"
-    assert out["primary"]["target"] == card_page(nid, "new")
+    assert out["primary"]["target"] == card_page(nid, "new", vol)
 
 
-def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid):
+def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, monkeypatch):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])
-    plan.write_outline(tmp_path, nid, "卷纲")
-    for card_id, mtime in (("aaa", 100), ("bbb", 300), ("ccc", 200)):
-        plan.add_card(tmp_path, nid, card_id, "", f"# 卡{card_id}\n正文")
-        os.utime(tmp_path / nid / "规划" / "卷01" / "故事卡" / f"{card_id}.md", (mtime, mtime))
+    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
+    for card_id, stamp in ((fake_id("aaa"), "01"), (fake_id("bbb"), "03"), (fake_id("ccc"), "02")):
+        monkeypatch.setattr(plan, "_stamp", lambda stamp=stamp: f"2026-01-01T00:00:{stamp}.000000+00:00")
+        plan.add_card(tmp_path, nid, card_id, "", f"# 卡{card_id}\n正文", volume=vol)
     out = next_step(tmp_path, nid, STEPS)
-    assert out["text"] == "继续写故事卡：卡bbb"
-    assert out["primary"] == {"label": "继续创作", "action": "goto", "target": card_page(nid, "bbb")}
+    assert out["text"] == f"继续写故事卡：卡{fake_id('bbb')}"
+    assert out["primary"] == {"label": "继续创作", "action": "goto", "target": card_page(nid, fake_id("bbb"), vol)}
 
 
-def test_overview_only_looks_at_the_current_volume(tmp_path, nid):
+def test_overview_only_looks_at_the_current_volume(tmp_path, nid, vol):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])
-    plan.write_outline(tmp_path, nid, "卷纲")
-    plan.add_card(tmp_path, nid, "aaa", "", "# 旧卡\n正文")
-    plan.create_volume(tmp_path, nid)
-    plan.write_outline(tmp_path, nid, "卷二纲", volume="02")
-    assert next_step(tmp_path, nid, STEPS)["primary"]["target"] == card_page(nid, "new", "02")
+    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 旧卡\n正文", volume=vol)
+    last = plan.create_volume(tmp_path, nid)
+    plan.write_outline(tmp_path, nid, "卷二纲", volume=last)
+    assert next_step(tmp_path, nid, STEPS)["primary"]["target"] == card_page(nid, "new", last)
 
 
 # ---- 事件 ----
 
 
 def test_event_world_done(tmp_path, nid):
-    plan.create_volume(tmp_path, nid)
+    last = plan.create_volume(tmp_path, nid)
     assert next_step(tmp_path, nid, STEPS, event="world_done") == {
         "text": "世界观补完了，进入正文创作吗？",
-        "primary": {"label": "进入正文创作", "action": "goto", "target": f"#/n/{nid}/volume/02"},  # 最后一卷
+        "primary": {"label": "进入正文创作", "action": "goto", "target": f"#/n/{nid}/volume/{last}"},  # 最后一卷
         "secondary": {"label": "再看看", "action": "dismiss"},
     }
 
 
-def test_event_outline_done(tmp_path, nid):
+def test_event_outline_done(tmp_path, nid, vol):
     assert next_step(tmp_path, nid, STEPS, event="outline_done") == {
         "text": "卷纲有了，先写一张故事卡试一试？",
-        "primary": {"label": "写故事卡", "action": "goto", "target": card_page(nid, "new")},
+        "primary": {"label": "写故事卡", "action": "goto", "target": card_page(nid, "new", vol)},
         "secondary": {"label": "先看看", "action": "dismiss"},
     }
 
 
-def test_event_outline_done_targets_the_volume_it_happened_in(tmp_path, nid):
-    plan.create_volume(tmp_path, nid)  # 最后一卷是 02，但卷纲是在 01 写完的
-    got = next_step(tmp_path, nid, STEPS, event="outline_done", volume="01")
-    assert got["primary"]["target"] == card_page(nid, "new", vol="01")
+def test_event_outline_done_targets_the_volume_it_happened_in(tmp_path, nid, vol):
+    plan.create_volume(tmp_path, nid)  # 最后一卷是新建的，但卷纲是在第一卷写完的
+    got = next_step(tmp_path, nid, STEPS, event="outline_done", volume=vol)
+    assert got["primary"]["target"] == card_page(nid, "new", vol)
 
 
 def test_event_card_done_targets_the_card_ref(tmp_path, nid):
-    assert next_step(tmp_path, nid, STEPS, event="card_done", card_ref="card:01:abc") == {
+    assert next_step(tmp_path, nid, STEPS, event="card_done", card_ref=f"card:{fake_id('abc')}") == {
         "text": "这张故事卡有了，要写第一章吗？",
-        "primary": {"label": "写第一章", "action": "write_chapter", "target": "card:01:abc"},
+        "primary": {"label": "写第一章", "action": "write_chapter", "target": f"card:{fake_id('abc')}"},
         "secondary": {"label": "先看看", "action": "dismiss"},
     }
 
 
 def test_event_chapter_written(tmp_path, nid):
-    assert next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref="card:01:abc") == {
+    assert next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}") == {
         "text": "要写下一章吗？",
-        "primary": {"label": "写下一章", "action": "write_chapter", "target": "card:01:abc"},
+        "primary": {"label": "写下一章", "action": "write_chapter", "target": f"card:{fake_id('abc')}"},
         "secondary": {"label": "先看看", "action": "dismiss"},
     }
     assert "target" not in next_step(tmp_path, nid, STEPS, event="chapter_written")["primary"]

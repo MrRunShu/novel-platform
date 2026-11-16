@@ -114,7 +114,6 @@ export default {
             <span class="card-row__band" aria-hidden="true"></span>
             <span class="card-row__line">
               <span class="card-row__name">{{ c.title }}</span>
-              <span class="card-row__id">{{ c.id }}</span>
               <span v-if="c.has_new" class="card-row__new">● 有新章</span>
             </span>
             <span class="card-row__core">{{ c.preview }}</span>
@@ -145,7 +144,7 @@ export default {
       </div>
       <div class="board__foot">显示 {{ rows.length }} / {{ cards.length }} 张 · 双击打开一张卡</div>
 
-      <ConfirmDialog v-if="deleting" :title="'删除故事卡 ' + deleting.id + '？'" warm confirm-label="确认删除" :busy="busy" :error="error"
+      <ConfirmDialog v-if="deleting" :title="'删除故事卡「' + deleting.title + '」？'" warm confirm-label="确认删除" :busy="busy" :error="error"
                      :message="'「' + deleting.title + '」会被永久删除，不能恢复。这张卡下已写的章也会一起删除；如果这张卡正在写章，写章会被停止。'"
                      @confirm="confirmDelete" @cancel="deleting = null" />
     </section>`,

@@ -1,6 +1,6 @@
 """书的内容路由：书架、设定（含派系和人物）、卷、故事卡、章。
 
-路由都用普通 def：FastAPI 放进线程池执行。id、卷号、章号等的校验在 storage 的入口函数里做，这里不重复。
+路由都用普通 def：FastAPI 放进线程池执行。id 等的校验在 storage 的入口函数里做，这里不重复。
 作者在页面上手写的内容都走 changes.apply_write（who='user'），所以都有改动记录、能撤销。
 """
 
@@ -48,21 +48,9 @@ class StatusIn(BaseModel):
     status: Literal[tuple(plan.STATUSES)]  # 单一来源：取值只在 plan.STATUSES 定义
 
 
-class SeenIn(BaseModel):
-    n: int  # 合法性由 state 校验
-
-
 class ChapterIn(BaseModel):
     title: str
     body: NonBlank
-
-
-def _ref_card(volume: str, card_id: str) -> str:
-    return f"card:{volume}:{card_id}"
-
-
-def _ref_chapter(volume: str, card_id: str, no: int) -> str:
-    return f"chapter:{volume}:{card_id}:{no}"
 
 
 def _user_write(svc, novel_id: str, ref: str, text: str) -> dict:
@@ -105,19 +93,33 @@ def delete_novel(novel_id: str, svc: Svc):
 
 @router.get("/novels/{novel_id}/docs")
 def get_docs(novel_id: str, svc: Svc):
+    """设定和派系；派系多带结构化的 people，它的 text 是介绍加人物小节的整段 Markdown。"""
     return [
         {
             **d,
             "has_content": docs.has_content(d["text"]),
-            "authors": changes.paragraph_authors(svc.root, novel_id, f"doc:{d['name']}", d["text"]),
+            "authors": changes.paragraph_authors(svc.root, novel_id, refs.make_ref(d["kind"], d["id"]), d["text"]),
         }
         for d in docs.list_docs(svc.root, novel_id, svc.categories)
     ]
 
 
-@router.put("/novels/{novel_id}/docs/{name}")
-def put_doc(novel_id: str, name: str, body: BodyIn, svc: Svc):
-    return _user_write(svc, novel_id, f"doc:{name}", body.body)
+@router.put("/novels/{novel_id}/docs/{doc_id}")
+def put_doc(novel_id: str, doc_id: str, body: BodyIn, svc: Svc):
+    """设定或派系（整段文本）的 id；人物 id 不算。"""
+    kind, _ = docs.find_object(svc.root, novel_id, doc_id)
+    if kind == docs.PERSON:
+        raise NotFound("找不到这份设定")
+    if kind == docs.FACTION and not body.body.strip():  # 整份写入会按名字删人；清空等于一次删光，只改介绍请走 /intro
+        raise InvalidInput("派系的整份内容不能为空；要改介绍请只改介绍，人物请逐个修改")
+    return _user_write(svc, novel_id, refs.make_ref(kind, doc_id), body.body)
+
+
+@router.put("/novels/{novel_id}/docs/{faction_id}/intro")
+def put_faction_intro(novel_id: str, faction_id: str, body: BodyIn, svc: Svc):
+    """只改派系介绍：人物从库里取，不经过前端，所以不会被冲掉。"""
+    text = docs.faction_text_with_intro(svc.root, novel_id, faction_id, body.body)
+    return _user_write(svc, novel_id, refs.make_ref(docs.FACTION, faction_id), text)
 
 
 @router.post("/novels/{novel_id}/factions")
@@ -126,27 +128,29 @@ def create_faction(novel_id: str, body: FactionIn, svc: Svc):
         svc.root,
         novel_id,
         "faction",
-        templates.load_templates().faction_category(),
+        docs.faction_category(),
         body.name,
         body.intro,
         svc.categories,
         "user",
     )
-    return {"ref": made["ref"], "change_id": made["change_id"]}
+    return {"ref": made["ref"], "change_id": made["change_id"], "id": made["id"]}
 
 
-@router.post("/novels/{novel_id}/docs/{name}/people")
-def create_person(novel_id: str, name: str, body: PersonIn, svc: Svc):
-    made = templates.create_node(svc.root, novel_id, "person", name, body.name, body.body, svc.categories, "user")
-    return {"ref": made["ref"], "change_id": made["change_id"]}
+@router.post("/novels/{novel_id}/docs/{faction_id}/people")
+def create_person(novel_id: str, faction_id: str, body: PersonIn, svc: Svc):
+    docs.get_faction(svc.root, novel_id, faction_id)  # 派系的形状和存在先查，报错才是给作者看的话
+    parent = refs.make_ref(docs.FACTION, faction_id)
+    made = templates.create_node(svc.root, novel_id, "person", parent, body.name, body.body, svc.categories, "user")
+    return {"ref": made["ref"], "change_id": made["change_id"], "id": made["id"]}
 
 
-@router.put("/novels/{novel_id}/docs/{name}/people/{person}")
-def put_person(novel_id: str, name: str, person: str, body: BodyIn, svc: Svc):
-    ref = f"person:{name}:{person}"
-    if not refs.ref_exists(svc.root, novel_id, ref, svc.categories):  # 写入口遇到不存在的人物会新建，这里不要
-        raise NotFound(f"人物{person}")
-    return _user_write(svc, novel_id, ref, body.body)
+@router.put("/novels/{novel_id}/docs/{faction_id}/people/{person_id}")
+def put_person(novel_id: str, faction_id: str, person_id: str, body: BodyIn, svc: Svc):
+    docs.get_faction(svc.root, novel_id, faction_id)  # 派系的形状和存在先查
+    if docs.get_person(svc.root, novel_id, person_id)["faction_id"] != faction_id:
+        raise NotFound("找不到这个人物")
+    return _user_write(svc, novel_id, refs.make_ref(docs.PERSON, person_id), body.body)
 
 
 # ---- 卷与卷纲 ----
@@ -174,13 +178,13 @@ def get_outline(novel_id: str, volume: str, svc: Svc):
     return {
         "text": text,
         "preview": plan.core_preview(text),
-        "authors": changes.paragraph_authors(svc.root, novel_id, f"outline:{volume}", text),
+        "authors": changes.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
     }
 
 
 @router.put("/novels/{novel_id}/volumes/{volume}/outline")
 def put_outline(novel_id: str, volume: str, body: BodyIn, svc: Svc):
-    return _user_write(svc, novel_id, f"outline:{volume}", body.body)
+    return _user_write(svc, novel_id, refs.outline_ref(volume), body.body)
 
 
 # ---- 故事卡 ----
@@ -196,9 +200,9 @@ def list_cards(novel_id: str, volume: str, svc: Svc):
 @router.post(_CARDS)
 def create_card(novel_id: str, volume: str, body: CardIn, svc: Svc):
     """作者自己写的卡：add_card 只建文件，改动记录要在这里补（新建的撤销就是删除）。"""
-    card_id = plan.new_card_id(svc.root, novel_id, volume=volume)
+    card_id = plan.new_card_id(svc.root, novel_id)
     card = plan.add_card(svc.root, novel_id, card_id, body.position, body.body, source="self", volume=volume)
-    ref = _ref_card(volume, card_id)
+    ref = refs.card_ref(card_id)
     change_id = changes.record_change(svc.root, novel_id, ref, "user", f"新建了 {ref}", None, card["body"])
     return {"id": card_id, "change_id": change_id}
 
@@ -208,7 +212,7 @@ def get_card(novel_id: str, volume: str, card_id: str, svc: Svc):
     card = plan.read_card(svc.root, novel_id, card_id, volume=volume)
     return {
         **overview.card_item(svc.root, novel_id, volume, card),
-        "authors": changes.paragraph_authors(svc.root, novel_id, _ref_card(volume, card_id), card["body"]),
+        "authors": changes.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
         "target_words": (svc.chapter_task or {}).get("target_words"),
         "chapter_plan": plan.chapter_plan(card["body"]),
     }
@@ -221,7 +225,7 @@ def put_card(novel_id: str, volume: str, card_id: str, body: CardIn, svc: Svc):
     card = plan.read_card(svc.root, novel_id, card_id, volume=volume)
     if body.position != card["position"]:
         plan.write_card(svc.root, novel_id, card_id, body.position, card["body"], volume=volume)
-    return _user_write(svc, novel_id, _ref_card(volume, card_id), body.body)
+    return _user_write(svc, novel_id, refs.card_ref(card_id), body.body)
 
 
 @router.delete(_CARDS + "/{card_id}")
@@ -237,9 +241,10 @@ def put_card_status(novel_id: str, volume: str, card_id: str, body: StatusIn, sv
 
 
 @router.post(_CARDS + "/{card_id}/seen")
-def mark_seen(novel_id: str, volume: str, card_id: str, body: SeenIn, svc: Svc):
-    plan.read_card(svc.root, novel_id, card_id, volume=volume)  # 不存在的卡不记
-    state.set_seen(svc.root, novel_id, volume, card_id, body.n)
+def mark_seen(novel_id: str, volume: str, card_id: str, svc: Svc):
+    """把这张卡现在所有写完的章记为看过（不存在的卡 404，不记）。"""
+    done = plan.read_card_chapters(svc.root, novel_id, card_id, include_partial=False, volume=volume)
+    state.set_seen(svc.root, novel_id, card_id, [c["id"] for c in done])
     return {"ok": True}
 
 
@@ -255,21 +260,28 @@ def list_chapters(novel_id: str, volume: str, card_id: str, svc: Svc):
             "authors": changes.paragraph_authors(
                 svc.root,
                 novel_id,
-                _ref_chapter(volume, card_id, c["no"]),
-                plan.chapter_text(c["title"], c["body"], c["partial"]),
+                refs.chapter_ref(c["id"]),
+                plan.chapter_text(c["title"], c["body"]),
             ),
         }
         for c in plan.read_card_chapters(svc.root, novel_id, card_id, volume=volume)
     ]
 
 
-@router.put(_CARDS + "/{card_id}/chapters/{no}")
-def put_chapter(novel_id: str, volume: str, card_id: str, no: int, body: ChapterIn, svc: Svc):
+@router.put(_CARDS + "/{card_id}/chapters/{chapter_id}")
+def put_chapter(novel_id: str, volume: str, card_id: str, chapter_id: str, body: ChapterIn, svc: Svc):
     chapter = next(
-        (c for c in plan.read_card_chapters(svc.root, novel_id, card_id, volume=volume) if c["no"] == no), None
+        (c for c in plan.read_card_chapters(svc.root, novel_id, card_id, volume=volume) if c["id"] == chapter_id), None
     )
     if chapter is None:
-        raise NotFound(f"故事卡 {card_id} 的第 {no} 章")
+        raise NotFound("找不到这一章")
     if chapter["partial"]:  # 手改会把它变成"写完"，先让作者接着写或重写
         raise InvalidInput("这一章还没写完，请先接着写或重写")
-    return _user_write(svc, novel_id, _ref_chapter(volume, card_id, no), plan.chapter_text(body.title, body.body))
+    return _user_write(svc, novel_id, refs.chapter_ref(chapter["id"]), plan.chapter_text(body.title, body.body))
+
+
+@router.delete(_CARDS + "/{card_id}/chapters/{chapter_id}")
+def delete_chapter(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
+    """直接删，不记改动、不能撤销；正在写这张卡时 400。"""
+    svc.delete_chapter(novel_id, volume, card_id, chapter_id)
+    return {"ok": True}

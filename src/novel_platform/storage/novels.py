@@ -3,12 +3,19 @@ import re
 import shutil
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage.files import now, read_text, write_text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import db
+from novel_platform.storage.files import now, read_text, write_text
+from novel_platform.storage.models import Book
+
+_DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
 _ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
 
 
@@ -38,59 +45,66 @@ def write_model_choice(root: Path, provider: str, model: str) -> None:
 def _dir(root: Path, novel_id: str) -> Path:
     """根目录 + id -> 小说目录。id 必须是 32 位小写十六进制：这是唯一的输入校验，挡住 ../ 之类的路径。"""
     if not isinstance(novel_id, str) or not _ID.fullmatch(novel_id):
-        raise InvalidInput(f"非法的 novel_id: {novel_id!r}")
+        raise InvalidInput("格式不对的小说")
     return root / novel_id
 
 
 def novel_dir(root: Path, novel_id: str) -> Path:
-    """检查这本小说存在，并返回目录"""
+    """检查这本小说存在（目录里有 book.db），并返回目录"""
     d = _dir(root, novel_id)
-    if not (d / "novel.json").is_file():
-        raise NotFound(f"小说{novel_id}")
+    if not (d / db.DB_FILE).is_file():
+        raise NotFound("找不到这本小说")
     return d
 
 
+def get_book(s: Session, novel_id: str) -> Book:
+    """库里的书对象；book.db 里没有这一行（库是空的或没初始化）按不存在算。"""
+    row = s.get(Book, novel_id)
+    if row is None:
+        raise NotFound("找不到这本小说")
+    return row
+
+
 def get_meta(root: Path, novel_id: str) -> dict:
-    d = novel_dir(root, novel_id)
-    d = d / "novel.json"
-    try:
-        meta = json.loads(read_text(d))
-    except ValueError as exc:  # JSON 坏了（UnicodeDecodeError 已在 read_text 里转成 InvalidInput）
-        raise InvalidInput(f"novel.json 不是合法的 JSON：{exc}") from exc
-    if not isinstance(meta, dict):
-        raise InvalidInput("novel.json 的内容必须是对象")
-    return {"title": meta.get("title", ""), "created_at": meta.get("created_at", "")}
+    with session(root, novel_id) as s:
+        book = get_book(s, novel_id)
+        return {"title": book.title, "created_at": book.created}
 
 
 def create(root: Path, title: str) -> str:
     root.mkdir(parents=True, exist_ok=True)
     novel_id = uuid.uuid4().hex
-    d = _dir(root, novel_id)
-    d.mkdir()
-    write_text(d / "novel.json", json.dumps({"title": title, "created_at": now()}, ensure_ascii=False))
+    _dir(root, novel_id).mkdir()
+    with db.session(root, novel_id) as s:  # 第一次打开就建出 book.db
+        s.add(Book(id=novel_id, title=title, created=now()))
     return novel_id
 
 
 def rename(root: Path, novel_id: str, title: str) -> None:
-    """只改书名，保留 created_at 和 novel.json 里的其他字段。"""
     title = title.strip()
     if not title:
         raise InvalidInput("书名不能为空")
-    path = novel_dir(root, novel_id) / "novel.json"
-    try:
-        meta = json.loads(read_text(path))
-    except ValueError as exc:
-        raise InvalidInput(f"novel.json 不是合法的 JSON：{exc}") from exc
-    if not isinstance(meta, dict):
-        raise InvalidInput("novel.json 的内容必须是对象")
-    meta["title"] = title
-    write_text(path, json.dumps(meta, ensure_ascii=False))
+    with session(root, novel_id) as s:
+        get_book(s, novel_id).title = title
 
 
 def delete(root: Path, novel_id: str) -> None:
-    """删掉整本小说（设定、正文、规划、断点库）。删除不可恢复，所以路径只来自校验过的 novel_id
-    （32 位十六进制，且目录里有 novel.json），不会误删 root 下别的目录。"""
-    shutil.rmtree(novel_dir(root, novel_id))
+    """删掉整本小说（设定、正文、规划、业务库、断点库）。删除不可恢复，所以路径只来自校验过的 novel_id
+    （32 位十六进制，且目录里有 book.db），不会误删 root 下别的目录。"""
+    d = novel_dir(root, novel_id)
+    db.dispose(root, novel_id)  # Windows 上库连接还开着就删不掉 book.db
+    # 先改名再删：改名是一步，要么成功要么书原样不动；直接 rmtree 中途失败会留下一本缺文件的半坏书
+    doomed = d.with_name(f"{_DELETING}{uuid.uuid4().hex}")
+    d.rename(doomed)
+    shutil.rmtree(doomed, ignore_errors=True)  # 改名之后书已经不在了，清理不干净只是留下一个不被列出的目录
+
+
+@contextmanager
+def session(root: Path, novel_id: str) -> Iterator[Session]:
+    """这本书的库会话（成功提交、异常回滚）；书不存在先报 NotFound。"""
+    novel_dir(root, novel_id)
+    with db.session(root, novel_id) as s:
+        yield s
 
 
 @contextmanager
@@ -107,11 +121,16 @@ def checkpoints(root: Path, novel_id: str):
 def list_all(root: Path) -> list[dict]:
     out = []
     for entry in root.iterdir() if root.is_dir() else []:
-        if not _ID.fullmatch(entry.name):
+        if entry.name.startswith(_DELETING) or not _ID.fullmatch(entry.name):
             continue
         try:
             meta = get_meta(root, entry.name)
-        except (NotFound, InvalidInput, OSError):  # 缺文件、读不了、JSON 坏了或编码错：跳过，不让一个坏目录拖垮整个列表
+        except (
+            NotFound,
+            InvalidInput,
+            OSError,
+            SQLAlchemyError,
+        ):  # 没有库、库打不开或坏了：跳过，不让一个坏目录拖垮整个列表
             continue
         out.append({"novel_id": entry.name, "title": meta["title"], "created_at": meta["created_at"]})
     return sorted(out, key=lambda n: n["created_at"])

@@ -1,7 +1,7 @@
 import { computed } from "vue";
 import Icon from "./Icon.js";
 import { relativeTime } from "../format.js";
-import { groupByCategory, nodePath } from "../nodes.js";
+import { groupByCategory, hideRefs, nodePath, objectRef } from "../nodes.js";
 
 const CIRCUMFERENCE = 351.9; // 2π × 半径 56（画布圆环的 viewBox 132 里半径是 56）
 const SHOWN_CHANGES = 3;
@@ -27,14 +27,14 @@ export default {
 
     const groups = computed(() => groupByCategory(props.world.docs));
 
-    const docHref = (name) => "#" + nodePath(props.novelId, `doc:${name}`);
+    const docHref = (d) => "#" + nodePath(props.novelId, objectRef(d.kind, d.id));
     const worldHref = "#" + nodePath(props.novelId, "world");
 
     const recent = computed(() =>
       props.changes.slice(0, SHOWN_CHANGES).map((c) => ({
         key: c.change_id,
         who: c.who,
-        text: [c.summary, WHO_TEXT[c.who] ?? c.who, relativeTime(c.time)].filter(Boolean).join(" · "),
+        text: [hideRefs(c.summary), WHO_TEXT[c.who] ?? c.who, relativeTime(c.time)].filter(Boolean).join(" · "),
       })),
     );
 
@@ -76,7 +76,7 @@ export default {
             <span class="docs__name">{{ g.name }}</span>
             <span class="docs__count">{{ g.items.length }} 份</span>
           </div>
-          <a v-for="d in g.items" :key="d.name" class="docs__item" :href="docHref(d.name)">
+          <a v-for="d in g.items" :key="d.id" class="docs__item" :href="docHref(d)">
             <span v-if="!d.has_content" class="docs__empty" title="还没有内容"></span>
             <span v-if="!d.has_content" class="sr-only">（还没有内容）</span>
             {{ d.name }}

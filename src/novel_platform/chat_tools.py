@@ -17,10 +17,11 @@ from novel_platform import discussion, templates
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.next_step import ACTIONS
 from novel_platform.parsing import Card
-from novel_platform.storage import changes, plan, refs
+from novel_platform.storage import changes, docs, ids, plan, refs
+from novel_platform.storage.files import file_lock
 
 _RESPONSE = "content_and_artifact"
-_MUST_EXIST = ("card", "chapter", "person")  # 这几种 write_ref 会凭空新建；新建要走 create_node 或写章
+_MUST_EXIST = ("card", "chapter")  # 这两种 write_ref 会凭空新建；新建要走 create_node 或写章
 _DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
 
 
@@ -32,7 +33,7 @@ class ChatToolContext:
     step_ids: frozenset[str]  # 世界观补完的站 id（指导文件里的）
 
 
-def _event(name: str, **data) -> dict:
+def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
     return {"event": name, "data": data}
 
 
@@ -48,7 +49,7 @@ def _confirm_payload(
     if not (text.strip() and primary_label.strip() and action):
         raise InvalidInput("type 是 confirm 时必须给 text、primary_label 和 primary_action")
     if action == "goto" and not target.startswith(f"#/n/{ctx.novel_id}/"):
-        raise InvalidInput(f"goto 的 target 要是页面路由，形如 #/n/{ctx.novel_id}/volume/01")
+        raise InvalidInput(f"goto 的 target 要是页面路由，形如 #/n/{ctx.novel_id}/volume/<卷id>")
     if action == "write_chapter":
         _card_ref(ctx, target)
     if action == "start_worldbuild" and target and target not in ctx.step_ids:
@@ -61,9 +62,21 @@ def _confirm_payload(
 def _card_ref(ctx: ChatToolContext, card: str) -> None:
     """card 必须是已存在的故事卡的 ref。"""
     if refs.parse_ref(card).kind != "card":
-        raise InvalidInput(f"需要故事卡的 ref（card:<卷号>:<编号>）：{card!r}")
+        raise InvalidInput(f"需要故事卡的 ref（card:<卡id>）：{card!r}")
     if not refs.ref_exists(ctx.root, ctx.novel_id, card, ctx.categories):
-        raise NotFound(f"故事卡 {card}")
+        raise NotFound("找不到这张故事卡")
+
+
+def _check_same_people(root: Path, novel_id: str, faction_id: str, new_text: str) -> None:
+    """聊天整份写入派系时，人物名集合必须和库里一致：写入会按名字增删人物，而聊天不删东西，也不借这条路新增。"""
+    old = {p["name"] for p in docs.get_faction(root, novel_id, faction_id)["people"]}
+    new = {p["name"] for p in docs.split_doc(new_text)[1]}
+    if new != old:
+        lost, added = "、".join(sorted(old - new)) or "无", "、".join(sorted(new - old)) or "无"
+        raise InvalidInput(
+            f"聊天不能删除人物，也不能借整份写入新增人物（缺少：{lost}；多出：{added}）："
+            "请把现有全部人物小节原样带上（只改要改的内容）；只想改某个人用 person:<id>；新增人物用 create_node"
+        )
 
 
 def _answer_text(payload: dict, answer) -> str:
@@ -83,12 +96,18 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     root, novel_id, categories = ctx.root, ctx.novel_id, ctx.categories
 
     def failed(what: str, exc: Exception):
-        reason = f"找不到 {exc}" if isinstance(exc, NotFound) else str(exc)
+        # 重试提示只给模型：作者在界面上看不到 id，存储层的文案因此不能带它
+        if isinstance(exc, ids.BadId):
+            reason = f"{exc}：id 应是 {ids.ID_LEN} 位小写字母和数字；请原样复制上下文里括号内的 ref 重试"
+        elif isinstance(exc, NotFound):
+            reason = f"{exc}（格式对，但库里没有这个对象；请原样复制上下文里括号内的 ref 重试）"
+        else:
+            reason = str(exc)
         return f"{what}：{reason}", []
 
     @tool(response_format=_RESPONSE)
     def read_content(ref: str):
-        """读一份内容的全文。ref：doc:名字、outline:卷号、card:卷号:编号、chapter:卷号:编号:章号、person:派系名:人名。"""
+        """读一份内容的全文。ref：doc:设定id、faction:派系id、person:人物id、outline:卷id、card:卡id、chapter:章id。"""
         try:
             return refs.read_ref(root, novel_id, ref, categories), []
         except (InvalidInput, NotFound) as exc:
@@ -101,17 +120,20 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         try:
             kind = refs.parse_ref(ref).kind
             if kind in _MUST_EXIST and not refs.ref_exists(root, novel_id, ref, categories):
-                raise NotFound(ref)
+                raise NotFound("找不到这份内容")
             if kind == "chapter":
-                if plan.parse_chapter_text(refs.read_ref(root, novel_id, ref, categories))[2]:
+                if plan.read_chapter(root, novel_id, refs.parse_ref(ref).parts[0])["partial"]:
                     raise InvalidInput("这一章还没写完，请用 start_write_chapter 让作者去写章页接着写")
-                _, body, partial = plan.parse_chapter_text(new_text)
-                if partial:
-                    raise InvalidInput("new_text 不能带“未写完”的文件头")
+                _, body = plan.parse_chapter_text(new_text)
                 if not body.strip():
                     raise InvalidInput("new_text 去掉标题行后正文是空的，章不能改成空")
+            if kind == "doc" and not new_text.strip():
+                raise InvalidInput("设定不能被聊天改成空文本；要改请给出完整的新全文")
             summary = summary.strip() or f"修改了 {ref}"
-            change_id = changes.apply_write(root, novel_id, ref, new_text, "ai", categories, summary=summary)
+            with file_lock:  # 人物名检查和写入之间不能插进别的写入，否则检查就白做了
+                if kind == "faction":
+                    _check_same_people(root, novel_id, refs.parse_ref(ref).parts[0], new_text)
+                change_id = changes.apply_write(root, novel_id, ref, new_text, "ai", categories, summary=summary)
         except (InvalidInput, NotFound) as exc:
             return failed(f"没改成 {ref}", exc)
         return f"已改：{summary}", [_event("changed", change_id=change_id, ref=ref, summary=summary)]
@@ -126,15 +148,20 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         first_doc_text: str = "",
     ):
         """按模板新建设定（doc）、派系（faction）、人物（person）或设定大类（category）。
-        parent_ref：建设定或派系时填它所在的类别名（如 世界设定、角色设计）；建人物时填派系的 ref（doc:派系名）；建大类时留空。
+        parent_ref：建设定或派系时填它所在的类别名（如 世界设定、角色设计）；建人物时填派系的 ref（faction:派系id）；建大类时留空。
         建大类时 name 是类别名，并同时用 first_doc_name、first_doc_text 给出第一份设定。"""
         first_doc = {"name": first_doc_name, "text": first_doc_text} if first_doc_name.strip() else None
         try:
-            parent = (
-                refs.parse_ref(parent_ref).parts[0] if parent_ref.startswith("doc:") else parent_ref.strip() or None
-            )
             made = templates.create_node(
-                root, novel_id, template_id, parent, name, content, categories, "ai", first_doc=first_doc
+                root,
+                novel_id,
+                template_id,
+                parent_ref.strip() or None,
+                name,
+                content,
+                categories,
+                "ai",
+                first_doc=first_doc,
             )
         except (InvalidInput, NotFound) as exc:
             return failed("没建成", exc)
@@ -169,7 +196,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     @tool(response_format=_RESPONSE)
     def start_write_chapter(card: str, idea: str = ""):
         """让作者去写某张故事卡的下一章：只把作者带到写章页，章由写章环节写，不在聊天里写。
-        card 是故事卡的 ref（card:卷号:编号）；idea 是作者对这一章的要求，没有就留空。"""
+        card 是故事卡的 ref（card:卡id）；idea 是作者对这一章的要求，没有就留空。"""
         try:
             _card_ref(ctx, card)
         except (InvalidInput, NotFound) as exc:

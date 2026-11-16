@@ -11,16 +11,17 @@ let pendingStop = Promise.resolve();
 
 // 一次流式写章的状态机：准备中 → 写作中 →（写完 / 中断 / 出错）。页面只读 state、调 start / stop。
 // where() 返回开始写章时的 {novelId, vol, card}；handlers：
-//   began({mode, no})        一开始调用（不论后端接不接受），页面据此换地址；
-//   started({no})            收到后端的 start，章号定了；
-//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', no, mode, message?, next?, summary?, changeId?, retry?}
+//   began({mode, chapterId})        一开始调用（不论后端接不接受），页面据此换地址；
+//   started({chapterId, position})  收到后端的 start，新章的 id 和第几章定了；
+//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, message?, next?, summary?, changeId?, retry?}
 //                            页面在这里重新取数据；ended 返回之前 state 还保持原样，所以页面不会闪空。
 // 流结束后 state.phase 回到 idle：写出来的章从此以后由页面的数据负责显示。
 export function useWriteSession(where, handlers) {
   const state = reactive({
     phase: "idle", // idle | prepare | writing
     mode: "",
-    no: null,
+    chapterId: null, // 新章要等后端的 start 事件才有
+    position: null, // 第几章（给人看）
     title: "",
     text: "", // 到目前为止的正文（续写时包含已有的部分）
     target: null,
@@ -46,17 +47,17 @@ export function useWriteSession(where, handlers) {
     ticker = stopTimer = null;
   }
 
-  // seed：续写时已有的 {title, body}，正文接在它后面
-  async function start({ mode, no = null, idea = "", seed = null }) {
+  // chapterId、position：continue / rewrite 要写的那一章；seed：续写时已有的 {title, body}，正文接在它后面
+  async function start({ mode, chapterId = null, position = null, idea = "", seed = null }) {
     if (active.value) return;
     const mine = ++epoch;
     at = where();
     Object.assign(state, {
-      phase: "prepare", mode, no, title: seed?.title ?? "", text: seed?.body ?? "", target: null, steps: [], stepIndex: 0, error: null,
+      phase: "prepare", mode, chapterId, position, title: seed?.title ?? "", text: seed?.body ?? "", target: null, steps: [], stepIndex: 0, error: null,
     });
     stopping = false;
     controller = new AbortController();
-    handlers.began?.({ mode, no });
+    handlers.began?.({ mode, chapterId });
     await pendingStop;
     if (mine !== epoch) return; // 等停止落地期间页面离开了
 
@@ -69,20 +70,20 @@ export function useWriteSession(where, handlers) {
         }, PREPARE_TICK);
       } else if (event === "start") {
         clearInterval(ticker);
-        Object.assign(state, { phase: "writing", no: data.no, target: data.target_words });
-        handlers.started?.({ no: data.no });
+        Object.assign(state, { phase: "writing", chapterId: data.chapter_id, position: data.position, target: data.target_words });
+        handlers.started?.({ chapterId: data.chapter_id, position: data.position });
       } else if (event === "title") state.title = data.text;
       else if (event === "token") state.text += data.text;
       else if (event === "summary") end = { ...end, summary: data.text };
-      else if (event === "done") end = { ...end, kind: "done", no: data.no, next: data.next, changeId: data.change_id };
-      else if (event === "stopped") end = { ...end, kind: "stopped", no: data.no };
-      else if (event === "error") end = { ...end, kind: "error", no: data.no, message: data.message, chars: data.chars };
+      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, next: data.next, changeId: data.change_id };
+      else if (event === "stopped") end = { ...end, kind: "stopped", chapterId: data.chapter_id, position: data.position };
+      else if (event === "error") end = { ...end, kind: "error", chapterId: data.chapter_id, position: data.position, message: data.message, chars: data.chars };
     };
 
     try {
       // 等停止落地期间点了停止：不再发起（已经 abort 的 signal 不会让 fetchEventSource 取消请求）
       if (!controller.signal.aborted) {
-        await streamPost(chaptersUrl() + "/write", { mode, no: no ?? undefined, idea: idea || undefined }, { onEvent, signal: controller.signal });
+        await streamPost(chaptersUrl() + "/write", { mode, chapter_id: chapterId ?? undefined, idea: idea || undefined }, { onEvent, signal: controller.signal });
       }
     } catch (e) {
       // 开流前被拒绝（卡已完成、章不存在）是 ApiError，带后端的中文说明；其余是连接断了
@@ -95,7 +96,7 @@ export function useWriteSession(where, handlers) {
 
     // 流没发结束事件就断了：自己点的停止算停止，否则是连接断了
     end = end?.kind ? end : { ...end, kind: stopping ? "stopped" : "error", message: "连接中断了，已写的部分保留着" };
-    const result = { ...end, no: end.no ?? state.no, mode, retry: retryOf(end, { mode, no, idea }) };
+    const result = { ...end, chapterId: end.chapterId ?? state.chapterId, position: end.position ?? state.position, mode, retry: retryOf(end, { mode, chapterId, idea }) };
     state.error = result.kind === "error" ? { message: result.message, retry: result.retry } : null;
     try {
       if (stopping) await pendingStop; // 页面重新取数据前先等后端存好盘
@@ -108,8 +109,8 @@ export function useWriteSession(where, handlers) {
   // 出错后"重试"要做什么：已经有半章存着就接着写，否则原样再来一次
   function retryOf(end, original) {
     if (end.kind !== "error") return null;
-    const hasPartial = (end.chars ?? (state.text.trim() ? 1 : 0)) > 0 && state.no != null;
-    return hasPartial ? { mode: "continue", no: state.no } : original;
+    const hasPartial = (end.chars ?? (state.text.trim() ? 1 : 0)) > 0 && state.chapterId != null;
+    return hasPartial ? { mode: "continue", chapterId: state.chapterId } : original;
   }
 
   // 点"停止"：先让后端停（它存好盘才发 stopped，结果以那个事件为准）；久等不到就直接断开。

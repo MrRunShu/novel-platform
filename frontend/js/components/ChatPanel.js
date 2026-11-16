@@ -9,7 +9,7 @@ import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
 
 // 与 AI 聊：对话区 + 输入区。对话本身的逻辑在 chatSession.js，这里只管画出来和滚动。
-// scope 决定是哪个对话（world、volume:<卷号>、card:<卷号>:<编号>）；modifier 是当前页面的对象，随消息一起发。
+// scope 决定是哪个对话（world、volume:<卷 id>、card:<卡 id>）；modifier 是当前页面的对象，随消息一起发。
 // flow 为真时，这个对话里还有一条补完流程（scope 同名）：steps 是它的站 [{id,title,done}]，autoStart 为真时（新书第一次进来）自动开始。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {

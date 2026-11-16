@@ -1,6 +1,6 @@
 # 网文自动生成平台
 
-AI 辅助的中文网文写作工具，个人自用。每本小说一个独立目录：书名、按类别存放的设定（含派系和人物）、分卷的卷纲和故事卡、故事卡下的章。围绕一张张故事卡，一章一章流式生成；也可以在页面里和 AI 聊，让它改内容、新建节点、带着走世界观补完。
+AI 辅助的中文网文写作工具，个人自用。每本小说一个独立目录和一个 SQLite 库：书名、按类别存放的设定（含派系和人物）、分卷的卷纲和故事卡、故事卡下的章。围绕一张张故事卡，一章一章流式生成；也可以在页面里和 AI 聊，让它改内容、新建节点、带着走世界观补完。
 
 术语见 [CONTEXT.md](CONTEXT.md)。
 
@@ -44,7 +44,7 @@ src/novel_platform/
   write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
   chat.py           聊天 agent 与 ChatManager（进程内记忆）
   chat_tools.py     聊天 agent 的工具：读改内容、按模板建节点、问作者、启动写章和补完
-  scope.py          scope（world / volume:<NN> / card:<NN>:<编号>）的解析
+  scope.py          scope（world / volume:<卷id> / card:<卡id>）的解析
   templates.py      节点模板表与按模板创建节点，校验在一处
   context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
   parsing.py        解析模型回复，验收指导文件
@@ -54,15 +54,19 @@ src/novel_platform/
   next_step.py      下一步该做什么：用规则算，不调模型
   config.py         读 .env 与环境变量
   errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
-  storage/          所有文件访问都在这里，别的模块不碰路径
+  storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
-    novels.py         小说目录的增删改查、断点库、页面选的模型
-    docs.py           设定（按类别文件夹存）、派系与人物的拆分合并
-    plan.py           卷、卷纲、故事卡、章
+    db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级（_UPGRADES）
+    models.py         book.db 的表（SQLAlchemy ORM）
+    ids.py            12 位对象 id 的生成与形状校验、引用字符串 类型:id
+    novels.py         小说目录与书对象的增删改查、库会话、断点库、页面选的模型
+    docs.py           设定、派系、人物，派系整份文本与结构的互转
+    plan.py           卷、卷纲、故事卡、章（章正文在 chapters/<章id>.md）
     refs.py           内容引用（ref）的解析，按种类读、写、删
+    marks.py          作者标记表的存取
     changes.py        写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
     undo.py           进程内撤销仓库
-    state.py          state.json 与 用量.jsonl
+    state.py          书的进度（世界观补完、上次位置）、看过的章、用量.jsonl
   prompts/          提示词和指导文件
     worldbuild_guide.json  设定清单（名字、类别、写什么）和世界观补完的步骤、固定问题
     plan_guide.json        卷纲、故事卡的指导
@@ -77,7 +81,7 @@ frontend/
     components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡、写章页脚等通用组件
     stores/         novel.js（当前书的数据）、chat.js
     chatSession.js、flowSession.js、writeSession.js   一个对话、一次流程、一次流式写章的状态
-    其余小模块：nodes、people、markdown、position、format、cardFilter、chapterInfo、autogrow、clipboard
+    其余小模块：nodes（节点页和各处的路由、ref）、cardVolume（卡 id 查所在卷）、people、markdown、position、format、cardFilter、chapterInfo、chapterPage、navigation、autogrow、clipboard、uiScale
 tests/              pytest，全部用假模型
 ```
 
@@ -86,20 +90,24 @@ tests/              pytest，全部用假模型
 `DATA_DIR`（默认 `data/novels`）下每本小说一个目录 `<id>/`，id 是 32 位小写十六进制：
 
 ```
-novel.json                          书名、创建时间
-设定/<类别>/<名字>.md                 文件夹=类别，文件=一份设定；派系也是一份设定（在“角色设计”下）
-规划/卷NN/卷名.txt                    卷名（可无）
-规划/卷NN/卷纲.md
-规划/卷NN/故事卡/<编号>.md             故事卡（位置、状态、来源写在文件开头）
-规划/卷NN/故事卡/<编号>/NNNN.md       这张卡下的章，NNNN 是本卡第几章，第一行是 “# 标题”
-state.json                          进度、上次位置、各卡已看章数
+book.db                             SQLite（SQLAlchemy ORM），作品内容都在这里：
+                                      books（书名、创建时间、世界观补完进度、上次位置）
+                                      volumes（含卷纲）、cards（含卡纲、建议位置、状态、来源）
+                                      chapters（元数据：所属卡、顺序、partial/done、来源）
+                                      docs（设定）、factions（含介绍）、people
+                                      author_marks（每段是 ai 还是 user 写的）、seen_chapters（卡页看过的章）
+                                      schema_info（结构版本号，升级见 storage/db.py 的 _UPGRADES）
+chapters/<章id>.md                  章正文，第一行是 “# 标题”（重写时另存 <章id>.md.bak）
+checkpoints.db                      流程暂停时的断点，不是作品内容
 改动记录.jsonl                       谁改了什么（撤销仓库在进程内，重启后撤销不了）
 用量.jsonl                           每次模型调用的 token 数，带“块”名
-作者标记.json                        每段内容是 ai 还是 user 写的
-checkpoints.db                      流程暂停时的断点，不是作品内容
 ```
 
+卷、故事卡、章、设定、派系、人物各有 12 位小写字母数字的随机 id（`storage/ids.py` 的 `ID_LEN`），全书唯一、不变；界面不显示，网址和引用里用。“第 N 卷”“第 N 章”是顺序算出来的，不存。引用统一写成 `类型:id`：`doc:`、`faction:`、`person:`、`outline:<卷id>`、`card:`、`chapter:`（解析在 `storage/refs.py`）。
+
 数据目录根下另有 `settings.json`，记页面选的模型。聊天记忆只在进程内，不落盘。
+
+旧格式（`novel.json`、`state.json`、`作者标记.json`、`设定/`、`规划/` 目录）新代码不读。三本旧书已经一次性迁入 `book.db`，旧文件保留在原目录作备份；迁移前的整体备份在 `data/_backup_20261116_premigrate/`（`data/` 被 git 忽略）。迁移脚本不在仓库里。
 
 ## 测试与格式化
 
@@ -112,28 +120,30 @@ ruff format
 
 ## API 概览
 
-都在 `/api` 下；`{id}` 是小说 id，`{vol}` 是两位卷号。错误体是 `{error: 异常类名, detail}`。
+都在 `/api` 下；`{id}` 是小说 id（32 位十六进制），`{volume}`、`{card_id}`、`{chapter_id}`、`{doc_id}` 等是 12 位对象 id。错误体是 `{error: 异常类名, detail}`。
 
 **api_books.py**
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`） |
+| `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`，自带第 1 卷） |
 | `GET/PUT/DELETE /novels/{id}` | 读元数据；改书名；删除 |
-| `GET /novels/{id}/docs` | 读全部设定（含是否有内容、每段作者） |
-| `PUT /novels/{id}/docs/{name}` | 写一份设定（`{body}`） |
-| `POST /novels/{id}/factions` | 新增派系 |
-| `POST /novels/{id}/docs/{name}/people` | 在某派系下新增人物 |
-| `PUT /novels/{id}/docs/{name}/people/{person}` | 写一个人物（须已存在） |
-| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷 |
-| `PUT /novels/{id}/volumes/{vol}` | 改卷名 |
-| `GET/PUT /novels/{id}/volumes/{vol}/outline` | 读写卷纲 |
-| `GET/POST /novels/{id}/volumes/{vol}/cards` | 故事卡列表；新建 |
-| `GET/PUT/DELETE .../cards/{card_id}` | 读、写、删一张卡（删卡连带删它下面的章） |
+| `GET /novels/{id}/docs` | 设定和派系的列表，每项带 `id`、`kind`（doc / faction）、`name`、`category`、`text`、`has_content`、每段作者 `authors`；派系多带结构化的 `people`（`id`、`name`、`tags`、`body`），其 `text` 是介绍加人物小节的整段 Markdown |
+| `PUT /novels/{id}/docs/{doc_id}` | 整份写一份设定或派系（`{body}`；人物 id 不行；派系的整份文本不能为空） |
+| `PUT /novels/{id}/docs/{faction_id}/intro` | 只改派系介绍（`{body}`，可为空），人物不动 |
+| `POST /novels/{id}/factions` | 新增派系（`{name, intro}`），返回 `{ref, change_id, id}` |
+| `POST /novels/{id}/docs/{faction_id}/people` | 在某派系下新增人物（`{name, body}`），返回 `{ref, change_id, id}` |
+| `PUT /novels/{id}/docs/{faction_id}/people/{person_id}` | 写一个人物（须已存在，不能改名） |
+| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷，返回 `{id}` |
+| `PUT /novels/{id}/volumes/{volume}` | 改卷名（空串清除） |
+| `GET/PUT /novels/{id}/volumes/{volume}/outline` | 读写卷纲 |
+| `GET/POST .../volumes/{volume}/cards` | 故事卡列表；新建（`{position, body}`），返回 `{id, change_id}` |
+| `GET/PUT/DELETE .../cards/{card_id}` | 读、写、删一张卡（删卡连带删它下面的章，不能撤销；读带 `target_words`、`chapter_plan`） |
 | `PUT .../cards/{card_id}/status` | 改状态（施工中 / 已完成） |
-| `POST .../cards/{card_id}/seen` | 记作者已看到第几章 |
-| `GET .../cards/{card_id}/chapters` | 这张卡下全部章 |
-| `PUT .../cards/{card_id}/chapters/{no}` | 手改一章 |
+| `POST .../cards/{card_id}/seen` | 把这张卡现在所有写完的章记为看过 |
+| `GET .../cards/{card_id}/chapters` | 这张卡下全部章（带 `id`、顺序、`partial`、作者） |
+| `PUT .../cards/{card_id}/chapters/{chapter_id}` | 手改一章（没写完的章不能改） |
+| `DELETE .../cards/{card_id}/chapters/{chapter_id}` | 删一章，直接删、不能撤销；这张卡正在写章时 400 |
 
 **api_meta.py**
 
@@ -141,7 +151,7 @@ ruff format
 |---|---|
 | `GET /novels/{id}/overview` | 总览：进度、最近改动、用量、下一步确认卡 |
 | `PUT /novels/{id}/last-position` | 记“上次停在”哪个页面 |
-| `POST /novels/{id}/undo/{change_id}` | 撤销一次改动（仅本次进程内有效） |
+| `POST /novels/{id}/undo/{change_id}` | 撤销一次改动（仅本次进程内有效；change_id 是 12 位十六进制） |
 | `GET /templates` | 节点模板表 |
 | `GET/PUT /model` | 读、选模型提供方和型号 |
 
@@ -149,7 +159,7 @@ ruff format
 
 | 方法与路径 | 说明 |
 |---|---|
-| `POST /start` | 开始流程：`{scope, queue, idea, skip_questions}`，scope 是 `world` 或 `volume:<NN>`，queue 是依次要做的任务 id |
+| `POST /start` | 开始流程：`{scope, queue, idea, skip_questions}`，scope 是 `world` 或 `volume:<卷id>`，queue 是依次要做的任务 id |
 | `GET /pending?scope=` | 读当前暂停 |
 | `POST /reply?scope=` | 回复暂停：answer / skip / rest_auto / back_round / discard / retry |
 
@@ -159,8 +169,22 @@ ruff format
 
 | 方法与路径 | 说明 |
 |---|---|
-| `POST /novels/{id}/volumes/{vol}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, no?, idea}` |
+| `POST /novels/{id}/volumes/{volume}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, chapter_id?, idea}`；continue、rewrite 要带 `chapter_id` |
 | `POST .../chapters/stop` | 停止这张卡正在写的章 |
-| `POST /novels/{id}/chat/{scope}` | 聊天发话：`{text, quote?, modifier?}`，SSE 事件流 |
+| `POST /novels/{id}/chat/{scope}` | 聊天发话：`{text, quote?, modifier?}`，SSE 事件流；scope 是 `world`、`volume:<卷id>` 或 `card:<卡id>` |
 | `POST /novels/{id}/chat/{scope}/answer` | 回答聊天里等着的问题卡或确认卡 |
 | `GET /novels/{id}/chat/{scope}` | 读聊天历史（进程内，重启清空） |
+
+## 聊天 agent
+
+六个工具：`read_content`、`edit_content`、`create_node`、`ask_user`、`start_write_chapter`、`start_worldbuild`。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西；整份改派系时人物集合必须不变。事件：`token`、`changed`、`node_created {ref, id, name, change_id, kind, category?}`、`open_write`、`open_world`、`card`、`done`、`error`。
+
+## 前端的 id 约定
+
+界面不显示任何 id。`js/nodes.js` 管节点页的 ref（`world`、`doc:<id>`、`faction:<id>`、`person:<id>`，前端另有 `category:<类别名>`）和各处路由，`hideRefs` 把后端改动说明里的 ref 换成对象种类的名称；聊天事件和确认卡只给卡 id，而卡页路由要卷 id，由 `js/cardVolume.js` 的 `findCardVolume` 查（扫各卷的卡并缓存）。
+
+## 已知限制
+
+- RAG 下一轮做；“接入正文”和全书章号下一轮做。
+- 没有删卷。
+- DeepSeek 流式调用的 token 用量没有验证过。

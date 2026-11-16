@@ -1,95 +1,126 @@
+import logging
 import re
-import secrets
-import shutil
-import string
-from datetime import date
 from pathlib import Path
 
-import frontmatter
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage.files import file_lock, now, read_text, write_text
-from novel_platform.storage.novels import novel_dir
+from novel_platform.storage import ids, marks, novels
+from novel_platform.storage.files import now, read_text, write_text
+from novel_platform.storage.files import stamp as _stamp
+from novel_platform.storage.models import Card, Chapter, Volume
 
-# ---- 规划：规划/卷NN/ 下一份卷纲 + 每张故事卡一个 md，卡下的章放在同名文件夹 ----
+# ---- 规划：卷、故事卡、章的记录在 book.db（卷纲、卡纲是字段），只有章的正文是 chapters/<章id>.md ----
+# 对外一律是字典，不把 ORM 对象交给上层；顺序号 position 在同一事务里重排，保持 1..n 连续。
 
-POSITIONS = ("开头", "卷中部", "卷末尾")
-STATUSES = ("施工中", "已完成")  # 默认是第一个，只有第二个才写进文件
-SOURCES = ("self", "ai", "auto")  # 卡是作者自己写的、AI 起草的、还是摆烂时自动生成的；默认第一个
-PARTIAL = "未写完"  # 章文件头 status 的取值：流式写到一半存下来的半成品
-DEFAULT_VOLUME = "01"  # 新书默认有这一卷，目录在第一次写入时才建
-_VOLUME_ID = r"0[1-9]|[1-9][0-9]"  # 01~99；不用 \d：它会放过全角数字
-_VOLUME_ID_RE = re.compile(_VOLUME_ID)
-_VOLUME_DIR = re.compile(f"卷({_VOLUME_ID})")
+log = logging.getLogger(__name__)
+
+POSITIONS = ("开头", "卷中部", "卷末尾")  # 卡的建议位置，库里的字段叫 slot；对外字典里仍叫 position
+STATUSES = ("施工中", "已完成")  # 默认是第一个
+SOURCES = ("self", "ai", "auto")  # 卡或章是作者自己写的、AI 起草的、还是摆烂时自动生成的；默认第一个
+CHAPTER_STATUSES = ("partial", "done")  # partial：流式写到一半存下来的半成品
+PARTIAL, DONE = CHAPTER_STATUSES
 _VOLUME_NAME_MAX = 30
 _PREVIEW_MAX = 120
-_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_CARD_ID = re.compile(r"[0-9a-z]{3,8}")  # 挡住 ../ 之类路径；编号只是名字，不代表顺序
-_CARD_ID_CHARS = string.ascii_lowercase + string.digits
+_CHAPTERS_DIR = "chapters"
 
 
-def check_volume(volume) -> None:
-    if not isinstance(volume, str) or not _VOLUME_ID_RE.fullmatch(volume):
-        raise InvalidInput(f"非法的卷号: {volume!r}")
+# ---- id 与对象的存在检查 ----
 
 
-def _volume_path(root: Path, novel_id: str, volume: str) -> Path:
-    """卷号到目录名"卷NN"的转换只在这里做；不要求目录存在。"""
-    check_volume(volume)
-    return novel_dir(root, novel_id) / "规划" / f"卷{volume}"
+def check_volume_id(volume) -> None:
+    """只查形状；卷在不在用 read_volume 查。"""
+    ids.check_id(volume, "卷")
 
 
-def plan_dir(root: Path, novel_id: str, volume: str = DEFAULT_VOLUME) -> Path:
-    """卷目录。只认已存在的卷（create_volume 建出来的）和默认卷：卷号随便写不能凭空长出目录。"""
-    d = _volume_path(root, novel_id, volume)
-    if volume != DEFAULT_VOLUME and not d.is_dir():
-        raise NotFound(f"卷{volume}")
-    return d
+def check_card_id(card_id) -> None:
+    ids.check_id(card_id, "故事卡")
 
 
-def outline_path(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> Path:
-    return plan_dir(root, novel_id, volume) / "卷纲.md"
+def check_chapter_id(chapter_id) -> None:
+    ids.check_id(chapter_id, "章")
 
 
-def _cards_dir(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> Path:
-    return plan_dir(root, novel_id, volume) / "故事卡"
+def _volume(s: Session, volume: str) -> Volume:
+    check_volume_id(volume)
+    row = s.get(Volume, volume)
+    if row is None:
+        raise NotFound("找不到这一卷")
+    return row
 
 
-# ---- 卷：规划/卷NN/ 一个目录一卷，卷名放在卷名.txt ----
+def _card(s: Session, card_id: str, volume: str) -> Card:
+    """卡必须在这一卷里：卡 id 全书唯一，但接口路径带着卷，对不上就是找不到。"""
+    check_volume_id(volume)
+    check_card_id(card_id)
+    row = s.get(Card, card_id)
+    if row is None or row.volume_id != volume:
+        raise NotFound("找不到这张故事卡")
+    return row
 
 
-def read_volume_name(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> str:
-    path = plan_dir(root, novel_id, volume) / "卷名.txt"
-    return read_text(path).strip() if path.is_file() else ""
+def _chapter_of(s: Session, card_id: str, chapter_id: str) -> Chapter:
+    check_chapter_id(chapter_id)
+    row = s.get(Chapter, chapter_id)
+    if row is None or row.card_id != card_id:
+        raise NotFound("找不到这一章")
+    return row
+
+
+def _renumber(rows: list) -> None:
+    for position, row in enumerate(rows, 1):
+        if row.position != position:
+            row.position = position
+
+
+def _today() -> str:
+    return now()[:10]
+
+
+# ---- 卷 ----
+
+
+def _volume_dict(v: Volume) -> dict:
+    return {"id": v.id, "name": v.name, "position": v.position}
 
 
 def list_volumes(root: Path, novel_id: str) -> list[dict]:
-    """按卷号升序。至少有卷 01：新书默认有一卷，只是目录要等第一次写入才建。"""
-    d = novel_dir(root, novel_id) / "规划"
-    ids = {DEFAULT_VOLUME}
-    if d.is_dir():
-        ids |= {m.group(1) for p in d.iterdir() if p.is_dir() and (m := _VOLUME_DIR.fullmatch(p.name))}
-    return [{"id": i, "name": read_volume_name(root, novel_id, volume=i)} for i in sorted(ids)]
+    """[{id, name, position}]，position 从 1 起，界面用它算"第几卷"。"""
+    with novels.session(root, novel_id) as s:
+        return [_volume_dict(v) for v in s.scalars(select(Volume).order_by(Volume.position))]
+
+
+def read_volume(root: Path, novel_id: str, volume: str) -> dict:
+    """查卷在不在（形状不对 InvalidInput，不存在 NotFound），返回 {id, name, position}。"""
+    with novels.session(root, novel_id) as s:
+        return _volume_dict(_volume(s, volume))
+
+
+def first_volume(root: Path, novel_id: str) -> str:
+    with novels.session(root, novel_id) as s:
+        row = s.scalars(select(Volume).order_by(Volume.position).limit(1)).first()
+        if row is None:
+            raise NotFound("找不到卷")
+        return row.id
 
 
 def create_volume(root: Path, novel_id: str) -> str:
-    """建下一卷并返回卷号。持锁取号；目录已被别处抢先建出来（FileExistsError）就重新取下一个号。"""
-    with file_lock:
-        while True:
-            n = int(list_volumes(root, novel_id)[-1]["id"]) + 1
-            if n > 99:
-                raise InvalidInput("卷数已达上限 99")
-            volume = f"{n:02d}"
-            try:
-                _volume_path(root, novel_id, volume).mkdir(parents=True)
-            except FileExistsError:
-                continue
-            return volume
+    """建下一卷（排在最后）并返回卷 id。"""
+    with novels.session(root, novel_id) as s:
+        count = s.scalar(select(func.count()).select_from(Volume))
+        row = Volume(id=ids.new_id(s), position=count + 1, created=_today())
+        s.add(row)
+        return row.id
 
 
-def set_volume_name(root: Path, novel_id: str, name: str, *, volume: str = DEFAULT_VOLUME) -> None:
+def read_volume_name(root: Path, novel_id: str, *, volume: str) -> str:
+    return read_volume(root, novel_id, volume)["name"]
+
+
+def set_volume_name(root: Path, novel_id: str, name: str, *, volume: str) -> None:
     """空串表示清除卷名。"""
-    d = plan_dir(root, novel_id, volume)
+    check_volume_id(volume)
     if not isinstance(name, str):
         raise InvalidInput("卷名必须是文字")
     name = name.strip()
@@ -97,47 +128,29 @@ def set_volume_name(root: Path, novel_id: str, name: str, *, volume: str = DEFAU
         raise InvalidInput("卷名不能换行")
     if len(name) > _VOLUME_NAME_MAX:
         raise InvalidInput(f"卷名最长 {_VOLUME_NAME_MAX} 字")
-    path = d / "卷名.txt"
-    if not name:
-        path.unlink(missing_ok=True)
-        return
-    d.mkdir(parents=True, exist_ok=True)
-    write_text(path, name + "\n")
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume).name = name
 
 
-# ---- 故事卡 ----
+def read_outline(root: Path, novel_id: str, *, volume: str) -> str:
+    with novels.session(root, novel_id) as s:
+        return _volume(s, volume).outline
 
 
-def check_card_id(card_id) -> None:
-    if not isinstance(card_id, str) or not _CARD_ID.fullmatch(card_id):
-        raise InvalidInput(f"非法的 card_id: {card_id!r}")
+def write_outline(root: Path, novel_id: str, text: str, *, volume: str) -> None:
+    if not isinstance(text, str) or not text.strip():
+        raise InvalidInput("卷纲不能为空")
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume).outline = text
 
 
-def _card_path(root: Path, novel_id: str, card_id: str, volume: str = DEFAULT_VOLUME) -> Path:
-    check_card_id(card_id)
-    return _cards_dir(root, novel_id, volume=volume) / f"{card_id}.md"
+def delete_outline(root: Path, novel_id: str, *, volume: str) -> None:
+    """只用来撤销"第一次创建的卷纲"；本来就没有不算错。"""
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume).outline = ""
 
 
-def _check_card_fields(card_id: str, position: str, body: str) -> str:
-    """校验故事卡的各字段，返回去掉首尾空白的正文。"""
-    check_card_id(card_id)
-    if position != "" and position not in POSITIONS:
-        raise InvalidInput(f"非法的位置: {position!r}")
-    if not isinstance(body, str) or not body.strip():
-        raise InvalidInput("故事卡内容不能为空")
-    return body.strip()
-
-
-def _card_text(position: str, body: str, status: str = STATUSES[0], source: str = SOURCES[0], created: str = "") -> str:
-    meta = {}
-    if position:
-        meta["position"] = position
-    if status != STATUSES[0]:  # 默认状态不落盘，卡文件保持简洁
-        meta["status"] = status
-    meta["source"] = source
-    if created:
-        meta["created"] = created
-    return frontmatter.dumps(frontmatter.Post(body, **meta)) + "\n"
+# ---- 纯函数：卡正文的解析 ----
 
 
 def card_title(body: str) -> str:
@@ -183,80 +196,61 @@ def chapter_plan(body: str) -> list[str]:
     return out
 
 
-def _is_date(text: str) -> bool:
-    if not _DATE.fullmatch(text):
-        return False
-    try:
-        date.fromisoformat(text)
-    except ValueError:
-        return False
-    return True
+# ---- 故事卡 ----
 
 
-def _card_dict(card_id: str, position: str, body: str, status: str, source: str, created: str) -> dict:
+def _check_card_fields(card_id: str, position: str, body: str) -> str:
+    """校验故事卡的各字段，返回去掉首尾空白的正文。"""
+    check_card_id(card_id)
+    if position != "" and position not in POSITIONS:
+        raise InvalidInput(f"非法的位置: {position!r}")
+    if not isinstance(body, str) or not body.strip():
+        raise InvalidInput("故事卡内容不能为空")
+    return body.strip()
+
+
+def _card_dict(c: Card) -> dict:
     return {
-        "id": card_id,
-        "position": position,
-        "title": card_title(body),
-        "body": body,
-        "status": status,
-        "source": source,
-        "created": created,
-        "preview": core_preview(body),
+        "id": c.id,
+        "position": c.slot,
+        "status": c.status,
+        "source": c.source,
+        "created": c.created,
+        "title": card_title(c.body),
+        "body": c.body,
+        "preview": core_preview(c.body),
     }
 
 
-def _parse_card(card_id: str, text: str) -> dict:
-    """用户可能手改过文件：front matter 坏了就整个文件当正文，位置缺失或不认识当未指定，状态缺失或不认识当施工中，
-    来源缺失或不认识当 self，创建日期缺失或不是 YYYY-MM-DD 当空。"""
-    try:
-        post = frontmatter.loads(text)
-        body, meta = post.content, post.metadata
-        if not isinstance(meta, dict):
-            raise ValueError
-    except Exception:
-        body, meta = text, {}
-    position = meta.get("position")
-    if position not in POSITIONS:
-        position = ""
-    status = meta.get("status")
-    if status not in STATUSES:
-        status = STATUSES[0]
-    source = meta.get("source")
-    if source not in SOURCES:
-        source = SOURCES[0]
-    created = meta.get("created")
-    if isinstance(created, date):  # YAML 会把未加引号的日期读成 date
-        created = created.isoformat()
-    if not isinstance(created, str) or not _is_date(created):
-        created = ""
-    return _card_dict(card_id, position, body.strip(), status, source, created)
+_SLOT_RANK = {slot: n for n, slot in enumerate(POSITIONS)}
 
 
-def read_outline(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> str:
-    path = outline_path(root, novel_id, volume=volume)
-    return read_text(path) if path.is_file() else ""
+def _place_card(s: Session, volume: str, card: Card) -> None:
+    """按位置分组插入：新卡（或改了位置的卡）排在同位置组（开头、卷中部、卷末尾、未指定）的末尾，
+    列表顺序因此和"先按位置分组"的显示顺序一致；插完整卷重排序号。"""
+
+    def rank(c: Card) -> int:
+        return _SLOT_RANK.get(c.slot, len(POSITIONS))
+
+    siblings = list(s.scalars(select(Card).where(Card.volume_id == volume, Card.id != card.id).order_by(Card.position)))
+    at = max((i for i, c in enumerate(siblings) if rank(c) <= rank(card)), default=-1) + 1
+    siblings.insert(at, card)
+    _renumber(siblings)
 
 
-def write_outline(root: Path, novel_id: str, text: str, *, volume: str = DEFAULT_VOLUME) -> None:
-    path = outline_path(root, novel_id, volume=volume)
-    if not isinstance(text, str) or not text.strip():
-        raise InvalidInput("卷纲不能为空")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_text(path, text)
+def new_card_id(root: Path, novel_id: str) -> str:
+    with novels.session(root, novel_id) as s:
+        return ids.new_id(s)
 
 
-def delete_outline(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> None:
-    """只用来撤销"第一次创建的卷纲"；没有这份文件不算错。"""
-    outline_path(root, novel_id, volume=volume).unlink(missing_ok=True)
-
-
-def new_card_id(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> str:
-    d = _cards_dir(root, novel_id, volume=volume)
-    while True:
-        card_id = "".join(secrets.choice(_CARD_ID_CHARS) for _ in range(3))
-        if not (d / f"{card_id}.md").exists():
-            return card_id
+def card_volume(root: Path, novel_id: str, card_id: str) -> str:
+    """这张卡在哪一卷。引用里的卡只带卡 id，卷由库查出来。"""
+    check_card_id(card_id)
+    with novels.session(root, novel_id) as s:
+        row = s.get(Card, card_id)
+        if row is None:
+            raise NotFound("找不到这张故事卡")
+        return row.volume_id
 
 
 def add_card(
@@ -267,152 +261,214 @@ def add_card(
     body: str,
     *,
     source: str = SOURCES[0],
-    volume: str = DEFAULT_VOLUME,
+    volume: str,
 ) -> dict:
     body = _check_card_fields(card_id, position, body)
     if source not in SOURCES:
         raise InvalidInput(f"来源必须是 {' / '.join(SOURCES)}：{source!r}")
-    path = _card_path(root, novel_id, card_id, volume)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    created = now()[:10]
-    try:
-        write_text(path, _card_text(position, body, STATUSES[0], source, created), exclusive=True)
-    except FileExistsError as exc:
-        raise InvalidInput(f"故事卡 {card_id} 已存在") from exc
-    return _card_dict(card_id, position, body, STATUSES[0], source, created)
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume)
+        if s.get(Card, card_id) is not None:
+            raise InvalidInput("这张故事卡已存在")
+        card = Card(
+            id=card_id,
+            volume_id=volume,
+            position=0,
+            slot=position,
+            source=source,
+            created=_today(),
+            body=body,
+            updated_at=_stamp(),
+        )
+        s.add(card)
+        _place_card(s, volume, card)
+        return _card_dict(card)
 
 
-def write_card(
-    root: Path, novel_id: str, card_id: str, position: str, body: str, *, volume: str = DEFAULT_VOLUME
-) -> None:
+def write_card(root: Path, novel_id: str, card_id: str, position: str, body: str, *, volume: str) -> None:
     body = _check_card_fields(card_id, position, body)
-    path = _card_path(root, novel_id, card_id, volume)
-    if not path.is_file():
-        raise NotFound(f"故事卡 {card_id}")
-    old = _parse_card(card_id, read_text(path))  # 改内容不能把状态、来源、创建日期冲掉
-    write_text(path, _card_text(position, body, old["status"], old["source"], old["created"]))
+    with novels.session(root, novel_id) as s:
+        card = _card(s, card_id, volume)
+        card.body, card.updated_at = body, _stamp()  # 改内容不动状态、来源、创建日期；位置变了才换组
+        if card.slot != position:
+            card.slot = position
+            _place_card(s, volume, card)
 
 
-def set_card_status(root: Path, novel_id: str, card_id: str, status: str, *, volume: str = DEFAULT_VOLUME) -> None:
+def set_card_status(root: Path, novel_id: str, card_id: str, status: str, *, volume: str) -> None:
     if status not in STATUSES:
         raise InvalidInput(f"状态必须是 {' / '.join(STATUSES)}：{status!r}")
-    card = read_card(root, novel_id, card_id, volume=volume)
-    text = _card_text(card["position"], card["body"], status, card["source"], card["created"])
-    write_text(_card_path(root, novel_id, card_id, volume), text)
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume).status = status
 
 
-def delete_card(root: Path, novel_id: str, card_id: str, *, volume: str = DEFAULT_VOLUME) -> None:
-    """连这张卡下的章一起删：章只属于这张卡，留下来没有任何入口能读到。"""
-    path = _card_path(root, novel_id, card_id, volume)
-    if not path.is_file():
-        raise NotFound(f"故事卡 {card_id}")
-    # 先删章再删卡：Windows 上章文件被占用时删除会报错、卡还在，不会留下读不到的孤儿章
-    chapters = card_chapters_dir(root, novel_id, card_id, volume)
-    if chapters.is_dir():
-        shutil.rmtree(chapters)
-    path.unlink()
+def read_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
+    with novels.session(root, novel_id) as s:
+        return _card_dict(_card(s, card_id, volume))
 
 
-def read_card(root: Path, novel_id: str, card_id: str, *, volume: str = DEFAULT_VOLUME) -> dict:
-    path = _card_path(root, novel_id, card_id, volume)
-    if not path.is_file():
-        raise NotFound(f"故事卡 {card_id}")
-    return _parse_card(card_id, read_text(path))
+def read_cards(root: Path, novel_id: str, *, volume: str) -> list[dict]:
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume)
+        return [_card_dict(c) for c in s.scalars(select(Card).where(Card.volume_id == volume).order_by(Card.position))]
 
 
-def read_cards(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> list[dict]:
-    """按位置分组（开头、卷中部、卷末尾、未指定），同组内按编号排：组内先后没有含义，只为顺序稳定。"""
-    d = _cards_dir(root, novel_id, volume=volume)
-    if not d.is_dir():
-        return []
-    # 只认 ASCII 且形状合格的文件名：isascii 先挡住非 ASCII，再用正则
-    ids = [p.stem for p in d.glob("*.md") if p.is_file() and p.stem.isascii() and _CARD_ID.fullmatch(p.stem)]
-    cards = [read_card(root, novel_id, i, volume=volume) for i in ids]
-    rank = {pos: n for n, pos in enumerate(POSITIONS)}
-    return sorted(cards, key=lambda c: (rank.get(c["position"], len(POSITIONS)), c["id"]))
+def latest_card(root: Path, novel_id: str, *, volume: str) -> dict | None:
+    """正文最后被写的一张；没有卡返回 None。时间相同按 id 取大的，结果才稳定。"""
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume)
+        card = s.scalars(
+            select(Card).where(Card.volume_id == volume).order_by(Card.updated_at.desc(), Card.id.desc()).limit(1)
+        ).first()
+        return _card_dict(card) if card else None
 
 
-def latest_card(root: Path, novel_id: str, *, volume: str = DEFAULT_VOLUME) -> dict | None:
-    """卡文件修改时间最晚的一张；没有卡返回 None。时间相同按编号取大的，结果才稳定。"""
-    cards = read_cards(root, novel_id, volume=volume)
-    return max(
-        cards,
-        key=lambda c: (_card_path(root, novel_id, c["id"], volume).stat().st_mtime_ns, c["id"]),
-        default=None,
-    )
+def delete_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[str]:
+    """连这张卡下的章一起删：章只属于这张卡，留下来没有任何入口能读到。库里的删除（卡、章、看过记录、
+    卡和章的作者标记）在一个事务里，提交之后才删章文件；文件删不掉只留孤儿文件，不影响数据。
+    返回被删的章 id，给调用方清撤销仓库。"""
+    with novels.session(root, novel_id) as s:
+        card = _card(s, card_id, volume)
+        chapter_ids = [c.id for c in card.chapters]
+        marks.drop(s, [ids.make_ref("card", card_id), *(ids.make_ref("chapter", i) for i in chapter_ids)])
+        s.delete(card)
+        s.flush()
+        _renumber(list(s.scalars(select(Card).where(Card.volume_id == volume).order_by(Card.position))))
+    _remove_chapter_files(root, novel_id, chapter_ids)
+    return chapter_ids
 
 
-# ---- 章：挂在故事卡下，没有全书章号，只有本卡第几章 ----
+# ---- 章：挂在故事卡下，id 全书唯一；"第几章"是它在卡里的顺序，算出来不存 ----
 
 
-def card_chapters_dir(root: Path, novel_id: str, card_id: str, volume: str = DEFAULT_VOLUME) -> Path:
-    check_card_id(card_id)
-    return _cards_dir(root, novel_id, volume=volume) / card_id
+def _chapter_path(root: Path, novel_id: str, chapter_id: str) -> Path:
+    check_chapter_id(chapter_id)
+    return novels.novel_dir(root, novel_id) / _CHAPTERS_DIR / f"{chapter_id}.md"
 
 
-def _chapter_nos(d: Path) -> list[int]:
-    """章文件夹里所有 NNNN.md 的章号，升序；文件夹不存在返回空列表。"""
-    if not d.is_dir():
-        return []
-    # 只认 ASCII 数字：str.isdigit() 对 "²" 这类字符也是 True，int() 会抛错
-    return sorted(int(p.stem) for p in d.glob("*.md") if p.stem.isascii() and p.stem.isdigit())
+def _chapter_rows(s: Session, card_id: str) -> list[dict]:
+    return [
+        {"id": c.id, "status": c.status, "source": c.source}
+        for c in s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))
+    ]
+
+
+def _present(root: Path, novel_id: str, rows: list[dict]) -> list[dict]:
+    """正文文件还在的章：第几章按它们排。记录有、文件没有的章（被手动删了、或刚登记还没写出文件）读取时跳过。"""
+    return [r for r in rows if _chapter_path(root, novel_id, r["id"]).is_file()]
+
+
+def _remove_chapter_files(root: Path, novel_id: str, chapter_ids: list[str]) -> None:
+    for chapter_id in chapter_ids:
+        path = _chapter_path(root, novel_id, chapter_id)
+        for p in (path, path.with_name(path.name + ".bak")):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                log.warning("章文件没删掉，留作孤儿文件：%s", p, exc_info=True)
+
+
+def new_chapter_id(root: Path, novel_id: str) -> str:
+    with novels.session(root, novel_id) as s:
+        return ids.new_id(s)
+
+
+def _locate(root: Path, novel_id: str, chapter_id: str) -> tuple[str, str, list[dict], int]:
+    """(卷, 卡, 这张卡正文还在的章, 这一章在其中的下标)。"""
+    check_chapter_id(chapter_id)
+    with novels.session(root, novel_id) as s:
+        row = s.get(Chapter, chapter_id)
+        if row is None:
+            raise NotFound("找不到这一章")
+        card_id, volume = row.card_id, row.card.volume_id
+        rows = _chapter_rows(s, card_id)
+    present = _present(root, novel_id, rows)
+    for i, r in enumerate(present):
+        if r["id"] == chapter_id:
+            return volume, card_id, present, i
+    raise NotFound("找不到这一章")
+
+
+def find_chapter(root: Path, novel_id: str, chapter_id: str) -> tuple[str, str, int]:
+    """(卷, 卡, 第几章)。引用里的章只带 id，卷和卡由库查出来。"""
+    volume, card_id, _, i = _locate(root, novel_id, chapter_id)
+    return volume, card_id, i + 1
 
 
 def _one_line(title: str) -> str:
     return title.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")  # 标题只占一行
 
 
-def chapter_text(title: str, body: str, partial: bool = False) -> str:
-    """章文件（和 ref 里章的文本）的格式：可选的"未写完"文件头、"# 标题"、空行、正文。"""
-    head = f"---\nstatus: {PARTIAL}\n---\n" if partial else ""
-    return f"{head}# {_one_line(title)}\n\n{body}"
+def chapter_text(title: str, body: str) -> str:
+    """章文件（和 ref 里章的文本）的格式："# 标题"、空行、正文。状态在库里，不在文本里。"""
+    return f"# {_one_line(title)}\n\n{body}"
 
 
-def parse_chapter_text(text: str) -> tuple[str, str, bool]:
-    """chapter_text 的逆：(标题, 正文, 是否未写完)。没有标题行就整篇当正文。"""
-    partial = False
-    if text.startswith("---"):  # 只有以 --- 开头才可能有文件头；其余原样保留正文的首尾空白
-        try:
-            post = frontmatter.loads(text)
-            if not isinstance(post.metadata, dict):
-                raise ValueError
-            text, partial = post.content, post.metadata.get("status") == PARTIAL
-        except Exception:  # 用户手改坏了：整篇当正文
-            pass
-        if text == "#":  # 标题和正文都空的"# "，文件头解析时被去掉了尾部空格
-            text = "# "
+def parse_chapter_text(text: str) -> tuple[str, str]:
+    """chapter_text 的逆：(标题, 正文)。没有标题行就整篇当正文；开头的 --- 也只是正文。"""
     if not text.startswith("# "):  # 用户手改过，没有标题行：整个文件当正文
-        return "", text, partial
+        return "", text
     first, _, rest = text.partition("\n")
     if rest.startswith("\n"):  # 标题后紧跟的那个空行不算正文
         rest = rest[1:]
-    return first[2:], rest, partial
+    return first[2:], rest
 
 
-def _read_chapter(d: Path, no: int) -> dict:
-    title, body, partial = parse_chapter_text(read_text(d / f"{no:04d}.md"))
-    return {"no": no, "title": title, "body": body, "partial": partial}
+def _chapter_dict(root: Path, novel_id: str, row: dict, position: int) -> dict:
+    title, body = parse_chapter_text(read_text(_chapter_path(root, novel_id, row["id"])))
+    return {"id": row["id"], "position": position, "title": title, "body": body, "partial": row["status"] == PARTIAL}
 
 
-def _require_card(root: Path, novel_id: str, card_id: str, volume: str) -> None:
-    if not _card_path(root, novel_id, card_id, volume).is_file():
-        raise NotFound(f"故事卡 {card_id}")
+def read_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
+    """按 id 读一章：read_card_chapters 的一项再加 volume、card_id。"""
+    volume, card_id, present, i = _locate(root, novel_id, chapter_id)
+    return {**_chapter_dict(root, novel_id, present[i], i + 1), "volume": volume, "card_id": card_id}
+
+
+def _put_chapter(
+    root: Path, novel_id: str, card_id: str, volume: str, chapter_id: str, text: str, status: str, source: str
+) -> int:
+    """登记章（没有就加在这张卡末尾，有就只改状态）并写正文文件，返回第几章。"""
+    check_chapter_id(chapter_id)
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        row = s.get(Chapter, chapter_id)
+        if row is None:
+            count = s.scalar(select(func.count()).select_from(Chapter).where(Chapter.card_id == card_id))
+            s.add(
+                Chapter(
+                    id=chapter_id, card_id=card_id, position=count + 1, status=status, source=source, created=_today()
+                )
+            )
+        elif row.card_id != card_id:
+            raise InvalidInput("这一章属于别的故事卡")
+        else:
+            row.status = status
+        s.flush()
+        rows = _chapter_rows(s, card_id)
+    path = _chapter_path(root, novel_id, chapter_id)
+    path.parent.mkdir(exist_ok=True)
+    write_text(path, text)  # 先登记再写文件：登记后文件还没出现的那一瞬，读取方会跳过它
+    return [r["id"] for r in _present(root, novel_id, rows)].index(chapter_id) + 1
 
 
 def add_card_chapter(
-    root: Path, novel_id: str, card_id: str, title: str, body: str, *, volume: str = DEFAULT_VOLUME
+    root: Path,
+    novel_id: str,
+    card_id: str,
+    title: str,
+    body: str,
+    *,
+    source: str = SOURCES[0],
+    volume: str,
 ) -> dict:
-    """给这张卡新增一章，内容是 "# 标题"、空行、正文，原样写入。"""
-    _require_card(root, novel_id, card_id, volume)
+    """给这张卡新增一章（写完的），内容是 "# 标题"、空行、正文，原样写入。"""
+    if source not in SOURCES:
+        raise InvalidInput(f"来源必须是 {' / '.join(SOURCES)}：{source!r}")
     title = _one_line(title)
-    d = card_chapters_dir(root, novel_id, card_id, volume)
-    d.mkdir(exist_ok=True)
-    no = max(_chapter_nos(d), default=0) + 1
-    try:
-        write_text(d / f"{no:04d}.md", chapter_text(title, body), exclusive=True)
-    except FileExistsError as exc:
-        raise InvalidInput(f"故事卡 {card_id} 的第 {no} 章已存在") from exc
-    return {"no": no, "title": title, "body": body}
+    chapter_id = new_chapter_id(root, novel_id)
+    position = _put_chapter(root, novel_id, card_id, volume, chapter_id, chapter_text(title, body), DONE, source)
+    return {"id": chapter_id, "position": position, "title": title, "body": body}
 
 
 def write_chapter_partial(
@@ -422,26 +478,25 @@ def write_chapter_partial(
     title: str,
     body: str,
     *,
-    no: int | None = None,
-    volume: str = DEFAULT_VOLUME,
-) -> int:
-    """把写到一半的章存成"未写完"，返回章号。no 为 None 就分配下一个章号，否则覆盖那一章（流式写作时反复存同一章）。"""
-    _require_card(root, novel_id, card_id, volume)
-    d = card_chapters_dir(root, novel_id, card_id, volume)
-    if no is None:
-        no = max(_chapter_nos(d), default=0) + 1
-    elif not isinstance(no, int) or isinstance(no, bool) or not 1 <= no <= 9999:
-        raise InvalidInput(f"非法的章号: {no!r}")
-    d.mkdir(exist_ok=True)
-    write_text(d / f"{no:04d}.md", chapter_text(title, body, partial=True))
-    return no
+    chapter_id: str | None = None,
+    volume: str,
+) -> str:
+    """把写到一半的章存成 partial，返回章 id。chapter_id 为 None 就新开一章（加在这张卡末尾），
+    否则覆盖那一章（流式写作时反复存同一章；id 是新的就登记成新章）。"""
+    if chapter_id is None:
+        chapter_id = new_chapter_id(root, novel_id)
+    _put_chapter(root, novel_id, card_id, volume, chapter_id, chapter_text(title, body), PARTIAL, "ai")
+    return chapter_id
 
 
-def backup_chapter(root: Path, novel_id: str, card_id: str, no: int, *, volume: str = DEFAULT_VOLUME) -> Path | None:
-    """重写会把原章覆盖成半成品，原文只在内存里：覆盖前先存一份 NNNN.md.bak（章扫描只认 .md，看不到它），进程被杀也不丢原章。
+def backup_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, *, volume: str) -> Path | None:
+    """重写会把原章覆盖成半成品，原文只在内存里：覆盖前先存一份 <章id>.md.bak（章扫描只认 .md，看不到它），进程被杀也不丢原章。
     已经有 .bak 的话它是上次被杀时留下的、里面才是原章，不覆盖，返回 None（也就不归这次清理）。"""
-    d = card_chapters_dir(root, novel_id, card_id, volume)
-    source, backup = d / f"{no:04d}.md", d / f"{no:04d}.md.bak"
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        _chapter_of(s, card_id, chapter_id)
+    source = _chapter_path(root, novel_id, chapter_id)
+    backup = source.with_name(source.name + ".bak")
     if backup.exists():
         return None
     write_text(backup, read_text(source))
@@ -449,14 +504,35 @@ def backup_chapter(root: Path, novel_id: str, card_id: str, no: int, *, volume: 
 
 
 def finish_chapter(
-    root: Path, novel_id: str, card_id: str, no: int, title: str, body: str, *, volume: str = DEFAULT_VOLUME
+    root: Path, novel_id: str, card_id: str, chapter_id: str, title: str, body: str, *, volume: str
 ) -> None:
-    """把已有的一章整章覆盖成普通章（去掉"未写完"）。写完一章和手改一章是同一个动作，所以只此一个函数。"""
-    _require_card(root, novel_id, card_id, volume)
-    d = card_chapters_dir(root, novel_id, card_id, volume)
-    if no not in _chapter_nos(d):
-        raise NotFound(f"故事卡 {card_id} 的第 {no} 章")
-    write_text(d / f"{no:04d}.md", chapter_text(title, body))
+    """把已有的一章整章覆盖成写完的章（去掉 partial）。写完一章和手改一章是同一个动作，所以只此一个函数。"""
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        source = _chapter_of(s, card_id, chapter_id).source
+    if not _chapter_path(root, novel_id, chapter_id).is_file():
+        raise NotFound("找不到这一章")
+    _put_chapter(root, novel_id, card_id, volume, chapter_id, chapter_text(title, body), DONE, source)
+
+
+def delete_chapter(root: Path, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
+    """删库里的这一章（后面的章自动前移，它们的 id 不变；看过记录由外键级联清，作者标记在同一事务里清），
+    提交后删正文文件（连 .bak）。撤销仓库归调用方清。"""
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        s.delete(_chapter_of(s, card_id, chapter_id))
+        marks.drop(s, [ids.make_ref("chapter", chapter_id)])
+        s.flush()
+        _renumber(list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))))
+    _remove_chapter_files(root, novel_id, [chapter_id])
+
+
+def chapter_index(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
+    """这张卡下的章 [{id, partial}]，顺序和 read_card_chapters 一致，但不读正文：总览和书架对每张卡都要数章，不该为此读全部正文。"""
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        rows = _chapter_rows(s, card_id)
+    return [{"id": r["id"], "partial": r["status"] == PARTIAL} for r in _present(root, novel_id, rows)]
 
 
 def read_card_chapters(
@@ -465,12 +541,21 @@ def read_card_chapters(
     card_id: str,
     *,
     include_partial: bool = True,
-    before: int | None = None,
-    volume: str = DEFAULT_VOLUME,
+    before_id: str | None = None,
+    volume: str,
 ) -> list[dict]:
-    """这张卡下的章，按章号升序；before=N 只要章号小于 N 的（重写第 N 章只带前文）。卡不存在要报错，免得和"还没有章"分不清。"""
-    _require_card(root, novel_id, card_id, volume)
-    d = card_chapters_dir(root, novel_id, card_id, volume)
-    nos = [no for no in _chapter_nos(d) if before is None or no < before]
-    chapters = [_read_chapter(d, no) for no in nos]
+    """这张卡下的章，按先后；每项 {id, position(1 起), title, body, partial}，position 是真实位置（过滤掉未写完的也不变）。
+    before_id 只要在这一章之前的章（重写某章只带前文）。卡不存在要报错，免得和"还没有章"分不清。"""
+    if before_id is not None:
+        check_chapter_id(before_id)
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        rows = _chapter_rows(s, card_id)
+    present = _present(root, novel_id, rows)
+    end = len(present)
+    if before_id is not None:
+        end = next((i for i, r in enumerate(present) if r["id"] == before_id), None)
+        if end is None:
+            raise NotFound("找不到这一章")
+    chapters = [_chapter_dict(root, novel_id, r, i + 1) for i, r in enumerate(present[:end])]
     return chapters if include_partial else [c for c in chapters if not c["partial"]]

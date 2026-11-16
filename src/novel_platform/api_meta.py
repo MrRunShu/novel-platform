@@ -40,7 +40,7 @@ def put_last_position(novel_id: str, body: LastPositionIn, svc: Svc):
 @router.post("/novels/{novel_id}/undo/{change_id}")
 def undo(novel_id: str, change_id: str, svc: Svc):
     if not _CHANGE_ID.fullmatch(change_id):
-        raise errors.InvalidInput(f"非法的 change_id：{change_id!r}")
+        raise errors.InvalidInput("格式不对的改动")
     return {"ref": changes.undo_change(svc.root, novel_id, change_id, svc.categories)}
 
 

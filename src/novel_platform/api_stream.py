@@ -16,14 +16,14 @@ router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{scope}")
 
 class WriteIn(BaseModel):
     mode: Literal[tuple(MODES)]
-    no: int | None = Field(None, ge=1)  # continue、rewrite 要写的章号
+    chapter_id: str | None = None  # continue、rewrite 要写的章；new 不给。形状由 plan 校验
     idea: str = Field("", max_length=2000)
 
 
 def _start_write(novel_id: str, volume: str, card_id: str, body: WriteIn, request: Request) -> Iterator[dict]:
     """放在依赖里：校验失败在开始流之前就抛出，走普通的错误处理（400/404）；进了流函数再抛，客户端只会看到空的 200。"""
     return write_chapter(
-        request.app.state.service, novel_id, volume, card_id, mode=body.mode, no=body.no, idea=body.idea
+        request.app.state.service, novel_id, volume, card_id, mode=body.mode, chapter_id=body.chapter_id, idea=body.idea
     )
 
 

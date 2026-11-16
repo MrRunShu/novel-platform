@@ -16,17 +16,26 @@ class Entry(NamedTuple):
     old_text: str | None  # None：这次改动是新建
     new_text: str
     old_authors: list[dict] | None  # 改动前该 ref 的作者标记；None 表示当时没有记录
+    old_partial: bool = False  # 改动前这一章是不是半成品（只有章会是 True）：撤销要连状态一起还原
+    old_people: list[dict] | None = None  # 改动前派系的人物 [{id, name, marks}]：整份写入会删人，撤销要用回原 id
 
 
 _store: dict[str, OrderedDict[str, Entry]] = {}
 
 
 def add(
-    novel_id: str, change_id: str, ref: str, old_text: str | None, new_text: str, old_authors: list[dict] | None
+    novel_id: str,
+    change_id: str,
+    ref: str,
+    old_text: str | None,
+    new_text: str,
+    old_authors: list[dict] | None,
+    old_partial: bool = False,
+    old_people: list[dict] | None = None,
 ) -> None:
     with file_lock:
         entries = _store.setdefault(novel_id, OrderedDict())
-        entries[change_id] = Entry(ref, old_text, new_text, old_authors)
+        entries[change_id] = Entry(ref, old_text, new_text, old_authors, old_partial, old_people)
         while len(entries) > MAX_ENTRIES:
             entries.popitem(last=False)
 

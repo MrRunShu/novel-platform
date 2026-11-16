@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.js";
-import { formatNumber, volumeLabel } from "../format.js";
+import { formatNumber, volumeLabel, volumeTitle } from "../format.js";
 
 const MAX_DOTS = 12; // 故事卡再多，圆点排不下，只画到这个数
 const spineHeight = (v) => 64 + v.chapters * 2; // 画布：64 + 章数 × 2，章越多书脊越高
@@ -27,9 +27,9 @@ export default {
       props.volumes.map((v, i) => ({
         ...v,
         i,
-        no: volumeLabel(v.id),
-        shown: v.name || volumeLabel(v.id),
-        label: `${volumeLabel(v.id)}${v.name ? " " + v.name : ""}，${v.chapters} 章`,
+        no: volumeLabel(v.position),
+        shown: volumeTitle(v),
+        label: `${volumeLabel(v.position)}${v.name ? " " + v.name : ""}，${v.chapters} 章`,
         style: { height: spineHeight(v) + "px" },
       })),
     );

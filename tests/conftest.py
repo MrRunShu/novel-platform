@@ -7,9 +7,13 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
+from sqlalchemy import select, update
 
 from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
+from novel_platform.storage import db, docs
+from novel_platform.storage.ids import ID_LEN
+from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
 
 STREAM_CHUNK = 5  # FakeChat 流式时每块的字符数
@@ -193,3 +197,24 @@ PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
 def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
     fake = FakeChat(responses=list(responses))
     return Service(tmp_path, lambda: fake, GUIDE, plan_guide=plan_guide), fake
+
+
+def all_marks(root, novel_id) -> dict[str, list[dict]]:
+    """库里全部作者标记 {ref: 标记列表}，测试里用来看哪些 ref 有记录。"""
+    with db.session(root, novel_id) as s:
+        return {row.ref: row.marks for row in s.scalars(select(AuthorMarks))}
+
+
+def fake_id(name: str) -> str:
+    """测试里手写的 id：把短名补成合法形状的 ID_LEN 位（库里没有这个对象，除非测试自己建）。"""
+    return name.ljust(ID_LEN, "0")
+
+
+def pin_ids(root, novel_id, categories, pinned: dict[str, str]):
+    """把指定名字的设定或派系的 id 换成固定值：脚本化的测试数据（假模型的工具调用、写死的 ref）要在建书之前写好，
+    等不到随机 id。只能在给它们建人物之前用，人物按 id 指着派系。"""
+    docs.list_docs(root, novel_id, categories)
+    with db.session(root, novel_id) as s:
+        for name, new_id in pinned.items():
+            for model in (Doc, Faction):
+                s.execute(update(model).where(model.name == name).values(id=new_id))

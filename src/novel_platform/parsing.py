@@ -92,7 +92,7 @@ class Card(BaseModel):
 class DocSpec(BaseModel):
     name: str  # 不去空白：结尾的空格要判为非法
     spec: NonEmptyStr
-    category: str  # 同样不去空白；名字规则和设定名一样，因为它是文件夹名
+    category: str  # 同样不去空白；类别名和设定名用同一套名字规则
 
     @field_validator("name", "category")
     @classmethod

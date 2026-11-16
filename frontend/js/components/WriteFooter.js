@@ -2,19 +2,19 @@ import { computed } from "vue";
 import { formatNumber } from "../format.js";
 import WriteIdea from "./WriteIdea.js";
 
-// 内容区底部的操作条，随状态变：准备中和写作中是小金点 + 进度 + 停止（准备中还没有字数）；写完是重写 + 字数 + 写下一章。
+// 内容区底部的操作条，随状态变：准备中和写作中是小金点 + 进度 + 停止（准备中还没有字数）；写完是重写 + 删除这一章 + 字数 + 写下一章；写到一半的章只有删除这一章和字数（接着写、重写在正文下的"写到一半停了"一栏）。
 // 点"写下一章"先问一句本章要求（WriteIdea），交出去才算开始。
 export default {
   components: { WriteIdea },
   props: {
-    mode: { type: String, required: true }, // preparing | writing | done
+    mode: { type: String, required: true }, // preparing | writing | done | partial
     words: { type: Number, default: 0 },
     target: { type: Number, default: null },
     canNext: Boolean, // 这是最后一章，下一章可以接着写
     busy: Boolean, // 另一次写章正在进行
     asking: Boolean, // 正在问"本章要求"
   },
-  emits: ["stop", "rewrite", "ask", "start-next", "cancel"],
+  emits: ["stop", "rewrite", "delete", "ask", "start-next", "cancel"],
   setup(props) {
     const percent = computed(() => (props.target ? Math.min(100, Math.round((props.words / props.target) * 100)) : 0));
     return { percent, formatNumber };
@@ -31,7 +31,10 @@ export default {
     <div v-else-if="asking" class="wbar wbar--ask"><WriteIdea @start="$emit('start-next', $event)" @cancel="$emit('cancel')" /></div>
 
     <div v-else class="wbar wbar--done">
-      <button type="button" class="soft-btn soft-btn--bold" :disabled="busy" @click="$emit('rewrite')">重写</button>
+      <span class="wbar__left">
+        <button v-if="mode === 'done'" type="button" class="soft-btn soft-btn--bold" :disabled="busy" @click="$emit('rewrite')">重写</button>
+        <button type="button" class="soft-btn soft-btn--warm" :disabled="busy" @click="$emit('delete')">删除这一章</button>
+      </span>
       <span class="wbar__right">
         <span class="wbar__count">共 {{ formatNumber(words) }} 字</span>
         <button v-if="canNext" type="button" class="btn" :disabled="busy" @click="$emit('ask')">写下一章</button>

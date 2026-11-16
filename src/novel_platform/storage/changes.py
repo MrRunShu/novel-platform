@@ -1,24 +1,23 @@
-"""正式内容的写盘入口：写内容、记"谁改了什么"（改动记录.jsonl）、标每段的作者（作者标记.json）、交撤销仓库，
-以及按改动记录撤销。依赖是单向的：changes -> undo（只是仓库，不依赖本模块）、refs。
+"""正式内容的写盘入口：写内容、记"谁改了什么"（改动记录.jsonl）、标每段的作者（book.db 的 author_marks）、
+交撤销仓库，以及按改动记录撤销。依赖是单向的：changes -> undo（只是仓库，不依赖本模块）、refs、marks。
 
-作者标记：整本书一个文件 {ref: [{"h": 段落哈希, "a": "ai"|"user"}, ...]}，按段落顺序存。
+作者标记：每个 ref 一份 [{"h": 段落哈希, "a": "ai"|"user"}, ...]，按段落顺序存。
 不用"哈希→作者"的字典：重复的短段落（"……"、短对白）会让作者互相串。
 """
 
 import hashlib
-import json
 import uuid
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from sqlalchemy.orm import Session
+
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import refs, undo
-from novel_platform.storage.files import append_jsonl, file_lock, now, read_jsonl, write_text
-from novel_platform.storage.novels import novel_dir
+from novel_platform.storage import docs, marks, novels, refs, undo
+from novel_platform.storage.files import append_jsonl, file_lock, now, read_jsonl
 
 WHO = ("ai", "user")
 _LOG_FILE = "改动记录.jsonl"
-_MARKS_FILE = "作者标记.json"
 
 
 # ---- 作者标记 ----
@@ -35,39 +34,13 @@ def _hash(paragraph: str) -> str:
     return hashlib.sha1(paragraph.encode("utf-8")).hexdigest()[:12]
 
 
-def _marks_path(root: Path, novel_id: str) -> Path:
-    return novel_dir(root, novel_id) / _MARKS_FILE
-
-
-def _read_marks(root: Path, novel_id: str) -> dict[str, list[dict]]:
-    """文件可能被手改：坏文件当没有，坏条目丢掉。"""
-    try:
-        with file_lock:  # 写入是整文件替换；Windows 上读到正被替换的文件会 PermissionError
-            data = json.loads(_marks_path(root, novel_id).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {
-        ref: [m for m in marks if isinstance(m, dict) and isinstance(m.get("h"), str) and m.get("a") in WHO]
-        for ref, marks in data.items()
-        if isinstance(marks, list)
-    }
-
-
-def _write_marks(root: Path, novel_id: str, marks: dict[str, list[dict]]) -> None:
-    write_text(_marks_path(root, novel_id), json.dumps(marks, ensure_ascii=False))
-
-
-def restore_marks(root: Path, novel_id: str, ref: str, marks: list[dict] | None) -> None:
+def restore_marks(root: Path, novel_id: str, ref: str, old: list[dict] | None) -> None:
     """把某个 ref 的作者标记还原成改动前的样子；None 表示当时没有记录。给撤销用。"""
-    with file_lock:
-        all_marks = _read_marks(root, novel_id)
-        if marks is None:
-            all_marks.pop(ref, None)
+    with novels.session(root, novel_id) as s:
+        if old is None:
+            marks.drop(s, [ref])
         else:
-            all_marks[ref] = marks
-        _write_marks(root, novel_id, all_marks)
+            marks.put(s, ref, old)
 
 
 def _align(old: list[dict], new_hashes: list[str], default: str) -> list[str]:
@@ -85,24 +58,12 @@ def _marks_for(text: str, authors: list[str]) -> list[dict]:
     return [{"h": _hash(p), "a": a} for p, a in zip(_paragraphs(text), authors)]
 
 
-def forget_marks(root: Path, novel_id: str, ref_prefix: str | None = None) -> None:
-    """删这本书全部作者标记，或 ref 等于该前缀、或以"前缀:"开头的标记（删卡、删书时用；带不带结尾冒号都行）。"""
-    with file_lock:
-        all_marks = _read_marks(root, novel_id)
-        if ref_prefix is None:
-            kept = {}
-        else:
-            head = ref_prefix if ref_prefix.endswith(":") else ref_prefix + ":"
-            kept = {r: m for r, m in all_marks.items() if r != ref_prefix and not r.startswith(head)}
-        if kept != all_marks:
-            _write_marks(root, novel_id, kept)
-
-
 def paragraph_authors(root: Path, novel_id: str, ref: str, text: str) -> list[dict]:
     """[{text, author}]，供接口给前端着色；没有记录的段（手改文件、旧书）当作者自己写的。"""
     refs.parse_ref(ref)
     paragraphs = _paragraphs(text)
-    old = _read_marks(root, novel_id).get(ref, [])
+    with novels.session(root, novel_id) as s:
+        old = marks.get(s, ref) or []
     authors = _align(old, [_hash(p) for p in paragraphs], "user")
     return [{"text": p, "author": a} for p, a in zip(paragraphs, authors)]
 
@@ -111,7 +72,7 @@ def paragraph_authors(root: Path, novel_id: str, ref: str, text: str) -> list[di
 
 
 def _log_path(root: Path, novel_id: str) -> Path:
-    return novel_dir(root, novel_id) / _LOG_FILE
+    return novels.novel_dir(root, novel_id) / _LOG_FILE
 
 
 def append_log(root: Path, novel_id: str, ref: str, who: str, summary: str) -> str:
@@ -130,27 +91,29 @@ def _check_write(ref: str, who: str) -> None:
 _CURRENT = object()  # 撤销时还原"记录当下的标记"（默认）；调用方可以改给更早的快照
 
 
-def _update_marks(all_marks: dict[str, list[dict]], ref: str, who: str, old_text: str | None, new_text: str) -> None:
-    old_marks = all_marks.get(ref)
+def _update_marks(s: Session, ref: str, who: str, old_text: str | None, new_text: str) -> list[dict] | None:
+    """按新文本更新这个 ref 的标记，返回更新前的标记（None：没有记录）。"""
+    previous = marks.get(s, ref)
+    old_marks = previous
     if old_marks is None:  # 这份内容在有标记之前就存在：旧段落算作者自己的，不能因为 AI 改了一段就全变成 AI
         old_marks = _marks_for(old_text or "", ["user"] * len(_paragraphs(old_text or "")))
     authors = _align(old_marks, [_hash(p) for p in _paragraphs(new_text)], who)
-    all_marks[ref] = _marks_for(new_text, authors)
+    marks.put(s, ref, _marks_for(new_text, authors))
+    return previous
 
 
 def marks_snapshot(root: Path, novel_id: str, ref: str) -> list[dict] | None:
     """某个 ref 现在的作者标记；None 表示没有记录。"""
-    return _read_marks(root, novel_id).get(ref)
+    with novels.session(root, novel_id) as s:
+        return marks.get(s, ref)
 
 
 def mark_authors(root: Path, novel_id: str, ref: str, text: str, who: str) -> None:
     """只更新作者标记，不记改动、不进撤销仓库。给写到一半就存盘的内容用：
     之后正式落笔时，这些段落才不会被当成"没有标记的旧内容"算到作者头上。"""
     _check_write(ref, who)
-    with file_lock:
-        all_marks = _read_marks(root, novel_id)
-        _update_marks(all_marks, ref, who, None, text)
-        _write_marks(root, novel_id, all_marks)
+    with novels.session(root, novel_id) as s:
+        _update_marks(s, ref, who, None, text)
 
 
 def _record(
@@ -162,14 +125,15 @@ def _record(
     old_text: str | None,
     new_text: str,
     undo_marks=_CURRENT,
+    old_partial: bool = False,
+    old_people: list[dict] | None = None,
 ) -> str:
-    with file_lock:
-        all_marks = _read_marks(root, novel_id)
-        saved_marks = all_marks.get(ref) if undo_marks is _CURRENT else undo_marks
-        _update_marks(all_marks, ref, who, old_text, new_text)
-        _write_marks(root, novel_id, all_marks)
+    with file_lock:  # 标记、改动记录、撤销仓库三处要一起更新：别的线程的记录不能插进来
+        with novels.session(root, novel_id) as s:
+            previous = _update_marks(s, ref, who, old_text, new_text)
+        saved_marks = previous if undo_marks is _CURRENT else undo_marks
         change_id = append_log(root, novel_id, ref, who, summary)
-        undo.add(novel_id, change_id, ref, old_text, new_text, saved_marks)
+        undo.add(novel_id, change_id, ref, old_text, new_text, saved_marks, old_partial, old_people)
     return change_id
 
 
@@ -182,11 +146,13 @@ def record_change(
     old_text: str | None,
     new_text: str,
     undo_marks=_CURRENT,
+    old_partial: bool = False,
 ) -> str:
     """内容已经写好之后调用：更新作者标记、追加改动记录、把旧内容交给撤销仓库。old_text 为 None 表示新建。
-    undo_marks：撤销时要还原成的标记；中间用 mark_authors 改过标记时，传改之前的快照，不传就是记录当下的。"""
+    undo_marks：撤销时要还原成的标记；中间用 mark_authors 改过标记时，传改之前的快照，不传就是记录当下的。
+    old_partial：改动前这一章是半成品（续写半成品、重写半成品），撤销时章回到未写完。"""
     _check_write(ref, who)
-    return _record(root, novel_id, ref, who, summary, old_text, new_text, undo_marks)
+    return _record(root, novel_id, ref, who, summary, old_text, new_text, undo_marks, old_partial)
 
 
 def apply_write(
@@ -198,11 +164,15 @@ def apply_write(
         old = (
             refs.read_ref(root, novel_id, ref, categories) if refs.ref_exists(root, novel_id, ref, categories) else None
         )
+        r = refs.parse_ref(ref)
+        old_people = (
+            docs.people_snapshot(root, novel_id, r.parts[0]) if r.kind == docs.FACTION and old is not None else None
+        )
         refs.write_ref(root, novel_id, ref, new_text, categories)
         # 写入会规整文本（卡正文去首尾空白等）；记录和撤销比较都要用实际落盘的内容
         written = refs.read_ref(root, novel_id, ref, categories)
         summary = summary or (f"修改了 {ref}" if old is not None else f"新建了 {ref}")
-        return _record(root, novel_id, ref, who, summary, old, written)
+        return _record(root, novel_id, ref, who, summary, old, written, old_people=old_people)
 
 
 def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str, str]) -> str:
@@ -211,7 +181,7 @@ def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str,
     with file_lock:
         entry = undo.get(novel_id, change_id)
         if entry is None:
-            raise NotFound(f"改动 {change_id}")
+            raise NotFound("找不到这次改动")
         current = (
             refs.read_ref(root, novel_id, entry.ref, categories)
             if refs.ref_exists(root, novel_id, entry.ref, categories)
@@ -222,7 +192,15 @@ def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str,
         if entry.old_text is None:
             refs.delete_ref(root, novel_id, entry.ref, categories)
         else:
-            refs.write_ref(root, novel_id, entry.ref, entry.old_text, categories)
+            refs.write_ref(
+                root,
+                novel_id,
+                entry.ref,
+                entry.old_text,
+                categories,
+                partial=entry.old_partial,
+                restore=entry.old_people,
+            )
         restore_marks(root, novel_id, entry.ref, entry.old_authors)
         undo.remove(novel_id, change_id)
         append_log(root, novel_id, entry.ref, "user", f"撤销了对 {entry.ref} 的改动")

@@ -35,8 +35,11 @@ function chineseNumber(n) {
   return (tens > 1 ? DIGITS[tens] : "") + "十" + (ones ? DIGITS[ones] : "");
 }
 
-// 卷号 "18" → "第十八卷"
-export const volumeLabel = (id) => `第${chineseNumber(Number(id))}卷`;
+// 卷的顺序号（接口的 position，从 1 起）15 → "第十五卷"；卷 id 是随机串，不能用来算
+export const volumeLabel = (position) => `第${chineseNumber(position)}卷`;
+
+// 卷在界面上的名字：起了名用名字，没起名就是"第N卷"
+export const volumeTitle = (volume) => volume.name || volumeLabel(volume.position);
 
 // 去掉标题行和 Markdown 记号后的第一行文字，做摘要和引用片段
 function firstLine(text) {

@@ -2,7 +2,7 @@
 
 import pytest
 
-from conftest import FakeChat
+from conftest import FakeChat, fake_id
 from novel_platform import context, llm
 from novel_platform.errors import AgentOutputError
 from novel_platform.parsing import extract_json
@@ -55,10 +55,11 @@ def test_plan_input_card_target_with_outline_and_cards():
     ]
     text = _plan(outline="卷纲正文", cards=cards)
     assert "## 卷纲\n卷纲正文" in text
-    assert "- c1（开头）第一张标题" in text
-    assert "- c2（不指定）第二张标题" in text
-    assert "第一张正文" not in text and "第二张正文" not in text  # 已有故事卡只放编号、位置和标题
-    assert text.index("c1") < text.index("c2")
+    assert "- （开头）第一张标题" in text
+    assert "- （不指定）第二张标题" in text
+    assert "第一张正文" not in text and "第二张正文" not in text  # 已有故事卡只放位置和标题
+    assert "c1" not in text and "c2" not in text  # id 不给模型
+    assert text.index("第一张标题") < text.index("第二张标题")
     assert "（还没有）" in _plan(outline="x", cards=[]).split("## 这一卷已有的故事卡")[1]
 
 
@@ -112,7 +113,7 @@ def test_plan_input_sections_in_order():
 # ---- 写章输入 ----
 
 CHAPTER_TASK = {"title": "章", "spec": "写这张卡的下一章"}
-CHAPTER_CARD = {"id": "abc", "position": "卷中部", "title": "初见", "body": "# 初见\n卡的正文"}
+CHAPTER_CARD = {"id": fake_id("abc"), "position": "卷中部", "title": "初见", "body": "# 初见\n卡的正文"}
 CHAPTER_SLOTS = ["## 设定", "## 前情提要", "## 写作技巧", "## 作者的意见"]
 
 
@@ -160,13 +161,14 @@ def test_chapter_input_docs_outline_and_card_go_into_their_slots():
     setting = text.split("## 设定")[1].split("## 前情提要")[0]
     assert "青云山修仙界" in setting and "林风：少年主角" in setting
     recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]
-    assert "卷纲全文" in recap and "abc" in recap and "卡的正文" in recap
+    assert "卷纲全文" in recap and "#### 故事卡: 初见\n" in recap and "卡的正文" in recap
+    assert fake_id("abc") not in text  # 卡 id 不给模型
 
 
 def test_chapter_input_written_chapters_enter_in_full_and_in_order():
     chapters = [
-        {"no": 1, "title": "第一章名", "body": "第一章全文甲\n\n第一章全文乙"},
-        {"no": 2, "title": "第二章名", "body": "第二章全文"},
+        {"position": 1, "title": "第一章名", "body": "第一章全文甲\n\n第一章全文乙"},
+        {"position": 2, "title": "第二章名", "body": "第二章全文"},
     ]
     text = _chapter(chapters=chapters)
     recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]

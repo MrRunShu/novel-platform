@@ -4,9 +4,11 @@ import copy
 
 import pytest
 
+from conftest import fake_id
 from novel_platform import templates
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import changes, docs, novels
+from novel_platform.errors import NotFound
+from novel_platform.storage import changes, docs, novels, refs
 
 CATS = {"总纲": "故事基础", "主角派系": "角色设计", "敌对派系": "角色设计", "世界观": "世界设定"}
 
@@ -14,12 +16,16 @@ CATS = {"总纲": "故事基础", "主角派系": "角色设计", "敌对派系"
 @pytest.fixture
 def nid(tmp_path):
     n = novels.create(tmp_path, "书")
-    docs.ensure_default_factions(tmp_path, n, CATS)
     return n
 
 
 def create(tmp_path, nid, template, parent, name, content="", who="ai", first_doc=None):
     return templates.create_node(tmp_path, nid, template, parent, name, content, CATS, who, first_doc)
+
+
+def faction(tmp_path, nid, name):
+    """派系 name 的 ref，建人物时当 parent。"""
+    return refs.make_ref("faction", docs.find_by_name(tmp_path, nid, name, CATS)["id"])
 
 
 def listed(tmp_path, nid):
@@ -102,49 +108,56 @@ def test_list_templates_shape():
 
 def test_create_doc(tmp_path, nid):
     out = create(tmp_path, nid, "doc", "世界设定", "魔法体系", "魔力来自月亮")
-    assert out["ref"] == "doc:魔法体系" and out["kind"] == "doc" and "category" not in out
-    assert (tmp_path / nid / "设定" / "世界设定" / "魔法体系.md").read_text(encoding="utf-8") == "魔力来自月亮"
-    assert listed(tmp_path, nid)["魔法体系"]["category"] == "世界设定"
+    made = listed(tmp_path, nid)["魔法体系"]
+    assert out["ref"] == f"doc:{made['id']}" and out["id"] == made["id"] and out["kind"] == "doc"
+    assert "category" not in out and made["category"] == "世界设定" and made["text"] == "魔力来自月亮"
     log = changes.read_changes(tmp_path, nid)
-    assert [r["ref"] for r in log] == ["doc:魔法体系"] and log[0]["change_id"] == out["change_id"]
+    assert [r["ref"] for r in log] == [out["ref"]] and log[0]["change_id"] == out["change_id"]
     changes.undo_change(tmp_path, nid, out["change_id"], CATS)
     assert "魔法体系" not in listed(tmp_path, nid)
 
 
 def test_create_faction_empty_and_with_intro(tmp_path, nid):
     out = create(tmp_path, nid, "faction", "角色设计", "中立派系")
-    assert out["ref"] == "doc:中立派系"
-    path = tmp_path / nid / "设定" / "角色设计" / "中立派系.md"
-    assert path.read_bytes() == b""
+    entry = listed(tmp_path, nid)["中立派系"]
+    assert out["ref"] == f"faction:{entry['id']}" and entry["kind"] == "faction" and entry["text"] == ""
     create(tmp_path, nid, "faction", "角色设计", "商会", "靠买卖周旋")
-    assert listed(tmp_path, nid)["商会"]["text"] == "靠买卖周旋"
+    assert listed(tmp_path, nid)["商会"]["text"] == "靠买卖周旋\n"
     changes.undo_change(tmp_path, nid, out["change_id"], CATS)
-    assert not path.exists()
+    assert "中立派系" not in listed(tmp_path, nid)
 
 
-def test_create_person_with_tags(tmp_path, nid):
-    out = create(tmp_path, nid, "person", "主角派系", "阿明", "标签：主角、少年\n\n爱吃面")
-    assert out["ref"] == "person:主角派系:阿明" and out["kind"] == "person"
-    _, people = docs.split_doc(listed(tmp_path, nid)["主角派系"]["text"])
-    assert people == [{"name": "阿明", "tags": ["主角", "少年"], "body": "爱吃面"}]
-    assert [r["ref"] for r in changes.read_changes(tmp_path, nid)] == ["person:主角派系:阿明"]
+def test_create_person_with_tags_returns_person_ref(tmp_path, nid):
+    out = create(tmp_path, nid, "person", faction(tmp_path, nid, "主角派系"), "阿明", "标签：主角、少年\n\n爱吃面")
+    [person] = listed(tmp_path, nid)["主角派系"]["people"]
+    assert out["ref"] == f"person:{person['id']}" and out["id"] == person["id"] and out["kind"] == "person"
+    assert person == {"id": person["id"], "name": "阿明", "tags": ["主角", "少年"], "body": "爱吃面"}
+    assert [r["ref"] for r in changes.read_changes(tmp_path, nid)] == [out["ref"]]
     changes.undo_change(tmp_path, nid, out["change_id"], CATS)
-    assert docs.split_doc(listed(tmp_path, nid)["主角派系"]["text"])[1] == []
+    assert listed(tmp_path, nid)["主角派系"]["people"] == []
 
 
 def test_create_person_in_custom_faction(tmp_path, nid):
     create(tmp_path, nid, "faction", "角色设计", "商会")
-    create(tmp_path, nid, "person", "商会", "老板", "很有钱")
-    assert docs.split_doc(listed(tmp_path, nid)["商会"]["text"])[1][0]["name"] == "老板"
+    create(tmp_path, nid, "person", faction(tmp_path, nid, "商会"), "老板", "很有钱")
+    assert listed(tmp_path, nid)["商会"]["people"][0]["name"] == "老板"
 
 
 def test_create_category_with_first_doc(tmp_path, nid):
     out = create(tmp_path, nid, "category", None, "地理", first_doc={"name": "大陆", "text": "三块大陆"})
-    assert out == {"ref": "doc:大陆", "change_id": out["change_id"], "kind": "category", "category": "地理"}
-    assert listed(tmp_path, nid)["大陆"]["category"] == "地理"
-    assert changes.read_changes(tmp_path, nid)[0]["ref"] == "doc:大陆"
+    made = listed(tmp_path, nid)["大陆"]
+    assert out == {
+        "ref": f"doc:{made['id']}",
+        "id": made["id"],
+        "name": "大陆",
+        "change_id": out["change_id"],
+        "kind": "category",
+        "category": "地理",
+    }
+    assert made["category"] == "地理"
+    assert changes.read_changes(tmp_path, nid)[0]["ref"] == out["ref"]
     changes.undo_change(tmp_path, nid, out["change_id"], CATS)
-    assert not (tmp_path / nid / "设定" / "地理").exists()  # 撤销后不留空大类
+    assert "地理" not in {d["category"] for d in docs.list_docs(tmp_path, nid, CATS)}  # 撤销后不留空大类
     # 新大类建成后，里面能继续建设定
     create(tmp_path, nid, "category", None, "地理", first_doc={"name": "大陆", "text": "x"})
     create(tmp_path, nid, "doc", "地理", "海洋", "很深")
@@ -165,12 +178,13 @@ def test_create_category_with_first_doc(tmp_path, nid):
         (("doc", "角色设计", "新设定", "x"), {}, "只能建派系"),
         (("faction", "世界设定", "新派系"), {}, "只能建设定"),
         (("faction", "角色设计", "主角派系"), {}, "同名"),
-        (("person", "不存在的派系", "路人", "x"), {}, "派系不存在"),
-        (("person", "世界观", "路人", "x"), {}, "派系不存在"),
-        (("person", "主角派系", "", "x"), {}, "名字"),
-        (("person", "主角派系", "路人", ""), {}, "人物描述"),
-        (("person", "主角派系", "a\nb", "x"), {}, "人物名字"),
-        (("person", "主角派系", "路人", "标签：a\n\n## 另一个"), {}, "##"),
+        (("person", "不存在的派系", "路人", "x"), {}, "faction:<派系id>"),
+        (("person", f"doc:{fake_id('abcd')}", "路人", "x"), {}, "faction:<派系id>"),
+        (("person", None, "路人", "x"), {}, "faction:<派系id>"),
+        (("person", "FACTION", "", "x"), {}, "名字"),
+        (("person", "FACTION", "路人", ""), {}, "人物描述"),
+        (("person", "FACTION", "a\nb", "x"), {}, "人物名字"),
+        (("person", "FACTION", "路人", "标签：a\n\n## 另一个"), {}, "##"),
         (("category", None, "地理"), {}, "第一份设定"),
         (("category", None, "地理"), {"first_doc": {"name": "", "text": "x"}}, "第一份设定"),
         (("category", None, "地理"), {"first_doc": {"name": "大陆", "text": ""}}, "内容"),
@@ -186,16 +200,27 @@ def test_create_category_with_first_doc(tmp_path, nid):
     ],
 )
 def test_create_failures(tmp_path, nid, args, kwargs, fragment):
+    if args[0] == "person" and args[1] == "FACTION":  # 占位：换成真派系的 ref
+        args = (args[0], faction(tmp_path, nid, "主角派系"), *args[2:])
     with pytest.raises(InvalidInput, match=fragment):
         create(tmp_path, nid, *args, **kwargs)
+    assert changes.read_changes(tmp_path, nid) == []
+    assert listed(tmp_path, nid)["主角派系"]["people"] == []
+
+
+def test_create_person_in_a_missing_or_wrong_kind_of_faction_is_not_found(tmp_path, nid):
+    doc_id = listed(tmp_path, nid)["总纲"]["id"]
+    for parent in (f"faction:{fake_id('zzzz')}", f"faction:{doc_id}"):
+        with pytest.raises(NotFound):
+            create(tmp_path, nid, "person", parent, "路人", "x")
     assert changes.read_changes(tmp_path, nid) == []
 
 
 def test_duplicate_person_in_same_faction_rejected_but_other_faction_ok(tmp_path, nid):
-    create(tmp_path, nid, "person", "主角派系", "阿明", "x")
+    create(tmp_path, nid, "person", faction(tmp_path, nid, "主角派系"), "阿明", "x")
     with pytest.raises(InvalidInput, match="已有人物"):
-        create(tmp_path, nid, "person", "主角派系", "阿明", "y")
-    create(tmp_path, nid, "person", "敌对派系", "阿明", "y")
+        create(tmp_path, nid, "person", faction(tmp_path, nid, "主角派系"), "阿明", "y")
+    create(tmp_path, nid, "person", faction(tmp_path, nid, "敌对派系"), "阿明", "y")
 
 
 def test_bad_who_writes_nothing(tmp_path, nid):

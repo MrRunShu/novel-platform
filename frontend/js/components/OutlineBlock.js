@@ -1,4 +1,5 @@
 import { computed, nextTick, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { errorText } from "../api.js";
 import { autoGrow } from "../autogrow.js";
 import { snippet } from "../format.js";
@@ -20,9 +21,11 @@ export default {
     target: { type: String, required: true }, // 引用时带给聊天的 ref
     save: { type: Function, required: true }, // (text) => Promise
     expanded: { type: Boolean, default: false },
+    collapseTo: { type: String, default: "" }, // 这一页本身就是整页展开态：点"收起"回到这个路由，而不是折成预览
   },
   emits: ["update:expanded"],
   setup(props, { emit }) {
+    const router = useRouter();
     const open = ref(props.expanded);
     watch(() => props.expanded, (v) => (open.value = v));
     const editing = ref(false);
@@ -59,6 +62,7 @@ export default {
     });
 
     function setOpen(v) {
+      if (!v && props.collapseTo) return router.push(props.collapseTo);
       open.value = v;
       if (!v) editing.value = false;
       emit("update:expanded", v);

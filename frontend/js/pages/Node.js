@@ -11,15 +11,15 @@ import WorldToc from "../components/WorldToc.js";
 import { api, errorText } from "../api.js";
 import { firstSentence } from "../format.js";
 import { latestOnly } from "../latest.js";
-import { groupByCategory, nodePath, parseNodeRef, volumePath } from "../nodes.js";
-import { hasH2Line, joinDoc, personText, splitDoc } from "../people.js";
+import { groupByCategory, nodePath, objectRef, overviewRoute, parseNodeRef, volumePath } from "../nodes.js";
+import { hasH2Line, introOf, personText } from "../people.js";
 import { reportPosition } from "../position.js";
 import { novels } from "../stores/novel.js";
 
 const WORLD_TITLE = "世界观设定";
 const PERSON_EMPTY = "这个派系还没有人物。点下面的「＋ 新增人物」自己加，或者让右边的 AI 帮你想。";
 
-// 世界观节点页：根、类别、一份设定、一个派系、一个人物都是这一页，由路径里的 ref 决定显示什么。
+// 世界观节点页：根、类别、一份设定、一个派系、一个人物都是这一页，由路径里的 ref 决定显示什么；认不得的 ref（旧链接）回到世界观根页。
 export default {
   components: { ChatPanel, CrumbBar, ErrorNotice, ItemList, NameForm, OutlineBlock, PageFrame, WorldToc },
   setup() {
@@ -37,7 +37,7 @@ export default {
     const id = computed(() => route.params.id);
     const node = computed(() => parseNodeRef(route.params.ref));
     const path = () => `/novels/${encodeURIComponent(id.value)}`;
-    const docPath = (name) => `${path()}/docs/${encodeURIComponent(name)}`;
+    const docPath = (docId) => `${path()}/docs/${encodeURIComponent(docId)}`;
 
     const beginLoad = latestOnly(); // 换书、@changed 触发的并发 load 只采用最新一次
     async function load() {
@@ -67,25 +67,31 @@ export default {
     const factionCategory = computed(
       () => Object.entries(templates.value?.category_children ?? {}).find(([, t]) => t === "faction")?.[0] ?? "",
     );
-    const isFaction = (d) => d.category === factionCategory.value;
-    const findDoc = (name) => docs.value?.find((d) => d.name === name);
-
     // ---- 当前页要的数据 ----
-    const doc = computed(() => (node.value.kind === "doc" ? findDoc(node.value.name) : null));
-    const factionDoc = computed(() => findDoc(node.value.kind === "person" ? node.value.faction : doc.value?.name));
-    const parts = computed(() => (factionDoc.value && isFaction(factionDoc.value) ? splitDoc(factionDoc.value.text) : null));
-    const person = computed(() => parts.value?.people.find((p) => p.name === node.value.name));
+    const doc = computed(() => {
+      const { kind, id: objId } = node.value;
+      return kind === "doc" || kind === "faction" ? (docs.value?.find((d) => d.kind === kind && d.id === objId) ?? null) : null;
+    });
+    // 人物页的所属派系，从各派系的 people 里反查
+    const factionDoc = computed(() => {
+      const { kind, id: objId } = node.value;
+      if (kind === "faction") return doc.value;
+      return kind === "person" ? (docs.value?.find((d) => d.kind === "faction" && d.people.some((p) => p.id === objId)) ?? null) : null;
+    });
+    const person = computed(() => (node.value.kind === "person" ? (factionDoc.value?.people.find((p) => p.id === node.value.id) ?? null) : null));
+    const intro = computed(() => (node.value.kind === "faction" && doc.value ? introOf(doc.value.text) : ""));
     const categoryDocs = computed(() => docs.value?.filter((d) => d.category === node.value.name) ?? []);
 
-    const missing = computed(() => {
-      if (!docs.value) return "";
-      const { kind, name } = node.value;
-      if (kind === "unknown") return "这个地址不认识。";
-      if (kind === "doc" && !doc.value) return `找不到设定「${name}」。`;
-      if (kind === "person" && !person.value) return `找不到人物「${name}」。`;
-      if (kind === "category" && !categoryDocs.value.length) return `找不到类别「${name}」。`;
-      return "";
+    const found = computed(() => {
+      const { kind } = node.value;
+      if (kind === "world") return true;
+      if (kind === "category") return categoryDocs.value.length > 0;
+      if (kind === "person") return !!person.value;
+      return (kind === "doc" || kind === "faction") && !!doc.value;
     });
+    const missing = computed(() => !!docs.value && !found.value);
+    const worldPath = computed(() => nodePath(id.value, "world"));
+    watch(missing, (gone) => gone && router.replace(worldPath.value), { immediate: true });
 
     // 世界观里一份设定都没写时，页面只留聊天（聊天优先）；数据没到之前不下结论，由 loading 显示占位
     const loading = computed(() => !docs.value && !error.value);
@@ -97,36 +103,27 @@ export default {
 
     // ---- 聊天：这次说的话针对哪个对象（根页和类别页没有） ----
     const chatModifier = computed(() => {
-      const { kind, name, faction } = node.value;
-      if (kind === "doc" && doc.value) {
-        return isFaction(doc.value)
-          ? { ref: `doc:${name}`, label: `${doc.value.category} · ${name}` }
-          : { ref: `doc:${name}`, label: `${WORLD_TITLE} · ${name}` };
-      }
-      if (kind === "person" && factionDoc.value) {
-        return { ref: `person:${faction}:${name}`, label: `${factionDoc.value.category} · ${faction} · ${name}` };
+      const { kind } = node.value;
+      if (kind === "doc" && doc.value) return { ref: objectRef(kind, doc.value.id), label: `${WORLD_TITLE} · ${doc.value.name}` };
+      if (kind === "faction" && doc.value) return { ref: objectRef(kind, doc.value.id), label: `${doc.value.category} · ${doc.value.name}` };
+      if (kind === "person" && person.value) {
+        return { ref: objectRef(kind, person.value.id), label: `${factionDoc.value.category} · ${factionDoc.value.name} · ${person.value.name}` };
       }
       return null;
     });
 
     // ---- 路径栏和"上次停在这里" ----
     const crumbs = computed(() => {
-      const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: `/n/${encodeURIComponent(id.value)}` };
-      const world = { text: "世界观", to: nodePath(id.value, "world") };
+      const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
+      const world = { text: "世界观", to: worldPath.value };
       const { kind } = node.value;
       if (!docs.value || missing.value) return null;
       if (kind === "world") return [book, { text: "世界观" }];
       if (kind === "category") return [book, world, { text: node.value.name }];
-      const category = kind === "doc" ? doc.value.category : factionDoc.value.category;
-      const catCrumb = { text: category, to: nodePath(id.value, `category:${category}`) };
-      if (kind === "doc") return [book, world, catCrumb, { text: doc.value.name }];
-      return [
-        book,
-        world,
-        catCrumb,
-        { text: node.value.faction, to: nodePath(id.value, `doc:${node.value.faction}`) },
-        { text: node.value.name },
-      ];
+      const owner = doc.value ?? factionDoc.value;
+      const catCrumb = { text: owner.category, to: nodePath(id.value, `category:${owner.category}`) };
+      if (kind !== "person") return [book, world, catCrumb, { text: doc.value.name }];
+      return [book, world, catCrumb, { text: owner.name, to: nodePath(id.value, objectRef("faction", owner.id)) }, { text: person.value.name }];
     });
     const positionLabel = computed(() => crumbs.value?.slice(1).map((c) => c.text).join(" · ") ?? "");
     watch([positionLabel, () => route.fullPath], () => {
@@ -134,57 +131,55 @@ export default {
     }, { immediate: true });
 
     // ---- 目录 ----
-    const current = computed(() => (node.value.kind === "doc" ? node.value.name : node.value.kind === "person" ? node.value.faction : ""));
+    const current = computed(() => doc.value?.id ?? factionDoc.value?.id ?? "");
     const forward = computed(() => {
-      const last = volumes.value.at(-1);
+      const last = volumes.value.at(-1); // 后端按卷的顺序给，最后一项就是最后一卷
       return last ? volumePath(id.value, last.id) : "";
     });
 
     // ---- 列表 ----
     function docSummary(d) {
       if (!d.has_content) return "还没有内容";
-      if (!isFaction(d)) return firstSentence(d.text);
-      const { intro, people } = splitDoc(d.text);
-      return firstSentence(intro) || `${people.length} 个人物`;
+      if (d.kind !== "faction") return firstSentence(d.text);
+      return firstSentence(introOf(d.text)) || `${d.people.length} 个人物`;
     }
     const docItems = (list) =>
       list.map((d) => ({
-        key: d.name,
+        key: d.id,
         title: d.name,
         summary: docSummary(d),
         muted: !d.has_content,
-        to: nodePath(id.value, `doc:${d.name}`),
+        to: nodePath(id.value, objectRef(d.kind, d.id)),
       }));
     const groups = computed(() => groupByCategory(docs.value ?? []).map((g) => ({ name: g.name, items: docItems(g.items) })));
     const categoryItems = computed(() => docItems(categoryDocs.value));
     const peopleItems = computed(() =>
-      (parts.value?.people ?? []).map((p) => ({
-        key: p.name,
+      (doc.value?.people ?? []).map((p) => ({
+        key: p.id,
         title: p.name,
         tags: p.tags,
         summary: firstSentence(p.body),
-        to: nodePath(id.value, `person:${node.value.name}:${p.name}`),
+        to: nodePath(id.value, objectRef("person", p.id)),
       })),
     );
 
     // ---- 写 ----
     async function saveDoc(text) {
-      await api("PUT", docPath(doc.value.name), { body: text });
+      await api("PUT", docPath(doc.value.id), { body: text });
       await load();
     }
-    // 派系文件是一个整体：只改介绍时，人物小节要原样带回去，否则 PUT 会把人物冲掉
+    // 只改介绍走专门的接口：人物由后端从库里取，不会因为这边的快照过期而被冲掉
     async function saveIntro(text) {
       if (hasH2Line(text)) throw new Error("派系介绍里不能有以 ## 开头的行（会被当成新的人物）");
-      await api("PUT", docPath(doc.value.name), { body: joinDoc(text, parts.value.people) });
+      await api("PUT", `${docPath(doc.value.id)}/intro`, { body: text });
       await load();
     }
     async function savePerson(text) {
-      const { faction, name } = node.value;
-      await api("PUT", `${docPath(faction)}/people/${encodeURIComponent(name)}`, { body: text });
+      await api("PUT", `${docPath(factionDoc.value.id)}/people/${encodeURIComponent(person.value.id)}`, { body: text });
       await load();
     }
     async function addPerson(name, body) {
-      await api("POST", `${docPath(doc.value.name)}/people`, { name, body });
+      await api("POST", `${docPath(doc.value.id)}/people`, { name, body });
       await load();
     }
     async function addFaction(name) {
@@ -193,9 +188,12 @@ export default {
       router.push(nodePath(id.value, made.ref));
     }
 
+    // 人物页、设定页本身就是整页展开态，"收起"回上一级：人物 → 所属派系，设定 → 世界观根
+    const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
+
     return {
-      docs, steps, autoStart, error, load, chatModifier, node, doc, factionDoc, parts, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, groups,
-      categoryItems, peopleItems, introOpen, addingPerson, addingFaction, isFaction, id, route, personText,
+      docs, steps, autoStart, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, groups,
+      categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY,
     };
   },
@@ -215,7 +213,7 @@ export default {
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!docs" class="page__hint">加载中…</p>
-        <p v-else-if="missing" class="page__hint">{{ missing }}</p>
+        <p v-else-if="missing" class="page__hint">找不到这个页面，正在回到世界观。</p>
 
         <template v-else-if="node.kind === 'world'">
           <div class="doc-head"><div class="doc-head__text">
@@ -236,17 +234,17 @@ export default {
           </ItemList>
         </template>
 
-        <template v-else-if="node.kind === 'doc' && !isFaction(doc)">
-          <OutlineBlock :key="route.params.ref" expanded :title="doc.name" :kicker="doc.category" :text="doc.text"
-                        :target="'doc:' + doc.name" :save="saveDoc" />
+        <template v-else-if="node.kind === 'doc'">
+          <OutlineBlock :key="route.params.ref" expanded :collapse-to="worldPath" :title="doc.name" :kicker="doc.category" :text="doc.text"
+                        :target="objectRef('doc', doc.id)" :save="saveDoc" />
         </template>
 
-        <template v-else-if="node.kind === 'doc'">
+        <template v-else-if="node.kind === 'faction'">
           <div v-if="!introOpen" class="doc-head"><div class="doc-head__text">
             <span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title">{{ doc.name }}</h1>
           </div></div>
           <OutlineBlock :key="route.params.ref" v-model:expanded="introOpen" title="派系介绍" :kicker="doc.name"
-                        :text="parts.intro" :target="'doc:' + doc.name" :save="saveIntro" />
+                        :text="intro" :target="objectRef('faction', doc.id)" :save="saveIntro" />
           <ItemList v-if="!introOpen" title="人物" :items="peopleItems" :empty-text="PERSON_EMPTY" add-label="＋ 新增人物"
                     :adding="addingPerson" :on-add="() => (addingPerson = true)">
             <template #form>
@@ -257,9 +255,9 @@ export default {
         </template>
 
         <template v-else-if="node.kind === 'person'">
-          <OutlineBlock :key="route.params.ref" expanded :title="person.name" :kicker="factionDoc.category + ' · ' + node.faction"
+          <OutlineBlock :key="route.params.ref" expanded :collapse-to="personBack" :title="person.name" :kicker="factionDoc.category + ' · ' + factionDoc.name"
                         :text="personText(person)" :shown="person.body" :tags="person.tags"
-                        :target="'person:' + node.faction + ':' + person.name" :save="savePerson" />
+                        :target="objectRef('person', person.id)" :save="savePerson" />
         </template>
       </PageFrame>
     </div>`,

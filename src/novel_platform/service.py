@@ -1,7 +1,7 @@
 """用户动作的流程编排：世界观补完、卷纲、故事卡共用的一张流程图（flow_graph）。不碰 HTTP，也不碰文件路径。
 
 每个方法都是"开断点库 -> 调用 storage / 图 / 模型"。同一条流程（thread_id = <小说>:<scope>）的所有图操作
-（启动、回复、查询）在同一把锁里串行。scope 是 'world'（整本书的世界观）或 'volume:<NN>'（某一卷的卷纲和故事卡）。
+（启动、回复、查询）在同一把锁里串行。scope 是 'world'（整本书的世界观）或 'volume:<卷id>'（某一卷的卷纲和故事卡）。
 """
 
 import threading
@@ -22,9 +22,8 @@ from novel_platform.flow_tasks import plan_tasks, world_tasks
 from novel_platform.next_step import next_step
 from novel_platform.parsing import describe_errors
 from novel_platform.scope import VOLUME_PREFIX, parse_scope
-from novel_platform.storage import changes, docs, novels, plan, state, undo
+from novel_platform.storage import novels, plan, refs, state, undo
 from novel_platform.usage import UsageHandler
-from novel_platform.storage.plan import DEFAULT_VOLUME
 from novel_platform.world_replies import FLOW_REPLY
 from novel_platform.write_chapter import ChapterWriters
 
@@ -113,7 +112,7 @@ class Service:
         ctx_base = {
             "root": self.root,
             "novel_id": novel_id,
-            "volume": volume or DEFAULT_VOLUME,
+            "volume": volume,
             "categories": self.categories,
             "source": "ai",
         }
@@ -168,7 +167,7 @@ class Service:
         if len(set(queue)) != len(queue):  # 图的答案、问题卡按任务 id 存，同一个任务做两遍会互相覆盖
             raise errors.InvalidInput(f"队列里有重复的任务：{queue!r}")
         if volume is not None:
-            plan.plan_dir(self.root, novel_id, volume)  # 卷不存在尽早报 NotFound，别等流程跑到读卷纲才出错
+            plan.read_volume(self.root, novel_id, volume)  # 卷不存在尽早报 NotFound，别等流程跑到读卷纲才出错
         with self._flow(novel_id, scope, kind, volume) as (graph, saver, cfg):
             if pending_review(graph, cfg) is not None:  # 直接重新开始会悄悄丢掉进行中的流程
                 raise errors.InvalidInput("有一次流程正在进行，请先处理")
@@ -197,12 +196,16 @@ class Service:
 
     def create_novel(self, title: str) -> str:
         novel_id = novels.create(self.root, title)
-        docs.ensure_default_factions(self.root, novel_id, self.categories)
+        try:
+            plan.create_volume(self.root, novel_id)  # 新书自带第一卷
+        except BaseException:  # 没有第一卷的书页面打不开，也删不掉：失败就连书一起收回，不留半个书
+            novels.delete(self.root, novel_id)
+            raise
         return novel_id
 
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。先按固定顺序拿齐这本书所有流程的锁，免得删除时正好有流程在写文件；
-        Windows 上文件被占用等失败原样抛出。"""
+        书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。"""
         volumes = plan.list_volumes(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
         self.writers.stop_novel_and_wait(novel_id)  # 自动存盘会把刚删掉的目录重建出来
         threads = {f"{novel_id}:world", *(f"{novel_id}:{VOLUME_PREFIX}{v['id']}" for v in volumes)}
@@ -211,15 +214,22 @@ class Service:
             for t in sorted(threads):
                 stack.enter_context(self._locks.setdefault(t, threading.Lock()))
             novels.delete(self.root, novel_id)
-        undo.forget(novel_id)  # 作者标记随目录一起删了，不用再清
+        undo.forget(novel_id)  # 作者标记在 book.db 里，随目录一起删了
         self.chat.forget(novel_id)
 
-    def delete_card(self, novel_id: str, card_id: str, *, volume: str = DEFAULT_VOLUME) -> None:
-        """删故事卡（连它下面的章），并清掉它和它的章在撤销仓库、作者标记、已看章数里的条目。"""
+    def delete_card(self, novel_id: str, card_id: str, *, volume: str) -> None:
+        """删故事卡（连它下面的章）。库里的记录、作者标记、已看记录由存储层在一个事务里清；
+        这里清撤销仓库和聊天记忆。"""
         self.writers.stop_and_wait((novel_id, volume, card_id))  # 同上：先停写章再删文件
-        plan.delete_card(self.root, novel_id, card_id, volume=volume)
-        state.forget_seen(self.root, novel_id, volume, card_id)
-        for prefix in (f"card:{volume}:{card_id}", f"chapter:{volume}:{card_id}"):
-            undo.forget(novel_id, prefix)
-            changes.forget_marks(self.root, novel_id, prefix)
-        self.chat.forget(novel_id, f"card:{volume}:{card_id}")
+        chapter_ids = plan.delete_card(self.root, novel_id, card_id, volume=volume)
+        card_ref = refs.card_ref(card_id)
+        for ref in (card_ref, *map(refs.chapter_ref, chapter_ids)):
+            undo.forget(novel_id, ref)
+        self.chat.forget(novel_id, card_ref)
+
+    def delete_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
+        """删一章：直接删，不留撤销。这张卡正在写章时拒绝（写章的自动存盘会把章再建出来）。"""
+        if self.writers.is_active((novel_id, volume, card_id)):
+            raise errors.InvalidInput("这张卡正在写章，请先停止再删除")
+        plan.delete_chapter(self.root, novel_id, volume, card_id, chapter_id)
+        undo.forget(novel_id, refs.chapter_ref(chapter_id))

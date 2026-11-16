@@ -9,9 +9,9 @@ import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
 import VolumeToc from "../components/VolumeToc.js";
 import { api, errorText } from "../api.js";
-import { volumeLabel } from "../format.js";
+import { volumeLabel, volumeTitle } from "../format.js";
 import { latestOnly } from "../latest.js";
-import { nodePath, volumePath } from "../nodes.js";
+import { nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { reportPosition } from "../position.js";
 import { novels } from "../stores/novel.js";
 
@@ -38,11 +38,11 @@ export default {
       const isLatest = beginLoad();
       error.value = "";
       try {
-        const [v, o, c] = await Promise.all([
-          api("GET", novelPath() + "/volumes"),
-          api("GET", volPath() + "/outline"),
-          api("GET", volPath() + "/cards"),
-        ]);
+        const v = await api("GET", novelPath() + "/volumes");
+        if (!isLatest()) return;
+        // 地址里的卷不存在（旧链接）：回总览，不显示错误
+        if (!v.some((x) => x.id === vol.value)) return void router.replace(overviewRoute(id.value));
+        const [o, c] = await Promise.all([api("GET", volPath() + "/outline"), api("GET", volPath() + "/cards")]);
         if (isLatest()) [volumes.value, outline.value, cards.value] = [v, o, c];
       } catch (e) {
         if (isLatest()) error.value = errorText(e);
@@ -60,10 +60,9 @@ export default {
 
     const loaded = computed(() => !!volumes.value && !!outline.value && !!cards.value);
     const volume = computed(() => volumes.value?.find((v) => v.id === vol.value));
-    const missing = computed(() => (loaded.value && !volume.value ? `找不到这一卷（${vol.value}）。` : ""));
     const hasOutline = computed(() => !!volume.value?.has_outline);
-    const label = computed(() => volumeLabel(vol.value));
-    const shownName = computed(() => volume.value?.name || label.value);
+    const label = computed(() => (volume.value ? volumeLabel(volume.value.position) : ""));
+    const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
     // 没有卷纲时只留聊天（聊天优先），并自动开始写卷纲；加载完才判断（loading 时显示占位），免得先闪一下
     const loading = computed(() => !loaded.value && !error.value);
@@ -75,11 +74,11 @@ export default {
     );
 
     const crumbs = computed(() => {
-      if (!loaded.value || missing.value) return null;
-      const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: `/n/${encodeURIComponent(id.value)}` };
+      if (!loaded.value) return null;
+      const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
       return [book, { text: shownName.value }];
     });
-    const positionLabel = computed(() => (loaded.value && !missing.value ? `正文创作 · ${shownName.value}` : ""));
+    const positionLabel = computed(() => (loaded.value ? `正文创作 · ${shownName.value}` : ""));
     watch([positionLabel, () => route.fullPath], () => {
       if (positionLabel.value) reportPosition(route, positionLabel.value);
     }, { immediate: true });
@@ -110,7 +109,7 @@ export default {
     }
 
     return {
-      id, vol, volumes, outline, cards, error, loaded, missing, hasOutline, hasContent, loading, steps, autoStart, chatModifier, crumbs, label,
+      id, vol, volumes, outline, cards, error, loaded, hasOutline, hasContent, loading, steps, autoStart, chatModifier, crumbs, label,
       volume, outlineOpen, adding, back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, renameVolume, removeCard, addVolume,
     };
@@ -130,7 +129,6 @@ export default {
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!loaded" class="page__hint">加载中…</p>
-        <p v-else-if="missing" class="page__hint">{{ missing }}</p>
 
         <template v-else>
           <div v-if="!outlineOpen" class="doc-head"><div class="doc-head__text">

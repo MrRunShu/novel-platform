@@ -13,7 +13,7 @@ from typing import Callable
 
 from novel_platform import context
 from novel_platform.parsing import parse_docs, parse_outline, parse_taskcard
-from novel_platform.storage import changes, docs, plan, state
+from novel_platform.storage import changes, docs, plan, refs, state
 
 _WORLD_BLOCK = "世界观补完"
 
@@ -60,7 +60,7 @@ def _world_task(step: dict, specs: dict, categories: dict, max_rounds: int) -> T
         "docs": [{"name": n, "spec": specs[n]} for n in names],
         "questions": step["questions"],
     }
-    new_category = docs.FACTION_CATEGORY if docs.FACTION_CATEGORY in {categories[n] for n in names} else None
+    new_category = docs.faction_category() if docs.faction_category() in {categories[n] for n in names} else None
 
     def question_input(ctx, state):
         return context.followup_input(brief, _answers(state, step["id"]), _doc_texts(ctx))
@@ -75,18 +75,20 @@ def _world_task(step: dict, specs: dict, categories: dict, max_rounds: int) -> T
 
     def write(ctx, draft):
         root, novel_id = ctx["root"], ctx["novel_id"]
-        known = dict(ctx["categories"])  # 本次新建的文件登记进副本，不改调用方的
+        categories = ctx["categories"]
         written = []
         for name, text in draft.items():
-            ref = f"doc:{name}"
             if name in names:
+                found = docs.find_by_name(root, novel_id, name, categories)
+                ref = refs.make_ref(found["kind"], found["id"])
                 summary = f"补完世界观：{step['title']}"
-                change_id = changes.apply_write(root, novel_id, ref, text, "ai", known, summary=summary)
+                change_id = changes.apply_write(root, novel_id, ref, text, "ai", categories, summary=summary)
             else:
-                docs.create_doc(root, novel_id, new_category, name, text, known)
-                known[name] = new_category
+                made = docs.create_doc(root, novel_id, new_category, name, text, categories)
+                ref = refs.make_ref(made["kind"], made["id"])
                 summary = f"补完世界观：{step['title']}（新增 {name}）"
-                change_id = changes.record_change(root, novel_id, ref, "ai", summary, None, text)
+                written_text = refs.read_ref(root, novel_id, ref, categories)  # 落盘后的实际内容，撤销要拿它比对
+                change_id = changes.record_change(root, novel_id, ref, "ai", summary, None, written_text)
             written.append({"ref": ref, "change_id": change_id})
         state.mark_world_done(root, novel_id, step["id"])
         return {"written": written}
@@ -118,7 +120,7 @@ def world_tasks(guide: dict) -> dict[str, Task]:
 
 
 def _write_outline(ctx: dict, draft: dict) -> dict:
-    ref = f"outline:{ctx['volume']}"
+    ref = refs.outline_ref(ctx["volume"])
     change_id = changes.apply_write(
         ctx["root"], ctx["novel_id"], ref, draft["body"], "ai", ctx["categories"], summary="AI 写了卷纲"
     )
@@ -136,7 +138,7 @@ def _write_card(ctx: dict, draft: dict) -> dict:
         source=ctx["source"],
         volume=volume,
     )
-    ref = f"card:{volume}:{card['id']}"
+    ref = refs.card_ref(card["id"])
     change_id = changes.record_change(root, novel_id, ref, "ai", f"新建故事卡：{card['title']}", None, card["body"])
     return {"written": [{"ref": ref, "change_id": change_id, "card_id": card["id"]}]}
 
@@ -144,7 +146,7 @@ def _write_card(ctx: dict, draft: dict) -> dict:
 def _parse_new_card(reply: str, ctx: dict) -> dict:
     # 卡 id 在起草时就生成：写盘前整个流程里都用它指这张卡
     card = parse_taskcard(reply)
-    return {**card, "id": plan.new_card_id(ctx["root"], ctx["novel_id"], volume=ctx["volume"])}
+    return {**card, "id": plan.new_card_id(ctx["root"], ctx["novel_id"])}
 
 
 # 两个规划任务的全部差异。with_siblings：起草时要对着卷纲和已有的故事卡写，才不会重复、脱节；卷纲是最上层，不需要。

@@ -52,7 +52,7 @@ def plan_input(
     生成故事卡时再带卷纲和这一卷已有的故事卡。
     task 是 plan_guide.json 里一个目标的 {'title', 'spec', 'required', 'questions'}；
     outline、cards 为 None 表示不传（生成卷纲时），对应段不出现；
-    cards 是 [{'id', 'position', 'title'}]，只放编号、位置和标题。"""
+    cards 是 [{'id', 'position', 'title'}]，只放位置和标题（id 是内部的，写作模型用不到）。"""
     lines = ["## 本次要生成", f"要写的东西：{task['title']}"]
     lines += ["说明：", task["spec"]]
     lines += ["", "必需项（作者必须答到）："]
@@ -73,7 +73,7 @@ def plan_input(
         if not cards:
             lines.append("（还没有）")
         for card in cards:
-            lines += [f"- {card['id']}（{card['position'] or '不指定'}）{card['title']}"]
+            lines += [f"- （{card['position'] or '不指定'}）{card['title']}"]
     return "\n".join(lines)
 
 
@@ -90,7 +90,7 @@ def chapter_input(
 ) -> str:
     """写章的输入：本次要生成什么 + 设定 + 前情提要 + 写作技巧 + 作者的意见。
     task 是 plan_guide.json 里 chapter 目标的 {'title', 'spec'}；docs 是 {设定文件名: 全文}；outline 是卷纲全文；
-    card 是这张故事卡；chapters 是本卡已写的章 [{'no', 'title', 'body'}]（调用方只放目标章之前、写完了的）；
+    card 是这张故事卡；chapters 是本卡已写的章 [{'position', 'title', 'body'}]（调用方只放目标章之前、写完了的）；
     idea 是作者对这一章的要求；partial 是接着写时这一章已经写出的部分。
     各段按槽位表依次拼，内容为空的槽位整段不输出。"""
     lines = ["## 本次要生成", f"要写的东西：{task['title']}"]
@@ -98,10 +98,10 @@ def chapter_input(
     if target_words:
         lines += [f"目标字数：约 {target_words} 字"]
     context = ["### 卷纲： ", _or_empty(outline)]
-    context += [f"#### 故事卡: {card['id']} {card['title']}", _or_empty(card["body"])]
+    context += [f"#### 故事卡: {card['title']}", _or_empty(card["body"])]
     rag = [_or_empty(rag_skill)]
     for chapter in chapters:
-        context += [f"##### 章节： {chapter['no']} {chapter['title']}", _or_empty(chapter["body"])]
+        context += [f"##### 章节： {chapter['position']} {chapter['title']}", _or_empty(chapter["body"])]
     sections = []
     if idea.strip():
         sections.append(["### 这一章的要求", idea.strip()])

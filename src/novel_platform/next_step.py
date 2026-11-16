@@ -68,7 +68,7 @@ def next_step(
     volume: str | None = None,
 ) -> dict:
     """steps 是指导文件里的 [{id, title}]；event 为 None 是总览，其余是刚发生的事：
-    world_done、outline_done、card_done（card_ref 是 card:<卷>:<卡>）、chapter_written。
+    world_done、outline_done、card_done（card_ref 是 card:<卡id>）、chapter_written。
     volume 是事件发生的那一卷；不给就取最后一卷（世界观补完时还没有"当前卷"）。"""
     if event is None:
         return _overview(root, novel_id, steps)

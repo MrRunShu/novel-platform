@@ -3,28 +3,21 @@
 from datetime import date
 from pathlib import Path
 
-from novel_platform.errors import InvalidInput
 from novel_platform.next_step import next_step
 from novel_platform.storage import changes, docs, novels, plan, state
 
 RECENT_CHANGES = 10
 
 
-def chapter_counts(root: Path, novel_id: str, volume: str, card_id: str) -> tuple[int, int]:
-    """(已写完的章数, 未写完的章数)。"""
-    chapters = plan.read_card_chapters(root, novel_id, card_id, volume=volume)
-    partial = sum(c["partial"] for c in chapters)
-    return len(chapters) - partial, partial
-
-
 def card_item(root: Path, novel_id: str, volume: str, card: dict) -> dict:
-    """卡片加上章数和"有新章"（已写完章数超过作者上次看到的）。"""
-    done, partial = chapter_counts(root, novel_id, volume, card["id"])
+    """卡片加上章数和"有新章"（有写完的章不在作者看过的集合里）。"""
+    chapters = plan.chapter_index(root, novel_id, card["id"], volume=volume)
+    finished = {c["id"] for c in chapters if not c["partial"]}
     return {
         **card,
-        "chapters": done,
-        "partial_chapters": partial,
-        "has_new": done > state.get_seen(root, novel_id, volume, card["id"]),
+        "chapters": len(finished),
+        "partial_chapters": len(chapters) - len(finished),
+        "has_new": bool(finished - state.get_seen(root, novel_id, card["id"])),
     }
 
 
@@ -43,7 +36,7 @@ def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
 
 
 def volume_list(root: Path, novel_id: str) -> list[dict]:
-    """[{id, name, has_outline, cards, chapters}]，卷号升序；chapters 只数写完的。"""
+    """[{id, name, has_outline, cards, chapters}]，按卷的顺序；chapters 只数写完的。"""
     return [_volume_summary(root, novel_id, v) for v in plan.list_volumes(root, novel_id)]
 
 
@@ -53,18 +46,21 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
     return {
         "steps": [{"id": s["id"], "title": s["title"], "done": s["id"] in done} for s in steps],
         "docs": [
-            {"name": d["name"], "category": d["category"], "has_content": docs.has_content(d["text"])}
+            {
+                "id": d["id"],
+                "kind": d["kind"],
+                "name": d["name"],
+                "category": d["category"],
+                "has_content": docs.has_content(d["text"]),
+            }
             for d in docs.list_docs(root, novel_id, categories)
         ],
     }
 
 
-def _card_totals(root: Path, novel_id: str) -> tuple[int | None, int | None]:
-    """全书的 (故事卡数, 写完的章数)。读不出来（比如文件被另存成别的编码）就是 (None, None)：一本坏书不能让整个书架打不开。"""
-    try:
-        volumes = volume_list(root, novel_id)
-    except InvalidInput:
-        return None, None
+def _card_totals(root: Path, novel_id: str) -> tuple[int, int]:
+    """全书的 (故事卡数, 写完的章数)。只查库不读正文：一本书里某章文件坏了，也不影响书架。"""
+    volumes = volume_list(root, novel_id)
     return sum(v["cards"] for v in volumes), sum(v["chapters"] for v in volumes)
 
 

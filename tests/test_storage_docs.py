@@ -1,12 +1,13 @@
-"""设定按类别文件夹存储：设定/<类别>/<名字>.md；派系是"角色设计"里的一份，人物是文件里的 "## 人名" 小节。"""
+"""设定、派系、人物是 book.db 里的对象：按 id 读写，派系的整份文本与人物结构互转。"""
 
-import os
 import threading
 
 import pytest
 
-from novel_platform.storage import docs, novels
+from conftest import fake_id
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import db, docs, ids, novels, plan, refs
+from novel_platform.storage.models import Card, Chapter, Doc, Faction, Person, Volume
 
 CATS = {"总纲": "故事基础", "主角派系": "角色设计", "敌对派系": "角色设计", "世界观": "世界设定"}
 
@@ -16,14 +17,16 @@ def nid(tmp_path):
     return novels.create(tmp_path, "书")
 
 
-def docs_dir(tmp_path, nid):
-    return tmp_path / nid / "设定"
+def named(tmp_path, nid, name):
+    return docs.find_by_name(tmp_path, nid, name, CATS)
 
 
-def put(tmp_path, nid, cat, name, text="x"):
-    d = docs_dir(tmp_path, nid) / cat
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"{name}.md").write_text(text, encoding="utf-8")
+def fid(tmp_path, nid, name="主角派系"):
+    return named(tmp_path, nid, name)["id"]
+
+
+def people_of(tmp_path, nid, faction_id):
+    return docs.get_faction(tmp_path, nid, faction_id)["people"]
 
 
 # ---- has_content ----
@@ -48,64 +51,53 @@ def test_has_content(text, expected):
 # ---- list_docs ----
 
 
-def test_list_docs_without_any_file_lists_registered_in_order_with_empty_text(tmp_path, nid):
+def test_list_docs_without_any_object_lists_registered_in_order_with_empty_text(tmp_path, nid):
     listed = docs.list_docs(tmp_path, nid, CATS)
-    assert [(d["name"], d["category"], d["text"]) for d in listed] == [
-        ("总纲", "故事基础", ""),
-        ("主角派系", "角色设计", ""),
-        ("敌对派系", "角色设计", ""),
-        ("世界观", "世界设定", ""),
+    assert [(d["name"], d["category"], d["text"], d["kind"]) for d in listed] == [
+        ("总纲", "故事基础", "", "doc"),
+        ("主角派系", "角色设计", "", "faction"),
+        ("敌对派系", "角色设计", "", "faction"),
+        ("世界观", "世界设定", "", "doc"),
     ]
+    assert all(len(d["id"]) == ids.ID_LEN for d in listed)
 
 
-def test_list_docs_reads_text_and_adds_unregistered_files_after_registered_in_same_category(tmp_path, nid):
-    put(tmp_path, nid, "角色设计", "主角派系", "主角")
-    put(tmp_path, nid, "角色设计", "乙派", "b")
-    put(tmp_path, nid, "角色设计", "甲派", "a")
-    listed = docs.list_docs(tmp_path, nid, CATS)
-    assert [d["name"] for d in listed] == ["总纲", "主角派系", "敌对派系", "乙派", "甲派", "世界观"]
-    assert listed[1]["text"] == "主角" and listed[3]["category"] == "角色设计"
+def test_list_docs_is_stable_across_calls(tmp_path, nid):
+    assert docs.list_docs(tmp_path, nid, CATS) == docs.list_docs(tmp_path, nid, CATS)
 
 
-def test_list_docs_new_categories_after_registered_ordered_by_creation_time_then_name(tmp_path, nid):
-    put(tmp_path, nid, "乙类", "乙1")
-    put(tmp_path, nid, "甲类", "甲1")
-    put(tmp_path, nid, "丙类", "丙1")
+def test_list_docs_adds_a_newly_registered_doc_later(tmp_path, nid):
+    docs.list_docs(tmp_path, nid, CATS)
+    listed = docs.list_docs(tmp_path, nid, {**CATS, "新登记": "世界设定"})
+    assert [d["name"] for d in listed] == ["总纲", "主角派系", "敌对派系", "世界观", "新登记"]
+
+
+def test_list_docs_puts_author_added_after_registered_in_same_category_in_creation_order(tmp_path, nid):
+    docs.create_doc(tmp_path, nid, "角色设计", "乙派", "b", CATS)
+    docs.create_doc(tmp_path, nid, "角色设计", "甲派", "a", CATS)
+    docs.create_doc(tmp_path, nid, "故事基础", "补充", "c", CATS)
     names = [d["name"] for d in docs.list_docs(tmp_path, nid, CATS)]
-    assert names[:4] == ["总纲", "主角派系", "敌对派系", "世界观"]
-    extra = names[4:]
-    assert sorted(extra) == ["丙1", "乙1", "甲1"]
-    ctimes = {c: (docs_dir(tmp_path, nid) / c).stat().st_ctime for c in ("乙类", "甲类", "丙类")}
-    expected = [f"{c[0]}1" for c in sorted(ctimes, key=lambda c: (ctimes[c], c))]
-    assert extra == expected
+    assert names == ["总纲", "补充", "主角派系", "敌对派系", "乙派", "甲派", "世界观"]
 
 
-def test_list_docs_skips_invalid_names_and_non_md(tmp_path, nid):
-    put(tmp_path, nid, "角色设计", "好派")
-    d = docs_dir(tmp_path, nid) / "角色设计"
-    (d / "笔记.txt").write_text("x", encoding="utf-8")
-    (d / ("长" * 31 + ".md")).write_text("x", encoding="utf-8")
-    (d / "子目录.md").mkdir()
-    (docs_dir(tmp_path, nid) / ("长" * 31)).mkdir()
-    (docs_dir(tmp_path, nid) / ("长" * 31) / "x.md").write_text("x", encoding="utf-8")
-    (docs_dir(tmp_path, nid) / "散落.md").write_text("x", encoding="utf-8")  # 不在类别文件夹里：不是设定
+def test_list_docs_author_categories_come_after_registered_in_creation_order(tmp_path, nid):
+    for category, name in (("乙类", "乙1"), ("甲类", "甲1"), ("乙类", "乙2")):
+        docs.create_doc(tmp_path, nid, category, name, "x", CATS)
     names = [d["name"] for d in docs.list_docs(tmp_path, nid, CATS)]
-    assert "好派" in names
-    assert not {"笔记", "子目录", "x", "散落"} & set(names) and len(names) == 5
+    assert names == ["总纲", "主角派系", "敌对派系", "世界观", "乙1", "乙2", "甲1"]
 
 
-def test_list_docs_non_utf8_file_is_invalid_input(tmp_path, nid):
-    d = docs_dir(tmp_path, nid) / "角色设计"
-    d.mkdir(parents=True)
-    (d / "主角派系.md").write_bytes("中文".encode("gbk"))
-    with pytest.raises(InvalidInput):
-        docs.list_docs(tmp_path, nid, CATS)
-
-
-def test_list_docs_duplicate_name_in_two_folders_listed_once(tmp_path, nid):
-    put(tmp_path, nid, "角色设计", "甲派")
-    put(tmp_path, nid, "别处", "甲派")
-    assert [d["name"] for d in docs.list_docs(tmp_path, nid, CATS)].count("甲派") == 1
+def test_list_docs_faction_text_is_intro_plus_person_sections_and_has_people(tmp_path, nid):
+    docs.write_faction(tmp_path, nid, fid(tmp_path, nid), CANONICAL)
+    entry = named(tmp_path, nid, "主角派系")
+    assert entry["text"] == CANONICAL
+    assert [(p["name"], p["tags"]) for p in entry["people"]] == [
+        ("林风", ["主角", "主角团"]),
+        ("陈玄", []),
+        ("空人", []),
+    ]
+    assert all(len(p["id"]) == ids.ID_LEN for p in entry["people"])
+    assert "people" not in named(tmp_path, nid, "总纲")
 
 
 def test_list_docs_missing_novel_and_bad_id(tmp_path):
@@ -115,85 +107,129 @@ def test_list_docs_missing_novel_and_bad_id(tmp_path):
         docs.list_docs(tmp_path, "../x", CATS)
 
 
-# ---- doc_path / read_doc / write_doc ----
+# ---- get_* / find_object / find_by_name ----
 
 
-def test_doc_path_registered_does_not_need_the_file(tmp_path, nid):
-    assert docs.doc_path(tmp_path, nid, "总纲", CATS) == docs_dir(tmp_path, nid) / "故事基础" / "总纲.md"
+def test_get_doc_faction_person_and_wrong_kind_or_bad_shape(tmp_path, nid):
+    doc = named(tmp_path, nid, "总纲")
+    faction = docs.get_faction(tmp_path, nid, fid(tmp_path, nid))
+    person = docs.add_person(tmp_path, nid, faction["id"], {"name": "甲", "tags": ["t"], "body": "x"})
+    assert docs.get_doc(tmp_path, nid, doc["id"])["name"] == "总纲"
+    assert docs.get_person(tmp_path, nid, person["id"]) == {**person, "faction_id": faction["id"]}
+    for getter, wrong in ((docs.get_doc, faction["id"]), (docs.get_faction, doc["id"]), (docs.get_person, doc["id"])):
+        with pytest.raises(NotFound):
+            getter(tmp_path, nid, wrong)
+        with pytest.raises(InvalidInput):
+            getter(tmp_path, nid, "../x")
 
 
-def test_doc_path_finds_unregistered_in_any_category_and_not_found_otherwise(tmp_path, nid):
-    put(tmp_path, nid, "新类", "新设定")
-    assert docs.doc_path(tmp_path, nid, "新设定", CATS) == docs_dir(tmp_path, nid) / "新类" / "新设定.md"
+def test_find_object_tells_the_kind_and_rejects_unknown(tmp_path, nid):
+    doc, faction = named(tmp_path, nid, "总纲"), named(tmp_path, nid, "主角派系")
+    person = docs.add_person(tmp_path, nid, faction["id"], {"name": "甲"})
+    assert docs.find_object(tmp_path, nid, doc["id"])[0] == "doc"
+    assert docs.find_object(tmp_path, nid, faction["id"])[0] == "faction"
+    kind, found = docs.find_object(tmp_path, nid, person["id"])
+    assert kind == "person" and found["name"] == "甲"
     with pytest.raises(NotFound):
-        docs.doc_path(tmp_path, nid, "没有这份", CATS)
-
-
-@pytest.mark.parametrize("bad", ["../x", "a/b", "a\\b", "", " ", "a?b", "长" * 31, "CON"])
-def test_doc_path_rejects_bad_names(tmp_path, nid, bad):
+        docs.find_object(tmp_path, nid, fake_id("zzzz"))
     with pytest.raises(InvalidInput):
-        docs.doc_path(tmp_path, nid, bad, CATS)
+        docs.find_object(tmp_path, nid, "ZZ")
 
 
-def test_read_doc_missing_registered_is_empty_and_roundtrip_overwrites(tmp_path, nid):
-    assert docs.read_doc(tmp_path, nid, "总纲", CATS) == ""
-    docs.write_doc(tmp_path, nid, "总纲", "v1\n第二行", CATS)
-    docs.write_doc(tmp_path, nid, "总纲", "v2", CATS)
-    assert docs.read_doc(tmp_path, nid, "总纲", CATS) == "v2"
-    assert (docs_dir(tmp_path, nid) / "故事基础" / "总纲.md").read_bytes() == b"v2"
+def test_find_by_name(tmp_path, nid):
+    assert named(tmp_path, nid, "世界观")["category"] == "世界设定"
+    assert named(tmp_path, nid, "没有这份") is None
 
 
-def test_write_doc_unregistered_overwrites_existing_and_rejects_unknown(tmp_path, nid):
-    put(tmp_path, nid, "新类", "新设定", "旧")
-    docs.write_doc(tmp_path, nid, "新设定", "新", CATS)
-    assert docs.read_doc(tmp_path, nid, "新设定", CATS) == "新"
+# ---- write_doc / write_faction ----
+
+
+def test_write_doc_roundtrip_overwrites_and_keeps_id(tmp_path, nid):
+    doc_id = named(tmp_path, nid, "总纲")["id"]
+    docs.write_doc(tmp_path, nid, doc_id, "v1\n第二行")
+    docs.write_doc(tmp_path, nid, doc_id, "v2")
+    assert docs.get_doc(tmp_path, nid, doc_id)["text"] == "v2"
+    assert named(tmp_path, nid, "总纲")["id"] == doc_id
+
+
+def test_write_doc_rejects_unknown_and_a_faction_id(tmp_path, nid):
     with pytest.raises(NotFound):
-        docs.write_doc(tmp_path, nid, "不存在", "x", CATS)
-    assert not (docs_dir(tmp_path, nid) / "不存在.md").exists()
-
-
-def test_write_doc_leaves_no_temp_files(tmp_path, nid):
-    docs.write_doc(tmp_path, nid, "总纲", "a", CATS)
-    docs.write_doc(tmp_path, nid, "总纲", "b", CATS)
-    assert os.listdir(docs_dir(tmp_path, nid) / "故事基础") == ["总纲.md"]
-
-
-def test_read_doc_non_utf8_is_invalid_input(tmp_path, nid):
-    put(tmp_path, nid, "故事基础", "总纲")
-    (docs_dir(tmp_path, nid) / "故事基础" / "总纲.md").write_bytes("中文".encode("gbk"))
+        docs.write_doc(tmp_path, nid, fake_id("zzzz"), "x")
+    with pytest.raises(NotFound):
+        docs.write_doc(tmp_path, nid, fid(tmp_path, nid), "x")
     with pytest.raises(InvalidInput):
-        docs.read_doc(tmp_path, nid, "总纲", CATS)
+        docs.write_doc(tmp_path, nid, "../x", "x")
 
 
-# ---- create_doc ----
+def test_write_faction_matches_people_by_name_keeping_ids(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    before = {p["name"]: p["id"] for p in people_of(tmp_path, nid, f)}
+    rewritten = "# 新介绍\n\n## 陈玄\n标签：师父\n\n改过了\n\n## 林风\n\n也改了\n\n## 新人\n标签：配角\n\n刚来\n"
+    docs.write_faction(tmp_path, nid, f, rewritten)
+    after = people_of(tmp_path, nid, f)
+    assert [p["name"] for p in after] == ["陈玄", "林风", "新人"]  # 顺序跟新文本
+    assert after[0] == {"id": before["陈玄"], "name": "陈玄", "tags": ["师父"], "body": "改过了"}
+    assert after[1]["id"] == before["林风"] and after[1]["tags"] == [] and after[1]["body"] == "也改了"
+    assert after[2]["id"] not in before.values()  # 新名字新 id
+    assert docs.get_faction(tmp_path, nid, f)["text"] == docs.join_doc("# 新介绍", after)
+    with db.session(tmp_path, nid) as s:  # 文本里没有的"空人"从库里删掉了
+        assert s.get(Person, before["空人"]) is None
+        assert s.query(Person).count() == 3
 
 
-def test_create_doc_makes_category_folder_and_file(tmp_path, nid):
-    docs.create_doc(tmp_path, nid, "魔法", "火系", "# 火系\n内容", CATS)
-    assert (docs_dir(tmp_path, nid) / "魔法" / "火系.md").read_text(encoding="utf-8") == "# 火系\n内容"
-    assert docs.read_doc(tmp_path, nid, "火系", CATS) == "# 火系\n内容"
+def test_write_faction_with_empty_text_clears_intro_and_people(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    docs.write_faction(tmp_path, nid, f, "")
+    assert docs.get_faction(tmp_path, nid, f)["text"] == "" and people_of(tmp_path, nid, f) == []
 
 
-def test_create_doc_duplicate_name_any_category_is_invalid_and_keeps_original(tmp_path, nid):
+def test_write_faction_rejects_duplicate_or_nameless_people_and_changes_nothing(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    for bad in ("## 甲\nx\n\n## 甲\ny\n", "## \nx\n"):
+        with pytest.raises(InvalidInput):
+            docs.write_faction(tmp_path, nid, f, bad)
+    assert docs.get_faction(tmp_path, nid, f)["text"] == CANONICAL
+
+
+# ---- create_doc / create_faction ----
+
+
+def test_create_doc_returns_entry_with_id_and_is_listed(tmp_path, nid):
+    made = docs.create_doc(tmp_path, nid, "魔法", "火系", "# 火系\n内容", CATS)
+    assert made["kind"] == "doc" and made["category"] == "魔法" and len(made["id"]) == ids.ID_LEN
+    assert docs.get_doc(tmp_path, nid, made["id"])["text"] == "# 火系\n内容"
+    assert made in docs.list_docs(tmp_path, nid, CATS)
+
+
+def test_create_doc_in_faction_category_makes_a_faction_from_whole_text(tmp_path, nid):
+    made = docs.create_doc(tmp_path, nid, "角色设计", "第三派", "介绍\n\n## 甲\n标签：x\n\n人", CATS)
+    assert made["kind"] == "faction" and made["people"][0]["name"] == "甲"
+    assert made["text"] == docs.get_faction(tmp_path, nid, made["id"])["text"]
+
+
+def test_create_doc_duplicate_name_any_kind_or_category_is_invalid_and_keeps_original(tmp_path, nid):
     docs.create_doc(tmp_path, nid, "魔法", "火系", "原", CATS)
-    with pytest.raises(InvalidInput):
-        docs.create_doc(tmp_path, nid, "魔法", "火系", "新", CATS)
-    with pytest.raises(InvalidInput):
-        docs.create_doc(tmp_path, nid, "别类", "火系", "新", CATS)
-    assert docs.read_doc(tmp_path, nid, "火系", CATS) == "原"
-    assert not (docs_dir(tmp_path, nid) / "别类").exists()
+    for category in ("魔法", "别类", "角色设计"):
+        with pytest.raises(InvalidInput):
+            docs.create_doc(tmp_path, nid, category, "火系", "新", CATS)
+    assert named(tmp_path, nid, "火系")["text"] == "原"
 
 
-def test_create_doc_name_of_a_registered_doc_is_taken_even_without_file(tmp_path, nid):
-    with pytest.raises(InvalidInput):
-        docs.create_doc(tmp_path, nid, "别类", "总纲", "x", CATS)
+def test_create_doc_name_of_a_registered_doc_or_faction_is_taken(tmp_path, nid):
+    for name in ("总纲", "主角派系"):
+        with pytest.raises(InvalidInput):
+            docs.create_doc(tmp_path, nid, "别类", name, "x", CATS)
 
 
 @pytest.mark.parametrize(("category", "name"), [("../x", "a"), ("魔法", "a/b"), ("a?b", "x"), ("魔法", ""), ("", "x")])
 def test_create_doc_rejects_bad_category_or_name(tmp_path, nid, category, name):
+    before = docs.list_docs(tmp_path, nid, CATS)
     with pytest.raises(InvalidInput):
         docs.create_doc(tmp_path, nid, category, name, "x", CATS)
-    assert not list(docs_dir(tmp_path, nid).glob("**/*.md")) if docs_dir(tmp_path, nid).exists() else True
+    assert docs.list_docs(tmp_path, nid, CATS) == before
 
 
 def test_create_doc_missing_novel(tmp_path):
@@ -201,15 +237,10 @@ def test_create_doc_missing_novel(tmp_path):
         docs.create_doc(tmp_path, "0" * 32, "魔法", "火系", "x", CATS)
 
 
-# ---- create_faction / ensure_default_factions ----
-
-
-def test_create_faction_makes_zero_byte_file_in_character_category(tmp_path, nid):
-    docs.create_faction(tmp_path, nid, "第三派", CATS)
-    path = docs_dir(tmp_path, nid) / "角色设计" / "第三派.md"
-    assert path.read_bytes() == b""
-    assert not docs.has_content(docs.read_doc(tmp_path, nid, "第三派", CATS))
-    assert {"name": "第三派", "category": "角色设计", "text": ""} in docs.list_docs(tmp_path, nid, CATS)
+def test_create_faction_is_empty_in_the_faction_category(tmp_path, nid):
+    made = docs.create_faction(tmp_path, nid, "第三派", CATS)
+    assert made["kind"] == "faction" and made["category"] == "角色设计" and made["text"] == "" and made["people"] == []
+    assert not docs.has_content(docs.get_faction(tmp_path, nid, made["id"])["text"])
 
 
 def test_create_faction_duplicates_and_bad_names(tmp_path, nid):
@@ -222,19 +253,11 @@ def test_create_faction_duplicates_and_bad_names(tmp_path, nid):
             docs.create_faction(tmp_path, nid, bad, CATS)
 
 
-def test_ensure_default_factions_creates_only_character_docs_and_keeps_existing(tmp_path, nid):
-    put(tmp_path, nid, "角色设计", "主角派系", "已有内容")
-    docs.ensure_default_factions(tmp_path, nid, CATS)
-    docs.ensure_default_factions(tmp_path, nid, CATS)  # 重复调用无害
-    d = docs_dir(tmp_path, nid)
-    assert (d / "角色设计" / "主角派系.md").read_text(encoding="utf-8") == "已有内容"
-    assert (d / "角色设计" / "敌对派系.md").read_bytes() == b""
-    assert not (d / "故事基础").exists() and not (d / "世界设定").exists()
-
-
-def test_ensure_default_factions_on_missing_novel(tmp_path):
-    with pytest.raises(NotFound):
-        docs.ensure_default_factions(tmp_path, "0" * 32, CATS)
+def test_names_are_unique_across_docs_and_factions_but_person_names_only_within_a_faction(tmp_path, nid):
+    docs.create_doc(tmp_path, nid, "魔法", "火系", "x", CATS)
+    with pytest.raises(InvalidInput):
+        docs.create_faction(tmp_path, nid, "火系", CATS)
+    docs.add_person(tmp_path, nid, fid(tmp_path, nid), {"name": "火系"})
 
 
 # ---- split_doc / join_doc ----
@@ -291,33 +314,32 @@ def test_join_doc_empty_and_intro_only_and_people_only():
     assert docs.join_doc("", [{"name": "甲", "tags": [], "body": "x"}]) == "## 甲\n\nx\n"
 
 
-# ---- add_person / set_person / set_faction_intro ----
+# ---- add_person / set_person / delete_object ----
 
 
-def test_add_person_appends_to_end_keeping_intro_and_people(tmp_path, nid):
-    docs.write_doc(tmp_path, nid, "主角派系", CANONICAL, CATS)
-    docs.add_person(tmp_path, nid, "主角派系", {"name": "新人", "tags": ["配角"], "body": "刚来"}, CATS)
-    intro, people = docs.split_doc(docs.read_doc(tmp_path, nid, "主角派系", CATS))
-    assert intro == "# 派系\n\n介绍"
+def test_add_person_appends_to_end_and_returns_id(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    made = docs.add_person(tmp_path, nid, f, {"name": "新人", "tags": ["配角"], "body": "刚来"})
+    people = people_of(tmp_path, nid, f)
     assert [p["name"] for p in people] == ["林风", "陈玄", "空人", "新人"]
-    assert people[-1] == {"name": "新人", "tags": ["配角"], "body": "刚来"}
+    assert people[-1] == made == {"id": made["id"], "name": "新人", "tags": ["配角"], "body": "刚来"}
+    assert docs.get_faction(tmp_path, nid, f)["text"].startswith("# 派系\n\n介绍")
 
 
-def test_add_person_to_empty_faction_file_and_defaults(tmp_path, nid):
-    docs.create_faction(tmp_path, nid, "新派", CATS)
-    docs.add_person(tmp_path, nid, "新派", {"name": "甲"}, CATS)
-    assert docs.split_doc(docs.read_doc(tmp_path, nid, "新派", CATS)) == (
-        "",
-        [{"name": "甲", "tags": [], "body": ""}],
-    )
+def test_add_person_to_empty_faction_and_defaults(tmp_path, nid):
+    made = docs.create_faction(tmp_path, nid, "新派", CATS)
+    docs.add_person(tmp_path, nid, made["id"], {"name": "甲"})
+    assert docs.get_faction(tmp_path, nid, made["id"])["text"] == "## 甲\n"
 
 
 def test_add_person_duplicate_in_same_faction_rejected_but_other_faction_allowed(tmp_path, nid):
-    docs.add_person(tmp_path, nid, "主角派系", {"name": "甲", "tags": [], "body": "a"}, CATS)
+    f, g = fid(tmp_path, nid), fid(tmp_path, nid, "敌对派系")
+    docs.add_person(tmp_path, nid, f, {"name": "甲", "tags": [], "body": "a"})
     with pytest.raises(InvalidInput):
-        docs.add_person(tmp_path, nid, "主角派系", {"name": "甲", "tags": [], "body": "b"}, CATS)
-    assert docs.split_doc(docs.read_doc(tmp_path, nid, "主角派系", CATS))[1][0]["body"] == "a"
-    docs.add_person(tmp_path, nid, "敌对派系", {"name": "甲", "tags": [], "body": "c"}, CATS)
+        docs.add_person(tmp_path, nid, f, {"name": "甲", "tags": [], "body": "b"})
+    assert people_of(tmp_path, nid, f)[0]["body"] == "a"
+    docs.add_person(tmp_path, nid, g, {"name": "甲", "tags": [], "body": "c"})
 
 
 @pytest.mark.parametrize(
@@ -336,66 +358,178 @@ def test_add_person_duplicate_in_same_faction_rejected_but_other_faction_allowed
     ],
 )
 def test_add_person_rejects_bad_person_and_writes_nothing(tmp_path, nid, person):
+    f = fid(tmp_path, nid)
     with pytest.raises(InvalidInput):
-        docs.add_person(tmp_path, nid, "主角派系", person, CATS)
-    assert docs.read_doc(tmp_path, nid, "主角派系", CATS) == ""
+        docs.add_person(tmp_path, nid, f, person)
+    assert people_of(tmp_path, nid, f) == []
 
 
-def test_add_person_to_unknown_faction_is_not_found(tmp_path, nid):
+def test_add_person_to_unknown_or_non_faction_is_not_found(tmp_path, nid):
     with pytest.raises(NotFound):
-        docs.add_person(tmp_path, nid, "没有派系", {"name": "甲"}, CATS)
+        docs.add_person(tmp_path, nid, fake_id("zzzz"), {"name": "甲"})
+    with pytest.raises(NotFound):
+        docs.add_person(tmp_path, nid, named(tmp_path, nid, "总纲")["id"], {"name": "甲"})
 
 
-def test_add_person_to_author_created_faction_in_unregistered_category(tmp_path, nid):
-    put(tmp_path, nid, "自建类", "自建派", "")
-    docs.add_person(tmp_path, nid, "自建派", {"name": "甲", "tags": ["t"]}, CATS)
-    assert docs.split_doc(docs.read_doc(tmp_path, nid, "自建派", CATS))[1][0]["tags"] == ["t"]
+def test_add_person_to_author_created_faction(tmp_path, nid):
+    made = docs.create_doc(tmp_path, nid, "角色设计", "自建派", "", CATS)
+    docs.add_person(tmp_path, nid, made["id"], {"name": "甲", "tags": ["t"]})
+    assert people_of(tmp_path, nid, made["id"])[0]["tags"] == ["t"]
 
 
-def test_set_person_replaces_in_place_and_can_rename(tmp_path, nid):
-    docs.write_doc(tmp_path, nid, "主角派系", CANONICAL, CATS)
-    docs.set_person(tmp_path, nid, "主角派系", "陈玄", {"name": "陈玄子", "tags": ["师父"], "body": "新"}, CATS)
-    _, people = docs.split_doc(docs.read_doc(tmp_path, nid, "主角派系", CATS))
+def test_set_person_replaces_in_place_and_can_rename_keeping_id(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    before = people_of(tmp_path, nid, f)
+    docs.set_person(tmp_path, nid, before[1]["id"], {"name": "陈玄子", "tags": ["师父"], "body": "新"})
+    people = people_of(tmp_path, nid, f)
     assert [p["name"] for p in people] == ["林风", "陈玄子", "空人"]
-    assert people[1] == {"name": "陈玄子", "tags": ["师父"], "body": "新"}
-    assert people[0]["body"] == "少年。\n\n他很倔。"
+    assert people[1] == {"id": before[1]["id"], "name": "陈玄子", "tags": ["师父"], "body": "新"}
+    assert people[0] == before[0]
+    assert docs.get_person(tmp_path, nid, before[1]["id"])["name"] == "陈玄子"  # 改名后按 id 仍找得到
 
 
 def test_set_person_missing_is_not_found_and_rename_collision_rejected(tmp_path, nid):
-    docs.write_doc(tmp_path, nid, "主角派系", CANONICAL, CATS)
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    by_name = {p["name"]: p["id"] for p in people_of(tmp_path, nid, f)}
     with pytest.raises(NotFound):
-        docs.set_person(tmp_path, nid, "主角派系", "没这人", {"name": "x"}, CATS)
+        docs.set_person(tmp_path, nid, fake_id("zzzz"), {"name": "x"})
     with pytest.raises(InvalidInput):
-        docs.set_person(tmp_path, nid, "主角派系", "陈玄", {"name": "林风"}, CATS)
-    docs.set_person(tmp_path, nid, "主角派系", "陈玄", {"name": "陈玄", "body": "同名自改"}, CATS)  # 保持原名可以
+        docs.set_person(tmp_path, nid, by_name["陈玄"], {"name": "林风"})
+    docs.set_person(tmp_path, nid, by_name["陈玄"], {"name": "陈玄", "body": "同名自改"})  # 保持原名可以
     with pytest.raises(InvalidInput):
-        docs.set_person(tmp_path, nid, "主角派系", "陈玄", {"name": "坏#名"}, CATS)
-    assert [p["name"] for p in docs.split_doc(docs.read_doc(tmp_path, nid, "主角派系", CATS))[1]] == [
-        "林风",
-        "陈玄",
-        "空人",
-    ]
+        docs.set_person(tmp_path, nid, by_name["陈玄"], {"name": "坏#名"})
+    assert [p["name"] for p in people_of(tmp_path, nid, f)] == ["林风", "陈玄", "空人"]
 
 
-def test_set_faction_intro_replaces_intro_and_keeps_people(tmp_path, nid):
-    docs.write_doc(tmp_path, nid, "主角派系", CANONICAL, CATS)
-    docs.set_faction_intro(tmp_path, nid, "主角派系", "全新介绍\n第二行", CATS)
-    intro, people = docs.split_doc(docs.read_doc(tmp_path, nid, "主角派系", CATS))
-    assert intro == "全新介绍\n第二行" and [p["name"] for p in people] == ["林风", "陈玄", "空人"]
-
-
-def test_set_faction_intro_on_empty_file_and_clearing_and_h2_rejected(tmp_path, nid):
-    docs.set_faction_intro(tmp_path, nid, "主角派系", "介绍", CATS)
-    assert docs.read_doc(tmp_path, nid, "主角派系", CATS) == "介绍\n"
-    docs.set_faction_intro(tmp_path, nid, "主角派系", "", CATS)
-    assert docs.read_doc(tmp_path, nid, "主角派系", CATS) == ""
-    with pytest.raises(InvalidInput):
-        docs.set_faction_intro(tmp_path, nid, "主角派系", "介绍\n## 偷渡的人物", CATS)
+def test_delete_person_closes_the_gap_in_order(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    first = people_of(tmp_path, nid, f)[0]["id"]
+    docs.delete_object(tmp_path, nid, "person", first)
+    docs.add_person(tmp_path, nid, f, {"name": "尾巴"})
+    assert [p["name"] for p in people_of(tmp_path, nid, f)] == ["陈玄", "空人", "尾巴"]
+    with db.session(tmp_path, nid) as s:
+        assert [p.position for p in s.get(Faction, f).people] == [1, 2, 3]
     with pytest.raises(NotFound):
-        docs.set_faction_intro(tmp_path, nid, "没有", "x", CATS)
+        docs.delete_object(tmp_path, nid, "person", first)
 
 
-# ---- check_name：设定名和类别名共用 ----
+def test_delete_faction_deletes_its_people_by_foreign_key_cascade(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    docs.delete_object(tmp_path, nid, "faction", f)
+    with db.session(tmp_path, nid) as s:
+        assert s.query(Person).count() == 0 and s.get(Faction, f) is None
+
+
+def test_delete_doc_and_wrong_kind(tmp_path, nid):
+    made = docs.create_doc(tmp_path, nid, "魔法", "火系", "x", CATS)
+    with pytest.raises(NotFound):
+        docs.delete_object(tmp_path, nid, "faction", made["id"])
+    docs.delete_object(tmp_path, nid, "doc", made["id"])
+    assert named(tmp_path, nid, "火系") is None
+
+
+# ---- 对象 id：全书唯一 ----
+
+
+def test_every_object_id_is_distinct_across_all_kinds(tmp_path, nid):
+    volume = plan.create_volume(tmp_path, nid)
+    for i in range(30):
+        docs.create_doc(tmp_path, nid, "魔法", f"设定{i}", "x", CATS)
+        docs.add_person(tmp_path, nid, fid(tmp_path, nid), {"name": f"人{i}"})
+        card_id = plan.new_card_id(tmp_path, nid)
+        plan.add_card(tmp_path, nid, card_id, "", "# 卡\n内容", volume=volume)
+        plan.add_card_chapter(tmp_path, nid, card_id, "题", "文", volume=volume)
+    with db.session(tmp_path, nid) as s:
+        all_ids = [row.id for model in (Volume, Card, Chapter, Doc, Faction, Person) for row in s.query(model)]
+    assert len(all_ids) == len(set(all_ids)) > 120
+
+
+def test_new_id_skips_ids_already_used_by_any_kind(tmp_path, nid, monkeypatch):
+    taken = named(tmp_path, nid, "总纲")["id"]  # 设定的 id，拿来挡一个"卡"的新 id
+    letters = iter([*taken, *fake_id("zzzz")])
+    monkeypatch.setattr(ids.secrets, "choice", lambda chars: next(letters))
+    with db.session(tmp_path, nid) as s:
+        assert ids.new_id(s) == fake_id("zzzz")
+
+
+# ---- 并发：同一派系的多个编辑在库事务里串行 ----
+
+
+def test_concurrent_add_person_keeps_every_person(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    errors = []
+
+    def work(i):
+        try:
+            docs.add_person(tmp_path, nid, f, {"name": f"人{i}", "tags": [], "body": f"介绍{i}"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    people = people_of(tmp_path, nid, f)
+    assert sorted(p["name"] for p in people) == sorted(f"人{i}" for i in range(12))
+    assert len({p["id"] for p in people}) == 12
+
+
+# ---- 引用（ref）按 id ----
+
+
+def test_person_ref_survives_rename_and_write_does_not_rename(tmp_path, nid):
+    person = docs.add_person(tmp_path, nid, fid(tmp_path, nid), {"name": "旧名", "tags": ["a"], "body": "描述"})
+    ref = f"person:{person['id']}"
+    assert refs.read_ref(tmp_path, nid, ref, CATS) == "标签：a\n\n描述"
+    docs.set_person(tmp_path, nid, person["id"], {"name": "新名", "tags": ["a"], "body": "描述"})
+    assert refs.ref_exists(tmp_path, nid, ref, CATS)
+    refs.write_ref(tmp_path, nid, ref, "标签：b\n\n改了", CATS)
+    assert docs.get_person(tmp_path, nid, person["id"])["name"] == "新名"
+    assert refs.read_ref(tmp_path, nid, ref, CATS) == "标签：b\n\n改了"
+
+
+def test_faction_ref_text_equals_list_docs_text_and_writing_it_keeps_person_ids(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    ref = f"faction:{f}"
+    refs.write_ref(tmp_path, nid, ref, CANONICAL, CATS)
+    assert refs.read_ref(tmp_path, nid, ref, CATS) == named(tmp_path, nid, "主角派系")["text"] == CANONICAL
+    before = {p["name"]: p["id"] for p in people_of(tmp_path, nid, f)}
+    refs.write_ref(tmp_path, nid, ref, CANONICAL.replace("少年。", "青年。"), CATS)
+    assert {p["name"]: p["id"] for p in people_of(tmp_path, nid, f)} == before
+
+
+def test_ref_of_the_wrong_kind_or_missing_object_is_not_found(tmp_path, nid):
+    doc_id = named(tmp_path, nid, "总纲")["id"]
+    for ref in (f"faction:{doc_id}", f"person:{doc_id}", f"doc:{fake_id('zzzz')}", f"person:{fake_id('zzzz')}"):
+        with pytest.raises(NotFound):
+            refs.write_ref(tmp_path, nid, ref, "x", CATS)
+        assert not refs.ref_exists(tmp_path, nid, ref, CATS)
+
+
+@pytest.mark.parametrize("bad", ["doc:总纲", "person:甲派:林风", "faction:", "doc:ABCD", "doc:../x", "thing:abcd"])
+def test_parse_ref_rejects_name_based_and_malformed_refs(bad):
+    with pytest.raises(InvalidInput):
+        refs.parse_ref(bad)
+
+
+def test_delete_ref_of_each_object_kind(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    person = docs.add_person(tmp_path, nid, f, {"name": "甲"})
+    doc = docs.create_doc(tmp_path, nid, "魔法", "火系", "x", CATS)
+    for ref in (f"person:{person['id']}", f"doc:{doc['id']}", f"faction:{f}"):
+        refs.delete_ref(tmp_path, nid, ref, CATS)
+        assert not refs.ref_exists(tmp_path, nid, ref, CATS)
+        with pytest.raises(NotFound):
+            refs.delete_ref(tmp_path, nid, ref, CATS)
+
+
+# ---- check_name：设定名、派系名和类别名共用 ----
 
 
 @pytest.mark.parametrize("bad", [".", "..", ".hidden", "a/b", "a\b", "", "  ", "总纲 ", "x" * 31, "CON", "a?b"])
@@ -415,24 +549,47 @@ def test_dot_names_cannot_be_created_as_docs_or_categories(tmp_path, nid):
             docs.create_doc(tmp_path, nid, category, name, "x", CATS)
 
 
-# ---- 并发：派系文件的读—改—写在锁里 ----
+# ---- id 的位数与形状：所有类型共用 ids.ID_LEN ----
 
 
-def test_concurrent_add_person_keeps_every_person(tmp_path, nid):
-    docs.ensure_default_factions(tmp_path, nid, CATS)
-    errors = []
+def test_every_kind_of_object_gets_an_id_of_id_len(tmp_path, nid):
+    vol = plan.create_volume(tmp_path, nid)
+    second_vol = plan.create_volume(tmp_path, nid)
+    card_id = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, card_id, "", "# 卡\n正文", volume=vol)
+    chapter = plan.add_card_chapter(tmp_path, nid, card_id, "章", "文", volume=vol)
+    doc = docs.create_doc(tmp_path, nid, "世界设定", "魔法", "内容", CATS)
+    faction = docs.create_faction(tmp_path, nid, "新派", CATS)
+    person = docs.add_person(tmp_path, nid, faction["id"], {"name": "甲"})
+    for made in (vol, second_vol, card_id, chapter["id"], doc["id"], faction["id"], person["id"]):
+        assert len(made) == ids.ID_LEN
+        assert ids.check_id(made, "对象") == made
+    assert plan.new_chapter_id(tmp_path, nid) and len(plan.new_chapter_id(tmp_path, nid)) == ids.ID_LEN
 
-    def work(i):
-        try:
-            docs.add_person(tmp_path, nid, "主角派系", {"name": f"人{i}", "tags": [], "body": f"介绍{i}"}, CATS)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
 
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(12)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []
-    _, people = docs.split_doc(docs.read_doc(tmp_path, nid, "主角派系", CATS))
-    assert sorted(p["name"] for p in people) == sorted(f"人{i}" for i in range(12))
+def test_check_id_rejects_old_lengths_uppercase_and_symbols():
+    ids.check_id("a1" * (ids.ID_LEN // 2), "对象")
+    for bad in (
+        "ab12",
+        "abc",
+        "a" * (ids.ID_LEN - 1),
+        "a" * (ids.ID_LEN + 1),
+        "A" * ids.ID_LEN,
+        "a" * (ids.ID_LEN - 1) + "-",
+        "../" + "a" * 9,
+        "",
+        None,
+        12,
+    ):
+        with pytest.raises(InvalidInput):
+            ids.check_id(bad, "对象")
+    with pytest.raises(InvalidInput) as exc:  # 文案是给作者看的：不含 id，也没有只给模型的重试提示
+        ids.check_id("ab12", "对象")
+    assert str(exc.value) == "格式不对的对象"
+
+
+def test_parse_ref_accepts_id_len_and_rejects_four_chars(tmp_path, nid):
+    for kind in ("doc", "faction", "person", "outline", "card", "chapter"):
+        assert refs.parse_ref(f"{kind}:{fake_id('ab12')}").parts == (fake_id("ab12"),)
+        with pytest.raises(InvalidInput):
+            refs.parse_ref(f"{kind}:ab12")

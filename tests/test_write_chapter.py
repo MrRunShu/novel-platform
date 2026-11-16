@@ -9,7 +9,7 @@ import time
 
 import pytest
 from langchain_core.messages import HumanMessage
-from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, UsageChat, make_service
+from conftest import FakeChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, UsageChat, fake_id, make_service
 from fastapi.testclient import TestClient
 
 from novel_platform import llm
@@ -22,8 +22,8 @@ from novel_platform.write_chapter import ChapterWriters, write_chapter
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 LONG_TEXT = "# 一个很长的章节标题\n\n" + "".join(f"这是第{i}句话。" for i in range(60))
-KEY_PARTS = ("01", "abc")
 MSG = [HumanMessage("写")]
+FIRST, OTHER_CARD = "<第一章>", "<别的卡的章>"  # 参数化时章 id 还不存在，用占位
 
 
 class FlakyChat(FakeChat):
@@ -48,23 +48,27 @@ class StreamOnlyChat(FakeChat):
 def _setup(tmp_path, model):
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    plan.add_card(svc.root, nid, "abc", "", CARD)
+    plan.add_card(svc.root, nid, fake_id("abc"), "", CARD, volume=_vol(svc, nid))
     return svc, nid
 
 
 def _setup_fake(tmp_path, *responses):
     svc, fake = make_service(tmp_path, responses)
     nid = svc.create_novel("书")
-    plan.add_card(svc.root, nid, "abc", "", CARD)
+    plan.add_card(svc.root, nid, fake_id("abc"), "", CARD, volume=_vol(svc, nid))
     return svc, fake, nid
 
 
-def _key(nid):
-    return (nid, *KEY_PARTS)
+def _vol(svc, nid):
+    return plan.first_volume(svc.root, nid)
+
+
+def _key(svc, nid):
+    return (nid, _vol(svc, nid), fake_id("abc"))
 
 
 def _write(svc, nid, **kw):
-    return write_chapter(svc, nid, "01", "abc", **{"mode": "new", **kw})
+    return write_chapter(svc, nid, _vol(svc, nid), fake_id("abc"), **{"mode": "new", **kw})
 
 
 def _run(svc, nid, **kw):
@@ -80,7 +84,17 @@ def _text(events, name="token"):
 
 
 def _chapters(svc, nid, **kw):
-    return plan.read_card_chapters(svc.root, nid, "abc", **kw)
+    return plan.read_card_chapters(svc.root, nid, fake_id("abc"), **kw, volume=_vol(svc, nid))
+
+
+def _cid(svc, nid, position=1):
+    """卡里第 position 章的章 id"""
+    return _chapters(svc, nid)[position - 1]["id"]
+
+
+def _core(chapters):
+    """去掉 id 的章列表：id 是随机的，比较内容时不要它"""
+    return [{k: v for k, v in c.items() if k != "id"} for c in chapters]
 
 
 def _changes(svc, nid):
@@ -89,7 +103,7 @@ def _changes(svc, nid):
 
 def _released(svc, nid):
     """登记已释放：同一张卡能立刻再登记（没释放会等到超时报错）。"""
-    svc.writers.release(svc.writers.start(_key(nid)))
+    svc.writers.release(svc.writers.start(_key(svc, nid)))
 
 
 # ---- 正常写完 ----
@@ -103,17 +117,33 @@ def test_new_chapter_events_file_changes_next_and_usage(tmp_path):
     assert names[:3] == ["prepare", "start", "title"]
     assert set(names[3:-2]) == {"token"} and names[-2:] == ["summary", "done"]
     assert events[0]["data"] == {"steps": ["读故事卡", "读设定和人物", "回顾本卡前文"]}
-    assert events[1]["data"] == {"no": 1, "mode": "new", "target_words": 2500}
+    assert events[1]["data"] == {
+        "chapter_id": _cid(svc, nid),
+        "position": 1,
+        "mode": "new",
+        "target_words": 2500,
+    }
     assert events[2]["data"] == {"text": "入席"}
     assert _text(events) == "第一段正文。\n\n第二段正文。"  # 标题已经单独发过，正文里没有
     assert events[-2]["data"] == {"text": "罗兰入席。"}
     done = events[-1]["data"]
-    assert (done["no"], done["title"], done["chars"]) == (1, "入席", len("第一段正文。\n\n第二段正文。"))
-    assert done["next"]["primary"] == {"label": "写下一章", "action": "write_chapter", "target": "card:01:abc"}
+    assert (done["chapter_id"], done["position"], done["title"], done["chars"]) == (
+        _cid(svc, nid),
+        1,
+        "入席",
+        len("第一段正文。\n\n第二段正文。"),
+    )
+    assert done["next"]["primary"] == {
+        "label": "写下一章",
+        "action": "write_chapter",
+        "target": f"card:{fake_id('abc')}",
+    }
 
-    assert _chapters(svc, nid) == [{"no": 1, "title": "入席", "body": "第一段正文。\n\n第二段正文。", "partial": False}]
+    assert _core(_chapters(svc, nid)) == [
+        {"position": 1, "title": "入席", "body": "第一段正文。\n\n第二段正文。", "partial": False}
+    ]
     records = _changes(svc, nid)
-    assert [(r["who"], r["ref"]) for r in records] == [("ai", "chapter:01:abc:1")]
+    assert [(r["who"], r["ref"]) for r in records] == [("ai", refs.chapter_ref(_cid(svc, nid)))]
     rows = state.read_usage(tmp_path, nid)
     assert [r["block"] for r in rows] == ["写章", "写章"]  # 正文一次，概述一次
     _released(svc, nid)
@@ -161,10 +191,15 @@ def test_missing_model_key_is_an_error_event_and_leaves_no_chapter(tmp_path):
 
     svc = Service(tmp_path, no_key, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    plan.add_card(svc.root, nid, "abc", "", CARD)
+    plan.add_card(svc.root, nid, fake_id("abc"), "", CARD, volume=_vol(svc, nid))
     events = _run(svc, nid)
     assert _names(events) == ["prepare", "error"]
-    assert events[-1]["data"] == {"message": "未配置 DEEPSEEK_API_KEY", "no": None, "chars": 0}
+    assert events[-1]["data"] == {
+        "message": "未配置 DEEPSEEK_API_KEY",
+        "chapter_id": None,
+        "position": None,
+        "chars": 0,
+    }
     assert _chapters(svc, nid) == []
     _released(svc, nid)
 
@@ -210,25 +245,25 @@ def test_stop_saves_partial_and_records_nothing(tmp_path):
     for event in _write(svc, nid):
         events.append(event)
         if _names(events).count("token") == 3:
-            svc.writers.stop(_key(nid))
+            svc.writers.stop(_key(svc, nid))
     assert events[-1]["event"] == "stopped"
     chapter = _chapters(svc, nid)[0]
     assert chapter["partial"] and chapter["body"] == _text(events)
-    assert events[-1]["data"] == {"no": 1, "chars": len(chapter["body"])}
+    assert events[-1]["data"] == {"chapter_id": chapter["id"], "position": 1, "chars": len(chapter["body"])}
     assert _changes(svc, nid) == []
     assert len(fake.calls) == 1  # 没有去生成概述
     _released(svc, nid)
 
 
 def test_stop_without_a_task_is_harmless(tmp_path):
-    ChapterWriters().stop(("n", "01", "abc"))
+    ChapterWriters().stop(("n", fake_id("vola"), fake_id("abc")))
 
 
 def test_model_error_saves_partial_and_yields_error(tmp_path):
     svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
     events = _run(svc, nid)
     assert events[-1]["event"] == "error"
-    assert "网断了" in events[-1]["data"]["message"] and events[-1]["data"]["no"] == 1
+    assert "网断了" in events[-1]["data"]["message"] and events[-1]["data"]["position"] == 1
     chapter = _chapters(svc, nid)[0]
     assert chapter["partial"] and chapter["body"] == _text(events)
     assert events[-1]["data"]["chars"] == len(chapter["body"])
@@ -263,24 +298,31 @@ def test_generator_never_iterated_still_releases(tmp_path):
 
 def test_continue_appends_to_partial_and_keeps_title(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, "接着写的正文。", "概述")
-    plan.write_chapter_partial(svc.root, nid, "abc", "旧标题", "已写部分。")
-    events = _run(svc, nid, mode="continue", no=1)
-    assert events[1]["data"] == {"no": 1, "mode": "continue", "target_words": 2500}
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "旧标题", "已写部分。", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
+    assert events[1]["data"] == {
+        "chapter_id": _cid(svc, nid),
+        "position": 1,
+        "mode": "continue",
+        "target_words": 2500,
+    }
     assert "title" not in _names(events) and _text(events) == "接着写的正文。"
     assert "### 你上一版写到这里\n已写部分。" in fake.calls[0][1]
-    assert _chapters(svc, nid) == [{"no": 1, "title": "旧标题", "body": "已写部分。接着写的正文。", "partial": False}]
+    assert _core(_chapters(svc, nid)) == [
+        {"position": 1, "title": "旧标题", "body": "已写部分。接着写的正文。", "partial": False}
+    ]
     assert events[-1]["data"]["title"] == "旧标题"
-    assert [r["ref"] for r in _changes(svc, nid)] == ["chapter:01:abc:1"]
+    assert [r["ref"] for r in _changes(svc, nid)] == [refs.chapter_ref(_cid(svc, nid))]
 
 
 def test_continue_stopped_keeps_old_part_plus_new_part(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, "接着" * 20)
-    plan.write_chapter_partial(svc.root, nid, "abc", "旧标题", "已写部分。")
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "旧标题", "已写部分。", volume=_vol(svc, nid))
     seen = []
-    for event in _write(svc, nid, mode="continue", no=1):
+    for event in _write(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1)):
         seen.append(event)
         if _names(seen).count("token") == 2:
-            svc.writers.stop(_key(nid))
+            svc.writers.stop(_key(svc, nid))
     assert seen[-1]["event"] == "stopped"
     chapter = _chapters(svc, nid)[0]
     assert chapter["partial"] and chapter["title"] == "旧标题" and chapter["body"] == "已写部分。" + _text(seen)
@@ -288,13 +330,13 @@ def test_continue_stopped_keeps_old_part_plus_new_part(tmp_path):
 
 def test_rewrite_replaces_chapter_and_undo_restores_it(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, "# 新标题\n\n新正文。", "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    events = _run(svc, nid, mode="rewrite", no=1)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert events[1]["data"]["mode"] == "rewrite" and events[-1]["event"] == "done"
     assert _chapters(svc, nid)[0]["title"] == "新标题" and _chapters(svc, nid)[0]["body"] == "新正文。"
     (record,) = _changes(svc, nid)
     changes.undo_change(svc.root, nid, record["change_id"], svc.categories)
-    assert _chapters(svc, nid) == [{"no": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
 
 
 def _undo_last(svc, nid):
@@ -303,47 +345,51 @@ def _undo_last(svc, nid):
 
 def test_continue_undo_returns_to_the_partial_before_continuing(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, "接着写的正文。", "概述")
-    plan.write_chapter_partial(svc.root, nid, "abc", "旧标题", "已写部分。")
-    _run(svc, nid, mode="continue", no=1)
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "旧标题", "已写部分。", volume=_vol(svc, nid))
+    _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
     assert not _chapters(svc, nid)[0]["partial"]
     _undo_last(svc, nid)
-    assert _chapters(svc, nid) == [{"no": 1, "title": "旧标题", "body": "已写部分。", "partial": True}]
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "已写部分。", "partial": True}]
 
 
 def test_rewrite_stopped_midway_records_once_and_undo_restores_original(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
     ticks, seen = itertools.count(), []
-    for event in _write(svc, nid, mode="rewrite", no=1, autosave_every=2, clock=lambda: next(ticks)):
+    for event in _write(
+        svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1), autosave_every=2, clock=lambda: next(ticks)
+    ):
         seen.append(event)
         if _names(seen).count("token") == 6:  # 之前已自动存过几次盘
-            svc.writers.stop(_key(nid))
+            svc.writers.stop(_key(svc, nid))
     assert seen[-1]["event"] == "stopped"
     assert _chapters(svc, nid)[0]["partial"]
     assert len(_changes(svc, nid)) == 1  # 多次自动存盘不重复记
     _undo_last(svc, nid)
-    assert _chapters(svc, nid) == [{"no": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
 
 
 def test_rewrite_error_midway_undo_restores_original(tmp_path):
     svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    events = _run(svc, nid, mode="rewrite", no=1)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert events[-1]["event"] == "error" and _chapters(svc, nid)[0]["partial"]
     assert len(_changes(svc, nid)) == 1
     _undo_last(svc, nid)
-    assert _chapters(svc, nid) == [{"no": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
     _released(svc, nid)
 
 
 def _backup_path(svc, nid):
-    return plan.card_chapters_dir(svc.root, nid, "abc") / "0001.md.bak"
+    return svc.root / nid / "chapters" / f"{_cid(svc, nid)}.md.bak"
 
 
 def _watch_backup(svc, nid, **kw):
     """每个 token 事件时看一眼备份：返回 (备份内容或 None) 的列表，和最后一个事件。"""
     ticks, seen, final = itertools.count(), [], None
-    for event in _write(svc, nid, mode="rewrite", no=1, autosave_every=2, clock=lambda: next(ticks), **kw):
+    for event in _write(
+        svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1), autosave_every=2, clock=lambda: next(ticks), **kw
+    ):
         if event["event"] == "token":
             path = _backup_path(svc, nid)
             seen.append(path.read_text(encoding="utf-8") if path.exists() else None)
@@ -353,19 +399,19 @@ def _watch_backup(svc, nid, **kw):
 
 def test_rewrite_keeps_the_original_in_a_backup_until_it_is_recorded(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
     original = plan.chapter_text("旧标题", "旧正文。")
     seen, final = _watch_backup(svc, nid)
     assert final["event"] == "done"
     assert any(text == original for text in seen)  # 自动存盘覆盖原章之后，备份里还是原章
     assert set(seen) <= {None, original}
     assert not _backup_path(svc, nid).exists()  # 写完后清掉
-    assert [c["no"] for c in _chapters(svc, nid)] == [1]  # 备份不会被当成章
+    assert [c["position"] for c in _chapters(svc, nid)] == [1]  # 备份不会被当成章
 
 
 def test_rewrite_backup_is_dropped_after_error_and_stop_are_recorded(tmp_path):
     svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
     _, final = _watch_backup(svc, nid)
     assert final["event"] == "error" and not _backup_path(svc, nid).exists()
     assert len(_changes(svc, nid)) == 1
@@ -374,12 +420,12 @@ def test_rewrite_backup_is_dropped_after_error_and_stop_are_recorded(tmp_path):
 
 def test_a_leftover_backup_from_a_killed_process_is_not_overwritten(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "半截的覆盖品")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "半截的覆盖品", volume=_vol(svc, nid))
     leftover = _backup_path(svc, nid)
     leftover.write_text("真正的原章", encoding="utf-8")
     _, final = _watch_backup(svc, nid)
     assert final["event"] == "done" and leftover.read_text(encoding="utf-8") == "真正的原章"
-    assert [c["no"] for c in _chapters(svc, nid)] == [1]
+    assert [c["position"] for c in _chapters(svc, nid)] == [1]
 
 
 def test_non_llm_errors_become_an_error_event_and_keep_the_partial(tmp_path, monkeypatch):
@@ -399,7 +445,11 @@ def test_non_llm_errors_become_an_error_event_and_keep_the_partial(tmp_path, mon
     assert last["event"] == "error" and "磁盘满了" in last["data"]["message"]
     saved = _chapters(svc, nid)[0]
     assert saved["partial"] and saved["title"]
-    assert last["data"]["no"] == 1 and last["data"]["chars"] == len(saved["body"])
+    assert (
+        last["data"]["position"] == 1
+        and last["data"]["chapter_id"] == saved["id"]
+        and last["data"]["chars"] == len(saved["body"])
+    )
     _released(svc, nid)
 
 
@@ -420,11 +470,11 @@ def test_failing_cleanup_save_does_not_mask_the_original_error(tmp_path, monkeyp
 
 def test_rewrite_stopped_before_any_text_leaves_original_and_no_record(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT)
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    gen = _write(svc, nid, mode="rewrite", no=1)
-    svc.writers.stop(_key(nid))
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    gen = _write(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1))
+    svc.writers.stop(_key(svc, nid))
     assert _names(list(gen))[-1] == "stopped"
-    assert _chapters(svc, nid) == [{"no": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
     assert _changes(svc, nid) == []
 
 
@@ -437,10 +487,10 @@ def test_undo_of_a_new_chapter_removes_it(tmp_path):
 
 def test_input_excludes_target_later_and_unfinished_chapters(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, "# 新\n\n新正文。", "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "一", "第一章独有文字")
-    plan.add_card_chapter(svc.root, nid, "abc", "二", "第二章独有文字")
-    plan.write_chapter_partial(svc.root, nid, "abc", "三", "第三章半截文字")
-    _run(svc, nid, mode="rewrite", no=2)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "第一章独有文字", volume=_vol(svc, nid))
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "二", "第二章独有文字", volume=_vol(svc, nid))
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "三", "第三章半截文字", volume=_vol(svc, nid))
+    _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 2))
     user = fake.calls[0][1]
     assert "第一章独有文字" in user
     assert "第二章独有文字" not in user and "第三章半截文字" not in user
@@ -448,19 +498,19 @@ def test_input_excludes_target_later_and_unfinished_chapters(tmp_path):
 
 def test_new_chapter_skips_unfinished_chapter_and_gets_next_number(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, "# 新\n\n新正文。", "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "一", "第一章独有文字")
-    plan.write_chapter_partial(svc.root, nid, "abc", "二", "第二章半截文字")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "第一章独有文字", volume=_vol(svc, nid))
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "二", "第二章半截文字", volume=_vol(svc, nid))
     events = _run(svc, nid)
-    assert events[1]["data"]["no"] == 3
+    assert events[1]["data"]["position"] == 3
     assert "第一章独有文字" in fake.calls[0][1] and "第二章半截文字" not in fake.calls[0][1]
-    assert [c["no"] for c in _chapters(svc, nid)] == [1, 2, 3]
+    assert [c["position"] for c in _chapters(svc, nid)] == [1, 2, 3]
 
 
 def test_continue_input_has_earlier_chapters_but_chapter_itself_only_as_partial(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, "接上。", "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "一", "第一章独有文字")
-    plan.write_chapter_partial(svc.root, nid, "abc", "二", "第二章半截文字")
-    _run(svc, nid, mode="continue", no=2)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "第一章独有文字", volume=_vol(svc, nid))
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "二", "第二章半截文字", volume=_vol(svc, nid))
+    _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 2))
     user = fake.calls[0][1]
     assert "第一章独有文字" in user
     assert user.count("第二章半截文字") == 1 and "### 你上一版写到这里\n第二章半截文字" in user
@@ -471,7 +521,7 @@ def test_continue_input_has_earlier_chapters_but_chapter_itself_only_as_partial(
 
 def test_finished_card_refuses_to_write(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
-    plan.set_card_status(svc.root, nid, "abc", "已完成")
+    plan.set_card_status(svc.root, nid, fake_id("abc"), "已完成", volume=_vol(svc, nid))
     with pytest.raises(InvalidInput, match="已完成"):
         _write(svc, nid)
     _released(svc, nid)
@@ -481,16 +531,22 @@ def test_finished_card_refuses_to_write(tmp_path):
     "kwargs, error",
     [
         ({"mode": "oops"}, InvalidInput),
-        ({"mode": "continue"}, InvalidInput),  # 没给章号
+        ({"mode": "continue"}, InvalidInput),  # 没给 chapter_id
         ({"mode": "rewrite"}, InvalidInput),
-        ({"mode": "rewrite", "no": 9}, NotFound),
-        ({"mode": "continue", "no": 9}, NotFound),
-        ({"mode": "continue", "no": 1}, InvalidInput),  # 第 1 章已经写完
+        ({"mode": "rewrite", "chapter_id": fake_id("zzzz")}, NotFound),
+        ({"mode": "continue", "chapter_id": fake_id("zzzz")}, NotFound),
+        ({"mode": "rewrite", "chapter_id": "../x"}, InvalidInput),  # 形状不对
+        ({"mode": "continue", "chapter_id": FIRST}, InvalidInput),  # 这一章已经写完
+        ({"mode": "new", "chapter_id": FIRST}, InvalidInput),  # new 不给 chapter_id
+        ({"mode": "rewrite", "chapter_id": OTHER_CARD}, NotFound),  # 别的卡的章不能在这张卡里写
     ],
 )
 def test_bad_requests_fail_before_any_event(tmp_path, kwargs, error):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
-    plan.add_card_chapter(svc.root, nid, "abc", "一", "正文")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "正文", volume=_vol(svc, nid))
+    plan.add_card(svc.root, nid, fake_id("def"), "", CARD, volume=_vol(svc, nid))
+    other = plan.add_card_chapter(svc.root, nid, fake_id("def"), "别卡的章", "正文", volume=_vol(svc, nid))["id"]
+    kwargs = {k: {FIRST: _cid(svc, nid), OTHER_CARD: other}.get(v, v) for k, v in kwargs.items()}
     with pytest.raises(error):
         _write(svc, nid, **kwargs)
     _released(svc, nid)
@@ -499,13 +555,13 @@ def test_bad_requests_fail_before_any_event(tmp_path, kwargs, error):
 def test_missing_card_novel_or_volume(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
     with pytest.raises(NotFound):
-        write_chapter(svc, nid, "01", "zzz", mode="new")
+        write_chapter(svc, nid, _vol(svc, nid), fake_id("zzz"), mode="new")
     with pytest.raises(NotFound):
-        write_chapter(svc, "0" * 32, "01", "abc", mode="new")
+        write_chapter(svc, "0" * 32, fake_id("vola"), fake_id("abc"), mode="new")
     with pytest.raises(NotFound):
-        write_chapter(svc, nid, "05", "abc", mode="new")
+        write_chapter(svc, nid, fake_id("zzzz"), fake_id("abc"), mode="new")
     with pytest.raises(InvalidInput):
-        write_chapter(svc, nid, "1", "abc", mode="new")
+        write_chapter(svc, nid, "1", fake_id("abc"), mode="new")
 
 
 def test_empty_idea_defaults_to_chapter_plan_line(tmp_path):
@@ -524,7 +580,7 @@ def test_authors_idea_beats_chapter_plan(tmp_path):
 
 def test_no_plan_and_no_idea_means_no_idea_section(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "概述")
-    plan.write_card(svc.root, nid, "abc", "", "# 初见\n没有章节安排")
+    plan.write_card(svc.root, nid, fake_id("abc"), "", "# 初见\n没有章节安排", volume=_vol(svc, nid))
     _run(svc, nid)
     assert "这一章的要求" not in fake.calls[0][1]
 
@@ -579,19 +635,19 @@ def test_second_start_for_same_card_stops_the_first(tmp_path):
     second = _run(svc, nid)  # 要等第一个收手才返回
     thread.join(5)
     assert first[-1]["event"] == "stopped"
-    assert second[-1]["event"] == "done" and second[1]["data"]["no"] == 2  # 第一次的半成品留着，新的写成下一章
+    assert second[-1]["event"] == "done" and second[1]["data"]["position"] == 2  # 第一次的半成品留着，新的写成下一章
     assert [c["partial"] for c in _chapters(svc, nid)] == [True, False]
 
 
 def test_delete_card_stops_writer_first(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT)
     thread, events = _start_background_writer(svc, nid)
-    svc.delete_card(nid, "abc", volume="01")
+    svc.delete_card(nid, fake_id("abc"), volume=_vol(svc, nid))
     thread.join(5)
     assert events[-1]["event"] == "stopped"
     with pytest.raises(NotFound):
-        plan.read_card(svc.root, nid, "abc")
-    assert not plan.card_chapters_dir(svc.root, nid, "abc").exists()  # 自动存盘没有把目录重建出来
+        plan.read_card(svc.root, nid, fake_id("abc"), volume=_vol(svc, nid))
+    assert not list((tmp_path / nid / "chapters").glob("*.md"))  # 自动存盘没有把章文件重建出来
 
 
 def test_delete_novel_stops_writers_first(tmp_path):
@@ -605,7 +661,7 @@ def test_delete_novel_stops_writers_first(tmp_path):
 
 def test_start_gives_up_when_old_task_does_not_exit():
     writers = ChapterWriters(wait=0.05)
-    key = ("n", "01", "abc")
+    key = ("n", fake_id("vola"), fake_id("abc"))
     old = writers.start(key)
     with pytest.raises(InvalidInput, match="还在写"):
         writers.start(key)
@@ -619,8 +675,8 @@ def test_start_gives_up_when_old_task_does_not_exit():
 
 def test_other_cards_do_not_block_each_other():
     writers = ChapterWriters(wait=0.05)
-    a, b = writers.start(("n", "01", "aaa")), writers.start(("n", "01", "bbb"))
-    writers.stop(("n", "01", "aaa"))
+    a, b = writers.start(("n", fake_id("vola"), fake_id("aaa"))), writers.start(("n", fake_id("vola"), fake_id("bbb")))
+    writers.stop(("n", fake_id("vola"), fake_id("aaa")))
     assert a.stop.is_set() and not b.stop.is_set()
 
 
@@ -638,7 +694,8 @@ def test_stream_text_yields_chunks_and_wraps_errors():
 # ---- 路由 ----
 
 
-def _url(nid, volume="01", card="abc", tail="write"):
+def _url(svc, nid, volume=None, card=fake_id("abc"), tail="write"):
+    volume = volume or _vol(svc, nid)
     return f"/api/novels/{nid}/volumes/{volume}/cards/{card}/chapters/{tail}"
 
 
@@ -656,13 +713,19 @@ def _sse(response):
 def test_write_route_streams_sse_events(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER, "罗兰入席。")
     client = TestClient(create_app(svc))
-    with client.stream("POST", _url(nid), json={"mode": "new", "idea": "写入席"}) as response:
+    with client.stream("POST", _url(svc, nid), json={"mode": "new", "idea": "写入席"}) as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         events = _sse(response)
     names = [n for n, _ in events]
     assert names[:3] == ["prepare", "start", "title"] and names[-2:] == ["summary", "done"]
-    assert dict(events)["start"] == {"no": 1, "mode": "new", "target_words": 2500}
+    assert dict(events)["start"] == {
+        "chapter_id": _cid(svc, nid),
+        "position": 1,
+        "mode": "new",
+        "target_words": 2500,
+    }
+    assert dict(events)["done"]["chapter_id"] == _cid(svc, nid)
     assert "".join(d["text"] for n, d in events if n == "token") == "第一段正文。\n\n第二段正文。"
     assert dict(events)["done"]["next"]["primary"]["action"] == "write_chapter"
     assert _chapters(svc, nid)[0]["title"] == "入席"
@@ -671,18 +734,21 @@ def test_write_route_streams_sse_events(tmp_path):
 @pytest.mark.parametrize(
     "path_args, body, status, error",
     [
-        ({"card": "zzz"}, {"mode": "new"}, 404, "NotFound"),
-        ({"volume": "05"}, {"mode": "new"}, 404, "NotFound"),
+        ({"card": fake_id("zzz")}, {"mode": "new"}, 404, "NotFound"),
+        ({"volume": fake_id("zzzz")}, {"mode": "new"}, 404, "NotFound"),
         ({"volume": "1"}, {"mode": "new"}, 400, "InvalidInput"),
-        ({}, {"mode": "rewrite", "no": 7}, 404, "NotFound"),
+        ({}, {"mode": "rewrite", "chapter_id": fake_id("zzzz")}, 404, "NotFound"),
         ({}, {"mode": "continue"}, 400, "InvalidInput"),
-        ({}, {"mode": "continue", "no": 1}, 400, "InvalidInput"),
+        ({}, {"mode": "continue", "chapter_id": "BAD!"}, 400, "InvalidInput"),
+        ({}, {"mode": "continue", "chapter_id": FIRST}, 400, "InvalidInput"),
+        ({}, {"mode": "new", "chapter_id": FIRST}, 400, "InvalidInput"),
     ],
 )
 def test_write_route_rejects_bad_requests_with_plain_json(tmp_path, path_args, body, status, error):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
-    plan.add_card_chapter(svc.root, nid, "abc", "一", "正文")
-    response = TestClient(create_app(svc)).post(_url(nid, **path_args), json=body)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "正文", volume=_vol(svc, nid))
+    body = {k: _cid(svc, nid) if v == FIRST else v for k, v in body.items()}
+    response = TestClient(create_app(svc)).post(_url(svc, nid, **path_args), json=body)
     assert response.status_code == status
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["error"] == error
@@ -691,9 +757,9 @@ def test_write_route_rejects_bad_requests_with_plain_json(tmp_path, path_args, b
 def test_write_route_unknown_novel_and_finished_card(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
     client = TestClient(create_app(svc))
-    assert client.post(_url("0" * 32), json={"mode": "new"}).status_code == 404
-    plan.set_card_status(svc.root, nid, "abc", "已完成")
-    response = client.post(_url(nid), json={"mode": "new"})
+    assert client.post(_url(svc, "0" * 32, volume=fake_id("vola")), json={"mode": "new"}).status_code == 404
+    plan.set_card_status(svc.root, nid, fake_id("abc"), "已完成", volume=_vol(svc, nid))
+    response = client.post(_url(svc, nid), json={"mode": "new"})
     assert response.status_code == 400 and response.json()["error"] == "InvalidInput"
 
 
@@ -703,28 +769,28 @@ def test_write_route_unknown_novel_and_finished_card(tmp_path):
         {},
         {"mode": "oops"},
         {"mode": "new", "idea": "字" * 2001},
-        {"mode": "continue", "no": 0},
+        {"mode": "continue", "chapter_id": 5},
         {"mode": "new", "idea": 3},
     ],
 )
 def test_write_route_validates_body(tmp_path, body):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
-    assert TestClient(create_app(svc)).post(_url(nid), json=body).status_code == 422
+    assert TestClient(create_app(svc)).post(_url(svc, nid), json=body).status_code == 422
 
 
 def test_write_route_accepts_idea_up_to_limit(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述")
     client = TestClient(create_app(svc))
-    with client.stream("POST", _url(nid), json={"mode": "new", "idea": "字" * 2000}) as response:
+    with client.stream("POST", _url(svc, nid), json={"mode": "new", "idea": "字" * 2000}) as response:
         assert _sse(response)[-1][0] == "done"
 
 
 def test_stop_route_stops_the_running_task(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
     client = TestClient(create_app(svc))
-    assert client.post(_url(nid, tail="stop")).json() == {"ok": True}  # 没有任务也不报错
-    handle = svc.writers.start(_key(nid))
-    assert client.post(_url(nid, tail="stop")).json() == {"ok": True}
+    assert client.post(_url(svc, nid, tail="stop")).json() == {"ok": True}  # 没有任务也不报错
+    handle = svc.writers.start(_key(svc, nid))
+    assert client.post(_url(svc, nid, tail="stop")).json() == {"ok": True}
     assert handle.stop.is_set()
 
 
@@ -732,7 +798,7 @@ def test_stop_route_stops_the_running_task(tmp_path):
 
 
 def _authors(svc, nid, no=1):
-    ref = f"chapter:01:abc:{no}"
+    ref = refs.chapter_ref(_cid(svc, nid, no))
     text = refs.read_ref(svc.root, nid, ref, svc.categories)
     return [p["author"] for p in changes.paragraph_authors(svc.root, nid, ref, text)]
 
@@ -743,7 +809,7 @@ def _stop_after(svc, nid, tokens, **kw):
     for event in _write(svc, nid, autosave_every=2, clock=lambda: next(ticks), **kw):
         seen.append(event)
         if _names(seen).count("token") == tokens:
-            svc.writers.stop(_key(nid))
+            svc.writers.stop(_key(svc, nid))
     return seen
 
 
@@ -755,15 +821,15 @@ def test_done_carries_the_change_id_of_a_new_chapter(tmp_path):
 
 def test_done_carries_the_change_id_of_a_rewrite(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, "# 新标题\n\n新正文。", "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    events = _run(svc, nid, mode="rewrite", no=1)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert events[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
 
 
 def test_stopped_rewrite_carries_change_id_but_stopped_new_does_not(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, LONG_TEXT)
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    seen = _stop_after(svc, nid, 6, mode="rewrite", no=1)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    seen = _stop_after(svc, nid, 6, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert seen[-1]["event"] == "stopped"
     assert seen[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
     _released(svc, nid)
@@ -776,8 +842,8 @@ def test_stopped_rewrite_carries_change_id_but_stopped_new_does_not(tmp_path):
 
 def test_error_event_carries_change_id_only_when_a_change_was_recorded(tmp_path):
     svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    events = _run(svc, nid, mode="rewrite", no=1)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert events[-1]["data"]["change_id"] == _changes(svc, nid)[0]["change_id"]
     _released(svc, nid)
 
@@ -792,32 +858,97 @@ def test_continue_after_stop_marks_the_saved_partial_as_ai(tmp_path):
     seen = _stop_after(svc, nid, 6)
     assert seen[-1]["event"] == "stopped" and _chapters(svc, nid)[0]["partial"]
     _released(svc, nid)
-    _run(svc, nid, mode="continue", no=1)
+    _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
     assert _authors(svc, nid) and set(_authors(svc, nid)) == {"ai"}
 
 
 def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, "\n\n接着写的一段。", "概述")
-    plan.write_chapter_partial(svc.root, nid, "abc", "入席", "第一段。\n\n第二段。")
-    ref = "chapter:01:abc:1"
-    changes.mark_authors(svc.root, nid, ref, "第一段。\n\n第二段。", "ai")
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "入席", "第一段。\n\n第二段。", volume=_vol(svc, nid))
+    ref = refs.chapter_ref(_cid(svc, nid))
+    changes.mark_authors(svc.root, nid, ref, plan.chapter_text("入席", "第一段。\n\n第二段。"), "ai")
     old = refs.read_ref(svc.root, nid, ref, svc.categories)
-    plan.write_chapter_partial(svc.root, nid, "abc", "入席", "第一段。\n\n我改的第二段。", no=1)
+    plan.write_chapter_partial(
+        svc.root,
+        nid,
+        fake_id("abc"),
+        "入席",
+        "第一段。\n\n我改的第二段。",
+        chapter_id=_cid(svc, nid, 1),
+        volume=_vol(svc, nid),
+    )
     new = refs.read_ref(svc.root, nid, ref, svc.categories)
     changes.record_change(svc.root, nid, ref, "user", "手改", old, new)
-    _run(svc, nid, mode="continue", no=1)
+    _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
     assert _authors(svc, nid) == ["ai", "ai", "user", "ai"]  # 标题段、第一段、手改的一段、续写的一段
 
 
 def test_rewrite_midway_stop_marks_new_text_ai_and_undo_restores_original_marks(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
-    plan.add_card_chapter(svc.root, nid, "abc", "旧标题", "旧正文。")
-    ref = "chapter:01:abc:1"
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    ref = refs.chapter_ref(_cid(svc, nid))
     before = changes.marks_snapshot(svc.root, nid, ref)
-    seen = _stop_after(svc, nid, 6, mode="rewrite", no=1)
+    seen = _stop_after(svc, nid, 6, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert seen[-1]["event"] == "stopped"
     assert set(_authors(svc, nid)) == {"ai"}
     _undo_last(svc, nid)
     assert changes.marks_snapshot(svc.root, nid, ref) == before
     assert _authors(svc, nid) == ["user", "user"]  # 标题行和正文
+    _released(svc, nid)
+
+
+# ---- 章 id 在请求和事件里 ----
+
+
+def test_rewrite_and_continue_events_name_the_chapter_by_id_and_position(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 新\n\n新正文。", "概述", "接。", "概述")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "第一章", volume=_vol(svc, nid))
+    second = plan.add_card_chapter(svc.root, nid, fake_id("abc"), "二", "第二章", volume=_vol(svc, nid))["id"]
+    events = _run(svc, nid, mode="rewrite", chapter_id=second)
+    for event in (events[1], events[-1]):  # start、done
+        assert (event["data"]["chapter_id"], event["data"]["position"]) == (second, 2)
+    third = plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "三", "半截", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="continue", chapter_id=third)
+    assert [(e["data"]["chapter_id"], e["data"]["position"]) for e in (events[1], events[-1])] == [(third, 3)] * 2
+
+
+def test_chapter_id_stays_when_an_earlier_chapter_is_deleted_between_runs(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 新\n\n新正文。", "概述")
+    first = plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "第一章", volume=_vol(svc, nid))["id"]
+    second = plan.add_card_chapter(svc.root, nid, fake_id("abc"), "二", "第二章", volume=_vol(svc, nid))["id"]
+    svc.delete_chapter(nid, _vol(svc, nid), fake_id("abc"), first)
+    events = _run(svc, nid, mode="rewrite", chapter_id=second)
+    assert events[-1]["data"]["chapter_id"] == second and events[-1]["data"]["position"] == 1  # 位置前移，id 不变
+    assert [c["id"] for c in _chapters(svc, nid)] == [second]
+
+
+def test_new_chapter_is_registered_as_partial_with_its_event_id_while_being_written(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
+    ticks = itertools.count()
+    start_id, seen_partial = None, []
+    for event in _write(svc, nid, autosave_every=2, clock=lambda: next(ticks)):
+        if event["event"] == "start":
+            start_id = event["data"]["chapter_id"]
+        if event["event"] == "token":
+            seen_partial += [c["id"] for c in _chapters(svc, nid) if c["partial"]]
+    assert seen_partial and set(seen_partial) == {start_id}
+    assert [c["id"] for c in _chapters(svc, nid)] == [start_id]
+
+
+def test_undoing_a_rewrite_of_a_partial_chapter_brings_back_the_partial_state(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 新\n\n新正文。", "概述")
+    partial = plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "旧标题", "半截", volume=_vol(svc, nid))
+    _run(svc, nid, mode="rewrite", chapter_id=partial)
+    assert not _chapters(svc, nid)[0]["partial"]
+    _undo_last(svc, nid)
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "半截", "partial": True}]
+
+
+def test_undoing_an_interrupted_rewrite_of_a_finished_chapter_makes_it_finished_again(tmp_path):
+    svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid))
+    assert _chapters(svc, nid)[0]["partial"]
+    _undo_last(svc, nid)
+    assert _chapters(svc, nid)[0]["partial"] is False
     _released(svc, nid)

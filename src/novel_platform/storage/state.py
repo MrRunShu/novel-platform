@@ -1,106 +1,75 @@
-"""小说目录里的两份运行记录：state.json（进度、上次位置、已看章数）和 用量.jsonl（token 用量）。
+"""运行记录：书对象上的进度（世界观补完、上次位置）、看过的章（都在 book.db），以及 用量.jsonl（token 用量）。
 
-不是作品内容；坏了或缺了都按缺省处理，不影响写作。
+不是作品内容；缺了都按缺省处理，不影响写作。
 """
 
-import json
 from datetime import date, datetime
 from pathlib import Path
 
-from novel_platform.errors import InvalidInput
-from novel_platform.storage.files import append_jsonl, file_lock, now, read_jsonl, write_text
-from novel_platform.storage.novels import novel_dir
-from novel_platform.storage.plan import check_card_id, check_volume
+from sqlalchemy import delete, select
 
-_STATE_FILE = "state.json"
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import novels
+from novel_platform.storage.files import append_jsonl, now, read_jsonl
+from novel_platform.storage.models import Card, Chapter, SeenChapter
+from novel_platform.storage.plan import check_card_id, check_chapter_id
+
 _USAGE_FILE = "用量.jsonl"
 
 
-# ---- state.json ----
-
-
-def _default_state() -> dict:
-    return {"world_done": [], "last_position": None, "seen_chapters": {}}
-
-
-def read_state(root: Path, novel_id: str) -> dict:
-    path = novel_dir(root, novel_id) / _STATE_FILE
-    state = _default_state()
-    try:
-        with file_lock:  # 写入是整文件替换；Windows 上读到正被替换的文件会 PermissionError
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return state
-    if not isinstance(data, dict):
-        return state
-    for key, kind in (("world_done", list), ("seen_chapters", dict)):
-        if isinstance(data.get(key), kind):
-            state[key] = data[key]
-    if isinstance(data.get("last_position"), dict):
-        state["last_position"] = data["last_position"]
-    return state
-
-
-def write_state(root: Path, novel_id: str, state: dict) -> None:
-    with file_lock:
-        write_text(novel_dir(root, novel_id) / _STATE_FILE, json.dumps(state, ensure_ascii=False, indent=2))
-
-
-def _update_state(root: Path, novel_id: str, edit) -> None:
-    with file_lock:
-        state = read_state(root, novel_id)
-        edit(state)
-        write_state(root, novel_id, state)
+# ---- 书对象上的进度 ----
 
 
 def mark_world_done(root: Path, novel_id: str, step_id: str) -> None:
     if not isinstance(step_id, str) or not step_id:
-        raise InvalidInput(f"非法的步骤 id：{step_id!r}")
-
-    def edit(state):
-        if step_id not in state["world_done"]:
-            state["world_done"].append(step_id)
-
-    _update_state(root, novel_id, edit)
+        raise InvalidInput("不认识的步骤")
+    with novels.session(root, novel_id) as s:
+        book = novels.get_book(s, novel_id)
+        if step_id not in book.world_done:
+            book.world_done = [*book.world_done, step_id]  # JSON 列要整个换掉，原地 append 不会被发现
 
 
 def world_done(root: Path, novel_id: str) -> list[str]:
-    return read_state(root, novel_id)["world_done"]
+    with novels.session(root, novel_id) as s:
+        return list(novels.get_book(s, novel_id).world_done)
 
 
 def set_last_position(root: Path, novel_id: str, route: str, label: str) -> None:
     if not (isinstance(route, str) and route and isinstance(label, str)):
         raise InvalidInput("上次位置需要路由和标签")
-    position = {"route": route, "label": label, "time": now()}
-    _update_state(root, novel_id, lambda state: state.update(last_position=position))
+    with novels.session(root, novel_id) as s:
+        novels.get_book(s, novel_id).last_position = {"route": route, "label": label, "time": now()}
 
 
 def get_last_position(root: Path, novel_id: str) -> dict | None:
-    return read_state(root, novel_id)["last_position"]
+    with novels.session(root, novel_id) as s:
+        return novels.get_book(s, novel_id).last_position
 
 
-def _seen_key(volume: str, card_id: str) -> str:
-    check_volume(volume)
+# ---- 看过的章：删卡、删章时由外键级联清掉，这里没有"忘记"的函数 ----
+
+
+def set_seen(root: Path, novel_id: str, card_id: str, chapter_ids: list[str]) -> None:
+    """这张卡看过的章整个换成给定的。已经不在这张卡里的章（刚被删）直接略过：看没看过对它们没有意义。"""
     check_card_id(card_id)
-    return f"{volume}/{card_id}"
+    if not isinstance(chapter_ids, (list, tuple, set, frozenset)):
+        raise InvalidInput(f"看过的章要给章 id 的列表：{chapter_ids!r}")
+    wanted = set(chapter_ids)
+    for chapter_id in wanted:
+        check_chapter_id(chapter_id)
+    with novels.session(root, novel_id) as s:
+        if s.get(Card, card_id) is None:
+            raise NotFound("找不到这张故事卡")
+        present = set(s.scalars(select(Chapter.id).where(Chapter.card_id == card_id, Chapter.id.in_(wanted))))
+        s.execute(delete(SeenChapter).where(SeenChapter.card_id == card_id))
+        s.add_all(SeenChapter(card_id=card_id, chapter_id=i) for i in sorted(present))
 
 
-def set_seen(root: Path, novel_id: str, volume: str, card_id: str, n: int) -> None:
-    key = _seen_key(volume, card_id)
-    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
-        raise InvalidInput(f"非法的章数：{n!r}")
-    _update_state(root, novel_id, lambda state: state["seen_chapters"].update({key: n}))
-
-
-def forget_seen(root: Path, novel_id: str, volume: str, card_id: str) -> None:
-    """删卡时清掉它的已看章数；没有记录不算错。"""
-    key = _seen_key(volume, card_id)
-    _update_state(root, novel_id, lambda state: state["seen_chapters"].pop(key, None))
-
-
-def get_seen(root: Path, novel_id: str, volume: str, card_id: str) -> int:
-    n = read_state(root, novel_id)["seen_chapters"].get(_seen_key(volume, card_id), 0)
-    return n if isinstance(n, int) and not isinstance(n, bool) else 0
+def get_seen(root: Path, novel_id: str, card_id: str) -> set[str]:
+    """作者看过的章 id；卡没记录过（或不存在）就是空集。"""
+    check_card_id(card_id)
+    with novels.session(root, novel_id) as s:
+        return set(s.scalars(select(SeenChapter.chapter_id).where(SeenChapter.card_id == card_id)))
 
 
 # ---- 用量.jsonl ----
@@ -113,11 +82,11 @@ def append_usage(root: Path, novel_id: str, block: str, model: str, tokens_in: i
     # 本地时间：总览的"今日"按用户所在时区算，UTC 会在半夜前后错一天
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     record = {"time": stamp, "block": block, "model": model, "tokens_in": tokens_in, "tokens_out": tokens_out}
-    append_jsonl(novel_dir(root, novel_id) / _USAGE_FILE, record)
+    append_jsonl(novels.novel_dir(root, novel_id) / _USAGE_FILE, record)
 
 
 def read_usage(root: Path, novel_id: str) -> list[dict]:
-    return read_jsonl(novel_dir(root, novel_id) / _USAGE_FILE)
+    return read_jsonl(novels.novel_dir(root, novel_id) / _USAGE_FILE)
 
 
 def usage_summary(root: Path, novel_id: str, today: date) -> dict:
