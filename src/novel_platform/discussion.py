@@ -3,6 +3,7 @@
 import functools
 from typing import Callable
 
+from novel_platform import errors
 from novel_platform.errors import AgentOutputError, LLMError
 
 SKIPPED = {"id": "", "question": "（本步问题）", "answer": "作者跳过"}  # 作者跳过一张卡时记的那一条
@@ -16,6 +17,20 @@ def answer_text(answer: dict) -> str:
     if answer.get("text", "").strip():
         parts.append(answer["text"].strip())
     return "；".join(parts)
+
+
+def check_answers(answers: dict, card: dict) -> None:
+    """answers 里的问题 id 要在当前卡片里，选的项要在该问题的选项 label 里，单选题最多一项。
+    answers 的值要有 choices 属性（AnswerItem）。"""
+    questions = {q["id"]: q for q in card["questions"]}
+    for qid, item in answers.items():
+        if qid not in questions:
+            raise errors.InvalidInput(f"卡片里没有这个问题: {qid!r}")
+        labels = {o["label"] for o in questions[qid]["options"]}
+        if any(c not in labels for c in item.choices):
+            raise errors.InvalidInput(f"问题 {qid} 的选项不在卡片里: {item.choices}")
+        if not questions[qid]["multi"] and len(item.choices) > 1:
+            raise errors.InvalidInput(f"问题 {qid} 是单选题，只能选一项")
 
 
 def records(card: dict, answers: dict, round: int) -> list:

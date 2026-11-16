@@ -1,0 +1,186 @@
+"""聊天 agent 的工具。每个工具都返回 (给模型看的文本, UI 事件列表)：事件放在 ToolMessage.artifact 里，
+聊天流和刷新页面后的历史都从那里读，不另开一条通道。
+
+参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
+ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 interrupt 之前只做校验，不产生副作用。
+同一轮里和它并列的其它工具（比如 edit_content）是各自独立的任务，已经完成的不会在恢复时重跑（langgraph v2）。
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal, Optional
+
+from langchain_core.tools import BaseTool, tool
+from langgraph.types import interrupt
+
+from novel_platform import discussion, templates
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.next_step import ACTIONS
+from novel_platform.parsing import Card
+from novel_platform.storage import changes, plan, refs
+
+_RESPONSE = "content_and_artifact"
+_MUST_EXIST = ("card", "chapter", "person")  # 这几种 write_ref 会凭空新建；新建要走 create_node 或写章
+_DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
+
+
+@dataclass(frozen=True)
+class ChatToolContext:
+    root: Path
+    novel_id: str
+    categories: dict[str, str]
+    step_ids: frozenset[str]  # 世界观补完的站 id（指导文件里的）
+
+
+def _event(name: str, **data) -> dict:
+    return {"event": name, "data": data}
+
+
+def _question_payload(card: Optional[Card]) -> dict:
+    if card is None:
+        raise InvalidInput("type 是 question 时必须给 card")
+    return {"type": "question", "card": card.model_dump(), "source": "chat"}
+
+
+def _confirm_payload(
+    ctx: ChatToolContext, text: str, primary_label: str, secondary_label: str, action: str, target: str
+) -> dict:
+    if not (text.strip() and primary_label.strip() and action):
+        raise InvalidInput("type 是 confirm 时必须给 text、primary_label 和 primary_action")
+    if action == "goto" and not target.startswith(f"#/n/{ctx.novel_id}/"):
+        raise InvalidInput(f"goto 的 target 要是页面路由，形如 #/n/{ctx.novel_id}/volume/01")
+    if action == "write_chapter":
+        _card_ref(ctx, target)
+    if action == "start_worldbuild" and target and target not in ctx.step_ids:
+        raise InvalidInput(f"不认识的补完站：{target!r}；可用：{', '.join(sorted(ctx.step_ids))}")
+    primary = {"label": primary_label.strip(), "action": action, **({"target": target} if target else {})}
+    secondary = {"label": secondary_label.strip() or _DEFAULT_SECONDARY, "action": "dismiss"}
+    return {"type": "confirm", "text": text.strip(), "primary": primary, "secondary": secondary, "source": "chat"}
+
+
+def _card_ref(ctx: ChatToolContext, card: str) -> None:
+    """card 必须是已存在的故事卡的 ref。"""
+    if refs.parse_ref(card).kind != "card":
+        raise InvalidInput(f"需要故事卡的 ref（card:<卷号>:<编号>）：{card!r}")
+    if not refs.ref_exists(ctx.root, ctx.novel_id, card, ctx.categories):
+        raise NotFound(f"故事卡 {card}")
+
+
+def _answer_text(payload: dict, answer) -> str:
+    """作者对卡的回答（question：{'answers': …} 或 {'skip': True}；confirm：'primary' / 'secondary'），整理成给模型看的一段话。"""
+    if payload["type"] == "question":
+        records = discussion.records(payload["card"], answer.get("answers", {}), 0)
+        lines = [f"- {r['question']}：{r['answer']}" for r in records]
+        if not lines:
+            return "作者跳过了这张问题卡，没有回答。"
+        return "作者的回答：\n" + "\n".join(lines)
+    chosen = payload["primary"] if answer == "primary" else payload["secondary"]
+    note = "页面会执行这个按钮的动作，你不用再做一遍。" if answer == "primary" else ""
+    return f"作者点了「{chosen['label']}」。{note}".strip()
+
+
+def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
+    root, novel_id, categories = ctx.root, ctx.novel_id, ctx.categories
+
+    def failed(what: str, exc: Exception):
+        reason = f"找不到 {exc}" if isinstance(exc, NotFound) else str(exc)
+        return f"{what}：{reason}", []
+
+    @tool(response_format=_RESPONSE)
+    def read_content(ref: str):
+        """读一份内容的全文。ref：doc:名字、outline:卷号、card:卷号:编号、chapter:卷号:编号:章号、person:派系名:人名。"""
+        try:
+            return refs.read_ref(root, novel_id, ref, categories), []
+        except (InvalidInput, NotFound) as exc:
+            return failed(f"读不了 {ref}", exc)
+
+    @tool(response_format=_RESPONSE)
+    def edit_content(ref: str, new_text: str, summary: str):
+        """改一份已有的内容（设定、卷纲、故事卡、章、人物）并立刻存下，作者可撤销。new_text 是改完后的完整全文；
+        summary 一句话说清改了什么。没写完的章不能改，要接着写用 start_write_chapter。"""
+        try:
+            kind = refs.parse_ref(ref).kind
+            if kind in _MUST_EXIST and not refs.ref_exists(root, novel_id, ref, categories):
+                raise NotFound(ref)
+            if kind == "chapter":
+                if plan.parse_chapter_text(refs.read_ref(root, novel_id, ref, categories))[2]:
+                    raise InvalidInput("这一章还没写完，请用 start_write_chapter 让作者去写章页接着写")
+                _, body, partial = plan.parse_chapter_text(new_text)
+                if partial:
+                    raise InvalidInput("new_text 不能带“未写完”的文件头")
+                if not body.strip():
+                    raise InvalidInput("new_text 去掉标题行后正文是空的，章不能改成空")
+            summary = summary.strip() or f"修改了 {ref}"
+            change_id = changes.apply_write(root, novel_id, ref, new_text, "ai", categories, summary=summary)
+        except (InvalidInput, NotFound) as exc:
+            return failed(f"没改成 {ref}", exc)
+        return f"已改：{summary}", [_event("changed", change_id=change_id, ref=ref, summary=summary)]
+
+    @tool(response_format=_RESPONSE)
+    def create_node(
+        template_id: str,
+        parent_ref: str = "",
+        name: str = "",
+        content: str = "",
+        first_doc_name: str = "",
+        first_doc_text: str = "",
+    ):
+        """按模板新建设定（doc）、派系（faction）、人物（person）或设定大类（category）。
+        parent_ref：建设定或派系时填它所在的类别名（如 世界设定、角色设计）；建人物时填派系的 ref（doc:派系名）；建大类时留空。
+        建大类时 name 是类别名，并同时用 first_doc_name、first_doc_text 给出第一份设定。"""
+        first_doc = {"name": first_doc_name, "text": first_doc_text} if first_doc_name.strip() else None
+        try:
+            parent = (
+                refs.parse_ref(parent_ref).parts[0] if parent_ref.startswith("doc:") else parent_ref.strip() or None
+            )
+            made = templates.create_node(
+                root, novel_id, template_id, parent, name, content, categories, "ai", first_doc=first_doc
+            )
+        except (InvalidInput, NotFound) as exc:
+            return failed("没建成", exc)
+        return f"已建：{made['ref']}", [_event("node_created", **made)]
+
+    @tool(response_format=_RESPONSE)
+    def ask_user(
+        type: Literal["question", "confirm"],
+        card: Optional[Card] = None,
+        text: str = "",
+        primary_label: str = "",
+        secondary_label: str = "",
+        primary_action: Optional[Literal[ACTIONS]] = None,
+        target: str = "",
+    ):
+        """向作者弹一张卡，作者点完才继续；不要和别的工具在同一轮里一起调。
+        type=question：弹小问题卡，给 card（questions，每题带选项）。
+        type=confirm：弹确认卡，给 text（一段话）、primary_label（主按钮）、可选 secondary_label（次按钮，默认“先看看”）、
+        primary_action（goto 跳页面，target 填页面路由；write_chapter 去写章，target 填故事卡 ref；
+        start_worldbuild 去补世界观，target 可填站 id；dismiss 只关掉）。"""
+        try:
+            payload = (
+                _question_payload(card)
+                if type == "question"
+                else _confirm_payload(ctx, text, primary_label, secondary_label, primary_action or "", target)
+            )
+        except (InvalidInput, NotFound) as exc:
+            return failed("没弹出卡", exc)
+        answer = interrupt(payload)  # 恢复时从头重跑；上面只有校验
+        return _answer_text(payload, answer), []
+
+    @tool(response_format=_RESPONSE)
+    def start_write_chapter(card: str, idea: str = ""):
+        """让作者去写某张故事卡的下一章：只把作者带到写章页，章由写章环节写，不在聊天里写。
+        card 是故事卡的 ref（card:卷号:编号）；idea 是作者对这一章的要求，没有就留空。"""
+        try:
+            _card_ref(ctx, card)
+        except (InvalidInput, NotFound) as exc:
+            return failed("去不了写章页", exc)
+        return "已带作者去写章页。", [_event("open_write", card_ref=card, idea=idea.strip())]
+
+    @tool(response_format=_RESPONSE)
+    def start_worldbuild(step: str):
+        """让作者去补世界观的某一站：只把作者带过去，由补完流程向作者提问。step 是站 id。"""
+        if step not in ctx.step_ids:
+            return f"不认识的补完站：{step!r}；可用：{', '.join(sorted(ctx.step_ids))}", []
+        return "已带作者去补世界观。", [_event("open_world", step=step)]
+
+    return [read_content, edit_content, create_node, ask_user, start_write_chapter, start_worldbuild]

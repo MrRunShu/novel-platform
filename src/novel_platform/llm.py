@@ -1,15 +1,17 @@
 """模型：怎么拿到 ChatDeepSeek，以及所有 Agent 角色共用的一次调用 ask()。"""
 
 import threading
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.storage import novels
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
+from novel_platform.usage import block_tag
 
 PROMPTS_DIR = Path(__file__).with_name("prompts")
 
@@ -20,7 +22,7 @@ def deepseek(api_key: str, model: str = "deepseek-chat") -> BaseChatModel:
         raise LLMError("未配置 DEEPSEEK_API_KEY（见 .env.example）")
     from langchain_deepseek import ChatDeepSeek
 
-    return ChatDeepSeek(model=model, api_key=api_key, timeout=180, max_retries=1)
+    return ChatDeepSeek(model=model, api_key=api_key, timeout=180, max_retries=1, stream_usage=True)
 
 
 def gemini(api_key: str, model: str) -> BaseChatModel:
@@ -138,16 +140,61 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
 
 
-def ask(model: BaseChatModel, role: str, user: str, parse: Callable[[str], Any], format_retries: int = 0):
-    """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次。"""
+def _config(tags: list[str]) -> dict | None:
+    return {"tags": tags} if tags else None
+
+
+def _call_failed(exc: Exception) -> LLMError:
+    # openai / httpx 的异常种类很多，统一包成我们自己的类型
+    return LLMError(f"调用模型失败: {exc}")
+
+
+_EMPTY_REPLY = "模型返回了空内容"
+
+
+def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> str:
+    """调用一次模型，返回回复文本。tags 交给回调（用量统计按它归块）；调用失败和空回复都包成 LLMError。"""
+    try:
+        reply = model.invoke(messages, config=_config(tags)).text
+    except Exception as exc:
+        raise _call_failed(exc) from exc
+    if not reply:
+        raise LLMError(_EMPTY_REPLY)
+    return reply
+
+
+def stream_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> Iterator[str]:
+    """流式调用一次模型，逐块给出文本。出错和一块文本都没有的空回复，规则和 invoke_text 相同。"""
+    got_text = False
+    try:
+        # closing：消费方半路放弃时立刻断开和模型的连接，不等垃圾回收
+        with closing(model.stream(messages, config=_config(tags))) as chunks:
+            for chunk in chunks:
+                if chunk.text:
+                    got_text = True
+                    yield chunk.text
+    except Exception as exc:
+        raise _call_failed(exc) from exc
+    if not got_text:
+        raise LLMError(_EMPTY_REPLY)
+
+
+def ask(
+    model: BaseChatModel,
+    role: str,
+    user: str,
+    parse: Callable[[str], Any],
+    format_retries: int = 0,
+    *,
+    block: str = "",
+):
+    """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次。
+    block 是用量统计的块名，空则记为"未分类"。"""
     system = load_prompt(role)
     for attempt in range(format_retries + 1):
-        try:
-            reply = model.invoke([SystemMessage(system), HumanMessage(user)]).text
-        except Exception as exc:  # openai / httpx 的异常种类很多，统一包成我们自己的类型
-            raise LLMError(f"调用模型失败: {exc}") from exc
-        if not reply:
-            raise LLMError("模型返回了空内容")
+        reply = invoke_text(
+            model, [SystemMessage(system), HumanMessage(user)], tags=[block_tag(block)] if block else []
+        )
         try:
             return parse(reply)
         except AgentOutputError:

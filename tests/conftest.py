@@ -2,11 +2,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-from langchain_core.language_models import FakeListChatModel
+from langchain_core.language_models import BaseChatModel, FakeListChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages.tool import tool_call_chunk
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
 from novel_platform.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
+
+
+STREAM_CHUNK = 5  # FakeChat 流式时每块的字符数
 
 
 class FakeChat(FakeListChatModel):
@@ -20,12 +26,132 @@ class FakeChat(FakeListChatModel):
             raise RuntimeError("预设响应已用完")
         return super()._call(messages, stop, run_manager, **kwargs)
 
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs: Any):
+        """FakeListChatModel._stream 自己读 responses、不走 _call：不覆写就记不到 calls，也不会在用尽时抛错。"""
+        text = self._call(messages, stop, run_manager, **kwargs)
+        for start in range(0, len(text), STREAM_CHUNK):
+            yield ChatGenerationChunk(message=AIMessageChunk(content=text[start : start + STREAM_CHUNK]))
+
     def refill(self, *replies: str) -> None:
         """把预设回复整个换掉、下标归零。
 
         FakeListChatModel 读到最后一条后会把下标绕回 0，所以出错暂停后往 responses 末尾追加的回复读不到。"""
         self.responses[:] = list(replies)
         self.i = 0
+
+
+class UsageChat(BaseChatModel):
+    """按顺序返回预设文本，每次回复都带 usage_metadata（输入 tokens_in、输出 tokens_out）；
+    流式时文本拆成两块，用量只在最后一块上，和真实模型的习惯一致。"""
+
+    responses: list
+    tokens_in: int = 10
+    tokens_out: int = 5
+    model_name: str = "usage-fake"
+    i: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "usage-fake"
+
+    def _next(self) -> str:
+        text = self.responses[self.i]
+        self.i += 1
+        return text
+
+    def _usage(self) -> dict:
+        return {
+            "input_tokens": self.tokens_in,
+            "output_tokens": self.tokens_out,
+            "total_tokens": self.tokens_in + self.tokens_out,
+        }
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        message = AIMessage(content=self._next(), usage_metadata=self._usage())
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs: Any):
+        text = self._next()
+        half = len(text) // 2
+        yield ChatGenerationChunk(message=AIMessageChunk(content=text[:half]))
+        yield ChatGenerationChunk(message=AIMessageChunk(content=text[half:], usage_metadata=self._usage()))
+
+
+def ai_message(text: str = "", *calls: tuple) -> AIMessage:
+    """脚本里的一条模型回复：文本 + 若干 (工具名, 参数字典) 的工具调用。"""
+    tool_calls = [
+        {"name": name, "args": args, "id": f"call_{n}_{name}", "type": "tool_call"}
+        for n, (name, args) in enumerate(calls)
+    ]
+    return AIMessage(content=text, tool_calls=tool_calls)
+
+
+class FakeToolChat(BaseChatModel):
+    """按脚本依次吐出 AIMessage（可带 tool_calls），能被 create_react_agent 驱动。
+    bind_tools 返回自身：脚本里写什么就调什么，不看工具表。每次调用收到的消息记在 seen 里；
+    流式时文本按 STREAM_CHUNK 切块、工具调用放在最后一块，用量（tokens）也只在最后一块上。"""
+
+    script: list
+    seen: list = Field(default_factory=list)
+    tokens: tuple | None = None  # (输入, 输出)；None 表示不带 usage_metadata
+    strict: bool = False  # 像真实模型一样拒绝不合法的输入序列
+    model_name: str = "tool-fake"
+    i: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "tool-fake"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    @staticmethod
+    def _check_sequence(messages) -> None:
+        body = [m for m in messages if not isinstance(m, SystemMessage)]
+        if not body or not isinstance(body[0], HumanMessage):
+            raise ValueError("输入必须非空且以 human 消息开头")
+        waiting: set[str] = set()  # 已发出、还没收到 ToolMessage 的调用（id 在不同轮里会重名，所以按顺序查）
+        for m in body:
+            if isinstance(m, ToolMessage):
+                waiting.discard(m.tool_call_id)
+            elif waiting:
+                raise ValueError(f"tool_call {sorted(waiting)} 没有对应的 ToolMessage")
+            waiting.update(call["id"] for call in getattr(m, "tool_calls", None) or [])
+        if waiting:
+            raise ValueError(f"tool_call {sorted(waiting)} 没有对应的 ToolMessage")
+
+    def _next(self, messages) -> AIMessage:
+        if self.strict:
+            self._check_sequence(messages)
+        self.seen.append(list(messages))
+        if self.i >= len(self.script):
+            raise RuntimeError("预设响应已用完")
+        self.i += 1
+        return self.script[self.i - 1]
+
+    def _usage(self) -> dict | None:
+        if self.tokens is None:
+            return None
+        return {"input_tokens": self.tokens[0], "output_tokens": self.tokens[1], "total_tokens": sum(self.tokens)}
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        message = self._next(messages)
+        return ChatResult(
+            generations=[ChatGeneration(message=message.model_copy(update={"usage_metadata": self._usage()}))]
+        )
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs: Any):
+        message = self._next(messages)
+        text = message.content
+        for start in range(0, len(text), STREAM_CHUNK):
+            yield ChatGenerationChunk(message=AIMessageChunk(content=text[start : start + STREAM_CHUNK]))
+        chunks = [
+            tool_call_chunk(name=c["name"], args=json.dumps(c["args"], ensure_ascii=False), id=c["id"], index=n)
+            for n, c in enumerate(message.tool_calls)
+        ]
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(content="", tool_call_chunks=chunks, usage_metadata=self._usage())
+        )
 
 
 # 测试用的小指导文件：两份设定、一步、一个问题

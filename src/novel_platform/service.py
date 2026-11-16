@@ -15,45 +15,24 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from novel_platform import errors
+from novel_platform.chat import ChatManager
+from novel_platform.discussion import check_answers
 from novel_platform.flow_graph import build_flow_graph, start_input
 from novel_platform.flow_tasks import plan_tasks, world_tasks
 from novel_platform.next_step import next_step
 from novel_platform.parsing import describe_errors
+from novel_platform.scope import VOLUME_PREFIX, parse_scope
 from novel_platform.storage import changes, docs, novels, plan, state, undo
+from novel_platform.usage import UsageHandler
 from novel_platform.storage.plan import DEFAULT_VOLUME
 from novel_platform.world_replies import FLOW_REPLY
+from novel_platform.write_chapter import ChapterWriters
 
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
 _KIND_ACTIONS = {
     "question": {"answer", "skip", "rest_auto", "back_round", "discard"},
     "error": {"retry", "back_round", "discard"},
 }
-
-_VOLUME_PREFIX = "volume:"
-
-
-def parse_scope(scope: str) -> tuple[str, Optional[str]]:
-    """'world' -> ('world', None)；'volume:<NN>' -> ('volume', 'NN')；其它一律 InvalidInput。"""
-    if scope == "world":
-        return "world", None
-    if isinstance(scope, str) and scope.startswith(_VOLUME_PREFIX):
-        volume = scope[len(_VOLUME_PREFIX) :]
-        plan.check_volume(volume)
-        return "volume", volume
-    raise errors.InvalidInput(f"scope 必须是 world 或 volume:<两位卷号>：{scope!r}")
-
-
-def _check_answers(answers: dict, card: dict) -> None:
-    """answers 里的问题 id 要在当前卡片里，选的项要在该问题的选项 label 里，单选题最多一项。"""
-    questions = {q["id"]: q for q in card["questions"]}
-    for qid, item in answers.items():
-        if qid not in questions:
-            raise errors.InvalidInput(f"卡片里没有这个问题: {qid!r}")
-        labels = {o["label"] for o in questions[qid]["options"]}
-        if any(c not in labels for c in item.choices):
-            raise errors.InvalidInput(f"问题 {qid} 的选项不在卡片里: {item.choices}")
-        if not questions[qid]["multi"] and len(item.choices) > 1:
-            raise errors.InvalidInput(f"问题 {qid} 是单选题，只能选一项")
 
 
 def _check_reply(reply: object, payload: dict) -> dict:
@@ -68,7 +47,7 @@ def _check_reply(reply: object, payload: dict) -> dict:
     if parsed.action == "rest_auto" and payload["must_ask"]:
         raise errors.InvalidInput("这一步需要你来定")
     if parsed.action == "answer":
-        _check_answers(parsed.answers, payload["card"])
+        check_answers(parsed.answers, payload["card"])
     elif parsed.action == "back_round" and not payload["can_back"]:
         raise errors.InvalidInput("现在没有上一轮可以退回")
     # exclude_none：图只认出现的键，别把没填的字段当成 None 送进去
@@ -96,11 +75,28 @@ class Service:
         self.world_tasks = world_tasks(guide)
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到规划任务时才报错
         self.plan_tasks = plan_tasks(plan_guide) if plan_guide is not None else None
+        # 写章不走流程图，只要指导文件里 chapter 目标的说明和目标字数
+        self.chapter_task = (
+            next((t for t in plan_guide["targets"] if t["id"] == "chapter"), None) if plan_guide else None
+        )
+        self.writers = ChapterWriters()
+        self.chat = ChatManager(self)
         # 每条流程（thread_id）一把锁：同一条流程的两次操作同时跑会互相覆盖。只在本进程内有效（MVP 单进程部署）。
         # 用 setdefault 取锁：它是原子的，两个线程不会各拿到一把不同的锁。
         self._locks: dict[str, threading.Lock] = {}
 
     # ---- 流程的共用部分 ----
+
+    def usage_for(self, novel_id: str, model: BaseChatModel) -> UsageHandler:
+        """这本书的用量记录回调（型号名取自 model）。"""
+        name = getattr(model, "model_name", None) or getattr(model, "model", None) or ""
+        return UsageHandler(self.root, novel_id, str(name))
+
+    def model_for(self, novel_id: str) -> BaseChatModel:
+        """当前模型，挂上这本书的用量记录回调。
+        只对直接调用有效：create_react_agent 给模型绑工具时会丢掉 with_config 带的回调，agent 要把回调放进运行配置（见 chat.py）。"""
+        model = self.get_model()
+        return model.with_config(callbacks=[self.usage_for(novel_id, model)])
 
     def _tasks(self, kind: str) -> dict:
         if kind == "world":
@@ -125,7 +121,7 @@ class Service:
         with novels.checkpoints(self.root, novel_id) as cp:
             with self._locks.setdefault(thread_id, threading.Lock()):
                 saver = SqliteSaver(cp)
-                graph = build_flow_graph(tasks, ctx_base, self.get_model, saver)
+                graph = build_flow_graph(tasks, ctx_base, lambda: self.model_for(novel_id), saver)
                 yield graph, saver, {"configurable": {"thread_id": thread_id}}
 
     def _settle(self, novel_id: str, scope: str, kind: str, out: dict, saver: SqliteSaver, cfg: dict) -> dict:
@@ -206,18 +202,22 @@ class Service:
         """删除整本小说。先按固定顺序拿齐这本书所有流程的锁，免得删除时正好有流程在写文件；
         Windows 上文件被占用等失败原样抛出。"""
         volumes = plan.list_volumes(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
-        threads = {f"{novel_id}:world", *(f"{novel_id}:{_VOLUME_PREFIX}{v['id']}" for v in volumes)}
+        self.writers.stop_novel_and_wait(novel_id)  # 自动存盘会把刚删掉的目录重建出来
+        threads = {f"{novel_id}:world", *(f"{novel_id}:{VOLUME_PREFIX}{v['id']}" for v in volumes)}
         threads |= {t for t in list(self._locks) if t.startswith(f"{novel_id}:")}
         with ExitStack() as stack:
             for t in sorted(threads):
                 stack.enter_context(self._locks.setdefault(t, threading.Lock()))
             novels.delete(self.root, novel_id)
         undo.forget(novel_id)  # 作者标记随目录一起删了，不用再清
+        self.chat.forget(novel_id)
 
     def delete_card(self, novel_id: str, card_id: str, *, volume: str = DEFAULT_VOLUME) -> None:
         """删故事卡（连它下面的章），并清掉它和它的章在撤销仓库、作者标记、已看章数里的条目。"""
+        self.writers.stop_and_wait((novel_id, volume, card_id))  # 同上：先停写章再删文件
         plan.delete_card(self.root, novel_id, card_id, volume=volume)
         state.forget_seen(self.root, novel_id, volume, card_id)
         for prefix in (f"card:{volume}:{card_id}", f"chapter:{volume}:{card_id}"):
             undo.forget(novel_id, prefix)
             changes.forget_marks(self.root, novel_id, prefix)
+        self.chat.forget(novel_id, f"card:{volume}:{card_id}")

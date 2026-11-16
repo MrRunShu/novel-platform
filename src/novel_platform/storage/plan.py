@@ -379,6 +379,8 @@ def parse_chapter_text(text: str) -> tuple[str, str, bool]:
             text, partial = post.content, post.metadata.get("status") == PARTIAL
         except Exception:  # 用户手改坏了：整篇当正文
             pass
+        if text == "#":  # 标题和正文都空的"# "，文件头解析时被去掉了尾部空格
+            text = "# "
     if not text.startswith("# "):  # 用户手改过，没有标题行：整个文件当正文
         return "", text, partial
     first, _, rest = text.partition("\n")
@@ -433,6 +435,17 @@ def write_chapter_partial(
     d.mkdir(exist_ok=True)
     write_text(d / f"{no:04d}.md", chapter_text(title, body, partial=True))
     return no
+
+
+def backup_chapter(root: Path, novel_id: str, card_id: str, no: int, *, volume: str = DEFAULT_VOLUME) -> Path | None:
+    """重写会把原章覆盖成半成品，原文只在内存里：覆盖前先存一份 NNNN.md.bak（章扫描只认 .md，看不到它），进程被杀也不丢原章。
+    已经有 .bak 的话它是上次被杀时留下的、里面才是原章，不覆盖，返回 None（也就不归这次清理）。"""
+    d = card_chapters_dir(root, novel_id, card_id, volume)
+    source, backup = d / f"{no:04d}.md", d / f"{no:04d}.md.bak"
+    if backup.exists():
+        return None
+    write_text(backup, read_text(source))
+    return backup
 
 
 def finish_chapter(

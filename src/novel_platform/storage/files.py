@@ -10,7 +10,8 @@ from novel_platform.errors import InvalidInput
 
 def read_text(path: Path) -> str:
     try:
-        return path.read_text(encoding="utf-8-sig")
+        with file_lock:  # write_text 是整文件替换；Windows 上读到正被替换的文件会 PermissionError
+            return path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise InvalidInput(f"文件不是 UTF-8 编码：{path.name}，请另存为 UTF-8") from exc
 
@@ -24,7 +25,8 @@ def write_text(path: Path, text: str, exclusive: bool = False) -> None:
     try:
         with os.fdopen(fmd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-        os.replace(tmp, path)
+        with file_lock:  # 与 read_text 互斥；调用方已持锁时可重入
+            os.replace(tmp, path)
     except BaseException:
         os.unlink(tmp)
         raise

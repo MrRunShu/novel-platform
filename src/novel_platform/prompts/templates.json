@@ -1,0 +1,69 @@
+{
+  "templates": [
+    {
+      "id": "world",
+      "title": "世界观",
+      "spec": "世界观页：把整本书的设定按分类收在一起，每个分类下是若干份设定。",
+      "parent": [],
+      "modules": [{"id": "categories", "title": "分类", "child_template": "category"}],
+      "required": []
+    },
+    {
+      "id": "category",
+      "title": "分类",
+      "spec": "设定的一个大类，比如故事基础、角色设计、世界设定；里面放同一类的设定。",
+      "parent": ["world"],
+      "modules": [{"id": "docs", "title": "设定", "child_template": "doc"}],
+      "required": []
+    },
+    {
+      "id": "faction",
+      "title": "派系",
+      "spec": "角色设计里的一个派系：先写派系是什么、立场、和主角的关系，下面再列这个派系的人物。",
+      "parent": ["category"],
+      "modules": [{"id": "people", "title": "人物", "child_template": "person"}],
+      "required": []
+    },
+    {
+      "id": "doc",
+      "title": "设定",
+      "spec": "一份设定：写清它是什么、怎么运作、对故事有什么影响，没想好的地方写（待定）。",
+      "parent": ["category"],
+      "modules": [],
+      "required": ["content"]
+    },
+    {
+      "id": "person",
+      "title": "人物",
+      "spec": "一个人物：可先写一行“标签：a、b”，空一行后写身份和起点处境、性格和说话方式、和其他人物的关系。",
+      "parent": ["faction"],
+      "modules": [],
+      "required": ["name", "body"]
+    },
+    {
+      "id": "volume",
+      "title": "卷",
+      "spec": "一卷：这一卷的故事卡都挂在它下面。",
+      "parent": [],
+      "modules": [{"id": "cards", "title": "故事卡", "child_template": "card"}],
+      "required": []
+    },
+    {
+      "id": "card",
+      "title": "故事卡",
+      "spec": "一张故事卡：一段情节的概要，之后会展开成几章。",
+      "parent": ["volume"],
+      "modules": [{"id": "chapters", "title": "章", "child_template": "chapter"}],
+      "required": []
+    },
+    {
+      "id": "chapter",
+      "title": "章",
+      "spec": "一章正文。",
+      "parent": ["card"],
+      "modules": [],
+      "required": []
+    }
+  ],
+  "category_children": {"角色设计": "faction"}
+}

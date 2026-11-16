@@ -96,7 +96,7 @@ def read_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) ->
     if r.kind == "chapter":
         volume, card_id, no = r.parts
         chapter = _find_chapter(root, novel_id, volume, card_id, no)
-        return plan.chapter_text(chapter["title"], chapter["body"])
+        return plan.chapter_text(chapter["title"], chapter["body"], chapter["partial"])
     faction, name = r.parts
     person = _find_person(root, novel_id, faction, name, categories)
     if person is None:
@@ -139,8 +139,11 @@ def write_ref(root: Path, novel_id: str, ref: str, text: str, categories: dict[s
         plan.write_card(root, novel_id, card_id, card["position"], text, volume=volume)
     elif r.kind == "chapter":
         volume, card_id, no = r.parts
-        title, body, _ = plan.parse_chapter_text(text)
-        plan.finish_chapter(root, novel_id, card_id, no, title, body, volume=volume)
+        title, body, partial = plan.parse_chapter_text(text)
+        if partial:  # 撤销要能回到"未写完"的状态，所以文本带着文件头往返
+            plan.write_chapter_partial(root, novel_id, card_id, title, body, no=no, volume=volume)
+        else:
+            plan.finish_chapter(root, novel_id, card_id, no, title, body, volume=volume)
     else:
         faction, name = r.parts
         person = docs.check_person({"name": name, **_parse_person_text(name, text)})

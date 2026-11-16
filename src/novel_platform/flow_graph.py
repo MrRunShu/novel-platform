@@ -130,7 +130,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         if rounds_of(history) >= task.max_rounds:
             return {"card": None}
         text = task.question_input(ctx_of(), state)
-        reply = ask(get_model(), task.question_role, text, parse_followup, format_retries=1)
+        reply = ask(get_model(), task.question_role, text, parse_followup, format_retries=1, block=task.block)
         if reply["done"]:
             return {"card": None}
         cards = state["cards"].get(task.id, [None]) + [reply["card"]]
@@ -165,7 +165,9 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         task = task_of(state)
         ctx = ctx_of()
         text = task.draft_input(ctx, state)
-        new = ask(get_model(), task.draft_role, text, lambda reply: task.parse(reply, ctx), format_retries=1)
+        new = ask(
+            get_model(), task.draft_role, text, lambda reply: task.parse(reply, ctx), format_retries=1, block=task.block
+        )
         return {"draft": new}
 
     def commit(state: FlowState) -> dict:

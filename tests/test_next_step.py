@@ -52,6 +52,13 @@ def test_overview_without_outline_goes_to_current_volume(tmp_path, nid):
     assert next_step(tmp_path, nid, STEPS)["primary"]["target"] == f"#/n/{nid}/volume/02"
 
 
+def test_overview_outline_with_only_a_title_counts_as_no_outline(tmp_path, nid):
+    for step in STEPS:
+        state.mark_world_done(tmp_path, nid, step["id"])
+    plan.write_outline(tmp_path, nid, "# 卷纲\n")  # 和总览的"有内容"同一个判断：只有标题行不算
+    assert next_step(tmp_path, nid, STEPS)["text"] == "该立这一卷的卷纲了"
+
+
 def test_overview_without_cards_goes_to_new_card(tmp_path, nid):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])

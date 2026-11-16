@@ -1,13 +1,20 @@
 """下一步该做什么：用规则算，不调模型。总览、流程走完、写完一章都用同一个函数，前端把结果画成确认卡。
 
 返回 {'text', 'primary': {'label', 'action', 'target'?}, 'secondary'?: {'label', 'action'}}。
-action：goto（target 是前端路由）、write_chapter（target 是卡的 ref）、start_worldbuild、dismiss。
+action 取 ACTIONS：goto（target 是前端路由）、write_chapter（target 是卡的 ref）、start_worldbuild、dismiss。
 """
 
 from pathlib import Path
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import plan, state
+from novel_platform.storage import docs, plan, state
+
+ACTIONS = (
+    "goto",
+    "write_chapter",
+    "start_worldbuild",
+    "dismiss",
+)  # 确认卡主按钮能触发的动作；聊天的 ask_user 也按它校验
 
 
 def _route(novel_id: str, *parts: str) -> str:
@@ -33,7 +40,7 @@ def _overview(root: Path, novel_id: str, steps: list[dict]) -> dict:
             "primary": {**primary, "target": _route(novel_id, "node", "world")},
         }
     volume = plan.list_volumes(root, novel_id)[-1]["id"]
-    if not plan.read_outline(root, novel_id, volume=volume).strip():
+    if not docs.has_content(plan.read_outline(root, novel_id, volume=volume)):
         return {
             "text": "该立这一卷的卷纲了",
             "primary": {**primary, "target": _route(novel_id, "volume", volume)},

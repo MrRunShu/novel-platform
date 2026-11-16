@@ -111,15 +111,7 @@ def test_plan_input_sections_in_order():
 
 # ---- 写章输入 ----
 
-CHAPTER_TASK = {
-    "title": "章",
-    "spec": "写这张卡的下一章",
-    "required": ["q_goal"],
-    "questions": [
-        {"id": "q_opt", "header": "可选", "question": "可选问题文本", "options": [], "multi": False},
-        {"id": "q_goal", "header": "目标", "question": "必需问题文本", "options": [], "multi": False},
-    ],
-}
+CHAPTER_TASK = {"title": "章", "spec": "写这张卡的下一章"}
 CHAPTER_CARD = {"id": "abc", "position": "卷中部", "title": "初见", "body": "# 初见\n卡的正文"}
 CHAPTER_SLOTS = ["## 设定", "## 前情提要", "## 写作技巧", "## 作者的意见"]
 
@@ -132,8 +124,7 @@ def _chapter(**kw):
         card=CHAPTER_CARD,
         chapters=[],
         rag_skill="技巧全文",
-        answers=[],
-        idea="",
+        idea="这章写比武",
     )
     args.update(kw)
     return context.chapter_input(**args)
@@ -146,16 +137,22 @@ def test_chapter_input_slots_in_fixed_order():
 
 
 def test_chapter_input_empty_slots_are_not_written():
-    text = _chapter()
+    text = _chapter(idea="")
     # 空槽位整段不输出，免得给模型一堆空标题
-    assert "## 伏笔系统" not in text and "## 预留" not in text
+    assert "## 伏笔系统" not in text and "## 预留" not in text and "## 作者的意见" not in text
 
 
-def test_chapter_input_task_and_required_questions_only():
+def test_chapter_input_has_no_questions_and_answers():
     text = _chapter()
-    assert "要写的东西：章" in text and "写这张卡的下一章" in text
-    assert "q_goal: 必需问题文本" in text
-    assert "q_opt" not in text and "可选问题文本" not in text
+    assert "必需项" not in text and "本轮问答" not in text
+
+
+def test_chapter_input_task_and_target_words():
+    text = _chapter(target_words=2500)
+    head = text.split("## 设定")[0]
+    assert "要写的东西：章" in head and "写这张卡的下一章" in head
+    assert "目标字数：约 2500 字" in head
+    assert "目标字数" not in _chapter()
 
 
 def test_chapter_input_docs_outline_and_card_go_into_their_slots():
@@ -185,33 +182,29 @@ def test_chapter_input_skill_text_goes_into_skill_slot():
     assert "写作技巧独有的一句话" not in text.split("## 写作技巧")[0]
 
 
-def test_chapter_input_answers_and_idea_go_into_authors_opinion():
-    answers = [{"id": "q_goal", "question": "目标是什么", "answer": "拜师", "round": 1}]
-    text = _chapter(answers=answers, idea="  这章写比武  ")
+def test_chapter_input_idea_goes_into_authors_opinion():
+    text = _chapter(idea="  这章写比武  ")
     opinion = text.split("## 作者的意见")[1]
-    assert "问：目标是什么" in opinion and "答：拜师" in opinion
     assert "### 这一章的要求\n这章写比武" in opinion
-    assert "拜师" not in text.split("## 作者的意见")[0]
+    assert "这章写比武" not in text.split("## 作者的意见")[0]
 
 
-def test_chapter_input_blank_idea_not_written_and_no_answers_marked():
-    text = _chapter(idea="  \n ")
-    assert "这一章的要求" not in text
-    assert "### 本轮问答\n（还没有）" in text
+def test_chapter_input_blank_idea_not_written():
+    assert "这一章的要求" not in _chapter(idea="  \n ")
 
 
-def test_chapter_input_revision_carries_previous_title_body_and_feedback():
-    previous = {"title": "旧标题", "body": "  旧正文  "}
-    text = _chapter(previous=previous, feedback="  节奏太慢  ")
+def test_chapter_input_partial_goes_last_in_authors_opinion():
+    text = _chapter(partial="已经写出的半章")
     opinion = text.split("## 作者的意见")[1]
-    assert "### 你上一版的稿子" in opinion and "旧标题" in opinion and "旧正文" in opinion
-    assert "### 作者的修改意见\n节奏太慢" in opinion
-    assert opinion.index("旧标题") < opinion.index("旧正文") < opinion.index("节奏太慢")
+    assert "### 你上一版写到这里\n已经写出的半章" in opinion
+    assert opinion.index("这一章的要求") < opinion.index("你上一版写到这里")
+    assert opinion.rstrip().endswith("已经写出的半章")
+    assert "你上一版写到这里" not in _chapter()
 
 
-def test_chapter_input_first_draft_has_no_previous_or_feedback():
-    text = _chapter()
-    assert "你上一版的稿子" not in text and "作者的修改意见" not in text
+def test_chapter_input_partial_alone_still_opens_the_opinion_slot():
+    text = _chapter(idea="", partial="半章")
+    assert "## 作者的意见\n### 你上一版写到这里\n半章" in text
 
 
 # ---- 提示词文件读取 ----

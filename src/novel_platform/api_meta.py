@@ -1,0 +1,72 @@
+"""和书的内容无关的辅助路由：总览、继续上次、撤销、模板表、模型选择。"""
+
+import re
+from datetime import date
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+
+from novel_platform import errors, overview, templates
+from novel_platform.api_common import NonBlank, Svc
+from novel_platform.llm import ModelSelector
+from novel_platform.storage import changes, state
+
+router = APIRouter(prefix="/api")
+
+_CHANGE_ID = re.compile(r"[0-9a-f]{12}")  # changes.append_log 生成的 id 的形状
+
+
+class LastPositionIn(BaseModel):
+    route: NonBlank = Field(max_length=300)
+    label: str = Field(max_length=100)
+
+
+class ModelChoiceIn(BaseModel):
+    provider: str
+    model: NonBlank
+
+
+@router.get("/novels/{novel_id}/overview")
+def get_overview(novel_id: str, svc: Svc):
+    return overview.overview(svc.root, novel_id, svc.steps, svc.categories, date.today())
+
+
+@router.put("/novels/{novel_id}/last-position")
+def put_last_position(novel_id: str, body: LastPositionIn, svc: Svc):
+    state.set_last_position(svc.root, novel_id, body.route, body.label)
+    return {"ok": True}
+
+
+@router.post("/novels/{novel_id}/undo/{change_id}")
+def undo(novel_id: str, change_id: str, svc: Svc):
+    if not _CHANGE_ID.fullmatch(change_id):
+        raise errors.InvalidInput(f"非法的 change_id：{change_id!r}")
+    return {"ref": changes.undo_change(svc.root, novel_id, change_id, svc.categories)}
+
+
+@router.get("/templates")
+def get_templates():
+    return templates.list_templates()
+
+
+# ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----
+
+
+def _models(request: Request) -> ModelSelector:
+    models = request.app.state.models
+    if models is None:
+        raise errors.InvalidInput("未启用模型选择")
+    return models
+
+
+@router.get("/model")
+def get_model_choice(request: Request):
+    m = _models(request)
+    return {"current": m.current(), "options": m.options()}
+
+
+@router.put("/model")
+def put_model_choice(body: ModelChoiceIn, request: Request):
+    m = _models(request)
+    m.choose(body.provider, body.model)
+    return {"current": m.current(), "options": m.options()}

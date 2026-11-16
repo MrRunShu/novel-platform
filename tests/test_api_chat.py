@@ -1,0 +1,186 @@
+"""聊天的 HTTP 层：SSE 事件序列、开流前的 JSON 错误、待回答的卡，以及读取加锁的并发。"""
+
+import json
+import threading
+
+import pytest
+from conftest import ai_message
+from fastapi.testclient import TestClient
+from test_chat import ASK_QUESTION, CONFIRM, DOC, EDIT, QCARD, make, new_card
+
+from novel_platform.app import create_app
+from novel_platform.storage import docs, files, undo
+
+
+@pytest.fixture(autouse=True)
+def _clean_undo():
+    undo._store.clear()
+    yield
+    undo._store.clear()
+
+
+def _url(nid, scope="world", tail=""):
+    return f"/api/novels/{nid}/chat/{scope}{tail}"
+
+
+def _sse(response):
+    events, name = [], None
+    for line in response.iter_lines():
+        if line.startswith("event: "):
+            name = line[len("event: ") :]
+        elif line.startswith("data: "):
+            events.append((name, json.loads(line[len("data: ") :])))
+    return events
+
+
+def _post(client, url, body):
+    with client.stream("POST", url, json=body) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        return _sse(response)
+
+
+def _setup(tmp_path, script):
+    svc, nid, fake = make(tmp_path, script)
+    return svc, nid, fake, TestClient(create_app(svc))
+
+
+def _tokens(events):
+    return "".join(d["text"] for n, d in events if n == "token")
+
+
+def test_send_streams_tokens_then_done(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [ai_message("你好，想聊哪一部分？")])
+    events = _post(client, _url(nid), {"text": "你好"})
+    assert {n for n, _ in events} == {"token", "done"} and events[-1] == ("done", {"pending": False})
+    assert _tokens(events) == "你好，想聊哪一部分？"
+
+
+def test_edit_shows_up_as_changed_in_overview_and_can_be_undone(tmp_path):
+    svc, nid, _, client = _setup(tmp_path, [ai_message("我来改。", EDIT), ai_message("改好了。")])
+    events = _post(client, _url(nid), {"text": "改一下"})
+    [changed] = [d for n, d in events if n == "changed"]
+    assert changed["ref"] == DOC
+    listed = client.get(f"/api/novels/{nid}/overview").json()["changes"]
+    assert changed["change_id"] in [c["change_id"] for c in listed]
+    assert client.post(f"/api/novels/{nid}/undo/{changed['change_id']}").status_code == 200
+    assert docs.read_doc(tmp_path, nid, "总纲", svc.categories) == "原来的总纲"
+
+
+def test_question_card_then_answer_continues_the_stream(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
+    first = _post(client, _url(nid), {"text": "开始"})
+    assert [n for n, _ in first][-2:] == ["card", "done"] and first[-1][1] == {"pending": True}
+    card = first[-2][1]
+    assert card["card"] == QCARD
+    assert client.get(_url(nid)).json()["pending"] == card
+
+    answer = {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}
+    second = _post(client, _url(nid, tail="/answer"), {"answer": answer})
+    assert _tokens(second) == "好，按孤儿来。" and second[-1] == ("done", {"pending": False})
+    assert client.get(_url(nid)).json()["pending"] is None
+
+
+def test_confirm_card_answer(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [ai_message("", ("ask_user", CONFIRM)), ai_message("收到")])
+    first = _post(client, _url(nid), {"text": "开始"})
+    assert first[-2][1]["type"] == "confirm"
+    second = _post(client, _url(nid, tail="/answer"), {"answer": "primary"})
+    assert _tokens(second) == "收到"
+
+
+def test_history_returns_messages(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [ai_message("在的。")])
+    assert client.get(_url(nid)).json() == {"messages": [], "pending": None}
+    _post(client, _url(nid), {"text": "你好", "quote": {"ref": DOC, "text": "原来"}})
+    messages = client.get(_url(nid)).json()["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[0]["quote"] == {"ref": DOC, "text": "原来"} and messages[1]["text"] == "在的。"
+
+
+@pytest.mark.parametrize(
+    ("scope", "status", "error"),
+    [("oops", 400, "InvalidInput"), ("volume:09", 404, "NotFound"), ("card:01:zzz", 404, "NotFound")],
+)
+def test_bad_scope_fails_before_the_stream_as_json(tmp_path, scope, status, error):
+    _, nid, _, client = _setup(tmp_path, [ai_message("x")])
+    new_card(tmp_path, nid)
+    for response in (client.post(_url(nid, scope), json={"text": "hi"}), client.get(_url(nid, scope))):
+        assert response.status_code == status
+        assert response.headers["content-type"].startswith("application/json")
+        assert response.json()["error"] == error
+    assert client.post(_url(nid, scope, "/answer"), json={"answer": "primary"}).status_code == status
+
+
+def test_unknown_novel_is_404(tmp_path):
+    _, _, _, client = _setup(tmp_path, [])
+    assert client.post(_url("0" * 32), json={"text": "hi"}).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"text": ""},
+        {"text": "   "},
+        {"text": "字" * 4001},
+        {"text": "x", "quote": {"ref": DOC, "text": "字" * 8001}},
+        {"text": "x", "quote": {"ref": "字" * 201, "text": "a"}},
+        {"text": "x", "modifier": {"ref": "字" * 201}},
+    ],
+)
+def test_send_validates_body(tmp_path, body):
+    _, nid, _, client = _setup(tmp_path, [ai_message("x")])
+    assert client.post(_url(nid), json=body).status_code == 422
+
+
+def test_send_with_a_waiting_card_and_answer_without_one_are_400(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
+    assert client.post(_url(nid, tail="/answer"), json={"answer": {"skip": True}}).status_code == 400
+    _post(client, _url(nid), {"text": "开始"})
+    response = client.post(_url(nid), json={"text": "不理卡"})
+    assert response.status_code == 400 and response.json()["error"] == "InvalidInput"
+    assert client.post(_url(nid, tail="/answer"), json={"answer": {"bad": 1}}).status_code == 400
+
+
+def test_answer_body_has_a_size_limit(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [])
+    for answer in ("字" * 20001, {"answers": {"q1": {"choices": [], "text": "字" * 20000}}}):
+        assert client.post(_url(nid, tail="/answer"), json={"answer": answer}).status_code == 422
+
+
+def test_quote_and_modifier_reach_the_model(tmp_path):
+    _, nid, fake, client = _setup(tmp_path, [ai_message("好")])
+    _post(client, _url(nid), {"text": "改这里", "quote": {"ref": DOC, "text": "原来的"}, "modifier": {"ref": DOC}})
+    assert "原来的" in fake.seen[0][-1].content
+
+
+# ---- 读取加锁 ----
+
+
+def test_read_text_never_trips_over_a_concurrent_replace(tmp_path):
+    path = tmp_path / "a.md"
+    versions = {f"版本{n}" * 50 for n in range(200)}
+    files.write_text(path, "版本0" * 50)
+    errors, seen = [], []
+
+    def writer():
+        try:
+            for n in range(200):
+                files.write_text(path, f"版本{n}" * 50)
+        except Exception as exc:
+            errors.append(exc)
+
+    def reader():
+        try:
+            for _ in range(200):
+                seen.append(files.read_text(path))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer), threading.Thread(target=reader)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert errors == [] and len(seen) == 200 and set(seen) <= versions

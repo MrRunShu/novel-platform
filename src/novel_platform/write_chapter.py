@@ -1,0 +1,423 @@
+"""流式写一章：一边写一边把事件推给调用方，一边自动存盘。写章不走流程图：中途没有要作者回复的暂停点。
+
+事件是 {'event': 名, 'data': {...}}，顺序：
+  prepare → start → title? → token… → (summary?) → done
+  或在 token 之间被 stopped（作者点了停止）/ error（模型出错）结束。
+自动存盘只写章文件（带"未写完"标记），不记改动、不进撤销仓库；写完时才走一次正式落笔。
+"""
+
+import logging
+import threading
+import time
+import weakref
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Iterator, Optional
+
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from novel_platform import context
+from novel_platform.errors import InvalidInput, LLMError, NotFound, NovelPlatformError
+from novel_platform.llm import ask, load_prompt, stream_text
+from novel_platform.next_step import next_step
+from novel_platform.storage import changes, docs, plan, refs
+from novel_platform.usage import block_tag
+
+if TYPE_CHECKING:
+    from novel_platform.service import Service
+
+MODES = ("new", "continue", "rewrite")
+_BLOCK = "写章"
+_PREPARE_STEPS = ["读故事卡", "读设定和人物", "回顾本卡前文"]
+_PLAN_IDEA_PREFIX = "按故事卡里的章节安排写："  # 和作者的原话区分开
+_SUMMARY_MAX = 150
+_STILL_WRITING = "这一章还在写，请稍后再试"
+_WAIT_SECONDS = 15.0
+
+_log = logging.getLogger(__name__)
+
+Key = tuple[str, str, str]  # (小说, 卷, 故事卡)
+
+
+# ---- 登记表：同一张卡同时只有一个写章任务 ----
+
+
+@dataclass
+class Handle:
+    key: Key
+    stop: threading.Event = field(default_factory=threading.Event)
+    exited: threading.Event = field(default_factory=threading.Event)
+
+
+class ChapterWriters:
+    """正在写章的任务表。新任务开始前先停掉同一张卡的旧任务，删卡、删书前也先停：
+    否则自动存盘会把刚删掉的目录又建出来。"""
+
+    def __init__(self, wait: float = _WAIT_SECONDS) -> None:
+        self._wait = wait
+        self._lock = threading.Lock()
+        self._tasks: dict[Key, Handle] = {}
+
+    def _wait_exit(self, handle: Handle) -> None:
+        if not handle.exited.wait(self._wait):
+            raise InvalidInput(_STILL_WRITING)
+
+    def start(self, key: Key) -> Handle:
+        deadline = time.monotonic() + self._wait
+        while True:
+            with self._lock:
+                old = self._tasks.get(key)
+                if old is None:
+                    handle = self._tasks[key] = Handle(key)
+                    return handle
+            old.stop.set()
+            if not old.exited.wait(max(0.0, deadline - time.monotonic())):
+                raise InvalidInput(_STILL_WRITING)
+
+    def stop(self, key: Key) -> None:
+        with self._lock:
+            handle = self._tasks.get(key)
+        if handle is not None:
+            handle.stop.set()
+
+    def stop_and_wait(self, key: Key) -> None:
+        with self._lock:
+            handle = self._tasks.get(key)
+        if handle is not None:
+            handle.stop.set()
+            self._wait_exit(handle)
+
+    def stop_novel_and_wait(self, novel_id: str) -> None:
+        with self._lock:
+            handles = [h for key, h in self._tasks.items() if key[0] == novel_id]
+        for handle in handles:
+            handle.stop.set()
+        for handle in handles:
+            self._wait_exit(handle)
+
+    def release(self, handle: Handle) -> None:
+        """任务结束（含出错、被放弃）时调用；重复调用无妨。"""
+        with self._lock:
+            if self._tasks.get(handle.key) is handle:
+                del self._tasks[handle.key]
+        handle.exited.set()
+
+
+# ---- 把"# 标题"行从流里分出来 ----
+
+
+class _TitleSplitter:
+    """模型输出的第一行是"# 标题"：标题一完整就发 title，其后只发正文；第一行不是标题就全当正文。"""
+
+    def __init__(self) -> None:
+        self._head = ""
+        self._decided = False
+        self._lead = False  # 标题后的空行不算正文，要吃掉
+
+    def _body(self, text: str) -> list[tuple[str, str]]:
+        if self._lead:
+            text = text.lstrip("\n")
+            self._lead = not text
+        return [("token", text)] if text else []
+
+    def feed(self, chunk: str) -> list[tuple[str, str]]:
+        if self._decided:
+            return self._body(chunk)
+        self._head += chunk
+        head = self._head
+        if len(head) < 2 and "# ".startswith(head):
+            return []  # 还看不出第一行是不是标题
+        if not head.startswith("# "):
+            self._decided = True
+            return [("token", head)]
+        newline = head.find("\n")
+        if newline < 0:
+            return []
+        self._decided, self._lead = True, True
+        return [("title", head[2:newline].strip())] + self._body(head[newline + 1 :])
+
+    def flush(self) -> list[tuple[str, str]]:
+        """流结束时还没凑出完整第一行：整段输出只有标题，或只有一两个字。"""
+        if self._decided or not self._head:
+            return []
+        self._decided = True
+        if self._head.startswith("# "):
+            return [("title", self._head[2:].strip())]
+        return [("token", self._head)]
+
+
+# ---- 一次写章 ----
+
+
+@dataclass
+class _Run:
+    service: "Service"
+    novel_id: str
+    volume: str
+    card_id: str
+    mode: str
+    card: dict
+    existing: Optional[dict]  # continue、rewrite 要写的那一章
+    target_no: int  # 要写的章号：new 是下一个空号
+    prior: list[dict]  # 目标章之前、已写完的章
+    idea: str
+
+    @property
+    def ref(self) -> str:
+        return f"chapter:{self.volume}:{self.card_id}:{self.target_no}"
+
+
+def _default_idea(card: dict, prior: list[dict]) -> str:
+    lines = plan.chapter_plan(card["body"])
+    return f"{_PLAN_IDEA_PREFIX}{lines[len(prior)]}" if len(prior) < len(lines) else ""
+
+
+def _prepare(
+    service: "Service", novel_id: str, volume: str, card_id: str, mode: str, no: Optional[int], idea: str
+) -> _Run:
+    """入口校验：全部在这里做，开始写之前就报错。"""
+    if mode not in MODES:
+        raise InvalidInput(f"mode 必须是 {' / '.join(MODES)}：{mode!r}")
+    if service.chapter_task is None:
+        raise InvalidInput("未配置规划指导文件")
+    root = service.root
+    card = plan.read_card(root, novel_id, card_id, volume=volume)
+    if card["status"] != plan.STATUSES[0]:
+        raise InvalidInput("这张故事卡已完成，不能再写章")
+    chapters = plan.read_card_chapters(root, novel_id, card_id, volume=volume)
+    existing = None
+    if mode == "new":
+        target_no = max((c["no"] for c in chapters), default=0) + 1
+    else:
+        if no is None:
+            raise InvalidInput(f"{mode} 要给章号")
+        existing = next((c for c in chapters if c["no"] == no), None)
+        if existing is None:
+            raise NotFound(f"故事卡 {card_id} 的第 {no} 章")
+        if mode == "continue" and not existing["partial"]:
+            raise InvalidInput("这一章已经写完，不能接着写")
+        target_no = no
+    prior = [c for c in chapters if c["no"] < target_no and not c["partial"]]
+    return _Run(
+        service,
+        novel_id,
+        volume,
+        card_id,
+        mode,
+        card,
+        existing,
+        target_no,
+        prior,
+        idea.strip() or _default_idea(card, prior),
+    )
+
+
+class _Draft:
+    """正在写的这一章：模型到目前为止输出的原文，和由它拼出的标题、正文。"""
+
+    def __init__(self, run: _Run) -> None:
+        self._run = run
+        self.raw = ""
+        self.recorded = False
+        self._backup: Optional[Path] = None
+        self._backed_up = False
+
+    def parts(self) -> tuple[str, str]:
+        if self._run.mode == "continue":  # 输出没有标题，直接接在已写的正文后面
+            return self._run.existing["title"], self._run.existing["body"] + self.raw
+        title, body, _ = plan.parse_chapter_text(self.raw)
+        return title.strip(), body
+
+    def save(self) -> None:
+        run = self._run
+        if run.mode == "rewrite" and not self._backed_up:  # 第一次覆盖原章之前
+            self._backed_up = True
+            self._backup = plan.backup_chapter(
+                run.service.root, run.novel_id, run.card_id, run.target_no, volume=run.volume
+            )
+        title, body = self.parts()
+        plan.write_chapter_partial(
+            run.service.root, run.novel_id, run.card_id, title, body, no=run.target_no, volume=run.volume
+        )
+
+    def drop_backup(self) -> None:
+        """原章已经记在撤销里（或写成了新章），备份没用了。"""
+        if self._backup is not None:
+            self._backup.unlink(missing_ok=True)
+            self._backup = None
+
+    def save_interrupted(self, old_text: Optional[str]) -> None:
+        """中断时存盘。重写会把原章覆盖成半成品，原文只在内存里：这时记一次改动，作者撤销才回得到原章。
+        整次生成只记一次，自动存盘不记。"""
+        self.save()
+        run = self._run
+        if run.mode != "rewrite" or self.recorded or old_text is None:
+            return
+        self.recorded = True
+        root = run.service.root
+        new_text = refs.read_ref(root, run.novel_id, run.ref, run.service.categories)
+        changes.record_change(
+            root, run.novel_id, run.ref, "ai", f"AI 重写第 {run.target_no} 章（中途停止）", old_text, new_text
+        )
+        self.drop_backup()
+
+
+def _clean_summary(reply: str) -> str:
+    """模型常守不住字数：超过上限就截到最近的句号，没有句号就硬截。"""
+    text = reply.strip()
+    if len(text) <= _SUMMARY_MAX:
+        return text
+    cut = text[:_SUMMARY_MAX]
+    end = cut.rfind("。")
+    return cut[: end + 1] if end >= 0 else cut
+
+
+def _event(name: str, **data) -> dict:
+    return {"event": name, "data": data}
+
+
+def _tokens(splitter: Optional[_TitleSplitter], text: str, *, final: bool = False) -> Iterator[dict]:
+    pieces = [("token", text)] if splitter is None else (splitter.flush() if final else splitter.feed(text))
+    for name, piece in pieces:
+        yield _event(name, text=piece)
+
+
+def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[], float]) -> Iterator[dict]:
+    service = run.service
+    root = service.root
+    settled = False  # 已经发出了结束事件（或已落笔）：之后不能再把半成品存回去
+    draft = _Draft(run)
+    chunks = None
+    old_text = None
+    try:
+        yield _event("prepare", steps=_PREPARE_STEPS)
+        task = service.chapter_task
+        setting = {d["name"]: d["text"] for d in docs.list_docs(root, run.novel_id, service.categories)}
+        outline = plan.read_outline(root, run.novel_id, volume=run.volume)
+        if run.mode != "new":  # 撤销要回到写之前的样子：重写回原章，续写回半成品
+            old_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
+        partial = run.existing["body"] if run.mode == "continue" else None
+        user = context.chapter_input(
+            task,
+            setting,
+            outline,
+            run.card,
+            run.prior,
+            load_prompt("writing_skill"),
+            run.idea,
+            task.get("target_words"),
+            partial,
+        )
+        try:
+            model = service.model_for(run.novel_id)
+        except LLMError as exc:
+            settled = True
+            yield _event("error", message=str(exc), no=None if run.mode == "new" else run.target_no, chars=0)
+            return
+        yield _event("start", no=run.target_no, mode=run.mode, target_words=task.get("target_words"))
+
+        messages = [SystemMessage(load_prompt("plan_chapter_draft")), HumanMessage(user)]
+        chunks = stream_text(model, messages, tags=[block_tag(_BLOCK)])
+        splitter = None if run.mode == "continue" else _TitleSplitter()
+        last_save = clock()
+        try:
+            for text in chunks:
+                if handle.stop.is_set():
+                    if draft.raw:
+                        draft.save_interrupted(old_text)
+                    settled = True
+                    yield _event("stopped", no=run.target_no, chars=len(draft.parts()[1]))
+                    return
+                draft.raw += text
+                yield from _tokens(splitter, text)
+                now = clock()
+                if now - last_save >= autosave_every:
+                    draft.save()
+                    last_save = now
+        except LLMError as exc:
+            if draft.raw:
+                draft.save_interrupted(old_text)
+            settled = True
+            yield _event("error", message=str(exc), no=run.target_no, chars=len(draft.parts()[1]))
+            return
+        yield from _tokens(splitter, "", final=True)
+
+        title, body = draft.parts()
+        body = body.strip()
+        draft.save()  # finish_chapter 只覆盖已有的章；写得太快还没自动存过盘时，先让这一章存在
+        plan.finish_chapter(root, run.novel_id, run.card_id, run.target_no, title, body, volume=run.volume)
+        settled = True
+        final_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
+        verb = {"new": "写了", "continue": "续写了", "rewrite": "重写了"}[run.mode]
+        changes.record_change(
+            root, run.novel_id, run.ref, "ai", f"AI {verb}第 {run.target_no} 章", old_text, final_text
+        )
+        draft.drop_backup()
+
+        summary = _summarize(model, final_text)
+        if summary:
+            yield _event("summary", text=summary)
+        card_ref = f"card:{run.volume}:{run.card_id}"
+        next_ = next_step(root, run.novel_id, service.steps, event="chapter_written", card_ref=card_ref)
+        yield _event("done", no=run.target_no, title=title, chars=len(body), next=next_)
+    except Exception as exc:  # 自动存盘的 OSError、卡被删的 NotFound 等：客户端要收到 error，不是一条断掉的流
+        _log.warning("写章出错", exc_info=True)
+        if not settled:
+            settled = True
+            _save_quietly(draft, old_text)
+        message = str(exc) if isinstance(exc, NovelPlatformError) else f"写章出错: {exc}"
+        yield _event("error", message=message, no=run.target_no, chars=len(draft.parts()[1]))
+    finally:
+        if chunks is not None:
+            chunks.close()
+        if not settled and draft.raw:  # 消费方中途丢弃：自动存盘只保证最多丢最后几秒，这里尽量补上
+            _save_quietly(draft, old_text)
+        service.writers.release(handle)
+
+
+def _save_quietly(draft: _Draft, old_text: Optional[str]) -> None:
+    """善后的补存：失败只记日志，不能盖过正在传的那个错误，也不能让登记释放不了。"""
+    if not draft.raw:
+        return
+    try:
+        draft.save_interrupted(old_text)
+    except Exception:
+        _log.warning("补存写到一半的章失败", exc_info=True)
+
+
+def _summarize(model, chapter_text: str) -> str:
+    """失败不影响这一章：概述留空。"""
+    try:
+        return ask(model, "chapter_summary", chapter_text, _clean_summary, block=_BLOCK)
+    except NovelPlatformError:
+        _log.warning("生成章概述失败", exc_info=True)
+        return ""
+
+
+def write_chapter(
+    service: "Service",
+    novel_id: str,
+    volume: str,
+    card_id: str,
+    *,
+    mode: str,
+    no: Optional[int] = None,
+    idea: str = "",
+    autosave_every: float = 2.0,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[dict]:
+    """写一章，返回事件迭代器。入口校验和登记在调用这个函数时就做完，不等开始迭代：
+    路由因此能在开始流之前把错误作为普通的 JSON 错误返回。
+    mode：new 写新的一章；continue 接着写未写完的第 no 章；rewrite 重写第 no 章。"""
+    _prepare(service, novel_id, volume, card_id, mode, no, idea)
+    handle = service.writers.start((novel_id, volume, card_id))
+    try:
+        # 先校验再停旧任务：无效请求不该打断正在写的章；停完再算一遍：旧任务收手时存下的半成品会改变章号和前文
+        run = _prepare(service, novel_id, volume, card_id, mode, no, idea)
+    except BaseException:
+        service.writers.release(handle)
+        raise
+    events = _events(run, handle, autosave_every, clock)
+    # 生成器一次都没被迭代就被丢掉时，它的 finally 不会跑；登记不能因此留着
+    weakref.finalize(events, service.writers.release, handle).atexit = False
+    return events

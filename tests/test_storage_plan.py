@@ -499,3 +499,10 @@ def test_chapter_text_and_parse_chapter_text_are_inverse(tmp_path):
     assert plan.parse_chapter_text(plan.chapter_text("标题", "正文\n第二行")) == ("标题", "正文\n第二行", False)
     assert plan.parse_chapter_text(plan.chapter_text("标题", "半截", partial=True)) == ("标题", "半截", True)
     assert plan.parse_chapter_text("没有标题行") == ("", "没有标题行", False)
+
+
+def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
+    plan.add_card(tmp_path, nid, "abc", "", "# 卡")
+    plan.write_chapter_partial(tmp_path, nid, "abc", "", "")
+    assert plan.read_card_chapters(tmp_path, nid, "abc") == [{"no": 1, "title": "", "body": "", "partial": True}]
+    assert plan.parse_chapter_text(plan.chapter_text("", "", partial=True)) == ("", "", True)

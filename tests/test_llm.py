@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from novel_platform import config
+from novel_platform import config, llm
 from novel_platform.config import Settings, load_settings
 from novel_platform.errors import LLMError
 from novel_platform.llm import describe_model, make_model
@@ -94,6 +94,12 @@ def test_deepseek_creates_client(monkeypatch):
     monkeypatch.setattr(langchain_deepseek, "ChatDeepSeek", Fake)
     make_model(_settings(deepseek_api_key="k", deepseek_model="dm"))
     assert seen["model"] == "dm" and seen["api_key"] == "k"
+
+
+def test_deepseek_streams_usage_even_when_openai_base_url_is_set(monkeypatch):
+    """langchain_openai 在设了 OPENAI_BASE_URL 时默认不要流式用量，聊天和写章的用量就记不上。"""
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://example.invalid/v1")
+    assert llm.deepseek("k").stream_usage is True
 
 
 _SECRET = "sk-UNIQUE-SECRET-123"

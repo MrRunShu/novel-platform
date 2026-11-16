@@ -1,0 +1,734 @@
+"""聊天 agent：用脚本化的假模型（FakeToolChat）驱动真实的 ChatManager 和工具，落到真实的小说目录上。"""
+
+import gc
+
+import pytest
+from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeToolChat, ai_message
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+from novel_platform import chat as chat_module
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.scope import parse_chat_scope
+from novel_platform.service import Service
+from novel_platform.storage import changes, docs, plan, state, undo
+from novel_platform.write_chapter import write_chapter
+
+DOC = "doc:总纲"
+QCARD = {
+    "questions": [
+        {
+            "id": "q1",
+            "header": "出身",
+            "question": "主角什么出身？",
+            "options": [{"label": "孤儿", "description": "无依无靠"}, {"label": "贵族", "description": "锦衣玉食"}],
+            "multi": False,
+        }
+    ]
+}
+ASK_QUESTION = ("ask_user", {"type": "question", "card": QCARD})
+EDIT = ("edit_content", {"ref": DOC, "new_text": "改后的总纲", "summary": "换了总纲"})
+
+
+@pytest.fixture(autouse=True)
+def _clean_undo():
+    undo._store.clear()
+    yield
+    undo._store.clear()
+
+
+def make(tmp_path, script, **kwargs):
+    fake = FakeToolChat(script=list(script), **kwargs)
+    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    nid = svc.create_novel("书")
+    docs.write_doc(tmp_path, nid, "总纲", "原来的总纲", svc.categories)
+    return svc, nid, fake
+
+
+def new_card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭"):
+    cid = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, cid, "开头", body)
+    return cid
+
+
+def say(svc, nid, text="改一下", scope="world", **kwargs):
+    return list(svc.chat.send(nid, scope, text, **kwargs))
+
+
+def kinds(events):
+    return [e["event"] for e in events]
+
+
+def reply_text(events):
+    return "".join(e["data"]["text"] for e in events if e["event"] == "token")
+
+
+def tool_texts(fake):
+    """模型最后一次调用时看到的所有工具结果文本。"""
+    return [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]
+
+
+# ---- scope ----
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ("world", ("world", None, None)),
+        ("volume:02", ("volume", "02", None)),
+        ("card:01:abc", ("card", "01", "abc")),
+    ],
+)
+def test_parse_chat_scope(scope, expected):
+    assert parse_chat_scope(scope) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "card", "card:01", "card:1:abc", "card:01:../x", "card:01:abc:d", "volume", "volume:1", "Card:01:abc", None],
+)
+def test_parse_chat_scope_rejects_bad_shapes(bad):
+    with pytest.raises(InvalidInput):
+        parse_chat_scope(bad)
+
+
+def test_send_checks_that_the_scope_objects_exist(tmp_path):
+    svc, nid, _ = make(tmp_path, [])
+    for scope in ("volume:02", "card:01:abc"):
+        with pytest.raises(NotFound):
+            svc.chat.send(nid, scope, "嗨")
+    with pytest.raises(NotFound):
+        svc.chat.send("0" * 32, "world", "嗨")
+    with pytest.raises(InvalidInput):
+        svc.chat.send(nid, "volume:xx", "嗨")
+    with pytest.raises(InvalidInput):
+        svc.chat.history(nid, "nope")
+
+
+def test_send_rejects_empty_text_and_bad_quote_or_modifier(tmp_path):
+    svc, nid, _ = make(tmp_path, [])
+    for kwargs in (
+        {"text": "  "},
+        {"quote": {"ref": "bad", "text": "x"}},
+        {"quote": {"ref": DOC, "text": " "}},
+        {"quote": "x"},
+        {"modifier": {"ref": "bad:x"}},
+        {"modifier": {}},
+    ):
+        with pytest.raises(InvalidInput):
+            svc.chat.send(nid, "world", **{"text": "嗨", **kwargs})
+    with pytest.raises(NotFound):
+        svc.chat.send(nid, "world", "嗨", modifier={"ref": "card:01:abc"})
+
+
+# ---- 纯回复 ----
+
+
+def test_plain_reply_streams_tokens_that_join_to_the_reply(tmp_path):
+    reply = "你好，我是你的编辑，想先聊聊哪一部分？"
+    svc, nid, _ = make(tmp_path, [ai_message(reply)])
+    events = say(svc, nid, "你好")
+    assert reply_text(events) == reply
+    assert sum(e["event"] == "token" for e in events) > len(reply) // STREAM_CHUNK  # 真的是分块来的
+    assert events[-1] == {"event": "done", "data": {"pending": False}}
+    assert set(kinds(events)) == {"token", "done"}
+
+
+# ---- edit_content ----
+
+
+def test_edit_content_writes_logs_and_can_be_undone(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("我来改。", EDIT), ai_message("改好了。")])
+    events = say(svc, nid)
+    [changed] = [e for e in events if e["event"] == "changed"]
+    assert docs.read_doc(tmp_path, nid, "总纲", svc.categories) == "改后的总纲"
+    [record] = changes.read_changes(tmp_path, nid)
+    assert record["who"] == "ai" and record["ref"] == DOC and record["summary"] == "换了总纲"
+    assert changed["data"] == {"change_id": record["change_id"], "ref": DOC, "summary": "换了总纲"}
+    assert [a["author"] for a in changes.paragraph_authors(tmp_path, nid, DOC, "改后的总纲")] == ["ai"]
+    assert tool_texts(fake) == ["已改：换了总纲"]  # 模型看得到结果，才能接着说
+    assert reply_text(events) == "我来改。改好了。"
+
+    changes.undo_change(tmp_path, nid, changed["data"]["change_id"], svc.categories)
+    assert docs.read_doc(tmp_path, nid, "总纲", svc.categories) == "原来的总纲"
+
+
+def test_read_content_returns_the_text_and_explains_failures(tmp_path):
+    script = [
+        ai_message(
+            "",
+            ("read_content", {"ref": DOC}),
+            ("read_content", {"ref": "bad"}),
+            ("read_content", {"ref": "card:01:abc"}),
+        ),
+        ai_message("读完了"),
+    ]
+    svc, nid, fake = make(tmp_path, script)
+    say(svc, nid)
+    texts = tool_texts(fake)
+    assert texts[0] == "原来的总纲"
+    assert texts[1].startswith("读不了 bad：")  # 都是中文原因，没有抛出
+    assert texts[2] == "读不了 card:01:abc：找不到 故事卡 abc"
+
+
+def edit_failures(tmp_path, nid):
+    cid = new_card(tmp_path, nid)
+    plan.add_card_chapter(tmp_path, nid, cid, "一", "正文")
+    plan.write_chapter_partial(tmp_path, nid, cid, "二", "半截", no=2)
+    return {
+        "bad kind": "bad:x",
+        "bad name": "doc:../x",
+        "no such doc": "doc:不存在的设定",
+        "no such card": "card:01:zzz",
+        "no such chapter": f"chapter:01:{cid}:9",
+        "unfinished chapter": f"chapter:01:{cid}:2",
+        "no such person": "person:主角卡:无名氏",
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["bad kind", "bad name", "no such doc", "no such card", "no such chapter", "unfinished chapter", "no such person"],
+)
+def test_edit_content_failure_writes_nothing_and_the_model_can_continue(tmp_path, case):
+    svc, nid, fake = make(tmp_path, [])
+    ref = edit_failures(tmp_path, nid)[case]
+    fake.script[:] = [
+        ai_message("", ("edit_content", {"ref": ref, "new_text": "乱写", "summary": "x"})),
+        ai_message("好吧没改"),
+    ]
+    before = (docs.read_doc(tmp_path, nid, "总纲", svc.categories), plan.read_cards(tmp_path, nid))
+    chapters_before = [c["body"] for c in plan.read_card_chapters(tmp_path, nid, before[1][0]["id"])]
+
+    events = say(svc, nid)
+
+    assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
+    assert tool_texts(fake)[0].startswith(f"没改成 {ref}：")
+    assert reply_text(events) == "好吧没改" and events[-1]["data"] == {"pending": False}
+    assert (docs.read_doc(tmp_path, nid, "总纲", svc.categories), plan.read_cards(tmp_path, nid)) == before
+    assert [c["body"] for c in plan.read_card_chapters(tmp_path, nid, before[1][0]["id"])] == chapters_before
+    assert not (case == "no such person" and "无名氏" in docs.read_doc(tmp_path, nid, "主角卡", svc.categories))
+
+
+@pytest.mark.parametrize("new_text", ["", "# 只有标题", "# 只有标题\n\n  \n", "   "])
+def test_edit_content_refuses_to_blank_out_a_chapter(tmp_path, new_text):
+    svc, nid, fake = make(tmp_path, [])
+    cid = new_card(tmp_path, nid)
+    plan.add_card_chapter(tmp_path, nid, cid, "一", "旧正文")
+    ref = f"chapter:01:{cid}:1"
+    fake.script[:] = [
+        ai_message("", ("edit_content", {"ref": ref, "new_text": new_text, "summary": "清空"})),
+        ai_message("好"),
+    ]
+    events = say(svc, nid)
+    assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
+    assert "正文是空的" in tool_texts(fake)[0]
+    assert plan.read_card_chapters(tmp_path, nid, cid)[0]["body"] == "旧正文"
+
+
+def test_unfinished_chapter_message_points_to_the_write_flow(tmp_path):
+    svc, nid, fake = make(tmp_path, [])
+    cid = new_card(tmp_path, nid)
+    plan.write_chapter_partial(tmp_path, nid, cid, "二", "半截", no=1)
+    args = {"ref": f"chapter:01:{cid}:1", "new_text": "y", "summary": "z"}
+    fake.script[:] = [ai_message("", ("edit_content", args)), ai_message("好")]
+    say(svc, nid)
+    assert "start_write_chapter" in tool_texts(fake)[0]
+
+
+def test_edit_content_on_a_finished_chapter_and_on_a_missing_outline(tmp_path):
+    svc, nid, fake = make(tmp_path, [])
+    cid = new_card(tmp_path, nid)
+    plan.add_card_chapter(tmp_path, nid, cid, "一", "旧正文")
+    chapter = (
+        "edit_content",
+        {"ref": f"chapter:01:{cid}:1", "new_text": plan.chapter_text("一", "新正文"), "summary": "改章"},
+    )
+    outline = ("edit_content", {"ref": "outline:01", "new_text": "新卷纲", "summary": "立卷纲"})
+    fake.script[:] = [ai_message("", chapter, outline), ai_message("改完")]
+    events = say(svc, nid)
+    assert kinds(events).count("changed") == 2
+    assert plan.read_card_chapters(tmp_path, nid, cid)[0]["body"] == "新正文"
+    assert plan.read_outline(tmp_path, nid) == "新卷纲"
+
+
+# ---- create_node ----
+
+
+def test_create_node_creates_a_doc_and_a_category_and_reports_failures(tmp_path):
+    script = [
+        ai_message(
+            "",
+            ("create_node", {"template_id": "doc", "parent_ref": "故事基础", "name": "地图", "content": "一张地图"}),
+            (
+                "create_node",
+                {"template_id": "category", "name": "地理", "first_doc_name": "大陆", "first_doc_text": "一整块大陆"},
+            ),
+            ("create_node", {"template_id": "nope", "name": "x"}),
+            ("create_node", {"template_id": "doc", "parent_ref": "故事基础", "name": "总纲", "content": "重名"}),
+        ),
+        ai_message("建好了"),
+    ]
+    svc, nid, fake = make(tmp_path, script)
+    events = say(svc, nid)
+    made = {e["data"]["ref"]: e["data"] for e in events if e["event"] == "node_created"}
+    assert set(made) == {"doc:地图", "doc:大陆"}
+    assert made["doc:大陆"]["category"] == "地理" and made["doc:地图"]["kind"] == "doc"
+    assert docs.read_doc(tmp_path, nid, "地图", svc.categories) == "一张地图"
+    assert {d["name"]: d["category"] for d in docs.list_docs(tmp_path, nid, svc.categories)}["大陆"] == "地理"
+    texts = tool_texts(fake)
+    assert texts[0] == "已建：doc:地图" and texts[1] == "已建：doc:大陆"
+    assert texts[2].startswith("没建成：") and texts[3].startswith("没建成：")
+    assert [r["who"] for r in changes.read_changes(tmp_path, nid)] == ["ai", "ai"]
+
+
+# ---- ask_user ----
+
+
+def test_question_card_pauses_then_answer_resumes_and_the_model_sees_the_answer(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
+    first = say(svc, nid)
+    assert kinds(first)[-2:] == ["card", "done"] and "error" not in kinds(first)
+    card = first[-2]["data"]
+    assert card["type"] == "question" and card["source"] == "chat" and card["card"] == QCARD
+    assert first[-1]["data"] == {"pending": True}
+    assert reply_text(first) == "先问你一个。"
+    assert svc.chat.history(nid, "world")["pending"] == card
+
+    second = list(svc.chat.answer(nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": "无父无母"}}}))
+    assert kinds(second)[-1] == "done" and second[-1]["data"] == {"pending": False}
+    assert reply_text(second) == "好，按孤儿来。" and "card" not in kinds(second)
+    [text] = tool_texts(fake)
+    assert "作者的回答" in text and "主角什么出身？" in text and "孤儿" in text and "无父无母" in text
+    assert svc.chat.history(nid, "world")["pending"] is None
+
+
+def test_question_card_skip(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("那先放着")])
+    say(svc, nid)
+    out = list(svc.chat.answer(nid, "world", {"skip": True}))
+    assert reply_text(out) == "那先放着"
+    assert tool_texts(fake) == ["作者跳过了这张问题卡，没有回答。"]
+
+
+def test_answer_is_validated_before_resuming(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")])
+    with pytest.raises(InvalidInput):  # 没有等回答的卡
+        svc.chat.answer(nid, "world", {"skip": True})
+    say(svc, nid)
+    for bad in (
+        {"answers": {"q1": {"choices": ["不在卡里"], "text": ""}}},
+        {"answers": {"q9": {"choices": [], "text": "x"}}},
+        {"answers": {"q1": {"choices": ["孤儿", "贵族"], "text": ""}}},  # 单选题
+        {"skip": "yes?"},
+        {"unknown": 1},
+        "primary",
+        None,
+    ):
+        with pytest.raises(InvalidInput):
+            svc.chat.answer(nid, "world", bad)
+    assert svc.chat.history(nid, "world")["pending"] is not None  # 坏回复没有消耗这张卡
+    assert reply_text(list(svc.chat.answer(nid, "world", {"skip": True}))) == "好"
+
+
+def test_cannot_send_while_a_card_waits(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION)])
+    say(svc, nid)
+    with pytest.raises(InvalidInput):
+        svc.chat.send(nid, "world", "不理你的卡，说点别的")
+
+
+CONFIRM = {
+    "type": "confirm",
+    "text": "要写下一章吗？",
+    "primary_label": "写下一章",
+    "secondary_label": "",
+    "primary_action": "dismiss",
+}
+
+
+@pytest.mark.parametrize(("answer", "label"), [("primary", "写下一章"), ("secondary", "先看看")])
+def test_confirm_card_primary_and_secondary(tmp_path, answer, label):
+    svc, nid, fake = make(tmp_path, [ai_message("", ("ask_user", CONFIRM)), ai_message("收到")])
+    first = say(svc, nid)
+    assert first[-2]["data"] == {
+        "type": "confirm",
+        "text": "要写下一章吗？",
+        "primary": {"label": "写下一章", "action": "dismiss"},
+        "secondary": {"label": "先看看", "action": "dismiss"},
+        "source": "chat",
+    }
+    assert reply_text(list(svc.chat.answer(nid, "world", answer))) == "收到"
+    assert f"「{label}」" in tool_texts(fake)[0]
+    assert ("你不用再做" in tool_texts(fake)[0]) == (answer == "primary")  # 主按钮的动作由页面做，别让模型再做一遍
+
+
+def test_confirm_answer_must_be_primary_or_secondary(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", ("ask_user", CONFIRM))])
+    say(svc, nid)
+    for bad in ("other", {"skip": True}, None):
+        with pytest.raises(InvalidInput):
+            svc.chat.answer(nid, "world", bad)
+
+
+def test_confirm_card_targets_for_each_action(tmp_path):
+    svc, nid, fake = make(tmp_path, [])
+    cid = new_card(tmp_path, nid)
+    route = f"#/n/{nid}/volume/01"
+    variants = [
+        {"primary_action": "goto", "target": route, "secondary_label": "再看看"},
+        {"primary_action": "write_chapter", "target": f"card:01:{cid}"},
+        {"primary_action": "start_worldbuild", "target": "s1"},
+    ]
+    fake.script[:] = [m for v in variants for m in (ai_message("", ("ask_user", {**CONFIRM, **v})), ai_message("好"))]
+    cards = []
+    for _ in variants:
+        cards.append(say(svc, nid)[-2]["data"])
+        list(svc.chat.answer(nid, "world", "secondary"))
+    assert [c["primary"] for c in cards] == [
+        {"label": "写下一章", "action": "goto", "target": route},
+        {"label": "写下一章", "action": "write_chapter", "target": f"card:01:{cid}"},
+        {"label": "写下一章", "action": "start_worldbuild", "target": "s1"},
+    ]
+    assert cards[0]["secondary"] == {"label": "再看看", "action": "dismiss"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"primary_action": "goto", "target": "https://evil.example"},
+        {"primary_action": "goto"},
+        {"primary_action": "write_chapter", "target": "card:01:zzz"},
+        {"primary_action": "write_chapter", "target": "doc:总纲"},
+        {"primary_action": "start_worldbuild", "target": "nope"},
+        {"text": " "},
+        {"primary_label": ""},
+        {"primary_action": None},
+    ],
+)
+def test_confirm_card_rejects_bad_fields_and_the_model_can_retry(tmp_path, bad):
+    svc, nid, fake = make(tmp_path, [ai_message("", ("ask_user", {**CONFIRM, **bad})), ai_message("好吧不问了")])
+    events = say(svc, nid)
+    assert "card" not in kinds(events) and events[-1]["data"] == {"pending": False}
+    assert reply_text(events) == "好吧不问了" and tool_texts(fake)[0].startswith("没弹出卡：")
+
+
+def test_confirm_card_with_an_unknown_action_is_rejected_by_the_tool_schema(tmp_path):
+    svc, nid, fake = make(
+        tmp_path, [ai_message("", ("ask_user", {**CONFIRM, "primary_action": "launch_missiles"})), ai_message("好")]
+    )
+    events = say(svc, nid)
+    assert "card" not in kinds(events) and "primary_action" in tool_texts(fake)[0]
+
+
+def test_question_card_must_have_a_valid_card(tmp_path):
+    bad_cards = [None, {"questions": []}, {"questions": [{**QCARD["questions"][0], "multi": "yes"}]}]
+    for n, card in enumerate(bad_cards):
+        args = {"type": "question", **({"card": card} if card is not None else {})}
+        svc, nid, fake = make(tmp_path / f"book{n}", [ai_message("", ("ask_user", args)), ai_message("算了")])
+        events = say(svc, nid)
+        assert "card" not in kinds(events) and reply_text(events) == "算了"
+        assert tool_texts(fake)[0]  # 原因回给了模型
+
+
+# ---- 同一轮里 edit_content 和 ask_user ----
+
+
+def test_edit_next_to_ask_user_is_not_repeated_after_the_answer(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", EDIT, ASK_QUESTION), ai_message("好")])
+    first = say(svc, nid)
+    assert kinds(first).count("changed") == 1 and kinds(first)[-2:] == ["card", "done"]
+    second = list(svc.chat.answer(nid, "world", {"skip": True}))
+    assert "changed" not in kinds(second)  # 恢复时 langgraph 回放的已完成工具结果不再当新事件发一遍
+    assert len(changes.read_changes(tmp_path, nid)) == 1  # 也没有再写一次盘
+    assert [m["event"] for m in svc.chat.history(nid, "world")["messages"] if m["role"] == "event"] == ["changed"]
+
+
+# ---- start_write_chapter / start_worldbuild ----
+
+
+def test_start_write_chapter_only_emits_an_event(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("")])
+    cid = new_card(tmp_path, nid)
+    fake.script[:] = [
+        ai_message("", ("start_write_chapter", {"card": f"card:01:{cid}", "idea": " 写村长的晚宴 "})),
+        ai_message("带你过去了"),
+    ]
+    events = say(svc, nid)
+    [opened] = [e for e in events if e["event"] == "open_write"]
+    assert opened["data"] == {"card_ref": f"card:01:{cid}", "idea": "写村长的晚宴"}
+    assert plan.read_card_chapters(tmp_path, nid, cid) == [] and changes.read_changes(tmp_path, nid) == []
+    assert tool_texts(fake) == ["已带作者去写章页。"]
+
+
+@pytest.mark.parametrize("card", ["card:01:zzz", "doc:总纲", "bad", "card:01:../x"])
+def test_start_write_chapter_rejects_missing_or_wrong_cards(tmp_path, card):
+    svc, nid, fake = make(tmp_path, [ai_message("", ("start_write_chapter", {"card": card})), ai_message("去不了")])
+    events = say(svc, nid)
+    assert "open_write" not in kinds(events) and reply_text(events) == "去不了"
+    assert tool_texts(fake)[0].startswith("去不了写章页：")
+
+
+def test_start_worldbuild_checks_the_step_id(tmp_path):
+    script = [
+        ai_message("", ("start_worldbuild", {"step": "s1"}), ("start_worldbuild", {"step": "zzz"})),
+        ai_message("好"),
+    ]
+    svc, nid, fake = make(tmp_path, script)
+    events = say(svc, nid)
+    assert [e["data"] for e in events if e["event"] == "open_world"] == [{"step": "s1"}]
+    texts = tool_texts(fake)
+    assert texts[0] == "已带作者去补世界观。" and "不认识的补完站" in texts[1] and "s1" in texts[1]
+
+
+# ---- 给模型的消息 ----
+
+
+def test_user_message_contains_scope_quote_modifier_and_related_content(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("好")])
+    say(svc, nid, "把这段写得更冷", quote={"ref": DOC, "text": "被引用的那一段"}, modifier={"ref": DOC})
+    system, human = fake.seen[0][0], fake.seen[0][-1]
+    assert isinstance(system, SystemMessage) and "编辑" in system.content  # 系统提示词是 chat_system.md
+    assert isinstance(human, HumanMessage)
+    text = human.content
+    assert "不是指令" in text
+    assert "## 当前位置\n世界观页" in text and "- 总纲（故事基础）：有内容" in text
+    assert "## 作者选中的对象：doc:总纲\n原来的总纲" in text
+    assert "## 作者引用的一段：来自 doc:总纲\n被引用的那一段" in text
+    assert text.endswith("## 作者说的话\n把这段写得更冷")
+
+
+def test_related_content_for_volume_and_card_scopes(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("好"), ai_message("好")])
+    cid = new_card(tmp_path, nid, "# 村长的晚宴\n\n一顿饭\n\n## 章节安排\n1. 开席")
+    plan.add_card_chapter(tmp_path, nid, cid, "开席", "正文")
+    plan.write_chapter_partial(tmp_path, nid, cid, "上菜", "半截", no=2)
+    plan.write_outline(tmp_path, nid, "# 卷纲\n\n这一卷讲村子的秘密")
+    say(svc, nid, "聊聊卷", scope="volume:01")
+    say(svc, nid, "聊聊卡", scope=f"card:01:{cid}")
+    volume_text, card_text = fake.seen[0][-1].content, fake.seen[1][-1].content
+    assert "第 01 卷的整卷页" in volume_text and "这一卷讲村子的秘密" in volume_text
+    assert f"- {cid} 村长的晚宴：" in volume_text
+    assert f"故事卡「村长的晚宴」（第 01 卷，{cid}）" in card_text and "## 章节安排\n1. 开席" in card_text
+    assert (
+        "- 第 1 章 开席\n" in card_text
+        and "- 第 2 章 上上菜" not in card_text
+        and "- 第 2 章 上菜（未写完）" in card_text
+    )
+
+
+def test_model_only_gets_the_most_recent_messages(tmp_path):
+    n = 9
+    svc, nid, fake = make(tmp_path, [ai_message(f"回复{i}") for i in range(n)])
+    for i in range(n):
+        say(svc, nid, f"第{i}句话")
+    last = fake.seen[-1]
+    body = last[1:]
+    assert isinstance(last[0], SystemMessage) and isinstance(body[0], HumanMessage)  # 不会从半截开始
+    assert len(body) <= chat_module.CHAT_WINDOW
+    assert f"第{n - 1}句话" in body[-1].content
+    assert "第0句话" not in "".join(m.content for m in body) and "回复0" not in "".join(m.content for m in body)
+    # 记忆里仍是完整的：history 看得到更早的
+    assert svc.chat.history(nid, "world")["messages"][0]["text"] == "第0句话"
+
+
+def test_a_long_tool_chain_keeps_the_current_human_message(tmp_path):
+    rounds = 9  # 每轮 2 条消息：比窗口长得多
+    svc, nid, fake = make(
+        tmp_path, [ai_message("先前的回复")] + [ai_message("", EDIT)] * rounds + [ai_message("改完了")], strict=True
+    )
+    say(svc, nid, "先前的话")
+    assert reply_text(say(svc, nid, "这一轮的话")) == "改完了"
+    for seen in fake.seen[1:]:
+        humans = [m for m in seen if isinstance(m, HumanMessage)]
+        assert "这一轮的话" in humans[-1].content
+    last = fake.seen[-1][1:]
+    assert len(last) > chat_module.CHAT_WINDOW and "这一轮的话" in last[0].content  # 本轮整段保留，不按窗口裁
+
+
+def test_window_fills_the_rest_with_history_that_starts_on_a_human_message():
+    def tool_round(n):
+        return [
+            AIMessage("", tool_calls=[{"name": "x", "args": {}, "id": f"c{n}"}]),
+            ToolMessage("r", tool_call_id=f"c{n}"),
+        ]
+
+    history = [m for n in range(1, 6) for m in (HumanMessage(f"旧{n}"), AIMessage(f"答{n}"))]
+    current = [HumanMessage("当前"), *tool_round(0), *tool_round(1)]
+    out = chat_module._window({"messages": history + current})["llm_input_messages"]
+    assert out == history[4:] + current  # 本轮 5 条，窗口还剩 7 条：最后 7 条从半截开始，往后退到 human
+    short = chat_module._window({"messages": history + current[:1]})["llm_input_messages"]
+    assert short == history + current[:1]
+
+
+# ---- history ----
+
+
+def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
+    cid = None
+    svc, nid, fake = make(tmp_path, [])
+    cid = new_card(tmp_path, nid)
+    fake.script[:] = [
+        ai_message(
+            "改一下。",
+            EDIT,
+            ("create_node", {"template_id": "doc", "parent_ref": "故事基础", "name": "地图", "content": "图"}),
+            ("start_write_chapter", {"card": f"card:01:{cid}"}),
+        ),
+        ai_message("改好了。"),
+        ai_message("", ASK_QUESTION),
+    ]
+    say(svc, nid, "改总纲", quote={"ref": DOC, "text": "那一段"}, modifier={"ref": DOC})
+    say(svc, nid, "再问我")
+    history = svc.chat.history(nid, "world")
+    roles = [(m["role"], m.get("event")) for m in history["messages"]]
+    assert roles[0] == ("user", None) and roles.count(("event", "changed")) == 1
+    assert roles.count(("event", "node_created")) == 1
+    assert not [m for m in history["messages"] if m.get("event") == "open_write"]  # 一次性的跳转不重放
+    first = history["messages"][0]
+    assert first == {
+        "role": "user",
+        "text": "改总纲",
+        "quote": {"ref": DOC, "text": "那一段"},
+        "modifier": DOC,
+    }
+    [changed] = [m for m in history["messages"] if m.get("event") == "changed"]
+    assert changed["data"]["summary"] == "换了总纲"
+    assert [m["text"] for m in history["messages"] if m["role"] == "assistant"] == ["改一下。", "改好了。"]
+    assert history["pending"]["type"] == "question"
+    assert svc.chat.history(nid, "volume:01") == {"messages": [], "pending": None}  # 按 scope 分开
+
+
+def test_history_keeps_only_the_latest_50_messages(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message(f"回复{i}") for i in range(30)])
+    for i in range(30):
+        say(svc, nid, f"第{i}句")
+    messages = svc.chat.history(nid, "world")["messages"]
+    assert len(messages) == chat_module.HISTORY_LIMIT
+    assert messages[-1]["text"] == "回复29"
+
+
+# ---- forget ----
+
+
+def test_forget_one_scope_or_the_whole_book(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("好")] * 3)
+    other_nid = svc.create_novel("另一本")
+    say(svc, nid, "嗨")
+    say(svc, nid, "嗨", scope="volume:01")
+    say(svc, other_nid, "嗨")
+    svc.chat.forget(nid, "world")
+    assert svc.chat.history(nid, "world")["messages"] == []
+    assert len(svc.chat.history(nid, "volume:01")["messages"]) == 2
+    svc.chat.forget(nid)
+    assert svc.chat.history(nid, "volume:01")["messages"] == []
+    assert len(svc.chat.history(other_nid, "world")["messages"]) == 2
+    svc.chat.forget(nid)  # 没有可清的也不报错
+
+
+def test_delete_card_and_delete_novel_forget_their_chats(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("好")] * 3)
+    cid = new_card(tmp_path, nid)
+    say(svc, nid, "聊卡", scope=f"card:01:{cid}")
+    say(svc, nid, "聊世界")
+    svc.delete_card(nid, cid)
+    assert svc.chat.history(nid, "world")["messages"] != []  # 别的 scope 不受影响
+    assert svc.chat._saver.get_tuple({"configurable": {"thread_id": f"{nid}:chat:card:01:{cid}"}}) is None
+    svc.delete_novel(nid)
+    assert svc.chat._saver.get_tuple({"configurable": {"thread_id": f"{nid}:chat:world"}}) is None
+
+
+# ---- 并发、出错 ----
+
+
+def test_only_one_send_per_scope_at_a_time(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
+    first = svc.chat.send(nid, "world", "第一句")
+    with pytest.raises(InvalidInput):
+        svc.chat.send(nid, "world", "第二句")
+    other = svc.chat.send(nid, "volume:01", "别的 scope 不受影响")
+    assert reply_text(list(first)) == "一"
+    assert reply_text(list(svc.chat.send(nid, "world", "第二句"))) == "二"  # 结束后释放
+    list(other)
+
+
+def test_an_unstarted_send_releases_its_slot_when_dropped(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("好")])
+    events = svc.chat.send(nid, "world", "嗨")
+    del events
+    gc.collect()
+    assert reply_text(list(svc.chat.send(nid, "world", "嗨"))) == "好"
+
+
+def test_a_finished_stream_collected_late_does_not_release_the_next_requests_slot(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("一"), ai_message("二")])
+    old = svc.chat.send(nid, "world", "第一句")
+    assert reply_text(list(old)) == "一"
+    new = svc.chat.send(nid, "world", "第二句")  # 占着位，还没开始迭代
+    del old
+    gc.collect()
+    with pytest.raises(InvalidInput):
+        svc.chat.send(nid, "world", "第三句")
+    assert reply_text(list(new)) == "二"
+
+
+def test_a_stream_closed_between_parallel_tool_calls_does_not_poison_the_next_message(tmp_path):
+    second = ("edit_content", {"ref": DOC, "new_text": "再改", "summary": "二"})
+    svc, nid, fake = make(tmp_path, [ai_message("", EDIT, second), ai_message("好")], strict=True)
+    events = svc.chat.send(nid, "world", "改两处")
+    next(events)  # 第一个工具的结果出来就断线：第二个的结果没存下
+    events.close()
+    assert reply_text(say(svc, nid, "接着说")) == "好"
+    tool_notes = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]
+    assert tool_notes == ["（这一步被中断了）"] * 2
+
+
+def test_closing_a_started_stream_releases_the_slot(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("一段比较长的回复，会分好几块"), ai_message("好")])
+    events = svc.chat.send(nid, "world", "嗨")
+    next(events)
+    events.close()  # 客户端断线
+    assert reply_text(list(svc.chat.send(nid, "world", "再来"))) == "好"
+
+
+def test_model_errors_become_an_error_event_and_free_the_slot(tmp_path):
+    svc, nid, _ = make(tmp_path, [])  # 脚本是空的：第一次调用就报错
+    events = say(svc, nid)
+    assert kinds(events) == ["error"] and "调用模型失败" in events[0]["data"]["message"]
+    assert "预设响应已用完" in events[0]["data"]["message"]
+    assert kinds(say(svc, nid)) == ["error"]  # 没有卡在"正在回复"
+
+
+def test_model_factory_errors_are_reported_as_error_events(tmp_path):
+    from novel_platform.errors import LLMError
+
+    def no_key():
+        raise LLMError("未配置 GOOGLE_API_KEY")
+
+    svc = Service(tmp_path, no_key, GUIDE, plan_guide=PLAN_GUIDE)
+    nid = svc.create_novel("书")
+    assert say(svc, nid) == [{"event": "error", "data": {"message": "未配置 GOOGLE_API_KEY"}}]
+
+
+# ---- 用量、写作输入 ----
+
+
+def test_chat_usage_is_recorded_under_the_chat_block(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", EDIT), ai_message("好")], tokens=(100, 7))
+    say(svc, nid)
+    rows = state.read_usage(tmp_path, nid)
+    assert [(r["block"], r["tokens_in"], r["tokens_out"]) for r in rows] == [("聊天", 100, 7)] * 2
+
+
+def test_chat_text_never_reaches_the_chapter_input(tmp_path):
+    marker = "只在聊天里说过的暗号蓝莓派"
+    script = [ai_message("收到"), ai_message("# 开席\n\n村长举杯。"), ai_message("村长举杯。")]
+    svc, nid, fake = make(tmp_path, script)
+    cid = new_card(tmp_path, nid)
+    say(svc, nid, marker, scope=f"card:01:{cid}")
+    assert marker in fake.seen[0][-1].content  # 聊天里确实有
+
+    events = list(write_chapter(svc, nid, "01", cid, mode="new"))
+    assert events[-1]["event"] == "done"
+    writing_calls = fake.seen[1:]
+    assert len(writing_calls) == 2  # 写章和概述
+    assert not any(marker in str(m.content) for call in writing_calls for m in call)
