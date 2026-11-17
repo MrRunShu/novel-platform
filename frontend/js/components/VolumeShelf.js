@@ -1,6 +1,7 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.js";
-import { formatNumber, volumeLabel, volumeTitle } from "../format.js";
+import ConfirmDialog from "./ConfirmDialog.js";
+import { addVolumeMessage, formatNumber, volumeLabel, volumeTitle } from "../format.js";
 
 const spineHeight = (v) => (v.status === "empty" ? 104 : 104 + Math.round(v.chapters * 1.1)); // 画布：104 + 章数 × 1.1，没开始的卷固定最矮
 const SLOTS = 7; // 卷少时书架上凑到约这么多个槽位（卷 + 虚线空位）
@@ -9,14 +10,14 @@ const ghostStyle = (g) => ({ height: 92 + ((g * 23) % 40) + "px", opacity: 1 - g
 
 // 书脊书架：每卷一根书脊，点一下抽出来，下面显示这一卷的概况；最后一根"＋"虚线书脊是新增一卷
 export default {
-  components: { Icon },
+  components: { Icon, ConfirmDialog },
   props: {
     novelId: { type: String, required: true },
     volumes: { type: Array, required: true },
     adding: Boolean,
   },
   emits: ["add"],
-  setup(props) {
+  setup(props, { emit }) {
     const last = computed(() => props.volumes.length - 1);
     const sel = ref(last.value);
     // 新增一卷后刷新，自动抽出新卷
@@ -57,7 +58,16 @@ export default {
     const href = computed(() => `#/n/${encodeURIComponent(props.novelId)}/volume/${encodeURIComponent(current.value.id)}`);
     const step = (d) => (sel.value = Math.max(0, Math.min(last.value, sel.value + d)));
 
-    return { items, ghosts, sel, last, current, caption, meta, cardsText, segments, href, step, formatNumber };
+    // 点"＋"先确认，免得误触；确认后才通知父级新增
+    const asking = ref(false);
+    const addMessage = computed(() => addVolumeMessage(props.volumes));
+    const confirmAdd = () => {
+      if (!asking.value) return; // 对话框关闭前的重复确认不再新增
+      asking.value = false;
+      emit("add");
+    };
+
+    return { asking, addMessage, confirmAdd, items, ghosts, sel, last, current, caption, meta, cardsText, segments, href, step, formatNumber };
   },
   template: `
     <section class="writing" aria-label="写作">
@@ -78,7 +88,7 @@ export default {
                   :style="v.style" :aria-label="v.label" :title="v.label" :aria-pressed="v.i === sel" @click="sel = v.i">
             <span class="spine__name" :class="{ 'spine__name--no': !v.name }">{{ v.shown }}</span>
           </button>
-          <button type="button" class="spine-add" aria-label="新增一卷" title="新增一卷" :disabled="adding" @click="$emit('add')">＋</button>
+          <button type="button" class="spine-add" aria-label="新增一卷" title="新增一卷" :disabled="adding" @click="asking = true">＋</button>
           <span v-for="(g, n) in ghosts" :key="n" class="spine-ghost" :style="g" aria-hidden="true"></span>
         </div>
         <div class="niche__board" aria-hidden="true"></div>
@@ -107,5 +117,7 @@ export default {
           <span class="pulled__hint">{{ cardsText }}</span>
         </div>
       </div>
+
+      <ConfirmDialog v-if="asking" title="新增一卷？" :message="addMessage" confirm-label="新增" @confirm="confirmAdd" @cancel="asking = false" />
     </section>`,
 };

@@ -41,6 +41,12 @@ export const volumeLabel = (position) => `第${chineseNumber(position)}卷`;
 // 卷在界面上的名字：起了名用名字，没起名就是"第N卷"
 export const volumeTitle = (volume) => volume.name || volumeLabel(volume.position);
 
+// 新增一卷前的确认说明（总览书架和整卷页目录共用）；volumes 是现有各卷，按 position 找最后一卷
+export const addVolumeMessage = (volumes) => {
+  const n = Math.max(0, ...volumes.map((v) => v.position));
+  return `会在${volumeLabel(n)}之后新增${volumeLabel(n + 1)}。`;
+};
+
 // 去掉标题行和 Markdown 记号后的第一行文字，做摘要和引用片段
 function firstLine(text) {
   const line = text.split("\n").find((l) => l.trim() && !/^\s*#/.test(l)) ?? "";
