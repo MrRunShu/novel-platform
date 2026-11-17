@@ -11,9 +11,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.storage import novels
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
-from novel_platform.usage import block_tag
+from novel_platform.llm.usage import block_tag
 
-PROMPTS_DIR = Path(__file__).with_name("prompts")
+PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
 
 def deepseek(api_key: str, model: str = "deepseek-chat") -> BaseChatModel:

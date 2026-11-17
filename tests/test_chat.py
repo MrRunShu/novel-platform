@@ -8,10 +8,10 @@ from conftest import FakeToolChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, ai_message, 
 from test_flow_graph import CAST_GUIDE
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from novel_platform import chat as chat_module
-from novel_platform import chat_tools as chat_tools_module
+from novel_platform.chat import agent as chat_module
+from novel_platform.chat import tools as chat_tools_module
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.scope import parse_chat_scope
+from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.service import Service
 from novel_platform.storage import changes, docs, plan, state, undo
 from novel_platform.storage.files import file_lock

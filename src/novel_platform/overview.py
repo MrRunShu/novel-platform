@@ -4,7 +4,7 @@ import re
 from datetime import date
 from pathlib import Path
 
-from novel_platform.next_step import next_step
+from novel_platform.flow.next_step import next_step
 from novel_platform.storage import changes, docs, novels, plan, state
 
 RECENT_CHANGES = 10

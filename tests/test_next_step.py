@@ -5,7 +5,7 @@ import pytest
 from conftest import fake_id
 from novel_platform.storage import novels, plan, state
 from novel_platform.errors import InvalidInput
-from novel_platform.next_step import next_step
+from novel_platform.flow.next_step import next_step
 
 STEPS = [{"id": "s1", "title": "故事核"}, {"id": "s2", "title": "角色"}]
 

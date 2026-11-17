@@ -22,15 +22,16 @@ from langgraph.prebuilt import create_react_agent
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from novel_platform import context, discussion
-from novel_platform.chat_tools import ChatToolContext, build_tools
+from novel_platform.chat.scope import parse_chat_scope
+from novel_platform.chat.tools import ChatToolContext, build_tools
 from novel_platform.errors import InvalidInput, NovelPlatformError
-from novel_platform.llm import load_prompt
-from novel_platform.parsing import describe_errors
-from novel_platform.scope import parse_chat_scope
+from novel_platform.flow import discussion
+from novel_platform.flow.world_replies import AnswerItem
+from novel_platform.llm import context
+from novel_platform.llm.client import load_prompt
+from novel_platform.llm.parsing import describe_errors
+from novel_platform.llm.usage import block_tag
 from novel_platform.storage import docs, novels, plan, refs
-from novel_platform.usage import block_tag
-from novel_platform.world_replies import AnswerItem
 
 if TYPE_CHECKING:
     from novel_platform.service import Service

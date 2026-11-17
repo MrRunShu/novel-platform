@@ -1,6 +1,6 @@
 """合并后的流程图（flow_graph）：不经 service，直接用 InMemorySaver + Command(resume=…) 驱动。
 
-世界观站、卷纲、故事卡都是同一张图上的任务，差异在 flow_tasks 的配置里。
+世界观站、卷纲、故事卡都是同一张图上的任务，差异在 flow/tasks 的配置里。
 测试用两份世界观指导文件：conftest 的 GUIDE（一站 s1，只有总纲），和这里的 CAST_GUIDE（s1 + 写派系的 cast 站）。
 """
 
@@ -13,12 +13,12 @@ from pydantic import ValidationError
 
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
 from novel_platform.storage import changes, docs, novels, plan, refs, state, undo
-from novel_platform.discussion import SKIPPED
+from novel_platform.flow.discussion import SKIPPED
 from novel_platform.errors import InvalidInput
-from novel_platform.flow_graph import build_flow_graph, start_input
-from novel_platform.flow_tasks import plan_tasks, world_tasks
-from novel_platform.parsing import parse_guide
-from novel_platform.world_replies import FLOW_REPLY
+from novel_platform.flow.graph import build_flow_graph, start_input
+from novel_platform.flow.tasks import plan_tasks, world_tasks
+from novel_platform.llm.parsing import parse_guide
+from novel_platform.flow.world_replies import FLOW_REPLY
 
 CFG = {"configurable": {"thread_id": "t"}}
 

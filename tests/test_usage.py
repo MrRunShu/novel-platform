@@ -5,10 +5,10 @@ from datetime import date
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, UsageChat
 
-from novel_platform import llm
+from novel_platform.llm import client as llm
+from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
 from novel_platform.storage import novels, state
-from novel_platform.usage import UsageHandler, block_tag
 
 ANSWER_GENRE = {"action": "answer", "answers": {"genre": {"choices": ["玄幻"], "text": ""}}}
 DONE = '{"done": true, "card": null, "suggestions": []}'

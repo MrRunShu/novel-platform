@@ -14,17 +14,18 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from novel_platform import book_names, errors
-from novel_platform.chat import ChatManager
-from novel_platform.discussion import check_answers
-from novel_platform.flow_graph import build_flow_graph, start_input
-from novel_platform.flow_tasks import plan_tasks, world_tasks
-from novel_platform.next_step import next_step
-from novel_platform.parsing import describe_errors
-from novel_platform.scope import VOLUME_PREFIX, parse_scope
+from novel_platform import errors
+from novel_platform.chat.agent import ChatManager
+from novel_platform.chat.scope import VOLUME_PREFIX, parse_scope
+from novel_platform.flow.discussion import check_answers
+from novel_platform.flow.graph import build_flow_graph, start_input
+from novel_platform.flow.next_step import next_step
+from novel_platform.flow.tasks import plan_tasks, world_tasks
+from novel_platform.flow.world_replies import FLOW_REPLY
+from novel_platform.llm import book_names
+from novel_platform.llm.parsing import describe_errors
+from novel_platform.llm.usage import UsageHandler
 from novel_platform.storage import docs, novels, plan, refs, state, undo
-from novel_platform.usage import UsageHandler
-from novel_platform.world_replies import FLOW_REPLY
 from novel_platform.write_chapter import ChapterWriters
 
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）

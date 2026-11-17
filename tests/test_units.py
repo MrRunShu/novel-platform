@@ -3,9 +3,10 @@
 import pytest
 
 from conftest import FakeChat, fake_id
-from novel_platform import context, llm
+from novel_platform.llm import context
+from novel_platform.llm import client as llm
 from novel_platform.errors import AgentOutputError
-from novel_platform.parsing import extract_json
+from novel_platform.llm.parsing import extract_json
 
 
 # ---- 解析与验收规则 ----

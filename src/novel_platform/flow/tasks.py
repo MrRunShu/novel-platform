@@ -1,6 +1,6 @@
 """流程图要做的"任务"配置表：世界观每一站、卷纲、故事卡各一条。
 
-flow_graph 对所有任务一视同仁，只通过 Task 取值；世界观和规划的差异全在这里，图里没有按目标分支的 if。
+flow/graph 对所有任务一视同仁，只通过 Task 取值；世界观和规划的差异全在这里，图里没有按目标分支的 if。
 Task 用 frozen dataclass：只在进程内由指导文件生成，不进断点库（图的状态里只放任务 id），用属性访问比字典键清楚。
 
 ctx 是 {root, novel_id, volume, categories, title}：categories 是 {设定名: 类别}（指导文件登记的），
@@ -11,8 +11,8 @@ state 是图的状态，这里只读它的 answers（按任务 id 分）和 idea
 from dataclasses import dataclass
 from typing import Callable
 
-from novel_platform import context
-from novel_platform.parsing import parse_docs, parse_outline, parse_taskcard
+from novel_platform.llm import context
+from novel_platform.llm.parsing import parse_docs, parse_outline, parse_taskcard
 from novel_platform.storage import changes, docs, plan, refs, state
 
 _WORLD_BLOCK = "世界观补完"

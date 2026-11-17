@@ -2,10 +2,11 @@ import logging
 
 import pytest
 
-from novel_platform import config, llm
+from novel_platform import config
 from novel_platform.config import Settings, load_settings
 from novel_platform.errors import LLMError
-from novel_platform.llm import describe_model, make_model
+from novel_platform.llm import client as llm
+from novel_platform.llm.client import describe_model, make_model
 
 _VARS = ["DATA_DIR", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "LLM_PROVIDER", "GOOGLE_API_KEY", "GOOGLE_MODEL"]
 
@@ -144,7 +145,7 @@ import threading  # noqa: E402
 
 from novel_platform.storage import novels  # noqa: E402
 from novel_platform.errors import InvalidInput  # noqa: E402
-from novel_platform.llm import ModelSelector  # noqa: E402
+from novel_platform.llm.client import ModelSelector  # noqa: E402
 
 _DK, _GK = "sk-DEEP-UNIQUE-777", "sk-GOOG-UNIQUE-888"
 

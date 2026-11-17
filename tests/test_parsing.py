@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.parsing import parse_followup, parse_guide, parse_outline, parse_plan_guide, parse_taskcard
+from novel_platform.llm.parsing import parse_followup, parse_guide, parse_outline, parse_plan_guide, parse_taskcard
 
 GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "worldbuild_guide.json"
 

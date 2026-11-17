@@ -11,12 +11,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from novel_platform import api_books, api_meta, errors
-from novel_platform.api_flow import router_flow
-from novel_platform.api_stream import router_chat, router_stream
+from novel_platform import errors
+from novel_platform.api import books as api_books
+from novel_platform.api import meta as api_meta
+from novel_platform.api.flow import router_flow
+from novel_platform.api.stream import router_chat, router_stream
 from novel_platform.config import load_settings
-from novel_platform.llm import PROMPTS_DIR, ModelSelector
-from novel_platform.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.client import PROMPTS_DIR, ModelSelector
+from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 
 # ---- 应用工厂 ----

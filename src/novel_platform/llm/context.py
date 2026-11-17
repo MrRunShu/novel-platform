@@ -30,7 +30,7 @@ def _docs_lines(docs: dict, heading: str = "###") -> list:
 
 def followup_input(task: dict, answers: list, docs: dict) -> str:
     """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
-    task 是 {'title', 'required', 'docs', 'questions'}（见 flow_tasks._world_task 里的 brief）。"""
+    task 是 {'title', 'required', 'docs', 'questions'}（见 flow/tasks._world_task 里的 brief）。"""
     texts = {q["id"]: q["question"] for q in task["questions"]}
     lines = ["## 本步任务", f"步骤：{task['title']}", "必需项（作者必须答到）："]
     lines += [f"- {i}：{texts[i]}" for i in task["required"]] or ["（没有）"]

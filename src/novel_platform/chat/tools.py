@@ -16,10 +16,11 @@ from typing import Callable, Literal, Optional
 from langchain_core.tools import BaseTool, tool
 from langgraph.types import interrupt
 
-from novel_platform import discussion, templates
+from novel_platform import templates
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.next_step import ACTIONS
-from novel_platform.parsing import Card
+from novel_platform.flow import discussion
+from novel_platform.flow.next_step import ACTIONS
+from novel_platform.llm.parsing import Card
 from novel_platform.storage import changes, docs, ids, plan, refs
 from novel_platform.storage.files import file_lock
 

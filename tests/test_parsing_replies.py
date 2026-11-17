@@ -12,8 +12,8 @@ import pytest
 from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.parsing import parse_docs, parse_followup
-from novel_platform.world_replies import FLOW_REPLY
+from novel_platform.llm.parsing import parse_docs, parse_followup
+from novel_platform.flow.world_replies import FLOW_REPLY
 
 
 # ---- 构造函数 ----

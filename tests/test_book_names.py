@@ -5,10 +5,10 @@ import pytest
 from conftest import GUIDE, PLAN_GUIDE, UsageChat, make_service
 from fastapi.testclient import TestClient
 
-from novel_platform import book_names
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError
-from novel_platform.parsing import parse_book_names
+from novel_platform.llm import book_names
+from novel_platform.llm.parsing import parse_book_names
 from novel_platform.service import Service
 from novel_platform.storage import docs, state
 

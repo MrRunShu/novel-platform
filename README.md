@@ -30,30 +30,35 @@ uvicorn --factory novel_platform.app:create_app
 
 ```
 src/novel_platform/
-  app.py            应用工厂、异常到状态码的映射、挂载 frontend/
-  api_books.py      书的内容路由：书架、设定、派系和人物、卷、故事卡、章
-  api_meta.py       总览、上次位置、撤销、模板表、模型选择
-  api_flow.py       流程路由（世界观补完、卷纲、故事卡生成）
-  api_stream.py     流式路由：写章（SSE）、停止，聊天的发话、回答、历史
-  api_common.py     各路由文件共用的入口字段类型和取 service 的依赖
+  app.py            应用工厂（入口 novel_platform.app:create_app）、异常到状态码的映射、挂载 frontend/
   service.py        用户动作的编排：流程的启动、回复、查询，建书删书
-  flow_graph.py     合并后的流程图（LangGraph）：问几轮 -> 起草 -> 写盘
-  flow_tasks.py     流程图的任务配置表：世界观每一站、卷纲、故事卡各一条
-  world_replies.py  流程暂停时作者回复的形状（按 action 判别）
-  discussion.py     问答讨论的共用零件
   write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
-  chat.py           聊天 agent 与 ChatManager（进程内记忆）
-  chat_tools.py     聊天 agent 的工具：读改内容、按模板建节点、问作者、启动写章和补完
-  scope.py          scope（world / volume:<卷id> / card:<卡id>）的解析
   templates.py      节点模板表与按模板创建节点，校验在一处
-  context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
-  parsing.py        解析模型回复，验收指导文件
-  llm.py            取模型（DeepSeek / Google）和所有角色共用的一次调用 ask()、模型选择
-  usage.py          token 用量记录（模型回调）
   overview.py       总览页和书架要的聚合数据（只读）
-  next_step.py      下一步该做什么：用规则算，不调模型
   config.py         读 .env 与环境变量
   errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
+  api/              HTTP 路由，只做入口字段校验和转交 service
+    books.py          书的内容路由：书架、设定、派系和人物、卷、故事卡、章
+    meta.py           总览、上次位置、撤销、模板表、模型选择
+    flow.py           流程路由（世界观补完、卷纲、故事卡生成）
+    stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
+    common.py         各路由文件共用的入口字段类型和取 service 的依赖
+  flow/             流程：世界观补完、卷纲、故事卡生成共用的一张图及其配套
+    graph.py          合并后的流程图（LangGraph）：问几轮 -> 起草 -> 写盘
+    tasks.py          流程图的任务配置表：世界观每一站、卷纲、故事卡各一条
+    world_replies.py  流程暂停时作者回复的形状（按 action 判别）
+    discussion.py     问答讨论的共用零件
+    next_step.py      下一步该做什么：用规则算，不调模型
+  chat/             聊天
+    agent.py          聊天 agent 与 ChatManager（进程内记忆）
+    tools.py          聊天 agent 的工具：读改内容、按模板建节点、问作者、启动写章和补完
+    scope.py          scope（world / volume:<卷id> / card:<卡id>）的解析
+  llm/              模型与提示词
+    client.py         取模型（DeepSeek / Google）和所有角色共用的一次调用 ask()、模型选择
+    parsing.py        解析模型回复，验收指导文件
+    context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
+    usage.py          token 用量记录（模型回调）
+    book_names.py     起书名
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
     db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级（_UPGRADES）
@@ -122,7 +127,7 @@ ruff format
 
 都在 `/api` 下；`{id}` 是小说 id（32 位十六进制），`{volume}`、`{card_id}`、`{chapter_id}`、`{doc_id}` 等是 12 位对象 id。错误体是 `{error: 异常类名, detail}`。
 
-**api_books.py**
+**api/books.py**
 
 | 方法与路径 | 说明 |
 |---|---|
@@ -145,7 +150,7 @@ ruff format
 | `PUT .../cards/{card_id}/chapters/{chapter_id}` | 手改一章（没写完的章不能改） |
 | `DELETE .../cards/{card_id}/chapters/{chapter_id}` | 删一章，直接删、不能撤销；这张卡正在写章时 400 |
 
-**api_meta.py**
+**api/meta.py**
 
 | 方法与路径 | 说明 |
 |---|---|
@@ -155,7 +160,7 @@ ruff format
 | `GET /templates` | 节点模板表 |
 | `GET/PUT /model` | 读、选模型提供方和型号 |
 
-**api_flow.py**（前缀 `/novels/{id}/flows`）
+**api/flow.py**（前缀 `/novels/{id}/flows`）
 
 | 方法与路径 | 说明 |
 |---|---|
@@ -165,7 +170,7 @@ ruff format
 
 同一条流程（小说 + scope）同一时间只能有一次在进行。
 
-**api_stream.py**（流式接口返回 SSE）
+**api/stream.py**（流式接口返回 SSE）
 
 | 方法与路径 | 说明 |
 |---|---|

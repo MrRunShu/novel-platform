@@ -9,7 +9,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 from sqlalchemy import select, update
 
-from novel_platform.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.storage import db, docs
 from novel_platform.storage.ids import ID_LEN

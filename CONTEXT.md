@@ -15,7 +15,7 @@ _Avoid_: 设定（范围不够）, 记忆
 后期可选的高级模式，目前不做：AI 独立推进情节并生成章节，用户不逐步审批，通过编辑故事状态施加影响。现在的"交给 AI"只是让 AI 把当前流程替作者走完，不是这个模式。
 
 **单章模式 (Single-Chapter Mode)**:
-目前唯一的生成模式：写章针对某一张故事卡，一次只写一章，流式一次写完，没有审阅同意、三选一这类暂停点。写的过程中可以停；停下或出错时已写的部分带“未写完”标记存着，可以**续写**；写完的章可以**重写**；写完的章已经落盘，不满意就撤销。写章前模型不再追问，想让它问就在聊天里说。模块：`write_chapter`、`api_stream`。
+目前唯一的生成模式：写章针对某一张故事卡，一次只写一章，流式一次写完，没有审阅同意、三选一这类暂停点。写的过程中可以停；停下或出错时已写的部分带“未写完”标记存着，可以**续写**；写完的章可以**重写**；写完的章已经落盘，不满意就撤销。写章前模型不再追问，想让它问就在聊天里说。模块：`write_chapter`、`api/stream`。
 _Avoid_: 审阅、同意、放弃（旧的三选一已删除）
 
 **目标拆解 (Goal Decomposition)**:
@@ -25,7 +25,7 @@ _Avoid_: 审阅、同意、放弃（旧的三选一已删除）
 有限、可复用的叙事核心（如"一见钟情""拜师学艺"），同一故事盒在不同作品里有不同写法。（暂未实现）
 
 **卷 (Volume)**:
-一本书有多卷，每卷有 12 位 id，卷名可选（空串表示清除）。“第 N 卷”是它在书里的位置，算出来、不存。卷下放一份卷纲和若干故事卡。新书默认有第 1 卷。目前没有删卷。模块：`storage/plan`，路由在 `api_books`。
+一本书有多卷，每卷有 12 位 id，卷名可选（空串表示清除）。“第 N 卷”是它在书里的位置，算出来、不存。卷下放一份卷纲和若干故事卡。新书默认有第 1 卷。目前没有删卷。模块：`storage/plan`，路由在 `api/books`。
 
 **卷纲 (Volume Outline)**:
 一卷一份，自由文本，写这一卷要讲好什么故事。是软的，只给方向，不是细纲。存在 `volumes` 表的 `outline` 字段，引用写作 `outline:<卷id>`。在页面上是一个纲块。
@@ -58,20 +58,20 @@ _Avoid_: 审阅、同意、放弃（旧的三选一已删除）
 每一段内容记着是 `ai` 还是 `user` 写的：存在 `book.db` 的 `author_marks` 表，主键是 ref（不是外键，删对象时由删除操作自己清），内容按段落顺序存 `[{h: 段落哈希, a: 作者}]`，而不是“哈希→作者”的字典，避免重复的短段落串作者。没有记录的段落当作者自己写的。页面上只有 AI 真正改动过的地方用 AI 色。模块：`storage/marks`（存取）、`storage/changes`（怎么算）。
 
 **聊天 (Chat)**:
-与 AI 聊：按对象分 scope（`world`、`volume:<卷id>`、`card:<卡id>`），每个 scope 一条对话，入口会查对象在不在。对话记忆只在进程内（`InMemorySaver`，thread id 是 `<书id>:chat:<scope>`），关掉进程就清空；删书、删卡时清掉对应记忆。**聊天内容不进写作输入**：写章和流程的输入由 `context` 里的纯函数从库里拼出来，从不读聊天消息。聊天 agent 有六个工具：`read_content`、`edit_content`、`create_node`、`ask_user`、`start_write_chapter`、`start_worldbuild`；参数不合格（ref 格式不对、找不到、内容不合格）一律变成中文文本回给模型自己重试，不抛异常。聊天不能删任何东西；`edit_content` 只能改已存在的内容，不改没写完的章，不能把章改成空，整份写派系要求人物集合不变。事件：`token`、`changed {change_id, ref, summary}`、`node_created {ref, id, name, change_id, kind, category?}`、`open_write {card_ref, idea}`、`open_world {step}`、`card`、`done`、`error`；刷新页面后只重放 `changed` 和 `node_created`。模块：`chat`、`chat_tools`、`scope`，路由在 `api_stream`。
+与 AI 聊：按对象分 scope（`world`、`volume:<卷id>`、`card:<卡id>`），每个 scope 一条对话，入口会查对象在不在。对话记忆只在进程内（`InMemorySaver`，thread id 是 `<书id>:chat:<scope>`），关掉进程就清空；删书、删卡时清掉对应记忆。**聊天内容不进写作输入**：写章和流程的输入由 `llm/context` 里的纯函数从库里拼出来，从不读聊天消息。聊天 agent 有六个工具：`read_content`、`edit_content`、`create_node`、`ask_user`、`start_write_chapter`、`start_worldbuild`；参数不合格（ref 格式不对、找不到、内容不合格）一律变成中文文本回给模型自己重试，不抛异常。聊天不能删任何东西；`edit_content` 只能改已存在的内容，不改没写完的章，不能把章改成空，整份写派系要求人物集合不变。事件：`token`、`changed {change_id, ref, summary}`、`node_created {ref, id, name, change_id, kind, category?}`、`open_write {card_ref, idea}`、`open_world {step}`、`card`、`done`、`error`；刷新页面后只重放 `changed` 和 `node_created`。模块：`chat/agent`、`chat/tools`、`chat/scope`，路由在 `api/stream`。
 
 **交给 AI (Hand Over)**:
 聊天输入框左下角的按钮，有三项：“AI 带我走”（按流程带着往下做）、“剩下的你来定”（把当前补完流程里剩下的题交给 AI，作者不再逐题回答）、“先自己来”。目前只是这三个入口，没有更完整的“AI 主导模式”。前端见 `Composer`、`ChatPanel`。
 
 **确认卡与问题卡 (Confirm Card & Question Card)**:
-聊天里等作者回应的两种卡。问题卡一次问一题，选项一行一行，最后一行是“我来填”，可以跳过；确认卡是“下一步要不要做”的建议（如“要写下一章吗？”），主按钮加一个次要按钮，不会锁住输入框。确认卡的内容由规则算出，不调模型。模块：`next_step`、`discussion`，前端 `ChatCard`。
+聊天里等作者回应的两种卡。问题卡一次问一题，选项一行一行，最后一行是“我来填”，可以跳过；确认卡是“下一步要不要做”的建议（如“要写下一章吗？”），主按钮加一个次要按钮，不会锁住输入框。确认卡的内容由规则算出，不调模型。模块：`flow/next_step`、`flow/discussion`，前端 `ChatCard`。
 
 **流程 (Flow)**:
-世界观补完、卷纲、故事卡生成共用的一张 LangGraph 图：问几轮 → 起草 → 直接写盘，队列里有下一个任务就接着做。问题卡和出错时用 `interrupt()` 暂停等人，回复只有 answer / skip / rest_auto / back_round / discard / retry 几种；AI 起草后直接落笔、可撤销，没有“审阅同意”这一步。世界观每一站、卷纲、故事卡各是一条任务配置，图里没有按目标分支的 if。模块：`flow_graph`、`flow_tasks`、`world_replies`，编排在 `service`，路由在 `api_flow`。
+世界观补完、卷纲、故事卡生成共用的一张 LangGraph 图：问几轮 → 起草 → 直接写盘，队列里有下一个任务就接着做。问题卡和出错时用 `interrupt()` 暂停等人，回复只有 answer / skip / rest_auto / back_round / discard / retry 几种；AI 起草后直接落笔、可撤销，没有“审阅同意”这一步。世界观每一站、卷纲、故事卡各是一条任务配置，图里没有按目标分支的 if。模块：`flow/graph`、`flow/tasks`、`flow/world_replies`，编排在 `service`，路由在 `api/flow`。
 _Avoid_: 规划（旧名）, 世界观补完流程（旧的单独一张图已合并）
 
 **用量 (Usage)**:
-每次模型调用结束，把输入输出 token 数按“块”（写章、聊天、各流程任务等的名字）记进 `用量.jsonl`，总览按块汇总。模块：`usage`（回调）、`storage/state`（读写与汇总）。DeepSeek 流式调用是否返回用量还没验证过。
+每次模型调用结束，把输入输出 token 数按“块”（写章、聊天、各流程任务等的名字）记进 `用量.jsonl`，总览按块汇总。模块：`llm/usage`（回调）、`storage/state`（读写与汇总）。DeepSeek 流式调用是否返回用量还没验证过。
 
 **吃书**:
 后文违背前文已确立的设定或剧情，造成前后矛盾。检查机制已移除，待按伏笔重新设计。

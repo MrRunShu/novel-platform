@@ -4,7 +4,7 @@
   question、draft 调模型出错 -> error_pause（等作者 retry / back_round / discard）-> 回到出错的节点
   answer、error_pause 里作者都可以放弃（END）
 
-- 节点只做一件事；读写文件走 storage，拼输入和写盘怎么做由 flow_tasks 的 Task 配置，调模型走 llm.ask。
+- 节点只做一件事；读写文件走 storage，拼输入和写盘怎么做由 flow/tasks 的 Task 配置，调模型走 llm.ask。
   图里不出现按目标分支的 if：世界观和规划的差异都在 Task 里。
 - 图的状态里只放纯数据；设定、卷纲、故事卡永远从磁盘现读。
 - answer、error_pause 用 interrupt() 暂停等人。恢复时节点从头重跑，所以 interrupt 之前不能有副作用；
@@ -21,11 +21,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from novel_platform.storage import novels
-from novel_platform.discussion import SKIPPED, catch_model_errors, prefill, records, rounds_of
+from novel_platform.flow.discussion import SKIPPED, catch_model_errors, prefill, records, rounds_of
 from novel_platform.errors import InvalidInput
-from novel_platform.flow_tasks import Task, scope_of
-from novel_platform.llm import ask
-from novel_platform.parsing import parse_followup
+from novel_platform.flow.tasks import Task, scope_of
+from novel_platform.llm.client import ask
+from novel_platform.llm.parsing import parse_followup
 
 
 # total=False 只是让 TypedDict 允许缺字段；所有字段都由 start_input 初始化，节点里可以直接 state['x'] 读

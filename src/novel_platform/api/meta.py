@@ -7,8 +7,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
 from novel_platform import errors, overview, templates
-from novel_platform.api_common import NonBlank, Svc
-from novel_platform.llm import ModelSelector
+from novel_platform.api.common import NonBlank, Svc
+from novel_platform.llm.client import ModelSelector
 from novel_platform.storage import changes, state
 
 router = APIRouter(prefix="/api")

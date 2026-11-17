@@ -278,7 +278,7 @@ def test_delete_keeps_unrelated_files_in_data_root(tmp_path):
 
 def model_client(tmp_path, google_key="gk"):
     from novel_platform.config import Settings
-    from novel_platform.llm import ModelSelector
+    from novel_platform.llm.client import ModelSelector
 
     s = Settings(
         data_dir=tmp_path,

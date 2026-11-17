@@ -10,7 +10,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from novel_platform import overview, templates
-from novel_platform.api_common import NonBlank, Svc
+from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import changes, docs, novels, plan, refs, state
 

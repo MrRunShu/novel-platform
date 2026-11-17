@@ -7,10 +7,10 @@ import logging
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform import context
 from novel_platform.errors import AgentOutputError, LLMError
-from novel_platform.llm import ask
-from novel_platform.parsing import parse_book_names
+from novel_platform.llm import context
+from novel_platform.llm.client import ask
+from novel_platform.llm.parsing import parse_book_names
 from novel_platform.storage import docs
 
 _BLOCK = "书名候选"

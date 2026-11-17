@@ -16,12 +16,12 @@ from typing import TYPE_CHECKING, Callable, Iterator, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from novel_platform import context
 from novel_platform.errors import InvalidInput, LLMError, NotFound, NovelPlatformError
-from novel_platform.llm import ask, load_prompt, stream_text
-from novel_platform.next_step import next_step
+from novel_platform.flow.next_step import next_step
+from novel_platform.llm import context
+from novel_platform.llm.client import ask, load_prompt, stream_text
+from novel_platform.llm.usage import block_tag
 from novel_platform.storage import changes, docs, plan, refs
-from novel_platform.usage import block_tag
 
 if TYPE_CHECKING:
     from novel_platform.service import Service

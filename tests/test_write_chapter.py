@@ -12,7 +12,7 @@ from langchain_core.messages import HumanMessage
 from conftest import FakeChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, UsageChat, fake_id, make_service
 from fastapi.testclient import TestClient
 
-from novel_platform import llm
+from novel_platform.llm import client as llm
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, LLMError, NotFound
 from novel_platform.service import Service
