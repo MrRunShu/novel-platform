@@ -17,6 +17,18 @@ const createdWhat = (d) => {
   return CREATED_KIND[d.kind] ? `${CREATED_KIND[d.kind]}「${d.name}」` : "一个节点";
 };
 
+// AI 调用工具期间气泡里的字，按工具名；不显示 id/ref。没列到的统一"正在处理…"
+const THINKING = "AI 正在想";
+const WORKING = {
+  read_content: "正在读取…",
+  edit_content: "正在修改…",
+  create_node: "正在新建…",
+  start_write_chapter: "正在准备写章…",
+  start_worldbuild: "正在开始补完…",
+  answer_pending_question: "正在记录你的回答…",
+};
+const workingText = (tool) => WORKING[tool] ?? "正在处理…";
+
 export function useChatSession(where, handlers) {
   const messages = ref([]);
   const busy = ref(false);
@@ -88,25 +100,43 @@ export function useChatSession(where, handlers) {
     abort = controller;
     busy.value = true;
     const mine = epoch;
-    let text = null; // 正在往里追加的 AI 文字；遇到别的事件就封口，后面的字另起一段
+    // 正在往里追加的 AI 行；遇到别的事件就封口，后面的字另起一段。
+    // wait 有值（"AI 正在想"、"正在读取…"）时这行还没有字，画成等待气泡；第一个字到达时同一行变成回复气泡，没等到字就被收掉
+    let text = null;
+    const waiting = (label) => add({ kind: "ai", text: "", streaming: true, wait: label });
 
     const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
     const seal = () => {
-      if (text) text.streaming = false;
+      if (text?.wait) remove(text);
+      else if (text) text.streaming = false;
       text = null;
     };
+    text = waiting(THINKING);
     const onEvent = ({ event, data }) => {
       if (event === "token") {
         text ??= add({ kind: "ai", text: "", streaming: true });
+        text.wait = "";
         text.text += data.text;
+        return;
+      }
+      if (event === "working") {
+        if (text?.wait) text.wait = workingText(data.tool);
+        else {
+          seal();
+          text = waiting(workingText(data.tool));
+        }
         return;
       }
       seal();
       if (event in rowOf) {
         add(rowOf[event](data));
         handlers.changed();
+        text = waiting(THINKING); // 工具做完了，模型接着说；没有下文时 done / 下一个事件会收掉
       } else if (event === "card") add(cardOf(data));
-      else if (event === "flow") handlers.flow?.(data.result);
+      else if (event === "flow") {
+        handlers.flow?.(data.result);
+        text = waiting(THINKING);
+      }
       else if (event === "error") errorRow(data.message, !!request.retryable);
       else if (event === "open_write") openWrite(data); else if (event === "open_world") {
         const status = handlers.go(worldRoute(where().novelId));

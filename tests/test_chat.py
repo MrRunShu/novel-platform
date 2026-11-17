@@ -155,6 +155,33 @@ def test_plain_reply_streams_tokens_that_join_to_the_reply(tmp_path):
     assert set(kinds(events)) == {"token", "done"}
 
 
+# ---- working：模型开始产出工具调用的那一刻 ----
+
+
+def test_working_is_announced_once_per_tool_call_before_its_result(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("我来改", EDIT, EDIT), ai_message("好了")])
+    events = say(svc, nid)
+    working = [(i, e["data"]) for i, e in enumerate(events) if e["event"] == "working"]
+    assert [d for _, d in working] == [{"tool": "edit_content"}] * 2  # 并行两个调用各一次，同一调用的后续块不重复
+    first_change = kinds(events).index("changed")
+    assert all(i < first_change for i, _ in working)
+    assert kinds(events).index("token") < working[0][0]  # 同一轮里文字先于工具调用
+    assert reply_text(events) == "我来改好了"
+    assert events[-1] == {"event": "done", "data": {"pending": False}}
+
+
+def test_working_is_announced_again_for_each_round_of_tool_calls(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", EDIT), ai_message("", EDIT), ai_message("好")])
+    events = say(svc, nid)
+    assert kinds(events).count("working") == 2
+    assert kinds(events).count("changed") == 2
+
+
+def test_reply_without_tool_calls_has_no_working(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("只聊聊")])
+    assert "working" not in kinds(say(svc, nid))
+
+
 # ---- edit_content ----
 
 
@@ -835,7 +862,8 @@ def test_a_stream_closed_between_parallel_tool_calls_does_not_poison_the_next_me
     second = ("edit_content", {"ref": DOC, "new_text": "再改", "summary": "二"})
     svc, nid, fake = make(tmp_path, [ai_message("", EDIT, second), ai_message("好")], strict=True)
     events = svc.chat.send(nid, "world", "改两处")
-    next(events)  # 第一个工具的结果出来就断线：第二个的结果没存下
+    while next(events)["event"] != "changed":  # working 之后第一个工具的结果出来就断线：第二个的结果没存下
+        pass
     events.close()
     assert reply_text(say(svc, nid, "接着说")) == "好"
     tool_notes = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]

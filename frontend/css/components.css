@@ -608,6 +608,25 @@ svg { display: block; flex: 0 0 auto; }
 @keyframes chat-blink { to { visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) { .chat__cursor { animation: none; } }
 
+/* AI 气泡里的 Markdown：沿用气泡的字号和聊天字体，间距紧凑；长链接、代码不撑破气泡 */
+.bubble--md { white-space: normal; }
+.bubble--md .ai-md:not(:has(> div)) { white-space: pre-wrap; }
+.bubble--md .md { font-family: inherit; font-size: inherit; line-height: 1.6; color: inherit; min-width: 0; }
+.bubble--md .md > div > :first-child { margin-top: 0; }
+.bubble--md .md > div > :last-child { margin-bottom: 0; }
+.bubble--md .md p, .bubble--md .md ul, .bubble--md .md ol, .bubble--md .md blockquote, .bubble--md .md pre { margin: 0 0 8px; }
+.bubble--md .md h1, .bubble--md .md h2, .bubble--md .md h3, .bubble--md .md h4 { font-size: 15px; font-weight: 700; line-height: 1.5; margin: 10px 0 4px; padding: 0; border: 0; color: inherit; }
+.bubble--md .md ul, .bubble--md .md ol { padding-left: 1.4em; }
+.bubble--md .md li > p { margin: 0; }
+.bubble--md .md blockquote { padding: 2px 12px; border-left: 3px solid var(--line); background: none; border-radius: 0; color: var(--muted); }
+.bubble--md .md code { font-size: 13px; padding: 1px 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.06); overflow-wrap: anywhere; }
+.bubble--md .md pre { max-width: 100%; overflow-x: auto; padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.06); }
+.bubble--md .md pre code { padding: 0; background: none; overflow-wrap: normal; }
+.bubble--md .md a { color: inherit; text-decoration: underline; overflow-wrap: anywhere; }
+.bubble--md .md hr { margin: 10px 0; }
+.ai-md--live > div > :last-child::after, .ai-md--live:not(:has(> div))::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: var(--muted); animation: chat-blink 1s steps(2, start) infinite; }
+@media (prefers-reduced-motion: reduce) { .ai-md--live > div > :last-child::after, .ai-md--live:not(:has(> div))::after { animation: none; } }
+
 /* "已改：xxx"一行：AI 色只给 AI 真改了内容的地方；撤销后退回普通灰 */
 .row { align-self: flex-start; width: 100%; box-sizing: border-box; background: var(--ai-bg); border-radius: 18px; overflow: hidden; }
 .row__line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 0 16px; min-height: 44px; }

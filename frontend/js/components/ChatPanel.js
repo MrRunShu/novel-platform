@@ -1,15 +1,49 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useBookNaming } from "../bookNaming.js";
 import { useChatSession } from "../chatSession.js";
 import { chatItems } from "../flowRows.js";
 import { useFlowSession } from "../flowSession.js";
 import { latestOnly } from "../latest.js";
+import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
 import { chat } from "../stores/chat.js";
 import ChatCard from "./ChatCard.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
 import FlowTrail from "./FlowTrail.js";
+
+// AI 气泡里的文字按 Markdown 画（renderMarkdown 已净化）；用户自己的话仍是纯文本。
+// 流式追加时每 THROTTLE 毫秒最多重渲染一次（长回复每个字都重渲染会卡），封口（streaming 变假）立刻渲染最后一次。
+// 库还没加载好 / 第一次渲染前先按纯文本显示（插值，自动转义）；没闭合的标记（只来了 `**加`）marked 当字面处理，闭合后才变成加粗。
+const THROTTLE = 80;
+const AiText = {
+  props: { text: { type: String, required: true }, streaming: Boolean },
+  setup(props) {
+    const html = ref("");
+    let timer = null;
+    async function render() {
+      timer = null;
+      const t = props.text;
+      const out = await renderMarkdown(t);
+      if (t === props.text) {
+        html.value = out;
+      }
+    }
+    watch(
+      () => [props.text, props.streaming],
+      () => {
+        if (!props.streaming) {
+          clearTimeout(timer);
+          render();
+        } else timer ??= setTimeout(render, THROTTLE);
+      },
+      { immediate: true },
+    );
+    onBeforeUnmount(() => clearTimeout(timer));
+    return { html };
+  },
+  template: `<div class="ai-md md" :class="{ 'ai-md--live': streaming }"><div v-if="html" v-html="html"></div><template v-else>{{ text }}</template></div>`,
+};
 
 // 与 AI 聊：对话区 + 输入区。对话本身的逻辑在 chatSession.js，这里只管画出来和滚动。
 // scope 决定是哪个对话（world、volume:<卷 id>、card:<卡 id>）；modifier 是当前页面的对象，随消息一起发。
@@ -18,7 +52,7 @@ import FlowTrail from "./FlowTrail.js";
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { ChatCard, Composer, ErrorNotice, FlowTrail },
+  components: { AiText, ChatCard, Composer, ErrorNotice, FlowTrail },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -96,17 +130,43 @@ export default {
     const restDisabled = computed(() => !flow.paused.value || flow.paused.value.kind !== "question" || flow.paused.value.mustAsk);
     const replyTo = (m, v) => (m.payload.source === "flow" ? flow.answer(m, v) : session.answer(m, v));
 
-    // 用户往上翻看旧消息时不强拉到底
+    // 用户往上翻看旧消息时不强拉到底：离底部不到 40px 算"在底部"，跟随；往上滚过就不拉
     const list = ref(null);
     let stick = true;
+    let lastTop = 0; // 上一次看到的 scrollTop 和 scrollHeight：滚动事件有时比内容变化晚到，
+    let lastHeight = 0; // 靠它们在跟随前发现用户刚滚过（往上：不拉；滚到了旧内容的底：恢复跟随）
+    const gapOf = (el) => el.scrollHeight - el.scrollTop - el.clientHeight;
     // 换页面时对话区会被拆掉，滚动事件和排队的滚动可能晚到一步：元素没了就算了
-    const toBottom = () => list.value && (list.value.scrollTop = list.value.scrollHeight);
+    const toBottom = () => {
+      const el = list.value;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+      remember(el);
+    };
+    const remember = (el) => {
+      lastTop = el.scrollTop;
+      lastHeight = el.scrollHeight;
+    };
     const onScroll = () => {
       const el = list.value;
       if (!el) return;
-      stick = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      stick = gapOf(el) < 40;
+      remember(el);
     };
-    watch(session.messages, () => stick && toBottom(), { deep: true, flush: "post" });
+    // 跟随滚动只在这一处：对话区里任何内容变化（新行、流式文字、Markdown 渲染完、折起展开）都在 stick 时滚到底
+    let follow = null;
+    function onChange() {
+      const el = list.value;
+      if (!el) return;
+      if (Math.abs(el.scrollTop - lastTop) > 1 && el.scrollHeight >= lastHeight) stick = lastHeight - el.scrollTop - el.clientHeight < 40;
+      if (stick) toBottom();
+      else remember(el);
+    }
+    onMounted(() => {
+      follow = new MutationObserver(onChange);
+      follow.observe(list.value, { childList: true, subtree: true, characterData: true, attributes: true });
+    });
+    onBeforeUnmount(() => follow?.disconnect());
     function send(payload, restore) {
       stick = true;
       if (flow.waitingIdea.value) flow.sendIdea(payload.text);
@@ -133,7 +193,9 @@ export default {
             <span v-if="it.m.quote" class="bubble__quote">引用 · {{ it.m.quote.text }}</span>{{ it.m.text }}
           </div>
 
-          <div v-else-if="it.m.kind === 'ai'" class="bubble bubble--ai">{{ it.m.text }}<span v-if="it.m.streaming" class="chat__cursor" aria-hidden="true"></span></div>
+          <div v-else-if="it.m.kind === 'ai' && it.m.wait" class="bubble bubble--ai" role="status">{{ it.m.wait }}<span class="trail__dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
+
+          <div v-else-if="it.m.kind === 'ai'" class="bubble bubble--ai bubble--md"><AiText :text="it.m.text" :streaming="!!it.m.streaming" /></div>
 
           <div v-else-if="it.m.kind === 'change'" class="row" :class="{ 'row--undone': it.m.state === 'undone' }">
             <div class="row__line">

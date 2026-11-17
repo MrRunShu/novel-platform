@@ -5,7 +5,7 @@ agent 每次发送时现建（模型和工具随小说、当前模型选择变�
 聊天内容不进写作输入：写章和流程的输入是 context 里的纯函数从文件拼的，从不读这里的消息。
 
 事件 {'event': 名, 'data': {...}}：
-  token {text}；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
+  token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 """
@@ -281,11 +281,18 @@ class ChatManager:
             agent = self._agent(novel_id, scope, model)
             if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
                 self._close_interrupted_calls(agent, config)
+            announced: set[tuple] = set()  # 已发过 working 的调用：(langgraph 步号, 调用序号)，同一调用的后续块不再发
             for mode, chunk in agent.stream(agent_input, config, stream_mode=_STREAM_MODES):
                 if mode == "messages":
                     message, meta = chunk
-                    if isinstance(message, AIMessageChunk) and meta.get("langgraph_node") == "agent" and message.text:
-                        yield _event("token", text=message.text)
+                    if isinstance(message, AIMessageChunk) and meta.get("langgraph_node") == "agent":
+                        if message.text:
+                            yield _event("token", text=message.text)
+                        for call in message.tool_call_chunks:
+                            key = (meta.get("langgraph_step"), call["index"])
+                            if call["name"] and key not in announced:
+                                announced.add(key)
+                                yield _event("working", tool=call["name"])
                     continue
                 if _INTERRUPT in chunk:
                     pending = chunk[_INTERRUPT][0].value
