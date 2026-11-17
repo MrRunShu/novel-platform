@@ -65,7 +65,8 @@ def plan_input(
     lines += ["", "## 本轮问答"] + _qa_lines(answers)
     if idea.strip():
         lines += ["", "## 作者的一句话想法", idea.strip()]
-    lines += ["", f"## 作品：{title}"]
+    if title.strip():  # 书名可以没起，空了就不输出这一段
+        lines += ["", f"## 作品：{title}"]
     if outline is not None:
         lines += ["", "## 卷纲", _or_empty(outline)]
     if cards is not None:
@@ -137,6 +138,11 @@ def draft_input(task: dict, answers: list, idea: str, docs: dict) -> str:
         lines += ["", "## 作者的材料", "作者没有给任何材料，请按前面的设定和类型惯例补全"]
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
     return "\n".join(lines)
+
+
+def book_name_input(docs: dict) -> str:
+    """起书名的输入：作者已写好的设定 {名字: 正文}（调用方已挑选、截断）。"""
+    return "\n".join(["## 作者已经写好的设定"] + _docs_lines(docs))
 
 
 def question_card_lines(pending: dict) -> list:

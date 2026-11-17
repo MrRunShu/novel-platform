@@ -10,6 +10,7 @@ export default {
     max: { type: Number, default: 30 },
     label: { type: String, required: true }, // 输入框的无障碍名（"卷名"）
     save: { type: Function, required: true }, // (name) => Promise
+    dbl: { type: Boolean, default: false }, // 双击才进入改名（名字本身还要当链接或标题用时）
   },
   setup(props) {
     const editing = ref(false);
@@ -47,7 +48,8 @@ export default {
     <span class="inline-name">
       <input v-if="editing" ref="input" v-model="draft" class="inline-name__input" type="text" :maxlength="max" :placeholder="placeholder"
              :aria-label="label" @keydown.enter.prevent="commit" @keydown.esc="cancel" @blur="commit">
-      <button v-else type="button" class="inline-name__btn lit" title="点一下改名" @click="start"><slot /></button>
+      <button v-else type="button" class="inline-name__btn lit" :title="dbl ? '双击改名' : '点一下改名'"
+              @click="dbl || start()" @dblclick="start" @keydown.enter.prevent="start"><slot /></button>
       <span v-if="error" class="form-error inline-name__error" role="alert">{{ error }}</span>
     </span>`,
 };

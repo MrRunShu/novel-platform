@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import Icon from "../components/Icon.js";
 import ErrorNotice from "../components/ErrorNotice.js";
@@ -6,7 +6,7 @@ import ConfirmDialog from "../components/ConfirmDialog.js";
 import { errorText } from "../api.js";
 import { dateOnly, relativeTime } from "../format.js";
 import { worldRoute } from "../nodes.js";
-import { novels, loadNovels, createNovel, renameNovel, deleteNovel } from "../stores/novel.js";
+import { novels, loadNovels, createBlankNovel, newBook, renameNovel, deleteNovel, bookTitle, isUntitled } from "../stores/novel.js";
 
 const COVER_THEMES = 4; // 样式见 tokens.css 的 .cover-0 ~ .cover-3
 
@@ -33,6 +33,8 @@ export default {
     const books = computed(() =>
       novels.list.map((b, i) => ({
         ...b,
+        name: bookTitle(b, novels.list),
+        untitled: isUntitled(b),
         href: `#/n/${encodeURIComponent(b.novel_id)}`,
         theme: `cover-${i % COVER_THEMES}`,
         date: dateOnly(b.created_at),
@@ -48,43 +50,22 @@ export default {
       const b = withPos.reduce((a, c) => (c.last_position.time > a.last_position.time ? c : a));
       const { route, label, time } = b.last_position;
       const when = relativeTime(time);
-      return { title: b.title, href: `#${route}`, where: [label, when].filter(Boolean).join("，") };
+      return { title: bookTitle(b, novels.list), untitled: b.untitled, href: `#${route}`, where: [label, when].filter(Boolean).join("，") };
     });
 
-    // ---- 新建 ----
-    const newTitle = ref("");
-    const creating = ref(false);
-    const createError = ref("");
+    // ---- 新建：书名以后再起，直接进世界观 ----
     async function create() {
-      const title = newTitle.value.trim();
-      if (!title) {
-        createError.value = "书名不能为空";
-        return;
-      }
-      creating.value = true;
-      createError.value = "";
-      try {
-        const id = await createNovel(title);
-        newTitle.value = "";
-        await router.push(worldRoute(id)); // 新书先进世界观，AI 带着补完
-      } catch (e) {
-        createError.value = errorText(e);
-      } finally {
-        creating.value = false;
-      }
+      const id = await createBlankNovel();
+      if (id) await router.push(worldRoute(id)); // 新书先进世界观，AI 带着补完
     }
 
     // ---- 改名 / 删除：同一个对话框，kind 决定内容 ----
     const dialog = ref(null); // {kind: "rename" | "delete", book, title, busy, error}
-    const openDialog = (kind, book) => (dialog.value = { kind, book, title: book.title, busy: false, error: "" });
+    const openDialog = (kind, book) => (dialog.value = { kind, book, title: book.title, busy: false, error: "" }); // 改名框里是真实书名，空的就是空框
     const closeDialog = () => (dialog.value = null);
     async function confirmDialog() {
       const d = dialog.value;
       const title = d.title.trim();
-      if (d.kind === "rename" && !title) {
-        d.error = "书名不能为空";
-        return;
-      }
       d.busy = true;
       d.error = "";
       try {
@@ -97,9 +78,21 @@ export default {
       }
     }
 
+    // 书名在封面的链接里：单击延后一拍再跳，给双击改名留出时间
+    let openTimer = 0;
+    function titleClick(book) {
+      clearTimeout(openTimer);
+      openTimer = setTimeout(() => router.push(book.href.slice(1)), 250);
+    }
+    function titleDblclick(book) {
+      clearTimeout(openTimer);
+      openDialog("rename", book);
+    }
+    onBeforeUnmount(() => clearTimeout(openTimer));
+
     const listError = computed(() => (novels.error ? errorText(novels.error) : ""));
 
-    return { books, resume, listError, loadNovels, newTitle, creating, createError, create, dialog, openDialog, closeDialog, confirmDialog };
+    return { books, resume, listError, loadNovels, newBook, create, titleClick, titleDblclick, dialog, openDialog, closeDialog, confirmDialog };
   },
   template: `
     <div class="page">
@@ -113,8 +106,8 @@ export default {
       <section v-if="resume" class="resume">
         <div class="resume__text">
           <span class="resume__tag">● 继续上次</span>
-          <span class="resume__title">{{ resume.title }}</span>
-          <span class="resume__where">上次停在：{{ resume.where }}</span>
+          <span class="resume__title" :class="{ untitled: resume.untitled }" :title="resume.title">{{ resume.title }}</span>
+          <span class="resume__where" :title="resume.where">上次停在：{{ resume.where }}</span>
         </div>
         <a class="btn btn--lg" :href="resume.href">继续创作</a>
       </section>
@@ -126,10 +119,11 @@ export default {
             <a class="book__cover" :href="b.href">
               <span class="book__leaf"><Icon name="leaf" :size="56" /></span>
               <span class="book__date">创建于 {{ b.date }}</span>
-              <span class="book__title">{{ b.title }}</span>
+              <span class="book__title" :class="{ untitled: b.untitled }" :title="b.name + '（双击改名）'"
+                    @click.prevent="titleClick(b)" @dblclick.prevent="titleDblclick(b)">{{ b.name }}</span>
             </a>
             <div class="book__body">
-              <span class="book__progress">{{ b.progressText }}</span>
+              <span class="book__progress" :title="b.progressText">{{ b.progressText }}</span>
               <div class="bar"><div class="bar__fill" :style="{ width: b.pct + '%' }"></div></div>
             </div>
             <div class="book__foot">
@@ -137,30 +131,28 @@ export default {
                 <button type="button" class="link-btn" @click="openDialog('rename', b)">改名</button>
                 <button type="button" class="link-btn" @click="openDialog('delete', b)">删除</button>
               </span>
-              <a class="enter" :href="b.href" :aria-label="'进入《' + b.title + '》'"><Icon name="arrow" /></a>
+              <a class="enter" :href="b.href" :aria-label="'进入《' + b.name + '》'"><Icon name="arrow" /></a>
             </div>
           </article>
 
-          <form class="new-book" @submit.prevent="create">
+          <div class="new-book">
             <span class="new-book__title">新建一本</span>
-            <label class="field-label" for="new-title">书名（必填）</label>
-            <input id="new-title" v-model="newTitle" class="field-input" type="text" placeholder="比如：天意爷逼我当勇者" autocomplete="off">
-            <ErrorNotice v-if="createError" :text="createError" />
-            <button type="submit" class="btn" :disabled="creating">新建小说</button>
+            <ErrorNotice v-if="newBook.error" :text="newBook.error" />
+            <button type="button" class="btn" :disabled="newBook.busy" @click="create">新建小说</button>
             <span class="new-book__hint">新建后先进入世界观，AI 会带你补完。</span>
-          </form>
+          </div>
         </div>
       </section>
 
       <ConfirmDialog v-if="dialog && dialog.kind === 'delete'"
-        :title="'删除《' + dialog.book.title + '》？'" message="这本书的所有设定、卷和章都会被永久删除，不能恢复"
+        :title="'删除《' + dialog.book.name + '》？'" message="这本书的所有设定、卷和章都会被永久删除，不能恢复"
         confirm-label="确认删除" warm :busy="dialog.busy" :error="dialog.error"
         @confirm="confirmDialog" @cancel="closeDialog" />
       <ConfirmDialog v-if="dialog && dialog.kind === 'rename'"
         title="改名" confirm-label="保存" :busy="dialog.busy" :error="dialog.error"
         @confirm="confirmDialog" @cancel="closeDialog">
         <label class="field-label" for="rename-title">新书名</label>
-        <input id="rename-title" v-model="dialog.title" class="field-input" type="text" autocomplete="off">
+        <input id="rename-title" v-model="dialog.title" class="field-input" type="text" placeholder="给这本书起个名" autocomplete="off">
       </ConfirmDialog>
     </div>`,
 };

@@ -1,5 +1,6 @@
 """总览页和书架要的聚合数据：只读 storage、只做汇总，不碰 HTTP，也不写任何东西。"""
 
+import re
 from datetime import date
 from pathlib import Path
 
@@ -25,27 +26,84 @@ def card_items(root: Path, novel_id: str, volume: str) -> list[dict]:
     return [card_item(root, novel_id, volume, c) for c in plan.read_cards(root, novel_id, volume=volume)]
 
 
+def _volume_status(has_outline: bool, cards: int, cards_writing: int) -> str:
+    """书脊的三种状态：
+    done    所有故事卡都完成，且至少有一张卡；
+    writing 还有施工中的卡；
+    empty   没有卷纲也没有任何故事卡（还没开始）；
+    其余（有卷纲、还没有卡）算 writing：已经动手了，只是卡还没拆出来。"""
+    if cards and not cards_writing:
+        return "done"
+    if cards or has_outline:
+        return "writing"
+    return "empty"
+
+
 def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
     cards = card_items(root, novel_id, volume["id"])
+    has_outline = docs.has_content(plan.read_outline(root, novel_id, volume=volume["id"]))
+    cards_done = sum(1 for c in cards if c["status"] == "已完成")
+    cards_writing = len(cards) - cards_done
     return {
         **volume,
-        "has_outline": docs.has_content(plan.read_outline(root, novel_id, volume=volume["id"])),
+        "has_outline": has_outline,
         "cards": len(cards),
+        "cards_done": cards_done,
+        "cards_writing": cards_writing,
         "chapters": sum(c["chapters"] for c in cards),
+        "status": _volume_status(has_outline, len(cards), cards_writing),
     }
 
 
 def volume_list(root: Path, novel_id: str) -> list[dict]:
-    """[{id, name, has_outline, cards, chapters}]，按卷的顺序；chapters 只数写完的。"""
+    """[{id, name, position, has_outline, cards, cards_done, cards_writing, chapters, status}]，按卷的顺序；
+    chapters 只数写完的；cards_writing 是没完成的卡数；status 见 _volume_status。"""
     return [_volume_summary(root, novel_id, v) for v in plan.list_volumes(root, novel_id)]
 
 
+SUMMARY_MAX = 60
+MIN_LINE_CHARS = 6
+_PLACEHOLDERS = {"待定", "暂无", "无", "未定", "tbd"}
+_MD_MARKS = [
+    (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),  # 链接、图片只留文字
+    (re.compile(r"^\s*(?:>\s*|[-*+]\s+|\d+[.)]\s+)+"), ""),  # 引用、列表符
+    (re.compile(r"[*_`~]+"), ""),  # 加粗、斜体、代码
+    (re.compile(r"[|]"), " "),  # 表格线
+    (re.compile(r"\s+"), " "),
+]
+
+
+def _plain(line: str) -> str:
+    for pattern, repl in _MD_MARKS:
+        line = pattern.sub(repl, line)
+    return line.strip()
+
+
+def _informative(plain: str) -> bool:
+    """去符号后够长、且不是"书名：（待定）"这种只有占位值的行。"""
+    value = re.split(r"[：:]", plain, maxsplit=1)[-1]
+    value = re.sub(r"[（）()\s。.]", "", value).lower()
+    return len(plain) >= MIN_LINE_CHARS and value not in _PLACEHOLDERS and not set(plain) <= set("-=—· ")
+
+
+def _first_sentence(text: str) -> str:
+    """第一行有信息的正文里的第一句（去掉 Markdown 符号，跳过标题和占位行）；总览的世界观卡用它当设定摘要。"""
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("#"):
+            continue
+        plain = _plain(raw)
+        if _informative(plain):
+            sentence = re.match(r"[^。！？!?]*[。！？!?]?", plain).group()
+            return sentence if len(sentence) <= SUMMARY_MAX else sentence[:SUMMARY_MAX] + "…"
+    return ""
+
+
 def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
-    """世界观补完的站清单（是否做完）和各份设定有没有内容。steps 是指导文件里的 [{id, title}]。"""
+    """世界观补完的站清单（是否做完）和各份设定有没有内容、第一句摘要。steps 是指导文件里的 [{id, title, intro}]。"""
     done = set(state.world_done(root, novel_id))
     found = docs.list_docs(root, novel_id, categories)
     return {
-        "steps": [{"id": s["id"], "title": s["title"], "done": s["id"] in done} for s in steps],
+        "steps": [{**s, "done": s["id"] in done} for s in steps],
         "docs": [
             {
                 "id": d["id"],
@@ -53,6 +111,7 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
                 "name": d["name"],
                 "category": d["category"],
                 "has_content": docs.has_content(d["text"]),
+                "summary": _first_sentence(d["text"]),
             }
             for d in found
         ],
@@ -87,7 +146,7 @@ def shelf_item(root: Path, entry: dict, steps: list[dict]) -> dict:
 
 def overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str], today: date) -> dict:
     return {
-        "title": novels.get_meta(root, novel_id)["title"],
+        **novels.get_meta(root, novel_id),  # title（可为空串）和 created_at
         "next": next_step(root, novel_id, steps),
         "world": world_block(root, novel_id, steps, categories),
         "volumes": volume_list(root, novel_id),

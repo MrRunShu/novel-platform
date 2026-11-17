@@ -318,11 +318,10 @@ def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
-def test_rename_blank_title_is_invalid_and_keeps_old(tmp_path, blank):
+def test_rename_blank_title_clears_it(tmp_path, blank):
     nid = novels.create(tmp_path, "旧名")
-    with pytest.raises(InvalidInput):
-        novels.rename(tmp_path, nid, blank)
-    assert novels.get_meta(tmp_path, nid)["title"] == "旧名"
+    novels.rename(tmp_path, nid, blank)
+    assert novels.get_meta(tmp_path, nid)["title"] == ""
 
 
 def test_rename_missing_or_bad_id(tmp_path):

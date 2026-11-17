@@ -144,7 +144,7 @@ export default {
             </h1>
           </div></div>
 
-          <OutlineBlock v-if="hasOutline" :key="vol" v-model:expanded="outlineOpen" class="vol-outline" title="卷纲" :kicker="shownName"
+          <OutlineBlock v-if="hasOutline" :key="vol" v-model:expanded="outlineOpen" class="vol-outline" accent="forest" title="卷纲" :kicker="shownName"
                         :text="outline.text" :preview="outline.preview" :target="'outline:' + vol" :save="saveOutline" />
 
           <CardBoard v-if="!outlineOpen" :novel-id="id" :volume="vol" :cards="cards" :remove="removeCard" />

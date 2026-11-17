@@ -26,7 +26,7 @@ export default {
   },
   template: `
     <PageToc label="卷目录" icon="pen" title="正文创作" :to="here" active :back="back" :forward="forward">
-      <router-link v-for="r in rows" :key="r.id" class="toc__row lit" :to="r.to" :aria-current="r.id === current ? 'page' : null">
+      <router-link v-for="r in rows" :key="r.id" class="toc__row toc__row--forest lit" :to="r.to" :aria-current="r.id === current ? 'page' : null">
         <span>{{ r.name || r.no }}</span>
         <span v-if="r.name" class="toc__no">{{ r.no }}</span>
       </router-link>

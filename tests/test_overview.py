@@ -7,7 +7,10 @@ from conftest import make_service
 from novel_platform import overview
 from novel_platform.storage import changes, docs, novels, plan, refs, state
 
-STEPS = [{"id": "s1", "title": "故事核"}, {"id": "s2", "title": "角色"}]
+STEPS = [
+    {"id": "s1", "title": "故事核", "intro": "这本书讲什么"},
+    {"id": "s2", "title": "角色", "intro": "主角和对手是谁"},
+]
 
 
 def book(tmp_path):
@@ -109,25 +112,112 @@ def test_volume_list_counts_cards_finished_chapters_and_outline(tmp_path):
     plan.write_outline(tmp_path, nid, "# 卷纲\n\n内容", volume=vol2)
     plan.write_outline(tmp_path, nid, "# 只有标题", volume=vol)  # 只有标题行不算有卷纲
     assert overview.volume_list(tmp_path, nid) == [
-        {"id": vol, "name": "", "position": 1, "has_outline": False, "cards": 1, "chapters": 1},
-        {"id": vol2, "name": "风起", "position": 2, "has_outline": True, "cards": 0, "chapters": 0},
+        {
+            "id": vol,
+            "name": "",
+            "position": 1,
+            "has_outline": False,
+            "cards": 1,
+            "cards_done": 0,
+            "cards_writing": 1,
+            "chapters": 1,
+            "status": "writing",
+        },
+        {
+            "id": vol2,
+            "name": "风起",
+            "position": 2,
+            "has_outline": True,
+            "cards": 0,
+            "cards_done": 0,
+            "cards_writing": 0,
+            "chapters": 0,
+            "status": "writing",
+        },
     ]
+
+
+def test_volume_status_is_done_writing_or_empty_and_counts_cards_by_status(tmp_path):
+    _, nid = book(tmp_path)
+    v_done = plan.first_volume(tmp_path, nid)
+    v_writing = plan.create_volume(tmp_path, nid)
+    v_empty = plan.create_volume(tmp_path, nid)
+    a = card(tmp_path, nid, v_done)
+    plan.set_card_status(tmp_path, nid, a, "已完成", volume=v_done)
+    card(tmp_path, nid, v_writing)
+    b = card(tmp_path, nid, v_writing)
+    plan.set_card_status(tmp_path, nid, b, "已完成", volume=v_writing)
+    got = {v["id"]: v for v in overview.volume_list(tmp_path, nid)}
+    assert (got[v_done]["status"], got[v_done]["cards"], got[v_done]["cards_done"], got[v_done]["cards_writing"]) == (
+        "done",
+        1,
+        1,
+        0,
+    )
+    assert (
+        got[v_writing]["status"],
+        got[v_writing]["cards"],
+        got[v_writing]["cards_done"],
+        got[v_writing]["cards_writing"],
+    ) == ("writing", 2, 1, 1)
+    assert (got[v_empty]["status"], got[v_empty]["cards"], got[v_empty]["has_outline"]) == ("empty", 0, False)
+
+
+def test_volume_with_outline_but_no_cards_is_writing_not_empty(tmp_path):
+    _, nid = book(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    assert overview.volume_list(tmp_path, nid)[0]["status"] == "empty"
+    plan.write_outline(tmp_path, nid, "# 卷纲\n\n内容", volume=vol)
+    assert overview.volume_list(tmp_path, nid)[0]["status"] == "writing"
 
 
 def test_world_block_marks_done_steps_and_doc_content(tmp_path):
     svc, nid = book(tmp_path)
     state.mark_world_done(tmp_path, nid, "s2")
-    changes.apply_write(tmp_path, nid, doc_ref(svc, nid), "有内容", "user", svc.categories)
+    changes.apply_write(tmp_path, nid, doc_ref(svc, nid), "有内容的设定正文", "user", svc.categories)
     block = overview.world_block(tmp_path, nid, STEPS, svc.categories)
     assert block["steps"] == [
-        {"id": "s1", "title": "故事核", "done": False},
-        {"id": "s2", "title": "角色", "done": True},
+        {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False},
+        {"id": "s2", "title": "角色", "intro": "主角和对手是谁", "done": True},
     ]
     ids = {d["name"]: d["id"] for d in docs.list_docs(tmp_path, nid, svc.categories)}
     assert block["docs"] == [
-        {"id": ids["总纲"], "kind": "doc", "name": "总纲", "category": "故事基础", "has_content": True},
-        {"id": ids["主角卡"], "kind": "doc", "name": "主角卡", "category": "故事基础", "has_content": False},
+        {
+            "id": ids["总纲"],
+            "kind": "doc",
+            "name": "总纲",
+            "category": "故事基础",
+            "has_content": True,
+            "summary": "有内容的设定正文",
+        },
+        {
+            "id": ids["主角卡"],
+            "kind": "doc",
+            "name": "主角卡",
+            "category": "故事基础",
+            "has_content": False,
+            "summary": "",
+        },
     ]
+
+
+def test_world_block_summary_is_the_first_sentence_of_the_first_body_line(tmp_path):
+    svc, nid = book(tmp_path)
+    ref = doc_ref(svc, nid)
+    summary = lambda: overview.world_block(tmp_path, nid, STEPS, svc.categories)["docs"][0]["summary"]  # noqa: E731
+    changes.apply_write(tmp_path, nid, ref, "# 总纲\n\n题材：西幻。吐槽喜剧！\n第二行", "user", svc.categories)
+    assert summary() == "题材：西幻。"
+    changes.apply_write(tmp_path, nid, ref, "没有句号的一行\n第二行。", "user", svc.categories)
+    assert summary() == "没有句号的一行"
+
+
+def test_first_sentence_strips_markdown_and_skips_placeholders_and_headings():
+    first = overview._first_sentence
+    assert first("- **题材**：西幻冒险。后面") == "题材：西幻冒险。"
+    assert first("# 总纲\n- **书名**：（待定）\n- **主线**：少年寻找失落的王冠。") == "主线：少年寻找失落的王冠。"
+    assert first("## 标题\n[世界地图](http://x.io/a)，大陆分五块") == "世界地图，大陆分五块"
+    assert first("- **书名**：（待定）\n暂无\n短") == ""
+    assert first("句" * 70) == "句" * 60 + "…"
 
 
 def test_world_block_empty_only_for_a_book_with_no_settings_and_no_finished_step(tmp_path):
@@ -184,9 +274,9 @@ def test_overview_collects_everything_and_limits_changes(tmp_path):
     for i in range(overview.RECENT_CHANGES + 3):
         changes.apply_write(tmp_path, nid, doc_ref(svc, nid), f"第{i}版", "ai", svc.categories)
     out = overview.overview(tmp_path, nid, STEPS, svc.categories, date.today())
-    assert out["title"] == "书"
+    assert out["title"] == "书" and out["created_at"] == novels.get_meta(tmp_path, nid)["created_at"]
     assert out["next"]["primary"]["action"] == "goto"
-    assert out["world"]["steps"][0] == {"id": "s1", "title": "故事核", "done": False}
+    assert out["world"]["steps"][0] == {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False}
     assert out["volumes"][0]["id"] == vol
     assert len(out["changes"]) == overview.RECENT_CHANGES and out["changes"][0]["who"] == "ai"
     assert out["usage"] == {"today": 10, "total": 10, "by_block": {"卷纲": 10}}

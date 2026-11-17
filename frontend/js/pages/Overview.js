@@ -1,5 +1,6 @@
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import InlineName from "../components/InlineName.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import NextStepBanner from "../components/NextStepBanner.js";
 import WorldCard from "../components/WorldCard.js";
@@ -8,9 +9,11 @@ import UsageCard from "../components/UsageCard.js";
 import SoonCard from "../components/SoonCard.js";
 import { api, errorText } from "../api.js";
 import { latestOnly } from "../latest.js";
+import { relativeTime } from "../format.js";
+import { renameNovel, bookTitle, isUntitled } from "../stores/novel.js";
 
 export default {
-  components: { ErrorNotice, NextStepBanner, WorldCard, VolumeShelf, UsageCard, SoonCard },
+  components: { InlineName, ErrorNotice, NextStepBanner, WorldCard, VolumeShelf, UsageCard, SoonCard },
   setup() {
     const route = useRoute();
     const data = ref(null);
@@ -46,13 +49,32 @@ export default {
     // 侧栏换书时本页不会重建，得自己重新拉
     watch(() => route.params.id, () => { data.value = null; load(); }, { immediate: true });
 
-    return { data, error, adding, load, addVolume };
+    // 右上"昨天 21:40 停在 …"；没记过位置就不显示
+    const lastAt = computed(() => {
+      const p = data.value?.last_position;
+      return p ? [relativeTime(p.time), p.label && "停在 " + p.label].filter(Boolean).join(" ") : "";
+    });
+
+    const shownTitle = computed(() => (data.value ? bookTitle(data.value) : ""));
+
+    // 空串是合法的书名（回到未命名）；保存后侧栏和路径栏随书列表刷新
+    async function rename(title) {
+      await renameNovel(route.params.id, title);
+      data.value.title = title;
+    }
+
+    return { data, error, adding, load, addVolume, lastAt, shownTitle, isUntitled, rename };
   },
   template: `
     <div class="page page--tight">
-      <div class="page__head">
-        <span class="page__crumb">总览</span>
-        <h1 v-if="data" class="page__title">{{ data.title }}</h1>
+      <div class="ov-head">
+        <div class="page__head">
+          <span class="page__crumb">总览</span>
+          <h1 v-if="data" class="page__title" :class="{ untitled: isUntitled(data) }" :title="shownTitle">
+            <InlineName dbl :value="data.title" label="书名" placeholder="给这本书起个名" :save="rename">{{ shownTitle }}</InlineName>
+          </h1>
+        </div>
+        <span v-if="lastAt" class="ov-head__last" :title="lastAt">{{ lastAt }}</span>
       </div>
 
       <ErrorNotice v-if="error" :text="error" @retry="load" />

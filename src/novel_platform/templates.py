@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from pydantic import BaseModel, ValidationError, model_validator
+from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import changes, docs, refs
@@ -17,6 +17,8 @@ _TEMPLATES_FILE = Path(__file__).parent / "prompts" / "templates.json"
 _CATEGORY = "category"  # 其模块的子模板就是"没单独指定的类别"里能建的节点模板
 _FACTION = "faction"
 _DOC = "doc"
+ACCENTS = ("forest", "camel", "graphite")  # 纲块点缀色：森绿、米驼、石墨绿；显示名由前端映射
+_DEFAULT_ACCENT = "graphite"
 
 
 class Module(BaseModel):
@@ -32,6 +34,14 @@ class Template(BaseModel):
     parent: list[str]
     modules: list[Module]
     required: list[str]
+    accent: str = _DEFAULT_ACCENT  # 这种节点的纲块点缀色；多个模板可共用同一个
+
+    @field_validator("accent")
+    @classmethod
+    def _known_accent(cls, v: str) -> str:
+        if v not in ACCENTS:
+            raise ValueError(f"accent 只能是 {' / '.join(ACCENTS)}：{v!r}")
+        return v
 
 
 class TemplateTable(BaseModel):

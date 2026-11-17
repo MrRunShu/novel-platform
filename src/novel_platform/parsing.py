@@ -15,6 +15,7 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
+    StrictStr,
     StringConstraints,
     ValidationError,
     field_validator,
@@ -121,6 +122,7 @@ class QuestionSet(BaseModel):
 class Step(QuestionSet):
     id: NonEmptyStr
     title: NonEmptyStr
+    intro: NonEmptyStr  # 总览的世界观卡每站下面那一行说明
     docs: Annotated[list[str], Field(min_length=1)]
 
 
@@ -290,6 +292,39 @@ def parse_plan_guide(text: str) -> dict:
     except ValidationError as exc:
         raise InvalidInput(f"规划指导文件：{describe_errors(exc)}") from exc
     return guide.model_dump()
+
+
+BOOK_NAME_COUNT = 3
+_BOOK_NAME_LEN = (4, 16)  # 与 prompts/book_name.md 的"每个 4 到 16 个字"一致
+
+
+def _check_book_name(name: str) -> str:
+    name = name.strip()
+    if not _BOOK_NAME_LEN[0] <= len(name) <= _BOOK_NAME_LEN[1]:
+        raise ValueError(f"书名要 {_BOOK_NAME_LEN[0]} 到 {_BOOK_NAME_LEN[1]} 个字：{name!r}")
+    # 只许文字、数字和空格：isalnum 对汉字、字母、数字为真，对中英文标点、书名号、引号、符号都为假
+    if not all(c.isalnum() or c == " " for c in name):
+        raise ValueError(f"书名里不能有标点或符号：{name!r}")
+    return name
+
+
+class BookNames(BaseModel):
+    names: list[StrictStr]
+
+    @field_validator("names")
+    @classmethod
+    def _check_names(cls, names: list[str]) -> list[str]:
+        if len(names) != BOOK_NAME_COUNT:
+            raise ValueError(f"要恰好 {BOOK_NAME_COUNT} 个书名，收到 {len(names)} 个")
+        names = [_check_book_name(n) for n in names]
+        if len({n.casefold() for n in names}) != len(names):
+            raise ValueError("书名之间不能重复")
+        return names
+
+
+def parse_book_names(reply: str) -> list[str]:
+    """书名候选：{"names": [3 个书名]} -> 书名列表。不合格抛 AgentOutputError。"""
+    return _validate(BookNames, extract_json(reply), "书名候选").names
 
 
 def parse_outline(reply: str) -> dict:

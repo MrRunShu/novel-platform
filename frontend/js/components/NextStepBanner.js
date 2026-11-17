@@ -25,7 +25,7 @@ export default {
     <section class="next" aria-label="下一步">
       <div class="next__text">
         <span class="next__tag">● 下一步</span>
-        <span class="next__title">{{ next.text }}</span>
+        <span class="next__title" :title="next.text">{{ next.text }}</span>
       </div>
       <button v-if="route" type="button" class="btn btn--lg" @click="go">{{ next.primary.label }}</button>
     </section>`,

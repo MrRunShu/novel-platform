@@ -48,6 +48,11 @@ def test_plan_input_outline_target_omits_outline_and_cards_sections():
     assert "## 作品：测试小说" in text
 
 
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_plan_input_without_title_omits_the_work_line(blank):
+    assert "## 作品" not in _plan(title=blank)
+
+
 def test_plan_input_card_target_with_outline_and_cards():
     cards = [
         {"id": "c1", "position": "开头", "title": "第一张标题", "body": "第一张正文"},

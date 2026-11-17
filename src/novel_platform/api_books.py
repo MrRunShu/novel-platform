@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api")
 
 
 class TitleIn(BaseModel):
-    title: NonBlank
+    title: str = ""  # 书名只是显示名，可为空、可重复；strip 在 storage 里做
 
 
 class BodyIn(BaseModel):
@@ -80,6 +80,12 @@ def get_novel(novel_id: str, svc: Svc):
 def rename_novel(novel_id: str, body: TitleIn, svc: Svc):
     novels.rename(svc.root, novel_id, body.title)
     return {"ok": True}
+
+
+@router.post("/novels/{novel_id}/name-suggestions")
+def suggest_names(novel_id: str, svc: Svc):
+    """书名候选，可能是空列表（没有设定、或模型没给出合格的）。"""
+    return {"names": svc.suggest_book_names(novel_id)}
 
 
 @router.delete("/novels/{novel_id}")

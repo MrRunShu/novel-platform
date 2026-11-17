@@ -7,7 +7,7 @@ import WriteIdea from "./WriteIdea.js";
 export default {
   components: { WriteIdea },
   props: {
-    mode: { type: String, required: true }, // preparing | writing | done | partial
+    mode: { type: String, required: true }, // preparing | writing | done | partial | locked（卡已完成：只能删章）
     words: { type: Number, default: 0 },
     target: { type: Number, default: null },
     canNext: Boolean, // 这是最后一章，下一章可以接着写

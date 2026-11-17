@@ -32,11 +32,11 @@ export default {
   },
   template: `
     <PageToc label="故事卡目录" icon="card" title="故事卡" :to="cardTo || back" active :back="back">
-      <router-link v-if="card" class="toc__row toc__row--card lit" :to="cardTo" :aria-current="onCard ? 'page' : null" @click="$emit('open-card')">
+      <router-link v-if="card" class="toc__row toc__row--card toc__row--forest lit":to="cardTo" :aria-current="onCard ? 'page' : null" @click="$emit('open-card')">
         <span class="toc__dot"></span><span>{{ card.title }}</span>
       </router-link>
-      <span v-else class="toc__row toc__row--card" aria-current="page"><span class="toc__dot"></span><span>新故事卡</span></span>
-      <router-link v-for="r in rows" :key="r.id ?? 'new'" class="toc__row lit" :to="r.to" :aria-current="!onCard && r.id === current ? 'page' : null">
+      <span v-else class="toc__row toc__row--card toc__row--forest"aria-current="page"><span class="toc__dot"></span><span>新故事卡</span></span>
+      <router-link v-for="r in rows" :key="r.id ?? 'new'" class="toc__row toc__row--forest lit" :to="r.to" :aria-current="!onCard && r.id === current ? 'page' : null">
         <span class="toc__dot" :class="{ 'toc__dot--live': r.hint === 'writing' || r.hint === 'prepare' }"></span>
         <span>{{ r.label }}</span>
         <span v-if="r.hintText" class="toc__hint" :class="{ 'toc__hint--idle': r.hint === 'partial' }">{{ r.hintText }}</span>

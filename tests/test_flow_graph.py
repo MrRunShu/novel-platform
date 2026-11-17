@@ -39,6 +39,7 @@ CAST_GUIDE = parse_guide(
                 {
                     "id": "s1",
                     "title": "故事核",
+                    "intro": "这本书讲什么",
                     "docs": ["总纲"],
                     "questions": [_question("idea", "想法")],
                     "required": [],
@@ -46,6 +47,7 @@ CAST_GUIDE = parse_guide(
                 {
                     "id": "cast",
                     "title": "角色",
+                    "intro": "主角和对手是谁",
                     "docs": ["主角派系", "敌对派系"],
                     "questions": [_question("idea", "角色")],
                     "required": ["idea"],

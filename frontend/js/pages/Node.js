@@ -67,6 +67,13 @@ export default {
     const factionCategory = computed(
       () => Object.entries(templates.value?.category_children ?? {}).find(([, t]) => t === "faction")?.[0] ?? "",
     );
+    // 设定、派系介绍的点缀色取自它所在类别能建的模板（规则同后端 category_child）；没写 accent 的模板后端已补成石墨绿
+    function accentOf(category) {
+      const t = templates.value;
+      if (!t) return "graphite";
+      const child = t.category_children[category] ?? t.templates.find((x) => x.id === "category")?.modules[0]?.child_template;
+      return t.templates.find((x) => x.id === child)?.accent ?? "graphite";
+    }
     // ---- 当前页要的数据 ----
     const doc = computed(() => {
       const { kind, id: objId } = node.value;
@@ -201,7 +208,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      docs, steps, autoStart, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, groups,
+      docs, steps, autoStart, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY,
     };
@@ -228,7 +235,9 @@ export default {
           <div class="doc-head"><div class="doc-head__text">
             <span class="doc-head__kicker">世界观</span><h1 class="doc-head__title">世界观设定</h1>
           </div></div>
-          <ItemList v-for="g in groups" :key="g.name" :title="g.name" :items="g.items" />
+          <div class="items-stack">
+            <ItemList v-for="g in groups" :key="g.name" :title="g.name" :items="g.items" />
+          </div>
         </template>
 
         <template v-else-if="node.kind === 'category'">
@@ -244,7 +253,7 @@ export default {
         </template>
 
         <template v-else-if="node.kind === 'doc'">
-          <OutlineBlock :key="route.params.ref" expanded :collapse-to="worldPath" :title="doc.name" :kicker="doc.category" :text="doc.text"
+          <OutlineBlock :key="route.params.ref" expanded :collapse-to="worldPath" :accent="accentOf(doc.category)" :title="doc.name" :kicker="doc.category" :text="doc.text"
                         :target="objectRef('doc', doc.id)" :save="saveDoc" />
         </template>
 
@@ -252,7 +261,7 @@ export default {
           <div v-if="!introOpen" class="doc-head"><div class="doc-head__text">
             <span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title">{{ doc.name }}</h1>
           </div></div>
-          <OutlineBlock :key="route.params.ref" v-model:expanded="introOpen" title="派系介绍" :kicker="doc.name"
+          <OutlineBlock :key="route.params.ref" v-model:expanded="introOpen" :accent="accentOf(doc.category)" title="派系介绍" :kicker="doc.name"
                         :text="intro" :target="objectRef('faction', doc.id)" :save="saveIntro" />
           <ItemList v-if="!introOpen" title="人物" :items="peopleItems" :empty-text="PERSON_EMPTY" add-label="＋ 新增人物"
                     :adding="addingPerson" :on-add="() => (addingPerson = true)">

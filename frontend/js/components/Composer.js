@@ -20,6 +20,7 @@ export default {
     locked: Boolean,
     waiting: Boolean, // 等流程的回复：locked 的另一种原因，输入框提示不一样
     allowEmpty: Boolean, // "AI 带我走"在问"有什么想跟我说的吗"：空着发送也行
+    flowing: Boolean, // 补完流程待答或进行中：平时的提示词改成"想到什么，直接说"
     restDisabled: Boolean, // 没有进行中的流程可以交给 AI 定时，"剩下的你来定"不可点
   },
   emits: ["send", "stop", "handover"],
@@ -36,7 +37,8 @@ export default {
       if (props.waiting) return "AI 正在写，请稍候…";
       if (props.locked) return "先回答上面的卡，跳过也行";
       if (props.allowEmpty) return "说一句想法；没有就直接发送";
-      return chat.quote ? "想怎么改这一段？直接说" : "想改什么、想聊什么，直接说";
+      if (chat.quote) return "想怎么改这一段？直接说";
+      return props.flowing ? "想到什么，直接说" : "想改什么、想聊什么，直接说";
     });
     const modelLabel = computed(
       () => chat.model.options.find((o) => o.id === chat.model.current?.provider)?.label ?? chat.model.current?.provider ?? "选择模型",
@@ -87,7 +89,7 @@ export default {
           <button type="button" class="composer__x" aria-label="去掉引用" @click="setQuote(null)">×</button>
         </div>
         <div v-if="modifier && modifierOn" class="composer__chip-row">
-          <span class="composer__chip">{{ modifier.label }}<button type="button" class="composer__x" aria-label="去掉这个标签" @click="modifierOn = false">×</button></span>
+          <span class="composer__chip"><span class="composer__chip-text" :title="modifier.label">{{ modifier.label }}</span><button type="button" class="composer__x" aria-label="去掉这个标签" @click="modifierOn = false">×</button></span>
         </div>
         <label for="chat-in" class="sr-only">对 AI 说</label>
         <textarea id="chat-in" ref="input" v-model="text" v-auto-grow class="composer__input" rows="1" :placeholder="placeholder" :maxlength="INPUT_MAX"

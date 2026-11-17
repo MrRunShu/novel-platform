@@ -63,13 +63,6 @@ def test_removed_routes_are_gone(tmp_path):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405)
 
 
-@pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
-def test_blank_required_text_is_422(tmp_path, blank):
-    client = make_client(tmp_path)
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    assert client.post("/api/novels", json={"title": blank}).status_code == 422
-
-
 # ---- 流程：flows/start、pending、reply（conftest 的 GUIDE：一站 s1 写总纲，问题 genre）----
 
 DONE = '{"done": true, "card": null, "suggestions": []}'
@@ -232,12 +225,23 @@ def test_rename_novel_over_http(tmp_path):
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
-def test_rename_blank_is_422_and_keeps_title(tmp_path, blank):
+def test_rename_blank_clears_the_title(tmp_path, blank):
     client = make_client(tmp_path)
     nid = client.post("/api/novels", json={"title": "旧名"}).json()["novel_id"]
-    assert client.put(f"/api/novels/{nid}", json={"title": blank}).status_code == 422
-    assert client.put(f"/api/novels/{nid}", json={}).status_code == 422
-    assert client.get(f"/api/novels/{nid}").json()["title"] == "旧名"
+    assert client.put(f"/api/novels/{nid}", json={"title": blank}).status_code == 200
+    got = client.get(f"/api/novels/{nid}").json()
+    assert got["title"] == "" and got["created_at"]
+
+
+@pytest.mark.parametrize("body", [{}, {"title": ""}, {"title": "  "}])
+def test_create_novel_without_title_and_duplicate_titles(tmp_path, body):
+    client = make_client(tmp_path)
+    ids = [client.post("/api/novels", json=body).json()["novel_id"] for _ in range(2)]
+    assert len(set(ids)) == 2
+    assert [n["title"] for n in client.get("/api/novels").json()] == ["", ""]
+    assert client.get(f"/api/novels/{ids[0]}/overview").json()["title"] == ""
+    a, b = (client.post("/api/novels", json={"title": "同名"}).json()["novel_id"] for _ in range(2))
+    assert a != b
 
 
 def test_rename_and_delete_missing_or_bad_id(tmp_path):
@@ -415,18 +419,26 @@ def test_overview_has_every_field(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client, "总览书")
     out = client.get(f"/api/novels/{nid}/overview").json()
-    assert set(out) == {"title", "next", "world", "volumes", "changes", "usage", "last_position"}
+    assert set(out) == {"title", "created_at", "next", "world", "volumes", "changes", "usage", "last_position"}
     assert out["title"] == "总览书"
     assert out["next"]["primary"]["action"] == "goto" and "故事核" in out["next"]["text"]
-    assert out["world"]["steps"] == [{"id": "s1", "title": "故事核", "done": False}]
+    assert out["world"]["steps"] == [{"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False}]
     assert out["world"]["docs"] == [
-        {"id": doc_id(client, nid), "kind": "doc", "name": "总纲", "category": "故事基础", "has_content": False},
+        {
+            "id": doc_id(client, nid),
+            "kind": "doc",
+            "name": "总纲",
+            "category": "故事基础",
+            "has_content": False,
+            "summary": "",
+        },
         {
             "id": doc_id(client, nid, "主角卡"),
             "kind": "doc",
             "name": "主角卡",
             "category": "故事基础",
             "has_content": False,
+            "summary": "",
         },
     ]
     assert out["volumes"] == [
@@ -436,7 +448,10 @@ def test_overview_has_every_field(tmp_path):
             "position": 1,
             "has_outline": False,
             "cards": 0,
+            "cards_done": 0,
+            "cards_writing": 0,
             "chapters": 0,
+            "status": "empty",
         }
     ]
     assert out["changes"] == []
@@ -734,7 +749,8 @@ def test_volumes_create_list_and_rename(tmp_path):
     assert client.put(f"{base}/{second}", json={"name": " 风起 "}).json() == {"ok": True}
     vols = client.get(base).json()
     assert [(v["id"], v["name"], v["position"]) for v in vols] == [(first, "", 1), (second, "风起", 2)]
-    assert all(set(v) == {"id", "name", "position", "has_outline", "cards", "chapters"} for v in vols)
+    fields = {"id", "name", "position", "has_outline", "cards", "cards_done", "cards_writing", "chapters", "status"}
+    assert all(set(v) == fields for v in vols)
     assert client.put(f"{base}/{second}", json={"name": ""}).json() == {"ok": True}  # 空串清除卷名
     assert client.get(base).json()[1]["name"] == ""
 
@@ -1229,6 +1245,7 @@ def test_templates_route(tmp_path):
     body = make_client(tmp_path).get("/api/templates").json()
     assert {t["id"] for t in body["templates"]} >= {"world", "category", "faction", "doc", "person", "volume", "card"}
     assert body["category_children"]["角色设计"] == "faction"
+    assert {t["accent"] for t in body["templates"]} == {"graphite"}
 
 
 def test_old_plan_routes_are_gone(tmp_path):

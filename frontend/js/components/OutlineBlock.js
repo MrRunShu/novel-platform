@@ -21,6 +21,7 @@ export default {
     target: { type: String, required: true }, // 引用时带给聊天的 ref
     save: { type: Function, required: true }, // (text) => Promise
     expanded: { type: Boolean, default: false },
+    accent: { type: String, default: "graphite" }, // 点缀色：forest | camel | graphite，对应 .block--<accent>
     collapseTo: { type: String, default: "" }, // 这一页本身就是整页展开态：点"收起"回到这个路由，而不是折成预览
   },
   emits: ["update:expanded"],
@@ -89,7 +90,7 @@ export default {
     return { open, editing, draft, busy, error, html, previewHtml, hasText, hasPreview, previewEl, cut, setOpen, quote, startEdit, doSave };
   },
   template: `
-    <section v-if="!open" class="block block--preview lit" tabindex="0" :aria-label="title + '，双击或按 Enter 展开'"
+    <section v-if="!open" class="block block--preview lit" :class="'block--' + accent" tabindex="0" :aria-label="title + '，双击或按 Enter 展开'"
              @dblclick="setOpen(true)" @keydown.enter.self="setOpen(true)">
       <div class="block__bar">
         <span class="block__label">{{ title }}<template v-if="note">　{{ note }}</template>　· 双击展开</span>

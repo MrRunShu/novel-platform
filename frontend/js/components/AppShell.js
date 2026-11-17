@@ -1,8 +1,9 @@
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import Icon from "./Icon.js";
+import { worldRoute } from "../nodes.js";
 import { readStored, writeStored } from "../storage.js";
-import { novels, loadNovels } from "../stores/novel.js";
+import { novels, loadNovels, createBlankNovel, newBook, bookTitle, isUntitled } from "../stores/novel.js";
 
 const STORAGE_KEY = "novel-platform.nav-open";
 
@@ -21,16 +22,15 @@ export default {
     const atShelf = computed(() => route.path === "/");
     const bookHref = (id) => `#/n/${encodeURIComponent(id)}`;
 
-    // 新建在书架页的"新建一本"卡里做：先回书架，再把焦点给书名框
+    // 失败时回书架：错误提示在"新建一本"卡里
     async function startNew() {
-      await router.push("/");
-      await nextTick();
-      const input = document.getElementById("new-title");
-      input?.scrollIntoView({ block: "center" });
-      input?.focus();
+      const id = await createBlankNovel();
+      await router.push(id ? worldRoute(id) : "/");
     }
 
-    return { open, toggle, novels, atShelf, bookHref, route, startNew };
+    const items = computed(() => novels.list.map((b) => ({ id: b.novel_id, name: bookTitle(b, novels.list), untitled: isUntitled(b) })));
+
+    return { open, toggle, items, newBook, atShelf, bookHref, route, startNew };
   },
   template: `
     <div class="shell">
@@ -50,12 +50,12 @@ export default {
         <template v-if="open">
           <div class="nav__divider"></div>
           <span class="nav__head">我的小说</span>
-          <a v-for="b in novels.list" :key="b.novel_id" class="nav__item" :href="bookHref(b.novel_id)" :title="b.title"
-             :aria-current="route.params.id === b.novel_id ? 'page' : 'false'">
+          <a v-for="b in items" :key="b.id" class="nav__item" :href="bookHref(b.id)" :title="b.name"
+             :aria-current="route.params.id === b.id ? 'page' : 'false'">
             <Icon name="book" :size="22" :stroke="1.8" />
-            <span class="nav__label">{{ b.title }}</span>
+            <span class="nav__label" :class="{ untitled: b.untitled }">{{ b.name }}</span>
           </a>
-          <a class="nav__item" href="#/" title="新建小说" @click.prevent="startNew">
+          <a class="nav__item" href="#/" title="新建小说" :aria-disabled="newBook.busy" @click.prevent="startNew">
             <Icon name="plus" :size="22" :stroke="1.8" />
             <span class="nav__label">新建小说</span>
           </a>

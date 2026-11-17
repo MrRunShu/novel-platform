@@ -2,10 +2,12 @@ import { computed, ref, watch } from "vue";
 import Icon from "./Icon.js";
 import { formatNumber, volumeLabel, volumeTitle } from "../format.js";
 
-const MAX_DOTS = 12; // 故事卡再多，圆点排不下，只画到这个数
-const spineHeight = (v) => 64 + v.chapters * 2; // 画布：64 + 章数 × 2，章越多书脊越高
+const spineHeight = (v) => (v.status === "empty" ? 104 : 104 + Math.round(v.chapters * 1.1)); // 画布：104 + 章数 × 1.1，没开始的卷固定最矮
+const SLOTS = 7; // 卷少时书架上凑到约这么多个槽位（卷 + 虚线空位）
+const STATUS_TEXT = { done: "已写完", writing: "正在写", empty: "还没开始" };
+const ghostStyle = (g) => ({ height: 92 + ((g * 23) % 40) + "px", opacity: 1 - g * 0.12 });
 
-// 书脊书架：每卷一根书脊，点一下抽出来，下面显示这一卷的概况
+// 书脊书架：每卷一根书脊，点一下抽出来，下面显示这一卷的概况；最后一根"＋"虚线书脊是新增一卷
 export default {
   components: { Icon },
   props: {
@@ -30,27 +32,41 @@ export default {
         no: volumeLabel(v.position),
         shown: volumeTitle(v),
         label: `${volumeLabel(v.position)}${v.name ? " " + v.name : ""}，${v.chapters} 章`,
-        style: { height: spineHeight(v) + "px" },
+        style: { height: spineHeight(v) + "px", animationDelay: i * 40 + "ms" },
       })),
     );
+    const ghosts = computed(() => Array.from({ length: Math.max(0, SLOTS - props.volumes.length) }, (_, g) => ghostStyle(g)));
     const current = computed(() => items.value[sel.value]);
     const totalChapters = computed(() => props.volumes.reduce((n, v) => n + v.chapters, 0));
     const caption = computed(() => (current.value.name ? `${current.value.no} · ${current.value.name}` : current.value.no));
-    const dots = computed(() => Math.min(current.value.cards, MAX_DOTS));
+    const meta = computed(() => {
+      const v = current.value;
+      const total = `共 ${items.value.length} 卷 · 已写 ${formatNumber(totalChapters.value)} 章`;
+      return [`卷纲 ${v.has_outline ? "已立" : "未立"}`, STATUS_TEXT[v.status], total].join(" · ");
+    });
+    const cardsText = computed(() => {
+      const v = current.value;
+      if (!v.cards) return "还没有故事卡";
+      return v.cards_writing ? `故事卡 ${v.cards} · ${v.cards_done} 完成 · ${v.cards_writing} 施工中` : `故事卡 ${v.cards} · 全部完成`;
+    });
+    // 进度条一张卡一段：先是完成的，后面是施工中的
+    const segments = computed(() => [
+      ...Array.from({ length: current.value.cards_done }, () => "done"),
+      ...Array.from({ length: current.value.cards_writing }, () => "writing"),
+    ]);
     const href = computed(() => `#/n/${encodeURIComponent(props.novelId)}/volume/${encodeURIComponent(current.value.id)}`);
     const step = (d) => (sel.value = Math.max(0, Math.min(last.value, sel.value + d)));
 
-    return { items, sel, last, current, totalChapters, caption, dots, href, step, formatNumber };
+    return { items, ghosts, sel, last, current, caption, meta, cardsText, segments, href, step, formatNumber };
   },
   template: `
     <section class="writing" aria-label="写作">
       <div class="writing__head">
         <div class="panel-head__text">
           <span class="panel-head__sub">写作</span>
-          <span class="writing__caption">{{ caption }}</span>
+          <span class="writing__caption" :title="caption">{{ caption }}</span>
         </div>
         <div class="writing__tools">
-          <button type="button" class="pill-btn" :disabled="adding" @click="$emit('add')">＋ 新增一卷</button>
           <button type="button" class="round-btn" aria-label="上一卷" :disabled="sel === 0" @click="step(-1)"><Icon name="prev" :size="20" /></button>
           <button type="button" class="round-btn" aria-label="下一卷" :disabled="sel === last" @click="step(1)"><Icon name="next" :size="20" /></button>
         </div>
@@ -58,38 +74,37 @@ export default {
 
       <div class="niche">
         <div class="spines" role="group" aria-label="全部卷">
-          <button v-for="v in items" :key="v.id" type="button" class="spine" :class="{ 'spine--current': v.i === last }"
+          <button v-for="v in items" :key="v.id" type="button" class="spine" :class="'spine--' + v.status"
                   :style="v.style" :aria-label="v.label" :title="v.label" :aria-pressed="v.i === sel" @click="sel = v.i">
             <span class="spine__name" :class="{ 'spine__name--no': !v.name }">{{ v.shown }}</span>
           </button>
+          <button type="button" class="spine-add" aria-label="新增一卷" title="新增一卷" :disabled="adding" @click="$emit('add')">＋</button>
+          <span v-for="(g, n) in ghosts" :key="n" class="spine-ghost" :style="g" aria-hidden="true"></span>
         </div>
         <div class="niche__board" aria-hidden="true"></div>
       </div>
 
-      <div class="pulled">
+      <div class="pulled" :class="'pulled--in' + (sel % 2)">
         <div class="pulled__top">
           <div class="pulled__main">
-            <div class="pulled__title">
-              <span class="pulled__swatch" :class="{ 'pulled__swatch--current': sel === last }" aria-hidden="true"></span>
-              <span class="pulled__name">{{ current.shown }}</span>
+            <span class="pulled__bar" :class="'pulled__bar--' + current.status" aria-hidden="true"></span>
+            <div class="pulled__text">
               <span v-if="current.name" class="pulled__no">{{ current.no }}</span>
-            </div>
-            <div class="pulled__tags">
-              <span class="tag">卷纲 {{ current.has_outline ? '已立' : '未立' }}</span>
-              <span class="tag tag--plain">共 {{ items.length }} 卷 · 已写 {{ formatNumber(totalChapters) }} 章</span>
+              <span class="pulled__name" :title="current.shown">{{ current.shown }}</span>
+              <span class="pulled__meta">{{ meta }}</span>
             </div>
           </div>
-          <a class="go-btn" :href="href" aria-label="进入这一卷"><Icon name="arrow" /></a>
+          <div class="pulled__side">
+            <div class="pulled__chapters">
+              <span class="num pulled__chapters-num">{{ formatNumber(current.chapters) }}</span>
+              <span class="pulled__chapters-unit">章</span>
+            </div>
+            <a class="go-btn" :href="href" aria-label="进入这一卷"><Icon name="arrow" /></a>
+          </div>
         </div>
         <div class="pulled__bottom">
-          <div class="pulled__cards">
-            <div class="dots" aria-hidden="true"><span v-for="n in dots" :key="n" class="dots__dot"></span></div>
-            <span class="pulled__hint">{{ current.cards ? '故事卡 ' + current.cards : '还没有故事卡' }}</span>
-          </div>
-          <div class="pulled__chapters">
-            <span class="num pulled__chapters-num">{{ formatNumber(current.chapters) }}</span>
-            <span class="pulled__chapters-unit">章</span>
-          </div>
+          <div class="progress" aria-hidden="true"><span v-for="(s, n) in segments" :key="n" class="progress__seg" :class="'progress__seg--' + s"></span></div>
+          <span class="pulled__hint">{{ cardsText }}</span>
         </div>
       </div>
     </section>`,

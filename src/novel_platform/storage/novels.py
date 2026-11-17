@@ -76,16 +76,13 @@ def create(root: Path, title: str) -> str:
     novel_id = uuid.uuid4().hex
     _dir(root, novel_id).mkdir()
     with db.session(root, novel_id) as s:  # 第一次打开就建出 book.db
-        s.add(Book(id=novel_id, title=title, created=now()))
+        s.add(Book(id=novel_id, title=title.strip(), created=now()))
     return novel_id
 
 
 def rename(root: Path, novel_id: str, title: str) -> None:
-    title = title.strip()
-    if not title:
-        raise InvalidInput("书名不能为空")
     with session(root, novel_id) as s:
-        get_book(s, novel_id).title = title
+        get_book(s, novel_id).title = title.strip()
 
 
 def delete(root: Path, novel_id: str) -> None:

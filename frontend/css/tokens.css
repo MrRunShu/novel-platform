@@ -25,7 +25,41 @@
   --faint: #9A978E;            /* 未完成项 */
   --faint-green: #8A988F;      /* 卷号小字 */
   --badge-bg: #E3EAE1;         /* "以后"徽标底 */
-  --spine-lift: 0 10px 18px rgba(31, 42, 36, 0.22), 0 0 0 3px var(--ring);  /* 抽出来的书脊 */
+
+  /* 总览写作卡（画布 Overview2 v144 内联出现的值） */
+  --niche-bg: linear-gradient(180deg, #ECEBE4 0%, #F4F3EE 40%, #F5F4F0 100%);  /* 书架壁龛 */
+  --niche-inset: inset 0 10px 16px -10px rgba(31, 42, 36, 0.16);
+  --board-bg: linear-gradient(180deg, #D6DED8 0%, #BFCBC2 100%);  /* 底板 */
+  --board-hi: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --spine-done: linear-gradient(180deg, #BBD3C2, #A3C2AE);   /* 已写完 */
+  --spine-writing: linear-gradient(180deg, #3B6E52, #2A5440); /* 正在写 */
+  --spine-done-on: linear-gradient(180deg, #6F9F82, #4F8467);   /* 选中：各自色相更深一档 */
+  --spine-writing-on: linear-gradient(180deg, #2A5440, #1B3D2D);
+  --spine-empty-on-line: #2F5D43;
+  --spine-empty-on-bg: #E3EEE5;
+  --spine-bands: linear-gradient(to bottom, transparent 0 14px, rgba(255, 255, 255, 0.3) 14px 16px, transparent 16px calc(100% - 16px), rgba(255, 255, 255, 0.3) calc(100% - 16px) calc(100% - 14px), transparent calc(100% - 14px));  /* 上下装订带 */
+  --spine-edge: inset 2px 0 0 rgba(255, 255, 255, 0.22), inset -2px 0 0 rgba(31, 42, 36, 0.08);  /* 侧边明暗 */
+  --spine-foot: 0 5px 6px -4px rgba(31, 42, 36, 0.3);          /* 脚下投影 */
+  --spine-lift: 0 12px 18px rgba(31, 42, 36, 0.25), 0 0 0 3px var(--ring);  /* 抽出来的书脊 */
+  --spine-dash: #9DB8A5;       /* 没开始的虚线书脊、"＋" */
+  --spine-plus: #6E8F7B;
+  --ghost-dash: #C4D0C7;       /* 空位 */
+  --plus-hover: rgba(191, 220, 200, 0.45);
+  --bar-track: #EFEDE6;        /* 卷进度条槽 */
+
+  /* 总览世界观卡（画布 Overview2 内联出现的颜色） */
+  --glow-a: rgba(191, 220, 200, 0.38);   /* 光晕 g1 */
+  --glow-b: rgba(214, 230, 221, 0.5);    /* 光晕 g2 */
+  --dot-off: #D9E3DC;          /* 翻页进度点（未到） */
+  --line-later: #E3E1D9;       /* 时间线：未完成站之间的线 */
+  --line-done: #CFE0D4;        /* 聊天里补完记录：已完成段的线 */
+  --step-no: #A5ADA6;          /* 站号淡灰 */
+  --honey-v: linear-gradient(180deg, #F6DE6E, #E7C443);  /* "交给 AI 了"那一站的圆点 */
+  --dot-skip: #C9D3CB;         /* 细行里没回答、点了次按钮的空心圆点描边 */
+  --trail-hover: rgba(31, 42, 36, 0.05);
+  --row-hover: #F3F6F2;        /* 时间线一行悬停底 */
+  --word-hover: #1F3D2C;       /* 设定名/台词悬停 */
+  --quote-s: #7F9C8B;          /* 台词小档 */
 
   /* 设计系统补全 */
   --tray-2: #F7F6F2;           /* 普通回复、问题卡 */
@@ -48,7 +82,6 @@
 
   /* 世界观页（节点页）内联出现的颜色 */
   --block: #F6F5F1;            /* 纲块预览底 */
-  --label-gray: #8A8F88;       /* 纲块左上小标题 */
   --soft-btn: rgba(31, 42, 36, 0.07);  /* 灰色胶囊按钮、标签底 */
   --md-ink: #26302B;           /* Markdown 正文字色 */
   --dashed-green: #A9C2AF;     /* "＋ 新增" 的虚线 */
@@ -90,22 +123,35 @@
   --hit: 44px;                 /* 最小点击区 */
   --ease: .12s;
 
-  /* 内容大卡里的字号和密度（整卷页、故事卡页、世界观节点页共用）。
-     画布的设计值在整体缩放后显得臃肿，这里取更紧凑的一档；总览、书架、聊天面板不用这些变量。
-     正文和展开页的阅读样式（.md 18px/行高 2）是设计系统规定的，不在其内。 */
-  --fs-title: 28px;            /* 页面标题、章标题、纲块展开页标题 */
-  --fs-preview: 18px;          /* 纲块预览的宋体 */
-  --lh-preview: 1.9;
+  /* 字号层级表（设计系统"字号层级表"）：所有页面共用，一种东西一个字号。px 是基准值，整体缩放由 uiScale 的 zoom 负责。
+     总览、书架、侧栏、聊天面板等不在表内的 UI 文字不用这些变量。 */
+  --fs-title: 24px;            /* 页面标题、章标题、纲块展开页标题 */
+  --lh-title: 1.3;
+  --fs-h2: 17px;               /* 展开页里的二级标题（加粗，深绿，下面一根细线） */
+  --lh-h2: 1.4;
+  --fs-body: 16px;             /* 正文：展开页、Markdown 渲染、章正文、人物描述 */
+  --lh-body: 1.85;
+  --fs-preview: 15px;          /* 预览：纲块、派系介绍、故事卡纲 */
+  --lh-preview: 1.75;
+  --fs-row: 15px;              /* 列表行标题：卡行、人物行、章行 */
+  --lh-row: 1.5;
+  --fs-aux: 13px;              /* 辅助小字：摘要、核心一句、统计药丸、状态 */
+  --lh-aux: 1.5;
   --preview-lines: 4;          /* 预览最多显示的行数，之后淡出 */
-  --preview-measure: 30em;     /* 预览文字的行宽上限（字号变小后保持差不多的每行字数） */
-  --fs-stat: 17px;             /* 故事卡区统计数字 */
-  --fs-row-title: 16px;        /* 故事卡行、子项行的标题 */
-  --fs-row-core: 14px;         /* 它们的摘要小字 */
+  --preview-measure: 30em;     /* 预览文字的行宽上限：em 跟着预览字号走，每行字数不变 */
   --pad-card-y: 28px;          /* 内容大卡的内边距 */
   --pad-card-x: 32px;
   --gap-block: 20px;           /* 内容大卡里各块之间 */
   --gap-board: 12px;           /* 故事卡大框里各行之间 */
   --pill-h: 36px;              /* 胶囊的视觉高度；点击区仍是 --hit，用伪元素撑出来 */
+}
+
+/* 纲块点缀色（设计系统"纲块的点缀色"）：只有纲块带色，三套按 bar / kick / bg / ring 四个值给出；
+   soft 只有森绿用，给卷页目录的当前行。纲块用 .block--forest 等修饰类把它们赋给 --ob-*。 */
+:root {
+  --ob-forest-bar: #2F5D43; --ob-forest-kick: #2F5D43; --ob-forest-bg: #EEF4EF; --ob-forest-ring: #BBD3C0; --ob-forest-soft: #DDEBE0;
+  --ob-camel-bar: #8C7A5B; --ob-camel-kick: #6B5A3E; --ob-camel-bg: #F3EEE3; --ob-camel-ring: #DACFB6;
+  --ob-graphite-bar: #34413A; --ob-graphite-kick: #26302B; --ob-graphite-bg: #E4E8E5; --ob-graphite-ring: #B9C3BC;
 }
 
 /* 书架封面的四套淡色（画布 Shelf 的 covers），按书的顺序循环 */

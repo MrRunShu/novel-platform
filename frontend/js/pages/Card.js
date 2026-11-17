@@ -48,7 +48,7 @@ export default {
     const outlineOpen = ref(false);
     const asking = ref(false); // 正在问"本章要求"
     const editing = ref(false); // 正在手改本章：底部操作条收起
-    const deleting = ref(false); // 正在问"确定删除这一章吗"
+    const deleting = ref(null); // 正在问"确定删除这一章吗"：要删的那一章 {id, position, title}
     const deleteBusy = ref(false);
     const deleteError = ref("");
     const bottom = ref(null);
@@ -126,7 +126,8 @@ export default {
         write.abort();
         write.clearError();
         volumes.value = card.value = chapters.value = null;
-        outlineOpen.value = asking.value = editing.value = deleting.value = false;
+        outlineOpen.value = asking.value = editing.value = false;
+        deleting.value = null;
         if (isNew.value) visit.value = String(++visitSeq);
         load();
       },
@@ -207,6 +208,9 @@ export default {
 
     // ---- 卡的纲视图 ----
     const tags = computed(() => [card.value.status, card.value.position || "不指定", card.value.created && `创建于 ${card.value.created.slice(5)}`].filter(Boolean));
+    // 只有两种情况不能删：这一章正在写（后端也拒绝）、写章期间（自动存盘会把章再建出来）。已完成的卡可以直接删章，后端不要求重新打开
+    const deleteBlock = (writing) => (writing ? "正在写，不能删除" : busy.value ? "正在写章，写完再删" : "");
+    const deleteMenu = (chapter, writing) => [{ label: "删除这一章", warm: true, disabledReason: deleteBlock(writing), run: () => askDelete(chapter) }];
     const chapterItems = computed(() => {
       const rows = (chapters.value ?? []).map((c) => {
         const tone = toneOf(c);
@@ -219,6 +223,7 @@ export default {
           summary: snippet(c.body, 30),
           to: chapterTo(c.id),
           paper: true,
+          menu: deleteMenu(c, writing),
         };
       });
       if (write.active.value && write.state.mode === "new" && !rows.some((r) => r.key === write.state.chapterId)) {
@@ -231,6 +236,7 @@ export default {
           summary: phase === "prepare" ? "（还没开始写）" : snippet(text, 30),
           to: chapterId ? chapterTo(chapterId) : cardTo(),
           paper: true,
+          menu: deleteMenu(null, true),
         });
       }
       return rows;
@@ -303,20 +309,22 @@ export default {
       if (!card.value || error.value || editing.value) return "";
       if (live.value) return write.state.phase === "writing" ? "writing" : "preparing";
       const c = saved.value;
-      if (!c || readonly.value) return "";
+      if (!c) return "";
+      // 已完成的卡里不能重写、不能接着写，但后端允许删章，所以仍显示操作条，只剩"删除这一章"和字数
+      if (readonly.value) return "locked";
       return c.partial ? "partial" : "done";
     });
     const footerWords = computed(() => wordCount(live.value ? write.state.text : (saved.value?.body ?? "")));
-    const canNext = computed(() => !!saved.value && !saved.value.partial && saved.value.position === maxPosition.value);
+    const canNext = computed(() => !!saved.value && !readonly.value && !saved.value.partial && saved.value.position === maxPosition.value);
 
     async function confirmDelete() {
-      const chapterId = saved.value.id;
+      const chapterId = deleting.value.id;
       deleteBusy.value = true;
       deleteError.value = "";
       try {
         await api("DELETE", `${cardApi()}/chapters/${encodeURIComponent(chapterId)}`);
-        deleting.value = false;
-        await here({});
+        deleting.value = null;
+        if (wantId.value === chapterId) await here({}); // 正停在这一章：回到卡页
         await load();
       } catch (e) {
         deleteError.value = errorText(e);
@@ -324,10 +332,12 @@ export default {
         deleteBusy.value = false;
       }
     }
-    const askDelete = () => {
+    const askDelete = (chapter) => {
       deleteError.value = "";
-      deleting.value = true;
+      deleting.value = { id: chapter.id, position: chapter.position, title: chapter.title };
     };
+    const askDeleteViewed = () => askDelete(saved.value);
+    const deleteMessage = computed(() => (deleting.value ? `「${chapterHeading(deleting.value.position, deleting.value.title)}」会被永久删除，后面的章会自动前移一位，不能恢复。` : ""));
 
     // 换了一章：上一章的修改状态（和文本框里没存的字）不带过来
     watch(viewId, () => (editing.value = false));
@@ -346,7 +356,7 @@ export default {
       id, vol, isNew, card, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew,
       hasContent: computed(() => !isNew.value), steps: NEW_CARD_STEPS, tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
       chapterProps, onJump, readonly, tags, chapterItems, plan, saveOutline, reopen,
-      footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, askDelete, confirmDelete, onFlowDone, cardTarget,
+      footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, onFlowDone, cardTarget,
     };
   },
   template: `
@@ -381,7 +391,7 @@ export default {
               <button v-if="readonly" type="button" class="soft-btn soft-btn--bold" @click="reopen">重新打开</button>
             </header>
 
-            <OutlineBlock v-model:expanded="outlineOpen" :key="card.id" class="card-outline" title="故事卡纲" note="这几章想讲什么问题" :kicker="card.title"
+            <OutlineBlock v-model:expanded="outlineOpen" :key="card.id" class="card-outline" accent="camel" title="故事卡纲" note="这几章想讲什么问题" :kicker="card.title"
                           :text="card.body" :preview="card.preview" :target="cardTarget" :save="saveOutline" />
 
             <template v-if="!outlineOpen">
@@ -401,11 +411,11 @@ export default {
 
         <template #footer>
           <WriteFooter v-if="footerMode" :mode="footerMode" :words="footerWords" :target="target" :can-next="canNext" :busy="busy" :asking="asking"
-                       @stop="write.stop" @rewrite="begin({ mode: 'rewrite', chapterId: viewId })" @delete="askDelete" @ask="asking = true" @start-next="startNew" @cancel="asking = false" />
+                       @stop="write.stop" @rewrite="begin({ mode: 'rewrite', chapterId: viewId })" @delete="askDeleteViewed" @ask="asking = true" @start-next="startNew" @cancel="asking = false" />
         </template>
       </PageFrame>
 
-      <ConfirmDialog v-if="deleting" title="确定删除这一章吗？" message="这一章会被永久删除，后面的章会自动前移一位，不能恢复。" warm confirm-label="删除"
-                     :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" @cancel="deleting = false" />
+      <ConfirmDialog v-if="deleting" title="确定删除这一章吗？" :message="deleteMessage" warm confirm-label="删除"
+                     :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" @cancel="deleting = null" />
     </div>`,
 };

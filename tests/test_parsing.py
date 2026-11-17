@@ -48,6 +48,7 @@ def make_guide():
             {
                 "id": "s1",
                 "title": "基础",
+                "intro": "基础说明",
                 "docs": ["总纲"],
                 "questions": [make_question("a1"), make_question("a2")],
                 "required": ["a1"],
@@ -55,6 +56,7 @@ def make_guide():
             {
                 "id": "s2",
                 "title": "主角",
+                "intro": "主角说明",
                 "docs": ["总纲", "主角卡"],
                 "questions": [make_question("b1")],
                 "required": [],
@@ -198,6 +200,7 @@ def test_guide_real_file_passes():
     assert [s["id"] for s in g["steps"]] == ["core", "cast", "power", "world", "twist"]
     assert g["max_rounds"] == 2
     assert next(s for s in g["steps"] if s["id"] == "cast")["docs"] == ["主角派系", "敌对派系"]
+    assert all(s["intro"] for s in g["steps"])
 
 
 def test_guide_minimal_gets_default_max_rounds():
@@ -283,6 +286,9 @@ BAD_TEXTS = {
     "step_id_duplicate": guide_text(set_step(1, id="s1")),
     "step_title_empty": guide_text(set_step(0, title="")),
     "step_title_missing": guide_text(del_step(0, "title")),
+    "step_intro_empty": guide_text(set_step(0, intro="")),
+    "step_intro_blank": guide_text(set_step(0, intro="  ")),
+    "step_intro_missing": guide_text(del_step(0, "intro")),
     "step_docs_empty": guide_text(set_step(0, docs=[])),
     "step_docs_missing": guide_text(del_step(0, "docs")),
     "step_docs_unknown_name": guide_text(set_step(0, docs=["不存在"])),

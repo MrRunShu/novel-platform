@@ -113,7 +113,7 @@ export default {
           <button type="button" class="card-row__main" :aria-label="c.label" @dblclick="open(c.id)" @keydown.enter.prevent="open(c.id)">
             <span class="card-row__band" aria-hidden="true"></span>
             <span class="card-row__line">
-              <span class="card-row__name">{{ c.title }}</span>
+              <span class="card-row__name" :title="c.title">{{ c.title }}</span>
               <span v-if="c.has_new" class="card-row__new">● 有新章</span>
             </span>
             <span class="card-row__core">{{ c.preview }}</span>

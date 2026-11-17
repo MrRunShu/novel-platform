@@ -170,6 +170,7 @@ GUIDE = parse_guide(
                 {
                     "id": "s1",
                     "title": "故事核",
+                    "intro": "这本书讲什么",
                     "docs": ["总纲"],
                     "questions": [
                         {

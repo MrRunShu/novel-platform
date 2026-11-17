@@ -14,7 +14,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from novel_platform import errors
+from novel_platform import book_names, errors
 from novel_platform.chat import ChatManager
 from novel_platform.discussion import check_answers
 from novel_platform.flow_graph import build_flow_graph, start_input
@@ -22,7 +22,7 @@ from novel_platform.flow_tasks import plan_tasks, world_tasks
 from novel_platform.next_step import next_step
 from novel_platform.parsing import describe_errors
 from novel_platform.scope import VOLUME_PREFIX, parse_scope
-from novel_platform.storage import novels, plan, refs, state, undo
+from novel_platform.storage import docs, novels, plan, refs, state, undo
 from novel_platform.usage import UsageHandler
 from novel_platform.world_replies import FLOW_REPLY
 from novel_platform.write_chapter import ChapterWriters
@@ -70,7 +70,7 @@ class Service:
         self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
         self.guide = guide  # parse_guide 校验过的指导文件内容
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
-        self.steps = [{"id": s["id"], "title": s["title"]} for s in guide["steps"]]
+        self.steps = [{"id": s["id"], "title": s["title"], "intro": s["intro"]} for s in guide["steps"]]
         self.world_tasks = world_tasks(guide)
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到规划任务时才报错
         self.plan_tasks = plan_tasks(plan_guide) if plan_guide is not None else None
@@ -200,7 +200,7 @@ class Service:
 
     # ---- 小说和故事卡的增删 ----
 
-    def create_novel(self, title: str) -> str:
+    def create_novel(self, title: str = "") -> str:
         novel_id = novels.create(self.root, title)
         try:
             plan.create_volume(self.root, novel_id)  # 新书自带第一卷
@@ -208,6 +208,14 @@ class Service:
             novels.delete(self.root, novel_id)
             raise
         return novel_id
+
+    def suggest_book_names(self, novel_id: str) -> list[str]:
+        """这本书的书名候选（用量计入这本书）；没有设定内容或模型答不好时是空列表。"""
+        novels.get_meta(self.root, novel_id)  # id 不合法或不存在先报错
+        entries = docs.list_docs(self.root, novel_id, self.categories)
+        if not book_names.pick_docs(entries):  # 没内容就别去拿模型（没配 key 时也不该报错）
+            return []
+        return book_names.suggest(self.model_for(novel_id), entries)
 
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。先按固定顺序拿齐这本书所有流程的锁，免得删除时正好有流程在写文件；

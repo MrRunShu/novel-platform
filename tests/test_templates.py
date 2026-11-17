@@ -99,8 +99,32 @@ def test_list_templates_shape():
     assert set(out) == {"templates", "category_children"}
     person = next(t for t in out["templates"] if t["id"] == "person")
     assert person["parent"] == ["faction"] and person["required"] == ["name", "body"]
-    assert set(person) == {"id", "title", "spec", "parent", "modules", "required"}
+    assert set(person) == {"id", "title", "spec", "parent", "modules", "required", "accent"}
     assert next(t for t in out["templates"] if t["id"] == "category")["modules"][0]["child_template"] == "doc"
+
+
+@pytest.mark.parametrize("accent", templates.ACCENTS)
+def test_accent_accepts_each_known_value(accent):
+    data = raw()
+    data["templates"][1]["accent"] = accent
+    assert templates.parse_templates(data).templates[1].accent == accent
+
+
+@pytest.mark.parametrize("bad", ["moss", "", "石墨绿"])
+def test_invalid_accent_names_the_allowed_values(bad):
+    data = raw()
+    data["templates"][1]["accent"] = bad
+    with pytest.raises(InvalidInput, match="forest / camel / graphite"):
+        templates.parse_templates(data)
+
+
+def test_accent_defaults_to_graphite_and_is_listed():
+    assert all(t["accent"] == "graphite" for t in templates.list_templates()["templates"])
+    data = raw()
+    data["templates"][1]["accent"] = "camel"
+    table = templates.parse_templates(data)
+    assert table.get(table.templates[1].id).accent == "camel"
+    assert table.templates[0].accent == "graphite"
 
 
 # ---- 正常路径 ----

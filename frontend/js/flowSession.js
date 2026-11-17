@@ -1,5 +1,6 @@
 import { ref } from "vue";
 import { api, errorText } from "./api.js";
+import { takePendingIdea } from "./pendingIdea.js";
 import { readStored, writeStored } from "./storage.js";
 
 const AUTO_KEY = "novel-platform.flow.auto.";
@@ -11,8 +12,10 @@ const remember = (key) => writeStored(AUTO_KEY + key, "1");
 
 // 一条补完流程（flows 接口）在对话里的样子：暂停卡、走完的确认卡、出错行，都混进 chat 的消息流。
 // chat 是 useChatSession 的返回（用它的 add / remove）；where() 返回 {novelId, scope}；handlers.changed() 内容可能被改了；
-// handlers.done(res) 流程走完（res 带 results 和 next），调用方要换页面时用。
-// 流程是同步 HTTP（调模型要几十秒）：请求期间对话里放一行"AI 正在写…"，输入区由调用方按 busy 锁住。
+// handlers.done(res) 流程走完（res 带 results 和 next），调用方要换页面时用；
+// handlers.beforeAutoStart() 可选，自动开始前先放一张卡等用户处理完（只在真的要自动开始时调，刷新后被记录挡掉的不调）。
+// 流程是同步 HTTP（调模型要几十秒）：请求期间对话里放一行"AI 正在写"（note.live，画成细行），输入区由调用方按 busy 锁住。
+// 问题卡一出现这一行就撤了：等回答时卡本身就是当前一站。
 export function useFlowSession(chat, where, handlers) {
   const busy = ref(false);
   const paused = ref(null); // 后端停在哪：{kind:'question'|'error', mustAsk}；null 是没有进行中的流程
@@ -21,6 +24,7 @@ export function useFlowSession(chat, where, handlers) {
   let stopped = null; // 后端停着的那次暂停的内容（折起问题卡后，"继续"要凭它把卡重新放出来）
   let resumeOffer = null; // "继续吗"那张确认卡；流程被聊天 agent 往下带了之后它就过时了（见 take）
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
+  let prefill = ""; // 自动开始时带来的想法：放进接下来出现的第一张问题卡，只用一次
 
   const url = (tail, withScope = false) => {
     const { novelId, scope } = where();
@@ -41,8 +45,9 @@ export function useFlowSession(chat, where, handlers) {
     if (res.pending && res.kind === "error") {
       failed(res.message, () => reply({ action: "retry" }), () => reply({ action: "discard" }));
     } else if (res.pending) {
-      const progress = `第 ${res.index + 1} 站 / 共 ${res.tasks.length} 站：${res.title}`;
-      current = chat.add({ kind: "card", reply: null, payload: { type: "question", source: "flow", card: res.card, progress } });
+      const station = { task: res.task, no: res.index + 1, total: res.tasks.length, title: res.title, next: res.tasks[res.index + 1]?.title };
+      current = chat.add({ kind: "card", reply: null, payload: { type: "question", source: "flow", card: res.card, station, prefill } });
+      prefill = "";
     } else if (res.done) {
       chat.add({ kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...res.next } });
       handlers.done?.(res);
@@ -50,10 +55,11 @@ export function useFlowSession(chat, where, handlers) {
   }
 
   // 成功返回 true
-  async function run(label, call, onRejected) {
+  // station：已知这次在写哪一站时给 {no, title}，细行上会带站号和站名
+  async function run(label, call, onRejected, station) {
     const mine = epoch;
     busy.value = true;
-    const status = chat.add({ kind: "note", text: label });
+    const status = chat.add({ kind: "note", live: true, station, text: station ? `${label} ${station.title}` : label });
     try {
       const res = await call();
       if (mine !== epoch) return false;
@@ -65,19 +71,19 @@ export function useFlowSession(chat, where, handlers) {
       if (mine !== epoch) return false;
       chat.remove(status);
       onRejected?.();
-      failed(errorText(e), onRejected ? null : () => run(label, call, onRejected));
+      failed(errorText(e), onRejected ? null : () => run(label, call, onRejected, station));
       return false;
     } finally {
       if (mine === epoch) busy.value = false;
     }
   }
 
-  const reply = (action, onRejected) =>
-    run("AI 正在写…", () => api("POST", url("reply", true), action), onRejected);
+  const reply = (action, onRejected, station) =>
+    run("AI 正在写", () => api("POST", url("reply", true), action), onRejected, station);
 
   function start(queue, idea = "") {
     waitingIdea.value = null;
-    return run("AI 正在准备第一个问题…", () => api("POST", url("start"), { scope: where().scope, queue, idea }));
+    return run("AI 正在准备第一个问题", () => api("POST", url("start"), { scope: where().scope, queue, idea }));
   }
 
   // 换了对话（页面、书）后调：丢掉上一个对话的流程状态，旧请求的结果也不再采用。返回新的 epoch
@@ -98,6 +104,9 @@ export function useFlowSession(chat, where, handlers) {
     const key = visit ? `${novelId}:${scope}:${visit}` : `${novelId}:${scope}`;
     if (paused.value || attempted.has(key) || (!visit && remembered(key))) return false;
     attempted.add(key);
+    const mine = epoch;
+    await handlers.beforeAutoStart?.();
+    if (mine !== epoch) return true;
     if ((await start(queue)) && !visit) remember(key);
     return true;
   }
@@ -124,6 +133,8 @@ export function useFlowSession(chat, where, handlers) {
   //   没有停着的：auto 就自动开始；没开始（没要求或被记录挡掉）且有 offer 就问"现在补吗"。
   async function open({ auto = false, queue = [], visit = "", offer = null }) {
     const mine = epoch;
+    // 点台词带来的想法只在第 1 站第一张问题卡（自动开始的或恢复出的）上用；不管用没用上，每次打开都在这里清掉
+    const idea = takePendingIdea(where().novelId);
     let res;
     try {
       res = await api("GET", url("pending", true));
@@ -133,18 +144,28 @@ export function useFlowSession(chat, where, handlers) {
     }
     if (mine !== epoch) return;
     if (res.pending) {
-      if (auto || !offer?.resume) show(res);
-      else resumeOffer = offerCard(offer.resume.text(res.title), offer.resume.label, () => show(res));
+      if (auto || !offer?.resume) {
+        // 恢复出来的第 1 站问题卡同样带入想法；别的站、别的情况丢弃
+        if (res.kind === "question" && res.task === "core" && res.index === 0) prefill = idea;
+        show(res);
+        prefill = "";
+      } else resumeOffer = offerCard(offer.resume.text(res.title), offer.resume.label, () => show(res));
       return;
     }
-    if (auto && (await autoStart(queue, visit))) return;
+    if (auto) {
+      prefill = idea;
+      const started = await autoStart(queue, visit);
+      prefill = "";
+      if (started) return;
+    }
     if (mine === epoch && offer) offerCard(offer.ask.text, offer.ask.label, () => start(queue));
   }
 
   // ---- 对话里的卡 ----
   function answer(card, value) {
     card.reply = value;
-    if (card.payload.type === "confirm") return card.payload.onPick?.(value);
+    // 确认卡不是流程的问题：没有 onPick 的（走完后的"下一步"）点完不用告诉后端
+    if (card.payload.onPick || card.payload.type === "confirm") return card.payload.onPick?.(value);
     const action = value.skip ? { action: "skip" } : { action: "answer", answers: value.answers };
     return reply(action, () => (card.reply = null));
   }
@@ -178,7 +199,10 @@ export function useFlowSession(chat, where, handlers) {
     const card = current;
     if (!card || paused.value?.kind !== "question" || paused.value.mustAsk) return;
     card.reply = { rest: true };
-    return reply({ action: "rest_auto" }, () => (card.reply = null));
+    // 交给 AI 之后写的一定是下一站
+    const { station } = card.payload;
+    const next = station?.next ? { no: station.no + 1, title: station.next } : undefined;
+    return reply({ action: "rest_auto" }, () => (card.reply = null), next);
   }
   function self() {
     waitingIdea.value = null;

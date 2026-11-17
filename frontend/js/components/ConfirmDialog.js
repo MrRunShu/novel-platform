@@ -25,7 +25,7 @@ export default {
     <dialog ref="dialog" class="dialog" aria-labelledby="dialog-title"
             @cancel.prevent="$emit('cancel')" @click="onBackdrop($event, $emit)">
       <form class="dialog__form" @submit.prevent="$emit('confirm')">
-        <h2 id="dialog-title" class="dialog__title">{{ title }}</h2>
+        <h2 id="dialog-title" class="dialog__title" :title="title">{{ title }}</h2>
         <p v-if="message" class="dialog__text">{{ message }}</p>
         <slot />
         <ErrorNotice v-if="error" :text="error" />

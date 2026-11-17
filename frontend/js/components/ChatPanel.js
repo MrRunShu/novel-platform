@@ -1,5 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { useBookNaming } from "../bookNaming.js";
 import { useChatSession } from "../chatSession.js";
+import { chatItems } from "../flowRows.js";
 import { useFlowSession } from "../flowSession.js";
 import { latestOnly } from "../latest.js";
 import { useGoto } from "../navigation.js";
@@ -7,6 +9,7 @@ import { chat } from "../stores/chat.js";
 import ChatCard from "./ChatCard.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
+import FlowTrail from "./FlowTrail.js";
 
 // 与 AI 聊：对话区 + 输入区。对话本身的逻辑在 chatSession.js，这里只管画出来和滚动。
 // scope 决定是哪个对话（world、volume:<卷 id>、card:<卡 id>）；modifier 是当前页面的对象，随消息一起发。
@@ -15,7 +18,7 @@ import ErrorNotice from "./ErrorNotice.js";
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { ChatCard, Composer, ErrorNotice },
+  components: { ChatCard, Composer, ErrorNotice, FlowTrail },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -34,9 +37,14 @@ export default {
       () => ({ novelId: props.novelId, scope: props.scope }),
       { changed: () => emit("changed"), go, flow: (res) => flow.take(res) },
     );
+    const naming = useBookNaming(session, () => props.novelId);
     const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope }), {
       changed: () => emit("changed"),
-      done: (res) => emit("flow-done", res),
+      done: (res) => {
+        emit("flow-done", res);
+        if (props.scope === "world" && !res.discarded) naming.askLast();
+      },
+      beforeAutoStart: () => (props.scope === "world" ? naming.askFirst() : undefined),
     });
 
     // 先还原聊天历史，再放流程相关的卡：load 会清空消息。
@@ -51,6 +59,7 @@ export default {
         settled.value = false;
         opened = false;
         flow.reset();
+        naming.reset();
         await session.load();
         if (isLatest()) settled.value = true;
       },
@@ -109,35 +118,39 @@ export default {
     }
 
     const { messages, busy, undo, retry, stop } = session;
-    return { messages, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    const items = computed(() => chatItems(messages.value));
+    const flowing = computed(() => flow.busy.value || flow.paused.value?.kind === "question");
+    return { messages, items, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <p v-if="!messages.length" class="chat__empty">还没有对话。想改什么、想聊什么，直接在下面说。</p>
-        <template v-for="m in messages" :key="m.id">
-          <div v-if="m.kind === 'user'" class="bubble bubble--me">
-            <span v-if="m.quote" class="bubble__quote">引用 · {{ m.quote.text }}</span>{{ m.text }}
+        <template v-for="it in items" :key="it.key">
+          <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
+
+          <div v-else-if="it.m.kind === 'user'" class="bubble bubble--me">
+            <span v-if="it.m.quote" class="bubble__quote">引用 · {{ it.m.quote.text }}</span>{{ it.m.text }}
           </div>
 
-          <div v-else-if="m.kind === 'ai'" class="bubble bubble--ai">{{ m.text }}<span v-if="m.streaming" class="chat__cursor" aria-hidden="true"></span></div>
+          <div v-else-if="it.m.kind === 'ai'" class="bubble bubble--ai">{{ it.m.text }}<span v-if="it.m.streaming" class="chat__cursor" aria-hidden="true"></span></div>
 
-          <div v-else-if="m.kind === 'change'" class="row" :class="{ 'row--undone': m.state === 'undone' }">
+          <div v-else-if="it.m.kind === 'change'" class="row" :class="{ 'row--undone': it.m.state === 'undone' }">
             <div class="row__line">
-              <span class="row__text">{{ m.state === 'undone' ? '已撤销' : m.verb }}：{{ m.what }}</span>
-              <button v-if="m.state === 'applied'" type="button" class="row__undo" :disabled="m.busy" @click="undo(m)">撤销</button>
+              <span class="row__text">{{ it.m.state === 'undone' ? '已撤销' : it.m.verb }}：{{ it.m.what }}</span>
+              <button v-if="it.m.state === 'applied'" type="button" class="row__undo" :disabled="it.m.busy" @click="undo(it.m)">撤销</button>
             </div>
-            <p v-if="m.reason" class="row__reason">{{ m.reason }}</p>
+            <p v-if="it.m.reason" class="row__reason">{{ it.m.reason }}</p>
           </div>
 
-          <div v-else-if="m.kind === 'note'" class="row row--note"><div class="row__line"><span class="row__text">{{ m.text }}</span></div></div>
+          <div v-else-if="it.m.kind === 'note'" class="row row--note"><div class="row__line"><span class="row__text">{{ it.m.text }}</span></div></div>
 
-          <ErrorNotice v-else-if="m.kind === 'error'" :text="m.text" :on-retry="m.onRetry ?? (m.retryable ? () => retry(m) : undefined)" :on-discard="m.onDiscard" />
+          <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" :on-discard="it.m.onDiscard" />
 
-          <ChatCard v-else-if="m.kind === 'card'" :payload="m.payload" :reply="m.reply" :novel-id="novelId" :on-reply="(v) => replyTo(m, v)" />
+          <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
       </div>
       <Composer :modifier="modifier" :handover-label="handoverLabel" :busy="busy" :locked="locked" :waiting="flow.busy.value" :allow-empty="!!flow.waitingIdea.value"
-                :rest-disabled="restDisabled" @send="send" @stop="stop" @handover="onHandover" />
+                :flowing="flowing" :rest-disabled="restDisabled" @send="send" @stop="stop" @handover="onHandover" />
     </section>`,
 };
