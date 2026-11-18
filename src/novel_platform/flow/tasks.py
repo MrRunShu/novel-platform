@@ -8,14 +8,22 @@ title 每次由图现读（作者可能中途改名）；source 是写卡时记�
 state 是图的状态，这里只读它的 answers（按任务 id 分）和 idea。
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
+from langchain_core.language_models import BaseChatModel
+
 from novel_platform.llm import context
-from novel_platform.llm.parsing import parse_docs, parse_outline, parse_taskcard
-from novel_platform.storage import changes, docs, plan, refs, state
+from novel_platform.llm.client import ask
+from novel_platform.llm.parsing import parse_card_plan, parse_docs, parse_outline, parse_taskcard
+from novel_platform.storage import cardplan, changes, docs, plan, refs, state
 
 _WORLD_BLOCK = "世界观补完"
+
+
+def _keep_draft(ctx: dict, state: dict, draft: dict, model: BaseChatModel) -> dict:
+    return draft
 
 
 @dataclass(frozen=True)
@@ -34,6 +42,9 @@ class Task:
     write: Callable[[dict, dict], dict]  # (ctx, 草稿) -> {'written': [{'ref', 'change_id', ...}]}
     must_ask: bool = False  # 为真时 skip_questions 不能跳过它的问答
     required: tuple = ()  # 必答题的 id（指导文件里的 required）；暂停内容带上它，聊天替作者答题时用来查缺
+    # (ctx, state, 草稿, 模型) -> 草稿：起草之后、写盘之前对草稿再加工一步（出错照样走出错暂停）。
+    # 现在只有故事卡一个实现（起草后再调一次模型把卡拆成章）；放进配置而不在图里加 if，图才继续对所有任务一视同仁。
+    refine: Callable[[dict, dict, dict, BaseChatModel], dict] = _keep_draft
 
 
 def scope_of(task: Task, ctx: dict) -> str:
@@ -140,9 +151,62 @@ def _write_card(ctx: dict, draft: dict) -> dict:
         source=ctx["source"],
         volume=volume,
     )
+    try:
+        cardplan.replace_plan(root, novel_id, card["id"], draft["plan"], volume=volume)
+    except BaseException:  # 章计划落不了就不留一张没有章的卡：新卡没有章也就写不了
+        plan.delete_card(root, novel_id, card["id"], volume=volume)
+        raise
     ref = refs.card_ref(card["id"])
-    change_id = changes.record_change(root, novel_id, ref, "ai", f"新建故事卡：{card['title']}", None, card["body"])
+    summary = f"新建故事卡：{card['title']}"
+    questions = draft["plan"]["questions"]
+    if questions:  # 规划时没法定的事不单独存：写进改动记录，聊天的"已改"行里作者看得到、可以直接回答
+        summary += f"。AI 规划时有 {len(questions)} 个问题没法定：" + "；".join(
+            f"{n}. {q}" for n, q in enumerate(questions, 1)
+        )
+    change_id = changes.record_change(root, novel_id, ref, "ai", summary, None, card["body"])
     return {"written": [{"ref": ref, "change_id": change_id, "card_id": card["id"]}]}
+
+
+def _roster(ctx: dict) -> dict:
+    """规划要对照的名单：{"settings": [{label, ref, text}], "people": [...]}。设定含派系；
+    人物只在派系内不重名，所以全书里重名的人物 label 写成"名字（派系名）"，只在重名时。"""
+    entries = docs.list_docs(ctx["root"], ctx["novel_id"], ctx["categories"])
+    settings = [{"label": d["name"], "ref": refs.make_ref(d["kind"], d["id"]), "text": d["text"]} for d in entries]
+    members = [(p, f["name"]) for f in entries if f["kind"] == docs.FACTION for p in f["people"]]
+    counts = Counter(p["name"] for p, _ in members)
+    people = [
+        {
+            "label": p["name"] if counts[p["name"]] == 1 else f"{p['name']}（{faction}）",
+            "ref": refs.make_ref(docs.PERSON, p["id"]),
+            "text": p["body"],
+        }
+        for p, faction in members
+    ]
+    return {"settings": settings, "people": people}
+
+
+def _plan_chapters(ctx: dict, state: dict, draft: dict, model: BaseChatModel) -> dict:
+    """故事卡起草之后再调一次模型，把卡拆成章表、转折点、人物状态变化；结果放进草稿的 plan，写盘时一起落笔。
+    名字对成 id 在 parse 里一次做完，对不上的当格式错误重问，不留到写盘。"""
+    roster = _roster(ctx)
+    names = {
+        "设定": {e["label"]: e["ref"] for e in roster["settings"]},
+        "人物": {e["label"]: e["ref"] for e in roster["people"]},
+    }
+    text = context.plan_chapters_input(
+        card_body=draft["body"],
+        idea=state["idea"],
+        answers=_answers(state, "card"),
+        outline=plan.read_outline(ctx["root"], ctx["novel_id"], volume=ctx["volume"]),
+        settings=roster["settings"],
+        people=roster["people"],
+        min_chapters=plan.MIN_CHAPTERS,
+        max_chapters=plan.MAX_CHAPTERS,
+    )
+    result = ask(
+        model, "plan_chapters", text, lambda reply: parse_card_plan(reply, names), format_retries=2, block="故事卡"
+    )
+    return {**draft, "plan": result}
 
 
 def _parse_new_card(reply: str, ctx: dict) -> dict:
@@ -158,6 +222,7 @@ _PLAN_TASKS = {
         "draft_role": "plan_outline_draft",
         "parse": lambda reply, ctx: parse_outline(reply),
         "write": _write_outline,
+        "refine": _keep_draft,
         "with_siblings": False,
         "must_ask": False,
     },
@@ -166,6 +231,7 @@ _PLAN_TASKS = {
         "draft_role": "plan_card_draft",
         "parse": _parse_new_card,
         "write": _write_card,
+        "refine": _plan_chapters,
         "with_siblings": True,
         "must_ask": True,  # 写什么故事必须作者说了算，"剩下的你来定"也不能跳过
     },
@@ -204,6 +270,7 @@ def _plan_task(target: dict, max_rounds: int, config: dict) -> Task:
         question_input=build_input,  # 追问和起草看的是同一份材料
         draft_input=build_input,
         write=config["write"],
+        refine=config["refine"],
         must_ask=config["must_ask"],
         required=tuple(target["required"]),
     )

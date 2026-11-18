@@ -3,7 +3,8 @@ import PopMenu from "./PopMenu.js";
 
 // "一行摘要、点开进入、底部＋新增" 的子项列表：派系的人物、类别下的设定、故事卡下的章都用它。
 // item.tags 里的项是字符串，或 {text, kind}（kind：ai / mine，给"AI 写的""你改过"上色）；item.meta 是名字旁的一小段灰字（字数）；
-// item.paper 让这一行用稿纸色（章）。
+// item.paper 让这一行用稿纸色（章）；item.planned 是待写的章（虚线框，没有正文）。
+// item.action（可选）是行尾菜单左边的一个主按钮：{label, run, disabled}（待写章的"写这一章"）。
 // item.menu（可选）是行尾"…"菜单的项：[{label, run, warm, disabledReason}]；有 disabledReason 的项灰掉，原因写在项后面。
 // 点＋新增后，父级把 adding 设为 true，并在 form 插槽里放表单。
 export default {
@@ -21,13 +22,14 @@ export default {
       <span v-if="title" class="items__title">{{ title }}</span>
       <div class="items__list">
       <div v-for="it in items" :key="it.key" class="items__line">
-        <router-link class="items__row lit" :class="{ 'items__row--muted': it.muted, 'items__row--paper': it.paper, 'items__row--menu': it.menu }"
+        <router-link class="items__row lit" :class="{ 'items__row--muted': it.muted, 'items__row--paper': it.paper, 'items__row--planned': it.planned, 'items__row--menu': it.menu, 'items__row--act': it.action }"
                      :to="it.to" :aria-label="'打开' + it.title">
           <span class="items__name" :title="it.title">{{ it.title }}</span>
           <span v-for="t in it.tags ?? []" :key="t.text ?? t" class="pill-tag" :class="t.kind && 'pill-tag--' + t.kind">{{ t.text ?? t }}</span>
           <span v-if="it.meta" class="items__meta">{{ it.meta }}</span>
           <span class="items__summary">{{ it.summary }}</span>
         </router-link>
+        <button v-if="it.action" type="button" class="soft-btn soft-btn--deep items__act" :disabled="it.action.disabled" @click="it.action.run()">{{ it.action.label }}</button>
         <div v-if="it.menu" class="items__menu">
           <PopMenu :width="250" align="right" down>
             <template #trigger="{ open, toggle }">

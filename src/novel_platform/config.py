@@ -13,6 +13,7 @@ class Settings:
     llm_provider: str
     google_api_key: str
     google_model: str
+    check_chapter_end: bool = True  # 最后一章写完后让模型判断一次有没有到终点；关掉就不多花这一次调用
 
 
 def load_settings() -> Settings:
@@ -24,4 +25,5 @@ def load_settings() -> Settings:
         llm_provider=os.getenv("LLM_PROVIDER", "deepseek"),
         google_api_key=os.getenv("GOOGLE_API_KEY", ""),
         google_model=os.getenv("GOOGLE_MODEL", ""),  # 不替用户定型号：型号名会过期
+        check_chapter_end=os.getenv("CHECK_CHAPTER_END", "1").strip().lower() not in ("0", "false", "off", "no"),
     )

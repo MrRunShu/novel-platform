@@ -28,7 +28,7 @@ from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.flow import discussion
 from novel_platform.flow.world_replies import AnswerItem
 from novel_platform.llm import context
-from novel_platform.llm.client import load_prompt
+from novel_platform.llm.client import call_failed, load_prompt
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import block_tag
 from novel_platform.storage import docs, novels, plan, refs
@@ -99,6 +99,14 @@ def _check_reply(payload: dict, answer: object) -> object:
         return {"skip": True}
     discussion.check_answers(reply.answers, payload["card"])
     return {"answers": {qid: item.model_dump() for qid, item in reply.answers.items()}}
+
+
+def _chapter_line(c: dict) -> str:
+    """卡页上下文里的一章。待写章没有内容可读，只给计划（本章任务、章末情形）。"""
+    if c["status"] == plan.PLANNED:
+        return f"- 第 {c['position']} 章（待写，还没有内容）本章任务：{c['task'] or '（没填）'}；章末情形：{c['end_state'] or '（没填）'}"
+    partial = "（未写完）" if c["status"] == plan.PARTIAL else ""
+    return f"- 第 {c['position']} 章 {c['title']}（{refs.chapter_ref(c['id'])}）{partial}"
 
 
 def _parse_quote(quote: object) -> Optional[tuple[str, str]]:
@@ -208,11 +216,8 @@ class ChatManager:
         card = plan.read_card(root, novel_id, card_id, volume=volume)
         # 卡页也要给卷纲的 ref：模型要改卷纲得有它
         lines = [card["body"], "", f"所属卷的卷纲：{refs.outline_ref(volume)}", "", "已有的章："]
-        chapters = plan.read_card_chapters(root, novel_id, card_id, volume=volume)
-        lines += [
-            f"- 第 {c['position']} 章 {c['title']}（{refs.chapter_ref(c['id'])}）{'（未写完）' if c['partial'] else ''}"
-            for c in chapters[:_LIST_MAX]
-        ] or ["（还没有）"]
+        chapters = plan.read_card_chapters(root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
+        lines += [_chapter_line(c) for c in chapters[:_LIST_MAX]] or ["（还没有）"]
         number = plan.read_volume(root, novel_id, volume)["position"]
         return f"故事卡「{card['title']}」（第 {number} 卷，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
 
@@ -300,7 +305,7 @@ class ChatManager:
                     yield event
         except Exception as exc:
             _log.warning("聊天出错", exc_info=True)
-            message = str(exc) if isinstance(exc, NovelPlatformError) else f"调用模型失败: {exc}"
+            message = str(exc) if isinstance(exc, NovelPlatformError) else str(call_failed(exc))
             yield _event("error", message=message)
             return
         finally:

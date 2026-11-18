@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, select, text
 
 from novel_platform.errors import NotFound
 from novel_platform.service import Service
-from novel_platform.storage import changes, db, docs, marks, novels, plan, state
+from novel_platform.storage import changes, db, docs, ids, marks, novels, plan, state
 from novel_platform.storage.models import (
     AuthorMarks,
     Base,
@@ -19,6 +19,7 @@ from novel_platform.storage.models import (
     Person,
     SchemaInfo,
     SeenChapter,
+    Shift,
     Volume,
 )
 from conftest import GUIDE, fake_id
@@ -73,7 +74,7 @@ def test_tables_and_schema_version(tmp_path, nid):
             "author_marks",
             "seen_chapters",
         } <= tables
-        assert s.scalar(text("SELECT version FROM schema_info")) == 4
+        assert s.scalar(text("SELECT version FROM schema_info")) == 5
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
 
 
@@ -116,7 +117,7 @@ def test_v2_book_db_is_upgraded_in_place_with_the_book_tables(tmp_path, nid, vol
     _old_book_db(tmp_path, nid, 2, [t.__table__ for t in tables])
     with db.session(tmp_path, nid) as s:
         assert {"books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 4
+        assert s.scalar(text("SELECT version FROM schema_info")) == 5
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         assert s.scalar(text("SELECT count(*) FROM books")) == 0
         s.add(Book(id=nid, title="补上", created="t"))
@@ -125,7 +126,7 @@ def test_v2_book_db_is_upgraded_in_place_with_the_book_tables(tmp_path, nid, vol
 
 def _v3_books(tmp_path, nid, rows):
     """版本 3 的库：books 表还没有 last_opened 列；rows 是 (id, created, last_position 的 JSON 文本或 None)。"""
-    _old_book_db(tmp_path, nid, 3, [Volume.__table__])
+    _old_book_db(tmp_path, nid, 3, [m.__table__ for m in (Volume, Card, Chapter, Doc, Faction, Person)])
     old = create_engine(f"sqlite:///{(tmp_path / nid / 'book.db').as_posix()}")
     with old.begin() as conn:
         conn.execute(
@@ -145,7 +146,7 @@ def test_v3_book_db_gets_last_opened_backfilled_from_last_position_or_created(tm
     pos = '{"route": "#/n/x", "label": "总览", "time": "2026-11-10T08:00:00+00:00"}'
     _v3_books(tmp_path, nid, [(nid, "2026-11-01T00:00:00+00:00", pos)])
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 4
+        assert s.scalar(text("SELECT version FROM schema_info")) == 5
         assert s.scalar(text("SELECT last_opened FROM books")) == "2026-11-10T08:00:00+00:00"  # 有记过的位置用它
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
 
@@ -171,13 +172,44 @@ def test_v1_book_db_is_upgraded_in_place_through_every_version(tmp_path, nid, vo
     _old_book_db(tmp_path, nid, 1, [Volume.__table__, Card.__table__, Chapter.__table__])
     with db.session(tmp_path, nid) as s:
         assert {"docs", "factions", "people", "books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 4
+        assert s.scalar(text("SELECT version FROM schema_info")) == 5
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         s.execute(
             text(
                 "INSERT INTO factions (id, position, name, intro, created, updated_at) VALUES ('f001',1,'甲','','','')"
             )
         )
+
+
+_V4_CARDS = (
+    "CREATE TABLE cards (id TEXT PRIMARY KEY, volume_id TEXT REFERENCES volumes(id) ON DELETE CASCADE, position INTEGER,"
+    " slot TEXT, status TEXT, source TEXT, created TEXT, body TEXT, updated_at TEXT)"
+)
+_V4_CHAPTERS = (
+    "CREATE TABLE chapters (id TEXT PRIMARY KEY, card_id TEXT REFERENCES cards(id) ON DELETE CASCADE, position INTEGER,"
+    " status TEXT, source TEXT, created TEXT)"
+)
+
+
+def test_v4_book_db_gets_chapter_plan_columns_with_defaults_not_none(tmp_path, nid):
+    """版本 4 的库里卡和章没有计划列：升级用 ALTER 补上，旧行读出来是 ''／[]，不是 None。"""
+    _old_book_db(tmp_path, nid, 4, [Volume.__table__, Doc.__table__, Faction.__table__, Person.__table__])
+    old = create_engine(f"sqlite:///{(tmp_path / nid / 'book.db').as_posix()}")
+    with old.begin() as conn:
+        conn.execute(text(_V4_CARDS))
+        conn.execute(text(_V4_CHAPTERS))
+        conn.execute(text("INSERT INTO cards VALUES ('card0000000a', 'v001', 1, '', '施工中', 'self', '', '卡', '')"))
+        conn.execute(text("INSERT INTO chapters VALUES ('chap0000000a', 'card0000000a', 1, 'done', 'self', '')"))
+    old.dispose()
+    with db.session(tmp_path, nid) as s:
+        assert s.scalar(text("SELECT version FROM schema_info")) == 5
+        assert "shifts" in _table_names(s)
+        card, chapter = s.get(Card, "card0000000a"), s.get(Chapter, "chap0000000a")
+        assert card.endpoint == ""
+        assert (chapter.task, chapter.end_state, chapter.summary) == ("", "", "")
+        assert (chapter.needs, chapter.withheld) == ([], [])
+        assert chapter.check is None and chapter.bundle is None
+        s.add(Chapter(id="chap0000000b", card_id="card0000000a", position=2, status="planned"))  # 新模型写入也成立
 
 
 def test_new_book_db_gets_the_latest_version_without_running_upgrades(tmp_path, nid, monkeypatch):
@@ -210,6 +242,27 @@ def test_foreign_key_cascade_and_integrity(tmp_path, nid, vol):
                     "VALUES ('zzz', 'nope', 1, '', '', '', '', '', '')"
                 )
             )
+
+
+def test_shifts_cascade_with_the_card_and_lose_only_the_chapter_when_it_is_deleted(tmp_path, nid, vol):
+    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+    chapter = plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol)["id"]
+    with db.session(tmp_path, nid) as s:
+        s.add(Shift(id="shft0000000a", card_id=fake_id("abc"), chapter_id=chapter, position=1, kind="plot"))
+    plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), chapter)
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Shift, "shft0000000a").chapter_id is None  # 转折点留着，只是没有对应章
+    plan.delete_card(tmp_path, nid, fake_id("abc"), volume=vol)
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Shift, "shft0000000a") is None
+
+
+def test_ids_treat_a_shift_id_as_taken(tmp_path, nid, vol):
+    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+    with db.session(tmp_path, nid) as s:
+        s.add(Shift(id="shft0000000a", card_id=fake_id("abc"), position=1, kind="plot"))
+        assert not ids.is_free(s, "shft0000000a")
+        assert ids.is_free(s, "shft0000000b")
 
 
 def test_session_commits_on_success_and_rolls_back_on_error(tmp_path, nid, vol):
@@ -464,6 +517,7 @@ def test_models_have_the_documented_columns():
         "created",
         "body",
         "updated_at",
+        "endpoint",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",
@@ -475,4 +529,30 @@ def test_models_have_the_documented_columns():
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]
-    assert [c.name for c in Chapter.__table__.columns] == ["id", "card_id", "position", "status", "source", "created"]
+    assert [c.name for c in Chapter.__table__.columns] == [
+        "id",
+        "card_id",
+        "position",
+        "status",
+        "source",
+        "created",
+        "task",
+        "end_state",
+        "needs",
+        "withheld",
+        "summary",
+        "check",
+        "bundle",
+    ]
+    assert [c.name for c in Shift.__table__.columns] == [
+        "id",
+        "card_id",
+        "chapter_id",
+        "position",
+        "kind",
+        "content",
+        "person_id",
+        "before",
+        "after",
+        "tag",
+    ]

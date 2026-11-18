@@ -6,13 +6,13 @@
 
 from typing import Literal
 
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict
 
-from novel_platform import overview, templates
+from novel_platform import bundle, overview, templates
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import changes, docs, novels, plan, refs, state
+from novel_platform.storage import cardplan, changes, docs, novels, plan, planview, refs, state
 
 router = APIRouter(prefix="/api")
 
@@ -51,6 +51,39 @@ class StatusIn(BaseModel):
 class ChapterIn(BaseModel):
     title: str
     body: NonBlank
+
+
+class EndpointIn(BaseModel):
+    text: str  # 空串清除终点；长度由 storage 校验
+
+
+class PlannedChapterIn(BaseModel):
+    task: str = ""
+
+
+class ChapterPlanIn(BaseModel):
+    """章计划里作者能改的字段；没给的不动。字段的内容由 plan.update_chapter 校验（检测结果、快照不开放）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: str | None = None
+    end_state: str | None = None
+    needs: list[str] | None = None  # 设定、派系、人物的 ref
+    withheld: list[dict] | None = None
+    summary: str | None = None
+
+
+class ShiftIn(BaseModel):
+    """转折点和人物状态变化（一个"变化"对象的两个类型）；没给的字段新建时取默认，修改时不动。
+    各字段的合法性由 cardplan 校验。"""
+
+    kind: str | None = None  # 只有新建时给；建了就不能改
+    content: str | None = None
+    chapter_id: str | None = None
+    person_id: str | None = None
+    before: str | None = None
+    after: str | None = None
+    tag: str | None = None
 
 
 def _user_write(svc, novel_id: str, ref: str, text: str) -> dict:
@@ -216,11 +249,12 @@ def create_card(novel_id: str, volume: str, body: CardIn, svc: Svc):
 @router.get(_CARDS + "/{card_id}")
 def get_card(novel_id: str, volume: str, card_id: str, svc: Svc):
     card = plan.read_card(svc.root, novel_id, card_id, volume=volume)
+    card_plan = cardplan.read_plan(svc.root, novel_id, card_id, volume=volume)
     return {
         **overview.card_item(svc.root, novel_id, volume, card),
+        "plan_text": planview.render_sections(card_plan),
         "authors": changes.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
         "target_words": (svc.chapter_task or {}).get("target_words"),
-        "chapter_plan": plan.chapter_plan(card["body"]),
     }
 
 
@@ -249,7 +283,7 @@ def put_card_status(novel_id: str, volume: str, card_id: str, body: StatusIn, sv
 @router.post(_CARDS + "/{card_id}/seen")
 def mark_seen(novel_id: str, volume: str, card_id: str, svc: Svc):
     """把这张卡现在所有写完的章记为看过（不存在的卡 404，不记）。"""
-    done = plan.read_card_chapters(svc.root, novel_id, card_id, include_partial=False, volume=volume)
+    done = plan.read_card_chapters(svc.root, novel_id, card_id, statuses=(plan.DONE,), volume=volume)
     state.set_seen(svc.root, novel_id, card_id, [c["id"] for c in done])
     return {"ok": True}
 
@@ -257,31 +291,100 @@ def mark_seen(novel_id: str, volume: str, card_id: str, svc: Svc):
 # ---- 章（流式写章在 api_stream）----
 
 
+def _chapter_item(svc, novel_id: str, c: dict) -> dict:
+    """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]；待写章没有正文，也就没有作者标记。"""
+    authors = []
+    if c["status"] != plan.PLANNED:
+        # 作者标记是按 ref 的整段文本（含标题行）算的，这里用同一个文本才对得上
+        authors = changes.paragraph_authors(
+            svc.root, novel_id, refs.chapter_ref(c["id"]), plan.chapter_text(c["title"], c["body"])
+        )
+    return {**c, "needs": cardplan.expand_needs(svc.root, novel_id, c["needs"]), "authors": authors}
+
+
+def _structure_writable(novel_id: str, volume: str, card_id: str, svc: Svc) -> None:
+    """改章结构（加章、章计划、终点、转折点）的路由共用：这张卡正在写章就拒绝。保护只在 Service.ensure_not_writing 一处。"""
+    svc.ensure_not_writing(novel_id, volume, card_id)
+
+
+Writable = [Depends(_structure_writable)]
+
+
+@router.get(_CARDS + "/{card_id}/plan")
+def get_plan(novel_id: str, volume: str, card_id: str, svc: Svc):
+    """终点、各章计划、转折点和人物状态变化，加程序算出的警告。"""
+    return cardplan.read_plan(svc.root, novel_id, card_id, volume=volume)
+
+
+@router.put(_CARDS + "/{card_id}/endpoint", dependencies=Writable)
+def put_endpoint(novel_id: str, volume: str, card_id: str, body: EndpointIn, svc: Svc):
+    plan.set_card_endpoint(svc.root, novel_id, card_id, body.text, volume=volume)
+    return {"ok": True}
+
+
 @router.get(_CARDS + "/{card_id}/chapters")
 def list_chapters(novel_id: str, volume: str, card_id: str, svc: Svc):
-    return [
-        {
-            **c,
-            # 作者标记是按 ref 的整段文本（含标题行）算的，这里用同一个文本才对得上
-            "authors": changes.paragraph_authors(
-                svc.root,
-                novel_id,
-                refs.chapter_ref(c["id"]),
-                plan.chapter_text(c["title"], c["body"]),
-            ),
-        }
-        for c in plan.read_card_chapters(svc.root, novel_id, card_id, volume=volume)
-    ]
+    """含待写章（status 是 planned/partial/done，前端以它为准；partial 布尔是旧写法）。"""
+    rows = plan.read_card_chapters(svc.root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
+    return [_chapter_item(svc, novel_id, c) for c in rows]
+
+
+@router.post(_CARDS + "/{card_id}/chapters", dependencies=Writable)
+def add_chapter(novel_id: str, volume: str, card_id: str, body: PlannedChapterIn, svc: Svc):
+    """在卡末尾加一个待写章（只有计划，没有正文）。"""
+    return _chapter_item(
+        svc, novel_id, plan.add_planned_chapter(svc.root, novel_id, card_id, volume=volume, task=body.task)
+    )
+
+
+@router.put(_CARDS + "/{card_id}/chapters/{chapter_id}/plan", dependencies=Writable)
+def put_chapter_plan(novel_id: str, volume: str, card_id: str, chapter_id: str, body: ChapterPlanIn, svc: Svc):
+    plan.update_chapter(svc.root, novel_id, card_id, chapter_id, body.model_dump(exclude_unset=True), volume=volume)
+    return {"ok": True}
+
+
+@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/bundle")
+def get_chapter_bundle(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
+    """这一章的写章组件：写过的章是开写时存下的快照（当时真发出去的），待写章现拼（将要发的）。
+    快照的 {sections, withheld, is_last} 之外带 source：snapshot / preview。"""
+    plan.check_chapter_id(chapter_id)  # 格式错报 400；put_chapter 沿用旧行为，格式错的章号按"找不到"
+    chapter = plan.read_card_chapter(svc.root, novel_id, card_id, chapter_id, volume=volume)
+    if chapter["status"] == plan.PLANNED:
+        if svc.chapter_task is None:
+            raise InvalidInput("未配置规划指导文件")
+        live = bundle.assemble_bundle(
+            svc.root, novel_id, volume, card_id, chapter_id, guide=svc.chapter_task, categories=svc.categories
+        )
+        return {**live, "source": "preview"}
+    snapshot = plan.read_bundle(svc.root, novel_id, card_id, chapter_id, volume=volume)
+    if snapshot is None:
+        raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")
+    return {**snapshot, "source": "snapshot"}
+
+
+@router.post(_CARDS + "/{card_id}/shifts", dependencies=Writable)
+def add_shift(novel_id: str, volume: str, card_id: str, body: ShiftIn, svc: Svc):
+    return cardplan.add_shift(svc.root, novel_id, card_id, body.model_dump(exclude_unset=True), volume=volume)
+
+
+@router.put(_CARDS + "/{card_id}/shifts/{shift_id}", dependencies=Writable)
+def put_shift(novel_id: str, volume: str, card_id: str, shift_id: str, body: ShiftIn, svc: Svc):
+    cardplan.write_shift(svc.root, novel_id, card_id, shift_id, body.model_dump(exclude_unset=True), volume=volume)
+    return {"ok": True}
+
+
+@router.delete(_CARDS + "/{card_id}/shifts/{shift_id}", dependencies=Writable)
+def delete_shift(novel_id: str, volume: str, card_id: str, shift_id: str, svc: Svc):
+    cardplan.delete_shift(svc.root, novel_id, card_id, shift_id, volume=volume)
+    return {"ok": True}
 
 
 @router.put(_CARDS + "/{card_id}/chapters/{chapter_id}")
 def put_chapter(novel_id: str, volume: str, card_id: str, chapter_id: str, body: ChapterIn, svc: Svc):
-    chapter = next(
-        (c for c in plan.read_card_chapters(svc.root, novel_id, card_id, volume=volume) if c["id"] == chapter_id), None
-    )
-    if chapter is None:
-        raise NotFound("找不到这一章")
-    if chapter["partial"]:  # 手改会把它变成"写完"，先让作者接着写或重写
+    chapter = plan.read_card_chapter(svc.root, novel_id, card_id, chapter_id, volume=volume)
+    if chapter["status"] == plan.PLANNED:
+        raise InvalidInput(refs.NOT_WRITTEN)
+    if chapter["status"] == plan.PARTIAL:  # 手改会把它变成"写完"，先让作者接着写或重写
         raise InvalidInput("这一章还没写完，请先接着写或重写")
     return _user_write(svc, novel_id, refs.chapter_ref(chapter["id"]), plan.chapter_text(body.title, body.body))
 

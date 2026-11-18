@@ -169,7 +169,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         new = ask(
             get_model(), task.draft_role, text, lambda reply: task.parse(reply, ctx), format_retries=1, block=task.block
         )
-        return {"draft": new}
+        return {"draft": task.refine(ctx, state, new, get_model())}
 
     def commit(state: FlowState) -> dict:
         # 唯一写盘的节点；写完切到下一个任务，清掉当前任务的字段

@@ -1,13 +1,13 @@
 """把模型的回复解析成结构化结果，以及验收规则：统一放在这里。
 
 模型回复解析失败抛 AgentOutputError；指导文件（配置）不合格抛 InvalidInput。
-具体到模型回复：parse_followup、parse_docs、parse_outline、parse_taskcard 不合格都抛 AgentOutputError。
+具体到模型回复：parse_followup、parse_docs、parse_outline、parse_taskcard、parse_card_plan、parse_check 不合格都抛 AgentOutputError。
 结果都是字典/列表（可直接进 LangGraph 的状态）。
 """
 
 import json
 import re
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import (
     AfterValidator,
@@ -18,12 +18,13 @@ from pydantic import (
     StrictStr,
     StringConstraints,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.storage import docs
+from novel_platform.storage import cardplan, docs, plan
 from novel_platform.storage.plan import POSITIONS
 
 
@@ -184,10 +185,11 @@ def describe_errors(exc: ValidationError) -> str:
     return "；".join(parts)
 
 
-def _validate(model, data, what: str):
-    """用 pydantic 模型校验模型回复里取出的数据，返回模型实例；不合格抛 AgentOutputError。"""
+def _validate(model, data, what: str, context: dict | None = None):
+    """用 pydantic 模型校验模型回复里取出的数据，返回模型实例；不合格抛 AgentOutputError。
+    context 是校验时要对照的外部材料（比如名单），模型里的校验函数从 info.context 取。"""
     try:
-        return model.model_validate(data)
+        return model.model_validate(data, context=context)
     except ValidationError as exc:
         raise AgentOutputError(f"{what}不合格：{describe_errors(exc)}") from exc
 
@@ -335,6 +337,17 @@ def parse_outline(reply: str) -> dict:
     return {"body": body}
 
 
+class ChapterCheck(BaseModel):
+    reached: StrictBool
+    note: StrictStr = ""
+
+
+def parse_check(reply: str) -> dict:
+    """最后一章的检查结果：{"reached", "note"}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
+    result = _validate(ChapterCheck, extract_json(reply), "章检查结果")
+    return {"reached": result.reached, "note": result.note.strip()}
+
+
 def parse_taskcard(reply: str) -> dict:
     """{"position", "body"}。【建议位置】可整个缺省（position 为 ''），【故事卡】必须有且非空。"""
     body = section(reply, "【故事卡】")
@@ -346,3 +359,143 @@ def parse_taskcard(reply: str) -> dict:
     if position and position not in POSITIONS:
         raise AgentOutputError(f"建议位置不合法：{position}")
     return {"position": position, "body": body}
+
+
+# ---- 故事卡规划（拆章）：字段名按 prompts/plan_chapters.md 约定，是中文 ----
+
+_Text = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=plan.TEXT_MAX)
+]  # 和 plan.check_text 同一个上限
+_NeedText = Annotated[_Text, StringConstraints(min_length=1)]
+_PLOT_KEYWORDS = (1, 3)  # 情节类"不发的东西"的关键词个数
+_NEED_KINDS = ("设定", "人物")
+
+
+class _Need(BaseModel):
+    kind: Literal["设定", "人物"] = Field(alias="类型")
+    name: NonEmptyStr = Field(alias="名称")
+
+
+class _Withheld(BaseModel):
+    name: NonEmptyStr = Field(alias="名称")
+    kind: Literal["人物", "设定", "情节"] = Field(alias="类型")
+    keywords: list[StrictStr] = Field(default_factory=list, alias="关键词")
+
+
+class _PersonShift(BaseModel):
+    person: NonEmptyStr = Field(alias="人物")
+    before: _Text = Field("", alias="从")
+    after: _Text = Field(alias="到")
+    chapter: StrictInt = Field(alias="发生在章")
+
+
+class _Turning(BaseModel):
+    content: _NeedText = Field(alias="内容")
+    chapter: StrictInt = Field(alias="所在章")
+    tag: str | None = Field("", alias="属性")
+
+
+class _PlannedChapter(BaseModel):
+    number: StrictInt = Field(alias="章号")
+    task: _NeedText = Field(alias="任务")
+    end_state: _Text = Field(alias="章末情形")
+    needs: list[_Need] = Field(default_factory=list, alias="需要的设定")
+    withheld: list[_Withheld] = Field(default_factory=list, alias="不发的东西")
+
+
+def _find_need(names: dict, need: _Need) -> str | None:
+    """名字对到 ref：先在它声明的那一类名单里找，找不到再看另一类（模型常把类型标错，名字却是真的）。"""
+    order = [need.kind, *(k for k in _NEED_KINDS if k != need.kind)]
+    return next((names[k][need.name] for k in order if need.name in names[k]), None)
+
+
+class CardPlan(BaseModel):
+    endpoint: _Text = Field("", alias="终点")
+    person_shifts: list[_PersonShift] = Field(default_factory=list, alias="人物状态变化")
+    turnings: list[_Turning] = Field(default_factory=list, alias="转折点")
+    chapters: list[_PlannedChapter] = Field(alias="章表")
+    questions: list[StrictStr] = Field(default_factory=list, alias="缺信息的问题")
+
+    @model_validator(mode="after")
+    def _cross_checks(self, info: ValidationInfo):
+        """提示词里约定的几条规则；所有问题一起报，重问时模型能一次改全。"""
+        names = info.context["names"]
+        count, problems = len(self.chapters), []
+        try:
+            plan.check_chapter_count(count)
+        except InvalidInput as exc:
+            problems.append(f"{exc}（现在是 {count} 章）")
+        if [c.number for c in self.chapters] != list(range(1, count + 1)):
+            problems.append("章号要从 1 开始连续编号")
+        if self.chapters and not self.chapters[-1].end_state:
+            problems.append("最后一章的章末情形不能是空的")
+        for c in self.chapters:
+            for need in c.needs:
+                if _find_need(names, need) is None:
+                    problems.append(
+                        f"第 {c.number} 章需要的{need.kind}「{need.name}」不在名单里，不要编名单里没有的名字"
+                    )
+            for item in c.withheld:
+                kept = [k.strip() for k in item.keywords if k.strip()]
+                if item.kind == "情节" and not _PLOT_KEYWORDS[0] <= len(kept) <= _PLOT_KEYWORDS[1]:
+                    problems.append(f"第 {c.number} 章不发的情节「{item.name}」要 1 到 3 个关键词")
+        seen = set()
+        for t in self.turnings:
+            if not 1 <= t.chapter <= count:
+                problems.append(f"转折点「{t.content}」所在的第 {t.chapter} 章不存在")
+            elif t.chapter in seen:
+                problems.append(f"第 {t.chapter} 章有不止一个转折点，一章最多一个")
+            seen.add(t.chapter)
+            if (t.tag or "") not in cardplan.TAGS:
+                problems.append(f"转折点的属性只能是空或「{cardplan.TAGS[1]}」：{t.tag!r}")
+        for s in self.person_shifts:
+            if s.person not in names["人物"]:
+                problems.append(f"人物状态变化里的人物「{s.person}」不在人物名单里")
+            if not 1 <= s.chapter <= count:
+                problems.append(f"人物「{s.person}」状态变化发生在第 {s.chapter} 章，这一章不存在")
+        if problems:
+            raise ValueError("；".join(problems))
+        return self
+
+    def to_plan(self, names: dict) -> dict:
+        """校验过的规划 -> cardplan.replace_plan 要的形状：名字都已对成 ref / person_id，写盘时不再解析。
+        "故事"一栏不进库（卡纲正文里已有），所以不在这里；缺信息的问题单独带出来。"""
+        chapters = [
+            {
+                "task": c.task,
+                "end_state": c.end_state,
+                "needs": list(dict.fromkeys(_find_need(names, n) for n in c.needs)),
+                "withheld": [_withheld_item(w) for w in c.withheld],
+            }
+            for c in self.chapters
+        ]
+        plots = [
+            {"kind": cardplan.PLOT, "chapter_no": t.chapter, "content": t.content, "tag": t.tag or ""}
+            for t in self.turnings
+        ]
+        people = [
+            {
+                "kind": cardplan.PERSON,
+                "chapter_no": s.chapter,
+                "person_id": names["人物"][s.person].partition(":")[2],
+                "before": s.before,
+                "after": s.after,
+            }
+            for s in self.person_shifts
+        ]
+        shifts = sorted(plots + people, key=lambda s: s["chapter_no"])
+        return {"endpoint": self.endpoint, "chapters": chapters, "shifts": shifts, "questions": self.questions}
+
+
+def _withheld_item(item: _Withheld) -> dict:
+    """人物、设定类没给关键词时，名字本身就是关键词；程序只拿关键词提示"可能越界"。"""
+    keywords = list(dict.fromkeys(k.strip() for k in item.keywords if k.strip())) or [item.name]
+    return {"name": item.name, "type": item.kind, "keywords": keywords}
+
+
+def parse_card_plan(reply: str, names: dict) -> dict:
+    """规划回复 -> {endpoint, chapters, shifts, questions}，前三项就是 cardplan.replace_plan 的入参，名字已对成 id。
+    names 是 {"设定": {名字: ref}, "人物": {名字: ref}}（重名的人物键是"名字（派系名）"）。
+    不合格（章数、名字不在名单、关键词个数、转折点、状态变化……）抛 AgentOutputError，原因写全。"""
+    result = _validate(CardPlan, extract_json(reply), "规划回复", context={"names": names})
+    return result.to_plan(names)

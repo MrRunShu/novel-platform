@@ -5,6 +5,7 @@ from datetime import date
 from conftest import make_service
 
 from novel_platform import overview
+from novel_platform.llm.context import first_sentence
 from novel_platform.storage import changes, docs, novels, plan, refs, state
 
 STEPS = [
@@ -212,7 +213,7 @@ def test_world_block_summary_is_the_first_sentence_of_the_first_body_line(tmp_pa
 
 
 def test_first_sentence_strips_markdown_and_skips_placeholders_and_headings():
-    first = overview._first_sentence
+    first = first_sentence
     assert first("- **题材**：西幻冒险。后面") == "题材：西幻冒险。"
     assert first("# 总纲\n- **书名**：（待定）\n- **主线**：少年寻找失落的王冠。") == "主线：少年寻找失落的王冠。"
     assert first("## 标题\n[世界地图](http://x.io/a)，大陆分五块") == "世界地图，大陆分五块"
@@ -304,3 +305,24 @@ def test_overview_usage_today_uses_the_given_date(tmp_path):
     state.append_usage(tmp_path, nid, "卷纲", "m", 1, 1)
     out = overview.overview(tmp_path, nid, STEPS, svc.categories, date(2000, 1, 1))
     assert out["usage"]["today"] == 0 and out["usage"]["total"] == 2
+
+
+def test_card_item_counts_planned_chapters_apart_and_they_are_never_new(tmp_path):
+    _, nid = book(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    cid = card(tmp_path, nid)
+
+    def item():
+        return overview.card_item(tmp_path, nid, vol, plan.read_card(tmp_path, nid, cid, volume=vol))
+
+    for task in ("一", "二", "三"):
+        plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task=task)
+    got = item()
+    assert (got["chapters"], got["partial_chapters"], got["planned_chapters"], got["has_new"]) == (0, 0, 3, False)
+
+    first = plan.read_card_chapters(tmp_path, nid, cid, statuses=(plan.PLANNED,), volume=vol)[0]["id"]
+    plan.write_chapter_partial(tmp_path, nid, cid, "标题", "半截", chapter_id=first, volume=vol)
+    assert (item()["partial_chapters"], item()["planned_chapters"], item()["has_new"]) == (1, 2, False)
+    plan.finish_chapter(tmp_path, nid, cid, first, "标题", "正文", volume=vol)
+    got = item()
+    assert (got["chapters"], got["partial_chapters"], got["planned_chapters"], got["has_new"]) == (1, 0, 2, True)

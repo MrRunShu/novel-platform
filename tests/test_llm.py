@@ -8,7 +8,15 @@ from novel_platform.errors import LLMError
 from novel_platform.llm import client as llm
 from novel_platform.llm.client import describe_model, make_model
 
-_VARS = ["DATA_DIR", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "LLM_PROVIDER", "GOOGLE_API_KEY", "GOOGLE_MODEL"]
+_VARS = [
+    "DATA_DIR",
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_MODEL",
+    "LLM_PROVIDER",
+    "GOOGLE_API_KEY",
+    "GOOGLE_MODEL",
+    "CHECK_CHAPTER_END",
+]
 
 
 @pytest.fixture
@@ -265,3 +273,56 @@ def test_selector_get_model_is_thread_safe(tmp_path, fakes):
     for t in ts:
         t.join()
     assert len(fakes) == 1 and all(g is got[0] for g in got)
+
+
+def test_check_chapter_end_is_on_by_default_and_can_be_turned_off(clean_env):
+    assert load_settings().check_chapter_end is True
+    for off in ("0", "false", "OFF"):
+        clean_env.setenv("CHECK_CHAPTER_END", off)
+        assert load_settings().check_chapter_end is False
+    clean_env.setenv("CHECK_CHAPTER_END", "1")
+    assert load_settings().check_chapter_end is True
+
+
+# ---- 调用失败的说法 ----
+
+
+class _WithStatus(Exception):
+    def __init__(self, status_code):
+        super().__init__("原始说明")
+        self.status_code = status_code
+
+
+class ReadTimeout(Exception):
+    pass
+
+
+class ConnectError(Exception):  # 名字里没有 Connection：认不出的归到原说明
+    pass
+
+
+class APIConnectionError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "exc, hint",
+    [
+        (_WithStatus(401), "key 无效"),
+        (_WithStatus(403), "key 无效"),
+        (_WithStatus(402), "余额不足"),
+        (_WithStatus(429), "限流"),
+        (_WithStatus(500), "服务商"),
+        (_WithStatus(503), "服务商"),
+        (ReadTimeout("x"), "超时"),
+        (APIConnectionError("x"), "连不上"),
+    ],
+)
+def test_call_failed_names_the_cause_and_the_next_step(exc, hint):
+    error = llm.call_failed(exc)
+    assert isinstance(error, LLMError) and hint in str(error) and "原始说明" not in str(error)
+
+
+@pytest.mark.parametrize("exc", [_WithStatus(418), ConnectError("连接被重置"), RuntimeError("别的毛病")])
+def test_call_failed_keeps_the_original_text_when_it_cannot_tell(exc):
+    assert str(llm.call_failed(exc)) == f"调用模型失败：{exc}"

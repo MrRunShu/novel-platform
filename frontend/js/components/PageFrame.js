@@ -24,6 +24,7 @@ export default {
     hasContent: { type: Boolean, default: true },
     loading: Boolean,
     footer: Boolean, // 内容区下方有没有一条固定的操作条（默认不滚动，放 footer 插槽）
+    noToc: Boolean, // 收起页内目录（故事卡的聚焦模式：内容要宽）
   },
   setup(props) {
     const key = `novel-platform.frame.${props.kind}`;
@@ -32,7 +33,7 @@ export default {
     const showContent = computed(() => props.loading || (!chatFirst.value && open.content));
     const showChat = computed(() => !props.loading && (chatFirst.value || open.chat));
     const both = computed(() => showContent.value && showChat.value);
-    const showToc = computed(() => showContent.value || chatFirst.value);
+    const showToc = computed(() => !props.noToc && (showContent.value || chatFirst.value));
     const showRail = computed(() => !props.loading && !chatFirst.value && !both.value);
 
     function toggle(name) {

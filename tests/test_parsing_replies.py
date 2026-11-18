@@ -9,10 +9,11 @@ import copy
 import json
 
 import pytest
+from conftest import fake_id, plan_reply
 from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import parse_docs, parse_followup
+from novel_platform.llm.parsing import parse_card_plan, parse_docs, parse_followup
 from novel_platform.flow.world_replies import FLOW_REPLY
 
 
@@ -352,3 +353,142 @@ def test_flow_reply_rejects_unknown_actions(reply):
 def test_flow_reply_rejects_bad_shape(reply):
     with pytest.raises(ValidationError):
         FLOW_REPLY.validate_python(reply)
+
+
+# ---- parse_card_plan：规划回复 -> cardplan.replace_plan 的入参 ----
+
+ROSTER = {
+    "设定": {"黑森林": f"doc:{fake_id('forest')}", "主角派系": f"faction:{fake_id('hero')}"},
+    "人物": {"罗兰": f"person:{fake_id('roland')}", "老陈（甲派）": f"person:{fake_id('chen1')}"},
+}
+
+
+def plan_dict(chapters=4, **over) -> dict:
+    return {**json.loads(plan_reply(chapters)), **over}
+
+
+def with_chapter(data: dict, number: int, **over) -> dict:
+    data = copy.deepcopy(data)
+    data["章表"][number - 1].update(over)
+    return data
+
+
+def parse_plan(data: dict) -> dict:
+    return parse_card_plan(json.dumps(data, ensure_ascii=False), ROSTER)
+
+
+def test_card_plan_turns_names_into_ids_and_normalizes_withheld():
+    data = with_chapter(
+        plan_dict(
+            终点="魔物扑上来的前一刻。",
+            人物状态变化=[{"人物": "罗兰", "从": "怕", "到": "不怕", "发生在章": 4}],
+            转折点=[
+                {"内容": "被赶出城", "所在章": 1, "属性": ""},
+                {"内容": "魔物太强", "所在章": 3, "属性": "铺垫"},
+            ],
+            缺信息的问题=["小队几个人？"],
+        ),
+        1,
+        需要的设定=[
+            {"类型": "人物", "名称": "罗兰"},
+            {"类型": "设定", "名称": "黑森林"},
+            {"类型": "人物", "名称": "罗兰"},
+        ],
+        不发的东西=[
+            {"名称": "蕾亚", "类型": "人物", "关键词": []},
+            {"名称": "魔物的真相", "类型": "情节", "关键词": ["魔物", " 陷阱 ", "魔物"]},
+            {"名称": "回溯", "类型": "设定", "关键词": ["回溯", "死亡回溯"]},
+        ],
+    )
+    got = parse_plan(data)
+    assert got["endpoint"] == "魔物扑上来的前一刻。" and got["questions"] == ["小队几个人？"]
+    first = got["chapters"][0]
+    assert first["needs"] == [ROSTER["人物"]["罗兰"], ROSTER["设定"]["黑森林"]]  # 名字已对成 ref，重复的去掉
+    assert first["withheld"] == [
+        {"name": "蕾亚", "type": "人物", "keywords": ["蕾亚"]},  # 人物、设定类没给关键词：名字就是关键词
+        {"name": "魔物的真相", "type": "情节", "keywords": ["魔物", "陷阱"]},
+        {"name": "回溯", "type": "设定", "keywords": ["回溯", "死亡回溯"]},
+    ]
+    assert [c["task"] for c in got["chapters"]][:2] == ["第1章要做的事", "第2章要做的事"]
+    assert got["chapters"][-1]["end_state"] == "魔物扑上来的前一刻。"
+    assert got["shifts"] == [
+        {"kind": "plot", "chapter_no": 1, "content": "被赶出城", "tag": ""},
+        {"kind": "plot", "chapter_no": 3, "content": "魔物太强", "tag": "铺垫"},
+        {
+            "kind": "person",
+            "chapter_no": 4,
+            "person_id": fake_id("roland"),
+            "before": "怕",
+            "after": "不怕",
+        },
+    ]
+
+
+def test_card_plan_accepts_json_wrapped_in_prose_and_ignores_the_story_field():
+    got = parse_card_plan("好的：" + plan_reply(2) + "。以上。", ROSTER)
+    assert len(got["chapters"]) == 2 and "故事" not in got and "story" not in got
+
+
+@pytest.mark.parametrize(
+    "data, reason",
+    [
+        (plan_dict(1), "至少 2 章"),
+        (plan_dict(11), "最多 10 章"),
+        (with_chapter(plan_dict(3), 2, 章号=5), "章号要从 1 开始连续"),
+        (with_chapter(plan_dict(3), 3, 章末情形="  "), "最后一章的章末情形不能是空的"),
+        (with_chapter(plan_dict(3), 2, 任务=""), "任务"),
+        (
+            with_chapter(plan_dict(3), 2, 需要的设定=[{"类型": "设定", "名称": "不存在的城"}]),
+            "「不存在的城」不在名单里",
+        ),
+        (
+            with_chapter(plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节", "关键词": []}]),
+            "要 1 到 3 个关键词",
+        ),
+        (
+            with_chapter(
+                plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节", "关键词": ["a", "b", "c", "d"]}]
+            ),
+            "要 1 到 3 个关键词",
+        ),
+        (plan_dict(3, 转折点=[{"内容": "x", "所在章": 4, "属性": ""}]), "所在的第 4 章不存在"),
+        (plan_dict(3, 转折点=[{"内容": "x", "所在章": 0, "属性": ""}]), "所在的第 0 章不存在"),
+        (
+            plan_dict(3, 转折点=[{"内容": "x", "所在章": 2, "属性": ""}, {"内容": "y", "所在章": 2, "属性": ""}]),
+            "第 2 章有不止一个转折点",
+        ),
+        (plan_dict(3, 转折点=[{"内容": "x", "所在章": 2, "属性": "兑现"}]), "属性只能是空或"),
+        (plan_dict(3, 人物状态变化=[{"人物": "路人", "从": "", "到": "死", "发生在章": 2}]), "「路人」不在人物名单里"),
+        (plan_dict(3, 人物状态变化=[{"人物": "罗兰", "从": "", "到": "死", "发生在章": 9}]), "第 9 章，这一章不存在"),
+        (plan_dict(3, 终点="字" * 501), "终点"),
+        ({k: v for k, v in plan_dict(3).items() if k != "章表"}, "章表"),
+    ],
+)
+def test_card_plan_rejects_each_broken_rule_with_the_reason(data, reason):
+    with pytest.raises(AgentOutputError) as exc:
+        parse_plan(data)
+    assert reason in str(exc.value)
+
+
+def test_card_plan_reports_every_problem_at_once():
+    data = with_chapter(
+        plan_dict(3, 转折点=[{"内容": "x", "所在章": 7, "属性": ""}]), 1, 需要的设定=[{"类型": "人物", "名称": "鬼"}]
+    )
+    with pytest.raises(AgentOutputError) as exc:
+        parse_plan(data)
+    assert "「鬼」不在名单里" in str(exc.value) and "第 7 章不存在" in str(exc.value)
+
+
+def test_card_plan_needs_a_type_slip_is_tolerated_but_unknown_names_are_not():
+    ok = with_chapter(plan_dict(2), 1, 需要的设定=[{"类型": "设定", "名称": "罗兰"}])  # 名字是真的，类型标错了
+    assert parse_plan(ok)["chapters"][0]["needs"] == [ROSTER["人物"]["罗兰"]]
+
+
+def test_card_plan_people_with_the_same_name_must_be_written_with_their_faction():
+    names = {"设定": {}, "人物": {"老陈（甲派）": f"person:{fake_id('c1')}", "老陈（乙派）": f"person:{fake_id('c2')}"}}
+    shift = {"人物": "老陈（乙派）", "从": "", "到": "归队", "发生在章": 2}
+    got = parse_card_plan(plan_reply(2, 人物状态变化=[shift]), names)
+    assert got["shifts"][0]["person_id"] == fake_id("c2")
+    for plain in ("老陈", "老陈（丙派）"):
+        with pytest.raises(AgentOutputError, match="不在人物名单里"):
+            parse_card_plan(plan_reply(2, 人物状态变化=[{**shift, "人物": plain}]), names)

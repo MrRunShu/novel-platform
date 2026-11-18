@@ -13,6 +13,8 @@ from typing import NamedTuple
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import docs, ids, plan
 
+NOT_WRITTEN = "这一章还没写"  # 待写章只有计划，没有内容可读可改；聊天工具也用这句话提示模型
+
 
 class Ref(NamedTuple):
     kind: str
@@ -81,6 +83,8 @@ def read_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) ->
         card_id = r.parts[0]
         return plan.read_card(root, novel_id, card_id, volume=plan.card_volume(root, novel_id, card_id))["body"]
     chapter = plan.read_chapter(root, novel_id, r.parts[0])
+    if chapter["status"] == plan.PLANNED:
+        raise InvalidInput(NOT_WRITTEN)
     return plan.chapter_text(chapter["title"], chapter["body"])
 
 
@@ -90,7 +94,7 @@ def ref_exists(root: Path, novel_id: str, ref: str, categories: dict[str, str]) 
         if r.kind == "outline":
             return bool(plan.read_outline(root, novel_id, volume=r.parts[0]).strip())
         read_ref(root, novel_id, ref, categories)
-    except NotFound:
+    except (NotFound, InvalidInput):  # 引用形状上面已经查过；这里的 InvalidInput 只会是"待写章还没有内容"
         return False
     return True
 
@@ -129,6 +133,8 @@ def write_ref(
         card = plan.read_card(root, novel_id, card_id, volume=volume)  # 保留原位置
         plan.write_card(root, novel_id, card_id, card["position"], text, volume=volume)
     else:
+        if plan.read_chapter(root, novel_id, r.parts[0])["status"] == plan.PLANNED:
+            raise InvalidInput(NOT_WRITTEN)
         volume, card_id, _ = plan.find_chapter(root, novel_id, r.parts[0])
         title, body = plan.parse_chapter_text(text)
         if partial:
@@ -147,7 +153,10 @@ def delete_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) 
         card_id = r.parts[0]
         plan.delete_card(root, novel_id, card_id, volume=plan.card_volume(root, novel_id, card_id))
     elif r.kind == "chapter":
-        volume, card_id, _ = plan.find_chapter(root, novel_id, r.parts[0])  # 不存在则 NotFound
-        plan.delete_chapter(root, novel_id, volume, card_id, r.parts[0])
+        chapter = plan.read_chapter(root, novel_id, r.parts[0])  # 不存在则 NotFound
+        if chapter["task"]:  # 有计划的章：只撤掉写出来的内容，别连作者填好的计划一起删
+            plan.reset_to_planned(root, novel_id, chapter["card_id"], r.parts[0], volume=chapter["volume"])
+        else:
+            plan.delete_chapter(root, novel_id, chapter["volume"], chapter["card_id"], r.parts[0])
     else:
         docs.delete_object(root, novel_id, r.kind, r.parts[0])

@@ -4,13 +4,14 @@ import dataclasses
 import gc
 
 import pytest
-from conftest import FakeToolChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, ai_message, fake_id, pin_ids
+from conftest import FakeToolChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, ai_message, fake_id, pin_ids, plan_reply
 from test_flow_graph import CAST_GUIDE
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from novel_platform.chat import agent as chat_module
 from novel_platform.chat import tools as chat_tools_module
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.service import Service
 from novel_platform.storage import changes, docs, plan, state, undo
@@ -58,6 +59,13 @@ def new_card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭"):
     cid = plan.new_card_id(tmp_path, nid)
     plan.add_card(tmp_path, nid, cid, "开头", body, volume=plan.first_volume(tmp_path, nid))
     return cid
+
+
+def add_planned(tmp_path, nid, cid, count=2):
+    """给这张卡加 count 个有本章任务的待写章。"""
+    vol = plan.first_volume(tmp_path, nid)
+    for n in range(count):
+        plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task=f"任务{n + 1}")
 
 
 def say(svc, nid, text="改一下", scope="world", **kwargs):
@@ -585,6 +593,7 @@ def test_start_write_chapter_only_emits_an_event(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("")])
     vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
+    add_planned(tmp_path, nid, cid)
     fake.script[:] = [
         ai_message("", ("start_write_chapter", {"card": f"card:{cid}", "idea": " 写村长的晚宴 "})),
         ai_message("带你过去了"),
@@ -594,6 +603,15 @@ def test_start_write_chapter_only_emits_an_event(tmp_path):
     assert opened["data"] == {"card_ref": f"card:{cid}", "idea": "写村长的晚宴"}
     assert plan.read_card_chapters(tmp_path, nid, cid, volume=vol) == [] and changes.read_changes(tmp_path, nid) == []
     assert tool_texts(fake) == ["已带作者去写章页。"]
+
+
+def test_start_write_chapter_without_a_chapter_to_write_says_so_and_opens_nothing(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("")])
+    cid = new_card(tmp_path, nid)
+    fake.script[:] = [ai_message("", ("start_write_chapter", {"card": f"card:{cid}"})), ai_message("先加一章")]
+    events = say(svc, nid)
+    assert "open_write" not in kinds(events)
+    assert tool_texts(fake) == [NO_PLANNED_CHAPTERS]
 
 
 @pytest.mark.parametrize("card", [f"card:{fake_id('zzz')}", DOC, "bad", "card:../x"])
@@ -878,6 +896,43 @@ def test_closing_a_started_stream_releases_the_slot(tmp_path):
     assert reply_text(list(svc.chat.send(nid, "world", "再来"))) == "好"
 
 
+class _KeyRejected(Exception):
+    status_code = 401
+
+
+class _RateLimited(Exception):
+    status_code = 429
+
+
+class APITimeoutError(Exception):
+    pass
+
+
+class APIConnectionError(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "error, hint",
+    [
+        (_KeyRejected("Error code: 401"), "key 无效"),
+        (_RateLimited("Error code: 429"), "限流"),
+        (APITimeoutError("Request timed out."), "超时"),
+        (APIConnectionError("Connection error."), "连不上"),
+    ],
+)
+def test_provider_failures_in_chat_tell_the_author_what_to_do(tmp_path, error, hint):
+    svc, nid, fake = make(tmp_path, [ai_message("")])
+
+    def boom(messages):
+        raise error
+
+    fake._next = boom  # 脚本里不会再有回复：这一次调用直接抛出厂商风格的异常
+    events = say(svc, nid)
+    assert kinds(events) == ["error"] and hint in events[0]["data"]["message"]
+    assert "Error code" not in events[0]["data"]["message"]
+
+
 def test_model_errors_become_an_error_event_and_free_the_slot(tmp_path):
     svc, nid, _ = make(tmp_path, [])  # 脚本是空的：第一次调用就报错
     events = say(svc, nid)
@@ -913,6 +968,7 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
     svc, nid, fake = make(tmp_path, script)
     vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
+    add_planned(tmp_path, nid, cid)
     say(svc, nid, marker, scope=f"card:{cid}")
     assert marker in fake.seen[0][-1].content  # 聊天里确实有
 
@@ -1080,7 +1136,7 @@ def test_failed_calls_change_nothing_and_the_model_can_retry(tmp_path, args, rea
 
 
 def test_partial_answers_are_enough_when_the_required_ones_are_there(tmp_path):
-    svc, nid, _ = make(tmp_path, [FLOW_DONE, CARD_DRAFT])
+    svc, nid, _ = make(tmp_path, [FLOW_DONE, CARD_DRAFT, ai_message(plan_reply())])
     scope = volume_scope(tmp_path, nid)
     svc.start_flow(nid, scope, ["card"])
     _, events = answer_tool(svc, nid, scope).func(answers={"function": "推动主线"})  # core、idea 可以不答
@@ -1094,3 +1150,31 @@ def test_a_flow_that_refuses_the_reply_comes_back_to_the_model_as_text(tmp_path)
     tool = answer_tool(svc, nid, reply=lambda reply: svc.reply_flow(nid, "world", {"action": "bogus"}))
     text, events = tool.func(answer="玄幻")
     assert text.startswith("没答成") and events == []
+
+
+def test_chat_gets_a_clear_message_when_it_reads_or_edits_a_planned_chapter(tmp_path):
+    svc, nid, fake = make(tmp_path, [])
+    vol = plan.first_volume(tmp_path, nid)
+    cid = new_card(tmp_path, nid)
+    ref = f"chapter:{plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task='入席')['id']}"
+    edit = {"ref": ref, "new_text": "# 标题\n\n正文", "summary": "写"}
+    fake.script[:] = [ai_message("", ("read_content", {"ref": ref}), ("edit_content", edit)), ai_message("好")]
+    events = say(svc, nid)
+    read_text, edit_text = tool_texts(fake)
+    assert "这一章还没写" in read_text and "找不到" not in read_text
+    assert "这一章还没写" in edit_text and "start_write_chapter" in edit_text and "找不到" not in edit_text
+    assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
+
+
+def test_card_context_lists_planned_chapters_with_task_and_end_state_but_no_ref(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("好")])
+    vol = plan.first_volume(tmp_path, nid)
+    cid = new_card(tmp_path, nid)
+    done = plan.add_card_chapter(tmp_path, nid, cid, "开席", "正文", volume=vol)["id"]
+    planned = plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task="出逃")["id"]
+    plan.update_chapter(tmp_path, nid, cid, planned, {"end_state": "进森林"}, volume=vol)
+    say(svc, nid, "聊聊卡", scope=f"card:{cid}")
+    text = fake.seen[0][-1].content
+    assert f"- 第 1 章 开席（chapter:{done}）\n" in text
+    assert "- 第 2 章（待写，还没有内容）本章任务：出逃；章末情形：进森林" in text
+    assert f"chapter:{planned}" not in text  # 待写章没有内容可读可改，不给 ref

@@ -5,7 +5,7 @@ import pytest
 from conftest import fake_id
 from novel_platform.storage import novels, plan, state
 from novel_platform.errors import InvalidInput
-from novel_platform.flow.next_step import next_step
+from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS, next_step
 
 STEPS = [{"id": "s1", "title": "故事核"}, {"id": "s2", "title": "角色"}]
 
@@ -78,14 +78,32 @@ def test_overview_without_cards_goes_to_new_card(tmp_path, nid, vol):
     assert out["primary"] == {"label": "新增故事卡", "action": "goto", "target": card_page(nid, "new", vol)}
 
 
-def test_overview_card_without_any_chapter_goes_to_write_the_first_chapter(tmp_path, nid, vol):
+def _ready_card(tmp_path, nid, vol):
     for step in STEPS:
         state.mark_world_done(tmp_path, nid, step["id"])
     plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
     plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 第一张卡\n正文", volume=vol)
+
+
+def test_overview_card_with_a_planned_chapter_goes_to_write_the_first_chapter(tmp_path, nid, vol):
+    _ready_card(tmp_path, nid, vol)
+    plan.add_planned_chapter(tmp_path, nid, fake_id("aaa"), volume=vol, task="入席")
     out = next_step(tmp_path, nid, STEPS)
     assert out["text"] == "写第一章：第一张卡" and out["stage"] == "handoff"
     assert out["primary"] == {"label": "写第一章", "action": "write_chapter", "target": f"card:{fake_id('aaa')}"}
+
+
+def test_overview_card_without_planned_chapter_goes_to_the_card_page_instead_of_writing(tmp_path, nid, vol):
+    _ready_card(tmp_path, nid, vol)
+    out = next_step(tmp_path, nid, STEPS)
+    assert out["text"] == NO_PLANNED_CHAPTERS and out["stage"] == "handoff"
+    assert out["primary"] == {"label": "去加一章", "action": "goto", "target": card_page(nid, fake_id("aaa"), vol)}
+
+
+def test_the_guide_sentence_is_the_agreed_wording():
+    assert NO_PLANNED_CHAPTERS == (
+        '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章任务"和"章末情形"，再写这一章。'
+    )
 
 
 def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, monkeypatch):
@@ -146,13 +164,32 @@ def test_event_card_done_targets_the_card_ref(tmp_path, nid):
     }
 
 
-def test_event_chapter_written(tmp_path, nid):
+def test_event_chapter_written_with_a_planned_chapter_left_offers_the_next_one(tmp_path, nid, vol):
+    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡\n正文", volume=vol)
+    plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol, task="下一章")
     assert next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}") == {
         "text": "要写下一章吗？",
         "primary": {"label": "写下一章", "action": "write_chapter", "target": f"card:{fake_id('abc')}"},
         "secondary": {"label": "先看看", "action": "dismiss"},
     }
     assert "target" not in next_step(tmp_path, nid, STEPS, event="chapter_written")["primary"]
+
+
+def test_event_chapter_written_without_a_planned_chapter_points_back_to_the_card(tmp_path, nid, vol):
+    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡\n正文", volume=vol)
+    plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "正文", volume=vol)
+    got = next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}")
+    assert got["text"] == f"这一章写好了。{NO_PLANNED_CHAPTERS}"
+    assert got["primary"] == {"label": "回到故事卡", "action": "goto", "target": card_page(nid, fake_id("abc"), vol)}
+
+
+def test_event_chapter_written_with_a_half_written_chapter_left_still_offers_the_next_one(tmp_path, nid, vol):
+    # 写章入口选"下一章"时写到一半的章也算（会接着写它）；确认卡不能说"没有可写的章"
+    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡 正文", volume=vol)
+    plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "正文", volume=vol)
+    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半截", volume=vol)
+    got = next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}")
+    assert got["text"] == "要写下一章吗？" and got["primary"]["action"] == "write_chapter"
 
 
 def test_unknown_event_raises(tmp_path, nid):

@@ -22,6 +22,7 @@ export default {
     save: { type: Function, required: true }, // (text) => Promise
     expanded: { type: Boolean, default: false },
     accent: { type: String, default: "graphite" }, // 点缀色：forest | camel | graphite，对应 .block--<accent>
+    onFocusMode: Function, // 给了就在预览右上多一个"聚焦模式"按钮（故事卡纲用；设定、卷纲不传）
     collapseTo: { type: String, default: "" }, // 这一页本身就是整页展开态：点"收起"回到这个路由，而不是折成预览
   },
   emits: ["update:expanded"],
@@ -95,6 +96,7 @@ export default {
       <div class="block__bar">
         <span class="block__label">{{ title }}<template v-if="note">　{{ note }}</template>　· 双击展开</span>
         <span class="block__actions">
+          <button v-if="onFocusMode" type="button" class="soft-btn" title="逐章细看、直接改章表" @click.stop="onFocusMode">聚焦模式</button>
           <button type="button" class="soft-btn" @click.stop="setOpen(true)">展开</button>
           <button type="button" class="soft-btn soft-btn--bold" @click.stop="quote">引用</button>
         </span>

@@ -1,5 +1,6 @@
 """把书名和设定文件整理成给模型的文本。纯函数：不读文件，不调模型。"""
 
+import re
 from typing import Optional
 
 _EMPTY = "（未填写）"
@@ -26,6 +27,43 @@ def _docs_lines(docs: dict, heading: str = "###") -> list:
     for name, text in docs.items():
         lines += ["", f"{heading} {name}", _or_empty(text)]
     return lines
+
+
+SUMMARY_MAX = 60
+MIN_LINE_CHARS = 6
+_PLACEHOLDERS = {"待定", "暂无", "无", "未定", "tbd"}
+_MD_MARKS = [
+    (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),  # 链接、图片只留文字
+    (re.compile(r"^\s*(?:>\s*|[-*+]\s+|\d+[.)]\s+)+"), ""),  # 引用、列表符
+    (re.compile(r"[*_`~]+"), ""),  # 加粗、斜体、代码
+    (re.compile(r"[|]"), " "),  # 表格线
+    (re.compile(r"\s+"), " "),
+]
+
+
+def _plain(line: str) -> str:
+    for pattern, repl in _MD_MARKS:
+        line = pattern.sub(repl, line)
+    return line.strip()
+
+
+def _informative(plain: str) -> bool:
+    """去符号后够长、且不是"书名：（待定）"这种只有占位值的行。"""
+    value = re.split(r"[：:]", plain, maxsplit=1)[-1]
+    value = re.sub(r"[（）()\s。.]", "", value).lower()
+    return len(plain) >= MIN_LINE_CHARS and value not in _PLACEHOLDERS and not set(plain) <= set("-=—· ")
+
+
+def first_sentence(text: str) -> str:
+    """第一行有信息的正文里的第一句（去掉 Markdown 符号，跳过标题和占位行）；总览的世界观卡用它当设定摘要。"""
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("#"):
+            continue
+        plain = _plain(raw)
+        if _informative(plain):
+            sentence = re.match(r"[^。！？!?]*[。！？!?]?", plain).group()
+            return sentence if len(sentence) <= SUMMARY_MAX else sentence[:SUMMARY_MAX] + "…"
+    return ""
 
 
 def followup_input(task: dict, answers: list, docs: dict) -> str:
@@ -78,51 +116,125 @@ def plan_input(
     return "\n".join(lines)
 
 
-def chapter_input(
-    task: dict,
-    docs: dict,
-    outline: str,
-    card: dict,
-    chapters: list,
-    rag_skill: str,
-    idea: str,
-    target_words: Optional[int] = None,
-    partial: Optional[str] = None,
-) -> str:
-    """写章的输入：本次要生成什么 + 设定 + 前情提要 + 写作技巧 + 作者的意见。
-    task 是 plan_guide.json 里 chapter 目标的 {'title', 'spec'}；docs 是 {设定文件名: 全文}；outline 是卷纲全文；
-    card 是这张故事卡；chapters 是本卡已写的章 [{'position', 'title', 'body'}]（调用方只放目标章之前、写完了的）；
-    idea 是作者对这一章的要求；partial 是接着写时这一章已经写出的部分。
-    各段按槽位表依次拼，内容为空的槽位整段不输出。"""
-    lines = ["## 本次要生成", f"要写的东西：{task['title']}"]
-    lines += ["说明：", task["spec"]]
-    if target_words:
-        lines += [f"目标字数：约 {target_words} 字"]
-    context = ["### 卷纲： ", _or_empty(outline)]
-    context += [f"#### 故事卡: {card['title']}", _or_empty(card["body"])]
-    rag = [_or_empty(rag_skill)]
-    for chapter in chapters:
-        context += [f"##### 章节： {chapter['position']} {chapter['title']}", _or_empty(chapter["body"])]
-    sections = []
-    if idea.strip():
-        sections.append(["### 这一章的要求", idea.strip()])
-    if partial is not None:
-        sections.append(["### 你上一版写到这里", partial])
-    opinion = [line for i, section in enumerate(sections) for line in ([""] if i else []) + section]
+def _roster_lines(entries: list[dict]) -> str:
+    """名单：每项一行"名字：一句话说明"（取正文第一句）；调用方已把重名的人物写成"名字（派系名）"。"""
+    return "\n".join(f"{e['label']}：{first_sentence(e['text']) or _EMPTY}" for e in entries) or "（没有）"
 
-    slots = [
-        ("设定", _docs_lines(docs)),
-        ("前情提要", context),
-        ("伏笔系统", []),  # 占位：伏笔系统另有设计，本轮不填
-        ("写作技巧", rag),
-        ("预留", []),  # 占位：给以后其它输入
-        ("作者的意见", opinion),
+
+def plan_chapters_input(
+    *,
+    card_body: str,
+    idea: str,
+    answers: list,
+    outline: str,
+    settings: list[dict],
+    people: list[dict],
+    min_chapters: int,
+    max_chapters: int,
+    chapter_count: int | None = None,
+    prev_end: str = "",
+) -> str:
+    """规划（把故事卡拆成章）的用户消息，按 prompts/plan_chapters.md 约定的模板拼。
+    故事想法 = 卡纲正文 + 作者的一句话想法 + 作者回答过的问题；settings、people 是 [{label, text}]；
+    chapter_count 只在作者指定了章数时给。"""
+    idea_lines = ["卡纲：", card_body.strip()]
+    if idea.strip():
+        idea_lines += ["", f"作者的一句话想法：{idea.strip()}"]
+    if answers:
+        idea_lines += ["", "作者回答过的问题："] + _qa_lines(answers)
+    lines = [
+        "故事想法：" + "\n".join(idea_lines),
+        "",
+        "这张卡所在卷的卷纲（只供你规划，不会给写章模型）：",
+        _or_empty(outline),
+        "",
+        f"章数范围：{min_chapters} 到 {max_chapters}",
+        "",
+        "【设定名单】（名字：一句话说明）",
+        _roster_lines(settings),
+        "",
+        "【人物名单】（名字：一句话说明）",
+        _roster_lines(people),
+        "",
+        f"上一张卡的终点（可为空）：{prev_end.strip()}",
+        f"用户指定的章数（可为空）：{chapter_count or ''}",
     ]
-    for name, body in slots:
-        if not body:
-            continue
-        lines += ["", f"## {name}"] + body
     return "\n".join(lines)
+
+
+def _shift_lines(shifts: list[dict]) -> str:
+    """人物状态变化 [{name, before, after}] -> 每人一行；没写"变化前"的只写结果。"""
+    return "\n".join(
+        f"- {s['name']}：{s['before']} → {s['after']}" if s["before"] else f"- {s['name']}：{s['after']}"
+        for s in shifts
+    )
+
+
+def _prior_text(prior: list[dict], tail: str) -> str:
+    """前文：已写各章的摘要，再加上一章末尾的一小段原文。prior 是 [{position, title, summary}]。"""
+    if not prior:
+        return ""
+    lines = [f"第 {c['position']} 章 {c['title']}：{_or_empty(c['summary'])}" for c in prior]
+    if tail:
+        lines += ["", f"上一章（第 {prior[-1]['position']} 章）的末尾原文：", tail]
+    return "\n".join(lines)
+
+
+def partial_section(text: str) -> dict:
+    """接着写时的一段：这一章已经写出的部分。它不属于组件快照（快照记的是开写时的分段），所以单独给。"""
+    return {"key": "partial", "title": "你上一版写到这里", "text": text}
+
+
+def chapter_bundle_sections(
+    guide: dict,
+    *,
+    chapter: dict,
+    card_body: str,
+    is_last: bool,
+    endpoint: str,
+    settings: list[dict],
+    prior: list[dict],
+    tail: str,
+    here_shifts: list[dict],
+    all_shifts: list[dict],
+    skill: str,
+    idea: str,
+) -> list[dict]:
+    """写章组件的分段 [{key, title, text}]：界面按段显示，chapter_bundle 拼成文本交给模型，同一份逻辑。
+    guide 是 plan_guide.json 里 chapter 目标的 {'title', 'spec', 'target_words'}；chapter 是这一章的计划 {task, end_state}；
+    settings 是这一章点名要的设定 [{name, text}]；prior 是本卡已写完、在这一章之前的章 [{position, title, summary}]，
+    tail 是上一章末尾的原文；here_shifts 是挂在这一章上的人物状态变化，all_shifts 是全部的，都是 [{name, before, after}]。
+    不发卷纲、卡纲全文、转折点内容、不发的东西和别的卡；终点和人物状态结果只在最后一章给。内容为空的段不出现。
+    没有本章任务的旧章（续写、重写）没有计划可依，退回给整张卡的卡纲。"""
+    spec = [f"要写的东西：{guide['title']}", "说明：", guide["spec"]]
+    if guide.get("target_words"):
+        spec.append(f"目标字数：约 {guide['target_words']} 字")
+    task = chapter["task"].strip()
+    slots = [
+        ("spec", "本次要生成", "\n".join(spec)),
+        ("card", "这张卡的卡纲（该章没有计划）", "" if task else _or_empty(card_body)),
+        ("task", "本章任务", task),
+        ("end_state", "章末情形", chapter["end_state"].strip()),
+        ("shifts", "本章里发生的人物状态变化", _shift_lines(here_shifts)),
+        ("endpoint", "这张卡的终点", endpoint.strip() if is_last else ""),
+        (
+            "outcomes",
+            "全部人物状态变化的结果",
+            _shift_lines([{**s, "before": ""} for s in all_shifts if s["after"]]) if is_last else "",
+        ),
+        ("settings", "相关设定", "\n\n".join(f"### {d['name']}\n{_or_empty(d['text'])}" for d in settings)),
+        ("prior", "前文", _prior_text(prior, tail)),
+        ("foreshadowing", "伏笔系统", ""),  # 占位：伏笔系统另有设计，本轮不填
+        ("skill", "写作技巧", skill.strip()),
+        ("reserved", "预留", ""),  # 占位：给以后其它输入（比如全书级的写作约束）
+        ("idea", "作者的要求", idea.strip()),
+    ]
+    return [{"key": key, "title": title, "text": text} for key, title, text in slots if text]
+
+
+def chapter_bundle(sections: list[dict]) -> str:
+    """写章组件分段 -> 交给模型的文本。"""
+    return "\n\n".join(f"## {s['title']}\n{s['text']}" for s in sections)
 
 
 def draft_input(task: dict, answers: list, idea: str, docs: dict) -> str:

@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
 from novel_platform.storage import changes, docs, novels, plan, refs, state, undo
 from novel_platform.flow.discussion import SKIPPED
 from novel_platform.errors import InvalidInput
@@ -76,6 +76,7 @@ DOC_S1 = "【总纲】\n总纲全文"
 DOC_CAST = "【主角派系】\n主角这一边\n【敌对派系】\n反派那一边"
 OUTLINE = "这一卷讲主角入山。\n\n之后的方向。"
 CARD = "【建议位置】\n卷中部\n【故事卡】\n# 初见\n\n正文一"
+PLAN = plan_reply()
 
 
 def followup(qid="q1"):
@@ -333,7 +334,7 @@ def test_discard_in_second_task_keeps_first_results(tmp_path):
 
 def test_rest_auto_skips_later_questions_but_must_ask_task_still_asks(tmp_path):
     # s1 -> 故事卡：s1 点"剩下的你来定"，后面不再问，但故事卡必须问
-    env = Env(tmp_path, [DOC_S1, DONE, CARD], ["s1", "card"])
+    env = Env(tmp_path, [DOC_S1, DONE, CARD, PLAN], ["s1", "card"])
     env.start()
     v = pv(env.send(REST))
     assert env.values()["skip_questions"] is True
@@ -342,7 +343,7 @@ def test_rest_auto_skips_later_questions_but_must_ask_task_still_asks(tmp_path):
     assert state.world_done(tmp_path, env.nid) == ["s1"]  # s1 没有问就起草写盘了
     out = env.send(ANSWER_CARD)  # 故事卡自己的追问仍然会问（这里模型说够了）
     assert "__interrupt__" not in out
-    assert len(env.fake.calls) == 3  # s1 起草、故事卡追问、故事卡起草
+    assert len(env.fake.calls) == 4  # s1 起草、故事卡追问、故事卡起草、故事卡拆章
 
 
 def test_rest_auto_with_two_plain_tasks_never_pauses_again(tmp_path):
@@ -355,7 +356,7 @@ def test_rest_auto_with_two_plain_tasks_never_pauses_again(tmp_path):
 
 
 def test_start_with_skip_questions_does_not_ask_plain_tasks_but_asks_must_ask(tmp_path):
-    env = Env(tmp_path, [DOC_S1, CARD], ["s1", "card"], skip_questions=True)
+    env = Env(tmp_path, [DOC_S1, CARD, PLAN], ["s1", "card"], skip_questions=True)
     v = pv(env.start("我想写一个入山的故事"))
     assert v["task"] == "card"
     assert "我想写一个入山的故事" in env.fake.calls[0][1]  # 作者启动时说的话进了起草输入
@@ -397,7 +398,7 @@ def test_outline_task(tmp_path):
 
 
 def test_card_task_creates_new_card_with_ai_source(tmp_path):
-    env = Env(tmp_path, [DONE, CARD], ["card"])
+    env = Env(tmp_path, [DONE, CARD, PLAN], ["card"])
     v = pv(env.start())
     assert v["must_ask"] is True
     env.send(ANSWER_CARD)
@@ -412,7 +413,7 @@ def test_card_task_creates_new_card_with_ai_source(tmp_path):
 
 
 def test_card_input_has_outline_and_existing_cards_but_outline_input_does_not(tmp_path):
-    env = Env(tmp_path, [DONE, CARD], ["card"])
+    env = Env(tmp_path, [DONE, CARD, PLAN], ["card"])
     plan.write_outline(tmp_path, env.nid, "已有的卷纲", volume=env.vol)
     plan.add_card(tmp_path, env.nid, fake_id("old"), "开头", "# 旧卡\n\n内容", volume=env.vol)
     env.start()
@@ -429,7 +430,7 @@ def test_card_input_has_outline_and_existing_cards_but_outline_input_does_not(tm
 
 
 def test_title_is_read_fresh_each_time(tmp_path):
-    env = Env(tmp_path, [DONE, CARD], ["card"])
+    env = Env(tmp_path, [DONE, CARD, PLAN], ["card"])
     env.start()
     novels.rename(tmp_path, env.nid, "改过的书名")
     env.send(ANSWER_CARD)

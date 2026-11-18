@@ -1,4 +1,4 @@
-import { TONE_LABEL, chapterHeading, isPaperTone, paragraphsOf, toneOf } from "./chapterInfo.js";
+import { CHAPTER_STATUS, TONE_LABEL, chapterHeading, isPaperTone, paragraphsOf, toneOf } from "./chapterInfo.js";
 import { formatNumber, wordCount } from "./format.js";
 
 // 章页（ChapterView）要的 props。base 是两种章共有的几项（小字、依据、目标字数、引用、busy）。
@@ -19,6 +19,7 @@ export function liveChapterProps(base, position, { phase, title, text, steps, st
 // 已存的一章：readonly（卡已完成）和 busy（另一次写章进行中）时不能改；写到一半的章给"接着写"栏
 export function savedChapterProps(base, chapter, { readonly, busy, save }) {
   const tone = toneOf(chapter);
+  const partial = chapter.status === CHAPTER_STATUS.PARTIAL;
   return {
     ...base,
     heading: chapterHeading(chapter.position, chapter.title),
@@ -28,9 +29,9 @@ export function savedChapterProps(base, chapter, { readonly, busy, save }) {
     },
     paragraphs: paragraphsOf(chapter.body, chapter.authors),
     paper: isPaperTone(tone),
-    editable: !readonly && !chapter.partial && !busy,
+    editable: !readonly && chapter.status === CHAPTER_STATUS.DONE && !busy,
     raw: chapter.body,
     save,
-    broken: chapter.partial ? { words: formatNumber(wordCount(chapter.body)), canWrite: !readonly } : null,
+    broken: partial ? { words: formatNumber(wordCount(chapter.body)), canWrite: !readonly } : null,
   };
 }

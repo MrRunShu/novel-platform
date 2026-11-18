@@ -30,12 +30,16 @@ def _goto(label: str, target: str) -> dict:
     return {"label": label, "action": "goto", "target": target}
 
 
+# 卡里没有待写章时各处（下一步卡、聊天提示、卡页空状态）共用的这一句
+NO_PLANNED_CHAPTERS = '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章任务"和"章末情形"，再写这一章。'
+
 # 总览"建议位"：按钮字是具体动作，note 是一行说明；handoff 是阶段交接（出现建议），loop 是写作循环（不出现）
 _OVERVIEW_COPY = {
     "world": {"label": "补完这一站", "note": "还差 {left} 站，世界观就写完了"},
     "outline": {"label": "立卷纲", "note": "有了卷纲，AI 写故事卡和章时才知道这一卷要去哪"},
     "card": {"label": "新增故事卡", "note": "卷纲有了，把第一段情节拆成一张故事卡"},
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
+    "plan": {"label": "去加一章", "note": "写章之前要先有本章任务和章末情形"},
     "loop": {"label": "继续创作", "note": ""},
 }
 
@@ -71,11 +75,16 @@ def _overview(root: Path, novel_id: str, steps: list[dict]) -> dict:
         return _overview_step(
             "card", "新增一张故事卡", {"action": "goto", "target": _route(novel_id, "card", volume, "new")}
         )
-    if not plan.chapter_index(root, novel_id, card["id"], volume=volume):
+    statuses = {c["status"] for c in plan.chapter_index(root, novel_id, card["id"], volume=volume)}
+    if not statuses & set(plan.WRITTEN):
+        if plan.PLANNED in statuses:
+            return _overview_step(
+                "chapter",
+                f"写第一章：{card['title']}",
+                {"action": "write_chapter", "target": refs.card_ref(card["id"])},
+            )
         return _overview_step(
-            "chapter",
-            f"写第一章：{card['title']}",
-            {"action": "write_chapter", "target": refs.card_ref(card["id"])},
+            "plan", NO_PLANNED_CHAPTERS, {"action": "goto", "target": _route(novel_id, "card", volume, card["id"])}
         )
     return _overview_step(
         "loop",
@@ -86,6 +95,13 @@ def _overview(root: Path, novel_id: str, steps: list[dict]) -> dict:
 
 def _write_chapter(label: str, card_ref: str | None) -> dict:
     return {"label": label, "action": "write_chapter", **({"target": card_ref} if card_ref else {})}
+
+
+def planned_left(root: Path, novel_id: str, card_ref: str) -> bool:
+    """这张卡里还有没有下一章可写（待写的，或写到一半的）；和写章入口选"下一章"用同一个判断。"""
+    card_id = refs.parse_ref(card_ref).parts[0]
+    volume = plan.card_volume(root, novel_id, card_id)
+    return plan.next_to_write(plan.chapter_index(root, novel_id, card_id, volume=volume)) is not None
 
 
 def next_step(
@@ -111,5 +127,9 @@ def next_step(
     if event == "card_done":
         return _confirm("这张故事卡有了，要写第一章吗？", _write_chapter("写第一章", card_ref))
     if event == "chapter_written":
+        if card_ref and not planned_left(root, novel_id, card_ref):
+            card_id = refs.parse_ref(card_ref).parts[0]
+            page = _goto("回到故事卡", _route(novel_id, "card", plan.card_volume(root, novel_id, card_id), card_id))
+            return _confirm(f"这一章写好了。{NO_PLANNED_CHAPTERS}", page)
         return _confirm("要写下一章吗？", _write_chapter("写下一章", card_ref))
     raise InvalidInput(f"不认识的 event：{event!r}")

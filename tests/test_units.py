@@ -2,9 +2,10 @@
 
 import pytest
 
-from conftest import FakeChat, fake_id
+from conftest import FakeChat
 from novel_platform.llm import context
 from novel_platform.llm import client as llm
+from novel_platform.chapter_check import check_chapter
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.parsing import extract_json
 
@@ -118,108 +119,148 @@ def test_plan_input_sections_in_order():
 
 # ---- 写章输入 ----
 
-CHAPTER_TASK = {"title": "章", "spec": "写这张卡的下一章"}
-CHAPTER_CARD = {"id": fake_id("abc"), "position": "卷中部", "title": "初见", "body": "# 初见\n卡的正文"}
-CHAPTER_SLOTS = ["## 设定", "## 前情提要", "## 写作技巧", "## 作者的意见"]
+CHAPTER_GUIDE = {"title": "章", "spec": "按本章任务写", "target_words": 2500}
+THIS_CHAPTER = {"task": "主角赴宴", "end_state": "村长问几时离开"}
+SECTION_ORDER = ["spec", "task", "end_state", "settings", "prior", "skill", "idea"]
 
 
-def _chapter(**kw):
+def _sections(guide=CHAPTER_GUIDE, **kw):
     args = dict(
-        task=CHAPTER_TASK,
-        docs=PLAN_DOCS,
-        outline="卷纲全文",
-        card=CHAPTER_CARD,
-        chapters=[],
-        rag_skill="技巧全文",
+        chapter=THIS_CHAPTER,
+        card_body="卡纲全文",
+        is_last=False,
+        endpoint="卡的终点",
+        settings=[{"name": "青云山", "text": "青云山修仙界"}],
+        prior=[{"position": 1, "title": "入席", "summary": "罗兰入席。"}],
+        tail="上一章的末尾",
+        here_shifts=[],
+        all_shifts=[],
+        skill="技巧全文",
         idea="这章写比武",
     )
     args.update(kw)
-    return context.chapter_input(**args)
+    return context.chapter_bundle_sections(guide, **args)
 
 
-def test_chapter_input_slots_in_fixed_order():
-    text = _chapter()
-    positions = [text.index(h) for h in ["## 本次要生成"] + CHAPTER_SLOTS]
-    assert positions == sorted(positions)
+def _by_key(sections):
+    return {s["key"]: s["text"] for s in sections}
 
 
-def test_chapter_input_empty_slots_are_not_written():
-    text = _chapter(idea="")
-    # 空槽位整段不输出，免得给模型一堆空标题
-    assert "## 伏笔系统" not in text and "## 预留" not in text and "## 作者的意见" not in text
+def test_bundle_sections_in_fixed_order_and_empty_ones_are_dropped():
+    sections = _sections()
+    assert [s["key"] for s in sections] == SECTION_ORDER
+    assert [s["key"] for s in _sections(idea="", skill="", prior=[], settings=[])] == ["spec", "task", "end_state"]
+    assert all(s["title"] and s["text"] for s in sections)  # 界面按 title 显示，空段不出现
 
 
-def test_chapter_input_has_no_questions_and_answers():
-    text = _chapter()
+def test_bundle_has_no_questions_and_no_card_or_volume_text():
+    text = context.chapter_bundle(_sections())
     assert "必需项" not in text and "本轮问答" not in text
+    assert "卡纲全文" not in text and "卡的终点" not in text  # 有本章任务就不退回卡纲；终点只给最后一章
 
 
-def test_chapter_input_task_and_target_words():
-    text = _chapter(target_words=2500)
-    head = text.split("## 设定")[0]
-    assert "要写的东西：章" in head and "写这张卡的下一章" in head
-    assert "目标字数：约 2500 字" in head
-    assert "目标字数" not in _chapter()
+def test_bundle_spec_task_and_target_words():
+    spec = _by_key(_sections())["spec"]
+    assert "要写的东西：章" in spec and "按本章任务写" in spec and "目标字数：约 2500 字" in spec
+    assert "目标字数" not in _by_key(_sections({**CHAPTER_GUIDE, "target_words": None}))["spec"]
 
 
-def test_chapter_input_docs_outline_and_card_go_into_their_slots():
-    text = _chapter()
-    setting = text.split("## 设定")[1].split("## 前情提要")[0]
-    assert "青云山修仙界" in setting and "林风：少年主角" in setting
-    recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]
-    assert "卷纲全文" in recap and "#### 故事卡: 初见\n" in recap and "卡的正文" in recap
-    assert fake_id("abc") not in text  # 卡 id 不给模型
+def test_bundle_text_joins_sections_with_titles():
+    sections = _sections()
+    text = context.chapter_bundle(sections)
+    assert text.startswith("## 本次要生成\n")
+    positions = [text.index(f"## {s['title']}\n") for s in sections]
+    assert positions == sorted(positions)
+    assert "## 本章任务\n主角赴宴" in text and "## 章末情形\n村长问几时离开" in text
+    assert "### 青云山\n青云山修仙界" in text
 
 
-def test_chapter_input_written_chapters_enter_in_full_and_in_order():
-    chapters = [
-        {"position": 1, "title": "第一章名", "body": "第一章全文甲\n\n第一章全文乙"},
-        {"position": 2, "title": "第二章名", "body": "第二章全文"},
+def test_bundle_prior_has_summaries_and_only_the_tail_of_the_last_chapter():
+    prior = [
+        {"position": 1, "title": "甲", "summary": "甲摘要"},
+        {"position": 2, "title": "乙", "summary": ""},
     ]
-    text = _chapter(chapters=chapters)
-    recap = text.split("## 前情提要")[1].split("## 写作技巧")[0]
-    assert "第一章名" in recap and "第一章全文甲\n\n第一章全文乙" in recap and "第二章全文" in recap
-    assert recap.index("第一章名") < recap.index("第二章名")
-    assert recap.index("卡的正文") < recap.index("第一章名")  # 先卡后章
+    text = _by_key(_sections(prior=prior, tail="乙的末尾"))["prior"]
+    assert "第 1 章 甲：甲摘要" in text and "第 2 章 乙：（未填写）" in text
+    assert text.index("甲摘要") < text.index("乙的末尾") and "上一章（第 2 章）的末尾原文：\n乙的末尾" in text
+    assert "prior" not in _by_key(_sections(prior=[], tail=""))  # 第一章没有前文
 
 
-def test_chapter_input_skill_text_goes_into_skill_slot():
-    text = _chapter(rag_skill="写作技巧独有的一句话")
-    skill = text.split("## 写作技巧")[1].split("## 作者的意见")[0]
-    assert "写作技巧独有的一句话" in skill
-    assert "写作技巧独有的一句话" not in text.split("## 写作技巧")[0]
+def test_bundle_last_chapter_gets_endpoint_and_person_outcomes_others_do_not():
+    shifts = [
+        {"name": "罗兰", "before": "天真", "after": "老练"},
+        {"name": "村长", "before": "", "after": "败露"},
+        {"name": "路人", "before": "旁观", "after": ""},
+    ]
+    middle = _by_key(_sections(is_last=False, all_shifts=shifts))
+    assert "endpoint" not in middle and "outcomes" not in middle
+    last = _by_key(_sections(is_last=True, all_shifts=shifts))
+    assert last["endpoint"] == "卡的终点"
+    assert last["outcomes"] == "- 罗兰：老练\n- 村长：败露"  # 只要有结果的，不给"变化前"
 
 
-def test_chapter_input_idea_goes_into_authors_opinion():
-    text = _chapter(idea="  这章写比武  ")
-    opinion = text.split("## 作者的意见")[1]
-    assert "### 这一章的要求\n这章写比武" in opinion
-    assert "这章写比武" not in text.split("## 作者的意见")[0]
+def test_bundle_shifts_of_this_chapter_show_before_and_after():
+    here = [{"name": "罗兰", "before": "天真", "after": "起了疑心"}]
+    assert _by_key(_sections(here_shifts=here))["shifts"] == "- 罗兰：天真 → 起了疑心"
 
 
-def test_chapter_input_blank_idea_not_written():
-    assert "这一章的要求" not in _chapter(idea="  \n ")
+def test_bundle_old_chapter_without_task_falls_back_to_the_card_outline():
+    sections = _by_key(_sections(chapter={"task": "", "end_state": ""}))
+    assert sections["card"] == "卡纲全文" and "task" not in sections and "end_state" not in sections
+    assert "card" not in _by_key(_sections())
 
 
-def test_chapter_input_partial_goes_last_in_authors_opinion():
-    text = _chapter(partial="已经写出的半章")
-    opinion = text.split("## 作者的意见")[1]
-    assert "### 你上一版写到这里\n已经写出的半章" in opinion
-    assert opinion.index("这一章的要求") < opinion.index("你上一版写到这里")
-    assert opinion.rstrip().endswith("已经写出的半章")
-    assert "你上一版写到这里" not in _chapter()
+def test_bundle_idea_and_skill_have_their_own_sections():
+    sections = _by_key(_sections(idea="  这章写比武  ", skill="写作技巧独有的一句话"))
+    assert sections["idea"] == "这章写比武" and sections["skill"] == "写作技巧独有的一句话"
+    assert "idea" not in _by_key(_sections(idea="  \n "))
 
 
-def test_chapter_input_partial_alone_still_opens_the_opinion_slot():
-    text = _chapter(idea="", partial="半章")
-    assert "## 作者的意见\n### 你上一版写到这里\n半章" in text
+def test_partial_section_is_the_last_one_when_appended():
+    text = context.chapter_bundle([*_sections(), context.partial_section("已经写出的半章")])
+    assert text.rstrip().endswith("## 你上一版写到这里\n已经写出的半章")
+
+
+# ---- 写完后的检查 ----
+
+WITHHELD = [
+    {"name": "黑衣人", "type": "人物", "keywords": []},
+    {"name": "身世", "type": "情节", "keywords": ["血脉", "遗孤", ""]},
+    {"name": "玉佩", "type": "设定", "keywords": ["龙纹"]},
+]
+
+
+def test_check_chapter_counts_words_and_reports_withheld_hits_by_keyword():
+    text = "黑衣人没有出现，只提到了遗孤和血脉。"
+    check = check_chapter(None, text=text, bundle={"withheld": WITHHELD}, plan_end="", is_last=False)
+    assert check == {
+        "words": len(text),
+        "withheld_hits": [
+            {"name": "黑衣人", "keywords": ["黑衣人"]},  # 没写关键词就用名字
+            {"name": "身世", "keywords": ["血脉", "遗孤"]},  # 空关键词不算命中
+        ],
+        "reached": None,
+        "note": "",
+    }
+
+
+def test_check_chapter_asks_the_model_only_for_the_last_chapter_and_only_when_switched_on():
+    reply = '{"reached": false, "note": "还差一步"}'
+    for is_last, model, expected in [
+        (True, FakeChat(responses=[reply]), False),
+        (False, FakeChat(responses=[reply]), None),
+    ]:
+        check = check_chapter(model, text="正文", bundle={"withheld": []}, plan_end="终点", is_last=is_last)
+        assert check["reached"] is expected and len(model.calls) == (1 if is_last else 0)
+    off = check_chapter(None, text="正文", bundle={"withheld": []}, plan_end="终点", is_last=True)
+    assert off["reached"] is None and off["note"] == ""
 
 
 # ---- 提示词文件读取 ----
 
 
 def test_load_prompt_reads_real_prompt_files():
-    for name in ("plan_followup", "plan_chapter_draft", "writing_skill"):
+    for name in ("plan_followup", "plan_chapter_draft", "chapter_check", "writing_skill"):
         text = llm.load_prompt(name)
         assert text.strip()
         assert text == (llm.PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
@@ -234,3 +275,53 @@ def test_ask_still_sends_the_role_prompt_as_system_message():
     fake = FakeChat(responses=["回复"])
     assert llm.ask(fake, "plan_chapter_draft", "用户消息", lambda text: text) == "回复"
     assert fake.calls == [(llm.load_prompt("plan_chapter_draft"), "用户消息")]
+
+
+# ---- 规划（拆章）的输入 ----
+
+
+def _plan_chapters(**kw):
+    args = {
+        "card_body": "# 初见\n\n正文一",
+        "idea": "想写入山",
+        "answers": [{"question": "功能？", "answer": "推动主线"}],
+        "outline": "这一卷讲主角入山。",
+        "settings": [
+            {"label": "黑森林", "text": "# 黑森林\n- **位置**：城外的林子。很危险。"},
+            {"label": "空设定", "text": ""},
+        ],
+        "people": [
+            {"label": "老陈（甲派）", "text": "一个老猎人。"},
+            {"label": "老陈（乙派）", "text": "一个老骗子。"},
+            {"label": "罗兰", "text": ""},
+        ],
+        "min_chapters": 2,
+        "max_chapters": 10,
+    }
+    return context.plan_chapters_input(**{**args, **kw})
+
+
+def test_plan_chapters_input_follows_the_template_with_one_line_lists():
+    text = _plan_chapters()
+    assert text.startswith(
+        "故事想法：卡纲：\n# 初见\n\n正文一\n\n作者的一句话想法：想写入山\n\n作者回答过的问题：\n- 问：功能？"
+    )
+    assert "这张卡所在卷的卷纲（只供你规划，不会给写章模型）：\n这一卷讲主角入山。" in text
+    assert "章数范围：2 到 10" in text
+    assert "【设定名单】（名字：一句话说明）\n黑森林：位置：城外的林子。\n空设定：（未填写）" in text
+    assert "老陈（甲派）：一个老猎人。\n老陈（乙派）：一个老骗子。\n罗兰：（未填写）" in text  # 重名的人物已带派系名
+    assert text.endswith("上一张卡的终点（可为空）：\n用户指定的章数（可为空）：")
+
+
+def test_plan_chapters_input_passes_the_chapter_count_only_when_given_and_skips_empty_parts():
+    assert _plan_chapters(chapter_count=5).endswith("用户指定的章数（可为空）：5")
+    bare = _plan_chapters(idea="", answers=[], outline="", settings=[], people=[])
+    assert "作者的一句话想法" not in bare and "作者回答过的问题" not in bare
+    assert "卷纲（只供你规划，不会给写章模型）：\n（未填写）" in bare
+    assert "【设定名单】（名字：一句话说明）\n（没有）" in bare
+
+
+def test_the_planning_prompt_has_no_unfilled_placeholders():
+    from novel_platform.llm.client import load_prompt
+
+    assert "{{" not in load_prompt("plan_chapters")

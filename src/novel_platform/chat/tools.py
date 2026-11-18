@@ -19,7 +19,7 @@ from langgraph.types import interrupt
 from novel_platform import templates
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.flow import discussion
-from novel_platform.flow.next_step import ACTIONS
+from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.llm.parsing import Card
 from novel_platform.storage import changes, docs, ids, plan, refs
 from novel_platform.storage.files import file_lock
@@ -166,10 +166,15 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         summary 一句话说清改了什么。没写完的章不能改，要接着写用 start_write_chapter。"""
         try:
             kind = refs.parse_ref(ref).kind
+            status = (
+                plan.read_chapter(root, novel_id, refs.parse_ref(ref).parts[0])["status"] if kind == "chapter" else ""
+            )
+            if status == plan.PLANNED:  # 在"找不到"之前判断：待写章对 ref_exists 也是不存在，但原因不同
+                raise InvalidInput(f"{refs.NOT_WRITTEN}，没有内容可改；要写这一章用 start_write_chapter")
             if kind in _MUST_EXIST and not refs.ref_exists(root, novel_id, ref, categories):
                 raise NotFound("找不到这份内容")
             if kind == "chapter":
-                if plan.read_chapter(root, novel_id, refs.parse_ref(ref).parts[0])["partial"]:
+                if status == plan.PARTIAL:
                     raise InvalidInput("这一章还没写完，请用 start_write_chapter 让作者去写章页接着写")
                 _, body = plan.parse_chapter_text(new_text)
                 if not body.strip():
@@ -248,6 +253,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             _card_ref(ctx, card)
         except (InvalidInput, NotFound) as exc:
             return failed("去不了写章页", exc)
+        if not planned_left(ctx.root, ctx.novel_id, card):
+            return NO_PLANNED_CHAPTERS, []
         return "已带作者去写章页。", [_event("open_write", card_ref=card, idea=idea.strip())]
 
     @tool(response_format=_RESPONSE)

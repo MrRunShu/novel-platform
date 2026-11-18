@@ -12,7 +12,14 @@ from pathlib import Path
 import pytest
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.llm.parsing import parse_followup, parse_guide, parse_outline, parse_plan_guide, parse_taskcard
+from novel_platform.llm.parsing import (
+    parse_check,
+    parse_followup,
+    parse_guide,
+    parse_outline,
+    parse_plan_guide,
+    parse_taskcard,
+)
 
 GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "worldbuild_guide.json"
 
@@ -488,3 +495,22 @@ def test_taskcard_multiline_body_kept():
 @pytest.mark.parametrize("pos", ["开头", "卷中部", "卷末尾"])
 def test_taskcard_all_valid_positions(pos):
     assert parse_taskcard(f"【建议位置】{pos}\n【故事卡】x")["position"] == pos
+
+
+# ---- 最后一章的检查结果 ----
+
+
+def test_parse_check_reads_reached_and_note():
+    assert parse_check('好的 {"reached": false, "note": "  还差村长败露  "}') == {
+        "reached": False,
+        "note": "还差村长败露",
+    }
+    assert parse_check('{"reached": true}') == {"reached": True, "note": ""}
+
+
+@pytest.mark.parametrize(
+    "reply", ["没有 json", '{"note": "只有说明"}', '{"reached": "是", "note": "x"}', '{"reached": 1}']
+)
+def test_parse_check_rejects_unusable_replies(reply):
+    with pytest.raises(AgentOutputError):
+        parse_check(reply)

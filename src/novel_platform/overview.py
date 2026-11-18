@@ -1,24 +1,25 @@
 """总览页和书架要的聚合数据：只读 storage、只做汇总，不碰 HTTP，也不写任何东西。"""
 
-import re
 from datetime import date
 from pathlib import Path
 
 from novel_platform.flow.next_step import next_step
+from novel_platform.llm.context import first_sentence
 from novel_platform.storage import changes, docs, novels, plan, state
 
 RECENT_CHANGES = 10
 
 
 def card_item(root: Path, novel_id: str, volume: str, card: dict) -> dict:
-    """卡片加上章数和"有新章"（有写完的章不在作者看过的集合里）。"""
+    """卡片加上各状态的章数和"有新章"（有写完的章不在作者看过的集合里）。待写章只有计划，不算写过的章。"""
     chapters = plan.chapter_index(root, novel_id, card["id"], volume=volume)
-    finished = {c["id"] for c in chapters if not c["partial"]}
+    by_status = {st: {c["id"] for c in chapters if c["status"] == st} for st in plan.CHAPTER_STATUSES}
     return {
         **card,
-        "chapters": len(finished),
-        "partial_chapters": len(chapters) - len(finished),
-        "has_new": bool(finished - state.get_seen(root, novel_id, card["id"])),
+        "chapters": len(by_status[plan.DONE]),
+        "partial_chapters": len(by_status[plan.PARTIAL]),
+        "planned_chapters": len(by_status[plan.PLANNED]),
+        "has_new": bool(by_status[plan.DONE] - state.get_seen(root, novel_id, card["id"])),
     }
 
 
@@ -61,43 +62,6 @@ def volume_list(root: Path, novel_id: str) -> list[dict]:
     return [_volume_summary(root, novel_id, v) for v in plan.list_volumes(root, novel_id)]
 
 
-SUMMARY_MAX = 60
-MIN_LINE_CHARS = 6
-_PLACEHOLDERS = {"待定", "暂无", "无", "未定", "tbd"}
-_MD_MARKS = [
-    (re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), r"\1"),  # 链接、图片只留文字
-    (re.compile(r"^\s*(?:>\s*|[-*+]\s+|\d+[.)]\s+)+"), ""),  # 引用、列表符
-    (re.compile(r"[*_`~]+"), ""),  # 加粗、斜体、代码
-    (re.compile(r"[|]"), " "),  # 表格线
-    (re.compile(r"\s+"), " "),
-]
-
-
-def _plain(line: str) -> str:
-    for pattern, repl in _MD_MARKS:
-        line = pattern.sub(repl, line)
-    return line.strip()
-
-
-def _informative(plain: str) -> bool:
-    """去符号后够长、且不是"书名：（待定）"这种只有占位值的行。"""
-    value = re.split(r"[：:]", plain, maxsplit=1)[-1]
-    value = re.sub(r"[（）()\s。.]", "", value).lower()
-    return len(plain) >= MIN_LINE_CHARS and value not in _PLACEHOLDERS and not set(plain) <= set("-=—· ")
-
-
-def _first_sentence(text: str) -> str:
-    """第一行有信息的正文里的第一句（去掉 Markdown 符号，跳过标题和占位行）；总览的世界观卡用它当设定摘要。"""
-    for raw in text.splitlines():
-        if raw.lstrip().startswith("#"):
-            continue
-        plain = _plain(raw)
-        if _informative(plain):
-            sentence = re.match(r"[^。！？!?]*[。！？!?]?", plain).group()
-            return sentence if len(sentence) <= SUMMARY_MAX else sentence[:SUMMARY_MAX] + "…"
-    return ""
-
-
 def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
     """世界观补完的站清单（是否做完）和各份设定有没有内容、第一句摘要。steps 是指导文件里的 [{id, title, intro}]。"""
     done = set(state.world_done(root, novel_id))
@@ -111,7 +75,7 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
                 "name": d["name"],
                 "category": d["category"],
                 "has_content": docs.has_content(d["text"]),
-                "summary": _first_sentence(d["text"]),
+                "summary": first_sentence(d["text"]),
             }
             for d in found
         ],

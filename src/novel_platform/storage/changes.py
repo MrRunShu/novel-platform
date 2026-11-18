@@ -177,7 +177,8 @@ def apply_write(
 
 def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str, str]) -> str:
     """撤销一次改动，返回它的 ref。这之后又被改过的内容不撤销：不能覆盖手改。
-    撤销"新建的卡"会连卡下的章一起删：卡与章强绑定，删卡本来就是这个规则（见 refs.delete_ref）。"""
+    撤销"新建的卡"会连卡下的章一起删：卡与章强绑定，删卡本来就是这个规则（见 refs.delete_ref）。
+    撤销"新写的章"：有本章任务的章回到待写，不删行，免得带走作者的计划（同在 refs.delete_ref）。"""
     with file_lock:
         entry = undo.get(novel_id, change_id)
         if entry is None:

@@ -12,7 +12,7 @@ from pathlib import Path
 from sqlalchemy import Connection, Engine, create_engine, event, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from novel_platform.storage.models import AuthorMarks, Base, Book, Doc, Faction, Person, SchemaInfo, SeenChapter
+from novel_platform.storage.models import AuthorMarks, Base, Book, Doc, Faction, Person, SchemaInfo, SeenChapter, Shift
 
 DB_FILE = "book.db"
 _BUSY_SECONDS = 30  # 别的线程在写时最多等这么久
@@ -40,8 +40,35 @@ def _add_last_opened(conn: Connection) -> None:
     )
 
 
+# 4 -> 5 新增的列：(表, 列, 定义)。定义里的默认值保证旧行读出来是 ''／'[]'，不是 None
+_CHAPTER_PLAN_COLUMNS = (
+    ("cards", "endpoint", "TEXT NOT NULL DEFAULT ''"),
+    ("chapters", "task", "TEXT NOT NULL DEFAULT ''"),
+    ("chapters", "end_state", "TEXT NOT NULL DEFAULT ''"),
+    ("chapters", "needs", "JSON NOT NULL DEFAULT '[]'"),
+    ("chapters", "withheld", "JSON NOT NULL DEFAULT '[]'"),
+    ("chapters", "summary", "TEXT NOT NULL DEFAULT ''"),
+    ("chapters", "check", "JSON"),
+    ("chapters", "bundle", "JSON"),
+)
+
+
+def _add_chapter_plan(conn: Connection) -> None:
+    """4 -> 5：卡的终点、章的计划字段、变化表。先看列在不在，和别的升级一样容忍"表是按当前模型建的"。"""
+    inspector = inspect(conn)
+    for table, column, definition in _CHAPTER_PLAN_COLUMNS:
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN "{column}" {definition}')
+    Base.metadata.create_all(conn, tables=[Shift.__table__])
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
-_UPGRADES: list[Callable[[Connection], None]] = [_add_doc_tables, _add_book_state_tables, _add_last_opened]
+_UPGRADES: list[Callable[[Connection], None]] = [
+    _add_doc_tables,
+    _add_book_state_tables,
+    _add_last_opened,
+    _add_chapter_plan,
+]
 
 _engines: dict[str, Engine] = {}
 _lock = threading.Lock()

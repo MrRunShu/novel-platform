@@ -144,9 +144,31 @@ def _config(tags: list[str]) -> dict | None:
     return {"tags": tags} if tags else None
 
 
-def _call_failed(exc: Exception) -> LLMError:
-    # openai / httpx 的异常种类很多，统一包成我们自己的类型
-    return LLMError(f"调用模型失败: {exc}")
+# 调用失败按 HTTP 状态码归类成人话和该怎么做：(最小码, 最大码, 说明)。认不出的归到"调用模型失败：原说明"
+_STATUS_HINTS = (
+    (402, 402, "账户余额不足，请充值后重试"),  # 在 401–403 之前：先匹配到的算
+    (401, 403, "API key 无效或没有权限，请检查 .env 里的 key 后重启"),
+    (429, 429, "被限流或额度用完了，请稍后重试，或检查账户额度"),
+    (500, 599, "模型服务商那边出错了，请稍后重试"),
+)
+# 没有状态码时按异常类型名归类：不 import 各家的异常类（项目支持多个提供方），名字里带这些词就算
+_NAME_HINTS = (
+    ("Timeout", "等模型回复超时了，请重试；反复超时就检查网络"),
+    ("Connection", "连不上模型服务，请检查网络后重试"),
+)
+
+
+def call_failed(exc: Exception) -> LLMError:
+    """调用模型失败的统一说法（写章、流程、聊天都走这里）：openai / httpx / google 的异常种类很多，包成我们自己的类型。"""
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        for low, high, hint in _STATUS_HINTS:
+            if low <= code <= high:
+                return LLMError(hint)
+    for word, hint in _NAME_HINTS:
+        if word in type(exc).__name__:
+            return LLMError(hint)
+    return LLMError(f"调用模型失败：{exc}")
 
 
 _EMPTY_REPLY = "模型返回了空内容"
@@ -157,7 +179,7 @@ def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> str
     try:
         reply = model.invoke(messages, config=_config(tags)).text
     except Exception as exc:
-        raise _call_failed(exc) from exc
+        raise call_failed(exc) from exc
     if not reply:
         raise LLMError(_EMPTY_REPLY)
     return reply
@@ -174,7 +196,7 @@ def stream_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> Ite
                     got_text = True
                     yield chunk.text
     except Exception as exc:
-        raise _call_failed(exc) from exc
+        raise call_failed(exc) from exc
     if not got_text:
         raise LLMError(_EMPTY_REPLY)
 

@@ -65,7 +65,12 @@ def pending_review(graph, cfg) -> Optional[dict]:
 
 class Service:
     def __init__(
-        self, root: Path, get_model: Callable[[], BaseChatModel], guide: dict, plan_guide: Optional[dict] = None
+        self,
+        root: Path,
+        get_model: Callable[[], BaseChatModel],
+        guide: dict,
+        plan_guide: Optional[dict] = None,
+        check_chapter_end: bool = True,
     ) -> None:
         self.root = Path(root)
         self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
@@ -79,6 +84,7 @@ class Service:
         self.chapter_task = (
             next((t for t in plan_guide["targets"] if t["id"] == "chapter"), None) if plan_guide else None
         )
+        self.check_chapter_end = check_chapter_end  # 最后一章写完后是否让模型判断一次有没有到终点
         self.writers = ChapterWriters()
         self.chat = ChatManager(self)
         # 每条流程（thread_id）一把锁：同一条流程的两次操作同时跑会互相覆盖。只在本进程内有效（MVP 单进程部署）。
@@ -242,10 +248,15 @@ class Service:
             undo.forget(novel_id, ref)
         self.chat.forget(novel_id, card_ref)
 
-    def delete_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
-        """删一章：直接删，不留撤销。这张卡正在写章时拒绝（写章的自动存盘会把章再建出来）。"""
+    def ensure_not_writing(self, novel_id: str, volume: str, card_id: str) -> None:
+        """改这张卡的章结构（加章、删章、改章计划、改终点、转折点）之前调：正在写章时拒绝。
+        写章的自动存盘会把章再建出来，计划也会在写的途中被覆盖；这条保护只在这里写一处。"""
         if self.writers.is_active((novel_id, volume, card_id)):
-            raise errors.InvalidInput("这张卡正在写章，请先停止再删除")
+            raise errors.InvalidInput("这张卡正在写章，请先停止再改")
+
+    def delete_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
+        """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""
+        self.ensure_not_writing(novel_id, volume, card_id)
         self.drop_chapter(novel_id, volume, card_id, chapter_id)
 
     def drop_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
@@ -253,8 +264,13 @@ class Service:
         plan.delete_chapter(self.root, novel_id, volume, card_id, chapter_id)
         undo.forget(novel_id, refs.chapter_ref(chapter_id))
 
+    def reset_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
+        """让一章回到待写（计划留着）并清掉它的撤销条目。和 drop_chapter 一样不查是否正在写。"""
+        plan.reset_to_planned(self.root, novel_id, card_id, chapter_id, volume=volume)
+        undo.forget(novel_id, refs.chapter_ref(chapter_id))
+
     def discard_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> str:
-        """停掉正在写的这一章并丢弃已写的内容：新章删掉，重写、续写恢复成原来的样子。
+        """停掉正在写的这一章并丢弃已写的内容：新章回到待写（计划留着），重写、续写恢复成原来的样子。
         返回 deleted / restored / kept。这一章现在没在写：写到一半的保留着（kept），其它的不能丢弃。"""
         plan.check_chapter_id(chapter_id)
         outcome = self.writers.discard((novel_id, volume, card_id), chapter_id)

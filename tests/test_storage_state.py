@@ -143,7 +143,7 @@ def test_seen_rows_disappear_when_the_chapter_or_card_is_deleted(tmp_path, nid, 
 def test_has_new_chapter_is_a_finished_chapter_outside_the_seen_set(tmp_path, nid, vol, cards):
     state.set_seen(tmp_path, nid, fake_id("abc"), cards[fake_id("abc")])
     new = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "正文", volume=vol)["id"]
-    done = {c["id"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), include_partial=False, volume=vol)}
+    done = {c["id"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), statuses=(plan.DONE,), volume=vol)}
     assert done - state.get_seen(tmp_path, nid, fake_id("abc")) == {new}
 
 

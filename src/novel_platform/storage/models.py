@@ -6,7 +6,7 @@ position 是同一个父对象下的顺序，从 1 起、连续（插入和删�
 """
 
 from sqlalchemy import JSON, ForeignKey, Index, Integer, Text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
@@ -64,6 +64,9 @@ class Card(Base):
     created: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[str] = mapped_column(Text, default="")  # 正文最后一次被写的时间，latest_card 用
+    endpoint: Mapped[str] = mapped_column(
+        Text, default="", server_default=""
+    )  # 卡的终点；写章不知道它，只有规划和最后一章用
 
     volume: Mapped[Volume] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
@@ -78,11 +81,41 @@ class Chapter(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
     position: Mapped[int] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(Text, default="done")  # partial：流式写到一半存下来的半成品
+    # planned：有计划、还没有正文文件；partial：流式写到一半存下来的半成品；done：写完
+    status: Mapped[str] = mapped_column(Text, default="done")
     source: Mapped[str] = mapped_column(Text, default="self")
     created: Mapped[str] = mapped_column(Text, default="")
+    task: Mapped[str] = mapped_column(Text, default="", server_default="")  # 本章任务
+    end_state: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章末情形
+    # 这一章需要的设定，存 ref（doc:/faction:/person:）：改名不失效
+    needs: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    # 不发给写章模型的东西 [{name, type, keywords[]}]；程序只用关键词提示"可能越界"
+    withheld: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章摘要，后面章的"前文"用
+    check: Mapped[dict | None] = mapped_column(JSON, default=None)  # 最近一次输出检测结果
+    # 开写那一刻实际发给模型的写章组件快照；整份可能很大，总览和书架读章记录时不该连带读出
+    bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
 
     card: Mapped[Card] = relationship(back_populates="chapters")
+
+
+class Shift(Base):
+    """卡里的"变化"：情节转折点（plot）或人物状态变化（person）。程序要对它排序、比较、判断，所以不是一段文字。
+    章被删时只是失去归属（chapter_id 置空），由规划检查报出来；卡被删时一起删。"""
+
+    __tablename__ = "shifts"
+    __table_args__ = (Index("ix_shifts_card_position", "card_id", "position"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    position: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(Text)  # plot / person
+    content: Mapped[str] = mapped_column(Text, default="", server_default="")
+    person_id: Mapped[str | None] = mapped_column(ForeignKey("people.id", ondelete="SET NULL"), default=None)
+    before: Mapped[str] = mapped_column(Text, default="", server_default="")
+    after: Mapped[str] = mapped_column(Text, default="", server_default="")
+    tag: Mapped[str] = mapped_column(Text, default="", server_default="")  # "铺垫"或空
 
 
 class Doc(Base):

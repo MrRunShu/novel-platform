@@ -1,12 +1,15 @@
 """Service 的流程部分：start / pending / reply 的校验与全流程，新建、删除小说，删卡。图本身的行为在 test_flow_graph。"""
 
+import json
+
 import pytest
-from conftest import FakeChat, GUIDE, PLAN_GUIDE, all_marks, fake_id
+from conftest import FakeChat, GUIDE, PLAN_GUIDE, all_marks, fake_id, plan_reply
 from test_flow_graph import CAST_GUIDE
 
-from novel_platform.storage import changes, docs, novels, plan, refs, state, undo
+from novel_platform.storage import cardplan, changes, docs, novels, plan, refs, state, undo
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service, parse_scope
+from novel_platform.write_chapter import write_chapter
 
 DONE = '{"done": true, "card": null, "suggestions": []}'
 DOC_S1 = "【总纲】\n总纲全文"
@@ -161,7 +164,7 @@ def test_outline_flow_done_next_points_to_new_card(tmp_path):
 
 
 def test_card_flow_done_next_writes_first_chapter_of_new_card(tmp_path):
-    svc, nid, _ = make(tmp_path, [DONE, CARD])
+    svc, nid, _ = make(tmp_path, [DONE, CARD, plan_reply()])
     vol = plan.first_volume(tmp_path, nid)
     out = svc.start_flow(nid, vol_scope(tmp_path, nid), ["card"])
     assert out["must_ask"] is True
@@ -506,6 +509,19 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
     assert plan.read_card_chapters(tmp_path, nid, fake_id("aaa"), volume=vol) == []
 
 
+def test_ensure_not_writing_guards_one_card_only(tmp_path):
+    svc, nid, _ = make(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=vol)
+    svc.ensure_not_writing(nid, vol, fake_id("aaa"))  # 没在写：放行
+    handle = svc.writers.start((nid, vol, fake_id("aaa")))
+    with pytest.raises(InvalidInput, match="正在写章"):
+        svc.ensure_not_writing(nid, vol, fake_id("aaa"))
+    svc.ensure_not_writing(nid, vol, fake_id("bbb"))  # 另一张卡不受影响
+    svc.writers.release(handle)
+    svc.ensure_not_writing(nid, vol, fake_id("aaa"))
+
+
 def test_delete_card_in_other_volume_and_errors(tmp_path):
     svc, nid, _ = make(tmp_path)
     vol = plan.first_volume(tmp_path, nid)
@@ -561,3 +577,143 @@ def test_create_novel_leaves_no_half_book_when_the_first_volume_fails(tmp_path, 
         svc.create_novel("书")
     assert novels.list_all(tmp_path) == []
     assert [d for d in tmp_path.iterdir() if not d.name.startswith(".deleting-")] == []
+
+
+# ---- 故事卡规划：起草之后再拆成章表、转折点、人物状态变化 ----
+
+
+def plan_book(tmp_path, responses):
+    """有两个派系（主角派系、敌对派系）的书；主角派系里有罗兰，总纲有内容。返回 (svc, nid, fake, 罗兰的 id)。"""
+    svc, nid, fake = make(tmp_path, responses, guide=CAST_GUIDE)
+    docs.write_doc(tmp_path, nid, docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["id"], "全书的方向。")
+    hero = docs.find_by_name(tmp_path, nid, "主角派系", svc.categories)
+    roland = docs.add_person(tmp_path, nid, hero["id"], {"name": "罗兰", "tags": [], "body": "被赶出城的少年。"})
+    return svc, nid, fake, roland["id"]
+
+
+def run_card_flow(svc, nid, tmp_path):
+    scope = vol_scope(tmp_path, nid)
+    svc.start_flow(nid, scope, ["card"])
+    return svc.reply_flow(nid, scope, ANSWER_CARD)
+
+
+def planned_card(nid, tmp_path, done):
+    vol = plan.first_volume(tmp_path, nid)
+    (entry,) = done["results"]
+    return vol, entry["card_id"], cardplan.read_plan(tmp_path, nid, entry["card_id"], volume=vol)
+
+
+def test_card_flow_plans_chapters_shifts_and_endpoint_and_lists_the_open_questions(tmp_path):
+    reply = json.loads(plan_reply(4))
+    reply["章表"][0]["需要的设定"] = [{"类型": "人物", "名称": "罗兰"}, {"类型": "设定", "名称": "总纲"}]
+    reply["章表"][0]["不发的东西"] = [
+        {"名称": "蕾亚", "类型": "人物", "关键词": []},
+        {"名称": "魔物的真相", "类型": "情节", "关键词": ["魔物", "魔物"]},
+    ]
+    reply["转折点"] = [{"内容": "被赶出城", "所在章": 1, "属性": ""}, {"内容": "魔物太强", "所在章": 3, "属性": "铺垫"}]
+    reply["人物状态变化"] = [{"人物": "罗兰", "从": "怕", "到": "不怕", "发生在章": 4}]
+    reply["缺信息的问题"] = ["小队有几个人？", "各自什么性格？"]
+    svc, nid, fake, roland = plan_book(tmp_path, [DONE, CARD, json.dumps(reply, ensure_ascii=False)])
+    done = run_card_flow(svc, nid, tmp_path)
+    vol, card_id, got = planned_card(nid, tmp_path, done)
+
+    assert got["endpoint"] == "魔物扑上来的前一刻。" and got["warnings"] == []
+    assert [(c["position"], c["status"]) for c in got["chapters"]] == [(n, "planned") for n in (1, 2, 3, 4)]
+    first = got["chapters"][0]
+    assert first["task"] == "第1章要做的事" and first["end_state"] == "第1章停在这里"
+    overview_id = docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["id"]
+    assert first["needs"] == [f"person:{roland}", f"doc:{overview_id}"]
+    assert first["withheld"] == [  # 规范化：人物类没给关键词就用名字，重复的关键词去掉
+        {"name": "蕾亚", "type": "人物", "keywords": ["蕾亚"]},
+        {"name": "魔物的真相", "type": "情节", "keywords": ["魔物"]},
+    ]
+    chapter_ids = [c["id"] for c in got["chapters"]]
+    shifts = [(s["kind"], s["chapter_id"], s["content"], s["tag"], s["person_id"], s["after"]) for s in got["shifts"]]
+    assert shifts == [
+        ("plot", chapter_ids[0], "被赶出城", "", None, ""),
+        ("plot", chapter_ids[2], "魔物太强", "铺垫", None, ""),
+        ("person", chapter_ids[3], "", "", roland, "不怕"),
+    ]
+    # 规划时没法定的问题完整写进这次改动的说明，聊天的"已改"行里作者看得到
+    summary = next(c["summary"] for c in changes.read_changes(tmp_path, nid) if c["ref"] == f"card:{card_id}")
+    assert "AI 规划时有 2 个问题没法定：1. 小队有几个人？；2. 各自什么性格？" in summary
+    # 规划那一次调用拿到的是卡纲、名单和章数范围
+    assert "正文一" in fake.calls[2][1] and "罗兰：被赶出城的少年。" in fake.calls[2][1]
+    assert "章数范围：2 到 10" in fake.calls[2][1]
+    # 撤销这张新卡，连章和变化一起没
+    changes.undo_change(tmp_path, nid, done["results"][0]["change_id"], svc.categories)
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []
+
+
+def test_card_done_next_step_leads_to_a_card_that_can_really_write_its_first_chapter(tmp_path):
+    chapter = "# 入席\n\n罗兰走进林子。"
+    svc, nid, _, _ = plan_book(tmp_path, [DONE, CARD, plan_reply(3), chapter, "概述。"])
+    done = run_card_flow(svc, nid, tmp_path)
+    vol, card_id, got = planned_card(nid, tmp_path, done)
+    assert done["next"]["primary"] == {"label": "写第一章", "action": "write_chapter", "target": f"card:{card_id}"}
+    assert plan.next_to_write(got["chapters"])["id"] == got["chapters"][0]["id"]  # 有待写章可写，且带着本章任务
+    events = list(write_chapter(svc, nid, vol, card_id, mode="new"))
+    assert events[-1]["event"] == "done" and events[-1]["data"]["next"]["text"] == "要写下一章吗？"
+    after = cardplan.read_plan(tmp_path, nid, card_id, volume=vol)["chapters"]
+    assert [c["status"] for c in after] == ["done", "planned", "planned"]
+    assert after[0]["task"] == "第1章要做的事"  # 计划没丢
+
+
+def test_card_flow_pauses_with_the_concrete_reason_after_three_bad_plans_and_retry_recovers(tmp_path):
+    unknown = json.loads(plan_reply(3))
+    unknown["章表"][1]["需要的设定"] = [{"类型": "设定", "名称": "不存在的城"}]
+    bad = json.dumps(unknown, ensure_ascii=False)
+    svc, nid, fake, _ = plan_book(tmp_path, [DONE, CARD, bad, bad, bad])
+    out = run_card_flow(svc, nid, tmp_path)
+    assert out["pending"] and out["kind"] == "error"
+    assert "「不存在的城」不在名单里" in out["message"] and "调用模型失败" not in out["message"]
+    assert len(fake.calls) == 5  # 追问、起草、规划三次
+    assert plan.read_cards(tmp_path, nid, volume=plan.first_volume(tmp_path, nid)) == []  # 没落笔
+    fake.refill(CARD, plan_reply(3))
+    done = svc.reply_flow(nid, vol_scope(tmp_path, nid), {"action": "retry"})
+    assert done["done"] and len(planned_card(nid, tmp_path, done)[2]["chapters"]) == 3
+
+
+def test_a_name_not_on_the_roster_is_asked_again_and_the_second_answer_is_used(tmp_path):
+    unknown = json.loads(plan_reply(2))
+    unknown["章表"][0]["需要的设定"] = [{"类型": "人物", "名称": "路人甲"}]
+    good = json.loads(plan_reply(2))
+    good["章表"][0]["需要的设定"] = [{"类型": "人物", "名称": "罗兰"}]
+    replies = [json.dumps(r, ensure_ascii=False) for r in (unknown, good)]
+    svc, nid, fake, roland = plan_book(tmp_path, [DONE, CARD, *replies])
+    done = run_card_flow(svc, nid, tmp_path)
+    assert planned_card(nid, tmp_path, done)[2]["chapters"][0]["needs"] == [f"person:{roland}"]
+    assert len(fake.calls) == 4 and fake.calls[2] == fake.calls[3]  # 原样重问
+
+
+def test_people_with_the_same_name_in_two_factions_are_told_apart_by_faction(tmp_path):
+    svc, nid, fake, roland = plan_book(tmp_path, [])
+    enemy = docs.find_by_name(tmp_path, nid, "敌对派系", svc.categories)
+    other = docs.add_person(tmp_path, nid, enemy["id"], {"name": "罗兰", "tags": [], "body": "同名的敌人。"})
+    shift = {"人物": "罗兰（敌对派系）", "从": "", "到": "投降", "发生在章": 2}
+    fake.refill(DONE, CARD, plan_reply(2, 人物状态变化=[shift]))
+    done = run_card_flow(svc, nid, tmp_path)
+    plan_input = fake.calls[2][1]
+    assert "罗兰（主角派系）：被赶出城的少年。" in plan_input and "罗兰（敌对派系）：同名的敌人。" in plan_input
+    (got,) = planned_card(nid, tmp_path, done)[2]["shifts"]
+    assert got["person_id"] == other["id"] != roland
+
+
+def test_a_plan_that_cannot_be_saved_leaves_no_half_card(tmp_path, monkeypatch):
+    svc, nid, _, _ = plan_book(tmp_path, [DONE, CARD, plan_reply(3)])
+
+    def broken(*args, **kwargs):
+        raise InvalidInput("写不进去")
+
+    monkeypatch.setattr(cardplan, "replace_plan", broken)
+    with pytest.raises(InvalidInput, match="写不进去"):
+        run_card_flow(svc, nid, tmp_path)
+    assert plan.read_cards(tmp_path, nid, volume=plan.first_volume(tmp_path, nid)) == []  # 新建的卡被收回
+    assert [c for c in changes.read_changes(tmp_path, nid) if c["ref"].startswith("card:")] == []
+
+
+def test_the_outline_task_does_not_plan_chapters(tmp_path):
+    svc, nid, fake = make(tmp_path, [DONE, OUTLINE])
+    svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])
+    svc.reply_flow(nid, vol_scope(tmp_path, nid), ANSWER_OUTLINE)
+    assert len(fake.calls) == 2  # 追问和起草，没有第三次调用

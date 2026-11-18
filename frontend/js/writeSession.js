@@ -13,14 +13,14 @@ let pendingStop = Promise.resolve();
 // where() 返回开始写章时的 {novelId, vol, card}；handlers：
 //   began({mode, chapterId})        一开始调用（不论后端接不接受），页面据此换地址；
 //   started({chapterId, position})  收到后端的 start，新章的 id 和第几章定了；
-//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, message?, next?, summary?, changeId?, retry?}
+//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, message?, next?, summary?, changeId?, check?, retry?}
 //                            页面在这里重新取数据；ended 返回之前 state 还保持原样，所以页面不会闪空。
 // 流结束后 state.phase 回到 idle：写出来的章从此以后由页面的数据负责显示。
 export function useWriteSession(where, handlers) {
   const state = reactive({
     phase: "idle", // idle | prepare | writing
     mode: "",
-    chapterId: null, // 新章要等后端的 start 事件才有
+    chapterId: null, // 要写的章：开始时由调用方给（待写章 / 已有的章），start 事件再确认
     position: null, // 第几章（给人看）
     title: "",
     text: "", // 到目前为止的正文（续写时包含已有的部分）
@@ -48,7 +48,7 @@ export function useWriteSession(where, handlers) {
     ticker = stopTimer = null;
   }
 
-  // chapterId、position：continue / rewrite 要写的那一章；seed：续写时已有的 {title, body}，正文接在它后面
+  // chapterId、position：要写的那一章（new 是待写章，continue / rewrite 是已有的）；seed：续写时已有的 {title, body}，正文接在它后面
   async function start({ mode, chapterId = null, position = null, idea = "", seed = null }) {
     if (active.value) return;
     const mine = ++epoch;
@@ -76,7 +76,7 @@ export function useWriteSession(where, handlers) {
       } else if (event === "title") state.title = data.text;
       else if (event === "token") state.text += data.text;
       else if (event === "summary") end = { ...end, summary: data.text };
-      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, next: data.next, changeId: data.change_id };
+      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, next: data.next, changeId: data.change_id, check: data.check };
       else if (event === "stopped") end = { ...end, kind: "stopped", chapterId: data.chapter_id, position: data.position };
       else if (event === "error") end = { ...end, kind: "error", chapterId: data.chapter_id, position: data.position, message: data.message, chars: data.chars };
     };

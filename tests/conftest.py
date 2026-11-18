@@ -195,6 +195,29 @@ PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform"
 PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
 
 
+def plan_reply(chapters: int = 3, **override) -> str:
+    """规划模型的合格回复（prompts/plan_chapters.md 约定的 JSON）：chapters 章，没有需要的设定；override 按中文字段名覆盖顶层。"""
+    body = {
+        "故事": "一个小故事",
+        "终点": "魔物扑上来的前一刻。",
+        "人物状态变化": [],
+        "转折点": [],
+        "章表": [
+            {
+                "章号": n,
+                "标题": f"第{n}章",
+                "任务": f"第{n}章要做的事",
+                "章末情形": "魔物扑上来的前一刻。" if n == chapters else f"第{n}章停在这里",
+                "需要的设定": [],
+                "不发的东西": [],
+            }
+            for n in range(1, chapters + 1)
+        ],
+        "缺信息的问题": [],
+    }
+    return json.dumps({**body, **override}, ensure_ascii=False)
+
+
 def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
     fake = FakeChat(responses=list(responses))
     return Service(tmp_path, lambda: fake, GUIDE, plan_guide=plan_guide), fake

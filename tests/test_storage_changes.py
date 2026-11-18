@@ -758,3 +758,48 @@ def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, c
     assert refs.read_ref(tmp_path, nid, later, CATS) == "# 第二章\n\n正文二"  # 引用不随位置变
     assert plan.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[2] == 1
     assert not refs.ref_exists(tmp_path, nid, chap, CATS)
+
+
+# ---- 待写章：对内容引用不存在；撤销 AI 写章不能带走作者的计划 ----
+
+
+@pytest.fixture
+def planned(tmp_path, nid, card, vol):
+    """卡里一个有本章任务的待写章的 ref"""
+    made = plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol, task="入席")
+    return refs.chapter_ref(made["id"])
+
+
+def test_a_planned_chapter_does_not_exist_as_content(tmp_path, nid, planned, vol):
+    assert not refs.ref_exists(tmp_path, nid, planned, CATS)
+    with pytest.raises(InvalidInput, match="还没写"):
+        refs.read_ref(tmp_path, nid, planned, CATS)
+    with pytest.raises(InvalidInput, match="还没写"):
+        refs.write_ref(tmp_path, nid, planned, "# 标题\n\n正文", CATS)
+    with pytest.raises(InvalidInput, match="还没写"):
+        changes.apply_write(tmp_path, nid, planned, "# 标题\n\n正文", "user", CATS)
+    assert changes.read_changes(tmp_path, nid) == []  # 失败的写入不留记录
+    assert plan.read_chapter(tmp_path, nid, planned.removeprefix("chapter:"))["status"] == "planned"
+
+
+def test_delete_ref_of_a_chapter_with_a_task_only_resets_it(tmp_path, nid, planned, vol):
+    chapter_id = planned.removeprefix("chapter:")
+    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标题", "正文", chapter_id=chapter_id, volume=vol)
+    refs.delete_ref(tmp_path, nid, planned, CATS)
+    got = plan.read_chapter(tmp_path, nid, chapter_id)
+    assert (got["status"], got["task"]) == ("planned", "入席")
+
+
+def test_undoing_an_ai_written_chapter_returns_it_to_planned_instead_of_deleting_the_plan(tmp_path, nid, planned, vol):
+    chapter_id = planned.removeprefix("chapter:")
+    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标题", "半截", chapter_id=chapter_id, volume=vol)
+    plan.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "标题", "正文", volume=vol)
+    text = refs.read_ref(tmp_path, nid, planned, CATS)
+    cid = changes.record_change(tmp_path, nid, planned, "ai", "AI 写了第 1 章", None, text)
+
+    changes.undo_change(tmp_path, nid, cid, CATS)
+
+    got = plan.read_chapter(tmp_path, nid, chapter_id)
+    assert (got["status"], got["task"], got["body"]) == ("planned", "入席", "")
+    assert not refs.ref_exists(tmp_path, nid, planned, CATS)
+    assert planned not in all_marks(tmp_path, nid)
