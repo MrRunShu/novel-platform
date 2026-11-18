@@ -73,7 +73,7 @@ def test_tables_and_schema_version(tmp_path, nid):
             "author_marks",
             "seen_chapters",
         } <= tables
-        assert s.scalar(text("SELECT version FROM schema_info")) == 3
+        assert s.scalar(text("SELECT version FROM schema_info")) == 4
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
 
 
@@ -116,11 +116,54 @@ def test_v2_book_db_is_upgraded_in_place_with_the_book_tables(tmp_path, nid, vol
     _old_book_db(tmp_path, nid, 2, [t.__table__ for t in tables])
     with db.session(tmp_path, nid) as s:
         assert {"books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 3
+        assert s.scalar(text("SELECT version FROM schema_info")) == 4
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         assert s.scalar(text("SELECT count(*) FROM books")) == 0
         s.add(Book(id=nid, title="补上", created="t"))
     assert novels.get_meta(tmp_path, nid) == {"title": "补上", "created_at": "t"}
+
+
+def _v3_books(tmp_path, nid, rows):
+    """版本 3 的库：books 表还没有 last_opened 列；rows 是 (id, created, last_position 的 JSON 文本或 None)。"""
+    _old_book_db(tmp_path, nid, 3, [Volume.__table__])
+    old = create_engine(f"sqlite:///{(tmp_path / nid / 'book.db').as_posix()}")
+    with old.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE books (id TEXT PRIMARY KEY, title TEXT, created TEXT, world_done JSON, last_position JSON)"
+            )
+        )
+        for row in rows:
+            conn.execute(
+                text("INSERT INTO books VALUES (:id, '', :created, '[]', :pos)"),
+                {"id": row[0], "created": row[1], "pos": row[2]},
+            )
+    old.dispose()
+
+
+def test_v3_book_db_gets_last_opened_backfilled_from_last_position_or_created(tmp_path, nid):
+    pos = '{"route": "#/n/x", "label": "总览", "time": "2026-11-10T08:00:00+00:00"}'
+    _v3_books(tmp_path, nid, [(nid, "2026-11-01T00:00:00+00:00", pos)])
+    with db.session(tmp_path, nid) as s:
+        assert s.scalar(text("SELECT version FROM schema_info")) == 4
+        assert s.scalar(text("SELECT last_opened FROM books")) == "2026-11-10T08:00:00+00:00"  # 有记过的位置用它
+        assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
+
+
+def test_v3_book_db_without_position_backfills_created_and_empty_created_stays_null(tmp_path, nid):
+    _v3_books(tmp_path, nid, [(nid, "2026-11-01T00:00:00+00:00", None), ("b" * 32, "", "null")])
+    with db.session(tmp_path, nid) as s:
+        got = dict(s.execute(text("SELECT id, last_opened FROM books")).all())
+    assert got == {nid: "2026-11-01T00:00:00+00:00", "b" * 32: None}
+
+
+def test_last_opened_upgrade_is_skipped_when_the_column_already_exists(tmp_path, nid):
+    """2 -> 3 用当前模型建 books 表，列已经在了；3 -> 4 不能再加一次。"""
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        db._add_last_opened(conn)
+        db._add_last_opened(conn)
+        assert conn.scalar(text("SELECT count(*) FROM pragma_table_info('books') WHERE name = 'last_opened'")) == 1
 
 
 def test_v1_book_db_is_upgraded_in_place_through_every_version(tmp_path, nid, vol):
@@ -128,7 +171,7 @@ def test_v1_book_db_is_upgraded_in_place_through_every_version(tmp_path, nid, vo
     _old_book_db(tmp_path, nid, 1, [Volume.__table__, Card.__table__, Chapter.__table__])
     with db.session(tmp_path, nid) as s:
         assert {"docs", "factions", "people", "books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 3
+        assert s.scalar(text("SELECT version FROM schema_info")) == 4
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         s.execute(
             text(
@@ -422,7 +465,14 @@ def test_models_have_the_documented_columns():
         "body",
         "updated_at",
     ]
-    assert [c.name for c in Book.__table__.columns] == ["id", "title", "created", "world_done", "last_position"]
+    assert [c.name for c in Book.__table__.columns] == [
+        "id",
+        "title",
+        "created",
+        "world_done",
+        "last_position",
+        "last_opened",
+    ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]
     assert [c.name for c in Chapter.__table__.columns] == ["id", "card_id", "position", "status", "source", "created"]

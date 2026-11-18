@@ -33,10 +33,13 @@ def test_overview_world_not_covered_points_at_first_missing_step(tmp_path, nid):
     out = next_step(tmp_path, nid, STEPS)
     assert out == {
         "text": "补完世界观的下一步：故事核",
-        "primary": {"label": "继续创作", "action": "goto", "target": f"#/n/{nid}/node/world"},
+        "note": "还差 2 站，世界观就写完了",
+        "stage": "handoff",
+        "primary": {"label": "补完这一站", "action": "goto", "target": f"#/n/{nid}/node/world"},
     }
     state.mark_world_done(tmp_path, nid, "s1")
-    assert next_step(tmp_path, nid, STEPS)["text"] == "补完世界观的下一步：角色"
+    out = next_step(tmp_path, nid, STEPS)
+    assert out["text"] == "补完世界观的下一步：角色" and out["note"] == "还差 1 站，世界观就写完了"
     state.mark_world_done(tmp_path, nid, "s2")
     assert "世界观" not in next_step(tmp_path, nid, STEPS)["text"]
 
@@ -51,7 +54,8 @@ def test_overview_without_outline_goes_to_current_volume(tmp_path, nid, vol):
         state.mark_world_done(tmp_path, nid, step["id"])
     out = next_step(tmp_path, nid, STEPS)
     assert out["text"] == "该立这一卷的卷纲了"
-    assert out["primary"] == {"label": "继续创作", "action": "goto", "target": f"#/n/{nid}/volume/{vol}"}
+    assert out["stage"] == "handoff"
+    assert out["primary"] == {"label": "立卷纲", "action": "goto", "target": f"#/n/{nid}/volume/{vol}"}
 
     last = plan.create_volume(tmp_path, nid)  # 当前卷是最后一卷：第一卷有卷纲也要看最后一卷
     plan.write_outline(tmp_path, nid, "卷一的卷纲", volume=vol)
@@ -70,8 +74,18 @@ def test_overview_without_cards_goes_to_new_card(tmp_path, nid, vol):
         state.mark_world_done(tmp_path, nid, step["id"])
     plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
     out = next_step(tmp_path, nid, STEPS)
-    assert out["text"] == "新增一张故事卡"
-    assert out["primary"]["target"] == card_page(nid, "new", vol)
+    assert out["text"] == "新增一张故事卡" and out["stage"] == "handoff"
+    assert out["primary"] == {"label": "新增故事卡", "action": "goto", "target": card_page(nid, "new", vol)}
+
+
+def test_overview_card_without_any_chapter_goes_to_write_the_first_chapter(tmp_path, nid, vol):
+    for step in STEPS:
+        state.mark_world_done(tmp_path, nid, step["id"])
+    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 第一张卡\n正文", volume=vol)
+    out = next_step(tmp_path, nid, STEPS)
+    assert out["text"] == "写第一章：第一张卡" and out["stage"] == "handoff"
+    assert out["primary"] == {"label": "写第一章", "action": "write_chapter", "target": f"card:{fake_id('aaa')}"}
 
 
 def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, monkeypatch):
@@ -81,8 +95,10 @@ def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, 
     for card_id, stamp in ((fake_id("aaa"), "01"), (fake_id("bbb"), "03"), (fake_id("ccc"), "02")):
         monkeypatch.setattr(plan, "_stamp", lambda stamp=stamp: f"2026-01-01T00:00:{stamp}.000000+00:00")
         plan.add_card(tmp_path, nid, card_id, "", f"# 卡{card_id}\n正文", volume=vol)
+    plan.add_card_chapter(tmp_path, nid, fake_id("bbb"), "一", "正文", volume=vol)
     out = next_step(tmp_path, nid, STEPS)
     assert out["text"] == f"继续写故事卡：卡{fake_id('bbb')}"
+    assert out["stage"] == "loop" and out["note"] == ""  # 写作循环：前端不显示建议位
     assert out["primary"] == {"label": "继续创作", "action": "goto", "target": card_page(nid, fake_id("bbb"), vol)}
 
 

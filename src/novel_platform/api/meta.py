@@ -1,4 +1,4 @@
-"""和书的内容无关的辅助路由：总览、继续上次、撤销、模板表、模型选择。"""
+"""和书的内容无关的辅助路由：总览、最近打开、撤销、模板表、模型选择。"""
 
 import re
 from datetime import date
@@ -29,6 +29,12 @@ class ModelChoiceIn(BaseModel):
 @router.get("/novels/{novel_id}/overview")
 def get_overview(novel_id: str, svc: Svc):
     return overview.overview(svc.root, novel_id, svc.steps, svc.categories, date.today())
+
+
+@router.post("/novels/{novel_id}/opened")
+def post_opened(novel_id: str, svc: Svc):
+    state.mark_opened(svc.root, novel_id)
+    return {"ok": True}
 
 
 @router.put("/novels/{novel_id}/last-position")

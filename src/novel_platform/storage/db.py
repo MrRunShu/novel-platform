@@ -28,8 +28,20 @@ def _add_book_state_tables(conn: Connection) -> None:
     Base.metadata.create_all(conn, tables=[Book.__table__, AuthorMarks.__table__, SeenChapter.__table__])
 
 
+def _add_last_opened(conn: Connection) -> None:
+    """3 -> 4：书架按最近打开排。旧书的初值取记过的"上次位置"时间，没有就用创建时间。
+    2 -> 3 用的是当前模型建表，新建出来的 books 表已经带这一列，所以先看有没有。"""
+    columns = {c["name"] for c in inspect(conn).get_columns(Book.__tablename__)}
+    if "last_opened" not in columns:
+        conn.exec_driver_sql("ALTER TABLE books ADD COLUMN last_opened TEXT")
+    conn.exec_driver_sql(
+        "UPDATE books SET last_opened = COALESCE(json_extract(last_position, '$.time'), NULLIF(created, '')) "
+        "WHERE last_opened IS NULL"
+    )
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
-_UPGRADES: list[Callable[[Connection], None]] = [_add_doc_tables, _add_book_state_tables]
+_UPGRADES: list[Callable[[Connection], None]] = [_add_doc_tables, _add_book_state_tables, _add_last_opened]
 
 _engines: dict[str, Engine] = {}
 _lock = threading.Lock()

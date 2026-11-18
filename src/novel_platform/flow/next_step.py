@@ -1,13 +1,14 @@
 """下一步该做什么：用规则算，不调模型。总览、流程走完、写完一章都用同一个函数，前端把结果画成确认卡。
 
-返回 {'text', 'primary': {'label', 'action', 'target'?}, 'secondary'?: {'label', 'action'}}。
+返回 {'text', 'primary': {'label', 'action', 'target'?}, 'secondary'?: {'label', 'action'}}；
+总览另带 'stage'（handoff 或 loop）和一行说明 'note'，给总览的建议位用。
 action 取 ACTIONS：goto（target 是前端路由）、write_chapter（target 是卡的 ref）、start_worldbuild、dismiss。
 """
 
 from pathlib import Path
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import docs, plan, state
+from novel_platform.storage import docs, plan, refs, state
 
 ACTIONS = (
     "goto",
@@ -29,29 +30,58 @@ def _goto(label: str, target: str) -> dict:
     return {"label": label, "action": "goto", "target": target}
 
 
+# 总览"建议位"：按钮字是具体动作，note 是一行说明；handoff 是阶段交接（出现建议），loop 是写作循环（不出现）
+_OVERVIEW_COPY = {
+    "world": {"label": "补完这一站", "note": "还差 {left} 站，世界观就写完了"},
+    "outline": {"label": "立卷纲", "note": "有了卷纲，AI 写故事卡和章时才知道这一卷要去哪"},
+    "card": {"label": "新增故事卡", "note": "卷纲有了，把第一段情节拆成一张故事卡"},
+    "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
+    "loop": {"label": "继续创作", "note": ""},
+}
+
+
+def _overview_step(stage: str, text: str, action: dict, **fmt) -> dict:
+    copy = _OVERVIEW_COPY[stage]
+    return {
+        "text": text,
+        "note": copy["note"].format(**fmt),
+        "stage": "loop" if stage == "loop" else "handoff",
+        "primary": {"label": copy["label"], **action},
+    }
+
+
 def _overview(root: Path, novel_id: str, steps: list[dict]) -> dict:
     """总览：按创作的先后顺序找第一件还没做的事；都做了就接着最近动过的卡。"""
     done = set(state.world_done(root, novel_id))
-    pending = next((s for s in steps if s["id"] not in done), None)
-    primary = {"label": "继续创作", "action": "goto"}
-    if pending:
-        return {
-            "text": f"补完世界观的下一步：{pending['title']}",
-            "primary": {**primary, "target": _route(novel_id, "node", "world")},
-        }
+    left = [s for s in steps if s["id"] not in done]
+    if left:
+        return _overview_step(
+            "world",
+            f"补完世界观的下一步：{left[0]['title']}",
+            {"action": "goto", "target": _route(novel_id, "node", "world")},
+            left=len(left),
+        )
     volume = plan.list_volumes(root, novel_id)[-1]["id"]
     if not docs.has_content(plan.read_outline(root, novel_id, volume=volume)):
-        return {
-            "text": "该立这一卷的卷纲了",
-            "primary": {**primary, "target": _route(novel_id, "volume", volume)},
-        }
+        return _overview_step(
+            "outline", "该立这一卷的卷纲了", {"action": "goto", "target": _route(novel_id, "volume", volume)}
+        )
     card = plan.latest_card(root, novel_id, volume=volume)
     if card is None:
-        return {"text": "新增一张故事卡", "primary": {**primary, "target": _route(novel_id, "card", volume, "new")}}
-    return {
-        "text": f"继续写故事卡：{card['title']}",
-        "primary": {**primary, "target": _route(novel_id, "card", volume, card["id"])},
-    }
+        return _overview_step(
+            "card", "新增一张故事卡", {"action": "goto", "target": _route(novel_id, "card", volume, "new")}
+        )
+    if not plan.chapter_index(root, novel_id, card["id"], volume=volume):
+        return _overview_step(
+            "chapter",
+            f"写第一章：{card['title']}",
+            {"action": "write_chapter", "target": refs.card_ref(card["id"])},
+        )
+    return _overview_step(
+        "loop",
+        f"继续写故事卡：{card['title']}",
+        {"action": "goto", "target": _route(novel_id, "card", volume, card["id"])},
+    )
 
 
 def _write_chapter(label: str, card_ref: str | None) -> dict:

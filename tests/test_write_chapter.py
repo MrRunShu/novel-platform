@@ -952,3 +952,136 @@ def test_undoing_an_interrupted_rewrite_of_a_finished_chapter_makes_it_finished_
     _undo_last(svc, nid)
     assert _chapters(svc, nid)[0]["partial"] is False
     _released(svc, nid)
+
+
+# ---- 丢弃：停止并让这一章回到开写之前 ----
+
+
+class _Consumer:
+    """在另一个线程里慢慢消费写章事件（同线程里 discard 会等自己）；凑够 tokens 个 token 后 ready 置位。"""
+
+    def __init__(self, svc, nid, tokens=3, **kw):
+        self.events, self.ready = [], threading.Event()
+        self._gen = _write(svc, nid, **kw)
+
+        def consume():
+            for event in self._gen:
+                self.events.append(event)
+                if _names(self.events).count("token") >= tokens:
+                    self.ready.set()
+                time.sleep(0.02)
+
+        self.thread = threading.Thread(target=consume)
+        self.thread.start()
+        assert self.ready.wait(5)
+
+    def join(self):
+        self.thread.join(5)
+        assert not self.thread.is_alive()
+
+
+def _discard(svc, nid, chapter_id):
+    return svc.discard_chapter(nid, _vol(svc, nid), fake_id("abc"), chapter_id)
+
+
+def test_discard_new_chapter_deletes_it_and_cleans_up(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "第一章", "已写完。", volume=_vol(svc, nid))
+    consumer = _Consumer(svc, nid, autosave_every=0)  # 每个块都自动存盘：章和作者标记都已建出来
+    chapter_id = _cid(svc, nid, 2)
+    ref = refs.chapter_ref(chapter_id)
+    assert changes.marks_snapshot(svc.root, nid, ref) is not None
+    assert _discard(svc, nid, chapter_id) == "deleted"
+    consumer.join()
+    assert [c["position"] for c in _chapters(svc, nid)] == [1]
+    assert changes.marks_snapshot(svc.root, nid, ref) is None
+    assert _changes(svc, nid) == []
+    assert consumer.events[-1]["event"] == "stopped"
+    _released(svc, nid)
+
+
+def test_discard_before_any_autosave_still_deletes(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT)
+    consumer = _Consumer(svc, nid, autosave_every=10_000)
+    chapter_id = consumer.events[1]["data"]["chapter_id"]
+    assert _chapters(svc, nid) == []
+    assert _discard(svc, nid, chapter_id) == "deleted"
+    consumer.join()
+    assert _chapters(svc, nid) == []
+
+
+def test_discard_rewrite_restores_original_text_and_marks(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。", volume=_vol(svc, nid))
+    chapter_id = _cid(svc, nid)
+    ref = refs.chapter_ref(chapter_id)
+    before = changes.marks_snapshot(svc.root, nid, ref)
+    consumer = _Consumer(svc, nid, mode="rewrite", chapter_id=chapter_id, autosave_every=0)
+    assert _chapters(svc, nid)[0]["partial"]  # 已经被半成品覆盖
+    assert _discard(svc, nid, chapter_id) == "restored"
+    consumer.join()
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
+    assert changes.marks_snapshot(svc.root, nid, ref) == before
+    assert _changes(svc, nid) == []
+    assert not (svc.root / "novels" / nid / "chapters" / f"{chapter_id}.md.bak").exists()
+    _released(svc, nid)
+
+
+def test_discard_continue_restores_the_earlier_partial(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "接着" * 20)
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "旧标题", "已写部分。", volume=_vol(svc, nid))
+    chapter_id = _cid(svc, nid)
+    consumer = _Consumer(svc, nid, mode="continue", chapter_id=chapter_id, autosave_every=0)
+    assert _chapters(svc, nid)[0]["body"] != "已写部分。"
+    assert _discard(svc, nid, chapter_id) == "restored"
+    consumer.join()
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "已写部分。", "partial": True}]
+
+
+def test_discard_partial_that_is_no_longer_writing_keeps_it(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "x")
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "标题", "写到一半。", volume=_vol(svc, nid))
+    assert _discard(svc, nid, _cid(svc, nid)) == "kept"
+    assert _chapters(svc, nid)[0]["body"] == "写到一半。"
+
+
+def test_discard_rejects_finished_and_unknown_chapters(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "x")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "标题", "写完了。", volume=_vol(svc, nid))
+    chapter_id = _cid(svc, nid)
+    with pytest.raises(InvalidInput) as finished:
+        _discard(svc, nid, chapter_id)
+    assert chapter_id not in str(finished.value)
+    with pytest.raises(InvalidInput):
+        _discard(svc, nid, "BAD!")
+    with pytest.raises(InvalidInput):
+        _discard(svc, nid, fake_id("zzzz"))
+    assert _chapters(svc, nid)[0]["body"] == "写完了。"
+
+
+def test_concurrent_discards_both_succeed(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT)
+    consumer = _Consumer(svc, nid, autosave_every=0)
+    chapter_id = consumer.events[1]["data"]["chapter_id"]
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(_discard(svc, nid, chapter_id))) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    consumer.join()
+    assert results == ["deleted", "deleted"]
+    assert _chapters(svc, nid) == []
+    _released(svc, nid)
+
+
+def test_discard_route(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT)
+    client = TestClient(create_app(svc))
+    consumer = _Consumer(svc, nid, autosave_every=0)
+    chapter_id = consumer.events[1]["data"]["chapter_id"]
+    response = client.post(_url(svc, nid, tail="discard"), json={"chapter_id": chapter_id})
+    assert response.status_code == 200 and response.json() == {"ok": True, "action": "deleted"}
+    consumer.join()
+    again = client.post(_url(svc, nid, tail="discard"), json={"chapter_id": chapter_id})
+    assert again.status_code == 400 and chapter_id not in again.json()["detail"]

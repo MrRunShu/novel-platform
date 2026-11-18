@@ -120,26 +120,28 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
     }
 
 
-def _card_totals(root: Path, novel_id: str) -> tuple[int, int]:
-    """全书的 (故事卡数, 写完的章数)。只查库不读正文：一本书里某章文件坏了，也不影响书架。"""
+def _book_totals(root: Path, novel_id: str) -> tuple[int, int, list[int]]:
+    """全书的 (故事卡数, 写完的章数, 每卷的章数)。只查库不读正文：一本书里某章文件坏了，也不影响书架。"""
     volumes = volume_list(root, novel_id)
-    return sum(v["cards"] for v in volumes), sum(v["chapters"] for v in volumes)
+    return sum(v["cards"] for v in volumes), sum(v["chapters"] for v in volumes), [v["chapters"] for v in volumes]
 
 
 def shelf_item(root: Path, entry: dict, steps: list[dict]) -> dict:
     """书架上的一本书。entry 是 novels.list_all 的一项 {novel_id, title, created_at}。"""
     novel_id = entry["novel_id"]
     done = set(state.world_done(root, novel_id))
-    cards, chapters = _card_totals(root, novel_id)
+    cards, chapters, volume_chapters = _book_totals(root, novel_id)
     return {
         **entry,
         "progress": {
             "world_done": sum(s["id"] in done for s in steps),  # 只数指导文件里还有的站
             "world_total": len(steps),
-            "volumes": len(plan.list_volumes(root, novel_id)),
+            "volumes": len(volume_chapters),
             "cards": cards,
             "chapters": chapters,
         },
+        "volume_chapters": volume_chapters,  # 按卷顺序，书架书卡上的迷你书脊用
+        "last_opened": state.get_last_opened(root, novel_id),
         "last_position": state.get_last_position(root, novel_id),
     }
 

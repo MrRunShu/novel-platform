@@ -39,6 +39,8 @@ def test_missing_novel_is_not_found(tmp_path):
         lambda: state.mark_world_done(tmp_path, "0" * 32, "s1"),
         lambda: state.get_last_position(tmp_path, "0" * 32),
         lambda: state.set_last_position(tmp_path, "0" * 32, "#/", "书架"),
+        lambda: state.mark_opened(tmp_path, "0" * 32),
+        lambda: state.get_last_opened(tmp_path, "0" * 32),
         lambda: state.get_seen(tmp_path, "0" * 32, fake_id("abc")),
         lambda: state.append_usage(tmp_path, "0" * 32, "b", "m", 1, 1),
     ):
@@ -64,6 +66,15 @@ def test_mark_world_done_dedups_and_keeps_order(tmp_path, nid):
     assert state.world_done(tmp_path, nid) == ["s1", "s2"]
     with pytest.raises(InvalidInput):
         state.mark_world_done(tmp_path, nid, "")
+
+
+def test_mark_opened_records_a_time_that_orders_consecutive_opens(tmp_path, nid):
+    assert state.get_last_opened(tmp_path, nid) is None
+    state.mark_opened(tmp_path, nid)
+    first = state.get_last_opened(tmp_path, nid)
+    state.mark_opened(tmp_path, nid)
+    second = state.get_last_opened(tmp_path, nid)
+    assert "T" in first and second > first  # 微秒精度：同一秒里连开两次也分得出先后
 
 
 def test_last_position(tmp_path, nid):

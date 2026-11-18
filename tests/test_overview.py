@@ -254,6 +254,22 @@ def test_shelf_item_progress_counts_only_known_steps(tmp_path):
     assert overview.shelf_item(tmp_path, entry, STEPS)["last_position"]["label"] == "标签"
 
 
+def test_shelf_item_has_chapters_per_volume_in_order_and_last_opened(tmp_path):
+    _, nid = book(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    cid = card(tmp_path, nid)
+    plan.add_card_chapter(tmp_path, nid, cid, "一", "正文", volume=vol)
+    plan.add_card_chapter(tmp_path, nid, cid, "二", "正文", volume=vol)
+    plan.write_chapter_partial(tmp_path, nid, cid, "三", "半截", volume=vol)  # 半成品不算章
+    plan.create_volume(tmp_path, nid)
+    entry = novels.list_all(tmp_path)[0]
+    item = overview.shelf_item(tmp_path, entry, STEPS)
+    assert item["volume_chapters"] == [2, 0] and item["progress"]["volumes"] == 2
+    assert item["last_opened"] is None
+    state.mark_opened(tmp_path, nid)
+    assert overview.shelf_item(tmp_path, entry, STEPS)["last_opened"] == state.get_last_opened(tmp_path, nid)
+
+
 def test_shelf_item_counts_even_when_a_chapter_file_cannot_be_decoded(tmp_path):
     _, nid = book(tmp_path)
     vol = plan.first_volume(tmp_path, nid)

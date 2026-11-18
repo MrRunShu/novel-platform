@@ -30,7 +30,11 @@ class Book(Base):
     title: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[str] = mapped_column(Text, default="")
     world_done: Mapped[list[str]] = mapped_column(JSON, default=list)  # 已补完的世界观站 id，按完成先后
+    # 已不用：前端不再记"上次停在哪个页面"，书架改按 last_opened 排；列和接口先留着，免得这次改动扩大
     last_position: Mapped[dict | None] = mapped_column(JSON, default=None)  # {route, label, time}；没记过是 None
+    last_opened: Mapped[str | None] = mapped_column(
+        Text, default=None
+    )  # 最近一次进入这本书的时间（ISO）；没进过是 None
 
 
 class Volume(Base):

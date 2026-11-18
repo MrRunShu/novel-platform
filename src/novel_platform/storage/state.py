@@ -1,4 +1,4 @@
-"""运行记录：书对象上的进度（世界观补完、上次位置）、看过的章（都在 book.db），以及 用量.jsonl（token 用量）。
+"""运行记录：书对象上的进度（世界观补完、最近打开）、看过的章（都在 book.db），以及 用量.jsonl（token 用量）。
 
 不是作品内容；缺了都按缺省处理，不影响写作。
 """
@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import novels
-from novel_platform.storage.files import append_jsonl, now, read_jsonl
+from novel_platform.storage.files import append_jsonl, now, read_jsonl, stamp
 from novel_platform.storage.models import Card, Chapter, SeenChapter
 from novel_platform.storage.plan import check_card_id, check_chapter_id
 
@@ -44,6 +44,17 @@ def set_last_position(root: Path, novel_id: str, route: str, label: str) -> None
 def get_last_position(root: Path, novel_id: str) -> dict | None:
     with novels.session(root, novel_id) as s:
         return novels.get_book(s, novel_id).last_position
+
+
+def mark_opened(root: Path, novel_id: str) -> None:
+    """记下"刚进入过这本书"。微秒精度：连着进两本书也分得出先后。"""
+    with novels.session(root, novel_id) as s:
+        novels.get_book(s, novel_id).last_opened = stamp()
+
+
+def get_last_opened(root: Path, novel_id: str) -> str | None:
+    with novels.session(root, novel_id) as s:
+        return novels.get_book(s, novel_id).last_opened
 
 
 # ---- 看过的章：删卡、删章时由外键级联清掉，这里没有"忘记"的函数 ----

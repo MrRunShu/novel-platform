@@ -503,6 +503,16 @@ def backup_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, *, 
     return backup
 
 
+def restore_chapter(
+    root: Path, novel_id: str, card_id: str, chapter_id: str, text: str, *, partial: bool, volume: str
+) -> None:
+    """把已有的一章原样恢复成 text（章文件的全文），状态回到 partial 或写完；丢弃写到一半的重写、续写用。"""
+    with novels.session(root, novel_id) as s:
+        _card(s, card_id, volume)
+        source = _chapter_of(s, card_id, chapter_id).source
+    _put_chapter(root, novel_id, card_id, volume, chapter_id, text, PARTIAL if partial else DONE, source)
+
+
 def finish_chapter(
     root: Path, novel_id: str, card_id: str, chapter_id: str, title: str, body: str, *, volume: str
 ) -> None:

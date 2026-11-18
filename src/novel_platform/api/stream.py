@@ -47,6 +47,17 @@ def stop(novel_id: str, volume: str, card_id: str, request: Request):
     return {"ok": True}
 
 
+class DiscardIn(BaseModel):
+    chapter_id: str
+
+
+@router_stream.post("/discard")
+def discard(novel_id: str, volume: str, card_id: str, body: DiscardIn, request: Request):
+    """停止并丢弃正在写（或写到一半）的这一章；返回做了什么：deleted / restored / kept。"""
+    action = request.app.state.service.discard_chapter(novel_id, volume, card_id, body.chapter_id)
+    return {"ok": True, "action": action}
+
+
 _REF_MAX = 200
 _ANSWER_MAX = 20000  # 序列化后的字符数：问题卡的回答再长也长不到这里
 

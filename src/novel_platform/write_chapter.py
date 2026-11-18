@@ -33,6 +33,7 @@ _PLAN_IDEA_PREFIX = "按故事卡里的章节安排写："  # 和作者的原话
 _SUMMARY_MAX = 150
 _STILL_WRITING = "这一章还在写，请稍后再试"
 _WAIT_SECONDS = 15.0
+DELETED, RESTORED, _KEPT = "deleted", "restored", "kept"  # 丢弃的三种结果
 
 _log = logging.getLogger(__name__)
 
@@ -47,6 +48,9 @@ class Handle:
     key: Key
     stop: threading.Event = field(default_factory=threading.Event)
     exited: threading.Event = field(default_factory=threading.Event)
+    chapter_id: Optional[str] = None  # 这次任务写的那一章；任务准备好之后才有
+    discard: bool = False  # 作者要丢弃这次写的内容：任务收手时自己按模式善后，不存半成品
+    outcome: Optional[str] = None  # 丢弃的结果 deleted / restored，由任务写；没丢弃就是 None
 
 
 class ChapterWriters:
@@ -90,6 +94,18 @@ class ChapterWriters:
         if handle is not None:
             handle.stop.set()
             self._wait_exit(handle)
+
+    def discard(self, key: Key, chapter_id: str) -> Optional[str]:
+        """停掉这张卡正在写的这一章并丢弃已写的内容，等任务善后完才返回结果（deleted / restored）。
+        这张卡没在写这一章返回 None；任务在收到停止前已经写完时没有可丢弃的，返回 kept。"""
+        with self._lock:
+            handle = self._tasks.get(key)
+        if handle is None or handle.chapter_id != chapter_id:
+            return None
+        handle.discard = True
+        handle.stop.set()
+        self._wait_exit(handle)
+        return handle.outcome or _KEPT
 
     def stop_novel_and_wait(self, novel_id: str) -> None:
         with self._lock:
@@ -234,8 +250,9 @@ def _prepare(
 class _Draft:
     """正在写的这一章：模型到目前为止输出的原文，和由它拼出的标题、正文。"""
 
-    def __init__(self, run: _Run) -> None:
+    def __init__(self, run: _Run, handle: Handle) -> None:
         self._run = run
+        self._handle = handle
         self.raw = ""
         self.recorded = False
         self.change_id: Optional[str] = None
@@ -264,6 +281,35 @@ class _Draft:
         # 停止后再接着写：这些段落得已经是 ai，否则写完时会被当成"没标记的旧内容"算作者的
         text = refs.read_ref(run.service.root, run.novel_id, run.ref, run.service.categories)
         changes.mark_authors(run.service.root, run.novel_id, run.ref, text, "ai")
+
+    def interrupted(self, old_text: Optional[str]) -> None:
+        """写不下去了（停止、出错、被丢弃）：作者要求丢弃就丢弃，否则把已写的存成半成品。"""
+        if self._handle.discard:
+            self.discard(old_text)
+        elif self.raw:
+            self.save_interrupted(old_text)
+
+    def discard(self, old_text: Optional[str]) -> None:
+        """丢弃这次写的内容，让这一章回到开写之前：新章整章删掉，重写、续写恢复成原来的样子（内容、半成品状态、作者标记）。
+        这次写章没记过改动、没进撤销仓库，所以只有新章要清撤销仓库。"""
+        run = self._run
+        root = run.service.root
+        if run.mode == "new":
+            try:
+                run.service.drop_chapter(run.novel_id, run.volume, run.card_id, run.chapter_id)
+            except NotFound:  # 还没来得及自动存盘过，章根本没建出来
+                pass
+            self._handle.outcome = DELETED
+            return
+        if old_text is None:  # 还没读到原文就出错了：什么都没动过
+            self._handle.outcome = RESTORED
+            return
+        plan.restore_chapter(
+            root, run.novel_id, run.card_id, run.chapter_id, old_text, partial=run.was_partial, volume=run.volume
+        )
+        changes.restore_marks(root, run.novel_id, run.ref, self._start_marks)
+        self.drop_backup()
+        self._handle.outcome = RESTORED
 
     def drop_backup(self) -> None:
         """原章已经记在撤销里（或写成了新章），备份没用了。"""
@@ -327,7 +373,7 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
     service = run.service
     root = service.root
     settled = False  # 已经发出了结束事件（或已落笔）：之后不能再把半成品存回去
-    draft = _Draft(run)
+    draft = _Draft(run, handle)
     chunks = None
     old_text = None
     try:
@@ -365,10 +411,10 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         try:
             for text in chunks:
                 if handle.stop.is_set():
-                    if draft.raw:
-                        draft.save_interrupted(old_text)
+                    draft.interrupted(old_text)
                     settled = True
-                    yield _event("stopped", **run.where, chars=len(draft.parts()[1]), **draft.change_data())
+                    chars = 0 if handle.discard else len(draft.parts()[1])
+                    yield _event("stopped", **run.where, chars=chars, **draft.change_data())
                     return
                 draft.raw += text
                 yield from _tokens(splitter, text)
@@ -377,8 +423,7 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
                     draft.save()
                     last_save = now
         except LLMError as exc:
-            if draft.raw:
-                draft.save_interrupted(old_text)
+            draft.interrupted(old_text)
             settled = True
             yield _event("error", message=str(exc), **run.where, chars=len(draft.parts()[1]), **draft.change_data())
             return
@@ -410,17 +455,15 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
     finally:
         if chunks is not None:
             chunks.close()
-        if not settled and draft.raw:  # 消费方中途丢弃：自动存盘只保证最多丢最后几秒，这里尽量补上
+        if not settled:  # 消费方中途丢弃：自动存盘只保证最多丢最后几秒，这里尽量补上
             _save_quietly(draft, old_text)
         service.writers.release(handle)
 
 
 def _save_quietly(draft: _Draft, old_text: Optional[str]) -> None:
-    """善后的补存：失败只记日志，不能盖过正在传的那个错误，也不能让登记释放不了。"""
-    if not draft.raw:
-        return
+    """善后的补存（或按作者要求丢弃）：失败只记日志，不能盖过正在传的那个错误，也不能让登记释放不了。"""
     try:
-        draft.save_interrupted(old_text)
+        draft.interrupted(old_text)
     except Exception:
         _log.warning("补存写到一半的章失败", exc_info=True)
 
@@ -457,6 +500,7 @@ def write_chapter(
     except BaseException:
         service.writers.release(handle)
         raise
+    handle.chapter_id = run.chapter_id
     events = _events(run, handle, autosave_every, clock)
     # 生成器一次都没被迭代就被丢掉时，它的 finally 不会跑；登记不能因此留着
     weakref.finalize(events, service.writers.release, handle).atexit = False

@@ -246,5 +246,24 @@ class Service:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝（写章的自动存盘会把章再建出来）。"""
         if self.writers.is_active((novel_id, volume, card_id)):
             raise errors.InvalidInput("这张卡正在写章，请先停止再删除")
+        self.drop_chapter(novel_id, volume, card_id, chapter_id)
+
+    def drop_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> None:
+        """删章并清掉它的撤销条目。不查是否正在写：写章任务自己丢弃半成品时也走这里。"""
         plan.delete_chapter(self.root, novel_id, volume, card_id, chapter_id)
         undo.forget(novel_id, refs.chapter_ref(chapter_id))
+
+    def discard_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> str:
+        """停掉正在写的这一章并丢弃已写的内容：新章删掉，重写、续写恢复成原来的样子。
+        返回 deleted / restored / kept。这一章现在没在写：写到一半的保留着（kept），其它的不能丢弃。"""
+        plan.check_chapter_id(chapter_id)
+        outcome = self.writers.discard((novel_id, volume, card_id), chapter_id)
+        if outcome is not None:
+            return outcome
+        chapter = next(
+            (c for c in plan.read_card_chapters(self.root, novel_id, card_id, volume=volume) if c["id"] == chapter_id),
+            None,
+        )
+        if chapter is None or not chapter["partial"]:
+            raise errors.InvalidInput("这一章现在没有在写，也不是写到一半的，没有可以丢弃的内容")
+        return "kept"

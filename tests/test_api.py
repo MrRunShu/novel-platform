@@ -397,6 +397,39 @@ def test_shelf_progress_and_last_position(tmp_path):
     assert item["last_position"]["time"]
 
 
+def test_opened_endpoint_sets_last_opened_and_shelf_reports_it(tmp_path):
+    client = make_client(tmp_path)
+    a = new_novel(client, "甲")
+    b = new_novel(client, "乙")
+    assert all(i["last_opened"] is None for i in client.get("/api/novels").json())
+    assert client.post(f"/api/novels/{a}/opened").json() == {"ok": True}
+    assert client.post(f"/api/novels/{b}/opened").json() == {"ok": True}
+    items = {i["novel_id"]: i for i in client.get("/api/novels").json()}
+    assert items[b]["last_opened"] > items[a]["last_opened"]
+    assert client.post(f"/api/novels/{a}/opened").status_code == 200
+    items = {i["novel_id"]: i for i in client.get("/api/novels").json()}
+    assert items[a]["last_opened"] > items[b]["last_opened"]
+
+
+def test_opened_endpoint_validation(tmp_path):
+    client = make_client(tmp_path)
+    assert client.post(f"/api/novels/{'0' * 32}/opened").status_code == 404
+    assert client.post("/api/novels/NOT-VALID/opened").status_code == 400
+
+
+def test_shelf_item_lists_chapters_per_volume(tmp_path):
+    client = make_client(tmp_path)
+    nid = new_novel(client)
+    vol = plan.first_volume(tmp_path, nid)
+    (item,) = client.get("/api/novels").json()
+    assert item["volume_chapters"] == [0]
+    cid = add_card(client, nid)
+    plan.add_card_chapter(tmp_path, nid, cid, "第一章", "正文", volume=vol)
+    client.post(f"/api/novels/{nid}/volumes")
+    (item,) = client.get("/api/novels").json()
+    assert item["volume_chapters"] == [1, 0]
+
+
 def test_last_position_validation(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
