@@ -1,6 +1,7 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.js";
 import ConfirmDialog from "./ConfirmDialog.js";
+import { UNTITLED } from "../stores/novel.js";
 import { addVolumeMessage, formatNumber, volumeLabel, volumeTitle } from "../format.js";
 
 const spineHeight = (v) => (v.status === "empty" ? 104 : 104 + Math.round(v.chapters * 1.1)); // 画布：104 + 章数 × 1.1，没开始的卷固定最矮
@@ -39,7 +40,7 @@ export default {
     const ghosts = computed(() => Array.from({ length: Math.max(0, SLOTS - props.volumes.length) }, (_, g) => ghostStyle(g)));
     const current = computed(() => items.value[sel.value]);
     const totalChapters = computed(() => props.volumes.reduce((n, v) => n + v.chapters, 0));
-    const caption = computed(() => (current.value.name ? `${current.value.no} · ${current.value.name}` : current.value.no));
+    const pager = computed(() => `${current.value.position} / ${items.value.length}`);
     const meta = computed(() => {
       const v = current.value;
       const total = `共 ${items.value.length} 卷 · 已写 ${formatNumber(totalChapters.value)} 章`;
@@ -67,17 +68,18 @@ export default {
       emit("add");
     };
 
-    return { asking, addMessage, confirmAdd, items, ghosts, sel, last, current, caption, meta, cardsText, segments, href, step, formatNumber };
+    return { UNTITLED, asking, addMessage, confirmAdd, items, ghosts, sel, last, current, pager, meta, cardsText, segments, href, step, formatNumber };
   },
   template: `
     <section class="writing" aria-label="写作">
       <div class="writing__head">
         <div class="panel-head__text">
-          <span class="panel-head__sub">写作</span>
-          <span class="writing__caption" :title="caption">{{ caption }}</span>
+          <span class="panel-head__sub">这本书写到哪了</span>
+          <span class="writing__title">写作</span>
         </div>
         <div class="writing__tools">
           <button type="button" class="round-btn" aria-label="上一卷" :disabled="sel === 0" @click="step(-1)"><Icon name="prev" :size="20" /></button>
+          <span class="num writing__pager" aria-label="第几卷，共几卷">{{ pager }}</span>
           <button type="button" class="round-btn" aria-label="下一卷" :disabled="sel === last" @click="step(1)"><Icon name="next" :size="20" /></button>
         </div>
       </div>
@@ -99,8 +101,10 @@ export default {
           <div class="pulled__main">
             <span class="pulled__bar" :class="'pulled__bar--' + current.status" aria-hidden="true"></span>
             <div class="pulled__text">
-              <span v-if="current.name" class="pulled__no">{{ current.no }}</span>
-              <span class="pulled__name" :title="current.shown">{{ current.shown }}</span>
+              <div class="pulled__title">
+                <span class="pulled__name" :class="{ 'pulled__name--empty': !current.name }" :title="current.shown">{{ current.name || UNTITLED }}</span>
+                <span class="pulled__no">{{ current.no }}</span>
+              </div>
               <span class="pulled__meta">{{ meta }}</span>
             </div>
           </div>

@@ -37,6 +37,7 @@ export function useWriteSession(where, handlers) {
   let stopTimer = null;
   let stopping = false;
   let epoch = 0; // 页面离开后，旧的结果不能再通知页面
+  let discarding = null; // 正在等后端答复的丢弃请求
 
   const chaptersUrl = () =>
     `/novels/${encodeURIComponent(at.novelId)}/volumes/${encodeURIComponent(at.vol)}/cards/${encodeURIComponent(at.card)}/chapters`;
@@ -92,6 +93,7 @@ export function useWriteSession(where, handlers) {
       clearTimers();
       controller = null;
     }
+    if (discarding) await discarding.catch(() => {}); // 丢弃要是成功了会让 epoch 变，丢弃失败则照常收尾
     if (mine !== epoch) return; // 页面已经离开：abort() 做过善后了
 
     // 流没发结束事件就断了：自己点的停止算停止，否则是连接断了
@@ -133,7 +135,27 @@ export function useWriteSession(where, handlers) {
     state.phase = "idle";
   }
 
+  // 丢弃：让后端停下并丢掉这次写的内容（新章删掉，重写、续写恢复原样），成功后才收尾。
+  // 等后端答复期间流里的"stopped"会到，所以收尾放在答复之后；失败要让页面留在原地，错误抛给调用方。
+  // 新章还在准备、没有章 id 时后端没写过任何东西，按普通的离开处理
+  async function discard() {
+    if (!active.value) return;
+    if (state.chapterId == null) return abort();
+    discarding = api("POST", chaptersUrl() + "/discard", { chapter_id: state.chapterId });
+    try {
+      await discarding;
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 400)) throw e; // 400：这一章已经不在写了，没有要丢的，照常离开
+    } finally {
+      discarding = null;
+    }
+    epoch++;
+    controller?.abort();
+    clearTimers();
+    state.phase = "idle";
+  }
+
   const clearError = () => (state.error = null);
 
-  return { state, active, start, stop, abort, clearError };
+  return { state, active, start, stop, abort, discard, clearError };
 }

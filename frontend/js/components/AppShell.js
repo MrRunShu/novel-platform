@@ -1,6 +1,7 @@
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import Icon from "./Icon.js";
+import LeaveDialog from "./LeaveDialog.js";
 import { worldRoute } from "../nodes.js";
 import { readStored, writeStored } from "../storage.js";
 import { novels, loadNovels, createBlankNovel, newBook, bookTitle, isUntitled } from "../stores/novel.js";
@@ -8,7 +9,7 @@ import { novels, loadNovels, createBlankNovel, newBook, bookTitle, isUntitled } 
 const STORAGE_KEY = "novel-platform.nav-open";
 
 export default {
-  components: { Icon },
+  components: { Icon, LeaveDialog },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -64,5 +65,6 @@ export default {
       <main class="shell__main" :class="{ 'shell__main--bare': route.meta.bare }">
         <router-view />
       </main>
+      <LeaveDialog />
     </div>`,
 };

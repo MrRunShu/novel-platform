@@ -54,6 +54,15 @@
   --line-later: #E3E1D9;       /* 时间线：未完成站之间的线 */
   --line-done: #CFE0D4;        /* 聊天里补完记录：已完成段的线 */
   --step-no: #A5ADA6;          /* 站号淡灰 */
+  --faint-title: #A5ADA6;      /* 标题里的淡灰：未命名、卷序号 */
+  --pager: #6E7A72;            /* 翻页器"3 / 3" */
+  --pen: #8D978F;              /* 可改名标题后的铅笔 */
+  --hover-tint: rgba(31, 42, 36, 0.06);  /* 可改名标题的悬停底色 */
+  --shelf-glow-a: rgba(191, 220, 200, 0.5);   /* 书架右上光晕 */
+  --shelf-glow-b: rgba(214, 230, 221, 0.55);
+  --slogan-mid: #6E8F7C;       /* 书架新建卡里的台词（中档灰绿） */
+  --suggest-bg: #E9EFEA;       /* 总览建议位的底 */
+  --suggest-dot: #C5D4C9;      /* 建议位里没选中的圆点 */
   --honey-v: linear-gradient(180deg, #F6DE6E, #E7C443);  /* "交给 AI 了"那一站的圆点 */
   --dot-skip: #C9D3CB;         /* 细行里没回答、点了次按钮的空心圆点描边 */
   --trail-hover: rgba(31, 42, 36, 0.05);

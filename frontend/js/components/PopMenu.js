@@ -6,6 +6,7 @@ export default {
     align: { type: String, default: "left" }, // 菜单贴触发按钮的哪一边
     width: { type: Number, required: true },
     down: Boolean,
+    menu: Boolean, // 菜单项都是 role="menuitem" 时开：菜单容器才标 role="menu"
   },
   setup() {
     const open = ref(false);
@@ -22,6 +23,6 @@ export default {
   template: `
     <div ref="root" class="pop" @keydown.esc="close">
       <slot name="trigger" :open="open" :toggle="toggle" />
-      <div v-if="open" class="pop__menu" :class="['pop__menu--' + align, { 'pop__menu--down': down }]" :style="{ width: width + 'px' }"><slot :close="close" /></div>
+      <div v-if="open" class="pop__menu" :role="menu ? 'menu' : null" :class="['pop__menu--' + align, { 'pop__menu--down': down }]" :style="{ width: width + 'px' }"><slot :close="close" /></div>
     </div>`,
 };

@@ -12,8 +12,7 @@ import { api, errorText } from "../api.js";
 import { volumeLabel, volumeTitle } from "../format.js";
 import { latestOnly } from "../latest.js";
 import { nodePath, overviewRoute, volumePath } from "../nodes.js";
-import { reportPosition } from "../position.js";
-import { novels } from "../stores/novel.js";
+import { novels, UNTITLED } from "../stores/novel.js";
 
 // 整卷页：一个卷纲块加一大框故事卡。这一卷还没有卷纲时只有聊天，并自动开始"写卷纲"的流程。
 export default {
@@ -82,10 +81,6 @@ export default {
       const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
       return [book, { text: shownName.value }];
     });
-    const positionLabel = computed(() => (loaded.value ? `正文创作 · ${shownName.value}` : ""));
-    watch([positionLabel, () => route.fullPath], () => {
-      if (positionLabel.value) reportPosition(route, positionLabel.value);
-    }, { immediate: true });
 
     // ---- 写 ----
     async function saveOutline(text) {
@@ -113,7 +108,7 @@ export default {
     }
 
     return {
-      id, vol, volumes, outline, cards, error, loaded, hasOutline, hasContent, loading, steps, offer, chatModifier, crumbs, label,
+      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, hasContent, loading, steps, offer, chatModifier, crumbs, label,
       volume, outlineOpen, adding, back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, renameVolume, removeCard, addVolume,
     };
@@ -139,7 +134,7 @@ export default {
             <span class="doc-head__kicker">正文创作</span>
             <h1 class="doc-head__title">
               <InlineName :value="volume.name" label="卷名" placeholder="给这一卷起个名字" :save="renameVolume">
-                {{ volume.name || label }}<span v-if="volume.name" class="doc-head__no">{{ label }}</span>
+                <span class="inline-name__text" :class="{ untitled: !volume.name }">{{ volume.name || UNTITLED }}</span><span class="inline-name__no">{{ label }}</span>
               </InlineName>
             </h1>
           </div></div>

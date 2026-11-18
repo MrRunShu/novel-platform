@@ -12,12 +12,12 @@ import PageFrame from "../components/PageFrame.js";
 import WriteFooter from "../components/WriteFooter.js";
 import WriteIdea from "../components/WriteIdea.js";
 import { api, errorText } from "../api.js";
-import { useCardPosition } from "../cardPosition.js";
 import { liveChapterProps, savedChapterProps } from "../chapterPage.js";
 import { TONE_TAG, chapterHeading, toneOf } from "../chapterInfo.js";
 import { changeRow } from "../chatSession.js";
 import { formatNumber, snippet, volumeTitle, wordCount } from "../format.js";
 import { latestOnly } from "../latest.js";
+import { useLeaveGuard, withoutGuard } from "../leaveGuard.js";
 import { IDEA_MAX, cardRoute, nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { STATUS } from "../status.js";
 import { novels } from "../stores/novel.js";
@@ -58,7 +58,8 @@ export default {
     const volApi = () => `/novels/${encodeURIComponent(id.value)}/volumes/${encodeURIComponent(vol.value)}`;
     const cardApi = () => `${volApi()}/cards/${encodeURIComponent(cardId.value)}`;
     const chatScope = computed(() => (isNew.value ? `volume:${vol.value}` : `card:${cardId.value}`));
-    const here = (query = {}) => router.replace({ path: route.path, query });
+    // 页面自己换地址（开始写、写完换到那一章）不算离开，不问
+    const here = (query = {}) => withoutGuard(() => router.replace({ path: route.path, query }));
 
     // ---- 数据 ----
     const beginLoad = latestOnly(); // 换卡后，慢的旧请求不能盖掉新的
@@ -144,6 +145,33 @@ export default {
 
     onBeforeUnmount(write.abort);
 
+    // 确认离开后写作状态先收尾，正在写的那一章随之"不存在"：这时别把地址改回卡页，否则会顶掉正要去的那次导航
+    let leaving = false;
+    watch(() => route.fullPath, () => (leaving = false));
+    const leave = (action) => async () => {
+      leaving = true;
+      try {
+        await action();
+      } catch (e) {
+        leaving = false;
+        throw e;
+      }
+    };
+
+    // 离开前的确认：正在写（含准备中）。"保留"是照旧停写（后端把已写的存成写到一半），"丢弃"让后端停下并丢掉这次写的
+    useLeaveGuard(() =>
+      write.active.value
+        ? {
+            title: "这一章还没写完",
+            message: `现在离开会中断它。已经写出来的 ${formatNumber(wordCount(write.state.text))} 字，你想怎么处理？`,
+            keepLabel: "保留已写的内容并离开",
+            dropLabel: "丢弃这一章已写的内容并离开",
+            keep: leave(write.abort),
+            drop: leave(write.discard),
+          }
+        : null,
+    );
+
     // ---- 看哪一块 ----
     const maxPosition = computed(() => Math.max(0, ...(chapters.value ?? []).map((c) => c.position)));
     const livePosition = computed(() => write.state.position ?? maxPosition.value + 1); // 新章在 start 事件之前还没有 position
@@ -167,7 +195,7 @@ export default {
     const cardName = computed(() => card.value?.title ?? "");
     const target = computed(() => (live.value ? write.state.target : null) ?? card.value?.target_words ?? null);
 
-    watch(missing, (gone) => gone && here({}));
+    watch(missing, (gone) => gone && !leaving && here({}));
     // 进了某一章就算离开了展开的纲，回来时是卡的纲视图本身
     watch(onCard, (on) => on || (outlineOpen.value = false));
 
@@ -302,7 +330,6 @@ export default {
         ? [book, volCrumb.value, { text: label }]
         : [book, volCrumb.value, { text: label, to: cardTo() }, { text: `第 ${viewPosition.value} 章` }];
     });
-    useCardPosition({ route, id, vol, cardId, isNew, card, volumes, viewId, viewPosition, live });
 
     // ---- 底部操作条 ----
     const footerMode = computed(() => {

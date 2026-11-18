@@ -1,6 +1,7 @@
 import { computed, ref, watch } from "vue";
 import { errorText } from "../api.js";
 import { copyText } from "../clipboard.js";
+import { useLeaveGuard } from "../leaveGuard.js";
 import { setQuote } from "../stores/chat.js";
 import ContextMenu from "./ContextMenu.js";
 
@@ -23,6 +24,7 @@ export default {
     const editing = ref(false);
     watch(editing, (v) => emit("editing", v));
     const draft = ref("");
+    let original = ""; // 进入修改时的原文：框里的字和它不同才算"有没保存的改动"
     const busy = ref(false);
     const error = ref("");
     const menu = ref(null); // {x, y, text}
@@ -37,12 +39,13 @@ export default {
     );
 
     function startEdit() {
-      draft.value = props.raw;
+      draft.value = original = props.raw;
       error.value = "";
       editing.value = true;
       menu.value = null;
     }
-    async function doSave() {
+    // 保存失败：错误留在框下面，同时抛出去（离开前的"保存并离开"据此不离开）
+    async function persist() {
       busy.value = true;
       error.value = "";
       try {
@@ -50,10 +53,18 @@ export default {
         editing.value = false;
       } catch (e) {
         error.value = errorText(e);
+        throw e;
       } finally {
         busy.value = false;
       }
     }
+    const doSave = () => persist().catch(() => {});
+
+    useLeaveGuard(() =>
+      editing.value && draft.value !== original
+        ? { title: "这一章有改动还没保存", message: "离开后，这些改动会丢掉。", keepLabel: "保存并离开", dropLabel: "不保存，直接离开", keep: persist, drop: async () => {} }
+        : null,
+    );
 
     // 只在真的选了字时才用自己的菜单，没选字就让浏览器的默认菜单出来
     function onContext(e) {

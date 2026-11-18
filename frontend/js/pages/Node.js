@@ -13,7 +13,6 @@ import { firstSentence } from "../format.js";
 import { latestOnly } from "../latest.js";
 import { groupByCategory, nodePath, objectRef, overviewRoute, parseNodeRef, volumePath } from "../nodes.js";
 import { hasH2Line, introOf, personText } from "../people.js";
-import { reportPosition } from "../position.js";
 import { novels } from "../stores/novel.js";
 
 const WORLD_TITLE = "世界观设定";
@@ -128,7 +127,7 @@ export default {
       return null;
     });
 
-    // ---- 路径栏和"上次停在这里" ----
+    // ---- 路径栏 ----
     const crumbs = computed(() => {
       const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
       const world = { text: "世界观", to: worldPath.value };
@@ -141,10 +140,6 @@ export default {
       if (kind !== "person") return [book, world, catCrumb, { text: doc.value.name }];
       return [book, world, catCrumb, { text: owner.name, to: nodePath(id.value, objectRef("faction", owner.id)) }, { text: person.value.name }];
     });
-    const positionLabel = computed(() => crumbs.value?.slice(1).map((c) => c.text).join(" · ") ?? "");
-    watch([positionLabel, () => route.fullPath], () => {
-      if (positionLabel.value) reportPosition(route, positionLabel.value);
-    }, { immediate: true });
 
     // ---- 目录 ----
     const current = computed(() => doc.value?.id ?? factionDoc.value?.id ?? "");

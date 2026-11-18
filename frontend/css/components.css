@@ -49,20 +49,10 @@ svg { display: block; flex: 0 0 auto; }
 .page__head { display: flex; flex-direction: column; gap: 2px; }
 .page__crumb { font-size: 14px; color: var(--muted); }
 .page__title { margin: 0; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page__title--editable { padding: 2px 12px; margin: -2px -12px; } /* 给可改名标题悬停底色的外延留位置，免得被 overflow 裁掉 */
 .page__section { display: flex; flex-direction: column; gap: 16px; }
 .page__section-title { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; }
 .page__hint { font-size: 14px; color: var(--muted); }
-
-/* ---- 书架：继续上次 ---- */
-.resume {
-  background: var(--soft); border-radius: var(--r-card); padding: 22px 32px;
-  display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
-}
-.resume__text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 0; min-width: 0; }
-.resume__tag { font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: var(--deep); }
-.resume__title { font-size: 26px; line-height: 1.4; font-weight: 700; }
-.resume__where { font-size: 14px; color: var(--muted); }
-.resume__tag, .resume__title, .resume__where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 深绿胶囊按钮：继续创作、新建小说、对话框的确认 */
 .btn {
@@ -75,30 +65,69 @@ svg { display: block; flex: 0 0 auto; }
 .btn--warm { background: var(--delete-ink); }
 .btn:disabled { opacity: 0.6; cursor: default; }
 
+/* ---- 书架 ---- */
+/* 两团很淡的绿光晕固定在主区右上，缓慢漂移（画布 .glow .g1/.g2）；用 overflow 裁一层，免得它们撑出横向滚动条 */
+.shell__main:has(> .page--shelf) { position: relative; }
+.page--shelf > :not(.shelf-glow) { position: relative; z-index: 1; }
+.shelf-glow { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.shelf-glow__a, .shelf-glow__b { position: absolute; border-radius: 50%; filter: blur(60px); pointer-events: none; }
+.shelf-glow__a { width: 460px; height: 460px; right: -60px; top: -140px; background: var(--shelf-glow-a); animation: pdrift 24s ease-in-out infinite alternate; }
+.shelf-glow__b { width: 360px; height: 360px; right: 260px; top: 40px; background: var(--shelf-glow-b); animation: pdrift 30s ease-in-out infinite alternate-reverse; }
+@keyframes pdrift { 0% { transform: translate(0, 0) scale(1); } 100% { transform: translate(-50px, 30px) scale(1.15); } }
+
+.shelf-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.shelf-head__count { font-size: 14px; color: var(--muted); }
+
 /* ---- 书架：书卡 ---- */
-.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 20px; }
+.shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 32px; }
+@media (min-width: 1100px) { .book--feat { grid-column: span 2; } }
 .book {
-  align-self: start; /* 书卡高度只由自身内容决定，不被同行更高的"新建一本"表单拉高 */
-  background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow-card); overflow: hidden;
-  display: flex; flex-direction: column; transition: box-shadow var(--ease);
+  position: relative; background: var(--surface); border-radius: var(--r-card); box-shadow: var(--shadow-card); overflow: hidden;
+  display: flex; flex-direction: column; transition: box-shadow var(--ease), transform .25s cubic-bezier(.2, .8, .3, 1);
+  animation: cardup .55s cubic-bezier(.2, .8, .3, 1) both;
 }
-.book:hover { box-shadow: var(--shadow-hover); }
+.book:hover { box-shadow: var(--shadow-hover); transform: translateY(-4px); }
+@keyframes cardup { from { transform: translateY(40px); opacity: 0; } }
 .book__cover {
-  position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 2px; min-height: 136px;
-  padding: 18px 24px; text-decoration: none; background: var(--cover-bg); color: var(--cover-ink);
+  position: relative; display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; min-height: 156px;
+  padding: 22px 28px 24px; background: var(--cover-bg); color: var(--cover-ink);
+  --pen: var(--cover-ink); --hover-tint: rgba(255, 255, 255, 0.4);
 }
-/* 叶子只是底纹：画在文字下面，文字不被它挡住；名字和日期各占一行，过长省略 */
-.book__leaf { position: absolute; right: 20px; top: 14px; color: var(--cover-leaf); }
-.book__date, .book__title { position: relative; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.book__date { font-size: 12px; opacity: 0.7; }
-.book__title { font-family: var(--font-work); font-size: 22px; font-weight: 700; line-height: 1.45; }
-.book__body { padding: 16px 24px 8px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.book--feat .book__cover { min-height: 196px; }
+/* 整张封面是进入链接；名字行在它上面，另有自己的点击（单击进入、双击或点铅笔改名） */
+.book__open { position: absolute; inset: 0; }
+.book__meta { position: relative; display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 1.5; pointer-events: none; }
+.book__date { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.7; }
+.book__last { flex: 0 0 auto; white-space: nowrap; padding: 0 10px; border-radius: var(--r-pill); background: rgba(255, 255, 255, 0.72); color: var(--deep); font-weight: 700; }
+/* 迷你书脊：每卷一条，高度随这一卷的章数；最后一卷用文字色，没有卷的书是一条虚线空脊 */
+.book__spines { position: relative; display: flex; align-items: flex-end; gap: 4px; height: 44px; margin-top: 4px; pointer-events: none; }
+.book__spine { width: 9px; border-radius: 3px 3px 1px 1px; background: var(--cover-bar); opacity: 0.78; }
+.book__spine--last { background: var(--cover-ink); }
+.book__spine--empty { background: transparent; border: 1.5px dashed var(--cover-ink); opacity: 0.35; box-sizing: border-box; }
+/* 叶子在右下角，所有书卡一个角度一个大小，只有颜色随卡；书名留出它的位置，不被挡 */
+.book__leaf { position: absolute; right: 26px; bottom: 22px; color: var(--cover-leaf); pointer-events: none; }
+.book__title { position: relative; min-width: 0; max-width: calc(100% - 56px); pointer-events: auto; font-family: var(--font-work); font-size: 22px; font-weight: 700; line-height: 1.45; }
+.book--feat .book__title { font-size: 28px; }
+.book__title .inline-name { display: block; }
+.book__title .inline-name .untitled { color: inherit; opacity: 0.6; } /* 彩底封面上的淡灰 */
+.book__title .inline-name__view { display: flex; width: calc(100% + 24px); }
+/* 右上角的"⋯"菜单：按钮跟随封面文字色 */
+.pop.book__more { position: absolute; right: 12px; top: 10px; z-index: 2; }
+.book__more-btn {
+  width: var(--hit); height: var(--hit); border: 0; border-radius: 50%; background: transparent; color: var(--cover-ink);
+  font-size: 22px; line-height: 1; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background var(--ease);
+}
+.book__more-btn:hover { background: rgba(255, 255, 255, 0.4); }
+.book__more .pop__menu { min-width: 140px; border-radius: 18px; padding: 6px; gap: 0; }
+.book__more .pop__item { padding: 0 16px; }
+.book__body { display: flex; align-items: center; gap: 20px; padding: 22px 24px 24px 28px; }
+.book__info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.book__stats { display: flex; flex-wrap: wrap; gap: 28px; }
+.book__stat { font-size: 26px; line-height: 1.2; }
+.book__unit { margin-left: 4px; font-size: 13px; color: var(--muted); }
 .book__progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--muted); }
 .bar { height: 6px; border-radius: var(--r-pill); background: var(--track); overflow: hidden; }
 .bar__fill { height: 100%; border-radius: var(--r-pill); background: var(--cover-bar); }
-.book__foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 20px 18px 12px; }
-.book__actions { display: flex; gap: 2px; }
-.link-btn { min-height: var(--hit); padding: 0 12px; border: 0; background: transparent; color: var(--muted); font-size: 14px; cursor: pointer; }
 .enter {
   flex: 0 0 auto; width: 48px; height: 48px; border-radius: 50%; background: var(--deep); color: var(--on-deep);
   display: flex; align-items: center; justify-content: center; transition: filter var(--ease), box-shadow var(--ease);
@@ -107,22 +136,27 @@ svg { display: block; flex: 0 0 auto; }
 
 /* 没取名的书：显示"未命名"，颜色淡一档；封面上是彩底，只降透明度 */
 .untitled { color: var(--faint); }
-.untitled .inline-name__input { color: var(--ink); }
-.book__title.untitled { color: inherit; opacity: 0.6; }
 .nav__item[aria-current="page"] .untitled { color: inherit; opacity: 0.7; }
 
 /* ---- 书架：新建一本 ---- */
 .new-book {
-  background: transparent; border: 2px dashed var(--dashed); border-radius: var(--r-card); padding: 22px 26px;
-  display: flex; flex-direction: column; gap: 12px; justify-content: center; min-height: 240px;
+  position: relative; overflow: hidden; background: transparent; border: 2px dashed var(--dashed); border-radius: var(--r-card); padding: 28px 30px;
+  display: flex; flex-direction: column; gap: 14px; min-height: 240px;
 }
-.new-book__title { font-weight: 700; font-size: var(--fs-h2); line-height: var(--lh-h2); }
-.field-label { font-size: 14px; color: var(--muted); }
+.new-book__title { font-weight: 700; font-size: 20px; line-height: 1.7; }
+.new-book__hint { font-size: 14px; color: var(--muted); line-height: 1.7; }
+.new-book .btn { align-self: flex-start; }
+/* 浮现的题材台词：只是装饰，不可点（复用世界观卡"还没有设定"的 wfloat 动画） */
+.sbox { position: relative; flex: 1; min-height: 72px; pointer-events: none; } /* 画布是 92px；矮窗口里 2 本书要一屏装下，收到 72 */
+.sbox__w {
+  position: absolute; display: block; max-width: 60%; opacity: 0; pointer-events: none; font-family: var(--font-work); line-height: 1.4;
+  animation: wfloat 24s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) { .book, .shelf-glow__a, .shelf-glow__b, .sbox__w { animation: none; } .sbox__w { opacity: 1; } }
 .field-input {
   box-sizing: border-box; width: 100%; min-height: 48px; padding: 0 16px; border-radius: var(--r-pill);
   border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-family: inherit; font-size: 16px;
 }
-.new-book__hint { font-size: 13px; color: var(--muted); }
 
 /* ---- 出错提示：柔和的红 + 图标 + 文字，可重试 ---- */
 .notice {
@@ -145,27 +179,58 @@ svg { display: block; flex: 0 0 auto; }
 .dialog__title { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog__text { margin: 0; font-size: 15px; color: var(--muted); }
 .dialog__foot { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
+/* 竖排按钮的确认框（离开页面前的确认，画布 Write 版本 181）：比普通确认框略宽、遮罩略深；淡红底只用在"丢弃"上 */
+.dialog--stack { width: min(460px, calc(100vw - 32px)); box-shadow: 0 24px 60px rgba(31, 42, 36, 0.3); }
+.dialog--stack::backdrop { background: rgba(31, 42, 36, 0.38); }
+.dialog--stack .dialog__form { gap: 12px; }
+.dialog--stack .dialog__title { white-space: normal; font-size: 20px; line-height: 1.4; }
+.dialog--stack .dialog__text { line-height: 1.8; }
+.dialog__stack { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.dialog__choice {
+  min-height: 48px; padding: 0 20px; border: 0; border-radius: var(--r-pill); font-family: inherit; font-size: 15px; cursor: pointer;
+  background: rgba(31, 42, 36, 0.07); color: var(--ink);
+}
+.dialog__choice--main { background: var(--deep); color: var(--on-deep); font-weight: 700; }
+.dialog__choice--warm { background: #F6E3E0; color: #8A4B3F; }
+.dialog__choice:disabled { opacity: 0.6; cursor: default; }
 
 /* ---- 数字：Space Grotesk 粗体（画布 .num） ---- */
 .num { font-family: var(--font-num); font-weight: 700; letter-spacing: -0.02em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---- 总览页 ---- */
+/* 总览整页一屏装下（书架 1～2 本时也要一屏装下，共用这条留白规则）：窗口矮时只有两张大卡收缩（平时按内容高度，不被拉伸），其余块保持原高；
+   上下留白也随窗口高度收紧，高度算式同 .shell（zoom 下 vh 是真实视口）。极矮的窗口由主区滚动兜底 */
 .page--tight { gap: 20px; }
-
-/* 下一步横幅 */
-.next {
-  background: var(--surface); border-radius: var(--r-card); padding: 22px 32px;
-  display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+.page--fit { height: 100%; min-height: 0; }
+.page--fit > * { flex-shrink: 0; }
+.page--fit > .ov-row { flex-shrink: 1; }
+.shell__main:has(> .page--fit), .shell__main:has(> .page--shelf) {
+  --view-h: calc(100vh / var(--ui-scale, 1));
+  padding-top: clamp(32px, calc(var(--view-h) * 0.2 - 144px), 48px);
+  padding-bottom: clamp(32px, calc(var(--view-h) * 0.3 - 224px), 64px);
 }
-.next__text { display: flex; align-items: baseline; gap: 16px; flex: 1 1 0; min-width: 0; }
-.next__tag { flex: 0 0 auto; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: var(--deep); }
-.next__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; }
+
+/* 建议位：一条细条，没有建议时整个不显示（画布 Overview2） */
+.suggest {
+  box-sizing: border-box; background: var(--suggest-bg); border-radius: var(--r-pill); min-height: 56px; padding: 8px 8px 8px 26px;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+}
+.suggest__text { display: flex; align-items: baseline; gap: 14px; min-width: 0; flex: 1; }
+.suggest__tag { flex: 0 0 auto; font-size: 13px; font-weight: 700; letter-spacing: 0.08em; color: var(--deep); }
+.suggest__title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; line-height: 1.5; font-weight: 700; }
+.suggest__note { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
+.suggest__more { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+.suggest__dot { width: 7px; height: 7px; border-radius: 4px; background: var(--suggest-dot); transition: width .2s; }
+.suggest__dot--on { width: 18px; background: var(--deep); }
+.suggest__next { min-height: 40px; padding: 0 10px; border: 0; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
+.suggest__go {
+  flex: 0 0 auto; display: inline-flex; align-items: center; min-height: 40px; padding: 0 22px; border: 0; border-radius: var(--r-pill);
+  background: var(--deep); color: var(--on-deep); font-size: 14px; font-weight: 700; font-family: inherit; cursor: pointer;
+}
 
 /* 世界观块与写作块并排、等高 */
-.ov-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: stretch; }
-.ov-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.ov-head__last { font-size: 14px; color: var(--muted); }
+.ov-row { display: flex; gap: 20px; align-items: stretch; min-height: 340px; }
 .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .panel-head__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .panel-head__sub { font-size: 14px; color: var(--muted); }
@@ -298,16 +363,17 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: var(--shadow-card); display: flex; flex-direction: column;
 }
 .writing__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 22px 28px 0; }
-.writing__caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 700; }
 .writing__tools { display: flex; gap: 8px; align-items: center; }
+.writing__title { font-size: var(--fs-h2); line-height: 1.4; font-weight: 700; }
+.writing__pager { min-width: 4.2em; text-align: center; font-size: 15px; font-weight: 500; color: var(--pager); }
 .round-btn {
   width: var(--hit); height: var(--hit); border-radius: 50%; border: 0; background: var(--tray); color: var(--ink);
   cursor: pointer; display: flex; align-items: center; justify-content: center;
 }
 .round-btn:disabled { opacity: 0.4; cursor: default; }
-.niche { margin: 10px 20px 0; background: var(--niche-bg); box-shadow: var(--niche-inset); border-radius: 24px 24px 0 0; padding: 22px 20px 0; }
+.niche { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; margin: 10px 20px 0; background: var(--niche-bg); box-shadow: var(--niche-inset); border-radius: 24px 24px 0 0; padding: 22px 20px 0; }
 /* 书脊高度是行内样式（104 + 章数 × 1.1），超过容器就封顶，免得顶出写作块；卷多了靠 flex 压窄，不出滚动条 */
-.spines { display: flex; align-items: flex-end; gap: 5px; height: 168px; padding: 0 8px; }
+.spines { display: flex; align-items: flex-end; gap: 5px; flex: 0 1 168px; min-height: 96px; padding: 0 8px; }
 .spine, .spine-add, .spine-ghost { flex: 1 1 0; min-width: 22px; max-width: 44px; box-sizing: border-box; border-radius: 8px 8px 3px 3px; }
 .spine {
   max-height: 100%; border: 0; padding: 26px 0 8px; cursor: pointer; display: flex; align-items: flex-start; justify-content: center;
@@ -341,7 +407,7 @@ svg { display: block; flex: 0 0 auto; }
 .spine-add:hover:not(:disabled) { background: var(--plus-hover); transform: translateY(-4px); }
 .spine-add:disabled { opacity: 0.6; cursor: default; }
 .spine-ghost { border: 2px dashed var(--ghost-dash); }
-.niche__board { height: 12px; border-radius: 6px 6px 0 0; background: var(--board-bg); box-shadow: var(--board-hi); }
+.niche__board { flex: 0 0 12px; border-radius: 6px 6px 0 0; background: var(--board-bg); box-shadow: var(--board-hi); }
 @keyframes spine-up { from { transform: translateY(46px); opacity: 0; } }
 @keyframes pulled-in0 { from { opacity: 0; transform: translateY(8px); } }
 @keyframes pulled-in1 { from { opacity: 0; transform: translateY(8px); } }
@@ -355,7 +421,9 @@ svg { display: block; flex: 0 0 auto; }
 .pulled__bar--done { background: var(--spine-done); }
 .pulled__bar--writing { background: var(--spine-writing); }
 .pulled__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.pulled__no { font-size: 13px; line-height: 1.5; color: var(--faint-green); letter-spacing: 0.08em; }
+.pulled__title { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.pulled__no { flex: 0 0 auto; font-size: 14px; line-height: 1.5; font-weight: 400; color: var(--faint-title); white-space: nowrap; }
+.pulled__name--empty { color: var(--faint-title); }
 .pulled__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-work); font-size: 28px; line-height: 1.25; font-weight: 600; }
 .pulled__meta { font-size: 13px; line-height: 1.5; color: var(--muted); }
 .pulled__side { display: flex; align-items: center; gap: 20px; flex: 0 0 auto; }
@@ -484,7 +552,6 @@ svg { display: block; flex: 0 0 auto; }
 .doc-head__back:hover { color: var(--ink); text-decoration: underline; }
 .doc-head__title { margin: 0; font-family: var(--font-work); font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 700; }
 .doc-head__title--ui { font-family: var(--font-ui); }
-.doc-head__no { margin-left: 12px; font-family: var(--font-ui); font-size: var(--fs-aux); font-weight: 400; color: var(--faint-green); }
 .pill-tag { flex: 0 0 auto; white-space: nowrap; font-size: var(--fs-aux); line-height: var(--lh-aux); color: var(--muted); background: var(--soft-btn); padding: 0 10px; border-radius: var(--r-pill); }
 .pill-tag--ai { background: var(--ai-tag); color: var(--ai-ink); }
 .pill-tag--mine { background: var(--chip-mine); color: var(--mine-ink); }
@@ -774,17 +841,32 @@ svg { display: block; flex: 0 0 auto; }
 .pop__hint { margin-left: 8px; font-size: 12px; font-weight: 400; }
 .pop__check { color: var(--deep); }
 
-/* ---- 就地改名（整卷页的卷名）：画布没有，值取自设计系统的输入框和悬停亮框 ---- */
-.inline-name { display: inline-block; }
-.inline-name__btn {
-  margin: 0 -10px; padding: 0 10px; border: 0; border-radius: var(--r-row); background: transparent;
-  color: inherit; font: inherit; text-align: left; cursor: text;
+/* ---- 可改名的标题（画布 Overview2 的 .rn / .pen）：书名、卷名、书卡标题共用 ---- */
+.inline-name { display: inline-block; max-width: 100%; vertical-align: top; }
+.inline-name__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inline-name__view {
+  display: inline-flex; align-items: baseline; gap: 10px; max-width: calc(100% + 24px); box-sizing: border-box;
+  padding: 2px 12px; margin: -2px -12px; border-radius: 16px; cursor: text; transition: background var(--ease);
 }
+.inline-name__view:hover { background: var(--hover-tint); }
+.inline-name__pen {
+  flex: 0 0 auto; display: inline-flex; align-self: center; align-items: center; justify-content: center;
+  width: 32px; height: 32px; margin-left: 2px; padding: 0; border: 0; border-radius: 50%; background: transparent;
+  color: var(--pen); cursor: pointer; transition: color var(--ease), background var(--ease);
+}
+.inline-name__view:hover .inline-name__pen { color: var(--deep); }
+.inline-name__pen:hover { background: rgba(31, 42, 36, 0.08); }
+.inline-name__pen:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 1px; }
+.inline-name__edit { display: flex; align-items: center; gap: 8px; font-size: inherit; }
+.inline-name__edit .soft-btn { flex: 0 0 auto; }
 .inline-name__input {
-  box-sizing: border-box; width: min(14em, 100%); margin: 0 -2px; padding: 0 12px; border: 2px solid var(--deep); border-radius: var(--r-row);
-  background: var(--surface); color: inherit; font: inherit; outline: none; /* 边框已经是深绿，不再叠焦点环 */
+  box-sizing: border-box; flex: 0 1 460px; min-width: 0; min-height: 52px; padding: 0 16px; border: 2px solid var(--deep); border-radius: 16px;
+  background: var(--surface); color: var(--ink); font-family: var(--font-work); font-size: inherit; font-weight: 600; outline: none; /* 边框已经是深绿，不再叠焦点环 */
 }
-.inline-name__error { display: block; margin-top: 4px; font-family: var(--font-ui); font-weight: 400; }
+.inline-name__error { display: block; margin-top: 4px; font-family: var(--font-ui); font-size: 13px; font-weight: 400; }
+/* 没取名：淡灰"未命名"；封面上是彩底，颜色沿用封面字色、只降透明度 */
+.inline-name .untitled { color: var(--faint-title); }
+.inline-name__no { font-family: var(--font-ui); font-size: 14px; line-height: 1.5; font-weight: 400; color: var(--faint-title); white-space: nowrap; }
 
 /* ---- 整卷页（画布 Volume） ---- */
 /* 卷纲预览在整卷页是页面里最大的一块：不限 780 宽，文字限在 27em（画布 max-width:27em） */
@@ -835,7 +917,7 @@ svg { display: block; flex: 0 0 auto; }
 }
 
 /* 一行一张，框里自己滚动，页面不会变长；padding 和负 margin 给悬停亮框留出不被裁掉的地方 */
-.board__list { flex: 1 1 0; min-height: 200px; overflow-y: auto; padding: 2px; margin: -2px; display: flex; flex-direction: column; gap: 6px; }
+.board__list { flex: 1 1 0; min-height: 120px; overflow-y: auto; padding: 2px; margin: -2px; display: flex; flex-direction: column; gap: 6px; }
 .card-row { position: relative; }
 .card-row__main {
   position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: 100%; padding: 10px 52px 10px 22px;
@@ -873,7 +955,8 @@ svg { display: block; flex: 0 0 auto; }
 @media (prefers-reduced-motion: reduce) { .caret, .dotlive, .cbody__p { animation: none; } }
 
 /* 卡的纲视图 */
-.cardview { display: flex; flex-direction: column; gap: var(--gap-block); min-height: 0; }
+/* 页头、卡纲、章节安排固定，只有章列表在自己的区域里滚；放不下到极矮才由外层内容区兜底 */
+.cardview { display: flex; flex-direction: column; flex: 0 1 auto; gap: var(--gap-block); min-height: 0; }
 .cardview .doc-head__text { gap: 8px; }
 .cardview__tags { display: flex; flex-wrap: wrap; gap: 8px; }
 .cardview__tags .pill-tag { line-height: 1.9; }
@@ -883,8 +966,7 @@ svg { display: block; flex: 0 0 auto; }
 .plan__list { margin: 0; padding-left: 1.6em; font-size: var(--fs-aux); line-height: var(--lh-aux); color: var(--muted); }
 .plan__item--done { color: var(--faint); }
 .card-chapters { max-width: 840px; }
-/* 滚动的是外层的卡内容区：行尾菜单弹出时不能被列表自己的滚动框裁掉 */
-.card-chapters .items__list { overflow: visible; padding: 0; margin: 0; }
+.card-chapters .items__list:has(.items__line) { min-height: 120px; }
 .card-chapters .items__add { max-width: 840px; border-color: var(--dashed-chip); }
 
 /* 章页 */

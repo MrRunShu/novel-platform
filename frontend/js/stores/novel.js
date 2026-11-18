@@ -62,3 +62,17 @@ export async function createBlankNovel() {
     newBook.busy = false;
   }
 }
+
+// ---- 最近打开 ----
+// 路由进入某本书（任意子页面）时记一次，书架按它排序；在同一本书里换页、刷新书架不重复记。
+// 失败只在控制台提一句：记这个不能打扰写作。
+export function trackOpened(router) {
+  let current = "";
+  router.afterEach((to) => {
+    const id = to.params.id ?? "";
+    if (id && id !== current) {
+      api("POST", `${novelPath(id)}/opened`).catch((e) => console.warn("没能记下最近打开的书：", e.detail || e.message));
+    }
+    current = id;
+  });
+}
