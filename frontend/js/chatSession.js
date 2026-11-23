@@ -1,7 +1,9 @@
 import { ref, reactive, computed } from "vue";
 import { ApiError, api, errorText } from "./api.js";
+import { LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
-import { hideRefs, worldRoute, writeRoute } from "./nodes.js";
+import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
+import { refreshSuggestions } from "./stores/chat.js";
 import { streamPost } from "./stream.js";
 
 // 一个对话（一个 scope）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
@@ -9,7 +11,31 @@ import { streamPost } from "./stream.js";
 // flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）。
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
-export const changeRow = (verb, what, changeId) => ({ kind: "change", verb, what, changeId, state: "applied", busy: false, reason: "" });
+// undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 flowSession.applyNotes）；
+// 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批点子卡，见 flowSession.placedRows）
+export const changeRow = (verb, what, changeId, undoPath = "") => ({ kind: "change", verb, what, changeId, undoPath, state: "applied", busy: false, reason: "" });
+
+// 卷纲落笔后放出的一批点子卡："已新增 N 张故事卡"一行；撤销就是把这批卡都拒绝掉，走拒绝同一个接口。
+// 问答流程（flowSession）和"采纳卷纲建议"（suggestionSession）共用
+export function placedCardsRow(novelId, volume, cardIds) {
+  const R = LABELS.outlineRows;
+  const base = `/novels/${encodeURIComponent(novelId)}/volumes/${encodeURIComponent(volume)}/cards`;
+  const row = changeRow(R.added, R.cards(cardIds.length), "");
+  row.undoCall = async () => {
+    let failure = null; // 其中有已经采纳的卡会被拒绝接口挡下：别的照常撤销，最后把原因说出来
+    for (const id of cardIds) await api("POST", `${base}/${encodeURIComponent(id)}/reject`).catch((e) => (failure ??= e));
+    refreshSuggestions();
+    if (failure) throw failure;
+  };
+  return row;
+}
+
+// 这张卡名下模型提的线记录、资源变化、新线候选还在等确认：聊天里一行，点它去线库确认；三个数都是 0 就没有这一行。
+// 数目由 GET …/cards/<卡>/proposals 现算（见 suggestionSession），这是生成这一行的唯一一处
+export function proposedRow(proposed, novelId) {
+  if (!proposed || !(proposed.records || proposed.resources || proposed.lines)) return null;
+  return { kind: "note", text: LINES.proposed(proposed.records, proposed.resources, proposed.lines), to: linesPath(novelId) };
+}
 
 const CREATED_KIND = { doc: "设定", faction: "派系", person: "人物" };
 const createdWhat = (d) => {
@@ -18,11 +44,15 @@ const createdWhat = (d) => {
 };
 
 // AI 调用工具期间气泡里的字，按工具名；不显示 id/ref。没列到的统一"正在处理…"
-const THINKING = "AI 正在想";
+export const THINKING = "AI 正在想";
 const WORKING = {
   read_content: "正在读取…",
   edit_content: "正在修改…",
   create_node: "正在新建…",
+  plan_card_chapters: "正在规划章节…",
+  read_abilities: "正在读取…",
+  propose_abilities: "正在整理建议…",
+  propose_directions: "正在想方向…",
   start_write_chapter: "正在准备写章…",
   start_worldbuild: "正在开始补完…",
   answer_pending_question: "正在记录你的回答…",
@@ -132,6 +162,15 @@ export function useChatSession(where, handlers) {
         add(rowOf[event](data));
         handlers.changed();
         text = waiting(THINKING); // 工具做完了，模型接着说；没有下文时 done / 下一个事件会收掉
+      } else if (event === "proposed") {
+        handlers.changed(); // 待确认修改存进库里了：建议卡和页面顶部重取
+        text = waiting(THINKING);
+      } else if (event === "directions") {
+        handlers.changed(); // 方向存进库里了：聊天里的方向卡和页面上的方向块重取
+        text = waiting(THINKING);
+      } else if (event === "planned") {
+        handlers.changed(); // 只刷新页面（章表变了），不画"已改"行：这次规划不进撤销
+        text = waiting(THINKING);
       } else if (event === "card") add(cardOf(data));
       else if (event === "flow") {
         handlers.flow?.(data.result);
@@ -164,12 +203,17 @@ export function useChatSession(where, handlers) {
   }
 
   // restore：被开流前拒绝时调用，把输入框里的字放回去
-  function send({ text, quote, modifier }, restore) {
+  function send({ text, quote, modifier, notes }, restore) {
     const row = add({ kind: "user", text, quote, modifier });
     return run({
       retryable: true, // 重发答案可能让同一张卡答两次，所以只有"说话"能重试
       path: base(),
-      body: { text, quote: quote ? { ref: quote.ref, text: quote.text } : undefined, modifier: modifier ? { ref: modifier.ref } : undefined },
+      body: {
+        text,
+        quote: quote ? { ref: quote.ref, text: quote.text } : undefined,
+        modifier: modifier ? { ref: modifier.ref } : undefined,
+        notes: notes?.length ? notes.map(({ label, text: note }) => ({ label, text: note })) : undefined,
+      },
       onRejected: () => {
         remove(row);
         restore?.();
@@ -191,7 +235,8 @@ export function useChatSession(where, handlers) {
   async function undo(row) {
     Object.assign(row, { busy: true, reason: "" });
     try {
-      await api("POST", `/novels/${encodeURIComponent(where().novelId)}/undo/${encodeURIComponent(row.changeId)}`);
+      if (row.undoCall) await row.undoCall();
+      else await api("POST", row.undoPath || `/novels/${encodeURIComponent(where().novelId)}/undo/${encodeURIComponent(row.changeId)}`);
       row.state = "undone";
       handlers.changed();
     } catch (e) {

@@ -6,11 +6,15 @@ import { useFlowSession } from "../flowSession.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
-import { chat } from "../stores/chat.js";
+import { useAbilityProposal } from "../abilityProposal.js";
+import { useSuggestions } from "../suggestionSession.js";
+import { addNote, chat, refreshSuggestions } from "../stores/chat.js";
 import ChatCard from "./ChatCard.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
 import FlowTrail from "./FlowTrail.js";
+import SuggestionCard from "./SuggestionCard.js";
+import WriteStatus from "./WriteStatus.js";
 
 // AI 气泡里的文字按 Markdown 画（renderMarkdown 已净化）；用户自己的话仍是纯文本。
 // 流式追加时每 THROTTLE 毫秒最多重渲染一次（长回复每个字都重渲染会卡），封口（streaming 变假）立刻渲染最后一次。
@@ -52,7 +56,7 @@ const AiText = {
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, Composer, ErrorNotice, FlowTrail },
+  components: { AiText, ChatCard, Composer, ErrorNotice, FlowTrail, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -63,19 +67,44 @@ export default {
     autoStart: Boolean,
     offer: { type: Object, default: null }, // {ask:{text,label}, resume:{text(title),label}|null}
     visit: { type: String, default: "" }, // 有值：每次进入都自动开始一次（见 flowSession.autoStart）
+    planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时"交给 AI"是单一动作（见 flowSession.assign），没有三项菜单
+    writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后
+    volumeName: { type: String, default: "" }, // 整卷页：这一卷在界面上的名字，卷纲落笔后聊天里"已改：<卷名> · 卷纲"用
+    suggestVolume: { type: String, default: "" }, // 有值：消息流末尾放这一卷里待采纳的建议卡（卡页只放这张卡自己的）；空串不放
   },
-  emits: ["changed", "flow-done"],
+  emits: ["changed", "flow-done", "leave", "write-all", "stop-write", "see-result"],
   setup(props, { emit }) {
     const { go } = useGoto();
+    // 建议卡从库现算：进入页面、聊天规划了章表、补完流程做完、页面别处规划了章表、采纳拒绝之后都重取
+    const suggest = useSuggestions(
+      () => ({ novelId: props.novelId, volume: props.suggestVolume, scope: props.scope }),
+      { changed: () => emit("changed"), leave: () => emit("leave") },
+    );
+    watch(() => [props.novelId, props.suggestVolume, props.scope, chat.suggestTick], suggest.refresh, { immediate: true });
+    // 世界观的聊天里还有 AI 提的能力与规则修改（同一份也显示在能力与规则页顶部）
+    const ability = useAbilityProposal(() => props.novelId, () => props.scope === "world", { changed: () => emit("changed") });
     const session = useChatSession(
       () => ({ novelId: props.novelId, scope: props.scope }),
-      { changed: () => emit("changed"), go, flow: (res) => flow.take(res) },
+      {
+        changed: () => {
+          emit("changed");
+          refreshSuggestions(); // 撤销、"已改"之后建议卡和能力与规则页也要重取
+        },
+        go,
+        flow: (res) => flow.take(res),
+      },
     );
     const naming = useBookNaming(session, () => props.novelId);
-    const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope }), {
-      changed: () => emit("changed"),
+    const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope, volumeName: props.volumeName }), {
+      go,
+      changed: () => {
+        emit("changed");
+        suggest.refresh();
+      },
+      writeAll: () => emit("write-all"),
       done: (res) => {
         emit("flow-done", res);
+        suggest.refresh();
         if (props.scope === "world" && !res.discarded) naming.askLast();
       },
       beforeAutoStart: () => (props.scope === "world" ? naming.askFirst() : undefined),
@@ -114,6 +143,12 @@ export default {
       { immediate: true },
     );
 
+    // 页面的提问没有了（比如采纳了卷纲）：聊天里已经摆出来的那张"现在聊聊吗"跟着收起
+    watch(
+      () => props.offer,
+      (offer) => offer || flow.dropAskOffer(),
+    );
+
     // 页面放进信箱的消息：对话加载完才取（load 会清空消息），取走后从信箱删掉
     watch(
       [settled, () => chat.outbox.length],
@@ -125,9 +160,21 @@ export default {
       },
       { immediate: true },
     );
-    const onHandover = (kind) => ({ walk: () => flow.walk(queueFrom(nextIndex.value)), rest: flow.rest, self: flow.self })[kind]();
+    const onHandover = (kind) => ({ walk: () => flow.walk(queueFrom(nextIndex.value)), rest: flow.rest, self: flow.self, assign: () => flow.assign(props.planBase) })[kind]();
+    const single = computed(() => !!props.planBase);
+    // 正在写章（连续写或单章）、正在规划或分派时，"交给 AI"不能再点
+    const writing = computed(() => props.writeStatus?.kind === "single" || props.writeStatus?.phase === "running");
+    const handoverDisabled = computed(() => flow.busy.value || flow.assigning.value || writing.value);
     const locked = computed(() => session.pending.value || flow.busy.value);
     const restDisabled = computed(() => !flow.paused.value || flow.paused.value.kind !== "question" || flow.paused.value.mustAsk);
+    // 页面替作者说的话（"让 AI 搭"）：等这个对话空下来再发
+    watch([settled, () => chat.asks.length, locked, () => session.busy.value], () => {
+      if (!settled.value || locked.value || session.busy.value) return;
+      const i = chat.asks.findIndex((a) => a.novelId === props.novelId && a.scope === props.scope);
+      if (i < 0) return;
+      const [ask] = chat.asks.splice(i, 1);
+      send({ text: ask.text, quote: null, modifier: props.modifier, notes: ask.notes });
+    });
     const replyTo = (m, v) => (m.payload.source === "flow" ? flow.answer(m, v) : session.answer(m, v));
 
     // 用户往上翻看旧消息时不强拉到底：离底部不到 40px 算"在底部"，跟随；往上滚过就不拉
@@ -169,8 +216,10 @@ export default {
     onBeforeUnmount(() => follow?.disconnect());
     function send(payload, restore) {
       stick = true;
-      if (flow.waitingIdea.value) flow.sendIdea(payload.text);
-      else {
+      if (flow.waitingIdea.value) {
+        payload.notes.forEach(addNote); // 这句话是流程的想法，不走聊天：说明条留着给下一条消息
+        flow.sendIdea(payload.text);
+      } else {
         flow.fold();
         session.send(payload, restore);
       }
@@ -178,14 +227,16 @@ export default {
     }
 
     const { messages, busy, undo, retry, stop } = session;
-    const items = computed(() => chatItems(messages.value));
+    const suggestions = suggest.list;
+    // "这张卡里我提了 N 条…"那一句排在消息之后、建议卡之前，和聊天里别的提示行是同一种行
+    const items = computed(() => [...chatItems(messages.value), ...(suggest.proposed.value ? [{ key: "proposed", m: suggest.proposed.value }] : [])]);
     const flowing = computed(() => flow.busy.value || flow.paused.value?.kind === "question");
-    return { messages, items, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    return { messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
-        <p v-if="!messages.length" class="chat__empty">还没有对话。想改什么、想聊什么，直接在下面说。</p>
+        <p v-if="!items.length && !suggestions.length && !ability.item.value" class="chat__empty">还没有对话。想改什么、想聊什么，直接在下面说。</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
@@ -205,14 +256,17 @@ export default {
             <p v-if="it.m.reason" class="row__reason">{{ it.m.reason }}</p>
           </div>
 
-          <div v-else-if="it.m.kind === 'note'" class="row row--note"><div class="row__line"><span class="row__text">{{ it.m.text }}</span></div></div>
+          <div v-else-if="it.m.kind === 'note'" class="row row--note"><div class="row__line"><router-link v-if="it.m.to" class="row__text row__text--link" :to="it.m.to">{{ it.m.text }}</router-link><span v-else class="row__text">{{ it.m.text }}</span></div></div>
 
           <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" :on-discard="it.m.onDiscard" />
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
+        <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" />
+        <SuggestionCard v-if="ability.item.value" :item="ability.item.value" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
+        <WriteStatus v-if="writeStatus" :status="writeStatus" @stop="$emit('stop-write')" @result="$emit('see-result')" />
       </div>
-      <Composer :modifier="modifier" :handover-label="handoverLabel" :busy="busy" :locked="locked" :waiting="flow.busy.value" :allow-empty="!!flow.waitingIdea.value"
-                :flowing="flowing" :rest-disabled="restDisabled" @send="send" @stop="stop" @handover="onHandover" />
+      <Composer :modifier="modifier" :scope="scope" :handover-label="handoverLabel" :busy="busy" :locked="locked" :waiting="flow.busy.value" :allow-empty="!!flow.waitingIdea.value"
+                :flowing="flowing" :rest-disabled="restDisabled" :handover-mode="single ? 'single' : 'menu'" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
     </section>`,
 };

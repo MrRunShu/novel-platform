@@ -26,7 +26,8 @@ export default {
   template: `
     <PageToc label="世界观目录" icon="globe" title="世界观设定" :to="worldTo" :active="worldActive" :back="back" :forward="forward">
       <template v-for="(g, i) in groups" :key="g.name">
-        <span class="toc__cat" :class="{ 'toc__cat--first': i === 0 }">{{ g.name }}</span>
+        <span class="toc__cat toc__cat--sub" :class="{ 'toc__cat--first': i === 0 }">{{ g.name }}</span>
+        <div class="toc__tree">
         <router-link v-for="d in g.items" :key="d.id" class="toc__row toc__row--forest lit" :class="{ 'toc__row--empty': !d.has_content }"
                      :to="docTo(d)" :aria-current="d.id === current ? 'page' : null">
           <span class="toc__dot" :class="{ 'toc__dot--empty': !d.has_content }"></span>
@@ -37,6 +38,7 @@ export default {
           <NameForm v-if="adding" name-placeholder="新派系的名字" :submit="addFaction" @done="adding = false" @cancel="adding = false" />
           <button v-else type="button" class="toc__add" @click="adding = true">＋ 新增派系</button>
         </template>
+        </div>
       </template>
     </PageToc>`,
 };

@@ -2,6 +2,7 @@
 //   补完站的问题卡：按站（payload.station.task）合并成一行，行与行之间有串联线（linked）；
 //   其他答过的卡（确认卡、起名卡、聊天 agent 的问题卡）：每张一行，不按站，没有站号和线。
 // 聊天里同一时刻最多一张等回答的确认卡：后面又来了新卡的旧确认卡，在这里（只是展示，不动消息状态）折成"没回答"；新卡后来答了也不会让它复活。
+// 它所指的事已经不成立（m.expired，如撤销了放出的点子卡）的确认卡同样折成"没回答"。
 // 问题卡不在此列：聊天 agent 的待答问题卡是后端状态（锁输入框），折起来用户就无路可走。
 //
 // 返回项：
@@ -93,7 +94,7 @@ export function chatItems(messages) {
     } else if (m.kind === "note" && m.live) push(writingRow(m));
     else if (isStationCard(m)) {
       if (m.reply === null) items.push({ key: m.id, kind: "msg", m });
-    } else if (isCard(m) && m.payload.type === "confirm" && (m.reply !== null || i < lastCard)) {
+    } else if (isCard(m) && m.payload.type === "confirm" && (m.reply !== null || m.expired || i < lastCard)) {
       push(confirmRow(m, m.reply === null));
     } else if (isCard(m) && m.reply !== null) push(questionRow(m));
     else items.push({ key: m.id, kind: "msg", m });

@@ -1,5 +1,6 @@
 """模型：怎么拿到 ChatDeepSeek，以及所有 Agent 角色共用的一次调用 ask()。"""
 
+import logging
 import threading
 from contextlib import closing
 from dataclasses import replace
@@ -13,6 +14,7 @@ from novel_platform.storage import novels
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm.usage import block_tag
 
+_log = logging.getLogger(__name__)
 PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
 
@@ -209,17 +211,22 @@ def ask(
     format_retries: int = 0,
     *,
     block: str = "",
+    system: str | None = None,
 ):
-    """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次。
-    block 是用量统计的块名，空则记为"未分类"。"""
-    system = load_prompt(role)
+    """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
+    重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
+    block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。"""
+    system = load_prompt(role) if system is None else system
+    message = user
     for attempt in range(format_retries + 1):
         reply = invoke_text(
-            model, [SystemMessage(system), HumanMessage(user)], tags=[block_tag(block)] if block else []
+            model, [SystemMessage(system), HumanMessage(message)], tags=[block_tag(block)] if block else []
         )
         try:
             return parse(reply)
-        except AgentOutputError:
+        except AgentOutputError as exc:
             # 只重试"格式不对"。调用失败（LLMError）不会走到这里：网络或鉴权问题，再试也没用。
             if attempt == format_retries:
                 raise
+            _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
+            message = f"{user}\n\n上次输出不合格：{exc}\n请改正后重新输出，格式不变。"

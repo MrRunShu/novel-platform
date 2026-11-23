@@ -1,4 +1,4 @@
-"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物共用一个空间，全书任何两个现存对象的 id 都不同。
+"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物、单元、线、线记录、人物状态、资源、资源变化共用一个空间，全书任何两个现存对象的 id 都不同。
 这样引用 "类型:id" 里的 id 本身就能定位对象，类型只是给人和解析看的。
 """
 
@@ -9,13 +9,41 @@ import string
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage.models import Card, Chapter, Doc, Faction, Person, Shift, Volume
+from novel_platform.storage.models import (
+    Card,
+    Chapter,
+    Doc,
+    Faction,
+    Line,
+    LineRecord,
+    Person,
+    PersonState,
+    Resource,
+    ResourceChange,
+    Shift,
+    Unit,
+    Volume,
+)
 
 ID_LEN = 12  # 所有对象 id 的位数，全项目只在这里定义
 _CHARS = string.ascii_lowercase + string.digits
 ID_PATTERN = rf"[0-9a-z]{{{ID_LEN}}}"  # 给别的正则拼用
 _SHAPE = re.compile(ID_PATTERN)
-_MODELS = (Volume, Card, Chapter, Shift, Doc, Faction, Person)
+_MODELS = (
+    Volume,
+    Card,
+    Chapter,
+    Shift,
+    Doc,
+    Faction,
+    Person,
+    Unit,
+    Line,
+    LineRecord,
+    PersonState,
+    Resource,
+    ResourceChange,
+)
 
 
 def is_free(s: Session, obj_id: str) -> bool:

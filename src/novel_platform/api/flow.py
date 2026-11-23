@@ -1,7 +1,9 @@
 """流程路由：世界观补完、卷纲、故事卡生成共用，按 scope 区分。校验都在 service。"""
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from novel_platform.storage.plan import IDEA_MAX
 
 router_flow = APIRouter(prefix="/api/novels/{novel_id}/flows")
 
@@ -9,7 +11,7 @@ router_flow = APIRouter(prefix="/api/novels/{novel_id}/flows")
 class FlowStartIn(BaseModel):
     scope: str  # world / volume:<NN>，由 service 校验
     queue: list[str]  # 依次要做的任务 id，是否存在由 service 校验
-    idea: str = ""
+    idea: str = Field("", max_length=IDEA_MAX)  # 和卡上"我的想法"同一个上限：流程里的话会存进新卡
     skip_questions: bool = False
 
 

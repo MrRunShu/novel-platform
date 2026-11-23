@@ -5,8 +5,35 @@ import { api, errorText } from "../api.js";
 // model 是全局的模型选择（不属于某个对话）：多个页面的输入区共用一份，只请求一次。
 // outbox 是页面想放进某个对话的消息（写完一章的概述和确认卡）：对话面板可能没打开、或正在换对话，
 // 所以先放这里，由对应对话加载完后自己取走。
-export const chat = reactive({ quote: null, outbox: [], model: { current: null, options: [], loaded: false, error: "" } });
+// notes 是随下一条消息一起发给 AI 的补充说明条 [{id, scope, label, text}]（比如拒绝建议卡时说的原因），发出去就清掉，服务端不存。
+// 聚焦页上"发送"的批注也是一条说明条，多带 kind: "annotation" 和 target（见 annotations.js）；"交给 AI"时按 target 让 AI 去改。
+// drafts 是"先留着"的批注草稿 {批注 id: 文字}，annoOpen 是现在开着批注框的那一处（同时只开一个）：都只在内存里，刷新就丢。
+// handled 是这次页面会话里作者处理过的建议卡 {novelId:kind:key: {novelId, volume, item, phase: accepted|rejected}}（目前只有 kind=card 会进来）：刷新后消失，
+// 放这里是因为拒绝新建的卡会换页，"已拒绝…撤销"那一行要在整卷页的聊天里接着显示。
+// asks 是页面想以作者的名义对 AI 说的话 [{novelId, scope, text, notes}]：对应对话的面板空下来（加载完、不忙、没有等回答的卡）后替作者发出去。
+// suggestTick 加一，所有聊天面板就重取建议卡（页面上别处规划了章表时用）。
+export const chat = reactive({
+  quote: null,
+  outbox: [],
+  notes: [],
+  drafts: {},
+  annoOpen: "",
+  handled: {},
+  asks: [],
+  suggestTick: 0,
+  model: { current: null, options: [], loaded: false, error: "" },
+});
 
+export const refreshSuggestions = () => chat.suggestTick++;
+export const notesOf = (scope) => chat.notes.filter((n) => n.scope === scope);
+export const addNote = (note) => {
+  chat.notes = [...chat.notes.filter((n) => n.id !== note.id), note];
+};
+export const removeNote = (id) => {
+  chat.notes = chat.notes.filter((n) => n.id !== id);
+};
+
+export const askChat = (novelId, scope, text, notes = []) => chat.asks.push({ novelId, scope, text, notes });
 export const postToChat = (novelId, scope, message) => chat.outbox.push({ novelId, scope, message });
 
 const QUOTE_MAX = 8000; // 引用会随消息发给后端：整页的长文不能原样塞进去

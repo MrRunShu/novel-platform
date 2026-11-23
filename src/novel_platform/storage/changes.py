@@ -168,7 +168,7 @@ def apply_write(
         old_people = (
             docs.people_snapshot(root, novel_id, r.parts[0]) if r.kind == docs.FACTION and old is not None else None
         )
-        refs.write_ref(root, novel_id, ref, new_text, categories)
+        refs.write_ref(root, novel_id, ref, new_text, categories, by_author=who == "user")
         # 写入会规整文本（卡正文去首尾空白等）；记录和撤销比较都要用实际落盘的内容
         written = refs.read_ref(root, novel_id, ref, categories)
         summary = summary or (f"修改了 {ref}" if old is not None else f"新建了 {ref}")

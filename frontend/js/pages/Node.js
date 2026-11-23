@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import Abilities from "../components/Abilities.js";
 import ChatPanel from "../components/ChatPanel.js";
 import CrumbBar from "../components/CrumbBar.js";
 import ErrorNotice from "../components/ErrorNotice.js";
@@ -7,12 +8,17 @@ import ItemList from "../components/ItemList.js";
 import NameForm from "../components/NameForm.js";
 import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
+import PersonSheet from "../components/PersonSheet.js";
 import WorldToc from "../components/WorldToc.js";
 import { api, errorText } from "../api.js";
+import { isAbilitiesDoc } from "../abilityTree.js";
 import { firstSentence } from "../format.js";
 import { latestOnly } from "../latest.js";
-import { groupByCategory, nodePath, objectRef, overviewRoute, parseNodeRef, volumePath } from "../nodes.js";
+import { groupByCategory, nodePath, objectRef, overviewRoute, parseAbilityRef, parseNodeRef, volumePath } from "../nodes.js";
+import { PERSON } from "../labels.js";
+import { lineColor } from "../lineColors.js";
 import { hasH2Line, introOf, personText } from "../people.js";
+import { stanceKind } from "../stance.js";
 import { novels } from "../stores/novel.js";
 
 const WORLD_TITLE = "世界观设定";
@@ -20,7 +26,7 @@ const PERSON_EMPTY = "这个派系还没有人物。点下面的「＋ 新增人
 
 // 世界观节点页：根、类别、一份设定、一个派系、一个人物都是这一页，由路径里的 ref 决定显示什么；认不得的 ref（旧链接）回到世界观根页。
 export default {
-  components: { ChatPanel, CrumbBar, ErrorNotice, ItemList, NameForm, OutlineBlock, PageFrame, WorldToc },
+  components: { Abilities, ChatPanel, CrumbBar, ErrorNotice, ItemList, NameForm, OutlineBlock, PageFrame, PersonSheet, WorldToc },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -28,6 +34,7 @@ export default {
     const overview = ref(null);
     const templates = ref(null);
     const volumes = ref([]);
+    const lineSerials = ref({}); // 线 id -> 颜色序号：人物行上的线色小点用
     const error = ref("");
     const introOpen = ref(false);
     const addingPerson = ref(false);
@@ -43,13 +50,17 @@ export default {
       const isLatest = beginLoad();
       error.value = "";
       try {
-        const [d, t, v, o] = await Promise.all([
+        const [d, t, v, o, l] = await Promise.all([
           api("GET", path() + "/docs"),
           templates.value ?? api("GET", "/templates"),
           api("GET", path() + "/volumes").catch(() => []), // 只用来算"→"指向哪，拿不到不影响本页
           api("GET", path() + "/overview").catch(() => null), // 只用来知道补完走到哪一站，拿不到就不自动补完
+          api("GET", path() + "/lines").catch(() => []), // 人物行上的线色点；拿不到就没有色点
         ]);
-        if (isLatest()) [docs.value, templates.value, volumes.value, overview.value] = [d, t, v, o];
+        if (isLatest()) {
+          [docs.value, templates.value, volumes.value, overview.value] = [d, t, v, o];
+          lineSerials.value = Object.fromEntries(l.map((x) => [x.id, x.serial]));
+        }
       } catch (e) {
         if (isLatest()) error.value = errorText(e);
       }
@@ -85,6 +96,9 @@ export default {
       return kind === "person" ? (docs.value?.find((d) => d.kind === "faction" && d.people.some((p) => p.id === objId)) ?? null) : null;
     });
     const person = computed(() => (node.value.kind === "person" ? (factionDoc.value?.people.find((p) => p.id === node.value.id) ?? null) : null));
+    const abilitiesPage = computed(() => isAbilitiesDoc(doc.value)); // "能力与规则"（老书叫"力量体系"）这份设定有专页
+    const abilitiesDocId = computed(() => docs.value?.find(isAbilitiesDoc)?.id ?? ""); // 人物页的等级点一下跳到这里
+    const focusRef = computed(() => parseAbilityRef(route.query.path)); // 要圈出的那一级（地址里的 path）
     const intro = computed(() => (node.value.kind === "faction" && doc.value ? introOf(doc.value.text) : ""));
     const categoryDocs = computed(() => docs.value?.filter((d) => d.category === node.value.name) ?? []);
 
@@ -168,7 +182,10 @@ export default {
       (doc.value?.people ?? []).map((p) => ({
         key: p.id,
         title: p.name,
-        tags: p.tags,
+        tags: [p.stance && { text: p.stance, kind: stanceKind(p.stance) }, ...p.tags].filter(Boolean),
+        dots: p.line_ids.filter((l) => lineSerials.value[l]).map((l) => `background:${lineColor(lineSerials.value[l]).color}`),
+        dotsLabel: PERSON.dotsAria(p.line_ids.length, p.resource_count),
+        badge: p.resource_count ? PERSON.resourceCount(p.resource_count) : "",
         summary: firstSentence(p.body),
         to: nodePath(id.value, objectRef("person", p.id)),
       })),
@@ -203,7 +220,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      docs, steps, autoStart, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
+      docs, steps, autoStart, abilitiesPage, abilitiesDocId, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY,
     };
@@ -247,6 +264,10 @@ export default {
           </ItemList>
         </template>
 
+        <template v-else-if="node.kind === 'doc' && abilitiesPage">
+          <Abilities :novel-id="id" :doc="doc" :accent="accentOf(doc.category)" :target="objectRef('doc', doc.id)" :save="saveDoc" :focus-ref="focusRef" v-model:intro-open="introOpen" @changed="load" />
+        </template>
+
         <template v-else-if="node.kind === 'doc'">
           <OutlineBlock :key="route.params.ref" expanded :collapse-to="worldPath" :accent="accentOf(doc.category)" :title="doc.name" :kicker="doc.category" :text="doc.text"
                         :target="objectRef('doc', doc.id)" :save="saveDoc" />
@@ -256,7 +277,7 @@ export default {
           <div v-if="!introOpen" class="doc-head"><div class="doc-head__text">
             <span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title">{{ doc.name }}</h1>
           </div></div>
-          <OutlineBlock :key="route.params.ref" v-model:expanded="introOpen" :accent="accentOf(doc.category)" title="派系介绍" :kicker="doc.name"
+          <OutlineBlock v-if="!doc.fixed" :key="route.params.ref" v-model:expanded="introOpen" :accent="accentOf(doc.category)" title="派系介绍" :kicker="doc.name"
                         :text="intro" :target="objectRef('faction', doc.id)" :save="saveIntro" />
           <ItemList v-if="!introOpen" title="人物" :items="peopleItems" :empty-text="PERSON_EMPTY" add-label="＋ 新增人物"
                     :adding="addingPerson" :on-add="() => (addingPerson = true)">
@@ -270,7 +291,9 @@ export default {
         <template v-else-if="node.kind === 'person'">
           <OutlineBlock :key="route.params.ref" expanded :collapse-to="personBack" :title="person.name" :kicker="factionDoc.category + ' · ' + factionDoc.name"
                         :text="personText(person)" :shown="person.body" :tags="person.tags"
-                        :target="objectRef('person', person.id)" :save="savePerson" />
+                        :target="objectRef('person', person.id)" :save="savePerson">
+            <template #after><PersonSheet :novel-id="id" :person-id="person.id" :abilities-doc-id="abilitiesDocId" @changed="load" /></template>
+          </OutlineBlock>
         </template>
       </PageFrame>
     </div>`,

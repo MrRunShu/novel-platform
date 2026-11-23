@@ -5,6 +5,7 @@ import ErrorNotice from "../components/ErrorNotice.js";
 import NextStepBanner from "../components/NextStepBanner.js";
 import WorldCard from "../components/WorldCard.js";
 import VolumeShelf from "../components/VolumeShelf.js";
+import LinesCard from "../components/LinesCard.js";
 import UsageCard from "../components/UsageCard.js";
 import SoonCard from "../components/SoonCard.js";
 import { api, errorText } from "../api.js";
@@ -12,7 +13,7 @@ import { latestOnly } from "../latest.js";
 import { renameNovel, bookTitle, isUntitled } from "../stores/novel.js";
 
 export default {
-  components: { InlineName, ErrorNotice, NextStepBanner, WorldCard, VolumeShelf, UsageCard, SoonCard },
+  components: { InlineName, ErrorNotice, NextStepBanner, WorldCard, VolumeShelf, LinesCard, UsageCard, SoonCard },
   setup() {
     const route = useRoute();
     const data = ref(null);
@@ -86,6 +87,7 @@ export default {
           <VolumeShelf :novel-id="$route.params.id" :volumes="data.volumes" :adding="adding" @add="addVolume" />
         </div>
         <div class="aux">
+          <LinesCard v-if="data.lines" :novel-id="$route.params.id" :lines="data.lines" />
           <UsageCard :usage="data.usage" />
           <SoonCard icon="image" title="设定图" sub="给角色、魔物画设定图" />
           <SoonCard icon="search" title="调研" sub="为设定查资料" />

@@ -107,13 +107,60 @@
   --dashed-chip: #CFCBC0;      /* "＋ 筛选"的虚线 */
   --tag-bg: rgba(31, 42, 36, 0.06);  /* 位置小标签底 */
 
+  /* 淡桂花（画布 Volume）：AI 创建、还没被认可的卡用的一档很淡、很安静的金色，不用亮蜂蜜金（--ai-deep、--honey）。
+     只给"AI 创建"的标记和待采纳的卡；和 AI 色（AI 真改动的内容）是两回事 */
+  --osm-pill-bg: #F4ECCB;      /* "✦ AI 创建"胶囊底 */
+  --osm-pill-ink: #7A6830;     /* 胶囊字 */
+  --osm-line: #DCCB8B;         /* 虚线框、左竖条、悬停环 */
+  --osm-bg: #FDFAF0;           /* 卡底 */
+  --osm-hover: #FAF3DC;        /* 卡悬停底 */
+  --osm-glow: rgba(198, 166, 72, 0.62);        /* 呼吸光晕：近圈 */
+  --osm-glow-far: rgba(198, 166, 72, 0.4);     /* 呼吸光晕：远圈 */
+  --osm-sweep: rgba(198, 166, 72, 0.12);       /* 光扫 */
+  --osm-note-ink: #6B5A2A;     /* 列表上方说明条的字 */
+  --osm-note-dot: #D9C77F;     /* 说明条前的小点 */
+  --osm-card-bg: #FFFDF2;      /* 聚焦页：还没认可的 AI 卡的待写章（章卡底、节点底） */
+  --osm-card-line: #E3D58A;    /* 同上：章卡虚线框 */
+  --osm-node-line: #D3BF72;    /* 同上：节点和竖连线的虚线 */
+
   /* 故事卡页 / 写章页（画布 Write）内联出现的颜色 */
   --ai-deep: #E7C443;          /* 小金点、"写作中"的进度点 */
   --paper: #FAF6EB;            /* 章正文框：微黄米白（稿纸色），只在正文是 AI 写的时用 */
   --paper-mine: #F2F0EA;       /* 有人手改过：中性灰 */
   --bar: #FBFAF7;              /* 底部操作条、手改文本框的底 */
+  --plan-card-line: #D3CCB6;   /* 聚焦页：普通待写章卡的虚线框 */
+  --ribbon-ink: #2F4A3A;       /* 聚焦页：章末带里的字 */
   --chip-mine: #E4E2DA;        /* "你改过"的章标签底 */
   --mine-line: #D9D6CC;        /* 图例里"你改的"色块的描边 */
+  --mark-dash: #BDB8AA;        /* 改范围时，范围外的句子的虚线下划线 */
+
+  /* 线库（画布 Lines）：线色本身由 lineColors.js 按序号取，写在元素的 --lc / --lh（色相）上；
+     这里是由色相派生浅底和深字用的"饱和度 明度"，样式里写 hsl(var(--lh) var(--line-name)) */
+  --line-row-a: 45% 94%;       /* 列表行底：左端稍浓 */
+  --line-row-b: 40% 98%;
+  --line-row-a-closed: 45% 96.5%;  /* 已收的线更淡 */
+  --line-row-b-closed: 40% 98.8%;
+  --line-name: 38% 30%;        /* 线名的字 */
+  --line-deep: 40% 34%;        /* 纲块小标题的字 */
+  --line-tint: 45% 96%;        /* 标签、胶囊的浅底 */
+  --line-ring: 40% 70%;        /* 卡页线库栏里挂上的线的描边 */
+  --line-hover: #EEF3EC;       /* 行悬停底 */
+  --line-hover-ring: #D5E3D8;  /* 线库栏的行、轨迹的悬停描边 */
+  --line-base: #EFEDE7;        /* 细线的底线 */
+  --line-axis-base: #ECEAE4;   /* 轨迹的底 */
+  --line-faint: #8D978F;       /* 行里的小字 */
+  --line-fainter: #A5ADA6;     /* 记录序号、竖线左边的卡名 */
+  --line-gap: #B5BCB6;         /* "隔了 N 章" */
+  --line-block-end: #F8F5EE;   /* 线的纲块底：左端是线色的浅底，渐变到这个暖白 */
+  /* 待确认的记录和新线候选：蜂蜜金淡底（AI 提的，等你确认） */
+  --pending-bg: #FBF5DD;
+  --pending-dot: #FDF6D8;
+  --pending-dash: #C9A53A;
+  --cand-bg: #FFF9EA;
+  --cand-line: #D9B77A;
+  --cand-ink: #6B4A12;
+  --cand-sub: #6B5A3E;
+  --cand-badge: #F2D9A0;
 
   /* 字体 */
   --font-ui: 'Noto Sans SC', system-ui, sans-serif;
@@ -146,6 +193,10 @@
   --lh-row: 1.5;
   --fs-aux: 13px;              /* 辅助小字：摘要、核心一句、统计药丸、状态 */
   --lh-aux: 1.5;
+  --fs-core: 26px;             /* 两段式预览的第一行（故事卡的核心）：大字 */
+  --lh-core: 1.7;
+  --fs-second: 18px;           /* 两段式预览的第二段（故事介绍） */
+  --lh-second: 1.9;
   --preview-lines: 4;          /* 预览最多显示的行数，之后淡出 */
   --preview-measure: 30em;     /* 预览文字的行宽上限：em 跟着预览字号走，每行字数不变 */
   --pad-card-y: 28px;          /* 内容大卡的内边距 */
@@ -168,3 +219,44 @@
 .cover-1 { --cover-bg: #F6EBB5; --cover-ink: #5E4A12; --cover-leaf: #E3CE7E; --cover-bar: #C9A93A; }
 .cover-2 { --cover-bg: #E2E9E6; --cover-ink: #2F4A45; --cover-leaf: #B7CBC4; --cover-bar: #6E948B; }
 .cover-3 { --cover-bg: #EFE6D6; --cover-ink: #5A4632; --cover-leaf: #D9C7AB; --cover-bar: #B59A74; }
+
+/* 控制台（卡纲、卷纲）和人物页的状态色（画布 Write / Volume / WorldView2 里的内联值） */
+:root {
+  --console-caps-bg: rgba(255, 255, 255, 0.6);   /* 胶囊容器 */
+  --console-badge: #E7E1D2;                       /* 胶囊上的数字（未选中） */
+  --console-badge-ink: #6B5A3E;
+  --console-badge-on: rgba(255, 255, 255, 0.28);  /* 选中胶囊上的数字 */
+  --console-pick-bg: #E1F0E5;                     /* 点名字选人：选中 */
+  --console-pick-off: #F3F2EE;
+  --console-edit-tag: #2F5D43;                    /* 原地修改的小标签 */
+  --stance-friend-bg: #E3EEE6; --stance-friend-ink: #2F5D43;
+  --stance-neutral-bg: #EFEBDF; --stance-neutral-ink: #6B5E3E;
+  --stance-foe-bg: #F3E2DD; --stance-foe-ink: #7A3E2E;
+  --res-held-bg: #E7EFE9; --res-held-ink: #2F5D43;
+  --res-sale-bg: #F6EBB5; --res-sale-ink: #7A5A14;
+  --res-up-bg: #E6E9F2; --res-up-ink: #3D4A6B;
+  --res-used-bg: #ECEBE6; --res-used-ink: #8D978F;
+  --chg-get-bg: #E7EFE9; --chg-get-ink: #2F5D43;
+  --chg-use-bg: #E6E9F2; --chg-use-ink: #3D4A6B;
+  --chg-spend-bg: #F3E4DF; --chg-spend-ink: #7A3E2E;
+  --chg-turn-bg: #F6EBB5; --chg-turn-ink: #7A5A14;
+}
+
+/* 能力与规则页（画布 WorldView2 里力量体系、规则、选择器的内联值） */
+:root {
+  --abil-frame-bg: #FBFBF9;        /* 大框：开着 */
+  --abil-off-bg: #F7F6F2;          /* 大框：折叠 */
+  --abil-off-line: #ECEAE4;
+  --abil-off-ink: #A5ADA6;
+  --abil-off-note: #B7BDB8;
+  --abil-switch-off: #CFCBC0;      /* 胶囊开关：关 */
+  --abil-sum-bg: #EDF0EE;          /* 右侧小结 */
+  --abil-empty-bg: #F7FAF8;        /* 往下分小框 */
+  --abil-empty-line: #D9E4DC;
+  --abil-seg-dim: #8D978F;         /* 路径条没走到的层名 */
+  --abil-seg-ghost: #C4C8C2;
+  --abil-flash: #E1F0E5;           /* 移动后闪一下 */
+  --abil-danger-bg: #F6E3E0;       /* 删除类按钮 */
+  --abil-danger-ink: #8A4B3F;
+  --abil-rule-ink: #3F7455;        /* 规则名 */
+}

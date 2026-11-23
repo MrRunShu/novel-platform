@@ -2,7 +2,9 @@ import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CardBoard from "../components/CardBoard.js";
 import ChatPanel from "../components/ChatPanel.js";
+import Console from "../components/Console.js";
 import CrumbBar from "../components/CrumbBar.js";
+import DirectionStart from "../components/DirectionStart.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import InlineName from "../components/InlineName.js";
 import OutlineBlock from "../components/OutlineBlock.js";
@@ -12,11 +14,12 @@ import { api, errorText } from "../api.js";
 import { volumeLabel, volumeTitle } from "../format.js";
 import { latestOnly } from "../latest.js";
 import { nodePath, overviewRoute, volumePath } from "../nodes.js";
+import { refreshSuggestions } from "../stores/chat.js";
 import { novels, UNTITLED } from "../stores/novel.js";
 
 // 整卷页：一个卷纲块加一大框故事卡。这一卷还没有卷纲时只有聊天，并自动开始"写卷纲"的流程。
 export default {
-  components: { CardBoard, ChatPanel, CrumbBar, ErrorNotice, InlineName, OutlineBlock, PageFrame, VolumeToc },
+  components: { CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, OutlineBlock, PageFrame, VolumeToc },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -25,6 +28,7 @@ export default {
     const cards = ref(null);
     const error = ref("");
     const outlineOpen = ref(false);
+    const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 加一条线"和目录最下面的"线库"都开它
     const adding = ref(false);
 
     const id = computed(() => route.params.id);
@@ -51,7 +55,7 @@ export default {
       [id, vol],
       () => {
         volumes.value = outline.value = cards.value = null;
-        outlineOpen.value = false;
+        outlineOpen.value = libOpen.value = false;
         load();
       },
       { immediate: true },
@@ -63,9 +67,8 @@ export default {
     const label = computed(() => (volume.value ? volumeLabel(volume.value.position) : ""));
     const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
-    // 没有卷纲时只留聊天（聊天优先），聊天里问一句"现在聊聊吗"；加载完才判断（loading 时显示占位），免得先闪一下
+    // 没有卷纲时内容区放"让 AI 提几个方向"的空状态块，聊天里仍问一句"现在聊聊吗"（问答是另一条路）；加载完才判断，免得先闪一下
     const loading = computed(() => !loaded.value && !error.value);
-    const hasContent = computed(() => !loaded.value || hasOutline.value);
     const steps = computed(() => [{ id: "outline", title: "卷纲", done: hasOutline.value }]);
     const offer = computed(() =>
       loaded.value && volume.value && !hasOutline.value
@@ -87,12 +90,21 @@ export default {
       await api("PUT", volPath() + "/outline", { body: text });
       await load();
     }
+    async function saveTone(text) {
+      await api("PUT", volPath() + "/console", { tone: text });
+      await load();
+    }
     async function renameVolume(name) {
       await api("PUT", volPath(), { name });
       await load();
     }
     async function removeCard(card) {
       await api("DELETE", `${volPath()}/cards/${encodeURIComponent(card.id)}`);
+      await load();
+    }
+    async function acceptCard(card) {
+      await api("POST", `${volPath()}/cards/${encodeURIComponent(card.id)}/accept`);
+      refreshSuggestions(); // 聊天里这张卡的建议卡也该收起
       await load();
     }
     async function addVolume() {
@@ -108,22 +120,22 @@ export default {
     }
 
     return {
-      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, hasContent, loading, steps, offer, chatModifier, crumbs, label,
-      volume, outlineOpen, adding, back: computed(() => nodePath(id.value, "world")),
-      load, saveOutline, renameVolume, removeCard, addVolume,
+      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, steps, offer, chatModifier, crumbs, label, shownName,
+      volume, outlineOpen, libOpen, adding, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
+      load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
     };
   },
   template: `
     <div class="node">
       <CrumbBar :crumbs="crumbs" />
 
-      <PageFrame kind="volume" :has-content="hasContent" :loading="loading">
+      <PageFrame kind="volume" :loading="loading">
         <template #toc>
-          <VolumeToc v-if="volumes" :novel-id="id" :volumes="volumes" :current="vol" :back="back" :adding="adding" @add="addVolume" />
+          <VolumeToc v-if="volumes" :novel-id="id" :volumes="volumes" :current="vol" :back="back" :adding="adding" v-model:lib="libOpen" :line-ids="outline?.line_ids ?? []" @add="addVolume" @lines-saved="load" />
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :offer="offer" @changed="load" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :offer="offer" :suggest-volume="vol" :volume-name="shownName" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
@@ -139,10 +151,16 @@ export default {
             </h1>
           </div></div>
 
-          <OutlineBlock v-if="hasOutline" :key="vol" v-model:expanded="outlineOpen" class="vol-outline" accent="forest" title="卷纲" :kicker="shownName"
+          <Console v-if="hasOutline && !outlineOpen" :key="'console-' + vol" kind="volume" :novel-id="id" accent="forest" title="卷纲" :target="'outline:' + vol"
+                   :console-url="volConsole" :big="outline.tone" :idea="outline.idea" :lines="outline.line_ids" :save-big="saveTone"
+                   @saved="load" @open-lines="libOpen = true" @open-text="outlineOpen = true">
+            <template #actions><DirectionStart variant="button" again :novel-id="id" :volume="vol" :scope="'volume:' + vol" /></template>
+          </Console>
+          <OutlineBlock v-else-if="hasOutline" :key="vol" v-model:expanded="outlineOpen" class="vol-outline" accent="forest" title="卷纲" :kicker="shownName"
                         :text="outline.text" :preview="outline.preview" :target="'outline:' + vol" :save="saveOutline" />
+          <DirectionStart v-else :key="'dir-' + vol" variant="block" :novel-id="id" :volume="vol" :scope="'volume:' + vol" @changed="load" />
 
-          <CardBoard v-if="!outlineOpen" :novel-id="id" :volume="vol" :cards="cards" :remove="removeCard" />
+          <CardBoard v-if="!outlineOpen" :novel-id="id" :volume="vol" :cards="cards" :remove="removeCard" :accept="acceptCard" />
         </template>
       </PageFrame>
     </div>`,

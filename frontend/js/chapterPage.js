@@ -1,5 +1,6 @@
 import { CHAPTER_STATUS, TONE_LABEL, chapterHeading, isPaperTone, paragraphsOf, toneOf } from "./chapterInfo.js";
 import { formatNumber, wordCount } from "./format.js";
+import { placeMarks, toCodePoint } from "./markSegments.js";
 
 // 章页（ChapterView）要的 props。base 是两种章共有的几项（小字、依据、目标字数、引用、busy）。
 
@@ -16,10 +17,12 @@ export function liveChapterProps(base, position, { phase, title, text, steps, st
   };
 }
 
-// 已存的一章：readonly（卡已完成）和 busy（另一次写章进行中）时不能改；写到一半的章给"接着写"栏
-export function savedChapterProps(base, chapter, { readonly, busy, save }) {
+// 已存的一章：busy（另一次写章进行中）时不能改；写到一半的章给"接着写"栏。
+// marks 是接口给的线的标记；setRange(记录 id, 起点, 终点) 存改过的范围，位置是码点（后端的口径），goLine(线 id) 去线库
+export function savedChapterProps(base, chapter, { busy, save, marks = [], setRange, goLine }) {
   const tone = toneOf(chapter);
   const partial = chapter.status === CHAPTER_STATUS.PARTIAL;
+  const { placed, stale } = placeMarks(chapter.body, marks);
   return {
     ...base,
     heading: chapterHeading(chapter.position, chapter.title),
@@ -29,9 +32,13 @@ export function savedChapterProps(base, chapter, { readonly, busy, save }) {
     },
     paragraphs: paragraphsOf(chapter.body, chapter.authors),
     paper: isPaperTone(tone),
-    editable: !readonly && chapter.status === CHAPTER_STATUS.DONE && !busy,
+    editable: chapter.status === CHAPTER_STATUS.DONE && !busy,
     raw: chapter.body,
     save,
-    broken: partial ? { words: formatNumber(wordCount(chapter.body)), canWrite: !readonly } : null,
+    marks: placed,
+    staleMarks: stale,
+    onRange: (recordId, start, end) => setRange(recordId, toCodePoint(chapter.body, start), toCodePoint(chapter.body, end)),
+    goLine,
+    broken: partial ? { words: formatNumber(wordCount(chapter.body)) } : null,
   };
 }

@@ -3,30 +3,39 @@ import { useRoute, useRouter } from "vue-router";
 import CardToc from "../components/CardToc.js";
 import ChapterView from "../components/ChapterView.js";
 import ChatPanel from "../components/ChatPanel.js";
+import Console from "../components/Console.js";
 import ConfirmDialog from "../components/ConfirmDialog.js";
 import CrumbBar from "../components/CrumbBar.js";
+import DirectionStart from "../components/DirectionStart.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import FocusView from "../components/FocusView.js";
 import ItemList from "../components/ItemList.js";
 import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
+import PlanEmpty from "../components/PlanEmpty.js";
 import WriteFooter from "../components/WriteFooter.js";
 import WriteIdea from "../components/WriteIdea.js";
 import { api, errorText } from "../api.js";
 import { liveChapterProps, savedChapterProps } from "../chapterPage.js";
-import { CHAPTER_STATUS, MAX_CHAPTERS, TONE_TAG, chapterHeading, nextToWrite, toneOf } from "../chapterInfo.js";
+import { CHAPTER_STATUS, MAX_CHAPTERS, TONE_TAG, chapterHeading, chapterTally, nextToWrite, toneOf } from "../chapterInfo.js";
+import { FILTERS } from "../cardFilter.js";
 import { changeRow } from "../chatSession.js";
+import { useContinuousWrite } from "../continuousWrite.js";
 import { formatNumber, snippet, volumeTitle, wordCount } from "../format.js";
+import { LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { useLeaveGuard, withoutGuard } from "../leaveGuard.js";
-import { IDEA_MAX, NO_PLANNED_TEXT, cardRoute, nodePath, overviewRoute, volumePath } from "../nodes.js";
+import { IDEA_MAX, NO_PLANNED_TEXT, cardRoute, linesPath, nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { STATUS } from "../status.js";
 import { novels } from "../stores/novel.js";
-import { postToChat } from "../stores/chat.js";
+import { postToChat, refreshSuggestions } from "../stores/chat.js";
+import { suggestionActions } from "../suggestionSession.js";
 import { useWriteSession } from "../writeSession.js";
 
 const NEW_CARD_STEPS = [{ id: "card", title: "故事卡", done: false }];
+const PLAN_STEPS = [{ id: "plan", title: "规划章节", done: false }]; // 已有的卡上，"交给 AI"做的就是规划章节（见 flowSession.walk）
 let visitSeq = 0;
+let greetedCard = ""; // 开场白说过的卡：进卡页的 seen 请求还没回来时再次加载，不能再说一遍
 
 // 故事卡页：就是写章页。卡的纲、这张卡的各章、一章的正文和流式写章都在这一页；
 // 路由是 card/<卷 id>/new（没有 :card 参数）时是新故事卡（只有聊天，先走卡的补完流程）。
@@ -35,7 +44,7 @@ let visitSeq = 0;
 // 章列表里有"待写章"（只有计划、没有正文）：它们没有章页，不能重写、续写、手改，也不是聊天选中的对象。
 // 章 id 是后端给的随机串，只给程序用；界面上说的"第几章"是 position，删章后会前移。
 export default {
-  components: { CardToc, ChapterView, ChatPanel, ConfirmDialog, CrumbBar, ErrorNotice, FocusView, ItemList, OutlineBlock, PageFrame, WriteFooter, WriteIdea },
+  components: { CardToc, ChapterView, ChatPanel, Console, ConfirmDialog, CrumbBar, DirectionStart, ErrorNotice, FocusView, ItemList, OutlineBlock, PageFrame, PlanEmpty, WriteFooter, WriteIdea },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -49,6 +58,7 @@ export default {
     const chapters = ref(null);
     const error = ref("");
     const outlineOpen = ref(false);
+    const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 挂一条线"和目录最下面的"线库"都开它
     const asking = ref(false); // 正在问"本章要求"
     const editing = ref(false); // 正在手改本章：底部操作条收起
     const deleting = ref(null); // 正在问"确定删除这一章吗"：要删的那一章 {id, position, title}
@@ -83,6 +93,11 @@ export default {
         const [c, ch] = await Promise.all([api("GET", cardApi()), api("GET", cardApi() + "/chapters")]);
         if (!isLatest()) return;
         [card.value, chapters.value] = [c, ch];
+        // 开场白只在"AI 创建、还没认可、没进过"的卡第一次进入时说一次；放进聊天面板的消息流，不进聊天历史（刷新后不会再有）
+        if (c.pending === "new" && !c.entered && greetedCard !== c.id) {
+          greetedCard = c.id;
+          postToChat(id.value, chatScope.value, { kind: "ai", text: LABELS.cardOpening(c.title, ch.length > 0) });
+        }
         // 打开页面就算看过这些章了（后端把当前写完的章都标上）；失败不打扰写作
         api("POST", cardApi() + "/seen").catch(() => {});
       } catch (e) {
@@ -97,15 +112,19 @@ export default {
     const write = useWriteSession(() => ({ novelId: id.value, vol: vol.value, card: cardId.value }), {
       // 地址里的 chapter=new 是"开始写"的指令：开始后立刻去掉（连同 idea），否则准备阶段刷新页面会再写一遍。
       // 正在写新章的事由 writeSession 持有，收到 start 事件章 id 定了再换成 chapter=<章 id>
-      began: ({ mode, chapterId }) => {
+      // 连续写章（follow 为假）时页面停在卡页，不换地址
+      began: ({ mode, chapterId, follow }) => {
         asking.value = false;
         announce.value = "";
-        here(mode === "new" ? {} : { chapter: chapterId });
+        if (follow) here(mode === "new" ? {} : { chapter: chapterId });
       },
-      started: ({ chapterId }) => here({ chapter: chapterId }),
+      started: ({ chapterId, follow }) => {
+        refreshSuggestions(); // 开始写就是认可：聊天里的建议卡跟着收起
+        load();
+        if (follow) return here({ chapter: chapterId });
+      },
       ended: onWriteEnded,
     });
-    const busy = write.active;
 
     // request：{mode, chapterId, idea?}；new 的是待写章，continue / rewrite 的是已有的章；第几章和已有的字从章列表里取
     function begin(request) {
@@ -114,27 +133,33 @@ export default {
       return write.start({ ...request, position: chapter?.position ?? null, seed });
     }
 
+    // 连续写章：每一章（follow 为假）写完只刷新数据，不换地址；"下一步"由循环接着写、结束后聊天里的状态卡说结论
+    const run = useContinuousWrite({ chapters: () => chapters.value, write, begin });
+    // 正在写章（含连续写章章与章之间的空隙）：结构类操作都禁用
+    const busy = computed(() => write.active.value || run.on.value);
+
     async function onWriteEnded(result) {
+      const words = wordCount(write.state.text); // 页面重新取数据前，这一章的字数还在
       await load();
-      await here(result.chapterId == null ? {} : { chapter: result.chapterId });
+      refreshSuggestions(); // 开始写已经认可了这张卡，写失败也一样
+      if (result.follow) await here(result.chapterId == null ? {} : { chapter: result.chapterId });
       if (result.kind !== "done") return;
       announce.value = `已写完第 ${result.position} 章`;
-      if (result.summary) postToChat(id.value, chatScope.value, { kind: "ai", text: result.summary });
+      if (result.follow && result.summary) postToChat(id.value, chatScope.value, { kind: "ai", text: result.summary });
       if (result.changeId) {
-        const verb = result.mode === "rewrite" ? "重写了" : "写了";
-        postToChat(id.value, chatScope.value, changeRow("已改", `AI ${verb}第 ${result.position} 章`, result.changeId));
+        postToChat(id.value, chatScope.value, changeRow(LABELS.run.wrote, `${LABELS.run.chapter(result.position)} · ${formatNumber(words)} 字`, result.changeId));
       }
-      postToChat(id.value, chatScope.value, { kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...result.next } });
     }
 
     // 换书、换卷、换卡：停掉正在写的，重新取数据；进入新故事卡页算新的一次拜访
     watch(
       [id, vol, cardId],
       () => {
+        run.cancel();
         write.abort();
         write.clearError();
         volumes.value = card.value = chapters.value = null;
-        outlineOpen.value = asking.value = editing.value = noPlanned.value = false;
+        outlineOpen.value = libOpen.value = asking.value = editing.value = noPlanned.value = false;
         actionError.value = "";
         deleting.value = null;
         if (isNew.value) visit.value = String(++visitSeq);
@@ -158,7 +183,10 @@ export default {
       { immediate: true },
     );
 
-    onBeforeUnmount(write.abort);
+    onBeforeUnmount(() => {
+      run.cancel();
+      write.abort();
+    });
 
     // 确认离开后写作状态先收尾，正在写的那一章随之"不存在"：这时别把地址改回卡页，否则会顶掉正要去的那次导航
     let leaving = false;
@@ -174,8 +202,18 @@ export default {
     };
 
     // 离开前的确认：正在写（含准备中）。"保留"是照旧停写（后端把已写的存成写到一半），"丢弃"让后端停下并丢掉这次写的
+    // 连续写章中：不再开下一章，当前这一章按选的处理；离开了循环也就结束了
     useLeaveGuard(() =>
-      write.active.value
+      run.on.value
+        ? {
+            title: LABELS.run.leave.title,
+            message: LABELS.run.leave.message,
+            keepLabel: LABELS.run.leave.keep,
+            dropLabel: LABELS.run.leave.drop,
+            keep: leave(async () => (run.halt(), await write.abort(), run.cancel())),
+            drop: leave(async () => (run.halt(), await write.discard(), run.cancel())),
+          }
+        : write.active.value
         ? {
             title: "这一章还没写完",
             message: `现在离开会中断它。已经写出来的 ${formatNumber(wordCount(write.state.text))} 字，你想怎么处理？`,
@@ -190,14 +228,15 @@ export default {
     // ---- 看哪一块 ----
     const written = computed(() => (chapters.value ?? []).filter((c) => c.status !== CHAPTER_STATUS.PLANNED)); // 有章页的章
     const livePosition = computed(() => write.state.position ?? nextToWrite(chapters.value ?? [])?.position ?? 1);
+    // 聚焦页里的 chapter= 是要定位的那一章，不是要打开的章页
     const wantId = computed(() => {
       const q = route.query.chapter;
-      return typeof q === "string" && q !== "new" ? q : null;
+      return typeof q === "string" && q !== "new" && route.query.focus !== "1" ? q : null;
     });
     // 开写新章时地址里已经没有 chapter 了（见 began）：仍然看着准备清单；chapter=new 只在被换掉之前的一瞬间出现
     const preparingNew = computed(() => {
       const q = route.query.chapter;
-      return write.active.value && write.state.mode === "new" && (q === "new" || (q === undefined && write.state.phase === "prepare"));
+      return write.active.value && !run.on.value && write.state.mode === "new" && (q === "new" || (q === undefined && write.state.phase === "prepare"));
     });
     const live = computed(() => write.active.value && (preparingNew.value || (wantId.value != null && wantId.value === write.state.chapterId)));
     // 待写章没有章页：地址指到它（旧链接）就当不存在，回到卡的纲
@@ -206,10 +245,15 @@ export default {
     const viewId = computed(() => (live.value ? write.state.chapterId : (saved.value?.id ?? null)));
     const viewPosition = computed(() => (live.value ? livePosition.value : (saved.value?.position ?? null)));
     const onCard = computed(() => !live.value && !saved.value);
+    const startEditing = ref(route.query.edit === "1" && !isNew.value); // 只在进页时用一次：展开卡纲的编辑态，然后从地址里去掉
+    const onEditStarted = () => {
+      startEditing.value = false;
+      here({});
+    };
     const focusOn = computed(() => !isNew.value && onCard.value && route.query.focus === "1");
+    const focusTarget = computed(() => (focusOn.value && typeof route.query.chapter === "string" ? route.query.chapter : ""));
     // 地址指向不存在的章（删掉了、旧链接里是章号）：回到卡的纲
     const missing = computed(() => wantId.value != null && !live.value && !saved.value && !!chapters.value);
-    const readonly = computed(() => card.value?.status !== STATUS.WIP);
     const cardName = computed(() => card.value?.title ?? "");
     const target = computed(() => (live.value ? write.state.target : null) ?? card.value?.target_words ?? null);
 
@@ -239,8 +283,28 @@ export default {
         // 这个功能之前写的章没有记录：用计划字段就够了
       }
     });
+    // 这一章里线的标记（只有写完的章有）；正文改了、换章、写完时重取，改了范围后也重取
+    const marks = ref([]);
+    const loadMarks = latestOnly();
+    async function refreshMarks() {
+      const isLatest = loadMarks();
+      const c = saved.value;
+      if (c?.status !== CHAPTER_STATUS.DONE) return void (marks.value = []);
+      try {
+        const got = await api("GET", `${cardApi()}/chapters/${encodeURIComponent(c.id)}/marks`);
+        if (isLatest()) marks.value = got;
+      } catch {
+        if (isLatest()) marks.value = []; // 标记只是附带的显示，取不到不打扰读章
+      }
+    }
+    watch([viewId, () => saved.value?.status, () => saved.value?.body], refreshMarks);
+    async function setRange(recordId, start, end) {
+      await api("PUT", `/novels/${encodeURIComponent(id.value)}/records/${encodeURIComponent(recordId)}/span`, { start, end });
+      await refreshMarks();
+    }
+    const goLine = (lineId) => router.push(linesPath(id.value, lineId));
     const hasSection = (key) => !bundle.value || bundle.value.sections.some((s) => s.key === key);
-    const focusTo = () => `${cardTo()}?focus=1`;
+    const focusTo = (chapterId = "") => `${cardTo()}?focus=1${chapterId ? `&chapter=${chapterId}` : ""}`;
     const basis = computed(() => {
       const c = viewChapter.value;
       const prev = written.value.find((w) => w.position === viewPosition.value - 1);
@@ -270,11 +334,21 @@ export default {
         await api("PUT", `${cardApi()}/chapters/${encodeURIComponent(c.id)}`, { title: c.title, body });
         await load();
       };
-      return savedChapterProps(base(), c, { readonly: readonly.value, busy: busy.value, save });
+      return savedChapterProps(base(), c, { busy: busy.value, save, marks: marks.value, setRange, goLine });
     });
 
     // ---- 卡的纲视图 ----
-    const tags = computed(() => [card.value.status, card.value.position || "不指定", card.value.created && `创建于 ${card.value.created.slice(5)}`].filter(Boolean));
+    // 概况胶囊：进度、来源（自建卡没有；认可前淡桂花，认可后变灰但保留）、位置、章数、创建日期。进度的判断在后端，文字和列表筛选共用 cardFilter 的配置
+    const tags = computed(() => {
+      const c = card.value;
+      return [
+        { text: FILTERS[c.progress]?.label },
+        c.source === "ai" && { text: LABELS.aiCreated, kind: c.pending === "new" ? "osm" : "" },
+        { text: c.position || "不指定" },
+        { text: LABELS.chapterCount(chapterTally(chapters.value ?? [])) },
+        c.created && { text: LABELS.createdOn(c.created) },
+      ].filter((t) => t?.text);
+    });
     // 只有两种情况不能删：这一章正在写（后端也拒绝）、写章期间（自动存盘会把章再建出来）。已完成的卡可以直接删章，后端不要求重新打开
     const deleteBlock = (writing) => (writing ? "正在写，不能删除" : busy.value ? "正在写章，写完再删" : "");
     const deleteMenu = (chapter, writing) => [{ label: "删除这一章", warm: true, disabledReason: deleteBlock(writing), run: () => askDelete(chapter) }];
@@ -290,19 +364,25 @@ export default {
         return {
           key: c.id,
           title: chapterHeading(c.position, c.title),
-          tags: [writing ? { text: "写作中", kind: "ai" } : TONE_TAG[tone]],
+          tags: [writing ? { text: LABELS.run.live, kind: "ai" } : TONE_TAG[tone]],
           meta: planned && !writing ? "" : `${formatNumber(wordCount(writing ? write.state.text : c.body))} 字`,
           summary: planned && !writing ? snippet(c.task, 30) || "（本章任务还没填）" : snippet(writing ? write.state.text : c.body, 30),
-          to: planned ? focusTo() : chapterTo(c.id),
+          to: planned ? focusTo(c.id) : chapterTo(c.id),
+          live: writing,
           paper: !planned || writing,
           planned: planned && !writing,
           muted: planned && !writing,
           menu: deleteMenu(c, writing),
-          action: firstPlanned.value?.id === c.id && !readonly.value ? { label: "写这一章", disabled: busy.value || !c.task, run: () => begin({ mode: "new", chapterId: c.id }) } : null,
+          // 正在写的那一行已经有"写作中"标记，再给"写这一章"会误导（从准备到写完 state.chapterId 都是它）
+          action: !writing && firstPlanned.value?.id === c.id ? { label: "写这一章", disabled: busy.value || !c.task, run: () => begin({ mode: "new", chapterId: c.id }) } : null,
         };
       }),
     );
-    const canAdd = computed(() => !readonly.value && !busy.value && (chapters.value?.length ?? 0) < MAX_CHAPTERS);
+    const canAdd = computed(() => !busy.value && (chapters.value?.length ?? 0) < MAX_CHAPTERS);
+    // 有章且都还没写才能重新规划（后端也拒绝有写好或写到一半的章）
+    const canReplan = computed(() => !!chapters.value?.length && chapters.value.every((c) => c.status === CHAPTER_STATUS.PLANNED));
+    const replanBox = ref(null);
+    const goReplan = () => replanBox.value?.focus();
 
     async function addChapter() {
       actionError.value = "";
@@ -317,24 +397,36 @@ export default {
     const exitFocus = () => withoutGuard(() => router.push(cardTo()));
 
     // 纲的展开页 = 正文 + 章表自动生成的"章节安排""结束时的状态"（只读）：这两节旁提示去聚焦模式改
+    // 正文用后端去掉"为什么这样写"一节的版本：那一节在展开页里是独立的小块
     const outlineShown = computed(() => {
       const generated = (card.value.plan_text ?? "").replace(/^## .+$/gm, "$&\n\n*（在聚焦模式里修改）*");
-      return [card.value.body, generated].filter(Boolean).join("\n\n");
+      return [card.value.body_shown, generated].filter(Boolean).join("\n\n");
     });
 
     async function saveOutline(text) {
       await api("PUT", cardApi(), { position: card.value.position, body: text });
       await load();
     }
-    async function reopen() {
-      try {
-        await api("PUT", cardApi() + "/status", { status: STATUS.WIP });
-        await load();
-      } catch (e) {
-        error.value = errorText(e);
-      }
+    // 控制台的大字是正文里的"核心"一段，终点是卡自己的一格
+    const saveCore = async (text) => {
+      await api("PUT", cardApi() + "/console", { core: text });
+      await load();
+    };
+    async function saveEndpoint(text) {
+      await api("PUT", cardApi() + "/endpoint", { text });
+      await load();
+    }
+    const core = computed(() => card.value?.core ?? "");
+    // 空卡：没有章、卡纲也没写内容。控制台里改放"让 AI 提几个方向"；点子卡（卷纲放出的）有一句话，不算空，仍走采纳时规划
+    const emptyCard = computed(() => !isNew.value && !!chapters.value && !chapters.value.length && !core.value);
+    // "标记为已完成"只是个标记，不锁；之后新加了没写的章，后端自动把它改回施工中
+    async function markDone() {
+      await api("PUT", cardApi() + "/status", { status: STATUS.DONE });
+      await load();
     }
     const startNew = startNext;
+    const writeStatus = run.status;
+    const stopWrite = () => (run.on.value ? run.stop() : write.stop());
 
     // ---- 目录、聊天、路径栏、位置 ----
     const tocChapters = computed(() =>
@@ -359,9 +451,13 @@ export default {
     function onFlowDone(res) {
       const made = res.results.find((r) => r.card_id);
       if (!made) return;
-      postToChat(id.value, `card:${made.card_id}`, { kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...res.next } });
+      if (res.next) postToChat(id.value, `card:${made.card_id}`, { kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...res.next } });
       router.replace(cardRoute(id.value, vol.value, made.card_id));
     }
+
+    const toVolume = () => router.push(volumePath(id.value, vol.value)); // 建议卡被拒绝、卡藏起来了
+    // 聚焦页脚的采纳、拒绝和聊天里的建议卡是同一套
+    const adopt = suggestionActions(() => ({ novelId: id.value, volume: vol.value, scope: chatScope.value }), { changed: load, leave: toVolume });
 
     const volCrumb = computed(() => ({
       text: volumeTitle(volumes.value.find((v) => v.id === vol.value)),
@@ -384,15 +480,13 @@ export default {
       if (live.value) return write.state.phase === "writing" ? "writing" : "preparing";
       const c = saved.value;
       if (!c) return "";
-      // 已完成的卡里不能重写、不能接着写，但后端允许删章，所以仍显示操作条，只剩"删除这一章"和字数
-      if (readonly.value) return "locked";
       return c.status === CHAPTER_STATUS.PARTIAL ? "partial" : "done";
     });
     const footerWords = computed(() => wordCount(live.value ? write.state.text : (saved.value?.body ?? "")));
     // 本章是最后一个写完的章，而且后面还有待写章、或者还能再加章
     const canNext = computed(() => {
       const c = saved.value;
-      if (!c || readonly.value || c.status !== CHAPTER_STATUS.DONE || written.value.at(-1)?.id !== c.id) return false;
+      if (!c || c.status !== CHAPTER_STATUS.DONE || written.value.at(-1)?.id !== c.id) return false;
       return chapters.value.some((x) => x.status === CHAPTER_STATUS.PLANNED) || chapters.value.length < MAX_CHAPTERS;
     });
 
@@ -416,7 +510,13 @@ export default {
       deleting.value = { id: chapter.id, position: chapter.position, title: chapter.title };
     };
     const askDeleteViewed = () => askDelete(saved.value);
-    const deleteMessage = computed(() => (deleting.value ? `「${chapterHeading(deleting.value.position, deleting.value.title)}」会被永久删除，后面的章会自动前移一位，不能恢复。` : ""));
+    // 删到最后一章时说清：终点只存卡上，新的最后一章的章末就是它
+    const deleteMessage = computed(() => {
+      const d = deleting.value;
+      if (!d) return "";
+      const last = d.position === chapters.value.length && chapters.value.length > 1;
+      return `「${chapterHeading(d.position, d.title)}」会被永久删除，后面的章会自动前移一位，不能恢复。${last ? LABELS.focus.deleteLast : ""}`;
+    });
 
     // 换了一章：上一章的修改状态（和文本框里没存的字）不带过来
     watch(viewId, () => (editing.value = false));
@@ -432,10 +532,10 @@ export default {
     );
 
     return {
-      id, vol, isNew, card, chapters, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew,
-      hasContent: computed(() => !isNew.value), steps: NEW_CARD_STEPS, tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
-      chapterProps, onJump, readonly, tags, cardApiPath, chapterItems, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, reopen,
-      footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, onFlowDone, cardTarget,
+      id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
+      hasContent: computed(() => !isNew.value), steps: computed(() => (isNew.value ? NEW_CARD_STEPS : PLAN_STEPS)), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
+      canReplan, replanBox, goReplan, chapterProps, onJump, tags, cardApiPath, chapterItems, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
+      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, onFlowDone, toVolume, cardTarget,
     };
   },
   template: `
@@ -444,12 +544,12 @@ export default {
 
       <PageFrame kind="card" :has-content="hasContent" :footer="!!footerMode" :no-toc="focusOn">
         <template #toc>
-          <CardToc v-if="isNew || card" :novel-id="id" :vol="vol" :card="tocCard" :chapters="tocChapters" :current="viewId" :on-card="onCard" @open-card="outlineOpen = false" />
+          <CardToc v-if="isNew || card" :novel-id="id" :vol="vol" :card="tocCard" :chapters="tocChapters" :current="viewId" :on-card="onCard" v-model:lib="libOpen" :attached-lines="card?.attached_lines ?? []" @open-card="outlineOpen = false" @lines-saved="load" />
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit"
-                     @changed="load" @flow-done="onFlowDone" />
+          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus"
+                     @changed="load" @flow-done="onFlowDone" @leave="toVolume" @write-all="run.start" @stop-write="stopWrite" @see-result="enterFocus" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
@@ -462,24 +562,39 @@ export default {
 
           <ChapterView v-if="chapterProps" :key="viewPosition" v-bind="chapterProps" @jump="onJump" @editing="editing = $event" @continue="begin({ mode: 'continue', chapterId: viewId })" @rewrite="begin({ mode: 'rewrite', chapterId: viewId })" />
 
-          <FocusView v-else-if="focusOn" :novel-id="id" :base="cardApiPath" :card-name="card.title" :chapters="chapters" :chapter-to="chapterTo" :busy="busy" :readonly="readonly"
-                     :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
+          <FocusView v-else-if="focusOn" :novel-id="id" :base="cardApiPath" :card="card" :chapters="chapters" :chapter-to="chapterTo" :busy="busy" :target="focusTarget"
+                     :actions="adopt" :mark-done="markDone" :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
 
           <div v-else class="cardview">
             <header v-if="!outlineOpen" class="doc-head">
               <div class="doc-head__text">
                 <h1 class="doc-head__title doc-head__title--ui">{{ card.title }}</h1>
-                <div class="cardview__tags"><span v-for="t in tags" :key="t" class="pill-tag">{{ t }}</span></div>
+                <div class="cardview__tags"><span v-for="t in tags" :key="t.text" class="pill-tag" :class="t.kind && 'pill-tag--' + t.kind">{{ t.text }}</span></div>
               </div>
-              <button v-if="readonly" type="button" class="soft-btn soft-btn--bold" @click="reopen">重新打开</button>
             </header>
 
-            <OutlineBlock v-model:expanded="outlineOpen" :key="card.id" class="card-outline" accent="camel" title="故事卡纲" note="这几章想讲什么问题" :kicker="card.title"
-                          :text="card.body" :shown="outlineShown" :preview="card.preview" :target="cardTarget" :save="saveOutline" :on-focus-mode="enterFocus" />
+            <Console v-if="!outlineOpen && !startEditing" :key="'console-' + card.id" kind="card" :novel-id="id" accent="camel" :title="card.title" :target="cardTarget"
+                     :console-url="cardApiPath + '/console'" :plan-url="cardApiPath + '/plan'" :big="core" :endpoint="card.endpoint" :idea="card.idea"
+                     :lines="card.attached_lines" :people="card.people" :questions="card.questions" :story="card.story"
+                     :save-big="saveCore" :save-endpoint="saveEndpoint" :on-focus-mode="enterFocus" :empty="emptyCard" :can-replan="canReplan && !busy" :plan-key="(chapters ?? []).map((c) => c.id).join()" @replan="goReplan" @saved="load" @open-lines="libOpen = true" @open-text="outlineOpen = true">
+              <template #empty><DirectionStart variant="console" :novel-id="id" :volume="vol" :scope="chatScope" @changed="load" /></template>
+            </Console>
+            <OutlineBlock v-else v-model:expanded="outlineOpen" :key="card.id" class="card-outline" accent="camel" title="故事卡纲" note="这几章想讲什么问题" :kicker="card.title"
+                          :text="card.body" :shown="outlineShown" :preview="card.preview" :second="card.story" :second-label="LABELS.story" :target="cardTarget" :save="saveOutline"
+                          :on-focus-mode="enterFocus" :start-editing="startEditing" @edit-started="onEditStarted">
+              <template #after>
+                <section v-if="card.why" class="why" :aria-label="LABELS.aiWhy">
+                  <svg class="why__icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg>
+                  <div class="why__body"><span class="why__title">{{ LABELS.aiWhy }}</span><p class="why__text">{{ card.why }}</p></div>
+                </section>
+              </template>
+            </OutlineBlock>
 
             <template v-if="!outlineOpen">
               <p v-if="noPlanned && chapters.length" class="items__empty">{{ NO_PLANNED_TEXT }}</p>
-              <ItemList class="card-chapters" :items="chapterItems" :add-label="canAdd ? '＋ 加一章' : ''" :empty-text="NO_PLANNED_TEXT" :on-add="addChapter" />
+              <PlanEmpty v-if="!chapters.length" :base="cardApiPath" :can-plan="!busy" @done="load" />
+              <ItemList class="card-chapters" :items="chapterItems" :add-label="canAdd ? '＋ 加一章' : ''" :empty-text="chapters.length ? NO_PLANNED_TEXT : ''" :on-add="addChapter" />
+              <PlanEmpty v-if="canReplan" ref="replanBox" replan :base="cardApiPath" :can-plan="!busy" @done="load" />
             </template>
           </div>
 

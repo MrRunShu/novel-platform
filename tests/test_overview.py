@@ -7,6 +7,7 @@ from conftest import make_service
 from novel_platform import overview
 from novel_platform.llm.context import first_sentence
 from novel_platform.storage import changes, docs, novels, plan, refs, state
+from novel_platform.storage.models import Card
 
 STEPS = [
     {"id": "s1", "title": "故事核", "intro": "这本书讲什么"},
@@ -51,6 +52,57 @@ def test_card_item_counts_finished_and_partial_chapters_without_reading_bodies(t
     monkeypatch.setattr(plan, "read_card_chapters", no_bodies)
     monkeypatch.setattr(plan, "_chapter_dict", no_bodies)
     assert counts() == (1, 1)
+
+
+def set_pending(tmp_path, nid, cid, pending):
+    """没有对外的拒绝函数（后面的步骤才做）：测试直接写库里的字段。"""
+    with novels.session(tmp_path, nid) as s:
+        s.get(Card, cid).pending = pending
+
+
+def progress_of(tmp_path, nid, vol, cid):
+    return overview.card_item(tmp_path, nid, vol, plan.read_card(tmp_path, nid, cid, volume=vol))["progress"]
+
+
+def test_card_progress_has_three_states_decided_only_here(tmp_path):
+    _, nid = book(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    cid = card(tmp_path, nid)
+    assert progress_of(tmp_path, nid, vol, cid) == "not_started"
+    plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task="待写")
+    assert progress_of(tmp_path, nid, vol, cid) == "not_started"  # 只有待写章还没开始
+    plan.write_chapter_partial(tmp_path, nid, cid, "二", "半截", volume=vol)
+    assert progress_of(tmp_path, nid, vol, cid) == "working"  # 写到一半也算施工中
+    plan.add_card_chapter(tmp_path, nid, cid, "三", "正文", volume=vol)
+    assert progress_of(tmp_path, nid, vol, cid) == "working"
+    plan.set_card_status(tmp_path, nid, cid, "已完成", volume=vol)
+    assert progress_of(tmp_path, nid, vol, cid) == "done"
+    plan.set_card_status(tmp_path, nid, cid, "施工中", volume=vol)
+    assert progress_of(tmp_path, nid, vol, cid) == "working"
+
+
+def test_card_item_carries_pending_and_entered_for_the_list(tmp_path):
+    _, nid = book(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    cid = card(tmp_path, nid)
+    set_pending(tmp_path, nid, cid, "new")
+    item = overview.card_items(tmp_path, nid, vol)[0]
+    assert (item["pending"], item["entered"], item["progress"]) == ("new", False, "not_started")
+
+
+def test_rejected_cards_are_hidden_from_lists_latest_card_and_counts(tmp_path):
+    _, nid = book(tmp_path)
+    vol = plan.first_volume(tmp_path, nid)
+    kept, hidden = card(tmp_path, nid), card(tmp_path, nid)
+    set_pending(tmp_path, nid, hidden, "rejected")
+    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [kept]
+    assert [c["id"] for c in overview.card_items(tmp_path, nid, vol)] == [kept]
+    assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == kept
+    summary = overview.volume_list(tmp_path, nid)[0]
+    assert (summary["cards"], summary["cards_writing"]) == (1, 1)
+    set_pending(tmp_path, nid, kept, "rejected")
+    assert plan.latest_card(tmp_path, nid, volume=vol) is None
+    assert overview.volume_list(tmp_path, nid)[0]["cards"] == 0
 
 
 def test_card_item_has_new_compares_finished_chapters_with_seen(tmp_path):

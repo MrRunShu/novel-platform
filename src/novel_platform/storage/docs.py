@@ -16,12 +16,13 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import ids, marks, novels
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Doc, Faction, Person
+from novel_platform.storage.models import Doc, Faction, Person, PersonState, Resource
 
 DOC, FACTION, PERSON = "doc", "faction", "person"
 _MODELS = {DOC: Doc, FACTION: Faction, PERSON: Person}
 LABELS = {DOC: "设定", FACTION: "派系", PERSON: "人物"}
 
+UNASSIGNED = "未分配"  # 固定的派系：还没定派系的人物放这里；不能改名、不能删、没有介绍，排在派系最后
 _NAME_MAX = 30
 _TAG_LINE = re.compile(r"标签[：:]")
 _TAG_SPLIT = re.compile(r"[、,，]")
@@ -56,6 +57,43 @@ def check_name(name: str) -> str:
     except ValidationError as exc:
         raise InvalidInput(f"名字不能作文件名：{name!r}（{exc.reason.description}）") from exc
     return name
+
+
+# ---- 设定里的"项"：一行"名称：内容" ----
+
+ITEMIZED = ("世界观",)  # 规划名单和写章里按项拆开引用的设定（按名字，老书同名也算）；其余设定整份引用
+_ITEM_MARK = re.compile(r"^(?:[-*]\s+|\*\*)+")
+_COLONS = ("：", ":")
+
+
+def doc_items(text: str) -> list[dict]:
+    """设定正文里的项 [{name, text}]：形如"名称：内容"的行（取第一个冒号，中英文都认），没有冒号的行不算项。
+    名称去掉行首的 "- "、"* "、"**" 和空白；名称含 # 的不算（标题行）；同名只取第一个。"""
+    items: dict[str, str] = {}
+    for line in text.splitlines():
+        positions = [i for i in (line.find(c) for c in _COLONS) if i >= 0]
+        if not positions:
+            continue
+        head, content = line[: min(positions)], line[min(positions) + 1 :]
+        name = _ITEM_MARK.sub("", head.strip()).replace("**", "").strip()
+        if name and "#" not in name:
+            items.setdefault(name, content.strip().removeprefix("**").strip())
+    return [{"name": n, "text": t} for n, t in items.items()]
+
+
+def item_exists(text: str, item: str) -> bool:
+    return any(i["name"] == item for i in doc_items(text))
+
+
+def parse_need(ref) -> tuple[str, str, str | None]:
+    """章"需要的设定"里的一个 ref -> (种类, id, 项名)。形如 doc:<id>#<项名>（只有设定能点到项），其余同 refs 的写法。
+    只给 needs 相关处用：refs.parse_ref 是读写撤销的通用入口，不认 #，免得一项的内容覆盖整份设定。
+    种类、项名的形状在这里校验；id 是否存在、项是否还在由调用方按库查。"""
+    kind, _, rest = ref.partition(":") if isinstance(ref, str) else ("", "", "")
+    obj_id, sep, item = rest.partition("#")
+    if kind not in LABELS or (sep and (kind != DOC or not item.strip())):
+        raise InvalidInput(f"需要的设定只能是设定、派系或人物的引用：{ref!r}")
+    return kind, obj_id, item if sep else None
 
 
 # ---- 纯文本：派系的整份文本 = 前言（派系介绍）+ 若干 "## 人名" 小节 ----
@@ -103,6 +141,12 @@ def join_doc(intro: str, people: list[dict]) -> str:
     return "\n\n".join(blocks) + "\n" if blocks else ""
 
 
+def check_fixed_intro(name: str, intro: str) -> None:
+    """固定的派系没有介绍。写入口（_apply_faction_text）和补完流程的起草校验共用这一条。"""
+    if name == UNASSIGNED and intro.strip():
+        raise InvalidInput(f"「{UNASSIGNED}」是固定的派系，没有介绍")
+
+
 def _check_no_h2(text: str, what: str) -> None:
     if _H2.search(text):
         raise InvalidInput(f'{what}里不能有以 "## " 开头的行（会被当成新的人物）')
@@ -142,6 +186,7 @@ def _faction_entry(f: Faction) -> dict:
         "category": faction_category(),
         "text": join_doc(f.intro, people),
         "people": people,
+        "fixed": f.name == UNASSIGNED,  # 固定的派系：前端不给改名、删除、写介绍
     }
 
 
@@ -183,7 +228,7 @@ def _ensure_registered(s: Session, categories: dict[str, str]) -> None:
 
 def _ordered(entries: list[tuple[tuple, dict]], categories: dict[str, str]) -> list[dict]:
     """先是指导文件登记的类别（按登记顺序），再是作者新建的类别（按其中最早的对象）；
-    每个类别里先是指导文件登记的设定（按登记顺序），再是作者新增的（按创建先后）。"""
+    每个类别里先是指导文件登记的设定（按登记顺序），再是作者新增的（按创建先后），"未分配"派系永远排在最后。"""
     registered_cats = {c: i for i, c in enumerate(dict.fromkeys(categories.values()))}
     registered_names = {n: i for i, n in enumerate(categories)}
     earliest: dict[str, str] = {}
@@ -194,7 +239,12 @@ def _ordered(entries: list[tuple[tuple, dict]], categories: dict[str, str]) -> l
         (created, position), e = item
         cat = e["category"]
         cat_key = (0, registered_cats[cat], "") if cat in registered_cats else (1, 0, earliest[cat] + cat)
-        name_key = (0, registered_names[e["name"]], 0) if e["name"] in registered_names else (1, created, position)
+        if e["kind"] == FACTION and e["name"] == UNASSIGNED:
+            name_key = (2, 0, 0)
+        elif e["name"] in registered_names:
+            name_key = (0, registered_names[e["name"]], 0)
+        else:
+            name_key = (1, created, position)
         return cat_key, name_key, e["name"]
 
     return [e for _, e in sorted(entries, key=key)]
@@ -283,6 +333,16 @@ def create_faction(root, novel_id: str, name: str, categories: dict[str, str]) -
 # ---- 写 ----
 
 
+def _check_person_removable(s: Session, person: Person) -> None:
+    """人物有状态或资源时不能被整份派系文本悄悄删掉：外键会把它们级联删光。
+    这里直接查表而不用 resources：resources 依赖 plan，plan 又依赖 docs。"""
+    has_sheet = any(
+        s.scalar(select(model.id).where(model.person_id == person.id).limit(1)) for model in (PersonState, Resource)
+    )
+    if has_sheet:
+        raise InvalidInput(f"人物「{person.name}」已有状态或资源，不能从派系文本里删掉")
+
+
 def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[dict] | None = None) -> None:
     """整份派系文本 -> 介绍 + 人物。人物按名字匹配：同名的保留 id、更新标签和描述，新名字新建，文本里没有的删掉；
     这样模型重写整份文件时，人物 id（引用、作者标记）不会无故变化。
@@ -290,6 +350,7 @@ def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[d
     否则撤销"整份删人"会让人物换了 id，引用和作者标记都断。"""
     intro, parsed = split_doc(text)
     _check_no_h2(intro, "派系介绍")
+    check_fixed_intro(faction.name, intro)
     checked = [check_person(p) for p in parsed]
     if len({p["name"] for p in checked}) != len(checked):
         raise InvalidInput("派系文本里有重名的人物")
@@ -301,22 +362,33 @@ def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[d
         row = existing.get(person["name"])
         if row is None:
             row = Person(
-                id=_restored_id(s, old.get(person["name"])), name=person["name"], position=position, created=now
+                id=_restored_id(s, old.get(person["name"])),
+                name=person["name"],
+                position=position,
+                created=now,
+                updated_at=now,
             )
             faction.people.append(row)  # 先挂上：下一个新人物取 id 时 flush 才看得到它，也才有 faction_id
-        row.position, row.tags, row.body, row.updated_at = position, person["tags"], person["body"], now
+        elif (row.tags, row.body) != (person["tags"], person["body"]):
+            # 只有内容真变了才刷：规划的"设定已变"提示按它比，重写整份文本不能让没动的人物都显得改过
+            row.updated_at = now
+        row.position, row.tags, row.body = position, person["tags"], person["body"]
         people.append(row)
     for name, row in existing.items():
         if row not in people:  # 人物没了，它的作者标记也跟着清（和 delete_object 一致）
+            _check_person_removable(s, row)
             marks.drop(s, [ids.make_ref(PERSON, row.id)])
-    faction.intro, faction.updated_at = intro, now
+    if faction.intro != intro or {p.id for p in people} != {p.id for p in existing.values()}:
+        faction.updated_at = now
+    faction.intro = intro
     faction.people = people
 
 
 def write_doc(root, novel_id: str, doc_id: str, text: str) -> None:
     with novels.session(root, novel_id) as s:
         doc = _get(s, DOC, doc_id)
-        doc.content, doc.updated_at = text, stamp()
+        if doc.content != text:  # 内容没变不刷时间，原因同 _apply_faction_text
+            doc.content, doc.updated_at = text, stamp()
 
 
 def write_faction(root, novel_id: str, faction_id: str, text: str, restore: list[dict] | None = None) -> None:
@@ -365,13 +437,17 @@ def set_person(root, novel_id: str, person_id: str, person: dict) -> None:
         row = _get(s, PERSON, person_id)
         if any(p.name == person["name"] and p.id != person_id for p in row.faction.people):
             raise InvalidInput(f"这个派系里已有人物：{person['name']}")
-        row.name, row.tags, row.body, row.updated_at = person["name"], person["tags"], person["body"], stamp()
+        if (row.name, row.tags, row.body) != (person["name"], person["tags"], person["body"]):
+            row.updated_at = stamp()
+        row.name, row.tags, row.body = person["name"], person["tags"], person["body"]
 
 
 def delete_object(root, novel_id: str, kind: str, obj_id: str) -> None:
     """删设定、派系（连它的人物，外键级联）或人物，作者标记在同一事务里清。只用来撤销"新建"。"""
     with novels.session(root, novel_id) as s:
         row = _get(s, kind, obj_id)
+        if kind == FACTION and row.name == UNASSIGNED:
+            raise InvalidInput(f"「{UNASSIGNED}」是固定的派系，不能删")
         dropped = [ids.make_ref(kind, obj_id)]
         if kind == FACTION:
             dropped += [ids.make_ref(PERSON, p.id) for p in row.people]

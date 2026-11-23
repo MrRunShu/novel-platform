@@ -22,7 +22,7 @@ def positions(root, nid, model):
         return sorted(s.scalars(select(model.position)))
 
 
-_PLAN_KEYS = ("status", "task", "end_state", "needs", "withheld", "summary", "check")
+_PLAN_KEYS = ("status", "task", "end_state", "needs", "withheld", "summary", "check", "ai_touched", "unit_id", "lines")
 
 
 def _core(chapter):
@@ -217,9 +217,19 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, vo
         "source": "ai",
         "created": "2026-11-15",
         "endpoint": "",
+        "pending": "",
+        "entered": False,
+        "ai_touched": False,
         "title": "标题",
         "body": "# 标题\n正文",
         "preview": "正文",
+        "core": "正文",
+        "story": "",
+        "why": "",
+        "idea": "",
+        "people": [],
+        "attached_lines": [],
+        "questions": [],
     }
     assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol) == card
 
@@ -244,16 +254,16 @@ def test_body_is_stored_without_surrounding_whitespace(tmp_path, nid, vol):
 
 def test_write_card_and_set_status_keep_source_and_created(tmp_path, nid, vol, monkeypatch):
     monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
-    plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "旧", source="auto", volume=vol)
+    plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "旧", source="ai", volume=vol)
     monkeypatch.setattr(plan, "now", lambda: "2030-01-01T00:00:00+00:00")
     plan.write_card(tmp_path, nid, fake_id("abc"), "卷末尾", "新", volume=vol)
     plan.set_card_status(tmp_path, nid, fake_id("abc"), "已完成", volume=vol)
     card = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert (card["source"], card["created"], card["status"], card["body"]) == ("auto", "2026-11-15", "已完成", "新")
+    assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", "已完成", "新")
     plan.set_card_status(tmp_path, nid, fake_id("abc"), "施工中", volume=vol)
     plan.write_card(tmp_path, nid, fake_id("abc"), "", "更新", volume=vol)
     card = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert (card["source"], card["created"], card["status"], card["body"]) == ("auto", "2026-11-15", "施工中", "更新")
+    assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", "施工中", "更新")
 
 
 def test_card_write_and_status_errors(tmp_path, nid, vol):
@@ -318,7 +328,27 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid, vol
     card = plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 标题\n核心句。\n\n## 小节\n别的", volume=vol)
     assert card["preview"] == "核心句。"
     assert plan.read_cards(tmp_path, nid, volume=vol)[0]["preview"] == "核心句。"
-    assert set(card) == {"id", "position", "title", "body", "status", "source", "created", "endpoint", "preview"}
+    assert set(card) == {
+        "id",
+        "position",
+        "title",
+        "body",
+        "status",
+        "source",
+        "created",
+        "endpoint",
+        "pending",
+        "entered",
+        "ai_touched",
+        "preview",
+        "core",
+        "story",
+        "why",
+        "idea",
+        "people",
+        "attached_lines",
+        "questions",
+    }
 
 
 def test_latest_card_picks_the_most_recently_written_and_ties_go_to_larger_id(tmp_path, nid, vol, monkeypatch):
@@ -377,6 +407,60 @@ def test_core_preview_truncates_with_ellipsis():
     assert plan.core_preview("# 标题\n" + "x\n" * 200).endswith("…")
 
 
+# ---- 卡纲的节：故事介绍、为什么这样写 ----
+
+NEW_BODY = (
+    "# 初到小镇\n## 核心\n主角只想躺平。\n\n## 故事介绍\n他穿越到异世界，\n只想找个地方躺平。\n\n"
+    "## 这张卡的作用\n引入。\n\n## 冲突\n- 热情过头\n\n## 为什么这样写\n先让读者看清处境。\n"
+)
+
+
+def test_story_and_why_from_the_new_format():
+    assert plan.core_preview(NEW_BODY) == "主角只想躺平。"  # 核心是第一节，预览取它
+    assert plan.story_preview(NEW_BODY) == "他穿越到异世界， 只想找个地方躺平。"
+    assert plan.section_text(NEW_BODY, plan.WHY_SECTION) == "先让读者看清处境。"
+
+
+def test_story_and_why_are_empty_for_old_cards():
+    for body in (
+        "# 标题\n只有一段文字",
+        "# 标题\n## 这几章想讲什么问题\n老写法\n\n## 拦着他们的\n阻碍",
+        "# 只有标题",
+        "",
+    ):
+        assert plan.story_preview(body) == ""
+        assert plan.section_text(body, plan.WHY_SECTION) == ""
+        assert plan.without_section(body, plan.WHY_SECTION) == body
+
+
+def test_card_with_only_a_core_section():
+    body = "# 标题\n## 核心\n只有核心。"
+    assert plan.core_preview(body) == "只有核心。"
+    assert plan.story_preview(body) == ""
+
+
+def test_story_preview_is_not_cut_at_core_length_but_has_its_own_limit():
+    story = "字" * 300
+    assert plan.story_preview(f"## 核心\n甲\n## 故事介绍\n{story}") == story
+    assert plan.story_preview(f"## 核心\n甲\n## 故事介绍\n{'字' * 401}") == "字" * 400 + "…"
+
+
+def test_without_section_removes_only_that_section():
+    shown = plan.without_section(NEW_BODY, plan.WHY_SECTION)
+    assert "为什么这样写" not in shown and "先让读者看清处境" not in shown
+    assert shown.startswith("# 初到小镇\n## 核心") and shown.endswith("- 热情过头")
+    assert (
+        plan.without_section("## 核心\n甲\n## 为什么这样写\n乙\n## 冲突\n丙", plan.WHY_SECTION)
+        == "## 核心\n甲\n## 冲突\n丙"
+    )
+
+
+def test_card_dict_carries_story_and_why(tmp_path, nid, vol):
+    card = plan.add_card(tmp_path, nid, fake_id("abc"), "", NEW_BODY, source="ai", volume=vol)
+    assert card["story"] == "他穿越到异世界， 只想找个地方躺平。" and card["why"] == "先让读者看清处境。"
+    assert plan.read_cards(tmp_path, nid, volume=vol)[0]["why"] == card["why"]
+
+
 # ---- 章：id、记录、partial 状态 ----
 
 
@@ -417,13 +501,13 @@ def test_partial_chapter_is_plain_md_and_recorded_as_partial(tmp_path, nid, vol)
 def test_add_card_chapter_registers_a_done_chapter(tmp_path, nid, vol, monkeypatch):
     monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
     plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", source="auto", volume=vol)
+    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", source="ai", volume=vol)
     second = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b", volume=vol)
     assert (first["position"], second["position"]) == (1, 2)
     with db.session(tmp_path, nid) as s:
         rows = [(c.id, c.status, c.source, c.created) for c in s.get(Card, fake_id("abc")).chapters]
     assert rows == [
-        (first["id"], "done", "auto", "2026-11-15"),
+        (first["id"], "done", "ai", "2026-11-15"),
         (second["id"], "done", "self", "2026-11-15"),
     ]
     with pytest.raises(InvalidInput):
@@ -800,6 +884,43 @@ def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid, vo
     assert plan.read_chapter(tmp_path, nid, planned["id"])["status"] == "planned"
 
 
+def test_adding_a_chapter_keeps_the_endpoint_as_the_old_last_chapters_end_and_reopens_a_finished_card(
+    tmp_path, nid, vol
+):
+    card = _card(tmp_path, nid, vol)
+    first = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="一")["id"]
+    plan.update_chapter(tmp_path, nid, card, first, {"end_state": "自己的章末"}, volume=vol)
+    # 终点还空着：原最后一章自己的章末不动
+    second = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="二")["id"]
+    assert (
+        plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)[0]["end_state"]
+        == "自己的章末"
+    )
+    plan.set_card_endpoint(tmp_path, nid, card, "逃进黑森林", volume=vol)
+    plan.set_card_status(tmp_path, nid, card, "已完成", volume=vol)
+    plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="三")
+    rows = plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)
+    assert [(c["id"], c["end_state"]) for c in rows[:2]] == [(first, "自己的章末"), (second, "逃进黑森林")]
+    assert rows[2]["end_state"] == "" and plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == "逃进黑森林"
+    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == "施工中"  # 有了没写的章，自动回到施工中
+
+
+def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid, vol):
+    card = _card(tmp_path, nid, vol)
+    a = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="一")["id"]
+    plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="二")
+    with novels.session(tmp_path, nid) as s:
+        s.get(Card, card).ai_touched = True
+        s.get(Chapter, a).ai_touched = True
+    assert plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)[0]["ai_touched"]
+    plan.clear_ai_touched(tmp_path, nid, card, volume=vol)
+    assert plan.read_card(tmp_path, nid, card, volume=vol)["ai_touched"] is False
+    assert not any(
+        c["ai_touched"]
+        for c in plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)
+    )
+
+
 def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_path, nid, vol):
     card = _card(tmp_path, nid, vol)
     planned = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
@@ -975,3 +1096,91 @@ def test_card_endpoint_roundtrip_and_validation(tmp_path, nid, vol):
             plan.set_card_endpoint(tmp_path, nid, card, bad, volume=vol)
     with pytest.raises(NotFound):
         plan.set_card_endpoint(tmp_path, nid, fake_id("zzz"), "x", volume=vol)
+
+
+# ---- 卷纲的节：AI 建议后缀、关键故事卡 ----
+
+OUTLINE_SECTIONS = """## 这一卷讲什么
+
+主角入山拜师。
+
+## 所用框架：起承转合（✦ AI 建议）
+
+1. **起**（初到小镇）：入山。
+
+## 关键故事卡（✦ AI 建议）
+
+AI 为这一卷放了几张点子。
+
+1. **初到小镇**（开头）：引入，不推进主线。
+2. 村长的晚宴：推进主线，开头要看清村子的态度
+- 《第一次回溯》（卷中部）：转折。
+* 女骑士的剑 (卷中部): 副线，主角第一次站出来。
+- 反杀村长：收束
+- 初到小镇（卷末尾）：同名只取第一个
+- 没有冒号的一行
+- 一个名字特别特别特别特别特别特别特别特别长长长长长长长长长长长的点子：不要
+- 第六张（卷末尾）：超出上限的不要
+"""
+
+
+def test_section_text_ignores_the_ai_suggested_suffix():
+    assert plan.section_text(OUTLINE_SECTIONS, "关键故事卡").startswith("AI 为这一卷放了几张点子")
+    assert plan.section_text(OUTLINE_SECTIONS, "这一卷讲什么") == "主角入山拜师。"
+    assert plan.section_text(OUTLINE_SECTIONS, "不存在的节") == ""
+
+
+def test_core_preview_is_the_first_section_even_when_later_headings_carry_the_suffix():
+    assert plan.core_preview(OUTLINE_SECTIONS) == "主角入山拜师。"
+
+
+def test_outline_idea_cards_reads_names_positions_and_one_liners():
+    ideas = plan.outline_idea_cards(OUTLINE_SECTIONS)
+    assert [(i["title"], i["position"]) for i in ideas] == [
+        ("初到小镇", "开头"),
+        ("村长的晚宴", "开头"),  # 括号里没有位置：在后面的话里找
+        ("第一次回溯", "卷中部"),
+        ("女骑士的剑", "卷中部"),
+        ("反杀村长", ""),
+    ]
+    assert ideas[0]["idea"] == "引入，不推进主线。"
+    assert len(ideas) == plan.MAX_IDEA_CARDS
+
+
+@pytest.mark.parametrize("outline", ["", "## 这一卷讲什么\n\n只有这一节。", "## 关键故事卡\n\n只有一段话，没有列表。"])
+def test_outline_idea_cards_is_empty_without_usable_lines(outline):
+    assert plan.outline_idea_cards(outline) == []
+
+
+def test_idea_card_body_is_only_a_title_and_a_core():
+    body = plan.idea_card_body("初到小镇", "引入。")
+    assert body == "# 初到小镇\n\n## 核心\n\n引入。"
+    assert plan.card_title(body) == "初到小镇" and plan.core_preview(body) == "引入。"
+    assert plan.idea_card_body("初到小镇", "") == "# 初到小镇"
+
+
+_CORE_BODIES = [
+    "# 卡\n\n核心第一行\n续行\n\n## 故事介绍\n\n介绍",  # ## 之前有文字
+    "# 卡\n\n## 核心\n\n核心第一行 续行\n\n## 故事介绍\n\n介绍",  # 第一节
+    "# 卡\n\n核心第一行\n\n第二段",  # 没有 ## 小节
+]
+
+
+def test_core_text_is_whole_and_not_truncated():
+    long = "长" * 300
+    assert plan.core_text(f"# 卡\n\n## 核心\n\n{long}") == long
+    assert len(plan.core_preview(f"# 卡\n\n## 核心\n\n{long}")) < 300
+    assert plan.core_text(_CORE_BODIES[0]) == "核心第一行 续行"
+
+
+@pytest.mark.parametrize("body", _CORE_BODIES)
+def test_with_core_replaces_only_the_core(body):
+    new = plan.with_core(body, "新的\n\n核心 ## 别切节")
+    assert plan.core_text(new) == "新的 核心 ## 别切节"
+    assert new.startswith("# 卡")
+    assert ("介绍" in new) == ("介绍" in body) and ("第二段" in new) == ("第二段" in body)
+
+
+def test_with_core_rejects_empty():
+    with pytest.raises(InvalidInput):
+        plan.with_core(_CORE_BODIES[0], "  ")

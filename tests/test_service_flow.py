@@ -1,6 +1,7 @@
 """Service 的流程部分：start / pending / reply 的校验与全流程，新建、删除小说，删卡。图本身的行为在 test_flow_graph。"""
 
 import json
+from pathlib import Path
 
 import pytest
 from conftest import FakeChat, GUIDE, PLAN_GUIDE, all_marks, fake_id, plan_reply
@@ -8,6 +9,7 @@ from test_flow_graph import CAST_GUIDE
 
 from novel_platform.storage import cardplan, changes, docs, novels, plan, refs, state, undo
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service, parse_scope
 from novel_platform.write_chapter import write_chapter
 
@@ -124,6 +126,33 @@ def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
     assert done["next"]["primary"]["target"] == f"#/n/{nid2}/node/world"
 
 
+REAL_GUIDE = parse_guide(
+    (Path(__file__).resolve().parents[1] / "src/novel_platform/prompts/worldbuild_guide.json").read_text(
+        encoding="utf-8"
+    )
+)
+UNASSIGNED_DRAFT = "【未分配】\n## 罗兰\n标签：主角\n\n商人\n\n## 魔王\n标签：反派\n\n暗处的人"
+
+
+def test_real_guide_cast_step_fills_only_the_fixed_unassigned_faction(tmp_path):
+    svc, nid, _ = make(tmp_path, [DONE, UNASSIGNED_DRAFT], guide=REAL_GUIDE)
+    svc.start_flow(nid, WORLD, ["cast"])
+    done = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    assert [r["ref"] for r in done["results"]] == [ref(svc, nid, "未分配")]
+    factions = [d for d in docs.list_docs(svc.root, nid, svc.categories) if d["kind"] == docs.FACTION]
+    assert [f["name"] for f in factions] == ["未分配"]
+    assert [p["name"] for p in factions[0]["people"]] == ["罗兰", "魔王"]
+
+
+def test_real_guide_draft_with_an_intro_for_unassigned_is_asked_again(tmp_path):
+    bad = "【未分配】\n这个派系是主角这一边。\n\n## 罗兰\n标签：主角\n\n商人"
+    svc, nid, fake = make(tmp_path, [DONE, bad, UNASSIGNED_DRAFT], guide=REAL_GUIDE)
+    svc.start_flow(nid, WORLD, ["cast"])
+    done = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    assert done["done"] and len(done["results"]) == 1
+    assert len(fake.calls) == 3  # 追问一次，起草两次
+
+
 def test_discard_returns_overview_next_and_clears_checkpoint(tmp_path):
     svc, nid, _ = make(tmp_path)
     svc.start_flow(nid, WORLD, ["s1"])
@@ -150,20 +179,102 @@ def test_start_with_skip_questions(tmp_path):
 # ---- 卷纲、故事卡 ----
 
 
-def test_outline_flow_done_next_points_to_new_card(tmp_path):
+def test_outline_flow_done_without_key_cards_offers_a_new_card_and_places_none(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, OUTLINE])
     vol = plan.first_volume(tmp_path, nid)
     out = svc.start_flow(nid, vol_scope(tmp_path, nid), ["outline"])
     assert out["scope"] == vol_scope(tmp_path, nid) and out["task"] == "outline"
     done = svc.reply_flow(nid, vol_scope(tmp_path, nid), ANSWER_OUTLINE)
     assert [r["ref"] for r in done["results"]] == [f"outline:{vol}"]
-    assert done["next"]["text"] == "卷纲有了，先写一张故事卡试一试？"
+    assert done["next"]["text"] == "卷纲有了，新增一张故事卡？"
     assert done["next"]["primary"]["target"] == f"#/n/{nid}/card/{plan.first_volume(tmp_path, nid)}/new"
     assert done["next"]["secondary"] == {"label": "先看看", "action": "dismiss"}
     assert plan.read_outline(tmp_path, nid, volume=vol) == OUTLINE
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []  # 没有"关键故事卡"一节：不放卡，也不报错
 
 
-def test_card_flow_done_next_writes_first_chapter_of_new_card(tmp_path):
+OUTLINE_WITH_CARDS = """## 这一卷讲什么
+
+主角入山拜师，一路闯到卷末。
+
+## 想要、阻碍、卷末状态
+
+- **他想要的**：活下来。
+
+## 所用框架：起承转合（✦ AI 建议）
+
+选它是因为这一卷是单线推进。
+
+1. **起**：入山。
+
+## 关键故事卡（✦ AI 建议）
+
+AI 为这一卷放了 3 张点子，其余的卡由你随时加。
+
+- **初到山门**（开头）：引入主角和山门，不推进主线。
+- 《反杀掌门》（卷末尾）：收束，两条线交汇。
+- 山中试炼：卷中部的小高潮，主角第一次站出来。
+- 没有冒号的一行
+"""
+
+
+def run_outline(tmp_path, text):
+    svc, nid, fake = make(tmp_path, [DONE, text])
+    scope = vol_scope(tmp_path, nid)
+    svc.start_flow(nid, scope, ["outline"])
+    return svc, nid, scope, fake, svc.reply_flow(nid, scope, ANSWER_OUTLINE)
+
+
+def test_outline_flow_places_the_key_cards_as_ideas_without_planning(tmp_path):
+    _, nid, _, fake, done = run_outline(tmp_path, OUTLINE_WITH_CARDS)
+    vol = plan.first_volume(tmp_path, nid)
+    assert len(fake.calls) == 2  # 追问判断 + 卷纲：没有为点子卡调规划
+    cards = plan.read_cards(tmp_path, nid, volume=vol)
+    assert [(c["title"], c["position"], c["pending"], c["source"]) for c in cards] == [
+        ("初到山门", "开头", "new", "ai"),
+        ("山中试炼", "卷中部", "new", "ai"),
+        ("反杀掌门", "卷末尾", "new", "ai"),
+    ]
+    assert cards[0]["body"] == "# 初到山门\n\n## 核心\n\n引入主角和山门，不推进主线。"
+    assert all(
+        plan.read_card_chapters(tmp_path, nid, c["id"], statuses=plan.CHAPTER_STATUSES, volume=vol) == [] for c in cards
+    )
+    assert done["results"][0].get("card_ids") is None
+    assert sorted(done["results"][1]["card_ids"]) == sorted(c["id"] for c in cards)  # 按卷纲里的顺序建，列表按位置排
+    assert done["next"]["text"] == "先写哪一张？从「初到山门」开始？"
+    assert done["next"]["primary"] == {
+        "label": "写「初到山门」",
+        "action": "adopt_card",
+        "target": f"#/n/{nid}/card/{vol}/{cards[0]['id']}",
+    }
+
+
+def test_outline_with_ai_suggested_headings_keeps_its_preview(tmp_path):
+    _, nid, _, _, _ = run_outline(tmp_path, OUTLINE_WITH_CARDS)
+    vol = plan.first_volume(tmp_path, nid)
+    assert plan.core_preview(plan.read_outline(tmp_path, nid, volume=vol)) == "主角入山拜师，一路闯到卷末。"
+
+
+def test_outline_flow_does_not_place_cards_again_when_the_volume_has_cards(tmp_path):
+    svc, nid, _ = make(tmp_path, [DONE, OUTLINE_WITH_CARDS])
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, plan.new_card_id(tmp_path, nid), "", "# 我自己的卡", volume=vol)
+    scope = vol_scope(tmp_path, nid)
+    svc.start_flow(nid, scope, ["outline"])
+    done = svc.reply_flow(nid, scope, ANSWER_OUTLINE)
+    assert [c["title"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == ["我自己的卡"]
+    assert all("card_ids" not in r for r in done["results"])
+
+
+def test_rejecting_the_placed_cards_one_by_one_hides_them_all(tmp_path):
+    svc, nid, _, _, done = run_outline(tmp_path, OUTLINE_WITH_CARDS)
+    vol = plan.first_volume(tmp_path, nid)
+    for card_id in done["results"][1]["card_ids"]:
+        svc.reject(nid, vol, card_id)  # 聊天里"新增 N 张卡"的撤销：逐张走同一个拒绝
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []
+
+
+def test_card_flow_done_has_no_next_card(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, CARD, plan_reply()])
     vol = plan.first_volume(tmp_path, nid)
     out = svc.start_flow(nid, vol_scope(tmp_path, nid), ["card"])
@@ -171,8 +282,7 @@ def test_card_flow_done_next_writes_first_chapter_of_new_card(tmp_path):
     done = svc.reply_flow(nid, vol_scope(tmp_path, nid), ANSWER_CARD)
     (entry,) = done["results"]
     assert plan.read_card(tmp_path, nid, entry["card_id"], volume=vol)["source"] == "ai"
-    assert done["next"]["text"] == "这张故事卡有了，要写第一章吗？"
-    assert done["next"]["primary"] == {"label": "写第一章", "action": "write_chapter", "target": entry["ref"]}
+    assert done["next"] is None  # 新建卡走完不再问"要写第一章吗"：聊天里有建议卡和"交给 AI"
 
 
 def test_other_volume_scope_writes_into_that_volume(tmp_path):
@@ -610,7 +720,6 @@ def test_card_flow_plans_chapters_shifts_and_endpoint_and_lists_the_open_questio
         {"名称": "蕾亚", "类型": "人物", "关键词": []},
         {"名称": "魔物的真相", "类型": "情节", "关键词": ["魔物", "魔物"]},
     ]
-    reply["转折点"] = [{"内容": "被赶出城", "所在章": 1, "属性": ""}, {"内容": "魔物太强", "所在章": 3, "属性": "铺垫"}]
     reply["人物状态变化"] = [{"人物": "罗兰", "从": "怕", "到": "不怕", "发生在章": 4}]
     reply["缺信息的问题"] = ["小队有几个人？", "各自什么性格？"]
     svc, nid, fake, roland = plan_book(tmp_path, [DONE, CARD, json.dumps(reply, ensure_ascii=False)])
@@ -629,17 +738,17 @@ def test_card_flow_plans_chapters_shifts_and_endpoint_and_lists_the_open_questio
     ]
     chapter_ids = [c["id"] for c in got["chapters"]]
     shifts = [(s["kind"], s["chapter_id"], s["content"], s["tag"], s["person_id"], s["after"]) for s in got["shifts"]]
-    assert shifts == [
-        ("plot", chapter_ids[0], "被赶出城", "", None, ""),
-        ("plot", chapter_ids[2], "魔物太强", "铺垫", None, ""),
-        ("person", chapter_ids[3], "", "", roland, "不怕"),
-    ]
+    assert shifts == [("person", chapter_ids[3], "", "", roland, "不怕")]  # 规划不再产生情节转折点
+    assert all(
+        c["unit_id"]
+        for c in plan.read_card_chapters(tmp_path, nid, card_id, statuses=plan.CHAPTER_STATUSES, volume=vol)
+    )
     # 规划时没法定的问题完整写进这次改动的说明，聊天的"已改"行里作者看得到
     summary = next(c["summary"] for c in changes.read_changes(tmp_path, nid) if c["ref"] == f"card:{card_id}")
     assert "AI 规划时有 2 个问题没法定：1. 小队有几个人？；2. 各自什么性格？" in summary
     # 规划那一次调用拿到的是卡纲、名单和章数范围
     assert "正文一" in fake.calls[2][1] and "罗兰：被赶出城的少年。" in fake.calls[2][1]
-    assert "章数范围：2 到 10" in fake.calls[2][1]
+    assert "章数在 2 到 20 之间" in fake.calls[2][0]  # 章数范围在系统提示词里
     # 撤销这张新卡，连章和变化一起没
     changes.undo_change(tmp_path, nid, done["results"][0]["change_id"], svc.categories)
     assert plan.read_cards(tmp_path, nid, volume=vol) == []
@@ -650,10 +759,10 @@ def test_card_done_next_step_leads_to_a_card_that_can_really_write_its_first_cha
     svc, nid, _, _ = plan_book(tmp_path, [DONE, CARD, plan_reply(3), chapter, "概述。"])
     done = run_card_flow(svc, nid, tmp_path)
     vol, card_id, got = planned_card(nid, tmp_path, done)
-    assert done["next"]["primary"] == {"label": "写第一章", "action": "write_chapter", "target": f"card:{card_id}"}
+    assert done["next"] is None
     assert plan.next_to_write(got["chapters"])["id"] == got["chapters"][0]["id"]  # 有待写章可写，且带着本章任务
     events = list(write_chapter(svc, nid, vol, card_id, mode="new"))
-    assert events[-1]["event"] == "done" and events[-1]["data"]["next"]["text"] == "要写下一章吗？"
+    assert events[-1]["event"] == "done" and "next" not in events[-1]["data"]
     after = cardplan.read_plan(tmp_path, nid, card_id, volume=vol)["chapters"]
     assert [c["status"] for c in after] == ["done", "planned", "planned"]
     assert after[0]["task"] == "第1章要做的事"  # 计划没丢
@@ -683,7 +792,8 @@ def test_a_name_not_on_the_roster_is_asked_again_and_the_second_answer_is_used(t
     svc, nid, fake, roland = plan_book(tmp_path, [DONE, CARD, *replies])
     done = run_card_flow(svc, nid, tmp_path)
     assert planned_card(nid, tmp_path, done)[2]["chapters"][0]["needs"] == [f"person:{roland}"]
-    assert len(fake.calls) == 4 and fake.calls[2] == fake.calls[3]  # 原样重问
+    assert len(fake.calls) == 4 and fake.calls[2][0] == fake.calls[3][0]  # 系统提示词不变
+    assert fake.calls[3][1].startswith(fake.calls[2][1]) and "路人甲" in fake.calls[3][1].split("上次输出不合格：")[1]
 
 
 def test_people_with_the_same_name_in_two_factions_are_told_apart_by_faction(tmp_path):

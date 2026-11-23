@@ -1,7 +1,8 @@
 """流式写一章：一边写一边把事件推给调用方，一边自动存盘。写章不走流程图：中途没有要作者回复的暂停点。
 
 事件是 {'event': 名, 'data': {...}}，顺序：
-  prepare → start → title? → token… → (summary?) → done（done 带 check：字数、不发清单命中、最后一章是否到终点）
+  prepare → start → title? → token… → (summary?) → (proposed?) → done（done 带 check：字数、不发清单命中、这一章是否写到计划章末，
+  和 proposed：写完后更新提了几条 {records, resources, lines}；proposed 事件只在这三个数不全是 0 时发，带给聊天的那一句话）
   或在 token 之间被 stopped（作者点了停止）/ error（模型出错）结束。
 写的是"下一个要写的章"（卡里先有计划、后有正文）；交给模型的只有 bundle 拼出的写章组件，开写时把它存成快照。
 自动存盘只写章文件（章.json 里记成 partial），不记改动、不进撤销仓库；写完时才走一次正式落笔。
@@ -20,11 +21,12 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from novel_platform import bundle as bundle_mod
 from novel_platform.chapter_check import check_chapter
 from novel_platform.errors import InvalidInput, LLMError, NovelPlatformError
-from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS, next_step
+from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
+from novel_platform.lines_update import propose_updates
 from novel_platform.llm import context
 from novel_platform.llm.client import ask, load_prompt, stream_text
 from novel_platform.llm.usage import block_tag
-from novel_platform.storage import changes, plan, refs
+from novel_platform.storage import changes, plan, refs, resources
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -206,9 +208,6 @@ def _prepare(
     if service.chapter_task is None:
         raise InvalidInput("未配置规划指导文件")
     root = service.root
-    card = plan.read_card(root, novel_id, card_id, volume=volume)
-    if card["status"] != plan.STATUSES[0]:
-        raise InvalidInput("这张故事卡已完成，不能再写章")
     chapters = plan.read_card_chapters(root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
     if chapter_id is not None:
         plan.check_chapter_id(chapter_id)
@@ -417,6 +416,8 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
             yield _event("error", message=str(exc), **where, chars=0)
             return
         yield _event("start", **run.where, mode=run.mode, target_words=guide.get("target_words"))
+        if run.mode != "new":  # 旧正文的待确认提议作废，已确认记录的位置也对不上新正文了
+            resources.clear_chapter_proposals(root, run.novel_id, run.chapter_id)
 
         messages = [SystemMessage(load_prompt("plan_chapter_draft")), HumanMessage(user)]
         chunks = stream_text(model, messages, tags=[block_tag(_BLOCK)])
@@ -459,7 +460,6 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
             text=body,
             bundle=snapshot,
             plan_end=bundle_mod.plan_end(snapshot),
-            is_last=snapshot["is_last"],
             block=_BLOCK,
         )
         plan.update_chapter(
@@ -467,9 +467,12 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         )
         if summary:
             yield _event("summary", text=summary)
-        card_ref = refs.card_ref(run.card_id)
-        next_ = next_step(root, run.novel_id, service.steps, event="chapter_written", card_ref=card_ref)
-        yield _event("done", **run.where, title=title, chars=len(body), next=next_, change_id=change_id, check=check)
+        proposed = _propose(run, handle, model, body)
+        if any(proposed.values()):
+            yield _event("proposed", **proposed)
+        yield _event(
+            "done", **run.where, title=title, chars=len(body), change_id=change_id, check=check, proposed=proposed
+        )
     except Exception as exc:  # 自动存盘的 OSError、卡被删的 NotFound 等：客户端要收到 error，不是一条断掉的流
         _log.warning("写章出错", exc_info=True)
         if not settled:
@@ -502,6 +505,23 @@ def _summarize(model, chapter_text: str) -> str:
         return ""
 
 
+_NOTHING_PROPOSED = {"records": 0, "resources": 0, "lines": 0}
+
+
+def _propose(run: _Run, handle: Handle, model, body: str) -> dict:
+    """写完后更新：提出线记录、资源变化、新线候选（待确认）。作者已点停止就不做；失败只记日志，不挡写章。"""
+    if handle.stop.is_set():
+        return dict(_NOTHING_PROPOSED)
+    service = run.service
+    try:
+        return propose_updates(
+            service.root, run.novel_id, run.volume, run.card_id, run.chapter_id, body, model, service.categories
+        )
+    except Exception:
+        _log.warning("写完后更新失败", exc_info=True)
+        return dict(_NOTHING_PROPOSED)
+
+
 def write_chapter(
     service: "Service",
     novel_id: str,
@@ -522,6 +542,7 @@ def write_chapter(
     try:
         # 先校验再停旧任务：无效请求不该打断正在写的章；停完再算一遍：旧任务收手时存下的半成品会改变章号和前文
         run = _prepare(service, novel_id, volume, card_id, mode, chapter_id, idea)
+        service.mark_accepted(novel_id, volume, card_id)  # 开始写就是认可；放在第二次校验之后，被拒绝的请求不算
     except BaseException:
         service.writers.release(handle)
         raise

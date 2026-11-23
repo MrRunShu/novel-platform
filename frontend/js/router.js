@@ -4,6 +4,7 @@ import Overview from "./pages/Overview.js";
 import Node from "./pages/Node.js";
 import Volume from "./pages/Volume.js";
 import Card from "./pages/Card.js";
+import Lines from "./pages/Lines.js";
 import { leaveGuard } from "./leaveGuard.js";
 
 // 路由全表（草案 5.10）。meta.fallback 标出通配兜底，聊天的跳转靠它判断"去不了"。
@@ -13,6 +14,7 @@ const routes = [
   { path: "/n/:id", component: Overview },
   // ref 里有编码过的冒号，用 (.*) 接住；bare 是整页铺满，不要外壳的内边距
   { path: "/n/:id/node/:ref(.*)", component: Node, meta: { bare: true } },
+  { path: "/n/:id/lines", component: Lines, meta: { bare: true } },
   { path: "/n/:id/volume/:vol", component: Volume, meta: { bare: true } },
   // 故事卡页只有一个：:card 是 new 时是新故事卡
   { path: "/n/:id/card/:vol/new", component: Card, meta: { bare: true } },

@@ -68,7 +68,9 @@ def test_mark_world_done_dedups_and_keeps_order(tmp_path, nid):
         state.mark_world_done(tmp_path, nid, "")
 
 
-def test_mark_opened_records_a_time_that_orders_consecutive_opens(tmp_path, nid):
+def test_mark_opened_records_a_time_that_orders_consecutive_opens(tmp_path, nid, monkeypatch):
+    ticks = iter(f"2026-01-01T00:00:00.{n:06d}+00:00" for n in range(1, 100))
+    monkeypatch.setattr(state, "stamp", lambda: next(ticks))  # 不依赖系统时钟精度：每次取到的时间严格递增
     assert state.get_last_opened(tmp_path, nid) is None
     state.mark_opened(tmp_path, nid)
     first = state.get_last_opened(tmp_path, nid)

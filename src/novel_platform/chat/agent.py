@@ -6,7 +6,7 @@ agent 每次发送时现建（模型和工具随小说、当前模型选择变�
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
-  open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
+  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了一份待确认的能力与规则修改：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 """
 
@@ -31,7 +31,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import call_failed, load_prompt
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import block_tag
-from novel_platform.storage import docs, novels, plan, refs
+from novel_platform.storage import docs, lines, novels, plan, refs
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -102,9 +102,9 @@ def _check_reply(payload: dict, answer: object) -> object:
 
 
 def _chapter_line(c: dict) -> str:
-    """卡页上下文里的一章。待写章没有内容可读，只给计划（本章任务、章末情形）。"""
+    """卡页上下文里的一章。待写章没有内容可读，只给计划（功能、章末情形）。"""
     if c["status"] == plan.PLANNED:
-        return f"- 第 {c['position']} 章（待写，还没有内容）本章任务：{c['task'] or '（没填）'}；章末情形：{c['end_state'] or '（没填）'}"
+        return f"- 第 {c['position']} 章（待写，还没有内容）功能：{c['task'] or '（没填）'}；章末情形：{c['end_state'] or '（没填）'}"
     partial = "（未写完）" if c["status"] == plan.PARTIAL else ""
     return f"- 第 {c['position']} 章 {c['title']}（{refs.chapter_ref(c['id'])}）{partial}"
 
@@ -221,7 +221,9 @@ class ChatManager:
         number = plan.read_volume(root, novel_id, volume)["position"]
         return f"故事卡「{card['title']}」（第 {number} 卷，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
 
-    def _human_message(self, novel_id: str, scope: str, text: str, quote: object, modifier: object) -> HumanMessage:
+    def _human_message(
+        self, novel_id: str, scope: str, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]
+    ) -> HumanMessage:
         """入口校验作者这一轮的话，拼成给模型的用户消息；作者原话、引用、选中的对象记在 additional_kwargs 里给 history 用。"""
         kind, volume, card_id = self._check_scope(novel_id, scope)
         if not isinstance(text, str) or not text.strip():
@@ -239,7 +241,7 @@ class ChatManager:
             "modifier": picked[0] if picked else None,
         }
         return HumanMessage(
-            content=context.chat_input(location, related, picked, quoted, text, pending),
+            content=context.chat_input(location, related, picked, quoted, text, pending, notes),
             additional_kwargs={"chat": shown},
         )
 
@@ -247,7 +249,7 @@ class ChatManager:
 
     def _tool_context(self, novel_id: str, scope: str) -> ChatToolContext:
         svc = self._service
-        kind = parse_chat_scope(scope)[0]
+        kind, volume, card_id = parse_chat_scope(scope)
         return ChatToolContext(
             svc.root,
             novel_id,
@@ -256,7 +258,39 @@ class ChatManager:
             question=self._pending_question(novel_id, kind, scope),
             pending_question=lambda: self._pending_question(novel_id, kind, scope),
             reply_flow=lambda reply: svc.reply_flow(novel_id, scope, reply),
+            plan_card=(
+                (
+                    lambda opinion: svc.plan_card_chapters(
+                        novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id, opinion=opinion
+                    )
+                )
+                if kind == "card"
+                else None
+            ),
+            abilities=kind == "world",
+            directions={
+                "volume": lambda: svc.plan_volume_directions(novel_id, volume),
+                "card": lambda: svc.plan_card_directions(
+                    novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id
+                ),
+            }.get(kind),
         )
+
+    def _system_prompt(self, novel_id: str) -> str:
+        """系统提示词加上这本书的线目录和人物目录：每次发送现取，作者新建了线、人物下一句话就看得到。
+        线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
+        svc = self._service
+        confirmed = [
+            {**x, "ref": refs.make_ref(refs.LINE, x["id"])}
+            for x in lines.list_lines(svc.root, novel_id)
+            if x["state"] == ""
+        ]
+        people = [
+            {"ref": refs.make_ref(docs.PERSON, p["id"]), "name": p["name"], "text": p["body"]}
+            for d in docs.list_docs(svc.root, novel_id, svc.categories)
+            for p in d.get("people", [])
+        ]
+        return "\n\n".join(p for p in (load_prompt("chat_system"), context.chat_directory(confirmed, people)) if p)
 
     def _agent(self, novel_id: str, scope: str, model):
         tools = build_tools(self._tool_context(novel_id, scope))
@@ -266,7 +300,7 @@ class ChatManager:
             return create_react_agent(
                 model,
                 tools,
-                prompt=load_prompt("chat_system"),
+                prompt=self._system_prompt(novel_id),
                 pre_model_hook=_window,
                 checkpointer=self._saver,
                 version="v2",  # 每个工具调用是独立任务：同轮里 ask_user 暂停再恢复时，已完成的 edit_content 不会重跑
@@ -343,11 +377,17 @@ class ChatManager:
         return None
 
     def send(
-        self, novel_id: str, scope: str, text: str, quote: Optional[dict] = None, modifier: Optional[dict] = None
+        self,
+        novel_id: str,
+        scope: str,
+        text: str,
+        quote: Optional[dict] = None,
+        modifier: Optional[dict] = None,
+        notes: Optional[list[tuple[str, str]]] = None,
     ) -> Iterator[dict]:
         """作者说一句话。入口校验和占位在调用时就做完（路由因此能在开流前返回 400/404），之后才开始迭代。
-        quote 是 {ref, text}，modifier 是 {ref}。"""
-        message = self._human_message(novel_id, scope, text, quote, modifier)
+        quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。"""
+        message = self._human_message(novel_id, scope, text, quote, modifier, notes or [])
         thread_id = self._thread_id(novel_id, scope)
         if self._pending(thread_id) is not None:
             raise InvalidInput("还有一张卡等你回答，请先回答（跳过也行）")

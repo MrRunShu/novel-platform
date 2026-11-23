@@ -11,11 +11,13 @@ let pendingStop = Promise.resolve();
 
 // 一次流式写章的状态机：准备中 → 写作中 →（写完 / 中断 / 出错）。页面只读 state、调 start / stop。
 // where() 返回开始写章时的 {novelId, vol, card}；handlers：
-//   began({mode, chapterId})        一开始调用（不论后端接不接受），页面据此换地址；
-//   started({chapterId, position})  收到后端的 start，新章的 id 和第几章定了；
-//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, message?, next?, summary?, changeId?, check?, retry?}
+//   began({mode, chapterId, follow})        一开始调用（不论后端接不接受），页面据此换地址；
+//   started({chapterId, position, follow})  收到后端的 start，新章的 id 和第几章定了；
+//   follow 是 start 的选项（默认真）：连续写章时给假，页面停在原处不跟着换地址。
+//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, follow, message?, summary?, proposed?, changeId?, check?, retry?}
 //                            页面在这里重新取数据；ended 返回之前 state 还保持原样，所以页面不会闪空。
 // 流结束后 state.phase 回到 idle：写出来的章从此以后由页面的数据负责显示。
+// start 的返回值就是那份 result（ended 处理完之后）；页面中途离开、被 abort 时返回 undefined——连续写章靠它一章接一章。
 export function useWriteSession(where, handlers) {
   const state = reactive({
     phase: "idle", // idle | prepare | writing
@@ -49,7 +51,7 @@ export function useWriteSession(where, handlers) {
   }
 
   // chapterId、position：要写的那一章（new 是待写章，continue / rewrite 是已有的）；seed：续写时已有的 {title, body}，正文接在它后面
-  async function start({ mode, chapterId = null, position = null, idea = "", seed = null }) {
+  async function start({ mode, chapterId = null, position = null, idea = "", seed = null, follow = true }) {
     if (active.value) return;
     const mine = ++epoch;
     at = where();
@@ -58,7 +60,7 @@ export function useWriteSession(where, handlers) {
     });
     stopping = false;
     controller = new AbortController();
-    handlers.began?.({ mode, chapterId });
+    handlers.began?.({ mode, chapterId, follow });
     await pendingStop;
     if (mine !== epoch) return; // 等停止落地期间页面离开了
 
@@ -72,11 +74,12 @@ export function useWriteSession(where, handlers) {
       } else if (event === "start") {
         clearInterval(ticker);
         Object.assign(state, { phase: "writing", chapterId: data.chapter_id, position: data.position, target: data.target_words });
-        handlers.started?.({ chapterId: data.chapter_id, position: data.position });
+        handlers.started?.({ chapterId: data.chapter_id, position: data.position, follow });
       } else if (event === "title") state.title = data.text;
       else if (event === "token") state.text += data.text;
       else if (event === "summary") end = { ...end, summary: data.text };
-      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, next: data.next, changeId: data.change_id, check: data.check };
+      else if (event === "proposed") end = { ...end, proposed: data }; // 写完后提的线记录、资源变化、新线候选的条数
+      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, changeId: data.change_id, check: data.check };
       else if (event === "stopped") end = { ...end, kind: "stopped", chapterId: data.chapter_id, position: data.position };
       else if (event === "error") end = { ...end, kind: "error", chapterId: data.chapter_id, position: data.position, message: data.message, chars: data.chars };
     };
@@ -98,7 +101,7 @@ export function useWriteSession(where, handlers) {
 
     // 流没发结束事件就断了：自己点的停止算停止，否则是连接断了
     end = end?.kind ? end : { ...end, kind: stopping ? "stopped" : "error", message: "连接中断了，已写的部分保留着" };
-    const result = { ...end, chapterId: end.chapterId ?? state.chapterId, position: end.position ?? state.position, mode, retry: retryOf(end, { mode, chapterId, idea }) };
+    const result = { ...end, chapterId: end.chapterId ?? state.chapterId, position: end.position ?? state.position, mode, follow, retry: retryOf(end, { mode, chapterId, idea }) };
     state.error = result.kind === "error" ? { message: result.message, retry: result.retry } : null;
     try {
       if (stopping) await pendingStop; // 页面重新取数据前先等后端存好盘
@@ -106,6 +109,7 @@ export function useWriteSession(where, handlers) {
     } finally {
       state.phase = "idle";
     }
+    return result;
   }
 
   // 出错后"重试"要做什么：已经有半章存着就接着写，否则原样再来一次

@@ -1,7 +1,12 @@
 import { ref } from "vue";
 import { api, errorText } from "./api.js";
+import { annotationsOf } from "./annotations.js";
+import { CHAPTER_STATUS } from "./chapterInfo.js";
+import { THINKING, changeRow, placedCardsRow } from "./chatSession.js";
+import { LABELS } from "./labels.js";
 import { takePendingIdea } from "./pendingIdea.js";
 import { readStored, writeStored } from "./storage.js";
+import { refreshSuggestions, removeNote } from "./stores/chat.js";
 
 const AUTO_KEY = "novel-platform.flow.auto.";
 // 记住"这个对话（书 + scope）已经自动开始过流程"：用户中途放弃后，刷新页面不该又被拉起来。
@@ -13,15 +18,19 @@ const remember = (key) => writeStored(AUTO_KEY + key, "1");
 // 一条补完流程（flows 接口）在对话里的样子：暂停卡、走完的确认卡、出错行，都混进 chat 的消息流。
 // chat 是 useChatSession 的返回（用它的 add / remove）；where() 返回 {novelId, scope}；handlers.changed() 内容可能被改了；
 // handlers.done(res) 流程走完（res 带 results 和 next），调用方要换页面时用；
+// handlers.go(路由) 采纳了卷纲放出的点子卡后进它的卡页；
 // handlers.beforeAutoStart() 可选，自动开始前先放一张卡等用户处理完（只在真的要自动开始时调，刷新后被记录挡掉的不调）。
+// handlers.writeAll()：已有的故事卡页上"交给 AI"发现还有没写完的章时调，由页面开始连续写章（见 assign）。
 // 流程是同步 HTTP（调模型要几十秒）：请求期间对话里放一行"AI 正在写"（note.live，画成细行），输入区由调用方按 busy 锁住。
 // 问题卡一出现这一行就撤了：等回答时卡本身就是当前一站。
 export function useFlowSession(chat, where, handlers) {
   const busy = ref(false);
+  const assigning = ref(false); // "交给 AI"正在查这张卡的章，决定做什么
   const paused = ref(null); // 后端停在哪：{kind:'question'|'error', mustAsk}；null 是没有进行中的流程
   const waitingIdea = ref(null); // "AI 带我走"在等用户说一句：存着要做的任务队列
   let current = null; // 正在等回答的问题卡（"剩下的你来定"要把它折起来）
   let stopped = null; // 后端停着的那次暂停的内容（折起问题卡后，"继续"要凭它把卡重新放出来）
+  let askOffer = null; // "现在补吗"那张确认卡；页面上的东西已经有了（比如采纳了卷纲）它就过时了（见 dropAskOffer）
   let resumeOffer = null; // "继续吗"那张确认卡；流程被聊天 agent 往下带了之后它就过时了（见 take）
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let prefill = ""; // 自动开始时带来的想法：放进接下来出现的第一张问题卡，只用一次
@@ -49,9 +58,42 @@ export function useFlowSession(chat, where, handlers) {
       current = chat.add({ kind: "card", reply: null, payload: { type: "question", source: "flow", card: res.card, station, prefill } });
       prefill = "";
     } else if (res.done) {
-      chat.add({ kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...res.next } });
+      refreshSuggestions(); // 补完可能提了待确认的能力与规则修改、人物页的资源和状态
+      const placed = res.discarded ? [] : res.results.map(placedRow);
+      if (res.next) {
+        const confirm = chat.add({ kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...res.next, ...adoptPick(res.next.primary) } }); // 新建卡走完没有下一步卡
+        // 撤销了放出的点子卡，"先写哪一张"就没有意义了：折成"没回答"
+        const batch = placed.find((row) => row?.undoCall);
+        if (batch) {
+          const undoCall = batch.undoCall;
+          batch.undoCall = async () => (await undoCall(), (confirm.expired = true));
+        }
+      }
       handlers.done?.(res);
     }
+  }
+
+  // 卷纲落笔后的两行（画布）：已改卷纲、已新增 N 张故事卡（撤销就是把这批卡都拒绝掉，走拒绝同一个接口）
+  const volumeOf = () => where().scope.slice("volume:".length);
+  function placedRow(result) {
+    const R = LABELS.outlineRows;
+    if (result.card_ids) return chat.add(placedCardsRow(where().novelId, volumeOf(), result.card_ids));
+    if (result.ref?.startsWith("outline:")) {
+      const { volumeName } = where();
+      return chat.add(changeRow(R.changed, volumeName ? R.outline(volumeName) : "卷纲", result.change_id));
+    }
+  }
+
+  // "写「卡名」"：先采纳这张点子卡（此时才规划，要等一会），成功了再进它的卡页，停在卡页不自动写
+  function adoptPick(primary) {
+    if (primary.action !== "adopt_card") return {};
+    return { onPick: (which) => which === "primary" && adoptIdea(primary.target) };
+  }
+  function adoptIdea(target) {
+    const cardId = target.split("/").pop();
+    const { novelId } = where();
+    const path = `/novels/${encodeURIComponent(novelId)}/volumes/${encodeURIComponent(volumeOf())}/cards/${encodeURIComponent(cardId)}/accept`;
+    return waiting(LABELS.planning, () => api("POST", path), () => handlers.go?.(target.replace(/^#/, "")), () => adoptIdea(target));
   }
 
   // 成功返回 true
@@ -89,11 +131,13 @@ export function useFlowSession(chat, where, handlers) {
   // 换了对话（页面、书）后调：丢掉上一个对话的流程状态，旧请求的结果也不再采用。返回新的 epoch
   function reset() {
     busy.value = false;
+    assigning.value = false;
     paused.value = null;
     waitingIdea.value = null;
     current = null;
     stopped = null;
     resumeOffer = null;
+    askOffer = null;
     return ++epoch;
   }
 
@@ -158,7 +202,13 @@ export function useFlowSession(chat, where, handlers) {
       prefill = "";
       if (started) return;
     }
-    if (mine === epoch && offer) offerCard(offer.ask.text, offer.ask.label, () => start(queue));
+    if (mine === epoch && offer) askOffer = offerCard(offer.ask.text, offer.ask.label, () => start(queue));
+  }
+
+  // 页面不再要这句提问了（要补的东西已经有了）：把还摆着的"现在补吗"收起来
+  function dropAskOffer() {
+    if (askOffer) chat.remove(askOffer);
+    askOffer = null;
   }
 
   // ---- 对话里的卡 ----
@@ -188,6 +238,71 @@ export function useFlowSession(chat, where, handlers) {
     handlers.changed();
   }
 
+  // 等一件要几十秒的事（规划章表、按批注改、采纳点子卡）：放等待气泡（chatSession 的 waiting）、锁住输入；
+  // 成功了 done(结果) 放回结果并让页面刷新；失败放一行带"重试"的错误。
+  async function waiting(wait, call, done, again) {
+    const mine = epoch;
+    busy.value = true;
+    const status = chat.add({ kind: "ai", text: "", streaming: true, wait });
+    try {
+      const result = await call();
+      if (mine !== epoch) return;
+      chat.remove(status);
+      done(result);
+      handlers.changed();
+    } catch (e) {
+      if (mine !== epoch) return;
+      chat.remove(status);
+      failed(errorText(e), again);
+    } finally {
+      if (mine === epoch) busy.value = false;
+    }
+  }
+
+  // ---- 已有的故事卡：让 AI 规划章表 ----
+  // 只在卡上一章都没有时调（见 assign）
+  const planCard = (base) =>
+    waiting(
+      LABELS.planning,
+      () => api("POST", `${base}/plan/generate`),
+      (done) => chat.add({ kind: "ai", text: `规划了 ${done.chapters} 章。建议卡就在下面，看一眼没问题点“${LABELS.suggest.accept}”；想细改章表，再进聚焦模式。` }),
+      () => planCard(base),
+    );
+
+  // 按批注改：把输入框上方的批注条交给 AI，改好后聊天里出"已改：…（撤销）"一行，撤销走计划格子自己的接口。
+  // 成功才清掉批注条；失败留着，可以重试
+  const applyNotes = (base, notes) =>
+    waiting(
+      THINKING,
+      () => api("POST", `${base}/annotations/apply`, { notes: notes.map(({ target, label, text }) => ({ target, label, text })) }),
+      (done) => {
+        notes.forEach((n) => removeNote(n.id));
+        chat.add(changeRow(LABELS.anno.applied, done.summary, done.change_id, `${base}/annotations/undo/${encodeURIComponent(done.change_id)}`));
+      },
+      () => applyNotes(base, notes),
+    );
+
+  // 已有的故事卡页上，"交给 AI"只有一个意思，按这张卡现在的样子分派：
+  // 有批注条：按批注改 → 一章都没有：规划 → 还有没写完的章：连续写（页面做）→ 都写完了：说一句话
+  async function assign(base) {
+    if (busy.value || assigning.value) return;
+    const mine = epoch;
+    const notes = annotationsOf(where().scope);
+    if (notes.length) return applyNotes(base, notes);
+    assigning.value = true;
+    try {
+      const have = await api("GET", `${base}/chapters`);
+      if (mine !== epoch) return;
+      if (!have.length) return await planCard(base);
+      if (have.some((c) => c.status !== CHAPTER_STATUS.DONE)) return handlers.writeAll();
+      chat.add({ kind: "ai", text: LABELS.run.allDone });
+    } catch (e) {
+      if (mine === epoch) failed(errorText(e), () => assign(base));
+    } finally {
+      assigning.value = false;
+    }
+  }
+
   // ---- "交给 AI"三项 ----
   function walk(queue) {
     if (paused.value) return chat.add({ kind: "note", text: "有一次补完正在进行，先处理它" });
@@ -213,5 +328,5 @@ export function useFlowSession(chat, where, handlers) {
     return start(waitingIdea.value, text);
   }
 
-  return { busy, paused, waitingIdea, reset, open, fold, take, answer, walk, rest, self, sendIdea };
+  return { busy, assigning, paused, waitingIdea, reset, open, dropAskOffer, fold, take, answer, walk, rest, self, sendIdea, assign };
 }

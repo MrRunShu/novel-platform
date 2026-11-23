@@ -186,16 +186,16 @@ def test_bundle_prior_has_summaries_and_only_the_tail_of_the_last_chapter():
     assert "prior" not in _by_key(_sections(prior=[], tail=""))  # 第一章没有前文
 
 
-def test_bundle_last_chapter_gets_endpoint_and_person_outcomes_others_do_not():
+def test_bundle_last_chapter_end_state_is_the_endpoint_and_gets_person_outcomes():
     shifts = [
         {"name": "罗兰", "before": "天真", "after": "老练"},
         {"name": "村长", "before": "", "after": "败露"},
         {"name": "路人", "before": "旁观", "after": ""},
     ]
     middle = _by_key(_sections(is_last=False, all_shifts=shifts))
-    assert "endpoint" not in middle and "outcomes" not in middle
+    assert middle["end_state"] == "村长问几时离开" and "outcomes" not in middle
     last = _by_key(_sections(is_last=True, all_shifts=shifts))
-    assert last["endpoint"] == "卡的终点"
+    assert last["end_state"] == "卡的终点" and "endpoint" not in last  # 终点只存卡上一处，不再单列一段
     assert last["outcomes"] == "- 罗兰：老练\n- 村长：败露"  # 只要有结果的，不给"变化前"
 
 
@@ -232,7 +232,7 @@ WITHHELD = [
 
 def test_check_chapter_counts_words_and_reports_withheld_hits_by_keyword():
     text = "黑衣人没有出现，只提到了遗孤和血脉。"
-    check = check_chapter(None, text=text, bundle={"withheld": WITHHELD}, plan_end="", is_last=False)
+    check = check_chapter(None, text=text, bundle={"withheld": WITHHELD}, plan_end="")
     assert check == {
         "words": len(text),
         "withheld_hits": [
@@ -244,16 +244,31 @@ def test_check_chapter_counts_words_and_reports_withheld_hits_by_keyword():
     }
 
 
-def test_check_chapter_asks_the_model_only_for_the_last_chapter_and_only_when_switched_on():
+def test_check_chapter_asks_the_model_for_every_chapter_when_switched_on_and_there_is_a_planned_end():
     reply = '{"reached": false, "note": "还差一步"}'
-    for is_last, model, expected in [
-        (True, FakeChat(responses=[reply]), False),
-        (False, FakeChat(responses=[reply]), None),
-    ]:
-        check = check_chapter(model, text="正文", bundle={"withheld": []}, plan_end="终点", is_last=is_last)
-        assert check["reached"] is expected and len(model.calls) == (1 if is_last else 0)
-    off = check_chapter(None, text="正文", bundle={"withheld": []}, plan_end="终点", is_last=True)
+    check = check_chapter(FakeChat(responses=[reply]), text="正文", bundle={"withheld": []}, plan_end="停在门口")
+    assert check["reached"] is False and check["note"] == "还差一步"
+    reached = check_chapter(
+        FakeChat(responses=['{"reached": true, "note": "停在门口"}']),
+        text="正文",
+        bundle={"withheld": []},
+        plan_end="门口",
+    )
+    assert reached["reached"] is True
+
+
+def test_check_chapter_does_not_ask_when_switched_off_or_there_is_no_planned_end():
+    model = FakeChat(responses=['{"reached": true, "note": "x"}'])
+    off = check_chapter(None, text="正文", bundle={"withheld": []}, plan_end="终点")
     assert off["reached"] is None and off["note"] == ""
+    blank = check_chapter(model, text="正文", bundle={"withheld": []}, plan_end="  ")
+    assert blank["reached"] is None and not model.calls
+
+
+def test_check_chapter_model_failure_is_only_logged_and_leaves_the_rest_of_the_check():
+    model = FakeChat(responses=["不是 JSON"] * 5)
+    check = check_chapter(model, text="黑衣人来了", bundle={"withheld": WITHHELD}, plan_end="终点")
+    assert check["reached"] is None and check["note"] == "" and check["withheld_hits"][0]["name"] == "黑衣人"
 
 
 # ---- 提示词文件读取 ----
@@ -295,8 +310,6 @@ def _plan_chapters(**kw):
             {"label": "老陈（乙派）", "text": "一个老骗子。"},
             {"label": "罗兰", "text": ""},
         ],
-        "min_chapters": 2,
-        "max_chapters": 10,
     }
     return context.plan_chapters_input(**{**args, **kw})
 
@@ -307,10 +320,59 @@ def test_plan_chapters_input_follows_the_template_with_one_line_lists():
         "故事想法：卡纲：\n# 初见\n\n正文一\n\n作者的一句话想法：想写入山\n\n作者回答过的问题：\n- 问：功能？"
     )
     assert "这张卡所在卷的卷纲（只供你规划，不会给写章模型）：\n这一卷讲主角入山。" in text
-    assert "章数范围：2 到 10" in text
+    assert "章数范围" not in text  # 范围在系统提示词里
     assert "【设定名单】（名字：一句话说明）\n黑森林：位置：城外的林子。\n空设定：（未填写）" in text
-    assert "老陈（甲派）：一个老猎人。\n老陈（乙派）：一个老骗子。\n罗兰：（未填写）" in text  # 重名的人物已带派系名
-    assert text.endswith("上一张卡的终点（可为空）：\n用户指定的章数（可为空）：")
+    assert (  # 重名的人物已带派系名；没有状态、资源、线的写"（无）"
+        "老陈（甲派）：一个老猎人。；状态：（无）；资源：（无）；相关的线：（无）\n老陈（乙派）：一个老骗子。"
+    ) in text
+    assert (
+        "【线库里的线】（每条线：名字；作用；已有记录（编号，每条写种类：伏笔／进展／收束，和章、原文位置））\n（无）"
+        in text
+    )
+    assert text.endswith(
+        "用户指定要推进的线（可为空；每条写线名和动作：伏笔／进展／收束）：\n"
+        "上一张卡的终点（可为空）：\n"
+        "前面各张卡的故事概要（按顺序，每张一两句话加终点）：\n（无）\n"
+        "用户指定的章数（可为空）："
+    )
+
+
+def test_plan_chapters_input_carries_lines_people_resources_endpoint_and_earlier_cards():
+    text = _plan_chapters(
+        tone="压抑",
+        chosen_people=["罗兰"],
+        people=[
+            {
+                "label": "罗兰",
+                "text": "一个刚到城里的年轻主角。",
+                "states": [{"item": "立场", "value": "中立"}, {"item": "等级", "value": "序列九"}],
+                "resources": [{"name": "银币", "status": "持有"}],
+                "lines": ["红祭司"],
+            }
+        ],
+        library=[
+            {
+                "name": "红祭司",
+                "role": "查清仪式",
+                "records": [{"id": "rec1", "kind": "伏笔", "where": "第 1 卷第 2 张卡第 3 章", "text": "第二张高背椅"}],
+            },
+            {"name": "空线", "role": "", "records": []},
+        ],
+        to_advance=[{"name": "红祭司", "kind": "进展"}, {"name": "空线", "kind": "收束"}],
+        prev_end="他站在门前。",
+        earlier_cards=[{"title": "初见", "story": "罗兰进了城。", "endpoint": "罗兰站稳了脚。"}],
+    )
+    assert "这一卷的基调：压抑" in text and "作者指定这张卡对应的人物：罗兰" in text
+    assert (
+        "罗兰：一个刚到城里的年轻主角。；状态：立场：中立、等级：序列九；资源：银币［现在：持有］；相关的线：红祭司"
+        in text
+    )
+    assert (
+        "- 红祭司；作用：查清仪式；已有记录：\n  - 记录 rec1：伏笔，第 1 卷第 2 张卡第 3 章，原文「第二张高背椅」\n"
+        "- 空线；作用：（未填写）；已有记录：（无）"
+    ) in text
+    assert "：红祭司（进展）；空线（收束）\n上一张卡的终点（可为空）：他站在门前。\n" in text
+    assert "前面各张卡的故事概要（按顺序，每张一两句话加终点）：\n1. 初见：罗兰进了城。；终点：罗兰站稳了脚。\n" in text
 
 
 def test_plan_chapters_input_passes_the_chapter_count_only_when_given_and_skips_empty_parts():
@@ -321,7 +383,12 @@ def test_plan_chapters_input_passes_the_chapter_count_only_when_given_and_skips_
     assert "【设定名单】（名字：一句话说明）\n（没有）" in bare
 
 
-def test_the_planning_prompt_has_no_unfilled_placeholders():
+def test_the_planning_prompt_keeps_its_placeholders_and_the_rendered_one_has_none():
     from novel_platform.llm.client import load_prompt
+    from novel_platform.plan_card import _system_prompt
 
-    assert "{{" not in load_prompt("plan_chapters")
+    raw = load_prompt("plan_chapters")
+    assert "{{min_chapters}}" in raw and "{{max_chapters}}" in raw and "{{chapter_count}}" in raw
+    for count in (None, 5):
+        assert "{{" not in _system_prompt(count)
+    assert "章数在 2 到 20 之间" in _system_prompt(None) and "指定了章数 5，就按它" in _system_prompt(5)

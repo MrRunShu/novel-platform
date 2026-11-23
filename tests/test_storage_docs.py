@@ -152,6 +152,33 @@ def test_write_doc_roundtrip_overwrites_and_keeps_id(tmp_path, nid):
     assert named(tmp_path, nid, "总纲")["id"] == doc_id
 
 
+def test_updated_at_moves_only_when_the_content_really_changed(tmp_path, nid):
+    f = fid(tmp_path, nid)
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    doc_id = named(tmp_path, nid, "总纲")["id"]
+    docs.write_doc(tmp_path, nid, doc_id, "v1")
+
+    def stamps():
+        with db.session(tmp_path, nid) as s:
+            return (
+                s.get(Doc, doc_id).updated_at,
+                s.get(Faction, f).updated_at,
+                {p.name: p.updated_at for p in s.get(Faction, f).people},
+            )
+
+    before = stamps()
+    docs.write_doc(tmp_path, nid, doc_id, "v1")
+    docs.write_faction(tmp_path, nid, f, CANONICAL)
+    assert stamps() == before  # 原样重写：谁都不算改过
+    docs.write_doc(tmp_path, nid, doc_id, "v2")
+    assert stamps()[0] > before[0]
+    rewritten = CANONICAL.replace("没有标签", "多了一句描述")
+    assert rewritten != CANONICAL
+    docs.write_faction(tmp_path, nid, f, rewritten)
+    after = stamps()
+    assert after[2]["陈玄"] > before[2]["陈玄"] and after[2]["林风"] == before[2]["林风"]
+
+
 def test_write_doc_rejects_unknown_and_a_faction_id(tmp_path, nid):
     with pytest.raises(NotFound):
         docs.write_doc(tmp_path, nid, fake_id("zzzz"), "x")
@@ -593,3 +620,46 @@ def test_parse_ref_accepts_id_len_and_rejects_four_chars(tmp_path, nid):
         assert refs.parse_ref(f"{kind}:{fake_id('ab12')}").parts == (fake_id("ab12"),)
         with pytest.raises(InvalidInput):
             refs.parse_ref(f"{kind}:ab12")
+
+
+# ---- 固定的"未分配"派系 ----
+
+UN_CATS = {"总纲": "故事基础", docs.UNASSIGNED: "角色设计", "世界观": "世界设定"}
+
+
+def test_unassigned_is_registered_last_among_factions_and_has_no_intro(tmp_path, nid):
+    made = docs.create_faction(tmp_path, nid, "北境", UN_CATS)
+    docs.create_faction(tmp_path, nid, "南国", UN_CATS)
+    names = [d["name"] for d in docs.list_docs(tmp_path, nid, UN_CATS) if d["kind"] == docs.FACTION]
+    assert names == ["北境", "南国", docs.UNASSIGNED]  # 作者新建的在前，未分配固定最后
+    un = docs.find_by_name(tmp_path, nid, docs.UNASSIGNED, UN_CATS)
+    docs.write_faction(tmp_path, nid, un["id"], "## 罗兰\n标签：主角\n\n商人")  # 只有人物小节：允许
+    docs.write_faction(tmp_path, nid, made["id"], "介绍一段")  # 别的派系照常能写介绍
+
+
+def test_unassigned_cannot_get_an_intro_be_deleted_or_duplicated(tmp_path, nid):
+    un = docs.find_by_name(tmp_path, nid, docs.UNASSIGNED, UN_CATS) or docs.create_faction(
+        tmp_path, nid, docs.UNASSIGNED, UN_CATS
+    )
+    with pytest.raises(InvalidInput):
+        docs.write_faction(tmp_path, nid, un["id"], "介绍\n\n## 罗兰\n标签：主角\n\n商人")
+    with pytest.raises(InvalidInput):  # 只改介绍的路径也走同一处校验
+        docs.write_faction(tmp_path, nid, un["id"], docs.faction_text_with_intro(tmp_path, nid, un["id"], "x"))
+    with pytest.raises(InvalidInput):
+        docs.delete_object(tmp_path, nid, docs.FACTION, un["id"])
+    with pytest.raises(InvalidInput):
+        docs.create_faction(tmp_path, nid, docs.UNASSIGNED, UN_CATS)  # 其他派系不得叫这个名字
+
+
+def test_old_book_keeps_its_factions_and_gains_an_empty_unassigned(tmp_path, nid):
+    old = {"总纲": "故事基础", "主角派系": "角色设计", "敌对派系": "角色设计"}
+    first = docs.find_by_name(tmp_path, nid, "主角派系", old)  # 老书：指导文件登记的旧派系已经在库里
+    docs.write_faction(tmp_path, nid, first["id"], "主角这边\n\n## 罗兰\n标签：主角\n\n商人")
+    got = {
+        d["name"]: d
+        for d in docs.list_docs(tmp_path, nid, {**old, docs.UNASSIGNED: "角色设计"})
+        if d["kind"] == docs.FACTION
+    }
+    assert list(got) == ["主角派系", "敌对派系", docs.UNASSIGNED]
+    assert [p["name"] for p in got["主角派系"]["people"]] == ["罗兰"] and got["主角派系"]["text"].startswith("主角这边")
+    assert got[docs.UNASSIGNED]["people"] == [] and got[docs.UNASSIGNED]["text"] == ""

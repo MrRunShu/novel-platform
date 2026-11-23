@@ -8,6 +8,7 @@ ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 int
 同一轮里和它并列的其它工具（比如 edit_content）是各自独立的任务，已经完成的不会在恢复时重跑（langgraph v2）。
 """
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,11 +22,17 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.flow import discussion
 from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.llm.parsing import Card
-from novel_platform.storage import changes, docs, ids, plan, refs
+from novel_platform.llm import context
+from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, plan, refs, resources
 from novel_platform.storage.files import file_lock
 
 _RESPONSE = "content_and_artifact"
 _MUST_EXIST = ("card", "chapter")  # 这两种 write_ref 会凭空新建；新建要走 create_node 或写章
+START_WRITING_HINT = (
+    "下一步：规划好的章表已经出现在当前页面上，聊天里也出现了一张建议卡，列着每章一行和终点；"
+    "让作者看一眼，没问题就点建议卡上的“采纳”，不满意可以点“拒绝”（拒绝会还原成规划前的样子）。"
+    "想细改章表时才需要进聚焦模式（卡纲右上角），这只是可选项。"
+)
 _DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
 
 
@@ -40,6 +47,13 @@ class ChatToolContext:
     )
     pending_question: Callable[[], Optional[dict]] = lambda: None  # 此刻停着的问题卡
     reply_flow: Callable[[dict], dict] = lambda reply: {}  # 向流程提交回复，返回流程的下一步
+    plan_card: Optional[Callable[[str], dict]] = (
+        None  # 卡页才有：给这张卡规划章表（参数是作者的意见原话，可为空串），返回 {chapters, summary}
+    )
+    abilities: bool = False  # 世界观页才有：读、提议修改能力与规则
+    directions: Optional[Callable[[], dict]] = (
+        None  # 整卷页、卡页才有：让 AI 给这一卷的卷纲／这张卡提三个方向，返回 {directions}
+    )
 
 
 def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
@@ -264,6 +278,91 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return f"不认识的补完站：{step!r}；可用：{', '.join(sorted(ctx.step_ids))}", []
         return "已带作者去补世界观。", [_event("open_world", step=step)]
 
+    @tool(response_format=_RESPONSE)
+    def plan_card_chapters(opinion: str = ""):
+        """让 AI 按卡纲给当前这张故事卡规划章表（每章的功能、章末情形，以及终点、人物状态变化）并存下。
+        作者要求"重新规划""拆章""规划章节"时用它；只改卡纲文字不会改章表。卡上有写好或写到一半的章时会被拒绝，如实告诉作者。
+        opinion：作者对这次规划提的意见，传作者的原话，原样传入，不要改写、不要自己扩写；作者没提意见就不传。"""
+        try:
+            done = ctx.plan_card(opinion)
+        except (InvalidInput, NotFound) as exc:
+            return failed("没规划成", exc)
+        return (
+            f"已规划：{done['summary']}。{START_WRITING_HINT}请把这句话转述给作者。",
+            [_event("planned", chapters=done["chapters"])],
+        )
+
+    @tool(response_format=_RESPONSE)
+    def propose_directions():
+        """让 AI 给当前页面的对象提三个方向：整卷页给这一卷的卷纲提，故事卡页给当前这张还没有章的卡提。
+        作者说"帮我想想这一卷怎么写""提几个方向""不知道写什么"时用它。它只提方向，不会改卷纲或卡；
+        聊天里会出现三张方向卡，作者点"选这个"之后 AI 才往下写，写好的结果还要作者点"采纳"才生效。"""
+        try:
+            ctx.directions()
+        except (InvalidInput, NotFound) as exc:
+            return failed("没提成", exc)
+        return (
+            "已提出三个方向：聊天里出现了三张方向卡，作者点“选这个”后才会往下规划。请告诉作者方向已经列出来了、请他选；不要替他选，也不要说已经改了。",
+            [_event("directions")],
+        )
+
+    @tool(response_format=_RESPONSE)
+    def read_line(line: str):
+        """读一条线：它的作用（这条线最终要到哪里）和全部已确认的记录（伏笔、进展、收束，带原文）。line 是线目录里括号内的 ref（line:线id）。
+        只能读已确认的线；作者问某条线的来龙去脉时才读，不要一上来全读。"""
+        try:
+            parsed = refs.parse_ref(line)
+            if parsed.kind != refs.LINE:
+                raise InvalidInput(f"需要线的 ref（line:线id）：{line!r}")
+            if lines.read_line(root, novel_id, parsed.parts[0])["state"] != "":
+                raise NotFound("找不到这条线")  # 待确认的线是 AI 自己提的，作者还没认
+            return refs.read_ref(root, novel_id, line, categories), []
+        except (InvalidInput, NotFound) as exc:
+            return failed(f"读不了 {line}", exc)
+
+    @tool(response_format=_RESPONSE)
+    def read_person_sheet(person: str):
+        """读一个人物的人物页：现在的各项状态（等级、身份、立场……，带旧值）、资源（带当前状态和每次变化）、相关的线。
+        person 是人物目录里括号内的 ref（person:人物id）。待确认的资源和变化不给。"""
+        try:
+            parsed = refs.parse_ref(person)
+            if parsed.kind != docs.PERSON:
+                raise InvalidInput(f"需要人物的 ref（person:人物id）：{person!r}")
+            name = docs.get_person(root, novel_id, parsed.parts[0])["name"]
+            sheet = resources.read_person_sheet(root, novel_id, parsed.parts[0])
+        except (InvalidInput, NotFound) as exc:
+            return failed(f"读不了 {person}", exc)
+        return context.person_sheet_text(name, sheet), []
+
+    @tool(response_format=_RESPONSE)
+    def read_abilities():
+        """读这本书的能力与规则：概述全文，加带 id 的整份结构（规则、力量体系、层、条目）。提议修改前先读它，patch 里的 id 照这里原样写。"""
+        try:
+            overview = ability_proposal.overview_doc(root, novel_id, categories)["text"]
+            doc = abilities.with_ids(root, novel_id)
+        except (InvalidInput, NotFound) as exc:
+            return failed("读不了能力与规则", exc)
+        body = json.dumps(doc, ensure_ascii=False, indent=1)
+        return "概述：\n" + (overview or "（还没写）") + "\n\n结构：\n" + body, []
+
+    @tool(response_format=_RESPONSE)
+    def propose_abilities(summary: str, ops: list[dict] | None = None, overview: str | None = None):
+        """对能力与规则提出修改，存成待确认修改：不会直接改，作者在聊天卡上点“采纳”才落库。summary 一句话说清想改什么。
+        ops 是按顺序执行的操作：{"op":"add","parent":…,"kind":…,"data":{…}}、{"op":"set","id":…,"fields":{…}}、{"op":"remove","id":…}。
+        overview 是新的概述全文（要改概述才给）。格式见系统提示词。新提议会盖掉还没处理的旧提议。"""
+        try:
+            done = ability_proposal.propose(
+                root, novel_id, summary, {"ops": ops or [], "overview": overview}, categories
+            )
+        except (InvalidInput, NotFound) as exc:
+            return failed("没提成", exc)
+        return (
+            (
+                "已提出：聊天里出现了一张“✦ AI 建议”卡，能力与规则页顶部也有，作者点“采纳”才会改。请告诉作者你提了什么，等他决定；不要说已经改了。"
+            ),
+            [_event("proposed", points=done["points"])],
+        )
+
     answered = []  # 这一轮已经替作者答过：流程已往下走，再答一次会答到下一张卡上
 
     @tool(response_format=_RESPONSE)
@@ -293,5 +392,20 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         answered.append(True)
         return _flow_outcome(result), [_event("flow", result=result)]
 
-    tools = [read_content, edit_content, create_node, ask_user, start_write_chapter, start_worldbuild]
+    tools = [
+        read_content,
+        read_line,
+        read_person_sheet,
+        edit_content,
+        create_node,
+        ask_user,
+        start_write_chapter,
+        start_worldbuild,
+    ]
+    if ctx.plan_card is not None:
+        tools.append(plan_card_chapters)
+    if ctx.abilities:
+        tools += [read_abilities, propose_abilities]
+    if ctx.directions is not None:
+        tools.append(propose_directions)
     return [*tools, answer_pending_question] if ctx.question is not None else tools

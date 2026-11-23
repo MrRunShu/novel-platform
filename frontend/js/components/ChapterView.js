@@ -20,8 +20,12 @@ export default {
     editable: Boolean,
     raw: { type: String, default: "" },
     save: { type: Function, required: true },
+    marks: { type: Array, default: () => [] }, // 线的标记（写作中不传），见 ChapterBody
+    staleMarks: { type: Number, default: 0 },
+    onRange: { type: Function, default: null },
+    goLine: { type: Function, default: null },
     quote: { type: Object, required: true },
-    broken: { type: Object, default: null }, // 写到一半停了：{words, canWrite}；canWrite 假（卡已完成）时不给按钮
+    broken: { type: Object, default: null }, // 写到一半停了：{words}
     busy: Boolean, // 另一次写章正在进行：接着写、重写都不能点
   },
   emits: ["jump", "continue", "rewrite", "editing"],
@@ -38,14 +42,14 @@ export default {
       <BasisBar :items="basis" :target="target" @jump="$emit('jump', $event)" />
 
       <PrepareSteps v-if="steps" :steps="steps.list" :index="steps.index" />
-      <ChapterBody v-else :paragraphs="paragraphs" :paper="paper" :live="live" :editable="editable" :raw="raw" :save="save" :quote="quote" @editing="$emit('editing', $event)" />
+      <ChapterBody v-else :paragraphs="paragraphs" :paper="paper" :live="live" :editable="editable" :raw="raw" :save="save" :marks="marks" :stale-marks="staleMarks" :on-range="onRange" :go-line="goLine" :quote="quote" @editing="$emit('editing', $event)" />
 
       <div v-if="broken" class="broken">
         <div class="broken__text">
           <span class="broken__title">写到一半停了</span>
           <span class="broken__sub">已经写出的 {{ broken.words }} 字都保存着，没有丢。</span>
         </div>
-        <span v-if="broken.canWrite" class="broken__actions">
+        <span class="broken__actions">
           <button type="button" class="soft-btn soft-btn--bold" :disabled="busy" @click="$emit('rewrite')">重新写这一章</button>
           <button type="button" class="btn" :disabled="busy" @click="$emit('continue')">从这里接着写</button>
         </span>

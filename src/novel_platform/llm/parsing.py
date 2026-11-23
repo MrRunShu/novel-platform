@@ -24,8 +24,11 @@ from pydantic import (
 )
 
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.storage import cardplan, docs, plan
+from novel_platform.storage import cardplan, docs, plan, units
+from novel_platform.storage.models import LINE_KINDS
+from novel_platform.storage.outline_plan import DIRECTION_COUNT
 from novel_platform.storage.plan import POSITIONS
+from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
 
 
 def extract_json(text: str) -> dict:
@@ -79,7 +82,7 @@ class Question(BaseModel):
     id: NonEmptyStr
     header: Annotated[NonEmptyStr, Field(max_length=12)]
     question: NonEmptyStr
-    options: Annotated[list[Option], Field(max_length=4)] = []
+    options: Annotated[list[Option], Field(max_length=5)] = []  # 卷纲的框架题要五项：推荐加四个备选
     multi: StrictBool
 
 
@@ -177,12 +180,29 @@ class Guide(BaseModel):
 
 
 def describe_errors(exc: ValidationError) -> str:
-    """把 pydantic 的错误整理成一行中文说明：位置：原因；位置：原因。"""
+    """把 pydantic 的错误整理成一行中文说明：位置：原因；位置：原因。校验函数抛的 ValueError，pydantic 会在前面加
+    英文的 "Value error, "，作者看到的是中文原因，去掉它。"""
     parts = []
     for err in exc.errors():
-        loc = ".".join(str(p) for p in err["loc"])
-        parts.append(f"{loc}：{err['msg']}" if loc else err["msg"])
+        loc = ".".join(_FIELD_LABELS.get(p, str(p)) if isinstance(p, str) else str(p) for p in err["loc"])
+        # 校验函数抛的 ValueError 已经是中文原因；pydantic 自带的类型、长度错误是英文，按类型换成中文
+        msg = err["msg"].removeprefix("Value error, ") if err["type"] == "value_error" else _type_reason(err["type"])
+        parts.append(f"{loc}：{msg}" if loc else msg)
     return "；".join(parts)
+
+
+# 模型回复里常见字段的中文叫法；没列的原样显示
+_FIELD_LABELS = {"directions": "方向列表", "title": "标题", "desc": "说明"}
+
+
+def _type_reason(err_type: str) -> str:
+    if err_type == "missing":
+        return "模型没有给出这一项"
+    if err_type.endswith("_too_short") or err_type == "too_short":
+        return "太短或是空的"
+    if err_type.endswith("_too_long") or err_type == "too_long":
+        return "太长"
+    return "格式不对"
 
 
 def _validate(model, data, what: str, context: dict | None = None):
@@ -270,6 +290,30 @@ def parse_docs(reply: str, names: list[str], taken_names: Optional[set[str]] = N
     return {name: sections[name] for name in [*names, *new_names]}
 
 
+def split_extras(reply: str, reserved) -> tuple[str, dict[str, str]]:
+    """从起草回复里切出保留标签（单独成行的【结构建议】之类）各自的内容，返回 (剩下的回复, {标签: 内容})。
+    一块从标签行到下一个单独成行的【…】（或结尾）；同名只认第一块，重复的块直接丢掉。保留标签不能被当成文件名，所以先于 parse_docs 切走。"""
+    matches = list(_DOC_TAG.finditer(reply))
+    extras: dict[str, str] = {}
+    kept, cursor = [], 0
+    for i, match in enumerate(matches):
+        name = match.group(1).strip()
+        if name not in reserved:
+            continue
+        stop = matches[i + 1].start() if i + 1 < len(matches) else len(reply)
+        kept.append(reply[cursor : match.start()])
+        cursor = stop
+        extras.setdefault(name, reply[match.end() : stop].strip())
+    kept.append(reply[cursor:])
+    return "".join(kept), extras
+
+
+def parse_draft(reply: str, names: list[str], taken_names: Optional[set[str]] = None, reserved=()) -> dict:
+    """世界观起草回复 -> {"docs": parse_docs 的结果, "extras": {保留标签: 内容}}；extras 只切出来，怎么用由写盘处决定。"""
+    rest, extras = split_extras(reply, reserved)
+    return {"docs": parse_docs(rest, names, taken_names), "extras": extras}
+
+
 def parse_guide(text: str) -> dict:
     """校验指导文件（世界观补完的步骤和文件清单），不合格抛 InvalidInput；缺省的 max_rounds 补成 2。"""
     try:
@@ -337,13 +381,48 @@ def parse_outline(reply: str) -> dict:
     return {"body": body}
 
 
+OUTLINE_FIRST_SECTION = "这一卷讲什么"  # 卷纲必须的第一节，提示词 plan_outline_draft.md 里写的同名
+
+
+def parse_outline_proposal(reply: str) -> dict:
+    """独立规划出的卷纲草稿 {"body"}：比问答流程里的 parse_outline 多查一条——要有"这一卷讲什么"一节，
+    聊天里的建议卡和卷纲预览都靠它；没有当格式错误，让模型重写。"""
+    outline = parse_outline(reply)
+    if not plan.section_text(outline["body"], OUTLINE_FIRST_SECTION):
+        raise AgentOutputError(f"卷纲缺少“{OUTLINE_FIRST_SECTION}”一节或这一节是空的")
+    return outline
+
+
+class Direction(BaseModel):
+    title: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
+    desc: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class Directions(BaseModel):
+    directions: list[Direction]
+
+    @field_validator("directions")
+    @classmethod
+    def _check_count(cls, items: list[Direction]) -> list[Direction]:
+        if len(items) != DIRECTION_COUNT:
+            raise ValueError(f"要恰好 {DIRECTION_COUNT} 个方向，收到 {len(items)} 个")
+        if len({d.title.casefold() for d in items}) != len(items):
+            raise ValueError("方向的标题之间不能重复")
+        return items
+
+
+def parse_directions(reply: str) -> list[dict]:
+    """三个方向：{"directions": [{"title", "desc"} × 3]} -> [{title, desc}]。不合格抛 AgentOutputError。"""
+    return [d.model_dump() for d in _validate(Directions, extract_json(reply), "方向").directions]
+
+
 class ChapterCheck(BaseModel):
     reached: StrictBool
     note: StrictStr = ""
 
 
 def parse_check(reply: str) -> dict:
-    """最后一章的检查结果：{"reached", "note"}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
+    """一章写完后的章末检查结果：{"reached", "note"}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
     result = _validate(ChapterCheck, extract_json(reply), "章检查结果")
     return {"reached": result.reached, "note": result.note.strip()}
 
@@ -389,18 +468,57 @@ class _PersonShift(BaseModel):
     chapter: StrictInt = Field(alias="发生在章")
 
 
-class _Turning(BaseModel):
-    content: _NeedText = Field(alias="内容")
-    chapter: StrictInt = Field(alias="所在章")
-    tag: str | None = Field("", alias="属性")
+class _LineUse(BaseModel):
+    """单元或章里涉及的一条线。种类、线名是否合格在 CardPlan._cross_checks 里一起查。"""
+
+    name: NonEmptyStr = Field(alias="线")
+    kind: StrictStr = Field(alias="种类")
+    note: _Text = Field("", alias="说明")
+
+
+class _PlannedUnit(BaseModel):
+    number: StrictInt = Field(alias="单元")
+    name: _Text = Field("", alias="名称")
+    phase: str | None = Field(None, alias="起承转合")
+    functions: list[StrictStr] = Field(alias="功能")
+    secondary: list[StrictStr] = Field(default_factory=list, alias="次要目标")
+    lines: list[_LineUse] = Field(default_factory=list, alias="线")
 
 
 class _PlannedChapter(BaseModel):
     number: StrictInt = Field(alias="章号")
-    task: _NeedText = Field(alias="任务")
+    unit: StrictInt = Field(alias="单元")
+    task: _NeedText = Field(alias="功能")
     end_state: _Text = Field(alias="章末情形")
     needs: list[_Need] = Field(default_factory=list, alias="需要的设定")
     withheld: list[_Withheld] = Field(default_factory=list, alias="不发的东西")
+    lines: list[_LineUse] = Field(default_factory=list, alias="线")
+
+
+_STATUS_SUFFIX = re.compile(r"(?:[（(［\[][^）)］\]]*[）)］\]]\s*)+$")
+
+
+class _ResourceChange(BaseModel):
+    person: NonEmptyStr = Field(alias="人物")
+    resource: NonEmptyStr = Field(alias="资源")
+    kind: StrictStr = Field(alias="变化")
+    chapter: StrictInt = Field(alias="发生在章")
+    note: _Text = Field("", alias="说明")
+
+    @field_validator("resource")
+    @classmethod
+    def _strip_status_suffix(cls, value: str, info: ValidationInfo) -> str:
+        """名单里资源写成"名字［现在：持有］"，模型有时把括号里的状态也抄成名字。比对和落库前统一剥掉末尾的"（…）""［…］"；
+        真实资源名可能自带括号（"怀表（旧）"），所以人物已有的名字先精确匹配，不中才剥。"""
+        known = ((info.context or {}).get("names", {}).get("资源", {})).get(info.data.get("person"), ())
+        if value in known:
+            return value
+        return _STATUS_SUFFIX.sub("", value).strip() or value
+
+
+class _NewLine(BaseModel):
+    name: NonEmptyStr = Field(alias="名称")
+    role: _Text = Field("", alias="作用")
 
 
 def _find_need(names: dict, need: _Need) -> str | None:
@@ -409,26 +527,73 @@ def _find_need(names: dict, need: _Need) -> str | None:
     return next((names[k][need.name] for k in order if need.name in names[k]), None)
 
 
+def _resource_problems(changes: list[_ResourceChange], names: dict, count: int) -> list[str]:
+    """资源变化的校验（附录 1.4 第 7 条）：按章顺序走一遍，"使用""消耗""变化"的资源必须是人物已有的，或这张卡前面刚"获得"
+    且还没"消耗"的。names["资源"] 是 {人物名: [已有资源名]}。"""
+    problems, usable = [], {}
+    for r in sorted(changes, key=lambda r: r.chapter):  # 稳定排序：同一章里按模型写的先后
+        if r.person not in names["人物"]:
+            problems.append(f"资源变化里的人物「{r.person}」不在人物名单里")
+            continue
+        if r.kind not in RESOURCE_KINDS:
+            problems.append(f"资源变化「{r.resource}」的种类只能是 {'、'.join(RESOURCE_KINDS)}：{r.kind!r}")
+            continue
+        if not 1 <= r.chapter <= count:
+            problems.append(f"资源变化「{r.resource}」发生在第 {r.chapter} 章，这一章不存在")
+            continue
+        have = usable.setdefault(r.person, set(names.get("资源", {}).get(r.person, ())))
+        if r.kind == RESOURCE_KINDS[0]:
+            have.add(r.resource)
+        elif r.resource not in have:
+            problems.append(
+                f"第 {r.chapter} 章{r.person}「{r.kind}」的资源「{r.resource}」不是他已有的，也不是这张卡前面刚获得的"
+            )
+        elif r.kind == RESOURCE_KINDS[2]:
+            have.discard(r.resource)
+    return problems
+
+
 class CardPlan(BaseModel):
+    story: _Text = Field("", alias="故事")
     endpoint: _Text = Field("", alias="终点")
     person_shifts: list[_PersonShift] = Field(default_factory=list, alias="人物状态变化")
-    turnings: list[_Turning] = Field(default_factory=list, alias="转折点")
+    units: list[_PlannedUnit] = Field(alias="单元表")
     chapters: list[_PlannedChapter] = Field(alias="章表")
+    resource_changes: list[_ResourceChange] = Field(default_factory=list, alias="资源变化")
+    new_lines: list[_NewLine] = Field(default_factory=list, alias="新线候选")
     questions: list[StrictStr] = Field(default_factory=list, alias="缺信息的问题")
 
     @model_validator(mode="after")
     def _cross_checks(self, info: ValidationInfo):
-        """提示词里约定的几条规则；所有问题一起报，重问时模型能一次改全。"""
+        """附录一 1.4 的校验，所有问题一起报，重问时模型能一次改全。names 是 {"设定": {名字: ref}, "人物": {...},
+        "线": {已确认的线名: id}, "资源": {人物名: [已有资源名]}}，后两项没给就当线库、资源都是空的。"""
         names = info.context["names"]
         count, problems = len(self.chapters), []
+        # 1 章数与章号
         try:
             plan.check_chapter_count(count)
         except InvalidInput as exc:
             problems.append(f"{exc}（现在是 {count} 章）")
         if [c.number for c in self.chapters] != list(range(1, count + 1)):
             problems.append("章号要从 1 开始连续编号")
+        # 2 末章章末
         if self.chapters and not self.chapters[-1].end_state:
             problems.append("最后一章的章末情形不能是空的")
+        # 3 单元
+        if [u.number for u in self.units] != list(range(1, len(self.units) + 1)):
+            problems.append("单元号要从 1 开始连续编号")
+        used = {c.unit for c in self.chapters}
+        for c in self.chapters:
+            if c.unit not in {u.number for u in self.units}:
+                problems.append(f"第 {c.number} 章属于第 {c.unit} 个单元，单元表里没有这个单元")
+        for u in self.units:
+            if u.number not in used:
+                problems.append(f"第 {u.number} 个单元下没有一章，每个单元至少含一章")
+            if not any(f.strip() for f in u.functions):
+                problems.append(f"第 {u.number} 个单元的功能不能是空的")
+            if u.phase and u.phase not in units.PHASES[1:]:
+                problems.append(f"第 {u.number} 个单元的起承转合只能是 {'、'.join(units.PHASES[1:])}：{u.phase!r}")
+        # 4、5 需要的设定、不发的东西
         for c in self.chapters:
             for need in c.needs:
                 if _find_need(names, need) is None:
@@ -439,15 +604,25 @@ class CardPlan(BaseModel):
                 kept = [k.strip() for k in item.keywords if k.strip()]
                 if item.kind == "情节" and not _PLOT_KEYWORDS[0] <= len(kept) <= _PLOT_KEYWORDS[1]:
                     problems.append(f"第 {c.number} 章不发的情节「{item.name}」要 1 到 3 个关键词")
-        seen = set()
-        for t in self.turnings:
-            if not 1 <= t.chapter <= count:
-                problems.append(f"转折点「{t.content}」所在的第 {t.chapter} 章不存在")
-            elif t.chapter in seen:
-                problems.append(f"第 {t.chapter} 章有不止一个转折点，一章最多一个")
-            seen.add(t.chapter)
-            if (t.tag or "") not in cardplan.TAGS:
-                problems.append(f"转折点的属性只能是空或「{cardplan.TAGS[1]}」：{t.tag!r}")
+        # 6 线
+        confirmed = names.get("线", {})
+        candidates = {n.name for n in self.new_lines}
+        for where, uses in [(f"第 {u.number} 个单元", u.lines) for u in self.units] + [
+            (f"第 {c.number} 章", c.lines) for c in self.chapters
+        ]:
+            for use in uses:
+                if use.kind not in LINE_KINDS:
+                    problems.append(f"{where}的线「{use.name}」种类只能是 {'、'.join(LINE_KINDS)}：{use.kind!r}")
+                if use.name not in confirmed and use.name not in candidates:
+                    problems.append(f"{where}的线「{use.name}」既不在线库里，也不在新线候选里")
+        for n in self.new_lines:
+            if n.name in confirmed:
+                problems.append(f"新线候选「{n.name}」和线库里已有的线重名")
+            if not n.role:
+                problems.append(f"新线候选「{n.name}」的作用不能是空的")
+        # 7 资源变化
+        problems += _resource_problems(self.resource_changes, names, count)
+        # 8 人物状态变化
         for s in self.person_shifts:
             if s.person not in names["人物"]:
                 problems.append(f"人物状态变化里的人物「{s.person}」不在人物名单里")
@@ -458,33 +633,67 @@ class CardPlan(BaseModel):
         return self
 
     def to_plan(self, names: dict) -> dict:
-        """校验过的规划 -> cardplan.replace_plan 要的形状：名字都已对成 ref / person_id，写盘时不再解析。
-        "故事"一栏不进库（卡纲正文里已有），所以不在这里；缺信息的问题单独带出来。"""
+        """校验过的规划 -> cardplan.replace_plan 要的形状：人物、设定已对成 ref / person_id；线仍按名字写
+        （新线候选落库前没有 id，由 replace_plan 一处对成 id）。"故事"带出去，重新规划时用它更新卡纲的"故事介绍"；缺信息的问题单独带出来。"""
+
+        def uses(items: list[_LineUse]) -> list[dict]:
+            return [{"name": i.name, "kind": i.kind, "note": i.note} for i in items]
+
         chapters = [
             {
                 "task": c.task,
                 "end_state": c.end_state,
                 "needs": list(dict.fromkeys(_find_need(names, n) for n in c.needs)),
                 "withheld": [_withheld_item(w) for w in c.withheld],
+                "unit": c.unit,
+                "lines": uses(c.lines),
             }
             for c in self.chapters
         ]
-        plots = [
-            {"kind": cardplan.PLOT, "chapter_no": t.chapter, "content": t.content, "tag": t.tag or ""}
-            for t in self.turnings
-        ]
-        people = [
+        unit_specs = [
             {
-                "kind": cardplan.PERSON,
-                "chapter_no": s.chapter,
-                "person_id": names["人物"][s.person].partition(":")[2],
-                "before": s.before,
-                "after": s.after,
+                "name": u.name,
+                "phase": u.phase or "",
+                "functions": [f.strip() for f in u.functions if f.strip()],
+                "secondary": [t.strip() for t in u.secondary if t.strip()],
+                "lines": uses(u.lines),
             }
-            for s in self.person_shifts
+            for u in self.units
         ]
-        shifts = sorted(plots + people, key=lambda s: s["chapter_no"])
-        return {"endpoint": self.endpoint, "chapters": chapters, "shifts": shifts, "questions": self.questions}
+        shifts = sorted(
+            (
+                {
+                    "kind": cardplan.PERSON,
+                    "chapter_no": s.chapter,
+                    "person_id": names["人物"][s.person].partition(":")[2],
+                    "before": s.before,
+                    "after": s.after,
+                }
+                for s in self.person_shifts
+            ),
+            key=lambda s: s["chapter_no"],
+        )
+        planned = [
+            {
+                "person_id": names["人物"][r.person].partition(":")[2],
+                "resource": r.resource,
+                "kind": r.kind,
+                "chapter_no": r.chapter,
+                "note": r.note,
+            }
+            for r in sorted(self.resource_changes, key=lambda r: r.chapter)
+        ]
+        new_lines = list({n.name: {"name": n.name, "role": n.role} for n in self.new_lines}.values())
+        return {
+            "story": self.story,
+            "endpoint": self.endpoint,
+            "chapters": chapters,
+            "shifts": shifts,
+            "units": unit_specs,
+            "planned_resources": planned,
+            "new_lines": new_lines,
+            "questions": self.questions,
+        }
 
 
 def _withheld_item(item: _Withheld) -> dict:
@@ -494,8 +703,116 @@ def _withheld_item(item: _Withheld) -> dict:
 
 
 def parse_card_plan(reply: str, names: dict) -> dict:
-    """规划回复 -> {endpoint, chapters, shifts, questions}，前三项就是 cardplan.replace_plan 的入参，名字已对成 id。
-    names 是 {"设定": {名字: ref}, "人物": {名字: ref}}（重名的人物键是"名字（派系名）"）。
-    不合格（章数、名字不在名单、关键词个数、转折点、状态变化……）抛 AgentOutputError，原因写全。"""
+    """规划回复 -> {endpoint, chapters, shifts, units, planned_resources, new_lines, questions}，
+    交给 cardplan.replace_plan；人物、设定已对成 id，线按名字。
+    names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}}
+    （重名的人物键是"名字（派系名）"；"线"和"资源"可缺）。
+    不合格（附录一 1.4 的任何一条）抛 AgentOutputError，原因写全。"""
     result = _validate(CardPlan, extract_json(reply), "规划回复", context={"names": names})
     return result.to_plan(names)
+
+
+# ---- 按批注改计划 ----
+
+
+class _Change(BaseModel):
+    target: StrictStr
+    field: StrictStr
+    value: StrictStr
+
+
+class AnnotationReply(BaseModel):
+    changes: list[_Change] = Field(min_length=1)
+    reply: NonEmptyStr
+
+    @model_validator(mode="after")
+    def _within_whitelist(self, info: ValidationInfo):
+        """每一处修改都必须是 planview.editable_cells 允许的格子，字数不超上限，同一格不改两次；问题一起报，重问时能一次改全。"""
+        cells, problems, seen = info.context["cells"], [], set()
+        for c in self.changes:
+            limit = cells.get((c.target, c.field))
+            if limit is None:
+                problems.append(f"「{c.target} / {c.field}」不是可改的格子，只能改标了「可改」的格子")
+            elif len(c.value.strip()) > limit:
+                problems.append(f"「{c.target} / {c.field}」最长 {limit} 字")
+            if (c.target, c.field) in seen:
+                problems.append(f"「{c.target} / {c.field}」改了不止一次")
+            seen.add((c.target, c.field))
+        if problems:
+            raise ValueError("；".join(problems))
+        return self
+
+
+def parse_annotation(reply: str, cells: dict) -> dict:
+    """按批注改的回复 -> {changes: [{target, field, value}], reply}。cells 是 planview.editable_cells；
+    改了白名单外的格子、字数超限、没有任何修改都抛 AgentOutputError，原因写全。"""
+    result = _validate(AnnotationReply, extract_json(reply), "按批注改的回复", context={"cells": cells})
+    return {
+        "changes": [{"target": c.target, "field": c.field, "value": c.value.strip()} for c in result.changes],
+        "reply": result.reply,
+    }
+
+
+# ---- 写完后更新：线上的记录、资源变化、新线候选（prompts/line_update.md） ----
+
+
+class _RecordCandidate(BaseModel):
+    line: NonEmptyStr = Field(alias="线")
+    kind: StrictStr = Field(alias="种类")
+    text: NonEmptyStr = Field(alias="原文")
+    note: _Text = Field("", alias="说明")
+
+
+class _UpdateResource(_ResourceChange):
+    """和规划同一份资源规则（_resource_problems）；写完后更新只说这一章，所以章固定为 1。"""
+
+    chapter: StrictInt = Field(1, alias="发生在章")
+    result: _Text = Field("", alias="结果")
+
+
+class LineUpdate(BaseModel):
+    records: list[_RecordCandidate] = Field(default_factory=list, alias="线记录")
+    resource_changes: list[_UpdateResource] = Field(default_factory=list, alias="资源变化")
+    new_lines: list[_NewLine] = Field(default_factory=list, alias="新线候选")
+
+    @model_validator(mode="after")
+    def _cross_checks(self, info: ValidationInfo):
+        """body 是本章正文；names 是 {"人物": {名字: ref}, "资源": {人物名: [已有资源名]}, "线": {已确认的线名: id}，
+        可选 "待批线": {本卡规划时建、仍待确认的线名: id}}。所有问题一起报。"""
+        body, names, problems = info.context["body"], info.context["names"], []
+        candidates = {n.name for n in self.new_lines}
+        for n in self.new_lines:
+            if n.name in names["线"]:
+                problems.append(f"新线候选「{n.name}」和线库里已有的线重名")
+            if not n.role:
+                problems.append(f"新线候选「{n.name}」的作用不能是空的")
+        used = {r.line for r in self.records}
+        for n in self.new_lines:
+            if n.name not in used:
+                problems.append(f"新线候选「{n.name}」没有对应的记录：新线要从一条记录（通常是伏笔）开始")
+        for r in self.records:
+            if r.text not in body:
+                problems.append(f"记录的原文必须是正文里的原句，正文里找不到：「{r.text[:30]}」")
+            if r.kind not in LINE_KINDS:
+                problems.append(f"线「{r.line}」的记录种类只能是 {'、'.join(LINE_KINDS)}：{r.kind!r}")
+            if r.line not in names["线"] and r.line not in names.get("待批线", {}) and r.line not in candidates:
+                problems.append(f"记录的线「{r.line}」既不在线库里，也不在新线候选里")
+        problems += _resource_problems(self.resource_changes, names, 1)
+        if problems:
+            raise ValueError("；".join(problems))
+        return self
+
+
+def parse_line_update(reply: str, body: str, names: dict) -> dict:
+    """写完后更新的回复 -> {records: [{line, kind, text, note}], resource_changes: [{person, resource, kind, result, note}],
+    new_lines: [{name, role}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
+    线名不认识……）抛 AgentOutputError，原因写全。三样都可以是空的。"""
+    result = _validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
+    return {
+        "records": [{"line": r.line, "kind": r.kind, "text": r.text, "note": r.note} for r in result.records],
+        "resource_changes": [
+            {"person": r.person, "resource": r.resource, "kind": r.kind, "result": r.result, "note": r.note}
+            for r in result.resource_changes
+        ],
+        "new_lines": list({n.name: {"name": n.name, "role": n.role} for n in result.new_lines}.values()),
+    }

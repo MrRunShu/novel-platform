@@ -13,9 +13,8 @@ from conftest import fake_id, plan_reply
 from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import parse_card_plan, parse_docs, parse_followup
 from novel_platform.flow.world_replies import FLOW_REPLY
-
+from novel_platform.llm.parsing import parse_card_plan, parse_docs, parse_followup
 
 # ---- 构造函数 ----
 
@@ -360,6 +359,8 @@ def test_flow_reply_rejects_bad_shape(reply):
 ROSTER = {
     "设定": {"黑森林": f"doc:{fake_id('forest')}", "主角派系": f"faction:{fake_id('hero')}"},
     "人物": {"罗兰": f"person:{fake_id('roland')}", "老陈（甲派）": f"person:{fake_id('chen1')}"},
+    "线": {"黑森林的秘密": fake_id("secret")},
+    "资源": {"罗兰": ["银币"]},
 }
 
 
@@ -373,19 +374,37 @@ def with_chapter(data: dict, number: int, **over) -> dict:
     return data
 
 
-def parse_plan(data: dict) -> dict:
-    return parse_card_plan(json.dumps(data, ensure_ascii=False), ROSTER)
+def with_unit(data: dict, number: int, **over) -> dict:
+    data = copy.deepcopy(data)
+    data["单元表"][number - 1].update(over)
+    return data
+
+
+def two_units(chapters=4, **over) -> dict:
+    """单元 1 含前两章，单元 2 含其余章。"""
+    data = plan_dict(chapters, **over)
+    data["单元表"] = [
+        {"单元": 1, "名称": "开头", "起承转合": "起", "功能": ["交代背景"], "次要目标": [], "线": []},
+        {"单元": 2, "名称": "后面", "功能": ["制造冲突"], "次要目标": ["顺带一提"], "线": []},
+    ]
+    for n, c in enumerate(data["章表"]):
+        c["单元"] = 1 if n < 2 else 2
+    return data
+
+
+def res(person="罗兰", resource="银币", kind="使用", chapter=2, **over) -> dict:
+    return {"人物": person, "资源": resource, "变化": kind, "发生在章": chapter, "说明": "", **over}
+
+
+def parse_plan(data: dict, roster=ROSTER) -> dict:
+    return parse_card_plan(json.dumps(data, ensure_ascii=False), roster)
 
 
 def test_card_plan_turns_names_into_ids_and_normalizes_withheld():
     data = with_chapter(
-        plan_dict(
+        two_units(
             终点="魔物扑上来的前一刻。",
             人物状态变化=[{"人物": "罗兰", "从": "怕", "到": "不怕", "发生在章": 4}],
-            转折点=[
-                {"内容": "被赶出城", "所在章": 1, "属性": ""},
-                {"内容": "魔物太强", "所在章": 3, "属性": "铺垫"},
-            ],
             缺信息的问题=["小队几个人？"],
         ),
         1,
@@ -409,38 +428,89 @@ def test_card_plan_turns_names_into_ids_and_normalizes_withheld():
         {"name": "魔物的真相", "type": "情节", "keywords": ["魔物", "陷阱"]},
         {"name": "回溯", "type": "设定", "keywords": ["回溯", "死亡回溯"]},
     ]
-    assert [c["task"] for c in got["chapters"]][:2] == ["第1章要做的事", "第2章要做的事"]
+    assert [c["task"] for c in got["chapters"]][:2] == ["第1章要做的事", "第2章要做的事"]  # 任务就是章的"功能"
+    assert [c["unit"] for c in got["chapters"]] == [1, 1, 2, 2]
     assert got["chapters"][-1]["end_state"] == "魔物扑上来的前一刻。"
-    assert got["shifts"] == [
-        {"kind": "plot", "chapter_no": 1, "content": "被赶出城", "tag": ""},
-        {"kind": "plot", "chapter_no": 3, "content": "魔物太强", "tag": "铺垫"},
-        {
-            "kind": "person",
-            "chapter_no": 4,
-            "person_id": fake_id("roland"),
-            "before": "怕",
-            "after": "不怕",
-        },
+    assert got["shifts"] == [  # 规划不再产生情节转折点，只有人物状态变化
+        {"kind": "person", "chapter_no": 4, "person_id": fake_id("roland"), "before": "怕", "after": "不怕"}
+    ]
+    assert got["units"] == [
+        {"name": "开头", "phase": "起", "functions": ["交代背景"], "secondary": [], "lines": []},
+        {"name": "后面", "phase": "", "functions": ["制造冲突"], "secondary": ["顺带一提"], "lines": []},
+    ]
+    assert got["planned_resources"] == [] and got["new_lines"] == []
+
+
+def test_card_plan_keeps_lines_by_name_and_resources_by_person_id():
+    data = with_chapter(
+        two_units(
+            新线候选=[{"名称": "红祭司", "作用": "查清仪式"}, {"名称": "红祭司", "作用": "查清仪式"}],
+            资源变化=[
+                res(kind="获得", resource="钥匙", chapter=1),
+                res(chapter=3),
+                res(kind="消耗", resource="钥匙", chapter=2),
+            ],
+        ),
+        2,
+        线=[
+            {"线": "黑森林的秘密", "种类": "进展", "说明": "第一次"},
+            {"线": "红祭司", "种类": "伏笔", "说明": "高背椅"},
+        ],
+    )
+    data["单元表"][0]["线"] = [{"线": "红祭司", "种类": "伏笔", "说明": "总体"}]
+    got = parse_plan(data)
+    assert got["chapters"][1]["lines"] == [
+        {"name": "黑森林的秘密", "kind": "进展", "note": "第一次"},
+        {"name": "红祭司", "kind": "伏笔", "note": "高背椅"},
+    ]
+    assert got["units"][0]["lines"] == [{"name": "红祭司", "kind": "伏笔", "note": "总体"}]
+    assert got["new_lines"] == [{"name": "红祭司", "role": "查清仪式"}]  # 重复的候选并成一条
+    assert got["planned_resources"] == [  # 按章排好，人物已对成 id
+        {"person_id": fake_id("roland"), "resource": "钥匙", "kind": "获得", "chapter_no": 1, "note": ""},
+        {"person_id": fake_id("roland"), "resource": "钥匙", "kind": "消耗", "chapter_no": 2, "note": ""},
+        {"person_id": fake_id("roland"), "resource": "银币", "kind": "使用", "chapter_no": 3, "note": ""},
     ]
 
 
-def test_card_plan_accepts_json_wrapped_in_prose_and_ignores_the_story_field():
+def test_card_plan_accepts_json_wrapped_in_prose_and_carries_the_story_field():
     got = parse_card_plan("好的：" + plan_reply(2) + "。以上。", ROSTER)
-    assert len(got["chapters"]) == 2 and "故事" not in got and "story" not in got
+    assert len(got["chapters"]) == 2 and got["story"] == "一个小故事"
 
 
+def test_card_plan_works_with_a_roster_that_has_no_lines_or_resources():
+    names = {"设定": {}, "人物": {}}
+    assert len(parse_card_plan(plan_reply(2), names)["chapters"]) == 2
+
+
+def _drop(data: dict, key: str) -> dict:
+    return {k: v for k, v in data.items() if k != key}
+
+
+# 每条校验各一个失败用例，编号对应草案附录一 1.4
 @pytest.mark.parametrize(
     "data, reason",
     [
+        # 1 章数与章号
         (plan_dict(1), "至少 2 章"),
-        (plan_dict(11), "最多 10 章"),
+        (plan_dict(21), "最多 20 章"),
         (with_chapter(plan_dict(3), 2, 章号=5), "章号要从 1 开始连续"),
+        # 2 末章章末
         (with_chapter(plan_dict(3), 3, 章末情形="  "), "最后一章的章末情形不能是空的"),
-        (with_chapter(plan_dict(3), 2, 任务=""), "任务"),
+        # 3 单元
+        (with_unit(plan_dict(3), 1, 单元=2), "单元号要从 1 开始连续"),
+        (with_chapter(plan_dict(3), 2, 单元=7), "第 7 个单元，单元表里没有"),
+        (with_chapter(with_chapter(two_units(4), 3, 单元=1), 4, 单元=1), "第 2 个单元下没有一章"),
+        (with_unit(plan_dict(3), 1, 功能=[]), "第 1 个单元的功能不能是空的"),
+        (with_unit(plan_dict(3), 1, 功能=["  "]), "第 1 个单元的功能不能是空的"),
+        (with_unit(plan_dict(3), 1, 起承转合="结"), "起承转合只能是"),
+        (with_chapter(plan_dict(3), 2, 功能=""), "功能"),
+        (_drop(plan_dict(3), "单元表"), "单元表"),
+        # 4 需要的设定
         (
             with_chapter(plan_dict(3), 2, 需要的设定=[{"类型": "设定", "名称": "不存在的城"}]),
             "「不存在的城」不在名单里",
         ),
+        # 5 情节类关键词
         (
             with_chapter(plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节", "关键词": []}]),
             "要 1 到 3 个关键词",
@@ -451,15 +521,38 @@ def test_card_plan_accepts_json_wrapped_in_prose_and_ignores_the_story_field():
             ),
             "要 1 到 3 个关键词",
         ),
-        (plan_dict(3, 转折点=[{"内容": "x", "所在章": 4, "属性": ""}]), "所在的第 4 章不存在"),
-        (plan_dict(3, 转折点=[{"内容": "x", "所在章": 0, "属性": ""}]), "所在的第 0 章不存在"),
+        # 6 线
         (
-            plan_dict(3, 转折点=[{"内容": "x", "所在章": 2, "属性": ""}, {"内容": "y", "所在章": 2, "属性": ""}]),
-            "第 2 章有不止一个转折点",
+            with_chapter(plan_dict(3), 2, 线=[{"线": "不存在的线", "种类": "伏笔", "说明": ""}]),
+            "「不存在的线」既不在线库里，也不在新线候选里",
         ),
-        (plan_dict(3, 转折点=[{"内容": "x", "所在章": 2, "属性": "兑现"}]), "属性只能是空或"),
+        (
+            with_unit(plan_dict(3), 1, 线=[{"线": "不存在的线", "种类": "伏笔", "说明": ""}]),
+            "第 1 个单元的线「不存在的线」既不在线库里",
+        ),
+        (
+            with_chapter(plan_dict(3), 2, 线=[{"线": "黑森林的秘密", "种类": "收尾", "说明": ""}]),
+            "种类只能是 伏笔、进展、收束",
+        ),
+        (plan_dict(3, 新线候选=[{"名称": "黑森林的秘密", "作用": "x"}]), "和线库里已有的线重名"),
+        (plan_dict(3, 新线候选=[{"名称": "红祭司", "作用": " "}]), "新线候选「红祭司」的作用不能是空的"),
+        # 7 资源变化
+        (plan_dict(3, 资源变化=[res(person="路人")]), "资源变化里的人物「路人」不在人物名单里"),
+        (plan_dict(3, 资源变化=[res(kind="丢失")]), "种类只能是 获得、使用、消耗、变化"),
+        (plan_dict(3, 资源变化=[res(chapter=9)]), "发生在第 9 章，这一章不存在"),
+        (plan_dict(3, 资源变化=[res(resource="宝剑")]), "不是他已有的，也不是这张卡前面刚获得的"),
+        (  # 后面的章才获得，前面的章先用：不合格
+            plan_dict(3, 资源变化=[res(resource="宝剑", chapter=1), res(resource="宝剑", kind="获得", chapter=2)]),
+            "不是他已有的",
+        ),
+        (  # 消耗之后同一样资源再使用：不合格
+            plan_dict(3, 资源变化=[res(kind="消耗", chapter=1), res(kind="使用", chapter=2)]),
+            "不是他已有的",
+        ),
+        # 8 人物状态变化
         (plan_dict(3, 人物状态变化=[{"人物": "路人", "从": "", "到": "死", "发生在章": 2}]), "「路人」不在人物名单里"),
         (plan_dict(3, 人物状态变化=[{"人物": "罗兰", "从": "", "到": "死", "发生在章": 9}]), "第 9 章，这一章不存在"),
+        # 其余字段的长度、必填
         (plan_dict(3, 终点="字" * 501), "终点"),
         ({k: v for k, v in plan_dict(3).items() if k != "章表"}, "章表"),
     ],
@@ -470,13 +563,22 @@ def test_card_plan_rejects_each_broken_rule_with_the_reason(data, reason):
     assert reason in str(exc.value)
 
 
-def test_card_plan_reports_every_problem_at_once():
-    data = with_chapter(
-        plan_dict(3, 转折点=[{"内容": "x", "所在章": 7, "属性": ""}]), 1, 需要的设定=[{"类型": "人物", "名称": "鬼"}]
+def test_card_plan_resource_acquired_earlier_in_the_card_can_be_used_and_an_existing_one_can_be_reacquired():
+    ok = plan_dict(
+        3, 资源变化=[res(kind="获得", resource="宝剑", chapter=1), res(resource="宝剑", chapter=2), res(chapter=3)]
     )
+    assert len(parse_plan(ok)["planned_resources"]) == 3
+    again = plan_dict(
+        3, 资源变化=[res(kind="消耗", chapter=1), res(kind="获得", chapter=2), res(kind="使用", chapter=3)]
+    )
+    assert len(parse_plan(again)["planned_resources"]) == 3  # 消耗后又获得，可以再用
+
+
+def test_card_plan_reports_every_problem_at_once():
+    data = with_chapter(plan_dict(3, 资源变化=[res(chapter=7)]), 1, 需要的设定=[{"类型": "人物", "名称": "鬼"}])
     with pytest.raises(AgentOutputError) as exc:
         parse_plan(data)
-    assert "「鬼」不在名单里" in str(exc.value) and "第 7 章不存在" in str(exc.value)
+    assert "「鬼」不在名单里" in str(exc.value) and "第 7 章，这一章不存在" in str(exc.value)
 
 
 def test_card_plan_needs_a_type_slip_is_tolerated_but_unknown_names_are_not():

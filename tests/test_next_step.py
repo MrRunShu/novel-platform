@@ -142,10 +142,54 @@ def test_event_world_done(tmp_path, nid):
     }
 
 
-def test_event_outline_done(tmp_path, nid, vol):
+def add_idea(tmp_path, nid, vol, name, position="", pending="new"):
+    return plan.add_card(
+        tmp_path, nid, plan.new_card_id(tmp_path, nid), position, f"# {name}\n\n## 核心\n\n一个点子", source="ai",
+        pending=pending, volume=vol,
+    )["id"]  # fmt: skip
+
+
+def _outlined_volume(tmp_path, nid, vol):
+    for step in STEPS:
+        state.mark_world_done(tmp_path, nid, step["id"])
+    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
+
+
+def test_overview_with_only_idea_cards_asks_which_to_write_first_like_outline_done(tmp_path, nid, vol):
+    _outlined_volume(tmp_path, nid, vol)
+    add_idea(tmp_path, nid, vol, "反杀村长", "卷末尾")
+    first = add_idea(tmp_path, nid, vol, "初到小镇", "开头")
+    out = next_step(tmp_path, nid, STEPS)
+    done = next_step(tmp_path, nid, STEPS, event="outline_done")
+    assert out["text"] == "先写哪一张？从「初到小镇」开始？"
+    assert out["primary"] == {"label": "写「初到小镇」", "action": "adopt_card", "target": card_page(nid, first, vol)}
+    assert (out["text"], out["primary"], out["secondary"]) == (done["text"], done["primary"], done["secondary"])
+    assert out["stage"] == "handoff"
+
+
+def test_overview_idea_card_does_not_hide_an_approved_card(tmp_path, nid, vol):
+    _outlined_volume(tmp_path, nid, vol)
+    add_idea(tmp_path, nid, vol, "点子", "开头")
+    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 已认可的卡\n正文", volume=vol)
+    plan.add_planned_chapter(tmp_path, nid, fake_id("aaa"), volume=vol, task="入席")
+    assert next_step(tmp_path, nid, STEPS)["primary"]["action"] != "adopt_card"
+
+
+def test_event_outline_done_without_idea_cards_offers_a_new_card(tmp_path, nid, vol):
     assert next_step(tmp_path, nid, STEPS, event="outline_done") == {
-        "text": "卷纲有了，先写一张故事卡试一试？",
-        "primary": {"label": "写故事卡", "action": "goto", "target": card_page(nid, "new", vol)},
+        "text": "卷纲有了，新增一张故事卡？",
+        "primary": {"label": "新增故事卡", "action": "goto", "target": card_page(nid, "new", vol)},
+        "secondary": {"label": "先看看", "action": "dismiss"},
+    }
+
+
+def test_event_outline_done_asks_which_idea_to_write_first(tmp_path, nid, vol):
+    add_idea(tmp_path, nid, vol, "反杀村长", "卷末尾")
+    first = add_idea(tmp_path, nid, vol, "初到小镇", "开头")
+    add_idea(tmp_path, nid, vol, "被拒绝的", "开头", pending="rejected")
+    assert next_step(tmp_path, nid, STEPS, event="outline_done") == {
+        "text": "先写哪一张？从「初到小镇」开始？",
+        "primary": {"label": "写「初到小镇」", "action": "adopt_card", "target": card_page(nid, first, vol)},
         "secondary": {"label": "先看看", "action": "dismiss"},
     }
 
@@ -156,40 +200,11 @@ def test_event_outline_done_targets_the_volume_it_happened_in(tmp_path, nid, vol
     assert got["primary"]["target"] == card_page(nid, "new", vol)
 
 
-def test_event_card_done_targets_the_card_ref(tmp_path, nid):
-    assert next_step(tmp_path, nid, STEPS, event="card_done", card_ref=f"card:{fake_id('abc')}") == {
-        "text": "这张故事卡有了，要写第一章吗？",
-        "primary": {"label": "写第一章", "action": "write_chapter", "target": f"card:{fake_id('abc')}"},
-        "secondary": {"label": "先看看", "action": "dismiss"},
-    }
-
-
-def test_event_chapter_written_with_a_planned_chapter_left_offers_the_next_one(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡\n正文", volume=vol)
-    plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol, task="下一章")
-    assert next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}") == {
-        "text": "要写下一章吗？",
-        "primary": {"label": "写下一章", "action": "write_chapter", "target": f"card:{fake_id('abc')}"},
-        "secondary": {"label": "先看看", "action": "dismiss"},
-    }
-    assert "target" not in next_step(tmp_path, nid, STEPS, event="chapter_written")["primary"]
-
-
-def test_event_chapter_written_without_a_planned_chapter_points_back_to_the_card(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡\n正文", volume=vol)
-    plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "正文", volume=vol)
-    got = next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}")
-    assert got["text"] == f"这一章写好了。{NO_PLANNED_CHAPTERS}"
-    assert got["primary"] == {"label": "回到故事卡", "action": "goto", "target": card_page(nid, fake_id("abc"), vol)}
-
-
-def test_event_chapter_written_with_a_half_written_chapter_left_still_offers_the_next_one(tmp_path, nid, vol):
-    # 写章入口选"下一章"时写到一半的章也算（会接着写它）；确认卡不能说"没有可写的章"
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡 正文", volume=vol)
-    plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "正文", volume=vol)
-    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半截", volume=vol)
-    got = next_step(tmp_path, nid, STEPS, event="chapter_written", card_ref=f"card:{fake_id('abc')}")
-    assert got["text"] == "要写下一章吗？" and got["primary"]["action"] == "write_chapter"
+@pytest.mark.parametrize("event", ["card_done", "chapter_written"])
+def test_card_and_chapter_events_no_longer_make_a_confirm_card(tmp_path, nid, event):
+    # 聊天里已有建议卡和"交给 AI"，这两种确认卡是冗余的
+    with pytest.raises(InvalidInput):
+        next_step(tmp_path, nid, STEPS, event=event)
 
 
 def test_unknown_event_raises(tmp_path, nid):

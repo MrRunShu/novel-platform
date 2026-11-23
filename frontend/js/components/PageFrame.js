@@ -46,7 +46,7 @@ export default {
     return { open, showContent, showChat, both, showToc, showRail, toggle };
   },
   template: `
-    <div class="frame">
+    <div class="frame" :class="{ 'frame--chat-off': !showChat }" :data-kind="kind">
       <div v-if="showToc" class="frame__toc"><slot name="toc" /></div>
 
       <section v-if="showContent" class="frame__card" aria-label="内容">

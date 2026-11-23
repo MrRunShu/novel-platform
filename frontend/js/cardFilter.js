@@ -1,26 +1,43 @@
 import { dateOnly } from "./format.js";
-import { STATUS } from "./status.js";
 
 const RECENT_DAYS = 3;
 
-// 故事卡列表的筛选规则。同一组里的条件是"或"（施工中 + 已完成 = 两种都要看），不同组之间是"且"。
-// group 相同才会"或"；单独成组的条件就是"且"。
+// 故事卡列表的标签：一份配置，"标签"小框、已选胶囊、筛选都从它来。
+// 同一组里的标签是"或"（施工中 + 已完成 = 两种都要看），不同组之间是"且"。
+// 进度（还没开始／施工中／已完成）由后端的 progress 给，这里不再自己算。
+export const GROUPS = [
+  { key: "progress", label: "进度" },
+  { key: "source", label: "来源" },
+  { key: "position", label: "位置" },
+  { key: "other", label: "其他" },
+];
+
 export const FILTERS = {
-  wip: { group: "status", test: (c) => c.status === STATUS.WIP },
-  done: { group: "status", test: (c) => c.status === STATUS.DONE },
-  ai: { group: "source", test: (c) => c.source === "ai" },
-  auto: { group: "source", test: (c) => c.source === "auto" },
-  news: { group: "news", test: (c) => c.has_new },
-  recent: { group: "recent", test: (c, since) => c.created >= since },
-  mine: { group: "mine", test: (c) => c.source === "self" },
+  not_started: { group: "progress", label: "还没开始", test: (c) => c.progress === "not_started" },
+  working: { group: "progress", label: "施工中", test: (c) => c.progress === "working" },
+  done: { group: "progress", label: "已完成", test: (c) => c.progress === "done" },
+  self: { group: "source", label: "自己建", test: (c) => c.source === "self" },
+  ai: { group: "source", label: "AI 创建", test: (c) => c.source === "ai" },
+  start: { group: "position", label: "开头", test: (c) => c.position === "开头" },
+  middle: { group: "position", label: "卷中部", test: (c) => c.position === "卷中部" },
+  end: { group: "position", label: "卷末尾", test: (c) => c.position === "卷末尾" },
+  news: { group: "other", label: "有新章", test: (c) => c.has_new },
+  recent: { group: "other", label: `最近 ${RECENT_DAYS} 天`, test: (c, since) => c.created >= since },
 };
 
-export const SOURCE_TEXT = { ai: "AI 建议", auto: "AI 自动创建" }; // 自己写的不标
-export const RECENT_LABEL = `最近 ${RECENT_DAYS} 天创建的`;
+// 标签小框里的分组：[{key, label, tags: [{name, label}]}]，tags 按配置里的先后
+export const TAG_GROUPS = GROUPS.map((g) => ({
+  ...g,
+  tags: Object.entries(FILTERS)
+    .filter(([, f]) => f.group === g.key)
+    .map(([name, f]) => ({ name, label: f.label })),
+}));
 
-// active 是被打开的筛选名；query 按标题和预览搜；newestFirst 按创建日期排（没有日期的算最旧）
+const sinceOf = (now) => dateOnly(new Date(now.getTime() - RECENT_DAYS * 86400000));
+
+// active 是被打开的标签名；query 按标题和预览搜；newestFirst 按创建日期排（没有日期的算最旧）
 export function applyFilters(cards, { active, query, newestFirst, now = new Date() }) {
-  const since = dateOnly(new Date(now.getTime() - RECENT_DAYS * 86400000));
+  const since = sinceOf(now);
   const byGroup = {};
   for (const name of active) (byGroup[FILTERS[name].group] ??= []).push(name);
   const q = query.trim().toLowerCase();
@@ -33,4 +50,5 @@ export function applyFilters(cards, { active, query, newestFirst, now = new Date
   return kept.sort((a, b) => (newestFirst ? byDate(b, a) : byDate(a, b)));
 }
 
-export const countBy = (cards, name) => cards.filter((c) => FILTERS[name].test(c)).length;
+// 标签后面的数量：这一卷里符合这个标签的卡数
+export const countBy = (cards, name, now = new Date()) => cards.filter((c) => FILTERS[name].test(c, sinceOf(now))).length;

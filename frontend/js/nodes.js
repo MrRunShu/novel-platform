@@ -22,6 +22,9 @@ export const hideRefs = (text) => text.replace(/\s?\b(doc|faction|person|card|ch
 
 export const overviewRoute = (novelId) => `/n/${encodeURIComponent(novelId)}`;
 
+// 线库页；open 是要一进页就展开的线 id
+export const linesPath = (novelId, open = "") => `/n/${encodeURIComponent(novelId)}/lines${open ? `?open=${encodeURIComponent(open)}` : ""}`;
+
 export const volumePath = (novelId, vol) => `/n/${encodeURIComponent(novelId)}/volume/${encodeURIComponent(vol)}`;
 
 // 故事卡页的路由；card 是卡 id，或 "new"（新增故事卡）
@@ -43,6 +46,15 @@ export async function writeRoute(novelId, cardRef, idea = "") {
   const query = new URLSearchParams({ chapter: "new", ...(idea ? { idea: idea.slice(0, IDEA_MAX) } : {}) });
   return `${cardRoute(novelId, vol, cardId)}?${query}`;
 }
+
+// 点人物状态、资源的等级跳到"能力与规则"那份设定，带上引用路径（体系 id,项 id,…，末尾可以是数）；页面据此圈出那一级
+export const abilityPath = (novelId, docId, ref) => `${nodePath(novelId, objectRef("doc", docId))}?path=${ref.map((x) => encodeURIComponent(x)).join(",")}`;
+
+// abilityPath 的逆：地址里的 path -> 引用数组（纯数字的段还原成数）；没有或为空返回 null
+export const parseAbilityRef = (text) => {
+  const parts = String(text ?? "").split(",").filter(Boolean);
+  return parts.length ? parts.map((p) => (/^\d+(\.\d+)?$/.test(p) && p.length < 32 ? Number(p) : p)) : null;
+};
 
 export const worldRoute = (novelId) => nodePath(novelId, "world");
 

@@ -23,6 +23,7 @@ from novel_platform.write_chapter import ChapterWriters, write_chapter
 
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
+UPDATE = '{"线记录": [], "资源变化": [], "新线候选": []}'  # 写完后更新：什么都没提
 LONG_TEXT = "# 一个很长的章节标题\n\n" + "".join(f"这是第{i}句话。" for i in range(60))
 MSG = [HumanMessage("写")]
 FIRST, OTHER_CARD = "<第一章>", "<别的卡的章>"  # 参数化时章 id 还不存在，用占位
@@ -59,6 +60,9 @@ def _add_card(svc, nid, planned):
 
 
 def _setup(tmp_path, model, planned=0, **service_kw):
+    service_kw.setdefault(
+        "check_chapter_end", False
+    )  # 每章写完都会多一次检查调用：只在专门的测试里打开，免得挤占假模型的回复
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, **service_kw)
     nid = svc.create_novel("书")
     _add_card(svc, nid, planned)
@@ -146,11 +150,7 @@ def test_new_chapter_events_file_changes_next_and_usage(tmp_path):
         len("第一段正文。\n\n第二段正文。"),
     )
     assert done["check"] == {"words": done["chars"], "withheld_hits": [], "reached": None, "note": ""}  # 不是最后一章
-    assert done["next"]["primary"] == {
-        "label": "写下一章",
-        "action": "write_chapter",
-        "target": "card:" + fake_id("abc"),
-    }
+    assert "next" not in done  # 写完不再发"要写下一章吗？"：聊天里有建议卡和"交给 AI"
     written = _chapters(svc, nid)[0]
     assert (written["summary"], written["check"], written["task"], written["end_state"]) == (
         "罗兰入席。",
@@ -522,12 +522,14 @@ def test_input_excludes_target_later_and_unfinished_chapters(tmp_path):
 
 
 def test_new_writes_the_next_planned_chapter_and_its_input_has_only_what_it_needs(tmp_path):
-    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "第一章摘要", "# 二\n\n第二章正文。", "第二章摘要", planned=3)
+    svc, fake, nid = _setup_fake(
+        tmp_path, CHAPTER, "第一章摘要", UPDATE, "# 二\n\n第二章正文。", "第二章摘要", UPDATE, planned=3
+    )
     first = _run(svc, nid)
     assert first[1]["data"]["position"] == 1 and first[1]["data"]["mode"] == "new"
     second = _run(svc, nid)
     assert second[1]["data"]["position"] == 2 and second[1]["data"]["mode"] == "new"
-    user = fake.calls[2][1]
+    user = fake.calls[3][1]  # 每章三次调用：写、概述、写完后更新
     assert "## 本章任务\n任务2" in user and "## 章末情形\n章末2" in user
     # 前文：第一章的摘要和末尾原文；第一章全文不重复给
     assert "第 1 章 入席：第一章摘要" in user and "第一段正文。\n\n第二段正文。" in user
@@ -561,12 +563,11 @@ def test_continue_input_has_earlier_chapters_but_chapter_itself_only_as_partial(
 # ---- 入口校验 ----
 
 
-def test_finished_card_refuses_to_write(tmp_path):
-    svc, _, nid = _setup_fake(tmp_path, CHAPTER)
+def test_card_marked_finished_can_still_write_its_planned_chapters(tmp_path):
+    """ "已完成"只是个标记，不锁：标记之后又有了待写章，照样能写。"""
+    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述", planned=1)
     plan.set_card_status(svc.root, nid, fake_id("abc"), "已完成", volume=_vol(svc, nid))
-    with pytest.raises(InvalidInput, match="已完成"):
-        _write(svc, nid)
-    _released(svc, nid)
+    assert _run(svc, nid)[-1]["event"] == "done"
 
 
 @pytest.mark.parametrize(
@@ -763,7 +764,7 @@ def test_write_route_streams_sse_events(tmp_path):
     }
     assert dict(events)["done"]["chapter_id"] == _cid(svc, nid)
     assert "".join(d["text"] for n, d in events if n == "token") == "第一段正文。\n\n第二段正文。"
-    assert dict(events)["done"]["next"]["primary"]["action"] == "write_chapter"  # 还有一个待写章
+    assert "next" not in dict(events)["done"]
     assert dict(events)["done"]["check"]["reached"] is None
     assert _chapters(svc, nid)[0]["title"] == "入席"
 
@@ -1171,10 +1172,10 @@ def _bundle(svc, nid, chapter_id):
 
 def test_middle_chapter_input_has_only_what_the_bundle_allows(tmp_path):
     middle = "# 二\n\n黑衣人推门进来，说起血脉。"
-    svc, fake, nid, ids = _rich(tmp_path, CHAPTER, "第一章摘要", middle, "第二章摘要")
+    svc, fake, nid, ids = _rich(tmp_path, CHAPTER, "第一章摘要", UPDATE, middle, "第二章摘要", UPDATE)
     _run(svc, nid)
     events = _run(svc, nid)
-    user = fake.calls[2][1]
+    user = fake.calls[3][1]
     assert "## 本章任务\n任务2" in user and "## 章末情形\n章末2" in user
     assert WORLD_TEXT in user  # 第 2 章点名要的设定
     assert "第 1 章 入席：第一章摘要" in user and "第二段正文。" in user  # 前文：摘要和上一章末尾
@@ -1205,45 +1206,68 @@ def test_middle_chapter_input_has_only_what_the_bundle_allows(tmp_path):
     assert events[-1]["data"]["check"]["reached"] is None
 
 
-def test_last_chapter_gets_endpoint_and_outcomes_and_one_reached_check(tmp_path):
-    verdict = '{"reached": true, "note": "罗兰离开了村子，老板破产了"}'
+def test_every_chapter_is_checked_against_its_planned_end_and_the_last_one_against_the_endpoint(tmp_path):
+    verdicts = [
+        '{"reached": true, "note": "停在了门口"}',
+        '{"reached": false, "note": "越过了章末，写了后面的事"}',
+        '{"reached": true, "note": "罗兰离开了村子，老板破产了"}',
+    ]
     svc, fake, nid, ids = _rich(
-        tmp_path, CHAPTER, "摘要一", CHAPTER, "摘要二", "# 三\n\n罗兰离开了村子。", "摘要三", verdict
+        tmp_path,
+        CHAPTER,
+        "摘要一",
+        verdicts[0],
+        UPDATE,
+        CHAPTER,
+        "摘要二",
+        verdicts[1],
+        UPDATE,
+        "# 三\n\n罗兰离开了村子。",
+        "摘要三",
+        verdicts[2],
+        UPDATE,
+        check_chapter_end=True,
     )
-    for _ in range(3):
-        events = _run(svc, nid)
-    user = fake.calls[4][1]
-    assert f"## 这张卡的终点\n{ENDPOINT}" in user
+    checks = [_run(svc, nid)[-1]["data"]["check"] for _ in range(3)]
+    user = fake.calls[8][1]
+    assert f"## 章末情形\n{ENDPOINT}" in user and "## 这张卡的终点" not in user  # 终点只在"章末情形"里出现一次
+    assert user.count(ENDPOINT) == 1
     assert "## 全部人物状态变化的结果\n- 老板：破产" in user
     assert "## 本章里发生的人物状态变化\n- 老板：富有 → 破产" in user
     assert "任务3" in user and "任务2" not in user and "卷纲独有的一句话" not in user
     assert not any(twist in user for twist in PLOT_TWISTS)
-    assert len(fake.calls) == 7  # 三章各一次、三次摘要、最后一章一次检查
-    system, check_user = fake.calls[6]
-    assert system == llm.load_prompt("chapter_check") and ENDPOINT in check_user and "罗兰离开了村子。" in check_user
-    check = events[-1]["data"]["check"]
-    assert check == {"words": 8, "withheld_hits": [], "reached": True, "note": "罗兰离开了村子，老板破产了"}
-    last = _chapters(svc, nid)[2]
-    assert last["check"] == check and last["summary"] == "摘要三"
+    assert len(fake.calls) == 12  # 三章各一次写、摘要、章末检查、写完后更新
+    for n, expected in ((2, "章末1"), (6, "章末2"), (10, ENDPOINT)):  # 检查对照的是计划章末，最后一章是终点
+        system, check_user = fake.calls[n]
+        assert system == llm.load_prompt("chapter_check") and f"## 计划章末\n{expected}\n" in check_user
+    assert "罗兰离开了村子。" in fake.calls[10][1]
+    assert [(c["reached"], c["note"]) for c in checks] == [
+        (True, "停在了门口"),
+        (False, "越过了章末，写了后面的事"),
+        (True, "罗兰离开了村子，老板破产了"),
+    ]
+    assert checks[2]["words"] == 8 and checks[2]["withheld_hits"] == []
+    saved = _chapters(svc, nid)
+    assert [c["check"] for c in saved] == checks and saved[2]["summary"] == "摘要三"
     snapshot = _bundle(svc, nid, ids[2])
-    assert snapshot["is_last"] is True and {"endpoint", "outcomes"} <= {s["key"] for s in snapshot["sections"]}
-    assert "终点" in bundle_mod.plan_end(snapshot) and bundle_mod.plan_end(_bundle(svc, nid, ids[0])) == ""
+    assert snapshot["is_last"] is True and "endpoint" not in {s["key"] for s in snapshot["sections"]}
+    assert bundle_mod.plan_end(snapshot) == ENDPOINT and bundle_mod.plan_end(_bundle(svc, nid, ids[0])) == "章末1"
 
 
 def test_check_switch_off_does_not_call_the_model(tmp_path):
-    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "概述", planned=1, check_chapter_end=False)
+    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "概述", UPDATE, planned=1, check_chapter_end=False)
     events = _run(svc, nid)
-    assert len(fake.calls) == 2  # 正文和摘要，没有检查
+    assert len(fake.calls) == 3  # 正文、摘要、写完后更新，没有检查
     assert events[-1]["data"]["check"]["reached"] is None and events[-1]["data"]["check"]["note"] == ""
     assert _bundle(svc, nid, _cid(svc, nid))["is_last"] is True
 
 
 def test_unusable_check_reply_leaves_reached_empty_and_the_chapter_done(tmp_path, caplog):
-    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述", "这不是 JSON", planned=1)
+    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述", "这不是 JSON", planned=1, check_chapter_end=True)
     with caplog.at_level(logging.WARNING):
         events = _run(svc, nid)
     assert events[-1]["event"] == "done" and events[-1]["data"]["check"]["reached"] is None
-    assert not _chapters(svc, nid)[0]["partial"] and "检查终点失败" in caplog.text
+    assert not _chapters(svc, nid)[0]["partial"] and "检查章末失败" in caplog.text
 
 
 def test_new_needs_a_chapter_with_a_task(tmp_path):

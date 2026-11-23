@@ -5,8 +5,10 @@ position 是同一个父对象下的顺序，从 1 起、连续（插入和删�
 "第几卷""第几章"就是它，不另存。
 """
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
+
+LINE_KINDS = ("伏笔", "进展", "收束")  # 线上记录的三种；章和单元里"涉及的线"也用同样的种类
 
 
 class Base(DeclarativeBase):
@@ -35,6 +37,11 @@ class Book(Base):
     last_opened: Mapped[str | None] = mapped_column(
         Text, default=None
     )  # 最近一次进入这本书的时间（ISO）；没进过是 None
+    abilities: Mapped[dict | None] = mapped_column(JSON, default=None)  # 能力与规则整份，结构见 abilities.py
+    # 聊天里 AI 提的、等作者确认的能力与规则修改：{patch, summary, created, base_hash}，一份；没有是 None
+    abilities_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # 线的颜色序号发到几了：只增不减，删线后新线也不会拿到旧序号，颜色才不会"换人"
+    line_serial: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class Volume(Base):
@@ -45,6 +52,14 @@ class Volume(Base):
     name: Mapped[str] = mapped_column(Text, default="")
     outline: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[str] = mapped_column(Text, default="")
+    idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这一卷的想法
+    tone: Mapped[str] = mapped_column(Text, default="", server_default="")  # 基调
+    line_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 这一卷涉及的线 id
+    touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
+    # AI 提的三个卷纲方向 [{title, desc}]，等作者选；没有是 None
+    outline_directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
+    # 选定方向后 AI 写的卷纲草稿 {direction, body}，等作者采纳才落进卷纲；没有是 None
+    outline_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
 
     cards: Mapped[list["Card"]] = relationship(
         back_populates="volume", order_by="Card.position", cascade="all, delete-orphan", passive_deletes=True
@@ -67,6 +82,27 @@ class Card(Base):
     endpoint: Mapped[str] = mapped_column(
         Text, default="", server_default=""
     )  # 卡的终点；写章不知道它，只有规划和最后一章用
+    # 建议卡状态，取值和含义见 plan.PENDING_STATES；"" 是普通卡
+    pending: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 作者进过这张卡的页面（POST …/seen 置真）；未进过的待采纳卡在整卷页有光扫
+    entered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    snapshot: Mapped[dict | None] = mapped_column(
+        JSON, default=None
+    )  # 只有 pending="replan" 时有：规划前的终点、待写章、转折点
+    ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 终点／人物状态格被 AI 刚改
+    # 规划出的资源变化 [{person_id, resource, kind, chapter_id, note}]：尚未发生，只供写章和写完后对照；
+    # 真正发生的变化在 resource_changes
+    planned_resources: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
+    idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这张卡的想法
+    people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
+    attached_lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, kind}]
+    questions: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{q, a}]，a 空＝待回答
+    touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
+    # 本次规划新建的候选线 id；重新规划或拒绝时按它清掉没人动过的候选线
+    candidate_lines: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)  # AI 提的三个方向 [{title, desc}]
+    # 章表规划落库的时间（files.stamp）；空串＝没记过（老卡）。比它晚改过的设定、人物，卡上提示"设定已变"
+    planned_at: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     volume: Mapped[Volume] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
@@ -95,6 +131,9 @@ class Chapter(Base):
     check: Mapped[dict | None] = mapped_column(JSON, default=None)  # 最近一次输出检测结果
     # 开写那一刻实际发给模型的写章组件快照；整份可能很大，总览和书架读章记录时不该连带读出
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
+    ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
+    unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), default=None)
+    lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, kind, note}]
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -182,3 +221,117 @@ class SeenChapter(Base):
 
     card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"), primary_key=True)
     chapter_id: Mapped[str] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"), primary_key=True)
+
+
+class Unit(Base):
+    """故事单元：规划输出的内部结构。只存、不读（写章不用、前端不显示），所以 functions/secondary/lines 都是整段 JSON。"""
+
+    __tablename__ = "units"
+    __table_args__ = (Index("ix_units_card_position", "card_id", "position"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(Text, default="")
+    phase: Mapped[str] = mapped_column(Text, default="")  # 起承转合之一；功能性的单元为空
+    functions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    secondary: Mapped[list[str]] = mapped_column(JSON, default=list)  # 一笔带过的次要目标
+    lines: Mapped[list[dict]] = mapped_column(JSON, default=list)  # [{line_id, kind, note}]
+
+
+class Line(Base):
+    """线：独立存在，名字全书唯一。"是否没完"不存，由记录算（lines.py 一处）。
+    state 为 "pending" 是模型提出、等作者批准的新线候选。"""
+
+    __tablename__ = "lines"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text, unique=True)
+    role: Mapped[str] = mapped_column(Text, default="")  # 作用：这条线最终要到哪里
+    serial: Mapped[int] = mapped_column(Integer)  # 颜色序号，由 books.line_serial 发
+    state: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 由哪条记录的收束开启；那条记录被删了就只是不再知道来历
+    opened_by_record: Mapped[str | None] = mapped_column(
+        ForeignKey("line_records.id", ondelete="SET NULL"), default=None
+    )
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class LineRecord(Base):
+    """线上的一条记录：原文一段。种类不在这里，在 line_entries（同一条记录可以在几条线上各有种类）。
+    start/end 是原文在该章正文里的位置，不往正文里写标签。卡、章被删时记录留下，只是失去归属，
+    所以创建时把当时的位置存成快照（vol_no 等），归属丢了以后排序和"隔了 N 章"还有依据。"""
+
+    __tablename__ = "line_records"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    text: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    start: Mapped[int | None] = mapped_column(Integer, default=None)
+    end: Mapped[int | None] = mapped_column(Integer, default=None)
+    state: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created: Mapped[str] = mapped_column(Text, default="")
+    vol_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    card_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chap_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+
+class LineEntry(Base):
+    """记录在某条线上的种类（伏笔/进展/收束）。汇流＝同一条记录在几条线上各有一行；并入、移到别的线、改种类都改这张表。"""
+
+    __tablename__ = "line_entries"
+    __table_args__ = (Index("ix_line_entries_line", "line_id"),)
+
+    record_id: Mapped[str] = mapped_column(ForeignKey("line_records.id", ondelete="CASCADE"), primary_key=True)
+    line_id: Mapped[str] = mapped_column(ForeignKey("lines.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
+
+
+class PersonState(Base):
+    """人物的一项状态的一次取值：当前值是同 item 里 seq 最大的一行，更早的行是旧值。"""
+
+    __tablename__ = "person_states"
+    __table_args__ = (Index("ix_person_states_person", "person_id", "seq"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
+    item: Mapped[str] = mapped_column(Text)
+    value: Mapped[str] = mapped_column(Text, default="")
+    ref: Mapped[dict | list | None] = mapped_column(JSON, default=None)  # 等级指向能力与规则的路径
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    label: Mapped[str] = mapped_column(Text, default="")  # "第 N 章"：章删了文字还在
+    seq: Mapped[int] = mapped_column(Integer)
+    state: Mapped[str] = mapped_column(Text, default="", server_default="")  # "pending"：模型提的、待确认的状态
+
+
+class Resource(Base):
+    __tablename__ = "resources"
+    __table_args__ = (UniqueConstraint("person_id", "name"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("people.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(Text)
+    note: Mapped[str] = mapped_column(Text, default="")
+    state: Mapped[str] = mapped_column(Text, default="", server_default="")  # "pending"：待确认的新资源
+    grade_ref: Mapped[dict | list | None] = mapped_column(JSON, default=None)  # 封印物等级之类的引用
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class ResourceChange(Base):
+    """资源的一次变化。资源现在的状态不单存，取最后一条已确认变化的 result（resources.resource_state）。"""
+
+    __tablename__ = "resource_changes"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    resource_id: Mapped[str] = mapped_column(ForeignKey("resources.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(Text)  # 获得 / 使用 / 消耗 / 变化
+    result: Mapped[str] = mapped_column(Text, default="")  # 变化后的状态词
+    card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    label: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    state: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created: Mapped[str] = mapped_column(Text, default="")

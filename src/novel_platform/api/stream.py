@@ -71,10 +71,18 @@ class ModifierIn(BaseModel):
     ref: str = Field(max_length=_REF_MAX)
 
 
+class NoteIn(BaseModel):
+    """补充说明：作者随这条消息附上的几句话（比如拒绝建议卡时说的原因），只对这一条有效，服务端不存。"""
+
+    label: str = Field(max_length=100)
+    text: str = Field(min_length=1, max_length=2000)
+
+
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     quote: QuoteIn | None = None
     modifier: ModifierIn | None = None
+    notes: list[NoteIn] = Field(default_factory=list, max_length=10)
 
     @field_validator("text")
     @classmethod
@@ -99,7 +107,8 @@ def _start_chat(novel_id: str, scope: str, body: ChatIn, request: Request) -> It
     """同写章：占位和校验在依赖里完成，失败走普通的 400/404。"""
     quote = body.quote.model_dump() if body.quote else None
     modifier = body.modifier.model_dump() if body.modifier else None
-    return request.app.state.service.chat.send(novel_id, scope, body.text, quote=quote, modifier=modifier)
+    notes = [(n.label, n.text) for n in body.notes]
+    return request.app.state.service.chat.send(novel_id, scope, body.text, quote=quote, modifier=modifier, notes=notes)
 
 
 def _start_answer(novel_id: str, scope: str, body: AnswerIn, request: Request) -> Iterator[dict]:

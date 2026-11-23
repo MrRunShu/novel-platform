@@ -180,7 +180,7 @@ BAD_CARDS = {
     "id_missing": bad_card(del_q(0, "id")),
     "question_blank": bad_card(set_q(0, question="  ")),
     "duplicate_id": bad_card(set_q(1, id="q1")),
-    "five_options": bad_card(set_q(0, options=[{"label": str(i), "description": "d"} for i in range(5)])),
+    "six_options": bad_card(set_q(0, options=[{"label": str(i), "description": "d"} for i in range(6)])),
     "options_not_list": bad_card(set_q(0, options="x")),
     "option_missing_description": bad_card(set_q(0, options=[{"label": "a"}])),
     "option_missing_label": bad_card(set_q(0, options=[{"description": "a"}])),
@@ -202,11 +202,11 @@ def test_card_invalid_raises_agent_output_error(data):
 
 def test_guide_real_file_passes():
     g = parse_guide(GUIDE_PATH.read_text(encoding="utf-8"))
-    assert [d["name"] for d in g["docs"]] == ["总纲", "主角派系", "敌对派系", "世界观", "力量体系"]
+    assert [d["name"] for d in g["docs"]] == ["总纲", "未分配", "世界观", "能力与规则"]
     assert all(d["category"] for d in g["docs"])
     assert [s["id"] for s in g["steps"]] == ["core", "cast", "power", "world", "twist"]
     assert g["max_rounds"] == 2
-    assert next(s for s in g["steps"] if s["id"] == "cast")["docs"] == ["主角派系", "敌对派系"]
+    assert next(s for s in g["steps"] if s["id"] == "cast")["docs"] == ["未分配"]
     assert all(s["intro"] for s in g["steps"])
 
 
@@ -460,6 +460,11 @@ def test_taskcard_with_position():
     }
 
 
+def test_taskcard_new_section_format_is_kept_whole():
+    body = "# 初到小镇\n## 核心\n躺平。\n## 故事介绍\n他穿越了。\n## 这张卡的作用\n引入。\n## 冲突\n热情。\n## 为什么这样写\n先看清处境。"
+    assert parse_taskcard(f"【建议位置】\n开头\n【故事卡】\n{body}") == {"position": "开头", "body": body}
+
+
 def test_taskcard_position_unspecified_gives_empty():
     assert parse_taskcard("【建议位置】不指定\n【故事卡】\n内容")["position"] == ""
 
@@ -514,3 +519,20 @@ def test_parse_check_reads_reached_and_note():
 def test_parse_check_rejects_unusable_replies(reply):
     with pytest.raises(AgentOutputError):
         parse_check(reply)
+
+
+def test_outline_guide_has_an_optional_framework_question_with_recommend_plus_four_options():
+    guide = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
+    outline = next(t for t in guide["targets"] if t["id"] == "outline")
+    assert [q["id"] for q in outline["questions"]] == ["want", "block", "end", "framework"]
+    framework = outline["questions"][3]
+    assert framework["multi"] is False
+    assert [o["label"] for o in framework["options"]] == [
+        "让 AI 按这一卷的情况推荐",
+        "起承转合",
+        "救猫咪节拍",
+        "英雄之旅",
+        "三线并行",
+    ]
+    assert "framework" not in outline["required"]  # 可以跳过
+    assert "别的结构" in framework["question"]  # 问题里说明可以问还有没有别的结构

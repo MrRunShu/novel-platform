@@ -975,7 +975,7 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
     events = list(write_chapter(svc, nid, vol, cid, mode="new"))
     assert events[-1]["event"] == "done"
     writing_calls = fake.seen[1:]
-    assert len(writing_calls) == 2  # 写章和概述
+    assert len(writing_calls) == 3  # 写章、概述、写完后更新
     assert not any(marker in str(m.content) for call in writing_calls for m in call)
 
 
@@ -1176,5 +1176,5 @@ def test_card_context_lists_planned_chapters_with_task_and_end_state_but_no_ref(
     say(svc, nid, "聊聊卡", scope=f"card:{cid}")
     text = fake.seen[0][-1].content
     assert f"- 第 1 章 开席（chapter:{done}）\n" in text
-    assert "- 第 2 章（待写，还没有内容）本章任务：出逃；章末情形：进森林" in text
+    assert "- 第 2 章（待写，还没有内容）功能：出逃；章末情形：进森林" in text
     assert f"chapter:{planned}" not in text  # 待写章没有内容可读可改，不给 ref

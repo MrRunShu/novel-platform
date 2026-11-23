@@ -17,15 +17,18 @@ export default {
     text: { type: String, default: "" },
     shown: { type: String, default: null },
     preview: { type: String, default: null }, // 预览里放的文字（后端给的核心一两句）；不传就用 shown
+    second: { type: String, default: null }, // 给了（哪怕是空串）预览就是两段式：preview 当第一行大字，一条细线，下面 secondLabel 加这段文字（最多四行）；不传预览不变
+    secondLabel: { type: String, default: "" },
     tags: { type: Array, default: () => [] },
     target: { type: String, required: true }, // 引用时带给聊天的 ref
     save: { type: Function, required: true }, // (text) => Promise
     expanded: { type: Boolean, default: false },
     accent: { type: String, default: "graphite" }, // 点缀色：forest | camel | graphite，对应 .block--<accent>
     onFocusMode: Function, // 给了就在预览右上多一个"聚焦模式"按钮（故事卡纲用；设定、卷纲不传）
+    startEditing: { type: Boolean, default: false }, // 一出现就展开并进入编辑态（整卷页行菜单的"修改"，地址里 ?edit=1）
     collapseTo: { type: String, default: "" }, // 这一页本身就是整页展开态：点"收起"回到这个路由，而不是折成预览
   },
-  emits: ["update:expanded"],
+  emits: ["update:expanded", "edit-started"],
   setup(props, { emit }) {
     const router = useRouter();
     const open = ref(props.expanded);
@@ -88,6 +91,12 @@ export default {
       }
     }
 
+    if (props.startEditing) {
+      setOpen(true);
+      startEdit();
+      emit("edit-started");
+    }
+
     return { open, editing, draft, busy, error, html, previewHtml, hasText, hasPreview, previewEl, cut, setOpen, quote, startEdit, doSave };
   },
   template: `
@@ -101,8 +110,15 @@ export default {
           <button type="button" class="soft-btn soft-btn--bold" @click.stop="quote">引用</button>
         </span>
       </div>
-      <div v-if="hasPreview" ref="previewEl" class="md md--preview block__preview" :class="{ 'block__preview--cut': cut }" v-html="previewHtml"></div>
+      <div v-if="hasPreview" ref="previewEl" class="md md--preview block__preview" :class="{ 'block__preview--cut': cut, 'block__preview--core': second !== null }" v-html="previewHtml"></div>
       <p v-else class="block__none">还没有内容。双击展开后点「修改」自己写。</p>
+      <template v-if="second">
+        <div class="block__rule" aria-hidden="true"></div>
+        <div class="block__second">
+          <span class="block__label">{{ secondLabel }}</span>
+          <p class="block__second-text">{{ second }}</p>
+        </div>
+      </template>
     </section>
 
     <section v-else class="block">
@@ -125,7 +141,7 @@ export default {
       </header>
       <div v-if="tags.length" class="block__tags"><span v-for="t in tags" :key="t" class="pill-tag">{{ t }}</span></div>
       <textarea v-if="editing" v-model="draft" v-auto-grow class="block__editor" aria-label="修改"></textarea>
-      <article v-else-if="hasText" class="md block__md" v-html="html"></article>
+      <article v-else-if="hasText" class="md block__md"><div v-html="html"></div><slot name="after"></slot></article>
       <div v-else class="empty-box">
         <span class="empty-box__title">还没有内容</span>
         <span class="empty-box__hint">点右上的「修改」自己写，或者让右边的 AI 帮你写。</span>

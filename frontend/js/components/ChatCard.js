@@ -85,8 +85,8 @@ export default {
       resolving = true;
       const to = which === "primary" ? await actionRoute(props.payload.primary, props.novelId).catch(() => null) : null;
       resolving = false;
-      // dismiss、local 不跳页：前者什么都不做，后者由 onReply 的调用方处理
-      if (which === "primary" && !["dismiss", "local"].includes(action) && !to) {
+      // dismiss、local、adopt_card 不由这里跳页：dismiss 什么都不做，其余由 onReply 的调用方处理（adopt_card 要先采纳再进卡页）
+      if (which === "primary" && !["dismiss", "local", "adopt_card"].includes(action) && !to) {
         hint.value = "这个操作现在做不了（缺少目标）";
         return;
       }

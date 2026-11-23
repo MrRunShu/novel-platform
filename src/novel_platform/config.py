@@ -13,7 +13,7 @@ class Settings:
     llm_provider: str
     google_api_key: str
     google_model: str
-    check_chapter_end: bool = True  # 最后一章写完后让模型判断一次有没有到终点；关掉就不多花这一次调用
+    check_chapter_end: bool = True  # 每章写完后让模型判断一次有没有写到计划章末；关掉就不多花这一次调用
 
 
 def load_settings() -> Settings:

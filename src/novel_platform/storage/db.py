@@ -12,7 +12,24 @@ from pathlib import Path
 from sqlalchemy import Connection, Engine, create_engine, event, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from novel_platform.storage.models import AuthorMarks, Base, Book, Doc, Faction, Person, SchemaInfo, SeenChapter, Shift
+from novel_platform.storage.models import (
+    AuthorMarks,
+    Base,
+    Book,
+    Doc,
+    Faction,
+    Line,
+    LineEntry,
+    LineRecord,
+    Person,
+    PersonState,
+    Resource,
+    ResourceChange,
+    SchemaInfo,
+    SeenChapter,
+    Shift,
+    Unit,
+)
 
 DB_FILE = "book.db"
 _BUSY_SECONDS = 30  # 别的线程在写时最多等这么久
@@ -62,12 +79,109 @@ def _add_chapter_plan(conn: Connection) -> None:
     Base.metadata.create_all(conn, tables=[Shift.__table__])
 
 
+# 5 -> 6 新增的列：建议卡状态（pending、snapshot）、进过（entered）、"AI 刚改"（ai_touched）
+_SUGGESTION_COLUMNS = (
+    ("cards", "pending", "TEXT NOT NULL DEFAULT ''"),
+    ("cards", "entered", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("cards", "snapshot", "JSON"),
+    ("cards", "ai_touched", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("chapters", "ai_touched", "BOOLEAN NOT NULL DEFAULT 0"),
+)
+
+
+def _add_suggestion_state(conn: Connection) -> None:
+    """5 -> 6：建议卡状态等新列一次建全；来源 auto 并入 ai。先看列在不在，同样容忍"表是按当前模型建的"。
+    存量卡一律是普通卡（pending 为空），并算进过：旧库里的 AI 卡不能突然变成待采纳的样子。"""
+    inspector = inspect(conn)
+    added = set()
+    for table, column, definition in _SUGGESTION_COLUMNS:
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN "{column}" {definition}')
+            added.add((table, column))
+    if ("cards", "entered") in added:  # 新库里这列是新建的、本来就没有存量卡；只有真的刚加列才补成"进过"
+        conn.exec_driver_sql("UPDATE cards SET entered = 1")
+    for table in ("cards", "chapters"):
+        conn.exec_driver_sql(f"UPDATE {table} SET source = 'ai' WHERE source = 'auto'")
+
+
+# 6 -> 7 新增的表和列。unit_id 带外键，ALTER 只允许默认 NULL，正好是"没有单元"
+_LINE_TABLES = (Unit, Line, LineRecord, LineEntry, PersonState, Resource, ResourceChange)
+_JSON_LIST = "JSON NOT NULL DEFAULT '[]'"
+_TEXT = "TEXT NOT NULL DEFAULT ''"
+_LINE_COLUMNS = (
+    ("chapters", "unit_id", "TEXT REFERENCES units(id) ON DELETE SET NULL"),
+    ("chapters", "lines", _JSON_LIST),
+    ("cards", "planned_resources", _JSON_LIST),
+    ("cards", "idea", _TEXT),
+    ("cards", "people", _JSON_LIST),
+    ("cards", "attached_lines", _JSON_LIST),
+    ("cards", "questions", _JSON_LIST),
+    ("cards", "touched", _JSON_LIST),
+    ("cards", "candidate_lines", _JSON_LIST),
+    ("volumes", "idea", _TEXT),
+    ("volumes", "tone", _TEXT),
+    ("volumes", "line_ids", _JSON_LIST),
+    ("volumes", "touched", _JSON_LIST),
+    ("books", "abilities", "JSON"),
+    ("books", "line_serial", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def _add_lines_and_resources(conn: Connection) -> None:
+    """6 -> 7：线、线记录、人物状态与资源、故事单元的表，以及卡、章、卷、书上的新列。
+    先看表和列在不在，容忍"表是按当前模型建的"；旧行读出来是 ''／[]／0，不是 None。"""
+    Base.metadata.create_all(conn, tables=[m.__table__ for m in _LINE_TABLES])
+    inspector = inspect(conn)
+    for table, column, definition in _LINE_COLUMNS:
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN "{column}" {definition}')
+
+
+def _add_abilities_proposal(conn: Connection) -> None:
+    """7 -> 8：书上存聊天里 AI 提的待确认能力与规则修改。先看列在不在，容忍"表是按当前模型建的"。"""
+    if "abilities_proposal" not in {c["name"] for c in inspect(conn).get_columns(Book.__tablename__)}:
+        conn.exec_driver_sql("ALTER TABLE books ADD COLUMN abilities_proposal JSON")
+
+
+_DIRECTION_COLUMNS = (
+    ("volumes", "outline_directions", "JSON"),
+    ("volumes", "outline_proposal", "JSON"),
+    ("cards", "directions", "JSON"),
+)
+
+
+def _add_directions(conn: Connection) -> None:
+    """8 -> 9：卷和卡上存 AI 提的方向、卷上存待采纳的卷纲草稿。先看列在不在，容忍"表是按当前模型建的"。"""
+    inspector = inspect(conn)
+    for table, column, definition in _DIRECTION_COLUMNS:
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN "{column}" {definition}')
+
+
+def _add_state_state(conn: Connection) -> None:
+    """9 -> 10：人物状态也能是待确认的（金手指补完时由模型提出）；旧行都是已确认的空串。先看列在不在，容忍"表是按当前模型建的"。"""
+    if "state" not in {c["name"] for c in inspect(conn).get_columns(PersonState.__tablename__)}:
+        conn.exec_driver_sql("ALTER TABLE person_states ADD COLUMN state TEXT NOT NULL DEFAULT ''")
+
+
+def _add_planned_at(conn: Connection) -> None:
+    """10 -> 11：卡上记章表规划的时间。先看列在不在，容忍"表是按当前模型建的"；老卡是空串（不提示）。"""
+    if "planned_at" not in {c["name"] for c in inspect(conn).get_columns("cards")}:
+        conn.exec_driver_sql("ALTER TABLE cards ADD COLUMN planned_at TEXT NOT NULL DEFAULT ''")
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
     _add_book_state_tables,
     _add_last_opened,
     _add_chapter_plan,
+    _add_suggestion_state,
+    _add_lines_and_resources,
+    _add_abilities_proposal,
+    _add_directions,
+    _add_state_state,
+    _add_planned_at,
 ]
 
 _engines: dict[str, Engine] = {}

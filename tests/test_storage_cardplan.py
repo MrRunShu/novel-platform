@@ -5,8 +5,8 @@ from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardplan, db, novels, plan, planview
-from novel_platform.storage.models import Chapter, Doc, Faction, Person, Shift
+from novel_platform.storage import cardplan, db, lines, novels, plan, planview, units
+from novel_platform.storage.models import Card, Chapter, Doc, Faction, Line, Person, Shift
 
 CARD = fake_id("abc")
 
@@ -82,19 +82,125 @@ def test_replace_plan_writes_endpoint_chapters_and_shifts_in_one_go(tmp_path, ni
     assert got["warnings"] == []
 
 
-@pytest.mark.parametrize("count", [0, 1, 11])
+def test_replace_plan_puts_a_finished_card_back_to_in_progress(tmp_path, nid, vol, card):
+    plan.set_card_status(tmp_path, nid, card, "已完成", volume=vol)
+    cardplan.replace_plan(tmp_path, nid, card, _plan(), volume=vol)
+    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == "施工中"
+
+
+@pytest.mark.parametrize("count", [0, 1, 21])
 def test_replace_plan_enforces_the_chapter_count(tmp_path, nid, vol, card, count):
     with pytest.raises(InvalidInput):
         cardplan.replace_plan(tmp_path, nid, CARD, _plan(count), volume=vol)
     assert _read(tmp_path, nid, vol)["chapters"] == []
 
 
-def test_replace_plan_refuses_a_card_that_already_has_chapters(tmp_path, nid, vol, card):
-    plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="作者写的")
-    with pytest.raises(InvalidInput, match="已经有章"):
+@pytest.mark.parametrize("kind", ["partial", "done"])
+def test_replace_plan_refuses_a_card_with_written_chapters(tmp_path, nid, vol, card, kind):
+    if kind == "partial":
+        plan.write_chapter_partial(tmp_path, nid, CARD, "半", "半截", volume=vol)
+    else:
+        plan.add_card_chapter(tmp_path, nid, CARD, "一", "正文", volume=vol)
+    before = _read(tmp_path, nid, vol)["chapters"]
+    with pytest.raises(InvalidInput, match="不能重新规划"):
         cardplan.replace_plan(tmp_path, nid, CARD, _plan(), volume=vol)
-    assert [c["task"] for c in _read(tmp_path, nid, vol)["chapters"]] == ["作者写的"]
-    assert _read(tmp_path, nid, vol)["endpoint"] == ""
+    assert _read(tmp_path, nid, vol)["chapters"] == before
+    assert plan.read_card(tmp_path, nid, CARD, volume=vol)["pending"] == ""
+
+
+def _replan_setup(tmp_path, nid, vol, person):
+    """作者自己有终点、两个待写章、一个转折点和一个人物变化；然后被 AI 重新规划。"""
+    plan.set_card_endpoint(
+        tmp_path, nid, CARD, "老终点", volume=vol, by_author=False
+    )  # 作者改过的终点规划不覆盖，另有测试
+    first = plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="老任务一")
+    plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="老任务二")
+    cardplan.add_shift(
+        tmp_path, nid, CARD, {"kind": "plot", "content": "老转折", "chapter_id": first["id"]}, volume=vol
+    )
+    cardplan.add_shift(
+        tmp_path, nid, CARD, {"kind": "person", "person_id": person, "before": "甲", "after": "乙"}, volume=vol
+    )
+    old = _read(tmp_path, nid, vol)
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(3), volume=vol)
+    return old
+
+
+def test_replace_plan_swaps_planned_chapters_and_keeps_a_snapshot(tmp_path, nid, vol, card, person):
+    _replan_setup(tmp_path, nid, vol, person)
+    got = _read(tmp_path, nid, vol)
+    assert [c["task"] for c in got["chapters"]] == ["任务1", "任务2", "任务3"]
+    # 作者手加的情节转折点留着（章被换掉后失去归属），规划产出的人物状态变化清掉
+    assert [(s["kind"], s["content"], s["chapter_id"]) for s in got["shifts"]] == [("plot", "老转折", None)]
+    assert got["endpoint"] == "逃进黑森林"
+    assert plan.read_card(tmp_path, nid, CARD, volume=vol)["pending"] == "replan"
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, CARD).snapshot["endpoint"] == "老终点"
+
+
+def test_replan_twice_keeps_the_earliest_snapshot(tmp_path, nid, vol, card, person):
+    old = _replan_setup(tmp_path, nid, vol, person)
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(4), volume=vol)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _read(tmp_path, nid, vol) == old
+
+
+# ---- reject_card / restore_rejected ----
+
+
+def test_reject_a_replan_restores_endpoint_chapters_and_shifts(tmp_path, nid, vol, card, person):
+    old = _replan_setup(tmp_path, nid, vol, person)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _read(tmp_path, nid, vol) == old  # 连 id 都原样回来
+    assert plan.read_card(tmp_path, nid, CARD, volume=vol)["pending"] == ""
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, CARD).snapshot is None
+
+
+def test_reject_a_replan_drops_a_person_change_whose_person_is_gone(tmp_path, nid, vol, card, person):
+    _replan_setup(tmp_path, nid, vol, person)
+    with db.session(tmp_path, nid) as s:
+        s.delete(s.get(Person, person))
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert [s["kind"] for s in _read(tmp_path, nid, vol)["shifts"]] == ["plot"]
+
+
+def test_reject_a_new_card_hides_it_and_keeps_everything(tmp_path, nid, vol):
+    plan.add_card(tmp_path, nid, CARD, "", "# 卡\n正文", source="ai", pending="new", volume=vol)
+    shifts = [{"kind": "plot", "chapter_no": 1, "content": "转"}]
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(3, shifts=shifts), volume=vol)
+    assert plan.read_card(tmp_path, nid, CARD, volume=vol)["pending"] == "new"  # 新卡规划不变成 replan
+    before = _read(tmp_path, nid, vol)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []
+    assert _read(tmp_path, nid, vol) == before
+    cardplan.restore_rejected(tmp_path, nid, CARD, volume=vol)
+    assert plan.read_card(tmp_path, nid, CARD, volume=vol)["pending"] == "new"
+    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [CARD]
+    assert _read(tmp_path, nid, vol) == before
+
+
+@pytest.mark.parametrize("pending", ["", "rejected"])
+def test_reject_needs_a_pending_card(tmp_path, nid, vol, card, pending):
+    with db.session(tmp_path, nid) as s:
+        s.get(Card, CARD).pending = pending
+    with pytest.raises(InvalidInput, match="已经认可或开始写"):
+        cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+
+
+@pytest.mark.parametrize("pending", ["", "new", "replan"])
+def test_restore_needs_a_rejected_card(tmp_path, nid, vol, card, pending):
+    with db.session(tmp_path, nid) as s:
+        s.get(Card, CARD).pending = pending
+    with pytest.raises(InvalidInput, match="不需要撤销"):
+        cardplan.restore_rejected(tmp_path, nid, CARD, volume=vol)
+
+
+def test_an_accepted_card_cannot_be_rejected_any_more(tmp_path, nid, vol):
+    plan.add_card(tmp_path, nid, CARD, "", "# 卡\n正文", source="ai", pending="new", volume=vol)
+    plan.accept_card(tmp_path, nid, CARD, volume=vol)
+    with pytest.raises(InvalidInput, match="已经认可或开始写"):
+        cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
 
 
 def test_replace_plan_failing_midway_writes_nothing(tmp_path, nid, vol, card):
@@ -232,8 +338,10 @@ def _ch(position, end_state="x", task="t", missing=()):
 def test_plan_warnings_is_pure_and_reports_only_what_the_backend_can_judge():
     ok = _view(chapters=[_ch(1), _ch(2)])
     assert planview.plan_warnings(ok) == []
-    assert "11 章" in planview.plan_warnings(_view(chapters=[_ch(n) for n in range(1, 12)]))[0]
-    assert planview.plan_warnings(_view(chapters=[_ch(1), _ch(2, end_state="")])) == ["最后一章还没有写章末情形"]
+    assert "21 章" in planview.plan_warnings(_view(chapters=[_ch(n) for n in range(1, 22)]))[0]
+    assert (
+        planview.plan_warnings(_view(chapters=[_ch(1), _ch(2, end_state="")])) == []
+    )  # 最后一章章末就是终点，空不算问题
     orphan = {"chapter_id": None, "content": "", "after": "多疑"}
     assert planview.plan_warnings(_view(chapters=[_ch(1), _ch(2)], shifts=[orphan])) == ["转折点「多疑」没有对应的章"]
     assert len(planview.plan_warnings(_view(chapters=[_ch(1, missing=["doc:x"]), _ch(2)]))) == 1
@@ -246,3 +354,338 @@ def test_render_sections_is_generated_from_the_chapter_table():
     )
     assert planview.render_sections(_view(chapters=[_ch(1, task="甲")])) == "## 章节安排\n1. 甲"  # 没终点就不出这一节
     assert planview.render_sections(_view(chapters=[], endpoint="终点")) == ""  # 旧卡没有章计划
+
+
+# ---- 单元：规划落笔清掉旧单元，拒绝时先还原单元再还原章 ----
+
+
+def _with_units(tmp_path, nid, vol):
+    """卡里有 2 个单元、2 个待写章（各属一个单元），返回 (单元 id 列表, 章 id 列表)。"""
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(2), volume=vol)
+    with db.session(tmp_path, nid) as s:
+        specs = [{"name": "甲", "phase": "起"}, {"name": "乙", "functions": ["功能"]}]
+        unit_ids = [u.id for u in units.replace_units(s, CARD, specs)]
+    chapter_ids = [c["id"] for c in _read(tmp_path, nid, vol)["chapters"]]
+    for chapter, unit in zip(chapter_ids, unit_ids):
+        plan.update_chapter(tmp_path, nid, CARD, chapter, {"unit_id": unit}, volume=vol)
+    with db.session(
+        tmp_path, nid
+    ) as s:  # 第一次规划把卡标成待采纳；要的是已采纳的普通卡，下一次规划才会存下带单元的快照
+        card = s.get(Card, CARD)
+        card.pending, card.snapshot = "", None
+    return unit_ids, chapter_ids
+
+
+def test_replace_plan_clears_the_old_units(tmp_path, nid, vol, card, person):
+    _with_units(tmp_path, nid, vol)
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(3), volume=vol)
+    with db.session(tmp_path, nid) as s:
+        assert units.card_units(s, CARD) == []
+        assert [c.unit_id for c in s.scalars(select(Chapter).where(Chapter.card_id == CARD))] == [None] * 3
+
+
+def test_reject_a_replan_restores_units_before_chapters_with_their_ids_and_links(tmp_path, nid, vol, card, person):
+    unit_ids, chapter_ids = _with_units(tmp_path, nid, vol)
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(3), volume=vol)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)  # 外键开着：章先于单元重建就会报错
+    with db.session(tmp_path, nid) as s:
+        rows = units.card_units(s, CARD)
+        assert [(u.id, u.name, u.phase, u.functions) for u in rows] == [
+            (unit_ids[0], "甲", "起", []),
+            (unit_ids[1], "乙", "", ["功能"]),
+        ]
+        chapters = list(s.scalars(select(Chapter).where(Chapter.card_id == CARD).order_by(Chapter.position)))
+        assert [(c.id, c.unit_id) for c in chapters] == list(zip(chapter_ids, unit_ids))
+
+
+def test_a_snapshot_made_before_units_existed_still_restores(tmp_path, nid, vol, card, person):
+    old = _replan_setup(tmp_path, nid, vol, person)
+    with db.session(tmp_path, nid) as s:
+        snap = dict(s.get(Card, CARD).snapshot)
+        snap.pop("units")
+        s.get(Card, CARD).snapshot = snap
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _read(tmp_path, nid, vol) == old
+
+
+# ---- 单元、涉及的线、资源变化、新线候选、缺信息的问题、作者改过的格子 ----
+
+
+def _full_plan(person, **over):
+    """2 章 2 个单元；第 1 章用已确认的线「旧线」，第 2 章用新线候选「红祭司」；一条资源变化、一个问题。"""
+    base = {
+        "endpoint": "逃进黑森林",
+        "units": [
+            {
+                "name": "起",
+                "phase": "起",
+                "functions": ["开线"],
+                "secondary": ["一笔"],
+                "lines": [{"name": "红祭司", "kind": "伏笔", "note": "单元里"}],
+            },
+            {"name": "合", "phase": "", "functions": ["收尾"], "secondary": [], "lines": []},
+        ],
+        "chapters": [
+            {
+                "task": "入席",
+                "end_state": "被怀疑",
+                "unit": 1,
+                "lines": [{"name": "旧线", "kind": "进展", "note": "推一下"}],
+            },
+            {
+                "task": "出逃",
+                "end_state": "进森林",
+                "unit": 2,
+                "lines": [{"name": "红祭司", "kind": "伏笔", "note": "高背椅"}],
+            },
+        ],
+        "shifts": [],
+        "planned_resources": [
+            {"person_id": person, "resource": "钥匙", "kind": "获得", "chapter_no": 2, "note": "拿到"}
+        ],
+        "new_lines": [{"name": "红祭司", "role": "查清仪式"}],
+        "questions": ["小队几个人？"],
+    }
+    return {**base, **over}
+
+
+@pytest.fixture
+def old_line(tmp_path, nid):
+    return lines.create_line(tmp_path, nid, "旧线", "老作用")
+
+
+def _card_row(tmp_path, nid, card_id=CARD):
+    with db.session(tmp_path, nid) as s:
+        row = s.get(Card, card_id)
+        return {
+            "candidates": list(row.candidate_lines),
+            "planned": list(row.planned_resources),
+            "questions": list(row.questions),
+            "endpoint": row.endpoint,
+        }
+
+
+def _line_names(tmp_path, nid):
+    with db.session(tmp_path, nid) as s:
+        return {line.name: (line.id, line.state) for line in s.scalars(select(Line))}
+
+
+def test_replace_plan_writes_units_lines_resources_candidates_and_questions_in_one_go(
+    tmp_path, nid, vol, card, person, old_line
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    known = _line_names(tmp_path, nid)
+    red, red_state = known["红祭司"]
+    assert red_state == "pending"  # 新线候选一律待作者批准
+    with db.session(tmp_path, nid) as s:
+        rows = units.card_units(s, CARD)
+        assert [(u.position, u.name, u.phase, u.functions, u.secondary) for u in rows] == [
+            (1, "起", "起", ["开线"], ["一笔"]),
+            (2, "合", "", ["收尾"], []),
+        ]
+        assert rows[0].lines == [{"line_id": red, "kind": "伏笔", "note": "单元里"}]
+        chapters = list(s.scalars(select(Chapter).where(Chapter.card_id == CARD).order_by(Chapter.position)))
+        assert [c.unit_id for c in chapters] == [rows[0].id, rows[1].id]  # 先单元后章，每章有单元
+        second_chapter = chapters[1].id
+        assert chapters[0].lines == [{"line_id": old_line["id"], "kind": "进展", "note": "推一下"}]
+        assert chapters[1].lines == [{"line_id": red, "kind": "伏笔", "note": "高背椅"}]
+    got = _card_row(tmp_path, nid)
+    assert got["candidates"] == [red]
+    assert got["planned"] == [
+        {"person_id": person, "resource": "钥匙", "kind": "获得", "chapter_id": second_chapter, "note": "拿到"}
+    ]
+    assert got["questions"] == [{"q": "小队几个人？", "a": ""}]  # 答案空＝待回答
+
+
+def test_replace_plan_keeps_answered_questions_and_does_not_ask_twice(tmp_path, nid, vol, card, person, old_line):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    with db.session(tmp_path, nid) as s:
+        s.get(Card, CARD).questions = [{"q": "小队几个人？", "a": "四个"}]
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person, questions=["小队几个人？", "新问题"]), volume=vol)
+    assert _card_row(tmp_path, nid)["questions"] == [{"q": "小队几个人？", "a": "四个"}, {"q": "新问题", "a": ""}]
+
+
+def test_replace_plan_rejects_a_line_name_that_is_neither_in_the_library_nor_a_candidate(
+    tmp_path, nid, vol, card, person
+):
+    bad = _full_plan(person, new_lines=[])
+    with pytest.raises(InvalidInput, match="不在线库里"):
+        cardplan.replace_plan(tmp_path, nid, CARD, bad, volume=vol)
+    assert _read(tmp_path, nid, vol)["chapters"] == [] and "红祭司" not in _line_names(tmp_path, nid)  # 整个事务回滚
+
+
+def test_replan_removes_candidate_lines_nobody_touched_and_their_references(tmp_path, nid, vol, card, person, old_line):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    assert "红祭司" in _line_names(tmp_path, nid)
+    cardplan.replace_plan(
+        tmp_path,
+        nid,
+        CARD,
+        _full_plan(
+            person,
+            new_lines=[],
+            units=[],
+            planned_resources=[],
+            chapters=[{"task": "a", "end_state": "b", "lines": []}, {"task": "c", "end_state": "d"}],
+        ),
+        volume=vol,
+    )
+    assert "红祭司" not in _line_names(tmp_path, nid)
+    assert _card_row(tmp_path, nid)["candidates"] == []
+
+
+def test_replan_keeps_a_candidate_that_was_adopted_or_has_records(tmp_path, nid, vol, card, person, old_line):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    red = _line_names(tmp_path, nid)["红祭司"][0]
+    lines.accept(tmp_path, nid, red)  # 作者批准了
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(2), volume=vol)
+    assert _line_names(tmp_path, nid)["红祭司"] == (red, "")
+    assert _card_row(tmp_path, nid)["candidates"] == []  # 不再是这张卡的候选了
+
+    cardplan.replace_plan(
+        tmp_path,
+        nid,
+        CARD,
+        _full_plan(
+            person,
+            new_lines=[{"name": "蓝祭司", "role": "x"}],
+            units=[],
+            chapters=[
+                {"task": "a", "end_state": "b", "lines": [{"name": "蓝祭司", "kind": "伏笔", "note": ""}]},
+                {"task": "c", "end_state": "d"},
+            ],
+        ),
+        volume=vol,
+    )
+    blue = _line_names(tmp_path, nid)["蓝祭司"][0]
+    lines.add_record(tmp_path, nid, blue, "伏笔", "原文", state="pending")  # 已经有记录
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(2), volume=vol)
+    assert "蓝祭司" in _line_names(tmp_path, nid)
+
+
+def test_a_same_name_pending_line_from_another_card_is_reused_and_not_deleted_while_shared(
+    tmp_path, nid, vol, card, person, old_line
+):
+    other = fake_id("other")
+    plan.add_card(tmp_path, nid, other, "", "# 另一张\n正文", volume=vol)
+    cardplan.replace_plan(tmp_path, nid, other, _full_plan(person), volume=vol)
+    red = _line_names(tmp_path, nid)["红祭司"][0]
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    assert _line_names(tmp_path, nid)["红祭司"][0] == red and _card_row(tmp_path, nid)["candidates"] == [red]  # 复用
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(2), volume=vol)  # 这张卡换了规划，另一张卡还在用它
+    assert _line_names(tmp_path, nid)["红祭司"][0] == red
+    with db.session(tmp_path, nid) as s:
+        assert [c.lines for c in s.scalars(select(Chapter).where(Chapter.card_id == other).order_by(Chapter.position))][
+            1
+        ] == [{"line_id": red, "kind": "伏笔", "note": "高背椅"}]
+
+
+def test_rejecting_a_replan_restores_units_planned_resources_and_candidates_of_the_old_plan(
+    tmp_path, nid, vol, card, person, old_line
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    red = _line_names(tmp_path, nid)["红祭司"][0]
+    lines.accept(tmp_path, nid, red)  # 老规划的候选线被批准了，所以重新规划后还在
+    with db.session(tmp_path, nid) as s:
+        s.get(Card, CARD).candidate_lines = [red]
+        s.get(Card, CARD).pending, s.get(Card, CARD).snapshot = "", None
+    before = _read(tmp_path, nid, vol)
+    before_card = _card_row(tmp_path, nid)
+
+    cardplan.replace_plan(
+        tmp_path,
+        nid,
+        CARD,
+        _plan(3, new_lines=[{"name": "蓝祭司", "role": "y"}], planned_resources=[]),
+        volume=vol,
+    )
+    assert "蓝祭司" in _line_names(tmp_path, nid) and _card_row(tmp_path, nid)["planned"] == []
+
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert "蓝祭司" not in _line_names(tmp_path, nid)  # 被拒绝的这份规划的候选线被清
+    after = _read(tmp_path, nid, vol)
+    assert [c["task"] for c in after["chapters"]] == ["入席", "出逃"]
+    assert _card_row(tmp_path, nid)["planned"] == before_card["planned"]
+    assert _card_row(tmp_path, nid)["candidates"] == []  # 老规划的候选线已被作者批准，不再算候选
+    assert after["endpoint"] == before["endpoint"]
+    with db.session(tmp_path, nid) as s:
+        assert [u.name for u in units.card_units(s, CARD)] == ["起", "合"]
+        assert all(c.unit_id for c in s.scalars(select(Chapter).where(Chapter.card_id == CARD)))
+
+
+def test_rejecting_a_replan_drops_references_to_old_candidates_that_the_replan_removed(
+    tmp_path, nid, vol, card, person, old_line
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    with db.session(tmp_path, nid) as s:  # 把第一次规划当作已采纳的普通卡
+        s.get(Card, CARD).pending, s.get(Card, CARD).snapshot = "", None
+    cardplan.replace_plan(tmp_path, nid, CARD, _plan(2), volume=vol)  # 老候选线没人动，被清掉
+    assert "红祭司" not in _line_names(tmp_path, nid)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)  # 还原老规划，指着已删线的引用不留
+    with db.session(tmp_path, nid) as s:
+        chapters = list(s.scalars(select(Chapter).where(Chapter.card_id == CARD).order_by(Chapter.position)))
+        assert chapters[1].lines == [] and chapters[0].lines[0]["line_id"] == old_line["id"]
+        assert units.card_units(s, CARD)[0].lines == []
+    assert _card_row(tmp_path, nid)["candidates"] == []
+
+
+def test_rejecting_a_new_card_removes_its_untouched_candidate_lines(tmp_path, nid, vol, person, old_line):
+    plan.add_card(tmp_path, nid, CARD, "", "# 卡\n正文", pending="new", volume=vol)
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    assert "红祭司" in _line_names(tmp_path, nid)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert "红祭司" not in _line_names(tmp_path, nid) and "旧线" in _line_names(tmp_path, nid)
+
+
+def test_planning_does_not_overwrite_an_endpoint_the_author_changed(tmp_path, nid, vol, card, person, old_line):
+    plan.set_card_endpoint(tmp_path, nid, CARD, "作者的终点", volume=vol)
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, CARD).touched == ["endpoint"]
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person, endpoint="AI 的终点"), volume=vol)
+    assert _read(tmp_path, nid, vol)["endpoint"] == "作者的终点"
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _read(tmp_path, nid, vol)["endpoint"] == "作者的终点"
+
+
+def test_an_endpoint_changed_by_ai_is_not_marked_as_touched_and_planning_replaces_it(
+    tmp_path, nid, vol, card, person, old_line
+):
+    plan.set_card_endpoint(tmp_path, nid, CARD, "AI 按批注改的", volume=vol, by_author=False)
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person, endpoint="新终点"), volume=vol)
+    assert _read(tmp_path, nid, vol)["endpoint"] == "新终点"
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, CARD).touched == []
+
+
+def test_replan_keeps_an_authors_plot_shift_and_reject_relinks_it_to_the_restored_chapter(
+    tmp_path, nid, vol, card, person
+):
+    old = _replan_setup(tmp_path, nid, vol, person)
+    [kept] = [s for s in _read(tmp_path, nid, vol)["shifts"] if s["kind"] == "plot"]
+    assert kept["content"] == "老转折" and kept["chapter_id"] is None  # 留着，章被换掉后只是失去归属
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    got = _read(tmp_path, nid, vol)
+    assert got == old  # 没有重复，接回了原来的章；被清掉的人物状态变化也回来了
+    assert [s["kind"] for s in got["shifts"]] == ["plot", "person"] and got["shifts"][0]["chapter_id"] is not None
+
+
+def test_read_plan_shows_planned_resources_with_names_and_chapter_numbers(tmp_path, nid, vol, card, person, old_line):
+    cardplan.replace_plan(tmp_path, nid, CARD, _full_plan(person), volume=vol)
+    got = cardplan.read_plan(tmp_path, nid, CARD, volume=vol)
+    chapter_two = got["chapters"][1]
+    assert got["planned_resources"] == [
+        {
+            "person": "罗兰",
+            "resource": "钥匙",
+            "kind": "获得",
+            "chapter_id": chapter_two["id"],
+            "position": 2,
+            "note": "拿到",
+        }
+    ]
+    with db.session(tmp_path, nid) as s:
+        s.get(Person, person).name = "改名"
+    assert cardplan.read_plan(tmp_path, nid, CARD, volume=vol)["planned_resources"][0]["person"] == "改名"
+    with db.session(tmp_path, nid) as s:
+        s.delete(s.get(Person, person))
+    assert cardplan.read_plan(tmp_path, nid, CARD, volume=vol)["planned_resources"] == []  # 人物没了就跳过

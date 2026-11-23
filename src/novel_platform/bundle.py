@@ -7,18 +7,39 @@ from pathlib import Path
 from novel_platform.errors import NotFound
 from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
-from novel_platform.storage import cardplan, docs, plan, refs
+from novel_platform.storage import abilities, cardplan, docs, lines, plan, refs, resources
 
 TAIL_CHARS = 500  # 上一章末尾原文带多少字，让这一章接得上
 
 
-def _needed_settings(root: Path, novel_id: str, needs: list[str], categories: dict[str, str]) -> list[dict]:
-    """这一章点名要的设定（设定、派系、人物），按 needs 的顺序；已经被删掉的跳过（计划里会有警告）。"""
+def _with_states(root: Path, novel_id: str, person_id: str, text: str, chapter_id: str) -> str:
+    """人物的设定后面接上他在这一章之前的各项状态（等级、身份……）：状态是人物的属性，不单列一段；重写前面的章时
+    不带后面章才发生的状态。没有状态就原样。"""
+    states = resources.current_states(root, novel_id, person_id, before_chapter=chapter_id)
+    if not states:
+        return text
+    rows = [f"- {s['item']}：{s['value']}" + (f"（{s['label']}）" if s["label"] else "") for s in states]
+    return "\n\n".join([text, "当前状态：\n" + "\n".join(rows)])
+
+
+def _needed_settings(
+    root: Path, novel_id: str, needs: list[str], categories: dict[str, str], chapter_id: str
+) -> list[dict]:
+    """这一章点名要的设定（设定或设定里的一项、派系、人物），按 needs 的顺序；已经被删掉的跳过（计划里会有警告）。人物带上这一章之前的状态。"""
     found = []
     for ref in needs:
         try:
-            _, entry = docs.find_object(root, novel_id, refs.parse_ref(ref).parts[0])
-            found.append({"name": entry["name"], "text": refs.read_ref(root, novel_id, ref, categories)})
+            kind, obj_id, item = docs.parse_need(ref)
+            _, entry = docs.find_object(root, novel_id, obj_id)
+            if item is not None:  # 点到设定里的一项：只拼这一项，不把整份设定都带上
+                content = next((i["text"] for i in docs.doc_items(entry["text"]) if i["name"] == item), None)
+                if content is not None:
+                    found.append({"name": item, "text": content})
+                continue
+            text = refs.read_ref(root, novel_id, ref, categories)
+            if kind == docs.PERSON:
+                text = _with_states(root, novel_id, obj_id, text, chapter_id)
+            found.append({"name": entry["name"], "text": text})
         except NotFound:
             continue
     return found
@@ -84,19 +105,24 @@ def assemble_bundle(
         card_body=plan.read_card(root, novel_id, card_id, volume=volume)["body"],
         is_last=is_last,
         endpoint=card_plan["endpoint"],
-        settings=_needed_settings(root, novel_id, chapter["needs"], categories),
+        settings=_needed_settings(root, novel_id, chapter["needs"], categories, chapter_id),
         prior=prior,
         tail=tail,
         here_shifts=[s for s in people if s["chapter_id"] == chapter_id],
         all_shifts=people,
         skill=load_prompt("writing_skill"),
         idea=idea,
+        lines=lines.lines_before_chapter(
+            root, novel_id, chapter_id, plan.read_chapter(root, novel_id, chapter_id)["lines"]
+        ),
+        resources=resources.chapter_resources(
+            root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id, volume=volume)
+        ),
+        rules=abilities.get_abilities(root, novel_id)["rules"],
     )
     return {"sections": sections, "withheld": chapter["withheld"], "is_last": is_last}
 
 
 def plan_end(bundle: dict) -> str:
-    """这张卡该写到哪（终点和人物状态结果）的文字，给最后一章写完后的检查用；不是最后一章就是空串。"""
-    return "\n\n".join(
-        f"{s['title']}：\n{s['text']}" for s in bundle["sections"] if s["key"] in ("endpoint", "outcomes")
-    )
+    """这一章计划停在哪（章末情形，最后一章就是卡的终点），给写完后的检查用；没写计划章末就是空串。"""
+    return next((s["text"] for s in bundle["sections"] if s["key"] == "end_state"), "")

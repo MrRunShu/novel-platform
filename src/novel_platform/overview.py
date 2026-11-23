@@ -5,13 +5,49 @@ from pathlib import Path
 
 from novel_platform.flow.next_step import next_step
 from novel_platform.llm.context import first_sentence
-from novel_platform.storage import changes, docs, novels, plan, state
+from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
+from novel_platform.storage import changes, docs, lines, novels, outline_plan, plan, refs, resources, state
 
 RECENT_CHANGES = 10
+RECENT_LINES = 3
+
+
+def doc_items(root: Path, novel_id: str, categories: dict[str, str]) -> list[dict]:
+    """设定和派系；派系多带结构化的 people，每个人物再带 {line_ids, resource_count, stance}：
+    相关的线（线色点）、没用完的资源数、立场（人物状态里"立场"一项的当前值）。"""
+    extras = resources.people_summary(root, novel_id)
+    out = []
+    for d in docs.list_docs(root, novel_id, categories):
+        item = {
+            **d,
+            "has_content": docs.has_content(d["text"]),
+            "authors": changes.paragraph_authors(root, novel_id, refs.make_ref(d["kind"], d["id"]), d["text"]),
+        }
+        if d["kind"] == docs.FACTION:
+            item["people"] = [{**p, **extras[p["id"]]} for p in d["people"]]
+        out.append(item)
+    return out
+
+
+def lines_block(root: Path, novel_id: str) -> dict:
+    """总览"故事线"卡：{open: 没完的线有几条, recent: 最近建的三条没完的线 [{id, name, serial}]}。待确认的线不算。"""
+    open_lines = [x for x in lines.list_lines(root, novel_id) if x["state"] == "" and x["open"]]
+    recent = sorted(open_lines, key=lambda x: x["serial"], reverse=True)[:RECENT_LINES]
+    return {"open": len(open_lines), "recent": [{k: x[k] for k in ("id", "name", "serial")} for x in recent]}
+
+
+def _progress(card: dict, written: int) -> str:
+    """卡的进度三态，规则只在这一处：
+    done         卡点了"已完成"；
+    not_started  没有任何写完或在写的章（只有待写章也算）；
+    working      其余：有章写完或在写、卡还是施工中。"""
+    if card["status"] == "已完成":
+        return "done"
+    return "working" if written else "not_started"
 
 
 def card_item(root: Path, novel_id: str, volume: str, card: dict) -> dict:
-    """卡片加上各状态的章数和"有新章"（有写完的章不在作者看过的集合里）。待写章只有计划，不算写过的章。"""
+    """卡片加上各状态的章数、"有新章"（有写完的章不在作者看过的集合里）和进度。待写章只有计划，不算写过的章。"""
     chapters = plan.chapter_index(root, novel_id, card["id"], volume=volume)
     by_status = {st: {c["id"] for c in chapters if c["status"] == st} for st in plan.CHAPTER_STATUSES}
     return {
@@ -20,11 +56,57 @@ def card_item(root: Path, novel_id: str, volume: str, card: dict) -> dict:
         "partial_chapters": len(by_status[plan.PARTIAL]),
         "planned_chapters": len(by_status[plan.PLANNED]),
         "has_new": bool(by_status[plan.DONE] - state.get_seen(root, novel_id, card["id"])),
+        "progress": _progress(card, len(by_status[plan.DONE]) + len(by_status[plan.PARTIAL])),
     }
 
 
 def card_items(root: Path, novel_id: str, volume: str) -> list[dict]:
     return [card_item(root, novel_id, volume, c) for c in plan.read_cards(root, novel_id, volume=volume)]
+
+
+def suggestions(root: Path, novel_id: str, volume: str) -> list[dict]:
+    """这一卷里待采纳（新建的、或重新规划过的）的卡，聊天里的建议卡从它现算：
+    {card_id, title, one_line, chapters: [每章一行：章的任务], endpoint, state: new | replan}。"""
+    out = []
+    for card in plan.read_cards(root, novel_id, volume=volume):
+        if card["pending"] not in (plan.PENDING_NEW, plan.PENDING_REPLAN):
+            continue
+        chapters = plan.read_card_chapters(root, novel_id, card["id"], statuses=plan.CHAPTER_STATUSES, volume=volume)
+        out.append(
+            {
+                "card_id": card["id"],
+                "title": card["title"],
+                "one_line": card["story"] or card["preview"],
+                "chapters": [c["task"] for c in chapters],
+                "endpoint": card["endpoint"],
+                "state": card["pending"],
+            }
+        )
+    return out
+
+
+def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
+    """聊天里所有的建议项，从库现算：{kind, key, …}。kind 是 card（待采纳的卡，见 suggestions）、
+    directions（AI 提的三个方向，等作者选：{target: volume|card, card_id?, options}）、
+    outline（选定方向后写好的卷纲草稿，等作者采纳：{one_line, points, direction}）。key 在同一种 kind 里唯一。"""
+    waiting = outline_plan.volume_state(root, novel_id, volume)
+    feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume)]
+    if waiting["directions"]:
+        feed.append({"kind": "directions", "key": volume, "target": "volume", "options": waiting["directions"]})
+    for card_id, options in waiting["cards"].items():
+        feed.append({"kind": "directions", "key": card_id, "target": "card", "card_id": card_id, "options": options})
+    if proposal := waiting["proposal"]:
+        body = proposal["body"]
+        feed.append(
+            {
+                "kind": "outline",
+                "key": volume,
+                "one_line": first_sentence(plan.section_text(body, OUTLINE_FIRST_SECTION)),
+                "points": plan.section_titles(body),
+                "direction": proposal["direction"],
+            }
+        )
+    return feed
 
 
 def _volume_status(has_outline: bool, cards: int, cards_writing: int) -> str:
@@ -119,4 +201,5 @@ def overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str,
         "changes": changes.read_changes(root, novel_id, RECENT_CHANGES),
         "usage": state.usage_summary(root, novel_id, today),
         "last_position": state.get_last_position(root, novel_id),
+        "lines": lines_block(root, novel_id),
     }
