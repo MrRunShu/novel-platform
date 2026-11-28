@@ -7,7 +7,7 @@ from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, fake
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from novel_platform import plan_card
+from novel_platform.planning import plan_card
 from novel_platform.app import create_app
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
@@ -237,7 +237,7 @@ def test_the_planning_input_carries_the_library_people_resources_endpoint_earlie
     assert "待确认的记录原文" not in user and "旧案" not in user and "待定线" not in user  # 只含已确认且没完的
     assert "用户指定要推进的线（可为空；每条写线名和动作：伏笔／进展／收束）：红祭司（进展）" in user
     assert "上一张卡的终点（可为空）：他进了山门。" in user
-    assert "1. 入山：主角上山拜师，被师父收下。；终点：他进了山门。" in user
+    assert "1. 入山：主角上山拜师，被师父收下。后面还有很长的话。；终点：他进了山门。" in user
 
 
 def test_the_planning_input_writes_none_for_an_empty_library_and_no_earlier_cards(tmp_path):

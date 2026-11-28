@@ -152,7 +152,9 @@ def test_write_doc_roundtrip_overwrites_and_keeps_id(tmp_path, nid):
     assert named(tmp_path, nid, "总纲")["id"] == doc_id
 
 
-def test_updated_at_moves_only_when_the_content_really_changed(tmp_path, nid):
+def test_updated_at_moves_only_when_the_content_really_changed(tmp_path, nid, monkeypatch):
+    ticks = iter(f"2030-01-01T00:00:{i:02d}.000000+00:00" for i in range(1, 60))
+    monkeypatch.setattr(docs, "stamp", lambda: next(ticks))  # 不依赖系统时钟精度：每次取到的时间严格递增
     f = fid(tmp_path, nid)
     docs.write_faction(tmp_path, nid, f, CANONICAL)
     doc_id = named(tmp_path, nid, "总纲")["id"]

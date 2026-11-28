@@ -50,6 +50,9 @@ class ChatToolContext:
     plan_card: Optional[Callable[[str], dict]] = (
         None  # 卡页才有：给这张卡规划章表（参数是作者的意见原话，可为空串），返回 {chapters, summary}
     )
+    propose_lines: Callable[[list, list], dict] | None = (
+        None  # 卡页才有：给这张卡提线（参数是 new_lines、attach），返回 cardplan.propose_lines 的结果
+    )
     abilities: bool = False  # 世界观页才有：读、提议修改能力与规则
     directions: Optional[Callable[[], dict]] = (
         None  # 整卷页、卡页才有：让 AI 给这一卷的卷纲／这张卡提三个方向，返回 {directions}
@@ -307,6 +310,37 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     @tool(response_format=_RESPONSE)
+    def propose_lines(summary: str, new_lines: list[dict] | None = None, attach: list[dict] | None = None):
+        """给当前这张故事卡提线：作者说"这一章要引入某条线""这张卡要推进某条线"时用。线库里没有的新线放 new_lines
+        （每条 {"name": 线名, "role": 这条线最终要到哪里，一句话}）：它们存成待确认的新线，并挂到这张卡（伏笔），
+        作者在聊天卡或卡页控制台的"故事线"里点"采纳"才算数。线库里已有的线放 attach（每条 {"line": 线名或线目录里的 ref, "kind": 伏笔/进展/收束}）：
+        直接挂到这张卡上（作者随时可摘），已经挂着的保留原来的 kind。重名（含待确认的）、attach 里没有这条线都会报错，改好再提；
+        整个调用要么全做要么全不做。summary 一句话说清提了什么。线只在重新规划章表时才会被用上；不要说已经采纳。"""
+        try:
+            done = ctx.propose_lines(new_lines or [], attach or [])
+        except (InvalidInput, NotFound) as exc:
+            return failed("没提成", exc)
+        notes = []
+        if done["created"]:
+            notes.append(f"新线（待作者确认，聊天里已出现建议卡）：{'、'.join(done['created'])}，已挂到这张卡作伏笔")
+        if done["attached"]:
+            notes.append("已挂到这张卡：" + "、".join(f"{a['name']}（{a['kind']}）" for a in done["attached"]))
+        if done["kept"]:
+            notes.append(
+                "这些线本来就挂在这张卡上，保留原来的动作："
+                + "、".join(f"{a['name']}（{a['kind']}）" for a in done["kept"])
+            )
+        replan = (
+            "线要重新规划章表才会用上它们；告诉作者，由他决定要不要重新规划，不要替他重新规划。"
+            if done["replannable"]
+            else "这张卡已有写好或写到一半的章，不能重新规划；线只记在卡上，告诉作者这点。"
+        )
+        return (
+            "。".join(notes) + "。" + replan + "新线要作者点“采纳”才算数，不要说已经加入线库。",
+            [_event("proposed", points=[*done["created"], *(a["name"] for a in done["attached"])])],
+        )
+
+    @tool(response_format=_RESPONSE)
     def read_line(line: str):
         """读一条线：它的作用（这条线最终要到哪里）和全部已确认的记录（伏笔、进展、收束，带原文）。line 是线目录里括号内的 ref（line:线id）。
         只能读已确认的线；作者问某条线的来龙去脉时才读，不要一上来全读。"""
@@ -404,6 +438,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     ]
     if ctx.plan_card is not None:
         tools.append(plan_card_chapters)
+    if ctx.propose_lines is not None:
+        tools.append(propose_lines)
     if ctx.abilities:
         tools += [read_abilities, propose_abilities]
     if ctx.directions is not None:

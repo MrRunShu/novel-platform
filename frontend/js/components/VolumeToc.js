@@ -1,7 +1,7 @@
 import { computed, ref, watch } from "vue";
 import ConfirmDialog from "./ConfirmDialog.js";
-import LineRail from "./LineRail.js";
-import LineBars from "./LineBars.js";
+import LineRail from "./lines/LineRail.js";
+import LineBars from "./lines/LineBars.js";
 import PageToc from "./PageToc.js";
 import { volumePath } from "../nodes.js";
 import { addVolumeMessage, volumeLabel } from "../format.js";

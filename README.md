@@ -30,7 +30,6 @@ uvicorn --factory novel_platform.app:create_app
 src/novel_platform/
   app.py            应用工厂（入口 novel_platform.app:create_app）、异常到状态码的映射、挂载 frontend/
   service.py        用户动作的编排：流程的启动、回复、查询，建书删书
-  write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
   templates.py      节点模板表与按模板创建节点，校验在一处
   overview.py       总览页和书架要的聚合数据（只读）
   config.py         读 .env 与环境变量
@@ -40,12 +39,16 @@ src/novel_platform/
     meta.py           总览、上次位置、撤销、模板表、模型选择
     flow.py           流程路由（世界观补完、卷纲、故事卡生成）
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
+    lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
+    people.py         人物页路由：状态、资源、资源变化
+    test_input.py     测试用补充输入的路由，只在 NOVEL_TEST_INPUTS=1 时挂载
     common.py         各路由文件共用的入口字段类型和取 service 的依赖
   flow/             流程：世界观补完、卷纲、故事卡生成共用的一张图及其配套
     graph.py          合并后的流程图（LangGraph）：问几轮 -> 起草 -> 写盘
     tasks.py          流程图的任务配置表：世界观每一站、卷纲、故事卡各一条
     world_replies.py  流程暂停时作者回复的形状（按 action 判别）
     discussion.py     问答讨论的共用零件
+    world_extras.py   世界观补完起草回复里设定文件之外的结构块，按标签交给各自的处理函数
     next_step.py      下一步该做什么：用规则算，不调模型
   chat/             聊天
     agent.py          聊天 agent 与 ChatManager（进程内记忆）
@@ -57,6 +60,17 @@ src/novel_platform/
     context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
     usage.py          token 用量记录（模型回调）
     book_names.py     起书名
+    test_input.py     测试用补充输入：按角色名存补充文字、干跑开关（只在内存里，见下文）
+  writing/          写章
+    write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
+    bundle.py         写章组件：这一章开写时交给模型的分段
+    chapter_check.py  写完后的程序检查：字数、不发清单、是否写到章末
+    lines_update.py   写完后更新：提线记录、资源变化、新线候选（待确认）
+  planning/         规划：给卷纲、故事卡出方案
+    annotate.py       按作者对章计划的批注，让 AI 改对应的格子
+    outline_cards.py  卷纲落笔后把“关键故事卡”点子放成建议卡
+    plan_card.py      对一张故事卡让 AI 规划章表
+    plan_outline.py   卷纲的方向和草稿
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
     db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级（_UPGRADES）
@@ -69,6 +83,16 @@ src/novel_platform/
     marks.py          作者标记表的存取
     changes.py        写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
     undo.py           进程内撤销仓库
+    abilities.py、ability_proposal.py  能力与规则（每本书一份整存整取）及其待确认提议
+    cardplan.py       一张卡的规划层：终点、章计划、转折点和人物状态变化
+    lines.py          线、线上的记录
+    outline_plan.py   AI 提的方向和卷纲草稿（等作者批准）
+    pending.py        待确认项（线、线记录、资源、资源变化）的采纳与拒绝
+    plan_undo.py      章计划批注的撤销（按 change_id 存改前后的值）
+    planview.py       章计划转成警告和文字版（纯函数）
+    proposals.py      待确认项和线引用的清理（收 Session）
+    resources.py      人物的状态、资源及其变化
+    units.py          故事单元的存取和章增删时的自动调整
     state.py          书的进度（世界观补完、上次位置）、看过的章、用量.jsonl
   prompts/          提示词和指导文件
     worldbuild_guide.json  设定清单（名字、类别、写什么）和世界观补完的步骤、固定问题
@@ -87,6 +111,42 @@ frontend/
     其余小模块：nodes（节点页和各处的路由、ref）、cardVolume（卡 id 查所在卷）、people、markdown、position、format、cardFilter、chapterInfo、chapterPage、navigation、autogrow、clipboard、uiScale
 tests/              pytest，全部用假模型
 ```
+
+## 测试用补充输入
+
+开发时想给某一类模型调用多贴一段文字（前面各卷概要、前文、检索片段等），又不想往库里录假数据，用这个。默认关闭，没设环境变量时这些路径都是 404。
+
+启动（PowerShell）：
+
+```powershell
+$env:NOVEL_TEST_INPUTS="1"; uvicorn --factory novel_platform.app:create_app
+```
+
+给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `plan_chapters`、`plan_chapter_draft`）：
+
+```powershell
+Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/api/test-input/plan_chapters -ContentType "application/json; charset=utf-8" -Body '{"text": "第一卷：主角入山拜师。"}'
+```
+
+```bash
+curl -X PUT http://127.0.0.1:8000/api/test-input/plan_chapters -H "Content-Type: application/json" -d '{"text": "第一卷：主角入山拜师。"}'
+```
+
+之后这个角色的每次模型调用，最后一条用户消息末尾会多出一行 `【测试补充，不属于这本书】` 和你贴的文字。`GET /api/test-input` 看现有补充，`DELETE /api/test-input/{role}` 删掉一条。
+
+干跑（只返回将要发给模型的完整提示词，不调模型）：`PUT /api/test-input-dry-run`，请求体 `{"on": true}`；关掉用 `{"on": false}`。开着时，走 `ask()` 的规划类接口（如 `/plan/generate`）返回 200 和 `{"dry_run": true, "system": "...", "user": "..."}`。
+
+写章这条链上的角色（`plan_chapter_draft`、`chapter_summary`、`line_update`、`chapter_check`）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
+
+数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接用 langgraph 调模型），贴了也不生效。
+
+## 溢出检查
+
+```bash
+python tests/overflow_check/run_overflow_check.py
+```
+
+退出码：0 = 没有溢出，1 = 发现溢出，2 = 检查没跑成。大约 1 到 2 分钟。
 
 ## 数据目录
 

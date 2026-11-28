@@ -22,11 +22,13 @@ class ResourceIn(BaseModel):
     name: NonBlank
     note: str = ""
     grade_ref: dict | list | None = None
+    unit: str = ""  # 数量的单位（镑、枚）；数量本身是变化的增减量之和
 
 
 class ResourcePatch(BaseModel):
     name: NonBlank | None = None
     note: str | None = None
+    unit: str | None = None
     grade_ref: dict | list | None = None  # 显式传 null 是清掉；没给就不动（按 model_fields_set 区分）
 
 
@@ -37,11 +39,13 @@ class ChangeIn(BaseModel):
     chapter_id: str | None = None
     label: str = ""
     note: str = ""
+    delta: float | None = None  # 数量的增减量（正为增、负为减）；不给就不记数量
 
 
 class ChangePatch(BaseModel):
     note: str | None = None  # 没给的不动
     result: str | None = None
+    delta: float | None = None  # 显式传 null 是清掉增减量；没给就不动
 
 
 @router.get("/people/{person_id}/sheet")
@@ -56,14 +60,16 @@ def add_state(novel_id: str, person_id: str, body: StateIn, svc: Svc):
 
 @router.post("/people/{person_id}/resources")
 def add_resource(novel_id: str, person_id: str, body: ResourceIn, svc: Svc):
-    return resources.add_resource(svc.root, novel_id, person_id, body.name, body.note, grade_ref=body.grade_ref)
+    return resources.add_resource(
+        svc.root, novel_id, person_id, body.name, body.note, grade_ref=body.grade_ref, unit=body.unit
+    )
 
 
 @router.put("/resources/{resource_id}")
 def edit_resource(novel_id: str, resource_id: str, body: ResourcePatch, svc: Svc):
     fields = {k: getattr(body, k) for k in body.model_fields_set}
-    if fields.get("name", "") is None or fields.get("note", "") is None:
-        raise InvalidInput("名字和说明不能传 null")
+    if any(fields.get(k, "") is None for k in ("name", "note", "unit")):
+        raise InvalidInput("名字、说明和单位不能传 null")
     return resources.edit_resource(svc.root, novel_id, resource_id, fields)
 
 
@@ -75,7 +81,7 @@ def add_change(novel_id: str, resource_id: str, body: ChangeIn, svc: Svc):
 @router.put("/resource-changes/{change_id}")
 def edit_change(novel_id: str, change_id: str, body: ChangePatch, svc: Svc):
     fields = {k: getattr(body, k) for k in body.model_fields_set}
-    if None in fields.values():
+    if any(fields.get(k, "") is None for k in ("note", "result")):
         raise InvalidInput("说明和变化后的状态不能传 null")
     return resources.edit_change(svc.root, novel_id, change_id, fields)
 

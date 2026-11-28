@@ -6,7 +6,7 @@ agent 每次发送时现建（模型和工具随小说、当前模型选择变�
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
-  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了一份待确认的能力与规则修改：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
+  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 """
 
@@ -31,7 +31,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import call_failed, load_prompt
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import block_tag
-from novel_platform.storage import docs, lines, novels, plan, refs
+from novel_platform.storage import cardplan, docs, lines, novels, plan, refs
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -262,6 +262,20 @@ class ChatManager:
                 (
                     lambda opinion: svc.plan_card_chapters(
                         novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id, opinion=opinion
+                    )
+                )
+                if kind == "card"
+                else None
+            ),
+            propose_lines=(
+                (
+                    lambda new_lines, attach: cardplan.propose_lines(
+                        svc.root,
+                        novel_id,
+                        card_id,
+                        new_lines,
+                        attach,
+                        volume=plan.card_volume(svc.root, novel_id, card_id),
                     )
                 )
                 if kind == "card"

@@ -7,11 +7,11 @@ import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
 from sqlalchemy import select
 
-from novel_platform import bundle as bundle_mod
-from novel_platform import write_chapter as wc
+from novel_platform.writing import bundle as bundle_mod
+from novel_platform.writing import write_chapter as wc
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.lines_update import _span, propose_updates
+from novel_platform.writing.lines_update import _span, propose_updates
 from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_line_update
@@ -681,3 +681,141 @@ def test_writer_input_only_has_states_and_resource_status_from_before_this_chapt
     assert "敌对" not in sections["settings"] and "序列 8" not in sections["settings"]
     assert "股份（现在：持有）" in sections["resources"]  # 第 3 章才用完，写第 2 章时它还在
     assert resources.current_states(svc.root, nid, PER)[0]["value"] == "敌对"  # 不给章就是全部，人物页不受影响
+
+
+# ---- 写完后更新失败：记在章上、章页可重试 ----
+
+BAD = _reply(线记录=[{"线": "盗笔记", "种类": "进展", "原文": "凭空编的"}])  # 原文不在正文里：格式错，重问用尽后失败
+
+
+def _failed_chapter(tmp_path):
+    """写完一章、写完后更新失败（模型连着给了三次坏回复）。"""
+    svc, model, nid, vol, chapter, line = _writer(tmp_path, CHAPTER, "概述", BAD, BAD, BAD)
+    events = _events(svc, nid, vol)
+    return svc, model, nid, vol, chapter, line, events
+
+
+def _error_of(svc, nid, chapter) -> str:
+    return plan.read_chapter(svc.root, nid, chapter)["update_error"]
+
+
+def _retry(svc, nid, vol, chapter):
+    from fastapi.testclient import TestClient
+
+    from novel_platform.app import create_app
+
+    url = f"/api/novels/{nid}/volumes/{vol}/cards/{CA}/chapters/{chapter}/update/retry"
+    return TestClient(create_app(svc)).post(url)
+
+
+def test_a_failed_update_is_stored_on_the_chapter_while_the_chapter_itself_is_written(tmp_path):
+    svc, _, nid, _vol, chapter, _, events = _failed_chapter(tmp_path)
+    assert events[-1]["event"] == "done" and plan.read_chapter(svc.root, nid, chapter)["status"] == plan.DONE
+    assert _error_of(svc, nid, chapter) != ""
+
+
+def test_a_success_leaves_no_error(tmp_path):
+    svc, _, nid, vol, chapter, _ = _writer(tmp_path, CHAPTER, "概述", EMPTY)
+    _events(svc, nid, vol)
+    assert _error_of(svc, nid, chapter) == ""
+
+
+def test_the_error_text_is_the_platform_errors_own_words_and_anything_else_is_a_fixed_sentence(tmp_path, monkeypatch):
+    from novel_platform.writing import lines_update
+    from novel_platform.errors import LLMError
+
+    svc, _, nid, vol, chapter, _ = _writer(tmp_path, CHAPTER, "概述", EMPTY)
+    _events(svc, nid, vol)
+    model = FakeChat(responses=[])
+    for exc, expected in (
+        (LLMError("模型没有回应，请检查网络"), "模型没有回应，请检查网络"),
+        (KeyError("secret_field"), None),
+    ):
+
+        def boom(*args, _exc=exc, **kwargs):
+            raise _exc
+
+        monkeypatch.setattr(lines_update, "propose_updates", boom)
+        counts, error = lines_update.propose_for_chapter(svc, nid, vol, CA, chapter, BODY, model)
+        assert counts == {"records": 0, "resources": 0, "lines": 0}
+        assert error == (expected or "更新失败，请稍后重试") and _error_of(svc, nid, chapter) == error
+        assert "secret_field" not in error
+
+
+def test_retrying_success_clears_the_error_and_creates_the_pending_items(tmp_path):
+    svc, model, nid, vol, chapter, line, _ = _failed_chapter(tmp_path)
+    model.refill(PROPOSAL)
+    got = _retry(svc, nid, vol, chapter)
+    assert got.status_code == 200 and got.json() == {
+        "proposed": {"records": 2, "resources": 1, "lines": 1},
+        "error": "",
+    }
+    assert _error_of(svc, nid, chapter) == ""
+    assert len(lines.read_line(svc.root, nid, line["id"])["records"]) == 1
+
+
+def test_retrying_that_fails_again_keeps_the_error_and_is_not_an_http_error(tmp_path):
+    svc, model, nid, vol, chapter, _, _ = _failed_chapter(tmp_path)
+    model.refill(BAD, BAD, BAD)
+    got = _retry(svc, nid, vol, chapter)
+    assert got.status_code == 200 and got.json()["error"] != "" and _error_of(svc, nid, chapter) == got.json()["error"]
+
+
+def test_retry_is_refused_for_unfinished_chapters_chapters_without_an_error_and_a_card_that_is_writing(tmp_path):
+    svc, _model, nid, vol, chapter, _ = _writer(tmp_path, CHAPTER, "概述", EMPTY)
+    assert _retry(svc, nid, vol, chapter).status_code == 400  # 待写章
+    _events(svc, nid, vol)
+    assert _retry(svc, nid, vol, chapter).status_code == 400  # 写完了但没有失败的更新
+    with db.session(svc.root, nid) as s:
+        from novel_platform.storage.models import Chapter
+
+        s.get(Chapter, chapter).update_error = "更新失败，请稍后重试"
+    handle = svc.writers.start((nid, vol, CA))  # 这张卡正在写章
+    assert _retry(svc, nid, vol, chapter).status_code == 400
+    svc.writers.release(handle)
+
+
+def test_a_second_click_while_the_update_is_running_proposes_only_once(tmp_path):
+    svc, model, nid, vol, chapter, _, _ = _failed_chapter(tmp_path)
+    calls_before = len(model.calls)
+    with svc._updating_chapter(nid, chapter):  # 第一次点击还在跑
+        got = _retry(svc, nid, vol, chapter)
+        assert got.status_code == 400 and "正在更新" in got.json()["detail"]
+        with pytest.raises(InvalidInput):  # 重试期间点重写也挡住
+            wc.write_chapter(svc, nid, vol, CA, mode="rewrite", chapter_id=chapter)
+    assert len(model.calls) == calls_before
+
+
+def test_the_error_is_cleared_when_the_chapter_is_rewritten_or_reset_and_not_writable_through_the_plan_api(tmp_path):
+    svc, model, nid, vol, chapter, _, _ = _failed_chapter(tmp_path)
+    assert _error_of(svc, nid, chapter) != ""
+    model.refill("# 新\n\n全新的正文。", "概述", EMPTY)
+    _events(svc, nid, vol, mode="rewrite", chapter_id=chapter)
+    assert _error_of(svc, nid, chapter) == ""
+
+    svc2, _, nid2, vol2, chapter2, _, _ = _failed_chapter(tmp_path / "二")
+    svc2.reset_chapter(nid2, vol2, CA, chapter2)
+    assert _error_of(svc2, nid2, chapter2) == ""
+
+    from fastapi.testclient import TestClient
+
+    from novel_platform.app import create_app
+
+    put = TestClient(create_app(svc)).put(
+        f"/api/novels/{nid}/volumes/{vol}/cards/{CA}/chapters/{chapter}/plan", json={"update_error": "伪造"}
+    )
+    assert put.status_code == 422 and _error_of(svc, nid, chapter) == ""
+
+
+def test_a_discarded_rewrite_brings_the_old_error_back_so_the_chapter_can_still_be_retried(tmp_path):
+    svc, model, nid, vol, chapter, _, _ = _failed_chapter(tmp_path)
+    old = _error_of(svc, nid, chapter)
+    model.refill("# 新\n\n新正文。")
+    events = wc.write_chapter(svc, nid, vol, CA, mode="rewrite", chapter_id=chapter)
+    next(events)  # prepare
+    next(events)  # start
+    handle = svc.writers._tasks[(nid, vol, CA)]
+    handle.discard = True
+    handle.stop.set()
+    list(events)  # 开写时清掉旧错误，第一块输出就收到停止并丢弃：章原样恢复，旧错误也回来
+    assert _error_of(svc, nid, chapter) == old

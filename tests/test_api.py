@@ -11,7 +11,18 @@ from novel_platform.storage.models import Card, Chapter
 from novel_platform.app import create_app
 from novel_platform.service import Service
 
-CHAPTER_PLAN_FIELDS = ("task", "end_state", "needs", "withheld", "summary", "check", "ai_touched", "unit_id", "lines")
+CHAPTER_PLAN_FIELDS = (
+    "task",
+    "end_state",
+    "needs",
+    "withheld",
+    "summary",
+    "check",
+    "ai_touched",
+    "unit_id",
+    "lines",
+    "update_error",
+)
 
 
 def make_client(tmp_path, responses=()):
@@ -1625,3 +1636,31 @@ def test_a_new_book_has_only_the_fixed_unassigned_faction_and_its_entries_are_cl
     assert client.post(f"{base}/factions", json={"name": "北境"}).status_code == 200  # 聊天和页面照常能建别的派系
     names = [d["name"] for d in client.get(f"{base}/docs").json() if d["kind"] == "faction"]
     assert names == ["北境", "未分配"]  # 固定的永远排最后
+
+
+# ---- 资源的数量（单位、增减量） ----
+
+
+def test_resource_amount_goes_through_the_api_and_negative_totals_are_rejected(tmp_path):
+    client = cast_client(tmp_path)
+    nid = new_novel(client)
+    fid = doc_id(client, nid, "主角派系")
+    pid = client.post(f"/api/novels/{nid}/docs/{fid}/people", json={"name": "蕾亚", "body": "剑士"}).json()["id"]
+    base = f"/api/novels/{nid}"
+    res = client.post(f"{base}/people/{pid}/resources", json={"name": "现金", "unit": "镑"}).json()
+    assert res["unit"] == "镑" and "amount" not in res
+    got = client.post(f"{base}/resources/{res['id']}/changes", json={"kind": "获得", "delta": 2962}).json()
+    assert got["delta"] == 2962
+    spent = client.post(f"{base}/resources/{res['id']}/changes", json={"kind": "使用", "delta": -53}).json()
+    [row] = client.get(f"{base}/people/{pid}/sheet").json()["resources"]
+    assert (row["amount"], row["unit"]) == (2909, "镑")
+
+    over = client.post(f"{base}/resources/{res['id']}/changes", json={"kind": "使用", "delta": -3000})
+    assert over.status_code == 400 and "不能小于 0" in over.json()["detail"]
+    assert client.put(f"{base}/resource-changes/{got['id']}", json={"delta": 10}).status_code == 400
+    assert client.put(f"{base}/resource-changes/{spent['id']}", json={"delta": None}).status_code == 200  # 清掉增减量
+    assert client.put(f"{base}/resource-changes/{spent['id']}", json={"note": None}).status_code == 400
+    assert client.put(f"{base}/resources/{res['id']}", json={"unit": None}).status_code == 400
+    assert client.put(f"{base}/resources/{res['id']}", json={"unit": "枚"}).json()["unit"] == "枚"
+    [row] = client.get(f"{base}/people/{pid}/sheet").json()["resources"]
+    assert row["amount"] == 2962

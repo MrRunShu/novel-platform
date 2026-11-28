@@ -4,6 +4,7 @@ import { annotationsOf } from "./annotations.js";
 import { CHAPTER_STATUS } from "./chapterInfo.js";
 import { THINKING, changeRow, placedCardsRow } from "./chatSession.js";
 import { LABELS } from "./labels.js";
+import { watchPlanRetry } from "./planProgress.js";
 import { takePendingIdea } from "./pendingIdea.js";
 import { readStored, writeStored } from "./storage.js";
 import { refreshSuggestions, removeNote } from "./stores/chat.js";
@@ -245,7 +246,7 @@ export function useFlowSession(chat, where, handlers) {
     busy.value = true;
     const status = chat.add({ kind: "ai", text: "", streaming: true, wait });
     try {
-      const result = await call();
+      const result = await call(status);
       if (mine !== epoch) return;
       chat.remove(status);
       done(result);
@@ -264,7 +265,14 @@ export function useFlowSession(chat, where, handlers) {
   const planCard = (base) =>
     waiting(
       LABELS.planning,
-      () => api("POST", `${base}/plan/generate`),
+      async (status) => {
+        const stop = watchPlanRetry(base, (n) => (status.wait = n ? LABELS.planRetry(n) : LABELS.planning));
+        try {
+          return await api("POST", `${base}/plan/generate`);
+        } finally {
+          stop();
+        }
+      },
       (done) => chat.add({ kind: "ai", text: `规划了 ${done.chapters} 章。建议卡就在下面，看一眼没问题点“${LABELS.suggest.accept}”；想细改章表，再进聚焦模式。` }),
       () => planCard(base),
     );

@@ -3,6 +3,7 @@ export const LABELS = {
   aiCreated: "✦ AI 创建",
   accept: "采纳这张卡",
   planning: "AI 正在规划章节", // 采纳卷纲放出的点子卡时要规划，等几十秒
+  planRetry: (n) => `规划没通过检查，正在重新规划（第 ${n} 次）`, // 规划被校验打回重问时，替换上一句
   // 卷纲落笔后聊天里的两行（画布上的字）：卷纲 + 新增的点子卡
   outlineRows: {
     changed: "已改",
@@ -48,6 +49,8 @@ export const LABELS = {
     chapterNo: (n) => `第 ${n} 章`,
     reached: "✓ 达成",
     off: "⚠ 偏离",
+    // 章页正文上方的横幅：这一章写完后检测发现没有停在计划的章末（"没写到"和"写越过"检测里分不开，所以用词中性）
+    offEndBanner: "这一章没有停在计划的章末",
     overstep: (names) => `可能越界：${names}`,
     // 检测汇总行："N 章达成、M 章偏离"，有不发清单命中时另说一句条数
     tally: (reached, off) => [reached && `${reached} 章达成`, off && `${off} 章偏离`].filter(Boolean).join("、"),
@@ -93,6 +96,12 @@ export const LABELS = {
     doneSub: (words, reached) => `共约 ${words} 字${reached ? "，终点已到达" : ""}`,
     stopped: "已停止",
     stoppedSub: (n) => `已写 ${n} 章，可以接着写`,
+    // "交给 AI"要开始连续写章时先问一句；next 写到一半的章是接着写
+    askWrite: {
+      title: (n, resume) => (resume ? `要接着写第 ${n} 章吗？` : `要开始写第 ${n} 章吗？`),
+      message: (adopt) => `写章会用掉一次生成。${adopt ? "这张卡也会被采纳。" : ""}`,
+      confirm: "开始写",
+    },
     allDone: "这张卡的章都写完了，想改哪里点聚焦模式，或在聊天里告诉我。",
     leave: { title: "正在连续写章", message: "离开会停止连续写章，已写好的章保留", keep: "保留已写的并离开", drop: "丢弃这一章已写的内容并离开" },
   },
@@ -154,6 +163,7 @@ export const LINES = {
   openSuffix: "条没完",
   cardAria: (n) => `故事线：${n} 条没完，进入线库`,
   none: "还没有线",
+  pendingNote: (n) => `另有 ${n} 条待确认`,
   summary: (total, open, closed) => `共 ${total} 条 · 没完 ${open} 条 · 已收 ${closed} 条 · 双击一条线展开`,
   search: "搜索线名或相关人物",
   searchShort: "搜索线名或人物",
@@ -234,6 +244,23 @@ export const LINES = {
     mergePreview: (name, n) => `并入后，「${name}」共 ${n} 条记录；作用保留「${name}」的。`,
     cancel: "取消",
   },
+  // 卡页聊天里 propose_lines 提的新线（建议卡）、卡页控制台"故事线"里的新线候选、章页下方的待确认条
+  suggestLine: { adopted: "线已加入，并挂在这张卡上。要重新规划才会用上它。", rejected: "已拒绝这条线", replan: "去重新规划", act: (kind) => `挂到这张卡：${kind}` },
+  roleEdit: { label: "这条线的作用", holder: "这条线最终要到哪里（双击修改）" },
+  chapterPending: {
+    title: "待确认",
+    hint: "这一章写完后 AI 提的，采不采纳由你定",
+    kinds: { line: "新线候选", record: "线的记录", resource: "资源变化" },
+    // 这一章没有停在计划的章末时，它提的新线候选旁的提醒
+    offEnd: "这章没有停在章末，候选可能来自越界内容",
+    noteLabel: "资源变化的说明",
+    noteHolder: "这条变化的说明（双击修改）",
+    // 写完后更新失败（后端存在章上的 update_error）：不自动重试，作者点了才再做一次
+    failed: "这一章的更新失败了：",
+    retry: "重试",
+    retrying: "重试中…",
+  },
+  chapterLines: { title: "涉及的线", pending: "待确认" },
   proposed: (records, resources, lines) => `这张卡里我提了 ${records} 条线的记录、${resources} 条资源变化、${lines} 条新线候选，等你确认。去线库看 ›`,
 };
 
@@ -248,6 +275,14 @@ export const PLAN_AI = {
   replan: "按我的回答和意见重新规划",
   replanOpen: "对章表不满意？重新规划…",
   busy: "AI 正在规划…",
+  busyRetry: (n) => LABELS.planRetry(n),
+};
+
+// 写章时"对这一章的要求"的收起入口（重写、接着写）
+export const WRITE_IDEA = {
+  fold: "对这一章有要求？",
+  holder: "例：这次让主角更克制一点",
+  close: "收起，不带要求",
 };
 
 // 卡纲、卷纲的控制台（画布 Write / Volume）：同一个组件，胶囊由这里的表决定；warn 的数字用淡金色（要用户动手）
@@ -288,6 +323,8 @@ export const CONSOLE = {
   planNone: "这张卡里没有",
   planStale: (names) => `设定已变：${names.join("、")}在规划之后改过。`,
   planStaleGo: "重新规划",
+  // 和"设定已变"同一行：规划之后作者改过规划的输入（回答、挂的线、想法、人物、卡纲）
+  planInputsChanged: "输入改过，规划还没更新，可以重新规划。",
   planStoryNone: "还没有故事介绍",
   resourceText: (person, resource, kind, note, chapter) => `${person}：${kind}「${resource}」${chapter ? `（第 ${chapter} 章）` : ""}${note ? ` ${note}` : ""}`,
   shiftText: (name, before, after, chapter) => `${name}：${before || "（无）"} → ${after || "（无）"}${chapter ? `（第 ${chapter} 章）` : ""}`,
@@ -329,6 +366,11 @@ export const PERSON = {
     add: "＋ 加一件资源",
     name: "名称",
     note: "说明",
+    unit: "单位（选填）",
+    unitHolder: "例：镑、枚；记数量的才填",
+    delta: "增减量（选填）",
+    deltaHolder: "增加填正数，减少填负数",
+    amountAria: (amount, unit) => `数量 ${amount}${unit}`,
     pending: "AI 提的，等你确认",
     changeCount: (n) => `${n} 条记录`,
     noChange: "还没有记录",

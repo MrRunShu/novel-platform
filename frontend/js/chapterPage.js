@@ -1,6 +1,6 @@
-import { CHAPTER_STATUS, TONE_LABEL, chapterHeading, isPaperTone, paragraphsOf, toneOf } from "./chapterInfo.js";
+import { CHAPTER_STATUS, TONE_LABEL, chapterHeading, isPaperTone, paragraphsOf, toneOf, verdictOf } from "./chapterInfo.js";
 import { formatNumber, wordCount } from "./format.js";
-import { placeMarks, toCodePoint } from "./markSegments.js";
+import { placeMarks, toCodePoint } from "./lines/markSegments.js";
 
 // 章页（ChapterView）要的 props。base 是两种章共有的几项（小字、依据、目标字数、引用、busy）。
 
@@ -18,11 +18,12 @@ export function liveChapterProps(base, position, { phase, title, text, steps, st
 }
 
 // 已存的一章：busy（另一次写章进行中）时不能改；写到一半的章给"接着写"栏。
-// marks 是接口给的线的标记；setRange(记录 id, 起点, 终点) 存改过的范围，位置是码点（后端的口径），goLine(线 id) 去线库
-export function savedChapterProps(base, chapter, { busy, save, marks = [], setRange, goLine }) {
+// proposals 是这一章待确认东西的接口路径（章页下方的"待确认"条）；marks 是接口给的线的标记；setRange(记录 id, 起点, 终点) 存改过的范围，位置是码点（后端的口径），goLine(线 id) 去线库
+export function savedChapterProps(base, chapter, { busy, save, marks = [], setRange, goLine, proposals = "", retryUpdate = "" }) {
   const tone = toneOf(chapter);
   const partial = chapter.status === CHAPTER_STATUS.PARTIAL;
   const { placed, stale } = placeMarks(chapter.body, marks);
+  const verdict = verdictOf(chapter.check);
   return {
     ...base,
     heading: chapterHeading(chapter.position, chapter.title),
@@ -39,6 +40,11 @@ export function savedChapterProps(base, chapter, { busy, save, marks = [], setRa
     staleMarks: stale,
     onRange: (recordId, start, end) => setRange(recordId, toCodePoint(chapter.body, start), toCodePoint(chapter.body, end)),
     goLine,
+    proposals,
+    // 写完后更新失败只在写完的章上显示；retryUpdate 是重试的接口路径
+    updateError: chapter.status === CHAPTER_STATUS.DONE ? (chapter.update_error ?? "") : "",
+    retryUpdate,
+    offEnd: verdict?.kind === "warn" ? { note: verdict.note } : null,
     broken: partial ? { words: formatNumber(wordCount(chapter.body)) } : null,
   };
 }

@@ -3,8 +3,8 @@ import { errorText } from "../api.js";
 import { copyText } from "../clipboard.js";
 import { useLeaveGuard } from "../leaveGuard.js";
 import { LABELS } from "../labels.js";
-import { lineVars } from "../lineColors.js";
-import { markParagraph, paragraphOfMark, rangeBounds, sentenceRange, splitSentences, toggleSentence } from "../markSegments.js";
+import { lineVars } from "../lines/lineColors.js";
+import { markParagraph, paragraphOfMark, rangeBounds, sentenceRange, splitSentences, toggleSentence } from "../lines/markSegments.js";
 import { setQuote } from "../stores/chat.js";
 import { uiScale } from "../uiScale.js";
 import ContextMenu from "./ContextMenu.js";
@@ -214,7 +214,7 @@ export default {
         </div>
       </template>
 
-      <template v-else>
+      <template v-if="editing">
         <textarea v-model="draft" class="cbody__editor" aria-label="修改本章正文（未渲染的原文）"></textarea>
         <span class="cbody__hint">这是未渲染的原文：段与段之间空一行，保存后重新渲染。</span>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>

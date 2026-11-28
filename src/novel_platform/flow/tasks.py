@@ -17,8 +17,8 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.world_extras import EXTRAS, apply_extras
 from novel_platform.llm import context
 from novel_platform.llm.parsing import parse_draft, parse_outline, parse_taskcard
-from novel_platform.outline_cards import place_idea_cards
-from novel_platform.plan_card import earlier_context, questions_note, request_plan
+from novel_platform.planning.outline_cards import place_idea_cards
+from novel_platform.planning.plan_card import earlier_context, questions_note, request_plan
 from novel_platform.storage import cardplan, changes, docs, plan, refs, state
 
 _WORLD_BLOCK = "世界观补完"

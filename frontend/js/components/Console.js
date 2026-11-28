@@ -1,14 +1,17 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import InPlaceText from "./InPlaceText.js";
+import PendingItems from "./lines/PendingItems.js";
 import { api, errorText } from "../api.js";
-import { CONSOLE } from "../labels.js";
-import { lineVars } from "../lineColors.js";
-import { refreshSuggestions, setQuote } from "../stores/chat.js";
+import { CONSOLE, LINES } from "../labels.js";
+import { lineVars } from "../lines/lineColors.js";
+import { chat, refreshSuggestions, setQuote } from "../stores/chat.js";
 
 // 卡纲、卷纲的控制台（画布 Write / Volume）：一个大字、一排胶囊、一块固定 200 高的详情区；卡和卷共用，
 // 两者只在 KINDS 这张表和 labels.js 的 CONSOLE 上不同。一眼看到状态，每一项直接点、直接改，不做展开页；
 // 双击控制台的空白处发出 open-text，由页面带去原来的文字页。
 // 作者填的格子（想法、挂的线、人物、答案）都经 consoleUrl 保存，保存后发出 saved，页面重新取数据再把新值传回来。
+// "故事线"页签里除了挂着的线，还有这张卡上待确认的新线候选（pendingLines），就地采纳 / 拒绝；采纳后它变成普通的线（胶囊），
+// 聊天里采纳也会走到这里：名字表跟着 chat.suggestTick 重取。
 const KINDS = {
   // linesField：线挂在哪一格；pack：把"挂着的线"变成那一格要的形状
   card: { linesField: "attached_lines", pack: (list) => list.map(({ line_id, kind }) => ({ line_id, kind })), people: true, plan: true },
@@ -16,7 +19,7 @@ const KINDS = {
 };
 
 export default {
-  components: { InPlaceText },
+  components: { InPlaceText, PendingItems },
   props: {
     novelId: { type: String, required: true },
     kind: { type: String, required: true }, // card | volume
@@ -29,6 +32,7 @@ export default {
     endpoint: { type: String, default: null }, // 终点；不是 null 才显示（只有卡有）
     idea: { type: String, default: "" },
     lines: { type: Array, default: () => [] }, // 挂着的线：卡是 [{line_id, kind}]，卷是线 id
+    pendingLines: { type: Array, default: () => [] }, // 这张卡上待确认的新线 [{id, name, role, kind}]（只有卡）
     people: { type: Array, default: () => [] }, // 对应的人物 id（只有卡）
     questions: { type: Array, default: () => [] }, // [{q, a}]，a 为空就是待回答
     story: { type: String, default: "" }, // 卡的故事介绍
@@ -59,6 +63,7 @@ export default {
       }
     }
     onMounted(loadNames);
+    watch(() => chat.suggestTick, loadNames);
     // 挂了刚建的线、世界观里新加了人，名字表要跟上
     watch(() => [props.lines, props.people], () => {
       const known = new Set(lineList.value.map((l) => l.id));
@@ -70,9 +75,16 @@ export default {
     const chips = computed(() =>
       attached.value.flatMap((a) => {
         const line = lineList.value.find((l) => l.id === a.line_id);
-        return line ? [{ id: a.line_id, name: line.name, act: a.kind, vars: lineVars(line.serial) }] : [];
+        // 聊天里提的新线已经挂在卡上但还没被确认：也画出来（虚线、"待确认"），点 × 就是取消挂载
+        return line ? [{ id: a.line_id, name: line.name, act: a.kind, vars: lineVars(line.serial), pending: line.state !== "" }] : [];
       }),
     );
+    const candidates = computed(() => props.pendingLines.map((l) => ({ id: l.id, kind: "line", name: l.name, tag: l.kind, text: l.role, note: "" })));
+    // 采纳 / 拒绝之后：名字表重取（采纳的线成了胶囊），页面重取这张卡（挂着的线、待确认的线都在卡的数据里）
+    const candidatesDone = () => {
+      loadNames();
+      emit("saved");
+    };
     const pickable = computed(() => peopleList.value.map((p) => ({ id: p.id, name: p.name, on: props.people.includes(p.id) })));
 
     // ---- 保存 ----
@@ -129,6 +141,7 @@ export default {
     const shifts = ref([]);
     const resourceLines = ref([]);
     const staleNames = ref([]); // 规划之后改过的设定
+    const inputsChanged = ref(false); // 规划之后作者改过规划的输入（回答、挂的线、想法、人物、卡纲）
     async function loadPlan() {
       if (!cfg.plan || !props.planUrl) return;
       try {
@@ -139,6 +152,7 @@ export default {
           .filter((s) => s.kind === "person")
           .map((s) => ({ id: s.id, text: CONSOLE.shiftText(names[s.person_id] ?? "", s.before, s.after, position[s.chapter_id]) }));
         staleNames.value = plan.stale_by.map((s) => s.name);
+        inputsChanged.value = !!plan.inputs_changed;
         resourceLines.value = plan.planned_resources.map((r, i) => ({ id: i, text: CONSOLE.resourceText(r.person, r.resource, r.kind, r.note, r.position) }));
       } catch (e) {
         error.value = errorText(e);
@@ -151,17 +165,19 @@ export default {
       if (id === "plan") loadPlan();
     }
 
+    // 两种"规划过时"的原因同一行列出；章表已有写好的章就不能重新规划，"输入改过"那句也不说（设定已变只是提醒，照旧）
+    const staleReasons = computed(() => [staleNames.value.length && CONSOLE.planStale(staleNames.value), inputsChanged.value && props.canReplan && CONSOLE.planInputsChanged].filter(Boolean));
     const caps = computed(() =>
       text.caps.map((c) => {
-        const count = { lines: chips.value.length, people: props.people.length, questions: pending.value.length }[c.id] ?? 0;
-        return { ...c, count: count || "", warn: c.id === "questions", on: open.value === c.id };
+        const count = { lines: chips.value.filter((c) => !c.pending).length + candidates.value.length, people: props.people.length, questions: pending.value.length }[c.id] ?? 0;
+        return { ...c, count: count || "", warn: c.id === "questions" || (c.id === "lines" && candidates.value.length > 0), on: open.value === c.id };
       }),
     );
     const hint = computed(() => text.caps.find((c) => c.id === open.value).hint);
 
     return {
-      CONSOLE, text, cfg, open, error, caps, hint, chips, pickable, pick, put, dropLine, togglePerson, quoteLine, quote,
-      mineEditing, mineDraft, mineInput, mineStart, mineDone, drafts, pending, answered, reopen, answer, shifts, resourceLines, staleNames,
+      CONSOLE, LINES, text, cfg, open, error, caps, hint, chips, candidates, candidatesDone, pickable, pick, put, dropLine, togglePerson, quoteLine, quote,
+      mineEditing, mineDraft, mineInput, mineStart, mineDone, drafts, pending, answered, reopen, answer, shifts, resourceLines, staleReasons,
     };
   },
   template: `
@@ -202,16 +218,20 @@ export default {
           </template>
         </template>
 
-        <div v-else-if="open === 'lines'" class="console__chips">
-          <span v-for="c in chips" :key="c.id" class="console__chip" :style="c.vars">
-            <span class="console__chip-tag" aria-hidden="true"></span>
-            <span class="serif">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
-            <button type="button" class="console__chip-quote" :aria-label="CONSOLE.quoteLine(c.name)" @click="quoteLine(c)">{{ CONSOLE.quote }}</button>
-            <button type="button" class="console__chip-x" :aria-label="CONSOLE.removeLine(c.name)" @click="dropLine(c.id)">×</button>
-          </span>
-          <span v-if="!chips.length" class="console__none">{{ kind === 'card' ? CONSOLE.noLineYet : CONSOLE.noLineVolume }}</span>
-          <button type="button" class="console__add" @click="$emit('open-lines')">{{ text.addLine }}</button>
-        </div>
+        <template v-else-if="open === 'lines'">
+          <div class="console__chips">
+            <span v-for="c in chips" :key="c.id" class="console__chip" :class="{ 'console__chip--pending': c.pending }" :style="c.vars">
+              <span class="console__chip-tag" aria-hidden="true"></span>
+              <span class="serif">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
+              <span v-if="c.pending" class="console__chip-act">{{ LINES.chapterLines.pending }}</span>
+              <button v-if="!c.pending" type="button" class="console__chip-quote" :aria-label="CONSOLE.quoteLine(c.name)" @click="quoteLine(c)">{{ CONSOLE.quote }}</button>
+              <button type="button" class="console__chip-x" :aria-label="CONSOLE.removeLine(c.name)" @click="dropLine(c.id)">×</button>
+            </span>
+            <span v-if="!chips.length && !candidates.length" class="console__none">{{ kind === 'card' ? CONSOLE.noLineYet : CONSOLE.noLineVolume }}</span>
+            <button type="button" class="console__add" @click="$emit('open-lines')">{{ text.addLine }}</button>
+          </div>
+          <PendingItems v-if="candidates.length" :novel-id="novelId" :items="candidates" :kinds="LINES.chapterPending.kinds" compact @done="candidatesDone" />
+        </template>
 
         <div v-else-if="open === 'people'" class="console__people">
           <button v-for="p in pickable" :key="p.id" type="button" class="console__person" :class="{ 'console__person--on': p.on }" :aria-pressed="p.on" @click="togglePerson(p.id)">{{ p.name }}</button>
@@ -237,7 +257,7 @@ export default {
         </template>
 
         <template v-else-if="open === 'plan'">
-          <p v-if="staleNames.length" class="console__stale" role="status">{{ CONSOLE.planStale(staleNames) }}<button v-if="canReplan" type="button" class="soft-btn console__stale-go" @click="$emit('replan')">{{ CONSOLE.planStaleGo }}</button></p>
+          <p v-if="staleReasons.length" class="console__stale" role="status">{{ staleReasons.join("") }}<button v-if="canReplan" type="button" class="soft-btn console__stale-go" @click="$emit('replan')">{{ CONSOLE.planStaleGo }}</button></p>
           <span class="block__label">{{ CONSOLE.planShifts }}</span>
           <span v-for="s in shifts" :key="s.id" class="console__plan-line">{{ s.text }}</span>
           <span v-if="!shifts.length" class="console__none">{{ CONSOLE.planNone }}</span>

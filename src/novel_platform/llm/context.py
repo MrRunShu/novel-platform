@@ -67,6 +67,28 @@ def first_sentence(text: str) -> str:
     return ""
 
 
+_SENTENCE = re.compile(r"[^。！？!?]*[。！？!?]?")
+_CLAUSE_END = "，；、,;"
+
+
+def clip_sentences(text: str, max_chars: int) -> str:
+    """按句子边界截到不超过 max_chars：整句整句地取，不在半句截断。第一句就放不下时退到最后一个逗号／分号处，
+    再没有就硬截并加省略号（总字数仍不超过 max_chars）。空白压成单个空格。"""
+    text = " ".join(text.split())
+    if len(text) <= max_chars:
+        return text
+    out = ""
+    for sentence in _SENTENCE.findall(text):
+        if len(out) + len(sentence) > max_chars:
+            break
+        out += sentence
+    if out:
+        return out
+    head = text[:max_chars]
+    cut = max(head.rfind(mark) for mark in _CLAUSE_END)
+    return head[:cut] + "…" if cut > 0 else head[: max_chars - 1] + "…"
+
+
 def followup_input(task: dict, answers: list, docs: dict) -> str:
     """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
     task 是 {'title', 'required', 'docs', 'questions'}（见 flow/tasks._world_task 里的 brief）。"""
@@ -125,9 +147,14 @@ def _roster_lines(entries: list[dict]) -> str:
 _NONE = "（无）"
 
 
+def _status_text(item: dict) -> str:
+    """资源现在的状态；记了数量的在后面加上数量和单位（持有，2909镑），没记的和只有状态时一样。"""
+    return item["status"] + (f"，{item['amount']}{item.get('unit', '')}" if "amount" in item else "")
+
+
 def _people_lines(people: list[dict]) -> str:
     """人物名单：每个人物一行"名字：一句话说明；状态：…；资源：…；相关的线：…"，没有的写"（无）"。
-    people 每项 {label, text, states: [{item, value}], resources: [{name, status}], lines: [线名]}。"""
+    people 每项 {label, text, states: [{item, value}], resources: [{name, status, amount?, unit?}], lines: [线名]}。"""
 
     def part(items: list[str]) -> str:
         return "、".join(items) or _NONE
@@ -135,7 +162,7 @@ def _people_lines(people: list[dict]) -> str:
     rows = []
     for p in people:
         states = [f"{x['item']}：{x['value']}" for x in p.get("states", [])]
-        resources = [f"{x['name']}［现在：{x['status']}］" for x in p.get("resources", [])]
+        resources = [f"{x['name']}［现在：{_status_text(x)}］" for x in p.get("resources", [])]
         rows.append(
             f"{p['label']}：{first_sentence(p['text']) or _EMPTY}；状态：{part(states)}；"
             f"资源：{part(resources)}；相关的线：{part(p.get('lines', []))}"
@@ -179,6 +206,7 @@ def plan_chapters_input(
     chapter_count: int | None = None,
     direction: str = "",
     opinion: str = "",
+    rejected_lines: list[dict] = (),
 ) -> str:
     """规划（把故事卡拆成章）的用户消息，按附录一 1.2 的模板拼。卡纲上看得到的就是输入：
     故事想法 = 卡纲正文 + 作者的一句话想法 + 作者挑的对应人物 + 作者回答过的问题；卷纲带上这一卷的基调；
@@ -186,7 +214,8 @@ def plan_chapters_input(
     to_advance 是 [{name, kind}]（作者在卡页挂的线和动作）；earlier_cards 见 _earlier_cards_lines，放在上一张卡的终点旁边；
     chapter_count 只在作者指定了章数时给。章数范围在系统提示词里，不在这里。
     direction 是作者从 AI 提的几个方向里选定的那一个（"标题：说明"），另起一行，不并进作者自己的想法。
-    opinion 是作者对这次规划的意见，原话原样放在选定的方向之后，不改写、不并进卡纲和想法。"""
+    opinion 是作者对这次规划的意见，原话原样放在选定的方向之后，不改写、不并进卡纲和想法。
+    rejected_lines 是作者拒绝过的新线 [{name, role}]，单独一行告诉模型别再提；没有就不出这一行。"""
     idea_lines = ["卡纲：", card_body.strip()]
     if direction.strip():
         idea_lines += ["", f"选定的方向：{direction.strip()}"]
@@ -200,6 +229,7 @@ def plan_chapters_input(
         idea_lines += ["", "作者回答过的问题："] + _qa_lines(answers)
     outline_text = _or_empty(outline) + (f"\n\n这一卷的基调：{tone.strip()}" if tone.strip() else "")
     advance = "；".join(f"{a['name']}（{a['kind']}）" for a in to_advance)
+    rejected = "；".join(f"{x['name']}：{x['role'] or _EMPTY}" for x in rejected_lines)
     lines = [
         "故事想法：" + "\n".join(idea_lines),
         "",
@@ -216,6 +246,7 @@ def plan_chapters_input(
         _library_lines(list(library)),
         "",
         f"用户指定要推进的线（可为空；每条写线名和动作：伏笔／进展／收束）：{advance}",
+        *([f"作者已拒绝的新线（不要再提）：{rejected}"] if rejected else []),
         f"上一张卡的终点（可为空）：{prev_end.strip()}",
         "前面各张卡的故事概要（按顺序，每张一两句话加终点）：",
         _earlier_cards_lines(list(earlier_cards)),
@@ -392,12 +423,25 @@ def _shift_lines(shifts: list[dict]) -> str:
 
 
 def _prior_text(prior: list[dict], tail: str) -> str:
-    """前文：已写各章的摘要，再加上一章末尾的一小段原文。prior 是 [{position, title, summary}]。"""
+    """前文：已写各章的摘要，再加上一章末尾的一小段原文。prior 是 [{position, title, summary}]；
+    跨卡取来的那一章多一个 from_card {title, is_last}，字样写明是上一张卡的章，免得被当成本卡的章号。"""
     if not prior:
         return ""
-    lines = [f"第 {c['position']} 章 {c['title']}：{_or_empty(c['summary'])}" for c in prior]
+
+    def where(c: dict) -> str:
+        """这一章的称呼，本卡内是"第 N 章"，跨卡前面加"上一张卡《标题》"。"""
+        card = c.get("from_card")
+        return f"上一张卡《{card['title']}》第 {c['position']} 章" if card else f"第 {c['position']} 章"
+
+    lines = [f"{where(c)} {c['title']}：{_or_empty(c['summary'])}" for c in prior]
     if tail:
-        lines += ["", f"上一章（第 {prior[-1]['position']} 章）的末尾原文：", tail]
+        last = prior[-1]
+        card = last.get("from_card")
+        if card:
+            name = f"上一张卡《{card['title']}》" + ("最后一章" if card["is_last"] else f"第 {last['position']} 章")
+            lines += ["", f"{name}的末尾原文：", tail]
+        else:
+            lines += ["", f"上一章（第 {last['position']} 章）的末尾原文：", tail]
     return "\n".join(lines)
 
 
@@ -426,10 +470,11 @@ def _lines_text(lines: list[dict]) -> str:
 
 
 def _resources_text(resources: list[dict]) -> str:
-    """ "用到的资源"：每件一行 人物：资源（现在的状态）；本章计划：种类——说明。resources 每项 {person, resource, status, kind, note}。"""
+    """ "用到的资源"：每件一行 人物：资源（现在的状态）；本章计划：种类——说明。
+    resources 每项 {person, resource, status, kind, note}，记了数量的还有 amount、unit。"""
     rows = []
     for r in resources:
-        now = f"现在：{r['status']}" if r["status"] else "现在还没有"
+        now = f"现在：{_status_text(r)}" if r["status"] else "现在还没有"
         rows.append(
             f"- {r['person']}：{r['resource']}（{now}）；本章计划：{r['kind']}"
             + (f"——{r['note']}" if r["note"] else "")
@@ -561,12 +606,14 @@ def person_sheet_text(name: str, sheet: dict) -> str:
     rows.append("资源：")
     for r in (r for r in sheet["resources"] if r["state"] == ""):
         steps = "；".join(
-            f"{c['kind']}（{c['label'] or '章已删'}）" + (f"：{c['note']}" if c["note"] else "")
+            f"{c['kind']}（{c['label'] or '章已删'}）"
+            + (f"{c['delta']:+}{r.get('unit', '')}" if "delta" in c else "")
+            + (f"：{c['note']}" if c["note"] else "")
             for c in r["changes"]
             if c["state"] == ""
         )
         rows.append(
-            f"- {r['name']}（{r['status']}）"
+            f"- {r['name']}（{_status_text(r)}）"
             + (f"：{r['note']}" if r["note"] else "")
             + (f"；{steps}" if steps else "")
         )

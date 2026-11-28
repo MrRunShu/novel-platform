@@ -14,8 +14,9 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from novel_platform import errors, plan_outline
-from novel_platform.annotate import apply_annotations, undo_annotations
+from novel_platform import errors
+from novel_platform.planning import plan_outline
+from novel_platform.planning.annotate import apply_annotations, undo_annotations
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.scope import VOLUME_PREFIX, parse_scope
 from novel_platform.flow.discussion import check_answers
@@ -23,12 +24,13 @@ from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.next_step import next_step
 from novel_platform.flow.tasks import plan_tasks, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
+from novel_platform.writing.lines_update import propose_for_chapter
 from novel_platform.llm import book_names
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
-from novel_platform.plan_card import plan_existing_card
+from novel_platform.planning.plan_card import plan_existing_card
 from novel_platform.storage import cardplan, docs, novels, outline_plan, plan, plan_undo, refs, resources, state, undo
-from novel_platform.write_chapter import ChapterWriters
+from novel_platform.writing.write_chapter import ChapterWriters
 
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
 _KIND_ACTIONS = {
@@ -82,7 +84,9 @@ class Service:
         self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
         self.guide = guide  # parse_guide 校验过的指导文件内容
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
-        self.steps = [{"id": s["id"], "title": s["title"], "intro": s["intro"]} for s in guide["steps"]]
+        self.steps = [
+            {"id": s["id"], "title": s["title"], "intro": s["intro"], "docs": s["docs"]} for s in guide["steps"]
+        ]
         self.world_tasks = world_tasks(guide)
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到规划任务时才报错
         self.plan_tasks = plan_tasks(plan_guide) if plan_guide is not None else None
@@ -103,6 +107,8 @@ class Service:
         # 正在规划章的卡：同一张卡的规划是几十秒的模型调用，同时两次会各写一份章表
         self._planning: set[tuple[str, str]] = set()
         self._planning_lock = threading.Lock()
+        # 规划被校验打回、正在重问第几次：只在进程内，给前端轮询显示进度，规划结束就清掉
+        self._plan_retries: dict[tuple[str, str], int] = {}
 
     @contextmanager
     def _planning_slot(self, novel_id: str, owner_id: str, busy_message: str):
@@ -120,6 +126,27 @@ class Service:
 
     def _planning_card(self, novel_id: str, card_id: str):
         return self._planning_slot(novel_id, card_id, "这张卡正在规划，请稍等。")
+
+    @contextmanager
+    def _plan_progress(self, novel_id: str, card_id: str):
+        """规划期间给 plan_existing_card 的 on_retry 回调；无论成功失败，退出时都清掉这张卡的重问次数。"""
+        key = (novel_id, card_id)
+        try:
+            yield lambda n: self._plan_retries.__setitem__(key, n)
+        finally:
+            self._plan_retries.pop(key, None)
+
+    def plan_retry(self, novel_id: str, card_id: str) -> int:
+        """这张卡的规划正在重问第几次；没有进行中的重问是 0。"""
+        return self._plan_retries.get((novel_id, card_id), 0)
+
+    def _updating_chapter(self, novel_id: str, chapter_id: str):
+        """占住一章的"写完后更新"（模型调用，几十秒）：连点重试、重试时重写都被挡住。章 id 全书唯一，和卡、卷共用一张表。"""
+        return self._planning_slot(novel_id, chapter_id, "这一章正在更新，请稍等。")
+
+    def ensure_chapter_not_updating(self, novel_id: str, chapter_id: str) -> None:
+        if (novel_id, chapter_id) in self._planning:
+            raise errors.InvalidInput("这一章正在更新，请稍等。")
 
     def _planning_volume(self, novel_id: str, volume: str):
         return self._planning_slot(novel_id, volume, "这一卷正在规划，请稍等。")
@@ -178,17 +205,18 @@ class Service:
     def _finished_next(self, novel_id: str, scope: str, kind: str, out: dict) -> Optional[dict]:
         """走完后的"下一步"确认卡。放弃了是总览的规则；新建卡走完没有下一步卡（聊天里已有建议卡和"交给 AI"），给 None。"""
         if out["discarded"]:
-            return next_step(self.root, novel_id, self.steps)
+            return next_step(self.root, novel_id, self.steps, self.categories)
         volume = parse_scope(scope)[1]
         if kind == "world":
             covered = {s["id"] for s in self.steps} <= set(state.world_done(self.root, novel_id))
-            return next_step(self.root, novel_id, self.steps, event="world_done" if covered else None, volume=volume)
+            event = "world_done" if covered else None
+            return next_step(self.root, novel_id, self.steps, self.categories, event=event, volume=volume)
         last = out["queue"][-1]
         if last == "outline":
-            return next_step(self.root, novel_id, self.steps, event="outline_done", volume=volume)
+            return next_step(self.root, novel_id, self.steps, self.categories, event="outline_done", volume=volume)
         if last == "card" and any("card_id" in r for r in out["results"]):
             return None
-        return next_step(self.root, novel_id, self.steps, volume=volume)
+        return next_step(self.root, novel_id, self.steps, self.categories, volume=volume)
 
     # ---- 流程：启动、查询、回复 ----
 
@@ -316,7 +344,16 @@ class Service:
                 self.root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume
             ):
                 # 待采纳的卡 replace_plan 不会把它改成 replan，所以这里规划完直接认可即可
-                plan_existing_card(self.root, novel_id, volume, card_id, self.categories, self.model_for(novel_id))
+                with self._plan_progress(novel_id, card_id) as on_retry:
+                    plan_existing_card(
+                        self.root,
+                        novel_id,
+                        volume,
+                        card_id,
+                        self.categories,
+                        self.model_for(novel_id),
+                        on_retry=on_retry,
+                    )
                 if plan.read_card(self.root, novel_id, card_id, volume=volume)["pending"] == plan.PENDING_REJECTED:
                     raise errors.InvalidInput("这张卡在规划期间被拒绝了，先撤销拒绝。")
             return self.mark_accepted(novel_id, volume, card_id)
@@ -344,7 +381,7 @@ class Service:
         direction 是作者选定的方向（"标题：说明"），和卡上作者自己的想法分开传；opinion 是作者对这次规划的意见（原话）。"""
         opinion = plan.check_text(opinion, "意见", plan.IDEA_MAX)
         self.ensure_not_writing(novel_id, volume, card_id)
-        with self._planning_card(novel_id, card_id):
+        with self._planning_card(novel_id, card_id), self._plan_progress(novel_id, card_id) as on_retry:
             return plan_existing_card(
                 self.root,
                 novel_id,
@@ -354,6 +391,7 @@ class Service:
                 self.model_for(novel_id),
                 direction=direction,
                 opinion=opinion,
+                on_retry=on_retry,
             )
 
     # ---- 让 AI 提几个方向（卷纲、故事卡共用一套：提方向 -> 选一个 -> 规划 -> 作者采纳）----
@@ -456,6 +494,20 @@ class Service:
         plan.reset_to_planned(self.root, novel_id, card_id, chapter_id, volume=volume)
         resources.clear_chapter_proposals(self.root, novel_id, chapter_id)
         undo.forget(novel_id, refs.chapter_ref(chapter_id))
+
+    def retry_chapter_update(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> dict:
+        """章页上"更新失败"的重试：对写完的、记着失败的章再做一次写完后更新（和写完时同一个函数），返回 {proposed, error}。
+        这张卡正在写章、这一章正在更新时拒绝；这次又失败了也不是 HTTP 错误（失败原因照样存在章上，error 非空）。不自动重试，只有作者点才做。"""
+        chapter = plan.read_card_chapter(self.root, novel_id, card_id, chapter_id, volume=volume)
+        if chapter["status"] != plan.DONE or not chapter["update_error"]:
+            raise errors.InvalidInput("这一章没有失败的更新可以重试")
+        if self.writers.is_active((novel_id, volume, card_id)):
+            raise errors.InvalidInput("这张卡正在写章，请等写完再重试")
+        with self._updating_chapter(novel_id, chapter_id):
+            proposed, error = propose_for_chapter(
+                self, novel_id, volume, card_id, chapter_id, chapter["body"], self.model_for(novel_id)
+            )
+        return {"proposed": proposed, "error": error}
 
     def discard_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> str:
         """停掉正在写的这一章并丢弃已写的内容：新章回到待写（计划留着），重写、续写恢复成原来的样子。

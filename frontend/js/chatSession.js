@@ -52,6 +52,7 @@ const WORKING = {
   plan_card_chapters: "正在规划章节…",
   read_abilities: "正在读取…",
   propose_abilities: "正在整理建议…",
+  propose_lines: "正在整理线…",
   propose_directions: "正在想方向…",
   start_write_chapter: "正在准备写章…",
   start_worldbuild: "正在开始补完…",

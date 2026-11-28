@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, field_validator
 
-from novel_platform.write_chapter import MODES, write_chapter
+from novel_platform.writing.write_chapter import MODES, write_chapter
 
 router_stream = APIRouter(prefix="/api/novels/{novel_id}/volumes/{volume}/cards/{card_id}/chapters")
 router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{scope}")

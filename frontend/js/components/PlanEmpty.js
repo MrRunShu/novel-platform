@@ -1,6 +1,7 @@
-import { nextTick, ref } from "vue";
+import { nextTick, onBeforeUnmount, ref } from "vue";
 import { api, errorText } from "../api.js";
 import { PLAN_AI } from "../labels.js";
+import { watchPlanRetry } from "../planProgress.js";
 import { refreshSuggestions } from "../stores/chat.js";
 import ErrorNotice from "./ErrorNotice.js";
 import Icon from "./Icon.js";
@@ -24,9 +25,18 @@ export default {
     const opinion = ref("");
     const input = ref(null);
     const open = ref(!props.replan); // 重新规划平时收成一行，免得占章列表的地方
+    const retry = ref(0); // 规划被校验打回、正在重问第几次
+    let stopWatch = null;
+    const stop = () => {
+      stopWatch?.();
+      stopWatch = null;
+      retry.value = 0;
+    };
+    onBeforeUnmount(stop);
     async function plan() {
       busy.value = true;
       error.value = "";
+      stopWatch = watchPlanRetry(props.base, (n) => (retry.value = n));
       try {
         await api("POST", `${props.base}/plan/generate`, { opinion: opinion.value.trim() });
         opinion.value = "";
@@ -36,6 +46,7 @@ export default {
       } catch (e) {
         error.value = errorText(e);
       } finally {
+        stop();
         busy.value = false;
       }
     }
@@ -46,7 +57,7 @@ export default {
       input.value?.scrollIntoView({ block: "center", behavior: "smooth" });
       input.value?.focus({ preventScroll: true });
     }
-    return { PLAN_AI, OPINION_MAX, busy, error, opinion, open, input, plan, focus };
+    return { PLAN_AI, OPINION_MAX, busy, retry, error, opinion, open, input, plan, focus };
   },
   template: `
     <div v-if="!open" class="plan-fold"><button type="button" class="soft-btn" :disabled="!canPlan" @click="focus">{{ PLAN_AI.replanOpen }}</button></div>
@@ -57,7 +68,7 @@ export default {
           <span v-if="!replan" class="plan-empty__label">{{ PLAN_AI.opinion }}</span>
           <textarea ref="input" v-model="opinion" class="plan-empty__input" :rows="replan ? 1 : 2" :maxlength="OPINION_MAX" :placeholder="PLAN_AI.opinionHolder" :aria-label="PLAN_AI.opinion" :disabled="busy"></textarea>
         </label>
-        <button type="button" class="honey" :disabled="busy" @click="plan"><Icon name="sparkle" :size="18" />{{ busy ? PLAN_AI.busy : replan ? PLAN_AI.replan : PLAN_AI.plan }}</button>
+        <button type="button" class="honey" :disabled="busy" @click="plan"><Icon name="sparkle" :size="18" />{{ busy ? (retry ? PLAN_AI.busyRetry(retry) : PLAN_AI.busy) : replan ? PLAN_AI.replan : PLAN_AI.plan }}</button>
       </div>
       <ErrorNotice v-if="error" :text="error" :on-discard="() => (error = '')" />
     </div>`,

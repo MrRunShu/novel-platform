@@ -2,9 +2,10 @@ import { computed, ref } from "vue";
 import { api, errorText } from "../api.js";
 import { CHAPTER_STATUS, TONE_TAG, chapterHeading, oversteps, toneOf, verdictOf } from "../chapterInfo.js";
 import { formatNumber, snippet, wordCount } from "../format.js";
-import { LABELS } from "../labels.js";
+import { LABELS, LINES } from "../labels.js";
 import { AnnoEntry, AnnoPop } from "./Annotation.js";
 import EditableText from "./EditableText.js";
+import ChapterLines from "./lines/ChapterLines.js";
 import { isOpen } from "../annotations.js";
 
 // 聚焦页里的一章（画布的 pl-row）：左边是章节点和往下连的竖线，右边是章卡 + 章末 + 写完后的"实际"。
@@ -17,7 +18,7 @@ import { isOpen } from "../annotations.js";
 const L = LABELS.focus;
 
 export default {
-  components: { AnnoEntry, AnnoPop, EditableText },
+  components: { AnnoEntry, AnnoPop, ChapterLines, EditableText },
   props: {
     chapter: { type: Object, required: true }, // GET chapters 的一项
     base: { type: String, required: true }, // 这张卡的接口路径，取写章组件用
@@ -77,7 +78,7 @@ export default {
     // 最后一章的"终点"是卡的终点，写完了也能批注；其余章写完后任务、章末只读，没有入口
     const endNotable = computed(() => props.isLast || !done.value);
     const field = (name) => (text) => props.savePlan({ [name]: text });
-    return { L, isOpen, annoTask, annoEnd, annoActual, endNotable, written, done, mode, heading, tag, words, verdict, over, badges, pack, packError, packBusy, loadPack, field };
+    return { L, LN: LINES.chapterLines, isOpen, annoTask, annoEnd, annoActual, endNotable, written, done, mode, heading, tag, words, verdict, over, badges, pack, packError, packBusy, loadPack, field };
   },
   template: `
     <div class="pl-row" :id="'fchap-' + chapter.id" :class="{ 'pl-weave': mode === 'pend', 'pl-row--hit': highlight }" :style="{ '--d': delay + 's' }">
@@ -114,6 +115,7 @@ export default {
             <template v-if="chapter.withheld.length"><span v-for="w in chapter.withheld" :key="w.name" class="pl-chip fog" aria-hidden="true">{{ w.name }}（{{ w.type }}）</span></template>
             <span v-else class="fchap__none">没有</span>
           </div>
+          <div v-if="chapter.lines?.length" class="pl-line"><span class="pl-lbl">{{ LN.title }}</span><ChapterLines :lines="chapter.lines" detail /></div>
           <details class="pl-pack" @toggle="loadPack">
             <summary>{{ L.pack }}</summary>
             <p v-if="packBusy" class="fchap__none">加载中…</p>

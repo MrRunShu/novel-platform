@@ -231,3 +231,24 @@ def test_faction_text_still_removes_people_without_a_sheet_and_keeps_those_that_
     with db.session(tmp_path, nid) as s:
         assert [p.name for p in s.query(Person)] == ["罗兰"]
         assert s.query(Resource).count() == 1
+
+
+# ---- 单位和增减量 ----
+
+
+def test_unit_is_added_edited_and_checked(tmp_path, nid, world):
+    res = resources.add_resource(tmp_path, nid, PER, "现金", unit=" 镑 ")
+    assert res["unit"] == "镑" and "amount" not in res
+    assert resources.edit_resource(tmp_path, nid, res["id"], {"unit": ""}).get("unit") is None  # 清空后不再输出
+    assert resources.edit_resource(tmp_path, nid, res["id"], {"name": "金币"})["name"] == "金币"  # 没给的不动
+    with pytest.raises(InvalidInput):
+        resources.edit_resource(tmp_path, nid, res["id"], {"unit": "x" * 11})
+    with pytest.raises(InvalidInput):
+        resources.add_resource(tmp_path, nid, PER, "别的", unit=3)
+
+
+def test_a_change_without_delta_leaves_the_state_logic_alone(tmp_path, nid, world):
+    res = resources.add_resource(tmp_path, nid, PER, "魔镜")
+    change = resources.add_change(tmp_path, nid, res["id"], "消耗")
+    assert "delta" not in change
+    assert _state(tmp_path, nid) == "已用完"

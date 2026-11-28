@@ -19,6 +19,8 @@ from novel_platform.storage.models import (
     Faction,
     Line,
     Person,
+    Resource,
+    ResourceChange,
     SchemaInfo,
     SeenChapter,
     Shift,
@@ -76,7 +78,7 @@ def test_tables_and_schema_version(tmp_path, nid):
             "author_marks",
             "seen_chapters",
         } <= tables
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
 
 
@@ -119,7 +121,7 @@ def test_v2_book_db_is_upgraded_in_place_with_the_book_tables(tmp_path, nid, vol
     _old_book_db(tmp_path, nid, 2, [t.__table__ for t in tables])
     with db.session(tmp_path, nid) as s:
         assert {"books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         assert s.scalar(text("SELECT count(*) FROM books")) == 0
         s.add(Book(id=nid, title="补上", created="t"))
@@ -148,7 +150,7 @@ def test_v3_book_db_gets_last_opened_backfilled_from_last_position_or_created(tm
     pos = '{"route": "#/n/x", "label": "总览", "time": "2026-11-10T08:00:00+00:00"}'
     _v3_books(tmp_path, nid, [(nid, "2026-11-01T00:00:00+00:00", pos)])
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert s.scalar(text("SELECT last_opened FROM books")) == "2026-11-10T08:00:00+00:00"  # 有记过的位置用它
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
 
@@ -174,7 +176,7 @@ def test_v1_book_db_is_upgraded_in_place_through_every_version(tmp_path, nid, vo
     _old_book_db(tmp_path, nid, 1, [Volume.__table__, Card.__table__, Chapter.__table__])
     with db.session(tmp_path, nid) as s:
         assert {"docs", "factions", "people", "books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         s.execute(
             text(
@@ -206,7 +208,7 @@ def test_v4_book_db_gets_chapter_plan_columns_with_defaults_not_none(tmp_path, n
         conn.execute(text("INSERT INTO chapters VALUES ('chap0000000a', 'card0000000a', 1, 'done', 'self', '')"))
     old.dispose()
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert "shifts" in _table_names(s)
         card, chapter = s.get(Card, "card0000000a"), s.get(Chapter, "chap0000000a")
         assert card.endpoint == ""
@@ -244,7 +246,7 @@ def test_v5_book_db_gets_suggestion_columns_and_auto_becomes_ai(tmp_path, nid):
         )
     old.dispose()
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         cards = {c.id: c for c in s.scalars(select(Card))}
         assert {i: c.source for i, c in cards.items()} == {
             "card0000000a": "ai",
@@ -266,7 +268,7 @@ def test_suggestion_upgrade_is_skipped_when_the_columns_already_exist(tmp_path, 
     plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "卡", source="ai", volume=plan.first_volume(tmp_path, nid))
     db.dispose(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert s.get(Card, fake_id("abc")).entered is False
 
 
@@ -601,6 +603,8 @@ def test_models_have_the_documented_columns():
         "candidate_lines",
         "directions",
         "planned_at",
+        "rejected_lines",
+        "planned_inputs",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",
@@ -628,6 +632,7 @@ def test_models_have_the_documented_columns():
         "withheld",
         "summary",
         "check",
+        "update_error",
         "bundle",
         "ai_touched",
         "unit_id",
@@ -697,7 +702,7 @@ def _v6_db(tmp_path, nid):
 def test_v6_book_db_gets_new_tables_and_columns_and_keeps_its_data(tmp_path, nid):
     _v6_db(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 11
+        assert s.scalar(text("SELECT version FROM schema_info")) == 14
         assert _NEW_TABLES <= _table_names(s)
         volume, book = s.get(Volume, "v001"), s.get(Book, "b001")
         assert (volume.name, volume.outline) == ("旧卷", "卷纲")  # 旧数据不变
@@ -742,7 +747,7 @@ def test_person_state_state_column_is_added_to_old_databases_and_the_upgrade_is_
     db.ensure_schema(engine)
     with engine.connect() as conn:
         assert "state" in {c["name"] for c in inspect(conn).get_columns("person_states")}
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 11
+        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
 
 
 def test_planned_at_column_is_added_to_old_databases_with_empty_values_and_the_upgrade_is_idempotent(tmp_path, nid):
@@ -754,4 +759,57 @@ def test_planned_at_column_is_added_to_old_databases_with_empty_values_and_the_u
     db.ensure_schema(engine)
     with engine.connect() as conn:
         assert "planned_at" in {c["name"] for c in inspect(conn).get_columns("cards")}
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 11
+        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+
+
+def test_replan_memory_columns_are_added_to_old_databases_with_defaults_and_the_upgrade_is_idempotent(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE cards DROP COLUMN rejected_lines"))
+        conn.execute(text("ALTER TABLE cards DROP COLUMN planned_inputs"))
+        conn.execute(text("UPDATE schema_info SET version = 11"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        columns = {c["name"] for c in inspect(conn).get_columns("cards")}
+        assert {"rejected_lines", "planned_inputs"} <= columns
+        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+
+
+def test_update_error_column_is_added_to_old_databases_with_an_empty_default_and_the_upgrade_is_idempotent(
+    tmp_path, nid
+):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE chapters DROP COLUMN update_error"))
+        conn.execute(text("UPDATE schema_info SET version = 12"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        assert "update_error" in {c["name"] for c in inspect(conn).get_columns("chapters")}
+        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+
+
+def test_resource_amount_columns_are_added_to_version_13_databases_and_keep_the_data(tmp_path, nid):
+    with db.session(tmp_path, nid) as s:
+        for row in (
+            Faction(id="fac0000000a", position=1, name="队"),
+            Person(id="per0000000a", faction_id="fac0000000a", position=1, name="甲"),
+            Resource(id="res0000000a", person_id="per0000000a", name="怀表"),
+            ResourceChange(id="chg0000000a", resource_id="res0000000a", kind="获得"),
+        ):
+            s.add(row)
+            s.flush()  # 没有 relationship，不手动 flush 的话插入顺序不定，外键会挂
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE resources DROP COLUMN unit"))
+        conn.execute(text("ALTER TABLE resource_changes DROP COLUMN delta"))
+        conn.execute(text("UPDATE schema_info SET version = 13"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        assert "unit" in {c["name"] for c in inspect(conn).get_columns("resources")}
+        assert "delta" in {c["name"] for c in inspect(conn).get_columns("resource_changes")}
+        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+        assert tuple(conn.execute(text("SELECT name, unit FROM resources")).one()) == ("怀表", "")
+        assert tuple(conn.execute(text("SELECT kind, delta FROM resource_changes")).one()) == ("获得", None)

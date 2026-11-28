@@ -16,7 +16,7 @@ from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.service import Service
 from novel_platform.storage import changes, docs, plan, state, undo
 from novel_platform.storage.files import file_lock
-from novel_platform.write_chapter import write_chapter
+from novel_platform.writing.write_chapter import write_chapter
 
 DOC_ID = fake_id("dc01")  # 建书后把"总纲"的 id 固定成它（见 conftest.pin_ids）
 DOC = f"doc:{DOC_ID}"

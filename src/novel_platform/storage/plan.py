@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import re
 from pathlib import Path
@@ -164,10 +166,19 @@ def set_volume_name(root: Path, novel_id: str, name: str, *, volume: str) -> Non
 
 
 def read_planning_inputs(root: Path, novel_id: str, volume: str, card_id: str | None = None) -> dict:
-    """规划的输入里存在库里、卡纲页上看得到的几格：{tone, idea, people, attached_lines, questions}。
-    tone 是卷的基调；后四项是卡上的（没给 card_id，即新建卡还没落库时，是空的）。questions 是 [{q, a}]。"""
+    """规划的输入里存在库里、卡纲页上看得到的几格：{tone, idea, people, attached_lines, questions, rejected_lines}。
+    tone 是卷的基调；后五项是卡上的（没给 card_id，即新建卡还没落库时，是空的）。questions 是 [{q, a}]，
+    rejected_lines 是作者拒绝过的新线 [{name, role}]：取同一卷里所有卡记下的并集（同名只留一条，上限同 REJECTED_LINES_MAX、丢最早的）——
+    作者拒绝的是"这条线不要"，不是"这张卡不要"，新建卡（没有 card_id）也该看到。"""
     with novels.session(root, novel_id) as s:
-        out = {"tone": _volume(s, volume).tone, "idea": "", "people": [], "attached_lines": [], "questions": []}
+        out = {
+            "tone": _volume(s, volume).tone,
+            "idea": "",
+            "people": [],
+            "attached_lines": [],
+            "questions": [],
+            "rejected_lines": [],
+        }
         if card_id is not None:
             card = card_row(s, card_id, volume)
             out.update(
@@ -176,7 +187,35 @@ def read_planning_inputs(root: Path, novel_id: str, volume: str, card_id: str | 
                 attached_lines=list(card.attached_lines),
                 questions=list(card.questions),
             )
+        out["rejected_lines"] = proposals.union_rejected_lines(s, volume)
         return out
+
+
+def planning_fingerprint(
+    *, body: str, idea: str, questions: list[dict], attached_lines: list[dict], people: list[str]
+) -> str:
+    """规划输入的指纹：卡纲正文、一句话想法、已回答的问题、挂的线、对应的人物，稳定序列化后取哈希。
+    "故事介绍"一节不算：重新规划会自己改写它，算进去规划完马上就"对不上"。
+    规划落库时记一份（cards.planned_inputs），读规划时和现在的输入再算一份比。"""
+    material = {
+        "body": " ".join(without_section(body, STORY_SECTION).split()),
+        "idea": idea.strip(),
+        "answered": [[q["q"], q["a"].strip()] for q in questions if q["a"].strip()],
+        "lines": sorted([a["line_id"], a["kind"]] for a in attached_lines),
+        "people": sorted(people),
+    }
+    return hashlib.sha1(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def card_fingerprint(card: dict) -> str:
+    """read_card 取出的卡现在的规划输入指纹。"""
+    return planning_fingerprint(
+        body=card["body"],
+        idea=card["idea"],
+        questions=card["questions"],
+        attached_lines=card["attached_lines"],
+        people=card["people"],
+    )
 
 
 def read_outline(root: Path, novel_id: str, *, volume: str) -> str:
@@ -391,6 +430,7 @@ def _card_dict(c: Card) -> dict:
         "people": list(c.people),
         "attached_lines": list(c.attached_lines),
         "questions": list(c.questions),  # touched 是后台标记，不出库
+        "planned_inputs": c.planned_inputs,
     }
 
 
@@ -754,6 +794,7 @@ _PLAN_FIELDS = (
     "ai_touched",
     "unit_id",
     "lines",
+    "update_error",
 )  # 章记录里随计划走的字段；bundle 太大，不在内
 
 
@@ -959,15 +1000,18 @@ def restore_chapter(
     *,
     partial: bool,
     bundle: dict | None = None,
+    update_error: str = "",
     volume: str,
 ) -> None:
     """把已有的一章原样恢复成 text（章文件的全文），状态回到 partial 或写完；丢弃写到一半的重写、续写用。
-    写章组件快照也一起恢复成 bundle（开写时换了新的）；不给就是清空，所以调用方要把开写前读到的快照交回来。"""
+    写章组件快照也一起恢复成 bundle（开写时换了新的）；不给就是清空，所以调用方要把开写前读到的快照交回来。
+    update_error 同理：开写时清掉了，原来有失败记录的要交回来，章页才仍能重试。"""
     with novels.session(root, novel_id) as s:
         card_row(s, card_id, volume)
         row = chapter_row(s, card_id, chapter_id)
         source = row.source
         row.bundle = bundle
+        row.update_error = update_error
     _put_chapter(root, novel_id, card_id, volume, chapter_id, text, PARTIAL if partial else DONE, source)
 
 
@@ -1119,6 +1163,7 @@ def _check_text(label: str, limit: int):
     return lambda _s, value: check_text(value, label, limit)
 
 
+UPDATE_ERROR_MAX = 200
 # 章记录里能改的字段 -> 校验并规整的函数（边界校验只在这里做一次）；改字段名单只动这张表
 _CHAPTER_FIELDS = {
     "task": _check_text("本章任务", TEXT_MAX),
@@ -1130,6 +1175,7 @@ _CHAPTER_FIELDS = {
     "bundle": _check_json("写章组件快照"),
     "unit_id": _check_unit,
     "lines": _check_lines,
+    "update_error": _check_text("更新失败原因", UPDATE_ERROR_MAX),
 }
 # 写完的章不能再改这些：改了也不会重写，容易误导；摘要、检测结果、快照是写完之后才产生的，仍要能存
 _LOCKED_WHEN_DONE = ("task", "end_state", "needs", "withheld")
@@ -1168,7 +1214,7 @@ def reset_to_planned(root: Path, novel_id: str, card_id: str, chapter_id: str, *
     with novels.session(root, novel_id) as s:
         card_row(s, card_id, volume)
         row = chapter_row(s, card_id, chapter_id)
-        row.status, row.summary, row.check, row.bundle = PLANNED, "", None, None
+        row.status, row.summary, row.check, row.bundle, row.update_error = PLANNED, "", None, None, ""
         marks.drop(s, [ids.make_ref("chapter", chapter_id)])
         s.execute(delete(SeenChapter).where(SeenChapter.chapter_id == chapter_id))
     _remove_chapter_files(root, novel_id, [chapter_id])
@@ -1186,6 +1232,14 @@ def chapter_index(root: Path, novel_id: str, card_id: str, *, volume: str) -> li
         card_row(s, card_id, volume)
         rows = _chapter_rows(s, card_id)
     return [{"id": r["id"], "status": r["status"]} for r in _present(root, novel_id, rows)]
+
+
+def done_summaries(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[str]:
+    """这张卡里写完的章的摘要，按先后，空摘要的章跳过；只读库里的记录，不读章正文文件（各卡"前面概要"对每张卡都要取）。"""
+    with novels.session(root, novel_id) as s:
+        card_row(s, card_id, volume)
+        rows = _chapter_rows(s, card_id)
+    return [r["summary"] for r in _present(root, novel_id, rows) if r["status"] == DONE and r["summary"].strip()]
 
 
 def read_card_chapters(

@@ -400,6 +400,33 @@ def parse_plan(data: dict, roster=ROSTER) -> dict:
     return parse_card_plan(json.dumps(data, ensure_ascii=False), roster)
 
 
+@pytest.mark.parametrize("plot", [{"名称": "真相", "类型": "情节"}, {"名称": "真相", "类型": "情节", "关键词": []}])
+def test_card_plan_lets_plot_without_keywords_through_with_name_as_keyword(plot, caplog):
+    data = with_chapter(plan_dict(3), 2, 不发的东西=[plot, {"名称": "蕾亚", "类型": "人物"}])
+    with caplog.at_level("WARNING"):
+        got = parse_plan(data)
+    assert got["chapters"][1]["withheld"] == [
+        {"name": "真相", "type": "情节", "keywords": ["真相"]},
+        {"name": "蕾亚", "type": "人物", "keywords": ["蕾亚"]},
+    ]
+    assert "第 2 章" in caplog.text and "真相" in caplog.text and "蕾亚" not in caplog.text
+
+
+def test_plot_without_keywords_checks_by_name_without_error():
+    from novel_platform.writing.chapter_check import _withheld_hits
+
+    withheld = parse_plan(with_chapter(plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节"}]))["chapters"][1][
+        "withheld"
+    ]
+    assert _withheld_hits("这里没有那个词", withheld) == []
+    assert _withheld_hits("真相大白", withheld) == [{"name": "真相", "keywords": ["真相"]}]
+
+
+def test_card_plan_keeps_one_to_three_plot_keywords_unchanged():
+    data = with_chapter(plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节", "关键词": ["甲", "乙", "丙"]}])
+    assert parse_plan(data)["chapters"][1]["withheld"][0]["keywords"] == ["甲", "乙", "丙"]
+
+
 def test_card_plan_turns_names_into_ids_and_normalizes_withheld():
     data = with_chapter(
         two_units(
@@ -511,10 +538,6 @@ def _drop(data: dict, key: str) -> dict:
             "「不存在的城」不在名单里",
         ),
         # 5 情节类关键词
-        (
-            with_chapter(plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节", "关键词": []}]),
-            "要 1 到 3 个关键词",
-        ),
         (
             with_chapter(
                 plan_dict(3), 2, 不发的东西=[{"名称": "真相", "类型": "情节", "关键词": ["a", "b", "c", "d"]}]

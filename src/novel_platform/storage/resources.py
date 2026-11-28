@@ -1,9 +1,12 @@
 """人物的状态和资源。状态是长期跟着人的东西（等级、身份），换过的值留作旧值；资源是会消耗的东西，
 它现在的状态不单存，从它已确认的变化里取最后一条（resource_state 只此一处）。待确认（pending）的资源和变化
 不计入状态，只在 read_person_sheet 里带 state 标出来，等作者采纳或拒绝。
+资源可以带数量（现金、金币）：同样不单存，是已确认变化的增减量（delta）按发生先后相加（_amount 只此一处）；
+任何时候累计都不能小于 0，小于 0 是欠债，要记成线，不记负资源（_check_amount 只此一处，改动后调用）。
 """
 
-from collections.abc import Iterable
+import math
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -21,6 +24,7 @@ STANCE = "立场"  # 人物状态里的这一项显示在派系列表的人物�
 # 变化后的状态词默认值；"变化"（损耗、升级、待卖）的词因事而异，调用方不给就当还持有
 _DEFAULT_RESULT = {"获得": _HELD, "使用": _HELD, "消耗": _USED_UP, "变化": _HELD}
 NAME_MAX = 60
+UNIT_MAX = 10
 PENDING_MODELS = (Resource, ResourceChange, PersonState)  # 能是待确认的三张表；采纳、拒绝按 id 在这里找
 _PERSON_REFS = ((Card, "people", None), (Card, "planned_resources", "person_id"))
 
@@ -157,8 +161,31 @@ def _state_dict(row: PersonState) -> dict:
 # ---- 资源 ----
 
 
+def _check_delta(value) -> float | None:
+    """增减量：数字（正为增、负为减）或 None（这次变化不记数量）。"""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise InvalidInput("增减量必须是数字")
+    try:
+        number = float(value)  # 太大的整数（10**400）在这里抛 OverflowError
+    except OverflowError:
+        raise InvalidInput("增减量必须是有限的数字") from None
+    if not math.isfinite(number):
+        raise InvalidInput("增减量必须是有限的数字")
+    return number
+
+
 def add_resource(
-    root: Path, novel_id: str, person_id: str, name: str, note: str = "", *, grade_ref=None, state: str = ""
+    root: Path,
+    novel_id: str,
+    person_id: str,
+    name: str,
+    note: str = "",
+    *,
+    grade_ref=None,
+    state: str = "",
+    unit: str = "",
 ) -> dict:
     """给人物加一件资源（同一个人物内不重名）。state 为 pending 是模型提出、待作者确认的。"""
     if state not in ("", lines.PENDING):
@@ -177,6 +204,7 @@ def add_resource(
             note=plan.check_text(note, "资源说明", plan.TEXT_MAX),
             state=state,
             grade_ref=_check_ref(grade_ref),
+            unit=plan.check_text(unit, "资源的单位", UNIT_MAX),
             created=stamp(),
         )
         s.add(row)
@@ -185,7 +213,7 @@ def add_resource(
 
 
 def edit_resource(root: Path, novel_id: str, resource_id: str, fields: dict) -> dict:
-    """改资源的名字、说明、等级引用；fields 里没有的键不动，grade_ref 给 None 就是清掉。"""
+    """改资源的名字、说明、单位、等级引用；fields 里没有的键不动，grade_ref 给 None 就是清掉。"""
     with novels.session(root, novel_id) as s:
         row = _resource(s, resource_id)
         if "name" in fields:
@@ -201,6 +229,8 @@ def edit_resource(root: Path, novel_id: str, resource_id: str, fields: dict) -> 
             row.name = name
         if "note" in fields:
             row.note = plan.check_text(fields["note"], "资源说明", plan.TEXT_MAX)
+        if "unit" in fields:
+            row.unit = plan.check_text(fields["unit"], "资源的单位", UNIT_MAX)
         if "grade_ref" in fields:
             row.grade_ref = _check_ref(fields["grade_ref"])
         s.flush()
@@ -237,12 +267,15 @@ def add_change(
     label: str = "",
     note: str = "",
     state: str = "",
+    delta: float | None = None,
 ) -> dict:
-    """记一次资源变化。result 是变化后的状态词，不给就按种类取默认（消耗是已用完，其余是持有）。"""
+    """记一次资源变化。result 是变化后的状态词，不给就按种类取默认（消耗是已用完，其余是持有）。
+    delta 是数量的增减量，不给就是这次不记数量；会让累计数量小于 0 的拒绝。"""
     if kind not in KINDS:
         raise InvalidInput(f"资源变化的种类只能是 {' / '.join(KINDS)}：{kind!r}")
     if state not in ("", lines.PENDING):
         raise InvalidInput(f"资源变化的状态只能是空或 {lines.PENDING}")
+    delta = _check_delta(delta)
     with novels.session(root, novel_id) as s:
         _resource(s, resource_id)
         if card_id is not None and s.get(Card, ids.check_id(card_id, "故事卡")) is None:
@@ -256,17 +289,18 @@ def add_change(
             chapter_id=_check_chapter(s, chapter_id),
             label=_label(s, chapter_id, label),
             note=plan.check_text(note, "变化说明", plan.TEXT_MAX),
+            delta=delta,
             state=state,
             created=stamp(),
         )
         s.add(row)
-        s.flush()
+        _check_amount(s, resource_id)
         return _change_dict(row)
 
 
 def edit_change(root: Path, novel_id: str, change_id: str, fields: dict) -> dict:
-    """改一条资源变化（待确认的、已确认的都行）的说明和变化后的状态；fields 里没有的键不动，说明可以清空。
-    规则同 add_change：result 给空串回到该种类的默认。"""
+    """改一条资源变化（待确认的、已确认的都行）的说明、变化后的状态和增减量；fields 里没有的键不动，说明可以清空，
+    delta 给 None 就是清掉。规则同 add_change：result 给空串回到该种类的默认；改后累计数量小于 0 的拒绝。"""
     with novels.session(root, novel_id) as s:
         row = s.get(ResourceChange, ids.check_id(change_id, "资源变化"))
         if row is None:
@@ -275,12 +309,15 @@ def edit_change(root: Path, novel_id: str, change_id: str, fields: dict) -> dict
             row.note = plan.check_text(fields["note"], "变化说明", plan.TEXT_MAX)
         if "result" in fields:
             row.result = plan.check_text(fields["result"], "变化后的状态", NAME_MAX) or _DEFAULT_RESULT[row.kind]
+        if "delta" in fields:
+            row.delta = _check_delta(fields["delta"])
+            _check_amount(s, row.resource_id)
         s.flush()
         return _change_dict(row)
 
 
 def _change_dict(row: ResourceChange) -> dict:
-    return {
+    out = {
         "id": row.id,
         "kind": row.kind,
         "result": row.result,
@@ -290,6 +327,9 @@ def _change_dict(row: ResourceChange) -> dict:
         "note": row.note,
         "state": row.state,
     }
+    if row.delta is not None:
+        out["delta"] = _tidy(row.delta)
+    return out
 
 
 def _ordered_changes(s: Session, resource_id: str, here: tuple | None = None) -> list[ResourceChange]:
@@ -303,9 +343,13 @@ def _ordered_changes(s: Session, resource_id: str, here: tuple | None = None) ->
     return sorted((c for c in changes if _before(s, c.card_id, c.chapter_id, here)), key=key)
 
 
+def _confirmed(changes: list[ResourceChange]) -> list[ResourceChange]:
+    return [c for c in changes if c.state != lines.PENDING]
+
+
 def _status(changes: list[ResourceChange]) -> str:
     """资源现在的状态：最后一条已确认变化的结果；还没有已确认变化，资源既然在册就算持有。"""
-    confirmed = [c for c in changes if c.state == ""]
+    confirmed = _confirmed(changes)
     return confirmed[-1].result if confirmed else _HELD
 
 
@@ -313,8 +357,49 @@ def resource_state(s: Session, resource_id: str, here: tuple | None = None) -> s
     return _status(_ordered_changes(s, resource_id, here))
 
 
+def _tidy(number: float) -> int | float:
+    """浮点相加会带出尾巴；去掉，整数不带小数点（2909.0 -> 2909）。"""
+    number = round(number, 6)
+    return int(number) if number.is_integer() else number
+
+
+def _deltas(changes: list[ResourceChange]) -> list[float]:
+    return [c.delta for c in _confirmed(changes) if c.delta is not None]
+
+
+def _amount(changes: list[ResourceChange]) -> int | float | None:
+    """资源现在的数量：已确认变化的增减量之和；没有任何一条带增减量就是 None（这件资源不记数量）。"""
+    deltas = _deltas(changes)
+    return _tidy(sum(deltas)) if deltas else None
+
+
+def amount_of(s: Session, resource_id: str, here: tuple | None = None) -> int | float | None:
+    return _amount(_ordered_changes(s, resource_id, here))
+
+
+def _check_amount(s: Session, resource_id: str) -> None:
+    """改动之后调用，否则抛 InvalidInput、事务回滚。小于 0 就是欠债，要记成线，不记负资源。
+    新增、改增减量、采纳、删除、往更早的章里插入都经过这里。规则：
+    1. 最终总数不能小于 0；
+    2. 在有位置（还指着活着的卡或章）的变化处，按先后累计的数量也不能小于 0。
+    没有位置的变化（手写时没填章，或它的章后来被删了，外键把 chapter_id 清成空）排在最前、不查中间步：
+    它们已经没有时间线可言，若也查中间步，删掉一章就可能让这件资源永远改不动（累计被排到最前的负数拖成负）。
+    它们的增减量仍计入后面所有位置的累计和最终总数。"""
+    s.flush()
+    changes = [c for c in _ordered_changes(s, resource_id) if c.state != lines.PENDING and c.delta is not None]
+    total = 0.0
+    low = None  # 有位置的变化处的最小累计
+    for c in changes:
+        total += c.delta
+        if lines.live_place(s, c.card_id, c.chapter_id) is not None:
+            low = total if low is None else min(low, total)
+    if round(total, 6) < 0 or (low is not None and round(low, 6) < 0):
+        name = s.scalar(select(Resource.name).where(Resource.id == resource_id))
+        raise InvalidInput(f"资源「{name}」的数量不能小于 0：欠下的要记成线，不记负资源")
+
+
 def _resource_dict(row: Resource, changes: list[ResourceChange], status: str) -> dict:
-    return {
+    out = {
         "id": row.id,
         "name": row.name,
         "note": row.note,
@@ -323,6 +408,12 @@ def _resource_dict(row: Resource, changes: list[ResourceChange], status: str) ->
         "status": status,
         "changes": [_change_dict(c) for c in changes],
     }
+    if row.unit:
+        out["unit"] = row.unit
+    amount = _amount(changes)
+    if amount is not None:
+        out["amount"] = amount
+    return out
 
 
 # ---- 人物页 ----
@@ -362,7 +453,8 @@ def read_person_sheet(root: Path, novel_id: str, person_id: str) -> dict:
 
 
 def accept(root: Path, novel_id: str, obj_id: str) -> None:
-    """采纳待确认的资源、资源变化或状态。采纳资源时它名下仍待确认的变化一起采纳（propose_held 说的"采纳一次两样都进来"）。"""
+    """采纳待确认的资源、资源变化或状态。采纳资源时它名下仍待确认的变化一起采纳（propose_held 说的"采纳一次两样都进来"）。
+    采纳后累计数量会小于 0 的拒绝。"""
     with novels.session(root, novel_id) as s:
         row = lines.pending_row(s, obj_id, PENDING_MODELS)
         row.state = ""
@@ -373,6 +465,9 @@ def accept(root: Path, novel_id: str, obj_id: str) -> None:
                 )
             ):
                 change.state = ""
+            _check_amount(s, row.id)
+        elif isinstance(row, ResourceChange):
+            _check_amount(s, row.resource_id)
 
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:
@@ -404,7 +499,10 @@ def people_summary(root: Path, novel_id: str) -> dict[str, dict]:
         return out
 
 
-def _delete_confirmed(root: Path, novel_id: str, obj_id: str, model, label: str) -> None:
+def _delete_confirmed(
+    root: Path, novel_id: str, obj_id: str, model, label: str, after: Callable[[Session, object], None] | None = None
+) -> None:
+    """after(s, 被删的行) 在删除之后、提交之前调用，抛异常就整个回滚。"""
     with novels.session(root, novel_id) as s:
         ids.check_id(obj_id, label)
         row = s.get(model, obj_id)
@@ -413,6 +511,8 @@ def _delete_confirmed(root: Path, novel_id: str, obj_id: str, model, label: str)
         if row.state == lines.PENDING:
             raise InvalidInput(f"待确认的{label}请用拒绝，不是删除")
         s.delete(row)
+        if after:
+            after(s, row)
 
 
 def delete_resource(root: Path, novel_id: str, resource_id: str) -> None:
@@ -421,14 +521,16 @@ def delete_resource(root: Path, novel_id: str, resource_id: str) -> None:
 
 
 def delete_change(root: Path, novel_id: str, change_id: str) -> None:
-    """删一条资源变化。待确认的走 reject。"""
-    _delete_confirmed(root, novel_id, change_id, ResourceChange, "资源变化")
+    """删一条资源变化。待确认的走 reject。删掉后累计数量会小于 0（后面有变化花掉了它给的数量）的拒绝。"""
+    _delete_confirmed(
+        root, novel_id, change_id, ResourceChange, "资源变化", lambda s, row: _check_amount(s, row.resource_id)
+    )
 
 
 def chapter_resources(root: Path, novel_id: str, planned: list[dict]) -> list[dict]:
     """规划出的资源变化（这一章的）-> [{person, resource, status, kind, note}]。person 是人物名，已被删的人物跳过；
     status 是已确认的资源在这一章之前的状态（只算本章之前的变化，重写前面的章不混入后面的），库里还没有这件资源
-    （计划里才获得）或它还没被确认就是 None。"""
+    （计划里才获得）或它还没被确认就是 None。资源记了数量时多两项 amount、unit（数量同样只算本章之前的）。"""
     out = []
     with novels.session(root, novel_id) as s:
         for item in planned:
@@ -437,15 +539,18 @@ def chapter_resources(root: Path, novel_id: str, planned: list[dict]) -> list[di
                 continue
             res = s.scalar(select(Resource).where(Resource.person_id == person.id, Resource.name == item["resource"]))
             known = res is not None and res.state == ""
-            out.append(
-                {
-                    "person": person.name,
-                    "resource": item["resource"],
-                    "status": resource_state(s, res.id, _here(s, item.get("chapter_id"))) if known else None,
-                    "kind": item["kind"],
-                    "note": item.get("note", ""),
-                }
-            )
+            here = _here(s, item.get("chapter_id")) if known else None
+            entry = {
+                "person": person.name,
+                "resource": item["resource"],
+                "status": resource_state(s, res.id, here) if known else None,
+                "kind": item["kind"],
+                "note": item.get("note", ""),
+            }
+            amount = amount_of(s, res.id, here) if known else None
+            if amount is not None:
+                entry |= {"amount": amount, "unit": res.unit}
+            out.append(entry)
     return out
 
 

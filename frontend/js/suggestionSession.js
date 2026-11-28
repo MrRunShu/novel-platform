@@ -6,8 +6,9 @@ import { latestOnly } from "./latest.js";
 import { addNote, chat, postToChat, refreshSuggestions, removeNote } from "./stores/chat.js";
 
 // 聊天里的建议项：从库现算（GET …/suggestions），不靠聊天历史，所以刷新、重启后没处理的还在。
-// 一项是 {kind, key, …}：kind 是 card（待采纳的卡）、outline（写好等采纳的卷纲）、directions（AI 提的三个方向，等作者选）。
-// 三种在同一套逻辑里，只在 KINDS 这张表上各有各的动作：card 有 accept/reject/undo，outline 有 accept/reject，directions 有 pick/clear。
+// 一项是 {kind, key, …}：kind 是 card（待采纳的卡）、outline（写好等采纳的卷纲）、directions（AI 提的三个方向，等作者选）、
+// lines（聊天里提的、挂在这张卡上等确认的新线，一条线一项）。
+// 四种在同一套逻辑里，只在 KINDS 这张表上各有各的动作：card 有 accept/reject/undo，outline 有 accept/reject，directions 有 pick/clear，lines 有 accept/reject。
 // where() 返回 {novelId, volume, scope}：volume 为空串表示这个页面不放建议项；scope 是 card:<卡 id> 时只显示这张卡自己的。
 // 卡页的聊天还多一句"这张卡里我提了 N 条…等你确认"：同样从库现算（GET …/cards/<卡>/proposals），三个数不全为 0 才有，
 // 处理完（采纳、拒绝、删章）再取一次就没了；新卡没有卡 id，不取。
@@ -69,6 +70,21 @@ const KINDS = {
       await api("POST", `${env.volPath()}/outline/reject`);
       const text = reason.trim();
       if (text) addNote({ id: `reject:outline:${volume}`, scope: `volume:${volume}`, label: DIRECTIONS.rejectLabel, text });
+      refreshSuggestions();
+    },
+  },
+  // 线是待确认对象：采纳、拒绝和线库页、控制台的"采纳 / 拒绝"是同一对接口（/pending）。采纳后线仍挂在卡上，卡页重取
+  lines: {
+    async accept(env, item) {
+      await api("POST", `/novels/${enc(env.where().novelId)}/pending/${enc(item.key)}/accept`);
+      env.mark(item, "accepted");
+      env.handlers.changed();
+      refreshSuggestions();
+    },
+    async reject(env, item) {
+      await api("POST", `/novels/${enc(env.where().novelId)}/pending/${enc(item.key)}/reject`);
+      env.mark(item, "rejected");
+      env.handlers.changed();
       refreshSuggestions();
     },
   },

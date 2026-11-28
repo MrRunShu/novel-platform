@@ -6,7 +6,7 @@ import ChatPanel from "../components/ChatPanel.js";
 import Console from "../components/Console.js";
 import ConfirmDialog from "../components/ConfirmDialog.js";
 import CrumbBar from "../components/CrumbBar.js";
-import DirectionStart from "../components/DirectionStart.js";
+import DirectionStart from "../components/directions/DirectionStart.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import FocusView from "../components/FocusView.js";
 import ItemList from "../components/ItemList.js";
@@ -61,6 +61,7 @@ export default {
     const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 挂一条线"和目录最下面的"线库"都开它
     const asking = ref(false); // 正在问"本章要求"
     const editing = ref(false); // 正在手改本章：底部操作条收起
+    const writeAsk = ref(null); // 正在问"要开始写第 N 章吗"：{position, resume, adopt}
     const deleting = ref(null); // 正在问"确定删除这一章吗"：要删的那一章 {id, position, title}
     const deleteBusy = ref(false);
     const deleteError = ref("");
@@ -161,12 +162,22 @@ export default {
         volumes.value = card.value = chapters.value = null;
         outlineOpen.value = libOpen.value = asking.value = editing.value = noPlanned.value = false;
         actionError.value = "";
-        deleting.value = null;
+        deleting.value = writeAsk.value = null;
         if (isNew.value) visit.value = String(++visitSeq);
         load();
       },
       { immediate: true },
     );
+    // "交给 AI"要开始连续写章：先问一句，确认了才写（写章会用掉一次生成，卡也跟着被采纳）
+    function askWriteAll() {
+      const next = nextToWrite(chapters.value ?? []);
+      if (!next) return;
+      writeAsk.value = { position: next.position, resume: next.status === CHAPTER_STATUS.PARTIAL, adopt: ["new", "replan"].includes(card.value?.pending) };
+    }
+    function confirmWriteAll() {
+      writeAsk.value = null;
+      run.start();
+    }
     // 写下一个要写的章：第一个待写章；它前面有写到一半的章就接着写那一章。没有可写的章：回到卡页，说清怎么办
     function startNext(idea = "") {
       const next = nextToWrite(chapters.value ?? []);
@@ -298,6 +309,11 @@ export default {
       }
     }
     watch([viewId, () => saved.value?.status, () => saved.value?.body], refreshMarks);
+    // 章页下方的待确认处理过了：采纳的记录出现在线标记里，卡上的新线候选（控制台）也少了
+    const proposalsChanged = () => {
+      refreshMarks();
+      load();
+    };
     async function setRange(recordId, start, end) {
       await api("PUT", `/novels/${encodeURIComponent(id.value)}/records/${encodeURIComponent(recordId)}/span`, { start, end });
       await refreshMarks();
@@ -325,6 +341,7 @@ export default {
       target: target.value,
       quote: { ref: `chapter:${viewId.value}`, lead: `第 ${viewPosition.value} 章` },
       busy: busy.value,
+      novelId: id.value,
     });
     const chapterProps = computed(() => {
       if (live.value) return liveChapterProps(base(), viewPosition.value, write.state);
@@ -334,7 +351,7 @@ export default {
         await api("PUT", `${cardApi()}/chapters/${encodeURIComponent(c.id)}`, { title: c.title, body });
         await load();
       };
-      return savedChapterProps(base(), c, { busy: busy.value, save, marks: marks.value, setRange, goLine });
+      return savedChapterProps(base(), c, { busy: busy.value, save, marks: marks.value, setRange, goLine, proposals: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/proposals`, retryUpdate: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/update/retry` });
     });
 
     // ---- 卡的纲视图 ----
@@ -372,6 +389,7 @@ export default {
           paper: !planned || writing,
           planned: planned && !writing,
           muted: planned && !writing,
+          lines: c.lines,
           menu: deleteMenu(c, writing),
           // 正在写的那一行已经有"写作中"标记，再给"写这一章"会误导（从准备到写完 state.chapterId 都是它）
           action: !writing && firstPlanned.value?.id === c.id ? { label: "写这一章", disabled: busy.value || !c.task, run: () => begin({ mode: "new", chapterId: c.id }) } : null,
@@ -534,8 +552,8 @@ export default {
     return {
       id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
       hasContent: computed(() => !isNew.value), steps: computed(() => (isNew.value ? NEW_CARD_STEPS : PLAN_STEPS)), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
-      canReplan, replanBox, goReplan, chapterProps, onJump, tags, cardApiPath, chapterItems, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
-      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, onFlowDone, toVolume, cardTarget,
+      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
+      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, confirmWriteAll, RUN: LABELS.run, onFlowDone, toVolume, cardTarget,
     };
   },
   template: `
@@ -548,8 +566,8 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus"
-                     @changed="load" @flow-done="onFlowDone" @leave="toVolume" @write-all="run.start" @stop-write="stopWrite" @see-result="enterFocus" />
+          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy"
+                     @changed="load" @replan="goReplan" @flow-done="onFlowDone" @leave="toVolume" @write-all="askWriteAll" @stop-write="stopWrite" @see-result="enterFocus" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
@@ -560,7 +578,7 @@ export default {
           <ErrorNotice v-if="actionError" :text="actionError" :on-discard="() => (actionError = '')" />
           <ErrorNotice v-if="write.state.error" :text="write.state.error.message" :on-retry="() => begin(write.state.error.retry)" :on-discard="write.clearError" />
 
-          <ChapterView v-if="chapterProps" :key="viewPosition" v-bind="chapterProps" @jump="onJump" @editing="editing = $event" @continue="begin({ mode: 'continue', chapterId: viewId })" @rewrite="begin({ mode: 'rewrite', chapterId: viewId })" />
+          <ChapterView v-if="chapterProps" :key="viewPosition" v-bind="chapterProps" @jump="onJump" @editing="editing = $event" @marks="proposalsChanged" @continue="(idea) => begin({ mode: 'continue', chapterId: viewId, idea })" @rewrite="(idea) => begin({ mode: 'rewrite', chapterId: viewId, idea })" />
 
           <FocusView v-else-if="focusOn" :novel-id="id" :base="cardApiPath" :card="card" :chapters="chapters" :chapter-to="chapterTo" :busy="busy" :target="focusTarget"
                      :actions="adopt" :mark-done="markDone" :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
@@ -575,7 +593,7 @@ export default {
 
             <Console v-if="!outlineOpen && !startEditing" :key="'console-' + card.id" kind="card" :novel-id="id" accent="camel" :title="card.title" :target="cardTarget"
                      :console-url="cardApiPath + '/console'" :plan-url="cardApiPath + '/plan'" :big="core" :endpoint="card.endpoint" :idea="card.idea"
-                     :lines="card.attached_lines" :people="card.people" :questions="card.questions" :story="card.story"
+                     :lines="card.attached_lines" :pending-lines="card.pending_lines" :people="card.people" :questions="card.questions" :story="card.story"
                      :save-big="saveCore" :save-endpoint="saveEndpoint" :on-focus-mode="enterFocus" :empty="emptyCard" :can-replan="canReplan && !busy" :plan-key="(chapters ?? []).map((c) => c.id).join()" @replan="goReplan" @saved="load" @open-lines="libOpen = true" @open-text="outlineOpen = true">
               <template #empty><DirectionStart variant="console" :novel-id="id" :volume="vol" :scope="chatScope" @changed="load" /></template>
             </Console>
@@ -603,10 +621,12 @@ export default {
 
         <template #footer>
           <WriteFooter v-if="footerMode" :mode="footerMode" :words="footerWords" :target="target" :can-next="canNext" :busy="busy" :asking="asking"
-                       @stop="write.stop" @rewrite="begin({ mode: 'rewrite', chapterId: viewId })" @delete="askDeleteViewed" @ask="asking = true" @start-next="startNew" @cancel="asking = false" />
+                       @stop="write.stop" @rewrite="(idea) => begin({ mode: 'rewrite', chapterId: viewId, idea })" @delete="askDeleteViewed" @ask="asking = true" @start-next="startNew" @cancel="asking = false" />
         </template>
       </PageFrame>
 
+      <ConfirmDialog v-if="writeAsk" :title="RUN.askWrite.title(writeAsk.position, writeAsk.resume)" :message="RUN.askWrite.message(writeAsk.adopt)"
+                     :confirm-label="RUN.askWrite.confirm" @confirm="confirmWriteAll" @cancel="writeAsk = null" />
       <ConfirmDialog v-if="deleting" title="确定删除这一章吗？" :message="deleteMessage" warm confirm-label="删除"
                      :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" @cancel="deleting = null" />
     </div>`,

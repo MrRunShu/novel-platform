@@ -4,7 +4,7 @@ import CardBoard from "../components/CardBoard.js";
 import ChatPanel from "../components/ChatPanel.js";
 import Console from "../components/Console.js";
 import CrumbBar from "../components/CrumbBar.js";
-import DirectionStart from "../components/DirectionStart.js";
+import DirectionStart from "../components/directions/DirectionStart.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import InlineName from "../components/InlineName.js";
 import OutlineBlock from "../components/OutlineBlock.js";

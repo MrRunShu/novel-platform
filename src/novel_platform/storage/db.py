@@ -170,6 +170,30 @@ def _add_planned_at(conn: Connection) -> None:
         conn.exec_driver_sql("ALTER TABLE cards ADD COLUMN planned_at TEXT NOT NULL DEFAULT ''")
 
 
+def _add_replan_memory(conn: Connection) -> None:
+    """11 -> 12：卡上记被拒绝的新线和规划时的输入指纹。先看列在不在，容忍"表是按当前模型建的"；老卡是 []／空串。"""
+    columns = {c["name"] for c in inspect(conn).get_columns("cards")}
+    if "rejected_lines" not in columns:
+        conn.exec_driver_sql(f'ALTER TABLE cards ADD COLUMN "rejected_lines" {_JSON_LIST}')
+    if "planned_inputs" not in columns:
+        conn.exec_driver_sql(f'ALTER TABLE cards ADD COLUMN "planned_inputs" {_TEXT}')
+
+
+def _add_update_error(conn: Connection) -> None:
+    """12 -> 13：章上记"写完后更新"失败的原因（空串＝没失败）。先看列在不在，容忍"表是按当前模型建的"。"""
+    if "update_error" not in {c["name"] for c in inspect(conn).get_columns("chapters")}:
+        conn.exec_driver_sql(f'ALTER TABLE chapters ADD COLUMN "update_error" {_TEXT}')
+
+
+def _add_resource_amount(conn: Connection) -> None:
+    """13 -> 14：资源有单位、资源变化有增减量（数量由增减量相加得出）。先看列在不在，容忍"表是按当前模型建的"；老行单位是空串、增减量是空。"""
+    inspector = inspect(conn)
+    if "unit" not in {c["name"] for c in inspector.get_columns("resources")}:
+        conn.exec_driver_sql("ALTER TABLE resources ADD COLUMN unit TEXT NOT NULL DEFAULT ''")
+    if "delta" not in {c["name"] for c in inspector.get_columns("resource_changes")}:
+        conn.exec_driver_sql("ALTER TABLE resource_changes ADD COLUMN delta FLOAT")
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -182,6 +206,9 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_directions,
     _add_state_state,
     _add_planned_at,
+    _add_replan_memory,
+    _add_update_error,
+    _add_resource_amount,
 ]
 
 _engines: dict[str, Engine] = {}

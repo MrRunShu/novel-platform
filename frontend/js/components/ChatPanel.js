@@ -6,7 +6,7 @@ import { useFlowSession } from "../flowSession.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
-import { useAbilityProposal } from "../abilityProposal.js";
+import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestions } from "../suggestionSession.js";
 import { addNote, chat, refreshSuggestions } from "../stores/chat.js";
 import ChatCard from "./ChatCard.js";
@@ -70,9 +70,10 @@ export default {
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时"交给 AI"是单一动作（见 flowSession.assign），没有三项菜单
     writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后
     volumeName: { type: String, default: "" }, // 整卷页：这一卷在界面上的名字，卷纲落笔后聊天里"已改：<卷名> · 卷纲"用
+    canReplan: Boolean, // 卡页：章表现在能重新规划；聊天里新线被采纳后的那一行才放"去重新规划"
     suggestVolume: { type: String, default: "" }, // 有值：消息流末尾放这一卷里待采纳的建议卡（卡页只放这张卡自己的）；空串不放
   },
-  emits: ["changed", "flow-done", "leave", "write-all", "stop-write", "see-result"],
+  emits: ["changed", "flow-done", "leave", "write-all", "stop-write", "see-result", "replan"],
   setup(props, { emit }) {
     const { go } = useGoto();
     // 建议卡从库现算：进入页面、聊天规划了章表、补完流程做完、页面别处规划了章表、采纳拒绝之后都重取
@@ -262,7 +263,7 @@ export default {
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
-        <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" />
+        <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" :can-replan="canReplan" @replan="$emit('replan')" />
         <SuggestionCard v-if="ability.item.value" :item="ability.item.value" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
         <WriteStatus v-if="writeStatus" :status="writeStatus" @stop="$emit('stop-write')" @result="$emit('see-result')" />
       </div>

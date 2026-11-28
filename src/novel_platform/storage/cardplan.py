@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import docs, ids, lines, novels, plan, planview, proposals, units
 from novel_platform.storage.files import now, stamp
-from novel_platform.storage.models import Card, Chapter, Line, Person, Shift, Unit
+from novel_platform.storage.models import LINE_KINDS, Card, Chapter, Line, Person, Shift, Unit
 
 PLOT, PERSON = "plot", "person"  # 情节转折 / 人物状态变化
 KINDS = (PLOT, PERSON)
@@ -75,9 +75,10 @@ def _stale_by(s: Session, card: Card, needs: list[str]) -> list[dict]:
 
 
 def read_plan(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
-    """{endpoint, chapters, shifts, warnings, planned_resources, stale_by}。chapters 含待写章，每项是章的计划字段（不含正文）加 missing_needs；
-    shifts 按 position；stale_by 见 _stale_by。"""
-    endpoint = plan.read_card(root, novel_id, card_id, volume=volume)["endpoint"]
+    """{endpoint, chapters, shifts, warnings, planned_resources, stale_by, inputs_changed}。chapters 含待写章，每项是章的计划字段（不含正文）加 missing_needs；
+    shifts 按 position；stale_by 见 _stale_by；inputs_changed：规划之后作者改过规划的输入（老卡没记指纹，恒为假）。"""
+    card = plan.read_card(root, novel_id, card_id, volume=volume)
+    endpoint = card["endpoint"]
     rows = plan.read_card_chapters(root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
     with novels.session(root, novel_id) as s:
         chapters = [
@@ -98,6 +99,7 @@ def read_plan(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
         **card_plan,
         "planned_resources": planned,
         "stale_by": stale,
+        "inputs_changed": bool(card["planned_inputs"]) and card["planned_inputs"] != plan.card_fingerprint(card),
         "warnings": planview.plan_warnings(card_plan),
     }
 
@@ -139,9 +141,91 @@ def pending_candidate_lines(root: Path, novel_id: str, card_id: str, *, volume: 
 
 
 def pending_proposals(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
-    """这张卡名下待确认的 {records, resources, lines} 条数（口径见 proposals.pending_counts）。"""
+    """这张卡名下待确认的 {records, resources, lines} 条数（口径见 proposals.pending_counts），加明细 items（见 proposals.pending_items）。"""
     with novels.session(root, novel_id) as s:
-        return proposals.pending_counts(s, plan.card_row(s, card_id, volume).id)
+        card = plan.card_row(s, card_id, volume)
+        return {**proposals.pending_counts(s, card.id), "items": proposals.pending_items(s, [], card.id)}
+
+
+def pending_lines(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
+    """这张卡上待作者确认的线 [{id, name, role, kind}]：聊天里提的、规划时建的候选、写完后提的新线；
+    kind 是这张卡要对它做什么，没挂在卡上的是空串。"""
+    with novels.session(root, novel_id) as s:
+        card = plan.card_row(s, card_id, volume)
+        return [
+            {"id": i["id"], "name": i["name"], "role": i["text"], "kind": i["tag"]}
+            for i in proposals.pending_items(s, [], card.id)
+            if i["kind"] == "line"
+        ]
+
+
+def chapter_pending_items(root: Path, novel_id: str, card_id: str, chapter_id: str, *, volume: str) -> list[dict]:
+    """这一章名下待确认的东西（线记录、因此提出的新线、资源变化），形状见 proposals.pending_items。"""
+    with novels.session(root, novel_id) as s:
+        plan.card_row(s, card_id, volume)
+        plan.chapter_row(s, card_id, chapter_id)
+        return proposals.pending_items(s, [chapter_id])
+
+
+def _attach_target(s: Session, ref) -> Line:
+    """attach 里的线：线名，或线目录里的 ref（line:线id）；只认已确认的线。"""
+    if not isinstance(ref, str) or not ref.strip():
+        raise InvalidInput("attach 的每一项要有 line（线名）和 kind")
+    ref = ref.strip()
+    line = s.get(Line, ref.removeprefix("line:")) if ref.startswith("line:") else None
+    line = line or s.scalar(select(Line).where(Line.name == ref))
+    if line is None or line.state != "":
+        raise InvalidInput(f"线库里没有已确认的线「{ref}」；新线用 new_lines 提，待确认的线要等作者处理")
+    return line
+
+
+def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, attach: list, *, volume: str) -> dict:
+    """聊天里给一张卡提线，一个事务，哪条不合格整个不做。
+    new_lines [{name, role}]：建成待确认的新线（名字全书唯一，含待确认的），并挂到这张卡（伏笔）。
+    它们不进 candidate_lines：那是"这一次规划建的"，重新规划会清掉没处理的，聊天里提的线不该被清。
+    attach [{line, kind}]：把已确认的线挂到这张卡；已经挂着的保留原来的 kind。已确认线的挂载是卡上随时可摘的设置，直接生效。
+    返回 {created: [线名], attached: [{name, kind}], kept: [{name, kind}], replannable}：kept 是已挂着、没改的；
+    replannable 是卡上没有写好或写到一半的章（重新规划才用得上这些线）。"""
+    if not isinstance(new_lines, list) or not isinstance(attach, list):
+        raise InvalidInput("new_lines 和 attach 都必须是列表")
+    if not new_lines and not attach:
+        raise InvalidInput("new_lines 和 attach 至少要给一条")
+    with novels.session(root, novel_id) as s:
+        card = plan.card_row(s, card_id, volume)
+        mounted = {a["line_id"]: a["kind"] for a in card.attached_lines}
+        order = list(card.attached_lines)
+        result: dict = {"created": [], "attached": [], "kept": []}
+
+        def mount(line: Line, kind: str) -> None:
+            if line.id in mounted:
+                result["kept"].append({"name": line.name, "kind": mounted[line.id]})
+                return
+            mounted[line.id] = kind
+            order.append({"line_id": line.id, "kind": kind})
+            result["attached"].append({"name": line.name, "kind": kind})
+
+        for spec in new_lines:
+            if not isinstance(spec, dict):
+                raise InvalidInput("new_lines 的每一项要有 name 和 role")
+            name = spec.get("name")
+            if isinstance(name, str) and s.scalar(select(Line.id).where(Line.name == name.strip())):
+                raise InvalidInput(
+                    f"已有一条叫「{name.strip()}」的线（可能还在等作者确认）：已确认的请放进 attach，不要重复提"
+                )
+            line = lines.new_line(s, novel_id, name, spec.get("role", ""), state=lines.PENDING)
+            result["created"].append(line.name)
+            mount(line, LINE_KINDS[0])
+        for item in attach:
+            if not isinstance(item, dict):
+                raise InvalidInput("attach 的每一项要有 line（线名）和 kind")
+            if item.get("kind") not in LINE_KINDS:
+                raise InvalidInput(f"attach 的 kind 只能是 {' / '.join(LINE_KINDS)}：{item.get('kind')!r}")
+            mount(_attach_target(s, item.get("line")), item["kind"])
+        card.attached_lines = order
+        result["replannable"] = not s.scalar(
+            select(Chapter.id).where(Chapter.card_id == card_id, Chapter.status != plan.PLANNED).limit(1)
+        )
+        return result
 
 
 # ---- 转折点、人物状态变化 ----
@@ -261,6 +345,7 @@ def _snapshot(card: Card, chapters: list[Chapter], shifts: list[Shift], unit_row
     return {
         "body": card.body,
         "planned_at": card.planned_at,
+        "planned_inputs": card.planned_inputs,
         "endpoint": card.endpoint,
         "planned_resources": card.planned_resources,
         "candidate_lines": card.candidate_lines,
@@ -300,6 +385,7 @@ def _restore_snapshot(s: Session, card: Card) -> None:
     if "body" in snap:  # 旧快照没有这一项
         card.body = snap["body"]
     card.planned_at = snap.get("planned_at", "")
+    card.planned_inputs = snap.get("planned_inputs", "")
     card.planned_resources = snap.get("planned_resources", [])  # 旧快照没有这几项
     card.candidate_lines = list(
         s.scalars(select(Line.id).where(Line.id.in_(snap.get("candidate_lines", [])), Line.state == lines.PENDING))
@@ -366,7 +452,7 @@ def replace_plan(
     chapters: [{task, end_state, needs, withheld, unit(第几个单元，1 起), lines: [{name, kind, note}]}],
     shifts: [{kind, chapter_no(第几章，1 起), content, person_id, before, after, tag}],
     planned_resources: [{person_id, resource, kind, chapter_no, note}],
-    new_lines: [{name, role}], questions: [文字]}；线按名字写，名字是库里已确认的线或 new_lines 里的候选；
+    new_lines: [{name, role}], questions: [文字], planned_inputs: 这次规划看到的输入指纹（见 plan.planning_fingerprint，可缺）}；线按名字写，名字是库里已确认的线或 new_lines 里的候选；
     章数在 plan.MIN/MAX_CHAPTERS 之间。"""
     chapters = card_plan["chapters"]
     plan.check_chapter_count(len(chapters))
@@ -382,6 +468,7 @@ def replace_plan(
         _clear_plan(s, card_id)
         _drop_candidates(s, card)
         card.planned_at = stamp()
+        card.planned_inputs = card_plan.get("planned_inputs", "")
         card.status = plan.STATUSES[0]  # 有了没写的章：已完成的卡自动回到施工中
         if "endpoint" not in card.touched:
             card.endpoint = plan.check_text(card_plan.get("endpoint", ""), "终点", plan.TEXT_MAX)

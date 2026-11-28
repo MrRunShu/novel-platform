@@ -11,7 +11,7 @@
 from bisect import bisect_left
 from pathlib import Path
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -281,6 +281,12 @@ def list_lines(root: Path, novel_id: str) -> list[dict]:
         ]
 
 
+def pending_count(root: Path, novel_id: str) -> int:
+    """待确认的新线候选有几条（全书）。"""
+    with novels.session(root, novel_id) as s:
+        return s.scalar(select(func.count()).select_from(Line).where(Line.state == "pending")) or 0
+
+
 def read_line(root: Path, novel_id: str, line_id: str) -> dict:
     """一条线和它的全部记录（含待确认的，看 state），按卷、卡、章的先后排。
     gap 是和前一条已确认记录之间隔了几章（第一条、待确认的记录是 None）；also_in 是同一条记录在别的线上的种类；
@@ -356,6 +362,25 @@ def lines_before_chapter(root: Path, novel_id: str, chapter_id: str, uses: list[
         ]
         out.append({"name": line["name"], "kind": use["kind"], "note": use["note"], "records": earlier})
     return out
+
+
+def resolve_uses(root: Path, novel_id: str, uses: list[dict]) -> list[dict]:
+    """章计划里的 [{line_id, kind, note}] -> 界面要显示的 [{line_id, name, serial, kind, note, state}]，顺序不变；
+    线已经被删的跳过。state 为空是已确认的线，pending 是待确认的新线候选。"""
+    with novels.session(root, novel_id) as s:
+        rows = {r.id: r for r in s.scalars(select(Line).where(Line.id.in_([u["line_id"] for u in uses])))}
+    return [
+        {
+            "line_id": u["line_id"],
+            "name": rows[u["line_id"]].name,
+            "serial": rows[u["line_id"]].serial,
+            "kind": u["kind"],
+            "note": u["note"],
+            "state": rows[u["line_id"]].state,
+        }
+        for u in uses
+        if u["line_id"] in rows
+    ]
 
 
 # ---- 线的增删改 ----
@@ -673,7 +698,8 @@ def _retarget(s: Session, rec: LineRecord, kind: str | None, line_id: str | None
 
 
 def accept(root: Path, novel_id: str, obj_id: str, *, kind: str | None = None, line_id: str | None = None) -> None:
-    """采纳待确认的线或记录：变成正式的。kind、line_id 只对记录有用：采纳时改种类或移到别的线。"""
+    """采纳待确认的线或记录：变成正式的。kind、line_id 只对记录有用：采纳时改种类或移到别的线。
+    采纳的是规划建的新线候选时，同一事务里把它挂到用到它的卡上（proposals.attach_accepted_line）。"""
     with novels.session(root, novel_id) as s:
         row = pending_row(s, obj_id, (Line, LineRecord))
         if kind is not None or line_id is not None:
@@ -681,6 +707,19 @@ def accept(root: Path, novel_id: str, obj_id: str, *, kind: str | None = None, l
                 raise InvalidInput(RETARGET_ONLY_RECORDS)
             _retarget(s, row, kind, line_id)
         row.state = ""
+        if isinstance(row, Line):
+            s.flush()
+            proposals.attach_accepted_line(s, row, _card_fingerprint)
+
+
+def _card_fingerprint(card: Card) -> str:
+    return plan.planning_fingerprint(
+        body=card.body,
+        idea=card.idea,
+        questions=card.questions,
+        attached_lines=card.attached_lines,
+        people=card.people,
+    )
 
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:

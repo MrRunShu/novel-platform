@@ -6,6 +6,7 @@
 """
 
 import json
+import logging
 import re
 from typing import Annotated, Literal, Optional
 
@@ -29,6 +30,8 @@ from novel_platform.storage.models import LINE_KINDS
 from novel_platform.storage.outline_plan import DIRECTION_COUNT
 from novel_platform.storage.plan import POSITIONS
 from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
+
+logger = logging.getLogger(__name__)
 
 
 def extract_json(text: str) -> dict:
@@ -602,7 +605,12 @@ class CardPlan(BaseModel):
                     )
             for item in c.withheld:
                 kept = [k.strip() for k in item.keywords if k.strip()]
-                if item.kind == "情节" and not _PLOT_KEYWORDS[0] <= len(kept) <= _PLOT_KEYWORDS[1]:
+                if item.kind != "情节":
+                    continue
+                if not kept:
+                    # 缺关键词不值得让整次规划重问：落库时回落成 [名称]，只是越界检查变粗
+                    logger.warning("规划第 %s 章不发的情节「%s」没给关键词，改用名称做关键词", c.number, item.name)
+                elif len(kept) > _PLOT_KEYWORDS[1]:
                     problems.append(f"第 {c.number} 章不发的情节「{item.name}」要 1 到 3 个关键词")
         # 6 线
         confirmed = names.get("线", {})

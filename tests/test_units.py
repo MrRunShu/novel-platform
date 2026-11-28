@@ -5,7 +5,7 @@ import pytest
 from conftest import FakeChat
 from novel_platform.llm import context
 from novel_platform.llm import client as llm
-from novel_platform.chapter_check import check_chapter
+from novel_platform.writing.chapter_check import check_chapter
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.parsing import extract_json
 
@@ -385,7 +385,7 @@ def test_plan_chapters_input_passes_the_chapter_count_only_when_given_and_skips_
 
 def test_the_planning_prompt_keeps_its_placeholders_and_the_rendered_one_has_none():
     from novel_platform.llm.client import load_prompt
-    from novel_platform.plan_card import _system_prompt
+    from novel_platform.planning.plan_card import _system_prompt
 
     raw = load_prompt("plan_chapters")
     assert "{{min_chapters}}" in raw and "{{max_chapters}}" in raw and "{{chapter_count}}" in raw

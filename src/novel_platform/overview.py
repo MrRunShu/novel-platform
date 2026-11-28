@@ -3,10 +3,10 @@
 from datetime import date
 from pathlib import Path
 
-from novel_platform.flow.next_step import next_step
+from novel_platform.flow.next_step import next_step, world_steps_done
 from novel_platform.llm.context import first_sentence
 from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
-from novel_platform.storage import changes, docs, lines, novels, outline_plan, plan, refs, resources, state
+from novel_platform.storage import cardplan, changes, docs, lines, novels, outline_plan, plan, refs, resources, state
 
 RECENT_CHANGES = 10
 RECENT_LINES = 3
@@ -30,10 +30,15 @@ def doc_items(root: Path, novel_id: str, categories: dict[str, str]) -> list[dic
 
 
 def lines_block(root: Path, novel_id: str) -> dict:
-    """总览"故事线"卡：{open: 没完的线有几条, recent: 最近建的三条没完的线 [{id, name, serial}]}。待确认的线不算。"""
+    """总览"故事线"卡：{open: 没完的线有几条, recent: 最近建的三条没完的线 [{id, name, serial}], pending: 待确认的新线候选数}。
+    待确认的线不算进 open / recent。"""
     open_lines = [x for x in lines.list_lines(root, novel_id) if x["state"] == "" and x["open"]]
     recent = sorted(open_lines, key=lambda x: x["serial"], reverse=True)[:RECENT_LINES]
-    return {"open": len(open_lines), "recent": [{k: x[k] for k in ("id", "name", "serial")} for x in recent]}
+    return {
+        "open": len(open_lines),
+        "recent": [{k: x[k] for k in ("id", "name", "serial")} for x in recent],
+        "pending": lines.pending_count(root, novel_id),
+    }
 
 
 def _progress(card: dict, written: int) -> str:
@@ -88,9 +93,25 @@ def suggestions(root: Path, novel_id: str, volume: str) -> list[dict]:
 def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
     """聊天里所有的建议项，从库现算：{kind, key, …}。kind 是 card（待采纳的卡，见 suggestions）、
     directions（AI 提的三个方向，等作者选：{target: volume|card, card_id?, options}）、
-    outline（选定方向后写好的卷纲草稿，等作者采纳：{one_line, points, direction}）。key 在同一种 kind 里唯一。"""
+    outline（选定方向后写好的卷纲草稿，等作者采纳：{one_line, points, direction}）、
+    lines（聊天里提的、已挂在某张卡上等作者确认的新线，一条线一项：{target: card, card_id, name, one_line: 作用, act: 对它做什么}，key 是线 id）。
+    key 在同一种 kind 里唯一。"""
     waiting = outline_plan.volume_state(root, novel_id, volume)
     feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume)]
+    for card in plan.read_cards(root, novel_id, volume=volume):
+        for line in cardplan.pending_lines(root, novel_id, card["id"], volume=volume):
+            if line["kind"]:  # 没挂在卡上的候选线（规划、写完后提的）在控制台和章页确认，不在聊天里
+                feed.append(
+                    {
+                        "kind": "lines",
+                        "key": line["id"],
+                        "target": "card",
+                        "card_id": card["id"],
+                        "name": line["name"],
+                        "one_line": line["role"],
+                        "act": line["kind"],
+                    }
+                )
     if waiting["directions"]:
         feed.append({"kind": "directions", "key": volume, "target": "volume", "options": waiting["directions"]})
     for card_id, options in waiting["cards"].items():
@@ -145,11 +166,11 @@ def volume_list(root: Path, novel_id: str) -> list[dict]:
 
 
 def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
-    """世界观补完的站清单（是否做完）和各份设定有没有内容、第一句摘要。steps 是指导文件里的 [{id, title, intro}]。"""
-    done = set(state.world_done(root, novel_id))
+    """世界观补完的站清单（是否做完）和各份设定有没有内容、第一句摘要。steps 是指导文件里的 [{id, title, intro, docs}]。"""
+    done = world_steps_done(root, novel_id, steps, categories)
     found = docs.list_docs(root, novel_id, categories)
     return {
-        "steps": [{**s, "done": s["id"] in done} for s in steps],
+        "steps": [{"id": s["id"], "title": s["title"], "intro": s["intro"], "done": s["id"] in done} for s in steps],
         "docs": [
             {
                 "id": d["id"],
@@ -172,15 +193,15 @@ def _book_totals(root: Path, novel_id: str) -> tuple[int, int, list[int]]:
     return sum(v["cards"] for v in volumes), sum(v["chapters"] for v in volumes), [v["chapters"] for v in volumes]
 
 
-def shelf_item(root: Path, entry: dict, steps: list[dict]) -> dict:
+def shelf_item(root: Path, entry: dict, steps: list[dict], categories: dict[str, str]) -> dict:
     """书架上的一本书。entry 是 novels.list_all 的一项 {novel_id, title, created_at}。"""
     novel_id = entry["novel_id"]
-    done = set(state.world_done(root, novel_id))
+    done = world_steps_done(root, novel_id, steps, categories)
     cards, chapters, volume_chapters = _book_totals(root, novel_id)
     return {
         **entry,
         "progress": {
-            "world_done": sum(s["id"] in done for s in steps),  # 只数指导文件里还有的站
+            "world_done": len(done),
             "world_total": len(steps),
             "volumes": len(volume_chapters),
             "cards": cards,
@@ -195,7 +216,7 @@ def shelf_item(root: Path, entry: dict, steps: list[dict]) -> dict:
 def overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str], today: date) -> dict:
     return {
         **novels.get_meta(root, novel_id),  # title（可为空串）和 created_at
-        "next": next_step(root, novel_id, steps),
+        "next": next_step(root, novel_id, steps, categories),
         "world": world_block(root, novel_id, steps, categories),
         "volumes": volume_list(root, novel_id),
         "changes": changes.read_changes(root, novel_id, RECENT_CHANGES),

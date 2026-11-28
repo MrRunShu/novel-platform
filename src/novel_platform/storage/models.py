@@ -5,7 +5,7 @@ position 是同一个父对象下的顺序，从 1 起、连续（插入和删�
 "第几卷""第几章"就是它，不另存。
 """
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 LINE_KINDS = ("伏笔", "进展", "收束")  # 线上记录的三种；章和单元里"涉及的线"也用同样的种类
@@ -103,6 +103,10 @@ class Card(Base):
     directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)  # AI 提的三个方向 [{title, desc}]
     # 章表规划落库的时间（files.stamp）；空串＝没记过（老卡）。比它晚改过的设定、人物，卡上提示"设定已变"
     planned_at: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 作者拒绝过的新线 [{name, role}]，去重、有上限；再规划时告诉模型别再提。不进快照，也不被重新规划清掉
+    rejected_lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
+    # 规划落库时那份"规划输入指纹"（plan.planning_fingerprint）；空串＝老卡。和现在的输入对不上就提示"规划还没更新"
+    planned_inputs: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     volume: Mapped[Volume] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
@@ -129,6 +133,8 @@ class Chapter(Base):
     withheld: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
     summary: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章摘要，后面章的"前文"用
     check: Mapped[dict | None] = mapped_column(JSON, default=None)  # 最近一次输出检测结果
+    # 写完后更新失败时的原因（给作者看的一句话）；空串＝没失败。成功、重试成功、重写、回到待写时清空
+    update_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 开写那一刻实际发给模型的写章组件快照；整份可能很大，总览和书架读章记录时不该连带读出
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
     ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
@@ -317,11 +323,15 @@ class Resource(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     state: Mapped[str] = mapped_column(Text, default="", server_default="")  # "pending"：待确认的新资源
     grade_ref: Mapped[dict | list | None] = mapped_column(JSON, default=None)  # 封印物等级之类的引用
+    unit: Mapped[str] = mapped_column(
+        Text, default="", server_default=""
+    )  # 数量的单位（镑、枚）；数量本身不存，见 resources._amount、amount_of
     created: Mapped[str] = mapped_column(Text, default="")
 
 
 class ResourceChange(Base):
-    """资源的一次变化。资源现在的状态不单存，取最后一条已确认变化的 result（resources.resource_state）。"""
+    """资源的一次变化。资源现在的状态不单存，取最后一条已确认变化的 result（resources.resource_state）；
+    数量也不单存，是已确认变化的 delta 之和。"""
 
     __tablename__ = "resource_changes"
 
@@ -331,6 +341,7 @@ class ResourceChange(Base):
     result: Mapped[str] = mapped_column(Text, default="")  # 变化后的状态词
     card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
     chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    delta: Mapped[float | None] = mapped_column(Float, default=None)  # 增减量；不记数量的变化是空
     label: Mapped[str] = mapped_column(Text, default="")
     note: Mapped[str] = mapped_column(Text, default="")
     state: Mapped[str] = mapped_column(Text, default="", server_default="")

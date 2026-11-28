@@ -329,7 +329,13 @@ def test_card_proposals_count_what_waits_for_confirmation_and_shrink_as_it_is_ha
     c = env.client
     url = f"{env.base}/volumes/{env.vol}/cards/{CA}/proposals"
     zero = {"records": 0, "resources": 0, "lines": 0}
-    assert c.get(url).json() == zero
+
+    def counts(card=CA):  # 明细 items 另有测试，这里只数条数
+        got = c.get(url.replace(CA, card)).json()
+        assert len(got["items"]) == sum(v for k, v in got.items() if k != "items")
+        return {k: v for k, v in got.items() if k != "items"}
+
+    assert counts() == zero
     line = make_line(env)
     chapter = env.chapters[CA][0]
     cand = lines.create_line(env.root, env.nid, "候选线", "作用", state="pending")
@@ -342,16 +348,16 @@ def test_card_proposals_count_what_waits_for_confirmation_and_shrink_as_it_is_ha
     res = resources.add_resource(env.root, env.nid, env.person, "怀表", state="pending")
     chg = resources.add_change(env.root, env.nid, res["id"], "获得", card_id=CA, chapter_id=chapter, state="pending")
     other = lines.add_record(env.root, env.nid, line["id"], "进展", "别的卡", card_id=CB, state="pending")
-    assert c.get(url).json() == {"records": 2, "resources": 1, "lines": 1}  # 别的卡的待确认不算
-    assert c.get(f"{env.base}/volumes/{env.vol}/cards/{CB}/proposals").json() == {**zero, "records": 1}
+    assert counts() == {"records": 2, "resources": 1, "lines": 1}  # 别的卡的待确认不算
+    assert counts(CB) == {**zero, "records": 1}
 
     c.post(f"{env.base}/pending/{rec['id']}/accept")
     c.post(f"{env.base}/pending/{chg['id']}/reject")
-    assert c.get(url).json() == {"records": 1, "resources": 0, "lines": 1}
+    assert counts() == {"records": 1, "resources": 0, "lines": 1}
     c.post(f"{env.base}/pending/{cand['id']}/accept")
-    assert c.get(url).json() == {"records": 1, "resources": 0, "lines": 0}
+    assert counts() == {"records": 1, "resources": 0, "lines": 0}
     c.delete(f"{env.base}/volumes/{env.vol}/cards/{CA}/chapters/{chapter}")  # 删章：它名下待确认的一并清掉
-    assert c.get(url).json() == zero
+    assert counts() == zero
     assert other["id"] and c.get(f"{env.base}/volumes/{env.vol}/cards/{MISSING}/proposals").status_code == 404
 
 
@@ -622,13 +628,14 @@ def test_abilities_put_rejects_an_invalid_whole_and_keeps_the_old(env):
 
 def test_overview_lines_block_counts_open_lines_and_lists_the_latest_three(env):
     c = env.client
-    assert c.get(f"{env.base}/overview").json()["lines"] == {"open": 0, "recent": []}
+    assert c.get(f"{env.base}/overview").json()["lines"] == {"open": 0, "recent": [], "pending": 0}
     made = [make_line(env, f"线{n}") for n in range(5)]
     closed = made[4]
     make_record(env, closed, "收束")
     lines.create_line(env.root, env.nid, "候选", "作用", state="pending")
     block = c.get(f"{env.base}/overview").json()["lines"]
     assert block["open"] == 4  # 已收的和待确认的不算
+    assert block["pending"] == 1
     assert block["recent"] == [
         {"id": m["id"], "name": m["name"], "serial": m["serial"]} for m in (made[3], made[2], made[1])
     ]

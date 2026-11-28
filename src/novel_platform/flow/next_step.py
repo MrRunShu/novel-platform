@@ -72,9 +72,22 @@ def _overview_step(stage: str, text: str, action: dict, **fmt) -> dict:
     }
 
 
-def _overview(root: Path, novel_id: str, steps: list[dict]) -> dict:
+def world_steps_done(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> set[str]:
+    """世界观补完里算"完成"的站 id。总览、书架、"下一步"共用这一个判断。
+    一站完成，满足任一条：补完流程里记过；或它对应的设定（step["docs"]）都有内容。
+    对应"未分配"的站（角色骨架、金手指）：人物常建在别的派系里，所以取"任何派系里有人物"。
+    没有对应设定的站只认流程记录。"""
+    recorded = set(state.world_done(root, novel_id))
+    found = docs.list_docs(root, novel_id, categories)
+    written = {d["name"] for d in found if docs.has_content(d["text"])}
+    if any(d["kind"] == docs.FACTION and d["people"] for d in found):
+        written.add(docs.UNASSIGNED)
+    return {s["id"] for s in steps if s["id"] in recorded or (s["docs"] and set(s["docs"]) <= written)}
+
+
+def _overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
     """总览：按创作的先后顺序找第一件还没做的事；都做了就接着最近动过的卡。"""
-    done = set(state.world_done(root, novel_id))
+    done = world_steps_done(root, novel_id, steps, categories)
     left = [s for s in steps if s["id"] not in done]
     if left:
         return _overview_step(
@@ -127,15 +140,16 @@ def next_step(
     root: Path,
     novel_id: str,
     steps: list[dict],
+    categories: dict[str, str],
     *,
     event: str | None = None,
     volume: str | None = None,
 ) -> dict:
-    """steps 是指导文件里的 [{id, title}]；event 为 None 是总览，其余是刚发生的事：
+    """steps 是指导文件里的 [{id, title, docs}]，categories 是 {设定名: 类别}；event 为 None 是总览，其余是刚发生的事：
     world_done、outline_done。
     volume 是事件发生的那一卷；不给就取最后一卷（世界观补完时还没有"当前卷"）。"""
     if event is None:
-        return _overview(root, novel_id, steps)
+        return _overview(root, novel_id, steps, categories)
     volume = volume or plan.list_volumes(root, novel_id)[-1]["id"]
     if event == "world_done":
         primary = _goto("进入正文创作", _route(novel_id, "volume", volume))

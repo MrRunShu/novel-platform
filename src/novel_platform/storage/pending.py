@@ -7,7 +7,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import ids, lines, novels, resources
+from novel_platform.storage import ids, lines, novels, proposals, resources
 from novel_platform.storage.models import Line, LineRecord
 
 # 模块 -> 它管的表；模块要有 accept、reject 两个函数
@@ -35,4 +35,14 @@ def accept(root: Path, novel_id: str, obj_id: str, *, kind: str | None = None, l
 
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:
-    _owner(root, novel_id, obj_id).reject(root, novel_id, obj_id)
+    """拒绝。拒绝待确认的新线（或它上面的记录）时，先把线记进卡的 rejected_lines：拒绝后引用就清掉了，再也查不到是哪些卡。
+    只在这里记：写完后更新落库失败时回滚新线走的是 lines.reject，那不是作者的拒绝。"""
+    owner = _owner(root, novel_id, obj_id)
+    if owner is lines:
+        with novels.session(root, novel_id) as s:
+            row = s.get(Line, obj_id) or s.get(LineRecord, obj_id)
+            if isinstance(row, Line) and row.state == proposals.PENDING:
+                proposals.remember_rejected_line(s, row)
+            elif isinstance(row, LineRecord) and row.state == proposals.PENDING:
+                proposals.remember_rejected_record(s, row)
+    owner.reject(root, novel_id, obj_id)

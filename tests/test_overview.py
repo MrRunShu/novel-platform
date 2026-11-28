@@ -10,8 +10,8 @@ from novel_platform.storage import changes, docs, novels, plan, refs, state
 from novel_platform.storage.models import Card
 
 STEPS = [
-    {"id": "s1", "title": "故事核", "intro": "这本书讲什么"},
-    {"id": "s2", "title": "角色", "intro": "主角和对手是谁"},
+    {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"]},
+    {"id": "s2", "title": "角色", "intro": "主角和对手是谁", "docs": ["主角卡"]},
 ]
 
 
@@ -230,8 +230,8 @@ def test_world_block_marks_done_steps_and_doc_content(tmp_path):
     changes.apply_write(tmp_path, nid, doc_ref(svc, nid), "有内容的设定正文", "user", svc.categories)
     block = overview.world_block(tmp_path, nid, STEPS, svc.categories)
     assert block["steps"] == [
-        {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False},
-        {"id": "s2", "title": "角色", "intro": "主角和对手是谁", "done": True},
+        {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": True},  # 总纲有内容
+        {"id": "s2", "title": "角色", "intro": "主角和对手是谁", "done": True},  # 流程记过
     ]
     ids = {d["name"]: d["id"] for d in docs.list_docs(tmp_path, nid, svc.categories)}
     assert block["docs"] == [
@@ -291,7 +291,7 @@ def test_world_block_empty_only_for_a_book_with_no_settings_and_no_finished_step
 
 
 def test_shelf_item_progress_counts_only_known_steps(tmp_path):
-    _, nid = book(tmp_path)
+    svc, nid = book(tmp_path)
     vol = plan.first_volume(tmp_path, nid)
     state.mark_world_done(tmp_path, nid, "s1")
     state.mark_world_done(tmp_path, nid, "old-step")  # 指导文件里已经没有的站不算
@@ -299,16 +299,27 @@ def test_shelf_item_progress_counts_only_known_steps(tmp_path):
     plan.add_card_chapter(tmp_path, nid, cid, "一", "正文", volume=vol)
     plan.create_volume(tmp_path, nid)
     entry = novels.list_all(tmp_path)[0]
-    item = overview.shelf_item(tmp_path, entry, STEPS)
+    item = overview.shelf_item(tmp_path, entry, STEPS, svc.categories)
     assert {k: item[k] for k in entry} == entry
     assert item["progress"] == {"world_done": 1, "world_total": 2, "volumes": 2, "cards": 1, "chapters": 1}
     assert item["last_position"] is None
     state.set_last_position(tmp_path, nid, "#/n/x", "标签")
-    assert overview.shelf_item(tmp_path, entry, STEPS)["last_position"]["label"] == "标签"
+    assert overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["last_position"]["label"] == "标签"
+
+
+def test_shelf_and_world_block_count_hand_written_settings_as_done(tmp_path):
+    svc, nid = book(tmp_path)
+    entry = novels.list_all(tmp_path)[0]
+    assert overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["progress"]["world_done"] == 0
+    changes.apply_write(tmp_path, nid, doc_ref(svc, nid), "题材：西幻", "user", svc.categories)  # 总纲，没走流程
+    assert overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["progress"]["world_done"] == 1
+    steps = overview.world_block(tmp_path, nid, STEPS, svc.categories)["steps"]
+    assert [s["done"] for s in steps] == [True, False]
+    assert all(set(s) == {"id", "title", "intro", "done"} for s in steps)  # 接口字段不变，不带 docs
 
 
 def test_shelf_item_has_chapters_per_volume_in_order_and_last_opened(tmp_path):
-    _, nid = book(tmp_path)
+    svc, nid = book(tmp_path)
     vol = plan.first_volume(tmp_path, nid)
     cid = card(tmp_path, nid)
     plan.add_card_chapter(tmp_path, nid, cid, "一", "正文", volume=vol)
@@ -316,22 +327,24 @@ def test_shelf_item_has_chapters_per_volume_in_order_and_last_opened(tmp_path):
     plan.write_chapter_partial(tmp_path, nid, cid, "三", "半截", volume=vol)  # 半成品不算章
     plan.create_volume(tmp_path, nid)
     entry = novels.list_all(tmp_path)[0]
-    item = overview.shelf_item(tmp_path, entry, STEPS)
+    item = overview.shelf_item(tmp_path, entry, STEPS, svc.categories)
     assert item["volume_chapters"] == [2, 0] and item["progress"]["volumes"] == 2
     assert item["last_opened"] is None
     state.mark_opened(tmp_path, nid)
-    assert overview.shelf_item(tmp_path, entry, STEPS)["last_opened"] == state.get_last_opened(tmp_path, nid)
+    assert overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["last_opened"] == state.get_last_opened(
+        tmp_path, nid
+    )
 
 
 def test_shelf_item_counts_even_when_a_chapter_file_cannot_be_decoded(tmp_path):
-    _, nid = book(tmp_path)
+    svc, nid = book(tmp_path)
     vol = plan.first_volume(tmp_path, nid)
     cid = card(tmp_path, nid)
     chapter_id = plan.add_card_chapter(tmp_path, nid, cid, "一", "正文", volume=vol)["id"]
     path = tmp_path / nid / "chapters" / f"{chapter_id}.md"
     path.write_bytes("坏".encode("gbk"))  # 不是 UTF-8
     entry = novels.list_all(tmp_path)[0]
-    progress = overview.shelf_item(tmp_path, entry, STEPS)["progress"]
+    progress = overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["progress"]
     assert progress["cards"] == 1 and progress["chapters"] == 1  # 数章不读正文
     assert progress["volumes"] == 1 and progress["world_total"] == 2
 
@@ -345,7 +358,7 @@ def test_overview_collects_everything_and_limits_changes(tmp_path):
     out = overview.overview(tmp_path, nid, STEPS, svc.categories, date.today())
     assert out["title"] == "书" and out["created_at"] == novels.get_meta(tmp_path, nid)["created_at"]
     assert out["next"]["primary"]["action"] == "goto"
-    assert out["world"]["steps"][0] == {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False}
+    assert out["world"]["steps"][0] == {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": True}
     assert out["volumes"][0]["id"] == vol
     assert len(out["changes"]) == overview.RECENT_CHANGES and out["changes"][0]["who"] == "ai"
     assert out["usage"] == {"today": 10, "total": 10, "by_block": {"卷纲": 10}}

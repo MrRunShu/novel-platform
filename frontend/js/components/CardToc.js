@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue";
-import LineBars from "./LineBars.js";
-import LineRail from "./LineRail.js";
+import LineBars from "./lines/LineBars.js";
+import LineRail from "./lines/LineRail.js";
 import PageToc from "./PageToc.js";
 import { cardRoute, volumePath } from "../nodes.js";
 import { chapterHeading } from "../chapterInfo.js";

@@ -11,7 +11,7 @@ from novel_platform.storage import cardplan, changes, docs, novels, plan, refs, 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service, parse_scope
-from novel_platform.write_chapter import write_chapter
+from novel_platform.writing.write_chapter import write_chapter
 
 DONE = '{"done": true, "card": null, "suggestions": []}'
 DOC_S1 = "【总纲】\n总纲全文"

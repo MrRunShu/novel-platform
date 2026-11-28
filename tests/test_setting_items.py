@@ -6,7 +6,8 @@ import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
 from test_service_flow import ANSWER_CARD, CARD, DONE, vol_scope
 
-from novel_platform import bundle, plan_card
+from novel_platform.writing import bundle
+from novel_platform.planning import plan_card
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_card_plan
 from novel_platform.service import Service

@@ -5,13 +5,14 @@ import ConfirmDialog from "../components/ConfirmDialog.js";
 import CrumbBar from "../components/CrumbBar.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import Icon from "../components/Icon.js";
-import LineDetail from "../components/LineDetail.js";
-import LineTrack from "../components/LineTrack.js";
+import LineDetail from "../components/lines/LineDetail.js";
+import LineTrack from "../components/lines/LineTrack.js";
 import PageFrame from "../components/PageFrame.js";
 import PendingActions from "../components/PendingActions.js";
+import LineRole from "../components/lines/LineRole.js";
 import { api, errorText } from "../api.js";
 import { LINES } from "../labels.js";
-import { lineVars } from "../lineColors.js";
+import { lineVars } from "../lines/lineColors.js";
 import { latestOnly } from "../latest.js";
 import { linesPath, overviewRoute } from "../nodes.js";
 import { novels } from "../stores/novel.js";
@@ -24,7 +25,7 @@ let introPlayed = false;
 // 线库页：全书的线。列表（没完的／已收的折起）、搜索、双击一行就地展开；待确认的新线候选在列表里，待确认的记录在展开的线里。
 // 展开的是哪条线记在地址的 ?open= 上，所以"同时属于 X ›"这种跳转、浏览器的后退都是正常的换地址。
 export default {
-  components: { ChatPanel, ConfirmDialog, CrumbBar, ErrorNotice, Icon, LineDetail, LineTrack, PageFrame, PendingActions },
+  components: { ChatPanel, ConfirmDialog, CrumbBar, ErrorNotice, Icon, LineDetail, LineTrack, PageFrame, PendingActions, LineRole },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -152,7 +153,7 @@ export default {
             <div v-for="c in candidates" :key="c.id" class="lcand">
               <span class="lcand__main">
                 <span class="lcand__head"><span class="lcand__name">{{ c.name }}</span><span class="lcand__badge">{{ LINES.candidate }}</span></span>
-                <span class="lcand__role">{{ c.role }}</span>
+                <LineRole class="lcand__role" :novel-id="id" :line-id="c.id" :value="c.role" @saved="load" />
                 <span class="lcand__ai">{{ LINES.aiProposed }}</span>
               </span>
               <PendingActions :novel-id="id" :obj-id="c.id" @done="load" />

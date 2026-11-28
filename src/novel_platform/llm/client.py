@@ -12,6 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.storage import novels
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
+from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_tag
 
 _log = logging.getLogger(__name__)
@@ -176,8 +177,10 @@ def call_failed(exc: Exception) -> LLMError:
 _EMPTY_REPLY = "模型返回了空内容"
 
 
-def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> str:
-    """调用一次模型，返回回复文本。tags 交给回调（用量统计按它归块）；调用失败和空回复都包成 LLMError。"""
+def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> str:
+    """调用一次模型，返回回复文本。tags 交给回调（用量统计按它归块）；调用失败和空回复都包成 LLMError。
+    role 只给测试补充输入用，用来找该角色的补充文字（见 test_input.py）。"""
+    messages = test_input.apply(role, messages)
     try:
         reply = model.invoke(messages, config=_config(tags)).text
     except Exception as exc:
@@ -187,8 +190,9 @@ def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> str
     return reply
 
 
-def stream_text(model: BaseChatModel, messages: list, *, tags: list[str]) -> Iterator[str]:
+def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> Iterator[str]:
     """流式调用一次模型，逐块给出文本。出错和一块文本都没有的空回复，规则和 invoke_text 相同。"""
+    messages = test_input.apply(role, messages)
     got_text = False
     try:
         # closing：消费方半路放弃时立刻断开和模型的连接，不等垃圾回收
@@ -212,15 +216,20 @@ def ask(
     *,
     block: str = "",
     system: str | None = None,
+    on_retry: Callable[[int], None] | None = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
-    block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。"""
+    block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
+    on_retry(n) 在每次重问前调用（n 从 1 起），给要向作者显示进度的调用方用。"""
     system = load_prompt(role) if system is None else system
     message = user
     for attempt in range(format_retries + 1):
         reply = invoke_text(
-            model, [SystemMessage(system), HumanMessage(message)], tags=[block_tag(block)] if block else []
+            model,
+            [SystemMessage(system), HumanMessage(message)],
+            tags=[block_tag(block)] if block else [],
+            role=role,
         )
         try:
             return parse(reply)
@@ -229,4 +238,6 @@ def ask(
             if attempt == format_retries:
                 raise
             _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
+            if on_retry:
+                on_retry(attempt + 1)
             message = f"{user}\n\n上次输出不合格：{exc}\n请改正后重新输出，格式不变。"

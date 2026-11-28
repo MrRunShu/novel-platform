@@ -5,7 +5,7 @@ import ErrorNotice from "../components/ErrorNotice.js";
 import NextStepBanner from "../components/NextStepBanner.js";
 import WorldCard from "../components/WorldCard.js";
 import VolumeShelf from "../components/VolumeShelf.js";
-import LinesCard from "../components/LinesCard.js";
+import LinesCard from "../components/lines/LinesCard.js";
 import UsageCard from "../components/UsageCard.js";
 import SoonCard from "../components/SoonCard.js";
 import { api, errorText } from "../api.js";

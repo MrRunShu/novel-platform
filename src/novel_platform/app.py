@@ -4,6 +4,7 @@
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +22,7 @@ from novel_platform.api.stream import router_chat, router_stream
 from novel_platform.config import load_settings
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.test_input import DryRun
 from novel_platform.service import Service
 
 # ---- 应用工厂 ----
@@ -74,6 +76,15 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
         return JSONResponse(
             {"error": (known or type(exc)).__name__, "detail": str(exc)}, status_code=_STATUS.get(known, 500)
         )
+
+    if os.environ.get("NOVEL_TEST_INPUTS") == "1":  # 测试用补充输入：没开时路由根本不存在
+        from novel_platform.api import test_input as api_test_input
+
+        app.include_router(api_test_input.router)
+
+        @app.exception_handler(DryRun)
+        async def _dry_run(_: Request, exc: DryRun):
+            return JSONResponse({"dry_run": True, "system": exc.system, "user": exc.user})
 
     if _FRONTEND_DIR.is_dir():
         # 必须最后挂载："/" 会匹配所有路径，先挂的话会盖住 /api

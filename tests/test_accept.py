@@ -8,13 +8,13 @@ import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply
 from fastapi.testclient import TestClient
 
-import novel_platform.write_chapter as write_module
+import novel_platform.writing.write_chapter as write_module
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, novels, plan
 from novel_platform.storage.models import Card
-from novel_platform.write_chapter import write_chapter
+from novel_platform.writing.write_chapter import write_chapter
 
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 

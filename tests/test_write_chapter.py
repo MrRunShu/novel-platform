@@ -15,11 +15,11 @@ from fastapi.testclient import TestClient
 from novel_platform.llm import client as llm
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, LLMError, NotFound
-from novel_platform import bundle as bundle_mod
+from novel_platform.writing import bundle as bundle_mod
 from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, changes, docs, plan, refs, state
-from novel_platform.write_chapter import ChapterWriters, write_chapter
+from novel_platform.writing.write_chapter import ChapterWriters, write_chapter
 
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
@@ -1319,14 +1319,34 @@ def test_old_chapter_without_a_plan_falls_back_to_the_card_outline(tmp_path):
 
 
 def test_continue_keeps_the_first_snapshot(tmp_path):
-    svc, fake, nid, ids = _rich(tmp_path, LONG_TEXT, "接着写。", "概述")
+    svc, _fake, nid, ids = _rich(tmp_path, LONG_TEXT, "接着写。", "概述")
     _stop_after(svc, nid, 6, idea="第一次的要求")
     _released(svc, nid)
     first = _bundle(svc, nid, ids[0])
     assert first is not None and "第一次的要求" in str(first)
+    _run(svc, nid, mode="continue", chapter_id=ids[0])
+    assert _bundle(svc, nid, ids[0]) == first  # 没给新要求：续写沿用原快照
+
+
+def test_continue_with_a_new_idea_replaces_only_the_idea_in_the_snapshot(tmp_path):
+    svc, fake, nid, ids = _rich(tmp_path, LONG_TEXT, "接着写。", "概述")
+    _stop_after(svc, nid, 6, idea="第一次的要求")
+    _released(svc, nid)
+    first = _bundle(svc, nid, ids[0])
     _run(svc, nid, mode="continue", chapter_id=ids[0], idea="续写时的新要求")
-    assert _bundle(svc, nid, ids[0]) == first  # 续写沿用原快照
-    assert "续写时的新要求" in fake.calls[1][1]  # 模型收到的是这次现拼的
+    after = _bundle(svc, nid, ids[0])
+    assert "续写时的新要求" in fake.calls[1][1] and "第一次的要求" not in fake.calls[1][1]
+    assert "续写时的新要求" in str(after) and "第一次的要求" not in str(after)
+    assert [s for s in after["sections"] if s["key"] != "idea"] == [s for s in first["sections"] if s["key"] != "idea"]
+    assert after["withheld"] == first["withheld"]
+
+
+def test_rewrite_with_an_idea_puts_it_in_the_input(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "概述", planned=2)
+    _run(svc, nid)
+    _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid), idea="这次要更紧张")
+    written = [c[1] for c in fake.calls if "## 本次要生成" in c[1]]
+    assert "作者的要求" not in written[0] and "## 作者的要求" + chr(10) + "这次要更紧张" in written[1]
 
 
 def test_discarding_a_rewrite_brings_back_text_summary_check_and_snapshot(tmp_path):

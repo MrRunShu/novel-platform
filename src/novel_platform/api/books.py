@@ -9,10 +9,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from novel_platform import bundle, overview, templates
-from novel_platform.annotate import TARGET_KINDS
+from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     abilities,
     ability_proposal,
@@ -26,6 +26,7 @@ from novel_platform.storage import (
     refs,
     state,
 )
+from novel_platform.writing import bundle
 
 router = APIRouter(prefix="/api")
 
@@ -87,6 +88,7 @@ class ChapterPlanIn(BaseModel):
     end_state: str | None = None
     needs: list[str] | None = None  # 设定、派系、人物的 ref
     withheld: list[dict] | None = None
+    lines: list[dict] | None = None  # 涉及的线 [{line_id, kind, note}]；所属单元 unit_id 不开放
     summary: str | None = None
 
 
@@ -172,7 +174,7 @@ UserEdit = [Depends(_user_edit, scope="function")]
 
 @router.get("/novels")
 def list_novels(svc: Svc):
-    return [overview.shelf_item(svc.root, entry, svc.steps) for entry in novels.list_all(svc.root)]
+    return [overview.shelf_item(svc.root, entry, svc.steps, svc.categories) for entry in novels.list_all(svc.root)]
 
 
 @router.post("/novels")
@@ -358,7 +360,7 @@ def list_suggestions(novel_id: str, volume: str, svc: Svc):
 
 @router.get(_CARDS + "/{card_id}/proposals")
 def card_proposals(novel_id: str, volume: str, card_id: str, svc: Svc):
-    """这张卡名下模型提的、等作者确认的线记录、资源变化、新线候选各几条。聊天里那一句"等你确认"从它现算。"""
+    """这张卡名下模型提的、等作者确认的线记录、资源变化、新线候选各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""
     return cardplan.pending_proposals(svc.root, novel_id, card_id, volume=volume)
 
 
@@ -382,6 +384,7 @@ def get_card(novel_id: str, volume: str, card_id: str, svc: Svc):
         "body_shown": plan.without_section(card["body"], plan.WHY_SECTION),  # 展开页正文：why 有独立小块，不重复
         "authors": changes.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
         "target_words": (svc.chapter_task or {}).get("target_words"),
+        "pending_lines": cardplan.pending_lines(svc.root, novel_id, card_id, volume=volume),
     }
 
 
@@ -445,14 +448,19 @@ def mark_seen(novel_id: str, volume: str, card_id: str, svc: Svc, focus: bool = 
 
 
 def _chapter_item(svc, novel_id: str, c: dict) -> dict:
-    """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]；待写章没有正文，也就没有作者标记。"""
+    """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]、lines 解析成线名等（已删的线不列）；待写章没有正文，也就没有作者标记。"""
     authors = []
     if c["status"] != plan.PLANNED:
         # 作者标记是按 ref 的整段文本（含标题行）算的，这里用同一个文本才对得上
         authors = changes.paragraph_authors(
             svc.root, novel_id, refs.chapter_ref(c["id"]), plan.chapter_text(c["title"], c["body"])
         )
-    return {**c, "needs": cardplan.expand_needs(svc.root, novel_id, c["needs"]), "authors": authors}
+    return {
+        **c,
+        "needs": cardplan.expand_needs(svc.root, novel_id, c["needs"]),
+        "lines": lines.resolve_uses(svc.root, novel_id, c["lines"]),
+        "authors": authors,
+    }
 
 
 def _structure_writable(novel_id: str, volume: str, card_id: str, svc: Svc) -> None:
@@ -487,6 +495,12 @@ def get_plan(novel_id: str, volume: str, card_id: str, svc: Svc):
 def generate_plan(novel_id: str, volume: str, card_id: str, svc: Svc, body: PlanGenerateIn | None = None):
     """让 AI 给这张卡规划（重新规划）章表，可带作者的意见；有写好或写到一半的章、或正在写章就 400。返回 {chapters, summary}。"""
     return svc.plan_card_chapters(novel_id, volume, card_id, opinion=body.opinion if body else "")
+
+
+@router.get(_CARDS + "/{card_id}/plan/status")
+def get_plan_status(novel_id: str, card_id: str, svc: Svc):
+    """这张卡的规划被校验打回、正在重问第几次（前端等待提示轮询）；没有进行中的重问是 {retry: 0}。"""
+    return {"retry": svc.plan_retry(novel_id, card_id)}
 
 
 @router.post(_CARDS + "/{card_id}/directions", dependencies=Writable)
@@ -545,6 +559,19 @@ def add_chapter(novel_id: str, volume: str, card_id: str, body: PlannedChapterIn
 def put_chapter_plan(novel_id: str, volume: str, card_id: str, chapter_id: str, body: ChapterPlanIn, svc: Svc):
     plan.update_chapter(svc.root, novel_id, card_id, chapter_id, body.model_dump(exclude_unset=True), volume=volume)
     return {"ok": True}
+
+
+@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/proposals")
+def chapter_proposals(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
+    """这一章写完后模型提的、等作者确认的东西（线记录、新线候选、资源变化），章页下方的"待确认"条用。"""
+    return cardplan.chapter_pending_items(svc.root, novel_id, card_id, chapter_id, volume=volume)
+
+
+@router.post(_CARDS + "/{card_id}/chapters/{chapter_id}/update/retry")
+def retry_chapter_update(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
+    """写完后更新失败的章再试一次（作者点了才做，不自动重试）。返回 {proposed: {records, resources, lines}, error}；
+    这一章没有失败的更新、卡正在写章、这一章正在更新都是 400。"""
+    return svc.retry_chapter_update(novel_id, volume, card_id, chapter_id)
 
 
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/bundle")

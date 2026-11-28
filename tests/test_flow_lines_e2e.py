@@ -15,7 +15,7 @@ from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
 from novel_platform.storage import db, lines, plan, resources, units
 from novel_platform.storage.models import Card, Chapter, Faction, Line, Person
-from novel_platform.write_chapter import write_chapter
+from novel_platform.writing.write_chapter import write_chapter
 
 NOTES, DEBT, RED, LINK = "盗安提哥努斯笔记", "欠信使小姐的债", "红祭司", "莎伦的联络"
 NOTES_ROLE = "获得晋升信息"
