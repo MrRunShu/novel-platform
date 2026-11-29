@@ -32,6 +32,7 @@ log = logging.getLogger(__name__)
 POSITIONS = ("开头", "卷中部", "卷末尾")  # 卡的建议位置，库里的字段叫 slot；对外字典里仍叫 position
 STATUSES = ("施工中", "已完成")  # 默认是第一个
 SOURCES = ("self", "ai")  # 卡或章是作者自己写的、还是 AI 起草的；默认第一个
+AUTHOR_SOURCE = SOURCES[0]  # 重新规划时，来源是它的章是作者亲手加的，必须沿用
 # 卡上的建议卡状态（库字段 pending）。AI 规划完的结果要摆给作者看一眼再算数，所以一张卡可以"待采纳"；
 # 状态放在卡自己身上，列表、总览、聊天里的建议卡都从它现算，不靠聊天记录。
 # ""         普通卡（作者建的，或已采纳／开始写／亲手改过）
@@ -649,6 +650,22 @@ def set_card_console(root: Path, novel_id: str, card_id: str, fields: dict, *, v
             _put_idea(card, fields["idea"], True)
 
 
+_MIN_NAME_CHARS = 2  # 1 个字的名字（如"休"）在正文里太容易误中（"休息"）
+
+
+def add_people_named_in(root: Path, novel_id: str, card_id: str, text: str, *, volume: str) -> list[str]:
+    """把名字在 text 里出现过的人物并进这张卡的 people，返回这次新加的人物名字。只加不减；
+    不碰"作者改过"的标记，因为这是写章后的自动更新，不是作者亲手填的。同名的两个人物都算出场。"""
+    with novels.session(root, novel_id) as s:
+        card = card_row(s, card_id, volume)
+        have = set(card.people)
+        rows = s.execute(select(Person.id, Person.name).order_by(Person.faction_id, Person.position)).all()
+        found = [(pid, name) for pid, name in rows if len(name) >= _MIN_NAME_CHARS and name in text and pid not in have]
+        if found:
+            card.people = [*card.people, *(pid for pid, _ in found)]  # 重新赋值，JSON 列才会写回
+        return [name for _, name in found]
+
+
 def mark_entered(root: Path, novel_id: str, card_id: str, *, volume: str) -> None:
     """作者进过这张卡的页面。"""
     with novels.session(root, novel_id) as s:
@@ -1224,6 +1241,13 @@ def next_to_write(chapters: list[dict]) -> dict | None:
     """下一个要写的章：第一个还没写完（待写或写到一半）的章。chapters 要含待写章、按先后，每项有 status；
     写章入口和"有没有章可写"的提示共用这一处定义。"""
     return next((c for c in chapters if c["status"] != DONE), None)
+
+
+def chapter_sources(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict[str, str]:
+    """这张卡下各章的来源 {章 id: self / ai}。来源不在 read_card_chapters 的结果里（那份是接口的返回值，多一项会被前端当成新字段）。"""
+    with novels.session(root, novel_id) as s:
+        card_row(s, card_id, volume)
+        return dict(s.execute(select(Chapter.id, Chapter.source).where(Chapter.card_id == card_id)).all())
 
 
 def chapter_index(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:

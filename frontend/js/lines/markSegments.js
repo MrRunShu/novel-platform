@@ -1,4 +1,4 @@
-// 章页里"线的标记"的换算，都是纯函数：片段切分、句子切分、范围←→句子区间、字符位置换算，各只在这里。
+// 章页里"线的标记"的换算，都是纯函数：片段切分、字符位置换算、选中的字能不能标，各只在这里。
 // 位置口径：start / end 是章正文 body（不含标题行）原串里的下标，终点不含；段是 {text, offset}（paragraphsOf 给的）。
 
 // 后端的位置数的是字符（码点），JS 字符串下标数的是 UTF-16：正文里有表情、生僻字时两者会错开，
@@ -19,39 +19,6 @@ export function placeMarks(body, marks) {
   const placed = marks.filter((m) => m.status !== "stale" && m.start != null).map((m) => ({ ...m, start: toUnit(body, m.start), end: toUnit(body, m.end) }));
   const stale = new Set(marks.filter((m) => m.status === "stale").map((m) => m.record_id));
   return { placed, stale: stale.size };
-}
-
-// 句子：以 。！？… 及其后的 ”」』） 收尾，换行也断；只在一个段内拆。返回 [{text, from, to}]，from / to 是段内下标
-const STOPS = "。！？…";
-const CLOSERS = "”」』）";
-
-export function splitSentences(text) {
-  const out = [];
-  let from = 0;
-  let i = 0;
-  const cut = (to) => {
-    out.push({ text: text.slice(from, to), from, to });
-    from = i = to;
-  };
-  while (i < text.length) {
-    if (text[i] === "\n") {
-      while (text[i] === "\n") i++;
-      cut(i);
-    } else if (STOPS.includes(text[i])) {
-      while (STOPS.includes(text[i])) i++;
-      while (CLOSERS.includes(text[i])) i++;
-      cut(i);
-    } else i++;
-  }
-  if (from < text.length) cut(text.length);
-  return out;
-}
-
-// 哪一段装得下这条标记：恰好一段返回它的下标；跨了几段返回 -1
-export function paragraphOfMark(paragraphs, mark) {
-  const hit = [];
-  paragraphs.forEach((p, i) => mark.start < p.offset + p.text.length && mark.end > p.offset && hit.push(i));
-  return hit.length === 1 ? hit[0] : -1;
 }
 
 // 一段按所有标记的起止点切成片段：[{text, marks}]，marks 是盖着这一片的标记（按线序号排）；没被盖的片段 marks 为空。
@@ -77,25 +44,24 @@ export function markParagraph(paragraph, marks) {
   return { segments, tags };
 }
 
-// ---- 改范围：按句增减 ----
+// ---- 自己标：选中的字能不能标 ----
 
-// 标记在这一段里盖着第几句到第几句 [a, b]；标记没对齐句子边界时，碰到的句子都算进来
-export function sentenceRange(sentences, paragraph, mark) {
-  const from = mark.start - paragraph.offset;
-  const to = mark.end - paragraph.offset;
-  const a = sentences.findIndex((s) => s.to > from);
-  const b = sentences.findLastIndex((s) => s.from < to);
-  return [Math.max(a, 0), Math.max(b, 0)];
+export const MARK_MIN = 6; // 和后端一致：原文最长 2000（storage/lines.py RECORD_TEXT_MAX）；最短 6 字是产品规定，只在前端检查
+export const MARK_MAX = 2000;
+
+// 选中的字数（后端按码点数，所以也按码点数）；太短或太长返回 {code, n}，合适返回 null
+export function sizeProblem(text) {
+  const n = Array.from(text).length;
+  if (n < MARK_MIN) return { code: "short", n };
+  if (n > MARK_MAX) return { code: "long", n };
+  return null;
 }
 
-// 点第 i 句：范围外的并进来（中间空着的句子一起补上，所以范围永远连着）；点范围两端的退出；点中间的、点唯一一句不变
-export function toggleSentence([a, b], i) {
-  if (i < a) return [i, b];
-  if (i > b) return [a, i];
-  if (i === a && a < b) return [a + 1, b];
-  if (i === b && b > a) return [a, b - 1];
-  return [a, b];
+// 同一条线、同一种类、范围重合超过一半（占较短那个的比例）的已有标记；没有返回 undefined。marks 的位置和 span 同为 UTF-16
+export function duplicateOf({ start, end }, marks, lineId, kind) {
+  return marks.find((m) => {
+    if (m.line_id !== lineId || m.kind !== kind) return false;
+    const overlap = Math.min(end, m.end) - Math.max(start, m.start);
+    return overlap > 0 && overlap * 2 >= Math.min(end - start, m.end - m.start);
+  });
 }
-
-// 句子区间 → 正文里的位置
-export const rangeBounds = (paragraph, sentences, [a, b]) => ({ start: paragraph.offset + sentences[a].from, end: paragraph.offset + sentences[b].to });

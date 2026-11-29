@@ -1,4 +1,4 @@
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import LineBars from "./lines/LineBars.js";
 import LineRail from "./lines/LineRail.js";
 import PageToc from "./PageToc.js";
@@ -39,20 +39,42 @@ export default {
     const consolePath = computed(
       () => `/novels/${encodeURIComponent(props.novelId)}/volumes/${encodeURIComponent(props.vol)}/cards/${encodeURIComponent(props.card?.id ?? "")}/console`,
     );
-    return { lib, consolePath, cardTo, rows, back: computed(() => volumePath(props.novelId, props.vol)) };
+    // 章最多露出 6 行，再多的在这一栏里用滚轮：量前 6 行的实际高度（有的章名折成两行，高度不一样）当这一栏的最大高度
+    const MAX_ROWS = 6;
+    const list = ref(null);
+    const maxHeight = ref("");
+    async function fit() {
+      await nextTick();
+      const items = list.value?.children;
+      if (!items || items.length <= MAX_ROWS) return (maxHeight.value = "");
+      const first = items[0].offsetTop;
+      const last = items[MAX_ROWS - 1];
+      maxHeight.value = `${last.offsetTop + last.offsetHeight - first}px`;
+    }
+    // 正在看的章滚进可见范围（章很多时，当前章不能藏在滚动栏外面）
+    async function showCurrent() {
+      await nextTick();
+      list.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
+    }
+    onMounted(() => fit().then(showCurrent));
+    watch(() => [props.chapters.map((c) => c.title + c.hint).join("|"), lib.value], () => fit().then(showCurrent));
+    watch(() => [props.current, props.onCard], showCurrent);
+    return { lib, consolePath, cardTo, rows, list, maxHeight, scrolls: computed(() => rows.value.length > MAX_ROWS), back: computed(() => volumePath(props.novelId, props.vol)) };
   },
   template: `
     <LineRail v-if="lib && card" :novel-id="novelId" mode="card" :selected="attachedLines" :endpoint="consolePath" @close="lib = false" @saved="$emit('lines-saved')" />
     <PageToc v-else label="故事卡目录" icon="card" title="故事卡" :to="cardTo || back" active :back="back">
       <router-link v-if="card" class="toc__row toc__row--card toc__row--forest lit":to="cardTo" :aria-current="onCard ? 'page' : null" @click="$emit('open-card')">
-        <span class="toc__dot"></span><span>{{ card.title }}</span>
+        <span class="toc__dot"></span><span class="toc__label" :title="card.title">{{ card.title }}</span>
       </router-link>
       <span v-else class="toc__row toc__row--card toc__row--forest"aria-current="page"><span class="toc__dot"></span><span>新故事卡</span></span>
-      <router-link v-for="r in rows" :key="r.id ?? 'new'" class="toc__row toc__row--forest lit" :to="r.to" :aria-current="!onCard && r.id === current ? 'page' : null">
-        <span class="toc__dot" :class="{ 'toc__dot--live': r.hint === 'writing' || r.hint === 'prepare', 'toc__dot--empty': r.hint === 'planned' }"></span>
-        <span>{{ r.label }}</span>
-        <span v-if="r.hintText" class="toc__hint" :class="{ 'toc__hint--idle': r.hint === 'partial' || r.hint === 'planned' }">{{ r.hintText }}</span>
-      </router-link>
+      <div ref="list" class="toc__chapters" :class="{ 'toc__chapters--scroll': scrolls }" :style="maxHeight ? { maxHeight } : null">
+        <router-link v-for="r in rows" :key="r.id ?? 'new'" class="toc__row toc__row--forest lit" :to="r.to" :aria-current="!onCard && r.id === current ? 'page' : null">
+          <span class="toc__dot" :class="{ 'toc__dot--live': r.hint === 'writing' || r.hint === 'prepare', 'toc__dot--empty': r.hint === 'planned' }"></span>
+          <span class="toc__label" :title="r.label">{{ r.label }}</span>
+          <span v-if="r.hintText" class="toc__hint" :class="{ 'toc__hint--idle': r.hint === 'partial' || r.hint === 'planned' }">{{ r.hintText }}</span>
+        </router-link>
+      </div>
       <button v-if="card" type="button" class="toc__lib" @click="lib = true"><LineBars />线库</button>
     </PageToc>`,
 };

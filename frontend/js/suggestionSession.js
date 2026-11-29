@@ -31,6 +31,7 @@ const KINDS = {
       await api("POST", `${env.cardPath(item.card_id)}/accept`);
       env.mark(item, "accepted");
       env.handlers.changed();
+      env.handlers.accepted?.(item); // 可选：卡页用它在采纳后接着开写
       refreshSuggestions();
     },
     // 新建的卡被拒绝就藏起来了：正停在这张卡的页面就回整卷页，原因的说明条放在整卷页的聊天里。
@@ -176,6 +177,36 @@ export function useSuggestions(where, handlers) {
 
   const actions = suggestionActions(where, handlers, (item) => Math.max(0, everything.value.findIndex((i) => handledKey(where().novelId, i) === handledKey(where().novelId, item))));
   return { list, proposed, refresh, ...actions };
+}
+
+// 采纳、拒绝的那一刻，这张卡在聊天里变成一条普通的历史消息（kind: "suggest"，item 是当时的快照），留在那一刻的位置，之后的新消息都在它下面；
+// 待采纳的卡只画在消息流最末尾（见 ChatPanel）。撤销（拒绝后的"撤销"）让卡回到待采纳时，历史那一条标成 undone；这张卡再被采纳或拒绝时，旧的 undone 行去掉，只留最新一行。
+// 历史不存后端：刷新后这些行没有了。ready 为假（对话还在还原）时不放，还原完再按 chat.handled 补；
+// 用 sync 是为了这一行在采纳那一刻就进消息流，排在紧接着到来的消息前面。
+export function useSuggestionHistory(list, ready, messages, add) {
+  const idOf = (item) => `${kindOf(item)}:${keyOf(item)}`;
+  watch(
+    [ready, list],
+    () => {
+      if (!ready.value) return;
+      for (const item of list.value) {
+        if (item.kind === "directions") continue;
+        const sid = idOf(item);
+        const row = messages.value.find((m) => m.kind === "suggest" && m.sid === sid && !m.undone);
+        if (item.phase === "pending") {
+          if (row) row.undone = true;
+        } else if (!row) {
+          // 同一张卡先被拒绝（后来撤销、重新规划）再被采纳，聊天里只留最新一行：把这张卡之前"已撤销"的历史行去掉，免得两行标题一样看不出哪张是现在的
+          for (let i = messages.value.length - 1; i >= 0; i--) {
+            const m = messages.value[i];
+            if (m.kind === "suggest" && m.sid === sid && m.undone) messages.value.splice(i, 1);
+          }
+          add({ kind: "suggest", sid, item: { ...item }, undone: false });
+        }
+      }
+    },
+    { flush: "sync" },
+  );
 }
 
 // 页面上的方向块（空卷、空卡）用：只关心这一个对象的方向，和聊天里的方向卡是同一份数据、同一套动作

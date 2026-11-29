@@ -4,7 +4,7 @@ import pytest
 from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import db, docs, lines, novels, plan, resources
+from novel_platform.storage import abilities, db, docs, lines, novels, plan, resources
 from novel_platform.storage.models import Card, Faction, Person, PersonState, Resource, ResourceChange
 
 CA, CB = fake_id("carda"), fake_id("cardb")
@@ -16,6 +16,23 @@ def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
     plan.create_volume(tmp_path, novel_id)
     return novel_id
+
+
+@pytest.fixture
+def grades(tmp_path, nid):
+    """真实存一个力量体系：途径 -> 序列（序列 9 带 1～7 级的数字范围）。返回 {体系, 途径, 序列, 序列9} 的 id。"""
+    doc = {
+        "systems": [
+            {
+                "name": "非凡者",
+                "layers": [{"name": "途径"}, {"name": "序列"}],
+                "items": [{"name": "占卜家", "children": [{"name": "序列 9", "range": {"start": 1, "end": 7}}]}],
+            }
+        ]
+    }
+    system = abilities.put_abilities(tmp_path, nid, doc)["systems"][0]
+    way = system["items"][0]
+    return {"system": system["id"], "way": way["id"], "rank": way["children"][0]["id"]}
 
 
 @pytest.fixture
@@ -44,16 +61,17 @@ def _state(tmp_path, nid):
 # ---- 状态 ----
 
 
-def test_state_keeps_older_values_and_labels_the_chapter(tmp_path, nid, world):
+def test_state_keeps_older_values_and_labels_the_chapter(tmp_path, nid, world, grades):
+    grade = [grades["system"], grades["way"]]
     resources.set_state(tmp_path, nid, PER, "立场", "中立")
-    resources.set_state(tmp_path, nid, PER, "等级", "序列 9", ref=["体系", "序列", "9"])
+    resources.set_state(tmp_path, nid, PER, "等级", "序列 9", ref=grade)
     resources.set_state(tmp_path, nid, PER, "立场", "友方", chapter_id=world[CB][0])  # 全书第 3 章
     sheet = resources.read_person_sheet(tmp_path, nid, PER)
     assert [(s["item"], s["value"]) for s in sheet["states"]] == [("立场", "友方"), ("等级", "序列 9")]
     stance = sheet["states"][0]
     assert stance["label"] == "第 3 章" and stance["chapter_id"] == world[CB][0]
     assert [(h["value"], h["label"]) for h in stance["history"]] == [("中立", "")]
-    assert sheet["states"][1]["ref"] == ["体系", "序列", "9"] and sheet["states"][1]["history"] == []
+    assert sheet["states"][1]["ref"] == grade and sheet["states"][1]["history"] == []
     with db.session(tmp_path, nid) as s:
         assert sorted(r.seq for r in s.query(PersonState)) == [1, 2, 3]  # 同一人物内递增
 
@@ -77,10 +95,10 @@ def test_state_label_survives_the_chapter_and_inputs_are_checked(tmp_path, nid, 
 # ---- 资源与变化 ----
 
 
-def test_edit_resource_changes_only_given_fields_and_clears_grade_ref(tmp_path, nid, world):
+def test_edit_resource_changes_only_given_fields_and_clears_grade_ref(tmp_path, nid, world, grades):
     res = resources.add_resource(tmp_path, nid, PER, "股份", "一成")
     other = resources.add_resource(tmp_path, nid, PER, "怀表")
-    ref = ["sys", "item"]  # 失效引用也放行：界面显示"已失效"
+    ref = [grades["system"], grades["way"]]
     assert resources.edit_resource(tmp_path, nid, res["id"], {"grade_ref": ref})["grade_ref"] == ref
     got = resources.edit_resource(tmp_path, nid, res["id"], {"note": "两成"})
     assert (got["name"], got["note"], got["grade_ref"]) == ("股份", "两成", ref)  # 没给的不动
@@ -92,6 +110,55 @@ def test_edit_resource_changes_only_given_fields_and_clears_grade_ref(tmp_path, 
         resources.edit_resource(tmp_path, nid, res["id"], {"grade_ref": "路径"})  # 和状态的引用同一套校验
     with pytest.raises(NotFound):
         resources.edit_resource(tmp_path, nid, fake_id("zz"), {"note": "x"})
+
+
+def test_state_ref_is_checked_against_the_books_abilities(tmp_path, nid, world, grades):
+    system, way, rank = grades["system"], grades["way"], grades["rank"]
+    ok = [
+        [system],
+        [system, way],
+        [system, way, rank],
+        [system, way, rank, 1],
+        [system, way, rank, 4.5],
+        [system, way, rank, 7],
+    ]
+    for ref in ok:
+        assert resources.set_state(tmp_path, nid, PER, "等级", "x", ref=ref)["ref"] == ref
+    bad = {  # 键只是给人看的原因
+        "不是列表": {"a": 1},
+        "空引用": [],
+        "体系不存在": [fake_id("nosys"), way],
+        "条目不存在": [system, fake_id("noitm")],
+        "路径顺序反了": [system, rank, way],
+        "超出上限": [system, way, rank, 120],
+        "负数": [system, way, rank, -5],
+        "零": [system, way, rank, 0],
+        "bool": [system, way, rank, True],
+        "NaN": [system, way, rank, float("nan")],
+        "无穷": [system, way, rank, float("inf")],
+        "数字跟在没有范围的条目后": [system, way, 3],
+        "体系后直接放数字": [system, 3],
+        "数字后还有别的": [system, way, rank, 3, way],
+        "混进别的类型": [system, way, None],
+    }
+    for ref in bad.values():
+        with pytest.raises(InvalidInput):
+            resources.set_state(tmp_path, nid, PER, "等级", "x", ref=ref)
+    [state] = resources.read_person_sheet(tmp_path, nid, PER)["states"]
+    assert len(state["history"]) == len(ok) - 1  # 被拒的一条也没存
+    with pytest.raises(InvalidInput, match="等级 120 不在 1～7 级的范围内"):
+        resources.set_state(tmp_path, nid, PER, "等级", "x", ref=[system, way, rank, 120])
+    with pytest.raises(InvalidInput, match="引用的体系已经不存在"):
+        resources.set_state(tmp_path, nid, PER, "等级", "x", ref=[fake_id("nosys")])
+    with pytest.raises(InvalidInput):  # 资源的等级引用走同一套校验
+        resources.add_resource(tmp_path, nid, PER, "怀表", grade_ref=[system, way, rank, 120])
+
+
+def test_old_refs_that_no_longer_resolve_can_still_be_read(tmp_path, nid, world, grades):
+    saved = resources.set_state(tmp_path, nid, PER, "等级", "x", ref=[grades["system"], grades["way"]])
+    abilities.put_abilities(tmp_path, nid, {"systems": []})  # 体系被删，引用成了孤儿
+    [state] = resources.read_person_sheet(tmp_path, nid, PER)["states"]
+    assert state["ref"] == saved["ref"]
 
 
 def test_resource_names_are_unique_per_person_and_default_results_follow_the_kind(tmp_path, nid, world):
@@ -176,7 +243,7 @@ def test_accepting_a_proposed_held_resource_brings_its_pending_change_along(tmp_
 # ---- 人物页、清引用 ----
 
 
-def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path, nid, vol, world):
+def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path, nid, vol, world, grades):
     line = lines.create_line(tmp_path, nid, "线甲", "作用")
     plan.update_chapter(
         tmp_path,
@@ -186,12 +253,12 @@ def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path,
         {"needs": ["person:" + PER], "lines": [{"line_id": line["id"], "kind": "伏笔", "note": ""}]},
         volume=vol,
     )
-    res = resources.add_resource(tmp_path, nid, PER, "股份", grade_ref=["封印物", "1"])
+    res = resources.add_resource(tmp_path, nid, PER, "股份", grade_ref=[grades["system"], grades["way"]])
     resources.add_change(tmp_path, nid, res["id"], "获得", chapter_id=world[CA][0], note="继承")
     resources.set_state(tmp_path, nid, PER, "身份", "富翁")
     sheet = resources.read_person_sheet(tmp_path, nid, PER)
     assert [(x["id"], x["open"]) for x in sheet["lines"]] == [(line["id"], True)]
-    assert sheet["resources"][0]["grade_ref"] == ["封印物", "1"]
+    assert sheet["resources"][0]["grade_ref"] == [grades["system"], grades["way"]]
     assert sheet["resources"][0]["changes"][0]["label"] == "第 1 章"
     with db.session(tmp_path, nid) as s:
         s.delete(s.get(Person, PER))

@@ -1,6 +1,6 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { autoGrow } from "../autogrow.js";
-import { ANNOTATION } from "../annotations.js";
+import { ANNOTATION, draftsOf, hasIdeaDraft, isBodyNote } from "../annotations.js";
 import { LABELS } from "../labels.js";
 import { addNote, chat, chooseModel, loadModel, notesOf, removeNote, setQuote } from "../stores/chat.js";
 import Icon from "./Icon.js";
@@ -39,7 +39,7 @@ export default {
 
     const canSend = computed(() => (props.allowEmpty || !!text.value.trim()) && !props.busy && !props.locked);
     const placeholder = computed(() => {
-      if (props.waiting) return "AI 正在写，请稍候…";
+      if (props.waiting) return LABELS.composerBusy;
       if (props.locked) return "先回答上面的卡，跳过也行";
       if (props.allowEmpty) return "说一句想法；没有就直接发送";
       if (chat.quote) return "想怎么改这一段？直接说";
@@ -50,9 +50,10 @@ export default {
     );
 
     const nearLimit = computed(() => text.value.length >= COUNT_FROM);
-    const notes = computed(() => notesOf(props.scope));
-    // 有批注条时"交给 AI"发金光：点它就是让 AI 按批注去改
-    const flash = computed(() => notes.value.some((n) => n.kind === ANNOTATION));
+    // 已经发给 AI、在等结果的批注（sending）聊天里已有那条消息，不再显示在输入框上方，也不随下一条消息发出
+    const notes = computed(() => notesOf(props.scope).filter((n) => !n.sending));
+    // 有批注条、保存过的批注草稿或没发的想法时"交给 AI"发金光：点它就是让 AI 按批注去改
+    const flash = computed(() => notes.value.some((n) => n.kind === ANNOTATION) || draftsOf(props.scope).length > 0 || hasIdeaDraft(props.scope));
 
     function submit() {
       if (!canSend.value) return;
@@ -60,7 +61,8 @@ export default {
         text: text.value.trim(),
         quote: chat.quote,
         modifier: modifierOn.value ? props.modifier : null,
-        notes: [...notes.value],
+        // 聊天不会重写章：正文批注不随消息发出也不清，留在批注条里等"发送给 AI"
+        notes: notes.value.filter((n) => !isBodyNote(n)),
       };
       const restore = () => {
         if (!text.value) text.value = payload.text; // 这期间已经写了新的，就不覆盖

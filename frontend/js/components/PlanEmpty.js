@@ -1,8 +1,7 @@
-import { nextTick, onBeforeUnmount, ref } from "vue";
-import { api, errorText } from "../api.js";
+import { nextTick, ref } from "vue";
+import { errorText } from "../api.js";
 import { PLAN_AI } from "../labels.js";
-import { watchPlanRetry } from "../planProgress.js";
-import { refreshSuggestions } from "../stores/chat.js";
+import { generatePlan } from "../planProgress.js";
 import ErrorNotice from "./ErrorNotice.js";
 import Icon from "./Icon.js";
 
@@ -26,27 +25,17 @@ export default {
     const input = ref(null);
     const open = ref(!props.replan); // 重新规划平时收成一行，免得占章列表的地方
     const retry = ref(0); // 规划被校验打回、正在重问第几次
-    let stopWatch = null;
-    const stop = () => {
-      stopWatch?.();
-      stopWatch = null;
-      retry.value = 0;
-    };
-    onBeforeUnmount(stop);
     async function plan() {
       busy.value = true;
       error.value = "";
-      stopWatch = watchPlanRetry(props.base, (n) => (retry.value = n));
       try {
-        await api("POST", `${props.base}/plan/generate`, { opinion: opinion.value.trim() });
+        await generatePlan(props.base, opinion.value.trim(), (n) => (retry.value = n));
         opinion.value = "";
         open.value = !props.replan;
         emit("done");
-        refreshSuggestions(); // 聊天里的建议卡跟着出现
       } catch (e) {
         error.value = errorText(e);
       } finally {
-        stop();
         busy.value = false;
       }
     }

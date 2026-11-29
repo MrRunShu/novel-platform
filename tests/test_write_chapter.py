@@ -196,11 +196,13 @@ def test_title_line_split_across_chunks(tmp_path):
 
 
 def test_output_without_title_line_is_all_body(tmp_path):
-    svc, _, nid = _setup_fake(tmp_path, "模型没写标题，直接是正文。", "概述", planned=2)
+    svc, _, nid = _setup_fake(tmp_path, "模型没写标题，直接是正文。", "补的章名", "概述", planned=2)
     events = _run(svc, nid)
     assert "title" not in _names(events)
     assert _text(events) == "模型没写标题，直接是正文。"
-    assert _chapters(svc, nid)[0]["title"] == "" and _chapters(svc, nid)[0]["body"] == "模型没写标题，直接是正文。"
+    assert (
+        _chapters(svc, nid)[0]["title"] == "补的章名" and _chapters(svc, nid)[0]["body"] == "模型没写标题，直接是正文。"
+    )
 
 
 def test_output_with_only_a_title_still_finishes(tmp_path):
@@ -631,6 +633,73 @@ def test_summary_failure_does_not_break_done(tmp_path, caplog):
     assert "概述" in caplog.text
 
 
+# ---- 模型把章名写成空的 ----
+
+EMPTY_TITLE = "# \n\n" + "夜里下了雪。" * 150
+
+
+def test_empty_title_is_filled_by_one_more_model_call(tmp_path):
+    svc, nid = _setup(tmp_path, UsageChat(responses=[EMPTY_TITLE, "《雪夜来客》。", "概述", UPDATE]), planned=1)
+    events = _run(svc, nid)
+    done = events[-1]["data"]
+    assert done["title"] == "雪夜来客"
+    chapter = _chapters(svc, nid)[0]
+    assert (chapter["title"], chapter["body"]) == ("雪夜来客", ("夜里下了雪。" * 150).strip())
+    assert refs.read_ref(svc.root, nid, refs.chapter_ref(chapter["id"]), svc.categories).startswith("# 雪夜来客\n")
+    rows = state.read_usage(tmp_path, nid)
+    assert [r["block"] for r in rows[:3]] == ["写章", "写章", "写章"]  # 正文、补章名、概述
+    _released(svc, nid)
+
+
+def test_title_request_gets_only_the_task_and_first_600_chars(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, EMPTY_TITLE, "雪夜来客", "概述", UPDATE, planned=1)
+    _run(svc, nid)
+    _, user = fake.calls[1]
+    assert user == "本章任务：任务1\n\n正文开头：\n" + ("夜里下了雪。" * 150).strip()[:600]
+
+
+def test_title_reply_is_cleaned_to_one_line(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, EMPTY_TITLE, "# “雪夜来客”。\n因为……", "概述", UPDATE, planned=1)
+    assert _run(svc, nid)[-1]["data"]["title"] == "雪夜来客"
+
+
+def test_failed_title_call_falls_back_to_chapter_number_and_the_chapter_is_still_written(tmp_path, caplog):
+    svc, nid = _setup(tmp_path, StreamOnlyChat(responses=[EMPTY_TITLE]), planned=1)  # 非流式调用（补章名）抛错
+    with caplog.at_level(logging.WARNING):
+        events = _run(svc, nid)
+    assert events[-1]["event"] == "done" and events[-1]["data"]["title"] == "第 1 章"
+    chapter = _chapters(svc, nid)[0]
+    assert chapter["title"] == "第 1 章" and not chapter["partial"] and chapter["body"].startswith("夜里下了雪。")
+    assert "补章名失败" in caplog.text
+
+
+@pytest.mark.parametrize("reply", ["   ", "这一章主要讲的是夜里下雪之后发生的事情"])
+def test_empty_or_too_long_title_reply_falls_back_to_chapter_number(tmp_path, reply):
+    svc, _, nid = _setup_fake(tmp_path, EMPTY_TITLE, reply, "概述", UPDATE, planned=1)
+    assert _run(svc, nid)[-1]["data"]["title"] == "第 1 章"
+    assert _chapters(svc, nid)[0]["title"] == "第 1 章"
+
+
+def test_chapter_number_in_the_fallback_is_the_position_in_the_card(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "一", UPDATE, EMPTY_TITLE, "   ", "二", UPDATE, planned=2)
+    _run(svc, nid)
+    assert _run(svc, nid)[-1]["data"]["title"] == "第 2 章"
+
+
+def test_a_written_title_costs_no_extra_model_call(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "概述", UPDATE, planned=1)
+    _run(svc, nid)
+    assert len(fake.calls) == 3  # 正文、概述、写完后更新；没有补章名
+
+
+def test_continue_never_fills_a_title(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, "接着写的正文。", "概述", UPDATE)
+    plan.write_chapter_partial(svc.root, nid, fake_id("abc"), "", "已写部分。", volume=_vol(svc, nid))
+    events = _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
+    assert events[-1]["data"]["title"] == ""
+    assert len(fake.calls) == 3
+
+
 def test_long_summary_is_cut_at_last_full_stop(tmp_path):
     long_summary = "  " + "甲" * 100 + "。" + "乙" * 100 + "。  "
     svc, _, nid = _setup_fake(tmp_path, CHAPTER, long_summary, planned=2)
@@ -918,7 +987,7 @@ def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
     new = refs.read_ref(svc.root, nid, ref, svc.categories)
     changes.record_change(svc.root, nid, ref, "user", "手改", old, new)
     _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
-    assert _authors(svc, nid) == ["ai", "ai", "user", "ai"]  # 标题段、第一段、手改的一段、续写的一段
+    assert _authors(svc, nid) == ["ai", "user", "ai"]  # 第一段、手改的一段、续写的一段（标题行不算）
 
 
 def test_rewrite_midway_stop_marks_new_text_ai_and_undo_restores_original_marks(tmp_path):
@@ -931,7 +1000,7 @@ def test_rewrite_midway_stop_marks_new_text_ai_and_undo_restores_original_marks(
     assert set(_authors(svc, nid)) == {"ai"}
     _undo_last(svc, nid)
     assert changes.marks_snapshot(svc.root, nid, ref) == before
-    assert _authors(svc, nid) == ["user", "user"]  # 标题行和正文
+    assert _authors(svc, nid) == ["user"]  # 正文（标题行不算）
     _released(svc, nid)
 
 
@@ -1412,4 +1481,83 @@ def test_write_error_event_tells_the_author_what_went_wrong(tmp_path, error, hin
     message = events[-1]["data"]["message"]
     assert events[-1]["event"] == "error" and hint in message
     assert "Error code" not in message and "timed out" not in message
+    _released(svc, nid)
+
+
+# ---- 写完后自动更新这张卡的"对应的人物" ----
+
+
+def _people(svc, nid, *names, faction="商会"):
+    """建派系并加人物，返回 {名字: id}（同名时后建的覆盖前面的）。"""
+    f = docs.create_faction(svc.root, nid, faction, svc.categories)
+    return {n: docs.add_person(svc.root, nid, f["id"], {"name": n, "tags": [], "body": ""})["id"] for n in names}
+
+
+def _card_people(svc, nid):
+    return plan.read_card(svc.root, nid, fake_id("abc"), volume=_vol(svc, nid))["people"]
+
+
+def _people_logs(svc, nid):
+    return [r["summary"] for r in _changes(svc, nid) if r["summary"].startswith("出场人物更新")]
+
+
+def test_written_chapter_adds_people_named_in_the_text(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 入席\n\n莎伦和艾辛格·斯坦顿进了门，只想休息。", "概述", UPDATE, planned=1)
+    ids = _people(svc, nid, "莎伦", "艾辛格·斯坦顿", "休", "路人甲")
+    _run(svc, nid)
+    assert _card_people(svc, nid) == [ids["莎伦"], ids["艾辛格·斯坦顿"]]  # "休" 只有 1 个字，不参与
+    assert _people_logs(svc, nid) == ["出场人物更新：加了莎伦、艾辛格·斯坦顿"]
+    _released(svc, nid)
+
+
+def test_author_added_people_are_kept_and_nothing_is_duplicated(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 入席\n\n莎伦来了。", "概述", UPDATE, planned=1)
+    ids = _people(svc, nid, "莎伦", "路人甲")
+    plan.set_card_console(
+        svc.root, nid, fake_id("abc"), {"people": [ids["路人甲"], ids["莎伦"]]}, volume=_vol(svc, nid)
+    )
+    _run(svc, nid)
+    assert _card_people(svc, nid) == [ids["路人甲"], ids["莎伦"]]  # 手动加的不动，已有的不重复
+    assert _people_logs(svc, nid) == []
+    _released(svc, nid)
+
+
+def test_no_name_in_text_changes_nothing(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 入席\n\n没有人出场。", "概述", UPDATE, planned=1)
+    _people(svc, nid, "莎伦")
+    _run(svc, nid)
+    assert _card_people(svc, nid) == [] and _people_logs(svc, nid) == []
+    _released(svc, nid)
+
+
+def test_rewrite_adds_people_who_appear_only_in_the_new_text(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 新\n\n莎伦来了。", "概述", UPDATE)
+    ids = _people(svc, nid, "莎伦")
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "旧", "旧正文。", volume=_vol(svc, nid))
+    _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1))
+    assert _card_people(svc, nid) == [ids["莎伦"]]
+
+
+def test_same_name_people_in_two_factions_are_both_added(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, "# 入席\n\n莎伦来了。", "概述", UPDATE, planned=1)
+    a = _people(svc, nid, "莎伦", faction="甲")
+    b = _people(svc, nid, "莎伦", faction="乙")
+    _run(svc, nid)
+    assert sorted(_card_people(svc, nid)) == sorted([a["莎伦"], b["莎伦"]])
+    _released(svc, nid)
+
+
+def test_people_update_failure_does_not_fail_the_chapter(tmp_path, monkeypatch, caplog):
+    svc, _, nid = _setup_fake(tmp_path, "# 入席\n\n莎伦来了。", "概述", UPDATE, planned=1)
+    _people(svc, nid, "莎伦")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("人物表读不到")
+
+    monkeypatch.setattr(plan, "add_people_named_in", boom)
+    with caplog.at_level(logging.WARNING):
+        events = _run(svc, nid)
+    assert _names(events)[-1] == "done"
+    assert _chapters(svc, nid)[0]["body"] == "莎伦来了。" and not _chapters(svc, nid)[0]["partial"]
+    assert "出场人物" in caplog.text
     _released(svc, nid)

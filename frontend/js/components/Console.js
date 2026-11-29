@@ -1,17 +1,21 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import InPlaceText from "./InPlaceText.js";
 import PendingItems from "./lines/PendingItems.js";
+import PersonPicker from "./PersonPicker.js";
 import { api, errorText } from "../api.js";
+import { hasIdeaDraft, heldBodyCount, saveIdeaDraft, sendIdea } from "../annotations.js";
 import { CONSOLE, LINES } from "../labels.js";
 import { lineVars } from "../lines/lineColors.js";
 import { chat, refreshSuggestions, setQuote } from "../stores/chat.js";
 
-// 卡纲、卷纲的控制台（画布 Write / Volume）：一个大字、一排胶囊、一块固定 200 高的详情区；卡和卷共用，
-// 两者只在 KINDS 这张表和 labels.js 的 CONSOLE 上不同。一眼看到状态，每一项直接点、直接改，不做展开页；
-// 双击控制台的空白处发出 open-text，由页面带去原来的文字页。
+// 卡纲、卷纲的控制台（画布 Write / Volume）：一个大字、一排胶囊、一块最高 200 的详情区；卡和卷共用，
+// 两者只在 KINDS 这张表和 labels.js 的 CONSOLE 上不同。一眼看到状态，每一项直接点、直接改；
+// 双击控制台的空白处、或点大字右边的 ›，发出 open-text，由页面带去原来的文字页。
 // 作者填的格子（想法、挂的线、人物、答案）都经 consoleUrl 保存，保存后发出 saved，页面重新取数据再把新值传回来。
 // "故事线"页签里除了挂着的线，还有这张卡上待确认的新线候选（pendingLines），就地采纳 / 拒绝；采纳后它变成普通的线（胶囊），
 // 聊天里采纳也会走到这里：名字表跟着 chat.suggestTick 重取。
+// "故事线"页签另外只读地列出这张卡各章计划里涉及的线（chapters 来自页面），"人物"页签只列这张卡已有的人物，
+// 要加人从"＋ 加人物"的选人弹层（PersonPicker）里选。
 const KINDS = {
   // linesField：线挂在哪一格；pack：把"挂着的线"变成那一格要的形状
   card: { linesField: "attached_lines", pack: (list) => list.map(({ line_id, kind }) => ({ line_id, kind })), people: true, plan: true },
@@ -19,12 +23,13 @@ const KINDS = {
 };
 
 export default {
-  components: { InPlaceText, PendingItems },
+  components: { InPlaceText, PendingItems, PersonPicker },
   props: {
     novelId: { type: String, required: true },
     kind: { type: String, required: true }, // card | volume
     title: { type: String, required: true }, // 引用时带给聊天的名字
     target: { type: String, required: true }, // 引用时的 ref
+    scope: { type: String, required: true }, // 这一页的聊天对话（"我的想法"的"发送给 AI"发到这里）
     accent: { type: String, default: "camel" },
     consoleUrl: { type: String, required: true }, // PUT 想法、线、人物、答案的接口
     planUrl: { type: String, default: "" }, // 卡的计划接口（"AI 的规划"用）
@@ -34,6 +39,7 @@ export default {
     lines: { type: Array, default: () => [] }, // 挂着的线：卡是 [{line_id, kind}]，卷是线 id
     pendingLines: { type: Array, default: () => [] }, // 这张卡上待确认的新线 [{id, name, role, kind}]（只有卡）
     people: { type: Array, default: () => [] }, // 对应的人物 id（只有卡）
+    chapters: { type: Array, default: null }, // 这张卡的章表（只有卡）；null 是还没取到
     questions: { type: Array, default: () => [] }, // [{q, a}]，a 为空就是待回答
     story: { type: String, default: "" }, // 卡的故事介绍
     saveBig: { type: Function, required: true }, // (text) => Promise
@@ -57,7 +63,8 @@ export default {
       const base = `/novels/${encodeURIComponent(props.novelId)}`;
       try {
         lineList.value = await api("GET", `${base}/lines`);
-        if (cfg.people) peopleList.value = (await api("GET", `${base}/docs`)).flatMap((d) => d.people ?? []);
+        // 派系是人物的分组：docs 里派系带 people，设定没有
+        if (cfg.people) peopleList.value = (await api("GET", `${base}/docs`)).flatMap((d) => (d.people ?? []).map((p) => ({ id: p.id, name: p.name, tags: p.tags ?? [], faction: d.name })));
       } catch (e) {
         error.value = errorText(e);
       }
@@ -68,7 +75,7 @@ export default {
     watch(() => [props.lines, props.people], () => {
       const known = new Set(lineList.value.map((l) => l.id));
       const knownPeople = new Set(peopleList.value.map((p) => p.id));
-      if (attached.value.some((a) => !known.has(a.line_id)) || props.people.some((id) => !knownPeople.has(id))) loadNames();
+      if (attached.value.some((a) => !known.has(a.line_id)) || people.value.some((id) => !knownPeople.has(id))) loadNames();
     });
 
     const attached = computed(() => props.lines.map((l) => (typeof l === "string" ? { line_id: l, kind: "" } : l)));
@@ -85,7 +92,33 @@ export default {
       loadNames();
       emit("saved");
     };
-    const pickable = computed(() => peopleList.value.map((p) => ({ id: p.id, name: p.name, on: props.people.includes(p.id) })));
+
+    // 章里涉及的线：每章计划里的线合并去重，只读；作者已经挂着的、待确认的新线（候选里已列）不重复
+    const chapterLines = computed(() => {
+      const hung = new Set(attached.value.map((a) => a.line_id));
+      const byLine = new Map();
+      for (const c of props.chapters ?? []) {
+        for (const l of c.lines ?? []) {
+          if (l.state || hung.has(l.line_id)) continue;
+          const row = byLine.get(l.line_id) ?? { id: l.line_id, name: l.name, vars: lineVars(l.serial), kinds: [], positions: [] };
+          if (l.kind && !row.kinds.includes(l.kind)) row.kinds.push(l.kind);
+          if (!row.positions.includes(c.position)) row.positions.push(c.position);
+          byLine.set(l.line_id, row);
+        }
+      }
+      return [...byLine.values()].map((r) => ({ ...r, act: r.kinds.join("、"), from: CONSOLE.fromChapters(r.positions) }));
+    });
+    const chaptersReady = computed(() => props.kind !== "card" || props.chapters !== null);
+
+    // ---- 人物：只列这张卡已有的，要加从选人弹层里选 ----
+    // 连点几个人时页面还没把新值传回来，所以自己留一份当前值；保存失败就退回页面给的值
+    const people = ref([...props.people]);
+    watch(() => props.people, (v) => (people.value = [...v]));
+    const pickerOpen = ref(false);
+    const peopleById = computed(() => new Map(peopleList.value.map((p) => [p.id, p])));
+    const chosen = computed(() => people.value.flatMap((id) => (peopleById.value.has(id) ? [peopleById.value.get(id)] : [])));
+    // 各章计划"点名的设定"里指向人物的（ref 形如 person:<id>）
+    const plannedPeople = computed(() => [...new Set((props.chapters ?? []).flatMap((c) => (c.needs ?? []).map((n) => n.ref).filter((r) => r.startsWith("person:") && !r.includes("#")).map((r) => r.slice(7))))]);
 
     // ---- 保存 ----
     async function put(fields) {
@@ -101,11 +134,16 @@ export default {
       }
     }
     const dropLine = (id) => put({ [cfg.linesField]: cfg.pack(attached.value.filter((a) => a.line_id !== id)) });
-    const togglePerson = (id) => put({ people: props.people.includes(id) ? props.people.filter((p) => p !== id) : [...props.people, id] });
+    async function setPeople(next) {
+      people.value = next;
+      if (!(await put({ people: next }))) people.value = [...props.people];
+    }
+    const addPerson = (id) => !people.value.includes(id) && setPeople([...people.value, id]);
+    const dropPerson = (id) => setPeople(people.value.filter((p) => p !== id));
     const quoteLine = (c) => setQuote({ ref: `line:${c.id}`, text: `线 · ${c.name}` });
     const quote = () => setQuote({ ref: props.target, text: `${props.title} · “${props.big || ""}”` });
 
-    // ---- 我的想法：平时是渲染好的文字，点一下改，"完成"回去 ----
+    // ---- 我的想法：平时是渲染好的文字，点一下改，"保存"回去；"发送给 AI"把框里的字和没发的批注发进聊天 ----
     const mineEditing = ref(false);
     const mineDraft = ref("");
     const mineInput = ref(null);
@@ -115,7 +153,23 @@ export default {
       setTimeout(() => mineInput.value?.focus());
     }
     async function mineDone() {
-      if (mineDraft.value.trim() === props.idea || (await put({ idea: mineDraft.value.trim() }))) mineEditing.value = false;
+      const value = mineDraft.value.trim();
+      if (value === props.idea) return (mineEditing.value = false);
+      if (!(await put({ idea: value }))) return;
+      saveIdeaDraft(props.scope, value); // 存下的想法在发给 AI 之前是"想法未发送"（空的就没有）
+      mineEditing.value = false;
+    }
+    const ideaUnsent = computed(() => hasIdeaDraft(props.scope));
+    const heldBody = computed(() => heldBodyCount(props.scope));
+    function mineSend() {
+      const said = mineDraft.value.trim();
+      if (!said) return;
+      error.value = "";
+      sendIdea(props.novelId, props.scope, said, (reason) => {
+        error.value = reason;
+        if (mineDraft.value === props.idea) mineDraft.value = said; // 这期间没写新的才放回去
+      });
+      mineDraft.value = props.idea; // 说出去的话不落库：框回到已保存的想法
     }
 
     // ---- 待回答：按问题在卡里的序号取，答完进"已回答"，点"改"回到输入框 ----
@@ -161,6 +215,7 @@ export default {
     watch(() => props.planKey, () => open.value === "plan" && loadPlan());
     function pick(id) {
       open.value = id;
+      pickerOpen.value = false;
       error.value = "";
       if (id === "plan") loadPlan();
     }
@@ -169,15 +224,15 @@ export default {
     const staleReasons = computed(() => [staleNames.value.length && CONSOLE.planStale(staleNames.value), inputsChanged.value && props.canReplan && CONSOLE.planInputsChanged].filter(Boolean));
     const caps = computed(() =>
       text.caps.map((c) => {
-        const count = { lines: chips.value.filter((c) => !c.pending).length + candidates.value.length, people: props.people.length, questions: pending.value.length }[c.id] ?? 0;
+        const count = { lines: chips.value.filter((c) => !c.pending).length + candidates.value.length, people: people.value.length, questions: pending.value.length }[c.id] ?? 0;
         return { ...c, count: count || "", warn: c.id === "questions" || (c.id === "lines" && candidates.value.length > 0), on: open.value === c.id };
       }),
     );
     const hint = computed(() => text.caps.find((c) => c.id === open.value).hint);
 
     return {
-      CONSOLE, LINES, text, cfg, open, error, caps, hint, chips, candidates, candidatesDone, pickable, pick, put, dropLine, togglePerson, quoteLine, quote,
-      mineEditing, mineDraft, mineInput, mineStart, mineDone, drafts, pending, answered, reopen, answer, shifts, resourceLines, staleReasons,
+      CONSOLE, LINES, text, cfg, open, error, caps, hint, chips, candidates, candidatesDone, chapterLines, chaptersReady, peopleList, chosen, plannedPeople, pickerOpen, addPerson, dropPerson, pick, put, dropLine, quoteLine, quote,
+      mineEditing, mineDraft, mineInput, mineStart, mineDone, mineSend, heldBody, ideaUnsent, drafts, pending, answered, reopen, answer, shifts, resourceLines, staleReasons,
     };
   },
   template: `
@@ -193,8 +248,11 @@ export default {
 
       <div v-if="empty" @dblclick.stop><slot name="empty" /></div>
       <template v-else>
-        <InPlaceText class="console__big" :value="big" :label="kind === 'card' ? CONSOLE.coreAria : CONSOLE.toneAria"
-                     :placeholder="kind === 'card' ? CONSOLE.coreHolder : CONSOLE.toneHolder" :save="saveBig" />
+        <div class="console__big-row">
+          <InPlaceText class="console__big" :value="big" :label="kind === 'card' ? CONSOLE.coreAria : CONSOLE.toneAria"
+                       :placeholder="kind === 'card' ? CONSOLE.coreHolder : CONSOLE.toneHolder" :save="saveBig" />
+          <button type="button" class="console__big-enter" :aria-label="text.openText" :title="text.openText" @click.stop="$emit('open-text')" @dblclick.stop>›</button>
+        </div>
         <div v-if="endpoint !== null" class="console__end">
           <span class="console__end-k">{{ CONSOLE.endpoint }}</span>
           <InPlaceText class="console__end-v" :value="endpoint" :label="CONSOLE.endpointAria" :placeholder="CONSOLE.endpointHolder" :save="saveEndpoint" />
@@ -208,13 +266,22 @@ export default {
       </div>
 
       <div class="console__detail" @dblclick.stop>
-        <span class="block__label console__hint">{{ hint }}</span>
+        <div class="console__hint-row">
+          <span class="block__label console__hint">{{ hint }}</span>
+          <span v-if="open === 'mine' && ideaUnsent" class="pl-mk draft">{{ CONSOLE.mineUnsent }}</span>
+        </div>
 
         <template v-if="open === 'mine'">
           <button v-if="!mineEditing" type="button" class="console__mine serif" :class="{ 'console__mine--empty': !idea }" :aria-label="CONSOLE.mineEdit" :title="CONSOLE.mineTip" @click="mineStart">{{ idea || CONSOLE.mineEmpty[kind] }}</button>
           <template v-else>
             <textarea ref="mineInput" v-model="mineDraft" class="console__mine-edit" :aria-label="CONSOLE.mineAria" :placeholder="CONSOLE.mineHolder[kind]"></textarea>
-            <button type="button" class="soft-btn console__done" @click="mineDone">{{ CONSOLE.done }}</button>
+            <div class="console__mine-foot">
+              <p v-if="heldBody" class="console__mine-held" role="status">{{ CONSOLE.mineHeld(heldBody) }}</p>
+              <span class="console__mine-btns">
+                <button type="button" class="soft-btn console__done" @click="mineDone">{{ CONSOLE.mineSave }}</button>
+                <button type="button" class="honey console__done" :disabled="!mineDraft.trim()" :title="CONSOLE.mineSendTip" @click="mineSend">{{ CONSOLE.mineSend }}</button>
+              </span>
+            </div>
           </template>
         </template>
 
@@ -222,20 +289,27 @@ export default {
           <div class="console__chips">
             <span v-for="c in chips" :key="c.id" class="console__chip" :class="{ 'console__chip--pending': c.pending }" :style="c.vars">
               <span class="console__chip-tag" aria-hidden="true"></span>
-              <span class="serif">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
+              <span class="serif" :title="c.name">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
               <span v-if="c.pending" class="console__chip-act">{{ LINES.chapterLines.pending }}</span>
               <button v-if="!c.pending" type="button" class="console__chip-quote" :aria-label="CONSOLE.quoteLine(c.name)" @click="quoteLine(c)">{{ CONSOLE.quote }}</button>
               <button type="button" class="console__chip-x" :aria-label="CONSOLE.removeLine(c.name)" @click="dropLine(c.id)">×</button>
             </span>
-            <span v-if="!chips.length && !candidates.length" class="console__none">{{ kind === 'card' ? CONSOLE.noLineYet : CONSOLE.noLineVolume }}</span>
+            <span v-for="c in chapterLines" :key="'ch-' + c.id" class="console__chip console__chip--readonly" :style="c.vars" :title="CONSOLE.chapterLineTip">
+              <span class="console__chip-tag" aria-hidden="true"></span>
+              <span class="serif" :title="c.name">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
+              <span class="console__chip-act">{{ c.from }}</span>
+            </span>
+            <span v-if="!chaptersReady && !chips.length && !candidates.length" class="console__none">{{ CONSOLE.chaptersLoading }}</span>
+            <span v-else-if="!chips.length && !chapterLines.length && !candidates.length" class="console__none">{{ kind === 'card' ? CONSOLE.noLineYet : CONSOLE.noLineVolume }}</span>
             <button type="button" class="console__add" @click="$emit('open-lines')">{{ text.addLine }}</button>
           </div>
           <PendingItems v-if="candidates.length" :novel-id="novelId" :items="candidates" :kinds="LINES.chapterPending.kinds" compact @done="candidatesDone" />
         </template>
 
         <div v-else-if="open === 'people'" class="console__people">
-          <button v-for="p in pickable" :key="p.id" type="button" class="console__person" :class="{ 'console__person--on': p.on }" :aria-pressed="p.on" @click="togglePerson(p.id)">{{ p.name }}</button>
-          <span v-if="!pickable.length" class="console__none">{{ CONSOLE.noPeopleDoc }}</span>
+          <button v-for="p in chosen" :key="p.id" type="button" class="console__person console__person--on" aria-pressed="true" :title="CONSOLE.dropPersonTip(p.name)" @click="dropPerson(p.id)"><span class="console__person-name">{{ p.name }}</span></button>
+          <span v-if="!chosen.length" class="console__none">{{ CONSOLE.noPeopleYet }}</span>
+          <button type="button" class="console__add" data-ppick-trigger :aria-expanded="pickerOpen" @click="pickerOpen = !pickerOpen">{{ CONSOLE.addPerson }}</button>
         </div>
 
         <template v-else-if="open === 'questions'">
@@ -271,5 +345,6 @@ export default {
 
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       </div>
+      <PersonPicker v-if="open === 'people' && pickerOpen" :people="peopleList" :selected="chosen.map((p) => p.id)" :planned="plannedPeople" @add="addPerson" @close="pickerOpen = false" />
     </section>`,
 };

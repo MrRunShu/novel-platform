@@ -4,7 +4,8 @@ import { errorText } from "../api.js";
 
 // 可改名的标题（书名、卷名、书卡标题共用）：默认插槽是平时显示的样子，后面常驻一个铅笔；
 // 单击铅笔或双击标题进入编辑，Enter 保存、Esc 放弃。
-// save 抛错就留在输入框里并在下面显示原因；空串是合法的（清除名字）。
+// save 抛错就留在输入框里并在下面显示原因；空串默认是合法的（清除名字）。
+// validate 是可选的检查：(去掉首尾空白后的名字) => 不合格的原因，合格返回空串；不合格就显示原因、不调 save。
 export default {
   components: { Icon },
   props: {
@@ -13,6 +14,7 @@ export default {
     max: { type: Number, default: 30 },
     label: { type: String, required: true }, // "书名"、"卷名"：输入框和铅笔的无障碍名
     save: { type: Function, required: true }, // (name) => Promise
+    validate: { type: Function, default: null },
   },
   emits: ["editing"],
   setup(props, { emit }) {
@@ -39,6 +41,8 @@ export default {
       if (!editing.value) return;
       const name = draft.value.trim();
       if (name === props.value) return close();
+      error.value = props.validate?.(name) ?? "";
+      if (error.value) return;
       try {
         await props.save(name);
         close();

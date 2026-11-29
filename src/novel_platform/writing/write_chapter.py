@@ -36,6 +36,12 @@ _BLOCK = "写章"
 _PREPARE_STEPS = ["读本章任务", "拼写章组件", "回顾前文摘要"]
 _STILL_WRITING = "这一章还在写，请稍后再试"
 _WAIT_SECONDS = 15.0
+_TITLE_BODY_CHARS = 600  # 补章名时只给模型正文的开头：起个章名不需要整章
+_TITLE_MAX = 12  # 回复超过这个字数就当没起成（模型多半是在解释，不是在给章名）
+_TITLE_SYSTEM = (
+    "你是小说编辑。用户会给你一章小说的“本章任务”和这一章正文的开头，请给这一章起一个章名。"
+    "只回答章名本身：4 到 10 个字，不要“#”，不要引号、书名号、句号，不要解释，不要换行。"
+)
 DELETED, RESTORED, _KEPT = "deleted", "restored", "kept"  # 丢弃的三种结果
 
 _log = logging.getLogger(__name__)
@@ -459,9 +465,13 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
 
         title, body = draft.parts()
         body = body.strip()
+        if run.mode != "continue" and not title:  # 续写的输出没有标题行，不处理
+            title = _fill_title(run, model, body)
         draft.save()  # finish_chapter 只覆盖已有的章；写得太快还没自动存过盘时，先让这一章存在
         plan.finish_chapter(root, run.novel_id, run.card_id, run.chapter_id, title, body, volume=run.volume)
         settled = True
+        # 放在记"写了第 N 章"之前：改动列表新到旧，最新一条要仍是能撤销的写章记录
+        _add_people(run, body)
         final_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
         verb = {"new": "写了", "continue": "续写了", "rewrite": "重写了"}[run.mode]
         change_id = draft.change_id = draft.record(f"AI {verb}第 {run.target_no} 章", old_text, final_text)
@@ -516,6 +526,43 @@ def _summarize(model, chapter_text: str) -> str:
     except NovelPlatformError:
         _log.warning("生成章概述失败", exc_info=True)
         return ""
+
+
+def _clean_title(reply: str) -> str:
+    """回复里只留章名：取第一行，去掉“# ”、引号、书名号、句号；超过 _TITLE_MAX 个字返回空（当没起成）。"""
+    lines = reply.strip().splitlines()
+    title = lines[0].strip().lstrip("#").strip(" \t\"'“”‘’《》「」『』。.") if lines else ""
+    return title if len(title) <= _TITLE_MAX else ""
+
+
+def _fill_title(run: _Run, model, body: str) -> str:
+    """模型把章名写成空的时补一个：再问一次模型，起不成就用“第 N 章”。失败只记日志，不能让写好的章变成“写章出错”。"""
+    user = f"本章任务：{run.existing['task']}\n\n正文开头：\n{body[:_TITLE_BODY_CHARS]}"
+    try:
+        title = ask(model, "chapter_title", user, _clean_title, block=_BLOCK, system=_TITLE_SYSTEM)
+    except Exception:
+        _log.warning("补章名失败，改用“第 %d 章”", run.target_no, exc_info=True)
+        title = ""
+    if not title:
+        _log.warning("补章名没有得到可用的章名，改用“第 %d 章”", run.target_no)
+        title = f"第 {run.target_no} 章"
+    return title
+
+
+def _add_people(run: _Run, body: str) -> None:
+    """写完后把正文里出现的人物并进这张卡的"对应的人物"。失败只记日志：不能让写好的章变成"写章出错"。"""
+    try:
+        added = plan.add_people_named_in(run.service.root, run.novel_id, run.card_id, body, volume=run.volume)
+        if added:
+            changes.append_log(
+                run.service.root,
+                run.novel_id,
+                refs.card_ref(run.card_id),
+                "ai",
+                f"出场人物更新：加了{'、'.join(added)}",
+            )
+    except Exception:
+        _log.warning("写章后更新出场人物失败", exc_info=True)
 
 
 def _propose(run: _Run, handle: Handle, model, body: str) -> dict:

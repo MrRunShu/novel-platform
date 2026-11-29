@@ -7,10 +7,10 @@ from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, fake
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from novel_platform.planning import plan_card
 from novel_platform.app import create_app
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
+from novel_platform.planning import plan_card
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, changes, db, docs, lines, plan, resources, undo, units
 from novel_platform.storage.models import Card, Chapter, Faction, Line, Person, Resource, Volume
@@ -522,3 +522,15 @@ def test_rejecting_a_replan_restores_the_old_planned_at(tmp_path):
     with db.session(tmp_path, nid) as s:
         assert s.get(Card, card).planned_at == stamp_before
     assert cardplan.read_plan(tmp_path, nid, card, volume=vol)["stale_by"] == [{"name": "罗兰", "kind": "person"}]
+
+
+def _rec(**over):
+    base = {"vol_no": 1, "card_no": 18, "chap_no": 3, "chapter_gone": False, "start": None, "end": None}
+    return base | over
+
+
+def test_record_place_writes_the_chapter_only_when_the_record_has_one():
+    assert plan_card._record_place(_rec()) == "第 1 卷第 18 张卡第 3 章"
+    assert plan_card._record_place(_rec(chap_no=0)) == "第 1 卷第 18 张卡"
+    assert "第 0 章" not in plan_card._record_place(_rec(chap_no=0, start=2, end=5))
+    assert plan_card._record_place(_rec(vol_no=0, chap_no=0)) == "（没记位置）"

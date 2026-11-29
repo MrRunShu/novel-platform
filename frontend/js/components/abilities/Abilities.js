@@ -92,7 +92,7 @@ export default {
         <PendingActions :novel-id="novelId" base="/abilities/proposal" @done="ai.settle" />
       </div>
       <div v-if="!introOpen" class="doc-head abil-head">
-        <div class="doc-head__text"><span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title">{{ doc.name }}</h1></div>
+        <div class="doc-head__text"><span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title" :title="doc.name">{{ doc.name }}</h1></div>
         <button v-if="data" type="button" role="switch" class="abil-real" :class="{ 'abil-real--on': data.realistic }" :aria-checked="data.realistic" :title="L.realisticTip" @click="flip">
           <span>{{ L.realistic }}</span><span class="abil-switch" :class="{ 'abil-switch--on': data.realistic }" aria-hidden="true"><span class="abil-switch__knob"></span></span>
         </button>

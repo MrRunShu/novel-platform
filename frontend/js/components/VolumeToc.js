@@ -48,7 +48,7 @@ export default {
     <LineRail v-if="lib" :key="current" :novel-id="novelId" mode="volume" :selected="lineIds" :endpoint="consolePath" @close="lib = false" @saved="$emit('lines-saved')" />
     <PageToc v-else label="卷目录" icon="pen" title="正文创作" :to="here" active :back="back" :forward="forward">
       <router-link v-for="r in rows" :key="r.id" class="toc__row toc__row--forest lit" :to="r.to" :aria-current="r.id === current ? 'page' : null">
-        <span>{{ r.name || r.no }}</span>
+        <span class="toc__label" :title="r.name || r.no">{{ r.name || r.no }}</span>
         <span v-if="r.name" class="toc__no">{{ r.no }}</span>
       </router-link>
       <button type="button" class="toc__add" :disabled="adding" @click="asking = true">＋ 新增一卷</button>

@@ -2,6 +2,10 @@ import Icon from "./Icon.js";
 import ChapterLines from "./lines/ChapterLines.js";
 import PopMenu from "./PopMenu.js";
 
+// 一行最多露出几个标签、单个标签最宽几个汉字；超出的标签折成一个"+N"，免得人物行被标签撑高
+const TAG_MAX_SHOWN = 3;
+const TAG_MAX_CHARS = 8;
+
 // "一行摘要、点开进入、底部＋新增" 的子项列表：派系的人物、类别下的设定、故事卡下的章都用它。
 // item.tags 里的项是字符串，或 {text, kind}（kind：ai / mine，给"AI 写的""你改过"上色）；item.meta 是名字旁的一小段灰字（字数）；
 // item.dots（线色的 style 串）和 item.badge 是名字后面的几个小色点和一小段灰字（人物行的相关的线、"资源 N"）；
@@ -20,6 +24,13 @@ export default {
     emptyText: { type: String, default: "" },
     onAdd: Function,
   },
+  setup() {
+    const shownTags = (tags) => (tags ?? []).slice(0, TAG_MAX_SHOWN);
+    const hiddenTags = (tags) => (tags ?? []).slice(TAG_MAX_SHOWN);
+    // 宽度 = N 个汉字 + 药丸左右内边距（20px），写成 calc 让它跟着字号走
+    const tagStyle = { maxWidth: `calc(${TAG_MAX_CHARS}em + 20px)` };
+    return { shownTags, hiddenTags, tagStyle };
+  },
   template: `
     <section class="items">
       <span v-if="title" class="items__title">{{ title }}</span>
@@ -30,11 +41,14 @@ export default {
                        :to="it.to" :aria-label="'打开' + it.title">
             <span v-if="it.live" class="items__live" aria-hidden="true"></span>
             <span class="items__name" :title="it.title">{{ it.title }}</span>
-            <span v-for="t in it.tags ?? []" :key="t.text ?? t" class="pill-tag" :class="t.kind && 'pill-tag--' + t.kind">{{ t.text ?? t }}</span>
-            <span v-if="it.dots?.length" class="items__dots" :aria-label="it.dotsLabel" role="img"><i v-for="(d, i) in it.dots" :key="i" :style="d"></i></span>
-            <span v-if="it.badge" class="items__meta">{{ it.badge }}</span>
-            <span v-if="it.meta" class="items__meta">{{ it.meta }}</span>
-            <span class="items__summary">{{ it.summary }}</span>
+            <span class="items__tail" :class="{ 'items__tail--boxed': it.tags?.length }">
+              <span v-for="t in shownTags(it.tags)" :key="t.text ?? t" class="pill-tag pill-tag--capped" :class="t.kind && 'pill-tag--' + t.kind" :style="tagStyle" :title="t.text ?? t">{{ t.text ?? t }}</span>
+              <span v-if="hiddenTags(it.tags).length" class="pill-tag pill-tag--more" :title="hiddenTags(it.tags).map((t) => t.text ?? t).join('、')">+{{ hiddenTags(it.tags).length }}</span>
+              <span v-if="it.dots?.length" class="items__dots" :aria-label="it.dotsLabel" role="img"><i v-for="(d, i) in it.dots" :key="i" :style="d"></i></span>
+              <span v-if="it.badge" class="items__meta">{{ it.badge }}</span>
+              <span v-if="it.meta" class="items__meta">{{ it.meta }}</span>
+              <span class="items__summary">{{ it.summary }}</span>
+            </span>
           </router-link>
           <button v-if="it.action" type="button" class="soft-btn soft-btn--deep items__act" :disabled="it.action.disabled" @click="it.action.run()">{{ it.action.label }}</button>
           <div v-if="it.menu" class="items__menu">

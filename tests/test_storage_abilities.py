@@ -133,3 +133,20 @@ def test_realistic_mode_keeps_everything_that_was_written(tmp_path, nid):
     doc.update(realistic=True, supernatural="只有一个会预知的人")
     saved = abilities.put_abilities(tmp_path, nid, doc)
     assert saved["realistic"] is True and saved["supernatural"] == "只有一个会预知的人" and saved["systems"]
+
+
+def test_blank_range_unit_falls_back_to_the_default_unit(tmp_path, nid):
+    for unit in ("", "   ", "	"):
+        doc = {
+            "systems": [
+                {
+                    "name": "体系",
+                    "layers": [{"name": "层"}],
+                    "items": [_item("级", range={"start": 1, "end": 7, "unit": unit})],
+                }
+            ]
+        }
+        saved = abilities.put_abilities(tmp_path, nid, doc)
+        assert saved["systems"][0]["items"][0]["range"]["unit"] == abilities.DEFAULT_UNIT
+    doc["systems"][0]["items"][0]["range"]["unit"] = "镑"
+    assert abilities.put_abilities(tmp_path, nid, doc)["systems"][0]["items"][0]["range"]["unit"] == "镑"

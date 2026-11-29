@@ -29,7 +29,6 @@ export const LABELS = {
     endpoint: "终点",
     people: "人物状态变化",
     check: "检测",
-    paceLabel: "转折点分布",
     task: "本章功能",
     end: "章末",
     plannedEnd: "计划章末",
@@ -43,10 +42,6 @@ export const LABELS = {
     aiTouched: "✦ AI 刚改",
     write: "写这一章",
     remove: "删除这一章",
-    turning: "转折点",
-    setup: "铺垫",
-    happened: "已发生",
-    chapterNo: (n) => `第 ${n} 章`,
     reached: "✓ 达成",
     off: "⚠ 偏离",
     // 章页正文上方的横幅：这一章写完后检测发现没有停在计划的章末（"没写到"和"写越过"检测里分不开，所以用词中性）
@@ -72,8 +67,14 @@ export const LABELS = {
     accept: "采纳",
     reject: "拒绝",
     adopted: "✓ 已采纳",
-    rejected: "已拒绝这张建议卡",
+    adoptedTag: "已采纳",
+    rejectedTag: "已拒绝",
+    undone: "已撤销",
     undo: "撤销",
+    collapse: "收起",
+    expand: "展开",
+    chapterCount: (n) => `${n} 章`,
+    pointCount: (n) => `${n} 条`,
     cancel: "取消",
     askReason: "哪里不满意？可以不填",
     reasonHint: "比如：章数太多；终点不对",
@@ -96,34 +97,75 @@ export const LABELS = {
     doneSub: (words, reached) => `共约 ${words} 字${reached ? "，终点已到达" : ""}`,
     stopped: "已停止",
     stoppedSub: (n) => `已写 ${n} 章，可以接着写`,
-    // "交给 AI"要开始连续写章时先问一句；next 写到一半的章是接着写
+    // "交给 AI"要连续写章时先问一句。total 是章总数，left 是还没写完的章数（含写到一半的），position 是从第几章开始，resume 为真是第一章写到一半
     askWrite: {
-      title: (n, resume) => (resume ? `要接着写第 ${n} 章吗？` : `要开始写第 ${n} 章吗？`),
-      message: (adopt) => `写章会用掉一次生成。${adopt ? "这张卡也会被采纳。" : ""}`,
+      title: ({ position, resume, total, left }) =>
+        resume
+          ? `要接着写第 ${position} 章，并连续写完剩下的 ${left} 章吗？`
+          : left === total
+            ? `要让 AI 连续写完这张卡的 ${total} 章吗？`
+            : `要让 AI 接着写这张卡剩下的 ${left} 章吗？`,
+      message: ({ position, adopt }) =>
+        `会从第 ${position} 章开始，一章接一章写下去，直到写完或你点停止。写章会用掉一次生成。${adopt ? "这张卡也会被采纳。" : ""}`,
       confirm: "开始写",
     },
+    rewriteDone: (n) => `重写完了，${n} 章`,
+    rewriteStoppedSub: (n) => `已重写 ${n} 章，没重写的批注还留着`,
     allDone: "这张卡的章都写完了，想改哪里点聚焦模式，或在聊天里告诉我。",
     leave: { title: "正在连续写章", message: "离开会停止连续写章，已写好的章保留", keep: "保留已写的并离开", drop: "丢弃这一章已写的内容并离开" },
+    leaveRewrite: { title: "正在按批注重写", message: "离开会停止重写，已重写好的章保留，没重写的批注还留着", keep: "保留已写的并离开", drop: "丢弃这一章已写的内容并离开" },
   },
   // 聚焦页的批注（画布上的字）：每处的名字、批注框、标记
   anno: {
+    applying: "AI 正在按批注修改……", // 聊天里"发送给 AI"之后的等待行
     entry: "批注",
     hint: "点本章功能、章末或终点旁边的“批注”，可以批注",
     title: (label) => `对「${label}」说点什么`,
     placeholder: "想怎么改这个？比如：再慢一点、这里不要写陷阱",
-    send: "发送",
-    keep: "先留着",
-    draft: "批注未发送",
+    send: "发送给 AI",
+    keep: "保存",
+    draft: "批注待发送",
+    draftTip: "点一下继续编辑",
+    discard: "删除这条批注",
     sent: "批注已发送",
     applied: "已改",
     where: {
       head: "终点和人物状态变化",
       task: (n) => `第 ${n} 章 · 本章功能`,
       end: (n, last) => (last ? "终点" : `第 ${n} 章 · 章末`),
-      actual: (n) => `第 ${n} 章 · 实际结尾`,
+      body: (n) => `第 ${n} 章 · 这一章`,
     },
+    // 聊天里发出去的批注那一行
+    line: (label, text) => `批注 · ${label}：${text}`,
+    // 标题放不下太多章号（弹窗标题不折行）：4 章起只写章数，章号挪到内容第一句
+    rewrite: {
+      title: (positions) => (positions.length > 3 ? `要让 AI 按批注重写 ${positions.length} 章吗？` : `要让 AI 按批注重写第 ${positions.join("、")} 章吗？`),
+      message: (positions) =>
+        (positions.length > 3 ? `要重写的是第 ${positions.join("、")} 章。` : "") +
+        (positions.length > 1 ? "会一章接一章重写，每章用掉一次生成；" : "只重写这一章，用掉一次生成；") +
+        `重写会替换${positions.length > 1 ? "这几章" : "这一章"}现在的正文，别的章不动（写的过程中点停止，或在这一章页里丢弃，可以还原）。`,
+      confirm: "开始重写",
+    },
+    busyKeep: "现在正在写，批注先留着，写完再点“发送给 AI”或“交给 AI”",
+    chapterGone: "要重写的章已经不在了，这些批注已去掉",
   },
-  // 章页正文里线的标记（画布 Write）：图例、点一下的小框、改范围；跨段和位置对不上的两句是施工线暂定的
+  // 聊天里的问题卡：卡上"规划时必须知道、又没法补"的问题；和控制台"待回答"页签是同一份回答
+  qcard: {
+    title: "AI 想先问你几个问题",
+    answered: "已回答",
+    unsaved: "未保存",
+    no: (i, n) => `问题 ${i} / ${n}`,
+    prev: "上一题",
+    skip: "跳过",
+    next: "下一题",
+    holder: "写下你的回答",
+    aria: (q) => `回答：${q}`,
+    save: "保存",
+    replan: "按回答重新规划",
+    busy: "AI 正在规划…",
+    busyRetry: (n) => LABELS.planRetry(n),
+  },
+  // 章页正文里线的标记（画布 Write）：图例、点一下的小框、改范围；位置对不上的那句是施工线暂定的
   marks: {
     legend: "线的标记，点一下看",
     popup: "这一段属于哪条线",
@@ -131,15 +173,30 @@ export const LABELS = {
     quote: (text) => `「${text}」`,
     range: "改范围",
     goLine: "去线库看 ›",
-    hint: "点句子增减，要连着选",
+    hint: "用鼠标选中新的范围",
     cancel: "取消",
-    done: "完成",
-    crossParagraphs: "这条跨了几段，请到线库里改",
+    rangeOk: "改成这一段",
     stale: (n) => `有 ${n} 条标记位置对不上了，去线库看`,
+    // 选中文字自己标成线
+    pick: {
+      title: "把这段标成线",
+      line: "属于哪条线",
+      kind: "这一笔是",
+      note: "一句说明（选填）",
+      ok: "标上",
+      loading: "正在读线…",
+      noLines: "这本书还没有线，先到线库里建一条",
+      short: (n, min) => `至少 ${min} 个字，现在只选了 ${n} 个`,
+      long: (n, max) => `最多 ${max} 个字，现在选了 ${n} 个`,
+      duplicate: (line, kind) => `这一段已经标成「${line} · ${kind}」了`,
+    },
+    remove: "删掉标记",
+    removeAsk: { title: "删掉这个标记吗？", message: "会同时删掉线库里这条记录。", shared: (line) => `这条记录还在别的线上，只会从「${line}」里拿掉。`, ok: "删掉" },
   },
   // 输入框上方的补充说明条（拒绝原因、批注）：画布上写成"批注 · 标签：内容"
   noteChip: (label, text) => `批注 · ${label}：${text}`,
   removeNote: "去掉这条批注",
+  composerBusy: "等 AI 处理完再说", // AI 在忙时输入框的占位字（"AI 正在……"这一行在聊天里画）
   // AI 创建的卡第一次进卡页时，聊天里说的一句话；没有章的点子卡（卷纲放出的，采纳时才规划）说采纳，带章的说怎么写
   cardOpening: (name, hasChapters) =>
     !hasChapters
@@ -172,7 +229,12 @@ export const LINES = {
   count: (n) => `${n} 条`,
   people: (names) => `相关人物：${names || "—"}`,
   records: (n) => `${n} 条记录`,
-  recent: (v, c) => `最近 · 第 ${v} 卷 · 第 ${c} 章`,
+  recent: (v, c) => `最近 · 第 ${v} 卷${c ? ` · 第 ${c} 章` : ""}`,
+  // 记录的位置：挂卡不挂章的记录 chap_no 是 0，不写章，写到卡
+  recordMeta: (r) => {
+    if (r.chap_no) return `${r.kind} · 第 ${r.chap_no} 章`;
+    return r.vol_no ? `${r.kind} · 第 ${r.vol_no} 卷 · ${r.card_name}` : r.kind;
+  },
   noOpenMatch: (q) => `没有和「${q}」有关的没完的线。`,
   noMatch: (q) => `没有和「${q}」有关的线。`,
   add: "新增一条线",
@@ -245,7 +307,7 @@ export const LINES = {
     cancel: "取消",
   },
   // 卡页聊天里 propose_lines 提的新线（建议卡）、卡页控制台"故事线"里的新线候选、章页下方的待确认条
-  suggestLine: { adopted: "线已加入，并挂在这张卡上。要重新规划才会用上它。", rejected: "已拒绝这条线", replan: "去重新规划", act: (kind) => `挂到这张卡：${kind}` },
+  suggestLine: { adopted: "线已加入，并挂在这张卡上。要重新规划才会用上它。", replan: "去重新规划", act: (kind) => `挂到这张卡：${kind}` },
   roleEdit: { label: "这条线的作用", holder: "这条线最终要到哪里（双击修改）" },
   chapterPending: {
     title: "待确认",
@@ -292,7 +354,11 @@ export const CONSOLE = {
   focus: "聚焦模式",
   focusTip: "逐章细看、直接改章表",
   quote: "引用",
-  done: "完成",
+  mineSave: "保存",
+  mineUnsent: "想法未发送",
+  mineSend: "发送给 AI",
+  mineSendTip: "把这段话当作你在聊天里说的一句话，连同还没发的批注一起发给 AI",
+  mineHeld: (n) => `还有 ${n} 条“重写本章”的批注没发，在聊天里点“交给 AI”`,
   answerOk: "答好了",
   answered: "已回答",
   reopen: "改",
@@ -302,7 +368,21 @@ export const CONSOLE = {
   noQuestions: "没有要回答的",
   noLineYet: "还没有挂线",
   noLineVolume: "还没有",
-  noPeopleDoc: "世界观里还没有人物",
+  noPeopleYet: "写完章后会自动列出出场的人物，也可以点“＋ 加人物”自己加。",
+  addPerson: "＋ 加人物",
+  dropPersonTip: (name) => `点一下取下${name}`,
+  chapterLineTip: "这张卡章计划里涉及的线，只读；要改去章表",
+  chaptersLoading: "正在读各章计划…",
+  fromChapters: (positions) => `来自第 ${[...positions].sort((a, b) => a - b).join("、")} 章`,
+  // 选人弹层（PersonPicker）
+  picker: {
+    title: "加人物",
+    search: "搜名字或标签",
+    planned: "计划里提到的",
+    none: "没有别的人物了",
+    noMatch: "没有匹配的人物",
+    more: (n) => `还有 ${n} 个`,
+  },
   endpoint: "终点",
   endpointAria: "这张卡的终点",
   endpointHolder: "这张卡最后停在哪里？双击写",
@@ -330,17 +410,19 @@ export const CONSOLE = {
   shiftText: (name, before, after, chapter) => `${name}：${before || "（无）"} → ${after || "（无）"}${chapter ? `（第 ${chapter} 章）` : ""}`,
   // 两种控制台各自的字：kicker 是框顶的小标题；caps 的 id 对应 Console.js 里的 PANELS
   card: {
+    openText: "展开故事卡纲",
     kicker: "故事卡纲　这张卡要讲什么故事",
     addLine: "＋ 挂一条线",
     caps: [
       { id: "mine", label: "我的想法", hint: "我的想法　随时写，规划时原样交给 AI" },
       { id: "lines", label: "故事线", hint: "涉及的线　点“＋ 挂一条线”，到线库里选" },
-      { id: "people", label: "人物", hint: "对应的人物　点名字加上或取下" },
+      { id: "people", label: "人物", hint: "对应的人物　点名字取下，点“＋ 加人物”加上" },
       { id: "questions", label: "待回答", hint: "缺信息的问题　规划时必须知道、又没法补的" },
       { id: "plan", label: "AI 的规划", hint: "AI 的规划　人物状态变化、资源变化、故事介绍" },
     ],
   },
   volume: {
+    openText: "展开卷纲",
     kicker: "卷纲　这一卷的基调",
     addLine: "＋ 加一条线",
     caps: [

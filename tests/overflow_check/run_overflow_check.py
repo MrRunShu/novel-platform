@@ -26,6 +26,8 @@ import stress_book
 
 SCAN_JS = (HERE / "scan.js").read_text(encoding="utf-8")
 START_TIMEOUT = 30
+NORMAL_VIEWPORT = {"width": 1440, "height": 900}
+WIDE_VIEWPORT = {"width": 2200, "height": 1000}
 PAGE_SETTLE_MS = 2000
 EXPAND_SETTLE_MS = 1000
 # 人物页的资源行默认收起，每次变化（.pchg__delta 等）展开后才渲染；只点行头部的展开箭头，不碰会改数据的按钮
@@ -67,6 +69,11 @@ def page_paths(book: dict) -> list[str]:
     return paths
 
 
+def wide_paths(book: dict) -> list[str]:
+    """“能力与规则”页只有在大框里（宽 600 以上）才该并排，1440 宽的窗口里这一页的框只有 400 多，量不到，所以再用宽窗口量一次。"""
+    return [f"/#/n/{book['novel_id']}/node/{urllib.parse.quote('doc:' + book['docs']['能力与规则'], safe='')}"]
+
+
 def scan_page(page, url: str) -> list[dict]:
     """加载失败、控制台出现页面错误也算问题，不静默跳过。"""
     errors: list[str] = []
@@ -90,10 +97,10 @@ def scan_page(page, url: str) -> list[dict]:
 
 
 def print_table(rows: list[tuple[str, dict]]) -> None:
-    print(f"{'页面':<60} {'类别':<10} {'元素':<36} {'文字':<30} {'超出px':>6} {'条数':>4}")
+    print(f"{'页面':<60} {'类别':<12} {'元素':<36} {'文字':<30} {'数值':>6} {'条数':>4}")
     for path, r in rows:
         path = re.sub(r"[0-9a-f]{32}", lambda m: m[0][:6], path)  # id 太长，只留前 6 位方便看
-        print(f"{path[:60]:<60} {r['kind']:<10} {r['el']:<36} {r['text']:<30} {r['over']:>6} {r['n']:>4}")
+        print(f"{path[:60]:<60} {r['kind']:<12} {r['el']:<36} {r['text']:<30} {r['over']:>6} {r['n']:>4}")
 
 
 def main() -> int:
@@ -129,9 +136,11 @@ def main() -> int:
                 with sync_playwright() as pw:
                     browser = pw.chromium.launch()
                     try:
-                        for path in page_paths(book):
+                        jobs = [(p, NORMAL_VIEWPORT) for p in page_paths(book)]
+                        jobs += [(p, WIDE_VIEWPORT) for p in wide_paths(book)]
+                        for path, viewport in jobs:
                             # 每页一个新标签：只有整页加载才拿得到 HTTP 状态，同页换“#”路由拿不到
-                            page = browser.new_page(viewport={"width": 1440, "height": 900})
+                            page = browser.new_page(viewport=viewport)
                             rows += [(path, r) for r in scan_page(page, base + path)]
                             page.close()
                     finally:

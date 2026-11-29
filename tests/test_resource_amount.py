@@ -168,7 +168,7 @@ def test_deleting_a_chapter_does_not_lock_the_resource(tmp_path, nid):
 
 
 def test_delta_must_be_a_finite_number(tmp_path, nid):
-    for bad in (10**400, True, float("inf"), float("-inf"), float("nan"), "5"):
+    for bad in (10**400, True, float("inf"), float("-inf"), float("nan"), "5", 0, 0.0):
         with pytest.raises(InvalidInput):
             resources._check_delta(bad)
     assert resources._check_delta(2962) == 2962.0
@@ -185,3 +185,42 @@ def test_chat_person_page_shows_amount_and_deltas_only_when_recorded(tmp_path, n
     assert "- 现金（持有，2908.5镑）" in text
     assert "获得（" in text and "+2962镑" in text and "-53.5镑：买药" in text
     assert "- 魔镜（持有）；获得（章已删）：拾得" in text
+
+
+def test_spending_part_of_a_counted_resource_keeps_it_held(tmp_path, nid):
+    rid = _cash(tmp_path, nid)
+    assert resources.add_change(tmp_path, nid, rid, "消耗", delta=-962)["result"] == "持有"
+    assert resources.add_change(tmp_path, nid, rid, "使用", delta=-1000)["result"] == "持有"
+    assert _sheet_resource(tmp_path, nid)["status"] == "持有"
+    assert resources.add_change(tmp_path, nid, rid, "消耗", delta=-1000)["result"] == "已用完"  # 归零才算用完
+    assert _sheet_resource(tmp_path, nid)["status"] == "已用完"
+
+
+def test_a_spend_without_delta_on_a_counted_resource_follows_the_remaining_amount(tmp_path, nid):
+    rid = _cash(tmp_path, nid)
+    assert resources.add_change(tmp_path, nid, rid, "消耗")["result"] == "持有"  # 之前已有数量，还剩 2962
+
+
+def test_a_resource_without_amount_keeps_the_old_default_for_spending(tmp_path, nid):
+    res = resources.add_resource(tmp_path, nid, PER, "魔镜")
+    assert resources.add_change(tmp_path, nid, res["id"], "消耗")["result"] == "已用完"
+
+
+def test_editing_a_change_back_to_the_default_result_uses_the_remaining_amount(tmp_path, nid):
+    rid = _cash(tmp_path, nid)
+    change = resources.add_change(tmp_path, nid, rid, "消耗", delta=-100, result="花掉了")
+    assert resources.edit_change(tmp_path, nid, change["id"], {"result": ""})["result"] == "持有"
+
+
+def test_going_negative_says_where_and_how_far(tmp_path, nid):
+    ch1, ch2 = _two_chapters(tmp_path, nid)
+    rid = resources.add_resource(tmp_path, nid, PER, "现金")["id"]
+    resources.add_change(tmp_path, nid, rid, "获得", delta=3500, chapter_id=ch2)
+    with pytest.raises(InvalidInput, match=r"记到「第 1 章」时累计数量会变成 -3000"):
+        resources.add_change(tmp_path, nid, rid, "使用", delta=-3000, chapter_id=ch1)
+
+
+def test_going_negative_without_a_place_says_the_final_total(tmp_path, nid):
+    rid = _cash(tmp_path, nid)
+    with pytest.raises(InvalidInput, match=r"最后累计数量会变成 -38"):
+        resources.add_change(tmp_path, nid, rid, "使用", delta=-3000)

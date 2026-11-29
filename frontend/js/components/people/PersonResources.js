@@ -118,7 +118,7 @@ export default {
           </div>
           <div v-for="c in r.changes" :key="c.id" class="pchg" :class="{ 'pchg--pending': c.pending }">
             <span class="pchg__k" :class="'pchg__k--' + c.kKey">{{ c.kind }}</span>
-            <span class="pchg__at">{{ c.label }}</span>
+            <span v-if="c.label" class="pchg__at" :title="c.label">{{ c.label }}</span>
             <span v-if="c.delta !== undefined" class="pchg__delta">{{ signed(c.delta) }}{{ r.unit }}</span>
             <InlineName class="pchg__text" :value="c.note" :label="P.editNote" :placeholder="c.result" :max="500" :save="(note) => saveChangeNote(c, note)"><span class="inline-name__text">{{ c.note || c.result }}</span></InlineName>
             <PendingActions v-if="c.pending" :novel-id="novelId" :obj-id="c.id" @done="$emit('changed')" />

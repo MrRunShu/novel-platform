@@ -19,7 +19,7 @@ export default {
         <button type="button" class="abil-pill" @click.stop="$emit('open')">{{ L.expand }}</button>
         <button type="button" class="abil-pill" @click.stop="$emit('quote')">{{ L.quote }}</button>
       </div>
-      <span class="abil-sum__name">{{ name }}</span>
+      <span class="abil-sum__name" :title="name">{{ name }}</span>
       <span v-if="tags.length" class="abil-sum__tags"><span v-for="t in tags" :key="t" class="abil-sum__tag">{{ t }}</span></span>
       <p v-if="text.trim()" class="abil-sum__text">{{ text }}</p>
       <div v-else class="abil-sum__none">

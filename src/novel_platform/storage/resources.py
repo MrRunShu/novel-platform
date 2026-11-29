@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import ids, lines, novels, plan, proposals
+from novel_platform.storage import abilities, ids, lines, novels, plan, proposals
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Card, Person, PersonState, Resource, ResourceChange
 
@@ -23,6 +23,7 @@ _USED_UP = "已用完"
 STANCE = "立场"  # 人物状态里的这一项显示在派系列表的人物行上
 # 变化后的状态词默认值；"变化"（损耗、升级、待卖）的词因事而异，调用方不给就当还持有
 _DEFAULT_RESULT = {"获得": _HELD, "使用": _HELD, "消耗": _USED_UP, "变化": _HELD}
+_SPENDING = ("使用", "消耗")  # 用数量记的资源，这两种要看还剩多少才知道是不是用完
 NAME_MAX = 60
 UNIT_MAX = 10
 PENDING_MODELS = (Resource, ResourceChange, PersonState)  # 能是待确认的三张表；采纳、拒绝按 id 在这里找
@@ -45,11 +46,10 @@ def _resource(s: Session, resource_id) -> Resource:
     return row
 
 
-def _check_ref(value):
-    """引用是能力与规则里的路径，形状由 abilities 管；这里只挡住不是 JSON 结构的值。"""
-    if value is not None and not isinstance(value, (dict, list)):
-        raise InvalidInput("引用必须是字典、列表或 None")
-    return value
+def _check_ref(s: Session, novel_id: str, value):
+    """等级引用（状态的 ref、资源的 grade_ref）指向能力与规则里的路径：None 是不指；否则对着这本书现在的力量体系校验，
+    规矩只在 abilities.check_ref。只在写入时查，已存的旧引用读出不查。"""
+    return None if value is None else abilities.check_ref(novels.get_book(s, novel_id).abilities, value)
 
 
 def _check_chapter(s: Session, chapter_id) -> str | None:
@@ -95,7 +95,7 @@ def set_state(
             person_id=person_id,
             item=item,
             value=value,
-            ref=_check_ref(ref),
+            ref=_check_ref(s, novel_id, ref),
             chapter_id=_check_chapter(s, chapter_id),
             label=_label(s, chapter_id, label),
             seq=top + 1,
@@ -173,7 +173,20 @@ def _check_delta(value) -> float | None:
         raise InvalidInput("增减量必须是有限的数字") from None
     if not math.isfinite(number):
         raise InvalidInput("增减量必须是有限的数字")
+    if number == 0:
+        raise InvalidInput("增减量不能是 0；不记数量就不要填")
     return number
+
+
+def _default_result(s: Session, resource_id: str, kind: str, delta: float | None, skip_id: str | None = None) -> str:
+    """没给状态词时的默认。用数量记的资源（这次带了增减量，或之前已有数量），使用、消耗之后还剩数量就仍是持有，
+    只有归零才是已用完——否则消耗一笔就把还有一千多的整件资源显示成已用完。skip_id 是正在改的那条自己。"""
+    if kind not in _SPENDING:
+        return _DEFAULT_RESULT[kind]
+    before = _amount([c for c in _ordered_changes(s, resource_id) if c.id != skip_id])
+    if before is None and delta is None:
+        return _DEFAULT_RESULT[kind]
+    return _HELD if round((before or 0) + (delta or 0), 6) > 0 else _USED_UP
 
 
 def add_resource(
@@ -203,7 +216,7 @@ def add_resource(
             name=name,
             note=plan.check_text(note, "资源说明", plan.TEXT_MAX),
             state=state,
-            grade_ref=_check_ref(grade_ref),
+            grade_ref=_check_ref(s, novel_id, grade_ref),
             unit=plan.check_text(unit, "资源的单位", UNIT_MAX),
             created=stamp(),
         )
@@ -232,7 +245,7 @@ def edit_resource(root: Path, novel_id: str, resource_id: str, fields: dict) -> 
         if "unit" in fields:
             row.unit = plan.check_text(fields["unit"], "资源的单位", UNIT_MAX)
         if "grade_ref" in fields:
-            row.grade_ref = _check_ref(fields["grade_ref"])
+            row.grade_ref = _check_ref(s, novel_id, fields["grade_ref"])
         s.flush()
         return _resource_dict(row, _ordered_changes(s, row.id), resource_state(s, row.id))
 
@@ -269,7 +282,7 @@ def add_change(
     state: str = "",
     delta: float | None = None,
 ) -> dict:
-    """记一次资源变化。result 是变化后的状态词，不给就按种类取默认（消耗是已用完，其余是持有）。
+    """记一次资源变化。result 是变化后的状态词，不给就按种类取默认（见 _default_result）。
     delta 是数量的增减量，不给就是这次不记数量；会让累计数量小于 0 的拒绝。"""
     if kind not in KINDS:
         raise InvalidInput(f"资源变化的种类只能是 {' / '.join(KINDS)}：{kind!r}")
@@ -284,7 +297,7 @@ def add_change(
             id=ids.new_id(s),
             resource_id=resource_id,
             kind=kind,
-            result=plan.check_text(result, "变化后的状态", NAME_MAX) or _DEFAULT_RESULT[kind],
+            result=plan.check_text(result, "变化后的状态", NAME_MAX) or _default_result(s, resource_id, kind, delta),
             card_id=card_id,
             chapter_id=_check_chapter(s, chapter_id),
             label=_label(s, chapter_id, label),
@@ -307,11 +320,13 @@ def edit_change(root: Path, novel_id: str, change_id: str, fields: dict) -> dict
             raise NotFound("找不到这条资源变化")
         if "note" in fields:
             row.note = plan.check_text(fields["note"], "变化说明", plan.TEXT_MAX)
-        if "result" in fields:
-            row.result = plan.check_text(fields["result"], "变化后的状态", NAME_MAX) or _DEFAULT_RESULT[row.kind]
         if "delta" in fields:
             row.delta = _check_delta(fields["delta"])
             _check_amount(s, row.resource_id)
+        if "result" in fields:
+            row.result = plan.check_text(fields["result"], "变化后的状态", NAME_MAX) or _default_result(
+                s, row.resource_id, row.kind, row.delta, row.id
+            )
         s.flush()
         return _change_dict(row)
 
@@ -388,14 +403,18 @@ def _check_amount(s: Session, resource_id: str) -> None:
     s.flush()
     changes = [c for c in _ordered_changes(s, resource_id) if c.state != lines.PENDING and c.delta is not None]
     total = 0.0
-    low = None  # 有位置的变化处的最小累计
+    first_low = None  # (位置文字, 累计)：有位置的变化处，累计第一次小于 0 的地方
     for c in changes:
         total += c.delta
-        if lines.live_place(s, c.card_id, c.chapter_id) is not None:
-            low = total if low is None else min(low, total)
-    if round(total, 6) < 0 or (low is not None and round(low, 6) < 0):
+        if first_low is None and round(total, 6) < 0 and lines.live_place(s, c.card_id, c.chapter_id) is not None:
+            first_low = (c.label or "这一步", total)
+    if first_low is not None or round(total, 6) < 0:
         name = s.scalar(select(Resource.name).where(Resource.id == resource_id))
-        raise InvalidInput(f"资源「{name}」的数量不能小于 0：欠下的要记成线，不记负资源")
+        where, shown = first_low if first_low else ("", total)
+        at = f"记到「{where}」时" if where else "最后"
+        raise InvalidInput(
+            f"资源「{name}」的数量不能小于 0：{at}累计数量会变成 {_tidy(shown)}；欠下的要记成线，不记负资源"
+        )
 
 
 def _resource_dict(row: Resource, changes: list[ResourceChange], status: str) -> dict:

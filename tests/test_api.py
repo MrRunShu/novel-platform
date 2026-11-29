@@ -1179,7 +1179,7 @@ def test_chapters_list_includes_partial_and_authors(tmp_path):
         "第一段\n\n第二段",
         False,
     )
-    assert [a["author"] for a in first["authors"]] == ["user"] * 3  # 标题行、两段；没有标记的当作者自己写的
+    assert [a["author"] for a in first["authors"]] == ["user"] * 2  # 两段正文（标题行不算）；没有标记的当作者自己写的
     assert (second["id"], second["position"], second["partial"]) == (second_id, 2, True)
 
 
@@ -1197,7 +1197,6 @@ def test_chapter_authors_follow_ai_writes(tmp_path):
     )
     (chapter,) = client.get(card_url(client, nid, cid, tail="/chapters")).json()
     assert [(a["text"], a["author"]) for a in chapter["authors"]] == [
-        ("# 第一章", "user"),  # 标题行没变，沿用原来的作者
         ("AI 的正文", "ai"),
         ("我加的", "user"),
     ]
@@ -1664,3 +1663,51 @@ def test_resource_amount_goes_through_the_api_and_negative_totals_are_rejected(t
     assert client.put(f"{base}/resources/{res['id']}", json={"unit": "枚"}).json()["unit"] == "枚"
     [row] = client.get(f"{base}/people/{pid}/sheet").json()["resources"]
     assert row["amount"] == 2962
+
+
+def _ai_chapter(tmp_path, client, body="甲段\n\n乙段"):
+    nid = new_novel(client)
+    vol = plan.first_volume(tmp_path, nid)
+    cid = add_card(client, nid)
+    chapter_id = plan.add_card_chapter(tmp_path, nid, cid, "旧章名", "原文", volume=vol)["id"]
+    changes.apply_write(tmp_path, nid, f"chapter:{chapter_id}", plan.chapter_text("旧章名", body), "ai", {})
+    url = card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")
+    list_url = card_url(client, nid, cid, tail="/chapters")
+    return nid, chapter_id, url, lambda: client.get(list_url).json()[0]
+
+
+def test_rename_chapter_only_keeps_authors(tmp_path):
+    client = make_client(tmp_path)
+    _, _, url, read = _ai_chapter(tmp_path, client)
+    assert client.put(url, json={"title": "新章名", "body": "甲段\n\n乙段"}).status_code == 200
+    chapter = read()
+    assert chapter["title"] == "新章名"
+    assert [(a["text"], a["author"]) for a in chapter["authors"]] == [("甲段", "ai"), ("乙段", "ai")]
+
+
+def test_edit_one_paragraph_marks_only_it_and_authors_match_body(tmp_path):
+    client = make_client(tmp_path)
+    _, _, url, read = _ai_chapter(tmp_path, client)
+    client.put(url, json={"title": "旧章名", "body": "甲段\n\n乙段改"})
+    chapter = read()
+    assert [(a["text"], a["author"]) for a in chapter["authors"]] == [("甲段", "ai"), ("乙段改", "user")]
+    assert len(chapter["authors"]) == len([p for p in chapter["body"].split("\n\n") if p.strip()])
+
+
+def test_rename_and_edit_body_title_does_not_matter(tmp_path):
+    client = make_client(tmp_path)
+    _, _, url, read = _ai_chapter(tmp_path, client)
+    client.put(url, json={"title": "新章名", "body": "甲段改\n\n乙段"})
+    assert [(a["text"], a["author"]) for a in read()["authors"]] == [("甲段改", "user"), ("乙段", "ai")]
+
+
+def test_old_marks_with_title_still_read_and_realign(tmp_path):
+    client = make_client(tmp_path)
+    nid, chapter_id, url, read = _ai_chapter(tmp_path, client)
+    ref = f"chapter:{chapter_id}"
+    old = [{"h": changes._hash(p), "a": "ai"} for p in ("# 旧章名", "甲段", "乙段")]  # 旧版本：标题也记了一段
+    changes.restore_marks(tmp_path, nid, ref, old)
+    assert [(a["text"], a["author"]) for a in read()["authors"]] == [("甲段", "ai"), ("乙段", "ai")]
+    client.put(url, json={"title": "新章名", "body": "甲段\n\n乙段"})
+    assert [a["author"] for a in read()["authors"]] == ["ai", "ai"]
+    assert [m["a"] for m in changes.marks_snapshot(tmp_path, nid, ref)] == ["ai", "ai"]

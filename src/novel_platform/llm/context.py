@@ -189,6 +189,20 @@ def _earlier_cards_lines(cards: list[dict]) -> str:
     return "\n".join(rows) or _NONE
 
 
+def _existing_chapter_lines(chapters: list[dict]) -> str:
+    """现有章表：每章一行。chapters 每项 {position, by_author, task, end_state, needs: [名字], withheld: [名字], lines: [文字], shifts: [文字], resources: [文字]}。"""
+
+    def part(items: list[str]) -> str:
+        return "、".join(items) or _NONE
+
+    return "\n".join(
+        f"第 {c['position']} 章（{'作者亲手加的' if c['by_author'] else 'AI 规划的'}）：功能：{c['task'] or _EMPTY}；"
+        f"章末情形：{c['end_state'] or _EMPTY}；需要的设定：{part(c['needs'])}；不发的东西：{part(c['withheld'])}；"
+        f"涉及的线：{part(c['lines'])}；人物状态变化：{part(c['shifts'])}；资源变化：{part(c['resources'])}"
+        for c in chapters
+    )
+
+
 def plan_chapters_input(
     *,
     card_body: str,
@@ -207,6 +221,7 @@ def plan_chapters_input(
     direction: str = "",
     opinion: str = "",
     rejected_lines: list[dict] = (),
+    existing_chapters: list[dict] = (),
 ) -> str:
     """规划（把故事卡拆成章）的用户消息，按附录一 1.2 的模板拼。卡纲上看得到的就是输入：
     故事想法 = 卡纲正文 + 作者的一句话想法 + 作者挑的对应人物 + 作者回答过的问题；卷纲带上这一卷的基调；
@@ -215,7 +230,8 @@ def plan_chapters_input(
     chapter_count 只在作者指定了章数时给。章数范围在系统提示词里，不在这里。
     direction 是作者从 AI 提的几个方向里选定的那一个（"标题：说明"），另起一行，不并进作者自己的想法。
     opinion 是作者对这次规划的意见，原话原样放在选定的方向之后，不改写、不并进卡纲和想法。
-    rejected_lines 是作者拒绝过的新线 [{name, role}]，单独一行告诉模型别再提；没有就不出这一行。"""
+    rejected_lines 是作者拒绝过的新线 [{name, role}]，单独一行告诉模型别再提；没有就不出这一行。
+    existing_chapters 是重新规划时这张卡现有的章表（见 _existing_chapter_lines），接在最后；没有（新建卡）就不出这一段，输入和以前一样。"""
     idea_lines = ["卡纲：", card_body.strip()]
     if direction.strip():
         idea_lines += ["", f"选定的方向：{direction.strip()}"]
@@ -252,6 +268,12 @@ def plan_chapters_input(
         _earlier_cards_lines(list(earlier_cards)),
         f"用户指定的章数（可为空）：{chapter_count or ''}",
     ]
+    if existing_chapters:
+        lines += [
+            "",
+            "【现有章表】（这张卡现在已经排好的待写章；怎么沿用、改写见系统提示词）",
+            _existing_chapter_lines(list(existing_chapters)),
+        ]
     return "\n".join(lines)
 
 

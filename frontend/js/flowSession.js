@@ -1,13 +1,13 @@
 import { ref } from "vue";
 import { api, errorText } from "./api.js";
-import { annotationsOf } from "./annotations.js";
+import { annotationsOf, draftsOf, isBodyNote, promoteDrafts, sendIdeaDraft, takeIdeaDraft } from "./annotations.js";
 import { CHAPTER_STATUS } from "./chapterInfo.js";
-import { THINKING, changeRow, placedCardsRow } from "./chatSession.js";
+import { changeRow, placedCardsRow } from "./chatSession.js";
 import { LABELS } from "./labels.js";
 import { watchPlanRetry } from "./planProgress.js";
 import { takePendingIdea } from "./pendingIdea.js";
 import { readStored, writeStored } from "./storage.js";
-import { refreshSuggestions, removeNote } from "./stores/chat.js";
+import { markSending, refreshSuggestions, removeNote } from "./stores/chat.js";
 
 const AUTO_KEY = "novel-platform.flow.auto.";
 // 记住"这个对话（书 + scope）已经自动开始过流程"：用户中途放弃后，刷新页面不该又被拉起来。
@@ -22,6 +22,7 @@ const remember = (key) => writeStored(AUTO_KEY + key, "1");
 // handlers.go(路由) 采纳了卷纲放出的点子卡后进它的卡页；
 // handlers.beforeAutoStart() 可选，自动开始前先放一张卡等用户处理完（只在真的要自动开始时调，刷新后被记录挡掉的不调）。
 // handlers.writeAll()：已有的故事卡页上"交给 AI"发现还有没写完的章时调，由页面开始连续写章（见 assign）。
+// handlers.rewriteChapters(notes)：批注里有"正文类"（chapter_body）时调，由页面确认后让 AI 一章章重写（见 assign）。
 // 流程是同步 HTTP（调模型要几十秒）：请求期间对话里放一行"AI 正在写"（note.live，画成细行），输入区由调用方按 busy 锁住。
 // 问题卡一出现这一行就撤了：等回答时卡本身就是当前一站。
 export function useFlowSession(chat, where, handlers) {
@@ -251,6 +252,7 @@ export function useFlowSession(chat, where, handlers) {
       chat.remove(status);
       done(result);
       handlers.changed();
+      return true;
     } catch (e) {
       if (mine !== epoch) return;
       chat.remove(status);
@@ -278,25 +280,71 @@ export function useFlowSession(chat, where, handlers) {
     );
 
   // 按批注改：把输入框上方的批注条交给 AI，改好后聊天里出"已改：…（撤销）"一行，撤销走计划格子自己的接口。
-  // 成功才清掉批注条；失败留着，可以重试
-  const applyNotes = (base, notes) =>
-    waiting(
-      THINKING,
+  // 成功才清掉批注条；失败留着，可以重试。成功返回 true
+  // then：成功后接着做的事（重试成功也会做）
+  // 发送期间批注条标成 sending（输入框上方不显示），失败了再放回去
+  async function sendNotes(base, notes, then) {
+    const ids = notes.map((n) => n.id);
+    markSending(ids, true);
+    const ok = await waiting(
+      LABELS.anno.applying,
       () => api("POST", `${base}/annotations/apply`, { notes: notes.map(({ target, label, text }) => ({ target, label, text })) }),
       (done) => {
         notes.forEach((n) => removeNote(n.id));
         chat.add(changeRow(LABELS.anno.applied, done.summary, done.change_id, `${base}/annotations/undo/${encodeURIComponent(done.change_id)}`));
+        then?.();
       },
-      () => applyNotes(base, notes),
+      () => sendNotes(base, notes, then),
     );
+    if (!ok) markSending(ids, false);
+    return ok;
+  }
+  // 先在聊天里放一行"用户"消息，让人看到发出去了什么；重试走 sendNotes，不再放第二行
+  function applyNotes(base, notes, then) {
+    chat.add({ kind: "user", text: "", notes: notes.map(({ label, text }) => ({ label, text })) });
+    return sendNotes(base, notes, then);
+  }
 
   // 已有的故事卡页上，"交给 AI"只有一个意思，按这张卡现在的样子分派：
-  // 有批注条：按批注改 → 一章都没有：规划 → 还有没写完的章：连续写（页面做）→ 都写完了：说一句话
+  // 先把"保存"过的草稿转成批注条。有批注条：按批注改（计划类先应用；正文类 chapter_body 后端不认，交给页面确认后重写）→ 一章都没有：规划 → 还有没写完的章：连续写（页面做）→ 都写完了：说一句话
+  // "我的想法"框里保存、还没发的想法一起发给 AI：一开始取走（点两下不会发两次），等下面的动作做完再作为作者的一句话发（和聊天输入框同一条路，这时才不会和计划、批注应用抢着用对话）
   async function assign(base) {
     if (busy.value || assigning.value) return;
+    const { novelId, scope } = where();
+    const idea = takeIdeaDraft(scope);
+    try {
+      return await assignNow(base);
+    } finally {
+      if (idea) sendIdeaDraft(novelId, scope, idea);
+    }
+  }
+  async function assignNow(base) {
     const mine = epoch;
-    const notes = annotationsOf(where().scope);
-    if (notes.length) return applyNotes(base, notes);
+    const { scope } = where();
+    // "保存"过的批注草稿和批注条一起交给 AI。要先确认章还在：改正文批注的那一章被删了，草稿就丢掉
+    let chapterIds = null;
+    if (draftsOf(scope).some((d) => d.meta.target?.chapter_id)) {
+      assigning.value = true;
+      try {
+        chapterIds = new Set((await api("GET", `${base}/chapters`)).map((c) => c.id));
+      } catch (e) {
+        if (mine === epoch) failed(errorText(e), () => assign(base));
+        return;
+      } finally {
+        assigning.value = false;
+      }
+      if (mine !== epoch) return;
+    }
+    promoteDrafts(scope, chapterIds);
+    const notes = annotationsOf(scope);
+    if (notes.length) {
+      const body = notes.filter(isBodyNote);
+      const plan = notes.filter((n) => !isBodyNote(n));
+      const rewrite = body.length ? () => handlers.rewriteChapters(body) : null;
+      // 计划类应用成功（包括失败后用户点"重试"成功）才接着重写
+      if (plan.length) return applyNotes(base, plan, rewrite);
+      return rewrite?.();
+    }
     assigning.value = true;
     try {
       const have = await api("GET", `${base}/chapters`);

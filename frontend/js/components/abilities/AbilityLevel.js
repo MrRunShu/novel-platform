@@ -58,14 +58,14 @@ export default {
           <span class="abil-row__dot" :class="{ 'abil-row__dot--filled': r.filled }" aria-hidden="true"></span>
           <span class="abil-row__name">{{ r.name }}</span>
           <span class="abil-row__cell">
+            <span class="abil-row__acts">
+              <button type="button" :aria-label="L.up" :title="L.up" @click.stop="$emit('move', r.id, -1)">↑</button>
+              <button type="button" :aria-label="L.down" :title="L.down" @click.stop="$emit('move', r.id, 1)">↓</button>
+              <button type="button" class="abil-row__del" :aria-label="L.drop" :title="L.drop" @click.stop="$emit('drop', r.id)">×</button>
+            </span>
             <button v-if="r.enter" type="button" class="abil-row__enter" :aria-label="L.enter" :title="L.enter" @click.stop="$emit('enter', r.id)">›</button>
             <button v-if="r.split" type="button" class="abil-row__split" :title="L.splitTip" @click.stop="$emit('split', r.id)">{{ L.split }}</button>
             <span v-if="r.ranged" class="abil-row__numbered" :title="L.numberedTip">{{ L.numbered }}</span>
-          </span>
-          <span class="abil-row__acts">
-            <button type="button" :aria-label="L.up" :title="L.up" @click.stop="$emit('move', r.id, -1)">↑</button>
-            <button type="button" :aria-label="L.down" :title="L.down" @click.stop="$emit('move', r.id, 1)">↓</button>
-            <button type="button" class="abil-row__del" :aria-label="L.drop" :title="L.drop" @click.stop="$emit('drop', r.id)">×</button>
           </span>
         </div>
         <div v-if="adding" class="abil-row abil-row--new">

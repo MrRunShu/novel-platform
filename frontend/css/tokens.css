@@ -132,7 +132,6 @@
   --ribbon-ink: #2F4A3A;       /* 聚焦页：章末带里的字 */
   --chip-mine: #E4E2DA;        /* "你改过"的章标签底 */
   --mine-line: #D9D6CC;        /* 图例里"你改的"色块的描边 */
-  --mark-dash: #BDB8AA;        /* 改范围时，范围外的句子的虚线下划线 */
 
   /* 线库（画布 Lines）：线色本身由 lineColors.js 按序号取，写在元素的 --lc / --lh（色相）上；
      这里是由色相派生浅底和深字用的"饱和度 明度"，样式里写 hsl(var(--lh) var(--line-name)) */

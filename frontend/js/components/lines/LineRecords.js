@@ -61,7 +61,7 @@ export default {
         <div class="rec" :class="{ 'rec--picked': picked === r.i, 'rec--pending': r.pending }" :data-rec="r.i">
           <span class="rec__no">{{ r.no }}</span>
           <span class="rec__body">
-            <span class="rec__meta">{{ r.kind }} · 第 {{ r.chap_no }} 章<span v-if="r.pending" class="rec__ai">{{ LINES.aiProposed }}</span></span>
+            <span class="rec__meta">{{ LINES.recordMeta(r) }}<span v-if="r.pending" class="rec__ai">{{ LINES.aiProposed }}</span></span>
             <span class="rec__text">「{{ r.text }}」</span>
             <span v-if="r.opened" class="rec__rel">{{ LINES.opened }} <button type="button" class="lkb" @click="$emit('open-line', r.opened.id)">{{ r.opened.name }} ›</button></span>
             <span v-if="r.also" class="rec__rel">{{ LINES.alsoIn }} <button type="button" class="lkb" @click="$emit('open-line', r.also.line_id)">{{ r.also.line_name }} ›</button></span>
@@ -85,7 +85,7 @@ export default {
           </span>
           <span class="vrecs__rail" :class="'vrecs__rail--' + r.rail"><span class="vrecs__dot" :class="['ltrack__node--' + r.kindKey, { 'vrecs__dot--pending': r.pending, 'ltrack__node--live': r.i === lastLive && !closed, 'vrecs__dot--join': r.also }]" :style="r.also ? r.alsoVars : ''"></span></span>
           <div class="vrecs__box" :class="{ 'rec--picked': picked === r.i, 'rec--pending': r.pending }" :data-rec="r.i" @click="expanded = expanded === r.i ? -1 : r.i">
-            <span class="rec__meta">{{ r.kind }} · 第 {{ r.chap_no }} 章<span v-if="r.pending" class="rec__ai">{{ LINES.aiProposed }}</span>
+            <span class="rec__meta">{{ LINES.recordMeta(r) }}<span v-if="r.pending" class="rec__ai">{{ LINES.aiProposed }}</span>
               <RecordOps v-if="!r.pending" class="rec__ops" :novel-id="novelId" :record="r" @act="(type) => $emit('act', type, r)" />
             </span>
             <span class="rec__text" :class="{ 'rec__text--clip': expanded !== r.i && !r.pending }">「{{ r.text }}」</span>

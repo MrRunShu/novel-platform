@@ -451,7 +451,7 @@ def _chapter_item(svc, novel_id: str, c: dict) -> dict:
     """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]、lines 解析成线名等（已删的线不列）；待写章没有正文，也就没有作者标记。"""
     authors = []
     if c["status"] != plan.PLANNED:
-        # 作者标记是按 ref 的整段文本（含标题行）算的，这里用同一个文本才对得上
+        # 传 ref 的整段文本（含标题行）；changes 自己把标题行排除在作者标记之外
         authors = changes.paragraph_authors(
             svc.root, novel_id, refs.chapter_ref(c["id"]), plan.chapter_text(c["title"], c["body"])
         )

@@ -254,7 +254,7 @@ export default {
 
         <template v-else-if="node.kind === 'category'">
           <div class="doc-head"><div class="doc-head__text">
-            <span class="doc-head__kicker">世界观</span><h1 class="doc-head__title">{{ node.name }}</h1>
+            <span class="doc-head__kicker">世界观</span><h1 class="doc-head__title" :title="node.name">{{ node.name }}</h1>
           </div></div>
           <ItemList :items="categoryItems" :add-label="node.name === factionCategory ? '＋ 新增派系' : ''"
                     :adding="addingFaction" :on-add="() => (addingFaction = true)">
@@ -275,7 +275,7 @@ export default {
 
         <template v-else-if="node.kind === 'faction'">
           <div v-if="!introOpen" class="doc-head"><div class="doc-head__text">
-            <span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title">{{ doc.name }}</h1>
+            <span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title" :title="doc.name">{{ doc.name }}</h1>
           </div></div>
           <OutlineBlock v-if="!doc.fixed" :key="route.params.ref" v-model:expanded="introOpen" :accent="accentOf(doc.category)" title="派系介绍" :kicker="doc.name"
                         :text="intro" :target="objectRef('faction', doc.id)" :save="saveIntro" />

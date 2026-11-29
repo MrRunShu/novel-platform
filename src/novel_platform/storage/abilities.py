@@ -10,11 +10,12 @@
 import copy
 import hashlib
 import json
+import math
 from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
@@ -33,6 +34,12 @@ class NumberRange(_Model):
     start: float
     end: float
     unit: str = DEFAULT_UNIT
+
+    @field_validator("unit")
+    @classmethod
+    def _blank_unit_is_default(cls, unit: str) -> str:
+        # 空单位存下来界面会显示空白；回落成默认而不是报错，免得打断正在编辑的界面
+        return unit if unit.strip() else DEFAULT_UNIT
 
     @model_validator(mode="after")
     def _ordered(self):
@@ -158,6 +165,44 @@ def get_abilities(root: Path, novel_id: str) -> dict:
     with novels.session(root, novel_id) as s:
         stored = novels.get_book(s, novel_id).abilities
     return Abilities.model_validate(stored or {}).model_dump(mode="json")
+
+
+def _shown(number: float) -> str:
+    return str(int(number)) if float(number).is_integer() else str(number)
+
+
+def check_ref(stored: dict | None, ref) -> list:
+    """人物等级引用 [体系 id, 各层条目 id…, 末位可带一个数字] 对着这本书现在的力量体系校验，合格原样返回。
+    只在写入时调用：已经存下的旧引用（体系后来被删）读出时不查，界面显示"已失效"。
+    路径的走法和前端 abilityTree.listAt 一致：第 1 层是体系的 items，共用层看 shared_items，其余看上一项的 children。"""
+    if not isinstance(ref, list) or not ref:
+        raise InvalidInput("等级引用必须是列表：[体系 id, 各层条目 id…, 数字（可选）]")
+    system = next((x for x in (stored or {}).get("systems", []) if x.get("id") == ref[0]), None)
+    if system is None:
+        raise InvalidInput("引用的体系已经不存在")
+    layers = system.get("layers", [])
+    items, node = system.get("items", []), None
+    for at, part in enumerate(ref[1:], start=1):
+        if isinstance(part, str):
+            node = next((i for i in items if i.get("id") == part), None)
+            if node is None:
+                raise InvalidInput("引用的条目已经不存在")
+            below = layers[at] if at < len(layers) else None
+            items = below.get("shared_items", []) if below and below.get("shared") else node.get("children", [])
+        elif isinstance(part, (int, float)) and not isinstance(part, bool) and math.isfinite(part):
+            span = node.get("range") if node else None
+            if span is None:
+                raise InvalidInput("引用末尾的数字必须跟在一个有数字范围的条目后面")
+            if at != len(ref) - 1:
+                raise InvalidInput("引用里数字之后不能再有别的")
+            if not span["start"] <= part <= span["end"]:
+                unit = span.get("unit") or DEFAULT_UNIT
+                raise InvalidInput(
+                    f"等级 {_shown(part)} 不在 {_shown(span['start'])}～{_shown(span['end'])} {unit}的范围内"
+                )
+        else:
+            raise InvalidInput("引用里只能是条目 id（字符串）或末尾的数字")
+    return ref
 
 
 def _validated(data) -> Abilities:

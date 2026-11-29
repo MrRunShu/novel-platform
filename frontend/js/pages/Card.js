@@ -28,7 +28,8 @@ import { useLeaveGuard, withoutGuard } from "../leaveGuard.js";
 import { IDEA_MAX, NO_PLANNED_TEXT, cardRoute, linesPath, nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { STATUS } from "../status.js";
 import { novels } from "../stores/novel.js";
-import { postToChat, refreshSuggestions } from "../stores/chat.js";
+import { backToDraft } from "../annotations.js";
+import { markSending, postToChat, refreshSuggestions, removeNote } from "../stores/chat.js";
 import { suggestionActions } from "../suggestionSession.js";
 import { useWriteSession } from "../writeSession.js";
 
@@ -61,7 +62,9 @@ export default {
     const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 挂一条线"和目录最下面的"线库"都开它
     const asking = ref(false); // 正在问"本章要求"
     const editing = ref(false); // 正在手改本章：底部操作条收起
-    const writeAsk = ref(null); // 正在问"要开始写第 N 章吗"：{position, resume, adopt}
+    const writeAsk = ref(null); // 正在问"要连续写章吗"：{position, resume, adopt, total, left}
+    const rewriteAsk = ref(null); // 正在问"要按批注重写这几章吗"：{items: [{chapterId, idea, position, note}]}
+    let writeAfterLoad = false; // 点了聊天里的"采纳"：等章表取到最新后直接开始连续写（不再弹确认）
     const deleting = ref(null); // 正在问"确定删除这一章吗"：要删的那一章 {id, position, title}
     const deleteBusy = ref(false);
     const deleteError = ref("");
@@ -88,12 +91,16 @@ export default {
         const v = await api("GET", `/novels/${encodeURIComponent(id.value)}/volumes`);
         if (!isLatest()) return;
         // 地址里的卷不存在（旧链接）：回总览，不显示错误
-        if (!v.some((x) => x.id === vol.value)) return void router.replace(overviewRoute(id.value));
+        if (!v.some((x) => x.id === vol.value)) return void ((writeAfterLoad = false), router.replace(overviewRoute(id.value)));
         volumes.value = v;
         if (isNew.value) return;
         const [c, ch] = await Promise.all([api("GET", cardApi()), api("GET", cardApi() + "/chapters")]);
         if (!isLatest()) return;
         [card.value, chapters.value] = [c, ch];
+        if (writeAfterLoad) {
+          writeAfterLoad = false;
+          if (!busy.value && nextToWrite(ch)) run.start();
+        }
         // 开场白只在"AI 创建、还没认可、没进过"的卡第一次进入时说一次；放进聊天面板的消息流，不进聊天历史（刷新后不会再有）
         if (c.pending === "new" && !c.entered && greetedCard !== c.id) {
           greetedCard = c.id;
@@ -103,6 +110,7 @@ export default {
         api("POST", cardApi() + "/seen").catch(() => {});
       } catch (e) {
         if (!isLatest()) return;
+        writeAfterLoad = false; // 这次没取到章表，不开写；标记留着会让之后别的 load 突然开始写
         // 卡不存在（删掉了、旧链接）：回它所在的整卷页
         if (volumes.value && [400, 404].includes(e.status)) router.replace(volumePath(id.value, vol.value));
         else error.value = errorText(e);
@@ -159,10 +167,11 @@ export default {
         run.cancel();
         write.abort();
         write.clearError();
+        writeAfterLoad = false;
         volumes.value = card.value = chapters.value = null;
         outlineOpen.value = libOpen.value = asking.value = editing.value = noPlanned.value = false;
         actionError.value = "";
-        deleting.value = writeAsk.value = null;
+        deleting.value = writeAsk.value = rewriteAsk.value = null;
         if (isNew.value) visit.value = String(++visitSeq);
         load();
       },
@@ -172,12 +181,54 @@ export default {
     function askWriteAll() {
       const next = nextToWrite(chapters.value ?? []);
       if (!next) return;
-      writeAsk.value = { position: next.position, resume: next.status === CHAPTER_STATUS.PARTIAL, adopt: ["new", "replan"].includes(card.value?.pending) };
+      const { total, done } = chapterTally(chapters.value);
+      writeAsk.value = {
+        position: next.position,
+        resume: next.status === CHAPTER_STATUS.PARTIAL,
+        adopt: ["new", "replan"].includes(card.value?.pending),
+        total,
+        left: total - done,
+      };
+    }
+    // 点聊天里这张卡的建议卡"采纳"：先记下，等 changed 触发的 load() 取到最新章表再开写
+    function startAfterAccept() {
+      writeAfterLoad = true;
     }
     function confirmWriteAll() {
       writeAsk.value = null;
       run.start();
     }
+    // 聚焦页写完的章批注了正文（chapter_body，只在前端用）并点了"发送给 AI"/"交给 AI"：先问一句，确认了才一章章重写（每章用掉一次生成）。
+    // 这里按章当前的位置从小到大排；章已经被删掉的批注直接丢掉
+    function askRewrite(notes) {
+      const items = [];
+      for (const note of notes) {
+        const chapter = chapters.value?.find((c) => c.id === note.target.chapter_id);
+        if (chapter) items.push({ chapterId: chapter.id, idea: note.text, position: chapter.position, note });
+        else removeNote(note.id);
+      }
+      const say = (text) => postToChat(id.value, chatScope.value, { kind: "note", text });
+      if (!items.length) return say(LABELS.anno.chapterGone);
+      if (busy.value) return say(LABELS.anno.busyKeep);
+      rewriteAsk.value = { items: items.sort((a, b) => a.position - b.position) };
+    }
+    async function confirmRewrite() {
+      const { items } = rewriteAsk.value;
+      rewriteAsk.value = null;
+      const lines = items.map(({ note }) => ({ label: note.label, text: note.text }));
+      postToChat(id.value, chatScope.value, { kind: "user", text: "", notes: lines });
+      // 重写期间批注条标成 sending（输入框上方不显示）；某章没写完，剩下的批注放回去，写完的已经 removeNote
+      const ids = items.map(({ note }) => note.id);
+      markSending(ids, true);
+      try {
+        await run.startRewrite(items, (item) => removeNote(item.note.id));
+      } finally {
+        backToDraft(ids); // 写完的已经 removeNote；停止或出错时剩下的退回成草稿
+      }
+    }
+    const rewritePositions = computed(() => (rewriteAsk.value?.items ?? []).map((i) => i.position));
+    const rewriteTitle = computed(() => LABELS.anno.rewrite.title(rewritePositions.value));
+    const rewriteMessage = computed(() => LABELS.anno.rewrite.message(rewritePositions.value));
     // 写下一个要写的章：第一个待写章；它前面有写到一半的章就接着写那一章。没有可写的章：回到卡页，说清怎么办
     function startNext(idea = "") {
       const next = nextToWrite(chapters.value ?? []);
@@ -212,15 +263,16 @@ export default {
       }
     };
 
+    const leaveText = () => (run.rewriting.value ? LABELS.run.leaveRewrite : LABELS.run.leave);
     // 离开前的确认：正在写（含准备中）。"保留"是照旧停写（后端把已写的存成写到一半），"丢弃"让后端停下并丢掉这次写的
     // 连续写章中：不再开下一章，当前这一章按选的处理；离开了循环也就结束了
     useLeaveGuard(() =>
       run.on.value
         ? {
-            title: LABELS.run.leave.title,
-            message: LABELS.run.leave.message,
-            keepLabel: LABELS.run.leave.keep,
-            dropLabel: LABELS.run.leave.drop,
+            title: leaveText().title,
+            message: leaveText().message,
+            keepLabel: leaveText().keep,
+            dropLabel: leaveText().drop,
             keep: leave(async () => (run.halt(), await write.abort(), run.cancel())),
             drop: leave(async () => (run.halt(), await write.discard(), run.cancel())),
           }
@@ -318,6 +370,16 @@ export default {
       await api("PUT", `/novels/${encodeURIComponent(id.value)}/records/${encodeURIComponent(recordId)}/span`, { start, end });
       await refreshMarks();
     }
+    // 章页选中文字自己标成线：新建一条已确认的记录（线库页读到的就是它），再重取这一章的标记；删标记同理
+    const loadLines = () => api("GET", `/novels/${encodeURIComponent(id.value)}/lines`);
+    async function addMark({ line_id, kind, note, text, start, end }) {
+      await api("POST", `/novels/${encodeURIComponent(id.value)}/lines/${encodeURIComponent(line_id)}/records`, { kind, note, text, start, end, card_id: cardId.value, chapter_id: saved.value.id });
+      await refreshMarks();
+    }
+    async function removeMark(recordId, lineId) {
+      await api("DELETE", `/novels/${encodeURIComponent(id.value)}/records/${encodeURIComponent(recordId)}?line=${encodeURIComponent(lineId)}`);
+      await refreshMarks();
+    }
     const goLine = (lineId) => router.push(linesPath(id.value, lineId));
     const hasSection = (key) => !bundle.value || bundle.value.sections.some((s) => s.key === key);
     const focusTo = (chapterId = "") => `${cardTo()}?focus=1${chapterId ? `&chapter=${chapterId}` : ""}`;
@@ -347,11 +409,14 @@ export default {
       if (live.value) return liveChapterProps(base(), viewPosition.value, write.state);
       const c = saved.value;
       if (!c) return null;
-      const save = async (body) => {
-        await api("PUT", `${cardApi()}/chapters/${encodeURIComponent(c.id)}`, { title: c.title, body });
+      // 改正文和改章名是同一个 PUT：没改的那一项原样带上，后端整章覆盖
+      const putChapter = async (changes) => {
+        await api("PUT", `${cardApi()}/chapters/${encodeURIComponent(c.id)}`, { title: c.title, body: c.body, ...changes });
         await load();
       };
-      return savedChapterProps(base(), c, { busy: busy.value, save, marks: marks.value, setRange, goLine, proposals: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/proposals`, retryUpdate: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/update/retry` });
+      const save = (body) => putChapter({ body });
+      const rename = (title) => putChapter({ title });
+      return savedChapterProps(base(), c, { busy: busy.value, save, rename, marks: marks.value, setRange, goLine, loadLines, addMark, removeMark, proposals: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/proposals`, retryUpdate: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/update/retry` });
     });
 
     // ---- 卡的纲视图 ----
@@ -553,7 +618,7 @@ export default {
       id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
       hasContent: computed(() => !isNew.value), steps: computed(() => (isNew.value ? NEW_CARD_STEPS : PLAN_STEPS)), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
       canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
-      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, confirmWriteAll, RUN: LABELS.run, onFlowDone, toVolume, cardTarget,
+      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, onFlowDone, toVolume, cardTarget,
     };
   },
   template: `
@@ -566,8 +631,8 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy"
-                     @changed="load" @replan="goReplan" @flow-done="onFlowDone" @leave="toVolume" @write-all="askWriteAll" @stop-write="stopWrite" @see-result="enterFocus" />
+          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
+                     @changed="load" @replan="goReplan" @flow-done="onFlowDone" @leave="toVolume" @write-all="askWriteAll" @rewrite-chapters="askRewrite" @write-after-accept="startAfterAccept" @stop-write="stopWrite" @see-result="enterFocus" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
@@ -586,14 +651,14 @@ export default {
           <div v-else class="cardview">
             <header v-if="!outlineOpen" class="doc-head">
               <div class="doc-head__text">
-                <h1 class="doc-head__title doc-head__title--ui">{{ card.title }}</h1>
+                <h1 class="doc-head__title doc-head__title--ui" :title="card.title">{{ card.title }}</h1>
                 <div class="cardview__tags"><span v-for="t in tags" :key="t.text" class="pill-tag" :class="t.kind && 'pill-tag--' + t.kind">{{ t.text }}</span></div>
               </div>
             </header>
 
-            <Console v-if="!outlineOpen && !startEditing" :key="'console-' + card.id" kind="card" :novel-id="id" accent="camel" :title="card.title" :target="cardTarget"
+            <Console v-if="!outlineOpen && !startEditing" :key="'console-' + card.id" kind="card" :novel-id="id" accent="camel" :title="card.title" :target="cardTarget" :scope="chatScope"
                      :console-url="cardApiPath + '/console'" :plan-url="cardApiPath + '/plan'" :big="core" :endpoint="card.endpoint" :idea="card.idea"
-                     :lines="card.attached_lines" :pending-lines="card.pending_lines" :people="card.people" :questions="card.questions" :story="card.story"
+                     :lines="card.attached_lines" :pending-lines="card.pending_lines" :people="card.people" :chapters="chapters" :questions="card.questions" :story="card.story"
                      :save-big="saveCore" :save-endpoint="saveEndpoint" :on-focus-mode="enterFocus" :empty="emptyCard" :can-replan="canReplan && !busy" :plan-key="(chapters ?? []).map((c) => c.id).join()" @replan="goReplan" @saved="load" @open-lines="libOpen = true" @open-text="outlineOpen = true">
               <template #empty><DirectionStart variant="console" :novel-id="id" :volume="vol" :scope="chatScope" @changed="load" /></template>
             </Console>
@@ -625,8 +690,9 @@ export default {
         </template>
       </PageFrame>
 
-      <ConfirmDialog v-if="writeAsk" :title="RUN.askWrite.title(writeAsk.position, writeAsk.resume)" :message="RUN.askWrite.message(writeAsk.adopt)"
+      <ConfirmDialog v-if="writeAsk" :title="RUN.askWrite.title(writeAsk)" :message="RUN.askWrite.message(writeAsk)"
                      :confirm-label="RUN.askWrite.confirm" @confirm="confirmWriteAll" @cancel="writeAsk = null" />
+      <ConfirmDialog v-if="rewriteAsk" :title="rewriteTitle" :message="rewriteMessage" :confirm-label="ARW.confirm" @confirm="confirmRewrite" @cancel="rewriteAsk = null" />
       <ConfirmDialog v-if="deleting" title="确定删除这一章吗？" :message="deleteMessage" warm confirm-label="删除"
                      :busy="deleteBusy" :error="deleteError" @confirm="confirmDelete" @cancel="deleting = null" />
     </div>`,

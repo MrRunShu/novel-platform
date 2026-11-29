@@ -18,8 +18,10 @@ export function liveChapterProps(base, position, { phase, title, text, steps, st
 }
 
 // 已存的一章：busy（另一次写章进行中）时不能改；写到一半的章给"接着写"栏。
+// rename(新章名) 只给写完且没在写章的章用，其余章页不给改名入口；
+// loadLines() 读书里的线，addMark({line_id, kind, note, text, start, end}) 新建记录（位置换成码点再发）、removeMark(记录 id, 线 id) 删标记：只给写完的章；
 // proposals 是这一章待确认东西的接口路径（章页下方的"待确认"条）；marks 是接口给的线的标记；setRange(记录 id, 起点, 终点) 存改过的范围，位置是码点（后端的口径），goLine(线 id) 去线库
-export function savedChapterProps(base, chapter, { busy, save, marks = [], setRange, goLine, proposals = "", retryUpdate = "" }) {
+export function savedChapterProps(base, chapter, { busy, save, rename, marks = [], setRange, goLine, loadLines, addMark, removeMark, proposals = "", retryUpdate = "" }) {
   const tone = toneOf(chapter);
   const partial = chapter.status === CHAPTER_STATUS.PARTIAL;
   const { placed, stale } = placeMarks(chapter.body, marks);
@@ -27,6 +29,8 @@ export function savedChapterProps(base, chapter, { busy, save, marks = [], setRa
   return {
     ...base,
     heading: chapterHeading(chapter.position, chapter.title),
+    title: chapter.title,
+    rename: chapter.status === CHAPTER_STATUS.DONE && !busy ? rename : null,
     status: {
       text: `${TONE_LABEL[tone]} · ${formatNumber(wordCount(chapter.body))} 字`,
       kind: tone === "ai" ? "ai" : tone === "partial" ? "idle" : "plain",
@@ -40,6 +44,9 @@ export function savedChapterProps(base, chapter, { busy, save, marks = [], setRa
     staleMarks: stale,
     onRange: (recordId, start, end) => setRange(recordId, toCodePoint(chapter.body, start), toCodePoint(chapter.body, end)),
     goLine,
+    loadLines,
+    onMark: chapter.status === CHAPTER_STATUS.DONE ? (m) => addMark({ ...m, start: toCodePoint(chapter.body, m.start), end: toCodePoint(chapter.body, m.end) }) : null,
+    onUnmark: chapter.status === CHAPTER_STATUS.DONE ? removeMark : null,
     proposals,
     // 写完后更新失败只在写完的章上显示；retryUpdate 是重试的接口路径
     updateError: chapter.status === CHAPTER_STATUS.DONE ? (chapter.update_error ?? "") : "",

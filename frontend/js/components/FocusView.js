@@ -13,10 +13,10 @@ import FocusShifts from "./FocusShifts.js";
 import PlanEmpty from "./PlanEmpty.js";
 
 // 故事卡的聚焦模式：把这张卡的章表摊开，每个文字格都能直接改。
-// 页顶面板是终点、人物状态变化、检测汇总和程序算出的警告；中间一行转折点分布；然后每章一行（节点、竖线、章卡、章末）；
-// 底下是"＋ 加一章"、转折点列表和页脚。
+// 页顶面板是终点、人物状态变化、检测汇总和程序算出的警告；然后每章一行（节点、竖线、章卡、章末）；
+// 底下是"＋ 加一章"和页脚。
 // 终点只存卡上一处：面板里改的和最后一章的"终点"带是同一个值。
-// 终点、转折点、人物状态自己取（GET plan）；章的数据由上层给（chapters），因为章页和目录也在用。
+// 终点、人物状态自己取（GET plan）；章的数据由上层给（chapters），因为章页和目录也在用。
 // 任何一处改完：先让上层重新取章（refresh），再重取 plan，警告随之刷新。正在写章（busy）时结构不能改，后端也拒绝。
 // 加章、删章、写这一章牵涉确认框和写章状态，交给上层（emit）。
 // target 是从卡页点进来要定位的那一章：滚到它并短暂高亮。进入聚焦页就算作者看过了"✦ AI 刚改"，通知后端清掉。
@@ -92,7 +92,6 @@ export default {
     const savePlan = (chapterId) => (fields) => mutate(() => api("PUT", url(`chapters/${encodeURIComponent(chapterId)}/plan`), fields));
     const saveShift = (id, fields) => mutate(() => api("PUT", url(`shifts/${encodeURIComponent(id)}`), fields));
     const removeShift = (id) => mutate(() => api("DELETE", url(`shifts/${encodeURIComponent(id)}`)));
-    const addShift = () => mutate(() => api("POST", url("shifts"), { kind: "plot", content: "", chapter_id: props.chapters[0]?.id ?? null }));
 
     const written = computed(() => chapterTally(props.chapters).done);
     const next = computed(() => nextToWrite(props.chapters));
@@ -106,18 +105,6 @@ export default {
     // 检测行：写完的章里几章达成、几章偏离，另有"可能越界"的条数；没有写完的章（或一条结果都没有）就不显示
     const tally = computed(() => checkTally(props.chapters));
 
-    // 转折点：每章一行里的徽标和节点大小、分布条都由它来
-    const plots = computed(() => (plan.value?.shifts ?? []).filter((s) => s.kind === "plot"));
-    const turningsOf = (chapterId) => plots.value.filter((s) => s.chapter_id === chapterId);
-    // 分布条：每章一个点，实心 = 有转折点，空心绿 = 只有铺垫，灰 = 没有；有转折点的点旁标"第 N 章"，铺垫再加"· 铺垫"
-    const pace = computed(() =>
-      props.chapters.map((c) => {
-        const here = turningsOf(c.id);
-        const state = here.some((s) => !s.tag) ? "on" : here.length ? "set" : "off";
-        const label = here.length ? L.chapterNo(c.position) + (state === "set" ? ` · ${L.setup}` : "") : String(c.position);
-        return { id: c.id, state, label };
-      }),
-    );
     const onWrite = (chapterId) => emit("write", chapterId);
 
     // 批注：聊天对话是这张卡的；"终点＋人物状态变化"这一块是同一个批注目标
@@ -125,8 +112,8 @@ export default {
     const annoHead = computed(() => ({ noteId: "head", label: LABELS.anno.where.head, target: { kind: "head" }, scope: scope.value }));
 
     return {
-      L, plan, people, error, hit, loadPlan, saveEndpoint, savePlan, saveShift, removeShift, addShift, written, next, writable, canAdd, canReplan, chapterList, tally, pace, pendingNew,
-      turningsOf, onWrite, scope, annoHead, isOpen, hint: LABELS.anno.hint,
+      L, plan, people, error, hit, loadPlan, saveEndpoint, savePlan, saveShift, removeShift, written, next, writable, canAdd, canReplan, chapterList, tally, pendingNew,
+      onWrite, scope, annoHead, isOpen, hint: LABELS.anno.hint,
     };
   },
   template: `
@@ -159,29 +146,20 @@ export default {
           </template>
         </section>
         <AnnoPop :a="annoHead" />
-
-        <div class="pl-pace" :aria-label="L.paceLabel">
-          <span class="pl-pl">{{ L.paceLabel }}</span>
-          <span v-for="(p, i) in pace" :key="p.id" class="pl-pt">
-            <span v-if="i" class="pl-ln"></span><span class="pl-dot" :class="p.state === 'off' ? '' : p.state"></span><span class="pl-cn">{{ p.label }}</span>
-          </span>
-        </div>
       </template>
 
       <PlanEmpty v-if="!chapters.length" :base="base" :can-plan="!busy" @done="refresh" />
 
       <FocusChapter v-for="(c, i) in chapters" :key="c.id" :chapter="c" :base="base" :to="chapterTo(c.id)" :disabled="busy" :can-write="writable(c)"
-                    :is-last="i === chapters.length - 1" :endpoint="plan?.endpoint ?? card.endpoint" :pending="pendingNew" :turnings="turningsOf(c.id)"
+                    :is-last="i === chapters.length - 1" :joins-add="canAdd" :endpoint="plan?.endpoint ?? card.endpoint" :pending="pendingNew"
                     :highlight="hit === c.id" :scope="scope" :delay="0.1 + i * 0.35"
                     :save-plan="savePlan(c.id)" :save-endpoint="saveEndpoint" @write="onWrite(c.id)" @delete="$emit('delete', c)" />
 
-      <button v-if="canAdd" type="button" class="items__add lit focus__add" :disabled="busy" @click="$emit('add')">＋ 加一章</button>
+      <div v-if="canAdd" class="pl-row pl-row--add">
+        <div class="pl-node plan" aria-hidden="true"><span>＋</span></div>
+        <button type="button" class="items__add lit focus__add" :disabled="busy" @click="$emit('add')">＋ 加一章</button>
+      </div>
       <PlanEmpty v-if="canReplan" replan :base="base" :can-plan="!busy" @done="refresh" />
-
-      <section v-if="plan" class="focus__shifts" aria-label="转折点">
-        <h3 class="focus__sub">{{ L.turning }}</h3>
-        <FocusShifts kind="plot" :shifts="plan.shifts" :chapters="chapterList" :disabled="busy" :save="saveShift" :remove="removeShift" :add="chapters.length ? addShift : undefined" />
-      </section>
 
       <FocusFooter :card="card" :chapters="chapters" :next="next" :busy="busy" :actions="actions" :mark-done="markDone" @write="onWrite" />
     </div>`,

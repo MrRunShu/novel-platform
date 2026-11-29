@@ -38,7 +38,7 @@ export default {
           from: i > 0 ? 4 + (steps[i - 1].at / max) * 92 : left,
           live: !props.closed && i === lastConfirmed.value,
           tip: {
-            meta: `${LINES.volNo(r.vol_no)} · 第 ${r.chap_no} 章 · `,
+            meta: `${LINES.volNo(r.vol_no)}${r.chap_no ? ` · 第 ${r.chap_no} 章` : ""} · `,
             kind: r.kind,
             card: r.card_name,
             excerpt: `「${snippet(r.text, EXCERPT)}」`,

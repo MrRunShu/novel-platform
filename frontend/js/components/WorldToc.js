@@ -31,7 +31,7 @@ export default {
         <router-link v-for="d in g.items" :key="d.id" class="toc__row toc__row--forest lit" :class="{ 'toc__row--empty': !d.has_content }"
                      :to="docTo(d)" :aria-current="d.id === current ? 'page' : null">
           <span class="toc__dot" :class="{ 'toc__dot--empty': !d.has_content }"></span>
-          <span>{{ d.name }}</span>
+          <span class="toc__label" :title="d.name">{{ d.name }}</span>
           <span v-if="!d.has_content" class="sr-only">（还没有内容）</span>
         </router-link>
         <template v-if="g.name === factionCategory">

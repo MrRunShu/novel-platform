@@ -3,16 +3,18 @@ import { useBookNaming } from "../bookNaming.js";
 import { useChatSession } from "../chatSession.js";
 import { chatItems } from "../flowRows.js";
 import { useFlowSession } from "../flowSession.js";
+import { LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
 import { useAbilityProposal } from "../abilities/abilityProposal.js";
-import { useSuggestions } from "../suggestionSession.js";
+import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
 import { addNote, chat, refreshSuggestions } from "../stores/chat.js";
 import ChatCard from "./ChatCard.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
 import FlowTrail from "./FlowTrail.js";
+import QuestionCard from "./QuestionCard.js";
 import SuggestionCard from "./SuggestionCard.js";
 import WriteStatus from "./WriteStatus.js";
 
@@ -56,7 +58,7 @@ const AiText = {
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, Composer, ErrorNotice, FlowTrail, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, Composer, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -71,15 +73,21 @@ export default {
     writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后
     volumeName: { type: String, default: "" }, // 整卷页：这一卷在界面上的名字，卷纲落笔后聊天里"已改：<卷名> · 卷纲"用
     canReplan: Boolean, // 卡页：章表现在能重新规划；聊天里新线被采纳后的那一行才放"去重新规划"
+    questions: { type: Array, default: () => [] }, // 卡页：这张卡"缺信息的问题" [{q, a}]，非空就在消息流里放问题卡（只用于有 planBase 的卡页）
     suggestVolume: { type: String, default: "" }, // 有值：消息流末尾放这一卷里待采纳的建议卡（卡页只放这张卡自己的）；空串不放
   },
-  emits: ["changed", "flow-done", "leave", "write-all", "stop-write", "see-result", "replan"],
+  emits: ["changed", "flow-done", "leave", "write-all", "rewrite-chapters", "write-after-accept", "stop-write", "see-result", "replan"],
   setup(props, { emit }) {
     const { go } = useGoto();
     // 建议卡从库现算：进入页面、聊天规划了章表、补完流程做完、页面别处规划了章表、采纳拒绝之后都重取
     const suggest = useSuggestions(
       () => ({ novelId: props.novelId, volume: props.suggestVolume, scope: props.scope }),
-      { changed: () => emit("changed"), leave: () => emit("leave") },
+      {
+        changed: () => emit("changed"),
+        leave: () => emit("leave"),
+        // 只有这张卡自己的卡页（scope 是 card:…）采纳后才要接着写；整卷页上采纳不写
+        accepted: () => props.scope.startsWith("card:") && emit("write-after-accept"),
+      },
     );
     watch(() => [props.novelId, props.suggestVolume, props.scope, chat.suggestTick], suggest.refresh, { immediate: true });
     // 世界观的聊天里还有 AI 提的能力与规则修改（同一份也显示在能力与规则页顶部）
@@ -103,6 +111,7 @@ export default {
         suggest.refresh();
       },
       writeAll: () => emit("write-all"),
+      rewriteChapters: (notes) => emit("rewrite-chapters", notes),
       done: (res) => {
         emit("flow-done", res);
         suggest.refresh();
@@ -167,6 +176,16 @@ export default {
     const writing = computed(() => props.writeStatus?.kind === "single" || props.writeStatus?.phase === "running");
     const handoverDisabled = computed(() => flow.busy.value || flow.assigning.value || writing.value);
     const locked = computed(() => session.pending.value || flow.busy.value);
+    // 聚焦页批注点"发送给 AI"：只有已有的故事卡页、且批注是这个对话的，才替作者点一下"交给 AI"（有批注条时 assign 只应用批注）。
+    // 按钮点不了的时候（正在写章、规划、分派）不应用，批注条留在输入框上方，等作者之后再点
+    watch(
+      () => chat.applyTick,
+      () => {
+        if (chat.applyScope !== props.scope || !props.planBase) return;
+        if (handoverDisabled.value) return session.add({ kind: "note", text: LABELS.anno.busyKeep });
+        flow.assign(props.planBase);
+      },
+    );
     const restDisabled = computed(() => !flow.paused.value || flow.paused.value.kind !== "question" || flow.paused.value.mustAsk);
     // 页面替作者说的话（"让 AI 搭"）：等这个对话空下来再发
     watch([settled, () => chat.asks.length, locked, () => session.busy.value], () => {
@@ -174,7 +193,7 @@ export default {
       const i = chat.asks.findIndex((a) => a.novelId === props.novelId && a.scope === props.scope);
       if (i < 0) return;
       const [ask] = chat.asks.splice(i, 1);
-      send({ text: ask.text, quote: null, modifier: props.modifier, notes: ask.notes });
+      send({ text: ask.text, quote: null, modifier: props.modifier, notes: ask.notes }, ask.onRejected ?? undefined);
     });
     const replyTo = (m, v) => (m.payload.source === "flow" ? flow.answer(m, v) : session.answer(m, v));
 
@@ -228,21 +247,25 @@ export default {
     }
 
     const { messages, busy, undo, retry, stop } = session;
-    const suggestions = suggest.list;
+    useSuggestionHistory(suggest.list, settled, messages, session.add);
+    // 只有待采纳的画在消息流最末尾；采纳、拒绝过的已经变成上面的历史行
+    const suggestions = computed(() => suggest.list.value.filter((s) => s.phase === "pending"));
     // "这张卡里我提了 N 条…"那一句排在消息之后、建议卡之前，和聊天里别的提示行是同一种行
     const items = computed(() => [...chatItems(messages.value), ...(suggest.proposed.value ? [{ key: "proposed", m: suggest.proposed.value }] : [])]);
     const flowing = computed(() => flow.busy.value || flow.paused.value?.kind === "question");
-    return { messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    const LA = LABELS.anno;
+    return { LA, messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
-        <p v-if="!items.length && !suggestions.length && !ability.item.value" class="chat__empty">还没有对话。想改什么、想聊什么，直接在下面说。</p>
+        <p v-if="!items.length && !suggestions.length && !ability.item.value && !questions.length" class="chat__empty">还没有对话。想改什么、想聊什么，直接在下面说。</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
           <div v-else-if="it.m.kind === 'user'" class="bubble bubble--me">
-            <span v-if="it.m.quote" class="bubble__quote">引用 · {{ it.m.quote.text }}</span>{{ it.m.text }}
+            <span v-if="it.m.quote" class="bubble__quote">引用 · {{ it.m.quote.text }}</span>
+            <span v-for="(n, i) in it.m.notes" :key="i" class="bubble__quote">{{ LA.line(n.label, n.text) }}</span>{{ it.m.text }}
           </div>
 
           <div v-else-if="it.m.kind === 'ai' && it.m.wait" class="bubble bubble--ai" role="status">{{ it.m.wait }}<span class="trail__dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
@@ -261,8 +284,11 @@ export default {
 
           <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" :on-discard="it.m.onDiscard" />
 
+          <SuggestionCard v-else-if="it.m.kind === 'suggest'" :item="it.m.item" :undone="it.m.undone" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan && !it.m.undone" @replan="$emit('replan')" />
+
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
+        <QuestionCard v-if="questions.length && planBase && canReplan" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
         <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" :can-replan="canReplan" @replan="$emit('replan')" />
         <SuggestionCard v-if="ability.item.value" :item="ability.item.value" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
         <WriteStatus v-if="writeStatus" :status="writeStatus" @stop="$emit('stop-write')" @result="$emit('see-result')" />

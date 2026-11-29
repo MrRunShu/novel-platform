@@ -152,7 +152,7 @@ export default {
 
             <div v-for="c in candidates" :key="c.id" class="lcand">
               <span class="lcand__main">
-                <span class="lcand__head"><span class="lcand__name">{{ c.name }}</span><span class="lcand__badge">{{ LINES.candidate }}</span></span>
+                <span class="lcand__head"><span class="lcand__name" :title="c.name">{{ c.name }}</span><span class="lcand__badge">{{ LINES.candidate }}</span></span>
                 <LineRole class="lcand__role" :novel-id="id" :line-id="c.id" :value="c.role" @saved="load" />
                 <span class="lcand__ai">{{ LINES.aiProposed }}</span>
               </span>

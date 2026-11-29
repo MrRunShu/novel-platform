@@ -4,7 +4,7 @@ plan.update_chapter 改）和转折点、人物状态变化（Shift，这里管�
 
 from pathlib import Path
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -355,11 +355,20 @@ def _snapshot(card: Card, chapters: list[Chapter], shifts: list[Shift], unit_row
     }
 
 
-def _clear_plan(s: Session, card_id: str) -> None:
-    """删掉这张卡的待写章、人物状态变化和单元。情节转折点是作者手加的，留着（它指向的待写章被删后只失去归属）；
-    人物状态变化是规划产出的，要显式删。"""
-    s.execute(delete(Shift).where(Shift.card_id == card_id, Shift.kind == PERSON))
-    s.execute(delete(Chapter).where(Chapter.card_id == card_id, Chapter.status == plan.PLANNED))
+def _clear_plan(s: Session, card_id: str, keep: set[str] = frozenset()) -> None:
+    """删掉这张卡的待写章（keep 里的章 id 留着：被沿用、或还原时要原地接回的章）、人物状态变化和单元。
+    情节转折点是作者手加的，留着（它指向的待写章被删后只失去归属）；人物状态变化是规划产出的，要显式删，
+    但 keep 里的章挂着的不删：章没换 id，变化行原样留着（重建会被拒：人物删了之后 person_id 是空的）。"""
+    s.execute(
+        delete(Shift).where(
+            Shift.card_id == card_id,
+            Shift.kind == PERSON,
+            or_(Shift.chapter_id.is_(None), Shift.chapter_id.not_in(list(keep))),
+        )
+    )
+    s.execute(
+        delete(Chapter).where(Chapter.card_id == card_id, Chapter.status == plan.PLANNED, Chapter.id.not_in(list(keep)))
+    )
     s.execute(delete(Unit).where(Unit.card_id == card_id))
     s.flush()
 
@@ -379,7 +388,8 @@ def _live_lines(s: Session, items: list[dict]) -> list[dict]:
 
 def _restore_snapshot(s: Session, card: Card) -> None:
     snap = card.snapshot
-    _clear_plan(s, card.id)
+    # 规划前就有、现在还在的章不删，原地改回去：id 和挂在它上面的东西不动
+    _clear_plan(s, card.id, {c["id"] for c in snap["chapters"]})
     _drop_candidates(s, card)  # 被拒绝的是现在这份规划，它的候选线先清
     card.endpoint = snap["endpoint"]
     if "body" in snap:  # 旧快照没有这一项
@@ -394,7 +404,12 @@ def _restore_snapshot(s: Session, card: Card) -> None:
         s.add(Unit(card_id=card.id, **{**u, "lines": _live_lines(s, u["lines"])}))
     s.flush()  # 章指向单元（外键开着），单元先落库
     for c in snap["chapters"]:
-        s.add(Chapter(card_id=card.id, status=plan.PLANNED, **{**c, "lines": _live_lines(s, c["lines"])}))
+        fields = {**c, "lines": _live_lines(s, c["lines"])}
+        if (row := s.get(Chapter, c["id"])) is None:
+            s.add(Chapter(card_id=card.id, status=plan.PLANNED, **fields))
+        else:
+            for name, value in fields.items():
+                setattr(row, name, value)
     s.flush()  # 转折点指向章，章先落库
     for sh in snap["shifts"]:
         if s.scalar(select(Shift.id).where(Shift.id == sh["id"])) is not None:  # 情节转折点没被清，只把指向的章接回去
@@ -439,8 +454,18 @@ def _add_questions(card: Card, questions: list[str]) -> None:
         card.questions = [*card.questions, *fresh]
 
 
+CHANGED_WHILE_PLANNING = "规划期间章表变了，请重新规划"
+
+
 def replace_plan(
-    root: Path, novel_id: str, card_id: str, card_plan: dict, *, volume: str, update_story: bool = False
+    root: Path,
+    novel_id: str,
+    card_id: str,
+    card_plan: dict,
+    *,
+    volume: str,
+    update_story: bool = False,
+    expected_chapters: dict[int, str] | None = None,
 ) -> None:
     """AI 规划落笔：一个事务写终点、单元、章（都是待写章）、变化、规划出的资源变化、新线候选。卡上有写好或写到一半的章就拒绝，
     免得盖掉作者写的；只有待写章时，旧的待写章、单元、人物状态变化和上次的候选线先删再写（作者手加的情节转折点留着）。普通卡（pending 为空）被规划时，
@@ -453,7 +478,15 @@ def replace_plan(
     shifts: [{kind, chapter_no(第几章，1 起), content, person_id, before, after, tag}],
     planned_resources: [{person_id, resource, kind, chapter_no, note}],
     new_lines: [{name, role}], questions: [文字], planned_inputs: 这次规划看到的输入指纹（见 plan.planning_fingerprint，可缺）}；线按名字写，名字是库里已确认的线或 new_lines 里的候选；
-    章数在 plan.MIN/MAX_CHAPTERS 之间。"""
+    章数在 plan.MIN/MAX_CHAPTERS 之间。
+    重新规划时 chapters 里的一项可以是 {reuse: 现有第几章, unit}：沿用这一章，保留原来的记录（id、状态、来源、创建日期、
+    作者的标记、挂在上面的东西都不动），内容取库里的、不取调用方给的，只换位置和所属单元；其余各项是新内容，可带 replaces（取代现有第几章，
+    只用于概述，这里不用）。现有第几章按先后从 1 数。没被沿用的现有待写章照旧删掉。
+    沿用的章挂着的人物状态变化和属于它的规划资源变化原样保留（章没换 id，显示的章号随新位置变）；规划给的、指向沿用章的变化不采用
+    （模型只为改写和新增的章写）。
+    expected_chapters 是规划开始时现有章表的 {位置号: 章 id}，重新规划才给：沿用、改写是按位置号说的，模型调用期间作者加章、删章、挪章会让
+    位置号错位，悄悄沿用到别的章；有沿用或改写时，现在的章表必须和它完全一样（含作者期间加的章：不然它会被当作"没沿用"静悄悄删掉），
+    不一样就整体拒绝、什么都不改。一章都不沿用也不改写（整个重排）不依赖旧章，不核对。"""
     chapters = card_plan["chapters"]
     plan.check_chapter_count(len(chapters))
     with novels.session(root, novel_id) as s:
@@ -461,11 +494,24 @@ def replace_plan(
         old = list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position)))
         if any(c.status != plan.PLANNED for c in old):
             raise InvalidInput(HAS_WRITTEN)
+        by_number = dict(enumerate(old, 1))
+        depends_on_old = any("reuse" in f or "replaces" in f for f in chapters)
+        if (
+            expected_chapters is not None
+            and depends_on_old
+            and {n: c.id for n, c in by_number.items()} != expected_chapters
+        ):
+            raise InvalidInput(CHANGED_WHILE_PLANNING)
+        kept_numbers = [f["reuse"] for f in chapters if "reuse" in f]
+        if len(set(kept_numbers)) != len(kept_numbers) or not set(kept_numbers) <= set(by_number):
+            raise InvalidInput("沿用的章号必须是现有章表里的、且各只能用一次")
+        kept_ids = {by_number[n].id for n in kept_numbers}
+        kept_resources = [r for r in card.planned_resources if r["chapter_id"] in kept_ids]
         if card.pending == plan.NO_PENDING:
             old_shifts = list(s.scalars(select(Shift).where(Shift.card_id == card_id).order_by(Shift.position)))
             card.snapshot = _snapshot(card, old, old_shifts, units.card_units(s, card_id))
             card.pending = plan.PENDING_REPLAN
-        _clear_plan(s, card_id)
+        _clear_plan(s, card_id, kept_ids)
         _drop_candidates(s, card)
         card.planned_at = stamp()
         card.planned_inputs = card_plan.get("planned_inputs", "")
@@ -484,10 +530,17 @@ def replace_plan(
         rows = []
         for position, fields in enumerate(chapters, 1):
             fields = {**fields}
+            reuse = fields.pop("reuse", None)
+            fields.pop("replaces", None)
             if (number := fields.pop("unit", None)) is not None:
                 if not isinstance(number, int) or not 1 <= number <= len(unit_rows):
                     raise InvalidInput(f"第 {position} 章指向的第 {number!r} 个单元不存在")
                 fields["unit_id"] = unit_rows[number - 1].id
+            if reuse is not None:
+                row = by_number[reuse]
+                row.position, row.unit_id = position, fields.get("unit_id")
+                rows.append(row)
+                continue
             fields["lines"] = _resolve_lines(s, fields.get("lines", []), candidates)
             row = Chapter(
                 id=ids.new_id(s),
@@ -509,12 +562,13 @@ def replace_plan(
             return rows[number - 1]
 
         for shift in card_plan.get("shifts", []):
-            _new_shift(
-                s,
-                card_id,
-                {**{k: v for k, v in shift.items() if k != "chapter_no"}, "chapter_id": chapter_of(shift).id},
-            )
-        card.planned_resources = [
+            if chapter_of(shift).id not in kept_ids:
+                _new_shift(
+                    s,
+                    card_id,
+                    {**{k: v for k, v in shift.items() if k != "chapter_no"}, "chapter_id": chapter_of(shift).id},
+                )
+        card.planned_resources = kept_resources + [
             {
                 "person_id": r["person_id"],
                 "resource": r["resource"],
@@ -523,6 +577,7 @@ def replace_plan(
                 "note": r.get("note", ""),
             }
             for r in card_plan.get("planned_resources", [])
+            if chapter_of(r).id not in kept_ids
         ]
         _add_questions(card, card_plan.get("questions", []))
 

@@ -4,17 +4,21 @@ import ChapterBody from "./ChapterBody.js";
 import IdeaFold from "./IdeaFold.js";
 import ChapterPending from "./lines/ChapterPending.js";
 import PrepareSteps from "./PrepareSteps.js";
+import InlineName from "./InlineName.js";
+import { chapterTitleProblem } from "../chapterInfo.js";
 import { LABELS } from "../labels.js";
 
 // 一章的页面：标题上方是回到故事卡纲视图的链接，然后是标题和章标签、"依据"一行，然后是准备清单或正文框；写到一半时正文框下面是"写到一半停了"一栏。
 // 正文上方：写完后检测发现没有停在计划的章末时有一条横幅（不拦、不自动重写）。正文框之后是这一章的"待确认"条（给了 proposals 才有）。
 // 它只显示，写章的动作（接着写、重写、保存）都交给上层。
 export default {
-  components: { BasisBar, ChapterBody, ChapterPending, IdeaFold, PrepareSteps },
+  components: { BasisBar, ChapterBody, ChapterPending, IdeaFold, InlineName, PrepareSteps },
   props: {
     kicker: { type: String, required: true }, // 标题上方的返回链接文字："← 故事卡 · 卡名"
     backTo: { type: String, required: true }, // 卡的纲视图的路由
     heading: { type: String, required: true },
+    title: { type: String, default: "" }, // 章名本身（heading 是"第 N 章　章名"）：改名的输入框预填它
+    rename: { type: Function, default: null }, // (新章名) => Promise；不给就没有改名入口（待写、写到一半、正在写的章）
     status: { type: Object, required: true }, // {text, kind: ai | plain | idle}
     basis: { type: Array, required: true },
     target: { type: Number, default: null },
@@ -29,6 +33,9 @@ export default {
     staleMarks: { type: Number, default: 0 },
     onRange: { type: Function, default: null },
     goLine: { type: Function, default: null },
+    loadLines: { type: Function, default: null },
+    onMark: { type: Function, default: null },
+    onUnmark: { type: Function, default: null },
     quote: { type: Object, required: true },
     novelId: { type: String, default: "" },
     proposals: { type: String, default: "" }, // 这一章待确认东西的接口路径；写作中的章不给
@@ -39,13 +46,17 @@ export default {
     busy: Boolean, // 另一次写章正在进行：接着写、重写都不能点
   },
   emits: ["jump", "continue", "rewrite", "editing", "marks"],
-  setup: () => ({ L: LABELS.focus, idea: ref("") }),
+  setup: () => ({ L: LABELS.focus, idea: ref(""), chapterTitleProblem }),
   template: `
     <div class="chapter">
       <header class="doc-head">
         <div class="doc-head__text">
           <router-link class="doc-head__kicker doc-head__back" :to="backTo">{{ kicker }}</router-link>
-          <h1 class="doc-head__title">{{ heading }}</h1>
+          <h1 v-if="rename" class="doc-head__title">
+            <!-- :max 放宽到 100：输入框自己拦在 30 会让"最多 30 个字"的提示永远出不来（粘贴的长文被默默截掉） -->
+            <InlineName :value="title" label="章名" placeholder="章名" :max="100" :save="rename" :validate="chapterTitleProblem"><span class="inline-name__text" :title="heading">{{ heading }}</span></InlineName>
+          </h1>
+          <h1 v-else class="doc-head__title" :title="heading">{{ heading }}</h1>
         </div>
         <span class="status" :class="'status--' + status.kind">{{ status.text }}</span>
       </header>
@@ -58,7 +69,7 @@ export default {
       </div>
 
       <PrepareSteps v-if="steps" :steps="steps.list" :index="steps.index" />
-      <ChapterBody v-else :paragraphs="paragraphs" :paper="paper" :live="live" :editable="editable" :raw="raw" :save="save" :marks="marks" :stale-marks="staleMarks" :on-range="onRange" :go-line="goLine" :quote="quote" @editing="$emit('editing', $event)" />
+      <ChapterBody v-else :paragraphs="paragraphs" :paper="paper" :live="live" :editable="editable" :raw="raw" :save="save" :marks="marks" :stale-marks="staleMarks" :on-range="onRange" :go-line="goLine" :load-lines="loadLines" :on-mark="onMark" :on-unmark="onUnmark" :quote="quote" @editing="$emit('editing', $event)" />
 
       <ChapterPending v-if="proposals && !steps" :novel-id="novelId" :url="proposals" :off-end="!!offEnd" :update-error="updateError" :retry-url="retryUpdate" @changed="$emit('marks')" />
 

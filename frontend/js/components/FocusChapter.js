@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 import { api, errorText } from "../api.js";
 import { CHAPTER_STATUS, TONE_TAG, chapterHeading, oversteps, toneOf, verdictOf } from "../chapterInfo.js";
-import { formatNumber, snippet, wordCount } from "../format.js";
+import { formatNumber, wordCount } from "../format.js";
 import { LABELS, LINES } from "../labels.js";
 import { AnnoEntry, AnnoPop } from "./Annotation.js";
 import EditableText from "./EditableText.js";
@@ -9,7 +9,7 @@ import ChapterLines from "./lines/ChapterLines.js";
 import { isOpen } from "../annotations.js";
 
 // 聚焦页里的一章（画布的 pl-row）：左边是章节点和往下连的竖线，右边是章卡 + 章末 + 写完后的"实际"。
-// 章卡：标题（写过的点了进章页）、状态标签、字数、转折点徽标、"✦ AI 刚改"、"写这一章"；本章任务；"展开这一章的细节"
+// 章卡：标题（写过的点了进章页）、状态标签、字数、"✦ AI 刚改"、"写这一章"；本章任务；"展开这一章的细节"
 // （这一章看得到 / 看不到（没发给它）/ 看看写章组件）。
 // 章末：普通章是这一章自己的章末情形；最后一章显示并改的是卡的终点（终点只存卡上一处，最后一章自己的章末不再单独显示）。
 // 写完的章并排一条"实际"（摘要，可改）和 ✓ 达成 / ⚠ 偏离加那一句话。写完的章任务、章末只读；正在写章（disabled）时什么都不能改。
@@ -26,9 +26,9 @@ export default {
     disabled: Boolean,
     canWrite: Boolean, // 这是下一个要写的待写章：标题行右边有"写这一章"
     isLast: Boolean, // 这是这张卡的最后一章：章末就是卡的终点，竖线到此为止
+    joinsAdd: Boolean, // 最后一章下面还有"＋ 加一章"那一行：竖线延伸下去连到它
     endpoint: { type: String, default: "" },
     pending: Boolean, // 这张卡还是 AI 新建、没被认可的：待写章用淡桂花样式
-    turnings: { type: Array, default: () => [] }, // 挂在这一章上的转折点（plot）
     highlight: Boolean, // 从卡页点进来定位到这一章：短暂高亮
     delay: { type: Number, default: 0 }, // 淡桂花章依次浮现的间隔（秒）
     scope: { type: String, required: true }, // 批注说明条属于哪个对话
@@ -45,14 +45,6 @@ export default {
     const words = computed(() => `${formatNumber(wordCount(props.chapter.body))} 字`);
     const verdict = computed(() => verdictOf(props.chapter.check));
     const over = computed(() => oversteps(props.chapter.check));
-    const badges = computed(() =>
-      props.turnings.map((t) => ({
-        id: t.id,
-        setup: !!t.tag,
-        text: [`⚑ ${L.turning}`, written.value && L.happened, t.tag && L.setup].filter(Boolean).join(" · ") + (t.content ? `：${snippet(t.content, 24)}` : ""),
-        title: t.content,
-      })),
-    );
 
     const pack = ref(null); // {sections, source}
     const packError = ref("");
@@ -74,16 +66,17 @@ export default {
     const anno = (part, kind, label) => ({ noteId: `${props.chapter.id}:${part}`, label, target: { kind, chapter_id: props.chapter.id }, scope: props.scope });
     const annoTask = computed(() => anno("task", "chapter_task", A.task(props.chapter.position)));
     const annoEnd = computed(() => anno("end", "chapter_end", A.end(props.chapter.position, props.isLast)));
-    const annoActual = computed(() => anno("actual", "chapter_actual", A.actual(props.chapter.position)));
+    // 写完的章只有这一个批注（对这一章的意见，范围仅限这一章）。chapter_body 只在前端用：后端 annotations/apply 不认它，发送时由 flowSession.assign 分出去重写章（不能进那个接口）
+    const annoBody = computed(() => anno("body", "chapter_body", A.body(props.chapter.position)));
     // 最后一章的"终点"是卡的终点，写完了也能批注；其余章写完后任务、章末只读，没有入口
     const endNotable = computed(() => props.isLast || !done.value);
     const field = (name) => (text) => props.savePlan({ [name]: text });
-    return { L, LN: LINES.chapterLines, isOpen, annoTask, annoEnd, annoActual, endNotable, written, done, mode, heading, tag, words, verdict, over, badges, pack, packError, packBusy, loadPack, field };
+    return { L, LN: LINES.chapterLines, isOpen, annoTask, annoEnd, annoBody, endNotable, written, done, mode, heading, tag, words, verdict, over, pack, packError, packBusy, loadPack, field };
   },
   template: `
     <div class="pl-row" :id="'fchap-' + chapter.id" :class="{ 'pl-weave': mode === 'pend', 'pl-row--hit': highlight }" :style="{ '--d': delay + 's' }">
-      <div class="pl-seg" :class="isLast ? 'none' : mode"></div>
-      <div class="pl-node" :class="[mode, { tp: turnings.length }]" aria-hidden="true"><span>{{ chapter.position }}</span></div>
+      <div class="pl-seg" :class="isLast && !joinsAdd ? 'none' : mode"></div>
+      <div class="pl-node" :class="mode" aria-hidden="true"><span>{{ chapter.position }}</span></div>
 
       <article class="pl-card" :class="{ ai: mode === 'pend', plan: mode === 'plan' }">
         <header class="pl-card-h">
@@ -91,7 +84,6 @@ export default {
           <h3 v-else class="pl-ttl serif">{{ heading }}</h3>
           <span class="pill-tag" :class="tag.kind && 'pill-tag--' + tag.kind">{{ tag.text }}</span>
           <span v-if="written" class="pl-words">{{ words }}</span>
-          <span v-for="b in badges" :key="b.id" class="pl-tpb" :class="{ setup: b.setup }" :title="b.title">{{ b.text }}</span>
           <span v-if="chapter.ai_touched" class="pl-aitag">{{ L.aiTouched }}</span>
           <span class="pl-acts">
             <button v-if="canWrite" type="button" class="pl-act" :disabled="disabled || !chapter.task" @click="$emit('write')">{{ L.write }}</button>
@@ -136,14 +128,14 @@ export default {
       </div>
       <AnnoPop v-if="endNotable" :a="annoEnd" />
 
-      <div v-if="done" class="pl-actual" :class="{ 'pl-sel': isOpen(annoActual.noteId) }">
+      <div v-if="done" class="pl-actual" :class="{ 'pl-sel': isOpen(annoBody.noteId) }">
         <span class="pl-rl">{{ L.actual }}</span>
         <EditableText class="pl-rt" :value="chapter.summary" label="这一章的摘要" :max="150" placeholder="还没有摘要，点这里写" :readonly="disabled" :save="field('summary')" />
         <span v-if="verdict" class="pl-ck" :class="verdict.kind">{{ verdict.text }}</span>
         <span v-if="verdict?.note" class="pl-note-text">{{ verdict.note }}</span>
         <span v-if="over.length" class="pl-ck over">{{ L.overstep(over.join('、')) }}</span>
-        <AnnoEntry :a="annoActual" :disabled="disabled" />
+        <AnnoEntry :a="annoBody" :disabled="disabled" />
       </div>
-      <AnnoPop v-if="done" :a="annoActual" />
+      <AnnoPop v-if="done" :a="annoBody" />
     </div>`,
 };

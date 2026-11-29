@@ -448,7 +448,6 @@ def parse_taskcard(reply: str) -> dict:
 _Text = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=plan.TEXT_MAX)
 ]  # 和 plan.check_text 同一个上限
-_NeedText = Annotated[_Text, StringConstraints(min_length=1)]
 _PLOT_KEYWORDS = (1, 3)  # 情节类"不发的东西"的关键词个数
 _NEED_KINDS = ("设定", "人物")
 
@@ -491,11 +490,15 @@ class _PlannedUnit(BaseModel):
 class _PlannedChapter(BaseModel):
     number: StrictInt = Field(alias="章号")
     unit: StrictInt = Field(alias="单元")
-    task: _NeedText = Field(alias="功能")
-    end_state: _Text = Field(alias="章末情形")
+    # 沿用的章内容由服务器从库里取，所以功能、章末情形等可以不写（写了也不采用）；新内容的章由 _reuse_problems 查功能非空
+    task: _Text = Field("", alias="功能")
+    end_state: _Text = Field("", alias="章末情形")
     needs: list[_Need] = Field(default_factory=list, alias="需要的设定")
     withheld: list[_Withheld] = Field(default_factory=list, alias="不发的东西")
     lines: list[_LineUse] = Field(default_factory=list, alias="线")
+    reuse: StrictInt | None = Field(None, alias="沿用第几章")
+    replaces: StrictInt | None = Field(None, alias="改写第几章")
+    reason: _Text = Field("", alias="理由")
 
 
 _STATUS_SUFFIX = re.compile(r"(?:[（(［\[][^）)］\]]*[）)］\]]\s*)+$")
@@ -556,6 +559,43 @@ def _resource_problems(changes: list[_ResourceChange], names: dict, count: int) 
     return problems
 
 
+def _reuse_problems(chapters: list[_PlannedChapter], existing: set[int]) -> list[str]:
+    """重新规划时"沿用／改写现有第 N 章"的校验。existing 是现有章的位置号集合，没有现有章表就是空的。
+    沿用、改写的号必须存在、各只能用一次、不能同时沿用又改写；
+    沿用的章排到了比以前更靠前的位置，要写理由；不沿用也不改写的章是新内容，功能不能空。"""
+    problems, reused, replaced = [], set(), set()
+    last_reused = 0
+    for c in chapters:
+        if c.reuse is not None and c.replaces is not None:
+            problems.append(f"第 {c.number} 章不能既写「沿用第几章」又写「改写第几章」")
+        if c.reuse is None and c.replaces is None:
+            if not c.task:
+                problems.append(f"第 {c.number} 章的功能不能是空的")
+            continue
+        for label, no, used in (("沿用", c.reuse, reused), ("改写", c.replaces, replaced)):
+            if no is None:
+                continue
+            if no not in existing:
+                where = (
+                    f"现有章表里没有第 {no} 章"
+                    if existing
+                    else "这张卡现在没有章表，不能写「沿用第几章」「改写第几章」"
+                )
+                problems.append(f"第 {c.number} 章{label}的第 {no} 章不存在：{where}")
+            elif no in used:
+                problems.append(f"现有第 {no} 章被{label}了不止一次")
+            used.add(no)
+        if c.reuse in existing:
+            if c.reuse < last_reused and not c.reason:
+                problems.append(
+                    f"第 {c.number} 章沿用现有第 {c.reuse} 章，但先后和以前不同：要在「理由」里写为什么调整"
+                )
+            last_reused = max(last_reused, c.reuse)
+    for no in sorted(reused & replaced):
+        problems.append(f"现有第 {no} 章既被沿用又被改写")
+    return problems
+
+
 class CardPlan(BaseModel):
     story: _Text = Field("", alias="故事")
     endpoint: _Text = Field("", alias="终点")
@@ -570,7 +610,7 @@ class CardPlan(BaseModel):
     def _cross_checks(self, info: ValidationInfo):
         """附录一 1.4 的校验，所有问题一起报，重问时模型能一次改全。names 是 {"设定": {名字: ref}, "人物": {...},
         "线": {已确认的线名: id}, "资源": {人物名: [已有资源名]}}，后两项没给就当线库、资源都是空的。"""
-        names = info.context["names"]
+        names, existing = info.context["names"], info.context.get("existing", set())
         count, problems = len(self.chapters), []
         # 1 章数与章号
         try:
@@ -580,8 +620,9 @@ class CardPlan(BaseModel):
         if [c.number for c in self.chapters] != list(range(1, count + 1)):
             problems.append("章号要从 1 开始连续编号")
         # 2 末章章末
-        if self.chapters and not self.chapters[-1].end_state:
+        if self.chapters and not self.chapters[-1].end_state and self.chapters[-1].reuse is None:
             problems.append("最后一章的章末情形不能是空的")
+        problems += _reuse_problems(self.chapters, existing)
         # 3 单元
         if [u.number for u in self.units] != list(range(1, len(self.units) + 1)):
             problems.append("单元号要从 1 开始连续编号")
@@ -597,7 +638,7 @@ class CardPlan(BaseModel):
             if u.phase and u.phase not in units.PHASES[1:]:
                 problems.append(f"第 {u.number} 个单元的起承转合只能是 {'、'.join(units.PHASES[1:])}：{u.phase!r}")
         # 4、5 需要的设定、不发的东西
-        for c in self.chapters:
+        for c in (c for c in self.chapters if c.reuse is None):  # 沿用的章内容取自库，模型写的不采用
             for need in c.needs:
                 if _find_need(names, need) is None:
                     problems.append(
@@ -616,7 +657,7 @@ class CardPlan(BaseModel):
         confirmed = names.get("线", {})
         candidates = {n.name for n in self.new_lines}
         for where, uses in [(f"第 {u.number} 个单元", u.lines) for u in self.units] + [
-            (f"第 {c.number} 章", c.lines) for c in self.chapters
+            (f"第 {c.number} 章", c.lines) for c in self.chapters if c.reuse is None
         ]:
             for use in uses:
                 if use.kind not in LINE_KINDS:
@@ -647,8 +688,10 @@ class CardPlan(BaseModel):
         def uses(items: list[_LineUse]) -> list[dict]:
             return [{"name": i.name, "kind": i.kind, "note": i.note} for i in items]
 
-        chapters = [
-            {
+        def chapter_spec(c: _PlannedChapter) -> dict:
+            if c.reuse is not None:
+                return {"reuse": c.reuse, "unit": c.unit}
+            spec = {
                 "task": c.task,
                 "end_state": c.end_state,
                 "needs": list(dict.fromkeys(_find_need(names, n) for n in c.needs)),
@@ -656,8 +699,9 @@ class CardPlan(BaseModel):
                 "unit": c.unit,
                 "lines": uses(c.lines),
             }
-            for c in self.chapters
-        ]
+            return {**spec, "replaces": c.replaces} if c.replaces is not None else spec
+
+        chapters = [chapter_spec(c) for c in self.chapters]
         unit_specs = [
             {
                 "name": u.name,
@@ -710,13 +754,17 @@ def _withheld_item(item: _Withheld) -> dict:
     return {"name": item.name, "type": item.kind, "keywords": keywords}
 
 
-def parse_card_plan(reply: str, names: dict) -> dict:
+def parse_card_plan(reply: str, names: dict, existing: set[int] | None = None) -> dict:
     """规划回复 -> {endpoint, chapters, shifts, units, planned_resources, new_lines, questions}，
     交给 cardplan.replace_plan；人物、设定已对成 id，线按名字。
+    existing 是重新规划时现有章的位置号集合，没有（新建卡）就不给：章可以写"沿用第几章"（结果里只有 {reuse, unit}，内容由
+    replace_plan 从库里取）或"改写第几章"（完整内容，多一个 replaces）。
     names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}}
     （重名的人物键是"名字（派系名）"；"线"和"资源"可缺）。
     不合格（附录一 1.4 的任何一条）抛 AgentOutputError，原因写全。"""
-    result = _validate(CardPlan, extract_json(reply), "规划回复", context={"names": names})
+    result = _validate(
+        CardPlan, extract_json(reply), "规划回复", context={"names": names, "existing": existing or set()}
+    )
     return result.to_plan(names)
 
 

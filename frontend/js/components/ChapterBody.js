@@ -4,17 +4,22 @@ import { copyText } from "../clipboard.js";
 import { useLeaveGuard } from "../leaveGuard.js";
 import { LABELS } from "../labels.js";
 import { lineVars } from "../lines/lineColors.js";
-import { markParagraph, paragraphOfMark, rangeBounds, sentenceRange, splitSentences, toggleSentence } from "../lines/markSegments.js";
+import { selectedSpan } from "../lines/selectedSpan.js";
+import { markParagraph } from "../lines/markSegments.js";
 import { setQuote } from "../stores/chat.js";
 import { uiScale } from "../uiScale.js";
+import ConfirmDialog from "./ConfirmDialog.js";
 import ContextMenu from "./ContextMenu.js";
+import MarkPicker from "./lines/MarkPicker.js";
+import RangeBar from "./lines/RangeBar.js";
 
 // 章的正文框：稿纸色的大框，框头有"高级"（框出 AI 写的段落）和"修改"（变成未渲染的原文）；
 // 拖选文字后右键有"引用、复制"。写作中（live）只显示，段落逐段出现，最后一段末尾有闪动的光标。
 // "高级"打开时，线的标记画在 AI 底色之上：线色下划线加淡底，段尾一个"线名 · 种类"小标签（只是显示，不在正文里）；
-// 点一处弹小框，框里可以"改范围"：这一段按句子拆开，点句子增减，要连着选。写作中（live）不传 marks。
+// 点一处弹小框，框里可以"改范围"（用鼠标在正文里重新选一段，可以跨段）和"删掉标记"（确认后同时删线库里的记录）。写作中（live）不传 marks。
+// "高级"打开时，选中一段字会弹"把这段标成线"（MarkPicker）；高级关闭、修改、写作中、改范围时不弹，这些状态一出现就收起弹层和删除确认。
 export default {
-  components: { ContextMenu },
+  components: { ConfirmDialog, ContextMenu, MarkPicker, RangeBar },
   emits: ["editing"], // 进出修改状态：上层要在修改时收起底部操作条
   props: {
     paragraphs: { type: Array, required: true }, // [{text, author, offset}]，offset 是这一段在章正文里的起点
@@ -22,6 +27,9 @@ export default {
     staleMarks: { type: Number, default: 0 }, // 位置对不上、画不出来的记录条数
     onRange: { type: Function, default: null }, // (记录 id, 起点, 终点) => Promise：存改过的范围；没有就不给"改范围"
     goLine: { type: Function, default: null }, // (线 id) => 去线库看这条线
+    loadLines: { type: Function, default: null }, // () => Promise<书里的线>：选字标线时选线用
+    onMark: { type: Function, default: null }, // ({line_id, kind, note, start, end, text}) => Promise：新建一条记录；位置是 UTF-16 下标；没给就没有选字标线
+    onUnmark: { type: Function, default: null }, // (记录 id, 线 id) => Promise：删掉标记；没给就没有"删掉标记"
     paper: { type: Boolean, default: true }, // 稿纸黄；有人改过就是中性灰
     live: Boolean,
     editable: Boolean,
@@ -39,23 +47,24 @@ export default {
     const error = ref("");
     const menu = ref(null); // {x, y, text}
     const pop = ref(null); // 点一处弹出的小框：{x, y, marks}，marks 是盖着这一处的全部标记
-    const range = ref(null); // 正在改范围：{mark, para, sentences, first, span}，span 和 first 是 [首句, 末句]
+    const range = ref(null); // 正在改范围的那条标记；null 表示没在改
+    const rangeSel = ref(null); // 改范围时用户选中的新范围：{start, end, text, anchor}，见 lines/selectedSpan.js
 
     const hasUser = computed(() => props.paragraphs.some((p) => p.author === "user"));
     const showMarks = computed(() => showAi.value && !editing.value && !props.live);
     const view = computed(() =>
       props.paragraphs.map((p, i) => ({
         ...p,
-        mark: showAi.value && !editing.value ? (p.author === "ai" ? "ai" : "mine") : "",
+        mark: showAi.value && !editing.value && p.author !== "ai" ? "mine" : "", // 高级里只有"你改的"段落有底色，AI 写的段落照普通样子画，不整段涂黄
         last: props.live && i === props.paragraphs.length - 1,
-        // 改范围的那一段按句子拆开，别的段照常画标记
-        ...(range.value?.para === i ? { sentences: range.value.sentences } : showMarks.value ? markParagraph(p, props.marks) : {}),
+        ...(showMarks.value ? markParagraph(p, props.marks) : {}),
       })),
     );
     const layers = (marks) => lineVars(marks[0].serial) + (marks[1] ? lineVars(marks[1].serial, "o") : ""); // 最多画两层，第三层起只在小框里列出
 
     // 点一处：拖选文字（要引用、复制）时不弹
     function openPop(e, segment) {
+      if (range.value) return;
       if (String(window.getSelection?.() ?? "").trim()) return;
       const at = e.currentTarget.getBoundingClientRect();
       pop.value = { x: e.clientX || at.left, y: e.clientY || at.bottom, marks: segment.marks };
@@ -66,43 +75,77 @@ export default {
       const left = Math.max(8, Math.min(pop.value.x / scale, window.innerWidth / scale - 308));
       return { left: left + "px", top: Math.max(8, Math.min(pop.value.y / scale + 14, window.innerHeight / scale - 240)) + "px" };
     });
-    const canRange = (m) => !!props.onRange && paragraphOfMark(props.paragraphs, m) >= 0;
     const doGoLine = (m) => {
       pop.value = null;
       props.goLine?.(m.line_id);
     };
-    const onEsc = (e) => e.key === "Escape" && (pop.value = null);
+    const onEsc = (e) => e.key === "Escape" && ((pop.value = null), (picker.value = null), cancelRange());
     onMounted(() => document.addEventListener("keydown", onEsc));
     onBeforeUnmount(() => document.removeEventListener("keydown", onEsc));
 
-    function startRange(m) {
-      const para = paragraphOfMark(props.paragraphs, m);
-      const sentences = splitSentences(props.paragraphs[para].text);
-      const first = sentenceRange(sentences, props.paragraphs[para], m);
-      range.value = { mark: m, para, sentences, first, span: first };
-      pop.value = null;
-      error.value = "";
+    // ---- 选中文字标成线 ----
+    const article = ref(null);
+    const picker = ref(null); // 选中的字：{start, end, text, anchor}
+    const del = ref(null); // 等确认的删除：{mark, shared}，shared 为真表示这条记录还在别的线上
+    const delBusy = ref(false);
+    const delError = ref("");
+    const canPick = computed(() => !!props.onMark && showMarks.value && !range.value);
+    // 鼠标松开、Shift 或方向键松开时看一次选区；弹层、小框、确认框里的操作不算。等一拍，浏览器才把选区定下来
+    // 选区去哪：改范围时是新范围（rangeSel），否则是"标成线"（picker）；两者的换算是同一个 selectedSpan
+    function onSelectEnd(e) {
+      if (e.type === "keyup" && e.key !== "Shift" && !e.key.startsWith("Arrow")) return;
+      if (e.target.closest?.(".mkpick, .mpop, .rngbar, dialog") || !(canPick.value || range.value)) return;
+      setTimeout(() => {
+        const span = article.value ? selectedSpan(article.value, props.paragraphs, props.raw) : null;
+        if (range.value) rangeSel.value = span;
+        else if (canPick.value) {
+          picker.value = span;
+          if (span) pop.value = null;
+        }
+      }, 0);
     }
-    const toggle = (k) => (range.value.span = toggleSentence(range.value.span, k));
-    const inRange = (k) => k >= range.value.span[0] && k <= range.value.span[1];
-    const cancelRange = () => {
-      range.value = null;
-      error.value = "";
-    };
-    async function doneRange() {
-      const r = range.value;
-      if (r.span.join() === r.first.join()) return cancelRange();
-      const { start, end } = rangeBounds(props.paragraphs[r.para], r.sentences, r.span);
-      busy.value = true;
-      error.value = "";
+    onMounted(() => ["mouseup", "keyup"].forEach((t) => document.addEventListener(t, onSelectEnd)));
+    onBeforeUnmount(() => ["mouseup", "keyup"].forEach((t) => document.removeEventListener(t, onSelectEnd)));
+    async function submitMark(entry) {
+      const mine = picker.value; // 提交过程中用户可能又选了别的字：只关自己这一个
+      await props.onMark({ ...entry, start: mine.start, end: mine.end, text: mine.text });
+      if (picker.value === mine) picker.value = null;
+    }
+    function askDelete(m) {
+      del.value = { mark: m, shared: props.marks.some((x) => x.record_id === m.record_id && x.line_id !== m.line_id) };
+      delError.value = "";
+      pop.value = null;
+    }
+    async function doDelete() {
+      delBusy.value = true;
+      delError.value = "";
       try {
-        await props.onRange(r.mark.record_id, start, end);
-        range.value = null;
+        await props.onUnmark(del.value.mark.record_id, del.value.mark.line_id);
+        del.value = null;
       } catch (e) {
-        error.value = errorText(e);
+        delError.value = errorText(e);
       } finally {
-        busy.value = false;
+        delBusy.value = false;
       }
+    }
+    // 高级关了、进修改、开始写、正文变了：选字弹层、点一处的小框、删除确认和改范围都已经对不上，收起
+    watch([showMarks, () => props.raw], () => {
+      picker.value = pop.value = del.value = null;
+      cancelRange();
+    });
+
+    function startRange(m) {
+      range.value = m;
+      rangeSel.value = picker.value = pop.value = null;
+    }
+    function cancelRange() {
+      if (!range.value) return;
+      range.value = rangeSel.value = null;
+      window.getSelection?.()?.removeAllRanges(); // 选中的字不留在页面上
+    }
+    async function submitRange(start, end) {
+      await props.onRange(range.value.record_id, start, end);
+      cancelRange();
     }
 
     function startEdit() {
@@ -151,15 +194,14 @@ export default {
 
     return {
       showAi, editing, draft, busy, error, menu, hasUser, view, startEdit, doSave, onContext, doQuote, doCopy,
-      L: LABELS.marks, pop, range, lineVars, layers, openPop, popStyle, canRange, doGoLine, startRange, toggle, inRange, cancelRange, doneRange,
+      L: LABELS.marks, article, canPick, picker, del, delBusy, delError, submitMark, askDelete, doDelete, pop, range, lineVars, layers, openPop, popStyle, doGoLine, startRange, cancelRange, rangeSel, submitRange,
     };
   },
   template: `
-    <section class="cbody" :class="{ 'cbody--plain': !paper }" aria-label="本章正文">
+    <section class="cbody" :class="{ 'cbody--plain': !paper, 'cbody--ranging': range }" aria-label="本章正文">
       <div class="cbody__head" :class="{ 'cbody__head--range': range }">
         <span class="cbody__title">本章正文
           <template v-if="showAi && !editing && !range">
-            <span class="legend"><span class="legend__sw legend__sw--ai"></span>AI 写的</span>
             <span v-if="hasUser" class="legend"><span class="legend__sw legend__sw--mine"></span>你改的</span>
             <span v-if="marks.length && !live" class="legend"><span class="legend__sw legend__sw--mark"></span>{{ L.legend }}</span>
             <span v-if="staleMarks && !live" class="legend">{{ L.stale(staleMarks) }}</span>
@@ -167,8 +209,7 @@ export default {
         </span>
         <span v-if="range" class="cbody__tools cbody__tools--range">
           <span class="cbody__range-hint">{{ L.hint }}</span>
-          <button type="button" class="soft-btn" :disabled="busy" @click="cancelRange">{{ L.cancel }}</button>
-          <button type="button" class="soft-btn soft-btn--deep" :disabled="busy" @click="doneRange">{{ L.done }}</button>
+          <button type="button" class="soft-btn" @click="cancelRange">{{ L.cancel }}</button>
         </span>
         <span v-else-if="editing" class="cbody__tools">
           <button type="button" class="soft-btn" :disabled="busy" @click="editing = false">取消</button>
@@ -181,12 +222,9 @@ export default {
       </div>
 
       <!-- 写作中 aria-busy：读屏软件不逐字（逐段）念新长出来的字，写完由页面的状态提示一次告知 -->
-      <article v-if="!editing" class="cbody__text" :aria-live="live ? 'polite' : null" :aria-busy="live ? 'true' : null" @contextmenu="onContext">
+      <article v-if="!editing" ref="article" class="cbody__text" :aria-live="live ? 'polite' : null" :aria-busy="live ? 'true' : null" @contextmenu="onContext">
         <p v-for="(p, i) in view" :key="i" class="cbody__p" :class="p.mark && 'cbody__p--' + p.mark">
-          <template v-if="p.sentences">
-            <span v-for="(s, k) in p.sentences" :key="k" class="mk mk--sent" :class="{ 'mk--out': !inRange(k) }" :style="lineVars(range.mark.serial)" role="button" tabindex="0" @click="toggle(k)" @keydown.enter.prevent="toggle(k)">{{ s.text }}</span>
-          </template>
-          <template v-else-if="p.segments">
+          <template v-if="p.segments">
             <template v-for="(g, k) in p.segments" :key="k">
               <span v-if="g.marks.length" class="mk" :class="{ 'mk--two': g.marks.length > 1 }" :style="layers(g.marks)" role="button" tabindex="0" @click="openPop($event, g)" @keydown.enter.prevent="openPop($event, g)">{{ g.text }}</span>
               <template v-else>{{ g.text }}</template>
@@ -197,7 +235,6 @@ export default {
           <span v-if="p.last" class="caret" aria-hidden="true"></span>
         </p>
       </article>
-      <p v-if="error && range" class="form-error" role="alert">{{ error }}</p>
 
       <template v-if="pop && !range">
         <div class="ctx__veil" @click="pop = null"></div>
@@ -206,13 +243,17 @@ export default {
             <div class="mpop__head"><span class="mpop__dot" aria-hidden="true"></span><span class="mpop__title">{{ L.title(m.line_name, m.kind) }}</span></div>
             <p class="mpop__quote">{{ L.quote(m.text) }}</p>
             <div class="mpop__acts">
-              <button type="button" class="soft-btn soft-btn--bold mpop__btn" :disabled="!canRange(m)" @click="startRange(m)">{{ L.range }}</button>
+              <button v-if="onRange" type="button" class="soft-btn soft-btn--bold mpop__btn" @click="startRange(m)">{{ L.range }}</button>
               <button v-if="goLine" type="button" class="soft-btn soft-btn--bold mpop__btn" @click="doGoLine(m)">{{ L.goLine }}</button>
+              <button v-if="onUnmark" type="button" class="soft-btn soft-btn--bold soft-btn--warm mpop__btn" @click="askDelete(m)">{{ L.remove }}</button>
             </div>
-            <p v-if="onRange && !canRange(m)" class="mpop__note">{{ L.crossParagraphs }}</p>
           </div>
         </div>
       </template>
+
+      <MarkPicker v-if="picker && canPick" :key="picker.start + ':' + picker.end" :span="picker" :marks="marks" :load-lines="loadLines" :submit="submitMark" @cancel="picker = null" />
+      <RangeBar v-if="range && rangeSel" :key="rangeSel.start + ':' + rangeSel.end" :span="rangeSel" :mark="range" :marks="marks" :submit="submitRange" @cancel="cancelRange" />
+      <ConfirmDialog v-if="del" warm :title="L.removeAsk.title" :message="del.shared ? L.removeAsk.shared(del.mark.line_name) : L.removeAsk.message" :confirm-label="L.removeAsk.ok" :busy="delBusy" :error="delError" @confirm="doDelete" @cancel="del = null" />
 
       <template v-if="editing">
         <textarea v-model="draft" class="cbody__editor" aria-label="修改本章正文（未渲染的原文）"></textarea>

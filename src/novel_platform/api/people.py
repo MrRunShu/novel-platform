@@ -1,11 +1,14 @@
 """人物页的路由：状态、资源、资源变化。作者手加的都直接是已确认的；待确认的走 /pending。"""
 
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictFloat, StrictInt
 
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import resources
+
+# 增减量只收真正的 JSON 数字：字符串 "12" 不悄悄转成 12，true 也不是 1
+Delta = StrictInt | StrictFloat | None
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -39,13 +42,13 @@ class ChangeIn(BaseModel):
     chapter_id: str | None = None
     label: str = ""
     note: str = ""
-    delta: float | None = None  # 数量的增减量（正为增、负为减）；不给就不记数量
+    delta: Delta = None  # 数量的增减量（正为增、负为减）；不给就不记数量
 
 
 class ChangePatch(BaseModel):
     note: str | None = None  # 没给的不动
     result: str | None = None
-    delta: float | None = None  # 显式传 null 是清掉增减量；没给就不动
+    delta: Delta = None  # 显式传 null 是清掉增减量；没给就不动
 
 
 @router.get("/people/{person_id}/sheet")

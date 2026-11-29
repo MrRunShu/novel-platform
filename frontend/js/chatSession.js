@@ -191,7 +191,7 @@ export function useChatSession(where, handlers) {
       seal();
       if (mine !== epoch) return;
       const rejected = e instanceof ApiError;
-      if (rejected) request.onRejected?.();
+      if (rejected) request.onRejected?.(errorText(e));
       // 被拒绝又已经撤回了输入的（发言），重发同样的内容没有意义：让人改了再发
       errorRow(rejected ? errorText(e) : "连接中断了，请重试", !!request.retryable && !(rejected && request.onRejected));
     } finally {
@@ -203,9 +203,10 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  // restore：被开流前拒绝时调用，把输入框里的字放回去
+  // restore(原因)：被开流前拒绝时调用，把输入框里的字放回去
   function send({ text, quote, modifier, notes }, restore) {
-    const row = add({ kind: "user", text, quote, modifier });
+    // notes 只在这一页的会话里显示（后端不存说明条，刷新后历史里没有）
+    const row = add({ kind: "user", text, quote, modifier, notes: notes?.map(({ label, text: note }) => ({ label, text: note })) });
     return run({
       retryable: true, // 重发答案可能让同一张卡答两次，所以只有"说话"能重试
       path: base(),
@@ -215,9 +216,9 @@ export function useChatSession(where, handlers) {
         modifier: modifier ? { ref: modifier.ref } : undefined,
         notes: notes?.length ? notes.map(({ label, text: note }) => ({ label, text: note })) : undefined,
       },
-      onRejected: () => {
+      onRejected: (reason) => {
         remove(row);
-        restore?.();
+        restore?.(reason);
       },
     });
   }

@@ -263,13 +263,18 @@ def test_put_resource_edits_only_given_fields_and_null_clears_the_grade(env):
     c = env.client
     made = c.post(f"{env.base}/people/{env.person}/resources", json={"name": "怀表", "note": "旧的"}).json()
     url = f"{env.base}/resources/{made['id']}"
-    ref = [fake_id("sys"), fake_id("it")]  # 体系已经没了的引用也放行：页面显示"已失效"
+    system = c.put(
+        f"{env.base}/abilities",
+        json={"systems": [{"name": "体系", "layers": [{"name": "层"}], "items": [{"name": "项"}]}]},
+    ).json()["systems"][0]
+    ref = [system["id"], system["items"][0]["id"]]
     assert c.put(url, json={"grade_ref": ref}).json()["grade_ref"] == ref
     got = c.put(url, json={"note": "新的"}).json()
     assert (got["name"], got["note"], got["grade_ref"]) == ("怀表", "新的", ref)  # 没给的不动
     assert c.put(url, json={"grade_ref": None}).json()["grade_ref"] is None
     assert c.put(f"{env.base}/resources/{MISSING}", json={"note": "x"}).status_code == 404
     assert c.put(url, json={"grade_ref": "路径"}).status_code == 422
+    assert "体系已经不存在" in error(c.put(url, json={"grade_ref": [fake_id("sys")]}), 400)
     assert c.put(url, json={"name": None}).status_code == 400
     sheet = c.get(f"{env.base}/people/{env.person}/sheet").json()
     assert [r["note"] for r in sheet["resources"]] == ["新的"]
@@ -677,3 +682,43 @@ def test_write_stream_relays_the_proposed_event_to_the_client(tmp_path):
     assert events[-3:] == ["summary", "proposed", "done"]
     proposed = json.loads(sent[sent.index(["event", "proposed"]) + 1][1])
     assert proposed["records"] == 1 and proposed["resources"] == 1 and "text" not in proposed
+
+
+def test_state_ref_out_of_range_and_bad_deltas_are_rejected_over_http(env):
+    c = env.client
+    doc = {
+        "systems": [
+            {"name": "体系", "layers": [{"name": "层"}], "items": [{"name": "级", "range": {"start": 1, "end": 7}}]}
+        ]
+    }
+    system = c.put(f"{env.base}/abilities", json=doc).json()["systems"][0]
+    ref = [system["id"], system["items"][0]["id"]]
+    states = f"{env.base}/people/{env.person}/states"
+    assert "不在 1～7 级的范围内" in error(c.post(states, json={"item": "等级", "value": "x", "ref": [*ref, 120]}), 400)
+    assert c.post(states, json={"item": "等级", "value": "x", "ref": []}).status_code == 400
+    assert c.post(states, json={"item": "等级", "value": "x", "ref": [*ref, 5]}).status_code == 200
+
+    res = c.post(f"{env.base}/people/{env.person}/resources", json={"name": "现金"}).json()
+    changes = f"{env.base}/resources/{res['id']}/changes"
+    assert "不能是 0" in error(c.post(changes, json={"kind": "获得", "delta": 0}), 400)
+    assert c.post(changes, json={"kind": "获得", "delta": "12"}).status_code == 422
+    assert c.post(changes, json={"kind": "获得", "delta": True}).status_code == 422
+    made = c.post(changes, json={"kind": "获得", "delta": 12}).json()
+    assert made["delta"] == 12
+    assert c.put(f"{env.base}/resource-changes/{made['id']}", json={"delta": "5"}).status_code == 422
+    assert c.put(f"{env.base}/resource-changes/{made['id']}", json={"delta": 0}).status_code == 400
+
+
+def test_blank_range_unit_falls_back_to_the_default_over_http(env):
+    c = env.client
+    doc = {
+        "systems": [
+            {
+                "name": "体系",
+                "layers": [{"name": "层"}],
+                "items": [{"name": "级", "range": {"start": 1, "end": 7, "unit": "  "}}],
+            }
+        ]
+    }
+    saved = c.put(f"{env.base}/abilities", json=doc).json()
+    assert saved["systems"][0]["items"][0]["range"]["unit"] == "级"

@@ -1,5 +1,5 @@
 """正式内容的写盘入口：写内容、记"谁改了什么"（改动记录.jsonl）、标每段的作者（book.db 的 author_marks）、
-交撤销仓库，以及按改动记录撤销。依赖是单向的：changes -> undo（只是仓库，不依赖本模块）、refs、marks。
+交撤销仓库，以及按改动记录撤销。依赖是单向的：changes -> undo（只是仓库，不依赖本模块）、refs、marks、plan（切掉章标题行）、docs。
 
 作者标记：每个 ref 一份 [{"h": 段落哈希, "a": "ai"|"user"}, ...]，按段落顺序存。
 不用"哈希→作者"的字典：重复的短段落（"……"、短对白）会让作者互相串。
@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import docs, marks, novels, refs, undo
+from novel_platform.storage import docs, marks, novels, plan, refs, undo
 from novel_platform.storage.files import append_jsonl, file_lock, now, read_jsonl
 
 WHO = ("ai", "user")
@@ -28,6 +28,13 @@ def _paragraphs(text: str) -> list[str]:
     blocks = (b.strip() for b in text.replace("\r\n", "\n").split("\n\n"))
     # 连续多个空行会切出带空白的块，strip 后为空，被 isalnum 过滤掉
     return [b for b in blocks if any(ch.isalnum() for ch in b)]
+
+
+def _marked_paragraphs(ref: str, text: str) -> list[str]:
+    """记作者的段落。章文本开头的"# 标题"行不算：章名只是章的名字，改它不该让整章变成"你改过"。"""
+    if refs.parse_ref(ref).kind == "chapter":
+        text = plan.parse_chapter_text(text)[1]
+    return _paragraphs(text)
 
 
 def _hash(paragraph: str) -> str:
@@ -54,14 +61,14 @@ def _align(old: list[dict], new_hashes: list[str], default: str) -> list[str]:
     return authors
 
 
-def _marks_for(text: str, authors: list[str]) -> list[dict]:
-    return [{"h": _hash(p), "a": a} for p, a in zip(_paragraphs(text), authors)]
+def _marks_for(ref: str, text: str, authors: list[str]) -> list[dict]:
+    return [{"h": _hash(p), "a": a} for p, a in zip(_marked_paragraphs(ref, text), authors)]
 
 
 def paragraph_authors(root: Path, novel_id: str, ref: str, text: str) -> list[dict]:
     """[{text, author}]，供接口给前端着色；没有记录的段（手改文件、旧书）当作者自己写的。"""
     refs.parse_ref(ref)
-    paragraphs = _paragraphs(text)
+    paragraphs = _marked_paragraphs(ref, text)
     with novels.session(root, novel_id) as s:
         old = marks.get(s, ref) or []
     authors = _align(old, [_hash(p) for p in paragraphs], "user")
@@ -96,9 +103,9 @@ def _update_marks(s: Session, ref: str, who: str, old_text: str | None, new_text
     previous = marks.get(s, ref)
     old_marks = previous
     if old_marks is None:  # 这份内容在有标记之前就存在：旧段落算作者自己的，不能因为 AI 改了一段就全变成 AI
-        old_marks = _marks_for(old_text or "", ["user"] * len(_paragraphs(old_text or "")))
-    authors = _align(old_marks, [_hash(p) for p in _paragraphs(new_text)], who)
-    marks.put(s, ref, _marks_for(new_text, authors))
+        old_marks = _marks_for(ref, old_text or "", ["user"] * len(_marked_paragraphs(ref, old_text or "")))
+    authors = _align(old_marks, [_hash(p) for p in _marked_paragraphs(ref, new_text)], who)
+    marks.put(s, ref, _marks_for(ref, new_text, authors))
     return previous
 
 

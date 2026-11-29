@@ -4,7 +4,15 @@ import { LABELS } from "./labels.js";
 // "第 2 章　酒过三巡"；标题是全角空格隔开的，没有标题就只有章号（position 是第几章，不是章 id）
 export const chapterHeading = (position, title) => (title ? `第 ${position} 章　${title}` : `第 ${position} 章`);
 
-// 正文按空行切成段，每段配上作者（authors 是接口给的 [{text, author}]，可能含标题行）。
+// 章名最长 30 个字（按字算，不是字节；[...s] 把一个字当一个，emoji 不会被算成两个）。返回不合格的原因，合格是空串；改名在输入处检查一次
+export const CHAPTER_TITLE_MAX = 30;
+export function chapterTitleProblem(title) {
+  if (!title) return "章名不能为空";
+  if ([...title].length > CHAPTER_TITLE_MAX) return `章名最多 ${CHAPTER_TITLE_MAX} 个字`;
+  return "";
+}
+
+// 正文按空行切成段，每段配上作者（authors 是接口给的 [{text, author}]，不含章文本开头的标题行）。
 // 同一段文字出现多次时按顺序一一对应；对不上的当作者自己写的，和后端"没有记录的段"的规则一致。
 // offset 是这一段（去掉首尾空白后）在 body 原串里的起点：线的标记按它换算成段内位置，所以段的切法必须和这里一致。
 export function paragraphsOf(body, authors = null) {
