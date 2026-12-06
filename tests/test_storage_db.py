@@ -654,6 +654,7 @@ def test_models_have_the_documented_columns():
         "unit_id",
         "lines",
         "switches",
+        "tension",
     ]
     assert [c.name for c in Shift.__table__.columns] == [
         "id",
@@ -1020,3 +1021,35 @@ def test_upgrade_releases_beats_still_pointing_at_an_already_rejected_card(tmp_p
         assert s.get(Card, card_id).released_beats == [a, b]
     cardplan.restore_rejected(tmp_path, nid, card_id, volume=vol)
     assert [x["card"]["id"] for x in beats.list_beats(tmp_path, nid, vol)] == [card_id, card_id]
+
+
+def _downgrade_before_tension_and_ledger(engine) -> None:
+    """还原成加张力分和信息账本之前的旧库：没有 tension 列，没有 facts、knowings 两张表。"""
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE knowings"))
+        conn.execute(text("DROP TABLE facts"))
+        conn.execute(text("ALTER TABLE chapters DROP COLUMN tension"))
+        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_tension_and_ledger) + 1}"))
+
+
+def test_tension_and_ledger_are_added_to_old_databases_and_the_upgrade_is_idempotent(tmp_path, nid):
+    vol = plan.first_volume(tmp_path, nid)
+    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+    chapter = plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol, task="旧章")["id"]
+    engine = db.engine_for(tmp_path, nid)
+    _downgrade_before_tension_and_ledger(engine)
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        assert "tension" in {c["name"] for c in inspect(conn).get_columns("chapters")}
+        assert {"facts", "knowings"} <= set(inspect(conn).get_table_names())
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+        assert conn.scalar(text("SELECT tension FROM chapters WHERE id = :c"), {"c": chapter}) == 0
+
+
+def test_ledger_tables_are_registered_for_ids_and_have_the_expected_columns(tmp_path, nid):
+    from novel_platform.storage.models import Fact, Knowing
+
+    assert Fact in ids._MODELS and Knowing in ids._MODELS
+    assert [c.name for c in Fact.__table__.columns] == ["id", "text", "created"]
+    assert [c.name for c in Knowing.__table__.columns] == ["id", "fact_id", "who", "chapter_id", "done"]

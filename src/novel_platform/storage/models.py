@@ -146,6 +146,8 @@ class Chapter(Base):
     lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, kind, note}]
     # 这一章勾选的"有什么戏"（名字取自 prompts/skill_switches.json 的 A 类），写章按它加载对应技巧
     switches: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    # 这一章的张力分：0＝没填，1–5＝平静…高潮；程序要比较、连成曲线，所以是整数不是文字
+    tension: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -333,6 +335,30 @@ class Seed(Base):
     chap_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
+
+
+class Fact(Base):
+    """信息账本里的一件关键事实（一句话）。没有任何 Knowing 指着的事实没有意义，规划落库时会清掉。"""
+
+    __tablename__ = "facts"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    text: Mapped[str] = mapped_column(Text)
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class Knowing(Base):
+    """谁（人物名或「读者」）在哪一章知道了哪件事。每人每件事最多一行，chapter_id 是第一次知道的章；
+    章没了"在这章知道"就没意义，所以随章级联删除。done 为假＝规划时计划让他在这章知道，为真＝写完后对照确认已写出来。"""
+
+    __tablename__ = "knowings"
+    __table_args__ = (UniqueConstraint("fact_id", "who"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    fact_id: Mapped[str] = mapped_column(ForeignKey("facts.id", ondelete="CASCADE"))
+    who: Mapped[str] = mapped_column(Text)
+    chapter_id: Mapped[str] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"))
+    done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class Beat(Base):

@@ -23,8 +23,21 @@ from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, changes, db, docs, lines, novels, plan, resources, seeds, undo, units
-from novel_platform.storage.models import Card, Chapter, Faction, Line, Person, Resource, Seed, Volume
+from novel_platform.storage import (
+    cardplan,
+    changes,
+    db,
+    docs,
+    ledger,
+    lines,
+    novels,
+    plan,
+    resources,
+    seeds,
+    undo,
+    units,
+)
+from novel_platform.storage.models import Card, Chapter, Doc, Fact, Faction, Line, Person, Resource, Seed, Volume
 
 TOOL = ("plan_card_chapters", {})
 
@@ -743,3 +756,170 @@ def test_a_main_mark_on_a_candidate_is_ignored_when_the_book_already_has_a_main_
     with db.session(tmp_path, nid) as s:
         candidate = s.scalar(select(Line).where(Line.name == "红祭司"))
         assert (candidate.is_main, candidate.main_impact, candidate.people_note) == (False, "拖后腿", "罗兰疑心")
+
+
+# ---- 张力分 ----
+
+
+def _reply_with_tension(*per_chapter):
+    """合格的规划回复，第 n 章的「张力」取 per_chapter[n-1]；None 表示这一章不写这一项。"""
+    data = json.loads(plan_reply(len(per_chapter)))
+    for chapter, score in zip(data["章表"], per_chapter):
+        if score is None:
+            del chapter["张力"]
+        else:
+            chapter["张力"] = score
+    return json.dumps(data, ensure_ascii=False)
+
+
+def test_planned_chapter_tension_lands_in_the_database(tmp_path):
+    svc, nid, vol, card, _ = book(tmp_path, [_reply_with_tension(2, 3, 5)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert [c["tension"] for c in cardplan.read_plan(tmp_path, nid, card, volume=vol)["chapters"]] == [2, 3, 5]
+
+
+@pytest.mark.parametrize("bad", [None, 6, 0, True, "3"])
+def test_a_missing_or_bad_tension_is_asked_again(tmp_path, bad):
+    svc, nid, vol, card, fake = book(tmp_path, [_reply_with_tension(2, bad, 4), plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert len(fake.calls) == 2
+
+
+def test_a_missing_tension_names_the_chapter_in_the_retry(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [_reply_with_tension(2, None, 4), plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert "第 2 章的张力不能是空的" in fake.calls[1][1]
+
+
+def test_a_reused_chapter_needs_no_tension_and_keeps_the_stored_one(tmp_path):
+    reply = json.loads(plan_reply(2))
+    reply["章表"] = [
+        {"章号": 1, "单元": 1, "沿用第几章": 1},  # 沿用的章只写这三项：不写张力也合格
+        {**reply["章表"][1], "章号": 2, "张力": 5},
+    ]
+    svc, nid, vol, card, _ = book(tmp_path, [json.dumps(reply, ensure_ascii=False)])
+    first = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="老任务")
+    plan.update_chapter(tmp_path, nid, card, first["id"], {"tension": 4}, volume=vol)
+    svc.plan_card_chapters(nid, vol, card)
+    got = cardplan.read_plan(tmp_path, nid, card, volume=vol)["chapters"]
+    assert [(c["id"], c["tension"]) for c in got] == [(first["id"], 4), (got[1]["id"], 5)]
+
+
+def _engine(tmp_path, nid, text="节奏与张力：每三章一个小高潮，卡尾大高潮"):
+    with db.session(tmp_path, nid) as s:
+        s.add(Doc(id=fake_id("eng"), name="故事引擎", category="故事基础", content=text))
+
+
+def test_tension_input_carries_the_whole_story_engine_and_old_books_get_no_such_section(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert "## 这本书的故事引擎" not in fake.calls[0][1]
+    svc, nid, vol, card, fake = book(tmp_path / "b2", [plan_reply(3)])
+    _engine(tmp_path / "b2", nid)
+    svc.plan_card_chapters(nid, vol, card)
+    user = fake.calls[0][1]
+    assert "## 这本书的故事引擎" in user and "每三章一个小高潮，卡尾大高潮" in user
+
+
+def test_existing_chapters_show_their_tension_in_the_planning_input(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
+    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="老任务")
+    plan.update_chapter(tmp_path, nid, card, chapter["id"], {"tension": 4}, volume=vol)
+    svc.plan_card_chapters(nid, vol, card)
+    assert "张力：4" in fake.calls[0][1]
+
+
+# ---- 信息账本 ----
+
+
+def _reply_with_knowings(*per_chapter):
+    """合格的规划回复，第 n 章的「谁知道」取 per_chapter[n-1]（[(事实, 谁)]）。"""
+    data = json.loads(plan_reply(len(per_chapter)))
+    for chapter, items in zip(data["章表"], per_chapter):
+        chapter["谁知道"] = [{"事实": f, "谁": w} for f, w in items]
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _reference_line(tmp_path, nid, *nodes):
+    line = lines.create_line(tmp_path, nid, "真相", "调包案的真相", is_reference=True)["id"]
+    for text in nodes:
+        lines.add_record(tmp_path, nid, line, "伏笔", text, "")
+    return line
+
+
+def test_ledger_section_is_in_the_planning_input_only_when_the_book_has_a_reference_line(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert "## 信息账本" not in fake.calls[0][1]
+    svc, nid, vol, card, fake = book(tmp_path / "b2", [plan_reply(3)])
+    _reference_line(tmp_path / "b2", nid, "掌柜夜里调换了账本")
+    svc.plan_card_chapters(nid, vol, card)
+    user = fake.calls[0][1]
+    assert "## 信息账本" in user and "掌柜夜里调换了账本" in user
+
+
+def test_ledger_planned_knowings_land_as_unconfirmed_entries(tmp_path):
+    svc, nid, vol, card, _ = book(
+        tmp_path, [_reply_with_knowings([("账本被调包", "读者")], [("账本被调包", "罗兰")], [])]
+    )
+    _reference_line(tmp_path, nid)
+    svc.plan_card_chapters(nid, vol, card)
+    [fact] = ledger.list_ledger(tmp_path, nid)["facts"]
+    assert fact["text"] == "账本被调包"
+    assert [(k["who"], k["done"]) for k in fact["knowings"]] == [("读者", False), ("罗兰", False)]
+
+
+def test_ledger_knowings_are_ignored_without_error_when_the_book_has_no_reference_line(tmp_path):
+    bad = {"事实": "", "谁": ""}  # 账本没启用时连格式不对也不报错
+    data = json.loads(_reply_with_knowings([("账本被调包", "读者")], [], []))
+    data["章表"][1]["谁知道"] = [bad]
+    svc, nid, vol, card, fake = book(tmp_path, [json.dumps(data, ensure_ascii=False)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert len(fake.calls) == 1
+    assert ledger.list_ledger(tmp_path, nid) == {"facts": []}
+    with db.session(tmp_path, nid) as s:
+        assert s.scalars(select(Fact.id)).first() is None
+
+
+def test_ledger_replanning_rejected_brings_the_old_entries_back(tmp_path):
+    svc, nid, vol, card, _ = book(tmp_path, [_reply_with_knowings([("甲", "读者")], [], [])])
+    _reference_line(tmp_path, nid)
+    svc.plan_card_chapters(nid, vol, card)
+    plan.accept_card(tmp_path, nid, card, volume=vol)
+    before = ledger.list_ledger(tmp_path, nid)
+    cardplan.replace_plan(
+        tmp_path,
+        nid,
+        card,
+        {
+            "endpoint": "终",
+            "chapters": [{"task": "x", "end_state": "y", "knowings": [{"fact": "乙", "who": "读者"}]}] * 2,
+        },
+        volume=vol,
+    )
+    assert [f["text"] for f in ledger.list_ledger(tmp_path, nid)["facts"]] == ["乙"]
+    cardplan.reject_card(tmp_path, nid, card, volume=vol)
+    assert ledger.list_ledger(tmp_path, nid) == before
+
+
+def test_replanning_input_leaves_out_the_ledger_entries_of_chapters_about_to_be_replaced_but_shows_them_on_the_chapter(
+    tmp_path,
+):
+    first = _reply_with_knowings([("甲", "读者")], [], [])
+    svc, nid, vol, card, fake = book(tmp_path, [first, first])
+    _reference_line(tmp_path, nid, "真相节点")
+    svc.plan_card_chapters(nid, vol, card)
+    svc.plan_card_chapters(nid, vol, card)
+    user = fake.calls[1][1]
+    assert "甲（谁在哪章知道" not in user  # 账本一段不再列这条，免得模型因为"已登记"而不写
+    assert "谁知道：甲—读者" in user  # 现有章表那一行让模型能沿用
+
+
+def test_ledger_entries_survive_a_whole_reshuffle_when_the_model_writes_them_again(tmp_path):
+    first = _reply_with_knowings([("甲", "读者")], [], [])
+    svc, nid, vol, card, _ = book(tmp_path, [first, first])
+    _reference_line(tmp_path, nid)
+    svc.plan_card_chapters(nid, vol, card)
+    svc.plan_card_chapters(nid, vol, card)  # 整体重排：旧章全被换掉，条目随章删除、新的再登记
+    [fact] = ledger.list_ledger(tmp_path, nid)["facts"]
+    assert (fact["text"], [k["who"] for k in fact["knowings"]]) == ("甲", ["读者"])

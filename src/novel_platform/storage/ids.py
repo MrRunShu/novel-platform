@@ -1,4 +1,4 @@
-"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物、单元、线、线记录、伏笔、人物状态、资源、资源变化、节拍共用一个空间，全书任何两个现存对象的 id 都不同。
+"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物、单元、线、线记录、伏笔、人物状态、资源、资源变化、节拍、关键事实、知情条目共用一个空间，全书任何两个现存对象的 id 都不同。
 这样引用 "类型:id" 里的 id 本身就能定位对象，类型只是给人和解析看的。
 """
 
@@ -15,7 +15,9 @@ from novel_platform.storage.models import (
     Chapter,
     ChatSession,
     Doc,
+    Fact,
     Faction,
+    Knowing,
     Line,
     LineRecord,
     Person,
@@ -49,6 +51,8 @@ _MODELS = (
     Seed,
     Beat,
     ChatSession,
+    Fact,
+    Knowing,
 )
 
 

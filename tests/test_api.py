@@ -23,6 +23,7 @@ CHAPTER_PLAN_FIELDS = (
     "lines",
     "update_error",
     "switches",
+    "tension",
 )
 
 

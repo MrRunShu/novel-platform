@@ -264,6 +264,7 @@ def plan_reply(chapters: int = 3, **override) -> str:
                 "需要的设定": [],
                 "不发的东西": [],
                 "线": [],
+                "张力": 3,
             }
             for n in range(1, chapters + 1)
         ],

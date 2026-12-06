@@ -20,7 +20,9 @@ from novel_platform.storage.models import (
     Book,
     ChatSession,
     Doc,
+    Fact,
     Faction,
+    Knowing,
     Line,
     LineEntry,
     LineRecord,
@@ -270,6 +272,13 @@ def _add_card_released_beats(conn: Connection) -> None:
             conn.exec_driver_sql("UPDATE beats SET card_id = NULL WHERE card_id = ?", (card_id,))
 
 
+def _add_tension_and_ledger(conn: Connection) -> None:
+    """19 -> 20：章的张力分（0＝没填）、信息账本的两张表。先看列和表在不在，容忍"表是按当前模型建的"。"""
+    if "tension" not in {c["name"] for c in inspect(conn).get_columns("chapters")}:
+        conn.exec_driver_sql('ALTER TABLE chapters ADD COLUMN "tension" INTEGER NOT NULL DEFAULT 0')
+    Base.metadata.create_all(conn, tables=[Fact.__table__, Knowing.__table__])
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -290,6 +299,7 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_beats,
     _add_chat_sessions,
     _add_card_released_beats,
+    _add_tension_and_ledger,
 ]
 
 _engines: dict[str, Engine] = {}

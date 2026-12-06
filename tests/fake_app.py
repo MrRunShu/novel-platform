@@ -346,6 +346,20 @@ def seed_beats(svc: Service, nid: str, volume: str, main_line: str) -> list[str]
     return [b["id"] for b in made]
 
 
+TENSIONS = [2, 3, 5, 2, 4]  # 张力分验收用：卡"张力曲线"的五章，页面上章列表依次显示这五个分，聚焦页标题右边画成折线
+
+
+def seed_tension_card(svc: Service, nid: str, volume: str) -> str:
+    """一张已规划、五章都打了张力分（TENSIONS）的卡，走存储函数直接写库。"""
+    with novels.session(svc.root, nid) as s:
+        card = ids.new_id(s)
+    plan.add_card(svc.root, nid, card, "卷中部", "# 张力曲线\n\n## 核心\n一夜里的五次起伏", volume=volume)
+    for n, score in enumerate(TENSIONS, start=1):
+        row = plan.add_planned_chapter(svc.root, nid, card, volume=volume, task=f"第{n}个起伏")
+        plan.update_chapter(svc.root, nid, card, row["id"], {"tension": score}, volume=volume)
+    return card
+
+
 def seed(svc: Service) -> dict:
     """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
     nid = svc.create_novel("")
@@ -372,6 +386,7 @@ def seed(svc: Service) -> dict:
     plan.add_card(
         svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"]
     )  # 没有内容的卡：页面上提方向的按钮旁边有"会参考…"
+    made["tension_card"] = seed_tension_card(svc, nid, made["volume2"])
     return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
 
 

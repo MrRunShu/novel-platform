@@ -2440,3 +2440,23 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .toc__beats { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 8px; box-sizing: border-box; min-height: var(--hit); padding: 0 14px; border: 0; border-radius: 14px; background: transparent; font: inherit; font-size: var(--fs-row); color: var(--ink); text-align: left; cursor: pointer; }
 .toc__beats:hover { background: var(--hover-wash); }
 .toc__beats[aria-pressed="true"] { background: var(--ob-forest-soft); font-weight: 700; }
+
+/* ---- 张力分：章列表最右的分数、聚焦页章卡头的按钮和五格菜单、标题右边的小曲线 ---- */
+.tz-score { flex: 0 0 auto; min-width: 28px; height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--r-pill); background: var(--track); color: var(--mine-ink); font-family: var(--font-num); font-size: 14px; font-weight: 700; }
+.tz-score--hi { background: var(--deep); color: var(--on-deep); }
+.pl-tz { flex: 0 0 auto; min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.pl-tz b { margin-left: 4px; font-family: var(--font-num); }
+.pl-tz:hover:not(:disabled), .pl-tz[aria-expanded="true"] { background: var(--soft); }
+.pl-tz:disabled { opacity: 0.6; cursor: default; }
+.pl-tz:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 1px; }
+.pl-menu--tz button b { margin-right: 8px; font-family: var(--font-num); }
+.pl-menu--tz button.on { background: var(--deep); color: var(--on-deep); }
+.pl-menu--tz button.on:hover { background: var(--deep); }
+.focus__titlerow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; }
+.tz-curve { display: flex; align-items: center; gap: 8px; }
+.tz-curve__k { font-size: var(--fs-aux); color: var(--muted); }
+.tz-curve__line { fill: none; stroke: var(--mid-green); stroke-width: 2; stroke-linejoin: round; }
+.tz-curve__dot { fill: var(--surface); stroke: var(--mid-green); stroke-width: 2; cursor: default; }
+.tz-curve__dot:hover, .tz-curve__dot:focus-visible { fill: var(--soft); stroke: var(--deep); }
+.tz-curve__dot:focus-visible { outline: 2px solid var(--deep); outline-offset: 2px; }
+.tz-curve__tip { min-width: 7em; font-size: var(--fs-aux); color: var(--ink); }

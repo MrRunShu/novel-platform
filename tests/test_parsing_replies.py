@@ -766,3 +766,70 @@ def test_parse_title_keeps_one_short_line_without_quotes_or_end_punctuation(repl
 def test_parse_title_rejects_empty_replies(reply):
     with pytest.raises(AgentOutputError):
         parse_title(reply)
+
+
+# ---- 张力分 ----
+
+
+def test_card_plan_carries_each_chapters_tension():
+    data = plan_dict(3)
+    for chapter, score in zip(data["章表"], (2, 5, 1)):
+        chapter["张力"] = score
+    assert [c["tension"] for c in parse_plan(data)["chapters"]] == [2, 5, 1]
+
+
+@pytest.mark.parametrize("bad", [0, 6, -1, True, "3", 2.5])
+def test_card_plan_rejects_a_tension_outside_1_to_5_or_not_an_integer(bad):
+    with pytest.raises(AgentOutputError, match="张力"):
+        parse_plan(with_chapter(plan_dict(3), 2, 张力=bad))
+
+
+def test_card_plan_names_every_new_chapter_whose_tension_is_missing():
+    data = plan_dict(3)
+    del data["章表"][0]["张力"]
+    del data["章表"][2]["张力"]
+    with pytest.raises(AgentOutputError, match="第 1 章的张力不能是空的.*第 3 章的张力不能是空的"):
+        parse_plan(data)
+
+
+def test_card_plan_a_rewritten_chapter_needs_a_tension_but_a_reused_one_does_not():
+    data = plan_dict(3)
+    data["章表"][0] = {"章号": 1, "单元": 1, "沿用第几章": 1}  # 沿用：只写这三项
+    data["章表"][1]["改写第几章"] = 2
+    got = parse_card_plan(json.dumps(data, ensure_ascii=False), ROSTER, {1, 2})
+    assert got["chapters"][0] == {"reuse": 1, "unit": 1} and got["chapters"][1]["tension"] == 3
+    del data["章表"][1]["张力"]
+    with pytest.raises(AgentOutputError, match="第 2 章的张力不能是空的"):
+        parse_card_plan(json.dumps(data, ensure_ascii=False), ROSTER, {1, 2})
+
+
+# ---- 信息账本 ----
+
+
+def _with_knowings(data: dict) -> dict:
+    return with_chapter(data, 2, 谁知道=[{"事实": "账本被调包", "谁": "读者"}, {"事实": "账本被调包", "谁": "罗兰"}])
+
+
+def test_card_plan_ledger_keeps_the_knowings_when_the_book_has_a_reference_line():
+    got = parse_card_plan(json.dumps(_with_knowings(plan_dict(3)), ensure_ascii=False), {**ROSTER, "账本": True})
+    assert got["chapters"][1]["knowings"] == [
+        {"fact": "账本被调包", "who": "读者"},
+        {"fact": "账本被调包", "who": "罗兰"},
+    ]
+    assert got["chapters"][0]["knowings"] == []
+
+
+def test_card_plan_ledger_drops_the_knowings_without_error_when_there_is_no_reference_line():
+    data = _with_knowings(plan_dict(3))
+    data["章表"][0]["谁知道"] = [{"事实": "", "谁": 3}]  # 没启用时连格式不对也只是丢掉
+    got = parse_plan(data)
+    assert all("knowings" not in c for c in got["chapters"])
+
+
+@pytest.mark.parametrize(
+    "bad", [{"事实": "", "谁": "读者"}, {"事实": "甲", "谁": ""}, {"事实": "长" * 201, "谁": "读者"}]
+)
+def test_card_plan_ledger_rejects_an_empty_or_overlong_knowing_when_enabled(bad):
+    data = with_chapter(plan_dict(3), 1, 谁知道=[bad])
+    with pytest.raises(AgentOutputError):
+        parse_card_plan(json.dumps(data, ensure_ascii=False), {**ROSTER, "账本": True})

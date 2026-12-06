@@ -35,6 +35,7 @@ _PLAN_KEYS = (
     "lines",
     "update_error",
     "switches",
+    "tension",
 )
 
 
@@ -1193,3 +1194,27 @@ def test_update_chapter_saves_switches_dedupes_them_and_rejects_bad_ones(tmp_pat
         with pytest.raises(InvalidInput):
             plan.update_chapter(tmp_path, nid, card, chapter, {"switches": bad}, volume=vol)
     assert plan.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]
+
+
+def test_update_chapter_saves_a_tension_score_from_0_to_5_and_a_done_chapter_can_change_it(tmp_path, nid, vol):
+    card = fake_id("card")
+    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
+    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
+    assert plan.read_chapter(tmp_path, nid, chapter)["tension"] == 0
+    for score in (5, 1, 0):
+        plan.update_chapter(tmp_path, nid, card, chapter, {"tension": score}, volume=vol)
+        assert plan.read_chapter(tmp_path, nid, chapter)["tension"] == score
+    done = plan.add_card_chapter(tmp_path, nid, card, "写完的", "正文", volume=vol)["id"]
+    plan.update_chapter(tmp_path, nid, card, done, {"tension": 4}, volume=vol)
+    assert plan.read_chapter(tmp_path, nid, done)["tension"] == 4
+
+
+@pytest.mark.parametrize("bad", [True, False, 6, -1, "高", "3", 3.0, None])
+def test_update_chapter_rejects_a_bad_tension_score_and_keeps_the_old_one(tmp_path, nid, vol, bad):
+    card = fake_id("card")
+    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
+    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
+    plan.update_chapter(tmp_path, nid, card, chapter, {"tension": 3}, volume=vol)
+    with pytest.raises(InvalidInput):
+        plan.update_chapter(tmp_path, nid, card, chapter, {"tension": bad}, volume=vol)
+    assert plan.read_chapter(tmp_path, nid, chapter)["tension"] == 3

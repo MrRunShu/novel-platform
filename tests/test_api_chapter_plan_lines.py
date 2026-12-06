@@ -143,3 +143,22 @@ def test_card_seeds_lists_unclosed_seeds_and_marks_the_ones_planned_to_close_her
     assert [s["id"] for s in got["planned_close"]] == [old["id"]]
     assert other["status"] == "planted"
     assert env.client.get(f"{env.base.replace(CARD, MISSING)}/seeds").status_code == 404
+
+
+def test_put_tension_is_saved_and_listed_and_a_done_chapter_can_change_it(env):
+    assert put_plan(env, env.planned[0], {"tension": 4}).json() == {"ok": True}
+    assert chapter(env, env.planned[0])["tension"] == 4
+    assert put_plan(env, env.done, {"tension": 2}).status_code == 200
+    assert chapter(env, env.done)["tension"] == 2
+
+
+@pytest.mark.parametrize("bad", [True, "高", "3", 2.5])
+def test_put_tension_of_the_wrong_type_is_422_before_it_reaches_the_check(env, bad):
+    assert put_plan(env, env.planned[0], {"tension": bad}).status_code == 422
+    assert chapter(env, env.planned[0])["tension"] == 0
+
+
+@pytest.mark.parametrize("bad", [6, -1])
+def test_put_tension_out_of_range_is_400(env, bad):
+    assert put_plan(env, env.planned[0], {"tension": bad}).status_code == 400
+    assert chapter(env, env.planned[0])["tension"] == 0

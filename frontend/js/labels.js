@@ -104,6 +104,13 @@ export const LABELS = {
     closePick: "收哪一笔",
     closeNone: "没有可收的伏笔",
     closeMenu: "从没收的伏笔里选",
+    // 张力分：1 最松，5 最紧；0 是没填
+    tension: "张力",
+    tensionNone: "—",
+    tensionMenu: "选张力分",
+    tensionNotes: ["平静", "有暗流、不安", "有明显冲突或危险", "危机、局势变坏", "高潮"],
+    tensionTitle: (score) => (score ? `张力 ${score} 分：点这里改` : "还没打张力分：点这里选"),
+    curve: { label: "张力", aria: "每章的张力分", point: (position, score) => `第 ${position} 章 · ${score} 分` },
   },
   // 聚焦页脚
   foot: {

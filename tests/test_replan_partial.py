@@ -26,6 +26,7 @@ def chapter(task, *, unit=1, end_state="停在这里", **extra) -> dict:
         "需要的设定": [],
         "不发的东西": [],
         "线": [],
+        "张力": 3,
         **extra,
     }
 

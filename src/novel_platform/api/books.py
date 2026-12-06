@@ -7,7 +7,7 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
 
 from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
@@ -109,6 +109,7 @@ class ChapterPlanIn(BaseModel):
     lines: list[dict] | None = None  # 涉及的线 [{line_id, kind, note}]；所属单元 unit_id 不开放
     summary: str | None = None
     switches: list[str] | None = None  # 这一章勾选的"有什么戏"，名字在 GET /api/skill-switches 的名单里
+    tension: StrictInt | None = None  # 张力分 0–5（0＝没填）；StrictInt 挡掉 true、"3"，范围由 plan 校验
     plant: list[dict] | None = None  # 本章计划埋的伏笔 [{id?, what, plan_close, line_id}]，整体替换；不落在章的列上
     close: list[dict] | None = None  # 本章计划收的伏笔 [{seed_id}]，整体替换
 

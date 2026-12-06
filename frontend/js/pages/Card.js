@@ -463,6 +463,7 @@ export default {
           planned: planned && !writing,
           muted: planned && !writing,
           lines: c.lines,
+          tension: c.tension,
           menu: deleteMenu(c, writing),
           // 正在写的那一行已经有"写作中"标记，再给"写这一章"会误导（从准备到写完 state.chapterId 都是它）
           action: !writing && firstPlanned.value?.id === c.id ? { label: "写这一章", disabled: busy.value || !c.task, run: () => begin({ mode: "new", chapterId: c.id }) } : null,

@@ -778,6 +778,7 @@ _PLAN_FIELDS = (
     "lines",
     "update_error",
     "switches",
+    "tension",
 )  # 章记录里随计划走的字段；bundle 太大，不在内
 
 
@@ -1165,6 +1166,16 @@ def _check_switches(_s: Session, value) -> list[str]:
     return unique
 
 
+TENSION_MAX = 5
+
+
+def _check_tension(_s: Session, value) -> int:
+    """张力分：0（没填）到 5 的整数。bool 是 int 的子类，要单独排除，否则 True 会被存成 1。"""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= TENSION_MAX:
+        raise InvalidInput(f"张力分必须是 0 到 {TENSION_MAX} 的整数（0 表示没填）：{value!r}")
+    return value
+
+
 # 章记录里能改的字段 -> 校验并规整的函数（边界校验只在这里做一次）；改字段名单只动这张表
 _CHAPTER_FIELDS = {
     "task": _check_text("本章任务", TEXT_MAX),
@@ -1178,6 +1189,7 @@ _CHAPTER_FIELDS = {
     "lines": _check_lines,
     "update_error": _check_text("更新失败原因", UPDATE_ERROR_MAX),
     "switches": _check_switches,
+    "tension": _check_tension,
 }
 # 写完的章不能再改这些：改了也不会重写，容易误导；摘要、检测结果、快照是写完之后才产生的，仍要能存
 _LOCKED_WHEN_DONE = ("task", "end_state", "needs", "withheld")

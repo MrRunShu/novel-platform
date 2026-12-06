@@ -205,7 +205,7 @@ def test_valid_update_parses_into_names_and_empty_is_fine():
     }
     assert ok["resource_changes"][0]["result"] == "待卖"
     assert ok["new_lines"] == [{**NEW_LINE_DEFAULTS, "name": "新线", "role": "到哪里"}]
-    assert _parse() == {"records": [], "resource_changes": [], "new_lines": [], "seed_check": []}
+    assert _parse() == {"records": [], "resource_changes": [], "new_lines": [], "seed_check": [], "knowing_check": []}
 
 
 @pytest.mark.parametrize(
@@ -1028,3 +1028,118 @@ def test_chat_directory_marks_main_long_reference_and_absent_lines(svc, nid, vol
     assert "；没完（主线）（长线）" in directory and "；没完（参照线）" in directory
     assert f"- 离场丙（line:{gone['id']}）：作用；没完；5 章没出现" in directory
     assert directory.count("没出现") == 1  # 长线、参照线不提醒
+
+
+# ---- 信息账本的知情对照 ----
+
+LEDGER_NAMES = {**NAMES, "知情": [("账本被调包", "读者"), ("账本被调包", "罗兰")]}
+
+
+def _ledger_parse(**parts):
+    return parse_line_update(_reply(**parts), BODY, LEDGER_NAMES)
+
+
+def test_ledger_knowing_check_parses_and_defaults_to_empty():
+    ok = _ledger_parse(
+        知情对照=[
+            {"事实": "账本被调包", "谁": "读者", "写出来了": True},
+            {"事实": "账本被调包", "谁": "罗兰", "写出来了": False},
+        ]
+    )
+    assert ok["knowing_check"] == [
+        {"fact": "账本被调包", "who": "读者", "written": True},
+        {"fact": "账本被调包", "who": "罗兰", "written": False},
+    ]
+    assert _ledger_parse()["knowing_check"] == []  # 非悬疑的回复不写这一项，照常通过
+
+
+def test_ledger_knowing_check_outside_the_planned_list_is_refused():
+    with pytest.raises(AgentOutputError, match="不在本章计划让谁知道的清单里"):
+        _ledger_parse(知情对照=[{"事实": "账本被调包", "谁": "路人", "写出来了": True}])
+
+
+def test_ledger_knowing_check_is_dropped_without_error_when_the_ledger_is_not_enabled():
+    ok = _parse(知情对照=[{"事实": "清单外", "谁": "路人", "写出来了": True}, {"乱": "写"}])
+    assert ok["knowing_check"] == []
+
+
+def _ledger_book(svc, nid, chapter, *, reference=True):
+    """给这一章登记两条计划：读者、罗兰知道「账本被调包」；另一章（world 里的第一章）登记了读者知道「掌柜是内鬼」。"""
+    from novel_platform.storage.models import Fact, Knowing
+
+    if reference:
+        lines.create_line(svc.root, nid, "真相", "调包案的真相", is_reference=True)
+    other = plan.read_card_chapters(
+        svc.root, nid, CA, statuses=plan.CHAPTER_STATUSES, volume=plan.first_volume(svc.root, nid)
+    )[0]["id"]
+    with db.session(svc.root, nid) as s:
+        s.add_all([Fact(id=fake_id("fa"), text="账本被调包"), Fact(id=fake_id("fb"), text="掌柜是内鬼")])
+        s.flush()
+        s.add_all(
+            [
+                Knowing(id=fake_id("ka"), fact_id=fake_id("fa"), who="读者", chapter_id=chapter),
+                Knowing(id=fake_id("kb"), fact_id=fake_id("fa"), who="罗兰", chapter_id=chapter),
+                Knowing(id=fake_id("kc"), fact_id=fake_id("fb"), who="读者", chapter_id=other),
+            ]
+        )
+
+
+def _done_flags(svc, nid) -> dict[str, bool]:
+    from novel_platform.storage.models import Knowing
+
+    with db.session(svc.root, nid) as s:
+        return {k.id: k.done for k in s.scalars(select(Knowing))}
+
+
+def test_ledger_input_lists_only_this_chapters_planned_knowings_and_only_with_a_reference_line(svc, nid, vol, world):
+    chapter = _chapter(svc, nid, vol)
+    _ledger_book(svc, nid, chapter)
+    _, model = _propose(svc, nid, vol, chapter, EMPTY)
+    user = model.calls[0][1]
+    assert "本章计划让谁知道什么" in user and "- 读者知道：账本被调包" in user and "- 罗兰知道：账本被调包" in user
+    assert "掌柜是内鬼" not in user  # 别的章登记的不给
+
+
+def test_ledger_input_has_no_knowing_section_without_a_reference_line(svc, nid, vol, world):
+    chapter = _chapter(svc, nid, vol)
+    _ledger_book(svc, nid, chapter, reference=False)
+    _, model = _propose(svc, nid, vol, chapter, EMPTY)
+    assert "本章计划让谁知道什么" not in model.calls[0][1]
+
+
+def test_ledger_knowing_check_marks_only_the_written_entries_done(svc, nid, vol, world):
+    chapter = _chapter(svc, nid, vol)
+    _ledger_book(svc, nid, chapter)
+    reply = _reply(
+        知情对照=[
+            {"事实": "账本被调包", "谁": "读者", "写出来了": True},
+            {"事实": "账本被调包", "谁": "罗兰", "写出来了": False},
+        ]
+    )
+    _propose(svc, nid, vol, chapter, reply)
+    assert _done_flags(svc, nid) == {fake_id("ka"): True, fake_id("kb"): False, fake_id("kc"): False}
+
+
+def test_ledger_knowing_check_is_ignored_when_the_book_has_no_reference_line(svc, nid, vol, world):
+    chapter = _chapter(svc, nid, vol)
+    _ledger_book(svc, nid, chapter, reference=False)
+    _propose(svc, nid, vol, chapter, _reply(知情对照=[{"事实": "账本被调包", "谁": "读者", "写出来了": True}]))
+    assert not any(_done_flags(svc, nid).values())
+
+
+def test_ledger_entries_are_not_marked_done_when_an_earlier_record_fails_to_store(svc, nid, vol, world, monkeypatch):
+    chapter = _chapter(svc, nid, vol)
+    _ledger_book(svc, nid, chapter)
+    resources.add_resource(svc.root, nid, PER, "股份")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("落库中途出错")
+
+    monkeypatch.setattr(resources, "add_change", boom)
+    reply = _reply(
+        资源变化=[{"人物": "罗兰", "资源": "股份", "变化": "使用", "说明": "x"}],
+        知情对照=[{"事实": "账本被调包", "谁": "读者", "写出来了": True}],
+    )
+    with pytest.raises(RuntimeError):
+        _propose(svc, nid, vol, chapter, reply)
+    assert not any(_done_flags(svc, nid).values())

@@ -5,8 +5,8 @@ from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardplan, db, lines, novels, plan, planview, seeds, units
-from novel_platform.storage.models import Card, Chapter, Doc, Faction, Line, Person, Shift
+from novel_platform.storage import cardplan, db, ledger, lines, novels, plan, planview, seeds, units
+from novel_platform.storage.models import Card, Chapter, Doc, Fact, Faction, Knowing, Line, Person, Shift
 
 CARD = fake_id("abc")
 
@@ -760,3 +760,169 @@ def test_replace_plan_refuses_a_seed_on_an_unknown_line_and_writes_nothing(tmp_p
         cardplan.replace_plan(tmp_path, nid, CARD, data, volume=vol)
     assert seeds.list_seeds(tmp_path, nid) == []
     assert _read(tmp_path, nid, vol)["chapters"] == []
+
+
+# ---- 张力分 ----
+
+
+def test_replace_plan_saves_each_chapters_tension_and_an_unwritten_one_is_zero(tmp_path, nid, vol, card):
+    chapters = [{"task": "甲", "end_state": "乙", "tension": 2}, {"task": "丙", "end_state": "丁", "tension": 5}]
+    chapters.append({"task": "戊", "end_state": "己"})
+    cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "终", "chapters": chapters}, volume=vol)
+    assert [c["tension"] for c in _read(tmp_path, nid, vol)["chapters"]] == [2, 5, 0]
+
+
+@pytest.mark.parametrize("bad", [True, 6, -1, "高"])
+def test_replace_plan_rejects_a_bad_tension_and_writes_nothing(tmp_path, nid, vol, card, bad):
+    chapters = [{"task": "甲", "end_state": "乙", "tension": bad}]
+    with pytest.raises(InvalidInput):
+        cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "终", "chapters": chapters}, volume=vol)
+    assert _read(tmp_path, nid, vol)["chapters"] == []
+
+
+def test_reject_a_replan_restores_the_old_chapters_tension(tmp_path, nid, vol, card):
+    first = plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="老任务")
+    plan.update_chapter(tmp_path, nid, CARD, first["id"], {"tension": 4}, volume=vol)
+    old = _read(tmp_path, nid, vol)
+    cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "新终点", **_with_tension([1, 2])}, volume=vol)
+    assert [c["tension"] for c in _read(tmp_path, nid, vol)["chapters"]] == [1, 2]
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _read(tmp_path, nid, vol) == old and old["chapters"][0]["tension"] == 4
+
+
+def _with_tension(scores) -> dict:
+    return {"chapters": [{"task": f"任务{n}", "end_state": f"章末{n}", "tension": x} for n, x in enumerate(scores, 1)]}
+
+
+def test_replace_plan_keeps_the_stored_tension_of_a_reused_chapter_and_ignores_the_models(tmp_path, nid, vol, card):
+    first = plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="老任务")
+    plan.update_chapter(tmp_path, nid, CARD, first["id"], {"tension": 4}, volume=vol)
+    chapters = [{"reuse": 1, "tension": 1}, {"task": "新", "end_state": "新章末", "tension": 2}]
+    cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "终", "chapters": chapters}, volume=vol)
+    got = _read(tmp_path, nid, vol)["chapters"]
+    assert [(c["id"], c["tension"]) for c in got][0] == (first["id"], 4) and got[1]["tension"] == 2
+
+
+# ---- 信息账本 ----
+
+
+@pytest.fixture
+def truth(tmp_path, nid):
+    """书里有一条参照线：信息账本因此启用。"""
+    return lines.create_line(tmp_path, nid, "真相", "调包案的真相", is_reference=True)["id"]
+
+
+def _knowing(fact, who):
+    return {"fact": fact, "who": who}
+
+
+def _ledger_plan(*per_chapter, **extra) -> dict:
+    """每章一个 [(事实, 谁)] 列表（没有这项的章写 None）。"""
+    chapters = [
+        {"task": f"任务{n}", "end_state": f"章末{n}", **({} if k is None else {"knowings": [_knowing(*x) for x in k]})}
+        for n, k in enumerate(per_chapter, 1)
+    ]
+    return {"endpoint": "终", "chapters": chapters, **extra}
+
+
+def _facts(tmp_path, nid):
+    """{事实: [(谁, 第几章, 是否确认)]}，章位置按章序数。"""
+    got = ledger.list_ledger(tmp_path, nid)["facts"]
+    return {
+        f["text"]: [(k["who"], k["chapter_label"].rsplit("·", 1)[-1], k["done"]) for k in f["knowings"]] for f in got
+    }
+
+
+def _counts(tmp_path, nid):
+    with db.session(tmp_path, nid) as s:
+        return len(s.scalars(select(Fact.id)).all()), len(s.scalars(select(Knowing.id)).all())
+
+
+def test_replace_plan_ledger_registers_each_fact_once_and_the_first_chapter_to_know_it_wins(
+    tmp_path, nid, vol, card, truth
+):
+    per = [[("账本被调包", "读者")], [("账本被调包", "读者"), ("账本被调包", "罗兰")], None]
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan(*per), volume=vol)
+    assert _facts(tmp_path, nid) == {"账本被调包": [("读者", "第 1 章", False), ("罗兰", "第 2 章", False)]}
+    assert _counts(tmp_path, nid) == (1, 2)
+
+
+def test_replace_plan_ledger_is_ignored_without_a_reference_line(tmp_path, nid, vol, card):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("账本被调包", "读者")], None), volume=vol)
+    assert _counts(tmp_path, nid) == (0, 0)
+    assert ledger.list_ledger(tmp_path, nid) == {"facts": []}
+
+
+def test_replace_plan_ledger_matches_a_fact_by_its_text_and_drops_facts_nobody_knows_any_more(
+    tmp_path, nid, vol, card, truth
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "读者")], [("乙", "读者")]), volume=vol)
+    with db.session(tmp_path, nid) as s:
+        fact_a = s.scalar(select(Fact.id).where(Fact.text == "甲"))
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "罗兰")], None), volume=vol)
+    assert _facts(tmp_path, nid) == {"甲": [("罗兰", "第 1 章", False)]}  # 乙没人知道了，被清掉
+    with db.session(tmp_path, nid) as s:
+        assert s.scalar(select(Fact.id).where(Fact.text == "甲")) == fact_a  # 同一句话还是同一件事实
+    assert _counts(tmp_path, nid) == (1, 1)
+
+
+def test_replace_plan_ledger_keeps_the_entries_of_a_reused_chapter_and_a_confirmed_one_is_not_touched(
+    tmp_path, nid, vol, card, truth
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "读者")], [("乙", "读者")]), volume=vol)
+    first = _read(tmp_path, nid, vol)["chapters"][0]["id"]
+    with db.session(tmp_path, nid) as s:
+        ledger.mark_done(s, first, [_knowing("甲", "读者")])
+    replan = _ledger_plan(None, [("甲", "读者"), ("丙", "罗兰")])
+    replan["chapters"][0] = {"reuse": 1}  # 沿用第 1 章：它名下的条目原样留着
+    cardplan.replace_plan(tmp_path, nid, CARD, replan, volume=vol)
+    assert _facts(tmp_path, nid) == {"甲": [("读者", "第 1 章", True)], "丙": [("罗兰", "第 2 章", False)]}
+
+
+def test_deleting_a_planned_chapter_deletes_the_entries_that_know_it_through_the_cascade(
+    tmp_path, nid, vol, card, truth
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "读者")], [("乙", "读者")]), volume=vol)
+    second = _read(tmp_path, nid, vol)["chapters"][1]["id"]
+    plan.delete_chapter(tmp_path, nid, vol, CARD, second)
+    assert _facts(tmp_path, nid) == {"甲": [("读者", "第 1 章", False)]}
+    assert _counts(tmp_path, nid)[1] == 1
+
+
+def test_reject_a_replan_ledger_brings_back_the_old_facts_and_entries_and_drops_the_new_ones(
+    tmp_path, nid, vol, card, truth
+):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "读者")], [("乙", "罗兰")]), volume=vol)
+    plan.accept_card(tmp_path, nid, CARD, volume=vol)  # 认可后再重新规划才有快照可还原
+    before = _facts(tmp_path, nid)
+    with db.session(tmp_path, nid) as s:
+        old_ids = {f.text: f.id for f in s.scalars(select(Fact))}
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("丙", "读者")], None), volume=vol)
+    assert set(_facts(tmp_path, nid)) == {"丙"}
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _facts(tmp_path, nid) == before
+    with db.session(tmp_path, nid) as s:
+        assert {f.text: f.id for f in s.scalars(select(Fact))} == old_ids
+    assert _counts(tmp_path, nid) == (2, 2)
+
+
+def test_reject_a_replan_ledger_leaves_the_entries_of_a_reused_chapter_alone(tmp_path, nid, vol, card, truth):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "读者")], [("乙", "读者")]), volume=vol)
+    plan.accept_card(tmp_path, nid, CARD, volume=vol)
+    before = _facts(tmp_path, nid)
+    replan = _ledger_plan(None, [("丙", "罗兰")])
+    replan["chapters"][0] = {"reuse": 1}
+    cardplan.replace_plan(tmp_path, nid, CARD, replan, volume=vol)
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert _facts(tmp_path, nid) == before
+
+
+def test_reject_a_replan_from_an_old_snapshot_without_a_ledger_part_still_works(tmp_path, nid, vol, card, truth):
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("甲", "读者")], None), volume=vol)
+    plan.accept_card(tmp_path, nid, CARD, volume=vol)
+    cardplan.replace_plan(tmp_path, nid, CARD, _ledger_plan([("乙", "读者")], None), volume=vol)
+    with db.session(tmp_path, nid) as s:
+        del s.get(Card, CARD).snapshot["ledger"]
+        s.get(Card, CARD).snapshot = dict(s.get(Card, CARD).snapshot)  # 让 JSON 列知道变了
+    cardplan.reject_card(tmp_path, nid, CARD, volume=vol)
+    assert plan.read_card(tmp_path, nid, CARD, volume=vol)["pending"] == ""

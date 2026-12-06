@@ -17,6 +17,7 @@ import { isOpen } from "../annotations.js";
 // "这章有什么戏"一行：卡规划或作者勾的开关是绿标签带 ×，程序按章的位置判断出的是灰标签（不能删），末尾"＋ 加一种戏"从名单里挑。
 // 细节里的"本章伏笔"一行：埋（内容 → 打算在哪收）和收（哪一笔、在哪章埋的）；没写完的章可以加、去掉，保存走章计划的 plant、close。
 // 细节里的"会加载的技巧"只显示名字，来自写章组件的预览（见 bundle 接口的 skill_names）。
+// 标题行右边的"张力 N"：点开 1–5 五格（每格带说明），选了走章计划的 tension；写完的章也能改。
 // 改动交给上层（savePlan、saveEndpoint 返回 Promise），这里不碰接口，只有"看看写章组件"自己取。
 const L = LABELS.focus;
 const LS = LABELS.scenes;
@@ -104,6 +105,7 @@ export default {
     const sceneError = ref("");
     async function openMenu() {
       menuOpen.value = !menuOpen.value;
+      if (menuOpen.value) tensionOpen.value = false;
       if (menuOpen.value && !allNames.value.length) {
         try {
           allNames.value = await loadSwitchNames();
@@ -126,6 +128,35 @@ export default {
       menuOpen.value = false;
       return saveScenes([...chosen.value, name]);
     };
+    // ---- 张力分：章卡头的"张力 N"按钮，点开 1–5 五格；0 是没填 ----
+    const tension = computed(() => props.chapter.tension ?? 0);
+    const tensionOpen = ref(false);
+    const tensionBtn = ref(null);
+    const tensionMenu = ref(null);
+    const tensionError = ref("");
+    async function toggleTension() {
+      tensionOpen.value = !tensionOpen.value;
+      if (!tensionOpen.value) return;
+      menuOpen.value = false; // 和"这章有什么戏"的菜单互斥
+      await nextTick();
+      const cells = tensionMenu.value?.querySelectorAll("button");
+      cells?.[Math.max(tension.value - 1, 0)]?.focus(); // 键盘进来直接落在当前分上
+    }
+    function closeTension() {
+      if (!tensionOpen.value) return;
+      tensionOpen.value = false;
+      tensionBtn.value?.focus();
+    }
+    async function pickTension(score) {
+      closeTension();
+      if (score === tension.value) return;
+      tensionError.value = "";
+      try {
+        await props.savePlan({ tension: score });
+      } catch (e) {
+        tensionError.value = errorText(e);
+      }
+    }
     // 每处批注的描述：id 按章 id 定，章换了位置也还是同一处；章末对最后一章是卡的终点
     const A = LABELS.anno.where;
     const anno = (part, kind, label) => ({ noteId: `${props.chapter.id}:${part}`, label, target: { kind, chapter_id: props.chapter.id }, scope: props.scope });
@@ -183,7 +214,7 @@ export default {
       closeMenu.value = null;
       await saveSeeds({ close: [...seedsOf.value.close.map((c) => ({ seed_id: c.id })), { seed_id: s.id }] });
     }
-    return { plantInput, togglePlantForm, plantChips, closeChips, seedEditable, seedError, dropPlant, dropClose, plantForm, addPlant, closeMenu, openCloseMenu, addClose, L, LS, LN: LINES.chapterLines, chosen, derived, skills, baseOpen, baseCount, menu, menuOpen, canAddScene, sceneError, openMenu, dropScene, addScene, isOpen, annoTask, annoEnd, annoBody, endNotable, written, done, mode, heading, tag, words, verdict, over, pack, packError, packBusy, loadPack, field };
+    return { tension, tensionOpen, tensionBtn, tensionMenu, tensionError, toggleTension, closeTension, pickTension, plantInput, togglePlantForm, plantChips, closeChips, seedEditable, seedError, dropPlant, dropClose, plantForm, addPlant, closeMenu, openCloseMenu, addClose, L, LS, LN: LINES.chapterLines, chosen, derived, skills, baseOpen, baseCount, menu, menuOpen, canAddScene, sceneError, openMenu, dropScene, addScene, isOpen, annoTask, annoEnd, annoBody, endNotable, written, done, mode, heading, tag, words, verdict, over, pack, packError, packBusy, loadPack, field };
   },
   template: `
     <div class="pl-row" :id="'fchap-' + chapter.id" :class="{ 'pl-weave': mode === 'pend', 'pl-row--hit': highlight }" :style="{ '--d': delay + 's' }">
@@ -197,11 +228,17 @@ export default {
           <span class="pill-tag" :class="tag.kind && 'pill-tag--' + tag.kind">{{ tag.text }}</span>
           <span v-if="written" class="pl-words">{{ words }}</span>
           <span v-if="chapter.ai_touched" class="pl-aitag">{{ L.aiTouched }}</span>
+          <button type="button" class="pl-tz" :disabled="disabled" :title="disabled ? '正在写章，写完再改' : L.tensionTitle(tension)" :aria-expanded="tensionOpen" ref="tensionBtn" @click="toggleTension">{{ L.tension }}<b>{{ tension || L.tensionNone }}</b></button>
           <span class="pl-acts">
             <button v-if="canWrite" type="button" class="pl-act" :disabled="disabled || !chapter.task" @click="$emit('write')">{{ L.write }}</button>
             <button type="button" class="soft-btn soft-btn--warm" :disabled="disabled" :title="disabled ? '正在写章，写完再改' : ''" @click="$emit('delete')">{{ L.remove }}</button>
           </span>
         </header>
+
+        <div v-if="tensionOpen" ref="tensionMenu" class="pl-menu pl-menu--tz" role="group" :aria-label="L.tensionMenu" @keydown.esc.stop="closeTension">
+          <button v-for="(note, i) in L.tensionNotes" :key="i" type="button" :class="{ on: tension === i + 1 }" :aria-pressed="tension === i + 1" :disabled="disabled" @click="pickTension(i + 1)"><b>{{ i + 1 }}</b>{{ note }}</button>
+        </div>
+        <p v-if="tensionError" class="form-error" role="alert">{{ tensionError }}</p>
 
         <div class="fchap__row" :class="{ 'pl-sel': isOpen(annoTask.noteId) }">
           <span class="fchap__k">{{ L.task }}<AnnoEntry v-if="!done" :a="annoTask" :disabled="disabled" /></span>

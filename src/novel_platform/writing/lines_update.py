@@ -16,7 +16,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_line_update
 from novel_platform.planning import plan_card
-from novel_platform.storage import cardplan, lines, novels, plan, resources, seeds
+from novel_platform.storage import cardplan, ledger, lines, novels, plan, resources, seeds
 from novel_platform.storage.models import Seed
 
 if TYPE_CHECKING:
@@ -128,6 +128,10 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
             )
         if result.get("seed_check") and names.get("伏笔"):
             _mark_planted_seeds(root, novel_id, chapter_id, result, names, made)
+        # 放在最后一步：前面任何一步失败时它还没做，所以账本不用回滚；对照只改 done 标记，不影响正文和线记录
+        if written := [c for c in result["knowing_check"] if c["written"]]:
+            with novels.session(root, novel_id) as s:
+                ledger.mark_done(s, chapter_id, written)
     except Exception:
         resources.clear_chapter_proposals(root, novel_id, chapter_id, also_resources=ensured)
         for line_id in created:  # 没挂上记录的候选线清理不到，按这次新建的名单删
@@ -165,6 +169,9 @@ def propose_updates(
         root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id, volume=volume)
     )
     pending = cardplan.pending_candidate_lines(root, novel_id, card_id, volume=volume)
+    planned_knowings = ledger.planned_for_chapter(
+        root, novel_id, chapter_id
+    )  # None：书里没有参照线，账本不启用，输入没有这一段，模型写的「知情对照」也不采用
     names = {
         "人物": {e["label"]: e["ref"] for e in book["people"]},
         "待批线": {x["name"]: x["id"] for x in pending},
@@ -179,6 +186,8 @@ def propose_updates(
             "close": {x["what"]: x["id"] for x in chapter_seeds["close"] if x["planted"]},
         },
     }
+    if planned_knowings is not None:
+        names["知情"] = [(k["fact"], k["who"]) for k in planned_knowings]
     text = context.line_update_input(
         body=body,
         planned_lines=planned_lines,
@@ -190,6 +199,7 @@ def propose_updates(
             "plant": chapter_seeds["plant"],
             "close": [{"what": w} for w in names["伏笔"]["close"]],
         },
+        planned_knowings=planned_knowings,
     )
     result = ask(
         model,

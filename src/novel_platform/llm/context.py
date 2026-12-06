@@ -242,7 +242,7 @@ def _earlier_cards_lines(cards: list[dict]) -> str:
 
 
 def _existing_chapter_lines(chapters: list[dict]) -> str:
-    """现有章表：每章一行。chapters 每项 {position, by_author, task, end_state, needs: [名字], withheld: [名字], switches: [名字], lines: [文字], shifts: [文字], resources: [文字]}。"""
+    """现有章表：每章一行。chapters 每项 {position, by_author, task, end_state, needs: [名字], withheld: [名字], switches: [名字], tension（0＝没填）, lines: [文字], shifts: [文字], resources: [文字], knowings: [{fact, who}]（可缺，账本里这章登记的谁知道）}。"""
 
     def part(items: list[str]) -> str:
         return "、".join(items) or _NONE
@@ -250,9 +250,26 @@ def _existing_chapter_lines(chapters: list[dict]) -> str:
     return "\n".join(
         f"第 {c['position']} 章（{'作者亲手加的' if c['by_author'] else 'AI 规划的'}）：功能：{c['task'] or _EMPTY}；"
         f"章末情形：{c['end_state'] or _EMPTY}；需要的设定：{part(c['needs'])}；不发的东西：{part(c['withheld'])}；"
-        f"开关：{part(c['switches'])}；涉及的线：{part(c['lines'])}；人物状态变化：{part(c['shifts'])}；资源变化：{part(c['resources'])}"
+        f"开关：{part(c['switches'])}；张力：{c['tension'] or _EMPTY}；涉及的线：{part(c['lines'])}；人物状态变化：{part(c['shifts'])}；资源变化：{part(c['resources'])}"
+        + (f"；谁知道：{part([k['fact'] + '—' + k['who'] for k in c['knowings']])}" if c.get("knowings") else "")
         for c in chapters
     )
+
+
+def _ledger_lines(ledger: dict) -> list[str]:
+    """信息账本一段：已登记的事实和每个人在哪一章知道，再列参照线的节点原文。
+    ledger 是 {facts: ledger.list_ledger 的 facts, reference: [{line, nodes: [原文]}]}。"""
+    rows = []
+    for f in ledger["facts"]:
+        who = "；".join(f"{k['who']}：{k['chapter_label']}" for k in f["knowings"])
+        rows.append(f"- {f['text']}（谁在哪章知道：{who}）")
+    reference = [f"- {r['line']}：" + "；".join(r["nodes"] or [_NONE]) for r in ledger["reference"]]
+    return [
+        "已登记的关键事实：",
+        "\n".join(rows) or _NONE,
+        "参照线的节点（真相时间线，关键事实可以从这里来；没收的伏笔见上面【没收的伏笔】）：",
+        "\n".join(reference) or _NONE,
+    ]
 
 
 def plan_chapters_input(
@@ -277,6 +294,8 @@ def plan_chapters_input(
     switches: list[str] = (),
     seeds: list[dict] = (),
     main_line: str = "",
+    engine_text: str = "",
+    ledger: dict | None = None,
 ) -> str:
     """规划（把故事卡拆成章）的用户消息，按附录一 1.2 的模板拼。卡纲上看得到的就是输入：
     故事想法 = 卡纲正文 + 作者的一句话想法 + 作者挑的对应人物 + 作者回答过的问题；卷纲带上这一卷的基调；
@@ -289,6 +308,8 @@ def plan_chapters_input(
     switches 是章表每章能勾选的"有什么戏"名单，一行一个；
     seeds 是没收的伏笔清单（seeds.unclosed_seeds，每项带编号，见 _seed_lines），只给清单，不替模型判断哪笔快该收；
     main_line 是线库里已有的主线名（全书只有一条主线，有了就写在线库段，提醒别再建议别的线当主线）；
+    engine_text 是这本书的故事引擎设定全文（节奏与张力等写在里面，规划给每章打张力分时参照），没有（老书）就不出这一段；
+    ledger 给了（书里有参照线，信息账本启用）就多一段"## 信息账本"，格式见 _ledger_lines，没给就没有；
     existing_chapters 是重新规划时这张卡现有的章表（见 _existing_chapter_lines），接在最后；没有（新建卡）就不出这一段，输入和以前一样。"""
     idea_lines = ["卡纲：", card_body.strip()]
     if direction.strip():
@@ -332,6 +353,10 @@ def plan_chapters_input(
     ]
     if switches:
         lines += ["", "## 开关名单（每章可以勾选的戏，一行一个）", *switches]
+    if engine_text.strip():
+        lines += ["", "## 这本书的故事引擎（给每章打张力分时，按这里写的节奏要求来）", engine_text.strip()]
+    if ledger is not None:
+        lines += ["", "## 信息账本（谁在哪一章知道了哪件事；写每章的「谁知道」时参照）", *_ledger_lines(ledger)]
     if existing_chapters:
         lines += [
             "",
@@ -475,12 +500,14 @@ def line_update_input(
     people: list[dict],
     pending_lines: list[dict] = (),
     planned_seeds: dict | None = None,
+    planned_knowings: list[dict] | None = None,
 ) -> str:
     """写完后更新的用户消息，按 prompts/line_update.md 约定的模板拼。body 是本章正文；
     pending_lines 是本卡规划时提出、等待作者批准的新线 [{name, role}]，可直接记录；
     planned_lines 是本章计划里的 [{name, kind, note}]，planned_resources 是 [{person, resource, kind, note}]；
     library 是线库里没完的线 [{name, role, records}]（见 _library_lines），计划涉及的线才列出已有记录；people 见 _people_lines。
     planned_seeds 是这一章计划里的伏笔 {plant: [{what, plan_close}], close: [{what}]}（seeds.seeds_of_chapter 取出的样子，close 只给已埋下、能收的）；
+    planned_knowings 是这一章信息账本里计划让谁知道什么 [{fact, who}]，只在账本启用时给（None 就没有这一段，[] 写"（无）"）；
     计划三项没有就写"（无）"，线库为空同。"""
     planned = {p["name"] for p in planned_lines}
     seeds = planned_seeds or {"plant": [], "close": []}
@@ -506,6 +533,14 @@ def line_update_input(
         "\n".join(plant_lines) or _NONE,
         "本章计划收的伏笔（收束要收其中某一笔时，在记录的「收的伏笔」里照抄内容）：",
         "\n".join(close_lines) or _NONE,
+        *(
+            [
+                "本章计划让谁知道什么（只对照这一份，看正文里有没有真的写到他知道，不要从正文里另找）：",
+                "\n".join(f"- {k['who']}知道：{k['fact']}" for k in planned_knowings) or _NONE,
+            ]
+            if planned_knowings is not None
+            else []
+        ),
         "",
         "【线库里的线】（没完的线：名字；作用）",
         "\n".join(names) or _NONE,

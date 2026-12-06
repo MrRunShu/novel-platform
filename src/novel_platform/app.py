@@ -16,6 +16,7 @@ from novel_platform import errors
 from novel_platform.api import beats as api_beats
 from novel_platform.api import books as api_books
 from novel_platform.api import chat_sessions as api_chat_sessions
+from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
 from novel_platform.api import people as api_people
@@ -66,6 +67,7 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
     app.state.models = models
     app.include_router(api_books.router)
     app.include_router(api_lines.router)
+    app.include_router(api_ledger.router)
     app.include_router(api_beats.router)
     app.include_router(api_chat_sessions.router)
     app.include_router(api_people.router)

@@ -27,7 +27,7 @@ from pydantic import (
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import beats, cardplan, docs, plan, units
+from novel_platform.storage import beats, cardplan, docs, ledger, plan, units
 from novel_platform.storage.models import LINE_KINDS
 from novel_platform.storage.outline_plan import DIRECTION_COUNT
 from novel_platform.storage.plan import POSITIONS
@@ -687,6 +687,15 @@ class _SeedClose(BaseModel):
     code: NonEmptyStr = Field(alias="编号")
 
 
+class _PlannedKnowing(BaseModel):
+    """这一章让谁知道哪件事：事实是一句话，谁是人物名或「读者」。"""
+
+    fact: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=ledger.FACT_MAX)] = Field(
+        alias="事实"
+    )
+    who: NonEmptyStr = Field(alias="谁")
+
+
 class _PlannedChapter(BaseModel):
     number: StrictInt = Field(alias="章号")
     unit: StrictInt = Field(alias="单元")
@@ -702,6 +711,15 @@ class _PlannedChapter(BaseModel):
     reason: _Text = Field("", alias="理由")
     plant: list[_PlannedSeed] = Field(default_factory=list, alias="本章埋伏笔")
     close: list[_SeedClose] = Field(default_factory=list, alias="本章收伏笔")
+    # 新章、改写章必填 1–5（_reuse_problems 查）；沿用的章取库里的，可以不写
+    tension: StrictInt | None = Field(None, alias="张力", ge=1, le=plan.TENSION_MAX)
+    knowings: list[_PlannedKnowing] = Field(default_factory=list, alias="谁知道")
+
+    @field_validator("knowings", mode="before")
+    @classmethod
+    def _ignored_without_ledger(cls, value, info: ValidationInfo):
+        """书里没有参照线（names["账本"] 为假）时信息账本不启用：模型写了「谁知道」也整个丢掉，不校验、不报错。"""
+        return value if (info.context or {}).get("names", {}).get("账本") else []
 
 
 _STATUS_SUFFIX = re.compile(r"(?:[（(［\[][^）)］\]]*[）)］\]]\s*)+$")
@@ -797,6 +815,8 @@ def _reuse_problems(chapters: list[_PlannedChapter], existing: set[int]) -> list
     for c in chapters:
         if c.reuse is not None and c.replaces is not None:
             problems.append(f"第 {c.number} 章不能既写「沿用第几章」又写「改写第几章」")
+        if c.reuse is None and c.tension is None:
+            problems.append(f"第 {c.number} 章的张力不能是空的：每一章都要打 1 到 {plan.TENSION_MAX} 分")
         if c.reuse is None and c.replaces is None:
             if not c.task:
                 problems.append(f"第 {c.number} 章的功能不能是空的")
@@ -966,10 +986,13 @@ class CardPlan(BaseModel):
                 "needs": list(dict.fromkeys(_find_need(names, n) for n in c.needs)),
                 "withheld": [_withheld_item(w) for w in c.withheld],
                 "switches": list(dict.fromkeys(c.switches)),
+                "tension": c.tension,
                 "unit": c.unit,
                 "lines": uses(c.lines),
                 "seeds": seeds,
             }
+            if names.get("账本"):
+                spec["knowings"] = [{"fact": k.fact, "who": k.who} for k in c.knowings]
             return {**spec, "replaces": c.replaces} if c.replaces is not None else spec
 
         chapters = [chapter_spec(c) for c in self.chapters]
@@ -1036,8 +1059,9 @@ def parse_card_plan(reply: str, names: dict, existing: set[int] | None = None) -
     交给 cardplan.replace_plan；人物、设定已对成 id，线按名字。
     existing 是重新规划时现有章的位置号集合，没有（新建卡）就不给：章可以写"沿用第几章"（结果里只有 {reuse, unit}，内容由
     replace_plan 从库里取）或"改写第几章"（完整内容，多一个 replaces）。
-    names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}, "主线": 库里已有的主线名, "伏笔": {编号: 伏笔 id}}
-    （重名的人物键是"名字（派系名）"；"线""资源""主线""伏笔"可缺）。
+    names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}, "主线": 库里已有的主线名, "伏笔": {编号: 伏笔 id},
+    "账本": 信息账本是否启用（书里有参照线）}（重名的人物键是"名字（派系名）"；"线""资源""主线""伏笔""账本"可缺）。
+    账本启用时每章另有 knowings: [{fact, who}]；没启用时模型写的「谁知道」一律丢掉。
     每章的 seeds 是 {plant: [{what, plan_close, line(线名或 None)}], close: [{seed_id} | {plant: [章号, 序号]}]}。
     不合格（附录一 1.4 的任何一条）抛 AgentOutputError，原因写全。"""
     result = _validate(
@@ -1108,6 +1132,14 @@ class _SeedCheck(BaseModel):
     text: _Text = Field("", alias="原文")
 
 
+class _KnowingCheck(BaseModel):
+    """对照这一章信息账本里登记的一条：事实和谁照抄登记的，写出来了就是正文里真的让他知道了。"""
+
+    fact: NonEmptyStr = Field(alias="事实")
+    who: NonEmptyStr = Field(alias="谁")
+    written: StrictBool = Field(alias="写出来了")
+
+
 class _UpdateResource(_ResourceChange):
     """和规划同一份资源规则（_resource_problems）；写完后更新只说这一章，所以章固定为 1。"""
 
@@ -1120,12 +1152,20 @@ class LineUpdate(BaseModel):
     resource_changes: list[_UpdateResource] = Field(default_factory=list, alias="资源变化")
     new_lines: list[_NewLine] = Field(default_factory=list, alias="新线候选")
     seed_check: list[_SeedCheck] = Field(default_factory=list, alias="伏笔对照")
+    knowing_check: list[_KnowingCheck] = Field(default_factory=list, alias="知情对照")
+
+    @field_validator("knowing_check", mode="before")
+    @classmethod
+    def _ignored_without_ledger(cls, value, info: ValidationInfo):
+        """names 里没有"知情"（书里没有参照线）时账本不启用：模型写了「知情对照」也整个丢掉，不报错。"""
+        return value if "知情" in (info.context or {}).get("names", {}) else []
 
     @model_validator(mode="after")
     def _cross_checks(self, info: ValidationInfo):
         """body 是本章正文；names 是 {"人物": {名字: ref}, "资源": {人物名: [已有资源名]}, "线": {已确认的线名: id}，
         可选 "待批线": {本卡规划时建、仍待确认的线名: id}，
-        可选 "伏笔": {"plant": [本章计划埋的伏笔内容], "close": [本章计划收的、已经埋下的伏笔内容]}}。所有问题一起报。"""
+        可选 "伏笔": {"plant": [本章计划埋的伏笔内容], "close": [本章计划收的、已经埋下的伏笔内容]}，
+        可选 "知情": [(事实, 谁)]（本章信息账本里计划的条目；没有这个键就是账本没启用，「知情对照」被丢掉）}。所有问题一起报。"""
         body, names, problems = info.context["body"], info.context["names"], []
         seeds = names.get("伏笔", {"plant": [], "close": []})
         candidates = {n.name for n in self.new_lines}
@@ -1157,6 +1197,12 @@ class LineUpdate(BaseModel):
                 )
             elif c.written and c.text and c.text not in body:
                 problems.append(f"伏笔对照「{c.what[:20]}」的原文必须是正文里的原句，正文里找不到：「{c.text[:30]}」")
+        planned = names.get("知情", [])
+        for c in self.knowing_check:
+            if (c.fact, c.who) not in planned:
+                problems.append(
+                    f"知情对照里的「{c.who}知道{c.fact[:20]}」不在本章计划让谁知道的清单里：只对照清单，不要从正文里另找"
+                )
         problems += _resource_problems(self.resource_changes, names, 1)
         if problems:
             raise ValueError("；".join(problems))
@@ -1166,7 +1212,7 @@ class LineUpdate(BaseModel):
 def parse_line_update(reply: str, body: str, names: dict) -> dict:
     """写完后更新的回复 -> {records: [{line, kind, text, note, closes_seed(收的伏笔内容，空＝收线)}],
     resource_changes: [{person, resource, kind, result, note}], new_lines: [{name, role, main_impact, planned_clash, people_note, is_main, is_long}],
-    seed_check: [{what, written, text}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
+    seed_check: [{what, written, text}], knowing_check: [{fact, who, written}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
     线名不认识……）抛 AgentOutputError，原因写全。三样都可以是空的。"""
     result = _validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
     return {
@@ -1180,4 +1226,5 @@ def parse_line_update(reply: str, body: str, names: dict) -> dict:
         ],
         "new_lines": _new_line_dicts(result.new_lines),
         "seed_check": [{"what": c.what, "written": c.written, "text": c.text} for c in result.seed_check],
+        "knowing_check": [{"fact": c.fact, "who": c.who, "written": c.written} for c in result.knowing_check],
     }

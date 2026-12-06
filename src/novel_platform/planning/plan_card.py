@@ -17,9 +17,10 @@ from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import parse_card_plan
 from novel_platform.skills.pick import with_skills
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardplan, changes, docs, lines, novels, plan, refs, resources, seeds
+from novel_platform.storage import cardplan, changes, docs, ledger, lines, novels, plan, refs, resources, seeds
 
 logger = logging.getLogger(__name__)
+ENGINE_DOC = "故事引擎"  # 开书流程里生成的设定名；节奏与张力的要求写在里面，规划给每章打张力分时整份给模型看
 _RECORD_TEXT_SHOWN = 60  # 线库里每条记录的原文给规划看多少字
 
 
@@ -191,9 +192,16 @@ def _system_prompt(chapter_count: int | None, *, with_existing: bool = False) ->
     return text
 
 
-def _existing_view(chapter: dict, labels: dict[str, str], line_names: dict[str, str], people: dict[str, str]) -> dict:
+def _existing_view(
+    chapter: dict,
+    labels: dict[str, str],
+    line_names: dict[str, str],
+    people: dict[str, str],
+    knowings: list[dict] | None = None,
+) -> dict:
     """现有的一章 -> 给模型看的样子：设定、人物 ref 换成名字（库里已经没有的跳过），线换成"线名（种类）"；
-    人物状态变化、资源变化各写成一句话（chapter 的 shifts、resources 见 plan_existing_card；people 是 {人物 id: 名字}）。"""
+    人物状态变化、资源变化各写成一句话（chapter 的 shifts、resources 见 plan_existing_card；people 是 {人物 id: 名字}）；
+    knowings 是账本里这章登记的 [{fact, who}]，账本没启用是 None。"""
     return {
         "position": chapter["position"],
         "by_author": chapter["source"] == plan.AUTHOR_SOURCE,
@@ -202,6 +210,7 @@ def _existing_view(chapter: dict, labels: dict[str, str], line_names: dict[str, 
         "needs": [labels[n] for n in chapter["needs"] if n in labels],
         "withheld": [w["name"] for w in chapter["withheld"]],
         "switches": chapter["switches"],
+        "tension": chapter["tension"],
         "lines": [f"{line_names[x['line_id']]}（{x['kind']}）" for x in chapter["lines"] if x["line_id"] in line_names],
         "shifts": [
             f"{people[x['person_id']]}：{x['before']}→{x['after']}"
@@ -209,7 +218,31 @@ def _existing_view(chapter: dict, labels: dict[str, str], line_names: dict[str, 
             if x["person_id"] in people
         ],
         "resources": [f"{x['person']}{x['kind']}{x['resource']}" for x in chapter["resources"]],
+        "knowings": knowings or [],
     }
+
+
+def _ledger_material(
+    root: Path, novel_id: str, all_lines: list[dict], replaced_ids: set[str] = frozenset()
+) -> dict | None:
+    """规划输入里"信息账本"一段的材料 {facts, reference: [{line, nodes}]}；书里没有参照线（账本没启用）是 None。
+    all_lines 是 lines.list_lines 的结果。replaced_ids 是这次规划会被换掉的待写章：它们名下的条目不列，
+    否则模型照"已登记的不要重复写"就不再写，章一换条目就随章级联删掉了（它们的谁知道改由现有章表那一行带给模型）。"""
+    if not ledger.enabled(root, novel_id):
+        return None
+    reference = [
+        {
+            "line": line["name"],
+            "nodes": [
+                r["text"][:_RECORD_TEXT_SHOWN]
+                for r in lines.read_line(root, novel_id, line["id"])["records"]
+                if r["state"] == ""
+            ],
+        }
+        for line in all_lines
+        if line["state"] == "" and line["is_reference"]
+    ]
+    return {**ledger.list_ledger(root, novel_id, exclude_chapter_ids=replaced_ids), "reference": reference}
 
 
 def request_plan(
@@ -243,6 +276,8 @@ def request_plan(
     library, confirmed = _library_of(root, novel_id, all_lines)
     main_line = main_line_name(all_lines)
     unclosed = seeds.unclosed_seeds(root, novel_id)
+    ledger_material = _ledger_material(root, novel_id, all_lines, {c["id"] for c in existing})
+    engine = docs.find_by_name(root, novel_id, ENGINE_DOC, categories)
     stored = plan.read_planning_inputs(root, novel_id, volume, card_id)
     names = {
         "设定": {e["label"]: e["ref"] for e in book["settings"]},
@@ -251,6 +286,7 @@ def request_plan(
         "资源": {e["label"]: [r["name"] for r in e["resources"]] for e in book["people"]},
         "主线": main_line,
         "伏笔": {x["code"]: x["id"] for x in unclosed},
+        "账本": ledger_material is not None,
     }
     by_id = {e["ref"].partition(":")[2]: e["label"] for e in book["people"]}
     line_names = {line_id: name for name, line_id in confirmed.items()}
@@ -277,10 +313,15 @@ def request_plan(
         direction=direction,
         opinion=opinion,
         rejected_lines=stored["rejected_lines"],
-        existing_chapters=[_existing_view(c, labels, line_names, by_id) for c in existing],
+        existing_chapters=[
+            _existing_view(c, labels, line_names, by_id, ledger.planned_for_chapter(root, novel_id, c["id"]))
+            for c in existing
+        ],
         switches=switch_names(),
         seeds=unclosed,
         main_line=main_line,
+        engine_text=engine["text"] if engine else "",
+        ledger=ledger_material,
     )
     text = with_skills(model, "card", text, block="故事卡", genres=novels.get_meta(root, novel_id)["genres"])
     result = ask(

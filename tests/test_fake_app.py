@@ -195,3 +195,9 @@ def test_chatting_in_the_fake_app_works_and_names_the_new_session(tmp_path):
     while time.monotonic() < deadline and not chat_sessions.get(tmp_path, nid, new["id"])["title"]:
         time.sleep(0.02)
     assert chat_sessions.get(tmp_path, nid, new["id"])["title"].startswith("第")
+
+
+def test_seed_has_a_card_with_five_tension_scores(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    chapters = cardplan.read_plan(tmp_path, made["novel_id"], made["tension_card"], volume=made["volume2"])["chapters"]
+    assert [c["tension"] for c in chapters] == fake_app.TENSIONS == [2, 3, 5, 2, 4]

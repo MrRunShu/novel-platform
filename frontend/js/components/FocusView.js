@@ -11,6 +11,7 @@ import FocusChapter from "./FocusChapter.js";
 import FocusFooter from "./FocusFooter.js";
 import FocusShifts from "./FocusShifts.js";
 import PlanEmpty from "./PlanEmpty.js";
+import TensionCurve from "./TensionCurve.js";
 
 // 故事卡的聚焦模式：把这张卡的章表摊开，每个文字格都能直接改。
 // 页顶面板是终点、人物状态变化、检测汇总和程序算出的警告；然后每章一行（节点、竖线、章卡、章末）；
@@ -18,12 +19,13 @@ import PlanEmpty from "./PlanEmpty.js";
 // 终点只存卡上一处：面板里改的和最后一章的"终点"带是同一个值。
 // 终点、人物状态自己取（GET plan）；章的数据由上层给（chapters），因为章页和目录也在用。
 // 任何一处改完：先让上层重新取章（refresh），再重取 plan，警告随之刷新。正在写章（busy）时结构不能改，后端也拒绝。
+// 标题右边是张力小曲线（每章的张力分连成线，章页自己改分在章卡头的"张力 N"）。
 // 加章、删章、写这一章牵涉确认框和写章状态，交给上层（emit）。
 // target 是从卡页点进来要定位的那一章：滚到它并短暂高亮。进入聚焦页就算作者看过了"✦ AI 刚改"，通知后端清掉。
 const L = LABELS.focus;
 
 export default {
-  components: { AnnoEntry, AnnoPop, EditableText, ErrorNotice, FocusChapter, FocusFooter, FocusShifts, PlanEmpty },
+  components: { AnnoEntry, AnnoPop, EditableText, ErrorNotice, FocusChapter, FocusFooter, FocusShifts, PlanEmpty, TensionCurve },
   props: {
     novelId: { type: String, required: true },
     base: { type: String, required: true }, // 这张卡的接口路径
@@ -121,7 +123,10 @@ export default {
       <header class="focus__head">
         <div class="focus__titles">
           <span class="doc-head__kicker">故事卡 · {{ card.title }}</span>
-          <h2 class="focus__title">{{ L.title }}</h2>
+          <div class="focus__titlerow">
+            <h2 class="focus__title">{{ L.title }}</h2>
+            <TensionCurve :chapters="chapters" />
+          </div>
         </div>
         <span class="focus__sum">共 {{ chapters.length }} 章 · 已写 {{ written }} 章</span>
         <button type="button" class="soft-btn soft-btn--bold" @click="$emit('exit')">{{ L.exit }}</button>
