@@ -54,8 +54,8 @@ export default {
         <span v-if="r.name" class="toc__no">{{ r.no }}</span>
       </router-link>
       <button type="button" class="toc__add" :disabled="adding" @click="asking = true">＋ 新增一卷</button>
-      <button type="button" class="toc__beats" :aria-pressed="beats" :aria-label="L.open" @click="$emit('open-beats')">{{ L.name }}</button>
       <button type="button" class="toc__lib" @click="lib = true"><LineBars />线库</button>
+      <button type="button" class="toc__beats" :aria-pressed="beats" :aria-label="L.open" @click="$emit('open-beats')">{{ L.name }}</button>
       <ConfirmDialog v-if="asking" title="新增一卷？" :message="addMessage" confirm-label="新增" @confirm="confirmAdd" @cancel="asking = false" />
     </PageToc>`,
 };

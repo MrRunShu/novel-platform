@@ -23,6 +23,7 @@ import { stanceKind } from "../stance.js";
 import { novels } from "../stores/novel.js";
 
 const WORLD_TITLE = "世界观设定";
+const FOLDED_DOCS = ["故事引擎", "大纲"]; // 每行"小标题：内容"的设定，页面画成折叠行
 const OUTLINE_DOC = "大纲"; // 题材标签放在这份设定的纲块顶上
 const PERSON_EMPTY = "这个派系还没有人物。点下面的「＋ 新增人物」自己加，或者让右边的 AI 帮你想。";
 
@@ -98,6 +99,9 @@ export default {
       return kind === "person" ? (docs.value?.find((d) => d.kind === "faction" && d.people.some((p) => p.id === objId)) ?? null) : null;
     });
     const person = computed(() => (node.value.kind === "person" ? (factionDoc.value?.people.find((p) => p.id === node.value.id) ?? null) : null));
+    const foldedDoc = computed(() => FOLDED_DOCS.includes(doc.value?.name));
+    // 每段都是 AI 写的才标"AI 写的"（作者标记按段，没有最近一次写入的单独记录）
+    const aiWritten = (d) => !!d.authors?.length && d.authors.every((a) => a.author === "ai");
     const abilitiesPage = computed(() => isAbilitiesDoc(doc.value)); // "能力与规则"（老书叫"力量体系"）这份设定有专页
     const abilitiesDocId = computed(() => docs.value?.find(isAbilitiesDoc)?.id ?? ""); // 人物页的等级点一下跳到这里
     const focusRef = computed(() => parseAbilityRef(route.query.path)); // 要圈出的那一级（地址里的 path）
@@ -222,7 +226,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      docs, steps, autoStart, abilitiesPage, abilitiesDocId, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
+      docs, steps, autoStart, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY, OUTLINE_DOC,
     };
@@ -272,8 +276,8 @@ export default {
 
         <template v-else-if="node.kind === 'doc'">
           <GenreTags v-if="doc.name === OUTLINE_DOC" :novel-id="id" :version="doc.text" />
-          <OutlineBlock :key="route.params.ref" expanded :collapse-to="worldPath" :accent="accentOf(doc.category)" :title="doc.name" :kicker="doc.category" :text="doc.text"
-                        :target="objectRef('doc', doc.id)" :save="saveDoc" />
+          <OutlineBlock :key="route.params.ref" :expanded="!foldedDoc" :folds="foldedDoc" :ai-written="foldedDoc && aiWritten(doc)" :collapse-to="foldedDoc ? '' : worldPath"
+                        :accent="accentOf(doc.category)" :title="doc.name" :kicker="doc.category" :text="doc.text" :target="objectRef('doc', doc.id)" :save="saveDoc" />
         </template>
 
         <template v-else-if="node.kind === 'faction'">

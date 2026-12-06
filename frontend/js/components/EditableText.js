@@ -9,7 +9,7 @@ export default {
   directives: { autoGrow },
   props: {
     value: { type: String, default: "" },
-    label: { type: String, required: true }, // 无障碍名："本章任务"
+    label: { type: String, required: true }, // 无障碍名："本章功能"
     save: { type: Function, required: true }, // (text) => Promise
     max: { type: Number, default: 500 },
     placeholder: { type: String, default: "还没填，点这里写" },

@@ -8,20 +8,24 @@ const REQUEST_TIMEOUT_MS = 60000; // 候选要调模型：失败或太久都当�
 
 const novelPath = (id) => `/novels/${encodeURIComponent(id)}`;
 
-// 一次问一题的候选卡（卖点、书名共用）：选候选等于把它填进输入框，改几个字再点"完成"才算数。
-// 返回作者定下的文字；点"跳过"是空串。regenerate 是异步函数，返回新的 options，卡上的"换一批"调它。
-// 卡是 ChatCard 的问题卡，onPick 由 flowSession.answer 回调；它不属于补完的站，所以回答后折成一行（fold）。
-function askOption(chat, { header, question, placeholder, foldTitle, options, regenerate }) {
+// 一次问一题的候选卡（卖点、书名共用）：点"选这个"就定下这个候选，可先点"改几个字"改了再选。
+// 返回作者定下的文字；点"跳过"是空串。regenerate 是异步函数，返回新的候选 [{text, sub?}]，卡上的"换一批"调它。
+// 卡由 flowSession.answer 回调 onPick；它不属于补完的站，所以回答后折成一行（fold）。
+function askOption(chat, { header, question, stationLine, subLabel, placeholder, foldTitle, candidates, regenerate }) {
   return new Promise((resolve) => {
     const row = chat.add({
       kind: "card",
       reply: null,
       payload: {
-        type: "question",
+        type: "pitch",
         source: "flow",
-        card: { questions: [{ id: "pick", header, question, placeholder, options }] },
+        card: { questions: [{ id: "pick", header, question }] },
+        stationLine,
+        subLabel,
+        placeholder,
+        candidates,
         regenerate: async () => {
-          row.payload.card.questions[0].options = await regenerate();
+          row.payload.candidates = await regenerate();
         },
         onPick: (value) => resolve(value.answers?.pick?.text ?? ""),
         fold: (value) => {
@@ -62,14 +66,16 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     if (mine !== epoch || !pitches.length) return;
 
     chat.add({ kind: "ai", text: L.intro });
-    const asPoints = (list) => list.map((p) => ({ label: p.point, description: p.ask, fill: true }));
+    const asPoints = (list) => list.map((p) => ({ text: p.point, sub: p.ask }));
     let shown = pitches;
     const point = await askOption(chat, {
       header: L.pointHeader,
       question: L.pointHeader,
+      stationLine: L.pointLine,
+      subLabel: L.pointAsk,
       placeholder: L.pointPlaceholder,
       foldTitle: L.pointFold,
-      options: asPoints(pitches),
+      candidates: asPoints(pitches),
       regenerate: async () => {
         const again = await fetchPitches(id);
         if (again.length) shown = again; // 没拿到新的就留着旧的
@@ -85,13 +91,14 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     chat.remove(thinkingNames);
     if (mine !== epoch) return;
     chat.add({ kind: "ai", text: L.namesIntro });
-    const asNames = (list) => list.map((label) => ({ label, fill: true }));
+    const asNames = (list) => list.map((text) => ({ text }));
     const title = await askOption(chat, {
       header: L.nameHeader,
       question: L.nameHeader,
+      stationLine: L.nameLine,
       placeholder: L.namePlaceholder,
       foldTitle: L.nameFold,
-      options: asNames(names),
+      candidates: asNames(names),
       regenerate: async () => {
         const again = await fetchNames(id);
         return asNames(again.length ? again : names);

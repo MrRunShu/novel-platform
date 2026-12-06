@@ -35,7 +35,7 @@ def _goto(label: str, target: str) -> dict:
 ADOPT_CARD = "adopt_card"  # 只有流程走完的"下一步"卡用，不在 ACTIONS 里：聊天的 ask_user 不能发它
 
 # 卡里没有待写章时各处（下一步卡、聊天提示、卡页空状态）共用的这一句
-NO_PLANNED_CHAPTERS = '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章任务"和"章末情形"，再写这一章。'
+NO_PLANNED_CHAPTERS = '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章功能"和"章末情形"，再写这一章。'
 
 # 总览"建议位"：按钮字是具体动作，note 是一行说明；handoff 是阶段交接（出现建议），loop 是写作循环（不出现）
 _OVERVIEW_COPY = {
@@ -43,7 +43,7 @@ _OVERVIEW_COPY = {
     "outline": {"label": "立卷纲", "note": "有了卷纲，AI 写故事卡和章时才知道这一卷要去哪"},
     "card": {"label": "新增故事卡", "note": "卷纲有了，把第一段情节拆成一张故事卡"},
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
-    "plan": {"label": "去加一章", "note": "写章之前要先有本章任务和章末情形"},
+    "plan": {"label": "去加一章", "note": "写章之前要先有本章功能和章末情形"},
     "loop": {"label": "继续创作", "note": ""},
 }
 

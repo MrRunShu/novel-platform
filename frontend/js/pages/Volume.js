@@ -140,7 +140,7 @@ export default {
   },
   template: `
     <div class="node">
-      <CrumbBar :crumbs="crumbs" />
+      <CrumbBar :crumbs="crumbs" :on-back="beatsOpen ? () => (beatsOpen = false) : null" back-label="回到卷纲" />
 
       <PageFrame kind="volume" :loading="loading">
         <template #toc>
@@ -154,7 +154,7 @@ export default {
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!loaded" class="page__hint">加载中…</p>
 
-        <BeatBoard v-else-if="beatsOpen" :novel-id="id" :volume="vol" :tick="beatsTick" @close="beatsOpen = false" @cards-changed="load" />
+        <BeatBoard v-else-if="beatsOpen" :novel-id="id" :volume="vol" :tick="beatsTick" @cards-changed="load" />
 
         <template v-else>
           <div v-if="!outlineOpen" class="doc-head"><div class="doc-head__text">

@@ -1,6 +1,6 @@
 import { formatNumber } from "../format.js";
 
-// "这一章的写章组件"一行：这一章是照什么写的（本章任务、写到哪里停、相关设定、前文）。每一项双击跳到对应的内容；target 只显示，不能点。
+// "这一章的写章组件"一行：这一章是照什么写的（本章功能、写到哪里停、相关设定、前文）。每一项双击跳到对应的内容；target 只显示，不能点。
 export default {
   props: {
     items: { type: Array, required: true }, // [{text, tip}]

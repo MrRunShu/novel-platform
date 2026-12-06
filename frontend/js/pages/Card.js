@@ -10,6 +10,7 @@ import DirectionStart from "../components/directions/DirectionStart.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import FocusView from "../components/FocusView.js";
 import ItemList from "../components/ItemList.js";
+import TensionCurve from "../components/TensionCurve.js";
 import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
 import PlanEmpty from "../components/PlanEmpty.js";
@@ -45,7 +46,7 @@ let greetedCard = ""; // 开场白说过的卡：进卡页的 seen 请求还没�
 // 章列表里有"待写章"（只有计划、没有正文）：它们没有章页，不能重写、续写、手改，也不是聊天选中的对象。
 // 章 id 是后端给的随机串，只给程序用；界面上说的"第几章"是 position，删章后会前移。
 export default {
-  components: { CardToc, ChapterView, ChatPanel, Console, ConfirmDialog, CrumbBar, DirectionStart, ErrorNotice, FocusView, ItemList, OutlineBlock, PageFrame, PlanEmpty, WriteFooter, WriteIdea },
+  components: { CardToc, ChapterView, ChatPanel, Console, ConfirmDialog, CrumbBar, DirectionStart, ErrorNotice, FocusView, ItemList, OutlineBlock, TensionCurve, PageFrame, PlanEmpty, WriteFooter, WriteIdea },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -335,7 +336,7 @@ export default {
       outlineOpen.value = true;
       router.push(cardTo());
     }
-    // "这一章的写章组件"：本章任务、写到哪里停、相关设定、前文。计划取自这一章的计划字段；
+    // "这一章的写章组件"：本章功能、写到哪里停、相关设定、前文。计划取自这一章的计划字段；
     // 写过的章再问一次写章组件接口，知道它开写时实际带了哪几段（旧章没有计划，退路是整张卡的卡纲）
     const viewChapter = computed(() => chapters.value?.find((c) => c.id === viewId.value) ?? null);
     const loadBundle = latestOnly();
@@ -395,7 +396,7 @@ export default {
       const c = viewChapter.value;
       const prev = written.value.find((w) => w.position === viewPosition.value - 1);
       const items = [];
-      if (c?.task) items.push({ text: `本章任务 · ${snippet(c.task, 16)}`, tip: "双击：在聚焦模式里看和改", go: () => router.push(focusTo()) });
+      if (c?.task) items.push({ text: `本章功能 · ${snippet(c.task, 16)}`, tip: "双击：在聚焦模式里看和改", go: () => router.push(focusTo()) });
       else if (bundle.value?.sections.some((s) => s.key === "card")) items.push({ text: "故事卡 · 卡纲（这一章没有计划）", tip: "双击：打开这张卡的纲", go: openOutline });
       if (c?.end_state) items.push({ text: `写到哪里停 · ${snippet(c.end_state, 16)}`, tip: "双击：在聚焦模式里看和改", go: () => router.push(focusTo()) });
       if (c?.needs.length) items.push({ text: `相关设定 · ${c.needs.map((n) => n.name).join("、")}`, tip: "双击：去世界观页", go: () => router.push(nodePath(id.value, "world")) });
@@ -446,6 +447,7 @@ export default {
       const next = nextToWrite(chapters.value ?? []);
       return next?.status === CHAPTER_STATUS.PLANNED ? next : null; // 它前面有写到一半的章：那一章要先从它自己的页面接着写
     });
+    const plannedCount = computed(() => (chapters.value ?? []).filter((c) => c.status === CHAPTER_STATUS.PLANNED).length);
     const chapterItems = computed(() =>
       (chapters.value ?? []).map((c) => {
         const tone = toneOf(c);
@@ -456,7 +458,7 @@ export default {
           title: chapterHeading(c.position, c.title),
           tags: [writing ? { text: LABELS.run.live, kind: "ai" } : TONE_TAG[tone]],
           meta: planned && !writing ? "" : `${formatNumber(wordCount(writing ? write.state.text : c.body))} 字`,
-          summary: planned && !writing ? snippet(c.task, 30) || "（本章任务还没填）" : snippet(writing ? write.state.text : c.body, 30),
+          summary: planned && !writing ? snippet(c.task, 30) || "（本章功能还没填）" : snippet(writing ? write.state.text : c.body, 30),
           to: planned ? focusTo(c.id) : chapterTo(c.id),
           live: writing,
           paper: !planned || writing,
@@ -626,7 +628,7 @@ export default {
     return {
       id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
       hasContent: computed(() => !isNew.value), steps: computed(() => (isNew.value ? NEW_CARD_STEPS : PLAN_STEPS)), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
-      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
+      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
       LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, onFlowDone, toVolume, cardTarget,
     };
   },
@@ -686,6 +688,11 @@ export default {
             <template v-if="!outlineOpen">
               <p v-if="noPlanned && chapters.length" class="items__empty">{{ NO_PLANNED_TEXT }}</p>
               <PlanEmpty v-if="!chapters.length" :base="cardApiPath" :can-plan="!busy" @done="load" />
+              <div v-if="chapters.length" class="card-chapters__head">
+                <h2 class="card-chapters__title">章节安排</h2>
+                <span class="card-chapters__count">待写 {{ plannedCount }} 章</span>
+                <TensionCurve :chapters="chapters" />
+              </div>
               <ItemList class="card-chapters" :items="chapterItems" :add-label="canAdd ? '＋ 加一章' : ''" :empty-text="chapters.length ? NO_PLANNED_TEXT : ''" :on-add="addChapter" />
               <PlanEmpty v-if="canReplan" ref="replanBox" replan :base="cardApiPath" :can-plan="!busy" @done="load" />
             </template>

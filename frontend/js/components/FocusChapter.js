@@ -9,11 +9,11 @@ import ChapterLines from "./lines/ChapterLines.js";
 import { isOpen } from "../annotations.js";
 
 // 聚焦页里的一章（画布的 pl-row）：左边是章节点和往下连的竖线，右边是章卡 + 章末 + 写完后的"实际"。
-// 章卡：标题（写过的点了进章页）、状态标签、字数、"✦ AI 刚改"、"写这一章"；本章任务；"展开这一章的细节"
-// （这一章看得到 / 看不到（没发给它）/ 看看写章组件）。
+// 章卡：标题（写过的点了进章页）、状态标签、字数、"✦ AI 刚改"、"写这一章"；本章功能；"展开这一章的细节"
+// （本章伏笔 / 会加载的技巧 / 这一章看得到 / 看不到（没发给它）/ 涉及的线 / 涉及的人物 / 看看写章组件，顺序同画布）。
 // 章末：普通章是这一章自己的章末情形；最后一章显示并改的是卡的终点（终点只存卡上一处，最后一章自己的章末不再单独显示）。
 // 写完的章并排一条"实际"（摘要，可改）和 ✓ 达成 / ⚠ 偏离加那一句话。写完的章任务、章末只读；正在写章（disabled）时什么都不能改。
-// 批注（和直接改是两条路）：本章任务、章末（最后一章是终点）、写完后的"实际"各有一个"批注"入口；写完的章任务、章末没有入口。
+// 批注（和直接改是两条路）：本章功能、章末（最后一章是终点）、写完后的"实际"各有一个"批注"入口；写完的章任务、章末没有入口。
 // "这章有什么戏"一行：卡规划或作者勾的开关是绿标签带 ×，程序按章的位置判断出的是灰标签（不能删），末尾"＋ 加一种戏"从名单里挑。
 // 细节里的"本章伏笔"一行：埋（内容 → 打算在哪收）和收（哪一笔、在哪章埋的）；没写完的章可以加、去掉，保存走章计划的 plant、close。
 // 细节里的"会加载的技巧"只显示名字，来自写章组件的预览（见 bundle 接口的 skill_names）。
@@ -33,6 +33,7 @@ export default {
     chapter: { type: Object, required: true }, // GET chapters 的一项
     base: { type: String, required: true }, // 这张卡的接口路径，取写章组件用
     to: { type: String, required: true }, // 章页的路由
+    people: { type: Array, default: () => [] }, // 这一章有人物状态变化的人物名（聚焦页下面那份变化列表按章归过来）
     disabled: Boolean,
     canWrite: Boolean, // 这是下一个要写的待写章：标题行右边有"写这一章"
     isLast: Boolean, // 这是这张卡的最后一章：章末就是卡的终点，竖线到此为止
@@ -278,21 +279,28 @@ export default {
             <span v-if="!closeMenu.length" class="fchap__none">{{ L.closeNone }}</span>
           </div>
           <p v-if="seedError" class="form-error" role="alert">{{ seedError }}</p>
-          <div class="pl-line"><span class="pl-lbl">{{ L.sees }}</span>
-            <template v-if="chapter.needs.length"><span v-for="n in chapter.needs" :key="n.ref" class="pl-chip clear">{{ n.name }}</span></template>
-            <span v-else class="fchap__none">没有点名的设定</span>
-          </div>
           <div class="pl-line"><span class="pl-lbl">{{ LS.skills }}</span>
             <button v-if="baseCount" type="button" class="pl-chip tech base pl-chip--btn" :aria-expanded="baseOpen" :title="LS.always" @click="baseOpen = !baseOpen">{{ baseOpen ? LS.baseHide : LS.baseCount(baseCount) }}</button>
             <span v-for="k in skills" :key="k.kind + k.name" class="pl-chip tech" :class="{ base: k.kind === 'base' }" :title="k.title">{{ k.name }}</span>
             <span v-if="pack?.preview" class="fchap__none">{{ pack.preview_note }}</span>
             <span v-if="!skills.length && !baseCount && !pack?.preview" class="fchap__none">{{ packBusy ? '加载中…' : LS.noSkills }}</span>
           </div>
+          <div class="pl-line"><span class="pl-lbl">{{ L.sees }}</span>
+            <template v-if="chapter.needs.length"><span v-for="n in chapter.needs" :key="n.ref" class="pl-chip clear">{{ n.name }}</span></template>
+            <span v-else class="fchap__none">没有点名的设定</span>
+          </div>
           <div class="pl-line pl-fogrow"><span class="pl-lbl">{{ L.unseen }}</span>
             <template v-if="chapter.withheld.length"><span v-for="w in chapter.withheld" :key="w.name" class="pl-chip fog" aria-hidden="true">{{ w.name }}（{{ w.type }}）</span></template>
             <span v-else class="fchap__none">没有</span>
           </div>
-          <div v-if="chapter.lines?.length" class="pl-line"><span class="pl-lbl">{{ LN.title }}</span><ChapterLines :lines="chapter.lines" detail /></div>
+          <div class="pl-line"><span class="pl-lbl">{{ LN.title }}</span>
+            <ChapterLines v-if="chapter.lines?.length" :lines="chapter.lines" detail />
+            <span v-else class="fchap__none">没有</span>
+          </div>
+          <div class="pl-line"><span class="pl-lbl">{{ L.chapterPeople }}</span>
+            <template v-if="people.length"><span v-for="n in people" :key="n" class="pl-chip clear">{{ n }}</span></template>
+            <span v-else class="fchap__none">没有</span>
+          </div>
           <details class="pl-pack" @toggle="loadPack">
             <summary>{{ L.pack }}</summary>
             <p v-if="packBusy" class="fchap__none">加载中…</p>

@@ -64,6 +64,7 @@ export default {
         people.value = {};
       }
     }
+    const peopleOf = (c) => [...new Set((plan.value?.shifts ?? []).filter((s) => s.kind === "person" && s.chapter_id === c.id).map((s) => people.value[s.person_id]).filter(Boolean))];
     // 看过了：后端清掉这张卡和各章的"✦ AI 刚改"。这一次进来的页面上标记还在（章表已经取到），下次取章才没有；失败不打扰
     const seen = () => api("POST", `${props.base}/seen?focus=true`).catch(() => {});
     onMounted(() => Promise.all([loadPlan(), loadPeople(), seen()]));
@@ -114,7 +115,7 @@ export default {
     const annoHead = computed(() => ({ noteId: "head", label: LABELS.anno.where.head, target: { kind: "head" }, scope: scope.value }));
 
     return {
-      L, plan, people, error, hit, loadPlan, saveEndpoint, savePlan, saveShift, removeShift, written, next, writable, canAdd, canReplan, chapterList, tally, pendingNew,
+      L, plan, people, peopleOf, error, hit, loadPlan, saveEndpoint, savePlan, saveShift, removeShift, written, next, writable, canAdd, canReplan, chapterList, tally, pendingNew,
       onWrite, scope, annoHead, isOpen, hint: LABELS.anno.hint,
     };
   },
@@ -157,7 +158,7 @@ export default {
 
       <FocusChapter v-for="(c, i) in chapters" :key="c.id" :chapter="c" :base="base" :to="chapterTo(c.id)" :disabled="busy" :can-write="writable(c)"
                     :is-last="i === chapters.length - 1" :joins-add="canAdd" :endpoint="plan?.endpoint ?? card.endpoint" :pending="pendingNew"
-                    :highlight="hit === c.id" :scope="scope" :delay="0.1 + i * 0.35"
+                    :people="peopleOf(c)" :highlight="hit === c.id" :scope="scope" :delay="0.1 + i * 0.35"
                     :save-plan="savePlan(c.id)" :save-endpoint="saveEndpoint" @write="onWrite(c.id)" @delete="$emit('delete', c)" />
 
       <div v-if="canAdd" class="pl-row pl-row--add">

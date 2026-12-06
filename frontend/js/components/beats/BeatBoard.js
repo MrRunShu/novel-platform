@@ -27,7 +27,7 @@ export default {
     volume: { type: String, required: true },
     tick: { type: Number, default: 0 },
   },
-  emits: ["close", "cards-changed"],
+  emits: ["cards-changed"],
   setup(props, { emit }) {
     const base = () => `/novels/${enc(props.novelId)}`;
     const volPath = () => `${base()}/volumes/${enc(props.volume)}`;
@@ -183,7 +183,6 @@ export default {
     <section class="beats" aria-label="节拍表">
       <div class="beats__head">
         <div class="beats__title">
-          <button type="button" class="beats__back lit" @click="$emit('close')">{{ L.back }}</button>
           <h1 class="doc-head__title">{{ L.name }}</h1>
           <span class="beats__sum">{{ summary }}</span>
         </div>

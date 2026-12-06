@@ -13,6 +13,7 @@ import { errorText } from "../api.js";
 import { addNote, chat, refreshSuggestions } from "../stores/chat.js";
 import { chatSessions, createSession, loadSessions, sessionOf } from "../stores/chatSessions.js";
 import ChatCard from "./ChatCard.js";
+import PitchCards from "./PitchCards.js";
 import ChatSessions from "./ChatSessions.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
@@ -63,7 +64,7 @@ const AiText = {
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, ChatSessions, Composer, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, ErrorNotice, FlowTrail, PitchCards, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -344,6 +345,8 @@ export default {
           <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" :on-discard="it.m.onDiscard" />
 
           <SuggestionCard v-else-if="it.m.kind === 'suggest'" :item="it.m.item" :undone="it.m.undone" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan && !it.m.undone" @replan="$emit('replan')" />
+
+          <PitchCards v-else-if="it.m.kind === 'card' && it.m.payload.type === 'pitch'" :payload="it.m.payload" :on-reply="(v) => replyTo(it.m, v)" />
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>

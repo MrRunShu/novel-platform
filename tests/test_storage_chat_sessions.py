@@ -25,7 +25,10 @@ def test_create_gives_an_unnamed_session_with_a_fresh_id(tmp_path, nid):
     assert chat_sessions.get(tmp_path, nid, made["id"]) == made
 
 
-def test_list_is_newest_used_first_and_touch_moves_a_session_up(tmp_path, nid):
+def test_list_is_newest_used_first_and_touch_moves_a_session_up(tmp_path, nid, monkeypatch):
+    # 这台机器的时钟约 15 毫秒才跳一次，连着建的几个对话可能同一个时间戳：让时间戳严格递增
+    ticks = iter(range(1, 1000))
+    monkeypatch.setattr(chat_sessions, "stamp", lambda: f"2026-01-01T00:00:{next(ticks):03d}")
     first, second, third = (make(tmp_path, nid)["id"] for _ in range(3))
     assert [s["id"] for s in chat_sessions.list_sessions(tmp_path, nid)] == [third, second, first]
     chat_sessions.touch(tmp_path, nid, first)

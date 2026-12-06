@@ -173,7 +173,7 @@ def test_overview_card_without_planned_chapter_goes_to_the_card_page_instead_of_
 
 def test_the_guide_sentence_is_the_agreed_wording():
     assert NO_PLANNED_CHAPTERS == (
-        '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章任务"和"章末情形"，再写这一章。'
+        '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章功能"和"章末情形"，再写这一章。'
     )
 
 

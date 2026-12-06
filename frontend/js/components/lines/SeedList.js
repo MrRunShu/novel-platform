@@ -6,7 +6,7 @@ import { LINES } from "../../labels.js";
 import { linesPath } from "../../nodes.js";
 
 // 线库页的"伏笔"看法：全书的伏笔一行一笔（和线上的伏笔记录是同一份数据，后端现算），只读。
-// 一行写：埋了什么、埋在哪、打算在哪收、挂哪条线（可以不挂）、收了没；挂了线的行有"去线里看"。顶上按卷、按收没收筛选，写"共 N 笔"。
+// 一行写：埋了什么、埋在哪、打算在哪收、挂哪条线（可以不挂）、收了没；挂了线的行有"去线里看"。顶上按卷、按收没收筛选，筛选条下面一行写"共 N 笔"。
 // 不显示参照线上的伏笔和待确认的记录（后端已排除）。
 export default {
   components: { ErrorNotice },
@@ -75,8 +75,8 @@ export default {
             <span class="lseed__k">{{ S.status }}</span>
             <button v-for="o in states" :key="o.key" type="button" class="lseed__chip" :class="{ 'lseed__chip--on': state === o.key }" :aria-pressed="state === o.key" @click="state = o.key">{{ o.label }}</button>
           </div>
-          <span class="lseed__total">{{ S.total(shown.length) }}</span>
         </div>
+        <span class="lseed__total">{{ S.total(shown.length) }}</span>
         <div v-if="shown.length" class="lseed__frame">
           <div class="lseed__table" role="table">
             <div class="lseed__row lseed__row--head" role="row">

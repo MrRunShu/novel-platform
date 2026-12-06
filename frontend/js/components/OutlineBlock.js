@@ -5,10 +5,12 @@ import { autoGrow } from "../autogrow.js";
 import { snippet } from "../format.js";
 import { renderMarkdown } from "../markdown.js";
 import { setQuote } from "../stores/chat.js";
+import FoldRows from "./FoldRows.js";
 
 // 纲块：预览短，双击（或 Enter、点"展开"）展开成整页；设定、派系介绍、人物、卷纲和故事卡纲都用它。
 // text 是编辑框里的原文，也是 save 收到的文本；shown 是渲染出来给人看的部分（不传就是 text）。
 export default {
+  components: { FoldRows },
   directives: { autoGrow },
   props: {
     title: { type: String, required: true },
@@ -22,6 +24,8 @@ export default {
     tags: { type: Array, default: () => [] },
     target: { type: String, required: true }, // 引用时带给聊天的 ref
     save: { type: Function, required: true }, // (text) => Promise
+    folds: { type: Boolean, default: false }, // 每行"小标题：内容"的设定：预览里不画 Markdown，画成一行行折叠行（FoldRows）
+    aiWritten: { type: Boolean, default: false }, // 预览标题旁多一个"AI 写的"标签
     expanded: { type: Boolean, default: false },
     accent: { type: String, default: "graphite" }, // 点缀色：forest | camel | graphite，对应 .block--<accent>
     onFocusMode: Function, // 给了就在预览右上多一个"聚焦模式"按钮（故事卡纲用；设定、卷纲不传）
@@ -97,20 +101,24 @@ export default {
       emit("edit-started");
     }
 
-    return { open, editing, draft, busy, error, html, previewHtml, hasText, hasPreview, previewEl, cut, setOpen, quote, startEdit, doSave };
+    return { open, editing, draft, busy, error, shownText, html, previewHtml, hasText, hasPreview, previewEl, cut, setOpen, quote, startEdit, doSave };
   },
   template: `
     <section v-if="!open" class="block block--preview lit" :class="'block--' + accent" tabindex="0" :aria-label="title + '，双击或按 Enter 展开'"
              @dblclick="setOpen(true)" @keydown.enter.self="setOpen(true)">
       <div class="block__bar">
-        <span class="block__label">{{ title }}<template v-if="note">　{{ note }}</template>　· 双击展开</span>
+        <span class="block__lead">
+          <span class="block__label">{{ title }}<template v-if="note">　{{ note }}</template>　· 双击展开</span>
+          <span v-if="aiWritten" class="pill-tag pill-tag--ai">AI 写的</span>
+        </span>
         <span class="block__actions">
           <button v-if="onFocusMode" type="button" class="soft-btn" title="逐章细看、直接改章表" @click.stop="onFocusMode">聚焦模式</button>
           <button type="button" class="soft-btn" @click.stop="setOpen(true)">展开</button>
           <button type="button" class="soft-btn soft-btn--bold" @click.stop="quote">引用</button>
         </span>
       </div>
-      <div v-if="hasPreview" ref="previewEl" class="md md--preview block__preview" :class="{ 'block__preview--cut': cut, 'block__preview--core': second !== null }" v-html="previewHtml"></div>
+      <FoldRows v-if="folds && hasText" :text="shownText" :label="title + '的各节'" />
+      <div v-else-if="hasPreview" ref="previewEl" class="md md--preview block__preview" :class="{ 'block__preview--cut': cut, 'block__preview--core': second !== null }" v-html="previewHtml"></div>
       <p v-else class="block__none">还没有内容。双击展开后点「修改」自己写。</p>
       <template v-if="second">
         <div class="block__rule" aria-hidden="true"></div>
@@ -141,7 +149,7 @@ export default {
       </header>
       <div v-if="tags.length" class="block__tags"><span v-for="t in tags" :key="t" class="pill-tag">{{ t }}</span></div>
       <textarea v-if="editing" v-model="draft" v-auto-grow class="block__editor" aria-label="修改"></textarea>
-      <article v-else-if="hasText" class="md block__md"><div v-html="html"></div><slot name="after"></slot></article>
+      <article v-else-if="hasText" class="md block__md"><FoldRows v-if="folds" :text="shownText" :label="title + '的各节'" all-open /><div v-else v-html="html"></div><slot name="after"></slot></article>
       <div v-else class="empty-box">
         <span class="empty-box__title">还没有内容</span>
         <span class="empty-box__hint">点右上的「修改」自己写，或者让右边的 AI 帮你写。</span>

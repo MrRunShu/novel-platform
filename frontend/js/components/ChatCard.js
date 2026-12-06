@@ -5,8 +5,7 @@ import { actionRoute } from "../nodes.js";
 const joinAnswer = ({ choices = [], text = "" }) => [...choices, text].filter(Boolean).join("、");
 
 // 对话里的卡：问题卡（一次一题）和确认卡。聊天和流程的暂停卡共用，所以只认统一形状的 payload：
-//   {type:'question', card:{questions:[{id,header,question,placeholder?,options:[{label,description,fill?}],multi}]}}
-//   问题卡可带 payload.regenerate（异步函数）：卡底多一个"换一批"，由调用方换掉 card.questions[0].options。
+//   {type:'question', card:{questions:[{id,header,question,placeholder?,options:[{label,description}],multi}]}}
 //   {type:'confirm', text, primary:{label,action,target?}, secondary:{label,action}}
 // payload.station（补完站的卡才有）：{task,no,total,title}，卡顶写成"第 N 站 · 站名 · 问题 i / m"。
 // 回复发往哪由调用方的 onReply 决定：问题卡 {answers:{题id:{choices,text}}} 或 {skip:true}；确认卡 "primary" | "secondary"。
@@ -42,15 +41,10 @@ export default {
     const answerOf = (q) => ({ choices: [...picks[q.id].choices], text: picks[q.id].fill ? picks[q.id].text.trim() : "" });
     const answered = (q) => !!joinAnswer(answerOf(q));
 
-    // option.fill：选它等于把它的文字填进输入框，由用户确认后才算数（起名候选用）
-    const isOn = (o) => (o.fill ? pick.value.fill && pick.value.text === o.label : pick.value.choices.includes(o.label));
-    // 输入框那一行：文字正好等于某个候选时，亮的是候选行，不是它
-    const fillRowOn = computed(() => pick.value.fill && !current.value.options.some((o) => o.fill && isOn(o)));
-    function choose({ label, fill }) {
+    const isOn = (o) => pick.value.choices.includes(o.label);
+    function choose({ label }) {
       const p = pick.value;
-      if (fill) {
-        Object.assign(p, { choices: [], fill: true, text: label });
-      } else if (current.value.multi) {
+      if (current.value.multi) {
         p.choices = p.choices.includes(label) ? p.choices.filter((c) => c !== label) : [...p.choices, label];
       } else {
         p.choices = [label];
@@ -73,19 +67,6 @@ export default {
     function skip() {
       Object.assign(pick.value, { choices: [], fill: false, text: "" });
       next();
-    }
-
-    // 换一批：等调用方换完候选，已选的和输入框里的字清掉（旧候选已经不在了）
-    const regenerating = ref(false);
-    async function regenerate() {
-      if (regenerating.value) return;
-      regenerating.value = true;
-      try {
-        await props.payload.regenerate();
-        Object.assign(pick.value, { choices: [], fill: false, text: "" });
-      } finally {
-        regenerating.value = false;
-      }
     }
 
     // ---- 确认卡 ----
@@ -114,7 +95,7 @@ export default {
       go(to);
     }
     return {
-      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, fillRowOn, chooseFill, next, skip, confirm, hint, regenerate, regenerating,
+      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, next, skip, confirm, hint,
     };
   },
   template: `
@@ -134,7 +115,7 @@ export default {
           <span class="qopt__dot"></span>
           <span class="qopt__label">{{ o.label }}<span v-if="o.description" class="qopt__desc">{{ o.description }}</span></span>
         </button>
-        <div class="qopt qopt--fill" :class="{ 'qopt--on': fillRowOn }">
+        <div class="qopt qopt--fill" :class="{ 'qopt--on': pick.fill }">
           <span class="qopt__dot"></span>
           <input ref="fillInput" v-model="pick.text" type="text" class="qopt__input" aria-label="我来填" :placeholder="current.placeholder || '我来填：写下你自己的想法'"
                  @focus="chooseFill" @input="chooseFill">
@@ -144,7 +125,6 @@ export default {
         <span class="qcard__side">
           <button v-if="questions.length > 1" type="button" class="qcard__plain" :disabled="step === 0" @click="step--">上一题</button>
           <button type="button" class="qcard__plain" @click="skip">跳过</button>
-          <button v-if="payload.regenerate" type="button" class="qcard__plain" :disabled="regenerating" @click="regenerate">{{ regenerating ? '正在想…' : '换一批' }}</button>
         </span>
         <button type="button" class="soft-btn soft-btn--deep" @click="next">{{ isLast ? '完成' : '下一题' }}</button>
       </div>
