@@ -27,7 +27,7 @@ from pydantic import (
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardplan, docs, plan, units
+from novel_platform.storage import beats, cardplan, docs, plan, units
 from novel_platform.storage.models import LINE_KINDS
 from novel_platform.storage.outline_plan import DIRECTION_COUNT
 from novel_platform.storage.plan import POSITIONS
@@ -464,6 +464,119 @@ class Directions(BaseModel):
 def parse_directions(reply: str) -> list[dict]:
     """三个方向：{"directions": [{"title", "desc"} × 3]} -> [{title, desc}]。不合格抛 AgentOutputError。"""
     return [d.model_dump() for d in _validate(Directions, extract_json(reply), "方向").directions]
+
+
+# ---- 节拍：提议、检验、卡页方向里顺带的建议 ----
+
+BEAT_SUGGESTION_MAX = 4  # 卡页方向里最多顺带建议几个节拍
+_BeatText = Annotated[StrictStr, StringConstraints(strip_whitespace=True, max_length=beats.TEXT_MAX)]
+
+
+class _BeatItem(BaseModel):
+    """模型写的一个节拍；字段名是中文，和 prompts/beats.md 约定的一致。缺的字段按空串补。"""
+
+    who: _BeatText = Field("", alias="谁")
+    place: _BeatText = Field("", alias="地点")
+    line: _BeatText = Field("", alias="线")
+    kind: _BeatText = Field("", alias="种类")
+    goal: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=beats.TEXT_MAX)] = (
+        Field(alias="目标")
+    )
+    conflict: _BeatText = Field("", alias="冲突")
+    outcome: _BeatText = Field("", alias="结果")
+    plant: _BeatText = Field("", alias="埋下")
+    close_seed: _BeatText = Field("", alias="回收伏笔")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, value):
+        return {k: v for k, v in value.items() if v is not None} if isinstance(value, dict) else value
+
+
+def _beat_fields(item: _BeatItem, line_ids: dict[str, str], seed_codes: dict[str, str], *, strict: bool) -> dict:
+    """把线名、伏笔编号转成 id。strict：对不上就抛 AgentOutputError（让模型重问）；否则只丢掉对不上的那一项（挂线连同种类，或回收的伏笔）。"""
+    line_id, kind = None, ""
+    if item.line:
+        if item.line not in line_ids:
+            if strict:
+                raise AgentOutputError(f"线名不在线库里：{item.line}（线只能用线库里已有的线名；不挂线就不写）")
+        elif item.kind not in LINE_KINDS:
+            if strict:
+                raise AgentOutputError(f"挂线的节拍要写种类（{' / '.join(LINE_KINDS)}）：{item.goal[:20]}")
+        else:
+            line_id, kind = line_ids[item.line], item.kind
+    seed_id = None
+    if item.close_seed:
+        if item.close_seed in seed_codes:
+            seed_id = seed_codes[item.close_seed]
+        elif strict:
+            raise AgentOutputError(
+                f"伏笔编号不在清单里：{item.close_seed}（只能用没收的伏笔清单里的编号；不收伏笔就不写）"
+            )
+    return {
+        "who": item.who,
+        "place": item.place,
+        "line_id": line_id,
+        "kind": kind,
+        "goal": item.goal,
+        "conflict": item.conflict,
+        "outcome": item.outcome,
+        "plant": item.plant,
+        "close_seed_id": seed_id,
+    }
+
+
+def parse_beats(reply: str, line_ids: dict[str, str], seed_codes: dict[str, str]) -> list[dict]:
+    """{"beats": [{谁, 地点, 线, 种类, 目标, 冲突, 结果, 埋下, 回收伏笔}…]} -> 节拍字段字典的列表（线名、伏笔编号已转成 id）。
+    不合格（没有节拍、字段太长、线名或伏笔编号对不上）抛 AgentOutputError。"""
+    items = extract_json(reply).get("beats")
+    if not isinstance(items, list) or not items:
+        raise AgentOutputError("beats 必须是一个非空数组")
+    parsed = [_validate(_BeatItem, item, f"第 {n} 个节拍") for n, item in enumerate(items, 1)]
+    return [_beat_fields(item, line_ids, seed_codes, strict=True) for item in parsed]
+
+
+def parse_direction_beats(reply: str, line_ids: dict[str, str]) -> list[dict]:
+    """卡页方向的回复里顺带的"节拍建议"（可选，最多 BEAT_SUGGESTION_MAX 个）。只是附带的，所以宽松：
+    写不合格的节拍直接丢掉，线名对不上只丢掉挂线，不让方向跟着重问。"""
+    items = extract_json(reply).get("节拍建议")
+    found = []
+    for raw in items if isinstance(items, list) else []:
+        try:
+            item = _BeatItem.model_validate(raw)
+        except ValidationError:
+            continue
+        found.append(_beat_fields(item, line_ids, {}, strict=False))
+    return found[:BEAT_SUGGESTION_MAX]
+
+
+class _Link(BaseModel):
+    from_id: StrictStr
+    to_id: StrictStr
+    link: Literal["所以", "但是", "断了"]
+
+
+class _BeatVerdict(BaseModel):
+    id: StrictStr
+    state_changed: StrictBool
+    exposes_gap: StrictBool
+    opponent_harder: StrictBool
+    reasons: dict[str, StrictStr] = Field(default_factory=dict)  # 三项里不满足的，写原因
+
+
+class _BeatsCheck(BaseModel):
+    links: list[_Link]
+    items: list[_BeatVerdict]
+
+
+def parse_beats_check(reply: str, beat_ids: set[str]) -> dict:
+    """节拍检验：{"links": [{from_id, to_id, link}], "items": [{id, state_changed, exposes_gap, opponent_harder, reasons}]}。
+    引用的节拍 id 必须在这一卷的节拍里，否则抛 AgentOutputError。"""
+    result = _validate(_BeatsCheck, extract_json(reply), "节拍检验结果")
+    mentioned = {x for link in result.links for x in (link.from_id, link.to_id)} | {v.id for v in result.items}
+    if stray := sorted(mentioned - beat_ids):
+        raise AgentOutputError(f"检验结果里有不在这一卷的节拍编号：{'、'.join(stray)}")
+    return result.model_dump()
 
 
 class ChapterCheck(BaseModel):

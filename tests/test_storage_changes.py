@@ -100,7 +100,7 @@ def test_parse_ref_valid(ref, expected, vol):
         "person:势力甲:林风",  # 旧格式不再认
         "person:",
         "person:ab1",
-        f"outline:{vol}",
+        "outline:not-an-id",
         "outline:ab1",
         "outline:０１０１",
         "outline:ab12:cd34",

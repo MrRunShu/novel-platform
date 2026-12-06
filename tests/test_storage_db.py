@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, inspect, select, text
 
 from novel_platform.errors import NotFound
 from novel_platform.service import Service
-from novel_platform.storage import changes, db, docs, ids, lines, marks, novels, plan, state
+from novel_platform.storage import beats, changes, db, docs, ids, lines, marks, novels, plan, state
 from novel_platform.storage.models import (
     AuthorMarks,
     Base,
@@ -902,7 +902,9 @@ def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tm
             )
         )
         conn.execute(text("INSERT INTO line_entries VALUES (:r, :l, '伏笔')"), {"r": record["id"], "l": line["id"]})
-        conn.execute(text(f"UPDATE schema_info SET version = {len(db._UPGRADES)}"))
+        conn.execute(
+            text(f"UPDATE schema_info SET version = {len(db._UPGRADES) - 1}")
+        )  # 15：这一步之后还有节拍表那一步
     db.ensure_schema(engine)
     db.ensure_schema(engine)  # 跑两遍一样
     with engine.connect() as conn:
@@ -922,3 +924,25 @@ def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tm
         "原文",
         "",
     )
+
+
+def test_beats_table_is_added_to_old_databases_and_keeps_the_data(tmp_path, nid, vol):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE beats"))
+        conn.execute(text(f"UPDATE schema_info SET version = {len(db._UPGRADES)}"))  # 16：加节拍表前的版本
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)  # 跑两遍一样
+    with engine.connect() as conn:
+        assert inspect(conn).has_table("beats")
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+        assert conn.scalar(text("SELECT name FROM volumes")) is not None  # 旧数据还在
+    assert beats.add_beat(tmp_path, nid, vol, {"goal": "升级后能用"})["position"] == 1
+
+
+def test_beats_table_upgrade_is_skipped_when_the_table_already_exists(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        db._add_beats(conn)
+        db._add_beats(conn)
+        assert conn.scalar(text("SELECT count(*) FROM sqlite_master WHERE name = 'beats'")) == 1

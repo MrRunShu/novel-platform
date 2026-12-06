@@ -15,7 +15,7 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from novel_platform import errors
-from novel_platform.planning import plan_outline
+from novel_platform.planning import plan_beats, plan_outline
 from novel_platform.planning.annotate import apply_annotations, undo_annotations
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.scope import VOLUME_PREFIX, parse_scope
@@ -449,10 +449,22 @@ class Service:
         with self._planning_volume(novel_id, volume):
             if self._outline_flow_pending(novel_id, volume):
                 raise errors.InvalidInput("卷纲正在问答中，请先答完或放弃")
-            found = plan_outline.propose_directions(
+            found, _ = plan_outline.propose_directions(
                 self.root, novel_id, volume, self.categories, self.model_for(novel_id)
             )
         return {"directions": found}
+
+    def propose_beats(self, novel_id: str, volume: str, answers: str = "") -> dict:
+        """让 AI 给这一卷提几个节拍，存成待确认的，返回 {beats}。answers 是作者在聊天里回答的话。聊天的 propose_beats 工具走这里。"""
+        plan.read_volume(self.root, novel_id, volume)
+        with self._planning_volume(novel_id, volume):
+            found = plan_beats.propose_beats(self.root, novel_id, volume, self.model_for(novel_id), answers)
+        return {"beats": found}
+
+    def check_beats(self, novel_id: str, volume: str) -> dict:
+        """让 AI 检验这一卷的节拍表，返回 {links, items}。不存结果。"""
+        plan.read_volume(self.root, novel_id, volume)
+        return plan_beats.check_beats(self.root, novel_id, volume, self.model_for(novel_id))
 
     def plan_volume_outline(self, novel_id: str, volume: str, index: int) -> dict:
         """作者选了第 index 个方向：AI 写一份卷纲草稿存起来，等作者采纳（不直接落卷纲）。返回 {proposal}。
@@ -476,22 +488,23 @@ class Service:
         outline_plan.put(self.root, novel_id, outline_plan.VOLUME, volume, None, volume=volume)
 
     def accept_outline(self, novel_id: str, volume: str) -> dict:
-        """采纳卷纲建议，返回 {change_id, card_ids}：卷纲落进去（可撤销），再放点子卡（这一卷已有卡就不放）。"""
+        """采纳卷纲建议，返回 {change_id, beat_ids}：卷纲落进去（可撤销），再放待确认的建议节拍（这一卷已有节拍就不放）。"""
         return plan_outline.accept_outline(self.root, novel_id, volume, self.categories)
 
     def reject_outline(self, novel_id: str, volume: str) -> None:
         plan_outline.reject_outline(self.root, novel_id, volume)
 
     def plan_card_directions(self, novel_id: str, volume: str, card_id: str) -> dict:
-        """让 AI 给这张还没有章的卡提三个方向并存起来，返回 {directions}。卡上已有章、或正在写章时拒绝。"""
+        """让 AI 给这张还没有章的卡提三个方向并存起来，返回 {directions, beats}：beats 是节拍表为空时 AI 顺带建议的节拍，
+        只在这次响应里给作者看，不落库。卡上已有章、或正在写章时拒绝。"""
         self.ensure_not_writing(novel_id, volume, card_id)
         with self._planning_card(novel_id, card_id):
             if plan.read_card_chapters(self.root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume):
                 raise errors.InvalidInput("这张卡已经有章了，不用再提方向")
-            found = plan_outline.propose_directions(
+            found, suggested = plan_outline.propose_directions(
                 self.root, novel_id, volume, self.categories, self.model_for(novel_id), card_id=card_id
             )
-        return {"directions": found}
+        return {"directions": found, "beats": suggested}
 
     def plan_card_with_direction(self, novel_id: str, volume: str, card_id: str, index: int) -> dict:
         """作者选了第 index 个方向：按它规划这张卡的章表（结果是待采纳的建议卡），返回 {chapters, summary}。

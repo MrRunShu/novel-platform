@@ -1113,7 +1113,7 @@ def test_card_endpoint_roundtrip_and_validation(tmp_path, nid, vol):
         plan.set_card_endpoint(tmp_path, nid, fake_id("zzz"), "x", volume=vol)
 
 
-# ---- 卷纲的节：AI 建议后缀、关键故事卡 ----
+# ---- 卷纲的节：AI 建议后缀 ----
 
 OUTLINE_SECTIONS = """## 这一卷讲什么
 
@@ -1147,24 +1147,6 @@ def test_section_text_ignores_the_ai_suggested_suffix():
 
 def test_core_preview_is_the_first_section_even_when_later_headings_carry_the_suffix():
     assert plan.core_preview(OUTLINE_SECTIONS) == "主角入山拜师。"
-
-
-def test_outline_idea_cards_reads_names_positions_and_one_liners():
-    ideas = plan.outline_idea_cards(OUTLINE_SECTIONS)
-    assert [(i["title"], i["position"]) for i in ideas] == [
-        ("初到小镇", "开头"),
-        ("村长的晚宴", "开头"),  # 括号里没有位置：在后面的话里找
-        ("第一次回溯", "卷中部"),
-        ("女骑士的剑", "卷中部"),
-        ("反杀村长", ""),
-    ]
-    assert ideas[0]["idea"] == "引入，不推进主线。"
-    assert len(ideas) == plan.MAX_IDEA_CARDS
-
-
-@pytest.mark.parametrize("outline", ["", "## 这一卷讲什么\n\n只有这一节。", "## 关键故事卡\n\n只有一段话，没有列表。"])
-def test_outline_idea_cards_is_empty_without_usable_lines(outline):
-    assert plan.outline_idea_cards(outline) == []
 
 
 def test_idea_card_body_is_only_a_title_and_a_core():

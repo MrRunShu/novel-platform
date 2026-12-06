@@ -5,6 +5,7 @@ import LineBars from "./lines/LineBars.js";
 import PageToc from "./PageToc.js";
 import { volumePath } from "../nodes.js";
 import { addVolumeMessage, volumeLabel } from "../format.js";
+import { BEATS } from "../labels.js";
 
 // 整卷页的目录：各卷的列表（卷名为主，"第N卷"编号小字陪衬），底部新增一卷。
 export default {
@@ -17,8 +18,9 @@ export default {
     adding: Boolean,
     lineIds: { type: Array, default: () => [] }, // 这一卷涉及的线
     lib: Boolean, // 线库栏开着；控制台的"＋ 加一条线"也从外面把它打开（v-model:lib）
+    beats: Boolean, // 中间的内容区现在是节拍表：目录里的"节拍表"按钮高亮（节拍表换的是内容区，目录这一栏不动）
   },
-  emits: ["add", "lines-saved", "update:lib"],
+  emits: ["add", "lines-saved", "update:lib", "open-beats"],
   setup(props, { emit }) {
     // 点"＋ 新增一卷"先确认，免得误触
     const asking = ref(false);
@@ -42,7 +44,7 @@ export default {
     const rows = computed(() =>
       props.volumes.map((v) => ({ id: v.id, no: volumeLabel(v.position), name: v.name, to: volumePath(props.novelId, v.id) })),
     );
-    return { asking, addMessage, confirmAdd, forward, rows, lib, consolePath, here: computed(() => volumePath(props.novelId, props.current)) };
+    return { L: BEATS, asking, addMessage, confirmAdd, forward, rows, lib, consolePath, here: computed(() => volumePath(props.novelId, props.current)) };
   },
   template: `
     <LineRail v-if="lib" :key="current" :novel-id="novelId" mode="volume" :selected="lineIds" :endpoint="consolePath" @close="lib = false" @saved="$emit('lines-saved')" />
@@ -52,6 +54,7 @@ export default {
         <span v-if="r.name" class="toc__no">{{ r.no }}</span>
       </router-link>
       <button type="button" class="toc__add" :disabled="adding" @click="asking = true">＋ 新增一卷</button>
+      <button type="button" class="toc__beats" :aria-pressed="beats" :aria-label="L.open" @click="$emit('open-beats')">{{ L.name }}</button>
       <button type="button" class="toc__lib" @click="lib = true"><LineBars />线库</button>
       <ConfirmDialog v-if="asking" title="新增一卷？" :message="addMessage" confirm-label="新增" @confirm="confirmAdd" @cancel="asking = false" />
     </PageToc>`,

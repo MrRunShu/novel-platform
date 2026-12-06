@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from novel_platform import errors
+from novel_platform.api import beats as api_beats
 from novel_platform.api import books as api_books
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
@@ -64,6 +65,7 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
     app.state.models = models
     app.include_router(api_books.router)
     app.include_router(api_lines.router)
+    app.include_router(api_beats.router)
     app.include_router(api_people.router)
     app.include_router(api_meta.router)
     app.include_router(router_flow)

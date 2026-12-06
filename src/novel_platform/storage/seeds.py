@@ -53,14 +53,14 @@ def _closed_ids(s: Session) -> set[str]:
     )
 
 
-def _is_planted(seed: Seed) -> bool:
+def is_planted(seed: Seed) -> bool:
     return bool(seed.planted or seed.record_id)
 
 
 def seed_status(seed: Seed, closed: set[str]) -> str:
     if seed.id in closed:
         return CLOSED
-    return PLANTED if _is_planted(seed) else PLANNED
+    return PLANTED if is_planted(seed) else PLANNED
 
 
 def _place(s: Session, seed: Seed) -> tuple[int, int, int, str] | None:
@@ -86,7 +86,7 @@ def _seed_dict(s: Session, seed: Seed, closed: set[str], line_names: dict[str, s
         "chapter_id": seed.chapter_id,
         "close_chapter_id": seed.close_chapter_id,
         "record_id": seed.record_id,
-        "planted": _is_planted(seed),
+        "planted": is_planted(seed),
         "status": seed_status(seed, closed),
         "volume_no": place[0] if place else 0,
         "chapter_label": lines.place_label(*_label_parts(place)) if place else "",
@@ -260,7 +260,7 @@ def _unclosed(s: Session) -> list[dict]:
     closed, names, reference = _closed_ids(s), _line_names(s), _reference_line_ids(s)
     found = []
     for seed in s.scalars(select(Seed)):
-        if _is_planted(seed) and seed.id not in closed and seed.line_id not in reference:
+        if is_planted(seed) and seed.id not in closed and seed.line_id not in reference:
             place = _place(s, seed)
             found.append((place or (0, 0, 0, ""), seed.created, _seed_dict(s, seed, closed, names, place)))
     found.sort(key=lambda x: (x[0][:3], x[1]))
@@ -337,7 +337,7 @@ def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None 
 def _plan_target(s: Session, seed_id) -> Seed:
     """规划要收的伏笔：必须存在、而且已经埋下。"""
     seed = _seed_row(s, seed_id)
-    if not _is_planted(seed):
+    if not is_planted(seed):
         raise InvalidInput("规划要收的伏笔还没埋下")
     return seed
 

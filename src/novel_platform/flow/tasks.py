@@ -17,7 +17,7 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.world_extras import EXTRAS, apply_extras
 from novel_platform.llm import context
 from novel_platform.llm.parsing import parse_draft, parse_outline, parse_taskcard
-from novel_platform.planning.outline_cards import place_idea_cards
+from novel_platform.planning.outline_beats import place_idea_beats
 from novel_platform.planning.plan_card import earlier_context, questions_note, request_plan
 from novel_platform.storage import cardplan, changes, docs, plan, refs, state
 
@@ -151,8 +151,8 @@ def _write_outline(ctx: dict, draft: dict) -> dict:
         ctx["root"], ctx["novel_id"], ref, draft["body"], "ai", ctx["categories"], summary="AI 写了卷纲"
     )
     written = [{"ref": ref, "change_id": change_id}]
-    if card_ids := place_idea_cards(ctx["root"], ctx["novel_id"], ctx["volume"], draft["body"], ctx["source"]):
-        written.append({"card_ids": card_ids})  # 聊天里的"新增 N 张卡"一行；撤销就是把它们都拒绝掉
+    if beat_ids := place_idea_beats(ctx["root"], ctx["novel_id"], ctx["volume"], draft["body"]):
+        written.append({"beat_ids": beat_ids})  # 聊天里的"新增 N 个建议节拍"一行；撤销就是把它们都拒绝掉
     return {"written": written}
 
 

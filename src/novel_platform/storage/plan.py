@@ -311,9 +311,6 @@ _STORY_PREVIEW_MAX = 400  # 预览框最多四行，再长界面也只显示前�
 
 
 AI_SUGGESTED = "（✦ AI 建议）"  # 卷纲里 AI 自己补写的节，标题后面带这个后缀；程序按标题找节时先去掉它（前端渲染成小标）
-KEY_CARDS_SECTION = "关键故事卡"  # 卷纲里列"点子"的那一节（提示词 plan_outline_draft.md 里写的同名）
-MAX_IDEA_CARDS = 5  # 卷纲落笔后最多放这么多张点子卡
-_IDEA_NAME_MAX = 30
 
 
 def _heading_name(heading: str) -> str:
@@ -332,40 +329,6 @@ def section_text(body: str, title: str) -> str:
         if _heading_name(heading) == title:
             return text.strip()
     return ""
-
-
-_LIST_MARK = re.compile(r"^\s*(?:[-*+]|\d+[.、)])\s*")
-_NAME_POSITION = re.compile(r"^(.*?)\s*[（(]([^）)]*)[）)]\s*$")
-
-
-def _idea_line(line: str) -> dict | None:
-    """ "关键故事卡"一节里的一行（列表项）"名字（位置）：一两句话" -> {title, idea, position}；不是这个形状返回 None。
-    位置取名字后括号里的；括号里不是三个位置之一，就在后面的话里找；都没有是空串。"""
-    if not _LIST_MARK.match(line):
-        return None
-    head, sep, rest = re.sub(r"[*`]", "", _LIST_MARK.sub("", line, count=1)).replace(":", "：", 1).partition("：")
-    if not sep:
-        return None
-    position = ""
-    if found := _NAME_POSITION.match(head.strip()):
-        head, position = found.group(1), found.group(2).strip()
-    title = head.strip().strip("《》「」\"'").strip()
-    idea = rest.strip()
-    if position not in POSITIONS:
-        position = next((p for p in POSITIONS if p in idea), "")
-    if not title or len(title) > _IDEA_NAME_MAX:
-        return None
-    return {"title": title, "idea": idea, "position": position}
-
-
-def outline_idea_cards(outline: str) -> list[dict]:
-    """卷纲"关键故事卡"一节里的点子，按出现顺序最多 MAX_IDEA_CARDS 个，同名只取第一个：[{title, idea, position}]。
-    没有这一节或没有符合形状的行是空列表（不报错）。"""
-    ideas: dict[str, dict] = {}
-    for line in section_text(outline, KEY_CARDS_SECTION).splitlines():
-        if (idea := _idea_line(line)) and idea["title"] not in ideas:
-            ideas[idea["title"]] = idea
-    return list(ideas.values())[:MAX_IDEA_CARDS]
 
 
 def idea_card_body(title: str, idea: str) -> str:

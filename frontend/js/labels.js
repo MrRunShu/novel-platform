@@ -9,7 +9,7 @@ export const LABELS = {
     changed: "已改",
     outline: (name) => `${name} · 卷纲`,
     added: "已新增",
-    cards: (n) => `${n} 张故事卡（AI 创建）`,
+    beats: (n) => `${n} 个建议节拍`, // 卷纲落笔后放出的待确认节拍（画布里这一行写的是故事卡，这一轮改成节拍）
   },
   // 第 1 站走完后的卖点、书名候选卡（画布 WorldView2 第 1 站）
   pitch: {
@@ -799,9 +799,71 @@ export const DIRECTIONS = {
     volume: ["这一卷还没有卷纲。", "你可以在聊天里先聊聊，也可以让 AI 先提几个方向。"],
     card: ["这张卡还没有内容。", "你可以在下面“我的想法”里先写几句，也可以让 AI 先提几个方向。"],
   },
+  refer: "会参考：卷纲、这一卷的节拍表、还没收的伏笔", // 卡页空卡：提方向的按钮旁边（画布 Write）
+  suggestedBeats: "AI 顺带建议的节拍（点了才写进节拍表）",
   outlineName: "卷纲建议",
   direction: (title) => `方向：${title}`,
   rejectLabel: "拒绝这份卷纲建议", // 原因变成输入框上方的补充说明条时的标签
   outlineWhat: "卷纲",
 };
 export const GRADE_ITEM = "等级"; // 人物状态里这一项用等级选择器
+
+// 整卷页的节拍表（画布 Volume 第 4 页）。字取自画布原文；
+// 实线框图例不带画布里「同时成为那条线上的一条记录」那半句：这一轮节拍写进正文后不会自动在线上建记录，写了会误导。
+export const BEATS = {
+  name: "节拍表",
+  open: "打开这一卷的节拍表",
+  back: "← 回到卷纲",
+  summary: (n, done, cards) => (n ? `一卷一张 · ${n} 个节拍 · 卡已写完 ${done} 个 · 已合成 ${cards} 张卡` : "一卷一张 · 还没有节拍"),
+  check: "检验",
+  checking: "AI 正在检验…",
+  recheck: "重新检验",
+  staleCheck: "节拍改过，之前的检验结果清掉了。",
+  askMore: "✦ 让 AI 再提几个节拍",
+  askFirst: "✦ 让 AI 先提几个关键场景",
+  askText: "帮我提几个这一卷的关键场景", // 点按钮时替作者发给聊天的话
+  emptyLines: ["这一卷还没有节拍。节拍是一个个具体的场景：谁在什么地方、想做什么、撞上什么、结果怎样。", "先写几个关键场景，再往中间补；几个相邻的节拍合起来就是一张故事卡。"],
+  emptyNote: "AI 会先在聊天里问你几个问题；提出来的场景会用技巧库过一遍（比如：危机是不是主角自己的选择导致的）。也可以自己在下面“＋ 写一个节拍”。",
+  write: "＋ 写一个节拍",
+  loading: "加载中…",
+  group: {
+    card: (status) => `故事卡 · ${status}`,
+    suggested: "建议卡",
+    suggestedNote: "在聊天里等你采纳",
+    none: "还没合成卡",
+    noneNote: "勾选几个相邻的节拍，可以合成一张建议卡",
+    enter: "进入这张卡 ›",
+  },
+  field: { goal: "目标", conflict: "冲突", outcome: "结果和价值变化", plant: "伏笔" },
+  noLine: "不挂线",
+  plant: (what) => `埋：${what}`,
+  close: (what) => `收：${what}`,
+  noPlant: "—",
+  adopt: "采纳",
+  reject: "拒绝",
+  edit: "改",
+  up: "上移",
+  down: "下移",
+  remove: "删除",
+  removeTitle: "删掉这个节拍？",
+  removeMessage: (goal) => `「${goal}」会从节拍表里去掉；它所在的卡不受影响。`,
+  pickLabel: (n) => `选中第 ${n} 个节拍`,
+  selected: (n) => `选中了 ${n} 个节拍`,
+  notAdjacent: "只能合并相邻的节拍",
+  compose: "合成一张建议卡",
+  composing: "正在合成…",
+  composeNote: "建议卡会发到聊天里，采纳后变成普通故事卡",
+  composed: (from, to, title) => `${from === to ? `第 ${from} 个节拍` : `第 ${from}–${to} 个节拍`}合成建议卡「${title}」，发到了聊天里，等你采纳。`,
+  legend: ["实线框：所在的故事卡已经写完", "虚线框：还是计划", "淡金虚线：AI 提的，等你采纳"],
+  checks: { state_changed: "主角状态变了", exposes_gap: "选择暴露了缺口", opponent_harder: "对手比上次更难" },
+  checkWhy: { state_changed: "这一场开头和结尾，主角的状态没变", exposes_gap: "这一场主角没有做选择", opponent_harder: "对手和上一次差不多难" },
+  linkBroken: "？",
+  linkBrokenTip: "这两个节拍连不上：既不是“所以”也不是“但是”",
+  linkAcross: (word) => `↑ 和上一张卡的最后一个节拍：${word}`,
+  form: {
+    who: "谁", place: "在什么地方", goal: "场景目标", conflict: "冲突", outcome: "结果和价值的变化", plant: "埋下什么（可不写）",
+    line: "挂哪条线", noLine: "不挂线", kind: "种类", close: "回收哪笔伏笔", noClose: "不回收", submit: "加进节拍表", goalRequired: "场景目标不能空",
+  },
+  addToBeats: "加进节拍表",
+  added: "已加进节拍表",
+};

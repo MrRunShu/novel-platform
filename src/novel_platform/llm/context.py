@@ -208,6 +208,31 @@ def _seed_lines(seeds: list[dict]) -> str:
     return "\n".join(rows) or _NONE
 
 
+def _beat_lines(beats: list[dict], *, with_id: bool = False) -> str:
+    """节拍表：一行一个场景，编号是它在这一卷里的顺序（第 N 个）。with_id 为真时再写库里的 id（检验时模型按 id 回话）。
+    beats 每项是 storage.beats.list_beats 的一项。"""
+    rows = []
+    for n, b in enumerate(beats, 1):
+        head = f"- 第 {n} 个" + (f"（id {b['id']}）" if with_id else "")
+        parts = [
+            ("谁", b["who"]),
+            ("地点", b["place"]),
+            ("目标", b["goal"]),
+            ("冲突", b["conflict"]),
+            ("结果", b["outcome"]),
+        ]
+        text = "；".join(f"{label}：{value}" for label, value in parts if value)
+        extras = []
+        if b["line"]:
+            extras.append(f"挂线：{b['line']['name']}（{b['kind']}）")
+        if b["plant"]:
+            extras.append(f"埋下：{b['plant']}")
+        if b["close_seed"]:
+            extras.append(f"回收伏笔：{b['close_seed']['what']}")
+        rows.append(f"{head}：{'；'.join([text, *extras])}")
+    return "\n".join(rows) or _NONE
+
+
 def _earlier_cards_lines(cards: list[dict]) -> str:
     """前面各张已认可的卡：按顺序，每张一行"标题：故事一句话；终点：…"。cards 每项 {title, story, endpoint}。"""
     rows = [
@@ -352,21 +377,73 @@ def directions_input(
     book: dict,
     earlier_volumes: list[dict],
     earlier_cards: list[dict] = (),
+    beats: list[dict] | None = None,
+    beat_table_empty: bool = False,
+    seeds: list[dict] = (),
 ) -> str:
     """ "提三个方向"的用户消息。target 是"卷纲"或"故事卡"，target_text 是要提方向的这个对象现有的文字
     （卷：第几卷和卷名；卡：卡纲）。outline 是所在卷的卷纲（给卡用，卷自己写卷纲时没有）。
-    docs 是全书设定 {名字: 全文}，book 见 _planning_material，earlier_cards 见 _earlier_cards_lines。输入全由程序从存下来的数据拼。"""
+    docs 是全书设定 {名字: 全文}，book 见 _planning_material，earlier_cards 见 _earlier_cards_lines。输入全由程序从存下来的数据拼。
+    beats 给了（给故事卡提方向时给）就多三段：【卷纲】、【这一卷的节拍表】（这一卷还没合成卡的已确认节拍；beat_table_empty 为真是整张节拍表都是空的，写"这一卷还没有节拍表"）、
+    【没收的伏笔】（seeds 是 seeds.unclosed_seeds 的结果），卷纲改放在【卷纲】里，不再另写"所在卷的卷纲"一段。"""
     lines = ["## 要提方向的对象", f"种类：{target}", target_text.strip() or _EMPTY]
     lines += ["", "## 作者的想法", _or_empty(idea)]
     if tone.strip():
         lines += ["", "## 这一卷的基调", tone.strip()]
-    if outline.strip():
+    if outline.strip() and beats is None:
         lines += ["", "## 所在卷的卷纲", outline.strip()]
     lines += ["", "## 设定"] + _docs_lines(docs)
     lines += _planning_material(book, earlier_volumes)
     if earlier_cards:
         lines += ["", "## 前面各张卡（按顺序，每张一两句话加终点）", _earlier_cards_lines(list(earlier_cards))]
+    if beats is not None:
+        lines += [
+            "",
+            "【卷纲】",
+            _or_empty(outline),
+            "",
+            "【这一卷的节拍表】（还没合成卡的节拍，按顺序）",
+            _beat_lines(beats)
+            if beats
+            else ("这一卷还没有节拍表" if beat_table_empty else "（节拍都已合成了卡，没有还没合成的）"),
+            "",
+            "【没收的伏笔】（编号：埋了什么）",
+            _seed_lines(list(seeds)),
+        ]
     return "\n".join(lines)
+
+
+def beats_input(
+    *, outline: str, library: list[dict], seeds: list[dict], beats: list[dict], answers: str, n: int
+) -> str:
+    """ "提节拍"的用户消息：要几个、卷纲、作者在聊天里回答的话、线库里没完的线、没收的伏笔、已有的节拍（别重复）。
+    library 见 _library_lines，seeds 是 seeds.unclosed_seeds 的结果（编号 S1、S2……），beats 是 storage.beats.list_beats 的结果。"""
+    return "\n".join(
+        [
+            "## 本次要做的事",
+            f"给这一卷提 {n} 个关键场景（节拍），接在已有节拍后面。",
+            "",
+            "## 卷纲",
+            _or_empty(outline),
+            "",
+            "## 作者在聊天里回答的话",
+            _or_empty(answers),
+            "",
+            "## 线库里没完的线",
+            _library_lines(library),
+            "",
+            "## 没收的伏笔（编号：埋了什么）",
+            _seed_lines(seeds),
+            "",
+            "## 已有的节拍（不要重复）",
+            _beat_lines(beats),
+        ]
+    )
+
+
+def beats_check_input(beats: list[dict]) -> str:
+    """ "检验节拍表"的用户消息：按顺序列出这一卷的全部节拍，每个带 id。"""
+    return "\n".join(["## 这一卷的节拍表（按顺序）", _beat_lines(beats, with_id=True)])
 
 
 def outline_plan_input(

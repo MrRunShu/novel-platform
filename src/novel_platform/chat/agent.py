@@ -288,6 +288,7 @@ class ChatManager:
                     novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id
                 ),
             }.get(kind),
+            propose_beats=(lambda answers: svc.propose_beats(novel_id, volume, answers)) if kind == "volume" else None,
         )
 
     def _system_prompt(self, novel_id: str) -> str:

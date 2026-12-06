@@ -160,6 +160,9 @@ def next_step(
             (c for c in plan.read_cards(root, novel_id, volume=volume) if c["pending"] == plan.PENDING_NEW), None
         )
         if idea is None:
-            return _confirm("卷纲有了，新增一张故事卡？", _goto("新增故事卡", _route(novel_id, "card", volume, "new")))
+            return _confirm(
+                "卷纲有了，新增一张故事卡？也可以去节拍表挑几个建议节拍合成故事卡",
+                _goto("新增故事卡", _route(novel_id, "card", volume, "new")),
+            )
         return _adopt_idea(novel_id, volume, idea)
     raise InvalidInput(f"不认识的 event：{event!r}")

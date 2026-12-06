@@ -19,6 +19,7 @@ from novel_platform.storage import ids, novels, plan, proposals
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import (
     LINE_KINDS,
+    Beat,
     Card,
     Chapter,
     Line,
@@ -550,7 +551,7 @@ def delete_line(root: Path, novel_id: str, line_id: str) -> None:
 
 def merge_lines(root: Path, novel_id: str, from_id: str, into_id: str) -> None:
     """并入：from 线的记录全部挪到 into 线（同一条记录已在 into 上就保留 into 上的种类，关系回到同属：它不能和自己相撞），
-    章、单元、卡、卷里对 from 线的引用改指 into 线（已经指着 into 的就并成一项），from 线的伏笔改挂 into 线，
+    章、单元、卡、卷里对 from 线的引用改指 into 线（已经指着 into 的就并成一项），from 线的伏笔和节拍表里的节拍改挂 into 线，
     然后 from 线消失。from 是主线而全书没有别的主线时 into 成为主线；长线、参照线取两者任一；三段文字 into 有就留着，没有取 from 的。"""
     if from_id == into_id:
         raise InvalidInput("不能把一条线并入它自己")
@@ -575,6 +576,7 @@ def merge_lines(root: Path, novel_id: str, from_id: str, into_id: str) -> None:
         )
         _settle_relations(s, [r for r, *_ in moved])
         s.execute(update(Seed).where(Seed.line_id == from_id).values(line_id=into_id))
+        s.execute(update(Beat).where(Beat.line_id == from_id).values(line_id=into_id))  # 不然删线会把节拍的挂线置空
         if source.is_main and not target.is_main:
             other_main = s.scalar(
                 select(func.count())

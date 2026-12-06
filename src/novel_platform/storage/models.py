@@ -333,6 +333,31 @@ class Seed(Base):
     created: Mapped[str] = mapped_column(Text, default="")
 
 
+class Beat(Base):
+    """节拍：一卷里的一个场景，按 position 排。"在写完的卡里"不存，靠卡的章现算（beats.is_card_done 一处）。
+    card_id 是合成它们的建议卡；卡被拒绝只是软删除（卡还在库里），所以"有没有卡"要看卡的 pending（beats 里一处）。
+    state 为 "pending" 是模型提的、等作者采纳的节拍。kind 只对挂了线的有意义。"""
+
+    __tablename__ = "beats"
+    __table_args__ = (Index("ix_beats_volume_position", "volume_id", "position"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    volume_id: Mapped[str] = mapped_column(ForeignKey("volumes.id", ondelete="CASCADE"))
+    card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
+    position: Mapped[int] = mapped_column(Integer)
+    who: Mapped[str] = mapped_column(Text, default="", server_default="")
+    place: Mapped[str] = mapped_column(Text, default="", server_default="")
+    line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
+    kind: Mapped[str] = mapped_column(Text, default="", server_default="")  # 伏笔／进展／收束；不挂线是空串
+    goal: Mapped[str] = mapped_column(Text, default="", server_default="")  # 场景目标
+    conflict: Mapped[str] = mapped_column(Text, default="", server_default="")
+    outcome: Mapped[str] = mapped_column(Text, default="", server_default="")  # 结果和价值的变化
+    plant: Mapped[str] = mapped_column(Text, default="", server_default="")  # 这个场景埋下什么
+    close_seed_id: Mapped[str | None] = mapped_column(ForeignKey("seeds.id", ondelete="SET NULL"), default=None)
+    state: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
 class PersonState(Base):
     """人物的一项状态的一次取值：当前值是同 item 里 seq 最大的一行，更早的行是旧值。"""
 

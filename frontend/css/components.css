@@ -2299,3 +2299,100 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .pl-chip__text { min-width: 0; overflow-wrap: anywhere; padding: 2px 8px 2px 0; }
 .pl-seedform { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border-radius: 16px; background: var(--tray-2); }
 .pl-seedform__btns { display: flex; gap: 8px; }
+
+/* ---- 整卷页的节拍表（画布 Volume 第 4 页）---- */
+.beats { display: flex; flex-direction: column; gap: 16px; padding: 4px 0 24px; max-width: 1100px; min-width: 0; }
+.beats__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.beats__title { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.beats__back { min-height: var(--hit); margin: 0 0 -6px -12px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--deep); font: inherit; font-size: 14px; cursor: pointer; }
+.beats__back:hover { background: var(--hover-wash); }
+.beats__sum { font-size: var(--fs-aux); color: var(--muted); }
+.beats__tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.beats__switch { display: inline-flex; align-items: center; gap: 8px; min-height: var(--hit); padding: 0 16px; border: 0; border-radius: var(--r-pill); background: var(--track); color: var(--mine-ink); font: inherit; font-size: 14px; cursor: pointer; }
+.beats__switch--on { background: var(--soft); color: var(--deep); font-weight: 700; }
+.beats__knob { position: relative; display: inline-block; width: 28px; height: 16px; border-radius: var(--r-pill); background: var(--dashed); }
+.beats__knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--surface); transition: transform var(--ease); }
+.beats__switch--on .beats__knob { background: var(--deep); }
+.beats__switch--on .beats__knob::after { transform: translateX(12px); }
+.beats__ask { min-height: var(--hit); padding: 0 18px; border: 1.5px dashed var(--ai-line); border-radius: var(--r-pill); background: var(--surface); color: var(--ai-ink); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.beats__ask:hover { background: var(--osm-bg); }
+.beats__status { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0; font-size: 14px; color: var(--muted); }
+.beats__empty { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 28px; border: 1.5px dashed var(--dashed); border-radius: var(--r-block); background: var(--surface); }
+.beats__empty-text { margin: 0; font-size: 18px; line-height: 1.85; color: var(--mine-ink); }
+.beats__note { font-size: var(--fs-aux); color: var(--muted); overflow-wrap: anywhere; }
+.beats__note--warn { color: var(--delete-ink); font-weight: 700; }
+.beats__list { padding: 10px 12px 14px; border-radius: var(--r-block); background: var(--surface); box-shadow: var(--shadow-card); min-width: 0; }
+.beats__group { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 14px 6px 6px; min-width: 0; }
+.beats__tag { flex: none; font-size: 12px; line-height: 20px; padding: 0 8px; border-radius: var(--r-pill); background: var(--track); color: var(--muted); }
+.beats__tag--card { background: var(--soft); color: var(--deep); }
+.beats__tag--ai { background: var(--ai-tag); color: var(--ai-ink); font-weight: 700; }
+.beats__gtitle { min-width: 0; max-width: 100%; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.beats__go { display: inline-flex; align-items: center; min-height: var(--hit); padding: 0 12px; border-radius: var(--r-pill); color: var(--deep); font-size: 13px; text-decoration: none; }
+.beats__go:hover { background: var(--hover-wash); }
+.beats__gnote { font-size: 12px; color: var(--line-faint); }
+.beats__link { display: flex; align-items: center; height: 20px; padding-left: 70px; }
+.beats__link span { font-size: 12px; color: var(--mid-green); border-left: 2px solid var(--light-green); padding-left: 8px; }
+.beats__compose { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; margin-top: 12px; padding: 10px 14px; border-radius: 16px; background: var(--tray-2); font-size: 14px; }
+.beats__write { align-self: flex-start; min-height: var(--hit); padding: 0 16px; border: 1px dashed var(--dashed-green); border-radius: var(--r-pill); background: transparent; color: var(--deep); font: inherit; font-size: 14px; cursor: pointer; }
+.beats__write:hover { background: var(--hover-wash); }
+.beats__legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--line-faint); }
+
+.beat { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: start; box-sizing: border-box; margin-top: 6px; padding: 12px 14px; border: 1.5px dashed var(--plan-card-line); border-radius: 16px; font-size: 14px; line-height: 1.6; color: var(--ink); transition: box-shadow .15s; }
+.beat:hover { box-shadow: 0 0 0 2px var(--abil-empty-line); }
+.beat--done { border: 1.5px solid var(--line-done); background: var(--surface); }
+.beat--pending { border: 1.5px dashed var(--osm-card-line); background: var(--osm-card-bg); }
+.beat--sel { box-shadow: 0 0 0 2px var(--mid-green); }
+.beat__side { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.beat__no { font-family: var(--font-num); font-weight: 700; font-size: 15px; color: var(--line-faint); }
+.beat__box { width: 28px; height: 28px; padding: 0; border: 1.5px solid var(--shelf-board); border-radius: 8px; background: var(--surface); color: var(--on-deep); font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer; }
+.beat__box[aria-pressed="true"] { background: var(--deep); border-color: var(--deep); }
+.beat__body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.beat__head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.beat__where { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 4px; min-width: 0; font-size: 16px; font-weight: 700; }
+.beat__at { color: var(--muted); font-weight: 400; font-size: 14px; }
+.beat__line { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 6px; font-size: 13px; color: var(--ink); }
+.beat__line--none { color: var(--line-faint); }
+.beat__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lc, var(--line-faint)); }
+.beat__kind { font-size: 12px; color: var(--muted); }
+.beat__ai { display: flex; gap: 6px; margin-left: auto; }
+.beat__ops { display: flex; gap: 2px; margin-left: auto; opacity: 0; transition: opacity .15s; }
+.beat:hover .beat__ops, .beat:focus-within .beat__ops { opacity: 1; }
+@media (hover: none) { .beat__ops { opacity: 1; } }
+.beat__btn { position: relative; min-height: 36px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--track); color: var(--mine-ink); font: inherit; font-size: 13px; cursor: pointer; }
+.beat__btn::after { content: ""; position: absolute; inset: -4px 0; }
+.beat__btn--deep { background: var(--deep); color: var(--on-deep); font-weight: 700; }
+.beat__btn--quiet { background: transparent; color: var(--muted); }
+.beat__btn--quiet:hover:not(:disabled) { background: var(--hover-tint); }
+.beat__btn:disabled { opacity: 0.35; cursor: default; }
+.beat__cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 6px 16px; }
+.beat__col { display: flex; flex-direction: column; min-width: 0; }
+.beat__lbl { font-size: 12px; color: var(--line-faint); }
+.beat__seed { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; font-size: 13px; color: var(--mine-ink); min-width: 0; }
+.beat__close { overflow-wrap: anywhere; }
+.beat__blank { color: var(--line-faint); }
+.beat__checks { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-top: 6px; border-top: 1px dashed var(--line); font-size: 12px; }
+.beat__check { color: var(--mine-ink); font-weight: 700; }
+.beat__check--ok { color: var(--mid-green); font-weight: 400; }
+.beat__why { margin-left: 6px; font-weight: 400; color: var(--muted); }
+/* 节拍小卡里的就地改字：折行显示全文、铅笔平时藏起来（移上来才出），输入框矮一点 */
+.beat .inline-name { max-width: 100%; }
+.beat .inline-name__text { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.beat .inline-name__view { align-items: flex-start; gap: 2px; max-width: calc(100% + 24px); }
+.beat .inline-name__pen { width: 28px; height: 28px; opacity: 0; }
+.beat .inline-name__view:hover .inline-name__pen, .beat .inline-name__pen:focus-visible { opacity: 1; }
+@media (hover: none) { .beat .inline-name__pen { opacity: 1; } }
+.beat .inline-name__edit { flex-wrap: wrap; }
+.beat .inline-name__input { min-height: 40px; flex: 1 1 160px; font-size: 15px; }
+.beat-form { max-width: 780px; }
+.beat-form__pair { display: flex; gap: 8px; flex-wrap: wrap; }
+.beat-form__pair > * { flex: 1 1 200px; min-width: 0; }
+.beat-form select.field-input { padding-right: 12px; }
+.add-beat { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dir__beats { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.dir__beat { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.dir__beat-text { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.dir__beat-sub { font-size: 12px; color: var(--muted); }
+.dir-start__refer { margin: 0; font-size: var(--fs-aux); color: var(--muted); }
+.toc__beats { display: flex; align-items: center; gap: 10px; width: 100%; margin-top: 8px; box-sizing: border-box; min-height: var(--hit); padding: 0 14px; border: 0; border-radius: 14px; background: transparent; font: inherit; font-size: var(--fs-row); color: var(--ink); text-align: left; cursor: pointer; }
+.toc__beats:hover { background: var(--hover-wash); }
+.toc__beats[aria-pressed="true"] { background: var(--ob-forest-soft); font-weight: 700; }

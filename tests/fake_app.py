@@ -19,10 +19,12 @@ from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.llm.pitch import PITCH_LINE, POSITIONING_LINE
 from novel_platform.service import Service
-from novel_platform.storage import docs, ids, lines, novels, plan, seeds
+from novel_platform.storage import beats, docs, ids, lines, novels, plan, seeds
+from novel_platform.storage.models import Beat
 
 ROLES = ("skill_pick", "worldbuild_followup", "worldbuild_draft", "pitch", "book_name", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
+ROLES += ("beats", "beats_check", "plan_outline_directions")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -111,6 +113,72 @@ def reply_for(role: str, user: str) -> str:
         return _json({"线记录": [], "资源变化": [], "新线候选": []})
     if role == "chapter_check":
         return _json({"reached": True, "note": ""})
+    if role == "beats":  # 聊天里"提几个节拍"：回一个不挂线的场景，每次编号不同
+        return _json(
+            {
+                "beats": [
+                    {
+                        "谁": "主角",
+                        "地点": "前台",
+                        "目标": f"第{n}次探前台抽屉",
+                        "冲突": "红衣人盯着他",
+                        "结果": "抽屉里的名册少了一页",
+                    }
+                ]
+            }
+        )
+    if (
+        role == "beats_check"
+    ):  # 按输入里的 id 逐个回：相邻交替"所以／但是"，第 2 个节拍"选择没暴露缺口"，最后一个"对手没更难"
+        found = re.findall(r"id ([0-9a-z]{12})", user)
+        verdicts = [
+            {
+                "id": i,
+                "state_changed": True,
+                "exposes_gap": k != 1,
+                "opponent_harder": k != len(found) - 1,
+                "reasons": {},
+            }
+            for k, i in enumerate(found)
+        ]
+        for k, v in enumerate(verdicts):
+            if not v["exposes_gap"]:
+                v["reasons"]["exposes_gap"] = "这一场主角没有做选择"
+            if not v["opponent_harder"]:
+                v["reasons"]["opponent_harder"] = "对手和上一次差不多难"
+        return _json(
+            {
+                "links": [
+                    {"from_id": a, "to_id": b, "link": "所以" if k % 2 == 0 else "但是"}
+                    for k, (a, b) in enumerate(zip(found, found[1:]))
+                ],
+                "items": verdicts,
+            }
+        )
+    if (
+        role == "plan_outline_directions"
+    ):  # 节拍表为空的卡页会带"节拍建议"（没有节拍表的卷才有这一项，见 prompts/plan_outline_directions.md）
+        out = {"directions": [{"title": f"方向{i}", "desc": f"第{n}次提的方向{i}"} for i in (1, 2, 3)]}
+        if "这一卷还没有节拍表" in user:
+            out["节拍建议"] = [
+                {
+                    "谁": "新员工",
+                    "地点": "档案室",
+                    "线": "查清手册多出的三页",
+                    "种类": "进展",
+                    "目标": "翻档案找第十三条",
+                    "冲突": "管理层突然进门",
+                    "结果": "只拍下半页",
+                },
+                {
+                    "谁": "老周",
+                    "地点": "走廊",
+                    "目标": "提醒主角别回头",
+                    "冲突": "身后有脚步声",
+                    "结果": "两人一起跑掉",
+                },
+            ]
+        return _json(out)
     return f"假模型不认识这个角色：{role}"
 
 
@@ -201,6 +269,73 @@ def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> di
     }
 
 
+def seed_beats(svc: Service, nid: str, volume: str, main_line: str) -> list[str]:
+    """第 1 卷的节拍表：4 个节拍（挂线的、不挂线的、AI 提的待确认的、属于一张建议卡的），全部走存储函数直接写库。
+    前两个是已确认、没有卡、相邻的，页面上可以勾选合成建议卡；第 2 卷没有节拍，所以那里的空卡提方向时会带节拍建议。"""
+    root = svc.root
+    made = [
+        beats.add_beat(
+            root,
+            nid,
+            volume,
+            {
+                "who": "新员工",
+                "place": "公司大厅",
+                "goal": "领到入职手册",
+                "conflict": "前台的红衣人一直盯着他",
+                "outcome": "手册比别人的多三页；安心 → 不安",
+                "plant": "手册第十三条后面多出三页",
+                "line_id": main_line,
+                "kind": "进展",
+            },
+        ),
+        beats.add_beat(
+            root,
+            nid,
+            volume,
+            {
+                "who": "老周",
+                "place": "茶水间",
+                "goal": "探听手册的来历",
+                "conflict": "老周一直岔开话题",
+                "outcome": "知道别人的手册只有薄薄一本",
+            },
+        ),
+        beats.add_beat(
+            root,
+            nid,
+            volume,
+            {
+                "who": "新员工",
+                "place": "档案室",
+                "goal": "翻出二十年前的入职记录",
+                "conflict": "管理层提前巡视",
+                "outcome": "找到半页记录；好奇 → 被盯上",
+            },
+            state="pending",
+        ),
+        beats.add_beat(
+            root,
+            nid,
+            volume,
+            {
+                "who": "主角",
+                "place": "天台",
+                "goal": "把手册带出公司",
+                "conflict": "大门在午夜自己锁上",
+                "outcome": "手册自己翻到第三页",
+            },
+        ),
+    ]
+    with novels.session(root, nid) as s:
+        card = ids.new_id(s)
+    body = plan.idea_card_body("天台上的手册", "主角把手册带到天台，午夜大门锁上")
+    plan.add_card(root, nid, card, "", body, source="ai", pending=plan.PENDING_NEW, volume=volume)
+    with novels.session(root, nid) as s:
+        s.get(Beat, made[3]["id"]).card_id = card
+    return [b["id"] for b in made]
+
+
 def seed(svc: Service) -> dict:
     """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
     nid = svc.create_novel("")
@@ -220,7 +355,14 @@ def seed(svc: Service) -> dict:
         chapters.append(row["id"])
     plan.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条", volume=volume)
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
-    return {**made, **seed_lines(svc, nid, volume, card)}
+    made |= seed_lines(svc, nid, volume, card)
+    made["beat_ids"] = seed_beats(svc, nid, volume, made["lines"]["main"])
+    with novels.session(svc.root, nid) as s:
+        empty = ids.new_id(s)
+    plan.add_card(
+        svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"]
+    )  # 没有内容的卡：页面上提方向的按钮旁边有"会参考…"
+    return {**made, "empty_card": empty}
 
 
 def make_service(root: Path) -> Service:

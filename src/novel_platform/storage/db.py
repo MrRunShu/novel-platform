@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from novel_platform.storage.models import (
     AuthorMarks,
     Base,
+    Beat,
     Book,
     Doc,
     Faction,
@@ -243,6 +244,11 @@ def _add_lines_seeds(conn: Connection) -> None:
             conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN "{column}" {definition}')
 
 
+def _add_beats(conn: Connection) -> None:
+    """16 -> 17：节拍表。先建表：容忍"表是按当前模型建的"。"""
+    Base.metadata.create_all(conn, tables=[Beat.__table__])
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -260,6 +266,7 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_resource_amount,
     _add_opening_fields,
     _add_lines_seeds,
+    _add_beats,
 ]
 
 _engines: dict[str, Engine] = {}

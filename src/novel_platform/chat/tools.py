@@ -57,6 +57,9 @@ class ChatToolContext:
     directions: Optional[Callable[[], dict]] = (
         None  # 整卷页、卡页才有：让 AI 给这一卷的卷纲／这张卡提三个方向，返回 {directions}
     )
+    propose_beats: Callable[[str], dict] | None = (
+        None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
+    )
 
 
 def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
@@ -310,6 +313,21 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     @tool(response_format=_RESPONSE)
+    def propose_beats(answers: str = ""):
+        """让 AI 给当前这一卷提几个节拍（关键场景），存成待确认的，作者在整卷页的节拍表里逐个采纳或拒绝。
+        作者要提节拍、排关键场景时用：先用 ask_user 问一两个问题（例：你设计这一卷的核心冲突是什么），拿到回答后再调它。
+        answers：作者回答的原话，原样传入，不要改写；作者没回答就不传。"""
+        try:
+            done = ctx.propose_beats(answers)
+        except (InvalidInput, NotFound) as exc:
+            return failed("没提成", exc)
+        return (
+            f"已提出 {len(done['beats'])} 个待确认的节拍：整卷页的节拍表里出现了淡金虚线的节拍，作者点“采纳”才算数。"
+            "请告诉作者提了几个、让他去节拍表看；不要说已经加入了。",
+            [_event("proposed", beats=len(done["beats"]))],
+        )
+
+    @tool(response_format=_RESPONSE)
     def propose_lines(summary: str, new_lines: list[dict] | None = None, attach: list[dict] | None = None):
         """给当前这张故事卡提线：作者说"这一章要引入某条线""这张卡要推进某条线"时用。线库里没有的新线放 new_lines
         （每条 {"name": 线名, "role": 这条线最终要到哪里，一句话}）：它们存成待确认的新线，并挂到这张卡（伏笔），
@@ -444,4 +462,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         tools += [read_abilities, propose_abilities]
     if ctx.directions is not None:
         tools.append(propose_directions)
+    if ctx.propose_beats is not None:
+        tools.append(propose_beats)
     return [*tools, answer_pending_question] if ctx.question is not None else tools

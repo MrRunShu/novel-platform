@@ -248,7 +248,7 @@ def test_overview_idea_card_does_not_hide_an_approved_card(tmp_path, nid, vol):
 
 def test_event_outline_done_without_idea_cards_offers_a_new_card(tmp_path, nid, vol):
     assert next_step(tmp_path, nid, STEPS, CATS, event="outline_done") == {
-        "text": "卷纲有了，新增一张故事卡？",
+        "text": "卷纲有了，新增一张故事卡？也可以去节拍表挑几个建议节拍合成故事卡",
         "primary": {"label": "新增故事卡", "action": "goto", "target": card_page(nid, "new", vol)},
         "secondary": {"label": "先看看", "action": "dismiss"},
     }

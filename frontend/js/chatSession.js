@@ -12,20 +12,28 @@ import { streamPost } from "./stream.js";
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 flowSession.applyNotes）；
-// 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批点子卡，见 flowSession.placedRows）
+// 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
 export const changeRow = (verb, what, changeId, undoPath = "") => ({ kind: "change", verb, what, changeId, undoPath, state: "applied", busy: false, reason: "" });
 
-// 卷纲落笔后放出的一批点子卡："已新增 N 张故事卡"一行；撤销就是把这批卡都拒绝掉，走拒绝同一个接口。
+// 卷纲落笔后放出的一批建议节拍："已新增 N 个建议节拍"一行；撤销就是把这批节拍都拒绝掉，走拒绝待确认对象的同一个接口（/pending）。
 // 问答流程（flowSession）和"采纳卷纲建议"（suggestionSession）共用
-export function placedCardsRow(novelId, volume, cardIds) {
+export function placedBeatsRow(novelId, beatIds) {
   const R = LABELS.outlineRows;
-  const base = `/novels/${encodeURIComponent(novelId)}/volumes/${encodeURIComponent(volume)}/cards`;
-  const row = changeRow(R.added, R.cards(cardIds.length), "");
+  const row = changeRow(R.added, R.beats(beatIds.length), "");
   row.undoCall = async () => {
-    let failure = null; // 其中有已经采纳的卡会被拒绝接口挡下：别的照常撤销，最后把原因说出来
-    for (const id of cardIds) await api("POST", `${base}/${encodeURIComponent(id)}/reject`).catch((e) => (failure ??= e));
-    refreshSuggestions();
+    let failure = null; // 其中已经采纳的节拍会被拒绝接口挡下：别的照常撤销，最后把原因说出来
+    for (const id of beatIds) await api("POST", `/novels/${encodeURIComponent(novelId)}/pending/${encodeURIComponent(id)}/reject`).catch((e) => (failure ??= e));
     if (failure) throw failure;
+  };
+  return row;
+}
+
+// 几个节拍合成了一张建议卡："已改：第 N–M 个节拍合成建议卡「标题」，…"；撤销就是拒绝这张建议卡（节拍随之回到"还没合成卡"）
+export function composedCardRow(novelId, volume, cardId, text) {
+  const row = changeRow(LABELS.outlineRows.changed, text, "");
+  row.undoCall = async () => {
+    await api("POST", `/novels/${encodeURIComponent(novelId)}/volumes/${encodeURIComponent(volume)}/cards/${encodeURIComponent(cardId)}/reject`);
+    refreshSuggestions();
   };
   return row;
 }
@@ -54,6 +62,7 @@ const WORKING = {
   propose_abilities: "正在整理建议…",
   propose_lines: "正在整理线…",
   propose_directions: "正在想方向…",
+  propose_beats: "正在提节拍…",
   start_write_chapter: "正在准备写章…",
   start_worldbuild: "正在开始补完…",
   answer_pending_question: "正在记录你的回答…",

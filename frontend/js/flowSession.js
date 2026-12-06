@@ -2,7 +2,7 @@ import { ref } from "vue";
 import { api, errorText } from "./api.js";
 import { annotationsOf, draftsOf, isBodyNote, promoteDrafts, sendIdeaDraft, takeIdeaDraft } from "./annotations.js";
 import { CHAPTER_STATUS } from "./chapterInfo.js";
-import { changeRow, placedCardsRow } from "./chatSession.js";
+import { changeRow, placedBeatsRow } from "./chatSession.js";
 import { LABELS } from "./labels.js";
 import { watchPlanRetry } from "./planProgress.js";
 import { takePendingIdea } from "./pendingIdea.js";
@@ -93,11 +93,11 @@ export function useFlowSession(chat, where, handlers) {
     }
   }
 
-  // 卷纲落笔后的两行（画布）：已改卷纲、已新增 N 张故事卡（撤销就是把这批卡都拒绝掉，走拒绝同一个接口）
+  // 卷纲落笔后的两行（画布）：已改卷纲、已新增 N 个建议节拍（撤销就是把这批节拍都拒绝掉）
   const volumeOf = () => where().scope.slice("volume:".length);
   function placedRow(result) {
     const R = LABELS.outlineRows;
-    if (result.card_ids) return chat.add(placedCardsRow(where().novelId, volumeOf(), result.card_ids));
+    if (result.beat_ids) return chat.add(placedBeatsRow(where().novelId, result.beat_ids));
     if (result.ref?.startsWith("outline:")) {
       const { volumeName } = where();
       return chat.add(changeRow(R.changed, volumeName ? R.outline(volumeName) : "卷纲", result.change_id));

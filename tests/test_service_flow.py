@@ -7,7 +7,7 @@ import pytest
 from conftest import FakeChat, GUIDE, PLAN_GUIDE, all_marks, fake_id, plan_reply
 from test_flow_graph import CAST_GUIDE
 
-from novel_platform.storage import cardplan, changes, docs, novels, plan, refs, state, undo
+from novel_platform.storage import beats, cardplan, changes, docs, novels, pending, plan, refs, state, undo
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service, parse_scope
@@ -186,11 +186,12 @@ def test_outline_flow_done_without_key_cards_offers_a_new_card_and_places_none(t
     assert out["scope"] == vol_scope(tmp_path, nid) and out["task"] == "outline"
     done = svc.reply_flow(nid, vol_scope(tmp_path, nid), ANSWER_OUTLINE)
     assert [r["ref"] for r in done["results"]] == [f"outline:{vol}"]
-    assert done["next"]["text"] == "卷纲有了，新增一张故事卡？"
+    assert done["next"]["text"] == "卷纲有了，新增一张故事卡？也可以去节拍表挑几个建议节拍合成故事卡"
     assert done["next"]["primary"]["target"] == f"#/n/{nid}/card/{plan.first_volume(tmp_path, nid)}/new"
     assert done["next"]["secondary"] == {"label": "先看看", "action": "dismiss"}
     assert plan.read_outline(tmp_path, nid, volume=vol) == OUTLINE
-    assert plan.read_cards(tmp_path, nid, volume=vol) == []  # 没有"关键故事卡"一节：不放卡，也不报错
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []  # 没有"关键场景"一节：不放卡，也不放节拍，也不报错
+    assert beats.list_beats(tmp_path, nid, vol) == []
 
 
 OUTLINE_WITH_CARDS = """## 这一卷讲什么
@@ -207,14 +208,13 @@ OUTLINE_WITH_CARDS = """## 这一卷讲什么
 
 1. **起**：入山。
 
-## 关键故事卡（✦ AI 建议）
+## 关键场景（✦ AI 建议）
 
-AI 为这一卷放了 3 张点子，其余的卡由你随时加。
+AI 为这一卷放了 3 个场景，其余的由你随时加。
 
-- **初到山门**（开头）：引入主角和山门，不推进主线。
-- 《反杀掌门》（卷末尾）：收束，两条线交汇。
-- 山中试炼：卷中部的小高潮，主角第一次站出来。
-- 没有冒号的一行
+- **主角在山门前**：想拜入山门；守门弟子刁难；靠一手木工活被留下
+- 主角在后山：想练成第一式；师兄抢了他的灵草；他把灵草夺了回来
+1. 主角在大殿：想揭穿掌门；掌门当众反咬；两条线交汇
 """
 
 
@@ -225,28 +225,20 @@ def run_outline(tmp_path, text):
     return svc, nid, scope, fake, svc.reply_flow(nid, scope, ANSWER_OUTLINE)
 
 
-def test_outline_flow_places_the_key_cards_as_ideas_without_planning(tmp_path):
+def test_outline_flow_places_the_key_scenes_as_pending_beats_without_cards(tmp_path):
     _, nid, _, fake, done = run_outline(tmp_path, OUTLINE_WITH_CARDS)
     vol = plan.first_volume(tmp_path, nid)
-    assert len(fake.calls) == 2  # 追问判断 + 卷纲：没有为点子卡调规划
-    cards = plan.read_cards(tmp_path, nid, volume=vol)
-    assert [(c["title"], c["position"], c["pending"], c["source"]) for c in cards] == [
-        ("初到山门", "开头", "new", "ai"),
-        ("山中试炼", "卷中部", "new", "ai"),
-        ("反杀掌门", "卷末尾", "new", "ai"),
+    assert len(fake.calls) == 2  # 追问判断 + 卷纲：没有为场景调规划
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []  # 不再放点子卡
+    got = beats.list_beats(tmp_path, nid, vol)
+    assert [(b["goal"], b["state"], b["card"]) for b in got] == [
+        ("主角在山门前：想拜入山门；守门弟子刁难；靠一手木工活被留下", "pending", None),
+        ("主角在后山：想练成第一式；师兄抢了他的灵草；他把灵草夺了回来", "pending", None),
+        ("主角在大殿：想揭穿掌门；掌门当众反咬；两条线交汇", "pending", None),
     ]
-    assert cards[0]["body"] == "# 初到山门\n\n## 核心\n\n引入主角和山门，不推进主线。"
-    assert all(
-        plan.read_card_chapters(tmp_path, nid, c["id"], statuses=plan.CHAPTER_STATUSES, volume=vol) == [] for c in cards
-    )
-    assert done["results"][0].get("card_ids") is None
-    assert sorted(done["results"][1]["card_ids"]) == sorted(c["id"] for c in cards)  # 按卷纲里的顺序建，列表按位置排
-    assert done["next"]["text"] == "先写哪一张？从「初到山门」开始？"
-    assert done["next"]["primary"] == {
-        "label": "写「初到山门」",
-        "action": "adopt_card",
-        "target": f"#/n/{nid}/card/{vol}/{cards[0]['id']}",
-    }
+    assert done["results"][0].get("beat_ids") is None
+    assert done["results"][1]["beat_ids"] == [b["id"] for b in got]  # 按卷纲里的顺序
+    assert done["next"]["text"] == "卷纲有了，新增一张故事卡？也可以去节拍表挑几个建议节拍合成故事卡"
 
 
 def test_outline_with_ai_suggested_headings_keeps_its_preview(tmp_path):
@@ -255,23 +247,23 @@ def test_outline_with_ai_suggested_headings_keeps_its_preview(tmp_path):
     assert plan.core_preview(plan.read_outline(tmp_path, nid, volume=vol)) == "主角入山拜师，一路闯到卷末。"
 
 
-def test_outline_flow_does_not_place_cards_again_when_the_volume_has_cards(tmp_path):
+def test_outline_flow_does_not_place_beats_again_when_the_volume_has_beats(tmp_path):
     svc, nid, _ = make(tmp_path, [DONE, OUTLINE_WITH_CARDS])
     vol = plan.first_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, plan.new_card_id(tmp_path, nid), "", "# 我自己的卡", volume=vol)
+    beats.add_beat(tmp_path, nid, vol, {"goal": "我自己排的"})
     scope = vol_scope(tmp_path, nid)
     svc.start_flow(nid, scope, ["outline"])
     done = svc.reply_flow(nid, scope, ANSWER_OUTLINE)
-    assert [c["title"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == ["我自己的卡"]
-    assert all("card_ids" not in r for r in done["results"])
+    assert [b["goal"] for b in beats.list_beats(tmp_path, nid, vol)] == ["我自己排的"]
+    assert all("beat_ids" not in r for r in done["results"])
 
 
-def test_rejecting_the_placed_cards_one_by_one_hides_them_all(tmp_path):
-    svc, nid, _, _, done = run_outline(tmp_path, OUTLINE_WITH_CARDS)
+def test_rejecting_the_placed_beats_one_by_one_removes_them_all(tmp_path):
+    _, nid, _, _, done = run_outline(tmp_path, OUTLINE_WITH_CARDS)
     vol = plan.first_volume(tmp_path, nid)
-    for card_id in done["results"][1]["card_ids"]:
-        svc.reject(nid, vol, card_id)  # 聊天里"新增 N 张卡"的撤销：逐张走同一个拒绝
-    assert plan.read_cards(tmp_path, nid, volume=vol) == []
+    for beat_id in done["results"][1]["beat_ids"]:
+        pending.reject(tmp_path, nid, beat_id)  # 聊天里"新增 N 个建议节拍"的撤销：逐个走同一个拒绝
+    assert beats.list_beats(tmp_path, nid, vol) == []
 
 
 def test_card_flow_done_has_no_next_card(tmp_path):

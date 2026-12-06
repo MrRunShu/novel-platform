@@ -1,0 +1,269 @@
+"""storage/beats.py：节拍的增删改、顺序、校验、合成建议卡（相邻、未合成、已确认）、卡写完现算、拒绝的卡释放节拍、级联和置空。"""
+
+import pytest
+from conftest import fake_id
+from sqlalchemy import delete, select
+
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import beats, cardplan, db, ids, lines, novels, plan, seeds
+from novel_platform.storage.models import Beat, Seed, Volume
+
+
+@pytest.fixture
+def nid(tmp_path):
+    novel_id = novels.create(tmp_path, "甲")
+    plan.create_volume(tmp_path, novel_id)
+    return novel_id
+
+
+@pytest.fixture
+def vol(tmp_path, nid):
+    return plan.first_volume(tmp_path, nid)
+
+
+def _add(tmp_path, nid, vol, goal, **fields):
+    return beats.add_beat(tmp_path, nid, vol, {"goal": goal, **fields})
+
+
+def _five(tmp_path, nid, vol):
+    return [_add(tmp_path, nid, vol, f"目标{n}")["id"] for n in range(1, 6)]
+
+
+def _goals(tmp_path, nid, vol):
+    return [b["goal"] for b in beats.list_beats(tmp_path, nid, vol)]
+
+
+def _planted_seed(tmp_path, nid, what="猎枪"):
+    seed = seeds.add_seed(tmp_path, nid, what)
+    with db.session(tmp_path, nid) as s:
+        s.get(Seed, seed["id"]).planted = True
+    return seed
+
+
+# ---- 增删改、顺序 ----
+
+
+def test_add_edit_and_delete_keep_positions_continuous(tmp_path, nid, vol):
+    first, second, third = (_add(tmp_path, nid, vol, g) for g in ("甲", "乙", "丙"))
+    assert [b["position"] for b in (first, second, third)] == [1, 2, 3]
+    assert (first["state"], first["card"], first["line"], first["close_seed"], first["card_done"]) == (
+        "",
+        None,
+        None,
+        None,
+        False,
+    )
+    beats.edit_beat(tmp_path, nid, second["id"], {"goal": "乙改", "who": "罗兰"})
+    beats.delete_beat(tmp_path, nid, first["id"])
+    got = beats.list_beats(tmp_path, nid, vol)
+    assert [(b["position"], b["goal"], b["who"]) for b in got] == [(1, "乙改", "罗兰"), (2, "丙", "")]
+
+
+def test_unknown_or_missing_beats_are_refused(tmp_path, nid, vol):
+    with pytest.raises(NotFound):
+        beats.edit_beat(tmp_path, nid, fake_id("nope"), {"goal": "x"})
+    with pytest.raises(InvalidInput):
+        beats.delete_beat(tmp_path, nid, "../x")
+    with pytest.raises(NotFound):
+        beats.list_beats(tmp_path, nid, fake_id("novol"))
+    with pytest.raises(InvalidInput, match="没有这些字段"):
+        _add(tmp_path, nid, vol, "x", mood="哀")
+
+
+def test_move_beat_swaps_with_the_neighbour_and_stops_at_the_edges(tmp_path, nid, vol):
+    a, b, c = (_add(tmp_path, nid, vol, g)["id"] for g in "甲乙丙")
+    beats.move_beat(tmp_path, nid, c, -1)
+    assert _goals(tmp_path, nid, vol) == ["甲", "丙", "乙"]
+    beats.move_beat(tmp_path, nid, a, -1)  # 已经在最上面：不动、不报错
+    beats.move_beat(tmp_path, nid, b, 1)
+    assert _goals(tmp_path, nid, vol) == ["甲", "丙", "乙"]
+    with pytest.raises(InvalidInput):
+        beats.move_beat(tmp_path, nid, a, 2)
+
+
+def test_move_beat_only_moves_inside_its_group(tmp_path, nid, vol):
+    one, two, three, four, _ = _five(tmp_path, nid, vol)
+    beats.compose_card(tmp_path, nid, vol, [one, two])
+    beats.move_beat(tmp_path, nid, two, 1)  # 同一张卡里它已经在最后：不会跳到没有卡的节拍那一组
+    beats.move_beat(tmp_path, nid, three, -1)  # 没有卡的第一个：不会跳进卡里
+    assert _goals(tmp_path, nid, vol) == ["目标1", "目标2", "目标3", "目标4", "目标5"]
+    beats.move_beat(tmp_path, nid, four, -1)
+    assert _goals(tmp_path, nid, vol) == ["目标1", "目标2", "目标4", "目标3", "目标5"]
+
+
+# ---- 校验 ----
+
+
+def test_a_beat_with_a_line_needs_a_kind_and_one_without_must_have_none(tmp_path, nid, vol):
+    line = lines.create_line(tmp_path, nid, "盗笔记", "作用")
+    with pytest.raises(InvalidInput, match="种类"):
+        _add(tmp_path, nid, vol, "x", line_id=line["id"])
+    with pytest.raises(InvalidInput, match="种类"):
+        _add(tmp_path, nid, vol, "x", line_id=line["id"], kind="乱写")
+    with pytest.raises(InvalidInput, match="没有种类"):
+        _add(tmp_path, nid, vol, "x", kind="进展")
+    with pytest.raises(NotFound):
+        _add(tmp_path, nid, vol, "x", line_id=fake_id("noline"), kind="进展")
+    made = _add(tmp_path, nid, vol, "x", line_id=line["id"], kind="进展")
+    assert made["line"] == {"id": line["id"], "name": "盗笔记", "serial": line["serial"]} and made["kind"] == "进展"
+    beats.edit_beat(tmp_path, nid, made["id"], {"line_id": None})  # 改成不挂线：种类跟着清空
+    got = beats.list_beats(tmp_path, nid, vol)[0]
+    assert (got["line"], got["kind"]) == (None, "")
+
+
+def test_close_seed_must_be_planted_and_text_and_goal_are_checked(tmp_path, nid, vol):
+    planned = seeds.add_seed(tmp_path, nid, "还没埋")
+    with pytest.raises(InvalidInput, match="还没埋下"):
+        _add(tmp_path, nid, vol, "x", close_seed_id=planned["id"])
+    planted = _planted_seed(tmp_path, nid)
+    made = _add(tmp_path, nid, vol, "x", close_seed_id=planted["id"])
+    assert made["close_seed"] == {"id": planted["id"], "what": "猎枪"}
+    with pytest.raises(InvalidInput, match="场景目标不能空"):
+        _add(tmp_path, nid, vol, "  ")
+    with pytest.raises(InvalidInput, match="最长 200"):
+        _add(tmp_path, nid, vol, "x", plant="长" * 201)
+    _add(tmp_path, nid, vol, "长" * 200)
+
+
+def test_beat_ids_are_registered_so_ids_stay_unique_across_the_book(tmp_path, nid, vol):
+    made = _add(tmp_path, nid, vol, "x")
+    with db.session(tmp_path, nid) as s:
+        assert ids.is_free(s, made["id"]) is False
+
+
+# ---- 卡写完：现算 ----
+
+
+def _card_with_chapters(tmp_path, nid, vol, *, done: int, planned: int = 0) -> str:
+    card_id = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, card_id, "", "# 卡\n正文", volume=vol)
+    for n in range(done):
+        plan.add_card_chapter(tmp_path, nid, card_id, f"章{n}", "正文", volume=vol)
+    for _ in range(planned):
+        plan.add_planned_chapter(tmp_path, nid, card_id, volume=vol)
+    return card_id
+
+
+def _give_card(tmp_path, nid, beat_id, card_id):
+    with db.session(tmp_path, nid) as s:
+        s.get(Beat, beat_id).card_id = card_id
+
+
+def test_card_done_is_true_only_when_every_chapter_of_the_card_is_done(tmp_path, nid, vol):
+    first, second, third = (_add(tmp_path, nid, vol, g)["id"] for g in "甲乙丙")
+    no_chapters = _card_with_chapters(tmp_path, nid, vol, done=0)
+    half = _card_with_chapters(tmp_path, nid, vol, done=1, planned=1)
+    full = _card_with_chapters(tmp_path, nid, vol, done=2)
+    for beat_id, card_id in ((first, no_chapters), (second, half), (third, full)):
+        _give_card(tmp_path, nid, beat_id, card_id)
+    got = {b["goal"]: b["card_done"] for b in beats.list_beats(tmp_path, nid, vol)}
+    assert got == {"甲": False, "乙": False, "丙": True}  # 没有章不算写完；有一章没写完不算
+
+
+def test_is_card_done_never_counts_a_pending_beat():
+    done = beats.is_card_done(Beat(state=""), ["done", "done"])
+    assert done is True and beats.is_card_done(Beat(state="pending"), ["done"]) is False
+    assert beats.is_card_done(Beat(state=""), []) is False
+
+
+# ---- 合成建议卡 ----
+
+
+def test_compose_makes_a_suggested_card_and_points_the_beats_at_it(tmp_path, nid, vol):
+    one, two, three, *_ = _five(tmp_path, nid, vol)
+    card_id = beats.compose_card(tmp_path, nid, vol, [two, three])
+    card = plan.read_card(tmp_path, nid, card_id, volume=vol)
+    assert card["pending"] == plan.PENDING_NEW and card["source"] == "ai" and card["title"] == "目标2"
+    assert "目标2" in card["body"] and "目标3" in card["body"]
+    got = {b["id"]: b["card"] for b in beats.list_beats(tmp_path, nid, vol)}
+    assert got[one] is None and got[two]["id"] == got[three]["id"] == card_id
+    assert got[two]["pending"] == plan.PENDING_NEW and got[two]["title"] == "目标2"
+
+
+def test_compose_requires_two_unassigned_confirmed_beats(tmp_path, nid, vol):
+    a, b, c, d, _ = _five(tmp_path, nid, vol)
+    with pytest.raises(InvalidInput, match="至少选两个"):
+        beats.compose_card(tmp_path, nid, vol, [a])
+    with pytest.raises(InvalidInput, match="至少选两个"):
+        beats.compose_card(tmp_path, nid, vol, [a, a])
+    with pytest.raises(InvalidInput, match="不在这一卷"):
+        beats.compose_card(tmp_path, nid, vol, [a, fake_id("nobeat")])
+    beats.compose_card(tmp_path, nid, vol, [a, b])
+    with pytest.raises(InvalidInput, match="已经合成过卡"):
+        beats.compose_card(tmp_path, nid, vol, [b, c])
+    with db.session(tmp_path, nid) as s:
+        s.get(Beat, d).state = "pending"
+    with pytest.raises(InvalidInput, match="先采纳"):
+        beats.compose_card(tmp_path, nid, vol, [c, d])
+    other = plan.create_volume(tmp_path, nid)
+    stranger = _add(tmp_path, nid, other, "别卷")["id"]
+    with pytest.raises(InvalidInput, match="不在这一卷"):
+        beats.compose_card(tmp_path, nid, vol, [c, stranger])
+
+
+def test_compose_rejects_beats_that_are_not_adjacent(tmp_path, nid, vol):
+    a, b, c, *_ = _five(tmp_path, nid, vol)
+    with pytest.raises(InvalidInput, match="只能合并相邻的节拍"):
+        beats.compose_card(tmp_path, nid, vol, [a, c])
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []  # 校验在建卡之前
+    beats.compose_card(tmp_path, nid, vol, [c, b])  # 传入的顺序不要紧
+
+
+def test_compose_fails_cleanly_when_a_beat_is_deleted_midway(tmp_path, nid, vol, monkeypatch):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    real_add_card = plan.add_card
+
+    def add_card_then_lose_a_beat(*args, **kwargs):
+        card = real_add_card(*args, **kwargs)
+        beats.delete_beat(tmp_path, nid, b)  # 建卡之后、写 card_id 之前，另一个页面删了节拍
+        return card
+
+    monkeypatch.setattr(plan, "add_card", add_card_then_lose_a_beat)
+    with pytest.raises(InvalidInput, match="已经被删"):
+        beats.compose_card(tmp_path, nid, vol, [a, b])
+    assert beats.list_beats(tmp_path, nid, vol)[0]["card"] is None  # 没有节拍被记上卡
+    assert [c for c in plan.read_cards(tmp_path, nid, volume=vol) if c["pending"] == plan.PENDING_NEW] == []
+
+
+def test_rejected_card_releases_its_beats(tmp_path, nid, vol):
+    a, b, c, *_ = _five(tmp_path, nid, vol)
+    card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
+    cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
+    assert [x["card"] for x in beats.list_beats(tmp_path, nid, vol)[:2]] == [None, None]
+    assert beats.compose_card(tmp_path, nid, vol, [b, c])  # 释放了的节拍可以重新合成
+
+
+def test_restoring_a_rejected_card_takes_its_beats_back(tmp_path, nid, vol):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
+    cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
+    cardplan.restore_rejected(tmp_path, nid, card_id, volume=vol)
+    assert [x["card"]["id"] for x in beats.list_beats(tmp_path, nid, vol)[:2]] == [card_id, card_id]
+
+
+# ---- 删除的级联和置空 ----
+
+
+def test_deleting_a_volume_deletes_its_beats(tmp_path, nid, vol):
+    _five(tmp_path, nid, vol)
+    keep = plan.create_volume(tmp_path, nid)
+    _add(tmp_path, nid, keep, "别卷的")
+    with db.session(tmp_path, nid) as s:
+        s.execute(delete(Volume).where(Volume.id == vol))
+    with db.session(tmp_path, nid) as s:
+        assert [b.goal for b in s.scalars(select(Beat))] == ["别卷的"]
+
+
+def test_deleting_a_line_or_a_card_only_clears_the_beats_reference(tmp_path, nid, vol):
+    line = lines.create_line(tmp_path, nid, "线", "作用")
+    seed = _planted_seed(tmp_path, nid)
+    a, b = (
+        _add(tmp_path, nid, vol, g, line_id=line["id"], kind="伏笔", close_seed_id=seed["id"])["id"] for g in "甲乙"
+    )
+    card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
+    lines.delete_line(tmp_path, nid, line["id"])
+    seeds.delete_seed(tmp_path, nid, seed["id"])
+    plan.delete_card(tmp_path, nid, card_id, volume=vol)
+    got = beats.list_beats(tmp_path, nid, vol)
+    assert [(x["line"], x["kind"], x["close_seed"], x["card"]) for x in got] == [(None, "", None, None)] * 2
+    beats.edit_beat(tmp_path, nid, a, {"goal": "删线后还能改"})  # 残留的种类不挡着改

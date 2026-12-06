@@ -369,7 +369,7 @@ def propose_outline(novel_id: str, volume: str, body: PickIn, svc: Svc):
 
 @router.post(_OUTLINE_PLAN + "/accept")
 def accept_outline(novel_id: str, volume: str, svc: Svc):
-    """采纳卷纲草稿：落卷纲、放点子卡，返回 {change_id, card_ids}；已经没有草稿 400。"""
+    """采纳卷纲草稿：落卷纲、放建议节拍，返回 {change_id, beat_ids}；已经没有草稿 400。"""
     return svc.accept_outline(novel_id, volume)
 
 
@@ -545,7 +545,7 @@ def get_plan_status(novel_id: str, card_id: str, svc: Svc):
 
 @router.post(_CARDS + "/{card_id}/directions", dependencies=Writable)
 def propose_card_directions(novel_id: str, volume: str, card_id: str, svc: Svc):
-    """让 AI 给这张还没有章的卡提三个方向，返回 {directions}；已经有章 400。"""
+    """让 AI 给这张还没有章的卡提三个方向，返回 {directions, beats}（beats 是节拍表为空时顺带建议的节拍，不落库）；已经有章 400。"""
     return svc.plan_card_directions(novel_id, volume, card_id)
 
 

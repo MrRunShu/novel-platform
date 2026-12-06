@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import BeatBoard from "../components/beats/BeatBoard.js";
 import CardBoard from "../components/CardBoard.js";
 import ChatPanel from "../components/ChatPanel.js";
 import Console from "../components/Console.js";
@@ -12,6 +13,7 @@ import PageFrame from "../components/PageFrame.js";
 import VolumeToc from "../components/VolumeToc.js";
 import { api, errorText } from "../api.js";
 import { volumeLabel, volumeTitle } from "../format.js";
+import { BEATS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { refreshSuggestions } from "../stores/chat.js";
@@ -19,7 +21,7 @@ import { novels, UNTITLED } from "../stores/novel.js";
 
 // 整卷页：一个卷纲块加一大框故事卡。这一卷还没有卷纲时只有聊天，并自动开始"写卷纲"的流程。
 export default {
-  components: { CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, OutlineBlock, PageFrame, VolumeToc },
+  components: { BeatBoard, CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, OutlineBlock, PageFrame, VolumeToc },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -29,6 +31,8 @@ export default {
     const error = ref("");
     const outlineOpen = ref(false);
     const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 加一条线"和目录最下面的"线库"都开它
+    const beatsOpen = ref(false); // 中间内容区换成节拍表（左边目录不动）
+    const beatsTick = ref(0); // 加一，节拍表就重取（聊天里提了节拍、撤销了某一行）
     const adding = ref(false);
 
     const id = computed(() => route.params.id);
@@ -55,7 +59,7 @@ export default {
       [id, vol],
       () => {
         volumes.value = outline.value = cards.value = null;
-        outlineOpen.value = libOpen.value = false;
+        outlineOpen.value = libOpen.value = beatsOpen.value = false;
         load();
       },
       { immediate: true },
@@ -82,8 +86,17 @@ export default {
     const crumbs = computed(() => {
       if (!loaded.value) return null;
       const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
-      return [book, { text: shownName.value }];
+      return [book, { text: beatsOpen.value ? `${shownName.value} / ${BEATS.name}` : shownName.value }];
     });
+    const openBeats = () => {
+      outlineOpen.value = false;
+      beatsOpen.value = !beatsOpen.value;
+    };
+    // 聊天里的改动（提了节拍、撤销了合成的卡、采纳了卡）：页面和节拍表一起重取
+    const chatChanged = () => {
+      beatsTick.value++;
+      return load();
+    };
 
     // ---- 写 ----
     async function saveOutline(text) {
@@ -121,7 +134,7 @@ export default {
 
     return {
       UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, steps, offer, chatModifier, crumbs, label, shownName,
-      volume, outlineOpen, libOpen, adding, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
+      volume, outlineOpen, libOpen, beatsOpen, beatsTick, adding, openBeats, chatChanged, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
     };
   },
@@ -131,15 +144,17 @@ export default {
 
       <PageFrame kind="volume" :loading="loading">
         <template #toc>
-          <VolumeToc v-if="volumes" :novel-id="id" :volumes="volumes" :current="vol" :back="back" :adding="adding" v-model:lib="libOpen" :line-ids="outline?.line_ids ?? []" @add="addVolume" @lines-saved="load" />
+          <VolumeToc v-if="volumes" :novel-id="id" :volumes="volumes" :current="vol" :back="back" :adding="adding" v-model:lib="libOpen" :beats="beatsOpen" :line-ids="outline?.line_ids ?? []" @add="addVolume" @lines-saved="load" @open-beats="openBeats" />
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :offer="offer" :suggest-volume="vol" :volume-name="shownName" @changed="load" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :offer="offer" :suggest-volume="vol" :volume-name="shownName" @changed="chatChanged" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!loaded" class="page__hint">加载中…</p>
+
+        <BeatBoard v-else-if="beatsOpen" :novel-id="id" :volume="vol" :tick="beatsTick" @close="beatsOpen = false" @cards-changed="load" />
 
         <template v-else>
           <div v-if="!outlineOpen" class="doc-head"><div class="doc-head__text">

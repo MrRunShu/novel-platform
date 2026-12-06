@@ -5,8 +5,14 @@ import json
 import fake_app
 from fastapi.testclient import TestClient
 
-from novel_platform.llm.parsing import parse_pitches
-from novel_platform.storage import cardplan, docs, lines, novels, seeds, stages
+from novel_platform.llm.parsing import (
+    parse_beats,
+    parse_beats_check,
+    parse_direction_beats,
+    parse_directions,
+    parse_pitches,
+)
+from novel_platform.storage import beats, cardplan, docs, lines, novels, plan, seeds, stages
 from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
 
 
@@ -103,3 +109,52 @@ def test_seed_stage_table_has_an_earlier_column_and_clash_and_merge_relations(tm
         for rel in rec["related"]
     }
     assert {("clash", "out"), ("clash", "in"), ("merge", "out"), ("merge", "in")} <= relations
+
+
+# ---- 节拍表的预置数据（第 7 轮 ③，给整卷页节拍表、卡页方向的真实页面验收用）----
+
+
+def test_seed_has_four_beats_one_on_a_line_one_free_one_pending_and_one_in_a_suggested_card(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    got = beats.list_beats(tmp_path, made["novel_id"], made["volume"])
+    assert [b["id"] for b in got] == made["beat_ids"]
+    assert [bool(b["line"]) for b in got] == [True, False, False, False]
+    assert [b["state"] for b in got] == ["", "", "pending", ""]
+    assert [b["card"] and b["card"]["pending"] for b in got] == [None, None, None, plan.PENDING_NEW]
+    assert got[0]["line"]["id"] == made["lines"]["main"] and got[0]["kind"] == "进展"
+
+
+def test_seed_has_an_empty_card_in_the_volume_without_beats(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    assert beats.list_beats(tmp_path, made["novel_id"], made["volume2"]) == []
+    card = plan.read_card(tmp_path, made["novel_id"], made["empty_card"], volume=made["volume2"])
+    assert plan.card_title(card["body"]) == "空卡"
+
+
+def test_beats_check_reply_is_valid_for_the_ids_in_the_prompt(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    from novel_platform.llm.context import beats_check_input
+
+    text = beats_check_input(beats.list_beats(tmp_path, made["novel_id"], made["volume"]))
+    result = parse_beats_check(fake_app.reply_for("beats_check", text), set(made["beat_ids"]))
+    assert len(result["items"]) == 4 and [x["link"] for x in result["links"]] == ["所以", "但是", "所以"]
+    assert not result["items"][1]["exposes_gap"] and result["items"][1]["reasons"]["exposes_gap"]
+
+
+def test_beats_reply_parses_and_directions_reply_only_suggests_beats_for_a_volume_without_a_table():
+    got = parse_beats(fake_app.reply_for("beats", ""), {}, {})
+    assert len(got) == 1 and got[0]["line_id"] is None
+    plain = fake_app.reply_for("plan_outline_directions", "输入")
+    assert len(parse_directions(plain)) == 3 and parse_direction_beats(plain, {}) == []
+    with_table = fake_app.reply_for("plan_outline_directions", "这一卷还没有节拍表")
+    assert len(parse_direction_beats(with_table, {"查清手册多出的三页": "x" * 12})) == 2
+
+
+def test_role_of_recognises_the_beat_prompts():
+    from novel_platform.llm.client import load_prompt
+
+    assert [fake_app.role_of(load_prompt(n)) for n in ("beats", "beats_check", "plan_outline_directions")] == [
+        "beats",
+        "beats_check",
+        "plan_outline_directions",
+    ]

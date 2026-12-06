@@ -5,7 +5,7 @@ from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import db, lines, novels, plan, refs, seeds
+from novel_platform.storage import beats, db, lines, novels, plan, refs, seeds
 from novel_platform.storage.models import (
     Book,
     Card,
@@ -499,6 +499,16 @@ def test_merge_lines_moves_seeds_and_inherits_main(tmp_path, nid, world):
     lines.edit_line(tmp_path, nid, d["id"], planned_clash="撞乙")
     lines.merge_lines(tmp_path, nid, d["id"], c["id"])
     assert _row(tmp_path, nid, c)["planned_clash"] == "撞乙"  # 目标线空着的取被并线的
+
+
+def test_merge_lines_moves_beats(tmp_path, nid, world):
+    a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
+    vol = plan.first_volume(tmp_path, nid)
+    beats.add_beat(tmp_path, nid, vol, {"goal": "进村", "line_id": a["id"], "kind": "进展"})
+    beats.add_beat(tmp_path, nid, vol, {"goal": "不挂线"})
+    lines.merge_lines(tmp_path, nid, a["id"], b["id"])
+    got = beats.list_beats(tmp_path, nid, vol)
+    assert [(x["line"] and x["line"]["id"], x["kind"]) for x in got] == [(b["id"], "进展"), (None, "")]
 
 
 def test_merge_lines_keeps_the_seed_a_closure_points_at(tmp_path, nid, world):

@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue";
 import { api } from "./api.js";
-import { changeRow, placedCardsRow, proposedRow } from "./chatSession.js";
+import { changeRow, placedBeatsRow, proposedRow } from "./chatSession.js";
 import { DIRECTIONS, LABELS } from "./labels.js";
 import { latestOnly } from "./latest.js";
 import { addNote, chat, postToChat, refreshSuggestions, removeNote } from "./stores/chat.js";
@@ -56,13 +56,13 @@ const KINDS = {
     },
   },
   outline: {
-    // 采纳：卷纲落进去，聊天里放"已改：卷纲"（可撤销）和"已新增 N 张故事卡"两行
+    // 采纳：卷纲落进去，聊天里放"已改：卷纲"（可撤销）和"已新增 N 个建议节拍"两行
     async accept(env) {
       const { novelId, volume } = env.where();
       const done = await api("POST", `${env.volPath()}/outline/accept`);
       const scope = `volume:${volume}`;
       postToChat(novelId, scope, changeRow(LABELS.outlineRows.changed, DIRECTIONS.outlineWhat, done.change_id));
-      if (done.card_ids.length) postToChat(novelId, scope, placedCardsRow(novelId, volume, done.card_ids));
+      if (done.beat_ids.length) postToChat(novelId, scope, placedBeatsRow(novelId, done.beat_ids));
       env.handlers.changed();
       refreshSuggestions();
     },
@@ -124,8 +124,9 @@ export function suggestionActions(where, handlers, position = () => 0) {
   // 页面上"让 AI 提几个方向"的按钮：卡页提这张卡的，其它提这一卷的卷纲；方向出来后聊天里和页面上的方向块一起重取
   async function ask() {
     const { scope } = where();
-    await api("POST", scope.startsWith("card:") ? `${cardPath(scope.slice(5))}/directions` : `${volPath()}/outline/directions`);
+    const res = await api("POST", scope.startsWith("card:") ? `${cardPath(scope.slice(5))}/directions` : `${volPath()}/outline/directions`);
     refreshSuggestions();
+    return res; // 卡页：{directions, beats}，beats 是顺带建议的节拍（没落库）
   }
 
   return { accept: call("accept"), reject: call("reject"), undo: call("undo"), pick: call("pick"), clear: call("clear"), ask };

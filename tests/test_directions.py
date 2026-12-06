@@ -16,7 +16,8 @@ from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm.parsing import parse_directions, parse_outline_proposal
 from novel_platform.service import Service
-from novel_platform.storage import changes, db, outline_plan, plan, undo
+from novel_platform.storage import beats, changes, db, lines, outline_plan, plan, seeds, undo
+from novel_platform.storage.models import Seed
 
 DIRECTIONS = [
     {"title": "入山拜师", "desc": "主角被山门收留，在试炼里立足。卷末他拿到第一把钥匙。"},
@@ -26,10 +27,10 @@ DIRECTIONS = [
 OUTLINE = (
     "## 这一卷讲什么\n主角入山拜师，在试炼里立足。后面还有别的事。\n\n"
     "## 想要、阻碍、卷末状态\n- 他想要：活下来\n\n"
-    "## 关键故事卡（✦ AI 建议）\n"
-    "- 初到山门（开头）：引入主角和山门\n"
-    "- 山中试炼（卷中部）：立足\n"
-    "- 反杀掌门（卷末尾）：卷末高潮\n"
+    "## 关键场景（✦ AI 建议）\n"
+    "- 主角在山门前：想拜入山门；守门弟子刁难；被留下\n"
+    "- 主角在后山：想练成第一式；师兄抢灵草；夺了回来\n"
+    "- 主角在大殿：想揭穿掌门；掌门反咬；两条线交汇\n"
 )
 
 
@@ -161,7 +162,7 @@ def test_picking_writes_a_proposal_without_touching_the_outline(tmp_path):
     [item] = feed(tmp_path, nid, vol)
     assert item["kind"] == "outline" and item["key"] == vol and item["direction"] == DIRECTIONS[1]
     assert item["one_line"] == "主角入山拜师，在试炼里立足。"  # 第一节的首句
-    assert item["points"] == ["这一卷讲什么", "想要、阻碍、卷末状态", "关键故事卡"]
+    assert item["points"] == ["这一卷讲什么", "想要、阻碍、卷末状态", "关键场景"]
 
 
 def test_outline_reply_that_fails_validation_is_asked_again(tmp_path):
@@ -215,17 +216,18 @@ def proposed(tmp_path, responses=(OUTLINE,)):
     return svc, nid, vol, fake
 
 
-def test_accept_writes_the_outline_places_the_idea_cards_and_can_be_undone(tmp_path):
+def test_accept_writes_the_outline_places_pending_beats_and_can_be_undone(tmp_path):
     svc, nid, vol, _ = proposed(tmp_path)
     done = svc.accept_outline(nid, vol)
     assert plan.read_outline(tmp_path, nid, volume=vol) == OUTLINE.strip()
-    cards = plan.read_cards(tmp_path, nid, volume=vol)
-    assert [(c["title"], c["pending"]) for c in cards] == [
-        ("初到山门", "new"),
-        ("山中试炼", "new"),
-        ("反杀掌门", "new"),
+    assert plan.read_cards(tmp_path, nid, volume=vol) == []  # 不再放点子卡
+    placed = beats.list_beats(tmp_path, nid, vol)
+    assert [(b["goal"], b["state"]) for b in placed] == [
+        ("主角在山门前：想拜入山门；守门弟子刁难；被留下", "pending"),
+        ("主角在后山：想练成第一式；师兄抢灵草；夺了回来", "pending"),
+        ("主角在大殿：想揭穿掌门；掌门反咬；两条线交汇", "pending"),
     ]
-    assert sorted(done["card_ids"]) == sorted(c["id"] for c in cards)
+    assert done["beat_ids"] == [b["id"] for b in placed]
     assert state(tmp_path, nid, vol)["proposal"] is None and feed(tmp_path, nid, vol, "outline") == []
     changes.undo_change(tmp_path, nid, done["change_id"], svc.categories)
     assert plan.read_outline(tmp_path, nid, volume=vol) == ""
@@ -236,16 +238,16 @@ def test_accept_twice_writes_once(tmp_path):
     svc.accept_outline(nid, vol)
     with pytest.raises(InvalidInput, match="没有等你确认的卷纲建议"):
         svc.accept_outline(nid, vol)
-    assert len(plan.read_cards(tmp_path, nid, volume=vol)) == 3
+    assert len(beats.list_beats(tmp_path, nid, vol)) == 3
 
 
-def test_accept_over_an_existing_outline_replaces_it_and_skips_cards_when_the_volume_has_some(tmp_path):
+def test_accept_over_an_existing_outline_replaces_it_and_skips_beats_when_the_volume_has_some(tmp_path):
     svc, nid, vol, _ = proposed(tmp_path)
     changes.apply_write(tmp_path, nid, f"outline:{vol}", "## 这一卷讲什么\n旧卷纲", "user", svc.categories)
-    add_card(tmp_path, nid, vol, "# 已有的卡")
+    beats.add_beat(tmp_path, nid, vol, {"goal": "已有的节拍"})
     done = svc.accept_outline(nid, vol)
     assert plan.read_outline(tmp_path, nid, volume=vol) == OUTLINE.strip()
-    assert done["card_ids"] == [] and len(plan.read_cards(tmp_path, nid, volume=vol)) == 1
+    assert done["beat_ids"] == [] and [b["goal"] for b in beats.list_beats(tmp_path, nid, vol)] == ["已有的节拍"]
     changes.undo_change(tmp_path, nid, done["change_id"], svc.categories)
     assert plan.read_outline(tmp_path, nid, volume=vol) == "## 这一卷讲什么\n旧卷纲"
 
@@ -406,7 +408,7 @@ def card_book(tmp_path, responses):
 def test_card_directions_then_pick_gives_a_replan_suggestion_and_leaves_the_idea_alone(tmp_path):
     svc, nid, vol, cid, fake = card_book(tmp_path, [directions_reply(), plan_reply(3)])
     plan.set_card_idea(tmp_path, nid, cid, "作者原话：想写一场雨夜", volume=vol)
-    assert svc.plan_card_directions(nid, vol, cid) == {"directions": DIRECTIONS}
+    assert svc.plan_card_directions(nid, vol, cid) == {"directions": DIRECTIONS, "beats": []}
     [item] = feed(tmp_path, nid, vol)
     assert item == {"kind": "directions", "key": cid, "target": "card", "card_id": cid, "options": DIRECTIONS}
     done = svc.plan_card_with_direction(nid, vol, cid, 2)
@@ -419,6 +421,100 @@ def test_card_directions_then_pick_gives_a_replan_suggestion_and_leaves_the_idea
     assert plan.read_card(tmp_path, nid, cid, volume=vol)["pending"] == "replan"
     assert [i["kind"] for i in feed(tmp_path, nid, vol)] == ["card"]  # 方向没了，建议卡出现
     assert outline_plan.read(tmp_path, nid, outline_plan.CARD, cid, volume=vol) is None
+
+
+def beat_suggestions_reply(items, directions=DIRECTIONS) -> str:
+    return json.dumps({"directions": directions, "节拍建议": items}, ensure_ascii=False)
+
+
+def planted_seed(tmp_path, nid, what="猎枪"):
+    seed = seeds.add_seed(tmp_path, nid, what)
+    with db.session(tmp_path, nid) as s:
+        s.get(Seed, seed["id"]).planted = True
+
+
+def test_card_directions_input_has_the_outline_the_beat_table_and_the_open_seeds_beat_sections(tmp_path):
+    svc, nid, vol, cid, fake = card_book(tmp_path, [directions_reply()])
+    changes.apply_write(tmp_path, nid, f"outline:{vol}", "## 这一卷讲什么\n主角入山。", "user", svc.categories)
+    beats.add_beat(tmp_path, nid, vol, {"goal": "拜入山门", "who": "主角"})
+    planted_seed(tmp_path, nid)
+    svc.plan_card_directions(nid, vol, cid)
+    [(_, user)] = fake.calls
+    assert "【卷纲】\n## 这一卷讲什么\n主角入山。" in user
+    assert "【这一卷的节拍表】" in user and "第 1 个：谁：主角；目标：拜入山门" in user
+    assert "【没收的伏笔】" in user and "S1：猎枪" in user
+    assert user.count("主角入山。") == 1  # 卷纲只出现在【卷纲】里，不再另有"所在卷的卷纲"一段
+
+
+def test_card_directions_input_only_lists_beats_without_a_card_and_says_when_the_table_is_empty(tmp_path):
+    svc, nid, vol, cid, fake = card_book(tmp_path, [directions_reply(), directions_reply()])
+    svc.plan_card_directions(nid, vol, cid)
+    assert "【这一卷的节拍表】（还没合成卡的节拍，按顺序）\n这一卷还没有节拍表" in fake.calls[0][1]
+    a, b, _ = (beats.add_beat(tmp_path, nid, vol, {"goal": g})["id"] for g in ("甲", "乙", "丙"))
+    beats.compose_card(tmp_path, nid, vol, [a, b])
+    svc.plan_card_directions(nid, vol, cid)
+    user = fake.calls[1][1]
+    assert "目标：丙" in user and "目标：甲" not in user and "这一卷还没有节拍表" not in user
+    assert len(fake.calls) == 2 and beats.list_beats(tmp_path, nid, vol)[2]["state"] == ""  # 没有自动去提节拍
+
+
+def test_volume_directions_do_not_get_the_card_only_sections(tmp_path):
+    svc, nid, vol, fake = book(tmp_path, [directions_reply()])
+    svc.plan_volume_directions(nid, vol)
+    assert "【这一卷的节拍表】" not in fake.calls[0][1] and "【没收的伏笔】" not in fake.calls[0][1]
+
+
+def test_beat_suggestions_come_back_when_the_table_is_empty_and_are_not_saved(tmp_path):
+    svc, nid, vol, cid, fake = card_book(tmp_path, [])
+    line = lines.create_line(tmp_path, nid, "盗笔记", "作用")
+    items = [
+        {
+            "谁": "主角",
+            "地点": "山门前",
+            "线": "盗笔记",
+            "种类": "伏笔",
+            "目标": "拜入山门",
+            "冲突": "被刁难",
+            "结果": "被留下",
+        },
+        {"目标": "后山夺草", "线": "不存在的线", "种类": "进展"},  # 线名对不上：只丢掉挂线，不重问
+        {"谁": "没写目标"},  # 不合格的建议：丢掉，方向不重问
+    ]
+    fake.refill(beat_suggestions_reply(items))
+    got = svc.plan_card_directions(nid, vol, cid)
+    assert got["directions"] == DIRECTIONS and len(fake.calls) == 1
+    assert [(b["goal"], b["line_id"], b["kind"]) for b in got["beats"]] == [
+        ("拜入山门", line["id"], "伏笔"),
+        ("后山夺草", None, ""),
+    ]
+    assert got["beats"][0]["who"] == "主角" and got["beats"][0]["outcome"] == "被留下"
+    assert beats.list_beats(tmp_path, nid, vol) == []  # 只在响应里，不写库
+    assert "节拍建议" in fake.calls[0][0]  # 提示词告诉模型这时可以给
+
+
+def test_beat_suggestions_are_capped_at_four_and_ignored_when_the_table_is_not_empty(tmp_path):
+    svc, nid, vol, cid, fake = card_book(tmp_path, [])
+    many = [{"目标": f"场景{n}"} for n in range(6)]
+    fake.refill(beat_suggestions_reply(many), beat_suggestions_reply(many))
+    assert [b["goal"] for b in svc.plan_card_directions(nid, vol, cid)["beats"]] == ["场景0", "场景1", "场景2", "场景3"]
+    beats.add_beat(tmp_path, nid, vol, {"goal": "已有"})
+    assert svc.plan_card_directions(nid, vol, cid)["beats"] == []  # 节拍表不空，模型多给的也不要
+
+
+def test_beat_suggestions_route_returns_them_and_adding_one_goes_through_the_beats_route(tmp_path):
+    svc, nid, vol, cid, fake = card_book(tmp_path, [beat_suggestions_reply([{"目标": "拜入山门", "谁": "主角"}])])
+    client = TestClient(create_app(svc))
+    got = client.post(f"/api/novels/{nid}/volumes/{vol}/cards/{cid}/directions").json()
+    [suggested] = got["beats"]
+    assert beats.list_beats(tmp_path, nid, vol) == []
+    fields = {
+        "goal": suggested["goal"],
+        "who": suggested["who"],
+        "place": suggested["place"],
+        "kind": suggested["kind"],
+    }
+    added = client.post(f"/api/novels/{nid}/volumes/{vol}/beats", json=fields).json()  # 前端「加进节拍表」调的接口
+    assert added["state"] == "" and [b["goal"] for b in beats.list_beats(tmp_path, nid, vol)] == ["拜入山门"]
 
 
 def test_the_direction_is_a_separate_input_not_part_of_the_plain_plan(tmp_path):

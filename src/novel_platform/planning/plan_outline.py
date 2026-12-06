@@ -9,11 +9,11 @@ from langchain_core.language_models import BaseChatModel
 
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import parse_directions, parse_outline_proposal
-from novel_platform.planning.outline_cards import place_idea_cards
+from novel_platform.llm.parsing import parse_direction_beats, parse_directions, parse_outline_proposal
+from novel_platform.planning.outline_beats import place_idea_beats
 from novel_platform.planning.plan_card import earlier_context, line_library, roster
 from novel_platform.skills.pick import with_skills
-from novel_platform.storage import changes, docs, novels, outline_plan, plan, refs
+from novel_platform.storage import beats, changes, docs, novels, outline_plan, plan, refs, seeds
 
 _DIRECTIONS_BLOCK = "提方向"
 _OUTLINE_BLOCK = "卷纲"
@@ -39,12 +39,12 @@ def _earlier_volumes(root: Path, novel_id: str, volume: str) -> list[dict]:
     return out
 
 
-def _material(root: Path, novel_id: str, categories: dict[str, str]) -> tuple[dict, dict]:
-    """(设定 {名字: 全文}, {people, library})：两步共用的、和这一卷无关的书里材料。"""
+def _material(root: Path, novel_id: str, categories: dict[str, str]) -> tuple[dict, dict, dict[str, str]]:
+    """(设定 {名字: 全文}, {people, library}, {已确认的线名: id})：两步共用的、和这一卷无关的书里材料。"""
     book = roster(root, novel_id, categories)
-    library, _ = line_library(root, novel_id)
+    library, line_ids = line_library(root, novel_id)
     texts = {d["name"]: d["text"] for d in docs.list_docs(root, novel_id, categories)}
-    return texts, {"people": book["people"], "library": library}
+    return texts, {"people": book["people"], "library": library}, line_ids
 
 
 def request_directions(
@@ -55,10 +55,12 @@ def request_directions(
     model: BaseChatModel,
     *,
     card_id: str | None = None,
-) -> list[dict]:
-    """调一次模型提三个方向 [{title, desc}]（不合格当格式错误重问，最多再问 2 次）。不写盘。
-    card_id 给了就是给这张卡提，否则是给这一卷的卷纲提。"""
-    texts, book = _material(root, novel_id, categories)
+) -> tuple[list[dict], list[dict]]:
+    """调一次模型提三个方向（不合格当格式错误重问，最多再问 2 次），返回 (方向 [{title, desc}], 节拍建议)。不写盘。
+    card_id 给了就是给这张卡提，否则是给这一卷的卷纲提。给卡提方向时，输入里多卷纲、这一卷还没合成卡的节拍、没收的伏笔三段
+    （这张卡讲什么属于卷纲层）；这一卷一个已确认的节拍都没有时，模型可以顺带建议几个节拍（storage.beats 字段的字典，
+    只在响应里给作者看，不落库）。给卷纲提方向时节拍建议恒为空。"""
+    texts, book, line_ids = _material(root, novel_id, categories)
     earlier = _earlier_volumes(root, novel_id, volume)
     stored = plan.read_planning_inputs(root, novel_id, volume, card_id)
     if card_id is None:
@@ -71,11 +73,19 @@ def request_directions(
             "",
             [],
         )
+        beat_args, table_empty = {}, False
     else:
         card = plan.read_card(root, novel_id, card_id, volume=volume)
         target, target_text, idea = "故事卡", card["body"], stored["idea"]
         outline = plan.read_outline(root, novel_id, volume=volume)
         cards = earlier_context(root, novel_id, volume, card_id=card_id)["earlier_cards"]
+        confirmed = [b for b in beats.list_beats(root, novel_id, volume) if b["state"] == ""]
+        table_empty = not confirmed
+        beat_args = {
+            "beats": [b for b in confirmed if b["card"] is None],
+            "beat_table_empty": table_empty,
+            "seeds": seeds.unclosed_seeds(root, novel_id),
+        }
     text = context.directions_input(
         target=target,
         target_text=target_text,
@@ -86,9 +96,17 @@ def request_directions(
         book=book,
         earlier_volumes=earlier,
         earlier_cards=cards,
+        **beat_args,
     )
     text = with_skills(model, "volume", text, block=_DIRECTIONS_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
-    return ask(model, "plan_outline_directions", text, parse_directions, format_retries=2, block=_DIRECTIONS_BLOCK)
+    return ask(
+        model,
+        "plan_outline_directions",
+        text,
+        lambda reply: (parse_directions(reply), parse_direction_beats(reply, line_ids) if table_empty else []),
+        format_retries=2,
+        block=_DIRECTIONS_BLOCK,
+    )
 
 
 def request_outline(
@@ -103,7 +121,7 @@ def request_outline(
 ) -> dict:
     """按选定的方向调一次模型写卷纲草稿，返回 {body}（不合格当格式错误重问，最多再问 2 次）。不写盘。
     task 是规划指导文件里卷纲那个目标。"""
-    texts, book = _material(root, novel_id, categories)
+    texts, book, _ = _material(root, novel_id, categories)
     console = plan.read_volume_console(root, novel_id, volume)
     text = context.outline_plan_input(
         task,
@@ -119,12 +137,14 @@ def request_outline(
     return ask(model, "plan_outline_draft", text, parse_outline_proposal, format_retries=2, block=_OUTLINE_BLOCK)
 
 
-def propose_directions(root, novel_id, volume, categories, model, *, card_id: str | None = None) -> list[dict]:
-    """提方向并存起来（覆盖旧的）；返回这三个方向。"""
-    found = request_directions(root, novel_id, volume, categories, model, card_id=card_id)
+def propose_directions(
+    root, novel_id, volume, categories, model, *, card_id: str | None = None
+) -> tuple[list[dict], list[dict]]:
+    """提方向并存起来（覆盖旧的）；返回 (这三个方向, 节拍建议)，节拍建议不存。"""
+    found, suggested = request_directions(root, novel_id, volume, categories, model, card_id=card_id)
     kind, owner = (outline_plan.CARD, card_id) if card_id else (outline_plan.VOLUME, volume)
     outline_plan.put(root, novel_id, kind, owner, found, volume=volume)
-    return found
+    return found, suggested
 
 
 def propose_outline(root, novel_id, volume, categories, model, *, task: dict, index: int) -> dict:
@@ -141,8 +161,8 @@ def propose_outline(root, novel_id, volume, categories, model, *, task: dict, in
 
 
 def accept_outline(root: Path, novel_id: str, volume: str, categories: dict[str, str]) -> dict:
-    """采纳卷纲草稿：落进卷纲（记改动、可撤销），再放点子卡。先原子取走草稿，所以连点只落一次；落卷纲失败就还回去。
-    返回 {change_id, card_ids}。"""
+    """采纳卷纲草稿：落进卷纲（记改动、可撤销），再放待确认的建议节拍。先原子取走草稿，所以连点只落一次；落卷纲失败就还回去。
+    返回 {change_id, beat_ids}。"""
     proposal = outline_plan.take_proposal(root, novel_id, volume)
     try:
         change_id = changes.apply_write(
@@ -151,7 +171,7 @@ def accept_outline(root: Path, novel_id: str, volume: str, categories: dict[str,
     except BaseException:
         outline_plan.restore_proposal(root, novel_id, volume, proposal)
         raise
-    return {"change_id": change_id, "card_ids": place_idea_cards(root, novel_id, volume, proposal["body"])}
+    return {"change_id": change_id, "beat_ids": place_idea_beats(root, novel_id, volume, proposal["body"])}
 
 
 def reject_outline(root: Path, novel_id: str, volume: str) -> None:
