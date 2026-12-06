@@ -2,6 +2,7 @@ import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import Icon from "../Icon.js";
 import LineBars from "./LineBars.js";
+import LineTags from "./LineTags.js";
 import LineTrack from "./LineTrack.js";
 import { api, errorText } from "../../api.js";
 import { LINE_KINDS, LINES } from "../../labels.js";
@@ -18,7 +19,7 @@ const MODES = {
 };
 
 export default {
-  components: { Icon, LineBars, LineTrack },
+  components: { Icon, LineBars, LineTags, LineTrack },
   props: {
     novelId: { type: String, required: true },
     mode: { type: String, required: true }, // volume | card
@@ -93,7 +94,7 @@ export default {
         <div v-for="l in rows" :key="l.id" class="lib__row" :class="{ 'lib__row--on': l.on && mode === 'card' }" :style="l.vars" @dblclick="jump(l)">
           <div class="lib__head">
             <span class="lib__tag" aria-hidden="true"></span>
-            <span class="lib__text"><span class="lib__name">{{ l.name }}</span><span class="lib__role">{{ l.role }}</span></span>
+            <span class="lib__text"><span class="lib__namerow"><span class="lib__name" :title="l.name">{{ l.name }}</span><LineTags :line="l" /></span><span class="lib__role">{{ l.role }}</span></span>
             <button v-if="mode === 'volume'" type="button" class="lib__add" :class="{ 'lib__add--on': l.on }" :aria-pressed="l.on" :aria-label="LINES.joinAria(l.name, l.on)" @click="toggle(l)" @dblclick.stop>{{ l.on ? LINES.joined : LINES.join }}</button>
           </div>
           <LineTrack class="lib__track" :kinds="l.recent_kinds" :closed="!l.open" />

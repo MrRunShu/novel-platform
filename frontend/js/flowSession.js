@@ -20,6 +20,7 @@ const remember = (key) => writeStored(AUTO_KEY + key, "1");
 // chat 是 useChatSession 的返回（用它的 add / remove）；where() 返回 {novelId, scope}；handlers.changed() 内容可能被改了；
 // handlers.done(res) 流程走完（res 带 results 和 next），调用方要换页面时用；
 // handlers.go(路由) 采纳了卷纲放出的点子卡后进它的卡页；
+// handlers.afterCore() 可选，补完第 1 站（core）写完、第 2 站的问题卡出现之前先做的事（挑卖点和书名）；只在世界观对话里给。
 // handlers.beforeAutoStart() 可选，自动开始前先放一张卡等用户处理完（只在真的要自动开始时调，刷新后被记录挡掉的不调）。
 // handlers.writeAll()：已有的故事卡页上"交给 AI"发现还有没写完的章时调，由页面开始连续写章（见 assign）。
 // handlers.rewriteChapters(notes)：批注里有"正文类"（chapter_body）时调，由页面确认后让 AI 一章章重写（见 assign）。
@@ -36,6 +37,8 @@ export function useFlowSession(chat, where, handlers) {
   let resumeOffer = null; // "继续吗"那张确认卡；流程被聊天 agent 往下带了之后它就过时了（见 take）
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let prefill = ""; // 自动开始时带来的想法：放进接下来出现的第一张问题卡，只用一次
+  let afterCoreRunning = false; // 等 afterCore（挑卖点和书名）期间：第 2 站的卡还没放出，别让第二次 show 或 take 再放一张
+  let shownTask = ""; // 上一张放进聊天的问题卡是哪一站：补完是一次队列跑到底，第 1 站写盘后直接给出第 2 站的卡，靠它认出"刚走完第 1 站"
 
   const url = (tail, withScope = false) => {
     const { novelId, scope } = where();
@@ -49,13 +52,28 @@ export function useFlowSession(chat, where, handlers) {
     if (discard) row.onDiscard = () => (chat.remove(row), discard());
   }
 
-  function show(res) {
+  async function show(res) {
+    if (afterCoreRunning) return;
     paused.value = res.pending ? { kind: res.kind, mustAsk: res.must_ask } : null;
     stopped = res.pending ? res : null;
     current = null;
     if (res.pending && res.kind === "error") {
       failed(res.message, () => reply({ action: "retry" }), () => reply({ action: "discard" }));
     } else if (res.pending) {
+      if (shownTask === "core" && res.task !== "core" && res.index > 0 && handlers.afterCore) {
+        const mine = epoch;
+        shownTask = res.task;
+        afterCoreRunning = true;
+        try {
+          await handlers.afterCore();
+        } catch {
+          // 挑卖点和书名只是顺带的一步，出错就跳过，继续放第 2 站的卡，别让流程卡死在后端的暂停点
+        } finally {
+          afterCoreRunning = false;
+        }
+        if (mine !== epoch) return;
+      }
+      shownTask = res.task;
       const station = { task: res.task, no: res.index + 1, total: res.tasks.length, title: res.title, next: res.tasks[res.index + 1]?.title };
       current = chat.add({ kind: "card", reply: null, payload: { type: "question", source: "flow", card: res.card, station, prefill } });
       prefill = "";
@@ -137,6 +155,7 @@ export function useFlowSession(chat, where, handlers) {
     paused.value = null;
     waitingIdea.value = null;
     current = null;
+    shownTask = "";
     stopped = null;
     resumeOffer = null;
     askOffer = null;
@@ -234,6 +253,7 @@ export function useFlowSession(chat, where, handlers) {
 
   // 聊天 agent 替作者答了问题卡：流程已往下走，像点完卡上的"我来填"那样展示下一步；那张"继续吗"不再有意义
   function take(res) {
+    if (afterCoreRunning) return;
     if (resumeOffer) chat.remove(resumeOffer);
     resumeOffer = null;
     show(res);

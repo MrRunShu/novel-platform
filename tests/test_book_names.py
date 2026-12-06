@@ -2,7 +2,7 @@ import json
 from datetime import date
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, UsageChat, make_service
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, UsageChat, make_service
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -14,22 +14,25 @@ from novel_platform.storage import docs, state
 
 GOOD = json.dumps({"names": ["我在末世开商店", "第九道封印", "天命之外的人"]}, ensure_ascii=False)
 OTHER = json.dumps({"names": ["长夜行舟", "旧王座下", "灯塔守夜人"]}, ensure_ascii=False)
-OUTLINE_TEXT = "# 总纲\n一个少年在末世里经营商店，意外继承了第九道封印。"
+OUTLINE_TEXT = "# 大纲\n一个少年在末世里经营商店，意外继承了第九道封印。"
 
 
 def names_json(*names):
     return json.dumps({"names": list(names)}, ensure_ascii=False)
 
 
+# 书名只认叫「大纲」的设定为主文件；conftest 的小指导文件里它还叫「总纲」，这里换个名字
+BOOK_GUIDE = json.loads(json.dumps(GUIDE, ensure_ascii=False).replace("总纲", "大纲"))
+
+
 def book(tmp_path, responses, text=OUTLINE_TEXT, fake=None):
-    """建一本书；text 非空时写进总纲。返回 (service, novel_id, 假模型)。"""
+    """建一本书；text 非空时写进大纲。返回 (service, novel_id, 假模型)。"""
     if fake is None:
-        svc, fake = make_service(tmp_path, responses)
-    else:
-        svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+        fake = FakeChat(responses=list(responses))
+    svc = Service(tmp_path, lambda: fake, BOOK_GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     if text:
-        entry = docs.find_by_name(tmp_path, nid, "总纲", svc.categories)
+        entry = docs.find_by_name(tmp_path, nid, "大纲", svc.categories)
         docs.write_doc(tmp_path, nid, entry["id"], text)
     return svc, nid, fake
 
@@ -83,11 +86,11 @@ def test_pick_docs_puts_outline_first_skips_empty_and_truncates():
     entries = [
         {"name": "主角卡", "text": "主角" * 2000},
         {"name": "空的", "text": "# 空的\n"},
-        {"name": "总纲", "text": "总纲正文"},
+        {"name": "大纲", "text": "大纲正文"},
     ]
     picked = book_names.pick_docs(entries)
-    assert list(picked) == ["总纲", "主角卡"]
-    assert picked["总纲"] == "总纲正文"
+    assert list(picked) == ["大纲", "主角卡"]
+    assert picked["大纲"] == "大纲正文"
     assert len(picked["主角卡"]) == 1500
 
 
@@ -116,7 +119,7 @@ def test_prompt_and_input_carry_the_outline(tmp_path):
     svc.suggest_book_names(nid)
     system, user = fake.calls[0]
     assert "书名" in system
-    assert "第九道封印" in user and "### 总纲" in user
+    assert "第九道封印" in user and "### 大纲" in user
 
 
 @pytest.mark.parametrize(

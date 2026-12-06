@@ -4,10 +4,14 @@
 
 from pathlib import Path
 
+from langchain_core.language_models import BaseChatModel
+
 from novel_platform.errors import NotFound
 from novel_platform.llm import context
-from novel_platform.llm.client import load_prompt
-from novel_platform.storage import abilities, cardplan, docs, lines, plan, refs, resources
+from novel_platform.skills import library
+from novel_platform.skills.pick import choose_skills
+from novel_platform.skills.switches import derived_switches, switched_skills
+from novel_platform.storage import abilities, cardplan, docs, lines, novels, plan, refs, resources
 
 TAIL_CHARS = 500  # 上一章末尾原文带多少字，让这一章接得上
 
@@ -98,6 +102,45 @@ def _prior(root: Path, novel_id: str, volume: str, card_id: str, chapter_id: str
     return [_summary_of(c) for c in done], done[-1]["body"][-TAIL_CHARS:] if done else ""
 
 
+def _confirmed_card_ids(root: Path, novel_id: str, volume: str, card_id: str) -> list[str]:
+    """本卷的卡序号只数已确认的卡：AI 新建、作者还没认可的建议卡不占号，否则它排在前面会让正式第 1 张卡被判成第 2 张。"""
+    cards = plan.read_cards(root, novel_id, volume=volume)
+    return [c["id"] for c in cards if c["pending"] != plan.PENDING_NEW or c["id"] == card_id]
+
+
+def _skill_text(
+    root: Path,
+    novel_id: str,
+    volume: str,
+    card_id: str,
+    chapter: dict,
+    is_last: bool,
+    chapter_lines: list[dict],
+    model: BaseChatModel | None,
+) -> tuple[str, dict, list[str]]:
+    """ "写作技巧"一段的文本，{always, picked, switched} 三类条目的名字，和程序判断出的开关名（存进快照，已写的章也能看到当时用了哪些）。
+    保底和模型挑的来自技巧库的"章"层，按开关加载的来自勾选的开关和程序按章的位置判断出的开关。"""
+    genres = novels.get_meta(root, novel_id)["genres"]
+    position = {
+        "volume_no": plan.read_volume(root, novel_id, volume)["position"],
+        "card_no": _confirmed_card_ids(root, novel_id, volume, card_id).index(card_id) + 1,
+        "chapter_no": chapter["position"],
+        "is_last": is_last,
+        "lines": chapter_lines,
+        "genres": genres,
+    }
+    task_text = f"本章任务：{chapter['task']}\n章末情形：{chapter['end_state']}"
+    always, picked = choose_skills(model, "chapter", task_text, block="写章", genres=genres)
+    derived = derived_switches(position)
+    switched = switched_skills(library.skills_dir(), chapter["switches"], derived)
+    names = {
+        "always": [s.name for s in always],
+        "picked": [s.name for s in picked],
+        "switched": [s.name for s in switched],
+    }
+    return library.render(always + picked + switched), names, derived
+
+
 def assemble_bundle(
     root: Path,
     novel_id: str,
@@ -108,15 +151,20 @@ def assemble_bundle(
     guide: dict,
     categories: dict[str, str],
     idea: str = "",
+    model: BaseChatModel | None = None,
 ) -> dict:
-    """{sections, withheld, is_last}：sections 是写章组件的分段 [{key, title, text}]；withheld 是这一章"不发的东西"
-    （不进 sections，存进快照给写完后的检查对照）；is_last 是这一章此刻是不是这张卡的最后一章，开写时算好、之后不再变。
-    guide 是 plan_guide.json 里 chapter 目标。"""
+    """{sections, withheld, is_last, skill_names, derived_switches}：sections 是写章组件的分段 [{key, title, text}]；withheld 是这一章"不发的东西"
+    （不进 sections，存进快照给写完后的检查对照）；skill_names 和 derived_switches（程序判断出的开关名，前端画成灰标签）见 _skill_text；is_last 是这一章此刻是不是这张卡的最后一章，开写时算好、之后不再变。
+    guide 是 plan_guide.json 里 chapter 目标。model 用来从技巧目录里挑条目；是 None（预览）就不调模型，只给保底和按开关加载的。"""
     card_plan = cardplan.read_plan(root, novel_id, card_id, volume=volume)
     chapter = next((c for c in card_plan["chapters"] if c["id"] == chapter_id), None)
     if chapter is None:
         raise NotFound("找不到这一章")
     is_last = card_plan["chapters"][-1]["id"] == chapter_id
+    chapter_lines = plan.read_chapter(root, novel_id, chapter_id)["lines"]
+    skill_text, skill_names, derived = _skill_text(
+        root, novel_id, volume, card_id, chapter, is_last, chapter_lines, model
+    )
     people = _person_shifts(root, novel_id, card_plan["shifts"])
     prior, tail = _prior(root, novel_id, volume, card_id, chapter_id)
     sections = context.chapter_bundle_sections(
@@ -130,17 +178,21 @@ def assemble_bundle(
         tail=tail,
         here_shifts=[s for s in people if s["chapter_id"] == chapter_id],
         all_shifts=people,
-        skill=load_prompt("writing_skill"),
+        skill=skill_text,
         idea=idea,
-        lines=lines.lines_before_chapter(
-            root, novel_id, chapter_id, plan.read_chapter(root, novel_id, chapter_id)["lines"]
-        ),
+        lines=lines.lines_before_chapter(root, novel_id, chapter_id, chapter_lines),
         resources=resources.chapter_resources(
             root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id, volume=volume)
         ),
         rules=abilities.get_abilities(root, novel_id)["rules"],
     )
-    return {"sections": sections, "withheld": chapter["withheld"], "is_last": is_last}
+    return {
+        "sections": sections,
+        "withheld": chapter["withheld"],
+        "is_last": is_last,
+        "skill_names": skill_names,
+        "derived_switches": derived,
+    }
 
 
 def plan_end(bundle: dict) -> str:

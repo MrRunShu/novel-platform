@@ -13,6 +13,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import (
     AfterValidator,
     BaseModel,
+    BeforeValidator,
     Field,
     StrictBool,
     StrictInt,
@@ -25,6 +26,7 @@ from pydantic import (
 )
 
 from novel_platform.errors import AgentOutputError, InvalidInput
+from novel_platform.skills.switches import switch_names
 from novel_platform.storage import cardplan, docs, plan, units
 from novel_platform.storage.models import LINE_KINDS
 from novel_platform.storage.outline_plan import DIRECTION_COUNT
@@ -34,21 +36,22 @@ from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
 logger = logging.getLogger(__name__)
 
 
-def extract_json(text: str) -> dict:
-    """从回复里取出第一个完整的 JSON 对象。用 raw_decode 只读一个完整的值，
+def extract_json(text: str, kind: type = dict) -> dict | list:
+    """从回复里取出第一个完整的 JSON 对象（kind=list 时取第一个 JSON 数组）。用 raw_decode 只读一个完整的值，
     JSON 后面再附带花括号的话也不影响（"第一个 { 到最后一个 }"会把多余文字包进去）。"""
+    opener = "{" if kind is dict else "["
     decoder = json.JSONDecoder()
-    pos = text.find("{")
+    pos = text.find(opener)
     while pos != -1:
         try:
             data, _ = decoder.raw_decode(text, pos)
         except json.JSONDecodeError:
-            pos = text.find("{", pos + 1)
+            pos = text.find(opener, pos + 1)
             continue
-        if isinstance(data, dict):
+        if isinstance(data, kind):
             return data
-        pos = text.find("{", pos + 1)
-    raise AgentOutputError("模型回复里找不到可解析的 JSON 对象")
+        pos = text.find(opener, pos + 1)
+    raise AgentOutputError(f"模型回复里找不到可解析的 JSON {'对象' if kind is dict else '数组'}")
 
 
 def section(text: str, start_tag: str, end_tag: Optional[str] = None) -> str:
@@ -376,6 +379,50 @@ def parse_book_names(reply: str) -> list[str]:
     return _validate(BookNames, extract_json(reply), "书名候选").names
 
 
+PITCH_COUNT = 3
+_PITCH_LIMITS = {"point": 40, "positioning": 30, "ask": 40}  # 与 prompts/pitch.md 里写的字数上限一致
+
+
+class _Pitch(BaseModel):
+    point: NonEmptyStr
+    positioning: NonEmptyStr
+    ask: NonEmptyStr
+
+    @model_validator(mode="after")
+    def _check_lengths(self):
+        for field, limit in _PITCH_LIMITS.items():
+            if len(getattr(self, field)) > limit:
+                raise ValueError(f"{field} 最多 {limit} 个字")
+        return self
+
+
+class Pitches(BaseModel):
+    pitches: list[_Pitch]
+
+    @field_validator("pitches")
+    @classmethod
+    def _check_pitches(cls, pitches: list[_Pitch]) -> list[_Pitch]:
+        if len(pitches) != PITCH_COUNT:
+            raise ValueError(f"要恰好 {PITCH_COUNT} 个卖点候选，收到 {len(pitches)} 个")
+        if len({p.point for p in pitches}) != len(pitches):
+            raise ValueError("卖点之间不能重复")
+        return pitches
+
+
+def parse_pitches(reply: str) -> list[dict]:
+    """卖点候选：{"pitches": [3 个 {point, positioning, ask}]} -> 字典列表。不合格抛 AgentOutputError。"""
+    return [p.model_dump() for p in _validate(Pitches, extract_json(reply), "卖点候选").pitches]
+
+
+class SkillNames(BaseModel):
+    names: list[StrictStr]
+
+
+def parse_skill_names(reply: str) -> list[str]:
+    """选技巧：{"names": [条目名...]} -> 名字列表。不合格抛 AgentOutputError。"""
+    return _validate(SkillNames, extract_json(reply), "选中的技巧").names
+
+
 def parse_outline(reply: str) -> dict:
     """{"body"}。卷纲是整段 Markdown，不带标签，原样返回；空的抛 AgentOutputError。"""
     body = reply.strip()
@@ -487,6 +534,34 @@ class _PlannedUnit(BaseModel):
     lines: list[_LineUse] = Field(default_factory=list, alias="线")
 
 
+def _yes_no(value):
+    """ "是／否"（模型常这样写）和布尔都收；空、没写当否。别的值留给校验去报错。"""
+    if value in ("是", "true", "True"):
+        return True
+    if value in ("否", "", None, "false", "False"):
+        return False
+    return value
+
+
+_YesNo = Annotated[bool, BeforeValidator(_yes_no)]
+
+
+class _PlannedSeed(BaseModel):
+    """这一章打算埋的一笔伏笔。线可空（不挂线）；线名是否合格在 CardPlan._cross_checks 里查。"""
+
+    what: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=plan.TEXT_MAX)] = Field(
+        alias="内容"
+    )
+    plan_close: _Text = Field("", alias="打算在哪收")
+    line: StrictStr | None = Field(None, alias="线")
+
+
+class _SeedClose(BaseModel):
+    """这一章要收的一笔伏笔：编号是输入清单里的 S1、S2……，或本次规划里更早的章自己埋的 P<章号>-<序号>。"""
+
+    code: NonEmptyStr = Field(alias="编号")
+
+
 class _PlannedChapter(BaseModel):
     number: StrictInt = Field(alias="章号")
     unit: StrictInt = Field(alias="单元")
@@ -496,9 +571,12 @@ class _PlannedChapter(BaseModel):
     needs: list[_Need] = Field(default_factory=list, alias="需要的设定")
     withheld: list[_Withheld] = Field(default_factory=list, alias="不发的东西")
     lines: list[_LineUse] = Field(default_factory=list, alias="线")
+    switches: list[StrictStr] = Field(default_factory=list, alias="开关")
     reuse: StrictInt | None = Field(None, alias="沿用第几章")
     replaces: StrictInt | None = Field(None, alias="改写第几章")
     reason: _Text = Field("", alias="理由")
+    plant: list[_PlannedSeed] = Field(default_factory=list, alias="本章埋伏笔")
+    close: list[_SeedClose] = Field(default_factory=list, alias="本章收伏笔")
 
 
 _STATUS_SUFFIX = re.compile(r"(?:[（(［\[][^）)］\]]*[）)］\]]\s*)+$")
@@ -523,8 +601,34 @@ class _ResourceChange(BaseModel):
 
 
 class _NewLine(BaseModel):
+    """新线候选。后面五项都可以不写：三段文字、"是否主线""是否长线"（缺省否）；作者采纳前都只是建议。"""
+
     name: NonEmptyStr = Field(alias="名称")
     role: _Text = Field("", alias="作用")
+    main_impact: _Text = Field("", alias="怎么影响主线")
+    planned_clash: _Text = Field("", alias="会和哪条线相撞")
+    people_note: _Text = Field("", alias="涉及人物关系")
+    is_main: _YesNo = Field(False, alias="是否主线")
+    is_long: _YesNo = Field(False, alias="是否长线")
+
+
+def _new_line_dicts(new_lines: list[_NewLine], main_taken: bool = False) -> list[dict]:
+    """新线候选 -> 落库用的字典（同名只留最后一条）。全书只有一条主线：库里已有主线（main_taken）或前面的候选已经标了主线，
+    后面的"是否主线"忽略。"""
+    out = {}
+    for n in new_lines:
+        is_main = n.is_main and not main_taken
+        main_taken = main_taken or is_main
+        out[n.name] = {
+            "name": n.name,
+            "role": n.role,
+            "main_impact": n.main_impact,
+            "planned_clash": n.planned_clash,
+            "people_note": n.people_note,
+            "is_main": is_main,
+            "is_long": n.is_long,
+        }
+    return list(out.values())
 
 
 def _find_need(names: dict, need: _Need) -> str | None:
@@ -596,6 +700,34 @@ def _reuse_problems(chapters: list[_PlannedChapter], existing: set[int]) -> list
     return problems
 
 
+_PLANT_CODE = re.compile(r"P(\d+)-(\d+)")  # 本次规划里自己埋的伏笔：第几章的第几笔
+
+
+def _seed_problems(chapters: list[_PlannedChapter], line_names: set[str], codes) -> list[str]:
+    """ "本章埋伏笔""本章收伏笔"的校验（沿用的章内容取自库，模型写的不采用，不查）。埋的伏笔挂的线必须在线库或新线候选里；
+    收的编号必须在没收的伏笔清单里（codes 是它的编号集合），或是本次规划里更早的章自己埋的那一笔（P<章号>-<序号>）。"""
+    problems = []
+    planted = {c.number: len(c.plant) for c in chapters if c.reuse is None}
+    for c in (c for c in chapters if c.reuse is None):
+        for seed in c.plant:
+            if seed.line and seed.line not in line_names:
+                problems.append(
+                    f"第 {c.number} 章埋的伏笔「{seed.what[:20]}」挂的线「{seed.line}」既不在线库里，也不在新线候选里"
+                )
+        for close in c.close:
+            found = _PLANT_CODE.fullmatch(close.code)
+            if found:
+                number, index = int(found[1]), int(found[2])
+                if not (number < c.number and 1 <= index <= planted.get(number, 0)):
+                    problems.append(
+                        f"第 {c.number} 章收的伏笔「{close.code}」不对：P 开头的编号只能是更早的章自己埋的第几笔，"
+                        f"第 {number} 章没有第 {index} 笔（或不在这一章之前）"
+                    )
+            elif close.code not in codes:
+                problems.append(f"第 {c.number} 章收的伏笔「{close.code}」不在【没收的伏笔】清单里，只能写清单里的编号")
+    return problems
+
+
 class CardPlan(BaseModel):
     story: _Text = Field("", alias="故事")
     endpoint: _Text = Field("", alias="终点")
@@ -653,6 +785,12 @@ class CardPlan(BaseModel):
                     logger.warning("规划第 %s 章不发的情节「%s」没给关键词，改用名称做关键词", c.number, item.name)
                 elif len(kept) > _PLOT_KEYWORDS[1]:
                     problems.append(f"第 {c.number} 章不发的情节「{item.name}」要 1 到 3 个关键词")
+        # 开关：名字必须在名单里（沿用的章取自库，模型写的不采用）
+        allowed = switch_names()
+        for c in (c for c in self.chapters if c.reuse is None):
+            unknown = [n for n in c.switches if n not in allowed]
+            if unknown:
+                problems.append(f"第 {c.number} 章的开关「{'、'.join(unknown)}」不在开关名单里，只能从名单里选")
         # 6 线
         confirmed = names.get("线", {})
         candidates = {n.name for n in self.new_lines}
@@ -669,6 +807,8 @@ class CardPlan(BaseModel):
                 problems.append(f"新线候选「{n.name}」和线库里已有的线重名")
             if not n.role:
                 problems.append(f"新线候选「{n.name}」的作用不能是空的")
+        # 伏笔：线名、收的编号
+        problems += _seed_problems(self.chapters, set(confirmed) | candidates, names.get("伏笔", {}))
         # 7 资源变化
         problems += _resource_problems(self.resource_changes, names, count)
         # 8 人物状态变化
@@ -691,13 +831,19 @@ class CardPlan(BaseModel):
         def chapter_spec(c: _PlannedChapter) -> dict:
             if c.reuse is not None:
                 return {"reuse": c.reuse, "unit": c.unit}
+            seeds = {
+                "plant": [{"what": p.what, "plan_close": p.plan_close, "line": p.line or None} for p in c.plant],
+                "close": [_seed_close(x.code, names) for x in c.close],
+            }
             spec = {
                 "task": c.task,
                 "end_state": c.end_state,
                 "needs": list(dict.fromkeys(_find_need(names, n) for n in c.needs)),
                 "withheld": [_withheld_item(w) for w in c.withheld],
+                "switches": list(dict.fromkeys(c.switches)),
                 "unit": c.unit,
                 "lines": uses(c.lines),
+                "seeds": seeds,
             }
             return {**spec, "replaces": c.replaces} if c.replaces is not None else spec
 
@@ -735,7 +881,7 @@ class CardPlan(BaseModel):
             }
             for r in sorted(self.resource_changes, key=lambda r: r.chapter)
         ]
-        new_lines = list({n.name: {"name": n.name, "role": n.role} for n in self.new_lines}.values())
+        new_lines = _new_line_dicts(self.new_lines, main_taken=bool(names.get("主线")))
         return {
             "story": self.story,
             "endpoint": self.endpoint,
@@ -746,6 +892,12 @@ class CardPlan(BaseModel):
             "new_lines": new_lines,
             "questions": self.questions,
         }
+
+
+def _seed_close(code: str, names: dict) -> dict:
+    """要收的伏笔的编号 -> 落库用的 {seed_id}（清单里的）或 {plant: [章号, 序号]}（本次规划里更早的章埋的）。"""
+    found = _PLANT_CODE.fullmatch(code)
+    return {"plant": [int(found[1]), int(found[2])]} if found else {"seed_id": names["伏笔"][code]}
 
 
 def _withheld_item(item: _Withheld) -> dict:
@@ -759,8 +911,9 @@ def parse_card_plan(reply: str, names: dict, existing: set[int] | None = None) -
     交给 cardplan.replace_plan；人物、设定已对成 id，线按名字。
     existing 是重新规划时现有章的位置号集合，没有（新建卡）就不给：章可以写"沿用第几章"（结果里只有 {reuse, unit}，内容由
     replace_plan 从库里取）或"改写第几章"（完整内容，多一个 replaces）。
-    names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}}
-    （重名的人物键是"名字（派系名）"；"线"和"资源"可缺）。
+    names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}, "主线": 库里已有的主线名, "伏笔": {编号: 伏笔 id}}
+    （重名的人物键是"名字（派系名）"；"线""资源""主线""伏笔"可缺）。
+    每章的 seeds 是 {plant: [{what, plan_close, line(线名或 None)}], close: [{seed_id} | {plant: [章号, 序号]}]}。
     不合格（附录一 1.4 的任何一条）抛 AgentOutputError，原因写全。"""
     result = _validate(
         CardPlan, extract_json(reply), "规划回复", context={"names": names, "existing": existing or set()}
@@ -817,6 +970,17 @@ class _RecordCandidate(BaseModel):
     kind: StrictStr = Field(alias="种类")
     text: NonEmptyStr = Field(alias="原文")
     note: _Text = Field("", alias="说明")
+    closes_seed: _Text = Field(
+        "", alias="收的伏笔"
+    )  # 空＝收这条线；非空＝收清单里的那一笔伏笔（照抄内容），种类必须是收束
+
+
+class _SeedCheck(BaseModel):
+    """对照这一章伏笔清单里的一笔：内容照抄清单；写出来了就把正文里对应的原句放在"原文"（没写出来留空）。"""
+
+    what: NonEmptyStr = Field(alias="内容")
+    written: StrictBool = Field(alias="写出来了")
+    text: _Text = Field("", alias="原文")
 
 
 class _UpdateResource(_ResourceChange):
@@ -830,12 +994,15 @@ class LineUpdate(BaseModel):
     records: list[_RecordCandidate] = Field(default_factory=list, alias="线记录")
     resource_changes: list[_UpdateResource] = Field(default_factory=list, alias="资源变化")
     new_lines: list[_NewLine] = Field(default_factory=list, alias="新线候选")
+    seed_check: list[_SeedCheck] = Field(default_factory=list, alias="伏笔对照")
 
     @model_validator(mode="after")
     def _cross_checks(self, info: ValidationInfo):
         """body 是本章正文；names 是 {"人物": {名字: ref}, "资源": {人物名: [已有资源名]}, "线": {已确认的线名: id}，
-        可选 "待批线": {本卡规划时建、仍待确认的线名: id}}。所有问题一起报。"""
+        可选 "待批线": {本卡规划时建、仍待确认的线名: id}，
+        可选 "伏笔": {"plant": [本章计划埋的伏笔内容], "close": [本章计划收的、已经埋下的伏笔内容]}}。所有问题一起报。"""
         body, names, problems = info.context["body"], info.context["names"], []
+        seeds = names.get("伏笔", {"plant": [], "close": []})
         candidates = {n.name for n in self.new_lines}
         for n in self.new_lines:
             if n.name in names["线"]:
@@ -853,6 +1020,18 @@ class LineUpdate(BaseModel):
                 problems.append(f"线「{r.line}」的记录种类只能是 {'、'.join(LINE_KINDS)}：{r.kind!r}")
             if r.line not in names["线"] and r.line not in names.get("待批线", {}) and r.line not in candidates:
                 problems.append(f"记录的线「{r.line}」既不在线库里，也不在新线候选里")
+        for r in self.records:
+            if r.closes_seed and r.kind != LINE_KINDS[2]:
+                problems.append(f"线「{r.line}」的记录写了「收的伏笔」，但种类是 {r.kind!r}：只有收束才能收伏笔")
+            elif r.closes_seed and r.closes_seed not in seeds["close"]:
+                problems.append(f"记录「收的伏笔」里的「{r.closes_seed[:20]}」不在本章计划收的伏笔清单里")
+        for c in self.seed_check:
+            if c.what not in seeds["plant"]:
+                problems.append(
+                    f"伏笔对照里的「{c.what[:20]}」不在本章计划埋的伏笔清单里：只对照清单，不要从正文里另找"
+                )
+            elif c.written and c.text and c.text not in body:
+                problems.append(f"伏笔对照「{c.what[:20]}」的原文必须是正文里的原句，正文里找不到：「{c.text[:30]}」")
         problems += _resource_problems(self.resource_changes, names, 1)
         if problems:
             raise ValueError("；".join(problems))
@@ -860,15 +1039,20 @@ class LineUpdate(BaseModel):
 
 
 def parse_line_update(reply: str, body: str, names: dict) -> dict:
-    """写完后更新的回复 -> {records: [{line, kind, text, note}], resource_changes: [{person, resource, kind, result, note}],
-    new_lines: [{name, role}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
+    """写完后更新的回复 -> {records: [{line, kind, text, note, closes_seed(收的伏笔内容，空＝收线)}],
+    resource_changes: [{person, resource, kind, result, note}], new_lines: [{name, role, main_impact, planned_clash, people_note, is_main, is_long}],
+    seed_check: [{what, written, text}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
     线名不认识……）抛 AgentOutputError，原因写全。三样都可以是空的。"""
     result = _validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
     return {
-        "records": [{"line": r.line, "kind": r.kind, "text": r.text, "note": r.note} for r in result.records],
+        "records": [
+            {"line": r.line, "kind": r.kind, "text": r.text, "note": r.note, "closes_seed": r.closes_seed}
+            for r in result.records
+        ],
         "resource_changes": [
             {"person": r.person, "resource": r.resource, "kind": r.kind, "result": r.result, "note": r.note}
             for r in result.resource_changes
         ],
-        "new_lines": list({n.name: {"name": n.name, "role": n.role} for n in result.new_lines}.values()),
+        "new_lines": _new_line_dicts(result.new_lines),
+        "seed_check": [{"what": c.what, "written": c.written, "text": c.text} for c in result.seed_check],
     }

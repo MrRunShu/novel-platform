@@ -25,11 +25,23 @@ from novel_platform.flow.next_step import next_step
 from novel_platform.flow.tasks import plan_tasks, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.writing.lines_update import propose_for_chapter
-from novel_platform.llm import book_names
+from novel_platform.llm import book_names, pitch
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning.plan_card import plan_existing_card
-from novel_platform.storage import cardplan, docs, novels, outline_plan, plan, plan_undo, refs, resources, state, undo
+from novel_platform.storage import (
+    cardplan,
+    changes,
+    docs,
+    novels,
+    outline_plan,
+    plan,
+    plan_undo,
+    refs,
+    resources,
+    state,
+    undo,
+)
 from novel_platform.writing.write_chapter import ChapterWriters
 
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
@@ -287,6 +299,32 @@ class Service:
         if not book_names.pick_docs(entries):  # 没内容就别去拿模型（没配 key 时也不该报错）
             return []
         return book_names.suggest(self.model_for(novel_id), entries)
+
+    def suggest_pitches(self, novel_id: str) -> list[dict]:
+        """这本书的卖点候选 [{point, positioning, ask}]（用量计入这本书）；大纲还没有内容或模型答不好时是空列表。"""
+        novels.get_meta(self.root, novel_id)
+        entries = docs.list_docs(self.root, novel_id, self.categories)
+        if not any(e["name"] == book_names.MAIN_DOC and docs.has_content(e["text"]) for e in entries):
+            return []  # 没有大纲就别去拿模型（没配 key 时也不该报错）
+        return pitch.suggest_pitches(self.model_for(novel_id), book_names.pick_docs(entries))
+
+    def apply_pitch(self, novel_id: str, point: str, positioning: str, title: str) -> dict:
+        """把选定的卖点和核心定位写进大纲（作者的改动，可撤销），title 非空就同时改书名。返回 {change_id, title}。"""
+        outline = docs.find_by_name(self.root, novel_id, book_names.MAIN_DOC, self.categories)
+        if outline is None:
+            raise errors.NotFound("这本书没有大纲")
+        change_id = changes.apply_write(
+            self.root,
+            novel_id,
+            refs.make_ref(outline["kind"], outline["id"]),
+            pitch.replace_lines(outline["text"], point, positioning),
+            "user",
+            self.categories,
+            summary="选定卖点",
+        )
+        if title.strip():
+            novels.rename(self.root, novel_id, title)
+        return {"change_id": change_id, "title": novels.get_meta(self.root, novel_id)["title"]}
 
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。先按固定顺序拿齐这本书所有流程的锁，免得删除时正好有流程在写文件；

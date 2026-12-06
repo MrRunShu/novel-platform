@@ -9,7 +9,8 @@ from pathlib import Path
 
 from novel_platform.errors import NovelPlatformError
 from novel_platform.llm.parsing import extract_json
-from novel_platform.storage import ability_proposal, docs, lines, resources
+from novel_platform.skills.switches import read_genres_whitelist
+from novel_platform.storage import ability_proposal, docs, lines, novels, resources
 
 _log = logging.getLogger(__name__)
 
@@ -51,15 +52,27 @@ def _propose_gold(ctx: dict, data: dict) -> None:
         resources.set_state(root, novel_id, person, item.get("项", ""), item.get("值", ""), state=lines.PENDING)
 
 
-# 保留标签 -> 处理函数(ctx, 解析好的 JSON)
-EXTRAS = {"结构建议": _propose_structure, "金手指": _propose_gold}
+def _set_genres(ctx: dict, data: list) -> None:
+    """题材 ["悬疑", ...]：名单外的词丢掉，最多留 3 个；一个都不剩就保持作者原来的题材。"""
+    allowed = read_genres_whitelist()
+    kept = [g for g in dict.fromkeys(x for x in data if isinstance(x, str)) if g in allowed][: novels.MAX_GENRES]
+    if kept:
+        novels.set_genres(ctx["root"], ctx["novel_id"], kept)
+
+
+# 保留标签 -> (块里 JSON 的外形, 处理函数(ctx, 解析好的 JSON))
+EXTRAS = {
+    "结构建议": (dict, _propose_structure),
+    "金手指": (dict, _propose_gold),
+    "题材": (list, _set_genres),
+}
 
 
 def apply_extras(ctx: dict, extras: dict[str, str]) -> None:
-    for tag, handler in EXTRAS.items():
+    for tag, (kind, handler) in EXTRAS.items():
         if tag not in extras:
             continue
         try:
-            handler(ctx, extract_json(extras[tag]))
+            handler(ctx, extract_json(extras[tag], kind))
         except NovelPlatformError as exc:
             _log.warning("世界观补完的【%s】没能用上，已跳过：%s", tag, exc, exc_info=True)

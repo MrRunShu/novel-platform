@@ -13,7 +13,9 @@ MARK = "【测试补充，不属于这本书】"
 # 写章这条链上的角色：补充文字照样拼进去，但干跑时仍照常调模型。
 # 原因：写章走 SSE，调用前后会改库、清待确认项和 update_error，中途抛 DryRun 会被宽泛的 except 吞掉并留下副作用。
 # 想看写章的提示词，用已有的 GET .../chapters/{id}/bundle 预览。
-NO_DRY_RUN_ROLES = frozenset({"plan_chapter_draft", "chapter_summary", "line_update", "chapter_check"})
+NO_DRY_RUN_ROLES = frozenset(
+    {"plan_chapter_draft", "chapter_summary", "line_update", "chapter_check", "skill_pick", "chapter_compress"}
+)
 
 _texts: dict[str, str] = {}
 _dry_run = False

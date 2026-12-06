@@ -29,7 +29,12 @@ export default {
         const pending = r.state !== "";
         const opened = opens.get(r.id) ?? null;
         // 开启新线时新线上也记了这一处：只写"开启了 X"，不再重复一句"同时属于 X"
-        const also = r.also_in.find((e) => e.line_id !== opened?.id) ?? null;
+        const mine = r.entries.find((e) => e.line_id === props.line.id);
+        // 和别的线的关系：这一行或那一行标了相撞／汇流就写它，都没标只是"同时属于"（AI 写完后把一段原文记在几条线上就是这种）
+        const alsos = r.also_in
+          .filter((e) => e.line_id !== opened?.id)
+          .map((e) => ({ ...e, text: LINES.relationText[e.relation || mine?.relation || ""] }));
+        const also = alsos[0] ?? null;
         return {
           ...r,
           i,
@@ -41,6 +46,9 @@ export default {
           far: !pending && (r.gap ?? 0) >= FAR,
           opened,
           also,
+          alsos,
+          // 收束要写清收这条线还是收哪笔伏笔
+          kind_text: r.kind === "收束" ? LINES.closeKind(mine?.closes_seed) : r.kind,
           alsoVars: also ? lineVars(otherSerial(also.line_id), "o") : "",
           // 竖线上线段随记录越来越深
           fade: 0.35 + 0.65 * (props.line.records.length > 1 ? i / (props.line.records.length - 1) : 1),
@@ -64,7 +72,7 @@ export default {
             <span class="rec__meta">{{ LINES.recordMeta(r) }}<span v-if="r.pending" class="rec__ai">{{ LINES.aiProposed }}</span></span>
             <span class="rec__text">「{{ r.text }}」</span>
             <span v-if="r.opened" class="rec__rel">{{ LINES.opened }} <button type="button" class="lkb" @click="$emit('open-line', r.opened.id)">{{ r.opened.name }} ›</button></span>
-            <span v-if="r.also" class="rec__rel">{{ LINES.alsoIn }} <button type="button" class="lkb" @click="$emit('open-line', r.also.line_id)">{{ r.also.line_name }} ›</button></span>
+            <span v-for="a in r.alsos" :key="a.line_id" class="rec__rel">{{ a.text }} <button type="button" class="lkb" @click="$emit('open-line', a.line_id)">{{ a.line_name }} ›</button></span>
           </span>
           <PendingActions v-if="r.pending" :novel-id="novelId" :obj-id="r.id" @done="$emit('changed')" />
           <RecordOps v-else class="rec__ops" :novel-id="novelId" :record="r" @act="(type) => $emit('act', type, r)" />
@@ -90,7 +98,7 @@ export default {
             </span>
             <span class="rec__text" :class="{ 'rec__text--clip': expanded !== r.i && !r.pending }">「{{ r.text }}」</span>
             <span v-if="r.opened" class="rec__rel">{{ LINES.opened }} <button type="button" class="lkb" @click.stop="$emit('open-line', r.opened.id)">{{ r.opened.name }} ›</button></span>
-            <span v-if="r.also" class="rec__rel">{{ LINES.alsoIn }} <button type="button" class="lkb" @click.stop="$emit('open-line', r.also.line_id)">{{ r.also.line_name }} ›</button></span>
+            <span v-for="a in r.alsos" :key="a.line_id" class="rec__rel">{{ a.text }} <button type="button" class="lkb" @click.stop="$emit('open-line', a.line_id)">{{ a.line_name }} ›</button></span>
             <PendingActions v-if="r.pending" :novel-id="novelId" :obj-id="r.id" @done="$emit('changed')" />
           </div>
         </div>

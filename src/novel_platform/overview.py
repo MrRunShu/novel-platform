@@ -30,13 +30,13 @@ def doc_items(root: Path, novel_id: str, categories: dict[str, str]) -> list[dic
 
 
 def lines_block(root: Path, novel_id: str) -> dict:
-    """总览"故事线"卡：{open: 没完的线有几条, recent: 最近建的三条没完的线 [{id, name, serial}], pending: 待确认的新线候选数}。
+    """总览"故事线"卡：{open: 没完的线有几条, recent: 最近建的三条没完的线 [{id, name, serial, is_main, is_long, is_reference}]（后三个是线名旁的标签）, pending: 待确认的新线候选数}。
     待确认的线不算进 open / recent。"""
     open_lines = [x for x in lines.list_lines(root, novel_id) if x["state"] == "" and x["open"]]
     recent = sorted(open_lines, key=lambda x: x["serial"], reverse=True)[:RECENT_LINES]
     return {
         "open": len(open_lines),
-        "recent": [{k: x[k] for k in ("id", "name", "serial")} for x in recent],
+        "recent": [{k: x[k] for k in ("id", "name", "serial", *lines.FLAG_FIELDS)} for x in recent],
         "pending": lines.pending_count(root, novel_id),
     }
 

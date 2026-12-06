@@ -22,6 +22,7 @@ CHAPTER_PLAN_FIELDS = (
     "unit_id",
     "lines",
     "update_error",
+    "switches",
 )
 
 
@@ -385,7 +386,7 @@ def faction_text(client, nid, name="主角派系"):
 def test_get_novel_returns_title_and_created_at(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
-    assert set(client.get(f"/api/novels/{nid}").json()) == {"title", "created_at"}
+    assert set(client.get(f"/api/novels/{nid}").json()) == {"title", "created_at", "genres"}
 
 
 def test_shelf_progress_and_last_position(tmp_path):
@@ -468,7 +469,18 @@ def test_overview_has_every_field(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client, "总览书")
     out = client.get(f"/api/novels/{nid}/overview").json()
-    assert set(out) == {"title", "created_at", "next", "world", "volumes", "changes", "usage", "last_position", "lines"}
+    assert set(out) == {
+        "title",
+        "created_at",
+        "genres",
+        "next",
+        "world",
+        "volumes",
+        "changes",
+        "usage",
+        "last_position",
+        "lines",
+    }
     assert out["title"] == "总览书"
     assert out["next"]["primary"]["action"] == "goto" and "故事核" in out["next"]["text"]
     assert out["world"]["steps"] == [{"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False}]
@@ -1171,7 +1183,17 @@ def test_chapters_list_includes_partial_and_authors(tmp_path):
     first_id = plan.add_card_chapter(tmp_path, nid, cid, "第一章", "第一段\n\n第二段", volume=vol)["id"]
     second_id = plan.write_chapter_partial(tmp_path, nid, cid, "第二章", "半截", volume=vol)
     first, second = client.get(url).json()
-    assert set(first) == {"id", "position", "title", "body", "partial", "authors", "status", *CHAPTER_PLAN_FIELDS}
+    assert set(first) == {
+        "id",
+        "position",
+        "title",
+        "body",
+        "partial",
+        "authors",
+        "seeds",
+        "status",
+        *CHAPTER_PLAN_FIELDS,
+    }
     assert (first["id"], first["position"], first["title"], first["body"], first["partial"]) == (
         first_id,
         1,
@@ -1581,6 +1603,12 @@ def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_th
     bundle_url = card_url(client, nid, cid, tail=f"/chapters/{first}/bundle")
     preview = client.get(bundle_url).json()
     assert preview["source"] == "preview" and preview["is_last"] is False
+    assert preview["preview"] is True and "不含模型挑选" in preview["preview_note"]
+    assert "一张卡的第一章" in preview["derived_switches"] and set(preview["skill_names"]) == {
+        "always",
+        "picked",
+        "switched",
+    }
     sections = {s["key"]: s["text"] for s in preview["sections"]}
     assert sections["task"] == "入席" and sections["end_state"] == "停在门口" and "endpoint" not in sections
     # 写完的章给开写时存下的那一份，不事后重拼
@@ -1711,3 +1739,24 @@ def test_old_marks_with_title_still_read_and_realign(tmp_path):
     client.put(url, json={"title": "新章名", "body": "甲段\n\n乙段"})
     assert [a["author"] for a in read()["authors"]] == ["ai", "ai"]
     assert [m["a"] for m in changes.marks_snapshot(tmp_path, nid, ref)] == ["ai", "ai"]
+
+
+def test_genres_are_set_over_http_from_the_whitelist_and_shown_on_the_shelf(tmp_path):
+    client = make_client(tmp_path)
+    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
+    assert client.get(f"/api/novels/{nid}").json()["genres"] == []
+    assert client.put(f"/api/novels/{nid}/genres", json={"genres": ["悬疑", "不存在的词"]}).status_code == 400
+    assert client.put(f"/api/novels/{nid}/genres", json={"genres": ["悬疑", "悬疑", "升级流"]}).json() == {
+        "genres": ["悬疑", "升级流"]
+    }
+    assert client.get(f"/api/novels/{nid}").json()["genres"] == ["悬疑", "升级流"]
+    assert client.get("/api/novels").json()[0]["genres"] == ["悬疑", "升级流"]
+    four = ["悬疑", "升级流", "言情", "都市"]
+    assert client.put(f"/api/novels/{nid}/genres", json={"genres": four}).status_code == 400
+    assert client.get(f"/api/novels/{nid}").json()["genres"] == ["悬疑", "升级流"]  # 被拒的不改
+
+
+def test_skill_switch_and_genre_lists_are_served(tmp_path):
+    client = make_client(tmp_path)
+    assert "打斗戏" in client.get("/api/skill-switches").json()
+    assert "悬疑" in client.get("/api/genres").json()

@@ -14,7 +14,7 @@ let pendingStop = Promise.resolve();
 //   began({mode, chapterId, follow})        一开始调用（不论后端接不接受），页面据此换地址；
 //   started({chapterId, position, follow})  收到后端的 start，新章的 id 和第几章定了；
 //   follow 是 start 的选项（默认真）：连续写章时给假，页面停在原处不跟着换地址。
-//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, follow, message?, summary?, proposed?, changeId?, check?, retry?}
+//   ended(result)            结束后调用，result = {kind:'done'|'stopped'|'error', chapterId, position, mode, follow, message?, summary?, proposed?, changeId?, check?, overLimit?, retry?}
 //                            页面在这里重新取数据；ended 返回之前 state 还保持原样，所以页面不会闪空。
 // 流结束后 state.phase 回到 idle：写出来的章从此以后由页面的数据负责显示。
 // start 的返回值就是那份 result（ended 处理完之后）；页面中途离开、被 abort 时返回 undefined——连续写章靠它一章接一章。
@@ -30,6 +30,7 @@ export function useWriteSession(where, handlers) {
     steps: [],
     stepIndex: 0,
     error: null, // {message, retry}：上一次没有写成的原因
+    compressing: false, // 正文超过硬上限，后端正在压缩一次
   });
   const active = computed(() => state.phase !== "idle");
 
@@ -56,7 +57,7 @@ export function useWriteSession(where, handlers) {
     const mine = ++epoch;
     at = where();
     Object.assign(state, {
-      phase: "prepare", mode, chapterId, position, title: seed?.title ?? "", text: seed?.body ?? "", target: null, steps: [], stepIndex: 0, error: null,
+      phase: "prepare", mode, chapterId, position, title: seed?.title ?? "", text: seed?.body ?? "", target: null, steps: [], stepIndex: 0, error: null, compressing: false,
     });
     stopping = false;
     controller = new AbortController();
@@ -77,11 +78,15 @@ export function useWriteSession(where, handlers) {
         handlers.started?.({ chapterId: data.chapter_id, position: data.position, follow });
       } else if (event === "title") state.title = data.text;
       else if (event === "token") state.text += data.text;
+      else if (event === "compressing") state.compressing = true;
+      else if (event === "compressed") state.compressing = false; // 压缩稿已存盘，页面在 ended 里重新取数据
       else if (event === "summary") end = { ...end, summary: data.text };
       else if (event === "proposed") end = { ...end, proposed: data }; // 写完后提的线记录、资源变化、新线候选的条数
-      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, changeId: data.change_id, check: data.check };
+      else if (event === "done") end = { ...end, kind: "done", chapterId: data.chapter_id, position: data.position, changeId: data.change_id, check: data.check, overLimit: !!data.over_limit };
       else if (event === "stopped") end = { ...end, kind: "stopped", chapterId: data.chapter_id, position: data.position };
       else if (event === "error") end = { ...end, kind: "error", chapterId: data.chapter_id, position: data.position, message: data.message, chars: data.chars };
+      // 压缩失败或压缩稿更长时后端不发 compressed：写章一结束提示就要收掉
+      if (event === "done" || event === "stopped" || event === "error") state.compressing = false;
     };
 
     try {
@@ -107,6 +112,7 @@ export function useWriteSession(where, handlers) {
       if (stopping) await pendingStop; // 页面重新取数据前先等后端存好盘
       await handlers.ended?.(result);
     } finally {
+      state.compressing = false;
       state.phase = "idle";
     }
     return result;

@@ -275,7 +275,7 @@ def test_check_chapter_model_failure_is_only_logged_and_leaves_the_rest_of_the_c
 
 
 def test_load_prompt_reads_real_prompt_files():
-    for name in ("plan_followup", "plan_chapter_draft", "chapter_check", "writing_skill"):
+    for name in ("plan_followup", "plan_chapter_draft", "chapter_check"):
         text = llm.load_prompt(name)
         assert text.strip()
         assert text == (llm.PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")

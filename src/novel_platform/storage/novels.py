@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.skills.switches import read_genres_whitelist
 from novel_platform.storage import db
 from novel_platform.storage.files import now, read_text, write_text
 from novel_platform.storage.models import Book
@@ -68,7 +69,7 @@ def get_book(s: Session, novel_id: str) -> Book:
 def get_meta(root: Path, novel_id: str) -> dict:
     with session(root, novel_id) as s:
         book = get_book(s, novel_id)
-        return {"title": book.title, "created_at": book.created}
+        return {"title": book.title, "created_at": book.created, "genres": list(book.genres)}
 
 
 def create(root: Path, title: str) -> str:
@@ -83,6 +84,24 @@ def create(root: Path, title: str) -> str:
 def rename(root: Path, novel_id: str, title: str) -> None:
     with session(root, novel_id) as s:
         get_book(s, novel_id).title = title.strip()
+
+
+MAX_GENRES = 3
+
+
+def set_genres(root: Path, novel_id: str, genres: list[str]) -> None:
+    """题材标签只收名单里的词：去重、最多 3 个。不合格整次拒绝，不留一半。"""
+    allowed = read_genres_whitelist()
+    if not isinstance(genres, list) or any(not isinstance(g, str) for g in genres):
+        raise InvalidInput("题材要是一串词")
+    unique = list(dict.fromkeys(genres))
+    unknown = [g for g in unique if g not in allowed]
+    if unknown:
+        raise InvalidInput(f"不在题材名单里的词：{'、'.join(unknown)}")
+    if len(unique) > MAX_GENRES:
+        raise InvalidInput(f"题材最多选 {MAX_GENRES} 个")
+    with session(root, novel_id) as s:
+        get_book(s, novel_id).genres = unique
 
 
 def delete(root: Path, novel_id: str) -> None:
@@ -129,5 +148,5 @@ def list_all(root: Path) -> list[dict]:
             SQLAlchemyError,
         ):  # 没有库、库打不开或坏了：跳过，不让一个坏目录拖垮整个列表
             continue
-        out.append({"novel_id": entry.name, "title": meta["title"], "created_at": meta["created_at"]})
+        out.append({"novel_id": entry.name, **meta})
     return sorted(out, key=lambda n: n["created_at"])

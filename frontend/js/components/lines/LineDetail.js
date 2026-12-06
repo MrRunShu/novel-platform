@@ -1,6 +1,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import ConfirmDialog from "../ConfirmDialog.js";
 import InlineName from "../InlineName.js";
+import LineTags from "./LineTags.js";
 import LineAxis from "./LineAxis.js";
 import LinePicker from "./LinePicker.js";
 import LineRecords from "./LineRecords.js";
@@ -13,7 +14,7 @@ import { setQuote } from "../../stores/chat.js";
 // 展开的一条线（线库页里双击一行进来，在同一个内容组件里）：纲块（线名和作用就地改，引用、⋯）、轨迹、记录。
 // 对线的所有改动都在这里调接口，改完 emit changed 让页面重新取；去别的线 / 回列表由页面决定（open-line、back）。
 export default {
-  components: { ConfirmDialog, InlineName, LineAxis, LinePicker, LineRecords, PopMenu },
+  components: { ConfirmDialog, InlineName, LineAxis, LineTags, LinePicker, LineRecords, PopMenu },
   props: {
     novelId: { type: String, required: true },
     line: { type: Object, required: true }, // GET /lines/{id}
@@ -55,6 +56,25 @@ export default {
     };
     const saveName = saveField("name");
     const saveRole = saveField("role");
+    // 线的属性：三个开关（设成主线时后端会清掉别的线的主线）和三段文字，一律走 PUT /lines/{id}
+    const flags = computed(() => [
+      { field: "is_main", label: LINES.props.main, tip: LINES.props.mainTip, on: props.line.is_main },
+      { field: "is_long", label: LINES.props.long, tip: LINES.props.longTip, on: props.line.is_long },
+      { field: "is_reference", label: LINES.props.reference, tip: LINES.props.referenceTip, on: props.line.is_reference },
+    ]);
+    const texts = [
+      { field: "main_impact", label: LINES.props.impact, holder: LINES.props.impactHolder, save: saveField("main_impact") },
+      { field: "planned_clash", label: LINES.props.clash, holder: LINES.props.clashHolder, save: saveField("planned_clash") },
+      { field: "people_note", label: LINES.props.people, holder: LINES.props.peopleHolder, save: saveField("people_note") },
+    ];
+    async function toggleFlag(f) {
+      error.value = "";
+      try {
+        await saveField(f.field)(!f.on);
+      } catch (e) {
+        error.value = errorText(e);
+      }
+    }
     const quote = () => setQuote({ ref: `line:${props.line.id}`, text: `${LINES.line} · ${props.line.name}${props.line.role ? `：${props.line.role}` : ""}` });
 
     async function guarded(work) {
@@ -100,7 +120,7 @@ export default {
 
     return {
       view, picked, picker, dropping, removing, busy, error, closed, counts, serials, peopleText, vars: computed(() => lineVars(props.line.serial)),
-      saveName, saveRole, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES,
+      saveName, saveRole, flags, texts, toggleFlag, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES,
     };
   },
   template: `
@@ -125,10 +145,20 @@ export default {
         </div>
         <h1 class="lblock__name">
           <InlineName :value="line.name" :label="LINES.editName" :max="60" :save="saveName"><span class="inline-name__text">{{ line.name }}</span></InlineName>
+          <LineTags :line="line" />
         </h1>
         <p class="lblock__role"><span class="lblock__role-label">{{ LINES.role }}</span>
           <InlineName :value="line.role" :label="LINES.editRole" :max="500" :save="saveRole"><span class="inline-name__text lblock__role-text">{{ line.role || '—' }}</span></InlineName>
         </p>
+        <p v-if="line.is_reference" class="lblock__ref">{{ LINES.props.referenceNote }}</p>
+        <div class="lprops">
+          <div class="lprops__flags" role="group" :aria-label="LINES.props.flags">
+            <button v-for="f in flags" :key="f.field" type="button" class="lflag" :class="{ 'lflag--on': f.on }" :aria-pressed="f.on" :title="f.tip" @click="toggleFlag(f)">{{ f.label }}</button>
+          </div>
+          <p v-for="t in texts" :key="t.field" class="lprops__row"><span class="lprops__k">{{ t.label }}</span>
+            <InlineName :value="line[t.field]" :label="t.label" :placeholder="t.holder" :max="500" :save="t.save"><span class="inline-name__text lprops__v" :class="{ 'lprops__v--empty': !line[t.field] }">{{ line[t.field] || t.holder }}</span></InlineName>
+          </p>
+        </div>
         <div class="lblock__stat">
           <span>{{ counts.text }}</span>
           <span>{{ LINES.people(peopleText) }}</span>

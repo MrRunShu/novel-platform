@@ -16,6 +16,7 @@ import { chat, refreshSuggestions, setQuote } from "../stores/chat.js";
 // 聊天里采纳也会走到这里：名字表跟着 chat.suggestTick 重取。
 // "故事线"页签另外只读地列出这张卡各章计划里涉及的线（chapters 来自页面），"人物"页签只列这张卡已有的人物，
 // 要加人从"＋ 加人物"的选人弹层（PersonPicker）里选。
+// "伏笔 N"页签（只有卡）：全书已埋、还没收的伏笔，每笔写埋在哪，标出规划里计划在这张卡收的（AI 色）；数据来自 seedsUrl，只读。
 const KINDS = {
   // linesField：线挂在哪一格；pack：把"挂着的线"变成那一格要的形状
   card: { linesField: "attached_lines", pack: (list) => list.map(({ line_id, kind }) => ({ line_id, kind })), people: true, plan: true },
@@ -33,6 +34,7 @@ export default {
     accent: { type: String, default: "camel" },
     consoleUrl: { type: String, required: true }, // PUT 想法、线、人物、答案的接口
     planUrl: { type: String, default: "" }, // 卡的计划接口（"AI 的规划"用）
+    seedsUrl: { type: String, default: "" }, // 卡的伏笔接口（"伏笔 N"用，只有卡）
     big: { type: String, default: "" }, // 大字：卡的核心、卷的基调
     endpoint: { type: String, default: null }, // 终点；不是 null 才显示（只有卡有）
     idea: { type: String, default: "" },
@@ -191,6 +193,19 @@ export default {
       }
     }
 
+    // ---- 伏笔：全书没收的伏笔，标出计划在这张卡收的；进页和规划换了就重取，胶囊上的数字要一直对 ----
+    const seedList = ref([]);
+    async function loadSeeds() {
+      if (!cfg.plan || !props.seedsUrl) return;
+      try {
+        seedList.value = (await api("GET", props.seedsUrl)).unclosed;
+      } catch (e) {
+        error.value = errorText(e);
+      }
+    }
+    onMounted(loadSeeds);
+    watch(() => [props.planKey, props.seedsUrl], loadSeeds);
+
     // ---- AI 的规划：人物状态变化来自这张卡的计划（每次点开重新取） ----
     const shifts = ref([]);
     const resourceLines = ref([]);
@@ -224,14 +239,14 @@ export default {
     const staleReasons = computed(() => [staleNames.value.length && CONSOLE.planStale(staleNames.value), inputsChanged.value && props.canReplan && CONSOLE.planInputsChanged].filter(Boolean));
     const caps = computed(() =>
       text.caps.map((c) => {
-        const count = { lines: chips.value.filter((c) => !c.pending).length + candidates.value.length, people: people.value.length, questions: pending.value.length }[c.id] ?? 0;
+        const count = { lines: chips.value.filter((c) => !c.pending).length + candidates.value.length, people: people.value.length, questions: pending.value.length, seeds: seedList.value.length }[c.id] ?? 0;
         return { ...c, count: count || "", warn: c.id === "questions" || (c.id === "lines" && candidates.value.length > 0), on: open.value === c.id };
       }),
     );
     const hint = computed(() => text.caps.find((c) => c.id === open.value).hint);
 
     return {
-      CONSOLE, LINES, text, cfg, open, error, caps, hint, chips, candidates, candidatesDone, chapterLines, chaptersReady, peopleList, chosen, plannedPeople, pickerOpen, addPerson, dropPerson, pick, put, dropLine, quoteLine, quote,
+      CONSOLE, LINES, text, cfg, open, error, caps, hint, chips, candidates, candidatesDone, chapterLines, chaptersReady, peopleList, chosen, plannedPeople, seedList, pickerOpen, addPerson, dropPerson, pick, put, dropLine, quoteLine, quote,
       mineEditing, mineDraft, mineInput, mineStart, mineDone, mineSend, heldBody, ideaUnsent, drafts, pending, answered, reopen, answer, shifts, resourceLines, staleReasons,
     };
   },
@@ -328,6 +343,16 @@ export default {
               <button type="button" class="soft-btn console__redo" :aria-label="CONSOLE.reopenAria(r.q)" @click="reopen(r)">{{ CONSOLE.reopen }}</button>
             </div>
           </template>
+        </template>
+
+        <template v-else-if="open === 'seeds'">
+          <div v-for="s in seedList" :key="s.id" class="console__seed">
+            <span class="serif console__seed-what" :title="s.what">{{ s.what }}</span>
+            <span class="console__seed-at" :title="CONSOLE.seedAt(s.chapter_label)">{{ CONSOLE.seedAt(s.chapter_label) }}</span>
+            <span class="console__seed-tag" :class="{ 'console__seed-tag--ai': s.close_here }">{{ s.close_here ? CONSOLE.seedAi : CONSOLE.seedNotHere }}</span>
+          </div>
+          <span v-if="!seedList.length" class="console__none">{{ CONSOLE.seedsNone }}</span>
+          <p class="console__seeds-note">{{ CONSOLE.seedsNote }}</p>
         </template>
 
         <template v-else-if="open === 'plan'">

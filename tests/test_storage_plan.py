@@ -34,6 +34,7 @@ _PLAN_KEYS = (
     "unit_id",
     "lines",
     "update_error",
+    "switches",
 )
 
 
@@ -1198,3 +1199,15 @@ def test_with_core_replaces_only_the_core(body):
 def test_with_core_rejects_empty():
     with pytest.raises(InvalidInput):
         plan.with_core(_CORE_BODIES[0], "  ")
+
+
+def test_update_chapter_saves_switches_dedupes_them_and_rejects_bad_ones(tmp_path, nid, vol):
+    card = fake_id("card")
+    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
+    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
+    plan.update_chapter(tmp_path, nid, card, chapter, {"switches": ["打斗戏", "打斗戏", "谈判戏"]}, volume=vol)
+    assert plan.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]
+    for bad in (["没有这种戏"], "打斗戏", [1], [f"x{n}" for n in range(9)]):
+        with pytest.raises(InvalidInput):
+            plan.update_chapter(tmp_path, nid, card, chapter, {"switches": bad}, volume=vol)
+    assert plan.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]

@@ -1,0 +1,254 @@
+"""带脚本回复的假模型页面服务：给真实浏览器验收用，不调真模型、不碰真实 data/。
+
+    python tests/fake_app.py --port 8765
+
+数据放在一个临时文件夹里，进程退出就没了。预置数据是 seed(svc)，模型的回复是 reply_for(role, user)；
+以后几段要验收别的页面时，往这两个函数里加东西。"""
+
+import argparse
+import json
+import re
+import tempfile
+from pathlib import Path
+
+from conftest import FakeChat
+
+from novel_platform.app import create_app
+from novel_platform.config import Settings
+from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
+from novel_platform.llm.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.pitch import PITCH_LINE, POSITIONING_LINE
+from novel_platform.service import Service
+from novel_platform.storage import docs, ids, lines, novels, plan, seeds
+
+ROLES = ("skill_pick", "worldbuild_followup", "worldbuild_draft", "pitch", "book_name", "plan_chapter_draft")
+ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
+
+OUTLINE = (
+    "预计篇幅：200 万字\n"
+    f"{PITCH_LINE}规则怪谈里的新员工，拿到的手册和别人不一样\n"
+    f"{POSITIONING_LINE}规则怪谈 × 职场反差\n"
+    "故事内核：新员工靠一本多出三页的员工手册，在怪谈公司里活下来\n"
+    "主线：查清手册为什么多出三页"
+)
+CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
+TASKS = ("压缩后能降到 3000 字以内的长章", "压缩后仍超过 3000 字的长章")  # 任务文字里的标记决定假模型回哪种稿
+SCENES = (["打斗戏", "谈判戏"], [])  # 每章勾选的"有什么戏"
+
+# 用到的次数：换一批、重复操作时回复要变，页面才看得出来
+_calls: dict[str, int] = {}
+
+
+def _nth(role: str) -> int:
+    _calls[role] = _calls.get(role, 0) + 1
+    return _calls[role]
+
+
+def _han(n: int) -> str:
+    """恰好 n 个汉字的正文，每 20 字一个句号（句号不算汉字）。"""
+    sentence = "夜里的走廊很长手册上多出来的三页写着没人读过的规则"
+    pure = (sentence * (n // len(sentence) + 1))[:n]
+    return "。".join(pure[i : i + 20] for i in range(0, n, 20)) + "。"
+
+
+def _chapter(title: str, han_count: int) -> str:
+    return f"# {title}\n\n" + _han(han_count)
+
+
+def _json(value) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _draft_blocks(user: str) -> str:
+    """起草回复：本步任务里要哪些设定就写哪些；第 1 站（大纲）带题材块。"""
+    task = user.split("本步已有的问答")[0]
+    if "大纲" in task:
+        return f"【大纲】\n{OUTLINE}\n【题材】\n" + _json(["悬疑"])
+    if "故事引擎" in task:
+        return "【故事引擎】\n爽点来源：每一章都靠一条新规则翻盘\n基调与文风：冷幽默"
+    names = re.findall(r"《?([^\s《》：]{2,8})》?[：:]", task)
+    return "".join(f"【{n}】\n（待定）\n" for n in list(dict.fromkeys(names))[:1] or ["未分配"])
+
+
+def reply_for(role: str, user: str) -> str:
+    """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
+    n = _nth(role)
+    if role == "skill_pick":
+        return _json({"names": []})
+    if role == "worldbuild_followup":
+        return _json({"done": True, "card": None, "suggestions": []})
+    if role == "worldbuild_draft":
+        return _draft_blocks(user)
+    if role == "pitch":  # 每次换一批，字都不一样
+        return _json(
+            {
+                "pitches": [
+                    {
+                        "point": f"第{n}批卖点{i}：手册多出三页，读者想知道那三页写了什么",
+                        "positioning": f"规则怪谈 × 职场反差 {i}",
+                        "ask": f"那三页是谁加的？{i}",
+                    }
+                    for i in (1, 2, 3)
+                ]
+            }
+        )
+    if role == "book_name":  # 书名里不能有标点和数字，所以用天干区分批次
+        g = "甲乙丙丁戊己庚辛壬癸"[(n - 1) % 10]
+        return _json({"names": [f"{g}组员工手册第十三条", f"{g}组下班以后别回头", f"{g}组我拿的是员工手册"]})
+    if role == "plan_chapter_draft":
+        return (
+            _chapter("入席", 3300)
+            if TASKS[0] in user
+            else _chapter("夜谈", 3400)
+            if TASKS[1] in user
+            else _chapter("短章", 800)
+        )
+    if role == "chapter_compress":
+        return _chapter("入席", 2500) if "入席" in user else _chapter("夜谈", 3200)  # 第二章压缩后仍超限
+    if role == "chapter_summary":
+        return "新员工在宴上发现手册多出三页。"
+    if role == "line_update":
+        return _json({"线记录": [], "资源变化": [], "新线候选": []})
+    if role == "chapter_check":
+        return _json({"reached": True, "note": ""})
+    return f"假模型不认识这个角色：{role}"
+
+
+def role_of(system: str) -> str:
+    """系统提示词属于哪个角色：按提示词文件开头几十个字认。"""
+    for name in ROLES:
+        if system.startswith(load_prompt(name)[:40]):
+            return name
+    return ""
+
+
+class ScriptedChat(FakeChat):
+    """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
+
+    def _call(self, messages, stop=None, run_manager=None, **kwargs) -> str:
+        system, user = messages[0].content, messages[-1].content
+        self.calls.append((system, user))
+        return reply_for(role_of(system), user)
+
+
+PAST_CARD = "# 前情\n\n## 核心\n新员工度过前七夜\n\n## 章节安排（建议）\n1. 到岗\n2. 夜巡"
+PLAN_CARD = "# 揭晓\n\n## 核心\n撕掉的一页被找到\n\n## 章节安排（建议）\n1. 翻档案\n2. 对质"
+
+
+def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> dict:
+    """「线和伏笔」页面要看的数据，全部走存储函数直接写库（不靠模型回复）。
+    第 2 卷：卡"前情"七章已写完，卡"揭晓"两章待写（章计划里带埋伏笔、收伏笔）；第 1 卷就是上面那张卡，所以线库阶段表有"前面的卷"这一列。
+    线：主线、长线、参照线、一条停了六章没出现的线，再加一条普通线；两笔预置的伏笔：一笔已收、一笔埋下还没收，
+    加上"揭晓"第 1 章计划埋的一笔（计划中），伏笔视图共三笔；"揭晓"第 2 章计划收那笔没收的。相撞、汇流各有一处。"""
+    root = svc.root
+    volume = plan.create_volume(root, nid)
+    with novels.session(root, nid) as s:
+        past, reveal = ids.new_id(s), ids.new_id(s)
+    plan.add_card(root, nid, past, "开头", PAST_CARD, volume=volume)
+    done = [plan.add_card_chapter(root, nid, past, f"第{n}夜", _han(200), volume=volume)["id"] for n in range(1, 8)]
+    plan.add_card(root, nid, reveal, "卷末尾", PLAN_CARD, volume=volume)
+    todo = [
+        plan.add_planned_chapter(root, nid, reveal, volume=volume, task=t)["id"] for t in ("翻出旧档案", "当面对质")
+    ]
+
+    def line(name: str, role: str, **marks) -> dict:
+        return lines.create_line(root, nid, name, role, **marks)
+
+    def record(target: dict, kind: str, text: str, **where) -> dict:
+        return lines.add_record(root, nid, target["id"], kind, text, **where)
+
+    main = line("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见", is_main=True)
+    long_ = line("公司的真正主人", "整本书最后才揭开", is_long=True)
+    reference = line("二十年前的旧员工", "按真实发生的时间排，只给规划看", is_reference=True)
+    absent = line("红衣前台", "夜里总在前台的那个人")
+    plain = line("同期入职的老周", "和主角一起入职的同事")
+
+    # 第 1 卷只有计划章：记录挂在卡上，没有章号
+    sow_a = record(main, "伏笔", "手册第十三条后面多出三页空白", card_id=first_card)
+    record(reference, "进展", "二十年前，第一个拿到多页手册的人失踪", card_id=first_card)
+    seed_a = seeds.add_seed(root, nid, "手册第十三条后面多出的三页空白", line_id=main["id"], record_id=sow_a["id"])
+    record(reference, "进展", "旧员工留下的工牌编号和主角只差一位", chapter_id=done[0])
+    record(absent, "进展", "前台的红衣人对主角点了点头", chapter_id=done[0])  # 之后又写完 6 章，她没再出现
+    sow_b = record(long_, "伏笔", "前台抽屉里上了锁的名册", chapter_id=done[1])
+    seed_b = seeds.add_seed(root, nid, "前台抽屉里上了锁的名册", line_id=long_["id"], record_id=sow_b["id"])
+    clash = record(main, "进展", "主角在档案室门口撞见管理层", chapter_id=done[2])
+    lines.set_entries(root, nid, clash["id"], [(main["id"], "进展"), (long_["id"], "进展", "clash")])
+    flow = record(plain, "进展", "老周把自己的发现告诉了主角", chapter_id=done[3])
+    lines.set_entries(root, nid, flow["id"], [(plain["id"], "进展"), (main["id"], "进展", "merge")])
+    record(
+        main, "收束", "第三页上写着主角自己的名字", chapter_id=done[4], closes_seed_id=seed_a["id"]
+    )  # 收伏笔，线还没完
+    record(long_, "进展", "名册的锁上有新鲜的划痕", chapter_id=done[5])
+    record(plain, "进展", "老周请了病假", chapter_id=done[6])
+    seeds.update_chapter_plan(
+        root, nid, reveal, todo[0], {"plant": [{"what": "档案柜里少了一格", "plan_close": "第 2 章"}]}, volume=volume
+    )
+    seeds.update_chapter_plan(root, nid, reveal, todo[1], {"close": [{"seed_id": seed_b["id"]}]}, volume=volume)
+    return {
+        "volume2": volume,
+        "past_card": past,
+        "reveal_card": reveal,
+        "past_chapters": done,
+        "reveal_chapters": todo,
+        "lines": {
+            "main": main["id"],
+            "long": long_["id"],
+            "reference": reference["id"],
+            "absent": absent["id"],
+            "plain": plain["id"],
+        },
+        "seeds": {"closed": seed_a["id"], "open": seed_b["id"]},
+    }
+
+
+def seed(svc: Service) -> dict:
+    """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
+    nid = svc.create_novel("")
+    outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
+    docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
+    novels.set_genres(svc.root, nid, ["悬疑"])
+    volume = plan.first_volume(svc.root, nid)
+    with novels.session(svc.root, nid) as s:
+        card = ids.new_id(s)
+    plan.add_card(svc.root, nid, card, "开头", CARD, volume=volume)
+    chapters = []
+    for n, (task, scenes) in enumerate(zip(TASKS, SCENES), start=1):
+        row = plan.add_planned_chapter(svc.root, nid, card, volume=volume, task=task)
+        plan.update_chapter(
+            svc.root, nid, card, row["id"], {"end_state": f"章末{n}", "switches": scenes}, volume=volume
+        )
+        chapters.append(row["id"])
+    plan.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条", volume=volume)
+    made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
+    return {**made, **seed_lines(svc, nid, volume, card)}
+
+
+def make_service(root: Path) -> Service:
+    guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
+    plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
+    model = ScriptedChat(responses=[""])
+    return Service(root, lambda: model, guide, plan_guide)
+
+
+def build(root: Path):
+    """(应用, 预置数据的 id)：测试和命令行共用。"""
+    svc = make_service(root)
+    # 页面右下角的"选择模型"要读 /api/model：给一个没有密钥的选择器，页面不报 400；真正的回复仍来自 ScriptedChat
+    settings = Settings(root, "", "fake", "deepseek", "", "")
+    return create_app(svc, ModelSelector(settings, root)), seed(svc)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+    import uvicorn
+
+    with tempfile.TemporaryDirectory(prefix="fake_app_", ignore_cleanup_errors=True) as root:
+        app, made = build(Path(root))
+        print(f"假模型服务：http://127.0.0.1:{args.port}  预置的书 {made['novel_id']}，数据在 {root}（退出即删）")
+        uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

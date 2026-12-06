@@ -5,7 +5,7 @@ from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardplan, db, lines, novels, plan, planview, units
+from novel_platform.storage import cardplan, db, lines, novels, plan, planview, seeds, units
 from novel_platform.storage.models import Card, Chapter, Doc, Faction, Line, Person, Shift
 
 CARD = fake_id("abc")
@@ -115,6 +115,7 @@ def _replan_setup(tmp_path, nid, vol, person):
     )  # 作者改过的终点规划不覆盖，另有测试
     first = plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="老任务一")
     plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol, task="老任务二")
+    plan.update_chapter(tmp_path, nid, CARD, first["id"], {"switches": ["打斗戏"]}, volume=vol)
     cardplan.add_shift(
         tmp_path, nid, CARD, {"kind": "plot", "content": "老转折", "chapter_id": first["id"]}, volume=vol
     )
@@ -689,3 +690,73 @@ def test_read_plan_shows_planned_resources_with_names_and_chapter_numbers(tmp_pa
     with db.session(tmp_path, nid) as s:
         s.delete(s.get(Person, person))
     assert cardplan.read_plan(tmp_path, nid, CARD, volume=vol)["planned_resources"] == []  # 人物没了就跳过
+
+
+def test_replace_plan_saves_chapter_switches_and_read_plan_returns_them(tmp_path, nid, vol, card):
+    chapters = [{"task": "甲", "end_state": "乙", "switches": ["打斗戏", "谈判戏"]}, {"task": "丙", "end_state": "丁"}]
+    cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "终", "chapters": chapters}, volume=vol)
+    assert [c["switches"] for c in _read(tmp_path, nid, vol)["chapters"]] == [["打斗戏", "谈判戏"], []]
+
+
+def test_replace_plan_rejects_a_switch_name_that_is_not_in_the_list(tmp_path, nid, vol, card):
+    chapters = [{"task": "甲", "end_state": "乙", "switches": ["不存在的戏"]}]
+    with pytest.raises(InvalidInput):
+        cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "终", "chapters": chapters}, volume=vol)
+
+
+# ---- 新线候选的标记；规划里的伏笔挂线按线名写 ----
+
+
+def test_replace_plan_stores_candidate_marks_on_the_pending_line_and_accepting_drops_a_second_main(
+    tmp_path, nid, vol, card
+):
+    lines.create_line(tmp_path, nid, "旧主线", "作用", is_main=True)
+    cardplan.replace_plan(
+        tmp_path,
+        nid,
+        CARD,
+        _plan(
+            new_lines=[
+                {"name": "候选", "role": "到哪里", "is_main": True, "is_long": True, "people_note": "两人和好"},
+                {"name": "没标记的候选", "role": "x"},
+            ]
+        ),
+        volume=vol,
+    )
+    got = {x["name"]: x for x in lines.list_lines(tmp_path, nid)}
+    assert (got["候选"]["state"], got["候选"]["is_main"], got["候选"]["is_long"]) == ("pending", True, True)
+    assert got["候选"]["people_note"] == "两人和好"
+    assert got["旧主线"]["is_main"] is True  # 候选待确认时不抢主线
+    assert (got["没标记的候选"]["is_main"], got["没标记的候选"]["main_impact"]) == (False, "")
+    lines.accept(tmp_path, nid, got["候选"]["id"])
+    after = {x["name"]: x for x in lines.list_lines(tmp_path, nid)}
+    assert (after["候选"]["is_main"], after["候选"]["is_long"], after["旧主线"]["is_main"]) == (False, True, True)
+
+
+def test_replace_plan_resolves_seed_line_names_for_confirmed_and_candidate_lines(tmp_path, nid, vol, card):
+    confirmed = lines.create_line(tmp_path, nid, "旧线", "作用")
+    seeds_spec = {
+        "plant": [
+            {"what": "挂旧线", "plan_close": "", "line": "旧线"},
+            {"what": "挂候选", "plan_close": "第三章", "line": "候选线"},
+            {"what": "不挂线", "plan_close": "", "line": None},
+        ],
+        "close": [],
+    }
+    data = _plan(2, new_lines=[{"name": "候选线", "role": "x"}])
+    data["chapters"][0]["seeds"] = seeds_spec
+    cardplan.replace_plan(tmp_path, nid, CARD, data, volume=vol)
+    candidate = next(x for x in lines.list_lines(tmp_path, nid) if x["name"] == "候选线")
+    got = {x["what"]: x for x in seeds.list_seeds(tmp_path, nid)}
+    assert got["挂旧线"]["line_id"] == confirmed["id"]
+    assert got["挂候选"]["line_id"] == candidate["id"] and got["挂候选"]["plan_close"] == "第三章"
+    assert got["不挂线"]["line_id"] is None
+
+
+def test_replace_plan_refuses_a_seed_on_an_unknown_line_and_writes_nothing(tmp_path, nid, vol, card):
+    data = _plan(2)
+    data["chapters"][0]["seeds"] = {"plant": [{"what": "猎枪", "plan_close": "", "line": "不存在"}], "close": []}
+    with pytest.raises(InvalidInput, match="不在线库里"):
+        cardplan.replace_plan(tmp_path, nid, CARD, data, volume=vol)
+    assert seeds.list_seeds(tmp_path, nid) == []
+    assert _read(tmp_path, nid, vol)["chapters"] == []

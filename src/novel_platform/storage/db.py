@@ -4,6 +4,7 @@
 写事务一开始就拿写锁（BEGIN IMMEDIATE）：先读后写的操作（取下一个序号、重排顺序）才不会和别的线程交叉。
 """
 
+import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -26,6 +27,7 @@ from novel_platform.storage.models import (
     Resource,
     ResourceChange,
     SchemaInfo,
+    Seed,
     SeenChapter,
     Shift,
     Unit,
@@ -194,6 +196,53 @@ def _add_resource_amount(conn: Connection) -> None:
         conn.exec_driver_sql("ALTER TABLE resource_changes ADD COLUMN delta FLOAT")
 
 
+def _add_opening_fields(conn: Connection) -> None:
+    """14 -> 15：开书流程的改动合成一步。①books.genres 题材标签；②chapters.switches 每章的"有什么戏"；
+    ③设定「总纲」改名「大纲」（docs 按名字补登记，不迁移的话老书会多出一份空「大纲」、原「总纲」变孤儿）；
+    ④books.world_done 里去掉已撤销的站 twist。每步先查再改，可重复执行。"""
+    inspector = inspect(conn)
+    if "genres" not in {c["name"] for c in inspector.get_columns("books")}:
+        conn.exec_driver_sql(f'ALTER TABLE books ADD COLUMN "genres" {_JSON_LIST}')
+    if "switches" not in {c["name"] for c in inspector.get_columns("chapters")}:
+        conn.exec_driver_sql(f'ALTER TABLE chapters ADD COLUMN "switches" {_JSON_LIST}')
+    # 设定和派系共用一个名字空间（docs._name_taken 两张表一起查），这里同样两张都查
+    has_outline = any(
+        conn.exec_driver_sql(f"SELECT 1 FROM {table} WHERE name = '大纲'").first() is not None
+        for table in ("docs", "factions")
+    )
+    if not has_outline:  # 已有「大纲」说明作者自己建过同名设定：不动，「总纲」留作作者自己的设定
+        conn.exec_driver_sql("UPDATE docs SET name = '大纲' WHERE name = '总纲'")
+    for book_id, done in conn.exec_driver_sql("SELECT id, world_done FROM books").fetchall():
+        steps = (json.loads(done) if isinstance(done, str) else list(done or [])) or []  # JSON null 解出 None
+        if "twist" in steps:  # JSON 列要整个读出再写回
+            conn.exec_driver_sql(
+                "UPDATE books SET world_done = ? WHERE id = ?",
+                (json.dumps([x for x in steps if x != "twist"], ensure_ascii=False), book_id),
+            )
+
+
+_LINES_SEEDS_COLUMNS = (
+    ("lines", "is_main", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("lines", "is_long", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("lines", "is_reference", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("lines", "main_impact", _TEXT),
+    ("lines", "planned_clash", _TEXT),
+    ("lines", "people_note", _TEXT),
+    ("line_entries", "relation", _TEXT),
+    ("line_entries", "closes_seed_id", "TEXT REFERENCES seeds(id) ON DELETE SET NULL"),
+)
+
+
+def _add_lines_seeds(conn: Connection) -> None:
+    """15 -> 16：伏笔表，线的类别标记和三段文字，线上记录每一行的关系（相撞/汇流）和"收哪一笔伏笔"。
+    先建表再加列、每列先看在不在：容忍"表是按当前模型建的"；旧行读出来是 0／空串／NULL。"""
+    Base.metadata.create_all(conn, tables=[Seed.__table__])
+    inspector = inspect(conn)
+    for table, column, definition in _LINES_SEEDS_COLUMNS:
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            conn.exec_driver_sql(f'ALTER TABLE {table} ADD COLUMN "{column}" {definition}')
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -209,6 +258,8 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_replan_memory,
     _add_update_error,
     _add_resource_amount,
+    _add_opening_fields,
+    _add_lines_seeds,
 ]
 
 _engines: dict[str, Engine] = {}

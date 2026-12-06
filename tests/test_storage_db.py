@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, inspect, select, text
 
 from novel_platform.errors import NotFound
 from novel_platform.service import Service
-from novel_platform.storage import changes, db, docs, ids, marks, novels, plan, state
+from novel_platform.storage import changes, db, docs, ids, lines, marks, novels, plan, state
 from novel_platform.storage.models import (
     AuthorMarks,
     Base,
@@ -78,7 +78,7 @@ def test_tables_and_schema_version(tmp_path, nid):
             "author_marks",
             "seen_chapters",
         } <= tables
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
 
 
@@ -121,11 +121,11 @@ def test_v2_book_db_is_upgraded_in_place_with_the_book_tables(tmp_path, nid, vol
     _old_book_db(tmp_path, nid, 2, [t.__table__ for t in tables])
     with db.session(tmp_path, nid) as s:
         assert {"books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         assert s.scalar(text("SELECT count(*) FROM books")) == 0
         s.add(Book(id=nid, title="补上", created="t"))
-    assert novels.get_meta(tmp_path, nid) == {"title": "补上", "created_at": "t"}
+    assert novels.get_meta(tmp_path, nid) == {"title": "补上", "created_at": "t", "genres": []}
 
 
 def _v3_books(tmp_path, nid, rows):
@@ -150,7 +150,7 @@ def test_v3_book_db_gets_last_opened_backfilled_from_last_position_or_created(tm
     pos = '{"route": "#/n/x", "label": "总览", "time": "2026-11-10T08:00:00+00:00"}'
     _v3_books(tmp_path, nid, [(nid, "2026-11-01T00:00:00+00:00", pos)])
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert s.scalar(text("SELECT last_opened FROM books")) == "2026-11-10T08:00:00+00:00"  # 有记过的位置用它
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
 
@@ -176,7 +176,7 @@ def test_v1_book_db_is_upgraded_in_place_through_every_version(tmp_path, nid, vo
     _old_book_db(tmp_path, nid, 1, [Volume.__table__, Card.__table__, Chapter.__table__])
     with db.session(tmp_path, nid) as s:
         assert {"docs", "factions", "people", "books", "author_marks", "seen_chapters"} <= _table_names(s)
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert s.scalar(text("SELECT name FROM volumes")) == "旧卷"
         s.execute(
             text(
@@ -208,7 +208,7 @@ def test_v4_book_db_gets_chapter_plan_columns_with_defaults_not_none(tmp_path, n
         conn.execute(text("INSERT INTO chapters VALUES ('chap0000000a', 'card0000000a', 1, 'done', 'self', '')"))
     old.dispose()
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert "shifts" in _table_names(s)
         card, chapter = s.get(Card, "card0000000a"), s.get(Chapter, "chap0000000a")
         assert card.endpoint == ""
@@ -246,7 +246,7 @@ def test_v5_book_db_gets_suggestion_columns_and_auto_becomes_ai(tmp_path, nid):
         )
     old.dispose()
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         cards = {c.id: c for c in s.scalars(select(Card))}
         assert {i: c.source for i, c in cards.items()} == {
             "card0000000a": "ai",
@@ -268,7 +268,7 @@ def test_suggestion_upgrade_is_skipped_when_the_columns_already_exist(tmp_path, 
     plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "卡", source="ai", volume=plan.first_volume(tmp_path, nid))
     db.dispose(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert s.get(Card, fake_id("abc")).entered is False
 
 
@@ -616,6 +616,7 @@ def test_models_have_the_documented_columns():
         "abilities",
         "abilities_proposal",
         "line_serial",
+        "genres",
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]
@@ -637,6 +638,7 @@ def test_models_have_the_documented_columns():
         "ai_touched",
         "unit_id",
         "lines",
+        "switches",
     ]
     assert [c.name for c in Shift.__table__.columns] == [
         "id",
@@ -702,7 +704,7 @@ def _v6_db(tmp_path, nid):
 def test_v6_book_db_gets_new_tables_and_columns_and_keeps_its_data(tmp_path, nid):
     _v6_db(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
-        assert s.scalar(text("SELECT version FROM schema_info")) == 14
+        assert s.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert _NEW_TABLES <= _table_names(s)
         volume, book = s.get(Volume, "v001"), s.get(Book, "b001")
         assert (volume.name, volume.outline) == ("旧卷", "卷纲")  # 旧数据不变
@@ -747,7 +749,7 @@ def test_person_state_state_column_is_added_to_old_databases_and_the_upgrade_is_
     db.ensure_schema(engine)
     with engine.connect() as conn:
         assert "state" in {c["name"] for c in inspect(conn).get_columns("person_states")}
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
 
 
 def test_planned_at_column_is_added_to_old_databases_with_empty_values_and_the_upgrade_is_idempotent(tmp_path, nid):
@@ -759,7 +761,7 @@ def test_planned_at_column_is_added_to_old_databases_with_empty_values_and_the_u
     db.ensure_schema(engine)
     with engine.connect() as conn:
         assert "planned_at" in {c["name"] for c in inspect(conn).get_columns("cards")}
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
 
 
 def test_replan_memory_columns_are_added_to_old_databases_with_defaults_and_the_upgrade_is_idempotent(tmp_path, nid):
@@ -773,7 +775,7 @@ def test_replan_memory_columns_are_added_to_old_databases_with_defaults_and_the_
     with engine.connect() as conn:
         columns = {c["name"] for c in inspect(conn).get_columns("cards")}
         assert {"rejected_lines", "planned_inputs"} <= columns
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
 
 
 def test_update_error_column_is_added_to_old_databases_with_an_empty_default_and_the_upgrade_is_idempotent(
@@ -787,7 +789,7 @@ def test_update_error_column_is_added_to_old_databases_with_an_empty_default_and
     db.ensure_schema(engine)
     with engine.connect() as conn:
         assert "update_error" in {c["name"] for c in inspect(conn).get_columns("chapters")}
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
 
 
 def test_resource_amount_columns_are_added_to_version_13_databases_and_keep_the_data(tmp_path, nid):
@@ -810,6 +812,113 @@ def test_resource_amount_columns_are_added_to_version_13_databases_and_keep_the_
     with engine.connect() as conn:
         assert "unit" in {c["name"] for c in inspect(conn).get_columns("resources")}
         assert "delta" in {c["name"] for c in inspect(conn).get_columns("resource_changes")}
-        assert conn.scalar(text("SELECT version FROM schema_info")) == 14
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         assert tuple(conn.execute(text("SELECT name, unit FROM resources")).one()) == ("怀表", "")
         assert tuple(conn.execute(text("SELECT kind, delta FROM resource_changes")).one()) == ("获得", None)
+
+
+def _downgrade_to_version_14(engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE books DROP COLUMN genres"))
+        conn.execute(text("ALTER TABLE chapters DROP COLUMN switches"))
+        conn.execute(text("UPDATE schema_info SET version = 14"))
+
+
+def test_opening_fields_add_book_genres_and_chapter_switches_with_empty_defaults_and_are_idempotent(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    _downgrade_to_version_14(engine)
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        assert "genres" in {c["name"] for c in inspect(conn).get_columns("books")}
+        assert "switches" in {c["name"] for c in inspect(conn).get_columns("chapters")}
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+        assert conn.scalar(text("SELECT genres FROM books")) == "[]"
+
+
+def test_outline_doc_is_renamed_from_zonggang_and_left_alone_when_an_outline_already_exists(tmp_path, nid):
+    other = novels.create(tmp_path, "乙")
+    with db.session(tmp_path, nid) as s:
+        s.add(Doc(id="doc0000000a", name="总纲", category="故事基础", content="旧内容"))
+    with db.session(tmp_path, other) as s:
+        s.add(Doc(id="doc0000000b", name="总纲", category="故事基础", content="自己写的"))
+        s.add(Doc(id="doc0000000c", name="大纲", category="故事基础", content="已有"))
+    for novel_id in (nid, other):
+        engine = db.engine_for(tmp_path, novel_id)
+        _downgrade_to_version_14(engine)
+        db.ensure_schema(engine)
+        db.ensure_schema(engine)
+    with db.session(tmp_path, nid) as s:
+        assert [(d.name, d.content) for d in s.scalars(select(Doc))] == [("大纲", "旧内容")]
+    with db.session(tmp_path, other) as s:
+        assert sorted(d.name for d in s.scalars(select(Doc))) == ["大纲", "总纲"]
+
+
+def test_twist_is_removed_from_world_done_by_the_upgrade(tmp_path, nid):
+    state.mark_world_done(tmp_path, nid, "core")
+    state.mark_world_done(tmp_path, nid, "twist")
+    state.mark_world_done(tmp_path, nid, "cast")
+    engine = db.engine_for(tmp_path, nid)
+    _downgrade_to_version_14(engine)
+    db.ensure_schema(engine)
+    assert state.world_done(tmp_path, nid) == ["core", "cast"]
+
+
+def test_outline_rename_is_skipped_when_a_faction_is_already_named_outline(tmp_path, nid):
+    with db.session(tmp_path, nid) as s:
+        s.add(Doc(id="doc0000000a", name="总纲", category="故事基础", content="自己写的"))
+        s.add(Faction(id="fac0000000a", position=0, name="大纲"))
+    engine = db.engine_for(tmp_path, nid)
+    _downgrade_to_version_14(engine)
+    db.ensure_schema(engine)
+    with db.session(tmp_path, nid) as s:
+        assert [d.name for d in s.scalars(select(Doc))] == ["总纲"]
+
+
+def test_a_null_world_done_does_not_break_the_upgrade(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    _downgrade_to_version_14(engine)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE books SET world_done = 'null'"))
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+
+
+def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tmp_path, nid):
+    line = lines.create_line(tmp_path, nid, "线甲", "作用")
+    record = lines.add_record(tmp_path, nid, line["id"], "伏笔", "原文")
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        for column in ("is_main", "is_long", "is_reference", "main_impact", "planned_clash", "people_note"):
+            conn.execute(text(f"ALTER TABLE lines DROP COLUMN {column}"))
+        conn.execute(text("DROP TABLE line_entries"))  # 带外键的列 SQLite 删不掉，整张表按旧样子重建
+        conn.execute(text("DROP TABLE seeds"))
+        conn.execute(
+            text(
+                "CREATE TABLE line_entries (record_id TEXT NOT NULL REFERENCES line_records(id) ON DELETE CASCADE, "
+                "line_id TEXT NOT NULL REFERENCES lines(id) ON DELETE CASCADE, kind TEXT NOT NULL, "
+                "PRIMARY KEY (record_id, line_id))"
+            )
+        )
+        conn.execute(text("INSERT INTO line_entries VALUES (:r, :l, '伏笔')"), {"r": record["id"], "l": line["id"]})
+        conn.execute(text(f"UPDATE schema_info SET version = {len(db._UPGRADES)}"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)  # 跑两遍一样
+    with engine.connect() as conn:
+        inspector = inspect(conn)
+        line_columns = {c["name"] for c in inspector.get_columns("lines")}
+        assert {"is_main", "is_long", "is_reference", "main_impact", "planned_clash", "people_note"} <= line_columns
+        assert {"relation", "closes_seed_id"} <= {c["name"] for c in inspector.get_columns("line_entries")}
+        assert inspector.has_table("seeds")
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+        old = conn.execute(
+            text("SELECT l.is_main, l.main_impact, e.kind, e.relation, e.closes_seed_id FROM lines l, line_entries e")
+        ).one()
+        assert tuple(old) == (0, "", "伏笔", "", None)
+    got = lines.read_line(tmp_path, nid, line["id"])
+    assert (got["is_main"], got["records"][0]["text"], got["records"][0]["entries"][0]["relation"]) == (
+        False,
+        "原文",
+        "",
+    )

@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, fake_id, plan_reply
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, fake_id, plan_reply, write_skill
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -12,8 +12,8 @@ from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, changes, db, docs, lines, plan, resources, undo, units
-from novel_platform.storage.models import Card, Chapter, Faction, Line, Person, Resource, Volume
+from novel_platform.storage import cardplan, changes, db, docs, lines, novels, plan, resources, seeds, undo, units
+from novel_platform.storage.models import Card, Chapter, Faction, Line, Person, Resource, Seed, Volume
 
 TOOL = ("plan_card_chapters", {})
 
@@ -493,7 +493,11 @@ def test_rewriting_a_person_with_the_same_content_is_not_a_change(tmp_path):
     assert cardplan.read_plan(tmp_path, nid, card, volume=vol)["stale_by"] == []
 
 
-def test_the_people_picked_on_the_card_count_too(tmp_path):
+def test_the_people_picked_on_the_card_count_too(tmp_path, monkeypatch):
+    # 不依赖系统时钟精度：这台机器的 now() 约 15 毫秒才跳一次，规划时间和改人物的时间会相等（"晚于"就判成没改）
+    ticks = iter(f"2026-01-01T00:00:00.{n:06d}+00:00" for n in range(1, 1000))
+    monkeypatch.setattr(cardplan, "stamp", lambda: next(ticks))
+    monkeypatch.setattr(docs, "stamp", lambda: next(ticks))
     svc, nid, vol, card, _ = book(tmp_path, [plan_reply(3)])
     person = _person(svc, tmp_path, nid)
     _set_card(tmp_path, nid, card, people=[person["id"]])
@@ -534,3 +538,197 @@ def test_record_place_writes_the_chapter_only_when_the_record_has_one():
     assert plan_card._record_place(_rec(chap_no=0)) == "第 1 卷第 18 张卡"
     assert "第 0 章" not in plan_card._record_place(_rec(chap_no=0, start=2, end=5))
     assert plan_card._record_place(_rec(vol_no=0, chap_no=0)) == "（没记位置）"
+
+
+# ---- 章表开关和技巧 ----
+
+
+def _reply_with_switches(*per_chapter):
+    """合格的规划回复，第 n 章的「开关」取 per_chapter[n-1]。"""
+    data = json.loads(plan_reply(len(per_chapter)))
+    for chapter, switches in zip(data["章表"], per_chapter):
+        chapter["开关"] = switches
+    return json.dumps(data, ensure_ascii=False)
+
+
+def test_planned_chapter_switches_land_in_the_database(tmp_path):
+    svc, nid, vol, card, _ = book(tmp_path, [_reply_with_switches(["打斗戏"], [], ["谈判戏", "打斗戏"])])
+    svc.plan_card_chapters(nid, vol, card)
+    got = cardplan.read_plan(tmp_path, nid, card, volume=vol)
+    assert [c["switches"] for c in got["chapters"]] == [["打斗戏"], [], ["谈判戏", "打斗戏"]]
+
+
+def test_a_switch_name_outside_the_list_is_asked_again_with_the_reason(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [_reply_with_switches(["瞎编的戏"], [], []), plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert len(fake.calls) == 2
+    assert "第 1 章的开关「瞎编的戏」不在开关名单里" in fake.calls[1][1]
+
+
+def test_the_planning_input_lists_the_switches_and_the_existing_chapters_show_theirs(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
+    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="老任务")
+    plan.update_chapter(tmp_path, nid, card, chapter["id"], {"switches": ["打斗戏"]}, volume=vol)
+    svc.plan_card_chapters(nid, vol, card)
+    user = fake.calls[0][1]
+    assert "## 开关名单" in user and "\n谈判戏\n" in user
+    assert "开关：打斗戏" in user
+
+
+def test_the_planning_input_carries_the_picked_skills_and_skips_them_with_an_empty_library(tmp_path, monkeypatch):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)  # conftest 把技巧库指向空目录
+    assert len(fake.calls) == 1 and "## 可用的写作技巧" not in fake.calls[0][1]
+
+    lib = tmp_path / "lib"
+    monkeypatch.setenv("SKILLS_DIR", str(lib))
+    write_skill(lib, "技巧甲", 层="卡", 正文="甲的标志文字")
+    write_skill(lib, "技巧乙", 层="卷", 正文="乙的标志文字")
+    svc, nid, vol, card, fake = book(tmp_path / "b2", ['{"names": ["技巧甲"]}', plan_reply(3)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert "技巧甲" in fake.calls[0][1] and "技巧乙" not in fake.calls[0][1]  # 第一次调用是选条目，只看得到本层目录
+    user = fake.calls[1][1]
+    assert "## 开关名单" in user and "## 可用的写作技巧" in user and "甲的标志文字" in user
+    assert "乙的标志文字" not in user
+
+
+def test_the_card_planning_pick_call_carries_the_book_genres(tmp_path, monkeypatch):
+    lib = tmp_path / "lib"
+    monkeypatch.setenv("SKILLS_DIR", str(lib))
+    write_skill(lib, "技巧甲", 层="卡")
+    svc, nid, vol, card, fake = book(tmp_path / "b", ['{"names": []}', plan_reply(3)])
+    novels.set_genres(tmp_path / "b", nid, ["悬疑", "升级流"])
+    svc.plan_card_chapters(nid, vol, card)
+    assert "这本书的题材：悬疑、升级流" in fake.calls[0][1]
+
+
+# ---- 伏笔和线的新字段 ----
+
+
+def _plant_seed(tmp_path, nid, what, **fields):
+    """一笔已经埋下、还没收的伏笔：给它一条线上的伏笔记录。"""
+    line = fields.pop("line", None) or lines.create_line(tmp_path, nid, f"{what}的线", "作用")
+    record = lines.add_record(tmp_path, nid, line["id"], "伏笔", f"{what}的原文")
+    return seeds.add_seed(tmp_path, nid, what, line_id=line["id"], record_id=record["id"], **fields)
+
+
+def _done_chapters(tmp_path, nid, vol, card, count):
+    return [plan.add_card_chapter(tmp_path, nid, card, f"第{n}章", "正文", volume=vol)["id"] for n in range(count)]
+
+
+def test_the_planning_input_lists_unclosed_seeds_with_codes_and_the_new_line_fields_seed(tmp_path):
+    svc, nid, vol, first, fake = book(tmp_path, [plan_reply(3)])
+    done = _done_chapters(tmp_path, nid, vol, first, 6)
+    main = lines.create_line(
+        tmp_path,
+        nid,
+        "寻亲",
+        "找到亲人",
+        is_main=True,
+        main_impact="就是主线",
+        planned_clash="撞红祭司",
+        people_note="罗兰变稳重",
+    )
+    lines.create_line(tmp_path, nid, "魔法学院", "毕业", is_long=True)
+    gone = lines.create_line(tmp_path, nid, "离场线", "作用")
+    lines.add_record(tmp_path, nid, gone["id"], "伏笔", "离场线的原文", chapter_id=done[0])
+    _plant_seed(tmp_path, nid, "猎枪", plan_close="第三卷", line=main)
+    _plant_seed(tmp_path, nid, "已收的箱子")
+    closed_seed = next(x for x in seeds.list_seeds(tmp_path, nid) if x["what"] == "已收的箱子")
+    lines.add_record(
+        tmp_path, nid, gone["id"], "收束", "收了箱子", closes_seed_id=closed_seed["id"]
+    )  # 收的是伏笔，不是线
+    second = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, second, "卷末尾", "# 下山\n\n主角下山", volume=vol)
+
+    svc.plan_card_chapters(nid, vol, second)
+    user = fake.calls[0][1]
+    assert "【没收的伏笔】" in user and "- S1：" in user and "猎枪" in user and "打算在哪收：第三卷" in user
+    assert "已收的箱子" not in user.split("【没收的伏笔】")[1]  # 已收的不在清单里
+    assert "S2" not in user.split("【没收的伏笔】")[1].split("用户指定")[0]  # 只剩一笔没收的
+    assert "快该收" not in user
+    assert (
+        "- 寻亲（主线）；作用：找到亲人；怎么影响主线：就是主线；会和哪条线相撞：撞红祭司；涉及的人物和关系：罗兰变稳重；已有记录："
+        in user
+    )
+    assert "- 魔法学院（长线）；作用：毕业" in user
+    assert "- 离场线（已有 5 章没出现）；作用：作用" in user  # 长线不提醒，普通线隔够了章才提醒
+    assert "已有主线：寻亲" in user
+    assert "- S1：猎枪" in user  # 编号按埋下的先后排
+
+
+def test_the_planning_input_has_no_main_line_hint_without_a_main_line_and_an_empty_seed_list_says_none_seed(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(2)])
+    lines.create_line(tmp_path, nid, "寻亲", "找到亲人")
+    svc.plan_card_chapters(nid, vol, card)
+    user = fake.calls[0][1]
+    assert "已有主线" not in user
+    assert "【没收的伏笔】（编号：埋了什么（埋在哪；挂哪条线；打算在哪收）；只列已经埋下、还没收的）\n（无）" in user
+
+
+def test_a_reference_line_is_given_to_planning_whole_but_not_to_the_update_reference(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(2)])
+    ref = lines.create_line(tmp_path, nid, "史书", "真实历史", is_reference=True)
+    for text in ("第一笔", "第二笔", "第三笔"):
+        lines.add_record(tmp_path, nid, ref["id"], "进展", text)
+    svc.plan_card_chapters(nid, vol, card)
+    user = fake.calls[0][1]
+    assert "- 史书（参照线）；作用：真实历史" in user
+    assert all(f"原文「{t}」" in user for t in ("第一笔", "第二笔", "第三笔"))  # 整条节点都给规划
+    library, confirmed = plan_card.line_library(tmp_path, nid, for_update=True)
+    assert [x["name"] for x in library] == [] and confirmed == {}  # 写后更新看不到参照线
+    assert [x["name"] for x in plan_card.line_library(tmp_path, nid)[0]] == ["史书"]
+
+
+def test_planned_seeds_and_closes_land_in_the_database_as_planned_seeds_seed(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [])
+    old = _plant_seed(tmp_path, nid, "旧箱子")
+    reply = json.loads(plan_reply(3))
+    reply["新线候选"] = [{"名称": "红祭司", "作用": "查清仪式", "是否长线": "是"}]
+    reply["章表"][0]["本章埋伏笔"] = [
+        {"内容": "高背椅", "打算在哪收": "第三章", "线": "红祭司"},
+        {"内容": "无主的怀表"},
+    ]
+    reply["章表"][2]["本章收伏笔"] = [{"编号": "S1"}, {"编号": "P1-1"}]
+    fake.responses = [json.dumps(reply, ensure_ascii=False)]
+    svc.plan_card_chapters(nid, vol, card)
+    ids_ = [c["id"] for c in chapters(tmp_path, nid, vol, card)]
+    with db.session(tmp_path, nid) as s:
+        rows = {x.what: x for x in s.scalars(select(Seed))}
+        candidate = s.scalar(select(Line).where(Line.name == "红祭司"))
+        assert (candidate.state, candidate.is_long) == ("pending", True)
+    chair, watch = rows["高背椅"], rows["无主的怀表"]
+    assert (chair.planted, chair.chapter_id, chair.plan_close, chair.line_id) == (
+        False,
+        ids_[0],
+        "第三章",
+        candidate.id,
+    )
+    assert (watch.line_id, watch.chapter_id) == (None, ids_[0])
+    assert chair.close_chapter_id == ids_[2]  # P1-1 指第 1 章的第 1 笔
+    assert rows["旧箱子"].close_chapter_id == ids_[2]  # S1 指清单里的旧箱子
+    assert rows["旧箱子"].id == old["id"] and rows["旧箱子"].close_chapter_id == ids_[2]
+
+
+def test_a_close_outside_the_list_is_asked_again_with_the_reason_seed(tmp_path):
+    bad = json.loads(plan_reply(2))
+    bad["章表"][1]["本章收伏笔"] = [{"编号": "S7"}]
+    svc, nid, vol, card, fake = book(tmp_path, [json.dumps(bad, ensure_ascii=False), plan_reply(2)])
+    svc.plan_card_chapters(nid, vol, card)
+    assert len(fake.calls) == 2 and "不在【没收的伏笔】清单里" in fake.calls[1][1]
+
+
+def test_a_main_mark_on_a_candidate_is_ignored_when_the_book_already_has_a_main_line_seed(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [])
+    lines.create_line(tmp_path, nid, "寻亲", "找到亲人", is_main=True)
+    reply = json.loads(plan_reply(2))
+    reply["新线候选"] = [
+        {"名称": "红祭司", "作用": "x", "是否主线": "是", "怎么影响主线": "拖后腿", "涉及人物关系": "罗兰疑心"}
+    ]
+    reply["单元表"][0]["线"] = [{"线": "红祭司", "种类": "伏笔", "说明": "总说"}]
+    fake.responses = [json.dumps(reply, ensure_ascii=False)]
+    svc.plan_card_chapters(nid, vol, card)
+    assert "已有主线：寻亲" in fake.calls[0][1]
+    with db.session(tmp_path, nid) as s:
+        candidate = s.scalar(select(Line).where(Line.name == "红祭司"))
+        assert (candidate.is_main, candidate.main_impact, candidate.people_note) == (False, "拖后腿", "罗兰疑心")

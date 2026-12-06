@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import lines, pending
+from novel_platform.storage import lines, pending, seeds, stages
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -14,11 +14,23 @@ router = APIRouter(prefix="/api/novels/{novel_id}")
 class LineIn(BaseModel):
     name: NonBlank
     role: str = ""  # 线的作用；长度由 storage 校验
+    is_main: bool = False  # 主线全书只有一条：设成主线会清掉别的线的
+    is_long: bool = False  # 长线不提醒"几章没出现"
+    is_reference: bool = False  # 参照线不写进正文，只给规划看
+    main_impact: str = ""  # 怎么影响主线
+    planned_clash: str = ""  # 会和哪条线相撞、大概在哪
+    people_note: str = ""  # 涉及的主要人物，关系怎么变
 
 
 class LineEditIn(BaseModel):
     name: NonBlank | None = None  # 没给的不动
     role: str | None = None
+    is_main: bool | None = None
+    is_long: bool | None = None
+    is_reference: bool | None = None
+    main_impact: str | None = None
+    planned_clash: str | None = None
+    people_note: str | None = None
 
 
 class MergeIn(BaseModel):
@@ -33,11 +45,34 @@ class RecordIn(BaseModel):
     chapter_id: str | None = None  # 给了章就以章所属的卡为准
     start: int | None = None  # 原文在章正文里的位置，成对给
     end: int | None = None
+    closes_seed_id: str | None = None  # 只有收束能给：收的是这一笔伏笔，不给就是收这条线
 
 
 class EntryIn(BaseModel):
     line_id: str
     kind: str
+    relation: str | None = None  # "" 同属 / clash 相撞 / merge 汇流；没给沿用这条线上现有的
+    closes_seed_id: str | None = None  # 收束收的伏笔；没给沿用现有的，给 null 清空；种类不是收束的行一律清空
+
+
+class SeedIn(BaseModel):
+    what: NonBlank  # 埋了什么
+    plan_close: str = ""  # 打算在哪收
+    line_id: str | None = None  # 挂哪条线，可以不挂
+    chapter_id: str | None = None  # 埋在哪章
+    close_chapter_id: str | None = None  # 计划在哪章收
+    record_id: str | None = None  # 对应的线上的伏笔记录；给了就算已埋
+
+
+class SeedEditIn(BaseModel):
+    """没给的不动；line_id 给 null 是改成不挂线。"""
+
+    what: NonBlank | None = None
+    plan_close: str | None = None
+    line_id: str | None = None
+    chapter_id: str | None = None
+    close_chapter_id: str | None = None
+    record_id: str | None = None
 
 
 class EntriesIn(BaseModel):
@@ -60,6 +95,11 @@ class AcceptIn(BaseModel):
     line: str | None = None  # 只对线上的记录：采纳时移到这条线
 
 
+def _given(model: BaseModel, name: str):
+    """请求里明确给了的字段取它的值（含 null），没给的是 lines.KEEP：沿用现有的。"""
+    return getattr(model, name) if name in model.model_fields_set else lines.KEEP
+
+
 # ---- 线 ----
 
 
@@ -70,7 +110,13 @@ def list_lines(novel_id: str, svc: Svc):
 
 @router.post("/lines")
 def create_line(novel_id: str, body: LineIn, svc: Svc):
-    return lines.create_line(svc.root, novel_id, body.name, body.role)
+    return lines.create_line(svc.root, novel_id, **body.model_dump())
+
+
+@router.get("/lines/stages")
+def get_line_stages(novel_id: str, svc: Svc):
+    """线库的阶段视图：{columns, rows}。要写在 /lines/{line_id} 前面，否则 stages 会被当成线 id。"""
+    return stages.stage_table(svc.root, novel_id)
 
 
 @router.get("/lines/{line_id}")
@@ -109,7 +155,8 @@ def add_record(novel_id: str, line_id: str, body: RecordIn, svc: Svc):
 @router.put("/records/{record_id}/entries")
 def put_entries(novel_id: str, record_id: str, body: EntriesIn, svc: Svc):
     """记录整体属于哪些线、各是什么种类：汇流、改种类、移到别的线都是它。至少一条。"""
-    lines.set_entries(svc.root, novel_id, record_id, [(e.line_id, e.kind) for e in body.entries])
+    rows = [(e.line_id, e.kind, _given(e, "relation"), _given(e, "closes_seed_id")) for e in body.entries]
+    lines.set_entries(svc.root, novel_id, record_id, rows)
     return {"ok": True}
 
 
@@ -129,6 +176,32 @@ def spawn_line(novel_id: str, record_id: str, body: SpawnIn, svc: Svc):
 def delete_record(novel_id: str, record_id: str, svc: Svc, line: str | None = None):
     """删记录；给了 line 且记录还在别的线上，只把它从这条线上拿掉。"""
     lines.delete_record(svc.root, novel_id, record_id, line_id=line)
+    return {"ok": True}
+
+
+# ---- 伏笔 ----
+
+
+@router.get("/seeds")
+def list_seeds(novel_id: str, svc: Svc, volume: int | None = None, status: str | None = None):
+    """伏笔视图：seeds 表的行加没有对应行的伏笔记录；volume 是埋在第几卷，status 取 planned/planted/closed。"""
+    return seeds.list_seeds(svc.root, novel_id, volume=volume, status=status)
+
+
+@router.post("/seeds")
+def create_seed(novel_id: str, body: SeedIn, svc: Svc):
+    return seeds.add_seed(svc.root, novel_id, **body.model_dump())
+
+
+@router.put("/seeds/{seed_id}")
+def put_seed(novel_id: str, seed_id: str, body: SeedEditIn, svc: Svc):
+    seeds.edit_seed(svc.root, novel_id, seed_id, **body.model_dump(exclude_unset=True))
+    return {"ok": True}
+
+
+@router.delete("/seeds/{seed_id}")
+def delete_seed(novel_id: str, seed_id: str, svc: Svc):
+    seeds.delete_seed(svc.root, novel_id, seed_id)
     return {"ok": True}
 
 

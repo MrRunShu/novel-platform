@@ -42,6 +42,8 @@ class Book(Base):
     abilities_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
     # 线的颜色序号发到几了：只增不减，删线后新线也不会拿到旧序号，颜色才不会"换人"
     line_serial: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # 题材标签，只能是 prompts/genres.json 名单里的词；技巧库按它判断哪些条目适用
+    genres: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
 
 class Volume(Base):
@@ -140,6 +142,8 @@ class Chapter(Base):
     ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
     unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), default=None)
     lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, kind, note}]
+    # 这一章勾选的"有什么戏"（名字取自 prompts/skill_switches.json 的 A 类），写章按它加载对应技巧
+    switches: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -261,6 +265,14 @@ class Line(Base):
         ForeignKey("line_records.id", ondelete="SET NULL"), default=None
     )
     created: Mapped[str] = mapped_column(Text, default="")
+    # 线的类别标记：主线全书只有一条（lines.edit_line 保证）；长线和参照线不提醒"离场"
+    is_main: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    is_long: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # 参照线不写进正文：节点按真实发生的时间排，只给规划看
+    is_reference: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    main_impact: Mapped[str] = mapped_column(Text, default="", server_default="")  # 怎么影响主线
+    planned_clash: Mapped[str] = mapped_column(Text, default="", server_default="")  # 会和哪条线相撞、大概在哪
+    people_note: Mapped[str] = mapped_column(Text, default="", server_default="")  # 涉及的主要人物，关系怎么变
 
 
 class LineRecord(Base):
@@ -286,7 +298,9 @@ class LineRecord(Base):
 
 
 class LineEntry(Base):
-    """记录在某条线上的种类（伏笔/进展/收束）。汇流＝同一条记录在几条线上各有一行；并入、移到别的线、改种类都改这张表。"""
+    """记录在某条线上的种类（伏笔/进展/收束）。同一条记录在几条线上各有一行（同属）；并入、移到别的线、改种类都改这张表。
+    relation 说明这一行是怎么挂上来的：空串＝同属，clash＝在这里和记录的另一条线相撞，merge＝在这里汇流。
+    closes_seed_id 只对收束有意义：空＝收这条线，非空＝收那一笔伏笔（同一句话可以在 A 线收线、在 B 线收伏笔）。"""
 
     __tablename__ = "line_entries"
     __table_args__ = (Index("ix_line_entries_line", "line_id"),)
@@ -294,6 +308,29 @@ class LineEntry(Base):
     record_id: Mapped[str] = mapped_column(ForeignKey("line_records.id", ondelete="CASCADE"), primary_key=True)
     line_id: Mapped[str] = mapped_column(ForeignKey("lines.id", ondelete="CASCADE"), primary_key=True)
     kind: Mapped[str] = mapped_column(Text)
+    relation: Mapped[str] = mapped_column(Text, default="", server_default="")
+    closes_seed_id: Mapped[str | None] = mapped_column(ForeignKey("seeds.id", ondelete="SET NULL"), default=None)
+
+
+class Seed(Base):
+    """伏笔：可以不挂线。"收了没"不存，由收束算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
+    planted 为假的是规划里计划埋的（跟着章走，章被重新规划或删除时一起清）。vol_no 等是埋下时的位置快照，只对 planted 的有意义。"""
+
+    __tablename__ = "seeds"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    what: Mapped[str] = mapped_column(Text)  # 埋了什么
+    plan_close: Mapped[str] = mapped_column(Text, default="", server_default="")  # 打算在哪收
+    line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    close_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    record_id: Mapped[str | None] = mapped_column(ForeignKey("line_records.id", ondelete="SET NULL"), default=None)
+    planted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    vol_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    card_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chap_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
+    created: Mapped[str] = mapped_column(Text, default="")
 
 
 class PersonState(Base):

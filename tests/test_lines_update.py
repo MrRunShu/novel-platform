@@ -16,12 +16,13 @@ from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_line_update
 from novel_platform.service import Service
-from novel_platform.storage import abilities, changes, db, lines, plan, refs, resources
-from novel_platform.storage.models import Card, Faction, Line, LineRecord, Person, Resource, ResourceChange
+from novel_platform.storage import abilities, changes, db, lines, pending, plan, refs, resources, seeds
+from novel_platform.storage.models import Card, Faction, Line, LineRecord, Person, Resource, ResourceChange, Seed
 
 CA, CB = fake_id("carda"), fake_id("cardb")
 PER = fake_id("per")
 EMPTY = '{"线记录": [], "资源变化": [], "新线候选": []}'
+NEW_LINE_DEFAULTS = {"main_impact": "", "planned_clash": "", "people_note": "", "is_main": False, "is_long": False}
 CHAPTER = "# 入席\n\n第一段正文。罗兰卖掉了股份。\n\n第二段正文。"
 BODY = "第一段正文。罗兰卖掉了股份。\n\n第二段正文。"
 
@@ -195,9 +196,16 @@ def test_valid_update_parses_into_names_and_empty_is_fine():
         资源变化=[{"人物": "罗兰", "资源": "股份", "变化": "变化", "结果": "待卖", "说明": "托人卖"}],
         新线候选=[{"名称": "新线", "作用": "到哪里"}],
     )
-    assert ok["records"][0] == {"line": "盗笔记", "kind": "进展", "text": "罗兰卖掉了股份。", "note": "卖股份"}
-    assert ok["resource_changes"][0]["result"] == "待卖" and ok["new_lines"] == [{"name": "新线", "role": "到哪里"}]
-    assert _parse() == {"records": [], "resource_changes": [], "new_lines": []}
+    assert ok["records"][0] == {
+        "line": "盗笔记",
+        "kind": "进展",
+        "text": "罗兰卖掉了股份。",
+        "note": "卖股份",
+        "closes_seed": "",
+    }
+    assert ok["resource_changes"][0]["result"] == "待卖"
+    assert ok["new_lines"] == [{**NEW_LINE_DEFAULTS, "name": "新线", "role": "到哪里"}]
+    assert _parse() == {"records": [], "resource_changes": [], "new_lines": [], "seed_check": []}
 
 
 @pytest.mark.parametrize(
@@ -819,3 +827,204 @@ def test_a_discarded_rewrite_brings_the_old_error_back_so_the_chapter_can_still_
     handle.stop.set()
     list(events)  # 开写时清掉旧错误，第一块输出就收到停止并丢弃：章原样恢复，旧错误也回来
     assert _error_of(svc, nid, chapter) == old
+
+
+# ---- 伏笔：写后更新只对照规划时记下的清单 ----
+
+SEED_NAMES = {
+    **NAMES,
+    "伏笔": {"plant": {"猎枪": [fake_id("seedA")], "鱼竿": [fake_id("seedB")]}, "close": {"旧箱子": fake_id("seedC")}},
+}
+
+
+def _seed_parse(**parts):
+    return parse_line_update(_reply(**parts), BODY, SEED_NAMES)
+
+
+def test_seed_check_and_closed_seed_parse_into_names_and_default_to_empty():
+    ok = _seed_parse(
+        线记录=[{"线": "盗笔记", "种类": "收束", "原文": "第二段正文。", "收的伏笔": "旧箱子"}],
+        伏笔对照=[{"内容": "猎枪", "写出来了": True, "原文": "罗兰卖掉了股份。"}, {"内容": "鱼竿", "写出来了": False}],
+    )
+    assert ok["records"][0]["closes_seed"] == "旧箱子"
+    assert ok["seed_check"] == [
+        {"what": "猎枪", "written": True, "text": "罗兰卖掉了股份。"},
+        {"what": "鱼竿", "written": False, "text": ""},
+    ]
+    assert _parse()["seed_check"] == [] and _parse()["records"] == []  # 不写这两项也行（旧回复照常通过）
+
+
+@pytest.mark.parametrize(
+    "parts, message",
+    [
+        ({"伏笔对照": [{"内容": "清单外的伏笔", "写出来了": True}]}, "不在本章计划埋的伏笔清单里"),
+        ({"伏笔对照": [{"内容": "猎枪", "写出来了": True, "原文": "正文里没有的话"}]}, "正文里找不到"),
+        (
+            {"线记录": [{"线": "盗笔记", "种类": "进展", "原文": "第二段正文。", "收的伏笔": "旧箱子"}]},
+            "只有收束才能收伏笔",
+        ),
+        (
+            {"线记录": [{"线": "盗笔记", "种类": "收束", "原文": "第二段正文。", "收的伏笔": "清单外的"}]},
+            "不在本章计划收的伏笔清单里",
+        ),
+    ],
+)
+def test_each_invalid_seed_reply_is_refused(parts, message):
+    with pytest.raises(AgentOutputError, match=message):
+        _seed_parse(**parts)
+
+
+def _planted_seed(svc, nid, line, what="旧箱子"):
+    """一笔早就埋下的伏笔（线上有一条已确认的伏笔记录），返回 (伏笔, 所在章)。"""
+    earlier = plan.add_card_chapter(svc.root, nid, CA, "旧章", "旧章正文。", volume=plan.first_volume(svc.root, nid))[
+        "id"
+    ]
+    record = lines.add_record(svc.root, nid, line["id"], "伏笔", "旧章正文。", chapter_id=earlier)
+    return seeds.add_seed(svc.root, nid, what, line_id=line["id"], record_id=record["id"]), earlier
+
+
+def _seed_rows(svc, nid) -> dict[str, Seed]:
+    with db.session(svc.root, nid) as s:
+        rows = {x.what: x for x in s.scalars(select(Seed))}
+        s.expunge_all()
+        return rows
+
+
+def test_seed_input_lists_this_chapters_planned_seeds_and_closes(svc, nid, vol, world):
+    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
+    chapter = _chapter(svc, nid, vol)
+    seeds.add_seed(svc.root, nid, "猎枪", plan_close="第三卷", chapter_id=chapter)
+    old, _ = _planted_seed(svc, nid, line)
+    seeds.edit_seed(svc.root, nid, old["id"], close_chapter_id=chapter)
+    seeds.add_seed(svc.root, nid, "别的章的伏笔", chapter_id=world[CA][0])
+    _, model = _propose(svc, nid, vol, chapter, EMPTY)
+    user = model.calls[0][1]
+    assert "- 猎枪（打算在哪收：第三卷）" in user and "- 旧箱子" in user
+    assert "别的章的伏笔" not in user
+
+
+def test_seed_check_marks_written_seeds_planted_and_points_at_the_candidate_fable_record(svc, nid, vol, world):
+    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
+    chapter = _chapter(svc, nid, vol)
+    seeds.add_seed(svc.root, nid, "猎枪", chapter_id=chapter)
+    seeds.add_seed(svc.root, nid, "鱼竿", chapter_id=chapter)
+    reply = _reply(
+        线记录=[{"线": "盗笔记", "种类": "伏笔", "原文": "第二段正文。", "说明": "墙上的猎枪"}],
+        伏笔对照=[
+            {"内容": "猎枪", "写出来了": True, "原文": "第二段正文。"},
+            {"内容": "鱼竿", "写出来了": False},
+        ],
+    )
+    _propose(svc, nid, vol, chapter, reply)
+    rows = _seed_rows(svc, nid)
+    [record] = lines.read_line(svc.root, nid, line["id"])["records"]
+    assert (rows["猎枪"].planted, rows["猎枪"].record_id, rows["猎枪"].chapter_id) == (True, record["id"], chapter)
+    assert (rows["鱼竿"].planted, rows["鱼竿"].record_id) == (False, None)  # 没写出来的仍是计划
+    assert rows["猎枪"].card_name  # 埋下的位置快照也记了
+
+
+def test_rejecting_the_candidate_record_keeps_the_seed_planted_and_clears_its_record_id(svc, nid, vol, world):
+    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
+    chapter = _chapter(svc, nid, vol)
+    seeds.add_seed(svc.root, nid, "猎枪", chapter_id=chapter)
+    reply = _reply(
+        线记录=[{"线": "盗笔记", "种类": "伏笔", "原文": "第二段正文。", "说明": "墙上的猎枪"}],
+        伏笔对照=[{"内容": "猎枪", "写出来了": True, "原文": "第二段正文。"}],
+    )
+    _propose(svc, nid, vol, chapter, reply)
+    [record] = lines.read_line(svc.root, nid, line["id"])["records"]
+    assert _seed_rows(svc, nid)["猎枪"].record_id == record["id"]
+    lines.reject(svc.root, nid, record["id"])
+    row = _seed_rows(svc, nid)["猎枪"]
+    assert (
+        row.planted is True and row.record_id is None and row.chapter_id == chapter
+    )  # 拒绝的是那条记录，不是"这一章没埋"
+
+
+def test_a_written_seed_without_a_matching_fable_record_stays_unlinked(svc, nid, vol, world):
+    chapter = _chapter(svc, nid, vol)
+    seeds.add_seed(svc.root, nid, "猎枪", chapter_id=chapter)
+    reply = _reply(伏笔对照=[{"内容": "猎枪", "写出来了": True, "原文": "第二段正文。"}])
+    _propose(svc, nid, vol, chapter, reply)
+    row = _seed_rows(svc, nid)["猎枪"]
+    assert row.planted is True and row.record_id is None
+
+
+def test_a_seed_is_not_marked_when_a_later_record_fails_to_store(svc, nid, vol, world, monkeypatch):
+    chapter = _chapter(svc, nid, vol)
+    seeds.add_seed(svc.root, nid, "猎枪", chapter_id=chapter)
+    resources.add_resource(svc.root, nid, PER, "股份")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("落库中途出错")
+
+    monkeypatch.setattr(resources, "add_change", boom)
+    reply = _reply(
+        资源变化=[{"人物": "罗兰", "资源": "股份", "变化": "使用", "说明": "x"}],
+        伏笔对照=[{"内容": "猎枪", "写出来了": True}],
+    )
+    with pytest.raises(RuntimeError):
+        _propose(svc, nid, vol, chapter, reply)
+    assert _seed_rows(svc, nid)["猎枪"].planted is False  # 伏笔放在最后一步，前面失败它就没动
+
+
+def test_a_seed_closure_is_stored_on_the_entry_and_closes_the_seed_not_the_line_once_accepted(svc, nid, vol, world):
+    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
+    chapter = _chapter(svc, nid, vol)
+    old, _ = _planted_seed(svc, nid, line)
+    seeds.edit_seed(svc.root, nid, old["id"], close_chapter_id=chapter)
+    reply = _reply(线记录=[{"线": "盗笔记", "种类": "收束", "原文": "第二段正文。", "收的伏笔": "旧箱子"}])
+    _propose(svc, nid, vol, chapter, reply)
+    pending_record = next(r for r in lines.read_line(svc.root, nid, line["id"])["records"] if r["state"] == "pending")
+    assert [e["closes_seed"]["id"] for e in pending_record["entries"]] == [old["id"]]
+    assert next(x for x in seeds.list_seeds(svc.root, nid) if x["id"] == old["id"])["status"] == "planted"  # 待确认不算
+    pending.accept(svc.root, nid, pending_record["id"])
+    assert next(x for x in seeds.list_seeds(svc.root, nid) if x["id"] == old["id"])["status"] == "closed"
+    assert next(x for x in lines.list_lines(svc.root, nid) if x["id"] == line["id"])["open"] is True
+
+
+def test_a_closure_that_closes_the_line_leaves_closes_seed_empty(svc, nid, vol, world):
+    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
+    chapter = _chapter(svc, nid, vol)
+    _propose(svc, nid, vol, chapter, _reply(线记录=[{"线": "盗笔记", "种类": "收束", "原文": "第二段正文。"}]))
+    [record] = lines.read_line(svc.root, nid, line["id"])["records"]
+    assert [e["closes_seed"] for e in record["entries"]] == [None]
+
+
+def test_reference_line_is_hidden_from_the_update_input_and_cannot_take_records(svc, nid, vol, world):
+    lines.create_line(svc.root, nid, "盗笔记", "作用")
+    hidden = lines.create_line(svc.root, nid, "只给规划看的线", "参照作用", is_reference=True)
+    _use(svc, nid, vol, world[CA][0], hidden)  # 章计划里写给它的那句话也不发
+    chapter = _chapter(svc, nid, vol)
+    bad = _reply(线记录=[{"线": "只给规划看的线", "种类": "进展", "原文": "第二段正文。"}])
+    good = _reply(线记录=[{"线": "盗笔记", "种类": "进展", "原文": "第二段正文。"}])
+    model = FakeChat(responses=[bad, good])
+    propose_updates(svc.root, nid, vol, CA, chapter, BODY, model, svc.categories)
+    assert "只给规划看的线" not in model.calls[0][1] and "参照作用" not in model.calls[0][1]
+    assert "既不在线库里" in model.calls[1][1]  # 模型硬要记到参照线上，当格式错误重问
+    assert lines.read_line(svc.root, nid, hidden["id"])["records"] == []
+
+
+def test_the_candidate_line_keeps_its_marks_for_when_the_author_accepts_it(svc, nid, vol, world):
+    chapter = _chapter(svc, nid, vol)
+    reply = _reply(
+        线记录=[{"线": "新线", "种类": "伏笔", "原文": "第二段正文。"}],
+        新线候选=[{"名称": "新线", "作用": "到哪里", "是否长线": "是", "是否主线": "是", "怎么影响主线": "拖后腿"}],
+    )
+    _propose(svc, nid, vol, chapter, reply)
+    new = next(x for x in lines.list_lines(svc.root, nid) if x["name"] == "新线")
+    assert (new["is_main"], new["is_long"], new["main_impact"], new["state"]) == (True, True, "拖后腿", "pending")
+
+
+def test_chat_directory_marks_main_long_reference_and_absent_lines(svc, nid, vol, world):
+    main = lines.create_line(svc.root, nid, "主线甲", "作用", is_main=True, is_long=True)
+    reference = lines.create_line(svc.root, nid, "参照乙", "作用", is_reference=True)
+    gone = lines.create_line(svc.root, nid, "离场丙", "作用")
+    chapters = [world[CA][0], *(_chapter(svc, nid, vol) for _ in range(5))]
+    _record(svc, nid, gone, chapters[0], "进展", "最后一次出现")
+    for line in (main, reference):
+        _record(svc, nid, line, chapters[0], "进展", "出现")
+    directory = context.chat_directory([{**x, "ref": f"line:{x['id']}"} for x in lines.list_lines(svc.root, nid)], [])
+    assert "；没完（主线）（长线）" in directory and "；没完（参照线）" in directory
+    assert f"- 离场丙（line:{gone['id']}）：作用；没完；5 章没出现" in directory
+    assert directory.count("没出现") == 1  # 长线、参照线不提醒

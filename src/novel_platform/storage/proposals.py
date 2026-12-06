@@ -16,6 +16,7 @@ from novel_platform.storage.models import (
     Person,
     Resource,
     ResourceChange,
+    Seed,
     Unit,
     Volume,
 )
@@ -76,6 +77,15 @@ def remove_line(s: Session, line: Line) -> None:
     s.execute(delete(LineRecord).where(LineRecord.id.in_(list(in_line - elsewhere))))
     s.execute(delete(Line).where(Line.id == line.id))
     purge_refs(s, line.id)
+
+
+def drop_for_chapters(s: Session, chapter_ids: list[str]) -> None:
+    """这些待写章要被删或换掉：规划时计划埋的伏笔（planted 为假）跟着删；已经埋下的伏笔留着（章没了只是失去位置）；
+    计划在这些章收的伏笔，把"计划在哪章收"置空。要在删章之前调：章一删外键就把 chapter_id 置空，按章就找不到了。"""
+    if not chapter_ids:
+        return
+    s.execute(delete(Seed).where(Seed.chapter_id.in_(chapter_ids), Seed.planted.is_(False)))
+    s.execute(update(Seed).where(Seed.close_chapter_id.in_(chapter_ids)).values(close_chapter_id=None))
 
 
 REJECTED_LINES_MAX = 20  # 一张卡最多记这么多条被拒绝的新线，超出时丢最早的

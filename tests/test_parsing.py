@@ -13,6 +13,7 @@ import pytest
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.parsing import (
+    extract_json,
     parse_check,
     parse_followup,
     parse_guide,
@@ -202,9 +203,9 @@ def test_card_invalid_raises_agent_output_error(data):
 
 def test_guide_real_file_passes():
     g = parse_guide(GUIDE_PATH.read_text(encoding="utf-8"))
-    assert [d["name"] for d in g["docs"]] == ["总纲", "未分配", "世界观", "能力与规则"]
+    assert [d["name"] for d in g["docs"]] == ["大纲", "故事引擎", "未分配", "世界观", "能力与规则"]
     assert all(d["category"] for d in g["docs"])
-    assert [s["id"] for s in g["steps"]] == ["core", "cast", "power", "world", "twist"]
+    assert [s["id"] for s in g["steps"]] == ["core", "cast", "power", "world", "engine"]
     assert g["max_rounds"] == 2
     assert next(s for s in g["steps"] if s["id"] == "cast")["docs"] == ["未分配"]
     assert all(s["intro"] for s in g["steps"])
@@ -536,3 +537,10 @@ def test_outline_guide_has_an_optional_framework_question_with_recommend_plus_fo
     ]
     assert "framework" not in outline["required"]  # 可以跳过
     assert "别的结构" in framework["question"]  # 问题里说明可以问还有没有别的结构
+
+
+def test_extract_json_can_ask_for_an_array_and_ignores_objects_then():
+    assert extract_json('好的：["悬疑", "升级流"] 完', list) == ["悬疑", "升级流"]
+    assert extract_json('{"a": 1} ["x"]') == {"a": 1}
+    with pytest.raises(AgentOutputError):
+        extract_json('{"a": 1}', list)

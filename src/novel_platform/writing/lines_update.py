@@ -16,7 +16,8 @@ from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_line_update
 from novel_platform.planning import plan_card
-from novel_platform.storage import cardplan, lines, plan, resources
+from novel_platform.storage import cardplan, lines, novels, plan, resources, seeds
+from novel_platform.storage.models import Seed
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -40,7 +41,9 @@ def _candidate_ids(root: Path, novel_id: str, specs: list[dict], created: list[s
     ids = {}
     for spec in specs:
         if spec["name"] not in pending:
-            made = lines.create_line(root, novel_id, spec["name"], spec["role"], state=lines.PENDING)
+            made = lines.create_line(
+                root, novel_id, spec["name"], spec["role"], state=lines.PENDING, **cardplan.candidate_marks(spec)
+            )
             created.append(made["id"])
             pending[spec["name"]] = made["id"]
         ids[spec["name"]] = pending[spec["name"]]
@@ -57,10 +60,25 @@ def _by_text(records: list[dict]) -> list[list[dict]]:
     return list(groups.values())
 
 
+def _mark_planted_seeds(root: Path, novel_id: str, chapter_id: str, result: dict, names: dict, made: dict) -> None:
+    """伏笔对照里"写出来了"的计划伏笔标成已埋（位置取这一章）。对照的原文和某条种类是伏笔的候选记录原文相同时，
+    伏笔指向那条记录（made 是 {原文: 记录 id}，只含种类是伏笔的候选）；对不上就不指。一个事务，要放在所有记录落库之后。"""
+    plant = names["伏笔"]["plant"]
+    with novels.session(root, novel_id) as s:
+        for item in result["seed_check"]:
+            if not item["written"]:
+                continue
+            for seed_id in plant[item["what"]]:
+                seeds.mark_planted(s, s.get(Seed, seed_id), chapter_id, made.get(item["text"]))
+
+
 def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, result: dict, names: dict) -> dict:
-    """校验过的提议落库，全部是待确认。返回 {records, resources, lines} 各提了几条（lines 只数这次新建的）。"""
+    """校验过的提议落库，全部是待确认（计划伏笔写出来了只是把伏笔标成已埋，见 _mark_planted_seeds）。
+    返回 {records, resources, lines} 各提了几条（lines 只数这次新建的）。"""
     created: list[str] = []
     ensured: list[str] = []
+    made: dict[str, str] = {}
+    close_ids = names.get("伏笔", {}).get("close", {})
     try:
         candidates = _candidate_ids(root, novel_id, result["new_lines"], created)
         groups = _by_text(result["records"])
@@ -82,9 +100,17 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
                 start=start,
                 end=end,
                 state=lines.PENDING,
+                closes_seed_id=close_ids.get(first["closes_seed"]),
             )
+            if first["kind"] == lines.KINDS[0]:
+                made.setdefault(first["text"], record["id"])
             if len(group) > 1:
-                lines.set_entries(root, novel_id, record["id"], [(i, r["kind"]) for i, r in zip(line_ids, group)])
+                lines.set_entries(
+                    root,
+                    novel_id,
+                    record["id"],
+                    [(i, r["kind"], lines.KEEP, close_ids.get(r["closes_seed"])) for i, r in zip(line_ids, group)],
+                )
         for c in result["resource_changes"]:
             person_id = names["人物"][c["person"]].partition(":")[2]
             resource_id = resources.ensure_resource(root, novel_id, person_id, c["resource"])
@@ -100,6 +126,8 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
                 note=c["note"],
                 state=lines.PENDING,
             )
+        if result.get("seed_check") and names.get("伏笔"):
+            _mark_planted_seeds(root, novel_id, chapter_id, result, names, made)
     except Exception:
         resources.clear_chapter_proposals(root, novel_id, chapter_id, also_resources=ensured)
         for line_id in created:  # 没挂上记录的候选线清理不到，按这次新建的名单删
@@ -125,7 +153,8 @@ def propose_updates(
     body 是正文（不含标题行），记录的位置按它算。输入由程序从库里拼：本章计划的线和资源变化、线库、人物名单。
     格式不合格重问最多 2 次（沿用 ask）；调用失败、落库失败向上抛，调用方只记日志。"""
     book = plan_card.roster(root, novel_id, categories)
-    library, confirmed = plan_card.line_library(root, novel_id)
+    library, confirmed = plan_card.line_library(root, novel_id, for_update=True)  # 参照线不写进正文，不给模型看
+    chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter_id)
     line_names = {line_id: name for name, line_id in confirmed.items()}
     planned_lines = [
         {"name": line_names[u["line_id"]], "kind": u["kind"], "note": u["note"]}
@@ -141,6 +170,14 @@ def propose_updates(
         "待批线": {x["name"]: x["id"] for x in pending},
         "资源": {e["label"]: [r["name"] for r in e["resources"]] for e in book["people"]},
         "线": confirmed,
+        "伏笔": {
+            "plant": {
+                x["what"]: [y["id"] for y in chapter_seeds["plant"] if y["what"] == x["what"]]
+                for x in chapter_seeds["plant"]
+            },
+            # 只有已经埋下的才能收；这一章自己计划埋的不在其中
+            "close": {x["what"]: x["id"] for x in chapter_seeds["close"] if x["planted"]},
+        },
     }
     text = context.line_update_input(
         body=body,
@@ -149,6 +186,10 @@ def propose_updates(
         library=library,
         people=book["people"],
         pending_lines=pending,
+        planned_seeds={
+            "plant": chapter_seeds["plant"],
+            "close": [{"what": w} for w in names["伏笔"]["close"]],
+        },
     )
     result = ask(
         model,

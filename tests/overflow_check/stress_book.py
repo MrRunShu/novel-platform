@@ -83,8 +83,10 @@ def build(data_dir: Path) -> dict:
     N = f"/novels/{nid}"
 
     docs = {d["name"]: d["id"] for d in call("GET", N + "/docs")}
-    core_titles = ["题材", "一句话故事", "故事怎么推动", "主角和起点", "基调", "叙事视角与时间跨度"]
-    call("PUT", f"{N}/docs/{docs['总纲']}", {"body": _titled(core_titles, 300)})
+    core_titles = ["预计篇幅", "卖点一句话", "核心定位", "故事内核", "主线", "重心"]
+    call("PUT", f"{N}/docs/{docs['大纲']}", {"body": _titled(core_titles, 300)})
+    engine_titles = ["爽点来源", "基调与文风", "叙事视角", "节奏与张力"]
+    call("PUT", f"{N}/docs/{docs['故事引擎']}", {"body": _titled(engine_titles, 300)})
     item_names = [uniq(i, 30) if i % 3 else uniq(i, 30, "latin") for i in range(30)]
     world_body = "\n".join(f"{nm}：{cjk(220, i)}" for i, nm in enumerate(item_names))
     call("PUT", f"{N}/docs/{docs['世界观']}", {"body": world_body})
@@ -246,7 +248,7 @@ def build(data_dir: Path) -> dict:
             change = {"kind": kind, "delta": delta, "result": cjk(30), "note": cjk(300), "label": cjk(30)}
             call("POST", f"{N}/resources/{rid}/changes", {**change, "card_id": cards[0]})
 
-    for step in ("core", "cast", "power", "world", "twist"):
+    for step in ("core", "cast", "power", "world", "engine"):
         state.mark_world_done(data_dir, nid, step)
 
     db.dispose(data_dir, nid)  # Windows 上连接不放掉，调用方删不掉临时目录

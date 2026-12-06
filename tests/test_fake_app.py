@@ -1,0 +1,105 @@
+"""tests/fake_app.py（浏览器验收用的假模型服务）能建出来、预置的数据在、脚本回复按角色给。"""
+
+import json
+
+import fake_app
+from fastapi.testclient import TestClient
+
+from novel_platform.llm.parsing import parse_pitches
+from novel_platform.storage import cardplan, docs, lines, novels, seeds, stages
+from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
+
+
+def test_seed_makes_an_untitled_book_with_an_outline_and_a_planned_two_chapter_card(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    svc = app.state.service
+    nid = made["novel_id"]
+    meta = novels.get_meta(tmp_path, nid)
+    assert meta["title"] == "" and meta["genres"] == ["悬疑"]
+    assert "卖点一句话：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
+    chapters = cardplan.read_plan(tmp_path, nid, made["card_id"], volume=made["volume"])["chapters"]
+    assert [c["task"] for c in chapters] == list(fake_app.TASKS)
+    assert [c["switches"] for c in chapters] == [["打斗戏", "谈判戏"], []]
+
+
+def test_the_app_serves_the_seeded_book_and_the_switch_list(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    assert client.get(f"/api/novels/{made['novel_id']}").json()["genres"] == ["悬疑"]
+    assert "打斗戏" in client.get("/api/skill-switches").json()
+
+
+def test_replies_follow_the_role_and_change_on_every_call():
+    first = parse_pitches(fake_app.reply_for("pitch", ""))
+    second = parse_pitches(fake_app.reply_for("pitch", ""))
+    assert first != second
+    assert json.loads(fake_app.reply_for("skill_pick", "")) == {"names": []}
+
+
+def test_chapter_replies_are_over_the_limit_and_the_compressed_ones_are_not_always_under_it():
+    long_first = fake_app.reply_for("plan_chapter_draft", f"本章任务：{fake_app.TASKS[0]}")
+    long_second = fake_app.reply_for("plan_chapter_draft", f"本章任务：{fake_app.TASKS[1]}")
+    assert han_count(long_first) > HARD_LIMIT and han_count(long_second) > HARD_LIMIT
+    assert han_count(fake_app.reply_for("chapter_compress", long_first)) <= HARD_LIMIT
+    assert han_count(fake_app.reply_for("chapter_compress", long_second)) > HARD_LIMIT
+
+
+def test_role_of_recognises_the_system_prompts():
+    from novel_platform.llm.client import load_prompt
+
+    assert fake_app.role_of(load_prompt("pitch")) == "pitch"
+    assert fake_app.role_of("不是任何提示词") == ""
+
+
+# ---- 线和伏笔的预置数据（第 7 轮 ②，给线库三视图、卡页伏笔胶囊的真实页面验收用）----
+
+
+def _lines_by_name(tmp_path, nid):
+    return {r["name"]: r for r in lines.list_lines(tmp_path, nid)}
+
+
+def test_seed_has_a_main_line_a_long_line_a_reference_line_and_a_line_absent_for_six_chapters(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    got = _lines_by_name(tmp_path, made["novel_id"])
+    assert [n for n, r in got.items() if r["is_main"]] == ["查清手册多出的三页"]
+    assert [n for n, r in got.items() if r["is_long"]] == ["公司的真正主人"]
+    assert [n for n, r in got.items() if r["is_reference"]] == ["二十年前的旧员工"]
+    assert got["红衣前台"]["absent_chapters"] == 6 >= got["红衣前台"]["absent_notice"]
+    assert got["公司的真正主人"]["absent_chapters"] is None and got["二十年前的旧员工"]["absent_chapters"] is None
+
+
+def test_seed_has_two_planted_seeds_one_closed_and_a_planned_one_without_closing_the_line(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    nid = made["novel_id"]
+    status = {s["what"]: s["status"] for s in seeds.list_seeds(tmp_path, nid)}
+    assert status == {
+        "手册第十三条后面多出的三页空白": "closed",
+        "前台抽屉里上了锁的名册": "planted",
+        "档案柜里少了一格": "planned",
+    }
+    assert _lines_by_name(tmp_path, nid)["查清手册多出的三页"]["open"]  # 收的是伏笔，线没完
+
+
+def test_seed_has_a_planned_card_with_plant_and_close_in_its_chapters(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    first, second = (seeds.seeds_of_chapter(tmp_path, made["novel_id"], c) for c in made["reveal_chapters"])
+    assert [s["what"] for s in first["plant"]] == ["档案柜里少了一格"]
+    assert [s["what"] for s in second["close"]] == ["前台抽屉里上了锁的名册"]
+    panel = seeds.card_seeds(tmp_path, made["novel_id"], made["reveal_card"], volume=made["volume2"])
+    assert [(s["what"], s["close_here"]) for s in panel["unclosed"]] == [("前台抽屉里上了锁的名册", True)]
+
+
+def test_seed_stage_table_has_an_earlier_column_and_clash_and_merge_relations(tmp_path):
+    _, made = fake_app.build(tmp_path)
+    table = stages.stage_table(tmp_path, made["novel_id"])
+    assert [c["kind"] for c in table["columns"]] == ["earlier", "stage"]
+    rows = {r["name"]: r for r in table["rows"]}
+    assert "二十年前的旧员工" not in rows  # 参照线不进阶段表
+    relations = {
+        (rel["relation"], rel["direction"])
+        for row in rows.values()
+        for cell in row["cells"]
+        for rec in cell
+        for rel in rec["related"]
+    }
+    assert {("clash", "out"), ("clash", "in"), ("merge", "out"), ("merge", "in")} <= relations

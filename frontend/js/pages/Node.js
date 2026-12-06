@@ -4,6 +4,7 @@ import Abilities from "../components/abilities/Abilities.js";
 import ChatPanel from "../components/ChatPanel.js";
 import CrumbBar from "../components/CrumbBar.js";
 import ErrorNotice from "../components/ErrorNotice.js";
+import GenreTags from "../components/GenreTags.js";
 import ItemList from "../components/ItemList.js";
 import NameForm from "../components/NameForm.js";
 import OutlineBlock from "../components/OutlineBlock.js";
@@ -22,11 +23,12 @@ import { stanceKind } from "../stance.js";
 import { novels } from "../stores/novel.js";
 
 const WORLD_TITLE = "世界观设定";
+const OUTLINE_DOC = "大纲"; // 题材标签放在这份设定的纲块顶上
 const PERSON_EMPTY = "这个派系还没有人物。点下面的「＋ 新增人物」自己加，或者让右边的 AI 帮你想。";
 
 // 世界观节点页：根、类别、一份设定、一个派系、一个人物都是这一页，由路径里的 ref 决定显示什么；认不得的 ref（旧链接）回到世界观根页。
 export default {
-  components: { Abilities, ChatPanel, CrumbBar, ErrorNotice, ItemList, NameForm, OutlineBlock, PageFrame, PersonSheet, WorldToc },
+  components: { Abilities, ChatPanel, CrumbBar, ErrorNotice, GenreTags, ItemList, NameForm, OutlineBlock, PageFrame, PersonSheet, WorldToc },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -222,7 +224,7 @@ export default {
     return {
       docs, steps, autoStart, abilitiesPage, abilitiesDocId, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
-      saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY,
+      saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY, OUTLINE_DOC,
     };
   },
   template: `
@@ -269,6 +271,7 @@ export default {
         </template>
 
         <template v-else-if="node.kind === 'doc'">
+          <GenreTags v-if="doc.name === OUTLINE_DOC" :novel-id="id" :version="doc.text" />
           <OutlineBlock :key="route.params.ref" expanded :collapse-to="worldPath" :accent="accentOf(doc.category)" :title="doc.name" :kicker="doc.category" :text="doc.text"
                         :target="objectRef('doc', doc.id)" :save="saveDoc" />
         </template>

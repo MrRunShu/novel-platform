@@ -26,6 +26,7 @@ from novel_platform.errors import InvalidInput
 from novel_platform.flow.tasks import Task, scope_of
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_followup
+from novel_platform.skills.pick import with_skills
 
 
 # total=False 只是让 TypedDict 允许缺字段；所有字段都由 start_input 初始化，节点里可以直接 state['x'] 读
@@ -166,6 +167,14 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         task = task_of(state)
         ctx = ctx_of()
         text = task.draft_input(ctx, state)
+        if task.skills_stage:
+            text = with_skills(
+                get_model(),
+                task.skills_stage,
+                text,
+                block=task.block,
+                genres=novels.get_meta(root, novel_id)["genres"],
+            )
         new = ask(
             get_model(), task.draft_role, text, lambda reply: task.parse(reply, ctx), format_retries=1, block=task.block
         )

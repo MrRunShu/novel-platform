@@ -88,3 +88,58 @@ def test_request_without_lines_still_works_and_keeps_lines(env):
     assert put_plan(env, env.planned[0], {"task": "新任务"}).status_code == 200
     got = chapter(env, env.planned[0])
     assert got["task"] == "新任务" and [u["line_id"] for u in got["lines"]] == [env.lines[0]]
+
+
+def test_put_switches_is_saved_listed_and_a_bad_name_is_400(env):
+    assert put_plan(env, env.planned[0], {"switches": ["打斗戏"]}).json() == {"ok": True}
+    assert chapter(env, env.planned[0])["switches"] == ["打斗戏"]
+    assert put_plan(env, env.planned[0], {"switches": ["不存在"]}).status_code == 400
+    assert chapter(env, env.planned[0])["switches"] == ["打斗戏"]
+    assert put_plan(env, env.done, {"switches": ["谈判戏"]}).status_code == 200  # 写完的章也能改开关
+
+
+# ---- 本章伏笔：plant / close ----
+
+
+def seed_of(env, **body):
+    """一笔已埋的伏笔：给它一条线上的伏笔记录。"""
+    line = env.lines[0]
+    rec = env.client.post(
+        f"{env.base.split('/volumes')[0]}/lines/{line}/records",
+        json={"kind": "伏笔", "text": "原文", "chapter_id": env.done},
+    ).json()
+    return env.client.post(
+        f"{env.base.split('/volumes')[0]}/seeds", json={"what": "猎枪", "record_id": rec["id"], **body}
+    ).json()
+
+
+def test_put_plan_saves_plant_and_close_and_the_chapter_list_shows_them(env):
+    old = seed_of(env)
+    body = {"plant": [{"what": "红布", "plan_close": "第四章"}], "close": [{"seed_id": old["id"]}], "task": "新任务"}
+    assert put_plan(env, env.planned[0], body).json() == {"ok": True}
+    got = chapter(env, env.planned[0])
+    assert got["task"] == "新任务"
+    assert [(s["what"], s["plan_close"], s["status"]) for s in got["seeds"]["plant"]] == [("红布", "第四章", "planned")]
+    assert [s["what"] for s in got["seeds"]["close"]] == ["猎枪"]
+    assert chapter(env, env.planned[1])["seeds"] == {"plant": [], "close": []}
+
+
+def test_put_plan_with_bad_seeds_is_rejected_and_changes_nothing(env):
+    assert put_plan(env, env.planned[0], {"task": "不该落下", "plant": [{"what": ""}]}).status_code == 400
+    assert chapter(env, env.planned[0])["task"] == ""
+    assert put_plan(env, env.planned[0], {"close": [{"seed_id": MISSING}]}).status_code == 404
+    assert put_plan(env, env.done, {"plant": []}).status_code == 400  # 写完的章不能再改伏笔计划
+    assert put_plan(env, env.planned[0], {"plant": "红布"}).status_code == 422
+
+
+def test_card_seeds_lists_unclosed_seeds_and_marks_the_ones_planned_to_close_here(env):
+    old, other = seed_of(env), seed_of(env, what="怀表")
+    put_plan(env, env.planned[0], {"close": [{"seed_id": old["id"]}]})
+    got = env.client.get(f"{env.base}/seeds").json()
+    assert [(s["code"], s["what"], s["close_here"]) for s in got["unclosed"]] == [
+        ("S1", "猎枪", True),
+        ("S2", "怀表", False),
+    ]
+    assert [s["id"] for s in got["planned_close"]] == [old["id"]]
+    assert other["status"] == "planted"
+    assert env.client.get(f"{env.base.replace(CARD, MISSING)}/seeds").status_code == 404

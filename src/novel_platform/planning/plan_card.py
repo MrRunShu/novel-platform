@@ -15,7 +15,9 @@ from novel_platform.errors import InvalidInput
 from novel_platform.llm import context
 from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import parse_card_plan
-from novel_platform.storage import cardplan, changes, docs, lines, plan, refs, resources
+from novel_platform.skills.pick import with_skills
+from novel_platform.skills.switches import switch_names
+from novel_platform.storage import cardplan, changes, docs, lines, novels, plan, refs, resources, seeds
 
 logger = logging.getLogger(__name__)
 _RECORD_TEXT_SHOWN = 60  # 线库里每条记录的原文给规划看多少字
@@ -83,10 +85,20 @@ def _record_place(rec: dict) -> str:
     return place + (f"，原文位置 {rec['start']}–{rec['end']}" if rec["start"] is not None else "")
 
 
-def line_library(root: Path, novel_id: str) -> tuple[list[dict], dict[str, str]]:
+def line_library(root: Path, novel_id: str, *, for_update: bool = False) -> tuple[list[dict], dict[str, str]]:
     """(规划输入里的"线库里的线", {已确认的线名: id})。输入只含已确认且没完的线和它们已确认的记录；
-    名单（校验用）含全部已确认的线。待确认的线、记录一概不进。"""
-    confirmed = [line for line in lines.list_lines(root, novel_id) if line["state"] == ""]
+    名单（校验用）含全部已确认的线。待确认的线、记录一概不进。
+    每条线另带 is_main、is_long、is_reference、main_impact、planned_clash、people_note、absent_chapters、absent_notice（见 context._library_lines）。
+    参照线的节点按真实发生的时间排，规划看整条（records 是它全部已确认的记录）。
+    for_update 是写完后更新用的：参照线不写进正文，不会在正文里推进，所以名单和线库里都不放它（模型看不到它的名字，也就记不到它上面）。"""
+    return _library_of(root, novel_id, lines.list_lines(root, novel_id), for_update=for_update)
+
+
+def _library_of(
+    root: Path, novel_id: str, all_lines: list[dict], *, for_update: bool = False
+) -> tuple[list[dict], dict[str, str]]:
+    """line_library 的本体：线列表（lines.list_lines 的结果）由调用方给，要同时用线列表做别的事时只查一次。"""
+    confirmed = [line for line in all_lines if line["state"] == "" and not (for_update and line["is_reference"])]
     library = []
     for line in confirmed:
         if not line["open"]:
@@ -96,8 +108,32 @@ def line_library(root: Path, novel_id: str) -> tuple[list[dict], dict[str, str]]
             for r in lines.read_line(root, novel_id, line["id"])["records"]
             if r["state"] == ""
         ]
-        library.append({"name": line["name"], "role": line["role"], "records": records})
+        library.append(
+            {
+                "name": line["name"],
+                "role": line["role"],
+                "records": records,
+                **{
+                    k: line[k]
+                    for k in (
+                        "is_main",
+                        "is_long",
+                        "is_reference",
+                        "main_impact",
+                        "planned_clash",
+                        "people_note",
+                        "absent_chapters",
+                        "absent_notice",
+                    )
+                },
+            }
+        )
     return library, {line["name"]: line["id"] for line in confirmed}
+
+
+def main_line_name(all_lines: list[dict]) -> str:
+    """全书已确认的主线的名字，没有是空串（已收的主线也算：全书只有一条主线）。all_lines 是 lines.list_lines 的结果。"""
+    return next((x["name"] for x in all_lines if x["state"] == "" and x["is_main"]), "")
 
 
 STORY_MAX = 120  # 没写章的卡，计划里的故事介绍最多这么多字，按句子边界截
@@ -165,6 +201,7 @@ def _existing_view(chapter: dict, labels: dict[str, str], line_names: dict[str, 
         "end_state": chapter["end_state"],
         "needs": [labels[n] for n in chapter["needs"] if n in labels],
         "withheld": [w["name"] for w in chapter["withheld"]],
+        "switches": chapter["switches"],
         "lines": [f"{line_names[x['line_id']]}（{x['kind']}）" for x in chapter["lines"] if x["line_id"] in line_names],
         "shifts": [
             f"{people[x['person_id']]}：{x['before']}→{x['after']}"
@@ -202,13 +239,18 @@ def request_plan(
     existing 是重新规划时这张卡现有的待写章（plan.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
     （结果里的章见 parse_card_plan）；不给（新建卡）就和以前一样整体规划。on_retry 见 llm.client.ask。"""
     book = roster(root, novel_id, categories)
-    library, confirmed = line_library(root, novel_id)
+    all_lines = lines.list_lines(root, novel_id)
+    library, confirmed = _library_of(root, novel_id, all_lines)
+    main_line = main_line_name(all_lines)
+    unclosed = seeds.unclosed_seeds(root, novel_id)
     stored = plan.read_planning_inputs(root, novel_id, volume, card_id)
     names = {
         "设定": {e["label"]: e["ref"] for e in book["settings"]},
         "人物": {e["label"]: e["ref"] for e in book["people"]},
         "线": confirmed,
         "资源": {e["label"]: [r["name"] for r in e["resources"]] for e in book["people"]},
+        "主线": main_line,
+        "伏笔": {x["code"]: x["id"] for x in unclosed},
     }
     by_id = {e["ref"].partition(":")[2]: e["label"] for e in book["people"]}
     line_names = {line_id: name for name, line_id in confirmed.items()}
@@ -236,7 +278,11 @@ def request_plan(
         opinion=opinion,
         rejected_lines=stored["rejected_lines"],
         existing_chapters=[_existing_view(c, labels, line_names, by_id) for c in existing],
+        switches=switch_names(),
+        seeds=unclosed,
+        main_line=main_line,
     )
+    text = with_skills(model, "card", text, block="故事卡", genres=novels.get_meta(root, novel_id)["genres"])
     result = ask(
         model,
         "plan_chapters",

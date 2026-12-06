@@ -34,6 +34,7 @@ export default {
     onRange: { type: Function, default: null },
     goLine: { type: Function, default: null },
     loadLines: { type: Function, default: null },
+    loadSeeds: { type: Function, default: null },
     onMark: { type: Function, default: null },
     onUnmark: { type: Function, default: null },
     quote: { type: Object, required: true },
@@ -69,7 +70,7 @@ export default {
       </div>
 
       <PrepareSteps v-if="steps" :steps="steps.list" :index="steps.index" />
-      <ChapterBody v-else :paragraphs="paragraphs" :paper="paper" :live="live" :editable="editable" :raw="raw" :save="save" :marks="marks" :stale-marks="staleMarks" :on-range="onRange" :go-line="goLine" :load-lines="loadLines" :on-mark="onMark" :on-unmark="onUnmark" :quote="quote" @editing="$emit('editing', $event)" />
+      <ChapterBody v-else :paragraphs="paragraphs" :paper="paper" :live="live" :editable="editable" :raw="raw" :save="save" :marks="marks" :stale-marks="staleMarks" :on-range="onRange" :go-line="goLine" :load-lines="loadLines" :load-seeds="loadSeeds" :on-mark="onMark" :on-unmark="onUnmark" :quote="quote" @editing="$emit('editing', $event)" />
 
       <ChapterPending v-if="proposals && !steps" :novel-id="novelId" :url="proposals" :off-end="!!offEnd" :update-error="updateError" :retry-url="retryUpdate" @changed="$emit('marks')" />
 

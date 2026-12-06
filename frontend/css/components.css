@@ -1666,7 +1666,7 @@ svg { display: block; flex: 0 0 auto; }
 .pk__tag { flex: none; width: 6px; height: 16px; border-radius: 3px; background: var(--lc); }
 .pk__tag--new { background: none; border: 1.5px dashed var(--spine-dash); box-sizing: border-box; }
 .pk__tag--none { display: none; }
-.pk__name { flex: 1; font-family: var(--font-work); }
+.pk__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-work); }
 .pk__check { color: var(--deep); font-weight: 700; visibility: hidden; }
 .pk__opt--on .pk__check { visibility: visible; }
 .pk__in { min-height: var(--hit); padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; font: inherit; font-size: 14px; color: var(--ink); box-sizing: border-box; width: 100%; }
@@ -2159,3 +2159,143 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .pitems--compact .pitem__main:has(.inplace--editing) { flex-wrap: wrap; overflow: visible; padding-top: 8px; } /* 改作用时输入框独占一行，不挤在名字后面 */
 .pitems--compact .pitem__role.inplace--editing { flex-basis: 100%; }
 .pitems--compact .pitem__role p.inplace__text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 这章有什么戏：勾选的开关（绿，可去掉）、程序判断的（灰，不能去）、会加载的技巧（米黄 / 保底虚线） */
+.pl-chip.scn { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; padding: 0 4px 0 12px; background: var(--soft); color: var(--deep); border: 1px solid var(--line-done); }
+.pl-chip__x { min-width: 28px; min-height: 28px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--deep); font-size: 16px; line-height: 1; cursor: pointer; }
+.pl-chip__x:hover:not(:disabled) { background: rgba(31, 42, 36, 0.1); }
+.pl-chip.auto { background: var(--track); color: var(--muted); border: 1px solid #DDD9CF; }
+.pl-chip.tech { background: #EFEAD6; color: #6B5A22; overflow-wrap: anywhere; }
+.pl-chip--btn { font-family: inherit; min-height: 32px; cursor: pointer; }
+.pl-chip.tech.base { background: var(--tray); color: var(--muted); border: 1px dashed var(--dashed); }
+.pl-addscn { min-height: 32px; padding: 0 12px; border: 1px dashed var(--dashed); border-radius: var(--r-pill); background: transparent; color: var(--deep); font-size: 13px; cursor: pointer; }
+.pl-addscn:hover:not(:disabled) { background: var(--soft); }
+.pl-menu { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 10px; border-radius: 16px; background: var(--tray-2); }
+.pl-menu button { min-height: 36px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: var(--surface); font-size: 13px; cursor: pointer; }
+.pl-menu button:hover { background: var(--soft); }
+.pl-scenes .pl-chip { max-width: 100%; overflow-wrap: anywhere; }
+.pl-addscn:focus-visible, .pl-chip__x:focus-visible, .pl-menu button:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 1px; }
+.genres { display: flex; flex-direction: column; margin-bottom: 8px; max-width: 780px; }
+.genres__row { margin-top: 0; }
+.genres__label { font-size: 13px; color: var(--muted); }
+.genres__none { font-size: 13px; color: var(--faint); }
+
+/* ---- 第 7 轮 ②：线和伏笔（画布 Lines / Write） ---- */
+/* 线名旁的标签：主线（深绿实心）、长线（灰）、参照线（虚线描边） */
+.ltags { flex: none; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ltag { font-family: var(--font-ui); font-size: 12px; line-height: 20px; padding: 0 8px; border-radius: var(--r-pill); }
+.ltag--main { background: var(--deep); color: var(--on-deep); font-weight: 700; }
+.ltag--long { background: var(--soft-btn); color: var(--muted); }
+.ltag--reference { border: 1px dashed var(--line-faint); color: var(--muted); line-height: 18px; }
+.lrow__head .lrow__name { flex: 0 1 auto; min-width: 0; }
+.lcand__head { flex-wrap: wrap; }
+.lrow__away { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12px; line-height: 1.5; color: var(--ai-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrow__away-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ai-deep); }
+.lib__namerow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lib__namerow .lib__name { min-width: 0; }
+.cline .ltags { margin-left: 2px; }
+.lines-card__item .ltags { margin-left: 4px; }
+.mkpick__opt .ltags, .pk__opt .ltags { margin-left: -2px; }
+.lblock__name { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.lblock__name .inline-name { min-width: 0; }
+
+/* 线库顶上的三选一：列表｜阶段｜伏笔 */
+.lview { display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--r-pill); background: var(--tray); }
+.lview__btn { position: relative; min-height: 32px; padding: 0 16px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+.lview__btn::after { content: ""; position: absolute; inset: -6px 0; }
+.lview__btn:hover:not(.lview__btn--on) { background: var(--hover-tint); }
+.lview__btn--on { background: var(--surface); color: var(--deep); font-weight: 700; box-shadow: 0 1px 3px rgba(31, 42, 36, 0.14); }
+.lview__btn:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 1px; }
+.llist { display: flex; flex-direction: column; gap: 22px; }
+
+/* 阶段表：线名那一列和表头不动，其余在框里横向滚动 */
+.lstage { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.lstage__hint { margin: 0; font-size: var(--fs-aux); line-height: 1.7; color: var(--muted); max-width: 720px; }
+.lstage__pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.lstage__chip { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; max-width: 260px; padding: 0 14px; border: 0; border-radius: var(--r-pill); background: var(--soft-btn); color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+.lstage__chip:hover { background: var(--hover-tint); }
+.lstage__chip--on { background: hsl(var(--lh) var(--line-tint)); color: hsl(var(--lh) var(--line-name)); font-weight: 700; box-shadow: inset 0 0 0 2px var(--lc); }
+.lstage__chip:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 2px; }
+.lstage__dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--lc); }
+.lstage__chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lstage__frame { overflow-x: auto; border-radius: 20px; border: 1px solid var(--line); background: var(--surface); }
+.lstage__grid { display: flex; flex-direction: column; }
+.lstage__row { display: grid; grid-template-columns: var(--cols); border-bottom: 1px solid var(--line); }
+.lstage__row:last-child { border-bottom: 0; }
+.lstage__row--head { background: var(--tray-2); }
+.lstage__corner, .lstage__colhead, .lstage__linehead, .lstage__cell { min-width: 0; padding: 12px 14px; box-sizing: border-box; }
+.lstage__corner { font-size: 12px; color: var(--muted); display: flex; align-items: flex-end; }
+.lstage__colhead { display: flex; flex-direction: column; gap: 2px; }
+.lstage__colname { font-size: 14px; font-weight: 700; color: var(--deep); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lstage__colsub { font-size: 12px; color: var(--muted); }
+.lstage__fold { align-self: flex-start; min-height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-pill); background: var(--soft-btn); color: var(--deep); font: inherit; font-size: 12px; cursor: pointer; }
+.lstage__fold:hover { background: var(--soft); }
+.lstage__linehead { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; border-left: 6px solid var(--lc); }
+.lstage__linename { max-width: 100%; font-family: var(--font-work); font-size: 15px; font-weight: 600; line-height: 1.5; color: hsl(var(--lh) var(--line-name)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lstage__cell { display: flex; flex-direction: column; gap: 6px; border-left: 1px solid var(--line); }
+.lstage__rec { font-family: var(--font-work); font-size: 13px; line-height: 1.6; color: var(--md-ink); overflow-wrap: anywhere; }
+.lstage__more { font-size: 12px; color: var(--muted); }
+.lstage__note { font-size: 12px; font-weight: 700; line-height: 1.5; color: #4A524C; overflow-wrap: anywhere; }
+
+/* 伏笔视图：一行一笔，只读 */
+.lseed { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.lseed__filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; }
+.lseed__group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lseed__k { font-size: 12px; color: var(--muted); }
+.lseed__chip { min-height: 36px; padding: 0 14px; border: 0; border-radius: var(--r-pill); background: var(--track); color: #4A524C; font: inherit; font-size: 14px; cursor: pointer; }
+.lseed__chip:hover:not(.lseed__chip--on) { background: var(--soft-btn); }
+.lseed__chip--on { background: var(--deep); color: var(--on-deep); font-weight: 700; }
+.lseed__chip:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 2px; }
+.lseed__total { margin-left: auto; font-size: var(--fs-aux); color: var(--muted); }
+.lseed__frame { overflow-x: auto; border-radius: 20px; border: 1px solid var(--line); background: var(--surface); }
+.lseed__table { min-width: 820px; }
+.lseed__row { display: grid; grid-template-columns: minmax(220px, 2fr) minmax(130px, 1fr) minmax(130px, 1fr) minmax(150px, 1fr) 90px; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.lseed__row:last-child { border-bottom: 0; }
+.lseed__row--head { background: var(--tray-2); font-size: 12px; color: var(--muted); padding-top: 10px; padding-bottom: 10px; }
+.lseed__what { font-family: var(--font-work); font-size: 15px; line-height: 1.6; color: var(--md-ink); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.lseed__cell { min-width: 0; font-size: var(--fs-aux); line-height: 1.6; color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.lseed__line { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.lseed__line-name { max-width: 100%; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lseed__noline { color: var(--line-faint); }
+.lseed__state { display: inline-block; font-size: 13px; line-height: 24px; padding: 0 10px; border-radius: var(--r-pill); background: var(--track); color: #4A524C; white-space: nowrap; }
+.lseed__state--closed { background: var(--deep); color: var(--on-deep); font-weight: 700; }
+.lseed__state--planned { background: transparent; border: 1px dashed var(--dashed); line-height: 22px; }
+
+/* 展开一条线里的属性：三个开关和三段文字 */
+.lblock__ref { margin: 0; padding: 6px 12px; border-radius: 12px; border: 1px dashed var(--line-faint); font-size: var(--fs-aux); line-height: 1.6; color: var(--muted); }
+.lprops { display: flex; flex-direction: column; gap: 8px; }
+.lprops__flags { display: flex; flex-wrap: wrap; gap: 8px; }
+.lflag { position: relative; min-height: 32px; padding: 0 14px; border: 0; border-radius: var(--r-pill); background: var(--soft-btn); color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
+.lflag::after { content: ""; position: absolute; inset: -6px 0; }
+.lflag:hover:not(.lflag--on) { background: var(--hover-tint); }
+.lflag--on { background: var(--deep); color: var(--on-deep); font-weight: 700; }
+.lflag:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 2px; }
+.lprops__row { margin: 0; display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; min-width: 0; }
+.lprops__k { flex: none; width: 150px; font-size: var(--fs-aux); color: var(--muted); }
+.lprops__row .inline-name { flex: 1 1 280px; min-width: 0; }
+.lprops__v { font-family: var(--font-work); font-size: var(--fs-row); line-height: 1.6; color: var(--md-ink); }
+.lprops__v--empty { color: var(--line-faint); }
+
+/* 新建收束时选收哪一笔伏笔 */
+.mkpick__seeds { display: flex; flex-direction: column; gap: 4px; max-height: 148px; overflow-y: auto; }
+.mkpick__seed { display: flex; flex-direction: column; align-items: flex-start; gap: 0; box-sizing: border-box; width: 100%; padding: 6px 14px; border: 0; border-radius: 14px; background: var(--soft-btn); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.mkpick__seed:hover { background: var(--soft); }
+.mkpick__seed--on { background: var(--soft); box-shadow: inset 0 0 0 2px var(--deep); }
+.mkpick__seed-what { max-width: 100%; font-family: var(--font-work); font-size: 14px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mkpick__seed-at { max-width: 100%; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 卡纲控制台"伏笔 N" */
+.console__seed { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.console__seed:last-of-type { border-bottom: 0; }
+.console__seed-what { flex: 1 1 200px; min-width: 0; font-size: 15px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.console__seed-at { flex: 0 1 220px; min-width: 0; font-size: var(--fs-aux); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.console__seed-tag { flex: none; font-size: 12px; line-height: 22px; padding: 0 10px; border-radius: var(--r-pill); background: var(--track); color: var(--muted); }
+.console__seed-tag--ai { background: var(--ai-tag); color: var(--ai-ink); }
+.console__seeds-note { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+
+/* 聚焦页"本章伏笔" */
+.pl-chip.fs { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 0 4px 0 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; }
+.pl-chip.fs .pl-chip__x { color: var(--muted); }
+.pl-chip__text { min-width: 0; overflow-wrap: anywhere; padding: 2px 8px 2px 0; }
+.pl-seedform { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border-radius: 16px; background: var(--tray-2); }
+.pl-seedform__btns { display: flex; gap: 8px; }

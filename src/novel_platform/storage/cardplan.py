@@ -8,7 +8,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import docs, ids, lines, novels, plan, planview, proposals, units
+from novel_platform.storage import docs, ids, lines, novels, plan, planview, proposals, seeds, units
 from novel_platform.storage.files import now, stamp
 from novel_platform.storage.models import LINE_KINDS, Card, Chapter, Line, Person, Shift, Unit
 
@@ -83,7 +83,20 @@ def read_plan(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
     with novels.session(root, novel_id) as s:
         chapters = [
             {
-                **{k: c[k] for k in ("id", "position", "status", "task", "end_state", "needs", "withheld", "summary")},
+                **{
+                    k: c[k]
+                    for k in (
+                        "id",
+                        "position",
+                        "status",
+                        "task",
+                        "end_state",
+                        "needs",
+                        "withheld",
+                        "summary",
+                        "switches",
+                    )
+                },
                 "check": c["check"],
                 "missing_needs": _missing_needs(s, c["needs"]),
             }
@@ -335,14 +348,18 @@ _CHAPTER_COLS = (
     "summary",
     "unit_id",
     "lines",
+    "switches",
 )
 _UNIT_COLS = ("position", "name", "phase", "functions", "secondary", "lines")
 _SHIFT_COLS = ("position", "chapter_id", "kind", "content", "person_id", "before", "after", "tag")
 
 
-def _snapshot(card: Card, chapters: list[Chapter], shifts: list[Shift], unit_rows: list[Unit]) -> dict:
-    """规划前的样子：卡纲正文（重新规划会更新"故事介绍"）、终点、单元、待写章、转折点（含不会被清的情节转折点，只为接回它们指向的章）、规划出的资源变化、候选线。保留各行的 id，章和转折点的指向才还原得回去。"""
+def _snapshot(
+    card: Card, chapters: list[Chapter], shifts: list[Shift], unit_rows: list[Unit], seed_snapshot: dict
+) -> dict:
+    """规划前的样子：卡纲正文（重新规划会更新"故事介绍"）、终点、单元、待写章、转折点（含不会被清的情节转折点，只为接回它们指向的章）、规划出的资源变化、候选线、计划中的伏笔。保留各行的 id，章和转折点的指向才还原得回去。"""
     return {
+        "seeds": seed_snapshot,
         "body": card.body,
         "planned_at": card.planned_at,
         "planned_inputs": card.planned_inputs,
@@ -356,7 +373,7 @@ def _snapshot(card: Card, chapters: list[Chapter], shifts: list[Shift], unit_row
 
 
 def _clear_plan(s: Session, card_id: str, keep: set[str] = frozenset()) -> None:
-    """删掉这张卡的待写章（keep 里的章 id 留着：被沿用、或还原时要原地接回的章）、人物状态变化和单元。
+    """删掉这张卡的待写章（keep 里的章 id 留着：被沿用、或还原时要原地接回的章）、它们名下计划中的伏笔、人物状态变化和单元。
     情节转折点是作者手加的，留着（它指向的待写章被删后只失去归属）；人物状态变化是规划产出的，要显式删，
     但 keep 里的章挂着的不删：章没换 id，变化行原样留着（重建会被拒：人物删了之后 person_id 是空的）。"""
     s.execute(
@@ -366,9 +383,9 @@ def _clear_plan(s: Session, card_id: str, keep: set[str] = frozenset()) -> None:
             or_(Shift.chapter_id.is_(None), Shift.chapter_id.not_in(list(keep))),
         )
     )
-    s.execute(
-        delete(Chapter).where(Chapter.card_id == card_id, Chapter.status == plan.PLANNED, Chapter.id.not_in(list(keep)))
-    )
+    doomed = Chapter.card_id == card_id, Chapter.status == plan.PLANNED, Chapter.id.not_in(list(keep))
+    proposals.drop_for_chapters(s, list(s.scalars(select(Chapter.id).where(*doomed))))  # 要在删章之前：删了就找不到
+    s.execute(delete(Chapter).where(*doomed))
     s.execute(delete(Unit).where(Unit.card_id == card_id))
     s.flush()
 
@@ -411,6 +428,8 @@ def _restore_snapshot(s: Session, card: Card) -> None:
             for name, value in fields.items():
                 setattr(row, name, value)
     s.flush()  # 转折点指向章，章先落库
+    if "seeds" in snap:  # 旧快照没有这一项
+        seeds.restore(s, snap["seeds"])
     for sh in snap["shifts"]:
         if s.scalar(select(Shift.id).where(Shift.id == sh["id"])) is not None:  # 情节转折点没被清，只把指向的章接回去
             s.execute(update(Shift).where(Shift.id == sh["id"]).values(chapter_id=sh["chapter_id"]))
@@ -422,17 +441,43 @@ def _restore_snapshot(s: Session, card: Card) -> None:
         s.add(Shift(card_id=card.id, **sh))
 
 
+CANDIDATE_MARKS = ("is_main", "is_long", "main_impact", "planned_clash", "people_note")
+
+
+def candidate_marks(spec: dict) -> dict:
+    """新线候选字典里的类别标记和三段文字（给了的才带）：候选线待确认时就存着，作者采纳时一起生效
+    （采纳时全书已有别的主线，lines.accept 会丢掉它的 is_main）。"""
+    return {k: spec[k] for k in CANDIDATE_MARKS if k in spec}
+
+
 def _candidate_lines(s: Session, novel_id: str, specs: list[dict]) -> dict[str, str]:
-    """新线候选 -> {线名: 线 id}：建成待确认的线；全书里已有同名的待确认线（别的卡建的）就复用它。"""
+    """新线候选 -> {线名: 线 id}：建成待确认的线（带候选的主线、长线建议和三段文字，见 candidate_marks）；
+    全书里已有同名的待确认线（别的卡建的）就复用它。"""
     out = {}
     for spec in specs:
         existing = s.scalar(select(Line).where(Line.name == spec["name"]))
         if existing is not None and existing.state != lines.PENDING:
             raise InvalidInput(f"新线候选「{spec['name']}」和线库里已确认的线重名")
         out[spec["name"]] = (
-            existing or lines.new_line(s, novel_id, spec["name"], spec["role"], state=lines.PENDING)
+            existing
+            or lines.new_line(s, novel_id, spec["name"], spec["role"], state=lines.PENDING, **candidate_marks(spec))
         ).id
     return out
+
+
+def _seed_specs_with_line_ids(s: Session, spec: dict | None, candidates: dict[str, str]) -> dict | None:
+    """一章的伏笔规划里 plant 项按线名写的 line（可空），换成 apply_plan_seeds 要的 line_id（候选线、库里的线都认）。"""
+    if not spec:
+        return spec
+    plant = []
+    for item in spec.get("plant", []):
+        item = dict(item)
+        if name := item.pop("line", None):
+            item["line_id"] = candidates.get(name) or s.scalar(select(Line.id).where(Line.name == name))
+            if item["line_id"] is None:
+                raise InvalidInput(f"规划里伏笔挂的线「{name}」不在线库里")
+        plant.append(item)
+    return {**spec, "plant": plant}
 
 
 def _resolve_lines(s: Session, uses: list[dict], candidates: dict[str, str]) -> list[dict]:
@@ -474,7 +519,8 @@ def replace_plan(
     （重新规划已有的卡才要；新建卡的正文本来就是起草出来的）；作者改过的不覆盖，拒绝时随 snapshot 还原。
     card_plan 是 {endpoint,
     units: [{name, phase, functions, secondary, lines: [{name, kind, note}]}],
-    chapters: [{task, end_state, needs, withheld, unit(第几个单元，1 起), lines: [{name, kind, note}]}],
+    chapters: [{task, end_state, needs, withheld, switches, unit(第几个单元，1 起), lines: [{name, kind, note}],
+    seeds: {plant, close}（可缺，格式见 seeds.apply_plan_seeds）}],
     shifts: [{kind, chapter_no(第几章，1 起), content, person_id, before, after, tag}],
     planned_resources: [{person_id, resource, kind, chapter_no, note}],
     new_lines: [{name, role}], questions: [文字], planned_inputs: 这次规划看到的输入指纹（见 plan.planning_fingerprint，可缺）}；线按名字写，名字是库里已确认的线或 new_lines 里的候选；
@@ -509,7 +555,9 @@ def replace_plan(
         kept_resources = [r for r in card.planned_resources if r["chapter_id"] in kept_ids]
         if card.pending == plan.NO_PENDING:
             old_shifts = list(s.scalars(select(Shift).where(Shift.card_id == card_id).order_by(Shift.position)))
-            card.snapshot = _snapshot(card, old, old_shifts, units.card_units(s, card_id))
+            card.snapshot = _snapshot(
+                card, old, old_shifts, units.card_units(s, card_id), seeds.snapshot(s, [c.id for c in old])
+            )
             card.pending = plan.PENDING_REPLAN
         _clear_plan(s, card_id, kept_ids)
         _drop_candidates(s, card)
@@ -527,11 +575,12 @@ def replace_plan(
             card_id,
             [{**u, "lines": _resolve_lines(s, u.get("lines", []), candidates)} for u in card_plan.get("units", [])],
         )
-        rows = []
+        rows, seed_specs = [], []
         for position, fields in enumerate(chapters, 1):
             fields = {**fields}
             reuse = fields.pop("reuse", None)
             fields.pop("replaces", None)
+            seed_spec = fields.pop("seeds", None)  # 伏笔不是章的列，章建好后交给 seeds
             if (number := fields.pop("unit", None)) is not None:
                 if not isinstance(number, int) or not 1 <= number <= len(unit_rows):
                     raise InvalidInput(f"第 {position} 章指向的第 {number!r} 个单元不存在")
@@ -540,6 +589,7 @@ def replace_plan(
                 row = by_number[reuse]
                 row.position, row.unit_id = position, fields.get("unit_id")
                 rows.append(row)
+                seed_specs.append(None)  # 沿用的章名下的伏笔原样保留
                 continue
             fields["lines"] = _resolve_lines(s, fields.get("lines", []), candidates)
             row = Chapter(
@@ -553,7 +603,9 @@ def replace_plan(
             )
             s.add(row)
             rows.append(row)
+            seed_specs.append(seed_spec)
         s.flush()  # 变化按章 id 校验这张卡的章，章得先落库
+        seeds.apply_plan_seeds(s, rows, [_seed_specs_with_line_ids(s, x, candidates) for x in seed_specs])
 
         def chapter_of(item: dict) -> Chapter:
             number = item.get("chapter_no")

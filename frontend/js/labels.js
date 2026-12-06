@@ -11,6 +11,44 @@ export const LABELS = {
     added: "已新增",
     cards: (n) => `${n} 张故事卡（AI 创建）`,
   },
+  // 第 1 站走完后的卖点、书名候选卡（画布 WorldView2 第 1 站）
+  pitch: {
+    thinking: "正在想卖点…",
+    thinkingNames: "正在想书名…",
+    intro: "按你说的，我想了几个卖点。大字是读者点进来的理由；下面一行是读者看完会追问的事，追问越多越想往下看。挑一张，也可以改几个字再选。",
+    pointHeader: "挑一个卖点",
+    pointPlaceholder: "我来填：写下你自己的卖点",
+    pointFold: "卖点",
+    namesIntro: "卖点定了。按它起了几个书名，挑一个，也可以改几个字。",
+    nameHeader: "挑一个书名",
+    namePlaceholder: "我来填：写下你自己的书名",
+    nameFold: "书名",
+    skipped: "已跳过",
+    changed: "已改",
+    changedWhat: (renamed) => (renamed ? "书名 · 大纲的卖点一句话、核心定位" : "大纲的卖点一句话、核心定位"),
+    done: "书名改好了，顶上的路径已经换成新名字；卖点一句话、核心定位写进左边的“大纲”了。下一站是角色骨架与反派，我接着问你。",
+  },
+  // 章表每章的"这章有什么戏"（画布 Write 第 2 页）
+  scenes: {
+    label: "这章有什么戏",
+    add: "＋ 加一种戏",
+    menu: "从开关名单里选",
+    remove: (name) => `去掉「${name}」`,
+    auto: (name) => `程序自己判断的，不用勾：${name}`,
+    skills: "会加载的技巧",
+    always: "保底：每章都加载全文",
+    picked: "写章前由模型从技巧目录里挑的",
+    switchedTitle: "按这一章的开关加载（勾选的和程序判断的）",
+    noSkills: "这一章没有要加载的技巧",
+    baseCount: (n) => `保底 ${n} 条`,
+    baseHide: "收起保底",
+  },
+  // 写章压缩
+  compress: {
+    running: "正文超过 3000 字，正在压缩…",
+    over: "这一章压缩后仍超过 3000 字，请手动删减",
+  },
+  genres: { label: "题材", add: "＋ 加题材", menu: "从名单里选题材", remove: (name) => `去掉题材「${name}」`, none: "还没有题材" },
   startWrite: "开始写这张卡",
   edit: "修改",
   remove: "删除",
@@ -51,6 +89,21 @@ export const LABELS = {
     tally: (reached, off) => [reached && `${reached} 章达成`, off && `${off} 章偏离`].filter(Boolean).join("、"),
     oversteps: (n) => `可能越界 ${n} 条`,
     deleteLast: "删除后，最后一章的章末就是卡的终点。",
+    // 展开细节里的"本章伏笔"
+    seeds: "本章伏笔",
+    seedsNone: "这一章没有伏笔",
+    plant: (what, to) => `埋：${what}${to ? ` → 打算收：${to}` : ""}`,
+    close: (what, at) => `收：${what}${at ? `（${at}埋的）` : ""}`,
+    removeSeed: (what) => `去掉「${what}」`,
+    addPlant: "＋ 埋一笔",
+    addClose: "＋ 收一笔",
+    plantWhat: "埋了什么",
+    plantTo: "打算在哪收（选填）",
+    plantOk: "加上",
+    plantCancel: "取消",
+    closePick: "收哪一笔",
+    closeNone: "没有可收的伏笔",
+    closeMenu: "从没收的伏笔里选",
   },
   // 聚焦页脚
   foot: {
@@ -232,9 +285,14 @@ export const LINES = {
   recent: (v, c) => `最近 · 第 ${v} 卷${c ? ` · 第 ${c} 章` : ""}`,
   // 记录的位置：挂卡不挂章的记录 chap_no 是 0，不写章，写到卡
   recordMeta: (r) => {
-    if (r.chap_no) return `${r.kind} · 第 ${r.chap_no} 章`;
-    return r.vol_no ? `${r.kind} · 第 ${r.vol_no} 卷 · ${r.card_name}` : r.kind;
+    const kind = r.kind_text ?? r.kind; // kind_text：收束要写清收的是线还是哪笔伏笔
+    if (r.chap_no) return `${kind} · 第 ${r.chap_no} 章`;
+    return r.vol_no ? `${kind} · 第 ${r.vol_no} 卷 · ${r.card_name}` : kind;
   },
+  // 收束记录的种类：收这条线，或收某一笔伏笔（伏笔原文太长截断）
+  closeKind: (seed) => (seed ? `收束 · 收伏笔「${seed.what.length > 16 ? `${seed.what.slice(0, 16)}…` : seed.what}」` : "收束 · 收这条线"),
+  // 记录下面一行：和另一条线的关系；relation 为空只是同时属于
+  relationText: { "": "同时属于", clash: "在这里和它相撞：", merge: "在这里汇流：" },
   noOpenMatch: (q) => `没有和「${q}」有关的没完的线。`,
   noMatch: (q) => `没有和「${q}」有关的线。`,
   add: "新增一条线",
@@ -285,16 +343,17 @@ export const LINES = {
   recMore: "这条记录的更多操作",
   relation: "线的关系",
   edit: "编辑",
+  clashMenu: "相撞…",
   flow: "汇流…",
   spawn: "开启新线…",
   setKind: "改种类",
   move: "移到别的线",
   drop: "删掉",
-  alsoIn: "同时属于",
   opened: "开启了",
   chapterGone: "章已删",
   pick: {
-    join: { title: "汇流：这一处同时属于哪条线？", ask: "同一处同时推进几条线。选一条线，这条记录会同时出现在两条线上。", ok: "确定" },
+    clash: { title: "相撞：这一处和哪条线撞上了？", ask: "两条线在这里碰一次，碰完各走各的，都还活着。这条记录会同时出现在两条线上。", ok: "确定" },
+    join: { title: "汇流：这一处和哪条线合成一条？", ask: "两条线在这里合成一条，另一条以后没有下文。这条记录会同时出现在两条线上。", ok: "确定" },
     spawn: { title: "开启新线：这个收束开启了哪条线？", ask: "这条线做到这里有了结果，由此开启另一条线。新建一条，或选已有的线；那条线从这一处开始（算伏笔）。", ok: "确定" },
     merge: { title: (name) => `并入：把「${name}」并入哪条线？`, ask: (name) => `两条线写的是同一件事时用。记录全部并过去，按章号排好，「${name}」从线库里消失。`, ok: "并入" },
     move: { title: "移到别的线", ask: "这条记录改放到另一条线上，在那条线上的种类不变。", ok: "确定" },
@@ -323,6 +382,77 @@ export const LINES = {
     retrying: "重试中…",
   },
   chapterLines: { title: "涉及的线", pending: "待确认" },
+  // 线的三种标签、"几章没出现"提醒（画布 Lines）
+  tags: { main: "主线", long: "长线", reference: "参照线" },
+  absent: (n) => `已经 ${n} 章没出现`,
+  // 线库的三种看法：存在地址的 ?view= 上
+  views: { aria: "线库的看法", list: "列表", stage: "阶段", seed: "伏笔" },
+  // 阶段表（画布 Lines 视图二）
+  stages: {
+    aria: "阶段线表",
+    hint: "横着是阶段，竖着是线。每格是这条线在这一段的几个节点归纳出来的；空格就是这条线在这一段没戏。点下面的线名，只看这几条。",
+    pickAria: "选哪几条线看",
+    lineCol: "线",
+    earlier: "前面的卷",
+    earlierSub: "已经写完的卷",
+    expand: "点开按卷看",
+    collapse: "收起",
+    clash: (name) => `✕ 和「${name}」相撞`,
+    clashed: (name) => `✕ 「${name}」撞过来`,
+    merge: (name) => `⤳ 汇流进「${name}」，这条线到此为止`,
+    merged: (name) => `「${name}」汇流进来`,
+    more: (n) => `还有 ${n} 条`,
+    none: "还没有没完的线",
+    noPick: "上面一条线都没选，点线名选几条来看。",
+    loading: "加载中…",
+  },
+  // 伏笔视图（画布 Lines 视图三）：只读
+  seeds: {
+    aria: "伏笔",
+    hint: "全书所有伏笔，一行一笔。和线是同一份数据，这里换一种看法；伏笔可以不挂在任何线上。",
+    volume: "卷",
+    status: "收了没",
+    all: "全部",
+    open: "没收",
+    closed: "已收",
+    planned: "计划中",
+    noVolume: "还没排到卷",
+    total: (n) => `共 ${n} 笔`,
+    cols: { what: "埋了什么", at: "埋在", closeAt: "打算在哪收", line: "挂在哪条线", state: "收了没" },
+    undecided: "（还没定）",
+    noLine: "不挂线",
+    goLine: "去线里看 ›",
+    goLineAria: (what) => `去线里看「${what}」`,
+    none: "没有符合筛选的伏笔。",
+    empty: "还没有伏笔。",
+  },
+  // 展开一条线里"线的属性"几行
+  props: {
+    flags: "线的类型",
+    main: "主线",
+    mainTip: "全书只有一条主线；设成主线，别的线就不是了",
+    long: "长线",
+    longTip: "跨度很长的线，不提醒「几章没出现」",
+    reference: "参照线",
+    referenceTip: "不写进正文，只给规划看",
+    referenceNote: "参照线 · 节点按真实发生的时间排，只给规划看；写章只看到这一章该露出来的那一点。",
+    impact: "怎么影响主线",
+    impactHolder: "这条线怎么影响主线（点这里写）",
+    clash: "会和哪条线相撞",
+    clashHolder: "大概和哪条线、在哪里相撞（点这里写）",
+    people: "涉及人物和关系怎么变",
+    peopleHolder: "涉及哪些人物、他们的关系怎么变（点这里写）",
+  },
+  // 新建收束记录时选"收什么"
+  closes: {
+    label: "收的是",
+    line: "收这条线",
+    seed: "收一笔伏笔",
+    pick: "选一笔没收的伏笔",
+    loading: "正在读伏笔…",
+    none: "还没有可收的伏笔（要先埋下）",
+    at: (label) => (label ? `埋在 ${label}` : "埋的位置未定"),
+  },
   proposed: (records, resources, lines) => `这张卡里我提了 ${records} 条线的记录、${resources} 条资源变化、${lines} 条新线候选，等你确认。去线库看 ›`,
 };
 
@@ -372,6 +502,12 @@ export const CONSOLE = {
   addPerson: "＋ 加人物",
   dropPersonTip: (name) => `点一下取下${name}`,
   chapterLineTip: "这张卡章计划里涉及的线，只读；要改去章表",
+  // 控制台"伏笔 N"：全书没收的伏笔，标出哪些计划在这张卡收
+  seedsNone: "全书没有没收的伏笔",
+  seedAt: (label) => (label ? `埋在 ${label}` : "埋的位置未定"),
+  seedAi: "AI 提议这张卡收",
+  seedNotHere: "不在这张卡收",
+  seedsNote: "规划这张卡时，AI 拿到的是这份清单，自己提议收哪几笔；什么时候到下一个大转折由卷纲给建议。",
   chaptersLoading: "正在读各章计划…",
   fromChapters: (positions) => `来自第 ${[...positions].sort((a, b) => a - b).join("、")} 章`,
   // 选人弹层（PersonPicker）
@@ -418,6 +554,7 @@ export const CONSOLE = {
       { id: "lines", label: "故事线", hint: "涉及的线　点“＋ 挂一条线”，到线库里选" },
       { id: "people", label: "人物", hint: "对应的人物　点名字取下，点“＋ 加人物”加上" },
       { id: "questions", label: "待回答", hint: "缺信息的问题　规划时必须知道、又没法补的" },
+      { id: "seeds", label: "伏笔", hint: "没收的伏笔　已经埋下、还没收的" },
       { id: "plan", label: "AI 的规划", hint: "AI 的规划　人物状态变化、资源变化、故事介绍" },
     ],
   },

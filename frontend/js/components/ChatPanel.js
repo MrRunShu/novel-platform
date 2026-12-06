@@ -1,5 +1,4 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useBookNaming } from "../bookNaming.js";
 import { useChatSession } from "../chatSession.js";
 import { chatItems } from "../flowRows.js";
 import { useFlowSession } from "../flowSession.js";
@@ -7,6 +6,7 @@ import { LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
+import { useBookPitch } from "../pitchSession.js";
 import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
 import { addNote, chat, refreshSuggestions } from "../stores/chat.js";
@@ -103,7 +103,7 @@ export default {
         flow: (res) => flow.take(res),
       },
     );
-    const naming = useBookNaming(session, () => props.novelId);
+    const pitch = useBookPitch(session, () => props.novelId, () => emit("changed"));
     const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope, volumeName: props.volumeName }), {
       go,
       changed: () => {
@@ -115,9 +115,8 @@ export default {
       done: (res) => {
         emit("flow-done", res);
         suggest.refresh();
-        if (props.scope === "world" && !res.discarded) naming.askLast();
       },
-      beforeAutoStart: () => (props.scope === "world" ? naming.askFirst() : undefined),
+      afterCore: () => (props.scope === "world" ? pitch.afterCore() : undefined),
     });
 
     // 先还原聊天历史，再放流程相关的卡：load 会清空消息。
@@ -132,7 +131,7 @@ export default {
         settled.value = false;
         opened = false;
         flow.reset();
-        naming.reset();
+        pitch.reset();
         await session.load();
         if (isLatest()) settled.value = true;
       },

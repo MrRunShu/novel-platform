@@ -8,6 +8,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.skills.switches import switch_names
 from novel_platform.storage import docs, ids, marks, novels, proposals, units
 from novel_platform.storage.files import now, read_text, write_text
 from novel_platform.storage.files import stamp as _stamp
@@ -785,6 +786,7 @@ def delete_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> list
         chapter_ids = [c.id for c in card.chapters]
         marks.drop(s, [ids.make_ref("card", card_id), *(ids.make_ref("chapter", i) for i in chapter_ids)])
         proposals.drop_proposals(s, chapter_ids, card_id)
+        proposals.drop_for_chapters(s, chapter_ids)
         proposals.drop_candidates(s, list(card.candidate_lines), owner_card_id=card_id)
         s.delete(card)
         s.flush()
@@ -812,6 +814,7 @@ _PLAN_FIELDS = (
     "unit_id",
     "lines",
     "update_error",
+    "switches",
 )  # 章记录里随计划走的字段；bundle 太大，不在内
 
 
@@ -1051,6 +1054,7 @@ def delete_chapter(root: Path, novel_id: str, volume: str, card_id: str, chapter
         card_row(s, card_id, volume)
         row = chapter_row(s, card_id, chapter_id)
         proposals.drop_proposals(s, [chapter_id])  # 先清：章一删外键就把记录的归属置空，按章就找不到了
+        proposals.drop_for_chapters(s, [chapter_id])
         s.delete(row)
         marks.drop(s, [ids.make_ref("chapter", chapter_id)])
         s.flush()
@@ -1181,6 +1185,23 @@ def _check_text(label: str, limit: int):
 
 
 UPDATE_ERROR_MAX = 200
+SWITCHES_MAX = 8
+
+
+def _check_switches(_s: Session, value) -> list[str]:
+    """这一章的"有什么戏"：名字必须在开关名单里；重复的去掉，最多 8 个。"""
+    if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
+        raise InvalidInput("这一章有什么戏必须是名字列表")
+    allowed = switch_names()
+    unknown = [v for v in value if v not in allowed]
+    if unknown:
+        raise InvalidInput(f"不在开关名单里的戏：{'、'.join(unknown)}")
+    unique = list(dict.fromkeys(value))
+    if len(unique) > SWITCHES_MAX:
+        raise InvalidInput(f"一章最多勾选 {SWITCHES_MAX} 种戏")
+    return unique
+
+
 # 章记录里能改的字段 -> 校验并规整的函数（边界校验只在这里做一次）；改字段名单只动这张表
 _CHAPTER_FIELDS = {
     "task": _check_text("本章任务", TEXT_MAX),
@@ -1193,6 +1214,7 @@ _CHAPTER_FIELDS = {
     "unit_id": _check_unit,
     "lines": _check_lines,
     "update_error": _check_text("更新失败原因", UPDATE_ERROR_MAX),
+    "switches": _check_switches,
 }
 # 写完的章不能再改这些：改了也不会重写，容易误导；摘要、检测结果、快照是写完之后才产生的，仍要能存
 _LOCKED_WHEN_DONE = ("task", "end_state", "needs", "withheld")
@@ -1207,15 +1229,21 @@ def checked_chapter_fields(s: Session, fields: dict) -> dict:
     return {name: _CHAPTER_FIELDS[name](s, value) for name, value in fields.items()}
 
 
+def apply_chapter_fields(s: Session, card_id: str, chapter_id: str, fields: dict, *, volume: str) -> Chapter:
+    """update_chapter 在调用方事务里的版本：伏笔和章字段要在同一个事务里改（seeds.update_chapter_plan）。"""
+    card_row(s, card_id, volume)
+    row = chapter_row(s, card_id, chapter_id)
+    if row.status == DONE and any(f in _LOCKED_WHEN_DONE for f in fields):
+        raise InvalidInput("这一章已经写完，本章任务、章末情形、需要的设定和不发的东西不能再改，只能改摘要")
+    for name, value in checked_chapter_fields(s, fields).items():
+        setattr(row, name, value)
+    return row
+
+
 def update_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict, *, volume: str) -> None:
     """改章记录的计划、摘要、检测结果、快照字段，一次全成功或全不改。"""
     with novels.session(root, novel_id) as s:
-        card_row(s, card_id, volume)
-        row = chapter_row(s, card_id, chapter_id)
-        if row.status == DONE and any(f in _LOCKED_WHEN_DONE for f in fields):
-            raise InvalidInput("这一章已经写完，本章任务、章末情形、需要的设定和不发的东西不能再改，只能改摘要")
-        for name, value in checked_chapter_fields(s, fields).items():
-            setattr(row, name, value)
+        apply_chapter_fields(s, card_id, chapter_id, fields, volume=volume)
 
 
 def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str, *, volume: str) -> dict | None:

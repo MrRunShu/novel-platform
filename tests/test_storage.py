@@ -85,7 +85,7 @@ def test_list_all_sorted_by_created_at_and_skips_anything_broken(tmp_path):
     got = novels.list_all(tmp_path)
 
     assert [n["novel_id"] for n in got] == ["a" * 32, "b" * 32]
-    assert got[0] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00"}
+    assert got[0] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00", "genres": []}
     assert str(garbage / "book.db") not in db._engines  # 坏库的连接没有留着
 
 
@@ -313,7 +313,7 @@ def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
     before = novels.get_meta(tmp_path, nid)
     novels.rename(tmp_path, nid, "  新名  ")
     after = novels.get_meta(tmp_path, nid)
-    assert after == {"title": "新名", "created_at": before["created_at"]}
+    assert after == {**before, "title": "新名"}
     assert [n["title"] for n in novels.list_all(tmp_path)] == ["新名"]
 
 

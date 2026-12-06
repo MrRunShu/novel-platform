@@ -9,7 +9,7 @@ import time
 
 import pytest
 from langchain_core.messages import HumanMessage
-from conftest import FakeChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, UsageChat, fake_id
+from conftest import FakeChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, UsageChat, fake_id, write_skill
 from fastapi.testclient import TestClient
 
 from novel_platform.llm import client as llm
@@ -19,6 +19,7 @@ from novel_platform.writing import bundle as bundle_mod
 from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, changes, docs, plan, refs, state
+from novel_platform.writing.chapter_check import compress_if_over, han_count
 from novel_platform.writing.write_chapter import ChapterWriters, write_chapter
 
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
@@ -1561,3 +1562,168 @@ def test_people_update_failure_does_not_fail_the_chapter(tmp_path, monkeypatch, 
     assert _chapters(svc, nid)[0]["body"] == "莎伦来了。" and not _chapters(svc, nid)[0]["partial"]
     assert "出场人物" in caplog.text
     _released(svc, nid)
+
+
+# ---- 字数硬上限：超过 3000 汉字压缩一次 ----
+
+
+def _chapter_of(han: int) -> str:
+    return "# 入席\n\n" + "字" * han
+
+
+def _done(events):
+    return events[-1]["data"]
+
+
+def test_han_count_counts_only_chinese_characters():
+    assert han_count("你好，world 123。") == 2
+    assert han_count("") == 0
+
+
+def test_an_overlong_chapter_is_compressed_once_and_the_compressed_text_is_stored(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, _chapter_of(3500), _chapter_of(2500), "压缩后的概述", UPDATE, planned=2)
+    events = _run(svc, nid)
+    names = _names(events)
+    assert names[-4:] == ["compressing", "compressed", "summary", "done"]
+    assert [e["data"] for e in events if e["event"] == "compressed"][0]["before"] == 3500
+    assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "入席", "body": "字" * 2500, "partial": False}]
+    assert _done(events)["over_limit"] is False and _done(events)["chars"] == 2500
+    assert fake.calls[1][0] == llm.load_prompt("chapter_compress")
+    assert "字" * 3500 in fake.calls[1][1]
+    assert "字" * 2500 in fake.calls[2][1]  # 概述看到的是压缩后的正文
+    _released(svc, nid)
+
+
+def test_a_chapter_still_over_the_limit_after_compression_is_not_compressed_again(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, _chapter_of(3500), _chapter_of(3200), "概述", UPDATE, planned=2)
+    events = _run(svc, nid)
+    assert _names(events).count("compressing") == 1
+    assert _done(events)["over_limit"] is True
+    assert _chapters(svc, nid)[0]["body"] == "字" * 3200
+    assert [c[0] for c in fake.calls].count(llm.load_prompt("chapter_compress")) == 1
+    _released(svc, nid)
+
+
+def test_a_failed_compression_keeps_the_first_version_and_sends_no_error(tmp_path):
+    svc, nid = _setup(tmp_path, FakeChat(responses=[_chapter_of(3500)]), planned=2)  # 压缩、概述调用都因回复用完而失败
+    events = _run(svc, nid)
+    assert "error" not in _names(events)
+    assert "compressing" in _names(events) and "compressed" not in _names(events)
+    assert _done(events)["over_limit"] is True
+    assert _chapters(svc, nid)[0]["body"] == "字" * 3500
+    _released(svc, nid)
+
+
+def test_a_compression_that_comes_back_longer_is_discarded(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, _chapter_of(3500), _chapter_of(3600), "概述", UPDATE, planned=2)
+    events = _run(svc, nid)
+    assert "compressed" not in _names(events)
+    assert _chapters(svc, nid)[0]["body"] == "字" * 3500
+    _released(svc, nid)
+
+
+def test_a_chapter_within_the_limit_is_not_compressed(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, _chapter_of(3000), "概述", UPDATE, planned=2)
+    events = _run(svc, nid)
+    assert "compressing" not in _names(events) and _done(events)["over_limit"] is False
+    assert all(c[0] != llm.load_prompt("chapter_compress") for c in fake.calls)
+    _released(svc, nid)
+
+
+def test_a_stopped_writer_does_not_compress(tmp_path):
+    svc, fake, nid = _setup_fake(tmp_path, _chapter_of(3500), "概述", UPDATE, planned=2)
+    events = []
+    for event in _write(svc, nid):
+        events.append(event)
+        if len(_text(events)) == 3500:  # 最后一块正文刚发出：流已经结束，作者此刻点了停止
+            svc.writers.stop(_key(svc, nid))
+    assert "compressing" not in _names(events) and _names(events)[-1] == "done"  # 流已写完，只是跳过压缩
+    assert _done(events)["over_limit"] is True
+    assert all(c[0] != llm.load_prompt("chapter_compress") for c in fake.calls)
+    _released(svc, nid)
+
+
+def test_compress_if_over_keeps_the_title_when_the_reply_has_none():
+    fake = FakeChat(responses=["字" * 2500])
+    assert compress_if_over(fake, "原标题", "字" * 3500, block="写章") == ("原标题", "字" * 2500, False)
+
+
+# ---- 写章按开关加载技巧 ----
+
+
+@pytest.fixture
+def skill_lib(tmp_path_factory, monkeypatch):
+    """小技巧库：两条 05 格（按开关）、一条常驻保底、一条要模型挑的普通条目。"""
+    lib = tmp_path_factory.mktemp("lib")
+    monkeypatch.setenv("SKILLS_DIR", str(lib))
+    write_skill(lib, "打戏先想局面怎么翻", cell="05_写章_按开关", 正文="打斗标志文字")
+    write_skill(lib, "开头套路加钩子", cell="05_写章_按开关", 正文="全书第一章标志文字")
+    write_skill(lib, "常驻规矩", cell="07_常驻规则", 保底="是", 正文="常驻标志文字")
+    write_skill(lib, "要挑的技巧", 正文="挑中标志文字")
+    return lib
+
+
+def _preview_user(svc, nid, position, model=None):
+    chapter = _chapters(svc, nid, statuses=plan.CHAPTER_STATUSES)[position - 1]["id"]
+    got = bundle_mod.assemble_bundle(
+        svc.root,
+        nid,
+        _vol(svc, nid),
+        fake_id("abc"),
+        chapter,
+        guide=svc.chapter_task,
+        categories=svc.categories,
+        model=model,
+    )
+    return got, "\n".join(s["text"] for s in got["sections"])
+
+
+def test_a_ticked_switch_loads_its_skill_text_into_the_prompt_and_an_unticked_one_does_not(tmp_path, skill_lib):
+    svc, fake, nid = _setup_fake(tmp_path, '{"names": []}', CHAPTER, "概述", UPDATE, planned=2)
+    first = _chapters(svc, nid, statuses=plan.CHAPTER_STATUSES)[0]["id"]
+    plan.update_chapter(svc.root, nid, fake_id("abc"), first, {"switches": ["打斗戏"]}, volume=_vol(svc, nid))
+    _run(svc, nid)
+    user = fake.calls[1][1]  # 第 0 次调用是选条目
+    assert "## 写作技巧" in user
+    assert "### 打戏先想局面怎么翻" in user and "打斗标志文字" in user
+    assert "常驻标志文字" in user
+    snapshot = plan.read_bundle(svc.root, nid, fake_id("abc"), first, volume=_vol(svc, nid))
+    assert snapshot["skill_names"] == {
+        "always": ["常驻规矩"],
+        "picked": [],
+        "switched": ["打戏先想局面怎么翻", "开头套路加钩子"],  # 第二条是程序判断的：全书第一章
+    }
+    _released(svc, nid)
+
+
+def test_without_the_switch_the_fight_skill_is_absent_and_the_first_chapter_skill_is_loaded_by_position(
+    tmp_path, skill_lib
+):
+    svc, _, nid = _setup_fake(tmp_path, planned=2)
+    got, text = _preview_user(svc, nid, 1)
+    assert "打斗标志文字" not in text and "全书第一章标志文字" in text
+    _, second = _preview_user(svc, nid, 2)
+    assert "全书第一章标志文字" not in second and "常驻标志文字" in second
+
+
+def test_a_suggested_card_ahead_does_not_take_the_first_card_number(tmp_path, skill_lib):
+    svc, _, nid = _setup_fake(tmp_path, planned=2)
+    plan.add_card(svc.root, nid, fake_id("def"), "开头", CARD, pending=plan.PENDING_NEW, volume=_vol(svc, nid))
+    ids = [c["id"] for c in plan.read_cards(svc.root, nid, volume=_vol(svc, nid))]
+    assert ids.index(fake_id("abc")) == 1  # 建议卡确实排在前面
+    _, text = _preview_user(svc, nid, 1)
+    assert "全书第一章标志文字" in text
+
+
+def test_the_preview_does_not_call_the_model_and_skips_the_picked_skills(tmp_path, skill_lib):
+    svc, fake, nid = _setup_fake(tmp_path, planned=2)
+    got, text = _preview_user(svc, nid, 1, model=None)
+    assert fake.calls == [] and "挑中标志文字" not in text
+    assert got["skill_names"]["picked"] == []
+
+
+def test_the_model_picked_skill_is_loaded_when_a_model_is_given(tmp_path, skill_lib):
+    svc, nid = _setup(tmp_path, FakeChat(responses=['{"names": ["要挑的技巧"]}']), planned=2)
+    got, text = _preview_user(svc, nid, 1, model=svc.model_for(nid))
+    assert "### 要挑的技巧" in text and "挑中标志文字" in text
+    assert got["skill_names"]["picked"] == ["要挑的技巧"]

@@ -26,3 +26,6 @@ docs/handtype.md
 
 # 宣传图、专家调研等项目外资料
 docs/
+
+# 技巧库不上传（设计现状第一节）
+src/novel_platform/prompts/skills/

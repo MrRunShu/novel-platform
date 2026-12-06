@@ -1,14 +1,14 @@
 """线与线上的记录的全部存取。
 
-一条记录可以同时属于几条线（汇流），在每条线上各有一个种类（line_entries）；"线还没完"不存，
-由记录算：有一条已确认的收束就是已收，否则没完（_is_open 只此一处）。待确认（pending）的线、记录
-不计入任何数：没完、记录数、最近位置都只看已确认的记录。
+一条记录可以同时属于几条线，在每条线上各有一个种类（line_entries）；每一行的 relation 说明它是同属、相撞还是汇流。
+"线还没完"不存，由记录算：有一条已确认的"收线"收束（不是收某一笔伏笔）就是已收，否则没完（_is_open 只此一处）。
+待确认（pending）的线、记录不计入任何数：没完、记录数、最近位置都只看已确认的记录。
 
 对外一律是字典，不把 ORM 对象交给上层；root/novel_id 开头的函数各开一个事务，收 Session 的函数
 （lines_of_person、chapter_label 等）给别的存储模块在自己的事务里用。
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 
 from sqlalchemy import delete, func, select, update
@@ -25,6 +25,7 @@ from novel_platform.storage.models import (
     LineEntry,
     LineRecord,
     Person,
+    Seed,
     Volume,
 )
 
@@ -36,14 +37,20 @@ RECORD_TEXT_MAX = 2000
 NOTE_MAX = 500
 RETARGET_ONLY_RECORDS = "只有线上的记录能在采纳时改种类或移到别的线"
 RECENT_NODES = 3  # 线库列表上细线画几个节点
+ABSENT_NOTICE = 5  # 一条线隔了这么多章没出现就提醒；前端从接口字段 absent_notice 拿，不另写一份
+RELATIONS = ("", "clash", "merge")  # 记录在这条线上的关系：同属、相撞、汇流
+KEEP = object()  # set_entries 里"这一项沿用现有的值"
+TEXT_FIELDS = {"main_impact": "怎么影响主线", "planned_clash": "会和哪条线相撞", "people_note": "涉及的人物和关系"}
+FLAG_FIELDS = ("is_main", "is_long", "is_reference")
 
 
 # ---- 小工具 ----
 
 
-def _is_open(kinds: list[str]) -> bool:
-    """线是否没完：已确认的记录里没有收束。没有任何已确认记录的线也算没完。"""
-    return CLOSURE not in kinds
+def _is_open(entries: list[tuple[str, str | None]]) -> bool:
+    """线是否没完：这条线上已确认的记录行 [(种类, 收的伏笔 id)] 里，没有"收线"的收束。收某一笔伏笔的收束不算。
+    没有任何已确认记录的线也算没完。"""
+    return not any(kind == CLOSURE and seed_id is None for kind, seed_id in entries)
 
 
 def _line_row(s: Session, line_id) -> Line:
@@ -66,6 +73,18 @@ def _check_kind(kind) -> str:
     if kind not in KINDS:
         raise InvalidInput(f"记录的种类只能是 {' / '.join(KINDS)}：{kind!r}")
     return kind
+
+
+def _check_flag(value, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise InvalidInput(f"{label}只能是真或假")
+    return value
+
+
+def _check_relation(value) -> str:
+    if value not in RELATIONS:
+        raise InvalidInput(f"记录和线的关系只能是 {' / '.join(repr(r) for r in RELATIONS)}：{value!r}")
+    return value
 
 
 def _check_name(s: Session, name, *, own_id: str | None = None) -> str:
@@ -116,6 +135,18 @@ def live_place(s: Session, card_id: str | None, chapter_id: str | None) -> tuple
     return None
 
 
+def written_chapter_keys(s: Session) -> list[tuple[int, int, int]]:
+    """已写完（done）的章的 (卷号, 卡号, 章号)，从小到大。线"几章没出现"只数写完的章：计划章还没发生，不算离场。"""
+    rows = s.execute(
+        select(Volume.position, Card.position, Chapter.position)
+        .select_from(Chapter)
+        .join(Card, Chapter.card_id == Card.id)
+        .join(Volume, Card.volume_id == Volume.id)
+        .where(Chapter.status == plan.DONE)
+    ).all()
+    return sorted(tuple(r) for r in rows)
+
+
 def precedes(place: tuple[int, int, int] | None, here: tuple[int, int, int]) -> bool:
     """(卷号, 卡号, 章号) 严格在 here 之前。写章只能看到这一章之前发生的事，"之前"的口径只在这里。
     位置不明（没有归属，快照也是 0）的不算在前：调用方要把它当旧事就自己先判 place 是否为空。"""
@@ -140,6 +171,11 @@ def _place(s: Session, rec: LineRecord) -> tuple[int, int, int, str]:
     return live
 
 
+def record_place(s: Session, rec: LineRecord) -> tuple[int, int, int, str]:
+    """记录的位置 (卷号, 卡号, 章号, 卡名)：给别的存储模块用（伏笔视图按记录的位置排）。"""
+    return _place(s, rec)
+
+
 def _sort_key(s: Session, rec: LineRecord) -> tuple:
     return (*_place(s, rec)[:3], rec.created)
 
@@ -156,20 +192,27 @@ def _line_dict(row: Line) -> dict:
         "state": row.state,
         "opened_by_record": row.opened_by_record,
         "created": row.created,
+        **{f: getattr(row, f) for f in (*FLAG_FIELDS, *TEXT_FIELDS)},
     }
 
 
 def _entries_of(s: Session, record_ids: list[str]) -> dict[str, list[dict]]:
-    """记录 id -> [{line_id, line_name, kind}]，按线的颜色序号排。"""
+    """记录 id -> [{line_id, line_name, kind, relation, closes_seed}]，按线的颜色序号排；closes_seed 是 {id, what} 或 None。"""
     out: dict[str, list[dict]] = {r: [] for r in record_ids}
     rows = s.execute(
-        select(LineEntry.record_id, LineEntry.line_id, Line.name, LineEntry.kind)
+        select(
+            LineEntry.record_id, LineEntry.line_id, Line.name, LineEntry.kind, LineEntry.relation, Seed.id, Seed.what
+        )
         .join(Line, Line.id == LineEntry.line_id)
+        .outerjoin(Seed, Seed.id == LineEntry.closes_seed_id)
         .where(LineEntry.record_id.in_(record_ids))
         .order_by(Line.serial)
     )
-    for record_id, line_id, name, kind in rows:
-        out[record_id].append({"line_id": line_id, "line_name": name, "kind": kind})
+    for record_id, line_id, name, kind, relation, seed_id, seed_what in rows:
+        closes = {"id": seed_id, "what": seed_what} if seed_id else None
+        out[record_id].append(
+            {"line_id": line_id, "line_name": name, "kind": kind, "relation": relation, "closes_seed": closes}
+        )
     return out
 
 
@@ -202,32 +245,39 @@ def _record_dict(s: Session, rec: LineRecord, entries: list[dict]) -> dict:
 
 
 def _summaries(s: Session, lines: list[Line]) -> dict[str, dict]:
-    """线 id -> {open, record_count, last_place, recent_kinds}。"没完"、记录数、最近位置、最近三条节点的算法只在这里：
-    只看已确认的记录；recent_kinds 是最近三条记录在这条线上的种类，从早到晚。"""
+    """线 id -> {open, record_count, last_place, recent_kinds, absent_chapters, absent_notice}。"没完"、记录数、最近位置、
+    最近三条节点、离场章数的算法只在这里：只看已确认的记录；recent_kinds 是最近三条记录在这条线上的种类，从早到晚；
+    absent_chapters 是最后一条已确认记录之后又写完了几章（长线、参照线、已收的线、待确认的线、没有已确认记录的线是 None，不提醒）。
+    list_lines、read_line、lines_of_person 都经过这里，所以每次调用多查一遍已写完章的章序。"""
     rows = s.execute(
-        select(LineEntry.line_id, LineEntry.kind, LineRecord)
+        select(LineEntry.line_id, LineEntry.kind, LineEntry.closes_seed_id, LineRecord)
         .join(LineRecord, LineRecord.id == LineEntry.record_id)
         .where(LineEntry.line_id.in_([r.id for r in lines]), LineRecord.state == "")
     ).all()
-    kinds: dict[str, list[str]] = {r.id: [] for r in lines}
+    kinds: dict[str, list[tuple[str, str | None]]] = {r.id: [] for r in lines}
     timeline: dict[str, list[tuple[tuple, str]]] = {r.id: [] for r in lines}
     latest: dict[str, tuple[tuple, LineRecord]] = {}
     count: dict[str, int] = {r.id: 0 for r in lines}
-    for line_id, kind, rec in rows:
-        kinds[line_id].append(kind)
+    for line_id, kind, closes_seed_id, rec in rows:
+        kinds[line_id].append((kind, closes_seed_id))
         count[line_id] += 1
         key = _sort_key(s, rec)
         timeline[line_id].append((key, kind))
         if line_id not in latest or key > latest[line_id][0]:
             latest[line_id] = (key, rec)
+    written = written_chapter_keys(s)
     out = {}
     for line in lines:
         place = _place(s, latest[line.id][1])[:3] if line.id in latest else None
+        is_open = line.state == "" and _is_open(kinds[line.id])
+        reminded = is_open and not (line.is_long or line.is_reference) and place is not None and place[0] > 0
         out[line.id] = {
-            "open": line.state == "" and _is_open(kinds[line.id]),
+            "open": is_open,
             "record_count": count[line.id],
             "last_place": dict(zip(("vol_no", "card_no", "chap_no"), place)) if place else None,
             "recent_kinds": [k for _, k in sorted(timeline[line.id])[-RECENT_NODES:]],
+            "absent_chapters": len(written) - bisect_right(written, place) if reminded else None,
+            "absent_notice": ABSENT_NOTICE,
         }
     return out
 
@@ -342,7 +392,8 @@ def read_line(root: Path, novel_id: str, line_id: str) -> dict:
 def lines_before_chapter(root: Path, novel_id: str, chapter_id: str, uses: list[dict]) -> list[dict]:
     """写章要看的线：uses 是这一章计划里的 [{line_id, kind, note}]。每条线给 {name, kind, note, records}，
     records 只含位置严格在这一章之前（precedes）的已确认记录，位置不明的手动记录不发（{kind, text, vol_no, card_no, chap_no, card_name}）。
-    线的"作用"是它最终要到哪里，不返回：写章不能知道终点。待确认的线、已被删的线不给；这一章自己的和之后的记录也不给。"""
+    线的"作用"是它最终要到哪里，不返回：写章不能知道终点；怎么影响主线、会和哪条线相撞、涉及的人物同样不返回。
+    参照线不写进正文，records 一律是空：写章只看到章表里写给这条线的那句话。待确认的线、已被删的线不给；这一章自己的和之后的记录也不给。"""
     with novels.session(root, novel_id) as s:
         place = live_place(s, None, chapter_id)
     if place is None:
@@ -358,15 +409,17 @@ def lines_before_chapter(root: Path, novel_id: str, chapter_id: str, uses: list[
         earlier = [
             {k: r[k] for k in ("kind", "text", "vol_no", "card_no", "chap_no", "card_name")}
             for r in line["records"]
-            if r["state"] == "" and precedes((r["vol_no"], r["card_no"], r["chap_no"]), place[:3])
+            if r["state"] == ""
+            and precedes((r["vol_no"], r["card_no"], r["chap_no"]), place[:3])
+            and not line["is_reference"]
         ]
         out.append({"name": line["name"], "kind": use["kind"], "note": use["note"], "records": earlier})
     return out
 
 
 def resolve_uses(root: Path, novel_id: str, uses: list[dict]) -> list[dict]:
-    """章计划里的 [{line_id, kind, note}] -> 界面要显示的 [{line_id, name, serial, kind, note, state}]，顺序不变；
-    线已经被删的跳过。state 为空是已确认的线，pending 是待确认的新线候选。"""
+    """章计划里的 [{line_id, kind, note}] -> 界面要显示的 [{line_id, name, serial, is_main, is_long, is_reference, kind, note, state}]，
+    顺序不变（三个 is_ 是线名旁的标签）；线已经被删的跳过。state 为空是已确认的线，pending 是待确认的新线候选。"""
     with novels.session(root, novel_id) as s:
         rows = {r.id: r for r in s.scalars(select(Line).where(Line.id.in_([u["line_id"] for u in uses])))}
     return [
@@ -374,6 +427,7 @@ def resolve_uses(root: Path, novel_id: str, uses: list[dict]) -> list[dict]:
             "line_id": u["line_id"],
             "name": rows[u["line_id"]].name,
             "serial": rows[u["line_id"]].serial,
+            **{f: getattr(rows[u["line_id"]], f) for f in FLAG_FIELDS},
             "kind": u["kind"],
             "note": u["note"],
             "state": rows[u["line_id"]].state,
@@ -387,17 +441,58 @@ def resolve_uses(root: Path, novel_id: str, uses: list[dict]) -> list[dict]:
 
 
 def _require_closure(s: Session, record_id: str) -> None:
-    """开启新线的记录必须在某条线上是收束：只有收束的余波才能开新线。"""
+    """开启新线的记录必须在某条线上是"收线"的收束：只有收束的余波才能开新线，收某一笔伏笔的收束不行。"""
     _record_row(s, record_id)
-    if CLOSURE not in [e["kind"] for e in _entries_of(s, [record_id])[record_id]]:
-        raise InvalidInput("只有收束这一类记录才能开启新线")
+    if not any(e["kind"] == CLOSURE and e["closes_seed"] is None for e in _entries_of(s, [record_id])[record_id]):
+        raise InvalidInput("只有收这条线的收束才能开启新线（收某一笔伏笔的不行）")
+
+
+def _check_closable_seed(s: Session, seed_id) -> Seed:
+    """收束要收的伏笔：必须存在、而且已经埋下（已写出来，或有线上的记录）。"""
+    ids.check_id(seed_id, "伏笔")
+    seed = s.get(Seed, seed_id)
+    if seed is None:
+        raise NotFound("找不到这笔伏笔")
+    if not (seed.planted or seed.record_id):
+        raise InvalidInput("这笔伏笔还没埋下，不能收")
+    return seed
+
+
+def _apply_marks(s: Session, row: Line, marks: dict) -> None:
+    """线的三个类别标记和三段文字（新建、编辑共用，校验只此一处）。主线全书只有一条：已确认的线被设成主线时，同一事务里清掉别的线的主线。"""
+    for name, value in marks.items():
+        if name in FLAG_FIELDS:
+            setattr(row, name, _check_flag(value, name))
+        elif name in TEXT_FIELDS:
+            setattr(row, name, plan.check_text(value, TEXT_FIELDS[name], plan.TEXT_MAX))
+        else:
+            raise InvalidInput(f"线没有这些字段可改：{name}")
+    if marks.get("is_main") and row.state == "":
+        s.execute(update(Line).where(Line.id != row.id).values(is_main=False))
+
+
+def _settle_relations(s: Session, record_ids) -> None:
+    """只剩一条线的记录没有相撞、汇流的对象，关系清回"同属"。要先 flush。"""
+    single = select(LineEntry.record_id).group_by(LineEntry.record_id).having(func.count() == 1)
+    s.execute(
+        update(LineEntry)
+        .where(LineEntry.record_id.in_(list(record_ids)), LineEntry.record_id.in_(single))
+        .values(relation="")
+    )
 
 
 def new_line(
-    s: Session, novel_id: str, name: str, role: str = "", *, state: str = "", opened_by_record: str | None = None
+    s: Session,
+    novel_id: str,
+    name: str,
+    role: str = "",
+    *,
+    state: str = "",
+    opened_by_record: str | None = None,
+    **marks,
 ) -> Line:
     """在事务里加一条线（规划落笔建候选线和 create_line 共用）。颜色序号取书上的计数器再加一，删线不回退，所以颜色不会换人。
-    opened_by_record 是开启它的那条记录，必须过 _require_closure。"""
+    opened_by_record 是开启它的那条记录，必须过 _require_closure。marks 是类别标记和三段文字（见 _apply_marks）。"""
     if state not in ("", PENDING):
         raise InvalidInput(f"线的状态只能是空或 {PENDING}")
     name = _check_name(s, name)
@@ -417,24 +512,35 @@ def new_line(
     )
     s.add(row)
     s.flush()
+    _apply_marks(s, row, marks)
     return row
 
 
 def create_line(
-    root: Path, novel_id: str, name: str, role: str = "", *, state: str = "", opened_by_record: str | None = None
+    root: Path,
+    novel_id: str,
+    name: str,
+    role: str = "",
+    *,
+    state: str = "",
+    opened_by_record: str | None = None,
+    **marks,
 ) -> dict:
     with novels.session(root, novel_id) as s:
-        return _line_dict(new_line(s, novel_id, name, role, state=state, opened_by_record=opened_by_record))
+        return _line_dict(new_line(s, novel_id, name, role, state=state, opened_by_record=opened_by_record, **marks))
 
 
-def edit_line(root: Path, novel_id: str, line_id: str, *, name: str | None = None, role: str | None = None) -> None:
-    """改线名、作用；没给的不动。"""
+def edit_line(
+    root: Path, novel_id: str, line_id: str, *, name: str | None = None, role: str | None = None, **marks
+) -> None:
+    """改线名、作用、类别标记、三段文字；没给的不动。"""
     with novels.session(root, novel_id) as s:
         row = _line_row(s, line_id)
         if name is not None:
             row.name = _check_name(s, name, own_id=line_id)
         if role is not None:
             row.role = plan.check_text(role, "线的作用", plan.TEXT_MAX)
+        _apply_marks(s, row, marks)
 
 
 def delete_line(root: Path, novel_id: str, line_id: str) -> None:
@@ -443,17 +549,46 @@ def delete_line(root: Path, novel_id: str, line_id: str) -> None:
 
 
 def merge_lines(root: Path, novel_id: str, from_id: str, into_id: str) -> None:
-    """并入：from 线的记录全部挪到 into 线（同一条记录已在 into 上就保留 into 上的种类），章、单元、卡、卷里对 from 线的
-    引用改指 into 线（已经指着 into 的就并成一项），然后 from 线消失。"""
+    """并入：from 线的记录全部挪到 into 线（同一条记录已在 into 上就保留 into 上的种类，关系回到同属：它不能和自己相撞），
+    章、单元、卡、卷里对 from 线的引用改指 into 线（已经指着 into 的就并成一项），from 线的伏笔改挂 into 线，
+    然后 from 线消失。from 是主线而全书没有别的主线时 into 成为主线；长线、参照线取两者任一；三段文字 into 有就留着，没有取 from 的。"""
     if from_id == into_id:
         raise InvalidInput("不能把一条线并入它自己")
     with novels.session(root, novel_id) as s:
         source, target = _line_row(s, from_id), _line_row(s, into_id)
         already = set(s.scalars(select(LineEntry.record_id).where(LineEntry.line_id == into_id)))
-        moved = s.execute(select(LineEntry.record_id, LineEntry.kind).where(LineEntry.line_id == from_id)).all()
+        moved = s.execute(
+            select(LineEntry.record_id, LineEntry.kind, LineEntry.relation, LineEntry.closes_seed_id).where(
+                LineEntry.line_id == from_id
+            )
+        ).all()
         s.execute(delete(LineEntry).where(LineEntry.line_id == from_id))
-        s.add_all(LineEntry(record_id=r, line_id=target.id, kind=k) for r, k in moved if r not in already)
+        s.add_all(
+            LineEntry(record_id=r, line_id=target.id, kind=k, relation=rel, closes_seed_id=seed)
+            for r, k, rel, seed in moved
+            if r not in already
+        )
         s.flush()  # 记录已经挪走，_remove_line 不会再把它们当"只属于被并的线"删掉
+        collided = [r for r, *_ in moved if r in already]
+        s.execute(
+            update(LineEntry).where(LineEntry.record_id.in_(collided), LineEntry.line_id == into_id).values(relation="")
+        )
+        _settle_relations(s, [r for r, *_ in moved])
+        s.execute(update(Seed).where(Seed.line_id == from_id).values(line_id=into_id))
+        if source.is_main and not target.is_main:
+            other_main = s.scalar(
+                select(func.count())
+                .select_from(Line)
+                .where(Line.is_main.is_(True), Line.state == "", Line.id.not_in([from_id, into_id]))
+            )
+            target.is_main = not other_main
+        target.is_long, target.is_reference = (
+            target.is_long or source.is_long,
+            target.is_reference or source.is_reference,
+        )
+        for field in TEXT_FIELDS:
+            if not getattr(target, field):
+                setattr(target, field, getattr(source, field))
         proposals.remap_refs(s, proposals.LINE_REFS, from_id, into_id)
         proposals.remove_line(s, source)
 
@@ -482,14 +617,20 @@ def add_record(
     start: int | None = None,
     end: int | None = None,
     state: str = "",
+    closes_seed_id: str | None = None,
 ) -> dict:
-    """在一条线上加一条记录，同时把当时的卷、卡、章位置存成快照。给了章就以章所属的卡为准。"""
+    """在一条线上加一条记录，同时把当时的卷、卡、章位置存成快照。给了章就以章所属的卡为准。
+    closes_seed_id 只有收束能给：这条收束收的是那一笔伏笔（不给就是收这条线）。"""
     if state not in ("", PENDING):
         raise InvalidInput(f"记录的状态只能是空或 {PENDING}")
     _check_kind(kind)
     _check_span(start, end)
+    if closes_seed_id is not None and kind != CLOSURE:
+        raise InvalidInput("只有收束的记录才能收一笔伏笔")
     with novels.session(root, novel_id) as s:
         _line_row(s, line_id)
+        if closes_seed_id is not None:
+            _check_closable_seed(s, closes_seed_id)
         text = plan.check_text(text, "记录的原文", RECORD_TEXT_MAX)
         if not text:
             raise InvalidInput("记录的原文不能为空")
@@ -521,26 +662,45 @@ def add_record(
         )
         s.add(rec)
         s.flush()
-        s.add(LineEntry(record_id=rec.id, line_id=line_id, kind=kind))
+        s.add(LineEntry(record_id=rec.id, line_id=line_id, kind=kind, closes_seed_id=closes_seed_id))
         s.flush()
         return _record_dict(s, rec, _entries_of(s, [rec.id])[rec.id])
 
 
-def set_entries(root: Path, novel_id: str, record_id: str, entries: list[tuple[str, str]]) -> None:
-    """记录整体属于哪些线、各是什么种类。汇流（多一条线）、移到别的线、改种类、开启新线里新线上的那一条，都是它。
-    至少要留一条：不属于任何线的记录没有意义，要删用 delete_record。"""
+def set_entries(root: Path, novel_id: str, record_id: str, entries: list[tuple]) -> None:
+    """记录整体属于哪些线、各是什么种类。相撞、汇流（多挂一条线）、移到别的线、改种类、开启新线里新线上的那一条，都是它。
+    每项是 (线 id, 种类[, 关系[, 收的伏笔 id]])：关系是 ''／clash／merge，没给或给 KEEP 就沿用这条线上现有的（新挂上来的是 ''）；
+    收的伏笔同理，但种类不是收束的行一律清空（伏笔只有收束能收）。至少要留一条：不属于任何线的记录没有意义，要删用 delete_record。"""
     if not entries:
         raise InvalidInput("一条记录至少要属于一条线")
-    line_ids = [line_id for line_id, _ in entries]
+    padded = [(*e, KEEP, KEEP)[:4] for e in entries]
+    line_ids = [line_id for line_id, *_ in padded]
     if len(set(line_ids)) != len(line_ids):
         raise InvalidInput("同一条记录在同一条线上只能有一个种类")
     with novels.session(root, novel_id) as s:
         _record_row(s, record_id)
-        for line_id, kind in entries:
+        current = {
+            e.line_id: (e.relation, e.closes_seed_id)
+            for e in s.scalars(select(LineEntry).where(LineEntry.record_id == record_id))
+        }
+        rows = []
+        for line_id, kind, relation, seed_id in padded:
             _line_row(s, line_id)
             _check_kind(kind)
+            old_relation, old_seed = current.get(line_id, ("", None))
+            relation = old_relation if relation is KEEP else _check_relation(relation)
+            seed_id = old_seed if seed_id is KEEP else seed_id
+            if kind != CLOSURE:
+                seed_id = None
+            elif seed_id is not None and seed_id != old_seed:
+                _check_closable_seed(s, seed_id)
+            rows.append(
+                LineEntry(record_id=record_id, line_id=line_id, kind=kind, relation=relation, closes_seed_id=seed_id)
+            )
         s.execute(delete(LineEntry).where(LineEntry.record_id == record_id))
-        s.add_all(LineEntry(record_id=record_id, line_id=line_id, kind=kind) for line_id, kind in entries)
+        s.add_all(rows)
+        s.flush()
+        _settle_relations(s, [record_id])
 
 
 def spawn_line(
@@ -575,6 +735,7 @@ def delete_record(root: Path, novel_id: str, record_id: str, *, line_id: str | N
             )
             if others is not None:
                 s.execute(delete(LineEntry).where(LineEntry.record_id == record_id, LineEntry.line_id == line_id))
+                _settle_relations(s, [record_id])
                 return
         s.execute(delete(LineRecord).where(LineRecord.id == record_id))
 
@@ -690,10 +851,15 @@ def _retarget(s: Session, rec: LineRecord, kind: str | None, line_id: str | None
         _check_kind(kind)
     if line_id is not None:
         _line_row(s, line_id)
+    new_kind = kind or entries[0].kind
     s.execute(
         update(LineEntry)
         .where(LineEntry.record_id == rec.id)
-        .values(kind=kind or entries[0].kind, line_id=line_id or entries[0].line_id)
+        .values(
+            kind=new_kind,
+            line_id=line_id or entries[0].line_id,
+            closes_seed_id=entries[0].closes_seed_id if new_kind == CLOSURE else None,
+        )
     )
 
 
@@ -708,6 +874,10 @@ def accept(root: Path, novel_id: str, obj_id: str, *, kind: str | None = None, l
             _retarget(s, row, kind, line_id)
         row.state = ""
         if isinstance(row, Line):
+            if row.is_main and s.scalar(
+                select(Line.id).where(Line.is_main.is_(True), Line.state == "", Line.id != row.id).limit(1)
+            ):
+                row.is_main = False  # 全书只有一条主线：采纳时已经有了，候选线的建议作废
             s.flush()
             proposals.attach_accepted_line(s, row, _card_fingerprint)
 

@@ -47,6 +47,9 @@ class Task:
     # (ctx, state, 草稿, 模型) -> 草稿：起草之后、写盘之前对草稿再加工一步（出错照样走出错暂停）。
     # 现在只有故事卡一个实现（起草后再调一次模型把卡拆成章）；放进配置而不在图里加 if，图才继续对所有任务一视同仁。
     refine: Callable[[dict, dict, dict, BaseChatModel], dict] = _keep_draft
+    # 起草前要挑哪个环节的写作技巧（book / volume / card / chapter）；空字符串表示这个任务不接技巧。
+    # 放在配置里而不在图里按任务分支：图对所有任务一视同仁，只看这个字段。
+    skills_stage: str = ""
 
 
 def scope_of(task: Task, ctx: dict) -> str:
@@ -128,6 +131,7 @@ def _world_task(step: dict, specs: dict, categories: dict, max_rounds: int) -> T
         draft_input=draft_input,
         write=write,
         required=tuple(step["required"]),
+        skills_stage="book",
     )
 
 
@@ -212,6 +216,7 @@ _PLAN_TASKS = {
         "refine": _keep_draft,
         "with_siblings": False,
         "must_ask": False,
+        "skills_stage": "volume",
     },
     "card": {
         "block": "故事卡",
@@ -221,6 +226,7 @@ _PLAN_TASKS = {
         "refine": _plan_chapters,
         "with_siblings": True,
         "must_ask": True,  # 写什么故事必须作者说了算，"剩下的你来定"也不能跳过
+        "skills_stage": "",  # 起草卡正文不接技巧；拆章（request_plan）里按"卡"层接，新建和重新规划共用，只挑一次
     },
 }
 
@@ -260,6 +266,7 @@ def _plan_task(target: dict, max_rounds: int, config: dict) -> Task:
         refine=config["refine"],
         must_ask=config["must_ask"],
         required=tuple(target["required"]),
+        skills_stage=config["skills_stage"],
     )
 
 

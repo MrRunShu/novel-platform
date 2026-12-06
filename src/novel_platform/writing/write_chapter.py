@@ -1,8 +1,10 @@
 """流式写一章：一边写一边把事件推给调用方，一边自动存盘。写章不走流程图：中途没有要作者回复的暂停点。
 
 事件是 {'event': 名, 'data': {...}}，顺序：
-  prepare → start → title? → token… → (summary?) → (proposed?) → done（done 带 check：字数、不发清单命中、这一章是否写到计划章末，
-  和 proposed：写完后更新提了几条 {records, resources, lines}；proposed 事件只在这三个数不全是 0 时发，带给聊天的那一句话）
+  prepare → start → title? → token… → (compressing → compressed?) → (summary?) → (proposed?) → done
+  done 带 check（字数、不发清单命中、这一章是否写到计划章末）、proposed（写完后更新提了几条 {records, resources, lines}；
+  proposed 事件只在这三个数不全是 0 时发，带给聊天的那一句话）、over_limit（压缩之后仍超过硬上限）。
+  正文超过硬上限时发 compressing，压缩一次；压缩成功再发 compressed（带压缩前后的汉字数），失败就保留第一版、不发 compressed。
   或在 token 之间被 stopped（作者点了停止）/ error（模型出错）结束。
 写的是"下一个要写的章"（卡里先有计划、后有正文）；交给模型的只有 bundle 拼出的写章组件，开写时把它存成快照。
 自动存盘只写章文件（章.json 里记成 partial），不记改动、不进撤销仓库；写完时才走一次正式落笔。
@@ -19,7 +21,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.writing import bundle as bundle_mod
-from novel_platform.writing.chapter_check import check_chapter
+from novel_platform.writing.chapter_check import HARD_LIMIT, check_chapter, compress_if_over, han_count
 from novel_platform.errors import InvalidInput, LLMError, NovelPlatformError
 from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.writing.lines_update import propose_for_chapter
@@ -403,6 +405,13 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         guide = service.chapter_task
         if run.mode != "new":  # 撤销要回到写之前的样子：重写回原章，续写回半成品
             old_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
+        try:
+            model = service.model_for(run.novel_id)
+        except LLMError as exc:
+            settled = True
+            where = {"chapter_id": None, "position": None} if run.mode == "new" else run.where
+            yield _event("error", message=str(exc), **where, chars=0)
+            return
         old_bundle = plan.read_bundle(root, run.novel_id, run.card_id, run.chapter_id, volume=run.volume)
         bundle = bundle_mod.assemble_bundle(
             root,
@@ -413,6 +422,7 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
             guide=guide,
             categories=service.categories,
             idea=run.idea,
+            model=model,
         )
         # 续写沿用开写时的快照（检查对照它）；模型这次收到的是现拼的组件加上已写出的部分。
         # 作者这次续写时新给了要求的话，快照里的"作者的要求"换成新的，章页看到的才是模型实际收到的
@@ -424,13 +434,6 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         if run.mode == "continue":
             sections = [*sections, context.partial_section(run.existing["body"])]
         user = context.chapter_bundle(sections)
-        try:
-            model = service.model_for(run.novel_id)
-        except LLMError as exc:
-            settled = True
-            where = {"chapter_id": None, "position": None} if run.mode == "new" else run.where
-            yield _event("error", message=str(exc), **where, chars=0)
-            return
         yield _event("start", **run.where, mode=run.mode, target_words=guide.get("target_words"))
         if run.mode != "new":  # 旧正文的待确认提议作废，已确认记录的位置也对不上新正文了
             resources.clear_chapter_proposals(root, run.novel_id, run.chapter_id)
@@ -470,6 +473,18 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         draft.save()  # finish_chapter 只覆盖已有的章；写得太快还没自动存过盘时，先让这一章存在
         plan.finish_chapter(root, run.novel_id, run.card_id, run.chapter_id, title, body, volume=run.volume)
         settled = True
+        over_limit = han_count(body) > HARD_LIMIT
+        if over_limit and not handle.stop.is_set():
+            before = han_count(body)
+            yield _event("compressing", **run.where, han_chars=before, limit=HARD_LIMIT)
+            new_title, new_body, over_limit = compress_if_over(model, title, body, block=_BLOCK)
+            if new_body != body:
+                title, body = new_title, new_body
+                plan.finish_chapter(root, run.novel_id, run.card_id, run.chapter_id, title, body, volume=run.volume)
+                changes.mark_authors(
+                    root, run.novel_id, run.ref, refs.read_ref(root, run.novel_id, run.ref, service.categories), "ai"
+                )
+                yield _event("compressed", **run.where, before=before, after=han_count(body))
         # 放在记"写了第 N 章"之前：改动列表新到旧，最新一条要仍是能撤销的写章记录
         _add_people(run, body)
         final_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
@@ -494,7 +509,14 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         if any(proposed.values()):
             yield _event("proposed", **proposed)
         yield _event(
-            "done", **run.where, title=title, chars=len(body), change_id=change_id, check=check, proposed=proposed
+            "done",
+            **run.where,
+            title=title,
+            chars=len(body),
+            change_id=change_id,
+            check=check,
+            proposed=proposed,
+            over_limit=over_limit,
         )
     except Exception as exc:  # 自动存盘的 OSError、卡被删的 NotFound 等：客户端要收到 error，不是一条断掉的流
         _log.warning("写章出错", exc_info=True)

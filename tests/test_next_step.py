@@ -79,18 +79,19 @@ def add_person_in(tmp_path, nid, faction):
 
 def test_overview_blank_book_has_no_world_step_done_and_points_at_the_first(tmp_path, nid):
     assert done_ids(tmp_path, nid) == set()
-    assert real_next(tmp_path, nid)["text"] == "补完世界观的下一步：故事核"
+    assert real_next(tmp_path, nid)["text"] == "补完世界观的下一步：故事核与卖点"
 
 
-def test_overview_only_outline_written_counts_core_and_twist(tmp_path, nid):
-    write_text(tmp_path, nid, "总纲", "题材：西幻")
-    assert done_ids(tmp_path, nid) == {"core", "twist"}
+def test_overview_only_outline_written_counts_only_core(tmp_path, nid):
+    write_text(tmp_path, nid, "大纲", "卖点一句话：西幻商店")
+    assert done_ids(tmp_path, nid) == {"core"}
     out = real_next(tmp_path, nid)
-    assert out["text"] == "补完世界观的下一步：角色骨架与反派" and out["note"] == "还差 3 站，世界观就写完了"
+    assert out["text"] == "补完世界观的下一步：角色骨架与反派" and out["note"] == "还差 4 站，世界观就写完了"
 
 
 def test_overview_hand_written_settings_and_a_person_finish_the_world(tmp_path, nid):
-    write_text(tmp_path, nid, "总纲", "题材：西幻")
+    write_text(tmp_path, nid, "大纲", "卖点一句话：西幻商店")
+    write_text(tmp_path, nid, "故事引擎", "爽点来源：经营升级")
     write_text(tmp_path, nid, "世界观", "贝克兰德：大城")
     write_text(tmp_path, nid, "能力与规则", "力量来自神明")
     add_person_in(tmp_path, nid, docs.create_faction(tmp_path, nid, "一方", REAL_CATS))  # 不是"未分配"

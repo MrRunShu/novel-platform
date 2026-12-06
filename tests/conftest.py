@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from langchain_core.language_models import BaseChatModel, FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.tool import tool_call_chunk
@@ -17,6 +18,15 @@ from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
 
 STREAM_CHUNK = 5  # FakeChat 流式时每块的字符数
+
+
+@pytest.fixture(autouse=True)
+def _empty_skill_library(monkeypatch, tmp_path_factory):
+    """技巧库默认指向空目录：空库时不调选条目的模型、不加任何文本，现有按顺序放回复的假模型测试不受影响。
+    要测技巧库的测试自己 monkeypatch SKILLS_DIR。"""
+    empty = tmp_path_factory.mktemp("no_skills")
+    monkeypatch.setenv("SKILLS_DIR", str(empty))
+    monkeypatch.delenv("SKILL_STATUSES", raising=False)
 
 
 class FakeChat(FakeListChatModel):
@@ -247,3 +257,24 @@ def pin_ids(root, novel_id, categories, pinned: dict[str, str]):
         for name, new_id in pinned.items():
             for model in (Doc, Faction):
                 s.execute(update(model).where(model.name == name).values(id=new_id))
+
+
+def write_skill(root: Path, name: str, *, cell="06_写章_通用", **fields) -> Path:
+    """在 root 下造一条技巧文件；fields 用中文键覆盖默认值（层、题材、保底、状态、目录说明、用法说明、正文）。"""
+    values = {
+        "目录说明": f"{name}的说明",
+        "开关": "无",
+        "层": "章",
+        "题材": "通用",
+        "保底": "否",
+        "轴": "无",
+        "状态": "用户已定",
+        "用法说明": f"{name}的用法",
+    }
+    body = fields.pop("正文", f"{name}的正文")
+    values.update(fields)
+    head = "\n".join(f"{k}: {v}" for k, v in {"名字": name, "格子": cell, **values}.items())
+    path = root / cell / f"{name}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"---\n{head}\n---\n## 做法\n{body}\n", encoding="utf-8")
+    return path

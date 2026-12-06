@@ -12,6 +12,7 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_directions, parse_outline_proposal
 from novel_platform.planning.outline_cards import place_idea_cards
 from novel_platform.planning.plan_card import earlier_context, line_library, roster
+from novel_platform.skills.pick import with_skills
 from novel_platform.storage import changes, docs, novels, outline_plan, plan, refs
 
 _DIRECTIONS_BLOCK = "提方向"
@@ -86,6 +87,7 @@ def request_directions(
         earlier_volumes=earlier,
         earlier_cards=cards,
     )
+    text = with_skills(model, "volume", text, block=_DIRECTIONS_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
     return ask(model, "plan_outline_directions", text, parse_directions, format_retries=2, block=_DIRECTIONS_BLOCK)
 
 
@@ -113,6 +115,7 @@ def request_outline(
         book,
         _earlier_volumes(root, novel_id, volume),
     )
+    text = with_skills(model, "volume", text, block=_OUTLINE_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
     return ask(model, "plan_outline_draft", text, parse_outline_proposal, format_retries=2, block=_OUTLINE_BLOCK)
 
 

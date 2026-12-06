@@ -62,7 +62,7 @@ def page_paths(book: dict) -> list[str]:
     n = f"/#/n/{book['novel_id']}"
     node = lambda ref: f"{n}/node/{urllib.parse.quote(ref, safe='')}"
     paths = ["/#/", n, f"{n}/lines", f"{n}/volume/{book['volume']}"]
-    paths += [node(f"doc:{book['docs'][name]}") for name in ("总纲", "世界观", "能力与规则")]
+    paths += [node(f"doc:{book['docs'][name]}") for name in ("大纲", "世界观", "能力与规则")]
     paths += [node(f"person:{book['people'][i]}") for i in (0, 2)]  # 0 有 30 个资源和 10 个状态；2 的名字是无空格长串
     paths += [node(f"faction:{fid}") for fid in book["factions"]]
     paths += [f"{n}/card/{book['volume']}/{cid}" for cid in book["cards"]]

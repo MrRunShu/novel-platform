@@ -4,10 +4,10 @@
 作者在页面上手写的内容都走 changes.apply_write（who='user'），所以都有改动记录、能撤销。
 """
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
@@ -24,6 +24,7 @@ from novel_platform.storage import (
     plan,
     planview,
     refs,
+    seeds,
     state,
 )
 from novel_platform.writing import bundle
@@ -33,6 +34,23 @@ router = APIRouter(prefix="/api")
 
 class TitleIn(BaseModel):
     title: str = ""  # 书名只是显示名，可为空、可重复；strip 在 storage 里做
+
+
+class GenresIn(BaseModel):
+    genres: list[str]  # 是否在名单里、个数由 novels.set_genres 校验
+
+
+# 单行文字：去首尾空白后不含换行、不超长，违反返回 422
+_NO_NEWLINE = r"^[^\r\n]*$"
+PitchPoint = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=_NO_NEWLINE)]
+PitchPositioning = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200, pattern=_NO_NEWLINE)]
+PitchTitle = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60, pattern=_NO_NEWLINE)]
+
+
+class PitchApplyIn(BaseModel):
+    point: PitchPoint
+    positioning: PitchPositioning  # 空表示不改大纲里原来的「核心定位」行
+    title: PitchTitle = ""  # 空表示不改书名
 
 
 class BodyIn(BaseModel):
@@ -90,6 +108,9 @@ class ChapterPlanIn(BaseModel):
     withheld: list[dict] | None = None
     lines: list[dict] | None = None  # 涉及的线 [{line_id, kind, note}]；所属单元 unit_id 不开放
     summary: str | None = None
+    switches: list[str] | None = None  # 这一章勾选的"有什么戏"，名字在 GET /api/skill-switches 的名单里
+    plant: list[dict] | None = None  # 本章计划埋的伏笔 [{id?, what, plan_close, line_id}]，整体替换；不落在章的列上
+    close: list[dict] | None = None  # 本章计划收的伏笔 [{seed_id}]，整体替换
 
 
 class VolumeConsoleIn(BaseModel):
@@ -193,10 +214,27 @@ def rename_novel(novel_id: str, body: TitleIn, svc: Svc):
     return {"ok": True}
 
 
+@router.put("/novels/{novel_id}/genres")
+def put_genres(novel_id: str, body: GenresIn, svc: Svc):
+    novels.set_genres(svc.root, novel_id, body.genres)
+    return {"genres": novels.get_meta(svc.root, novel_id)["genres"]}
+
+
 @router.post("/novels/{novel_id}/name-suggestions")
 def suggest_names(novel_id: str, svc: Svc):
     """书名候选，可能是空列表（没有设定、或模型没给出合格的）。"""
     return {"names": svc.suggest_book_names(novel_id)}
+
+
+@router.post("/novels/{novel_id}/pitches")
+def suggest_pitches(novel_id: str, svc: Svc):
+    """卖点候选 [{point, positioning, ask}]，可能是空列表（大纲还没内容、或模型没给出合格的）。"""
+    return {"pitches": svc.suggest_pitches(novel_id)}
+
+
+@router.post("/novels/{novel_id}/pitch-apply")
+def apply_pitch(novel_id: str, body: PitchApplyIn, svc: Svc):
+    return svc.apply_pitch(novel_id, body.point, body.positioning, body.title)
 
 
 @router.delete("/novels/{novel_id}")
@@ -447,8 +485,9 @@ def mark_seen(novel_id: str, volume: str, card_id: str, svc: Svc, focus: bool = 
 # ---- 章（流式写章在 api_stream）----
 
 
-def _chapter_item(svc, novel_id: str, c: dict) -> dict:
-    """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]、lines 解析成线名等（已删的线不列）；待写章没有正文，也就没有作者标记。"""
+def _chapter_item(svc, novel_id: str, c: dict, chapter_seeds: dict | None = None) -> dict:
+    """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]、lines 解析成线名等（已删的线不列）；待写章没有正文，也就没有作者标记。
+    chapter_seeds 是这一章的伏笔 {plant, close}：列章时调用方一次查好整张卡的再分发；不给就现查。"""
     authors = []
     if c["status"] != plan.PLANNED:
         # 传 ref 的整段文本（含标题行）；changes 自己把标题行排除在作者标记之外
@@ -459,6 +498,7 @@ def _chapter_item(svc, novel_id: str, c: dict) -> dict:
         **c,
         "needs": cardplan.expand_needs(svc.root, novel_id, c["needs"]),
         "lines": lines.resolve_uses(svc.root, novel_id, c["lines"]),
+        "seeds": chapter_seeds or seeds.seeds_of_chapter(svc.root, novel_id, c["id"]),
         "authors": authors,
     }
 
@@ -544,7 +584,8 @@ def undo_annotations(novel_id: str, volume: str, card_id: str, change_id: str, s
 def list_chapters(novel_id: str, volume: str, card_id: str, svc: Svc):
     """含待写章（status 是 planned/partial/done，前端以它为准；partial 布尔是旧写法）。"""
     rows = plan.read_card_chapters(svc.root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
-    return [_chapter_item(svc, novel_id, c) for c in rows]
+    by_chapter = seeds.seeds_of_card_chapters(svc.root, novel_id, [c["id"] for c in rows])
+    return [_chapter_item(svc, novel_id, c, by_chapter[c["id"]]) for c in rows]
 
 
 @router.post(_CARDS + "/{card_id}/chapters", dependencies=Writable + UserEdit)
@@ -557,8 +598,16 @@ def add_chapter(novel_id: str, volume: str, card_id: str, body: PlannedChapterIn
 
 @router.put(_CARDS + "/{card_id}/chapters/{chapter_id}/plan", dependencies=Writable + UserEdit)
 def put_chapter_plan(novel_id: str, volume: str, card_id: str, chapter_id: str, body: ChapterPlanIn, svc: Svc):
-    plan.update_chapter(svc.root, novel_id, card_id, chapter_id, body.model_dump(exclude_unset=True), volume=volume)
+    seeds.update_chapter_plan(
+        svc.root, novel_id, card_id, chapter_id, body.model_dump(exclude_unset=True), volume=volume
+    )
     return {"ok": True}
+
+
+@router.get(_CARDS + "/{card_id}/seeds")
+def get_card_seeds(novel_id: str, volume: str, card_id: str, svc: Svc):
+    """卡纲控制台的"伏笔 N"：全书没收的伏笔（标出计划在这张卡收的）和这张卡计划收的伏笔。"""
+    return seeds.card_seeds(svc.root, novel_id, card_id, volume=volume)
 
 
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/proposals")
@@ -574,10 +623,13 @@ def retry_chapter_update(novel_id: str, volume: str, card_id: str, chapter_id: s
     return svc.retry_chapter_update(novel_id, volume, card_id, chapter_id)
 
 
+PREVIEW_NOTE = "预览不含模型挑选的技巧"  # 预览不调模型，「由模型挑的」那一类一定是空，免得作者以为没有
+
+
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/bundle")
 def get_chapter_bundle(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
     """这一章的写章组件：写过的章是开写时存下的快照（当时真发出去的），待写章现拼（将要发的）。
-    快照的 {sections, withheld, is_last} 之外带 source：snapshot / preview。"""
+    快照的 {sections, withheld, is_last} 之外带 source：snapshot / preview；预览还带 preview: true 和 preview_note。"""
     plan.check_chapter_id(chapter_id)  # 格式错报 400；put_chapter 沿用旧行为，格式错的章号按"找不到"
     chapter = plan.read_card_chapter(svc.root, novel_id, card_id, chapter_id, volume=volume)
     if chapter["status"] == plan.PLANNED:
@@ -586,7 +638,7 @@ def get_chapter_bundle(novel_id: str, volume: str, card_id: str, chapter_id: str
         live = bundle.assemble_bundle(
             svc.root, novel_id, volume, card_id, chapter_id, guide=svc.chapter_task, categories=svc.categories
         )
-        return {**live, "source": "preview"}
+        return {**live, "source": "preview", "preview": True, "preview_note": PREVIEW_NOTE}
     snapshot = plan.read_bundle(svc.root, novel_id, card_id, chapter_id, volume=volume)
     if snapshot is None:
         raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")

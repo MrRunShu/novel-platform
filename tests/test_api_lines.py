@@ -126,7 +126,9 @@ def test_get_line_has_records_in_order_with_labels_gap_entries_and_pending_flag(
     assert [r["id"] for r in got["records"]] == [early["id"], late["id"], pend["id"]]
     first, second, third = got["records"]
     assert first["label"] == "第 1 卷·甲卡·第 1 章" and first["gap"] is None and first["kind"] == "伏笔"
-    assert first["also_in"] == [{"line_id": other["id"], "line_name": "线乙", "kind": "进展"}]
+    assert first["also_in"] == [
+        {"line_id": other["id"], "line_name": "线乙", "kind": "进展", "relation": "", "closes_seed": None}
+    ]
     assert {e["line_id"] for e in first["entries"]} == {line["id"], other["id"]}
     assert second["gap"] == 1  # 第 1 章到第 3 章隔了一章
     assert third["state"] == "pending" and third["gap"] is None and third["label"] == "第 1 卷·乙卡·第 1 章"
@@ -144,7 +146,9 @@ def test_get_line_shows_what_a_closing_record_opened(env):
         {"id": new["id"], "name": "余波", "serial": new["serial"], "state": "", "record_id": closing["id"]}
     ]
     child = c.get(f"{env.base}/lines/{new['id']}").json()
-    assert child["opened_by"] == [{"line_id": line["id"], "line_name": "线甲", "kind": "收束"}]
+    assert child["opened_by"] == [
+        {"line_id": line["id"], "line_name": "线甲", "kind": "收束", "relation": "", "closes_seed": None}
+    ]
     assert [r["kind"] for r in child["records"]] == ["伏笔"]  # 收束的记录在新线上记为伏笔
 
 
@@ -167,7 +171,9 @@ def test_add_record_by_hand_is_confirmed_and_rejects_bad_kind_or_blank_text(env)
     line = make_line(env)
     rec = make_record(env, line, "进展", env.chapters[CA][1], "他卖掉了股份")
     assert rec["state"] == "" and rec["label"] == "第 1 卷·甲卡·第 2 章" and rec["text"] == "他卖掉了股份"
-    assert rec["entries"] == [{"line_id": line["id"], "line_name": "线甲", "kind": "进展"}]
+    assert rec["entries"] == [
+        {"line_id": line["id"], "line_name": "线甲", "kind": "进展", "relation": "", "closes_seed": None}
+    ]
     url = f"{env.base}/lines/{line['id']}/records"
     assert "种类" in error(c.post(url, json={"kind": "乱写", "text": "x"}), 400)
     assert c.post(url, json={"kind": "进展", "text": " "}).status_code == 422
@@ -641,10 +647,23 @@ def test_overview_lines_block_counts_open_lines_and_lists_the_latest_three(env):
     block = c.get(f"{env.base}/overview").json()["lines"]
     assert block["open"] == 4  # 已收的和待确认的不算
     assert block["pending"] == 1
+    flags = {"is_main": False, "is_long": False, "is_reference": False}
     assert block["recent"] == [
-        {"id": m["id"], "name": m["name"], "serial": m["serial"]} for m in (made[3], made[2], made[1])
+        {"id": m["id"], "name": m["name"], "serial": m["serial"], **flags} for m in (made[3], made[2], made[1])
     ]
+
     assert c.get("/api/novels/" + "0" * 32 + "/overview").status_code == 404
+
+
+def test_overview_recent_lines_carry_the_tags_shown_next_to_the_name(env):
+    line = lines.create_line(env.root, env.nid, "主线甲", "作用", is_main=True, is_long=True)
+    [recent] = env.client.get(f"{env.base}/overview").json()["lines"]["recent"]
+    assert (recent["id"], recent["is_main"], recent["is_long"], recent["is_reference"]) == (
+        line["id"],
+        True,
+        True,
+        False,
+    )
 
 
 # ---- 写章流里的 proposed 事件 ----
@@ -722,3 +741,101 @@ def test_blank_range_unit_falls_back_to_the_default_over_http(env):
     }
     saved = c.put(f"{env.base}/abilities", json=doc).json()
     assert saved["systems"][0]["items"][0]["range"]["unit"] == "级"
+
+
+# ---- 线的类别标记、相撞汇流、伏笔、阶段视图 ----
+
+
+def make_seed(env, **body):
+    r = env.client.post(f"{env.base}/seeds", json={"what": "猎枪", **body})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_line_flags_and_texts_roundtrip_and_only_one_line_is_main(env):
+    c = env.client
+    a = c.post(f"{env.base}/lines", json={"name": "甲", "is_main": True, "main_impact": "拖住主角"}).json()
+    assert (a["is_main"], a["main_impact"], a["is_long"]) == (True, "拖住主角", False)
+    b = make_line(env, "乙")
+    c.put(f"{env.base}/lines/{b['id']}", json={"is_main": True, "is_reference": True, "people_note": "甲乙反目"})
+    rows = {r["name"]: r for r in c.get(f"{env.base}/lines").json()}
+    assert (rows["甲"]["is_main"], rows["乙"]["is_main"], rows["乙"]["is_reference"]) == (False, True, True)
+    got = c.get(f"{env.base}/lines/{b['id']}").json()
+    assert got["people_note"] == "甲乙反目" and got["absent_notice"] == 5
+    assert c.put(f"{env.base}/lines/{b['id']}", json={"is_long": None}).status_code == 400
+    assert c.put(f"{env.base}/lines/{b['id']}", json={"main_impact": "字" * 501}).status_code == 400
+
+
+def test_seeds_create_list_edit_and_delete_with_filters(env):
+    c = env.client
+    line = make_line(env)
+    seed = make_seed(env, line_id=line["id"], plan_close="第三卷", chapter_id=env.chapters[CA][0])
+    assert (seed["line_name"], seed["status"], seed["plan_close"]) == ("线甲", "planned", "第三卷")
+    other = make_seed(env, what="怀表")
+    assert [s["what"] for s in c.get(f"{env.base}/seeds").json()] == ["猎枪", "怀表"]
+    assert [s["what"] for s in c.get(f"{env.base}/seeds?status=planned").json()] == ["猎枪", "怀表"]
+    assert c.get(f"{env.base}/seeds?status=closed").json() == []
+    assert [s["what"] for s in c.get(f"{env.base}/seeds?volume=1").json()] == ["猎枪"]  # 怀表没挂章，不在任何卷
+    assert c.put(f"{env.base}/seeds/{seed['id']}", json={"plan_close": "", "line_id": None}).json() == {"ok": True}
+    got = next(s for s in c.get(f"{env.base}/seeds").json() if s["id"] == seed["id"])
+    assert (got["plan_close"], got["line_id"]) == ("", None)  # null 是改成不挂线
+    assert c.delete(f"{env.base}/seeds/{other['id']}").json() == {"ok": True}
+    assert [s["what"] for s in c.get(f"{env.base}/seeds").json()] == ["猎枪"]
+
+
+def test_seed_routes_reject_bad_input(env):
+    c = env.client
+    seed = make_seed(env)
+    assert c.post(f"{env.base}/seeds", json={"what": "  "}).status_code == 422
+    assert c.post(f"{env.base}/seeds", json={"what": "x", "line_id": MISSING}).status_code == 404
+    assert c.post(f"{env.base}/seeds", json={"what": "x", "chapter_id": "../x"}).status_code == 400
+    assert c.get(f"{env.base}/seeds?status=没收").status_code == 400
+    assert c.put(f"{env.base}/seeds/{MISSING}", json={"what": "x"}).status_code == 404
+    assert c.put(f"{env.base}/seeds/{seed['id']}", json={"what": None}).status_code == 400
+    assert c.delete(f"{env.base}/seeds/{MISSING}").status_code == 404
+
+
+def test_closing_a_seed_over_http_leaves_the_line_open(env):
+    c = env.client
+    line = make_line(env)
+    seed = make_seed(env, record_id=make_record(env, line, "伏笔", env.chapters[CA][0])["id"])
+    r = c.post(
+        f"{env.base}/lines/{line['id']}/records",
+        json={"kind": "收束", "text": "开枪", "closes_seed_id": seed["id"]},
+    )
+    assert r.status_code == 200 and r.json()["entries"][0]["closes_seed"]["what"] == "猎枪"
+    assert c.get(f"{env.base}/lines").json()[0]["open"] is True
+    assert [s["status"] for s in c.get(f"{env.base}/seeds").json()] == ["closed"]
+    bad = {"kind": "进展", "text": "x", "closes_seed_id": seed["id"]}
+    assert c.post(f"{env.base}/lines/{line['id']}/records", json=bad).status_code == 400
+    assert c.delete(f"{env.base}/seeds/{seed['id']}").status_code == 400  # 有收束指着它
+
+
+def test_put_entries_takes_a_relation_and_keeps_it_when_not_given(env):
+    c = env.client
+    a, b = make_line(env, "甲"), make_line(env, "乙")
+    rec = make_record(env, a, "进展", env.chapters[CA][0])
+    body = {
+        "entries": [{"line_id": a["id"], "kind": "进展"}, {"line_id": b["id"], "kind": "伏笔", "relation": "clash"}]
+    }
+    assert c.put(f"{env.base}/records/{rec['id']}/entries", json=body).json() == {"ok": True}
+    got = c.get(f"{env.base}/lines/{a['id']}").json()["records"][0]
+    assert {e["line_name"]: e["relation"] for e in got["entries"]} == {"甲": "", "乙": "clash"}
+    again = {"entries": [{"line_id": a["id"], "kind": "进展"}, {"line_id": b["id"], "kind": "进展"}]}
+    c.put(f"{env.base}/records/{rec['id']}/entries", json=again)
+    got = c.get(f"{env.base}/lines/{a['id']}").json()["records"][0]
+    assert {e["line_name"]: e["relation"] for e in got["entries"]} == {"甲": "", "乙": "clash"}  # 没给就沿用
+    bad = {"entries": [{"line_id": a["id"], "kind": "进展", "relation": "撞"}]}
+    assert c.put(f"{env.base}/records/{rec['id']}/entries", json=bad).status_code == 400
+
+
+def test_lines_stages_is_a_route_of_its_own_not_a_line_id(env):
+    c = env.client
+    line = make_line(env)
+    make_record(env, line, "伏笔", env.chapters[CA][0], text="埋下")
+    r = c.get(f"{env.base}/lines/stages")
+    assert r.status_code == 200
+    table = r.json()
+    assert [col["kind"] for col in table["columns"]] == ["stage"]
+    assert table["rows"][0]["line_id"] == line["id"] and table["rows"][0]["cells"][0][0]["text"] == "埋下"
+    assert c.get(f"{env.base}/lines/{MISSING}").status_code == 404  # 别的 id 仍当线 id 查

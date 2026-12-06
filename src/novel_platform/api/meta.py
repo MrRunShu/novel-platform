@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from novel_platform import errors, overview, templates
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.llm.client import ModelSelector
+from novel_platform.skills import switches
 from novel_platform.storage import changes, state
 
 router = APIRouter(prefix="/api")
@@ -53,6 +54,17 @@ def undo(novel_id: str, change_id: str, svc: Svc):
 @router.get("/templates")
 def get_templates():
     return templates.list_templates()
+
+
+@router.get("/skill-switches")
+def get_skill_switches():
+    """章表每章能勾选的"有什么戏"名单。"""
+    return switches.switch_names()
+
+
+@router.get("/genres")
+def get_genres():
+    return switches.read_genres_whitelist()
 
 
 # ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----

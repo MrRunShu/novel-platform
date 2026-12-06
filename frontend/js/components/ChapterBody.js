@@ -28,6 +28,7 @@ export default {
     onRange: { type: Function, default: null }, // (记录 id, 起点, 终点) => Promise：存改过的范围；没有就不给"改范围"
     goLine: { type: Function, default: null }, // (线 id) => 去线库看这条线
     loadLines: { type: Function, default: null }, // () => Promise<书里的线>：选字标线时选线用
+    loadSeeds: { type: Function, default: null }, // () => Promise<没收的伏笔>：标成"收束"时选收哪一笔用
     onMark: { type: Function, default: null }, // ({line_id, kind, note, start, end, text}) => Promise：新建一条记录；位置是 UTF-16 下标；没给就没有选字标线
     onUnmark: { type: Function, default: null }, // (记录 id, 线 id) => Promise：删掉标记；没给就没有"删掉标记"
     paper: { type: Boolean, default: true }, // 稿纸黄；有人改过就是中性灰
@@ -251,7 +252,7 @@ export default {
         </div>
       </template>
 
-      <MarkPicker v-if="picker && canPick" :key="picker.start + ':' + picker.end" :span="picker" :marks="marks" :load-lines="loadLines" :submit="submitMark" @cancel="picker = null" />
+      <MarkPicker v-if="picker && canPick" :key="picker.start + ':' + picker.end" :span="picker" :marks="marks" :load-lines="loadLines" :load-seeds="loadSeeds" :submit="submitMark" @cancel="picker = null" />
       <RangeBar v-if="range && rangeSel" :key="rangeSel.start + ':' + rangeSel.end" :span="rangeSel" :mark="range" :marks="marks" :submit="submitRange" @cancel="cancelRange" />
       <ConfirmDialog v-if="del" warm :title="L.removeAsk.title" :message="del.shared ? L.removeAsk.shared(del.mark.line_name) : L.removeAsk.message" :confirm-label="L.removeAsk.ok" :busy="delBusy" :error="delError" @confirm="doDelete" @cancel="del = null" />
 

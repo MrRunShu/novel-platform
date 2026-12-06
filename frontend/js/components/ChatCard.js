@@ -6,6 +6,7 @@ const joinAnswer = ({ choices = [], text = "" }) => [...choices, text].filter(Bo
 
 // 对话里的卡：问题卡（一次一题）和确认卡。聊天和流程的暂停卡共用，所以只认统一形状的 payload：
 //   {type:'question', card:{questions:[{id,header,question,placeholder?,options:[{label,description,fill?}],multi}]}}
+//   问题卡可带 payload.regenerate（异步函数）：卡底多一个"换一批"，由调用方换掉 card.questions[0].options。
 //   {type:'confirm', text, primary:{label,action,target?}, secondary:{label,action}}
 // payload.station（补完站的卡才有）：{task,no,total,title}，卡顶写成"第 N 站 · 站名 · 问题 i / m"。
 // 回复发往哪由调用方的 onReply 决定：问题卡 {answers:{题id:{choices,text}}} 或 {skip:true}；确认卡 "primary" | "secondary"。
@@ -74,6 +75,19 @@ export default {
       next();
     }
 
+    // 换一批：等调用方换完候选，已选的和输入框里的字清掉（旧候选已经不在了）
+    const regenerating = ref(false);
+    async function regenerate() {
+      if (regenerating.value) return;
+      regenerating.value = true;
+      try {
+        await props.payload.regenerate();
+        Object.assign(pick.value, { choices: [], fill: false, text: "" });
+      } finally {
+        regenerating.value = false;
+      }
+    }
+
     // ---- 确认卡 ----
     // 去不了的动作（缺目标、路由不存在）不能当成"已回答"：在卡上留一行说明，让人还能点别的
     const hint = ref("");
@@ -100,7 +114,7 @@ export default {
       go(to);
     }
     return {
-      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, fillRowOn, chooseFill, next, skip, confirm, hint,
+      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, fillRowOn, chooseFill, next, skip, confirm, hint, regenerate, regenerating,
     };
   },
   template: `
@@ -130,6 +144,7 @@ export default {
         <span class="qcard__side">
           <button v-if="questions.length > 1" type="button" class="qcard__plain" :disabled="step === 0" @click="step--">上一题</button>
           <button type="button" class="qcard__plain" @click="skip">跳过</button>
+          <button v-if="payload.regenerate" type="button" class="qcard__plain" :disabled="regenerating" @click="regenerate">{{ regenerating ? '正在想…' : '换一批' }}</button>
         </span>
         <button type="button" class="soft-btn soft-btn--deep" @click="next">{{ isLast ? '完成' : '下一题' }}</button>
       </div>

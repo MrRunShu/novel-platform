@@ -148,12 +148,16 @@ export default {
     const busy = computed(() => write.active.value || run.on.value);
 
     async function onWriteEnded(result) {
-      const words = wordCount(write.state.text); // 页面重新取数据前，这一章的字数还在
+      const streamed = wordCount(write.state.text); // 页面重新取数据前，这一章的字数还在
       await load();
+      // 超过 3000 字会被压缩，存盘的是压缩稿：以重新取到的正文为准，取不到才用流式收到的字数
+      const savedBody = chapters.value?.find((c) => c.id === result.chapterId)?.body;
+      const words = savedBody == null ? streamed : wordCount(savedBody);
       refreshSuggestions(); // 开始写已经认可了这张卡，写失败也一样
       if (result.follow) await here(result.chapterId == null ? {} : { chapter: result.chapterId });
       if (result.kind !== "done") return;
       announce.value = `已写完第 ${result.position} 章`;
+      if (result.overLimit) postToChat(id.value, chatScope.value, { kind: "ai", text: LABELS.compress.over });
       if (result.follow && result.summary) postToChat(id.value, chatScope.value, { kind: "ai", text: result.summary });
       if (result.changeId) {
         postToChat(id.value, chatScope.value, changeRow(LABELS.run.wrote, `${LABELS.run.chapter(result.position)} · ${formatNumber(words)} 字`, result.changeId));
@@ -372,8 +376,12 @@ export default {
     }
     // 章页选中文字自己标成线：新建一条已确认的记录（线库页读到的就是它），再重取这一章的标记；删标记同理
     const loadLines = () => api("GET", `/novels/${encodeURIComponent(id.value)}/lines`);
-    async function addMark({ line_id, kind, note, text, start, end }) {
-      await api("POST", `/novels/${encodeURIComponent(id.value)}/lines/${encodeURIComponent(line_id)}/records`, { kind, note, text, start, end, card_id: cardId.value, chapter_id: saved.value.id });
+    const loadSeeds = () => api("GET", `/novels/${encodeURIComponent(id.value)}/seeds?status=planted`);
+    async function addMark({ line_id, kind, note, closes, text, start, end }) {
+      // 收的伏笔如果只是线上的一条伏笔记录（还没有伏笔行），先给它建一行再收
+      const novel = `/novels/${encodeURIComponent(id.value)}`;
+      const closes_seed_id = closes ? (closes.id ?? (await api("POST", `${novel}/seeds`, { what: closes.what, record_id: closes.record_id })).id) : null;
+      await api("POST", `${novel}/lines/${encodeURIComponent(line_id)}/records`, { kind, note, text, start, end, card_id: cardId.value, chapter_id: saved.value.id, ...(closes_seed_id ? { closes_seed_id } : {}) });
       await refreshMarks();
     }
     async function removeMark(recordId, lineId) {
@@ -416,7 +424,7 @@ export default {
       };
       const save = (body) => putChapter({ body });
       const rename = (title) => putChapter({ title });
-      return savedChapterProps(base(), c, { busy: busy.value, save, rename, marks: marks.value, setRange, goLine, loadLines, addMark, removeMark, proposals: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/proposals`, retryUpdate: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/update/retry` });
+      return savedChapterProps(base(), c, { busy: busy.value, save, rename, marks: marks.value, setRange, goLine, loadLines, loadSeeds, addMark, removeMark, proposals: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/proposals`, retryUpdate: `${cardApi()}/chapters/${encodeURIComponent(c.id)}/update/retry` });
     });
 
     // ---- 卡的纲视图 ----
@@ -640,6 +648,7 @@ export default {
 
         <template v-else>
           <p class="sr-only" role="status">{{ announce }}</p>
+          <p v-if="write.state.compressing" class="page__hint" role="status">{{ LABELS.compress.running }}</p>
           <ErrorNotice v-if="actionError" :text="actionError" :on-discard="() => (actionError = '')" />
           <ErrorNotice v-if="write.state.error" :text="write.state.error.message" :on-retry="() => begin(write.state.error.retry)" :on-discard="write.clearError" />
 
@@ -657,7 +666,7 @@ export default {
             </header>
 
             <Console v-if="!outlineOpen && !startEditing" :key="'console-' + card.id" kind="card" :novel-id="id" accent="camel" :title="card.title" :target="cardTarget" :scope="chatScope"
-                     :console-url="cardApiPath + '/console'" :plan-url="cardApiPath + '/plan'" :big="core" :endpoint="card.endpoint" :idea="card.idea"
+                     :console-url="cardApiPath + '/console'" :plan-url="cardApiPath + '/plan'" :seeds-url="cardApiPath + '/seeds'" :big="core" :endpoint="card.endpoint" :idea="card.idea"
                      :lines="card.attached_lines" :pending-lines="card.pending_lines" :people="card.people" :chapters="chapters" :questions="card.questions" :story="card.story"
                      :save-big="saveCore" :save-endpoint="saveEndpoint" :on-focus-mode="enterFocus" :empty="emptyCard" :can-replan="canReplan && !busy" :plan-key="(chapters ?? []).map((c) => c.id).join()" @replan="goReplan" @saved="load" @open-lines="libOpen = true" @open-text="outlineOpen = true">
               <template #empty><DirectionStart variant="console" :novel-id="id" :volume="vol" :scope="chatScope" @changed="load" /></template>

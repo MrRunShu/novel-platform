@@ -491,7 +491,17 @@ def test_card_plan_keeps_lines_by_name_and_resources_by_person_id():
         {"name": "红祭司", "kind": "伏笔", "note": "高背椅"},
     ]
     assert got["units"][0]["lines"] == [{"name": "红祭司", "kind": "伏笔", "note": "总体"}]
-    assert got["new_lines"] == [{"name": "红祭司", "role": "查清仪式"}]  # 重复的候选并成一条
+    assert got["new_lines"] == [
+        {
+            "name": "红祭司",
+            "role": "查清仪式",
+            "main_impact": "",
+            "planned_clash": "",
+            "people_note": "",
+            "is_main": False,
+            "is_long": False,
+        }
+    ]  # 重复的候选并成一条
     assert got["planned_resources"] == [  # 按章排好，人物已对成 id
         {"person_id": fake_id("roland"), "resource": "钥匙", "kind": "获得", "chapter_no": 1, "note": ""},
         {"person_id": fake_id("roland"), "resource": "钥匙", "kind": "消耗", "chapter_no": 2, "note": ""},
@@ -617,3 +627,119 @@ def test_card_plan_people_with_the_same_name_must_be_written_with_their_faction(
     for plain in ("老陈", "老陈（丙派）"):
         with pytest.raises(AgentOutputError, match="不在人物名单里"):
             parse_card_plan(plan_reply(2, 人物状态变化=[{**shift, "人物": plain}]), names)
+
+
+def test_card_plan_carries_chapter_switches_dedupes_them_and_defaults_to_empty():
+    data = with_chapter(plan_dict(3), 1, 开关=["打斗戏", "谈判戏", "打斗戏"])
+    got = parse_plan(data)
+    assert [c["switches"] for c in got["chapters"]] == [["打斗戏", "谈判戏"], [], []]
+
+
+def test_card_plan_rejects_a_switch_outside_the_list_and_names_the_chapter():
+    data = with_chapter(plan_dict(3), 2, 开关=["瞎编的戏"])
+    with pytest.raises(AgentOutputError, match="第 2 章的开关「瞎编的戏」不在开关名单里"):
+        parse_plan(data)
+
+
+def test_a_reused_chapter_ignores_the_switches_the_model_wrote():
+    existing = {1, 2, 3}
+    data = with_chapter(plan_dict(3), 1, 开关=["瞎编的戏"], 沿用第几章=1)
+    got = parse_card_plan(json.dumps(data, ensure_ascii=False), ROSTER, existing)
+    assert got["chapters"][0] == {"reuse": 1, "unit": 1}
+
+
+# ---- 伏笔和新线候选的标记 ----
+
+SEED_ROSTER = {**ROSTER, "伏笔": {"S1": fake_id("seed1"), "S2": fake_id("seed2")}}
+
+
+def parse_seed_plan(data: dict, roster=SEED_ROSTER) -> dict:
+    return parse_card_plan(json.dumps(data, ensure_ascii=False), roster)
+
+
+def test_card_plan_seed_plant_and_close_are_turned_into_the_storage_shape():
+    data = with_chapter(
+        plan_dict(3),
+        1,
+        本章埋伏笔=[
+            {"内容": "墙上的猎枪", "打算在哪收": "第三章", "线": "黑森林的秘密"},
+            {"内容": "断了的钥匙"},
+        ],
+    )
+    data = with_chapter(
+        data, 3, 本章收伏笔=[{"编号": "S2"}, {"编号": "P1-1"}], 本章埋伏笔=[{"内容": "新线索", "线": None}]
+    )
+    got = parse_seed_plan(data)["chapters"]
+    assert got[0]["seeds"] == {
+        "plant": [
+            {"what": "墙上的猎枪", "plan_close": "第三章", "line": "黑森林的秘密"},
+            {"what": "断了的钥匙", "plan_close": "", "line": None},
+        ],
+        "close": [],
+    }
+    assert got[1]["seeds"] == {"plant": [], "close": []}  # 不写这两项就是没有
+    assert got[2]["seeds"] == {
+        "plant": [{"what": "新线索", "plan_close": "", "line": None}],
+        "close": [{"seed_id": fake_id("seed2")}, {"plant": [1, 1]}],
+    }
+
+
+def test_card_plan_seed_may_hang_on_a_candidate_line():
+    data = with_chapter(plan_dict(2), 1, 本章埋伏笔=[{"内容": "红色的门", "线": "红祭司"}])
+    data["新线候选"] = [{"名称": "红祭司", "作用": "查清仪式"}]
+    assert parse_seed_plan(data)["chapters"][0]["seeds"]["plant"][0]["line"] == "红祭司"
+
+
+@pytest.mark.parametrize(
+    "chapter, message",
+    [
+        ({"本章埋伏笔": [{"内容": "猎枪", "线": "不存在的线"}]}, "既不在线库里，也不在新线候选里"),
+        ({"本章收伏笔": [{"编号": "S9"}]}, "不在【没收的伏笔】清单里"),
+        ({"本章收伏笔": [{"编号": "P1-1"}]}, "只能是更早的章自己埋的"),  # 第 1 章不能收自己埋的
+        ({"本章埋伏笔": [{"内容": ""}]}, "内容"),
+    ],
+)
+def test_card_plan_seed_problems_are_asked_again(chapter, message):
+    with pytest.raises(AgentOutputError, match=message):
+        parse_seed_plan(with_chapter(plan_dict(3), 1, **chapter))
+
+
+def test_card_plan_seed_p_reference_needs_an_earlier_chapter_that_planted_that_many():
+    ok = with_chapter(with_chapter(plan_dict(3), 1, 本章埋伏笔=[{"内容": "甲"}]), 2, 本章收伏笔=[{"编号": "P1-1"}])
+    assert parse_seed_plan(ok)["chapters"][1]["seeds"]["close"] == [{"plant": [1, 1]}]
+    too_far = with_chapter(with_chapter(plan_dict(3), 1, 本章埋伏笔=[{"内容": "甲"}]), 2, 本章收伏笔=[{"编号": "P1-2"}])
+    with pytest.raises(AgentOutputError, match="第 1 章没有第 2 笔"):
+        parse_seed_plan(too_far)
+    later = with_chapter(with_chapter(plan_dict(3), 3, 本章埋伏笔=[{"内容": "甲"}]), 2, 本章收伏笔=[{"编号": "P3-1"}])
+    with pytest.raises(AgentOutputError, match="更早的章"):
+        parse_seed_plan(later)
+
+
+def test_card_plan_new_line_marks_and_texts_are_carried_and_default_to_no():
+    data = plan_dict(2)
+    data["新线候选"] = [
+        {"名称": "红祭司", "作用": "查清仪式", "怎么影响主线": "拖慢主角", "是否主线": "是", "是否长线": True},
+        {"名称": "旧案", "作用": "了结"},
+    ]
+    red, old = parse_seed_plan(data)["new_lines"]
+    assert (red["is_main"], red["is_long"], red["main_impact"]) == (True, True, "拖慢主角")
+    assert (old["is_main"], old["is_long"], old["planned_clash"], old["people_note"]) == (False, False, "", "")
+
+
+def test_card_plan_main_mark_is_ignored_when_the_book_has_a_main_line_and_only_one_new_line_keeps_it():
+    data = plan_dict(2)
+    data["新线候选"] = [
+        {"名称": "甲线", "作用": "x", "是否主线": "是"},
+        {"名称": "乙线", "作用": "y", "是否主线": "是"},
+    ]
+    first, second = parse_seed_plan(data)["new_lines"]
+    assert (first["is_main"], second["is_main"]) == (True, False)  # 全书只有一条主线：后面的忽略
+    with_main = parse_seed_plan(data, {**SEED_ROSTER, "主线": "已有的主线"})["new_lines"]
+    assert [x["is_main"] for x in with_main] == [False, False]
+
+
+def test_card_plan_reused_chapter_has_no_seeds_and_its_seed_fields_are_not_checked():
+    data = plan_dict(2)
+    data["章表"][0] = {"章号": 1, "单元": 1, "沿用第几章": 1, "本章收伏笔": [{"编号": "S99"}]}
+    got = parse_card_plan(json.dumps(data, ensure_ascii=False), SEED_ROSTER, {1, 2})
+    assert got["chapters"][0] == {"reuse": 1, "unit": 1}
