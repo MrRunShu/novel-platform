@@ -38,6 +38,7 @@ export function useFlowSession(chat, where, handlers) {
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let prefill = ""; // 自动开始时带来的想法：放进接下来出现的第一张问题卡，只用一次
   let afterCoreRunning = false; // 等 afterCore（挑卖点和书名）期间：第 2 站的卡还没放出，别让第二次 show 或 take 再放一张
+  let queuedTake = null; // afterCore 期间聊天 agent 替作者答了题、流程又往下走：新的卡先存着，afterCore 结束再放（不能丢）
   let shownTask = ""; // 上一张放进聊天的问题卡是哪一站：补完是一次队列跑到底，第 1 站写盘后直接给出第 2 站的卡，靠它认出"刚走完第 1 站"
 
   const url = (tail, withScope = false) => {
@@ -72,6 +73,14 @@ export function useFlowSession(chat, where, handlers) {
           afterCoreRunning = false;
         }
         if (mine !== epoch) return;
+        if (queuedTake) {
+          // 等的这段时间里流程已经往下走了，手里这张卡过时了：改放排队的那张
+          const latest = queuedTake;
+          queuedTake = null;
+          await show(latest);
+          handlers.changed();
+          return;
+        }
       }
       shownTask = res.task;
       const station = { task: res.task, no: res.index + 1, total: res.tasks.length, title: res.title, next: res.tasks[res.index + 1]?.title };
@@ -156,6 +165,7 @@ export function useFlowSession(chat, where, handlers) {
     waitingIdea.value = null;
     current = null;
     shownTask = "";
+    queuedTake = null;
     stopped = null;
     resumeOffer = null;
     askOffer = null;
@@ -253,7 +263,10 @@ export function useFlowSession(chat, where, handlers) {
 
   // 聊天 agent 替作者答了问题卡：流程已往下走，像点完卡上的"我来填"那样展示下一步；那张"继续吗"不再有意义
   function take(res) {
-    if (afterCoreRunning) return;
+    if (afterCoreRunning) {
+      queuedTake = res;
+      return;
+    }
     if (resumeOffer) chat.remove(resumeOffer);
     resumeOffer = null;
     show(res);
