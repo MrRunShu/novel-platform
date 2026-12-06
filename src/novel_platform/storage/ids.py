@@ -13,6 +13,7 @@ from novel_platform.storage.models import (
     Beat,
     Card,
     Chapter,
+    ChatSession,
     Doc,
     Faction,
     Line,
@@ -47,6 +48,7 @@ _MODELS = (
     ResourceChange,
     Seed,
     Beat,
+    ChatSession,
 )
 
 

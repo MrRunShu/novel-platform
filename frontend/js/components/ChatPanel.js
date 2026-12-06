@@ -2,15 +2,18 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useChatSession } from "../chatSession.js";
 import { chatItems } from "../flowRows.js";
 import { useFlowSession } from "../flowSession.js";
-import { LABELS } from "../labels.js";
+import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
 import { useBookPitch } from "../pitchSession.js";
 import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
+import { errorText } from "../api.js";
 import { addNote, chat, refreshSuggestions } from "../stores/chat.js";
+import { chatSessions, createSession, loadSessions, sessionOf } from "../stores/chatSessions.js";
 import ChatCard from "./ChatCard.js";
+import ChatSessions from "./ChatSessions.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
 import FlowTrail from "./FlowTrail.js";
@@ -52,13 +55,15 @@ const AiText = {
 };
 
 // 与 AI 聊：对话区 + 输入区。对话本身的逻辑在 chatSession.js，这里只管画出来和滚动。
-// scope 决定是哪个对话（world、volume:<卷 id>、card:<卡 id>）；modifier 是当前页面的对象，随消息一起发。
-// flow 为真时，这个对话里还有一条补完流程（scope 同名）：steps 是它的站 [{id,title,done}]。
+// 对话（session）属于这本书，由顶上的对话列表选，换页面不变；scope 是作者此刻在哪个页面（world、volume:<卷 id>、card:<卡 id>），
+// 随每条消息发给后端决定 AI 有哪些工具，页面的流程、建议卡、批注也都跟着它走；modifier 是当前页面的对象，随消息一起发。
+// 没有对话时先显示空聊天，作者发第一句话时才建一个（所以列表里没有空对话）。
+// flow 为真时，这个页面的聊天里还有一条补完流程（scope 同名）：steps 是它的站 [{id,title,done}]。
 // 一打开聊天放什么，由页面给的 ready / autoStart / offer 决定（见 flowSession.open）：ready 为真才决定（页面数据到了）；
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, Composer, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -93,7 +98,7 @@ export default {
     // 世界观的聊天里还有 AI 提的能力与规则修改（同一份也显示在能力与规则页顶部）
     const ability = useAbilityProposal(() => props.novelId, () => props.scope === "world", { changed: () => emit("changed") });
     const session = useChatSession(
-      () => ({ novelId: props.novelId, scope: props.scope }),
+      () => ({ novelId: props.novelId, scope: props.scope, sessionId: chatSessions.currentId }),
       {
         changed: () => {
           emit("changed");
@@ -120,24 +125,70 @@ export default {
     });
 
     // 先还原聊天历史，再放流程相关的卡：load 会清空消息。
-    // 没有流程的对话也要重置流程状态（上一个对话的忙碌、暂停、等待输入不能带过来）；连续换对话时只有最后一次能标记"还原完了"
+    // 流程的卡（"现在聊聊吗"、问题卡）只存在消息里，换对话会清掉消息，所以不管是换页面还是换对话，流程状态都重置、重新决定放什么；
+    // 只有页面范围变了才重新取对话列表。连续切换时只有最后一次能标记"还原完了"
     const settled = ref(false);
-    let opened = false; // 每次打开（每个对话）只决定一次放什么；之后页面数据变了也不再提
+    let opened = false; // 每次打开（每个页面）只决定一次放什么；之后页面数据变了也不再提
     const beginRestore = latestOnly();
+    let loadedFor = ""; // 现在显示的消息是哪个对话的
+    let settling = false; // 页面范围变了、正在取对话列表：这期间当前对话会被列表改写，不当成"用户换了对话"
+    let listError = "";
+    async function restore(pageChanged) {
+      const isLatest = beginRestore();
+      settled.value = false;
+      opened = false;
+      flow.reset();
+      pitch.reset();
+      if (pageChanged) {
+        settling = true;
+        listError = "";
+        try {
+          await loadSessions(props.novelId);
+        } catch (e) {
+          listError = errorText(e);
+        }
+        settling = false;
+      }
+      loadedFor = chatSessions.currentId;
+      await session.load();
+      if (listError) session.add({ kind: "error", text: listError, retryable: false });
+      if (isLatest()) settled.value = true;
+    }
+    watch(() => [props.novelId, props.scope], () => restore(true), { immediate: true });
     watch(
-      () => [props.novelId, props.scope],
-      async () => {
-        const isLatest = beginRestore();
-        settled.value = false;
-        opened = false;
-        flow.reset();
-        pitch.reset();
-        await session.load();
-        if (isLatest()) settled.value = true;
-      },
-      { immediate: true },
+      () => chatSessions.currentId,
+      (id) => id !== loadedFor && !settling && !creating && restore(false),
     );
-    onBeforeUnmount(session.stop); // 离开页面就中止发送，后端会保留已记录的内容
+
+    // 还没有对话时作者发第一句话：先建一个（在哪个页面开始的取此刻的页面范围）。建出来的这个对话还没有历史，不要重新还原把刚放进去的那一句清掉
+    let creating = false;
+    async function ensureSession() {
+      if (chatSessions.currentId) return true;
+      creating = true;
+      try {
+        await createSession(props.novelId, { deduce: false, startedOn: props.scope });
+        loadedFor = chatSessions.currentId;
+        return true;
+      } catch (e) {
+        session.add({ kind: "error", text: errorText(e), retryable: false });
+        return false;
+      } finally {
+        creating = false;
+      }
+    }
+    // 说完话后取回列表：最近用过的排最前，后端异步起的名字也要等一会儿才有
+    let gone = false;
+    async function refreshSessions() {
+      for (let tries = 0; tries < 6 && !gone; tries++) {
+        await loadSessions(props.novelId).catch(() => {});
+        if (sessionOf(chatSessions.currentId)?.title || gone) return;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+    onBeforeUnmount(() => {
+      gone = true;
+      session.stop(); // 离开页面就中止发送，后端会保留已记录的内容
+    });
 
     const queueFrom = (i) => (i < 0 ? [] : props.steps.slice(i).map((s) => s.id));
     const nextIndex = computed(() => props.steps.findIndex((s) => !s.done));
@@ -233,14 +284,15 @@ export default {
       follow.observe(list.value, { childList: true, subtree: true, characterData: true, attributes: true });
     });
     onBeforeUnmount(() => follow?.disconnect());
-    function send(payload, restore) {
+    async function send(payload, restore) {
       stick = true;
       if (flow.waitingIdea.value) {
         payload.notes.forEach(addNote); // 这句话是流程的想法，不走聊天：说明条留着给下一条消息
         flow.sendIdea(payload.text);
       } else {
         flow.fold();
-        session.send(payload, restore);
+        if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
+        session.send(payload, restore)?.finally(refreshSessions);
       }
       nextTick(toBottom);
     }
@@ -253,12 +305,20 @@ export default {
     const items = computed(() => [...chatItems(messages.value), ...(suggest.proposed.value ? [{ key: "proposed", m: suggest.proposed.value }] : [])]);
     const flowing = computed(() => flow.busy.value || flow.paused.value?.kind === "question");
     const LA = LABELS.anno;
-    return { LA, messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    // 还没人说过话的对话，顶上放一句开场白（说明上下文是干净的）；还没有对话时是原来的空白提示
+    const emptyText = computed(() => {
+      const now = sessionOf(chatSessions.currentId);
+      if (!now) return "还没有对话。想改什么、想聊什么，直接在下面说。";
+      return now.deduce ? CHAT_SESSIONS.openingDeduce : CHAT_SESSIONS.openingChat;
+    });
+    const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
+    return { LA, emptyText, untouched, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
+      <div class="chat__head"><ChatSessions :novel-id="novelId" :scope="scope" /></div>
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
-        <p v-if="!items.length && !suggestions.length && !ability.item.value && !questions.length" class="chat__empty">还没有对话。想改什么、想聊什么，直接在下面说。</p>
+        <p v-if="chatSessionsCurrent ? untouched : !items.length && !suggestions.length && !ability.item.value && !questions.length" class="chat__empty">{{ emptyText }}</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
@@ -279,7 +339,7 @@ export default {
             <p v-if="it.m.reason" class="row__reason">{{ it.m.reason }}</p>
           </div>
 
-          <div v-else-if="it.m.kind === 'note'" class="row row--note"><div class="row__line"><router-link v-if="it.m.to" class="row__text row__text--link" :to="it.m.to">{{ it.m.text }}</router-link><span v-else class="row__text">{{ it.m.text }}</span></div></div>
+          <div v-else-if="it.m.kind === 'note'" class="row row--note" :class="{ 'row--quiet': it.m.quiet }"><div class="row__line"><router-link v-if="it.m.to" class="row__text row__text--link" :to="it.m.to">{{ it.m.text }}</router-link><span v-else class="row__text">{{ it.m.text }}</span></div></div>
 
           <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" :on-discard="it.m.onDiscard" />
 

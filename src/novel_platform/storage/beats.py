@@ -1,8 +1,8 @@
 """节拍表（beats 表）的存取：一卷里按顺序排的场景，每个场景一个节拍，可以挂线、挂伏笔。
 
 节拍表是故事卡的上一层：作者先排场景，再把相邻的几个场景合成一张建议卡（compose_card）。
-"这个节拍的卡已经写完"不存，由卡的章现算（is_card_done 只此一处）；"节拍有没有卡"也不存 card_id 就算：
-卡被拒绝只是软删除（卡还在库里），所以卡的 pending 为 rejected 时当作没有卡，撤销拒绝后节拍自动回到那张卡。
+"这个节拍的卡已经写完"不存，由卡的章现算（is_card_done 只此一处）；"节拍有没有卡"看 card_id：
+卡被拒绝时 cardplan.reject_card 把节拍的 card_id 置空（id 记在卡的 released_beats 上），撤销拒绝时再挂回。
 AI 提的节拍以 state == "pending" 落库，采纳、拒绝走 /pending（storage/pending.py 按 PENDING_MODELS 分发到这里）。
 
 对外一律是字典；校验都在这里的入口函数里做一次。
@@ -93,14 +93,6 @@ def _renumber(s: Session, volume: str) -> None:
         row.position = position
 
 
-def _live_card_ids(s: Session, card_ids: set[str | None]) -> set[str]:
-    """这些卡里还算数的：存在、没被拒绝。"""
-    wanted = {c for c in card_ids if c}
-    if not wanted:
-        return set()
-    return set(s.scalars(select(Card.id).where(Card.id.in_(wanted), Card.pending != plan.PENDING_REJECTED)))
-
-
 # ---- 读 ----
 
 
@@ -109,14 +101,7 @@ def _dicts(s: Session, rows: list[Beat]) -> list[dict]:
     seed_by = {
         x.id: x for x in s.scalars(select(Seed).where(Seed.id.in_({r.close_seed_id for r in rows if r.close_seed_id})))
     }
-    card_by = {
-        c.id: c
-        for c in s.scalars(
-            select(Card).where(
-                Card.id.in_({r.card_id for r in rows if r.card_id}), Card.pending != plan.PENDING_REJECTED
-            )
-        )
-    }
+    card_by = {c.id: c for c in s.scalars(select(Card).where(Card.id.in_({r.card_id for r in rows if r.card_id})))}
     statuses: dict[str, list[str]] = {}
     for card_id, status in s.execute(select(Chapter.card_id, Chapter.status).where(Chapter.card_id.in_(list(card_by)))):
         statuses.setdefault(card_id, []).append(status)
@@ -204,12 +189,7 @@ def move_beat(root: Path, novel_id: str, beat_id: str, delta: int) -> None:
     with novels.session(root, novel_id) as s:
         row = _row(s, beat_id)
         rows = _in_volume(s, row.volume_id)
-        live = _live_card_ids(s, {r.card_id for r in rows})
-
-        def group(beat: Beat) -> str | None:
-            return beat.card_id if beat.card_id in live else None
-
-        members = [r for r in rows if group(r) == group(row)]
+        members = [r for r in rows if r.card_id == row.card_id]
         there = members.index(row) + delta
         if 0 <= there < len(members):
             other = members[there]
@@ -244,7 +224,7 @@ def compose_card(root: Path, novel_id: str, volume: str, beat_ids: list[str]) ->
             raise InvalidInput("有节拍不在这一卷里")
         if any(b.state for b in chosen):
             raise InvalidInput("待确认的节拍要先采纳")
-        if _live_card_ids(s, {b.card_id for b in chosen}):
+        if any(b.card_id for b in chosen):
             raise InvalidInput("有节拍已经合成过卡")
         first = everything.index(chosen[0])
         if everything[first : first + len(chosen)] != chosen:

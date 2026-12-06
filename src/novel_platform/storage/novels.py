@@ -124,10 +124,10 @@ def session(root: Path, novel_id: str) -> Iterator[Session]:
 
 
 @contextmanager
-def checkpoints(root: Path, novel_id: str):
-    """打开这本小说的断点库（checkpoints.db），给 LangGraph 的 SqliteSaver 用。"""
+def checkpoints(root: Path, novel_id: str, filename: str = "checkpoints.db"):
+    """打开这本小说的断点库，给 LangGraph 的 SqliteSaver 用：流程用默认的 checkpoints.db，聊天用 chat.db。"""
     # check_same_thread=False：LangGraph 可能在别的线程里跑节点；同一时刻只有一个线程在用它。
-    conn = sqlite3.connect(novel_dir(root, novel_id) / "checkpoints.db", check_same_thread=False)
+    conn = sqlite3.connect(novel_dir(root, novel_id) / filename, check_same_thread=False)
     try:
         yield conn
     finally:

@@ -8,10 +8,24 @@ from sqlalchemy import create_engine, inspect, select, text
 
 from novel_platform.errors import NotFound
 from novel_platform.service import Service
-from novel_platform.storage import beats, changes, db, docs, ids, lines, marks, novels, plan, state
+from novel_platform.storage import (
+    beats,
+    cardplan,
+    changes,
+    chat_sessions,
+    db,
+    docs,
+    ids,
+    lines,
+    marks,
+    novels,
+    plan,
+    state,
+)
 from novel_platform.storage.models import (
     AuthorMarks,
     Base,
+    Beat,
     Book,
     Card,
     Chapter,
@@ -605,6 +619,7 @@ def test_models_have_the_documented_columns():
         "planned_at",
         "rejected_lines",
         "planned_inputs",
+        "released_beats",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",
@@ -902,9 +917,7 @@ def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tm
             )
         )
         conn.execute(text("INSERT INTO line_entries VALUES (:r, :l, '伏笔')"), {"r": record["id"], "l": line["id"]})
-        conn.execute(
-            text(f"UPDATE schema_info SET version = {len(db._UPGRADES) - 1}")
-        )  # 15：这一步之后还有节拍表那一步
+        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_lines_seeds) + 1}"))  # 15
     db.ensure_schema(engine)
     db.ensure_schema(engine)  # 跑两遍一样
     with engine.connect() as conn:
@@ -930,7 +943,9 @@ def test_beats_table_is_added_to_old_databases_and_keeps_the_data(tmp_path, nid,
     engine = db.engine_for(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("DROP TABLE beats"))
-        conn.execute(text(f"UPDATE schema_info SET version = {len(db._UPGRADES)}"))  # 16：加节拍表前的版本
+        conn.execute(
+            text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_beats) + 1}")
+        )  # 加节拍表前的版本
     db.ensure_schema(engine)
     db.ensure_schema(engine)  # 跑两遍一样
     with engine.connect() as conn:
@@ -946,3 +961,62 @@ def test_beats_table_upgrade_is_skipped_when_the_table_already_exists(tmp_path, 
         db._add_beats(conn)
         db._add_beats(conn)
         assert conn.scalar(text("SELECT count(*) FROM sqlite_master WHERE name = 'beats'")) == 1
+
+
+def test_chat_sessions_table_is_added_to_old_databases_and_keeps_the_data(tmp_path, nid, vol):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE chat_sessions"))
+        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_chat_sessions) + 1}"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)  # 跑两遍一样
+    with engine.connect() as conn:
+        assert {c["name"] for c in inspect(conn).get_columns("chat_sessions")} == {
+            "id",
+            "title",
+            "deduce",
+            "started_on",
+            "created",
+            "last_used",
+        }
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+        assert conn.scalar(text("SELECT name FROM volumes")) is not None  # 旧数据还在
+    assert chat_sessions.create(tmp_path, nid, deduce=False, started_on="world")["title"] == ""
+
+
+def test_chat_sessions_upgrade_is_skipped_when_the_table_already_exists(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        db._add_chat_sessions(conn)
+        db._add_chat_sessions(conn)
+        assert conn.scalar(text("SELECT count(*) FROM sqlite_master WHERE name = 'chat_sessions'")) == 1
+
+
+def test_card_released_beats_column_is_added_to_old_databases(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE cards DROP COLUMN released_beats"))
+        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_card_released_beats) + 1}"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)  # 跑两遍一样
+    with engine.connect() as conn:
+        assert "released_beats" in {c["name"] for c in inspect(conn).get_columns("cards")}
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+
+
+def test_upgrade_releases_beats_still_pointing_at_an_already_rejected_card(tmp_path, nid, vol):
+    a = beats.add_beat(tmp_path, nid, vol, {"goal": "甲"})["id"]
+    b = beats.add_beat(tmp_path, nid, vol, {"goal": "乙"})["id"]
+    card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
+    cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:  # 还原成旧库的样子：卡已拒绝，节拍还指着它，卡上没有记录
+        conn.execute(text("UPDATE cards SET released_beats = '[]' WHERE id = :c"), {"c": card_id})
+        conn.execute(text("UPDATE beats SET card_id = :c"), {"c": card_id})
+        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_card_released_beats) + 1}"))
+    db.ensure_schema(engine)
+    with db.session(tmp_path, nid) as s:
+        assert [s.get(Beat, x).card_id for x in (a, b)] == [None, None]
+        assert s.get(Card, card_id).released_beats == [a, b]
+    cardplan.restore_rejected(tmp_path, nid, card_id, volume=vol)
+    assert [x["card"]["id"] for x in beats.list_beats(tmp_path, nid, vol)] == [card_id, card_id]

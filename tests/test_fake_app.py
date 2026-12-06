@@ -1,6 +1,7 @@
 """tests/fake_app.py（浏览器验收用的假模型服务）能建出来、预置的数据在、脚本回复按角色给。"""
 
 import json
+import time
 
 import fake_app
 from fastapi.testclient import TestClient
@@ -12,7 +13,7 @@ from novel_platform.llm.parsing import (
     parse_directions,
     parse_pitches,
 )
-from novel_platform.storage import beats, cardplan, docs, lines, novels, plan, seeds, stages
+from novel_platform.storage import beats, cardplan, chat_sessions, docs, lines, novels, plan, seeds, stages
 from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
 
 
@@ -158,3 +159,39 @@ def test_role_of_recognises_the_beat_prompts():
         "beats_check",
         "plan_outline_directions",
     ]
+
+
+# ---- 聊天对话列表的预置数据（第 7 轮 ④，给对话列表、推演、查过技巧小字的真实页面验收用）----
+
+
+def test_seed_has_a_plain_and_a_deduce_chat_session_and_the_deduce_one_comes_first(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    got = chat_sessions.list_sessions(tmp_path, made["novel_id"])
+    assert [(s["title"], s["deduce"]) for s in got] == [("示例推演", True), ("示例对话", False)]
+    assert got[0]["started_on"] == f"volume:{made['volume']}"
+
+
+def test_the_deduce_session_has_a_read_skill_note_without_the_skill_text(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    got = app.state.service.chat.history(made["novel_id"], made["deduce_session"])
+    notes = [m for m in got["messages"] if m["role"] == "event"]
+    assert notes == [{"role": "event", "event": "skill_read", "data": {"names": [made["skill"]]}}]
+    flat = json.dumps(got, ensure_ascii=False)
+    marker = next(line for line in made["skill_text"].splitlines() if len(line.strip()) >= 12).strip()
+    assert marker not in flat  # 技巧原文没有进历史
+
+
+def test_chatting_in_the_fake_app_works_and_names_the_new_session(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    nid = made["novel_id"]
+    new = client.post(f"/api/novels/{nid}/chat-sessions", json={"deduce": False, "started_on": "world"}).json()
+    sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json={"page_scope": "world", "text": "你好"})
+    blocks = sent.text.split(chr(10) * 2)
+    tokens = [json.loads(b.split("data: ", 1)[1]) for b in blocks if b.startswith("event: token")]
+    assert sent.status_code == 200 and "假模型" in "".join(t["text"] for t in tokens)  # 回复来自脚本化的假模型
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not chat_sessions.get(tmp_path, nid, new["id"])["title"]:
+        time.sleep(0.02)
+    assert chat_sessions.get(tmp_path, nid, new["id"])["title"].startswith("第")

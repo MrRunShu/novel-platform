@@ -1,7 +1,7 @@
 """聊天里的建议卡：接口数据从库现算、拒绝与撤销的路由、补充说明（notes）的通路、被拒绝的卡不进 AI 的上下文。"""
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, plan_reply
+from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, plan_reply
 from fastapi.testclient import TestClient
 from test_chat import make as make_chat
 from test_chat import new_card, say
@@ -134,12 +134,13 @@ def test_chat_input_puts_notes_in_as_material_after_the_declaration():
 def test_notes_travel_from_the_http_body_to_the_model_and_are_not_stored(tmp_path):
     svc, nid, fake = make_chat(tmp_path, [ai_message("好")])
     client = TestClient(create_app(svc))
-    body = {"text": "再来一版", "notes": [{"label": "拒绝这张建议卡", "text": "章数太多"}]}
-    with client.stream("POST", f"/api/novels/{nid}/chat/world", json=body) as response:
+    sid = chat_session(svc, nid, "world")
+    body = {"page_scope": "world", "text": "再来一版", "notes": [{"label": "拒绝这张建议卡", "text": "章数太多"}]}
+    with client.stream("POST", f"/api/novels/{nid}/chat/{sid}", json=body) as response:
         assert response.status_code == 200
         list(response.iter_lines())
     assert "章数太多" in fake.seen[0][-1].content
-    history = svc.chat.history(nid, "world")["messages"]
+    history = svc.chat.history(nid, sid)["messages"]
     assert history[0] == {"role": "user", "text": "再来一版", "quote": None, "modifier": None}  # 说明条不进历史
 
 
@@ -156,7 +157,9 @@ def test_notes_travel_from_the_http_body_to_the_model_and_are_not_stored(tmp_pat
 def test_notes_are_validated_at_the_http_edge(tmp_path, notes):
     svc, nid, _ = make_chat(tmp_path, [ai_message("好")])
     client = TestClient(create_app(svc))
-    assert client.post(f"/api/novels/{nid}/chat/world", json={"text": "嗨", "notes": notes}).status_code == 422
+    sid = chat_session(svc, nid, "world")
+    body = {"page_scope": "world", "text": "嗨", "notes": notes}
+    assert client.post(f"/api/novels/{nid}/chat/{sid}", json=body).status_code == 422
 
 
 # ---- 被拒绝的卡不进 AI 的上下文 ----

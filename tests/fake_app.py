@@ -7,24 +7,27 @@
 
 import argparse
 import json
+import os
 import re
 import tempfile
 from pathlib import Path
 
-from conftest import FakeChat
+from conftest import FakeChat, FakeToolChat, ai_message, write_skill
 
 from novel_platform.app import create_app
 from novel_platform.config import Settings
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.llm.pitch import PITCH_LINE, POSITIONING_LINE
+from novel_platform.chat.agent import DEDUCE_SKILL_CELLS
 from novel_platform.service import Service
-from novel_platform.storage import beats, docs, ids, lines, novels, plan, seeds
+from novel_platform.skills import library
+from novel_platform.storage import beats, chat_sessions, docs, ids, lines, novels, plan, seeds
 from novel_platform.storage.models import Beat
 
 ROLES = ("skill_pick", "worldbuild_followup", "worldbuild_draft", "pitch", "book_name", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
-ROLES += ("beats", "beats_check", "plan_outline_directions")
+ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -179,6 +182,10 @@ def reply_for(role: str, user: str) -> str:
                 },
             ]
         return _json(out)
+    if role == "chat_title":  # 聊天第一句话之后起名
+        return f"第{n}次聊的话题"
+    if role == "chat_system":  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
+        return f"（假模型）第{n}次收到，我听着。"
     return f"假模型不认识这个角色：{role}"
 
 
@@ -192,6 +199,9 @@ def role_of(system: str) -> str:
 
 class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
+
+    def bind_tools(self, tools, **kwargs):
+        return self  # 聊天 agent 要给模型绑工具；假模型不调用工具
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs) -> str:
         system, user = messages[0].content, messages[-1].content
@@ -362,14 +372,46 @@ def seed(svc: Service) -> dict:
     plan.add_card(
         svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"]
     )  # 没有内容的卡：页面上提方向的按钮旁边有"会参考…"
-    return {**made, "empty_card": empty}
+    return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
 
 
-def make_service(root: Path) -> Service:
+def make_service(root: Path, model=None) -> Service:
     guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    model = ScriptedChat(responses=[""])
+    model = model or ScriptedChat(responses=[""])
     return Service(root, lambda: model, guide, plan_guide)
+
+
+PLAIN_SESSION, DEDUCE_SESSION = "示例对话", "示例推演"
+
+
+def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
+    """聊天对话列表要看的数据：一个普通对话、一个推演对话（名字「示例推演」，排在最前，里面有一次查技巧）。
+    聊天消息要经真正的聊天流程才会落进检查点，所以用另一个带脚本工具模型的 Service 在同一个数据文件夹里跑一遍；
+    查的是推演对话才读得到的技巧（09 格），页面上应只看到「查过：…」，看不到它的原文。"""
+    found = [s for s in library.readable(DEDUCE_SKILL_CELLS) if s.cell.startswith("09_")]
+    if not found:  # 没有真技巧库（空库）：在数据文件夹里放一条演示技巧，页面上仍能看到「查过：」小字
+        demo = svc.root / "skills_demo"
+        write_skill(demo, "三十六种戏剧模型", cell="09_推演与节拍表", 正文="悲剧里要发糖：先让读者尝到甜，再拿走它。")
+        os.environ["SKILLS_DIR"] = str(demo)
+        found = library.readable(DEDUCE_SKILL_CELLS)
+    skill = found[0]
+    script = [
+        ai_message("好的，我们先从卷纲聊起。"),
+        ai_message("", ("read_skill", {"name": skill.name})),
+        ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),
+    ]
+    scripted = make_service(svc.root, FakeToolChat(script=script))
+    made = {}
+    for title, deduce, scope, text in (
+        (PLAIN_SESSION, False, "world", "先聊聊世界观"),
+        (DEDUCE_SESSION, True, f"volume:{volume}", "想推演女骑士这条线的悲剧"),
+    ):
+        session = scripted.chat.create_session(nid, deduce=deduce, started_on=scope)
+        chat_sessions.set_title(svc.root, nid, session["id"], title)
+        list(scripted.chat.send(nid, session["id"], scope, text))
+        made["deduce_session" if deduce else "plain_session"] = session["id"]
+    return {**made, "skill": skill.name, "skill_text": skill.body}
 
 
 def build(root: Path):

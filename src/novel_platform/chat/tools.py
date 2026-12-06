@@ -23,6 +23,7 @@ from novel_platform.flow import discussion
 from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
+from novel_platform.skills import library
 from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, plan, refs, resources
 from novel_platform.storage.files import file_lock
 
@@ -60,6 +61,7 @@ class ChatToolContext:
     propose_beats: Callable[[str], dict] | None = (
         None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
     )
+    skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
 
 
 def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
@@ -415,6 +417,22 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             [_event("proposed", points=done["points"])],
         )
 
+    @tool(response_format=_RESPONSE)
+    def list_skills():
+        """列出能查的写作技巧的目录（名字和一句话说明）。作者问写网文的方法、习惯、资料怎么查时，先看目录，再用 read_skill 读要用的那条。"""
+        found = library.readable(ctx.skill_cells)
+        if not found:
+            return "技巧库里没有可查的条目", []
+        return "\n".join(library.catalog_line(s) for s in found), []
+
+    @tool(response_format=_RESPONSE)
+    def read_skill(name: str):
+        """读一条写作技巧的全文。name 是 list_skills 目录里的名字，原样写。读完用自己的话回答作者，不要原文照搬。"""
+        found = next((s for s in library.readable(ctx.skill_cells) if s.name == name), None)
+        if found is None:
+            return f"没有这条技巧：{name}；先用 list_skills 看目录", []
+        return library.render([found]), [_event("skill_read", names=[found.name])]
+
     answered = []  # 这一轮已经替作者答过：流程已往下走，再答一次会答到下一张卡上
 
     @tool(response_format=_RESPONSE)
@@ -464,4 +482,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         tools.append(propose_directions)
     if ctx.propose_beats is not None:
         tools.append(propose_beats)
+    if ctx.skill_cells:
+        tools += [list_skills, read_skill]
     return [*tools, answer_pending_question] if ctx.question is not None else tools

@@ -5,7 +5,7 @@ import json
 import threading
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 from test_service_flow import DONE
@@ -355,7 +355,7 @@ def test_the_button_route_and_the_chat_tool_call_the_same_service_method(tmp_pat
         calls.append(("volume", novel_id, volume)) or {"directions": []}
     )
     assert TestClient(create_app(svc)).post(f"/api/novels/{nid}/volumes/{vol}/outline/directions").status_code == 200
-    events = list(svc.chat.send(nid, f"volume:{vol}", "帮我想想这一卷"))
+    events = list(chat_send(svc, nid, f"volume:{vol}", "帮我想想这一卷"))
     assert calls == [("volume", nid, vol)] * 2
     assert [e for e in events if e["event"] == "directions"] == [{"event": "directions", "data": {}}]
     [text] = [m.content for m in chat_model.seen[-1] if m.type == "tool"]
@@ -371,7 +371,7 @@ def test_the_card_tool_and_route_share_the_card_method(tmp_path):
     assert (
         TestClient(create_app(svc)).post(f"/api/novels/{nid}/volumes/{vol}/cards/{cid}/directions").status_code == 200
     )
-    list(svc.chat.send(nid, f"card:{cid}", "提几个方向"))
+    list(chat_send(svc, nid, f"card:{cid}", "提几个方向"))
     assert calls == [(vol, cid)] * 2
 
 
@@ -391,7 +391,7 @@ def test_the_tool_tells_the_model_why_it_failed(tmp_path):
     chat_model = FakeToolChat(script=[ai_message("", ("propose_directions", {})), ai_message("不行。")])
     svc, nid, vol, _ = book(tmp_path, model=chat_model)
     with svc._planning_volume(nid, vol):
-        events = list(svc.chat.send(nid, f"volume:{vol}", "提方向"))
+        events = list(chat_send(svc, nid, f"volume:{vol}", "提方向"))
     assert not [e for e in events if e["event"] == "directions"]
     [text] = [m.content for m in chat_model.seen[-1] if m.type == "tool"]
     assert "没提成" in text and "正在规划" in text

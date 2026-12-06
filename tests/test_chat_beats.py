@@ -2,7 +2,7 @@
 
 import json
 
-from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message
+from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_send
 
 from novel_platform.chat.tools import build_tools
 from novel_platform.service import Service
@@ -40,7 +40,7 @@ def test_calling_the_tool_saves_pending_beats_and_emits_proposed(tmp_path):
         ai_message("提了两个，去节拍表看。"),
     ]
     svc, nid, vol, model = book(tmp_path, script)
-    events = list(svc.chat.send(nid, f"volume:{vol}", "帮我提几个这一卷的关键场景"))
+    events = list(chat_send(svc, nid, f"volume:{vol}", "帮我提几个这一卷的关键场景"))
     saved = beats.list_beats(tmp_path, nid, vol)
     assert [(b["goal"], b["state"]) for b in saved] == [("拜入山门", "pending"), ("后山夺草", "pending")]
     assert [e for e in events if e["event"] == "proposed"] == [{"event": "proposed", "data": {"beats": 2}}]
@@ -54,7 +54,7 @@ def test_a_failed_proposal_is_told_to_the_model_and_saves_nothing(tmp_path):
     script = [ai_message("", ("propose_beats", {})), ai_message("不行。")]
     svc, nid, vol, model = book(tmp_path, script)
     with svc._planning_volume(nid, vol):
-        events = list(svc.chat.send(nid, f"volume:{vol}", "提节拍"))
+        events = list(chat_send(svc, nid, f"volume:{vol}", "提节拍"))
     assert not [e for e in events if e["event"] == "proposed"]
     [text] = [m.content for m in model.seen[-1] if m.type == "tool"]
     assert "没提成" in text and "正在规划" in text

@@ -1,4 +1,6 @@
 import json
+import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ from sqlalchemy import select, update
 
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
-from novel_platform.storage import db, docs
+from novel_platform.storage import chat_sessions, db, docs
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
@@ -89,6 +91,45 @@ class UsageChat(BaseChatModel):
         half = len(text) // 2
         yield ChatGenerationChunk(message=AIMessageChunk(content=text[:half]))
         yield ChatGenerationChunk(message=AIMessageChunk(content=text[half:], usage_metadata=self._usage()))
+
+
+_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围, 推演): 对话 id}
+
+
+def chat_session(svc, nid: str, scope: str = "world", *, deduce: bool = False) -> str:
+    """测试用：给 (书, 页面范围) 建一个对话并取好名字，返回它的 id；同一个范围再调用拿到同一个。
+    取了名字就不会触发自动起名（起名会多调一次模型，吃掉假模型的脚本、污染 fake.seen）。"""
+    known = _SESSIONS.setdefault(svc, {})
+    key = (nid, scope, deduce)
+    if key not in known:
+        made = svc.chat.create_session(nid, deduce=deduce, started_on=scope)
+        chat_sessions.set_title(svc.root, nid, made["id"], "测试")
+        known[key] = made["id"]
+    return known[key]
+
+
+def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
+    """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。"""
+    return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
+
+
+def chat_answer(svc, nid: str, scope: str, answer):
+    return svc.chat.answer(nid, chat_session(svc, nid, scope), scope, answer)
+
+
+def chat_history(svc, nid: str, scope: str = "world") -> dict:
+    return svc.chat.history(nid, chat_session(svc, nid, scope))
+
+
+def wait_for_title(root, nid: str, session_id: str, timeout: float = 5.0) -> str:
+    """自动起名在后台线程里做：等名字出现（或超时返回当前的名字）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        title = chat_sessions.get(root, nid, session_id)["title"]
+        if title:
+            return title
+        time.sleep(0.02)
+    return chat_sessions.get(root, nid, session_id)["title"]
 
 
 def ai_message(text: str = "", *calls: tuple) -> AIMessage:

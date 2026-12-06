@@ -423,6 +423,18 @@ def parse_skill_names(reply: str) -> list[str]:
     return _validate(SkillNames, extract_json(reply), "选中的技巧").names
 
 
+TITLE_MAX = 16
+
+
+def parse_title(reply: str) -> str:
+    """对话起名：一行短话。去掉首尾空白和引号、书名号、句末标点；空的抛 AgentOutputError，过长的截到 TITLE_MAX 字。"""
+    lines = [x.strip() for x in reply.strip().splitlines() if x.strip()]
+    title = lines[0].strip("\"'“”‘’「」『』《》 。.！!？?，,；;：:") if lines else ""
+    if not title:
+        raise AgentOutputError("起名回复是空的")
+    return title[:TITLE_MAX]
+
+
 def parse_outline(reply: str) -> dict:
     """{"body"}。卷纲是整段 Markdown，不带标签，原样返回；空的抛 AgentOutputError。"""
     body = reply.strip()

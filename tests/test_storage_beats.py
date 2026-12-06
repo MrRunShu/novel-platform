@@ -6,7 +6,7 @@ from sqlalchemy import delete, select
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import beats, cardplan, db, ids, lines, novels, plan, seeds
-from novel_platform.storage.models import Beat, Seed, Volume
+from novel_platform.storage.models import Beat, Card, Seed, Volume
 
 
 @pytest.fixture
@@ -225,11 +225,19 @@ def test_compose_fails_cleanly_when_a_beat_is_deleted_midway(tmp_path, nid, vol,
     assert [c for c in plan.read_cards(tmp_path, nid, volume=vol) if c["pending"] == plan.PENDING_NEW] == []
 
 
+def _released(tmp_path, nid, card_id):
+    with db.session(tmp_path, nid) as s:
+        return list(s.get(Card, card_id).released_beats)
+
+
 def test_rejected_card_releases_its_beats(tmp_path, nid, vol):
     a, b, c, *_ = _five(tmp_path, nid, vol)
     card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
     cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
     assert [x["card"] for x in beats.list_beats(tmp_path, nid, vol)[:2]] == [None, None]
+    with db.session(tmp_path, nid) as s:
+        assert [s.get(Beat, x).card_id for x in (a, b)] == [None, None]  # 真的放回了，不是靠卡的状态猜
+    assert _released(tmp_path, nid, card_id) == [a, b]
     assert beats.compose_card(tmp_path, nid, vol, [b, c])  # 释放了的节拍可以重新合成
 
 
@@ -239,6 +247,31 @@ def test_restoring_a_rejected_card_takes_its_beats_back(tmp_path, nid, vol):
     cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
     cardplan.restore_rejected(tmp_path, nid, card_id, volume=vol)
     assert [x["card"]["id"] for x in beats.list_beats(tmp_path, nid, vol)[:2]] == [card_id, card_id]
+    assert _released(tmp_path, nid, card_id) == []
+
+
+def test_restoring_a_rejected_card_skips_beats_deleted_meanwhile(tmp_path, nid, vol):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
+    cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
+    beats.delete_beat(tmp_path, nid, b)
+    cardplan.restore_rejected(tmp_path, nid, card_id, volume=vol)  # 不会因为节拍被删而撤销不了
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, card_id).pending == plan.PENDING_NEW
+        assert s.get(Beat, a).card_id == card_id
+    assert _released(tmp_path, nid, card_id) == []
+
+
+def test_restore_is_refused_when_a_released_beat_was_taken_by_another_card(tmp_path, nid, vol):
+    a, b, c, *_ = _five(tmp_path, nid, vol)
+    first = beats.compose_card(tmp_path, nid, vol, [a, b])
+    cardplan.reject_card(tmp_path, nid, first, volume=vol)
+    second = beats.compose_card(tmp_path, nid, vol, [b, c])
+    with pytest.raises(InvalidInput, match="目标2.*已经合进卡"):
+        cardplan.restore_rejected(tmp_path, nid, first, volume=vol)
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, first).pending == plan.PENDING_REJECTED  # 没有恢复
+        assert [s.get(Beat, x).card_id for x in (a, b, c)] == [None, second, second]
 
 
 # ---- 删除的级联和置空 ----

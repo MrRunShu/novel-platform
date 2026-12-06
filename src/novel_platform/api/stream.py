@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 from novel_platform.writing.write_chapter import MODES, write_chapter
 
 router_stream = APIRouter(prefix="/api/novels/{novel_id}/volumes/{volume}/cards/{card_id}/chapters")
-router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{scope}")
+router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{session_id}")
 
 
 class WriteIn(BaseModel):
@@ -79,6 +79,9 @@ class NoteIn(BaseModel):
 
 
 class ChatIn(BaseModel):
+    page_scope: str = Field(
+        max_length=_REF_MAX
+    )  # 这一次发话时作者在哪个页面：world / volume:<卷id> / card:<卡id>；形状在 ChatManager 校验
     text: str = Field(min_length=1, max_length=4000)
     quote: QuoteIn | None = None
     modifier: ModifierIn | None = None
@@ -93,6 +96,7 @@ class ChatIn(BaseModel):
 
 
 class AnswerIn(BaseModel):
+    page_scope: str = Field(max_length=_REF_MAX)  # 回答时作者所在的页面：恢复要重建 agent，工具随页面定
     answer: dict | str  # 问题卡的回答是对象，确认卡的是 "primary" / "secondary"；具体校验在 ChatManager.answer
 
     @field_validator("answer")
@@ -103,16 +107,18 @@ class AnswerIn(BaseModel):
         return answer
 
 
-def _start_chat(novel_id: str, scope: str, body: ChatIn, request: Request) -> Iterator[dict]:
+def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) -> Iterator[dict]:
     """同写章：占位和校验在依赖里完成，失败走普通的 400/404。"""
     quote = body.quote.model_dump() if body.quote else None
     modifier = body.modifier.model_dump() if body.modifier else None
     notes = [(n.label, n.text) for n in body.notes]
-    return request.app.state.service.chat.send(novel_id, scope, body.text, quote=quote, modifier=modifier, notes=notes)
+    return request.app.state.service.chat.send(
+        novel_id, session_id, body.page_scope, body.text, quote=quote, modifier=modifier, notes=notes
+    )
 
 
-def _start_answer(novel_id: str, scope: str, body: AnswerIn, request: Request) -> Iterator[dict]:
-    return request.app.state.service.chat.answer(novel_id, scope, body.answer)
+def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
+    return request.app.state.service.chat.answer(novel_id, session_id, body.page_scope, body.answer)
 
 
 @router_chat.post("", response_class=EventSourceResponse)
@@ -126,5 +132,5 @@ def answer(events: Annotated[Iterator[dict], Depends(_start_answer)]):
 
 
 @router_chat.get("")
-def history(novel_id: str, scope: str, request: Request):
-    return request.app.state.service.chat.history(novel_id, scope)
+def history(novel_id: str, session_id: str, request: Request):
+    return request.app.state.service.chat.history(novel_id, session_id)

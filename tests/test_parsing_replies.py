@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.flow.world_replies import FLOW_REPLY
-from novel_platform.llm.parsing import parse_card_plan, parse_docs, parse_followup
+from novel_platform.llm.parsing import TITLE_MAX, parse_card_plan, parse_docs, parse_followup, parse_title
 
 # ---- 构造函数 ----
 
@@ -743,3 +743,26 @@ def test_card_plan_reused_chapter_has_no_seeds_and_its_seed_fields_are_not_check
     data["章表"][0] = {"章号": 1, "单元": 1, "沿用第几章": 1, "本章收伏笔": [{"编号": "S99"}]}
     got = parse_card_plan(json.dumps(data, ensure_ascii=False), SEED_ROSTER, {1, 2})
     assert got["chapters"][0] == {"reuse": 1, "unit": 1}
+
+
+# ---- parse_title ----
+
+
+@pytest.mark.parametrize(
+    ("reply", "title"),
+    [
+        ("第三卷的结局", "第三卷的结局"),
+        ("  「主角的出身」。 \n", "主角的出身"),
+        ('"金手指怎么设计"', "金手指怎么设计"),
+        ("第一行\n第二行解释", "第一行"),
+        ("字" * (TITLE_MAX + 5), "字" * TITLE_MAX),
+    ],
+)
+def test_parse_title_keeps_one_short_line_without_quotes_or_end_punctuation(reply, title):
+    assert parse_title(reply) == title
+
+
+@pytest.mark.parametrize("reply", ["", "  \n ", "「」。"])
+def test_parse_title_rejects_empty_replies(reply):
+    with pytest.raises(AgentOutputError):
+        parse_title(reply)

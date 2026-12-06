@@ -2,7 +2,7 @@
 以及待确认明细（proposals.pending_items）和章页的 /proposals 与清理、条数共用同一个选取口径。"""
 
 import pytest
-from conftest import FakeToolChat, ai_message
+from conftest import FakeToolChat, ai_message, chat_send
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_plan_card import book
@@ -172,7 +172,7 @@ def test_a_fake_model_can_drive_the_tool_through_a_real_chat(tmp_path):
     call = ("propose_lines", {"summary": "引入红祭司", "new_lines": [{"name": "红祭司", "role": "查清仪式"}]})
     model = FakeToolChat(script=[ai_message("", call), ai_message("提了一条线。")])
     svc, nid, _, card, _ = book(tmp_path, model=model)
-    events = list(svc.chat.send(nid, f"card:{card}", "这一章要引入红祭司这条线"))
+    events = list(chat_send(svc, nid, f"card:{card}", "这一章要引入红祭司这条线"))
     assert "proposed" in [e["event"] for e in events]
     assert line_row(tmp_path, nid, "红祭司")["state"] == "pending"
     assert [a["kind"] for a in attached(tmp_path, nid, card)] == ["伏笔"]

@@ -18,6 +18,7 @@ from novel_platform.storage.models import (
     Base,
     Beat,
     Book,
+    ChatSession,
     Doc,
     Faction,
     Line,
@@ -249,6 +250,26 @@ def _add_beats(conn: Connection) -> None:
     Base.metadata.create_all(conn, tables=[Beat.__table__])
 
 
+def _add_chat_sessions(conn: Connection) -> None:
+    """17 -> 18：聊天对话的元数据表。先建表：容忍"表是按当前模型建的"。"""
+    Base.metadata.create_all(conn, tables=[ChatSession.__table__])
+
+
+def _add_card_released_beats(conn: Connection) -> None:
+    """18 -> 19：卡上记拒绝时放回"没合成"的节拍。先看列在不在，容忍"表是按当前模型建的"。
+    升级前已被拒绝的卡，仍指着它的节拍补做一次释放：节拍 id 记进卡的 released_beats，节拍的 card_id 置空。"""
+    if "released_beats" not in {c["name"] for c in inspect(conn).get_columns("cards")}:
+        conn.exec_driver_sql(f'ALTER TABLE cards ADD COLUMN "released_beats" {_JSON_LIST}')
+    rejected = [r[0] for r in conn.exec_driver_sql("SELECT id FROM cards WHERE pending = 'rejected'")]
+    for card_id in rejected:
+        beat_ids = [
+            r[0] for r in conn.exec_driver_sql("SELECT id FROM beats WHERE card_id = ? ORDER BY position", (card_id,))
+        ]
+        if beat_ids:
+            conn.exec_driver_sql("UPDATE cards SET released_beats = ? WHERE id = ?", (json.dumps(beat_ids), card_id))
+            conn.exec_driver_sql("UPDATE beats SET card_id = NULL WHERE card_id = ?", (card_id,))
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -267,6 +288,8 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_opening_fields,
     _add_lines_seeds,
     _add_beats,
+    _add_chat_sessions,
+    _add_card_released_beats,
 ]
 
 _engines: dict[str, Engine] = {}

@@ -114,6 +114,8 @@ class Card(Base):
     chapters: Mapped[list["Chapter"]] = relationship(
         back_populates="card", order_by="Chapter.position", cascade="all, delete-orphan", passive_deletes=True
     )
+    # 拒绝这张建议卡时放回"没合成"的节拍 id，撤销拒绝时按它挂回；平时是空
+    released_beats: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
 
 class Chapter(Base):
@@ -335,7 +337,7 @@ class Seed(Base):
 
 class Beat(Base):
     """节拍：一卷里的一个场景，按 position 排。"在写完的卡里"不存，靠卡的章现算（beats.is_card_done 一处）。
-    card_id 是合成它们的建议卡；卡被拒绝只是软删除（卡还在库里），所以"有没有卡"要看卡的 pending（beats 里一处）。
+    card_id 是合成它们的建议卡；卡被拒绝时 card_id 置空（记在卡的 released_beats 上），撤销拒绝再挂回。
     state 为 "pending" 是模型提的、等作者采纳的节拍。kind 只对挂了线的有意义。"""
 
     __tablename__ = "beats"
@@ -408,3 +410,17 @@ class ResourceChange(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
+
+
+class ChatSession(Base):
+    """聊天的一个对话（只存元数据，消息在 chat.db 的检查点里）。title 空串表示还没起名，前端显示「新对话」／「新推演」。
+    started_on 是创建时所在的页面范围（world、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
+
+    __tablename__ = "chat_sessions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    deduce: Mapped[bool] = mapped_column(Boolean, default=False)
+    started_on: Mapped[str] = mapped_column(Text, default="world")
+    created: Mapped[str] = mapped_column(Text, default="")
+    last_used: Mapped[str] = mapped_column(Text, default="")

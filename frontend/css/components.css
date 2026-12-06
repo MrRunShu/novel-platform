@@ -696,6 +696,50 @@ svg { display: block; flex: 0 0 auto; }
 .frame__chat--wide .composer-wrap { width: 100%; max-width: min(880px, 94%); margin: 0 auto; }
 .chat__empty { margin: 0; padding: 0 4px; font-size: 14px; line-height: 1.8; color: var(--muted); }
 
+/* ---- 聊天顶上的对话列表（画布 Volume 右边聊天顶栏的 .ses-*） ---- */
+.chat { position: relative; }
+.chat__head { padding: 6px 18px 0 14px; display: flex; align-items: center; }
+.ses { min-width: 0; }
+.ses__btn { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--hit); padding: 0 10px 0 6px; border: 0; border-radius: 14px; background: transparent; font-family: inherit; color: var(--ink); cursor: pointer; transition: background var(--ease); }
+.ses__btn:hover { background: var(--bg); }
+.ses__btn svg { flex: none; color: var(--pen); }
+.ses__name { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.ses__tag { flex: none; font-size: 12px; padding: 0 8px; border-radius: var(--r-pill); line-height: 20px; background: #E4E8E5; color: #26302B; font-weight: 700; }
+.ses__tag--small { font-size: 11px; padding: 0 6px; line-height: 18px; }
+.ses__menu { position: absolute; left: 14px; top: 52px; z-index: 30; width: 340px; max-width: calc(100% - 28px); box-sizing: border-box; padding: 10px; border-radius: 20px; background: var(--surface); box-shadow: var(--shadow-menu); display: flex; flex-direction: column; gap: 4px; }
+.ses__new { display: flex; gap: 8px; padding: 2px 2px 8px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.ses__new button { flex: 1; min-height: var(--hit); border: 0; border-radius: var(--r-pill); font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.ses__new-chat { background: var(--deep); color: var(--on-deep); }
+.ses__new-deduce { background: #E4E8E5; color: #26302B; }
+.ses__hint { margin: 0; font-size: 12px; color: var(--pen); padding: 2px 8px; }
+.ses__search { box-sizing: border-box; min-height: 36px; margin: 2px 4px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill); font-family: inherit; font-size: 14px; }
+.ses__error { margin: 2px 8px; font-size: 12px; }
+.ses__list { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow-y: auto; }
+.ses__row { display: flex; flex-wrap: wrap; align-items: center; border-radius: 14px; }
+.ses__row:hover { background: var(--tray-2); }
+.ses__row--on, .ses__row--on:hover { background: var(--soft); }
+.ses__pick { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: var(--hit); padding: 6px 8px; border: 0; background: transparent; font-family: inherit; text-align: left; color: var(--ink); cursor: pointer; }
+.ses__line { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.ses__title { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ses__when { font-size: 12px; color: var(--pen); }
+.ses__ops { display: flex; gap: 2px; opacity: 0; transition: opacity 0.15s; }
+.ses__row:hover .ses__ops, .ses__row:focus-within .ses__ops { opacity: 1; }
+@media (hover: none) { .ses__ops { opacity: 1; } }
+.ses__pen { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 10px; background: transparent; color: var(--pen); cursor: pointer; }
+.ses__del { height: 36px; padding: 0 8px; border: 0; border-radius: 10px; background: transparent; color: var(--delete-ink); font-family: inherit; font-size: 12px; cursor: pointer; }
+.ses__pen:hover, .ses__del:hover { background: var(--hover-tint); }
+.ses__edit { flex: 1; display: flex; align-items: center; gap: 6px; padding: 4px; }
+.ses__input { flex: 1; min-width: 0; min-height: 36px; box-sizing: border-box; padding: 0 10px; border: 2px solid var(--deep); border-radius: 10px; font-family: inherit; font-size: 14px; }
+.ses__ok, .ses__no, .ses__sure { min-height: 36px; padding: 0 10px; border: 0; border-radius: var(--r-pill); font-family: inherit; font-size: 12px; cursor: pointer; }
+.ses__ok { background: var(--deep); color: var(--on-deep); }
+.ses__no { background: transparent; color: var(--muted); }
+.ses__confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-basis: 100%; box-sizing: border-box; padding: 4px 8px 8px; font-size: 12px; color: #4A524C; }
+.ses__confirm .ses__no { background: var(--track); color: #4A524C; }
+.ses__sure { background: var(--delete-ink); color: var(--on-deep); }
+/* AI 查过技巧：一行小字，不是一次改动 */
+.row--quiet { background: transparent; border-radius: 0; }
+.row--quiet .row__text { padding: 0 6px; font-size: 12px; font-weight: 400; color: var(--pen); }
+
 .bubble { box-sizing: border-box; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble--me { align-self: flex-end; max-width: 78%; background: var(--soft); color: var(--ink); border-radius: 18px 18px 4px 18px; padding: 10px 14px; }
 .bubble--ai { align-self: flex-start; max-width: 92%; background: var(--tray-2); color: var(--ink); border-radius: 18px 18px 18px 4px; padding: 10px 14px; }

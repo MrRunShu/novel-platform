@@ -1,13 +1,14 @@
 import { ref, reactive, computed } from "vue";
 import { ApiError, api, errorText } from "./api.js";
-import { LABELS, LINES } from "./labels.js";
+import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
 import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
 import { refreshSuggestions } from "./stores/chat.js";
 import { streamPost } from "./stream.js";
 
-// 一个对话（一个 scope）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
-// where() 返回当前 {novelId, scope}（它们会随页面变）；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
+// 一个对话（一个 session）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
+// where() 返回当前 {novelId, scope, sessionId}：sessionId 是对话本身（属于书，换页面不变），scope 是作者此刻在哪个页面（随页面变，每次发话都带给后端，决定 AI 有哪些工具）；
+// 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）。
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
@@ -59,6 +60,8 @@ const WORKING = {
   create_node: "正在新建…",
   plan_card_chapters: "正在规划章节…",
   read_abilities: "正在读取…",
+  read_skill: "正在查技巧…",
+  list_skills: "正在查技巧…",
   propose_abilities: "正在整理建议…",
   propose_lines: "正在整理线…",
   propose_directions: "正在想方向…",
@@ -79,8 +82,8 @@ export function useChatSession(where, handlers) {
   let seq = 0;
 
   const base = () => {
-    const { novelId, scope } = where();
-    return `/novels/${encodeURIComponent(novelId)}/chat/${encodeURIComponent(scope)}`;
+    const { novelId, sessionId } = where();
+    return `/novels/${encodeURIComponent(novelId)}/chat/${encodeURIComponent(sessionId)}`;
   };
   const add = (message) => {
     const made = reactive({ id: ++seq, ...message });
@@ -96,11 +99,14 @@ export function useChatSession(where, handlers) {
     changed: (d) => changeRow("已改", hideRefs(d.summary), d.change_id),
     node_created: (d) => changeRow("已新建", createdWhat(d), d.change_id),
   };
+  // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
+  const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
   const cardOf = (payload) => ({ kind: "card", payload, reply: null });
 
   function fromHistory(m) {
     if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier };
     if (m.role === "assistant") return { kind: "ai", text: m.text };
+    if (m.event === "skill_read") return skillNote(m.data);
     return rowOf[m.event](m.data);
   }
 
@@ -114,6 +120,7 @@ export function useChatSession(where, handlers) {
     abort = null;
     busy.value = false;
     messages.value = [];
+    if (!where().sessionId) return;
     try {
       const history = await api("GET", base());
       if (mine !== epoch) return;
@@ -168,7 +175,10 @@ export function useChatSession(where, handlers) {
         return;
       }
       seal();
-      if (event in rowOf) {
+      if (event === "skill_read") {
+        add(skillNote(data));
+        text = waiting(THINKING);
+      } else if (event in rowOf) {
         add(rowOf[event](data));
         handlers.changed();
         text = waiting(THINKING); // 工具做完了，模型接着说；没有下文时 done / 下一个事件会收掉
@@ -220,6 +230,7 @@ export function useChatSession(where, handlers) {
       retryable: true, // 重发答案可能让同一张卡答两次，所以只有"说话"能重试
       path: base(),
       body: {
+        page_scope: where().scope,
         text,
         quote: quote ? { ref: quote.ref, text: quote.text } : undefined,
         modifier: modifier ? { ref: modifier.ref } : undefined,
@@ -234,7 +245,7 @@ export function useChatSession(where, handlers) {
 
   function answer(card, value) {
     card.reply = value; // 先折起来；开流前被拒绝再展开
-    return run({ path: base() + "/answer", body: { answer: value }, onRejected: () => (card.reply = null) });
+    return run({ path: base() + "/answer", body: { page_scope: where().scope, answer: value }, onRejected: () => (card.reply = null) });
   }
 
   function retry(row) {

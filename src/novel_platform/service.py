@@ -32,6 +32,7 @@ from novel_platform.planning.plan_card import plan_existing_card
 from novel_platform.storage import (
     cardplan,
     changes,
+    chat_sessions,
     docs,
     novels,
     outline_plan,
@@ -339,17 +340,22 @@ class Service:
             novels.delete(self.root, novel_id)
         undo.forget(novel_id)  # 作者标记在 book.db 里，随目录一起删了
         plan_undo.forget(novel_id)
-        self.chat.forget(novel_id)
 
     def delete_card(self, novel_id: str, card_id: str, *, volume: str) -> None:
         """删故事卡（连它下面的章）。库里的记录、作者标记、已看记录由存储层在一个事务里清；
-        这里清撤销仓库和聊天记忆。"""
+        这里清撤销仓库；聊天不跟卡走（全书一个对话列表），不清。"""
         self.writers.stop_and_wait((novel_id, volume, card_id))  # 同上：先停写章再删文件
         chapter_ids = plan.delete_card(self.root, novel_id, card_id, volume=volume)
         card_ref = refs.card_ref(card_id)
         for ref in (card_ref, *map(refs.chapter_ref, chapter_ids)):
             undo.forget(novel_id, ref)
-        self.chat.forget(novel_id, card_ref)
+
+    def delete_chat_session(self, novel_id: str, session_id: str) -> None:
+        """删一个聊天对话：它的消息一并清掉；已经写进库里的东西不受影响。正在回复的对话不能删（删了检查点，流还在写）。"""
+        if self.chat.is_busy(novel_id, session_id):
+            raise errors.InvalidInput("这个对话正在回复")
+        chat_sessions.delete(self.root, novel_id, session_id)
+        self.chat.forget(novel_id, session_id)
 
     def mark_accepted(self, novel_id: str, volume: str, card_id: str) -> dict:
         """只做"认可"这一步（清掉"待采纳"），不规划、不调模型；和 accept 的区别是 accept 对点子卡会先规划再调它。

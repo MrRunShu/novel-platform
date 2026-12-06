@@ -136,6 +136,12 @@ def get(name: str) -> Skill | None:
     return next((s for s in load_library(skills_dir()) if s.name == name), None)
 
 
+def readable(cells: tuple[str, ...], *, statuses: frozenset[str] | None = None) -> list[Skill]:
+    """格子在 cells 里、状态被允许的条目（聊天按需看的那一份，不管层和保底）。statuses 缺省用 allowed_statuses()。"""
+    allowed = allowed_statuses() if statuses is None else statuses
+    return [s for s in load_library(skills_dir()) if s.cell in cells and s.status in allowed]
+
+
 def directory_for(stage: str, *, statuses: frozenset[str]) -> tuple[list[Skill], list[Skill]]:
     """返回 (要放进目录让模型挑的, 保底要直接放全文的)。stage 是 book / volume / card / chapter。
 

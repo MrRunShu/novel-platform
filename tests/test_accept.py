@@ -5,7 +5,7 @@
 import threading
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send
 from fastapi.testclient import TestClient
 
 import novel_platform.writing.write_chapter as write_module
@@ -205,7 +205,7 @@ def test_chat_edit_content_on_a_card_body_does_not_accept(tmp_path):
     svc, nid, vol, cid, _ = make(tmp_path, fake)
     edit.tool_calls[0]["args"]["ref"] = f"card:{cid}"
     set_pending(tmp_path, nid, cid, "new")
-    events = list(svc.chat.send(nid, f"card:{cid}", "改一下"))
+    events = list(chat_send(svc, nid, f"card:{cid}", "改一下"))
     assert any(e["event"] == "changed" for e in events)  # 真的改了
     assert plan.read_card(tmp_path, nid, cid, volume=vol)["body"] == "# 新卡纲\n改了"
     assert pending_of(tmp_path, nid, vol, cid) == "new"

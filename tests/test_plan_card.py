@@ -3,7 +3,18 @@
 import json
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, fake_id, plan_reply, write_skill
+from conftest import (
+    GUIDE,
+    PLAN_GUIDE,
+    FakeChat,
+    FakeToolChat,
+    ai_message,
+    fake_id,
+    plan_reply,
+    write_skill,
+    chat_send,
+    chat_history,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -131,7 +142,7 @@ def test_chat_tool_plans_the_card_and_tells_the_model(tmp_path):
     svc, nid, vol, card, chat_model = chat_book(
         tmp_path, [ai_message("我来规划。", TOOL), ai_message("规划了 3 章。")], planner
     )
-    events = list(svc.chat.send(nid, f"card:{card}", "重新帮我规划一下这个故事卡"))
+    events = list(chat_send(svc, nid, f"card:{card}", "重新帮我规划一下这个故事卡"))
     assert [e["event"] for e in events if e["event"] != "token"][-1] == "done"
     assert len(chapters(tmp_path, nid, vol, card)) == 3
     texts = [m.content for m in chat_model.seen[-1] if m.type == "tool"]
@@ -139,14 +150,14 @@ def test_chat_tool_plans_the_card_and_tells_the_model(tmp_path):
     [planned] = [e for e in events if e["event"] == "planned"]
     assert planned["data"] == {"chapters": 3} and not [e for e in events if e["event"] == "changed"]
     # 刷新页面后不重放
-    assert all(m.get("event") != "planned" for m in svc.chat.history(nid, f"card:{card}")["messages"])
+    assert all(m.get("event") != "planned" for m in chat_history(svc, nid, f"card:{card}")["messages"])
 
 
 def test_chat_tool_reports_existing_chapters_to_the_model(tmp_path):
     planner = FakeChat(responses=[plan_reply(3)])
     svc, nid, vol, card, chat_model = chat_book(tmp_path, [ai_message("", TOOL), ai_message("已经有章了。")], planner)
     plan.add_card_chapter(tmp_path, nid, card, "一", "正文", volume=vol)
-    events = list(svc.chat.send(nid, f"card:{card}", "重新规划"))
+    events = list(chat_send(svc, nid, f"card:{card}", "重新规划"))
     assert not [e for e in events if e["event"] == "planned"]
     texts = [m.content for m in chat_model.seen[-1] if m.type == "tool"]
     assert len(texts) == 1 and "先把这些章删掉" in texts[0]
@@ -414,7 +425,7 @@ def test_the_chat_tool_passes_the_opinion_through_untouched(tmp_path):
     planner = FakeChat(responses=[plan_reply(3)])
     call = ("plan_card_chapters", {"opinion": "先写师兄"})
     svc, nid, vol, card, _ = chat_book(tmp_path, [ai_message("", call), ai_message("好")], planner)
-    list(svc.chat.send(nid, f"card:{card}", "按我说的重新规划"))
+    list(chat_send(svc, nid, f"card:{card}", "按我说的重新规划"))
     assert "作者对这次规划的意见（原话）：先写师兄" in planner.calls[0][1]
     assert plan.read_card(tmp_path, nid, card, volume=vol)["idea"] == ""
 

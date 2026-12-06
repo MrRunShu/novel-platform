@@ -867,3 +867,34 @@ export const BEATS = {
   addToBeats: "加进节拍表",
   added: "已加进节拍表",
 };
+
+// 聊天顶上的对话列表（画布 Volume 右边聊天顶栏）
+export const CHAT_SESSIONS = {
+  menu: "这本书的对话",
+  button: "这本书的对话列表",
+  newChat: "＋ 新对话",
+  newDeduce: "＋ 新推演",
+  hint: "这本书的全部对话 · 在哪个页面都能接着聊",
+  untitled: "新对话",
+  untitledDeduce: "新推演",
+  deduceTag: "推演",
+  rename: "改名",
+  renameInput: "对话的名字",
+  save: "保存",
+  cancel: "取消",
+  remove: "删除",
+  removeAria: "删除这个对话",
+  removeConfirm: "删掉这个对话的聊天记录？已经写进库里的东西不受影响。",
+  createFailed: "没能新建对话，这句话还没发出去",
+  search: "搜索对话",
+  searchNone: "没有匹配的对话",
+  // 开场白：新建一个对话后聊天里的第一句（只在界面里显示，不存）
+  openingChat: "这是一次新对话，上下文是干净的。",
+  openingDeduce: "这是一次推演：想深入聊这本书的什么都可以，比如一条线的结局、一场戏的核心。聊出来的东西，你同意了我才写进库里。",
+  pages: { world: "世界观页", volume: "整卷页", card: "故事卡页" },
+  just: "刚刚",
+  today: "今天",
+  yesterday: "昨天",
+  at: (when, page) => `${when} · 在${page}`,
+  skillRead: (names) => `查过：${names.join(" · ")}`,
+};
