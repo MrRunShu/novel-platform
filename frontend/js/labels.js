@@ -44,6 +44,7 @@ export const LABELS = {
     more: "换一批",
     thinking: "正在想…",
     skip: "跳过",
+    foldedHint: "还没选，点这里再选",
   },
   // 章表每章的"这章有什么戏"（画布 Write 第 2 页）
   scenes: {

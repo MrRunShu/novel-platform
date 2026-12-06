@@ -292,6 +292,7 @@ export default {
         flow.sendIdea(payload.text);
       } else {
         flow.fold();
+        pitch.fold();
         if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
         session.send(payload, restore)?.finally(refreshSessions);
       }

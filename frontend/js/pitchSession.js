@@ -9,11 +9,13 @@ const REQUEST_TIMEOUT_MS = 60000; // 候选要调模型：失败或太久都当�
 const novelPath = (id) => `/novels/${encodeURIComponent(id)}`;
 
 // 一次问一题的候选卡（卖点、书名共用）：点"选这个"就定下这个候选，可先点"改几个字"改了再选。
-// 返回作者定下的文字；点"跳过"是空串。regenerate 是异步函数，返回新的候选 [{text, sub?}]，卡上的"换一批"调它。
+// 返回 {card: 放进聊天的那一行, picked: 作者定下的文字的 Promise}；点"跳过"是空串。
+// regenerate 是异步函数，返回新的候选 [{text, sub?}]，卡上的"换一批"调它。
 // 卡由 flowSession.answer 回调 onPick；它不属于补完的站，所以回答后折成一行（fold）。
 function askOption(chat, { header, question, stationLine, subLabel, placeholder, foldTitle, candidates, regenerate }) {
-  return new Promise((resolve) => {
-    const row = chat.add({
+  let row;
+  const picked = new Promise((resolve) => {
+    row = chat.add({
       kind: "card",
       reply: null,
       payload: {
@@ -24,6 +26,9 @@ function askOption(chat, { header, question, stationLine, subLabel, placeholder,
         subLabel,
         placeholder,
         candidates,
+        foldTitle,
+        folded: false, // 作者没选、直接在输入框说话时折成一行（见 useBookPitch 的 fold）
+        unfold: () => (row.payload.folded = false),
         regenerate: async () => {
           row.payload.candidates = await regenerate();
         },
@@ -35,6 +40,7 @@ function askOption(chat, { header, question, stationLine, subLabel, placeholder,
       },
     });
   });
+  return { card: row, picked };
 }
 
 // 返回 call() 的结果；失败或超时返回 fallback
@@ -51,7 +57,24 @@ async function orFallback(call, fallback) {
 // chat 是 useChatSession 的返回；getNovelId() 当前书；onChanged() 书名或大纲变了，页面要重新取数据。
 export function useBookPitch(chat, getNovelId, onChanged) {
   let epoch = 0; // 换了对话后，还在等的请求不能再往新对话里放卡
-  const reset = () => void ++epoch;
+  let pending = null; // 正在等作者挑的那张候选卡
+  const reset = () => {
+    ++epoch;
+    pending = null;
+  };
+  // 作者没挑、直接在输入框说话：候选卡折成一行不占位置，afterCore 仍停在这张卡上等，点开再挑了才往下走
+  const fold = () => {
+    if (pending) pending.payload.folded = true;
+  };
+  async function ask(options) {
+    const row = askOption(chat, options);
+    pending = row.card;
+    try {
+      return await row.picked;
+    } finally {
+      if (pending === row.card) pending = null;
+    }
+  }
 
   const fetchPitches = (id) => orFallback(async () => (await api("POST", `${novelPath(id)}/pitches`)).pitches, []);
   const fetchNames = (id) => orFallback(async () => (await api("POST", `${novelPath(id)}/name-suggestions`)).names, []);
@@ -68,7 +91,7 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     chat.add({ kind: "ai", text: L.intro });
     const asPoints = (list) => list.map((p) => ({ text: p.point, sub: p.ask }));
     let shown = pitches;
-    const point = await askOption(chat, {
+    const point = await ask({
       header: L.pointHeader,
       question: L.pointHeader,
       stationLine: L.pointLine,
@@ -92,7 +115,7 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     if (mine !== epoch) return;
     chat.add({ kind: "ai", text: L.namesIntro });
     const asNames = (list) => list.map((text) => ({ text }));
-    const title = await askOption(chat, {
+    const title = await ask({
       header: L.nameHeader,
       question: L.nameHeader,
       stationLine: L.nameLine,
@@ -131,5 +154,5 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     }
   }
 
-  return { reset, afterCore };
+  return { reset, fold, afterCore };
 }

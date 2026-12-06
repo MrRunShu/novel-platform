@@ -56,6 +56,14 @@ export default {
       pick.value.fill = true;
       if (!current.value.multi) pick.value.choices = [];
     }
+    // 勾上"我来填"后要能撤销：点圆点切换；输入框里什么都没写就离开，也算没选它
+    function toggleFill() {
+      pick.value.fill = !pick.value.fill;
+      if (pick.value.fill) fillInput.value?.focus();
+    }
+    function blurFill() {
+      if (!pick.value.text.trim()) pick.value.fill = false;
+    }
     function finish() {
       const answers = Object.fromEntries(questions.filter(answered).map((q) => [q.id, answerOf(q)]));
       props.onReply(Object.keys(answers).length ? { answers } : { skip: true });
@@ -95,7 +103,7 @@ export default {
       go(to);
     }
     return {
-      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, next, skip, confirm, hint,
+      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, toggleFill, blurFill, next, skip, confirm, hint,
     };
   },
   template: `
@@ -116,9 +124,9 @@ export default {
           <span class="qopt__label">{{ o.label }}<span v-if="o.description" class="qopt__desc">{{ o.description }}</span></span>
         </button>
         <div class="qopt qopt--fill" :class="{ 'qopt--on': pick.fill }">
-          <span class="qopt__dot"></span>
+          <span class="qopt__dot" role="checkbox" :aria-checked="pick.fill" aria-label="我来填：选中或取消" style="cursor: pointer" @click="toggleFill"></span>
           <input ref="fillInput" v-model="pick.text" type="text" class="qopt__input" aria-label="我来填" :placeholder="current.placeholder || '我来填：写下你自己的想法'"
-                 @focus="chooseFill" @input="chooseFill">
+                 @focus="chooseFill" @input="chooseFill" @blur="blurFill">
         </div>
       </div>
       <div class="qcard__foot">

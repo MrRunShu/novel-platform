@@ -45,7 +45,13 @@ export default {
     return { L, editing, drafts, own, regenerating, setEditEl: (el) => (editEl = el), textOf, submit, toggleEdit, more };
   },
   template: `
-    <section class="pitch" :aria-label="payload.stationLine">
+    <div v-if="payload.folded" class="trail">
+      <button type="button" class="trail__row trail__row--btn" @click="payload.unfold()">
+        <span class="trail__dot trail__dot--skip"></span>
+        <span class="trail__text"><span class="trail__name">{{ payload.foldTitle }}</span><span class="trail__rest"> · {{ L.foldedHint }}</span></span>
+      </button>
+    </div>
+    <section v-else class="pitch" :aria-label="payload.stationLine">
       <div class="qcard__where">
         <span class="qcard__dot" aria-hidden="true"></span>
         <span>{{ payload.stationLine }}</span>
