@@ -157,7 +157,7 @@ def _flow_outcome(result: dict) -> str:
     if result.get("pending") and result.get("kind") == "error":
         return f"已交给补完流程，但流程出错暂停了（{result.get('message', '')}）；页面上有提示，让作者在页面上处理。"
     if result.get("pending"):
-        return "已把作者的回答交给补完流程；下一张问题卡已经显示给作者，不要复述问题。"
+        return "已把作者的回答交给补完流程，只是记下了回答，设定还没有写进库；如果流程还有下一张问题卡，页面会显示它。不要复述问题，不要说已经写入，也不要断言卡已经弹出。"
     return "已把作者的回答交给补完流程，这一轮补完已经完成；结果由系统告诉作者，不要复述。"
 
 
