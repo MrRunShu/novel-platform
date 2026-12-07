@@ -209,6 +209,65 @@ def test_invalid_proposal_is_refused_and_nothing_is_stored(book):
     assert ability_proposal.get(root, nid) is None
 
 
+@pytest.mark.parametrize(
+    ("parent", "kind", "name", "existing"),
+    [
+        ("root", "rule", "不可违背", "rule"),
+        ("root", "system", " 非凡者 ", "system"),
+        ("system", "layer", "途径", "layer0"),
+        ("system", "item", "占卜家", "path"),
+        ("layer0", "item", "占卜家", "path"),  # 第 1 层的 id 和体系 id 指的是同一组条目
+        ("path", "item", "序列9", "kid"),
+    ],
+)
+def test_adding_a_name_that_already_exists_there_is_refused_with_its_id(book, parent, kind, name, existing):
+    root, nid, _, saved = book
+    i = _ids(saved)
+    data = {"name": name, "shared": True} if kind == "layer" else {"name": name}  # 共用层下面只能再接共用层
+    op = add(i.get(parent, parent), kind, data)
+    with pytest.raises(InvalidInput) as refused:
+        _propose(book, ops=[add("root", "rule", {"name": "无关的新规则"}), op])
+    assert f"已经有同名的「{name.strip()}」（id: {i[existing]}）" in str(refused.value)
+    assert "set" in str(refused.value) and "remove" in str(refused.value)
+    assert ability_proposal.get(root, nid) is None
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        [add("root", "rule", {"name": "R"}), add("root", "rule", {"name": "R"})],
+        [add("root", "system", {"name": "S", "layers": [{"name": "层"}], "items": [_item("甲"), _item("甲")]})],
+    ],
+)
+def test_adding_the_same_name_twice_in_one_patch_is_refused(book, ops):
+    with pytest.raises(InvalidInput, match="新增了两个"):
+        _propose(book, ops=ops)
+
+
+def test_names_may_repeat_when_freed_elsewhere_or_still_placeholders(book):
+    _, _, _, saved = book
+    i = _ids(saved)
+    _propose(book, ops=[{"op": "remove", "id": i["rule"]}, add("root", "rule", {"name": "不可违背"})])
+    _propose(book, ops=[add("root", "rule", {"name": "不可违背"}), {"op": "remove", "id": i["rule"]}])
+    _propose(
+        book,
+        ops=[
+            {"op": "set", "id": i["rule"], "fields": {"name": "守恒"}},
+            add("root", "rule", {"name": "不可违背"}),
+        ],
+    )
+    _propose(book, ops=[add("root", "system", {"name": "不可违背"})])  # 不同类
+    _propose(book, ops=[add(i["system"], "item", {"name": "序列9"})])  # 不同父节点
+    _propose(book, ops=[add(i["path"], "item", {"name": "（待定）"}), add(i["path"], "item", {"name": "（待定）"})])
+
+
+def test_duplicates_already_in_the_book_do_not_block_other_proposals(book):
+    root, nid, _, saved = book
+    saved["rules"].append({"name": "不可违背"})
+    abilities.put_abilities(root, nid, saved)
+    assert _propose(book, ops=[add("root", "rule", {"name": "新规则"})])
+
+
 def test_reject_clears_and_is_idempotent(book):
     root, nid, _, saved = book
     _propose(book, overview="新概述")

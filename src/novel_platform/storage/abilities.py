@@ -343,10 +343,38 @@ def apply_patch(doc: dict, patch: dict) -> dict:
     return merged
 
 
+def _check_new_names(before: dict, merged: dict) -> None:
+    """patch 新增的对象不许和同一个父节点下的同类同名：模型想"更新"时常常又 add 一遍，采纳后就有两份。
+    只查新增的（作者手改出来的重名不挡别的提议）；看合并后的结果，所以先删后加、改名腾出名字都放行，data 里自带的下一级也查到。
+    整个名字就是"（待定）"的是还没起名的占位项，可以有好几个。"""
+    old_ids = {node["id"] for node, *_ in walk(before)}
+    # 旧对象排在前面，报错时才指得出它的 id
+    entries = sorted(walk(merged), key=lambda e: e[0].get("id") not in old_ids)
+    seen: dict[tuple[int, str], str | None] = {}  # (所在列表, 名字) -> 已占用者的 id，None 表示也是这次新增的
+    clashes = []
+    for node, siblings, _, _ in entries:
+        name = node["name"].strip()
+        if name.strip("（）() ") == "待定":
+            continue
+        old_id = node.get("id") if node.get("id") in old_ids else None
+        key = (id(siblings), name)
+        if key not in seen:
+            seen[key] = old_id
+        elif old_id is None:
+            if seen[key]:
+                clashes.append(f"已经有同名的「{name}」（id: {seen[key]}），要改它用 set，要换掉先 remove，不要再 add")
+            else:
+                clashes.append(f"这次的改动里同一个地方新增了两个「{name}」，同名的只 add 一次")
+    if clashes:
+        raise InvalidInput("；".join(dict.fromkeys(clashes)))
+
+
 def check_patch(root: Path, novel_id: str, patch: dict) -> dict:
-    """试着合并并整份校验，返回合并后的结果；不存。"""
-    merged = apply_patch(get_abilities(root, novel_id), patch)
+    """试着合并、整份校验、查新增的重名，返回合并后的结果；不存。"""
+    before = get_abilities(root, novel_id)
+    merged = apply_patch(before, patch)
     _validated(merged)
+    _check_new_names(before, merged)
     return merged
 
 
