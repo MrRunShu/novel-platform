@@ -1,6 +1,10 @@
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { readDraft, writeDraft } from "../cardDrafts.js";
 import { NO_ROUTE_TEXT, useGoto } from "../navigation.js";
 import { actionRoute } from "../nodes.js";
+
+// 点了"下一题"或"跳过"后这么久内的再次点击不算：双击会让下一题还没看到就被带过去
+const REPEAT_MS = 400;
 
 const joinAnswer = ({ choices = [], text = "" }) => [...choices, text].filter(Boolean).join("、");
 
@@ -22,10 +26,14 @@ export default {
     const questions = isQuestion ? props.payload.card.questions : [];
 
     // ---- 问题卡：每题一份作答状态 ----
-    const step = ref(0);
-    const picks = reactive(Object.fromEntries(questions.map((q) => [q.id, { choices: [], fill: false, text: "" }])));
+    // 答到一半的内容记在 cardDrafts（卡被拆掉再出现时接着答）；清掉由提交它的一方做
+    const { draftKey } = props.payload;
+    const saved = draftKey ? readDraft(draftKey) : null;
+    const step = ref(saved?.step ?? 0);
+    const picks = reactive(Object.fromEntries(questions.map((q) => [q.id, { choices: [], fill: false, text: "", ...saved?.picks[q.id] }])));
+    if (draftKey) watch([step, picks], () => writeDraft(draftKey, { step: step.value, picks }), { deep: true });
     // 带入的文字放进第一题的"我来填"，并把光标放到末尾等用户确认；不自动提交
-    const prefill = props.payload.prefill;
+    const prefill = saved ? "" : props.payload.prefill;
     if (isQuestion && prefill) Object.assign(picks[questions[0].id], { fill: true, text: prefill });
     const fillInput = ref(null);
     onMounted(() => {
@@ -76,6 +84,12 @@ export default {
       Object.assign(pick.value, { choices: [], fill: false, text: "" });
       next();
     }
+    let movedAt = 0;
+    function once(move) {
+      if (Date.now() - movedAt < REPEAT_MS) return;
+      movedAt = Date.now();
+      move();
+    }
 
     // ---- 确认卡 ----
     // 去不了的动作（缺目标、路由不存在）不能当成"已回答"：在卡上留一行说明，让人还能点别的
@@ -103,7 +117,7 @@ export default {
       go(to);
     }
     return {
-      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, toggleFill, blurFill, next, skip, confirm, hint,
+      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, toggleFill, blurFill, next, skip, once, confirm, hint,
     };
   },
   template: `
@@ -132,9 +146,9 @@ export default {
       <div class="qcard__foot">
         <span class="qcard__side">
           <button v-if="questions.length > 1" type="button" class="qcard__plain" :disabled="step === 0" @click="step--">上一题</button>
-          <button type="button" class="qcard__plain" @click="skip">跳过</button>
+          <button type="button" class="qcard__plain" @click="once(skip)">跳过</button>
         </span>
-        <button type="button" class="soft-btn soft-btn--deep" @click="next">{{ isLast ? '完成' : '下一题' }}</button>
+        <button type="button" class="soft-btn soft-btn--deep" @click="once(next)">{{ isLast ? '完成' : '下一题' }}</button>
       </div>
     </div>
 

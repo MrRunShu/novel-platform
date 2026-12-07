@@ -83,7 +83,10 @@ def create(root: Path, title: str) -> str:
 
 def rename(root: Path, novel_id: str, title: str) -> None:
     with session(root, novel_id) as s:
-        get_book(s, novel_id).title = title.strip()
+        book = get_book(s, novel_id)
+        book.title = title.strip()
+        if book.title and book.pitch_step == "title":  # 书名已经起了（在哪起的都算），不再追着问
+            book.pitch_step = ""
 
 
 MAX_GENRES = 3

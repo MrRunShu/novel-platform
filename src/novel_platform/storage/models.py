@@ -44,6 +44,8 @@ class Book(Base):
     line_serial: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # 题材标签，只能是 prompts/genres.json 名单里的词；技巧库按它判断哪些条目适用
     genres: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    # 开书第 1 站后还欠着哪一步挑选："point"（卖点）、"title"（书名）、""（不欠）。记在库里，作者离开页面后还能找回来
+    pitch_step: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class Volume(Base):

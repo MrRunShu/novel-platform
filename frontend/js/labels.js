@@ -11,6 +11,16 @@ export const LABELS = {
     added: "已新增",
     beats: (n) => `${n} 个建议节拍`, // 卷纲落笔后放出的待确认节拍（画布里这一行写的是故事卡，这一轮改成节拍）
   },
+  // 停在半路的事（补完问题卡、卖点、书名）的常驻入口
+  resume: {
+    later: "先不用",
+    stale: "这张问题卡已经过时了，下面是现在的情况",
+    go: "继续",
+    flow: (title) => `上次补到“${title}”还没补完，继续吗？`,
+    point: { text: "卖点还没挑，现在挑吗？", label: "挑卖点" },
+    title: { text: "书名还没挑，现在挑吗？", label: "挑书名" },
+  },
+  summarized: "更早的对话已压缩成摘要",
   // 第 1 站走完后的卖点、书名候选卡（画布 WorldView2 第 1 站）
   pitch: {
     thinking: "正在想卖点…",
@@ -28,7 +38,10 @@ export const LABELS = {
     nameFold: "书名",
     skipped: "已跳过",
     changed: "已改",
-    changedWhat: (renamed) => (renamed ? "书名 · 大纲的卖点一句话、核心定位" : "大纲的卖点一句话、核心定位"),
+    changedPoint: "大纲的卖点一句话、核心定位",
+    changedName: "书名",
+    noCandidates: "这次没想出候选，过一会儿再点一次",
+    doneLater: "书名改好了，顶上的路径已经换成新名字。",
     done: "书名改好了，顶上的路径已经换成新名字；卖点一句话、核心定位写进左边的“大纲”了。下一站是角色骨架与反派，我接着问你。",
   },
   // 卖点、书名候选卡（PitchCards.js）

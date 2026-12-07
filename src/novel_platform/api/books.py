@@ -238,6 +238,19 @@ def apply_pitch(novel_id: str, body: PitchApplyIn, svc: Svc):
     return svc.apply_pitch(novel_id, body.point, body.positioning, body.title)
 
 
+@router.get("/novels/{novel_id}/pitch-step")
+def get_pitch_step(novel_id: str, svc: Svc):
+    """开书时还欠着哪一步挑选："point"、"title" 或空串。"""
+    return {"step": state.pitch_step(svc.root, novel_id)}
+
+
+@router.post("/novels/{novel_id}/pitch-skip")
+def skip_pitch(novel_id: str, svc: Svc):
+    """作者在候选卡上点了"跳过"：不再追着问。"""
+    state.set_pitch_step(svc.root, novel_id, "")
+    return {"ok": True}
+
+
 @router.delete("/novels/{novel_id}")
 def delete_novel(novel_id: str, svc: Svc):
     svc.delete_novel(novel_id)

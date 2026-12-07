@@ -1,6 +1,8 @@
+import { computed, ref } from "vue";
 import { api, errorText } from "./api.js";
 import { changeRow } from "./chatSession.js";
 import { LABELS } from "./labels.js";
+import { latestOnly } from "./latest.js";
 import { loadNovels, novels, renameNovel } from "./stores/novel.js";
 
 const L = LABELS.pitch;
@@ -53,16 +55,25 @@ async function orFallback(call, fallback) {
   }
 }
 
-// 补完第 1 站（故事核与卖点）走完后：先挑卖点，再挑书名，最后把书名、卖点和核心定位写进库。
+// 补完第 1 站（故事核与卖点）走完后：先挑卖点（一选定就写进大纲），再挑书名。
+// 还欠哪一步记在后端（GET pitch-step："point"、"title"、""），所以中途离开后回来能接着挑。
 // chat 是 useChatSession 的返回；getNovelId() 当前书；onChanged() 书名或大纲变了，页面要重新取数据。
+// owed 是现在欠着、又没在挑的那一步（页面据此放常驻入口）；run() 从欠着的那一步挑起，补完流程里走完第 1 站时、点入口时都调它。
 export function useBookPitch(chat, getNovelId, onChanged) {
   let epoch = 0; // 换了对话后，还在等的请求不能再往新对话里放卡
   let pending = null; // 正在等作者挑的那张候选卡
+  const step = ref("");
+  const running = ref(false);
+  const beginRefresh = latestOnly();
+  const owed = computed(() => (running.value ? "" : step.value));
+
   const reset = () => {
     ++epoch;
     pending = null;
+    step.value = "";
+    running.value = false;
   };
-  // 作者没挑、直接在输入框说话：候选卡折成一行不占位置，afterCore 仍停在这张卡上等，点开再挑了才往下走
+  // 作者没挑、直接在输入框说话：候选卡折成一行不占位置，仍停在这张卡上等，点开再挑了才往下走
   const fold = () => {
     if (pending) pending.payload.folded = true;
   };
@@ -76,18 +87,58 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     }
   }
 
+  const readStep = async (id) => {
+    try {
+      return (await api("GET", `${novelPath(id)}/pitch-step`)).step;
+    } catch {
+      return ""; // 查不到就当不欠：挑卖点和书名只是顺带的一步
+    }
+  };
+  async function refresh() {
+    const isLatest = beginRefresh();
+    const mine = epoch;
+    const now = await readStep(getNovelId());
+    if (isLatest() && mine === epoch) step.value = now;
+  }
+  const skip = (id) => api("POST", `${novelPath(id)}/pitch-skip`).catch(() => {}); // 没记上只是下次还会问
+
   const fetchPitches = (id) => orFallback(async () => (await api("POST", `${novelPath(id)}/pitches`)).pitches, []);
   const fetchNames = (id) => orFallback(async () => (await api("POST", `${novelPath(id)}/name-suggestions`)).names, []);
 
-  async function afterCore() {
+  async function thinkingWhile(text, call) {
+    const row = chat.add({ kind: "note", live: true, text });
+    const result = await call();
+    chat.remove(row);
+    return result;
+  }
+
+  // fromFlow：是补完流程里顺着走到的（后面紧接着第 2 站），不是作者点入口回来挑的
+  async function run({ fromFlow = false } = {}) {
+    if (running.value) return;
     const mine = epoch;
-    const id = getNovelId();
+    running.value = true;
+    try {
+      const id = getNovelId();
+      let now = await readStep(id);
+      if (mine !== epoch) return;
+      if (now === "point") now = await pickPoint(id, mine, fromFlow);
+      if (now === "title" && mine === epoch) await pickTitle(id, mine, fromFlow);
+    } finally {
+      if (mine === epoch) {
+        await refresh();
+        if (mine === epoch) running.value = false;
+      }
+    }
+  }
 
-    const thinking = chat.add({ kind: "note", live: true, text: L.thinking });
-    const pitches = await fetchPitches(id);
-    chat.remove(thinking);
-    if (mine !== epoch || !pitches.length) return;
-
+  // 返回接下来要挑的步骤
+  async function pickPoint(id, mine, fromFlow) {
+    const pitches = await thinkingWhile(L.thinking, () => fetchPitches(id));
+    if (mine !== epoch) return "";
+    if (!pitches.length) {
+      if (!fromFlow) chat.add({ kind: "note", text: L.noCandidates });
+      return "";
+    }
     chat.add({ kind: "ai", text: L.intro });
     const asPoints = (list) => list.map((p) => ({ text: p.point, sub: p.ask }));
     let shown = pitches;
@@ -105,13 +156,18 @@ export function useBookPitch(chat, getNovelId, onChanged) {
         return asPoints(shown);
       },
     });
-    if (mine !== epoch || !point) return;
+    if (mine !== epoch) return "";
+    if (!point) {
+      await skip(id);
+      return "";
+    }
     // 作者自己写的卖点和候选对不上时，不乱配一条无关的核心定位：空串让后端保留大纲里原来的那一行
     const positioning = shown.find((p) => p.point === point)?.positioning ?? "";
+    return (await savePoint(id, point, positioning)) ? "title" : "";
+  }
 
-    const thinkingNames = chat.add({ kind: "note", live: true, text: L.thinkingNames });
-    const names = await fetchNames(id);
-    chat.remove(thinkingNames);
+  async function pickTitle(id, mine, fromFlow) {
+    const names = await thinkingWhile(L.thinkingNames, () => fetchNames(id));
     if (mine !== epoch) return;
     chat.add({ kind: "ai", text: L.namesIntro });
     const asNames = (list) => list.map((text) => ({ text }));
@@ -128,31 +184,42 @@ export function useBookPitch(chat, getNovelId, onChanged) {
       },
     });
     if (mine !== epoch) return;
-
-    await apply(id, positioning, point, title.trim());
+    if (!title.trim()) await skip(id);
+    else await saveTitle(id, title.trim(), fromFlow);
   }
 
-  // 把选定的写进库：卖点和核心定位进大纲，书名非空就改书名。撤销时书名一起改回去
-  async function apply(id, positioning, point, title) {
-    await loadNovels();
-    const before = novels.list.find((b) => b.novel_id === id)?.title ?? "";
+  // 写库失败放一行带"重试"的错误；返回有没有写成
+  async function saving(write) {
     try {
-      const res = await api("POST", `${novelPath(id)}/pitch-apply`, { point, positioning, title });
-      await loadNovels();
-      const row = chat.add(changeRow(L.changed, L.changedWhat(!!title), res.change_id));
-      if (title) {
-        row.undoCall = async () => {
-          await api("POST", `${novelPath(id)}/undo/${encodeURIComponent(res.change_id)}`);
-          await renameNovel(id, before);
-        };
-        chat.add({ kind: "ai", text: L.done });
-      }
+      await write();
       onChanged();
+      return true;
     } catch (e) {
       const row = chat.add({ kind: "error", text: errorText(e) });
-      row.onRetry = () => (chat.remove(row), apply(id, positioning, point, title));
+      row.onRetry = async () => {
+        chat.remove(row);
+        if (await saving(write)) refresh();
+      };
+      return false;
     }
   }
 
-  return { reset, fold, afterCore };
+  // 卖点和核心定位进大纲
+  const savePoint = (id, point, positioning) =>
+    saving(async () => {
+      const res = await api("POST", `${novelPath(id)}/pitch-apply`, { point, positioning, title: "" });
+      chat.add(changeRow(L.changed, L.changedPoint, res.change_id));
+    });
+
+  const saveTitle = (id, title, fromFlow) =>
+    saving(async () => {
+      await loadNovels();
+      const before = novels.list.find((b) => b.novel_id === id)?.title ?? "";
+      await renameNovel(id, title);
+      const row = chat.add(changeRow(L.changed, L.changedName, ""));
+      row.undoCall = () => renameNovel(id, before);
+      chat.add({ kind: "ai", text: fromFlow ? L.done : L.doneLater });
+    });
+
+  return { reset, fold, run, refresh, owed, running };
 }

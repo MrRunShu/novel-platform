@@ -8,9 +8,10 @@ import PopMenu from "./PopMenu.js";
 
 const INPUT_MAX = 4000; // 一条消息的字数上限：再长既发不出去，也占满模型的上下文
 const COUNT_FROM = 3600; // 接近上限才显示计数，平时不打扰
+const STOP_AFTER_MS = 600; // 停止钮刚在发送钮的位置上出现时不认点击：双击发送的第二下会落在它上面
 
 // 输入区：修饰器标签、引用条、补充说明条（scope 这个对话里待发的）、输入框、"交给 AI"、模型选择、发送/停止。
-// 发送时把 {text, quote, modifier, notes} 和一个 restore 交给上层；busy 时发送钮变停止钮；locked（有卡等回答）时输入框禁用。
+// 发送时把 {text, quote, modifier, notes} 和一个 restore 交给上层；busy 时发送钮变停止钮；locked（补完流程在写）时输入框禁用。
 // 输入框发送后立刻清空（等结果再清会让人以为没发出去）；请求被开流前拒绝时，上层调 restore 把字和引用放回来，不能让人白写。
 export default {
   components: { Icon, PopMenu },
@@ -40,7 +41,6 @@ export default {
     const canSend = computed(() => (props.allowEmpty || !!text.value.trim()) && !props.busy && !props.locked);
     const placeholder = computed(() => {
       if (props.waiting) return LABELS.composerBusy;
-      if (props.locked) return "先回答上面的卡，跳过也行";
       if (props.allowEmpty) return "说一句想法；没有就直接发送";
       if (chat.quote) return "想怎么改这一段？直接说";
       return props.flowing ? "想到什么，直接说" : "想改什么、想聊什么，直接说";
@@ -79,6 +79,16 @@ export default {
       e.preventDefault();
       submit();
     }
+    let busySince = 0;
+    watch(
+      () => props.busy,
+      (busy) => busy && (busySince = Date.now()),
+      { immediate: true, flush: "sync" },
+    );
+    function stopReply() {
+      if (Date.now() - busySince >= STOP_AFTER_MS) emit("stop");
+    }
+
     // 发送期间输入框是禁用的，结束后把光标还给它
     watch(
       () => props.busy,
@@ -95,7 +105,7 @@ export default {
     }
 
     return {
-      chat, LABELS, notes, flash, removeNote, text, input, composing, modifierOn, nearLimit, canSend, placeholder, modelLabel, submit, onEnter, setQuote, pickModel, loadModel, INPUT_MAX,
+      chat, LABELS, notes, flash, removeNote, text, input, composing, modifierOn, nearLimit, canSend, placeholder, modelLabel, submit, stopReply, onEnter, setQuote, pickModel, loadModel, INPUT_MAX,
     };
   },
   template: `
@@ -148,7 +158,7 @@ export default {
                 </button>
               </template>
             </PopMenu>
-            <button v-if="busy" type="button" class="send-btn" aria-label="停止" @click="$emit('stop')"><Icon name="stop" :size="18" /></button>
+            <button v-if="busy" type="button" class="send-btn" aria-label="停止" @click="stopReply"><Icon name="stop" :size="18" /></button>
             <button v-else type="button" class="send-btn" aria-label="发送" :disabled="!canSend" @click="submit"><Icon name="send" :size="20" :stroke="2.2" /></button>
           </div>
         </div>

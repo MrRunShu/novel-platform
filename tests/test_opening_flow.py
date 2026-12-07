@@ -65,6 +65,7 @@ def test_core_step_writes_the_outline_and_sets_genres_from_the_block(tmp_path):
     assert PITCH_LINE in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
     assert novels.get_meta(tmp_path, nid)["genres"] == ["悬疑", "升级流"]
     assert state.world_done(tmp_path, nid) == ["core"]
+    assert state.pitch_step(tmp_path, nid) == "point"  # 接着该作者挑卖点和书名
 
 
 def test_words_outside_the_whitelist_and_beyond_three_are_dropped(tmp_path):

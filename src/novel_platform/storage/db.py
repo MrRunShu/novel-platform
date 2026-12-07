@@ -279,6 +279,12 @@ def _add_tension_and_ledger(conn: Connection) -> None:
     Base.metadata.create_all(conn, tables=[Fact.__table__, Knowing.__table__])
 
 
+def _add_pitch_step(conn: Connection) -> None:
+    """20 -> 21：书上记开书时还欠着挑卖点还是挑书名。先看列在不在，容忍"表是按当前模型建的"；老书是空串（不欠）。"""
+    if "pitch_step" not in {c["name"] for c in inspect(conn).get_columns(Book.__tablename__)}:
+        conn.exec_driver_sql("ALTER TABLE books ADD COLUMN pitch_step TEXT NOT NULL DEFAULT ''")
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -300,6 +306,7 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_chat_sessions,
     _add_card_released_beats,
     _add_tension_and_ledger,
+    _add_pitch_step,
 ]
 
 _engines: dict[str, Engine] = {}

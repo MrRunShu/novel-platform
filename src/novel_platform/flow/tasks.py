@@ -115,6 +115,8 @@ def _world_task(step: dict, specs: dict, categories: dict, max_rounds: int) -> T
             written.append({"ref": ref, "change_id": change_id})
         apply_extras(ctx, draft["extras"])  # 设定都写好之后：结构建议要拿写好的概述做底
         state.mark_world_done(root, novel_id, step["id"])
+        if step["id"] == "core":  # 故事核写完了，接着该作者挑卖点和书名
+            state.set_pitch_step(root, novel_id, "point")
         return {"written": written}
 
     return Task(

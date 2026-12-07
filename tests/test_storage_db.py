@@ -632,6 +632,7 @@ def test_models_have_the_documented_columns():
         "abilities_proposal",
         "line_serial",
         "genres",
+        "pitch_step",
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]
@@ -1053,3 +1054,15 @@ def test_ledger_tables_are_registered_for_ids_and_have_the_expected_columns(tmp_
     assert Fact in ids._MODELS and Knowing in ids._MODELS
     assert [c.name for c in Fact.__table__.columns] == ["id", "text", "created"]
     assert [c.name for c in Knowing.__table__.columns] == ["id", "fact_id", "who", "chapter_id", "done"]
+
+
+def test_pitch_step_column_is_added_to_old_databases_as_empty_and_the_upgrade_is_idempotent(tmp_path, nid):
+    engine = db.engine_for(tmp_path, nid)
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE books DROP COLUMN pitch_step"))
+        conn.execute(text("UPDATE schema_info SET version = 20"))
+    db.ensure_schema(engine)
+    db.ensure_schema(engine)
+    with engine.connect() as conn:
+        assert conn.scalar(text("SELECT pitch_step FROM books")) == ""
+        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1

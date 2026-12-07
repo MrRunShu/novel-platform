@@ -11,7 +11,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm import book_names, pitch
 from novel_platform.llm.parsing import parse_pitches
-from novel_platform.storage import changes, docs, novels
+from novel_platform.storage import changes, docs, novels, state
 
 
 def pitch_item(n=1, **override):
@@ -234,3 +234,35 @@ def test_api_missing_and_invalid_novel(tmp_path):
     assert client.post("/api/novels/NOT-VALID/pitches").status_code == 400
     body = {"point": "卖点", "positioning": "定位"}
     assert client.post(f"/api/novels/{'0' * 32}/pitch-apply", json=body).status_code == 404
+
+
+# ---- 还欠着哪一步挑选（pitch_step）：离开页面后靠它找回候选卡 ----
+
+
+def pitch_step(client, nid):
+    return client.get(f"/api/novels/{nid}/pitch-step").json()["step"]
+
+
+def test_pitch_step_walks_from_point_to_title_to_nothing(tmp_path):
+    client, nid, _, svc = client_for(tmp_path, [], text=OUTLINE_WITH_LINES)
+    assert pitch_step(client, nid) == ""  # 没走过第 1 站的书不欠
+    state.set_pitch_step(svc.root, nid, "point")
+    client.post(f"/api/novels/{nid}/pitch-apply", json={"point": "新卖点", "positioning": ""})
+    assert pitch_step(client, nid) == "title"
+    assert f"{pitch.PITCH_LINE}新卖点" in outline_text(svc, nid)  # 只挑了卖点也已经写进大纲
+    assert client.put(f"/api/novels/{nid}", json={"title": "新书名"}).status_code == 200
+    assert pitch_step(client, nid) == ""
+
+
+def test_pitch_apply_with_a_title_leaves_nothing_owed(tmp_path):
+    client, nid, _, svc = client_for(tmp_path, [], text=OUTLINE_WITH_LINES)
+    state.set_pitch_step(svc.root, nid, "point")
+    client.post(f"/api/novels/{nid}/pitch-apply", json={"point": "新卖点", "positioning": "", "title": "新书名"})
+    assert pitch_step(client, nid) == ""
+
+
+def test_pitch_skip_clears_what_is_owed(tmp_path):
+    client, nid, _, svc = client_for(tmp_path, [], text=OUTLINE_WITH_LINES)
+    state.set_pitch_step(svc.root, nid, "point")
+    assert client.post(f"/api/novels/{nid}/pitch-skip").status_code == 200
+    assert pitch_step(client, nid) == ""

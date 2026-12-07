@@ -354,6 +354,8 @@ class Service:
             self.categories,
             summary="选定卖点",
         )
+        if state.pitch_step(self.root, novel_id) == "point":
+            state.set_pitch_step(self.root, novel_id, "title")
         if title.strip():
             novels.rename(self.root, novel_id, title)
         return {"change_id": change_id, "title": novels.get_meta(self.root, novel_id)["title"]}

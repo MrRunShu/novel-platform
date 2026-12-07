@@ -837,6 +837,7 @@ svg { display: block; flex: 0 0 auto; }
 .trail__dot--writing, .qcard__dot { border: 2px solid var(--accent); background: var(--surface); animation: trbreathe 3s ease-in-out infinite; }
 .qcard__dot { flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; }
 .trail__text { min-width: 0; }
+.resume__text { overflow-wrap: anywhere; color: var(--ink); }
 .trail__no, .qcard__no { color: var(--step-no); font-weight: 400; font-variant-numeric: tabular-nums; }
 .trail__no { margin-right: 8px; }
 .trail__name, .qcard__name { color: var(--ink); font-weight: 500; }

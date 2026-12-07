@@ -10,7 +10,8 @@ import { api, errorText } from "../api.js";
 // drafts 是"保存"的批注草稿 {批注 id: 文字}，draftMeta 记着每份草稿是哪一处的 {批注 id: {label, target, scope}}（草稿要变成批注条时用，见 annotations.js 的 promoteDrafts），annoOpen 是现在开着批注框的那一处（同时只开一个）：都只在内存里，刷新就丢。
 // handled 是这次页面会话里作者处理过的建议卡 {novelId:kind:key: {novelId, volume, item, phase: accepted|rejected}}（目前只有 kind=card 会进来）：刷新后消失，
 // 放这里是因为拒绝新建的卡会换页，"已拒绝…撤销"那一行要在整卷页的聊天里接着显示。
-// asks 是页面想以作者的名义对 AI 说的话 [{novelId, scope, text, notes, onRejected}]：对应对话的面板空下来（加载完、不忙、没有等回答的卡）后替作者发出去；onRejected(原因) 在服务器开流前就拒绝时调用，让页面把字和草稿放回去。
+// asks 是页面想以作者的名义对 AI 说的话 [{novelId, scope, text, notes, onRejected}]：对应对话的面板空下来（加载完、不忙）后替作者发出去；onRejected(原因) 在服务器开流前就拒绝时调用，让页面把字和草稿放回去。
+// stationRequest 是"请开始补某一站" {novelId, step}（AI 或确认卡提的）：世界观页的聊天空下来后取走。
 // suggestTick 加一，所有聊天面板就重取建议卡（页面上别处规划了章表时用）。
 // applyTick 加一并记下 applyScope，对应对话的面板就替作者点一下"交给 AI"（聚焦页批注"发送给 AI"时用，见 requestApply）。
 export const chat = reactive({
@@ -22,6 +23,7 @@ export const chat = reactive({
   annoOpen: "",
   handled: {},
   asks: [],
+  stationRequest: null,
   suggestTick: 0,
   applyTick: 0,
   applyScope: "",
@@ -29,6 +31,9 @@ export const chat = reactive({
 });
 
 export const refreshSuggestions = () => chat.suggestTick++;
+export const requestStation = (novelId, step = "") => {
+  chat.stationRequest = { novelId, step };
+};
 export const requestApply = (scope) => {
   chat.applyScope = scope;
   chat.applyTick++;

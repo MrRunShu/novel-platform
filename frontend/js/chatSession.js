@@ -1,15 +1,18 @@
-import { ref, reactive, computed } from "vue";
+import { ref, reactive } from "vue";
 import { ApiError, api, errorText } from "./api.js";
+import { draftKey, dropDraft } from "./cardDrafts.js";
 import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
 import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
 import { refreshSuggestions } from "./stores/chat.js";
 import { streamPost } from "./stream.js";
 
-// 一个对话（一个 session）的全部状态和动作：还原历史、发送、回答卡、撤销、中止。
+// 一个对话（一个 session）的全部状态和动作：还原历史、发送、回答卡、撤销、停止。
+// 回复在后端跑完，页面只是读它：还原时发现还在回复（busy），就显示"正在回复"和停止按钮，隔一会儿重取历史直到完成。
 // where() 返回当前 {novelId, scope, sessionId}：sessionId 是对话本身（属于书，换页面不变），scope 是作者此刻在哪个页面（随页面变，每次发话都带给后端，决定 AI 有哪些工具）；
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
-// flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）。
+// flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）；
+// station(站 id) AI 请页面开始补某一站。
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 flowSession.applyNotes）；
@@ -54,6 +57,8 @@ const createdWhat = (d) => {
 
 // AI 调用工具期间气泡里的字，按工具名；不显示 id/ref。没列到的统一"正在处理…"
 export const THINKING = "AI 正在想";
+const REPLYING = "正在回复"; // 离开过又回来、回复还没完
+const POLL_MS = 1500;
 const WORKING = {
   read_content: "正在读取…",
   edit_content: "正在修改…",
@@ -75,9 +80,7 @@ const workingText = (tool) => WORKING[tool] ?? "正在处理…";
 export function useChatSession(where, handlers) {
   const messages = ref([]);
   const busy = ref(false);
-  // 聊天 agent 等回答的卡会锁住输入框；流程的卡（问题卡、确认卡）都不挡着作者说话：说话时问题卡折起来（见 flowSession.fold）
-  const pending = computed(() => messages.value.some((m) => m.kind === "card" && m.reply === null && m.payload.source !== "flow"));
-  let abort = null;
+  const summarized = ref(false); // 较早的对话是否已经压缩成摘要
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let seq = 0;
 
@@ -85,8 +88,9 @@ export function useChatSession(where, handlers) {
     const { novelId, sessionId } = where();
     return `/novels/${encodeURIComponent(novelId)}/chat/${encodeURIComponent(sessionId)}`;
   };
+  const make = (message) => reactive({ id: ++seq, ...message });
   const add = (message) => {
-    const made = reactive({ id: ++seq, ...message });
+    const made = make(message);
     messages.value.push(made);
     return made;
   };
@@ -95,13 +99,19 @@ export function useChatSession(where, handlers) {
     messages.value = messages.value.filter((m) => m !== row);
   };
 
+  // undoable 为假：这次改动现在撤不了（撤过了、又被改过、服务重启过），不给撤销按钮
+  const fixedUnless = (d, row) => (d.undoable === false ? { ...row, state: "fixed" } : row);
   const rowOf = {
-    changed: (d) => changeRow("已改", hideRefs(d.summary), d.change_id),
-    node_created: (d) => changeRow("已新建", createdWhat(d), d.change_id),
+    changed: (d) => fixedUnless(d, changeRow("已改", hideRefs(d.summary), d.change_id)),
+    node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
-  const cardOf = (payload) => ({ kind: "card", payload, reply: null });
+  const cardOf = (payload) => {
+    const { novelId, sessionId } = where();
+    const key = payload.type === "question" ? { draftKey: draftKey([novelId, sessionId], payload.card) } : {};
+    return { kind: "card", payload: { ...payload, ...key }, reply: null };
+  };
   const stoppedNote = () => ({ kind: "note", quiet: true, text: "已停止" });
   const askedNote = (d) => ({ kind: "note", quiet: true, text: [d.text || d.questions.join("；"), d.skipped ? "没有回答" : d.answers.join("；") || d.label].join(" → ") });
 
@@ -114,12 +124,13 @@ export function useChatSession(where, handlers) {
     return rowOf[m.event](m.data);
   }
 
-  // 只是不再读这条流：换页面、换对话时用，后端照样把回复跑完
+  // 不再读这个对话：换页面、换对话时用。只是之后的事件不画了，后端照样把回复跑完。
+  // 连接不在这里掐（请求可能还没送到，见 run）
   function leave() {
-    abort?.abort();
+    epoch++;
   }
 
-  // 停止按钮：让后端停下来；这条流随后自己收到 stopped、done
+  // 停止按钮：让后端停下来；正在读的流随后自己收到 stopped、done，轮询的下一次看到它不忙了
   async function stop() {
     try {
       await api("POST", base() + "/stop");
@@ -128,20 +139,58 @@ export function useChatSession(where, handlers) {
     }
   }
 
+  function paint(history) {
+    summarized.value = !!history.context_summarized;
+    return history.messages.map((m) => make(fromHistory(m)));
+  }
+
   async function load() {
-    const mine = ++epoch;
     leave();
-    abort = null;
+    const mine = epoch;
     busy.value = false;
+    summarized.value = false;
     messages.value = [];
     if (!where().sessionId) return;
     try {
       const history = await api("GET", base());
       if (mine !== epoch) return;
-      history.messages.forEach((m) => add(fromHistory(m)));
-      if (history.pending) add(cardOf(history.pending));
+      const shown = paint(history);
+      messages.value = [...shown];
+      if (history.busy) follow(history, shown); // 不等它：页面先画出来
+      else if (history.pending) add(cardOf(history.pending));
     } catch (e) {
       if (mine === epoch) add({ kind: "error", text: errorText(e), retryable: false });
+    }
+  }
+
+  // 回复还在后端跑：轮询历史直到跑完。只换历史画出来的那几行，页面自己放进来的行留着（排在后面）
+  async function follow(first, shown) {
+    const mine = epoch;
+    busy.value = true;
+    const waiting = add({ kind: "ai", text: "", streaming: true, wait: REPLYING });
+    let seen = JSON.stringify(first.messages);
+    while (mine === epoch) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      if (mine !== epoch) return;
+      let history;
+      try {
+        history = await api("GET", base());
+      } catch {
+        continue; // 一次没取到不要紧，下一次再取
+      }
+      if (mine !== epoch) return;
+      const now = JSON.stringify(history.messages);
+      if (history.busy && now === seen) continue;
+      seen = now;
+      const old = new Set([...shown, waiting]);
+      const others = messages.value.filter((m) => !old.has(m));
+      shown = paint(history);
+      messages.value = [...shown, ...(history.busy ? [waiting] : []), ...others];
+      if (history.busy) continue;
+      busy.value = false;
+      if (history.pending) add(cardOf(history.pending));
+      handlers.changed(); // 这轮回复可能改过内容
+      return;
     }
   }
 
@@ -158,7 +207,6 @@ export function useChatSession(where, handlers) {
   // 出错行记着自己的请求，"重试"重发的就是那一次，不是最近一次
   async function run(request) {
     const controller = new AbortController();
-    abort = controller;
     busy.value = true;
     const mine = epoch;
     // 正在往里追加的 AI 行；遇到别的事件就封口，后面的字另起一段。
@@ -174,7 +222,12 @@ export function useChatSession(where, handlers) {
     };
     text = waiting(THINKING);
     const onEvent = ({ event, data }) => {
-      if (event === "context_summarized") return; // 提示行按历史里的 context_summarized 画
+      // 作者已经走开：收到第一个事件说明请求送到了、回复开跑了，这时掐掉连接
+      if (mine !== epoch) return controller.abort();
+      if (event === "context_summarized") {
+        summarized.value = true;
+        return;
+      }
       if (event === "token") {
         text ??= add({ kind: "ai", text: "", streaming: true });
         text.wait = "";
@@ -213,9 +266,11 @@ export function useChatSession(where, handlers) {
         text = waiting(THINKING);
       }
       else if (event === "error") errorRow(data.message, !!request.retryable);
-      else if (event === "open_write") openWrite(data); else if (event === "open_world") {
+      else if (event === "open_write") openWrite(data);
+      else if (event === "open_world") {
         const status = handlers.go(worldRoute(where().novelId));
         add({ kind: "note", text: !status.ok ? NO_ROUTE_TEXT : status.here ? "已回到世界观补完" : "已带你去世界观补完" });
+        if (status.ok) handlers.station(data.step); // 这轮回复结束后由世界观页的聊天开始这一站
       }
       // done 只是结束标记
     };
@@ -231,10 +286,7 @@ export function useChatSession(where, handlers) {
       errorRow(rejected ? errorText(e) : "连接中断了，请重试", !!request.retryable && !(rejected && request.onRejected));
     } finally {
       seal();
-      if (abort === controller) {
-        abort = null;
-        busy.value = false;
-      }
+      if (mine === epoch) busy.value = false;
     }
   }
 
@@ -247,6 +299,9 @@ export function useChatSession(where, handlers) {
   // restore(原因)：被开流前拒绝时调用，把输入框里的字放回去
   function send({ text, quote, modifier, notes }, restore) {
     // notes 只在这一页的会话里显示（后端不存说明条，刷新后历史里没有）
+    // AI 的卡没回答就直接说话：后端按没回答处理，这里把卡折起来
+    const skipped = messages.value.filter((m) => m.kind === "card" && m.reply === null && m.payload.source !== "flow");
+    skipped.forEach((m) => (m.reply = m.payload.type === "question" ? { skip: true } : "ignored"));
     const row = add({ kind: "user", text, quote, modifier, notes: notes?.map(({ label, text: note }) => ({ label, text: note })) });
     return run({
       retryable: true, // 重发答案可能让同一张卡答两次，所以只有"说话"能重试
@@ -260,14 +315,17 @@ export function useChatSession(where, handlers) {
       },
       onRejected: (reason) => {
         remove(row);
+        skipped.forEach((m) => (m.reply = null));
         restore?.(reason);
       },
-    });
+    }).then(() => skipped.forEach((m) => m.reply !== null && dropDraft(m.payload.draftKey)));
   }
 
   function answer(card, value) {
     card.reply = value; // 先折起来；开流前被拒绝再展开
-    return run({ path: base() + "/answer", body: { ...page(), answer: value }, onRejected: () => (card.reply = null) });
+    return run({ path: base() + "/answer", body: { ...page(), answer: value }, onRejected: () => (card.reply = null) }).then(
+      () => card.reply !== null && dropDraft(card.payload.draftKey),
+    );
   }
 
   function retry(row) {
@@ -292,5 +350,5 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  return { messages, busy, pending, add, remove, load, send, answer, retry, undo, stop, leave };
+  return { messages, busy, summarized, add, remove, load, send, answer, retry, undo, stop, leave };
 }
