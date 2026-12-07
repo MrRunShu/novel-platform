@@ -70,10 +70,10 @@ def start_input(novel_id: str, queue: list, idea: str = "", skip_questions: bool
     }
 
 
-def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable[[], BaseChatModel], checkpointer):
+def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable[[str], BaseChatModel], checkpointer):
     """tasks 是 {任务 id: Task}（世界观和规划的任务可以放在同一张表里）；
     ctx_base 是 {root, novel_id, volume, categories, ...}，title 由这里每次现读补上；
-    get_model 是工厂：没配 key 也能启动，调用时才报错。"""
+    get_model(任务 id) 是工厂：没配 key 也能启动，调用时才报错。"""
     root, novel_id = ctx_base["root"], ctx_base["novel_id"]
 
     def task_of(state: FlowState) -> Task:
@@ -132,7 +132,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         if rounds_of(history) >= task.max_rounds:
             return {"card": None}
         text = task.question_input(ctx_of(), state)
-        reply = ask(get_model(), task.question_role, text, parse_followup, format_retries=1, block=task.block)
+        reply = ask(get_model(task.id), task.question_role, text, parse_followup, format_retries=1, block=task.block)
         if reply["done"]:
             return {"card": None}
         cards = state["cards"].get(task.id, [None]) + [reply["card"]]
@@ -169,16 +169,21 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         text = task.draft_input(ctx, state)
         if task.skills_stage:
             text = with_skills(
-                get_model(),
+                get_model(task.id),
                 task.skills_stage,
                 text,
                 block=task.block,
                 genres=novels.get_meta(root, novel_id)["genres"],
             )
         new = ask(
-            get_model(), task.draft_role, text, lambda reply: task.parse(reply, ctx), format_retries=1, block=task.block
+            get_model(task.id),
+            task.draft_role,
+            text,
+            lambda reply: task.parse(reply, ctx),
+            format_retries=1,
+            block=task.block,
         )
-        return {"draft": task.refine(ctx, state, new, get_model())}
+        return {"draft": task.refine(ctx, state, new, get_model(task.id))}
 
     def commit(state: FlowState) -> dict:
         # 唯一写盘的节点；写完切到下一个任务，清掉当前任务的字段

@@ -1724,6 +1724,6 @@ def test_the_preview_does_not_call_the_model_and_skips_the_picked_skills(tmp_pat
 
 def test_the_model_picked_skill_is_loaded_when_a_model_is_given(tmp_path, skill_lib):
     svc, nid = _setup(tmp_path, FakeChat(responses=['{"names": ["要挑的技巧"]}']), planned=2)
-    got, text = _preview_user(svc, nid, 1, model=svc.model_for(nid))
+    got, text = _preview_user(svc, nid, 1, model=svc.model_for(nid, "预览"))
     assert "### 要挑的技巧" in text and "挑中标志文字" in text
     assert got["skill_names"]["picked"] == ["要挑的技巧"]

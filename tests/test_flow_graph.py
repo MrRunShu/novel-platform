@@ -118,7 +118,7 @@ class Env:
             "categories": self.categories,
             "source": "ai",
         }
-        return build_flow_graph(self.tasks, ctx, lambda: self.fake, self.saver)
+        return build_flow_graph(self.tasks, ctx, lambda task_id: self.fake, self.saver)
 
     def start(self, idea=""):
         return self.graph.invoke(start_input(self.nid, self.queue, idea, **self.start_args), CFG)

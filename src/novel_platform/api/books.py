@@ -246,8 +246,11 @@ def get_pitch_step(novel_id: str, svc: Svc):
 
 @router.post("/novels/{novel_id}/pitch-skip")
 def skip_pitch(novel_id: str, svc: Svc):
-    """作者在候选卡上点了"跳过"：不再追着问。"""
-    state.set_pitch_step(svc.root, novel_id, "")
+    """作者在候选卡上点了"跳过"：只跳过现在这一步，不再追着问它。跳过卖点后书还没名字的，接着问书名。"""
+    if state.pitch_step(svc.root, novel_id) == "point":
+        state.finish_pitch_point(svc.root, novel_id)
+    else:
+        state.set_pitch_step(svc.root, novel_id, "")
     return {"ok": True}
 
 

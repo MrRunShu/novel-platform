@@ -4,7 +4,9 @@
 """
 
 import os
+import re
 from datetime import date, datetime
+from itertools import count
 from pathlib import Path
 
 from sqlalchemy import delete, select
@@ -73,6 +75,14 @@ def set_pitch_step(root: Path, novel_id: str, step: str) -> None:
         novels.get_book(s, novel_id).pitch_step = step
 
 
+def finish_pitch_point(root: Path, novel_id: str) -> None:
+    """卖点这一步过去了（选定或跳过）：书还没名字就接着问书名。现在不在卖点这一步就什么都不动。"""
+    with novels.session(root, novel_id) as s:
+        book = novels.get_book(s, novel_id)
+        if book.pitch_step == "point":
+            book.pitch_step = "" if book.title else "title"
+
+
 # ---- 看过的章：删卡、删章时由外键级联清掉，这里没有"忘记"的函数 ----
 
 
@@ -132,17 +142,39 @@ def usage_summary(root: Path, novel_id: str, today: date) -> dict:
     return {"today": today_total, "total": total, "by_block": by_block}
 
 
-# ---- 轨迹.jsonl（只给排查用，见 llm/trace.py）----
+# ---- 轨迹/（只给排查用，见 llm/trace.py）----
+# 轨迹/<对话id>.jsonl 是聊天对话本身；轨迹/<对话id>/ 下是这个对话让 AI 去干的活，轨迹/页面任务/ 下是页面按钮发起的，一次活一个文件。
+# 下面几个函数里的 file 都是 轨迹/ 下的相对路径（用 / 分隔），路径只在这里拼。
 
-_TRACE_FILE, _TRACE_OLD_FILE = "轨迹.jsonl", "轨迹.1.jsonl"
-TRACE_MAX_BYTES = 50 * 1024 * 1024  # 超过就把当前文件改名成 轨迹.1.jsonl（盖掉更早的那份），重新开始
+_TRACE_DIR, _PAGE_TASKS = "轨迹", "页面任务"
+_NOT_IN_FILE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # Windows 文件名里不能有的字符（卡名是作者随便起的）
+TRACE_MAX_BYTES = 50 * 1024 * 1024  # 超过就把当前文件改名成 <名>.1.jsonl（盖掉更早的那份），重新开始
 
 
-def append_trace(root: Path, novel_id: str, record: dict) -> None:
-    folder = novels.novel_dir(root, novel_id)
-    path = folder / _TRACE_FILE
+def chat_trace_file(session_id: str) -> str:
+    return f"{session_id}.jsonl"
+
+
+def new_task_trace_file(root: Path, novel_id: str, session_id: str, what: str) -> str:
+    """给一次活占一个新文件（空文件），返回它的 file。session_id 空串是页面发起的。"""
+    folder = session_id or _PAGE_TASKS
+    base = novels.novel_dir(root, novel_id) / _TRACE_DIR / folder
+    name = f"{datetime.now():%Y%m%d-%H%M%S}_{_NOT_IN_FILE_NAME.sub('', what).rstrip(' .')}"
+    base.mkdir(parents=True, exist_ok=True)
+    for n in count(1):  # 同一秒里同名的加序号
+        file = f"{name}.jsonl" if n == 1 else f"{name}_{n}.jsonl"
+        try:
+            (base / file).touch(exist_ok=False)
+        except FileExistsError:
+            continue
+        return f"{folder}/{file}"
+
+
+def append_trace(root: Path, novel_id: str, file: str, record: dict) -> None:
+    path = novels.novel_dir(root, novel_id) / _TRACE_DIR / file
+    path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     with file_lock:
         if path.is_file() and path.stat().st_size > TRACE_MAX_BYTES:
-            os.replace(path, folder / _TRACE_OLD_FILE)
+            os.replace(path, path.with_suffix(".1.jsonl"))
         append_jsonl(path, {"time": stamp, **record})

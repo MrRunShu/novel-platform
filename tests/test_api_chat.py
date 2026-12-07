@@ -90,7 +90,7 @@ def test_question_card_then_answer_continues_the_stream(tmp_path):
     assert client.get(_url(nid, sid)).json()["pending"] == card
 
     answer = {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}
-    second = _post(client, _url(nid, sid, "/answer"), {"answer": answer})
+    second = _post(client, _url(nid, sid, "/answer"), {"answer": answer, "interrupt_id": card["interrupt_id"]})
     assert _tokens(second) == "好，按孤儿来。" and second[-1] == ("done", {"pending": False})
     assert client.get(_url(nid, sid)).json()["pending"] is None
 
@@ -100,7 +100,8 @@ def test_confirm_card_answer(tmp_path):
     sid = _sid(client, nid)
     first = _post(client, _url(nid, sid), {"text": "开始"})
     assert first[-2][1]["type"] == "confirm"
-    second = _post(client, _url(nid, sid, "/answer"), {"answer": "primary"})
+    body = {"answer": "primary", "interrupt_id": first[-2][1]["interrupt_id"]}
+    second = _post(client, _url(nid, sid, "/answer"), body)
     assert _tokens(second) == "收到"
 
 
@@ -133,7 +134,7 @@ def test_bad_page_scope_fails_before_the_stream_as_json(tmp_path, scope, status,
     new_card(tmp_path, nid)
     for response in (
         client.post(_url(nid, sid), json=_with_scope({"text": "hi"}, scope)),
-        client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": "primary"}, scope)),
+        client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": "primary", "interrupt_id": "x"}, scope)),
     ):
         assert response.status_code == status
         assert response.headers["content-type"].startswith("application/json")
@@ -145,7 +146,7 @@ def test_bad_session_fails_before_the_stream_as_json(tmp_path, session_id, statu
     _, nid, _, client = _setup(tmp_path, [ai_message("x")])
     for response in (
         client.post(_url(nid, session_id), json=_with_scope({"text": "hi"})),
-        client.post(_url(nid, session_id, "/answer"), json=_with_scope({"answer": "primary"})),
+        client.post(_url(nid, session_id, "/answer"), json=_with_scope({"answer": "primary", "interrupt_id": "x"})),
         client.get(_url(nid, session_id)),
     ):
         assert response.status_code == status
@@ -184,17 +185,24 @@ def test_send_requires_page_scope(tmp_path):
 def test_answer_requires_page_scope(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
     sid = _sid(client, nid)
-    _post(client, _url(nid, sid), {"text": "开始"})
-    assert client.post(_url(nid, sid, "/answer"), json={"answer": {"skip": True}}).status_code == 422
-    assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": {"skip": True}})).status_code == 200
+    card = _post(client, _url(nid, sid), {"text": "开始"})[-2][1]
+    body = {"answer": {"skip": True}, "interrupt_id": card["interrupt_id"]}
+    assert client.post(_url(nid, sid, "/answer"), json=body).status_code == 422
+    assert client.post(_url(nid, sid, "/answer"), json=_with_scope(body)).status_code == 200
 
 
 def test_answer_without_a_card_and_bad_answers_are_400(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
     sid = _sid(client, nid)
-    assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": {"skip": True}})).status_code == 400
-    _post(client, _url(nid, sid), {"text": "开始"})
-    assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": {"bad": 1}})).status_code == 400
+    skip = {"answer": {"skip": True}, "interrupt_id": "x"}
+    assert client.post(_url(nid, sid, "/answer"), json=_with_scope(skip)).status_code == 400
+    card = _post(client, _url(nid, sid), {"text": "开始"})[-2][1]
+    bad = {"answer": {"bad": 1}, "interrupt_id": card["interrupt_id"]}
+    assert client.post(_url(nid, sid, "/answer"), json=_with_scope(bad)).status_code == 400
+    stale = client.post(_url(nid, sid, "/answer"), json=_with_scope(skip))
+    assert stale.status_code == 400 and "过时" in stale.json()["detail"]
+    unnamed = _with_scope({"answer": {"skip": True}})
+    assert client.post(_url(nid, sid, "/answer"), json=unnamed).status_code == 422
 
 
 def test_answer_body_has_a_size_limit(tmp_path):

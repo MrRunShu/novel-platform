@@ -105,6 +105,7 @@ class ChatIn(_PageIn):
 
 class AnswerIn(_PageIn):  # 恢复要重建 agent，工具随回答时的页面定
     answer: dict | str  # 问题卡的回答是对象，确认卡的是 "primary" / "secondary"；具体校验在 ChatManager.answer
+    interrupt_id: str = Field(max_length=_REF_MAX)  # 答的是哪张卡（card 事件和历史里带的那个）
 
     @field_validator("answer")
     @classmethod
@@ -143,6 +144,7 @@ def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Reque
         body.answer,
         pending_card_visible=body.pending_card_visible,
         new_card_page=body.new_card_page,
+        interrupt_id=body.interrupt_id,
     )
 
 

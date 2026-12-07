@@ -18,7 +18,7 @@ const remembered = (key) => !!readStored(AUTO_KEY + key);
 const remember = (key) => writeStored(AUTO_KEY + key, "1");
 
 // 一条补完流程（flows 接口）在对话里的样子：暂停卡、走完的确认卡、出错行，都混进 chat 的消息流。
-// chat 是 useChatSession 的返回（用它的 add / remove）；where() 返回 {novelId, scope}；handlers.changed() 内容可能被改了；
+// chat 是 useChatSession 的返回（用它的 add / remove）；where() 返回 {novelId, scope, volumeName, steps 页面的站清单}；handlers.changed() 内容可能被改了；
 // handlers.done(res) 流程走完（res 带 results 和 next），调用方要换页面时用；
 // handlers.go(路由) 采纳了卷纲放出的点子卡后进它的卡页；
 // handlers.afterCore() 可选，补完第 1 站（core）写完、第 2 站的问题卡出现之前先做的事（挑卖点和书名）；只在世界观对话里给。
@@ -58,6 +58,9 @@ export function useFlowSession(chat, where, handlers) {
     return row;
   }
 
+  // 第几站按页面的站清单数，不按这次要补的队列数（只补第 2 站时队列里它排第一）
+  const stationNo = (task, inQueue) => where().steps.findIndex((s) => s.id === task) + 1 || inQueue + 1;
+
   async function show(res) {
     if (afterCoreRunning.value) return;
     paused.value = pausedAt(res);
@@ -87,7 +90,8 @@ export function useFlowSession(chat, where, handlers) {
         }
       }
       shownTask = res.task;
-      const station = { task: res.task, round: res.round, no: res.index + 1, total: res.tasks.length, title: res.title, next: res.tasks[res.index + 1]?.title };
+      const next = res.tasks[res.index + 1];
+      const station = { task: res.task, round: res.round, no: stationNo(res.task, res.index), title: res.title, next: next?.title, nextNo: next && stationNo(next.id, res.index + 1) };
       const { novelId, scope } = where();
       const key = draftKey([novelId, scope, res.task, res.round], res.card);
       current.value = chat.add({ kind: "card", reply: null, payload: { type: "question", source: "flow", card: res.card, station, prefill, draftKey: key } });
@@ -210,7 +214,7 @@ export function useFlowSession(chat, where, handlers) {
   const fetchPending = () => api("GET", url("pending", true));
 
   // 聊天一打开，按"这个页面对应的东西现在是什么情况"决定放什么（每次打开只调一次；关掉聊天就清空，所以"先不用"不用另外记）。
-  // opening：{auto 要不要自动开始, queue 要做的任务, visit, offer: {ask:{text,label}, resume:{text(title),label}|null}|null}。
+  // opening：{auto 要不要自动开始, queue 要做的任务, visit, offer: {ask:{text,label}, resume:true|null}|null}。
   //   后端停着的流程：auto 或没有 offer.resume 时直接还原；否则只记下停在哪（常驻入口问"继续吗"）。
   //   没有停着的：auto 就自动开始；没开始（没要求或被记录挡掉）且有 offer 就问"现在补吗"。
   async function open({ auto = false, queue = [], visit = "", offer = null }) {
@@ -477,7 +481,7 @@ export function useFlowSession(chat, where, handlers) {
     card.reply = { rest: true };
     // 交给 AI 之后写的一定是下一站
     const { station } = card.payload;
-    const next = station?.next ? { no: station.no + 1, title: station.next } : undefined;
+    const next = station?.next ? { no: station.nextNo, title: station.next } : undefined;
     return replyToCard(card, { action: "rest_auto" }, next);
   }
   function self() {

@@ -1,20 +1,26 @@
-"""排查用的轨迹记录：每次模型调用、每次工具执行、补完流程的问答、聊天的停止，各在这本书的 轨迹.jsonl 里记一行。
+"""排查用的轨迹记录：每次模型调用、每次工具执行、补完流程的问答、聊天的停止，各记一行，放在这本书的 轨迹/ 下。
+记到哪个文件：属于某一次活（Job，比如写一章）的记进这次活自己的文件；其余的是聊天对话本身，记进对话的文件。
+聊天里发起的活放在那个对话名下，对话文件里有一行 subtask 指过去。目录结构见 storage/state.py。
 页面不展示它。环境变量 NOVEL_TRACE=0 关掉（默认开）。写失败只记日志，不影响功能。
 
 模型和工具这两种靠 langchain 回调记，和用量统计挂在同一处（Service.callbacks_for），各调用点不用管。
-块名、角色（提示词名）、聊天对话 id 从运行配置的 metadata 里认。
+块名、角色（提示词名）、聊天对话 id 从运行配置的 metadata 里认。哪一次活则绑在回调实例上（Service.model_for 传入）：
+写章是流式生成器，每一段可能跑在不同线程上，上下文变量传不过去，跟着模型对象走才不会丢。
 """
 
 import logging
 import os
+import re
 from pathlib import Path
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import ensure_config
 
 from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_of
 from novel_platform.storage import state
+from novel_platform.storage.files import file_lock
 
 SESSION_KEY = "chat_session"  # 运行配置 metadata 里放对话 id 的键
 _ROLE_KEY, _BLOCK_KEY = "trace_role", "trace_block"
@@ -23,6 +29,19 @@ _log = logging.getLogger(__name__)
 # 开始了还没结束的调用。放模块级：聊天里工具内部的模型调用会同时挂着两个本类实例（继承来的和模型自带的），
 # 按 run_id 共用一份，谁先结束谁写，只记一行
 _running: dict = {}
+
+# 长得像 API key 的串（含服务商打了星号的片段）：服务商的报错原文里可能带着
+_KEY_LIKE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sk-|AIza)[A-Za-z0-9_\-*]{8,}"
+    r"|(?<=Bearer )[A-Za-z0-9_\-.*]{16,}"
+    r"|(?<=key=)[A-Za-z0-9_\-*]{16,}"
+    r"|\*{4,}[A-Za-z0-9]+"
+)
+
+
+def redact(text: str) -> str:
+    """错误原文落盘、给页面看之前过一遍，把像 key 的串换掉。"""
+    return _KEY_LIKE.sub("（密钥已隐藏）", text)
 
 
 def labels(role: str, tags: list[str]) -> dict:
@@ -35,13 +54,46 @@ def enabled() -> bool:
     return os.environ.get("NOVEL_TRACE", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
-def record(root: Path, novel_id: str, kind: str, **fields) -> None:
-    """记一行。值为空的字段不写。"""
+def current_session() -> str:
+    """现在是哪个聊天对话在干活；页面按钮、后台线程里是空串。聊天工具里能认出来，是因为 langchain 把运行配置放在上下文变量里。"""
+    return ensure_config().get("metadata", {}).get(SESSION_KEY, "")
+
+
+class Job:
+    """一次活：它的记录都进同一个文件。在发起它的地方建（对话 id 这时认）；文件到第一次有东西可记时才建，
+    没调到模型的动作不留空文件。"""
+
+    def __init__(self, what: str, session: str = "") -> None:
+        self.what = what  # 中文短名，进文件名
+        self.session = session or current_session()  # 另起线程发起的认不出来，由调用方给
+        self.file = ""
+
+
+def _file_of(root: Path, novel_id: str, job: Job) -> str:
+    """第一次用到时占文件、写首行；聊天发起的同时在对话文件里记一行指过来。"""
+    with file_lock:
+        if not job.file:
+            job.file = state.new_task_trace_file(root, novel_id, job.session, job.what)
+            _append(root, novel_id, job.file, "task", what=job.what, from_session=job.session)
+            if job.session:
+                chat = state.chat_trace_file(job.session)
+                _append(root, novel_id, chat, "subtask", file=job.file, what=job.what)
+    return job.file
+
+
+def _append(root: Path, novel_id: str, to: str, kind: str, **fields) -> None:
+    """往 to 这个轨迹文件记一行。"""
+    kept = {k: v for k, v in fields.items() if v not in (None, "", [], {})}
+    state.append_trace(root, novel_id, to, {"kind": kind, **kept})
+
+
+def record(root: Path, novel_id: str, kind: str, *, job: Job | None = None, **fields) -> None:
+    """记一行。给了 job 记进那次活的文件，没给就记进 fields 里 session 那个对话的文件。值为空的字段不写。"""
     if not enabled():
         return
     try:
-        kept = {k: v for k, v in fields.items() if v not in (None, "", [], {})}
-        state.append_trace(root, novel_id, {"kind": kind, **kept})
+        file = _file_of(root, novel_id, job) if job else state.chat_trace_file(fields["session"])
+        _append(root, novel_id, file, kind, **fields)
     except Exception:
         _log.warning("记录轨迹失败", exc_info=True)
 
@@ -62,13 +114,16 @@ def _new_input(messages: list) -> list:
 class TraceHandler(BaseCallbackHandler):
     run_inline = True  # 同 UsageHandler：返回之前写完
 
-    def __init__(self, root: Path, novel_id: str) -> None:
+    def __init__(self, root: Path, novel_id: str, job: Job | None = None) -> None:
         self.root = Path(root)
         self.novel_id = novel_id
+        self.job = job
 
     def on_chat_model_start(self, serialized, messages, *, run_id, tags=None, metadata=None, **kwargs) -> None:
         batch = messages[0]
         _running[run_id] = {
+            # 聊天工具里发起的调用上，继承来的对话回调（没有 job）和模型自带的都会走到这里，先后不定：有 job 的算数
+            "job": self.job or _running.get(run_id, {}).get("job"),
             **_who(metadata),
             "system": "\n\n".join(m.text for m in batch if isinstance(m, SystemMessage)),
             # 测试补充输入约定好不落盘（见 test_input.py），记到它的标记为止
@@ -93,7 +148,7 @@ class TraceHandler(BaseCallbackHandler):
         )
 
     def on_llm_error(self, error, *, run_id, **kwargs) -> None:
-        self._finish("model", run_id, error=repr(error))
+        self._finish("model", run_id, error=redact(repr(error)))
 
     def on_tool_start(self, serialized, input_str, *, run_id, tags=None, metadata=None, inputs=None, **kwargs) -> None:
         _running[run_id] = {
@@ -109,4 +164,4 @@ class TraceHandler(BaseCallbackHandler):
 
     def on_tool_error(self, error, *, run_id, **kwargs) -> None:
         # ask_user 的暂停也走这里：记下卡停住了，回答在恢复后的那次执行里
-        self._finish("tool", run_id, error=repr(error))
+        self._finish("tool", run_id, error=redact(repr(error)))

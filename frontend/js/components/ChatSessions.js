@@ -87,8 +87,12 @@ export default {
       selectSession(s.id);
       close();
     };
+    let making = false; // 请求还没回来时再点不算：否则连点会建出两个
     const make = async (deduce) => {
+      if (making) return;
+      making = true;
       if (await attempt(() => createSession(props.novelId, { deduce, startedOn: props.scope }))) close();
+      making = false;
     };
     async function edit(s) {
       reset();
@@ -115,7 +119,7 @@ export default {
   },
   template: `
     <div ref="root" class="ses">
-      <button ref="button" type="button" class="ses__btn" aria-haspopup="true" :aria-expanded="open" :title="L.button" @click="toggle">
+      <button ref="button" type="button" class="ses__btn" aria-haspopup="true" :aria-expanded="open" :title="L.buttonTitle(label)" @click="toggle">
         <span class="ses__name">{{ label }}</span>
         <span v-if="current?.deduce" class="ses__tag">{{ L.deduceTag }}</span>
         <Icon name="down" :size="16" :stroke="2.2" />
@@ -138,7 +142,7 @@ export default {
               </span>
             </template>
             <template v-else>
-              <button type="button" class="ses__pick" @click="pick(r)">
+              <button type="button" class="ses__pick" :title="r.name" @click="pick(r)">
                 <span class="ses__line"><span class="ses__title">{{ r.name }}</span><span v-if="r.deduce" class="ses__tag ses__tag--small">{{ L.deduceTag }}</span></span>
                 <span class="ses__when">{{ r.when }}</span>
               </button>

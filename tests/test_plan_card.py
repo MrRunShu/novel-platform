@@ -147,7 +147,7 @@ def chat_book(tmp_path, script, planner):
     改为替换 Service.plan_card_chapters 的模型来源——直接给 model_for 换成规划假模型。"""
     chat_model = FakeToolChat(script=list(script))
     svc, nid, vol, card, _ = book(tmp_path, model=chat_model)
-    svc.model_for = lambda novel_id: planner  # 规划调用用它
+    svc.model_for = lambda novel_id, job: planner  # 规划调用用它
     return svc, nid, vol, card, chat_model
 
 
@@ -318,7 +318,7 @@ def test_the_planned_units_lines_and_candidate_lines_land_in_the_database(tmp_pa
         assert units.card_units(s, card)[0].lines == [{"line_id": line.id, "kind": "伏笔", "note": "总说"}]
         assert all(c.unit_id for c in s.scalars(select(Chapter).where(Chapter.card_id == card)))
     # 再规划一次（这回不提这条线）：没人动过的候选线不残留
-    svc.model_for = lambda novel_id: FakeChat(responses=[plan_reply(2)])
+    svc.model_for = lambda novel_id, job: FakeChat(responses=[plan_reply(2)])
     svc.plan_card_chapters(nid, vol, card)
     with db.session(tmp_path, nid) as s:
         assert s.scalars(select(Line)).all() == []

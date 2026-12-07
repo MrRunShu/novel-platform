@@ -20,6 +20,7 @@ import { PERSON } from "../labels.js";
 import { lineColor } from "../lines/lineColors.js";
 import { hasH2Line, introOf, personText } from "../people.js";
 import { stanceKind } from "../stance.js";
+import { chat } from "../stores/chat.js";
 import { novels } from "../stores/novel.js";
 
 const WORLD_TITLE = "世界观设定";
@@ -132,9 +133,12 @@ export default {
       if (!title) return null;
       return {
         ask: { text: `还有“${title}”没补完，现在补吗？`, label: "补完它" },
-        resume: { text: (stopped) => `上次补到“${stopped}”还没补完，继续吗？`, label: "继续" },
+        resume: true, // 停在半路的补完不自动弹卡，由聊天的常驻入口问"继续吗"
       };
     });
+
+    // AI 或确认卡请这本书补某一站，由本页的聊天去开：聊天栏关着要先打开
+    const stationWaiting = computed(() => chat.stationRequest?.novelId === id.value);
 
     // ---- 聊天：这次说的话针对哪个对象（根页和类别页没有） ----
     const chatModifier = computed(() => {
@@ -226,7 +230,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      docs, steps, autoStart, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
+      stationWaiting, docs, steps, autoStart, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY, OUTLINE_DOC,
     };
@@ -235,7 +239,7 @@ export default {
     <div class="node">
       <CrumbBar :crumbs="crumbs" />
 
-      <PageFrame kind="node" :has-content="hasContent" :loading="loading">
+      <PageFrame kind="node" :has-content="hasContent" :loading="loading" :need-chat="stationWaiting">
         <template #toc>
           <WorldToc v-if="docs" :novel-id="id" :docs="docs" :faction-category="factionCategory" :current="current"
                    :world-active="node.kind === 'world'" :forward="forward" :add-faction="addFaction" />

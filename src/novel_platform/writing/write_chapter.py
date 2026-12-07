@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 MODES = ("new", "continue", "rewrite")
 _BLOCK = "写章"
+_JOB_NAMES = {"new": "写章", "continue": "续写", "rewrite": "重写"}  # 排查轨迹的文件名
 _PREPARE_STEPS = ["读本章任务", "拼写章组件", "回顾前文摘要"]
 _STILL_WRITING = "这一章还在写，请稍后再试"
 _WAIT_SECONDS = 15.0
@@ -406,7 +407,7 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         if run.mode != "new":  # 撤销要回到写之前的样子：重写回原章，续写回半成品
             old_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
         try:
-            model = service.model_for(run.novel_id)
+            model = service.model_for(run.novel_id, f"{_JOB_NAMES[run.mode]}_第{run.target_no}章")
         except LLMError as exc:
             settled = True
             where = {"chapter_id": None, "position": None} if run.mode == "new" else run.where

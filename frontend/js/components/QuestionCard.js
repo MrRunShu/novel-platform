@@ -18,14 +18,14 @@ export default {
   },
   emits: ["saved"],
   setup(props, { emit }) {
-    const drafts = reactive({}); // {问题序号: 输入框里的字}，只记作者动过的
+    const drafts = reactive({}); // {问题原文: 输入框里的字}，只记作者动过的。按原文记：换了一批问题，旧字不能串到新问题下
     const busy = ref(false);
     const retry = ref(0);
     const error = ref("");
     const step = ref(0);
     const rows = computed(() =>
       props.questions.map((item, index) => {
-        const text = drafts[index] ?? item.a;
+        const text = drafts[item.q] ?? item.a;
         return { index, q: item.q, text, answered: !!item.a, dirty: text.trim() !== item.a && text.trim() !== "" };
       }),
     );
@@ -36,12 +36,13 @@ export default {
     const go = (d) => (step.value = at.value + d);
     // 作者把已存的回答清空：不当成"回答"保存（和控制台一样不收空回答），框里的字留着由作者自己决定
     async function save() {
-      const answers = dirty.value.map((r) => ({ index: r.index, answer: r.text.trim() }));
+      const saving = dirty.value;
+      const answers = saving.map((r) => ({ index: r.index, answer: r.text.trim() }));
       if (!answers.length) return true;
       error.value = "";
       try {
         await api("PUT", props.consoleUrl, { answers });
-        answers.forEach((a) => delete drafts[a.index]);
+        saving.forEach((r) => delete drafts[r.q]);
         emit("saved");
         return true;
       } catch (e) {
@@ -80,7 +81,7 @@ export default {
       <div class="qcard__opts">
         <div class="qopt qopt--fill" :class="{ 'qopt--on': !!cur.text.trim() }">
           <span class="qopt__dot"></span>
-          <textarea :key="cur.index" rows="3" class="qopt__input qopt__input--multi" :value="cur.text" :disabled="busy" :aria-label="L.aria(cur.q)" :placeholder="L.holder" @input="drafts[cur.index] = $event.target.value"></textarea>
+          <textarea :key="cur.q" rows="3" class="qopt__input qopt__input--multi" :value="cur.text" :disabled="busy" :aria-label="L.aria(cur.q)" :placeholder="L.holder" @input="drafts[cur.q] = $event.target.value"></textarea>
         </div>
       </div>
       <div class="qcard__foot">

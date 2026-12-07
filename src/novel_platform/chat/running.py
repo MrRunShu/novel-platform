@@ -2,7 +2,8 @@
 
 回复在后台线程里跑，页面只是从队列里读事件：换页面、换对话、关掉聊天栏（连接断开）不影响它跑完并记进历史。
 停下来只能靠"停止"。停止有两种时机：
-  - 正在等模型：当场收尾（记下停止、放掉占位，作者马上能发下一句）；后台线程随后再醒来也写不进记忆（dead）。
+  - 正在等模型：当场收尾（记下停止、放掉占位，作者马上能发下一句）；后台线程随后再醒来也写不进记忆（dead），
+    并且模型吐出下一个字时就在它自己的线程里抛 Stopped 掐断调用（model_guard），不再读后面的输出。
   - 工具正在做事（acting）：工具打断不了，只记下停止标记；这一步做完后在下一次调模型前收尾。
 """
 
@@ -10,11 +11,12 @@ import threading
 from queue import SimpleQueue
 from typing import Iterator, Optional
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 
 class Stopped(Exception):
-    """作者点了停止：在两步之间抛出，结束这次运行。"""
+    """作者点了停止：在两步之间、或模型调用中途抛出，结束这次运行。"""
 
 
 class RunningReply:
@@ -31,6 +33,8 @@ class RunningReply:
         self.answered = ""  # 回答卡时：给模型看的回答，停止太早时补进记忆
         self._partial = ("", "")  # (模型消息 id, 已经说出来的字)
         self._lock = threading.Lock()
+        self._ended = threading.Event()  # 没有后台线程在跑
+        self._ended.set()
 
     @property
     def partial(self) -> tuple[str, str]:
@@ -80,15 +84,46 @@ class RunningReply:
                 for event in work:
                     self.events.put(event)
             finally:
-                self.events.put(None)
+                # 当场收尾的那种，最后几个事件和结束标记由停止的一方放：模型线程退得快，抢先放会把它们挡在后面
+                if not self.dead:
+                    self.events.put(None)
+                self._ended.set()
 
+        self._ended.clear()
         threading.Thread(target=pump, daemon=True).start()
         while (event := self.events.get()) is not None:
             yield event
 
+    def wait_ended(self, timeout: float) -> bool:
+        """等后台线程退出（它退出前聊天库一直开着）；timeout 秒内没退出返回 False。"""
+        return self._ended.wait(timeout)
+
+    def model_guard(self) -> BaseCallbackHandler:
+        """放进这次运行的回调里：当场收尾之后，模型调用不许再开始，正在吐字的就地掐断。
+        停止时工具还在做事（不是 dead）则不拦：那个工具里面的模型调用要让它做完。"""
+        return _ModelGuard(self)
+
     def saver(self, conn) -> SqliteSaver:
         """这次运行用的检查点存储：当场收尾之后的写入全部丢弃，不会盖掉停止记录和之后的新消息。"""
         return _GuardedSaver(conn, self)
+
+
+class _ModelGuard(BaseCallbackHandler):
+    raise_error = True  # 默认回调里抛的异常只记一条日志，模型照样生成下去
+    run_inline = True  # 在模型调用所在的线程里抛，才掐得断它
+
+    def __init__(self, reply: RunningReply) -> None:
+        self._reply = reply
+
+    def _check(self) -> None:
+        if self._reply.dead:
+            raise Stopped("作者点了停止")
+
+    def on_chat_model_start(self, *args, **kwargs) -> None:
+        self._check()
+
+    def on_llm_new_token(self, *args, **kwargs) -> None:
+        self._check()
 
 
 class _GuardedSaver(SqliteSaver):

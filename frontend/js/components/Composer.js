@@ -2,12 +2,13 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { ANNOTATION, draftsOf, hasIdeaDraft, isBodyNote } from "../annotations.js";
 import { LABELS } from "../labels.js";
-import { addNote, chat, chooseModel, loadModel, notesOf, removeNote, setQuote } from "../stores/chat.js";
+import { addNote, chat, chooseModel, loadModel, notesOf, quoteNow, removeNote, setQuote } from "../stores/chat.js";
 import Icon from "./Icon.js";
 import PopMenu from "./PopMenu.js";
 
 const INPUT_MAX = 4000; // 一条消息的字数上限：再长既发不出去，也占满模型的上下文
 const COUNT_FROM = 3600; // 接近上限才显示计数，平时不打扰
+const NOTES_MAX = 10; // 一条消息最多带几条说明（后端同一个上限）
 const STOP_AFTER_MS = 600; // 停止钮刚在发送钮的位置上出现时不认点击：双击发送的第二下会落在它上面
 
 // 输入区：修饰器标签、引用条、补充说明条（scope 这个对话里待发的）、输入框、"交给 AI"、模型选择、发送/停止。
@@ -26,7 +27,7 @@ export default {
     allowEmpty: Boolean, // "AI 带我走"在问"有什么想跟我说的吗"：空着发送也行
     flowing: Boolean, // 补完流程待答或进行中：平时的提示词改成"想到什么，直接说"
     restDisabled: Boolean, // 没有进行中的流程可以交给 AI 定时，"剩下的你来定"不可点
-    handoverMode: { type: String, default: "menu" }, // menu：三项菜单（整卷页、世界观页、新建卡页）；single：已有的故事卡页上的单一动作，没有菜单、不变名不变色
+    handoverMode: { type: String, default: "menu" }, // menu：三项菜单（整卷页、世界观页、新建卡页）；single：已有的故事卡页上的单一动作，没有菜单、不变名不变色；none：这页没有可交给 AI 的事（线库页），不放按钮
     handoverDisabled: Boolean, // single 时：正在写章或规划，不能再点
   },
   emits: ["send", "stop", "handover"],
@@ -35,14 +36,15 @@ export default {
     const input = ref(null);
     const composing = ref(false); // 输入法组字中的回车是在选字，不是发送
     const modifierOn = ref(true);
+    const quote = computed(quoteNow);
     watch(() => props.modifier?.ref, () => (modifierOn.value = true));
     onMounted(loadModel);
 
-    const canSend = computed(() => (props.allowEmpty || !!text.value.trim()) && !props.busy && !props.locked);
+    const canSend = computed(() => (props.allowEmpty || !!text.value.trim()) && !props.busy && !props.locked && !tooMany.value);
     const placeholder = computed(() => {
       if (props.waiting) return LABELS.composerBusy;
       if (props.allowEmpty) return "说一句想法；没有就直接发送";
-      if (chat.quote) return "想怎么改这一段？直接说";
+      if (quote.value) return "想怎么改这一段？直接说";
       return props.flowing ? "想到什么，直接说" : "想改什么、想聊什么，直接说";
     });
     const modelLabel = computed(
@@ -55,23 +57,26 @@ export default {
     // 有批注条、保存过的批注草稿或没发的想法时"交给 AI"发金光：点它就是让 AI 按批注去改
     const flash = computed(() => notes.value.some((n) => n.kind === ANNOTATION) || draftsOf(props.scope).length > 0 || hasIdeaDraft(props.scope));
 
+    // 聊天不会重写章：正文批注不随消息发出也不清，留在批注条里等"发送给 AI"
+    const sendable = computed(() => notes.value.filter((n) => !isBodyNote(n)));
+    const tooMany = computed(() => (sendable.value.length > NOTES_MAX ? LABELS.tooManyNotes(sendable.value.length, NOTES_MAX) : ""));
+
     function submit() {
       if (!canSend.value) return;
       const payload = {
         text: text.value.trim(),
-        quote: chat.quote,
+        quote: quote.value,
         modifier: modifierOn.value ? props.modifier : null,
-        // 聊天不会重写章：正文批注不随消息发出也不清，留在批注条里等"发送给 AI"
-        notes: notes.value.filter((n) => !isBodyNote(n)),
+        notes: sendable.value,
       };
       const restore = () => {
         if (!text.value) text.value = payload.text; // 这期间已经写了新的，就不覆盖
-        if (!chat.quote) setQuote(payload.quote);
+        if (!quoteNow()) setQuote(payload.quote);
         payload.notes.forEach(addNote);
       };
       emit("send", payload, restore);
       text.value = "";
-      setQuote(null);
+      if (payload.quote) setQuote(null); // 别的书里挂着的引用不动
       payload.notes.forEach((n) => removeNote(n.id));
     }
     function onEnter(e) {
@@ -105,20 +110,23 @@ export default {
     }
 
     return {
-      chat, LABELS, notes, flash, removeNote, text, input, composing, modifierOn, nearLimit, canSend, placeholder, modelLabel, submit, stopReply, onEnter, setQuote, pickModel, loadModel, INPUT_MAX,
+      chat, quote, tooMany, LABELS, notes, flash, removeNote, text, input, composing, modifierOn, nearLimit, canSend, placeholder, modelLabel, submit, stopReply, onEnter, setQuote, pickModel, loadModel, INPUT_MAX,
     };
   },
   template: `
     <div class="composer-wrap">
       <div class="composer">
-        <div v-if="chat.quote" class="composer__quote">
-          <span class="composer__quote-text">引用 · {{ chat.quote.text }}</span>
+        <div v-if="quote" class="composer__quote">
+          <span class="composer__quote-text">引用 · {{ quote.text }}</span>
           <button type="button" class="composer__x" aria-label="去掉引用" @click="setQuote(null)">×</button>
         </div>
-        <div v-for="n in notes" :key="n.id" class="composer__note">
-          <span class="composer__quote-text">{{ LABELS.noteChip(n.label, n.text) }}</span>
-          <button type="button" class="composer__x" :aria-label="LABELS.removeNote" @click="removeNote(n.id)">×</button>
+        <div v-if="notes.length" class="composer__notes">
+          <div v-for="n in notes" :key="n.id" class="composer__note">
+            <span class="composer__quote-text">{{ LABELS.noteChip(n.label, n.text) }}</span>
+            <button type="button" class="composer__x" :aria-label="LABELS.removeNote" @click="removeNote(n.id)">×</button>
+          </div>
         </div>
+        <p v-if="tooMany" class="form-error composer__over" role="alert">{{ tooMany }}</p>
         <div v-if="modifier && modifierOn" class="composer__chip-row">
           <span class="composer__chip"><span class="composer__chip-text" :title="modifier.label">{{ modifier.label }}</span><button type="button" class="composer__x" aria-label="去掉这个标签" @click="modifierOn = false">×</button></span>
         </div>
@@ -129,7 +137,7 @@ export default {
         <p v-if="nearLimit" class="composer__count">{{ text.length }} / {{ INPUT_MAX }}<template v-if="text.length >= INPUT_MAX">，已到上限</template></p>
         <div class="composer__foot">
           <button v-if="handoverMode === 'single'" type="button" class="honey" :class="{ 'honey--flash': flash }" :disabled="handoverDisabled" @click="$emit('handover', 'assign')"><Icon name="sparkle" :size="18" />交给 AI</button>
-          <PopMenu v-else :width="310">
+          <PopMenu v-else-if="handoverMode === 'menu'" :width="310">
             <template #trigger="{ open, toggle }">
               <button type="button" class="honey" :aria-expanded="open" @click="toggle"><Icon name="sparkle" :size="18" />交给 AI</button>
             </template>

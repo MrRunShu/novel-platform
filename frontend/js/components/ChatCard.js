@@ -11,7 +11,7 @@ const joinAnswer = ({ choices = [], text = "" }) => [...choices, text].filter(Bo
 // 对话里的卡：问题卡（一次一题）和确认卡。聊天和流程的暂停卡共用，所以只认统一形状的 payload：
 //   {type:'question', card:{questions:[{id,header,question,placeholder?,options:[{label,description}],multi}]}}
 //   {type:'confirm', text, primary:{label,action,target?}, secondary:{label,action}}
-// payload.station（补完站的卡才有）：{task,no,total,title}，卡顶写成"第 N 站 · 站名 · 问题 i / m"。
+// payload.station（补完站的卡才有）：{task,no,title}，卡顶写成"第 N 站 · 站名 · 问题 i / m"。
 // 回复发往哪由调用方的 onReply 决定：问题卡 {answers:{题id:{choices,text}}} 或 {skip:true}；确认卡 "primary" | "secondary"。
 // 只画还在等回答的卡：回答过的由聊天面板折成细行（flowRows.js）。
 export default {
@@ -91,6 +91,13 @@ export default {
       move();
     }
 
+    // "我来填"里回车等于点"下一题 / 完成"；输入法选字的回车、框里没字时不算
+    function enterFill(e) {
+      if (e.isComposing || e.keyCode === 229 || !pick.value.text.trim()) return;
+      e.preventDefault();
+      once(next);
+    }
+
     // ---- 确认卡 ----
     // 去不了的动作（缺目标、路由不存在）不能当成"已回答"：在卡上留一行说明，让人还能点别的
     const hint = ref("");
@@ -117,7 +124,7 @@ export default {
       go(to);
     }
     return {
-      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, toggleFill, blurFill, next, skip, once, confirm, hint,
+      isQuestion, fillInput, questions, step, current, pick, isLast, choose, isOn, chooseFill, toggleFill, blurFill, enterFill, next, skip, once, confirm, hint,
     };
   },
   template: `
@@ -140,7 +147,7 @@ export default {
         <div class="qopt qopt--fill" :class="{ 'qopt--on': pick.fill }">
           <span class="qopt__dot" role="checkbox" :aria-checked="pick.fill" aria-label="我来填：选中或取消" style="cursor: pointer" @click="toggleFill"></span>
           <input ref="fillInput" v-model="pick.text" type="text" class="qopt__input" aria-label="我来填" :placeholder="current.placeholder || '我来填：写下你自己的想法'"
-                 @focus="chooseFill" @input="chooseFill" @blur="blurFill">
+                 @focus="chooseFill" @input="chooseFill" @blur="blurFill" @keydown.enter="enterFill">
         </div>
       </div>
       <div class="qcard__foot">

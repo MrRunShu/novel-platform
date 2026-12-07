@@ -1,5 +1,6 @@
-import { computed, reactive } from "vue";
+import { computed, reactive, watch } from "vue";
 import { readStored, writeStored } from "../storage.js";
+import { chat } from "../stores/chat.js";
 import Icon from "./Icon.js";
 
 const DEFAULTS = { content: true, chat: true };
@@ -25,6 +26,7 @@ export default {
     loading: Boolean,
     footer: Boolean, // 内容区下方有没有一条固定的操作条（默认不滚动，放 footer 插槽）
     noToc: Boolean, // 收起页内目录（故事卡的聚焦模式：内容要宽）
+    needChat: Boolean, // 有一件事正等着这一页的聊天去做：聊天栏关着就打开，页面刚建出来时也算
   },
   setup(props) {
     const key = `novel-platform.frame.${props.kind}`;
@@ -43,6 +45,10 @@ export default {
       writeStored(key, JSON.stringify(open));
     }
 
+    // 页面上点了要用聊天的按钮（让 AI 提节拍、引用、批注发给 AI）而聊天栏关着：打开它
+    watch(() => chat.showTick, () => open.chat || toggle("chat"));
+    watch(() => props.needChat, (need) => need && !open.chat && toggle("chat"), { immediate: true });
+
     return { open, showContent, showChat, both, showToc, showRail, toggle };
   },
   template: `
@@ -55,11 +61,9 @@ export default {
         <div v-if="footer" class="frame__foot"><slot name="footer" /></div>
       </section>
 
-      <aside v-if="showChat" class="frame__chat" :class="{ 'frame__chat--wide': !showContent }" aria-label="与 AI 聊">
-        <div class="frame__chat-head">
-          <span class="frame__chat-title">与 AI 聊</span>
-          <button v-if="both" type="button" class="frame__close" aria-label="关闭与 AI 聊" @click="toggle('chat')">×</button>
-        </div>
+      <!-- 聊天顶上只有一行（对话名，聊天面板自己画）；× 盖在这一行右端，--closable 时这一行给它让出位置 -->
+      <aside v-if="showChat" class="frame__chat" :class="{ 'frame__chat--wide': !showContent, 'frame__chat--closable': both }" aria-label="与 AI 聊">
+        <button v-if="both" type="button" class="frame__close" aria-label="关闭与 AI 聊" @click="toggle('chat')">×</button>
         <div class="frame__chat-body"><slot name="chat" /></div>
       </aside>
 

@@ -4,9 +4,13 @@ function load() {
   loader ??= Promise.all([import("marked"), import("dompurify")])
     .then(([m, p]) => {
       const purify = p.default;
-      // 正文是模型写的，当作不可信：链接一律不带来源、不给新页面控制权
+      // 正文是模型写的，当作不可信：链接一律不带来源、不给新页面控制权。
+      // 外面的链接开新标签页（在本页打开会丢掉正在进行的对话和问题卡）；"#/…"是站内页面，照常在本页走
       purify.addHook("afterSanitizeAttributes", (node) => {
-        if (node.tagName === "A") node.setAttribute("rel", "noopener noreferrer");
+        if (node.tagName !== "A") return;
+        node.setAttribute("rel", "noopener noreferrer");
+        const href = node.getAttribute("href");
+        if (href && !href.startsWith("#")) node.setAttribute("target", "_blank");
       });
       // style 能把内容铺满整页盖住界面；img 会向外部地址发请求（泄露阅读行为），设定和章节里用不到图
       const options = { FORBID_ATTR: ["style"], FORBID_TAGS: ["img"] };

@@ -1,5 +1,6 @@
 import { computed, ref } from "vue";
 import { api, errorText } from "./api.js";
+import { dropDraft, readDraft, writeDraft } from "./cardDrafts.js";
 import { changeRow } from "./chatSession.js";
 import { LABELS } from "./labels.js";
 import { latestOnly } from "./latest.js";
@@ -13,8 +14,9 @@ const novelPath = (id) => `/novels/${encodeURIComponent(id)}`;
 // 一次问一题的候选卡（卖点、书名共用）：点"选这个"就定下这个候选，可先点"改几个字"改了再选。
 // 返回 {card: 放进聊天的那一行, picked: 作者定下的文字的 Promise}；点"跳过"是空串。
 // regenerate 是异步函数，返回新的候选 [{text, sub?}]，卡上的"换一批"调它。
+// typed 是卡上还没提交的字 {edits: {候选原文: 改过的字}, own: "我来填"里的字}，卡把改动交给 remember 记下。
 // 卡由 flowSession.answer 回调 onPick；它不属于补完的站，所以回答后折成一行（fold）。
-function askOption(chat, { header, question, stationLine, subLabel, placeholder, foldTitle, candidates, regenerate }) {
+function askOption(chat, { header, question, stationLine, subLabel, placeholder, foldTitle, candidates, regenerate, typed, remember }) {
   let row;
   const picked = new Promise((resolve) => {
     row = chat.add({
@@ -28,6 +30,8 @@ function askOption(chat, { header, question, stationLine, subLabel, placeholder,
         subLabel,
         placeholder,
         candidates,
+        typed,
+        remember,
         foldTitle,
         folded: false, // 作者没选、直接在输入框说话时折成一行（见 useBookPitch 的 fold）
         unfold: () => (row.payload.folded = false),
@@ -43,6 +47,21 @@ function askOption(chat, { header, question, stationLine, subLabel, placeholder,
     });
   });
   return { card: row, picked };
+}
+
+// 一张候选卡离开页面后要找回的东西：这一批候选和作者还没提交的字（改过哪几个字总得对着原来那批候选）。
+// list 是上次存下的那批，没有就是空数组；定了或跳过后 drop
+function keptCard(id, step) {
+  const key = JSON.stringify([id, "pitch", step]);
+  const saved = readDraft(key) ?? {};
+  const kept = { list: saved.list ?? [], typed: saved.typed ?? { edits: {}, own: "" } };
+  const write = () => writeDraft(key, kept);
+  return {
+    ...kept,
+    keepList: (list) => ((kept.list = list), write()),
+    keepTyped: (typed) => ((kept.typed = typed), write()),
+    drop: () => dropDraft(key),
+  };
 }
 
 // 返回 call() 的结果；失败或超时返回 fallback
@@ -77,11 +96,13 @@ export function useBookPitch(chat, getNovelId, onChanged) {
   const fold = () => {
     if (pending) pending.payload.folded = true;
   };
-  async function ask(options) {
-    const row = askOption(chat, options);
+  async function ask(kept, options) {
+    const row = askOption(chat, { ...options, typed: kept.typed, remember: kept.keepTyped });
     pending = row.card;
     try {
-      return await row.picked;
+      const picked = await row.picked;
+      kept.drop();
+      return picked;
     } finally {
       if (pending === row.card) pending = null;
     }
@@ -121,8 +142,9 @@ export function useBookPitch(chat, getNovelId, onChanged) {
       const id = getNovelId();
       let now = await readStep(id);
       if (mine !== epoch) return;
-      if (now === "point") now = await pickPoint(id, mine, fromFlow);
-      if (now === "title" && mine === epoch) await pickTitle(id, mine, fromFlow);
+      let noPoint = false;
+      if (now === "point") ({ next: now, skipped: noPoint } = await pickPoint(id, mine, fromFlow));
+      if (now === "title" && mine === epoch) await pickTitle(id, mine, fromFlow, noPoint);
     } finally {
       if (mine === epoch) {
         await refresh();
@@ -131,18 +153,20 @@ export function useBookPitch(chat, getNovelId, onChanged) {
     }
   }
 
-  // 返回接下来要挑的步骤
+  // 返回 {next: 接下来要挑的步骤, skipped: 卖点是不是跳过的}
   async function pickPoint(id, mine, fromFlow) {
-    const pitches = await thinkingWhile(L.thinking, () => fetchPitches(id));
-    if (mine !== epoch) return "";
+    const kept = keptCard(id, "point");
+    const pitches = kept.list.length ? kept.list : await thinkingWhile(L.thinking, () => fetchPitches(id));
+    if (mine !== epoch) return { next: "" };
     if (!pitches.length) {
       if (!fromFlow) chat.add({ kind: "note", text: L.noCandidates });
-      return "";
+      return { next: "" };
     }
+    kept.keepList(pitches);
     chat.add({ kind: "ai", text: L.intro });
     const asPoints = (list) => list.map((p) => ({ text: p.point, sub: p.ask }));
     let shown = pitches;
-    const point = await ask({
+    const point = await ask(kept, {
       header: L.pointHeader,
       question: L.pointHeader,
       stationLine: L.pointLine,
@@ -153,25 +177,29 @@ export function useBookPitch(chat, getNovelId, onChanged) {
       regenerate: async () => {
         const again = await fetchPitches(id);
         if (again.length) shown = again; // 没拿到新的就留着旧的
+        kept.keepList(shown);
         return asPoints(shown);
       },
     });
-    if (mine !== epoch) return "";
+    if (mine !== epoch) return { next: "" };
     if (!point) {
       await skip(id);
-      return "";
+      return { next: await readStep(id), skipped: true }; // 只跳过卖点：书名还没起的话接着挑
     }
     // 作者自己写的卖点和候选对不上时，不乱配一条无关的核心定位：空串让后端保留大纲里原来的那一行
     const positioning = shown.find((p) => p.point === point)?.positioning ?? "";
-    return (await savePoint(id, point, positioning)) ? "title" : "";
+    return { next: (await savePoint(id, point, positioning)) ? "title" : "" };
   }
 
-  async function pickTitle(id, mine, fromFlow) {
-    const names = await thinkingWhile(L.thinkingNames, () => fetchNames(id));
+  // noPoint：卖点是跳过的，开场白和收尾的话不能说它定了、写进大纲了
+  async function pickTitle(id, mine, fromFlow, noPoint) {
+    const kept = keptCard(id, "title");
+    const names = kept.list.length ? kept.list : await thinkingWhile(L.thinkingNames, () => fetchNames(id));
     if (mine !== epoch) return;
-    chat.add({ kind: "ai", text: L.namesIntro });
+    kept.keepList(names);
+    chat.add({ kind: "ai", text: noPoint ? L.namesIntroNoPoint : L.namesIntro });
     const asNames = (list) => list.map((text) => ({ text }));
-    const title = await ask({
+    const title = await ask(kept, {
       header: L.nameHeader,
       question: L.nameHeader,
       stationLine: L.nameLine,
@@ -180,12 +208,14 @@ export function useBookPitch(chat, getNovelId, onChanged) {
       candidates: asNames(names),
       regenerate: async () => {
         const again = await fetchNames(id);
-        return asNames(again.length ? again : names);
+        const shown = again.length ? again : names;
+        kept.keepList(shown);
+        return asNames(shown);
       },
     });
     if (mine !== epoch) return;
     if (!title.trim()) await skip(id);
-    else await saveTitle(id, title.trim(), fromFlow);
+    else await saveTitle(id, title.trim(), fromFlow, noPoint);
   }
 
   // 写库失败放一行带"重试"的错误；返回有没有写成
@@ -211,14 +241,14 @@ export function useBookPitch(chat, getNovelId, onChanged) {
       chat.add(changeRow(L.changed, L.changedPoint, res.change_id));
     });
 
-  const saveTitle = (id, title, fromFlow) =>
+  const saveTitle = (id, title, fromFlow, noPoint) =>
     saving(async () => {
       await loadNovels();
       const before = novels.list.find((b) => b.novel_id === id)?.title ?? "";
       await renameNovel(id, title);
       const row = chat.add(changeRow(L.changed, L.changedName, ""));
       row.undoCall = () => renameNovel(id, before);
-      chat.add({ kind: "ai", text: fromFlow ? L.done : L.doneLater });
+      chat.add({ kind: "ai", text: !fromFlow ? L.doneLater : noPoint ? L.doneNoPoint : L.done });
     });
 
   return { reset, fold, run, refresh, owed, running };

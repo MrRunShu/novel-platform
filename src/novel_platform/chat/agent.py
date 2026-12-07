@@ -8,7 +8,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
-  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
+  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
@@ -18,6 +18,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 
 import logging
 import threading
+import time
 import uuid
 import warnings
 import weakref
@@ -59,6 +60,9 @@ SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技
 DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
 _UNDOABLE_EVENTS = ("changed", "node_created")
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
+_STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
+_EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
+_STALE_CARD = "这张卡已经过时了（在别处答过，或换了新的卡），请看现在的这一张"
 
 _log = logging.getLogger(__name__)
 
@@ -101,6 +105,11 @@ def _tool_events(update: dict) -> Iterator[dict]:
             yield from message.artifact or []
 
 
+def _card_data(waiting) -> dict:
+    """给页面的卡：暂停的内容加上它的 id，回答时带回来，认得出答的是哪张。"""
+    return {**waiting.value, "interrupt_id": waiting.id}
+
+
 def _check_reply(payload: dict, answer: object) -> object:
     """校验对当前卡的回复，返回送给 interrupt 的恢复值。"""
     if payload["type"] == "confirm":
@@ -139,6 +148,8 @@ class ChatManager:
         self._service = service
         self._lock = threading.Lock()
         self._busy: dict[str, RunningReply] = {}  # 正在发送或恢复的 thread id -> 这次回复（也就是占位）
+        # 回复 -> thread id。当场停掉的回复占位已经放了，后台线程却可能还没退出，删书时要靠这份账等它
+        self._replies: "weakref.WeakKeyDictionary[RunningReply, str]" = weakref.WeakKeyDictionary()
 
     # ---- 对话和页面范围 ----
 
@@ -182,6 +193,7 @@ class ChatManager:
             if thread_id in self._busy:
                 raise InvalidInput("这个对话正在回复，请等它结束")
             reply = self._busy[thread_id] = RunningReply()
+            self._replies[reply] = thread_id
             return reply
 
     def _release(self, thread_id: str, reply: RunningReply) -> None:
@@ -383,7 +395,8 @@ class ChatManager:
                 message, meta = chunk
                 if isinstance(message, AIMessageChunk) and meta.get("langgraph_node") == "agent":
                     if reply.stopped:
-                        raise Stopped  # 模型还在说：就地掐断，没说完的不进记忆
+                        # 停了之后的字不要。这里不能抛：丢下还在跑的图，掐不断模型（掐断见 RunningReply.model_guard）
+                        continue
                     if message.text:
                         produced = produced or bool(message.text.strip())
                         reply.add_text(message.id, message.text)
@@ -398,7 +411,7 @@ class ChatManager:
             if (chunk.get("pre_model_hook") or {}).get("summary"):
                 yield _event("context_summarized")
             if _INTERRUPT in chunk:
-                pending = chunk[_INTERRUPT][0].value
+                pending = _card_data(chunk[_INTERRUPT][0])
             for event in _tool_events(chunk):
                 produced = True
                 yield event
@@ -427,16 +440,18 @@ class ChatManager:
                     "configurable": {"thread_id": thread_id},
                     "tags": [block_tag(_BLOCK)],
                     "metadata": {trace.SESSION_KEY: session["id"], **trace.labels("chat_system", [block_tag(_BLOCK)])},
-                    "callbacks": self._service.callbacks_for(novel_id, model),
+                    # 掐断用的放最前：它拦下一次调用时，后面记账的回调还没开始记
+                    "callbacks": [reply.model_guard(), *self._service.callbacks_for(novel_id, model)],
                 }
                 with self._saver(novel_id, reply) as saver:
                     agent = self._agent(novel_id, page, session["deduce"], model, saver, reply)
                     if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
                         self._close_calls(agent, saver, config, memory.SKIPPED_BY_SAYING)
                     pending, produced = yield from self._stream(agent, agent_input, config, reply)
-                    if not (produced or pending or reply.stopped) and isinstance(agent_input, dict):
+                    if not (produced or pending or reply.stopped):
                         self._drop_empty_reply(agent, saver, config)
-                        yield _event("error", message=EMPTY_REPLY)
+                        said = isinstance(agent_input, dict)  # 说话能重试，回答卡不能
+                        yield _event("error", message=EMPTY_REPLY if said else _EMPTY_AFTER_ANSWER)
                         return
             except Stopped:
                 pass
@@ -463,7 +478,7 @@ class ChatManager:
         yield _event("done", pending=pending is not None)
 
     def _drop_empty_reply(self, agent, saver: SqliteSaver, config: dict) -> None:
-        """空回复不留在记忆里：重试时模型看到的最后一条还是作者的话。"""
+        """空回复不留在记忆里：重试时模型看到的最后一条还是作者的话（或卡的回答）。"""
         messages = memory.messages_of(saver.get_tuple(config))
         if messages and isinstance(messages[-1], AIMessage) and not messages[-1].tool_calls:
             agent.update_state(config, {"messages": [RemoveMessage(id=messages[-1].id)]}, as_node="agent")
@@ -486,7 +501,8 @@ class ChatManager:
     def _name(self, novel_id: str, session_id: str, first_text: str) -> None:
         """按作者的第一句话给对话起名；名字已经有了就不动。失败不报错：名字留空，前端显示「新对话」。"""
         try:
-            model = self._service.model_for(novel_id)
+            # 这里是另起的线程，认不出是哪个对话，要明说：轨迹才放进这个对话的文件夹
+            model = self._service.model_for(novel_id, trace.Job("聊天起名", session_id))
             title = ask(
                 model, "chat_title", first_text[:_TITLE_SOURCE_MAX], parse_title, format_retries=1, block="聊天起名"
             )
@@ -568,15 +584,19 @@ class ChatManager:
         *,
         pending_card_visible: bool = False,
         new_card_page: bool = False,
+        interrupt_id: str,
     ) -> Iterator[dict]:
         """回答当前停着的卡：问题卡 {answers: {题 id: {choices, text}}} 或 {skip: true}；确认卡 'primary' / 'secondary'。
-        page_scope 是回答时作者所在的页面：恢复要重建 agent，工具随页面定。"""
+        page_scope 是回答时作者所在的页面：恢复要重建 agent，工具随页面定。
+        interrupt_id 是页面上那张卡的 id：和现在停着的对不上就拒绝（另一个标签页里的旧卡）。"""
         session = self._check_session(novel_id, session_id)
         self._check_page_scope(novel_id, page_scope)
         waiting = memory.interrupts_of(self._checkpoint(novel_id, self._thread_id(novel_id, session_id)))
         if not waiting:
             raise InvalidInput("没有等你回答的卡")
         card = waiting[0]  # 和 history 给页面的是同一张
+        if card.id != interrupt_id:
+            raise InvalidInput(_STALE_CARD)
         # 先校验再恢复：坏值一旦送进去就留在记忆里了
         value = _check_reply(card.value, answer)
         # 按暂停的 id 恢复：旧数据里同时停着两张卡时，不指明是哪张会一直报错
@@ -594,7 +614,26 @@ class ChatManager:
         thread_id = self._thread_id(novel_id, session_id)
         with self._lock:
             reply = self._busy.get(thread_id)
-        verdict = reply.request_stop() if reply else "no"
+        verdict = self._stop(novel_id, thread_id, reply) if reply else "no"
+        return {"stopped": verdict != "no", "busy": verdict == "later"}
+
+    def stop_novel_and_wait(self, novel_id: str) -> None:
+        """停掉这本书所有对话正在进行的回复，并等后台线程退出：它们开着聊天库，Windows 上会让书删不掉。
+        等了 _STOP_WAIT 秒还没退出（工具没做完、模型迟迟不吐字）就报错。"""
+        prefix = self._thread_id(novel_id, "")
+        with self._lock:
+            busy = [(t, r) for t, r in self._busy.items() if t.startswith(prefix)]
+            replies = [r for r, t in self._replies.items() if t.startswith(prefix)]
+        for thread_id, reply in busy:
+            self._stop(novel_id, thread_id, reply)
+        deadline = time.monotonic() + _STOP_WAIT
+        for reply in replies:
+            if not reply.wait_ended(max(0.0, deadline - time.monotonic())):
+                raise InvalidInput("还在回复，稍后再删")
+
+    def _stop(self, novel_id: str, thread_id: str, reply: RunningReply) -> str:
+        """停一次回复，能当场收尾的就收；返回值同 RunningReply.request_stop。"""
+        verdict = reply.request_stop()
         if verdict == "now":
             try:
                 self._record_stop(novel_id, thread_id, reply)
@@ -602,7 +641,7 @@ class ChatManager:
                 self._release(thread_id, reply)
                 for event in (_event("stopped"), _event("done", pending=False), None):
                     reply.events.put(event)
-        return {"stopped": verdict != "no", "busy": verdict == "later"}
+        return verdict
 
     def history(self, novel_id: str, session_id: str) -> dict:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
@@ -621,7 +660,7 @@ class ChatManager:
         waiting = memory.interrupts_of(found)
         return {
             "messages": items,
-            "pending": waiting[0].value if waiting and not busy else None,
+            "pending": _card_data(waiting[0]) if waiting and not busy else None,
             "busy": busy,
             "context_summarized": bool(found and found.checkpoint["channel_values"].get("summary")),
         }

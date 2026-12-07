@@ -115,7 +115,10 @@ def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
 
 
 def chat_answer(svc, nid: str, scope: str, answer):
-    return svc.chat.answer(nid, chat_session(svc, nid, scope), scope, answer)
+    """像页面一样回答现在停着的那张卡；没有卡时 id 给空串，由被测代码报错。"""
+    sid = chat_session(svc, nid, scope)
+    pending = svc.chat.history(nid, sid)["pending"]
+    return svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"] if pending else "")
 
 
 def chat_history(svc, nid: str, scope: str = "world") -> dict:

@@ -1,12 +1,12 @@
 import { CONSOLE } from "./labels.js";
-import { addNote, askChat, chat, removeNote, requestApply } from "./stores/chat.js";
+import { addNote, askChat, chat, notesOf, removeNote, requestApply } from "./stores/chat.js";
 
 // 聚焦页的批注：每一处可批注的地方有一个 id（noteId）和一份描述 a = {noteId, label, target, scope}。
 // target 是后端认的形状 {kind: chapter_task|chapter_end|chapter_actual|head, chapter_id?}；label 是界面上的名字；scope 是聊天对话。
 // "发送给 AI"：变成输入框上方的一条说明条（chat.notes，kind 为 annotation），并马上请这个对话的面板替作者点一下"交给 AI"，只应用批注；
 // "保存"：只存草稿（chat.drafts），两种标记："批注待发送" 和 "批注已发送"（同一处有草稿时优先显示未发送）。都只在内存里。
 export const ANNOTATION = "annotation";
-export const annotationsOf = (scope) => chat.notes.filter((n) => n.scope === scope && n.kind === ANNOTATION);
+export const annotationsOf = (scope) => notesOf(scope).filter((n) => n.kind === ANNOTATION);
 // chapter_body 只在前端用：后端 annotations/apply 不认它（422），也不能随普通聊天消息发出，只能由页面确认后让 AI 重写章
 export const isBodyNote = (n) => n.target?.kind === "chapter_body";
 export const isOpen = (noteId) => chat.annoOpen === noteId;

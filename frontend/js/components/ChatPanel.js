@@ -11,7 +11,7 @@ import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
 import { errorText } from "../api.js";
 import { addNote, chat, refreshSuggestions, requestStation } from "../stores/chat.js";
-import { chatSessions, createSession, loadSessions, sessionOf } from "../stores/chatSessions.js";
+import { chatSessions, createSession, loadSessions, markUsed, sessionOf } from "../stores/chatSessions.js";
 import ChatCard from "./ChatCard.js";
 import PitchCards from "./PitchCards.js";
 import ChatSessions from "./ChatSessions.js";
@@ -74,7 +74,7 @@ export default {
     steps: { type: Array, default: () => [] },
     ready: { type: Boolean, default: true },
     autoStart: Boolean,
-    offer: { type: Object, default: null }, // {ask:{text,label}, resume:{text(title),label}|null}
+    offer: { type: Object, default: null }, // {ask:{text,label}, resume: 停在半路时是否只给常驻入口}
     visit: { type: String, default: "" }, // 有值：每次进入都自动开始一次（见 flowSession.autoStart）
     newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时"交给 AI"是单一动作（见 flowSession.assign），没有三项菜单
@@ -114,7 +114,7 @@ export default {
     );
     let cardVisible = false; // 发话时问题卡马上会折起来，所以先记下发话那一刻它在不在
     const pitch = useBookPitch(session, () => props.novelId, () => emit("changed"));
-    const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope, volumeName: props.volumeName }), {
+    const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope, volumeName: props.volumeName, steps: props.steps }), {
       go,
       changed: () => {
         emit("changed");
@@ -247,10 +247,12 @@ export default {
     const locked = computed(() => flow.busy.value);
     // 聚焦页批注点"发送给 AI"：只有已有的故事卡页、且批注是这个对话的，才替作者点一下"交给 AI"（有批注条时 assign 只应用批注）。
     // 按钮点不了的时候（正在写章、规划、分派）不应用，批注条留在输入框上方，等作者之后再点
+    // 聊天栏原来关着时，请求先到、面板后建：所以等对话还原完再取，取走就清掉
     watch(
-      () => chat.applyTick,
+      [() => chat.applyTick, () => settled.value],
       () => {
-        if (chat.applyScope !== props.scope || !props.planBase) return;
+        if (!settled.value || chat.applyScope !== props.scope || !props.planBase) return;
+        chat.applyScope = "";
         if (handoverDisabled.value) return session.add({ kind: "note", text: LABELS.anno.busyKeep });
         flow.assign(props.planBase);
       },
@@ -275,7 +277,7 @@ export default {
     const flowEntry = computed(() => {
       const title = flow.resumeTitle.value;
       if (!title || pitch.running.value) return null;
-      return { text: props.offer?.resume?.text(title) ?? R.flow(title), label: R.go };
+      return { text: R.flow(title), label: R.go };
     });
     const pitchEntry = computed(() => (pitches() && !flow.busy.value ? (R[pitch.owed.value] ?? null) : null));
 
@@ -326,6 +328,7 @@ export default {
         flow.fold();
         pitch.fold();
         if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
+        markUsed(chatSessions.currentId);
         cardVisible = showing;
         const sent = session.send(payload, restore); // 请求体在这一步同步拼好
         cardVisible = false;
@@ -334,7 +337,7 @@ export default {
       nextTick(toBottom);
     }
 
-    const { messages, busy, summarized, undo, retry, stop } = session;
+    const { messages, busy, stopping, summarized, undo, retry, stop } = session;
     useSuggestionHistory(suggest.list, settled, messages, session.add);
     // 只有待采纳的画在消息流最末尾；采纳、拒绝过的已经变成上面的历史行
     const suggestions = computed(() => suggest.list.value.filter((s) => s.phase === "pending"));
@@ -345,11 +348,11 @@ export default {
     // 还没人说过话的对话，顶上放一句开场白（说明上下文是干净的）；还没有对话时是原来的空白提示
     const emptyText = computed(() => {
       const now = sessionOf(chatSessions.currentId);
-      if (!now) return "还没有对话。想改什么、想聊什么，直接在下面说。";
+      if (!now) return "这里还没开对话。想改什么、想聊什么，直接在下面说。";
       return now.deduce ? CHAT_SESSIONS.openingDeduce : CHAT_SESSIONS.openingChat;
     });
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
-    return { LA, summarizedText: LABELS.summarized, summarized, flowEntry, pitchEntry, pitch, emptyText, untouched, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, flowEntry, pitchEntry, pitch, emptyText, untouched, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -387,6 +390,7 @@ export default {
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
+        <div v-if="stopping" class="row row--note row--quiet" role="status"><div class="row__line"><span class="row__text">{{ stoppingText }}</span></div></div>
         <ResumeEntry v-if="pitchEntry" :key="pitchEntry.text" :text="pitchEntry.text" :label="pitchEntry.label" @resume="pitch.run()" />
         <ResumeEntry v-if="flowEntry" :key="flowEntry.text" :text="flowEntry.text" :label="flowEntry.label" @resume="flow.resume()" />
         <QuestionCard v-if="questions.length && planBase && canReplan" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
@@ -395,6 +399,6 @@ export default {
         <WriteStatus v-if="writeStatus" :status="writeStatus" @stop="$emit('stop-write')" @result="$emit('see-result')" />
       </div>
       <Composer :modifier="modifier" :scope="scope" :handover-label="handoverLabel" :busy="busy" :locked="locked" :waiting="flow.busy.value" :allow-empty="!!flow.waitingIdea.value"
-                :flowing="flowing" :rest-disabled="restDisabled" :handover-mode="single ? 'single' : 'menu'" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
+                :flowing="flowing" :rest-disabled="restDisabled" :handover-mode="single ? 'single' : $props.flow ? 'menu' : 'none'" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
     </section>`,
 };

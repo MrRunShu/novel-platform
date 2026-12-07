@@ -501,7 +501,9 @@ CONFIRM = {
 def test_confirm_card_primary_and_secondary(tmp_path, answer, label):
     svc, nid, fake = make(tmp_path, [ai_message("", ("ask_user", CONFIRM)), ai_message("收到")])
     first = say(svc, nid)
-    assert first[-2]["data"] == {
+    card = dict(first[-2]["data"])
+    assert card.pop("interrupt_id")
+    assert card == {
         "type": "confirm",
         "text": "要写下一章吗？",
         "primary": {"label": "写下一章", "action": "dismiss"},

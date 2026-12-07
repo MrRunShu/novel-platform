@@ -170,14 +170,15 @@ _TEXT_HINTS = (
 
 def call_failed(exc: Exception) -> LLMError:
     """调用模型失败的统一说法（写章、流程、聊天都走这里）：openai / httpx / google 的异常种类很多，包成我们自己的类型。"""
-    original = str(exc)[:_ORIGINAL_MAX]
+    full = trace.redact(str(exc))  # 先过滤再截断：截在 key 中间就认不出了
+    original = full[:_ORIGINAL_MAX]
     code = getattr(exc, "status_code", None)
     by_status = (h for low, high, h in _STATUS_HINTS if isinstance(code, int) and low <= code <= high)
     by_name = (h for word, h in _NAME_HINTS if word in type(exc).__name__)
     by_text = (h for words, h in _TEXT_HINTS if any(w in original.lower() for w in words))
     hint = next(by_status, None) or next(by_name, None) or next(by_text, None)
     if hint is None:
-        return LLMError(f"调用模型失败：{exc}")
+        return LLMError(f"调用模型失败：{full}")
     return LLMError(f"{hint}（{original}）" if original else hint)
 
 

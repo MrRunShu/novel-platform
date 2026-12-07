@@ -1,4 +1,4 @@
-import { ref, reactive } from "vue";
+import { ref, reactive, watch } from "vue";
 import { ApiError, api, errorText } from "./api.js";
 import { draftKey, dropDraft } from "./cardDrafts.js";
 import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
@@ -80,6 +80,8 @@ const workingText = (tool) => WORKING[tool] ?? "正在处理…";
 export function useChatSession(where, handlers) {
   const messages = ref([]);
   const busy = ref(false);
+  const stopping = ref(false); // 点了停止，但有个工具正在做事，做完才停
+  watch(busy, (replying) => replying || (stopping.value = false));
   const summarized = ref(false); // 较早的对话是否已经压缩成摘要
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let seq = 0;
@@ -113,7 +115,8 @@ export function useChatSession(where, handlers) {
     return { kind: "card", payload: { ...payload, ...key }, reply: null };
   };
   const stoppedNote = () => ({ kind: "note", quiet: true, text: "已停止" });
-  const askedNote = (d) => ({ kind: "note", quiet: true, text: [d.text || d.questions.join("；"), d.skipped ? "没有回答" : d.answers.join("；") || d.label].join(" → ") });
+  // 问题卡的每条回答自带问题原文（"问题：答案"），有回答时不再另写一遍问题
+  const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.skipped ? "没有回答" : d.label].join(" → ") });
 
   function fromHistory(m) {
     if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier };
@@ -133,7 +136,8 @@ export function useChatSession(where, handlers) {
   // 停止按钮：让后端停下来；正在读的流随后自己收到 stopped、done，轮询的下一次看到它不忙了
   async function stop() {
     try {
-      await api("POST", base() + "/stop");
+      const res = await api("POST", base() + "/stop");
+      stopping.value = res.busy && busy.value;
     } catch (e) {
       add({ kind: "error", text: errorText(e), retryable: false });
     }
@@ -323,9 +327,23 @@ export function useChatSession(where, handlers) {
 
   function answer(card, value) {
     card.reply = value; // 先折起来；开流前被拒绝再展开
-    return run({ path: base() + "/answer", body: { ...page(), answer: value }, onRejected: () => (card.reply = null) }).then(
-      () => card.reply !== null && dropDraft(card.payload.draftKey),
-    );
+    const body = { ...page(), answer: value, interrupt_id: card.payload.interrupt_id };
+    const onRejected = (reason) => {
+      card.reply = null;
+      reload(reason);
+    };
+    return run({ path: base() + "/answer", body, onRejected }).then(() => card.reply !== null && dropDraft(card.payload.draftKey));
+  }
+
+  // 回答被拒绝（多半是卡过时了）：重取历史，换成现在停着的那张。流程的卡不在历史里，原样放回
+  async function reload(reason) {
+    const flowCards = messages.value.filter((m) => m.kind === "card" && m.reply === null && m.payload.source === "flow");
+    const loaded = load();
+    const mine = epoch;
+    await loaded;
+    if (mine !== epoch) return;
+    messages.value.push(...flowCards);
+    add({ kind: "error", text: reason, retryable: false });
   }
 
   function retry(row) {
@@ -350,5 +368,5 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  return { messages, busy, summarized, add, remove, load, send, answer, retry, undo, stop, leave };
+  return { messages, busy, stopping, summarized, add, remove, load, send, answer, retry, undo, stop, leave };
 }

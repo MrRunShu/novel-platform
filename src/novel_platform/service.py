@@ -122,6 +122,8 @@ class Service:
         self._planning_lock = threading.Lock()
         # 规划被校验打回、正在重问第几次：只在进程内，给前端轮询显示进度，规划结束就清掉
         self._plan_retries: dict[tuple[str, str], int] = {}
+        # 进行中的流程各站的轨迹文件：(小说, scope, 任务 id, 对话 id)
+        self._stations: dict[tuple[str, str, str, str], trace.Job] = {}
 
     @contextmanager
     def _planning_slot(self, novel_id: str, owner_id: str, busy_message: str):
@@ -166,16 +168,35 @@ class Service:
 
     # ---- 流程的共用部分 ----
 
-    def callbacks_for(self, novel_id: str, model: BaseChatModel) -> list:
-        """这本书的模型回调：用量记录（型号名取自 model）和排查轨迹。"""
+    def callbacks_for(self, novel_id: str, model: BaseChatModel, job: trace.Job | None = None) -> list:
+        """这本书的模型回调：用量记录（型号名取自 model）和排查轨迹。job 不给的只有聊天回复本身（记进对话的轨迹）。"""
         name = getattr(model, "model_name", None) or getattr(model, "model", None) or ""
-        return [UsageHandler(self.root, novel_id, str(name)), trace.TraceHandler(self.root, novel_id)]
+        return [UsageHandler(self.root, novel_id, str(name)), trace.TraceHandler(self.root, novel_id, job)]
 
-    def model_for(self, novel_id: str) -> BaseChatModel:
-        """当前模型，挂上这本书的用量和轨迹回调。
+    def model_for(self, novel_id: str, job: str | trace.Job) -> BaseChatModel:
+        """当前模型，挂上这本书的用量和轨迹回调。job 说这些调用是在干什么：一个动作取一次模型、全程用它，
+        轨迹就在同一个文件里；跨几次请求的活自己留着 Job 传进来。
         只对直接调用有效：create_react_agent 给模型绑工具时会丢掉 with_config 带的回调，agent 要把回调放进运行配置（见 chat.py）。"""
         model = self.get_model()
-        return model.with_config(callbacks=self.callbacks_for(novel_id, model))
+        job = trace.Job(job) if isinstance(job, str) else job
+        return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
+
+    def _station_job(self, novel_id: str, scope: str, task_id: str) -> trace.Job:
+        """流程（补完、卷纲和故事卡问答）里的一站是一次活，跨好几次请求：追问、起草、问题和回答记进同一个文件。
+        聊天代答的部分另算一份，放在那个对话名下。只记在内存里：重启后接着做同一站会另起一个文件。"""
+        key = (novel_id, scope, task_id, trace.current_session())
+        kind = parse_scope(scope)[0]
+        what = f"{'补完' if kind == 'world' else '规划'}_{self._tasks(kind)[task_id].title}"
+        return self._stations.setdefault(key, trace.Job(what))
+
+    def _forget_stations(self, novel_id: str, scope: str, keep: str = "") -> None:
+        """这条流程里除 keep 以外的站做完了（或作废了）：下次再做另起文件。"""
+        for key in [k for k in list(self._stations) if k[:2] == (novel_id, scope) and k[2] != keep]:
+            self._stations.pop(key, None)
+
+    def _card_label(self, novel_id: str, volume: str, card_id: str) -> str:
+        """轨迹文件名里认卡用。"""
+        return plan.read_card(self.root, novel_id, card_id, volume=volume)["title"][:10]
 
     def _tasks(self, kind: str) -> dict:
         if kind == "world":
@@ -200,7 +221,8 @@ class Service:
         with novels.checkpoints(self.root, novel_id) as cp:
             with self._locks.setdefault(thread_id, threading.Lock()):
                 saver = SqliteSaver(cp)
-                graph = build_flow_graph(tasks, ctx_base, lambda: self.model_for(novel_id), saver)
+                get_model = lambda task_id: self.model_for(novel_id, self._station_job(novel_id, scope, task_id))
+                graph = build_flow_graph(tasks, ctx_base, get_model, saver)
                 yield graph, saver, {"configurable": {"thread_id": thread_id}}
 
     def _settle(self, novel_id: str, scope: str, kind: str, out: dict, saver: SqliteSaver, cfg: dict) -> dict:
@@ -208,10 +230,12 @@ class Service:
         if out.get("__interrupt__"):
             paused = out["__interrupt__"][0].value
             # 断点走完就删：问过什么要留在轨迹里
+            self._forget_stations(novel_id, scope, keep=paused["task"])
             trace.record(
                 self.root,
                 novel_id,
                 "flow_pause",
+                job=self._station_job(novel_id, scope, paused["task"]),
                 scope=scope,
                 task=paused["task"],
                 round=paused["round"],
@@ -221,6 +245,7 @@ class Service:
             )
             return {"pending": True, **paused}
         saver.delete_thread(cfg["configurable"]["thread_id"])
+        self._forget_stations(novel_id, scope)
         return {
             "done": True,
             "discarded": out["discarded"],
@@ -268,7 +293,9 @@ class Service:
         with self._flow(novel_id, scope, kind, volume) as (graph, saver, cfg):
             if pending_review(graph, cfg) is not None:  # 直接重新开始会悄悄丢掉进行中的流程
                 raise errors.InvalidInput("有一次流程正在进行，请先处理")
-            trace.record(self.root, novel_id, "flow_start", scope=scope, queue=queue, idea=idea)
+            self._forget_stations(novel_id, scope)
+            job = self._station_job(novel_id, scope, queue[0])
+            trace.record(self.root, novel_id, "flow_start", job=job, scope=scope, queue=queue, idea=idea)
             out = graph.invoke(start_input(novel_id, queue, idea, skip_questions), cfg)
             return self._settle(novel_id, scope, kind, out, saver, cfg)
 
@@ -305,6 +332,7 @@ class Service:
                 self.root,
                 novel_id,
                 "flow_reply",
+                job=self._station_job(novel_id, scope, payload["task"]),
                 scope=scope,
                 task=payload["task"],
                 round=payload["round"],
@@ -330,7 +358,7 @@ class Service:
         entries = docs.list_docs(self.root, novel_id, self.categories)
         if not book_names.pick_docs(entries):  # 没内容就别去拿模型（没配 key 时也不该报错）
             return []
-        return book_names.suggest(self.model_for(novel_id), entries)
+        return book_names.suggest(self.model_for(novel_id, "书名候选"), entries)
 
     def suggest_pitches(self, novel_id: str) -> list[dict]:
         """这本书的卖点候选 [{point, positioning, ask}]（用量计入这本书）；大纲还没有内容或模型答不好时是空列表。"""
@@ -338,7 +366,7 @@ class Service:
         entries = docs.list_docs(self.root, novel_id, self.categories)
         if not any(e["name"] == book_names.MAIN_DOC and docs.has_content(e["text"]) for e in entries):
             return []  # 没有大纲就别去拿模型（没配 key 时也不该报错）
-        return pitch.suggest_pitches(self.model_for(novel_id), book_names.pick_docs(entries))
+        return pitch.suggest_pitches(self.model_for(novel_id, "卖点候选"), book_names.pick_docs(entries))
 
     def apply_pitch(self, novel_id: str, point: str, positioning: str, title: str) -> dict:
         """把选定的卖点和核心定位写进大纲（作者的改动，可撤销），title 非空就同时改书名。返回 {change_id, title}。"""
@@ -354,8 +382,7 @@ class Service:
             self.categories,
             summary="选定卖点",
         )
-        if state.pitch_step(self.root, novel_id) == "point":
-            state.set_pitch_step(self.root, novel_id, "title")
+        state.finish_pitch_point(self.root, novel_id)
         if title.strip():
             novels.rename(self.root, novel_id, title)
         return {"change_id": change_id, "title": novels.get_meta(self.root, novel_id)["title"]}
@@ -364,6 +391,7 @@ class Service:
         """删除整本小说。先按固定顺序拿齐这本书所有流程的锁，免得删除时正好有流程在写文件；
         书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。"""
         volumes = plan.list_volumes(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
+        self.chat.stop_novel_and_wait(novel_id)  # 回复开着聊天库，目录改不了名；停不下来在这里就报错
         self.writers.stop_novel_and_wait(novel_id)  # 自动存盘会把刚删掉的目录重建出来
         threads = {f"{novel_id}:world", *(f"{novel_id}:{VOLUME_PREFIX}{v['id']}" for v in volumes)}
         threads |= {t for t in list(self._locks) if t.startswith(f"{novel_id}:")}
@@ -384,7 +412,8 @@ class Service:
             undo.forget(novel_id, ref)
 
     def delete_chat_session(self, novel_id: str, session_id: str) -> None:
-        """删一个聊天对话：它的消息一并清掉；已经写进库里的东西不受影响。正在回复的对话不能删（删了检查点，流还在写）。"""
+        """删一个聊天对话：它的消息一并清掉；已经写进库里的东西不受影响。正在回复的对话不能删（删了检查点，流还在写）。
+        这个对话的轨迹文件和子文件夹故意不删：排查记录要留着（整本书删掉时随书目录一起没）。"""
         if self.chat.is_busy(novel_id, session_id):
             raise errors.InvalidInput("这个对话正在回复")
         chat_sessions.delete(self.root, novel_id, session_id)
@@ -428,7 +457,7 @@ class Service:
                         volume,
                         card_id,
                         self.categories,
-                        self.model_for(novel_id),
+                        self.model_for(novel_id, f"规划卡_{card['title'][:10]}"),
                         on_retry=on_retry,
                     )
                 if plan.read_card(self.root, novel_id, card_id, volume=volume)["pending"] == plan.PENDING_REJECTED:
@@ -465,7 +494,7 @@ class Service:
                 volume,
                 card_id,
                 self.categories,
-                self.model_for(novel_id),
+                self.model_for(novel_id, f"规划卡_{self._card_label(novel_id, volume, card_id)}"),
                 direction=direction,
                 opinion=opinion,
                 on_retry=on_retry,
@@ -484,39 +513,41 @@ class Service:
     def plan_volume_directions(self, novel_id: str, volume: str) -> dict:
         """让 AI 给这一卷的卷纲提三个方向并存起来（盖掉没选的旧方向），返回 {directions}。可能耗时几十秒。
         网页的按钮和聊天的 propose_directions 工具都走这里。卷纲正在问答中就拒绝。"""
-        plan.read_volume(self.root, novel_id, volume)
+        number = plan.read_volume(self.root, novel_id, volume)["position"]
         with self._planning_volume(novel_id, volume):
             if self._outline_flow_pending(novel_id, volume):
                 raise errors.InvalidInput("卷纲正在问答中，请先答完或放弃")
-            found, _ = plan_outline.propose_directions(
-                self.root, novel_id, volume, self.categories, self.model_for(novel_id)
-            )
+            model = self.model_for(novel_id, f"卷纲方向_第{number}卷")
+            found, _ = plan_outline.propose_directions(self.root, novel_id, volume, self.categories, model)
         return {"directions": found}
 
     def propose_beats(self, novel_id: str, volume: str, answers: str = "") -> dict:
         """让 AI 给这一卷提几个节拍，存成待确认的，返回 {beats}。answers 是作者在聊天里回答的话。聊天的 propose_beats 工具走这里。"""
-        plan.read_volume(self.root, novel_id, volume)
+        number = plan.read_volume(self.root, novel_id, volume)["position"]
         with self._planning_volume(novel_id, volume):
-            found = plan_beats.propose_beats(self.root, novel_id, volume, self.model_for(novel_id), answers)
+            model = self.model_for(novel_id, f"节拍建议_第{number}卷")
+            found = plan_beats.propose_beats(self.root, novel_id, volume, model, answers)
         return {"beats": found}
 
     def check_beats(self, novel_id: str, volume: str) -> dict:
         """让 AI 检验这一卷的节拍表，返回 {links, items}。不存结果。"""
-        plan.read_volume(self.root, novel_id, volume)
-        return plan_beats.check_beats(self.root, novel_id, volume, self.model_for(novel_id))
+        number = plan.read_volume(self.root, novel_id, volume)["position"]
+        model = self.model_for(novel_id, f"节拍检验_第{number}卷")
+        return plan_beats.check_beats(self.root, novel_id, volume, model)
 
     def plan_volume_outline(self, novel_id: str, volume: str, index: int) -> dict:
         """作者选了第 index 个方向：AI 写一份卷纲草稿存起来，等作者采纳（不直接落卷纲）。返回 {proposal}。
         调用失败方向还留着，可以再点。"""
         if self.outline_task is None:
             raise errors.InvalidInput("未配置规划指导文件")
+        number = plan.read_volume(self.root, novel_id, volume)["position"]
         with self._planning_volume(novel_id, volume):
             proposal = plan_outline.propose_outline(
                 self.root,
                 novel_id,
                 volume,
                 self.categories,
-                self.model_for(novel_id),
+                self.model_for(novel_id, f"卷纲草稿_第{number}卷"),
                 task=self.outline_task,
                 index=index,
             )
@@ -540,8 +571,9 @@ class Service:
         with self._planning_card(novel_id, card_id):
             if plan.read_card_chapters(self.root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume):
                 raise errors.InvalidInput("这张卡已经有章了，不用再提方向")
+            model = self.model_for(novel_id, f"卡方向_{self._card_label(novel_id, volume, card_id)}")
             found, suggested = plan_outline.propose_directions(
-                self.root, novel_id, volume, self.categories, self.model_for(novel_id), card_id=card_id
+                self.root, novel_id, volume, self.categories, model, card_id=card_id
             )
         return {"directions": found, "beats": suggested}
 
@@ -562,7 +594,8 @@ class Service:
         """让 AI 按作者的批注改这张卡的章计划，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
         AI 的路径，不认可这张卡。"""
         self.ensure_not_writing(novel_id, volume, card_id)
-        return apply_annotations(self.root, novel_id, volume, card_id, notes, self.model_for(novel_id))
+        model = self.model_for(novel_id, f"按批注改_{self._card_label(novel_id, volume, card_id)}")
+        return apply_annotations(self.root, novel_id, volume, card_id, notes, model)
 
     def undo_plan_change(self, novel_id: str, volume: str, card_id: str, change_id: str) -> None:
         """撤销一次按批注改；这几处之后被作者手改过就拒绝。"""
@@ -594,9 +627,8 @@ class Service:
         if self.writers.is_active((novel_id, volume, card_id)):
             raise errors.InvalidInput("这张卡正在写章，请等写完再重试")
         with self._updating_chapter(novel_id, chapter_id):
-            proposed, error = propose_for_chapter(
-                self, novel_id, volume, card_id, chapter_id, chapter["body"], self.model_for(novel_id)
-            )
+            model = self.model_for(novel_id, f"重试写后更新_第{chapter['position']}章")
+            proposed, error = propose_for_chapter(self, novel_id, volume, card_id, chapter_id, chapter["body"], model)
         return {"proposed": proposed, "error": error}
 
     def discard_chapter(self, novel_id: str, volume: str, card_id: str, chapter_id: str) -> str:

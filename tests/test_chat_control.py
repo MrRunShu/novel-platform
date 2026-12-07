@@ -1,4 +1,4 @@
-"""聊天的控制和记录：停止与断线、问题卡不挡路、重试和空回复、历史还原、上下文压缩、排查轨迹、力量体系三层结构。"""
+"""聊天的控制和记录：停止与断线、问题卡不挡路、重试和空回复、历史还原、上下文压缩、力量体系三层结构。"""
 
 import json
 import re
@@ -7,21 +7,33 @@ import time
 from typing import Any
 
 import pytest
-from conftest import FakeToolChat, GUIDE, PLAN_GUIDE, ai_message, chat_history, chat_send, chat_session, plan_reply
+from conftest import (
+    GUIDE,
+    PLAN_GUIDE,
+    FakeToolChat,
+    ai_message,
+    chat_answer,
+    chat_history,
+    chat_send,
+    chat_session,
+)
 from fastapi.testclient import TestClient
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage
+from langchain_core.outputs import ChatGenerationChunk
 from pydantic import Field
-from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, new_card, say
+from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, say
 
 from novel_platform.app import create_app
+from novel_platform.chat import agent as chat_agent
 from novel_platform.chat import compress
 from novel_platform.chat import tools as chat_tools
 from novel_platform.chat.agent import Page
+from novel_platform.chat.running import RunningReply, Stopped
 from novel_platform.errors import InvalidInput
-from novel_platform.llm.client import PROMPTS_DIR, ask
+from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide, split_extras
 from novel_platform.service import Service
-from novel_platform.storage import abilities, ability_proposal, changes, plan, state, undo
+from novel_platform.storage import abilities, ability_proposal, changes, plan, undo
 from novel_platform.storage.files import stamp
 
 SECOND_EDIT = ("edit_content", {"ref": DOC, "new_text": "再改一次", "summary": "二"})
@@ -156,8 +168,7 @@ def test_stop_over_http_and_when_nothing_is_running(tmp_path):
 def test_only_one_card_per_turn(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION, ASK_QUESTION), ai_message("好")], strict=True)
     assert names(say(svc, nid))[-2:] == ["card", "done"]
-    sid = chat_session(svc, nid, "world")
-    done = list(svc.chat.answer(nid, sid, "world", {"skip": True}))
+    done = list(chat_answer(svc, nid, "world", {"skip": True}))
     assert names(done)[-1] == "done"
     results = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]
     assert any("一次只能弹一张" in r for r in results) and chat_history(svc, nid)["pending"] is None
@@ -168,8 +179,7 @@ def test_a_session_already_stuck_with_two_cards_can_be_answered(tmp_path, monkey
     with monkeypatch.context() as old:  # 旧代码没有"一轮一张"：两张卡同时停住
         old.setattr(chat_tools, "_first_ask", lambda messages, call_id: True)
         say(svc, nid)
-    sid = chat_session(svc, nid, "world")
-    assert names(list(svc.chat.answer(nid, sid, "world", {"skip": True})))[-1] == "done"
+    assert names(list(chat_answer(svc, nid, "world", {"skip": True})))[-1] == "done"
     assert chat_history(svc, nid)["pending"] is None
 
 
@@ -187,8 +197,7 @@ def test_saying_something_while_a_card_waits_skips_the_card(tmp_path):
 def test_history_keeps_the_question_and_the_answer(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")])
     say(svc, nid)
-    sid = chat_session(svc, nid, "world")
-    list(svc.chat.answer(nid, sid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}))
+    list(chat_answer(svc, nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}))
     [asked] = [m for m in chat_history(svc, nid)["messages"] if m.get("event") == "asked"]
     assert asked["data"]["questions"] == ["主角什么出身？"]
     assert asked["data"]["answers"] == ["主角什么出身？：孤儿"] and asked["data"]["skipped"] is False
@@ -313,7 +322,9 @@ def test_a_long_chat_is_compressed_but_history_stays_complete(tmp_path, monkeypa
     assert len(last) == 2 and "更早的对话（已压缩成摘要）" in last[1].content and "主角叫罗兰" in last[1].content
     assert "作者：主角叫罗兰" in fake.seen[1][-1].content  # 总结用的是作者原话
     history = chat_history(svc, nid)
-    assert [x["role"] for x in trace_lines(tmp_path, nid)] == ["chat_system", "chat_summary", "chat_system"]
+    traced = tmp_path / nid / "轨迹" / f"{chat_session(svc, nid, 'world')}.jsonl"  # 压缩那次也记在对话自己的轨迹里
+    roles_traced = [json.loads(x)["role"] for x in traced.read_text(encoding="utf-8").splitlines()]
+    assert roles_traced == ["chat_system", "chat_summary", "chat_system"]
     assert history["context_summarized"] is True and len(users(history)) == 2
     assert roles(history) == ["user", "assistant", "user", "assistant"]
 
@@ -325,74 +336,6 @@ def test_when_the_summary_fails_only_recent_turns_are_sent(tmp_path, monkeypatch
     assert names(say(svc, nid, "第二句"))[-1] == "done"  # 总结返回空：当失败
     assert len(fake.seen[-1]) == 2 and "很长的第一句" not in fake.seen[-1][1].content
     assert chat_history(svc, nid)["context_summarized"] is False
-
-
-# ---- 排查轨迹 ----
-
-
-def trace_lines(tmp_path, nid):
-    return [json.loads(x) for x in (tmp_path / nid / "轨迹.jsonl").read_text(encoding="utf-8").splitlines()]
-
-
-def test_trace_records_chat_model_calls_tools_and_the_session(tmp_path):
-    svc, nid, _ = make(tmp_path, [ai_message("我改。", EDIT), ai_message("好了")], tokens=(7, 3))
-    say(svc, nid, "改总纲")
-    lines = trace_lines(tmp_path, nid)
-    assert [x["kind"] for x in lines] == ["model", "tool", "model"]
-    first, tool, second = lines
-    assert first["session"] == chat_session(svc, nid, "world") and first["role"] == "chat_system"
-    assert first["block"] == "聊天" and first["tokens_in"] == 7 and first["time"]
-    assert "你是网文写作平台" in first["system"] and "改总纲" in first["input"][0]["text"]
-    assert first["tool_calls"][0]["name"] == "edit_content" and first["reply"] == "我改。"
-    assert tool["tool"] == "edit_content" and "已改" in tool["result"] and tool["args"]["new_text"] == "改后的总纲"
-    assert [m["type"] for m in second["input"]] == ["tool"]  # 只记这次新带上的消息
-
-
-def test_trace_records_flow_questions_and_answers_and_stop(tmp_path):
-    svc, nid, fake = gated(tmp_path, [ai_message("说到一半就停")])
-    svc.start_flow(nid, "world", ["s1"])
-    svc.reply_flow(nid, "world", {"action": "discard"})
-    sid = chat_session(svc, nid, "world")
-    events = chat_send(svc, nid, "world", "嗨")
-    next(events)
-    svc.chat.stop(nid, sid)
-    fake.gate.set()
-    list(events)
-    lines = trace_lines(tmp_path, nid)
-    pause = next(x for x in lines if x["kind"] == "flow_pause")
-    assert pause["task"] == "s1" and pause["card"]["questions"][0]["question"] == "这本书是什么题材？"
-    assert next(x for x in lines if x["kind"] == "flow_reply")["reply"] == {"action": "discard"}
-    assert next(x for x in lines if x["kind"] == "stop")["session"] == sid
-
-
-def test_trace_records_other_model_calls_once_with_role_and_errors(tmp_path):
-    svc, nid, fake = make(tmp_path, [ai_message("书名")])
-
-    ask(svc.model_for(nid), "chat_title", "第一句话", str, block="聊天起名")
-    with pytest.raises(Exception):
-        ask(svc.model_for(nid), "chat_title", "第二句话", str, block="聊天起名")
-    good, bad = trace_lines(tmp_path, nid)
-    assert good["role"] == "chat_title" and good["block"] == "聊天起名" and good["input"][0]["text"] == "第一句话"
-    assert "预设响应已用完" in bad["error"] and "session" not in good
-
-
-def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, monkeypatch):
-    svc, nid, _ = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
-    monkeypatch.setenv("NOVEL_TRACE", "0")
-    say(svc, nid)
-    assert not (tmp_path / nid / "轨迹.jsonl").exists()
-    monkeypatch.delenv("NOVEL_TRACE")
-    say(svc, nid)
-    monkeypatch.setattr(state, "TRACE_MAX_BYTES", 10)
-    say(svc, nid)
-    assert len(trace_lines(tmp_path, nid)) == 1 and (tmp_path / nid / "轨迹.1.jsonl").is_file()
-
-    def boom(*args):
-        raise OSError("盘满了")
-
-    monkeypatch.setattr(state, "append_trace", boom)
-    fresh = Service(tmp_path, lambda: FakeToolChat(script=[ai_message("照常")]), GUIDE, plan_guide=PLAN_GUIDE)
-    assert names(say(fresh, nid))[-1] == "done"
 
 
 # ---- 力量体系三层 ----
@@ -441,16 +384,110 @@ def test_the_example_in_the_draft_prompt_is_a_valid_three_level_system(tmp_path)
     three_levels(tmp_path, nid)
 
 
-def test_a_model_call_made_inside_a_chat_tool_is_traced_once_under_its_own_role(tmp_path):
-    call = ("plan_card_chapters", {})
-    svc, nid, _ = make(
-        tmp_path, [ai_message("", call), ai_message(plan_reply(3)), ai_message("规划好了")], tokens=(1, 1)
-    )
-    say(svc, nid, "拆章", scope=f"card:{new_card(tmp_path, nid)}")
-    inner = [x for x in trace_lines(tmp_path, nid) if x.get("role") == "plan_chapters"]
-    assert len(inner) == 1 and inner[0]["kind"] == "model" and inner[0]["block"] == "故事卡"
-
-
 def test_stamps_are_strictly_increasing_even_when_the_clock_has_not_ticked():
     made = [stamp() for _ in range(500)]
     assert made == sorted(set(made))
+
+
+# ---- 停止要掐断模型；删书、过时的卡、空回复 ----
+
+
+class Drip(FakeToolChat):
+    """像真模型那样一直吐字（每 10 毫秒一个）。produced 数吐了几个，closed 说明这条流被放掉了。"""
+
+    total: int = 500
+    produced: int = 0
+    closed: Any = Field(default_factory=threading.Event)
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        try:
+            for _ in range(self.total):
+                time.sleep(0.01)
+                self.produced += 1
+                yield ChatGenerationChunk(message=AIMessageChunk(content="字"))
+        finally:
+            self.closed.set()
+
+
+def dripping(tmp_path):
+    """起一个正在不停吐字的回复。返回时页面已经收到过第一个字。"""
+    svc, nid, _ = make(tmp_path, [])
+    fake = Drip(script=[])
+    svc.get_model = lambda: fake
+    events = chat_send(svc, nid, "world", "说长一点")
+    assert next(events)["event"] == "token"
+    return svc, nid, fake, events
+
+
+def test_stop_cuts_the_model_off_instead_of_letting_it_generate_to_the_end(tmp_path, caplog):
+    svc, nid, fake, events = dripping(tmp_path)
+    sid = chat_session(svc, nid, "world")
+    wait_until(lambda: fake.produced >= 20)
+    assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": False}
+    at_stop = fake.produced
+    assert fake.closed.wait(2), "模型的流没有被放掉"
+    time.sleep(0.3)
+    assert fake.produced <= at_stop + 2 < fake.total
+    assert names(list(events))[-2:] == ["stopped", "done"]
+    assert roles(chat_history(svc, nid)) == ["user", "assistant", "stopped"]
+    assert "cannot schedule new futures" not in caplog.text
+
+
+def test_the_model_guard_leaves_calls_inside_a_working_tool_alone():
+    reply = RunningReply()
+    guard = reply.model_guard()
+    reply.start_tool()
+    assert reply.request_stop() == "later"
+    guard.on_chat_model_start({}, [], run_id=None)  # 工具里的调用让它做完
+    guard.on_llm_new_token("字")
+    other = RunningReply()
+    assert other.request_stop() == "now"
+    with pytest.raises(Stopped):
+        other.model_guard().on_llm_new_token("字")
+
+
+def test_deleting_a_book_stops_its_running_reply(tmp_path):
+    svc, nid, fake, events = dripping(tmp_path)
+    svc.delete_novel(nid)
+    assert not (tmp_path / nid).exists() and fake.produced < fake.total
+    assert names(list(events))[-2:] == ["stopped", "done"]
+
+
+def test_a_reply_that_will_not_end_blocks_deletion_with_a_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(chat_agent, "_STOP_WAIT", 0.2)
+    svc, nid, fake = gated(tmp_path, [ai_message("说到一半就卡住了")])
+    events = chat_send(svc, nid, "world", "说吧")
+    next(events)
+    assert fake.reached.wait(5)
+    for _ in range(2):  # 第一次停掉之后占位已经放了，后台线程还卡着：第二次照样要认出来
+        with pytest.raises(InvalidInput, match="还在回复，稍后再删"):
+            svc.delete_novel(nid)
+    assert (tmp_path / nid).exists()
+    monkeypatch.setattr(chat_agent, "_STOP_WAIT", 10.0)
+    fake.gate.set()
+    svc.delete_novel(nid)
+    assert not (tmp_path / nid).exists()
+
+
+def test_an_empty_reply_after_answering_a_card_is_reported(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message(""), ai_message("在的")], strict=True)
+    say(svc, nid)
+    events = list(chat_answer(svc, nid, "world", {"skip": True}))
+    assert names(events) == ["error"] and "回答已经记下" in events[0]["data"]["message"]
+    history = chat_history(svc, nid)
+    assert history["pending"] is None and not history["busy"]
+    assert names(say(svc, nid, "还在吗"))[-1] == "done"
+
+
+def test_an_answer_for_an_old_card_is_refused(tmp_path):
+    svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("", ASK_QUESTION), ai_message("好")])
+    first = say(svc, nid)[-2]["data"]
+    sid = chat_session(svc, nid, "world")
+    assert chat_history(svc, nid)["pending"] == first
+    second = say(svc, nid, "换个问法")[-2]["data"]  # 另一个标签页里这时又弹了一张
+    assert second["interrupt_id"] != first["interrupt_id"]
+    with pytest.raises(InvalidInput, match="过时"):
+        svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=first["interrupt_id"])
+    assert chat_history(svc, nid)["pending"] == second
+    done = list(svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=second["interrupt_id"]))
+    assert names(done)[-1] == "done"

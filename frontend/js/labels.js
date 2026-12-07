@@ -16,11 +16,13 @@ export const LABELS = {
     later: "先不用",
     stale: "这张问题卡已经过时了，下面是现在的情况",
     go: "继续",
-    flow: (title) => `上次补到“${title}”还没补完，继续吗？`,
+    flow: (title) => `“${title}”还没补完，继续吗？`,
     point: { text: "卖点还没挑，现在挑吗？", label: "挑卖点" },
     title: { text: "书名还没挑，现在挑吗？", label: "挑书名" },
   },
   summarized: "更早的对话已压缩成摘要",
+  stopping: "正在停，这一步做完就停",
+  tooManyNotes: (n, max) => `批注和补充说明一次最多带 ${max} 条（现在 ${n} 条），删掉几条再发`,
   // 第 1 站走完后的卖点、书名候选卡（画布 WorldView2 第 1 站）
   pitch: {
     thinking: "正在想卖点…",
@@ -37,6 +39,8 @@ export const LABELS = {
     namePlaceholder: "我来填：写下你自己的书名",
     nameFold: "书名",
     skipped: "已跳过",
+    namesIntroNoPoint: "卖点先不定。按现有的大纲起了几个书名，挑一个，也可以改几个字。",
+    doneNoPoint: "书名改好了，顶上的路径已经换成新名字。下一站是角色骨架与反派，我接着问你。",
     changed: "已改",
     changedPoint: "大纲的卖点一句话、核心定位",
     changedName: "书名",
@@ -914,7 +918,7 @@ export const BEATS = {
 // 聊天顶上的对话列表（画布 Volume 右边聊天顶栏）
 export const CHAT_SESSIONS = {
   menu: "这本书的对话",
-  button: "这本书的对话列表",
+  buttonTitle: (name) => `${name}（点开切换对话）`,
   newChat: "＋ 新对话",
   newDeduce: "＋ 新推演",
   hint: "这本书的全部对话 · 在哪个页面都能接着聊",

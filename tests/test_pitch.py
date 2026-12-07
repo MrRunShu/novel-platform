@@ -261,8 +261,32 @@ def test_pitch_apply_with_a_title_leaves_nothing_owed(tmp_path):
     assert pitch_step(client, nid) == ""
 
 
-def test_pitch_skip_clears_what_is_owed(tmp_path):
+def test_pitch_skip_drops_only_the_current_step(tmp_path):
     client, nid, _, svc = client_for(tmp_path, [], text=OUTLINE_WITH_LINES)
+    client.put(f"/api/novels/{nid}", json={"title": ""})
     state.set_pitch_step(svc.root, nid, "point")
     assert client.post(f"/api/novels/{nid}/pitch-skip").status_code == 200
+    assert pitch_step(client, nid) == "title"  # 跳过卖点，书名还要问
+    client.post(f"/api/novels/{nid}/pitch-skip")
     assert pitch_step(client, nid) == ""
+
+
+def test_pitch_skip_on_a_named_book_leaves_nothing_owed(tmp_path):
+    client, nid, _, svc = client_for(tmp_path, [], text=OUTLINE_WITH_LINES)
+    client.put(f"/api/novels/{nid}", json={"title": "有名字了"})
+    state.set_pitch_step(svc.root, nid, "point")
+    client.post(f"/api/novels/{nid}/pitch-skip")
+    assert pitch_step(client, nid) == ""
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_a_titled_book_is_not_asked_for_a_name_after_the_pitch_step(tmp_path, skip):
+    client, nid, _, svc = client_for(tmp_path, [], text=OUTLINE_WITH_LINES)
+    for title, next_step in (("已有书名", ""), ("", "title")):
+        novels.rename(tmp_path, nid, title)
+        state.set_pitch_step(tmp_path, nid, "point")
+        if skip:
+            assert client.post(f"/api/novels/{nid}/pitch-skip").status_code == 200
+        else:
+            svc.apply_pitch(nid, "新卖点", "", "")
+        assert state.pitch_step(tmp_path, nid) == next_step
