@@ -18,7 +18,7 @@ const remembered = (key) => !!readStored(AUTO_KEY + key);
 const remember = (key) => writeStored(AUTO_KEY + key, "1");
 
 // 一条补完流程（flows 接口）在对话里的样子：暂停卡、走完的确认卡、出错行，都混进 chat 的消息流。
-// chat 是 useChatSession 的返回（用它的 add / remove）；where() 返回 {novelId, scope, volumeName, steps 页面的站清单}；handlers.changed() 内容可能被改了；
+// chat 是 useChatSession 的返回（用它的 add / remove / waitingOnCard）；where() 返回 {novelId, scope, volumeName, steps 页面的站清单}；handlers.changed() 内容可能被改了；
 // handlers.done(res) 流程走完（res 带 results 和 next），调用方要换页面时用；
 // handlers.go(路由) 采纳了卷纲放出的点子卡后进它的卡页；
 // handlers.afterCore() 可选，补完第 1 站（core）写完、第 2 站的问题卡出现之前先做的事（挑卖点和书名）；只在世界观对话里给。
@@ -216,7 +216,7 @@ export function useFlowSession(chat, where, handlers) {
   // 聊天一打开，按"这个页面对应的东西现在是什么情况"决定放什么（每次打开只调一次；关掉聊天就清空，所以"先不用"不用另外记）。
   // opening：{auto 要不要自动开始, queue 要做的任务, visit, offer: {ask:{text,label}, resume:true|null}|null}。
   //   后端停着的流程：auto 或没有 offer.resume 时直接还原；否则只记下停在哪（常驻入口问"继续吗"）。
-  //   没有停着的：auto 就自动开始；没开始（没要求或被记录挡掉）且有 offer 就问"现在补吗"。
+  //   没有停着的：auto 就自动开始；没开始（没要求或被记录挡掉）且有 offer 就问"现在补吗"（聊天里停着一张卡时不问，免得两件事抢着问）。
   async function open({ auto = false, queue = [], visit = "", offer = null }) {
     const mine = epoch;
     // 点台词带来的想法只在第 1 站第一张问题卡（自动开始的或恢复出的）上用；不管用没用上，每次打开都在这里清掉
@@ -244,7 +244,7 @@ export function useFlowSession(chat, where, handlers) {
       prefill = "";
       if (started) return;
     }
-    if (mine === epoch && offer) askOffer = offerCard(offer.ask.text, offer.ask.label, () => start(queue));
+    if (mine === epoch && offer && !chat.waitingOnCard()) askOffer = offerCard(offer.ask.text, offer.ask.label, () => start(queue));
   }
 
   // 页面不再要这句提问了（要补的东西已经有了）：把还摆着的"现在补吗"收起来

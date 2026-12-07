@@ -33,7 +33,7 @@ from novel_platform.errors import InvalidInput
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide, split_extras
 from novel_platform.service import Service
-from novel_platform.storage import abilities, ability_proposal, changes, plan, undo
+from novel_platform.storage import abilities, ability_proposal, changes, plan, state, undo
 from novel_platform.storage.files import stamp
 
 SECOND_EDIT = ("edit_content", {"ref": DOC, "new_text": "再改一次", "summary": "二"})
@@ -192,6 +192,13 @@ def test_saying_something_while_a_card_waits_skips_the_card(tmp_path):
     assert history["pending"] is None
     assert roles(history) == ["user", "changed", "asked", "user", "assistant"]
     assert history["messages"][2]["data"]["skipped"] is True
+
+
+def test_a_card_tool_skipped_by_stop_leaves_no_asked_line(tmp_path, monkeypatch):
+    svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")], strict=True)
+    monkeypatch.setattr(RunningReply, "start_tool", lambda self: False)  # 工具执行前已经点了停止
+    say(svc, nid)
+    assert roles(chat_history(svc, nid)) == ["user", "assistant"]
 
 
 def test_history_keeps_the_question_and_the_answer(tmp_path):
@@ -431,6 +438,32 @@ def test_stop_cuts_the_model_off_instead_of_letting_it_generate_to_the_end(tmp_p
     assert names(list(events))[-2:] == ["stopped", "done"]
     assert roles(chat_history(svc, nid)) == ["user", "assistant", "stopped"]
     assert "cannot schedule new futures" not in caplog.text
+
+
+class MeteredDrip(Drip):
+    """每个字都带用量增量：第一个带输入 100，每个带输出 1。"""
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        for chunk in super()._stream(messages, stop, run_manager, **kwargs):
+            tokens_in = 100 if self.produced == 1 else 0
+            usage = {"input_tokens": tokens_in, "output_tokens": 1, "total_tokens": tokens_in + 1}
+            yield ChatGenerationChunk(message=AIMessageChunk(content=chunk.message.content, usage_metadata=usage))
+
+
+def test_stopped_reply_still_records_the_usage_that_arrived(tmp_path):
+    svc, nid, _ = make(tmp_path, [])
+    fake = MeteredDrip(script=[])
+    svc.get_model = lambda: fake
+    events = chat_send(svc, nid, "world", "说长一点")
+    next(events)
+    wait_until(lambda: fake.produced >= 5)
+    svc.chat.stop(nid, chat_session(svc, nid, "world"))
+    assert fake.closed.wait(2)
+    wait_until(lambda: state.read_usage(tmp_path, nid))
+    time.sleep(0.2)
+    [row] = state.read_usage(tmp_path, nid)
+    # 掐断发生在最后那一块上，它带的用量也要算进去
+    assert (row["tokens_in"], row["tokens_out"]) == (100, fake.produced)
 
 
 def test_the_model_guard_leaves_calls_inside_a_working_tool_alone():

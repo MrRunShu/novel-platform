@@ -1,9 +1,7 @@
 // 把聊天消息整理成"要画的东西"：回答过就过去了的卡折成细行，其余消息原样保留。行只用来看历史；等回答的卡仍是卡。
 //   补完站的问题卡：按站（payload.station.task）合并成一行，行与行之间有串联线（linked）；
 //   其他答过的卡（确认卡、起名卡、聊天 agent 的问题卡）：每张一行，不按站，没有站号和线。
-// 聊天里同一时刻最多一张等回答的确认卡：后面又来了新卡的旧确认卡，在这里（只是展示，不动消息状态）折成"没回答"；新卡后来答了也不会让它复活。
-// 它所指的事已经不成立（m.expired，如撤销了放出的点子卡）的确认卡同样折成"没回答"。
-// 问题卡不在此列：它只在作者回答、跳过或直接说话时折起来（见 flowSession.fold、chatSession.send）。
+// 哪张卡还活着（还能点）只在 liveCards 里定，画页面和重取历史（chatSession.reload）都用它。
 //
 // 返回项：
 //   {key, kind:'msg', m}                 一条普通消息
@@ -68,6 +66,19 @@ function confirmRow(m, superseded) {
 }
 
 const isCard = (m) => m.kind === "card";
+// 聊天 agent 弹的卡（后端停着等它的回答）；其余是页面自己放的（source: "flow"）
+export const fromChat = (m) => m.payload.source !== "flow";
+
+// 还在等回答、能点的卡。
+//   聊天的卡：后端还停在它上面，页面后来放什么卡都不能把它挤掉；只有回答它或直接说话（见 chatSession.send）才算过去。
+//   页面自己放的确认卡：只是个提议，后面又来了新卡（新卡后来答了也不复活），或它所指的事已经不成立（m.expired，如撤销了放出的点子卡），就折成"没回答"。
+//   问题卡、候选卡：只在作者回答、跳过或直接说话时折起来（见 flowSession.fold、chatSession.send）。
+export function liveCards(messages) {
+  const lastCard = messages.findLastIndex(isCard);
+  return messages.filter(
+    (m, i) => isCard(m) && m.reply === null && (fromChat(m) || m.payload.type !== "confirm" || (!m.expired && i === lastCard)),
+  );
+}
 
 export function chatItems(messages) {
   const byTask = new Map();
@@ -76,7 +87,7 @@ export function chatItems(messages) {
     const task = m.payload.station.task;
     byTask.set(task, [...(byTask.get(task) ?? []), m]);
   }
-  const lastCard = messages.findLastIndex(isCard);
+  const live = new Set(liveCards(messages));
 
   const items = [];
   const push = (row) => {
@@ -85,7 +96,7 @@ export function chatItems(messages) {
     else items.push({ key: `trail-${row.key}`, kind: "trail", rows: [row] });
   };
   const seen = new Set();
-  messages.forEach((m, i) => {
+  messages.forEach((m) => {
     if (isHistory(m)) {
       const task = m.payload.station.task;
       if (seen.has(task)) return;
@@ -94,7 +105,7 @@ export function chatItems(messages) {
     } else if (m.kind === "note" && m.live) push(writingRow(m));
     else if (isStationCard(m)) {
       if (m.reply === null) items.push({ key: m.id, kind: "msg", m });
-    } else if (isCard(m) && m.payload.type === "confirm" && (m.reply !== null || m.expired || i < lastCard)) {
+    } else if (isCard(m) && m.payload.type === "confirm" && !live.has(m)) {
       push(confirmRow(m, m.reply === null));
     } else if (isCard(m) && m.reply !== null) push(questionRow(m));
     else items.push({ key: m.id, kind: "msg", m });

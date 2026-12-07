@@ -1,10 +1,12 @@
-"""token 用量记录：挂在模型上的回调，每次调用结束把输入输出 token 数记进这本书的 用量.jsonl。"""
+"""token 用量记录：挂在模型上的回调，每次调用结束把输入输出 token 数记进这本书的 用量.jsonl。
+调用半路失败或被停掉时，流式过程中已经收到的用量照记；一点没收到就不记，不估算。"""
 
 import logging
 from pathlib import Path
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import BaseMessage
+from langchain_core.messages.ai import add_usage
 
 from novel_platform.storage import state
 
@@ -33,18 +35,21 @@ def _count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _usage_of(message: object) -> dict | None:
+    """消息上的 usage_metadata；不是消息、没有或数字不合格时返回 None。"""
+    if not isinstance(message, BaseMessage):
+        return None
+    usage = getattr(message, "usage_metadata", None)
+    if not usage or not _count(usage.get("input_tokens")) or not _count(usage.get("output_tokens")):
+        return None
+    return usage
+
+
 def _last_usage(response) -> dict | None:
-    """最后一条消息的 usage_metadata；没有、不是消息或数字不合格时返回 None。"""
+    """最后一条回复的用量。"""
     for generations in reversed(response.generations):
-        if not generations:
-            continue
-        message = getattr(generations[-1], "message", None)
-        if not isinstance(message, BaseMessage):
-            return None
-        usage = getattr(message, "usage_metadata", None)
-        if not usage or not _count(usage.get("input_tokens")) or not _count(usage.get("output_tokens")):
-            return None
-        return usage
+        if generations:
+            return _usage_of(getattr(generations[-1], "message", None))
     return None
 
 
@@ -56,16 +61,35 @@ class UsageHandler(BaseCallbackHandler):
         self.root = Path(root)
         self.novel_id = novel_id
         self.model_name = model_name
+        # 还没结束的流式调用已经收到的用量，按 run_id
+        self._received: dict = {}
 
-    def on_llm_end(self, response, **kwargs) -> None:
+    def on_llm_new_token(self, token, *, chunk=None, run_id=None, **kwargs) -> None:
+        usage = _usage_of(getattr(chunk, "message", None))
+        if usage is not None:
+            # 各家分块给的是增量，加起来才是总数
+            self._received[run_id] = add_usage(self._received.get(run_id), usage)
+
+    def on_llm_end(self, response, *, run_id=None, tags=None, **kwargs) -> None:
+        self._received.pop(run_id, None)
+        self._record(_last_usage(response), tags)
+
+    def on_llm_error(self, error, *, run_id=None, tags=None, **kwargs) -> None:
+        # pop：同一次调用只记一次；没收到任何用量的失败调用（含之后要重试的）什么都不记
+        self._record(self._received.pop(run_id, None), tags)
+
+    def _record(self, usage: dict | None, tags: list[str] | None) -> None:
+        if usage is None:
+            return
         # 写盘失败不能变成模型调用失败（LangChain 默认也不抛，但那是它的实现细节）
         try:
-            usage = _last_usage(response)
-            if usage is None:
-                return
-            block = block_of(kwargs.get("tags") or [])
             state.append_usage(
-                self.root, self.novel_id, block, self.model_name, usage["input_tokens"], usage["output_tokens"]
+                self.root,
+                self.novel_id,
+                block_of(tags or []),
+                self.model_name,
+                usage["input_tokens"],
+                usage["output_tokens"],
             )
         except Exception:
             _log.warning("记录 token 用量失败", exc_info=True)

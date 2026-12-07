@@ -436,12 +436,14 @@ class ChatManager:
             try:
                 model = self._service.get_model()
                 # 回调放运行配置里：create_react_agent 给模型绑工具后，model.with_config 带的回调就丢了
+                usage, tracer = self._service.callbacks_for(novel_id, model)
                 config = {
                     "configurable": {"thread_id": thread_id},
                     "tags": [block_tag(_BLOCK)],
                     "metadata": {trace.SESSION_KEY: session["id"], **trace.labels("chat_system", [block_tag(_BLOCK)])},
-                    # 掐断用的放最前：它拦下一次调用时，后面记账的回调还没开始记
-                    "callbacks": [reply.model_guard(), *self._service.callbacks_for(novel_id, model)],
+                    # 掐断用的放在轨迹前：它拦下一次调用时，轨迹还没开始记。
+                    # 用量放在它前面：它在某一块上掐断时，后面的回调收不到那一块，上面带的用量就丢了
+                    "callbacks": [usage, reply.model_guard(), tracer],
                 }
                 with self._saver(novel_id, reply) as saver:
                     agent = self._agent(novel_id, page, session["deduce"], model, saver, reply)

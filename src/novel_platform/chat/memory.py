@@ -13,7 +13,8 @@ STOP_MARK = "（作者在这里点了停止）"
 ASK_TOOL = "ask_user"
 _INTERRUPT = "__interrupt__"  # langgraph 的暂停在检查点里用的键
 # ask_user 的工具结果里，只有这几种开头说明卡真的到过作者面前（别的是"没弹出卡"之类给模型的话）
-_ASKED_PREFIXES = ("作者的回答", "作者跳过", "作者点了", "作者没有回答")
+# "作者点了「"带引号：点了停止时工具回的说明也以"作者点了"开头，那不是对卡的回答
+_ASKED_PREFIXES = ("作者的回答", "作者跳过", "作者点了「", "作者没有回答")
 
 
 def messages_of(found) -> list[BaseMessage]:

@@ -1,6 +1,7 @@
 import { ref, reactive, watch } from "vue";
 import { ApiError, api, errorText } from "./api.js";
 import { draftKey, dropDraft } from "./cardDrafts.js";
+import { fromChat, liveCards } from "./flowRows.js";
 import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
 import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
@@ -100,6 +101,7 @@ export function useChatSession(where, handlers) {
   const remove = (row) => {
     messages.value = messages.value.filter((m) => m !== row);
   };
+  const openChatCards = () => liveCards(messages.value).filter(fromChat);
 
   // undoable 为假：这次改动现在撤不了（撤过了、又被改过、服务重启过），不给撤销按钮
   const fixedUnless = (d, row) => (d.undoable === false ? { ...row, state: "fixed" } : row);
@@ -304,7 +306,7 @@ export function useChatSession(where, handlers) {
   function send({ text, quote, modifier, notes }, restore) {
     // notes 只在这一页的会话里显示（后端不存说明条，刷新后历史里没有）
     // AI 的卡没回答就直接说话：后端按没回答处理，这里把卡折起来
-    const skipped = messages.value.filter((m) => m.kind === "card" && m.reply === null && m.payload.source !== "flow");
+    const skipped = openChatCards();
     skipped.forEach((m) => (m.reply = m.payload.type === "question" ? { skip: true } : "ignored"));
     const row = add({ kind: "user", text, quote, modifier, notes: notes?.map(({ label, text: note }) => ({ label, text: note })) });
     return run({
@@ -335,14 +337,14 @@ export function useChatSession(where, handlers) {
     return run({ path: base() + "/answer", body, onRejected }).then(() => card.reply !== null && dropDraft(card.payload.draftKey));
   }
 
-  // 回答被拒绝（多半是卡过时了）：重取历史，换成现在停着的那张。流程的卡不在历史里，原样放回
+  // 回答被拒绝（多半是卡过时了）：重取历史，换成现在停着的那张。页面自己放的卡不在历史里，还活着的原样放回
   async function reload(reason) {
-    const flowCards = messages.value.filter((m) => m.kind === "card" && m.reply === null && m.payload.source === "flow");
+    const pageCards = liveCards(messages.value).filter((m) => !fromChat(m));
     const loaded = load();
     const mine = epoch;
     await loaded;
     if (mine !== epoch) return;
-    messages.value.push(...flowCards);
+    messages.value.push(...pageCards);
     add({ kind: "error", text: reason, retryable: false });
   }
 
@@ -368,5 +370,7 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  return { messages, busy, stopping, summarized, add, remove, load, send, answer, retry, undo, stop, leave };
+  const waitingOnCard = () => openChatCards().length > 0;
+
+  return { messages, busy, stopping, summarized, add, remove, waitingOnCard, load, send, answer, retry, undo, stop, leave };
 }
