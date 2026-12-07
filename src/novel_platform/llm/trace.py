@@ -217,6 +217,7 @@ class TraceHandler(BaseCallbackHandler):
             # 聊天工具里发起的调用上，继承来的对话回调（没有 job）和模型自带的都会走到这里，先后不定：有 job 的算数
             "job": self.job or _running.get(run_id, {}).get("job"),
             **_who(metadata),
+            "model": (metadata or {}).get("ls_model_name", ""),  # langchain 各家聊天模型都在这里报自己的型号
             "system": "\n\n".join(m.text for m in batch if isinstance(m, SystemMessage)),
             # 测试补充输入约定好不落盘（见 test_input.py），记到它的标记为止
             "input": [{"type": m.type, "text": m.text.split(test_input.MARK)[0]} for m in _new_input(batch)],
