@@ -75,6 +75,8 @@ export default {
       if (await run(() => api("POST", `${base}/resources/${encodeURIComponent(f.resource)}/changes`, body))) chgForm.value = null;
     };
     // 说明就地改（待确认的也能改）；清空是合法的，列表里回到显示"变化后的状态"
+    // 改资源自己的名字、说明、单位：InlineName 的保存要把失败抛出来才会显示错误
+    const saveResource = (r, fields) => api("PUT", `${base}/resources/${encodeURIComponent(r.id)}`, fields).then(() => emit("changed"));
     const saveChangeNote = (c, note) => api("PUT", `${base}/resource-changes/${encodeURIComponent(c.id)}`, { note }).then(() => emit("changed"));
     const dropChange = (c) => run(() => api("DELETE", `${base}/resource-changes/${encodeURIComponent(c.id)}`));
     const dropResource = async () => {
@@ -89,7 +91,7 @@ export default {
     const signed = (n) => (n > 0 ? `+${n}` : String(n));
     const toggle = (r) => (opened[r.id] = !opened[r.id]);
 
-    return { P, CHANGE_KINDS, grading, setGrade, opened, error, busy, resForm, chgForm, removing, rows, summary, addResource, addChange, dropChange, dropResource, openChange, toggle, saveChangeNote, signed };
+    return { P, CHANGE_KINDS, grading, setGrade, opened, error, busy, resForm, chgForm, removing, rows, summary, addResource, addChange, dropChange, dropResource, openChange, toggle, saveChangeNote, saveResource, signed };
   },
   template: `
     <section class="psec" :aria-label="P.title">
@@ -106,6 +108,14 @@ export default {
         </button>
         <div v-if="r.pending" class="pres__ask"><span class="pres__ask-text">{{ P.pending }}</span><PendingActions :novel-id="novelId" :obj-id="r.id" @done="$emit('changed')" /></div>
         <div v-if="opened[r.id]" class="pres__body">
+          <div v-if="!r.pending" class="pgrade">
+            <span class="pgrade__k">{{ P.nameK }}</span>
+            <span class="pgrade__v"><InlineName :value="r.name" :label="P.editName" :max="60" :save="(name) => saveResource(r, { name })"><span class="inline-name__text">{{ r.name }}</span></InlineName></span>
+          </div>
+          <div v-if="!r.pending" class="pgrade">
+            <span class="pgrade__k">{{ P.noteK }}</span>
+            <span class="pgrade__v"><InlineName :value="r.note" :label="P.editResNote" :placeholder="P.noNote" :max="500" :save="(note) => saveResource(r, { note })"><span class="inline-name__text">{{ r.note || P.noNote }}</span></InlineName></span>
+          </div>
           <div v-if="!r.pending" class="pgrade">
             <span class="pgrade__k">{{ P.grade }}</span>
             <span class="pgrade__v"><GradeLink v-if="r.grade_ref" :novel-id="novelId" :abilities="abilities" :doc-id="abilitiesDocId" :grade-ref="r.grade_ref" /><span v-else class="psec__empty">{{ P.noGrade }}</span></span>
