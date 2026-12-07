@@ -6,12 +6,22 @@ export class ApiError extends Error {
   }
 }
 
+// 请求头里带上"现在开着哪个对话"，后端把这次操作记进那个对话。当前对话由对话 store 登记进来：这里反过来 import 它会成环
+let sessionFor = () => "";
+export const setChatSessionSource = (source) => {
+  sessionFor = source;
+};
+export const requestHeaders = (path, body) => {
+  const id = sessionFor(path);
+  return { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(id ? { "X-Chat-Session": id } : {}) };
+};
+
 export async function api(method, path, body) {
   let res;
   try {
     res = await fetch("/api" + path, {
       method,
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: requestHeaders(path, body),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

@@ -3,7 +3,7 @@ import re
 import shutil
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.skills.switches import read_genres_whitelist
 from novel_platform.storage import db
-from novel_platform.storage.files import now, read_text, write_text
+from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
 
 _DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
@@ -107,14 +107,18 @@ def set_genres(root: Path, novel_id: str, genres: list[str]) -> None:
         get_book(s, novel_id).genres = unique
 
 
-def delete(root: Path, novel_id: str) -> None:
-    """删掉整本小说（设定、正文、规划、业务库、断点库）。删除不可恢复，所以路径只来自校验过的 novel_id
+def delete(root: Path, novel_id: str, salvage: Callable[[Path], bool] | None = None) -> None:
+    """salvage 拿到已经改了名、即将清掉的书目录，把要留下的搬走；返回 False 表示没搬成，这个目录就整个不清。
+    删掉整本小说（设定、正文、规划、业务库、断点库）。删除不可恢复，所以路径只来自校验过的 novel_id
     （32 位十六进制，且目录里有 book.db），不会误删 root 下别的目录。"""
     d = novel_dir(root, novel_id)
     db.dispose(root, novel_id)  # Windows 上库连接还开着就删不掉 book.db
     # 先改名再删：改名是一步，要么成功要么书原样不动；直接 rmtree 中途失败会留下一本缺文件的半坏书
     doomed = d.with_name(f"{_DELETING}{uuid.uuid4().hex}")
-    d.rename(doomed)
+    with file_lock:  # 见 state.append_trace
+        d.rename(doomed)
+    if salvage and not salvage(doomed):
+        return
     shutil.rmtree(doomed, ignore_errors=True)  # 改名之后书已经不在了，清理不干净只是留下一个不被列出的目录
 
 

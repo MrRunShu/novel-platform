@@ -1,6 +1,7 @@
 """排查用的轨迹记录：每次模型调用、每次工具执行、补完流程的问答、聊天的停止，各记一行，放在这本书的 轨迹/ 下。
 记到哪个文件：属于某一次活（Job，比如写一章）的记进这次活自己的文件；其余的是聊天对话本身，记进对话的文件。
 聊天里发起的活放在那个对话名下，对话文件里有一行 subtask 指过去。目录结构见 storage/state.py。
+页面上改东西的请求（撤销、采纳、手改……）也算对话经过，由 ActionTrace 中间件记进请求头里那个对话的文件。
 页面不展示它。环境变量 NOVEL_TRACE=0 关掉（默认开）。写失败只记日志，不影响功能。
 
 模型和工具这两种靠 langchain 回调记，和用量统计挂在同一处（Service.callbacks_for），各调用点不用管。
@@ -16,10 +17,12 @@ from pathlib import Path
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import ensure_config
+from starlette.concurrency import run_in_threadpool
 
+from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_of
-from novel_platform.storage import state
+from novel_platform.storage import ids, novels, state
 from novel_platform.storage.files import file_lock
 
 SESSION_KEY = "chat_session"  # 运行配置 metadata 里放对话 id 的键
@@ -96,6 +99,95 @@ def record(root: Path, novel_id: str, kind: str, *, job: Job | None = None, **fi
         _append(root, novel_id, file, kind, **fields)
     except Exception:
         _log.warning("记录轨迹失败", exc_info=True)
+
+
+# ---- 页面操作 ----
+
+_NOVEL_PATH = re.compile(r"/api/novels/([^/]+)(?:/.*)?")
+# 页面自己发的、不是作者的操作：进书记一次、每次换页记位置、打开卡片记看过的章
+_AUTOMATIC = re.compile(r"/api/novels/[^/]+/(?:opened|last-position|volumes/[^/]+/cards/[^/]+/seen)")
+_ACTION_TEXT_MAX = 20000
+
+
+def _clip(raw: bytes) -> str:
+    text = redact(raw.decode("utf-8", "replace"))  # 先过滤再截断：截在 key 中间就认不出了
+    if len(text) <= _ACTION_TEXT_MAX:
+        return text
+    return f"{text[:_ACTION_TEXT_MAX]}…（已截断，原文 {len(text)} 字）"
+
+
+def _record_action(root: Path, novel_id: str, session: str, **fields) -> None:
+    try:
+        try:
+            novels.novel_dir(root, novel_id)
+        except (NotFound, InvalidInput):
+            return  # 没有这本书（含刚删掉的）：没地方记
+        if not re.fullmatch(ids.ID_PATTERN, session):  # 请求头是外面来的，要拼进路径
+            session = ""
+        file = state.chat_trace_file(session) if session else state.PAGE_ACTIONS_FILE
+        _append(root, novel_id, file, "action", session=session, **fields)
+    except Exception:
+        _log.warning("记录页面操作失败", exc_info=True)
+
+
+class ActionTrace:
+    """ASGI 中间件：某本书的写请求各记一行（方法、路径、请求体、状态码、失败时的响应体）。
+    只旁听收发的消息、原样转交，流式响应不受影响。成功的在响应开头记，失败的等错误文字收齐再记；都在发给页面之前。"""
+
+    def __init__(self, app, root: Path) -> None:
+        self.app = app
+        self.root = Path(root)
+
+    async def __call__(self, scope, receive, send) -> None:
+        found = None
+        if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+            found = _NOVEL_PATH.fullmatch(scope["path"])
+        if not found or _AUTOMATIC.fullmatch(scope["path"]) or not enabled():
+            return await self.app(scope, receive, send)
+
+        asked, answered = bytearray(), bytearray()
+        status, written = 0, False
+
+        async def write(code: int, error: str) -> None:
+            nonlocal written
+            written = True
+            query = scope.get("query_string", b"").decode("latin-1")
+            await run_in_threadpool(  # 写文件要等锁，不能占着事件循环
+                _record_action,
+                self.root,
+                found[1],
+                dict(scope["headers"]).get(b"x-chat-session", b"").decode("latin-1"),
+                method=scope["method"],
+                path=scope["path"] + (f"?{query}" if query else ""),
+                body=_clip(bytes(asked)),
+                status=code,
+                error=error,
+            )
+
+        async def listen():
+            message = await receive()
+            if message["type"] == "http.request":
+                asked.extend(message.get("body", b""))
+            return message
+
+        async def watch(message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+                if status < 400:
+                    await write(status, "")
+            elif message["type"] == "http.response.body" and status >= 400:
+                answered.extend(message.get("body", b""))
+                if not message.get("more_body"):
+                    await write(status, _clip(bytes(answered)))
+            await send(message)
+
+        try:
+            await self.app(scope, listen, watch)
+        except Exception as exc:
+            if not written:  # 没人认领的异常由更外层回 500
+                await write(500, redact(repr(exc)))
+            raise
 
 
 def _who(metadata: dict | None) -> dict:

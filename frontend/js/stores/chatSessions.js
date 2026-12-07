@@ -1,10 +1,15 @@
 import { reactive } from "vue";
-import { api } from "../api.js";
+import { api, setChatSessionSource } from "../api.js";
 
 // 这本书的聊天对话列表和当前是哪一个：对话属于书，不属于某个页面，所以换页面时当前对话不变。
 // 当前对话的 id 记在 localStorage（读写失败不影响使用）；列表以后端为准，改动后各函数自己更新本地那份。
 // 没有对话时 currentId 是空串：作者发第一句话时才建（见 ChatPanel）。作者点"新对话"建出的空对话，同一种最多留一个。
 export const chatSessions = reactive({ novelId: "", list: [], loaded: false, currentId: "" });
+// 只给这本书自己的请求带：在书架上删别的书时，手里的对话不是那本书的
+setChatSessionSource((path) => {
+  const own = `/novels/${encodeURIComponent(chatSessions.novelId)}`;
+  return path === own || path.startsWith(`${own}/`) ? chatSessions.currentId : "";
+});
 
 const base = (novelId) => `/novels/${encodeURIComponent(novelId)}/chat-sessions`;
 const storeKey = (novelId) => `novel-platform.chat-session.${novelId}`;

@@ -3,6 +3,7 @@
 不是作品内容；缺了都按缺省处理，不影响写作。
 """
 
+import logging
 import os
 import re
 from datetime import date, datetime
@@ -18,6 +19,7 @@ from novel_platform.storage.models import Card, Chapter, SeenChapter
 from novel_platform.storage.plan import check_card_id, check_chapter_id
 
 _USAGE_FILE = "用量.jsonl"
+_log = logging.getLogger(__name__)
 
 
 # ---- 书对象上的进度 ----
@@ -144,9 +146,13 @@ def usage_summary(root: Path, novel_id: str, today: date) -> dict:
 
 # ---- 轨迹/（只给排查用，见 llm/trace.py）----
 # 轨迹/<对话id>.jsonl 是聊天对话本身；轨迹/<对话id>/ 下是这个对话让 AI 去干的活，轨迹/页面任务/ 下是页面按钮发起的，一次活一个文件。
+# 轨迹/页面操作.jsonl 是认不出对话的页面操作。删书时整个 轨迹/ 搬到 <数据目录>/轨迹归档/<书名>_<书id>/。
 # 下面几个函数里的 file 都是 轨迹/ 下的相对路径（用 / 分隔），路径只在这里拼。
 
 _TRACE_DIR, _PAGE_TASKS = "轨迹", "页面任务"
+_TRACE_ARCHIVE = "轨迹归档"  # 不是 32 位十六进制，书架看不到它
+_TITLE_IN_DIR_NAME = 40  # 书名没有长度上限，太长的目录名建不出来
+PAGE_ACTIONS_FILE = "页面操作.jsonl"
 _NOT_IN_FILE_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')  # Windows 文件名里不能有的字符（卡名是作者随便起的）
 TRACE_MAX_BYTES = 50 * 1024 * 1024  # 超过就把当前文件改名成 <名>.1.jsonl（盖掉更早的那份），重新开始
 
@@ -171,10 +177,27 @@ def new_task_trace_file(root: Path, novel_id: str, session_id: str, what: str) -
 
 
 def append_trace(root: Path, novel_id: str, file: str, record: dict) -> None:
-    path = novels.novel_dir(root, novel_id) / _TRACE_DIR / file
-    path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-    with file_lock:
+    with file_lock:  # 删书改目录名也拿这把锁：查到书还在和建目录之间书不会没掉
+        path = novels.novel_dir(root, novel_id) / _TRACE_DIR / file
+        path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_file() and path.stat().st_size > TRACE_MAX_BYTES:
             os.replace(path, path.with_suffix(".1.jsonl"))
         append_jsonl(path, {"time": stamp, **record})
+
+
+def archive_trace(root: Path, book_dir: Path, novel_id: str, title: str) -> bool:
+    """删书时把这本书的记录搬出来。book_dir 是正要删掉的书目录。
+    搬不动只记日志、返回 False（记录还在 book_dir 里），不挡删书。"""
+    try:
+        source = book_dir / _TRACE_DIR
+        if not source.is_dir():
+            return True
+        name = _NOT_IN_FILE_NAME.sub("_", title)[:_TITLE_IN_DIR_NAME] or "未命名"
+        target = Path(root) / _TRACE_ARCHIVE / f"{name}_{novel_id}"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+        return True
+    except Exception:
+        _log.warning("归档轨迹失败，记录留在 %s", book_dir, exc_info=True)
+        return False

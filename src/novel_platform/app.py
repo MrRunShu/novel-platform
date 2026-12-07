@@ -23,6 +23,7 @@ from novel_platform.api import people as api_people
 from novel_platform.api.flow import router_flow
 from novel_platform.api.stream import router_chat, router_stream
 from novel_platform.config import load_settings
+from novel_platform.llm import trace
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.llm.test_input import DryRun
@@ -65,6 +66,7 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
     app = FastAPI(title="网文自动生成平台")
     app.state.service = service
     app.state.models = models
+    app.add_middleware(trace.ActionTrace, root=service.root)
     app.include_router(api_books.router)
     app.include_router(api_lines.router)
     app.include_router(api_ledger.router)

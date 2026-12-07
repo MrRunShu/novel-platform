@@ -1,5 +1,5 @@
 import { fetchEventSource } from "@microsoft/fetch-event-source";
-import { toApiError } from "./api.js";
+import { requestHeaders, toApiError } from "./api.js";
 
 // onEvent 收到 {event, data}，data 已解析成 JSON。
 // 必须 openWhenHidden：默认切到别的标签页会断开再重连，重连会再发一次 POST，写章就重复启动了。
@@ -7,7 +7,7 @@ import { toApiError } from "./api.js";
 export function streamPost(path, body, { onEvent, signal } = {}) {
   return fetchEventSource("/api" + path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: requestHeaders(path, body ?? {}),
     body: JSON.stringify(body ?? {}),
     signal,
     openWhenHidden: true,

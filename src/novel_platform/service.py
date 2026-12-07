@@ -389,7 +389,7 @@ class Service:
 
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。先按固定顺序拿齐这本书所有流程的锁，免得删除时正好有流程在写文件；
-        书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。"""
+        书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。排查记录搬到归档目录留着。"""
         volumes = plan.list_volumes(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
         self.chat.stop_novel_and_wait(novel_id)  # 回复开着聊天库，目录改不了名；停不下来在这里就报错
         self.writers.stop_novel_and_wait(novel_id)  # 自动存盘会把刚删掉的目录重建出来
@@ -398,7 +398,8 @@ class Service:
         with ExitStack() as stack:
             for t in sorted(threads):
                 stack.enter_context(self._locks.setdefault(t, threading.Lock()))
-            novels.delete(self.root, novel_id)
+            title = novels.get_meta(self.root, novel_id)["title"]
+            novels.delete(self.root, novel_id, lambda d: state.archive_trace(self.root, d, novel_id, title))
         undo.forget(novel_id)  # 作者标记在 book.db 里，随目录一起删了
         plan_undo.forget(novel_id)
 
@@ -413,7 +414,7 @@ class Service:
 
     def delete_chat_session(self, novel_id: str, session_id: str) -> None:
         """删一个聊天对话：它的消息一并清掉；已经写进库里的东西不受影响。正在回复的对话不能删（删了检查点，流还在写）。
-        这个对话的轨迹文件和子文件夹故意不删：排查记录要留着（整本书删掉时随书目录一起没）。"""
+        这个对话的轨迹文件和子文件夹故意不删：排查记录要留着（整本书删掉时搬到归档目录）。"""
         if self.chat.is_busy(novel_id, session_id):
             raise errors.InvalidInput("这个对话正在回复")
         chat_sessions.delete(self.root, novel_id, session_id)
