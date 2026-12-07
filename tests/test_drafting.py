@@ -132,7 +132,7 @@ def test_a_draft_is_saved_verbatim_once_and_can_be_undone(tmp_path):
     draft = drafted(events)
     assert draft["text"] == ENGINE and draft["title"] == "故事引擎"
     assert refs.read_ref(svc.root, nid, ref, svc.categories) == ""  # 只出稿
-    assert ENGINE not in tool_texts(fake)[-1] and "不要复述" in tool_texts(fake)[-1]
+    assert ENGINE in tool_texts(fake)[-1] and "不要复述" in tool_texts(fake)[-1]  # 模型要看得到稿子才答得了追问
 
     events = say(svc, nid, fake, "就这个", save_call(draft["draft_id"], times=2), ai_message("写好了"))
     [changed] = [e["data"] for e in events if e["event"] == "changed"]

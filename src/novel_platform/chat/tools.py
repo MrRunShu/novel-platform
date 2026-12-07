@@ -313,9 +313,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         draft_id = uuid.uuid4().hex[:6]
         return (
             f"稿号 {draft_id}（{wanted.title}），还没写进库。稿子作者已经看到了，不要复述，问他行不行或改哪里；"
-            "他认可了才用 save_draft。下面是稿子原文，只用来回答他的追问：
-
-" + text,
+            "他认可了才用 save_draft。下面是稿子原文，只用来回答他的追问：\n\n" + text,
             [_event("draft", draft_id=draft_id, ref=wanted.ref, name=wanted.name, title=wanted.title, text=text)],
         )
 
