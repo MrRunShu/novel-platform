@@ -808,3 +808,53 @@ def chat_input(
         lines += ["", f"## 作者的补充说明：{label}", note.strip()]
     lines += ["", "## 作者说的话", text.strip()]
     return "\n".join(lines)
+
+
+AUTHOR_WORDS_MAX = 8000  # 起草时带上的作者原话最多这么多字
+
+
+def _recent_words(said: list[str], max_chars: int) -> str:
+    """作者说过的话，按先后每句一条；超长只留最近的，并注明。最近的一句本身就超长时留它的结尾。"""
+    kept, used = [], 0
+    for words in reversed(said):
+        if used + len(words) > max_chars:
+            if not kept:
+                kept.append(words[-max_chars:])
+            break
+        kept.append(words)
+        used += len(words)
+    note = ["（更早的话太长，这里只带最近的部分）"] if kept != said[::-1] else []
+    return "\n".join([*note, *(f"- {w}" for w in reversed(kept))]) or _NONE
+
+
+def draft_input(
+    *,
+    what: str,
+    spec: str,
+    brief: str,
+    said: list[str],
+    title: str,
+    genres: list[str],
+    docs: dict,
+    abilities: str,
+    current: str,
+) -> str:
+    """专门起草一份内容的用户消息（技巧由调用方接在后面）。what 是要写的东西，spec 是它的写法说明，
+    brief 是聊天模型整理的要求，said 是作者在这个对话里的原话，abilities 是力量体系和规则的结构（没有是空串），
+    current 是要改写的现稿（新写是空串）。"""
+    lines = ["## 这次要写", what, "", "## 写法说明", spec, "", "## 聊天里整理的要求", _or_empty(brief)]
+    lines += ["", "## 作者在这个对话里说过的话（按先后）", _recent_words(said, AUTHOR_WORDS_MAX)]
+    lines += ["", "## 作品", f"书名：{title or '（还没起）'}；题材：{'、'.join(genres) or '（还没定）'}"]
+    lines += ["", "## 现有设定全文"] + _docs_lines(docs)
+    if abilities:
+        lines += ["", "### 力量体系和规则（结构）", abilities]
+    if current.strip():
+        lines += ["", "## 现稿（在它的基础上改写）", current.strip()]
+    return "\n".join(lines)
+
+
+def chat_pick_input(doing: str, recent: list[str], said: str) -> str:
+    """聊天里每一轮挑技巧时的任务描述：在做什么、最近几轮对话、作者这句话。"""
+    return "\n".join(
+        ["## 在做什么", doing, "", "## 最近的对话", *(recent or [_NONE]), "", "## 作者这句话", said.strip()]
+    )

@@ -3,6 +3,8 @@
 
 参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
 create_card 只在新故事卡页有：一轮（作者的一句话以内）最多建成一张。
+故事引擎、大纲、世界观、人物、卷纲的头一版走起草（draft_content 出稿、save_draft 原样写入）：这几处还空着时
+edit_content、create_node 在这里拒绝。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
 返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
 ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 interrupt 之前只做校验，不产生副作用。
@@ -11,6 +13,7 @@ ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 int
 
 import json
 import threading
+import uuid
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -22,11 +25,13 @@ from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
 from novel_platform import templates
+from novel_platform.chat import memory
 from novel_platform.chat.question_card import answered_lines
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
 from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
 from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left, world_done_card
+from novel_platform.planning import drafting
 from novel_platform.planning.outline_beats import place_beats_for_new_scenes
 from novel_platform.skills import library
 from novel_platform.skills.pick import chat_skills
@@ -46,6 +51,11 @@ START_WRITING_HINT = (
     "想细改章表时才需要进聚焦模式（卡纲右上角），这只是可选项。"
 )
 _DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
+_DRAFT_FIRST = "这里现在还是空的，头一版要专门起草：用 draft_content 出稿给作者看，他认可后用 save_draft 写进去。"
+_DRAFT_PERSON_FIRST = (
+    "新人物要专门起草：用 draft_content(target=派系的 ref, name=人名) 出稿给作者看，他认可后用 save_draft 建。"
+    "新派系只写介绍建好，里面的人物再一个个起草。"
+)
 
 
 @dataclass(frozen=True)
@@ -75,6 +85,9 @@ class ChatToolContext:
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
     skill_stage: str = ""  # 开书、整卷、故事卡：再加上这一环节按层筛出的条目（和系统提示里的目录同一份）
     opening: bool = False  # 开书中：多 finish_station，没有 start_worldbuild
+    draft: Callable[[drafting.Target, str, list[str], str], str] | None = (
+        None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
+    )
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
 
@@ -128,7 +141,7 @@ def _check_same_people(root: Path, novel_id: str, faction_id: str, new_text: str
         lost, added = "、".join(sorted(old - new)) or "无", "、".join(sorted(new - old)) or "无"
         raise InvalidInput(
             f"聊天不能删除人物，也不能借整份写入新增人物（缺少：{lost}；多出：{added}）："
-            "请把现有全部人物小节原样带上（只改要改的内容）；只想改某个人用 person:<id>；新增人物用 create_node"
+            "请把现有全部人物小节原样带上（只改要改的内容）；只想改某个人用 person:<id>；新增人物用 draft_content"
         )
 
 
@@ -194,10 +207,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         except (InvalidInput, NotFound) as exc:
             return failed(f"读不了 {ref}", exc)
 
-    @tool(response_format=_RESPONSE)
-    def edit_content(ref: str, new_text: str, summary: str):
-        """改一份已有的内容（设定、卷纲、故事卡、章、人物）并立刻存下，作者可撤销。new_text 是改完后的完整全文；
-        summary 一句话说清改了什么。没写完的章不能改，要接着写用 start_write_chapter。"""
+    def write_content(ref: str, new_text: str, summary: str):
+        """改一份已有内容的写入路径：edit_content 和 save_draft 共用。"""
         try:
             kind = refs.parse_ref(ref).kind
             status = (
@@ -231,18 +242,19 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         return text, events
 
     @tool(response_format=_RESPONSE)
-    def create_node(
-        template_id: str,
-        parent_ref: str = "",
-        name: str = "",
-        content: str = "",
-        first_doc_name: str = "",
-        first_doc_text: str = "",
-    ):
-        """按模板新建设定（doc）、派系（faction）、人物（person）或设定大类（category）。
-        parent_ref：建设定或派系时填它所在的类别名（如 世界设定、角色设计）；建人物时填派系的 ref（faction:派系id）；建大类时留空。
-        建大类时 name 是类别名，并同时用 first_doc_name、first_doc_text 给出第一份设定。"""
-        first_doc = {"name": first_doc_name, "text": first_doc_text} if first_doc_name.strip() else None
+    def edit_content(ref: str, new_text: str, summary: str):
+        """改一份已有的内容（设定、卷纲、故事卡、章、人物）并立刻存下，作者可撤销。new_text 是改完后的完整全文；
+        summary 一句话说清改了什么。没写完的章不能改，要接着写用 start_write_chapter。
+        故事引擎、大纲、世界观、人物、卷纲还空着时不能用它写头一版，用 draft_content。"""
+        try:
+            if ctx.draft is not None and drafting.needs_draft(root, novel_id, ref):
+                raise InvalidInput(_DRAFT_FIRST)
+        except (InvalidInput, NotFound) as exc:
+            return failed(f"没改成 {ref}", exc)
+        return write_content(ref, new_text, summary)
+
+    def make_node(template_id: str, parent_ref: str, name: str, content: str, first_doc: dict | None = None):
+        """按模板新建的写入路径：create_node 和 save_draft 共用。"""
         try:
             made = templates.create_node(
                 root,
@@ -258,6 +270,80 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         except (InvalidInput, NotFound) as exc:
             return failed("没建成", exc)
         return f"已建：{made['ref']}", [_event("node_created", **made)]
+
+    @tool(response_format=_RESPONSE)
+    def create_node(
+        template_id: str,
+        parent_ref: str = "",
+        name: str = "",
+        content: str = "",
+        first_doc_name: str = "",
+        first_doc_text: str = "",
+    ):
+        """按模板新建设定（doc）、派系（faction）、人物（person）或设定大类（category）。
+        parent_ref：建设定或派系时填它所在的类别名（如 世界设定、角色设计）；建人物时填派系的 ref（faction:派系id）；建大类时留空。
+        建大类时 name 是类别名，并同时用 first_doc_name、first_doc_text 给出第一份设定。
+        新人物不能用它建，用 draft_content。"""
+        new_people = template_id == docs.PERSON or (template_id == docs.FACTION and docs.split_doc(content)[1])
+        if ctx.draft is not None and new_people:
+            return f"没建成：{_DRAFT_PERSON_FIRST}", []
+        first_doc = {"name": first_doc_name, "text": first_doc_text} if first_doc_name.strip() else None
+        return make_node(template_id, parent_ref, name, content, first_doc)
+
+    @tool(response_format=_RESPONSE)
+    def draft_content(state: Annotated[dict, InjectedState], target: str, brief: str, name: str = ""):
+        """专门起草一份内容（几十秒）：故事引擎、大纲、世界观、人物、卷纲新写或大改时用。只出稿给作者看，不写进库。
+        target：设定的 doc:<id>、已有人物的 person:<id>、卷纲 outline:<卷id>；新人物填他要进的派系 faction:<id>，同时给 name（人名）。
+        brief：这次要写成什么样，把和作者聊定的要点、他否掉的、要改哪里写清楚；作者的原话系统会另外带给起草的人。
+        对同一处再调一次就是在上一稿上改。"""
+        try:
+            wanted = drafting.target_of(root, novel_id, target, name)
+            drafts = memory.drafts_in(state["messages"]).values()
+            previous = next(
+                (
+                    d["text"]
+                    for d in reversed(drafts)
+                    if (d["ref"], d["name"]) == (wanted.ref, wanted.name) and not d["saved"]
+                ),
+                "",
+            )
+            text = ctx.draft(wanted, brief, memory.author_words(state["messages"]), previous)
+        except NovelPlatformError as exc:  # 起草是模型调用，它的错误也要如实告诉模型
+            return failed("没起草成", exc)
+        draft_id = uuid.uuid4().hex[:6]
+        return (
+            f"稿号 {draft_id}（{wanted.title}），还没写进库。稿子作者已经看到了，不要复述，问他行不行或改哪里；"
+            "他认可了才用 save_draft。下面是稿子原文，只用来回答他的追问：
+
+" + text,
+            [_event("draft", draft_id=draft_id, ref=wanted.ref, name=wanted.name, title=wanted.title, text=text)],
+        )
+
+    save_lock = threading.Lock()  # 同一条回复里并列的两次 save_draft：记忆里还看不到另一次
+    saved_now: set[str] = set()
+
+    @tool(response_format=_RESPONSE)
+    def save_draft(state: Annotated[dict, InjectedState], draft_id: str):
+        """作者看过并认可了某一稿之后，把它原样写进对应的位置（可撤销）。draft_id 是 draft_content 返回的稿号。
+        同一稿只写一次。"""
+        drafts = memory.drafts_in(state["messages"])
+        found = drafts.get(draft_id)
+        if found is None:
+            have = "、".join(f"{i}（{d['title']}）" for i, d in drafts.items()) or "无"
+            return f"没写：没有这个稿号：{draft_id}；这个对话里的稿：{have}", []
+        if not found["replied"]:
+            return "没写：这一稿刚出，作者还没回话。先问他行不行。", []
+        with save_lock:
+            if found["saved"] or draft_id in saved_now:
+                return f"没写：这一稿已经写进去过了（{found['title']}）；要改内容直接用 edit_content", []
+            if refs.parse_ref(found["ref"]).kind == docs.FACTION:
+                text, events = make_node(docs.PERSON, found["ref"], found["name"], found["text"])
+            else:
+                text, events = write_content(found["ref"], found["text"], f"按起草稿写了{found['title']}")
+            if events:
+                saved_now.add(draft_id)
+                events[0]["data"]["draft_id"] = draft_id
+        return text, events
 
     @tool(response_format=_RESPONSE)
     def ask_user(
@@ -564,7 +650,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         if stored:
             notes.append(f"已存成待确认的：{'、'.join(stored)}；作者在人物页采纳才算数，不要说已经加上了")
         if skipped:
-            notes.append(f"这几条没存：{'；'.join(skipped)}。人物还没建的，先用 create_node 建好再提")
+            notes.append(f"这几条没存：{'；'.join(skipped)}。人物还没建的，先起草建好再提")
         return "。".join(notes) or "没给任何资源或状态", [_event("proposed", points=stored)] if stored else []
 
     @tool(response_format=_RESPONSE)
@@ -605,6 +691,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         start_write_chapter,
     ]
     tools += [finish_station] if ctx.opening else [start_worldbuild]
+    if ctx.draft is not None:
+        tools += [draft_content, save_draft]
     if ctx.create_card is not None:
         tools.append(create_card)
     if ctx.plan_card is not None:

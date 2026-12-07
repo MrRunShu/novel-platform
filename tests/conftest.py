@@ -56,6 +56,13 @@ class FakeChat(FakeListChatModel):
         self.i = 0
 
 
+def quiet_picker(svc, *replies: str) -> FakeChat:
+    """给挑技巧单配一个假模型，免得它吃掉聊天脚本里按顺序放的回复；不给 replies 就每次都挑零条。"""
+    picker = FakeChat(responses=list(replies) or ['{"names": []}'])
+    svc.get_pick_model = lambda: picker
+    return picker
+
+
 class UsageChat(BaseChatModel):
     """按顺序返回预设文本，每次回复都带 usage_metadata（输入 tokens_in、输出 tokens_out）；
     流式时文本拆成两块，用量只在最后一块上，和真实模型的习惯一致。"""

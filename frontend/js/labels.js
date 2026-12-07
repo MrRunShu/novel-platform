@@ -900,4 +900,7 @@ export const CHAT_SESSIONS = {
   yesterday: "昨天",
   at: (when, page) => `${when} · 在${page}`,
   skillRead: (names) => `查过：${names.join(" · ")}`,
+  draftTitle: (title) => `起草稿：${title}`,
+  draftFold: "收起",
+  draftOpen: "展开全文",
 };

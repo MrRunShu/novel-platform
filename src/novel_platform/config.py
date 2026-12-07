@@ -14,6 +14,7 @@ class Settings:
     google_api_key: str
     google_model: str
     check_chapter_end: bool = True  # 每章写完后让模型判断一次有没有写到计划章末；关掉就不多花这一次调用
+    skill_pick_model: str = ""  # 挑写作技巧单用的型号（llm_provider 那一家的），空着就用主模型
 
 
 def load_settings() -> Settings:
@@ -26,4 +27,5 @@ def load_settings() -> Settings:
         google_api_key=os.getenv("GOOGLE_API_KEY", ""),
         google_model=os.getenv("GOOGLE_MODEL", ""),  # 不替用户定型号：型号名会过期
         check_chapter_end=os.getenv("CHECK_CHAPTER_END", "1").strip().lower() not in ("0", "false", "off", "no"),
+        skill_pick_model=os.getenv("SKILL_PICK_MODEL", "").strip(),
     )

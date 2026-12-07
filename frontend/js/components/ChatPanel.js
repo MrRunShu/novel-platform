@@ -53,6 +53,22 @@ const AiText = {
   template: `<div class="ai-md md" :class="{ 'ai-md--live': streaming }"><div v-if="html" v-html="html"></div><template v-else>{{ text }}</template></div>`,
 };
 
+// 专门起草的一稿：全文先展开给作者看，超过 FOLDABLE 个字的可以收起
+const FOLDABLE = 300;
+const DraftBubble = {
+  components: { AiText },
+  props: { title: { type: String, required: true }, text: { type: String, required: true } },
+  setup(props) {
+    const folded = ref(false);
+    return { folded, foldable: computed(() => props.text.length > FOLDABLE), L: CHAT_SESSIONS };
+  },
+  template: `
+    <div class="bubble bubble--ai bubble--md bubble--draft">
+      <div class="draft__head"><span>{{ L.draftTitle(title) }}</span><button v-if="foldable" type="button" class="draft__fold" :aria-expanded="!folded" @click="folded = !folded">{{ folded ? L.draftOpen : L.draftFold }}</button></div>
+      <div :class="{ 'draft__body--folded': folded }"><AiText :text="text" /></div>
+    </div>`,
+};
+
 // 与 AI 聊：对话区 + 输入区。对话本身的逻辑在 chatSession.js，这里只管画出来和滚动。
 // 对话（session）属于这本书，由顶上的对话列表选，换页面不变；scope 是作者此刻在哪个页面（world、volume:<卷 id>、card:<卡 id>），
 // 随每条消息发给后端决定 AI 有哪些工具和聊法，建议卡、批注也都跟着它走；modifier 是当前页面的对象，随消息一起发。
@@ -61,7 +77,7 @@ const AiText = {
 // 整卷页（还没卷纲）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, ChatSessions, Composer, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -329,6 +345,8 @@ export default {
           <div v-else-if="it.m.kind === 'ai' && it.m.wait" class="bubble bubble--ai" role="status">{{ it.m.wait }}<span class="trail__dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
 
           <div v-else-if="it.m.kind === 'ai'" class="bubble bubble--ai bubble--md"><AiText :text="it.m.text" :streaming="!!it.m.streaming" /></div>
+
+          <DraftBubble v-else-if="it.m.kind === 'draft'" :title="it.m.title" :text="it.m.text" />
 
           <div v-else-if="it.m.kind === 'change'" class="row" :class="{ 'row--undone': it.m.state === 'undone' }">
             <div class="row__line">

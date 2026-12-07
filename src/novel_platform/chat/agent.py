@@ -12,6 +12,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
   beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
   directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
+  draft {draft_id, ref, name, title, text}（专门起草出了一稿，还没写进库：页面把全文画成一条消息；写进库时的 changed / node_created 带同一个 draft_id）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 
@@ -48,7 +49,8 @@ from novel_platform.llm.parsing import describe_errors, parse_title
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC
-from novel_platform.skills.pick import chat_skills, chat_skills_text
+from novel_platform.skills import library
+from novel_platform.skills.pick import chat_skills, chat_skills_text, pick_from
 from novel_platform.skills.switches import read_genres_whitelist
 from novel_platform.storage import (
     beats,
@@ -68,6 +70,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "聊天"
+_PICK_BLOCK = "聊天选技巧"
 _INTERRUPT = "__interrupt__"  # langgraph 的暂停在 updates 流和检查点里用的键
 _HISTORY_EVENTS = (
     "changed",
@@ -76,6 +79,7 @@ _HISTORY_EVENTS = (
     "beats_placed",
     "card_created",
     "skill_read",
+    "draft",
 )  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
 _STREAM_MODES = ["messages", "updates"]
 _LIST_MAX = 40  # 摘要里最多列这么多项
@@ -84,8 +88,6 @@ SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技
 DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
 OPENING_SKILL_CELLS = ("01_故事引擎", "02_总纲", *SKILL_CELLS)  # 开书时多两格
 _OPENING_SKILLS = ("卖点一句话", "想卖点候选")  # 开书时不是保底也给全文（prompts/chat_opening.md 里指着它们）
-# chat_system.md 里"查技巧"那条的限制：只管普通聊天和推演；给了常备技巧的几种聊法换成 chat_skills.md
-_ONLY_WHEN_ASKED = "；作者没问方法时不要主动查"
 VOLUME_SKILL_CELLS = ("03_卷纲", *DEDUCE_SKILL_CELLS)  # 整卷页
 CARD_SKILL_CELLS = ("04_卡规划", *DEDUCE_SKILL_CELLS)  # 故事卡页（含新故事卡页）
 _FULL_DOCS = ("大纲", ENGINE_DOC)  # 聊整卷、聊卡时给全文的设定，其余只给目录
@@ -130,13 +132,21 @@ class _Mode:
     opening: bool = False
     volume_material: bool = False  # 附这一卷的材料（大纲、故事引擎、设定目录、卷纲全文）
     outline_guide: bool = False  # 材料里再带卷纲各节写法和新故事卡页的路由
-    stage: str = ""  # 技巧库的环节（book / volume / card）：系统提示里先放这一环节的保底技巧和目录
+    stage: str = ""  # 技巧库的环节（book / volume / card）：系统提示里放这一环节的常备技巧，另按每一轮话题挑
+    doing: str = ""  # 给挑技巧的模型看的"在做什么"
     named_skills: tuple[str, ...] = ()  # 另外点名给全文的技巧
 
 
 _PLAIN = _Mode()
 _DEDUCE = _Mode("chat_deduce", DEDUCE_SKILL_CELLS)
-_OPENING = _Mode("chat_opening", OPENING_SKILL_CELLS, opening=True, stage="book", named_skills=_OPENING_SKILLS)
+_OPENING = _Mode(
+    "chat_opening",
+    OPENING_SKILL_CELLS,
+    opening=True,
+    stage="book",
+    named_skills=_OPENING_SKILLS,
+    doing="陪作者把一本新书聊出来",
+)
 _VOLUME_SKILLS = ("主线串剧情逐级升",)  # 题材不是"通用"进不了保底全文，但整卷先拟主线靠它（作者点名）
 _VOLUME = _Mode(
     "chat_volume",
@@ -145,8 +155,9 @@ _VOLUME = _Mode(
     outline_guide=True,
     stage="volume",
     named_skills=_VOLUME_SKILLS,
+    doing="陪作者聊这一卷",
 )
-_CARD = _Mode("chat_card", CARD_SKILL_CELLS, volume_material=True, stage="card")
+_CARD = _Mode("chat_card", CARD_SKILL_CELLS, volume_material=True, stage="card", doing="陪作者聊故事卡")
 
 
 def _event(name: str, **data) -> dict:
@@ -359,6 +370,9 @@ class ChatManager:
                 else None
             ),
             may_act=reply.start_tool if reply else lambda: True,
+            draft=lambda target, brief, said, previous: svc.draft_content(
+                novel_id, target, brief=brief, said=said, previous=previous
+            ),
             plan_card=(
                 (
                     lambda opinion: svc.plan_card_chapters(
@@ -447,8 +461,41 @@ class ChatManager:
             **extra,
         )
 
-    def _system_prompt(self, novel_id: str, mode: _Mode = _PLAIN, page_scope: str = "") -> str:
-        """系统提示词（推演、开书、整卷、故事卡各再加一节和它的材料）加上这本书的线目录和人物目录，开书、整卷、故事卡末尾再加写作技巧：
+    def _turn_skills(
+        self,
+        novel_id: str,
+        page: Page,
+        session: dict,
+        history: list,
+        said: str,
+        reply: RunningReply,
+    ) -> list[library.Skill]:
+        """这一轮另带哪几条技巧：开书、整卷、故事卡每轮由程序挑一次（工具调用后的续调用同一份系统提示，不再挑）。
+        只进这一轮的系统提示，不进记忆。挑不成就不带，照常回答。"""
+        mode = self._mode(novel_id, page, session["deduce"])
+        if not mode.stage:
+            return []
+        svc = self._service
+        try:
+            _, rest = chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills)
+            if not rest:
+                return []
+            location = self._location_and_related(novel_id, *parse_chat_scope(page.scope))[0]
+            task = context.chat_pick_input(f"{mode.doing}（{location}）", memory.recent_talk(history), said)
+            model = svc.pick_model_for(novel_id, session["id"], reply.model_guard())
+            genres = novels.get_meta(svc.root, novel_id)["genres"]
+            picked = pick_from(model, rest, task, block=_PICK_BLOCK, genres=genres)
+        except Exception:
+            _log.warning("这一轮没挑成技巧", exc_info=True)
+            return []
+        trace.record(svc.root, novel_id, "skills_picked", session=session["id"], names=[s.name for s in picked])
+        return picked
+
+    def _system_prompt(
+        self, novel_id: str, mode: _Mode = _PLAIN, page_scope: str = "", picked: list[library.Skill] | None = None
+    ) -> str:
+        """系统提示词（推演、开书、整卷、故事卡各再加一节和它的材料）加上这本书的线目录和人物目录，开书、整卷、故事卡末尾再加写作技巧
+        （常备的和这一轮挑出的 picked）：
         每次发送现取，作者新建了线、人物下一句话就看得到。
         线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
         svc = self._service
@@ -464,9 +511,9 @@ class ChatManager:
         ]
         base, skills = load_prompt("chat_system"), ""
         if mode.stage:
-            skills = chat_skills_text(*chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills))
-        if skills:  # 技巧库不在（别人克隆的仓库）就什么都不改
-            base = base.replace(_ONLY_WHEN_ASKED, "")
+            full, _ = chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills)
+            skills = chat_skills_text(full, picked or [])
+        if skills:  # 技巧库不在（别人克隆的仓库）就什么都不加
             skills = f"{load_prompt('chat_skills')}\n\n{skills}"
         material = self._opening_material(novel_id) if mode.opening else ""
         if mode.volume_material:
@@ -481,7 +528,14 @@ class ChatManager:
         return "\n\n".join(p for p in parts if p)
 
     def _agent(
-        self, novel_id: str, page: Page, deduce: bool, model, saver: SqliteSaver, reply: Optional[RunningReply] = None
+        self,
+        novel_id: str,
+        page: Page,
+        deduce: bool,
+        model,
+        saver: SqliteSaver,
+        reply: Optional[RunningReply] = None,
+        picked: list[library.Skill] | None = None,
     ):
         mode = self._mode(novel_id, page, deduce)
         tools = build_tools(self._tool_context(novel_id, page, mode, reply))
@@ -503,7 +557,7 @@ class ChatManager:
             return create_react_agent(
                 model,
                 tools,
-                prompt=self._system_prompt(novel_id, mode, page.scope),
+                prompt=self._system_prompt(novel_id, mode, page.scope, picked),
                 pre_model_hook=window,
                 state_schema=_ChatState,
                 checkpointer=saver,
@@ -570,7 +624,12 @@ class ChatManager:
                     "callbacks": [usage, reply.model_guard(), tracer],
                 }
                 with self._saver(novel_id, reply) as saver:
-                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply)
+                    new = agent_input["messages"][0] if isinstance(agent_input, dict) else None
+                    said = new.additional_kwargs["chat"]["text"] if new else reply.answered
+                    earlier = [m for m in memory.messages_of(saver.get_tuple(config)) if not new or m.id != new.id]
+                    picked = self._turn_skills(novel_id, page, session, earlier, said, reply)
+                    reply.before_model()  # 挑技巧期间作者点了停止
+                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply, picked)
                     if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
                         self._close_calls(agent, saver, config, memory.SKIPPED_BY_SAYING)
                     pending, produced = yield from self._stream(agent, agent_input, config, reply)

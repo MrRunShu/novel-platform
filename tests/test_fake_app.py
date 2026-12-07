@@ -217,6 +217,12 @@ def test_a_new_book_walks_through_the_opening_conversation(tmp_path):
     assert card["type"] == "question"
     answer = {"answers": {"route": {"choices": ["规则生存"], "text": ""}}}
     list(svc.chat.answer(nid, sid, "world", answer, interrupt_id=card["interrupt_id"]))
+    drafted = say("起草吧")
+    assert {e["data"]["title"] for e in drafted if e["event"] == "draft"} == {
+        "大纲",
+        "故事引擎",
+        f"人物「{fake_app.HERO}」",
+    }
     events = say("写进去")
     assert not [e for e in events if e["event"] == "error"]
     meta = novels.get_meta(tmp_path, nid)
@@ -245,6 +251,8 @@ def test_the_volume_and_new_card_scripts_write_an_outline_with_beats_and_build_a
         return [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
 
     names = say("就这么写")
+    assert "draft" in names and "changed" not in names
+    names = say("写进去")
     assert {"changed", "beats_placed", "card"} <= set(names) and "error" not in names
     assert len(beats.list_beats(tmp_path, nid, volume)) == 3
     before = {c["id"] for c in plan.read_cards(tmp_path, nid, volume=volume)}

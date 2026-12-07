@@ -63,7 +63,7 @@ def parse_ref(ref: str) -> Ref:
 # ---- 人物的文本形态：和模型、页面编辑用的是同一份文本 ----
 
 
-def _person_text(person: dict) -> str:
+def person_text(person: dict) -> str:
     parts = []
     if person["tags"]:
         parts.append("标签：" + "、".join(person["tags"]))
@@ -90,7 +90,7 @@ def read_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) ->
     if r.kind == docs.FACTION:
         return docs.get_faction(root, novel_id, r.parts[0])["text"]
     if r.kind == docs.PERSON:
-        return _person_text(docs.get_person(root, novel_id, r.parts[0]))
+        return person_text(docs.get_person(root, novel_id, r.parts[0]))
     if r.kind == LINE:
         return _line_text(lines.read_line(root, novel_id, r.parts[0]))
     if r.kind == "outline":

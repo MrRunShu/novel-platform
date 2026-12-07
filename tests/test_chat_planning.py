@@ -9,6 +9,7 @@ from conftest import (
     chat_send,
     chat_session,
     plan_reply,
+    quiet_picker,
     write_skill,
 )
 
@@ -127,8 +128,12 @@ def edit_outline(volume, text, summary="写卷纲"):
     return ai_message("", ("edit_content", {"ref": f"outline:{volume}", "new_text": text, "summary": summary}))
 
 
+FIRST_SECTION = "## 这一卷讲什么\n熬过试用期"  # 空卷纲不能直接 edit_content：先有一版没写关键场景的
+
+
 def test_writing_the_outline_in_chat_places_pending_beats_only_the_first_time(tmp_path):
     svc, nid, volume, fake = make(tmp_path)
+    plan.write_outline(svc.root, nid, FIRST_SECTION, volume=volume)
     scope = f"volume:{volume}"
     fake.script += [edit_outline(volume, OUTLINE), ai_message("写好了")]
     events = list(chat_send(svc, nid, scope, "写进去"))
@@ -150,6 +155,7 @@ def test_writing_the_outline_in_chat_places_pending_beats_only_the_first_time(tm
 
 def test_a_volume_that_already_has_beats_gets_none(tmp_path):
     svc, nid, volume, _ = make(tmp_path)
+    plan.write_outline(svc.root, nid, FIRST_SECTION, volume=volume)
     beats.add_beat(svc.root, nid, volume, {"goal": "作者自己写的"})
     text, events = tools_of(svc, nid, f"volume:{volume}")["edit_content"].func(
         ref=f"outline:{volume}", new_text=OUTLINE, summary="写"
@@ -302,14 +308,17 @@ def test_each_chat_mode_gets_its_layer_skills_and_can_read_the_listed_ones(
     write_skill(library, "卖点一句话", cell="02_总纲", 层="全书", 保底="是", 正文="卖点的原文")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, fake = make(tmp_path)
+    picker = quiet_picker(svc)
     scope = {"book": "world", "volume": f"volume:{volume}", "card": f"volume:{volume}"}[stage]
     kwargs = {"new_card": stage == "card"}
     system = system_of(svc, nid, fake, scope, new_card_page=kwargs["new_card"])
 
-    assert f"{layer}保底的原文" in system and f"- {layer}目录条：" in system and f"{layer}目录条的原文" not in system
+    assert f"{layer}保底的原文" in system and f"{layer}目录条" not in system  # 其余技巧不在系统提示里，每轮另挑
+    asked = picker.calls[0][1]
+    assert f"- {layer}目录条：" in asked
     for other in {"全书", "卷", "卡"} - {layer}:
-        assert f"{other}保底" not in system and f"{other}目录条" not in system
-    assert "不要主动查" not in system and "先用 read_skill 读再回答" in system
+        assert f"{other}保底" not in system and f"{other}目录条" not in asked
+    assert "不要主动查" in system and "先用 read_skill 读再回答" not in system
     assert system.count("卖点的原文") == (stage == "book")  # 开书点名的和保底的是同一条时只放一次
     tools = tools_of(svc, nid, scope, **kwargs)
     assert f"{layer}目录条的原文" in tools["read_skill"].func(name=f"{layer}目录条")[0]

@@ -16,6 +16,7 @@ from conftest import (
     fake_id,
     pin_ids,
     write_skill,
+    quiet_picker,
 )
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
@@ -312,7 +313,7 @@ def test_unfinished_chapter_message_points_to_the_write_flow(tmp_path):
     assert "start_write_chapter" in tool_texts(fake)[0]
 
 
-def test_edit_content_on_a_finished_chapter_and_on_a_missing_outline(tmp_path):
+def test_edit_content_on_a_finished_chapter_and_on_a_written_outline(tmp_path):
     svc, nid, fake = make(tmp_path, [])
     vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
@@ -321,7 +322,8 @@ def test_edit_content_on_a_finished_chapter_and_on_a_missing_outline(tmp_path):
         "edit_content",
         {"ref": f"chapter:{chapter_id}", "new_text": plan.chapter_text("一", "新正文"), "summary": "改章"},
     )
-    outline = ("edit_content", {"ref": f"outline:{vol}", "new_text": "新卷纲", "summary": "立卷纲"})
+    plan.write_outline(tmp_path, nid, "旧卷纲", volume=vol)  # 空卷纲的头一版走起草，见 test_drafting.py
+    outline = ("edit_content", {"ref": f"outline:{vol}", "new_text": "新卷纲", "summary": "改卷纲"})
     fake.script[:] = [ai_message("", chapter, outline), ai_message("改完")]
     events = say(svc, nid)
     assert kinds(events).count("changed") == 2
@@ -360,7 +362,7 @@ def test_edit_content_on_a_faction_refuses_to_add_or_drop_people(tmp_path, new_t
     events = edit_faction(svc, nid, fake, fid, new_text)
     assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
     assert "聊天不能删除人物，也不能借整份写入新增人物" in tool_texts(fake)[0]
-    assert "新增人物用 create_node" in tool_texts(fake)[0]
+    assert "新增人物用 draft_content" in tool_texts(fake)[0]
     assert docs.get_faction(tmp_path, nid, fid) == before
 
 
@@ -674,30 +676,41 @@ def test_world_page_lists_docs_factions_and_people_with_their_ids(tmp_path):
     assert f"  - 老板（person:{person['id']}）" in text
 
 
-def test_create_node_person_takes_the_faction_ref_and_edit_content_then_uses_the_person_id(tmp_path):
+def test_a_new_person_is_drafted_into_the_faction_and_edit_content_then_uses_the_person_id(tmp_path):
     svc, nid, fake = make(tmp_path, [])
     faction = docs.create_faction(tmp_path, nid, "商会", svc.categories)
     parent = f"faction:{faction['id']}"
+    person_args = {"template_id": "person", "parent_ref": parent, "name": "老板", "content": "很有钱"}
     fake.script[:] = [
         ai_message(
             "",
-            ("create_node", {"template_id": "person", "parent_ref": parent, "name": "老板", "content": "很有钱"}),
-            ("create_node", {"template_id": "person", "parent_ref": "doc:商会", "name": "路人", "content": "x"}),
-            (
-                "create_node",
-                {"template_id": "person", "parent_ref": f"faction:{fake_id('zzzz')}", "name": "路人", "content": "x"},
-            ),
+            ("create_node", person_args),  # 直接建被拒
+            ("draft_content", {"target": "doc:商会", "brief": "x", "name": "路人"}),
+            ("draft_content", {"target": f"faction:{fake_id('zzzz')}", "brief": "x", "name": "路人"}),
         ),
         ai_message("好"),
     ]
     events = say(svc, nid)
+    assert docs.get_faction(tmp_path, nid, faction["id"])["people"] == []
+    assert "node_created" not in kinds(events) and "draft" not in kinds(events)
+    texts = tool_texts(fake)
+    assert "draft_content" in texts[0]
+    assert texts[1].startswith("没起草成") and texts[2].startswith("没起草成")
+
+    fake.script[:] = [
+        ai_message("", ("draft_content", {"target": parent, "brief": "有钱的老板", "name": "老板"})),
+        ai_message("很有钱"),  # 起草调用的回复
+        ai_message("行吗"),
+    ]
+    fake.i = 0
+    [draft] = [e["data"] for e in say(svc, nid) if e["event"] == "draft"]
+    fake.script[:] = [ai_message("", ("save_draft", {"draft_id": draft["draft_id"]})), ai_message("建好了")]
+    fake.i = 0
+    events = say(svc, nid, "就这个")
     [person] = docs.get_faction(tmp_path, nid, faction["id"])["people"]
     [created] = [e["data"] for e in events if e["event"] == "node_created"]
     assert created["ref"] == f"person:{person['id']}" and created["kind"] == "person"
-    assert created["name"] == "老板"
-    texts = tool_texts(fake)
-    assert texts[0] == f"已建：person:{person['id']}"
-    assert texts[1].startswith("没建成：") and texts[2].startswith("没建成：")
+    assert created["name"] == "老板" and person["body"] == "很有钱"
 
     fake.script[:] = [
         ai_message(
@@ -1124,6 +1137,7 @@ def test_read_skill_honours_the_allowed_statuses(tmp_path, skill_lib, monkeypatc
 def test_session_kind_decides_which_skill_cells_the_model_can_read(tmp_path, skill_lib):
     call = ("read_skill", {"name": "推演条"})
     svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好"), ai_message("", call), ai_message("好")])
+    quiet_picker(svc)
     list(svc.chat.send(nid, chat_session(svc, nid, "world"), "world", "查"))
     assert "没有这条技巧" in tool_texts(fake)[0]
     list(svc.chat.send(nid, chat_session(svc, nid, "world", deduce=True), "world", "查"))
@@ -1139,6 +1153,7 @@ def test_window_replaces_old_read_skill(tmp_path, skill_lib):
             ai_message("第二轮答完"),
         ],
     )
+    quiet_picker(svc)
     sid = chat_session(svc, nid, "world")
     list(svc.chat.send(nid, sid, "world", "第一轮"))
     in_turn = [m.content for m in fake.seen[1] if isinstance(m, ToolMessage)]
@@ -1162,6 +1177,7 @@ def test_window_leaves_other_tool_messages_and_failed_lookups_alone():
 
 def test_read_skill_shows_up_in_history_as_a_note_without_the_original_text(tmp_path, skill_lib):
     svc, nid, _ = make(tmp_path, [ai_message("", ("read_skill", {"name": "资料条"})), ai_message("讲完了")])
+    quiet_picker(svc)
     list(chat_send(svc, nid, "world", "查一下"))
     events = [m for m in chat_history(svc, nid, "world")["messages"] if m["role"] == "event"]
     assert events == [{"role": "event", "event": "skill_read", "data": {"names": ["资料条"]}}]

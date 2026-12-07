@@ -744,6 +744,12 @@ svg { display: block; flex: 0 0 auto; }
 .bubble { box-sizing: border-box; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble--me { align-self: flex-end; max-width: 78%; background: var(--soft); color: var(--ink); border-radius: 18px 18px 4px 18px; padding: 10px 14px; }
 .bubble--ai { align-self: flex-start; max-width: 92%; background: var(--tray-2); color: var(--ink); border-radius: 18px 18px 18px 4px; padding: 10px 14px; }
+/* 专门起草的稿子：占满聊天栏，长的可收起；"小标题：内容"一行一项，换行照原样 */
+.bubble--draft { max-width: 100%; align-self: stretch; }
+.bubble--draft .md p, .bubble--draft .md li { white-space: pre-line; }
+.draft__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.draft__fold { flex: none; border: 0; background: none; padding: 4px 6px; font: inherit; color: var(--deep); cursor: pointer; }
+.draft__body--folded { max-height: 9.6em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
 .bubble__quote { display: block; margin-bottom: 4px; font-size: 13px; color: var(--muted); }
 .chat__cursor { display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: -0.15em; background: var(--muted); animation: chat-blink 1s steps(2, start) infinite; }
 @keyframes chat-blink { to { visibility: hidden; } }

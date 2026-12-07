@@ -15,7 +15,7 @@ import { streamPost } from "./stream.js";
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
-// 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
+// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
 // 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
@@ -77,6 +77,8 @@ const WORKING = {
   start_worldbuild: "正在打开世界观…",
   create_card: "正在建卡、拆章…",
   set_volume_notes: "正在修改…",
+  draft_content: "正在起草…",
+  save_draft: "正在写入…",
 };
 const workingText = (tool) => WORKING[tool] ?? "正在处理…";
 
@@ -116,6 +118,7 @@ export function useChatSession(where, handlers) {
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
+  const draftRow = (d) => ({ kind: "draft", title: d.title, text: d.text });
   const cardOf = (payload) => {
     const { novelId, sessionId } = where();
     const key = payload.type === "question" ? { draftKey: draftKey([novelId, sessionId], payload.card) } : {};
@@ -129,6 +132,7 @@ export function useChatSession(where, handlers) {
     if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
     if (m.role === "assistant") return { kind: "ai", text: m.text };
     if (m.event === "skill_read") return skillNote(m.data);
+    if (m.event === "draft") return draftRow(m.data);
     if (m.event === "stopped") return stoppedNote();
     // 没回答的卡和当场看到的一样折成可展开的灰行
     if (m.event === "asked") return m.data.card ? { kind: "card", payload: m.data.card, reply: { skip: true } } : askedNote(m.data);
@@ -268,6 +272,9 @@ export function useChatSession(where, handlers) {
       seal();
       if (event === "skill_read") {
         add(skillNote(data));
+        text = waiting(THINKING);
+      } else if (event === "draft") {
+        add(draftRow(data)); // 还没写进库：页面内容没变，不用重取
         text = waiting(THINKING);
       } else if (event in rowOf) {
         if (event === "card_created") made = data;

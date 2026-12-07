@@ -149,7 +149,7 @@ def test_propose_holdings_stores_pending_items_and_tells_the_model_what_it_skipp
     sheet = resources.read_person_sheet(svc.root, nid, hero)
     assert [(r["name"], r["state"]) for r in sheet["resources"]] == [("多出的三页", "pending")]
     assert [(s["item"], s["value"]) for s in sheet["pending_states"]] == [("等级", "试用期")]
-    assert "路人" in text and "create_node" in text and "状态要有项名和值" in text
+    assert "路人" in text and "起草建好" in text and "状态要有项名和值" in text
     assert events[0]["event"] == "proposed" and len(events[0]["data"]["points"]) == 2
 
 

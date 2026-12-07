@@ -81,6 +81,59 @@ def retried_message_id(messages: list, text: str) -> Optional[str]:
     return None if done else human.id
 
 
+# ---- 起草：作者的原话和稿子 ----
+
+
+def _card_reply(message: BaseMessage, prefixes: tuple[str, ...]) -> bool:
+    return isinstance(message, ToolMessage) and message.name == ASK_TOOL and message.text.startswith(prefixes)
+
+
+def author_words(messages: list) -> list[str]:
+    """作者在这个对话里说过的原话，按先后：说的每一句，加问题卡上的回答（连问题一起）。"""
+    words = []
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            words.append(message.additional_kwargs["chat"]["text"])
+        elif _card_reply(message, ("作者的回答",)):
+            words += [line[2:] for line in message.text.split("\n") if line.startswith("- ")]
+    return words
+
+
+def recent_talk(messages: list, turns: int = 3, clip: int = 300) -> list[str]:
+    """最近 turns 轮对话的要点：作者说的、问题卡的回答、AI 说的话，一条一行、各截到 clip 字。"""
+    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+    if not starts:
+        return []
+    rows = []
+    for message in messages[starts[-turns:][0] :]:
+        if isinstance(message, AIMessage):
+            who, text = "AI", message.text
+        else:
+            who, text = "作者", "；".join(author_words([message]))
+        if text.strip():
+            rows.append(f"{who}：{' '.join(text.split())[:clip]}")
+    return rows
+
+
+def drafts_in(messages: list) -> dict[str, dict]:
+    """这个对话里出过的稿 {稿号: 稿子事件的数据 + replied（出稿后作者回过话没有）+ saved（写进库没有）}，按出稿先后。
+    稿子就存在出稿那次工具结果的事件里，写进库的事件带着同一个稿号，所以不另开表。"""
+    found: dict[str, dict] = {}
+    for message in messages:
+        if isinstance(message, HumanMessage) or _card_reply(message, ("作者的回答", "作者点了「")):
+            for draft in found.values():
+                draft["replied"] = True
+        if not isinstance(message, ToolMessage):
+            continue
+        for event in message.artifact or []:
+            data = event["data"]
+            if event["event"] == "draft":
+                found[data["draft_id"]] = {**data, "replied": False, "saved": False}
+            elif data.get("draft_id") in found:
+                found[data["draft_id"]]["saved"] = True
+    return found
+
+
 # ---- 页面历史 ----
 
 

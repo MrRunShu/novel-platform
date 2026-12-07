@@ -7,10 +7,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 
 from novel_platform import errors
-from novel_platform.planning import plan_beats, plan_outline
+from novel_platform.planning import drafting, plan_beats, plan_outline
 from novel_platform.planning.annotate import apply_annotations, undo_annotations
 from novel_platform.chat.agent import ChatManager
 from novel_platform.writing.lines_update import propose_for_chapter
@@ -18,6 +19,7 @@ from novel_platform.llm import trace
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning import new_card
 from novel_platform.planning.plan_card import plan_existing_card
+from novel_platform.skills.pick import with_picker
 from novel_platform.storage import (
     cardplan,
     chat_sessions,
@@ -44,9 +46,11 @@ class Service:
         guide: dict,
         plan_guide: Optional[dict] = None,
         check_chapter_end: bool = True,
+        get_pick_model: Callable[[], BaseChatModel] | None = None,
     ) -> None:
         self.root = Path(root)
         self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
+        self.get_pick_model = get_pick_model or get_model  # 挑写作技巧用的模型，可以单配便宜的
         self.guide = guide  # parse_guide 校验过的指导文件内容
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
         self.steps = [
@@ -120,7 +124,18 @@ class Service:
         只对直接调用有效：create_react_agent 给模型绑工具时会丢掉 with_config 带的回调，agent 要把回调放进运行配置（见 chat.py）。"""
         model = self.get_model()
         job = trace.Job(job) if isinstance(job, str) else job
-        return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
+        bound = model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
+        picker = self.get_pick_model()
+        if picker is model:
+            return bound
+        return with_picker(bound, picker.with_config(callbacks=self.callbacks_for(novel_id, picker, job)))
+
+    def pick_model_for(self, novel_id: str, session_id: str, guard: BaseCallbackHandler) -> BaseChatModel:
+        """聊天每一轮挑技巧用的模型：用量记这本书、轨迹记进这个对话；guard 让作者点的停止拦得住它。"""
+        picker = self.get_pick_model()
+        return picker.with_config(
+            callbacks=[*self.callbacks_for(novel_id, picker), guard], metadata={trace.SESSION_KEY: session_id}
+        )
 
     def _card_label(self, novel_id: str, volume: str, card_id: str) -> str:
         """轨迹文件名里认卡用。"""
@@ -258,6 +273,28 @@ class Service:
                 position=position,
                 idea=idea,
             )
+
+    def draft_content(
+        self, novel_id: str, target: drafting.Target, *, brief: str, said: list[str], previous: str
+    ) -> str:
+        """聊天的 draft_content 工具走这里：专门起草一份内容，只返回稿子全文。"""
+        specs = {d["name"]: d["spec"] for d in self.guide["docs"]}
+        if self.outline_task:
+            specs["卷纲"] = self.outline_task["spec"]
+        elif target.kind == "卷纲":
+            raise errors.InvalidInput("未配置规划指导文件")
+        model = self.model_for(novel_id, f"起草_{target.title[:10]}")
+        return drafting.draft(
+            self.root,
+            novel_id,
+            self.categories,
+            specs,
+            model,
+            target,
+            brief=brief,
+            said=said,
+            previous=previous,
+        )
 
     # ---- 让 AI 提几个方向（卷纲、故事卡共用一套：提方向 -> 选一个 -> 规划 -> 作者采纳）----
 

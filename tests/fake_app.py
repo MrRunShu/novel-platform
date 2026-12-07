@@ -27,7 +27,7 @@ from novel_platform.storage.models import Beat
 
 ROLES = ("skill_pick", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
-ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system")
+ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -37,6 +37,10 @@ OUTLINE = (
     "主线：查清手册为什么多出三页"
 )
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
+ENGINE_DRAFT = "\n".join(
+    f"{head}：" + "新员工每过一夜就在手册上多看懂一条规则，代价是忘掉一件自己的事。" * 3
+    for head in ("爽点来源", "松紧节奏", "冲突来源", "总基调与文风", "中段燃料")
+)
 TASKS = ("压缩后能降到 3000 字以内的长章", "压缩后仍超过 3000 字的长章")  # 任务文字里的标记决定假模型回哪种稿
 SCENES = (["打斗戏", "谈判戏"], [])  # 每章勾选的"有什么戏"
 
@@ -85,6 +89,15 @@ def reply_for(role: str, user: str) -> str:
         return "新员工在宴上发现手册多出三页。"
     if role == "line_update":
         return _json({"线记录": [], "资源变化": [], "新线候选": []})
+    if role == "draft_content":  # 专门起草：按"这次要写"回一份稿
+        what = user.split("\n")[1]
+        if what == "大纲":
+            return OUTLINE
+        if what.startswith("人物"):
+            return "标签：主角、新员工\n\n新员工，说话慢半拍，遇事先记在手册背面。（✦ AI 建议）"
+        if what.endswith("卷纲"):
+            return VOLUME_OUTLINE
+        return ENGINE_DRAFT
     if role == "chapter_check":
         return _json({"reached": True, "note": ""})
     if role == "beats":  # 聊天里"提几个节拍"：回一个不挂线的场景，每次编号不同
@@ -173,10 +186,18 @@ HERO = "林默"
 LONG_TITLE = "下班以后千万别回头因为员工手册第十三条后面多出来的那三页只有新员工看得见"
 
 
+def _draft_ids(messages: list) -> list[str]:
+    return [
+        found[1]
+        for m in messages
+        if isinstance(m, ToolMessage) and m.name == "draft_content" and (found := re.match(r"稿号 (\w+)", m.content))
+    ]
+
+
 def opening_reply(messages: list) -> AIMessage:
-    """开书对话的脚本，按"最后收到的是什么"现算。新建一本书进世界观页，依次发三句话就走得完：
-    第 1 句：弹问题卡（答完记一句）；第 2 句：写大纲、建主角、改书名题材，再提资源和状态、记两站；
-    第 3 句：记完剩下的站，弹进整卷的确认卡。"""
+    """开书对话的脚本，按"最后收到的是什么"现算。新建一本书进世界观页，依次发四句话就走得完：
+    第 1 句：弹问题卡（答完记一句）；第 2 句：起草大纲、主角、故事引擎（长稿）、改书名题材；
+    第 3 句：把几份稿写进去，再提资源和状态、记两站；第 4 句：记完剩下的站，弹进整卷的确认卡。"""
     said = [m for m in messages if isinstance(m, HumanMessage)]
     turn, last = len(said), messages[-1]
     context = said[-1].content
@@ -206,19 +227,16 @@ def opening_reply(messages: list) -> AIMessage:
     if turn == 2:
         if not result:
             return call(
-                "好，写进去。",
-                ("edit_content", {"ref": ref("大纲"), "new_text": OUTLINE, "summary": "写了大纲"}),
-                (
-                    "create_node",
-                    {
-                        "template_id": "person",
-                        "parent_ref": ref("未分配"),
-                        "name": HERO,
-                        "content": "标签：主角\n\n新员工",
-                    },
-                ),
+                "好，我起草一版。",
+                ("draft_content", {"target": ref("大纲"), "brief": "按聊定的写大纲"}),
+                ("draft_content", {"target": ref("未分配"), "brief": "主角是新员工", "name": HERO}),
+                ("draft_content", {"target": ref("故事引擎"), "brief": "按聊过的爽点和节奏"}),
                 ("set_book", {"title": LONG_TITLE, "genres": ["规则怪谈", "悬疑", "办公室"]}),
             )
+        return call("几份稿在上面，行吗？认可了我写进去。")
+    if turn == 3:
+        if not result:
+            return call("好。", *(("save_draft", {"draft_id": i}) for i in _draft_ids(messages)))
         if "已存成待确认" not in result and "记下了" not in result:
             return call(
                 "",
@@ -259,7 +277,7 @@ NEW_CARD = (
 
 def planning_reply(messages: list) -> AIMessage | None:
     """聊整卷、聊故事卡的脚本，同样按"最后收到的是什么"现算；已有卡的页面返回 None，走固定回复。
-    整卷页说一句：写卷纲（节拍表里出现待确认节拍）→ 弹确认卡去新故事卡页。
+    整卷页说第一句：起草卷纲；说第二句：写进去（节拍表里出现待确认节拍）→ 弹确认卡去新故事卡页。
     新故事卡页说一句：建卡并拆章（页面换到新卡页）。"""
     system, last = messages[0].content, messages[-1]
     said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
@@ -273,10 +291,14 @@ def planning_reply(messages: list) -> AIMessage | None:
 
     if VOLUME_MARK in system:
         if not done:
+            if drafted := _draft_ids(messages):
+                return call("好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
             ref = re.search(r"本卷卷纲全文（(outline:[0-9a-z]+)）", system)[1]
-            args = {"ref": ref, "new_text": VOLUME_OUTLINE, "summary": "写了这一卷的卷纲"}
-            return call("好，按我们聊的写进卷纲。", ("edit_content", args))
-        if done == "edit_content":
+            args = {"target": ref, "brief": "按我们聊的写这一卷"}
+            return call("好，按我们聊的起草卷纲。", ("draft_content", args))
+        if done == "draft_content":
+            return call("稿在上面，行吗？")
+        if done == "save_draft":
             card = {
                 "type": "confirm",
                 "text": "卷纲写好了，去开一张故事卡吗？",
@@ -533,6 +555,8 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
         ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),
     ]
     scripted = make_service(svc.root, FakeToolChat(script=script))
+    picker = ScriptedChat(responses=[""])
+    scripted.get_pick_model = lambda: picker  # 开书对话每轮先挑技巧，不能吃掉上面按顺序放的回复
     made = {}
     for title, deduce, scope, text in (
         (PLAIN_SESSION, False, "world", "先聊聊世界观"),
