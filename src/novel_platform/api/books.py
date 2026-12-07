@@ -4,10 +4,10 @@
 作者在页面上手写的内容都走 changes.apply_write（who='user'），所以都有改动记录、能撤销。
 """
 
-from typing import Annotated, Literal
+from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
@@ -38,19 +38,6 @@ class TitleIn(BaseModel):
 
 class GenresIn(BaseModel):
     genres: list[str]  # 是否在名单里、个数由 novels.set_genres 校验
-
-
-# 单行文字：去首尾空白后不含换行、不超长，违反返回 422
-_NO_NEWLINE = r"^[^\r\n]*$"
-PitchPoint = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=_NO_NEWLINE)]
-PitchPositioning = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200, pattern=_NO_NEWLINE)]
-PitchTitle = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60, pattern=_NO_NEWLINE)]
-
-
-class PitchApplyIn(BaseModel):
-    point: PitchPoint
-    positioning: PitchPositioning  # 空表示不改大纲里原来的「核心定位」行
-    title: PitchTitle = ""  # 空表示不改书名
 
 
 class BodyIn(BaseModel):
@@ -219,39 +206,6 @@ def rename_novel(novel_id: str, body: TitleIn, svc: Svc):
 def put_genres(novel_id: str, body: GenresIn, svc: Svc):
     novels.set_genres(svc.root, novel_id, body.genres)
     return {"genres": novels.get_meta(svc.root, novel_id)["genres"]}
-
-
-@router.post("/novels/{novel_id}/name-suggestions")
-def suggest_names(novel_id: str, svc: Svc):
-    """书名候选，可能是空列表（没有设定、或模型没给出合格的）。"""
-    return {"names": svc.suggest_book_names(novel_id)}
-
-
-@router.post("/novels/{novel_id}/pitches")
-def suggest_pitches(novel_id: str, svc: Svc):
-    """卖点候选 [{point, positioning, ask}]，可能是空列表（大纲还没内容、或模型没给出合格的）。"""
-    return {"pitches": svc.suggest_pitches(novel_id)}
-
-
-@router.post("/novels/{novel_id}/pitch-apply")
-def apply_pitch(novel_id: str, body: PitchApplyIn, svc: Svc):
-    return svc.apply_pitch(novel_id, body.point, body.positioning, body.title)
-
-
-@router.get("/novels/{novel_id}/pitch-step")
-def get_pitch_step(novel_id: str, svc: Svc):
-    """开书时还欠着哪一步挑选："point"、"title" 或空串。"""
-    return {"step": state.pitch_step(svc.root, novel_id)}
-
-
-@router.post("/novels/{novel_id}/pitch-skip")
-def skip_pitch(novel_id: str, svc: Svc):
-    """作者在候选卡上点了"跳过"：只跳过现在这一步，不再追着问它。跳过卖点后书还没名字的，接着问书名。"""
-    if state.pitch_step(svc.root, novel_id) == "point":
-        state.finish_pitch_point(svc.root, novel_id)
-    else:
-        state.set_pitch_step(svc.root, novel_id, "")
-    return {"ok": True}
 
 
 @router.delete("/novels/{novel_id}")

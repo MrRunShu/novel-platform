@@ -1,19 +1,16 @@
-"""token 用量记录：ask 的 block 参数、UsageHandler、Service 里的整条流程。"""
+"""token 用量记录：ask 的 block 参数、UsageHandler、Service 里的动作。"""
 
 from datetime import date
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, UsageChat
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, UsageChat, plan_reply
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from novel_platform.llm import client as llm
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
-from novel_platform.storage import novels, state
-
-ANSWER_GENRE = {"action": "answer", "answers": {"genre": {"choices": ["玄幻"], "text": ""}}}
-DONE = '{"done": true, "card": null, "suggestions": []}'
+from novel_platform.storage import novels, plan, state
 
 
 def _handler_model(tmp_path, responses, **kwargs):
@@ -24,21 +21,21 @@ def _handler_model(tmp_path, responses, **kwargs):
 
 def test_ask_records_block_tokens_and_model(tmp_path):
     model, nid = _handler_model(tmp_path, ["好"], tokens_in=12, tokens_out=3)
-    assert llm.ask(model, "worldbuild_draft", "写", lambda s: s, block="卷纲") == "好"
+    assert llm.ask(model, "chat_title", "写", lambda s: s, block="卷纲") == "好"
     rows = state.read_usage(tmp_path, nid)
     assert [(r["block"], r["model"], r["tokens_in"], r["tokens_out"]) for r in rows] == [("卷纲", "usage-fake", 12, 3)]
 
 
 def test_ask_without_block_is_unclassified(tmp_path):
     model, nid = _handler_model(tmp_path, ["好"])
-    llm.ask(model, "worldbuild_draft", "写", lambda s: s)
+    llm.ask(model, "chat_title", "写", lambda s: s)
     assert [r["block"] for r in state.read_usage(tmp_path, nid)] == ["未分类"]
 
 
 def test_model_without_usage_metadata_records_nothing(tmp_path):
     nid = novels.create(tmp_path, "书")
     model = FakeChat(responses=["好"]).with_config(callbacks=[UsageHandler(tmp_path, nid)])
-    assert llm.ask(model, "worldbuild_draft", "写", lambda s: s, block="卷纲") == "好"
+    assert llm.ask(model, "chat_title", "写", lambda s: s, block="卷纲") == "好"
     assert state.read_usage(tmp_path, nid) == []
 
 
@@ -48,7 +45,7 @@ def test_usage_write_failure_does_not_break_the_call(tmp_path, monkeypatch):
 
     monkeypatch.setattr(state, "append_usage", boom)
     model, nid = _handler_model(tmp_path, ["好"])
-    assert llm.ask(model, "worldbuild_draft", "写", lambda s: s, block="卷纲") == "好"
+    assert llm.ask(model, "chat_title", "写", lambda s: s, block="卷纲") == "好"
     assert state.read_usage(tmp_path, nid) == []
 
 
@@ -130,15 +127,13 @@ def test_invoke_text_wraps_errors_and_empty_reply():
         llm.invoke_text(FakeChat(responses=[""]), [], tags=[])
 
 
-def test_service_world_flow_records_usage_by_block(tmp_path):
-    fake = UsageChat(responses=[DONE, "【总纲】\n总纲全文"], tokens_in=10, tokens_out=5)
+def test_a_service_action_records_usage_for_this_book_by_block_including_the_retry(tmp_path):
+    fake = UsageChat(responses=["不是章表", plan_reply(2)], tokens_in=10, tokens_out=5)
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    svc.start_flow(nid, "world", ["s1"])
-    svc.reply_flow(nid, "world", ANSWER_GENRE)
+    vol = plan.first_volume(tmp_path, nid)
+    svc.create_card(nid, vol, outline="# 题\n\n## 核心\n有")
     rows = state.read_usage(tmp_path, nid)
-    assert [r["block"] for r in rows] == ["世界观补完", "世界观补完"]
-    assert {r["model"] for r in rows} == {"usage-fake"}
+    assert [r["block"] for r in rows] == ["故事卡", "故事卡"] and {r["model"] for r in rows} == {"usage-fake"}
     summary = state.usage_summary(tmp_path, nid, date.today())
-    assert summary["by_block"] == {"世界观补完": 30}
-    assert summary["total"] == 30
+    assert summary["by_block"] == {"故事卡": 30} and summary["total"] == 30

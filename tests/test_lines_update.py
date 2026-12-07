@@ -510,7 +510,7 @@ def test_chat_directory_is_absent_in_a_book_without_lines_or_people(svc, nid, vo
 
 
 def _tool(svc, nid, name):
-    return next(t for t in build_tools(svc.chat._tool_context(nid, Page("world", card_visible=True))) if t.name == name)
+    return next(t for t in build_tools(svc.chat._tool_context(nid, Page("world"))) if t.name == name)
 
 
 def test_read_line_tool_gives_role_and_confirmed_records_only(svc, nid, vol, world):
@@ -550,7 +550,7 @@ def test_read_person_sheet_tool_gives_states_resources_and_lines(svc, nid, vol, 
 
 
 def test_chat_tool_texts_use_the_new_word_function_instead_of_turning_points(svc, nid):
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(f"card:{CA}", card_visible=True)))}
+    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(f"card:{CA}")))}
     assert {"read_line", "read_person_sheet"} <= set(tools)
     description = tools["plan_card_chapters"].description
     assert "转折点" not in description and "本章任务" not in description and "功能" in description

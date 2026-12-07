@@ -448,7 +448,7 @@ def test_rejecting_a_replan_restores_the_previous_fingerprint(env):
 
 
 def test_a_card_created_by_the_new_card_flow_with_the_same_inputs_is_not_flagged(env):
-    """新建卡流程里规划先于落库：指纹用的是同样的输入，落库后不能一上来就"对不上"。"""
+    """新建卡时规划先于落库：指纹用的是同样的输入，落库后不能一上来就"对不上"。"""
     svc, nid, vol, model = env
     model.refill(plan_reply(3))
     body = "# 甲\n\n## 核心\n\n主角上山。"

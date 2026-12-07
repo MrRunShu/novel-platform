@@ -1,8 +1,8 @@
 """把模型的回复解析成结构化结果，以及验收规则：统一放在这里。
 
 模型回复解析失败抛 AgentOutputError；指导文件（配置）不合格抛 InvalidInput。
-具体到模型回复：parse_followup、parse_docs、parse_outline、parse_taskcard、parse_card_plan、parse_check 不合格都抛 AgentOutputError。
-结果都是字典/列表（可直接进 LangGraph 的状态）。
+具体到模型回复：parse_outline_proposal、parse_card_plan、parse_check 等不合格都抛 AgentOutputError。
+结果都是字典/列表。
 """
 
 import json
@@ -30,38 +30,22 @@ from novel_platform.skills.switches import switch_names
 from novel_platform.storage import beats, cardplan, docs, ledger, plan, units
 from novel_platform.storage.models import LINE_KINDS
 from novel_platform.storage.outline_plan import DIRECTION_COUNT
-from novel_platform.storage.plan import POSITIONS
 from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
 
 logger = logging.getLogger(__name__)
 
 
-def extract_json(text: str, kind: type = dict) -> dict | list:
-    """从回复里取出第一个完整的 JSON 对象（kind=list 时取第一个 JSON 数组）。用 raw_decode 只读一个完整的值，
+def extract_json(text: str) -> dict:
+    """从回复里取出第一个完整的 JSON 对象。用 raw_decode 只读一个完整的值，
     JSON 后面再附带花括号的话也不影响（"第一个 { 到最后一个 }"会把多余文字包进去）。"""
-    opener = "{" if kind is dict else "["
     decoder = json.JSONDecoder()
-    pos = text.find(opener)
+    pos = text.find("{")
     while pos != -1:
         try:
-            data, _ = decoder.raw_decode(text, pos)
+            return decoder.raw_decode(text, pos)[0]  # 从 { 开始解出来的一定是对象
         except json.JSONDecodeError:
-            pos = text.find(opener, pos + 1)
-            continue
-        if isinstance(data, kind):
-            return data
-        pos = text.find(opener, pos + 1)
-    raise AgentOutputError(f"模型回复里找不到可解析的 JSON {'对象' if kind is dict else '数组'}")
-
-
-def section(text: str, start_tag: str, end_tag: Optional[str] = None) -> str:
-    """取 start_tag 之后、end_tag 之前的文本；没有 end_tag（模型漏写）则取到结尾；找不到 start_tag 返回空串。"""
-    start = text.find(start_tag)
-    if start == -1:
-        return ""
-    start += len(start_tag)
-    end = text.find(end_tag, start) if end_tag else -1
-    return (text[start:] if end == -1 else text[start:end]).strip()
+            pos = text.find("{", pos + 1)
+    raise AgentOutputError("模型回复里找不到可解析的 JSON 对象")
 
 
 # ---- 校验模型（pydantic）----
@@ -71,7 +55,7 @@ NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 
 
 def _check_unique_ids(questions: list) -> list:
-    """问题 id 不能重复。问题卡和指导文件的步骤共用这一处检查。"""
+    """问题 id 不能重复。"""
     ids = [q.id for q in questions]
     dup = sorted({i for i in ids if ids.count(i) > 1})
     if dup:
@@ -92,7 +76,7 @@ class Question(BaseModel):
     multi: StrictBool
 
 
-# 1~4 个问题，id 不重复；追问回复的 Card 和指导文件的步骤共用
+# 聊天问题卡：1~4 个问题，id 不重复
 Questions = Annotated[list[Question], Field(min_length=1, max_length=4), AfterValidator(_check_unique_ids)]
 
 
@@ -114,61 +98,35 @@ class DocSpec(BaseModel):
             raise ValueError(str(exc)) from exc
 
 
-class QuestionSet(BaseModel):
-    """一组固定问题和其中必答的 id；世界观的步骤和章节规划的目标共用。"""
-
-    questions: Questions
-    required: list[str]
-
-    @model_validator(mode="after")
-    def _required_in_questions(self):
-        ids = {q.id for q in self.questions}
-        unknown = [r for r in self.required if r not in ids]
-        if unknown:
-            raise ValueError(f"required 里有不是本步问题的 id：{unknown}")
-        return self
-
-
-class Step(QuestionSet):
+class Step(BaseModel):
     id: NonEmptyStr
     title: NonEmptyStr
     intro: NonEmptyStr  # 总览的世界观卡每站下面那一行说明
     docs: Annotated[list[str], Field(min_length=1)]
 
 
-class PlanTarget(QuestionSet):
+class PlanTarget(BaseModel):
     id: NonEmptyStr
     title: NonEmptyStr
     spec: NonEmptyStr
-    # 不用模块里的 Questions：它同时约束追问卡，放宽会让追问卡也能为空
-    questions: Annotated[list[Question], Field(max_length=4), AfterValidator(_check_unique_ids)]
     target_words: Optional[Annotated[int, Field(gt=0)]] = None
-
-    @model_validator(mode="after")
-    def _questions_unless_chapter(self):
-        # 章直接按故事卡写，不问作者问题；卷纲和故事卡必须至少问一个
-        if self.id != "chapter" and not self.questions:
-            raise ValueError(f"目标 {self.id} 至少要有 1 个问题")
-        return self
 
 
 class PlanGuide(BaseModel):
     targets: list[PlanTarget]
-    max_rounds: Annotated[StrictInt, Field(gt=0)] = 1
 
     @model_validator(mode="after")
-    def _exactly_three_targets(self):
-        # 规划流程只认这三个目标，多一个少一个都没有对应的处理
+    def _exactly_two_targets(self):
+        # 程序按 id 取这两个目标，多一个少一个都没有对应的处理
         ids = sorted(t.id for t in self.targets)
-        if ids != ["card", "chapter", "outline"]:
-            raise ValueError(f"targets 的 id 必须恰好是 outline、card、chapter 各一个，现在是：{ids}")
+        if ids != ["chapter", "outline"]:
+            raise ValueError(f"targets 的 id 必须恰好是 outline、chapter 各一个，现在是：{ids}")
         return self
 
 
 class Guide(BaseModel):
     docs: Annotated[list[DocSpec], Field(min_length=1)]
     steps: Annotated[list[Step], Field(min_length=1)]
-    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2
 
     @model_validator(mode="after")
     def _cross_checks(self):
@@ -220,108 +178,8 @@ def _validate(model, data, what: str, context: dict | None = None):
         raise AgentOutputError(f"{what}不合格：{describe_errors(exc)}") from exc
 
 
-class Followup(BaseModel):
-    done: StrictBool
-    card: Optional[Card] = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _infer_done(cls, value):
-        if isinstance(value, dict) and "done" not in value:
-            value = dict(value)
-            value["done"] = value.get("card") is None
-        return value
-
-    @model_validator(mode="after")
-    def _card_when_not_done(self):
-        if not self.done and self.card is None:
-            raise ValueError("done 为假时必须给出 card")
-        return self
-
-
-def parse_followup(reply: str) -> dict:
-    """追问回复：{'done', 'card'}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
-    return _validate(Followup, extract_json(reply), "追问回复").model_dump()
-
-
-# 单独成行的【名】；正文行内的【火球术】不是分隔符
-_DOC_TAG = re.compile(r"^[ \t\r]*【([^【】\n]+)】[ \t\r]*$", re.MULTILINE)
-_NEW_DOC_NAME_MAX = 12  # 比设定名上限（30）严：正文里单独成行的长短语多半是小标题，不是新文件
-_NEW_DOC_MAX = 5
-
-
-def _is_new_doc_name(name: str) -> bool:
-    if len(name) > _NEW_DOC_NAME_MAX:
-        return False
-    try:
-        docs.check_name(name)
-    except InvalidInput:
-        return False
-    return True
-
-
-def parse_docs(reply: str, names: list[str], taken_names: Optional[set[str]] = None) -> dict[str, str]:
-    """起草回复：按单独成行的【文件名】切分，返回 {文件名: 全文}：先 names 的顺序，再新文件按出现顺序。
-    【名.md】等价于【名】。names 里缺文件或内容为空抛 AgentOutputError。
-    taken_names 为 None：只认 names 里的名字，别的【…】不当分隔。
-    taken_names 不为 None：它是不允许占用的名字（已有的全部设定名）；名字合法且不超过 12 字的其它单独成行的【X】
-    当作新文件，一次回复最多 5 个，超出的当正文；X 与 names 或 taken_names 重名抛 AgentOutputError。
-    已知局限：正文里单独成行的短词（如【火球术】）仍会被当成新文件，这由 Service 和提示词约束（只在允许新增派系时才开这个模式）。"""
-    tags = []  # (名字, 标签行起点, 标签行终点)，同名只认第一次出现
-    seen = set()
-    for match in _DOC_TAG.finditer(reply):
-        name = match.group(1).strip().removesuffix(".md")
-        if name in seen:
-            continue
-        if name not in names:
-            if taken_names is None or not _is_new_doc_name(name):
-                continue
-            if name in taken_names:
-                raise AgentOutputError(f"新文件的名字和已有设定重名：{name}")
-            if len(seen - set(names)) >= _NEW_DOC_MAX:
-                continue
-        seen.add(name)
-        tags.append((name, match.start(), match.end()))
-    sections = {}
-    for i, (name, _, end) in enumerate(tags):
-        stop = tags[i + 1][1] if i + 1 < len(tags) else len(reply)
-        sections[name] = reply[end:stop].strip()
-    for name in names:
-        if not sections.get(name):
-            raise AgentOutputError(f"起草回复缺少文件：{name}")
-    new_names = [name for name, _, _ in tags if name not in names]
-    for name in new_names:
-        if not sections[name]:
-            raise AgentOutputError(f"新文件内容是空的：{name}")
-    return {name: sections[name] for name in [*names, *new_names]}
-
-
-def split_extras(reply: str, reserved) -> tuple[str, dict[str, str]]:
-    """从起草回复里切出保留标签（单独成行的【结构建议】之类）各自的内容，返回 (剩下的回复, {标签: 内容})。
-    一块从标签行到下一个单独成行的【…】（或结尾）；同名只认第一块，重复的块直接丢掉。保留标签不能被当成文件名，所以先于 parse_docs 切走。"""
-    matches = list(_DOC_TAG.finditer(reply))
-    extras: dict[str, str] = {}
-    kept, cursor = [], 0
-    for i, match in enumerate(matches):
-        name = match.group(1).strip()
-        if name not in reserved:
-            continue
-        stop = matches[i + 1].start() if i + 1 < len(matches) else len(reply)
-        kept.append(reply[cursor : match.start()])
-        cursor = stop
-        extras.setdefault(name, reply[match.end() : stop].strip())
-    kept.append(reply[cursor:])
-    return "".join(kept), extras
-
-
-def parse_draft(reply: str, names: list[str], taken_names: Optional[set[str]] = None, reserved=()) -> dict:
-    """世界观起草回复 -> {"docs": parse_docs 的结果, "extras": {保留标签: 内容}}；extras 只切出来，怎么用由写盘处决定。"""
-    rest, extras = split_extras(reply, reserved)
-    return {"docs": parse_docs(rest, names, taken_names), "extras": extras}
-
-
 def parse_guide(text: str) -> dict:
-    """校验指导文件（世界观补完的步骤和文件清单），不合格抛 InvalidInput；缺省的 max_rounds 补成 2。"""
+    """校验指导文件（世界观的站和设定清单），不合格抛 InvalidInput。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -334,7 +192,7 @@ def parse_guide(text: str) -> dict:
 
 
 def parse_plan_guide(text: str) -> dict:
-    """校验规划指导文件（卷纲、故事卡、章三个目标），不合格抛 InvalidInput；缺省的 max_rounds 补成 1。"""
+    """校验规划指导文件（卷纲、章两个目标），不合格抛 InvalidInput。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -344,74 +202,6 @@ def parse_plan_guide(text: str) -> dict:
     except ValidationError as exc:
         raise InvalidInput(f"规划指导文件：{describe_errors(exc)}") from exc
     return guide.model_dump()
-
-
-BOOK_NAME_COUNT = 3
-_BOOK_NAME_LEN = (4, 16)  # 与 prompts/book_name.md 的"每个 4 到 16 个字"一致
-
-
-def _check_book_name(name: str) -> str:
-    name = name.strip()
-    if not _BOOK_NAME_LEN[0] <= len(name) <= _BOOK_NAME_LEN[1]:
-        raise ValueError(f"书名要 {_BOOK_NAME_LEN[0]} 到 {_BOOK_NAME_LEN[1]} 个字：{name!r}")
-    # 只许文字、数字和空格：isalnum 对汉字、字母、数字为真，对中英文标点、书名号、引号、符号都为假
-    if not all(c.isalnum() or c == " " for c in name):
-        raise ValueError(f"书名里不能有标点或符号：{name!r}")
-    return name
-
-
-class BookNames(BaseModel):
-    names: list[StrictStr]
-
-    @field_validator("names")
-    @classmethod
-    def _check_names(cls, names: list[str]) -> list[str]:
-        if len(names) != BOOK_NAME_COUNT:
-            raise ValueError(f"要恰好 {BOOK_NAME_COUNT} 个书名，收到 {len(names)} 个")
-        names = [_check_book_name(n) for n in names]
-        if len({n.casefold() for n in names}) != len(names):
-            raise ValueError("书名之间不能重复")
-        return names
-
-
-def parse_book_names(reply: str) -> list[str]:
-    """书名候选：{"names": [3 个书名]} -> 书名列表。不合格抛 AgentOutputError。"""
-    return _validate(BookNames, extract_json(reply), "书名候选").names
-
-
-PITCH_COUNT = 3
-_PITCH_LIMITS = {"point": 40, "positioning": 30, "ask": 40}  # 与 prompts/pitch.md 里写的字数上限一致
-
-
-class _Pitch(BaseModel):
-    point: NonEmptyStr
-    positioning: NonEmptyStr
-    ask: NonEmptyStr
-
-    @model_validator(mode="after")
-    def _check_lengths(self):
-        for field, limit in _PITCH_LIMITS.items():
-            if len(getattr(self, field)) > limit:
-                raise ValueError(f"{field} 最多 {limit} 个字")
-        return self
-
-
-class Pitches(BaseModel):
-    pitches: list[_Pitch]
-
-    @field_validator("pitches")
-    @classmethod
-    def _check_pitches(cls, pitches: list[_Pitch]) -> list[_Pitch]:
-        if len(pitches) != PITCH_COUNT:
-            raise ValueError(f"要恰好 {PITCH_COUNT} 个卖点候选，收到 {len(pitches)} 个")
-        if len({p.point for p in pitches}) != len(pitches):
-            raise ValueError("卖点之间不能重复")
-        return pitches
-
-
-def parse_pitches(reply: str) -> list[dict]:
-    """卖点候选：{"pitches": [3 个 {point, positioning, ask}]} -> 字典列表。不合格抛 AgentOutputError。"""
-    return [p.model_dump() for p in _validate(Pitches, extract_json(reply), "卖点候选").pitches]
 
 
 class SkillNames(BaseModel):
@@ -435,24 +225,16 @@ def parse_title(reply: str) -> str:
     return title[:TITLE_MAX]
 
 
-def parse_outline(reply: str) -> dict:
-    """{"body"}。卷纲是整段 Markdown，不带标签，原样返回；空的抛 AgentOutputError。"""
-    body = reply.strip()
-    if not body:
-        raise AgentOutputError("卷纲回复是空的")
-    return {"body": body}
-
-
 OUTLINE_FIRST_SECTION = "这一卷讲什么"  # 卷纲必须的第一节，提示词 plan_outline_draft.md 里写的同名
 
 
 def parse_outline_proposal(reply: str) -> dict:
-    """独立规划出的卷纲草稿 {"body"}：比问答流程里的 parse_outline 多查一条——要有"这一卷讲什么"一节，
-    聊天里的建议卡和卷纲预览都靠它；没有当格式错误，让模型重写。"""
-    outline = parse_outline(reply)
-    if not plan.section_text(outline["body"], OUTLINE_FIRST_SECTION):
+    """卷纲草稿 {"body"}：整段 Markdown 原样返回。要有"这一卷讲什么"一节（聊天里的建议卡和卷纲预览都靠它），
+    没有或是空的当格式错误，让模型重写。"""
+    body = reply.strip()
+    if not plan.section_text(body, OUTLINE_FIRST_SECTION):
         raise AgentOutputError(f"卷纲缺少“{OUTLINE_FIRST_SECTION}”一节或这一节是空的")
-    return outline
+    return {"body": body}
 
 
 class Direction(BaseModel):
@@ -600,19 +382,6 @@ def parse_check(reply: str) -> dict:
     """一章写完后的章末检查结果：{"reached", "note"}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
     result = _validate(ChapterCheck, extract_json(reply), "章检查结果")
     return {"reached": result.reached, "note": result.note.strip()}
-
-
-def parse_taskcard(reply: str) -> dict:
-    """{"position", "body"}。【建议位置】可整个缺省（position 为 ''），【故事卡】必须有且非空。"""
-    body = section(reply, "【故事卡】")
-    if not body:
-        raise AgentOutputError("故事卡缺少【故事卡】标签或正文是空的")
-    position = section(reply, "【建议位置】", "【故事卡】")
-    if position == "不指定":
-        position = ""
-    if position and position not in POSITIONS:
-        raise AgentOutputError(f"建议位置不合法：{position}")
-    return {"position": position, "body": body}
 
 
 # ---- 故事卡规划（拆章）：字段名按 prompts/plan_chapters.md 约定，是中文 ----

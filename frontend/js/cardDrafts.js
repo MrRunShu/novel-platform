@@ -4,7 +4,7 @@
 const PREFIX = "novel-platform.card-draft.";
 const memory = new Map();
 
-// 一张卡的标识：where 是它属于哪里（书 + 页面范围 + 站和轮次，或书 + 对话），再加上问题原文——换了一批问题就是另一张卡
+// 一张卡的标识：where 是它属于哪里（书 + 对话），再加上问题原文——换了一批问题就是另一张卡
 export const draftKey = (where, card) => JSON.stringify([...where, card.questions.map((q) => q.question)]);
 
 export function readDraft(key) {

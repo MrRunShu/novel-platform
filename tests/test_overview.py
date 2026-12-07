@@ -231,7 +231,7 @@ def test_world_block_marks_done_steps_and_doc_content(tmp_path):
     block = overview.world_block(tmp_path, nid, STEPS, svc.categories)
     assert block["steps"] == [
         {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": True},  # 总纲有内容
-        {"id": "s2", "title": "角色", "intro": "主角和对手是谁", "done": True},  # 流程记过
+        {"id": "s2", "title": "角色", "intro": "主角和对手是谁", "done": True},  # 记过聊完
     ]
     ids = {d["name"]: d["id"] for d in docs.list_docs(tmp_path, nid, svc.categories)}
     assert block["docs"] == [
@@ -311,7 +311,7 @@ def test_shelf_and_world_block_count_hand_written_settings_as_done(tmp_path):
     svc, nid = book(tmp_path)
     entry = novels.list_all(tmp_path)[0]
     assert overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["progress"]["world_done"] == 0
-    changes.apply_write(tmp_path, nid, doc_ref(svc, nid), "题材：西幻", "user", svc.categories)  # 总纲，没走流程
+    changes.apply_write(tmp_path, nid, doc_ref(svc, nid), "题材：西幻", "user", svc.categories)  # 总纲，没记过聊完
     assert overview.shelf_item(tmp_path, entry, STEPS, svc.categories)["progress"]["world_done"] == 1
     steps = overview.world_block(tmp_path, nid, STEPS, svc.categories)["steps"]
     assert [s["done"] for s in steps] == [True, False]

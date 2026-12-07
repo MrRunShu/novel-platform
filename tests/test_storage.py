@@ -47,7 +47,7 @@ def test_invalid_id_rejected_everywhere(tmp_path, bad):
         lambda: plan.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B", volume=fake_id("aaaa")),
         lambda: plan.read_card_chapters(tmp_path, bad, fake_id("abc"), volume=fake_id("aaaa")),
         lambda: plan.list_volumes(tmp_path, bad),
-        lambda: novels.checkpoints(tmp_path, bad).__enter__(),
+        lambda: novels.checkpoints(tmp_path, bad, "chat.db").__enter__(),
     ):
         with pytest.raises(InvalidInput):
             call()
@@ -61,7 +61,7 @@ def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
         lambda: plan.read_card_chapters(tmp_path, MISSING, fake_id("abc"), volume=fake_id("aaaa")),
         lambda: plan.set_card_status(tmp_path, MISSING, fake_id("abc"), "已完成", volume=fake_id("aaaa")),
         lambda: plan.list_volumes(tmp_path, MISSING),
-        lambda: novels.checkpoints(tmp_path, MISSING).__enter__(),
+        lambda: novels.checkpoints(tmp_path, MISSING, "chat.db").__enter__(),
     ):
         with pytest.raises(NotFound):
             call()
@@ -105,10 +105,10 @@ def test_list_all_on_missing_root_is_empty(tmp_path):
 
 def test_checkpoints_opens_a_sqlite_connection_in_the_novel_directory_and_closes_it(tmp_path):
     nid = novels.create(tmp_path, "书")
-    with novels.checkpoints(tmp_path, nid) as cp:
+    with novels.checkpoints(tmp_path, nid, "chat.db") as cp:
         assert isinstance(cp, sqlite3.Connection)
         cp.execute("CREATE TABLE t (x)")
-    assert (tmp_path / nid / "checkpoints.db").is_file()
+    assert (tmp_path / nid / "chat.db").is_file()
     assert (tmp_path / nid / "book.db").is_file()  # 业务库是另一个文件
     with pytest.raises(sqlite3.ProgrammingError):  # 用完已关闭
         cp.execute("SELECT 1")
@@ -338,7 +338,7 @@ def test_delete_removes_whole_novel_dir_only(tmp_path):
     plan.add_card(tmp_path, a, fake_id("abc"), "", "卡", volume=vol)
     plan.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文", volume=vol)
     docs.create_doc(tmp_path, a, "世界", "总纲", "x", {})
-    with novels.checkpoints(tmp_path, a):
+    with novels.checkpoints(tmp_path, a, "chat.db"):
         pass
     (tmp_path / "other.txt").write_text("别动", encoding="utf-8")
     novels.delete(tmp_path, a)

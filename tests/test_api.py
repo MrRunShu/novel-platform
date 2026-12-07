@@ -1,9 +1,8 @@
 import re
 
 import pytest
-from conftest import PLAN_GUIDE, all_marks, fake_id, make_service
+from conftest import CAST_GUIDE, PLAN_GUIDE, all_marks, fake_id, make_service
 from fastapi.testclient import TestClient
-from test_flow_graph import CAST_GUIDE
 
 from novel_platform.errors import NotFound
 from novel_platform.storage import changes, ids, novels, plan, state, undo
@@ -79,133 +78,9 @@ def test_removed_routes_are_gone(tmp_path):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405)
 
 
-# ---- 流程：flows/start、pending、reply（conftest 的 GUIDE：一站 s1 写总纲，问题 genre）----
-
-DONE = '{"done": true, "card": null, "suggestions": []}'
-DRAFT = "【总纲】\n总纲一稿"
-GENRE = {"action": "answer", "answers": {"genre": {"choices": ["玄幻"], "text": ""}}}
-OUTLINE_QUESTION = next(t for t in PLAN_GUIDE["targets"] if t["id"] == "outline")["questions"][0]["id"]
-OUTLINE_ANSWER = {"action": "answer", "answers": {OUTLINE_QUESTION: {"choices": [], "text": "主角入山门"}}}
-
-
-def novel(client):
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    return nid, f"/api/novels/{nid}/flows"
-
-
-def test_world_flow_over_http_start_pending_reply_done(tmp_path):
-    client = make_client(tmp_path, [DONE, DRAFT])
-    nid, base = novel(client)
-    vol = plan.first_volume(tmp_path, nid)
-    r = client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"], "idea": "想法"})
-    assert r.status_code == 200
-    first = r.json()
-    assert first["pending"] and first["kind"] == "question" and first["task"] == "s1" and first["scope"] == "world"
-    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == first
-    assert client.get(f"{base}/pending", params={"scope": f"volume:{vol}"}).json() == {"pending": False}
-
-    r = client.post(f"{base}/reply", params={"scope": "world"}, json=GENRE)
-    assert r.status_code == 200
-    done = r.json()
-    assert done["done"] is True and done["discarded"] is False
-    assert [x["ref"] for x in done["results"]] == [f"doc:{doc_id(client, nid)}"]
-    assert done["next"]["primary"]["action"] == "goto" and done["next"]["secondary"]["action"] == "dismiss"
-    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == {"pending": False}
-    docs = {d["name"]: d["text"] for d in client.get(f"/api/novels/{nid}/docs").json()}
-    assert docs["总纲"] == "总纲一稿"
-
-
-def test_outline_flow_over_http_uses_volume_scope(tmp_path):
-    client = make_client(tmp_path, [DONE, "这一卷讲主角入山。"])
-    nid, base = novel(client)
-    vol = plan.first_volume(tmp_path, nid)
-    out = client.post(f"{base}/start", json={"scope": f"volume:{vol}", "queue": ["outline"]}).json()
-    assert out["pending"] and out["scope"] == f"volume:{vol}" and out["task"] == "outline"
-    done = client.post(f"{base}/reply", params={"scope": f"volume:{vol}"}, json=OUTLINE_ANSWER).json()
-    assert done["done"] and done["results"][0]["ref"] == f"outline:{vol}"
-    assert client.get(f"/api/novels/{nid}/volumes/{vol}/outline").json()["text"] == "这一卷讲主角入山。"
-    assert done["next"]["primary"]["target"] == f"#/n/{nid}/card/{vol}/new"
-
-
-def test_flow_start_validation(tmp_path):
-    client = make_client(tmp_path)
-    nid, base = novel(client)
-    for body in ({}, {"scope": "world"}, {"queue": ["s1"]}, {"scope": "world", "queue": "s1"}):
-        assert client.post(f"{base}/start", json=body).status_code == 422, body
-    for scope, queue in (
-        ("bad", ["s1"]),
-        ("volume:1", ["outline"]),
-        ("world", []),
-        ("world", ["nope"]),
-        ("world", ["outline"]),
-    ):
-        r = client.post(f"{base}/start", json={"scope": scope, "queue": queue})
-        assert r.status_code == 400 and r.json()["error"] == "InvalidInput", (scope, queue)
-    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == {"pending": False}  # 被拒的没有留下断点
-
-    assert client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]}).status_code == 200
-    r = client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]})
-    assert r.status_code == 400 and "正在进行" in r.json()["detail"]
-
-    nid2, base2 = novel(client)  # 另一本小说不受影响
-    assert client.post(f"{base2}/start", json={"scope": "world", "queue": ["s1"]}).status_code == 200
-
-
-def test_flow_reply_invalid_is_400_and_keeps_pause(tmp_path):
-    client = make_client(tmp_path)
-    nid, base = novel(client)
-    assert client.post(f"{base}/reply", params={"scope": "world"}, json=GENRE).status_code == 400  # 没有进行中的流程
-    first = client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]}).json()
-    for bad in ({"action": "approve"}, {"action": "retry"}, {"action": "back_round"}, {"action": "answer"}):
-        assert client.post(f"{base}/reply", params={"scope": "world"}, json=bad).status_code == 400, bad
-    assert client.post(f"{base}/reply", params={"scope": "bad"}, json=GENRE).status_code == 400
-    assert client.post(f"{base}/reply", json=GENRE).status_code == 422  # 缺 scope
-    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == first
-
-
-def test_flow_on_missing_or_invalid_novel(tmp_path):
-    client = make_client(tmp_path)
-    base = f"/api/novels/{'0' * 32}/flows"
-    assert client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]}).status_code == 404
-    assert client.get(f"{base}/pending", params={"scope": "world"}).status_code == 404
-    assert client.post(f"{base}/reply", params={"scope": "world"}, json=GENRE).status_code == 404
-    assert client.get("/api/novels/NOT-VALID/flows/pending", params={"scope": "world"}).status_code == 400
-
-
-def test_flow_discard_over_http_and_restart(tmp_path):
-    client = make_client(tmp_path)
-    nid, base = novel(client)
-    vol = plan.first_volume(tmp_path, nid)
-    client.post(f"{base}/start", json={"scope": f"volume:{vol}", "queue": ["card"]})
-    done = client.post(f"{base}/reply", params={"scope": f"volume:{vol}"}, json={"action": "discard"}).json()
-    assert done["done"] and done["discarded"] is True and done["results"] == []
-    assert client.post(f"{base}/start", json={"scope": f"volume:{vol}", "queue": ["card"]}).status_code == 200
-
-
-def test_error_pause_over_http_rejects_answers(tmp_path):
-    client = make_client(tmp_path)  # 没有预设回复：追问调模型失败，落入出错暂停（不是 502）
-    nid, base = novel(client)
-    client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]})
-    err = client.post(f"{base}/reply", params={"scope": "world"}, json=GENRE).json()
-    assert err["pending"] and err["kind"] == "error"
-    r = client.post(f"{base}/reply", params={"scope": "world"}, json=GENRE)  # 出错暂停不收答案
-    assert r.status_code == 400
-
-
-def test_delete_novel_with_pending_flows(tmp_path):
-    client = make_client(tmp_path)
-    nid, base = novel(client)
-    vol = plan.first_volume(tmp_path, nid)
-    assert client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]}).json()["pending"]
-    assert client.post(f"{base}/start", json={"scope": f"volume:{vol}", "queue": ["outline"]}).json()["pending"]
-    assert client.delete(f"/api/novels/{nid}").status_code == 200
-    assert client.get(f"/api/novels/{nid}").status_code == 404
-    assert client.get(f"{base}/pending", params={"scope": "world"}).status_code == 404
-
-
 def test_removed_flow_routes_are_gone(tmp_path):
     client = make_client(tmp_path)
-    nid, _ = novel(client)
+    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     for method, path in (
         ("POST", "worldbuild/start"),
         ("GET", "worldbuild/pending"),
@@ -213,6 +88,9 @@ def test_removed_flow_routes_are_gone(tmp_path):
         ("POST", "plan/start"),
         ("GET", "plan/pending"),
         ("POST", "plan/reply"),
+        ("POST", "flows/start"),
+        ("GET", "flows/pending"),
+        ("POST", "flows/reply"),
     ):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405), path
 

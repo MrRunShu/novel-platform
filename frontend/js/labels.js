@@ -2,67 +2,17 @@
 export const LABELS = {
   aiCreated: "✦ AI 创建",
   accept: "采纳这张卡",
-  planning: "AI 正在规划章节", // 采纳卷纲放出的点子卡时要规划，等几十秒
+  planning: "AI 正在规划章节", // 规划章表要等几十秒
   planRetry: (n) => `规划没通过检查，正在重新规划（第 ${n} 次）`, // 规划被校验打回重问时，替换上一句
-  // 卷纲落笔后聊天里的两行（画布上的字）：卷纲 + 新增的点子卡
+  // 卷纲落笔后聊天里的行（画布上的字）：已改 + 新增的建议节拍
   outlineRows: {
     changed: "已改",
-    outline: (name) => `${name} · 卷纲`,
     added: "已新增",
     beats: (n) => `${n} 个建议节拍`, // 卷纲落笔后放出的待确认节拍（画布里这一行写的是故事卡，这一轮改成节拍）
-  },
-  // 停在半路的事（补完问题卡、卖点、书名）的常驻入口
-  resume: {
-    later: "先不用",
-    stale: "这张问题卡已经过时了，下面是现在的情况",
-    go: "继续",
-    flow: (title) => `“${title}”还没补完，继续吗？`,
-    point: { text: "卖点还没挑，现在挑吗？", label: "挑卖点" },
-    title: { text: "书名还没挑，现在挑吗？", label: "挑书名" },
   },
   summarized: "更早的对话已压缩成摘要",
   stopping: "正在停，这一步做完就停",
   tooManyNotes: (n, max) => `批注和补充说明一次最多带 ${max} 条（现在 ${n} 条），删掉几条再发`,
-  // 第 1 站走完后的卖点、书名候选卡（画布 WorldView2 第 1 站）
-  pitch: {
-    thinking: "正在想卖点…",
-    thinkingNames: "正在想书名…",
-    intro: "按你说的，我想了几个卖点。大字是读者点进来的理由；下面一行是读者看完会追问的事，追问越多越想往下看。挑一张，也可以改几个字再选。",
-    pointLine: "第 1 站 · 故事核与卖点 · 挑一个卖点",
-    pointAsk: "读者会追问：",
-    pointHeader: "挑一个卖点",
-    pointPlaceholder: "我来填：写下你自己的卖点",
-    pointFold: "卖点",
-    namesIntro: "卖点定了。按它起了几个书名，挑一个，也可以改几个字。",
-    nameLine: "第 1 站 · 故事核与卖点 · 挑一个书名",
-    nameHeader: "挑一个书名",
-    namePlaceholder: "我来填：写下你自己的书名",
-    nameFold: "书名",
-    skipped: "已跳过",
-    namesIntroNoPoint: "卖点先不定。按现有的大纲起了几个书名，挑一个，也可以改几个字。",
-    doneNoPoint: "书名改好了，顶上的路径已经换成新名字。下一站是角色骨架与反派，我接着问你。",
-    changed: "已改",
-    changedPoint: "大纲的卖点一句话、核心定位",
-    changedName: "书名",
-    noCandidates: "这次没想出候选，过一会儿再点一次",
-    doneLater: "书名改好了，顶上的路径已经换成新名字。",
-    done: "书名改好了，顶上的路径已经换成新名字；卖点一句话、核心定位写进左边的“大纲”了。下一站是角色骨架与反派，我接着问你。",
-  },
-  // 卖点、书名候选卡（PitchCards.js）
-  pitchCard: {
-    tag: "✦ AI 建议",
-    edit: "改几个字",
-    stopEdit: "不改了",
-    pick: "选这个",
-    useEdited: "用改好的",
-    editAria: "改几个字",
-    ownAria: "我来填",
-    useOwn: "用这句",
-    more: "换一批",
-    thinking: "正在想…",
-    skip: "跳过",
-    foldedHint: "还没选，点这里再选",
-  },
   // 章表每章的"这章有什么戏"（画布 Write 第 2 页）
   scenes: {
     label: "这章有什么戏",

@@ -20,7 +20,6 @@ from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
 from novel_platform.api import people as api_people
-from novel_platform.api.flow import router_flow
 from novel_platform.api.stream import router_chat, router_stream
 from novel_platform.config import load_settings
 from novel_platform.llm import trace
@@ -74,7 +73,6 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
     app.include_router(api_chat_sessions.router)
     app.include_router(api_people.router)
     app.include_router(api_meta.router)
-    app.include_router(router_flow)
     app.include_router(router_stream)
     app.include_router(router_chat)
 

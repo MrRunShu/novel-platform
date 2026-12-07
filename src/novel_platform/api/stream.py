@@ -84,7 +84,6 @@ class _PageIn(BaseModel):
     """这一次请求时作者面前的页面。"""
 
     page_scope: str = Field(max_length=_REF_MAX)  # world / volume:<卷id> / card:<卡id>；形状在 ChatManager 校验
-    pending_card_visible: bool = False  # 页面上现在有没有显示着补完问题卡：没显示，AI 就看不到卡、也不能代答
     new_card_page: bool = False  # 范围是整卷，但作者在"新故事卡"页
 
 
@@ -130,7 +129,6 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
         quote=quote,
         modifier=modifier,
         notes=notes,
-        pending_card_visible=body.pending_card_visible,
         new_card_page=body.new_card_page,
         retry=body.retry,
     )
@@ -142,7 +140,6 @@ def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Reque
         session_id,
         body.page_scope,
         body.answer,
-        pending_card_visible=body.pending_card_visible,
         new_card_page=body.new_card_page,
         interrupt_id=body.interrupt_id,
     )

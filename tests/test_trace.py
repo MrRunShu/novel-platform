@@ -5,12 +5,19 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_session, fake_id, plan_reply
+from conftest import (
+    GUIDE,
+    PLAN_GUIDE,
+    ai_message,
+    chat_send,
+    chat_session,
+    fake_id,
+    FakeToolChat,
+    plan_reply,
+)
 from fastapi.testclient import TestClient
 from test_chat import EDIT, make, new_card, say
 from test_chat_control import gated, wait_until
-from test_flow_graph import CAST_GUIDE
-from test_service_flow import ANSWER_IDEA, DOC_CAST, DOC_S1, DONE
 from test_write_chapter import CHAPTER, UPDATE, _run, _setup_fake
 
 from novel_platform.app import create_app
@@ -103,60 +110,14 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     assert sorted(map(what_of, files(tmp_path, nid))) == ["写章_第1章", "重写_第1章"]
 
 
-def _service(tmp_path, replies, guide=CAST_GUIDE):
-    fake = FakeToolChat(script=[ai_message(r) for r in replies])
-    svc = Service(tmp_path, lambda: fake, guide, plan_guide=PLAN_GUIDE)
-    return svc, svc.create_novel("书")
-
-
-def test_each_worldbuild_step_is_one_file_with_its_questions_answers_and_calls(tmp_path):
-    svc, nid = _service(tmp_path, [DONE, DOC_S1, DONE, DOC_CAST])
-    svc.start_flow(nid, "world", ["s1", "cast"])
-    svc.reply_flow(nid, "world", ANSWER_IDEA)
-    svc.reply_flow(nid, "world", ANSWER_IDEA)
-    first, second = sorted(files(tmp_path, nid), key=lambda f: kinds(rows(tmp_path, nid, f)).count("flow_start"))[::-1]
-    titles = {s["id"]: s["title"] for s in svc.steps}
-    assert [what_of(first), what_of(second)] == [f"补完_{titles['s1']}", f"补完_{titles['cast']}"]
-    lines = rows(tmp_path, nid, first)
-    assert kinds(lines) == ["task", "flow_start", "flow_pause", "flow_reply", "model", "model"]
-    assert lines[2]["task"] == "s1" and lines[2]["card"]["questions"]
-    assert lines[3]["reply"]["answers"]["idea"]["text"] == "主角入山"
-    assert kinds(rows(tmp_path, nid, second)) == ["task", "flow_pause", "flow_reply", "model", "model"]
-
-    svc.start_flow(nid, "world", ["s1"])  # 同一站再做一次：另起文件
-    assert len(files(tmp_path, nid)) == 3
-
-
-def test_a_question_answered_through_chat_is_recorded_under_that_session(tmp_path):
-    answer = ai_message("", ("answer_pending_question", {"answer": "玄幻"}))
-    svc, nid, _ = make(tmp_path, [answer, ai_message(DONE), ai_message(DOC_S1), ai_message("记下了")])
-    svc.start_flow(nid, "world", ["s1"])
-    say(svc, nid, "玄幻")
-    sid = chat_session(svc, nid, "world")
-
-    found = files(tmp_path, nid)
-    page = next(f for f in found if f.startswith("页面任务/"))
-    task = next(f for f in found if f.startswith(f"{sid}/"))
-    assert kinds(rows(tmp_path, nid, page)) == ["task", "flow_start", "flow_pause"]
-    lines = rows(tmp_path, nid, task)
-    assert kinds(lines) == ["task", "flow_reply", "model", "model"] and lines[0]["from_session"] == sid
-    assert lines[1]["reply"]["answers"]["genre"]["choices"] == ["玄幻"]
-    said = rows(tmp_path, nid, f"{sid}.jsonl")
-    assert kinds(said) == ["model", "subtask", "tool", "model"] and said[1]["file"] == task
-
-
-def test_stop_and_page_discard_are_recorded(tmp_path):
+def test_stop_is_recorded(tmp_path):
     svc, nid, fake = gated(tmp_path, [ai_message("说到一半就停")])
-    svc.start_flow(nid, "world", ["s1"])
-    svc.reply_flow(nid, "world", {"action": "discard"})
     sid = chat_session(svc, nid, "world")
     events = chat_send(svc, nid, "world", "嗨")
     next(events)
     svc.chat.stop(nid, sid)
     fake.gate.set()
     list(events)
-    page = next(f for f in files(tmp_path, nid) if f.startswith("页面任务/"))
-    assert rows(tmp_path, nid, page)[-1]["reply"] == {"action": "discard"}
     assert next(x for x in rows(tmp_path, nid, f"{sid}.jsonl") if x["kind"] == "stop")["session"] == sid
 
 
@@ -192,7 +153,6 @@ def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, mon
     cid = new_card(tmp_path, nid)
     monkeypatch.setenv("NOVEL_TRACE", "0")
     list(chat_send(svc, nid, f"card:{cid}", "拆章"))
-    svc.start_flow(nid, "world", ["s1"])
     assert not folder(tmp_path, nid).exists()
     monkeypatch.delenv("NOVEL_TRACE")
 

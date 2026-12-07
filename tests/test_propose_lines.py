@@ -129,7 +129,7 @@ def test_chat_proposed_lines_survive_a_replan_and_stay_out_of_the_planning_input
 
 
 def tools_of(svc, nid, scope):
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
+    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
 
 
 def test_the_tool_exists_only_in_card_chats(tmp_path):

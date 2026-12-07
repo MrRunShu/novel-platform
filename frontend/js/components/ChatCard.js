@@ -8,10 +8,9 @@ const REPEAT_MS = 400;
 
 const joinAnswer = ({ choices = [], text = "" }) => [...choices, text].filter(Boolean).join("、");
 
-// 对话里的卡：问题卡（一次一题）和确认卡。聊天和流程的暂停卡共用，所以只认统一形状的 payload：
+// 对话里的卡：问题卡（一次一题）和确认卡。payload 的形状（后端 ask_user 给的）：
 //   {type:'question', card:{questions:[{id,header,question,placeholder?,options:[{label,description}],multi}]}}
 //   {type:'confirm', text, primary:{label,action,target?}, secondary:{label,action}}
-// payload.station（补完站的卡才有）：{task,no,title}，卡顶写成"第 N 站 · 站名 · 问题 i / m"。
 // 回复发往哪由调用方的 onReply 决定：问题卡 {answers:{题id:{choices,text}}} 或 {skip:true}；确认卡 "primary" | "secondary"。
 // 只画还在等回答的卡：回答过的由聊天面板折成细行（flowRows.js）。
 export default {
@@ -100,8 +99,7 @@ export default {
       resolving = true;
       const to = which === "primary" ? await actionRoute(props.payload.primary, props.novelId).catch(() => null) : null;
       resolving = false;
-      // dismiss、local、adopt_card 不由这里跳页：dismiss 什么都不做，其余由 onReply 的调用方处理（adopt_card 要先采纳再进卡页）
-      if (which === "primary" && !["dismiss", "local", "adopt_card"].includes(action) && !to) {
+      if (which === "primary" && action !== "dismiss" && !to) {
         hint.value = "这个操作现在做不了（缺少目标）";
         return;
       }
@@ -120,11 +118,7 @@ export default {
   },
   template: `
     <div v-if="isQuestion" class="qcard">
-      <div v-if="payload.station" class="qcard__where">
-        <span class="qcard__dot" aria-hidden="true"></span>
-        <span><span class="qcard__no">第 {{ payload.station.no }} 站</span> · <span class="qcard__name">{{ payload.station.title }}</span><template v-if="questions.length > 1"> · 问题 {{ step + 1 }} / {{ questions.length }}</template></span>
-      </div>
-      <div v-else class="qcard__meta">
+      <div class="qcard__meta">
         <span>{{ current.header || '问你几个问题' }}</span>
         <span v-if="questions.length > 1">问题 {{ step + 1 }} / {{ questions.length }}</span>
       </div>

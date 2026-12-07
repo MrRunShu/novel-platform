@@ -2,8 +2,6 @@
 聊天流和刷新页面后的历史都从那里读，不另开一条通道。
 
 参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
-answer_pending_question 只在作者面前停着一张补完流程的问题卡时才有（建工具表时定）：它走 reply_flow，和点卡上的“我来填”同一条路，
-流程的下一步结果作为 flow 事件交给页面。
 create_card 只在新故事卡页有：一轮（作者的一句话以内）最多建成一张。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
 返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
@@ -12,7 +10,6 @@ ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 int
 """
 
 import json
-import re
 import threading
 from dataclasses import dataclass
 from functools import wraps
@@ -25,11 +22,11 @@ from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
 from novel_platform import templates
+from novel_platform.chat.question_card import answered_lines
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
-from novel_platform.flow import discussion
-from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, next_step, planned_left
 from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
+from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left, world_done_card
 from novel_platform.planning.outline_beats import place_beats_for_new_scenes
 from novel_platform.skills import library
 from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, novels, plan, refs
@@ -57,11 +54,6 @@ class ChatToolContext:
     categories: dict[str, str]
     steps: dict[str, str]  # 世界观的各站 {站 id: 站名}（指导文件里的顺序）
     volume: str = ""  # 新故事卡页要建卡的那一卷（和 create_card 一起给）
-    question: Optional[dict] = (
-        None  # 建工具表时这个对话停着的问题卡（流程的暂停内容）；没有就不给 answer_pending_question
-    )
-    pending_question: Callable[[], Optional[dict]] = lambda: None  # 此刻停着的问题卡
-    reply_flow: Callable[[dict], dict] = lambda reply: {}  # 向流程提交回复，返回流程的下一步
     plan_card: Optional[Callable[[str], dict]] = (
         None  # 卡页才有：给这张卡规划章表（参数是作者的意见原话，可为空串），返回 {chapters, summary}
     )
@@ -140,8 +132,7 @@ def _check_same_people(root: Path, novel_id: str, faction_id: str, new_text: str
 def answer_text(payload: dict, answer) -> str:
     """作者对卡的回答（question：{'answers': …} 或 {'skip': True}；confirm：'primary' / 'secondary'），整理成给模型看的一段话。"""
     if payload["type"] == "question":
-        records = discussion.records(payload["card"], answer.get("answers", {}), 0)
-        lines = [f"- {r['question']}：{r['answer']}" for r in records]
+        lines = [f"- {line}" for line in answered_lines(payload["card"], answer.get("answers", {}))]
         if not lines:
             return "作者跳过了这张问题卡，没有回答。"
         return "作者的回答：\n" + "\n".join(lines)
@@ -152,44 +143,6 @@ def answer_text(payload: dict, answer) -> str:
         else ""
     )
     return f"作者点了「{chosen['label']}」。{note}".strip()
-
-
-def _answer_items(question_card: dict, answer: str, answers: Optional[dict[str, str]]) -> dict:
-    """把模型给的答案变成流程回复里的 {题 id: {choices, text}}。answer 只对单题卡有意义；多题卡必须用 answers 点名。"""
-    questions = {q["id"]: q for q in question_card["questions"]}
-    given = dict(answers or {})
-    if answer.strip():
-        if len(questions) != 1 or given:
-            raise InvalidInput(
-                "这张卡有多道题（或已给了 answers），answer 对应不到具体的题：请把答案按题目 id 放进 answers"
-            )
-        given = {next(iter(questions)): answer}
-    if not any(text.strip() for text in given.values()):
-        raise InvalidInput("没有给出任何答案：answer 或 answers 至少给一个，且不能是空的")
-    unknown = [qid for qid in given if qid not in questions]
-    if unknown:
-        raise InvalidInput(f"卡片里没有这些题目 id：{'、'.join(unknown)}；可用：{'、'.join(questions)}")
-    items = {}
-    for qid, text in given.items():
-        if not text.strip():
-            raise InvalidInput(f"题目 {qid} 的答案是空的")
-        question = questions[qid]
-        labels = {o["label"] for o in question["options"]}
-        parts = [p.strip() for p in re.split("[、,，]", text) if p.strip()] if question["multi"] else [text.strip()]
-        # 恰好是选项就按选择记，否则当作作者自己写的话
-        items[qid] = (
-            {"choices": parts, "text": ""} if parts and set(parts) <= labels else {"choices": [], "text": text.strip()}
-        )
-    return items
-
-
-def _flow_outcome(result: dict) -> str:
-    """流程回复之后的下一步，说给模型听：页面会把它展示给作者，模型不用复述。"""
-    if result.get("pending") and result.get("kind") == "error":
-        return f"已交给补完流程，但流程出错暂停了（{result.get('message', '')}）；让作者在页面上处理。"
-    if result.get("pending"):
-        return "已把作者的回答交给补完流程，只是记下了回答，设定还没有写进库；流程还停在下一张问题卡上。不要复述问题，不要说已经写入，也不要断言卡已经弹出。"
-    return "已把作者的回答交给补完流程，这一轮补完已经完成；不要复述结果。"
 
 
 def _first_ask(messages: list, tool_call_id: str) -> bool:
@@ -587,7 +540,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             if left:
                 text = f"记下了。还没记的站：{'、'.join(left)}"
             else:
-                card = next_step(root, novel_id, [], categories, event="world_done")
+                card = world_done_card(root, novel_id)
                 primary = card["primary"]
                 text = (
                     "各站都记完了。用 ask_user 弹一张确认卡问作者要不要进整卷："
@@ -599,35 +552,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return failed("没记成", exc)
         what = "、".join(ctx.steps[s] for s in new)
         return text, [_event("book_changed", verb="聊完了", what=what)] if new else []
-
-    answered = []  # 这一轮已经替作者答过：流程已往下走，再答一次会答到下一张卡上
-
-    @tool(response_format=_RESPONSE)
-    def answer_pending_question(answer: str = "", answers: Optional[dict[str, str]] = None):
-        """作者这句话明显是在回答当前待答问题卡上的问题时调用，等于作者在卡上点了“我来填”：流程往下走，
-        下一张卡或结果由系统给作者。answer 是作者的原话或按他的意思整理的答案（卡只有一道题时用）；
-        卡上有多道题时用 answers（题目 id 对应答案），只写作者说到的题。两者至少给一个。"""
-        if answered:
-            return "这一轮已经替作者回答过了，不要再调用", []
-        current = ctx.pending_question()
-        if current is None:
-            return "没答成：现在没有待答的问题卡", []
-        if (current["task"], current["round"]) != (ctx.question["task"], ctx.question["round"]):
-            return "没答成：问题卡已经换了一张，这句话不是回答新的卡；请照常回复作者", []
-        try:
-            items = _answer_items(current["card"], answer, answers)
-            missing = [
-                q["question"]
-                for q in current["card"]["questions"]
-                if q["id"] in current.get("required", []) and q["id"] not in items
-            ]
-            if missing:
-                raise InvalidInput(f"必答的题还没回答：{'；'.join(missing)}。请先问作者，不要替他编")
-            result = ctx.reply_flow({"action": "answer", "answers": items})
-        except (InvalidInput, NotFound) as exc:
-            return failed("没答成", exc)
-        answered.append(True)
-        return _flow_outcome(result), [_event("flow", result=result)]
 
     tools = [
         read_content,
@@ -653,8 +577,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         tools.append(propose_beats)
     if ctx.skill_cells:
         tools += [list_skills, read_skill]
-    if ctx.question is not None:
-        tools.append(answer_pending_question)
     for each in tools:
         each.func = _stoppable(each.func, ctx.may_act)
     return tools

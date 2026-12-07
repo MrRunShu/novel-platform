@@ -8,7 +8,6 @@ import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
-from test_service_flow import DONE
 
 from novel_platform import overview
 from novel_platform.chat.agent import Page
@@ -159,7 +158,7 @@ def test_picking_writes_a_proposal_without_touching_the_outline(tmp_path):
     assert waiting["directions"] is None and waiting["proposal"] == got["proposal"]  # 方向已被认领
     [(system, user)] = fake.calls
     assert "选定的方向" in system  # 提示词的输入段新增了这一项
-    assert "## 选定的方向\n山下风波：" in user and "## 本轮问答\n（还没有）" in user
+    assert "## 选定的方向\n山下风波：" in user
     [item] = feed(tmp_path, nid, vol)
     assert item["kind"] == "outline" and item["key"] == vol and item["direction"] == DIRECTIONS[1]
     assert item["one_line"] == "主角入山拜师，在试炼里立足。"  # 第一节的首句
@@ -323,28 +322,6 @@ def test_picking_twice_calls_the_model_once(tmp_path):
     assert len(fake.calls) == 1
 
 
-def test_the_question_flow_is_refused_while_directions_or_a_proposal_wait(tmp_path):
-    svc, nid, vol, _ = book(tmp_path, [DONE])
-    scope = f"volume:{vol}"
-    outline_plan.put(tmp_path, nid, outline_plan.VOLUME, vol, DIRECTIONS, volume=vol)
-    with pytest.raises(InvalidInput, match="请先处理上面的卷纲建议"):
-        svc.start_flow(nid, scope, ["outline"])
-    outline_plan.put(tmp_path, nid, outline_plan.VOLUME, vol, None, volume=vol)
-    outline_plan.put_proposal(tmp_path, nid, vol, {"direction": DIRECTIONS[0], "body": OUTLINE})
-    with pytest.raises(InvalidInput, match="请先处理上面的卷纲建议"):
-        svc.start_flow(nid, scope, ["outline"])
-    outline_plan.put_proposal(tmp_path, nid, vol, None)
-    assert svc.start_flow(nid, scope, ["outline"])["pending"]  # 处理完就能走问答
-
-
-def test_directions_are_refused_while_the_outline_question_flow_is_paused(tmp_path):
-    svc, nid, vol, fake = book(tmp_path, [DONE])
-    assert svc.start_flow(nid, f"volume:{vol}", ["outline"])["pending"]
-    with pytest.raises(InvalidInput, match="卷纲正在问答中"):
-        svc.plan_volume_directions(nid, vol)
-    assert fake.calls == []  # 没有为提方向调模型
-
-
 # ---- 两条触发路径走同一个 Service 方法 ----
 
 
@@ -381,7 +358,7 @@ def test_the_directions_tool_is_registered_only_on_volume_and_card_pages(tmp_pat
     cid = add_card(tmp_path, nid, vol)
 
     def names(scope):
-        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
+        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
 
     assert "propose_directions" in names(f"volume:{vol}") and "propose_directions" in names(f"card:{cid}")
     assert "propose_directions" not in names("world")

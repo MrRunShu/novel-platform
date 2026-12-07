@@ -19,102 +19,31 @@ def test_extract_json_ignores_trailing_text():
         extract_json("没有 json")
 
 
-# ---- 章节规划输入 ----
+# ---- 卷纲草稿输入 ----
 
-PLAN_TASK = {
-    "title": "第一卷故事卡",
-    "spec": "写出这一卷的故事卡，每张一句话",
-    "required": ["q_goal"],
-    "questions": [
-        {"id": "q_opt", "header": "可选", "question": "可选问题文本", "options": [], "multi": False},
-        {"id": "q_goal", "header": "目标", "question": "必需问题文本", "options": [], "multi": False},
-    ],
-}
 PLAN_DOCS = {"总纲": "青云山修仙界", "主角卡": "林风：少年主角"}
 
 
-def _plan(**kw):
-    args = dict(task=PLAN_TASK, docs=PLAN_DOCS, answers=[], idea="", title="测试小说")
-    args.update(kw)
-    return context.plan_input(**args)
+def _outline(idea="", tone="", title="测试小说"):
+    book = {"library": [], "seeds": [], "people": []}
+    task = {"title": "卷纲", "spec": "这一卷要讲好什么故事"}
+    direction = {"title": "拜师", "desc": "主角入山"}
+    return context.outline_plan_input(task, PLAN_DOCS, idea, tone, title, direction, book, [])
 
 
-def test_plan_input_outline_target_omits_outline_and_cards_sections():
-    text = _plan()
-    assert "## 卷纲" not in text and "## 这一卷已有的故事卡" not in text
-    assert "要写的东西：第一卷故事卡" in text and "写出这一卷的故事卡，每张一句话" in text
-    assert "- q_goal：必需问题文本" in text
-    assert "q_opt" not in text and "可选问题文本" not in text
-    assert "### 总纲\n青云山修仙界" in text and "### 主角卡\n林风：少年主角" in text
-    assert text.index("### 总纲") < text.index("### 主角卡")
-    assert "## 作品：测试小说" in text
-
-
-@pytest.mark.parametrize("blank", ["", "  "])
-def test_plan_input_without_title_omits_the_work_line(blank):
-    assert "## 作品" not in _plan(title=blank)
-
-
-def test_plan_input_card_target_with_outline_and_cards():
-    cards = [
-        {"id": "c1", "position": "开头", "title": "第一张标题", "body": "第一张正文"},
-        {"id": "c2", "position": "", "title": "第二张标题", "body": "第二张正文"},
-    ]
-    text = _plan(outline="卷纲正文", cards=cards)
-    assert "## 卷纲\n卷纲正文" in text
-    assert "- （开头）第一张标题" in text
-    assert "- （不指定）第二张标题" in text
-    assert "第一张正文" not in text and "第二张正文" not in text  # 已有故事卡只放位置和标题
-    assert "c1" not in text and "c2" not in text  # id 不给模型
-    assert text.index("第一张标题") < text.index("第二张标题")
-    assert "（还没有）" in _plan(outline="x", cards=[]).split("## 这一卷已有的故事卡")[1]
-
-
-def test_plan_input_empty_outline_marked_unfilled():
-    text = _plan(outline="", cards=[])
-    assert "## 卷纲\n（未填写）" in text
-    assert "## 这一卷已有的故事卡\n（还没有）" in text
-
-
-def test_plan_input_no_required_marks_none():
-    task = dict(PLAN_TASK, required=[])
-    text = _plan(task=task)
-    assert "（没有）" in text
-    assert "- q_goal：" not in text and "- q_opt：" not in text
-
-
-def test_plan_input_answers_section():
-    empty = _plan()
-    assert "## 本轮问答\n（还没有）" in empty
-    text = _plan(answers=[{"id": "q_goal", "question": "目标是什么", "answer": "拜师", "round": 1}])
-    assert "问：目标是什么" in text and "答：拜师" in text
-    assert "## 本轮问答\n（还没有）" not in text
-
-
-def test_plan_input_idea_only_when_non_blank():
-    assert "## 作者的一句话想法" not in _plan(idea="")
-    assert "## 作者的一句话想法" not in _plan(idea="  \n ")
-    assert "## 作者的一句话想法\n想写拜师\n" in _plan(idea="  想写拜师  ") + "\n"
-
-
-def test_plan_input_sections_in_order():
-    text = _plan(
-        answers=[{"id": "q_goal", "question": "问", "answer": "答", "round": 1}],
-        idea="想法",
-        outline="总纲",
-        cards=[],
-    )
-    heads = [
-        "## 本次要生成",
-        "## 设定",
-        "## 本轮问答",
-        "## 作者的一句话想法",
-        "## 作品：测试小说",
-        "## 卷纲",
-        "## 这一卷已有的故事卡",
-    ]
-    positions = [text.index(h) for h in heads]
+def test_outline_input_sections_in_order():
+    text = _outline(idea="  想写拜师  ", tone="轻松")
+    assert "要写的东西：卷纲" in text and "说明：\n这一卷要讲好什么故事" in text
+    assert "### 总纲\n青云山修仙界" in text and "## 作者的一句话想法\n想写拜师\n这一卷的基调：轻松" in text
+    heads = ["## 本次要生成", "## 设定", "### 总纲", "### 主角卡", "## 作者的一句话想法", "## 作品：测试小说"]
+    positions = [text.index(h) for h in [*heads, "## 选定的方向\n拜师：主角入山"]]
     assert positions == sorted(positions)
+
+
+@pytest.mark.parametrize("blank", ["", "  \n "])
+def test_outline_input_omits_a_blank_idea_and_title(blank):
+    text = _outline(idea=blank, title=blank)
+    assert "## 作者的一句话想法" not in text and "## 作品" not in text
 
 
 # ---- 写章输入 ----
@@ -275,7 +204,7 @@ def test_check_chapter_model_failure_is_only_logged_and_leaves_the_rest_of_the_c
 
 
 def test_load_prompt_reads_real_prompt_files():
-    for name in ("plan_followup", "plan_chapter_draft", "chapter_check"):
+    for name in ("plan_chapters", "plan_chapter_draft", "chapter_check"):
         text = llm.load_prompt(name)
         assert text.strip()
         assert text == (llm.PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")

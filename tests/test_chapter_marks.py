@@ -1,9 +1,8 @@
 """章页里线的标记：resolve_span 三种状态、chapter_marks、set_span，以及两个 HTTP 路由。"""
 
 import pytest
-from conftest import PLAN_GUIDE, fake_id
+from conftest import CAST_GUIDE, PLAN_GUIDE, fake_id
 from fastapi.testclient import TestClient
-from test_flow_graph import CAST_GUIDE
 
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound

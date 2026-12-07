@@ -1,6 +1,6 @@
 # 网文自动生成平台
 
-AI 辅助的中文网文写作工具，个人自用。每本小说一个独立目录和一个 SQLite 库：书名、按类别存放的设定（含派系和人物）、分卷的卷纲和故事卡、故事卡下的章。围绕一张张故事卡，一章一章流式生成；也可以在页面里和 AI 聊，让它改内容、新建节点、带着走世界观补完。
+AI 辅助的中文网文写作工具，个人自用。每本小说一个独立目录和一个 SQLite 库：书名、按类别存放的设定（含派系和人物）、分卷的卷纲和故事卡、故事卡下的章。围绕一张张故事卡，一章一章流式生成；也可以在页面里和 AI 聊，让它改内容、新建节点，开书、聊整卷、聊故事卡都是直接聊。
 
 ## 运行
 
@@ -29,37 +29,30 @@ uvicorn --factory novel_platform.app:create_app
 ```
 src/novel_platform/
   app.py            应用工厂（入口 novel_platform.app:create_app）、异常到状态码的映射、挂载 frontend/
-  service.py        用户动作的编排：流程的启动、回复、查询，建书删书
+  service.py        用户动作的编排：建书删书删卡、规划和采纳、提方向、按批注改
   templates.py      节点模板表与按模板创建节点，校验在一处
   overview.py       总览页和书架要的聚合数据（只读）
+  next_step.py      下一步该做什么：用规则算，不调模型
   config.py         读 .env 与环境变量
   errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
   api/              HTTP 路由，只做入口字段校验和转交 service
     books.py          书的内容路由：书架、设定、派系和人物、卷、故事卡、章
     meta.py           总览、上次位置、撤销、模板表、模型选择
-    flow.py           流程路由（世界观补完、卷纲、故事卡生成）
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
     lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
     people.py         人物页路由：状态、资源、资源变化
     test_input.py     测试用补充输入的路由，只在 NOVEL_TEST_INPUTS=1 时挂载
     common.py         各路由文件共用的入口字段类型和取 service 的依赖
-  flow/             流程：世界观补完、卷纲、故事卡生成共用的一张图及其配套
-    graph.py          合并后的流程图（LangGraph）：问几轮 -> 起草 -> 写盘
-    tasks.py          流程图的任务配置表：世界观每一站、卷纲、故事卡各一条
-    world_replies.py  流程暂停时作者回复的形状（按 action 判别）
-    discussion.py     问答讨论的共用零件
-    world_extras.py   世界观补完起草回复里设定文件之外的结构块，按标签交给各自的处理函数
-    next_step.py      下一步该做什么：用规则算，不调模型
   chat/             聊天
     agent.py          聊天 agent 与 ChatManager（进程内记忆）
-    tools.py          聊天 agent 的工具：读改内容、按模板建节点、问作者、启动写章和补完
+    tools.py          聊天 agent 的工具：读改内容、按模板建节点和故事卡、问作者、带去写章页或世界观页
+    question_card.py  聊天问题卡作者回答的形状、校验和整理
     scope.py          scope（world / volume:<卷id> / card:<卡id>）的解析
   llm/              模型与提示词
     client.py         取模型（DeepSeek / Google）和所有角色共用的一次调用 ask()、模型选择
     parsing.py        解析模型回复，验收指导文件
     context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
     usage.py          token 用量记录（模型回调）
-    book_names.py     起书名
     test_input.py     测试用补充输入：按角色名存补充文字、干跑开关（只在内存里，见下文）
   writing/          写章
     write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
@@ -71,12 +64,13 @@ src/novel_platform/
     outline_cards.py  卷纲落笔后把“关键故事卡”点子放成建议卡
     plan_card.py      对一张故事卡让 AI 规划章表
     plan_outline.py   卷纲的方向和草稿
+    new_card.py       聊天建一张建议故事卡并拆章
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
     db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级（_UPGRADES）
     models.py         book.db 的表（SQLAlchemy ORM）
     ids.py            12 位对象 id 的生成与形状校验、引用字符串 类型:id
-    novels.py         小说目录与书对象的增删改查、库会话、断点库、页面选的模型
+    novels.py         小说目录与书对象的增删改查、库会话、聊天的断点库、页面选的模型
     docs.py           设定、派系、人物，派系整份文本与结构的互转
     plan.py           卷、卷纲、故事卡、章（章正文在 chapters/<章id>.md）
     refs.py           内容引用（ref）的解析，按种类读、写、删
@@ -95,10 +89,10 @@ src/novel_platform/
     units.py          故事单元的存取和章增删时的自动调整
     state.py          书的进度（世界观补完、上次位置）、看过的章、用量.jsonl
   prompts/          提示词和指导文件
-    worldbuild_guide.json  设定清单（名字、类别、写什么）和世界观补完的步骤、固定问题
-    plan_guide.json        卷纲、故事卡的指导
+    worldbuild_guide.json  设定清单（名字、类别、写什么）和世界观的各站
+    plan_guide.json        卷纲、章的写法说明
     templates.json         节点模板表
-    *.md                   各角色的提示词（起草、追问、写章、聊天、章概要、写作技巧）
+    *.md                   各角色的提示词（规划、写章、聊天、章概要、写作技巧）
 frontend/
   index.html        入口，含 import map
   css/              tokens.css（设计变量）、components.css
@@ -107,7 +101,7 @@ frontend/
     pages/          Shelf（书架）、Overview（总览）、Node（世界观里的节点）、Volume（整卷）、Card（故事卡）
     components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡、写章页脚等通用组件
     stores/         novel.js（当前书的数据）、chat.js
-    chatSession.js、flowSession.js、writeSession.js   一个对话、一次流程、一次流式写章的状态
+    chatSession.js、cardHandover.js、writeSession.js   一个对话、故事卡页的“交给 AI”、一次流式写章的状态
     其余小模块：nodes（节点页和各处的路由、ref）、cardVolume（卡 id 查所在卷）、people、markdown、position、format、cardFilter、chapterInfo、chapterPage、navigation、autogrow、clipboard、uiScale
 tests/              pytest，全部用假模型
 ```
@@ -161,14 +155,14 @@ book.db                             SQLite（SQLAlchemy ORM），作品内容都
                                       author_marks（每段是 ai 还是 user 写的）、seen_chapters（卡页看过的章）
                                       schema_info（结构版本号，升级见 storage/db.py 的 _UPGRADES）
 chapters/<章id>.md                  章正文，第一行是 “# 标题”（重写时另存 <章id>.md.bak）
-checkpoints.db                      流程暂停时的断点，不是作品内容
+chat.db                             聊天的记忆（LangGraph 的断点库），不是作品内容
 改动记录.jsonl                       谁改了什么（撤销仓库在进程内，重启后撤销不了）
 用量.jsonl                           每次模型调用的 token 数，带“块”名
 ```
 
 卷、故事卡、章、设定、派系、人物各有 12 位小写字母数字的随机 id（`storage/ids.py` 的 `ID_LEN`），全书唯一、不变；界面不显示，网址和引用里用。“第 N 卷”“第 N 章”是顺序算出来的，不存。引用统一写成 `类型:id`：`doc:`、`faction:`、`person:`、`outline:<卷id>`、`card:`、`chapter:`（解析在 `storage/refs.py`）。
 
-数据目录根下另有 `settings.json`，记页面选的模型。聊天记忆只在进程内，不落盘。
+数据目录根下另有 `settings.json`，记页面选的模型。
 
 旧格式（`novel.json`、`state.json`、`作者标记.json`、`设定/`、`规划/` 目录）新代码不读。三本旧书已经一次性迁入 `book.db`，旧文件保留在原目录作备份；迁移前的整体备份在 `data/_backup_20261116_premigrate/`（`data/` 被 git 忽略）。迁移脚本不在仓库里。
 
@@ -218,29 +212,19 @@ ruff format
 | `GET /templates` | 节点模板表 |
 | `GET/PUT /model` | 读、选模型提供方和型号 |
 
-**api/flow.py**（前缀 `/novels/{id}/flows`）
-
-| 方法与路径 | 说明 |
-|---|---|
-| `POST /start` | 开始流程：`{scope, queue, idea, skip_questions}`，scope 是 `world` 或 `volume:<卷id>`，queue 是依次要做的任务 id |
-| `GET /pending?scope=` | 读当前暂停 |
-| `POST /reply?scope=` | 回复暂停：answer / skip / rest_auto / back_round / discard / retry |
-
-同一条流程（小说 + scope）同一时间只能有一次在进行。
-
 **api/stream.py**（流式接口返回 SSE）
 
 | 方法与路径 | 说明 |
 |---|---|
 | `POST /novels/{id}/volumes/{volume}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, chapter_id?, idea}`；continue、rewrite 要带 `chapter_id` |
 | `POST .../chapters/stop` | 停止这张卡正在写的章 |
-| `POST /novels/{id}/chat/{scope}` | 聊天发话：`{text, quote?, modifier?}`，SSE 事件流；scope 是 `world`、`volume:<卷id>` 或 `card:<卡id>` |
-| `POST /novels/{id}/chat/{scope}/answer` | 回答聊天里等着的问题卡或确认卡 |
-| `GET /novels/{id}/chat/{scope}` | 读聊天历史（进程内，重启清空） |
+| `POST /novels/{id}/chat/{session_id}` | 聊天发话：`{page_scope, text, quote?, modifier?, notes?, new_card_page?, retry?}`，SSE 事件流；page_scope 是作者此刻的页面：`world`、`volume:<卷id>` 或 `card:<卡id>` |
+| `POST /novels/{id}/chat/{session_id}/answer` | 回答聊天里等着的问题卡或确认卡 |
+| `GET /novels/{id}/chat/{session_id}` | 读聊天历史 |
 
 ## 聊天 agent
 
-六个工具：`read_content`、`edit_content`、`create_node`、`ask_user`、`start_write_chapter`、`start_worldbuild`。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西；整份改派系时人物集合必须不变。事件：`token`、`changed`、`node_created {ref, id, name, change_id, kind, category?}`、`open_write`、`open_world`、`card`、`done`、`error`。
+没有固定问卷：开书、聊整卷、聊故事卡都是直接聊，按页面换提示词、材料和工具（`chat/agent.py` 的 `_Mode`），清单见 `chat/tools.py`。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西；整份改派系时人物集合必须不变。事件见 `chat/agent.py` 开头的说明。
 
 ## 前端的 id 约定
 

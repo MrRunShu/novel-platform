@@ -19,21 +19,20 @@ from novel_platform.app import create_app
 from novel_platform.config import Settings
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
-from novel_platform.llm.pitch import PITCH_LINE, POSITIONING_LINE
 from novel_platform.chat.agent import DEDUCE_SKILL_CELLS
 from novel_platform.service import Service
 from novel_platform.skills import library
 from novel_platform.storage import beats, chat_sessions, docs, ids, lines, novels, plan, seeds
 from novel_platform.storage.models import Beat
 
-ROLES = ("skill_pick", "worldbuild_followup", "worldbuild_draft", "pitch", "book_name", "plan_chapter_draft")
+ROLES = ("skill_pick", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
-    f"{PITCH_LINE}规则怪谈里的新员工，拿到的手册和别人不一样\n"
-    f"{POSITIONING_LINE}规则怪谈 × 职场反差\n"
+    "卖点一句话：规则怪谈里的新员工，拿到的手册和别人不一样\n"
+    "核心定位：规则怪谈 × 职场反差\n"
     "故事内核：新员工靠一本多出三页的员工手册，在怪谈公司里活下来\n"
     "主线：查清手册为什么多出三页"
 )
@@ -65,42 +64,11 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _draft_blocks(user: str) -> str:
-    """起草回复：本步任务里要哪些设定就写哪些；第 1 站（大纲）带题材块。"""
-    task = user.split("本步已有的问答")[0]
-    if "大纲" in task:
-        return f"【大纲】\n{OUTLINE}\n【题材】\n" + _json(["悬疑"])
-    if "故事引擎" in task:
-        return "【故事引擎】\n爽点来源：每一章都靠一条新规则翻盘\n基调与文风：冷幽默"
-    names = re.findall(r"《?([^\s《》：]{2,8})》?[：:]", task)
-    return "".join(f"【{n}】\n（待定）\n" for n in list(dict.fromkeys(names))[:1] or ["未分配"])
-
-
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
     n = _nth(role)
     if role == "skill_pick":
         return _json({"names": []})
-    if role == "worldbuild_followup":
-        return _json({"done": True, "card": None, "suggestions": []})
-    if role == "worldbuild_draft":
-        return _draft_blocks(user)
-    if role == "pitch":  # 每次换一批，字都不一样
-        return _json(
-            {
-                "pitches": [
-                    {
-                        "point": f"第{n}批卖点{i}：手册多出三页，读者想知道那三页写了什么",
-                        "positioning": f"规则怪谈 × 职场反差 {i}",
-                        "ask": f"那三页是谁加的？{i}",
-                    }
-                    for i in (1, 2, 3)
-                ]
-            }
-        )
-    if role == "book_name":  # 书名里不能有标点和数字，所以用天干区分批次
-        g = "甲乙丙丁戊己庚辛壬癸"[(n - 1) % 10]
-        return _json({"names": [f"{g}组员工手册第十三条", f"{g}组下班以后别回头", f"{g}组我拿的是员工手册"]})
     if role == "plan_chapters":
         return plan_reply(2)
     if role == "plan_chapter_draft":

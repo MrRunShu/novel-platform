@@ -1,4 +1,4 @@
-"""流式写一章：一边写一边把事件推给调用方，一边自动存盘。写章不走流程图：中途没有要作者回复的暂停点。
+"""流式写一章：一边写一边把事件推给调用方，一边自动存盘。
 
 事件是 {'event': 名, 'data': {...}}，顺序：
   prepare → start → title? → token… → (compressing → compressed?) → (summary?) → (proposed?) → done
@@ -23,11 +23,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from novel_platform.writing import bundle as bundle_mod
 from novel_platform.writing.chapter_check import HARD_LIMIT, check_chapter, compress_if_over, han_count
 from novel_platform.errors import InvalidInput, LLMError, NovelPlatformError
-from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.writing.lines_update import propose_for_chapter
 from novel_platform.llm import context
 from novel_platform.llm.client import ask, load_prompt, stream_text
 from novel_platform.llm.usage import block_tag
+from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.storage import changes, plan, refs, resources
 
 if TYPE_CHECKING:

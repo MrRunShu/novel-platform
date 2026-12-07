@@ -4,9 +4,8 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, fake_id, FakeChat
 from fastapi.testclient import TestClient
-from test_flow_graph import CAST_GUIDE
 
 from novel_platform.app import create_app
 from novel_platform.service import Service

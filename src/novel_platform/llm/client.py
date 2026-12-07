@@ -169,7 +169,7 @@ _TEXT_HINTS = (
 
 
 def call_failed(exc: Exception) -> LLMError:
-    """调用模型失败的统一说法（写章、流程、聊天都走这里）：openai / httpx / google 的异常种类很多，包成我们自己的类型。"""
+    """调用模型失败的统一说法（写章、规划、聊天都走这里）：openai / httpx / google 的异常种类很多，包成我们自己的类型。"""
     full = trace.redact(str(exc))  # 先过滤再截断：截在 key 中间就认不出了
     original = full[:_ORIGINAL_MAX]
     code = getattr(exc, "status_code", None)

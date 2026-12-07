@@ -4,13 +4,13 @@
 （thread id = <小说>:chat:<对话id>），重启还在。对话（session）和页面范围（page_scope：这一次发话时作者在
 world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消息带来，决定这一轮给模型哪些工具和上下文；
 对话只决定接着哪段记忆。agent 每次发送时现建（模型和工具随小说、当前模型选择变），记忆靠 thread id 接上。
-聊天内容不进写作输入：写章和流程的输入是 context 里的纯函数从文件拼的，从不读这里的消息。
+聊天内容不进写作输入：写章和规划的输入是 context 里的纯函数从文件拼的，从不读这里的消息。
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   book_changed {verb, what}（开书时改了书名题材、记下了聊完的站：没有撤销）；
   beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
-  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
+  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
@@ -37,17 +37,16 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from typing_extensions import NotRequired
 
 from novel_platform.chat import compress, memory
+from novel_platform.chat.question_card import AnswerItem, check_answers
 from novel_platform.chat.running import RunningReply, Stopped
 from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.chat.tools import ChatToolContext, answer_text, build_tools
 from novel_platform.errors import InvalidInput, NovelPlatformError
-from novel_platform.flow import discussion
-from novel_platform.flow.next_step import is_opening, new_card_route
-from novel_platform.flow.world_replies import AnswerItem
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt
 from novel_platform.llm.parsing import describe_errors, parse_title
 from novel_platform.llm.usage import block_tag
+from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC
 from novel_platform.skills.pick import skill_section
 from novel_platform.skills.switches import read_genres_whitelist
@@ -80,7 +79,7 @@ _HISTORY_EVENTS = (
 )  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
 _STREAM_MODES = ["messages", "updates"]
 _LIST_MAX = 40  # 摘要里最多列这么多项
-CHAT_DB = "chat.db"  # 聊天的检查点库，和流程的 checkpoints.db 分开
+CHAT_DB = "chat.db"  # 聊天的检查点库，在这本书的目录里
 SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技巧格子
 DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
 OPENING_SKILL_CELLS = ("01_故事引擎", "02_总纲", *SKILL_CELLS)  # 开书时多两格
@@ -117,7 +116,6 @@ class Page:
     """这一次请求时作者面前的页面：决定给模型哪些工具和上下文。"""
 
     scope: str  # world / volume:<卷id> / card:<卡id>
-    card_visible: bool = False  # 页面上现在有没有显示着那张补完问题卡：没显示就不给代答工具，也不把卡给模型看
     new_card: bool = False  # 范围是整卷、但作者其实在"新故事卡"页（卡还没建出来）
 
 
@@ -170,7 +168,7 @@ def _check_reply(payload: dict, answer: object) -> object:
         raise InvalidInput(f"回复不合格：{describe_errors(exc)}") from exc
     if reply.skip:
         return {"skip": True}
-    discussion.check_answers(reply.answers, payload["card"])
+    check_answers(reply.answers, payload["card"])
     return {"answers": {qid: item.model_dump() for qid, item in reply.answers.items()}}
 
 
@@ -254,17 +252,6 @@ class ChatManager:
 
     # ---- 给模型的上下文 ----
 
-    def _pending_question(self, novel_id: str, kind: str, page_scope: str) -> Optional[dict]:
-        """这个页面对应的补完流程此刻停在问题卡上就返回它的暂停内容（含遗留作废的判断，见 Service.pending_flow）。
-        只有世界观和卷有流程；没配规划指导文件时卷的流程也查不了，都当作没有。"""
-        if kind == "card":
-            return None
-        try:
-            found = self._service.pending_flow(novel_id, page_scope)
-        except InvalidInput:
-            return None
-        return found if found["pending"] and found["kind"] == "question" else None
-
     def _location_and_related(
         self, novel_id: str, kind: str, volume: Optional[str], card_id: Optional[str]
     ) -> tuple[str, str]:
@@ -313,14 +300,13 @@ class ChatManager:
         location, related = self._location_and_related(novel_id, kind, volume, card_id)
         if page.new_card:
             location = f"{location}里的“新故事卡”页（这张新卡还没建出来）"
-        pending = self._pending_question(novel_id, kind, page.scope) if page.card_visible else None
         shown = {
             "text": text.strip(),
             "quote": {"ref": quoted[0], "text": quoted[1]} if quoted else None,
             "modifier": picked[0] if picked else None,
         }
         return HumanMessage(
-            content=context.chat_input(location, related, picked, quoted, text, pending, notes),
+            content=context.chat_input(location, related, picked, quoted, text, notes),
             additional_kwargs={"chat": shown},
             id=str(uuid.uuid4()),  # 重试、停止时要按 id 认出这一句
         )
@@ -360,10 +346,7 @@ class ChatManager:
                 if kind == "volume" and page.new_card
                 else None
             ),
-            question=self._pending_question(novel_id, kind, page_scope) if page.card_visible else None,
             may_act=reply.start_tool if reply else lambda: True,
-            pending_question=lambda: self._pending_question(novel_id, kind, page_scope),
-            reply_flow=lambda reply: svc.reply_flow(novel_id, page_scope, reply),
             plan_card=(
                 (
                     lambda opinion: svc.plan_card_chapters(
@@ -665,7 +648,6 @@ class ChatManager:
         modifier: Optional[dict] = None,
         notes: Optional[list[tuple[str, str]]] = None,
         *,
-        pending_card_visible: bool = False,
         new_card_page: bool = False,
         retry: bool = False,
     ) -> Iterator[dict]:
@@ -675,7 +657,7 @@ class ChatManager:
         对话里还停着一张聊天问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
         retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。"""
         session = self._check_session(novel_id, session_id)
-        page = Page(page_scope, pending_card_visible, new_card_page)
+        page = Page(page_scope, new_card_page)
         message = self._human_message(novel_id, page, text, quote, modifier, notes or [])
         if retry:
             found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
@@ -694,7 +676,6 @@ class ChatManager:
         page_scope: str,
         answer: object,
         *,
-        pending_card_visible: bool = False,
         new_card_page: bool = False,
         interrupt_id: str,
     ) -> Iterator[dict]:
@@ -714,7 +695,7 @@ class ChatManager:
         # 按暂停的 id 恢复：旧数据里同时停着两张卡时，不指明是哪张会一直报错
         return self._start(
             novel_id,
-            Page(page_scope, pending_card_visible, new_card_page),
+            Page(page_scope, new_card_page),
             session,
             Command(resume={card.id: value}),
             answered=answer_text(card.value, value),

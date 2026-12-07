@@ -1,6 +1,6 @@
 """AI 把一张故事卡拆成故事单元和章表（章、终点、涉及的线、人物状态变化、资源变化、新线候选）。
 
-新建卡的流程（flow/tasks，卡还没落库）和对已有卡重新规划（Service.plan_card_chapters）共用 request_plan：
+新建卡（planning/new_card，卡还没落库）和对已有卡重新规划（Service.plan_card_chapters）共用 request_plan：
 拼输入、调模型、名字对成 id 都只在这里做一遍。plan_existing_card 再加上"有写好的章就拒绝"、落库和记一条改动记录。
 """
 
@@ -155,7 +155,7 @@ def _card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
 def earlier_context(root: Path, novel_id: str, volume: str, *, card_id: str | None = None, slot: str = "") -> dict:
     """规划这张卡时它前面的内容：{prev_end, earlier_cards}。前面的卡是同卷里排在它前面的、已认可的卡，概要见 _card_story；
     prev_end 是其中最近一张的终点，同卷没有就取前面各卷里最后一张已认可的卡的终点，都没有是空串。
-    卡还没落库（新建卡的流程）时不给 card_id，给它要放的位置 slot。earlier_cards 是 [{title, story, endpoint}]。"""
+    卡还没落库（新建卡）时不给 card_id，给它要放的位置 slot。earlier_cards 是 [{title, story, endpoint}]。"""
     before = plan.approved_cards_before(root, novel_id, volume, card_id=card_id, slot=slot)
     earlier = [
         {
@@ -255,7 +255,6 @@ def request_plan(
     card_body: str,
     card_id: str | None = None,
     idea: str = "",
-    answers: list = (),
     prev_end: str = "",
     earlier_cards: list = (),
     chapter_count: int | None = None,
@@ -267,7 +266,7 @@ def request_plan(
     """调一次规划模型，返回 parse_card_plan 的结果（名字已对成 id；不合格当格式错误重问，最多再问 2 次），
     另带 planned_inputs（这次规划看到的输入指纹，交给 replace_plan 存）。不写盘。
     卡纲上看得到的就是输入：card_id 给了（已有的卡）就连卡上的想法、对应的人物、挂的线、已回答的问题一起带上；
-    idea、answers 是调用方另有的（新建卡流程里作者在聊天里说的），和卡上的合在一起。
+    idea 是调用方另有的（新建卡时作者在聊天里说的原话），有就代替卡上的。
     prev_end、earlier_cards 由调用方用 earlier_context 算。direction 是作者选定的方向（"标题：说明"），和 idea 分开传；opinion 是作者对这次规划的意见（原话，不经改写，不存进卡）。
     existing 是重新规划时这张卡现有的待写章（plan.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
     （结果里的章见 parse_card_plan）；不给（新建卡）就和以前一样整体规划。on_retry 见 llm.client.ask。"""
@@ -295,7 +294,7 @@ def request_plan(
     text = context.plan_chapters_input(
         card_body=card_body,
         idea=effective_idea,
-        answers=[*answers, *({"question": q["q"], "answer": q["a"]} for q in stored["questions"] if q["a"].strip())],
+        answers=[{"question": q["q"], "answer": q["a"]} for q in stored["questions"] if q["a"].strip()],
         outline=plan.read_outline(root, novel_id, volume=volume),
         tone=stored["tone"],
         chosen_people=[by_id[p] for p in stored["people"] if p in by_id],
@@ -334,7 +333,7 @@ def request_plan(
         system=_system_prompt(chapter_count, with_existing=bool(existing)),
         on_retry=on_retry,
     )
-    # 指纹只算存在卡上的输入（新建卡流程里聊天里的回答不在卡上，算进去落库后就永远"对不上"）
+    # 指纹只算存在卡上的输入（别处带进来的话不在卡上，算进去落库后就永远"对不上"）
     result["planned_inputs"] = plan.planning_fingerprint(
         body=card_body,
         idea=effective_idea,

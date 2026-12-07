@@ -142,7 +142,7 @@ def join_doc(intro: str, people: list[dict]) -> str:
 
 
 def check_fixed_intro(name: str, intro: str) -> None:
-    """固定的派系没有介绍。写入口（_apply_faction_text）和补完流程的起草校验共用这一条。"""
+    """固定的派系没有介绍。只在写入口（_apply_faction_text）查。"""
     if name == UNASSIGNED and intro.strip():
         raise InvalidInput(f"「{UNASSIGNED}」是固定的派系，没有介绍")
 
@@ -261,7 +261,7 @@ def list_docs(root, novel_id: str, categories: dict[str, str]) -> list[dict]:
 
 
 def find_by_name(root, novel_id: str, name: str, categories: dict[str, str]) -> dict | None:
-    """按名字找设定或派系（名字全书唯一）；没有返回 None。给只知道名字的调用方（补完流程）用。"""
+    """按名字找设定或派系（名字全书唯一）；没有返回 None。给只知道名字的调用方用。"""
     return next((d for d in list_docs(root, novel_id, categories) if d["name"] == name), None)
 
 

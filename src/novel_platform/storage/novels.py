@@ -85,8 +85,6 @@ def rename(root: Path, novel_id: str, title: str) -> None:
     with session(root, novel_id) as s:
         book = get_book(s, novel_id)
         book.title = title.strip()
-        if book.title and book.pitch_step == "title":  # 书名已经起了（在哪起的都算），不再追着问
-            book.pitch_step = ""
 
 
 MAX_GENRES = 3
@@ -139,8 +137,8 @@ def session(root: Path, novel_id: str) -> Iterator[Session]:
 
 
 @contextmanager
-def checkpoints(root: Path, novel_id: str, filename: str = "checkpoints.db"):
-    """打开这本小说的断点库，给 LangGraph 的 SqliteSaver 用：流程用默认的 checkpoints.db，聊天用 chat.db。"""
+def checkpoints(root: Path, novel_id: str, filename: str):
+    """打开这本小说的一个断点库，给 LangGraph 的 SqliteSaver 用（现在只有聊天的 chat.db）。"""
     # check_same_thread=False：LangGraph 可能在别的线程里跑节点；同一时刻只有一个线程在用它。
     conn = sqlite3.connect(novel_dir(root, novel_id) / filename, check_same_thread=False)
     try:

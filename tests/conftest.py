@@ -110,7 +110,6 @@ def chat_session(svc, nid: str, scope: str = "world", *, deduce: bool = False) -
 
 def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
     """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。"""
-    kwargs.setdefault("pending_card_visible", True)  # 默认当作页面上显示着补完问题卡（有的话）
     return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
 
 
@@ -213,7 +212,7 @@ class FakeToolChat(BaseChatModel):
         )
 
 
-# 测试用的小指导文件：两份设定、一步、一个问题
+# 测试用的小指导文件：两份设定、一步
 GUIDE = parse_guide(
     json.dumps(
         {
@@ -221,23 +220,24 @@ GUIDE = parse_guide(
                 {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
                 {"name": "主角卡", "spec": "主角的样子", "category": "故事基础"},
             ],
+            "steps": [{"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"]}],
+        },
+        ensure_ascii=False,
+    )
+)
+
+# 两站、带两个派系的小指导文件，测派系和人物用
+CAST_GUIDE = parse_guide(
+    json.dumps(
+        {
+            "docs": [
+                {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
+                {"name": "主角派系", "spec": "主角这一边", "category": "角色设计"},
+                {"name": "敌对派系", "spec": "反派那一边", "category": "角色设计"},
+            ],
             "steps": [
-                {
-                    "id": "s1",
-                    "title": "故事核",
-                    "intro": "这本书讲什么",
-                    "docs": ["总纲"],
-                    "questions": [
-                        {
-                            "id": "genre",
-                            "header": "题材",
-                            "question": "这本书是什么题材？",
-                            "options": [{"label": "玄幻", "description": "修仙"}],
-                            "multi": False,
-                        }
-                    ],
-                    "required": [],
-                }
+                {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"]},
+                {"id": "cast", "title": "角色", "intro": "主角和对手是谁", "docs": ["主角派系", "敌对派系"]},
             ],
         },
         ensure_ascii=False,

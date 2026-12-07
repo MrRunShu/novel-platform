@@ -1,11 +1,10 @@
-"""第 12 节四个实现问题：流程里的想法存进新卡、答问题不算采纳、重新规划更新"故事介绍"、规划失败的原因给前端。模型一律是假的。"""
+"""第 12 节的实现问题：答问题不算采纳、重新规划更新"故事介绍"、规划失败的原因给前端。模型一律是假的。"""
 
 import json
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
 from fastapi.testclient import TestClient
-from test_service_flow import ANSWER_CARD, CARD, DONE, plan_book, run_card_flow, vol_scope
 
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError
@@ -26,40 +25,6 @@ def _card_row(root, nid, card_id):
     with novels.session(root, nid) as s:
         card = s.get(Card, card_id)
         return card.idea, list(card.touched), card.pending, card.body
-
-
-# ---- 1. 流程里的想法存进新卡 ----
-
-
-def test_the_authors_idea_in_a_card_flow_is_kept_on_the_new_card_and_used_when_replanning(tmp_path):
-    svc, nid, fake, _ = plan_book(tmp_path, [DONE, CARD, plan_reply(3)])
-    scope = vol_scope(tmp_path, nid)
-    svc.start_flow(nid, scope, ["card"], idea="想要一个出人意料的开头")
-    done = svc.reply_flow(nid, scope, ANSWER_CARD)
-    card_id = done["results"][0]["card_id"]
-    idea, touched, _, _ = _card_row(tmp_path, nid, card_id)
-    assert idea == "想要一个出人意料的开头" and "idea" in touched  # 只存那一句，追问的问答不进想法
-    vol = plan.first_volume(tmp_path, nid)
-    fake.refill(plan_reply(3))
-    svc.plan_card_chapters(nid, vol, card_id)
-    assert "作者的一句话想法：想要一个出人意料的开头" in fake.calls[-1][1]
-
-
-def test_no_idea_in_the_flow_leaves_the_card_idea_empty(tmp_path):
-    svc, nid, _, _ = plan_book(tmp_path, [DONE, CARD, plan_reply(3)])
-    done = run_card_flow(svc, nid, tmp_path)
-    assert _card_row(tmp_path, nid, done["results"][0]["card_id"])[:2] == ("", [])
-
-
-def test_the_flow_idea_has_the_same_limit_as_the_card_idea(tmp_path):
-    client = TestClient(create_app(Service(tmp_path, lambda: None, GUIDE, plan_guide=PLAN_GUIDE)))
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    scope = vol_scope(tmp_path, nid)
-    base = {"scope": scope, "queue": ["card"]}
-    assert (
-        client.post(f"/api/novels/{nid}/flows/start", json={**base, "idea": "字" * (plan.IDEA_MAX + 1)}).status_code
-        == 422
-    )
 
 
 # ---- 2. 回答缺信息的问题不算采纳 ----

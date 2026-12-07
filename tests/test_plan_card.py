@@ -182,7 +182,7 @@ def test_the_tool_exists_only_on_card_pages(tmp_path):
     svc, nid, vol, card, _ = book(tmp_path)
 
     def names(scope):
-        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
+        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
 
     assert "plan_card_chapters" in names(f"card:{card}")
     assert "plan_card_chapters" not in names("world") and "plan_card_chapters" not in names(f"volume:{vol}")
@@ -383,17 +383,16 @@ def test_a_failed_call_is_not_retried(tmp_path):
     assert len(fake.calls) == 1
 
 
-def test_the_new_card_flow_also_sends_the_endpoint_and_summary_of_the_cards_before_it(tmp_path):
-    from test_service_flow import CARD as CARD_REPLY
-    from test_service_flow import DONE, plan_book, run_card_flow
+def test_a_new_card_also_sends_the_endpoint_and_summary_of_the_cards_before_it(tmp_path):
+    from test_new_card import plan_book
 
-    svc, nid, fake, _ = plan_book(tmp_path, [DONE, CARD_REPLY, plan_reply(3)])
+    svc, nid, fake, _ = plan_book(tmp_path, [plan_reply(3)])
     vol = plan.first_volume(tmp_path, nid)
     earlier = plan.new_card_id(tmp_path, nid)
     plan.add_card(tmp_path, nid, earlier, "开头", "# 序章\n\n## 故事介绍\n\n主角醒来发现自己在陌生的城里。", volume=vol)
     plan.set_card_endpoint(tmp_path, nid, earlier, "他走出了旅店。", volume=vol)
-    run_card_flow(svc, nid, tmp_path)
-    user = fake.calls[2][1]  # 规划那次调用（卡草稿的调用前面还有两次）
+    svc.create_card(nid, vol, outline="# 初见\n\n## 核心\n正文一")
+    user = fake.calls[0][1]
     assert "上一张卡的终点（可为空）：他走出了旅店。" in user
     assert "1. 序章：主角醒来发现自己在陌生的城里。；终点：他走出了旅店。" in user
 

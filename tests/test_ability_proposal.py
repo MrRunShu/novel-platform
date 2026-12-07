@@ -354,7 +354,7 @@ def test_schema_upgrade_is_idempotent(book):
 
 
 def _tools(svc, nid, scope):
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
+    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
 
 
 def test_abilities_tools_only_exist_on_the_world_page(tmp_path):

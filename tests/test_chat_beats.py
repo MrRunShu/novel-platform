@@ -22,7 +22,7 @@ def book(tmp_path, script=()):
 
 
 def names(svc, nid, scope):
-    return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
+    return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
 
 
 def test_propose_beats_tool_is_only_on_the_volume_page(tmp_path):

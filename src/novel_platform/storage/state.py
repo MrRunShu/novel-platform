@@ -62,29 +62,6 @@ def get_last_opened(root: Path, novel_id: str) -> str | None:
         return novels.get_book(s, novel_id).last_opened
 
 
-PITCH_STEPS = ("", "point", "title")
-
-
-def pitch_step(root: Path, novel_id: str) -> str:
-    with novels.session(root, novel_id) as s:
-        return novels.get_book(s, novel_id).pitch_step
-
-
-def set_pitch_step(root: Path, novel_id: str, step: str) -> None:
-    if step not in PITCH_STEPS:
-        raise InvalidInput(f"不认识的挑选步骤：{step!r}")
-    with novels.session(root, novel_id) as s:
-        novels.get_book(s, novel_id).pitch_step = step
-
-
-def finish_pitch_point(root: Path, novel_id: str) -> None:
-    """卖点这一步过去了（选定或跳过）：书还没名字就接着问书名。现在不在卖点这一步就什么都不动。"""
-    with novels.session(root, novel_id) as s:
-        book = novels.get_book(s, novel_id)
-        if book.pitch_step == "point":
-            book.pitch_step = "" if book.title else "title"
-
-
 # ---- 看过的章：删卡、删章时由外键级联清掉，这里没有"忘记"的函数 ----
 
 

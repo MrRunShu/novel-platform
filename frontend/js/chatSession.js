@@ -1,7 +1,7 @@
 import { ref, reactive, watch } from "vue";
 import { ApiError, api, errorText } from "./api.js";
 import { draftKey, dropDraft } from "./cardDrafts.js";
-import { fromChat, liveCards } from "./flowRows.js";
+import { liveCards } from "./flowRows.js";
 import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
 import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
@@ -15,14 +15,14 @@ import { streamPost } from "./stream.js";
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
-// 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（flowSession）也往这里加消息。
+// 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
-// undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 flowSession.applyNotes）；
+// undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
 // 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
 export const changeRow = (verb, what, changeId, undoPath = "") => ({ kind: "change", verb, what, changeId, undoPath, state: "applied", busy: false, reason: "" });
 
 // 卷纲落笔后放出的一批建议节拍："已新增 N 个建议节拍"一行；撤销就是把这批节拍都拒绝掉，走拒绝待确认对象的同一个接口（/pending）。
-// 问答流程（flowSession）和"采纳卷纲建议"（suggestionSession）共用
+// 聊天里改卷纲和"采纳卷纲建议"（suggestionSession）共用
 export function placedBeatsRow(novelId, beatIds) {
   const R = LABELS.outlineRows;
   const row = changeRow(R.added, R.beats(beatIds.length), "");
@@ -102,7 +102,6 @@ export function useChatSession(where, handlers) {
   const remove = (row) => {
     messages.value = messages.value.filter((m) => m !== row);
   };
-  const openChatCards = () => liveCards(messages.value).filter(fromChat);
 
   // undoable 为假：这次改动现在撤不了（撤过了、又被改过、服务重启过），不给撤销按钮
   const fixedUnless = (d, row) => (d.undoable === false ? { ...row, state: "fixed" } : row);
@@ -311,7 +310,7 @@ export function useChatSession(where, handlers) {
   function send({ text, quote, modifier, notes }, restore) {
     // notes 只在这一页的会话里显示（后端不存说明条，刷新后历史里没有）
     // AI 的卡没回答就直接说话：后端按没回答处理，这里把卡折起来
-    const skipped = openChatCards();
+    const skipped = liveCards(messages.value);
     skipped.forEach((m) => (m.reply = m.payload.type === "question" ? { skip: true } : "ignored"));
     const row = add({ kind: "user", text, quote, modifier, notes: notes?.map(({ label, text: note }) => ({ label, text: note })) });
     return run({
@@ -342,15 +341,12 @@ export function useChatSession(where, handlers) {
     return run({ path: base() + "/answer", body, onRejected }).then(() => card.reply !== null && dropDraft(card.payload.draftKey));
   }
 
-  // 回答被拒绝（多半是卡过时了）：重取历史，换成现在停着的那张。页面自己放的卡不在历史里，还活着的原样放回
+  // 回答被拒绝（多半是卡过时了）：重取历史，换成现在停着的那张
   async function reload(reason) {
-    const pageCards = liveCards(messages.value).filter((m) => !fromChat(m));
     const loaded = load();
     const mine = epoch;
     await loaded;
-    if (mine !== epoch) return;
-    messages.value.push(...pageCards);
-    add({ kind: "error", text: reason, retryable: false });
+    if (mine === epoch) add({ kind: "error", text: reason, retryable: false });
   }
 
   function retry(row) {
@@ -375,7 +371,5 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  const waitingOnCard = () => openChatCards().length > 0;
-
-  return { messages, busy, stopping, summarized, add, remove, waitingOnCard, load, send, answer, retry, undo, stop, leave };
+  return { messages, busy, stopping, summarized, add, remove, load, send, answer, retry, undo, stop, leave };
 }

@@ -1,7 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useChatSession } from "../chatSession.js";
+import { useCardHandover } from "../cardHandover.js";
 import { chatItems } from "../flowRows.js";
-import { useFlowSession } from "../flowSession.js";
 import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
@@ -69,7 +69,7 @@ export default {
     opening: Boolean, // 世界观页：这本书还在开书（后端判定，见总览的 world.opening）
     opener: { type: String, default: "" }, // 进页面时 AI 说的一句（只在界面里，不进模型记忆）；页面数据到了、确实该说才给
     newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
-    planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 flowSession.assign）
+    planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 cardHandover.js）
     writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后
     canReplan: Boolean, // 卡页：章表现在能重新规划；聊天里新线被采纳后的那一行才放"去重新规划"
     questions: { type: Array, default: () => [] }, // 卡页：这张卡"缺信息的问题" [{q, a}]，非空就在消息流里放问题卡（只用于有 planBase 的卡页）
@@ -103,7 +103,7 @@ export default {
         station: (title) => fillWorldChat(props.novelId, CHAT_SESSIONS.keepTalking(title)),
       },
     );
-    const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope }), {
+    const handover = useCardHandover(session, () => ({ novelId: props.novelId, scope: props.scope }), {
       changed: () => {
         emit("changed");
         suggest.refresh();
@@ -123,7 +123,7 @@ export default {
     async function restore(pageChanged) {
       const isLatest = beginRestore();
       settled.value = false;
-      flow.reset();
+      handover.reset();
       if (pageChanged) {
         greeted = false;
         settling = true;
@@ -201,12 +201,12 @@ export default {
       },
       { immediate: true },
     );
-    const onHandover = () => flow.assign(props.planBase);
+    const onHandover = () => handover.assign(props.planBase);
     const single = computed(() => !!props.planBase);
     // 正在写章（连续写或单章）、正在规划或分派时，"交给 AI"不能再点
     const writing = computed(() => props.writeStatus?.kind === "single" || props.writeStatus?.phase === "running");
-    const handoverDisabled = computed(() => flow.busy.value || flow.assigning.value || writing.value);
-    const locked = computed(() => flow.busy.value);
+    const handoverDisabled = computed(() => handover.busy.value || handover.assigning.value || writing.value);
+    const locked = computed(() => handover.busy.value);
     // 聚焦页批注点"发送给 AI"：只有已有的故事卡页、且批注是这个对话的，才替作者点一下"交给 AI"（有批注条时 assign 只应用批注）。
     // 按钮点不了的时候（正在写章、规划、分派）不应用，批注条留在输入框上方，等作者之后再点
     // 聊天栏原来关着时，请求先到、面板后建：所以等对话还原完再取，取走就清掉
@@ -216,7 +216,7 @@ export default {
         if (!settled.value || chat.applyScope !== props.scope || !props.planBase) return;
         chat.applyScope = "";
         if (handoverDisabled.value) return session.add({ kind: "note", text: LABELS.anno.busyKeep });
-        flow.assign(props.planBase);
+        handover.assign(props.planBase);
       },
     );
     // 页面替作者说的话（"让 AI 搭"）：等这个对话空下来再发
@@ -326,7 +326,7 @@ export default {
 
           <div v-else-if="it.m.kind === 'note'" class="row row--note" :class="{ 'row--quiet': it.m.quiet }"><div class="row__line"><router-link v-if="it.m.to" class="row__text row__text--link" :to="it.m.to">{{ it.m.text }}</router-link><span v-else class="row__text">{{ it.m.text }}</span></div></div>
 
-          <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" :on-discard="it.m.onDiscard" />
+          <ErrorNotice v-else-if="it.m.kind === 'error'" :text="it.m.text" :on-retry="it.m.onRetry ?? (it.m.retryable ? () => retry(it.m) : undefined)" />
 
           <SuggestionCard v-else-if="it.m.kind === 'suggest'" :item="it.m.item" :undone="it.m.undone" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan && !it.m.undone" @replan="$emit('replan')" />
 

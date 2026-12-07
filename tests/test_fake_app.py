@@ -11,7 +11,6 @@ from novel_platform.llm.parsing import (
     parse_beats_check,
     parse_direction_beats,
     parse_directions,
-    parse_pitches,
 )
 from novel_platform.storage import beats, cardplan, chat_sessions, docs, lines, novels, plan, seeds, stages
 from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
@@ -37,8 +36,8 @@ def test_the_app_serves_the_seeded_book_and_the_switch_list(tmp_path):
 
 
 def test_replies_follow_the_role_and_change_on_every_call():
-    first = parse_pitches(fake_app.reply_for("pitch", ""))
-    second = parse_pitches(fake_app.reply_for("pitch", ""))
+    first = parse_directions(fake_app.reply_for("plan_outline_directions", ""))
+    second = parse_directions(fake_app.reply_for("plan_outline_directions", ""))
     assert first != second
     assert json.loads(fake_app.reply_for("skill_pick", "")) == {"names": []}
 
@@ -54,7 +53,7 @@ def test_chapter_replies_are_over_the_limit_and_the_compressed_ones_are_not_alwa
 def test_role_of_recognises_the_system_prompts():
     from novel_platform.llm.client import load_prompt
 
-    assert fake_app.role_of(load_prompt("pitch")) == "pitch"
+    assert fake_app.role_of(load_prompt("chat_title")) == "chat_title"
     assert fake_app.role_of("不是任何提示词") == ""
 
 

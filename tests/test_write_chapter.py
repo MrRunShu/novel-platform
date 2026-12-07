@@ -16,7 +16,7 @@ from novel_platform.llm import client as llm
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, LLMError, NotFound
 from novel_platform.writing import bundle as bundle_mod
-from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
+from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, changes, docs, plan, refs, state
 from novel_platform.writing.chapter_check import compress_if_over, han_count

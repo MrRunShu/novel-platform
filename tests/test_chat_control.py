@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 from conftest import (
-    GUIDE,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -31,7 +30,7 @@ from novel_platform.chat.agent import Page
 from novel_platform.chat.running import RunningReply, Stopped
 from novel_platform.errors import InvalidInput
 from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide, split_extras
+from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.storage import abilities, ability_proposal, changes, plan, state, undo
 from novel_platform.storage.files import stamp
@@ -210,33 +209,6 @@ def test_history_keeps_the_question_and_the_answer(tmp_path):
     assert asked["data"]["answers"] == ["主角什么出身？：孤儿"] and asked["data"]["skipped"] is False
 
 
-def test_a_reply_to_an_old_flow_card_is_refused(tmp_path):
-    svc, nid, _ = make(tmp_path, [])
-    card = svc.start_flow(nid, "world", ["s1"])
-    client = TestClient(create_app(svc))
-    url = f"/api/novels/{nid}/flows/reply?scope=world"
-    response = client.post(url, json={"action": "skip", "task": card["task"], "round": card["round"] + 1})
-    assert response.status_code == 400 and "过时" in response.json()["detail"]
-    assert svc.pending_flow(nid, "world")["round"] == card["round"]  # 没有被跳过
-    with pytest.raises(InvalidInput, match="过时"):
-        svc.reply_flow(nid, "world", {"action": "skip", "task": "别的站", "round": card["round"]})
-    svc.reply_flow(nid, "world", {"action": "discard", "task": card["task"], "round": card["round"]})
-    assert svc.pending_flow(nid, "world") == {"pending": False}
-
-
-def test_no_visible_card_means_no_card_in_context_and_no_answer_tool(tmp_path):
-    svc, nid, fake = make(tmp_path, [ai_message("好")])
-    svc.start_flow(nid, "world", ["s1"])
-    say(svc, nid, "聊聊卖点", pending_card_visible=False)
-    assert "待答的问题卡" not in fake.seen[0][-1].content
-
-    def tools(visible):
-        ctx = svc.chat._tool_context(nid, Page("world", card_visible=visible))
-        return {t.name for t in chat_tools.build_tools(ctx)}
-
-    assert "answer_pending_question" in tools(True) and "answer_pending_question" not in tools(False)
-
-
 def test_the_new_card_page_has_no_directions_or_beats(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好")])
 
@@ -375,19 +347,6 @@ def test_chat_proposal_with_named_levels_lands_as_three_levels(tmp_path):
     nid = svc.create_novel("书")
     say(svc, nid, "主角是御雷人序列")
     ability_proposal.accept(tmp_path, nid, svc.categories)
-    three_levels(tmp_path, nid)
-
-
-def test_the_example_in_the_draft_prompt_is_a_valid_three_level_system(tmp_path):
-    """模型会照抄提示词里的例子（上次就是抄了带 1～9 范围的一项），所以例子本身要能原样落库成三层。"""
-    prompt = (PROMPTS_DIR / "worldbuild_draft.md").read_text(encoding="utf-8")
-    _, extras = split_extras(prompt[prompt.index("\n【结构建议】\n{") :], ("结构建议",))
-    assert '"range"' not in extras["结构建议"]
-    svc = Service(tmp_path, lambda: None, GUIDE, plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
-    patch = abilities.parse_patch({"ops": json.loads(extras["结构建议"])["ops"]})
-    saved = abilities.put_abilities(tmp_path, nid, abilities.apply_patch(abilities.get_abilities(tmp_path, nid), patch))
-    assert saved["systems"]
     three_levels(tmp_path, nid)
 
 

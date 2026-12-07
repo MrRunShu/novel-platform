@@ -3,9 +3,8 @@
 from types import SimpleNamespace
 
 import pytest
-from conftest import PLAN_GUIDE, fake_id
+from conftest import CAST_GUIDE, PLAN_GUIDE, fake_id
 from fastapi.testclient import TestClient
-from test_flow_graph import CAST_GUIDE
 
 from novel_platform.app import create_app
 from novel_platform.service import Service

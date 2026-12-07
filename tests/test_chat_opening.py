@@ -77,7 +77,7 @@ def test_a_new_book_is_opening_with_the_prompt_two_skills_and_the_material(tmp_p
     assert all(f"- {d['name']}（{d['category']}）：{d['spec']}" in system for d in GUIDE["docs"])
     assert "不是卖点" in system and "卖点要有差异" in system and "会盖掉还没采纳的旧提议" in system
     names = set(tools_of(svc, nid))
-    assert OPENING_TOOLS <= names and "start_worldbuild" not in names and "answer_pending_question" not in names
+    assert OPENING_TOOLS <= names and "start_worldbuild" not in names
     listed = tools_of(svc, nid)["list_skills"].func()[0]
     assert "松紧循环" in listed and "卖点一句话" in listed
 

@@ -4,7 +4,6 @@ import json
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
-from test_service_flow import ANSWER_CARD, CARD, DONE, vol_scope
 
 from novel_platform.writing import bundle
 from novel_platform.planning import plan_card
@@ -147,15 +146,13 @@ def test_the_chapter_bundle_gets_only_the_named_item_and_whole_docs_still_work(w
     assert "贝克兰德" not in json.dumps(got, ensure_ascii=False)
 
 
-def test_a_card_flow_plan_that_names_a_world_item_keeps_the_item_reference(world):
+def test_a_new_card_plan_that_names_a_world_item_keeps_the_item_reference(world):
     svc, nid, doc, model = world
     reply = json.loads(plan_reply(3))
     reply["章表"][0]["需要的设定"] = [{"类型": "设定", "名称": "贝克兰德"}]
-    model.refill(DONE, CARD, json.dumps(reply, ensure_ascii=False))
-    scope = vol_scope(svc.root, nid)
-    svc.start_flow(nid, scope, ["card"])
-    done = svc.reply_flow(nid, scope, ANSWER_CARD)
+    model.refill(json.dumps(reply, ensure_ascii=False))
     vol = plan.first_volume(svc.root, nid)
-    got = cardplan.read_plan(svc.root, nid, done["results"][0]["card_id"], volume=vol)
+    made = svc.create_card(nid, vol, outline="# 初见\n\n## 核心\n正文一")
+    got = cardplan.read_plan(svc.root, nid, made["card_id"], volume=vol)
     assert got["chapters"][0]["needs"] == [f"doc:{doc['id']}#贝克兰德"] and got["warnings"] == []
-    assert "贝克兰德：北方的大都市，终年有雾。" in model.calls[2][1]  # 名单里是每一项
+    assert "贝克兰德：北方的大都市，终年有雾。" in model.calls[0][1]  # 名单里是每一项

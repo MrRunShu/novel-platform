@@ -62,7 +62,7 @@ def stamp() -> str:
         return _last_stamp.isoformat(timespec="microseconds")
 
 
-# 整本书的 jsonl、撤销仓库会被写章线程、聊天、流程、用户手改同时访问；
+# 整本书的 jsonl、撤销仓库会被写章线程、聊天、用户手改同时访问；
 # 它们的"读—改—写"共用这一把锁。可重入：apply_write 持锁时还会调 record_change、撤销仓库。
 file_lock = threading.RLock()
 

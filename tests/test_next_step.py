@@ -1,4 +1,4 @@
-"""next_step：总览的四条规则和四种事件，用 storage 建真实目录。"""
+"""next_step：总览的规则和各站记完时的确认卡，用 storage 建真实目录。"""
 
 import json
 from pathlib import Path
@@ -6,8 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import fake_id
 
-from novel_platform.errors import InvalidInput
-from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS, next_step, world_steps_done
+from novel_platform.next_step import NO_PLANNED_CHAPTERS, next_step, world_done_card, world_steps_done
 from novel_platform.storage import docs, novels, plan, state
 
 STEPS = [
@@ -201,12 +200,12 @@ def test_overview_only_looks_at_the_current_volume(tmp_path, nid, vol):
     assert next_step(tmp_path, nid, STEPS, CATS)["primary"]["target"] == card_page(nid, "new", last)
 
 
-# ---- 事件 ----
+# ---- 各站记完 ----
 
 
-def test_event_world_done(tmp_path, nid):
+def test_world_done_card_leads_into_the_last_volume(tmp_path, nid):
     last = plan.create_volume(tmp_path, nid)
-    assert next_step(tmp_path, nid, STEPS, CATS, event="world_done") == {
+    assert world_done_card(tmp_path, nid) == {
         "text": "世界观补完了，进入正文创作吗？",
         "primary": {"label": "进入正文创作", "action": "goto", "target": f"#/n/{nid}/volume/{last}"},  # 最后一卷
         "secondary": {"label": "再看看", "action": "dismiss"},
@@ -226,15 +225,14 @@ def _outlined_volume(tmp_path, nid, vol):
     plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
 
 
-def test_overview_with_only_idea_cards_asks_which_to_write_first_like_outline_done(tmp_path, nid, vol):
+def test_overview_with_only_idea_cards_asks_which_to_write_first(tmp_path, nid, vol):
     _outlined_volume(tmp_path, nid, vol)
     add_idea(tmp_path, nid, vol, "反杀村长", "卷末尾")
     first = add_idea(tmp_path, nid, vol, "初到小镇", "开头")
     out = next_step(tmp_path, nid, STEPS, CATS)
-    done = next_step(tmp_path, nid, STEPS, CATS, event="outline_done")
     assert out["text"] == "先写哪一张？从「初到小镇」开始？"
     assert out["primary"] == {"label": "写「初到小镇」", "action": "adopt_card", "target": card_page(nid, first, vol)}
-    assert (out["text"], out["primary"], out["secondary"]) == (done["text"], done["primary"], done["secondary"])
+    assert out["secondary"] == {"label": "先看看", "action": "dismiss"}
     assert out["stage"] == "handoff"
 
 
@@ -246,46 +244,7 @@ def test_overview_idea_card_does_not_hide_an_approved_card(tmp_path, nid, vol):
     assert next_step(tmp_path, nid, STEPS, CATS)["primary"]["action"] != "adopt_card"
 
 
-def test_event_outline_done_without_idea_cards_offers_a_new_card(tmp_path, nid, vol):
-    assert next_step(tmp_path, nid, STEPS, CATS, event="outline_done") == {
-        "text": "卷纲有了，新增一张故事卡？也可以去节拍表挑几个建议节拍合成故事卡",
-        "primary": {"label": "新增故事卡", "action": "goto", "target": card_page(nid, "new", vol)},
-        "secondary": {"label": "先看看", "action": "dismiss"},
-    }
-
-
-def test_event_outline_done_asks_which_idea_to_write_first(tmp_path, nid, vol):
-    add_idea(tmp_path, nid, vol, "反杀村长", "卷末尾")
-    first = add_idea(tmp_path, nid, vol, "初到小镇", "开头")
-    add_idea(tmp_path, nid, vol, "被拒绝的", "开头", pending="rejected")
-    assert next_step(tmp_path, nid, STEPS, CATS, event="outline_done") == {
-        "text": "先写哪一张？从「初到小镇」开始？",
-        "primary": {"label": "写「初到小镇」", "action": "adopt_card", "target": card_page(nid, first, vol)},
-        "secondary": {"label": "先看看", "action": "dismiss"},
-    }
-
-
-def test_event_outline_done_targets_the_volume_it_happened_in(tmp_path, nid, vol):
-    plan.create_volume(tmp_path, nid)  # 最后一卷是新建的，但卷纲是在第一卷写完的
-    got = next_step(tmp_path, nid, STEPS, CATS, event="outline_done", volume=vol)
-    assert got["primary"]["target"] == card_page(nid, "new", vol)
-
-
-@pytest.mark.parametrize("event", ["card_done", "chapter_written"])
-def test_card_and_chapter_events_no_longer_make_a_confirm_card(tmp_path, nid, event):
-    # 聊天里已有建议卡和"交给 AI"，这两种确认卡是冗余的
-    with pytest.raises(InvalidInput):
-        next_step(tmp_path, nid, STEPS, CATS, event=event)
-
-
-def test_unknown_event_raises(tmp_path, nid):
-    with pytest.raises(InvalidInput):
-        next_step(tmp_path, nid, STEPS, CATS, event="nope")
-
-
 def test_returned_dicts_are_not_shared_between_calls(tmp_path, nid):
-    first = next_step(tmp_path, nid, STEPS, CATS, event="outline_done")
+    first = world_done_card(tmp_path, nid)
     first["secondary"]["label"] = "被改了"
-    second = next_step(tmp_path, nid, STEPS, CATS, event="outline_done")
-    assert second["secondary"] == {"label": "先看看", "action": "dismiss"}
-    assert first["secondary"] is not second["secondary"]
+    assert world_done_card(tmp_path, nid)["secondary"] == {"label": "再看看", "action": "dismiss"}

@@ -3,9 +3,9 @@
 from datetime import date
 from pathlib import Path
 
-from novel_platform.flow.next_step import is_opening, next_step, world_steps_done
 from novel_platform.llm.context import first_sentence
 from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
+from novel_platform.next_step import is_opening, next_step, world_steps_done
 from novel_platform.storage import cardplan, changes, docs, lines, novels, outline_plan, plan, refs, resources, state
 
 RECENT_CHANGES = 10

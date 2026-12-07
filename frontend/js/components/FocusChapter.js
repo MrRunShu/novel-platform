@@ -163,7 +163,7 @@ export default {
     const anno = (part, kind, label) => ({ noteId: `${props.chapter.id}:${part}`, label, target: { kind, chapter_id: props.chapter.id }, scope: props.scope });
     const annoTask = computed(() => anno("task", "chapter_task", A.task(props.chapter.position)));
     const annoEnd = computed(() => anno("end", "chapter_end", A.end(props.chapter.position, props.isLast)));
-    // 写完的章只有这一个批注（对这一章的意见，范围仅限这一章）。chapter_body 只在前端用：后端 annotations/apply 不认它，发送时由 flowSession.assign 分出去重写章（不能进那个接口）
+    // 写完的章只有这一个批注（对这一章的意见，范围仅限这一章）。chapter_body 只在前端用：后端 annotations/apply 不认它，发送时由 cardHandover.js 分出去重写章（不能进那个接口）
     const annoBody = computed(() => anno("body", "chapter_body", A.body(props.chapter.position)));
     // 最后一章的"终点"是卡的终点，写完了也能批注；其余章写完后任务、章末只读，没有入口
     const endNotable = computed(() => props.isLast || !done.value);

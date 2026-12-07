@@ -58,7 +58,7 @@ def vol(tmp_path, nid):
 def test_novels_create_makes_book_db_beside_the_checkpoints_file_name(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
     assert (tmp_path / novel_id / "book.db").is_file()
-    assert not (tmp_path / novel_id / "checkpoints.db").exists()  # 断点库是另一个文件
+    assert not (tmp_path / novel_id / "chat.db").exists()  # 聊天的库是另一个文件
 
 
 def test_service_create_novel_comes_with_its_first_volume(tmp_path):
