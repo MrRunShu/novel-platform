@@ -52,6 +52,7 @@ def test_suggestions_list_only_pending_cards_with_one_row_per_chapter(tmp_path):
         "chapters": ["任务一", "任务二"],
         "endpoint": "魔物扑上来",
         "state": "new",
+        "planned_at": "",
     }
     assert got[replan]["state"] == "replan" and got[replan]["one_line"] == "核心句"
 

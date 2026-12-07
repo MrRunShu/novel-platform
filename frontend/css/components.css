@@ -829,7 +829,7 @@ svg { display: block; flex: 0 0 auto; }
 .trail__dot { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; font-size: 10px; font-weight: 700; }
 .trail__dot--done { background: var(--accent); color: var(--on-deep); }
 .trail__dot--skip { border: 2px solid var(--dot-skip); background: var(--surface); }
-.trail__text { min-width: 0; }
+.trail__text { min-width: 0; overflow-wrap: anywhere; }
 .trail__no { color: var(--step-no); font-weight: 400; font-variant-numeric: tabular-nums; }
 .trail__no { margin-right: 8px; }
 .trail__name { color: var(--ink); font-weight: 500; }
@@ -841,6 +841,8 @@ svg { display: block; flex: 0 0 auto; }
 .trail__chev--open { transform: rotate(180deg); }
 .trail__body { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px 38px; font-size: 13px; line-height: 1.7; color: var(--ink); animation: trin 0.25s ease-out; }
 .trail__q { color: var(--faint-green); }
+.trail__body { min-width: 0; overflow-wrap: anywhere; }
+.trail__body--skip { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .trail__dots i, .trail__body { animation: none; } }
 
 /* 输入区：一个大圆角整体 */

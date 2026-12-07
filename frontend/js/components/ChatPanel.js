@@ -1,7 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useChatSession } from "../chatSession.js";
 import { useCardHandover } from "../cardHandover.js";
-import { chatItems } from "../flowRows.js";
+import { chatItems, recordOf, stillLive } from "../flowRows.js";
 import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
@@ -179,13 +179,14 @@ export default {
       session.leave(); // 离开页面只是不再读这条流，后端照样跑完
     });
 
-    // 历史还原完才放：load 会清空消息。回来时上一轮回复还在跑，说明已经聊上了，不放
+    // 历史还原完才放：load 会清空消息。进页面时上一轮回复还在跑：新故事卡页等它跑完再放
+    // （常是整卷页那一轮的收尾）；整卷页说明已经聊上了，不放
     watch(
-      [settled, () => props.opener],
-      ([loaded, opener]) => {
-        if (!loaded || !opener || greeted) return;
+      [settled, () => props.opener, () => session.busy.value],
+      ([loaded, opener, replying]) => {
+        if (!loaded || !opener || greeted || (replying && props.newCard)) return;
         greeted = true;
-        if (!session.busy.value) session.add({ kind: "ai", text: opener });
+        if (!replying) session.add({ kind: "ai", text: opener });
       },
       { immediate: true },
     );
@@ -273,16 +274,29 @@ export default {
     onBeforeUnmount(() => follow?.disconnect());
     async function send(payload, restore) {
       stick = true;
+      const passed = waiting.value.filter((c) => c.page !== false).slice(0, 30).map(recordOf); // 发话这一刻末尾的卡
       if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
       markUsed(chatSessions.currentId);
-      session.send(payload, restore)?.finally(refreshSessions);
+      session.send({ ...payload, passed }, restore)?.finally(refreshSessions);
       nextTick(toBottom);
     }
 
     const { messages, busy, stopping, summarized, undo, retry, stop } = session;
     useSuggestionHistory(suggest.list, settled, messages, session.add);
-    // 只有待采纳的画在消息流最末尾；采纳、拒绝过的已经变成上面的历史行
-    const suggestions = computed(() => suggest.list.value.filter((s) => s.phase === "pending"));
+    // 消息流最末尾的待处理卡：只画还在等作者的（见 flowRows.js）；采纳、拒绝过的已经变成上面的历史行。
+    // 对话还原完才画：记录在历史里，还没取到时会把收起过的卡又画出来
+    const waiting = computed(() => {
+      if (!settled.value) return [];
+      const asked = props.questions.length && props.planBase && props.canReplan;
+      return [
+        ...suggest.list.value.filter((s) => s.phase === "pending"),
+        ability.item.value,
+        asked ? { kind: "questions", card_id: props.scope, questions: props.questions } : null,
+      ].filter(Boolean).filter(stillLive(messages.value));
+    });
+    const suggestions = computed(() => waiting.value.filter((c) => c.kind !== "abilities" && c.kind !== "questions"));
+    const abilityShown = computed(() => waiting.value.find((c) => c.kind === "abilities"));
+    const questionsShown = computed(() => waiting.value.some((c) => c.kind === "questions"));
     // "这张卡里我提了 N 条…"那一句排在消息之后、建议卡之前，和聊天里别的提示行是同一种行
     const items = computed(() => [...chatItems(messages.value), ...(suggest.proposed.value ? [{ key: "proposed", m: suggest.proposed.value }] : [])]);
     const LA = LABELS.anno;
@@ -295,7 +309,7 @@ export default {
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
     const deducing = computed(() => !!sessionOf(chatSessions.currentId)?.deduce);
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, send, onHandover, locked, replyTo };
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -303,7 +317,7 @@ export default {
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <div v-if="summarized" class="row row--note row--quiet"><div class="row__line"><span class="row__text">{{ summarizedText }}</span></div></div>
         <div v-if="greet" class="bubble bubble--ai">{{ greeting }}</div>
-        <p v-else-if="(!opening || deducing) && (chatSessionsCurrent ? untouched : !items.length && !suggestions.length && !ability.item.value && !questions.length)" class="chat__empty">{{ emptyText }}</p>
+        <p v-else-if="(!opening || deducing) && (chatSessionsCurrent ? untouched : !items.length && !waiting.length)" class="chat__empty">{{ emptyText }}</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
@@ -318,7 +332,8 @@ export default {
 
           <div v-else-if="it.m.kind === 'change'" class="row" :class="{ 'row--undone': it.m.state === 'undone' }">
             <div class="row__line">
-              <span class="row__text">{{ it.m.state === 'undone' ? '已撤销' : it.m.verb }}：{{ it.m.what }}</span>
+              <router-link v-if="it.m.to && it.m.state !== 'undone'" class="row__text row__text--link" :to="it.m.to">{{ it.m.verb }}：{{ it.m.what }}</router-link>
+              <span v-else class="row__text">{{ it.m.state === 'undone' ? '已撤销' : it.m.verb }}：{{ it.m.what }}</span>
               <button v-if="it.m.state === 'applied'" type="button" class="row__undo" :disabled="it.m.busy" @click="undo(it.m)">撤销</button>
             </div>
             <p v-if="it.m.reason" class="row__reason">{{ it.m.reason }}</p>
@@ -333,9 +348,9 @@ export default {
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
         <div v-if="stopping" class="row row--note row--quiet" role="status"><div class="row__line"><span class="row__text">{{ stoppingText }}</span></div></div>
-        <QuestionCard v-if="questions.length && planBase && canReplan" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
+        <QuestionCard v-if="questionsShown" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
         <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" :can-replan="canReplan" @replan="$emit('replan')" />
-        <SuggestionCard v-if="ability.item.value" :item="ability.item.value" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
+        <SuggestionCard v-if="abilityShown" :item="abilityShown" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
         <WriteStatus v-if="writeStatus" :status="writeStatus" @stop="$emit('stop-write')" @result="$emit('see-result')" />
       </div>
       <Composer :modifier="modifier" :scope="scope" :busy="busy" :locked="locked" :handover="single" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />

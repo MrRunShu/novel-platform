@@ -483,3 +483,34 @@ def test_an_answer_for_an_old_card_is_refused(tmp_path):
     assert chat_history(svc, nid)["pending"] == second
     done = list(svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=second["interrupt_id"]))
     assert names(done)[-1] == "done"
+
+
+def test_cards_passed_by_a_message_are_kept_in_history_and_hidden_from_the_model(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("好")])
+    record = {"key": "directions:1", "title": "AI 提了三个方向", "lines": ["入山：拜师", "选项：选这个"]}
+    client = TestClient(create_app(svc))
+    url = f"/api/novels/{nid}/chat/{chat_session(svc, nid, 'world')}"
+    body = {"page_scope": "world", "text": "先聊别的", "passed": [record]}
+    assert client.post(url, json=body).status_code == 200
+    assert client.get(url).json()["messages"][0]["passed"] == [record]
+    assert "入山：拜师" not in str([m.content for m in fake.seen[-1]])
+    too_long = {**record, "lines": ["长" * 2001]}
+    assert client.post(url, json={**body, "passed": [too_long]}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "asked, shown",
+    [
+        (ASK_QUESTION, lambda card: card["card"]["questions"][0]["options"]),
+        (
+            ("ask_user", {"type": "confirm", "text": "进整卷？", "primary_label": "进", "primary_action": "dismiss"}),
+            lambda card: [card["primary"]["label"], card["secondary"]["label"]] == ["进", "先看看"],
+        ),
+    ],
+)
+def test_a_card_passed_by_talking_keeps_its_choices_in_history(tmp_path, asked, shown):
+    svc, nid, _ = make(tmp_path, [ai_message("", asked), ai_message("好")], strict=True)
+    say(svc, nid)
+    say(svc, nid, "说点别的")
+    [found] = [m for m in chat_history(svc, nid)["messages"] if m.get("event") == "asked"]
+    assert shown(found["data"]["card"])

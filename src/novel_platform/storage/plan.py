@@ -396,6 +396,7 @@ def _card_dict(c: Card) -> dict:
         "attached_lines": list(c.attached_lines),
         "questions": list(c.questions),  # touched 是后台标记，不出库
         "planned_inputs": c.planned_inputs,
+        "planned_at": c.planned_at,
     }
 
 

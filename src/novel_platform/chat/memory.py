@@ -84,6 +84,18 @@ def retried_message_id(messages: list, text: str) -> Optional[str]:
 # ---- 页面历史 ----
 
 
+def _skipped_card(args: dict) -> dict:
+    """没回答的卡原样给页面（和 card 事件同一个形状），页面才列得出问过什么、有哪些选项。"""
+    if args.get("type") != "confirm":
+        return {"type": "question", "card": args["card"]}
+    return {
+        "type": "confirm",
+        "text": args.get("text", ""),
+        "primary": {"label": args.get("primary_label", "")},
+        "secondary": {"label": args.get("secondary_label") or "先看看"},
+    }
+
+
 def _asked(call: dict, result: str) -> Optional[dict]:
     """一张聊天问题卡的"问了什么、怎么答的"；卡没弹到作者面前返回 None。"""
     if not result.startswith(_ASKED_PREFIXES):
@@ -91,13 +103,15 @@ def _asked(call: dict, result: str) -> Optional[dict]:
     args = call["args"]
     kind = args.get("type")
     clicked = re.match(r"作者点了「(.*?)」", result)
+    skipped = result.startswith(("作者跳过", "作者没有回答"))
     return {
+        **({"card": _skipped_card(args)} if skipped else {}),
         "type": kind,
         "text": args.get("text", "") if kind == "confirm" else "",
         "questions": [q["question"] for q in (args.get("card") or {}).get("questions", [])],
         "answers": [line[2:] for line in result.split("\n") if line.startswith("- ")],
         "label": clicked[1] if clicked else "",
-        "skipped": result.startswith(("作者跳过", "作者没有回答")),
+        "skipped": skipped,
     }
 
 

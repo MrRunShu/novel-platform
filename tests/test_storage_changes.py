@@ -718,13 +718,12 @@ def test_apply_write_with_bad_who_or_ref_writes_nothing_and_records_nothing(tmp_
 # ---- 撤销新建的卡：卡与章强绑定 ----
 
 
-def test_undo_of_a_created_card_deletes_the_chapters_under_it_too(tmp_path, nid, vol):
+def test_undo_of_a_created_card_deletes_its_planned_chapters_too(tmp_path, nid, vol):
     plan.add_card(tmp_path, nid, fake_id("new"), "卷中部", "# 新卡\n\n内容", volume=vol)
     cid = changes.record_change(tmp_path, nid, f"card:{fake_id('new')}", "ai", "新建卡", None, "# 新卡\n\n内容")
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("new"), "第一章", "正文", volume=vol)["id"]
+    plan.add_planned_chapter(tmp_path, nid, fake_id("new"), task="本章任务", volume=vol)
     changes.undo_change(tmp_path, nid, cid, CATS)
     assert plan.read_cards(tmp_path, nid, volume=vol) == []
-    assert not (tmp_path / nid / "chapters" / f"{chapter_id}.md").exists()
 
 
 def test_undo_depends_one_way_changes_to_undo():

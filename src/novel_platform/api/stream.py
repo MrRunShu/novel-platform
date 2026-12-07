@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from novel_platform.errors import InvalidInput
 from novel_platform.writing.write_chapter import MODES, write_chapter
@@ -80,6 +80,14 @@ class NoteIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class PassedIn(BaseModel):
+    """作者发这句话时被越过的一张待处理卡的灰色记录：只存进聊天记录给页面画，模型看不到。"""
+
+    key: str = Field(max_length=100)
+    title: str = Field(max_length=300)
+    lines: list[Annotated[str, StringConstraints(max_length=2000)]] = Field(max_length=80)
+
+
 class _PageIn(BaseModel):
     """这一次请求时作者面前的页面。"""
 
@@ -93,6 +101,7 @@ class ChatIn(_PageIn):
     quote: QuoteIn | None = None
     modifier: ModifierIn | None = None
     notes: list[NoteIn] = Field(default_factory=list)
+    passed: list[PassedIn] = Field(default_factory=list, max_length=30)
 
     @field_validator("text")
     @classmethod
@@ -129,6 +138,7 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
         quote=quote,
         modifier=modifier,
         notes=notes,
+        passed=[p.model_dump() for p in body.passed],
         new_card_page=body.new_card_page,
         retry=body.retry,
     )

@@ -29,6 +29,7 @@ from novel_platform.llm import context
 from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left, world_done_card
 from novel_platform.planning.outline_beats import place_beats_for_new_scenes
 from novel_platform.skills import library
+from novel_platform.skills.pick import chat_skills
 from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, novels, plan, refs
 from novel_platform.storage import resources as person_store  # propose_holdings 的参数就叫 resources
 from novel_platform.storage import state as progress  # ask_user 的参数就叫 state
@@ -70,7 +71,9 @@ class ChatToolContext:
     propose_beats: Callable[[str], dict] | None = (
         None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
     )
+    outline_volume: str = ""  # 整卷页才有：这一卷的 id，set_volume_notes 写它的基调和涉及的线
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
+    skill_stage: str = ""  # 开书、整卷、故事卡：再加上这一环节按层筛出的条目（和系统提示里的目录同一份）
     opening: bool = False  # 开书中：多 finish_station，没有 start_worldbuild
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
@@ -366,6 +369,41 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     @tool(response_format=_RESPONSE)
+    def set_volume_notes(tone: str = "", line_refs: Optional[list[str]] = None, replace_tone: bool = False):
+        """写这一卷的“基调”（卷纲页最上面那句大字），把已有的线记为这一卷涉及的线。只给要改的那一项。
+        tone：一句话。这一卷已经有基调时，只有作者明确要你改它，才传 replace_tone=true。
+        line_refs：线目录里的 ref（只能是已确认的线）；只会加上，不会去掉原来的。"""
+        try:
+            console = plan.read_volume_console(root, novel_id, ctx.outline_volume)
+            confirmed = {
+                refs.make_ref(refs.LINE, x["id"]): x for x in lines.list_lines(root, novel_id) if x["state"] == ""
+            }
+            unknown = [r for r in line_refs or [] if r not in confirmed]
+            if unknown:
+                raise InvalidInput(f"线目录里没有这些已确认的线：{'、'.join(unknown)}")
+            fields, done, notes = {}, [], []
+            tone = tone.strip()
+            if tone and tone != console["tone"]:
+                if console["tone"] and not replace_tone:
+                    notes.append(f"基调没改：现在写的是「{console['tone']}」，作者要你改才能传 replace_tone=true")
+                else:
+                    fields["tone"] = tone
+                    done.append(f"本卷基调「{tone}」")
+            new = [
+                confirmed[r] for r in dict.fromkeys(line_refs or []) if confirmed[r]["id"] not in console["line_ids"]
+            ]
+            if new:
+                fields["line_ids"] = [*console["line_ids"], *(x["id"] for x in new)]
+                done.append(f"本卷涉及的线加上{'、'.join(x['name'] for x in new)}")
+            if fields:
+                plan.set_volume_console(root, novel_id, ctx.outline_volume, fields)
+        except (InvalidInput, NotFound) as exc:
+            return failed("没改成", exc)
+        what = "；".join(done)
+        text = "。".join([f"已改：{what}" if done else "什么都没改", *notes])
+        return text, [_event("book_changed", verb="已改", what=what)] if done else []
+
+    @tool(response_format=_RESPONSE)
     def propose_beats(answers: str = ""):
         """让 AI 给当前这一卷提几个节拍（关键场景），存成待确认的，作者在整卷页的节拍表里逐个采纳或拒绝。
         作者要提节拍、排关键场景时用：先用 ask_user 问一两个问题（例：你设计这一卷的核心冲突是什么），拿到回答后再调它。
@@ -471,10 +509,14 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             [_event("proposed", points=done["points"])],
         )
 
+    def readable_skills() -> list[library.Skill]:
+        full, rest = chat_skills(ctx.skill_stage, ctx.skill_cells)
+        return [*full, *rest]
+
     @tool(response_format=_RESPONSE)
     def list_skills():
-        """列出能查的写作技巧的目录（名字和一句话说明）。作者问写网文的方法、习惯、资料怎么查时，先看目录，再用 read_skill 读要用的那条。"""
-        found = library.readable(ctx.skill_cells)
+        """列出能查的写作技巧的目录（名字和一句话说明），再用 read_skill 读要用的那条。"""
+        found = readable_skills()
         if not found:
             return "技巧库里没有可查的条目", []
         return "\n".join(library.catalog_line(s) for s in found), []
@@ -482,7 +524,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     @tool(response_format=_RESPONSE)
     def read_skill(name: str):
         """读一条写作技巧的全文。name 是 list_skills 目录里的名字，原样写。读完用自己的话回答作者，不要原文照搬。"""
-        found = next((s for s in library.readable(ctx.skill_cells) if s.name == name), None)
+        found = next((s for s in readable_skills() if s.name == name), None)
         if found is None:
             return f"没有这条技巧：{name}；先用 list_skills 看目录", []
         return library.render([found]), [_event("skill_read", names=[found.name])]
@@ -575,6 +617,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         tools.append(propose_directions)
     if ctx.propose_beats is not None:
         tools.append(propose_beats)
+    if ctx.outline_volume:
+        tools.append(set_volume_notes)
     if ctx.skill_cells:
         tools += [list_skills, read_skill]
     for each in tools:

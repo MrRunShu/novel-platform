@@ -64,7 +64,26 @@ def _ask_names(
     return picked[:MAX_PICKED]
 
 
-def skill_section(*names: str) -> str:
-    """按名字直取几条技巧，写成接在输入末尾的「## 可用的写作技巧」一节；库里一条都没有就返回空字符串。"""
-    found = [skill for skill in map(library.get, names) if skill]
-    return f"\n\n## 可用的写作技巧\n{library.render(found)}" if found else ""
+def chat_skills(
+    stage: str, cells: tuple[str, ...], *, named: tuple[str, ...] = ()
+) -> tuple[list[library.Skill], list[library.Skill]]:
+    """一个聊天对话能用的技巧：(全文放进系统提示的, 其余只列目录的)，两份合起来就是能按需读的范围。
+
+    全文是 stage 这一环节的保底条目加 named 点名的几条；其余是按层筛出的这一环节的条目加 cells 这些格子里的。
+    stage 为空串（普通聊天、推演）没有保底也不按层筛。"""
+    listed, always = library.directory_for(stage, statuses=library.allowed_statuses()) if stage else ([], [])
+    full = {s.name: s for s in [*always, *filter(None, map(library.get, named))]}
+    rest = {s.name: s for s in [*listed, *library.readable(cells)] if s.name not in full}
+    return list(full.values()), list(rest.values())
+
+
+def chat_skills_text(full: list[library.Skill], rest: list[library.Skill]) -> str:
+    """chat_skills 的两份写成系统提示里的两节。"""
+    parts = []
+    if full:
+        parts += ["## 常备的写作技巧（全文）", *(always_text(s) for s in full)]
+    if rest:
+        parts.append(
+            "## 其余能查的写作技巧（目录，用 read_skill 读全文）\n" + "\n".join(map(library.catalog_line, rest))
+        )
+    return "\n\n".join(parts)

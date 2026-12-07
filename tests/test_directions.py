@@ -117,7 +117,7 @@ def test_volume_directions_are_stored_and_the_input_is_built_from_stored_data(tm
     [(system, user)] = fake.calls
     assert "三个方向" in system and "主角入山" in user and "热血" in user and "## 总纲" in user
     [item] = feed(tmp_path, nid, vol)
-    assert item == {"kind": "directions", "key": vol, "target": "volume", "options": DIRECTIONS}
+    assert item == {"kind": "directions", "key": vol, "target": "volume", "options": DIRECTIONS, "page": True}
 
 
 def test_direction_reply_that_fails_validation_is_asked_again(tmp_path):
@@ -388,7 +388,14 @@ def test_card_directions_then_pick_gives_a_replan_suggestion_and_leaves_the_idea
     plan.set_card_idea(tmp_path, nid, cid, "作者原话：想写一场雨夜", volume=vol)
     assert svc.plan_card_directions(nid, vol, cid) == {"directions": DIRECTIONS, "beats": []}
     [item] = feed(tmp_path, nid, vol)
-    assert item == {"kind": "directions", "key": cid, "target": "card", "card_id": cid, "options": DIRECTIONS}
+    assert item == {
+        "kind": "directions",
+        "key": cid,
+        "target": "card",
+        "card_id": cid,
+        "options": DIRECTIONS,
+        "page": True,
+    }
     done = svc.plan_card_with_direction(nid, vol, cid, 2)
     assert done["chapters"] == 3
     user = fake.calls[-1][1]
@@ -584,3 +591,13 @@ def test_old_databases_get_the_new_columns_and_the_upgrade_is_idempotent(tmp_pat
 
         assert {"outline_directions", "outline_proposal"} <= names("volumes") and "directions" in names("cards")
         assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
+
+
+def test_directions_say_whether_the_page_itself_shows_them(tmp_path):
+    svc, nid, vol, cid, _ = card_book(tmp_path, [directions_reply(), directions_reply()])
+    svc.plan_volume_directions(nid, vol)
+    svc.plan_card_directions(nid, vol, cid)
+    assert [i["page"] for i in feed(tmp_path, nid, vol, "directions")] == [True, True]
+    plan.write_outline(tmp_path, nid, OUTLINE, volume=vol)  # 有了卷纲，整卷页不再画方向卡
+    plan.write_card(tmp_path, nid, cid, "开头", "# 空卡\n\n## 核心\n有内容了", volume=vol)  # 卡页同理
+    assert [i["page"] for i in feed(tmp_path, nid, vol, "directions")] == [False, False]

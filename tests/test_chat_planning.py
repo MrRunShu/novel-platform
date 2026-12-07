@@ -17,7 +17,7 @@ from novel_platform.chat.tools import build_tools
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.storage import beats, changes, docs, pending, plan, refs
+from novel_platform.storage import beats, changes, docs, lines, pending, plan, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 关键场景\n- 大厅：领手册\n- 档案室：翻记录"
@@ -251,3 +251,76 @@ def answer_confirm(svc, nid, volume):
         new_card_page=True,
         interrupt_id=waiting["interrupt_id"],
     )
+
+
+# ---- 整卷页的基调和涉及的线 ----
+
+
+def test_the_volume_page_sees_and_writes_the_tone_and_the_volume_lines(tmp_path):
+    svc, nid, volume, fake = make(tmp_path)
+    debt = lines.create_line(svc.root, nid, "欠债", role="逼着主角接活")
+    maybe = lines.create_line(svc.root, nid, "还没认的线", state="pending")
+    ref = refs.make_ref(refs.LINE, debt["id"])
+    scope = f"volume:{volume}"
+    assert "本卷基调" in system_of(svc, nid, fake, scope)
+
+    fake.script += [ai_message("", ("set_volume_notes", {"tone": "紧、闷", "line_refs": [ref]})), ai_message("记了")]
+    events = list(chat_send(svc, nid, scope, "就这个基调"))
+    assert plan.read_volume_console(svc.root, nid, volume) == {"idea": "", "tone": "紧、闷", "line_ids": [debt["id"]]}
+    row = next(e["data"] for e in events if e["event"] == "book_changed")  # 这一行没有撤销
+    assert row == {"verb": "已改", "what": "本卷基调「紧、闷」；本卷涉及的线加上欠债"}
+    system = system_of(svc, nid, fake, scope)
+    assert "紧、闷" in system and f"- 欠债（{ref}）" in system
+
+    tool = tools_of(svc, nid, scope)["set_volume_notes"]
+    refused = tool.func(tone="热血")
+    assert "基调没改" in refused[0] and refused[1] == []
+    assert plan.read_volume_console(svc.root, nid, volume)["tone"] == "紧、闷"
+    assert "没改成" in tool.func(line_refs=[refs.make_ref(refs.LINE, maybe["id"])])[0]
+    tool.func(tone="热血", replace_tone=True)
+    assert plan.read_volume_console(svc.root, nid, volume)["tone"] == "热血"
+
+
+def test_only_the_volume_page_can_write_the_volume_notes(tmp_path):
+    svc, nid, volume, _ = make(tmp_path)
+    assert "set_volume_notes" in tools_of(svc, nid, f"volume:{volume}")
+    assert "set_volume_notes" not in tools_of(svc, nid, f"volume:{volume}", new_card=True)
+    assert "set_volume_notes" not in tools_of(svc, nid, "world")
+
+
+# ---- 开书、整卷、故事卡带着写作技巧聊 ----
+
+
+@pytest.mark.parametrize("stage, layer", [("book", "全书"), ("volume", "卷"), ("card", "卡")])
+def test_each_chat_mode_gets_its_layer_skills_and_can_read_the_listed_ones(
+    tmp_path, tmp_path_factory, monkeypatch, stage, layer
+):
+    library = tmp_path_factory.mktemp("skills")
+    for each in ("全书", "卷", "卡"):
+        write_skill(library, f"{each}保底", 层=each, 保底="是", 正文=f"{each}保底的原文")
+        write_skill(library, f"{each}目录条", 层=each, 正文=f"{each}目录条的原文")
+    write_skill(library, "卖点一句话", cell="02_总纲", 层="全书", 保底="是", 正文="卖点的原文")
+    monkeypatch.setenv("SKILLS_DIR", str(library))
+    svc, nid, volume, fake = make(tmp_path)
+    scope = {"book": "world", "volume": f"volume:{volume}", "card": f"volume:{volume}"}[stage]
+    kwargs = {"new_card": stage == "card"}
+    system = system_of(svc, nid, fake, scope, new_card_page=kwargs["new_card"])
+
+    assert f"{layer}保底的原文" in system and f"- {layer}目录条：" in system and f"{layer}目录条的原文" not in system
+    for other in {"全书", "卷", "卡"} - {layer}:
+        assert f"{other}保底" not in system and f"{other}目录条" not in system
+    assert "不要主动查" not in system and "先用 read_skill 读再回答" in system
+    assert system.count("卖点的原文") == (stage == "book")  # 开书点名的和保底的是同一条时只放一次
+    tools = tools_of(svc, nid, scope, **kwargs)
+    assert f"{layer}目录条的原文" in tools["read_skill"].func(name=f"{layer}目录条")[0]
+    assert f"- {layer}目录条：" in tools["list_skills"].func()[0]
+
+
+def test_other_chats_still_only_look_up_skills_when_asked(tmp_path, tmp_path_factory, monkeypatch):
+    library = tmp_path_factory.mktemp("skills")
+    write_skill(library, "卷保底", 层="卷", 保底="是", 正文="卷保底的原文")
+    monkeypatch.setenv("SKILLS_DIR", str(library))
+    svc, nid, volume, _ = make(tmp_path)
+    plan.write_outline(svc.root, nid, OUTLINE, volume=volume)  # 开书结束，世界观页是普通聊天
+    system = svc.chat._system_prompt(nid, svc.chat._mode(nid, Page("world"), False), "world")
+    assert "不要主动查" in system and "卷保底" not in system

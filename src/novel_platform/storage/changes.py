@@ -188,23 +188,49 @@ def _current_text(root: Path, novel_id: str, ref: str, categories: dict[str, str
     return refs.read_ref(root, novel_id, ref, categories)
 
 
+def _card_in_use(root: Path, novel_id: str, card_id: str) -> str | None:
+    """撤销"新建的卡"是把卡、章表、正文整个删掉：作者认可过或已经有正文就不能撤。返回原因。"""
+    volume = plan.card_volume(root, novel_id, card_id)
+    card = plan.read_card(root, novel_id, card_id, volume=volume)
+    # AI 的卡认可后 pending 清空（replan 也只从认可过的卡来）；作者自己建的卡一开始就是空串，不能算
+    if card["source"] == "ai" and card["pending"] in (plan.NO_PENDING, plan.PENDING_REPLAN):
+        why = "已经采纳了"
+    elif plan.read_card_chapters(root, novel_id, card_id, volume=volume):
+        why = "下面已经有写好或写到一半的章"
+    else:
+        return None
+    return f"这张故事卡{why}，撤销会把卡、章表和正文一起删掉，所以不能撤销。确实要删，请到整卷页删这张卡"
+
+
+def _refusal(root: Path, novel_id: str, entry: undo.Entry, categories: dict[str, str]) -> str | None:
+    """这次改动现在为什么不能撤；能撤返回 None。"""
+    current = _current_text(root, novel_id, entry.ref, categories)
+    r = refs.parse_ref(entry.ref)
+    if r.kind == "card" and entry.old_text is None and current is not None:
+        reason = _card_in_use(root, novel_id, r.parts[0])
+        if reason:
+            return reason
+    return None if current == entry.new_text else "这一处在改动之后又被改过，不能直接撤销"
+
+
 def can_undo(root: Path, novel_id: str, change_id: str, categories: dict[str, str]) -> bool:
-    """这次改动现在还能不能撤：撤销记录还在（没撤过、服务没重启过），并且那处内容之后没再改过。"""
+    """这次改动现在还能不能撤：撤销记录还在（没撤过、服务没重启过），并且 _refusal 没有拦。"""
     with file_lock:
         entry = undo.get(novel_id, change_id)
-        return entry is not None and _current_text(root, novel_id, entry.ref, categories) == entry.new_text
+        return entry is not None and _refusal(root, novel_id, entry, categories) is None
 
 
 def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str, str]) -> str:
     """撤销一次改动，返回它的 ref。这之后又被改过的内容不撤销：不能覆盖手改。
-    撤销"新建的卡"会连卡下的章一起删：卡与章强绑定，删卡本来就是这个规则（见 refs.delete_ref）。
+    撤销"新建的卡"会连卡下的章一起删（见 refs.delete_ref），所以卡被用起来之后不放行（见 _card_in_use）。
     撤销"新写的章"：有本章任务的章回到待写，不删行，免得带走作者的计划（同在 refs.delete_ref）。"""
     with file_lock:
         entry = undo.get(novel_id, change_id)
         if entry is None:
             raise NotFound("找不到这次改动")
-        if _current_text(root, novel_id, entry.ref, categories) != entry.new_text:
-            raise InvalidInput("这一处在改动之后又被改过，不能直接撤销")
+        reason = _refusal(root, novel_id, entry, categories)
+        if reason:
+            raise InvalidInput(reason)
         if entry.old_text is None:
             refs.delete_ref(root, novel_id, entry.ref, categories)
         else:

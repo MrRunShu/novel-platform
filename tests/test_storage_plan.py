@@ -245,6 +245,7 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, vo
         "attached_lines": [],
         "questions": [],
         "planned_inputs": "",
+        "planned_at": "",
     }
     assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol) == card
 
@@ -364,6 +365,7 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid, vol
         "attached_lines",
         "questions",
         "planned_inputs",
+        "planned_at",
     }
 
 

@@ -19,7 +19,7 @@ export default {
           <span class="trail__text"><span v-if="r.no" class="trail__no">{{ r.no }}</span><span class="trail__name">{{ r.title }}</span><span v-if="r.summary" class="trail__rest"> · {{ r.summary }}</span></span>
           <span class="trail__chev" :class="{ 'trail__chev--open': open[r.key] }" aria-hidden="true"><Icon name="down" :size="14" :stroke="2" /></span>
         </button>
-        <div v-if="open[r.key]" class="trail__body">
+        <div v-if="open[r.key]" class="trail__body" :class="'trail__body--' + r.state">
           <span v-for="(a, k) in r.qa" :key="k"><template v-if="a.q"><span class="trail__q">{{ a.q }}</span><br></template><span>{{ a.a }}</span></span>
         </div>
       </div>

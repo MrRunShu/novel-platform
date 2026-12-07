@@ -151,3 +151,29 @@ def test_the_authors_words_are_kept_on_the_new_card_and_used_when_replanning(tmp
     fake.refill(plan_reply(3))
     svc.plan_card_chapters(nid, vol, card_id)
     assert "作者的一句话想法：想要一个出人意料的开头" in fake.calls[-1][1]
+
+
+@pytest.mark.parametrize("used", ["accepted", "written", "partial"])
+def test_undo_refuses_to_delete_a_new_card_the_author_has_started_using(tmp_path, used):
+    chapter = "# 入席\n\n罗兰走进林子。"
+    svc, nid, _, _ = plan_book(tmp_path, [plan_reply(2), chapter, "概述。"])
+    vol, card_id, got, made = make_card(svc, nid)
+    first = got["chapters"][0]["id"]
+    if used == "accepted":
+        svc.mark_accepted(nid, vol, card_id)
+        reason = "已经采纳了"
+    elif used == "written":
+        list(write_chapter(svc, nid, vol, card_id, mode="new"))  # 开始写就是认可
+        reason = "已经采纳了"
+    else:  # 卡还是建议状态，只有一章写到一半
+        plan.write_chapter_partial(tmp_path, nid, card_id, "入席", "罗兰走进", chapter_id=first, volume=vol)
+        reason = "写好或写到一半的章"
+
+    assert not changes.can_undo(tmp_path, nid, made["change_id"], svc.categories)
+    with pytest.raises(InvalidInput, match=reason):
+        changes.undo_change(tmp_path, nid, made["change_id"], svc.categories)
+
+    after = cardplan.read_plan(tmp_path, nid, card_id, volume=vol)["chapters"]
+    assert [c["id"] for c in after] == [c["id"] for c in got["chapters"]]
+    if used != "accepted":
+        assert plan.read_chapter(tmp_path, nid, first)["body"].startswith("罗兰走进")

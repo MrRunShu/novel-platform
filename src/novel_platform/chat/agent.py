@@ -48,7 +48,7 @@ from novel_platform.llm.parsing import describe_errors, parse_title
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC
-from novel_platform.skills.pick import skill_section
+from novel_platform.skills.pick import chat_skills, chat_skills_text
 from novel_platform.skills.switches import read_genres_whitelist
 from novel_platform.storage import (
     beats,
@@ -83,7 +83,9 @@ CHAT_DB = "chat.db"  # 聊天的检查点库，在这本书的目录里
 SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技巧格子
 DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
 OPENING_SKILL_CELLS = ("01_故事引擎", "02_总纲", *SKILL_CELLS)  # 开书时多两格
-_OPENING_SKILLS = ("卖点一句话", "想卖点候选")  # 开书时全文放在系统提示词末尾（prompts/chat_opening.md 里指着它们）
+_OPENING_SKILLS = ("卖点一句话", "想卖点候选")  # 开书时不是保底也给全文（prompts/chat_opening.md 里指着它们）
+# chat_system.md 里"查技巧"那条的限制：只管普通聊天和推演；给了常备技巧的几种聊法换成 chat_skills.md
+_ONLY_WHEN_ASKED = "；作者没问方法时不要主动查"
 VOLUME_SKILL_CELLS = ("03_卷纲", *DEDUCE_SKILL_CELLS)  # 整卷页
 CARD_SKILL_CELLS = ("04_卡规划", *DEDUCE_SKILL_CELLS)  # 故事卡页（含新故事卡页）
 _FULL_DOCS = ("大纲", ENGINE_DOC)  # 聊整卷、聊卡时给全文的设定，其余只给目录
@@ -121,20 +123,30 @@ class Page:
 
 @dataclass(frozen=True)
 class _Mode:
-    """这一轮聊的是哪一种：差别（多一节哪份提示词、附什么材料、能查哪些技巧、有没有开书工具）只在这里定。"""
+    """这一轮聊的是哪一种：差别（多一节哪份提示词、附什么材料、给哪些技巧、有没有开书工具）只在这里定。"""
 
     prompt: str = ""  # 接在 chat_system 后面的提示词名
     skill_cells: tuple[str, ...] = SKILL_CELLS
     opening: bool = False
     volume_material: bool = False  # 附这一卷的材料（大纲、故事引擎、设定目录、卷纲全文）
     outline_guide: bool = False  # 材料里再带卷纲各节写法和新故事卡页的路由
+    stage: str = ""  # 技巧库的环节（book / volume / card）：系统提示里先放这一环节的保底技巧和目录
+    named_skills: tuple[str, ...] = ()  # 另外点名给全文的技巧
 
 
 _PLAIN = _Mode()
 _DEDUCE = _Mode("chat_deduce", DEDUCE_SKILL_CELLS)
-_OPENING = _Mode("chat_opening", OPENING_SKILL_CELLS, opening=True)
-_VOLUME = _Mode("chat_volume", VOLUME_SKILL_CELLS, volume_material=True, outline_guide=True)
-_CARD = _Mode("chat_card", CARD_SKILL_CELLS, volume_material=True)
+_OPENING = _Mode("chat_opening", OPENING_SKILL_CELLS, opening=True, stage="book", named_skills=_OPENING_SKILLS)
+_VOLUME_SKILLS = ("主线串剧情逐级升",)  # 题材不是"通用"进不了保底全文，但整卷先拟主线靠它（作者点名）
+_VOLUME = _Mode(
+    "chat_volume",
+    VOLUME_SKILL_CELLS,
+    volume_material=True,
+    outline_guide=True,
+    stage="volume",
+    named_skills=_VOLUME_SKILLS,
+)
+_CARD = _Mode("chat_card", CARD_SKILL_CELLS, volume_material=True, stage="card")
 
 
 def _event(name: str, **data) -> dict:
@@ -385,15 +397,17 @@ class ChatManager:
                 if kind == "volume" and not page.new_card
                 else None
             ),
+            outline_volume=volume if kind == "volume" and not page.new_card else "",
             skill_cells=mode.skill_cells,
+            skill_stage=mode.stage,
             opening=mode.opening,
         )
 
-    def _opening_parts(self, novel_id: str) -> tuple[str, str]:
-        """开书时多给的两段：这本书现取的材料（放在提示词后面）和两条技巧全文（放在最末尾）。"""
+    def _opening_material(self, novel_id: str) -> str:
+        """开书时随这本书现取的材料。"""
         svc = self._service
         meta = novels.get_meta(svc.root, novel_id)
-        material = context.opening_material(
+        return context.opening_material(
             meta["title"],
             meta["genres"],
             read_genres_whitelist(),
@@ -402,7 +416,6 @@ class ChatManager:
             set(state.world_done(svc.root, novel_id)),
             svc.guide["docs"],
         )
-        return material, skill_section(*_OPENING_SKILLS).strip()
 
     def _volume_material(self, novel_id: str, page_scope: str, outline_guide: bool) -> str:
         svc = self._service
@@ -414,6 +427,16 @@ class ChatManager:
             for d in docs.list_docs(svc.root, novel_id, svc.categories)
         ]
         by_name = {d["name"]: d for d in entries}
+        extra = {}
+        if outline_guide:
+            console = plan.read_volume_console(svc.root, novel_id, volume)
+            names = {x["id"]: x["name"] for x in lines.list_lines(svc.root, novel_id)}
+            extra = {
+                "tone": console["tone"],
+                "volume_lines": [
+                    {"name": names[i], "ref": refs.make_ref(refs.LINE, i)} for i in console["line_ids"] if i in names
+                ],
+            }
         return context.planning_material(
             [by_name[n] for n in _FULL_DOCS if n in by_name],
             [d for d in entries if d["name"] not in _FULL_DOCS],
@@ -421,10 +444,12 @@ class ChatManager:
             plan.read_outline(svc.root, novel_id, volume=volume),
             outline_spec=svc.outline_task["spec"] if outline_guide and svc.outline_task else "",
             new_card_route=new_card_route(novel_id, volume) if outline_guide else "",
+            **extra,
         )
 
     def _system_prompt(self, novel_id: str, mode: _Mode = _PLAIN, page_scope: str = "") -> str:
-        """系统提示词（推演、开书、整卷、故事卡各再加一节和它的材料）加上这本书的线目录和人物目录：每次发送现取，作者新建了线、人物下一句话就看得到。
+        """系统提示词（推演、开书、整卷、故事卡各再加一节和它的材料）加上这本书的线目录和人物目录，开书、整卷、故事卡末尾再加写作技巧：
+        每次发送现取，作者新建了线、人物下一句话就看得到。
         线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
         svc = self._service
         confirmed = [
@@ -437,11 +462,17 @@ class ChatManager:
             for d in docs.list_docs(svc.root, novel_id, svc.categories)
             for p in d.get("people", [])
         ]
-        material, skills = self._opening_parts(novel_id) if mode.opening else ("", "")
+        base, skills = load_prompt("chat_system"), ""
+        if mode.stage:
+            skills = chat_skills_text(*chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills))
+        if skills:  # 技巧库不在（别人克隆的仓库）就什么都不改
+            base = base.replace(_ONLY_WHEN_ASKED, "")
+            skills = f"{load_prompt('chat_skills')}\n\n{skills}"
+        material = self._opening_material(novel_id) if mode.opening else ""
         if mode.volume_material:
             material = self._volume_material(novel_id, page_scope, mode.outline_guide)
         parts = (
-            load_prompt("chat_system"),
+            base,
             load_prompt(mode.prompt) if mode.prompt else "",
             material,
             context.chat_directory(confirmed, people),
@@ -650,15 +681,19 @@ class ChatManager:
         *,
         new_card_page: bool = False,
         retry: bool = False,
+        passed: Optional[list[dict]] = None,
     ) -> Iterator[dict]:
         """作者在 page_scope 这个页面上、对 session_id 这个对话说一句话。入口校验和占位在调用时就做完
         （路由因此能在开流前返回 400/404），之后才开始迭代。
         quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。
+        passed 是这句话越过的待处理卡的记录 [{key, title, lines}]，原样记下给 history。
         对话里还停着一张聊天问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
         retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。"""
         session = self._check_session(novel_id, session_id)
         page = Page(page_scope, new_card_page)
         message = self._human_message(novel_id, page, text, quote, modifier, notes or [])
+        if passed:
+            message.additional_kwargs["chat"]["passed"] = passed
         if retry:
             found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
             recorded = memory.retried_message_id(memory.messages_of(found), text.strip())

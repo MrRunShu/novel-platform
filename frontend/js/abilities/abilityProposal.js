@@ -40,7 +40,7 @@ export function useAbilityProposal(novelId, enabled, handlers) {
   }
 
   // 聊天里的建议卡用 SuggestionCard 的壳：item 是它认的形状，采纳、拒绝由这里接上
-  const item = computed(() => proposal.value && { card_id: "abilities", name: L.name, one_line: proposal.value.summary, points: proposal.value.points, state: "new", phase: "pending" });
+  const item = computed(() => proposal.value && { kind: "abilities", created: proposal.value.created, card_id: "abilities", name: L.name, one_line: proposal.value.summary, points: proposal.value.points, state: "new", phase: "pending" });
   async function accept() {
     settle({ verb: "accept", result: await api("POST", `${base()}/proposal/accept`) });
   }

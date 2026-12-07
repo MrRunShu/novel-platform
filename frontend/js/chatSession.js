@@ -4,7 +4,7 @@ import { draftKey, dropDraft } from "./cardDrafts.js";
 import { liveCards } from "./flowRows.js";
 import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
-import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
+import { cardRoute, hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
 import { refreshSuggestions } from "./stores/chat.js";
 import { loadNovels } from "./stores/novel.js";
 import { streamPost } from "./stream.js";
@@ -76,6 +76,7 @@ const WORKING = {
   start_write_chapter: "正在准备写章…",
   start_worldbuild: "正在打开世界观…",
   create_card: "正在建卡、拆章…",
+  set_volume_notes: "正在修改…",
 };
 const workingText = (tool) => WORKING[tool] ?? "正在处理…";
 
@@ -110,7 +111,8 @@ export function useChatSession(where, handlers) {
     node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
     book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名题材、聊完的站：没有撤销
     beats_placed: (d) => fixedUnless(d, placedBeatsRow(where().novelId, d.beat_ids)),
-    card_created: (d) => fixedUnless(d, changeRow("已新建", `故事卡「${d.title}」${d.note ? `。${d.note}` : ""}`, d.change_id)),
+    // to：点这一行进那张卡。建卡途中刷新、离开过的作者只剩这一行能找到它
+    card_created: (d) => fixedUnless(d, { ...changeRow("已新建", `故事卡「${d.title}」${d.note ? `。${d.note}` : ""}`, d.change_id), to: cardRoute(where().novelId, d.volume, d.card_id) }),
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
@@ -121,14 +123,15 @@ export function useChatSession(where, handlers) {
   };
   const stoppedNote = () => ({ kind: "note", quiet: true, text: "已停止" });
   // 问题卡的每条回答自带问题原文（"问题：答案"），有回答时不再另写一遍问题
-  const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.skipped ? "没有回答" : d.label].join(" → ") });
+  const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.label].join(" → ") });
 
   function fromHistory(m) {
-    if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier };
+    if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
     if (m.role === "assistant") return { kind: "ai", text: m.text };
     if (m.event === "skill_read") return skillNote(m.data);
     if (m.event === "stopped") return stoppedNote();
-    if (m.event === "asked") return askedNote(m.data);
+    // 没回答的卡和当场看到的一样折成可展开的灰行
+    if (m.event === "asked") return m.data.card ? { kind: "card", payload: m.data.card, reply: { skip: true } } : askedNote(m.data);
     return rowOf[m.event](m.data);
   }
 
@@ -200,8 +203,17 @@ export function useChatSession(where, handlers) {
       if (history.pending) add(cardOf(history.pending));
       handlers.changed(); // 这轮回复可能改过内容
       loadNovels(); // 也可能改过书名（书架、侧栏、顶栏读这份列表）
+      arrive(history.messages);
       return;
     }
+  }
+
+  // 离开过又回来、等到回复完成：这一轮（最后一句话之后）在作者眼前这个新故事卡页的卷里建出了卡，就带他过去
+  function arrive(history) {
+    const turn = history.slice(history.findLastIndex((m) => m.role === "user") + 1);
+    const made = turn.find((m) => m.event === "card_created")?.data;
+    const { scope, newCard } = where();
+    if (made && made.undoable !== false && newCard && scope === `volume:${made.volume}`) handlers.cardCreated?.(made);
   }
 
   // 卡在哪一卷要查（writeRoute），所以跳转是异步的；note 等查到了再放
@@ -307,12 +319,13 @@ export function useChatSession(where, handlers) {
   };
 
   // restore(原因)：被开流前拒绝时调用，把输入框里的字放回去
-  function send({ text, quote, modifier, notes }, restore) {
+  // passed：这句话越过的待处理卡记录（见 flowRows.js）。记在这一行上，被拒绝撤掉这一行时卡也就回来了
+  function send({ text, quote, modifier, notes, passed }, restore) {
     // notes 只在这一页的会话里显示（后端不存说明条，刷新后历史里没有）
     // AI 的卡没回答就直接说话：后端按没回答处理，这里把卡折起来
     const skipped = liveCards(messages.value);
     skipped.forEach((m) => (m.reply = m.payload.type === "question" ? { skip: true } : "ignored"));
-    const row = add({ kind: "user", text, quote, modifier, notes: notes?.map(({ label, text: note }) => ({ label, text: note })) });
+    const row = add({ kind: "user", text, quote, modifier, passed, notes: notes?.map(({ label, text: note }) => ({ label, text: note })) });
     return run({
       retryable: true, // 重发答案可能让同一张卡答两次，所以只有"说话"能重试
       path: base(),
@@ -322,6 +335,7 @@ export function useChatSession(where, handlers) {
         quote: quote ? { ref: quote.ref, text: quote.text } : undefined,
         modifier: modifier ? { ref: modifier.ref } : undefined,
         notes: notes?.length ? notes.map(({ label, text: note }) => ({ label, text: note })) : undefined,
+        passed: passed?.length ? passed : undefined,
       },
       onRejected: (reason) => {
         remove(row);

@@ -109,13 +109,6 @@ def test_always_text_is_the_one_place_that_decides_what_an_always_skill_sends(li
     assert always_text(library.get("常驻丙")) in pick_skills(None, "chapter", "任务", block="写章", genres=[])
 
 
-def test_skill_section_returns_the_named_skill_or_nothing(lib):
-    from novel_platform.skills.pick import skill_section
-
-    assert "### 技巧甲" in skill_section("技巧甲") and "甲的标志文字" in skill_section("技巧甲")
-    assert skill_section("不存在") == ""
-
-
 def test_pick_tells_the_model_the_book_genres_first(lib):
     fake = FakeChat(responses=[names_reply()])
     pick_skills(fake, "chapter", "写一场打戏", block="写章", genres=["悬疑", "升级流"])
