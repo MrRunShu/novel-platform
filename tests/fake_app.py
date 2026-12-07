@@ -12,7 +12,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from conftest import FakeChat, FakeToolChat, ai_message, write_skill
+from conftest import FakeChat, FakeToolChat, ai_message, plan_reply, write_skill
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from novel_platform.app import create_app
@@ -101,6 +101,8 @@ def reply_for(role: str, user: str) -> str:
     if role == "book_name":  # 书名里不能有标点和数字，所以用天干区分批次
         g = "甲乙丙丁戊己庚辛壬癸"[(n - 1) % 10]
         return _json({"names": [f"{g}组员工手册第十三条", f"{g}组下班以后别回头", f"{g}组我拿的是员工手册"]})
+    if role == "plan_chapters":
+        return plan_reply(2)
     if role == "plan_chapter_draft":
         return (
             _chapter("入席", 3300)
@@ -275,25 +277,77 @@ def opening_reply(messages: list) -> AIMessage:
     return call("好。")
 
 
+VOLUME_MARK, CARD_MARK = "## 现在在聊这一卷", "## 现在在聊故事卡"
+VOLUME_OUTLINE = (
+    "## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期\n\n"
+    "## 卷末钩子（✦ AI 建议）\n第三页上出现了他自己的名字\n\n"
+    "## 关键场景\n- 公司大厅：领到比别人厚的手册\n- 档案室：翻出二十年前的入职记录；管理层突然进门\n- 天台：手册自己翻到第三页"
+)
+NEW_CARD = (
+    f"# {LONG_TITLE}\n\n## 核心\n新员工发现下班铃响后走廊里多了一个人\n\n"
+    "## 故事介绍\n他照着多出来的那一页走，别人都照着旧手册走。\n\n## 这张卡的作用\n推动主线。"
+)
+
+
+def planning_reply(messages: list) -> AIMessage | None:
+    """聊整卷、聊故事卡的脚本，同样按"最后收到的是什么"现算；已有卡的页面返回 None，走固定回复。
+    整卷页说一句：写卷纲（节拍表里出现待确认节拍）→ 弹确认卡去新故事卡页。
+    新故事卡页说一句：建卡并拆章（页面换到新卡页）。"""
+    system, last = messages[0].content, messages[-1]
+    said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
+    done = last.name if isinstance(last, ToolMessage) else ""
+
+    def call(text: str, *calls: tuple) -> AIMessage:
+        made = ai_message(text, *calls)
+        for n, c in enumerate(made.tool_calls):
+            c["id"] = f"planning_{len(messages)}_{n}"
+        return made
+
+    if VOLUME_MARK in system:
+        if not done:
+            ref = re.search(r"本卷卷纲全文（(outline:[0-9a-z]+)）", system)[1]
+            args = {"ref": ref, "new_text": VOLUME_OUTLINE, "summary": "写了这一卷的卷纲"}
+            return call("好，按我们聊的写进卷纲。", ("edit_content", args))
+        if done == "edit_content":
+            card = {
+                "type": "confirm",
+                "text": "卷纲写好了，去开一张故事卡吗？",
+                "primary_label": "开一张故事卡",
+                "primary_action": "goto",
+                "target": re.search(r"target 原样填它）：(#\S+)", system)[1],
+            }
+            return call("", ("ask_user", card))
+        return call("好。")
+    if CARD_MARK in system and "“新故事卡”页" in said.content:
+        if not done:
+            author = said.additional_kwargs["chat"]["text"]
+            return call("就按这个建。", ("create_card", {"outline": NEW_CARD, "position": "开头", "idea": author}))
+        return call("卡建好了，还是建议状态：看一眼，没问题点“采纳这张卡”。")
+    return None
+
+
 class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
 
     def bind_tools(self, tools, **kwargs):
-        return self  # 聊天 agent 要给模型绑工具；假模型只在开书时调用工具
+        return self  # 聊天 agent 要给模型绑工具；假模型只在开书、聊整卷、聊新卡时调用工具
 
-    def _opening(self, messages) -> FakeToolChat | None:
-        if OPENING_MARK not in messages[0].content:
-            return None
-        return FakeToolChat(script=[opening_reply(messages)])
+    def _scripted(self, messages) -> FakeToolChat | None:
+        system = messages[0].content
+        if OPENING_MARK in system:
+            return FakeToolChat(script=[opening_reply(messages)])
+        if (VOLUME_MARK in system or CARD_MARK in system) and (reply := planning_reply(messages)):
+            return FakeToolChat(script=[reply])
+        return None
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        if opening := self._opening(messages):
-            return opening._generate(messages)
+        if scripted := self._scripted(messages):
+            return scripted._generate(messages)
         return super()._generate(messages, stop, run_manager, **kwargs)
 
     def _stream(self, messages, stop=None, run_manager=None, **kwargs):
-        if opening := self._opening(messages):
-            yield from opening._stream(messages)
+        if scripted := self._scripted(messages):
+            yield from scripted._stream(messages)
         else:
             yield from super()._stream(messages, stop, run_manager, **kwargs)
 

@@ -1,4 +1,4 @@
-"""卷纲落笔后把"关键场景"一节的场景放成待确认的节拍：问答流程写卷纲和"采纳 AI 的卷纲建议"共用这一处。"""
+"""卷纲落笔后把"关键场景"一节的场景放成待确认的节拍：聊天改卷纲、"采纳 AI 的卷纲建议"、问答流程写卷纲共用这一处。"""
 
 import re
 from pathlib import Path
@@ -28,3 +28,9 @@ def place_idea_beats(root: Path, novel_id: str, volume: str, outline_body: str) 
     made = [beats.add_beat(root, novel_id, volume, {"goal": text}, state=proposals.PENDING)["id"] for text in scenes]
     changes.append_log(root, novel_id, refs.outline_ref(volume), "ai", f"AI 放了 {len(made)} 个建议节拍")
     return made
+
+
+def place_beats_for_new_scenes(root: Path, novel_id: str, volume: str, before: str, after: str) -> list[str]:
+    """改卷纲（原来可能已经有内容）时放节拍：只有这次改动第一次写出关键场景才放，
+    否则作者拒掉那批节拍之后，随便改一处卷纲又会放出来。"""
+    return [] if _scenes(before) else place_idea_beats(root, novel_id, volume, after)

@@ -13,13 +13,13 @@ import PageFrame from "../components/PageFrame.js";
 import VolumeToc from "../components/VolumeToc.js";
 import { api, errorText } from "../api.js";
 import { volumeLabel, volumeTitle } from "../format.js";
-import { BEATS } from "../labels.js";
+import { BEATS, CHAT_SESSIONS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { refreshSuggestions } from "../stores/chat.js";
 import { novels, UNTITLED } from "../stores/novel.js";
 
-// 整卷页：一个卷纲块加一大框故事卡。这一卷还没有卷纲时只有聊天，并自动开始"写卷纲"的流程。
+// 整卷页：一个卷纲块加一大框故事卡，旁边和 AI 聊这一卷。
 export default {
   components: { BeatBoard, CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, OutlineBlock, PageFrame, VolumeToc },
   setup() {
@@ -71,14 +71,9 @@ export default {
     const label = computed(() => (volume.value ? volumeLabel(volume.value.position) : ""));
     const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
-    // 没有卷纲时内容区放"让 AI 提几个方向"的空状态块，聊天里仍问一句"现在聊聊吗"（问答是另一条路）；加载完才判断，免得先闪一下
+    // 没有卷纲时内容区放"让 AI 提几个方向"的空状态块，聊天里放一句开场白；加载完才判断，免得先闪一下
     const loading = computed(() => !loaded.value && !error.value);
-    const steps = computed(() => [{ id: "outline", title: "卷纲", done: hasOutline.value }]);
-    const offer = computed(() =>
-      loaded.value && volume.value && !hasOutline.value
-        ? { ask: { text: "这一卷还没有卷纲，现在聊聊吗？", label: "聊聊" }, resume: null }
-        : null,
-    );
+    const opener = computed(() => (loaded.value && volume.value && !hasOutline.value ? CHAT_SESSIONS.openingVolume : ""));
     const chatModifier = computed(() =>
       hasOutline.value ? { ref: `outline:${vol.value}`, label: `${shownName.value} · 卷纲` } : null,
     );
@@ -133,7 +128,7 @@ export default {
     }
 
     return {
-      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, steps, offer, chatModifier, crumbs, label, shownName,
+      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, label, shownName,
       volume, outlineOpen, libOpen, beatsOpen, beatsTick, adding, openBeats, chatChanged, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
     };
@@ -148,7 +143,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :offer="offer" :suggest-volume="vol" :volume-name="shownName" @changed="chatChanged" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :suggest-volume="vol" @changed="chatChanged" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

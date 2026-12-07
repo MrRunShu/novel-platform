@@ -23,7 +23,7 @@ import { FILTERS } from "../cardFilter.js";
 import { changeRow } from "../chatSession.js";
 import { useContinuousWrite } from "../continuousWrite.js";
 import { formatNumber, snippet, volumeTitle, wordCount } from "../format.js";
-import { LABELS } from "../labels.js";
+import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { useLeaveGuard, withoutGuard } from "../leaveGuard.js";
 import { IDEA_MAX, NO_PLANNED_TEXT, cardRoute, linesPath, nodePath, overviewRoute, volumePath } from "../nodes.js";
@@ -34,13 +34,10 @@ import { markSending, postToChat, refreshSuggestions, removeNote } from "../stor
 import { suggestionActions } from "../suggestionSession.js";
 import { useWriteSession } from "../writeSession.js";
 
-const NEW_CARD_STEPS = [{ id: "card", title: "故事卡", done: false }];
-const PLAN_STEPS = [{ id: "plan", title: "规划章节", done: false }]; // 已有的卡上，"交给 AI"做的就是规划章节（见 flowSession.walk）
-let visitSeq = 0;
 let greetedCard = ""; // 开场白说过的卡：进卡页的 seen 请求还没回来时再次加载，不能再说一遍
 
 // 故事卡页：就是写章页。卡的纲、这张卡的各章、一章的正文和流式写章都在这一页；
-// 路由是 card/<卷 id>/new（没有 :card 参数）时是新故事卡（只有聊天，先走卡的补完流程）。
+// 路由是 card/<卷 id>/new（没有 :card 参数）时是新故事卡（只有聊天：聊出一张卡后换到那张卡的页面）。
 // 地址里的 ?chapter= 决定中间显示什么：没有 = 卡的纲，<章 id> = 那一章，new = 正在写的新章（也是"开始写下一章"的指令）。
 // 地址里的 ?focus=1 是聚焦模式（卡的章表摊开直接改），只在卡的纲视图里有效，离开这张卡自然就退出了。
 // 章列表里有"待写章"（只有计划、没有正文）：它们没有章页，不能重写、续写、手改，也不是聊天选中的对象。
@@ -73,7 +70,6 @@ export default {
     const noPlanned = ref(false); // 要写下一章，但这张卡没有待写的章
     const bundle = ref(null); // 正在看的这一章的写章组件（只用来知道它由哪几段组成）
     const bottom = ref(null);
-    const visit = ref("");
     const announce = ref(""); // 读屏软件用的状态提示（写作中正文区不逐段念）
 
     const volApi = () => `/novels/${encodeURIComponent(id.value)}/volumes/${encodeURIComponent(vol.value)}`;
@@ -165,7 +161,7 @@ export default {
       }
     }
 
-    // 换书、换卷、换卡：停掉正在写的，重新取数据；进入新故事卡页算新的一次拜访
+    // 换书、换卷、换卡：停掉正在写的，重新取数据
     watch(
       [id, vol, cardId],
       () => {
@@ -177,7 +173,6 @@ export default {
         outlineOpen.value = libOpen.value = asking.value = editing.value = noPlanned.value = false;
         actionError.value = "";
         deleting.value = writeAsk.value = rewriteAsk.value = null;
-        if (isNew.value) visit.value = String(++visitSeq);
         load();
       },
       { immediate: true },
@@ -542,12 +537,8 @@ export default {
       return { ref: cardTarget.value, label: cardName.value };
     });
 
-    function onFlowDone(res) {
-      const made = res.results.find((r) => r.card_id);
-      if (!made) return;
-      if (res.next) postToChat(id.value, `card:${made.card_id}`, { kind: "card", reply: null, payload: { type: "confirm", source: "flow", ...res.next } });
-      router.replace(cardRoute(id.value, vol.value, made.card_id));
-    }
+    // 聊天在新故事卡页建出了卡：换到它的页面（replace：后退不该回到空的新卡页）
+    const onCardCreated = (newId) => isNew.value && router.replace(cardRoute(id.value, vol.value, newId));
 
     const toVolume = () => router.push(volumePath(id.value, vol.value)); // 建议卡被拒绝、卡藏起来了
     // 聚焦页脚的采纳、拒绝和聊天里的建议卡是同一套
@@ -626,10 +617,10 @@ export default {
     );
 
     return {
-      id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, visit, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
-      hasContent: computed(() => !isNew.value), steps: computed(() => (isNew.value ? NEW_CARD_STEPS : PLAN_STEPS)), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
+      id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
+      hasContent: computed(() => !isNew.value), opener: computed(() => (isNew.value ? CHAT_SESSIONS.openingCard : "")), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
       canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
-      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, onFlowDone, toVolume, cardTarget,
+      LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, onCardCreated, toVolume, cardTarget,
     };
   },
   template: `
@@ -642,8 +633,8 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="chatScope" :new-card="isNew" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
-                     @changed="load" @replan="goReplan" @flow-done="onFlowDone" @leave="toVolume" @write-all="askWriteAll" @rewrite-chapters="askRewrite" @write-after-accept="startAfterAccept" @stop-write="stopWrite" @see-result="enterFocus" />
+          <ChatPanel :novel-id="id" :scope="chatScope" :new-card="isNew" :modifier="modifier" :opener="opener" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
+                     @changed="load" @replan="goReplan" @card-created="onCardCreated" @leave="toVolume" @write-all="askWriteAll" @rewrite-chapters="askRewrite" @write-after-accept="startAfterAccept" @stop-write="stopWrite" @see-result="enterFocus" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

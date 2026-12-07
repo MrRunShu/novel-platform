@@ -17,9 +17,9 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.world_extras import EXTRAS, apply_extras
 from novel_platform.llm import context
 from novel_platform.llm.parsing import parse_draft, parse_outline, parse_taskcard
+from novel_platform.planning.new_card import plan_new_card, save_new_card
 from novel_platform.planning.outline_beats import place_idea_beats
-from novel_platform.planning.plan_card import earlier_context, questions_note, request_plan
-from novel_platform.storage import cardplan, changes, docs, plan, refs, state
+from novel_platform.storage import changes, docs, plan, refs, state
 
 _WORLD_BLOCK = "世界观补完"
 
@@ -159,45 +159,32 @@ def _write_outline(ctx: dict, draft: dict) -> dict:
 
 
 def _write_card(ctx: dict, draft: dict) -> dict:
-    root, novel_id, volume = ctx["root"], ctx["novel_id"], ctx["volume"]
-    card = plan.add_card(
-        root,
-        novel_id,
-        draft["id"],
-        draft["position"],
-        draft["body"],
+    made = save_new_card(
+        ctx["root"],
+        ctx["novel_id"],
+        ctx["volume"],
+        card_id=draft["id"],
+        position=draft["position"],
+        body=draft["body"],
+        idea=draft["idea"],
+        card_plan=draft["plan"],
         source=ctx["source"],
-        pending=plan.PENDING_NEW,  # AI 新建的卡先摆成建议卡，作者采纳才算数
-        volume=volume,
     )
-    try:
-        if draft.get("idea"):  # 作者那句原话留在卡上，重新规划时才带得上
-            plan.set_card_idea(root, novel_id, card["id"], draft["idea"], volume=volume, by_author=True)
-        cardplan.replace_plan(root, novel_id, card["id"], draft["plan"], volume=volume)
-    except BaseException:  # 章计划落不了就不留一张没有章的卡：新卡没有章也就写不了
-        plan.delete_card(root, novel_id, card["id"], volume=volume)
-        raise
-    ref = refs.card_ref(card["id"])
-    summary = f"新建故事卡：{card['title']}"
-    if note := questions_note(draft["plan"]["questions"]):
-        summary += "。" + note
-    change_id = changes.record_change(root, novel_id, ref, "ai", summary, None, card["body"])
-    return {"written": [{"ref": ref, "change_id": change_id, "card_id": card["id"]}]}
+    return {"written": [{k: made[k] for k in ("ref", "change_id", "card_id")}]}
 
 
 def _plan_chapters(ctx: dict, state: dict, draft: dict, model: BaseChatModel) -> dict:
-    """故事卡起草之后再调一次模型，把卡拆成单元、章表、人物状态变化、资源变化、新线候选；结果放进草稿的 plan，写盘时一起落笔。
-    调用本身和已有卡的重新规划共用 plan_card.request_plan。"""
-    result = request_plan(
+    """故事卡起草之后再调一次模型，把卡拆成单元、章表、人物状态变化、资源变化、新线候选；结果放进草稿的 plan，写盘时一起落笔。"""
+    result = plan_new_card(
         ctx["root"],
         ctx["novel_id"],
         ctx["volume"],
         ctx["categories"],
         model,
-        card_body=draft["body"],
+        body=draft["body"],
+        position=draft["position"],
         idea=state["idea"],
         answers=_answers(state, "card"),
-        **earlier_context(ctx["root"], ctx["novel_id"], ctx["volume"], slot=draft["position"]),
     )
     return {**draft, "plan": result, "idea": state["idea"]}
 

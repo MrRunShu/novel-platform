@@ -24,6 +24,10 @@ def _route(novel_id: str, *parts: str) -> str:
     return "#/" + "/".join(("n", novel_id, *parts))
 
 
+def new_card_route(novel_id: str, volume: str) -> str:
+    return _route(novel_id, "card", volume, "new")
+
+
 def _confirm(text: str, primary: dict, secondary: dict | None = None) -> dict:
     return {"text": text, "primary": primary, "secondary": secondary or {"label": "先看看", "action": "dismiss"}}
 
@@ -120,9 +124,7 @@ def _overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str
         return {**_adopt_idea(novel_id, volume, ideas[0]), "note": "", "stage": "handoff"}
     card = plan.latest_card(root, novel_id, volume=volume)
     if card is None:
-        return _overview_step(
-            "card", "新增一张故事卡", {"action": "goto", "target": _route(novel_id, "card", volume, "new")}
-        )
+        return _overview_step("card", "新增一张故事卡", {"action": "goto", "target": new_card_route(novel_id, volume)})
     statuses = {c["status"] for c in plan.chapter_index(root, novel_id, card["id"], volume=volume)}
     if not statuses & set(plan.WRITTEN):
         if plan.PLANNED in statuses:
@@ -174,7 +176,7 @@ def next_step(
         if idea is None:
             return _confirm(
                 "卷纲有了，新增一张故事卡？也可以去节拍表挑几个建议节拍合成故事卡",
-                _goto("新增故事卡", _route(novel_id, "card", volume, "new")),
+                _goto("新增故事卡", new_card_route(novel_id, volume)),
             )
         return _adopt_idea(novel_id, volume, idea)
     raise InvalidInput(f"不认识的 event：{event!r}")

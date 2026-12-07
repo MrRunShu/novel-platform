@@ -226,3 +226,32 @@ def test_a_new_book_walks_through_the_opening_conversation(tmp_path):
     assert [e for e in events if e["event"] == "proposed"]
     confirm = say("剩下的以后再说")[-2]["data"]
     assert confirm["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
+
+
+# ---- 聊整卷、聊新故事卡的脚本（第 7 轮 ㉓）----
+
+
+def test_the_volume_and_new_card_scripts_write_an_outline_with_beats_and_build_a_card(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    svc = app.state.service
+    client = TestClient(app)
+    nid, volume = made["novel_id"], made["volume2"]
+    scope = f"volume:{volume}"
+    new = client.post(f"/api/novels/{nid}/chat-sessions", json={"deduce": False, "started_on": scope}).json()
+    chat_sessions.set_title(tmp_path, nid, new["id"], "测试")
+
+    def say(text, **page):
+        body = {"page_scope": scope, "text": text, **page}
+        sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json=body)
+        return [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
+
+    names = say("就这么写")
+    assert {"changed", "beats_placed", "card"} <= set(names) and "error" not in names
+    assert len(beats.list_beats(tmp_path, nid, volume)) == 3
+    before = {c["id"] for c in plan.read_cards(tmp_path, nid, volume=volume)}
+    names = say("写下班铃响之后", new_card_page=True)
+    assert "card_created" in names and "error" not in names
+    (card,) = [c for c in plan.read_cards(tmp_path, nid, volume=volume) if c["id"] not in before]
+    assert card["pending"] == plan.PENDING_NEW
+    assert len(plan.chapter_index(tmp_path, nid, card["id"], volume=volume)) == 2
+    assert svc.chat.history(nid, new["id"])["pending"] is None  # 上一张确认卡因为直接说话而作废

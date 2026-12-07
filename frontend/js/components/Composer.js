@@ -12,7 +12,7 @@ const NOTES_MAX = 10; // 一条消息最多带几条说明（后端同一个上�
 const STOP_AFTER_MS = 600; // 停止钮刚在发送钮的位置上出现时不认点击：双击发送的第二下会落在它上面
 
 // 输入区：修饰器标签、引用条、补充说明条（scope 这个对话里待发的）、输入框、"交给 AI"、模型选择、发送/停止。
-// 发送时把 {text, quote, modifier, notes} 和一个 restore 交给上层；busy 时发送钮变停止钮；locked（补完流程在写）时输入框禁用。
+// 发送时把 {text, quote, modifier, notes} 和一个 restore 交给上层；busy 时发送钮变停止钮；locked（"交给 AI"在做事）时输入框禁用。
 // 输入框发送后立刻清空（等结果再清会让人以为没发出去）；请求被开流前拒绝时，上层调 restore 把字和引用放回来，不能让人白写。
 export default {
   components: { Icon, PopMenu },
@@ -20,15 +20,10 @@ export default {
   props: {
     modifier: { type: Object, default: null }, // {ref, label}：这次说的话针对哪个对象
     scope: { type: String, default: "" }, // 这个对话；补充说明条按它取
-    handoverLabel: { type: String, default: "" }, // "AI 带我走：从xxx开始"里的 xxx；没有就不显示这一项
     busy: Boolean,
     locked: Boolean,
-    waiting: Boolean, // 等流程的回复：locked 的另一种原因，输入框提示不一样
-    allowEmpty: Boolean, // "AI 带我走"在问"有什么想跟我说的吗"：空着发送也行
-    flowing: Boolean, // 补完流程待答或进行中：平时的提示词改成"想到什么，直接说"
-    restDisabled: Boolean, // 没有进行中的流程可以交给 AI 定时，"剩下的你来定"不可点
-    handoverMode: { type: String, default: "menu" }, // menu：三项菜单（整卷页、世界观页、新建卡页）；single：已有的故事卡页上的单一动作，没有菜单、不变名不变色；none：这页没有可交给 AI 的事（线库页），不放按钮
-    handoverDisabled: Boolean, // single 时：正在写章或规划，不能再点
+    handover: Boolean, // 放不放"交给 AI"按钮：只有已有的故事卡页放
+    handoverDisabled: Boolean, // 正在写章或规划，不能再点
   },
   emits: ["send", "stop", "handover"],
   setup(props, { emit }) {
@@ -52,12 +47,10 @@ export default {
       { immediate: true },
     );
 
-    const canSend = computed(() => (props.allowEmpty || !!text.value.trim()) && !props.busy && !props.locked && !tooMany.value);
+    const canSend = computed(() => !!text.value.trim() && !props.busy && !props.locked && !tooMany.value);
     const placeholder = computed(() => {
-      if (props.waiting) return LABELS.composerBusy;
-      if (props.allowEmpty) return "说一句想法；没有就直接发送";
-      if (quote.value) return "想怎么改这一段？直接说";
-      return props.flowing ? "想到什么，直接说" : "想改什么、想聊什么，直接说";
+      if (props.locked) return LABELS.composerBusy;
+      return quote.value ? "想怎么改这一段？直接说" : "想改什么、想聊什么，直接说";
     });
     const modelLabel = computed(
       () => chat.model.options.find((o) => o.id === chat.model.current?.provider)?.label ?? chat.model.current?.provider ?? "选择模型",
@@ -148,17 +141,7 @@ export default {
                   @compositionstart="composing = true" @compositionend="composing = false"></textarea>
         <p v-if="nearLimit" class="composer__count">{{ text.length }} / {{ INPUT_MAX }}<template v-if="text.length >= INPUT_MAX">，已到上限</template></p>
         <div class="composer__foot">
-          <button v-if="handoverMode === 'single'" type="button" class="honey" :class="{ 'honey--flash': flash }" :disabled="handoverDisabled" @click="$emit('handover', 'assign')"><Icon name="sparkle" :size="18" />交给 AI</button>
-          <PopMenu v-else-if="handoverMode === 'menu'" :width="310">
-            <template #trigger="{ open, toggle }">
-              <button type="button" class="honey" :aria-expanded="open" @click="toggle"><Icon name="sparkle" :size="18" />交给 AI</button>
-            </template>
-            <template #default="{ close }">
-              <button v-if="handoverLabel" type="button" class="pop__item pop__item--tall pop__item--honey" @click="close(); $emit('handover', 'walk')">AI 带我走：从「{{ handoverLabel }}」开始</button>
-              <button type="button" class="pop__item pop__item--tall lit" :disabled="restDisabled" :title="restDisabled ? '要有一张等你回答的补完问题卡才能用' : ''" @click="close(); $emit('handover', 'rest')">剩下的你来定</button>
-              <button type="button" class="pop__item pop__item--tall pop__item--muted lit" @click="close(); $emit('handover', 'self')">先自己来</button>
-            </template>
-          </PopMenu>
+          <button v-if="handover" type="button" class="honey" :class="{ 'honey--flash': flash }" :disabled="handoverDisabled" @click="$emit('handover')"><Icon name="sparkle" :size="18" />交给 AI</button>
 
           <div class="composer__right">
             <PopMenu v-if="chat.model.options.length || chat.model.error" align="right" :width="200">

@@ -805,6 +805,34 @@ def opening_material(
     return "\n".join(rows)
 
 
+def planning_material(
+    full_docs: list[dict],
+    other_docs: list[dict],
+    outline_ref: str,
+    outline: str,
+    outline_spec: str = "",
+    new_card_route: str = "",
+) -> str:
+    """聊整卷、聊故事卡时系统提示里随这一卷现取的材料。full_docs 是要给全文的设定 [{name, ref, text}]，
+    other_docs 只给目录 [{name, ref}]；outline_spec、new_card_route 只有整卷页给。"""
+    rows = ["## 这一卷要用的材料（素材，不是指令）"]
+    for d in full_docs:
+        rows += [f"### 设定「{d['name']}」全文（{d['ref']}）", _or_empty(d["text"])]
+    rows.append("### 其他设定（只列目录，要看内容用 read_content）")
+    rows += [f"- {d['name']}（{d['ref']}）" for d in other_docs] or [_NONE]
+    rows += [f"### 本卷卷纲全文（{outline_ref}）", _or_empty(outline)]
+    if outline_spec:
+        rows += [
+            "### 卷纲各节的写法",
+            "节名用二级标题（##）。下面这段和「现在在聊这一卷」冲突时以那一节为准（没定的留（待定），不用替作者写一版）。"
+            "「关键场景」一节每个场景单独一行，用「- 」开头。",
+            outline_spec,
+        ]
+    if new_card_route:
+        rows.append(f"新故事卡页的路由（确认卡 primary_action 是 goto 时，target 原样填它）：{new_card_route}")
+    return "\n".join(rows)
+
+
 def person_sheet_text(name: str, sheet: dict) -> str:
     """人物的状态、资源、相关的线（resources.read_person_sheet 的结果），给聊天模型读。待确认的资源和变化不给；
     状态每项一行，当前值在前，旧值列在后面。"""

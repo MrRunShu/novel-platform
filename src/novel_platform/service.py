@@ -28,6 +28,7 @@ from novel_platform.writing.lines_update import propose_for_chapter
 from novel_platform.llm import book_names, pitch, trace
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
+from novel_platform.planning import new_card
 from novel_platform.planning.plan_card import plan_existing_card
 from novel_platform.storage import (
     cardplan,
@@ -499,6 +500,20 @@ class Service:
                 direction=direction,
                 opinion=opinion,
                 on_retry=on_retry,
+            )
+
+    def create_card(self, novel_id: str, volume: str, *, outline: str, position: str = "", idea: str = "") -> dict:
+        """聊天的 create_card 工具走这里：建一张建议卡并拆章（几十秒），占住这一卷的规划位。返回见 new_card.create_card。"""
+        with self._planning_volume(novel_id, volume):
+            return new_card.create_card(
+                self.root,
+                novel_id,
+                volume,
+                self.categories,
+                self.model_for(novel_id, f"新建卡_{plan.card_title(outline)[:10]}"),
+                outline=outline,
+                position=position,
+                idea=idea,
             )
 
     # ---- 让 AI 提几个方向（卷纲、故事卡共用一套：提方向 -> 选一个 -> 规划 -> 作者采纳）----

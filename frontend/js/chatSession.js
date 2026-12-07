@@ -13,9 +13,9 @@ import { streamPost } from "./stream.js";
 // 回复在后端跑完，页面只是读它：还原时发现还在回复（busy），就显示"正在回复"和停止按钮，隔一会儿重取历史直到完成。
 // where() 返回当前 {novelId, scope, sessionId}：sessionId 是对话本身（属于书，换页面不变），scope 是作者此刻在哪个页面（随页面变，每次发话都带给后端，决定 AI 有哪些工具）；
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
-// flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）；
+// cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
-// 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
+// 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 flowSession.applyNotes）；
 // 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
@@ -75,7 +75,7 @@ const WORKING = {
   propose_beats: "正在提节拍…",
   start_write_chapter: "正在准备写章…",
   start_worldbuild: "正在打开世界观…",
-  answer_pending_question: "正在记录你的回答…",
+  create_card: "正在建卡、拆章…",
 };
 const workingText = (tool) => WORKING[tool] ?? "正在处理…";
 
@@ -110,6 +110,8 @@ export function useChatSession(where, handlers) {
     changed: (d) => fixedUnless(d, changeRow("已改", hideRefs(d.summary), d.change_id)),
     node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
     book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名题材、聊完的站：没有撤销
+    beats_placed: (d) => fixedUnless(d, placedBeatsRow(where().novelId, d.beat_ids)),
+    card_created: (d) => fixedUnless(d, changeRow("已新建", `故事卡「${d.title}」${d.note ? `。${d.note}` : ""}`, d.change_id)),
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
@@ -222,6 +224,7 @@ export function useChatSession(where, handlers) {
     // wait 有值（"AI 正在想"、"正在读取…"）时这行还没有字，画成等待气泡；第一个字到达时同一行变成回复气泡，没等到字就被收掉
     let text = null;
     const waiting = (label) => add({ kind: "ai", text: "", streaming: true, wait: label });
+    let made = null; // 这轮建出的故事卡
 
     const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
     const seal = () => {
@@ -256,6 +259,7 @@ export function useChatSession(where, handlers) {
         add(skillNote(data));
         text = waiting(THINKING);
       } else if (event in rowOf) {
+        if (event === "card_created") made = data;
         add(rowOf[event](data));
         handlers.changed();
         if (event === "book_changed") loadNovels();
@@ -271,10 +275,6 @@ export function useChatSession(where, handlers) {
         text = waiting(THINKING);
       } else if (event === "card") add(cardOf(data));
       else if (event === "stopped") add(stoppedNote());
-      else if (event === "flow") {
-        handlers.flow?.(data.result);
-        text = waiting(THINKING);
-      }
       else if (event === "error") errorRow(data.message, !!request.retryable);
       else if (event === "open_write") openWrite(data);
       else if (event === "open_world") {
@@ -297,13 +297,14 @@ export function useChatSession(where, handlers) {
     } finally {
       seal();
       if (mine === epoch) busy.value = false;
+      if (mine === epoch && made) handlers.cardCreated?.(made);
     }
   }
 
   // 这一刻作者面前的页面，随每次请求带给后端
   const page = () => {
-    const { scope, cardVisible, newCard } = where();
-    return { page_scope: scope, pending_card_visible: !!cardVisible, new_card_page: !!newCard };
+    const { scope, newCard } = where();
+    return { page_scope: scope, new_card_page: !!newCard };
   };
 
   // restore(原因)：被开流前拒绝时调用，把输入框里的字放回去

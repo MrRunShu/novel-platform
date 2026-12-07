@@ -4,6 +4,7 @@
 参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
 answer_pending_question 只在作者面前停着一张补完流程的问题卡时才有（建工具表时定）：它走 reply_flow，和点卡上的“我来填”同一条路，
 流程的下一步结果作为 flow 事件交给页面。
+create_card 只在新故事卡页有：一轮（作者的一句话以内）最多建成一张。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
 返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
 ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 interrupt 之前只做校验，不产生副作用。
@@ -12,21 +13,24 @@ ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 int
 
 import json
 import re
+import threading
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Annotated, Callable, Literal, Optional
 
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
 from novel_platform import templates
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
 from novel_platform.flow import discussion
 from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, next_step, planned_left
 from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
+from novel_platform.planning.outline_beats import place_beats_for_new_scenes
 from novel_platform.skills import library
 from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, novels, plan, refs
 from novel_platform.storage import resources as person_store  # propose_holdings 的参数就叫 resources
@@ -36,6 +40,7 @@ from novel_platform.storage.files import file_lock
 _RESPONSE = "content_and_artifact"
 _MUST_EXIST = ("card", "chapter")  # 这两种 write_ref 会凭空新建；新建要走 create_node 或写章
 _STOPPED = "作者点了停止，这一步没有执行。"
+_ONE_NEW_CARD = "没建：这一轮已经建过（或正在建）一张卡，一次只建一张。"
 _ONE_CARD = "没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
 START_WRITING_HINT = (
     "下一步：章表已经存进这张卡，页面上应当有一张建议卡列着每章一行和终点（页面显示与否你看不到）；"
@@ -51,6 +56,7 @@ class ChatToolContext:
     novel_id: str
     categories: dict[str, str]
     steps: dict[str, str]  # 世界观的各站 {站 id: 站名}（指导文件里的顺序）
+    volume: str = ""  # 新故事卡页要建卡的那一卷（和 create_card 一起给）
     question: Optional[dict] = (
         None  # 建工具表时这个对话停着的问题卡（流程的暂停内容）；没有就不给 answer_pending_question
     )
@@ -61,6 +67,9 @@ class ChatToolContext:
     )
     propose_lines: Callable[[list, list], dict] | None = (
         None  # 卡页才有：给这张卡提线（参数是 new_lines、attach），返回 cardplan.propose_lines 的结果
+    )
+    create_card: Optional[Callable[[str, str, str], dict]] = (
+        None  # 新故事卡页才有：按 (卡纲, 建议位置, 作者原话) 建建议卡并拆章，返回 new_card.create_card 的结果
     )
     abilities: bool = False  # 世界观页才有：读、提议修改能力与规则
     directions: Optional[Callable[[], dict]] = (
@@ -190,6 +199,16 @@ def _first_ask(messages: list, tool_call_id: str) -> bool:
     return not asks or asks[0] == tool_call_id
 
 
+def _card_made_this_turn(messages: list) -> bool:
+    """作者最后一句话之后有没有建成过卡：答完问题卡、重试都还算同一轮，工具表是新建的，只能看记忆。"""
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return False
+        if isinstance(message, ToolMessage) and any(e["event"] == "card_created" for e in message.artifact or []):
+            return True
+    return False
+
+
 def _stoppable(func: Callable, may_act: Callable[[], bool]) -> Callable:
     @wraps(func)  # 保住签名：langchain 靠它认出要注入的参数
     def run(*args, **kwargs):
@@ -238,16 +257,22 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
                 _, body = plan.parse_chapter_text(new_text)
                 if not body.strip():
                     raise InvalidInput("new_text 去掉标题行后正文是空的，章不能改成空")
+            volume = refs.parse_ref(ref).parts[0] if kind == "outline" else ""
             if kind == "doc" and not new_text.strip():
                 raise InvalidInput("设定不能被聊天改成空文本；要改请给出完整的新全文")
             summary = summary.strip() or f"修改了 {ref}"
             with file_lock:  # 人物名检查和写入之间不能插进别的写入，否则检查就白做了
                 if kind == "faction":
                     _check_same_people(root, novel_id, refs.parse_ref(ref).parts[0], new_text)
+                before = plan.read_outline(root, novel_id, volume=volume) if volume else ""
                 change_id = changes.apply_write(root, novel_id, ref, new_text, "ai", categories, summary=summary)
         except (InvalidInput, NotFound) as exc:
             return failed(f"没改成 {ref}", exc)
-        return f"已改：{summary}", [_event("changed", change_id=change_id, ref=ref, summary=summary)]
+        text, events = f"已改：{summary}", [_event("changed", change_id=change_id, ref=ref, summary=summary)]
+        if volume and (beat_ids := place_beats_for_new_scenes(root, novel_id, volume, before, new_text)):
+            text += f"。另外按“关键场景”一节在这一卷的节拍表里放了 {len(beat_ids)} 个待确认的节拍，作者点“采纳”才算数。"
+            events.append(_event("beats_placed", volume=volume, beat_ids=beat_ids))
+        return text, events
 
     @tool(response_format=_RESPONSE)
     def create_node(
@@ -345,6 +370,31 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         return (
             f"已规划：{done['summary']}。{START_WRITING_HINT}请把这句话转述给作者。",
             [_event("planned", chapters=done["chapters"])],
+        )
+
+    card_claim = threading.Lock()  # 同一条回复里并列的两次 create_card：先占住的那次做，建成了就不再放
+
+    @tool(response_format=_RESPONSE)
+    def create_card(state: Annotated[dict, InjectedState], outline: str, position: str = "", idea: str = ""):
+        """新建一张故事卡并拆章（几十秒）。作者点头了这张卡要写什么才调；一次只建一张。建出来的是建议卡，作者点“采纳”才算数。
+        outline：完整的卡纲 Markdown，第一行“# 标题”，必须有“## 核心”一节。position：开头、卷中部、卷末尾，拿不准留空。
+        idea：作者对这张卡说的原话，原样传入，不要改写；没有就不传。"""
+        if _card_made_this_turn(state["messages"]) or not card_claim.acquire(blocking=False):
+            return _ONE_NEW_CARD, []
+        made = None
+        try:
+            made = ctx.create_card(outline, position, idea)
+        except NovelPlatformError as exc:  # 拆章是一次模型调用，它的错误也要如实告诉模型
+            return failed("没建成（这张卡没有留下）", exc)
+        finally:
+            if made is None:
+                card_claim.release()
+        note = f"{made['note']}（把这些问题转述给作者）。" if made["note"] else ""
+        data = {k: made[k] for k in ("card_id", "ref", "change_id", "title", "note")}
+        return (
+            f"已建成建议卡「{made['title']}」，拆了 {made['chapters']} 章。{note}"
+            "告诉作者：卡还是建议状态，看一眼卡纲和章表，没问题点“采纳”，不满意点“拒绝”。页面跳没跳到新卡页你看不到。",
+            [_event("card_created", volume=ctx.volume, **data)],
         )
 
     @tool(response_format=_RESPONSE)
@@ -589,6 +639,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         start_write_chapter,
     ]
     tools += [finish_station] if ctx.opening else [start_worldbuild]
+    if ctx.create_card is not None:
+        tools.append(create_card)
     if ctx.plan_card is not None:
         tools.append(plan_card_chapters)
     if ctx.propose_lines is not None:
