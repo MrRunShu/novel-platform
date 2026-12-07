@@ -208,7 +208,7 @@ def test_no_protagonist_means_the_gold_finger_block_is_skipped_quietly(tmp_path,
     )
     with caplog.at_level(logging.WARNING):
         done = run_step(svc, nid, "power")
-    assert done["done"] and "不在设定里" in caplog.text
+    assert done["done"] and "设定里没有这个人物" in caplog.text
     (person,) = [p for f in docs.list_docs(tmp_path, nid, svc.categories) for p in f.get("people", [])]
     assert resources.read_person_sheet(tmp_path, nid, person["id"])["resources"] == []
 

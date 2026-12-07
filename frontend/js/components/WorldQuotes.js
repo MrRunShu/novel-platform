@@ -1,7 +1,7 @@
 import { ref } from "vue";
 import { createPicker } from "../worldQuotes.js";
 import { nodePath } from "../nodes.js";
-import { setPendingIdea } from "../pendingIdea.js";
+import { fillWorldChat } from "../stores/chat.js";
 
 // 台词云：卡不高，同时浮现 4 句，左右两列各 2 句、错开半格。两列各占 46% 宽、互不相交，同列上下间距大于两行字高加浮动位移，
 // 所以怎么错相都不会叠；字号档按 k%3 轮流（20/17/15），每句 24 秒一轮，相位均匀错开。每句每轮开头从 60 句里随机换一句。
@@ -30,7 +30,7 @@ export default {
       lines.value[i] = pick(lines.value);
     }
     const slotStyle = (s) => ({ left: `${s.left}%`, top: `${s.top}%`, animationDelay: `${s.delay}s` });
-    const bring = (i) => setPendingIdea(props.novelId, lines.value[i]);
+    const bring = (i) => fillWorldChat(props.novelId, lines.value[i]);
     return { SLOTS, lines, next, bring, slotStyle, href: "#" + nodePath(props.novelId, "world") };
   },
   template: `

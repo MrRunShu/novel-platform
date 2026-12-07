@@ -785,6 +785,26 @@ def chat_directory(lines: list[dict], people: list[dict]) -> str:
     return "\n".join(["## 这本书的线和人物目录", *out]) if out else ""
 
 
+def opening_material(
+    title: str, genres: list[str], allowed: list[str], max_genres: int, steps: list[dict], done: set, specs: list[dict]
+) -> str:
+    """开书时系统提示里随这本书现取的材料。steps 是指导文件里的 [{id, title, docs}]，done 是记完的站 id，
+    specs 是 [{name, category, spec}]。"""
+    rows = [
+        "## 开书要用的材料",
+        f"现在的书名：{title or '（还没起）'}；题材：{'、'.join(genres) or '（还没定）'}",
+        f"题材名单（set_book 只收这里面的，最多 {max_genres} 个）：{'、'.join(allowed)}",
+        "各站（finish_station 用行首的 id）：",
+    ]
+    rows += [
+        f"- {s['id']}：{s['title']}（写进：{'、'.join(s['docs'])}）{'【已记完】' if s['id'] in done else ''}"
+        for s in steps
+    ]
+    rows.append("各份设定该写什么：")
+    rows += [f"- {d['name']}（{d['category']}）：{d['spec']}" for d in specs]
+    return "\n".join(rows)
+
+
 def person_sheet_text(name: str, sheet: dict) -> str:
     """人物的状态、资源、相关的线（resources.read_person_sheet 的结果），给聊天模型读。待确认的资源和变化不给；
     状态每项一行，当前值在前，旧值列在后面。"""

@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from conftest import FakeChat, FakeToolChat, ai_message, write_skill
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from novel_platform.app import create_app
 from novel_platform.config import Settings
@@ -197,11 +198,104 @@ def role_of(system: str) -> str:
     return ""
 
 
+OPENING_MARK = "## 现在是开书"
+HERO = "林默"
+LONG_TITLE = "下班以后千万别回头因为员工手册第十三条后面多出来的那三页只有新员工看得见"
+
+
+def opening_reply(messages: list) -> AIMessage:
+    """开书对话的脚本，按"最后收到的是什么"现算。新建一本书进世界观页，依次发三句话就走得完：
+    第 1 句：弹问题卡（答完记一句）；第 2 句：写大纲、建主角、改书名题材，再提资源和状态、记两站；
+    第 3 句：记完剩下的站，弹进整卷的确认卡。"""
+    said = [m for m in messages if isinstance(m, HumanMessage)]
+    turn, last = len(said), messages[-1]
+    context = said[-1].content
+
+    def call(text: str, *calls: tuple) -> AIMessage:
+        made = ai_message(text, *calls)
+        for n, c in enumerate(made.tool_calls):
+            c["id"] = f"opening_{len(messages)}_{n}"
+        return made
+
+    def ref(name: str) -> str:
+        return re.search(rf"- {name}（((?:doc|faction):[0-9a-z]+)", context)[1]
+
+    result = last.content if isinstance(last, ToolMessage) else ""
+    if turn == 1:
+        if result:
+            return call("记下了。想好了就说「写进去」，我先把定了的写进设定。")
+        options = [
+            {"label": "规则生存", "description": "靠读懂规则活下来，节奏紧，每章都有一条新规则要破解，容错很低"},
+            {"label": "怪谈经营", "description": "主角反过来管理这家公司"},
+        ]
+        question = {"id": "route", "header": "走法", "question": "规则怪谈常见两路，你偏哪个？", "options": options}
+        return call(
+            "同类书大多是这两种走法。",
+            ("ask_user", {"type": "question", "card": {"questions": [question | {"multi": True}]}}),
+        )
+    if turn == 2:
+        if not result:
+            return call(
+                "好，写进去。",
+                ("edit_content", {"ref": ref("大纲"), "new_text": OUTLINE, "summary": "写了大纲"}),
+                (
+                    "create_node",
+                    {
+                        "template_id": "person",
+                        "parent_ref": ref("未分配"),
+                        "name": HERO,
+                        "content": "标签：主角\n\n新员工",
+                    },
+                ),
+                ("set_book", {"title": LONG_TITLE, "genres": ["规则怪谈", "悬疑", "办公室"]}),
+            )
+        if "已存成待确认" not in result and "记下了" not in result:
+            return call(
+                "",
+                (
+                    "propose_holdings",
+                    {
+                        "resources": [{"人物": HERO, "名称": "多出的三页", "说明": "只有他看得见"}],
+                        "states": [{"人物": HERO, "项": "等级", "值": "试用期"}],
+                    },
+                ),
+                ("finish_station", {"step_ids": ["core", "cast"]}),
+            )
+        return call("大纲、主角、书名题材写好了；金手指的资源和等级在人物页等你采纳。")
+    if not result:
+        return call("", ("finish_station", {"step_ids": ["power", "world", "engine"]}))
+    if target := re.search(r"target=(#\S+)", result):
+        card = {
+            "type": "confirm",
+            "text": "世界观补完了，进入正文创作吗？",
+            "primary_label": "进入正文创作",
+            "primary_action": "goto",
+        }
+        return call("各站都记下了。", ("ask_user", card | {"target": target[1]}))
+    return call("好。")
+
+
 class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
 
     def bind_tools(self, tools, **kwargs):
-        return self  # 聊天 agent 要给模型绑工具；假模型不调用工具
+        return self  # 聊天 agent 要给模型绑工具；假模型只在开书时调用工具
+
+    def _opening(self, messages) -> FakeToolChat | None:
+        if OPENING_MARK not in messages[0].content:
+            return None
+        return FakeToolChat(script=[opening_reply(messages)])
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if opening := self._opening(messages):
+            return opening._generate(messages)
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        if opening := self._opening(messages):
+            yield from opening._stream(messages)
+        else:
+            yield from super()._stream(messages, stop, run_manager, **kwargs)
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs) -> str:
         system, user = messages[0].content, messages[-1].content

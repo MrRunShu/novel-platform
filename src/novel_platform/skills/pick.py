@@ -64,7 +64,7 @@ def _ask_names(
     return picked[:MAX_PICKED]
 
 
-def skill_section(name: str) -> str:
-    """按名字直取一条技巧，写成接在输入末尾的「## 可用的写作技巧」一节；库里没有这一条就返回空字符串。"""
-    skill = library.get(name)
-    return f"\n\n## 可用的写作技巧\n{library.render([skill])}" if skill else ""
+def skill_section(*names: str) -> str:
+    """按名字直取几条技巧，写成接在输入末尾的「## 可用的写作技巧」一节；库里一条都没有就返回空字符串。"""
+    found = [skill for skill in map(library.get, names) if skill]
+    return f"\n\n## 可用的写作技巧\n{library.render(found)}" if found else ""

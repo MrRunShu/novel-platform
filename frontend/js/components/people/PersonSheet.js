@@ -8,6 +8,7 @@ import { PERSON } from "../../labels.js";
 import { latestOnly } from "../../latest.js";
 import { lineVars } from "../../lines/lineColors.js";
 import { linesPath } from "../../nodes.js";
+import { chat } from "../../stores/chat.js";
 
 // 人物页简介下面的三块：状态、资源、相关的线（画布 WorldView2）。数据是一份 GET /people/{id}/sheet；
 // 三块各自改完都只发 changed，这里重新取一次并告诉页面（派系里的"资源 N"、线色点也要跟着变）。
@@ -46,6 +47,7 @@ export default {
       }
     }
     watch(() => props.personId, () => ((sheet.value = null), load()), { immediate: true });
+    watch(() => chat.suggestTick, load); // 聊天里提了待确认的资源、状态
     const changed = () => load().then(() => emit("changed"));
 
     const lines = computed(() => (sheet.value?.lines ?? []).map((l) => ({ ...l, vars: lineVars(l.serial), kinds: kinds.value[l.id] ?? [] })));

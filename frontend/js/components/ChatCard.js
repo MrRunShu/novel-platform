@@ -1,4 +1,4 @@
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import { readDraft, writeDraft } from "../cardDrafts.js";
 import { NO_ROUTE_TEXT, useGoto } from "../navigation.js";
 import { actionRoute } from "../nodes.js";
@@ -32,16 +32,7 @@ export default {
     const step = ref(saved?.step ?? 0);
     const picks = reactive(Object.fromEntries(questions.map((q) => [q.id, { choices: [], fill: false, text: "", ...saved?.picks[q.id] }])));
     if (draftKey) watch([step, picks], () => writeDraft(draftKey, { step: step.value, picks }), { deep: true });
-    // 带入的文字放进第一题的"我来填"，并把光标放到末尾等用户确认；不自动提交
-    const prefill = saved ? "" : props.payload.prefill;
-    if (isQuestion && prefill) Object.assign(picks[questions[0].id], { fill: true, text: prefill });
     const fillInput = ref(null);
-    onMounted(() => {
-      const el = fillInput.value;
-      if (!prefill || !el) return;
-      el.focus();
-      el.setSelectionRange(prefill.length, prefill.length);
-    });
     const current = computed(() => questions[step.value]);
     const pick = computed(() => picks[current.value.id]);
     const isLast = computed(() => step.value === questions.length - 1);

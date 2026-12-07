@@ -92,6 +92,14 @@ def rename(root: Path, novel_id: str, title: str) -> None:
 MAX_GENRES = 3
 
 
+def keep_genres(genres: list) -> tuple[list[str], list]:
+    """模型写的题材只能当建议：(名单里的、去重、最多 MAX_GENRES 个, 没用上的)。"""
+    allowed = read_genres_whitelist()
+    unique = list(dict.fromkeys(x for x in genres if isinstance(x, str)))
+    kept = [g for g in unique if g in allowed][:MAX_GENRES]
+    return kept, [g for g in unique if g not in kept]
+
+
 def set_genres(root: Path, novel_id: str, genres: list[str]) -> None:
     """题材标签只收名单里的词：去重、最多 3 个。不合格整次拒绝，不留一半。"""
     allowed = read_genres_whitelist()

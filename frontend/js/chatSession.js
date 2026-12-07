@@ -6,6 +6,7 @@ import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
 import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
 import { refreshSuggestions } from "./stores/chat.js";
+import { loadNovels } from "./stores/novel.js";
 import { streamPost } from "./stream.js";
 
 // 一个对话（一个 session）的全部状态和动作：还原历史、发送、回答卡、撤销、停止。
@@ -13,7 +14,7 @@ import { streamPost } from "./stream.js";
 // where() 返回当前 {novelId, scope, sessionId}：sessionId 是对话本身（属于书，换页面不变），scope 是作者此刻在哪个页面（随页面变，每次发话都带给后端，决定 AI 有哪些工具）；
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // flow(res) 聊天 agent 替作者答了补完流程的问题卡，res 是流程的下一步（交给 flowSession.take）；
-// station(站 id) AI 请页面开始补某一站。
+// station(站名) AI 把作者带去世界观页接着聊某一站。
 // 消息的 kind：user、ai、change（已改/已新建，可撤销）、note、error、card。流程（flowSession）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 flowSession.applyNotes）；
@@ -73,7 +74,7 @@ const WORKING = {
   propose_directions: "正在想方向…",
   propose_beats: "正在提节拍…",
   start_write_chapter: "正在准备写章…",
-  start_worldbuild: "正在开始补完…",
+  start_worldbuild: "正在打开世界观…",
   answer_pending_question: "正在记录你的回答…",
 };
 const workingText = (tool) => WORKING[tool] ?? "正在处理…";
@@ -108,6 +109,7 @@ export function useChatSession(where, handlers) {
   const rowOf = {
     changed: (d) => fixedUnless(d, changeRow("已改", hideRefs(d.summary), d.change_id)),
     node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
+    book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名题材、聊完的站：没有撤销
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
@@ -196,6 +198,7 @@ export function useChatSession(where, handlers) {
       busy.value = false;
       if (history.pending) add(cardOf(history.pending));
       handlers.changed(); // 这轮回复可能改过内容
+      loadNovels(); // 也可能改过书名（书架、侧栏、顶栏读这份列表）
       return;
     }
   }
@@ -255,6 +258,7 @@ export function useChatSession(where, handlers) {
       } else if (event in rowOf) {
         add(rowOf[event](data));
         handlers.changed();
+        if (event === "book_changed") loadNovels();
         text = waiting(THINKING); // 工具做完了，模型接着说；没有下文时 done / 下一个事件会收掉
       } else if (event === "proposed") {
         handlers.changed(); // 待确认修改存进库里了：建议卡和页面顶部重取
@@ -275,8 +279,8 @@ export function useChatSession(where, handlers) {
       else if (event === "open_write") openWrite(data);
       else if (event === "open_world") {
         const status = handlers.go(worldRoute(where().novelId));
-        add({ kind: "note", text: !status.ok ? NO_ROUTE_TEXT : status.here ? "已回到世界观补完" : "已带你去世界观补完" });
-        if (status.ok) handlers.station(data.step); // 这轮回复结束后由世界观页的聊天开始这一站
+        add({ kind: "note", text: !status.ok ? NO_ROUTE_TEXT : status.here ? "就在这里接着聊" : "已带你去世界观页" });
+        if (status.ok) handlers.station(data.title);
       }
       // done 只是结束标记
     };

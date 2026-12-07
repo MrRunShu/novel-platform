@@ -541,7 +541,7 @@ def test_confirm_card_targets_for_each_action(tmp_path):
     assert [c["primary"] for c in cards] == [
         {"label": "写下一章", "action": "goto", "target": route},
         {"label": "写下一章", "action": "write_chapter", "target": f"card:{cid}"},
-        {"label": "写下一章", "action": "start_worldbuild", "target": "s1"},
+        {"label": "写下一章", "action": "start_worldbuild", "target": "s1", "title": "故事核"},
     ]
     assert cards[0]["secondary"] == {"label": "再看看", "action": "dismiss"}
 
@@ -641,11 +641,12 @@ def test_start_worldbuild_checks_the_step_id(tmp_path):
         ai_message("好"),
     ]
     svc, nid, fake = make(tmp_path, script)
+    state.mark_world_done(tmp_path, nid, "s1")  # 开书期间没有这个工具
     events = say(svc, nid)
-    assert [e["data"] for e in events if e["event"] == "open_world"] == [{"step": "s1"}]
+    assert [e["data"] for e in events if e["event"] == "open_world"] == [{"step": "s1", "title": "故事核"}]
     texts = tool_texts(fake)
-    assert "已请页面开始" in texts[0] and "已带作者" not in texts[0]
-    assert "不认识的补完站" in texts[1] and "s1" in texts[1]
+    assert "已请页面打开世界观聊天" in texts[0] and "已带作者" not in texts[0]
+    assert "不认识的站" in texts[1] and "s1" in texts[1]
 
 
 # ---- 给模型的消息 ----
@@ -1242,7 +1243,7 @@ def test_send_checks_the_session_and_the_page_scope_separately(tmp_path):
 
 def test_deduce_session_gets_the_deduce_prompt_and_normal_one_does_not(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好"), ai_message("好")])
-    assert "这是一次推演" in svc.chat._system_prompt(nid, deduce=True)
+    assert "这是一次推演" in svc.chat._system_prompt(nid, chat_module._DEDUCE)
     assert "这是一次推演" not in svc.chat._system_prompt(nid)
     list(svc.chat.send(nid, chat_session(svc, nid, "world", deduce=True), "world", "嗨"))
     list(svc.chat.send(nid, chat_session(svc, nid, "world"), "world", "嗨"))
@@ -1265,7 +1266,9 @@ def skill_lib(tmp_path, monkeypatch):
 def skill_tools(svc, nid, cells):
     return {
         t.name: t
-        for t in chat_tools_module.build_tools(svc.chat._tool_context(nid, Page("world", card_visible=True), cells))
+        for t in chat_tools_module.build_tools(
+            svc.chat._tool_context(nid, Page("world", card_visible=True), chat_module._Mode(skill_cells=cells))
+        )
     }
 
 

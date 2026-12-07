@@ -6,14 +6,12 @@ import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
-import { useBookPitch } from "../pitchSession.js";
 import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
 import { errorText } from "../api.js";
-import { addNote, chat, refreshSuggestions, requestStation } from "../stores/chat.js";
+import { addNote, chat, fillWorldChat, refreshSuggestions } from "../stores/chat.js";
 import { chatSessions, createSession, loadSessions, markUsed, sessionOf } from "../stores/chatSessions.js";
 import ChatCard from "./ChatCard.js";
-import PitchCards from "./PitchCards.js";
 import ChatSessions from "./ChatSessions.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
@@ -60,17 +58,19 @@ const AiText = {
 // 对话（session）属于这本书，由顶上的对话列表选，换页面不变；scope 是作者此刻在哪个页面（world、volume:<卷 id>、card:<卡 id>），
 // 随每条消息发给后端决定 AI 有哪些工具，页面的流程、建议卡、批注也都跟着它走；modifier 是当前页面的对象，随消息一起发。
 // 没有对话时先显示空聊天，作者发第一句话时才建一个（所以列表里没有空对话）。
-// flow 为真时，这个页面的聊天里还有一条补完流程（scope 同名）：steps 是它的站 [{id,title,done}]。
+// flow 为真时（整卷页、卡页），这个页面的聊天里还有一条问答流程（scope 同名）：steps 是它的任务 [{id,title,done}]。
+// 世界观页没有流程：开书就是普通聊天（后端换提示词和工具），opening 为真时空对话里放一句固定开场白。
 // 一打开聊天放什么，由页面给的 ready / autoStart / offer 决定（见 flowSession.open）：ready 为真才决定（页面数据到了）；
 // autoStart 为真自动开始；offer 是"现在补吗 / 继续吗"那张确认卡的文案。
 // "交给 AI"三项的动作在这里处理，因为流程的暂停卡、状态都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, ChatSessions, Composer, ErrorNotice, FlowTrail, PitchCards, QuestionCard, ResumeEntry, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, ErrorNotice, FlowTrail, QuestionCard, ResumeEntry, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
     modifier: { type: Object, default: null },
     flow: Boolean,
+    opening: Boolean, // 世界观页：这本书还在开书（后端判定，见总览的 world.opening）
     steps: { type: Array, default: () => [] },
     ready: { type: Boolean, default: true },
     autoStart: Boolean,
@@ -109,17 +109,15 @@ export default {
         },
         go,
         flow: (res) => flow.take(res),
-        station: (step) => requestStation(props.novelId, step),
+        station: (title) => fillWorldChat(props.novelId, CHAT_SESSIONS.keepTalking(title)),
       },
     );
     let cardVisible = false; // 发话时问题卡马上会折起来，所以先记下发话那一刻它在不在
-    const pitch = useBookPitch(session, () => props.novelId, () => emit("changed"));
     const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope, volumeName: props.volumeName, steps: props.steps }), {
       go,
       changed: () => {
         emit("changed");
         suggest.refresh();
-        refreshPitch();
       },
       writeAll: () => emit("write-all"),
       rewriteChapters: (notes) => emit("rewrite-chapters", notes),
@@ -127,11 +125,7 @@ export default {
         emit("flow-done", res);
         suggest.refresh();
       },
-      afterCore: () => (props.scope === "world" ? pitch.run({ fromFlow: true }) : undefined),
     });
-    // 卖点、书名只在带补完流程的世界观页挑
-    const pitches = () => props.flow && props.scope === "world";
-    const refreshPitch = () => pitches() && pitch.refresh();
 
     // 先还原聊天历史，再放流程相关的卡：load 会清空消息。
     // 流程的卡（"现在聊聊吗"、问题卡）只存在消息里，换对话会清掉消息，所以不管是换页面还是换对话，流程状态都重置、重新决定放什么；
@@ -147,7 +141,6 @@ export default {
       settled.value = false;
       opened = false;
       flow.reset();
-      pitch.reset();
       if (pageChanged) {
         settling = true;
         listError = "";
@@ -203,21 +196,13 @@ export default {
     const nextIndex = computed(() => props.steps.findIndex((s) => !s.done));
     const handoverLabel = computed(() => props.steps[nextIndex.value]?.title ?? "");
     // 回复还在跑（离开过又回来）时先不放：流程可能正被这轮回复往下带，等它完了再看停在哪
-    // "请开始补某一站"（AI 或确认卡提的）也在这里取走：回复结束、页面数据到了才开始
-    const stationWanted = () => (pitches() && chat.stationRequest?.novelId === props.novelId ? chat.stationRequest : null);
     watch(
-      [settled, () => props.ready, () => session.busy.value, stationWanted],
-      ([loaded, ready, replying, wanted]) => {
-        if (!props.flow || !loaded || !ready || replying) return;
-        if (wanted) chat.stationRequest = null;
-        if (!opened) {
-          opened = true;
-          const queue = queueFrom(props.autoStart ? 0 : nextIndex.value);
-          const done = wanted
-            ? flow.startStation(wanted.step, props.steps)
-            : flow.open({ auto: props.autoStart, queue, visit: props.visit, offer: props.offer });
-          done.then(refreshPitch);
-        } else if (wanted) flow.startStation(wanted.step, props.steps);
+      [settled, () => props.ready, () => session.busy.value],
+      ([loaded, ready, replying]) => {
+        if (!props.flow || !loaded || !ready || replying || opened) return;
+        opened = true;
+        const queue = queueFrom(props.autoStart ? 0 : nextIndex.value);
+        flow.open({ auto: props.autoStart, queue, visit: props.visit, offer: props.offer });
       },
       { immediate: true },
     );
@@ -268,18 +253,17 @@ export default {
     });
     function replyTo(m, v) {
       const { primary } = m.payload;
-      // "去补世界观"的确认卡：跳页由卡自己做，这里请那一页的聊天把这一站开起来
-      if (v === "primary" && primary?.action === "start_worldbuild") requestStation(props.novelId, primary.target);
+      // "去世界观接着聊"的确认卡：跳页由卡自己做，这里把话填进那一页的输入框
+      if (v === "primary" && primary?.action === "start_worldbuild" && primary.title) fillWorldChat(props.novelId, CHAT_SESSIONS.keepTalking(primary.title));
       return m.payload.source === "flow" ? flow.answer(m, v) : session.answer(m, v);
     }
     // 停在半路的事的常驻入口
     const R = LABELS.resume;
     const flowEntry = computed(() => {
       const title = flow.resumeTitle.value;
-      if (!title || pitch.running.value) return null;
+      if (!title) return null;
       return { text: R.flow(title), label: R.go };
     });
-    const pitchEntry = computed(() => (pitches() && !flow.busy.value ? (R[pitch.owed.value] ?? null) : null));
 
     // 用户往上翻看旧消息时不强拉到底：离底部不到 40px 算"在底部"，跟随；往上滚过就不拉
     const list = ref(null);
@@ -326,7 +310,6 @@ export default {
       } else {
         const showing = flow.cardShowing();
         flow.fold();
-        pitch.fold();
         if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
         markUsed(chatSessions.currentId);
         cardVisible = showing;
@@ -352,14 +335,16 @@ export default {
       return now.deduce ? CHAT_SESSIONS.openingDeduce : CHAT_SESSIONS.openingChat;
     });
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, flowEntry, pitchEntry, pitch, emptyText, untouched, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    const greet = computed(() => props.opening && settled.value && untouched.value && !sessionOf(chatSessions.currentId)?.deduce);
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, flowEntry, emptyText, untouched, greet, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div class="chat__head"><ChatSessions :novel-id="novelId" :scope="scope" /></div>
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <div v-if="summarized" class="row row--note row--quiet"><div class="row__line"><span class="row__text">{{ summarizedText }}</span></div></div>
-        <p v-if="chatSessionsCurrent ? untouched : !items.length && !suggestions.length && !ability.item.value && !questions.length" class="chat__empty">{{ emptyText }}</p>
+        <div v-if="greet" class="bubble bubble--ai">{{ greeting }}</div>
+        <p v-else-if="!opening && (chatSessionsCurrent ? untouched : !items.length && !suggestions.length && !ability.item.value && !questions.length)" class="chat__empty">{{ emptyText }}</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
@@ -386,12 +371,9 @@ export default {
 
           <SuggestionCard v-else-if="it.m.kind === 'suggest'" :item="it.m.item" :undone="it.m.undone" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan && !it.m.undone" @replan="$emit('replan')" />
 
-          <PitchCards v-else-if="it.m.kind === 'card' && it.m.payload.type === 'pitch'" :payload="it.m.payload" :on-reply="(v) => replyTo(it.m, v)" />
-
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
         <div v-if="stopping" class="row row--note row--quiet" role="status"><div class="row__line"><span class="row__text">{{ stoppingText }}</span></div></div>
-        <ResumeEntry v-if="pitchEntry" :key="pitchEntry.text" :text="pitchEntry.text" :label="pitchEntry.label" @resume="pitch.run()" />
         <ResumeEntry v-if="flowEntry" :key="flowEntry.text" :text="flowEntry.text" :label="flowEntry.label" @resume="flow.resume()" />
         <QuestionCard v-if="questions.length && planBase && canReplan" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
         <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" :can-replan="canReplan" @replan="$emit('replan')" />

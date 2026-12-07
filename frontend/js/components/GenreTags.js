@@ -1,6 +1,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { api, errorText } from "../api.js";
 import { LABELS } from "../labels.js";
+import { novels } from "../stores/novel.js";
 
 const L = LABELS.genres;
 const MAX_GENRES = 3; // 和后端 novels.set_genres 一致
@@ -10,7 +11,7 @@ let whitelist = null;
 const loadWhitelist = () => (whitelist ??= api("GET", "/genres").catch((e) => ((whitelist = null), Promise.reject(e))));
 
 // 这本书的题材标签（世界观页"大纲"纲块顶上的一行）：每个带 ×，末尾"＋ 加题材"从名单里挑，最多 3 个。
-// AI 起草大纲时会写题材，作者在这里改。version 变了（大纲被改写）就重新取。
+// AI 开书时会改题材，作者在这里改。大纲被改写（version）或书列表里这本书的题材变了就重新取。
 export default {
   props: { novelId: { type: String, required: true }, version: { type: String, default: "" } },
   setup(props) {
@@ -28,7 +29,8 @@ export default {
       }
     }
     onMounted(load);
-    watch(() => [props.novelId, props.version], load);
+    const listed = () => String(novels.list.find((b) => b.novel_id === props.novelId)?.genres ?? "");
+    watch([() => props.novelId, () => props.version, listed], load);
 
     const menu = computed(() => names.value.filter((n) => !genres.value.includes(n)));
     const canAdd = computed(() => genres.value.length < MAX_GENRES);

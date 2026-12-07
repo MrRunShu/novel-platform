@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import abilities, ids, lines, novels, plan, proposals
+from novel_platform.storage import abilities, docs, ids, lines, novels, plan, proposals
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Card, Person, PersonState, Resource, ResourceChange
 
@@ -266,6 +266,35 @@ def propose_held(root: Path, novel_id: str, person_id: str, name: str, note: str
         has_change = s.scalar(select(ResourceChange.id).where(ResourceChange.resource_id == resource_id).limit(1))
     if has_change is None:
         add_change(root, novel_id, resource_id, KINDS[0], state=lines.PENDING)
+
+
+def propose_holdings(
+    root: Path, novel_id: str, categories: dict[str, str], held: list[dict], states: list[dict]
+) -> tuple[list[str], list[str]]:
+    """模型按人名提出的资源 [{人物, 名称, 说明}] 和状态 [{人物, 项, 值}]，都存成待确认。一条不行不连累别的：
+    返回 (存下的, 跳过的及原因)。"""
+    people: dict[str, str] = {}
+    for entry in docs.list_docs(root, novel_id, categories):
+        for person in entry.get("people", []):
+            people.setdefault(person["name"], person["id"])
+    stored, skipped = [], []
+    for kind, key, items in (("资源", "名称", held), ("状态", "项", states)):
+        for item in items:
+            who, what = str(item.get("人物") or ""), str(item.get(key) or "")
+            label = f"{who}的{kind}「{what}」"
+            if who not in people:
+                skipped.append(f"{label}：设定里没有这个人物")
+                continue
+            try:
+                if kind == "资源":
+                    propose_held(root, novel_id, people[who], what, str(item.get("说明") or ""))
+                else:
+                    set_state(root, novel_id, people[who], what, str(item.get("值") or ""), state=lines.PENDING)
+            except InvalidInput as exc:
+                skipped.append(f"{label}：{exc}")
+                continue
+            stored.append(label)
+    return stored, skipped
 
 
 def add_change(

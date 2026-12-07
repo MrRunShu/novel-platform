@@ -24,11 +24,13 @@ from langgraph.types import interrupt
 from novel_platform import templates
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.flow import discussion
-from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
+from novel_platform.flow.next_step import ACTIONS, NO_PLANNED_CHAPTERS, next_step, planned_left
 from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
 from novel_platform.skills import library
-from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, plan, refs, resources
+from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, novels, plan, refs
+from novel_platform.storage import resources as person_store  # propose_holdings 的参数就叫 resources
+from novel_platform.storage import state as progress  # ask_user 的参数就叫 state
 from novel_platform.storage.files import file_lock
 
 _RESPONSE = "content_and_artifact"
@@ -48,7 +50,7 @@ class ChatToolContext:
     root: Path
     novel_id: str
     categories: dict[str, str]
-    step_ids: frozenset[str]  # 世界观补完的站 id（指导文件里的）
+    steps: dict[str, str]  # 世界观的各站 {站 id: 站名}（指导文件里的顺序）
     question: Optional[dict] = (
         None  # 建工具表时这个对话停着的问题卡（流程的暂停内容）；没有就不给 answer_pending_question
     )
@@ -68,11 +70,16 @@ class ChatToolContext:
         None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
     )
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
+    opening: bool = False  # 开书中：多 set_book、propose_holdings、finish_station，没有 start_worldbuild
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
 
 def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
     return {"event": name, "data": data}
+
+
+def _unknown_station(ctx: ChatToolContext, step: str) -> str:
+    return f"不认识的站：{step!r}；可用：{', '.join(sorted(ctx.steps))}"
 
 
 def _question_payload(card: Optional[Card]) -> dict:
@@ -90,9 +97,13 @@ def _confirm_payload(
         raise InvalidInput(f"goto 的 target 要是页面路由，形如 #/n/{ctx.novel_id}/volume/<卷id>")
     if action == "write_chapter":
         _card_ref(ctx, target)
-    if action == "start_worldbuild" and target and target not in ctx.step_ids:
-        raise InvalidInput(f"不认识的补完站：{target!r}；可用：{', '.join(sorted(ctx.step_ids))}")
+    if action == "start_worldbuild" and ctx.opening:
+        raise InvalidInput("现在就在世界观页开书，直接接着聊，不用这个动作")
+    if action == "start_worldbuild" and target and target not in ctx.steps:
+        raise InvalidInput(_unknown_station(ctx, target))
     primary = {"label": primary_label.strip(), "action": action, **({"target": target} if target else {})}
+    if action == "start_worldbuild" and target:
+        primary["title"] = ctx.steps[target]  # 页面往输入框里填"接着聊：<站名>"
     secondary = {"label": secondary_label.strip() or _DEFAULT_SECONDARY, "action": "dismiss"}
     return {"type": "confirm", "text": text.strip(), "primary": primary, "secondary": secondary, "source": "chat"}
 
@@ -283,7 +294,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         type=question：弹小问题卡，给 card（questions，每题带选项）。
         type=confirm：弹确认卡，给 text（一段话）、primary_label（主按钮）、可选 secondary_label（次按钮，默认“先看看”）、
         primary_action（goto 跳页面，target 填页面路由；write_chapter 去写章，target 填故事卡 ref；
-        start_worldbuild 去补世界观，target 可填站 id；dismiss 只关掉）。"""
+        start_worldbuild 请页面打开世界观聊天接着聊，target 可填站 id；dismiss 只关掉）。"""
         if not _first_ask(state["messages"], tool_call_id):
             return _ONE_CARD, []
         try:
@@ -314,12 +325,12 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
 
     @tool(response_format=_RESPONSE)
     def start_worldbuild(step: str):
-        """让作者去补世界观的某一站：只请页面开始这一站，由补完流程向作者提问。step 是站 id。"""
-        if step not in ctx.step_ids:
-            return f"不认识的补完站：{step!r}；可用：{', '.join(sorted(ctx.step_ids))}", []
+        """请页面打开世界观聊天，接着聊某一站的设定。step 是站 id。"""
+        if step not in ctx.steps:
+            return _unknown_station(ctx, step), []
         return (
-            "已请页面开始补这一站；页面有没有开始你看不到，只说接下来在页面上补这一站，不要说已经带到或问题卡已经弹出。",
-            [_event("open_world", step=step)],
+            "已请页面打开世界观聊天；打没打开你看不到，只说接下来在世界观页接着聊，不要说已经带到。",
+            [_event("open_world", step=step, title=ctx.steps[step])],
         )
 
     @tool(response_format=_RESPONSE)
@@ -420,7 +431,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             if parsed.kind != docs.PERSON:
                 raise InvalidInput(f"需要人物的 ref（person:人物id）：{person!r}")
             name = docs.get_person(root, novel_id, parsed.parts[0])["name"]
-            sheet = resources.read_person_sheet(root, novel_id, parsed.parts[0])
+            sheet = person_store.read_person_sheet(root, novel_id, parsed.parts[0])
         except (InvalidInput, NotFound) as exc:
             return failed(f"读不了 {person}", exc)
         return context.person_sheet_text(name, sheet), []
@@ -473,6 +484,72 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return f"没有这条技巧：{name}；先用 list_skills 看目录", []
         return library.render([found]), [_event("skill_read", names=[found.name])]
 
+    @tool(response_format=_RESPONSE)
+    def set_book(title: str = "", genres: Optional[list[str]] = None):
+        """改这本书的书名、题材标签，立刻存下。作者定了才调。title 不改就留空；genres 是题材名单里的词（整份替换原来的），不改就不传。"""
+        done, notes = [], []
+        try:
+            if title.strip():
+                novels.rename(root, novel_id, title)
+                done.append(f"书名《{title.strip()}》")
+            if genres:
+                kept, dropped = novels.keep_genres(genres)
+                if kept:
+                    novels.set_genres(root, novel_id, kept)
+                    done.append(f"题材 {'、'.join(kept)}")
+                if dropped:
+                    notes.append(
+                        f"这些题材没用上（不在题材名单里，或超过 {novels.MAX_GENRES} 个）：{'、'.join(dropped)}"
+                    )
+        except (InvalidInput, NotFound) as exc:
+            return failed("没改成", exc)
+        what = "；".join(done)
+        text = "。".join([f"已改：{what}" if done else "什么都没改", *notes])
+        return text, [_event("book_changed", verb="已改", what=what)] if done else []
+
+    @tool(response_format=_RESPONSE)
+    def propose_holdings(resources: Optional[list[dict]] = None, states: Optional[list[dict]] = None):
+        """把主角（或别的人物）金手指带来的资源、等级状态存成待确认的，作者在人物页采纳才算数。人物要先建好。
+        resources 每条 {"人物": 人名, "名称": 资源名, "说明": 一句话}；states 每条 {"人物": 人名, "项": 例如"等级", "值": 现在的值}。"""
+        try:
+            stored, skipped = person_store.propose_holdings(root, novel_id, categories, resources or [], states or [])
+        except (InvalidInput, NotFound) as exc:
+            return failed("没提成", exc)
+        notes = []
+        if stored:
+            notes.append(f"已存成待确认的：{'、'.join(stored)}；作者在人物页采纳才算数，不要说已经加上了")
+        if skipped:
+            notes.append(f"这几条没存：{'；'.join(skipped)}。人物还没建的，先用 create_node 建好再提")
+        return "。".join(notes) or "没给任何资源或状态", [_event("proposed", points=stored)] if stored else []
+
+    @tool(response_format=_RESPONSE)
+    def finish_station(step_ids: list[str]):
+        """记下哪几站已经聊完：这一站的内容写进库之后，或作者说这一站不聊了、以后再说时调用。step_ids 是站 id。"""
+        unknown = [s for s in step_ids if s not in ctx.steps]
+        if unknown or not step_ids:
+            return _unknown_station(ctx, unknown[0] if unknown else ""), []
+        try:
+            before = set(progress.world_done(root, novel_id))
+            new = [s for s in dict.fromkeys(step_ids) if s not in before]
+            for step in new:
+                progress.mark_world_done(root, novel_id, step)
+            left = [title for step, title in ctx.steps.items() if step not in before and step not in new]
+            if left:
+                text = f"记下了。还没记的站：{'、'.join(left)}"
+            else:
+                card = next_step(root, novel_id, [], categories, event="world_done")
+                primary = card["primary"]
+                text = (
+                    "各站都记完了。用 ask_user 弹一张确认卡问作者要不要进整卷："
+                    f"type=confirm，text={card['text']}，primary_label={primary['label']}，"
+                    f"secondary_label={card['secondary']['label']}，primary_action={primary['action']}，"
+                    f"target={primary['target']}"
+                )
+        except (InvalidInput, NotFound) as exc:
+            return failed("没记成", exc)
+        what = "、".join(ctx.steps[s] for s in new)
+        return text, [_event("book_changed", verb="聊完了", what=what)] if new else []
+
     answered = []  # 这一轮已经替作者答过：流程已往下走，再答一次会答到下一张卡上
 
     @tool(response_format=_RESPONSE)
@@ -510,8 +587,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         create_node,
         ask_user,
         start_write_chapter,
-        start_worldbuild,
     ]
+    tools += [set_book, propose_holdings, finish_station] if ctx.opening else [start_worldbuild]
     if ctx.plan_card is not None:
         tools.append(plan_card_chapters)
     if ctx.propose_lines is not None:

@@ -58,7 +58,7 @@ export default {
           api("GET", path() + "/docs"),
           templates.value ?? api("GET", "/templates"),
           api("GET", path() + "/volumes").catch(() => []), // 只用来算"→"指向哪，拿不到不影响本页
-          api("GET", path() + "/overview").catch(() => null), // 只用来知道补完走到哪一站，拿不到就不自动补完
+          api("GET", path() + "/overview").catch(() => null), // 只用来知道是不是在开书，拿不到就不放开场白
           api("GET", path() + "/lines").catch(() => []), // 人物行上的线色点；拿不到就没有色点
         ]);
         if (isLatest()) {
@@ -124,21 +124,9 @@ export default {
     const loading = computed(() => !docs.value && !error.value);
     const hasContent = computed(() => node.value.kind !== "world" || !docs.value || docs.value.some((d) => d.has_content));
 
-    // ---- 世界观补完：站清单和"全新的书"都来自总览（后端判定）；聊天一打开放什么见 flowSession.open ----
-    const steps = computed(() => overview.value?.world.steps ?? []);
-    const autoStart = computed(() => !!overview.value?.world.empty && steps.value.length > 0);
-    const firstUndone = computed(() => steps.value.find((s) => !s.done));
-    const offer = computed(() => {
-      const title = firstUndone.value?.title;
-      if (!title) return null;
-      return {
-        ask: { text: `还有“${title}”没补完，现在补吗？`, label: "补完它" },
-        resume: true, // 停在半路的补完不自动弹卡，由聊天的常驻入口问"继续吗"
-      };
-    });
-
-    // AI 或确认卡请这本书补某一站，由本页的聊天去开：聊天栏关着要先打开
-    const stationWaiting = computed(() => chat.stationRequest?.novelId === id.value);
+    const opening = computed(() => !!overview.value?.world.opening);
+    // 有一句话正等着填进本页聊天的输入框：聊天栏关着要先打开
+    const fillWaiting = computed(() => chat.fill?.novelId === id.value);
 
     // ---- 聊天：这次说的话针对哪个对象（根页和类别页没有） ----
     const chatModifier = computed(() => {
@@ -230,7 +218,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      stationWaiting, docs, steps, autoStart, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, offer, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
+      fillWaiting, opening, docs, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY, OUTLINE_DOC,
     };
@@ -239,14 +227,14 @@ export default {
     <div class="node">
       <CrumbBar :crumbs="crumbs" />
 
-      <PageFrame kind="node" :has-content="hasContent" :loading="loading" :need-chat="stationWaiting">
+      <PageFrame kind="node" :has-content="hasContent" :loading="loading" :need-chat="fillWaiting">
         <template #toc>
           <WorldToc v-if="docs" :novel-id="id" :docs="docs" :faction-category="factionCategory" :current="current"
                    :world-active="node.kind === 'world'" :forward="forward" :add-faction="addFaction" />
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" flow :steps="steps" :ready="!loading" :auto-start="autoStart" :offer="offer" @changed="load" />
+          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" :opening="opening" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

@@ -96,7 +96,7 @@ export default {
     // ---- 新建：书名以后再起，直接进世界观 ----
     async function create() {
       const id = await createBlankNovel();
-      if (id) await router.push(worldRoute(id)); // 新书先进世界观，AI 带着补完
+      if (id) await router.push(worldRoute(id)); // 新书先进世界观，在那里和 AI 聊着开书
     }
 
     // ---- 新建卡里的台词：只是装饰，不可点；每个槽位每轮开头从 60 句里重抽 ----

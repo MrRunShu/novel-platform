@@ -3,7 +3,7 @@
 from datetime import date
 from pathlib import Path
 
-from novel_platform.flow.next_step import next_step, world_steps_done
+from novel_platform.flow.next_step import is_opening, next_step, world_steps_done
 from novel_platform.llm.context import first_sentence
 from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
 from novel_platform.storage import cardplan, changes, docs, lines, novels, outline_plan, plan, refs, resources, state
@@ -182,7 +182,9 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
             }
             for d in found
         ],
-        # 全新的书：设定、派系、人物都没写，也没补完过任何一站。聊天开场按它决定要不要自动开始补完
+        # 开书中：世界观页的聊天放开场白（判断见 is_opening）
+        "opening": is_opening(root, novel_id, steps),
+        # 全新的书：设定、派系、人物都没写，也没补完过任何一站。总览的世界观卡按它决定画哪种样子
         "empty": not done and not any(docs.has_content(d["text"]) or d.get("people") for d in found),
     }
 

@@ -1,4 +1,4 @@
-"""聊天 agent：和作者在"和 AI 聊"里对话，能读改内容、新建节点、弹卡问作者、把作者带去写章或补世界观。
+"""聊天 agent：和作者在"和 AI 聊"里对话，能读改内容、新建节点、弹卡问作者、把作者带去写章或世界观页。新书的世界观页开书也是它（见 _Mode）。
 
 一本书有多个对话（chat_sessions 表存名字等元数据），每个对话的消息存在这本书的 chat.db 检查点里
 （thread id = <小说>:chat:<对话id>），重启还在。对话（session）和页面范围（page_scope：这一次发话时作者在
@@ -8,7 +8,8 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
-  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
+  book_changed {verb, what}（开书时改了书名题材、记下了聊完的站：没有撤销）；
+  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
@@ -40,24 +41,34 @@ from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.chat.tools import ChatToolContext, answer_text, build_tools
 from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.flow import discussion
+from novel_platform.flow.next_step import is_opening
 from novel_platform.flow.world_replies import AnswerItem
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt
 from novel_platform.llm.parsing import describe_errors, parse_title
 from novel_platform.llm.usage import block_tag
-from novel_platform.storage import cardplan, changes, chat_sessions, docs, lines, novels, plan, refs
+from novel_platform.skills.pick import skill_section
+from novel_platform.skills.switches import read_genres_whitelist
+from novel_platform.storage import cardplan, changes, chat_sessions, docs, lines, novels, plan, refs, state
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "聊天"
 _INTERRUPT = "__interrupt__"  # langgraph 的暂停在 updates 流和检查点里用的键
-_HISTORY_EVENTS = ("changed", "node_created", "skill_read")  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
+_HISTORY_EVENTS = (
+    "changed",
+    "node_created",
+    "book_changed",
+    "skill_read",
+)  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
 _STREAM_MODES = ["messages", "updates"]
 _LIST_MAX = 40  # 摘要里最多列这么多项
 CHAT_DB = "chat.db"  # 聊天的检查点库，和流程的 checkpoints.db 分开
 SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技巧格子
 DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
+OPENING_SKILL_CELLS = ("01_故事引擎", "02_总纲", *SKILL_CELLS)  # 开书时多两格
+_OPENING_SKILLS = ("卖点一句话", "想卖点候选")  # 开书时全文放在系统提示词末尾（prompts/chat_opening.md 里指着它们）
 _UNDOABLE_EVENTS = ("changed", "node_created")
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
@@ -89,6 +100,20 @@ class Page:
     scope: str  # world / volume:<卷id> / card:<卡id>
     card_visible: bool = False  # 页面上现在有没有显示着那张补完问题卡：没显示就不给代答工具，也不把卡给模型看
     new_card: bool = False  # 范围是整卷、但作者其实在"新故事卡"页（卡还没建出来）
+
+
+@dataclass(frozen=True)
+class _Mode:
+    """这一轮是推演、开书还是普通聊天：三者的差别（多一节哪份提示词、能查哪些技巧、有没有开书工具）只在这里定。"""
+
+    prompt: str = ""  # 接在 chat_system 后面的提示词名
+    skill_cells: tuple[str, ...] = SKILL_CELLS
+    opening: bool = False
+
+
+_PLAIN = _Mode()
+_DEDUCE = _Mode("chat_deduce", DEDUCE_SKILL_CELLS)
+_OPENING = _Mode("chat_opening", OPENING_SKILL_CELLS, opening=True)
 
 
 def _event(name: str, **data) -> dict:
@@ -279,8 +304,15 @@ class ChatManager:
 
     # ---- agent ----
 
+    def _mode(self, novel_id: str, page: Page, deduce: bool) -> _Mode:
+        if deduce:
+            return _DEDUCE
+        if page.scope == "world" and is_opening(self._service.root, novel_id, self._service.steps):
+            return _OPENING
+        return _PLAIN
+
     def _tool_context(
-        self, novel_id: str, page: Page, skill_cells: tuple[str, ...] = (), reply: Optional[RunningReply] = None
+        self, novel_id: str, page: Page, mode: _Mode = _Mode(skill_cells=()), reply: Optional[RunningReply] = None
     ) -> ChatToolContext:
         svc = self._service
         page_scope = page.scope
@@ -289,7 +321,7 @@ class ChatManager:
             svc.root,
             novel_id,
             svc.categories,
-            frozenset(s["id"] for s in svc.steps),
+            {s["id"]: s["title"] for s in svc.steps},
             question=self._pending_question(novel_id, kind, page_scope) if page.card_visible else None,
             may_act=reply.start_tool if reply else lambda: True,
             pending_question=lambda: self._pending_question(novel_id, kind, page_scope),
@@ -332,11 +364,27 @@ class ChatManager:
                 if kind == "volume" and not page.new_card
                 else None
             ),
-            skill_cells=skill_cells,
+            skill_cells=mode.skill_cells,
+            opening=mode.opening,
         )
 
-    def _system_prompt(self, novel_id: str, deduce: bool = False) -> str:
-        """系统提示词（推演对话再加一节）加上这本书的线目录和人物目录：每次发送现取，作者新建了线、人物下一句话就看得到。
+    def _opening_parts(self, novel_id: str) -> tuple[str, str]:
+        """开书时多给的两段：这本书现取的材料（放在提示词后面）和两条技巧全文（放在最末尾）。"""
+        svc = self._service
+        meta = novels.get_meta(svc.root, novel_id)
+        material = context.opening_material(
+            meta["title"],
+            meta["genres"],
+            read_genres_whitelist(),
+            novels.MAX_GENRES,
+            svc.steps,
+            set(state.world_done(svc.root, novel_id)),
+            svc.guide["docs"],
+        )
+        return material, skill_section(*_OPENING_SKILLS).strip()
+
+    def _system_prompt(self, novel_id: str, mode: _Mode = _PLAIN) -> str:
+        """系统提示词（推演、开书各再加一节）加上这本书的线目录和人物目录：每次发送现取，作者新建了线、人物下一句话就看得到。
         线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
         svc = self._service
         confirmed = [
@@ -349,18 +397,21 @@ class ChatManager:
             for d in docs.list_docs(svc.root, novel_id, svc.categories)
             for p in d.get("people", [])
         ]
+        material, skills = self._opening_parts(novel_id) if mode.opening else ("", "")
         parts = (
             load_prompt("chat_system"),
-            load_prompt("chat_deduce") if deduce else "",
+            load_prompt(mode.prompt) if mode.prompt else "",
+            material,
             context.chat_directory(confirmed, people),
+            skills,
         )
         return "\n\n".join(p for p in parts if p)
 
     def _agent(
         self, novel_id: str, page: Page, deduce: bool, model, saver: SqliteSaver, reply: Optional[RunningReply] = None
     ):
-        cells = DEDUCE_SKILL_CELLS if deduce else SKILL_CELLS
-        tools = build_tools(self._tool_context(novel_id, page, cells, reply))
+        mode = self._mode(novel_id, page, deduce)
+        tools = build_tools(self._tool_context(novel_id, page, mode, reply))
 
         def summarize(text: str) -> str:
             # 用不带回调的原模型：在图里调用，用量和轨迹回调从运行配置继承，不能记两遍
@@ -379,7 +430,7 @@ class ChatManager:
             return create_react_agent(
                 model,
                 tools,
-                prompt=self._system_prompt(novel_id, deduce),
+                prompt=self._system_prompt(novel_id, mode),
                 pre_model_hook=window,
                 state_schema=_ChatState,
                 checkpointer=saver,

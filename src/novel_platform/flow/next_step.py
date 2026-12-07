@@ -85,6 +85,18 @@ def world_steps_done(root: Path, novel_id: str, steps: list[dict], categories: d
     return {s["id"] for s in steps if s["id"] in recorded or (s["docs"] and set(s["docs"]) <= written)}
 
 
+def is_opening(root: Path, novel_id: str, steps: list[dict]) -> bool:
+    """是不是在开书：世界观各站还没记满（只认记录，不看设定有没有内容），并且全书还没有卷纲、故事卡（章挂在卡下）。
+    后一条是为了写过内容的老书不被当成"刚开始"。聊天和页面都只认这一个判断。"""
+    if {s["id"] for s in steps} <= set(state.world_done(root, novel_id)):
+        return False
+    return not any(
+        docs.has_content(plan.read_outline(root, novel_id, volume=v["id"]))
+        or plan.read_cards(root, novel_id, volume=v["id"])
+        for v in plan.list_volumes(root, novel_id)
+    )
+
+
 def _overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
     """总览：按创作的先后顺序找第一件还没做的事；都做了就接着最近动过的卡。"""
     done = world_steps_done(root, novel_id, steps, categories)

@@ -12,7 +12,7 @@ import { api, errorText } from "../api.js";
 // handled 是这次页面会话里作者处理过的建议卡 {novelId:kind:key: {novelId, volume, item, phase: accepted|rejected}}（目前只有 kind=card 会进来）：刷新后消失，
 // 放这里是因为拒绝新建的卡会换页，"已拒绝…撤销"那一行要在整卷页的聊天里接着显示。
 // asks 是页面想以作者的名义对 AI 说的话 [{novelId, scope, text, notes, onRejected}]：对应对话的面板空下来（加载完、不忙）后替作者发出去；onRejected(原因) 在服务器开流前就拒绝时调用，让页面把字和草稿放回去。
-// stationRequest 是"请开始补某一站" {novelId, step}（AI 或确认卡提的）：世界观页的聊天空下来后取走。
+// fill 是"请先填进世界观聊天输入框的一句话" {novelId, text}（总览点的台词、被带去接着聊某一站）：那一页的输入框取走；只在内存里，不自动发。
 // suggestTick 加一，所有聊天面板就重取建议卡（页面上别处规划了章表时用）。
 // applyTick 加一并记下 applyScope，对应对话的面板就替作者点一下"交给 AI"（聚焦页批注"发送给 AI"时用，见 requestApply）。
 export const chat = reactive({
@@ -26,7 +26,7 @@ export const chat = reactive({
   annoOpen: "",
   handled: {},
   asks: [],
-  stationRequest: null,
+  fill: null,
   suggestTick: 0,
   applyTick: 0,
   applyScope: "",
@@ -34,8 +34,8 @@ export const chat = reactive({
 });
 
 export const refreshSuggestions = () => chat.suggestTick++;
-export const requestStation = (novelId, step = "") => {
-  chat.stationRequest = { novelId, step };
+export const fillWorldChat = (novelId, text) => {
+  chat.fill = { novelId, text };
 };
 export const requestApply = (scope) => {
   chat.applyScope = scope;
