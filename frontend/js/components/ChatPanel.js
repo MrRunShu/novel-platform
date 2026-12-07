@@ -335,8 +335,9 @@ export default {
       return now.deduce ? CHAT_SESSIONS.openingDeduce : CHAT_SESSIONS.openingChat;
     });
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
-    const greet = computed(() => props.opening && settled.value && untouched.value && !sessionOf(chatSessions.currentId)?.deduce);
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, flowEntry, emptyText, untouched, greet, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
+    const deducing = computed(() => !!sessionOf(chatSessions.currentId)?.deduce);
+    const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, flowEntry, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, single, handoverDisabled, suggest, flowing, busy, undo, retry, stop, flow, list, onScroll, send, handoverLabel, onHandover, locked, restDisabled, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -344,7 +345,7 @@ export default {
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <div v-if="summarized" class="row row--note row--quiet"><div class="row__line"><span class="row__text">{{ summarizedText }}</span></div></div>
         <div v-if="greet" class="bubble bubble--ai">{{ greeting }}</div>
-        <p v-else-if="!opening && (chatSessionsCurrent ? untouched : !items.length && !suggestions.length && !ability.item.value && !questions.length)" class="chat__empty">{{ emptyText }}</p>
+        <p v-else-if="(!opening || deducing) && (chatSessionsCurrent ? untouched : !items.length && !suggestions.length && !ability.item.value && !questions.length)" class="chat__empty">{{ emptyText }}</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 

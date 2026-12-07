@@ -92,7 +92,8 @@ def test_recorded_stations_are_marked_and_all_of_them_end_the_opening(tmp_path, 
     system = system_of(svc, nid, fake)
     assert "现在是开书" not in system and "卖点一句话的原文" not in system
     names = set(tools_of(svc, nid))
-    assert not OPENING_TOOLS & names and "start_worldbuild" in names
+    assert "finish_station" not in names and "start_worldbuild" in names
+    assert {"set_book", "propose_holdings"} <= names  # 记完 5 站后照样能改书名和金手指
 
 
 @pytest.mark.parametrize("written", ["outline", "card"])
@@ -111,7 +112,7 @@ def test_deduce_sessions_and_other_pages_do_not_enter_the_opening(tmp_path):
     svc, nid, fake = make(tmp_path)
     volume = plan.first_volume(svc.root, nid)
     assert not OPENING_TOOLS & set(tools_of(svc, nid, f"volume:{volume}"))
-    assert not OPENING_TOOLS & set(tools_of(svc, nid, deduce=True))
+    assert "finish_station" not in tools_of(svc, nid, deduce=True)
     assert "现在是开书" not in system_of(svc, nid, fake, f"volume:{volume}")
 
 

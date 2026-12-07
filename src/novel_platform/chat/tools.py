@@ -70,7 +70,7 @@ class ChatToolContext:
         None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
     )
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
-    opening: bool = False  # 开书中：多 set_book、propose_holdings、finish_station，没有 start_worldbuild
+    opening: bool = False  # 开书中：多 finish_station，没有 start_worldbuild
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
 
@@ -588,13 +588,13 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         ask_user,
         start_write_chapter,
     ]
-    tools += [set_book, propose_holdings, finish_station] if ctx.opening else [start_worldbuild]
+    tools += [finish_station] if ctx.opening else [start_worldbuild]
     if ctx.plan_card is not None:
         tools.append(plan_card_chapters)
     if ctx.propose_lines is not None:
         tools.append(propose_lines)
     if ctx.abilities:
-        tools += [read_abilities, propose_abilities]
+        tools += [read_abilities, propose_abilities, set_book, propose_holdings]  # 世界观页的东西，开书完了也要能改
     if ctx.directions is not None:
         tools.append(propose_directions)
     if ctx.propose_beats is not None:
