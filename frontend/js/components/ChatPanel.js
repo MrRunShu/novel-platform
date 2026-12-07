@@ -4,6 +4,7 @@ import { useCardHandover } from "../cardHandover.js";
 import { chatItems, recordOf, stillLive } from "../flowRows.js";
 import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
+import { setPassed, shownCards, track } from "../passedCards.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
 import { useAbilityProposal } from "../abilities/abilityProposal.js";
@@ -86,7 +87,7 @@ export default {
     opener: { type: String, default: "" }, // 进页面时 AI 说的一句（只在界面里，不进模型记忆）；页面数据到了、确实该说才给
     newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 cardHandover.js）
-    writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后
+    writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后；停下后和别的末尾卡一样，发话就过去
     canReplan: Boolean, // 卡页：章表现在能重新规划；聊天里新线被采纳后的那一行才放"去重新规划"
     questions: { type: Array, default: () => [] }, // 卡页：这张卡"缺信息的问题" [{q, a}]，非空就在消息流里放问题卡（只用于有 planBase 的卡页）
     suggestVolume: { type: String, default: "" }, // 有值：消息流末尾放这一卷里待采纳的建议卡（卡页只放这张卡自己的）；空串不放
@@ -290,17 +291,26 @@ export default {
     onBeforeUnmount(() => follow?.disconnect());
     async function send(payload, restore) {
       stick = true;
-      const passed = waiting.value.filter((c) => c.page !== false).slice(0, 30).map(recordOf); // 发话这一刻末尾的卡
+      const passed = passing();
       if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
       markUsed(chatSessions.currentId);
-      session.send({ ...payload, passed }, restore)?.finally(refreshSessions);
+      const novelId = props.novelId;
+      setPassed(novelId, passed);
+      const rejected = (why) => {
+        setPassed(novelId, passed, false);
+        restore?.(why);
+      };
+      session.send({ ...payload, passed }, rejected)?.finally(refreshSessions);
       nextTick(toBottom);
     }
 
     const { messages, busy, stopping, summarized, undo, retry, stop } = session;
     useSuggestionHistory(suggest.list, settled, messages, session.add);
+    // 写章状态分两种：进行中的一直画；已经停下的（写完、出错）算末尾的卡
+    const runEnded = computed(() => ["done", "error"].includes(props.writeStatus?.phase));
     // 消息流最末尾的待处理卡：只画还在等作者的（见 flowRows.js）；采纳、拒绝过的已经变成上面的历史行。
     // 对话还原完才画：记录在历史里，还没取到时会把收起过的卡又画出来
+    const live = computed(() => stillLive(messages.value, props.novelId));
     const waiting = computed(() => {
       if (!settled.value) return [];
       const asked = props.questions.length && props.planBase && props.canReplan;
@@ -308,13 +318,25 @@ export default {
         ...suggest.list.value.filter((s) => s.phase === "pending"),
         ability.item.value,
         asked ? { kind: "questions", card_id: props.scope, questions: props.questions } : null,
-      ].filter(Boolean).filter(stillLive(messages.value));
+        runEnded.value ? props.writeStatus : null,
+      ].filter(Boolean).filter((card) => live.value(recordOf(card).key));
     });
-    const suggestions = computed(() => waiting.value.filter((c) => c.kind !== "abilities" && c.kind !== "questions"));
+    watch(
+      () => waiting.value.map(recordOf),
+      (now, before) => settled.value && track(props.novelId, now, before),
+    );
+    // 这句话要带走的记录：别的页面上摆出来过的卡、这一页末尾的卡、采纳拒绝后还以卡的样子留着的那几张
+    function passing() {
+      const handled = messages.value.filter((m) => m.kind === "suggest" && !m.undone).map((m) => m.item);
+      const records = [...shownCards(props.novelId), ...[...waiting.value, ...handled].map(recordOf)];
+      return [...new Map(records.filter((r) => live.value(r.key)).map((r) => [r.key, r])).values()].slice(0, 30);
+    }
+    const suggestions = computed(() => waiting.value.filter((c) => !["abilities", "questions", "run"].includes(c.kind)));
     const abilityShown = computed(() => waiting.value.find((c) => c.kind === "abilities"));
     const questionsShown = computed(() => waiting.value.some((c) => c.kind === "questions"));
+    const writeShown = computed(() => (runEnded.value ? waiting.value.find((c) => c.kind === "run") : props.writeStatus));
     // "这张卡里我提了 N 条…"那一句排在消息之后、建议卡之前，和聊天里别的提示行是同一种行
-    const items = computed(() => [...chatItems(messages.value), ...(suggest.proposed.value ? [{ key: "proposed", m: suggest.proposed.value }] : [])]);
+    const items = computed(() => [...chatItems(messages.value, live.value), ...(suggest.proposed.value ? [{ key: "proposed", m: suggest.proposed.value }] : [])]);
     const LA = LABELS.anno;
     // 还没人说过话的对话，顶上放一句开场白（说明上下文是干净的）；还没有对话时是原来的空白提示
     const emptyText = computed(() => {
@@ -325,7 +347,7 @@ export default {
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
     const deducing = computed(() => !!sessionOf(chatSessions.currentId)?.deduce);
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, send, onHandover, locked, replyTo };
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -369,7 +391,7 @@ export default {
         <QuestionCard v-if="questionsShown" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
         <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" :can-replan="canReplan" @replan="$emit('replan')" />
         <SuggestionCard v-if="abilityShown" :item="abilityShown" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
-        <WriteStatus v-if="writeStatus" :status="writeStatus" @stop="$emit('stop-write')" @result="$emit('see-result')" />
+        <WriteStatus v-if="writeShown" :status="writeShown" @stop="$emit('stop-write')" @result="$emit('see-result')" />
       </div>
       <Composer :modifier="modifier" :scope="scope" :busy="busy" :locked="locked" :handover="single" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
     </section>`,

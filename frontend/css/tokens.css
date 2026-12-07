@@ -64,8 +64,6 @@
   --suggest-bg: #E9EFEA;       /* 总览建议位的底 */
   --suggest-dot: #C5D4C9;      /* 建议位里没选中的圆点 */
   --honey-v: linear-gradient(180deg, #F6DE6E, #E7C443);  /* "交给 AI 了"那一站的圆点 */
-  --dot-skip: #C9D3CB;         /* 细行里没回答、点了次按钮的空心圆点描边 */
-  --trail-hover: rgba(31, 42, 36, 0.05);
   --row-hover: #F3F6F2;        /* 时间线一行悬停底 */
   --word-hover: #1F3D2C;       /* 设定名/台词悬停 */
   --quote-s: #7F9C8B;          /* 台词小档 */

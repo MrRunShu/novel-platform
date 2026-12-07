@@ -282,7 +282,6 @@ svg { display: block; flex: 0 0 auto; }
 @keyframes segbreath { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
 @keyframes pop { 0% { transform: scale(0); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
 @keyframes trblink { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
-@keyframes trin { from { opacity: 0; transform: translateY(-4px); } }
 @keyframes breathe { 0% { box-shadow: 0 0 0 0 rgba(63, 116, 85, 0.38); } 70% { box-shadow: 0 0 0 9px rgba(63, 116, 85, 0); } 100% { box-shadow: 0 0 0 0 rgba(63, 116, 85, 0); } }
 @keyframes lin { from { transform: scaleY(0); } }
 @keyframes win0 { from { opacity: 0.25; transform: translateY(14px); } }
@@ -823,33 +822,15 @@ svg { display: block; flex: 0 0 auto; }
 .qcard__actions .soft-btn { padding: 0 18px; }
 .qcard__actions .soft-btn--deep { padding: 0 22px; }
 
-/* 聊天里回答过的卡折成的细行（画布 WorldView2 "补完后确认"） */
-.trail { display: flex; flex-direction: column; gap: 2px; padding: 2px 0; }
-.trail__item { position: relative; }
-.trail__row {
-  display: flex; align-items: center; gap: 10px; box-sizing: border-box; max-width: 100%; min-height: 36px; padding: 0 10px 0 8px; border: 0; border-radius: 12px;
-  background: transparent; font-family: inherit; font-size: 13px; line-height: 1.5; color: var(--muted); text-align: left;
-}
-.trail__row--btn { cursor: pointer; }
-.trail__row--btn:hover { background: var(--trail-hover); }
-.trail__dot { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; box-sizing: border-box; font-size: 10px; font-weight: 700; }
-.trail__dot--done { background: var(--accent); color: var(--on-deep); }
-.trail__dot--skip { border: 2px solid var(--dot-skip); background: var(--surface); }
-.trail__text { min-width: 0; overflow-wrap: anywhere; }
-.trail__no { color: var(--step-no); font-weight: 400; font-variant-numeric: tabular-nums; }
-.trail__no { margin-right: 8px; }
-.trail__name { color: var(--ink); font-weight: 500; }
-.trail__rest { color: var(--faint-green); }
+/* 过去了的卡：灰色文字，没有框和底色 */
+.trail { display: flex; flex-direction: column; gap: 10px; padding: 2px 6px; font-size: 13px; line-height: 1.7; color: var(--muted); overflow-wrap: anywhere; }
+.trail__title { font-weight: 700; }
+.trail__text--folded { max-height: 5.1em; overflow: hidden; }
+.trail__more { min-height: 28px; padding: 0; border: 0; background: transparent; font: inherit; color: var(--muted); text-decoration: underline; cursor: pointer; }
 .trail__dots i { display: inline-block; width: 3px; height: 3px; margin-left: 3px; border-radius: 50%; background: currentColor; vertical-align: middle; animation: trblink 1.4s infinite; }
 .trail__dots i:nth-child(2) { animation-delay: 0.2s; }
 .trail__dots i:nth-child(3) { animation-delay: 0.4s; }
-.trail__chev { display: flex; color: var(--faint-green); transition: transform 0.25s; }
-.trail__chev--open { transform: rotate(180deg); }
-.trail__body { display: flex; flex-direction: column; gap: 8px; margin: 2px 0 10px 38px; font-size: 13px; line-height: 1.7; color: var(--ink); animation: trin 0.25s ease-out; }
-.trail__q { color: var(--faint-green); }
-.trail__body { min-width: 0; overflow-wrap: anywhere; }
-.trail__body--skip { color: var(--muted); }
-@media (prefers-reduced-motion: reduce) { .trail__dots i, .trail__body { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .trail__dots i { animation: none; } }
 
 /* 输入区：一个大圆角整体 */
 .composer-wrap { padding: 8px 20px 20px; box-sizing: border-box; }

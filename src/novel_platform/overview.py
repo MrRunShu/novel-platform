@@ -97,8 +97,7 @@ def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
     directions（AI 提的三个方向，等作者选：{target: volume|card, card_id?, options}）、
     outline（选定方向后写好的卷纲草稿，等作者采纳：{one_line, points, direction}）、
     lines（聊天里提的、已挂在某张卡上等作者确认的新线，一条线一项：{target: card, card_id, name, one_line: 作用, act: 对它做什么}，key 是线 id）。
-    key 在同一种 kind 里唯一。
-    directions、outline 另带 page：中间页面上有没有同一份可以操作；没有的聊天里要一直能点。"""
+    key 在同一种 kind 里唯一。"""
     waiting = outline_plan.volume_state(root, novel_id, volume)
     feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume)]
     for card in plan.read_cards(root, novel_id, volume=volume):
@@ -115,21 +114,16 @@ def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
                         "act": line["kind"],
                     }
                 )
-    if waiting["directions"]:  # 整卷页只在还没有卷纲时画方向卡
-        page = not docs.has_content(plan.read_outline(root, novel_id, volume=volume))
-        options = waiting["directions"]
-        feed.append({"kind": "directions", "key": volume, "target": "volume", "options": options, "page": page})
-    cores = {c["id"]: c["core"] for c in plan.read_cards(root, novel_id, volume=volume)}
-    for card_id, options in waiting["cards"].items():  # 卡页只在卡纲还没内容时画方向卡
-        item = {"kind": "directions", "key": card_id, "target": "card", "card_id": card_id, "options": options}
-        feed.append({**item, "page": not cores[card_id]})
+    if options := waiting["directions"]:
+        feed.append({"kind": "directions", "key": volume, "target": "volume", "options": options})
+    for card_id, options in waiting["cards"].items():
+        feed.append({"kind": "directions", "key": card_id, "target": "card", "card_id": card_id, "options": options})
     if proposal := waiting["proposal"]:
         body = proposal["body"]
         feed.append(
             {
                 "kind": "outline",
                 "key": volume,
-                "page": False,  # 卷纲草稿只有聊天里能采纳
                 "one_line": first_sentence(plan.section_text(body, OUTLINE_FIRST_SECTION)),
                 "points": plan.section_titles(body),
                 "direction": proposal["direction"],

@@ -26,7 +26,7 @@ export function useContinuousWrite({ chapters, write, begin }) {
 
   function finish(mine, phase, message = "") {
     if (mine !== token) return;
-    Object.assign(run, { phase, message, stopping: false });
+    Object.assign(run, { phase, message, stopping: false, at: Date.now() });
   }
 
   async function start() {
@@ -125,7 +125,7 @@ export function useContinuousWrite({ chapters, write, begin }) {
   const status = computed(() => {
     // 停止后不留状态卡（点停止的人已经知道停了，已写的章和写到一半的章在章表里看得到）；出错和写完才留
     if (run.phase !== "idle" && run.phase !== "stopped") {
-      const base = { kind: "run", phase: run.phase, dots: dots(), message: run.message };
+      const base = { kind: "run", phase: run.phase, at: run.at, dots: dots(), message: run.message };
       if (run.phase === "running") {
         const c = writingChapter();
         return { ...base, title: L.writing(nameOf(c, write.state.position, write.state.title)), sub: L.progress(run.wrote + 1, run.total, run.wrote), pct: progress(), stopping: run.stopping };
