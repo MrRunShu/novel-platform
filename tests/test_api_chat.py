@@ -107,7 +107,12 @@ def test_confirm_card_answer(tmp_path):
 def test_history_returns_messages(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("在的。")])
     sid = _sid(client, nid)
-    assert client.get(_url(nid, sid)).json() == {"messages": [], "pending": None}
+    assert client.get(_url(nid, sid)).json() == {
+        "messages": [],
+        "pending": None,
+        "busy": False,
+        "context_summarized": False,
+    }
     _post(client, _url(nid, sid), {"text": "你好", "quote": {"ref": DOC, "text": "原来"}})
     messages = client.get(_url(nid, sid)).json()["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant"]
@@ -184,13 +189,11 @@ def test_answer_requires_page_scope(tmp_path):
     assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": {"skip": True}})).status_code == 200
 
 
-def test_send_with_a_waiting_card_and_answer_without_one_are_400(tmp_path):
+def test_answer_without_a_card_and_bad_answers_are_400(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
     sid = _sid(client, nid)
     assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": {"skip": True}})).status_code == 400
     _post(client, _url(nid, sid), {"text": "开始"})
-    response = client.post(_url(nid, sid), json=_with_scope({"text": "不理卡"}))
-    assert response.status_code == 400 and response.json()["error"] == "InvalidInput"
     assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": {"bad": 1}})).status_code == 400
 
 

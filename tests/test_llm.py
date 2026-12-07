@@ -320,7 +320,8 @@ class APIConnectionError(Exception):
 )
 def test_call_failed_names_the_cause_and_the_next_step(exc, hint):
     error = llm.call_failed(exc)
-    assert isinstance(error, LLMError) and hint in str(error) and "原始说明" not in str(error)
+    assert isinstance(error, LLMError) and hint in str(error)
+    assert str(error).endswith(f"（{exc}）")  # 原文放在中文提示后面的括号里
 
 
 @pytest.mark.parametrize("exc", [_WithStatus(418), ConnectError("连接被重置"), RuntimeError("别的毛病")])

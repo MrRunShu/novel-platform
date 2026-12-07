@@ -4,6 +4,8 @@
 参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
 answer_pending_question 只在作者面前停着一张补完流程的问题卡时才有（建工具表时定）：它走 reply_flow，和点卡上的“我来填”同一条路，
 流程的下一步结果作为 flow 事件交给页面。
+作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
+返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
 ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 interrupt 之前只做校验，不产生副作用。
 同一轮里和它并列的其它工具（比如 edit_content）是各自独立的任务，已经完成的不会在恢复时重跑（langgraph v2）。
 """
@@ -11,10 +13,12 @@ ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 int
 import json
 import re
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
-from typing import Callable, Literal, Optional
+from typing import Annotated, Callable, Literal, Optional
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, InjectedToolCallId, tool
+from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
 from novel_platform import templates
@@ -29,8 +33,10 @@ from novel_platform.storage.files import file_lock
 
 _RESPONSE = "content_and_artifact"
 _MUST_EXIST = ("card", "chapter")  # 这两种 write_ref 会凭空新建；新建要走 create_node 或写章
+_STOPPED = "作者点了停止，这一步没有执行。"
+_ONE_CARD = "没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
 START_WRITING_HINT = (
-    "下一步：规划好的章表已经出现在当前页面上，聊天里也出现了一张建议卡，列着每章一行和终点；"
+    "下一步：章表已经存进这张卡，页面上应当有一张建议卡列着每章一行和终点（页面显示与否你看不到）；"
     "让作者看一眼，没问题就点建议卡上的“采纳”，不满意可以点“拒绝”（拒绝会还原成规划前的样子）。"
     "想细改章表时才需要进聚焦模式（卡纲右上角），这只是可选项。"
 )
@@ -62,6 +68,7 @@ class ChatToolContext:
         None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
     )
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
+    may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
 
 
 def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
@@ -110,7 +117,7 @@ def _check_same_people(root: Path, novel_id: str, faction_id: str, new_text: str
         )
 
 
-def _answer_text(payload: dict, answer) -> str:
+def answer_text(payload: dict, answer) -> str:
     """作者对卡的回答（question：{'answers': …} 或 {'skip': True}；confirm：'primary' / 'secondary'），整理成给模型看的一段话。"""
     if payload["type"] == "question":
         records = discussion.records(payload["card"], answer.get("answers", {}), 0)
@@ -119,7 +126,11 @@ def _answer_text(payload: dict, answer) -> str:
             return "作者跳过了这张问题卡，没有回答。"
         return "作者的回答：\n" + "\n".join(lines)
     chosen = payload["primary"] if answer == "primary" else payload["secondary"]
-    note = "页面会执行这个按钮的动作，你不用再做一遍。" if answer == "primary" else ""
+    note = (
+        "这个按钮的动作交给页面去做，做没做成你看不到；你不用再做一遍，也不要说已经完成。"
+        if answer == "primary"
+        else ""
+    )
     return f"作者点了「{chosen['label']}」。{note}".strip()
 
 
@@ -155,10 +166,25 @@ def _answer_items(question_card: dict, answer: str, answers: Optional[dict[str, 
 def _flow_outcome(result: dict) -> str:
     """流程回复之后的下一步，说给模型听：页面会把它展示给作者，模型不用复述。"""
     if result.get("pending") and result.get("kind") == "error":
-        return f"已交给补完流程，但流程出错暂停了（{result.get('message', '')}）；页面上有提示，让作者在页面上处理。"
+        return f"已交给补完流程，但流程出错暂停了（{result.get('message', '')}）；让作者在页面上处理。"
     if result.get("pending"):
-        return "已把作者的回答交给补完流程，只是记下了回答，设定还没有写进库；如果流程还有下一张问题卡，页面会显示它。不要复述问题，不要说已经写入，也不要断言卡已经弹出。"
-    return "已把作者的回答交给补完流程，这一轮补完已经完成；结果由系统告诉作者，不要复述。"
+        return "已把作者的回答交给补完流程，只是记下了回答，设定还没有写进库；流程还停在下一张问题卡上。不要复述问题，不要说已经写入，也不要断言卡已经弹出。"
+    return "已把作者的回答交给补完流程，这一轮补完已经完成；不要复述结果。"
+
+
+def _first_ask(messages: list, tool_call_id: str) -> bool:
+    """这个调用是不是本轮模型回复里的第一个 ask_user：只有第一个能弹卡（两张卡同时停住，页面只画得出一张）。"""
+    calls = next((m.tool_calls for m in reversed(messages) if getattr(m, "tool_calls", None)), [])
+    asks = [c["id"] for c in calls if c["name"] == "ask_user"]
+    return not asks or asks[0] == tool_call_id
+
+
+def _stoppable(func: Callable, may_act: Callable[[], bool]) -> Callable:
+    @wraps(func)  # 保住签名：langchain 靠它认出要注入的参数
+    def run(*args, **kwargs):
+        return func(*args, **kwargs) if may_act() else (_STOPPED, [])
+
+    return run
 
 
 def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
@@ -243,6 +269,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
 
     @tool(response_format=_RESPONSE)
     def ask_user(
+        state: Annotated[dict, InjectedState],
+        tool_call_id: Annotated[str, InjectedToolCallId],
         type: Literal["question", "confirm"],
         card: Optional[Card] = None,
         text: str = "",
@@ -251,11 +279,13 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         primary_action: Optional[Literal[ACTIONS]] = None,
         target: str = "",
     ):
-        """向作者弹一张卡，作者点完才继续；不要和别的工具在同一轮里一起调。
+        """向作者弹一张卡，作者点完才继续；一次只弹一张，不要和别的工具在同一轮里一起调。
         type=question：弹小问题卡，给 card（questions，每题带选项）。
         type=confirm：弹确认卡，给 text（一段话）、primary_label（主按钮）、可选 secondary_label（次按钮，默认“先看看”）、
         primary_action（goto 跳页面，target 填页面路由；write_chapter 去写章，target 填故事卡 ref；
         start_worldbuild 去补世界观，target 可填站 id；dismiss 只关掉）。"""
+        if not _first_ask(state["messages"], tool_call_id):
+            return _ONE_CARD, []
         try:
             payload = (
                 _question_payload(card)
@@ -265,11 +295,11 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         except (InvalidInput, NotFound) as exc:
             return failed("没弹出卡", exc)
         answer = interrupt(payload)  # 恢复时从头重跑；上面只有校验
-        return _answer_text(payload, answer), []
+        return answer_text(payload, answer), []
 
     @tool(response_format=_RESPONSE)
     def start_write_chapter(card: str, idea: str = ""):
-        """让作者去写某张故事卡的下一章：只把作者带到写章页，章由写章环节写，不在聊天里写。
+        """让作者去写某张故事卡的下一章：只请页面打开写章页，章由写章环节写，不在聊天里写。
         card 是故事卡的 ref（card:卡id）；idea 是作者对这一章的要求，没有就留空。"""
         try:
             _card_ref(ctx, card)
@@ -277,14 +307,20 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return failed("去不了写章页", exc)
         if not planned_left(ctx.root, ctx.novel_id, card):
             return NO_PLANNED_CHAPTERS, []
-        return "已带作者去写章页。", [_event("open_write", card_ref=card, idea=idea.strip())]
+        return (
+            "已请页面打开这张卡的写章页；打没打开你看不到，只说接下来在写章页写，不要说已经带到或已经开始写。",
+            [_event("open_write", card_ref=card, idea=idea.strip())],
+        )
 
     @tool(response_format=_RESPONSE)
     def start_worldbuild(step: str):
-        """让作者去补世界观的某一站：只把作者带过去，由补完流程向作者提问。step 是站 id。"""
+        """让作者去补世界观的某一站：只请页面开始这一站，由补完流程向作者提问。step 是站 id。"""
         if step not in ctx.step_ids:
             return f"不认识的补完站：{step!r}；可用：{', '.join(sorted(ctx.step_ids))}", []
-        return "已带作者去补世界观。", [_event("open_world", step=step)]
+        return (
+            "已请页面开始补这一站；页面有没有开始你看不到，只说接下来在页面上补这一站，不要说已经带到或问题卡已经弹出。",
+            [_event("open_world", step=step)],
+        )
 
     @tool(response_format=_RESPONSE)
     def plan_card_chapters(opinion: str = ""):
@@ -304,13 +340,14 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     def propose_directions():
         """让 AI 给当前页面的对象提三个方向：整卷页给这一卷的卷纲提，故事卡页给当前这张还没有章的卡提。
         作者说"帮我想想这一卷怎么写""提几个方向""不知道写什么"时用它。它只提方向，不会改卷纲或卡；
-        聊天里会出现三张方向卡，作者点"选这个"之后 AI 才往下写，写好的结果还要作者点"采纳"才生效。"""
+        页面用三张方向卡给作者挑，作者点"选这个"之后 AI 才往下写，写好的结果还要作者点"采纳"才生效。"""
         try:
             ctx.directions()
         except (InvalidInput, NotFound) as exc:
             return failed("没提成", exc)
         return (
-            "已提出三个方向：聊天里出现了三张方向卡，作者点“选这个”后才会往下规划。请告诉作者方向已经列出来了、请他选；不要替他选，也不要说已经改了。",
+            "三个方向已经存下，页面应当用三张方向卡给作者挑（页面显示与否你看不到）；作者点“选这个”后才会往下规划。"
+            "请告诉作者方向提好了、请他选；不要替他选，也不要说已经改了。",
             [_event("directions")],
         )
 
@@ -324,7 +361,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         except (InvalidInput, NotFound) as exc:
             return failed("没提成", exc)
         return (
-            f"已提出 {len(done['beats'])} 个待确认的节拍：整卷页的节拍表里出现了淡金虚线的节拍，作者点“采纳”才算数。"
+            f"已提出 {len(done['beats'])} 个待确认的节拍：它们在整卷页的节拍表里用淡金虚线标着，作者点“采纳”才算数。"
             "请告诉作者提了几个、让他去节拍表看；不要说已经加入了。",
             [_event("proposed", beats=len(done["beats"]))],
         )
@@ -342,7 +379,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return failed("没提成", exc)
         notes = []
         if done["created"]:
-            notes.append(f"新线（待作者确认，聊天里已出现建议卡）：{'、'.join(done['created'])}，已挂到这张卡作伏笔")
+            notes.append(f"新线（存成待作者确认的）：{'、'.join(done['created'])}，已挂到这张卡作伏笔")
         if done["attached"]:
             notes.append("已挂到这张卡：" + "、".join(f"{a['name']}（{a['kind']}）" for a in done["attached"]))
         if done["kept"]:
@@ -403,7 +440,9 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     def propose_abilities(summary: str, ops: list[dict] | None = None, overview: str | None = None):
         """对能力与规则提出修改，存成待确认修改：不会直接改，作者在聊天卡上点“采纳”才落库。summary 一句话说清想改什么。
         ops 是按顺序执行的操作：{"op":"add","parent":…,"kind":…,"data":{…}}、{"op":"set","id":…,"fields":{…}}、{"op":"remove","id":…}。
-        overview 是新的概述全文（要改概述才给）。格式见系统提示词。新提议会盖掉还没处理的旧提议。"""
+        overview 是新的概述全文（要改概述才给）。格式见系统提示词。新提议会盖掉还没处理的旧提议。
+        力量体系里有名字的分支和等级各建一项（体系 → 途径各一项 → 每条途径的 children 里序列9 到序列1 各一项），
+        不要用一个项加数字范围 range 代替；range 只给本来就没有名字的等级（如 Lv1～Lv69）。"""
         try:
             done = ability_proposal.propose(
                 root, novel_id, summary, {"ops": ops or [], "overview": overview}, categories
@@ -412,7 +451,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return failed("没提成", exc)
         return (
             (
-                "已提出：聊天里出现了一张“✦ AI 建议”卡，能力与规则页顶部也有，作者点“采纳”才会改。请告诉作者你提了什么，等他决定；不要说已经改了。"
+                "已存成待确认的建议，作者在“✦ AI 建议”卡或能力与规则页顶部点“采纳”才会改。"
+                "请告诉作者你提了什么，等他决定；不要说已经改了。"
             ),
             [_event("proposed", points=done["points"])],
         )
@@ -484,4 +524,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         tools.append(propose_beats)
     if ctx.skill_cells:
         tools += [list_skills, read_skill]
-    return [*tools, answer_pending_question] if ctx.question is not None else tools
+    if ctx.question is not None:
+        tools.append(answer_pending_question)
+    for each in tools:
+        each.func = _stoppable(each.func, ctx.may_act)
+    return tools

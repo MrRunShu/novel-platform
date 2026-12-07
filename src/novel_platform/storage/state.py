@@ -3,6 +3,7 @@
 不是作品内容；缺了都按缺省处理，不影响写作。
 """
 
+import os
 from datetime import date, datetime
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from sqlalchemy import delete, select
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import novels
-from novel_platform.storage.files import append_jsonl, now, read_jsonl, stamp
+from novel_platform.storage.files import append_jsonl, file_lock, now, read_jsonl, stamp
 from novel_platform.storage.models import Card, Chapter, SeenChapter
 from novel_platform.storage.plan import check_card_id, check_chapter_id
 
@@ -114,3 +115,19 @@ def usage_summary(root: Path, novel_id: str, today: date) -> dict:
         block = str(r.get("block", ""))
         by_block[block] = by_block.get(block, 0) + n
     return {"today": today_total, "total": total, "by_block": by_block}
+
+
+# ---- 轨迹.jsonl（只给排查用，见 llm/trace.py）----
+
+_TRACE_FILE, _TRACE_OLD_FILE = "轨迹.jsonl", "轨迹.1.jsonl"
+TRACE_MAX_BYTES = 50 * 1024 * 1024  # 超过就把当前文件改名成 轨迹.1.jsonl（盖掉更早的那份），重新开始
+
+
+def append_trace(root: Path, novel_id: str, record: dict) -> None:
+    folder = novels.novel_dir(root, novel_id)
+    path = folder / _TRACE_FILE
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    with file_lock:
+        if path.is_file() and path.stat().st_size > TRACE_MAX_BYTES:
+            os.replace(path, folder / _TRACE_OLD_FILE)
+        append_jsonl(path, {"time": stamp, **record})

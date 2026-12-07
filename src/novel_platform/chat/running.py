@@ -1,0 +1,115 @@
+"""一次正在进行的聊天回复：停止、占位和事件队列。
+
+回复在后台线程里跑，页面只是从队列里读事件：换页面、换对话、关掉聊天栏（连接断开）不影响它跑完并记进历史。
+停下来只能靠"停止"。停止有两种时机：
+  - 正在等模型：当场收尾（记下停止、放掉占位，作者马上能发下一句）；后台线程随后再醒来也写不进记忆（dead）。
+  - 工具正在做事（acting）：工具打断不了，只记下停止标记；这一步做完后在下一次调模型前收尾。
+"""
+
+import threading
+from queue import SimpleQueue
+from typing import Iterator, Optional
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+
+
+class Stopped(Exception):
+    """作者点了停止：在两步之间抛出，结束这次运行。"""
+
+
+class RunningReply:
+    def __init__(self) -> None:
+        self.finalizer = None  # 事件流没被读过就被丢掉时放占位用
+        self.events: SimpleQueue = SimpleQueue()  # 事件字典；None 表示结束
+        self.stopped = False
+        self.dead = False  # 停止时已经当场收尾：这次运行之后的任何写入都丢弃
+        self.acting = False  # 从某个工具开始做事，到它的结果交给下一次模型调用为止
+        self.finished = False  # 已经开始正常收尾，再点停止不算数
+        self.page = None  # 当场收尾时重建 agent 用
+        self.deduce = False
+        self.human = None  # 这一轮作者的话（HumanMessage）；回答卡时是 None
+        self.answered = ""  # 回答卡时：给模型看的回答，停止太早时补进记忆
+        self._partial = ("", "")  # (模型消息 id, 已经说出来的字)
+        self._lock = threading.Lock()
+
+    @property
+    def partial(self) -> tuple[str, str]:
+        return self._partial
+
+    def add_text(self, message_id: str, text: str) -> None:
+        old_id, old = self._partial
+        self._partial = (message_id, old + text if message_id == old_id else text)
+
+    def start_tool(self) -> bool:
+        """工具执行前问一句；停止了返回 False，工具不做事。"""
+        with self._lock:
+            if self.stopped:
+                return False
+            self.acting = True
+            return True
+
+    def before_model(self) -> None:
+        """每次调模型前（此时之前的结果都已经记下）：停止了就到此为止。"""
+        with self._lock:
+            self.acting = False
+            if self.stopped:
+                raise Stopped
+
+    def request_stop(self) -> str:
+        """返回 'now'（调用方当场收尾）、'later'（工具做完后由运行线程收尾）或 'no'（已经结束了）。"""
+        with self._lock:
+            if self.finished or self.dead:
+                return "no"
+            self.stopped = True
+            if self.acting:
+                return "later"
+            self.dead = True
+            return "now"
+
+    def finish(self) -> None:
+        with self._lock:
+            self.finished = True
+
+    def follow(self, work: Iterator[dict]) -> Iterator[dict]:
+        """在后台线程里跑完 work，这里把它的事件交给调用方；调用方半路不读了，work 照样跑完。"""
+        if self.finalizer is not None:
+            self.finalizer.detach()  # 从这里起占位归运行线程管
+
+        def pump() -> None:
+            try:
+                for event in work:
+                    self.events.put(event)
+            finally:
+                self.events.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        while (event := self.events.get()) is not None:
+            yield event
+
+    def saver(self, conn) -> SqliteSaver:
+        """这次运行用的检查点存储：当场收尾之后的写入全部丢弃，不会盖掉停止记录和之后的新消息。"""
+        return _GuardedSaver(conn, self)
+
+
+class _GuardedSaver(SqliteSaver):
+    def __init__(self, conn, reply: RunningReply) -> None:
+        super().__init__(conn)
+        self._reply = reply
+
+    def put(self, config, checkpoint, metadata, new_versions):
+        with self._reply._lock:
+            if not self._reply.dead:
+                return super().put(config, checkpoint, metadata, new_versions)
+        c = config["configurable"]
+        return {
+            "configurable": {
+                "thread_id": c["thread_id"],
+                "checkpoint_ns": c.get("checkpoint_ns", ""),
+                "checkpoint_id": checkpoint["id"],
+            }
+        }
+
+    def put_writes(self, config, writes, task_id, task_path: Optional[str] = ""):
+        with self._reply._lock:
+            if not self._reply.dead:
+                super().put_writes(config, writes, task_id, task_path)

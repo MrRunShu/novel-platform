@@ -150,7 +150,6 @@ def test_notes_travel_from_the_http_body_to_the_model_and_are_not_stored(tmp_pat
         [{"label": "x", "text": ""}],
         [{"label": "x" * 101, "text": "a"}],
         [{"label": "x", "text": "字" * 2001}],
-        [{"label": "x", "text": "a"}] * 11,
         [{"text": "a"}],
     ],
 )
@@ -160,6 +159,15 @@ def test_notes_are_validated_at_the_http_edge(tmp_path, notes):
     sid = chat_session(svc, nid, "world")
     body = {"page_scope": "world", "text": "嗨", "notes": notes}
     assert client.post(f"/api/novels/{nid}/chat/{sid}", json=body).status_code == 422
+
+
+def test_too_many_notes_are_refused_in_chinese(tmp_path):
+    svc, nid, _ = make_chat(tmp_path, [ai_message("好")])
+    client = TestClient(create_app(svc))
+    sid = chat_session(svc, nid, "world")
+    body = {"page_scope": "world", "text": "嗨", "notes": [{"label": "x", "text": "a"}] * 11}
+    response = client.post(f"/api/novels/{nid}/chat/{sid}", json=body)
+    assert response.status_code == 400 and "最多带 10 条" in response.json()["detail"]
 
 
 # ---- 被拒绝的卡不进 AI 的上下文 ----

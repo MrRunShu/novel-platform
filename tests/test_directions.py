@@ -11,6 +11,7 @@ from sqlalchemy import inspect, text
 from test_service_flow import DONE
 
 from novel_platform import overview
+from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
@@ -380,7 +381,7 @@ def test_the_directions_tool_is_registered_only_on_volume_and_card_pages(tmp_pat
     cid = add_card(tmp_path, nid, vol)
 
     def names(scope):
-        return {t.name for t in build_tools(svc.chat._tool_context(nid, scope))}
+        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
 
     assert "propose_directions" in names(f"volume:{vol}") and "propose_directions" in names(f"card:{cid}")
     assert "propose_directions" not in names("world")

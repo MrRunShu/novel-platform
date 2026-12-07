@@ -83,7 +83,7 @@ export function useFlowSession(chat, where, handlers) {
         }
       }
       shownTask = res.task;
-      const station = { task: res.task, no: res.index + 1, total: res.tasks.length, title: res.title, next: res.tasks[res.index + 1]?.title };
+      const station = { task: res.task, round: res.round, no: res.index + 1, total: res.tasks.length, title: res.title, next: res.tasks[res.index + 1]?.title };
       current = chat.add({ kind: "card", reply: null, payload: { type: "question", source: "flow", card: res.card, station, prefill } });
       prefill = "";
     } else if (res.done) {
@@ -248,8 +248,13 @@ export function useFlowSession(chat, where, handlers) {
     // 确认卡不是流程的问题：没有 onPick 的（走完后的"下一步"）点完不用告诉后端
     if (card.payload.onPick || card.payload.type === "confirm") return card.payload.onPick?.(value);
     const action = value.skip ? { action: "skip" } : { action: "answer", answers: value.answers };
-    return reply(action, () => (card.reply = null));
+    return reply({ ...action, ...which(card) }, () => (card.reply = null));
   }
+
+  // 回的是第几站、第几轮：和后端现在停着的对不上会被拒绝
+  const which = (card) => ({ task: card.payload.station.task, round: card.payload.station.round });
+  // 页面上现在有没有显示着没回答的补完问题卡
+  const cardShowing = () => !!current && current.reply === null;
 
   // 用户没回答、直接在输入框说话：问题卡折起来（不是回答，流程仍停在原处），再问一句要不要继续
   function fold() {
@@ -406,7 +411,7 @@ export function useFlowSession(chat, where, handlers) {
     // 交给 AI 之后写的一定是下一站
     const { station } = card.payload;
     const next = station?.next ? { no: station.no + 1, title: station.next } : undefined;
-    return reply({ action: "rest_auto" }, () => (card.reply = null), next);
+    return reply({ action: "rest_auto", ...which(card) }, () => (card.reply = null), next);
   }
   function self() {
     waitingIdea.value = null;
@@ -417,5 +422,5 @@ export function useFlowSession(chat, where, handlers) {
     return start(waitingIdea.value, text);
   }
 
-  return { busy, assigning, paused, waitingIdea, reset, open, dropAskOffer, fold, take, answer, walk, rest, self, sendIdea, assign };
+  return { busy, assigning, paused, waitingIdea, cardShowing, reset, open, dropAskOffer, fold, take, answer, walk, rest, self, sendIdea, assign };
 }

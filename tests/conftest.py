@@ -110,6 +110,7 @@ def chat_session(svc, nid: str, scope: str = "world", *, deduce: bool = False) -
 
 def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
     """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。"""
+    kwargs.setdefault("pending_card_visible", True)  # 默认当作页面上显示着补完问题卡（有的话）
     return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
 
 

@@ -182,6 +182,19 @@ def apply_write(
         return _record(root, novel_id, ref, who, summary, old, written, old_people=old_people)
 
 
+def _current_text(root: Path, novel_id: str, ref: str, categories: dict[str, str]) -> str | None:
+    if not refs.ref_exists(root, novel_id, ref, categories):
+        return None
+    return refs.read_ref(root, novel_id, ref, categories)
+
+
+def can_undo(root: Path, novel_id: str, change_id: str, categories: dict[str, str]) -> bool:
+    """这次改动现在还能不能撤：撤销记录还在（没撤过、服务没重启过），并且那处内容之后没再改过。"""
+    with file_lock:
+        entry = undo.get(novel_id, change_id)
+        return entry is not None and _current_text(root, novel_id, entry.ref, categories) == entry.new_text
+
+
 def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str, str]) -> str:
     """撤销一次改动，返回它的 ref。这之后又被改过的内容不撤销：不能覆盖手改。
     撤销"新建的卡"会连卡下的章一起删：卡与章强绑定，删卡本来就是这个规则（见 refs.delete_ref）。
@@ -190,12 +203,7 @@ def undo_change(root: Path, novel_id: str, change_id: str, categories: dict[str,
         entry = undo.get(novel_id, change_id)
         if entry is None:
             raise NotFound("找不到这次改动")
-        current = (
-            refs.read_ref(root, novel_id, entry.ref, categories)
-            if refs.ref_exists(root, novel_id, entry.ref, categories)
-            else None
-        )
-        if current != entry.new_text:
+        if _current_text(root, novel_id, entry.ref, categories) != entry.new_text:
             raise InvalidInput("这一处在改动之后又被改过，不能直接撤销")
         if entry.old_text is None:
             refs.delete_ref(root, novel_id, entry.ref, categories)

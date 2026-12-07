@@ -12,7 +12,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.storage import novels
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
-from novel_platform.llm import test_input
+from novel_platform.llm import test_input, trace
 from novel_platform.llm.usage import block_tag
 
 _log = logging.getLogger(__name__)
@@ -143,50 +143,59 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
 
 
-def _config(tags: list[str]) -> dict | None:
-    return {"tags": tags} if tags else None
-
+EMPTY_REPLY = "模型返回了空内容，请重试"
+_LIMITED = "被限流或额度用完了，请稍后重试，或检查账户额度"
+_TIMED_OUT = "等模型回复超时了，请重试；反复超时就检查网络"
+_ORIGINAL_MAX = 300  # 提示后面括号里的原文最多这么长
 
 # 调用失败按 HTTP 状态码归类成人话和该怎么做：(最小码, 最大码, 说明)。认不出的归到"调用模型失败：原说明"
 _STATUS_HINTS = (
     (402, 402, "账户余额不足，请充值后重试"),  # 在 401–403 之前：先匹配到的算
     (401, 403, "API key 无效或没有权限，请检查 .env 里的 key 后重启"),
-    (429, 429, "被限流或额度用完了，请稍后重试，或检查账户额度"),
+    (429, 429, _LIMITED),
     (500, 599, "模型服务商那边出错了，请稍后重试"),
 )
 # 没有状态码时按异常类型名归类：不 import 各家的异常类（项目支持多个提供方），名字里带这些词就算
 _NAME_HINTS = (
-    ("Timeout", "等模型回复超时了，请重试；反复超时就检查网络"),
+    ("Timeout", _TIMED_OUT),
     ("Connection", "连不上模型服务，请检查网络后重试"),
+)
+# 有些提供方的异常既没有状态码、类型名也看不出来，只能看原文（小写后找这些词）
+_TEXT_HINTS = (
+    (("429", "quota", "rate limit", "resource_exhausted", "resource exhausted", "too many requests"), _LIMITED),
+    (("timed out", "timeout", "deadline"), _TIMED_OUT),
+    (("no generations", "empty response", "no content"), EMPTY_REPLY),
 )
 
 
 def call_failed(exc: Exception) -> LLMError:
     """调用模型失败的统一说法（写章、流程、聊天都走这里）：openai / httpx / google 的异常种类很多，包成我们自己的类型。"""
+    original = str(exc)[:_ORIGINAL_MAX]
     code = getattr(exc, "status_code", None)
-    if isinstance(code, int):
-        for low, high, hint in _STATUS_HINTS:
-            if low <= code <= high:
-                return LLMError(hint)
-    for word, hint in _NAME_HINTS:
-        if word in type(exc).__name__:
-            return LLMError(hint)
-    return LLMError(f"调用模型失败：{exc}")
+    by_status = (h for low, high, h in _STATUS_HINTS if isinstance(code, int) and low <= code <= high)
+    by_name = (h for word, h in _NAME_HINTS if word in type(exc).__name__)
+    by_text = (h for words, h in _TEXT_HINTS if any(w in original.lower() for w in words))
+    hint = next(by_status, None) or next(by_name, None) or next(by_text, None)
+    if hint is None:
+        return LLMError(f"调用模型失败：{exc}")
+    return LLMError(f"{hint}（{original}）" if original else hint)
 
 
-_EMPTY_REPLY = "模型返回了空内容"
+def _config(tags: list[str], role: str) -> dict:
+    """运行配置：tags 带块名（用量统计按它归块），metadata 给排查轨迹认块名和角色。"""
+    return {"tags": tags, "metadata": trace.labels(role, tags)}
 
 
 def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> str:
     """调用一次模型，返回回复文本。tags 交给回调（用量统计按它归块）；调用失败和空回复都包成 LLMError。
-    role 只给测试补充输入用，用来找该角色的补充文字（见 test_input.py）。"""
+    role 是提示词名：排查轨迹记它，测试补充输入按它找该角色的补充文字（见 test_input.py）。"""
     messages = test_input.apply(role, messages)
     try:
-        reply = model.invoke(messages, config=_config(tags)).text
+        reply = model.invoke(messages, config=_config(tags, role)).text
     except Exception as exc:
         raise call_failed(exc) from exc
     if not reply:
-        raise LLMError(_EMPTY_REPLY)
+        raise LLMError(EMPTY_REPLY)
     return reply
 
 
@@ -196,7 +205,7 @@ def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: 
     got_text = False
     try:
         # closing：消费方半路放弃时立刻断开和模型的连接，不等垃圾回收
-        with closing(model.stream(messages, config=_config(tags))) as chunks:
+        with closing(model.stream(messages, config=_config(tags, role))) as chunks:
             for chunk in chunks:
                 if chunk.text:
                     got_text = True
@@ -204,7 +213,7 @@ def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: 
     except Exception as exc:
         raise call_failed(exc) from exc
     if not got_text:
-        raise LLMError(_EMPTY_REPLY)
+        raise LLMError(EMPTY_REPLY)
 
 
 def ask(

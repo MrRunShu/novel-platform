@@ -24,6 +24,11 @@ def _is_block_tag(tag: object) -> bool:
     return isinstance(tag, str) and tag.startswith(_TAG_PREFIX) and len(tag) > len(_TAG_PREFIX)
 
 
+def block_of(tags) -> str:
+    """运行标签里的块名（第一个带前缀的）；没有就是"未分类"。"""
+    return next((t[len(_TAG_PREFIX) :] for t in tags if _is_block_tag(t)), UNCLASSIFIED)
+
+
 def _count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -58,10 +63,7 @@ class UsageHandler(BaseCallbackHandler):
             usage = _last_usage(response)
             if usage is None:
                 return
-            block = next(
-                (t[len(_TAG_PREFIX) :] for t in kwargs.get("tags") or [] if _is_block_tag(t)),
-                UNCLASSIFIED,
-            )
+            block = block_of(kwargs.get("tags") or [])
             state.append_usage(
                 self.root, self.novel_id, block, self.model_name, usage["input_tokens"], usage["output_tokens"]
             )

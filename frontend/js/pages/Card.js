@@ -642,7 +642,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
+          <ChatPanel :novel-id="id" :scope="chatScope" :new-card="isNew" :modifier="modifier" :flow="isNew" :steps="steps" :auto-start="isNew" :visit="visit" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
                      @changed="load" @replan="goReplan" @flow-done="onFlowDone" @leave="toVolume" @write-all="askWriteAll" @rewrite-chapters="askRewrite" @write-after-accept="startAfterAccept" @stop-write="stopWrite" @see-result="enterFocus" />
         </template>
 

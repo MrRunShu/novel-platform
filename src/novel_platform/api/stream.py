@@ -1,4 +1,4 @@
-"""流式路由：写章（SSE）、停止，聊天的发话、回答（SSE）和历史。校验都在 write_chapter、ChatManager 里。"""
+"""流式路由：写章（SSE）、停止，聊天的发话、回答（SSE）、停止和历史。校验都在 write_chapter、ChatManager 里。"""
 
 import json
 from collections.abc import Iterator
@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, field_validator
 
+from novel_platform.errors import InvalidInput
 from novel_platform.writing.write_chapter import MODES, write_chapter
 
 router_stream = APIRouter(prefix="/api/novels/{novel_id}/volumes/{volume}/cards/{card_id}/chapters")
@@ -28,7 +29,7 @@ def _start_write(novel_id: str, volume: str, card_id: str, body: WriteIn, reques
 
 
 def _relay(events: Iterator[dict]) -> Iterator[ServerSentEvent]:
-    """事件字典 -> SSE 事件；客户端断线时关掉迭代器，让生产方立刻存盘、释放占位。"""
+    """事件字典 -> SSE 事件；客户端断线时关掉迭代器。写章据此立刻存盘、释放占位；聊天只是不再读事件，回复在后台照样跑完。"""
     try:
         for event in events:
             yield ServerSentEvent(event=event["event"], data=event["data"])
@@ -60,6 +61,7 @@ def discard(novel_id: str, volume: str, card_id: str, body: DiscardIn, request: 
 
 _REF_MAX = 200
 _ANSWER_MAX = 20000  # 序列化后的字符数：问题卡的回答再长也长不到这里
+_NOTES_MAX = 10
 
 
 class QuoteIn(BaseModel):
@@ -78,14 +80,20 @@ class NoteIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
-class ChatIn(BaseModel):
-    page_scope: str = Field(
-        max_length=_REF_MAX
-    )  # 这一次发话时作者在哪个页面：world / volume:<卷id> / card:<卡id>；形状在 ChatManager 校验
+class _PageIn(BaseModel):
+    """这一次请求时作者面前的页面。"""
+
+    page_scope: str = Field(max_length=_REF_MAX)  # world / volume:<卷id> / card:<卡id>；形状在 ChatManager 校验
+    pending_card_visible: bool = False  # 页面上现在有没有显示着补完问题卡：没显示，AI 就看不到卡、也不能代答
+    new_card_page: bool = False  # 范围是整卷，但作者在"新故事卡"页
+
+
+class ChatIn(_PageIn):
+    retry: bool = False  # 重试：从已经记下的这句话接着跑
     text: str = Field(min_length=1, max_length=4000)
     quote: QuoteIn | None = None
     modifier: ModifierIn | None = None
-    notes: list[NoteIn] = Field(default_factory=list, max_length=10)
+    notes: list[NoteIn] = Field(default_factory=list)
 
     @field_validator("text")
     @classmethod
@@ -95,8 +103,7 @@ class ChatIn(BaseModel):
         return text
 
 
-class AnswerIn(BaseModel):
-    page_scope: str = Field(max_length=_REF_MAX)  # 回答时作者所在的页面：恢复要重建 agent，工具随页面定
+class AnswerIn(_PageIn):  # 恢复要重建 agent，工具随回答时的页面定
     answer: dict | str  # 问题卡的回答是对象，确认卡的是 "primary" / "secondary"；具体校验在 ChatManager.answer
 
     @field_validator("answer")
@@ -109,16 +116,34 @@ class AnswerIn(BaseModel):
 
 def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) -> Iterator[dict]:
     """同写章：占位和校验在依赖里完成，失败走普通的 400/404。"""
+    if len(body.notes) > _NOTES_MAX:  # 不用 Field(max_length)：它的报错是英文
+        raise InvalidInput(f"批注和补充说明一次最多带 {_NOTES_MAX} 条（现在 {len(body.notes)} 条），请先删掉几条再发")
     quote = body.quote.model_dump() if body.quote else None
     modifier = body.modifier.model_dump() if body.modifier else None
     notes = [(n.label, n.text) for n in body.notes]
     return request.app.state.service.chat.send(
-        novel_id, session_id, body.page_scope, body.text, quote=quote, modifier=modifier, notes=notes
+        novel_id,
+        session_id,
+        body.page_scope,
+        body.text,
+        quote=quote,
+        modifier=modifier,
+        notes=notes,
+        pending_card_visible=body.pending_card_visible,
+        new_card_page=body.new_card_page,
+        retry=body.retry,
     )
 
 
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
-    return request.app.state.service.chat.answer(novel_id, session_id, body.page_scope, body.answer)
+    return request.app.state.service.chat.answer(
+        novel_id,
+        session_id,
+        body.page_scope,
+        body.answer,
+        pending_card_visible=body.pending_card_visible,
+        new_card_page=body.new_card_page,
+    )
 
 
 @router_chat.post("", response_class=EventSourceResponse)
@@ -129,6 +154,11 @@ def send(events: Annotated[Iterator[dict], Depends(_start_chat)]):
 @router_chat.post("/answer", response_class=EventSourceResponse)
 def answer(events: Annotated[Iterator[dict], Depends(_start_answer)]):
     yield from _relay(events)
+
+
+@router_chat.post("/stop")
+def stop_reply(novel_id: str, session_id: str, request: Request):
+    return request.app.state.service.chat.stop(novel_id, session_id)
 
 
 @router_chat.get("")

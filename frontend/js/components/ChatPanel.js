@@ -75,6 +75,7 @@ export default {
     autoStart: Boolean,
     offer: { type: Object, default: null }, // {ask:{text,label}, resume:{text(title),label}|null}
     visit: { type: String, default: "" }, // 有值：每次进入都自动开始一次（见 flowSession.autoStart）
+    newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时"交给 AI"是单一动作（见 flowSession.assign），没有三项菜单
     writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后
     volumeName: { type: String, default: "" }, // 整卷页：这一卷在界面上的名字，卷纲落笔后聊天里"已改：<卷名> · 卷纲"用
@@ -99,7 +100,7 @@ export default {
     // 世界观的聊天里还有 AI 提的能力与规则修改（同一份也显示在能力与规则页顶部）
     const ability = useAbilityProposal(() => props.novelId, () => props.scope === "world", { changed: () => emit("changed") });
     const session = useChatSession(
-      () => ({ novelId: props.novelId, scope: props.scope, sessionId: chatSessions.currentId }),
+      () => ({ novelId: props.novelId, scope: props.scope, sessionId: chatSessions.currentId, newCard: props.newCard, cardVisible: cardVisible || flow.cardShowing() }),
       {
         changed: () => {
           emit("changed");
@@ -109,6 +110,7 @@ export default {
         flow: (res) => flow.take(res),
       },
     );
+    let cardVisible = false; // 发话时问题卡马上会折起来，所以先记下发话那一刻它在不在
     const pitch = useBookPitch(session, () => props.novelId, () => emit("changed"));
     const flow = useFlowSession(session, () => ({ novelId: props.novelId, scope: props.scope, volumeName: props.volumeName }), {
       go,
@@ -188,7 +190,7 @@ export default {
     }
     onBeforeUnmount(() => {
       gone = true;
-      session.stop(); // 离开页面就中止发送，后端会保留已记录的内容
+      session.leave(); // 离开页面只是不再读这条流，后端照样跑完
     });
 
     const queueFrom = (i) => (i < 0 ? [] : props.steps.slice(i).map((s) => s.id));
@@ -291,10 +293,14 @@ export default {
         payload.notes.forEach(addNote); // 这句话是流程的想法，不走聊天：说明条留着给下一条消息
         flow.sendIdea(payload.text);
       } else {
+        const showing = flow.cardShowing();
         flow.fold();
         pitch.fold();
         if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
-        session.send(payload, restore)?.finally(refreshSessions);
+        cardVisible = showing;
+        const sent = session.send(payload, restore); // 请求体在这一步同步拼好
+        cardVisible = false;
+        sent?.finally(refreshSessions);
       }
       nextTick(toBottom);
     }

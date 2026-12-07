@@ -6,6 +6,7 @@ import pytest
 from conftest import make_service
 from fastapi.testclient import TestClient
 
+from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import InvalidInput, NotFound
@@ -294,7 +295,7 @@ def test_schema_upgrade_is_idempotent(book):
 
 
 def _tools(svc, nid, scope):
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, scope))}
+    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
 
 
 def test_abilities_tools_only_exist_on_the_world_page(tmp_path):

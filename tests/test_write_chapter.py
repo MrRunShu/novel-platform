@@ -1481,7 +1481,7 @@ def test_write_error_event_tells_the_author_what_went_wrong(tmp_path, error, hin
     events = _run(svc, nid)
     message = events[-1]["data"]["message"]
     assert events[-1]["event"] == "error" and hint in message
-    assert "Error code" not in message and "timed out" not in message
+    assert message.endswith(f"（{error}）")  # 原文放在中文提示后面的括号里
     _released(svc, nid)
 
 

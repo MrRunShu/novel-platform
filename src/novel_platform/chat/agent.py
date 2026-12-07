@@ -10,51 +10,64 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step}；flow {result}（聊天替作者答了补完流程的问题卡，result 是流程的下一步，同 flows 接口的回复）；card {type, ..., source: 'chat'}（等作者回答，随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
+  stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
+
+回复在后台线程里跑（见 running.py）：事件流断开不等于停止，停止只走 stop()。对话太长时怎么压缩见 compress.py，记忆怎么还原成页面历史见 memory.py。
 """
 
 import logging
 import threading
+import uuid
 import warnings
 import weakref
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterator, Optional
 
-from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage, trim_messages
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.prebuilt import create_react_agent
+from langgraph.prebuilt.chat_agent_executor import AgentState
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, ValidationError
+from typing_extensions import NotRequired
 
+from novel_platform.chat import compress, memory
+from novel_platform.chat.running import RunningReply, Stopped
 from novel_platform.chat.scope import parse_chat_scope
-from novel_platform.chat.tools import ChatToolContext, build_tools
+from novel_platform.chat.tools import ChatToolContext, answer_text, build_tools
 from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.flow import discussion
 from novel_platform.flow.world_replies import AnswerItem
-from novel_platform.llm import context
-from novel_platform.llm.client import ask, call_failed, load_prompt
+from novel_platform.llm import context, trace
+from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt
 from novel_platform.llm.parsing import describe_errors, parse_title
 from novel_platform.llm.usage import block_tag
-from novel_platform.storage import cardplan, chat_sessions, docs, lines, novels, plan, refs
+from novel_platform.storage import cardplan, changes, chat_sessions, docs, lines, novels, plan, refs
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
-CHAT_WINDOW = 12  # 每次只把最近这么多条消息交给模型
-HISTORY_LIMIT = 50  # history 最多返回这么多条
 _BLOCK = "聊天"
 _INTERRUPT = "__interrupt__"  # langgraph 的暂停在 updates 流和检查点里用的键
 _HISTORY_EVENTS = ("changed", "node_created", "skill_read")  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
 _STREAM_MODES = ["messages", "updates"]
-_INTERRUPTED = "（这一步被中断了）"
 _LIST_MAX = 40  # 摘要里最多列这么多项
 CHAT_DB = "chat.db"  # 聊天的检查点库，和流程的 checkpoints.db 分开
 SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技巧格子
 DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
-_SKILL_TOOLS = ("read_skill", "list_skills")
+_UNDOABLE_EVENTS = ("changed", "node_created")
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 
 _log = logging.getLogger(__name__)
+
+
+with warnings.catch_warnings():
+    warnings.simplefilter("ignore")  # AgentState 和 create_react_agent 一样被标了弃用，见 _agent
+
+    class _ChatState(AgentState):
+        summary: NotRequired[dict]  # 较早对话的摘要缓存，见 compress.py
 
 
 class _QuestionReply(BaseModel):
@@ -65,32 +78,13 @@ class _QuestionReply(BaseModel):
     skip: bool = False
 
 
-def _skills_forgotten(message):
-    """早先轮次查技巧的工具结果换成一句占位：技巧原文很长，用完就不该一直占着上下文。
-    用 model_copy 生成新消息，不改检查点里的那一份。"""
-    if not isinstance(message, ToolMessage) or message.name not in _SKILL_TOOLS:
-        return message
-    if message.name == "list_skills":
-        return message.model_copy(update={"content": "（看过技巧目录，原文已省略）"})
-    names = [n for e in message.artifact or [] if e["event"] == "skill_read" for n in e["data"]["names"]]
-    if not names:  # 没查到：结果本来就只有一句话
-        return message
-    return message.model_copy(update={"content": f"（查过技巧「{'、'.join(names)}」，原文已省略，需要时再查）"})
+@dataclass(frozen=True)
+class Page:
+    """这一次请求时作者面前的页面：决定给模型哪些工具和上下文。"""
 
-
-def _window(state: dict) -> dict:
-    """pre_model_hook：只改交给模型的那份，不动记忆里的完整消息。
-    本轮（最后一条 human 起）的消息整段保留，不管多长：裁掉它们，模型就看不到作者这一轮的话；
-    窗口剩下的名额补历史，历史从 human 消息开始，免得截断在工具调用中间。"""
-    messages = state["messages"]
-    start = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), 0)
-    budget = CHAT_WINDOW - (len(messages) - start)
-    history = [_skills_forgotten(m) for m in messages[:start]]
-    if budget > 0 and history:
-        history = trim_messages(history, strategy="last", token_counter=len, max_tokens=budget, start_on="human")
-    else:
-        history = []
-    return {"llm_input_messages": [*history, *messages[start:]]}
+    scope: str  # world / volume:<卷id> / card:<卡id>
+    card_visible: bool = False  # 页面上现在有没有显示着那张补完问题卡：没显示就不给代答工具，也不把卡给模型看
+    new_card: bool = False  # 范围是整卷、但作者其实在"新故事卡"页（卡还没建出来）
 
 
 def _event(name: str, **data) -> dict:
@@ -140,35 +134,11 @@ def _parse_quote(quote: object) -> Optional[tuple[str, str]]:
     return quote["ref"], quote["text"]
 
 
-class _Claim:
-    """一次占位。释放按它本身认人：旧流结束后才被回收时，不能把后来者的占位放掉。"""
-
-    def __init__(self) -> None:
-        self.finalizer: Optional[weakref.finalize] = None
-
-
-def _pending_card(found) -> Optional[dict]:
-    """检查点里停着的 ask_user 卡片内容；没有返回 None。"""
-    for _, channel, value in found.pending_writes if found else []:
-        if channel == _INTERRUPT:
-            return value[0].value
-    return None
-
-
-def _unanswered(messages: list) -> list[dict]:
-    """最后一条带工具调用的 AI 消息里还没有 ToolMessage 回应的调用。只看最后一条：补过之后更早的都是齐的。"""
-    last = next((i for i in range(len(messages) - 1, -1, -1) if getattr(messages[i], "tool_calls", None)), None)
-    if last is None:
-        return []
-    answered = {m.tool_call_id for m in messages[last + 1 :] if isinstance(m, ToolMessage)}
-    return [call for call in messages[last].tool_calls if call["id"] not in answered]
-
-
 class ChatManager:
     def __init__(self, service: "Service") -> None:
         self._service = service
         self._lock = threading.Lock()
-        self._busy: dict[str, _Claim] = {}  # 正在发送或恢复的 thread id -> 占位
+        self._busy: dict[str, RunningReply] = {}  # 正在发送或恢复的 thread id -> 这次回复（也就是占位）
 
     # ---- 对话和页面范围 ----
 
@@ -192,10 +162,11 @@ class ChatManager:
         return f"{novel_id}:chat:{session_id}"
 
     @contextmanager
-    def _saver(self, novel_id: str) -> Iterator[SqliteSaver]:
-        """这本书的聊天检查点库，现开现关：不在内存里留账，重启后也不会漏掉什么。"""
+    def _saver(self, novel_id: str, reply: Optional[RunningReply] = None) -> Iterator[SqliteSaver]:
+        """这本书的聊天检查点库，现开现关：不在内存里留账，重启后也不会漏掉什么。
+        跑模型时传 reply：停止后那次运行写不进来。"""
         with novels.checkpoints(self._service.root, novel_id, CHAT_DB) as conn:
-            yield SqliteSaver(conn)
+            yield reply.saver(conn) if reply else SqliteSaver(conn)
 
     def create_session(self, novel_id: str, *, deduce: bool, started_on: str) -> dict:
         """新开一个对话。started_on 是作者此刻所在的页面范围，只用来在列表里写「在哪个页面开始的」。"""
@@ -206,19 +177,19 @@ class ChatManager:
         with self._lock:
             return self._thread_id(novel_id, session_id) in self._busy
 
-    def _claim(self, thread_id: str) -> _Claim:
+    def _claim(self, thread_id: str) -> RunningReply:
         with self._lock:
             if thread_id in self._busy:
                 raise InvalidInput("这个对话正在回复，请等它结束")
-            claim = self._busy[thread_id] = _Claim()
-            return claim
+            reply = self._busy[thread_id] = RunningReply()
+            return reply
 
-    def _release(self, thread_id: str, claim: _Claim) -> None:
-        """重复调用无妨；只放自己的占位。"""
-        if claim.finalizer is not None:
-            claim.finalizer.detach()
+    def _release(self, thread_id: str, reply: RunningReply) -> None:
+        """重复调用无妨；只放自己的占位：旧回复结束得晚时，不能把后来者的占位放掉。"""
+        if reply.finalizer is not None:
+            reply.finalizer.detach()
         with self._lock:
-            if self._busy.get(thread_id) is claim:
+            if self._busy.get(thread_id) is reply:
                 del self._busy[thread_id]
 
     # ---- 给模型的上下文 ----
@@ -268,10 +239,10 @@ class ChatManager:
         return f"故事卡「{card['title']}」（第 {number} 卷，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
 
     def _human_message(
-        self, novel_id: str, page_scope: str, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]
+        self, novel_id: str, page: Page, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]
     ) -> HumanMessage:
         """入口校验作者这一轮的话，拼成给模型的用户消息；作者原话、引用、选中的对象记在 additional_kwargs 里给 history 用。"""
-        kind, volume, card_id = self._check_page_scope(novel_id, page_scope)
+        kind, volume, card_id = self._check_page_scope(novel_id, page.scope)
         if not isinstance(text, str) or not text.strip():
             raise InvalidInput("消息不能为空")
         quoted = _parse_quote(quote)
@@ -280,7 +251,9 @@ class ChatManager:
             ref = modifier.get("ref") if isinstance(modifier, dict) else None
             picked = (ref, refs.read_ref(self._service.root, novel_id, ref, self._service.categories))
         location, related = self._location_and_related(novel_id, kind, volume, card_id)
-        pending = self._pending_question(novel_id, kind, page_scope)
+        if page.new_card:
+            location = f"{location}里的“新故事卡”页（这张新卡还没建出来）"
+        pending = self._pending_question(novel_id, kind, page.scope) if page.card_visible else None
         shown = {
             "text": text.strip(),
             "quote": {"ref": quoted[0], "text": quoted[1]} if quoted else None,
@@ -289,19 +262,24 @@ class ChatManager:
         return HumanMessage(
             content=context.chat_input(location, related, picked, quoted, text, pending, notes),
             additional_kwargs={"chat": shown},
+            id=str(uuid.uuid4()),  # 重试、停止时要按 id 认出这一句
         )
 
     # ---- agent ----
 
-    def _tool_context(self, novel_id: str, page_scope: str, skill_cells: tuple[str, ...] = ()) -> ChatToolContext:
+    def _tool_context(
+        self, novel_id: str, page: Page, skill_cells: tuple[str, ...] = (), reply: Optional[RunningReply] = None
+    ) -> ChatToolContext:
         svc = self._service
+        page_scope = page.scope
         kind, volume, card_id = parse_chat_scope(page_scope)
         return ChatToolContext(
             svc.root,
             novel_id,
             svc.categories,
             frozenset(s["id"] for s in svc.steps),
-            question=self._pending_question(novel_id, kind, page_scope),
+            question=self._pending_question(novel_id, kind, page_scope) if page.card_visible else None,
+            may_act=reply.start_tool if reply else lambda: True,
             pending_question=lambda: self._pending_question(novel_id, kind, page_scope),
             reply_flow=lambda reply: svc.reply_flow(novel_id, page_scope, reply),
             plan_card=(
@@ -328,13 +306,20 @@ class ChatManager:
                 else None
             ),
             abilities=kind == "world",
-            directions={
+            # 新故事卡页没有放整卷方向卡和节拍表的地方：给了这两个工具，作者看不到结果
+            directions=None
+            if page.new_card
+            else {
                 "volume": lambda: svc.plan_volume_directions(novel_id, volume),
                 "card": lambda: svc.plan_card_directions(
                     novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id
                 ),
             }.get(kind),
-            propose_beats=(lambda answers: svc.propose_beats(novel_id, volume, answers)) if kind == "volume" else None,
+            propose_beats=(
+                (lambda answers: svc.propose_beats(novel_id, volume, answers))
+                if kind == "volume" and not page.new_card
+                else None
+            ),
             skill_cells=skill_cells,
         )
 
@@ -359,9 +344,23 @@ class ChatManager:
         )
         return "\n\n".join(p for p in parts if p)
 
-    def _agent(self, novel_id: str, page_scope: str, deduce: bool, model, saver: SqliteSaver):
+    def _agent(
+        self, novel_id: str, page: Page, deduce: bool, model, saver: SqliteSaver, reply: Optional[RunningReply] = None
+    ):
         cells = DEDUCE_SKILL_CELLS if deduce else SKILL_CELLS
-        tools = build_tools(self._tool_context(novel_id, page_scope, cells))
+        tools = build_tools(self._tool_context(novel_id, page, cells, reply))
+
+        def summarize(text: str) -> str:
+            # 用不带回调的原模型：在图里调用，用量和轨迹回调从运行配置继承，不能记两遍
+            return ask(model, "chat_summary", text, str.strip, block="聊天压缩")
+
+        def window(state: dict) -> dict:
+            """pre_model_hook：只改交给模型的那份，不动记忆里的完整消息。"""
+            if reply is not None:
+                reply.before_model()
+            messages, cache = compress.context_for(state["messages"], state.get("summary"), summarize)
+            return {"llm_input_messages": messages, **({"summary": cache} if cache else {})}
+
         with warnings.catch_warnings():
             # langgraph 把 create_react_agent 标为弃用（要换成 langchain 包的 create_agent），只是警告；本项目没装 langchain 包，沿用
             warnings.filterwarnings("ignore", message="create_react_agent has been moved")
@@ -369,67 +368,120 @@ class ChatManager:
                 model,
                 tools,
                 prompt=self._system_prompt(novel_id, deduce),
-                pre_model_hook=_window,
+                pre_model_hook=window,
+                state_schema=_ChatState,
                 checkpointer=saver,
                 version="v2",  # 每个工具调用是独立任务：同轮里 ask_user 暂停再恢复时，已完成的 edit_content 不会重跑
             )
 
+    def _stream(self, agent, agent_input: object, config: dict, reply: RunningReply) -> Iterator[dict]:
+        """跑 agent 并翻译成事件。返回 (停着的卡或 None, 这一轮有没有任何产出)。"""
+        pending, produced = None, False
+        announced: set[tuple] = set()  # 已发过 working 的调用：(langgraph 步号, 调用序号)，同一调用的后续块不再发
+        for mode, chunk in agent.stream(agent_input, config, stream_mode=_STREAM_MODES):
+            if mode == "messages":
+                message, meta = chunk
+                if isinstance(message, AIMessageChunk) and meta.get("langgraph_node") == "agent":
+                    if reply.stopped:
+                        raise Stopped  # 模型还在说：就地掐断，没说完的不进记忆
+                    if message.text:
+                        produced = produced or bool(message.text.strip())
+                        reply.add_text(message.id, message.text)
+                        yield _event("token", text=message.text)
+                    for call in message.tool_call_chunks:
+                        key = (meta.get("langgraph_step"), call["index"])
+                        if call["name"] and key not in announced:
+                            announced.add(key)
+                            produced = True
+                            yield _event("working", tool=call["name"])
+                continue
+            if (chunk.get("pre_model_hook") or {}).get("summary"):
+                yield _event("context_summarized")
+            if _INTERRUPT in chunk:
+                pending = chunk[_INTERRUPT][0].value
+            for event in _tool_events(chunk):
+                produced = True
+                yield event
+        return pending, produced
+
     def _run(
         self,
         novel_id: str,
-        page_scope: str,
+        page: Page,
         session: dict,
         thread_id: str,
         agent_input: object,
-        claim: _Claim,
+        reply: RunningReply,
         name_from: Optional[str],
     ) -> Iterator[dict]:
         """跑一段并翻译成事件；出错变成 error 事件，不抛（流已经开始，抛出去客户端只会看到断开）。
         name_from 是这个对话还没有名字时作者的第一句话：这一轮正常结束就用它异步起名。"""
+        if reply.dead:  # 还没开跑就被停了，stop() 已经收好尾
+            return
         pending = None
         try:
-            model = self._service.get_model()
-            # 用量回调放运行配置里：create_react_agent 给模型绑工具后，model.with_config 带的回调就丢了
-            config = {
-                "configurable": {"thread_id": thread_id},
-                "tags": [block_tag(_BLOCK)],
-                "callbacks": [self._service.usage_for(novel_id, model)],
-            }
-            with self._saver(novel_id) as saver:
-                agent = self._agent(novel_id, page_scope, session["deduce"], model, saver)
-                if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
-                    self._close_interrupted_calls(agent, saver, config)
-                announced: set[tuple] = (
-                    set()
-                )  # 已发过 working 的调用：(langgraph 步号, 调用序号)，同一调用的后续块不再发
-                for mode, chunk in agent.stream(agent_input, config, stream_mode=_STREAM_MODES):
-                    if mode == "messages":
-                        message, meta = chunk
-                        if isinstance(message, AIMessageChunk) and meta.get("langgraph_node") == "agent":
-                            if message.text:
-                                yield _event("token", text=message.text)
-                            for call in message.tool_call_chunks:
-                                key = (meta.get("langgraph_step"), call["index"])
-                                if call["name"] and key not in announced:
-                                    announced.add(key)
-                                    yield _event("working", tool=call["name"])
-                        continue
-                    if _INTERRUPT in chunk:
-                        pending = chunk[_INTERRUPT][0].value
-                    for event in _tool_events(chunk):
-                        yield event
-        except Exception as exc:
-            _log.warning("聊天出错", exc_info=True)
-            message = str(exc) if isinstance(exc, NovelPlatformError) else str(call_failed(exc))
-            yield _event("error", message=message)
-            return
+            try:
+                model = self._service.get_model()
+                # 回调放运行配置里：create_react_agent 给模型绑工具后，model.with_config 带的回调就丢了
+                config = {
+                    "configurable": {"thread_id": thread_id},
+                    "tags": [block_tag(_BLOCK)],
+                    "metadata": {trace.SESSION_KEY: session["id"], **trace.labels("chat_system", [block_tag(_BLOCK)])},
+                    "callbacks": self._service.callbacks_for(novel_id, model),
+                }
+                with self._saver(novel_id, reply) as saver:
+                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply)
+                    if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
+                        self._close_calls(agent, saver, config, memory.SKIPPED_BY_SAYING)
+                    pending, produced = yield from self._stream(agent, agent_input, config, reply)
+                    if not (produced or pending or reply.stopped) and isinstance(agent_input, dict):
+                        self._drop_empty_reply(agent, saver, config)
+                        yield _event("error", message=EMPTY_REPLY)
+                        return
+            except Stopped:
+                pass
+            except Exception as exc:
+                _log.warning("聊天出错", exc_info=True)
+                if not reply.stopped:
+                    message = str(exc) if isinstance(exc, NovelPlatformError) else str(call_failed(exc))
+                    yield _event("error", message=message)
+                    return
+            if reply.stopped:
+                if reply.dead:  # stop() 当场收过尾、发过事件了
+                    return
+                self._record_stop(novel_id, thread_id, reply)
+                pending = None
+            reply.finish()
         finally:
-            self._release(thread_id, claim)
+            self._release(thread_id, reply)
+        if reply.stopped:
+            yield _event("stopped")
         if pending is not None:
             yield {"event": "card", "data": pending}
         if name_from is not None:
             threading.Thread(target=self._name, args=(novel_id, session["id"], name_from), daemon=True).start()
         yield _event("done", pending=pending is not None)
+
+    def _drop_empty_reply(self, agent, saver: SqliteSaver, config: dict) -> None:
+        """空回复不留在记忆里：重试时模型看到的最后一条还是作者的话。"""
+        messages = memory.messages_of(saver.get_tuple(config))
+        if messages and isinstance(messages[-1], AIMessage) and not messages[-1].tool_calls:
+            agent.update_state(config, {"messages": [RemoveMessage(id=messages[-1].id)]}, as_node="agent")
+
+    def _record_stop(self, novel_id: str, thread_id: str, reply: RunningReply) -> None:
+        """把停止记进记忆：补齐半截的工具调用，补上还没来得及记下的作者的话，最后一条标明在这里停了。"""
+        config = {"configurable": {"thread_id": thread_id}}
+        with self._saver(novel_id) as saver:
+            agent = self._agent(novel_id, reply.page, reply.deduce, self._service.get_model(), saver)
+            self._close_calls(agent, saver, config, reply.answered or memory.INTERRUPTED)
+            known = {m.id for m in memory.messages_of(saver.get_tuple(config))}
+            new = [reply.human] if reply.human is not None and reply.human.id not in known else []
+            partial_id, partial = reply.partial
+            if partial_id in known:  # 那段话已经完整记下了，停止标记里不重复
+                partial = ""
+            agent.update_state(config, {"messages": [*new, memory.stopped_message(partial)]}, as_node="agent")
+        session_id = thread_id.rsplit(":", 1)[-1]
+        trace.record(self._service.root, novel_id, "stop", session=session_id, partial=partial)
 
     def _name(self, novel_id: str, session_id: str, first_text: str) -> None:
         """按作者的第一句话给对话起名；名字已经有了就不动。失败不报错：名字留空，前端显示「新对话」。"""
@@ -442,38 +494,38 @@ class ChatManager:
         except Exception:
             _log.info("聊天起名没成", exc_info=True)
 
-    def _close_interrupted_calls(self, agent, saver: SqliteSaver, config: dict) -> None:
-        """上一次流被客户端中途断开时，检查点里可能留着没有 ToolMessage 的工具调用，模型会拒绝这样的历史：补上。
+    def _close_calls(self, agent, saver: SqliteSaver, config: dict, ask_note: str) -> None:
+        """停止、出错或没回答的卡会在记忆里留下没有返回的工具调用，模型会拒绝这样的历史：补上。
         读检查点本身而不是 agent.get_state：后者会把没提交的暂存结果也算进去，看上去是齐的。"""
-        found = saver.get_tuple(config)
-        messages = found.checkpoint["channel_values"].get("messages", []) if found else []
-        dangling = _unanswered(messages)
-        if dangling:
-            notes = [ToolMessage(_INTERRUPTED, tool_call_id=c["id"], name=c["name"]) for c in dangling]
+        notes = memory.closing_results(saver.get_tuple(config), ask_note)
+        if notes:
             agent.update_state(config, {"messages": notes}, as_node="tools")
 
     def _start(
         self,
         novel_id: str,
-        page_scope: str,
+        page: Page,
         session: dict,
         agent_input: object,
         name_from: Optional[str] = None,
+        answered: str = "",
     ) -> Iterator[dict]:
-        """占住这个对话再返回事件流；流没被迭代就被丢掉时 finally 不会跑，所以另外登记一次释放。"""
+        """占住这个对话再返回事件流；流没被迭代就被丢掉时回复不会开跑，所以另外登记一次释放。"""
         thread_id = self._thread_id(novel_id, session["id"])
-        claim = self._claim(thread_id)
-        events = self._run(novel_id, page_scope, session, thread_id, agent_input, claim, name_from)
-        claim.finalizer = weakref.finalize(events, self._release, thread_id, claim)
-        claim.finalizer.atexit = False
+        reply = self._claim(thread_id)
+        reply.page, reply.deduce, reply.answered = page, session["deduce"], answered
+        if isinstance(agent_input, dict):
+            reply.human = agent_input["messages"][0]
+        events = reply.follow(self._run(novel_id, page, session, thread_id, agent_input, reply, name_from))
+        reply.finalizer = weakref.finalize(events, self._release, thread_id, reply)
+        reply.finalizer.atexit = False
         return events
 
     # ---- 对外 ----
 
-    def _pending(self, novel_id: str, thread_id: str) -> Optional[dict]:
-        """这个对话是否停在 ask_user 上：有就返回卡片内容。"""
+    def _checkpoint(self, novel_id: str, thread_id: str):
         with self._saver(novel_id) as saver:
-            return _pending_card(saver.get_tuple({"configurable": {"thread_id": thread_id}}))
+            return saver.get_tuple({"configurable": {"thread_id": thread_id}})
 
     def send(
         self,
@@ -484,46 +536,95 @@ class ChatManager:
         quote: Optional[dict] = None,
         modifier: Optional[dict] = None,
         notes: Optional[list[tuple[str, str]]] = None,
+        *,
+        pending_card_visible: bool = False,
+        new_card_page: bool = False,
+        retry: bool = False,
     ) -> Iterator[dict]:
         """作者在 page_scope 这个页面上、对 session_id 这个对话说一句话。入口校验和占位在调用时就做完
         （路由因此能在开流前返回 400/404），之后才开始迭代。
-        quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。"""
+        quote 是 {ref, text}，modifier 是 {ref}，notes 是 [(标签, 说明)]（路由已校验长度），只给这一轮的模型看。
+        对话里还停着一张聊天问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
+        retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。"""
         session = self._check_session(novel_id, session_id)
-        message = self._human_message(novel_id, page_scope, text, quote, modifier, notes or [])
-        if self._pending(novel_id, self._thread_id(novel_id, session_id)) is not None:
-            raise InvalidInput("还有一张卡等你回答，请先回答（跳过也行）")
+        page = Page(page_scope, pending_card_visible, new_card_page)
+        message = self._human_message(novel_id, page, text, quote, modifier, notes or [])
+        if retry:
+            found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
+            recorded = memory.retried_message_id(memory.messages_of(found), text.strip())
+            if recorded is not None:
+                message.id = recorded  # 同一个 id：记忆里原地替换
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         return self._start(
-            novel_id, page_scope, session, {"messages": [message]}, name_from=text if not session["title"] else None
+            novel_id, page, session, {"messages": [message]}, name_from=text if not session["title"] else None
         )
 
-    def answer(self, novel_id: str, session_id: str, page_scope: str, answer: object) -> Iterator[dict]:
+    def answer(
+        self,
+        novel_id: str,
+        session_id: str,
+        page_scope: str,
+        answer: object,
+        *,
+        pending_card_visible: bool = False,
+        new_card_page: bool = False,
+    ) -> Iterator[dict]:
         """回答当前停着的卡：问题卡 {answers: {题 id: {choices, text}}} 或 {skip: true}；确认卡 'primary' / 'secondary'。
         page_scope 是回答时作者所在的页面：恢复要重建 agent，工具随页面定。"""
         session = self._check_session(novel_id, session_id)
         self._check_page_scope(novel_id, page_scope)
-        payload = self._pending(novel_id, self._thread_id(novel_id, session_id))
-        if payload is None:
+        waiting = memory.interrupts_of(self._checkpoint(novel_id, self._thread_id(novel_id, session_id)))
+        if not waiting:
             raise InvalidInput("没有等你回答的卡")
+        card = waiting[0]  # 和 history 给页面的是同一张
         # 先校验再恢复：坏值一旦送进去就留在记忆里了
-        return self._start(novel_id, page_scope, session, Command(resume=_check_reply(payload, answer)))
+        value = _check_reply(card.value, answer)
+        # 按暂停的 id 恢复：旧数据里同时停着两张卡时，不指明是哪张会一直报错
+        return self._start(
+            novel_id,
+            Page(page_scope, pending_card_visible, new_card_page),
+            session,
+            Command(resume={card.id: value}),
+            answered=answer_text(card.value, value),
+        )
 
-    def history(self, novel_id: str, session_id: str) -> dict:
-        """{'messages': [...最近 50 条], 'pending': 卡 | None}。消息三种：
-        {'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}（已改、新建、查过技巧）。"""
+    def stop(self, novel_id: str, session_id: str) -> dict:
+        """停掉这个对话正在进行的回复。返回 {stopped: 有没有停到东西, busy: 是否还在收尾（有个工具正在做，做完才停）}。"""
         self._check_session(novel_id, session_id)
         thread_id = self._thread_id(novel_id, session_id)
-        with self._saver(novel_id) as saver:
-            found = saver.get_tuple({"configurable": {"thread_id": thread_id}})
-        items = []
-        for message in found.checkpoint["channel_values"].get("messages", []) if found else []:
-            if isinstance(message, HumanMessage):
-                items.append({"role": "user", **message.additional_kwargs["chat"]})
-            elif isinstance(message, AIMessage) and message.text.strip():
-                items.append({"role": "assistant", "text": message.text})
-            elif isinstance(message, ToolMessage):
-                items += [{"role": "event", **e} for e in message.artifact or [] if e["event"] in _HISTORY_EVENTS]
-        return {"messages": items[-HISTORY_LIMIT:], "pending": _pending_card(found)}
+        with self._lock:
+            reply = self._busy.get(thread_id)
+        verdict = reply.request_stop() if reply else "no"
+        if verdict == "now":
+            try:
+                self._record_stop(novel_id, thread_id, reply)
+            finally:
+                self._release(thread_id, reply)
+                for event in (_event("stopped"), _event("done", pending=False), None):
+                    reply.events.put(event)
+        return {"stopped": verdict != "no", "busy": verdict == "later"}
+
+    def history(self, novel_id: str, session_id: str) -> dict:
+        """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
+        消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
+        （已改、新建、查过技巧、停止过、聊天问题卡的问和答）。已改、新建的 data 带 undoable：现在还能不能撤。"""
+        self._check_session(novel_id, session_id)
+        busy = self.is_busy(novel_id, session_id)  # 先读：读完才结束的回复，页面再轮询一次就拿到了
+        found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
+        messages = memory.messages_of(found)
+        root, categories = self._service.root, self._service.categories
+        items = list(memory.history_items(messages, _HISTORY_EVENTS))
+        for item in items:
+            if item.get("event") in _UNDOABLE_EVENTS:
+                undoable = changes.can_undo(root, novel_id, item["data"]["change_id"], categories)
+                item["data"] = {**item["data"], "undoable": undoable}
+        waiting = memory.interrupts_of(found)
+        return {
+            "messages": items,
+            "pending": waiting[0].value if waiting and not busy else None,
+            "busy": busy,
+            "context_summarized": bool(found and found.checkpoint["channel_values"].get("summary")),
+        }
 
     def forget(self, novel_id: str, session_id: str) -> None:
         """清掉一个对话的聊天记忆。删对话时调；删书不用调（聊天库在书目录里，随书一起没了）。"""

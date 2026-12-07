@@ -18,6 +18,7 @@ from conftest import (
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
@@ -181,7 +182,7 @@ def test_the_tool_exists_only_on_card_pages(tmp_path):
     svc, nid, vol, card, _ = book(tmp_path)
 
     def names(scope):
-        return {t.name for t in build_tools(svc.chat._tool_context(nid, scope))}
+        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
 
     assert "plan_card_chapters" in names(f"card:{card}")
     assert "plan_card_chapters" not in names("world") and "plan_card_chapters" not in names(f"volume:{vol}")

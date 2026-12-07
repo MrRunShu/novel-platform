@@ -8,6 +8,7 @@ from sqlalchemy import select
 from test_plan_card import book
 
 from novel_platform import overview
+from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.chat.tools import build_tools
 from novel_platform.errors import InvalidInput, NotFound
@@ -128,7 +129,7 @@ def test_chat_proposed_lines_survive_a_replan_and_stay_out_of_the_planning_input
 
 
 def tools_of(svc, nid, scope):
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, scope))}
+    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
 
 
 def test_the_tool_exists_only_in_card_chats(tmp_path):

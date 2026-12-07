@@ -25,7 +25,7 @@ from novel_platform.flow.next_step import next_step
 from novel_platform.flow.tasks import plan_tasks, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.writing.lines_update import propose_for_chapter
-from novel_platform.llm import book_names, pitch
+from novel_platform.llm import book_names, pitch, trace
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning.plan_card import plan_existing_card
@@ -166,16 +166,16 @@ class Service:
 
     # ---- 流程的共用部分 ----
 
-    def usage_for(self, novel_id: str, model: BaseChatModel) -> UsageHandler:
-        """这本书的用量记录回调（型号名取自 model）。"""
+    def callbacks_for(self, novel_id: str, model: BaseChatModel) -> list:
+        """这本书的模型回调：用量记录（型号名取自 model）和排查轨迹。"""
         name = getattr(model, "model_name", None) or getattr(model, "model", None) or ""
-        return UsageHandler(self.root, novel_id, str(name))
+        return [UsageHandler(self.root, novel_id, str(name)), trace.TraceHandler(self.root, novel_id)]
 
     def model_for(self, novel_id: str) -> BaseChatModel:
-        """当前模型，挂上这本书的用量记录回调。
+        """当前模型，挂上这本书的用量和轨迹回调。
         只对直接调用有效：create_react_agent 给模型绑工具时会丢掉 with_config 带的回调，agent 要把回调放进运行配置（见 chat.py）。"""
         model = self.get_model()
-        return model.with_config(callbacks=[self.usage_for(novel_id, model)])
+        return model.with_config(callbacks=self.callbacks_for(novel_id, model))
 
     def _tasks(self, kind: str) -> dict:
         if kind == "world":
@@ -206,7 +206,20 @@ class Service:
     def _settle(self, novel_id: str, scope: str, kind: str, out: dict, saver: SqliteSaver, cfg: dict) -> dict:
         """图跑完一段后的返回：停住就带暂停内容，断点留着；走完就删断点（不让断点库越积越大）并给出结果和下一步。"""
         if out.get("__interrupt__"):
-            return {"pending": True, **out["__interrupt__"][0].value}
+            paused = out["__interrupt__"][0].value
+            # 断点走完就删：问过什么要留在轨迹里
+            trace.record(
+                self.root,
+                novel_id,
+                "flow_pause",
+                scope=scope,
+                task=paused["task"],
+                round=paused["round"],
+                pause=paused["kind"],
+                card=paused["card"],
+                error=paused.get("message"),
+            )
+            return {"pending": True, **paused}
         saver.delete_thread(cfg["configurable"]["thread_id"])
         return {
             "done": True,
@@ -255,6 +268,7 @@ class Service:
         with self._flow(novel_id, scope, kind, volume) as (graph, saver, cfg):
             if pending_review(graph, cfg) is not None:  # 直接重新开始会悄悄丢掉进行中的流程
                 raise errors.InvalidInput("有一次流程正在进行，请先处理")
+            trace.record(self.root, novel_id, "flow_start", scope=scope, queue=queue, idea=idea)
             out = graph.invoke(start_input(novel_id, queue, idea, skip_questions), cfg)
             return self._settle(novel_id, scope, kind, out, saver, cfg)
 
@@ -272,14 +286,31 @@ class Service:
         return {"pending": True, **payload}
 
     def reply_flow(self, novel_id: str, scope: str, reply: object) -> dict:
-        """提交对当前暂停的回复，运行到下一次暂停或走完。"""
+        """提交对当前暂停的回复，运行到下一次暂停或走完。
+        reply 里可以带 task（第几站）和 round（第几轮），说明回的是哪张卡：和现在停着的对不上就拒绝。"""
+        expected = {}
+        if isinstance(reply, dict):
+            expected = {k: reply[k] for k in ("task", "round") if k in reply}
+            reply = {k: v for k, v in reply.items() if k not in expected}
         kind, volume = parse_scope(scope)
         with self._flow(novel_id, scope, kind, volume) as (graph, saver, cfg):
             payload = pending_review(graph, cfg)
             if payload is None:
                 raise errors.InvalidInput("没有进行中的流程")
+            if any(payload[key] != value for key, value in expected.items()):
+                raise errors.InvalidInput("这张问题卡已经过时了，流程已经往下走了。请看现在这张卡再回答。")
             # resume 之前校验：坏值一旦送进去，会连同失败的节点一起留在断点里，之后再 resume 还会读到它
-            out = graph.invoke(Command(resume=_check_reply(reply, payload)), cfg)
+            checked = _check_reply(reply, payload)
+            trace.record(
+                self.root,
+                novel_id,
+                "flow_reply",
+                scope=scope,
+                task=payload["task"],
+                round=payload["round"],
+                reply=checked,
+            )
+            out = graph.invoke(Command(resume=checked), cfg)
             return self._settle(novel_id, scope, kind, out, saver, cfg)
 
     # ---- 小说和故事卡的增删 ----

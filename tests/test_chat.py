@@ -20,9 +20,11 @@ from conftest import (
     write_skill,
 )
 from test_flow_graph import CAST_GUIDE
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
+from novel_platform.chat.agent import Page
 from novel_platform.chat import agent as chat_module
+from novel_platform.chat import compress
 from novel_platform.chat import tools as chat_tools_module
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.flow.next_step import NO_PLANNED_CHAPTERS
@@ -486,13 +488,6 @@ def test_answer_is_validated_before_resuming(tmp_path):
     assert reply_text(list(chat_answer(svc, nid, "world", {"skip": True}))) == "好"
 
 
-def test_cannot_send_while_a_card_waits(tmp_path):
-    svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION)])
-    say(svc, nid)
-    with pytest.raises(InvalidInput):
-        chat_send(svc, nid, "world", "不理你的卡，说点别的")
-
-
 CONFIRM = {
     "type": "confirm",
     "text": "要写下一章吗？",
@@ -597,7 +592,8 @@ def test_edit_next_to_ask_user_is_not_repeated_after_the_answer(tmp_path):
     second = list(chat_answer(svc, nid, "world", {"skip": True}))
     assert "changed" not in kinds(second)  # 恢复时 langgraph 回放的已完成工具结果不再当新事件发一遍
     assert len(changes.read_changes(tmp_path, nid)) == 1  # 也没有再写一次盘
-    assert [m["event"] for m in chat_history(svc, nid, "world")["messages"] if m["role"] == "event"] == ["changed"]
+    events = [m["event"] for m in chat_history(svc, nid, "world")["messages"] if m["role"] == "event"]
+    assert events == ["changed", "asked"]
 
 
 # ---- start_write_chapter / start_worldbuild ----
@@ -616,7 +612,8 @@ def test_start_write_chapter_only_emits_an_event(tmp_path):
     [opened] = [e for e in events if e["event"] == "open_write"]
     assert opened["data"] == {"card_ref": f"card:{cid}", "idea": "写村长的晚宴"}
     assert plan.read_card_chapters(tmp_path, nid, cid, volume=vol) == [] and changes.read_changes(tmp_path, nid) == []
-    assert tool_texts(fake) == ["已带作者去写章页。"]
+    [text] = tool_texts(fake)
+    assert "已请页面打开" in text and "打没打开你看不到" in text  # 不断言页面状态
 
 
 def test_start_write_chapter_without_a_chapter_to_write_says_so_and_opens_nothing(tmp_path):
@@ -645,7 +642,8 @@ def test_start_worldbuild_checks_the_step_id(tmp_path):
     events = say(svc, nid)
     assert [e["data"] for e in events if e["event"] == "open_world"] == [{"step": "s1"}]
     texts = tool_texts(fake)
-    assert texts[0] == "已带作者去补世界观。" and "不认识的补完站" in texts[1] and "s1" in texts[1]
+    assert "已请页面开始" in texts[0] and "已带作者" not in texts[0]
+    assert "不认识的补完站" in texts[1] and "s1" in texts[1]
 
 
 # ---- 给模型的消息 ----
@@ -733,48 +731,31 @@ def test_related_content_for_volume_and_card_scopes(tmp_path):
     )
 
 
-def test_model_only_gets_the_most_recent_messages(tmp_path):
+def test_the_model_keeps_seeing_the_whole_conversation(tmp_path):
     n = 9
     svc, nid, fake = make(tmp_path, [ai_message(f"回复{i}") for i in range(n)])
     for i in range(n):
         say(svc, nid, f"第{i}句话")
-    last = fake.seen[-1]
-    body = last[1:]
-    assert isinstance(last[0], SystemMessage) and isinstance(body[0], HumanMessage)  # 不会从半截开始
-    assert len(body) <= chat_module.CHAT_WINDOW
-    assert f"第{n - 1}句话" in body[-1].content
-    assert "第0句话" not in "".join(m.content for m in body) and "回复0" not in "".join(m.content for m in body)
-    # 记忆里仍是完整的：history 看得到更早的
-    assert chat_history(svc, nid, "world")["messages"][0]["text"] == "第0句话"
+    body = fake.seen[-1][1:]
+    assert len(body) == 2 * n - 1 and "第0句话" in body[0].content
+    assert chat_history(svc, nid, "world")["context_summarized"] is False
 
 
-def test_a_long_tool_chain_keeps_the_current_human_message(tmp_path):
-    rounds = 9  # 每轮 2 条消息：比窗口长得多
+def test_a_long_tool_chain_keeps_the_current_human_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(compress, "COMPRESS_AT", 100)
+    monkeypatch.setattr(compress, "KEEP_RECENT", 0)
+    rounds = 9
     svc, nid, fake = make(
         tmp_path, [ai_message("先前的回复")] + [ai_message("", EDIT)] * rounds + [ai_message("改完了")], strict=True
     )
     say(svc, nid, "先前的话")
+    # 第一次超限要总结一次：摘要回复插在脚本里
+    fake.script.insert(1, ai_message("摘要：聊过先前的话"))
     assert reply_text(say(svc, nid, "这一轮的话")) == "改完了"
-    for seen in fake.seen[1:]:
+    for seen in fake.seen[2:]:
         humans = [m for m in seen if isinstance(m, HumanMessage)]
-        assert "这一轮的话" in humans[-1].content
-    last = fake.seen[-1][1:]
-    assert len(last) > chat_module.CHAT_WINDOW and "这一轮的话" in last[0].content  # 本轮整段保留，不按窗口裁
-
-
-def test_window_fills_the_rest_with_history_that_starts_on_a_human_message():
-    def tool_round(n):
-        return [
-            AIMessage("", tool_calls=[{"name": "x", "args": {}, "id": f"c{n}"}]),
-            ToolMessage("r", tool_call_id=f"c{n}"),
-        ]
-
-    history = [m for n in range(1, 6) for m in (HumanMessage(f"旧{n}"), AIMessage(f"答{n}"))]
-    current = [HumanMessage("当前"), *tool_round(0), *tool_round(1)]
-    out = chat_module._window({"messages": history + current})["llm_input_messages"]
-    assert out == history[4:] + current  # 本轮 5 条，窗口还剩 7 条：最后 7 条从半截开始，往后退到 human
-    short = chat_module._window({"messages": history + current[:1]})["llm_input_messages"]
-    assert short == history + current[:1]
+        assert len(humans) == 1 and "这一轮的话" in humans[0].content and "摘要：聊过先前的话" in humans[0].content
+    assert len(fake.seen[-1]) == 2 + 2 * rounds  # 本轮的工具调用和返回整段保留
 
 
 # ---- history ----
@@ -816,16 +797,18 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
     assert chat_history(svc, nid, f"volume:{vol}") == {
         "messages": [],
         "pending": None,
+        "busy": False,
+        "context_summarized": False,
     }  # 辅助函数给每个页面范围各建一个对话，所以别的页面的对话是空的
 
 
-def test_history_keeps_only_the_latest_50_messages(tmp_path):
+def test_history_returns_every_message(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message(f"回复{i}") for i in range(30)])
     for i in range(30):
         say(svc, nid, f"第{i}句")
     messages = chat_history(svc, nid, "world")["messages"]
-    assert len(messages) == chat_module.HISTORY_LIMIT
-    assert messages[-1]["text"] == "回复29"
+    assert len(messages) == 60
+    assert messages[0]["text"] == "第0句" and messages[-1]["text"] == "回复29"
 
 
 # ---- forget ----
@@ -928,26 +911,6 @@ def test_a_finished_stream_collected_late_does_not_release_the_next_requests_slo
     assert reply_text(list(new)) == "二"
 
 
-def test_a_stream_closed_between_parallel_tool_calls_does_not_poison_the_next_message(tmp_path):
-    second = ("edit_content", {"ref": DOC, "new_text": "再改", "summary": "二"})
-    svc, nid, fake = make(tmp_path, [ai_message("", EDIT, second), ai_message("好")], strict=True)
-    events = chat_send(svc, nid, "world", "改两处")
-    while next(events)["event"] != "changed":  # working 之后第一个工具的结果出来就断线：第二个的结果没存下
-        pass
-    events.close()
-    assert reply_text(say(svc, nid, "接着说")) == "好"
-    tool_notes = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]
-    assert tool_notes == ["（这一步被中断了）"] * 2
-
-
-def test_closing_a_started_stream_releases_the_slot(tmp_path):
-    svc, nid, _ = make(tmp_path, [ai_message("一段比较长的回复，会分好几块"), ai_message("好")])
-    events = chat_send(svc, nid, "world", "嗨")
-    next(events)
-    events.close()  # 客户端断线
-    assert reply_text(list(chat_send(svc, nid, "world", "再来"))) == "好"
-
-
 class _KeyRejected(Exception):
     status_code = 401
 
@@ -982,7 +945,7 @@ def test_provider_failures_in_chat_tell_the_author_what_to_do(tmp_path, error, h
     fake._next = boom  # 脚本里不会再有回复：这一次调用直接抛出厂商风格的异常
     events = say(svc, nid)
     assert kinds(events) == ["error"] and hint in events[0]["data"]["message"]
-    assert "Error code" not in events[0]["data"]["message"]
+    assert events[0]["data"]["message"].endswith(f"（{error}）")  # 原文放在中文提示后面的括号里
 
 
 def test_model_errors_become_an_error_event_and_free_the_slot(tmp_path):
@@ -1051,7 +1014,7 @@ def volume_scope(tmp_path, nid):
 
 def answer_tool(svc, nid, scope="world", reply=None):
     """真实工具表里的 answer_pending_question（没有待答卡时没有它）；reply 换掉向流程提交回复的那一步。"""
-    ctx = svc.chat._tool_context(nid, scope)
+    ctx = svc.chat._tool_context(nid, Page(scope, card_visible=True))
     if reply is not None:
         ctx = dataclasses.replace(ctx, reply_flow=reply)
     return next((t for t in chat_tools_module.build_tools(ctx) if t.name == ANSWER), None)
@@ -1241,7 +1204,10 @@ def test_page_scope_decides_the_tools(tmp_path):
     svc.start_flow(nid, "world", ["s1"])  # 世界观停在问题卡上
 
     def names(page_scope):
-        return {t.name for t in chat_tools_module.build_tools(svc.chat._tool_context(nid, page_scope))}
+        return {
+            t.name
+            for t in chat_tools_module.build_tools(svc.chat._tool_context(nid, Page(page_scope, card_visible=True)))
+        }
 
     assert ANSWER in names("world")
     assert ANSWER not in names(f"card:{cid}")  # 同一本书、同一个对话，换到卡页，工具就跟着页面变
@@ -1295,7 +1261,10 @@ def skill_lib(tmp_path, monkeypatch):
 
 
 def skill_tools(svc, nid, cells):
-    return {t.name: t for t in chat_tools_module.build_tools(svc.chat._tool_context(nid, "world", cells))}
+    return {
+        t.name: t
+        for t in chat_tools_module.build_tools(svc.chat._tool_context(nid, Page("world", card_visible=True), cells))
+    }
 
 
 def test_read_skill_cells(tmp_path, skill_lib):
@@ -1359,8 +1328,8 @@ def test_window_replaces_old_read_skill(tmp_path, skill_lib):
 def test_window_leaves_other_tool_messages_and_failed_lookups_alone():
     keep = ToolMessage("改好了", tool_call_id="c1", name="edit_content")
     miss = ToolMessage("没有这条技巧：x", tool_call_id="c2", name="read_skill", artifact=[])
-    out = chat_module._window({"messages": [HumanMessage("旧"), keep, miss, HumanMessage("当前")]})
-    assert out["llm_input_messages"][1:3] == [keep, miss]
+    out, _ = compress.context_for([HumanMessage("旧"), keep, miss, HumanMessage("当前")], None, lambda text: "")
+    assert out[1:3] == [keep, miss]
 
 
 def test_read_skill_shows_up_in_history_as_a_note_without_the_original_text(tmp_path, skill_lib):

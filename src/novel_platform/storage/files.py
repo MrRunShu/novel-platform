@@ -2,7 +2,7 @@ import json
 import os
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from novel_platform.errors import InvalidInput
@@ -49,9 +49,17 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+_last_stamp = datetime.min.replace(tzinfo=timezone.utc)
+_stamp_lock = threading.Lock()
+
+
 def stamp() -> str:
-    """微秒精度：排"先后"用，秒级的 now() 会让同一秒里建的对象分不出顺序。"""
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    """微秒精度：排"先后"用，秒级的 now() 会让同一秒里建的对象分不出顺序。
+    进程内保证一个比一个大：Windows 的时钟十几毫秒才走一格，连着两次会拿到同一个值。"""
+    global _last_stamp
+    with _stamp_lock:
+        _last_stamp = max(datetime.now(timezone.utc), _last_stamp + timedelta(microseconds=1))
+        return _last_stamp.isoformat(timespec="microseconds")
 
 
 # 整本书的 jsonl、撤销仓库会被写章线程、聊天、流程、用户手改同时访问；

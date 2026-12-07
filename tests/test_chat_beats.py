@@ -4,6 +4,7 @@ import json
 
 from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_send
 
+from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.service import Service
 from novel_platform.storage import beats, plan
@@ -21,7 +22,7 @@ def book(tmp_path, script=()):
 
 
 def names(svc, nid, scope):
-    return {t.name for t in build_tools(svc.chat._tool_context(nid, scope))}
+    return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope, card_visible=True)))}
 
 
 def test_propose_beats_tool_is_only_on_the_volume_page(tmp_path):
