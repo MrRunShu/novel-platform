@@ -35,7 +35,8 @@ def gemini(api_key: str, model: str) -> BaseChatModel:
         raise LLMError("未配置 GOOGLE_MODEL（见 .env.example）")
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    return ChatGoogleGenerativeAI(model=model, api_key=api_key, timeout=180, max_retries=1)
+    # include_thoughts：轨迹要记思考摘要。思考块不进 message.text，作者看到的文字不受影响
+    return ChatGoogleGenerativeAI(model=model, api_key=api_key, timeout=180, max_retries=1, include_thoughts=True)
 
 
 # 提供方清单：id、显示名、密钥和默认型号取自 Settings 的哪个字段、密钥的环境变量名、创建函数。唯一一处定义。

@@ -2,6 +2,7 @@
 
 import pytest
 from conftest import (
+    usable_tools,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -14,7 +15,6 @@ from conftest import (
 )
 
 from novel_platform.chat.agent import Page
-from novel_platform.chat.tools import build_tools
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
@@ -42,13 +42,18 @@ def write_setting(svc, nid, name, text):
 def tools_of(svc, nid, scope, *, new_card=False, deduce=False):
     page = Page(scope, new_card=new_card)
     context = svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, deduce))
-    return {t.name: t for t in build_tools(context)}
+    return {t.name: t for t in usable_tools(context)}
 
 
 def system_of(svc, nid, fake, scope, **kwargs):
     fake.script.append(ai_message("好"))
     list(chat_send(svc, nid, scope, "聊聊", **kwargs))
     return fake.seen[-1][0].content
+
+
+def said_of(fake) -> str:
+    """最近一次请求里最后一条作者消息：材料和目录随它带，不在系统提示里。"""
+    return [m.content for m in fake.seen[-1] if m.type == "human"][-1]
 
 
 def new_card_turn(svc, nid, volume, text="写第一夜"):
@@ -76,12 +81,13 @@ def test_the_volume_page_gets_its_prompt_and_material(tmp_path):
     write_setting(svc, nid, "故事引擎", "爽点来源：翻盘")
     plan.write_outline(svc.root, nid, OUTLINE, volume=volume)
     system = system_of(svc, nid, fake, f"volume:{volume}")
+    said = said_of(fake)
     assert load_prompt("chat_volume").strip() in system and "现在在聊故事卡" not in system
     for part in ("大纲正文在这里", "爽点来源：翻盘", outline_ref, "- 大厅：领手册", f"outline:{volume}"):
-        assert part in system
-    assert PLAN_GUIDE["targets"][0]["spec"] in system and f"#/n/{nid}/card/{volume}/new" in system
+        assert part in said and part not in system
+    assert PLAN_GUIDE["targets"][0]["spec"] in said and f"#/n/{nid}/card/{volume}/new" in said
     people_doc = docs.find_by_name(svc.root, nid, "未分配", svc.categories)
-    assert f"- 未分配（faction:{people_doc['id']}）" in system
+    assert f"- 未分配（faction:{people_doc['id']}）" in said
 
 
 @pytest.mark.parametrize("new_card", [True, False])
@@ -94,9 +100,10 @@ def test_card_pages_get_the_card_prompt_with_the_whole_volume_outline(tmp_path, 
         made = plan.add_card(svc.root, nid, plan.new_card_id(svc.root, nid), "", CARD, volume=volume)
         scope = f"card:{made['id']}"
     system = system_of(svc, nid, fake, scope, new_card_page=new_card)
+    said = said_of(fake)
     assert load_prompt("chat_card").strip() in system and "现在在聊这一卷" not in system
-    assert "大纲正文在这里" in system and "- 档案室：翻记录" in system
-    assert "卷纲各节的写法" not in system
+    assert "大纲正文在这里" in said and "- 档案室：翻记录" in said
+    assert "卷纲各节的写法" not in said
     names = set(tools_of(svc, nid, scope, new_card=new_card))
     assert ("create_card" in names) is new_card
     assert ("plan_card_chapters" in names) is not new_card
@@ -268,15 +275,17 @@ def test_the_volume_page_sees_and_writes_the_tone_and_the_volume_lines(tmp_path)
     maybe = lines.create_line(svc.root, nid, "还没认的线", state="pending")
     ref = refs.make_ref(refs.LINE, debt["id"])
     scope = f"volume:{volume}"
-    assert "本卷基调" in system_of(svc, nid, fake, scope)
+    system_of(svc, nid, fake, scope)
+    assert "本卷基调" in said_of(fake)
 
     fake.script += [ai_message("", ("set_volume_notes", {"tone": "紧、闷", "line_refs": [ref]})), ai_message("记了")]
     events = list(chat_send(svc, nid, scope, "就这个基调"))
     assert plan.read_volume_console(svc.root, nid, volume) == {"idea": "", "tone": "紧、闷", "line_ids": [debt["id"]]}
     row = next(e["data"] for e in events if e["event"] == "book_changed")  # 这一行没有撤销
     assert row == {"verb": "已改", "what": "本卷基调「紧、闷」；本卷涉及的线加上欠债"}
-    system = system_of(svc, nid, fake, scope)
-    assert "紧、闷" in system and f"- 欠债（{ref}）" in system
+    system_of(svc, nid, fake, scope)
+    said = said_of(fake)  # 材料变了，这一轮重新带上
+    assert "紧、闷" in said and f"- 欠债（{ref}）" in said
 
     tool = tools_of(svc, nid, scope)["set_volume_notes"]
     refused = tool.func(tone="热血")
@@ -331,5 +340,5 @@ def test_other_chats_still_only_look_up_skills_when_asked(tmp_path, tmp_path_fac
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, _ = make(tmp_path)
     plan.write_outline(svc.root, nid, OUTLINE, volume=volume)  # 开书结束，世界观页是普通聊天
-    system = svc.chat._system_prompt(nid, svc.chat._mode(nid, Page("world"), False), "world")
+    system = svc.chat._system_prompt(nid, svc.chat._mode(nid, Page("world"), False))
     assert "不要主动查" in system and "卷保底" not in system

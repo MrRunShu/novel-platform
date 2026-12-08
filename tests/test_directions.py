@@ -5,14 +5,13 @@ import json
 import threading
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send, usable_tools
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
 from novel_platform import overview
 from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
-from novel_platform.chat.tools import build_tools
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm.parsing import parse_directions, parse_outline_proposal
 from novel_platform.service import Service
@@ -358,7 +357,7 @@ def test_the_directions_tool_is_registered_only_on_volume_and_card_pages(tmp_pat
     cid = add_card(tmp_path, nid, vol)
 
     def names(scope):
-        return {t.name for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
+        return {t.name for t in usable_tools(svc.chat._tool_context(nid, Page(scope)))}
 
     assert "propose_directions" in names(f"volume:{vol}") and "propose_directions" in names(f"card:{cid}")
     assert "propose_directions" not in names("world")

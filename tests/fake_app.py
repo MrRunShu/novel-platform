@@ -281,6 +281,8 @@ def planning_reply(messages: list) -> AIMessage | None:
     新故事卡页说一句：建卡并拆章（页面换到新卡页）。"""
     system, last = messages[0].content, messages[-1]
     said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
+    # 卷材料随作者的消息带（变了的那一轮才带），在整段历史里找
+    material = "\n".join(m.content for m in messages if isinstance(m, HumanMessage))
     done = last.name if isinstance(last, ToolMessage) else ""
 
     def call(text: str, *calls: tuple) -> AIMessage:
@@ -293,7 +295,7 @@ def planning_reply(messages: list) -> AIMessage | None:
         if not done:
             if drafted := _draft_ids(messages):
                 return call("好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
-            ref = re.search(r"本卷卷纲全文（(outline:[0-9a-z]+)）", system)[1]
+            ref = re.search(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[1]
             args = {"target": ref, "brief": "按我们聊的写这一卷"}
             return call("好，按我们聊的起草卷纲。", ("draft_content", args))
         if done == "draft_content":
@@ -304,7 +306,7 @@ def planning_reply(messages: list) -> AIMessage | None:
                 "text": "卷纲写好了，去开一张故事卡吗？",
                 "primary_label": "开一张故事卡",
                 "primary_action": "goto",
-                "target": re.search(r"target 原样填它）：(#\S+)", system)[1],
+                "target": re.search(r"target 原样填它）：(#\S+)", material)[1],
             }
             return call("", ("ask_user", card))
         return call("好。")

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from conftest import (
+    usable_tools,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -213,7 +214,7 @@ def test_the_new_card_page_has_no_directions_or_beats(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好")])
 
     scope = f"volume:{plan.first_volume(tmp_path, nid)}"
-    here = {t.name for t in chat_tools.build_tools(svc.chat._tool_context(nid, Page(scope, new_card=True)))}
+    here = {t.name for t in usable_tools(svc.chat._tool_context(nid, Page(scope, new_card=True)))}
     assert not here & {"propose_directions", "propose_beats"}
     say(svc, nid, "提几个方向", scope=scope, new_card_page=True)
     assert "新故事卡" in fake.seen[0][-1].content
@@ -282,7 +283,7 @@ def test_context_for_summarizes_old_turns_once_and_caches_it(monkeypatch):
     monkeypatch.setattr(compress, "COMPRESS_AT", 600)
     monkeypatch.setattr(compress, "KEEP_RECENT", 450)
     out, cache = compress.context_for(messages, None, summarize)
-    assert cache == {"text": "摘要甲", "upto": "h3"} and len(out) == 2
+    assert cache == {"text": "摘要甲", "upto": "h3", "material": "", "forget_upto": "h4"} and len(out) == 2
     assert "摘要甲" in out[0].content and "第4句" in out[0].content
     assert messages[4].content.startswith("第4句")  # 原消息没被改
     again, new = compress.context_for(messages, cache, summarize)

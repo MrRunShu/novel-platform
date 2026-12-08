@@ -12,6 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 from sqlalchemy import select, update
 
+from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.storage import chat_sessions, db, docs
@@ -56,6 +57,13 @@ class FakeChat(FakeListChatModel):
         self.i = 0
 
 
+def usable_tools(ctx) -> list:
+    """这个页面能用的工具。工具清单不管在哪个页面都给全套，页面用不了的调了只回一句"用不了"：这里把它们去掉，
+    测"哪个页面能用哪个工具"时用它。"""
+    blocked = unusable_here(ctx)
+    return [t for t in build_tools(ctx) if t.name not in blocked]
+
+
 def quiet_picker(svc, *replies: str) -> FakeChat:
     """给挑技巧单配一个假模型，免得它吃掉聊天脚本里按顺序放的回复；不给 replies 就每次都挑零条。"""
     picker = FakeChat(responses=list(replies) or ['{"names": []}'])
@@ -63,13 +71,25 @@ def quiet_picker(svc, *replies: str) -> FakeChat:
     return picker
 
 
+def usage_of(tokens_in: int, tokens_out: int, cache: int | None = None, think: int | None = None) -> dict:
+    """一份 usage_metadata；给了 cache / think 就像 Gemini 一样带上缓存命中和思考的明细。"""
+    usage = {"input_tokens": tokens_in, "output_tokens": tokens_out, "total_tokens": tokens_in + tokens_out}
+    if cache is not None:
+        usage["input_token_details"] = {"cache_read": cache}
+    if think is not None:
+        usage["output_token_details"] = {"reasoning": think}
+    return usage
+
+
 class UsageChat(BaseChatModel):
-    """按顺序返回预设文本，每次回复都带 usage_metadata（输入 tokens_in、输出 tokens_out）；
-    流式时文本拆成两块，用量只在最后一块上，和真实模型的习惯一致。"""
+    """按顺序返回预设文本，每次回复都带 usage_metadata（输入 tokens_in、输出 tokens_out，给了 tokens_cache、tokens_think
+    再带明细）；流式时文本拆成两块，用量只在最后一块上，和真实模型的习惯一致。"""
 
     responses: list
     tokens_in: int = 10
     tokens_out: int = 5
+    tokens_cache: int | None = None
+    tokens_think: int | None = None
     model_name: str = "usage-fake"
     i: int = 0
 
@@ -83,11 +103,7 @@ class UsageChat(BaseChatModel):
         return text
 
     def _usage(self) -> dict:
-        return {
-            "input_tokens": self.tokens_in,
-            "output_tokens": self.tokens_out,
-            "total_tokens": self.tokens_in + self.tokens_out,
-        }
+        return usage_of(self.tokens_in, self.tokens_out, self.tokens_cache, self.tokens_think)
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
         message = AIMessage(content=self._next(), usage_metadata=self._usage())
@@ -154,11 +170,12 @@ def ai_message(text: str = "", *calls: tuple) -> AIMessage:
 class FakeToolChat(BaseChatModel):
     """按脚本依次吐出 AIMessage（可带 tool_calls），能被 create_react_agent 驱动。
     bind_tools 返回自身：脚本里写什么就调什么，不看工具表。每次调用收到的消息记在 seen 里；
-    流式时文本按 STREAM_CHUNK 切块、工具调用放在最后一块，用量（tokens）也只在最后一块上。"""
+    流式时文本按 STREAM_CHUNK 切块（content 是一串块时一块一个分块，像 Gemini 的思考块加文字块）、工具调用放在最后一块，
+    用量（tokens）也只在最后一块上。"""
 
     script: list
     seen: list = Field(default_factory=list)
-    tokens: tuple | None = None  # (输入, 输出)；None 表示不带 usage_metadata
+    tokens: tuple | None = None  # (输入, 输出) 或 (输入, 输出, 缓存命中, 思考)；None 表示不带 usage_metadata
     strict: bool = False  # 像真实模型一样拒绝不合法的输入序列
     model_name: str = "tool-fake"
     i: int = 0
@@ -197,7 +214,7 @@ class FakeToolChat(BaseChatModel):
     def _usage(self) -> dict | None:
         if self.tokens is None:
             return None
-        return {"input_tokens": self.tokens[0], "output_tokens": self.tokens[1], "total_tokens": sum(self.tokens)}
+        return usage_of(*self.tokens)
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
         message = self._next(messages)
@@ -207,9 +224,13 @@ class FakeToolChat(BaseChatModel):
 
     def _stream(self, messages, stop=None, run_manager=None, **kwargs: Any):
         message = self._next(messages)
-        text = message.content
-        for start in range(0, len(text), STREAM_CHUNK):
-            yield ChatGenerationChunk(message=AIMessageChunk(content=text[start : start + STREAM_CHUNK]))
+        content = message.content
+        if isinstance(content, list):
+            for block in content:
+                yield ChatGenerationChunk(message=AIMessageChunk(content=[block]))
+        else:
+            for start in range(0, len(content), STREAM_CHUNK):
+                yield ChatGenerationChunk(message=AIMessageChunk(content=content[start : start + STREAM_CHUNK]))
         chunks = [
             tool_call_chunk(name=c["name"], args=json.dumps(c["args"], ensure_ascii=False), id=c["id"], index=n)
             for n, c in enumerate(message.tool_calls)

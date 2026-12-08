@@ -81,6 +81,14 @@ def retried_message_id(messages: list, text: str) -> Optional[str]:
     return None if done else human.id
 
 
+def last_material(messages: list) -> str:
+    """最近一次随作者的话带过的材料原文（记在 additional_kwargs["material"]）；从没带过是空串。"""
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage) and "material" in message.additional_kwargs:
+            return message.additional_kwargs["material"]
+    return ""
+
+
 # ---- 起草：作者的原话和稿子 ----
 
 

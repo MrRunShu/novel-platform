@@ -97,8 +97,10 @@ def test_bundle_spec_task_and_target_words():
 def test_bundle_text_joins_sections_with_titles():
     sections = _sections()
     text = context.chapter_bundle(sections)
-    assert text.startswith("## 本次要生成\n")
-    positions = [text.index(f"## {s['title']}\n") for s in sections]
+    # 写作技巧排第一个（保底条目每章一样，排前面才缓存得上），其余照分段的顺序
+    assert text.startswith("## 写作技巧\n")
+    rest = [s for s in sections if s["key"] != "skill"]
+    positions = [text.index(f"## {s['title']}\n") for s in rest]
     assert positions == sorted(positions)
     assert "## 本章任务\n主角赴宴" in text and "## 章末情形\n村长问几时离开" in text
     assert "### 青云山\n青云山修仙界" in text

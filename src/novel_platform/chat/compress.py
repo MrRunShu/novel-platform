@@ -2,7 +2,8 @@
 
 对话一直累积；交给模型的那一段超过 COMPRESS_AT 个字符时，把较早的轮次用一次模型调用总结成一段摘要，之后发
 "摘要 + 最近若干完整轮次"。记忆（检查点）里的原始消息一条不动，页面历史仍然看得到全部。
-摘要缓存在记忆的状态里（{'text': 摘要, 'upto': 已总结到的消息 id}），随对话一起删；没超限就不重新总结。
+摘要缓存在记忆的状态里（{'text': 摘要, 'upto': 已总结到的消息 id, 'material': 被压进摘要的最近一份材料,
+'forget_upto': 技巧原文换成占位换到哪一条}），随对话一起删；没超限就不重新总结。
 "一轮"从作者的一句话开始：只在轮与轮之间下刀，工具调用和它的返回不会被拆开。
 """
 
@@ -11,6 +12,9 @@ import logging
 from typing import Callable, Optional
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+
+from novel_platform.chat import memory
+from novel_platform.llm import context
 
 COMPRESS_AT = 80_000  # 交给模型的历史超过这么多字符就压缩（工具调用的参数也算）
 KEEP_RECENT = 30_000  # 压缩后原样保留的最近轮次大约这么多字符；本轮不管多长都保留
@@ -21,8 +25,12 @@ _log = logging.getLogger(__name__)
 
 
 def _skills_forgotten(message):
-    """早先轮次查技巧的工具结果换成一句占位：技巧原文很长，用完就不该一直占着上下文。
+    """早先轮次的技巧原文换成一句占位：查技巧的工具结果、作者那一轮消息里挑出的技巧。技巧原文很长，用完就不该一直占着上下文。
     用 model_copy 生成新消息，不改检查点里的那一份。"""
+    if isinstance(message, HumanMessage) and message.additional_kwargs.get("picked"):
+        note = f"（这一轮挑过技巧「{'、'.join(message.additional_kwargs['picked'])}」，原文已省略）"
+        content = context.without_picked(message.content, note)
+        return message if content == message.content else message.model_copy(update={"content": content})
     if not isinstance(message, ToolMessage) or message.name not in _SKILL_TOOLS:
         return message
     if message.name == "list_skills":
@@ -34,8 +42,9 @@ def _skills_forgotten(message):
 
 
 def _size(message: BaseMessage) -> int:
+    """只算文字和工具参数：AI 消息的 content 里还有思考摘要和思考签名，它们不是对话内容，算进去压缩会提早。"""
     calls = getattr(message, "tool_calls", None)
-    return len(str(message.content)) + (len(json.dumps([c["args"] for c in calls], ensure_ascii=False)) if calls else 0)
+    return len(message.text) + (len(json.dumps([c["args"] for c in calls], ensure_ascii=False)) if calls else 0)
 
 
 def _recent_start(messages: list) -> int:
@@ -67,33 +76,62 @@ def _transcript(summary: str, messages: list) -> str:
     return "\n".join(lines)
 
 
-def _with_summary(summary: str, messages: list) -> list:
-    """摘要接在第一句话前面：消息序列仍然从作者的话开始，不用另加一条系统消息。"""
-    if not summary or not messages:
+def _with_summary(summary: str, material: str, messages: list) -> list:
+    """摘要和被压进摘要的那份材料接在第一句话前面：消息序列仍然从作者的话开始，不用另加一条系统消息。"""
+    head = [p for p in (f"{_HEADER}\n{summary}" if summary else "", material) if p]
+    if not head or not messages:
         return messages
-    first = messages[0].model_copy(update={"content": f"{_HEADER}\n{summary}\n\n{messages[0].content}"})
+    first = messages[0].model_copy(update={"content": "\n\n".join([*head, messages[0].content])})
     return [first, *messages[1:]]
+
+
+def _index(messages: list, message_id: Optional[str]) -> Optional[int]:
+    return next((i for i, m in enumerate(messages) if m.id == message_id), None) if message_id else None
+
+
+def _forgotten(messages: list, upto: Optional[int]) -> list:
+    """upto 及之前的消息换上技巧占位，之后的原样。"""
+    if upto is None:
+        return list(messages)
+    return [_skills_forgotten(m) if i <= upto else m for i, m in enumerate(messages)]
+
+
+def _carried_material(dropped: list, kept: list, old: str) -> str:
+    """压缩（成功或失败）后接在摘要后面的材料：保留部分里带过材料就不用另接（那份更新）；
+    否则用被丢掉那一段里最近一次的，那一段里也没有就沿用旧缓存的。"""
+    if memory.last_material(kept):
+        return ""
+    return memory.last_material(dropped) or old
 
 
 def context_for(messages: list, cache: Optional[dict], summarize: Callable[[str], str]) -> tuple[list, Optional[dict]]:
     """返回 (交给模型的消息, 新的缓存；这次没有重新总结就是 None)。summarize 收一段对话文字、返回摘要。
-    总结失败时只发最近的完整轮次（连同已有的旧摘要），下次再试。"""
-    summary, begin = "", 0
-    if cache:
-        at = next((i for i, m in enumerate(messages) if m.id == cache["upto"]), None)
-        if at is not None:
-            summary, begin = cache["text"], at + 1
-    rest = messages[begin:]
-    current = next((i for i in range(len(rest) - 1, -1, -1) if isinstance(rest[i], HumanMessage)), 0)
-    rest = [*(_skills_forgotten(m) for m in rest[:current]), *rest[current:]]
-    if len(summary) + sum(map(_size, rest)) <= COMPRESS_AT:
-        return _with_summary(summary, rest), None
+    同一份缓存下每次调用换占位的边界都一样，所以每次交给模型的都是上一次原样在后面接新内容（缓存命中靠这个）；
+    边界只在压缩那一刻往后挪。总结失败时只发最近的完整轮次（连同已有的旧摘要和材料），下次再试。"""
+    cache = cache or {}
+    summary, material, begin = "", "", 0
+    at = _index(messages, cache.get("upto"))
+    if at is not None:
+        summary, material, begin = cache["text"], cache.get("material", ""), at + 1
+    shown = _forgotten(messages, _index(messages, cache.get("forget_upto")))
+    rest = shown[begin:]
+    if len(summary) + len(material) + sum(map(_size, rest)) <= COMPRESS_AT:
+        return _with_summary(summary, material, rest), None
     cut = _recent_start(rest)
     if not cut:  # 超长的就是本轮自己：没有可压的
-        return _with_summary(summary, rest), None
+        return _with_summary(summary, material, rest), None
+    material = _carried_material(messages[begin : begin + cut], messages[begin + cut :], material)
     try:
         new = summarize(_transcript(summary, rest[:cut]))
     except Exception:
         _log.warning("对话摘要没做成，这次只带最近的几轮", exc_info=True)
-        return _with_summary(summary, rest[cut:]), None
-    return _with_summary(new, rest[cut:]), {"text": new, "upto": rest[cut - 1].id}
+        return _with_summary(summary, material, rest[cut:]), None
+    current = next(i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage))
+    forget_upto = current - 1 if current > 0 else None
+    cache = {
+        "text": new,
+        "upto": messages[begin + cut - 1].id,
+        "material": material,
+        "forget_upto": messages[forget_upto].id if forget_upto is not None else "",
+    }
+    return _with_summary(new, material, _forgotten(messages, forget_upto)[begin + cut :]), cache

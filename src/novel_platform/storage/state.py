@@ -91,13 +91,32 @@ def get_seen(root: Path, novel_id: str, card_id: str) -> set[str]:
 # ---- 用量.jsonl ----
 
 
-def append_usage(root: Path, novel_id: str, block: str, model: str, tokens_in: int, tokens_out: int) -> None:
-    for n in (tokens_in, tokens_out):
+def append_usage(
+    root: Path,
+    novel_id: str,
+    block: str,
+    model: str,
+    tokens_in: int,
+    tokens_out: int,
+    tokens_cache: int = 0,
+    tokens_think: int = 0,
+) -> None:
+    """tokens_cache（缓存命中）是 tokens_in 的一部分，tokens_think（思考）是 tokens_out 的一部分
+    （langchain_google_genai 的 chat_models.py 就是这样算的），不要相加。"""
+    for n in (tokens_in, tokens_out, tokens_cache, tokens_think):
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
             raise InvalidInput(f"非法的 token 数：{n!r}")
     # 本地时间：总览的"今日"按用户所在时区算，UTC 会在半夜前后错一天
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
-    record = {"time": stamp, "block": block, "model": model, "tokens_in": tokens_in, "tokens_out": tokens_out}
+    record = {
+        "time": stamp,
+        "block": block,
+        "model": model,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "tokens_cache": tokens_cache,
+        "tokens_think": tokens_think,
+    }
     append_jsonl(novels.novel_dir(root, novel_id) / _USAGE_FILE, record)
 
 

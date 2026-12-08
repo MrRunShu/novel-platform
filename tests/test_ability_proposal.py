@@ -3,12 +3,11 @@
 import copy
 
 import pytest
-from conftest import make_service
+from conftest import make_service, usable_tools
 from fastapi.testclient import TestClient
 
 from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
-from novel_platform.chat.tools import build_tools
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import abilities, ability_proposal, changes, db, docs, novels, plan
 
@@ -354,7 +353,7 @@ def test_schema_upgrade_is_idempotent(book):
 
 
 def _tools(svc, nid, scope):
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, Page(scope)))}
 
 
 def test_abilities_tools_only_exist_on_the_world_page(tmp_path):
@@ -377,7 +376,7 @@ def test_propose_tool_stores_without_writing_and_reports_errors_as_text(tmp_path
     assert abilities.get_abilities(tmp_path, nid)["rules"] == []
     assert ability_proposal.get(tmp_path, nid) is not None
     bad, events = tools["propose_abilities"].func(summary="删", ops=[{"op": "remove", "id": "nosuchid0000"}])
-    assert bad.startswith("没提成：") and events == []
+    assert bad.startswith("失败，库里什么都没改：没提成：") and events == []
 
 
 def test_http_get_accept_undo_reject(tmp_path):

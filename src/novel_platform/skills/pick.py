@@ -47,9 +47,10 @@ def pick_skills(model: BaseChatModel | None, stage: str, task_text: str, *, bloc
 
 
 def with_skills(model: BaseChatModel | None, stage: str, text: str, *, block: str, genres: list[str]) -> str:
-    """把 text 当任务描述挑技巧，把挑出的文本作为「## 可用的写作技巧」一节接在 text 末尾；没有技巧就原样返回 text。"""
+    """把 text 当任务描述挑技巧，挑出的文本作为「## 可用的写作技巧」一节放在 text 前面；没有技巧就原样返回 text。
+    技巧在前：保底条目每次都一样，排在会变的任务文字前面才缓存得上。"""
     skills_text = pick_skills(model, stage, text, block=block, genres=genres)
-    return f"{text}\n\n## 可用的写作技巧\n{skills_text}" if skills_text else text
+    return f"## 可用的写作技巧\n{skills_text}\n\n{text}" if skills_text else text
 
 
 def _genre_line(genres: list[str]) -> str:
@@ -65,7 +66,8 @@ def pick_from(
     model = getattr(model, "config", {}).get("configurable", {}).get(_PICKER, model)
     by_name = {s.name: s for s in listed}
     directory = "\n".join(library.catalog_line(s) for s in listed)
-    user = f"## 这次的任务\n{_genre_line(genres)}\n{task_text}\n\n## 技巧目录\n{directory}"
+    # 目录在前：同一环节的目录不变，排在会变的任务前面才缓存得上
+    user = f"## 技巧目录\n{directory}\n\n## 这次的任务\n{_genre_line(genres)}\n{task_text}"
     try:
         names = ask(model, "skill_pick", user, parse_skill_names, format_retries=1, block=block)
     except NovelPlatformError as exc:
@@ -88,11 +90,9 @@ def chat_skills(
     return list(full.values()), list(rest.values())
 
 
-def chat_skills_text(full: list[library.Skill], picked: list[library.Skill]) -> str:
-    """系统提示里的写作技巧：常备的和这一轮挑出的各一节，都是全文。"""
-    parts = []
-    if full:
-        parts += ["## 常备的写作技巧（全文）", *(always_text(s) for s in full)]
-    if picked:
-        parts += ["## 按这一轮话题挑出的写作技巧（全文）", library.render(picked)]
-    return "\n\n".join(parts)
+def chat_skills_text(full: list[library.Skill]) -> str:
+    """系统提示里的写作技巧：常备的那一节，全文；没有就是空串。
+    按话题挑出的不进系统提示，随作者那一轮的消息带（见 context.with_turn_extras）。"""
+    if not full:
+        return ""
+    return "\n\n".join(["## 常备的写作技巧（全文）", *(always_text(s) for s in full)])

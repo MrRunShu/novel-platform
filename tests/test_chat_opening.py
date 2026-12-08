@@ -1,11 +1,19 @@
 """开书（新书世界观页的聊天）：判定、系统提示词、三个开书工具。用脚本化的假模型驱动真实的聊天流程。"""
 
 import pytest
-from conftest import FakeToolChat, PLAN_GUIDE, ai_message, chat_answer, chat_history, chat_send, write_skill
+from conftest import (
+    FakeToolChat,
+    PLAN_GUIDE,
+    ai_message,
+    chat_answer,
+    chat_history,
+    chat_send,
+    write_skill,
+    usable_tools,
+)
 
 from novel_platform import overview
 from novel_platform.chat.agent import Page
-from novel_platform.chat.tools import build_tools
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
@@ -36,9 +44,14 @@ def system_of(svc, nid, fake, scope="world"):
     return fake.seen[-1][0].content
 
 
+def said_of(fake) -> str:
+    """最近一次请求里最后一条作者消息：开书材料随它带，不在系统提示里。"""
+    return [m.content for m in fake.seen[-1] if m.type == "human"][-1]
+
+
 def tools_of(svc, nid, scope="world", deduce=False):
     page = Page(scope)
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, deduce)))}
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, deduce)))}
 
 
 def add_card(svc, nid):
@@ -65,16 +78,12 @@ def test_a_new_book_is_opening_with_the_prompt_two_skills_and_the_material(tmp_p
     novels.set_genres(svc.root, nid, ["悬疑"])
     assert is_opening(svc, nid)
     system = system_of(svc, nid, fake)
-    for part in (
-        "现在是开书",
-        "### 卖点一句话",
-        "### 想卖点候选",
-        "想卖点候选的原文",
-        "现在的书名：手册多三页；题材：悬疑",
-    ):
+    said = said_of(fake)
+    for part in ("现在是开书", "### 卖点一句话", "### 想卖点候选", "想卖点候选的原文"):
         assert part in system
-    assert all(f"- {s}：" in system for s in STEPS) and "【已记完】" not in system
-    assert all(f"- {d['name']}（{d['category']}）：{d['spec']}" in system for d in GUIDE["docs"])
+    assert "现在的书名：手册多三页；题材：悬疑" in said
+    assert all(f"- {s}：" in said for s in STEPS) and "【已记完】" not in said
+    assert all(f"- {d['name']}（{d['category']}）：{d['spec']}" in said for d in GUIDE["docs"])
     assert "不是卖点" in system and "卖点要有差异" in system and "会盖掉还没采纳的旧提议" in system
     names = set(tools_of(svc, nid))
     assert OPENING_TOOLS <= names and "start_worldbuild" not in names
@@ -85,7 +94,8 @@ def test_a_new_book_is_opening_with_the_prompt_two_skills_and_the_material(tmp_p
 def test_recorded_stations_are_marked_and_all_of_them_end_the_opening(tmp_path, skills):
     svc, nid, fake = make(tmp_path)
     state.mark_world_done(svc.root, nid, STEPS[0])
-    assert "（写进：大纲）【已记完】" in system_of(svc, nid, fake)
+    system_of(svc, nid, fake)
+    assert "（写进：大纲）【已记完】" in said_of(fake)
     for step in STEPS:
         state.mark_world_done(svc.root, nid, step)
     assert not is_opening(svc, nid)

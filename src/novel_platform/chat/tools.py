@@ -42,9 +42,11 @@ from novel_platform.storage.files import file_lock
 
 _RESPONSE = "content_and_artifact"
 _MUST_EXIST = ("card", "chapter")  # 这两种 write_ref 会凭空新建；新建要走 create_node 或写章
-_STOPPED = "作者点了停止，这一步没有执行。"
-_ONE_NEW_CARD = "没建：这一轮已经建过（或正在建）一张卡，一次只建一张。"
-_ONE_CARD = "没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
+# 所有"没做成"的回话都用这个开头：模型一眼认得出失败了、库里没变，不会对作者说成已保存
+_NOT_DONE = "失败，库里什么都没改："
+_STOPPED = f"{_NOT_DONE}作者点了停止，这一步没有执行。"
+_ONE_NEW_CARD = f"{_NOT_DONE}没建：这一轮已经建过（或正在建）一张卡，一次只建一张。"
+_ONE_CARD = f"{_NOT_DONE}没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
 START_WRITING_HINT = (
     "下一步：章表已经存进这张卡，页面上应当有一张建议卡列着每章一行和终点（页面显示与否你看不到）；"
     "让作者看一眼，没问题就点建议卡上的“采纳”，不满意可以点“拒绝”（拒绝会还原成规划前的样子）。"
@@ -89,6 +91,45 @@ class ChatToolContext:
         None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
     )
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
+
+
+# 受限的工具：(工具名, 这个页面能不能用, 在哪能用)。工具清单不管在哪个页面都一样（固定顺序、说明不变）：
+# 工具说明在请求里排在对话历史前面，清单一变历史就整段缓存不上。不能用的照样给，调了只回一句"用不了"。
+_RESTRICTED: tuple[tuple[str, Callable[["ChatToolContext"], bool], str], ...] = (
+    ("finish_station", lambda ctx: ctx.opening, "新书开书时"),
+    ("start_worldbuild", lambda ctx: not ctx.opening, "开书结束后"),
+    ("draft_content", lambda ctx: ctx.draft is not None, "聊天对话里"),
+    ("save_draft", lambda ctx: ctx.draft is not None, "聊天对话里"),
+    ("create_card", lambda ctx: ctx.create_card is not None, "新故事卡页"),
+    ("plan_card_chapters", lambda ctx: ctx.plan_card is not None, "故事卡页"),
+    ("propose_lines", lambda ctx: ctx.propose_lines is not None, "故事卡页"),
+    ("read_abilities", lambda ctx: ctx.abilities, "世界观页"),
+    ("propose_abilities", lambda ctx: ctx.abilities, "世界观页"),
+    ("set_book", lambda ctx: ctx.abilities, "世界观页"),
+    ("propose_holdings", lambda ctx: ctx.abilities, "世界观页"),
+    ("propose_directions", lambda ctx: ctx.directions is not None, "整卷页和故事卡页（新故事卡页不行）"),
+    ("propose_beats", lambda ctx: ctx.propose_beats is not None, "整卷页（新故事卡页不行）"),
+    ("set_volume_notes", lambda ctx: bool(ctx.outline_volume), "整卷页（新故事卡页不行）"),
+    ("list_skills", lambda ctx: bool(ctx.skill_cells), "聊天对话里"),
+    ("read_skill", lambda ctx: bool(ctx.skill_cells), "聊天对话里"),
+)
+
+
+def _only_in(place: str) -> str:
+    return f"只在{place}能用"
+
+
+def unusable_here(ctx: "ChatToolContext") -> set[str]:
+    """这个页面用不了的工具名（按 _RESTRICTED 判断）。"""
+    return {name for name, usable, _ in _RESTRICTED if not usable(ctx)}
+
+
+def _refusing(func: Callable, name: str, place: str) -> Callable:
+    @wraps(func)  # 保住签名：langchain 靠它认出要注入的参数
+    def run(*args, **kwargs):
+        return f"{_NOT_DONE}这个页面用不了 {name}：{_only_in(place)}。不要再调它，按现在的页面做", []
+
+    return run
 
 
 def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数据里自己有 name 字段
@@ -197,7 +238,11 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             reason = f"{exc}（格式对，但库里没有这个对象；请原样复制上下文里括号内的 ref 重试）"
         else:
             reason = str(exc)
-        return f"{what}：{reason}", []
+        return f"{_NOT_DONE}{what}：{reason}", []
+
+    def partly(done: str, exc: Exception) -> str:
+        # 前面几步已经写进库了：不能说"什么都没改"
+        return f"只做成了一部分：{done}；后面的没做成：{exc}"
 
     @tool(response_format=_RESPONSE)
     def read_content(ref: str):
@@ -286,7 +331,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         新人物不能用它建，用 draft_content。"""
         new_people = template_id == docs.PERSON or (template_id == docs.FACTION and docs.split_doc(content)[1])
         if ctx.draft is not None and new_people:
-            return f"没建成：{_DRAFT_PERSON_FIRST}", []
+            return f"{_NOT_DONE}没建成：{_DRAFT_PERSON_FIRST}", []
         first_doc = {"name": first_doc_name, "text": first_doc_text} if first_doc_name.strip() else None
         return make_node(template_id, parent_ref, name, content, first_doc)
 
@@ -328,12 +373,15 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         found = drafts.get(draft_id)
         if found is None:
             have = "、".join(f"{i}（{d['title']}）" for i, d in drafts.items()) or "无"
-            return f"没写：没有这个稿号：{draft_id}；这个对话里的稿：{have}", []
+            return f"{_NOT_DONE}没写：没有这个稿号：{draft_id}；这个对话里的稿：{have}", []
         if not found["replied"]:
-            return "没写：这一稿刚出，作者还没回话。先问他行不行。", []
+            return (
+                f"{_NOT_DONE}没写：这一稿是这一条回复里刚起草的，作者还没看过；不要对作者说已保存，先问他行不行。",
+                [],
+            )
         with save_lock:
             if found["saved"] or draft_id in saved_now:
-                return f"没写：这一稿已经写进去过了（{found['title']}）；要改内容直接用 edit_content", []
+                return f"{_NOT_DONE}没写：这一稿已经写进去过了（{found['title']}）；要改内容直接用 edit_content", []
             if refs.parse_ref(found["ref"]).kind == docs.FACTION:
                 text, events = make_node(docs.PERSON, found["ref"], found["name"], found["text"])
             else:
@@ -382,7 +430,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         except (InvalidInput, NotFound) as exc:
             return failed("去不了写章页", exc)
         if not planned_left(ctx.root, ctx.novel_id, card):
-            return NO_PLANNED_CHAPTERS, []
+            return _NOT_DONE + NO_PLANNED_CHAPTERS, []
         return (
             "已请页面打开这张卡的写章页；打没打开你看不到，只说接下来在写章页写，不要说已经带到或已经开始写。",
             [_event("open_write", card_ref=card, idea=idea.strip())],
@@ -392,7 +440,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     def start_worldbuild(step: str):
         """请页面打开世界观聊天，接着聊某一站的设定。step 是站 id。"""
         if step not in ctx.steps:
-            return _unknown_station(ctx, step), []
+            return _NOT_DONE + _unknown_station(ctx, step), []
         return (
             "已请页面打开世界观聊天；打没打开你看不到，只说接下来在世界观页接着聊，不要说已经带到。",
             [_event("open_world", step=step, title=ctx.steps[step])],
@@ -610,28 +658,32 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         """读一条写作技巧的全文。name 是 list_skills 目录里的名字，原样写。读完用自己的话回答作者，不要原文照搬。"""
         found = next((s for s in readable_skills() if s.name == name), None)
         if found is None:
-            return f"没有这条技巧：{name}；先用 list_skills 看目录", []
+            return f"{_NOT_DONE}没有这条技巧：{name}；先用 list_skills 看目录", []
         return library.render([found]), [_event("skill_read", names=[found.name])]
 
     @tool(response_format=_RESPONSE)
     def set_book(title: str = "", genres: Optional[list[str]] = None):
         """改这本书的书名、题材标签，立刻存下。作者定了才调。title 不改就留空；genres 是题材名单里的词（整份替换原来的），不改就不传。"""
-        done, notes = [], []
+        # 先把输入都整理、校验完再写：写到一半失败，前面那一项已经改了
+        kept, dropped = novels.keep_genres(genres) if genres else ([], [])
+        notes = (
+            [f"这些题材没用上（不在题材名单里，或超过 {novels.MAX_GENRES} 个）：{'、'.join(dropped)}"]
+            if dropped
+            else []
+        )
+        done = []
         try:
             if title.strip():
                 novels.rename(root, novel_id, title)
                 done.append(f"书名《{title.strip()}》")
-            if genres:
-                kept, dropped = novels.keep_genres(genres)
-                if kept:
-                    novels.set_genres(root, novel_id, kept)
-                    done.append(f"题材 {'、'.join(kept)}")
-                if dropped:
-                    notes.append(
-                        f"这些题材没用上（不在题材名单里，或超过 {novels.MAX_GENRES} 个）：{'、'.join(dropped)}"
-                    )
+            if kept:
+                novels.set_genres(root, novel_id, kept)
+                done.append(f"题材 {'、'.join(kept)}")
         except (InvalidInput, NotFound) as exc:
-            return failed("没改成", exc)
+            if not done:
+                return failed("没改成", exc)
+            what = "；".join(done)
+            return partly(f"已改{what}", exc), [_event("book_changed", verb="已改", what=what)]
         what = "；".join(done)
         text = "。".join([f"已改：{what}" if done else "什么都没改", *notes])
         return text, [_event("book_changed", verb="已改", what=what)] if done else []
@@ -656,12 +708,14 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         """记下哪几站已经聊完：这一站的内容写进库之后，或作者说这一站不聊了、以后再说时调用。step_ids 是站 id。"""
         unknown = [s for s in step_ids if s not in ctx.steps]
         if unknown or not step_ids:
-            return _unknown_station(ctx, unknown[0] if unknown else ""), []
+            return _NOT_DONE + _unknown_station(ctx, unknown[0] if unknown else ""), []
+        written: list[str] = []  # 输入在上面校验完了；一站一站写，中途失败时前面的已经记下
         try:
             before = set(progress.world_done(root, novel_id))
             new = [s for s in dict.fromkeys(step_ids) if s not in before]
             for step in new:
                 progress.mark_world_done(root, novel_id, step)
+                written.append(step)
             left = [title for step, title in ctx.steps.items() if step not in before and step not in new]
             if left:
                 text = f"记下了。还没记的站：{'、'.join(left)}"
@@ -675,7 +729,10 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
                     f"target={primary['target']}"
                 )
         except (InvalidInput, NotFound) as exc:
-            return failed("没记成", exc)
+            if not written:
+                return failed("没记成", exc)
+            what = "、".join(ctx.steps[s] for s in written)
+            return partly(f"记下了{what}", exc), [_event("book_changed", verb="聊完了", what=what)]
         what = "、".join(ctx.steps[s] for s in new)
         return text, [_event("book_changed", verb="聊完了", what=what)] if new else []
 
@@ -687,26 +744,29 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         create_node,
         ask_user,
         start_write_chapter,
+        finish_station,
+        start_worldbuild,
+        draft_content,
+        save_draft,
+        create_card,
+        plan_card_chapters,
+        propose_lines,
+        read_abilities,
+        propose_abilities,
+        set_book,
+        propose_holdings,
+        propose_directions,
+        propose_beats,
+        set_volume_notes,
+        list_skills,
+        read_skill,
     ]
-    tools += [finish_station] if ctx.opening else [start_worldbuild]
-    if ctx.draft is not None:
-        tools += [draft_content, save_draft]
-    if ctx.create_card is not None:
-        tools.append(create_card)
-    if ctx.plan_card is not None:
-        tools.append(plan_card_chapters)
-    if ctx.propose_lines is not None:
-        tools.append(propose_lines)
-    if ctx.abilities:
-        tools += [read_abilities, propose_abilities, set_book, propose_holdings]  # 世界观页的东西，开书完了也要能改
-    if ctx.directions is not None:
-        tools.append(propose_directions)
-    if ctx.propose_beats is not None:
-        tools.append(propose_beats)
-    if ctx.outline_volume:
-        tools.append(set_volume_notes)
-    if ctx.skill_cells:
-        tools += [list_skills, read_skill]
+    places = {name: place for name, _, place in _RESTRICTED}
+    unusable = unusable_here(ctx)
     for each in tools:
+        if each.name in places:  # 说明末尾这句不随页面变
+            each.description = f"{each.description}\n{_only_in(places[each.name])}。"
+        if each.name in unusable:
+            each.func = _refusing(each.func, each.name, places[each.name])
         each.func = _stoppable(each.func, ctx.may_act)
     return tools

@@ -498,7 +498,7 @@ def test_chat_directory_lists_confirmed_lines_and_people_only(svc, nid, vol, wor
     done_line = lines.create_line(svc.root, nid, "收了的线", "收束作用")
     _record(svc, nid, done_line, world[CA][0], "收束", "收了")
     lines.create_line(svc.root, nid, "候选线", "待批准", state=lines.PENDING)
-    prompt = svc.chat._system_prompt(nid)
+    prompt = svc.chat._turn_material(nid, Page("world"), svc.chat._mode(nid, Page("world"), False))
     assert f"- 没完的线（line:{open_line['id']}）：要到哪里；没完" in prompt
     assert "收了的线" in prompt and "收束作用；已收" in prompt
     assert f"- 罗兰（person:{PER}）：一个做买卖的商人。" in prompt
@@ -520,8 +520,12 @@ def test_read_line_tool_gives_role_and_confirmed_records_only(svc, nid, vol, wor
     out = _tool(svc, nid, "read_line").invoke({"line": f"line:{line['id']}"})
     assert "拿到晋升信息" in out and "已确认的伏笔" in out and "待确认的进展" not in out
     candidate = lines.create_line(svc.root, nid, "候选", "x", state=lines.PENDING)
-    assert _tool(svc, nid, "read_line").invoke({"line": f"line:{candidate['id']}"}).startswith("读不了")
-    assert _tool(svc, nid, "read_line").invoke({"line": f"person:{PER}"}).startswith("读不了")
+    assert (
+        _tool(svc, nid, "read_line")
+        .invoke({"line": f"line:{candidate['id']}"})
+        .startswith("失败，库里什么都没改：读不了")
+    )
+    assert _tool(svc, nid, "read_line").invoke({"line": f"person:{PER}"}).startswith("失败，库里什么都没改：读不了")
 
 
 def test_read_person_sheet_tool_gives_states_resources_and_lines(svc, nid, vol, world):
@@ -546,7 +550,11 @@ def test_read_person_sheet_tool_gives_states_resources_and_lines(svc, nid, vol, 
     assert "股份（待卖）：公司的股份；变化（第 2 章）：托人卖" in out
     assert "待确认的变化" not in out and "待认资源" not in out
     assert "相关的线：盗笔记" in out
-    assert _tool(svc, nid, "read_person_sheet").invoke({"person": "line:" + "a" * 12}).startswith("读不了")
+    assert (
+        _tool(svc, nid, "read_person_sheet")
+        .invoke({"person": "line:" + "a" * 12})
+        .startswith("失败，库里什么都没改：读不了")
+    )
 
 
 def test_chat_tool_texts_use_the_new_word_function_instead_of_turning_points(svc, nid):

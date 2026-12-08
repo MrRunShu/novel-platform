@@ -1,4 +1,4 @@
-"""token 用量记录：挂在模型上的回调，每次调用结束把输入输出 token 数记进这本书的 用量.jsonl。
+"""token 用量记录：挂在模型上的回调，每次调用结束把输入输出 token 数（含其中的缓存命中、思考数）记进这本书的 用量.jsonl。
 调用半路失败或被停掉时，流式过程中已经收到的用量照记；一点没收到就不记，不估算。"""
 
 import logging
@@ -43,6 +43,13 @@ def _usage_of(message: object) -> dict | None:
     if not usage or not _count(usage.get("input_tokens")) or not _count(usage.get("output_tokens")):
         return None
     return usage
+
+
+def details(usage: dict) -> tuple[int, int]:
+    """(缓存命中, 思考) token 数，取自用量明细；提供方没给就是 0。"""
+    cache = (usage.get("input_token_details") or {}).get("cache_read", 0)
+    think = (usage.get("output_token_details") or {}).get("reasoning", 0)
+    return (cache if _count(cache) else 0, think if _count(think) else 0)
 
 
 def _last_usage(response) -> dict | None:
@@ -90,6 +97,7 @@ class UsageHandler(BaseCallbackHandler):
                 self.model_name,
                 usage["input_tokens"],
                 usage["output_tokens"],
+                *details(usage),
             )
         except Exception:
             _log.warning("记录 token 用量失败", exc_info=True)

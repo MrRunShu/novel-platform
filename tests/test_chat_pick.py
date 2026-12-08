@@ -1,4 +1,4 @@
-"""开书、整卷、故事卡每一轮由程序挑一次写作技巧：挑中的全文只进这一轮；挑技巧可以单用便宜的模型。"""
+"""开书、整卷、故事卡作者每说一句新话由程序挑一次写作技巧：挑中的全文随这一轮作者的消息带；挑技巧可以单用便宜的模型。"""
 
 import json
 
@@ -45,26 +45,35 @@ def systems(chat):
     return [seen[0].content for seen in chat.seen]
 
 
+def said_of(messages) -> str:
+    """一次请求里最后一条作者消息的全文。"""
+    return [m.content for m in messages if m.type == "human"][-1]
+
+
 def trace_rows(svc, nid, scope):
     path = svc.root / nid / "轨迹" / f"{chat_session(svc, nid, scope)}.jsonl"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_picked_text_is_in_this_turns_prompt_only(tmp_path, library):
+def test_picked_text_goes_into_this_turns_message_not_the_system_prompt(tmp_path, library):
     script = [ai_message("", ("read_content", {"ref": "doc:x"})), ai_message("第一轮"), ai_message("第二轮")]
     svc, nid, scope, chat, picker = make(tmp_path, script, ONE, NONE)
     list(chat_send(svc, nid, scope, "先拟主线"))
     assert len(picker.calls) == 1  # 工具调用后的续调不再挑
     first, again = systems(chat)
-    assert first == again and "目录条的原文" in first and first.count("常备的原文") == 1
+    assert first == again and "目录条的原文" not in first and first.count("常备的原文") == 1
+    said = said_of(chat.seen[0])
+    assert "目录条的原文" in said and said == said_of(chat.seen[1])  # 续调用收到的是同一条
+    assert said.endswith("## 作者说的话\n先拟主线")
     system, asked = picker.calls[0]
     assert system == load_prompt("skill_pick")
     assert "- 卷目录条：" in asked and "卷常备" not in asked and "先拟主线" in asked and "聊这一卷" in asked
 
     list(chat_send(svc, nid, scope, "接着说"))
-    assert "目录条的原文" not in systems(chat)[-1] and "常备的原文" in systems(chat)[-1]
-    assert "卷目录条" not in systems(chat)[-1]  # 其余技巧的目录不再放进系统提示
-    assert "目录条的原文" not in str(chat.seen[-1][1:])  # 没写进对话记忆
+    assert systems(chat)[-1] == first  # 系统提示一字不变，对话历史才缓存得上
+    assert "卷目录条" not in systems(chat)[-1]  # 其余技巧的目录不放进系统提示
+    assert "目录条的原文" not in said_of(chat.seen[-1])  # 这一轮没挑到
+    assert said_of([m for m in chat.seen[-1] if m.type == "human"][:1]) == said  # 上一轮的原样留着，压缩时才换占位
     assert "作者：先拟主线" in picker.calls[1][1] and "AI：第一轮" in picker.calls[1][1]
 
     rows = trace_rows(svc, nid, scope)
@@ -72,15 +81,15 @@ def test_picked_text_is_in_this_turns_prompt_only(tmp_path, library):
     assert [r["block"] for r in rows if r.get("role") == "skill_pick"] == ["聊天选技巧"] * 2
 
 
-def test_answering_a_question_card_picks_again(tmp_path, library):
+def test_answering_a_question_card_does_not_pick_again(tmp_path, library):
     question = {"id": "q", "header": "走向", "question": "怎么收？", "options": [], "multi": False}
     card = ("ask_user", {"type": "question", "card": {"questions": [question]}})
     svc, nid, scope, chat, picker = make(tmp_path, [ai_message("", card), ai_message("好")], NONE, ONE)
     list(chat_send(svc, nid, scope, "聊聊"))
-    assert "目录条的原文" not in systems(chat)[-1]
     list(chat_answer(svc, nid, scope, {"answers": {"q": {"choices": [], "text": "决战收"}}}))
-    assert len(picker.calls) == 2 and "怎么收？：决战收" in picker.calls[1][1].split("## 作者这句话")[1]
-    assert "目录条的原文" in systems(chat)[-1]
+    # 恢复时再挑会换掉这一轮的内容，前面算好的缓存就作废了
+    assert len(picker.calls) == 1
+    assert "目录条的原文" not in str([m.content for m in chat.seen[-1]])
 
 
 @pytest.mark.parametrize("picks", [(NONE,), ("不是 JSON", "还不是")])

@@ -4,6 +4,7 @@ import gc
 
 import pytest
 from conftest import (
+    usable_tools,
     FakeToolChat,
     GUIDE,
     PLAN_GUIDE,
@@ -238,10 +239,13 @@ def test_read_content_returns_the_text_and_explains_failures(tmp_path):
     say(svc, nid)
     texts = tool_texts(fake)
     assert texts[0] == "原来的总纲"
-    assert texts[1].startswith("读不了 bad：")  # 都是中文原因，没有抛出
-    assert texts[2].startswith(f"读不了 card:{fake_id('abc')}：找不到这张故事卡")
+    assert texts[1].startswith("失败，库里什么都没改：读不了 bad：")  # 都是中文原因，没有抛出
+    assert texts[2].startswith(f"失败，库里什么都没改：读不了 card:{fake_id('abc')}：找不到这张故事卡")
     assert "库里没有" in texts[2] and "原样复制" in texts[2]
-    assert texts[3].startswith("读不了 doc:abc：格式不对的设定：id 应是 12 位小写字母和数字") and "原样复制" in texts[3]
+    assert (
+        texts[3].startswith("失败，库里什么都没改：读不了 doc:abc：格式不对的设定：id 应是 12 位小写字母和数字")
+        and "原样复制" in texts[3]
+    )
 
 
 def edit_failures(tmp_path, nid):
@@ -278,7 +282,7 @@ def test_edit_content_failure_writes_nothing_and_the_model_can_continue(tmp_path
     events = say(svc, nid)
 
     assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
-    assert tool_texts(fake)[0].startswith(f"没改成 {ref}：")
+    assert tool_texts(fake)[0].startswith(f"失败，库里什么都没改：没改成 {ref}：")
     assert reply_text(events) == "好吧没改" and events[-1]["data"] == {"pending": False}
     assert (doc_text(tmp_path, nid), plan.read_cards(tmp_path, nid, volume=vol)) == before
     assert [
@@ -434,7 +438,9 @@ def test_create_node_creates_a_doc_and_a_category_and_reports_failures(tmp_path)
     assert listed["地图"]["text"] == "一张地图" and listed["大陆"]["category"] == "地理"
     texts = tool_texts(fake)
     assert texts[0] == f"已建：{map_ref}" and texts[1] == f"已建：{land_ref}"
-    assert texts[2].startswith("没建成：") and texts[3].startswith("没建成：")
+    assert texts[2].startswith("失败，库里什么都没改：没建成：") and texts[3].startswith(
+        "失败，库里什么都没改：没建成："
+    )
     assert [r["who"] for r in changes.read_changes(tmp_path, nid)] == ["ai", "ai"]
 
 
@@ -562,7 +568,7 @@ def test_confirm_card_rejects_bad_fields_and_the_model_can_retry(tmp_path, bad):
     svc, nid, fake = make(tmp_path, [ai_message("", ("ask_user", {**CONFIRM, **bad})), ai_message("好吧不问了")])
     events = say(svc, nid)
     assert "card" not in kinds(events) and events[-1]["data"] == {"pending": False}
-    assert reply_text(events) == "好吧不问了" and tool_texts(fake)[0].startswith("没弹出卡：")
+    assert reply_text(events) == "好吧不问了" and tool_texts(fake)[0].startswith("失败，库里什么都没改：没弹出卡：")
 
 
 def test_confirm_card_with_an_unknown_action_is_rejected_by_the_tool_schema(tmp_path):
@@ -623,7 +629,7 @@ def test_start_write_chapter_without_a_chapter_to_write_says_so_and_opens_nothin
     fake.script[:] = [ai_message("", ("start_write_chapter", {"card": f"card:{cid}"})), ai_message("先加一章")]
     events = say(svc, nid)
     assert "open_write" not in kinds(events)
-    assert tool_texts(fake) == [NO_PLANNED_CHAPTERS]
+    assert tool_texts(fake) == ["失败，库里什么都没改：" + NO_PLANNED_CHAPTERS]
 
 
 @pytest.mark.parametrize("card", [f"card:{fake_id('zzz')}", DOC, "bad", "card:../x"])
@@ -631,7 +637,7 @@ def test_start_write_chapter_rejects_missing_or_wrong_cards(tmp_path, card):
     svc, nid, fake = make(tmp_path, [ai_message("", ("start_write_chapter", {"card": card})), ai_message("去不了")])
     events = say(svc, nid)
     assert "open_write" not in kinds(events) and reply_text(events) == "去不了"
-    assert tool_texts(fake)[0].startswith("去不了写章页：")
+    assert tool_texts(fake)[0].startswith("失败，库里什么都没改：去不了写章页：")
 
 
 def test_start_worldbuild_checks_the_step_id(tmp_path):
@@ -695,7 +701,9 @@ def test_a_new_person_is_drafted_into_the_faction_and_edit_content_then_uses_the
     assert "node_created" not in kinds(events) and "draft" not in kinds(events)
     texts = tool_texts(fake)
     assert "draft_content" in texts[0]
-    assert texts[1].startswith("没起草成") and texts[2].startswith("没起草成")
+    assert texts[1].startswith("失败，库里什么都没改：没起草成") and texts[2].startswith(
+        "失败，库里什么都没改：没起草成"
+    )
 
     fake.script[:] = [
         ai_message("", ("draft_content", {"target": parent, "brief": "有钱的老板", "name": "老板"})),
@@ -1047,7 +1055,7 @@ def test_page_scope_decides_the_tools(tmp_path):
     cid = new_card(tmp_path, nid)
 
     def names(page_scope):
-        return {t.name for t in chat_tools_module.build_tools(svc.chat._tool_context(nid, Page(page_scope)))}
+        return {t.name for t in usable_tools(svc.chat._tool_context(nid, Page(page_scope)))}
 
     assert "propose_abilities" in names("world") and "propose_abilities" not in names(f"card:{cid}")
     assert "plan_card_chapters" in names(f"card:{cid}") and "plan_card_chapters" not in names("world")
@@ -1102,9 +1110,7 @@ def skill_lib(tmp_path, monkeypatch):
 def skill_tools(svc, nid, cells):
     return {
         t.name: t
-        for t in chat_tools_module.build_tools(
-            svc.chat._tool_context(nid, Page("world"), chat_module._Mode(skill_cells=cells))
-        )
+        for t in usable_tools(svc.chat._tool_context(nid, Page("world"), chat_module._Mode(skill_cells=cells)))
     }
 
 
@@ -1144,7 +1150,7 @@ def test_session_kind_decides_which_skill_cells_the_model_can_read(tmp_path, ski
     assert "推演条的原文" in tool_texts(fake)[0]
 
 
-def test_window_replaces_old_read_skill(tmp_path, skill_lib):
+def test_window_keeps_old_read_skill_until_compression(tmp_path, skill_lib):
     svc, nid, fake = make(
         tmp_path,
         [
@@ -1160,8 +1166,8 @@ def test_window_replaces_old_read_skill(tmp_path, skill_lib):
     assert any("资料条的原文" in c for c in in_turn)  # 本轮内还看得到原文
     list(svc.chat.send(nid, sid, "world", "第二轮"))
     later = [m.content for m in fake.seen[2] if isinstance(m, ToolMessage)]
-    assert "（查过技巧「资料条」，原文已省略，需要时再查）" in later and "（看过技巧目录，原文已省略）" in later
-    assert not any("资料条的原文" in c for c in later)
+    # 没压缩就不换占位：换了的话这一轮的请求和上一轮对不上，缓存不上（压缩时才换，见 test_prompt_layout.py）
+    assert later == in_turn
     with svc.chat._saver(nid) as saver:  # 记忆里的原消息不变
         found = saver.get_tuple({"configurable": {"thread_id": f"{nid}:chat:{sid}"}})
     stored = [m.content for m in found.checkpoint["channel_values"]["messages"] if isinstance(m, ToolMessage)]

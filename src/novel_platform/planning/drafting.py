@@ -193,7 +193,7 @@ def draft(
         current=current,
     )
     if skills := _skills_text(model, kind, material, meta["genres"]):
-        material = f"{material}\n\n## 要照做的写作技巧\n{skills}"
+        material = f"## 要照做的写作技巧\n{skills}\n\n{material}"  # 技巧在前：固定技巧不变，排前面才缓存得上
 
     def parse(reply: str) -> str:
         text = reply.strip()

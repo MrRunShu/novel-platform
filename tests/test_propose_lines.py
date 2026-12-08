@@ -2,7 +2,7 @@
 以及待确认明细（proposals.pending_items）和章页的 /proposals 与清理、条数共用同一个选取口径。"""
 
 import pytest
-from conftest import FakeToolChat, ai_message, chat_send
+from conftest import FakeToolChat, ai_message, chat_send, usable_tools
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from test_plan_card import book
@@ -10,7 +10,6 @@ from test_plan_card import book
 from novel_platform import overview
 from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
-from novel_platform.chat.tools import build_tools
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardplan, db, lines, novels, plan, proposals, resources
 from novel_platform.storage.models import Card
@@ -129,7 +128,7 @@ def test_chat_proposed_lines_survive_a_replan_and_stay_out_of_the_planning_input
 
 
 def tools_of(svc, nid, scope):
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(scope)))}
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, Page(scope)))}
 
 
 def test_the_tool_exists_only_in_card_chats(tmp_path):
@@ -153,7 +152,7 @@ def test_the_tool_reports_what_was_done_and_tells_the_model_not_to_call_it_adopt
     again, _ = tool.func(summary="x", attach=[{"line": "旧线", "kind": "收束"}])
     assert "保留原来的动作：旧线（进展）" in again
     bad, events = tool.func(summary="x", new_lines=[{"name": "红祭司", "role": ""}])
-    assert bad.startswith("没提成：") and events == []
+    assert bad.startswith("失败，库里什么都没改：没提成：") and events == []
 
 
 def test_the_tool_text_says_so_when_the_card_cannot_be_replanned(tmp_path):

@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm import test_input
-from novel_platform.llm.usage import block_of
+from novel_platform.llm.usage import block_of, details
 from novel_platform.storage import ids, novels, state
 from novel_platform.storage.files import file_lock
 
@@ -203,6 +203,14 @@ def _new_input(messages: list) -> list:
     return [m for m in messages[last + 1 :] if not isinstance(m, SystemMessage)]
 
 
+def _thinking(message) -> str:
+    """回复里的思考摘要（Gemini 开 include_thoughts 后 content 是一串块，思考块 type 为 thinking）。"""
+    content = getattr(message, "content", None)
+    if not isinstance(content, list):
+        return ""
+    return "".join(b.get("thinking", "") for b in content if isinstance(b, dict) and b.get("type") == "thinking")
+
+
 class TraceHandler(BaseCallbackHandler):
     run_inline = True  # 同 UsageHandler：返回之前写完
 
@@ -231,6 +239,7 @@ class TraceHandler(BaseCallbackHandler):
     def on_llm_end(self, response, *, run_id, **kwargs) -> None:
         message = getattr(response.generations[0][0], "message", None)
         usage = getattr(message, "usage_metadata", None) or {}
+        cache, think = details(usage)
         self._finish(
             "model",
             run_id,
@@ -238,6 +247,9 @@ class TraceHandler(BaseCallbackHandler):
             tool_calls=[{"name": c["name"], "args": c["args"]} for c in getattr(message, "tool_calls", [])],
             tokens_in=usage.get("input_tokens"),
             tokens_out=usage.get("output_tokens"),
+            tokens_cache=cache,
+            tokens_think=think,
+            thinking=_thinking(message),
         )
 
     def on_llm_error(self, error, *, run_id, **kwargs) -> None:

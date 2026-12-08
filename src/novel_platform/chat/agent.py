@@ -470,8 +470,8 @@ class ChatManager:
         said: str,
         reply: RunningReply,
     ) -> list[library.Skill]:
-        """这一轮另带哪几条技巧：开书、整卷、故事卡每轮由程序挑一次（工具调用后的续调用同一份系统提示，不再挑）。
-        只进这一轮的系统提示，不进记忆。挑不成就不带，照常回答。"""
+        """这一轮另带哪几条技巧：开书、整卷、故事卡在作者每说一句新话时由程序挑一次（答卡恢复、工具调用后的续调用不再挑）。
+        挑出的随作者这一轮的消息进记忆，之后不再变。挑不成就不带，照常回答。"""
         mode = self._mode(novel_id, page, session["deduce"])
         if not mode.stage:
             return []
@@ -491,13 +491,21 @@ class ChatManager:
         trace.record(svc.root, novel_id, "skills_picked", session=session["id"], names=[s.name for s in picked])
         return picked
 
-    def _system_prompt(
-        self, novel_id: str, mode: _Mode = _PLAIN, page_scope: str = "", picked: list[library.Skill] | None = None
-    ) -> str:
-        """系统提示词（推演、开书、整卷、故事卡各再加一节和它的材料）加上这本书的线目录和人物目录，开书、整卷、故事卡末尾再加写作技巧
-        （常备的和这一轮挑出的 picked）：
-        每次发送现取，作者新建了线、人物下一句话就看得到。
-        线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
+    def _system_prompt(self, novel_id: str, mode: _Mode = _PLAIN) -> str:
+        """系统提示词：chat_system 加这一模式的一节（推演、开书、整卷、故事卡），开书、整卷、故事卡再加常备的写作技巧。
+        同一模式下一字不变：它排在整段对话历史前面，一变历史就整段缓存不上。会变的材料、目录、挑出的技巧见 _turn_material。"""
+        skills = ""
+        if mode.stage:
+            full, _ = chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills)
+            skills = chat_skills_text(full)
+        if skills:  # 技巧库不在（别人克隆的仓库）就什么都不加
+            skills = f"{load_prompt('chat_skills')}\n\n{skills}"
+        parts = (load_prompt("chat_system"), load_prompt(mode.prompt) if mode.prompt else "", skills)
+        return "\n\n".join(p for p in parts if p)
+
+    def _turn_material(self, novel_id: str, page: Page, mode: _Mode) -> str:
+        """随作者这一轮的话带的材料（开书材料或这一卷的材料）加这本书的线和人物目录，两块之间空一行；都没有是空串。
+        每次现取，作者新建了线、人物下一句话就看得到。线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
         svc = self._service
         confirmed = [
             {**x, "ref": refs.make_ref(refs.LINE, x["id"])}
@@ -509,23 +517,31 @@ class ChatManager:
             for d in docs.list_docs(svc.root, novel_id, svc.categories)
             for p in d.get("people", [])
         ]
-        base, skills = load_prompt("chat_system"), ""
-        if mode.stage:
-            full, _ = chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills)
-            skills = chat_skills_text(full, picked or [])
-        if skills:  # 技巧库不在（别人克隆的仓库）就什么都不加
-            skills = f"{load_prompt('chat_skills')}\n\n{skills}"
         material = self._opening_material(novel_id) if mode.opening else ""
         if mode.volume_material:
-            material = self._volume_material(novel_id, page_scope, mode.outline_guide)
-        parts = (
-            base,
-            load_prompt(mode.prompt) if mode.prompt else "",
-            material,
-            context.chat_directory(confirmed, people),
-            skills,
-        )
-        return "\n\n".join(p for p in parts if p)
+            material = self._volume_material(novel_id, page.scope, mode.outline_guide)
+        return "\n\n".join(p for p in (material, context.chat_directory(confirmed, people)) if p)
+
+    def _with_turn_extras(
+        self, novel_id: str, page: Page, session: dict, new: HumanMessage, earlier: list, reply: RunningReply
+    ) -> None:
+        """作者新说的一句话：带上和上一次不同的材料、这一轮挑出的技巧。原地改 new（它就是 reply.human，停止时记下的是改过的这一份），
+        存进记忆后不再变：之后每次请求都是这一次原样在后面接新内容。"""
+        mode = self._mode(novel_id, page, session["deduce"])
+        material = self._turn_material(novel_id, page, mode)
+        last = memory.last_material(earlier)
+        # 这一页没有材料而历史里带过：明说一句，免得模型把旧材料当成这一页的
+        carried = material or (context.NO_MATERIAL if last else "")
+        carried = carried if carried != last else ""
+        picked = self._turn_skills(novel_id, page, session, earlier, new.additional_kwargs["chat"]["text"], reply)
+        content = context.with_turn_extras(new.content, carried, library.render(picked) if picked else "")
+        extras = {
+            **({"material": carried} if carried else {}),
+            **({"picked": [s.name for s in picked]} if picked else {}),
+        }
+        reply.before_model()  # 挑技巧期间作者点了停止：不改，停止记下的是原样的这句话
+        # 算好了一起换上，和停止之间的空档尽量小
+        new.content, new.additional_kwargs = content, {**new.additional_kwargs, **extras}
 
     def _agent(
         self,
@@ -535,7 +551,6 @@ class ChatManager:
         model,
         saver: SqliteSaver,
         reply: Optional[RunningReply] = None,
-        picked: list[library.Skill] | None = None,
     ):
         mode = self._mode(novel_id, page, deduce)
         tools = build_tools(self._tool_context(novel_id, page, mode, reply))
@@ -557,7 +572,7 @@ class ChatManager:
             return create_react_agent(
                 model,
                 tools,
-                prompt=self._system_prompt(novel_id, mode, page.scope, picked),
+                prompt=self._system_prompt(novel_id, mode),
                 pre_model_hook=window,
                 state_schema=_ChatState,
                 checkpointer=saver,
@@ -624,13 +639,12 @@ class ChatManager:
                     "callbacks": [usage, reply.model_guard(), tracer],
                 }
                 with self._saver(novel_id, reply) as saver:
-                    new = agent_input["messages"][0] if isinstance(agent_input, dict) else None
-                    said = new.additional_kwargs["chat"]["text"] if new else reply.answered
-                    earlier = [m for m in memory.messages_of(saver.get_tuple(config)) if not new or m.id != new.id]
-                    picked = self._turn_skills(novel_id, page, session, earlier, said, reply)
-                    reply.before_model()  # 挑技巧期间作者点了停止
-                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply, picked)
-                    if isinstance(agent_input, dict):  # 新的一句话；恢复暂停（Command）时未回应的调用正是等着的那张卡
+                    if isinstance(agent_input, dict):  # 新的一句话；答卡恢复（Command）不挑技巧、不带材料
+                        new = agent_input["messages"][0]
+                        earlier = [m for m in memory.messages_of(saver.get_tuple(config)) if m.id != new.id]
+                        self._with_turn_extras(novel_id, page, session, new, earlier, reply)
+                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply)
+                    if isinstance(agent_input, dict):  # 恢复暂停时未回应的调用正是等着的那张卡
                         self._close_calls(agent, saver, config, memory.SKIPPED_BY_SAYING)
                     pending, produced = yield from self._stream(agent, agent_input, config, reply)
                     if not (produced or pending or reply.stopped):
