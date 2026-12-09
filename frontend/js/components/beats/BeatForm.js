@@ -2,7 +2,7 @@ import { onMounted, ref } from "vue";
 import { errorText } from "../../api.js";
 import { BEATS } from "../../labels.js";
 
-// "＋ 写一个节拍"的小表单：作者手写一个已确认的节拍。字段：谁、地点、目标（必填）、冲突、结果和价值的变化、埋下什么、
+// "＋ 写一个节拍"的小表单：作者手写一个已确认的节拍。字段：谁、地点、目标（必填）、冲突、结果和价值的变化、主角变化、理由、备注（这三栏可不写）、埋下什么、
 // 挂哪条线（可以不挂，挂了要选种类）、回收哪笔伏笔（可以不收）。样式沿用只要名字的小表单（NameForm 的 .name-form）。
 // lines 是可以挂的线 [{id, name}]，seeds 是已经埋下、还没收的伏笔 [{id, what}]，由页面取了传进来；submit(字段字典) 抛错就在表单里显示。
 export default {
@@ -14,7 +14,7 @@ export default {
   },
   emits: ["done", "cancel"],
   setup(props, { emit }) {
-    const f = ref({ who: "", place: "", goal: "", conflict: "", outcome: "", plant: "", line_id: "", kind: props.kinds[1], close_seed_id: "" });
+    const f = ref({ who: "", place: "", goal: "", conflict: "", outcome: "", change: "", why: "", note: "", plant: "", line_id: "", kind: props.kinds[1], close_seed_id: "" });
     const busy = ref(false);
     const error = ref("");
     const first = ref(null);
@@ -48,6 +48,7 @@ export default {
       <input v-model="f.goal" class="field-input" type="text" maxlength="200" :placeholder="L.goal" :aria-label="L.goal" required>
       <input v-model="f.conflict" class="field-input" type="text" maxlength="200" :placeholder="L.conflict" :aria-label="L.conflict">
       <input v-model="f.outcome" class="field-input" type="text" maxlength="200" :placeholder="L.outcome" :aria-label="L.outcome">
+      <input v-for="k in ['change', 'why', 'note']" :key="k" v-model="f[k]" class="field-input" type="text" maxlength="200" :placeholder="L[k]" :aria-label="L[k]">
       <input v-model="f.plant" class="field-input" type="text" maxlength="200" :placeholder="L.plant" :aria-label="L.plant">
       <div class="beat-form__pair">
         <select v-model="f.line_id" class="field-input" :aria-label="L.line">

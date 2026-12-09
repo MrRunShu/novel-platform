@@ -1,4 +1,4 @@
-"""开书流程路由（现在只有世界观，scope=world）。校验都在 service。"""
+"""固定步骤的流程路由：scope 是 world（开书）或 volume:<卷id>（卷页的主线）。校验都在 service。"""
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
@@ -9,7 +9,7 @@ router_flow = APIRouter(prefix="/api/novels/{novel_id}/flows")
 
 
 class FlowStartIn(BaseModel):
-    scope: str  # 现在只认 world，由 service 校验
+    scope: str  # world 或 volume:<卷id>，由 service 校验
     queue: list[str]  # 依次要做的任务 id，是否存在由 service 校验
     idea: str = Field("", max_length=IDEA_MAX)  # 和卡上"我的想法"同一个上限：流程里的话会存进新卡
     skip_questions: bool = False

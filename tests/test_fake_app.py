@@ -13,7 +13,7 @@ from novel_platform.llm.parsing import (
     parse_direction_beats,
     parse_directions,
 )
-from novel_platform.storage import beats, cardplan, chat_sessions, docs, lines, novels, plan, seeds, stages
+from novel_platform.storage import beats, cardplan, chat_sessions, docs, lines, novels, plan, seeds, stages, state
 from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
 
 pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
@@ -221,6 +221,37 @@ def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
     assert [s["phase"] for s in steps] == ["question"] * 4 + ["done"]
     assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
     assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
+
+
+@pytest.mark.mainline
+def test_a_new_volume_walks_through_the_mainline_step(tmp_path):
+    """浏览器验收走的卷页主线：问开头 -> 答 -> 问卷末 -> 答 -> 起草 -> 看稿 -> 存下，书里有了主线、这一卷有了节拍。"""
+    app, _ = fake_app.build(tmp_path)
+    svc = app.state.service
+    nid = svc.create_novel("")
+    for step in svc.steps:  # 世界观开完书，进卷页先走主线
+        state.mark_world_done(tmp_path, nid, step["id"])
+    volume = plan.create_volume(tmp_path, nid)
+    scope = f"volume:{volume}"
+    sid = svc.chat.create_session(nid, deduce=False, started_on=scope)["id"]
+    chat_sessions.set_title(tmp_path, nid, sid, "主线")
+
+    def steps_of(events):
+        return [e["data"] for e in events if e["event"] == "step"]
+
+    asked = steps_of(list(svc.chat.send(nid, sid, scope, "入职第一夜，手册多了三页")))
+    assert [s["phase"] for s in asked] == ["question"]
+    assert "卷末" in asked[0]["question"]
+    drafted = list(svc.chat.send(nid, sid, scope, "卷末找到写下三页的人"))
+    assert [e["event"] for e in drafted][-3:] == ["flow_draft", "step", "done"], drafted
+    saved = steps_of(list(svc.chat.step(nid, sid, "save", scope)))
+    assert saved[-1]["phase"] == "done"
+    assert [b["goal"] for b in beats.list_beats(tmp_path, nid, volume)] == [
+        "入职第一夜活下来",
+        "读懂手册多出的第一页",
+        "找到写下三页的人",
+    ]
+    assert svc.mainline_state(nid, volume) == "done"
 
 
 # ---- 聊整卷、聊新故事卡的脚本（第 7 轮 ㉓）----

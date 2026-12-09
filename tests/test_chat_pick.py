@@ -58,23 +58,23 @@ def trace_rows(svc, nid, scope):
 def test_picked_text_goes_into_this_turns_message_not_the_system_prompt(tmp_path, library):
     script = [ai_message("", ("read_content", {"ref": "doc:x"})), ai_message("第一轮"), ai_message("第二轮")]
     svc, nid, scope, chat, picker = make(tmp_path, script, ONE, NONE)
-    list(chat_send(svc, nid, scope, "先拟主线"))
+    list(chat_send(svc, nid, scope, "聊聊这一卷"))
     assert len(picker.calls) == 1  # 工具调用后的续调不再挑
     first, again = systems(chat)
     assert first == again and "目录条的原文" not in first and first.count("常备的原文") == 1
     said = said_of(chat.seen[0])
     assert "目录条的原文" in said and said == said_of(chat.seen[1])  # 续调用收到的是同一条
-    assert said.endswith("## 作者说的话\n先拟主线")
+    assert said.endswith("## 作者说的话\n聊聊这一卷")
     system, asked = picker.calls[0]
     assert system == load_prompt("skill_pick")
-    assert "- 卷目录条：" in asked and "卷常备" not in asked and "先拟主线" in asked and "聊这一卷" in asked
+    assert "- 卷目录条：" in asked and "卷常备" not in asked and "聊聊这一卷" in asked and "聊这一卷" in asked
 
     list(chat_send(svc, nid, scope, "接着说"))
     assert systems(chat)[-1] == first  # 系统提示一字不变，对话历史才缓存得上
     assert "卷目录条" not in systems(chat)[-1]  # 其余技巧的目录不放进系统提示
     assert "目录条的原文" not in said_of(chat.seen[-1])  # 这一轮没挑到
     assert said_of([m for m in chat.seen[-1] if m.type == "human"][:1]) == said  # 上一轮的原样留着，压缩时才换占位
-    assert "作者：先拟主线" in picker.calls[1][1] and "AI：第一轮" in picker.calls[1][1]
+    assert "作者：聊聊这一卷" in picker.calls[1][1] and "AI：第一轮" in picker.calls[1][1]
 
     rows = trace_rows(svc, nid, scope)
     assert [r.get("names") for r in rows if r["kind"] == "skills_picked"] == [["卷目录条"], None]

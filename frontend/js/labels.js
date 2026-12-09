@@ -252,6 +252,13 @@ export const LABELS = {
 
 // 线库（线库页、线库栏、总览"故事线"卡、写完后聊天里的一句话）。字取自画布 Lines / Volume / Write / Overview2；
 // kinds 的 key 只用来给样式选类，label 就是后端的种类名
+// 总览「写作」区域的书脊书架：新书不自带卷，零卷时的空状态
+export const VOLUME_SHELF = {
+  none: "还没有卷",
+  addFirst: "新建第一卷",
+  addFirstMessage: "会新增第一卷。", // 新增一卷前的确认说明，零卷时
+};
+
 export const LINE_KINDS = [
   { key: "seed", label: "伏笔" },
   { key: "step", label: "进展" },
@@ -327,6 +334,9 @@ export const LINES = {
   axis: "轨迹",
   axisHint: "鼠标移到点上看是哪一章；点一个点，下面那条记录会高亮；双击也可以切换列表和竖线",
   recordsTitle: "记录",
+  // 线页面的「计划中」：挂在这条线上、还没写成正文的节拍（节拍表里同一批数据）
+  plannedTitle: "计划中",
+  plannedHint: (n) => `${n} 个节拍 · 还没写成正文`,
   recSummary: (n, pending) => `${n} 条${pending ? ` · ${pending} 条待确认` : ""}`,
   view: "记录的显示方式",
   viewList: "列表",
@@ -831,7 +841,8 @@ export const BEATS = {
     noneNote: "勾选几个相邻的节拍，可以合成一张建议卡",
     enter: "进入这张卡 ›",
   },
-  field: { goal: "目标", conflict: "冲突", outcome: "结果和价值变化", plant: "伏笔" },
+  field: { goal: "目标", conflict: "冲突", outcome: "结果和价值变化", plant: "伏笔", why: "理由", change: "主角变化", note: "备注" },
+  addExtra: (label) => `＋ ${label}`, // 节拍小卡上空着的理由、主角变化、备注：平时藏起来，移上来才出，点了就地填
   noLine: "不挂线",
   plant: (what) => `埋：${what}`,
   close: (what) => `收：${what}`,
@@ -859,6 +870,7 @@ export const BEATS = {
   linkAcross: (word) => `↑ 和上一张卡的最后一个节拍：${word}`,
   form: {
     who: "谁", place: "在什么地方", goal: "场景目标", conflict: "冲突", outcome: "结果和价值的变化", plant: "埋下什么（可不写）",
+    change: "主角变化（可不写）", why: "理由（可不写）", note: "备注（可不写）",
     line: "挂哪条线", noLine: "不挂线", kind: "种类", close: "回收哪笔伏笔", noClose: "不回收", submit: "加进节拍表", goalRequired: "场景目标不能空",
   },
   addToBeats: "加进节拍表",
@@ -913,6 +925,11 @@ export const CHAT_SESSIONS = {
   flowStep: (n, total, title) => `第 ${n} 步 / 共 ${total} 步：${title}`,
   flowSkip: "跳过这一步",
   flowDone: "开书的步骤都走完了",
+  // 整卷页的固定步骤「主线」：界面上不出现"开书"二字（卷页不是开书）
+  volumeFlowBarAria: "卷纲固定步骤",
+  mainlineTitle: "主线", // 流程还没启动时步骤条上的步名（流程启动后用后端给的 title）
+  mainlineWaiting: "先把世界观开完书，再来定这一卷的主线",
+  mainlineStart: "现在开始定主线",
   flowSave: "存下，下一步",
   flowReviseHint: "想改直接说一下",
 };

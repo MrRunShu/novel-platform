@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import lines, pending, seeds, stages
+from novel_platform.storage import beats, lines, pending, seeds, stages
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -121,7 +121,11 @@ def get_line_stages(novel_id: str, svc: Svc):
 
 @router.get("/lines/{line_id}")
 def get_line(novel_id: str, line_id: str, svc: Svc):
-    return lines.read_line(svc.root, novel_id, line_id)
+    """线和它的记录，再加 planned：挂在线上、还没写成正文的节拍（beats 和 lines 互相不能引用，所以在这里拼）。"""
+    return {
+        **lines.read_line(svc.root, novel_id, line_id),
+        "planned": beats.planned_on_line(svc.root, novel_id, line_id),
+    }
 
 
 @router.put("/lines/{line_id}")

@@ -7,11 +7,13 @@ import LinePicker from "./LinePicker.js";
 import LineRecords from "./LineRecords.js";
 import PopMenu from "../PopMenu.js";
 import { api, errorText } from "../../api.js";
-import { LINES } from "../../labels.js";
+import { volumeTitle } from "../../format.js";
+import { BEATS, LINES } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 import { setQuote } from "../../stores/chat.js";
 
-// 展开的一条线（线库页里双击一行进来，在同一个内容组件里）：纲块（线名和作用就地改，引用、⋯）、轨迹、记录。
+// 展开的一条线（线库页里双击一行进来，在同一个内容组件里）：纲块（线名和作用就地改，引用、⋯）、轨迹、记录、计划中。
+// 「计划中」是挂在这条线上、还没写成正文的节拍（GET /lines/{id} 的 planned，和节拍表同一批数据；要改去节拍表），线还没有记录时也显示。
 // 对线的所有改动都在这里调接口，改完 emit changed 让页面重新取；去别的线 / 回列表由页面决定（open-line、back）。
 export default {
   components: { ConfirmDialog, InlineName, LineAxis, LineTags, LinePicker, LineRecords, PopMenu },
@@ -120,7 +122,8 @@ export default {
 
     return {
       view, picked, picker, dropping, removing, busy, error, closed, counts, serials, peopleText, vars: computed(() => lineVars(props.line.serial)),
-      saveName, saveRole, flags, texts, toggleFlag, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES,
+      saveName, saveRole, flags, texts, toggleFlag, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES, BEATS,
+      planned: computed(() => props.line.planned ?? []), volumeTitle,
     };
   },
   template: `
@@ -181,6 +184,22 @@ export default {
           </span>
         </div>
         <LineRecords :novel-id="novelId" :line="line" :view="view" :picked="picked" :closed="closed" :serials="serials" @act="act" @open-line="$emit('open-line', $event)" @changed="$emit('changed')" />
+      </section>
+
+      <section v-if="planned.length" class="lsec">
+        <div class="lsec__head"><h2 class="lsec__title">{{ LINES.plannedTitle }}</h2><span class="lsec__hint">{{ LINES.plannedHint(planned.length) }}</span></div>
+        <ol class="lplan">
+          <li v-for="b in planned" :key="b.id" class="lplan__item">
+            <span class="lplan__vol">{{ volumeTitle(b.volume) }}</span>
+            <span class="lplan__goal serif">{{ b.goal }}</span>
+            <span v-if="b.change" class="lplan__row"><span class="lplan__k">{{ BEATS.field.change }}</span>{{ b.change }}</span>
+            <span v-if="b.why" class="lplan__row"><span class="lplan__k">{{ BEATS.field.why }}</span>{{ b.why }}</span>
+            <span v-if="b.plant || b.close_seed" class="lplan__row lplan__seed">
+              <span v-if="b.plant">{{ BEATS.plant(b.plant) }}</span>
+              <span v-if="b.close_seed">{{ BEATS.close(b.close_seed.what) }}</span>
+            </span>
+          </li>
+        </ol>
       </section>
 
       <LinePicker v-if="picker" :novel-id="novelId" :mode="picker.mode" :line="line" :record="picker.record" :lines="lines" @done="pickerDone" @cancel="picker = null" />

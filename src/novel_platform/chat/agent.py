@@ -1,4 +1,4 @@
-"""聊天 agent：和作者在"和 AI 聊"里对话，能读改内容、新建节点、弹卡问作者、把作者带去写章或世界观页。聊整卷、聊故事卡也是它：按页面换提示词、材料和工具（见 _Mode）。新书开书不走 agent：作者的话和按钮交给开书流程（opening.py）。
+"""聊天 agent：和作者在"和 AI 聊"里对话，能读改内容、新建节点、弹卡问作者、把作者带去写章或世界观页。聊整卷、聊故事卡也是它：按页面换提示词、材料和工具（见 _Mode）。新书开书、进卷页定主线不走 agent：作者的话和按钮交给固定流程（opening.py）。
 世界观页（推演对话除外）先想后答：作者说一句话或答一张卡，先单独想一次（见 thinking.py），把写下的思考交给回复那次调用。
 
 一本书有多个对话（chat_sessions 表存名字等元数据），每个对话的消息存在这本书的 chat.db 检查点里
@@ -16,7 +16,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：读过的技巧名，写下的思考加模型内部思考摘要）；
   think_failed {reason}（这次没想成，照常回复）；
   draft {draft_id, ref, name, title, text}（专门起草出了一稿，还没写进库：页面把全文画成一条消息；写进库时的 changed / node_created 带同一个 draft_id）；
-  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {docs, can_revise}（开书：流程停在哪一步、起草好的稿；见 opening.py，开书时作者的话不经过 agent）；
+  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {docs, can_revise}（开书、卷页的主线：流程停在哪一步、起草好的稿；见 opening.py，这时作者的话不经过 agent）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 
@@ -137,12 +137,11 @@ class _Mode:
 
     prompt: str = ""  # 接在 chat_system 后面的提示词名
     skill_cells: tuple[str, ...] = SKILL_CELLS
-    opening: bool = False  # 开书：作者的话和按钮交给开书流程，不走 agent
+    opening: bool = False  # 固定步骤（开书、卷页的主线）：作者的话和按钮交给流程，不走 agent
     volume_material: bool = False  # 附这一卷的材料（大纲、故事引擎、设定目录、卷纲全文）
     outline_guide: bool = False  # 材料里再带卷纲各节写法和新故事卡页的路由
     stage: str = ""  # 技巧库的环节（book / volume / card）：系统提示里放这一环节的常备技巧，另按每一轮话题挑
     doing: str = ""  # 给挑技巧的模型看的"在做什么"
-    named_skills: tuple[str, ...] = ()  # 另外点名给全文的技巧
     thinks: bool = False  # 世界观页：先想后答，系统提示只用 chat_world，不放常备技巧、不挑技巧
 
     @property
@@ -155,15 +154,14 @@ _PLAIN = _Mode()
 _DEDUCE = _Mode("chat_deduce", DEDUCE_SKILL_CELLS)
 # 世界观页能读的技巧：回复前的思考和回复时的 read_skill 同一个范围
 _WORLD = _Mode(skill_cells=OPENING_SKILL_CELLS, stage="book", thinks=True)
-_OPENING = _Mode(opening=True)  # 开书由流程回答（opening.py），不用 agent 的提示词和工具；只是路由用
-_VOLUME_SKILLS = ("主线串剧情逐级升",)  # 题材不是"通用"进不了保底全文，但整卷先拟主线靠它（作者点名）
+# 固定步骤（开书、卷页的主线）由流程回答（opening.py），不用 agent 的提示词和工具；只是路由用
+_OPENING = _Mode(opening=True)
 _VOLUME = _Mode(
     "chat_volume",
     VOLUME_SKILL_CELLS,
     volume_material=True,
     outline_guide=True,
     stage="volume",
-    named_skills=_VOLUME_SKILLS,
     doing="陪作者聊这一卷",
 )
 _CARD = _Mode("chat_card", CARD_SKILL_CELLS, volume_material=True, stage="card", doing="陪作者聊故事卡")
@@ -352,7 +350,9 @@ class ChatManager:
         if kind == "card" or (kind == "volume" and page.new_card):
             return _CARD
         if kind == "volume":
-            return _VOLUME
+            # 这一卷的主线还要走（Service.mainline_state 说了算）：交给流程；否则照旧自由聊天
+            volume = parse_chat_scope(page.scope)[1]
+            return _OPENING if self._service.mainline_state(novel_id, volume) == "pending" else _VOLUME
         return _OPENING if is_opening(self._service.root, novel_id, self._service.steps) else _WORLD
 
     def _tool_context(
@@ -427,7 +427,6 @@ class ChatManager:
             outline_volume=volume if kind == "volume" and not page.new_card else "",
             skill_cells=mode.skill_cells,
             skill_stage=mode.stage,
-            skill_named=mode.named_skills if mode.thinks else (),  # 别的页面点名的只放进系统提示，查的范围照旧
             question_cards=not mode.thinks,
         )
 
@@ -450,6 +449,8 @@ class ChatManager:
                 "volume_lines": [
                     {"name": names[i], "ref": refs.make_ref(refs.LINE, i)} for i in console["line_ids"] if i in names
                 ],
+                # 只给已确认的：待采纳的是 AI 的提议，作者还没认（主线节点存下即已确认）
+                "beats": [b for b in beats.list_beats(svc.root, novel_id, volume) if b["state"] == ""],
             }
         return context.planning_material(
             [by_name[n] for n in _FULL_DOCS if n in by_name],
@@ -477,7 +478,7 @@ class ChatManager:
             return []
         svc = self._service
         try:
-            _, rest = chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills)
+            _, rest = chat_skills(mode.stage, mode.skill_cells)
             if not rest:
                 return []
             location = self._location_and_related(novel_id, *parse_chat_scope(page.scope))[0]
@@ -524,7 +525,7 @@ class ChatManager:
         reply.before_model()
         try:
             task = self._think_task(novel_id, history, said)
-            full, rest = chat_skills(_WORLD.stage, _WORLD.skill_cells, named=_WORLD.named_skills)
+            full, rest = chat_skills(_WORLD.stage, _WORLD.skill_cells)
             model = svc.get_model()
             usage, tracer = svc.callbacks_for(novel_id, model)
             tags = [block_tag(_THINK_BLOCK)]
@@ -562,7 +563,7 @@ class ChatManager:
             return load_prompt(mode.base)
         skills = ""
         if mode.stage:
-            full, _ = chat_skills(mode.stage, mode.skill_cells, named=mode.named_skills)
+            full, _ = chat_skills(mode.stage, mode.skill_cells)
             skills = chat_skills_text(full)
         if skills:  # 技巧库不在（别人克隆的仓库）就什么都不加
             skills = f"{load_prompt('chat_skills')}\n\n{skills}"
@@ -835,14 +836,14 @@ class ChatManager:
         say: Callable[[opening.Opening], Iterator[dict]],
         name_from: Optional[str] = None,
     ) -> Iterator[dict]:
-        """开书时的一次回复：作者的话或按钮交给开书流程（见 opening.py），占位、停止、出错、起名同普通回复。
-        say 拿到这次回复的 Opening，返回它的事件。"""
+        """固定步骤（开书、卷页的主线）的一次回复：作者的话或按钮交给流程（见 opening.py），占位、停止、出错、起名同普通回复。
+        流程的范围就是页面的范围（world 或 volume:<卷id>）。say 拿到这次回复的 Opening，返回它的事件。"""
         thread_id, reply = self._claim_for(novel_id, page, session, human)
 
         def remember(messages: list) -> None:
             self._remember(novel_id, thread_id, reply, messages)
 
-        work = say(opening.Opening(self._service, novel_id, reply, remember))
+        work = say(opening.Opening(self._service, novel_id, page.scope, reply, remember))
         return self._follow(thread_id, reply, self._run_opening(novel_id, session, thread_id, reply, name_from, work))
 
     def _run_opening(
@@ -936,13 +937,15 @@ class ChatManager:
             )
         return self._start(novel_id, page, session, {"messages": [message]}, name_from=name_from)
 
-    def step(self, novel_id: str, session_id: str, move: str) -> Iterator[dict]:
-        """开书时作者点了按钮：save（存下这一步的稿，进下一步）或 skip_step（跳过这一步）。事件同 send。
-        记进聊天记忆的是一句"（点了「…」）"，开书后的聊天看得到作者做过这个选择。"""
+    def step(self, novel_id: str, session_id: str, move: str, page_scope: str = WORLD) -> Iterator[dict]:
+        """固定步骤里作者点了按钮：save（存下这一步的稿，进下一步）或 skip_step（跳过这一步）。事件同 send。
+        page_scope 是按钮所在的页面（世界观页开书，或卷页的主线）。
+        记进聊天记忆的是一句"（点了「…」）"，之后的聊天看得到作者做过这个选择。"""
         session = self._check_session(novel_id, session_id)
-        page = Page(WORLD)
+        self._check_page_scope(novel_id, page_scope)
+        page = Page(page_scope)
         if not self._mode(novel_id, page, session["deduce"]).opening:
-            raise InvalidInput("现在不在开书")
+            raise InvalidInput("现在没有进行中的固定步骤")
         label = f"（点了「{opening.MOVE_LABELS[move]}」）"
         human = HumanMessage(
             content=label,

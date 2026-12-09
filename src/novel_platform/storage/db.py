@@ -285,6 +285,29 @@ def _add_pitch_step(conn: Connection) -> None:
         conn.exec_driver_sql("ALTER TABLE books ADD COLUMN pitch_step TEXT NOT NULL DEFAULT ''")
 
 
+def _add_mainline(conn: Connection) -> None:
+    """21 -> 22：节拍的理由、主角变化、备注三栏；卷上记「主线」一步做完没有。先看列在不在，容忍"表是按当前模型建的"。
+    老书已经写过卷纲、节拍或故事卡的卷直接记为做完，不被拉进主线一步；可重复执行。"""
+    # docs -> novels -> db，放在顶部会成环
+    from novel_platform.storage.docs import has_content
+
+    inspector = inspect(conn)
+    beat_columns = {c["name"] for c in inspector.get_columns("beats")}
+    for column in ("why", "change", "note"):
+        if column not in beat_columns:
+            conn.exec_driver_sql(f'ALTER TABLE beats ADD COLUMN "{column}" {_TEXT}')
+    if "mainline_done" not in {c["name"] for c in inspector.get_columns("volumes")}:
+        conn.exec_driver_sql('ALTER TABLE volumes ADD COLUMN "mainline_done" BOOLEAN NOT NULL DEFAULT 0')
+    for volume_id, outline in conn.exec_driver_sql("SELECT id, outline FROM volumes").fetchall():
+        used = (
+            has_content(outline or "")
+            or conn.exec_driver_sql("SELECT 1 FROM beats WHERE volume_id = ?", (volume_id,)).first() is not None
+            or conn.exec_driver_sql("SELECT 1 FROM cards WHERE volume_id = ?", (volume_id,)).first() is not None
+        )
+        if used:
+            conn.exec_driver_sql("UPDATE volumes SET mainline_done = 1 WHERE id = ?", (volume_id,))
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -307,6 +330,7 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_card_released_beats,
     _add_tension_and_ledger,
     _add_pitch_step,
+    _add_mainline,
 ]
 
 _engines: dict[str, Engine] = {}

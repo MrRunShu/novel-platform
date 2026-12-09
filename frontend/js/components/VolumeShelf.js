@@ -3,6 +3,7 @@ import Icon from "./Icon.js";
 import ConfirmDialog from "./ConfirmDialog.js";
 import { UNTITLED } from "../stores/novel.js";
 import { addVolumeMessage, formatNumber, volumeLabel, volumeTitle } from "../format.js";
+import { VOLUME_SHELF } from "../labels.js";
 
 const spineHeight = (v) => (v.status === "empty" ? 104 : 104 + Math.round(v.chapters * 1.1)); // 画布：104 + 章数 × 1.1，没开始的卷固定最矮
 const SLOTS = 7; // 卷少时书架上凑到约这么多个槽位（卷 + 虚线空位）
@@ -38,25 +39,28 @@ export default {
       })),
     );
     const ghosts = computed(() => Array.from({ length: Math.max(0, SLOTS - props.volumes.length) }, (_, g) => ghostStyle(g)));
-    const current = computed(() => items.value[sel.value]);
+    const current = computed(() => items.value[sel.value]); // 零卷时是 undefined：下面读它的都先看 empty
+    const empty = computed(() => props.volumes.length === 0);
     const totalChapters = computed(() => props.volumes.reduce((n, v) => n + v.chapters, 0));
-    const pager = computed(() => `${current.value.position} / ${items.value.length}`);
+    const pager = computed(() => (empty.value ? "" : `${current.value.position} / ${items.value.length}`));
     const meta = computed(() => {
       const v = current.value;
+      if (!v) return "";
       const total = `共 ${items.value.length} 卷 · 已写 ${formatNumber(totalChapters.value)} 章`;
       return [`卷纲 ${v.has_outline ? "已立" : "未立"}`, STATUS_TEXT[v.status], total].join(" · ");
     });
     const cardsText = computed(() => {
       const v = current.value;
+      if (!v) return "";
       if (!v.cards) return "还没有故事卡";
       return v.cards_writing ? `故事卡 ${v.cards} · ${v.cards_done} 完成 · ${v.cards_writing} 施工中` : `故事卡 ${v.cards} · 全部完成`;
     });
     // 进度条一张卡一段：先是完成的，后面是施工中的
-    const segments = computed(() => [
+    const segments = computed(() => (empty.value ? [] : [
       ...Array.from({ length: current.value.cards_done }, () => "done"),
       ...Array.from({ length: current.value.cards_writing }, () => "writing"),
-    ]);
-    const href = computed(() => `#/n/${encodeURIComponent(props.novelId)}/volume/${encodeURIComponent(current.value.id)}`);
+    ]));
+    const href = computed(() => (empty.value ? "" : `#/n/${encodeURIComponent(props.novelId)}/volume/${encodeURIComponent(current.value.id)}`));
     const step = (d) => (sel.value = Math.max(0, Math.min(last.value, sel.value + d)));
 
     // 点"＋"先确认，免得误触；确认后才通知父级新增
@@ -68,7 +72,7 @@ export default {
       emit("add");
     };
 
-    return { UNTITLED, asking, addMessage, confirmAdd, items, ghosts, sel, last, current, pager, meta, cardsText, segments, href, step, formatNumber };
+    return { UNTITLED, VS: VOLUME_SHELF, empty, asking, addMessage, confirmAdd, items, ghosts, sel, last, current, pager, meta, cardsText, segments, href, step, formatNumber };
   },
   template: `
     <section class="writing" aria-label="写作">
@@ -78,9 +82,9 @@ export default {
           <span class="writing__title">写作</span>
         </div>
         <div class="writing__tools">
-          <button type="button" class="round-btn" aria-label="上一卷" :disabled="sel === 0" @click="step(-1)"><Icon name="prev" :size="20" /></button>
+          <button type="button" class="round-btn" aria-label="上一卷" :disabled="empty || sel === 0" @click="step(-1)"><Icon name="prev" :size="20" /></button>
           <span class="num writing__pager" aria-label="第几卷，共几卷">{{ pager }}</span>
-          <button type="button" class="round-btn" aria-label="下一卷" :disabled="sel === last" @click="step(1)"><Icon name="next" :size="20" /></button>
+          <button type="button" class="round-btn" aria-label="下一卷" :disabled="empty || sel === last" @click="step(1)"><Icon name="next" :size="20" /></button>
         </div>
       </div>
 
@@ -96,7 +100,11 @@ export default {
         <div class="niche__board" aria-hidden="true"></div>
       </div>
 
-      <div class="pulled" :class="'pulled--in' + (sel % 2)">
+      <div v-if="empty" class="pulled pulled--none">
+        <span class="pulled__none">{{ VS.none }}</span>
+        <button type="button" class="btn" :disabled="adding" @click="asking = true">{{ VS.addFirst }}</button>
+      </div>
+      <div v-else class="pulled" :class="'pulled--in' + (sel % 2)">
         <div class="pulled__top">
           <div class="pulled__main">
             <span class="pulled__bar" :class="'pulled__bar--' + current.status" aria-hidden="true"></span>

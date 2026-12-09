@@ -16,7 +16,7 @@ from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
-from novel_platform.storage import chat_sessions, db, docs, state
+from novel_platform.storage import chat_sessions, db, docs, plan, state
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
@@ -41,6 +41,32 @@ def _no_thinking(request, monkeypatch):
         return
     monkeypatch.setattr(ChatManager, "_think", lambda *a, **k: ("", None))
     monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_mainline(request, monkeypatch):
+    """新卷默认不走卷页的主线流程：现有在卷页聊天的测试照旧走自由聊天，按顺序放回复的假模型脚本不受影响。
+    要走主线的测试标上 @pytest.mark.mainline。"""
+    if request.node.get_closest_marker("mainline"):
+        return
+    monkeypatch.setattr(Service, "mainline_state", lambda *a, **k: "off")
+
+
+@pytest.fixture(autouse=True)
+def _auto_first_volume(request, monkeypatch):
+    """新书默认自带一卷（和去掉自带第一卷之前一样）：现有测试大量读"新书的第一卷"，它们测的不是建书时有没有卷。
+    只包 Service.create_novel（POST /api/novels 也走它）；直接调 novels.create 的测试本来就没有自带卷，不包。
+    要测零卷的测试标上 @pytest.mark.no_auto_volume。"""
+    if request.node.get_closest_marker("no_auto_volume"):
+        return
+    original = Service.create_novel
+
+    def create_with_volume(self, title: str = "") -> str:
+        novel_id = original(self, title)
+        plan.create_volume(self.root, novel_id)
+        return novel_id
+
+    monkeypatch.setattr(Service, "create_novel", create_with_volume)
 
 
 class FakeChat(FakeListChatModel):

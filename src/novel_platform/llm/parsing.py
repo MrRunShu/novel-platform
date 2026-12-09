@@ -28,6 +28,7 @@ from pydantic import (
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.skills.switches import switch_names
 from novel_platform.storage import beats, cardplan, docs, ledger, plan, units
+from novel_platform.storage.lines import NAME_MAX as LINE_NAME_MAX
 from novel_platform.storage.models import LINE_KINDS
 from novel_platform.storage.outline_plan import DIRECTION_COUNT
 from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
@@ -139,8 +140,19 @@ class PlanTarget(BaseModel):
     target_words: Optional[Annotated[int, Field(gt=0)]] = None
 
 
+class PlanStep(BaseModel):
+    """卷页的固定一步（现在只有「主线」）：固定问题、追问上限、技巧名单的写法同世界观的 Step。"""
+
+    id: NonEmptyStr
+    title: NonEmptyStr
+    questions: Questions
+    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2
+    skills: list[NonEmptyStr] = []
+
+
 class PlanGuide(BaseModel):
     targets: list[PlanTarget]
+    mainline: PlanStep  # 进卷页的固定一步「主线」
 
     @model_validator(mode="after")
     def _exactly_two_targets(self):
@@ -320,7 +332,7 @@ def parse_guide(text: str) -> dict:
 
 
 def parse_plan_guide(text: str) -> dict:
-    """校验规划指导文件（卷纲、章两个目标），不合格抛 InvalidInput。"""
+    """校验规划指导文件（卷纲、章两个目标，卷页的固定一步「主线」），不合格抛 InvalidInput。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -408,6 +420,9 @@ class _BeatItem(BaseModel):
     outcome: _BeatText = Field("", alias="结果")
     plant: _BeatText = Field("", alias="埋下")
     close_seed: _BeatText = Field("", alias="回收伏笔")
+    why: _BeatText = Field("", alias="理由")
+    change: _BeatText = Field("", alias="主角变化")
+    note: _BeatText = Field("", alias="备注")
 
     @model_validator(mode="before")
     @classmethod
@@ -444,12 +459,16 @@ def _beat_fields(item: _BeatItem, line_ids: dict[str, str], seed_codes: dict[str
         "conflict": item.conflict,
         "outcome": item.outcome,
         "plant": item.plant,
+        "why": item.why,
+        "change": item.change,
+        "note": item.note,
         "close_seed_id": seed_id,
     }
 
 
 def parse_beats(reply: str, line_ids: dict[str, str], seed_codes: dict[str, str]) -> list[dict]:
-    """{"beats": [{谁, 地点, 线, 种类, 目标, 冲突, 结果, 埋下, 回收伏笔}…]} -> 节拍字段字典的列表（线名、伏笔编号已转成 id）。
+    """{"beats": [{谁, 地点, 线, 种类, 目标, 冲突, 结果, 理由, 主角变化, 备注, 埋下, 回收伏笔}…]} -> 节拍字段字典的列表（线名、伏笔编号已转成 id）。
+    理由、主角变化、备注可以不写，缺了是空串。
     不合格（没有节拍、字段太长、线名或伏笔编号对不上）抛 AgentOutputError。"""
     items = extract_json(reply).get("beats")
     if not isinstance(items, list) or not items:
@@ -470,6 +489,75 @@ def parse_direction_beats(reply: str, line_ids: dict[str, str]) -> list[dict]:
             continue
         found.append(_beat_fields(item, line_ids, {}, strict=False))
     return found[:BEAT_SUGGESTION_MAX]
+
+
+# ---- 卷页「主线」一步的起草 ----
+
+MAINLINE_MIN_NODES = 2  # 至少有开头和卷末
+_DEFAULT_KIND = "进展"  # 模型没写种类时默认填它，不为这一栏让模型重写
+# 文字稿里每个节点逐行列的栏：(栏名, 节点字段)；回收伏笔显示模型写的编号
+_MAINLINE_ROWS = (
+    ("谁", "who"),
+    ("地点", "place"),
+    ("冲突", "conflict"),
+    ("结果", "outcome"),
+    ("主角变化", "change"),
+    ("理由", "why"),
+    ("备注", "note"),
+    ("种类", "kind"),
+    ("埋下", "plant"),
+    ("回收", "close_seed"),
+)
+
+
+class _MainlineLine(BaseModel):
+    name: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=LINE_NAME_MAX)] = (
+        Field(alias="名字")
+    )
+    role: Annotated[StrictStr, StringConstraints(strip_whitespace=True, max_length=plan.TEXT_MAX)] = Field(
+        "", alias="作用"
+    )
+
+
+def _mainline_doc(nodes: list[tuple[int, dict, str]], role: str) -> str:
+    """给作者看稿的文字稿：每个节点一段"顺序. 目标"，下面逐行写各栏，空的不写。nodes 每项 (顺序, 节点字段, 回收的编号)。"""
+    blocks = [f"作用：{role}"] if role else []
+    for n, fields, code in nodes:
+        values = {**fields, "close_seed": code}
+        rows = [f"{label}：{values[key]}" for label, key in _MAINLINE_ROWS if values[key]]
+        blocks.append("\n".join([f"{n}. {fields['goal']}", *rows]))
+    return "\n\n".join(blocks)
+
+
+def parse_mainline(reply: str, seed_codes: dict[str, str], line_names: set[str], main_name: str | None) -> dict:
+    """主线起草回复 {"线": {名字, 作用} 或 null, "节点": [{谁, 地点, 目标, 冲突, 结果, 主角变化, 理由, 备注, 种类, 埋下, 回收伏笔}…]}
+    -> {"line": {name, role} 或 None, "nodes": [节点字段字典…], "docs": {"主线：<线名>": 文字稿}}。
+    seed_codes 是没收的伏笔 {编号: id}；line_names 是线库里全部线名（含待确认的）；main_name 是书里已有的主线名，没有是 None
+    （有主线时「线」一律忽略，节点接在已有主线上）。节点的线在写库时才定（挂主线），所以节点里的「线」忽略。
+    不合格抛 AgentOutputError 让模型重写：节点不到两个、某栏超长、目标空、回收的编号不在清单里、种类写了但不是三种之一、
+    没有主线时新线名空或和线库里的线重名。伏笔（埋下、回收）可以全空，不做必填或比例校验；种类空着默认「进展」。"""
+    data = extract_json(reply)
+    raw_nodes = data.get("节点")
+    if not isinstance(raw_nodes, list) or len(raw_nodes) < MAINLINE_MIN_NODES:
+        raise AgentOutputError(f"节点必须是数组，至少 {MAINLINE_MIN_NODES} 个（第一个是开头，最后一个是卷末）")
+    line = None
+    if main_name is None:
+        if not isinstance(data.get("线"), dict):
+            raise AgentOutputError("书里还没有主线：要写「线」{名字, 作用}")
+        found = _validate(_MainlineLine, data["线"], "线")
+        if found.name in line_names:
+            raise AgentOutputError(f"线库里已经有一条叫「{found.name}」的线，主线要换一个名字")
+        line = {"name": found.name, "role": found.role}
+    nodes, shown = [], []
+    for n, raw in enumerate(raw_nodes, 1):
+        item = _validate(_BeatItem, raw, f"第 {n} 个节点").model_copy(update={"line": ""})
+        if item.kind and item.kind not in LINE_KINDS:
+            raise AgentOutputError(f"第 {n} 个节点的种类只能是 {' / '.join(LINE_KINDS)}：{item.kind}")
+        fields = {**_beat_fields(item, {}, seed_codes, strict=True), "kind": item.kind or _DEFAULT_KIND}
+        nodes.append(fields)
+        shown.append((n, fields, item.close_seed))
+    name = main_name if line is None else line["name"]
+    return {"line": line, "nodes": nodes, "docs": {f"主线：{name}": _mainline_doc(shown, line["role"] if line else "")}}
 
 
 class _Link(BaseModel):

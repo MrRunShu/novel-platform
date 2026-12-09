@@ -592,6 +592,7 @@ def test_models_have_the_documented_columns():
         "touched",
         "outline_directions",
         "outline_proposal",
+        "mainline_done",
     ]
     assert [c.name for c in Card.__table__.columns] == [
         "id",

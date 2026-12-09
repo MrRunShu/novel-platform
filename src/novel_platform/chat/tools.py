@@ -86,7 +86,6 @@ class ChatToolContext:
     outline_volume: str = ""  # 整卷页才有：这一卷的 id，set_volume_notes 写它的基调和涉及的线
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
     skill_stage: str = ""  # 世界观页、整卷、故事卡：再加上这一环节按层筛出的条目
-    skill_named: tuple[str, ...] = ()  # 世界观页：另外点名能读的条目（和回复前思考的目录同一份）
     draft: Callable[[drafting.Target, str, list[str], str], str] | None = (
         None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
     )
@@ -648,7 +647,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     def readable_skills() -> list[library.Skill]:
-        full, rest = chat_skills(ctx.skill_stage, ctx.skill_cells, named=ctx.skill_named)
+        full, rest = chat_skills(ctx.skill_stage, ctx.skill_cells)
         return [*full, *rest]
 
     @tool(response_format=_RESPONSE)

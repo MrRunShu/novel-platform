@@ -76,7 +76,8 @@ const DraftBubble = {
 // 随每条消息发给后端决定 AI 有哪些工具和聊法，建议卡、批注也都跟着它走；modifier 是当前页面的对象，随消息一起发。
 // 没有对话时先显示空聊天，作者发第一句话时才建一个（所以列表里没有空对话）。
 // 开书、聊整卷、聊故事卡都是普通聊天。开场白两种：世界观页 opening 为真时空对话里放一句；
-// 整卷页（还没卷纲）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
+// 整卷页（还没卷纲，或主线这一步的第一问）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
+// 固定步骤条（FlowBar）在世界观页（开书）和整卷页（主线）出现；banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
   components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
@@ -85,8 +86,8 @@ export default {
     scope: { type: String, required: true },
     modifier: { type: Object, default: null },
     opening: Boolean, // 世界观页：这本书还在开书（后端判定，见总览的 world.opening）
-    flow: { type: Object, default: null }, // 世界观页：总览的 world.flow（刷新后恢复开书步骤用；本页收到过 step 事件后以事件为准）
-    openingQuestion: { type: Object, default: null }, // 世界观页：总览的 world.opening_question（流程还没启动时空对话先问的第一个问题）
+    flow: { type: Object, default: null }, // 世界观页：总览的 world.flow；整卷页：卷纲接口的 flow（刷新后恢复固定步骤用；本页收到过 step 事件后以事件为准）
+    openingQuestion: { type: Object, default: null }, // 流程还没启动时顶替步骤条的第一步：世界观页是总览的 world.opening_question（空对话先问它）；整卷页由页面拼（问题走 opener）
     opener: { type: String, default: "" }, // 进页面时 AI 说的一句（只在界面里，不进模型记忆）；页面数据到了、确实该说才给
     newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 cardHandover.js）
@@ -135,7 +136,8 @@ export default {
     // 不管是换页面还是换对话，"交给 AI"的状态都重置（它的行只在消息里，load 会清空）；
     // 只有页面范围变了才重新取对话列表。连续切换时只有最后一次能标记"还原完了"
     const settled = ref(false);
-    let greeted = false; // opener 在一个页面上停留期间只放一次
+    // 放过的 opener：同一句在一个页面上停留期间只放一次；换了一句（整卷页点了"现在开始定主线"，开场白换成主线的第一问）再放新的那句
+    const greeted = new Set();
     const beginRestore = latestOnly();
     let loadedFor = ""; // 现在显示的消息是哪个对话的
     let settling = false; // 页面范围变了、正在取对话列表：这期间当前对话会被列表改写，不当成"用户换了对话"
@@ -145,7 +147,7 @@ export default {
       settled.value = false;
       handover.reset();
       if (pageChanged) {
-        greeted = false;
+        greeted.clear();
         settling = true;
         listError = "";
         try {
@@ -204,8 +206,8 @@ export default {
     watch(
       [settled, () => props.opener, () => session.busy.value],
       ([loaded, opener, replying]) => {
-        if (!loaded || !opener || greeted || (replying && props.newCard)) return;
-        greeted = true;
+        if (!loaded || !opener || greeted.has(opener) || (replying && props.newCard)) return;
+        greeted.add(opener);
         if (!replying) session.add({ kind: "ai", text: opener });
       },
       { immediate: true },
@@ -321,9 +323,17 @@ export default {
     }
 
     const { messages, busy, stopping, summarized, undo, retry, stop } = session;
-    // 开书步骤：收到过 step 事件以事件为准，否则用总览里的（刷新后）。只有世界观页有
-    // 流程还没启动时用总览的第一问顶替：步骤条和"跳过这一步"从空对话起就在
-    const stepNow = computed(() => (props.scope === "world" ? (session.flow.value ?? props.flow ?? props.openingQuestion) : null));
+    // 固定步骤：收到过 step 事件以事件为准，否则用页面给的（刷新后）。世界观页（开书）和整卷页（主线）有，新故事卡页、卡页没有
+    // 流程还没启动时用页面给的第一问顶替：步骤条和"跳过这一步"从空对话起就在。
+    // 整卷页走完（phase 为 done）步骤条消失，回到普通卷页聊天；世界观页走完换成"进入整卷"的链接
+    const volumePage = computed(() => props.scope.startsWith("volume:") && !props.newCard);
+    const stepNow = computed(() => {
+      if (props.scope === "world") return session.flow.value ?? props.flow ?? props.openingQuestion;
+      if (!volumePage.value) return null;
+      const now = session.flow.value ?? props.flow ?? props.openingQuestion;
+      return now?.phase === "done" ? null : now;
+    });
+    const flowAria = computed(() => (volumePage.value ? CHAT_SESSIONS.volumeFlowBarAria : CHAT_SESSIONS.flowBarAria));
     // 稿只在没有回复在跑时画：作者说了"再改"或点了按钮，旧稿先收起，新稿随 flow_draft 来；出错时旧稿回来
     const draftDocs = computed(() => (stepNow.value?.phase === "review" && !busy.value ? stepNow.value.docs : []));
     useSuggestionHistory(suggest.list, settled, messages, session.add);
@@ -370,12 +380,13 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, draftDocs, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, draftDocs, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div class="chat__head"><ChatSessions :novel-id="novelId" :scope="scope" /></div>
-      <FlowBar v-if="stepNow" :flow="stepNow" :novel-id="novelId" :busy="busy" @skip="press('skip_step')" />
+      <FlowBar v-if="stepNow" :flow="stepNow" :novel-id="novelId" :busy="busy" :aria="flowAria" @skip="press('skip_step')" />
+      <slot name="banner" />
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <div v-if="summarized" class="row row--note row--quiet"><div class="row__line"><span class="row__text">{{ summarizedText }}</span></div></div>
         <div v-if="greet" class="bubble bubble--ai">{{ greeting }}</div>

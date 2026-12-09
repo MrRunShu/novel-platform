@@ -168,6 +168,9 @@ def test_parse_beats_rules():
         "conflict": "守门弟子刁难",
         "outcome": "被留下",
         "plant": "",
+        "why": "",
+        "change": "",
+        "note": "",
         "close_seed_id": None,
     }
     for bad in ("没有 JSON", reply(), '{"beats": "x"}', reply({"谁": "只有名字"}), reply(item("长" * 201))):

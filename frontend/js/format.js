@@ -1,3 +1,5 @@
+import { VOLUME_SHELF } from "./labels.js";
+
 const pad = (n) => String(n).padStart(2, "0");
 const hhmm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
@@ -43,6 +45,7 @@ export const volumeTitle = (volume) => volume.name || volumeLabel(volume.positio
 
 // 新增一卷前的确认说明（总览书架和整卷页目录共用）；volumes 是现有各卷，按 position 找最后一卷
 export const addVolumeMessage = (volumes) => {
+  if (!volumes.length) return VOLUME_SHELF.addFirstMessage;
   const n = Math.max(0, ...volumes.map((v) => v.position));
   return `会在${volumeLabel(n)}之后新增${volumeLabel(n + 1)}。`;
 };

@@ -742,6 +742,9 @@ def test_outline_first_creation_edit_and_undo(tmp_path):
         "idea": "",
         "tone": "",
         "line_ids": [],
+        "mainline": "off",
+        "flow": None,
+        "mainline_question": None,
     }
 
     created = client.put(url, json={"body": "# 卷纲\n\n第一卷讲入山。\n\n第二段"}).json()

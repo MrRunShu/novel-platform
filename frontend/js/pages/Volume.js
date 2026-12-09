@@ -34,6 +34,9 @@ export default {
     const beatsOpen = ref(false); // 中间内容区换成节拍表（左边目录不动）
     const beatsTick = ref(0); // 加一，节拍表就重取（聊天里提了节拍、撤销了某一行）
     const adding = ref(false);
+    const startedQuestion = ref(""); // 主线流程正停着、但聊天记录里可能没有的那一问（当开场白放），见 load、startMainline
+    const starting = ref(false);
+    const mainlineEnded = ref(false); // 主线这一步在这次进页面期间刚做完或跳过：不再紧跟着放 openingVolume，流程的结束语已经说过了
 
     const id = computed(() => route.params.id);
     const vol = computed(() => route.params.vol);
@@ -50,7 +53,12 @@ export default {
         // 地址里的卷不存在（旧链接）：回总览，不显示错误
         if (!v.some((x) => x.id === vol.value)) return void router.replace(overviewRoute(id.value));
         const [o, c] = await Promise.all([api("GET", volPath() + "/outline"), api("GET", volPath() + "/cards")]);
-        if (isLatest()) [volumes.value, outline.value, cards.value] = [v, o, c];
+        if (!isLatest()) return;
+        // 进页面（不是页面内重取）时主线流程已经停在某一问上：那一问可能只在界面里放过（手动开始时），不在聊天记录里，再放一次。
+        // 页面内重取不放：那时这一问刚由聊天流式说过
+        if (!outline.value && o.mainline === "pending" && o.flow?.phase === "question") startedQuestion.value = o.flow.question;
+        if (outline.value?.mainline === "pending" && o.mainline === "done") mainlineEnded.value = true;
+        [volumes.value, outline.value, cards.value] = [v, o, c];
       } catch (e) {
         if (isLatest()) error.value = errorText(e);
       }
@@ -60,6 +68,8 @@ export default {
       () => {
         volumes.value = outline.value = cards.value = null;
         outlineOpen.value = libOpen.value = beatsOpen.value = false;
+        startedQuestion.value = "";
+        mainlineEnded.value = false;
         load();
       },
       { immediate: true },
@@ -71,9 +81,37 @@ export default {
     const label = computed(() => (volume.value ? volumeLabel(volume.value.position) : ""));
     const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
-    // 没有卷纲时内容区放"让 AI 提几个方向"的空状态块，聊天里放一句开场白；加载完才判断，免得先闪一下
+    // 没有卷纲时内容区放"让 AI 提几个方向"的空状态块；加载完才判断，免得先闪一下
     const loading = computed(() => !loaded.value && !error.value);
-    const opener = computed(() => (loaded.value && volume.value && !hasOutline.value ? CHAT_SESSIONS.openingVolume : ""));
+    // 主线这一步（outline.mainline：off / done / pending / waiting，后端 Service.mainline_state 判定）：
+    // pending 时聊天交给固定流程，开场白是主线现在要问的那一问：流程没启动用卷纲接口给的第一问；
+    // 否则用 startedQuestion（刚点了"现在开始定主线"时是开始接口返回的，进页面时流程已经停在某一问上是那一问，见 load）；
+    // 其余时候照旧：没卷纲放 openingVolume（主线这一步刚在本页结束时不放）。几句不会同时出现
+    const mainline = computed(() => outline.value?.mainline ?? "off");
+    const opener = computed(() => {
+      if (!loaded.value || !volume.value) return "";
+      if (mainline.value === "pending") return outline.value.mainline_question || startedQuestion.value;
+      return hasOutline.value || mainlineEnded.value ? "" : CHAT_SESSIONS.openingVolume;
+    });
+    // 流程还没启动时顶替步骤条：从空对话起就有"第 1 步 / 共 1 步：主线"和"跳过这一步"
+    const firstStep = computed(() =>
+      mainline.value === "pending" && outline.value.mainline_question
+        ? { step_id: "mainline", title: CHAT_SESSIONS.mainlineTitle, index: 0, total: 1, phase: "question", question: outline.value.mainline_question }
+        : null,
+    );
+    // 世界观还没开完书：作者也可以手动开始定主线（启动这一卷的主线流程，后端不调模型，直接给第一问）
+    async function startMainline() {
+      starting.value = true;
+      try {
+        const res = await api("POST", novelPath() + "/flows/start", { scope: "volume:" + vol.value, queue: ["mainline"] });
+        startedQuestion.value = res.question || "";
+        await load();
+      } catch (e) {
+        error.value = errorText(e);
+      } finally {
+        starting.value = false;
+      }
+    }
     const chatModifier = computed(() =>
       hasOutline.value ? { ref: `outline:${vol.value}`, label: `${shownName.value} · 卷纲` } : null,
     );
@@ -131,6 +169,7 @@ export default {
       UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, label, shownName,
       volume, outlineOpen, libOpen, beatsOpen, beatsTick, adding, openBeats, chatChanged, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
+      mainline, firstStep, starting, startMainline, CS: CHAT_SESSIONS,
     };
   },
   template: `
@@ -143,7 +182,14 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :suggest-volume="vol" @changed="chatChanged" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :flow="outline?.flow ?? null" :opening-question="firstStep" :suggest-volume="vol" @changed="chatChanged">
+            <template #banner>
+              <div v-if="mainline === 'waiting'" class="mlwait" role="note">
+                <span class="mlwait__text">{{ CS.mainlineWaiting }}</span>
+                <button type="button" class="soft-btn soft-btn--deep mlwait__go" :disabled="starting" @click="startMainline">{{ CS.mainlineStart }}</button>
+              </div>
+            </template>
+          </ChatPanel>
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.flow.view import flow_summary
 from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     abilities,
@@ -294,12 +295,24 @@ def rename_volume(novel_id: str, volume: str, body: VolumeNameIn, svc: Svc):
 
 @router.get("/novels/{novel_id}/volumes/{volume}/outline")
 def get_outline(novel_id: str, volume: str, svc: Svc):
+    """卷页加载时调。mainline 是这一卷「主线」一步走到哪（off / done / pending / waiting，见 Service.mainline_state）；
+    pending 时 flow 是流程当前停在哪（还没启动是 None），流程还没启动时 mainline_question 是第 1 个固定问题，给空对话当开场。"""
     text = plan.read_outline(svc.root, novel_id, volume=volume)
+    mainline = svc.mainline_state(novel_id, volume)
+    flow = question = None
+    if mainline == "pending":
+        # lock=False 同总览：不等正在跑模型的那一步
+        flow = flow_summary(svc.pending_flow(novel_id, f"volume:{volume}", lock=False))
+        if flow is None:
+            question = svc.mainline_task.questions[0]["question"]
     return {
         "text": text,
         **plan.read_volume_console(svc.root, novel_id, volume),
         "preview": plan.core_preview(text),
         "authors": changes.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
+        "mainline": mainline,
+        "flow": flow,
+        "mainline_question": question,
     }
 
 

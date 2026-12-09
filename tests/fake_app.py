@@ -28,7 +28,7 @@ from novel_platform.storage.models import Beat
 ROLES = ("skill_pick", "worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
-ROLES += ("chat_world", "chat_think")
+ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -83,6 +83,22 @@ def _world_draft(user: str) -> str:
     return "\n".join(f"【{n}】\n{WORLD_DRAFTS.get(n, '（✦ AI 建议）' + n + '的内容')}" for n in names)
 
 
+def _mainline_node(goal: str, change: str, why: str) -> dict:
+    return {"谁": HERO, "地点": "公司", "目标": goal, "冲突": "（待定）", "结果": "（待定）", "主角变化": change,
+            "理由": why, "备注": "", "种类": "进展", "埋下": "", "回收伏笔": ""}  # fmt: skip
+
+
+def _mainline_draft(user: str, n: int) -> str:
+    """卷页主线起草：开头、中间一件事、卷末三个节点；书里还没有主线时起一条新线（名字带次数，不和线库重名）。"""
+    line = None if "书里已有主线" in user else {"名字": f"手册之谜{n}", "作用": "查清手册为什么多出三页"}
+    nodes = [
+        _mainline_node("入职第一夜活下来", "从不信规则到半信半疑", "主角的想要：先活下来"),
+        _mainline_node("读懂手册多出的第一页", "开始主动查规则", "因果串起线的节点：活下来所以要查"),
+        _mainline_node("找到写下三页的人", "从被动求生到主动追查", "主线串剧情逐级升：卷末升一级"),
+    ]
+    return _json({"线": line, "节点": nodes})
+
+
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
     n = _nth(role)
@@ -93,6 +109,15 @@ def reply_for(role: str, user: str) -> str:
         return _json({"say": "好，我记下了。", "action": "draft", "question": "", "fixed": 0, "skipped": skipped})
     if role == "worldbuild_draft":
         return _world_draft(user)
+    if role == "mainline_respond":  # 卷页主线：第 2 个固定问题没问过就去问它，问过了就起草
+        if "2（还没问）" in user:
+            question = "卷末你想让他走到哪一步？打赢谁、得到什么、变成什么样都行，说个大概"
+            return _json({"say": "开头记下了。", "action": "ask", "question": question, "fixed": 2, "skipped": []})
+        return _json(
+            {"say": "开头和卷末都有了，我写一稿给你看。", "action": "draft", "question": "", "fixed": 0, "skipped": []}
+        )
+    if role == "mainline_draft":
+        return _mainline_draft(user, n)
     if role == "plan_chapters":
         return plan_reply(2)
     if role == "plan_chapter_draft":
@@ -467,10 +492,10 @@ def seed_tension_card(svc: Service, nid: str, volume: str) -> str:
 def seed(svc: Service) -> dict:
     """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
     nid = svc.create_novel("")
+    volume = plan.create_volume(svc.root, nid)  # 新书不自带卷：预置书照旧要有第一卷
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
     docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
     novels.set_genres(svc.root, nid, ["悬疑"])
-    volume = plan.first_volume(svc.root, nid)
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
     plan.add_card(svc.root, nid, card, "开头", CARD, volume=volume)

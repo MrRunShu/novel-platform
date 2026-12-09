@@ -20,6 +20,9 @@ class BeatIn(BaseModel):
     conflict: str = ""
     outcome: str = ""  # 结果和价值的变化
     plant: str = ""  # 埋下什么
+    why: str = ""  # 理由
+    change: str = ""  # 主角变化
+    note: str = ""  # 备注
     close_seed_id: str | None = None  # 回收了哪笔伏笔
 
 
@@ -34,6 +37,9 @@ class BeatEditIn(BaseModel):
     conflict: str | None = None
     outcome: str | None = None
     plant: str | None = None
+    why: str | None = None
+    change: str | None = None
+    note: str | None = None
     close_seed_id: str | None = None
 
 

@@ -47,6 +47,7 @@ _OVERVIEW_COPY = {
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
     "plan": {"label": "去加一章", "note": "写章之前要先有本章功能和章末情形"},
     "loop": {"label": "继续创作", "note": ""},
+    "volume": {"label": "去新建", "note": "卷纲、故事卡都挂在卷下面"},
 }
 
 
@@ -115,7 +116,10 @@ def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str
             {"action": "goto", "target": _route(novel_id, "node", "world")},
             left=len(left),
         )
-    volume = plan.list_volumes(root, novel_id)[-1]["id"]
+    volumes = plan.list_volumes(root, novel_id)
+    if not volumes:  # 新书不自带卷：新建卷的按钮在总览上
+        return _overview_step("volume", "还没有卷，先新建第一卷", {"action": "goto", "target": _route(novel_id)})
+    volume = volumes[-1]["id"]
     if not docs.has_content(plan.read_outline(root, novel_id, volume=volume)):
         return _overview_step(
             "outline", "该立这一卷的卷纲了", {"action": "goto", "target": _route(novel_id, "volume", volume)}
@@ -147,8 +151,12 @@ def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str
 
 
 def world_done_card(root: Path, novel_id: str) -> dict:
-    """各站都记完时问作者要不要进整卷（这时还没有"当前卷"，取最后一卷）。"""
-    volume = plan.list_volumes(root, novel_id)[-1]["id"]
+    """各站都记完时问作者要不要进整卷（这时还没有"当前卷"，取最后一卷；还没有卷就带作者去总览新建第一卷）。"""
+    volumes = plan.list_volumes(root, novel_id)
+    if not volumes:
+        primary = _goto("去新建第一卷", _route(novel_id))
+        return _confirm("世界观补完了，先新建第一卷吧？", primary, {"label": "再看看", "action": "dismiss"})
+    volume = volumes[-1]["id"]
     primary = _goto("进入正文创作", _route(novel_id, "volume", volume))
     return _confirm("世界观补完了，进入正文创作吗？", primary, {"label": "再看看", "action": "dismiss"})
 

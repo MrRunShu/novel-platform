@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardplan, ids, lines, novels, plan, seeds
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import LINE_KINDS, Beat, Card, Chapter, Line, Seed
+from novel_platform.storage.models import LINE_KINDS, Beat, Card, Chapter, Line, Seed, Volume
 
 PENDING_MODELS = (Beat,)  # 待确认的表；storage/pending.py 按 id 在这里找
 TEXT_MAX = 200
@@ -27,6 +27,9 @@ TEXT_FIELDS = {
     "conflict": "冲突",
     "outcome": "结果和价值的变化",
     "plant": "埋下什么",
+    "why": "理由",
+    "change": "主角变化",
+    "note": "备注",
 }
 FIELDS = (*TEXT_FIELDS, "line_id", "kind", "close_seed_id")  # 作者、AI 能给的字段
 TITLE_MAX = 20  # 合成的卡的标题：取第一个节拍的目标，最多这么多字
@@ -120,6 +123,9 @@ def _dicts(s: Session, rows: list[Beat]) -> list[dict]:
                 "conflict": r.conflict,
                 "outcome": r.outcome,
                 "plant": r.plant,
+                "why": r.why,
+                "change": r.change,
+                "note": r.note,
                 "close_seed": {"id": seed.id, "what": seed.what} if seed else None,
                 "state": r.state,
                 "card": (
@@ -135,32 +141,77 @@ def _dicts(s: Session, rows: list[Beat]) -> list[dict]:
 
 def list_beats(root: Path, novel_id: str, volume: str) -> list[dict]:
     """这一卷的节拍，按 position。每项：id、position、who、place、line {id,name,serial}|None、kind、goal、conflict、outcome、
-    plant、close_seed {id,what}|None、state、card {id,title,pending,status}|None、card_done。"""
+    plant、why、change、note、close_seed {id,what}|None、state、card {id,title,pending,status}|None、card_done。"""
     with novels.session(root, novel_id) as s:
         plan.volume_row(s, volume)
         return _dicts(s, _in_volume(s, volume))
 
 
+def planned_on_line(root: Path, novel_id: str, line_id: str) -> list[dict]:
+    """挂在这条线上、还没写成正文的节拍（线页面的「计划中」）：已确认、所在卡没写完（is_card_done 为假）。
+    待采纳的不算：is_card_done 对它们永远是假，不先排除就会把作者没采纳的提议当成计划。
+    按卷号、节拍顺序排；每项是 list_beats 的样子再加 volume {id, position, name}。"""
+    with novels.session(root, novel_id) as s:
+        ids.check_id(line_id, "线")
+        if s.get(Line, line_id) is None:
+            raise NotFound("找不到这条线")
+        rows = s.execute(
+            select(Beat, Volume)
+            .join(Volume, Beat.volume_id == Volume.id)
+            .where(Beat.line_id == line_id, Beat.state == "")
+            .order_by(Volume.position, Beat.position)
+        ).all()
+        volume_of = {beat.id: {"id": v.id, "position": v.position, "name": v.name} for beat, v in rows}
+        return [
+            {**item, "volume": volume_of[item["id"]]}
+            for item in _dicts(s, [beat for beat, _ in rows])
+            if not item["card_done"]
+        ]
+
+
 # ---- 增删改 ----
+
+
+def _append(s: Session, volume: str, fields: dict, state: str) -> Beat:
+    """在事务里校验并加一个节拍在这一卷的末尾（add_beat、add_mainline 共用）。卷在不在由调用方先查。"""
+    current = {key: "" for key in TEXT_FIELDS} | {"line_id": None, "kind": "", "close_seed_id": None}
+    last = s.scalar(select(func.max(Beat.position)).where(Beat.volume_id == volume)) or 0
+    row = Beat(
+        id=ids.new_id(s),
+        volume_id=volume,
+        position=last + 1,
+        state=state,
+        created=stamp(),
+        **_checked(s, current, fields),
+    )
+    s.add(row)
+    s.flush()
+    return row
 
 
 def add_beat(root: Path, novel_id: str, volume: str, fields: dict, *, state: str = "") -> dict:
     """加一个节拍在这一卷的末尾。作者手写的 state 是空串（已确认），AI 提的传 "pending"。"""
     with novels.session(root, novel_id) as s:
         plan.volume_row(s, volume)
-        current = {key: "" for key in TEXT_FIELDS} | {"line_id": None, "kind": "", "close_seed_id": None}
-        last = s.scalar(select(func.max(Beat.position)).where(Beat.volume_id == volume)) or 0
-        row = Beat(
-            id=ids.new_id(s),
-            volume_id=volume,
-            position=last + 1,
-            state=state,
-            created=stamp(),
-            **_checked(s, current, fields),
-        )
-        s.add(row)
-        s.flush()
-        return _dicts(s, [row])[0]
+        return _dicts(s, [_append(s, volume, fields, state)])[0]
+
+
+def add_mainline(root: Path, novel_id: str, volume: str, nodes: list[dict], line: dict | None) -> dict:
+    """把这一卷的主线节点一次存下（一个事务：有一个节点被拒，线和节拍都不写，重试不会重复）。
+    书里已有已确认的主线就往它上面加；没有就用 line {name, role} 新建一条主线。每个节点按顺序成为这一卷已确认的节拍，挂主线。
+    存完把这一卷记为主线做完；已经做完的卷再存会被拒（防重复提交）。返回 {"line": {id,name,serial}, "beats": [节拍字典…]}。"""
+    with novels.session(root, novel_id) as s:
+        row = plan.volume_row(s, volume)
+        if row.mainline_done:
+            raise InvalidInput("这一卷的主线已经存过了")
+        main = s.scalar(select(Line).where(Line.is_main, Line.state == ""))
+        if main is None:
+            if not line:
+                raise InvalidInput("书里还没有主线，要先给主线起名")
+            main = lines.new_line(s, novel_id, line.get("name"), line.get("role", ""), is_main=True)
+        added = [_append(s, volume, {**node, "line_id": main.id}, "") for node in nodes]
+        row.mainline_done = True
+        return {"line": {"id": main.id, "name": main.name, "serial": main.serial}, "beats": _dicts(s, added)}
 
 
 def edit_beat(root: Path, novel_id: str, beat_id: str, fields: dict) -> None:

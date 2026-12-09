@@ -302,7 +302,12 @@ def make_plan_guide():
     def target(tid):
         return {"id": tid, "title": tid, "spec": "说明"}
 
-    return {"targets": [target("outline"), target("chapter")]}
+    mainline = {
+        "id": "mainline",
+        "title": "主线",
+        "questions": [{"id": "opening", "header": "开头", "question": "开头？", "multi": False}],
+    }
+    return {"targets": [target("outline"), target("chapter")], "mainline": mainline}
 
 
 def plan_text(mutate=None):
@@ -341,6 +346,8 @@ PLAN_BAD = {
     "target_words_zero": plan_text(_set_target(1, target_words=0)),
     "spec_empty": plan_text(_set_target(0, spec="")),
     "spec_blank": plan_text(_set_target(0, spec="  ")),
+    "no_mainline": plan_text(lambda d: d.pop("mainline")),
+    "mainline_no_questions": plan_text(lambda d: d["mainline"].update(questions=[])),
 }
 
 

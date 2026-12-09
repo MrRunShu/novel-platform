@@ -145,13 +145,15 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
 
 
 class StepIn(BaseModel):
-    """开书时作者点的按钮。改稿（revise）不在这里：它带一句话，和普通发言走同一条路。"""
+    """固定步骤（开书、卷页的主线）里作者点的按钮。改稿（revise）不在这里：它带一句话，和普通发言走同一条路。"""
 
     move: Literal["save", "skip_step"]
+    # 按钮在哪一页：world 或 volume:<卷id>；不给就是世界观（老前端照旧能用）。形状在 ChatManager 校验
+    page_scope: str = Field("world", max_length=_REF_MAX)
 
 
 def _start_step(novel_id: str, session_id: str, body: StepIn, request: Request) -> Iterator[dict]:
-    return request.app.state.service.chat.step(novel_id, session_id, body.move)
+    return request.app.state.service.chat.step(novel_id, session_id, body.move, body.page_scope)
 
 
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:

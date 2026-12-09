@@ -1,9 +1,9 @@
-"""流程图要做的"任务"配置表：世界观每一站一条。
+"""流程图要做的"任务"配置表：世界观每一站一条，卷页的固定一步「主线」一条。
 
 flow/graph 对所有任务一视同仁，只通过 Task 取值；图里没有按目标分支的 if，差异全在这里。
 Task 用 frozen dataclass：只在进程内由指导文件生成，不进断点库（图的状态里只放任务 id），用属性访问比字典键清楚。
 
-ctx 是 {root, novel_id, categories, title}：categories 是 {设定名: 类别}（指导文件登记的），
+ctx 是 {root, novel_id, categories, title}，卷流程另带 volume（卷 id）：categories 是 {设定名: 类别}（指导文件登记的），
 title 每次由图现读（作者可能中途改名）；source 是写卡时记的来源（'ai'）。
 state 是图的状态，这里只读它的 answers（按任务 id 分）、idea 和 revisions。
 """
@@ -14,8 +14,8 @@ from typing import Callable
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.world_extras import EXTRAS, apply_extras
 from novel_platform.llm import context
-from novel_platform.llm.parsing import parse_draft
-from novel_platform.storage import changes, docs, refs, state
+from novel_platform.llm.parsing import parse_draft, parse_mainline
+from novel_platform.storage import beats, changes, docs, lines, plan, refs, seeds, state
 
 _WORLD_BLOCK = "世界观补完"
 
@@ -41,8 +41,8 @@ class Task:
 
 
 def scope_of(task: Task, ctx: dict) -> str:
-    """暂停内容里的 scope 字符串：世界观是整本书一份。"""
-    return "world"
+    """暂停内容里的 scope 字符串：卷流程的 ctx 带 volume（卷 id），是 "volume:<卷id>"；否则是世界观，整本书一份。"""
+    return f"volume:{ctx['volume']}" if "volume" in ctx else "world"
 
 
 def _answers(state: dict, task_id: str) -> list:
@@ -132,3 +132,91 @@ def world_tasks(guide: dict) -> dict[str, Task]:
     specs = {d["name"]: d["spec"] for d in guide["docs"]}
     categories = {d["name"]: d["category"] for d in guide["docs"]}
     return {s["id"]: _world_task(s, specs, categories) for s in guide["steps"]}
+
+
+# ---- 卷页：固定一步「主线」 ----
+
+_MAINLINE_BLOCK = "卷纲主线"
+_MAINLINE_DOCS = ("大纲", "故事引擎")  # 定主线要看的设定
+
+
+def _main_line(all_lines: list[dict]) -> dict | None:
+    """书里已确认的主线（全书只有一条）；还没有是 None。"""
+    return next((x for x in all_lines if x["is_main"] and x["state"] == ""), None)
+
+
+def _mainline_material(ctx: dict) -> dict:
+    """主线一步要给模型看的材料，全从库里现读（见 context._mainline_material）。"""
+    root, novel_id, volume = ctx["root"], ctx["novel_id"], ctx["volume"]
+    texts = _doc_texts(ctx)
+    all_lines = lines.list_lines(root, novel_id)
+    main = _main_line(all_lines)
+    volumes = plan.list_volumes(root, novel_id)
+    here = next(v for v in volumes if v["id"] == volume)
+    previous_end = None
+    if main and here["position"] > 1:
+        before = next(v for v in volumes if v["position"] == here["position"] - 1)
+        on_main = [
+            b
+            for b in beats.list_beats(root, novel_id, before["id"])
+            if b["state"] == "" and (b["line"] or {}).get("id") == main["id"]
+        ]
+        previous_end = on_main[-1] if on_main else None
+    return {
+        "volume_no": here["position"],
+        "volume_name": here["name"],
+        "outline": texts.get(_MAINLINE_DOCS[0], ""),
+        "engine": texts.get(_MAINLINE_DOCS[1], ""),
+        "previous_end": previous_end,
+        "beats": [b for b in beats.list_beats(root, novel_id, volume) if b["state"] == ""],
+        "seeds": seeds.unclosed_seeds(root, novel_id),
+        "main_name": main["name"] if main else None,
+        "line_names": [x["name"] for x in all_lines],
+    }
+
+
+def mainline_task(step: dict) -> Task:
+    """step 是规划指导文件里校验过的 mainline 一节。ctx 里要有 volume（卷 id）。
+    存下时一个事务写完线和节拍（beats.add_mainline），并在同一事务里记这一卷主线做完。"""
+
+    def respond_input(ctx, state, asked, skills_text):
+        material = _mainline_material(ctx)
+        return context.mainline_respond_input(
+            step["questions"], _answers(state, step["id"]), asked, material, skills_text
+        )
+
+    def draft_input(ctx, state):
+        material = _mainline_material(ctx)
+        return context.mainline_draft_input(_answers(state, step["id"]), state["idea"], material, state["revisions"])
+
+    def parse(reply, ctx):
+        root, novel_id = ctx["root"], ctx["novel_id"]
+        codes = {x["code"]: x["id"] for x in seeds.unclosed_seeds(root, novel_id)}
+        all_lines = lines.list_lines(root, novel_id)
+        main = _main_line(all_lines)
+        return parse_mainline(reply, codes, {x["name"] for x in all_lines}, main["name"] if main else None)
+
+    def write(ctx, draft):
+        saved = beats.add_mainline(ctx["root"], ctx["novel_id"], ctx["volume"], draft["nodes"], draft["line"])
+        ref = refs.make_ref(refs.LINE, saved["line"]["id"])
+        # 节拍不走设定的改动记录，所以没有 change_id
+        return {"written": [{"ref": ref, "change_id": None, "beats": [b["id"] for b in saved["beats"]]}]}
+
+    def mark_done(ctx):
+        plan.mark_mainline_done(ctx["root"], ctx["novel_id"], ctx["volume"])
+
+    return Task(
+        id=step["id"],
+        title=step["title"],
+        block=_MAINLINE_BLOCK,
+        questions=step["questions"],
+        max_rounds=step["max_rounds"],
+        skills=tuple(step["skills"]),
+        draft_role="mainline_draft",
+        respond_role="mainline_respond",
+        parse=parse,
+        respond_input=respond_input,
+        draft_input=draft_input,
+        write=write,
+        mark_done=mark_done,
+    )

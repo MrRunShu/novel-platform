@@ -149,6 +149,18 @@ def create_volume(root: Path, novel_id: str) -> str:
         return row.id
 
 
+def mainline_done(root: Path, novel_id: str, volume: str) -> bool:
+    """这一卷进卷页的固定一步「主线」做完或跳过了没有。"""
+    with novels.session(root, novel_id) as s:
+        return _volume(s, volume).mainline_done
+
+
+def mark_mainline_done(root: Path, novel_id: str, volume: str) -> None:
+    """跳过「主线」这一步时记为做完；存下主线时由 beats.add_mainline 在同一事务里记。"""
+    with novels.session(root, novel_id) as s:
+        _volume(s, volume).mainline_done = True
+
+
 def read_volume_name(root: Path, novel_id: str, *, volume: str) -> str:
     return read_volume(root, novel_id, volume)["name"]
 

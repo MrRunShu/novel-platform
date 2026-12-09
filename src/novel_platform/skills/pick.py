@@ -77,15 +77,13 @@ def pick_from(
     return picked[:MAX_PICKED]
 
 
-def chat_skills(
-    stage: str, cells: tuple[str, ...], *, named: tuple[str, ...] = ()
-) -> tuple[list[library.Skill], list[library.Skill]]:
+def chat_skills(stage: str, cells: tuple[str, ...]) -> tuple[list[library.Skill], list[library.Skill]]:
     """一个聊天对话能用的技巧：(常备、全文放进系统提示的, 其余每轮挑着用的)，两份合起来就是能按需读的范围。
 
-    全文是 stage 这一环节的保底条目加 named 点名的几条；其余是按层筛出的这一环节的条目加 cells 这些格子里的。
+    全文是 stage 这一环节的保底条目；其余是按层筛出的这一环节的条目加 cells 这些格子里的。
     stage 为空串（普通聊天、推演）没有保底也不按层筛。"""
     listed, always = library.directory_for(stage, statuses=library.allowed_statuses()) if stage else ([], [])
-    full = {s.name: s for s in [*always, *filter(None, map(library.get, named))]}
+    full = {s.name: s for s in always}
     rest = {s.name: s for s in [*listed, *library.readable(cells)] if s.name not in full}
     return list(full.values()), list(rest.values())
 

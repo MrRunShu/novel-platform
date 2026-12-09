@@ -64,6 +64,8 @@ class Volume(Base):
     outline_directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
     # 选定方向后 AI 写的卷纲草稿 {direction, body}，等作者采纳才落进卷纲；没有是 None
     outline_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # 进卷页的固定一步「主线」做完或跳过了；老书升级时已有卷纲、节拍或故事卡的卷直接记为做完
+    mainline_done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
     cards: Mapped[list["Card"]] = relationship(
         back_populates="volume", order_by="Card.position", cascade="all, delete-orphan", passive_deletes=True
@@ -383,6 +385,9 @@ class Beat(Base):
     conflict: Mapped[str] = mapped_column(Text, default="", server_default="")
     outcome: Mapped[str] = mapped_column(Text, default="", server_default="")  # 结果和价值的变化
     plant: Mapped[str] = mapped_column(Text, default="", server_default="")  # 这个场景埋下什么
+    why: Mapped[str] = mapped_column(Text, default="", server_default="")  # 理由：为什么放这个场景、用了哪条技巧
+    change: Mapped[str] = mapped_column(Text, default="", server_default="")  # 主角在这一步的变化
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")  # 备注
     close_seed_id: Mapped[str | None] = mapped_column(ForeignKey("seeds.id", ondelete="SET NULL"), default=None)
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")

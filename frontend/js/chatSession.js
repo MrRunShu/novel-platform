@@ -367,9 +367,10 @@ export function useChatSession(where, handlers) {
     }).then(() => skipped.forEach((m) => m.reply !== null && dropDraft(m.payload.draftKey)));
   }
 
-  // 开书里点按钮（save：存下进下一步；skip_step：丢掉未存的稿进下一步）。回复照常以 token 文字到达；存了稿，页面内容变了，所以结束后让页面重取
+  // 固定步骤里点按钮（save：存下进下一步；skip_step：丢掉未存的稿进下一步）。回复照常以 token 文字到达；存了稿，页面内容变了，所以结束后让页面重取。
+  // page_scope 说明是哪一页的流程（世界观页的开书、整卷页的主线）
   function step(move) {
-    return run({ retryable: false, path: base() + "/step", body: { move } }).then(() => handlers.changed());
+    return run({ retryable: false, path: base() + "/step", body: { move, page_scope: where().scope } }).then(() => handlers.changed());
   }
 
   function answer(card, value) {

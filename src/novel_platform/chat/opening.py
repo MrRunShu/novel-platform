@@ -1,10 +1,10 @@
-"""开书：新书在世界观页走固定的几步（flow/graph 那张流程图），聊天只是它的界面。
+"""固定步骤的聊天驱动：新书在世界观页走开书的几步，进卷页走「主线」一步（都是 flow/graph 那张流程图），聊天只是它的界面。
 
 作者在聊天里说话或点按钮，这里把它翻译成对流程的回复，再把流程的结果翻译回聊天事件和聊天记忆：
   token {text}（AI 的话：回应、跳过固定问题的原因、要问的问题）
   flow_draft {docs: [{name, text}], can_revise}（起草好了等作者看）
   step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}
-      phase 是 question / review / done；走完整张图时（done）多一项 next：进整卷的确认卡（next_step.world_done_card）
+      phase 是 question / review / done；走完整张图时（done）多一项 next：世界观是进整卷的确认卡（next_step.world_done_card），卷是 None
 流程出错（模型调用失败）变成抛出的 LLMError，由调用方发 error 事件；进度留在流程里，作者再说一句就重试。
 
 流程本身不知道聊天：它的检查点在 flow.db，聊天记忆在 chat.db。两边的话由这里同时记进聊天记忆，
@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from novel_platform.chat.running import RunningReply
-from novel_platform.chat.scope import WORLD as SCOPE  # 开书流程只管世界观
+from novel_platform.chat.scope import WORLD, parse_chat_scope
 from novel_platform.errors import LLMError
 from novel_platform.flow.view import step_view
 from novel_platform.next_step import undone_steps, world_done_card, world_steps_done
@@ -32,6 +32,7 @@ _TRAILING = " \t\n。．.!！~～，,"
 SAVE_HINT = "点稿子下面的「存下，下一步」就写进去了"
 MOVE_LABELS = {"save": "存下，下一步", "skip_step": "跳过这一步"}
 _LEADS = {"save": "已存下。", "skip_step": "这一步先跳过。"}
+_VOLUME_ENDS = {"save": "这一卷的主线定好了，接着聊卷纲吧。", "skip_step": "主线这一步先跳过，接着聊卷纲吧。"}
 
 
 def _event(name: str, **data) -> dict:
@@ -45,9 +46,10 @@ def _spoken(paused: dict, *, with_say: bool) -> str:
     return "\n\n".join(p for p in ([paused["say"]] if with_say else []) + skipped + asking if p)
 
 
-def _drafted(docs: list[dict]) -> str:
+def _drafted(docs: list[dict], scope: str) -> str:
     """AI 消息里记下的一行摘要。稿全文不进聊天记忆（每改一次涨一份）：稿在流程的检查点里，页面上看得到。"""
-    return f"（起草了：{'、'.join(d['name'] for d in docs)}；稿在页面上，存下后可在设定里看到）"
+    where = "在设定里看到" if scope == WORLD else "在节拍表和线页面里看到"
+    return f"（起草了：{'、'.join(d['name'] for d in docs)}；稿在页面上，存下后可{where}）"
 
 
 def _is_ok(text: str) -> bool:
@@ -71,12 +73,18 @@ def _joined(first: tuple[str, list[dict]], second: tuple[str, list[dict]]) -> tu
 
 
 class Opening:
-    """一次开书的聊天回复（作者说一句话，或点一个按钮）。remember(消息) 把消息追加进聊天记忆。"""
+    """一次固定步骤的聊天回复（作者说一句话，或点一个按钮）。scope 是流程的范围（world 或 volume:<卷id>），
+    remember(消息) 把消息追加进聊天记忆。"""
 
     def __init__(
-        self, svc: "Service", novel_id: str, reply: RunningReply, remember: Callable[[list[BaseMessage]], None]
+        self,
+        svc: "Service",
+        novel_id: str,
+        scope: str,
+        reply: RunningReply,
+        remember: Callable[[list[BaseMessage]], None],
     ) -> None:
-        self._svc, self._novel_id, self._reply, self._remember = svc, novel_id, reply, remember
+        self._svc, self._novel_id, self._scope, self._reply, self._remember = svc, novel_id, scope, reply, remember
         # 停止时掐断流程里的模型调用，并且停止之后流程的检查点不再写入（见 RunningReply）
         self._run = {"callbacks": [reply.model_guard()], "make_saver": reply.saver}
         self._seen: dict | None = None  # 流程最近一次停下时的内容：走完时用它说明最后一步是哪一步
@@ -94,7 +102,7 @@ class Opening:
         shown = self._present(paused) if how == "resumed" and paused["kind"] != "error" else ("", [])
         action = self._action_for(paused, text, _with_context(chat, notes), how)
         if action is not None:
-            out = self._svc.reply_flow(self._novel_id, SCOPE, action, **self._run)
+            out = self._svc.reply_flow(self._novel_id, self._scope, action, **self._run)
             answered = self._present(out, before=paused)
         elif paused["kind"] == "review":
             answered = SAVE_HINT, [_event("token", text=SAVE_HINT)]
@@ -108,28 +116,38 @@ class Opening:
         paused, how = self._paused()
         out = paused
         if paused.get("pending") and not (how == "resumed" and paused["kind"] == "error"):
-            out = self._svc.reply_flow(self._novel_id, SCOPE, {"action": move}, **self._run)
+            out = self._svc.reply_flow(self._novel_id, self._scope, {"action": move}, **self._run)
         yield from self._conclude(self._present(out, before=paused, lead=_LEADS[move]))
 
     def _paused(self) -> tuple[dict, str]:
         """让流程停在一个暂停点上。返回 (暂停内容，或流程走完的结果；existing 是本来就停着、
         resumed 是这次从检查点续跑出来的、started 是这次启动的)。
         停止、进程被杀会让流程停在节点中间，不在暂停点上：先从检查点续跑。还没开始就启动。"""
-        svc, novel_id = self._svc, self._novel_id
-        found = svc.pending_flow(novel_id, SCOPE)
+        svc, novel_id, scope = self._svc, self._novel_id, self._scope
+        found = svc.pending_flow(novel_id, scope)
         if found["pending"]:
             return self._noted(found), "existing"
-        resumed = svc.resume_flow(novel_id, SCOPE, **self._run)
+        resumed = svc.resume_flow(novel_id, scope, **self._run)
         if resumed is not None:
             return self._noted(resumed), "resumed"
+        queue = self._queue()
+        if not queue:
+            return {"done": True}, "started"
+        return self._noted(svc.start_flow(novel_id, scope, queue, **self._run)), "started"
+
+    def _queue(self) -> list[str]:
+        """启动时要做的步骤；没有要做的返回空表。"""
+        svc, novel_id = self._svc, self._novel_id
+        if self._scope != WORLD:
+            volume = parse_chat_scope(self._scope)[1]
+            return [svc.mainline_task.id] if svc.mainline_state(novel_id, volume) == "pending" else []
         # 设定已有内容但没记完成的老书：这些步算做完，不从头重来盖掉已有的设定
         done = world_steps_done(svc.root, novel_id, svc.steps, svc.categories)
         queue = [s["id"] for s in undone_steps(svc.steps, done)]
         if not queue:
             for step in svc.steps:
                 state.mark_world_done(svc.root, novel_id, step["id"])
-            return {"done": True}, "started"
-        return self._noted(svc.start_flow(novel_id, SCOPE, queue, **self._run)), "started"
+        return queue
 
     def _noted(self, out: dict) -> dict:
         if out.get("pending"):
@@ -151,7 +169,10 @@ class Opening:
         """流程的结果 -> (记进聊天记忆的话，要发的事件)。出错抛 LLMError。"""
         if out.get("done"):
             view = self._finished_view()
-            spoken = f"{lead}世界观的 {view['total']} 步都走完了。"
+            if self._scope == WORLD:
+                spoken = f"{lead}世界观的 {view['total']} 步都走完了。"
+            else:  # 卷页只有主线一步：存下和跳过各说各的，不套「已存下。」「这一步先跳过。」
+                spoken = _VOLUME_ENDS["skip_step" if lead == _LEADS["skip_step"] else "save"]
             return spoken, [_event("token", text=spoken), _event("step", **view)]
         if out["kind"] == "error":
             raise LLMError(out["message"])
@@ -161,7 +182,7 @@ class Opening:
         events = [_event("token", text=spoken)] if spoken else []
         if out["kind"] == "review":
             events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"]))
-            spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"])) if p)
+            spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"], self._scope)) if p)
         return spoken, [*events, _event("step", **step_view(out))]
 
     def _conclude(self, shown: tuple[str, list[dict]]) -> Iterator[dict]:
@@ -174,9 +195,10 @@ class Opening:
         yield from events
 
     def _finished_view(self) -> dict:
-        """整张流程图走完时的 step 事件：最后一步的样子，加上进整卷的确认卡。"""
+        """整张流程图走完时的 step 事件：最后一步的样子，世界观再加上进整卷的确认卡。"""
         last = self._seen
-        total = len(last["tasks"]) if last else len(self._svc.steps)
+        world = self._scope == WORLD
+        total = len(last["tasks"]) if last else (len(self._svc.steps) if world else 1)
         return {
             "step_id": last["task"] if last else "",
             "title": last["title"] if last else "",
@@ -188,5 +210,5 @@ class Opening:
             "asked": 0,
             "followups": 0,
             "can_revise": False,
-            "next": world_done_card(self._svc.root, self._novel_id),
+            "next": world_done_card(self._svc.root, self._novel_id) if world else None,
         }

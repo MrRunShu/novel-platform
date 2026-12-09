@@ -2,7 +2,7 @@
 
   START -> respond -> answer -> respond ... -> draft -> review -> commit -> (还有下一步? -> respond : END)
   respond 问下一个问题（固定问题原文、改写后的、或追问），或者决定起草；answer 等作者回答。
-  respond、draft 调模型出错 -> error_pause（等作者 retry / back_round / skip_step / discard）-> 回到出错的节点
+  respond、draft 调模型出错，或 commit 写库被拒 -> error_pause（等作者 retry / back_round / skip_step / discard）-> 回到出错的节点
   review 等作者看稿：save 写盘；revise 带一句话回 draft 重写；skip_step 丢稿
   answer、error_pause、review 里作者都可以 skip_step：丢掉本步还没写盘的内容，记这一步完成，进下一步，不调模型
 
@@ -22,7 +22,7 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
+from novel_platform.errors import AgentOutputError, InvalidInput, LLMError, NotFound
 from novel_platform.flow.discussion import SKIPPED, answer_text, catch_model_errors
 from novel_platform.flow.respond import asking, settle, step_skills
 from novel_platform.flow.tasks import Task, scope_of
@@ -250,9 +250,14 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         return {"decision": reply}
 
     def commit(state: FlowState) -> dict:
-        # 唯一写盘的节点；写完切到下一步，清掉当前步的字段
-        written = task_of(state).write(ctx_of(), state["draft"])["written"]
-        return {"results": state["results"] + written, **next_step(state, adapt_entry=True)}
+        # 唯一写盘的节点；写完切到下一步，清掉当前步的字段。
+        # 写库被拒时不切步、进出错暂停：否则异常直接冒出去，流程停在没有暂停点的地方，作者没有按钮可按。
+        # 重试是安全的：主线一个事务写完（被拒就整体回滚），设定是逐份覆盖写。
+        try:
+            written = task_of(state).write(ctx_of(), state["draft"])["written"]
+        except (InvalidInput, NotFound) as exc:
+            return {"error": {"node": "commit", "message": str(exc)}}
+        return {"results": state["results"] + written, "error": None, **next_step(state, adapt_entry=True)}
 
     def skip_step(state: FlowState) -> dict:
         # 不写盘也不调模型：只记这一步完成。稿子随字段清掉
@@ -294,6 +299,9 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
     def after_next_step(state: FlowState) -> str:
         return "respond" if state["index"] < len(state["queue"]) else END
 
+    def after_commit(state: FlowState) -> str:
+        return "error_pause" if state["error"] else after_next_step(state)
+
     def after_error(state: FlowState) -> str:
         return {"retry": state["decision"]["node"], "back_round": "answer", "skip_step": "skip_step", "discard": END}[
             state["decision"]["action"]
@@ -307,7 +315,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
     g.add_conditional_edges("answer", after_answer, ["respond", "draft", "answer", "skip_step", END])
     g.add_conditional_edges("draft", after_draft, ["error_pause", "review"])
     g.add_conditional_edges("review", after_review, ["commit", "draft", "skip_step"])
-    g.add_conditional_edges("commit", after_next_step, ["respond", END])
+    g.add_conditional_edges("commit", after_commit, ["error_pause", "respond", END])
     g.add_conditional_edges("skip_step", after_next_step, ["respond", END])
-    g.add_conditional_edges("error_pause", after_error, ["respond", "draft", "answer", "skip_step", END])
+    g.add_conditional_edges("error_pause", after_error, ["respond", "draft", "commit", "answer", "skip_step", END])
     return g.compile(checkpointer=checkpointer)

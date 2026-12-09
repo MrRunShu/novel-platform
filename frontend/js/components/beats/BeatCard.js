@@ -2,9 +2,12 @@ import InlineName from "../InlineName.js";
 import { BEATS } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 
+const EXTRAS = ["change", "why", "note"]; // 主角变化、理由、备注：可以空，空的不显示
+
 // 节拍表里的一个节拍（一个场景）：一张小卡。
 // 第一行：谁在什么地方、挂的线（色点加线名，没挂写"不挂线"），AI 提的待确认节拍在右边有"采纳""拒绝"；
-// 第二行：目标、冲突、结果和价值变化三栏；第三行：伏笔（埋下什么、回收哪一笔）。检验打开时再多一行三项检验。
+// 第二行：目标、冲突、结果和价值变化三栏；有内容时再一行：主角变化、理由、备注（空的不显示）；
+// 最后一行：伏笔（埋下什么、回收哪一笔），空着的主角变化、理由、备注在这一行末尾放"＋ 理由"之类的小字，平时藏起来、移上来才出，点后面的铅笔（或双击）就地填。检验打开时再多一行三项检验。
 // 框线三态：卡已写完 = 实线，计划 = 虚线，AI 提的待确认 = 淡金虚线。文字都可以就地改（save 抛错就留在输入框里显示原因）。
 // 上移、下移、删除三个小按钮平时淡着，鼠标移上来或键盘聚焦才亮（触屏常亮）；它们只在同一张卡的节拍之间移动，边上的那个按钮灰掉。
 export default {
@@ -28,8 +31,10 @@ export default {
         return { key, text: (ok ? "✓ " : "✕ ") + text, ok, tip: ok ? "" : props.verdict.reasons?.[key] || BEATS.checkWhy[key] };
       });
     const goalCheck = (v) => (v ? "" : BEATS.form.goalRequired);
+    const filled = () => EXTRAS.filter((k) => props.beat[k]);
+    const blank = () => EXTRAS.filter((k) => !props.beat[k]);
     return {
-      L: BEATS, pending, checks, goalCheck, ML: 200,
+      L: BEATS, pending, checks, goalCheck, filled, blank, ML: 200,
       saver: (key) => (value) => props.save({ [key]: value }),
       lineStyle: () => (props.beat.line ? lineVars(props.beat.line.serial) : ""),
     };
@@ -66,10 +71,19 @@ export default {
             <InlineName :value="beat[f]" :label="L.field[f]" :placeholder="L.field[f]" :max="ML" :save="saver(f)" :validate="f === 'goal' ? goalCheck : null"><span class="inline-name__text serif" :class="{ 'beat__blank': !beat[f] }">{{ beat[f] || '—' }}</span></InlineName>
           </span>
         </span>
+        <span v-if="filled().length" class="beat__extras">
+          <span v-for="k in filled()" :key="k" class="beat__extra">
+            <span class="beat__lbl">{{ L.field[k] }}</span>
+            <InlineName :value="beat[k]" :label="L.field[k]" :placeholder="L.field[k]" :max="ML" :save="saver(k)"><span class="inline-name__text">{{ beat[k] }}</span></InlineName>
+          </span>
+        </span>
         <span class="beat__seed">
           <span class="beat__lbl">{{ L.field.plant }}</span>
           <InlineName :value="beat.plant" label="埋下什么" placeholder="这个场景埋下什么" :max="ML" :save="saver('plant')"><span class="inline-name__text" :class="{ 'beat__blank': !beat.plant && !beat.close_seed }">{{ beat.plant ? L.plant(beat.plant) : (beat.close_seed ? '' : L.noPlant) }}</span></InlineName>
           <span v-if="beat.close_seed" class="beat__close">{{ L.close(beat.close_seed.what) }}</span>
+          <span v-if="blank().length" class="beat__adds">
+            <InlineName v-for="k in blank()" :key="k" value="" :label="L.field[k]" :placeholder="L.field[k]" :max="ML" :save="saver(k)"><span class="inline-name__text beat__blank">{{ L.addExtra(L.field[k]) }}</span></InlineName>
+          </span>
         </span>
         <span v-if="verdict" class="beat__checks">
           <span v-for="c in checks()" :key="c.key" class="beat__check" :class="{ 'beat__check--ok': c.ok }" :title="c.tip">{{ c.text }}<span v-if="!c.ok" class="beat__why">{{ c.tip }}</span></span>

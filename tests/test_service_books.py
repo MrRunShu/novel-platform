@@ -182,16 +182,3 @@ def test_delete_card_forgets_its_seen_chapters(tmp_path):
     svc.delete_card(nid, fake_id("aaa"), volume=vol)
     assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
     assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {theirs}
-
-
-def test_create_novel_leaves_no_half_book_when_the_first_volume_fails(tmp_path, monkeypatch):
-    svc = Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE)
-
-    def boom(root, novel_id):
-        raise OSError("磁盘满了")
-
-    monkeypatch.setattr(plan, "create_volume", boom)
-    with pytest.raises(OSError):
-        svc.create_novel("书")
-    assert novels.list_all(tmp_path) == []
-    assert [d for d in tmp_path.iterdir() if not d.name.startswith(".deleting-")] == []
