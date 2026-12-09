@@ -322,7 +322,8 @@ export default {
 
     const { messages, busy, stopping, summarized, undo, retry, stop } = session;
     // 开书步骤：收到过 step 事件以事件为准，否则用总览里的（刷新后）。只有世界观页有
-    const stepNow = computed(() => (props.scope === "world" ? (session.flow.value ?? props.flow) : null));
+    // 流程还没启动时用总览的第一问顶替：步骤条和"跳过这一步"从空对话起就在
+    const stepNow = computed(() => (props.scope === "world" ? (session.flow.value ?? props.flow ?? props.openingQuestion) : null));
     // 稿只在没有回复在跑时画：作者说了"再改"或点了按钮，旧稿先收起，新稿随 flow_draft 来；出错时旧稿回来
     const draftDocs = computed(() => (stepNow.value?.phase === "review" && !busy.value ? stepNow.value.docs : []));
     useSuggestionHistory(suggest.list, settled, messages, session.add);
