@@ -204,7 +204,7 @@ export default {
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!loaded" class="page__hint">加载中…</p>
 
-        <LineSheet v-else-if="draftOpen && draft" :novel-id="id" :preview="draft" :busy="!!chat?.busy" @accept="acceptDraft" @back="draftOpen = false" />
+        <LineSheet v-else-if="draftOpen && draft" :novel-id="id" :preview="draft" :busy="!!chat?.busy" :tick="beatsTick" @accept="acceptDraft" @back="draftOpen = false" />
 
         <BeatBoard v-else-if="beatsOpen" :novel-id="id" :volume="vol" :tick="beatsTick" @cards-changed="load" />
 

@@ -1,4 +1,4 @@
-import { onMounted, ref } from "vue";
+import { ref, watch } from "vue";
 import { api, errorText } from "../../api.js";
 import { LABELS, LINES } from "../../labels.js";
 import ErrorNotice from "../ErrorNotice.js";
@@ -9,12 +9,14 @@ import LineDetail from "./LineDetail.js";
 // preview 是流程审稿暂停里的那份（{name, role, new, serial, volume, nodes}）：书里已有主线时取库里的主线（已写的记录、已确认的计划节点照画）；
 // 第一次定主线（new）时线还不在库里，按草稿拼一个空的线对象，不发请求。
 // 顶上一条："AI 构思的主线 · 等你采纳"、"采纳"（emit accept；聊天正在回复时禁用）、"返回卷纲"（emit back）。稿没了（采纳、跳过、重新起草）由卷页切回卷纲。
+// tick 变了就重取：卷页聊天里改过节拍、点过撤销，已确认的计划节点跟着变。
 export default {
   components: { ErrorNotice, LineDetail },
   props: {
     novelId: { type: String, required: true },
     preview: { type: Object, required: true },
     busy: Boolean, // 聊天正在回复：采纳先禁用（和聊天里建议卡一样，回复在跑时不给采纳）
+    tick: { type: Number, default: 0 }, // 卷页聊天改过节拍、撤销过就加一，这里重取
   },
   emits: ["accept", "back"],
   setup(props) {
@@ -32,6 +34,7 @@ export default {
       };
     }
     async function load() {
+      error.value = "";
       if (props.preview.new) return (line.value = draftLine());
       try {
         const all = await api("GET", `${base()}/lines`);
@@ -44,7 +47,7 @@ export default {
         error.value = errorText(e);
       }
     }
-    onMounted(load);
+    watch(() => props.tick, load, { immediate: true });
     return { line, lines, people, error, LINES, accept: LABELS.suggest.accept };
   },
   template: `

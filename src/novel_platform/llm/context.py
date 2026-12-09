@@ -199,6 +199,12 @@ def chat_beat_lines(beats: list[dict]) -> str:
     return _beat_lines(beats, with_id=True, by_position=True, mark_started=True)
 
 
+def beats_table_text(heading: str, beats: list[dict], seeds: list[dict]) -> str:
+    """聊天里的一卷节拍表加没收的伏笔清单：卷纲页材料和 read_beats 工具共用这一份写法。
+    beats 是 storage.beats.list_beats 的项（调用方只给已确认的），seeds 是 storage.seeds.unclosed_seeds 的项。"""
+    return "\n".join([heading, chat_beat_lines(beats), "### 没收的伏笔（回收伏笔时填编号）", _seed_lines(seeds)])
+
+
 def _earlier_cards_lines(cards: list[dict]) -> str:
     """前面各张已认可的卡：按顺序，每张一行"标题：故事一句话；终点：…"。cards 每项 {title, story, endpoint}。"""
     rows = [
@@ -748,9 +754,7 @@ def planning_material(
         rows.append("### 本卷涉及的线（能挂的已确认的线见后面的线目录）")
         rows += [f"- {x['name']}（{x['ref']}）" for x in volume_lines] or [_NONE]
     if beats is not None:
-        rows += ["### 本卷节拍表（按顺序，含主线节点）", chat_beat_lines(beats)]
-    if seeds is not None:
-        rows += ["### 没收的伏笔（回收伏笔时填编号）", _seed_lines(seeds)]
+        rows.append(beats_table_text("### 本卷节拍表（按顺序，含主线节点）", beats, seeds or []))
     if outline_spec:
         rows += [
             "### 卷纲各节的写法",

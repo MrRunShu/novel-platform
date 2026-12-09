@@ -11,7 +11,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   book_changed {verb, what}（改了书名题材：没有撤销）；
   beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；
-  beats_edited {change_id, volume, summary}（聊天批量改了这一卷的节拍：撤销走 /beats/undo/<change_id>）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
+  beats_edited {change_id, volume, summary}（聊天批量改了某一卷的节拍，任何页面的聊天都可能发：撤销走 /beats/undo/<change_id>）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
   directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：读过的技巧名，写下的思考加模型内部思考摘要）；
@@ -428,6 +428,11 @@ class ChatManager:
                 else None
             ),
             outline_volume=volume if kind == "volume" and not page.new_card else "",
+            # 用到时才查：故事卡页建工具时不去查卡所在的卷
+            page_volume={
+                "volume": lambda: volume,
+                "card": lambda: plan.card_volume(svc.root, novel_id, card_id),
+            }.get(kind, lambda: ""),
             skill_cells=mode.skill_cells,
             skill_stage=mode.stage,
             question_cards=not mode.thinks,

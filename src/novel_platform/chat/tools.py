@@ -3,7 +3,9 @@
 
 参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
 create_card 只在新故事卡页有：一轮（作者的一句话以内）最多建成一张。
-edit_beats 只在整卷页有：模型一次给一批节拍改动，storage.beats.edit_volume 在一个事务里做完，有一条不合格整批不写。
+read_beats、edit_beats 每个页面都有；edit_beats 改哪一卷由 ops 里的节拍 id 决定（_volume_of_ops），没有 id 时和 read_beats
+一样按 volume 参数和 ChatToolContext.page_volume 定（_pick_volume）；edit_beats 一批改动在 storage.beats.edit_volume 的
+一个事务里做完，有一条不合格整批不写。
 故事引擎、大纲、世界观、人物、卷纲的头一版走起草（draft_content 出稿、save_draft 原样写入）：这几处还空着时
 edit_content、create_node 在这里拒绝。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
@@ -122,6 +124,9 @@ class ChatToolContext:
     think: Callable[[list, str], tuple[str, dict]] | None = (
         None  # 世界观页才有：作者答了卡之后想一次，(这之前的消息, 回答) -> (思考，没想成是空串, 给页面的事件)
     )
+    # 作者所在页面属于哪一卷的 id（卷纲页、新故事卡页是这一卷，故事卡页是卡所在的卷）；世界观页、线库页返回空串。
+    # 用到时才调（故事卡页要查一次库）。read_beats、edit_beats 选默认卷、判断要不要在 summary 前加卷号时用它
+    page_volume: Callable[[], str] = lambda: ""
 
 
 # 受限的工具：(工具名, 这个页面能不能用, 在哪能用)。工具清单不管在哪个页面都一样（固定顺序、说明不变）：
@@ -139,7 +144,6 @@ _RESTRICTED: tuple[tuple[str, Callable[["ChatToolContext"], bool], str], ...] = 
     ("propose_directions", lambda ctx: ctx.directions is not None, "整卷页和故事卡页（新故事卡页不行）"),
     ("propose_beats", lambda ctx: ctx.propose_beats is not None, "整卷页（新故事卡页不行）"),
     ("set_volume_notes", lambda ctx: bool(ctx.outline_volume), "整卷页（新故事卡页不行）"),
-    ("edit_beats", lambda ctx: bool(ctx.outline_volume), "整卷页（新故事卡页不行）"),
     ("list_skills", lambda ctx: bool(ctx.skill_cells), "聊天对话里"),
     ("read_skill", lambda ctx: bool(ctx.skill_cells), "聊天对话里"),
 )
@@ -601,11 +605,82 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             fields["close_seed_id"] = by_code[code] if code else None
         return fields
 
+    def volume_label(volume: dict) -> str:
+        return f"第 {volume['position']} 卷" + (f"「{volume['name']}」" if volume["name"] else "")
+
+    def _pick_volume(number) -> dict:
+        """volume 参数（第几卷，0＝不写）定成哪一卷，返回 plan.list_volumes 的一项。不写时取当前页面的卷；
+        页面不在某一卷里时，书里只有一卷就取它，否则要模型写明。read_beats 和 edit_beats（没有节拍 id 时）共用。"""
+        if isinstance(number, bool) or not isinstance(number, int) or number < 0:
+            raise InvalidInput("volume 写第几卷（整数，第一卷是 1），不写就是当前页面这一卷")
+        volumes = plan.list_volumes(root, novel_id)
+        if not volumes:
+            raise InvalidInput("这本书还没有卷：请作者先在总览新建第一卷")
+        listing = "、".join(volume_label(v) for v in volumes)
+        if number == 0:
+            page = ctx.page_volume()
+            if page:
+                return next(v for v in volumes if v["id"] == page)
+            if len(volumes) == 1:
+                return volumes[0]
+            raise InvalidInput(f"这个页面不在某一卷里，要写 volume（第几卷）。这本书有：{listing}")
+        found = next((v for v in volumes if v["position"] == number), None)
+        if found is None:
+            raise InvalidInput(f"没有第 {number} 卷。这本书有：{listing}")
+        return found
+
+    def _volume_of_ops(ops: list[dict]) -> str | None:
+        """ops 里出现的节拍 id（beat、不是 start/end 的 after）都在哪一卷，返回那一卷的 id；一个 id 都没有返回 None。
+        id 找不到、落在两卷以上都抛 InvalidInput。不是字符串的留给 storage.beats.edit_volume 原有的校验报错。"""
+        wanted = []
+        for op in ops:
+            beat, after = op.get("beat"), op.get("after")
+            if isinstance(beat, str):
+                wanted.append(beat)
+            if isinstance(after, str) and after not in ("start", "end"):
+                wanted.append(after)
+        if not wanted:
+            return None
+        volume_of = {
+            b["id"]: v["id"]
+            for v in plan.list_volumes(root, novel_id)
+            for b in beats.list_beats(root, novel_id, v["id"])
+        }
+        missing = next((x for x in wanted if x not in volume_of), None)
+        if missing is not None:
+            raise InvalidInput(f"没有这个节拍：{missing}；请原样复制节拍表里括号内的 id")
+        found = list(dict.fromkeys(volume_of[x] for x in wanted))
+        if len(found) > 1:
+            position = {v["id"]: v["position"] for v in plan.list_volumes(root, novel_id)}
+            where = "和".join(f"第 {position[v]} 卷" for v in found)
+            raise InvalidInput(f"一次只能改一卷：这批节拍分在{where}，分开调")
+        return found[0]
+
     @tool(response_format=_RESPONSE)
-    def edit_beats(ops: list[dict], summary: str):
-        """直接改这一卷的节拍表（主线节点就是节拍）：删、改、挪、加，立刻存下，作者可以点「撤销」。
-        只能动这一卷已确认、所在卡没开写的节拍（材料里标了「卡已开写，不能改」的不能动）；新加、挪动的要排在开写的节拍后面。
-        beat、after 填材料节拍表里括号内的 id。ops 按顺序执行，每条是下面一种：
+    def read_beats(volume: int = 0):
+        """读某一卷的节拍表（主线节点就是挂在主线上的节拍）：已确认的节拍带编号和 id，标出卡已开写不能改的；再附没收的伏笔清单。
+        要用 edit_beats 改节拍前先读它；卷纲页的材料里已经带着这一卷的节拍表，不用再读这一卷。
+        volume 写第几卷（作者说"第一卷"就是 1），不写就是当前页面这一卷。"""
+        try:
+            chosen = _pick_volume(volume)
+            listed = beats.list_beats(root, novel_id, chosen["id"])
+            unclosed = seeds.unclosed_seeds(root, novel_id)
+        except (InvalidInput, NotFound) as exc:
+            return failed("读不了节拍表", exc)
+        heading = f"## {volume_label(chosen)}的节拍表（只列作者已确认的；「第 N 个」就是节拍表页面上的编号，改的时候填括号里的 id）"
+        text = context.beats_table_text(heading, [b for b in listed if b["state"] == ""], unclosed)
+        waiting = sum(1 for b in listed if b["state"])
+        if waiting:
+            text += f"\n另有 {waiting} 个 AI 提的节拍还在等作者采纳，没列出，不能改"
+        return text, []
+
+    @tool(response_format=_RESPONSE)
+    def edit_beats(ops: list[dict], summary: str, volume: int = 0):
+        """直接改某一卷的节拍表（主线节点就是节拍）：删、改、挪、加，立刻存下，作者可以点「撤销」。
+        改哪一卷由 beat、after 里的节拍 id 决定（一次只能改一卷）；只有整批都是加在最前或最后、没有任何节拍 id 时，
+        才看 volume（第几卷，不写就是当前页面这一卷）。不在卷纲页时先用 read_beats 读那一卷，beat、after 填读到的括号内的 id。
+        只能动那一卷已确认、所在卡没开写的节拍（节拍表里标了「卡已开写，不能改」的不能动）；新加、挪动的要排在开写的节拍后面。
+        beat、after 填节拍表里括号内的 id。ops 按顺序执行，每条是下面一种：
         {"op": "edit", "beat": id, "fields": {...}}：只写要改的栏；
         {"op": "delete", "beat": id}；
         {"op": "move", "beat": id, "after": id 或 "start" 或 "end"}：挪到某个节拍后面，或最前面、最后面；
@@ -626,7 +701,18 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
                     item["fields"] = beat_fields(op.get("fields"), adding=op.get("op") == "add")
                 ready.append(item)
             summary = summary.strip() or "改了这一卷的节拍表"
-            done = beats.edit_volume(root, novel_id, ctx.outline_volume, ready, summary)
+            target = _volume_of_ops(ready)
+            if target is None:
+                chosen = _pick_volume(volume)
+            else:
+                chosen = next(v for v in plan.list_volumes(root, novel_id) if v["id"] == target)
+                if volume != 0 and volume != chosen["position"]:
+                    raise InvalidInput(
+                        f"这些节拍在第 {chosen['position']} 卷，volume 写的是第 {volume} 卷；节拍 id 以节拍表为准"
+                    )
+            if chosen["id"] != ctx.page_volume():
+                summary = f"第 {chosen['position']} 卷，{summary}"
+            done = beats.edit_volume(root, novel_id, chosen["id"], ready, summary)
         except (InvalidInput, NotFound) as exc:
             return failed("没改成", exc)
         notes = []
@@ -650,7 +736,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
                 table,
             ]
         )
-        return text, [_event("beats_edited", change_id=done["change_id"], volume=ctx.outline_volume, summary=summary)]
+        return text, [_event("beats_edited", change_id=done["change_id"], volume=chosen["id"], summary=summary)]
 
     @tool(response_format=_RESPONSE)
     def propose_beats(answers: str = ""):
@@ -840,6 +926,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         propose_directions,
         propose_beats,
         set_volume_notes,
+        read_beats,
         edit_beats,
         list_skills,
         read_skill,

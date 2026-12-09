@@ -264,10 +264,46 @@ NEW_CARD = (
 )
 
 
+def call(messages: list, text: str, *calls: tuple) -> AIMessage:
+    """脚本里的一条回复：tool_call 的 id 按这一轮消息数编，同一段对话里不重名。"""
+    made = ai_message(text, *calls)
+    for n, c in enumerate(made.tool_calls):
+        c["id"] = f"planning_{len(messages)}_{n}"
+    return made
+
+
+def _free_beat(table: str) -> str | None:
+    """节拍表文字里第一个没开写的节拍 id；没有就是 None。"""
+    free = (
+        m[1] for m in re.finditer(r"- 第 \d+ 个（id ([0-9a-z]+)）：(.*)", table) if "（卡已开写，不能改）" not in m[2]
+    )
+    return next(free, None)
+
+
+def world_reply(messages: list) -> AIMessage | None:
+    """世界观页、线库页（范围都是 world）的脚本：作者说的话里有「删了」时，先 read_beats 读第 1 卷，
+    再删第一个没开写的节拍（不写 volume：卷由节拍 id 决定），最后回一句；别的话返回 None，走固定回复。"""
+    said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
+    if "删了" not in said.additional_kwargs["chat"]["text"]:
+        return None
+    last = messages[-1]
+    done = last.name if isinstance(last, ToolMessage) else ""
+    if done == "read_beats":
+        beat = _free_beat(last.content)
+        if beat is None:
+            return call(messages, "第 1 卷没有能删的节拍。")
+        ops = [{"op": "delete", "beat": beat}]
+        return call(messages, "", ("edit_beats", {"ops": ops, "summary": "删掉了一个节点"}))
+    if done == "edit_beats":
+        return call(messages, "删好了，不对可以点撤销。")
+    return call(messages, "", ("read_beats", {"volume": 1}))
+
+
 def planning_reply(messages: list) -> AIMessage | None:
     """聊整卷、聊故事卡的脚本，同样按"最后收到的是什么"现算；已有卡的页面返回 None，走固定回复。
     整卷页说第一句：起草卷纲；说第二句：写进去（节拍表里出现待确认节拍）→ 弹确认卡去新故事卡页。
     整卷页说的话里有「删了」：删掉节拍表里第一个没开写的节拍（edit_beats），聊天里出现可撤销的「已改」行。
+    世界观页、线库页（范围都是 world）说的话里有「删了」：先 read_beats 读第 1 卷，再删第一个没开写的节拍（见 world_reply）。
     新故事卡页说一句：建卡并拆章（页面换到新卡页）。"""
     system, last = messages[0].content, messages[-1]
     said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
@@ -275,33 +311,22 @@ def planning_reply(messages: list) -> AIMessage | None:
     material = "\n".join(m.content for m in messages if isinstance(m, HumanMessage))
     done = last.name if isinstance(last, ToolMessage) else ""
 
-    def call(text: str, *calls: tuple) -> AIMessage:
-        made = ai_message(text, *calls)
-        for n, c in enumerate(made.tool_calls):
-            c["id"] = f"planning_{len(messages)}_{n}"
-        return made
-
     if VOLUME_MARK in system:
         if not done and "删了" in said.additional_kwargs["chat"]["text"]:
             table = material.rsplit("### 本卷节拍表", 1)[-1].split("\n###", 1)[0]  # 最近一次带来的节拍表
-            free = [
-                m[1]
-                for m in re.finditer(r"- 第 \d+ 个（id ([0-9a-z]+)）：(.*)", table)
-                if "（卡已开写，不能改）" not in m[2]
-            ]
-            if free:
-                ops = [{"op": "delete", "beat": free[0]}]
-                return call("", ("edit_beats", {"ops": ops, "summary": "删掉了一个节点"}))
+            if beat := _free_beat(table):
+                ops = [{"op": "delete", "beat": beat}]
+                return call(messages, "", ("edit_beats", {"ops": ops, "summary": "删掉了一个节点"}))
         if done == "edit_beats":
-            return call("删好了，不对可以点撤销。")
+            return call(messages, "删好了，不对可以点撤销。")
         if not done:
             if drafted := _draft_ids(messages):
-                return call("好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
+                return call(messages, "好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
             ref = re.search(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[1]
             args = {"target": ref, "brief": "按我们聊的写这一卷"}
-            return call("好，按我们聊的起草卷纲。", ("draft_content", args))
+            return call(messages, "好，按我们聊的起草卷纲。", ("draft_content", args))
         if done == "draft_content":
-            return call("稿在上面，行吗？")
+            return call(messages, "稿在上面，行吗？")
         if done == "save_draft":
             card = {
                 "type": "confirm",
@@ -310,13 +335,15 @@ def planning_reply(messages: list) -> AIMessage | None:
                 "primary_action": "goto",
                 "target": re.search(r"target 原样填它）：(#\S+)", material)[1],
             }
-            return call("", ("ask_user", card))
-        return call("好。")
+            return call(messages, "", ("ask_user", card))
+        return call(messages, "好。")
     if CARD_MARK in system and "“新故事卡”页" in said.content:
         if not done:
             author = said.additional_kwargs["chat"]["text"]
-            return call("就按这个建。", ("create_card", {"outline": NEW_CARD, "position": "开头", "idea": author}))
-        return call("卡建好了，还是建议状态：看一眼，没问题点“采纳这张卡”。")
+            return call(
+                messages, "就按这个建。", ("create_card", {"outline": NEW_CARD, "position": "开头", "idea": author})
+            )
+        return call(messages, "卡建好了，还是建议状态：看一眼，没问题点“采纳这张卡”。")
     return None
 
 
@@ -332,6 +359,8 @@ class ScriptedChat(FakeChat):
         if role == "chat_think":
             return FakeToolChat(script=[think_reply(messages)])
         if (VOLUME_MARK in system or CARD_MARK in system) and (reply := planning_reply(messages)):
+            return FakeToolChat(script=[reply])
+        if role == "chat_world" and (reply := world_reply(messages)):
             return FakeToolChat(script=[reply])
         return None
 
@@ -504,9 +533,11 @@ def seed_tension_card(svc: Service, nid: str, volume: str) -> str:
 
 
 def seed(svc: Service) -> dict:
-    """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
+    """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。
+    第 1 卷记为主线已做完（卷纲页走自由聊天，能演示聊天改节拍）；第 2 卷没做完，进卷纲页走主线流程。"""
     nid = svc.create_novel("")
     volume = plan.create_volume(svc.root, nid)  # 新书不自带卷：预置书照旧要有第一卷
+    plan.mark_mainline_done(svc.root, nid, volume)
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
     docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
     novels.set_genres(svc.root, nid, ["悬疑"])

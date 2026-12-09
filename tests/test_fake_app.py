@@ -283,3 +283,36 @@ def test_the_volume_and_new_card_scripts_write_an_outline_with_beats_and_build_a
     assert card["pending"] == plan.PENDING_NEW
     assert len(plan.chapter_index(tmp_path, nid, card["id"], volume=volume)) == 2
     assert svc.chat.history(nid, new["id"])["pending"] is None  # 上一张确认卡因为直接说话而作废
+
+
+@pytest.mark.no_auto_volume  # 和真实的假模型服务一样：预置书的第 1 卷就是 seed 建的那一卷
+def test_saying_deleted_on_the_world_page_reads_and_edits_beats(tmp_path):
+    """线库页（范围 world）说「删了」：先 read_beats 读第 1 卷，再删第一个没开写的节拍；撤销接口还原。"""
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    nid, volume = made["novel_id"], made["volume"]
+    before = beats.list_beats(tmp_path, nid, volume)
+    new = client.post(f"/api/novels/{nid}/chat-sessions", json={"deduce": False, "started_on": "world"}).json()
+    chat_sessions.set_title(tmp_path, nid, new["id"], "测试")
+    body = {"page_scope": "world", "text": "把主线第一个节点删了"}
+    sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json=body).text
+    events = []
+    for block in filter(None, sent.split("\n\n")):
+        head, _, data = block.partition("\n")
+        events.append((head.removeprefix("event: "), data.removeprefix("data: ")))
+    names = [name for name, _ in events]
+    assert "beats_edited" in names and "error" not in names, names
+    assert len(beats.list_beats(tmp_path, nid, volume)) == len(before) - 1
+    change = json.loads(next(data for name, data in events if name == "beats_edited"))["change_id"]
+    assert client.post(f"/api/novels/{nid}/beats/undo/{change}").status_code == 200
+    assert beats.list_beats(tmp_path, nid, volume) == before
+
+
+@pytest.mark.mainline
+@pytest.mark.no_auto_volume
+def test_seed_mainline_state_is_done_for_the_first_volume_and_pending_for_the_second(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    svc = app.state.service
+    nid = made["novel_id"]
+    assert svc.mainline_state(nid, made["volume"]) == "done"
+    assert svc.mainline_state(nid, made["volume2"]) == "pending"
