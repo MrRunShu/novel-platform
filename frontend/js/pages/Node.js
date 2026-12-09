@@ -122,7 +122,10 @@ export default {
 
     // 世界观里一份设定都没写时，页面只留聊天（聊天优先）；数据没到之前不下结论，由 loading 显示占位
     const loading = computed(() => !docs.value && !error.value);
-    const hasContent = computed(() => node.value.kind !== "world" || !docs.value || docs.value.some((d) => d.has_content));
+    // 开书中不显示设定页：聊着聊着版面突然变掉会打断作者，五步全走完（opening 变假）再按有没有内容显示
+    const hasContent = computed(
+      () => node.value.kind !== "world" || !docs.value || (!opening.value && docs.value.some((d) => d.has_content)),
+    );
 
     const opening = computed(() => !!overview.value?.world.opening);
     const flow = computed(() => overview.value?.world.flow ?? null); // 开书步骤：刷新后聊天从这里恢复
