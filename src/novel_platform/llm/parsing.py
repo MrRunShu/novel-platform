@@ -35,17 +35,32 @@ from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
 logger = logging.getLogger(__name__)
 
 
-def extract_json(text: str) -> dict:
-    """从回复里取出第一个完整的 JSON 对象。用 raw_decode 只读一个完整的值，
+def extract_json(text: str, kind: type = dict) -> dict | list:
+    """从回复里取出第一个完整的 JSON 对象（kind=list 时取第一个 JSON 数组）。用 raw_decode 只读一个完整的值，
     JSON 后面再附带花括号的话也不影响（"第一个 { 到最后一个 }"会把多余文字包进去）。"""
+    opener = "{" if kind is dict else "["
     decoder = json.JSONDecoder()
-    pos = text.find("{")
+    pos = text.find(opener)
     while pos != -1:
         try:
-            return decoder.raw_decode(text, pos)[0]  # 从 { 开始解出来的一定是对象
+            data, _ = decoder.raw_decode(text, pos)
         except json.JSONDecodeError:
-            pos = text.find("{", pos + 1)
-    raise AgentOutputError("模型回复里找不到可解析的 JSON 对象")
+            pos = text.find(opener, pos + 1)
+            continue
+        if isinstance(data, kind):
+            return data
+        pos = text.find(opener, pos + 1)
+    raise AgentOutputError(f"模型回复里找不到可解析的 JSON {'对象' if kind is dict else '数组'}")
+
+
+def section(text: str, start_tag: str, end_tag: Optional[str] = None) -> str:
+    """取 start_tag 之后、end_tag 之前的文本；没有 end_tag（模型漏写）则取到结尾；找不到 start_tag 返回空串。"""
+    start = text.find(start_tag)
+    if start == -1:
+        return ""
+    start += len(start_tag)
+    end = text.find(end_tag, start) if end_tag else -1
+    return (text[start:] if end == -1 else text[start:end]).strip()
 
 
 # ---- 校验模型（pydantic）----
@@ -103,6 +118,17 @@ class Step(BaseModel):
     title: NonEmptyStr
     intro: NonEmptyStr  # 总览的世界观卡每站下面那一行说明
     docs: Annotated[list[str], Field(min_length=1)]
+    questions: Questions  # 流程图里作者要答的固定问题
+    required: list[str] = []
+    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 本步追问轮数上限
+
+    @model_validator(mode="after")
+    def _required_in_questions(self):
+        ids = {q.id for q in self.questions}
+        unknown = [r for r in self.required if r not in ids]
+        if unknown:
+            raise ValueError(f"required 里有不是本步问题的 id：{unknown}")
+        return self
 
 
 class PlanTarget(BaseModel):
@@ -176,6 +202,106 @@ def _validate(model, data, what: str, context: dict | None = None):
         return model.model_validate(data, context=context)
     except ValidationError as exc:
         raise AgentOutputError(f"{what}不合格：{describe_errors(exc)}") from exc
+
+
+class Followup(BaseModel):
+    done: StrictBool
+    card: Optional[Card] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _infer_done(cls, value):
+        if isinstance(value, dict) and "done" not in value:
+            value = dict(value)
+            value["done"] = value.get("card") is None
+        return value
+
+    @model_validator(mode="after")
+    def _card_when_not_done(self):
+        if not self.done and self.card is None:
+            raise ValueError("done 为假时必须给出 card")
+        return self
+
+
+def parse_followup(reply: str) -> dict:
+    """追问回复：{'done', 'card'}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
+    return _validate(Followup, extract_json(reply), "追问回复").model_dump()
+
+
+# 单独成行的【名】；正文行内的【火球术】不是分隔符
+_DOC_TAG = re.compile(r"^[ \t\r]*【([^【】\n]+)】[ \t\r]*$", re.MULTILINE)
+_NEW_DOC_NAME_MAX = 12  # 比设定名上限（30）严：正文里单独成行的长短语多半是小标题，不是新文件
+_NEW_DOC_MAX = 5
+
+
+def _is_new_doc_name(name: str) -> bool:
+    if len(name) > _NEW_DOC_NAME_MAX:
+        return False
+    try:
+        docs.check_name(name)
+    except InvalidInput:
+        return False
+    return True
+
+
+def parse_docs(reply: str, names: list[str], taken_names: Optional[set[str]] = None) -> dict[str, str]:
+    """起草回复：按单独成行的【文件名】切分，返回 {文件名: 全文}：先 names 的顺序，再新文件按出现顺序。
+    【名.md】等价于【名】。names 里缺文件或内容为空抛 AgentOutputError。
+    taken_names 为 None：只认 names 里的名字，别的【…】不当分隔。
+    taken_names 不为 None：它是不允许占用的名字（已有的全部设定名）；名字合法且不超过 12 字的其它单独成行的【X】
+    当作新文件，一次回复最多 5 个，超出的当正文；X 与 names 或 taken_names 重名抛 AgentOutputError。
+    已知局限：正文里单独成行的短词（如【火球术】）仍会被当成新文件，这由 Service 和提示词约束（只在允许新增派系时才开这个模式）。"""
+    tags = []  # (名字, 标签行起点, 标签行终点)，同名只认第一次出现
+    seen = set()
+    for match in _DOC_TAG.finditer(reply):
+        name = match.group(1).strip().removesuffix(".md")
+        if name in seen:
+            continue
+        if name not in names:
+            if taken_names is None or not _is_new_doc_name(name):
+                continue
+            if name in taken_names:
+                raise AgentOutputError(f"新文件的名字和已有设定重名：{name}")
+            if len(seen - set(names)) >= _NEW_DOC_MAX:
+                continue
+        seen.add(name)
+        tags.append((name, match.start(), match.end()))
+    sections = {}
+    for i, (name, _, end) in enumerate(tags):
+        stop = tags[i + 1][1] if i + 1 < len(tags) else len(reply)
+        sections[name] = reply[end:stop].strip()
+    for name in names:
+        if not sections.get(name):
+            raise AgentOutputError(f"起草回复缺少文件：{name}")
+    new_names = [name for name, _, _ in tags if name not in names]
+    for name in new_names:
+        if not sections[name]:
+            raise AgentOutputError(f"新文件内容是空的：{name}")
+    return {name: sections[name] for name in [*names, *new_names]}
+
+
+def split_extras(reply: str, reserved) -> tuple[str, dict[str, str]]:
+    """从起草回复里切出保留标签（单独成行的【结构建议】之类）各自的内容，返回 (剩下的回复, {标签: 内容})。
+    一块从标签行到下一个单独成行的【…】（或结尾）；同名只认第一块，重复的块直接丢掉。保留标签不能被当成文件名，所以先于 parse_docs 切走。"""
+    matches = list(_DOC_TAG.finditer(reply))
+    extras: dict[str, str] = {}
+    kept, cursor = [], 0
+    for i, match in enumerate(matches):
+        name = match.group(1).strip()
+        if name not in reserved:
+            continue
+        stop = matches[i + 1].start() if i + 1 < len(matches) else len(reply)
+        kept.append(reply[cursor : match.start()])
+        cursor = stop
+        extras.setdefault(name, reply[match.end() : stop].strip())
+    kept.append(reply[cursor:])
+    return "".join(kept), extras
+
+
+def parse_draft(reply: str, names: list[str], taken_names: Optional[set[str]] = None, reserved=()) -> dict:
+    """世界观起草回复 -> {"docs": parse_docs 的结果, "extras": {保留标签: 内容}}；extras 只切出来，怎么用由写盘处决定。"""
+    rest, extras = split_extras(reply, reserved)
+    return {"docs": parse_docs(rest, names, taken_names), "extras": extras}
 
 
 def parse_guide(text: str) -> dict:

@@ -88,11 +88,20 @@ def test_removed_flow_routes_are_gone(tmp_path):
         ("POST", "plan/start"),
         ("GET", "plan/pending"),
         ("POST", "plan/reply"),
-        ("POST", "flows/start"),
-        ("GET", "flows/pending"),
-        ("POST", "flows/reply"),
     ):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405), path
+
+
+def test_flow_routes_start_pending_and_reply_for_world(tmp_path):
+    client = make_client(tmp_path)
+    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
+    base = f"/api/novels/{nid}/flows"
+    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == {"pending": False}
+    started = client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]}).json()
+    assert started["pending"] and started["task"] == "s1"
+    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == started
+    assert client.post(f"{base}/reply", params={"scope": "world"}, json={"action": "bad"}).status_code == 400
+    assert client.post(f"{base}/start", json={"scope": "volume:x", "queue": ["s1"]}).status_code == 400
 
 
 def test_post_novel_lists_registered_docs_and_factions_as_empty_objects(tmp_path):

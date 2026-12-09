@@ -950,6 +950,32 @@ def draft_input(
     return "\n".join(lines)
 
 
+def followup_input(task: dict, answers: list, docs: dict) -> str:
+    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
+    task 是 {'title', 'required', 'docs', 'questions'}（见 flow/tasks._world_task 里的 brief）。"""
+    texts = {q["id"]: q["question"] for q in task["questions"]}
+    lines = ["## 本步任务", f"步骤：{task['title']}", "必需项（作者必须答到）："]
+    lines += [f"- {i}：{texts[i]}" for i in task["required"]] or ["（没有）"]
+    lines += ["", "## 本步已有的问答"] + _qa_lines(answers)
+    lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
+    return "\n".join(lines)
+
+
+def world_draft_input(task: dict, answers: list, idea: str, docs: dict) -> str:
+    """起草的输入：本步要写的文件及说明 + 本步回答或作者的一句话想法 + 已有设定。"""
+    lines = ["## 本步任务", f"步骤：{task['title']}", "本步要写的文件："]
+    for doc in task["docs"]:
+        lines += ["", f"### {doc['name']}", doc["spec"]]
+    if answers:
+        lines += ["", "## 本步回答"] + _qa_lines(answers)
+    if idea.strip():
+        lines += ["", "## 作者的一句话想法", idea.strip()]
+    if not answers and not idea.strip():
+        lines += ["", "## 作者的材料", "作者没有给任何材料，请按前面的设定和类型惯例补全"]
+    lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
+    return "\n".join(lines)
+
+
 def chat_pick_input(doing: str, recent: list[str], said: str) -> str:
     """聊天里每一轮挑技巧时的任务描述：在做什么、最近几轮对话、作者这句话。"""
     return "\n".join(

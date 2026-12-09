@@ -45,6 +45,9 @@ def make_card(**over):
     return card
 
 
+_QUESTION = {"id": "idea", "header": "想法", "question": "先说说你的想法？", "multi": False}
+
+
 def make_guide():
     return {
         "docs": [
@@ -52,8 +55,8 @@ def make_guide():
             {"name": "主角卡", "spec": "主角设定", "category": "角色设计"},
         ],
         "steps": [
-            {"id": "s1", "title": "基础", "intro": "基础说明", "docs": ["总纲"]},
-            {"id": "s2", "title": "主角", "intro": "主角说明", "docs": ["总纲", "主角卡"]},
+            {"id": "s1", "title": "基础", "intro": "基础说明", "docs": ["总纲"], "questions": [_QUESTION]},
+            {"id": "s2", "title": "主角", "intro": "主角说明", "docs": ["总纲", "主角卡"], "questions": [_QUESTION]},
         ],
     }
 

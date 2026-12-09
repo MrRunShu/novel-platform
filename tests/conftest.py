@@ -251,6 +251,9 @@ class FakeToolChat(BaseChatModel):
         )
 
 
+# 每个步骤至少一个固定问题（指导文件的要求）；测试里不关心它问什么
+_QUESTIONS = [{"id": "idea", "header": "想法", "question": "先说说你的想法？", "multi": False}]
+
 # 测试用的小指导文件：两份设定、一步
 GUIDE = parse_guide(
     json.dumps(
@@ -259,7 +262,9 @@ GUIDE = parse_guide(
                 {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
                 {"name": "主角卡", "spec": "主角的样子", "category": "故事基础"},
             ],
-            "steps": [{"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"]}],
+            "steps": [
+                {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"], "questions": _QUESTIONS}
+            ],
         },
         ensure_ascii=False,
     )
@@ -275,8 +280,14 @@ CAST_GUIDE = parse_guide(
                 {"name": "敌对派系", "spec": "反派那一边", "category": "角色设计"},
             ],
             "steps": [
-                {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"]},
-                {"id": "cast", "title": "角色", "intro": "主角和对手是谁", "docs": ["主角派系", "敌对派系"]},
+                {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"], "questions": _QUESTIONS},
+                {
+                    "id": "cast",
+                    "title": "角色",
+                    "intro": "主角和对手是谁",
+                    "docs": ["主角派系", "敌对派系"],
+                    "questions": _QUESTIONS,
+                },
             ],
         },
         ensure_ascii=False,

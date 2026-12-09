@@ -33,6 +33,25 @@
       "intro": "这本书讲什么、读者为什么点进来",
       "docs": [
         "大纲"
+      ],
+      "questions": [
+        {
+          "id": "idea",
+          "header": "想法",
+          "question": "你好！先说说你现在对这本书有什么想法？一句话也行。比如：写什么类型的故事，主角是谁，故事从哪里开始。",
+          "options": [],
+          "multi": false
+        },
+        {
+          "id": "genre",
+          "header": "题材倾向",
+          "question": "你倾向写什么题材？比如悬疑、升级流、言情、都市、玄幻，可以说几个；不确定可以跳过。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
       ]
     },
     {
@@ -41,6 +60,25 @@
       "intro": "主角、同伴和对手各是谁",
       "docs": [
         "未分配"
+      ],
+      "questions": [
+        {
+          "id": "idea",
+          "header": "角色",
+          "question": "说说你心里的主角和反派是什么样的？主角身边有哪些伙伴、主要的配角？想到什么说什么。",
+          "options": [],
+          "multi": false
+        },
+        {
+          "id": "faction",
+          "header": "派系",
+          "question": "除了这些人，有没有你想单独定的派系？比如某个国家、组织、村子。有的话说一下，没有可以跳过。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
       ]
     },
     {
@@ -49,6 +87,18 @@
       "intro": "主角靠什么立足，要付出什么",
       "docs": [
         "未分配"
+      ],
+      "questions": [
+        {
+          "id": "idea",
+          "header": "金手指",
+          "question": "主角有金手指吗？有什么想法？它有什么限制，主角现在到了什么等级，有的话也说说。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
       ]
     },
     {
@@ -58,6 +108,32 @@
       "docs": [
         "世界观",
         "能力与规则"
+      ],
+      "questions": [
+        {
+          "id": "idea",
+          "header": "世界",
+          "question": "你想象中的世界是什么样的？",
+          "options": [],
+          "multi": false
+        },
+        {
+          "id": "reality",
+          "header": "和现实的差别",
+          "question": "这本书和现实有什么不一样的地方？（都市、兵王这类现实向题材才答，其他题材可以跳过）",
+          "options": [],
+          "multi": false
+        },
+        {
+          "id": "rules",
+          "header": "等级与规则",
+          "question": "世界里有没有等级、固定的规则？比如分几档、怎么升级、有什么代价。有的话说说，没有可以跳过。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
       ]
     },
     {
@@ -66,6 +142,18 @@
       "intro": "这本书的风格和节奏，细到能照着写",
       "docs": [
         "故事引擎"
+      ],
+      "questions": [
+        {
+          "id": "idea",
+          "header": "感觉",
+          "question": "想让这本书读起来是什么感觉？比如节奏快还是慢、爽点从哪来；不确定可以跳过。",
+          "options": [],
+          "multi": false
+        }
+      ],
+      "required": [
+        "idea"
       ]
     }
   ]
