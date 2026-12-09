@@ -243,6 +243,8 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
                 **where(state),
                 "docs": docs,
                 "can_revise": len(state["revisions"]) < task.max_rounds,
+                # 稿里有给页面画的结构（卷页主线）就带上；图不认识它，世界观的稿没有这一项
+                **({"preview": state["draft"]["preview"]} if "preview" in state["draft"] else {}),
             }
         )
         if reply["action"] == "revise":

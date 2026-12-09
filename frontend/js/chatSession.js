@@ -15,7 +15,7 @@ import { streamPost } from "./stream.js";
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
-// 开书的固定步骤：flow 是最近一次 step 事件的内容（加上审稿时的 docs），不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
+// 开书的固定步骤：flow 是最近一次 step 事件的内容（加上审稿时的 docs 和 preview：卷页主线的稿给建议卡和线页面画节点的结构，别的是 null），不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
 // 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
@@ -77,6 +77,7 @@ const WORKING = {
   start_worldbuild: "正在打开世界观…",
   create_card: "正在建卡、拆章…",
   set_volume_notes: "正在修改…",
+  edit_beats: "正在修改…",
   draft_content: "正在起草…",
   save_draft: "正在写入…",
 };
@@ -87,7 +88,7 @@ export function useChatSession(where, handlers) {
   const busy = ref(false);
   const stopping = ref(false); // 点了停止，但有个工具正在做事，做完才停
   watch(busy, (replying) => replying || (stopping.value = false));
-  const flow = ref(null); // 开书现在停在哪一步：{step_id, title, index, total, phase, question, can_revise, docs, next?}；没收到过 step 事件是 null
+  const flow = ref(null); // 开书现在停在哪一步：{step_id, title, index, total, phase, question, can_revise, docs, preview, next?}；没收到过 step 事件是 null
   const summarized = ref(false); // 较早的对话是否已经压缩成摘要
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let seq = 0;
@@ -114,6 +115,8 @@ export function useChatSession(where, handlers) {
     node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
     book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名题材、聊完的站：没有撤销
     beats_placed: (d) => fixedUnless(d, placedBeatsRow(where().novelId, d.beat_ids)),
+    // 聊天里 AI 直接改了这一卷的节拍：撤销走节拍表自己的接口（整批还原）
+    beats_edited: (d) => fixedUnless(d, changeRow(LABELS.outlineRows.changed, LABELS.outlineRows.beatsEdited(hideRefs(d.summary)), d.change_id, `/novels/${encodeURIComponent(where().novelId)}/beats/undo/${encodeURIComponent(d.change_id)}`)),
     // to：点这一行进那张卡。建卡途中刷新、离开过的作者只剩这一行能找到它
     card_created: (d) => fixedUnless(d, { ...changeRow("已新建", `故事卡「${d.title}」${d.note ? `。${d.note}` : ""}`, d.change_id), to: cardRoute(where().novelId, d.volume, d.card_id) }),
   };
@@ -248,7 +251,7 @@ export function useChatSession(where, handlers) {
     let text = null;
     const waiting = (label) => add({ kind: "ai", text: "", streaming: true, wait: label });
     let made = null; // 这轮建出的故事卡
-    let drafted = []; // flow_draft 先到、step 随后到：稿子跟着 step 一起放进状态，两个事件之间页面不画半截
+    let drafted = { docs: [], preview: null }; // flow_draft 先到、step 随后到：稿子跟着 step 一起放进状态，两个事件之间页面不画半截
 
     const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
     const seal = () => {
@@ -280,8 +283,8 @@ export function useChatSession(where, handlers) {
         return;
       }
       seal();
-      if (event === "flow_draft") drafted = data.docs;
-      else if (event === "step") flow.value = { ...data, docs: data.phase === "review" ? drafted : [] };
+      if (event === "flow_draft") drafted = { docs: data.docs, preview: data.preview ?? null };
+      else if (event === "step") flow.value = { ...data, ...(data.phase === "review" ? drafted : { docs: [], preview: null }) };
       else if (event in thinkRows) {
         add(thinkRows[event](data));
         text = waiting(CHAT_SESSIONS.replying);

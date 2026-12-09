@@ -1508,6 +1508,9 @@ svg { display: block; flex: 0 0 auto; }
 .lines__head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 .lines__title { margin: 0; font-size: var(--fs-title); line-height: var(--lh-title); font-weight: 700; }
 .lines__sum { font-size: var(--fs-aux); line-height: var(--lh-aux); color: var(--muted); }
+/* 卷页中间卡看主线草稿（LineSheet）的顶条：淡金底，和"AI 提的，等你确认"同一套颜色 */
+.ldraft { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px 10px 18px; border-radius: 16px; background: var(--pending-bg); box-shadow: 0 0 0 1px var(--ai-line); }
+.ldraft__title { flex: 1; min-width: 0; font-size: var(--fs-row); font-weight: 700; color: var(--ink); }
 .lines__search { max-width: 420px; display: flex; align-items: center; gap: 10px; min-height: var(--hit); padding: 0 16px; border-radius: var(--r-pill); background: var(--tray); color: var(--line-faint); }
 .lines__search:focus-within { outline: 2px solid var(--mid-green); outline-offset: 2px; }
 .lines__search input { flex: 1; min-width: 0; border: 0; background: transparent; font: inherit; font-size: 15px; color: var(--ink); outline: none; }
@@ -1608,13 +1611,6 @@ svg { display: block; flex: 0 0 auto; }
 .lsec__lead { display: flex; align-items: baseline; gap: 10px; }
 .lsec__title { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; color: var(--deep); }
 .lsec__hint { font-size: var(--fs-aux); color: var(--muted); }
-/* 线页面「计划中」：还没写成正文的节拍，虚线框和节拍表里"还是计划"的节拍一致 */
-.lplan { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.lplan__item { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1.5px dashed var(--plan-card-line); border-radius: 16px; font-size: 13px; line-height: 1.6; color: var(--mine-ink); overflow-wrap: anywhere; }
-.lplan__vol { font-size: 12px; color: var(--line-faint); }
-.lplan__goal { font-size: 15px; font-weight: 700; color: var(--ink); }
-.lplan__row { display: flex; flex-wrap: wrap; gap: 0 8px; }
-.lplan__k { flex: none; font-size: 12px; color: var(--line-faint); }
 .seg { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-pill); background: var(--bg); }
 .seg__btn { position: relative; min-height: 32px; padding: 0 14px; border: 0; border-radius: var(--r-pill); font: inherit; font-size: var(--fs-aux); cursor: pointer; background: transparent; color: var(--muted); }
 .seg__btn::after { content: ""; position: absolute; inset: -6px 0; }
@@ -1642,6 +1638,11 @@ svg { display: block; flex: 0 0 auto; }
 .axis__dot:hover { transform: translate(-50%, -50%) scale(1.35); }
 .axis__dot--on { box-shadow: 0 0 0 5px rgba(47, 93, 67, 0.18); }
 .axis__dot.axis__dot--pending { background: var(--pending-dot); border: 2px dashed var(--pending-dash); }
+/* 计划节点（画布 Lines.dc.html:645-649）：线色虚线段接在最后一条记录后面，16px 白心线色虚线圈；点不可点，只看悬停提示 */
+.axis__seg--plan { top: 31px; height: 0; background: none; border-top: 2px dashed var(--lc); border-radius: 0; }
+span.axis__dot { cursor: default; }
+span.axis__dot:hover { transform: translate(-50%, -50%); }
+.axis__dot.axis__dot--plan { width: 16px; height: 16px; background: #fff; border: 2px dashed var(--lc); }
 .axis__tip {
   display: none; position: absolute; bottom: 16px; width: 240px; box-sizing: border-box; padding: 12px 14px; background: var(--surface); border-radius: 16px;
   box-shadow: 0 10px 30px rgba(31, 42, 36, 0.18); text-align: left; pointer-events: none;
@@ -1678,6 +1679,12 @@ svg { display: block; flex: 0 0 auto; }
 .rec__text { font-family: var(--font-work); font-size: var(--fs-row); line-height: var(--lh-preview); color: var(--md-ink); overflow-wrap: anywhere; }
 .rec__text--clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rec__rel { font-size: var(--fs-aux); color: var(--muted); }
+/* 计划节点（画布 Lines.dc.html:658）：1.5px 线色虚线框、字色淡，目标仍是正文色；不可点，悬停不变色。草稿（AI 提的）换淡金底、金色虚线框 */
+.rec--plan, .rec--plan:hover { border: 1.5px dashed var(--lc); background: none; box-shadow: none; color: var(--muted); }
+.rec--plan .rec__no { font-size: 13px; font-weight: 400; color: var(--muted); }
+.rec--plan.rec--pending, .rec--plan.rec--pending:hover { background: var(--pending-bg); border-color: var(--pending-dash); box-shadow: none; }
+.rec__goal { font-size: 15px; color: var(--ink); }
+.rec__seeds { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .rec-ops { display: flex; align-items: center; gap: 10px; align-self: center; margin-left: auto; flex: none; }
 .rec-ops__more { width: 36px; padding: 0; font-size: 16px; min-height: 32px; position: relative; }
 .rec-ops__more::after { content: ""; position: absolute; inset: -6px -4px; }
@@ -1697,6 +1704,10 @@ svg { display: block; flex: 0 0 auto; }
 .vrecs__rail::before { content: ""; position: absolute; left: 17px; top: 0; bottom: 0; width: 2px; background: var(--lc); opacity: var(--fade); transform-origin: top center; animation: ln-drawv 0.3s linear both; }
 .vrecs__rail--first::before { top: 18px; }
 .vrecs__rail--last::before { bottom: auto; height: 24px; }
+/* 计划节点（画布 Lines.dc.html:615-618）：竖线接成线色虚线，最后一个只画到点；点是 16px 白心线色虚线圈，盒子 1.5px 线色虚线框 */
+.vrecs__rail--plan::before { background: none; width: 0; border-left: 2px dashed var(--lc); opacity: 1; }
+.vrecs__rail--plan-last::before { bottom: auto; height: 26px; }
+.vrecs__rail--first.vrecs__rail--plan-last::before { height: 8px; }
 .vrecs__gap--far .vrecs__rail::before { background: none; border-left: 2px dotted var(--lc); width: 0; }
 .vrecs__far { align-self: center; padding-left: 6px; font-size: 11px; letter-spacing: 0.04em; color: var(--line-gap); }
 .vrecs__dot { position: absolute; left: 8px; top: 14px; width: 20px; height: 20px; border-radius: 50%; box-sizing: border-box; animation: ln-pop 0.3s ease-out both; }
@@ -1706,9 +1717,12 @@ svg { display: block; flex: 0 0 auto; }
 .vrecs__dot.vrecs__dot--join { background: linear-gradient(90deg, var(--lc) 50%, var(--o-lc) 50%); border: 3px solid #fff; box-shadow: 0 0 0 1px var(--lc); }
 .vrecs__dot.vrecs__dot--pending { background: var(--pending-dot); border: 2px dashed var(--pending-dash); box-shadow: none; }
 .vrecs__dot.ltrack__node--live { animation: ln-pop 0.3s ease-out both, ln-breathe 2.4s ease-in-out infinite; }
+.vrecs__dot.vrecs__dot--plan { left: 10px; top: 18px; width: 16px; height: 16px; background: #fff; border: 2px dashed var(--lc); }
 .vrecs__box { flex: 1; min-width: 0; margin: 4px 0 4px 6px; padding: 10px 16px; border-radius: 16px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; animation: ln-fade 0.35s ease-out both; transition: background var(--ease), box-shadow var(--ease); }
 .vrecs__box:hover { background: #F6F8F5; box-shadow: 0 0 0 2px var(--line-hover-ring); }
 .vrecs__box.rec--pending { background: var(--pending-bg); box-shadow: 0 0 0 1px var(--ai-line); }
+.vrecs__box--plan, .vrecs__box--plan:hover { margin: 6px 0 6px 6px; border: 1.5px dashed var(--lc); background: none; box-shadow: none; color: var(--muted); }
+.vrecs__box--plan.rec--pending, .vrecs__box--plan.rec--pending:hover { background: var(--pending-bg); border-color: var(--pending-dash); box-shadow: none; }
 .vrecs__box .rec__meta { flex-wrap: nowrap; }
 .vrecs__box .rec__ops { margin-left: auto; }
 
@@ -2323,6 +2337,8 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .lflag { position: relative; min-height: 32px; padding: 0 14px; border: 0; border-radius: var(--r-pill); background: var(--soft-btn); color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
 .lflag::after { content: ""; position: absolute; inset: -6px 0; }
 .lflag:hover:not(.lflag--on) { background: var(--hover-tint); }
+.lflag--static { display: inline-flex; align-items: center; cursor: default; } /* 弹层看稿：只显示，不可点 */
+.lflag--static:hover:not(.lflag--on) { background: var(--soft-btn); }
 .lflag--on { background: var(--deep); color: var(--on-deep); font-weight: 700; }
 .lflag:focus-visible { outline: 2px solid var(--mid-green); outline-offset: 2px; }
 .lprops__row { margin: 0; display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; min-width: 0; }

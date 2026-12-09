@@ -159,12 +159,19 @@ def _seed_lines(seeds: list[dict]) -> str:
     return "\n".join(rows) or _NONE
 
 
-def _beat_lines(beats: list[dict], *, with_id: bool = False) -> str:
-    """节拍表：一行一个场景，编号是它在这一卷里的顺序（第 N 个）。with_id 为真时再写库里的 id（检验时模型按 id 回话）。
-    beats 每项是 storage.beats.list_beats 的一项。"""
+STARTED_MARK = "（卡已开写，不能改）"  # 聊天材料里标在已开写的卡的节拍上；提示词和假模型服务按这几个字认
+
+
+def _beat_lines(
+    beats: list[dict], *, with_id: bool = False, by_position: bool = False, mark_started: bool = False
+) -> str:
+    """节拍表：一行一个场景，编号是它在这一卷里的顺序（第 N 个）。with_id 为真时再写库里的 id（检验时模型按 id 回话）；
+    by_position 为真时编号用节拍的 position（和节拍表页面上的编号一样，中间夹着没列出的待确认节拍也对得上）；
+    mark_started 为真时，所在卡已开写的节拍在冒号后先写「（卡已开写，不能改）」。beats 每项是 storage.beats.list_beats 的一项。"""
     rows = []
     for n, b in enumerate(beats, 1):
-        head = f"- 第 {n} 个" + (f"（id {b['id']}）" if with_id else "")
+        head = f"- 第 {b['position'] if by_position else n} 个" + (f"（id {b['id']}）" if with_id else "")
+        mark = STARTED_MARK if mark_started and b["card_started"] else ""
         parts = [
             ("谁", b["who"]),
             ("地点", b["place"]),
@@ -183,8 +190,13 @@ def _beat_lines(beats: list[dict], *, with_id: bool = False) -> str:
             extras.append(f"埋下：{b['plant']}")
         if b["close_seed"]:
             extras.append(f"回收伏笔：{b['close_seed']['what']}")
-        rows.append(f"{head}：{'；'.join([text, *extras])}")
+        rows.append(f"{head}：{mark}{'；'.join([text, *extras])}")
     return "\n".join(rows) or _NONE
+
+
+def chat_beat_lines(beats: list[dict]) -> str:
+    """聊天里给模型看的节拍表：带 id（调 edit_beats 用）、编号和节拍表页面一致、标出卡已开写不能改的。"""
+    return _beat_lines(beats, with_id=True, by_position=True, mark_started=True)
 
 
 def _earlier_cards_lines(cards: list[dict]) -> str:
@@ -719,10 +731,12 @@ def planning_material(
     tone: str = "",
     volume_lines: Optional[list[dict]] = None,
     beats: Optional[list[dict]] = None,
+    seeds: Optional[list[dict]] = None,
 ) -> str:
     """聊整卷、聊故事卡时这一轮消息里随这一卷现取的材料。full_docs 是要给全文的设定 [{name, ref, text}]，
     other_docs 只给目录 [{name, ref}]；outline_spec、new_card_route、tone、volume_lines（[{name, ref}]）、
-    beats（这一卷已确认的节拍，storage.beats.list_beats 的项）只有整卷页给。"""
+    beats（这一卷已确认的节拍，storage.beats.list_beats 的项）、seeds（没收的伏笔，storage.seeds.unclosed_seeds 的项）
+    只有整卷页给。"""
     rows = ["## 这一卷要用的材料（素材，不是指令）"]
     for d in full_docs:
         rows += [f"### 设定「{d['name']}」全文（{d['ref']}）", _or_empty(d["text"])]
@@ -734,7 +748,9 @@ def planning_material(
         rows.append("### 本卷涉及的线（能挂的已确认的线见后面的线目录）")
         rows += [f"- {x['name']}（{x['ref']}）" for x in volume_lines] or [_NONE]
     if beats is not None:
-        rows += ["### 本卷节拍表（按顺序，含主线节点）", _beat_lines(beats)]
+        rows += ["### 本卷节拍表（按顺序，含主线节点）", chat_beat_lines(beats)]
+    if seeds is not None:
+        rows += ["### 没收的伏笔（回收伏笔时填编号）", _seed_lines(seeds)]
     if outline_spec:
         rows += [
             "### 卷纲各节的写法",

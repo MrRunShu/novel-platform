@@ -1,4 +1,6 @@
-"""storage/beats.py：节拍的增删改、顺序、校验、合成建议卡（相邻、未合成、已确认）、卡写完现算、拒绝的卡释放节拍、级联和置空。"""
+"""storage/beats.py：节拍的增删改、顺序、校验、合成建议卡（相邻、未合成、已确认）、卡写完现算、拒绝的卡释放节拍、级联和置空、聊天里一次改一批（edit_volume）和撤销。"""
+
+import json
 
 import pytest
 from conftest import fake_id
@@ -6,7 +8,7 @@ from sqlalchemy import delete, select
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import beats, cardplan, db, ids, lines, novels, plan, seeds
-from novel_platform.storage.models import Beat, Card, Seed, Volume
+from novel_platform.storage.models import Beat, Card, Chapter, Seed, Volume
 
 
 @pytest.fixture
@@ -300,3 +302,258 @@ def test_deleting_a_line_or_a_card_only_clears_the_beats_reference(tmp_path, nid
     got = beats.list_beats(tmp_path, nid, vol)
     assert [(x["line"], x["kind"], x["close_seed"], x["card"]) for x in got] == [(None, "", None, None)] * 2
     beats.edit_beat(tmp_path, nid, a, {"goal": "删线后还能改"})  # 残留的种类不挡着改
+
+
+# ---- 聊天里一次改一批（edit_volume）和撤销（undo_edit）----
+
+
+def _card_of(tmp_path, nid, vol, beat_ids, *statuses) -> str:
+    """建一张卡，给这几个节拍挂上它；statuses 是卡里每一章的状态（planned / partial / done）。"""
+    card_id = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, card_id, "", "# 卡\n正文", volume=vol)
+    for status in statuses:
+        chapter = plan.add_planned_chapter(tmp_path, nid, card_id, volume=vol)
+        with db.session(tmp_path, nid) as s:
+            s.get(Chapter, chapter["id"]).status = status
+    for beat_id in beat_ids:
+        _give_card(tmp_path, nid, beat_id, card_id)
+    return card_id
+
+
+def _edit(tmp_path, nid, vol, *ops, summary="改了"):
+    return beats.edit_volume(tmp_path, nid, vol, list(ops), summary)
+
+
+def _log(tmp_path, nid):
+    lines_ = (novels.novel_dir(tmp_path, nid) / "改动记录.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(x) for x in lines_]
+
+
+def test_edit_volume_does_a_whole_batch_in_order(tmp_path, nid, vol):
+    a, b, c, d, _e = _five(tmp_path, nid, vol)
+    _card_of(tmp_path, nid, vol, [a], "done")  # 第 1 个已开写：挪动和新加都要排在它后面
+    got = _edit(
+        tmp_path,
+        nid,
+        vol,
+        {"op": "delete", "beat": b},
+        {"op": "edit", "beat": c, "fields": {"conflict": "撞车"}},
+        {"op": "move", "beat": d, "after": a},
+        {"op": "add", "after": "end", "fields": {"goal": "新的"}},
+    )
+    assert [x["goal"] for x in got["beats"]] == ["目标1", "目标4", "目标3", "目标5", "新的"]
+    assert [x["conflict"] for x in got["beats"]] == ["", "", "撞车", "", ""]
+    assert [x["position"] for x in got["beats"]] == [1, 2, 3, 4, 5]
+    assert [(x["op"], bool(x["before"]), bool(x["after"])) for x in got["done"]] == [
+        ("delete", True, False),
+        ("edit", True, True),
+        ("move", True, True),
+        ("add", False, True),
+    ]
+    assert got["done"][1]["before"]["conflict"] == "" and got["done"][1]["after"]["conflict"] == "撞车"
+    assert _goals(tmp_path, nid, vol) == ["目标1", "目标4", "目标3", "目标5", "新的"]
+    assert _log(tmp_path, nid)[-1]["summary"] == "节拍表：改了"
+
+
+def test_edit_volume_writes_nothing_when_one_op_is_bad(tmp_path, nid, vol):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    before = beats.list_beats(tmp_path, nid, vol)
+    with pytest.raises(InvalidInput):
+        _edit(tmp_path, nid, vol, {"op": "delete", "beat": a}, {"op": "edit", "beat": b, "fields": {"goal": ""}})
+    assert beats.list_beats(tmp_path, nid, vol) == before
+    for bad in ([], [{"op": "rename", "beat": a}], [{"op": "edit", "fields": {"goal": "x"}}]):
+        with pytest.raises(InvalidInput):
+            beats.edit_volume(tmp_path, nid, vol, bad, "改了")
+    with pytest.raises(InvalidInput, match="已经删了"):
+        _edit(tmp_path, nid, vol, {"op": "delete", "beat": a}, {"op": "delete", "beat": a})
+    assert beats.list_beats(tmp_path, nid, vol) == before
+
+
+@pytest.mark.parametrize("written", ["partial", "done"])
+def test_edit_volume_refuses_beats_of_a_card_with_a_written_chapter(tmp_path, nid, vol, written):
+    _a, b, c, *_ = _five(tmp_path, nid, vol)
+    _card_of(tmp_path, nid, vol, [b, c], written, "planned")
+    before = beats.list_beats(tmp_path, nid, vol)
+    assert [x["card_started"] for x in before] == [False, True, True, False, False]
+    for op in (
+        {"op": "edit", "beat": b, "fields": {"goal": "改"}},
+        {"op": "delete", "beat": b},
+        {"op": "move", "beat": c, "after": "start"},
+    ):
+        with pytest.raises(InvalidInput, match="已经开始写了"):
+            _edit(tmp_path, nid, vol, op)
+    assert beats.list_beats(tmp_path, nid, vol) == before
+
+
+def test_edit_volume_can_change_beats_of_a_card_with_only_planned_chapters(tmp_path, nid, vol):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    _card_of(tmp_path, nid, vol, [a, b], "planned", "planned")
+    assert beats.is_card_started(["planned", "planned"]) is False and beats.is_card_started([]) is False
+    _edit(tmp_path, nid, vol, {"op": "edit", "beat": a, "fields": {"goal": "改好了"}})
+    assert _goals(tmp_path, nid, vol)[0] == "改好了"
+
+
+def test_edit_volume_keeps_new_beats_after_written_ones_and_cards_together(tmp_path, nid, vol):
+    a, b, c, d, e = _five(tmp_path, nid, vol)
+    _card_of(tmp_path, nid, vol, [b], "partial")
+    _card_of(tmp_path, nid, vol, [c, d])
+    before = beats.list_beats(tmp_path, nid, vol)
+    with pytest.raises(InvalidInput, match="前面"):
+        _edit(tmp_path, nid, vol, {"op": "move", "beat": e, "after": "start"})
+    with pytest.raises(InvalidInput, match="前面"):
+        _edit(tmp_path, nid, vol, {"op": "add", "after": a, "fields": {"goal": "插队"}})
+    with pytest.raises(InvalidInput, match="挨在一起"):
+        _edit(tmp_path, nid, vol, {"op": "add", "after": c, "fields": {"goal": "夹进卡里"}})
+    with pytest.raises(InvalidInput, match="挨在一起"):
+        _edit(tmp_path, nid, vol, {"op": "move", "beat": c, "after": e})
+    assert beats.list_beats(tmp_path, nid, vol) == before
+    _edit(tmp_path, nid, vol, {"op": "move", "beat": e, "after": b})  # 卡 c、d 之前、开写的卡之后：可以
+    assert _goals(tmp_path, nid, vol) == ["目标1", "目标2", "目标5", "目标3", "目标4"]
+
+
+def test_edit_volume_refuses_pending_and_other_volume_beats(tmp_path, nid, vol):
+    _five(tmp_path, nid, vol)
+    waiting = beats.add_beat(tmp_path, nid, vol, {"goal": "提议"}, state="pending")["id"]
+    other = _add(tmp_path, nid, plan.create_volume(tmp_path, nid), "别卷")["id"]
+    before = beats.list_beats(tmp_path, nid, vol)
+    with pytest.raises(InvalidInput, match="等作者采纳"):
+        _edit(tmp_path, nid, vol, {"op": "delete", "beat": waiting})
+    with pytest.raises(NotFound):
+        _edit(tmp_path, nid, vol, {"op": "delete", "beat": other})
+    with pytest.raises(NotFound):
+        _edit(tmp_path, nid, vol, {"op": "add", "after": other, "fields": {"goal": "x"}})
+    assert beats.list_beats(tmp_path, nid, vol) == before
+
+
+def test_edit_volume_error_numbers_are_the_positions_shown_on_the_page(tmp_path, nid, vol):
+    first = _add(tmp_path, nid, vol, "甲")["id"]
+    beats.add_beat(tmp_path, nid, vol, {"goal": "提议"}, state="pending")
+    third = _add(tmp_path, nid, vol, "丙")["id"]
+    _card_of(tmp_path, nid, vol, [third], "done")
+    with pytest.raises(InvalidInput, match="第 3 个"):
+        _edit(
+            tmp_path, nid, vol, {"op": "edit", "beat": first, "fields": {"goal": "x"}}, {"op": "delete", "beat": third}
+        )
+
+
+def test_undo_edit_restores_the_confirmed_beats(tmp_path, nid, vol):
+    a, b, c, *_ = _five(tmp_path, nid, vol)
+    before = beats.list_beats(tmp_path, nid, vol)
+    got = _edit(
+        tmp_path,
+        nid,
+        vol,
+        {"op": "delete", "beat": a},
+        {"op": "edit", "beat": b, "fields": {"who": "罗兰"}},
+        {"op": "move", "beat": c, "after": "start"},
+        {"op": "add", "after": "end", "fields": {"goal": "新的"}},
+    )
+    assert beats.can_undo_edit(tmp_path, nid, got["change_id"]) is True
+    assert beats.undo_edit(tmp_path, nid, got["change_id"]) == vol
+    assert beats.list_beats(tmp_path, nid, vol) == before  # 含 id、created、顺序
+    log = _log(tmp_path, nid)
+    assert log[-1]["summary"] == "撤销了对这一卷节拍表的改动" and log[-2]["summary"].startswith("节拍表：")
+    assert beats.can_undo_edit(tmp_path, nid, got["change_id"]) is False
+
+
+def test_undo_edit_is_refused_after_a_later_change(tmp_path, nid, vol):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    got = _edit(tmp_path, nid, vol, {"op": "delete", "beat": a})
+    beats.edit_beat(tmp_path, nid, b, {"note": "作者手改"})
+    assert beats.can_undo_edit(tmp_path, nid, got["change_id"]) is False
+    with pytest.raises(InvalidInput, match="又被改过"):
+        beats.undo_edit(tmp_path, nid, got["change_id"])
+
+
+def test_undo_edit_is_refused_when_the_deleted_beats_line_is_gone(tmp_path, nid, vol):
+    line = lines.create_line(tmp_path, nid, "暗线", "作用")
+    hung = _add(tmp_path, nid, vol, "挂线的", line_id=line["id"], kind="伏笔")["id"]
+    _add(tmp_path, nid, vol, "别的")
+    got = _edit(tmp_path, nid, vol, {"op": "delete", "beat": hung})
+    lines.delete_line(tmp_path, nid, line["id"])
+    before = beats.list_beats(tmp_path, nid, vol)
+    assert beats.can_undo_edit(tmp_path, nid, got["change_id"]) is False
+    with pytest.raises(InvalidInput, match="已经被删了"):
+        beats.undo_edit(tmp_path, nid, got["change_id"])
+    assert beats.list_beats(tmp_path, nid, vol) == before
+
+
+def test_undo_edit_is_refused_when_the_deleted_beats_card_was_started(tmp_path, nid, vol):
+    a, b, *_ = _five(tmp_path, nid, vol)
+    card_id = _card_of(tmp_path, nid, vol, [a, b])
+    got = _edit(tmp_path, nid, vol, {"op": "delete", "beat": a})
+    chapter = plan.add_planned_chapter(tmp_path, nid, card_id, volume=vol)
+    with db.session(tmp_path, nid) as s:
+        s.get(Chapter, chapter["id"]).status = "partial"
+    before = beats.list_beats(tmp_path, nid, vol)
+    with pytest.raises(InvalidInput, match="已经开始写了"):
+        beats.undo_edit(tmp_path, nid, got["change_id"])
+    assert beats.list_beats(tmp_path, nid, vol) == before
+
+
+def test_undo_edit_ignores_pending_beats_handled_meanwhile(tmp_path, nid, vol):
+    _a, b, *_ = _five(tmp_path, nid, vol)
+    waiting = beats.add_beat(tmp_path, nid, vol, {"goal": "提议"}, state="pending")["id"]
+    before = [x for x in beats.list_beats(tmp_path, nid, vol) if not x["state"]]
+    got = _edit(tmp_path, nid, vol, {"op": "move", "beat": b, "after": "start"})
+    beats.accept(tmp_path, nid, waiting)
+    beats.undo_edit(tmp_path, nid, got["change_id"])
+    after = beats.list_beats(tmp_path, nid, vol)
+    assert [x["id"] for x in after] == [x["id"] for x in before] + [waiting]
+
+
+def test_undo_edit_without_a_record(tmp_path, nid, vol):
+    assert beats.can_undo_edit(tmp_path, nid, "0123456789ab") is False
+    with pytest.raises(NotFound):
+        beats.undo_edit(tmp_path, nid, "0123456789ab")
+
+
+def test_edit_volume_can_move_then_delete_the_same_beat_and_move_to_the_end(tmp_path, nid, vol):
+    a, b, c, *_ = _five(tmp_path, nid, vol)
+    _edit(tmp_path, nid, vol, {"op": "move", "beat": a, "after": c}, {"op": "delete", "beat": a})
+    assert _goals(tmp_path, nid, vol) == ["目标2", "目标3", "目标4", "目标5"]
+    _edit(tmp_path, nid, vol, {"op": "move", "beat": b, "after": "end"})
+    assert _goals(tmp_path, nid, vol) == ["目标3", "目标4", "目标5", "目标2"]
+
+
+def test_undo_edit_still_works_after_writing_elsewhere_or_renaming_the_line(tmp_path, nid, vol):
+    line = lines.create_line(tmp_path, nid, "暗线", "作用")
+    a, b = (_add(tmp_path, nid, vol, g, line_id=line["id"], kind="伏笔")["id"] for g in "甲乙")
+    _add(tmp_path, nid, vol, "丙")
+    other = _card_of(tmp_path, nid, vol, [], "planned")
+    mine = _card_of(tmp_path, nid, vol, [b])
+    before = beats.list_beats(tmp_path, nid, vol)
+    got = _edit(tmp_path, nid, vol, {"op": "delete", "beat": a})
+    chapter = plan.add_planned_chapter(tmp_path, nid, other, volume=vol)
+    with db.session(tmp_path, nid) as s:
+        s.get(Chapter, chapter["id"]).status = "done"  # 别的卡写了一章
+    plan.add_planned_chapter(tmp_path, nid, mine, volume=vol)  # 节拍所在的卡多了计划章（卡的状态变了，没开写）
+    lines.edit_line(tmp_path, nid, line["id"], name="改了名的线")
+    assert beats.can_undo_edit(tmp_path, nid, got["change_id"]) is True
+    beats.undo_edit(tmp_path, nid, got["change_id"])
+    after = beats.list_beats(tmp_path, nid, vol)
+    assert [x["id"] for x in after] == [x["id"] for x in before]
+    assert after[0]["line"]["name"] == "改了名的线" and after[0]["created"] == before[0]["created"]
+
+
+def test_undo_edit_puts_a_pending_beat_in_the_middle_back_where_it_was(tmp_path, nid, vol):
+    a = _add(tmp_path, nid, vol, "甲")["id"]
+    beats.add_beat(tmp_path, nid, vol, {"goal": "提议"}, state="pending")
+    _add(tmp_path, nid, vol, "丙")
+    before = beats.list_beats(tmp_path, nid, vol)
+    got = _edit(
+        tmp_path, nid, vol, {"op": "delete", "beat": a}, {"op": "add", "after": "end", "fields": {"goal": "新"}}
+    )
+    beats.undo_edit(tmp_path, nid, got["change_id"])
+    assert beats.list_beats(tmp_path, nid, vol) == before
+
+
+def test_undo_refusals_name_the_position_before_the_edit(tmp_path, nid, vol):
+    _add(tmp_path, nid, vol, "甲")
+    beats.add_beat(tmp_path, nid, vol, {"goal": "提议"}, state="pending")
+    line = lines.create_line(tmp_path, nid, "暗线", "作用")
+    third = _add(tmp_path, nid, vol, "丙", line_id=line["id"], kind="伏笔")["id"]
+    got = _edit(tmp_path, nid, vol, {"op": "delete", "beat": third})
+    lines.delete_line(tmp_path, nid, line["id"])
+    with pytest.raises(InvalidInput, match="第 3 个节拍挂的线已经被删了"):
+        beats.undo_edit(tmp_path, nid, got["change_id"])

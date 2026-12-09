@@ -494,7 +494,7 @@ def parse_direction_beats(reply: str, line_ids: dict[str, str]) -> list[dict]:
 # ---- 卷页「主线」一步的起草 ----
 
 MAINLINE_MIN_NODES = 2  # 至少有开头和卷末
-_DEFAULT_KIND = "进展"  # 模型没写种类时默认填它，不为这一栏让模型重写
+DEFAULT_KIND = "进展"  # 模型没写种类时默认填它，不为这一栏让模型重写
 # 文字稿里每个节点逐行列的栏：(栏名, 节点字段)；回收伏笔显示模型写的编号
 _MAINLINE_ROWS = (
     ("谁", "who"),
@@ -508,6 +508,9 @@ _MAINLINE_ROWS = (
     ("埋下", "plant"),
     ("回收", "close_seed"),
 )
+
+
+_PREVIEW_KEYS = ("goal", "who", "place", "conflict", "outcome", "change", "why", "note", "kind", "plant")
 
 
 class _MainlineLine(BaseModel):
@@ -531,7 +534,9 @@ def _mainline_doc(nodes: list[tuple[int, dict, str]], role: str) -> str:
 
 def parse_mainline(reply: str, seed_codes: dict[str, str], line_names: set[str], main_name: str | None) -> dict:
     """主线起草回复 {"线": {名字, 作用} 或 null, "节点": [{谁, 地点, 目标, 冲突, 结果, 主角变化, 理由, 备注, 种类, 埋下, 回收伏笔}…]}
-    -> {"line": {name, role} 或 None, "nodes": [节点字段字典…], "docs": {"主线：<线名>": 文字稿}}。
+    -> {"line": {name, role} 或 None, "nodes": [节点字段字典…], "docs": {"主线：<线名>": 文字稿},
+        "preview": {"name": 线名, "role": 新线的作用（已有主线时空串）, "nodes": [{goal, who, place, conflict, outcome, change, why, note,
+        kind, plant, close}…]}}；preview 给页面逐个画节点，close 是回收的伏笔编号（没有是空串）。
     seed_codes 是没收的伏笔 {编号: id}；line_names 是线库里全部线名（含待确认的）；main_name 是书里已有的主线名，没有是 None
     （有主线时「线」一律忽略，节点接在已有主线上）。节点的线在写库时才定（挂主线），所以节点里的「线」忽略。
     不合格抛 AgentOutputError 让模型重写：节点不到两个、某栏超长、目标空、回收的编号不在清单里、种类写了但不是三种之一、
@@ -553,11 +558,17 @@ def parse_mainline(reply: str, seed_codes: dict[str, str], line_names: set[str],
         item = _validate(_BeatItem, raw, f"第 {n} 个节点").model_copy(update={"line": ""})
         if item.kind and item.kind not in LINE_KINDS:
             raise AgentOutputError(f"第 {n} 个节点的种类只能是 {' / '.join(LINE_KINDS)}：{item.kind}")
-        fields = {**_beat_fields(item, {}, seed_codes, strict=True), "kind": item.kind or _DEFAULT_KIND}
+        fields = {**_beat_fields(item, {}, seed_codes, strict=True), "kind": item.kind or DEFAULT_KIND}
         nodes.append(fields)
         shown.append((n, fields, item.close_seed))
     name = main_name if line is None else line["name"]
-    return {"line": line, "nodes": nodes, "docs": {f"主线：{name}": _mainline_doc(shown, line["role"] if line else "")}}
+    role = line["role"] if line else ""
+    preview = {
+        "name": name,
+        "role": role,
+        "nodes": [{**{key: fields[key] for key in _PREVIEW_KEYS}, "close": code} for _, fields, code in shown],
+    }
+    return {"line": line, "nodes": nodes, "docs": {f"主线：{name}": _mainline_doc(shown, role)}, "preview": preview}
 
 
 class _Link(BaseModel):

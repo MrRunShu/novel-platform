@@ -10,13 +10,14 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   book_changed {verb, what}（改了书名题材：没有撤销）；
-  beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
+  beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；
+  beats_edited {change_id, volume, summary}（聊天批量改了这一卷的节拍：撤销走 /beats/undo/<change_id>）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
   directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：读过的技巧名，写下的思考加模型内部思考摘要）；
   think_failed {reason}（这次没想成，照常回复）；
   draft {draft_id, ref, name, title, text}（专门起草出了一稿，还没写进库：页面把全文画成一条消息；写进库时的 changed / node_created 带同一个 draft_id）；
-  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {docs, can_revise}（开书、卷页的主线：流程停在哪一步、起草好的稿；见 opening.py，这时作者的话不经过 agent）；
+  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {docs, can_revise, preview?}（开书、卷页的主线：流程停在哪一步、起草好的稿；见 opening.py，这时作者的话不经过 agent）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 
@@ -69,6 +70,7 @@ from novel_platform.storage import (
     plan,
     proposals,
     refs,
+    seeds,
 )
 
 if TYPE_CHECKING:
@@ -85,6 +87,7 @@ _HISTORY_EVENTS = (
     "node_created",
     "book_changed",
     "beats_placed",
+    "beats_edited",
     "card_created",
     "skill_read",
     "draft",
@@ -451,6 +454,7 @@ class ChatManager:
                 ],
                 # 只给已确认的：待采纳的是 AI 的提议，作者还没认（主线节点存下即已确认）
                 "beats": [b for b in beats.list_beats(svc.root, novel_id, volume) if b["state"] == ""],
+                "seeds": seeds.unclosed_seeds(svc.root, novel_id),
             }
         return context.planning_material(
             [by_name[n] for n in _FULL_DOCS if n in by_name],
@@ -1029,7 +1033,7 @@ class ChatManager:
     def history(self, novel_id: str, session_id: str) -> dict:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
         消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
-        （已改、新建、放了节拍、建了卡、查过技巧、停止过、聊天问题卡的问和答）。能撤销的几种 data 带 undoable：现在还能不能撤。"""
+        （已改、新建、放了节拍、改了节拍、建了卡、查过技巧、停止过、聊天问题卡的问和答）。能撤销的几种 data 带 undoable：现在还能不能撤。"""
         session = self._check_session(novel_id, session_id)
         busy = self.is_busy(novel_id, session_id)  # 先读：读完才结束的回复，页面再轮询一次就拿到了
         found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
@@ -1043,6 +1047,8 @@ class ChatManager:
             elif item.get("event") == "beats_placed":  # 撤销是拒绝节拍：还有待确认的才撤得了
                 table = beats.list_beats(root, novel_id, data["volume"])
                 undoable = any(b["id"] in data["beat_ids"] and b["state"] == proposals.PENDING for b in table)
+            elif item.get("event") == "beats_edited":
+                undoable = beats.can_undo_edit(root, novel_id, data["change_id"])
             else:
                 continue
             item["data"] = {**data, "undoable": undoable}

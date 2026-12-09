@@ -482,6 +482,12 @@ def _settle_relations(s: Session, record_ids) -> None:
     )
 
 
+def next_serial(root: Path, novel_id: str) -> int:
+    """下一条新线会拿到的颜色序号（和 new_line 的发法一样，只读不改）：看稿时还没建的线要先用它的颜色。"""
+    with novels.session(root, novel_id) as s:
+        return novels.get_book(s, novel_id).line_serial + 1
+
+
 def new_line(
     s: Session,
     novel_id: str,

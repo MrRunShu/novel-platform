@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import db, lines, plan
+from novel_platform.storage import beats, db, lines, plan
 from novel_platform.storage.models import Beat
 
 MISSING = fake_id("zzzz")
@@ -164,3 +164,16 @@ def test_check_errors(env):
 
 def test_there_is_no_propose_route_because_proposing_goes_through_chat(env):
     assert env.client.post(f"{env.vbase}/beats/propose", json={"answers": ""}).status_code in (404, 405)
+
+
+def test_undo_a_chat_edit_restores_the_beats(env):
+    first, _ = make(env, "甲"), make(env, "乙")
+    got = beats.edit_volume(env.root, env.nid, env.vol, [{"op": "delete", "beat": first["id"]}], "删了一个")
+    assert goals(env) == ["乙"]
+    r = env.client.post(f"{env.base}/beats/undo/{got['change_id']}")
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert goals(env) == ["甲", "乙"]
+
+
+def test_undo_a_chat_edit_that_is_not_recorded(env):
+    error(env.client.post(f"{env.base}/beats/undo/0123456789ab"), 404)

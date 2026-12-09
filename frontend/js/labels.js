@@ -9,6 +9,7 @@ export const LABELS = {
     changed: "已改",
     added: "已新增",
     beats: (n) => `${n} 个建议节拍`, // 卷纲落笔后放出的待确认节拍（画布里这一行写的是故事卡，这一轮改成节拍）
+    beatsEdited: (summary) => `节拍表：${summary}`, // 聊天里 AI 直接改了这一卷的节拍（edit_beats）
   },
   summarized: "更早的对话已压缩成摘要",
   stopping: "正在停，这一步做完就停",
@@ -121,6 +122,8 @@ export const LABELS = {
     expand: "展开",
     chapterCount: (n) => `${n} 章`,
     pointCount: (n) => `${n} 条`,
+    nodeCount: (n) => `${n} 个节点`,
+    openLine: "看这条线",
     cancel: "取消",
     askReason: "哪里不满意？可以不填",
     reasonHint: "比如：章数太多；终点不对",
@@ -334,10 +337,16 @@ export const LINES = {
   axis: "轨迹",
   axisHint: "鼠标移到点上看是哪一章；点一个点，下面那条记录会高亮；双击也可以切换列表和竖线",
   recordsTitle: "记录",
-  // 线页面的「计划中」：挂在这条线上、还没写成正文的节拍（节拍表里同一批数据）
-  plannedTitle: "计划中",
-  plannedHint: (n) => `${n} 个节拍 · 还没写成正文`,
-  recSummary: (n, pending) => `${n} 条${pending ? ` · ${pending} 条待确认` : ""}`,
+  // 计划节点：挂在这条线上、还没写成正文的节拍（节拍表里同一批数据），接在记录后面画；看稿时还有这次的草稿节点
+  planGroup: "计划中（还没写成正文）",
+  planTag: "计划",
+  planLead: "计划中",
+  planMeta: (vol, kind) => `${vol} · ${kind}`,
+  planTip: (vol, kind) => `${LINES.planLead} · ${LINES.planMeta(vol, kind)}`,
+  sheetTitle: "AI 构思的主线 · 等你采纳",
+  sheetBack: "返回卷纲",
+  sheetNoMain: "书里的主线找不到了，刷新页面再试试",
+  recSummary: (n, pending, planned) => `${n} 条${pending ? ` · ${pending} 条待确认` : ""}${planned ? ` · ${planned} 个计划节点` : ""}`,
   view: "记录的显示方式",
   viewList: "列表",
   viewLine: "竖线",

@@ -1,4 +1,4 @@
-"""节拍表的路由：读、手写一个、改、删、上移下移、合成建议卡、检验。AI 提的节拍是待确认的，采纳和拒绝走 /pending（api/lines.py）。
+"""节拍表的路由：读、手写一个、改、删、上移下移、合成建议卡、检验、撤销聊天里的一批改动。AI 提的节拍是待确认的，采纳和拒绝走 /pending（api/lines.py）。
 校验都在 storage/beats.py 的入口函数里，这里不重复。
 """
 
@@ -71,6 +71,13 @@ def put_beat(novel_id: str, beat_id: str, body: BeatEditIn, svc: Svc):
 @router.delete("/beats/{beat_id}")
 def delete_beat(novel_id: str, beat_id: str, svc: Svc):
     beats.delete_beat(svc.root, novel_id, beat_id)
+    return {"ok": True}
+
+
+@router.post("/beats/undo/{change_id}")
+def undo_beats_edit(novel_id: str, change_id: str, svc: Svc):
+    """撤销聊天里 AI 对一卷节拍表的一批改动（聊天「已改」行的撤销按钮）。"""
+    beats.undo_edit(svc.root, novel_id, change_id)
     return {"ok": True}
 
 

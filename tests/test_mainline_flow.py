@@ -5,6 +5,7 @@
 经 service 和聊天的部分标 @pytest.mark.mainline（不标时 conftest 让卷页不走主线流程）。
 """
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from conftest import (
     FakeChat,
     FakeToolChat,
     ai_message,
+    chat_history,
     chat_send,
     chat_session,
     leave_opening,
@@ -25,6 +27,8 @@ from langgraph.types import Command
 from sqlalchemy import inspect, select, text
 
 from novel_platform.app import create_app
+from novel_platform.chat.opening import _drafted
+from novel_platform.chat.scope import WORLD
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import mainline_task
@@ -681,7 +685,10 @@ def test_flow_scopes_world_and_volume_do_not_mix_and_deleting_the_book_takes_eve
     assert got["question"] == Q1
     with pytest.raises(InvalidInput):
         svc.start_flow(nid, page.scope, ["s1"])  # 卷里没有世界观的站
-    assert page.client.post(f"{page.base}/flows/start", json={"scope": "volume:" + "a" * 12, "queue": []}).status_code == 404
+    assert (
+        page.client.post(f"{page.base}/flows/start", json={"scope": "volume:" + "a" * 12, "queue": []}).status_code
+        == 404
+    )
     assert page.client.delete(page.base).status_code == 200
     assert {f"{nid}:world", f"{nid}:{page.scope}"} <= set(svc._flow_locks)
     assert nid not in [b["id"] for b in page.client.get("/api/novels").json()]
@@ -756,3 +763,109 @@ def test_auto_first_volume_switch_off_and_old_books_keep_their_volume(tmp_path):
         conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))
     db.ensure_schema(engine)
     assert len(plan.list_volumes(tmp_path, old)) == 1
+
+
+# ---- 主线建议卡：审稿内容带给页面画线的 preview（草稿只在断点里，不写库） ----
+
+
+def _planted_seed(root, nid, what) -> dict:
+    seed = seeds.add_seed(root, nid, what)
+    with db.session(root, nid) as s:
+        s.get(Seed, seed["id"]).planted = True
+    return seed
+
+
+def _line_serial(root, nid) -> int:
+    with db.session(root, nid) as s:
+        return novels.get_book(s, nid).line_serial
+
+
+CLOSING = (node("抱着木板漂在海上"), node("找到荒岛", 回收伏笔="S1", 种类="收束"), node("战胜区域副本 boss"))
+
+
+@pytest.mark.mainline
+def test_mainline_review_preview_reaches_the_pause_the_chat_event_and_the_outline(tmp_path):
+    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*CLOSING, line=NEW_LINE)])
+    _planted_seed(page.root, page.nid, "猎枪")
+    events = page.send("掉在海中央")
+    [drafted] = events_named(events, "flow_draft")
+    for preview in (page.pending()["preview"], drafted["preview"], page.outline()["flow"]["preview"]):
+        assert (preview["name"], preview["role"], preview["new"]) == ("求生", "从海上活下来，回到陆地", True)
+        assert "line_id" not in preview
+        assert preview["serial"] == _line_serial(page.root, page.nid) + 1
+        assert preview["volume"]["id"] == page.vol and preview["volume"]["position"] == 1
+        assert len(preview["nodes"]) == len(CLOSING)
+        first = preview["nodes"][0]
+        assert (first["goal"], first["change"], first["why"]) == (
+            "抱着木板漂在海上",
+            "更能忍",
+            "用了主线串剧情逐级升：先给绝境",
+        )
+        closing = preview["nodes"][1]
+        assert (closing["close"], closing["close_what"], closing["kind"]) == ("S1", "猎枪", "收束")
+        assert (first["close"], first["close_what"]) == ("", "")
+    assert lines.list_lines(page.root, page.nid) == []  # 草稿不进库
+
+
+@pytest.mark.mainline
+def test_mainline_preview_serial_is_the_colour_the_saved_line_gets(tmp_path):
+    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
+    page.send("掉在海中央")
+    serial = page.pending()["preview"]["serial"]
+    page.press("save")
+    [main] = main_lines(page.root, page.nid)
+    assert main.serial == serial
+
+
+@pytest.mark.mainline
+def test_mainline_preview_existing_line_takes_the_main_lines_colour_and_role(tmp_path):
+    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE), RESPOND_DRAFT, mainline(*THREE)])
+    page.send("掉在海中央")
+    page.press("save")
+    [main] = main_lines(page.root, page.nid)
+    page.vol = plan.create_volume(page.root, page.nid)
+    page.scope = f"volume:{page.vol}"
+    page.send("上了岸")
+    preview = page.pending()["preview"]
+    assert (preview["new"], preview["serial"], preview["role"]) == (False, main.serial, "从海上活下来，回到陆地")
+    assert preview["name"] == "求生" and preview["volume"]["position"] == 2
+
+
+@pytest.mark.mainline
+def test_mainline_draft_replaced_by_a_revision_and_dropped_by_skip(tmp_path):
+    revised = (node("被渔船救起"), node("卷末夺船"))
+    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE), mainline(*revised, line=NEW_LINE)])
+    page.send("掉在海中央")
+    page.send("换一个开头")
+    preview = page.pending()["preview"]
+    assert [n["goal"] for n in preview["nodes"]] == ["被渔船救起", "卷末夺船"]
+    page.press("skip_step")
+    assert lines.list_lines(page.root, page.nid) == [] and beats.list_beats(page.root, page.nid, page.vol) == []
+    assert plan.mainline_done(page.root, page.nid, page.vol) is True
+
+
+@pytest.mark.mainline
+def test_review_without_preview_sends_the_draft_without_the_key(tmp_path):
+    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
+    task = page.svc.mainline_task
+
+    def parse(reply, ctx):  # 改动前起草、停在审稿的旧稿：没有 preview
+        draft = task.parse(reply, ctx)
+        draft.pop("preview")
+        return draft
+
+    page.svc.mainline_task = dataclasses.replace(task, parse=parse)
+    [drafted] = events_named(page.send("掉在海中央"), "flow_draft")
+    assert set(drafted) == {"docs", "can_revise"}
+    assert "preview" not in page.pending() and "preview" not in page.outline()["flow"]
+
+
+@pytest.mark.mainline
+def test_mainline_drafted_note_points_to_the_suggestion_card(tmp_path):
+    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
+    page.send("掉在海中央")
+    history = chat_history(page.svc, page.nid, page.scope)["messages"]
+    last = [m["text"] for m in history if m["role"] == "assistant"][-1]
+    assert last.endswith("（起草了：主线：求生；稿在聊天的建议卡里，采纳后在节拍表和线页面里看到）")
+    # 世界观开书起草后那句不变
+    assert _drafted([{"name": "总纲"}], WORLD) == "（起草了：总纲；稿在页面上，存下后可在设定里看到）"

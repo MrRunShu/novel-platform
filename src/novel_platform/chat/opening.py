@@ -2,7 +2,7 @@
 
 作者在聊天里说话或点按钮，这里把它翻译成对流程的回复，再把流程的结果翻译回聊天事件和聊天记忆：
   token {text}（AI 的话：回应、跳过固定问题的原因、要问的问题）
-  flow_draft {docs: [{name, text}], can_revise}（起草好了等作者看）
+  flow_draft {docs: [{name, text}], can_revise, preview?}（起草好了等作者看；preview 只有卷页主线有，是给建议卡和线页面画节点的结构）
   step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}
       phase 是 question / review / done；走完整张图时（done）多一项 next：世界观是进整卷的确认卡（next_step.world_done_card），卷是 None
 流程出错（模型调用失败）变成抛出的 LLMError，由调用方发 error 事件；进度留在流程里，作者再说一句就重试。
@@ -48,8 +48,10 @@ def _spoken(paused: dict, *, with_say: bool) -> str:
 
 def _drafted(docs: list[dict], scope: str) -> str:
     """AI 消息里记下的一行摘要。稿全文不进聊天记忆（每改一次涨一份）：稿在流程的检查点里，页面上看得到。"""
-    where = "在设定里看到" if scope == WORLD else "在节拍表和线页面里看到"
-    return f"（起草了：{'、'.join(d['name'] for d in docs)}；稿在页面上，存下后可{where}）"
+    names = "、".join(d["name"] for d in docs)
+    if scope == WORLD:
+        return f"（起草了：{names}；稿在页面上，存下后可在设定里看到）"
+    return f"（起草了：{names}；稿在聊天的建议卡里，采纳后在节拍表和线页面里看到）"
 
 
 def _is_ok(text: str) -> bool:
@@ -181,7 +183,8 @@ class Opening:
         spoken = "\n\n".join(p for p in (lead, _spoken(out, with_say=not revised)) if p)
         events = [_event("token", text=spoken)] if spoken else []
         if out["kind"] == "review":
-            events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"]))
+            extra = {"preview": out["preview"]} if "preview" in out else {}
+            events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"], **extra))
             spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"], self._scope)) if p)
         return spoken, [*events, _event("step", **step_view(out))]
 

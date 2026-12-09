@@ -8,6 +8,7 @@ import CrumbBar from "../components/CrumbBar.js";
 import DirectionStart from "../components/directions/DirectionStart.js";
 import ErrorNotice from "../components/ErrorNotice.js";
 import InlineName from "../components/InlineName.js";
+import LineSheet from "../components/lines/LineSheet.js";
 import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
 import VolumeToc from "../components/VolumeToc.js";
@@ -20,8 +21,9 @@ import { refreshSuggestions } from "../stores/chat.js";
 import { novels, UNTITLED } from "../stores/novel.js";
 
 // 整卷页：一个卷纲块加一大框故事卡，旁边和 AI 聊这一卷。
+// 主线流程停在审稿时，聊天里建议卡的"看这条线"把中间那张卡换成这条线的线页面（LineSheet，只读）；稿没了（采纳、跳过、重新起草）自动切回，刷新后默认是卷纲。
 export default {
-  components: { BeatBoard, CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, OutlineBlock, PageFrame, VolumeToc },
+  components: { BeatBoard, CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, LineSheet, OutlineBlock, PageFrame, VolumeToc },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -37,6 +39,13 @@ export default {
     const startedQuestion = ref(""); // 主线流程正停着、但聊天记录里可能没有的那一问（当开场白放），见 load、startMainline
     const starting = ref(false);
     const mainlineEnded = ref(false); // 主线这一步在这次进页面期间刚做完或跳过：不再紧跟着放 openingVolume，流程的结束语已经说过了
+    const chat = ref(null);
+    const draft = ref(null); // 聊天里正等采纳的主线稿（流程 preview），没有是 null
+    const draftOpen = ref(false); // 中间卡正显示这份稿的线页面
+    const onDraft = (p) => {
+      draft.value = p;
+      if (!p) draftOpen.value = false;
+    };
 
     const id = computed(() => route.params.id);
     const vol = computed(() => route.params.vol);
@@ -67,7 +76,7 @@ export default {
       [id, vol],
       () => {
         volumes.value = outline.value = cards.value = null;
-        outlineOpen.value = libOpen.value = beatsOpen.value = false;
+        outlineOpen.value = libOpen.value = beatsOpen.value = draftOpen.value = false;
         startedQuestion.value = "";
         mainlineEnded.value = false;
         load();
@@ -169,7 +178,7 @@ export default {
       UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, label, shownName,
       volume, outlineOpen, libOpen, beatsOpen, beatsTick, adding, openBeats, chatChanged, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
-      mainline, firstStep, starting, startMainline, CS: CHAT_SESSIONS,
+      mainline, firstStep, starting, startMainline, CS: CHAT_SESSIONS, chat, draft, draftOpen, onDraft, acceptDraft: () => chat.value.acceptDraft(),
     };
   },
   template: `
@@ -182,7 +191,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :flow="outline?.flow ?? null" :opening-question="firstStep" :suggest-volume="vol" @changed="chatChanged">
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :flow="outline?.flow ?? null" :opening-question="firstStep" :suggest-volume="vol" ref="chat" @changed="chatChanged" @draft="onDraft" @open-draft="draftOpen = true">
             <template #banner>
               <div v-if="mainline === 'waiting'" class="mlwait" role="note">
                 <span class="mlwait__text">{{ CS.mainlineWaiting }}</span>
@@ -194,6 +203,8 @@ export default {
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!loaded" class="page__hint">加载中…</p>
+
+        <LineSheet v-else-if="draftOpen && draft" :novel-id="id" :preview="draft" :busy="!!chat?.busy" @accept="acceptDraft" @back="draftOpen = false" />
 
         <BeatBoard v-else-if="beatsOpen" :novel-id="id" :volume="vol" :tick="beatsTick" @cards-changed="load" />
 

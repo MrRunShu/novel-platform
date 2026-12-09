@@ -190,11 +190,27 @@ def mainline_task(step: dict) -> Task:
         return context.mainline_draft_input(_answers(state, step["id"]), state["idea"], material, state["revisions"])
 
     def parse(reply, ctx):
+        # preview 是给页面画线的：parse_mainline 只认得回复，颜色、卷、伏笔原文这些库里的东西在这里补
         root, novel_id = ctx["root"], ctx["novel_id"]
-        codes = {x["code"]: x["id"] for x in seeds.unclosed_seeds(root, novel_id)}
+        unclosed = seeds.unclosed_seeds(root, novel_id)
         all_lines = lines.list_lines(root, novel_id)
         main = _main_line(all_lines)
-        return parse_mainline(reply, codes, {x["name"] for x in all_lines}, main["name"] if main else None)
+        draft = parse_mainline(
+            reply,
+            {x["code"]: x["id"] for x in unclosed},
+            {x["name"] for x in all_lines},
+            main["name"] if main else None,
+        )
+        what = {x["code"]: x["what"] for x in unclosed}
+        preview = draft["preview"]
+        preview.update(
+            new=main is None,
+            serial=main["serial"] if main else lines.next_serial(root, novel_id),
+            role=main["role"] if main else preview["role"],
+            volume=plan.read_volume(root, novel_id, ctx["volume"]),
+            nodes=[{**n, "close_what": what.get(n["close"], "")} for n in preview["nodes"]],
+        )
+        return draft
 
     def write(ctx, draft):
         saved = beats.add_mainline(ctx["root"], ctx["novel_id"], ctx["volume"], draft["nodes"], draft["line"])

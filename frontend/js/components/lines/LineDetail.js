@@ -7,13 +7,14 @@ import LinePicker from "./LinePicker.js";
 import LineRecords from "./LineRecords.js";
 import PopMenu from "../PopMenu.js";
 import { api, errorText } from "../../api.js";
-import { volumeTitle } from "../../format.js";
-import { BEATS, LINES } from "../../labels.js";
+import { LINES } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 import { setQuote } from "../../stores/chat.js";
 
-// 展开的一条线（线库页里双击一行进来，在同一个内容组件里）：纲块（线名和作用就地改，引用、⋯）、轨迹、记录、计划中。
-// 「计划中」是挂在这条线上、还没写成正文的节拍（GET /lines/{id} 的 planned，和节拍表同一批数据；要改去节拍表），线还没有记录时也显示。
+// 展开的一条线（线库页里双击一行进来，在同一个内容组件里）：纲块（线名和作用就地改，引用、⋯）、轨迹、记录。
+// 计划节点（和看稿时这次的草稿节点）画在轨迹和记录里：已确认的是 GET /lines/{id} 的 planned（和节拍表同一批数据；要改去节拍表），
+// 草稿是 draft（卷页主线流程停在审稿时的 preview，不在库里）。两者合成 planNodes 只算一次，轨迹和记录都只收这一个数组。
+// readonly 用于弹层看稿（LineSheet），只看不改：没有任何改线、改记录、跳转的入口。
 // 对线的所有改动都在这里调接口，改完 emit changed 让页面重新取；去别的线 / 回列表由页面决定（open-line、back）。
 export default {
   components: { ConfirmDialog, InlineName, LineAxis, LineTags, LinePicker, LineRecords, PopMenu },
@@ -22,6 +23,8 @@ export default {
     line: { type: Object, required: true }, // GET /lines/{id}
     people: { type: Array, default: () => [] }, // 相关人物（列表接口才有）
     lines: { type: Array, required: true }, // 线库里的全部线：选"并入哪条"、汇流的拼色要用
+    draft: { type: Object, default: null }, // 看稿时这次的草稿（流程 preview：{volume, nodes}），排在已确认的计划节点后面
+    readonly: Boolean,
   },
   emits: ["changed", "open-line", "back"],
   setup(props, { emit }) {
@@ -51,6 +54,17 @@ export default {
     });
     const serials = computed(() => Object.fromEntries(props.lines.map((l) => [l.id, l.serial])));
     const peopleText = computed(() => props.people.map((p) => p.name).join("、"));
+    // 已确认的在前、草稿在后，统一成同一个形状：轨迹和记录的两种画法都按它画
+    const planNodes = computed(() => [
+      ...(props.line.planned ?? []).map((b) => ({
+        key: b.id, goal: b.goal, change: b.change, why: b.why, note: b.note, plant: b.plant,
+        closeText: b.close_seed?.what ?? "", volume: b.volume, kind: b.kind, draft: false,
+      })),
+      ...(props.draft?.nodes ?? []).map((n, i) => ({
+        key: `draft:${i}`, goal: n.goal, change: n.change, why: n.why, note: n.note, plant: n.plant,
+        closeText: n.close_what, volume: props.draft.volume, kind: n.kind, draft: true,
+      })),
+    ]);
 
     const saveField = (field) => async (value) => {
       await api("PUT", `${base()}/lines/${encodeURIComponent(props.line.id)}`, { [field]: value });
@@ -122,8 +136,8 @@ export default {
 
     return {
       view, picked, picker, dropping, removing, busy, error, closed, counts, serials, peopleText, vars: computed(() => lineVars(props.line.serial)),
-      saveName, saveRole, flags, texts, toggleFlag, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES, BEATS,
-      planned: computed(() => props.line.planned ?? []), volumeTitle,
+      saveName, saveRole, flags, texts, toggleFlag, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES,
+      planNodes,
     };
   },
   template: `
@@ -132,7 +146,7 @@ export default {
         <span class="lblock__bar" aria-hidden="true"></span>
         <div class="lblock__top">
           <span class="lblock__kick">{{ LINES.line }}</span>
-          <span class="lblock__acts">
+          <span v-if="!readonly" class="lblock__acts">
             <button type="button" class="soft-btn soft-btn--bold" @click="quote">{{ LINES.quote }}</button>
             <PopMenu align="right" :width="230" down menu>
               <template #trigger="{ toggle, open }">
@@ -147,59 +161,47 @@ export default {
           </span>
         </div>
         <h1 class="lblock__name">
-          <InlineName :value="line.name" :label="LINES.editName" :max="60" :save="saveName"><span class="inline-name__text">{{ line.name }}</span></InlineName>
+          <span v-if="readonly" class="inline-name__text">{{ line.name }}</span>
+          <InlineName v-else :value="line.name" :label="LINES.editName" :max="60" :save="saveName"><span class="inline-name__text">{{ line.name }}</span></InlineName>
           <LineTags :line="line" />
         </h1>
         <p class="lblock__role"><span class="lblock__role-label">{{ LINES.role }}</span>
-          <InlineName :value="line.role" :label="LINES.editRole" :max="500" :save="saveRole"><span class="inline-name__text lblock__role-text">{{ line.role || '—' }}</span></InlineName>
+          <span v-if="readonly" class="inline-name__text lblock__role-text">{{ line.role || '—' }}</span>
+          <InlineName v-else :value="line.role" :label="LINES.editRole" :max="500" :save="saveRole"><span class="inline-name__text lblock__role-text">{{ line.role || '—' }}</span></InlineName>
         </p>
         <p v-if="line.is_reference" class="lblock__ref">{{ LINES.props.referenceNote }}</p>
         <div class="lprops">
           <div class="lprops__flags" role="group" :aria-label="LINES.props.flags">
-            <button v-for="f in flags" :key="f.field" type="button" class="lflag" :class="{ 'lflag--on': f.on }" :aria-pressed="f.on" :title="f.tip" @click="toggleFlag(f)">{{ f.label }}</button>
+            <template v-if="readonly"><span v-for="f in flags" :key="f.field" class="lflag lflag--static" :class="{ 'lflag--on': f.on }" :title="f.tip">{{ f.label }}</span></template>
+            <button v-else v-for="f in flags" :key="f.field" type="button" class="lflag" :class="{ 'lflag--on': f.on }" :aria-pressed="f.on" :title="f.tip" @click="toggleFlag(f)">{{ f.label }}</button>
           </div>
           <p v-for="t in texts" :key="t.field" class="lprops__row"><span class="lprops__k">{{ t.label }}</span>
-            <InlineName :value="line[t.field]" :label="t.label" :placeholder="t.holder" :max="500" :save="t.save"><span class="inline-name__text lprops__v" :class="{ 'lprops__v--empty': !line[t.field] }">{{ line[t.field] || t.holder }}</span></InlineName>
+            <span v-if="readonly" class="inline-name__text lprops__v" :class="{ 'lprops__v--empty': !line[t.field] }">{{ line[t.field] || '—' }}</span>
+            <InlineName v-else :value="line[t.field]" :label="t.label" :placeholder="t.holder" :max="500" :save="t.save"><span class="inline-name__text lprops__v" :class="{ 'lprops__v--empty': !line[t.field] }">{{ line[t.field] || t.holder }}</span></InlineName>
           </p>
         </div>
         <div class="lblock__stat">
           <span>{{ counts.text }}</span>
           <span>{{ LINES.people(peopleText) }}</span>
-          <span v-for="o in line.opened_by || []" :key="o.line_id">{{ LINES.openedByPre }} <button type="button" class="lkb" @click="$emit('open-line', o.line_id)">{{ o.line_name }}</button> {{ LINES.openedBy }}</span>
+          <span v-for="o in line.opened_by || []" :key="o.line_id">{{ LINES.openedByPre }} <template v-if="readonly">{{ o.line_name }}</template><button v-else type="button" class="lkb" @click="$emit('open-line', o.line_id)">{{ o.line_name }}</button> {{ LINES.openedBy }}</span>
         </div>
       </section>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
 
-      <section v-if="line.records.length" class="lsec">
+      <section v-if="line.records.length || planNodes.length" class="lsec">
         <div class="lsec__head"><h2 class="lsec__title">{{ LINES.axis }}</h2><span class="lsec__hint">{{ LINES.axisHint }}</span></div>
-        <LineAxis :records="line.records" :picked="picked" :closed="closed" @pick="pickDot" @toggle="toggleView" />
+        <LineAxis :records="line.records" :planned="planNodes" :picked="picked" :closed="closed" @pick="pickDot" @toggle="toggleView" />
       </section>
 
       <section class="lsec">
         <div class="lsec__head lsec__head--between">
-          <span class="lsec__lead"><h2 class="lsec__title">{{ LINES.recordsTitle }}</h2><span class="lsec__hint">{{ LINES.recSummary(counts.ok, counts.pending) }}</span></span>
+          <span class="lsec__lead"><h2 class="lsec__title">{{ LINES.recordsTitle }}</h2><span class="lsec__hint">{{ LINES.recSummary(counts.ok, counts.pending, planNodes.length) }}</span></span>
           <span class="seg" role="group" :aria-label="LINES.view">
             <button type="button" class="seg__btn" :class="{ 'seg__btn--on': view === 'list' }" :aria-pressed="view === 'list'" @click="view = 'list'">{{ LINES.viewList }}</button>
             <button type="button" class="seg__btn" :class="{ 'seg__btn--on': view === 'line' }" :aria-pressed="view === 'line'" @click="view = 'line'">{{ LINES.viewLine }}</button>
           </span>
         </div>
-        <LineRecords :novel-id="novelId" :line="line" :view="view" :picked="picked" :closed="closed" :serials="serials" @act="act" @open-line="$emit('open-line', $event)" @changed="$emit('changed')" />
-      </section>
-
-      <section v-if="planned.length" class="lsec">
-        <div class="lsec__head"><h2 class="lsec__title">{{ LINES.plannedTitle }}</h2><span class="lsec__hint">{{ LINES.plannedHint(planned.length) }}</span></div>
-        <ol class="lplan">
-          <li v-for="b in planned" :key="b.id" class="lplan__item">
-            <span class="lplan__vol">{{ volumeTitle(b.volume) }}</span>
-            <span class="lplan__goal serif">{{ b.goal }}</span>
-            <span v-if="b.change" class="lplan__row"><span class="lplan__k">{{ BEATS.field.change }}</span>{{ b.change }}</span>
-            <span v-if="b.why" class="lplan__row"><span class="lplan__k">{{ BEATS.field.why }}</span>{{ b.why }}</span>
-            <span v-if="b.plant || b.close_seed" class="lplan__row lplan__seed">
-              <span v-if="b.plant">{{ BEATS.plant(b.plant) }}</span>
-              <span v-if="b.close_seed">{{ BEATS.close(b.close_seed.what) }}</span>
-            </span>
-          </li>
-        </ol>
+        <LineRecords :novel-id="novelId" :line="line" :planned="planNodes" :readonly="readonly" :view="view" :picked="picked" :closed="closed" :serials="serials" @act="act" @open-line="$emit('open-line', $event)" @changed="$emit('changed')" />
       </section>
 
       <LinePicker v-if="picker" :novel-id="novelId" :mode="picker.mode" :line="line" :record="picker.record" :lines="lines" @done="pickerDone" @cancel="picker = null" />

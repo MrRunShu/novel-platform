@@ -1,6 +1,6 @@
 import { computed, nextTick, ref } from "vue";
 import { errorText } from "../api.js";
-import { DIRECTIONS, LABELS, LINES } from "../labels.js";
+import { CHAT_SESSIONS, DIRECTIONS, LABELS, LINES } from "../labels.js";
 import DirectionCards from "./directions/DirectionCards.js";
 import LineRole from "./lines/LineRole.js";
 import { refreshSuggestions } from "../stores/chat.js";
@@ -11,6 +11,8 @@ import { refreshSuggestions } from "../stores/chat.js";
 // 按 item.kind 变样子：card（默认）是待采纳的卡，outline 是写好等采纳的卷纲（名字、一句话、各节标题、选定的方向，没有"撤销拒绝"），
 // directions 是 AI 提的三个方向，换成三张方向卡（DirectionCards，动作是 pick、clear，不是采纳、拒绝）。
 // lines 是聊天里提的、挂在这张卡上等确认的一条新线（名字、作用、"挂到这张卡：伏笔"）：拒绝不问原因，采纳后那一行旁边是"去重新规划"（canReplan 才有）。
+// mainline 是卷页主线流程起草好、停在审稿的稿（线名、作用、每个节点的目标）：按钮是"看这条线"（emit open，上层弹出线页面）和"采纳"，
+// 没有拒绝（不满意就在聊天里说，canRevise 时下面一行小字提示）。
 // 返回的承诺失败时这里显示原因。拒绝先在卡里原地展开一个"哪里不满意"输入框，确认了才真的拒绝。
 // 卡头右边有"收起／展开"：待采纳的卡默认展开，采纳、拒绝后聊天里留下的那一行（phase 不是 pending）默认收起，收起时只剩卡头和一行摘要。
 // 展开状态只在这张卡自己身上（页面会话里），不存后端。undone 为真：这一行记的采纳／拒绝已经被撤销，只作历史，不再有按钮。
@@ -27,7 +29,7 @@ export default {
     novelId: { type: String, default: "" }, // lines 的作用就地改要用
     undone: Boolean,
   },
-  emits: ["replan"],
+  emits: ["replan", "open"],
   setup(props) {
     const asking = ref(false);
     const reason = ref("");
@@ -50,7 +52,8 @@ export default {
     const summary = computed(() => {
       const { chapters, points, endpoint, one_line: oneLine } = props.item;
       const L = LABELS.suggest;
-      const parts = [chapters?.length ? L.chapterCount(chapters.length) : "", points?.length ? L.pointCount(points.length) : "", endpoint ? L.endpoint(endpoint) : "", chapters?.length ? "" : oneLine];
+      const count = props.item.kind === "mainline" ? L.nodeCount : L.pointCount;
+      const parts = [chapters?.length ? L.chapterCount(chapters.length) : "", points?.length ? count(points.length) : "", endpoint ? L.endpoint(endpoint) : "", chapters?.length ? "" : oneLine];
       return parts.filter(Boolean).join(" · ");
     });
     async function run(action) {
@@ -68,7 +71,7 @@ export default {
     }
     return {
       live, open, toggle, status, summary,
-      L: LABELS.suggest, SL: LINES.suggestLine, D: DIRECTIONS, planningText: LABELS.planning, asking, reason, busy, error, planning,
+      L: LABELS.suggest, SL: LINES.suggestLine, reviseHint: CHAT_SESSIONS.flowReviseHint, D: DIRECTIONS, planningText: LABELS.planning, asking, reason, busy, error, planning,
       onAccept: () => {
         planning.value = !!props.item.chapters && !props.item.chapters.length;
         return run(() => props.accept(props.item)).finally(() => (planning.value = false));
@@ -107,6 +110,13 @@ export default {
       <span v-if="item.act" class="sug__end">{{ SL.act(item.act) }}</span>
       <div v-if="item.phase === 'accepted' && !undone" class="sug__ok">{{ item.kind === 'lines' ? SL.adopted : L.adopted }}<button v-if="item.kind === 'lines' && canReplan" type="button" class="soft-btn sug__go" @click="$emit('replan')">{{ SL.replan }}</button></div>
       <div v-else-if="planning" class="sug__ok sug__plan" role="status">{{ planningText }}</div>
+      <template v-else-if="live && item.kind === 'mainline'">
+        <div class="sug__btns">
+          <button type="button" class="soft-btn" :disabled="busy" @click="$emit('open')">{{ L.openLine }}</button>
+          <button type="button" class="soft-btn soft-btn--deep" :disabled="busy" @click="onAccept">{{ L.accept }}</button>
+        </div>
+        <span v-if="item.canRevise" class="flowsave__hint">{{ reviseHint }}</span>
+      </template>
       <div v-else-if="live && !asking" class="sug__btns">
         <button type="button" class="soft-btn soft-btn--deep" :disabled="busy" @click="onAccept">{{ L.accept }}</button>
         <button type="button" class="soft-btn" :disabled="busy" @click="item.kind === 'lines' ? onReject() : (asking = true)">{{ L.reject }}</button>

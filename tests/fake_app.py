@@ -91,10 +91,11 @@ def _mainline_node(goal: str, change: str, why: str) -> dict:
 def _mainline_draft(user: str, n: int) -> str:
     """卷页主线起草：开头、中间一件事、卷末三个节点；书里还没有主线时起一条新线（名字带次数，不和线库重名）。"""
     line = None if "书里已有主线" in user else {"名字": f"手册之谜{n}", "作用": "查清手册为什么多出三页"}
+    mark = "（改稿）" if "修改要求" in user else ""  # 改稿时目标带记号，页面上分得出新旧稿
     nodes = [
-        _mainline_node("入职第一夜活下来", "从不信规则到半信半疑", "主角的想要：先活下来"),
-        _mainline_node("读懂手册多出的第一页", "开始主动查规则", "因果串起线的节点：活下来所以要查"),
-        _mainline_node("找到写下三页的人", "从被动求生到主动追查", "主线串剧情逐级升：卷末升一级"),
+        _mainline_node("入职第一夜活下来" + mark, "从不信规则到半信半疑", "主角的想要：先活下来"),
+        _mainline_node("读懂手册多出的第一页" + mark, "开始主动查规则", "因果串起线的节点：活下来所以要查"),
+        _mainline_node("找到写下三页的人" + mark, "从被动求生到主动追查", "主线串剧情逐级升：卷末升一级"),
     ]
     return _json({"线": line, "节点": nodes})
 
@@ -266,6 +267,7 @@ NEW_CARD = (
 def planning_reply(messages: list) -> AIMessage | None:
     """聊整卷、聊故事卡的脚本，同样按"最后收到的是什么"现算；已有卡的页面返回 None，走固定回复。
     整卷页说第一句：起草卷纲；说第二句：写进去（节拍表里出现待确认节拍）→ 弹确认卡去新故事卡页。
+    整卷页说的话里有「删了」：删掉节拍表里第一个没开写的节拍（edit_beats），聊天里出现可撤销的「已改」行。
     新故事卡页说一句：建卡并拆章（页面换到新卡页）。"""
     system, last = messages[0].content, messages[-1]
     said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
@@ -280,6 +282,18 @@ def planning_reply(messages: list) -> AIMessage | None:
         return made
 
     if VOLUME_MARK in system:
+        if not done and "删了" in said.additional_kwargs["chat"]["text"]:
+            table = material.rsplit("### 本卷节拍表", 1)[-1].split("\n###", 1)[0]  # 最近一次带来的节拍表
+            free = [
+                m[1]
+                for m in re.finditer(r"- 第 \d+ 个（id ([0-9a-z]+)）：(.*)", table)
+                if "（卡已开写，不能改）" not in m[2]
+            ]
+            if free:
+                ops = [{"op": "delete", "beat": free[0]}]
+                return call("", ("edit_beats", {"ops": ops, "summary": "删掉了一个节点"}))
+        if done == "edit_beats":
+            return call("删好了，不对可以点撤销。")
         if not done:
             if drafted := _draft_ids(messages):
                 return call("好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))

@@ -78,6 +78,8 @@ const DraftBubble = {
 // 开书、聊整卷、聊故事卡都是普通聊天。开场白两种：世界观页 opening 为真时空对话里放一句；
 // 整卷页（还没卷纲，或主线这一步的第一问）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
 // 固定步骤条（FlowBar）在世界观页（开书）和整卷页（主线）出现；banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
+// 卷页主线的稿是一张建议卡：点"看这条线"emit open-draft，由卷页把中间那张卡换成这条线的线页面；稿有变化就 emit draft（preview 或 null），
+// 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观的稿是文字气泡。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
   components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
@@ -96,7 +98,7 @@ export default {
     questions: { type: Array, default: () => [] }, // 卡页：这张卡"缺信息的问题" [{q, a}]，非空就在消息流里放问题卡（只用于有 planBase 的卡页）
     suggestVolume: { type: String, default: "" }, // 有值：消息流末尾放这一卷里待采纳的建议卡（卡页只放这张卡自己的）；空串不放
   },
-  emits: ["changed", "card-created", "leave", "write-all", "rewrite-chapters", "write-after-accept", "stop-write", "see-result", "replan"],
+  emits: ["changed", "card-created", "leave", "write-all", "rewrite-chapters", "write-after-accept", "stop-write", "see-result", "replan", "draft", "open-draft"],
   setup(props, { emit }) {
     const { go } = useGoto();
     // 建议卡从库现算：进入页面、聊天规划了章表、页面别处规划了章表、采纳拒绝之后都重取
@@ -136,7 +138,8 @@ export default {
     // 不管是换页面还是换对话，"交给 AI"的状态都重置（它的行只在消息里，load 会清空）；
     // 只有页面范围变了才重新取对话列表。连续切换时只有最后一次能标记"还原完了"
     const settled = ref(false);
-    // 放过的 opener：同一句在一个页面上停留期间只放一次；换了一句（整卷页点了"现在开始定主线"，开场白换成主线的第一问）再放新的那句
+    // 放过的 opener：同一句在一个对话的消息流里只放一次；换了一句（整卷页点了"现在开始定主线"，开场白换成主线的第一问）再放新的那句。
+    // 每次还原（换页面、换对话、点"新对话"）都清空：load 会清掉消息，放过的那句也跟着没了
     const greeted = new Set();
     const beginRestore = latestOnly();
     let loadedFor = ""; // 现在显示的消息是哪个对话的
@@ -146,8 +149,8 @@ export default {
       const isLatest = beginRestore();
       settled.value = false;
       handover.reset();
+      greeted.clear();
       if (pageChanged) {
-        greeted.clear();
         settling = true;
         listError = "";
         try {
@@ -335,7 +338,18 @@ export default {
     });
     const flowAria = computed(() => (volumePage.value ? CHAT_SESSIONS.volumeFlowBarAria : CHAT_SESSIONS.flowBarAria));
     // 稿只在没有回复在跑时画：作者说了"再改"或点了按钮，旧稿先收起，新稿随 flow_draft 来；出错时旧稿回来
-    const draftDocs = computed(() => (stepNow.value?.phase === "review" && !busy.value ? stepNow.value.docs : []));
+    const reviewing = computed(() => stepNow.value?.phase === "review" && !busy.value);
+    // 卷页主线的稿带 preview：画成一张建议卡（采纳就是"存下"），不画文字气泡；改动前停在审稿的旧稿没有 preview，照旧画气泡
+    const draftPreview = computed(() => (reviewing.value ? (stepNow.value.preview ?? null) : null));
+    const draftDocs = computed(() => (reviewing.value && !draftPreview.value ? stepNow.value.docs : []));
+    const mainlineCard = computed(() => {
+      const p = draftPreview.value;
+      if (!p) return null;
+      return { kind: "mainline", key: "mainline", name: p.name, one_line: p.role, points: p.nodes.map((n) => n.goal), phase: "pending", canRevise: stepNow.value.can_revise };
+    });
+    // 采纳了、跳过了、正在重新起草：稿没了（null），卷页据此切回卷纲内容
+    watch(draftPreview, (p) => emit("draft", p), { immediate: true });
+    const acceptDraft = () => press("save");
     useSuggestionHistory(suggest.list, settled, messages, session.add);
     // 写章状态分两种：进行中的一直画；已经停下的（写完、出错）算末尾的卡
     const runEnded = computed(() => ["done", "error"].includes(props.writeStatus?.phase));
@@ -380,7 +394,7 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, draftDocs, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, draftDocs, mainlineCard, acceptDraft, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -427,7 +441,8 @@ export default {
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
         </template>
-        <template v-if="draftDocs.length">
+        <SuggestionCard v-if="mainlineCard" :item="mainlineCard" :accept="acceptDraft" :reject="noop" :undo="noop" @open="$emit('open-draft')" />
+        <template v-else-if="draftDocs.length">
           <DraftBubble v-for="d in draftDocs" :key="d.name" :title="d.name" :text="d.text" />
           <div class="flowsave">
             <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
