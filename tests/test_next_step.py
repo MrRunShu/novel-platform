@@ -78,7 +78,7 @@ def add_person_in(tmp_path, nid, faction):
 
 def test_overview_blank_book_has_no_world_step_done_and_points_at_the_first(tmp_path, nid):
     assert done_ids(tmp_path, nid) == set()
-    assert real_next(tmp_path, nid)["text"] == "补完世界观的下一步：故事核与卖点"
+    assert real_next(tmp_path, nid)["text"] == "补完世界观的下一步：故事核"
 
 
 def test_overview_only_outline_written_counts_only_core(tmp_path, nid):

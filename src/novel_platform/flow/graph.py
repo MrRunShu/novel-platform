@@ -1,17 +1,19 @@
-"""合并后的流程图：世界观补完、卷纲、故事卡共用的"问几轮 -> 起草 -> 直接写盘"。
+"""开书流程图：世界观每一步"问固定问题 -> 回应 -> 起草 -> 作者看稿 -> 存下"。
 
-  START -> question -> answer -> question ... -> draft -> commit -> (队列里还有下一个任务? -> question : END)
-  question、draft 调模型出错 -> error_pause（等作者 retry / back_round / discard）-> 回到出错的节点
-  answer、error_pause 里作者都可以放弃（END）
+  START -> respond -> answer -> respond ... -> draft -> review -> commit -> (还有下一步? -> respond : END)
+  respond 问下一个问题（固定问题原文、改写后的、或追问），或者决定起草；answer 等作者回答。
+  respond、draft 调模型出错 -> error_pause（等作者 retry / back_round / skip_step / discard）-> 回到出错的节点
+  review 等作者看稿：save 写盘；revise 带一句话回 draft 重写；skip_step 丢稿
+  answer、error_pause、review 里作者都可以 skip_step：丢掉本步还没写盘的内容，记这一步完成，进下一步，不调模型
 
 - 节点只做一件事；读写文件走 storage，拼输入和写盘怎么做由 flow/tasks 的 Task 配置，调模型走 llm.ask。
-  图里不出现按目标分支的 if：世界观和规划的差异都在 Task 里。
-- 图的状态里只放纯数据；设定、卷纲、故事卡永远从磁盘现读。
-- answer、error_pause 用 interrupt() 暂停等人。恢复时节点从头重跑，所以 interrupt 之前不能有副作用；
+  模型的回应怎么裁定在 flow/respond：程序为准，不信模型。
+- 图的状态里只放纯数据；设定永远从磁盘现读。
+- answer、review、error_pause 用 interrupt() 暂停等人。恢复时节点从头重跑，所以 interrupt 之前不能有副作用；
   写盘只在 commit 里，它在 interrupt 之后。
 - 回复的合法性由调用方（service）在 resume 之前校验，这里只管流向。
-- 一次运行按 queue 依次做若干任务；answers、cards 按任务 id 分开存，所以切到下一个任务不用清它们，
-  只清"当前任务"的字段（round、card、draft）。
+- 一次运行按 queue 依次做若干步；answers 按任务 id 分开存，切到下一步不用清它们，
+  只清"当前步"的字段（asked、followups、question、draft、revisions 等）。
 """
 
 from typing import Callable, Optional, TypedDict
@@ -20,13 +22,14 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from novel_platform.storage import novels
-from novel_platform.flow.discussion import SKIPPED, catch_model_errors, prefill, records, rounds_of
-from novel_platform.errors import InvalidInput
+from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
+from novel_platform.flow.discussion import SKIPPED, answer_text, catch_model_errors
+from novel_platform.flow.respond import asking, settle, step_skills
 from novel_platform.flow.tasks import Task, scope_of
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import parse_followup
+from novel_platform.llm.parsing import parse_respond
 from novel_platform.skills.pick import with_skills
+from novel_platform.storage import novels
 
 
 # total=False 只是让 TypedDict 允许缺字段；所有字段都由 start_input 初始化，节点里可以直接 state['x'] 读
@@ -35,16 +38,34 @@ class FlowState(TypedDict, total=False):
     queue: list  # 本次要依次做的任务 id，运行中不变
     index: int  # 正在做 queue 里的第几个（0 起）
     idea: str  # 作者启动时说的话（"有什么想跟我说的"），可空
-    skip_questions: bool  # "剩下的你来定"：为真则不再问，直接起草；整次运行保持，must_ask 的任务除外
-    round: int  # 正在展示的问题卡是当前任务的第几轮（0 = 指导文件里的固定首卡）
-    cards: dict  # {任务 id: [None, 第 1 轮追问卡, …]}，下标就是轮次（首卡取自指导文件，不存副本）
-    answers: dict  # {任务 id: [{'id', 'question', 'answer', 'round', 'choices', 'text'}]}
-    card: Optional[dict]  # 等作者回答的问题卡 {'questions': [...]}；None 表示不用再问，进起草
-    draft: dict  # 当前任务刚起草、还没写盘的稿子（形状由任务的 parse 决定）
+    skip_questions: bool  # "剩下的你来定"：为真则不再问，直接起草；整次运行保持
+    asked: int  # 本步已问到第几个固定问题（从 1 起；进入一步即为 1）
+    followups: int  # 本步已追问的次数
+    say: str  # 对作者上一句话的回应（已删掉问句）
+    question: Optional[str]  # 等作者回答的问题；None 表示不用再问，进起草
+    question_id: str  # 当前问题的 id：固定问题的 id，追问是 "followup"
+    skipped: list  # 回应时跳过的固定问题 [{'n', 'reason'}]，原因给作者看
+    adapt_entry: bool  # 进入这一步时让模型判断第 1 题怎么问：上一步是作者存稿进来的才为真
+    answers: dict  # {任务 id: [{'id', 'question', 'answer', 'asked', 'followups', 'skipped', 'say'}]}，后四项是问这题时的状态
+    draft: dict  # 当前步刚起草、还没写盘的稿子（形状由任务的 parse 决定）
+    revisions: list  # 作者看稿后提的修改要求，按先后；每进一步清空
     decision: Optional[dict]  # 作者最近一次的回复（出错暂停时额外记 'node'，retry 回到它）
     error: Optional[dict]  # 模型出错时 {'node', 'message'}，没出错为 None
     results: list  # 已写盘的内容 [{'ref', 'change_id', ...}]，所有任务累计
     discarded: bool  # 作者放弃了
+
+
+# 进入一步（刚开始，或写完/跳过上一步之后）时，这一步的字段回到的样子
+_FRESH_STEP = {
+    "asked": 1,
+    "followups": 0,
+    "say": "",
+    "question": None,
+    "question_id": "",
+    "skipped": [],
+    "draft": {},
+    "revisions": [],
+}
 
 
 def start_input(novel_id: str, queue: list, idea: str = "", skip_questions: bool = False) -> dict:
@@ -53,16 +74,14 @@ def start_input(novel_id: str, queue: list, idea: str = "", skip_questions: bool
     if not queue:
         raise InvalidInput("没有要做的任务")
     return {
+        **_FRESH_STEP,
         "novel_id": novel_id,
         "queue": list(queue),
         "index": 0,
         "idea": idea,
         "skip_questions": skip_questions,
-        "round": 0,
-        "cards": {},
+        "adapt_entry": False,
         "answers": {},
-        "card": None,
-        "draft": {},
         "decision": None,
         "error": None,
         "results": [],
@@ -71,8 +90,8 @@ def start_input(novel_id: str, queue: list, idea: str = "", skip_questions: bool
 
 
 def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable[[str], BaseChatModel], checkpointer):
-    """tasks 是 {任务 id: Task}（世界观和规划的任务可以放在同一张表里）；
-    ctx_base 是 {root, novel_id, volume, categories, ...}，title 由这里每次现读补上；
+    """tasks 是 {任务 id: Task}；
+    ctx_base 是 {root, novel_id, categories, ...}，title 由这里每次现读补上；
     get_model(任务 id) 是工厂：没配 key 也能启动，调用时才报错。"""
     root, novel_id = ctx_base["root"], ctx_base["novel_id"]
 
@@ -82,8 +101,11 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
     def ctx_of() -> dict:
         return {**ctx_base, "title": novels.get_meta(root, novel_id)["title"]}
 
-    def where(state: FlowState, card: Optional[dict]) -> dict:
-        """两种暂停共有的内容；前端按它画进度和问题卡。"""
+    def history_of(state: FlowState) -> list:
+        return state["answers"].get(task_of(state).id, [])
+
+    def where(state: FlowState) -> dict:
+        """各种暂停共有的内容；前端按它画进度、回应和问题。"""
         task = task_of(state)
         return {
             "scope": scope_of(task, ctx_base),
@@ -91,75 +113,102 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
             "title": task.title,
             "index": state["index"],
             "tasks": [{"id": tasks[t].id, "title": tasks[t].title} for t in state["queue"]],
-            "card": card,
-            "round": state["round"],
-            "answers": prefill(state["answers"].get(task.id, []), state["round"]),
-            "must_ask": task.must_ask,
+            "say": state["say"],
+            "question": state["question"],
+            "question_id": state["question_id"],
+            "skipped": state["skipped"],
+            "asked": state["asked"],
+            "followups": state["followups"],
+            "total": len(task.questions),
             "required": list(task.required),
         }
 
-    def reopen(state: FlowState, target_round: int) -> dict:
-        """回到当前任务第 target_round 轮的问题卡：保留这一轮及以前的卡和问答（这一轮的答案留给前端预填），
-        丢掉之后的（它们会重新生成）；清掉旧稿，免得带进下一次起草。
-        answer（退回上一轮）和 error_pause（出错后退回）都走这里，退回的规则只在这一处写。
-        同时恢复提问（skip_questions 置回 False）：作者退回来就是想重新回答，否则"剩下的你来定"会让后面的任务继续不问。"""
+    def record(state: FlowState, text: str) -> dict:
+        """作者对当前问题的回答，连同问这题时的状态一起记：退回时按它还原。"""
         task = task_of(state)
-        seen = state["cards"].get(task.id, [None])[: target_round + 1]
-        card = {"questions": task.questions} if target_round == 0 else seen[target_round]
-        kept = [r for r in state["answers"].get(task.id, []) if r.get("round", 0) <= target_round]
+        new = {
+            "id": state["question_id"],
+            "question": state["question"],
+            "answer": text,
+            "asked": state["asked"],
+            "followups": state["followups"],
+            "skipped": state["skipped"],
+            "say": state["say"],
+        }
+        return {**state["answers"], task.id: [*history_of(state), new]}
+
+    def reopen(state: FlowState) -> dict:
+        """退回到作者最近回答的那个问题：丢掉这条回答和它之后的东西（旧稿、修改要求），问题和状态还原成问它时的样子。
+        answer（退回上一个问题）和 error_pause（出错后退回）都走这里，退回的规则只在这一处写。
+        同时恢复提问（skip_questions 置回 False）：作者退回来就是想重新回答，否则"剩下的你来定"会让后面的步骤继续不问。"""
+        history = history_of(state)
+        last = history[-1]
         return {
-            "round": target_round,
-            "cards": {**state["cards"], task.id: seen},
-            "answers": {**state["answers"], task.id: kept},
-            "card": card,
+            "answers": {**state["answers"], task_of(state).id: history[:-1]},
+            "question": last["question"],
+            "question_id": last["id"],
+            "asked": last["asked"],
+            "followups": last["followups"],
+            "skipped": last["skipped"],
+            "say": last["say"],
             "draft": {},
+            "revisions": [],
             "skip_questions": False,
         }
 
+    def next_step(state: FlowState, *, adapt_entry: bool) -> dict:
+        """切到队列里的下一步。adapt_entry：这一步第 1 题要不要让模型按已定稿的设定判断怎么问
+        （上一步是作者存稿进来的才要；第一步和作者跳过整步之后都直接问原文）。"""
+        return {**_FRESH_STEP, "index": state["index"] + 1, "adapt_entry": adapt_entry}
+
     @catch_model_errors
-    def question(state: FlowState) -> dict:
-        """决定下一张问题卡，或者决定不再问（card 为 None，路由会进起草）。
-        - skip_questions 为真且任务不是 must_ask：不问。
-        - 还没有作答记录：发指导文件里的固定首卡，不调模型。
-        - 已追问轮数达到 max_rounds：不再调模型。
-        - 否则调模型追问；模型说够了（done）就不问。"""
+    def respond(state: FlowState) -> dict:
+        """决定下一个问题，或者决定不再问（question 为 None，路由会进起草）。
+        - skip_questions 为真：不问。
+        - 一步里的第一个问题：直接问固定问题第 1 个原文；上一步是存稿进来的，调一次模型判断怎么问
+          （模型出错就退回问原文，不进出错暂停：这一步作者还什么都没说，没有可重试的东西）。
+        - 作者刚回答过：程序先找本步技巧，再调一次模型回应；裁定在 respond.settle。"""
         task = task_of(state)
-        history = state["answers"].get(task.id, [])
-        if state["skip_questions"] and not task.must_ask:
-            return {"card": None}
-        if not history:
-            return {"card": {"questions": task.questions}, "round": 0}
-        if rounds_of(history) >= task.max_rounds:
-            return {"card": None}
-        text = task.question_input(ctx_of(), state)
-        reply = ask(get_model(task.id), task.question_role, text, parse_followup, format_retries=1, block=task.block)
-        if reply["done"]:
-            return {"card": None}
-        cards = state["cards"].get(task.id, [None]) + [reply["card"]]
-        return {"card": reply["card"], "cards": {**state["cards"], task.id: cards}, "round": len(cards) - 1}
+        history = history_of(state)
+        if state["skip_questions"]:
+            return {"question": None}
+        entry = not history
+        if entry and not state["adapt_entry"]:
+            return asking(task.questions, 1, "")
+        asked = 0 if entry else state["asked"]
+        reply_to = history[-1]["answer"] if history else task.title
+        genres = novels.get_meta(root, novel_id)["genres"]
+        model = get_model(task.id)
+        try:
+            skills_text = step_skills(model, task.skills, reply_to, block=task.block, genres=genres)
+            text = task.respond_input(ctx_of(), state, asked, skills_text)
+            reply = ask(model, task.respond_role, text, parse_respond, format_retries=1, block=task.block)
+        except (LLMError, AgentOutputError):
+            if entry:
+                return asking(task.questions, 1, "")
+            raise
+        return settle(reply, task.questions, state["asked"], state["followups"], task.max_rounds, entry=entry)
 
     def answer(state: FlowState) -> dict:
-        """展示问题卡，等作者回答。
-        answer：整理成记录并替换本轮旧记录（同一轮不重复堆积）；一题都没答当作 skip，否则 answers 仍为空，
-        question 会再发同一张首卡，作者永远出不去。
-        skip：本轮只记一条"作者跳过"，然后起草。rest_auto：之后所有不是 must_ask 的任务都不再问。"""
-        task = task_of(state)
-        round_no = state["round"]
-        reply = interrupt({"kind": "question", **where(state, state["card"]), "can_back": round_no > 0})
+        """展示问题，等作者回答。
+        answer：记下回答；一个字都没写当作 skip，否则 answers 仍为空，respond 会再发同一个问题，作者永远出不去。
+        skip：只记一条"作者跳过"，然后起草。rest_auto：之后所有步骤都不再问。skip_step：丢掉这一步，进下一步。"""
+        reply = interrupt({"kind": "question", **where(state), "can_back": bool(history_of(state))})
         action = reply["action"]
-        update = {"decision": reply}
+        update = {"decision": reply, "question": None}
         if action == "answer":
-            new = records(state["card"], reply["answers"], round_no)
-            if new:
-                return {**update, "answers": _put_round(state["answers"], task.id, round_no, new)}
-            update, action = {"decision": {"action": "skip"}}, "skip"
+            text = answer_text(reply["answers"])
+            if text:
+                return {**update, "answers": record(state, text)}
+            update, action = {"decision": {"action": "skip"}, "question": None}, "skip"
         if action == "skip":
-            skipped = {**SKIPPED, "round": round_no, "choices": [], "text": ""}
-            return {**update, "answers": _put_round(state["answers"], task.id, round_no, [skipped])}
+            return {**update, "answers": record(state, SKIPPED["answer"])}
         if action == "rest_auto":
             return {**update, "skip_questions": True}
         if action == "back_round":
-            return {**update, **reopen(state, round_no - 1)}
+            return {"decision": reply, **reopen(state)}
+        if action == "skip_step":
+            return update
         return {**update, "discarded": True}  # discard
 
     @catch_model_errors
@@ -183,65 +232,83 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
             format_retries=1,
             block=task.block,
         )
-        return {"draft": task.refine(ctx, state, new, get_model(task.id))}
+        return {"draft": new}
+
+    def review(state: FlowState) -> dict:
+        """展示稿子，等作者看完回复。revise 只记下修改要求，重写在 draft 里。"""
+        task = task_of(state)
+        docs = [{"name": name, "text": text} for name, text in state["draft"]["docs"].items()]
+        reply = interrupt(
+            {
+                "kind": "review",
+                **where(state),
+                "docs": docs,
+                "can_revise": len(state["revisions"]) < task.max_rounds,
+            }
+        )
+        if reply["action"] == "revise":
+            return {"decision": reply, "revisions": [*state["revisions"], reply["text"]]}
+        return {"decision": reply}
 
     def commit(state: FlowState) -> dict:
-        # 唯一写盘的节点；写完切到下一个任务，清掉当前任务的字段
+        # 唯一写盘的节点；写完切到下一步，清掉当前步的字段
         written = task_of(state).write(ctx_of(), state["draft"])["written"]
-        return {
-            "results": state["results"] + written,
-            "index": state["index"] + 1,
-            "round": 0,
-            "card": None,
-            "draft": {},
-        }
+        return {"results": state["results"] + written, **next_step(state, adapt_entry=True)}
+
+    def skip_step(state: FlowState) -> dict:
+        # 不写盘也不调模型：只记这一步完成。稿子随字段清掉
+        task_of(state).mark_done(ctx_of())
+        return next_step(state, adapt_entry=False)
 
     def error_pause(state: FlowState) -> dict:
         error = state["error"]
-        task = task_of(state)
-        history = state["answers"].get(task.id, [])
-        reply = interrupt(
-            {"kind": "error", **where(state, None), "message": error["message"], "can_back": bool(history)}
-        )
+        history = history_of(state)
+        reply = interrupt({"kind": "error", **where(state), "message": error["message"], "can_back": bool(history)})
         update = {"decision": {**reply, "node": error["node"]}, "error": None}
-        if reply["action"] == "back_round":  # 退回最后答的那一轮，答案预填
-            update.update(reopen(state, rounds_of(history)))
+        if reply["action"] == "back_round":  # 退回最后回答的那个问题
+            update.update(reopen(state))
         elif reply["action"] == "discard":
             update["discarded"] = True
         return update
 
-    def after_question(state: FlowState) -> str:
+    def after_respond(state: FlowState) -> str:
         if state["error"]:
             return "error_pause"
-        return "answer" if state["card"] else "draft"
+        return "answer" if state["question"] else "draft"
 
     def after_answer(state: FlowState) -> str:
-        return {"answer": "question", "skip": "draft", "rest_auto": "draft", "back_round": "answer", "discard": END}[
+        return {
+            "answer": "respond",
+            "skip": "draft",
+            "rest_auto": "draft",
+            "back_round": "answer",
+            "skip_step": "skip_step",
+            "discard": END,
+        }[state["decision"]["action"]]
+
+    def after_draft(state: FlowState) -> str:
+        return "error_pause" if state["error"] else "review"
+
+    def after_review(state: FlowState) -> str:
+        return {"save": "commit", "revise": "draft", "skip_step": "skip_step"}[state["decision"]["action"]]
+
+    def after_next_step(state: FlowState) -> str:
+        return "respond" if state["index"] < len(state["queue"]) else END
+
+    def after_error(state: FlowState) -> str:
+        return {"retry": state["decision"]["node"], "back_round": "answer", "skip_step": "skip_step", "discard": END}[
             state["decision"]["action"]
         ]
 
-    def after_draft(state: FlowState) -> str:
-        return "error_pause" if state["error"] else "commit"
-
-    def after_commit(state: FlowState) -> str:
-        return "question" if state["index"] < len(state["queue"]) else END
-
-    def after_error(state: FlowState) -> str:
-        return {"retry": state["decision"]["node"], "back_round": "answer", "discard": END}[state["decision"]["action"]]
-
     g = StateGraph(FlowState)
-    for fn in (question, answer, draft, commit, error_pause):
+    for fn in (respond, answer, draft, review, commit, skip_step, error_pause):
         g.add_node(fn.__name__, fn)
-    g.add_edge(START, "question")
-    g.add_conditional_edges("question", after_question, ["error_pause", "answer", "draft"])
-    g.add_conditional_edges("answer", after_answer, ["question", "draft", "answer", END])
-    g.add_conditional_edges("draft", after_draft, ["error_pause", "commit"])
-    g.add_conditional_edges("commit", after_commit, ["question", END])
-    g.add_conditional_edges("error_pause", after_error, ["question", "draft", "answer", END])
+    g.add_edge(START, "respond")
+    g.add_conditional_edges("respond", after_respond, ["error_pause", "answer", "draft"])
+    g.add_conditional_edges("answer", after_answer, ["respond", "draft", "answer", "skip_step", END])
+    g.add_conditional_edges("draft", after_draft, ["error_pause", "review"])
+    g.add_conditional_edges("review", after_review, ["commit", "draft", "skip_step"])
+    g.add_conditional_edges("commit", after_next_step, ["respond", END])
+    g.add_conditional_edges("skip_step", after_next_step, ["respond", END])
+    g.add_conditional_edges("error_pause", after_error, ["respond", "draft", "answer", "skip_step", END])
     return g.compile(checkpointer=checkpointer)
-
-
-def _put_round(answers: dict, task_id: str, round_no: int, new: list) -> dict:
-    """替换某任务某一轮的记录，其它轮保留，按轮次排序；同一张卡重复答不会越堆越多。"""
-    kept = [r for r in answers.get(task_id, []) if r.get("round", 0) != round_no]
-    return {**answers, task_id: sorted(kept + new, key=lambda r: r.get("round", 0))}

@@ -174,7 +174,7 @@ def test_finish_station_records_and_the_last_one_asks_for_the_volume_confirm_car
     finish = tools_of(svc, nid)["finish_station"].func
     text, events = finish(step_ids=STEPS[:2])
     assert state.world_done(svc.root, nid) == STEPS[:2] and "还没记的站" in text
-    assert events[0]["data"] == {"verb": "聊完了", "what": "故事核与卖点、角色骨架与反派"}
+    assert events[0]["data"] == {"verb": "聊完了", "what": "故事核、角色骨架与反派"}
     assert finish(step_ids=STEPS[:1])[1] == []  # 记过的不再发事件
     text, events = finish(step_ids=["nope"])
     assert "不认识的站" in text and events == [] and state.world_done(svc.root, nid) == STEPS[:2]

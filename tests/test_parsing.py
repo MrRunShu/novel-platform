@@ -19,6 +19,7 @@ from novel_platform.llm.parsing import (
     parse_guide,
     parse_outline_proposal,
     parse_plan_guide,
+    parse_respond,
 )
 
 GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "worldbuild_guide.json"
@@ -391,3 +392,60 @@ def test_parse_check_reads_reached_and_note():
 def test_parse_check_rejects_unusable_replies(reply):
     with pytest.raises(AgentOutputError):
         parse_check(reply)
+
+
+# ---- 世界观的回应 ----
+
+
+def test_parse_respond_reads_all_fields_and_ignores_extras():
+    reply = (
+        '好 {"say": "明白。", "action": "ask", "question": "主角叫什么？", "fixed": 2, '
+        '"skipped": [{"n": 1, "reason": "说过了"}], "跳过整步": true}'
+    )
+    assert parse_respond(reply) == {
+        "say": "明白。",
+        "action": "ask",
+        "question": "主角叫什么？",
+        "fixed": 2,
+        "skipped": [{"n": 1, "reason": "说过了"}],
+    }
+
+
+def test_parse_respond_fills_defaults_and_turns_null_text_into_empty():
+    assert parse_respond('{"action": "draft", "say": null, "question": null}') == {
+        "say": "",
+        "action": "draft",
+        "question": "",
+        "fixed": 0,
+        "skipped": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "没有 json",
+        '{"say": "x"}',  # 没有 action
+        '{"action": "skip"}',
+        '{"action": "ask", "fixed": -1}',
+        '{"action": "ask", "fixed": "2"}',
+        '{"action": "ask", "fixed": 1.5}',
+        '{"action": "draft", "skipped": [{"n": 1}]}',  # 没有原因
+        '{"action": "draft", "skipped": [{"n": 1, "reason": "  "}]}',
+        '{"action": "draft", "skipped": [{"n": "1", "reason": "x"}]}',
+        '{"action": "draft", "skipped": [{"n": 0, "reason": "x"}]}',
+        '{"action": "draft", "skipped": "没有"}',
+    ],
+)
+def test_parse_respond_rejects_bad_shapes(reply):
+    with pytest.raises(AgentOutputError):
+        parse_respond(reply)
+
+
+def test_guide_step_skills_default_to_empty_and_must_be_non_empty_strings():
+    raw = json.loads(GUIDE_PATH.read_text(encoding="utf-8"))
+    del raw["steps"][0]["skills"]
+    assert parse_guide(json.dumps(raw))["steps"][0]["skills"] == []
+    raw["steps"][0]["skills"] = [" "]
+    with pytest.raises(InvalidInput):
+        parse_guide(json.dumps(raw))

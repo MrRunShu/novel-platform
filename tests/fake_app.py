@@ -25,7 +25,7 @@ from novel_platform.skills import library
 from novel_platform.storage import beats, chat_sessions, docs, ids, lines, novels, plan, seeds
 from novel_platform.storage.models import Beat
 
-ROLES = ("skill_pick", "worldbuild_followup", "worldbuild_draft", "plan_chapter_draft")
+ROLES = ("skill_pick", "worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
 ROLES += ("chat_world", "chat_think")

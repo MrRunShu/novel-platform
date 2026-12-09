@@ -6,18 +6,17 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeChat
-from test_flow_graph import CAST_GUIDE, GUIDE
+from test_flow_graph import CAST_GUIDE, DRAFT, DRAFT_SKIP_2, ENTRY, FOLLOW, GUIDE, SAVE, answer
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.storage import changes, docs, novels, plan, refs, state, undo
 
-DONE = '{"done": true, "card": null, "suggestions": []}'
 DOC_S1 = "【总纲】\n总纲全文"
 DOC_CAST = "【主角派系】\n主角这一边\n【敌对派系】\n反派那一边"
-ANSWER_GENRE = {"action": "answer", "answers": {"genre": {"choices": ["玄幻"], "text": ""}}}
-ANSWER_IDEA = {"action": "answer", "answers": {"idea": {"choices": [], "text": "主角入山"}}}
+ANSWER_GENRE = answer("genre", "玄幻")
+ANSWER_IDEA = answer("idea", "主角入山")
 WORLD = "world"
 
 
@@ -40,13 +39,16 @@ def ref(svc, nid, name):
 
 
 def test_world_single_step_start_reply_done_with_next(tmp_path):
-    svc, nid, fake = make(tmp_path, [DONE, DOC_S1])
+    svc, nid, fake = make(tmp_path, [DRAFT, DOC_S1])
     out = svc.start_flow(nid, WORLD, ["s1"])
     assert out["pending"] and out["kind"] == "question" and out["scope"] == "world" and out["task"] == "s1"
     assert fake.calls == []
     assert svc.pending_flow(nid, WORLD) == out
 
-    done = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
+    review = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
+    assert review["pending"] and review["kind"] == "review" and review["docs"][0]["name"] == "总纲"
+    assert docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["text"] == ""  # 看稿时还没写进库
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert done["done"] is True and done["discarded"] is False
     assert [r["ref"] for r in done["results"]] == [ref(svc, nid, "总纲")]
     assert done["next"]["text"] == "该立这一卷的卷纲了"  # GUIDE 只有一站，写完就全覆盖，接着是卷纲
@@ -66,12 +68,14 @@ def test_pending_world_flow_is_void_when_its_step_is_already_done(tmp_path):
 
 
 def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
-    svc, nid, _ = make(tmp_path, [DONE, DOC_S1, DONE, DOC_CAST], guide=CAST_GUIDE)
+    svc, nid, _ = make(tmp_path, [DRAFT, DOC_S1, ENTRY, DRAFT, DOC_CAST], guide=CAST_GUIDE)
     out = svc.start_flow(nid, WORLD, ["s1", "cast"], idea="想法")
     assert [t["id"] for t in out["tasks"]] == ["s1", "cast"]
-    out = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    out = svc.reply_flow(nid, WORLD, SAVE)
     assert out["pending"] and out["task"] == "cast" and out["index"] == 1
-    done = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert [r["ref"] for r in done["results"]] == [
         ref(svc, nid, "总纲"),
         ref(svc, nid, "主角派系"),
@@ -79,9 +83,10 @@ def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
     ]
     assert done["next"]["text"] == "该立这一卷的卷纲了"
 
-    svc2, nid2, _ = make(tmp_path / "b", [DONE, DOC_S1], guide=CAST_GUIDE)
+    svc2, nid2, _ = make(tmp_path / "b", [DRAFT, DOC_S1], guide=CAST_GUIDE)
     svc2.start_flow(nid2, WORLD, ["s1"])
-    done = svc2.reply_flow(nid2, WORLD, ANSWER_IDEA)  # 只做了第一站：不算世界观补完
+    svc2.reply_flow(nid2, WORLD, ANSWER_IDEA)
+    done = svc2.reply_flow(nid2, WORLD, SAVE)  # 只做了第一站：不算世界观补完
     assert done["next"]["text"] == "补完世界观的下一步：角色"
     assert done["next"]["primary"]["target"] == f"#/n/{nid2}/node/world"
 
@@ -97,9 +102,10 @@ UNASSIGNED_DRAFT = "【未分配】\n## 罗兰\n标签：主角\n\n商人\n\n## 
 
 
 def test_real_guide_cast_step_fills_only_the_fixed_unassigned_faction(tmp_path):
-    svc, nid, _ = make(tmp_path, [DONE, UNASSIGNED_DRAFT], guide=REAL_GUIDE)
+    svc, nid, _ = make(tmp_path, [DRAFT_SKIP_2, UNASSIGNED_DRAFT], guide=REAL_GUIDE)
     svc.start_flow(nid, WORLD, ["cast"])
-    done = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert [r["ref"] for r in done["results"]] == [ref(svc, nid, "未分配")]
     factions = [d for d in docs.list_docs(svc.root, nid, svc.categories) if d["kind"] == docs.FACTION]
     assert [f["name"] for f in factions] == ["未分配"]
@@ -108,11 +114,12 @@ def test_real_guide_cast_step_fills_only_the_fixed_unassigned_faction(tmp_path):
 
 def test_real_guide_draft_with_an_intro_for_unassigned_is_asked_again(tmp_path):
     bad = "【未分配】\n这个派系是主角这一边。\n\n## 罗兰\n标签：主角\n\n商人"
-    svc, nid, fake = make(tmp_path, [DONE, bad, UNASSIGNED_DRAFT], guide=REAL_GUIDE)
+    svc, nid, fake = make(tmp_path, [DRAFT_SKIP_2, bad, UNASSIGNED_DRAFT], guide=REAL_GUIDE)
     svc.start_flow(nid, WORLD, ["cast"])
-    done = svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert done["done"] and len(done["results"]) == 1
-    assert len(fake.calls) == 3  # 追问一次，起草两次
+    assert len(fake.calls) == 3  # 回应一次，起草两次
 
 
 def test_discard_returns_overview_next_and_clears_checkpoint(tmp_path):
@@ -128,13 +135,15 @@ def test_discard_returns_overview_next_and_clears_checkpoint(tmp_path):
 def test_rest_auto_in_world_skips_questions(tmp_path):
     svc, nid, fake = make(tmp_path, [DOC_S1])
     svc.start_flow(nid, WORLD, ["s1"])
-    done = svc.reply_flow(nid, WORLD, {"action": "rest_auto"})
+    svc.reply_flow(nid, WORLD, {"action": "rest_auto"})
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert done["done"] and len(fake.calls) == 1
 
 
 def test_start_with_skip_questions(tmp_path):
     svc, nid, fake = make(tmp_path, [DOC_S1])
-    done = svc.start_flow(nid, WORLD, ["s1"], skip_questions=True)
+    assert svc.start_flow(nid, WORLD, ["s1"], skip_questions=True)["kind"] == "review"
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert done["done"] and len(fake.calls) == 1
 
 
@@ -205,9 +214,10 @@ def test_reply_without_pending_is_400(tmp_path):
         {"action": "skip", "x": 1},
         {"action": "retry"},  # 形状对，但问题卡暂停不允许
         {"action": "back_round"},  # 第一轮没有上一轮
-        {"action": "answer", "answers": {"nope": {"choices": [], "text": "x"}}},
-        {"action": "answer", "answers": {"genre": {"choices": ["科幻"], "text": ""}}},
-        {"action": "answer", "answers": {"genre": {"choices": ["玄幻", "玄幻"], "text": ""}}},  # 单选题
+        {"action": "answer", "answers": {"nope": {"text": "x"}}},  # 不是现在这个问题
+        {"action": "answer", "answers": {"genre": {"choices": ["科幻"], "text": ""}}},  # 没有选项了
+        {"action": "save"},  # 形状对，但还没起草
+        {"action": "revise", "text": "改"},
         "skip",
         None,
     ],
@@ -221,64 +231,89 @@ def test_bad_reply_is_400_and_keeps_pause(tmp_path, reply):
 
 
 def test_back_round_needs_can_back(tmp_path):
-    followup = (
-        '{"done": false, "suggestions": [], "card": {"questions": [{"id": "q1", "header": "h", "question": "q?",'
-        ' "options": [{"label": "甲", "description": "d"}], "multi": false}]}}'
-    )
-    svc, nid, _ = make(tmp_path, [followup])
-    svc.start_flow(nid, WORLD, ["s1"])
+    svc, nid, _ = make(tmp_path, [FOLLOW])
+    first = svc.start_flow(nid, WORLD, ["s1"])
+    with pytest.raises(InvalidInput, match="没有上一个问题"):
+        svc.reply_flow(nid, WORLD, {"action": "back_round"})
     second = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
-    assert second["round"] == 1 and second["can_back"] is True
+    assert (second["asked"], second["followups"], second["can_back"]) == (1, 1, True)
     back = svc.reply_flow(nid, WORLD, {"action": "back_round"})
-    assert back["round"] == 0 and back["can_back"] is False
-    assert back["answers"] == {"genre": {"choices": ["玄幻"], "text": ""}}  # 上一轮的答案预填
+    assert back == first  # 退回到一模一样的第 1 题
 
 
-def test_error_pause_allows_retry_back_discard_only(tmp_path):
-    svc, nid, fake = make(tmp_path, [])  # 没有预设回复：追问调模型就出错
+def test_error_pause_allows_retry_back_discard_skip_step_only(tmp_path):
+    svc, nid, fake = make(tmp_path, [])  # 没有预设回复：回应调模型就出错
     svc.start_flow(nid, WORLD, ["s1"])
     err = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
     assert err["kind"] == "error" and err["can_back"] is True
-    for bad in (ANSWER_GENRE, {"action": "skip"}, {"action": "rest_auto"}):
+    for bad in (ANSWER_GENRE, {"action": "skip"}, {"action": "rest_auto"}, SAVE):
         with pytest.raises(InvalidInput, match="现在只能回复"):
             svc.reply_flow(nid, WORLD, bad)
     assert svc.pending_flow(nid, WORLD) == err
 
-    fake.refill(DONE, DOC_S1)
-    done = svc.reply_flow(nid, WORLD, {"action": "retry"})
+    fake.refill(DRAFT, DOC_S1)
+    assert svc.reply_flow(nid, WORLD, {"action": "retry"})["kind"] == "review"
+    done = svc.reply_flow(nid, WORLD, SAVE)
     assert done["done"] and [r["ref"] for r in done["results"]] == [ref(svc, nid, "总纲")]
+
+
+def test_review_pause_allows_save_revise_skip_step_only_and_limits_revisions(tmp_path):
+    svc, nid, _ = make(tmp_path, [DRAFT, DOC_S1, DOC_S1, DOC_S1])
+    svc.start_flow(nid, WORLD, ["s1"])
+    review = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
+    assert review["kind"] == "review" and review["can_revise"] is True
+    for bad in (ANSWER_GENRE, {"action": "skip"}, {"action": "retry"}, {"action": "back_round"}, {"action": "discard"}):
+        with pytest.raises(InvalidInput, match="现在只能回复"):
+            svc.reply_flow(nid, WORLD, bad)
+    with pytest.raises(InvalidInput):
+        svc.reply_flow(nid, WORLD, {"action": "revise", "text": "  "})
+    svc.reply_flow(nid, WORLD, {"action": "revise", "text": "再强一点"})
+    last = svc.reply_flow(nid, WORLD, {"action": "revise", "text": "再强一点"})
+    assert last["can_revise"] is False  # max_rounds 默认 2
+    with pytest.raises(InvalidInput, match="次数已经用完"):
+        svc.reply_flow(nid, WORLD, {"action": "revise", "text": "还要改"})
+    assert svc.pending_flow(nid, WORLD) == last
+
+
+def test_skip_step_marks_it_done_without_calling_the_model(tmp_path):
+    svc, nid, fake = make(tmp_path)
+    svc.start_flow(nid, WORLD, ["s1"])
+    done = svc.reply_flow(nid, WORLD, {"action": "skip_step"})
+    assert done["done"] and fake.calls == [] and state.world_done(tmp_path, nid) == ["s1"]
 
 
 def test_error_pause_without_history_cannot_back_round(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     err = svc.start_flow(nid, WORLD, ["s1"], skip_questions=True)  # 不问直接起草，起草失败
     assert err["kind"] == "error" and err["can_back"] is False
-    with pytest.raises(InvalidInput, match="没有上一轮"):
+    with pytest.raises(InvalidInput, match="没有上一个问题"):
         svc.reply_flow(nid, WORLD, {"action": "back_round"})
     assert svc.reply_flow(nid, WORLD, {"action": "discard"})["discarded"] is True
 
 
-FOLLOWUP_CARD = (
-    '{"done": false, "suggestions": [], "card": {"questions": [{"id": "more", "header": "h", "question": "q?",'
-    ' "options": [], "multi": false}]}}'
-)
-
-
-ANSWER_MORE = {"action": "answer", "answers": {"more": {"choices": [], "text": "再补一点"}}}
-
-
-def test_question_pause_with_followup_card_survives_restart(tmp_path):
-    svc1, nid, _ = make(tmp_path, [FOLLOWUP_CARD])
+def test_question_pause_with_followup_survives_restart(tmp_path):
+    svc1, nid, _ = make(tmp_path, [FOLLOW])
     svc1.start_flow(nid, WORLD, ["s1"])
     first = svc1.reply_flow(nid, WORLD, ANSWER_GENRE)
-    assert first["kind"] == "question" and first["card"]["questions"][0]["id"] == "more"
+    assert first["kind"] == "question" and first["question_id"] == "followup" and first["followups"] == 1
 
-    fake2 = FakeChat(responses=[DONE, DOC_S1])
+    fake2 = FakeChat(responses=[DRAFT, DOC_S1])
     svc2 = Service(tmp_path, lambda: fake2, GUIDE)  # 新进程：只共享磁盘
     assert svc2.pending_flow(nid, WORLD) == first
     assert fake2.calls == []  # 查询不调用模型
-    done = svc2.reply_flow(nid, WORLD, ANSWER_MORE)
+    assert svc2.reply_flow(nid, WORLD, answer("followup", "再补一点"))["kind"] == "review"
+    done = svc2.reply_flow(nid, WORLD, SAVE)
     assert done["done"] and docs.find_by_name(tmp_path, nid, "总纲", svc2.categories)["text"] == "总纲全文"
+
+
+def test_reply_for_an_outdated_pause_is_rejected(tmp_path):
+    svc, nid, _ = make(tmp_path, [FOLLOW])
+    svc.start_flow(nid, WORLD, ["s1"])
+    svc.reply_flow(nid, WORLD, ANSWER_GENRE)  # 现在停在 asked=1、followups=1
+    with pytest.raises(InvalidInput, match="已经过时"):
+        svc.reply_flow(nid, WORLD, {**answer("followup", "x"), "task": "s1", "asked": 1, "followups": 0})
+    ok = svc.reply_flow(nid, WORLD, {**answer("followup", "x"), "task": "s1", "asked": 1, "followups": 1})
+    assert ok["pending"]  # 对得上的回复照常处理（这里没有预设回复，所以停在出错暂停）
 
 
 def test_error_pause_survives_restart_and_retry_continues(tmp_path):
@@ -287,14 +322,15 @@ def test_error_pause_survives_restart_and_retry_continues(tmp_path):
     err = svc1.reply_flow(nid, WORLD, ANSWER_GENRE)
     assert err["kind"] == "error"
 
-    fake2 = FakeChat(responses=[DONE, DOC_S1])
+    fake2 = FakeChat(responses=[DRAFT, DOC_S1])
     svc2 = Service(tmp_path, lambda: fake2, GUIDE)
     assert svc2.pending_flow(nid, WORLD) == err
-    assert svc2.reply_flow(nid, WORLD, {"action": "retry"})["done"] is True
+    assert svc2.reply_flow(nid, WORLD, {"action": "retry"})["kind"] == "review"
+    assert svc2.reply_flow(nid, WORLD, SAVE)["done"] is True
 
 
 def test_author_edit_during_pause_shows_up_in_the_draft_input(tmp_path):
-    svc, nid, fake = make(tmp_path, [DONE, DOC_S1])
+    svc, nid, fake = make(tmp_path, [DRAFT, DOC_S1])
     svc.start_flow(nid, WORLD, ["s1"])
     docs.write_doc(
         tmp_path, nid, docs.find_by_name(tmp_path, nid, "主角卡", svc.categories)["id"], "作者暂停时亲手写的主角：林风"
@@ -343,14 +379,15 @@ def test_delete_novel_waits_for_the_flow_lock(tmp_path):
 
 
 def test_flow_start_pause_and_reply_are_traced(tmp_path):
-    svc, nid, _ = make(tmp_path, [DONE, DOC_S1])
+    svc, nid, _ = make(tmp_path, [DRAFT, DOC_S1])
     svc.start_flow(nid, WORLD, ["s1"], idea="想法")
     svc.reply_flow(nid, WORLD, ANSWER_GENRE)
+    svc.reply_flow(nid, WORLD, SAVE)
     rows = [
         json.loads(line)
         for f in (tmp_path / nid).rglob("*.jsonl")
         for line in f.read_text(encoding="utf-8").splitlines()
     ]
     kinds = [r["kind"] for r in rows if r.get("kind", "").startswith("flow_")]
-    assert sorted(kinds) == ["flow_pause", "flow_reply", "flow_start"]
+    assert sorted(kinds) == ["flow_pause", "flow_pause", "flow_reply", "flow_reply", "flow_start"]
     assert next(r for r in rows if r.get("kind") == "flow_start")["queue"] == ["s1"]

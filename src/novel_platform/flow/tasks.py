@@ -5,13 +5,11 @@ Task 用 frozen dataclass：只在进程内由指导文件生成，不进断点�
 
 ctx 是 {root, novel_id, categories, title}：categories 是 {设定名: 类别}（指导文件登记的），
 title 每次由图现读（作者可能中途改名）；source 是写卡时记的来源（'ai'）。
-state 是图的状态，这里只读它的 answers（按任务 id 分）和 idea。
+state 是图的状态，这里只读它的 answers（按任务 id 分）、idea 和 revisions。
 """
 
 from dataclasses import dataclass
 from typing import Callable
-
-from langchain_core.language_models import BaseChatModel
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.world_extras import EXTRAS, apply_extras
@@ -22,27 +20,24 @@ from novel_platform.storage import changes, docs, refs, state
 _WORLD_BLOCK = "世界观补完"
 
 
-def _keep_draft(ctx: dict, state: dict, draft: dict, model: BaseChatModel) -> dict:
-    return draft
-
-
 @dataclass(frozen=True)
 class Task:
     id: str
     title: str
     block: str  # 用量统计的块名
-    questions: list  # 指导文件里的固定首卡
-    max_rounds: int  # 追问轮数上限
+    questions: list  # 指导文件里的固定问题
+    max_rounds: int  # 追问次数上限，也是作者"再改改"的次数上限
+    skills: tuple  # 回应前程序按名单找的技巧
     draft_role: str  # 起草用的提示词角色
-    question_role: str  # 追问用的提示词角色
+    respond_role: str  # 回应用的提示词角色
     parse: Callable[[str, dict], dict]  # (模型回复, ctx) -> 草稿
-    question_input: Callable[[dict, dict], str]  # (ctx, state) -> 追问的输入文本
+    respond_input: Callable[
+        [dict, dict, int, str], str
+    ]  # (ctx, state, 已问到第几个固定问题, 技巧全文) -> 回应的输入文本
     draft_input: Callable[[dict, dict], str]  # (ctx, state) -> 起草的输入文本
-    write: Callable[[dict, dict], dict]  # (ctx, 草稿) -> {'written': [{'ref', 'change_id', ...}]}
-    must_ask: bool = False  # 为真时 skip_questions 不能跳过它的问答
-    required: tuple = ()  # 必答题的 id（指导文件里的 required）；暂停内容带上它，聊天替作者答题时用来查缺
-    # (ctx, state, 草稿, 模型) -> 草稿：起草之后、写盘之前对草稿再加工一步（出错照样走出错暂停）。世界观不用。
-    refine: Callable[[dict, dict, dict, BaseChatModel], dict] = _keep_draft
+    write: Callable[[dict, dict], dict]  # (ctx, 草稿) -> {'written': [{'ref', 'change_id', ...}]}；写完记这一步完成
+    mark_done: Callable[[dict], None]  # ctx -> 不写盘直接记这一步完成（作者跳过整步）
+    required: tuple = ()  # 必答题的 id（指导文件里的 required）；暂停内容带上它
     # 起草前要挑哪个环节的写作技巧（book / volume / card / chapter）；空字符串表示这个任务不接技巧。
     # 放在配置里而不在图里按任务分支：图对所有任务一视同仁，只看这个字段。
     skills_stage: str = ""
@@ -75,11 +70,15 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
     }
     new_category = docs.faction_category() if docs.faction_category() in {categories[n] for n in names} else None
 
-    def question_input(ctx, state):
-        return context.followup_input(brief, _answers(state, step["id"]), _doc_texts(ctx))
+    def respond_input(ctx, state, asked, skills_text):
+        return context.respond_input(brief, _answers(state, step["id"]), _doc_texts(ctx), asked, skills_text)
 
     def draft_input(ctx, state):
-        return context.world_draft_input(brief, _answers(state, step["id"]), state["idea"], _doc_texts(ctx))
+        answers = _answers(state, step["id"])
+        return context.world_draft_input(brief, answers, state["idea"], _doc_texts(ctx), state["revisions"])
+
+    def mark_done(ctx):
+        state.mark_world_done(ctx["root"], ctx["novel_id"], step["id"])
 
     def parse(reply, ctx):
         # 新文件不能占用任何已有的设定名
@@ -110,7 +109,7 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
                 change_id = changes.record_change(root, novel_id, ref, "ai", summary, None, written_text)
             written.append({"ref": ref, "change_id": change_id})
         apply_extras(ctx, draft["extras"])  # 设定都写好之后：结构建议要拿写好的概述做底
-        state.mark_world_done(root, novel_id, step["id"])
+        mark_done(ctx)
         return {"written": written}
 
     return Task(
@@ -119,12 +118,14 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
         block=_WORLD_BLOCK,
         questions=step["questions"],
         max_rounds=step["max_rounds"],
+        skills=tuple(step["skills"]),
         draft_role="worldbuild_draft",
-        question_role="worldbuild_followup",
+        respond_role="worldbuild_respond",
         parse=parse,
-        question_input=question_input,
+        respond_input=respond_input,
         draft_input=draft_input,
         write=write,
+        mark_done=mark_done,
         required=tuple(step["required"]),
         skills_stage="book",
     )

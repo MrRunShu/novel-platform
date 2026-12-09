@@ -5,51 +5,13 @@ from typing import Callable
 
 from novel_platform.errors import AgentOutputError, LLMError
 
-SKIPPED = {"id": "", "question": "（本步问题）", "answer": "作者跳过"}  # 作者跳过一张卡时记的那一条
+SKIPPED = {"id": "", "question": "（本步问题）", "answer": "作者跳过"}  # 作者跳过一个问题时记的那一条
 
 
-def answer_text(answer: dict) -> str:
-    """一题的回答：选的项和自己写的拼成一段。"""
-    parts = []
-    if answer.get("choices"):
-        parts.append("、".join(answer["choices"]))
-    if answer.get("text", "").strip():
-        parts.append(answer["text"].strip())
-    return "；".join(parts)
-
-
-def records(card: dict, answers: dict, round: int) -> list:
-    """把作者对一张卡的回答整理成记录；没答的题不记。"""
-    records = []
-    for q in card["questions"]:
-        text = answer_text(answers.get(q["id"], {}))
-        item = answers.get(q["id"], {})
-        if text:
-            records.append(
-                {
-                    "id": q["id"],
-                    "question": q["question"],
-                    "answer": text,
-                    "round": round,
-                    "choices": item.get("choices", []),
-                    "text": item.get("text", ""),
-                }
-            )
-    return records
-
-
-def prefill(records: list, round_no: int) -> dict:
-    """把某一轮的记录还原成 {问题 id: {'choices', 'text'}}，前端点开时直接填好。"""
-    return {
-        r["id"]: {"choices": r.get("choices", []), "text": r.get("text", "")}
-        for r in records
-        if r.get("round", 0) == round_no
-    }
-
-
-def rounds_of(records: list) -> int:
-    """这一步的问答里出现过的最大轮次；没有记录就是 0。"""
-    return max((r.get("round", 0) for r in records), default=0)
+def answer_text(answers: dict) -> str:
+    """作者对当前问题的回答（{问题 id: {'text'}}）：各题的文字去掉首尾空白后拼成一段，没写的不算。"""
+    parts = (item.get("text", "").strip() for item in answers.values())
+    return "；".join(p for p in parts if p)
 
 
 def catch_model_errors(node: Callable) -> Callable:

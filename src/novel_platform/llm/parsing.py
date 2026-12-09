@@ -120,7 +120,8 @@ class Step(BaseModel):
     docs: Annotated[list[str], Field(min_length=1)]
     questions: Questions  # 流程图里作者要答的固定问题
     required: list[str] = []
-    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 本步追问轮数上限
+    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 本步追问轮数上限，也是作者"再改改"的次数上限
+    skills: list[NonEmptyStr] = []  # 回应前程序按名单找的技巧（技巧库里的名字）
 
     @model_validator(mode="after")
     def _required_in_questions(self):
@@ -204,28 +205,29 @@ def _validate(model, data, what: str, context: dict | None = None):
         raise AgentOutputError(f"{what}不合格：{describe_errors(exc)}") from exc
 
 
-class Followup(BaseModel):
-    done: StrictBool
-    card: Optional[Card] = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _infer_done(cls, value):
-        if isinstance(value, dict) and "done" not in value:
-            value = dict(value)
-            value["done"] = value.get("card") is None
-        return value
-
-    @model_validator(mode="after")
-    def _card_when_not_done(self):
-        if not self.done and self.card is None:
-            raise ValueError("done 为假时必须给出 card")
-        return self
+def _none_as_empty(value):
+    return "" if value is None else value
 
 
-def parse_followup(reply: str) -> dict:
-    """追问回复：{'done', 'card'}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
-    return _validate(Followup, extract_json(reply), "追问回复").model_dump()
+class _Skipped(BaseModel):
+    n: Annotated[StrictInt, Field(ge=1)]  # 被跳过的固定问题序号，从 1 起
+    reason: NonEmptyStr
+
+
+class Respond(BaseModel):
+    """回应：对作者的话说一句，再决定问一个问题还是起草。多余的字段（模型自作主张加的）一律忽略。"""
+
+    say: Annotated[str, BeforeValidator(_none_as_empty)] = ""
+    action: Literal["ask", "draft"]
+    question: Annotated[str, BeforeValidator(_none_as_empty)] = ""
+    fixed: Annotated[StrictInt, Field(ge=0)] = 0  # 问第几个固定问题（从 1 起）；0 是自己追问的
+    skipped: list[_Skipped] = []
+
+
+def parse_respond(reply: str) -> dict:
+    """回应回复：{'say', 'action', 'question', 'fixed', 'skipped'}。找不到 JSON 或结构不合格抛 AgentOutputError。
+    只管形状；固定问题能不能这样问、追问有没有超限由流程图按状态判断。"""
+    return _validate(Respond, extract_json(reply), "回应回复").model_dump()
 
 
 # 单独成行的【名】；正文行内的【火球术】不是分隔符

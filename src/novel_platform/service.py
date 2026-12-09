@@ -17,7 +17,6 @@ from novel_platform import errors
 from novel_platform.planning import drafting, plan_beats, plan_outline
 from novel_platform.planning.annotate import apply_annotations, undo_annotations
 from novel_platform.chat.agent import ChatManager
-from novel_platform.chat.question_card import check_answers
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
@@ -47,8 +46,9 @@ FLOW_DB = "flow.db"  # 开书流程的检查点库，在这本书的目录里，
 WORLD = "world"  # 流程目前只管世界观，scope 只认这一个
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
 _KIND_ACTIONS = {
-    "question": {"answer", "skip", "rest_auto", "back_round", "discard"},
-    "error": {"retry", "back_round", "discard"},
+    "question": {"answer", "skip", "rest_auto", "back_round", "discard", "skip_step"},
+    "review": {"save", "revise", "skip_step"},
+    "error": {"retry", "back_round", "discard", "skip_step"},
 }
 
 
@@ -61,12 +61,14 @@ def _check_reply(reply: object, payload: dict) -> dict:
     allowed = _KIND_ACTIONS[payload["kind"]]
     if parsed.action not in allowed:
         raise errors.InvalidInput(f"现在只能回复这些动作: {', '.join(sorted(allowed))}；收到 {parsed.action!r}")
-    if parsed.action == "rest_auto" and payload["must_ask"]:
-        raise errors.InvalidInput("这一步需要你来定")
     if parsed.action == "answer":
-        check_answers(parsed.answers, payload["card"])
+        unknown = set(parsed.answers) - {payload["question_id"]}
+        if unknown:
+            raise errors.InvalidInput(f"现在要回答的问题是 {payload['question_id']!r}，不认识 {sorted(unknown)}")
+    elif parsed.action == "revise" and not payload["can_revise"]:
+        raise errors.InvalidInput("这一步改稿的次数已经用完，请存下，或者跳过这一步")
     elif parsed.action == "back_round" and not payload["can_back"]:
-        raise errors.InvalidInput("现在没有上一轮可以退回")
+        raise errors.InvalidInput("现在没有上一个问题可以退回")
     # exclude_none：图只认出现的键，别把没填的字段当成 None 送进去
     return parsed.model_dump(exclude_none=True)
 
@@ -219,9 +221,10 @@ class Service:
                 job=job,
                 scope=WORLD,
                 task=paused["task"],
-                round=paused["round"],
+                asked=paused["asked"],
+                followups=paused["followups"],
                 pause=paused["kind"],
-                card=paused["card"],
+                question=paused["question"],
                 error=paused.get("message"),
             )
             return {"pending": True, **paused}
@@ -272,18 +275,19 @@ class Service:
 
     def reply_flow(self, novel_id: str, scope: str, reply: object) -> dict:
         """提交对当前暂停的回复，运行到下一次暂停或走完。
-        reply 里可以带 task（第几站）和 round（第几轮），说明回的是哪张卡：和现在停着的对不上就拒绝。"""
+        reply 里可以带 task（第几步）、asked（问到第几个固定问题）、followups（追问了几次），说明回的是哪一次暂停：
+        和现在停着的对不上就拒绝。"""
         self._check_scope(scope)
         expected = {}
         if isinstance(reply, dict):
-            expected = {k: reply[k] for k in ("task", "round") if k in reply}
+            expected = {k: reply[k] for k in ("task", "asked", "followups") if k in reply}
             reply = {k: v for k, v in reply.items() if k not in expected}
         with self._flow(novel_id) as (graph, saver, cfg, job):
             payload = pending_review(graph, cfg)
             if payload is None:
                 raise errors.InvalidInput("没有进行中的流程")
             if any(payload[key] != value for key, value in expected.items()):
-                raise errors.InvalidInput("这张问题卡已经过时了，流程已经往下走了。请看现在这张卡再回答。")
+                raise errors.InvalidInput("这个问题已经过时了，流程已经往下走了。请看现在的问题再回答。")
             # resume 之前校验：坏值一旦送进去，会连同失败的节点一起留在断点里，之后再 resume 还会读到它
             checked = _check_reply(reply, payload)
             trace.record(
@@ -293,7 +297,8 @@ class Service:
                 job=job,
                 scope=scope,
                 task=payload["task"],
-                round=payload["round"],
+                asked=payload["asked"],
+                followups=payload["followups"],
                 reply=checked,
             )
             out = graph.invoke(Command(resume=checked), cfg)

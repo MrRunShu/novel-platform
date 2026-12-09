@@ -950,19 +950,23 @@ def draft_input(
     return "\n".join(lines)
 
 
-def followup_input(task: dict, answers: list, docs: dict) -> str:
-    """追问的输入：本步标题 + 必需项 + 本步已有问答 + 前面已定稿的设定。
-    task 是 {'title', 'required', 'docs', 'questions'}（见 flow/tasks._world_task 里的 brief）。"""
-    texts = {q["id"]: q["question"] for q in task["questions"]}
-    lines = ["## 本步任务", f"步骤：{task['title']}", "必需项（作者必须答到）："]
-    lines += [f"- {i}：{texts[i]}" for i in task["required"]] or ["（没有）"]
+def respond_input(task: dict, answers: list, docs: dict, asked: int, skills_text: str) -> str:
+    """回应的输入：本步任务（要写的文件）+ 固定问题（标已问／还没问）+ 本步已有问答 + 前面已定稿的设定 + 技巧全文。
+    task 是 {'title', 'docs', 'questions'}（见 flow/tasks._world_task 里的 brief）；asked 是已问到第几个固定问题。"""
+    lines = ["## 本步任务", f"步骤：{task['title']}", "本步要写的文件："]
+    for doc in task["docs"]:
+        lines += ["", f"### {doc['name']}", doc["spec"]]
+    lines += ["", "## 固定问题"]
+    for n, q in enumerate(task["questions"], 1):
+        lines.append(f"{n}（{'已问' if n <= asked else '还没问'}）：{q['question']}")
     lines += ["", "## 本步已有的问答"] + _qa_lines(answers)
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
+    lines += ["", "## 可用的技巧", skills_text or _NONE]
     return "\n".join(lines)
 
 
-def world_draft_input(task: dict, answers: list, idea: str, docs: dict) -> str:
-    """起草的输入：本步要写的文件及说明 + 本步回答或作者的一句话想法 + 已有设定。"""
+def world_draft_input(task: dict, answers: list, idea: str, docs: dict, revisions: list[str]) -> str:
+    """起草的输入：本步要写的文件及说明 + 本步回答或作者的一句话想法 + 已有设定 + 作者看稿后提的修改要求（按先后）。"""
     lines = ["## 本步任务", f"步骤：{task['title']}", "本步要写的文件："]
     for doc in task["docs"]:
         lines += ["", f"### {doc['name']}", doc["spec"]]
@@ -972,6 +976,8 @@ def world_draft_input(task: dict, answers: list, idea: str, docs: dict) -> str:
         lines += ["", "## 作者的一句话想法", idea.strip()]
     if not answers and not idea.strip():
         lines += ["", "## 作者的材料", "作者没有给任何材料，请按前面的设定和类型惯例补全"]
+    if revisions:
+        lines += ["", "## 作者看过上一稿后提的修改要求（按先后，后面的优先）"] + [f"- {r}" for r in revisions]
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
     return "\n".join(lines)
 

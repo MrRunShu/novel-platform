@@ -5,7 +5,8 @@ import logging
 
 import pytest
 from conftest import FakeChat
-from test_service_flow import ANSWER_IDEA, DONE, REAL_GUIDE, WORLD
+from test_flow_graph import SAVE, reply
+from test_service_flow import ANSWER_IDEA, REAL_GUIDE, WORLD
 
 from novel_platform.llm.parsing import parse_draft, split_extras
 from novel_platform.service import Service
@@ -38,6 +39,10 @@ def _clean_undo():
     undo._store.clear()
 
 
+# 回应：说够了就起草，没问到的固定问题（真实指导文件里最多三个）都给原因
+DONE = reply(skipped=[{"n": n, "reason": "作者已经说过了"} for n in (2, 3)])
+
+
 def block(tag, data):
     return f"\n【{tag}】\n{json.dumps(data, ensure_ascii=False)}"
 
@@ -50,7 +55,8 @@ def book(tmp_path, responses=()):
 
 def run_step(svc, nid, step):
     svc.start_flow(nid, WORLD, [step])
-    return svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    svc.reply_flow(nid, WORLD, ANSWER_IDEA)
+    return svc.reply_flow(nid, WORLD, SAVE)
 
 
 def roland(svc, nid):
