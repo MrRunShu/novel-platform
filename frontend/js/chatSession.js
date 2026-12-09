@@ -15,7 +15,7 @@ import { streamPost } from "./stream.js";
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
-// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
+// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
 // 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
@@ -59,7 +59,6 @@ const createdWhat = (d) => {
 
 // AI 调用工具期间气泡里的字，按工具名；不显示 id/ref。没列到的统一"正在处理…"
 export const THINKING = "AI 正在想";
-const REPLYING = "正在回复"; // 离开过又回来、回复还没完
 const POLL_MS = 1500;
 const WORKING = {
   read_content: "正在读取…",
@@ -119,6 +118,11 @@ export function useChatSession(where, handlers) {
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
   const draftRow = (d) => ({ kind: "draft", title: d.title, text: d.text });
+  // 回复前想过的、或没想成：两种历史事件各一行
+  const thinkRows = {
+    thought: (d) => ({ kind: "thought", title: CHAT_SESSIONS.thought(d.skills), text: d.text }),
+    think_failed: (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.thinkFailed(d.reason) }),
+  };
   const cardOf = (payload) => {
     const { novelId, sessionId } = where();
     const key = payload.type === "question" ? { draftKey: draftKey([novelId, sessionId], payload.card) } : {};
@@ -132,6 +136,7 @@ export function useChatSession(where, handlers) {
     if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
     if (m.role === "assistant") return { kind: "ai", text: m.text };
     if (m.event === "skill_read") return skillNote(m.data);
+    if (m.event in thinkRows) return thinkRows[m.event](m.data);
     if (m.event === "draft") return draftRow(m.data);
     if (m.event === "stopped") return stoppedNote();
     // 没回答的卡和当场看到的一样折成可展开的灰行
@@ -183,7 +188,7 @@ export function useChatSession(where, handlers) {
   async function follow(first, shown) {
     const mine = epoch;
     busy.value = true;
-    const waiting = add({ kind: "ai", text: "", streaming: true, wait: REPLYING });
+    const waiting = add({ kind: "ai", text: "", streaming: true, wait: CHAT_SESSIONS.replying }); // 离开过又回来、回复还没完
     let seen = JSON.stringify(first.messages);
     while (mine === epoch) {
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -261,16 +266,20 @@ export function useChatSession(where, handlers) {
         text.text += data.text;
         return;
       }
-      if (event === "working") {
-        if (text?.wait) text.wait = workingText(data.tool);
+      if (event === "working" || event === "thinking") {
+        const label = event === "thinking" ? CHAT_SESSIONS.thinking : workingText(data.tool);
+        if (text?.wait) text.wait = label;
         else {
           seal();
-          text = waiting(workingText(data.tool));
+          text = waiting(label);
         }
         return;
       }
       seal();
-      if (event === "skill_read") {
+      if (event in thinkRows) {
+        add(thinkRows[event](data));
+        text = waiting(CHAT_SESSIONS.replying);
+      } else if (event === "skill_read") {
         add(skillNote(data));
         text = waiting(THINKING);
       } else if (event === "draft") {

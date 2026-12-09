@@ -76,6 +76,12 @@ def points(root: Path, novel_id: str, patch: dict) -> list[str]:
     return out
 
 
+def pending(root: Path, novel_id: str) -> dict | None:
+    """还没采纳的那份修改的原样内容 {summary, patch: {ops, overview}}；没有是 None。给模型读，作者看的要点见 get。"""
+    stored = _read(root, novel_id)
+    return None if stored is None else {"summary": stored["summary"], "patch": stored["patch"]}
+
+
 def get(root: Path, novel_id: str) -> dict | None:
     stored = _read(root, novel_id)
     if stored is None:

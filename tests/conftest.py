@@ -12,6 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 from sqlalchemy import select, update
 
+from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
@@ -30,6 +31,16 @@ def _empty_skill_library(monkeypatch, tmp_path_factory):
     empty = tmp_path_factory.mktemp("no_skills")
     monkeypatch.setenv("SKILLS_DIR", str(empty))
     monkeypatch.delenv("SKILL_STATUSES", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_thinking(request, monkeypatch):
+    """世界观页回复前的思考默认跳过：它多调一次模型，会吃掉按顺序放回复的假模型的脚本。
+    要测思考的测试标上 @pytest.mark.thinking。"""
+    if request.node.get_closest_marker("thinking"):
+        return
+    monkeypatch.setattr(ChatManager, "_think", lambda *a, **k: ("", None))
+    monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
 
 
 class FakeChat(FakeListChatModel):

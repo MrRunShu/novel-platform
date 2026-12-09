@@ -28,6 +28,7 @@ from novel_platform.storage.models import Beat
 ROLES = ("skill_pick", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
+ROLES += ("chat_world", "chat_think")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -168,7 +169,7 @@ def reply_for(role: str, user: str) -> str:
         return _json(out)
     if role == "chat_title":  # 聊天第一句话之后起名
         return f"第{n}次聊的话题"
-    if role == "chat_system":  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
+    if role in ("chat_system", "chat_world"):  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
         return f"（假模型）第{n}次收到，我听着。"
     return f"假模型不认识这个角色：{role}"
 
@@ -181,7 +182,7 @@ def role_of(system: str) -> str:
     return ""
 
 
-OPENING_MARK = "## 现在是开书"
+OPENING_MARK = "## 开书要用的材料"  # 开书时随作者的消息带
 HERO = "林默"
 LONG_TITLE = "下班以后千万别回头因为员工手册第十三条后面多出来的那三页只有新员工看得见"
 
@@ -263,6 +264,19 @@ def opening_reply(messages: list) -> AIMessage:
     return call("好。")
 
 
+def think_reply(messages: list) -> AIMessage:
+    """回复前的思考：先读目录里的第一条技巧（目录空就不读），再写下思考。"""
+    found = re.search(r"## 技巧目录\n- (.+?)：", messages[0].content)
+    if found and not isinstance(messages[-1], ToolMessage):
+        return ai_message("", ("read_skill", {"name": found[1]}))
+    return AIMessage(
+        content=[
+            {"type": "thinking", "thinking": "（假模型）内部思考摘要：先看作者这句话要什么。"},
+            {"type": "text", "text": "## 作者现在要什么\n（假模型）他想接着聊设定。\n\n## 结论\n- 先听他说完。"},
+        ]
+    )
+
+
 VOLUME_MARK, CARD_MARK = "## 现在在聊这一卷", "## 现在在聊故事卡"
 VOLUME_OUTLINE = (
     "## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期\n\n"
@@ -326,7 +340,10 @@ class ScriptedChat(FakeChat):
 
     def _scripted(self, messages) -> FakeToolChat | None:
         system = messages[0].content
-        if OPENING_MARK in system:
+        role = role_of(system)
+        if role == "chat_think":
+            return FakeToolChat(script=[think_reply(messages)])
+        if role == "chat_world" and any(isinstance(m, HumanMessage) and OPENING_MARK in m.content for m in messages):
             return FakeToolChat(script=[opening_reply(messages)])
         if (VOLUME_MARK in system or CARD_MARK in system) and (reply := planning_reply(messages)):
             return FakeToolChat(script=[reply])
@@ -552,6 +569,7 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
         found = library.readable(DEDUCE_SKILL_CELLS)
     skill = found[0]
     script = [
+        ai_message("作者想先聊世界观。"),  # 世界观页回复前的思考
         ai_message("好的，我们先从卷纲聊起。"),
         ai_message("", ("read_skill", {"name": skill.name})),
         ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),

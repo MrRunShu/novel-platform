@@ -67,7 +67,8 @@ def users(history):
 
 
 def names(events):
-    return [e["event"] for e in events]
+    """事件名；世界观页回复前的"在想"提示不算（思考本身在 test_chat_thinking.py 里测）。"""
+    return [e["event"] for e in events if e["event"] != "thinking"]
 
 
 class Gated(FakeToolChat):
@@ -100,6 +101,7 @@ def test_stop_while_the_model_is_talking_frees_the_session_at_once_and_changes_n
     svc, nid, fake = gated(tmp_path, [ai_message("我先说一段很长的话", EDIT), ai_message("第二句的回复")])
     sid = chat_session(svc, nid, "world")
     events = chat_send(svc, nid, "world", "改总纲")
+    assert next(events)["event"] == "thinking"
     first = next(events)
     assert first["event"] == "token" and fake.reached.wait(5)
     assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": False}
@@ -128,6 +130,7 @@ def test_stop_while_a_tool_is_working_waits_for_it_and_then_ends(tmp_path, monke
 
     monkeypatch.setattr(changes, "apply_write", slow)
     events = chat_send(svc, nid, "world", "改总纲")
+    assert next(events)["event"] == "thinking"
     next(events)  # working
     assert working.wait(5)
     assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": True}
@@ -148,6 +151,7 @@ def test_no_tool_runs_after_stop():
 def test_disconnecting_does_not_stop_the_reply(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("我来改一下总纲", EDIT), ai_message("改好了")], strict=True)
     events = chat_send(svc, nid, "world", "改总纲")
+    assert next(events)["event"] == "thinking"
     next(events)
     events.close()  # 客户端换页面
     idle(svc, nid)
@@ -240,7 +244,7 @@ def test_retry_continues_from_the_recorded_message(tmp_path):
 def test_an_empty_reply_is_reported_and_retry_does_not_duplicate(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message(""), ai_message("这次有话了")], strict=True)
     events = say(svc, nid, "在吗")
-    assert names(events) == ["error"] and "空内容" in events[0]["data"]["message"]
+    assert names(events) == ["error"] and "空内容" in events[-1]["data"]["message"]
     assert names(say(svc, nid, "在吗", retry=True))[-1] == "done"
     assert roles(chat_history(svc, nid)) == ["user", "assistant"]
 
@@ -304,7 +308,7 @@ def test_a_long_chat_is_compressed_but_history_stays_complete(tmp_path, monkeypa
     history = chat_history(svc, nid)
     traced = tmp_path / nid / "轨迹" / f"{chat_session(svc, nid, 'world')}.jsonl"  # 压缩那次也记在对话自己的轨迹里
     roles_traced = [json.loads(x)["role"] for x in traced.read_text(encoding="utf-8").splitlines()]
-    assert roles_traced == ["chat_system", "chat_summary", "chat_system"]
+    assert roles_traced == ["chat_world", "chat_summary", "chat_world"]
     assert history["context_summarized"] is True and len(users(history)) == 2
     assert roles(history) == ["user", "assistant", "user", "assistant"]
 
@@ -382,6 +386,7 @@ def dripping(tmp_path):
     fake = Drip(script=[])
     svc.get_model = lambda: fake
     events = chat_send(svc, nid, "world", "说长一点")
+    assert next(events)["event"] == "thinking"
     assert next(events)["event"] == "token"
     return svc, nid, fake, events
 
@@ -415,6 +420,7 @@ def test_stopped_reply_still_records_the_usage_that_arrived(tmp_path):
     fake = MeteredDrip(script=[])
     svc.get_model = lambda: fake
     events = chat_send(svc, nid, "world", "说长一点")
+    assert next(events)["event"] == "thinking"
     next(events)
     wait_until(lambda: fake.produced >= 5)
     svc.chat.stop(nid, chat_session(svc, nid, "world"))
@@ -450,6 +456,7 @@ def test_a_reply_that_will_not_end_blocks_deletion_with_a_message(tmp_path, monk
     monkeypatch.setattr(chat_agent, "_STOP_WAIT", 0.2)
     svc, nid, fake = gated(tmp_path, [ai_message("说到一半就卡住了")])
     events = chat_send(svc, nid, "world", "说吧")
+    assert next(events)["event"] == "thinking"
     next(events)
     assert fake.reached.wait(5)
     for _ in range(2):  # 第一次停掉之后占位已经放了，后台线程还卡着：第二次照样要认出来

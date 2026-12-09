@@ -275,6 +275,8 @@ export default {
       stick = gapOf(el) < 40;
       remember(el);
     };
+    // 点开长内容是为了从头读：暂停跟随，不然展开后直接滚到它后面去了
+    const hold = () => (stick = false);
     // 跟随滚动只在这一处：对话区里任何内容变化（新行、流式文字、Markdown 渲染完、折起展开）都在 stick 时滚到底
     let follow = null;
     function onChange() {
@@ -347,7 +349,7 @@ export default {
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
     const deducing = computed(() => !!sessionOf(chatSessions.currentId)?.deduce);
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, send, onHandover, locked, replyTo };
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -369,6 +371,11 @@ export default {
           <div v-else-if="it.m.kind === 'ai'" class="bubble bubble--ai bubble--md"><AiText :text="it.m.text" :streaming="!!it.m.streaming" /></div>
 
           <DraftBubble v-else-if="it.m.kind === 'draft'" :title="it.m.title" :text="it.m.text" />
+
+          <details v-else-if="it.m.kind === 'thought'" class="thought">
+            <summary class="thought__head" @click="hold">{{ it.m.title }}</summary>
+            <div class="bubble bubble--ai bubble--md thought__body"><AiText :text="it.m.text" /></div>
+          </details>
 
           <div v-else-if="it.m.kind === 'change'" class="row" :class="{ 'row--undone': it.m.state === 'undone' }">
             <div class="row__line">

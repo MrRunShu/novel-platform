@@ -34,7 +34,7 @@ from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.storage import chat_sessions, novels, state
 
-CHAT_ROLE = "chat_system"  # 轨迹里聊天调用的角色
+CHAT_ROLES = ("chat_system", "chat_world")  # 轨迹里聊天回复调用的角色（世界观页是后者）
 TRACE_DIR = "轨迹"  # 书目录下的轨迹文件夹（storage/state.py 里是私有常量，不为脚本去改产品代码）
 USAGE_NOTE = "缓存数是输入数的一部分，思考数是输出数的一部分，不要相加"
 _TYPES = {"human": HumanMessage, "ai": AIMessage, "system": SystemMessage}
@@ -202,7 +202,7 @@ def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call
     row = rows[line - 1]
     if row.get("kind") != "model":
         raise LookupError(f"第 {line} 行是 {row.get('kind')!r}，不是模型调用（kind == 'model'）")
-    if row.get("role") != CHAT_ROLE:
+    if row.get("role") not in CHAT_ROLES:
         new = [_TYPES.get(m["type"], HumanMessage)(m["text"]) for m in row.get("input", [])]
         return Call(line, row, row.get("system", ""), [], new, notes=["非聊天调用：系统提示和消息都取自轨迹这一行"])
     notes: list[str] = []
@@ -317,7 +317,7 @@ def _model_of(root: Path, novel_id: str, session_id: str) -> str:
     """对话当时的型号：轨迹里最后一次聊天调用的 model；取不到用 .env 的 GOOGLE_MODEL。"""
     file = novels.novel_dir(root, novel_id) / TRACE_DIR / state.chat_trace_file(session_id)
     rows = read_trace(file) if file.exists() else []
-    found = [r["model"] for r in rows if r.get("kind") == "model" and r.get("role") == CHAT_ROLE and r.get("model")]
+    found = [r["model"] for r in rows if r.get("kind") == "model" and r.get("role") in CHAT_ROLES and r.get("model")]
     return found[-1] if found else load_settings().google_model
 
 

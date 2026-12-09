@@ -88,7 +88,8 @@ def say(svc, nid, text="改一下", scope="world", **kwargs):
 
 
 def kinds(events):
-    return [e["event"] for e in events]
+    """事件名；世界观页回复前的"在想"提示不算（思考本身在 test_chat_thinking.py 里测）。"""
+    return [e["event"] for e in events if e["event"] != "thinking"]
 
 
 def reply_text(events):
@@ -186,9 +187,9 @@ def test_working_is_announced_once_per_tool_call_before_its_result(tmp_path):
     events = say(svc, nid)
     working = [(i, e["data"]) for i, e in enumerate(events) if e["event"] == "working"]
     assert [d for _, d in working] == [{"tool": "edit_content"}] * 2  # 并行两个调用各一次，同一调用的后续块不重复
-    first_change = kinds(events).index("changed")
-    assert all(i < first_change for i, _ in working)
-    assert kinds(events).index("token") < working[0][0]  # 同一轮里文字先于工具调用
+    order = [e["event"] for e in events]
+    assert all(i < order.index("changed") for i, _ in working)
+    assert order.index("token") < working[0][0]  # 同一轮里文字先于工具调用
     assert reply_text(events) == "我来改好了"
     assert events[-1] == {"event": "done", "data": {"pending": False}}
 
@@ -965,15 +966,15 @@ def test_provider_failures_in_chat_tell_the_author_what_to_do(tmp_path, error, h
 
     fake._next = boom  # 脚本里不会再有回复：这一次调用直接抛出厂商风格的异常
     events = say(svc, nid)
-    assert kinds(events) == ["error"] and hint in events[0]["data"]["message"]
-    assert events[0]["data"]["message"].endswith(f"（{error}）")  # 原文放在中文提示后面的括号里
+    assert kinds(events) == ["error"] and hint in events[-1]["data"]["message"]
+    assert events[-1]["data"]["message"].endswith(f"（{error}）")  # 原文放在中文提示后面的括号里
 
 
 def test_model_errors_become_an_error_event_and_free_the_slot(tmp_path):
     svc, nid, _ = make(tmp_path, [])  # 脚本是空的：第一次调用就报错
     events = say(svc, nid)
-    assert kinds(events) == ["error"] and "调用模型失败" in events[0]["data"]["message"]
-    assert "预设响应已用完" in events[0]["data"]["message"]
+    assert kinds(events) == ["error"] and "调用模型失败" in events[-1]["data"]["message"]
+    assert "预设响应已用完" in events[-1]["data"]["message"]
     assert kinds(say(svc, nid)) == ["error"]  # 没有卡在"正在回复"
 
 

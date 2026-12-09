@@ -4,6 +4,7 @@ import json
 import time
 
 import fake_app
+import pytest
 from fastapi.testclient import TestClient
 
 from novel_platform.llm.parsing import (
@@ -14,6 +15,8 @@ from novel_platform.llm.parsing import (
 )
 from novel_platform.storage import beats, cardplan, chat_sessions, docs, lines, novels, plan, seeds, stages
 from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
+
+pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
 
 
 def test_seed_makes_an_untitled_book_with_an_outline_and_a_planned_two_chapter_card(tmp_path):

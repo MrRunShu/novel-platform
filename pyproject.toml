@@ -33,6 +33,7 @@ novel_platform = ["prompts/*.md", "prompts/*.json"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = ["thinking: 真的跑世界观页回复前的思考（默认跳过，见 tests/conftest.py）"]
 
 [tool.ruff]
 line-length = 120

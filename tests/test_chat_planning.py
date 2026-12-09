@@ -303,10 +303,10 @@ def test_only_the_volume_page_can_write_the_volume_notes(tmp_path):
     assert "set_volume_notes" not in tools_of(svc, nid, "world")
 
 
-# ---- 开书、整卷、故事卡带着写作技巧聊 ----
+# ---- 整卷、故事卡带着写作技巧聊（世界观页先想后答，见 test_chat_thinking.py）----
 
 
-@pytest.mark.parametrize("stage, layer", [("book", "全书"), ("volume", "卷"), ("card", "卡")])
+@pytest.mark.parametrize("stage, layer", [("volume", "卷"), ("card", "卡")])
 def test_each_chat_mode_gets_its_layer_skills_and_can_read_the_listed_ones(
     tmp_path, tmp_path_factory, monkeypatch, stage, layer
 ):
@@ -318,7 +318,7 @@ def test_each_chat_mode_gets_its_layer_skills_and_can_read_the_listed_ones(
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, fake = make(tmp_path)
     picker = quiet_picker(svc)
-    scope = {"book": "world", "volume": f"volume:{volume}", "card": f"volume:{volume}"}[stage]
+    scope = f"volume:{volume}"
     kwargs = {"new_card": stage == "card"}
     system = system_of(svc, nid, fake, scope, new_card_page=kwargs["new_card"])
 
@@ -328,17 +328,17 @@ def test_each_chat_mode_gets_its_layer_skills_and_can_read_the_listed_ones(
     for other in {"全书", "卷", "卡"} - {layer}:
         assert f"{other}保底" not in system and f"{other}目录条" not in asked
     assert "不要主动查" in system and "先用 read_skill 读再回答" not in system
-    assert system.count("卖点的原文") == (stage == "book")  # 开书点名的和保底的是同一条时只放一次
+    assert "卖点的原文" not in system
     tools = tools_of(svc, nid, scope, **kwargs)
     assert f"{layer}目录条的原文" in tools["read_skill"].func(name=f"{layer}目录条")[0]
     assert f"- {layer}目录条：" in tools["list_skills"].func()[0]
 
 
-def test_other_chats_still_only_look_up_skills_when_asked(tmp_path, tmp_path_factory, monkeypatch):
+def test_the_world_page_system_prompt_carries_no_skills(tmp_path, tmp_path_factory, monkeypatch):
     library = tmp_path_factory.mktemp("skills")
     write_skill(library, "卷保底", 层="卷", 保底="是", 正文="卷保底的原文")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, _ = make(tmp_path)
     plan.write_outline(svc.root, nid, OUTLINE, volume=volume)  # 开书结束，世界观页是普通聊天
     system = svc.chat._system_prompt(nid, svc.chat._mode(nid, Page("world"), False))
-    assert "不要主动查" in system and "卷保底" not in system
+    assert system == load_prompt("chat_world")

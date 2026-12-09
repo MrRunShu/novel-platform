@@ -8,10 +8,10 @@ edit_content、create_node 在这里拒绝。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
 返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
 ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 interrupt 之前只做校验，不产生副作用。
+拿到回答后，要先想后答的页面（ChatToolContext.think）在这里想一次，思考接在工具返回里。
 同一轮里和它并列的其它工具（比如 edit_content）是各自独立的任务，已经完成的不会在恢复时重跑（langgraph v2）。
 """
 
-import json
 import threading
 import uuid
 from dataclasses import dataclass
@@ -21,6 +21,7 @@ from typing import Annotated, Callable, Literal, Optional
 
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, InjectedToolCallId, tool
+from langgraph.config import get_stream_writer
 from langgraph.prebuilt import InjectedState
 from langgraph.types import interrupt
 
@@ -85,12 +86,16 @@ class ChatToolContext:
     )
     outline_volume: str = ""  # 整卷页才有：这一卷的 id，set_volume_notes 写它的基调和涉及的线
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
-    skill_stage: str = ""  # 开书、整卷、故事卡：再加上这一环节按层筛出的条目（和系统提示里的目录同一份）
+    skill_stage: str = ""  # 世界观页、整卷、故事卡：再加上这一环节按层筛出的条目
+    skill_named: tuple[str, ...] = ()  # 世界观页：另外点名能读的条目（和回复前思考的目录同一份）
     opening: bool = False  # 开书中：多 finish_station，没有 start_worldbuild
     draft: Callable[[drafting.Target, str, list[str], str], str] | None = (
         None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
     )
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
+    think: Callable[[list, str], tuple[str, dict]] | None = (
+        None  # 世界观页才有：作者答了卡之后想一次，(这之前的消息, 回答) -> (思考，没想成是空串, 给页面的事件)
+    )
 
 
 # 受限的工具：(工具名, 这个页面能不能用, 在哪能用)。工具清单不管在哪个页面都一样（固定顺序、说明不变）：
@@ -419,7 +424,12 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         except (InvalidInput, NotFound) as exc:
             return failed("没弹出卡", exc)
         answer = interrupt(payload)  # 恢复时从头重跑；上面只有校验
-        return answer_text(payload, answer), []
+        said = answer_text(payload, answer)
+        if ctx.think is None:
+            return said, []
+        get_stream_writer()(_event("thinking"))  # 工具做完前页面收不到结果事件，要另外告诉它在想
+        thought, shown = ctx.think(state["messages"], said)
+        return context.with_card_thought(said, thought) if thought else said, [shown]
 
     @tool(response_format=_RESPONSE)
     def start_write_chapter(card: str, idea: str = ""):
@@ -617,8 +627,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             doc = abilities.with_ids(root, novel_id)
         except (InvalidInput, NotFound) as exc:
             return failed("读不了能力与规则", exc)
-        body = json.dumps(doc, ensure_ascii=False, indent=1)
-        return "概述：\n" + (overview or "（还没写）") + "\n\n结构：\n" + body, []
+        return context.abilities_text(overview, doc), []
 
     @tool(response_format=_RESPONSE)
     def propose_abilities(summary: str, ops: list[dict] | None = None, overview: str | None = None):
@@ -642,7 +651,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     def readable_skills() -> list[library.Skill]:
-        full, rest = chat_skills(ctx.skill_stage, ctx.skill_cells)
+        full, rest = chat_skills(ctx.skill_stage, ctx.skill_cells, named=ctx.skill_named)
         return [*full, *rest]
 
     @tool(response_format=_RESPONSE)

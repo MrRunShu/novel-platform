@@ -203,7 +203,7 @@ def _new_input(messages: list) -> list:
     return [m for m in messages[last + 1 :] if not isinstance(m, SystemMessage)]
 
 
-def _thinking(message) -> str:
+def thinking_of(message) -> str:
     """回复里的思考摘要（Gemini 开 include_thoughts 后 content 是一串块，思考块 type 为 thinking）。"""
     content = getattr(message, "content", None)
     if not isinstance(content, list):
@@ -249,7 +249,7 @@ class TraceHandler(BaseCallbackHandler):
             tokens_out=usage.get("output_tokens"),
             tokens_cache=cache,
             tokens_think=think,
-            thinking=_thinking(message),
+            thinking=thinking_of(message),
         )
 
     def on_llm_error(self, error, *, run_id, **kwargs) -> None:

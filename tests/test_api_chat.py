@@ -64,7 +64,7 @@ def test_send_streams_tokens_then_done(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("你好，想聊哪一部分？")])
     sid = _sid(client, nid)
     events = _post(client, _url(nid, sid), {"text": "你好"})
-    assert {n for n, _ in events} == {"token", "done"} and events[-1] == ("done", {"pending": False})
+    assert {n for n, _ in events} == {"thinking", "token", "done"} and events[-1] == ("done", {"pending": False})
     assert _tokens(events) == "你好，想聊哪一部分？"
 
 

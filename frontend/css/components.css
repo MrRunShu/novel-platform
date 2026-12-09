@@ -739,6 +739,10 @@ svg { display: block; flex: 0 0 auto; }
 /* AI 查过技巧：一行小字，不是一次改动 */
 .row.row--quiet { background: transparent; border-radius: 0; } /* 放在 .row--note 的灰底规则后面也要赢，所以多带一个 .row */
 .row--quiet .row__text { padding: 0 6px; font-size: 12px; font-weight: 400; color: var(--pen); }
+/* 回复前想过的：默认只有一行小字，点开看全文 */
+.thought__head { padding: 6px; font-size: 12px; color: var(--pen); overflow-wrap: anywhere; cursor: pointer; }
+.thought__head:hover { color: var(--ink); }
+.thought__body { max-width: 100%; font-size: 13px; color: var(--muted); }
 
 .bubble { box-sizing: border-box; font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble--me { align-self: flex-end; max-width: 78%; background: var(--soft); color: var(--ink); border-radius: 18px 18px 4px 18px; padding: 10px 14px; }

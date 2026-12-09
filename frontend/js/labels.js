@@ -900,6 +900,11 @@ export const CHAT_SESSIONS = {
   yesterday: "昨天",
   at: (when, page) => `${when} · 在${page}`,
   skillRead: (names) => `查过：${names.join(" · ")}`,
+  // 世界观页回复前的思考
+  thinking: "正在想",
+  replying: "正在回复",
+  thought: (names) => (names.length ? `想过了 · 查过：${names.join(" · ")}` : "想过了"),
+  thinkFailed: (reason) => `这次没想成：${reason}`,
   draftTitle: (title) => `起草稿：${title}`,
   draftFold: "收起",
   draftOpen: "展开全文",

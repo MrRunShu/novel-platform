@@ -60,7 +60,7 @@ def write_setting(svc, nid, name, text):
 
 def chat_requests(fake) -> list[list]:
     """假模型收到的聊天请求（去掉压缩时总结对话那种调用）。"""
-    head = load_prompt("chat_system")[:40]
+    head = (load_prompt("chat_system")[:40], load_prompt("chat_world")[:40])
     return [r for r in fake.seen if isinstance(r[0], SystemMessage) and r[0].content.startswith(head)]
 
 

@@ -22,7 +22,7 @@ from test_write_chapter import CHAPTER, UPDATE, _run, _setup_fake
 
 from novel_platform.app import create_app
 from novel_platform.errors import LLMError
-from novel_platform.llm.client import ask, call_failed
+from novel_platform.llm.client import ask, call_failed, load_prompt
 from novel_platform.service import Service
 from novel_platform.storage import novels, plan, state, undo
 
@@ -63,9 +63,9 @@ def test_a_chat_turn_goes_into_the_sessions_own_file(tmp_path):
     assert files(tmp_path, nid) == [f"{sid}.jsonl"]
     first, tool, second = rows(tmp_path, nid, f"{sid}.jsonl")
     assert kinds([first, tool, second]) == ["model", "tool", "model"]
-    assert first["session"] == sid and first["role"] == "chat_system"
+    assert first["session"] == sid and first["role"] == "chat_world"
     assert first["block"] == "聊天" and first["tokens_in"] == 7 and first["time"]
-    assert "你是网文写作平台" in first["system"] and "改总纲" in first["input"][0]["text"]
+    assert first["system"] == load_prompt("chat_world") and "改总纲" in first["input"][0]["text"]
     assert first["tool_calls"][0]["name"] == "edit_content" and first["reply"] == "我改。"
     assert tool["tool"] == "edit_content" and "已改" in tool["result"] and tool["args"]["new_text"] == "改后的总纲"
     assert [m["type"] for m in second["input"]] == ["tool"]  # 只记这次新带上的消息

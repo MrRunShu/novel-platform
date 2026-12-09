@@ -7,6 +7,8 @@ from typing import Iterator, Optional
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
+from novel_platform.llm import context
+
 INTERRUPTED = "（这一步被中断了）"
 SKIPPED_BY_SAYING = "作者没有回答这张卡，直接说了别的话。"
 STOP_MARK = "（作者在这里点了停止）"
@@ -103,24 +105,33 @@ def author_words(messages: list) -> list[str]:
         if isinstance(message, HumanMessage):
             words.append(message.additional_kwargs["chat"]["text"])
         elif _card_reply(message, ("作者的回答",)):
-            words += [line[2:] for line in message.text.split("\n") if line.startswith("- ")]
+            answer = context.card_answer_part(message.text)
+            words += [line[2:] for line in answer.split("\n") if line.startswith("- ")]
     return words
 
 
-def recent_talk(messages: list, turns: int = 3, clip: int = 300) -> list[str]:
-    """最近 turns 轮对话的要点：作者说的、问题卡的回答、AI 说的话，一条一行、各截到 clip 字。"""
-    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
-    if not starts:
-        return []
-    rows = []
-    for message in messages[starts[-turns:][0] :]:
+def _spoken(messages: list) -> Iterator[tuple[str, str]]:
+    """对话里双方说的话 (谁, 原文)：作者说的、问题卡的回答、AI 说的话。"""
+    for message in messages:
         if isinstance(message, AIMessage):
             who, text = "AI", message.text
         else:
             who, text = "作者", "；".join(author_words([message]))
         if text.strip():
-            rows.append(f"{who}：{' '.join(text.split())[:clip]}")
-    return rows
+            yield who, text
+
+
+def talk(messages: list) -> list[str]:
+    """整段对话的原话，一条一项，不截。"""
+    return [f"{who}：{text.strip()}" for who, text in _spoken(messages)]
+
+
+def recent_talk(messages: list, turns: int = 3, clip: int = 300) -> list[str]:
+    """最近 turns 轮对话的要点，一条一行、各截到 clip 字。"""
+    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+    if not starts:
+        return []
+    return [f"{who}：{' '.join(text.split())[:clip]}" for who, text in _spoken(messages[starts[-turns:][0] :])]
 
 
 def drafts_in(messages: list) -> dict[str, dict]:
@@ -140,6 +151,12 @@ def drafts_in(messages: list) -> dict[str, dict]:
             elif data.get("draft_id") in found:
                 found[data["draft_id"]]["saved"] = True
     return found
+
+
+def open_drafts(messages: list) -> list[dict]:
+    """每一处最近的那一稿里还没写进库的。"""
+    latest = {(d["ref"], d["name"]): d for d in drafts_in(messages).values()}
+    return [d for d in latest.values() if not d["saved"]]
 
 
 # ---- 页面历史 ----
@@ -182,6 +199,8 @@ def history_items(messages: list, event_names: tuple[str, ...]) -> Iterator[dict
     for message in messages:
         if isinstance(message, HumanMessage):
             yield {"role": "user", **message.additional_kwargs["chat"]}
+            if shown := message.additional_kwargs.get("think"):  # 回复前想过（或没想成）：排在这句话后面
+                yield {"role": "event", **shown}
         elif isinstance(message, AIMessage):
             calls.update({c["id"]: c for c in message.tool_calls})
             stopped = message.additional_kwargs.get("stopped")
@@ -192,7 +211,7 @@ def history_items(messages: list, event_names: tuple[str, ...]) -> Iterator[dict
                 yield {"role": "event", "event": "stopped", "data": {}}
         elif isinstance(message, ToolMessage):
             if message.name == ASK_TOOL and message.tool_call_id in calls:
-                data = _asked(calls[message.tool_call_id], message.text)
+                data = _asked(calls[message.tool_call_id], context.card_answer_part(message.text))
                 if data is not None:
                     yield {"role": "event", "event": "asked", "data": data}
             yield from ({"role": "event", **e} for e in message.artifact or [] if e["event"] in event_names)

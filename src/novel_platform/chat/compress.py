@@ -3,7 +3,7 @@
 对话一直累积；交给模型的那一段超过 COMPRESS_AT 个字符时，把较早的轮次用一次模型调用总结成一段摘要，之后发
 "摘要 + 最近若干完整轮次"。记忆（检查点）里的原始消息一条不动，页面历史仍然看得到全部。
 摘要缓存在记忆的状态里（{'text': 摘要, 'upto': 已总结到的消息 id, 'material': 被压进摘要的最近一份材料,
-'forget_upto': 技巧原文换成占位换到哪一条}），随对话一起删；没超限就不重新总结。
+'forget_upto': 技巧原文和回复前的思考换成占位换到哪一条}），随对话一起删；没超限就不重新总结。
 "一轮"从作者的一句话开始：只在轮与轮之间下刀，工具调用和它的返回不会被拆开。
 """
 
@@ -21,12 +21,29 @@ KEEP_RECENT = 30_000  # 压缩后原样保留的最近轮次大约这么多字�
 _CLIP = 600  # 给总结模型看的工具参数、工具返回各截到这么长
 _SKILL_TOOLS = ("read_skill", "list_skills")
 _HEADER = "## 更早的对话（已压缩成摘要）"
+_THOUGHT_NOTE = "（回复前想过，原文已省略）"
 _log = logging.getLogger(__name__)
 
 
+def _thought_forgotten(message):
+    """作者那一轮消息里、卡的回答后面的思考换成占位。"""
+    if isinstance(message, HumanMessage) and message.additional_kwargs.get("think", {}).get("event") == "thought":
+        content = context.without_thought(message.content, _THOUGHT_NOTE)
+    elif isinstance(message, ToolMessage) and any(e["event"] == "thought" for e in message.artifact or []):
+        content = f"{context.card_answer_part(message.content)}\n\n{_THOUGHT_NOTE}"
+    else:
+        return message
+    return message.model_copy(update={"content": content})
+
+
+def _forget(message):
+    """早先轮次的长原文换成一句占位：查技巧的工具结果、作者那一轮消息里挑出的技巧、回复前的思考。
+    它们很长，用完就不该一直占着上下文。用 model_copy 生成新消息，不改检查点里的那一份。"""
+    return _skills_forgotten(_thought_forgotten(message))
+
+
 def _skills_forgotten(message):
-    """早先轮次的技巧原文换成一句占位：查技巧的工具结果、作者那一轮消息里挑出的技巧。技巧原文很长，用完就不该一直占着上下文。
-    用 model_copy 生成新消息，不改检查点里的那一份。"""
+    """技巧原文换成占位。"""
     if isinstance(message, HumanMessage) and message.additional_kwargs.get("picked"):
         note = f"（这一轮挑过技巧「{'、'.join(message.additional_kwargs['picked'])}」，原文已省略）"
         content = context.without_picked(message.content, note)
@@ -90,10 +107,10 @@ def _index(messages: list, message_id: Optional[str]) -> Optional[int]:
 
 
 def _forgotten(messages: list, upto: Optional[int]) -> list:
-    """upto 及之前的消息换上技巧占位，之后的原样。"""
+    """upto 及之前的消息换上占位，之后的原样。"""
     if upto is None:
         return list(messages)
-    return [_skills_forgotten(m) if i <= upto else m for i, m in enumerate(messages)]
+    return [_forget(m) if i <= upto else m for i, m in enumerate(messages)]
 
 
 def _carried_material(dropped: list, kept: list, old: str) -> str:

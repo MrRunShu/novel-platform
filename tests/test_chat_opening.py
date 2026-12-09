@@ -1,4 +1,4 @@
-"""开书（新书世界观页的聊天）：判定、系统提示词、三个开书工具。用脚本化的假模型驱动真实的聊天流程。"""
+"""开书（新书世界观页的聊天）：判定、随消息带的材料、三个开书工具。用脚本化的假模型驱动真实的聊天流程。"""
 
 import pytest
 from conftest import (
@@ -14,7 +14,7 @@ from conftest import (
 
 from novel_platform import overview
 from novel_platform.chat.agent import Page
-from novel_platform.llm.client import PROMPTS_DIR
+from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.storage import docs, novels, plan, resources, state
@@ -72,19 +72,17 @@ def is_opening(svc, nid):
     return overview.world_block(svc.root, nid, svc.steps, svc.categories)["opening"]
 
 
-def test_a_new_book_is_opening_with_the_prompt_two_skills_and_the_material(tmp_path, skills):
+def test_a_new_book_is_opening_with_the_world_prompt_and_the_material(tmp_path, skills):
     svc, nid, fake = make(tmp_path)
     novels.rename(svc.root, nid, "手册多三页")
     novels.set_genres(svc.root, nid, ["悬疑"])
     assert is_opening(svc, nid)
     system = system_of(svc, nid, fake)
     said = said_of(fake)
-    for part in ("现在是开书", "### 卖点一句话", "### 想卖点候选", "想卖点候选的原文"):
-        assert part in system
+    assert system == load_prompt("chat_world")
     assert "现在的书名：手册多三页；题材：悬疑" in said
     assert all(f"- {s}：" in said for s in STEPS) and "【已记完】" not in said
     assert all(f"- {d['name']}（{d['category']}）：{d['spec']}" in said for d in GUIDE["docs"])
-    assert "不是卖点" in system and "卖点要有差异" in system and "会盖掉还没采纳的旧提议" in system
     names = set(tools_of(svc, nid))
     assert OPENING_TOOLS <= names and "start_worldbuild" not in names
     listed = tools_of(svc, nid)["list_skills"].func()[0]
@@ -99,8 +97,8 @@ def test_recorded_stations_are_marked_and_all_of_them_end_the_opening(tmp_path, 
     for step in STEPS:
         state.mark_world_done(svc.root, nid, step)
     assert not is_opening(svc, nid)
-    system = system_of(svc, nid, fake)
-    assert "现在是开书" not in system and "卖点一句话的原文" not in system
+    system_of(svc, nid, fake)
+    assert "## 开书要用的材料" not in said_of(fake)
     names = set(tools_of(svc, nid))
     assert "finish_station" not in names and "start_worldbuild" in names
     assert {"set_book", "propose_holdings"} <= names  # 记完 5 站后照样能改书名和金手指
@@ -115,7 +113,8 @@ def test_a_book_with_volume_content_is_never_opening(tmp_path, written):
     else:
         add_card(svc, nid)
     assert not is_opening(svc, nid)
-    assert "现在是开书" not in system_of(svc, nid, fake)
+    system_of(svc, nid, fake)
+    assert "## 开书要用的材料" not in said_of(fake)
 
 
 def test_deduce_sessions_and_other_pages_do_not_enter_the_opening(tmp_path):
@@ -123,7 +122,8 @@ def test_deduce_sessions_and_other_pages_do_not_enter_the_opening(tmp_path):
     volume = plan.first_volume(svc.root, nid)
     assert not OPENING_TOOLS & set(tools_of(svc, nid, f"volume:{volume}"))
     assert "finish_station" not in tools_of(svc, nid, deduce=True)
-    assert "现在是开书" not in system_of(svc, nid, fake, f"volume:{volume}")
+    system_of(svc, nid, fake, f"volume:{volume}")
+    assert "## 开书要用的材料" not in said_of(fake)
 
 
 def test_set_book_changes_title_and_genres_and_reports_unlisted_ones(tmp_path):

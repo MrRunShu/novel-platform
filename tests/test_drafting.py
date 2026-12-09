@@ -77,7 +77,7 @@ def test_the_draft_call_gets_the_authors_words_and_only_its_kinds_skills(tmp_pat
     svc, nid, fake = make(tmp_path)
     docs.write_doc(svc.root, nid, ref_of(svc, nid, "大纲").split(":")[1], "卖点一句话：多三页的手册")
     names = '{"names": ["另挑0", "另挑1", "另挑2", "另挑3", "另挑4"]}'
-    quiet_picker(svc, '{"names": []}', names)  # 聊天第一句挑一次（答卡不再挑），第二次是起草挑
+    quiet_picker(svc, names)  # 世界观页的聊天不挑技巧，只有起草挑
     question = {"id": "q", "header": "节奏", "question": "多久一个高潮？", "options": [], "multi": False}
     card = ("ask_user", {"type": "question", "card": {"questions": [question]}})
     say(svc, nid, fake, "我想写爽一点", ai_message("", card))
