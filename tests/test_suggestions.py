@@ -1,7 +1,7 @@
 """聊天里的建议卡：接口数据从库现算、拒绝与撤销的路由、补充说明（notes）的通路、被拒绝的卡不进 AI 的上下文。"""
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session
+from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, leave_opening
 from fastapi.testclient import TestClient
 from test_chat import make as make_chat
 from test_chat import new_card, say
@@ -16,6 +16,7 @@ from novel_platform.storage import cardplan, plan
 def make(tmp_path):
     svc = Service(tmp_path, lambda: FakeToolChat(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
+    leave_opening(svc, nid)
     vol = plan.first_volume(tmp_path, nid)
     return svc, nid, vol
 

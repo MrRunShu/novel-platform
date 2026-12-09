@@ -4,9 +4,9 @@
 import pytest
 from conftest import (
     PLAN_GUIDE,
+    leave_opening,
     FakeToolChat,
     ai_message,
-    chat_answer,
     chat_history,
     chat_send,
     quiet_picker,
@@ -32,6 +32,7 @@ def make(tmp_path, script=()):
     fake = FakeToolChat(script=list(script))
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
+    leave_opening(svc, nid)
     return svc, nid, fake
 
 
@@ -78,18 +79,18 @@ def test_the_draft_call_gets_the_authors_words_and_only_its_kinds_skills(tmp_pat
     docs.write_doc(svc.root, nid, ref_of(svc, nid, "大纲").split(":")[1], "卖点一句话：多三页的手册")
     names = '{"names": ["另挑0", "另挑1", "另挑2", "另挑3", "另挑4"]}'
     quiet_picker(svc, names)  # 世界观页的聊天不挑技巧，只有起草挑
-    question = {"id": "q", "header": "节奏", "question": "多久一个高潮？", "options": [], "multi": False}
-    card = ("ask_user", {"type": "question", "card": {"questions": [question]}})
-    say(svc, nid, fake, "我想写爽一点", ai_message("", card))
-    fake.script += [
+    say(svc, nid, fake, "我想写爽一点", ai_message("多久一个高潮？"))
+    say(
+        svc,
+        nid,
+        fake,
+        "三章一次",
         draft_call(ref_of(svc, nid, "故事引擎"), "强调翻盘"),
         ai_message(ENGINE),
         ai_message("行吗"),
-    ]
-    answer = {"answers": {"q": {"choices": [], "text": "三章一次"}}}
-    list(chat_answer(svc, nid, "world", answer))
+    )
     [sent] = draft_inputs(fake)
-    for part in ("我想写爽一点", "多久一个高潮？：三章一次", "强调翻盘", "卖点一句话：多三页的手册", "爽点来源"):
+    for part in ("我想写爽一点", "三章一次", "强调翻盘", "卖点一句话：多三页的手册", "爽点来源"):
         assert part in sent
     assert "《松紧循环》的做法正文" in sent and "《中段燃料》的做法正文" in sent
     assert "《卖点一句话》的做法正文" not in sent  # 大纲的固定技巧不进故事引擎

@@ -4,7 +4,7 @@
 import re
 from dataclasses import replace
 
-from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send
+from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, leave_opening
 from langchain_core.messages import ToolMessage
 
 from novel_platform.chat.agent import Page
@@ -13,7 +13,7 @@ from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import docs, novels, refs, state
+from novel_platform.storage import docs, novels, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 NOT_DONE = "失败，库里什么都没改："
@@ -31,7 +31,9 @@ class ReactingChat(FakeToolChat):
 def make(tmp_path, script):
     fake = ReactingChat(script=list(script))
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
-    return svc, svc.create_novel(""), fake
+    nid = svc.create_novel("")
+    leave_opening(svc, nid)
+    return svc, nid, fake
 
 
 def engine_ref(svc, nid):
@@ -89,21 +91,3 @@ def test_set_book_that_fails_halfway_says_what_was_already_changed(tmp_path, mon
     assert text.startswith("只做成了一部分：已改书名《新书名》") and "写不进去" in text
     assert not text.startswith(NOT_DONE) and events[0]["data"]["what"] == "书名《新书名》"
     assert novels.get_meta(svc.root, nid)["title"] == "新书名"
-
-
-def test_finish_station_that_fails_halfway_says_which_stations_were_recorded(tmp_path, monkeypatch):
-    svc, nid, _ = make(tmp_path, [])
-    first, second = [s["id"] for s in GUIDE["steps"]][:2]
-    real = state.mark_world_done
-
-    def fails_on_the_second(root, novel_id, step):
-        if step == second:
-            raise InvalidInput("写不进去")
-        real(root, novel_id, step)
-
-    monkeypatch.setattr(state, "mark_world_done", fails_on_the_second)
-    text, events = _world_tools(svc, nid)["finish_station"].func(step_ids=[first, second])
-    titles = {s["id"]: s["title"] for s in GUIDE["steps"]}
-    assert text.startswith(f"只做成了一部分：记下了{titles[first]}") and not text.startswith(NOT_DONE)
-    assert events[0]["data"]["what"] == titles[first]
-    assert state.world_done(svc.root, nid) == [first]

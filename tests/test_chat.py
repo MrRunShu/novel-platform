@@ -5,6 +5,7 @@ import gc
 import pytest
 from conftest import (
     usable_tools,
+    leave_opening,
     FakeToolChat,
     GUIDE,
     PLAN_GUIDE,
@@ -61,6 +62,7 @@ def make(tmp_path, script, guide=GUIDE, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
     svc = Service(tmp_path, lambda: fake, guide, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
+    leave_opening(svc, nid)
     pin_ids(tmp_path, nid, svc.categories, {"总纲": DOC_ID})
     docs.write_doc(tmp_path, nid, DOC_ID, "原来的总纲")
     return svc, nid, fake
@@ -450,26 +452,28 @@ def test_create_node_creates_a_doc_and_a_category_and_reports_failures(tmp_path)
 
 def test_question_card_pauses_then_answer_resumes_and_the_model_sees_the_answer(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
-    first = say(svc, nid)
+    first = say(svc, nid, deduce=True)
     assert kinds(first)[-2:] == ["card", "done"] and "error" not in kinds(first)
     card = first[-2]["data"]
     assert card["type"] == "question" and card["source"] == "chat" and card["card"] == QCARD
     assert first[-1]["data"] == {"pending": True}
     assert reply_text(first) == "先问你一个。"
-    assert chat_history(svc, nid, "world")["pending"] == card
+    assert chat_history(svc, nid, "world", deduce=True)["pending"] == card
 
-    second = list(chat_answer(svc, nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": "无父无母"}}}))
+    second = list(
+        chat_answer(svc, nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": "无父无母"}}}, deduce=True)
+    )
     assert kinds(second)[-1] == "done" and second[-1]["data"] == {"pending": False}
     assert reply_text(second) == "好，按孤儿来。" and "card" not in kinds(second)
     [text] = tool_texts(fake)
     assert "作者的回答" in text and "主角什么出身？" in text and "孤儿" in text and "无父无母" in text
-    assert chat_history(svc, nid, "world")["pending"] is None
+    assert chat_history(svc, nid, "world", deduce=True)["pending"] is None
 
 
 def test_question_card_skip(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("那先放着")])
-    say(svc, nid)
-    out = list(chat_answer(svc, nid, "world", {"skip": True}))
+    say(svc, nid, deduce=True)
+    out = list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))
     assert reply_text(out) == "那先放着"
     assert tool_texts(fake) == ["作者跳过了这张问题卡，没有回答。"]
 
@@ -477,8 +481,8 @@ def test_question_card_skip(tmp_path):
 def test_answer_is_validated_before_resuming(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")])
     with pytest.raises(InvalidInput):  # 没有等回答的卡
-        chat_answer(svc, nid, "world", {"skip": True})
-    say(svc, nid)
+        chat_answer(svc, nid, "world", {"skip": True}, deduce=True)
+    say(svc, nid, deduce=True)
     for bad in (
         {"answers": {"q1": {"choices": ["不在卡里"], "text": ""}}},
         {"answers": {"q9": {"choices": [], "text": "x"}}},
@@ -489,9 +493,9 @@ def test_answer_is_validated_before_resuming(tmp_path):
         None,
     ):
         with pytest.raises(InvalidInput):
-            chat_answer(svc, nid, "world", bad)
-    assert chat_history(svc, nid, "world")["pending"] is not None  # 坏回复没有消耗这张卡
-    assert reply_text(list(chat_answer(svc, nid, "world", {"skip": True}))) == "好"
+            chat_answer(svc, nid, "world", bad, deduce=True)
+    assert chat_history(svc, nid, "world", deduce=True)["pending"] is not None  # 坏回复没有消耗这张卡
+    assert reply_text(list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))) == "好"
 
 
 CONFIRM = {
@@ -595,12 +599,12 @@ def test_question_card_must_have_a_valid_card(tmp_path):
 
 def test_edit_next_to_ask_user_is_not_repeated_after_the_answer(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", EDIT, ASK_QUESTION), ai_message("好")])
-    first = say(svc, nid)
+    first = say(svc, nid, deduce=True)
     assert kinds(first).count("changed") == 1 and kinds(first)[-2:] == ["card", "done"]
-    second = list(chat_answer(svc, nid, "world", {"skip": True}))
+    second = list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))
     assert "changed" not in kinds(second)  # 恢复时 langgraph 回放的已完成工具结果不再当新事件发一遍
     assert len(changes.read_changes(tmp_path, nid)) == 1  # 也没有再写一次盘
-    events = [m["event"] for m in chat_history(svc, nid, "world")["messages"] if m["role"] == "event"]
+    events = [m["event"] for m in chat_history(svc, nid, "world", deduce=True)["messages"] if m["role"] == "event"]
     assert events == ["changed", "asked"]
 
 
@@ -798,9 +802,9 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
         ai_message("改好了。"),
         ai_message("", ASK_QUESTION),
     ]
-    say(svc, nid, "改总纲", quote={"ref": DOC, "text": "那一段"}, modifier={"ref": DOC})
-    say(svc, nid, "再问我")
-    history = chat_history(svc, nid, "world")
+    say(svc, nid, "改总纲", quote={"ref": DOC, "text": "那一段"}, modifier={"ref": DOC}, deduce=True)
+    say(svc, nid, "再问我", deduce=True)
+    history = chat_history(svc, nid, "world", deduce=True)
     roles = [(m["role"], m.get("event")) for m in history["messages"]]
     assert roles[0] == ("user", None) and roles.count(("event", "changed")) == 1
     assert roles.count(("event", "node_created")) == 1
@@ -848,6 +852,7 @@ def test_history_survives_restart(tmp_path):
 def test_delete_session_removes_only_its_history(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("好")] * 3)
     other_nid = svc.create_novel("另一本")
+    leave_opening(svc, other_nid)
     first = chat_session(svc, nid, "world")
     second = chat_session(svc, nid, "world", deduce=True)
     say(svc, nid, "嗨")

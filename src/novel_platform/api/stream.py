@@ -1,4 +1,4 @@
-"""流式路由：写章（SSE）、停止，聊天的发话、回答（SSE）、停止和历史。校验都在 write_chapter、ChatManager 里。"""
+"""流式路由：写章（SSE）、停止，聊天的发话、回答、开书按钮（SSE）、停止和历史。校验都在 write_chapter、ChatManager 里。"""
 
 import json
 from collections.abc import Iterator
@@ -144,6 +144,16 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
     )
 
 
+class StepIn(BaseModel):
+    """开书时作者点的按钮。改稿（revise）不在这里：它带一句话，和普通发言走同一条路。"""
+
+    move: Literal["save", "skip_step"]
+
+
+def _start_step(novel_id: str, session_id: str, body: StepIn, request: Request) -> Iterator[dict]:
+    return request.app.state.service.chat.step(novel_id, session_id, body.move)
+
+
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
     return request.app.state.service.chat.answer(
         novel_id,
@@ -157,6 +167,11 @@ def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Reque
 
 @router_chat.post("", response_class=EventSourceResponse)
 def send(events: Annotated[Iterator[dict], Depends(_start_chat)]):
+    yield from _relay(events)
+
+
+@router_chat.post("/step", response_class=EventSourceResponse)
+def step(events: Annotated[Iterator[dict], Depends(_start_step)]):
     yield from _relay(events)
 
 

@@ -16,7 +16,7 @@ from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
-from novel_platform.storage import chat_sessions, db, docs
+from novel_platform.storage import chat_sessions, db, docs, state
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
@@ -130,6 +130,12 @@ class UsageChat(BaseChatModel):
 _SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围, 推演): 对话 id}
 
 
+def leave_opening(svc, nid: str) -> None:
+    """让这本书不在开书（世界观各站都记完）。测普通的世界观页聊天时用：开书由流程回答，不走聊天 agent。"""
+    for step in svc.steps:
+        state.mark_world_done(svc.root, nid, step["id"])
+
+
 def chat_session(svc, nid: str, scope: str = "world", *, deduce: bool = False) -> str:
     """测试用：给 (书, 页面范围) 建一个对话并取好名字，返回它的 id；同一个范围再调用拿到同一个。
     取了名字就不会触发自动起名（起名会多调一次模型，吃掉假模型的脚本、污染 fake.seen）。"""
@@ -142,20 +148,21 @@ def chat_session(svc, nid: str, scope: str = "world", *, deduce: bool = False) -
     return known[key]
 
 
-def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
-    """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。"""
-    return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
+def chat_send(svc, nid: str, scope: str, text: str, *, deduce: bool = False, **kwargs):
+    """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。
+    世界观页的普通对话没有问题卡：要测问题卡就用 deduce=True 的推演对话。"""
+    return svc.chat.send(nid, chat_session(svc, nid, scope, deduce=deduce), scope, text, **kwargs)
 
 
-def chat_answer(svc, nid: str, scope: str, answer):
+def chat_answer(svc, nid: str, scope: str, answer, *, deduce: bool = False):
     """像页面一样回答现在停着的那张卡；没有卡时 id 给空串，由被测代码报错。"""
-    sid = chat_session(svc, nid, scope)
+    sid = chat_session(svc, nid, scope, deduce=deduce)
     pending = svc.chat.history(nid, sid)["pending"]
     return svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"] if pending else "")
 
 
-def chat_history(svc, nid: str, scope: str = "world") -> dict:
-    return svc.chat.history(nid, chat_session(svc, nid, scope))
+def chat_history(svc, nid: str, scope: str = "world", *, deduce: bool = False) -> dict:
+    return svc.chat.history(nid, chat_session(svc, nid, scope, deduce=deduce))
 
 
 def wait_for_title(root, nid: str, session_id: str, timeout: float = 5.0) -> str:

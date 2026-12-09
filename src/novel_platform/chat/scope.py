@@ -6,6 +6,7 @@ from typing import Optional
 from novel_platform import errors
 from novel_platform.storage import plan
 
+WORLD = "world"  # 世界观页，也是开书流程的 scope
 _VOLUME_PREFIX = "volume:"
 _CARD_PREFIX = "card:"
 
@@ -13,8 +14,8 @@ _CARD_PREFIX = "card:"
 def parse_chat_scope(scope: str) -> tuple[str, Optional[str], Optional[str]]:
     """(种类, 卷id, 卡id)。世界观是 ('world', None, None)，卷是 ('volume', 卷id, None)，
     卡是 ('card', None, 卡id)：卡 id 全书唯一，它在哪一卷由用到的一方查。其它一律 InvalidInput。"""
-    if scope == "world":
-        return "world", None, None
+    if scope == WORLD:
+        return WORLD, None, None
     if isinstance(scope, str) and scope.startswith(_VOLUME_PREFIX):
         volume = scope[len(_VOLUME_PREFIX) :]
         plan.check_volume_id(volume)

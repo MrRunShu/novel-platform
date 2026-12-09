@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from conftest import (
     PLAN_GUIDE,
+    leave_opening,
     FakeToolChat,
     ai_message,
     chat_answer,
@@ -33,6 +34,15 @@ GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="
 QUESTION = {"id": "q", "header": "走法", "question": "偏哪一路？", "options": [], "multi": False}
 ASK = ("ask_user", {"type": "question", "card": {"questions": [QUESTION]}})
 ANSWER = {"answers": {"q": {"choices": [], "text": "两种都要"}}}
+# 世界观页的普通对话没有问题卡，答卡后再想一次靠确认卡
+CONFIRM = {
+    "type": "confirm",
+    "text": "先问你偏哪一路？",
+    "primary_label": "都要",
+    "secondary_label": "再想想",
+    "primary_action": "dismiss",
+}
+ASK_CONFIRM = ("ask_user", CONFIRM)
 READ = ("read_skill", {"name": "松紧循环"})
 THOUGHT = "## 结论\n- 先问他偏哪一路"
 
@@ -49,6 +59,7 @@ def make(tmp_path, script, **kwargs):
     fake = kwargs.pop("model", None) or FakeToolChat(script=list(script), strict=True, **kwargs)
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
+    leave_opening(svc, nid)
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
     docs.write_doc(svc.root, nid, outline["id"], "大纲全文：手册多出三页")
     return svc, nid, fake
@@ -75,13 +86,9 @@ def shown(history) -> list[dict]:
     return [m for m in history["messages"] if m.get("event") in ("thought", "think_failed")]
 
 
-@pytest.mark.parametrize("opening", [True, False])
-def test_the_world_page_thinks_with_skills_before_replying(tmp_path, opening):
+def test_the_world_page_thinks_with_skills_before_replying(tmp_path):
     thought = AIMessage(content=[{"type": "thinking", "thinking": "内部想法"}, {"type": "text", "text": THOUGHT}])
     svc, nid, fake = make(tmp_path, [ai_message("先读一条。", READ), thought, ai_message("回复")])
-    if not opening:
-        for step in GUIDE["steps"]:
-            state.mark_world_done(svc.root, nid, step["id"])
     events = list(chat_send(svc, nid, "world", "聊聊卖点"))
 
     assert [e["event"] for e in events if e["event"] != "token"] == ["thinking", "thought", "done"]
@@ -96,7 +103,7 @@ def test_the_world_page_thinks_with_skills_before_replying(tmp_path, opening):
     assert "松紧循环的原文" not in first[0].content
     asked = first[1].content
     assert "大纲全文：手册多出三页" in asked and asked.endswith("## 作者说的话\n聊聊卖点")
-    assert ("## 开书要用的材料" in asked) == opening
+    assert "## 开书要用的材料" not in asked
     assert "松紧循环的原文" in second[-1].content
 
     [reply] = requests(fake, "chat_world")
@@ -119,32 +126,38 @@ def test_the_think_input_carries_the_earlier_talk_and_people(tmp_path):
 
 
 def test_answering_a_card_thinks_again_and_the_thought_is_not_the_authors_words(tmp_path):
-    script = [ai_message("想一"), ai_message("", ASK), ai_message("", READ), ai_message(THOUGHT), ai_message("好")]
+    script = [
+        ai_message("想一"),
+        ai_message("", ASK_CONFIRM),
+        ai_message("", READ),
+        ai_message(THOUGHT),
+        ai_message("好"),
+    ]
     svc, nid, fake = make(tmp_path, script)
     list(chat_send(svc, nid, "world", "聊聊"))
-    events = list(chat_answer(svc, nid, "world", ANSWER))
+    events = list(chat_answer(svc, nid, "world", "secondary"))
 
     assert [e["event"] for e in events if e["event"] != "token"] == ["thinking", "thought", "done"]
     assert tokens(events) == "好"
     [data] = of(events, "thought")
     assert data == {"skills": ["松紧循环"], "text": THOUGHT}
     asked = requests(fake, "chat_think")[1][1].content
-    assert asked.endswith("## 作者在卡上的回答\n作者的回答：\n- 偏哪一路？：两种都要")
+    assert asked.endswith("## 作者在卡上的回答\n作者点了「再想想」。")
     result = requests(fake, "chat_world")[-1][-1]
     assert isinstance(result, ToolMessage)
-    assert result.content.endswith(f"两种都要\n\n## 回复前想好的\n{THOUGHT}")
+    assert result.content.endswith(f"再想想」。\n\n## 回复前想好的\n{THOUGHT}")
 
     history = chat_history(svc, nid)
     assert len(shown(history)) == 2
     [card] = [m["data"] for m in history["messages"] if m.get("event") == "asked"]
-    assert card["answers"] == ["偏哪一路？：两种都要"]
-    assert memory.author_words(stored_messages(svc, nid)) == ["聊聊", "偏哪一路？：两种都要"]
+    assert card["label"] == "再想想"
+    assert memory.author_words(stored_messages(svc, nid)) == ["聊聊"]
 
 
 def test_an_empty_reply_after_a_card_is_still_reported(tmp_path):
-    svc, nid, _ = make(tmp_path, [ai_message("想"), ai_message("", ASK), ai_message("想"), ai_message("")])
+    svc, nid, _ = make(tmp_path, [ai_message("想"), ai_message("", ASK_CONFIRM), ai_message("想"), ai_message("")])
     list(chat_send(svc, nid, "world", "聊聊"))
-    events = list(chat_answer(svc, nid, "world", ANSWER))
+    events = list(chat_answer(svc, nid, "world", "secondary"))
     assert [e["event"] for e in events] == ["thinking", "thought", "error"]
 
 
@@ -219,14 +232,14 @@ class Drip(FakeToolChat):
 
 @pytest.mark.parametrize("during", ["say", "answer"])
 def test_stopping_while_thinking_cuts_it_off_and_no_reply_is_made(tmp_path, during):
-    script = [None] if during == "say" else [ai_message("想"), ai_message("", ASK), None]
+    script = [None] if during == "say" else [ai_message("想"), ai_message("", ASK_CONFIRM), None]
     svc, nid, fake = make(tmp_path, [], model=Drip(script=script))
     sid = chat_session(svc, nid, "world")
     if during == "say":
         events = chat_send(svc, nid, "world", "聊聊")
     else:
         list(chat_send(svc, nid, "world", "聊聊"))
-        events = chat_answer(svc, nid, "world", ANSWER)
+        events = chat_answer(svc, nid, "world", "secondary")
     assert next(events)["event"] == "thinking"
     assert fake.reached.wait(5)
     assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": False}
@@ -239,7 +252,7 @@ def test_stopping_while_thinking_cuts_it_off_and_no_reply_is_made(tmp_path, duri
     assert history["messages"][-1]["event"] == "stopped"
     if during == "answer":
         [card] = [m["data"] for m in history["messages"] if m.get("event") == "asked"]
-        assert card["answers"] == ["偏哪一路？：两种都要"]
+        assert card["label"] == "再想想"
 
 
 def test_the_think_call_is_recorded_in_usage_and_trace(tmp_path):
@@ -257,7 +270,7 @@ def test_compressing_replaces_earlier_thoughts_with_a_short_note(tmp_path, monke
     long = "很长的思考" * 400
     script = [
         ai_message(long),
-        ai_message("", ASK),
+        ai_message("", ASK_CONFIRM),
         ai_message(long),
         ai_message("回一"),
         ai_message("想二"),
@@ -266,7 +279,7 @@ def test_compressing_replaces_earlier_thoughts_with_a_short_note(tmp_path, monke
     ]
     svc, nid, fake = make(tmp_path, script)
     list(chat_send(svc, nid, "world", "第一句"))
-    list(chat_answer(svc, nid, "world", ANSWER))
+    list(chat_answer(svc, nid, "world", "secondary"))
     monkeypatch.setattr(compress, "COMPRESS_AT", 100)
     stored = stored_messages(svc, nid)
     now = HumanMessage("现在这句", id="now", additional_kwargs={"chat": {"text": "现在这句"}})
@@ -275,18 +288,13 @@ def test_compressing_replaces_earlier_thoughts_with_a_short_note(tmp_path, monke
     out, _ = compress.context_for([older, *stored, now], None, lambda text: "摘要")
     text = "\n".join(m.text for m in out)
     assert "很长的思考" not in text
-    assert text.count("（回复前想过，原文已省略）") == 2 and "两种都要" in text
+    assert text.count("（回复前想过，原文已省略）") == 2 and "再想想" in text
     assert "很长的思考" in "\n".join(m.text for m in stored)  # 记忆里的原消息不变
 
 
 def think_input(fake) -> str:
     """最近一次思考调用的用户消息。"""
     return requests(fake, "chat_think")[-1][1].content
-
-
-def finish_opening(svc, nid):
-    for step in GUIDE["steps"]:
-        state.mark_world_done(svc.root, nid, step["id"])
 
 
 def test_the_think_input_shows_the_latest_unsaved_drafts(tmp_path):
@@ -327,7 +335,6 @@ def test_the_think_input_shows_the_latest_unsaved_drafts(tmp_path):
 
 def test_the_think_input_shows_the_abilities_the_pending_proposal_and_the_book(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("想"), ai_message("好")])
-    finish_opening(svc, nid)
     novels.rename(svc.root, nid, "手册多三页")
     novels.set_genres(svc.root, nid, ["悬疑"])
     overview = ability_proposal.overview_doc(svc.root, nid, svc.categories)
@@ -357,26 +364,22 @@ def test_each_person_appears_once_in_the_think_input(tmp_path):
     assert asked.count("新员工的全文") == 1 and "### 林默（未分配）\n标签：主角\n\n新员工的全文" in asked
 
 
-@pytest.mark.parametrize("opening", [True, False])
-def test_the_reply_can_read_the_same_skills_the_think_step_lists(tmp_path, tmp_path_factory, monkeypatch, opening):
+def test_the_reply_can_read_the_same_skills_the_think_step_lists(tmp_path, tmp_path_factory, monkeypatch):
     root = tmp_path_factory.mktemp("more_skills")
     write_skill(root, "引擎格子条", cell="01_故事引擎")
     write_skill(root, "全书层条目", 层="全书")
     write_skill(root, "资料条", cell="10_资料库")
-    write_skill(root, "想卖点候选", cell="05_别的格子", 层="章")  # 只靠点名读得到
+    write_skill(root, "别的格子条", cell="05_别的格子", 层="章")  # 不在世界观页的格子里，读不到
     write_skill(root, "卷页的条", cell="03_卷纲", 层="卷")
     monkeypatch.setenv("SKILLS_DIR", str(root))
     svc, nid, fake = make(tmp_path, [ai_message("想"), ai_message("好")])
-    if not opening:
-        finish_opening(svc, nid)
     list(chat_send(svc, nid, "world", "聊聊"))
     catalog = requests(fake, "chat_think")[0][0].content.split("## 技巧目录\n")[1]
     listed = {line[2:].split("：")[0] for line in catalog.splitlines()}
     page = Page("world")
     tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
     readable = {line[2:].split("：")[0] for line in tools["list_skills"].func()[0].splitlines()}
-    assert listed == readable == {"引擎格子条", "全书层条目", "资料条", "想卖点候选"}
-    assert "想卖点候选的正文" in tools["read_skill"].func(name="想卖点候选")[0]
+    assert listed == readable == {"引擎格子条", "全书层条目", "资料条"}
 
 
 def stored_messages(svc, nid) -> list:

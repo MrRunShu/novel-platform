@@ -76,7 +76,7 @@ def _overview_step(stage: str, text: str, action: dict, **fmt) -> dict:
 
 def world_steps_done(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> set[str]:
     """世界观补完里算"完成"的站 id。总览、书架共用这一个判断。
-    一站完成，满足任一条：聊天里记过聊完（finish_station）；或它对应的设定（step["docs"]）都有内容。
+    一站完成，满足任一条：开书流程记过这一站完成；或它对应的设定（step["docs"]）都有内容。
     对应"未分配"的站（角色骨架、金手指）：人物常建在别的派系里，所以取"任何派系里有人物"。
     没有对应设定的站只认记录。"""
     recorded = set(state.world_done(root, novel_id))

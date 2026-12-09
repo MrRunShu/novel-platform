@@ -7,6 +7,7 @@ import json
 import pytest
 from conftest import (
     PLAN_GUIDE,
+    leave_opening,
     FakeChat,
     FakeToolChat,
     UsageChat,
@@ -50,6 +51,7 @@ def make(tmp_path, script, *picks, **kwargs):
     fake, picker = FakeToolChat(script=list(script), **kwargs), FakeChat(responses=list(picks) or ['{"names": []}'])
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE, get_pick_model=lambda: picker)
     nid = svc.create_novel("")
+    leave_opening(svc, nid)
     return svc, nid, fake, picker
 
 
@@ -94,22 +96,17 @@ def show(title: str, request) -> None:
 # ---- 聊天：系统提示不变，材料随消息带 ----
 
 
-def test_opening_chat_keeps_the_system_prompt_and_brings_material_only_when_it_changes(tmp_path):
+def test_world_chat_keeps_the_system_prompt_and_brings_no_material(tmp_path):
     svc, nid, fake, _ = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
     sid = chat_session(svc, nid, "world")
-    list(svc.chat.send(nid, sid, "world", "第一句"))
-    novels.rename(svc.root, nid, "改过的书名")  # 开书材料里有书名：材料变了
-    list(svc.chat.send(nid, sid, "world", "第二句"))
-    list(svc.chat.send(nid, sid, "world", "第三句"))
+    for text in ("第一句", "第二句", "第三句"):
+        list(svc.chat.send(nid, sid, "world", text))
     first, second, third = chat_requests(fake)
     assert first[0].content == second[0].content == third[0].content
-    assert "## 开书要用的材料" not in first[0].content
-    assert "## 开书要用的材料" in said_of(first)
-    assert "## 开书要用的材料" in said_of(second) and "改过的书名" in said_of(second)
-    assert said_of(second).endswith("## 作者说的话\n第二句")
-    assert "## 开书要用的材料" not in said_of(third)
+    assert all("## 开书要用的材料" not in said_of(r) for r in (first, second, third))
+    assert said_of(second).endswith("## 作者说的话" + chr(10) + "第二句")
     for n, request in enumerate((first, second, third), 1):
-        show(f"开书第 {n} 句", request)
+        show(f"世界观页第 {n} 句", request)
 
 
 def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_changes(tmp_path):
@@ -193,15 +190,16 @@ def test_requests_after_a_compression_continue_each_other_and_keep_the_material(
         ai_message("回三"),
     ]
     svc, nid, fake, _ = make(tmp_path, script, strict=True)
-    sid = chat_session(svc, nid, "world")
-    list(svc.chat.send(nid, sid, "world", "主角叫罗兰" + "。" * 4000))
-    events = list(svc.chat.send(nid, sid, "world", "第二句"))
+    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    sid = chat_session(svc, nid, scope)
+    list(svc.chat.send(nid, sid, scope, "主角叫罗兰" + "。" * 4000))
+    events = list(svc.chat.send(nid, sid, scope, "第二句"))
     assert "context_summarized" in [e["event"] for e in events]
-    list(svc.chat.send(nid, sid, "world", "第三句"))
+    list(svc.chat.send(nid, sid, scope, "第三句"))
     _, compressed, follow, third = chat_requests(fake)
     first_message = compressed[1].content
     assert first_message.startswith("## 更早的对话（已压缩成摘要）\n定了：主角叫罗兰")
-    assert first_message.index("## 开书要用的材料") < first_message.index(
+    assert first_message.index("## 这一卷要用的材料") < first_message.index(
         "## 作者说的话\n第二句"
     )  # 被压掉的材料接在摘要后面
     assert_continues(compressed, follow)
@@ -345,8 +343,9 @@ def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path
     from novel_platform.chat.running import RunningReply
 
     svc, nid, _, _ = make(tmp_path, [])
-    sid = chat_session(svc, nid, "world")
-    page = Page("world")
+    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    sid = chat_session(svc, nid, scope)
+    page = Page(scope)
     message = svc.chat._human_message(nid, page, "你好", None, None, [])
     reply = RunningReply()
     reply.page, reply.human = page, message
@@ -356,7 +355,8 @@ def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path
     with svc.chat._saver(nid) as saver:
         stored = memory.messages_of(saver.get_tuple({"configurable": {"thread_id": svc.chat._thread_id(nid, sid)}}))
     [human] = [m for m in stored if isinstance(m, HumanMessage)]
-    assert "## 开书要用的材料" in human.content and human.additional_kwargs["material"].startswith("## 开书要用的材料")
+    assert "## 这一卷要用的材料" in human.content
+    assert human.additional_kwargs["material"].startswith("## 这一卷要用的材料")
 
 
 def test_an_old_cache_without_the_new_keys_counts_as_empty():

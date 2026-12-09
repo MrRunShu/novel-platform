@@ -5,6 +5,7 @@ from pathlib import Path
 
 from novel_platform.llm.context import first_sentence
 from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
+from novel_platform.flow.view import flow_summary
 from novel_platform.next_step import is_opening, next_step, world_steps_done
 from novel_platform.storage import cardplan, changes, docs, lines, novels, outline_plan, plan, refs, resources, state
 
@@ -167,8 +168,11 @@ def volume_list(root: Path, novel_id: str) -> list[dict]:
     return [_volume_summary(root, novel_id, v) for v in plan.list_volumes(root, novel_id)]
 
 
-def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
-    """世界观补完的站清单（是否做完）和各份设定有没有内容、第一句摘要。steps 是指导文件里的 [{id, title, intro, docs}]。"""
+def world_block(
+    root: Path, novel_id: str, steps: list[dict], categories: dict[str, str], flow: dict | None = None
+) -> dict:
+    """世界观补完的站清单（是否做完）和各份设定有没有内容、第一句摘要。steps 是指导文件里的 [{id, title, intro, docs}]。
+    flow 是 Service.pending_flow 的返回：开书流程现在停在哪一步、问什么、有没有待存的稿；没给或没有进行中的流程是 None。"""
     done = world_steps_done(root, novel_id, steps, categories)
     found = docs.list_docs(root, novel_id, categories)
     return {
@@ -186,6 +190,7 @@ def world_block(root: Path, novel_id: str, steps: list[dict], categories: dict[s
         ],
         # 开书中：世界观页的聊天放开场白（判断见 is_opening）
         "opening": is_opening(root, novel_id, steps),
+        "flow": flow_summary(flow) if flow else None,
         # 全新的书：设定、派系、人物都没写，也没补完过任何一站。总览的世界观卡按它决定画哪种样子
         "empty": not done and not any(docs.has_content(d["text"]) or d.get("people") for d in found),
     }
@@ -217,11 +222,18 @@ def shelf_item(root: Path, entry: dict, steps: list[dict], categories: dict[str,
     }
 
 
-def overview(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str], today: date) -> dict:
+def overview(
+    root: Path,
+    novel_id: str,
+    steps: list[dict],
+    categories: dict[str, str],
+    today: date,
+    flow: dict | None = None,
+) -> dict:
     return {
         **novels.get_meta(root, novel_id),  # title（可为空串）和 created_at
         "next": next_step(root, novel_id, steps, categories),
-        "world": world_block(root, novel_id, steps, categories),
+        "world": world_block(root, novel_id, steps, categories, flow),
         "volumes": volume_list(root, novel_id),
         "changes": changes.read_changes(root, novel_id, RECENT_CHANGES),
         "usage": state.usage_summary(root, novel_id, today),

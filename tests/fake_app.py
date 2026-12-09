@@ -69,11 +69,30 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+WORLD_DRAFTS = {
+    "大纲": OUTLINE,
+    "故事引擎": ENGINE_DRAFT,
+    "未分配": "## 林默\n标签：主角、新员工\n\n新员工，说话慢半拍，遇事先记在手册背面。（✦ AI 建议）",
+}
+
+
+def _world_draft(user: str) -> str:
+    """开书起草：按"本步要写的文件"里列的名字，每份回一段稿。"""
+    section = user.split("本步要写的文件：")[1].split("\n## ")[0]
+    names = re.findall(r"^### (.+)$", section, re.M)
+    return "\n".join(f"【{n}】\n{WORLD_DRAFTS.get(n, '（✦ AI 建议）' + n + '的内容')}" for n in names)
+
+
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
     n = _nth(role)
     if role == "skill_pick":
         return _json({"names": []})
+    if role == "worldbuild_respond":  # 开书：作者答完就起草；没问的固定问题说作者已经说清楚了
+        skipped = [{"n": k, "reason": "作者已经说清楚了"} for k in (2, 3)]
+        return _json({"say": "好，我记下了。", "action": "draft", "question": "", "fixed": 0, "skipped": skipped})
+    if role == "worldbuild_draft":
+        return _world_draft(user)
     if role == "plan_chapters":
         return plan_reply(2)
     if role == "plan_chapter_draft":
@@ -182,7 +201,6 @@ def role_of(system: str) -> str:
     return ""
 
 
-OPENING_MARK = "## 开书要用的材料"  # 开书时随作者的消息带
 HERO = "林默"
 LONG_TITLE = "下班以后千万别回头因为员工手册第十三条后面多出来的那三页只有新员工看得见"
 
@@ -193,75 +211,6 @@ def _draft_ids(messages: list) -> list[str]:
         for m in messages
         if isinstance(m, ToolMessage) and m.name == "draft_content" and (found := re.match(r"稿号 (\w+)", m.content))
     ]
-
-
-def opening_reply(messages: list) -> AIMessage:
-    """开书对话的脚本，按"最后收到的是什么"现算。新建一本书进世界观页，依次发四句话就走得完：
-    第 1 句：弹问题卡（答完记一句）；第 2 句：起草大纲、主角、故事引擎（长稿）、改书名题材；
-    第 3 句：把几份稿写进去，再提资源和状态、记两站；第 4 句：记完剩下的站，弹进整卷的确认卡。"""
-    said = [m for m in messages if isinstance(m, HumanMessage)]
-    turn, last = len(said), messages[-1]
-    context = said[-1].content
-
-    def call(text: str, *calls: tuple) -> AIMessage:
-        made = ai_message(text, *calls)
-        for n, c in enumerate(made.tool_calls):
-            c["id"] = f"opening_{len(messages)}_{n}"
-        return made
-
-    def ref(name: str) -> str:
-        return re.search(rf"- {name}（((?:doc|faction):[0-9a-z]+)", context)[1]
-
-    result = last.content if isinstance(last, ToolMessage) else ""
-    if turn == 1:
-        if result:
-            return call("记下了。想好了就说「写进去」，我先把定了的写进设定。")
-        options = [
-            {"label": "规则生存", "description": "靠读懂规则活下来，节奏紧，每章都有一条新规则要破解，容错很低"},
-            {"label": "怪谈经营", "description": "主角反过来管理这家公司"},
-        ]
-        question = {"id": "route", "header": "走法", "question": "规则怪谈常见两路，你偏哪个？", "options": options}
-        return call(
-            "同类书大多是这两种走法。",
-            ("ask_user", {"type": "question", "card": {"questions": [question | {"multi": True}]}}),
-        )
-    if turn == 2:
-        if not result:
-            return call(
-                "好，我起草一版。",
-                ("draft_content", {"target": ref("大纲"), "brief": "按聊定的写大纲"}),
-                ("draft_content", {"target": ref("未分配"), "brief": "主角是新员工", "name": HERO}),
-                ("draft_content", {"target": ref("故事引擎"), "brief": "按聊过的爽点和节奏"}),
-                ("set_book", {"title": LONG_TITLE, "genres": ["规则怪谈", "悬疑", "办公室"]}),
-            )
-        return call("几份稿在上面，行吗？认可了我写进去。")
-    if turn == 3:
-        if not result:
-            return call("好。", *(("save_draft", {"draft_id": i}) for i in _draft_ids(messages)))
-        if "已存成待确认" not in result and "记下了" not in result:
-            return call(
-                "",
-                (
-                    "propose_holdings",
-                    {
-                        "resources": [{"人物": HERO, "名称": "多出的三页", "说明": "只有他看得见"}],
-                        "states": [{"人物": HERO, "项": "等级", "值": "试用期"}],
-                    },
-                ),
-                ("finish_station", {"step_ids": ["core", "cast"]}),
-            )
-        return call("大纲、主角、书名题材写好了；金手指的资源和等级在人物页等你采纳。")
-    if not result:
-        return call("", ("finish_station", {"step_ids": ["power", "world", "engine"]}))
-    if target := re.search(r"target=(#\S+)", result):
-        card = {
-            "type": "confirm",
-            "text": "世界观补完了，进入正文创作吗？",
-            "primary_label": "进入正文创作",
-            "primary_action": "goto",
-        }
-        return call("各站都记下了。", ("ask_user", card | {"target": target[1]}))
-    return call("好。")
 
 
 def think_reply(messages: list) -> AIMessage:
@@ -343,8 +292,6 @@ class ScriptedChat(FakeChat):
         role = role_of(system)
         if role == "chat_think":
             return FakeToolChat(script=[think_reply(messages)])
-        if role == "chat_world" and any(isinstance(m, HumanMessage) and OPENING_MARK in m.content for m in messages):
-            return FakeToolChat(script=[opening_reply(messages)])
         if (VOLUME_MARK in system or CARD_MARK in system) and (reply := planning_reply(messages)):
             return FakeToolChat(script=[reply])
         return None

@@ -5,8 +5,6 @@ from conftest import (
     FakeToolChat,
     PLAN_GUIDE,
     ai_message,
-    chat_answer,
-    chat_history,
     chat_send,
     write_skill,
     usable_tools,
@@ -21,7 +19,7 @@ from novel_platform.storage import docs, novels, plan, resources, state
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 STEPS = [s["id"] for s in GUIDE["steps"]]
-OPENING_TOOLS = {"set_book", "propose_holdings", "finish_station"}
+OPENING_TOOLS = {"set_book", "propose_holdings"}
 
 
 @pytest.fixture
@@ -72,35 +70,15 @@ def is_opening(svc, nid):
     return overview.world_block(svc.root, nid, svc.steps, svc.categories)["opening"]
 
 
-def test_a_new_book_is_opening_with_the_world_prompt_and_the_material(tmp_path, skills):
+def test_all_stations_recorded_ends_the_opening_and_the_world_chat_is_the_plain_one(tmp_path, skills):
     svc, nid, fake = make(tmp_path)
-    novels.rename(svc.root, nid, "手册多三页")
-    novels.set_genres(svc.root, nid, ["悬疑"])
-    assert is_opening(svc, nid)
-    system = system_of(svc, nid, fake)
-    said = said_of(fake)
-    assert system == load_prompt("chat_world")
-    assert "现在的书名：手册多三页；题材：悬疑" in said
-    assert all(f"- {s}：" in said for s in STEPS) and "【已记完】" not in said
-    assert all(f"- {d['name']}（{d['category']}）：{d['spec']}" in said for d in GUIDE["docs"])
-    names = set(tools_of(svc, nid))
-    assert OPENING_TOOLS <= names and "start_worldbuild" not in names
-    listed = tools_of(svc, nid)["list_skills"].func()[0]
-    assert "松紧循环" in listed and "卖点一句话" in listed
-
-
-def test_recorded_stations_are_marked_and_all_of_them_end_the_opening(tmp_path, skills):
-    svc, nid, fake = make(tmp_path)
-    state.mark_world_done(svc.root, nid, STEPS[0])
-    system_of(svc, nid, fake)
-    assert "（写进：大纲）【已记完】" in said_of(fake)
     for step in STEPS:
         state.mark_world_done(svc.root, nid, step)
     assert not is_opening(svc, nid)
-    system_of(svc, nid, fake)
-    assert "## 开书要用的材料" not in said_of(fake)
+    system = system_of(svc, nid, fake)
+    assert system == load_prompt("chat_world") and "## 开书要用的材料" not in said_of(fake)
     names = set(tools_of(svc, nid))
-    assert "finish_station" not in names and "start_worldbuild" in names
+    assert "start_worldbuild" in names
     assert {"set_book", "propose_holdings"} <= names  # 记完 5 站后照样能改书名和金手指
 
 
@@ -121,7 +99,6 @@ def test_deduce_sessions_and_other_pages_do_not_enter_the_opening(tmp_path):
     svc, nid, fake = make(tmp_path)
     volume = plan.first_volume(svc.root, nid)
     assert not OPENING_TOOLS & set(tools_of(svc, nid, f"volume:{volume}"))
-    assert "finish_station" not in tools_of(svc, nid, deduce=True)
     system_of(svc, nid, fake, f"volume:{volume}")
     assert "## 开书要用的材料" not in said_of(fake)
 
@@ -167,43 +144,3 @@ def test_propose_holdings_with_nothing_usable_emits_no_event(tmp_path):
     svc, nid, _ = make(tmp_path)
     text, events = tool_result(svc, nid, "propose_holdings", resources=[{"人物": "路人", "名称": "钥匙"}])
     assert events == [] and "没存" in text
-
-
-def test_finish_station_records_and_the_last_one_asks_for_the_volume_confirm_card(tmp_path):
-    svc, nid, _ = make(tmp_path)
-    finish = tools_of(svc, nid)["finish_station"].func
-    text, events = finish(step_ids=STEPS[:2])
-    assert state.world_done(svc.root, nid) == STEPS[:2] and "还没记的站" in text
-    assert events[0]["data"] == {"verb": "聊完了", "what": "故事核、角色骨架与反派"}
-    assert finish(step_ids=STEPS[:1])[1] == []  # 记过的不再发事件
-    text, events = finish(step_ids=["nope"])
-    assert "不认识的站" in text and events == [] and state.world_done(svc.root, nid) == STEPS[:2]
-    text, _ = finish(step_ids=STEPS[2:])
-    volume = plan.first_volume(svc.root, nid)
-    assert "ask_user" in text and f"target=#/n/{nid}/volume/{volume}" in text
-
-
-def test_the_confirm_card_cannot_ask_to_open_the_world_chat_during_the_opening(tmp_path):
-    card = {"type": "confirm", "text": "补吗", "primary_label": "补", "primary_action": "start_worldbuild"}
-    svc, nid, fake = make(tmp_path, [ai_message("", ("ask_user", card)), ai_message("好")])
-    events = list(chat_send(svc, nid, "world", "聊聊"))
-    assert "card" not in [e["event"] for e in events]
-    assert "直接接着聊" in fake.seen[-1][-1].content
-
-
-def test_a_whole_opening_turn_with_a_question_card_and_history_without_undo(tmp_path):
-    question = {"id": "q", "header": "走法", "question": "偏哪一路？", "options": [], "multi": True}
-    script = [
-        ai_message("先问一下", ("ask_user", {"type": "question", "card": {"questions": [question]}})),
-        ai_message("", ("set_book", {"title": "下班别回头"}), ("finish_station", {"step_ids": STEPS[:1]})),
-        ai_message("记好了"),
-    ]
-    svc, nid, _ = make(tmp_path, script)
-    first = list(chat_send(svc, nid, "world", "写规则怪谈"))
-    assert first[-2]["event"] == "card"
-    second = list(chat_answer(svc, nid, "world", {"answers": {"q": {"choices": [], "text": "两种都要"}}}))
-    assert [e["event"] for e in second].count("book_changed") == 2
-    shown = [m for m in chat_history(svc, nid)["messages"] if m.get("event") == "book_changed"]
-    assert [m["data"]["verb"] for m in shown] == ["已改", "聊完了"]
-    assert all("change_id" not in m["data"] and "undoable" not in m["data"] for m in shown)
-    assert state.world_done(svc.root, nid) == STEPS[:1]

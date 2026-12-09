@@ -205,35 +205,22 @@ def test_seed_has_a_card_with_five_tension_scores(tmp_path):
     assert [c["tension"] for c in chapters] == fake_app.TENSIONS == [2, 3, 5, 2, 4]
 
 
-def test_a_new_book_walks_through_the_opening_conversation(tmp_path):
-    """浏览器验收走的那一段开书对话：问题卡、写大纲、书名题材、待确认资源、记站、进整卷的确认卡。"""
+def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
+    """浏览器验收走的那一段开书：每步说一句、看稿、点「存下，下一步」，五步走完出现进整卷的确认卡。"""
     app, _ = fake_app.build(tmp_path)
     svc = app.state.service
     nid = svc.create_novel("")
     sid = svc.chat.create_session(nid, deduce=False, started_on="world")["id"]
     chat_sessions.set_title(tmp_path, nid, sid, "开书")
-
-    def say(text):
-        return list(svc.chat.send(nid, sid, "world", text))
-
-    card = say("想写规则怪谈")[-2]["data"]
-    assert card["type"] == "question"
-    answer = {"answers": {"route": {"choices": ["规则生存"], "text": ""}}}
-    list(svc.chat.answer(nid, sid, "world", answer, interrupt_id=card["interrupt_id"]))
-    drafted = say("起草吧")
-    assert {e["data"]["title"] for e in drafted if e["event"] == "draft"} == {
-        "大纲",
-        "故事引擎",
-        f"人物「{fake_app.HERO}」",
-    }
-    events = say("写进去")
-    assert not [e for e in events if e["event"] == "error"]
-    meta = novels.get_meta(tmp_path, nid)
-    assert meta["title"] == fake_app.LONG_TITLE and meta["genres"] == ["规则怪谈", "悬疑"]
-    assert "卖点一句话：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
-    assert [e for e in events if e["event"] == "proposed"]
-    confirm = say("剩下的以后再说")[-2]["data"]
-    assert confirm["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
+    steps = []
+    for n in range(5):
+        said = list(svc.chat.send(nid, sid, "world", f"第 {n + 1} 步我想这样"))
+        assert [e["event"] for e in said][-3:] == ["flow_draft", "step", "done"], said
+        saved = list(svc.chat.step(nid, sid, "save"))
+        steps += [e["data"] for e in saved if e["event"] == "step"]
+    assert [s["phase"] for s in steps] == ["question"] * 4 + ["done"]
+    assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
+    assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
 
 
 # ---- 聊整卷、聊新故事卡的脚本（第 7 轮 ㉓）----

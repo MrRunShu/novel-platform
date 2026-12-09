@@ -3,7 +3,7 @@
 """
 
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -196,15 +196,16 @@ class Service:
     # ---- 开书流程：启动、查询、回复 ----
 
     @contextmanager
-    def _flow(self, novel_id: str):
-        """锁住这条流程，给出 (图, 断点存储, 配置, 轨迹 Job)。"""
+    def _flow(self, novel_id: str, make_saver: Callable[..., SqliteSaver] = SqliteSaver, *, lock: bool = True):
+        """锁住这条流程，给出 (图, 断点存储, 配置, 轨迹 Job)。make_saver 让聊天换上"停止后不再写入"的存储；
+        lock=False 只给只读的查询用：流程在跑模型时它占着锁，总览不该等它。"""
         thread_id = f"{novel_id}:{WORLD}"
         ctx_base = {"root": self.root, "novel_id": novel_id, "categories": self.categories, "source": "ai"}
         job = trace.Job("补完世界观")
         # 先开断点库再拿锁：id 不合法或小说不存在在这里就报错，不会往锁字典里塞任意字符串。
         with novels.checkpoints(self.root, novel_id, FLOW_DB) as cp:
-            with self._flow_locks.setdefault(thread_id, threading.Lock()):
-                saver = SqliteSaver(cp)
+            with self._flow_locks.setdefault(thread_id, threading.Lock()) if lock else nullcontext():
+                saver = make_saver(cp)
                 graph = build_flow_graph(
                     self.world_tasks, ctx_base, lambda task_id: self.model_for(novel_id, job), saver
                 )
@@ -241,10 +242,23 @@ class Service:
         if scope != WORLD:
             raise errors.InvalidInput(f"流程只管世界观，scope 必须是 {WORLD}：{scope!r}")
 
+    @staticmethod
+    def _run_config(cfg: dict, callbacks: list | None) -> dict:
+        """callbacks 是聊天给的（停止时掐断模型调用）；图里每次调模型都继承它。"""
+        return {**cfg, "callbacks": callbacks} if callbacks else cfg
+
     def start_flow(
-        self, novel_id: str, scope: str, queue: list[str], idea: str = "", skip_questions: bool = False
+        self,
+        novel_id: str,
+        scope: str,
+        queue: list[str],
+        idea: str = "",
+        skip_questions: bool = False,
+        *,
+        callbacks: list | None = None,
+        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
     ) -> dict:
-        """启动一次流程，依次做 queue 里的世界观步骤，运行到第一次暂停（第一张问题卡）或走完。"""
+        """启动一次流程，依次做 queue 里的世界观步骤，运行到第一次暂停（第一个固定问题）或走完。"""
         self._check_scope(scope)
         if not queue:
             raise errors.InvalidInput("没有要做的任务")
@@ -253,17 +267,19 @@ class Service:
                 raise errors.InvalidInput(f"{scope} 里没有这个任务：{task_id!r}")
         if len(set(queue)) != len(queue):  # 图的答案、问题卡按任务 id 存，同一个任务做两遍会互相覆盖
             raise errors.InvalidInput(f"队列里有重复的任务：{queue!r}")
-        with self._flow(novel_id) as (graph, saver, cfg, job):
+        with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
             if pending_review(graph, cfg) is not None:  # 直接重新开始会悄悄丢掉进行中的流程
                 raise errors.InvalidInput("有一次流程正在进行，请先处理")
             trace.record(self.root, novel_id, "flow_start", job=job, scope=scope, queue=queue, idea=idea)
-            out = graph.invoke(start_input(novel_id, queue, idea, skip_questions), cfg)
+            out = graph.invoke(start_input(novel_id, queue, idea, skip_questions), self._run_config(cfg, callbacks))
             return self._settle(novel_id, out, saver, cfg, job)
 
-    def pending_flow(self, novel_id: str, scope: str) -> dict:
+    def pending_flow(self, novel_id: str, scope: str, *, lock: bool = True) -> dict:
         """这条流程当前是否停在暂停上；有则返回和暂停时一样的内容，没有返回 {'pending': False}。"""
         self._check_scope(scope)
-        with self._flow(novel_id) as (graph, _, cfg, _job):
+        if not (novels.novel_dir(self.root, novel_id) / FLOW_DB).exists():  # 没开过流程：不为查询建一个空库
+            return {"pending": False}
+        with self._flow(novel_id, lock=lock) as (graph, _, cfg, _job):
             payload = pending_review(graph, cfg)
         if payload is None:
             return {"pending": False}
@@ -273,7 +289,15 @@ class Service:
             return {"pending": False}
         return {"pending": True, **payload}
 
-    def reply_flow(self, novel_id: str, scope: str, reply: object) -> dict:
+    def reply_flow(
+        self,
+        novel_id: str,
+        scope: str,
+        reply: object,
+        *,
+        callbacks: list | None = None,
+        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
+    ) -> dict:
         """提交对当前暂停的回复，运行到下一次暂停或走完。
         reply 里可以带 task（第几步）、asked（问到第几个固定问题）、followups（追问了几次），说明回的是哪一次暂停：
         和现在停着的对不上就拒绝。"""
@@ -282,7 +306,7 @@ class Service:
         if isinstance(reply, dict):
             expected = {k: reply[k] for k in ("task", "asked", "followups") if k in reply}
             reply = {k: v for k, v in reply.items() if k not in expected}
-        with self._flow(novel_id) as (graph, saver, cfg, job):
+        with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
             payload = pending_review(graph, cfg)
             if payload is None:
                 raise errors.InvalidInput("没有进行中的流程")
@@ -301,7 +325,24 @@ class Service:
                 followups=payload["followups"],
                 reply=checked,
             )
-            out = graph.invoke(Command(resume=checked), cfg)
+            out = graph.invoke(Command(resume=checked), self._run_config(cfg, callbacks))
+            return self._settle(novel_id, out, saver, cfg, job)
+
+    def resume_flow(
+        self,
+        novel_id: str,
+        scope: str,
+        *,
+        callbacks: list | None = None,
+        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
+    ) -> dict | None:
+        """流程停在节点中间（作者点了停止、进程被杀：没有停在暂停点上）时，从断点续跑到下一次暂停或走完，返回同 reply_flow；
+        不是这种状态返回 None。"""
+        self._check_scope(scope)
+        with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
+            if not graph.get_state(cfg).next or pending_review(graph, cfg) is not None:
+                return None
+            out = graph.invoke(None, self._run_config(cfg, callbacks))
             return self._settle(novel_id, out, saver, cfg, job)
 
     # ---- 小说和故事卡的增删 ----

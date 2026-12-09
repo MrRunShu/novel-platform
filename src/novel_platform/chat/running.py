@@ -71,9 +71,13 @@ class RunningReply:
             self.dead = True
             return "now"
 
-    def finish(self) -> None:
+    def finish(self) -> bool:
+        """开始正常收尾。已经被当场停掉（停止的一方发过事件了）返回 False，调用方什么都不要再发。"""
         with self._lock:
+            if self.dead:
+                return False
             self.finished = True
+            return True
 
     def follow(self, work: Iterator[dict]) -> Iterator[dict]:
         """在后台线程里跑完 work，这里把它的事件交给调用方；调用方半路不读了，work 照样跑完。"""

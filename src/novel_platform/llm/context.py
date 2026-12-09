@@ -706,26 +706,6 @@ def chat_directory(lines: list[dict], people: list[dict]) -> str:
     return "\n".join(["## 这本书的线和人物目录", *out]) if out else ""
 
 
-def opening_material(
-    title: str, genres: list[str], allowed: list[str], max_genres: int, steps: list[dict], done: set, specs: list[dict]
-) -> str:
-    """开书时这一轮消息里随这本书现取的材料。steps 是指导文件里的 [{id, title, docs}]，done 是记完的站 id，
-    specs 是 [{name, category, spec}]。"""
-    rows = [
-        "## 开书要用的材料",
-        f"现在的书名：{title or '（还没起）'}；题材：{'、'.join(genres) or '（还没定）'}",
-        f"题材名单（set_book 只收这里面的，最多 {max_genres} 个）：{'、'.join(allowed)}",
-        "各站（finish_station 用行首的 id）：",
-    ]
-    rows += [
-        f"- {s['id']}：{s['title']}（写进：{'、'.join(s['docs'])}）{'【已记完】' if s['id'] in done else ''}"
-        for s in steps
-    ]
-    rows.append("各份设定该写什么：")
-    rows += [f"- {d['name']}（{d['category']}）：{d['spec']}" for d in specs]
-    return "\n".join(rows)
-
-
 def planning_material(
     full_docs: list[dict],
     other_docs: list[dict],
@@ -885,13 +865,12 @@ def chat_think_input(
     people: list[tuple[str, str]],
     abilities: str,
     proposal: dict | None,
-    material: str,
     said: str,
 ) -> str:
     """回复前单独想一次的用户消息。talk 是之前的对话（一条一项），drafts 是还没写进库的稿 [(标题, 全文)]，
     book 是书名和题材一行，settings、people 是 [(名字, 全文)]（派系只给介绍，人物只列在 people 里），
     abilities 见 abilities_text，proposal 是还没采纳的能力与规则修改（ability_proposal.pending），
-    material 是开书材料（自带标题），said 是作者这一轮给的东西（带标题，见 author_part、card_said）。空的段整段不出现。"""
+    said 是作者这一轮给的东西（带标题，见 author_part、card_said）。空的段整段不出现。"""
     lines = [MATERIAL_NOTE, "", "## 之前的对话", *(talk or [_NONE])]
     if drafts:
         lines += ["", "## 还没写进库的稿（作者在页面上看得到全文）"] + _docs_lines(dict(drafts))
@@ -904,7 +883,7 @@ def chat_think_input(
     if proposal:
         patch = json.dumps(proposal["patch"], ensure_ascii=False, indent=1)
         lines += ["", "## 还没采纳的能力与规则修改", proposal["summary"], patch]
-    return "\n".join([*lines, *(["", material] if material else []), "", said])
+    return "\n".join([*lines, "", said])
 
 
 AUTHOR_WORDS_MAX = 8000  # 起草时带上的作者原话最多这么多字

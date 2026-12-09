@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from novel_platform import errors, overview, templates
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.llm.client import ModelSelector
+from novel_platform.service import WORLD
 from novel_platform.skills import switches
 from novel_platform.storage import changes, state
 
@@ -29,7 +30,8 @@ class ModelChoiceIn(BaseModel):
 
 @router.get("/novels/{novel_id}/overview")
 def get_overview(novel_id: str, svc: Svc):
-    return overview.overview(svc.root, novel_id, svc.steps, svc.categories, date.today())
+    flow = svc.pending_flow(novel_id, WORLD, lock=False)  # 不等正在跑模型的那一步：总览要能随时打开
+    return overview.overview(svc.root, novel_id, svc.steps, svc.categories, date.today(), flow)
 
 
 @router.post("/novels/{novel_id}/opened")

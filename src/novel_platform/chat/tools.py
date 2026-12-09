@@ -31,14 +31,13 @@ from novel_platform.chat.question_card import answered_lines
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
 from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
-from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left, world_done_card
+from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.planning import drafting
 from novel_platform.planning.outline_beats import place_beats_for_new_scenes
 from novel_platform.skills import library
 from novel_platform.skills.pick import chat_skills
 from novel_platform.storage import abilities, ability_proposal, changes, docs, ids, lines, novels, plan, refs
 from novel_platform.storage import resources as person_store  # propose_holdings 的参数就叫 resources
-from novel_platform.storage import state as progress  # ask_user 的参数就叫 state
 from novel_platform.storage.files import file_lock
 
 _RESPONSE = "content_and_artifact"
@@ -88,10 +87,10 @@ class ChatToolContext:
     skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
     skill_stage: str = ""  # 世界观页、整卷、故事卡：再加上这一环节按层筛出的条目
     skill_named: tuple[str, ...] = ()  # 世界观页：另外点名能读的条目（和回复前思考的目录同一份）
-    opening: bool = False  # 开书中：多 finish_station，没有 start_worldbuild
     draft: Callable[[drafting.Target, str, list[str], str], str] | None = (
         None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
     )
+    question_cards: bool = True  # 世界观页（推演除外）是 False：问题用文字问，不弹问题卡
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
     think: Callable[[list, str], tuple[str, dict]] | None = (
         None  # 世界观页才有：作者答了卡之后想一次，(这之前的消息, 回答) -> (思考，没想成是空串, 给页面的事件)
@@ -101,8 +100,6 @@ class ChatToolContext:
 # 受限的工具：(工具名, 这个页面能不能用, 在哪能用)。工具清单不管在哪个页面都一样（固定顺序、说明不变）：
 # 工具说明在请求里排在对话历史前面，清单一变历史就整段缓存不上。不能用的照样给，调了只回一句"用不了"。
 _RESTRICTED: tuple[tuple[str, Callable[["ChatToolContext"], bool], str], ...] = (
-    ("finish_station", lambda ctx: ctx.opening, "新书开书时"),
-    ("start_worldbuild", lambda ctx: not ctx.opening, "开书结束后"),
     ("draft_content", lambda ctx: ctx.draft is not None, "聊天对话里"),
     ("save_draft", lambda ctx: ctx.draft is not None, "聊天对话里"),
     ("create_card", lambda ctx: ctx.create_card is not None, "新故事卡页"),
@@ -160,8 +157,6 @@ def _confirm_payload(
         raise InvalidInput(f"goto 的 target 要是页面路由，形如 #/n/{ctx.novel_id}/volume/<卷id>")
     if action == "write_chapter":
         _card_ref(ctx, target)
-    if action == "start_worldbuild" and ctx.opening:
-        raise InvalidInput("现在就在世界观页开书，直接接着聊，不用这个动作")
     if action == "start_worldbuild" and target and target not in ctx.steps:
         raise InvalidInput(_unknown_station(ctx, target))
     primary = {"label": primary_label.strip(), "action": action, **({"target": target} if target else {})}
@@ -415,6 +410,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         start_worldbuild 请页面打开世界观聊天接着聊，target 可填站 id；dismiss 只关掉）。"""
         if not _first_ask(state["messages"], tool_call_id):
             return _ONE_CARD, []
+        if type == "question" and not ctx.question_cards:
+            return f"{_NOT_DONE}这个页面用不了问题卡：要问作者就直接用文字问，一次问一个", []
         try:
             payload = (
                 _question_payload(card)
@@ -712,39 +709,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             notes.append(f"这几条没存：{'；'.join(skipped)}。人物还没建的，先起草建好再提")
         return "。".join(notes) or "没给任何资源或状态", [_event("proposed", points=stored)] if stored else []
 
-    @tool(response_format=_RESPONSE)
-    def finish_station(step_ids: list[str]):
-        """记下哪几站已经聊完：这一站的内容写进库之后，或作者说这一站不聊了、以后再说时调用。step_ids 是站 id。"""
-        unknown = [s for s in step_ids if s not in ctx.steps]
-        if unknown or not step_ids:
-            return _NOT_DONE + _unknown_station(ctx, unknown[0] if unknown else ""), []
-        written: list[str] = []  # 输入在上面校验完了；一站一站写，中途失败时前面的已经记下
-        try:
-            before = set(progress.world_done(root, novel_id))
-            new = [s for s in dict.fromkeys(step_ids) if s not in before]
-            for step in new:
-                progress.mark_world_done(root, novel_id, step)
-                written.append(step)
-            left = [title for step, title in ctx.steps.items() if step not in before and step not in new]
-            if left:
-                text = f"记下了。还没记的站：{'、'.join(left)}"
-            else:
-                card = world_done_card(root, novel_id)
-                primary = card["primary"]
-                text = (
-                    "各站都记完了。用 ask_user 弹一张确认卡问作者要不要进整卷："
-                    f"type=confirm，text={card['text']}，primary_label={primary['label']}，"
-                    f"secondary_label={card['secondary']['label']}，primary_action={primary['action']}，"
-                    f"target={primary['target']}"
-                )
-        except (InvalidInput, NotFound) as exc:
-            if not written:
-                return failed("没记成", exc)
-            what = "、".join(ctx.steps[s] for s in written)
-            return partly(f"记下了{what}", exc), [_event("book_changed", verb="聊完了", what=what)]
-        what = "、".join(ctx.steps[s] for s in new)
-        return text, [_event("book_changed", verb="聊完了", what=what)] if new else []
-
     tools = [
         read_content,
         read_line,
@@ -753,7 +717,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         create_node,
         ask_user,
         start_write_chapter,
-        finish_station,
         start_worldbuild,
         draft_content,
         save_draft,

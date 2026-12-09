@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from conftest import (
     usable_tools,
+    leave_opening,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -171,28 +172,28 @@ def test_stop_over_http_and_when_nothing_is_running(tmp_path):
 
 def test_only_one_card_per_turn(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION, ASK_QUESTION), ai_message("好")], strict=True)
-    assert names(say(svc, nid))[-2:] == ["card", "done"]
-    done = list(chat_answer(svc, nid, "world", {"skip": True}))
+    assert names(say(svc, nid, deduce=True))[-2:] == ["card", "done"]
+    done = list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))
     assert names(done)[-1] == "done"
     results = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]
-    assert any("一次只能弹一张" in r for r in results) and chat_history(svc, nid)["pending"] is None
+    assert any("一次只能弹一张" in r for r in results) and chat_history(svc, nid, deduce=True)["pending"] is None
 
 
 def test_a_session_already_stuck_with_two_cards_can_be_answered(tmp_path, monkeypatch):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION, ASK_QUESTION), ai_message("好")], strict=True)
     with monkeypatch.context() as old:  # 旧代码没有"一轮一张"：两张卡同时停住
         old.setattr(chat_tools, "_first_ask", lambda messages, call_id: True)
-        say(svc, nid)
-    assert names(list(chat_answer(svc, nid, "world", {"skip": True})))[-1] == "done"
-    assert chat_history(svc, nid)["pending"] is None
+        say(svc, nid, deduce=True)
+    assert names(list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True)))[-1] == "done"
+    assert chat_history(svc, nid, deduce=True)["pending"] is None
 
 
 def test_saying_something_while_a_card_waits_skips_the_card(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", EDIT, ASK_QUESTION), ai_message("好，聊别的")], strict=True)
-    say(svc, nid)
-    events = say(svc, nid, "不理你的卡，说点别的")
+    say(svc, nid, deduce=True)
+    events = say(svc, nid, "不理你的卡，说点别的", deduce=True)
     assert names(events)[-1] == "done"
-    history = chat_history(svc, nid)
+    history = chat_history(svc, nid, deduce=True)
     assert history["pending"] is None
     assert roles(history) == ["user", "changed", "asked", "user", "assistant"]
     assert history["messages"][2]["data"]["skipped"] is True
@@ -207,9 +208,9 @@ def test_a_card_tool_skipped_by_stop_leaves_no_asked_line(tmp_path, monkeypatch)
 
 def test_history_keeps_the_question_and_the_answer(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")])
-    say(svc, nid)
-    list(chat_answer(svc, nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}))
-    [asked] = [m for m in chat_history(svc, nid)["messages"] if m.get("event") == "asked"]
+    say(svc, nid, deduce=True)
+    list(chat_answer(svc, nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}, deduce=True))
+    [asked] = [m for m in chat_history(svc, nid, deduce=True)["messages"] if m.get("event") == "asked"]
     assert asked["data"]["questions"] == ["主角什么出身？"]
     assert asked["data"]["answers"] == ["主角什么出身？：孤儿"] and asked["data"]["skipped"] is False
 
@@ -350,6 +351,7 @@ def test_chat_proposal_with_named_levels_lands_as_three_levels(tmp_path):
     real = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
     svc = Service(tmp_path, svc.get_model, real, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
+    leave_opening(svc, nid)
     say(svc, nid, "主角是御雷人序列")
     ability_proposal.accept(tmp_path, nid, svc.categories)
     three_levels(tmp_path, nid)
@@ -471,24 +473,24 @@ def test_a_reply_that_will_not_end_blocks_deletion_with_a_message(tmp_path, monk
 
 def test_an_empty_reply_after_answering_a_card_is_reported(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message(""), ai_message("在的")], strict=True)
-    say(svc, nid)
-    events = list(chat_answer(svc, nid, "world", {"skip": True}))
+    say(svc, nid, deduce=True)
+    events = list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))
     assert names(events) == ["error"] and "回答已经记下" in events[0]["data"]["message"]
-    history = chat_history(svc, nid)
+    history = chat_history(svc, nid, deduce=True)
     assert history["pending"] is None and not history["busy"]
-    assert names(say(svc, nid, "还在吗"))[-1] == "done"
+    assert names(say(svc, nid, "还在吗", deduce=True))[-1] == "done"
 
 
 def test_an_answer_for_an_old_card_is_refused(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("", ASK_QUESTION), ai_message("好")])
-    first = say(svc, nid)[-2]["data"]
-    sid = chat_session(svc, nid, "world")
-    assert chat_history(svc, nid)["pending"] == first
-    second = say(svc, nid, "换个问法")[-2]["data"]  # 另一个标签页里这时又弹了一张
+    first = say(svc, nid, deduce=True)[-2]["data"]
+    sid = chat_session(svc, nid, "world", deduce=True)
+    assert chat_history(svc, nid, deduce=True)["pending"] == first
+    second = say(svc, nid, "换个问法", deduce=True)[-2]["data"]  # 另一个标签页里这时又弹了一张
     assert second["interrupt_id"] != first["interrupt_id"]
     with pytest.raises(InvalidInput, match="过时"):
         svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=first["interrupt_id"])
-    assert chat_history(svc, nid)["pending"] == second
+    assert chat_history(svc, nid, deduce=True)["pending"] == second
     done = list(svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=second["interrupt_id"]))
     assert names(done)[-1] == "done"
 
@@ -518,7 +520,7 @@ def test_cards_passed_by_a_message_are_kept_in_history_and_hidden_from_the_model
 )
 def test_a_card_passed_by_talking_keeps_its_choices_in_history(tmp_path, asked, shown):
     svc, nid, _ = make(tmp_path, [ai_message("", asked), ai_message("好")], strict=True)
-    say(svc, nid)
-    say(svc, nid, "说点别的")
-    [found] = [m for m in chat_history(svc, nid)["messages"] if m.get("event") == "asked"]
+    say(svc, nid, deduce=True)
+    say(svc, nid, "说点别的", deduce=True)
+    [found] = [m for m in chat_history(svc, nid, deduce=True)["messages"] if m.get("event") == "asked"]
     assert shown(found["data"]["card"])

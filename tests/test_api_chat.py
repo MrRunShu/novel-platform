@@ -82,7 +82,7 @@ def test_edit_shows_up_as_changed_in_overview_and_can_be_undone(tmp_path):
 
 def test_question_card_then_answer_continues_the_stream(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
-    sid = _sid(client, nid)
+    sid = _sid(client, nid, deduce=True)  # 世界观页的普通对话没有问题卡
     first = _post(client, _url(nid, sid), {"text": "开始"})
     assert [n for n, _ in first][-2:] == ["card", "done"] and first[-1][1] == {"pending": True}
     card = first[-2][1]
@@ -184,7 +184,7 @@ def test_send_requires_page_scope(tmp_path):
 
 def test_answer_requires_page_scope(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
-    sid = _sid(client, nid)
+    sid = _sid(client, nid, deduce=True)  # 世界观页的普通对话没有问题卡
     card = _post(client, _url(nid, sid), {"text": "开始"})[-2][1]
     body = {"answer": {"skip": True}, "interrupt_id": card["interrupt_id"]}
     assert client.post(_url(nid, sid, "/answer"), json=body).status_code == 422
@@ -193,7 +193,7 @@ def test_answer_requires_page_scope(tmp_path):
 
 def test_answer_without_a_card_and_bad_answers_are_400(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
-    sid = _sid(client, nid)
+    sid = _sid(client, nid, deduce=True)  # 世界观页的普通对话没有问题卡
     skip = {"answer": {"skip": True}, "interrupt_id": "x"}
     assert client.post(_url(nid, sid, "/answer"), json=_with_scope(skip)).status_code == 400
     card = _post(client, _url(nid, sid), {"text": "开始"})[-2][1]
