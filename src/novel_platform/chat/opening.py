@@ -11,7 +11,7 @@
 开书结束后的世界观页聊天才看得到之前的问答。
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -20,14 +20,15 @@ from novel_platform.chat.running import RunningReply
 from novel_platform.chat.scope import WORLD as SCOPE  # 开书流程只管世界观
 from novel_platform.errors import LLMError
 from novel_platform.flow.view import step_view
-from novel_platform.next_step import world_done_card
+from novel_platform.next_step import undone_steps, world_done_card, world_steps_done
 from novel_platform.storage import state
 
 if TYPE_CHECKING:  # service 先 import 了聊天，运行时 import 它会绕成圈
     from novel_platform.service import Service
 
 # 作者在审稿时只打了这些字：是想存稿，但存稿要点按钮；不调模型，也不当成修改要求
-_OK_WORDS = {"可以", "好", "好的", "行", "存", "存下", "ok", "OK"}
+_OK_WORDS = {"可以", "好", "好的", "行", "存", "存下", "ok"}
+_TRAILING = " \t\n。．.!！~～，,"
 SAVE_HINT = "点稿子下面的「存下，下一步」就写进去了"
 MOVE_LABELS = {"save": "存下，下一步", "skip_step": "跳过这一步"}
 _LEADS = {"save": "已存下。", "skip_step": "这一步先跳过。"}
@@ -45,9 +46,28 @@ def _spoken(paused: dict, *, with_say: bool) -> str:
 
 
 def _drafted(docs: list[dict]) -> str:
-    """AI 消息里记下的稿：之后的聊天读记忆就能看到起草了什么。"""
-    names = "、".join(d["name"] for d in docs)
-    return "\n\n".join([f"（起草了：{names}）", *(f"## {d['name']}\n{d['text']}" for d in docs)])
+    """AI 消息里记下的一行摘要。稿全文不进聊天记忆（每改一次涨一份）：稿在流程的检查点里，页面上看得到。"""
+    return f"（起草了：{'、'.join(d['name'] for d in docs)}；稿在页面上，存下后可在设定里看到）"
+
+
+def _is_ok(text: str) -> bool:
+    """作者只打了「可以」之类：去掉首尾空白和结尾的标点再比，英文不分大小写。"""
+    return text.strip().rstrip(_TRAILING).strip().lower() in _OK_WORDS
+
+
+def _with_context(chat: dict, notes: Sequence[tuple[str, str]]) -> str:
+    """作者引用的一段、选中的对象、补充说明放在话前面，一起交给流程。"""
+    parts = []
+    if chat.get("modifier"):
+        parts.append(f"（选中：{chat['modifier']}）")
+    if chat.get("quote"):
+        parts.append(f"（针对：{chat['quote']['text'].strip()}）")
+    parts += [f"（补充说明「{label}」：{note.strip()}）" for label, note in notes]
+    return "".join([*parts, chat["text"].strip()])
+
+
+def _joined(first: tuple[str, list[dict]], second: tuple[str, list[dict]]) -> tuple[str, list[dict]]:
+    return "\n\n".join(p for p in (first[0], second[0]) if p), [*first[1], *second[1]]
 
 
 class Opening:
@@ -61,42 +81,55 @@ class Opening:
         self._run = {"callbacks": [reply.model_guard()], "make_saver": reply.saver}
         self._seen: dict | None = None  # 流程最近一次停下时的内容：走完时用它说明最后一步是哪一步
 
-    def author_said(self, human: HumanMessage) -> Iterator[dict]:
-        """作者说了一句话：当作对当前暂停的回应（回答问题、改稿、重试）。"""
-        text = human.additional_kwargs["chat"]["text"].strip()
+    def author_said(self, human: HumanMessage, notes: Sequence[tuple[str, str]] = ()) -> Iterator[dict]:
+        """作者说了一句话：当作对当前暂停的回应（回答问题、改稿、重试）。
+        停止后续跑出了作者没见过的新问题（或稿）时，先把它展示出来，再把这句话当作对它的回答：话不丢。"""
+        chat = human.additional_kwargs["chat"]
+        text = chat["text"].strip()
         self._remember([human])  # 先记下作者的话：出错、停止时它也在记忆里
-        paused, fresh = self._paused()
-        before, out = paused, paused
-        if paused.get("pending"):
-            action = self._action_for(paused, text, fresh)
-            if action is not None:
-                out = self._svc.reply_flow(self._novel_id, SCOPE, action, **self._run)
-            elif paused["kind"] == "review":
-                yield from self._conclude(None, hint=SAVE_HINT)
-                return
-        yield from self._conclude(out, before=before)
+        paused, how = self._paused()
+        if not paused.get("pending"):
+            yield from self._conclude(self._present(paused))
+            return
+        shown = self._present(paused) if how == "resumed" and paused["kind"] != "error" else ("", [])
+        action = self._action_for(paused, text, _with_context(chat, notes), how)
+        if action is not None:
+            out = self._svc.reply_flow(self._novel_id, SCOPE, action, **self._run)
+            answered = self._present(out, before=paused)
+        elif paused["kind"] == "review":
+            answered = SAVE_HINT, [_event("token", text=SAVE_HINT)]
+        else:
+            answered = self._present(paused)  # 刚续跑就出了错：让作者看到错误
+        yield from self._conclude(_joined(shown, answered))
 
     def pressed(self, move: str, human: HumanMessage) -> Iterator[dict]:
         """作者点了按钮（save / skip_step）。"""
         self._remember([human])
-        paused, fresh = self._paused()
+        paused, how = self._paused()
         out = paused
-        if paused.get("pending") and not (fresh and paused["kind"] == "error"):
+        if paused.get("pending") and not (how == "resumed" and paused["kind"] == "error"):
             out = self._svc.reply_flow(self._novel_id, SCOPE, {"action": move}, **self._run)
-        yield from self._conclude(out, before=paused, lead=_LEADS[move])
+        yield from self._conclude(self._present(out, before=paused, lead=_LEADS[move]))
 
-    def _paused(self) -> tuple[dict, bool]:
-        """让流程停在一个暂停点上。返回 (暂停内容，或流程走完的结果；这是不是这一次刚跑出来的)。
+    def _paused(self) -> tuple[dict, str]:
+        """让流程停在一个暂停点上。返回 (暂停内容，或流程走完的结果；existing 是本来就停着、
+        resumed 是这次从检查点续跑出来的、started 是这次启动的)。
         停止、进程被杀会让流程停在节点中间，不在暂停点上：先从检查点续跑。还没开始就启动。"""
         svc, novel_id = self._svc, self._novel_id
         found = svc.pending_flow(novel_id, SCOPE)
         if found["pending"]:
-            return self._noted(found), False
+            return self._noted(found), "existing"
         resumed = svc.resume_flow(novel_id, SCOPE, **self._run)
-        if resumed is None:
-            done = set(state.world_done(svc.root, novel_id))
-            resumed = svc.start_flow(novel_id, SCOPE, [s["id"] for s in svc.steps if s["id"] not in done], **self._run)
-        return self._noted(resumed), True
+        if resumed is not None:
+            return self._noted(resumed), "resumed"
+        # 设定已有内容但没记完成的老书：这些步算做完，不从头重来盖掉已有的设定
+        done = world_steps_done(svc.root, novel_id, svc.steps, svc.categories)
+        queue = [s["id"] for s in undone_steps(svc.steps, done)]
+        if not queue:
+            for step in svc.steps:
+                state.mark_world_done(svc.root, novel_id, step["id"])
+            return {"done": True}, "started"
+        return self._noted(svc.start_flow(novel_id, SCOPE, queue, **self._run)), "started"
 
     def _noted(self, out: dict) -> dict:
         if out.get("pending"):
@@ -104,37 +137,36 @@ class Opening:
         return out
 
     @staticmethod
-    def _action_for(paused: dict, text: str, fresh: bool) -> dict | None:
-        """作者这句话对当前暂停意味着什么；None 是不动流程。"""
+    def _action_for(paused: dict, text: str, said: str, how: str) -> dict | None:
+        """作者这句话对当前暂停意味着什么；None 是不动流程。text 是他的话，said 是带上引用等之后交给流程的。"""
         kind = paused["kind"]
         if kind == "question":
-            return {"action": "answer", "answers": {paused["question_id"]: {"text": text}}}
+            return {"action": "answer", "answers": {paused["question_id"]: {"text": said}}}
         if kind == "review":
-            return None if text in _OK_WORDS else {"action": "revise", "text": text}
+            return None if _is_ok(text) else {"action": "revise", "text": said}
         # 出错：作者再说一句就是重试。但这次刚续跑就出了错，说明刚试过了，先让作者看到错误
-        return None if fresh else {"action": "retry"}
+        return None if how == "resumed" else {"action": "retry"}
 
-    def _conclude(
-        self, out: dict | None, *, before: dict | None = None, lead: str = "", hint: str = ""
-    ) -> Iterator[dict]:
-        """把流程的结果记进聊天记忆，再翻译成事件。出错抛 LLMError。"""
-        if out is None:  # 没动流程，只回一句话
-            spoken, events = hint, [_event("token", text=hint)]
-        elif out.get("done"):
+    def _present(self, out: dict, *, before: dict | None = None, lead: str = "") -> tuple[str, list[dict]]:
+        """流程的结果 -> (记进聊天记忆的话，要发的事件)。出错抛 LLMError。"""
+        if out.get("done"):
             view = self._finished_view()
             spoken = f"{lead}世界观的 {view['total']} 步都走完了。"
-            events = [_event("token", text=spoken), _event("step", **view)]
-        elif out["kind"] == "error":
+            return spoken, [_event("token", text=spoken), _event("step", **view)]
+        if out["kind"] == "error":
             raise LLMError(out["message"])
-        else:
-            self._seen = out
-            revised = before is not None and before["kind"] == "review" and out["kind"] == "review"  # 回应还是上一次的
-            spoken = "\n\n".join(p for p in (lead, _spoken(out, with_say=not revised)) if p)
-            events = [_event("token", text=spoken)] if spoken else []
-            if out["kind"] == "review":
-                events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"]))
-                spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"])) if p)
-            events.append(_event("step", **step_view(out)))
+        self._seen = out
+        revised = before is not None and before["kind"] == "review" and out["kind"] == "review"  # 回应还是上一次的
+        spoken = "\n\n".join(p for p in (lead, _spoken(out, with_say=not revised)) if p)
+        events = [_event("token", text=spoken)] if spoken else []
+        if out["kind"] == "review":
+            events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"]))
+            spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"])) if p)
+        return spoken, [*events, _event("step", **step_view(out))]
+
+    def _conclude(self, shown: tuple[str, list[dict]]) -> Iterator[dict]:
+        """把这一轮 AI 说的话记进聊天记忆，再发事件。"""
+        spoken, events = shown
         if spoken:
             self._remember([AIMessage(spoken)])
         if not self._reply.finish():  # 已经停止：停止的一方发过事件，这里什么都不发

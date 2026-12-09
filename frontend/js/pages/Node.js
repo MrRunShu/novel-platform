@@ -125,6 +125,8 @@ export default {
     const hasContent = computed(() => node.value.kind !== "world" || !docs.value || docs.value.some((d) => d.has_content));
 
     const opening = computed(() => !!overview.value?.world.opening);
+    const flow = computed(() => overview.value?.world.flow ?? null); // 开书步骤：刷新后聊天从这里恢复
+    const openingQuestion = computed(() => overview.value?.world.opening_question ?? null);
     // 有一句话正等着填进本页聊天的输入框：聊天栏关着要先打开
     const fillWaiting = computed(() => chat.fill?.novelId === id.value);
 
@@ -218,7 +220,7 @@ export default {
     const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
 
     return {
-      fillWaiting, opening, docs, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
+      fillWaiting, opening, flow, openingQuestion, docs, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
       categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
       saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY, OUTLINE_DOC,
     };
@@ -234,7 +236,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" :opening="opening" @changed="load" />
+          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" :opening="opening" :flow="flow" :opening-question="openingQuestion" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

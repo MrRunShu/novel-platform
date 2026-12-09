@@ -391,3 +391,48 @@ def test_card_item_counts_planned_chapters_apart_and_they_are_never_new(tmp_path
     plan.finish_chapter(tmp_path, nid, cid, first, "标题", "正文", volume=vol)
     got = item()
     assert (got["chapters"], got["partial_chapters"], got["planned_chapters"], got["has_new"]) == (1, 0, 2, True)
+
+
+def test_world_block_opening_question_is_the_first_fixed_question_of_the_first_undone_step(tmp_path):
+    svc, nid = book(tmp_path)
+    steps = [
+        {**STEPS[0], "questions": [{"question": "故事讲什么？"}, {"question": "第二问"}]},
+        {**STEPS[1], "questions": [{"question": "主角是谁？"}]},
+    ]
+    block = overview.world_block(tmp_path, nid, steps, svc.categories)
+    assert block["opening_question"] == {
+        "step_id": "s1",
+        "title": "故事核",
+        "index": 0,
+        "total": 2,
+        "question": "故事讲什么？",
+    }
+    state.mark_world_done(tmp_path, nid, "s1")
+    assert overview.world_block(tmp_path, nid, steps, svc.categories)["opening_question"]["question"] == "主角是谁？"
+    running = {
+        "pending": True,
+        "task": "s2",
+        "title": "角色",
+        "index": 0,
+        "tasks": [{}],
+        "kind": "question",
+        "question": "主角是谁？",
+        "skipped": [],
+        "asked": 1,
+        "followups": 0,
+    }
+    assert overview.world_block(tmp_path, nid, steps, svc.categories, running)["opening_question"] is None
+    state.mark_world_done(tmp_path, nid, "s2")
+    assert overview.world_block(tmp_path, nid, steps, svc.categories)["opening_question"] is None
+
+
+def test_world_block_opening_question_index_counts_within_the_flow_queue(tmp_path):
+    svc, nid = book(tmp_path)
+    steps = [
+        {"id": f"s{i}", "title": f"站{i}", "intro": "", "docs": [], "questions": [{"question": f"问{i}"}]}
+        for i in range(5)
+    ]
+    state.mark_world_done(tmp_path, nid, "s0")
+    state.mark_world_done(tmp_path, nid, "s1")
+    asked = overview.world_block(tmp_path, nid, steps, svc.categories)["opening_question"]
+    assert (asked["step_id"], asked["index"], asked["total"]) == ("s2", 0, 3)  # 不是 2 和 5

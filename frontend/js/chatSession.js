@@ -15,6 +15,7 @@ import { streamPost } from "./stream.js";
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
 // cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
+// 开书的固定步骤：flow 是最近一次 step 事件的内容（加上审稿时的 docs），不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
 // 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
@@ -86,6 +87,7 @@ export function useChatSession(where, handlers) {
   const busy = ref(false);
   const stopping = ref(false); // 点了停止，但有个工具正在做事，做完才停
   watch(busy, (replying) => replying || (stopping.value = false));
+  const flow = ref(null); // 开书现在停在哪一步：{step_id, title, index, total, phase, question, can_revise, docs, next?}；没收到过 step 事件是 null
   const summarized = ref(false); // 较早的对话是否已经压缩成摘要
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let seq = 0;
@@ -170,6 +172,7 @@ export function useChatSession(where, handlers) {
     const mine = epoch;
     busy.value = false;
     summarized.value = false;
+    flow.value = null;
     messages.value = [];
     if (!where().sessionId) return;
     try {
@@ -245,6 +248,7 @@ export function useChatSession(where, handlers) {
     let text = null;
     const waiting = (label) => add({ kind: "ai", text: "", streaming: true, wait: label });
     let made = null; // 这轮建出的故事卡
+    let drafted = []; // flow_draft 先到、step 随后到：稿子跟着 step 一起放进状态，两个事件之间页面不画半截
 
     const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
     const seal = () => {
@@ -276,7 +280,9 @@ export function useChatSession(where, handlers) {
         return;
       }
       seal();
-      if (event in thinkRows) {
+      if (event === "flow_draft") drafted = data.docs;
+      else if (event === "step") flow.value = { ...data, docs: data.phase === "review" ? drafted : [] };
+      else if (event in thinkRows) {
         add(thinkRows[event](data));
         text = waiting(CHAT_SESSIONS.replying);
       } else if (event === "skill_read") {
@@ -361,6 +367,11 @@ export function useChatSession(where, handlers) {
     }).then(() => skipped.forEach((m) => m.reply !== null && dropDraft(m.payload.draftKey)));
   }
 
+  // 开书里点按钮（save：存下进下一步；skip_step：丢掉未存的稿进下一步）。回复照常以 token 文字到达；存了稿，页面内容变了，所以结束后让页面重取
+  function step(move) {
+    return run({ retryable: false, path: base() + "/step", body: { move } }).then(() => handlers.changed());
+  }
+
   function answer(card, value) {
     card.reply = value; // 先折起来；开流前被拒绝再展开
     const body = { ...page(), answer: value, interrupt_id: card.payload.interrupt_id };
@@ -401,5 +412,5 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  return { messages, busy, stopping, summarized, add, remove, load, send, answer, retry, undo, stop, leave };
+  return { messages, busy, stopping, summarized, flow, add, remove, load, send, step, answer, retry, undo, stop, leave };
 }

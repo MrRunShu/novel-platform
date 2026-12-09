@@ -391,3 +391,18 @@ def test_flow_start_pause_and_reply_are_traced(tmp_path):
     kinds = [r["kind"] for r in rows if r.get("kind", "").startswith("flow_")]
     assert sorted(kinds) == ["flow_pause", "flow_pause", "flow_reply", "flow_reply", "flow_start"]
     assert next(r for r in rows if r.get("kind") == "flow_start")["queue"] == ["s1"]
+
+
+def test_stale_review_a_reply_for_the_review_before_the_last_revise_is_rejected(tmp_path):
+    svc, nid, _ = make(tmp_path, [DRAFT, DOC_S1, DOC_S1])
+    svc.start_flow(nid, WORLD, ["s1"])
+    first = svc.reply_flow(nid, WORLD, ANSWER_GENRE)
+    assert first["kind"] == "review" and first["revisions"] == 0
+    second = svc.reply_flow(nid, WORLD, {"action": "revise", "text": "再强一点"})
+    assert second["kind"] == "review" and second["revisions"] == 1
+    assert (second["task"], second["asked"], second["followups"]) == (first["task"], first["asked"], first["followups"])
+    with pytest.raises(InvalidInput, match="已经过时"):
+        svc.reply_flow(nid, WORLD, {**SAVE, "task": "s1", "asked": 1, "followups": 0, "revisions": 0})
+    assert svc.pending_flow(nid, WORLD) == second
+    done = svc.reply_flow(nid, WORLD, {**SAVE, "task": "s1", "asked": 1, "followups": 0, "revisions": 1})
+    assert done["done"]

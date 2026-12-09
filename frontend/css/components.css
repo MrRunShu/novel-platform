@@ -695,6 +695,15 @@ svg { display: block; flex: 0 0 auto; }
 .frame__chat--wide .chat__list { width: 100%; max-width: min(840px, 92%); margin: 0 auto; }
 .frame__chat--wide .composer-wrap { width: 100%; max-width: min(880px, 94%); margin: 0 auto; }
 .chat__empty { margin: 0; padding: 0 4px; font-size: 14px; line-height: 1.8; color: var(--muted); }
+/* 开书步骤条：固定的一行，步名太长时省略；稿下面的按钮行 */
+.flowbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px 4px 18px; }
+.flowbar__text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--deep); }
+.flowbar__skip { flex: none; min-height: var(--hit); padding: 0 12px; border: 0; background: transparent; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
+.flowbar__skip:disabled { opacity: 0.6; cursor: default; }
+.flowbar__go { min-height: var(--hit); padding: 0 18px; font-size: 14px; }
+.flowsave { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.flowsave__go { min-height: var(--hit); padding: 0 22px; font-size: 14px; }
+.flowsave__hint { font-size: 13px; color: var(--muted); }
 
 /* ---- 聊天顶上的对话列表（画布 Volume 右边聊天顶栏的 .ses-*） ---- */
 .chat { position: relative; }

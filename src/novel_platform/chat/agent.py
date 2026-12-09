@@ -33,9 +33,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Iterator, Optional
 
-from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, RemoveMessage, ToolMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import START, StateGraph
 from langgraph.prebuilt import create_react_agent
 from langgraph.prebuilt.chat_agent_executor import AgentState
 from langgraph.types import Command
@@ -113,23 +113,6 @@ with warnings.catch_warnings():
 
     class _ChatState(AgentState):
         summary: NotRequired[dict]  # 较早对话的摘要缓存，见 compress.py
-
-
-class _MemoryOnlyModel(BaseChatModel):
-    """只用来凑出一张能写聊天记忆的图（update_state 不调模型）：开书时流程在回答，没配模型 key 也要能记。"""
-
-    @property
-    def _llm_type(self) -> str:
-        return "memory-only"
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    def _generate(self, *args, **kwargs):
-        raise AssertionError("这个模型只用来写记忆，不该被调用")
-
-
-_MEMORY_ONLY = _MemoryOnlyModel()
 
 
 class _QuestionReply(BaseModel):
@@ -857,7 +840,7 @@ class ChatManager:
         thread_id, reply = self._claim_for(novel_id, page, session, human)
 
         def remember(messages: list) -> None:
-            self._remember(novel_id, thread_id, page, session["deduce"], reply, messages)
+            self._remember(novel_id, thread_id, reply, messages)
 
         work = say(opening.Opening(self._service, novel_id, reply, remember))
         return self._follow(thread_id, reply, self._run_opening(novel_id, session, thread_id, reply, name_from, work))
@@ -893,14 +876,16 @@ class ChatManager:
             threading.Thread(target=self._name, args=(novel_id, session["id"], name_from), daemon=True).start()
         yield _event("done", pending=False)
 
-    def _remember(
-        self, novel_id: str, thread_id: str, page: Page, deduce: bool, reply: RunningReply, messages: list
-    ) -> None:
+    def _remember(self, novel_id: str, thread_id: str, reply: RunningReply, messages: list) -> None:
         """直接往聊天记忆里追加消息（开书是流程在回答，不经过 agent）。停止之后写不进去。
-        用不调模型的占位模型：没配 key 时开书也要能记。"""
+        只建一张带同样状态字段、只有一个空节点的图来写：不建 agent、不建工具、不要模型（没配 key 开书也要能记）。"""
+        graph = StateGraph(_ChatState)
+        graph.add_node("agent", lambda state: {})
+        graph.add_edge(START, "agent")
         with self._saver(novel_id, reply) as saver:
-            agent = self._agent(novel_id, page, deduce, _MEMORY_ONLY, saver)
-            agent.update_state({"configurable": {"thread_id": thread_id}}, {"messages": messages}, as_node="agent")
+            graph.compile(checkpointer=saver).update_state(
+                {"configurable": {"thread_id": thread_id}}, {"messages": messages}, as_node="agent"
+            )
 
     # ---- 对外 ----
 
@@ -942,7 +927,12 @@ class ChatManager:
         name_from = text if not session["title"] else None
         if self._mode(novel_id, page, session["deduce"]).opening:  # 开书由流程回答，不走 agent
             return self._start_opening(
-                novel_id, page, session, message, lambda talk: talk.author_said(message), name_from=name_from
+                novel_id,
+                page,
+                session,
+                message,
+                lambda talk: talk.author_said(message, notes or []),
+                name_from=name_from,
             )
         return self._start(novel_id, page, session, {"messages": [message]}, name_from=name_from)
 
@@ -1037,7 +1027,7 @@ class ChatManager:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
         消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
         （已改、新建、放了节拍、建了卡、查过技巧、停止过、聊天问题卡的问和答）。能撤销的几种 data 带 undoable：现在还能不能撤。"""
-        self._check_session(novel_id, session_id)
+        session = self._check_session(novel_id, session_id)
         busy = self.is_busy(novel_id, session_id)  # 先读：读完才结束的回复，页面再轮询一次就拿到了
         found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
         messages = memory.messages_of(found)
@@ -1054,12 +1044,19 @@ class ChatManager:
                 continue
             item["data"] = {**data, "undoable": undoable}
         waiting = memory.interrupts_of(found)
+        # 开书里的问题由流程问：老会话里停着的问题卡页面答不了，不再给出
+        old_card = waiting and waiting[0].value["type"] == "question" and self._opening_session(novel_id, session)
         return {
             "messages": items,
-            "pending": _card_data(waiting[0]) if waiting and not busy else None,
+            "pending": _card_data(waiting[0]) if waiting and not busy and not old_card else None,
             "busy": busy,
             "context_summarized": bool(found and found.checkpoint["channel_values"].get("summary")),
         }
+
+    def _opening_session(self, novel_id: str, session: dict) -> bool:
+        """这个对话是不是在开书的世界观页开的普通对话（推演和别的页面的不算）。"""
+        svc = self._service
+        return not session["deduce"] and session["started_on"] == WORLD and is_opening(svc.root, novel_id, svc.steps)
 
     def forget(self, novel_id: str, session_id: str) -> None:
         """清掉一个对话的聊天记忆。删对话时调；删书不用调（聊天库在书目录里，随书一起没了）。"""

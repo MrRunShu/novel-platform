@@ -38,9 +38,6 @@ class Task:
     write: Callable[[dict, dict], dict]  # (ctx, 草稿) -> {'written': [{'ref', 'change_id', ...}]}；写完记这一步完成
     mark_done: Callable[[dict], None]  # ctx -> 不写盘直接记这一步完成（作者跳过整步）
     required: tuple = ()  # 必答题的 id（指导文件里的 required）；暂停内容带上它
-    # 起草前要挑哪个环节的写作技巧（book / volume / card / chapter）；空字符串表示这个任务不接技巧。
-    # 放在配置里而不在图里按任务分支：图对所有任务一视同仁，只看这个字段。
-    skills_stage: str = ""
 
 
 def scope_of(task: Task, ctx: dict) -> str:
@@ -127,7 +124,6 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
         write=write,
         mark_done=mark_done,
         required=tuple(step["required"]),
-        skills_stage="book",
     )
 
 

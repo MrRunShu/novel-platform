@@ -153,12 +153,13 @@ def test_opening_memory_the_chat_after_the_opening_sees_the_questions_and_answer
     history = chat_history(svc, nid)["messages"]
     assert [m["text"] for m in history if m["role"] == "user"] == ["玄幻", "叫林风", "（点了「存下，下一步」）"]
     assistant = [m["text"] for m in history if m["role"] == "assistant"]
-    assert assistant[0] == "主角叫什么？" and "（起草了：总纲）" in assistant[1] and "总纲全文" in assistant[1]
+    assert assistant[0] == "主角叫什么？" and "（起草了：总纲；稿在页面上，存下后可在设定里看到）" in assistant[1]
     leave_opening(svc, nid)
     send(svc, nid, "现在聊别的")
     seen = "\n".join(m.text for m in fake.seen[-1])
-    for part in ("玄幻", "主角叫什么？", "叫林风", "总纲全文"):
+    for part in ("玄幻", "主角叫什么？", "叫林风", "起草了：总纲"):
         assert part in seen
+    assert "总纲全文" not in seen  # 稿全文不进聊天记忆
 
 
 # ---- 停止 ----
@@ -183,10 +184,12 @@ def test_opening_stop_keeps_the_progress_and_the_next_sentence_goes_on(tmp_path,
     assert not svc.chat.is_busy(nid, sid)
 
     if during == "respond":
-        events = send(svc, nid, "叫林风")  # 先续跑被停的回应（追问第 1 次），再把这句话当回答
-        assert "error" not in names(events)
-        [step] = of(events, "step")
-        assert (step["phase"], step["followups"], step["asked"]) == ("review", 1, 1)  # 追问只算了一次
+        events = send(svc, nid, "叫林风")  # 先续跑被停的回应（追问第 1 次），把新问题给作者看，再把这句话当回答
+        assert "error" not in names(events) and spoken(events) == "主角叫什么？"
+        shown, answered = of(events, "step")
+        assert (shown["phase"], shown["followups"]) == ("question", 1)
+        assert (answered["phase"], answered["followups"], answered["asked"]) == ("review", 1, 1)  # 追问只算了一次
+        assert "叫林风" in fake.seen[-2][-1].content  # 他的话送进了回应，没有丢
     else:
         events = send(svc, nid, "可以")
         assert "error" not in names(events) and spoken(events) == SAVE_HINT
@@ -361,3 +364,69 @@ def test_finish_says_no_once_the_reply_was_stopped_on_the_spot():
     assert reply.request_stop() == "now" and reply.finish() is False
     fresh = RunningReply()
     assert fresh.finish() is True and fresh.request_stop() == "no"
+
+
+def test_opening_typed_ok_ignores_trailing_punctuation_and_case(tmp_path):
+    svc, nid, fake = make(tmp_path, [DRAFT, DOC_S1])
+    send(svc, nid, "玄幻")
+    for word in ("可以。", "好的！", "ok~", "OK!!", " 行 ，", "存下．"):
+        events = send(svc, nid, word)
+        assert names(events) == ["token", "done"] and spoken(events) == SAVE_HINT
+    assert len(fake.seen) == 2  # 没调过模型
+    paused = svc.pending_flow(nid, "world")
+    assert paused["kind"] == "review" and paused["can_revise"] is True  # 改稿次数没耗
+
+
+def test_opening_quote_modifier_and_notes_go_in_front_of_the_answer(tmp_path):
+    svc, nid, fake = make(tmp_path, [FOLLOW])
+    ref = f"doc:{docs.find_by_name(svc.root, nid, '总纲', svc.categories)['id']}"
+    send(
+        svc,
+        nid,
+        "玄幻",
+        quote={"ref": ref, "text": "引的这段"},
+        modifier={"ref": ref},
+        notes=[("拒绝原因", "太老套")],
+    )
+    asked = fake.seen[-1][-1].content
+    front = f"（选中：{ref}）（针对：引的这段）（补充说明「拒绝原因」：太老套）玄幻"
+    assert front in asked
+
+
+def test_opening_legacy_old_question_cards_are_hidden_only_in_the_opening_world_chat(tmp_path, monkeypatch):
+    from conftest import quiet_picker
+
+    from novel_platform.chat import agent
+    from novel_platform.storage import plan
+
+    svc, nid, _ = make_plain_chat(tmp_path, [ai_message("", ASK_QUESTION)] * 3)
+    quiet_picker(svc)
+    world = svc.chat.create_session(nid, deduce=False, started_on="world")["id"]
+    deduce = svc.chat.create_session(nid, deduce=True, started_on="world")["id"]
+    volume = f"volume:{plan.first_volume(svc.root, nid)}"
+    list(svc.chat.send(nid, world, volume, "问我"))  # 老版本里世界观页的会话弹过问题卡
+    list(svc.chat.send(nid, deduce, "world", "问我"))
+    assert svc.chat.history(nid, world)["pending"] is not None
+    monkeypatch.setattr(agent, "is_opening", lambda *a: True)
+    assert svc.chat.history(nid, world)["pending"] is None
+    assert svc.chat.history(nid, deduce)["pending"] is not None  # 推演照旧
+
+
+def test_opening_legacy_a_book_with_settings_but_no_records_does_not_start_over(tmp_path):
+    svc, nid, fake = make(tmp_path, [])
+    docs.write_doc(svc.root, nid, docs.find_by_name(svc.root, nid, "总纲", svc.categories)["id"], "已有的总纲")
+    events = press(svc, nid, "skip_step")  # 第一步按内容算做完了：队列里只剩 cast
+    [step] = of(events, "step")
+    assert (step["step_id"], step["total"], step["phase"]) == ("cast", 1, "done")
+    assert doc_text(svc, nid, "总纲") == "已有的总纲" and fake.seen == []
+
+
+def test_opening_legacy_a_book_whose_settings_are_all_written_is_finished_at_once(tmp_path):
+    from conftest import GUIDE
+
+    svc = Service(tmp_path, lambda: Failing(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    nid = svc.create_novel("书")
+    docs.write_doc(svc.root, nid, docs.find_by_name(svc.root, nid, "总纲", svc.categories)["id"], "已有的总纲")
+    events = send(svc, nid, "你好")
+    assert of(events, "step")[0]["phase"] == "done" and state.world_done(svc.root, nid) == ["s1"]
+    assert "step" in names(events) and doc_text(svc, nid, "总纲") == "已有的总纲"

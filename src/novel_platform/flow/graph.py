@@ -28,7 +28,6 @@ from novel_platform.flow.respond import asking, settle, step_skills
 from novel_platform.flow.tasks import Task, scope_of
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_respond
-from novel_platform.skills.pick import with_skills
 from novel_platform.storage import novels
 
 
@@ -119,6 +118,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
             "skipped": state["skipped"],
             "asked": state["asked"],
             "followups": state["followups"],
+            "revisions": len(state["revisions"]),  # 审稿暂停里 revise 一次就加一：过时检查靠它分出前后两次审稿
             "total": len(task.questions),
             "required": list(task.required),
         }
@@ -161,6 +161,14 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         （上一步是作者存稿进来的才要；第一步和作者跳过整步之后都直接问原文）。"""
         return {**_FRESH_STEP, "index": state["index"] + 1, "adapt_entry": adapt_entry}
 
+    def skills_text_of(state: FlowState) -> str:
+        """本步技巧全文，回应和起草共用：名单怎么给、挑不挑都在 respond.step_skills。
+        挑的依据是作者最近一次的回答；还没回答过（刚进入这一步）用步骤标题。"""
+        task, history = task_of(state), history_of(state)
+        reply_to = history[-1]["answer"] if history else task.title
+        genres = novels.get_meta(root, novel_id)["genres"]
+        return step_skills(get_model(task.id), task.skills, reply_to, block=task.block, genres=genres)
+
     @catch_model_errors
     def respond(state: FlowState) -> dict:
         """决定下一个问题，或者决定不再问（question 为 None，路由会进起草）。
@@ -176,12 +184,9 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         if entry and not state["adapt_entry"]:
             return asking(task.questions, 1, "")
         asked = 0 if entry else state["asked"]
-        reply_to = history[-1]["answer"] if history else task.title
-        genres = novels.get_meta(root, novel_id)["genres"]
         model = get_model(task.id)
         try:
-            skills_text = step_skills(model, task.skills, reply_to, block=task.block, genres=genres)
-            text = task.respond_input(ctx_of(), state, asked, skills_text)
+            text = task.respond_input(ctx_of(), state, asked, skills_text_of(state))
             reply = ask(model, task.respond_role, text, parse_respond, format_retries=1, block=task.block)
         except (LLMError, AgentOutputError):
             if entry:
@@ -192,7 +197,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
     def answer(state: FlowState) -> dict:
         """展示问题，等作者回答。
         answer：记下回答；一个字都没写当作 skip，否则 answers 仍为空，respond 会再发同一个问题，作者永远出不去。
-        skip：只记一条"作者跳过"，然后起草。rest_auto：之后所有步骤都不再问。skip_step：丢掉这一步，进下一步。"""
+        skip：记一条"作者跳过"当作这题的回答，回到 respond：没问的固定问题要带原因才能起草，跳过也绕不开。rest_auto：之后所有步骤都不再问。skip_step：丢掉这一步，进下一步。"""
         reply = interrupt({"kind": "question", **where(state), "can_back": bool(history_of(state))})
         action = reply["action"]
         update = {"decision": reply, "question": None}
@@ -216,14 +221,8 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
         task = task_of(state)
         ctx = ctx_of()
         text = task.draft_input(ctx, state)
-        if task.skills_stage:
-            text = with_skills(
-                get_model(task.id),
-                task.skills_stage,
-                text,
-                block=task.block,
-                genres=novels.get_meta(root, novel_id)["genres"],
-            )
+        if skills_text := skills_text_of(state):
+            text = f"## 可用的写作技巧\n{skills_text}\n\n{text}"  # 技巧在前，和别处一样：不变的部分才缓存得上
         new = ask(
             get_model(task.id),
             task.draft_role,
@@ -279,7 +278,7 @@ def build_flow_graph(tasks: dict[str, Task], ctx_base: dict, get_model: Callable
     def after_answer(state: FlowState) -> str:
         return {
             "answer": "respond",
-            "skip": "draft",
+            "skip": "respond",
             "rest_auto": "draft",
             "back_round": "answer",
             "skip_step": "skip_step",

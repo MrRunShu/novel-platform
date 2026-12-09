@@ -908,4 +908,11 @@ export const CHAT_SESSIONS = {
   draftTitle: (title) => `起草稿：${title}`,
   draftFold: "收起",
   draftOpen: "展开全文",
+  // 开书的固定步骤（步骤条、稿下面的按钮）
+  flowBarAria: "开书步骤",
+  flowStep: (n, total, title) => `第 ${n} 步 / 共 ${total} 步：${title}`,
+  flowSkip: "跳过这一步",
+  flowDone: "开书的步骤都走完了",
+  flowSave: "存下，下一步",
+  flowReviseHint: "想改直接说一下",
 };

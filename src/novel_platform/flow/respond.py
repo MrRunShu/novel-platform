@@ -4,6 +4,7 @@
 不信模型：固定问题不能悄悄跳过，追问有次数上限，问号不能藏在 say 里。
 """
 
+import logging
 import re
 
 from langchain_core.language_models import BaseChatModel
@@ -11,24 +12,51 @@ from langchain_core.language_models import BaseChatModel
 from novel_platform.skills import library
 from novel_platform.skills.pick import pick_from
 
+_log = logging.getLogger(__name__)
 SKILLS_GIVEN = 3  # 每次回应最多给模型几条技巧全文
 FOLLOWUP_ID = "followup"  # 追问没有固定问题的 id，回答用这个
-_SENTENCE_BREAK = re.compile(r"(?<=[。！？!?])|(?=\n)")  # 句末标点之后、换行之前
+_CLOSERS = "」』”’）)\"'》】"  # 问号后面可能跟的引号、括号
+# 一句：句末标点（连着的几个）加后面的引号括号；换行归后一句开头
+_SENTENCE = re.compile(r"\n?[^。！？!?\n]*(?:[。！？!?]+[" + re.escape(_CLOSERS) + "]*)?")
 
 
 def step_skills(model: BaseChatModel, names: tuple[str, ...], answer: str, *, block: str, genres: list[str]) -> str:
     """本步名单里的技巧全文。不超过 SKILLS_GIVEN 条全给；更多时按作者这次的回答挑，挑失败给名单前几条。
-    名单里技巧库没有的名字跳过。"""
+    名单里技巧库没有的名字跳过，记一条警告（名字拼错了不该悄悄没人知道）。"""
     listed = [skill for name in names if (skill := library.get(name))]
+    if missing := [name for name in names if not library.get(name)]:
+        _log.warning("本步的技巧名单里有技巧库没有的名字，已跳过：%s", "、".join(missing))
     if len(listed) > SKILLS_GIVEN:
         listed = pick_from(model, listed, answer, block=block, genres=genres)[:SKILLS_GIVEN] or listed[:SKILLS_GIVEN]
     return library.render(listed)
 
 
+def _sentences(text: str) -> list[str]:
+    return [m for m in _SENTENCE.findall(text) if m]
+
+
+def _is_question(sentence: str) -> bool:
+    """以问号结尾：句末连着的标点（如「？！」）里有问号；问号后面的引号、括号不算（「你叫什么？」）。"""
+    body = sentence.rstrip().rstrip(_CLOSERS)
+    return re.search(r"[？?][。！!]*$", body) is not None
+
+
 def strip_questions(say: str) -> str:
     """删掉 say 里以问号结尾的句子：问题只能从 question 字段出，作者才有地方回答。"""
-    sentences = _SENTENCE_BREAK.split(say)
-    return "".join(s for s in sentences if not s.rstrip().endswith(("？", "?"))).strip()
+    return "".join(s for s in _sentences(say) if not _is_question(s)).strip()
+
+
+def first_question_only(text: str) -> str:
+    """一次只问一个问题：第一个问句之后的问句删掉，别的句子留着。"""
+    seen = False
+    kept = []
+    for sentence in _sentences(text):
+        if _is_question(sentence):
+            if seen:
+                continue
+            seen = True
+        kept.append(sentence)
+    return "".join(kept).strip()
 
 
 def asking(
@@ -55,7 +83,7 @@ def settle(reply: dict, questions: list, asked: int, followups: int, max_rounds:
     base = 0 if entry else asked
     last = len(questions)
     reasons = {s["n"]: s["reason"] for s in reply["skipped"]}
-    action, fixed, question = reply["action"], reply["fixed"], reply["question"].strip()
+    action, fixed, question = reply["action"], reply["fixed"], first_question_only(reply["question"])
 
     def skipped_of(numbers) -> list:
         return [{"n": n, "reason": reasons[n]} for n in numbers]

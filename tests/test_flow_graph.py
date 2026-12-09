@@ -336,16 +336,31 @@ def test_start_with_skip_questions_drafts_without_asking_or_following_up(tmp_pat
     assert env.doc("总纲")["text"] == "总纲全文"
 
 
-def test_skip_records_skipped_and_drafts_directly(tmp_path):
-    env = Env(tmp_path, [DOC_S1], ["s1"])
+def test_skip_then_respond_records_skipped_and_lets_the_respond_rules_decide(tmp_path):
+    env = Env(tmp_path, [DRAFT, DOC_S1], ["s1"])
     env.start()
-    assert pv(env.send(SKIP))["kind"] == "review" and len(env.fake.calls) == 1  # 点跳过不调回应，也不找技巧
+    assert pv(env.send(SKIP))["kind"] == "review" and len(env.fake.calls) == 2  # 回应一次、起草一次
     (record,) = env.values()["answers"]["s1"]
     assert (record["answer"], record["asked"]) == (SKIPPED["answer"], 1)
+    assert "作者跳过" in env.fake.calls[0][1]  # 回应看得到这一题被跳过
+
+
+def test_skip_then_respond_cannot_draft_past_unasked_fixed_questions_without_reasons(tmp_path):
+    env = Env(
+        tmp_path,
+        [DRAFT, reply(skipped=[{"n": 2, "reason": "作者不想答"}, {"n": 3, "reason": "同上"}]), DOC_S1],
+        ["s1"],
+        guide=MULTI_GUIDE,
+    )
+    env.start()
+    v = pv(env.send(SKIP))  # 跳过第 1 题，模型想直接起草又没给原因：改问第 2 题原文
+    assert v["kind"] == "question" and (v["question"], v["asked"]) == ("第二题？", 2)
+    r = pv(env.send(SKIP))  # 再跳过，这回模型给了 2、3 题的原因（2 已问过，只要 3）
+    assert r["kind"] == "review" and [s["n"] for s in r["skipped"]] == [3]
 
 
 def test_empty_answer_counts_as_skip(tmp_path):
-    env = Env(tmp_path, [DOC_S1], ["s1"])
+    env = Env(tmp_path, [DRAFT, DOC_S1], ["s1"])
     env.start()
     out = env.send(answer("genre", "  "))
     assert pv(out)["kind"] == "review"  # 不会把同一个问题再发一遍
@@ -500,6 +515,26 @@ def test_respond_input_has_the_task_the_fixed_questions_and_the_skills(tmp_path,
     assert (
         "1（已问）：1-1？" in sent and "2（还没问）：1-2？" in sent and "答：玄幻" in sent and "《技1》的正文" in sent
     )
+
+
+def test_draft_step_skills_come_from_the_steps_own_list_not_the_whole_catalog(tmp_path, monkeypatch):
+    names = _skills(tmp_path, monkeypatch, 5)
+    write_skill(tmp_path / "skills", "全书条目", 层="全书", 正文="《全书条目》的正文")  # 旧做法会从目录里挑到它
+    env = Env(tmp_path, ["坏", "坏", DRAFT_SKIP_2, "【文1】\n全文1"], ["t1"], guide=chain_guide(1, skills=names))
+    env.start()
+    env.send(answer("x", "玄幻"))
+    sent = env.fake.calls[-1][1]  # 起草的输入：挑技巧失败，退回名单前 3 条
+    assert sent.startswith("## 可用的写作技巧")
+    assert all(f"《技{i}》的正文" in sent for i in range(3)) and "《技3》的正文" not in sent
+    assert "全书条目" not in sent
+    assert load_prompt("worldbuild_draft") == env.fake.calls[-1][0]
+
+
+def test_draft_step_skills_empty_list_adds_nothing(tmp_path):
+    env = Env(tmp_path, [DRAFT, DOC_S1], ["s1"])
+    env.start()
+    env.send(ANSWER_GENRE)
+    assert "可用的写作技巧" not in env.fake.calls[-1][1]
 
 
 # ---- 跳过整步：只有按钮，不调模型 ----
@@ -680,7 +715,7 @@ def test_back_round_after_rest_auto_restores_questions(tmp_path):
 
 
 def test_skip_only_skips_one_question_not_later_tasks(tmp_path):
-    env = Env(tmp_path, [DOC_S1, ENTRY], ["s1", "cast"], guide=CAST_GUIDE)
+    env = Env(tmp_path, [DRAFT, DOC_S1, ENTRY], ["s1", "cast"], guide=CAST_GUIDE)
     env.start()
     env.send(SKIP)
     v = pv(env.send(SAVE))

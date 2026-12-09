@@ -87,6 +87,11 @@ def world_steps_done(root: Path, novel_id: str, steps: list[dict], categories: d
     return {s["id"] for s in steps if s["id"] in recorded or (s["docs"] and set(s["docs"]) <= written)}
 
 
+def undone_steps(steps: list[dict], done: set[str]) -> list[dict]:
+    """还要走的开书步骤，按指导文件顺序。聊天启动流程的队列和总览里的第一问用同一份，两边的步号才对得上。"""
+    return [s for s in steps if s["id"] not in done]
+
+
 def is_opening(root: Path, novel_id: str, steps: list[dict]) -> bool:
     """是不是在开书：世界观各站还没记满（只认记录，不看设定有没有内容），并且全书还没有卷纲、故事卡（章挂在卡下）。
     后一条是为了写过内容的老书不被当成"刚开始"。聊天和页面都只认这一个判断。"""

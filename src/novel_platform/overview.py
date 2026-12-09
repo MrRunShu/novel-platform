@@ -3,10 +3,10 @@
 from datetime import date
 from pathlib import Path
 
+from novel_platform.flow.view import flow_summary
 from novel_platform.llm.context import first_sentence
 from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
-from novel_platform.flow.view import flow_summary
-from novel_platform.next_step import is_opening, next_step, world_steps_done
+from novel_platform.next_step import is_opening, next_step, undone_steps, world_steps_done
 from novel_platform.storage import cardplan, changes, docs, lines, novels, outline_plan, plan, refs, resources, state
 
 RECENT_CHANGES = 10
@@ -168,6 +168,23 @@ def volume_list(root: Path, novel_id: str) -> list[dict]:
     return [_volume_summary(root, novel_id, v) for v in plan.list_volumes(root, novel_id)]
 
 
+def _opening_question(steps: list[dict], done: set[str]) -> dict | None:
+    """流程还没启动时页面空对话里放的第一问：第一个没完成的站的第 1 个固定问题。
+    index/total 和流程启动后 step 事件的口径一致：队列是还没完成的站（chat/opening.py 启动流程时用同一个 undone_steps），
+    序号是它在队列里的位置。站里没有 questions（调用方没带）就没有，页面退回不显示问题。"""
+    queue = undone_steps(steps, done)
+    if not queue or not queue[0].get("questions"):
+        return None
+    first = queue[0]
+    return {
+        "step_id": first["id"],
+        "title": first["title"],
+        "index": 0,
+        "total": len(queue),
+        "question": first["questions"][0]["question"],
+    }
+
+
 def world_block(
     root: Path, novel_id: str, steps: list[dict], categories: dict[str, str], flow: dict | None = None
 ) -> dict:
@@ -175,6 +192,8 @@ def world_block(
     flow 是 Service.pending_flow 的返回：开书流程现在停在哪一步、问什么、有没有待存的稿；没给或没有进行中的流程是 None。"""
     done = world_steps_done(root, novel_id, steps, categories)
     found = docs.list_docs(root, novel_id, categories)
+    opening = is_opening(root, novel_id, steps)
+    flow_view = flow_summary(flow) if flow else None
     return {
         "steps": [{"id": s["id"], "title": s["title"], "intro": s["intro"], "done": s["id"] in done} for s in steps],
         "docs": [
@@ -189,8 +208,10 @@ def world_block(
             for d in found
         ],
         # 开书中：世界观页的聊天放开场白（判断见 is_opening）
-        "opening": is_opening(root, novel_id, steps),
-        "flow": flow_summary(flow) if flow else None,
+        "opening": opening,
+        "flow": flow_view,
+        # 开书中、流程还没启动（flow 为空）时，空对话要先问的第一个固定问题；其余时候为空
+        "opening_question": _opening_question(steps, done) if opening and flow_view is None else None,
         # 全新的书：设定、派系、人物都没写，也没补完过任何一站。总览的世界观卡按它决定画哪种样子
         "empty": not done and not any(docs.has_content(d["text"]) or d.get("people") for d in found),
     }

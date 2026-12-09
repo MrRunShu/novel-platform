@@ -16,6 +16,7 @@ import ChatCard from "./ChatCard.js";
 import ChatSessions from "./ChatSessions.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
+import FlowBar from "./FlowBar.js";
 import FlowTrail from "./FlowTrail.js";
 import QuestionCard from "./QuestionCard.js";
 import SuggestionCard from "./SuggestionCard.js";
@@ -78,12 +79,14 @@ const DraftBubble = {
 // 整卷页（还没卷纲）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
     modifier: { type: Object, default: null },
     opening: Boolean, // 世界观页：这本书还在开书（后端判定，见总览的 world.opening）
+    flow: { type: Object, default: null }, // 世界观页：总览的 world.flow（刷新后恢复开书步骤用；本页收到过 step 事件后以事件为准）
+    openingQuestion: { type: Object, default: null }, // 世界观页：总览的 world.opening_question（流程还没启动时空对话先问的第一个问题）
     opener: { type: String, default: "" }, // 进页面时 AI 说的一句（只在界面里，不进模型记忆）；页面数据到了、确实该说才给
     newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 cardHandover.js）
@@ -291,11 +294,16 @@ export default {
       follow.observe(list.value, { childList: true, subtree: true, characterData: true, attributes: true });
     });
     onBeforeUnmount(() => follow?.disconnect());
-    async function send(payload, restore) {
+    // 发话和开书里点按钮的共同开头：跟随到底、确保有对话。没建成返回 false（原因已经放进消息流）
+    async function begin() {
       stick = true;
-      const passed = passing();
-      if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
+      if (!(await ensureSession())) return false;
       markUsed(chatSessions.currentId);
+      return true;
+    }
+    async function send(payload, restore) {
+      const passed = passing();
+      if (!(await begin())) return restore?.(CHAT_SESSIONS.createFailed);
       const novelId = props.novelId;
       setPassed(novelId, passed);
       const rejected = (why) => {
@@ -306,7 +314,17 @@ export default {
       nextTick(toBottom);
     }
 
+    async function press(move) {
+      if (!(await begin())) return;
+      session.step(move)?.finally(refreshSessions);
+      nextTick(toBottom);
+    }
+
     const { messages, busy, stopping, summarized, undo, retry, stop } = session;
+    // 开书步骤：收到过 step 事件以事件为准，否则用总览里的（刷新后）。只有世界观页有
+    const stepNow = computed(() => (props.scope === "world" ? (session.flow.value ?? props.flow) : null));
+    // 稿只在没有回复在跑时画：作者说了"再改"或点了按钮，旧稿先收起，新稿随 flow_draft 来；出错时旧稿回来
+    const draftDocs = computed(() => (stepNow.value?.phase === "review" && !busy.value ? stepNow.value.docs : []));
     useSuggestionHistory(suggest.list, settled, messages, session.add);
     // 写章状态分两种：进行中的一直画；已经停下的（写完、出错）算末尾的卡
     const runEnded = computed(() => ["done", "error"].includes(props.writeStatus?.phase));
@@ -349,11 +367,14 @@ export default {
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
     const deducing = computed(() => !!sessionOf(chatSessions.currentId)?.deduce);
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
-    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting: CHAT_SESSIONS.openingBook, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
+    const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
+    return { LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, draftDocs, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div class="chat__head"><ChatSessions :novel-id="novelId" :scope="scope" /></div>
+      <FlowBar v-if="stepNow" :flow="stepNow" :novel-id="novelId" :busy="busy" @skip="press('skip_step')" />
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <div v-if="summarized" class="row row--note row--quiet"><div class="row__line"><span class="row__text">{{ summarizedText }}</span></div></div>
         <div v-if="greet" class="bubble bubble--ai">{{ greeting }}</div>
@@ -393,6 +414,13 @@ export default {
           <SuggestionCard v-else-if="it.m.kind === 'suggest'" :item="it.m.item" :undone="it.m.undone" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan && !it.m.undone" @replan="$emit('replan')" />
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
+        </template>
+        <template v-if="draftDocs.length">
+          <DraftBubble v-for="d in draftDocs" :key="d.name" :title="d.name" :text="d.text" />
+          <div class="flowsave">
+            <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
+            <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
+          </div>
         </template>
         <div v-if="stopping" class="row row--note row--quiet" role="status"><div class="row__line"><span class="row__text">{{ stoppingText }}</span></div></div>
         <QuestionCard v-if="questionsShown" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />

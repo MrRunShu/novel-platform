@@ -954,6 +954,8 @@ def world_draft_input(task: dict, answers: list, idea: str, docs: dict, revision
     if idea.strip():
         lines += ["", "## 作者的一句话想法", idea.strip()]
     if not answers and not idea.strip():
+        # 平时作者回答过才会起草；没有回答只会出在作者按"剩下的你来定"（rest_auto）或启动时 skip_questions，
+        # 那是作者主动要求 AI 补全
         lines += ["", "## 作者的材料", "作者没有给任何材料，请按前面的设定和类型惯例补全"]
     if revisions:
         lines += ["", "## 作者看过上一稿后提的修改要求（按先后，后面的优先）"] + [f"- {r}" for r in revisions]

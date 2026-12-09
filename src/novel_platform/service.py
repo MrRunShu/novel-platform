@@ -102,7 +102,8 @@ class Service:
         self.guide = guide  # parse_guide 校验过的指导文件内容
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
         self.steps = [
-            {"id": s["id"], "title": s["title"], "intro": s["intro"], "docs": s["docs"]} for s in guide["steps"]
+            {"id": s["id"], "title": s["title"], "intro": s["intro"], "docs": s["docs"], "questions": s["questions"]}
+            for s in guide["steps"]
         ]
         # 规划指导文件按目标取：chapter 是写章的说明和目标字数，outline 是卷纲各节的写法。
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到时才报错
@@ -299,12 +300,12 @@ class Service:
         make_saver: Callable[..., SqliteSaver] = SqliteSaver,
     ) -> dict:
         """提交对当前暂停的回复，运行到下一次暂停或走完。
-        reply 里可以带 task（第几步）、asked（问到第几个固定问题）、followups（追问了几次），说明回的是哪一次暂停：
+        reply 里可以带 task（第几步）、asked（问到第几个固定问题）、followups（追问了几次）、revisions（改过几次稿），说明回的是哪一次暂停：
         和现在停着的对不上就拒绝。"""
         self._check_scope(scope)
         expected = {}
         if isinstance(reply, dict):
-            expected = {k: reply[k] for k in ("task", "asked", "followups") if k in reply}
+            expected = {k: reply[k] for k in ("task", "asked", "followups", "revisions") if k in reply}
             reply = {k: v for k, v in reply.items() if k not in expected}
         with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
             payload = pending_review(graph, cfg)

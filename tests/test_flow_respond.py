@@ -1,8 +1,10 @@
 """回应的程序裁定（flow/respond）：模型的打算只是建议，程序按状态决定真正做什么。"""
 
+import logging
+
 import pytest
 
-from novel_platform.flow.respond import settle, strip_questions
+from novel_platform.flow.respond import first_question_only, settle, step_skills, strip_questions
 
 QUESTIONS = [
     {"id": "a", "question": "第一题？"},
@@ -28,6 +30,10 @@ def why(*numbers):
         ("先说这个，再问你：叫什么名字？好吧。", "好吧。"),
         ("第一句。\n第二句？\n第三句。", "第一句。\n第三句。"),
         ("", ""),
+        ("他说「你叫什么？」好吧。", "好吧。"),
+        ("你确定吗？）还有。", "还有。"),
+        ("“真的吗？”他问。", "他问。"),
+        ("什么？！好。", "好。"),
     ],
 )
 def test_strip_questions(say, expected):
@@ -80,3 +86,27 @@ def test_entry_can_rewrite_or_skip_the_first_but_never_follow_up_or_draft():
     for bad in (reply("ask", question="追问"), reply(skipped=why(1, 2, 3)), reply("ask", fixed=2)):
         out = settle(bad, QUESTIONS, 1, 0, 2, entry=True)
         assert (out["question"], out["asked"]) == ("第一题？", 1)
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("你叫什么？", "你叫什么？"),
+        ("你叫什么？几岁？", "你叫什么？"),
+        ("先说一句。你叫什么？一句话也行。几岁？「住哪？」", "先说一句。你叫什么？一句话也行。"),
+        ("没有问句。", "没有问句。"),
+    ],
+)
+def test_first_question_only_drops_the_later_questions(text, expected):
+    assert first_question_only(text) == expected
+
+
+def test_a_followup_with_two_questions_keeps_only_the_first():
+    out = settle(reply("ask", question="主角叫什么？几岁？"), QUESTIONS, 1, 0, 2, entry=False)
+    assert out["question"] == "主角叫什么？"
+
+
+def test_step_skills_warns_about_a_name_the_library_does_not_have(caplog):
+    with caplog.at_level(logging.WARNING):
+        assert step_skills(None, ("不存在的技巧",), "x", block="b", genres=[]) == ""
+    assert "不存在的技巧" in caplog.text
