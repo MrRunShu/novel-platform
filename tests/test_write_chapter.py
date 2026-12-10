@@ -9,7 +9,7 @@ import time
 
 import pytest
 from langchain_core.messages import HumanMessage
-from conftest import FakeChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, UsageChat, fake_id, write_skill
+from conftest import FakeChat, GUIDE, PLAN_GUIDE, STREAM_CHUNK, UsageChat, fake_id, force_card_status, write_skill
 from fastapi.testclient import TestClient
 
 from novel_platform.llm import client as llm
@@ -566,10 +566,14 @@ def test_continue_input_has_earlier_chapters_but_chapter_itself_only_as_partial(
 # ---- 入口校验 ----
 
 
-def test_card_marked_finished_can_still_write_its_planned_chapters(tmp_path):
-    """ "已完成"只是个标记，不锁：标记之后又有了待写章，照样能写。"""
-    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述", planned=1)
-    plan.set_card_status(svc.root, nid, fake_id("abc"), "已完成", volume=_vol(svc, nid))
+def test_merged_card_reopens_when_a_chapter_is_added_and_can_be_written(tmp_path):
+    """并入正文不锁卡：并入之后又加了待写章，卡退回施工中，照样能写。"""
+    svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述")
+    vol = _vol(svc, nid)
+    plan.add_card_chapter(svc.root, nid, fake_id("abc"), "一", "正文", volume=vol)
+    plan.merge_card(svc.root, nid, fake_id("abc"), volume=vol)
+    plan.add_planned_chapter(svc.root, nid, fake_id("abc"), volume=vol, task="接着写")
+    assert plan.read_card(svc.root, nid, fake_id("abc"), volume=vol)["status"] == plan.WORKING
     assert _run(svc, nid)[-1]["event"] == "done"
 
 
@@ -866,7 +870,7 @@ def test_write_route_unknown_novel_and_finished_card(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER)
     client = TestClient(create_app(svc))
     assert client.post(_url(svc, "0" * 32, volume=fake_id("vola")), json={"mode": "new"}).status_code == 404
-    plan.set_card_status(svc.root, nid, fake_id("abc"), "已完成", volume=_vol(svc, nid))
+    force_card_status(svc.root, nid, fake_id("abc"), plan.MERGED)  # 卡没有章，merge_card 会拒绝
     response = client.post(_url(svc, nid), json={"mode": "new"})
     assert response.status_code == 400 and response.json()["error"] == "InvalidInput"
 

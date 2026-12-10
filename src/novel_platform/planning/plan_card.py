@@ -105,7 +105,12 @@ def _library_of(
         if not line["open"]:
             continue
         records = [
-            {"id": r["id"], "kind": r["kind"], "where": _record_place(r), "text": r["text"][:_RECORD_TEXT_SHOWN]}
+            {
+                "id": r["id"],
+                "marks": lines.node_note(r),
+                "where": _record_place(r),
+                "text": r["text"][:_RECORD_TEXT_SHOWN],
+            }
             for r in lines.read_line(root, novel_id, line["id"])["records"]
             if r["state"] == ""
         ]
@@ -141,8 +146,8 @@ STORY_MAX = 120  # 没写章的卡，计划里的故事介绍最多这么多字�
 STORY_ACTUAL_MAX = 300  # 写了章的卡，各章摘要合起来的上限；平分给每章，免得前几章把后面的章挤掉
 
 
-def _card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
-    """一张卡给规划看的概要：写完的章有摘要就让每章各占一份预算（按句子边界截）、按章序拼成实际概要，
+def card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
+    """一张卡给规划、并入检查看的概要：写完的章有摘要就让每章各占一份预算（按句子边界截）、按章序拼成实际概要，
     没写章的卡用计划里的故事介绍。"""
     summaries = plan.done_summaries(root, novel_id, card["id"], volume=volume)
     if not summaries:
@@ -153,14 +158,14 @@ def _card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
 
 
 def earlier_context(root: Path, novel_id: str, volume: str, *, card_id: str | None = None, slot: str = "") -> dict:
-    """规划这张卡时它前面的内容：{prev_end, earlier_cards}。前面的卡是同卷里排在它前面的、已认可的卡，概要见 _card_story；
+    """规划这张卡时它前面的内容：{prev_end, earlier_cards}。前面的卡是同卷里排在它前面的、已认可的卡，概要见 card_story；
     prev_end 是其中最近一张的终点，同卷没有就取前面各卷里最后一张已认可的卡的终点，都没有是空串。
     卡还没落库（新建卡）时不给 card_id，给它要放的位置 slot。earlier_cards 是 [{title, story, endpoint}]。"""
     before = plan.approved_cards_before(root, novel_id, volume, card_id=card_id, slot=slot)
     earlier = [
         {
             "title": c["title"],
-            "story": _card_story(root, novel_id, volume, c),
+            "story": card_story(root, novel_id, volume, c),
             "endpoint": c["endpoint"],
         }
         for c in before
@@ -199,7 +204,7 @@ def _existing_view(
     people: dict[str, str],
     knowings: list[dict] | None = None,
 ) -> dict:
-    """现有的一章 -> 给模型看的样子：设定、人物 ref 换成名字（库里已经没有的跳过），线换成"线名（种类）"；
+    """现有的一章 -> 给模型看的样子：设定、人物 ref 换成名字（库里已经没有的跳过），线换成线名；
     人物状态变化、资源变化各写成一句话（chapter 的 shifts、resources 见 plan_existing_card；people 是 {人物 id: 名字}）；
     knowings 是账本里这章登记的 [{fact, who}]，账本没启用是 None。"""
     return {
@@ -211,7 +216,7 @@ def _existing_view(
         "withheld": [w["name"] for w in chapter["withheld"]],
         "switches": chapter["switches"],
         "tension": chapter["tension"],
-        "lines": [f"{line_names[x['line_id']]}（{x['kind']}）" for x in chapter["lines"] if x["line_id"] in line_names],
+        "lines": [line_names[x["line_id"]] for x in chapter["lines"] if x["line_id"] in line_names],
         "shifts": [
             f"{people[x['person_id']]}：{x['before']}→{x['after']}"
             for x in chapter["shifts"]
@@ -301,11 +306,7 @@ def request_plan(
         settings=book["settings"],
         people=book["people"],
         library=library,
-        to_advance=[
-            {"name": line_names[a["line_id"]], "kind": a["kind"]}
-            for a in stored["attached_lines"]
-            if a["line_id"] in line_names
-        ],
+        to_advance=[line_names[line_id] for line_id in stored["attached_lines"] if line_id in line_names],
         prev_end=prev_end,
         earlier_cards=list(earlier_cards),
         chapter_count=chapter_count,

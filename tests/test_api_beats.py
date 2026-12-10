@@ -50,22 +50,21 @@ def goals(env):
 
 def test_post_and_get_beats(env):
     line = lines.create_line(env.root, env.nid, "盗笔记", "作用")
-    made = make(env, "拜入山门", who="主角", place="山门前", line_id=line["id"], kind="伏笔", plant="木工活")
+    made = make(env, "拜入山门", who="主角", place="山门前", line_id=line["id"], plant="木工活")
     assert (
         made["state"] == "" and made["position"] == 1 and made["line"]["name"] == "盗笔记" and made["plant"] == "木工活"
     )
     make(env, "第二个")
     got = env.client.get(f"{env.vbase}/beats").json()
-    assert [(b["goal"], b["position"], b["card"], b["card_done"]) for b in got] == [
-        ("拜入山门", 1, None, False),
-        ("第二个", 2, None, False),
+    assert [(b["goal"], b["position"], b["card"], b["node"]) for b in got] == [
+        ("拜入山门", 1, None, "plan"),
+        ("第二个", 2, None, "plan"),
     ]
 
 
 def test_post_and_get_reject_bad_input(env):
     assert env.client.post(f"{env.vbase}/beats", json={"goal": "  "}).status_code == 422
-    assert "没有种类" in error(env.client.post(f"{env.vbase}/beats", json={"goal": "x", "kind": "进展"}), 400)
-    assert error(env.client.post(f"{env.vbase}/beats", json={"goal": "x", "line_id": MISSING, "kind": "进展"}), 404)
+    assert error(env.client.post(f"{env.vbase}/beats", json={"goal": "x", "line_id": MISSING}), 404)
     assert error(env.client.get(f"/api/novels/{env.nid}/volumes/{MISSING}/beats"), 404)
     assert env.client.post(f"/api/novels/{env.nid}/volumes/{MISSING}/beats", json={"goal": "x"}).status_code == 404
     assert goals(env) == []
@@ -116,11 +115,24 @@ def test_compose_errors(env):
     a, b, c = (make(env, g)["id"] for g in "甲乙丙")
     env.client.post(f"{env.vbase}/beats/compose", json={"beat_ids": [a, b]})
     assert "已经合成过卡" in error(env.client.post(f"{env.vbase}/beats/compose", json={"beat_ids": [b, c]}), 400)
-    assert "至少选两个" in error(env.client.post(f"{env.vbase}/beats/compose", json={"beat_ids": [c]}), 400)
     make(env, "丁")
     e = make(env, "戊")["id"]
     assert "只能合并相邻的节拍" in error(env.client.post(f"{env.vbase}/beats/compose", json={"beat_ids": [c, e]}), 400)
+    assert env.client.post(f"{env.vbase}/beats/compose", json={"beat_ids": [c]}).status_code == 200  # 一个节拍也能合成
     assert env.client.post(f"{env.vbase}/beats/compose", json={}).status_code == 422
+
+
+def test_put_beat_card_claims_and_releases(env):
+    a, b, c = (make(env, g)["id"] for g in "甲乙丙")
+    card_id = env.client.post(f"{env.vbase}/beats/compose", json={"beat_ids": [a]}).json()["card_id"]
+    assert "挨在一起" in error(env.client.put(f"{env.base}/beats/{c}/card", json={"card_id": card_id}), 400)
+    assert env.client.put(f"{env.base}/beats/{b}/card", json={"card_id": card_id}).json() == {"ok": True}
+    got = {x["id"]: x["card"] for x in env.client.get(f"{env.vbase}/beats").json()}
+    assert got[a]["id"] == got[b]["id"] == card_id and got[c] is None
+    assert env.client.put(f"{env.base}/beats/{b}/card", json={"card_id": None}).json() == {"ok": True}
+    assert [x["card"] is None for x in env.client.get(f"{env.vbase}/beats").json()] == [False, True, True]
+    assert env.client.put(f"{env.base}/beats/{MISSING}/card", json={"card_id": None}).status_code == 404
+    assert env.client.put(f"{env.base}/beats/{c}/card", json={"card_id": MISSING}).status_code == 404
 
 
 def test_check_calls_the_model_and_changes_nothing_in_the_beats_table(env):

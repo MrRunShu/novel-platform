@@ -178,6 +178,8 @@ svg { display: block; flex: 0 0 auto; }
 .dialog__form { display: flex; flex-direction: column; gap: 14px; padding: 28px 28px 22px; }
 .dialog__title { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog__text { margin: 0; font-size: 15px; color: var(--muted); }
+/* 并入正文前的检查结果：一条一行，只提示 */
+.merge-hints { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; line-height: 1.7; color: var(--ink); }
 .dialog__foot { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
 /* 竖排按钮的确认框（离开页面前的确认，画布 Write 版本 181）：比普通确认框略宽、遮罩略深；淡红底只用在"丢弃"上 */
 .dialog--stack { width: min(460px, calc(100vw - 32px)); box-shadow: 0 24px 60px rgba(31, 42, 36, 0.3); }
@@ -1486,14 +1488,13 @@ svg { display: block; flex: 0 0 auto; }
 .lkb { border: 0; background: none; padding: 0; font: inherit; color: var(--deep); border-bottom: 1px dashed currentColor; cursor: pointer; }
 .lkb:hover { color: var(--ink); }
 
-/* 细线和节点（列表行、线库栏的小卡共用）：伏笔空心、进展实心、收束打结；节点按位置百分比摆，居中靠 transform */
+/* 细线和节点（列表行、线库栏的小卡共用）：节点都是实心点，收了这条线的打结；节点按位置百分比摆，居中靠 transform */
 .ltrack { position: relative; flex: 1 1 120px; min-width: 80px; height: 36px; }
 .ltrack__base { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line-base); }
 .ltrack__line { position: absolute; top: 50%; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--lc); transform-origin: left center; }
 .ltrack--closed .ltrack__line { opacity: 0.4; }
 .ltrack__node { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%; box-sizing: border-box; transform: translate(-50%, -50%); }
 .ltrack--closed .ltrack__node { opacity: 0.5; }
-.ltrack__node--seed { background: #fff; border: 2px solid var(--lc); }
 .ltrack__node--step { background: var(--lc); border: 2px solid #fff; box-shadow: 0 0 0 1px var(--lc); }
 .ltrack__node--end { background: var(--lc); color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; }
 .ltrack__node--end.ltrack__node { width: 15px; height: 15px; }
@@ -1643,6 +1644,9 @@ svg { display: block; flex: 0 0 auto; }
 span.axis__dot { cursor: default; }
 span.axis__dot:hover { transform: translate(-50%, -50%); }
 .axis__dot.axis__dot--plan { width: 16px; height: 16px; background: #fff; border: 2px dashed var(--lc); }
+/* 写完待并入（设计线已定，画布没有）：实线线色圈、浅线色心，通向它的线段半透明 */
+.axis__dot.axis__dot--written { width: 16px; height: 16px; background: hsl(var(--lh) var(--line-tint)); border: 2px solid var(--lc); }
+.axis__seg--written { opacity: .5; }
 .axis__tip {
   display: none; position: absolute; bottom: 16px; width: 240px; box-sizing: border-box; padding: 12px 14px; background: var(--surface); border-radius: 16px;
   box-shadow: 0 10px 30px rgba(31, 42, 36, 0.18); text-align: left; pointer-events: none;
@@ -1684,6 +1688,11 @@ span.axis__dot:hover { transform: translate(-50%, -50%); }
 .rec--plan .rec__no { font-size: 13px; font-weight: 400; color: var(--muted); }
 .rec--plan.rec--pending, .rec--plan.rec--pending:hover { background: var(--pending-bg); border-color: var(--pending-dash); box-shadow: none; }
 .rec__goal { font-size: 15px; color: var(--ink); }
+/* 写完待并入的节点：实线框、浅线色底；节点下每条记录一小块，待确认的照旧淡金底 */
+.rec--written, .vrecs__box--written { border: 1.5px solid var(--lc); background: hsl(var(--lh) var(--line-tint)); }
+.rec__state { font-size: 12px; color: hsl(var(--lh) var(--line-deep)); }
+.rec__part { display: flex; align-items: flex-start; gap: 10px; padding: 2px 8px; margin: 0 -8px; border-radius: 10px; }
+.rec__plan-toggle { align-self: flex-start; font-size: var(--fs-aux); }
 .rec__seeds { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .rec-ops { display: flex; align-items: center; gap: 10px; align-self: center; margin-left: auto; flex: none; }
 .rec-ops__more { width: 36px; padding: 0; font-size: 16px; min-height: 32px; position: relative; }
@@ -1707,17 +1716,20 @@ span.axis__dot:hover { transform: translate(-50%, -50%); }
 /* 计划节点（画布 Lines.dc.html:615-618）：竖线接成线色虚线，最后一个只画到点；点是 16px 白心线色虚线圈，盒子 1.5px 线色虚线框 */
 .vrecs__rail--plan::before { background: none; width: 0; border-left: 2px dashed var(--lc); opacity: 1; }
 .vrecs__rail--plan-last::before { bottom: auto; height: 26px; }
+/* 计划节点后面接着写成的点：虚线只画到点，点以下画回实线 */
+.vrecs__rail--plan-then::before { bottom: auto; height: 26px; }
+.vrecs__rail--plan-then::after { content: ""; position: absolute; left: 17px; top: 26px; bottom: 0; width: 2px; background: var(--lc); opacity: var(--fade); }
 .vrecs__rail--first.vrecs__rail--plan-last::before { height: 8px; }
 .vrecs__gap--far .vrecs__rail::before { background: none; border-left: 2px dotted var(--lc); width: 0; }
 .vrecs__far { align-self: center; padding-left: 6px; font-size: 11px; letter-spacing: 0.04em; color: var(--line-gap); }
 .vrecs__dot { position: absolute; left: 8px; top: 14px; width: 20px; height: 20px; border-radius: 50%; box-sizing: border-box; animation: ln-pop 0.3s ease-out both; }
-.vrecs__dot.ltrack__node--seed { border-width: 3px; }
 .vrecs__dot.ltrack__node--step { border-width: 3px; }
 .vrecs__dot.ltrack__node--end { background: var(--deep); border: 3px solid #fff; box-shadow: 0 0 0 2px var(--lc); font-size: 11px; line-height: 14px; }
 .vrecs__dot.vrecs__dot--join { background: linear-gradient(90deg, var(--lc) 50%, var(--o-lc) 50%); border: 3px solid #fff; box-shadow: 0 0 0 1px var(--lc); }
 .vrecs__dot.vrecs__dot--pending { background: var(--pending-dot); border: 2px dashed var(--pending-dash); box-shadow: none; }
 .vrecs__dot.ltrack__node--live { animation: ln-pop 0.3s ease-out both, ln-breathe 2.4s ease-in-out infinite; }
 .vrecs__dot.vrecs__dot--plan { left: 10px; top: 18px; width: 16px; height: 16px; background: #fff; border: 2px dashed var(--lc); }
+.vrecs__dot.vrecs__dot--written { left: 10px; top: 18px; width: 16px; height: 16px; background: hsl(var(--lh) var(--line-tint)); border: 2px solid var(--lc); }
 .vrecs__box { flex: 1; min-width: 0; margin: 4px 0 4px 6px; padding: 10px 16px; border-radius: 16px; display: flex; flex-direction: column; gap: 4px; cursor: pointer; animation: ln-fade 0.35s ease-out both; transition: background var(--ease), box-shadow var(--ease); }
 .vrecs__box:hover { background: #F6F8F5; box-shadow: 0 0 0 2px var(--line-hover-ring); }
 .vrecs__box.rec--pending { background: var(--pending-bg); box-shadow: 0 0 0 1px var(--ai-line); }
@@ -1734,17 +1746,11 @@ span.axis__dot:hover { transform: translate(-50%, -50%); }
 .pk__opt--on { background: var(--soft); color: var(--deep); }
 .pk__tag { flex: none; width: 6px; height: 16px; border-radius: 3px; background: var(--lc); }
 .pk__tag--new { background: none; border: 1.5px dashed var(--spine-dash); box-sizing: border-box; }
-.pk__tag--none { display: none; }
 .pk__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-work); }
 .pk__check { color: var(--deep); font-weight: 700; visibility: hidden; }
 .pk__opt--on .pk__check { visibility: visible; }
 .pk__in { min-height: var(--hit); padding: 0 14px; border: 1px solid var(--line); border-radius: 14px; font: inherit; font-size: 14px; color: var(--ink); box-sizing: border-box; width: 100%; }
 .pk__in--name { font-family: var(--font-work); font-size: 15px; }
-.pk__kinds { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pk__kinds-label { font-size: var(--fs-aux); color: var(--muted); }
-.pk__seg { display: flex; gap: 2px; padding: 3px; border-radius: var(--r-pill); background: var(--bg); }
-.pk__seg-btn { min-height: 32px; padding: 0 14px; border: 0; border-radius: var(--r-pill); font: inherit; font-size: var(--fs-aux); cursor: pointer; background: transparent; color: var(--muted); }
-.pk__seg-btn--on { background: var(--deep); color: var(--on-deep); font-weight: 700; }
 .pk__preview { margin: 0; font-size: var(--fs-aux); line-height: 1.6; color: var(--mine-ink); }
 
 /* 左栏里的线库（整卷页 232 宽、故事卡页 240 宽）：和页内目录同一个位置、同一套顶栏 */
@@ -1778,10 +1784,6 @@ span.axis__dot:hover { transform: translate(-50%, -50%); }
 .lib__track.ltrack { flex: none; height: 14px; min-width: 0; margin: 6px 2px 0 14px; }
 .lib__track .ltrack__node { width: 8px; height: 8px; }
 .lib__track .ltrack__node--end.ltrack__node { width: 12px; height: 12px; font-size: 8px; line-height: 12px; }
-.lib__acts { display: flex; align-items: center; gap: 6px; margin: 8px 0 0 14px; flex-wrap: wrap; }
-.lib__act { position: relative; min-height: 30px; padding: 0 10px; border: 0; border-radius: var(--r-pill); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; background: var(--hover-tint); color: var(--mine-ink); }
-.lib__act::after { content: ""; position: absolute; inset: -7px -2px; }
-.lib__act--on { background: hsl(var(--lh) var(--line-name)); color: #fff; font-weight: 700; }
 .lib__empty { margin: 0; padding: 12px 8px; font-size: var(--fs-aux); color: var(--line-faint); }
 
 /* 总览最下一排的"故事线"卡 */
@@ -2347,13 +2349,19 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .lprops__v { font-family: var(--font-work); font-size: var(--fs-row); line-height: 1.6; color: var(--md-ink); }
 .lprops__v--empty { color: var(--line-faint); }
 
-/* 新建收束时选收哪一笔伏笔 */
+/* 「收了什么」选一笔伏笔时的清单 */
 .mkpick__seeds { display: flex; flex-direction: column; gap: 4px; max-height: 148px; overflow-y: auto; }
 .mkpick__seed { display: flex; flex-direction: column; align-items: flex-start; gap: 0; box-sizing: border-box; width: 100%; padding: 6px 14px; border: 0; border-radius: 14px; background: var(--soft-btn); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
 .mkpick__seed:hover { background: var(--soft); }
 .mkpick__seed--on { background: var(--soft); box-shadow: inset 0 0 0 2px var(--deep); }
 .mkpick__seed-what { max-width: 100%; font-family: var(--font-work); font-size: 14px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mkpick__seed-at { max-width: 100%; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 节点的两个属性（NodeMarks）：「埋下了什么」每笔一行，右边一个去掉；在 MarkPicker 和记录的「埋下／收了…」弹层里共用 */
+.nmarks { display: flex; flex-direction: column; gap: 12px; }
+.nmarks__plant { display: flex; align-items: center; gap: 6px; }
+.nmarks__plant .pk__in { flex: 1; min-width: 0; }
+.nmarks__drop { flex: none; min-width: var(--hit); min-height: var(--hit); padding: 0; }
+.nmarks__add { align-self: flex-start; }
 
 /* 卡纲控制台"伏笔 N" */
 .console__seed { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
@@ -2409,6 +2417,7 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .beat { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 12px; align-items: start; box-sizing: border-box; margin-top: 6px; padding: 12px 14px; border: 1.5px dashed var(--plan-card-line); border-radius: 16px; font-size: 14px; line-height: 1.6; color: var(--ink); transition: box-shadow .15s; }
 .beat:hover { box-shadow: 0 0 0 2px var(--abil-empty-line); }
 .beat--done { border: 1.5px solid var(--line-done); background: var(--surface); }
+.beat--written { border: 1px solid var(--line-done); background: var(--tray-2); }
 .beat--pending { border: 1.5px dashed var(--osm-card-line); background: var(--osm-card-bg); }
 .beat--sel { box-shadow: 0 0 0 2px var(--mid-green); }
 .beat__side { display: flex; flex-direction: column; align-items: center; gap: 8px; }
@@ -2421,8 +2430,9 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .beat__at { color: var(--muted); font-weight: 400; font-size: 14px; }
 .beat__line { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 6px; font-size: 13px; color: var(--ink); }
 .beat__line--none { color: var(--line-faint); }
+.beat__claim { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.beat__card { max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
 .beat__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--lc, var(--line-faint)); }
-.beat__kind { font-size: 12px; color: var(--muted); }
 .beat__ai { display: flex; gap: 6px; margin-left: auto; }
 .beat__ops { display: flex; gap: 2px; margin-left: auto; opacity: 0; transition: opacity .15s; }
 .beat:hover .beat__ops, .beat:focus-within .beat__ops { opacity: 1; }

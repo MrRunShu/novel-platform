@@ -20,7 +20,8 @@ import { nodePath, overviewRoute, volumePath } from "../nodes.js";
 import { refreshSuggestions } from "../stores/chat.js";
 import { novels, UNTITLED } from "../stores/novel.js";
 
-// 整卷页：一个卷纲块加一大框故事卡，旁边和 AI 聊这一卷。
+// 整卷页：一个卷纲块加一大框故事卡，旁边和 AI 聊这一卷。卷页固定流程两步：主线、卷纲。
+// 节拍表开着时地址带 ?view=beats：左栏卷名、包屑卷名、返回箭头、浏览器后退都换回不带它的地址，自然回到卷纲。
 // 主线流程停在审稿时，聊天里建议卡的"看这条线"把中间那张卡换成这条线的线页面（LineSheet，只读）；稿没了（采纳、跳过、重新起草）自动切回，刷新后默认是卷纲。
 export default {
   components: { BeatBoard, CardBoard, ChatPanel, Console, CrumbBar, DirectionStart, ErrorNotice, InlineName, LineSheet, OutlineBlock, PageFrame, VolumeToc },
@@ -33,12 +34,12 @@ export default {
     const error = ref("");
     const outlineOpen = ref(false);
     const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 加一条线"和目录最下面的"线库"都开它
-    const beatsOpen = ref(false); // 中间内容区换成节拍表（左边目录不动）
+    const beatsOpen = computed(() => route.query.view === "beats"); // 中间内容区换成节拍表（左边目录不动），跟着地址走
     const beatsTick = ref(0); // 加一，节拍表就重取（聊天里提了节拍、撤销了某一行）
     const adding = ref(false);
-    const startedQuestion = ref(""); // 主线流程正停着、但聊天记录里可能没有的那一问（当开场白放），见 load、startMainline
+    const startedQuestion = ref(""); // 固定流程正停着、但聊天记录里可能没有的那一问（当开场白放），见 load、startMainline
     const starting = ref(false);
-    const mainlineEnded = ref(false); // 主线这一步在这次进页面期间刚做完或跳过：不再紧跟着放 openingVolume，流程的结束语已经说过了
+    const flowEnded = ref(false); // 固定流程在这次进页面期间刚做完或跳过：不再紧跟着放 openingVolume，流程的结束语已经说过了
     const chat = ref(null);
     const draft = ref(null); // 聊天里正等采纳的主线稿（流程 preview），没有是 null
     const draftOpen = ref(false); // 中间卡正显示这份稿的线页面
@@ -65,8 +66,8 @@ export default {
         if (!isLatest()) return;
         // 进页面（不是页面内重取）时主线流程已经停在某一问上：那一问可能只在界面里放过（手动开始时），不在聊天记录里，再放一次。
         // 页面内重取不放：那时这一问刚由聊天流式说过
-        if (!outline.value && o.mainline === "pending" && o.flow?.phase === "question") startedQuestion.value = o.flow.question;
-        if (outline.value?.mainline === "pending" && o.mainline === "done") mainlineEnded.value = true;
+        if (!outline.value && o.volume_flow === "pending" && o.flow?.phase === "question") startedQuestion.value = o.flow.question;
+        if (outline.value?.volume_flow === "pending" && o.volume_flow === "done") flowEnded.value = true;
         [volumes.value, outline.value, cards.value] = [v, o, c];
       } catch (e) {
         if (isLatest()) error.value = errorText(e);
@@ -76,9 +77,9 @@ export default {
       [id, vol],
       () => {
         volumes.value = outline.value = cards.value = null;
-        outlineOpen.value = libOpen.value = beatsOpen.value = draftOpen.value = false;
+        outlineOpen.value = libOpen.value = draftOpen.value = false;
         startedQuestion.value = "";
-        mainlineEnded.value = false;
+        flowEnded.value = false;
         load();
       },
       { immediate: true },
@@ -92,27 +93,27 @@ export default {
 
     // 没有卷纲时内容区放"让 AI 提几个方向"的空状态块；加载完才判断，免得先闪一下
     const loading = computed(() => !loaded.value && !error.value);
-    // 主线这一步（outline.mainline：off / done / pending / waiting，后端 Service.mainline_state 判定）：
-    // pending 时聊天交给固定流程，开场白是主线现在要问的那一问：流程没启动用卷纲接口给的第一问；
-    // 否则用 startedQuestion（刚点了"现在开始定主线"时是开始接口返回的，进页面时流程已经停在某一问上是那一问，见 load）；
-    // 其余时候照旧：没卷纲放 openingVolume（主线这一步刚在本页结束时不放）。几句不会同时出现
-    const mainline = computed(() => outline.value?.mainline ?? "off");
+    // 固定流程（outline.volume_flow：off / done / pending / waiting，后端 Service.volume_flow_state 判定）：
+    // pending 时聊天交给固定流程，开场白是现在要问的那一问：流程没启动用卷纲接口给的第一步（flow_opening）的问题，
+    // 第一步是先起草的卷纲（没有问题）时放 outlineFirst；
+    // 否则用 startedQuestion（刚点了"现在开始"时是开始接口返回的，进页面时流程已经停在某一问上是那一问，见 load）；
+    // 其余时候照旧：没卷纲放 openingVolume（固定流程刚在本页结束时不放）。几句不会同时出现
+    const volumeFlow = computed(() => outline.value?.volume_flow ?? "off");
     const opener = computed(() => {
       if (!loaded.value || !volume.value) return "";
-      if (mainline.value === "pending") return outline.value.mainline_question || startedQuestion.value;
-      return hasOutline.value || mainlineEnded.value ? "" : CHAT_SESSIONS.openingVolume;
+      if (volumeFlow.value === "pending") {
+        const opening = outline.value.flow_opening;
+        return opening?.question || startedQuestion.value || (opening ? CHAT_SESSIONS.outlineFirst : "");
+      }
+      return hasOutline.value || flowEnded.value ? "" : CHAT_SESSIONS.openingVolume;
     });
-    // 流程还没启动时顶替步骤条：从空对话起就有"第 1 步 / 共 1 步：主线"和"跳过这一步"
-    const firstStep = computed(() =>
-      mainline.value === "pending" && outline.value.mainline_question
-        ? { step_id: "mainline", title: CHAT_SESSIONS.mainlineTitle, index: 0, total: 1, phase: "question", question: outline.value.mainline_question }
-        : null,
-    );
-    // 世界观还没开完书：作者也可以手动开始定主线（启动这一卷的主线流程，后端不调模型，直接给第一问）
+    // 流程还没启动时顶替步骤条：从空对话起就有"第 n 步 / 共 2 步：步名"和"跳过这一步"（后端给的第一步）
+    const firstStep = computed(() => (volumeFlow.value === "pending" ? outline.value.flow_opening : null));
+    // 世界观还没开完书：作者也可以手动开始（启动这一卷的固定流程，后端按还没做完的步排；主线直接给第一问，卷纲直接起草）
     async function startMainline() {
       starting.value = true;
       try {
-        const res = await api("POST", novelPath() + "/flows/start", { scope: "volume:" + vol.value, queue: ["mainline"] });
+        const res = await api("POST", novelPath() + "/flows/start", { scope: "volume:" + vol.value });
         startedQuestion.value = res.question || "";
         await load();
       } catch (e) {
@@ -128,12 +129,17 @@ export default {
     const crumbs = computed(() => {
       if (!loaded.value) return null;
       const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
-      return [book, { text: beatsOpen.value ? `${shownName.value} / ${BEATS.name}` : shownName.value }];
+      if (!beatsOpen.value) return [book, { text: shownName.value }];
+      return [book, { text: shownName.value, to: volumePath(id.value, vol.value) }, { text: BEATS.name }];
     });
-    const openBeats = () => {
-      outlineOpen.value = false;
-      beatsOpen.value = !beatsOpen.value;
-    };
+    // 关节拍表用 replace：关掉之后再按后退，不会又回到节拍表
+    const closeBeats = () => router.replace(volumePath(id.value, vol.value));
+    const openBeats = () =>
+      beatsOpen.value ? closeBeats() : router.push({ path: volumePath(id.value, vol.value), query: { view: "beats" } });
+    // 从地址直接进节拍表时也收起卷纲展开页
+    watch(beatsOpen, (v) => {
+      if (v) outlineOpen.value = false;
+    });
     // 聊天里的改动（提了节拍、撤销了合成的卡、采纳了卡）：页面和节拍表一起重取
     const chatChanged = () => {
       beatsTick.value++;
@@ -176,14 +182,14 @@ export default {
 
     return {
       UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, label, shownName,
-      volume, outlineOpen, libOpen, beatsOpen, beatsTick, adding, openBeats, chatChanged, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
+      volume, outlineOpen, libOpen, beatsOpen, beatsTick, adding, openBeats, closeBeats, chatChanged, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
-      mainline, firstStep, starting, startMainline, CS: CHAT_SESSIONS, chat, draft, draftOpen, onDraft, acceptDraft: () => chat.value.acceptDraft(),
+      volumeFlow, firstStep, starting, startMainline, CS: CHAT_SESSIONS, chat, draft, draftOpen, onDraft, acceptDraft: () => chat.value.acceptDraft(),
     };
   },
   template: `
     <div class="node">
-      <CrumbBar :crumbs="crumbs" :on-back="beatsOpen ? () => (beatsOpen = false) : null" back-label="回到卷纲" />
+      <CrumbBar :crumbs="crumbs" :on-back="beatsOpen ? closeBeats : null" back-label="回到卷纲" />
 
       <PageFrame kind="volume" :loading="loading">
         <template #toc>
@@ -193,7 +199,7 @@ export default {
         <template #chat>
           <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :flow="outline?.flow ?? null" :opening-question="firstStep" :suggest-volume="vol" ref="chat" @changed="chatChanged" @draft="onDraft" @open-draft="draftOpen = true">
             <template #banner>
-              <div v-if="mainline === 'waiting'" class="mlwait" role="note">
+              <div v-if="volumeFlow === 'waiting'" class="mlwait" role="note">
                 <span class="mlwait__text">{{ CS.mainlineWaiting }}</span>
                 <button type="button" class="soft-btn soft-btn--deep mlwait__go" :disabled="starting" @click="startMainline">{{ CS.mainlineStart }}</button>
               </div>

@@ -39,12 +39,12 @@ def chap(tmp_path, nid, vol):
     return plan.add_card_chapter(tmp_path, nid, CA, "标题", BODY, volume=vol)["id"]
 
 
-def _mark(tmp_path, nid, chap, name="线甲", kind="进展", text=SENT, span=True, **kw):
+def _mark(tmp_path, nid, chap, name="线甲", text=SENT, span=True, **kw):
     line = next((x for x in lines.list_lines(tmp_path, nid) if x["name"] == name), None) or lines.create_line(
         tmp_path, nid, name
     )
     start, end = span_of(text) if span else (None, None)
-    return lines.add_record(tmp_path, nid, line["id"], kind, text, chapter_id=chap, start=start, end=end, **kw)
+    return lines.add_record(tmp_path, nid, line["id"], text, chapter_id=chap, start=start, end=end, **kw)
 
 
 def marks(tmp_path, nid, chap, body=BODY):
@@ -103,7 +103,9 @@ def test_chapter_marks_lists_every_entry_with_the_line_info(tmp_path, nid, chap)
             "line_id": rec["entries"][0]["line_id"],
             "line_name": "线甲",
             "serial": 1,
-            "kind": "进展",
+            "closes_seed": None,
+            "closes_line": False,
+            "plants": [],
             "text": SENT,
             "start": span_of(SENT)[0],
             "end": span_of(SENT)[1],
@@ -116,16 +118,16 @@ def test_a_record_on_two_lines_gives_one_mark_per_line_ordered_by_serial(tmp_pat
     rec = _mark(tmp_path, nid, chap, name="线乙")
     other = lines.create_line(tmp_path, nid, "线甲")  # 后建，serial 更大
     first = rec["entries"][0]["line_id"]
-    lines.set_entries(tmp_path, nid, rec["id"], [(other["id"], "收束"), (first, "进展")])
+    lines.set_entries(tmp_path, nid, rec["id"], [(other["id"], "", None, True), (first,)])
     got = marks(tmp_path, nid, chap)
-    assert [(m["line_name"], m["kind"], m["serial"]) for m in got] == [("线乙", "进展", 1), ("线甲", "收束", 2)]
+    assert [(m["line_name"], m["closes_line"], m["serial"]) for m in got] == [("线乙", False, 1), ("线甲", True, 2)]
     assert {m["record_id"] for m in got} == {rec["id"]}
 
 
 def test_pending_records_and_pending_lines_are_not_marks(tmp_path, nid, chap):
     _mark(tmp_path, nid, chap, text="伦纳德来了。", state=lines.PENDING)
     pending_line = lines.create_line(tmp_path, nid, "候选线", state=lines.PENDING)
-    lines.add_record(tmp_path, nid, pending_line["id"], "伏笔", SENT, chapter_id=chap, start=0, end=3)
+    lines.add_record(tmp_path, nid, pending_line["id"], SENT, chapter_id=chap, start=0, end=3)
     assert marks(tmp_path, nid, chap) == []
 
 
@@ -200,14 +202,14 @@ def test_set_span_rejects_text_over_the_record_limit(tmp_path, nid, vol):
     plan.add_card(tmp_path, nid, CA, "", "# 甲卡\n正文", volume=vol)
     chap = plan.add_card_chapter(tmp_path, nid, CA, "长章", long, volume=vol)["id"]
     line = lines.create_line(tmp_path, nid, "线")
-    rec = lines.add_record(tmp_path, nid, line["id"], "伏笔", "字字", chapter_id=chap, start=0, end=2)
+    rec = lines.add_record(tmp_path, nid, line["id"], "字字", chapter_id=chap, start=0, end=2)
     with pytest.raises(InvalidInput, match="最长"):
         lines.set_span(tmp_path, nid, rec["id"], 0, len(long))
     assert lines.set_span(tmp_path, nid, rec["id"], 0, lines.RECORD_TEXT_MAX)["end"] == lines.RECORD_TEXT_MAX
 
 
 def test_set_span_needs_a_chapter_that_is_done(tmp_path, nid, vol, chap):
-    no_chapter = lines.add_record(tmp_path, nid, lines.create_line(tmp_path, nid, "乙")["id"], "伏笔", "原文")
+    no_chapter = lines.add_record(tmp_path, nid, lines.create_line(tmp_path, nid, "乙")["id"], "原文")
     with pytest.raises(InvalidInput, match="归属"):
         lines.set_span(tmp_path, nid, no_chapter["id"], 0, 2)
     rec = _mark(tmp_path, nid, chap)
@@ -224,7 +226,7 @@ def test_set_span_needs_a_chapter_that_is_done(tmp_path, nid, vol, chap):
 def test_set_span_moves_the_record_on_every_line_it_belongs_to(tmp_path, nid, chap):
     rec = _mark(tmp_path, nid, chap)
     other = lines.create_line(tmp_path, nid, "线乙")
-    lines.set_entries(tmp_path, nid, rec["id"], [(rec["entries"][0]["line_id"], "进展"), (other["id"], "伏笔")])
+    lines.set_entries(tmp_path, nid, rec["id"], [(rec["entries"][0]["line_id"],), (other["id"],)])
     start, end = span_of("伦纳德来了。")
     lines.set_span(tmp_path, nid, rec["id"], start, end)
     assert {(m["start"], m["end"]) for m in marks(tmp_path, nid, chap)} == {(start, end)}

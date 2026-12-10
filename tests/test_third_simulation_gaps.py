@@ -4,9 +4,8 @@
 import json
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, force_card_status, plan_reply
 from fastapi.testclient import TestClient
-from sqlalchemy import select
 
 from novel_platform.writing import bundle
 from novel_platform.app import create_app
@@ -14,7 +13,7 @@ from novel_platform.llm import context
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, db, lines, pending, plan, proposals, resources
-from novel_platform.storage.models import Card, Chapter, Faction, Person
+from novel_platform.storage.models import Card, Faction, Person
 
 
 @pytest.fixture
@@ -207,8 +206,8 @@ def test_chapter_list_resolves_the_lines_and_leaves_out_deleted_ones(env):
     gone = lines.create_line(svc.root, nid, "旧案", "了结")
     candidate = lines.create_line(svc.root, nid, "新线", "候选", state="pending")
     uses = [
-        {"line_id": line["id"], "kind": kind, "note": note}
-        for line, kind, note in ((kept, "进展", "推一把"), (gone, "伏笔", ""), (candidate, "伏笔", "先埋"))
+        {"line_id": line["id"], "note": note, "closes_line": False}
+        for line, note in ((kept, "推一把"), (gone, ""), (candidate, "先埋"))
     ]
     plan.update_chapter(svc.root, nid, a, chapter, {"lines": uses}, volume=vol)
     lines.delete_line(svc.root, nid, gone["id"])
@@ -222,8 +221,8 @@ def test_chapter_list_resolves_the_lines_and_leaves_out_deleted_ones(env):
             "is_main": False,
             "is_long": False,
             "is_reference": False,
-            "kind": "进展",
             "note": "推一把",
+            "closes_line": False,
             "state": "",
         },
         {
@@ -233,8 +232,8 @@ def test_chapter_list_resolves_the_lines_and_leaves_out_deleted_ones(env):
             "is_main": False,
             "is_long": False,
             "is_reference": False,
-            "kind": "伏笔",
             "note": "先埋",
+            "closes_line": False,
             "state": "pending",
         },
     ]
@@ -302,7 +301,7 @@ def test_rejecting_the_record_first_remembers_the_line_on_the_records_card(env):
     b = add_card(svc, nid, vol, "# 乙\n\n正文")
     chapter = plan.add_card_chapter(svc.root, nid, a, "一", "正文", volume=vol)["id"]
     line = lines.create_line(svc.root, nid, "黑塔", "塔的作用", state="pending")
-    record = lines.add_record(svc.root, nid, line["id"], "伏笔", "塔影", card_id=a, chapter_id=chapter, state="pending")
+    record = lines.add_record(svc.root, nid, line["id"], "塔影", card_id=a, chapter_id=chapter, state="pending")
     pending.reject(svc.root, nid, record["id"])  # 先拒记录：线此后不再有记录指回卡
     assert rejected_of(svc, nid, vol, b) == [{"name": "黑塔", "role": "塔的作用"}]
     pending.reject(svc.root, nid, line["id"])
@@ -313,7 +312,7 @@ def test_rejecting_a_record_of_a_confirmed_line_remembers_nothing(env):
     svc, nid, vol, _ = env
     a = add_card(svc, nid, vol, "# 甲\n\n正文")
     line = lines.create_line(svc.root, nid, "老线", "已确认")
-    record = lines.add_record(svc.root, nid, line["id"], "进展", "原文", card_id=a, state="pending")
+    record = lines.add_record(svc.root, nid, line["id"], "原文", card_id=a, state="pending")
     pending.reject(svc.root, nid, record["id"])
     assert rejected_of(svc, nid, vol, a) == []
 
@@ -323,7 +322,7 @@ def test_a_line_shared_by_two_cards_through_a_candidate_and_a_record_is_recorded
     a = add_card(svc, nid, vol, "# 甲\n\n正文")
     b = add_card(svc, nid, vol, "# 乙\n\n正文")
     propose(svc, nid, vol, a, "黑塔")
-    lines.add_record(svc.root, nid, line_id(svc, nid, "黑塔"), "伏笔", "塔影", card_id=b, state="pending")
+    lines.add_record(svc.root, nid, line_id(svc, nid, "黑塔"), "塔影", card_id=b, state="pending")
     pending.reject(svc.root, nid, line_id(svc, nid, "黑塔"))
     assert rejected_of(svc, nid, vol, a) == rejected_of(svc, nid, vol, b) == [{"name": "黑塔", "role": "黑塔的作用"}]
 
@@ -361,7 +360,7 @@ def test_the_planning_input_names_the_rejected_lines_only_when_there_are_some(en
     propose(svc, nid, vol, a, "黑塔", "白河")
     for name in ("黑塔", "白河"):
         pending.reject(svc.root, nid, line_id(svc, nid, name))
-    plan.set_card_status(svc.root, nid, a, "施工中", volume=vol)
+    force_card_status(svc.root, nid, a, plan.WORKING)
     svc.plan_card_chapters(nid, vol, a)
     assert "作者已拒绝的新线（不要再提）：黑塔：黑塔的作用；白河：白河的作用" in model.calls[-1][1]
     svc.plan_card_chapters(nid, vol, b)
@@ -411,7 +410,7 @@ def test_changing_any_planning_input_flags_it_and_replanning_clears_it(env, what
     fields = {
         "idea": {"idea": "想写下山"},
         "answer": {"answers": [{"index": 0, "answer": "老陈"}]},
-        "line": {"attached_lines": [{"line_id": open_line["id"], "kind": "进展"}]},
+        "line": {"attached_lines": [open_line["id"]]},
         "people": {"people": [who]},
     }
     if what == "body":
@@ -514,14 +513,14 @@ def test_card_dict_exposes_the_fingerprint_column_and_card_row_defaults_are_empt
 # ---- 采纳规划建的新线候选：挂到用到它的卡 ----
 
 
-def plan_with_candidate(env, card, kinds=("进展", "伏笔")):
-    """规划一张卡：第 1 章引用候选线「红祭司」（kinds[0]）、第 2 章也引用（kinds[1]）；单元也引用它。"""
+def plan_with_candidate(env, card):
+    """规划一张卡：第 1、2 章和单元都引用候选线「红祭司」。"""
     svc, nid, vol, model = env
     reply = json.loads(plan_reply(2))
     reply["新线候选"] = [{"名称": "红祭司", "作用": "查清仪式"}]
-    reply["单元表"][0]["线"] = [{"线": "红祭司", "种类": "收束", "说明": ""}]
-    reply["章表"][0]["线"] = [{"线": "红祭司", "种类": kinds[0], "说明": ""}]
-    reply["章表"][1]["线"] = [{"线": "红祭司", "种类": kinds[1], "说明": ""}]
+    reply["单元表"][0]["线"] = [{"线": "红祭司", "说明": ""}]
+    reply["章表"][0]["线"] = [{"线": "红祭司", "说明": ""}]
+    reply["章表"][1]["线"] = [{"线": "红祭司", "说明": ""}]
     model.refill(json.dumps(reply, ensure_ascii=False))
     svc.plan_card_chapters(nid, vol, card)
     return line_id(svc, nid, "红祭司")
@@ -535,13 +534,15 @@ def changed_flag(svc, nid, vol, card):
     return cardplan.read_plan(svc.root, nid, card, volume=vol)["inputs_changed"]
 
 
-def test_accepting_a_planned_candidate_line_attaches_it_with_the_kind_the_plan_used(env):
+def test_accepting_a_planned_candidate_line_attaches_it_to_the_card(env):
     svc, nid, vol, _ = env
     a = add_card(svc, nid, vol, "# 甲\n\n正文")
-    red = plan_with_candidate(env, a, kinds=("进展", "伏笔"))
+    red = plan_with_candidate(env, a)
     assert attached_of(svc, nid, vol, a) == []
+    assert changed_flag(svc, nid, vol, a) is False
     pending.accept(svc.root, nid, red)
-    assert attached_of(svc, nid, vol, a) == [{"line_id": red, "kind": "进展"}]  # 取章表里第一处，不取单元的"收束"
+    assert attached_of(svc, nid, vol, a)[-1] == red
+    assert changed_flag(svc, nid, vol, a) is False
 
 
 def test_accepting_does_not_make_the_page_say_the_plan_is_out_of_date(env):
@@ -569,37 +570,20 @@ def test_an_already_attached_candidate_is_left_alone(env):
     svc, nid, vol, _ = env
     a = add_card(svc, nid, vol, "# 甲\n\n正文")
     red = plan_with_candidate(env, a)
-    plan.set_card_console(svc.root, nid, a, {"attached_lines": [{"line_id": red, "kind": "收束"}]}, volume=vol)
+    plan.set_card_console(svc.root, nid, a, {"attached_lines": [red]}, volume=vol)
     pending.accept(svc.root, nid, red)
-    assert attached_of(svc, nid, vol, a) == [{"line_id": red, "kind": "收束"}]
+    assert attached_of(svc, nid, vol, a) == [red]
 
 
-def test_a_candidate_shared_by_two_cards_is_attached_to_each_with_its_own_kind(env):
+def test_a_candidate_shared_by_two_cards_is_attached_to_each(env):
     svc, nid, vol, _ = env
     a = add_card(svc, nid, vol, "# 甲\n\n正文")
     b = add_card(svc, nid, vol, "# 乙\n\n正文")
-    red = plan_with_candidate(env, a, kinds=("进展", "进展"))
-    assert plan_with_candidate(env, b, kinds=("收束", "进展")) == red  # 同名候选线复用
-    pending.accept(svc.root, nid, red)
-    assert attached_of(svc, nid, vol, a) == [{"line_id": red, "kind": "进展"}]
-    assert attached_of(svc, nid, vol, b) == [{"line_id": red, "kind": "收束"}]
-
-
-def test_a_candidate_only_a_unit_uses_takes_the_units_kind_and_with_no_use_the_default_is_a_foreshadow(env):
-    svc, nid, vol, _ = env
-    a = add_card(svc, nid, vol, "# 甲\n\n正文")
     red = plan_with_candidate(env, a)
-    with db.session(svc.root, nid) as s:
-        for chapter in s.scalars(select(Chapter).where(Chapter.card_id == a)):
-            chapter.lines = []
+    assert plan_with_candidate(env, b) == red  # 同名候选线复用
     pending.accept(svc.root, nid, red)
-    assert attached_of(svc, nid, vol, a) == [{"line_id": red, "kind": "收束"}]
-    b = add_card(svc, nid, vol, "# 乙\n\n正文")
-    other = lines.create_line(svc.root, nid, "孤候选", "x", state="pending")
-    with db.session(svc.root, nid) as s:
-        s.get(Card, b).candidate_lines = [other["id"]]
-    pending.accept(svc.root, nid, other["id"])
-    assert attached_of(svc, nid, vol, b) == [{"line_id": other["id"], "kind": "伏笔"}]
+    assert attached_of(svc, nid, vol, a) == [red]
+    assert attached_of(svc, nid, vol, b) == [red]
 
 
 def test_a_line_proposed_by_the_after_write_update_or_chat_is_not_attached_when_accepted(env):

@@ -1,17 +1,20 @@
 import InlineName from "../InlineName.js";
+import PopMenu from "../PopMenu.js";
 import { BEATS } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 
 const EXTRAS = ["change", "why", "note"]; // 主角变化、理由、备注：可以空，空的不显示
 
 // 节拍表里的一个节拍（一个场景）：一张小卡。
-// 第一行：谁在什么地方、挂的线（色点加线名，没挂写"不挂线"），AI 提的待确认节拍在右边有"采纳""拒绝"；
+// 第一行：谁在什么地方、挂的线（色点加线名，没挂写"不挂线"）、它挂在哪张故事卡（卡名旁边"挂到故事卡…"，可改挂、不挂卡；没卡时只有这个按钮），
+//   AI 提的待确认节拍在右边有"采纳""拒绝"（先采纳才能挂卡）；
 // 第二行：目标、冲突、结果和价值变化三栏；有内容时再一行：主角变化、理由、备注（空的不显示）；
 // 最后一行：伏笔（埋下什么、回收哪一笔），空着的主角变化、理由、备注在这一行末尾放"＋ 理由"之类的小字，平时藏起来、移上来才出，点后面的铅笔（或双击）就地填。检验打开时再多一行三项检验。
-// 框线三态：卡已写完 = 实线，计划 = 虚线，AI 提的待确认 = 淡金虚线。文字都可以就地改（save 抛错就留在输入框里显示原因）。
+// 框线按节点状态（后端 node）：已并入正文 = 实线，卡写完待并入 = 细实线浅底，计划 = 虚线，AI 提的待确认 = 淡金虚线。
+// 文字都可以就地改（save 抛错就留在输入框里显示原因）。
 // 上移、下移、删除三个小按钮平时淡着，鼠标移上来或键盘聚焦才亮（触屏常亮）；它们只在同一张卡的节拍之间移动，边上的那个按钮灰掉。
 export default {
-  components: { InlineName },
+  components: { InlineName, PopMenu },
   props: {
     beat: { type: Object, required: true },
     no: { type: Number, required: true }, // 第几个节拍（从 1 起）
@@ -21,8 +24,9 @@ export default {
     canUp: Boolean,
     canDown: Boolean,
     save: { type: Function, required: true }, // (字段字典) => Promise
+    cards: { type: Array, default: () => [] }, // 这一卷能挂的卡 [{id, title}]
   },
-  emits: ["toggle", "adopt", "reject", "move", "remove"],
+  emits: ["toggle", "adopt", "reject", "move", "remove", "claim"],
   setup(props) {
     const pending = () => props.beat.state === "pending";
     const checks = () =>
@@ -40,7 +44,7 @@ export default {
     };
   },
   template: `
-    <div class="beat" :class="{ 'beat--pending': pending(), 'beat--done': beat.card_done && !pending(), 'beat--sel': selected }" role="group" :aria-label="'第 ' + no + ' 个节拍'">
+    <div class="beat" :class="{ 'beat--pending': pending(), 'beat--done': beat.node === 'merged', 'beat--written': beat.node === 'written', 'beat--sel': selected }" role="group" :aria-label="'第 ' + no + ' 个节拍'">
       <span class="beat__side">
         <span class="beat__no">{{ no }}</span>
         <button v-if="selectable" type="button" class="beat__box" :aria-pressed="selected" :aria-label="L.pickLabel(no)" @click="$emit('toggle')">{{ selected ? '✓' : '' }}</button>
@@ -52,8 +56,21 @@ export default {
             <span class="beat__at">在</span>
             <InlineName :value="beat.place" label="地点" placeholder="什么地方" :max="ML" :save="saver('place')"><span class="inline-name__text" :class="{ 'beat__blank': !beat.place }">{{ beat.place || '什么地方' }}</span></InlineName>
           </span>
-          <span class="beat__line" :class="{ 'beat__line--none': !beat.line }" :style="lineStyle()" :title="beat.line ? beat.line.name + (beat.kind ? ' · ' + beat.kind : '') : ''">
-            <i v-if="beat.line" class="beat__dot" aria-hidden="true"></i>{{ beat.line ? beat.line.name : L.noLine }}<span v-if="beat.kind" class="beat__kind">{{ beat.kind }}</span>
+          <span class="beat__line" :class="{ 'beat__line--none': !beat.line }" :style="lineStyle()" :title="beat.line ? beat.line.name : ''">
+            <i v-if="beat.line" class="beat__dot" aria-hidden="true"></i>{{ beat.line ? beat.line.name : L.noLine }}
+          </span>
+          <span v-if="!pending()" class="beat__claim">
+            <span v-if="beat.card" class="beat__card serif" :title="beat.card.title">{{ beat.card.title }}</span>
+            <PopMenu :width="220" down menu>
+              <template #trigger="{ toggle, open }">
+                <button type="button" class="beat__btn beat__btn--quiet" aria-haspopup="menu" :aria-expanded="open" @click="toggle">{{ L.claim }}</button>
+              </template>
+              <template #default="{ close }">
+                <button v-for="c in cards" :key="c.id" type="button" role="menuitem" class="pop__item" :class="{ 'pop__item--on': beat.card && beat.card.id === c.id }" @click="close(); beat.card?.id !== c.id && $emit('claim', c.id)">{{ c.title }}</button>
+                <span v-if="cards.length && beat.card" class="pop__sep"></span>
+                <button v-if="beat.card" type="button" role="menuitem" class="pop__item" @click="close(); $emit('claim', null)">{{ L.unclaim }}</button>
+              </template>
+            </PopMenu>
           </span>
           <span v-if="pending()" class="beat__ai">
             <button type="button" class="beat__btn beat__btn--deep" @click="$emit('adopt')">{{ L.adopt }}</button>

@@ -105,8 +105,14 @@ export const LABELS = {
     accepted: "已采纳。可以开始写了",
     writeFirst: (n) => `写第 ${n} 章`,
     allDone: (words) => `这张卡写完了 · 共约 ${words} 字`,
-    markDone: "标记为已完成",
-    marked: "已标记完成",
+    merge: "并入正文",
+    merging: "正在检查…",
+    merged: "已并入正文",
+    mergeAsk: "并入正文前的检查",
+    mergeClean: "没有发现问题。",
+    mergeOk: "并入",
+    mergeAnyway: "仍然并入",
+    mergeLater: "先不并",
   },
   // 聊天里的建议卡（画布上的字）；replanned 是已有的卡被重新规划时代替一句话写的
   suggest: {
@@ -218,7 +224,7 @@ export const LABELS = {
   marks: {
     legend: "线的标记，点一下看",
     popup: "这一段属于哪条线",
-    title: (lineName, kind) => `${lineName} · ${kind}`,
+    title: (lineName) => lineName,
     quote: (text) => `「${text}」`,
     range: "改范围",
     goLine: "去线库看 ›",
@@ -230,14 +236,13 @@ export const LABELS = {
     pick: {
       title: "把这段标成线",
       line: "属于哪条线",
-      kind: "这一笔是",
       note: "一句说明（选填）",
       ok: "标上",
       loading: "正在读线…",
       noLines: "这本书还没有线，先到线库里建一条",
       short: (n, min) => `至少 ${min} 个字，现在只选了 ${n} 个`,
       long: (n, max) => `最多 ${max} 个字，现在选了 ${n} 个`,
-      duplicate: (line, kind) => `这一段已经标成「${line} · ${kind}」了`,
+      duplicate: (line) => `这一段已经标在「${line}」上了`,
     },
     remove: "删掉标记",
     removeAsk: { title: "删掉这个标记吗？", message: "会同时删掉线库里这条记录。", shared: (line) => `这条记录还在别的线上，只会从「${line}」里拿掉。`, ok: "删掉" },
@@ -253,8 +258,6 @@ export const LABELS = {
       : `这是我为你建议的一张卡：《${name}》。故事介绍和每章写什么我都想好了，你可以直接改，也可以点第 1 章右边的“写这一章”，我马上开始写。想逐章细看、逐条批注，点上面卡片右上角的“聚焦模式”。`,
 };
 
-// 线库（线库页、线库栏、总览"故事线"卡、写完后聊天里的一句话）。字取自画布 Lines / Volume / Write / Overview2；
-// kinds 的 key 只用来给样式选类，label 就是后端的种类名
 // 总览「写作」区域的书脊书架：新书不自带卷，零卷时的空状态
 export const VOLUME_SHELF = {
   none: "还没有卷",
@@ -262,13 +265,8 @@ export const VOLUME_SHELF = {
   addFirstMessage: "会新增第一卷。", // 新增一卷前的确认说明，零卷时
 };
 
-export const LINE_KINDS = [
-  { key: "seed", label: "伏笔" },
-  { key: "step", label: "进展" },
-  { key: "end", label: "收束" },
-];
-export const lineKindKey = (label) => LINE_KINDS.find((k) => k.label === label)?.key ?? "step";
-
+// 线库（线库页、线库栏、总览"故事线"卡、写完后聊天里的一句话）。字取自画布 Lines / Volume / Write / Overview2
+const clip = (text, n = 16) => (text.length > n ? `${text.slice(0, n)}…` : text);
 export const LINES = {
   library: "线库",
   line: "线",
@@ -288,12 +286,18 @@ export const LINES = {
   recent: (v, c) => `最近 · 第 ${v} 卷${c ? ` · 第 ${c} 章` : ""}`,
   // 记录的位置：挂卡不挂章的记录 chap_no 是 0，不写章，写到卡
   recordMeta: (r) => {
-    const kind = r.kind_text ?? r.kind; // kind_text：收束要写清收的是线还是哪笔伏笔
-    if (r.chap_no) return `${kind} · 第 ${r.chap_no} 章`;
-    return r.vol_no ? `${kind} · 第 ${r.vol_no} 卷 · ${r.card_name}` : kind;
+    if (r.chap_no) return `第 ${r.chap_no} 章`;
+    return r.vol_no ? `第 ${r.vol_no} 卷 · ${r.card_name}` : "";
   },
-  // 收束记录的种类：收这条线，或收某一笔伏笔（伏笔原文太长截断）
-  closeKind: (seed) => (seed ? `收束 · 收伏笔「${seed.what.length > 16 ? `${seed.what.slice(0, 16)}…` : seed.what}」` : "收束 · 收这条线"),
+  // 节点的两个属性（埋下了什么、收了什么）写在记录下面，一项一行；都没有是空数组。item 带 plants、closes_seed、closes_line
+  marksOf: (item) => [
+    ...(item.plants ?? []).map((p) => LINES.planted(p.what)),
+    ...(item.closes_seed ? [LINES.closedSeed(item.closes_seed.what)] : []),
+    ...(item.closes_line ? [LINES.closedLine] : []),
+  ],
+  planted: (what) => `埋下：${what}`,
+  closedSeed: (what) => `收了伏笔「${clip(what)}」`,
+  closedLine: "收了这条线",
   // 记录下面一行：和另一条线的关系；relation 为空只是同时属于
   relationText: { "": "同时属于", clash: "在这里和它相撞：", merge: "在这里汇流：" },
   noOpenMatch: (q) => `没有和「${q}」有关的没完的线。`,
@@ -312,8 +316,8 @@ export const LINES = {
   join: "加入",
   joined: "已加入",
   joinAria: (name, on) => `${on ? "从这一卷去掉" : "加入这一卷"}${name}`,
-  actGroup: (name) => `这张卡对「${name}」要做什么`,
-  stat: (open, f, j, e) => `${open ? "没完" : "已收"} · 伏笔 ${f} · 进展 ${j} · 收束 ${e}`,
+  joinCardAria: (name, on) => `${on ? "从这张卡取下" : "挂到这张卡"}${name}`,
+  stat: (open, records, plants, closes) => `${open ? "没完" : "已收"} · ${records} 条记录 · 埋下 ${plants} 笔 · 收了 ${closes} 笔`,
   openedBy: "开启",
   openedByPre: "由",
   loading: "加载中…",
@@ -323,12 +327,12 @@ export const LINES = {
   dropAsk: "确定删掉这条记录吗？",
   dropBody: "正文不动，只是这条记录从线上拿掉。",
   volNo: (n) => `第 ${n} 卷`,
-  pendingKind: (kind) => `${kind}（待确认）`,
+  pendingTip: "待确认",
   role: "作用",
   editName: "改线名",
   editRole: "改作用",
-  more: "更多：并入、删除",
-  merge: "并入另一条线",
+  more: "更多：合并、删除",
+  merge: "合并到另一条线",
   mergeHint: "两条线写的是同一件事时用",
   remove: "删除这条线",
   removeHint: "删前会再确认",
@@ -341,8 +345,12 @@ export const LINES = {
   planGroup: "计划中（还没写成正文）",
   planTag: "计划",
   planLead: "计划中",
-  planMeta: (vol, kind) => `${vol} · ${kind}`,
-  planTip: (vol, kind) => `${LINES.planLead} · ${LINES.planMeta(vol, kind)}`,
+  planMeta: (vol) => vol,
+  planTip: (vol) => `${LINES.planLead} · ${LINES.planMeta(vol)}`,
+  // 节点的另两种样子（认领它的卡写完了、这个节点在线上有记录）：还没并入正文、已并入正文；内容换成这些记录，计划原文折叠在下面
+  nodeWritten: "写完待并入",
+  nodeMerged: "已并入",
+  planOriginal: "计划原文",
   sheetTitle: "AI 构思的主线 · 等你采纳",
   sheetBack: "返回卷纲",
   sheetNoMain: "书里的主线找不到了，刷新页面再试试",
@@ -358,7 +366,7 @@ export const LINES = {
   clashMenu: "相撞…",
   flow: "汇流…",
   spawn: "开启新线…",
-  setKind: "改种类",
+  setMarks: "埋下／收了…",
   move: "移到别的线",
   drop: "删掉",
   opened: "开启了",
@@ -366,19 +374,17 @@ export const LINES = {
   pick: {
     clash: { title: "相撞：这一处和哪条线撞上了？", ask: "两条线在这里碰一次，碰完各走各的，都还活着。这条记录会同时出现在两条线上。", ok: "确定" },
     join: { title: "汇流：这一处和哪条线合成一条？", ask: "两条线在这里合成一条，另一条以后没有下文。这条记录会同时出现在两条线上。", ok: "确定" },
-    spawn: { title: "开启新线：这个收束开启了哪条线？", ask: "这条线做到这里有了结果，由此开启另一条线。新建一条，或选已有的线；那条线从这一处开始（算伏笔）。", ok: "确定" },
-    merge: { title: (name) => `并入：把「${name}」并入哪条线？`, ask: (name) => `两条线写的是同一件事时用。记录全部并过去，按章号排好，「${name}」从线库里消失。`, ok: "并入" },
-    move: { title: "移到别的线", ask: "这条记录改放到另一条线上，在那条线上的种类不变。", ok: "确定" },
-    kind: { title: "改种类", ask: "这条记录在这条线上算什么。", ok: "确定" },
+    spawn: { title: "开启新线：这一处开启了哪条线？", ask: "这条线做到这里有了结果，由此开启另一条线。新建一条，或选已有的线；那条线从这一处开始。", ok: "确定" },
+    merge: { title: (name) => `合并：把「${name}」合并到哪条线？`, ask: (name) => `两条线写的是同一件事时用。记录全部移过去，按章号排好，「${name}」从线库里消失。`, ok: "合并" },
+    move: { title: "移到别的线", ask: "这条记录改放到另一条线上，埋下、收了什么都跟着它。", ok: "确定" },
     newLine: "新建一条线",
     newName: "新线的名字",
     newRole: "作用：这条线最终要到哪里",
-    on: "在那条线上算",
-    mergePreview: (name, n) => `并入后，「${name}」共 ${n} 条记录；作用保留「${name}」的。`,
+    mergePreview: (name, n) => `合并后，「${name}」共 ${n} 条记录；作用保留「${name}」的。`,
     cancel: "取消",
   },
   // 卡页聊天里 propose_lines 提的新线（建议卡）、卡页控制台"故事线"里的新线候选、章页下方的待确认条
-  suggestLine: { adopted: "线已加入，并挂在这张卡上。要重新规划才会用上它。", replan: "去重新规划", act: (kind) => `挂到这张卡：${kind}` },
+  suggestLine: { adopted: "线已加入，并挂在这张卡上。要重新规划才会用上它。", replan: "去重新规划", attached: "已挂到这张卡" },
   roleEdit: { label: "这条线的作用", holder: "这条线最终要到哪里（双击修改）" },
   chapterPending: {
     title: "待确认",
@@ -393,7 +399,7 @@ export const LINES = {
     retry: "重试",
     retrying: "重试中…",
   },
-  chapterLines: { title: "涉及的线", pending: "待确认" },
+  chapterLines: { title: "涉及的线", pending: "待确认", closesLine: "收线" },
   // 线的三种标签、"几章没出现"提醒（画布 Lines）
   tags: { main: "主线", long: "长线", reference: "参照线" },
   absent: (n) => `已经 ${n} 章没出现`,
@@ -455,11 +461,20 @@ export const LINES = {
     people: "涉及人物和关系怎么变",
     peopleHolder: "涉及哪些人物、他们的关系怎么变（点这里写）",
   },
-  // 新建收束记录时选"收什么"
+  // 节点的两个属性（NodeMarks：章页选字标线、记录的「埋下／收了…」共用）
+  nodeMarks: {
+    title: "埋下／收了什么",
+    plants: "埋下了什么（选填）",
+    plantHolder: "埋下的一件没解决的事，一句话",
+    addPlant: "＋ 加一笔",
+    removePlant: (n) => `去掉第 ${n} 笔`,
+    ok: "保存",
+  },
   closes: {
-    label: "收的是",
-    line: "收这条线",
-    seed: "收一笔伏笔",
+    label: "收了什么",
+    noClose: "不收",
+    line: "这条线",
+    seed: "一笔伏笔",
     pick: "选一笔没收的伏笔",
     loading: "正在读伏笔…",
     none: "还没有可收的伏笔（要先埋下）",
@@ -830,7 +845,8 @@ export const GRADE_ITEM = "等级"; // 人物状态里这一项用等级选择�
 export const BEATS = {
   name: "节拍表",
   open: "打开这一卷的节拍表",
-  summary: (n, done, cards) => (n ? `一卷一张 · ${n} 个节拍 · 卡已写完 ${done} 个 · 已合成 ${cards} 张卡` : "一卷一张 · 还没有节拍"),
+  summary: (n, written, merged, cards) =>
+    n ? `一卷一张 · ${n} 个节拍 · 写完待并入 ${written} · 已并入 ${merged} · 已合成 ${cards} 张卡` : "一卷一张 · 还没有节拍",
   check: "检验",
   checking: "AI 正在检验…",
   recheck: "重新检验",
@@ -868,10 +884,13 @@ export const BEATS = {
   selected: (n) => `选中了 ${n} 个节拍`,
   notAdjacent: "只能合并相邻的节拍",
   compose: "合成一张建议卡",
+  composeOne: "用这个节拍建一张建议卡",
+  claim: "挂到故事卡…",
+  unclaim: "不挂卡",
   composing: "正在合成…",
   composeNote: "建议卡会发到聊天里，采纳后变成普通故事卡",
   composed: (from, to, title) => `${from === to ? `第 ${from} 个节拍` : `第 ${from}–${to} 个节拍`}合成建议卡「${title}」，发到了聊天里，等你采纳。`,
-  legend: ["实线框：所在的故事卡已经写完", "虚线框：还是计划", "淡金虚线：AI 提的，等你采纳"],
+  legend: ["实线框：所在的故事卡已并入正文", "细实线浅底：卡写完了，还没并入正文", "虚线框：还是计划", "淡金虚线：AI 提的，等你采纳"],
   checks: { state_changed: "主角状态变了", exposes_gap: "选择暴露了缺口", opponent_harder: "对手比上次更难" },
   checkWhy: { state_changed: "这一场开头和结尾，主角的状态没变", exposes_gap: "这一场主角没有做选择", opponent_harder: "对手和上一次差不多难" },
   linkBroken: "？",
@@ -880,7 +899,7 @@ export const BEATS = {
   form: {
     who: "谁", place: "在什么地方", goal: "场景目标", conflict: "冲突", outcome: "结果和价值的变化", plant: "埋下什么（可不写）",
     change: "主角变化（可不写）", why: "理由（可不写）", note: "备注（可不写）",
-    line: "挂哪条线", noLine: "不挂线", kind: "种类", close: "回收哪笔伏笔", noClose: "不回收", submit: "加进节拍表", goalRequired: "场景目标不能空",
+    line: "挂哪条线", noLine: "不挂线", close: "回收哪笔伏笔", noClose: "不回收", submit: "加进节拍表", goalRequired: "场景目标不能空",
   },
   addToBeats: "加进节拍表",
   added: "已加进节拍表",
@@ -934,11 +953,11 @@ export const CHAT_SESSIONS = {
   flowStep: (n, total, title) => `第 ${n} 步 / 共 ${total} 步：${title}`,
   flowSkip: "跳过这一步",
   flowDone: "开书的步骤都走完了",
-  // 整卷页的固定步骤「主线」：界面上不出现"开书"二字（卷页不是开书）
+  // 整卷页的固定步骤「主线」「卷纲」：界面上不出现"开书"二字（卷页不是开书）；步名由后端给
   volumeFlowBarAria: "卷纲固定步骤",
-  mainlineTitle: "主线", // 流程还没启动时步骤条上的步名（流程启动后用后端给的 title）
-  mainlineWaiting: "先把世界观开完书，再来定这一卷的主线",
-  mainlineStart: "现在开始定主线",
+  mainlineWaiting: "先把世界观开完书，再来定这一卷的主线和卷纲",
+  mainlineStart: "现在开始",
+  outlineFirst: "主线已经定了。说一句你对卷纲的想法，或者就说「写吧」，我按主线写一稿卷纲。", // 已定主线的卷进来的开场白
   flowSave: "存下，下一步",
   flowReviseHint: "想改直接说一下",
 };

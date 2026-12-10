@@ -88,7 +88,7 @@ def _columns(root: Path, novel_id: str) -> list[dict]:
 
 
 def _summary(record: dict, line_id: str) -> dict:
-    """格里的一条记录：{record_id, kind, text(截断), related}。related 是记录在别的线上的 [{line_id, line_name, relation, direction}]：
+    """格里的一条记录：{record_id, closes_line（收了这条线，格里打结）, text(截断), related}。related 是记录在别的线上的 [{line_id, line_name, relation, direction}]：
     相撞、汇流只要两行里有一行标了就算（relation），direction 是 in（这一行是被挂上来的那条线）或 out（是记录原本在的线）。"""
     mine = next(e for e in record["entries"] if e["line_id"] == line_id)
     related = []
@@ -105,7 +105,7 @@ def _summary(record: dict, line_id: str) -> dict:
     text = record["text"]
     return {
         "record_id": record["id"],
-        "kind": record["kind"],
+        "closes_line": record["closes_line"],
         "text": text if len(text) <= CELL_TEXT_MAX else text[:CELL_TEXT_MAX] + "…",
         "related": related,
     }

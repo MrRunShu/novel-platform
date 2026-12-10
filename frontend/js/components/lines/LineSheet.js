@@ -30,7 +30,7 @@ export default {
       const { name, role, serial } = props.preview;
       return {
         id: "", name, role, serial, state: "", is_main: true, is_long: false, is_reference: false, open: true,
-        records: [], planned: [], opens: [], opened_by: null, main_impact: "", planned_clash: "", people_note: "",
+        records: [], nodes: [], opens: [], opened_by: null, main_impact: "", planned_clash: "", people_note: "",
       };
     }
     async function load() {

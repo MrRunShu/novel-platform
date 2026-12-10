@@ -1,4 +1,4 @@
-"""节拍表的路由：读、手写一个、改、删、上移下移、合成建议卡、检验、撤销聊天里的一批改动。AI 提的节拍是待确认的，采纳和拒绝走 /pending（api/lines.py）。
+"""节拍表的路由：读、手写一个、改、删、上移下移、合成建议卡、挂到故事卡、检验、撤销聊天里的一批改动。AI 提的节拍是待确认的，采纳和拒绝走 /pending（api/lines.py）。
 校验都在 storage/beats.py 的入口函数里，这里不重复。
 """
 
@@ -15,7 +15,6 @@ class BeatIn(BaseModel):
     who: str = ""  # 谁
     place: str = ""  # 在什么地方
     line_id: str | None = None  # 挂哪条线，可以不挂
-    kind: str = ""  # 挂线时必填：伏笔 / 进展 / 收束
     goal: NonBlank  # 场景目标
     conflict: str = ""
     outcome: str = ""  # 结果和价值的变化
@@ -27,12 +26,11 @@ class BeatIn(BaseModel):
 
 
 class BeatEditIn(BaseModel):
-    """没给的不动；line_id 给 null 是改成不挂线（种类跟着清空）。"""
+    """没给的不动；line_id 给 null 是改成不挂线。"""
 
     who: str | None = None
     place: str | None = None
     line_id: str | None = None
-    kind: str | None = None
     goal: NonBlank | None = None
     conflict: str | None = None
     outcome: str | None = None
@@ -49,6 +47,10 @@ class MoveIn(BaseModel):
 
 class ComposeIn(BaseModel):
     beat_ids: list[str]
+
+
+class ClaimIn(BaseModel):
+    card_id: str | None  # null 是不挂卡
 
 
 @router.get("/volumes/{volume}/beats")
@@ -87,9 +89,16 @@ def move_beat(novel_id: str, beat_id: str, body: MoveIn, svc: Svc):
     return {"ok": True}
 
 
+@router.put("/beats/{beat_id}/card")
+def put_beat_card(novel_id: str, beat_id: str, body: ClaimIn, svc: Svc):
+    """节拍卡上的「挂到故事卡…」：把这个节拍挂到这一卷的一张卡上，card_id 为 null 是不挂卡。"""
+    beats.claim_beat(svc.root, novel_id, beat_id, body.card_id)
+    return {"ok": True}
+
+
 @router.post("/volumes/{volume}/beats/compose")
 def compose_beats(novel_id: str, volume: str, body: ComposeIn, svc: Svc):
-    """把相邻的几个节拍合成一张建议卡，返回 {card_id}。"""
+    """把一个或相邻的几个节拍合成一张建议卡，返回 {card_id}。"""
     return {"card_id": beats.compose_card(svc.root, novel_id, volume, body.beat_ids)}
 
 

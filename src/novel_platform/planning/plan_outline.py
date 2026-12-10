@@ -109,6 +109,40 @@ def request_directions(
     )
 
 
+def outline_input(
+    root: Path,
+    novel_id: str,
+    volume: str,
+    categories: dict[str, str],
+    task: dict,
+    *,
+    direction: dict | None = None,
+    idea: str = "",
+    beats: list[dict] = (),
+    current: str = "",
+    revisions: list[str] = (),
+) -> str:
+    """写卷纲的输入（不含技巧）："让 AI 提方向"选定方向后写卷纲、卷页流程的卷纲一步共用这一份材料。
+    task 是规划指导文件里卷纲那个目标；idea 不空时接在卷控制台的想法后面（流程里作者说的话）；
+    beats、current、revisions 见 context.outline_plan_input。"""
+    texts, book, _ = _material(root, novel_id, categories)
+    console = plan.read_volume_console(root, novel_id, volume)
+    said = "\n".join(p for p in (console["idea"].strip(), idea.strip()) if p)
+    return context.outline_plan_input(
+        task,
+        texts,
+        said,
+        console["tone"],
+        novels.get_meta(root, novel_id)["title"],
+        direction,
+        book,
+        _earlier_volumes(root, novel_id, volume),
+        beats=beats,
+        current=current,
+        revisions=revisions,
+    )
+
+
 def request_outline(
     root: Path,
     novel_id: str,
@@ -121,18 +155,7 @@ def request_outline(
 ) -> dict:
     """按选定的方向调一次模型写卷纲草稿，返回 {body}（不合格当格式错误重问，最多再问 2 次）。不写盘。
     task 是规划指导文件里卷纲那个目标。"""
-    texts, book, _ = _material(root, novel_id, categories)
-    console = plan.read_volume_console(root, novel_id, volume)
-    text = context.outline_plan_input(
-        task,
-        texts,
-        console["idea"],
-        console["tone"],
-        novels.get_meta(root, novel_id)["title"],
-        direction,
-        book,
-        _earlier_volumes(root, novel_id, volume),
-    )
+    text = outline_input(root, novel_id, volume, categories, task, direction=direction)
     text = with_skills(model, "volume", text, block=_OUTLINE_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
     return ask(model, "plan_outline_draft", text, parse_outline_proposal, format_retries=2, block=_OUTLINE_BLOCK)
 
@@ -160,17 +183,30 @@ def propose_outline(root, novel_id, volume, categories, model, *, task: dict, in
     return proposal
 
 
+def write_ai_outline(
+    root: Path, novel_id: str, volume: str, categories: dict[str, str], body: str, summary: str
+) -> dict:
+    """把 AI 写的卷纲落进这一卷（记改动、可撤销），再按它的关键场景放待确认的建议节拍。返回 {change_id, beat_ids}。
+    "让 AI 提方向"采纳卷纲、卷页流程的卷纲一步存下都走这里（采纳时只有写卷纲失败才还回草稿，所以两步分开调）。"""
+    change_id = _write_outline(root, novel_id, volume, categories, body, summary)
+    return {"change_id": change_id, "beat_ids": place_idea_beats(root, novel_id, volume, body)}
+
+
+def _write_outline(root: Path, novel_id: str, volume: str, categories: dict[str, str], body: str, summary: str) -> str:
+    """整份覆盖写这一卷的卷纲，记 AI 的改动（可撤销），返回改动 id。"""
+    return changes.apply_write(root, novel_id, refs.outline_ref(volume), body, "ai", categories, summary=summary)
+
+
 def accept_outline(root: Path, novel_id: str, volume: str, categories: dict[str, str]) -> dict:
     """采纳卷纲草稿：落进卷纲（记改动、可撤销），再放待确认的建议节拍。先原子取走草稿，所以连点只落一次；落卷纲失败就还回去。
     返回 {change_id, beat_ids}。"""
     proposal = outline_plan.take_proposal(root, novel_id, volume)
     try:
-        change_id = changes.apply_write(
-            root, novel_id, refs.outline_ref(volume), proposal["body"], "ai", categories, summary="AI 写了卷纲"
-        )
+        change_id = _write_outline(root, novel_id, volume, categories, proposal["body"], "AI 写了卷纲")
     except BaseException:
         outline_plan.restore_proposal(root, novel_id, volume, proposal)
         raise
+    # 卷纲已经落下：放建议节拍出错也不还回草稿，否则作者再点采纳会把同一份卷纲写第二遍
     return {"change_id": change_id, "beat_ids": place_idea_beats(root, novel_id, volume, proposal["body"])}
 
 

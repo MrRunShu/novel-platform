@@ -6,7 +6,16 @@ from novel_platform.skills import library, switches
 
 
 def ctx(**over):
-    base = {"volume_no": 2, "card_no": 3, "chapter_no": 2, "is_last": False, "lines": [], "genres": []}
+    base = {
+        "volume_no": 2,
+        "card_no": 3,
+        "chapter_no": 2,
+        "is_last": False,
+        "genres": [],
+        "plants": False,
+        "closes": False,
+        "closes_line": False,
+    }
     return {**base, **over}
 
 
@@ -27,14 +36,19 @@ def test_derived_last_chapter_of_card():
     assert switches.derived_switches(ctx(is_last=True)) == ["一张卡的最后一章"]
 
 
-def test_derived_foreshadow_and_close_lines():
-    assert switches.derived_switches(ctx(lines=[{"kind": "伏笔"}])) == ["这一章埋伏笔"]
-    assert switches.derived_switches(ctx(lines=[{"kind": "进展"}, {"kind": "收束"}])) == ["这一章有线收束"]
+def test_switches_follow_the_chapters_seeds_and_line_closes(tmp_path):
+    first = switches.derived_switches(ctx(plants=True, genres=["悬疑"]))
+    assert first == ["这一章埋伏笔", "这一章埋伏笔且书是悬疑"]
+    assert switches.derived_switches(ctx(closes=True)) == ["这一章收伏笔"]
+    third = switches.derived_switches(ctx(closes_line=True))
+    assert third == ["这一章收线"]
+    write_skill(tmp_path, "线收束时怎么写", cell="05_写章_按开关")
+    names = [s.name for s in switches.switched_skills(tmp_path, [], third + ["这一章收伏笔"])]
+    assert names.count("线收束时怎么写") == 1
 
 
 def test_derived_mystery_book_adds_misdirection_only_with_foreshadow():
-    foreshadow = [{"kind": "伏笔"}]
-    got = switches.derived_switches(ctx(lines=foreshadow, genres=["悬疑", "升级流"]))
+    got = switches.derived_switches(ctx(plants=True, genres=["悬疑", "升级流"]))
     assert got == ["这一章埋伏笔", "这一章埋伏笔且书是悬疑"]
     assert switches.derived_switches(ctx(genres=["悬疑"])) == []
 

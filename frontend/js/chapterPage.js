@@ -19,7 +19,7 @@ export function liveChapterProps(base, position, { phase, title, text, steps, st
 
 // 已存的一章：busy（另一次写章进行中）时不能改；写到一半的章给"接着写"栏。
 // rename(新章名) 只给写完且没在写章的章用，其余章页不给改名入口；
-// loadLines() 读书里的线，loadSeeds() 读已埋没收的伏笔（新建收束时选收哪一笔），addMark({line_id, kind, note, closes, text, start, end}) 新建记录（位置换成码点再发）、removeMark(记录 id, 线 id) 删标记：只给写完的章；
+// loadLines() 读书里的线，loadSeeds() 读已埋没收的伏笔（「收了什么」选一笔伏笔时用），addMark({line_id, note, plants, closes, text, start, end}) 新建记录（位置换成码点再发）、removeMark(记录 id, 线 id) 删标记：只给写完的章；
 // proposals 是这一章待确认东西的接口路径（章页下方的"待确认"条）；marks 是接口给的线的标记；setRange(记录 id, 起点, 终点) 存改过的范围，位置是码点（后端的口径），goLine(线 id) 去线库
 export function savedChapterProps(base, chapter, { busy, save, rename, marks = [], setRange, goLine, loadLines, loadSeeds, addMark, removeMark, proposals = "", retryUpdate = "" }) {
   const tone = toneOf(chapter);

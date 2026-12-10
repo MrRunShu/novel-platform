@@ -72,7 +72,7 @@ export default {
             <span class="lrow__role">{{ r.role }}</span>
             <span class="lrow__people">{{ LINES.people(r.people) }}</span>
           </span>
-          <LineTrack class="lrow__track" :kinds="r.recent_kinds" :delay="r.delay" />
+          <LineTrack class="lrow__track" :nodes="r.recent_nodes" :delay="r.delay" />
           <span class="lrow__side">
             <span class="lrow__count">{{ LINES.records(r.record_count) }}</span>
             <span v-if="r.last_place" class="lrow__where">{{ LINES.recent(r.last_place.vol_no, r.last_place.chap_no) }}</span>
@@ -105,7 +105,7 @@ export default {
               <span class="lrow__role">{{ r.role }}</span>
               <span class="lrow__people">{{ LINES.people(r.people) }}</span>
             </span>
-            <LineTrack class="lrow__track" :kinds="r.recent_kinds" closed :delay="r.delay" />
+            <LineTrack class="lrow__track" :nodes="r.recent_nodes" closed :delay="r.delay" />
             <span class="lrow__side">
               <span class="lrow__count">{{ LINES.records(r.record_count) }}</span>
               <span v-if="r.last_place" class="lrow__where">{{ LINES.recent(r.last_place.vol_no, r.last_place.chap_no) }}</span>

@@ -92,11 +92,11 @@ def test_new_beats_hang_on_the_main_line_and_refs_and_seed_codes_map_to_ids(tmp_
         fake,
         [
             {"op": "add", "after": "end", "fields": {"goal": "新的"}},
-            {"op": "edit", "beat": kept, "fields": {"line": side_ref, "kind": "伏笔", "close_seed": "S1"}},
+            {"op": "edit", "beat": kept, "fields": {"line": side_ref, "close_seed": "S1"}},
         ],
     )
     got = {b["goal"]: b for b in beats.list_beats(svc.root, nid, volume)}
-    assert (got["新的"]["line"]["id"], got["新的"]["kind"], got["新的"]["state"]) == (main["id"], "进展", "")
+    assert (got["新的"]["line"]["id"], got["新的"]["state"]) == (main["id"], "")
     assert got["原有的"]["line"]["id"] == side["id"] and got["原有的"]["close_seed"]["id"] == seed["id"]
 
 
@@ -145,19 +145,27 @@ def test_history_replays_the_row_with_undoable(tmp_path):
     assert [x["undoable"] for x in replayed()] == [False]
 
 
-def test_fields_only_take_the_listed_keys_and_added_beats_on_a_line_default_to_progress(tmp_path):
+def test_fields_only_take_the_listed_keys_and_an_old_kind_is_silently_dropped(tmp_path):
     svc, nid, volume, fake = make(tmp_path)
+    main = lines.create_line(svc.root, nid, "主线", "作用")
+    lines.edit_line(svc.root, nid, main["id"], is_main=True)
     side = lines.create_line(svc.root, nid, "暗线", "作用")
     kept = add(svc, nid, volume, "原有的")
     before = beats.list_beats(svc.root, nid, volume)
-    run_edit(svc, nid, volume, fake, [{"op": "edit", "beat": kept, "fields": {"line_id": side["id"], "kind": "伏笔"}}])
+    run_edit(svc, nid, volume, fake, [{"op": "edit", "beat": kept, "fields": {"line_id": side["id"]}}])
     reply = tool_replies(fake)[-1]
     assert reply.startswith("失败，库里什么都没改：") and "line_id" in reply
     assert beats.list_beats(svc.root, nid, volume) == before
     side_ref = refs.make_ref(refs.LINE, side["id"])
     run_edit(svc, nid, volume, fake, [{"op": "add", "after": "end", "fields": {"goal": "新的", "line": side_ref}}])
     got = beats.list_beats(svc.root, nid, volume)[-1]
-    assert (got["goal"], got["line"]["id"], got["kind"]) == ("新的", side["id"], "进展")
+    assert (got["goal"], got["line"]["id"]) == ("新的", side["id"]) and "kind" not in got
+    for fields in ({"goal": "不写线"}, {"goal": "带旧栏", "kind": "进展"}):
+        run_edit(svc, nid, volume, fake, [{"op": "add", "after": "end", "fields": fields}])
+        assert tool_replies(fake)[-1].startswith("已改")
+    added = beats.list_beats(svc.root, nid, volume)[-2:]
+    assert [(b["goal"], b["line"]["id"]) for b in added] == [("不写线", main["id"]), ("带旧栏", main["id"])]
+    assert all("kind" not in b for b in added)
 
 
 def run_script(svc, nid, scope, fake, *calls):

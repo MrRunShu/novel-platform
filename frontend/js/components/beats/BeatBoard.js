@@ -1,7 +1,7 @@
 import { computed, ref, watch } from "vue";
 import { api, errorText } from "../../api.js";
 import { composedCardRow } from "../../chatSession.js";
-import { BEATS, LINE_KINDS } from "../../labels.js";
+import { BEATS } from "../../labels.js";
 import { latestOnly } from "../../latest.js";
 import { cardRoute } from "../../nodes.js";
 import { askChat, postToChat, refreshSuggestions } from "../../stores/chat.js";
@@ -14,10 +14,11 @@ import BeatForm from "./BeatForm.js";
 // 接口调用和"检验"的状态都在这里：
 // - 检验开关默认关，关着不调接口；打开才让 AI 检验一次，结果（相邻节拍的"所以／但是"、每个节拍三项检查）只放在内存里，
 //   节拍一有改动就清空，不会拿旧结果对着新节拍；清空后点"重新检验"再来一次（每次检验都是一次模型调用，所以不自动重跑）。
-// - 勾两个以上相邻、还没合成卡的节拍，"合成一张建议卡"：卡发到聊天里等作者采纳，聊天里放一行"已改：…"，撤销就是拒绝这张建议卡。
+// - 勾一个或几个相邻、还没合成卡的节拍，"合成一张建议卡"：卡发到聊天里等作者采纳，聊天里放一行"已改：…"，撤销就是拒绝这张建议卡。
+// - 节拍卡上的"挂到故事卡…"：挂到这一卷已有的卡上，或不挂卡（PUT /beats/{id}/card），后端要求同一张卡的节拍挨在一起。
 // tick 加一就重取（聊天里 AI 提了节拍、撤销了某一行之后，页面通知这里）。
 const enc = encodeURIComponent;
-const KINDS = LINE_KINDS.map((k) => k.label);
+
 const linkWord = (word) => (word === "断了" ? BEATS.linkBroken : word);
 
 export default {
@@ -32,6 +33,7 @@ export default {
     const base = () => `/novels/${enc(props.novelId)}`;
     const volPath = () => `${base()}/volumes/${enc(props.volume)}`;
     const beats = ref(null);
+    const cards = ref([]); // 这一卷能挂的卡 [{id, title}]：给节拍卡的"挂到故事卡…"菜单
     const error = ref("");
     const actionError = ref("");
     const selected = ref([]);
@@ -52,8 +54,9 @@ export default {
     async function load() {
       const isLatest = begin();
       try {
-        const rows = await api("GET", volPath() + "/beats");
+        const [rows, allCards] = await Promise.all([api("GET", volPath() + "/beats"), api("GET", volPath() + "/cards")]);
         if (!isLatest()) return;
+        cards.value = allCards.filter((c) => c.pending !== "rejected").map((c) => ({ id: c.id, title: c.title }));
         const now = JSON.stringify(rows);
         if (now !== signature) {
           signature = now;
@@ -98,6 +101,7 @@ export default {
     }
     const decide = (b, what) => act(() => api("POST", `${base()}/pending/${enc(b.id)}/${what}`));
     const move = (b, delta) => act(() => api("POST", `${base()}/beats/${enc(b.id)}/move`, { delta }));
+    const claim = (b, cardId) => act(() => api("PUT", `${base()}/beats/${enc(b.id)}/card`, { card_id: cardId }));
     const saveBeat = (b, fields) => api("PUT", `${base()}/beats/${enc(b.id)}`, fields).then(load);
     const confirmRemove = () => {
       const b = removing.value;
@@ -169,11 +173,12 @@ export default {
 
     const summary = computed(() => {
       const list = beats.value ?? [];
-      return BEATS.summary(list.length, list.filter((b) => b.card_done).length, new Set(list.filter((b) => b.card).map((b) => b.card.id)).size);
+      const count = (node) => list.filter((b) => b.node === node).length;
+      return BEATS.summary(list.length, count("written"), count("merged"), new Set(list.filter((b) => b.card).map((b) => b.card.id)).size);
     });
 
     return {
-      L: BEATS, KINDS, beats, error, actionError, selected, forming, lineOptions, seedOptions, removing, busy, checkOn, checkBusy, checkError, check,
+      L: BEATS, beats, cards, claim, error, actionError, selected, forming, lineOptions, seedOptions, removing, busy, checkOn, checkBusy, checkError, check,
       items, summary, picked, adjacent, selectable, load, runCheck, decide, move, saveBeat, confirmRemove, askAi, openForm, addBeat, toggle, compose,
       cardTo: (id) => cardRoute(props.novelId, props.volume, id),
       verdict: (b) => (checkOn.value && check.value ? check.value.items.get(b.id) ?? null : null),
@@ -216,18 +221,18 @@ export default {
             </div>
             <div v-else-if="it.type === 'link'" class="beats__link" :title="it.broken ? L.linkBrokenTip : ''"><span>{{ it.text }}</span></div>
             <BeatCard v-else :beat="it.beat" :no="it.no" :selectable="selectable(it.beat)" :selected="selected.includes(it.beat.id)" :verdict="verdict(it.beat)"
-                      :can-up="it.canUp" :can-down="it.canDown" :save="(f) => saveBeat(it.beat, f)"
-                      @toggle="toggle(it.beat)" @adopt="decide(it.beat, 'accept')" @reject="decide(it.beat, 'reject')" @move="(d) => move(it.beat, d)" @remove="removing = it.beat" />
+                      :can-up="it.canUp" :can-down="it.canDown" :save="(f) => saveBeat(it.beat, f)" :cards="cards"
+                      @claim="(id) => claim(it.beat, id)" @toggle="toggle(it.beat)" @adopt="decide(it.beat, 'accept')" @reject="decide(it.beat, 'reject')" @move="(d) => move(it.beat, d)" @remove="removing = it.beat" />
           </template>
 
-          <div v-if="picked.length >= 2" class="beats__compose">
+          <div v-if="picked.length >= 1" class="beats__compose">
             <span>{{ L.selected(picked.length) }}</span>
-            <button type="button" class="soft-btn soft-btn--deep" :disabled="busy || !adjacent" @click="compose">{{ busy ? L.composing : L.compose }}</button>
+            <button type="button" class="soft-btn soft-btn--deep" :disabled="busy || !adjacent" @click="compose">{{ busy ? L.composing : picked.length === 1 ? L.composeOne : L.compose }}</button>
             <span class="beats__note" :class="{ 'beats__note--warn': !adjacent }">{{ adjacent ? L.composeNote : L.notAdjacent }}</span>
           </div>
         </div>
 
-        <BeatForm v-if="forming" :lines="lineOptions" :seeds="seedOptions" :kinds="KINDS" :submit="addBeat" @done="forming = false" @cancel="forming = false" />
+        <BeatForm v-if="forming" :lines="lineOptions" :seeds="seedOptions" :submit="addBeat" @done="forming = false" @cancel="forming = false" />
         <button v-else type="button" class="beats__write lit" @click="openForm">{{ L.write }}</button>
 
         <div v-if="beats.length" class="beats__legend"><span v-for="t in L.legend" :key="t">{{ t }}</span></div>

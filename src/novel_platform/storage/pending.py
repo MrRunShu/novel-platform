@@ -23,12 +23,12 @@ def _owner(root: Path, novel_id: str, obj_id: str):
     raise NotFound("找不到这一项")
 
 
-def accept(root: Path, novel_id: str, obj_id: str, *, kind: str | None = None, line_id: str | None = None) -> None:
-    """采纳。kind、line_id（改种类、移到别的线）只有线上的记录接受，别的收到就报错。"""
+def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None) -> None:
+    """采纳。line_id（移到别的线）只有线上的记录接受，别的收到就报错。"""
     owner = _owner(root, novel_id, obj_id)
     if owner is lines:
-        lines.accept(root, novel_id, obj_id, kind=kind, line_id=line_id)
-    elif kind is not None or line_id is not None:
+        lines.accept(root, novel_id, obj_id, line_id=line_id)
+    elif line_id is not None:
         raise InvalidInput(lines.RETARGET_ONLY_RECORDS)
     else:
         owner.accept(root, novel_id, obj_id)

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 
-from conftest import fake_id
+from conftest import fake_id, force_card_status
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import db, ids, novels, plan
 from novel_platform.storage.models import AuthorMarks, Card, Chapter, Doc, SeenChapter
@@ -268,28 +268,24 @@ def test_body_is_stored_without_surrounding_whitespace(tmp_path, nid, vol):
     assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)["body"] == "正文"
 
 
-def test_write_card_and_set_status_keep_source_and_created(tmp_path, nid, vol, monkeypatch):
+def test_write_card_keeps_source_created_and_status(tmp_path, nid, vol, monkeypatch):
     monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
     plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "旧", source="ai", volume=vol)
     monkeypatch.setattr(plan, "now", lambda: "2030-01-01T00:00:00+00:00")
     plan.write_card(tmp_path, nid, fake_id("abc"), "卷末尾", "新", volume=vol)
-    plan.set_card_status(tmp_path, nid, fake_id("abc"), "已完成", volume=vol)
+    force_card_status(tmp_path, nid, fake_id("abc"), plan.MERGED)
     card = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", "已完成", "新")
-    plan.set_card_status(tmp_path, nid, fake_id("abc"), "施工中", volume=vol)
+    assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", plan.MERGED, "新")
+    force_card_status(tmp_path, nid, fake_id("abc"), plan.WORKING)
     plan.write_card(tmp_path, nid, fake_id("abc"), "", "更新", volume=vol)
     card = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
     assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", "施工中", "更新")
 
 
-def test_card_write_and_status_errors(tmp_path, nid, vol):
+def test_card_write_errors(tmp_path, nid, vol):
     plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
     with pytest.raises(NotFound):
         plan.write_card(tmp_path, nid, fake_id("zzz"), "", "x", volume=vol)
-    with pytest.raises(NotFound):
-        plan.set_card_status(tmp_path, nid, fake_id("zzz"), "已完成", volume=vol)
-    with pytest.raises(InvalidInput):
-        plan.set_card_status(tmp_path, nid, fake_id("abc"), "乱写", volume=vol)
     with pytest.raises(InvalidInput):
         plan.write_card(tmp_path, nid, fake_id("abc"), "乱写", "x", volume=vol)
     with pytest.raises(InvalidInput):
@@ -378,7 +374,7 @@ def test_latest_card_picks_the_most_recently_written_and_ties_go_to_larger_id(tm
     assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("ccc")
     plan.write_card(tmp_path, nid, fake_id("aaa"), "", "# 改过\n新正文", volume=vol)  # 写正文才算更新
     assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("aaa")
-    plan.set_card_status(tmp_path, nid, fake_id("ccc"), "已完成", volume=vol)  # 改状态不算
+    force_card_status(tmp_path, nid, fake_id("ccc"), plan.MERGED)  # 改状态不算
     assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("aaa")
     monkeypatch.setattr(plan, "_stamp", lambda: "2030-01-01T00:00:00.000000+00:00")
     plan.write_card(tmp_path, nid, fake_id("bbb"), "", "同一时刻", volume=vol)
@@ -915,12 +911,12 @@ def test_adding_a_chapter_keeps_the_endpoint_as_the_old_last_chapters_end_and_re
         == "自己的章末"
     )
     plan.set_card_endpoint(tmp_path, nid, card, "逃进黑森林", volume=vol)
-    plan.set_card_status(tmp_path, nid, card, "已完成", volume=vol)
+    force_card_status(tmp_path, nid, card, plan.MERGED)
     plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="三")
     rows = plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)
     assert [(c["id"], c["end_state"]) for c in rows[:2]] == [(first, "自己的章末"), (second, "逃进黑森林")]
     assert rows[2]["end_state"] == "" and plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == "逃进黑森林"
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == "施工中"  # 有了没写的章，自动回到施工中
+    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == plan.WORKING  # 有了没写的章，自动回到施工中
 
 
 def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid, vol):

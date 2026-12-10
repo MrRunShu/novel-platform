@@ -14,6 +14,7 @@ from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm.parsing import parse_directions, parse_outline_proposal
+from novel_platform.planning import plan_outline
 from novel_platform.service import Service
 from novel_platform.storage import beats, changes, db, lines, outline_plan, plan, seeds, undo
 from novel_platform.storage.models import Seed
@@ -263,6 +264,19 @@ def test_a_failed_write_gives_the_proposal_back(tmp_path, monkeypatch):
     assert state(tmp_path, nid, vol)["proposal"] is not None
 
 
+def test_a_failed_beat_placement_keeps_the_outline_and_does_not_give_the_proposal_back(tmp_path, monkeypatch):
+    svc, nid, vol, _ = proposed(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise InvalidInput("放不进去")
+
+    monkeypatch.setattr(plan_outline, "place_idea_beats", boom)
+    with pytest.raises(InvalidInput, match="放不进去"):
+        svc.accept_outline(nid, vol)
+    assert plan.read_outline(tmp_path, nid, volume=vol) == OUTLINE.strip()
+    assert state(tmp_path, nid, vol)["proposal"] is None  # 卷纲已经落下，不还回草稿，免得再采纳写第二遍
+
+
 def test_reject_clears_the_proposal_and_is_harmless_twice(tmp_path):
     svc, nid, vol, _ = proposed(tmp_path)
     svc.reject_outline(nid, vol)
@@ -455,21 +469,17 @@ def test_beat_suggestions_come_back_when_the_table_is_empty_and_are_not_saved(tm
             "谁": "主角",
             "地点": "山门前",
             "线": "盗笔记",
-            "种类": "伏笔",
             "目标": "拜入山门",
             "冲突": "被刁难",
             "结果": "被留下",
         },
-        {"目标": "后山夺草", "线": "不存在的线", "种类": "进展"},  # 线名对不上：只丢掉挂线，不重问
+        {"目标": "后山夺草", "线": "不存在的线"},  # 线名对不上：只丢掉挂线，不重问
         {"谁": "没写目标"},  # 不合格的建议：丢掉，方向不重问
     ]
     fake.refill(beat_suggestions_reply(items))
     got = svc.plan_card_directions(nid, vol, cid)
     assert got["directions"] == DIRECTIONS and len(fake.calls) == 1
-    assert [(b["goal"], b["line_id"], b["kind"]) for b in got["beats"]] == [
-        ("拜入山门", line["id"], "伏笔"),
-        ("后山夺草", None, ""),
-    ]
+    assert [(b["goal"], b["line_id"]) for b in got["beats"]] == [("拜入山门", line["id"]), ("后山夺草", None)]
     assert got["beats"][0]["who"] == "主角" and got["beats"][0]["outcome"] == "被留下"
     assert beats.list_beats(tmp_path, nid, vol) == []  # 只在响应里，不写库
     assert "节拍建议" in fake.calls[0][0]  # 提示词告诉模型这时可以给
@@ -494,7 +504,6 @@ def test_beat_suggestions_route_returns_them_and_adding_one_goes_through_the_bea
         "goal": suggested["goal"],
         "who": suggested["who"],
         "place": suggested["place"],
-        "kind": suggested["kind"],
     }
     added = client.post(f"/api/novels/{nid}/volumes/{vol}/beats", json=fields).json()  # 前端「加进节拍表」调的接口
     assert added["state"] == "" and [b["goal"] for b in beats.list_beats(tmp_path, nid, vol)] == ["拜入山门"]

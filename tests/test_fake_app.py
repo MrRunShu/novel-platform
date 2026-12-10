@@ -75,6 +75,7 @@ def test_seed_has_a_main_line_a_long_line_a_reference_line_and_a_line_absent_for
     assert [n for n, r in got.items() if r["is_reference"]] == ["二十年前的旧员工"]
     assert got["红衣前台"]["absent_chapters"] == 6 >= got["红衣前台"]["absent_notice"]
     assert got["公司的真正主人"]["absent_chapters"] is None and got["二十年前的旧员工"]["absent_chapters"] is None
+    assert got["同期入职的老周"]["open"] is False  # 线库「已收」分组里有一条线
 
 
 def test_seed_has_two_planted_seeds_one_closed_and_a_planned_one_without_closing_the_line(tmp_path):
@@ -82,7 +83,7 @@ def test_seed_has_two_planted_seeds_one_closed_and_a_planned_one_without_closing
     nid = made["novel_id"]
     status = {s["what"]: s["status"] for s in seeds.list_seeds(tmp_path, nid)}
     assert status == {
-        "手册第十三条后面多出的三页空白": "closed",
+        "手册第十三条后面多出三页空白": "closed",
         "前台抽屉里上了锁的名册": "planted",
         "档案柜里少了一格": "planned",
     }
@@ -124,7 +125,7 @@ def test_seed_has_four_beats_one_on_a_line_one_free_one_pending_and_one_in_a_sug
     assert [bool(b["line"]) for b in got] == [True, False, False, False]
     assert [b["state"] for b in got] == ["", "", "pending", ""]
     assert [b["card"] and b["card"]["pending"] for b in got] == [None, None, None, plan.PENDING_NEW]
-    assert got[0]["line"]["id"] == made["lines"]["main"] and got[0]["kind"] == "进展"
+    assert got[0]["line"]["id"] == made["lines"]["main"]
 
 
 def test_seed_has_an_empty_card_in_the_volume_without_beats(tmp_path):
@@ -223,9 +224,10 @@ def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
     assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_a_new_volume_walks_through_the_mainline_step(tmp_path):
-    """浏览器验收走的卷页主线：问开头 -> 答 -> 问卷末 -> 答 -> 起草 -> 看稿 -> 存下，书里有了主线、这一卷有了节拍。"""
+    """浏览器验收走的卷页两步：主线问开头 -> 答 -> 问卷末 -> 答 -> 起草 -> 看稿 -> 存下（书里有了主线、这一卷有了节拍），
+    接着直接收到卷纲稿 -> 存下，这一卷有了卷纲。"""
     app, _ = fake_app.build(tmp_path)
     svc = app.state.service
     nid = svc.create_novel("")
@@ -244,14 +246,17 @@ def test_a_new_volume_walks_through_the_mainline_step(tmp_path):
     assert "卷末" in asked[0]["question"]
     drafted = list(svc.chat.send(nid, sid, scope, "卷末找到写下三页的人"))
     assert [e["event"] for e in drafted][-3:] == ["flow_draft", "step", "done"], drafted
-    saved = steps_of(list(svc.chat.step(nid, sid, "save", scope)))
-    assert saved[-1]["phase"] == "done"
-    assert [b["goal"] for b in beats.list_beats(tmp_path, nid, volume)] == [
-        "入职第一夜活下来",
-        "读懂手册多出的第一页",
-        "找到写下三页的人",
-    ]
-    assert svc.mainline_state(nid, volume) == "done"
+    saved = list(svc.chat.step(nid, sid, "save", scope))
+    [outline_draft] = [e["data"] for e in saved if e["event"] == "flow_draft"]
+    assert outline_draft["docs"][0]["name"] == "卷纲" and "preview" not in outline_draft
+    [step] = steps_of(saved)
+    assert (step["step_id"], step["index"], step["total"], step["phase"]) == ("outline", 1, 2, "review")
+    confirmed = [b["goal"] for b in beats.list_beats(tmp_path, nid, volume) if b["state"] == ""]
+    assert confirmed == ["入职第一夜活下来", "读懂手册多出的第一页", "找到写下三页的人"]
+    finished = steps_of(list(svc.chat.step(nid, sid, "save", scope)))
+    assert finished[-1]["phase"] == "done"
+    assert plan.section_text(plan.read_outline(tmp_path, nid, volume=volume), "这一卷讲什么")
+    assert svc.volume_flow_state(nid, volume) == "done"
 
 
 # ---- 聊整卷、聊新故事卡的脚本（第 7 轮 ㉓）----
@@ -308,11 +313,11 @@ def test_saying_deleted_on_the_world_page_reads_and_edits_beats(tmp_path):
     assert beats.list_beats(tmp_path, nid, volume) == before
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 @pytest.mark.no_auto_volume
-def test_seed_mainline_state_is_done_for_the_first_volume_and_pending_for_the_second(tmp_path):
+def test_seed_volume_flow_state_is_done_for_the_first_volume_and_pending_for_the_second(tmp_path):
     app, made = fake_app.build(tmp_path)
     svc = app.state.service
     nid = made["novel_id"]
-    assert svc.mainline_state(nid, made["volume"]) == "done"
-    assert svc.mainline_state(nid, made["volume2"]) == "pending"
+    assert svc.volume_flow_state(nid, made["volume"]) == "done"
+    assert svc.volume_flow_state(nid, made["volume2"]) == "pending"

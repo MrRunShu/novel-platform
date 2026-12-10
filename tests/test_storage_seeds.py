@@ -92,13 +92,13 @@ def test_seed_ids_share_the_object_id_space(tmp_path, nid):
         assert not ids.is_free(s, seed["id"])  # 伏笔登记在 ids._MODELS 里，别的对象不会撞它的 id
 
 
-def test_deleting_a_seed_is_refused_while_a_closure_points_at_it(tmp_path, nid):
+def test_deleting_a_seed_is_refused_while_a_node_closes_it(tmp_path, nid):
     line = _line(tmp_path, nid)
     seed = seeds.add_seed(tmp_path, nid, "猎枪")
     _mark_planted(tmp_path, nid, seed["id"])
-    lines.add_record(tmp_path, nid, line["id"], "收束", "开枪", closes_seed_id=seed["id"])
-    with pytest.raises(InvalidInput, match="收束"):
-        seeds.delete_seed(tmp_path, nid, seed["id"])  # 不然那条收束会悄悄变成"收这条线"
+    lines.add_record(tmp_path, nid, line["id"], "开枪", closes_seed_id=seed["id"])
+    with pytest.raises(InvalidInput, match="已经有节点收了这笔伏笔"):
+        seeds.delete_seed(tmp_path, nid, seed["id"])  # 不然那个节点的"收了哪一笔"会被悄悄清空
 
 
 def test_deleting_a_line_keeps_its_seeds_without_a_line(tmp_path, nid):
@@ -122,14 +122,14 @@ def test_unclosed_seeds_lists_only_planted_seeds_that_are_not_closed(tmp_path, n
     got = seeds.unclosed_seeds(tmp_path, nid)
     assert [(x["code"], x["what"]) for x in got] == [("S1", "猎枪"), ("S2", "怀表")]
     assert waiting["id"] not in [x["id"] for x in got]
-    lines.add_record(tmp_path, nid, line["id"], "收束", "开枪", closes_seed_id=first["id"])
+    lines.add_record(tmp_path, nid, line["id"], "开枪", closes_seed_id=first["id"])
     assert [(x["code"], x["what"]) for x in seeds.unclosed_seeds(tmp_path, nid)] == [("S1", "怀表")]
 
 
 def test_a_seed_made_for_a_long_seed_record_cuts_the_text_instead_of_failing(tmp_path, nid):
     line = _line(tmp_path, nid)
     long_text = "很" * 600  # 线上记录原文可以到 2000 字，伏笔的 what 最长 500
-    record = lines.add_record(tmp_path, nid, line["id"], "伏笔", long_text)
+    record = lines.add_record(tmp_path, nid, line["id"], long_text)
     made = seeds.add_seed(tmp_path, nid, long_text, line_id=line["id"], record_id=record["id"])
     assert len(made["what"]) == plan.TEXT_MAX and made["what"].endswith("…")
     assert made["status"] == "planted"
@@ -146,13 +146,14 @@ def test_unclosed_seeds_leave_out_seeds_on_a_reference_line_like_the_seed_view(t
     assert [x["what"] for x in seeds.list_seeds(tmp_path, nid)] == ["普通线上的"]
 
 
-def test_one_seed_record_on_two_lines_is_listed_once_per_line(tmp_path, nid):
+def test_a_record_on_two_lines_is_one_seed_only_through_its_plant(tmp_path, nid):
     first, second = _line(tmp_path, nid, "甲线"), _line(tmp_path, nid, "乙线")
-    record = lines.add_record(tmp_path, nid, first["id"], "伏笔", "一把钥匙")
-    lines.set_entries(tmp_path, nid, record["id"], [(first["id"], "伏笔"), (second["id"], "伏笔")])
+    record = lines.add_record(tmp_path, nid, first["id"], "一把钥匙")
+    lines.set_entries(tmp_path, nid, record["id"], [(first["id"],), (second["id"],)])
+    assert seeds.list_seeds(tmp_path, nid) == []  # 记录本身不是伏笔
+    lines.set_marks(tmp_path, nid, record["id"], first["id"], plants=[{"what": "钥匙"}], closes=None)
     got = seeds.list_seeds(tmp_path, nid)
-    assert sorted(x["line_name"] for x in got) == ["乙线", "甲线"]
-    assert {x["record_id"] for x in got} == {record["id"]} and {x["id"] for x in got} == {None}  # 前端靠 line_id 区分
+    assert [(x["what"], x["line_name"], x["record_id"]) for x in got] == [("钥匙", "甲线", record["id"])]
 
 
 def test_seeds_of_card_chapters_gives_the_same_as_asking_chapter_by_chapter(tmp_path, nid, vol, card):
@@ -164,35 +165,31 @@ def test_seeds_of_card_chapters_gives_the_same_as_asking_chapter_by_chapter(tmp_
     assert [x["what"] for x in got[ch1]["plant"]] == ["甲"] and [x["what"] for x in got[ch2]["close"]] == ["甲"]
 
 
-def test_seed_view_merges_seed_rows_and_unattached_seed_records(tmp_path, nid, vol, card):
+def test_seed_view_lists_seed_rows_with_status_place_and_filters(tmp_path, nid, vol, card):
     cardplan.replace_plan(tmp_path, nid, CARD, _plan(None, None), volume=vol)
     ch1, ch2 = _chapters(tmp_path, nid, vol)
     plain, reference = _line(tmp_path, nid, "普通"), _line(tmp_path, nid, "参照")
     lines.edit_line(tmp_path, nid, reference["id"], is_reference=True)
     row_only = seeds.add_seed(tmp_path, nid, "计划埋的", line_id=plain["id"], chapter_id=ch1, plan_close="第三卷")
-    lone = lines.add_record(tmp_path, nid, plain["id"], "伏笔", "没有 seeds 行的伏笔", chapter_id=ch2)
-    backed = lines.add_record(tmp_path, nid, plain["id"], "伏笔", "有 seeds 行的伏笔", chapter_id=ch2)
+    lines.add_record(tmp_path, nid, plain["id"], "没有 seeds 行的记录", chapter_id=ch2)
+    backed = lines.add_record(tmp_path, nid, plain["id"], "有 seeds 行的伏笔", chapter_id=ch2)
     backed_seed = seeds.add_seed(tmp_path, nid, "有 seeds 行的伏笔", line_id=plain["id"], record_id=backed["id"])
-    lines.add_record(tmp_path, nid, plain["id"], "伏笔", "待确认的", chapter_id=ch2, state=lines.PENDING)
-    lines.add_record(tmp_path, nid, plain["id"], "进展", "不是伏笔", chapter_id=ch2)
-    lines.add_record(tmp_path, nid, reference["id"], "伏笔", "参照线上的", chapter_id=ch2)
+    lines.add_record(tmp_path, nid, plain["id"], "待确认的", chapter_id=ch2, state=lines.PENDING)
+    lines.add_record(tmp_path, nid, plain["id"], "不是伏笔", chapter_id=ch2)
+    lines.add_record(tmp_path, nid, reference["id"], "参照线上的", chapter_id=ch2)
     seeds.add_seed(tmp_path, nid, "挂在参照线上", line_id=reference["id"])
 
     got = seeds.list_seeds(tmp_path, nid)
-    assert [(x["what"], x["kind"], x["status"]) for x in got] == [
-        ("计划埋的", "seed", "planned"),
-        ("没有 seeds 行的伏笔", "record", "planted"),
-        ("有 seeds 行的伏笔", "seed", "planted"),  # 有 seeds 行的以那一行为准，不再按记录重复列一次
-    ]
+    assert [(x["what"], x["status"]) for x in got] == [("计划埋的", "planned"), ("有 seeds 行的伏笔", "planted")]
+    assert all("kind" not in x for x in got)  # 伏笔只有 seeds 一处来源：没有 seeds 行的记录不列
     by_what = {x["what"]: x for x in got}
     assert by_what["计划埋的"]["plan_close"] == "第三卷" and by_what["计划埋的"]["chapter_label"].endswith("第 1 章")
-    assert by_what["没有 seeds 行的伏笔"]["id"] is None and by_what["没有 seeds 行的伏笔"]["record_id"] == lone["id"]
     assert by_what["有 seeds 行的伏笔"]["id"] == backed_seed["id"]
     assert [x["what"] for x in seeds.list_seeds(tmp_path, nid, status="planned")] == ["计划埋的"]
-    assert len(seeds.list_seeds(tmp_path, nid, status="planted")) == 2
-    assert len(seeds.list_seeds(tmp_path, nid, volume=1)) == 3
+    assert len(seeds.list_seeds(tmp_path, nid, status="planted")) == 1
+    assert len(seeds.list_seeds(tmp_path, nid, volume=1)) == 2
     assert seeds.list_seeds(tmp_path, nid, volume=2) == []
-    lines.add_record(tmp_path, nid, plain["id"], "收束", "收", closes_seed_id=backed_seed["id"])
+    lines.add_record(tmp_path, nid, plain["id"], "收", closes_seed_id=backed_seed["id"])
     assert [x["what"] for x in seeds.list_seeds(tmp_path, nid, status="closed")] == ["有 seeds 行的伏笔"]
 
 
@@ -348,3 +345,15 @@ def test_update_chapter_plan_replaces_planned_seeds_and_closes_in_one_transactio
 def test_proposals_drop_for_chapters_ignores_an_empty_list(tmp_path, nid):
     with db.session(tmp_path, nid) as s:
         proposals.drop_for_chapters(s, [])
+
+
+def test_seed_view_lists_only_seed_rows(tmp_path, nid):
+    line = _line(tmp_path, nid)
+    record = lines.add_record(tmp_path, nid, line["id"], "抽屉上了锁")
+    seeds.add_seed(tmp_path, nid, "名册", record_id=record["id"], line_id=line["id"])
+    [only] = seeds.list_seeds(tmp_path, nid)
+    assert (only["what"], only["status"]) == ("名册", "planted") and "kind" not in only
+    [unclosed] = seeds.unclosed_seeds(tmp_path, nid)
+    assert (unclosed["code"], unclosed["what"]) == ("S1", "名册")  # 两处口径一致
+    [rec] = lines.read_line(tmp_path, nid, line["id"])["records"]
+    assert rec["plants"] == [{"id": only["id"], "what": "名册"}]

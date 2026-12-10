@@ -353,9 +353,9 @@ class ChatManager:
         if kind == "card" or (kind == "volume" and page.new_card):
             return _CARD
         if kind == "volume":
-            # 这一卷的主线还要走（Service.mainline_state 说了算）：交给流程；否则照旧自由聊天
+            # 这一卷的固定步骤（主线、卷纲）还要走（Service.volume_flow_state 说了算）：交给流程；否则照旧自由聊天
             volume = parse_chat_scope(page.scope)[1]
-            return _OPENING if self._service.mainline_state(novel_id, volume) == "pending" else _VOLUME
+            return _OPENING if self._service.volume_flow_state(novel_id, volume) == "pending" else _VOLUME
         return _OPENING if is_opening(self._service.root, novel_id, self._service.steps) else _WORLD
 
     def _tool_context(

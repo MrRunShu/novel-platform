@@ -592,7 +592,7 @@ def test_models_have_the_documented_columns():
         "touched",
         "outline_directions",
         "outline_proposal",
-        "mainline_done",
+        "steps_done",
     ]
     assert [c.name for c in Card.__table__.columns] == [
         "id",
@@ -905,7 +905,7 @@ def test_a_null_world_done_does_not_break_the_upgrade(tmp_path, nid):
 
 def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tmp_path, nid):
     line = lines.create_line(tmp_path, nid, "线甲", "作用")
-    record = lines.add_record(tmp_path, nid, line["id"], "伏笔", "原文")
+    record = lines.add_record(tmp_path, nid, line["id"], "原文")
     engine = db.engine_for(tmp_path, nid)
     with engine.begin() as conn:
         for column in ("is_main", "is_long", "is_reference", "main_impact", "planned_clash", "people_note"):
@@ -931,9 +931,12 @@ def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tm
         assert inspector.has_table("seeds")
         assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
         old = conn.execute(
-            text("SELECT l.is_main, l.main_impact, e.kind, e.relation, e.closes_seed_id FROM lines l, line_entries e")
+            text(
+                "SELECT l.is_main, l.main_impact, e.closes_line, e.relation, e.closes_seed_id FROM lines l, line_entries e"
+            )
         ).one()
-        assert tuple(old) == (0, "", "伏笔", "", None)
+        assert tuple(old) == (0, "", 0, "", None)
+        assert "kind" not in {c["name"] for c in inspector.get_columns("line_entries")}
     got = lines.read_line(tmp_path, nid, line["id"])
     assert (got["is_main"], got["records"][0]["text"], got["records"][0]["entries"][0]["relation"]) == (
         False,

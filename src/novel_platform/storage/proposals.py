@@ -1,4 +1,4 @@
-"""待确认的东西（模型提出、等作者确认）和"线引用"的清理，全部收 Session、只依赖 models。
+"""待确认的东西（模型提出、等作者确认）和"线引用"的清理，全部收 Session、只依赖 models 和 errors。
 删章、删卡（plan）和重写、回到待写（resources）、删线（lines）都要清它们，放在这里 plan 才能在自己的事务里调，
 不用反过来依赖 lines、resources。
 """
@@ -6,8 +6,8 @@
 from sqlalchemy import Text, cast, delete, or_, select, update
 from sqlalchemy.orm import Session
 
+from novel_platform.errors import InvalidInput
 from novel_platform.storage.models import (
-    LINE_KINDS,
     Card,
     Chapter,
     Line,
@@ -22,12 +22,13 @@ from novel_platform.storage.models import (
 )
 
 PENDING = "pending"  # 线、记录、资源、资源变化共用：模型提出、等作者确认
+PLANT_CLOSED = "这条记录埋下的伏笔已经被收了，先改收它的那个节点"
 
 # 存着线 id 的 JSON 列：(表, 列, 列表项里放 id 的键；None 表示列表项本身就是 id)。删线时清引用只此一处
 LINE_REFS = (
     (Chapter, "lines", "line_id"),
     (Unit, "lines", "line_id"),
-    (Card, "attached_lines", "line_id"),
+    (Card, "attached_lines", None),
     (Card, "candidate_lines", None),
     (Volume, "line_ids", None),
 )
@@ -66,14 +67,56 @@ def purge_refs(s: Session, line_id: str) -> None:
     drop_refs(s, LINE_REFS, line_id)
 
 
+def split_plants(s: Session, record_ids: list[str]) -> tuple[list[Seed], list[Seed]]:
+    """seeds.record_id 指着这些记录的伏笔分成两种：(节点自己埋下的, 规划里计划的)。
+    节点自己埋下的是记录有了以后才建的（add_record / set_marks 的 plants、手动给记录记一笔、升级时伏笔记录转的行，created 不早于记录）；
+    规划时建的计划伏笔早在章写出来之前就有，写完后更新确认「写出来了」时才指向记录（seeds.mark_planted），created 早于记录。
+    区分只在这一处：删记录、删线、改埋下时，自己埋下的跟着走，计划伏笔只解除指向、留在作者的计划里。"""
+    rows = s.execute(
+        select(Seed, LineRecord.created)
+        .join(LineRecord, LineRecord.id == Seed.record_id)
+        .where(Seed.record_id.in_(record_ids))
+    ).all()
+    own = [seed for seed, record_created in rows if seed.created >= record_created]
+    planned = [seed for seed, record_created in rows if seed.created < record_created]
+    return own, planned
+
+
+def closed_among(s: Session, seed_ids: list[str], *, besides: list[str] = ()) -> set[str]:
+    """这些伏笔里被节点收了的（besides 里的记录收的不算：它们自己也要删了）。"""
+    return set(
+        s.scalars(
+            select(LineEntry.closes_seed_id).where(
+                LineEntry.closes_seed_id.in_(seed_ids), LineEntry.record_id.not_in(list(besides))
+            )
+        )
+    )
+
+
+def drop_plants(s: Session, record_ids: list[str], *, keep_closed: bool) -> None:
+    """这些记录要删了：它们自己埋下的伏笔跟着走；计划伏笔（split_plants）只解除指向，留着。
+    自己埋下的里有被别的节点收了的：keep_closed 时留着（伏笔仍是已埋、带位置快照），否则报 PLANT_CLOSED、什么都不删。"""
+    own, planned = split_plants(s, record_ids)
+    closed = closed_among(s, [p.id for p in own], besides=record_ids)
+    if closed and not keep_closed:
+        raise InvalidInput(PLANT_CLOSED)
+    for seed in planned:
+        seed.record_id = None
+    s.flush()
+    s.execute(delete(Seed).where(Seed.id.in_([p.id for p in own if p.id not in closed])))
+
+
 def remove_line(s: Session, line: Line) -> None:
-    """删线：只属于这条线的记录一起删；汇流在别的线上的记录留着。引用它的 JSON 在同一事务里清掉（并入时引用已先改指，这里无事可清）。"""
+    """删线：只属于这条线的记录一起删；汇流在别的线上的记录留着。删掉的记录埋下的伏笔：没被收的一并删，
+    被收了的留着（删线是更大的动作，不为它挡住；线删了它就成了不挂线的伏笔）。
+    引用它的 JSON 在同一事务里清掉（并入时引用已先改指，这里无事可清）。"""
     in_line = set(s.scalars(select(LineEntry.record_id).where(LineEntry.line_id == line.id)))
     elsewhere = set(
         s.scalars(
             select(LineEntry.record_id).where(LineEntry.record_id.in_(list(in_line)), LineEntry.line_id != line.id)
         )
     )
+    drop_plants(s, list(in_line - elsewhere), keep_closed=True)
     s.execute(delete(LineRecord).where(LineRecord.id.in_(list(in_line - elsewhere))))
     s.execute(delete(Line).where(Line.id == line.id))
     purge_refs(s, line.id)
@@ -148,30 +191,16 @@ def union_rejected_lines(s: Session, volume_id: str) -> list[dict]:
     return list(merged.values())[-REJECTED_LINES_MAX:]
 
 
-def _first_planned_kind(s: Session, card_id: str, line_id: str) -> str:
-    """这张卡规划里第一处引用这条线的种类：先章（按先后）、再单元；都没有取"伏笔"。"""
-    chapters = s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))
-    units = s.scalars(select(Unit).where(Unit.card_id == card_id).order_by(Unit.position))
-    for row in (*chapters, *units):
-        for use in row.lines:
-            if use["line_id"] == line_id:
-                return use["kind"]
-    return LINE_KINDS[0]
-
-
 def attach_accepted_line(s: Session, line: Line, fingerprint) -> None:
-    """作者采纳一条规划建的新线候选：把它挂到每张把它记作候选的卡上（候选线会被几张卡复用），动作取该卡规划里写的种类。
+    """作者采纳一条规划建的新线候选：把它挂到每张把它记作候选的卡上（候选线会被几张卡复用）。
     已挂着的不动。挂线会改变规划输入指纹，所以只对"指纹本来对得上"的卡一并重算 planned_inputs，免得页面误报"规划还没更新"；
     本来就对不上的不重算（别把作者的改动盖掉）。fingerprint 是 卡行 -> 指纹 的函数，由 plan 提供（这里不能依赖 plan）。
     写完后更新提的线、聊天里提的线不进 candidate_lines，所以不挂。"""
     for card in s.scalars(select(Card).where(cast(Card.candidate_lines, Text).like(f"%{line.id}%"))):
-        if line.id not in card.candidate_lines or any(a["line_id"] == line.id for a in card.attached_lines):
+        if line.id not in card.candidate_lines or line.id in card.attached_lines:
             continue
         current = card.planned_inputs and card.planned_inputs == fingerprint(card)
-        card.attached_lines = [
-            *card.attached_lines,
-            {"line_id": line.id, "kind": _first_planned_kind(s, card.id, line.id)},
-        ]
+        card.attached_lines = [*card.attached_lines, line.id]
         if current:
             card.planned_inputs = fingerprint(card)
 
@@ -220,34 +249,42 @@ def _pending_in_scope(s: Session, chapter_ids: list[str], card_id: str | None) -
 def pending_items(s: Session, chapter_ids: list[str], card_id: str | None = None) -> list[dict]:
     """_pending_in_scope 选出的东西，加上这张卡挂着或规划时建的待确认的线，列成给界面的明细（采纳、拒绝都只需要 id，走 /pending）：
     {id, kind: line | record | resource, name, tag, text, note}。
-      line     新线候选：name 线名，tag 这张卡要对它做什么（伏笔 / 进展 / 收束；没挂在卡上是空串），text 作用；
-      record   线上的记录：name 所属线，tag 种类，text 原文，note 说明；
+      line     新线候选：name 线名，tag 空串，attached 挂没挂在这张卡上，text 作用；
+      record   线上的记录：name 所属线，tag 空串，text 原文，note 说明；
       resource 资源变化：name「人物 · 资源」，tag 变化种类，text 变化后的状态，note 说明；
                新资源还待确认时 id 是资源的 id（采纳、拒绝连带它的变化，单采纳变化会留下一条没有资源的变化），
                所以同一个新资源的几条变化 id 相同；change_id 永远是这一条变化自己的 id（改说明、当列表的 key 用它）。
     顺序：线、记录、资源。"""
     record_ids, touched, changes = _pending_in_scope(s, chapter_ids, card_id)
-    attached: dict[str, str] = {}
+    attached: set[str] = set()
     line_ids = set(touched)
     if card_id is not None and (card := s.get(Card, card_id)) is not None:
-        attached = {a["line_id"]: a["kind"] for a in card.attached_lines}
-        line_ids |= set(card.candidate_lines) | set(attached)
+        attached = set(card.attached_lines)
+        line_ids |= set(card.candidate_lines) | attached
     new_lines = s.scalars(select(Line).where(Line.id.in_(list(line_ids)), Line.state == PENDING).order_by(Line.serial))
     items = [
-        {"id": x.id, "kind": "line", "name": x.name, "tag": attached.get(x.id, ""), "text": x.role, "note": ""}
+        {
+            "id": x.id,
+            "kind": "line",
+            "name": x.name,
+            "tag": "",
+            "attached": x.id in attached,
+            "text": x.role,
+            "note": "",
+        }
         for x in new_lines
     ]
     records = s.execute(
-        select(LineRecord, Line.name, LineEntry.kind)
+        select(LineRecord, Line.name)
         .join(LineEntry, LineEntry.record_id == LineRecord.id)
         .join(Line, Line.id == LineEntry.line_id)
         .where(LineRecord.id.in_(record_ids))
         .order_by(LineRecord.created, LineRecord.id, Line.serial)
     )
     first_entry = {}  # 汇流在几条线上的记录只列一次，算它在第一条线上
-    for r, line, kind in records:
+    for r, line in records:
         first_entry.setdefault(
-            r.id, {"id": r.id, "kind": "record", "name": line, "tag": kind, "text": r.text, "note": r.note}
+            r.id, {"id": r.id, "kind": "record", "name": line, "tag": "", "text": r.text, "note": r.note}
         )
     items += first_entry.values()
     for change in changes:

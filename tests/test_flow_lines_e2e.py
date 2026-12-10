@@ -51,22 +51,22 @@ def _update(records=(), changes=(), new_lines=()) -> str:
     )
 
 
-def _record(line, kind, quote, note=""):
-    return {"线": line, "种类": kind, "原文": quote, "说明": note}
+def _record(line, quote, note=""):
+    return {"线": line, "原文": quote, "说明": note}
 
 
 UPDATES = [
-    _update([_record(NOTES, "进展", Q1, "粗拟计划")]),
+    _update([_record(NOTES, Q1, "粗拟计划")]),
     _update(
-        [_record(DEBT, "进展", Q2, "卖股份还债")],
+        [_record(DEBT, Q2, "卖股份还债")],
         [
             {"人物": "克莱恩", "资源": "股份", "变化": "变化", "结果": "待卖", "说明": "托艾辛格卖"},
             {"人物": "克莱恩", "资源": "项链和毒素瓶", "变化": "变化", "结果": "待卖", "说明": "交给莎伦"},
         ],
     ),
-    _update([_record(RED, "伏笔", Q3, "第二张高背椅")], new_lines=[{"名称": RED, "作用": RED_ROLE}]),
+    _update([_record(RED, Q3, "第二张高背椅")], new_lines=[{"名称": RED, "作用": RED_ROLE}]),
     _update(
-        [_record(RED, "伏笔", Q4, "恶灵脱困"), _record(LINK, "伏笔", Q5)],
+        [_record(RED, Q4, "恶灵脱困"), _record(LINK, Q5)],
         [{"人物": "克莱恩", "资源": "莎伦的收信地址", "变化": "获得", "说明": ""}],
         # 红祭司是本卡规划时建的候选线，写后更新看得到它，直接记录即可，不必再列进新线候选
         [{"名称": LINK, "作用": "之后和莎伦的往来"}],
@@ -80,8 +80,8 @@ PROPOSED = [
 ]
 
 
-def _use(name, kind, note=""):
-    return {"线": name, "种类": kind, "说明": note}
+def _use(name, note=""):
+    return {"线": name, "说明": note}
 
 
 def _need(*names):
@@ -90,7 +90,7 @@ def _need(*names):
 
 def _plan_reply() -> str:
     """附录 1.3/1.5 的格式：三个单元、四章、新线候选红祭司、股份变化（待卖）发生在第 2 章、收信地址获得在第 4 章。
-    第 3 章另带一条盗笔记的进展：红祭司这条线还是待确认的，写章不发它，要有一条已确认的线才能看出"涉及的线"段发什么。"""
+    第 3 章另带一条盗笔记的记录：红祭司这条线还是待确认的，写章不发它，要有一条已确认的线才能看出"涉及的线"段发什么。"""
     body = {
         "故事": "克莱恩立起富翁身份，凑钱还债，又和莎伦探遗迹。",
         "终点": ENDPOINT,
@@ -101,21 +101,21 @@ def _plan_reply() -> str:
                 "名称": "立富翁身份，开篇",
                 "功能": ["交代世界观，开启这一卷"],
                 "次要目标": [],
-                "线": [_use(NOTES, "进展", "租房")],
+                "线": [_use(NOTES, "租房")],
             },
             {
                 "单元": 2,
                 "名称": "托艾辛格卖股份",
                 "功能": ["交代资源的去向"],
                 "次要目标": [],
-                "线": [_use(DEBT, "进展", "还债")],
+                "线": [_use(DEBT, "还债")],
             },
             {
                 "单元": 3,
                 "名称": "和莎伦探遗迹",
                 "功能": ["揭示世界观"],
                 "次要目标": [],
-                "线": [_use(RED, "伏笔", "高背椅")],
+                "线": [_use(RED, "高背椅")],
             },
         ],
         "章表": [
@@ -128,7 +128,7 @@ def _plan_reply() -> str:
                 "章末情形": "克莱恩写下了第一页计划。",
                 "需要的设定": _need("克莱恩"),
                 "不发的东西": [],
-                "线": [_use(NOTES, "进展", "粗拟计划")],
+                "线": [_use(NOTES, "粗拟计划")],
             },
             {
                 "章号": 2,
@@ -139,7 +139,7 @@ def _plan_reply() -> str:
                 "章末情形": "莎伦收下了项链和毒素瓶。",
                 "需要的设定": _need("克莱恩", "莎伦"),
                 "不发的东西": [],
-                "线": [_use(DEBT, "进展", "托人卖股份还债")],
+                "线": [_use(DEBT, "托人卖股份还债")],
             },
             {
                 "章号": 3,
@@ -150,7 +150,7 @@ def _plan_reply() -> str:
                 "章末情形": "两人站在第二张高背椅前，还没弄清它是做什么的。",
                 "需要的设定": _need("克莱恩", "莎伦"),
                 "不发的东西": [{"名称": "恶灵已脱困", "类型": "情节", "关键词": ["恶灵已经脱困", "恶灵不在了"]}],
-                "线": [_use(RED, "伏笔", "第二张高背椅"), _use(NOTES, "进展", "照计划去教堂")],
+                "线": [_use(RED, "第二张高背椅"), _use(NOTES, "照计划去教堂")],
             },
             {
                 "章号": 4,
@@ -161,7 +161,7 @@ def _plan_reply() -> str:
                 "章末情形": ENDPOINT,
                 "需要的设定": _need("克莱恩", "莎伦"),
                 "不发的东西": [],
-                "线": [_use(RED, "伏笔", "恶灵可能已脱困")],
+                "线": [_use(RED, "恶灵可能已脱困")],
             },
         ],
         "资源变化": [
@@ -180,11 +180,11 @@ def _replan_reply() -> str:
     body = json.loads(plan_reply(3))
     body["单元表"] = [
         {"单元": 1, "名称": "新一", "功能": ["开头"], "次要目标": [], "线": []},
-        {"单元": 2, "名称": "新二", "功能": ["收尾"], "次要目标": [], "线": [_use("达尼兹", "伏笔", "埋下")]},
+        {"单元": 2, "名称": "新二", "功能": ["收尾"], "次要目标": [], "线": [_use("达尼兹", "埋下")]},
     ]
     for n, chapter in enumerate(body["章表"]):
         chapter["单元"] = 1 if n == 0 else 2
-        chapter["线"] = [_use("达尼兹", "伏笔", "埋下")] if n == 2 else []
+        chapter["线"] = [_use("达尼兹", "埋下")] if n == 2 else []
     body["新线候选"] = [{"名称": "达尼兹", "作用": "之后会找上门"}]
     return json.dumps(body, ensure_ascii=False)
 
@@ -233,8 +233,8 @@ def planned(tmp_path):
     plan.set_card_endpoint(tmp_path, nid, last, PREV_END, volume=vol1)
     notes = lines.create_line(tmp_path, nid, NOTES, NOTES_ROLE)
     debt = lines.create_line(tmp_path, nid, DEBT, "还清欠信使小姐的一万金币")
-    lines.add_record(tmp_path, nid, notes["id"], "伏笔", SEEDED_NOTES, chapter_id=ending)
-    lines.add_record(tmp_path, nid, debt["id"], "伏笔", SEEDED_DEBT, chapter_id=ending)
+    lines.add_record(tmp_path, nid, notes["id"], SEEDED_NOTES, chapter_id=ending)
+    lines.add_record(tmp_path, nid, debt["id"], SEEDED_DEBT, chapter_id=ending)
 
     card = plan.new_card_id(tmp_path, nid)
     plan.add_card(tmp_path, nid, card, "开头", "# 立富翁\n\n克莱恩立起富翁身份，凑钱还债，探遗迹。", volume=vol2)
@@ -299,7 +299,7 @@ def test_units_chapters_new_line_and_planned_resources_are_stored(planned):
         card = s.get(Card, planned.card)
         assert card.candidate_lines == [red.id]
         assert card.questions == [{"q": "红祭司这条线要不要长期留着？", "a": ""}]
-        assert [u.lines for u in stored][2] == [{"line_id": red.id, "kind": "伏笔", "note": "高背椅"}]
+        assert [u.lines for u in stored][2] == [{"line_id": red.id, "note": "高背椅", "closes_line": False}]
         rows = {c.position: c for c in s.scalars(select(Chapter).where(Chapter.card_id == planned.card))}
         assert [rows[n].unit_id for n in (1, 2, 3, 4)] == [stored[0].id, stored[1].id, stored[2].id, stored[2].id]
         assert [i["line_id"] for i in rows[3].lines] == [red.id, planned.notes]
@@ -355,7 +355,7 @@ def test_every_chapter_makes_the_four_calls_in_order_and_ends_with_the_proposal(
 def test_writing_chapter_three_sends_only_earlier_confirmed_records_and_no_later_plan(written):
     user = _call(written, 3, 0)[1]
     section = _sections(user)["涉及的线"]
-    assert f"### {NOTES}" in section and "本章要做：进展——照计划去教堂" in section
+    assert f"### {NOTES}" in section and "本章要做：照计划去教堂" in section
     assert f"「{SEEDED_NOTES}」" in section  # 此前已确认的记录
     assert Q1 not in section  # 第一章提出的记录还是待确认的，不发
     assert RED not in section  # 红祭司是待确认的候选线，整条不发
@@ -373,15 +373,15 @@ def test_everything_the_update_proposes_is_pending_and_positions_match_the_text(
     ids = [c["id"] for c in _chapters(written)]
     body = {n: plan.read_chapter(written.root, written.nid, ids[n - 1])["body"] for n in (1, 2, 3, 4)}
     expected = {
-        written.notes: [(1, "进展", Q1)],
-        written.debt: [(2, "进展", Q2)],
-        _line_id(written, RED): [(3, "伏笔", Q3), (4, "伏笔", Q4)],
-        _line_id(written, LINK): [(4, "伏笔", Q5)],
+        written.notes: [(1, Q1)],
+        written.debt: [(2, Q2)],
+        _line_id(written, RED): [(3, Q3), (4, Q4)],
+        _line_id(written, LINK): [(4, Q5)],
     }
     for line_id, wanted in expected.items():
         got = _pending(written.root, written.nid, line_id)
-        assert [(r["kind"], r["text"]) for r in got] == [(kind, text) for _, kind, text in wanted]
-        for rec, (n, _, text) in zip(got, wanted):
+        assert [r["text"] for r in got] == [text for _, text in wanted]
+        for rec, (n, text) in zip(got, wanted):
             assert (rec["card_id"], rec["chapter_id"]) == (written.card, ids[n - 1])
             assert body[n][rec["start"] : rec["end"]] == text
 

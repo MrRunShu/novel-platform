@@ -8,8 +8,6 @@ position 是同一个父对象下的顺序，从 1 起、连续（插入和删�
 from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
-LINE_KINDS = ("伏笔", "进展", "收束")  # 线上记录的三种；章和单元里"涉及的线"也用同样的种类
-
 
 class Base(DeclarativeBase):
     pass
@@ -64,8 +62,8 @@ class Volume(Base):
     outline_directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
     # 选定方向后 AI 写的卷纲草稿 {direction, body}，等作者采纳才落进卷纲；没有是 None
     outline_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
-    # 进卷页的固定一步「主线」做完或跳过了；老书升级时已有卷纲、节拍或故事卡的卷直接记为做完
-    mainline_done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # 卷页固定流程里做完或跳过的步骤 id（mainline、outline）
+    steps_done: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
     cards: Mapped[list["Card"]] = relationship(
         back_populates="volume", order_by="Card.position", cascade="all, delete-orphan", passive_deletes=True
@@ -101,7 +99,7 @@ class Card(Base):
     planned_resources: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
     idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这张卡的想法
     people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
-    attached_lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, kind}]
+    attached_lines: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # [线 id]
     questions: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{q, a}]，a 空＝待回答
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
     # 本次规划新建的候选线 id；重新规划或拒绝时按它清掉没人动过的候选线
@@ -147,7 +145,9 @@ class Chapter(Base):
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
     ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
     unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), default=None)
-    lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, kind, note}]
+    lines: Mapped[list[dict]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )  # [{line_id, note, closes_line}]；closes_line 缺了是假
     # 这一章勾选的"有什么戏"（名字取自 prompts/skill_switches.json 的 A 类），写章按它加载对应技巧
     switches: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 这一章的张力分：0＝没填，1–5＝平静…高潮；程序要比较、连成曲线，所以是整数不是文字
@@ -254,7 +254,7 @@ class Unit(Base):
     phase: Mapped[str] = mapped_column(Text, default="")  # 起承转合之一；功能性的单元为空
     functions: Mapped[list[str]] = mapped_column(JSON, default=list)
     secondary: Mapped[list[str]] = mapped_column(JSON, default=list)  # 一笔带过的次要目标
-    lines: Mapped[list[dict]] = mapped_column(JSON, default=list)  # [{line_id, kind, note}]
+    lines: Mapped[list[dict]] = mapped_column(JSON, default=list)  # [{line_id, note, closes_line}]，同章
 
 
 class Line(Base):
@@ -268,7 +268,7 @@ class Line(Base):
     role: Mapped[str] = mapped_column(Text, default="")  # 作用：这条线最终要到哪里
     serial: Mapped[int] = mapped_column(Integer)  # 颜色序号，由 books.line_serial 发
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
-    # 由哪条记录的收束开启；那条记录被删了就只是不再知道来历
+    # 由哪条收了线的记录开启；那条记录被删了就只是不再知道来历
     opened_by_record: Mapped[str | None] = mapped_column(
         ForeignKey("line_records.id", ondelete="SET NULL"), default=None
     )
@@ -284,7 +284,8 @@ class Line(Base):
 
 
 class LineRecord(Base):
-    """线上的一条记录：原文一段。种类不在这里，在 line_entries（同一条记录可以在几条线上各有种类）。
+    """线上的一条记录（线上的一个节点）：原文一段。它在每条线上各有一行 line_entries（收了什么记在那里）。
+    它埋下的伏笔是 seeds.record_id 指着它的行（只有已确认的记录有）。
     start/end 是原文在该章正文里的位置，不往正文里写标签。卡、章被删时记录留下，只是失去归属，
     所以创建时把当时的位置存成快照（vol_no 等），归属丢了以后排序和"隔了 N 章"还有依据。"""
 
@@ -306,22 +307,22 @@ class LineRecord(Base):
 
 
 class LineEntry(Base):
-    """记录在某条线上的种类（伏笔/进展/收束）。同一条记录在几条线上各有一行（同属）；并入、移到别的线、改种类都改这张表。
+    """记录在某条线上的一行。同一条记录在几条线上各有一行（同属）；并入、移到别的线都改这张表。
     relation 说明这一行是怎么挂上来的：空串＝同属，clash＝在这里和记录的另一条线相撞，merge＝在这里汇流。
-    closes_seed_id 只对收束有意义：空＝收这条线，非空＝收那一笔伏笔（同一句话可以在 A 线收线、在 B 线收伏笔）。"""
+    closes_seed_id＝在这条线上收了那一笔伏笔，closes_line＝收了这条线，两者至多一个（同一句话可以在 A 线收线、在 B 线收伏笔）。"""
 
     __tablename__ = "line_entries"
     __table_args__ = (Index("ix_line_entries_line", "line_id"),)
 
     record_id: Mapped[str] = mapped_column(ForeignKey("line_records.id", ondelete="CASCADE"), primary_key=True)
     line_id: Mapped[str] = mapped_column(ForeignKey("lines.id", ondelete="CASCADE"), primary_key=True)
-    kind: Mapped[str] = mapped_column(Text)
     relation: Mapped[str] = mapped_column(Text, default="", server_default="")
     closes_seed_id: Mapped[str | None] = mapped_column(ForeignKey("seeds.id", ondelete="SET NULL"), default=None)
+    closes_line: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 class Seed(Base):
-    """伏笔：可以不挂线。"收了没"不存，由收束算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
+    """伏笔：可以不挂线。"收了没"不存，由收了它的节点算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
     planted 为假的是规划里计划埋的（跟着章走，章被重新规划或删除时一起清）。vol_no 等是埋下时的位置快照，只对 planted 的有意义。"""
 
     __tablename__ = "seeds"
@@ -366,9 +367,9 @@ class Knowing(Base):
 
 
 class Beat(Base):
-    """节拍：一卷里的一个场景，按 position 排。"在写完的卡里"不存，靠卡的章现算（beats.is_card_done 一处）。
+    """节拍：一卷里的一个场景，按 position 排。节点状态（计划／写完待并入／已并入）不存，靠认领它的卡现算（beats.node_state 一处）。
     card_id 是合成它们的建议卡；卡被拒绝时 card_id 置空（记在卡的 released_beats 上），撤销拒绝再挂回。
-    state 为 "pending" 是模型提的、等作者采纳的节拍。kind 只对挂了线的有意义。"""
+    state 为 "pending" 是模型提的、等作者采纳的节拍。"""
 
     __tablename__ = "beats"
     __table_args__ = (Index("ix_beats_volume_position", "volume_id", "position"),)
@@ -380,7 +381,6 @@ class Beat(Base):
     who: Mapped[str] = mapped_column(Text, default="", server_default="")
     place: Mapped[str] = mapped_column(Text, default="", server_default="")
     line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
-    kind: Mapped[str] = mapped_column(Text, default="", server_default="")  # 伏笔／进展／收束；不挂线是空串
     goal: Mapped[str] = mapped_column(Text, default="", server_default="")  # 场景目标
     conflict: Mapped[str] = mapped_column(Text, default="", server_default="")
     outcome: Mapped[str] = mapped_column(Text, default="", server_default="")  # 结果和价值的变化

@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { errorText } from "../api.js";
 import { copyText } from "../clipboard.js";
 import { useLeaveGuard } from "../leaveGuard.js";
-import { LABELS } from "../labels.js";
+import { LABELS, LINES } from "../labels.js";
 import { lineVars } from "../lines/lineColors.js";
 import { selectedSpan } from "../lines/selectedSpan.js";
 import { markParagraph } from "../lines/markSegments.js";
@@ -23,13 +23,13 @@ export default {
   emits: ["editing"], // 进出修改状态：上层要在修改时收起底部操作条
   props: {
     paragraphs: { type: Array, required: true }, // [{text, author, offset}]，offset 是这一段在章正文里的起点
-    marks: { type: Array, default: () => [] }, // 线的标记 [{record_id, line_id, line_name, serial, kind, text, start, end}]，位置已是 UTF-16 下标
+    marks: { type: Array, default: () => [] }, // 线的标记 [{record_id, line_id, line_name, serial, plants, closes_seed, closes_line, text, start, end}]，位置已是 UTF-16 下标
     staleMarks: { type: Number, default: 0 }, // 位置对不上、画不出来的记录条数
     onRange: { type: Function, default: null }, // (记录 id, 起点, 终点) => Promise：存改过的范围；没有就不给"改范围"
     goLine: { type: Function, default: null }, // (线 id) => 去线库看这条线
     loadLines: { type: Function, default: null }, // () => Promise<书里的线>：选字标线时选线用
-    loadSeeds: { type: Function, default: null }, // () => Promise<没收的伏笔>：标成"收束"时选收哪一笔用
-    onMark: { type: Function, default: null }, // ({line_id, kind, note, start, end, text}) => Promise：新建一条记录；位置是 UTF-16 下标；没给就没有选字标线
+    loadSeeds: { type: Function, default: null }, // () => Promise<没收的伏笔>：「收了什么」选一笔伏笔时用
+    onMark: { type: Function, default: null }, // ({line_id, note, plants, closes, start, end, text}) => Promise：新建一条记录；位置是 UTF-16 下标；没给就没有选字标线
     onUnmark: { type: Function, default: null }, // (记录 id, 线 id) => Promise：删掉标记；没给就没有"删掉标记"
     paper: { type: Boolean, default: true }, // 稿纸黄；有人改过就是中性灰
     live: Boolean,
@@ -195,7 +195,7 @@ export default {
 
     return {
       showAi, editing, draft, busy, error, menu, hasUser, view, startEdit, doSave, onContext, doQuote, doCopy,
-      L: LABELS.marks, article, canPick, picker, del, delBusy, delError, submitMark, askDelete, doDelete, pop, range, lineVars, layers, openPop, popStyle, doGoLine, startRange, cancelRange, rangeSel, submitRange,
+      L: LABELS.marks, LINES, article, canPick, picker, del, delBusy, delError, submitMark, askDelete, doDelete, pop, range, lineVars, layers, openPop, popStyle, doGoLine, startRange, cancelRange, rangeSel, submitRange,
     };
   },
   template: `
@@ -232,7 +232,7 @@ export default {
             </template>
           </template>
           <template v-else>{{ p.text }}</template>
-          <span v-for="t in p.tags" :key="t.key" class="mtag" :style="lineVars(t.serial)">{{ L.title(t.line_name, t.kind) }}</span>
+          <span v-for="t in p.tags" :key="t.key" class="mtag" :style="lineVars(t.serial)">{{ L.title(t.line_name) }}</span>
           <span v-if="p.last" class="caret" aria-hidden="true"></span>
         </p>
       </article>
@@ -241,7 +241,8 @@ export default {
         <div class="ctx__veil" @click="pop = null"></div>
         <div class="mpop" role="dialog" :aria-label="L.popup" :style="popStyle">
           <div v-for="m in pop.marks" :key="m.record_id + m.line_id" class="mpop__item" :style="lineVars(m.serial)">
-            <div class="mpop__head"><span class="mpop__dot" aria-hidden="true"></span><span class="mpop__title">{{ L.title(m.line_name, m.kind) }}</span></div>
+            <div class="mpop__head"><span class="mpop__dot" aria-hidden="true"></span><span class="mpop__title">{{ L.title(m.line_name) }}</span></div>
+            <p v-for="(text, k) in LINES.marksOf(m)" :key="k" class="mpop__quote rec__rel">{{ text }}</p>
             <p class="mpop__quote">{{ L.quote(m.text) }}</p>
             <div class="mpop__acts">
               <button v-if="onRange" type="button" class="soft-btn soft-btn--bold mpop__btn" @click="startRange(m)">{{ L.range }}</button>

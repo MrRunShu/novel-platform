@@ -13,7 +13,6 @@ from novel_platform.storage import docs, ids, marks, novels, proposals, units
 from novel_platform.storage.files import now, read_text, write_text
 from novel_platform.storage.files import stamp as _stamp
 from novel_platform.storage.models import (
-    LINE_KINDS,
     Card,
     Chapter,
     Doc,
@@ -31,7 +30,9 @@ from novel_platform.storage.models import (
 log = logging.getLogger(__name__)
 
 POSITIONS = ("开头", "卷中部", "卷末尾")  # 卡的建议位置，库里的字段叫 slot；对外字典里仍叫 position
-STATUSES = ("施工中", "已完成")  # 默认是第一个
+STATUSES = ("施工中", "已并入正文")  # 默认是第一个
+# 只有 merge_card 能设成已并入；正文一变（_put_chapter、reset_to_planned、delete_chapter）、加待写章就退回施工中
+WORKING, MERGED = STATUSES
 SOURCES = ("self", "ai")  # 卡或章是作者自己写的、还是 AI 起草的；默认第一个
 AUTHOR_SOURCE = SOURCES[0]  # 重新规划时，来源是它的章是作者亲手加的，必须沿用
 # 卡上的建议卡状态（库字段 pending）。AI 规划完的结果要摆给作者看一眼再算数，所以一张卡可以"待采纳"；
@@ -149,16 +150,23 @@ def create_volume(root: Path, novel_id: str) -> str:
         return row.id
 
 
-def mainline_done(root: Path, novel_id: str, volume: str) -> bool:
-    """这一卷进卷页的固定一步「主线」做完或跳过了没有。"""
-    with novels.session(root, novel_id) as s:
-        return _volume(s, volume).mainline_done
+VOLUME_STEPS = ("mainline", "outline")  # 卷页固定流程的步骤 id，按先后
 
 
-def mark_mainline_done(root: Path, novel_id: str, volume: str) -> None:
-    """跳过「主线」这一步时记为做完；存下主线时由 beats.add_mainline 在同一事务里记。"""
+def volume_steps_done(root: Path, novel_id: str, volume: str) -> list[str]:
+    """这一卷卷页固定流程里做完或跳过的步骤 id。"""
     with novels.session(root, novel_id) as s:
-        _volume(s, volume).mainline_done = True
+        return list(_volume(s, volume).steps_done)
+
+
+def mark_volume_step_done(root: Path, novel_id: str, volume: str, step_id: str) -> None:
+    """记这一卷的某一步做完（跳过也算）；已记过不重复加。存下主线时由 beats.add_mainline 在同一事务里记。"""
+    if step_id not in VOLUME_STEPS:
+        raise InvalidInput(f"卷页没有这一步：{step_id!r}")
+    with novels.session(root, novel_id) as s:
+        row = _volume(s, volume)
+        if step_id not in row.steps_done:
+            row.steps_done = [*row.steps_done, step_id]  # JSON 列要整个换掉，原地 append 不会被发现
 
 
 def read_volume_name(root: Path, novel_id: str, *, volume: str) -> str:
@@ -206,7 +214,7 @@ def read_planning_inputs(root: Path, novel_id: str, volume: str, card_id: str | 
 
 
 def planning_fingerprint(
-    *, body: str, idea: str, questions: list[dict], attached_lines: list[dict], people: list[str]
+    *, body: str, idea: str, questions: list[dict], attached_lines: list[str], people: list[str]
 ) -> str:
     """规划输入的指纹：卡纲正文、一句话想法、已回答的问题、挂的线、对应的人物，稳定序列化后取哈希。
     "故事介绍"一节不算：重新规划会自己改写它，算进去规划完马上就"对不上"。
@@ -215,7 +223,7 @@ def planning_fingerprint(
         "body": " ".join(without_section(body, STORY_SECTION).split()),
         "idea": idea.strip(),
         "answered": [[q["q"], q["a"].strip()] for q in questions if q["a"].strip()],
-        "lines": sorted([a["line_id"], a["kind"]] for a in attached_lines),
+        "lines": sorted(attached_lines),
         "people": sorted(people),
     }
     return hashlib.sha1(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -492,11 +500,19 @@ def write_card(
             _place_card(s, volume, card)
 
 
-def set_card_status(root: Path, novel_id: str, card_id: str, status: str, *, volume: str) -> None:
-    if status not in STATUSES:
-        raise InvalidInput(f"状态必须是 {' / '.join(STATUSES)}：{status!r}")
+def check_mergeable(s: Session, card: Card) -> None:
+    """能不能并入正文：卡有章，而且章全写完。并入检查和并入共用这一处。"""
+    statuses = list(s.scalars(select(Chapter.status).where(Chapter.card_id == card.id)))
+    if not statuses or any(status != DONE for status in statuses):
+        raise InvalidInput("这张卡还有没写完的章，写完才能并入正文")
+
+
+def merge_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> None:
+    """把卡设成已并入正文（唯一的入口）。检查提示由 writing/merge.py 先给作者看，这里只挡没写完的卡。"""
     with novels.session(root, novel_id) as s:
-        card_row(s, card_id, volume).status = status
+        card = card_row(s, card_id, volume)
+        check_mergeable(s, card)
+        card.status = MERGED
 
 
 def check_text(value, label: str, limit: int) -> str:
@@ -570,11 +586,6 @@ def _check_people(s: Session, value) -> list[str]:
     return out
 
 
-def _check_attached(s: Session, value) -> list[dict]:
-    """挂在卡上的线 [{line_id, kind}]：校验同章里涉及的线，只是不带说明。"""
-    return [{"line_id": a["line_id"], "kind": a["kind"]} for a in _check_lines(s, value)]
-
-
 def _answer_questions(card: Card, answers) -> list[dict]:
     """answers 是 [{index, answer}]：index 是问题在 questions 里的序号（从 0 起），答案写在问题自己那一格。"""
     if not isinstance(answers, list):
@@ -620,7 +631,7 @@ def set_card_console(root: Path, novel_id: str, card_id: str, fields: dict, *, v
         if "people" in fields:
             card.people = _check_people(s, fields["people"])
         if "attached_lines" in fields:
-            card.attached_lines = _check_attached(s, fields["attached_lines"])
+            card.attached_lines = _check_line_ids(s, fields["attached_lines"])
         if "answers" in fields:
             card.questions = _answer_questions(card, fields["answers"])
         if "idea" in fields:
@@ -905,10 +916,11 @@ def read_card_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, 
 def _put_chapter(
     root: Path, novel_id: str, card_id: str, volume: str, chapter_id: str, text: str, status: str, source: str
 ) -> int:
-    """登记章（没有就加在这张卡末尾，有就只改状态）并写正文文件，返回第几章。待写章第一次落笔时，来源改成写它的人。"""
+    """登记章（没有就加在这张卡末尾，有就只改状态）并写正文文件，返回第几章。待写章第一次落笔时，来源改成写它的人。
+    写章、续写、重写、自动存盘、手改、改章名、取消重写时还原旧稿都经过这里，所以卡在这里退回施工中。"""
     check_chapter_id(chapter_id)
     with novels.session(root, novel_id) as s:
-        card_row(s, card_id, volume)
+        card_row(s, card_id, volume).status = WORKING  # 正文变了，已并入的卡要再并一次
         row = s.get(Chapter, chapter_id)
         if row is None:
             count = s.scalar(select(func.count()).select_from(Chapter).where(Chapter.card_id == card_id))
@@ -1028,7 +1040,7 @@ def delete_chapter(root: Path, novel_id: str, volume: str, card_id: str, chapter
     """删库里的这一章（后面的章自动前移，它们的 id 不变；看过记录由外键级联清，作者标记、这一章的待确认项在同一事务里清），
     提交后删正文文件（连 .bak）。撤销仓库归调用方清。"""
     with novels.session(root, novel_id) as s:
-        card_row(s, card_id, volume)
+        card_row(s, card_id, volume).status = WORKING  # 正文少了一章，已并入的卡要再并一次
         row = chapter_row(s, card_id, chapter_id)
         proposals.drop_proposals(s, [chapter_id])  # 先清：章一删外键就把记录的归属置空，按章就找不到了
         proposals.drop_for_chapters(s, [chapter_id])
@@ -1051,7 +1063,7 @@ def check_chapter_count(count: int, *, floor: int = MIN_CHAPTERS) -> None:
 def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, volume: str, task: str = "") -> dict:
     """在这张卡末尾加一个待写章（没有正文文件）。章数数的是卡里全部章记录。
     终点只存在卡上，最后一章的章末就是它；所以原来的最后一章不再是最后一章时，把此刻的终点留成它自己的章末情形（终点空着就不动它），
-    新章成为最后一章、沿用终点。卡有了没写的章，已完成的卡自动回到施工中（"已完成"不锁，只是个标记）。"""
+    新章成为最后一章、沿用终点。卡有了没写的章，已并入正文的卡自动回到施工中。"""
     task = check_text(task, "本章任务", TEXT_MAX)
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id, volume)
@@ -1063,7 +1075,7 @@ def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, volume: str,
                 .where(Chapter.card_id == card_id, Chapter.position == count)
                 .values(end_state=card.endpoint)
             )
-        card.status = STATUSES[0]
+        card.status = WORKING
         row = Chapter(
             id=ids.new_id(s),
             card_id=card_id,
@@ -1124,25 +1136,27 @@ def _check_unit(s: Session, value) -> str | None:
 
 
 def _check_lines(s: Session, value) -> list[dict]:
-    """这一章涉及的线 [{line_id, kind, note}]：线要存在，种类限伏笔/进展/收束，一条线只出现一次。"""
+    """这一章涉及的线 [{line_id, note, closes_line}]：线要存在，一条线只出现一次；closes_line（这一章计划收了这条线）
+    可以不给，不给是假，给了必须是布尔。存的时候总写出 closes_line。"""
     if not isinstance(value, list):
         raise InvalidInput("涉及的线必须是列表")
     out = []
     for item in value:
         if not isinstance(item, dict) or not isinstance(item.get("line_id"), str):
-            raise InvalidInput("涉及的线每一项要有 line_id、kind 和说明 note")
+            raise InvalidInput("涉及的线每一项要有 line_id 和说明 note")
         ids.check_id(item["line_id"], "线")
         if s.get(Line, item["line_id"]) is None:
             raise NotFound("找不到涉及的线")
-        if item.get("kind") not in LINE_KINDS:
-            raise InvalidInput(f"涉及的线的种类只能是 {' / '.join(LINE_KINDS)}：{item.get('kind')!r}")
         if any(o["line_id"] == item["line_id"] for o in out):
             raise InvalidInput("同一条线在一章里只能写一次")
+        closes_line = item.get("closes_line", False)
+        if not isinstance(closes_line, bool):
+            raise InvalidInput(f"涉及的线的 closes_line 只能是 true 或 false：{closes_line!r}")
         out.append(
             {
                 "line_id": item["line_id"],
-                "kind": item["kind"],
                 "note": check_text(item.get("note", ""), "线的说明", TEXT_MAX),
+                "closes_line": closes_line,
             }
         )
     return out
@@ -1245,7 +1259,7 @@ def reset_to_planned(root: Path, novel_id: str, card_id: str, chapter_id: str, *
     """让一章回到"待写"：删正文文件和 .bak、作者标记、看过记录，清摘要、检测结果、快照，保留计划字段。
     丢弃新写的章、撤销 AI 写章用；这样不会把作者填好的计划一起删掉。"""
     with novels.session(root, novel_id) as s:
-        card_row(s, card_id, volume)
+        card_row(s, card_id, volume).status = WORKING  # 这一章的正文没了，已并入的卡要再并一次
         row = chapter_row(s, card_id, chapter_id)
         row.status, row.summary, row.check, row.bundle, row.update_error = PLANNED, "", None, None, ""
         marks.drop(s, [ids.make_ref("chapter", chapter_id)])

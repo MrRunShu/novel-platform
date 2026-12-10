@@ -32,7 +32,7 @@ from novel_platform import templates
 from novel_platform.chat import memory
 from novel_platform.chat.question_card import answered_lines
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
-from novel_platform.llm.parsing import DEFAULT_KIND, Card
+from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
 from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.planning import drafting
@@ -80,8 +80,8 @@ BEAT_KEYS = (
     "plant",
     "close_seed",
     "line",
-    "kind",
 )
+_DROPPED_BEAT_KEYS = ("kind",)  # 节拍以前有的栏：模型照老习惯写了就静默丢掉，不为它让整批失败
 _DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
 _DRAFT_FIRST = "这里现在还是空的，头一版要专门起草：用 draft_content 出稿给作者看，他认可后用 save_draft 写进去。"
 _DRAFT_PERSON_FIRST = (
@@ -578,6 +578,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         """模型给的栏（英文键，line 是线目录里的 ref、close_seed 是伏笔编号）换成 storage.beats 认的字段。"""
         if not isinstance(given, dict):
             raise InvalidInput("fields 要是一组栏和值")
+        given = {k: v for k, v in given.items() if k not in _DROPPED_BEAT_KEYS}
         unknown = sorted(set(given) - set(BEAT_KEYS))
         if unknown:
             raise InvalidInput(f"fields 里没有这些栏：{'、'.join(unknown)}；能写的是 {'、'.join(BEAT_KEYS)}")
@@ -590,13 +591,10 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             if ref and ref not in confirmed:
                 raise InvalidInput(f"线目录里没有这条已确认的线：{ref}")
             fields["line_id"] = confirmed[ref] if ref else None
-            if adding and ref:
-                fields.setdefault("kind", DEFAULT_KIND)
         elif adding:
             main = next((x for x in lines.list_lines(root, novel_id) if x["is_main"] and x["state"] == ""), None)
             if main is not None:
                 fields["line_id"] = main["id"]
-                fields.setdefault("kind", DEFAULT_KIND)
         if "close_seed" in given:
             code = given["close_seed"] or ""
             by_code = {x["code"]: x["id"] for x in seeds.unclosed_seeds(root, novel_id)}
@@ -687,7 +685,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         {"op": "add", "after": id 或 "start" 或 "end", "fields": {...}}：加一个新节拍（直接算作者认了的），必须有 goal。
         fields 的栏：goal（目标）、conflict（冲突）、outcome（结果）、change（主角变化）、why（理由）、note（备注）、
         who（谁）、place（地点）、plant（埋下）、close_seed（回收伏笔的编号如 S3，空串＝不收）、
-        line（线目录里的 ref，空串＝不挂线）、kind（伏笔/进展/收束，挂线时要有）。add 不写 line 就挂主线；add 挂了线没写 kind，种类默认进展。
+        line（线目录里的 ref，空串＝不挂线）。add 不写 line 就挂主线。
         整批要么全做要么全不做，有一条不合格就什么都不改，按回话改好再调。summary 一句话说清改了什么，不写 id。"""
         try:
             if not isinstance(ops, list):
@@ -754,11 +752,11 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     @tool(response_format=_RESPONSE)
-    def propose_lines(summary: str, new_lines: list[dict] | None = None, attach: list[dict] | None = None):
+    def propose_lines(summary: str, new_lines: list[dict] | None = None, attach: list[str] | None = None):
         """给当前这张故事卡提线：作者说"这一章要引入某条线""这张卡要推进某条线"时用。线库里没有的新线放 new_lines
-        （每条 {"name": 线名, "role": 这条线最终要到哪里，一句话}）：它们存成待确认的新线，并挂到这张卡（伏笔），
-        作者在聊天卡或卡页控制台的"故事线"里点"采纳"才算数。线库里已有的线放 attach（每条 {"line": 线名或线目录里的 ref, "kind": 伏笔/进展/收束}）：
-        直接挂到这张卡上（作者随时可摘），已经挂着的保留原来的 kind。重名（含待确认的）、attach 里没有这条线都会报错，改好再提；
+        （每条 {"name": 线名, "role": 这条线最终要到哪里，一句话}）：它们存成待确认的新线，并挂到这张卡，
+        作者在聊天卡或卡页控制台的"故事线"里点"采纳"才算数。线库里已有的线放 attach（每条是线名或线目录里的 ref）：
+        直接挂到这张卡上（作者随时可摘），已经挂着的不变。重名（含待确认的）、attach 里没有这条线都会报错，改好再提；
         整个调用要么全做要么全不做。summary 一句话说清提了什么。线只在重新规划章表时才会被用上；不要说已经采纳。"""
         try:
             done = ctx.propose_lines(new_lines or [], attach or [])
@@ -766,14 +764,11 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return failed("没提成", exc)
         notes = []
         if done["created"]:
-            notes.append(f"新线（存成待作者确认的）：{'、'.join(done['created'])}，已挂到这张卡作伏笔")
+            notes.append(f"新线（存成待作者确认的）：{'、'.join(done['created'])}，已挂到这张卡")
         if done["attached"]:
-            notes.append("已挂到这张卡：" + "、".join(f"{a['name']}（{a['kind']}）" for a in done["attached"]))
+            notes.append("已挂到这张卡：" + "、".join(done["attached"]))
         if done["kept"]:
-            notes.append(
-                "这些线本来就挂在这张卡上，保留原来的动作："
-                + "、".join(f"{a['name']}（{a['kind']}）" for a in done["kept"])
-            )
+            notes.append("这些线本来就挂在这张卡上：" + "、".join(done["kept"]))
         replan = (
             "线要重新规划章表才会用上它们；告诉作者，由他决定要不要重新规划，不要替他重新规划。"
             if done["replannable"]
@@ -781,12 +776,12 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
         return (
             "。".join(notes) + "。" + replan + "新线要作者点“采纳”才算数，不要说已经加入线库。",
-            [_event("proposed", points=[*done["created"], *(a["name"] for a in done["attached"])])],
+            [_event("proposed", points=[*done["created"], *done["attached"]])],
         )
 
     @tool(response_format=_RESPONSE)
     def read_line(line: str):
-        """读一条线：它的作用（这条线最终要到哪里）和全部已确认的记录（伏笔、进展、收束，带原文）。line 是线目录里括号内的 ref（line:线id）。
+        """读一条线：它的作用（这条线最终要到哪里）和全部已确认的记录（线上的节点，带原文和埋下、收了什么）。line 是线目录里括号内的 ref（line:线id）。
         只能读已确认的线；作者问某条线的来龙去脉时才读，不要一上来全读。"""
         try:
             parsed = refs.parse_ref(line)

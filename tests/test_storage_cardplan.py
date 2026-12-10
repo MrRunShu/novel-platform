@@ -1,7 +1,7 @@
 """storage/cardplan.py 与 planview.py：整体规划落笔、转折点和人物状态变化、计划警告、文字版。"""
 
 import pytest
-from conftest import fake_id
+from conftest import fake_id, force_card_status
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -83,9 +83,9 @@ def test_replace_plan_writes_endpoint_chapters_and_shifts_in_one_go(tmp_path, ni
 
 
 def test_replace_plan_puts_a_finished_card_back_to_in_progress(tmp_path, nid, vol, card):
-    plan.set_card_status(tmp_path, nid, card, "已完成", volume=vol)
+    force_card_status(tmp_path, nid, card, plan.MERGED)
     cardplan.replace_plan(tmp_path, nid, card, _plan(), volume=vol)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == "施工中"
+    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == plan.WORKING
 
 
 @pytest.mark.parametrize("count", [0, 1, 21])
@@ -422,7 +422,7 @@ def _full_plan(person, **over):
                 "phase": "起",
                 "functions": ["开线"],
                 "secondary": ["一笔"],
-                "lines": [{"name": "红祭司", "kind": "伏笔", "note": "单元里"}],
+                "lines": [{"name": "红祭司", "note": "单元里", "closes_line": False}],
             },
             {"name": "合", "phase": "", "functions": ["收尾"], "secondary": [], "lines": []},
         ],
@@ -431,13 +431,13 @@ def _full_plan(person, **over):
                 "task": "入席",
                 "end_state": "被怀疑",
                 "unit": 1,
-                "lines": [{"name": "旧线", "kind": "进展", "note": "推一下"}],
+                "lines": [{"name": "旧线", "note": "推一下", "closes_line": False}],
             },
             {
                 "task": "出逃",
                 "end_state": "进森林",
                 "unit": 2,
-                "lines": [{"name": "红祭司", "kind": "伏笔", "note": "高背椅"}],
+                "lines": [{"name": "红祭司", "note": "高背椅", "closes_line": False}],
             },
         ],
         "shifts": [],
@@ -484,12 +484,12 @@ def test_replace_plan_writes_units_lines_resources_candidates_and_questions_in_o
             (1, "起", "起", ["开线"], ["一笔"]),
             (2, "合", "", ["收尾"], []),
         ]
-        assert rows[0].lines == [{"line_id": red, "kind": "伏笔", "note": "单元里"}]
+        assert rows[0].lines == [{"line_id": red, "note": "单元里", "closes_line": False}]
         chapters = list(s.scalars(select(Chapter).where(Chapter.card_id == CARD).order_by(Chapter.position)))
         assert [c.unit_id for c in chapters] == [rows[0].id, rows[1].id]  # 先单元后章，每章有单元
         second_chapter = chapters[1].id
-        assert chapters[0].lines == [{"line_id": old_line["id"], "kind": "进展", "note": "推一下"}]
-        assert chapters[1].lines == [{"line_id": red, "kind": "伏笔", "note": "高背椅"}]
+        assert chapters[0].lines == [{"line_id": old_line["id"], "note": "推一下", "closes_line": False}]
+        assert chapters[1].lines == [{"line_id": red, "note": "高背椅", "closes_line": False}]
     got = _card_row(tmp_path, nid)
     assert got["candidates"] == [red]
     assert got["planned"] == [
@@ -552,14 +552,14 @@ def test_replan_keeps_a_candidate_that_was_adopted_or_has_records(tmp_path, nid,
             new_lines=[{"name": "蓝祭司", "role": "x"}],
             units=[],
             chapters=[
-                {"task": "a", "end_state": "b", "lines": [{"name": "蓝祭司", "kind": "伏笔", "note": ""}]},
+                {"task": "a", "end_state": "b", "lines": [{"name": "蓝祭司", "note": "", "closes_line": False}]},
                 {"task": "c", "end_state": "d"},
             ],
         ),
         volume=vol,
     )
     blue = _line_names(tmp_path, nid)["蓝祭司"][0]
-    lines.add_record(tmp_path, nid, blue, "伏笔", "原文", state="pending")  # 已经有记录
+    lines.add_record(tmp_path, nid, blue, "原文", state="pending")  # 已经有记录
     cardplan.replace_plan(tmp_path, nid, CARD, _plan(2), volume=vol)
     assert "蓝祭司" in _line_names(tmp_path, nid)
 
@@ -578,7 +578,7 @@ def test_a_same_name_pending_line_from_another_card_is_reused_and_not_deleted_wh
     with db.session(tmp_path, nid) as s:
         assert [c.lines for c in s.scalars(select(Chapter).where(Chapter.card_id == other).order_by(Chapter.position))][
             1
-        ] == [{"line_id": red, "kind": "伏笔", "note": "高背椅"}]
+        ] == [{"line_id": red, "note": "高背椅", "closes_line": False}]
 
 
 def test_rejecting_a_replan_restores_units_planned_resources_and_candidates_of_the_old_plan(

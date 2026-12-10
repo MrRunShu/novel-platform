@@ -18,7 +18,7 @@ from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.storage import chat_sessions, db, docs, plan, state
 from novel_platform.storage.ids import ID_LEN
-from novel_platform.storage.models import AuthorMarks, Doc, Faction
+from novel_platform.storage.models import AuthorMarks, Card, Doc, Faction
 
 
 STREAM_CHUNK = 5  # FakeChat 流式时每块的字符数
@@ -44,12 +44,12 @@ def _no_thinking(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_mainline(request, monkeypatch):
-    """新卷默认不走卷页的主线流程：现有在卷页聊天的测试照旧走自由聊天，按顺序放回复的假模型脚本不受影响。
-    要走主线的测试标上 @pytest.mark.mainline。"""
-    if request.node.get_closest_marker("mainline"):
+def _no_volume_flow(request, monkeypatch):
+    """新卷默认不走卷页的固定流程（主线、卷纲）：现有在卷页聊天的测试照旧走自由聊天，按顺序放回复的假模型脚本不受影响。
+    要走固定流程的测试标上 @pytest.mark.volume_flow。"""
+    if request.node.get_closest_marker("volume_flow"):
         return
-    monkeypatch.setattr(Service, "mainline_state", lambda *a, **k: "off")
+    monkeypatch.setattr(Service, "volume_flow_state", lambda *a, **k: "off")
 
 
 @pytest.fixture(autouse=True)
@@ -371,6 +371,12 @@ def all_marks(root, novel_id) -> dict[str, list[dict]]:
     """库里全部作者标记 {ref: 标记列表}，测试里用来看哪些 ref 有记录。"""
     with db.session(root, novel_id) as s:
         return {row.ref: row.marks for row in s.scalars(select(AuthorMarks))}
+
+
+def force_card_status(root, novel_id, card_id: str, status: str) -> None:
+    """只为造数据：直接把卡状态写进库。产品里只有 plan.merge_card 能设成已并入（要求章全写完），测试有时要绕过它。"""
+    with db.session(root, novel_id) as s:
+        s.execute(update(Card).where(Card.id == card_id).values(status=status))
 
 
 def fake_id(name: str) -> str:

@@ -18,7 +18,7 @@ export default {
     chapters: { type: Array, default: () => [] },
     current: { type: String, default: null },
     onCard: Boolean,
-    attachedLines: { type: Array, default: () => [] }, // 这张卡挂的线和动作 [{line_id, kind}]
+    attachedLines: { type: Array, default: () => [] }, // 这张卡挂的线 id
     lib: Boolean, // 线库栏开着；控制台的"＋ 挂一条线"也从外面把它打开（v-model:lib）
   },
   setup(props, { emit }) {

@@ -5,33 +5,38 @@ import LineTags from "./LineTags.js";
 import LineAxis from "./LineAxis.js";
 import LinePicker from "./LinePicker.js";
 import LineRecords from "./LineRecords.js";
+import NodeMarks, { cleanPlants, closesForApi, closesOf, marksReady } from "./NodeMarks.js";
 import PopMenu from "../PopMenu.js";
 import { api, errorText } from "../../api.js";
 import { LINES } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
+import { linePoints } from "../../lines/linePoints.js";
 import { setQuote } from "../../stores/chat.js";
 
 // 展开的一条线（线库页里双击一行进来，在同一个内容组件里）：纲块（线名和作用就地改，引用、⋯）、轨迹、记录。
-// 计划节点（和看稿时这次的草稿节点）画在轨迹和记录里：已确认的是 GET /lines/{id} 的 planned（和节拍表同一批数据；要改去节拍表），
-// 草稿是 draft（卷页主线流程停在审稿时的 preview，不在库里）。两者合成 planNodes 只算一次，轨迹和记录都只收这一个数组。
+// 轨迹和记录画的是同一份"点"（lines/linePoints.js）：记录、挂在这条线上的节点（GET /lines/{id} 的 nodes，和节拍表同一批数据；要改去节拍表），
+// 看稿时再加这次的草稿节点 draft（卷页主线流程停在审稿时的 preview，不在库里）。points 只算一次，picked 是点的下标。
 // readonly 用于弹层看稿（LineSheet），只看不改：没有任何改线、改记录、跳转的入口。
 // 对线的所有改动都在这里调接口，改完 emit changed 让页面重新取；去别的线 / 回列表由页面决定（open-line、back）。
 export default {
-  components: { ConfirmDialog, InlineName, LineAxis, LineTags, LinePicker, LineRecords, PopMenu },
+  components: { ConfirmDialog, InlineName, LineAxis, LineTags, LinePicker, LineRecords, NodeMarks, PopMenu },
   props: {
     novelId: { type: String, required: true },
     line: { type: Object, required: true }, // GET /lines/{id}
     people: { type: Array, default: () => [] }, // 相关人物（列表接口才有）
-    lines: { type: Array, required: true }, // 线库里的全部线：选"并入哪条"、汇流的拼色要用
+    lines: { type: Array, required: true }, // 线库里的全部线：选"合并到哪条"、汇流的拼色要用
     draft: { type: Object, default: null }, // 看稿时这次的草稿（流程 preview：{volume, nodes}），排在已确认的计划节点后面
     readonly: Boolean,
   },
   emits: ["changed", "open-line", "back"],
   setup(props, { emit }) {
     const view = ref("list");
-    const picked = ref(-1);
+    const picked = ref(-1); // 点中了哪个点（points 的下标）
     const picker = ref(null); // {mode, record}
     const dropping = ref(null); // 要删的记录；删线用 removing
+    const marking = ref(null); // 正在改「埋下／收了…」的记录：{record, value}，value 是 NodeMarks 的值
+    const markBusy = ref(false);
+    const markError = ref("");
     const removing = ref(false);
     const busy = ref(false);
     const error = ref("");
@@ -49,22 +54,14 @@ export default {
     const closed = computed(() => !props.line.open);
     const counts = computed(() => {
       const ok = props.line.records.filter((r) => r.state === "");
-      const n = (k) => ok.filter((r) => r.kind === k).length;
-      return { text: LINES.stat(props.line.open, n("伏笔"), n("进展"), n("收束")), pending: props.line.records.length - ok.length, ok: ok.length };
+      const plants = ok.reduce((sum, r) => sum + r.plants.length, 0);
+      const closes = ok.filter((r) => r.closes_seed).length;
+      return { text: LINES.stat(props.line.open, ok.length, plants, closes), pending: props.line.records.length - ok.length, ok: ok.length };
     });
     const serials = computed(() => Object.fromEntries(props.lines.map((l) => [l.id, l.serial])));
     const peopleText = computed(() => props.people.map((p) => p.name).join("、"));
-    // 已确认的在前、草稿在后，统一成同一个形状：轨迹和记录的两种画法都按它画
-    const planNodes = computed(() => [
-      ...(props.line.planned ?? []).map((b) => ({
-        key: b.id, goal: b.goal, change: b.change, why: b.why, note: b.note, plant: b.plant,
-        closeText: b.close_seed?.what ?? "", volume: b.volume, kind: b.kind, draft: false,
-      })),
-      ...(props.draft?.nodes ?? []).map((n, i) => ({
-        key: `draft:${i}`, goal: n.goal, change: n.change, why: n.why, note: n.note, plant: n.plant,
-        closeText: n.close_what, volume: props.draft.volume, kind: n.kind, draft: true,
-      })),
-    ]);
+    const points = computed(() => linePoints(props.line.records, props.line.nodes ?? [], props.draft));
+    const planCount = computed(() => points.value.filter((p) => p.state === "plan").length);
 
     const saveField = (field) => async (value) => {
       await api("PUT", `${base()}/lines/${encodeURIComponent(props.line.id)}`, { [field]: value });
@@ -118,15 +115,41 @@ export default {
         emit("changed");
       });
 
-    // 记录的菜单：改动类的先问去处，删掉要确认
-    const act = (type, record) => (type === "drop" ? (dropping.value = record) : (picker.value = { mode: type, record }));
+    // 记录的菜单：改动类的先问去处，删掉要确认，「埋下／收了…」弹 NodeMarks
+    function act(type, record) {
+      if (type === "drop") dropping.value = record;
+      else if (type === "marks") openMarks(record);
+      else picker.value = { mode: type, record };
+    }
+    function openMarks(record) {
+      markError.value = "";
+      marking.value = { record, value: { plants: record.plants.map((p) => ({ ...p })), closes: closesOf(record) } };
+    }
+    const loadSeeds = () => api("GET", `${base()}/seeds?status=planted`);
+    // 两个属性一次存：只调一次 PUT …/marks，失败时弹层留着、原因写在里面
+    async function saveMarks() {
+      const { record, value } = marking.value;
+      if (!marksReady(value) || markBusy.value) return;
+      markBusy.value = true;
+      markError.value = "";
+      try {
+        const body = { line_id: props.line.id, plants: cleanPlants(value.plants), closes: closesForApi(value.closes) };
+        await api("PUT", `${base()}/records/${encodeURIComponent(record.id)}/marks`, body);
+        marking.value = null;
+        emit("changed");
+      } catch (e) {
+        markError.value = errorText(e);
+      } finally {
+        markBusy.value = false;
+      }
+    }
     function pickerDone(openLine) {
       picker.value = null;
-      if (openLine) emit("open-line", openLine); // 并入：这条线没了，去看并入的那条
+      if (openLine) emit("open-line", openLine); // 合并到另一条线：这条线没了，去看合并到的那条
       else emit("changed");
     }
 
-    // 点轨迹上的点：下面那条记录高亮并滚到眼前
+    // 点轨迹上的点：下面那一项高亮并滚到眼前
     async function pickDot(i) {
       picked.value = picked.value === i ? -1 : i;
       await nextTick();
@@ -137,7 +160,8 @@ export default {
     return {
       view, picked, picker, dropping, removing, busy, error, closed, counts, serials, peopleText, vars: computed(() => lineVars(props.line.serial)),
       saveName, saveRole, flags, texts, toggleFlag, quote, removeLine, dropRecord, act, pickerDone, pickDot, toggleView, LINES,
-      planNodes,
+      marking, markBusy, markError, saveMarks, loadSeeds, marksReady,
+      points, planCount,
     };
   },
   template: `
@@ -188,23 +212,26 @@ export default {
       </section>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
 
-      <section v-if="line.records.length || planNodes.length" class="lsec">
+      <section v-if="points.length" class="lsec">
         <div class="lsec__head"><h2 class="lsec__title">{{ LINES.axis }}</h2><span class="lsec__hint">{{ LINES.axisHint }}</span></div>
-        <LineAxis :records="line.records" :planned="planNodes" :picked="picked" :closed="closed" @pick="pickDot" @toggle="toggleView" />
+        <LineAxis :points="points" :picked="picked" :closed="closed" @pick="pickDot" @toggle="toggleView" />
       </section>
 
       <section class="lsec">
         <div class="lsec__head lsec__head--between">
-          <span class="lsec__lead"><h2 class="lsec__title">{{ LINES.recordsTitle }}</h2><span class="lsec__hint">{{ LINES.recSummary(counts.ok, counts.pending, planNodes.length) }}</span></span>
+          <span class="lsec__lead"><h2 class="lsec__title">{{ LINES.recordsTitle }}</h2><span class="lsec__hint">{{ LINES.recSummary(counts.ok, counts.pending, planCount) }}</span></span>
           <span class="seg" role="group" :aria-label="LINES.view">
             <button type="button" class="seg__btn" :class="{ 'seg__btn--on': view === 'list' }" :aria-pressed="view === 'list'" @click="view = 'list'">{{ LINES.viewList }}</button>
             <button type="button" class="seg__btn" :class="{ 'seg__btn--on': view === 'line' }" :aria-pressed="view === 'line'" @click="view = 'line'">{{ LINES.viewLine }}</button>
           </span>
         </div>
-        <LineRecords :novel-id="novelId" :line="line" :planned="planNodes" :readonly="readonly" :view="view" :picked="picked" :closed="closed" :serials="serials" @act="act" @open-line="$emit('open-line', $event)" @changed="$emit('changed')" />
+        <LineRecords :novel-id="novelId" :line="line" :points="points" :readonly="readonly" :view="view" :picked="picked" :closed="closed" :serials="serials" @act="act" @open-line="$emit('open-line', $event)" @changed="$emit('changed')" />
       </section>
 
       <LinePicker v-if="picker" :novel-id="novelId" :mode="picker.mode" :line="line" :record="picker.record" :lines="lines" @done="pickerDone" @cancel="picker = null" />
+      <ConfirmDialog v-if="marking" :title="LINES.nodeMarks.title" :message="(marking.record.label ? marking.record.label + '：' : '') + '「' + marking.record.text + '」'" :confirm-label="LINES.nodeMarks.ok" :busy="markBusy || !marksReady(marking.value)" :error="markError" @confirm="saveMarks" @cancel="marking = null">
+        <NodeMarks v-model="marking.value" :load-seeds="loadSeeds" />
+      </ConfirmDialog>
       <ConfirmDialog v-if="removing" :title="LINES.removeAsk" :message="LINES.removeBody" warm :confirm-label="LINES.removeOk" :busy="busy" @confirm="removeLine" @cancel="removing = false" />
       <ConfirmDialog v-if="dropping" :title="LINES.dropAsk" :message="LINES.dropBody" warm :confirm-label="LINES.drop" :busy="busy" @confirm="dropRecord" @cancel="dropping = null" />
     </div>`,

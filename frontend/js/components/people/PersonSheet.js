@@ -24,7 +24,7 @@ export default {
   setup(props, { emit }) {
     const router = useRouter();
     const sheet = ref(null);
-    const kinds = ref({}); // 线 id -> 最近几个节点的种类（sheet 里的线只有名字和作用）
+    const nodes = ref({}); // 线 id -> 最近几个节点收没收这条线（sheet 里的线只有名字和作用）
     const abilities = ref(null); // 整份能力与规则：状态、资源的等级文字由它算；取不到就按存下的文字显示
     const error = ref("");
     const beginLoad = latestOnly();
@@ -40,7 +40,7 @@ export default {
         if (!isLatest()) return;
         sheet.value = s;
         abilities.value = abil;
-        kinds.value = Object.fromEntries(all.map((l) => [l.id, l.recent_kinds]));
+        nodes.value = Object.fromEntries(all.map((l) => [l.id, l.recent_nodes]));
         error.value = "";
       } catch (e) {
         if (isLatest()) error.value = errorText(e);
@@ -50,7 +50,7 @@ export default {
     watch(() => chat.suggestTick, load); // 聊天里提了待确认的资源、状态
     const changed = () => load().then(() => emit("changed"));
 
-    const lines = computed(() => (sheet.value?.lines ?? []).map((l) => ({ ...l, vars: lineVars(l.serial), kinds: kinds.value[l.id] ?? [] })));
+    const lines = computed(() => (sheet.value?.lines ?? []).map((l) => ({ ...l, vars: lineVars(l.serial), nodes: nodes.value[l.id] ?? [] })));
     const jump = (l) => router.push(linesPath(props.novelId, l.id));
     return { P: PERSON.lines, sheet, abilities, error, lines, changed, jump };
   },
@@ -67,7 +67,7 @@ export default {
               <span class="lib__tag" aria-hidden="true"></span>
               <span class="lib__text"><span class="lib__name">{{ l.name }}</span><span class="lib__role">{{ l.role }}</span></span>
             </div>
-            <LineTrack class="lib__track" :kinds="l.kinds" :closed="!l.open" />
+            <LineTrack class="lib__track" :nodes="l.nodes" :closed="!l.open" />
           </div>
           <p v-if="!lines.length" class="psec__empty">{{ P.empty }}</p>
         </section>

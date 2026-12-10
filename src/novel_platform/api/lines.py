@@ -38,21 +38,35 @@ class MergeIn(BaseModel):
 
 
 class RecordIn(BaseModel):
-    kind: str  # 伏笔 / 进展 / 收束
     text: NonBlank  # 原文一段
     note: str = ""
     card_id: str | None = None
     chapter_id: str | None = None  # 给了章就以章所属的卡为准
     start: int | None = None  # 原文在章正文里的位置，成对给
     end: int | None = None
-    closes_seed_id: str | None = None  # 只有收束能给：收的是这一笔伏笔，不给就是收这条线
+    closes_seed_id: str | None = None  # 收了这一笔伏笔
+    closes_line: bool = False  # 收了这条线；和 closes_seed_id 至多一个
+    plants: list[str] = []  # 埋下了什么，每笔一句
 
 
 class EntryIn(BaseModel):
     line_id: str
-    kind: str
     relation: str | None = None  # "" 同属 / clash 相撞 / merge 汇流；没给沿用这条线上现有的
-    closes_seed_id: str | None = None  # 收束收的伏笔；没给沿用现有的，给 null 清空；种类不是收束的行一律清空
+    closes_seed_id: str | None = None  # 收了的伏笔；没给沿用现有的，给 null 清空
+    closes_line: bool | None = None  # 收了这条线；没给沿用现有的
+
+
+class PlantIn(BaseModel):
+    id: str | None = None  # 已有的那笔伏笔；不给是新加的一笔
+    what: str
+
+
+class MarksIn(BaseModel):
+    """一个节点在一条线上的两个属性，一次改完：埋下了什么、收了什么。"""
+
+    line_id: str
+    plants: list[PlantIn] = []
+    closes: str | None = None  # null 不收 / "line" 收了这条线 / 伏笔 id
 
 
 class SeedIn(BaseModel):
@@ -61,7 +75,7 @@ class SeedIn(BaseModel):
     line_id: str | None = None  # 挂哪条线，可以不挂
     chapter_id: str | None = None  # 埋在哪章
     close_chapter_id: str | None = None  # 计划在哪章收
-    record_id: str | None = None  # 对应的线上的伏笔记录；给了就算已埋
+    record_id: str | None = None  # 埋下它的那条线上记录；给了就算已埋
 
 
 class SeedEditIn(BaseModel):
@@ -91,7 +105,6 @@ class SpawnIn(BaseModel):
 
 
 class AcceptIn(BaseModel):
-    kind: str | None = None  # 只对线上的记录：采纳时改种类
     line: str | None = None  # 只对线上的记录：采纳时移到这条线
 
 
@@ -121,10 +134,11 @@ def get_line_stages(novel_id: str, svc: Svc):
 
 @router.get("/lines/{line_id}")
 def get_line(novel_id: str, line_id: str, svc: Svc):
-    """线和它的记录，再加 planned：挂在线上、还没写成正文的节拍（beats 和 lines 互相不能引用，所以在这里拼）。"""
+    """线和它的记录，再加 nodes：挂在线上的全部已确认节拍，每个带节点状态 node 和分到的 record_ids
+    （beats 引用 lines、lines 不引用 beats，所以在这里拼）。"""
     return {
         **lines.read_line(svc.root, novel_id, line_id),
-        "planned": beats.planned_on_line(svc.root, novel_id, line_id),
+        "nodes": beats.nodes_on_line(svc.root, novel_id, line_id),
     }
 
 
@@ -158,9 +172,19 @@ def add_record(novel_id: str, line_id: str, body: RecordIn, svc: Svc):
 
 @router.put("/records/{record_id}/entries")
 def put_entries(novel_id: str, record_id: str, body: EntriesIn, svc: Svc):
-    """记录整体属于哪些线、各是什么种类：汇流、改种类、移到别的线都是它。至少一条。"""
-    rows = [(e.line_id, e.kind, _given(e, "relation"), _given(e, "closes_seed_id")) for e in body.entries]
+    """记录整体属于哪些线：汇流、移到别的线都是它。至少一条。"""
+    rows = [
+        (e.line_id, _given(e, "relation"), _given(e, "closes_seed_id"), _given(e, "closes_line")) for e in body.entries
+    ]
     lines.set_entries(svc.root, novel_id, record_id, rows)
+    return {"ok": True}
+
+
+@router.put("/records/{record_id}/marks")
+def put_marks(novel_id: str, record_id: str, body: MarksIn, svc: Svc):
+    """改一个节点在一条线上的「埋下了什么」「收了什么」，一个事务。"""
+    plants = [p.model_dump() for p in body.plants]
+    lines.set_marks(svc.root, novel_id, record_id, body.line_id, plants=plants, closes=body.closes)
     return {"ok": True}
 
 
@@ -172,7 +196,7 @@ def put_span(novel_id: str, record_id: str, body: SpanIn, svc: Svc):
 
 @router.post("/records/{record_id}/spawn")
 def spawn_line(novel_id: str, record_id: str, body: SpawnIn, svc: Svc):
-    """收束的记录开启一条线（新建或已有）；返回这条线。"""
+    """收了这条线的记录开启一条线（新建或已有）；返回这条线。"""
     return lines.spawn_line(svc.root, novel_id, record_id, name=body.name, role=body.role, line_id=body.line_id)
 
 
@@ -188,7 +212,7 @@ def delete_record(novel_id: str, record_id: str, svc: Svc, line: str | None = No
 
 @router.get("/seeds")
 def list_seeds(novel_id: str, svc: Svc, volume: int | None = None, status: str | None = None):
-    """伏笔视图：seeds 表的行加没有对应行的伏笔记录；volume 是埋在第几卷，status 取 planned/planted/closed。"""
+    """伏笔视图：seeds 表的行；volume 是埋在第几卷，status 取 planned/planted/closed。"""
     return seeds.list_seeds(svc.root, novel_id, volume=volume, status=status)
 
 
@@ -215,7 +239,7 @@ def delete_seed(novel_id: str, seed_id: str, svc: Svc):
 @router.post("/pending/{obj_id}/accept")
 def accept_pending(novel_id: str, obj_id: str, svc: Svc, body: AcceptIn | None = None):
     body = body or AcceptIn()
-    pending.accept(svc.root, novel_id, obj_id, kind=body.kind, line_id=body.line)
+    pending.accept(svc.root, novel_id, obj_id, line_id=body.line)
     return {"ok": True}
 
 

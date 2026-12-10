@@ -33,8 +33,8 @@ export default {
       const size = sizeProblem(props.span.text);
       if (size) return size.code === "short" ? L.pick.short(size.n, MARK_MIN) : L.pick.long(size.n, MARK_MAX);
       const others = props.marks.filter((m) => m.record_id !== props.mark.record_id);
-      const same = duplicateOf(props.span, others, props.mark.line_id, props.mark.kind);
-      return same ? L.pick.duplicate(same.line_name, same.kind) : "";
+      const same = duplicateOf(props.span, others, props.mark.line_id);
+      return same ? L.pick.duplicate(same.line_name) : "";
     });
     const ready = computed(() => !problem.value && !busy.value);
 

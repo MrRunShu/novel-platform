@@ -1,7 +1,8 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import LineTags from "./LineTags.js";
+import NodeMarks, { cleanPlants, closesForApi, marksReady } from "./NodeMarks.js";
 import { errorText } from "../../api.js";
-import { LABELS, LINE_KINDS, LINES } from "../../labels.js";
+import { LABELS } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 import { duplicateOf, MARK_MAX, MARK_MIN, sizeProblem } from "../../lines/markSegments.js";
 import { uiScale } from "../../uiScale.js";
@@ -9,17 +10,17 @@ import { uiScale } from "../../uiScale.js";
 const QUOTE_MAX = 120; // 引用只给人认出是哪一段，太长截断；CSS 另限三行
 const NOTE_MAX = 500; // 和后端 storage/lines.py NOTE_MAX 一致
 
-// 章页里选中文字后弹出的"把这段标成线"：选一条已有的线、选种类、写一句说明，点"标上"。
+// 章页里选中文字后弹出的"把这段标成线"：选一条已有的线、写一句说明，两个可选项「埋下了什么」「收了什么」（NodeMarks），点"标上"。
 // 它只管表单：线的列表自己用 loadLines 取（每次打开都是最新的），"标上"调 submit（上层真正发请求）；失败时原因显示在这里，输入不丢。
 // span 是 {start, end, text, anchor}（见 lines/selectedSpan.js）；marks 是这一章已有的标记，用来拦重复标。
 export default {
-  components: { LineTags },
+  components: { LineTags, NodeMarks },
   props: {
     span: { type: Object, required: true },
     marks: { type: Array, required: true },
     loadLines: { type: Function, required: true }, // () => Promise<线数组>
-    loadSeeds: { type: Function, default: null }, // () => Promise<没收的伏笔>：新建收束时选"收哪一笔"用，没给就只能收线
-    submit: { type: Function, required: true }, // ({line_id, kind, note, closes}) => Promise；closes 是选中的那笔伏笔（{id, record_id, what}）或 null（收这条线）
+    loadSeeds: { type: Function, default: null }, // () => Promise<没收的伏笔>：「收了什么」选一笔伏笔时用，没给就只能不收或收线
+    submit: { type: Function, required: true }, // ({line_id, note, plants: [文字], closes: null | CLOSE_LINE | 伏笔 id}) => Promise
   },
   emits: ["cancel"],
   setup(props) {
@@ -29,30 +30,10 @@ export default {
     const lines = ref(null); // null：还在读
     const loadError = ref("");
     const lineId = ref("");
-    const kind = ref("");
     const note = ref("");
+    const marks = ref({ plants: [], closes: null });
     const busy = ref(false);
     const error = ref("");
-    // 收束收什么：收这条线，或收一笔已经埋下的伏笔（点"收一笔伏笔"才去读清单）
-    const C = LINES.closes;
-    const closeSeed = ref(false);
-    const seeds = ref(null); // null：还没读
-    const seedKey = ref("");
-    const seedError = ref("");
-    const keyOf = (x) => x.id ?? `r:${x.record_id}`;
-    const seedOptions = computed(() => (seeds.value ?? []).map((x) => ({ key: keyOf(x), item: x, what: x.what, at: C.at(x.chapter_label) })));
-    async function chooseCloseSeed(on) {
-      closeSeed.value = on;
-      if (!on || seeds.value || !props.loadSeeds) return;
-      try {
-        seeds.value = await props.loadSeeds();
-      } catch (e) {
-        seeds.value = [];
-        seedError.value = errorText(e);
-      }
-    }
-    watch(kind, (k) => k !== "收束" && (closeSeed.value = false));
-    const closing = computed(() => kind.value === "收束" && !!props.loadSeeds);
 
     const quote = computed(() => {
       const chars = Array.from(props.span.text);
@@ -62,10 +43,10 @@ export default {
     const problem = computed(() => {
       const size = sizeProblem(props.span.text);
       if (size) return size.code === "short" ? L.short(size.n, MARK_MIN) : L.long(size.n, MARK_MAX);
-      const same = lineId.value && kind.value && duplicateOf(props.span, props.marks, lineId.value, kind.value);
-      return same ? L.duplicate(same.line_name, same.kind) : "";
+      const same = lineId.value && duplicateOf(props.span, props.marks, lineId.value);
+      return same ? L.duplicate(same.line_name) : "";
     });
-    const ready = computed(() => !!lineId.value && !!kind.value && !problem.value && !busy.value && !(closeSeed.value && !seedKey.value));
+    const ready = computed(() => !!lineId.value && !problem.value && !busy.value && marksReady(marks.value));
 
     // 贴在选区下面；放不下就放上面。left / top 在缩放后的 CSS 像素里，屏幕坐标要先除以缩放（同 ContextMenu）
     async function place() {
@@ -92,22 +73,27 @@ export default {
         loadError.value = errorText(e);
       }
     });
-    watch([lines, error, problem], place);
+    watch([lines, error, problem, () => marks.value.plants.length, () => marks.value.closes], place);
 
     async function onSubmit() {
       if (!ready.value) return;
       busy.value = true;
       error.value = "";
       try {
-        const closes = closeSeed.value ? (seeds.value ?? []).find((x) => keyOf(x) === seedKey.value) : null;
-        await props.submit({ line_id: lineId.value, kind: kind.value, note: note.value.trim(), closes: closes ?? null });
+        const { plants, closes } = marks.value;
+        await props.submit({
+          line_id: lineId.value,
+          note: note.value.trim(),
+          plants: cleanPlants(plants).map((p) => p.what),
+          closes: closesForApi(closes),
+        });
       } catch (e) {
         error.value = errorText(e);
       } finally {
         busy.value = false;
       }
     }
-    return { C, closing, closeSeed, seeds, seedKey, seedError, seedOptions, chooseCloseSeed, L, cancel: LABELS.marks.cancel, root, style, lines, loadError, lineId, kind, note, busy, error, quote, options, problem, ready, onSubmit, LINE_KINDS, NOTE_MAX };
+    return { L, cancel: LABELS.marks.cancel, root, style, lines, loadError, lineId, note, marks, busy, error, quote, options, problem, ready, onSubmit, NOTE_MAX };
   },
   template: `
     <form ref="root" class="mkpick" role="dialog" :aria-label="L.title" :style="style" @submit.prevent="onSubmit">
@@ -124,30 +110,8 @@ export default {
           </button>
         </div>
       </div>
-      <div class="mkpick__group">
-        <span class="mkpick__label">{{ L.kind }}</span>
-        <div class="mkpick__opts" role="radiogroup" :aria-label="L.kind">
-          <button v-for="k in LINE_KINDS" :key="k.key" type="button" role="radio" class="mkpick__opt" :class="{ 'mkpick__opt--on': kind === k.label }" :aria-checked="kind === k.label" @click="kind = k.label">{{ k.label }}</button>
-        </div>
-      </div>
-      <div v-if="closing" class="mkpick__group">
-        <span class="mkpick__label">{{ C.label }}</span>
-        <div class="mkpick__opts" role="radiogroup" :aria-label="C.label">
-          <button type="button" role="radio" class="mkpick__opt" :class="{ 'mkpick__opt--on': !closeSeed }" :aria-checked="!closeSeed" @click="chooseCloseSeed(false)">{{ C.line }}</button>
-          <button type="button" role="radio" class="mkpick__opt" :class="{ 'mkpick__opt--on': closeSeed }" :aria-checked="closeSeed" @click="chooseCloseSeed(true)">{{ C.seed }}</button>
-        </div>
-        <template v-if="closeSeed">
-          <p v-if="seeds === null" class="mkpick__hint">{{ C.loading }}</p>
-          <p v-else-if="seedError" class="form-error" role="alert">{{ seedError }}</p>
-          <p v-else-if="!seedOptions.length" class="mkpick__hint">{{ C.none }}</p>
-          <div v-else class="mkpick__seeds" role="radiogroup" :aria-label="C.pick">
-            <button v-for="o in seedOptions" :key="o.key" type="button" role="radio" class="mkpick__seed" :class="{ 'mkpick__seed--on': seedKey === o.key }" :aria-checked="seedKey === o.key" :title="o.what" @click="seedKey = o.key">
-              <span class="mkpick__seed-what">{{ o.what }}</span><span class="mkpick__seed-at">{{ o.at }}</span>
-            </button>
-          </div>
-        </template>
-      </div>
       <input v-model="note" class="pk__in" type="text" :placeholder="L.note" :aria-label="L.note" :maxlength="NOTE_MAX">
+      <NodeMarks v-model="marks" :load-seeds="loadSeeds" />
       <p v-if="problem" class="mkpick__problem" role="status">{{ problem }}</p>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <div class="mkpick__foot">

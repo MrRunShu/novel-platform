@@ -18,9 +18,9 @@ import { chat, refreshSuggestions, setQuote } from "../stores/chat.js";
 // 要加人从"＋ 加人物"的选人弹层（PersonPicker）里选。
 // "伏笔 N"页签（只有卡）：全书已埋、还没收的伏笔，每笔写埋在哪，标出规划里计划在这张卡收的（AI 色）；数据来自 seedsUrl，只读。
 const KINDS = {
-  // linesField：线挂在哪一格；pack：把"挂着的线"变成那一格要的形状
-  card: { linesField: "attached_lines", pack: (list) => list.map(({ line_id, kind }) => ({ line_id, kind })), people: true, plan: true },
-  volume: { linesField: "line_ids", pack: (list) => list.map((l) => l.line_id), people: false, plan: false },
+  // linesField：线挂在哪一格（都是线 id 的列表）
+  card: { linesField: "attached_lines", people: true, plan: true },
+  volume: { linesField: "line_ids", people: false, plan: false },
 };
 
 export default {
@@ -38,8 +38,8 @@ export default {
     big: { type: String, default: "" }, // 大字：卡的核心、卷的基调
     endpoint: { type: String, default: null }, // 终点；不是 null 才显示（只有卡有）
     idea: { type: String, default: "" },
-    lines: { type: Array, default: () => [] }, // 挂着的线：卡是 [{line_id, kind}]，卷是线 id
-    pendingLines: { type: Array, default: () => [] }, // 这张卡上待确认的新线 [{id, name, role, kind}]（只有卡）
+    lines: { type: Array, default: () => [] }, // 挂着的线 id
+    pendingLines: { type: Array, default: () => [] }, // 这张卡上待确认的新线 [{id, name, role, attached}]（只有卡）
     people: { type: Array, default: () => [] }, // 对应的人物 id（只有卡）
     chapters: { type: Array, default: null }, // 这张卡的章表（只有卡）；null 是还没取到
     questions: { type: Array, default: () => [] }, // [{q, a}]，a 为空就是待回答
@@ -77,18 +77,17 @@ export default {
     watch(() => [props.lines, props.people], () => {
       const known = new Set(lineList.value.map((l) => l.id));
       const knownPeople = new Set(peopleList.value.map((p) => p.id));
-      if (attached.value.some((a) => !known.has(a.line_id)) || people.value.some((id) => !knownPeople.has(id))) loadNames();
+      if (props.lines.some((id) => !known.has(id)) || people.value.some((id) => !knownPeople.has(id))) loadNames();
     });
 
-    const attached = computed(() => props.lines.map((l) => (typeof l === "string" ? { line_id: l, kind: "" } : l)));
     const chips = computed(() =>
-      attached.value.flatMap((a) => {
-        const line = lineList.value.find((l) => l.id === a.line_id);
+      props.lines.flatMap((id) => {
+        const line = lineList.value.find((l) => l.id === id);
         // 聊天里提的新线已经挂在卡上但还没被确认：也画出来（虚线、"待确认"），点 × 就是取消挂载
-        return line ? [{ id: a.line_id, name: line.name, act: a.kind, vars: lineVars(line.serial), pending: line.state !== "" }] : [];
+        return line ? [{ id, name: line.name, vars: lineVars(line.serial), pending: line.state !== "" }] : [];
       }),
     );
-    const candidates = computed(() => props.pendingLines.map((l) => ({ id: l.id, kind: "line", name: l.name, tag: l.kind, text: l.role, note: "" })));
+    const candidates = computed(() => props.pendingLines.map((l) => ({ id: l.id, kind: "line", name: l.name, tag: "", text: l.role, note: "" })));
     // 采纳 / 拒绝之后：名字表重取（采纳的线成了胶囊），页面重取这张卡（挂着的线、待确认的线都在卡的数据里）
     const candidatesDone = () => {
       loadNames();
@@ -97,18 +96,17 @@ export default {
 
     // 章里涉及的线：每章计划里的线合并去重，只读；作者已经挂着的、待确认的新线（候选里已列）不重复
     const chapterLines = computed(() => {
-      const hung = new Set(attached.value.map((a) => a.line_id));
+      const hung = new Set(props.lines);
       const byLine = new Map();
       for (const c of props.chapters ?? []) {
         for (const l of c.lines ?? []) {
           if (l.state || hung.has(l.line_id)) continue;
-          const row = byLine.get(l.line_id) ?? { id: l.line_id, name: l.name, vars: lineVars(l.serial), kinds: [], positions: [] };
-          if (l.kind && !row.kinds.includes(l.kind)) row.kinds.push(l.kind);
+          const row = byLine.get(l.line_id) ?? { id: l.line_id, name: l.name, vars: lineVars(l.serial), positions: [] };
           if (!row.positions.includes(c.position)) row.positions.push(c.position);
           byLine.set(l.line_id, row);
         }
       }
-      return [...byLine.values()].map((r) => ({ ...r, act: r.kinds.join("、"), from: CONSOLE.fromChapters(r.positions) }));
+      return [...byLine.values()].map((r) => ({ ...r, from: CONSOLE.fromChapters(r.positions) }));
     });
     const chaptersReady = computed(() => props.kind !== "card" || props.chapters !== null);
 
@@ -135,7 +133,7 @@ export default {
         return false;
       }
     }
-    const dropLine = (id) => put({ [cfg.linesField]: cfg.pack(attached.value.filter((a) => a.line_id !== id)) });
+    const dropLine = (id) => put({ [cfg.linesField]: props.lines.filter((x) => x !== id) });
     async function setPeople(next) {
       people.value = next;
       if (!(await put({ people: next }))) people.value = [...props.people];
@@ -304,14 +302,14 @@ export default {
           <div class="console__chips">
             <span v-for="c in chips" :key="c.id" class="console__chip" :class="{ 'console__chip--pending': c.pending }" :style="c.vars">
               <span class="console__chip-tag" aria-hidden="true"></span>
-              <span class="serif" :title="c.name">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
+              <span class="serif" :title="c.name">{{ c.name }}</span>
               <span v-if="c.pending" class="console__chip-act">{{ LINES.chapterLines.pending }}</span>
               <button v-if="!c.pending" type="button" class="console__chip-quote" :aria-label="CONSOLE.quoteLine(c.name)" @click="quoteLine(c)">{{ CONSOLE.quote }}</button>
               <button type="button" class="console__chip-x" :aria-label="CONSOLE.removeLine(c.name)" @click="dropLine(c.id)">×</button>
             </span>
             <span v-for="c in chapterLines" :key="'ch-' + c.id" class="console__chip console__chip--readonly" :style="c.vars" :title="CONSOLE.chapterLineTip">
               <span class="console__chip-tag" aria-hidden="true"></span>
-              <span class="serif" :title="c.name">{{ c.name }}</span><span v-if="c.act" class="console__chip-act">· {{ c.act }}</span>
+              <span class="serif" :title="c.name">{{ c.name }}</span>
               <span class="console__chip-act">{{ c.from }}</span>
             </span>
             <span v-if="!chaptersReady && !chips.length && !candidates.length" class="console__none">{{ CONSOLE.chaptersLoading }}</span>

@@ -50,8 +50,8 @@ def _line(tmp_path, nid, name="线甲", **kw):
     return lines.create_line(tmp_path, nid, name, "作用", **kw)
 
 
-def _record(tmp_path, nid, line, kind, chapter=None, **kw):
-    return lines.add_record(tmp_path, nid, line["id"], kind, f"{kind}原文", chapter_id=chapter, **kw)
+def _record(tmp_path, nid, line, chapter=None, text="原文", **kw):
+    return lines.add_record(tmp_path, nid, line["id"], text, chapter_id=chapter, **kw)
 
 
 def _open(tmp_path, nid, line):
@@ -96,24 +96,24 @@ def test_unknown_line_and_bad_state(tmp_path, nid):
 # ---- 没完 / 已收：只由已确认的记录算，一处 ----
 
 
-def test_a_line_is_open_until_a_confirmed_closure_exists(tmp_path, nid, world):
+def test_a_line_is_open_until_a_confirmed_node_closes_the_line(tmp_path, nid, world):
     line = _line(tmp_path, nid)
     assert _open(tmp_path, nid, line)  # 没有任何记录也算没完
-    _record(tmp_path, nid, line, "伏笔", world[CA][0])
-    _record(tmp_path, nid, line, "进展", world[CA][1])
+    _record(tmp_path, nid, line, world[CA][0])
+    _record(tmp_path, nid, line, world[CA][1])
     assert _open(tmp_path, nid, line)
-    _record(tmp_path, nid, line, "收束", world[CA][2], state="pending")
-    assert _open(tmp_path, nid, line)  # 待确认的收束不算
-    closing = _record(tmp_path, nid, line, "收束", world[CB][0])
+    _record(tmp_path, nid, line, world[CA][2], state="pending", closes_line=True)
+    assert _open(tmp_path, nid, line)  # 待确认的不算
+    closing = _record(tmp_path, nid, line, world[CB][0], closes_line=True)
     assert not _open(tmp_path, nid, line)
     lines.delete_record(tmp_path, nid, closing["id"])
-    assert _open(tmp_path, nid, line)  # 收束删了又是没完
+    assert _open(tmp_path, nid, line)  # 收线的节点删了又是没完
 
 
 def test_pending_records_do_not_count_and_pending_lines_are_never_open(tmp_path, nid, world):
     line = _line(tmp_path, nid)
-    _record(tmp_path, nid, line, "伏笔", world[CA][0])
-    pending = _record(tmp_path, nid, line, "进展", world[CA][2], state="pending")
+    _record(tmp_path, nid, line, world[CA][0])
+    pending = _record(tmp_path, nid, line, world[CA][2], state="pending")
     row = lines.list_lines(tmp_path, nid)[0]
     assert (row["record_count"], row["last_place"]) == (1, {"vol_no": 1, "card_no": 1, "chap_no": 1})
     lines.accept(tmp_path, nid, pending["id"])
@@ -128,21 +128,22 @@ def test_pending_records_do_not_count_and_pending_lines_are_never_open(tmp_path,
 
 def test_read_line_orders_by_position_and_reports_gaps_between_confirmed_records(tmp_path, nid, vol, world):
     line = _line(tmp_path, nid)
-    late = _record(tmp_path, nid, line, "收束", world[CB][1])  # 先建后面的：顺序看位置，不看创建先后
-    early = _record(tmp_path, nid, line, "伏笔", world[CA][0])
-    mid = _record(tmp_path, nid, line, "进展", world[CA][2], state="pending")
+    late = _record(tmp_path, nid, line, world[CB][1], closes_line=True)  # 先建后面的：顺序看位置，不看创建先后
+    early = _record(tmp_path, nid, line, world[CA][0])
+    mid = _record(tmp_path, nid, line, world[CA][2], state="pending")
     got = lines.read_line(tmp_path, nid, line["id"])
     assert [r["id"] for r in got["records"]] == [early["id"], mid["id"], late["id"]]
     # 全书 5 章：A1 A2 A3 B1 B2；A1→B2 之间隔了 A2 A3 B1 三章；待确认的不参与
     assert [r["gap"] for r in got["records"]] == [None, None, 3]
-    assert [r["kind"] for r in got["records"]] == ["伏笔", "进展", "收束"]
+    assert [r["closes_line"] for r in got["records"]] == [False, False, True]
+    assert all("kind" not in r for r in got["records"])
     assert got["records"][0]["card_name"] == "甲卡" and got["records"][2]["card_no"] == 2
 
 
 def test_record_keeps_its_place_after_chapter_and_card_are_deleted(tmp_path, nid, vol, world):
     line = _line(tmp_path, nid)
-    first = _record(tmp_path, nid, line, "伏笔", world[CA][1], start=3, end=9)
-    second = _record(tmp_path, nid, line, "进展", world[CB][0])
+    first = _record(tmp_path, nid, line, world[CA][1], start=3, end=9)
+    second = _record(tmp_path, nid, line, world[CB][0])
     plan.delete_chapter(tmp_path, nid, vol, CA, world[CA][1])
     got = {r["id"]: r for r in lines.read_line(tmp_path, nid, line["id"])["records"]}
     assert got[first["id"]]["chapter_gone"] is True and got[first["id"]]["chapter_id"] is None
@@ -158,7 +159,7 @@ def test_add_record_checks_its_inputs(tmp_path, nid, world):
     line = _line(tmp_path, nid)
     ch = world[CA][0]
     for kwargs in (
-        {"kind": "怪"},
+        {"closes_line": "是"},
         {"text": ""},
         {"start": 1},
         {"start": 5, "end": 5},
@@ -166,54 +167,54 @@ def test_add_record_checks_its_inputs(tmp_path, nid, world):
         {"start": "1", "end": 3},
         {"state": "x"},
     ):
-        args = {"kind": "伏笔", "text": "原文", **kwargs}
+        args = {"text": "原文", **kwargs}
         with pytest.raises(InvalidInput):
-            lines.add_record(tmp_path, nid, line["id"], args.pop("kind"), args.pop("text"), **args)
+            lines.add_record(tmp_path, nid, line["id"], args.pop("text"), **args)
     with pytest.raises(NotFound):
-        lines.add_record(tmp_path, nid, line["id"], "伏笔", "原文", chapter_id=fake_id("zz"))
+        lines.add_record(tmp_path, nid, line["id"], "原文", chapter_id=fake_id("zz"))
     with pytest.raises(InvalidInput):
-        lines.add_record(tmp_path, nid, line["id"], "伏笔", "原文", chapter_id=ch, card_id=CB)  # 章不属于这张卡
+        lines.add_record(tmp_path, nid, line["id"], "原文", chapter_id=ch, card_id=CB)  # 章不属于这张卡
     with pytest.raises(NotFound):
-        lines.add_record(tmp_path, nid, fake_id("zz"), "伏笔", "原文")
-    free = lines.add_record(tmp_path, nid, line["id"], "伏笔", "手写的", card_id=CA)  # 只给卡也行
+        lines.add_record(tmp_path, nid, fake_id("zz"), "原文")
+    free = lines.add_record(tmp_path, nid, line["id"], "手写的", card_id=CA)  # 只给卡也行
     assert (free["card_id"], free["chap_no"], free["card_name"]) == (CA, 0, "甲卡")
 
 
 # ---- 汇流、移动、删除 ----
 
 
-def test_confluence_puts_one_record_on_several_lines_with_their_own_kinds(tmp_path, nid, world):
+def test_confluence_puts_one_record_on_several_lines(tmp_path, nid, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
-    rec = _record(tmp_path, nid, a, "进展", world[CA][0])
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "伏笔")])
+    rec = _record(tmp_path, nid, a, world[CA][0])
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"],)])
     on_a = lines.read_line(tmp_path, nid, a["id"])["records"][0]
-    on_b = lines.read_line(tmp_path, nid, b["id"])["records"][0]
-    assert (on_a["kind"], on_b["kind"]) == ("进展", "伏笔")
-    assert [(e["line_name"], e["kind"]) for e in on_a["also_in"]] == [("乙", "伏笔")]
+    assert [e["line_name"] for e in on_a["also_in"]] == ["乙"]
     assert [r["record_count"] for r in lines.list_lines(tmp_path, nid)] == [1, 1]
-    # 移到别的线、改种类也是 set_entries
-    lines.set_entries(tmp_path, nid, rec["id"], [(b["id"], "收束")])
+    # 移到别的线也是 set_entries，顺手收了这条线
+    lines.set_entries(tmp_path, nid, rec["id"], [(b["id"], lines.KEEP, None, True)])
     assert lines.read_line(tmp_path, nid, a["id"])["records"] == []
-    assert lines.read_line(tmp_path, nid, b["id"])["records"][0]["kind"] == "收束"
+    assert lines.read_line(tmp_path, nid, b["id"])["records"][0]["closes_line"] is True
 
 
 def test_set_entries_validates(tmp_path, nid, world):
     a = _line(tmp_path, nid, "甲")
-    rec = _record(tmp_path, nid, a, "伏笔")
-    for bad in ([], [(a["id"], "伏笔"), (a["id"], "进展")], [(a["id"], "怪")]):
+    rec = _record(tmp_path, nid, a)
+    seed = _seed(tmp_path, nid)
+    for bad in ([], [(a["id"],), (a["id"],)], [(a["id"], "怪")], [(a["id"], "", seed["id"], True)]):
         with pytest.raises(InvalidInput):
             lines.set_entries(tmp_path, nid, rec["id"], bad)
     with pytest.raises(NotFound):
-        lines.set_entries(tmp_path, nid, rec["id"], [(fake_id("zz"), "伏笔")])
+        lines.set_entries(tmp_path, nid, rec["id"], [(fake_id("zz"),)])
     with pytest.raises(NotFound):
-        lines.set_entries(tmp_path, nid, fake_id("zz"), [(a["id"], "伏笔")])
-    assert lines.read_line(tmp_path, nid, a["id"])["records"][0]["kind"] == "伏笔"  # 失败不改
+        lines.set_entries(tmp_path, nid, fake_id("zz"), [(a["id"],)])
+    got = lines.read_line(tmp_path, nid, a["id"])["records"][0]
+    assert (got["closes_seed"], got["closes_line"]) == (None, False)  # 失败不改
 
 
 def test_delete_record_from_one_line_or_everywhere(tmp_path, nid):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
-    rec = _record(tmp_path, nid, a, "进展")
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "进展")])
+    rec = _record(tmp_path, nid, a)
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"],)])
     lines.delete_record(tmp_path, nid, rec["id"], line_id=a["id"])  # 还在乙上：只拿掉甲上的
     assert lines.read_line(tmp_path, nid, a["id"])["records"] == []
     assert len(lines.read_line(tmp_path, nid, b["id"])["records"]) == 1
@@ -227,17 +228,17 @@ def test_delete_record_from_one_line_or_everywhere(tmp_path, nid):
 # ---- 开启新线 ----
 
 
-def test_only_a_closure_can_open_a_new_line_and_the_origin_is_remembered(tmp_path, nid, world):
+def test_only_a_node_that_closes_the_line_can_open_a_new_line_and_the_origin_is_remembered(tmp_path, nid, world):
     a = _line(tmp_path, nid, "甲")
-    hint = _record(tmp_path, nid, a, "伏笔", world[CA][0])
+    hint = _record(tmp_path, nid, a, world[CA][0])
     with pytest.raises(InvalidInput):
         _line(tmp_path, nid, "新", opened_by_record=hint["id"])
-    end = _record(tmp_path, nid, a, "收束", world[CA][1])
+    end = _record(tmp_path, nid, a, world[CA][1], closes_line=True)
     b = _line(tmp_path, nid, "新", opened_by_record=end["id"])
-    lines.set_entries(tmp_path, nid, end["id"], [(a["id"], "收束"), (b["id"], "伏笔")])  # 余波也是新线上的伏笔
+    lines.set_entries(tmp_path, nid, end["id"], [(a["id"],), (b["id"],)])  # 余波也是新线上的一个节点
     got = lines.read_line(tmp_path, nid, b["id"])
-    assert [(e["line_name"], e["kind"]) for e in got["opened_by"]] == [("甲", "收束")]
-    assert got["records"][0]["kind"] == "伏笔" and got["open"] is True
+    assert [(e["line_name"], e["closes_line"]) for e in got["opened_by"]] == [("甲", True)]
+    assert got["records"][0]["closes_line"] is False and got["open"] is True
     lines.delete_record(tmp_path, nid, end["id"])  # 来历的记录没了：新线留着，只是不再知道来历
     after = lines.read_line(tmp_path, nid, b["id"])
     assert after["opened_by_record"] is None and after["opened_by"] is None
@@ -246,15 +247,15 @@ def test_only_a_closure_can_open_a_new_line_and_the_origin_is_remembered(tmp_pat
 # ---- 并入 ----
 
 
-def test_merge_moves_records_keeps_the_targets_kind_on_duplicates_and_drops_the_source(tmp_path, nid, world):
+def test_merge_moves_records_keeps_the_targets_marks_on_duplicates_and_drops_the_source(tmp_path, nid, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
-    only_a = _record(tmp_path, nid, a, "伏笔", world[CA][0])
-    both = _record(tmp_path, nid, a, "进展", world[CA][1])
-    lines.set_entries(tmp_path, nid, both["id"], [(a["id"], "进展"), (b["id"], "收束")])
-    only_b = _record(tmp_path, nid, b, "进展", world[CA][2])
+    only_a = _record(tmp_path, nid, a, world[CA][0], closes_line=True)
+    both = _record(tmp_path, nid, a, world[CA][1])
+    lines.set_entries(tmp_path, nid, both["id"], [(a["id"],), (b["id"], "", None, True)])
+    only_b = _record(tmp_path, nid, b, world[CA][2])
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])
-    got = {r["id"]: r["kind"] for r in lines.read_line(tmp_path, nid, b["id"])["records"]}
-    assert got == {only_a["id"]: "伏笔", both["id"]: "收束", only_b["id"]: "进展"}
+    got = {r["id"]: r["closes_line"] for r in lines.read_line(tmp_path, nid, b["id"])["records"]}
+    assert got == {only_a["id"]: True, both["id"]: True, only_b["id"]: False}
     assert [r["name"] for r in lines.list_lines(tmp_path, nid)] == ["乙"]
     with pytest.raises(InvalidInput):
         lines.merge_lines(tmp_path, nid, b["id"], b["id"])
@@ -265,23 +266,23 @@ def test_merge_moves_records_keeps_the_targets_kind_on_duplicates_and_drops_the_
 def test_merge_repoints_references_to_the_target_line_without_duplicates(tmp_path, nid, vol, world):
     a, b, c = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙"), _line(tmp_path, nid, "丙")
 
-    def ref(line, kind="伏笔"):
-        return {"line_id": line["id"], "kind": kind, "note": ""}
+    def ref(line, note=""):
+        return {"line_id": line["id"], "note": note, "closes_line": False}
 
     plan.update_chapter(tmp_path, nid, CA, world[CA][0], {"lines": [ref(a)]}, volume=vol)  # 只指着被并入的线
-    plan.update_chapter(tmp_path, nid, CA, world[CA][1], {"lines": [ref(a), ref(b, "进展"), ref(c)]}, volume=vol)
+    plan.update_chapter(tmp_path, nid, CA, world[CA][1], {"lines": [ref(a), ref(b, "说明"), ref(c)]}, volume=vol)
     with db.session(tmp_path, nid) as s:
         s.add(Unit(id=fake_id("u1"), card_id=CA, position=1, lines=[ref(a)]))
         card = s.get(Card, CA)
-        card.attached_lines, card.candidate_lines = [ref(a)], [a["id"], b["id"]]
+        card.attached_lines, card.candidate_lines = [a["id"]], [a["id"], b["id"]]
         s.get(Volume, vol).line_ids = [a["id"]]
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])
     with db.session(tmp_path, nid) as s:
-        assert s.get(Chapter, world[CA][0]).lines == [ref(b)]  # 改指并入的线，种类和说明留着
-        assert s.get(Chapter, world[CA][1]).lines == [ref(b, "进展"), ref(c)]  # 已经指着它的就只留它自己那项
+        assert s.get(Chapter, world[CA][0]).lines == [ref(b)]  # 改指并入的线，说明留着
+        assert s.get(Chapter, world[CA][1]).lines == [ref(b, "说明"), ref(c)]  # 已经指着它的就只留它自己那项
         assert s.get(Unit, fake_id("u1")).lines == [ref(b)]
         card = s.get(Card, CA)
-        assert card.attached_lines == [ref(b)] and card.candidate_lines == [b["id"]]
+        assert card.attached_lines == [b["id"]] and card.candidate_lines == [b["id"]]
         assert s.get(Volume, vol).line_ids == [b["id"]]
 
 
@@ -290,16 +291,16 @@ def test_merge_repoints_references_to_the_target_line_without_duplicates(tmp_pat
 
 def test_delete_line_removes_exclusive_records_keeps_shared_ones_and_purges_refs(tmp_path, nid, vol, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
-    mine = _record(tmp_path, nid, a, "伏笔", world[CA][0])
-    shared = _record(tmp_path, nid, a, "进展", world[CA][1])
-    lines.set_entries(tmp_path, nid, shared["id"], [(a["id"], "进展"), (b["id"], "进展")])
-    ref_a = {"line_id": a["id"], "kind": "伏笔", "note": ""}
-    ref_b = {"line_id": b["id"], "kind": "进展", "note": ""}
+    mine = _record(tmp_path, nid, a, world[CA][0])
+    shared = _record(tmp_path, nid, a, world[CA][1])
+    lines.set_entries(tmp_path, nid, shared["id"], [(a["id"],), (b["id"],)])
+    ref_a = {"line_id": a["id"], "note": "", "closes_line": False}
+    ref_b = {"line_id": b["id"], "note": "", "closes_line": False}
     plan.update_chapter(tmp_path, nid, CA, world[CA][0], {"lines": [ref_a, ref_b]}, volume=vol)
     with db.session(tmp_path, nid) as s:
         s.add(Unit(id=fake_id("u1"), card_id=CA, position=1, lines=[ref_a, ref_b]))
         card = s.get(Card, CA)
-        card.attached_lines, card.candidate_lines = [ref_a, ref_b], [a["id"], b["id"]]
+        card.attached_lines, card.candidate_lines = [a["id"], b["id"]], [a["id"], b["id"]]
         s.get(Volume, vol).line_ids = [a["id"], b["id"]]
     lines.delete_line(tmp_path, nid, a["id"])
     with db.session(tmp_path, nid) as s:
@@ -308,7 +309,7 @@ def test_delete_line_removes_exclusive_records_keeps_shared_ones_and_purges_refs
         assert s.get(Chapter, world[CA][0]).lines == [ref_b]
         assert s.get(Unit, fake_id("u1")).lines == [ref_b]
         card = s.get(Card, CA)
-        assert (card.attached_lines, card.candidate_lines) == ([ref_b], [b["id"]])
+        assert (card.attached_lines, card.candidate_lines) == ([b["id"]], [b["id"]])
         assert s.get(Volume, vol).line_ids == [b["id"]]
 
 
@@ -317,7 +318,7 @@ def test_delete_line_removes_exclusive_records_keeps_shared_ones_and_purges_refs
 
 def test_accept_and_reject_pending_records_and_lines(tmp_path, nid, vol, world):
     cand = _line(tmp_path, nid, "候选", state=lines.PENDING)
-    rec = _record(tmp_path, nid, cand, "伏笔", world[CA][0], state=lines.PENDING)
+    rec = _record(tmp_path, nid, cand, world[CA][0], state=lines.PENDING)
     with db.session(tmp_path, nid) as s:
         s.get(Card, CA).candidate_lines = [cand["id"]]
     lines.accept(tmp_path, nid, rec["id"])
@@ -329,14 +330,14 @@ def test_accept_and_reject_pending_records_and_lines(tmp_path, nid, vol, world):
     assert lines.list_lines(tmp_path, nid)[0]["state"] == ""
 
     other = _line(tmp_path, nid, "另一条", state=lines.PENDING)
-    kept = _record(tmp_path, nid, other, "伏笔", state=lines.PENDING)
+    kept = _record(tmp_path, nid, other, state=lines.PENDING)
     with db.session(tmp_path, nid) as s:
         s.get(Card, CA).candidate_lines = [cand["id"], other["id"]]
     lines.reject(tmp_path, nid, other["id"])
     with db.session(tmp_path, nid) as s:
         assert s.get(LineRecord, kept["id"]) is None  # 候选线连它名下待确认的记录一起走
         assert s.get(Card, CA).candidate_lines == [cand["id"]]  # 引用也清了
-    extra = _record(tmp_path, nid, cand, "进展", state=lines.PENDING)
+    extra = _record(tmp_path, nid, cand, state=lines.PENDING)
     lines.reject(tmp_path, nid, extra["id"])
     assert [r["id"] for r in lines.read_line(tmp_path, nid, cand["id"])["records"]] == [rec["id"]]
 
@@ -351,7 +352,7 @@ def test_related_people_come_from_chapters_that_need_them_and_carry_the_line(tmp
         s.add(Person(id=fake_id("p2"), faction_id=fake_id("fac"), position=2, name="莎伦"))
     a = _line(tmp_path, nid, "甲")
     _line(tmp_path, nid, "乙")  # 没有章涉及它
-    ref = {"line_id": a["id"], "kind": "伏笔", "note": ""}
+    ref = {"line_id": a["id"], "note": "", "closes_line": False}
     plan.update_chapter(
         tmp_path, nid, CA, world[CA][0], {"needs": ["person:" + fake_id("p1")], "lines": [ref]}, volume=vol
     )
@@ -369,14 +370,14 @@ def test_related_people_come_from_chapters_that_need_them_and_carry_the_line(tmp
 def test_chapter_lines_field_is_validated_and_reads_back(tmp_path, nid, vol, world):
     a = _line(tmp_path, nid, "甲")
     chapter = world[CA][0]
-    good = {"line_id": a["id"], "kind": "进展", "note": "说明"}
+    good = {"line_id": a["id"], "note": "说明", "closes_line": False}
     plan.update_chapter(tmp_path, nid, CA, chapter, {"lines": [good]}, volume=vol)
     assert plan.read_chapter(tmp_path, nid, chapter)["lines"] == [good]
     for bad, error in (
         ("x", InvalidInput),
-        ([{"kind": "进展"}], InvalidInput),
-        ([{"line_id": a["id"], "kind": "怪"}], InvalidInput),
-        ([{"line_id": fake_id("zz"), "kind": "进展"}], NotFound),
+        ([{"note": "x"}], InvalidInput),
+        ([{"line_id": a["id"], "note": "", "closes_line": "是"}], InvalidInput),
+        ([{"line_id": fake_id("zz"), "note": ""}], NotFound),
         ([good, good], InvalidInput),
     ):
         with pytest.raises(error):
@@ -390,12 +391,12 @@ def test_chapter_lines_field_is_validated_and_reads_back(tmp_path, nid, vol, wor
 
 def test_line_ref_is_readable_but_never_writable(tmp_path, nid, world):
     a = _line(tmp_path, nid, "甲")
-    _record(tmp_path, nid, a, "伏笔", world[CA][0])
-    _record(tmp_path, nid, a, "进展", state=lines.PENDING)
+    _record(tmp_path, nid, a, world[CA][0])
+    _record(tmp_path, nid, a, state=lines.PENDING)
     ref = refs.make_ref("line", a["id"])
     assert refs.parse_ref(ref).kind == "line"
     text = refs.read_ref(tmp_path, nid, ref, {})
-    assert text == "甲\n\n作用：作用\n\n伏笔：伏笔原文"  # 待确认的记录不进引用
+    assert text == "甲\n\n作用：作用\n\n原文"  # 待确认的记录不进引用
     assert refs.ref_exists(tmp_path, nid, ref, {}) and not refs.ref_exists(tmp_path, nid, "line:" + fake_id("zz"), {})
     with pytest.raises(InvalidInput):
         refs.write_ref(tmp_path, nid, ref, "改", {})
@@ -429,37 +430,37 @@ def _row(tmp_path, nid, line):
 def test_closing_a_seed_does_not_close_the_line(tmp_path, nid, world):
     line = _line(tmp_path, nid)
     seed = _seed(tmp_path, nid)
-    closing = _record(tmp_path, nid, line, "收束", world[CA][0], closes_seed_id=seed["id"])
+    closing = _record(tmp_path, nid, line, world[CA][0], closes_seed_id=seed["id"])
     assert _open(tmp_path, nid, line)  # 收的是猎枪，不是这条线
     assert closing["entries"][0]["closes_seed"] == {"id": seed["id"], "what": "猎枪"}
     assert [x["status"] for x in seeds.list_seeds(tmp_path, nid)] == ["closed"]
-    with pytest.raises(InvalidInput, match="收束"):
-        _record(tmp_path, nid, line, "进展", world[CA][1], closes_seed_id=seed["id"])
+    with pytest.raises(InvalidInput, match="只能收一样"):
+        _record(tmp_path, nid, line, world[CA][1], closes_seed_id=seed["id"], closes_line=True)
     with pytest.raises(NotFound):
-        _record(tmp_path, nid, line, "收束", world[CA][1], closes_seed_id=fake_id("zz"))
+        _record(tmp_path, nid, line, world[CA][1], closes_seed_id=fake_id("zz"))
     waiting = seeds.add_seed(tmp_path, nid, "还没埋的")
     with pytest.raises(InvalidInput, match="还没埋下"):
-        _record(tmp_path, nid, line, "收束", world[CA][1], closes_seed_id=waiting["id"])
+        _record(tmp_path, nid, line, world[CA][1], closes_seed_id=waiting["id"])
 
 
 def test_closing_the_line_closes_it(tmp_path, nid, world):
     line = _line(tmp_path, nid)
     seed = _seed(tmp_path, nid)
-    _record(tmp_path, nid, line, "收束", world[CA][0], closes_seed_id=seed["id"])
+    _record(tmp_path, nid, line, world[CA][0], closes_seed_id=seed["id"])
     assert _open(tmp_path, nid, line)
-    _record(tmp_path, nid, line, "收束", world[CA][1])
+    _record(tmp_path, nid, line, world[CA][1], closes_line=True)
     assert not _open(tmp_path, nid, line)
 
 
 def test_spawn_line_rejects_a_seed_closure(tmp_path, nid, world):
     line, other = _line(tmp_path, nid), _line(tmp_path, nid, "线乙")
     seed = _seed(tmp_path, nid)
-    by_seed = _record(tmp_path, nid, line, "收束", world[CA][0], closes_seed_id=seed["id"])
-    with pytest.raises(InvalidInput, match="收这条线"):
+    by_seed = _record(tmp_path, nid, line, world[CA][0], closes_seed_id=seed["id"])
+    with pytest.raises(InvalidInput, match="只有收了这条线的节点才能开启新线"):
         lines.spawn_line(tmp_path, nid, by_seed["id"], name="新线")
-    with pytest.raises(InvalidInput, match="收这条线"):
+    with pytest.raises(InvalidInput, match="只有收了这条线的节点才能开启新线"):
         lines.spawn_line(tmp_path, nid, by_seed["id"], line_id=other["id"])
-    by_line = _record(tmp_path, nid, line, "收束", world[CA][1])
+    by_line = _record(tmp_path, nid, line, world[CA][1], closes_line=True)
     assert lines.spawn_line(tmp_path, nid, by_line["id"], name="新线")["name"] == "新线"
 
 
@@ -504,17 +505,17 @@ def test_merge_lines_moves_seeds_and_inherits_main(tmp_path, nid, world):
 def test_merge_lines_moves_beats(tmp_path, nid, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
     vol = plan.first_volume(tmp_path, nid)
-    beats.add_beat(tmp_path, nid, vol, {"goal": "进村", "line_id": a["id"], "kind": "进展"})
+    beats.add_beat(tmp_path, nid, vol, {"goal": "进村", "line_id": a["id"]})
     beats.add_beat(tmp_path, nid, vol, {"goal": "不挂线"})
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])
     got = beats.list_beats(tmp_path, nid, vol)
-    assert [(x["line"] and x["line"]["id"], x["kind"]) for x in got] == [(b["id"], "进展"), (None, "")]
+    assert [x["line"] and x["line"]["id"] for x in got] == [b["id"], None]
 
 
 def test_merge_lines_keeps_the_seed_a_closure_points_at(tmp_path, nid, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
     seed = _seed(tmp_path, nid)
-    _record(tmp_path, nid, a, "收束", world[CA][0], closes_seed_id=seed["id"])
+    _record(tmp_path, nid, a, world[CA][0], closes_seed_id=seed["id"])
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])
     assert _open(tmp_path, nid, b)
     assert seeds.list_seeds(tmp_path, nid)[0]["status"] == "closed"
@@ -526,13 +527,13 @@ def test_absent_chapters_counts_only_written_chapters(tmp_path, nid, world):
     _finish(tmp_path, nid, all_chapters)
     plan.add_planned_chapter(tmp_path, nid, CB, volume=plan.first_volume(tmp_path, nid))  # 第 7 章只是计划，不算
     x = _line(tmp_path, nid, "离场的")
-    _record(tmp_path, nid, x, "进展", world[CA][1])  # 第 2 章
+    _record(tmp_path, nid, x, world[CA][1])  # 第 2 章
     long_line, reference, closed, empty = (_line(tmp_path, nid, n) for n in ("长线", "参照线", "已收", "没记录"))
     for line in (long_line, reference, closed):
-        _record(tmp_path, nid, line, "进展", world[CA][1])
+        _record(tmp_path, nid, line, world[CA][1])
     lines.edit_line(tmp_path, nid, long_line["id"], is_long=True)
     lines.edit_line(tmp_path, nid, reference["id"], is_reference=True)
-    _record(tmp_path, nid, closed, "收束", world[CA][1])
+    _record(tmp_path, nid, closed, world[CA][1], closes_line=True)
     got = {r["name"]: r for r in lines.list_lines(tmp_path, nid)}
     assert got["离场的"]["absent_chapters"] == 4 and got["离场的"]["absent_notice"] == lines.ABSENT_NOTICE == 5
     assert [got[n]["absent_chapters"] for n in ("长线", "参照线", "已收", "没记录")] == [None] * 4
@@ -554,69 +555,127 @@ def test_reference_line_hides_records_and_spoiler_fields_from_the_chapter(tmp_pa
     lines.edit_line(
         tmp_path, nid, reference["id"], is_reference=True, main_impact="影响", planned_clash="相撞", people_note="人物"
     )
-    _record(tmp_path, nid, plain, "伏笔", world[CA][0])
-    _record(tmp_path, nid, reference, "伏笔", world[CA][0])
-    uses = [{"line_id": x["id"], "kind": "进展", "note": "写给这条线的话"} for x in (plain, reference)]
+    _record(tmp_path, nid, plain, world[CA][0])
+    _record(tmp_path, nid, reference, world[CA][0])
+    uses = [{"line_id": x["id"], "note": "写给这条线的话", "closes_line": False} for x in (plain, reference)]
     got = lines.lines_before_chapter(tmp_path, nid, world[CA][1], uses)
     assert [len(x["records"]) for x in got] == [1, 0]
-    assert got[1] == {"name": "参照", "kind": "进展", "note": "写给这条线的话", "records": []}
+    assert got[1] == {"name": "参照", "note": "写给这条线的话", "closes_line": False, "records": []}
     for item in got:
         assert not {"role", "main_impact", "planned_clash", "people_note"} & set(item)
 
 
 def test_clash_and_confluence_are_relations_on_the_entry(tmp_path, nid, world):
     a, b, c = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙"), _line(tmp_path, nid, "丙")
-    rec = _record(tmp_path, nid, a, "进展", world[CA][0])
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "伏笔", "clash")])
+    rec = _record(tmp_path, nid, a, world[CA][0])
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"], "clash")])
     entries = {e["line_name"]: e for e in lines.read_line(tmp_path, nid, a["id"])["records"][0]["entries"]}
-    assert (entries["甲"]["relation"], entries["乙"]["relation"], entries["乙"]["kind"]) == ("", "clash", "伏笔")
+    assert (entries["甲"]["relation"], entries["乙"]["relation"]) == ("", "clash")
     assert _open(tmp_path, nid, a) and _open(tmp_path, nid, b)  # 相撞：碰完各走各的，都还活着
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "进展")])  # 没给关系就沿用
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"],)])  # 没给关系就沿用
     assert lines.read_line(tmp_path, nid, b["id"])["records"][0]["entries"][1]["relation"] == "clash"
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "进展", "merge"), (c["id"], "伏笔")])
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"], "merge"), (c["id"],)])
     assert [e["relation"] for e in lines.read_line(tmp_path, nid, c["id"])["records"][0]["entries"]] == [
         "",
         "merge",
         "",
     ]
     with pytest.raises(InvalidInput, match="关系"):
-        lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展", "撞")])
-    lines.set_entries(tmp_path, nid, rec["id"], [(b["id"], "进展")])  # 只剩一条线，没有相撞的对象了
+        lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "撞")])
+    lines.set_entries(tmp_path, nid, rec["id"], [(b["id"],)])  # 只剩一条线，没有相撞的对象了
     assert lines.read_line(tmp_path, nid, b["id"])["records"][0]["entries"][0]["relation"] == ""
 
 
 def test_merging_a_clashing_line_into_its_partner_drops_the_self_clash(tmp_path, nid, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
-    rec = _record(tmp_path, nid, a, "进展", world[CA][0])
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "进展", "clash")])
+    rec = _record(tmp_path, nid, a, world[CA][0])
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"], "clash")])
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])  # 乙不能和自己相撞
     only = lines.read_line(tmp_path, nid, b["id"])["records"][0]["entries"]
     assert [(e["line_name"], e["relation"]) for e in only] == [("乙", "")]
 
 
-def test_changing_kind_away_from_closure_clears_closes_seed(tmp_path, nid, world):
-    line = _line(tmp_path, nid)
-    seed = _seed(tmp_path, nid)
-    rec = _record(tmp_path, nid, line, "收束", world[CA][0], closes_seed_id=seed["id"])
-    lines.set_entries(tmp_path, nid, rec["id"], [(line["id"], "收束")])  # 没给就沿用
-    assert seeds.list_seeds(tmp_path, nid)[0]["status"] == "closed" and _open(tmp_path, nid, line)
-    lines.set_entries(tmp_path, nid, rec["id"], [(line["id"], "进展")])
-    assert lines.read_line(tmp_path, nid, line["id"])["records"][0]["entries"][0]["closes_seed"] is None
-    assert [x["code"] for x in seeds.unclosed_seeds(tmp_path, nid)] == ["S1"]  # 那笔伏笔又没收了
-    lines.set_entries(tmp_path, nid, rec["id"], [(line["id"], "收束")])  # 改回收束：不会自己长出 closes_seed
-    assert not _open(tmp_path, nid, line)  # 现在收的是这条线
-    again = _record(tmp_path, nid, line, "进展", world[CA][1])
-    lines.set_entries(tmp_path, nid, again["id"], [(line["id"], "收束", "", seed["id"])])
-    assert seeds.list_seeds(tmp_path, nid)[0]["status"] == "closed"
-    lines.set_entries(tmp_path, nid, again["id"], [(line["id"], "收束", "", None)])  # 明确给 None 就清空
-    assert seeds.list_seeds(tmp_path, nid)[0]["status"] == "planted"
-
-
 def test_resolve_uses_carries_the_tags_shown_next_to_the_line_name(tmp_path, nid):
     main = _line(tmp_path, nid, "主", is_main=True)
     plain = _line(tmp_path, nid, "普通")
-    got = lines.resolve_uses(tmp_path, nid, [{"line_id": x["id"], "kind": "进展", "note": ""} for x in (main, plain)])
+    got = lines.resolve_uses(
+        tmp_path, nid, [{"line_id": x["id"], "note": "", "closes_line": False} for x in (main, plain)]
+    )
     assert [(u["name"], u["is_main"], u["is_long"], u["is_reference"]) for u in got] == [
         ("主", True, False, False),
         ("普通", False, False, False),
     ]
+
+
+# ---- 节点的两个属性：埋下了什么、收了什么 ----
+
+
+def test_a_line_is_closed_only_by_a_node_that_closes_the_line(tmp_path, nid, world):
+    line = _line(tmp_path, nid)
+    seed = _seed(tmp_path, nid)
+    _record(tmp_path, nid, line, world[CA][0])
+    assert _row(tmp_path, nid, line)["open"]
+    _record(tmp_path, nid, line, world[CA][1], closes_seed_id=seed["id"])
+    assert _row(tmp_path, nid, line)["open"]
+    _record(tmp_path, nid, line, world[CA][2], closes_line=True)
+    row = _row(tmp_path, nid, line)
+    assert row["open"] is False and row["recent_nodes"] == [False, False, True]
+
+
+def test_closing_both_is_refused_and_only_a_line_closing_node_spawns(tmp_path, nid, world):
+    line = _line(tmp_path, nid)
+    seed = _seed(tmp_path, nid)
+    with pytest.raises(InvalidInput):
+        _record(tmp_path, nid, line, world[CA][0], closes_seed_id=seed["id"], closes_line=True)
+    plain = _record(tmp_path, nid, line, world[CA][0])
+    with pytest.raises(InvalidInput, match="只有收了这条线的节点才能开启新线"):
+        lines.spawn_line(tmp_path, nid, plain["id"], name="新线")
+    closing = _record(tmp_path, nid, line, world[CA][1], closes_line=True)
+    new = lines.spawn_line(tmp_path, nid, closing["id"], name="新线")
+    [on_new] = lines.read_line(tmp_path, nid, new["id"])["records"]
+    assert on_new["id"] == closing["id"] and "kind" not in on_new and on_new["closes_line"] is False
+
+
+def _seed_whats(tmp_path, nid) -> set[str]:
+    with db.session(tmp_path, nid) as s:
+        return set(s.scalars(select(Seed.what)))
+
+
+def test_deleting_a_record_takes_its_unclosed_plants_and_refuses_closed_ones(tmp_path, nid, world):
+    line = _line(tmp_path, nid)
+    x = _record(tmp_path, nid, line, world[CA][0], plants=["甲"])
+    lines.delete_record(tmp_path, nid, x["id"])
+    assert "甲" not in _seed_whats(tmp_path, nid)
+    y = _record(tmp_path, nid, line, world[CA][0], plants=["乙"])
+    _record(tmp_path, nid, line, world[CA][1], closes_seed_id=y["plants"][0]["id"])
+    with pytest.raises(InvalidInput, match="已经被收了"):
+        lines.delete_record(tmp_path, nid, y["id"])
+    assert lines.read_line(tmp_path, nid, line["id"])["records"][0]["id"] == y["id"] and "乙" in _seed_whats(
+        tmp_path, nid
+    )
+    with pytest.raises(InvalidInput):  # 待确认的记录不能带埋下：作者认可之前不进伏笔视图
+        _record(tmp_path, nid, line, world[CA][2], state=lines.PENDING, plants=["丙"])
+    assert "丙" not in _seed_whats(tmp_path, nid)
+    w = _line(tmp_path, nid, "要删的线")
+    _record(tmp_path, nid, w, world[CA][0], plants=["丁"])
+    kept = _record(tmp_path, nid, w, world[CA][1], plants=["戊"])
+    _record(tmp_path, nid, line, world[CA][2], closes_seed_id=kept["plants"][0]["id"])
+    lines.delete_line(tmp_path, nid, w["id"])
+    whats = _seed_whats(tmp_path, nid)
+    assert "丁" not in whats and "戊" in whats  # 删线不挡：被收了的留下，成了不挂线的伏笔
+    with db.session(tmp_path, nid) as s:
+        survivor = s.scalar(select(Seed).where(Seed.what == "戊"))
+        assert (survivor.line_id, survivor.record_id, survivor.planted) == (None, None, True)
+
+
+def test_editing_a_plant_uses_the_seed_check_for_its_words(tmp_path, nid, world):
+    line = _line(tmp_path, nid)
+    rec = _record(tmp_path, nid, line, world[CA][0], plants=["甲"])
+    plant = rec["plants"][0]
+    for bad in ("   ", "长" * 501):
+        with pytest.raises(InvalidInput):
+            lines.set_marks(
+                tmp_path, nid, rec["id"], line["id"], plants=[{"id": plant["id"], "what": bad}], closes=None
+            )
+    lines.set_marks(tmp_path, nid, rec["id"], line["id"], plants=[{"id": plant["id"], "what": "  甲改  "}], closes=None)
+    assert lines.read_line(tmp_path, nid, line["id"])["records"][0]["plants"] == [{"id": plant["id"], "what": "甲改"}]

@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from conftest import make_service
+from conftest import force_card_status, make_service
 
 from novel_platform import overview
 from novel_platform.llm.context import first_sentence
@@ -75,9 +75,9 @@ def test_card_progress_has_three_states_decided_only_here(tmp_path):
     assert progress_of(tmp_path, nid, vol, cid) == "working"  # 写到一半也算施工中
     plan.add_card_chapter(tmp_path, nid, cid, "三", "正文", volume=vol)
     assert progress_of(tmp_path, nid, vol, cid) == "working"
-    plan.set_card_status(tmp_path, nid, cid, "已完成", volume=vol)
+    force_card_status(tmp_path, nid, cid, plan.MERGED)  # 章没全写完，merge_card 会拒绝
     assert progress_of(tmp_path, nid, vol, cid) == "done"
-    plan.set_card_status(tmp_path, nid, cid, "施工中", volume=vol)
+    plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task="再加")  # 加待写章自动退回施工中
     assert progress_of(tmp_path, nid, vol, cid) == "working"
 
 
@@ -196,10 +196,10 @@ def test_volume_status_is_done_writing_or_empty_and_counts_cards_by_status(tmp_p
     v_writing = plan.create_volume(tmp_path, nid)
     v_empty = plan.create_volume(tmp_path, nid)
     a = card(tmp_path, nid, v_done)
-    plan.set_card_status(tmp_path, nid, a, "已完成", volume=v_done)
+    force_card_status(tmp_path, nid, a, plan.MERGED)
     card(tmp_path, nid, v_writing)
     b = card(tmp_path, nid, v_writing)
-    plan.set_card_status(tmp_path, nid, b, "已完成", volume=v_writing)
+    force_card_status(tmp_path, nid, b, plan.MERGED)
     got = {v["id"]: v for v in overview.volume_list(tmp_path, nid)}
     assert (got[v_done]["status"], got[v_done]["cards"], got[v_done]["cards_done"], got[v_done]["cards_writing"]) == (
         "done",

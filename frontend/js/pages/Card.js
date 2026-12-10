@@ -27,12 +27,12 @@ import { CHAT_SESSIONS, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { useLeaveGuard, withoutGuard } from "../leaveGuard.js";
 import { IDEA_MAX, NO_PLANNED_TEXT, cardRoute, linesPath, nodePath, overviewRoute, volumePath } from "../nodes.js";
-import { STATUS } from "../status.js";
 import { novels } from "../stores/novel.js";
 import { backToDraft } from "../annotations.js";
 import { markSending, postToChat, refreshSuggestions, removeNote } from "../stores/chat.js";
 import { suggestionActions } from "../suggestionSession.js";
 import { useWriteSession } from "../writeSession.js";
+import { CLOSE_LINE } from "../components/lines/NodeMarks.js";
 
 let greetedCard = ""; // 开场白说过的卡：进卡页的 seen 请求还没回来时再次加载，不能再说一遍
 
@@ -373,11 +373,11 @@ export default {
     // 章页选中文字自己标成线：新建一条已确认的记录（线库页读到的就是它），再重取这一章的标记；删标记同理
     const loadLines = () => api("GET", `/novels/${encodeURIComponent(id.value)}/lines`);
     const loadSeeds = () => api("GET", `/novels/${encodeURIComponent(id.value)}/seeds?status=planted`);
-    async function addMark({ line_id, kind, note, closes, text, start, end }) {
-      // 收的伏笔如果只是线上的一条伏笔记录（还没有伏笔行），先给它建一行再收
-      const novel = `/novels/${encodeURIComponent(id.value)}`;
-      const closes_seed_id = closes ? (closes.id ?? (await api("POST", `${novel}/seeds`, { what: closes.what, record_id: closes.record_id })).id) : null;
-      await api("POST", `${novel}/lines/${encodeURIComponent(line_id)}/records`, { kind, note, text, start, end, card_id: cardId.value, chapter_id: saved.value.id, ...(closes_seed_id ? { closes_seed_id } : {}) });
+    // closes 是 null（不收）、CLOSE_LINE（收了这条线）或伏笔 id；埋下的和收的一次带上，后端一个事务建好
+    async function addMark({ line_id, note, plants, closes, text, start, end }) {
+      const marks = closes === CLOSE_LINE ? { closes_line: true } : closes ? { closes_seed_id: closes } : {};
+      const body = { note, text, start, end, card_id: cardId.value, chapter_id: saved.value.id, plants, ...marks };
+      await api("POST", `/novels/${encodeURIComponent(id.value)}/lines/${encodeURIComponent(line_id)}/records`, body);
       await refreshMarks();
     }
     async function removeMark(recordId, lineId) {
@@ -508,9 +508,10 @@ export default {
     const core = computed(() => card.value?.core ?? "");
     // 空卡：没有章、卡纲也没写内容。控制台里改放"让 AI 提几个方向"；点子卡（卷纲放出的）有一句话，不算空，仍走采纳时规划
     const emptyCard = computed(() => !isNew.value && !!chapters.value && !chapters.value.length && !core.value);
-    // "标记为已完成"只是个标记，不锁；之后新加了没写的章，后端自动把它改回施工中
-    async function markDone() {
-      await api("PUT", cardApi() + "/status", { status: STATUS.DONE });
+    // 并入正文：先查（只提示），作者看过再并；之后正文一变或加了章，后端自动退回施工中
+    const checkMerge = () => api("POST", cardApi() + "/merge-check");
+    async function merge() {
+      await api("POST", cardApi() + "/merge");
       await load();
     }
     const startNew = startNext;
@@ -619,7 +620,7 @@ export default {
     return {
       id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
       hasContent: computed(() => !isNew.value), opener: computed(() => (isNew.value ? CHAT_SESSIONS.openingCard : "")), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
-      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, markDone, adopt, focusTarget,
+      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, checkMerge, merge, adopt, focusTarget,
       LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, onCardCreated, toVolume, cardTarget,
     };
   },
@@ -649,7 +650,7 @@ export default {
           <ChapterView v-if="chapterProps" :key="viewPosition" v-bind="chapterProps" @jump="onJump" @editing="editing = $event" @marks="proposalsChanged" @continue="(idea) => begin({ mode: 'continue', chapterId: viewId, idea })" @rewrite="(idea) => begin({ mode: 'rewrite', chapterId: viewId, idea })" />
 
           <FocusView v-else-if="focusOn" :novel-id="id" :base="cardApiPath" :card="card" :chapters="chapters" :chapter-to="chapterTo" :busy="busy" :target="focusTarget"
-                     :actions="adopt" :mark-done="markDone" :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
+                     :actions="adopt" :check-merge="checkMerge" :merge="merge" :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
 
           <div v-else class="cardview">
             <header v-if="!outlineOpen" class="doc-head">

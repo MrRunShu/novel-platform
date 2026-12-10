@@ -4,6 +4,7 @@
 写事务一开始就拿写锁（BEGIN IMMEDIATE）：先读后写的操作（取下一个序号、重排顺序）才不会和别的线程交叉。
 """
 
+import hashlib
 import json
 import threading
 from collections.abc import Callable, Iterator
@@ -308,6 +309,204 @@ def _add_mainline(conn: Connection) -> None:
             conn.exec_driver_sql("UPDATE volumes SET mainline_done = 1 WHERE id = ?", (volume_id,))
 
 
+def _add_volume_steps(conn: Connection) -> None:
+    """23 -> 24：卷上「主线」一步做完没有（mainline_done）换成做完的步骤列表 steps_done（卷页固定流程：主线、卷纲）。
+    主线做完的卷记 mainline；主线做完且已有卷纲正文的卷再记 outline（做完的步总是从第 1 步连着往后）；最后删掉旧列。
+    每步先查再写，可重复执行；按当前模型建的表（已有 steps_done、没有 mainline_done）实际什么都不改。"""
+    # docs -> novels -> db，放在顶部会成环
+    from novel_platform.storage.docs import has_content
+
+    if "steps_done" not in _columns(conn, "volumes"):
+        conn.exec_driver_sql(f'ALTER TABLE volumes ADD COLUMN "steps_done" {_JSON_LIST}')
+    old = "mainline_done" in _columns(conn, "volumes")
+    rows = conn.exec_driver_sql(
+        "SELECT id, outline, steps_done" + (", mainline_done" if old else "") + " FROM volumes"
+    ).fetchall()
+    for row in rows:
+        volume_id, outline, steps = row[0], row[1], json.loads(row[2] or "[]")
+        updated = list(steps)
+        if old and row[3] and "mainline" not in updated:
+            updated.append("mainline")
+        if "mainline" in updated and "outline" not in updated and has_content(outline or ""):
+            updated.append("outline")
+        if updated != steps:
+            conn.exec_driver_sql(
+                "UPDATE volumes SET steps_done = ? WHERE id = ?", (json.dumps(updated, ensure_ascii=False), volume_id)
+            )
+    if old:
+        conn.exec_driver_sql("ALTER TABLE volumes DROP COLUMN mainline_done")
+
+
+def _rename_merged_status(conn: Connection) -> None:
+    """24 -> 25：卡状态「已完成」改名「已并入正文」。老书里作者点过「已完成」的卡，就当作已经并入正文。可重复执行。"""
+    conn.exec_driver_sql("UPDATE cards SET status = '已并入正文' WHERE status = '已完成'")
+
+
+def _columns(conn: Connection, table: str) -> set[str]:
+    # 每次新建 inspector：它会缓存列，加列、删列之后旧的 inspector 看不到
+    return {c["name"] for c in inspect(conn).get_columns(table)}
+
+
+def _drop_line_kinds(conn: Connection) -> None:
+    """22 -> 23：去掉节拍、挂线、线上记录的「伏笔／进展／收束」种类，节点只留「埋下了什么」「收了什么」。
+    每步先看列、键在不在，可重复执行；种类本身直接丢，埋下、回收的内容转进现在的栏，不丢。"""
+    if "kind" in _columns(conn, "beats"):
+        conn.exec_driver_sql("ALTER TABLE beats DROP COLUMN kind")
+    _drop_card_line_kinds(conn)
+    _drop_chapter_line_kinds(conn)
+    _drop_entry_kinds(conn)
+
+
+def _drop_entry_kinds(conn: Connection) -> None:
+    """线上记录每一行：加 closes_line；「收束」又没收哪一笔的行原来就是收这条线，记成 closes_line；不是收束却指着伏笔的脏数据清掉；
+    已确认的「伏笔」记录转成伏笔行（见 _seeds_from_foreshadow_records）；最后删 kind 列（不删的话插新行时 NOT NULL 会报错）。"""
+    if "closes_line" not in _columns(conn, "line_entries"):
+        conn.exec_driver_sql('ALTER TABLE line_entries ADD COLUMN "closes_line" BOOLEAN NOT NULL DEFAULT 0')
+    if "kind" not in _columns(conn, "line_entries"):
+        return
+    conn.exec_driver_sql("UPDATE line_entries SET closes_line = 1 WHERE kind = '收束' AND closes_seed_id IS NULL")
+    conn.exec_driver_sql("UPDATE line_entries SET closes_seed_id = NULL WHERE kind != '收束'")
+    _seeds_from_foreshadow_records(conn)
+    conn.exec_driver_sql("ALTER TABLE line_entries DROP COLUMN kind")
+
+
+def _seeds_from_foreshadow_records(conn: Connection) -> None:
+    """升级前伏笔视图把「已确认的线上、不是参照线、还没有伏笔行指着」的伏笔记录当一笔已埋的伏笔列出来；它们转成真正的伏笔行，
+    埋下的内容不丢。同一段原文在几条线上都是伏笔只建一行（line_id 取颜色序号最小的那条）；它在每条这样的线上都是最早的已确认记录时
+    不建（那是线的开头，不是伏笔），只在某一条线上是开头时，line_id 取它不是开头的那条。待确认的记录不转。"""
+    # lines、plan、ids -> novels -> db，放在顶部会成环
+    from novel_platform.storage import ids, lines, plan
+
+    rows = conn.exec_driver_sql(
+        "SELECT e.record_id, e.line_id FROM line_entries e"
+        " JOIN line_records r ON r.id = e.record_id JOIN lines l ON l.id = e.line_id"
+        " WHERE e.kind = '伏笔' AND r.state = '' AND l.state = '' AND l.is_reference = 0"
+        " AND e.record_id NOT IN (SELECT record_id FROM seeds WHERE record_id IS NOT NULL)"
+        " ORDER BY l.serial"
+    ).fetchall()
+    by_record: dict[str, list[str]] = {}
+    for record_id, line_id in rows:
+        by_record.setdefault(record_id, []).append(line_id)
+    with Session(bind=conn) as s:
+        first: dict[str, str] = {}
+
+        def first_on(line_id: str) -> str:
+            if line_id not in first:
+                recs = s.scalars(
+                    select(LineRecord)
+                    .join(LineEntry, LineEntry.record_id == LineRecord.id)
+                    .where(LineEntry.line_id == line_id, LineRecord.state == "")
+                )
+                first[line_id] = min(recs, key=lambda r: lines._sort_key(s, r)).id
+            return first[line_id]
+
+        for record_id, line_ids in by_record.items():
+            homes = [line_id for line_id in line_ids if first_on(line_id) != record_id]
+            if not homes:
+                continue
+            rec = s.get(LineRecord, record_id)
+            what = rec.text.strip()
+            if len(what) > plan.TEXT_MAX:
+                what = what[: plan.TEXT_MAX - 1] + "…"
+            conn.exec_driver_sql(
+                "INSERT INTO seeds (id, what, plan_close, line_id, chapter_id, record_id, planted,"
+                " vol_no, card_no, chap_no, card_name, created) VALUES (?, ?, '', ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                (
+                    ids.new_id(s),
+                    what,
+                    homes[0],
+                    rec.chapter_id,
+                    rec.id,
+                    rec.vol_no,
+                    rec.card_no,
+                    rec.chap_no,
+                    rec.card_name,
+                    rec.created,
+                ),
+            )
+
+
+def _legacy_fingerprint(body: str, idea: str, questions: list, attached_lines: list, people: list) -> str:
+    """冻结的旧算法：库版本 22 时 plan.planning_fingerprint 的样子（挂线带种类）。只给 _drop_line_kinds 认出
+    「升级前规划输入对得上」的卡用，plan 里的算法以后怎么改都不动它。"""
+    # plan -> novels -> db，放在顶部会成环
+    from novel_platform.storage.plan import STORY_SECTION, without_section
+
+    material = {
+        "body": " ".join(without_section(body, STORY_SECTION).split()),
+        "idea": idea.strip(),
+        "answered": [[q["q"], q["a"].strip()] for q in questions if q["a"].strip()],
+        # 老数据可能缺键：冻结的算法照样算，缺的当空串，不让升级卡住
+        "lines": sorted([a.get("line_id") or "", a.get("kind") or ""] for a in attached_lines),
+        "people": sorted(people),
+    }
+    return hashlib.sha1(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _without_kind(uses: list) -> list:
+    """章、单元「涉及的线」每项删掉 kind 键；不补 closes_line，读的时候缺了就是假。"""
+    return [{k: v for k, v in use.items() if k != "kind"} for use in uses]
+
+
+def _drop_chapter_line_kinds(conn: Connection) -> None:
+    """章、单元里涉及的线删 kind 键；卡的快照（重新规划前的样子）里的章和单元同样删，免得拒绝重新规划时把旧项还原回来。"""
+    for table in ("chapters", "units"):
+        for row_id, uses in conn.exec_driver_sql(f"SELECT id, lines FROM {table}").fetchall():
+            old = json.loads(uses or "[]")
+            if any("kind" in use for use in old):
+                new = json.dumps(_without_kind(old), ensure_ascii=False)
+                conn.exec_driver_sql(f"UPDATE {table} SET lines = ? WHERE id = ?", (new, row_id))
+    for card_id, snapshot in conn.exec_driver_sql("SELECT id, snapshot FROM cards").fetchall():
+        snap = json.loads(snapshot) if snapshot else None
+        if not snap:
+            continue
+        rows = [*snap.get("chapters", []), *snap.get("units", [])]
+        if not any("kind" in use for row in rows for use in row.get("lines", [])):
+            continue
+        for row in rows:
+            row["lines"] = _without_kind(row.get("lines", []))
+        conn.exec_driver_sql(
+            "UPDATE cards SET snapshot = ? WHERE id = ?", (json.dumps(snap, ensure_ascii=False), card_id)
+        )
+
+
+def _drop_card_line_kinds(conn: Connection) -> None:
+    """卡上挂的线 [{line_id, kind}] 改成 [线 id]；升级前规划输入对得上的卡（含快照里的那份），指纹按新算法重算，免得误报「规划还没更新」。"""
+    from novel_platform.storage.plan import planning_fingerprint
+
+    rows = conn.exec_driver_sql(
+        "SELECT id, body, idea, questions, people, attached_lines, planned_inputs, snapshot FROM cards"
+    )
+    for card_id, body, idea, questions, people, attached, planned, snapshot in rows.fetchall():
+        old = json.loads(attached or "[]")
+        if all(isinstance(a, str) for a in old):
+            continue
+        new = [a if isinstance(a, str) else a.get("line_id") for a in old]
+        new = [line_id for line_id in new if line_id]  # 缺线 id 的老项丢掉
+        inputs = {
+            "body": body or "",
+            "idea": idea or "",
+            "questions": json.loads(questions or "[]"),
+            "people": json.loads(people or "[]"),
+        }
+        legacy = _legacy_fingerprint(**inputs, attached_lines=[a for a in old if isinstance(a, dict)])
+        fresh = planning_fingerprint(**inputs, attached_lines=new)
+        snap = json.loads(snapshot) if snapshot else None
+        if planned and planned == legacy:
+            planned = fresh
+        if snap and snap.get("planned_inputs") and snap["planned_inputs"] == legacy:
+            snap["planned_inputs"] = fresh
+        conn.exec_driver_sql(
+            "UPDATE cards SET attached_lines = ?, planned_inputs = ?, snapshot = ? WHERE id = ?",
+            (
+                json.dumps(new, ensure_ascii=False),
+                planned,
+                None if snap is None else json.dumps(snap, ensure_ascii=False),
+                card_id,
+            ),
+        )
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -331,6 +530,9 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_tension_and_ledger,
     _add_pitch_step,
     _add_mainline,
+    _drop_line_kinds,
+    _add_volume_steps,
+    _rename_merged_status,
 ]
 
 _engines: dict[str, Engine] = {}

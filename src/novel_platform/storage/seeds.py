@@ -1,8 +1,8 @@
 """伏笔（seeds 表）的存取：埋了什么、在哪章、打算在哪收、挂哪条线（可以不挂）。
 
 伏笔有三种状态，都不存、由别的数据算（seed_status 只此一处）：计划中（规划时写下、还没写出来，planted 为假、也没有线上的记录）、
-已埋（planted 为真，或有 record_id 指向线上的伏笔记录）、已收（有一条已确认的收束，指着它收的伏笔）。
-伏笔视图（list_seeds）= seeds 表的行 + 没有 seeds 行对应的已确认伏笔记录，两边都是现算的，不会不同步。
+已埋（planted 为真，或有 record_id 指向埋下它的那条线上记录）、已收（有一条已确认的节点指着它收）。
+伏笔视图（list_seeds）＝ seeds 表的行：伏笔只有这一处来源，和规划的「没收的伏笔」清单口径一致。
 
 对外一律是字典；root/novel_id 开头的函数各开一个事务，收 Session 的函数给规划落库（cardplan）在自己的事务里用。
 """
@@ -43,12 +43,12 @@ CHAPTER_DONE = "这一章已经写完，计划里的伏笔不能再改"
 
 
 def _closed_ids(s: Session) -> set[str]:
-    """已收的伏笔 id：有一条已确认的记录，在某条线上是收束且指着它。"""
+    """已收的伏笔 id：有一条已确认的记录，在某条线上收了它。"""
     return set(
         s.scalars(
             select(LineEntry.closes_seed_id)
             .join(LineRecord, LineRecord.id == LineEntry.record_id)
-            .where(LineEntry.kind == lines.CLOSURE, LineEntry.closes_seed_id.is_not(None), LineRecord.state == "")
+            .where(LineEntry.closes_seed_id.is_not(None), LineRecord.state == "")
         )
     )
 
@@ -116,6 +116,14 @@ def _alive(s: Session, model, obj_id, label: str):
     return obj_id
 
 
+def check_what(value) -> str:
+    """伏笔「埋了什么」的校验（建、改、线上记录改埋下共用）：规整后的文字，空的报错。"""
+    what = plan.check_text(value, "埋了什么", plan.TEXT_MAX)
+    if not what:
+        raise InvalidInput("伏笔埋了什么不能为空")
+    return what
+
+
 def _checked_fields(s: Session, fields: dict) -> dict:
     """伏笔字段的入口校验（建、改共用）：键必须在 SEED_FIELDS 里，返回规整后的值；没给的键不出现。"""
     unknown = set(fields) - set(SEED_FIELDS)
@@ -124,9 +132,7 @@ def _checked_fields(s: Session, fields: dict) -> dict:
     out = {}
     for name, value in fields.items():
         if name == "what":
-            out[name] = plan.check_text(value, "埋了什么", plan.TEXT_MAX)
-            if not out[name]:
-                raise InvalidInput("伏笔埋了什么不能为空")
+            out[name] = check_what(value)
         elif name == "plan_close":
             out[name] = plan.check_text(value, "打算在哪收", plan.TEXT_MAX)
         elif name == "line_id":
@@ -146,12 +152,17 @@ def _seed_row(s: Session, seed_id) -> Seed:
     return row
 
 
-def _new_seed(s: Session, **fields) -> Seed:
-    """加一笔伏笔（手动记、规划落库共用）。"""
+_PLANTED_FIELDS = ("planted", "vol_no", "card_no", "chap_no", "card_name")  # 已埋和位置快照：程序给，不经作者输入
+
+
+def new_seed(s: Session, **fields) -> Seed:
+    """加一笔伏笔（手动记、规划落库、线上记录埋下共用）。SEED_FIELDS 里的经校验；planted 和位置快照（_PLANTED_FIELDS）
+    由调用方给时原样写入（线上记录埋下的伏笔一律已埋、带记录的位置）。"""
+    given = {k: fields.pop(k) for k in _PLANTED_FIELDS if k in fields}
     fields = _checked_fields(s, fields)
     if "what" not in fields:
         raise InvalidInput("伏笔要写埋了什么")
-    row = Seed(id=ids.new_id(s), created=stamp(), **fields)
+    row = Seed(id=ids.new_id(s), created=stamp(), **fields, **given)
     s.add(row)
     s.flush()
     return row
@@ -166,9 +177,8 @@ def _reference_line_ids(s: Session) -> set[str]:
 
 
 def list_seeds(root: Path, novel_id: str, *, volume: int | None = None, status: str | None = None) -> list[dict]:
-    """伏笔视图：seeds 表的行（计划中、手动记的、已埋的），加没有 seeds 行对应的已确认伏笔记录（每条记录每条线算一笔，
-    kind 是 record、id 是 None，状态恒为已埋：要收它得先给它建一行 seeds）。不列参照线上的伏笔和待确认的记录。
-    每项 {id, kind(seed/record), what, plan_close, line_id, line_name, status, volume_no, chapter_label, close_label, record_id}。
+    """伏笔视图：seeds 表的行（计划中、手动记的、线上记录埋下的）。不列参照线上的伏笔。
+    每项 {id, what, plan_close, line_id, line_name, status, volume_no, chapter_label, close_label, record_id}。
     volume 是埋在第几卷（计划中又没挂章的伏笔卷号是 0），status 取 planned/planted/closed。"""
     if status is not None and status not in STATUSES:
         raise InvalidInput(f"伏笔的状态只能是 {' / '.join(STATUSES)}：{status!r}")
@@ -180,42 +190,7 @@ def list_seeds(root: Path, novel_id: str, *, volume: int | None = None, status: 
             if seed.line_id in reference:
                 continue
             place = _place(s, seed)
-            items.append(
-                ({**_seed_dict(s, seed, closed, names, place), "kind": "seed", "created": seed.created}, place)
-            )
-        taken = set(s.scalars(select(Seed.record_id).where(Seed.record_id.is_not(None))))
-        rows = s.execute(
-            select(LineRecord, LineEntry.line_id)
-            .join(LineEntry, LineEntry.record_id == LineRecord.id)
-            .join(Line, Line.id == LineEntry.line_id)
-            .where(
-                LineEntry.kind == lines.KINDS[0],
-                LineRecord.state == "",
-                Line.state == "",
-                Line.is_reference.is_(False),
-                LineRecord.id.not_in(taken),
-            )
-        ).all()
-        for rec, line_id in rows:
-            place = lines.record_place(s, rec)
-            item = {
-                "id": None,
-                "kind": "record",
-                "what": rec.text,
-                "plan_close": "",
-                "line_id": line_id,
-                "line_name": names[line_id],
-                "chapter_id": rec.chapter_id,
-                "close_chapter_id": None,
-                "record_id": rec.id,
-                "planted": True,
-                "status": PLANTED,
-                "volume_no": place[0],
-                "chapter_label": lines.place_label(*_label_parts(place)),
-                "close_label": "",
-                "created": rec.created,
-            }
-            items.append((item, place))
+            items.append(({**_seed_dict(s, seed, closed, names, place), "created": seed.created}, place))
         items.sort(key=lambda pair: (pair[0]["volume_no"] == 0, pair[1][:3] if pair[1] else (), pair[0]["created"]))
         return [
             {k: v for k, v in item.items() if k != "created"}
@@ -289,12 +264,12 @@ def card_seeds(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
 
 def add_seed(root: Path, novel_id: str, what: str, **fields) -> dict:
     """手动记一笔伏笔。fields 取 SEED_FIELDS 里除 what 以外的：线（可不挂）、埋在哪章、打算在哪收、计划在哪章收、
-    对应的线上记录（给了它就算已埋：给一条没有 seeds 行的伏笔记录建一行，好让收束指着它）。"""
+    对应的线上记录（给了它就算已埋：给一条线上记录记一笔埋下）。"""
     if fields.get("record_id") and isinstance(what, str) and len(what.strip()) > plan.TEXT_MAX:
         # 线上记录原文可以到 2000 字，伏笔的 what 最长 TEXT_MAX：给记录建行时 what 取的是原文，超长就截断，不让用户收不了
         what = what.strip()[: plan.TEXT_MAX - 1] + "…"
     with novels.session(root, novel_id) as s:
-        row = _new_seed(s, what=what, **fields)
+        row = new_seed(s, what=what, **fields)
         return _seed_dict(s, row, _closed_ids(s), _line_names(s), _place(s, row))
 
 
@@ -309,11 +284,11 @@ def edit_seed(root: Path, novel_id: str, seed_id: str, **fields) -> None:
 
 
 def delete_seed(root: Path, novel_id: str, seed_id: str) -> None:
-    """删伏笔。已经有收束指着它时不让删：外键会把收束的"收哪一笔"清空，那条收束就悄悄变成"收这条线"、让线变已收。"""
+    """删伏笔。已经有节点收了它时不让删：外键会把那个节点的"收了哪一笔"悄悄清空。"""
     with novels.session(root, novel_id) as s:
         row = _seed_row(s, seed_id)
         if s.scalar(select(LineEntry.record_id).where(LineEntry.closes_seed_id == seed_id).limit(1)) is not None:
-            raise InvalidInput("已经有收束记录指着这笔伏笔，先删掉那条收束或改成别的")
+            raise InvalidInput("已经有节点收了这笔伏笔，先改那个节点")
         s.delete(row)
 
 
@@ -324,7 +299,7 @@ def _stamp_place(s: Session, seed: Seed, chapter_id: str | None) -> None:
 
 
 def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None = None) -> None:
-    """写完这一章后确认伏笔真的写出来了：置已埋、位置取这一章；对得上线上的伏笔记录时一并记下 record_id。"""
+    """写完这一章后确认伏笔真的写出来了：置已埋、位置取这一章；对得上线上的记录时一并记下 record_id（成为那条记录埋下的伏笔）。"""
     seed.planted, seed.chapter_id = True, chapter_id
     if record_id is not None:
         seed.record_id = record_id
@@ -350,7 +325,7 @@ def apply_plan_seeds(s: Session, chapters: list[Chapter], specs: list[dict | Non
     made: dict[tuple[int, int], Seed] = {}
     for number, (row, spec) in enumerate(zip(chapters, specs, strict=True), 1):
         for index, item in enumerate((spec or {}).get("plant", []), 1):
-            made[(number, index)] = _new_seed(
+            made[(number, index)] = new_seed(
                 s,
                 what=item["what"],
                 plan_close=item.get("plan_close", ""),
@@ -394,7 +369,7 @@ def _replace_planned(s: Session, chapter: Chapter, items) -> None:
     for item in items:
         fields = {k: item[k] for k in ("what", "plan_close", "line_id") if k in item}
         if item.get("id") is None:
-            _new_seed(s, chapter_id=chapter.id, **fields)
+            new_seed(s, chapter_id=chapter.id, **fields)
         elif item["id"] in mine:
             keep.add(item["id"])
             for name, value in _checked_fields(s, fields).items():

@@ -12,7 +12,7 @@ import pytest
 from conftest import fake_id, plan_reply
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import TITLE_MAX, parse_card_plan, parse_title
+from novel_platform.llm.parsing import TITLE_MAX, parse_card_plan, parse_mainline, parse_title
 
 # ---- parse_card_plan：规划回复 -> cardplan.replace_plan 的入参 ----
 
@@ -140,17 +140,17 @@ def test_card_plan_keeps_lines_by_name_and_resources_by_person_id():
         ),
         2,
         线=[
-            {"线": "黑森林的秘密", "种类": "进展", "说明": "第一次"},
-            {"线": "红祭司", "种类": "伏笔", "说明": "高背椅"},
+            {"线": "黑森林的秘密", "说明": "第一次"},
+            {"线": "红祭司", "说明": "高背椅"},
         ],
     )
-    data["单元表"][0]["线"] = [{"线": "红祭司", "种类": "伏笔", "说明": "总体"}]
+    data["单元表"][0]["线"] = [{"线": "红祭司", "说明": "总体"}]
     got = parse_plan(data)
     assert got["chapters"][1]["lines"] == [
-        {"name": "黑森林的秘密", "kind": "进展", "note": "第一次"},
-        {"name": "红祭司", "kind": "伏笔", "note": "高背椅"},
+        {"name": "黑森林的秘密", "note": "第一次", "closes_line": False},
+        {"name": "红祭司", "note": "高背椅", "closes_line": False},
     ]
-    assert got["units"][0]["lines"] == [{"name": "红祭司", "kind": "伏笔", "note": "总体"}]
+    assert got["units"][0]["lines"] == [{"name": "红祭司", "note": "总体", "closes_line": False}]
     assert got["new_lines"] == [
         {
             "name": "红祭司",
@@ -216,16 +216,16 @@ def _drop(data: dict, key: str) -> dict:
         ),
         # 6 线
         (
-            with_chapter(plan_dict(3), 2, 线=[{"线": "不存在的线", "种类": "伏笔", "说明": ""}]),
+            with_chapter(plan_dict(3), 2, 线=[{"线": "不存在的线", "说明": ""}]),
             "「不存在的线」既不在线库里，也不在新线候选里",
         ),
         (
-            with_unit(plan_dict(3), 1, 线=[{"线": "不存在的线", "种类": "伏笔", "说明": ""}]),
+            with_unit(plan_dict(3), 1, 线=[{"线": "不存在的线", "说明": ""}]),
             "第 1 个单元的线「不存在的线」既不在线库里",
         ),
         (
-            with_chapter(plan_dict(3), 2, 线=[{"线": "黑森林的秘密", "种类": "收尾", "说明": ""}]),
-            "种类只能是 伏笔、进展、收束",
+            with_chapter(plan_dict(3), 2, 线=[{"线": "黑森林的秘密", "说明": "", "收了这条线": "也许"}]),
+            "收了这条线",
         ),
         (plan_dict(3, 新线候选=[{"名称": "黑森林的秘密", "作用": "x"}]), "和线库里已有的线重名"),
         (plan_dict(3, 新线候选=[{"名称": "红祭司", "作用": " "}]), "新线候选「红祭司」的作用不能是空的"),
@@ -493,3 +493,16 @@ def test_card_plan_ledger_rejects_an_empty_or_overlong_knowing_when_enabled(bad)
     data = with_chapter(plan_dict(3), 1, 谁知道=[bad])
     with pytest.raises(AgentOutputError):
         parse_card_plan(json.dumps(data, ensure_ascii=False), {**ROSTER, "账本": True})
+
+
+def test_mainline_nodes_need_no_kind_and_an_old_kind_is_ignored():
+    def reply(**extra) -> str:
+        nodes = [{"目标": "开头", **extra}, {"目标": "卷末"}]
+        return json.dumps({"线": {"名字": "求生", "作用": ""}, "节点": nodes}, ensure_ascii=False)
+
+    for text in (reply(), reply(种类="伏笔")):
+        found = parse_mainline(text, {}, set(), None)
+        assert len(found["nodes"]) == 2
+        assert all("kind" not in n for n in found["nodes"])
+        assert all("kind" not in n for n in found["preview"]["nodes"])
+        assert "种类：" not in found["docs"]["主线：求生"]

@@ -11,7 +11,7 @@ from novel_platform.llm import context
 from novel_platform.skills import library
 from novel_platform.skills.pick import choose_skills
 from novel_platform.skills.switches import derived_switches, switched_skills
-from novel_platform.storage import abilities, cardplan, docs, lines, novels, plan, refs, resources
+from novel_platform.storage import abilities, cardplan, docs, lines, novels, plan, refs, resources, seeds
 
 TAIL_CHARS = 500  # 上一章末尾原文带多少字，让这一章接得上
 
@@ -121,13 +121,17 @@ def _skill_text(
     """ "写作技巧"一段的文本，{always, picked, switched} 三类条目的名字，和程序判断出的开关名（存进快照，已写的章也能看到当时用了哪些）。
     保底和模型挑的来自技巧库的"章"层，按开关加载的来自勾选的开关和程序按章的位置判断出的开关。"""
     genres = novels.get_meta(root, novel_id)["genres"]
+    chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter["id"])
     position = {
         "volume_no": plan.read_volume(root, novel_id, volume)["position"],
         "card_no": _confirmed_card_ids(root, novel_id, volume, card_id).index(card_id) + 1,
         "chapter_no": chapter["position"],
         "is_last": is_last,
-        "lines": chapter_lines,
         "genres": genres,
+        # 章的伏笔在 seeds 里（这一章埋、这一章收）；收线只有章计划里写着
+        "plants": bool(chapter_seeds["plant"]),
+        "closes": bool(chapter_seeds["close"]),
+        "closes_line": any(line.get("closes_line", False) for line in chapter_lines),
     }
     task_text = f"本章任务：{chapter['task']}\n章末情形：{chapter['end_state']}"
     always, picked = choose_skills(model, "chapter", task_text, block="写章", genres=genres)

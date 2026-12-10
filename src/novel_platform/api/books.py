@@ -28,6 +28,7 @@ from novel_platform.storage import (
     seeds,
     state,
 )
+from novel_platform.writing import merge
 from novel_platform.writing import bundle
 
 router = APIRouter(prefix="/api")
@@ -68,10 +69,6 @@ class PlanGenerateIn(BaseModel):
     opinion: str = Field("", max_length=plan.IDEA_MAX)  # 作者对这次规划的意见，原话原样进规划输入
 
 
-class StatusIn(BaseModel):
-    status: Literal[tuple(plan.STATUSES)]  # 单一来源：取值只在 plan.STATUSES 定义
-
-
 class ChapterIn(BaseModel):
     title: str
     body: NonBlank
@@ -94,7 +91,7 @@ class ChapterPlanIn(BaseModel):
     end_state: str | None = None
     needs: list[str] | None = None  # 设定、派系、人物的 ref
     withheld: list[dict] | None = None
-    lines: list[dict] | None = None  # 涉及的线 [{line_id, kind, note}]；所属单元 unit_id 不开放
+    lines: list[dict] | None = None  # 涉及的线 [{line_id, note, closes_line}]；所属单元 unit_id 不开放
     summary: str | None = None
     switches: list[str] | None = None  # 这一章勾选的"有什么戏"，名字在 GET /api/skill-switches 的名单里
     tension: StrictInt | None = None  # 张力分 0–5（0＝没填）；StrictInt 挡掉 true、"3"，范围由 plan 校验
@@ -122,7 +119,7 @@ class CardConsoleIn(BaseModel):
 
     idea: str | None = None
     people: list[str] | None = None  # 对应的人物 id
-    attached_lines: list[dict] | None = None  # [{line_id, kind}]
+    attached_lines: list[str] | None = None  # [线 id]
     answers: list[AnswerItemIn] | None = None
     core: str | None = None  # 卡纲正文里的"核心"段，经写入口记改动
 
@@ -295,24 +292,25 @@ def rename_volume(novel_id: str, volume: str, body: VolumeNameIn, svc: Svc):
 
 @router.get("/novels/{novel_id}/volumes/{volume}/outline")
 def get_outline(novel_id: str, volume: str, svc: Svc):
-    """卷页加载时调。mainline 是这一卷「主线」一步走到哪（off / done / pending / waiting，见 Service.mainline_state）；
-    pending 时 flow 是流程当前停在哪（还没启动是 None），流程还没启动时 mainline_question 是第 1 个固定问题，给空对话当开场。"""
+    """卷页加载时调。volume_flow 是这一卷固定流程（主线、卷纲）走到哪（off / done / pending / waiting，见 Service.volume_flow_state）；
+    pending 时 flow 是流程当前停在哪（还没启动是 None）；流程还没启动时 flow_opening 是要做的第一步（见 Service.volume_opening），
+    页面拿它画步骤条、给空对话当开场。"""
     text = plan.read_outline(svc.root, novel_id, volume=volume)
-    mainline = svc.mainline_state(novel_id, volume)
-    flow = question = None
-    if mainline == "pending":
+    volume_flow = svc.volume_flow_state(novel_id, volume)
+    flow = opening = None
+    if volume_flow == "pending":
         # lock=False 同总览：不等正在跑模型的那一步
         flow = flow_summary(svc.pending_flow(novel_id, f"volume:{volume}", lock=False))
         if flow is None:
-            question = svc.mainline_task.questions[0]["question"]
+            opening = svc.volume_opening(novel_id, volume)
     return {
         "text": text,
         **plan.read_volume_console(svc.root, novel_id, volume),
         "preview": plan.core_preview(text),
         "authors": changes.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
-        "mainline": mainline,
+        "volume_flow": volume_flow,
         "flow": flow,
-        "mainline_question": question,
+        "flow_opening": opening,
     }
 
 
@@ -442,9 +440,18 @@ def put_card_console(novel_id: str, volume: str, card_id: str, body: CardConsole
     return {"ok": True}
 
 
-@router.put(_CARDS + "/{card_id}/status")
-def put_card_status(novel_id: str, volume: str, card_id: str, body: StatusIn, svc: Svc):
-    plan.set_card_status(svc.root, novel_id, card_id, body.status, volume=volume)
+@router.post(_CARDS + "/{card_id}/merge-check")
+def merge_check(novel_id: str, volume: str, card_id: str, svc: Svc):
+    """并入正文前的检查：{hints: [{kind, text}], ai_error}。只提示，不拦。"""
+    svc.ensure_not_writing(novel_id, volume, card_id)
+    return merge.check_card(svc, novel_id, volume, card_id)
+
+
+@router.post(_CARDS + "/{card_id}/merge")
+def merge_card(novel_id: str, volume: str, card_id: str, svc: Svc):
+    """作者看过检查后并入正文（卡状态设成已并入正文）。这是唯一能设成已并入的入口。"""
+    svc.ensure_not_writing(novel_id, volume, card_id)
+    merge.merge_card(svc, novel_id, volume, card_id)
     return {"ok": True}
 
 
@@ -631,7 +638,7 @@ def get_chapter_bundle(novel_id: str, volume: str, card_id: str, chapter_id: str
 
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/marks")
 def get_chapter_marks(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章里线的标记：{record_id, line_id, line_name, serial, kind, text, start, end, status}；位置只读不改。"""
+    """这一章里线的标记：{record_id, line_id, line_name, serial, closes_seed, closes_line, plants, text, start, end, status}；位置只读不改。"""
     chapter = plan.read_card_chapter(svc.root, novel_id, card_id, chapter_id, volume=volume)
     return lines.chapter_marks(svc.root, novel_id, chapter["id"], chapter["body"])
 

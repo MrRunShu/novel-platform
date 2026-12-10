@@ -76,8 +76,8 @@ const DraftBubble = {
 // 随每条消息发给后端决定 AI 有哪些工具和聊法，建议卡、批注也都跟着它走；modifier 是当前页面的对象，随消息一起发。
 // 没有对话时先显示空聊天，作者发第一句话时才建一个（所以列表里没有空对话）。
 // 开书、聊整卷、聊故事卡都是普通聊天。开场白两种：世界观页 opening 为真时空对话里放一句；
-// 整卷页（还没卷纲，或主线这一步的第一问）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
-// 固定步骤条（FlowBar）在世界观页（开书）和整卷页（主线）出现；banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
+// 整卷页（还没卷纲，或固定步骤主线、卷纲的第一句）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
+// 固定步骤条（FlowBar）在世界观页（开书）和整卷页（主线、卷纲）出现；banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
 // 卷页主线的稿是一张建议卡：点"看这条线"emit open-draft，由卷页把中间那张卡换成这条线的线页面；稿有变化就 emit draft（preview 或 null），
 // 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观的稿是文字气泡。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
@@ -89,7 +89,7 @@ export default {
     modifier: { type: Object, default: null },
     opening: Boolean, // 世界观页：这本书还在开书（后端判定，见总览的 world.opening）
     flow: { type: Object, default: null }, // 世界观页：总览的 world.flow；整卷页：卷纲接口的 flow（刷新后恢复固定步骤用；本页收到过 step 事件后以事件为准）
-    openingQuestion: { type: Object, default: null }, // 流程还没启动时顶替步骤条的第一步：世界观页是总览的 world.opening_question（空对话先问它）；整卷页由页面拼（问题走 opener）
+    openingQuestion: { type: Object, default: null }, // 流程还没启动时顶替步骤条的第一步：世界观页是总览的 world.opening_question（空对话先问它）；整卷页是卷纲接口的 flow_opening（问题走 opener）
     opener: { type: String, default: "" }, // 进页面时 AI 说的一句（只在界面里，不进模型记忆）；页面数据到了、确实该说才给
     newCard: Boolean, // "新故事卡"页：范围是整卷，但卡还没建出来
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 cardHandover.js）
@@ -138,7 +138,7 @@ export default {
     // 不管是换页面还是换对话，"交给 AI"的状态都重置（它的行只在消息里，load 会清空）；
     // 只有页面范围变了才重新取对话列表。连续切换时只有最后一次能标记"还原完了"
     const settled = ref(false);
-    // 放过的 opener：同一句在一个对话的消息流里只放一次；换了一句（整卷页点了"现在开始定主线"，开场白换成主线的第一问）再放新的那句。
+    // 放过的 opener：同一句在一个对话的消息流里只放一次；换了一句（整卷页点了"现在开始"，开场白换成固定步骤的第一问）再放新的那句。
     // 每次还原（换页面、换对话、点"新对话"）都清空：load 会清掉消息，放过的那句也跟着没了
     const greeted = new Set();
     const beginRestore = latestOnly();
@@ -326,7 +326,7 @@ export default {
     }
 
     const { messages, busy, stopping, summarized, undo, retry, stop } = session;
-    // 固定步骤：收到过 step 事件以事件为准，否则用页面给的（刷新后）。世界观页（开书）和整卷页（主线）有，新故事卡页、卡页没有
+    // 固定步骤：收到过 step 事件以事件为准，否则用页面给的（刷新后）。世界观页（开书）和整卷页（主线、卷纲）有，新故事卡页、卡页没有
     // 流程还没启动时用页面给的第一问顶替：步骤条和"跳过这一步"从空对话起就在。
     // 整卷页走完（phase 为 done）步骤条消失，回到普通卷页聊天；世界观页走完换成"进入整卷"的链接
     const volumePage = computed(() => props.scope.startsWith("volume:") && !props.newCard);

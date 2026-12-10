@@ -55,9 +55,9 @@ def test_earlier_volumes_become_one_column_and_the_current_volume_splits_every_f
 
 def test_cells_hold_the_records_of_each_stage_and_leave_the_rest_empty(tmp_path, nid, book):
     line = lines.create_line(tmp_path, nid, "线甲", "作用")
-    lines.add_record(tmp_path, nid, line["id"], "伏笔", "第一卷的事", chapter_id=book["old"][0][1])
-    lines.add_record(tmp_path, nid, line["id"], "进展", "字" * 40, chapter_id=book["now"][5][1])
-    lines.add_record(tmp_path, nid, line["id"], "进展", "待确认", chapter_id=book["now"][0][1], state=lines.PENDING)
+    lines.add_record(tmp_path, nid, line["id"], "第一卷的事", chapter_id=book["old"][0][1])
+    lines.add_record(tmp_path, nid, line["id"], "字" * 40, chapter_id=book["now"][5][1])
+    lines.add_record(tmp_path, nid, line["id"], "待确认", chapter_id=book["now"][0][1], state=lines.PENDING)
     row = stages.stage_table(tmp_path, nid)["rows"][0]
     assert [len(cell) for cell in row["cells"]] == [1, 0, 1]  # 待确认的不进格
     assert row["cells"][2][0]["text"] == "字" * 34 + "…"  # 超过 34 字截断
@@ -74,8 +74,8 @@ def test_reference_lines_and_pending_lines_are_not_in_the_table(tmp_path, nid, b
 
 def test_clash_and_merge_show_up_in_the_cell_with_the_other_line(tmp_path, nid, book):
     a, b = lines.create_line(tmp_path, nid, "甲", ""), lines.create_line(tmp_path, nid, "乙", "")
-    rec = lines.add_record(tmp_path, nid, a["id"], "进展", "撞上了", chapter_id=book["now"][0][1])
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], "进展"), (b["id"], "进展", "clash")])
+    rec = lines.add_record(tmp_path, nid, a["id"], "撞上了", chapter_id=book["now"][0][1])
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"], "clash")])
     rows = {r["name"]: r for r in stages.stage_table(tmp_path, nid)["rows"]}
     assert rows["甲"]["cells"][1][0]["related"] == [
         {"line_id": b["id"], "line_name": "乙", "relation": "clash", "direction": "out"}

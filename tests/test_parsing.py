@@ -307,7 +307,8 @@ def make_plan_guide():
         "title": "主线",
         "questions": [{"id": "opening", "header": "开头", "question": "开头？", "multi": False}],
     }
-    return {"targets": [target("outline"), target("chapter")], "mainline": mainline}
+    outline = {"id": "outline", "title": "卷纲", "questions": [], "draft_first": True}
+    return {"targets": [target("outline"), target("chapter")], "volume_steps": [mainline, outline]}
 
 
 def plan_text(mutate=None):
@@ -346,8 +347,13 @@ PLAN_BAD = {
     "target_words_zero": plan_text(_set_target(1, target_words=0)),
     "spec_empty": plan_text(_set_target(0, spec="")),
     "spec_blank": plan_text(_set_target(0, spec="  ")),
-    "no_mainline": plan_text(lambda d: d.pop("mainline")),
-    "mainline_no_questions": plan_text(lambda d: d["mainline"].update(questions=[])),
+    "no_volume_steps": plan_text(lambda d: d.pop("volume_steps")),
+    "mainline_no_questions": plan_text(lambda d: d["volume_steps"][0].update(questions=[])),
+    "volume_steps_without_outline": plan_text(lambda d: d["volume_steps"].pop()),
+    "volume_steps_in_the_wrong_order": plan_text(lambda d: d["volume_steps"].reverse()),
+    "draft_first_with_questions": plan_text(
+        lambda d: d["volume_steps"][1].update(questions=d["volume_steps"][0]["questions"])
+    ),
 }
 
 

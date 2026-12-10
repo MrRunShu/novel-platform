@@ -22,7 +22,7 @@ export function placeMarks(body, marks) {
 }
 
 // 一段按所有标记的起止点切成片段：[{text, marks}]，marks 是盖着这一片的标记（按线序号排）；没被盖的片段 marks 为空。
-// 相邻、盖着同样标记的片段并成一个。tags 是段尾的小标签：这一段碰到的每条线每个种类各一个，按线序号排。
+// 相邻、盖着同样标记的片段并成一个。tags 是段尾的小标签：这一段碰到的每条线各一个，按线序号排。
 export function markParagraph(paragraph, marks) {
   const { text, offset } = paragraph;
   const here = marks.filter((m) => m.start < offset + text.length && m.end > offset);
@@ -39,8 +39,8 @@ export function markParagraph(paragraph, marks) {
   }
   const seen = new Set();
   const tags = here
-    .filter((m) => !seen.has(m.line_id + m.kind) && seen.add(m.line_id + m.kind))
-    .map(({ line_id, line_name, serial, kind }) => ({ key: line_id + kind, line_name, serial, kind }));
+    .filter((m) => !seen.has(m.line_id) && seen.add(m.line_id))
+    .map(({ line_id, line_name, serial }) => ({ key: line_id, line_name, serial }));
   return { segments, tags };
 }
 
@@ -57,10 +57,10 @@ export function sizeProblem(text) {
   return null;
 }
 
-// 同一条线、同一种类、范围重合超过一半（占较短那个的比例）的已有标记；没有返回 undefined。marks 的位置和 span 同为 UTF-16
-export function duplicateOf({ start, end }, marks, lineId, kind) {
+// 同一条线上范围重合超过一半（占较短那个的比例）的已有标记；没有返回 undefined。marks 的位置和 span 同为 UTF-16
+export function duplicateOf({ start, end }, marks, lineId) {
   return marks.find((m) => {
-    if (m.line_id !== lineId || m.kind !== kind) return false;
+    if (m.line_id !== lineId) return false;
     const overlap = Math.min(end, m.end) - Math.max(start, m.start);
     return overlap > 0 && overlap * 2 >= Math.min(end - start, m.end - m.start);
   });

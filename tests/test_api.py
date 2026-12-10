@@ -742,9 +742,9 @@ def test_outline_first_creation_edit_and_undo(tmp_path):
         "idea": "",
         "tone": "",
         "line_ids": [],
-        "mainline": "off",
+        "volume_flow": "off",
         "flow": None,
-        "mainline_question": None,
+        "flow_opening": None,
     }
 
     created = client.put(url, json={"body": "# 卷纲\n\n第一卷讲入山。\n\n第二段"}).json()
@@ -931,10 +931,10 @@ def test_put_card_keeps_status_source_and_chapters(tmp_path):
     vol = plan.first_volume(tmp_path, nid)
     cid = add_card(client, nid)
     plan.add_card_chapter(tmp_path, nid, cid, "第一章", "正文", volume=vol)
-    client.put(card_url(client, nid, cid, tail="/status"), json={"status": "已完成"})
+    assert client.post(card_url(client, nid, cid, tail="/merge")).json() == {"ok": True}
     client.put(card_url(client, nid, cid), json={"position": "卷末尾", "body": "# 改了\n新正文"})
     card = client.get(card_url(client, nid, cid)).json()
-    assert card["status"] == "已完成" and card["source"] == "self" and card["created"] and card["chapters"] == 1
+    assert card["status"] == plan.MERGED and card["source"] == "self" and card["created"] and card["chapters"] == 1
 
 
 def test_put_card_errors_leave_card_untouched(tmp_path):
@@ -969,25 +969,6 @@ def test_delete_card_removes_chapters_and_seen(tmp_path):
     assert client.delete(card_url(client, nid, cid)).status_code == 404
     assert client.delete(card_url(client, nid, "AB")).status_code == 400
     assert client.delete(card_url(client, nid, cid, volume=fake_id("zzzz"))).status_code == 404
-
-
-def test_card_status_roundtrip_and_errors(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    vol = plan.first_volume(tmp_path, nid)
-    cid = add_card(client, nid)
-    url = card_url(client, nid, cid, tail="/status")
-    assert client.put(url, json={"status": "已完成"}).json() == {"ok": True}
-    assert client.get(card_url(client, nid, cid)).json()["status"] == "已完成"
-    assert [c["status"] for c in client.get(f"/api/novels/{nid}/volumes/{vol}/cards").json()] == ["已完成"]
-    assert client.put(url, json={"status": "施工中"}).json() == {"ok": True}
-    for bad in ({"status": "进行中"}, {"status": ""}, {}):
-        assert client.put(url, json=bad).status_code == 422, bad
-    assert (
-        client.put(card_url(client, nid, fake_id("zzz"), tail="/status"), json={"status": "已完成"}).status_code == 404
-    )
-    assert client.put(card_url(client, nid, "AB", tail="/status"), json={"status": "已完成"}).status_code == 400
-    assert client.get(card_url(client, nid, cid)).json()["status"] == "施工中"
 
 
 def test_seen_controls_has_new(tmp_path):

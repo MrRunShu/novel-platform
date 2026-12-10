@@ -257,11 +257,10 @@ def test_plan_chapters_input_follows_the_template_with_one_line_lists():
         "老陈（甲派）：一个老猎人。；状态：（无）；资源：（无）；相关的线：（无）\n老陈（乙派）：一个老骗子。"
     ) in text
     assert (
-        "【线库里的线】（每条线：名字；作用；已有记录（编号，每条写种类：伏笔／进展／收束，和章、原文位置））\n（无）"
-        in text
+        "【线库里的线】（每条线：名字；作用；已有记录（编号、章和原文位置，有埋下、收了什么再写一句））\n（无）" in text
     )
     assert text.endswith(
-        "用户指定要推进的线（可为空；每条写线名和动作：伏笔／进展／收束）：\n"
+        "用户指定要推进的线（可为空）：\n"
         "上一张卡的终点（可为空）：\n"
         "前面各张卡的故事概要（按顺序，每张一两句话加终点）：\n（无）\n"
         "用户指定的章数（可为空）："
@@ -285,11 +284,13 @@ def test_plan_chapters_input_carries_lines_people_resources_endpoint_and_earlier
             {
                 "name": "红祭司",
                 "role": "查清仪式",
-                "records": [{"id": "rec1", "kind": "伏笔", "where": "第 1 卷第 2 张卡第 3 章", "text": "第二张高背椅"}],
+                "records": [
+                    {"id": "rec1", "marks": "埋下：高背椅", "where": "第 1 卷第 2 张卡第 3 章", "text": "第二张高背椅"}
+                ],
             },
             {"name": "空线", "role": "", "records": []},
         ],
-        to_advance=[{"name": "红祭司", "kind": "进展"}, {"name": "空线", "kind": "收束"}],
+        to_advance=["红祭司", "空线"],
         prev_end="他站在门前。",
         earlier_cards=[{"title": "初见", "story": "罗兰进了城。", "endpoint": "罗兰站稳了脚。"}],
     )
@@ -299,10 +300,10 @@ def test_plan_chapters_input_carries_lines_people_resources_endpoint_and_earlier
         in text
     )
     assert (
-        "- 红祭司；作用：查清仪式；已有记录：\n  - 记录 rec1：伏笔，第 1 卷第 2 张卡第 3 章，原文「第二张高背椅」\n"
+        "- 红祭司；作用：查清仪式；已有记录：\n  - 记录 rec1：第 1 卷第 2 张卡第 3 章，原文「第二张高背椅」；埋下：高背椅\n"
         "- 空线；作用：（未填写）；已有记录：（无）"
     ) in text
-    assert "：红祭司（进展）；空线（收束）\n上一张卡的终点（可为空）：他站在门前。\n" in text
+    assert "：红祭司；空线\n上一张卡的终点（可为空）：他站在门前。\n" in text
     assert "前面各张卡的故事概要（按顺序，每张一两句话加终点）：\n1. 初见：罗兰进了城。；终点：罗兰站稳了脚。\n" in text
 
 

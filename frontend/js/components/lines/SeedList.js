@@ -5,7 +5,7 @@ import { api, errorText } from "../../api.js";
 import { LINES } from "../../labels.js";
 import { linesPath } from "../../nodes.js";
 
-// 线库页的"伏笔"看法：全书的伏笔一行一笔（和线上的伏笔记录是同一份数据，后端现算），只读。
+// 线库页的"伏笔"看法：全书的伏笔一行一笔（seeds 表的行，线上记录埋下的也在其中），只读。
 // 一行写：埋了什么、埋在哪、打算在哪收、挂哪条线（可以不挂）、收了没；挂了线的行有"去线里看"。顶上按卷、按收没收筛选，筛选条下面一行写"共 N 笔"。
 // 不显示参照线上的伏笔和待确认的记录（后端已排除）。
 export default {
@@ -82,7 +82,7 @@ export default {
             <div class="lseed__row lseed__row--head" role="row">
               <span role="columnheader">{{ S.cols.what }}</span><span role="columnheader">{{ S.cols.at }}</span><span role="columnheader">{{ S.cols.closeAt }}</span><span role="columnheader">{{ S.cols.line }}</span><span role="columnheader">{{ S.cols.state }}</span>
             </div>
-            <div v-for="s in shown" :key="(s.id || s.record_id) + ':' + s.line_id" class="lseed__row" role="row">
+            <div v-for="s in shown" :key="s.id" class="lseed__row" role="row">
               <span class="lseed__what" role="cell" :title="s.what">{{ s.what }}</span>
               <span class="lseed__cell" role="cell" :title="s.at">{{ s.at }}</span>
               <span class="lseed__cell" role="cell" :title="s.closeAt">{{ s.closeAt }}</span>

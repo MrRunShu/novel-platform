@@ -10,7 +10,19 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import docs, ids, ledger, lines, novels, plan, planview, proposals, seeds, units
 from novel_platform.storage.files import now, stamp
-from novel_platform.storage.models import LINE_KINDS, Beat, Card, Chapter, Fact, Knowing, Line, Person, Shift, Unit
+from novel_platform.storage.models import (
+    Beat,
+    Card,
+    Chapter,
+    Fact,
+    Knowing,
+    Line,
+    LineEntry,
+    LineRecord,
+    Person,
+    Shift,
+    Unit,
+)
 
 PLOT, PERSON = "plot", "person"  # 情节转折 / 人物状态变化
 KINDS = (PLOT, PERSON)
@@ -161,13 +173,39 @@ def pending_proposals(root: Path, novel_id: str, card_id: str, *, volume: str) -
         return {**proposals.pending_counts(s, card.id), "items": proposals.pending_items(s, [], card.id)}
 
 
+def card_records(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
+    """这张卡写出来的线记录（已确认和待确认的），按创建先后：[{chapter_id, line, text, pending}]。
+    同一条记录在几条线上只列一次，line 取颜色序号最小的那条线的名字。并入正文前的冲突检查用。"""
+    with novels.session(root, novel_id) as s:
+        plan.card_row(s, card_id, volume)
+        rows = s.execute(
+            select(LineRecord, Line.name)
+            .join(LineEntry, LineEntry.record_id == LineRecord.id)
+            .join(Line, Line.id == LineEntry.line_id)
+            .where(LineRecord.card_id == card_id)
+            .order_by(LineRecord.created, LineRecord.id, Line.serial)
+        )
+        out: dict[str, dict] = {}
+        for rec, line in rows:
+            out.setdefault(
+                rec.id,
+                {
+                    "chapter_id": rec.chapter_id,
+                    "line": line,
+                    "text": rec.text,
+                    "pending": rec.state == proposals.PENDING,
+                },
+            )
+        return list(out.values())
+
+
 def pending_lines(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
-    """这张卡上待作者确认的线 [{id, name, role, kind}]：聊天里提的、规划时建的候选、写完后提的新线；
-    kind 是这张卡要对它做什么，没挂在卡上的是空串。"""
+    """这张卡上待作者确认的线 [{id, name, role, attached}]：聊天里提的、规划时建的候选、写完后提的新线；
+    attached 是它挂没挂在这张卡上。"""
     with novels.session(root, novel_id) as s:
         card = plan.card_row(s, card_id, volume)
         return [
-            {"id": i["id"], "name": i["name"], "role": i["text"], "kind": i["tag"]}
+            {"id": i["id"], "name": i["name"], "role": i["text"], "attached": i["attached"]}
             for i in proposals.pending_items(s, [], card.id)
             if i["kind"] == "line"
         ]
@@ -184,7 +222,7 @@ def chapter_pending_items(root: Path, novel_id: str, card_id: str, chapter_id: s
 def _attach_target(s: Session, ref) -> Line:
     """attach 里的线：线名，或线目录里的 ref（line:线id）；只认已确认的线。"""
     if not isinstance(ref, str) or not ref.strip():
-        raise InvalidInput("attach 的每一项要有 line（线名）和 kind")
+        raise InvalidInput("attach 的每一项是线名，或线目录里的 ref")
     ref = ref.strip()
     line = s.get(Line, ref.removeprefix("line:")) if ref.startswith("line:") else None
     line = line or s.scalar(select(Line).where(Line.name == ref))
@@ -195,10 +233,10 @@ def _attach_target(s: Session, ref) -> Line:
 
 def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, attach: list, *, volume: str) -> dict:
     """聊天里给一张卡提线，一个事务，哪条不合格整个不做。
-    new_lines [{name, role}]：建成待确认的新线（名字全书唯一，含待确认的），并挂到这张卡（伏笔）。
+    new_lines [{name, role}]：建成待确认的新线（名字全书唯一，含待确认的），并挂到这张卡。
     它们不进 candidate_lines：那是"这一次规划建的"，重新规划会清掉没处理的，聊天里提的线不该被清。
-    attach [{line, kind}]：把已确认的线挂到这张卡；已经挂着的保留原来的 kind。已确认线的挂载是卡上随时可摘的设置，直接生效。
-    返回 {created: [线名], attached: [{name, kind}], kept: [{name, kind}], replannable}：kept 是已挂着、没改的；
+    attach [线名或线目录里的 ref]：把已确认的线挂到这张卡。已确认线的挂载是卡上随时可摘的设置，直接生效。
+    返回 {created: [线名], attached: [线名], kept: [线名], replannable}：kept 是本来就挂着的；
     replannable 是卡上没有写好或写到一半的章（重新规划才用得上这些线）。"""
     if not isinstance(new_lines, list) or not isinstance(attach, list):
         raise InvalidInput("new_lines 和 attach 都必须是列表")
@@ -206,17 +244,15 @@ def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, atta
         raise InvalidInput("new_lines 和 attach 至少要给一条")
     with novels.session(root, novel_id) as s:
         card = plan.card_row(s, card_id, volume)
-        mounted = {a["line_id"]: a["kind"] for a in card.attached_lines}
         order = list(card.attached_lines)
         result: dict = {"created": [], "attached": [], "kept": []}
 
-        def mount(line: Line, kind: str) -> None:
-            if line.id in mounted:
-                result["kept"].append({"name": line.name, "kind": mounted[line.id]})
+        def mount(line: Line) -> None:
+            if line.id in order:
+                result["kept"].append(line.name)
                 return
-            mounted[line.id] = kind
-            order.append({"line_id": line.id, "kind": kind})
-            result["attached"].append({"name": line.name, "kind": kind})
+            order.append(line.id)
+            result["attached"].append(line.name)
 
         for spec in new_lines:
             if not isinstance(spec, dict):
@@ -228,13 +264,9 @@ def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, atta
                 )
             line = lines.new_line(s, novel_id, name, spec.get("role", ""), state=lines.PENDING)
             result["created"].append(line.name)
-            mount(line, LINE_KINDS[0])
+            mount(line)
         for item in attach:
-            if not isinstance(item, dict):
-                raise InvalidInput("attach 的每一项要有 line（线名）和 kind")
-            if item.get("kind") not in LINE_KINDS:
-                raise InvalidInput(f"attach 的 kind 只能是 {' / '.join(LINE_KINDS)}：{item.get('kind')!r}")
-            mount(_attach_target(s, item.get("line")), item["kind"])
+            mount(_attach_target(s, item))
         card.attached_lines = order
         result["replannable"] = not s.scalar(
             select(Chapter.id).where(Chapter.card_id == card_id, Chapter.status != plan.PLANNED).limit(1)
@@ -524,13 +556,13 @@ def _seed_specs_with_line_ids(s: Session, spec: dict | None, candidates: dict[st
 
 
 def _resolve_lines(s: Session, uses: list[dict], candidates: dict[str, str]) -> list[dict]:
-    """规划里按线名写的涉及的线 [{name, kind, note}] -> 库里的 [{line_id, kind, note}]；同一条线只留先写的一处。"""
+    """规划里按线名写的涉及的线 [{name, note, closes_line}] -> 库里的 [{line_id, note, closes_line}]；同一条线只留先写的一处。"""
     out: dict[str, dict] = {}
     for use in uses:
         line_id = candidates.get(use["name"]) or s.scalar(select(Line.id).where(Line.name == use["name"]))
         if line_id is None:
             raise InvalidInput(f"规划里的线「{use['name']}」不在线库里")
-        out.setdefault(line_id, {"line_id": line_id, "kind": use["kind"], "note": use["note"]})
+        out.setdefault(line_id, {"line_id": line_id, "note": use["note"], "closes_line": use["closes_line"]})
     return list(out.values())
 
 
@@ -612,7 +644,7 @@ def replace_plan(
         _drop_candidates(s, card)
         card.planned_at = stamp()
         card.planned_inputs = card_plan.get("planned_inputs", "")
-        card.status = plan.STATUSES[0]  # 有了没写的章：已完成的卡自动回到施工中
+        card.status = plan.WORKING  # 有了没写的章：已并入正文的卡自动回到施工中
         if "endpoint" not in card.touched:
             card.endpoint = plan.check_text(card_plan.get("endpoint", ""), "终点", plan.TEXT_MAX)
         if update_story and card_plan.get("story") and "story" not in card.touched:
@@ -697,12 +729,16 @@ def _release_beats(s: Session, card: Card) -> None:
 
 
 def _retake_beats(s: Session, card: Card) -> None:
-    """撤销拒绝：把放回去的节拍挂回这张卡；已经被删的跳过，只挂回还在的；有被别的卡占了的，一个都不挂并拒绝撤销。"""
+    """撤销拒绝：把放回去的节拍挂回这张卡；已经被删的跳过，只挂回还在的；有被别的卡占了的、或挂回去后这张卡的节拍
+    不挨在一起的（拒绝之后节拍被挪过），一个都不挂并拒绝撤销。连续校验和认领共用 beats.check_together。"""
+    from novel_platform.storage import beats  # beats 引用 cardplan，放在顶部会成环
+
     alive = [b for b in (s.get(Beat, beat_id) for beat_id in card.released_beats) if b is not None]
     for beat in alive:
         if beat.card_id is not None:
             other = s.get(Card, beat.card_id)
             raise InvalidInput(f"节拍「{beat.goal[:10]}」已经合进卡「{plan.card_title(other.body)}」")
+    beats.check_together(s, card.volume_id, [b.id for b in alive], card.id)
     for beat in alive:
         beat.card_id = card.id
     card.released_beats = []

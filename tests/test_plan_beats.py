@@ -59,16 +59,16 @@ def test_request_beats_input_has_the_outline_library_open_seeds_existing_beats_a
 
 
 def test_request_beats_turns_line_names_and_seed_codes_into_ids(env):
-    found = ask_beats(env, reply(item(线="盗笔记", 种类="收束", 回收伏笔="S1", 埋下="一道暗门")))
-    assert found[0]["line_id"] == env["line"]["id"] and found[0]["kind"] == "收束"
+    found = ask_beats(env, reply(item(线="盗笔记", 回收伏笔="S1", 埋下="一道暗门")))
+    assert found[0]["line_id"] == env["line"]["id"] and "kind" not in found[0]
     assert found[0]["close_seed_id"] == env["seed"]["id"] and found[0]["plant"] == "一道暗门"
 
 
 def test_request_beats_asks_again_when_a_line_name_or_seed_code_does_not_exist(env):
     env["fake"].refill(
-        reply(item(线="不存在的线", 种类="进展")),
+        reply(item(线="不存在的线")),
         reply(item(回收伏笔="S9")),
-        reply(item(线="盗笔记", 种类="进展")),
+        reply(item(线="盗笔记")),
     )
     found = plan_beats.request_beats(env["root"], env["nid"], env["vol"], env["fake"])
     assert found[0]["line_id"] == env["line"]["id"] and len(env["fake"].calls) == 3
@@ -163,7 +163,6 @@ def test_parse_beats_rules():
         "who": "主角",
         "place": "山门前",
         "line_id": None,
-        "kind": "",
         "goal": "拜入山门",
         "conflict": "守门弟子刁难",
         "outcome": "被留下",

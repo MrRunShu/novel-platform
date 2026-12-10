@@ -76,7 +76,10 @@ def _line_text(line: dict) -> str:
     parts = [line["name"]]
     if line["role"]:
         parts.append("作用：" + line["role"])
-    parts += [f"{r['kind']}：{r['text']}" for r in line["records"] if r["state"] == ""]
+    for r in line["records"]:
+        if r["state"] == "":
+            note = lines.node_note(r)
+            parts.append(r["text"] + (f"（{note}）" if note else ""))
     return "\n\n".join(parts)
 
 

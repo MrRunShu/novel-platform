@@ -35,7 +35,8 @@ export default {
     busy: Boolean, // 正在写章
     refresh: { type: Function, required: true }, // () => Promise：上层重新取章
     actions: { type: Object, required: true }, // 采纳、拒绝（和聊天里的建议卡同一套）
-    markDone: { type: Function, required: true },
+    checkMerge: { type: Function, required: true }, // () => Promise<{hints, ai_error}>：并入正文前的检查
+    merge: { type: Function, required: true }, // () => Promise：并入正文
     target: { type: String, default: "" },
   },
   emits: ["exit", "write", "add", "delete"],
@@ -167,6 +168,6 @@ export default {
       </div>
       <PlanEmpty v-if="canReplan" replan :base="base" :can-plan="!busy" @done="refresh" />
 
-      <FocusFooter :card="card" :chapters="chapters" :next="next" :busy="busy" :actions="actions" :mark-done="markDone" @write="onWrite" />
+      <FocusFooter :card="card" :chapters="chapters" :next="next" :busy="busy" :actions="actions" :check-merge="checkMerge" :merge="merge" @write="onWrite" />
     </div>`,
 };

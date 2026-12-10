@@ -22,7 +22,6 @@ URLISH = (
     "https://archive.example.com/deep/sea/records/volume-seven/section-three/"
     "item-0000000000000000000000000000000000001?token=" + LATIN
 )
-KINDS = ["伏笔", "进展", "收束"]
 TITLE_LENGTHS = (200, 100, 60)  # 书名上限没写在文档里，从大到小试
 
 
@@ -146,7 +145,7 @@ def build(data_dir: Path) -> dict:
     doc_refs = [f"doc:{docs['世界观']}#{n}" for n in item_names[:6]]
 
     def line_ref(i: int, k: int) -> dict:
-        return {"name": lines[i % len(lines)][0], "kind": KINDS[k % 3], "note": cjk(300, i + k)}
+        return {"name": lines[i % len(lines)][0], "note": cjk(300, i + k), "closes_line": False}
 
     planned = cards[:4]
     for ci, cid in enumerate(planned):
@@ -218,13 +217,18 @@ def build(data_dir: Path) -> dict:
         cardplan.replace_plan(data_dir, nid, cid, plan, volume=volume)
         call("POST", f"{V}/cards/{cid}/accept")
 
-    attached = [{"line_id": lid, "kind": KINDS[k % 3]} for k, (_, lid) in enumerate(lines[:10])]
+    attached = [lid for _, lid in lines[:10]]
     for cid in cards:
         call("PUT", f"{V}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10], "attached_lines": attached})
 
     for k, (_, lid) in enumerate(lines[:10]):
         for j in range(3):
-            record = {"kind": KINDS[j], "text": cjk(1500, k + j), "note": cjk(500, j), "card_id": cards[(k + j) % 12]}
+            record = {
+                "text": cjk(1500, k + j),
+                "note": cjk(500, j),
+                "card_id": cards[(k + j) % 12],
+                "closes_line": j == 2,
+            }
             call("POST", f"{N}/lines/{lid}/records", record)
 
     who = people[0]

@@ -44,10 +44,10 @@ def lines_block(root: Path, novel_id: str) -> dict:
 
 def _progress(card: dict, written: int) -> str:
     """卡的进度三态，规则只在这一处：
-    done         卡点了"已完成"；
+    done         卡已并入正文（plan.MERGED）；
     not_started  没有任何写完或在写的章（只有待写章也算）；
     working      其余：有章写完或在写、卡还是施工中。"""
-    if card["status"] == "已完成":
+    if card["status"] == plan.MERGED:
         return "done"
     return "working" if written else "not_started"
 
@@ -97,13 +97,13 @@ def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
     """聊天里所有的建议项，从库现算：{kind, key, …}。kind 是 card（待采纳的卡，见 suggestions）、
     directions（AI 提的三个方向，等作者选：{target: volume|card, card_id?, options}）、
     outline（选定方向后写好的卷纲草稿，等作者采纳：{one_line, points, direction}）、
-    lines（聊天里提的、已挂在某张卡上等作者确认的新线，一条线一项：{target: card, card_id, name, one_line: 作用, act: 对它做什么}，key 是线 id）。
+    lines（聊天里提的、已挂在某张卡上等作者确认的新线，一条线一项：{target: card, card_id, name, one_line: 作用}，key 是线 id）。
     key 在同一种 kind 里唯一。"""
     waiting = outline_plan.volume_state(root, novel_id, volume)
     feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume)]
     for card in plan.read_cards(root, novel_id, volume=volume):
         for line in cardplan.pending_lines(root, novel_id, card["id"], volume=volume):
-            if line["kind"]:  # 没挂在卡上的候选线（规划、写完后提的）在控制台和章页确认，不在聊天里
+            if line["attached"]:  # 没挂在卡上的候选线（规划、写完后提的）在控制台和章页确认，不在聊天里
                 feed.append(
                     {
                         "kind": "lines",
@@ -112,7 +112,6 @@ def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
                         "card_id": card["id"],
                         "name": line["name"],
                         "one_line": line["role"],
-                        "act": line["kind"],
                     }
                 )
     if options := waiting["directions"]:
@@ -149,7 +148,7 @@ def _volume_status(has_outline: bool, cards: int, cards_writing: int) -> str:
 def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
     cards = card_items(root, novel_id, volume["id"])
     has_outline = docs.has_content(plan.read_outline(root, novel_id, volume=volume["id"]))
-    cards_done = sum(1 for c in cards if c["status"] == "已完成")
+    cards_done = sum(1 for c in cards if c["status"] == plan.MERGED)
     cards_writing = len(cards) - cards_done
     return {
         **volume,

@@ -19,7 +19,7 @@ from novel_platform.planning.annotate import apply_annotations, undo_annotations
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.flow.graph import build_flow_graph, start_input
-from novel_platform.flow.tasks import mainline_task, world_tasks
+from novel_platform.flow.tasks import volume_tasks, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.next_step import is_opening, next_step
 from novel_platform.writing.lines_update import propose_for_chapter
@@ -43,9 +43,9 @@ from novel_platform.storage import (
 )
 from novel_platform.writing.write_chapter import ChapterWriters
 
-FLOW_DB = "flow.db"  # 流程（开书、卷页的主线）的检查点库，在这本书的目录里，和聊天的 chat.db 并列
+FLOW_DB = "flow.db"  # 流程（开书、卷页的固定步骤）的检查点库，在这本书的目录里，和聊天的 chat.db 并列
 WORLD = "world"  # 世界观的流程（开书）；卷页的流程是 volume:<卷id>
-_FLOW_JOBS = {"world": "补完世界观", "volume": "卷纲主线"}  # 流程轨迹的任务名，按范围的种类
+_FLOW_JOBS = {"world": "补完世界观", "volume": "卷页固定步骤"}  # 流程轨迹的任务名，按范围的种类
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
 _KIND_ACTIONS = {
     "question": {"answer", "skip", "rest_auto", "back_round", "discard", "skip_step"},
@@ -111,8 +111,8 @@ class Service:
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到时才报错
         targets = {t["id"]: t for t in plan_guide["targets"]} if plan_guide else {}
         self.world_tasks = world_tasks(guide)
-        # 卷页的固定一步「主线」；没有规划指导文件时为 None，卷页照旧自由聊天
-        self.mainline_task = mainline_task(plan_guide["mainline"]) if plan_guide else None
+        # 卷页的固定流程「主线」「卷纲」（有序）；没有规划指导文件时为空，卷页照旧自由聊天
+        self.volume_tasks = volume_tasks(plan_guide) if plan_guide else {}
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
         self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到计划章末
@@ -201,8 +201,8 @@ class Service:
     # ---- 开书流程：启动、查询、回复 ----
 
     def _scope_tasks(self, scope: str) -> dict:
-        """这个范围（已经过 _check_scope）能做的任务表：世界观是各站，卷是「主线」一步。"""
-        return self.world_tasks if scope == WORLD else {self.mainline_task.id: self.mainline_task}
+        """这个范围（已经过 _check_scope）能做的任务表：世界观是各站，卷是「主线」「卷纲」两步。"""
+        return self.world_tasks if scope == WORLD else self.volume_tasks
 
     @contextmanager
     def _flow(
@@ -226,7 +226,11 @@ class Service:
             with self._flow_locks.setdefault(thread_id, threading.Lock()) if lock else nullcontext():
                 saver = make_saver(cp)
                 graph = build_flow_graph(
-                    self._scope_tasks(scope), ctx_base, lambda task_id: self.model_for(novel_id, job), saver
+                    self._scope_tasks(scope),
+                    ctx_base,
+                    lambda task_id: self.model_for(novel_id, job),
+                    saver,
+                    whole=(scope != WORLD),
                 )
                 yield graph, saver, {"configurable": {"thread_id": thread_id}}, job
 
@@ -264,15 +268,15 @@ class Service:
         kind, volume, _ = parse_chat_scope(scope)
         if kind != "volume":
             raise errors.InvalidInput(f"流程的 scope 必须是 {WORLD} 或 volume:<卷id>：{scope!r}")
-        if self.mainline_task is None:
+        if not self.volume_tasks:
             raise errors.InvalidInput("未配置规划指导文件，卷页没有固定步骤")
         plan.read_volume(self.root, novel_id, volume)
 
     def _step_done(self, novel_id: str, scope: str, task_id: str) -> bool:
-        """这个范围里这一步是否已经做完（或跳过）：世界观看站的完成记录，卷看这一卷的主线记录。"""
+        """这个范围里这一步是否已经做完（或跳过）：世界观看站的完成记录，卷看这一卷的步骤记录。"""
         if scope == WORLD:
             return task_id in state.world_done(self.root, novel_id)
-        return plan.mainline_done(self.root, novel_id, parse_chat_scope(scope)[1])
+        return task_id in plan.volume_steps_done(self.root, novel_id, parse_chat_scope(scope)[1])
 
     def _flow_started(self, novel_id: str, scope: str) -> bool:
         """这个范围的流程线程有断点、还没走完（停在暂停点上，或停在节点中间等续跑）。走完会删线程，所以不会误判。"""
@@ -281,18 +285,40 @@ class Service:
         with self._flow(novel_id, scope, lock=False) as (graph, _, cfg, _job):
             return bool(graph.get_state(cfg).next)
 
-    def mainline_state(self, novel_id: str, volume: str) -> str:
-        """这一卷进卷页的固定一步「主线」走到哪，只在这里判断（聊天路由、卷页数据、聊天驱动都调它）：
-        off：没有规划指导文件，卷页照旧自由聊天；done：做完或跳过了；
-        pending：要走主线，聊天交给流程（世界观已开完书，或作者手动开始了）；
-        waiting：世界观还没开完书、作者也没手动开始，卷页显示提示和「现在开始定主线」按钮，聊天照常。"""
-        if self.mainline_task is None:
+    def _volume_remaining(self, novel_id: str, volume: str) -> list[str]:
+        """整张卷页任务表里这一卷还没做完的步，按表的顺序。"""
+        done = plan.volume_steps_done(self.root, novel_id, volume)
+        return [task_id for task_id in self.volume_tasks if task_id not in done]
+
+    def volume_flow_state(self, novel_id: str, volume: str) -> str:
+        """这一卷进卷页的固定流程（主线、卷纲）走到哪，只在这里判断（聊天路由、卷页数据、聊天驱动都调它）：
+        off：没有规划指导文件，卷页照旧自由聊天；done：每一步都做完或跳过了；
+        pending：要走流程，聊天交给流程（世界观已开完书，或作者手动开始了）；
+        waiting：世界观还没开完书、作者也没手动开始，卷页显示提示和「现在开始」按钮，聊天照常。"""
+        if not self.volume_tasks:
             return "off"
-        if plan.mainline_done(self.root, novel_id, volume):
+        if not self._volume_remaining(novel_id, volume):
             return "done"
         if not is_opening(self.root, novel_id, self.steps) or self._flow_started(novel_id, f"volume:{volume}"):
             return "pending"
         return "waiting"
+
+    def volume_opening(self, novel_id: str, volume: str) -> dict | None:
+        """流程还没启动时，给卷页顶替步骤条的第一步：还没做完的第一步的
+        {step_id, title, index（在整张表里的位置）, total（整张表的步数）, phase: "question", question}；
+        question 是它的第 1 个固定问题原文，先起草的步是 None。都做完返回 None。"""
+        remaining = self._volume_remaining(novel_id, volume)
+        if not remaining:
+            return None
+        task = self.volume_tasks[remaining[0]]
+        return {
+            "step_id": task.id,
+            "title": task.title,
+            "index": list(self.volume_tasks).index(task.id),
+            "total": len(self.volume_tasks),
+            "phase": "question",
+            "question": task.questions[0]["question"] if task.questions else None,
+        }
 
     @staticmethod
     def _run_config(cfg: dict, callbacks: list | None) -> dict:
@@ -303,15 +329,20 @@ class Service:
         self,
         novel_id: str,
         scope: str,
-        queue: list[str],
+        queue: list[str] | None = None,
         idea: str = "",
         skip_questions: bool = False,
         *,
         callbacks: list | None = None,
         make_saver: Callable[..., SqliteSaver] = SqliteSaver,
     ) -> dict:
-        """启动一次流程，依次做 queue 里这个范围的步骤，运行到第一次暂停（第一个固定问题）或走完。"""
+        """启动一次流程，依次做 queue 里这个范围的步骤，运行到第一次暂停（第一个固定问题，或先起草的步的稿）或走完。
+        世界观要给 queue；卷范围不看调用方给的 queue，按这一卷还没做完的步排（Service._volume_remaining）。"""
         self._check_scope(novel_id, scope)
+        if scope != WORLD:
+            queue = self._volume_remaining(novel_id, parse_chat_scope(scope)[1])
+            if not queue:  # 在拿锁、开断点库之前就报错
+                raise errors.InvalidInput("这一卷的固定步骤都做完了")
         if not queue:
             raise errors.InvalidInput("没有要做的任务")
         tasks = self._scope_tasks(scope)

@@ -61,8 +61,8 @@ def _by_text(records: list[dict]) -> list[list[dict]]:
 
 
 def _mark_planted_seeds(root: Path, novel_id: str, chapter_id: str, result: dict, names: dict, made: dict) -> None:
-    """伏笔对照里"写出来了"的计划伏笔标成已埋（位置取这一章）。对照的原文和某条种类是伏笔的候选记录原文相同时，
-    伏笔指向那条记录（made 是 {原文: 记录 id}，只含种类是伏笔的候选）；对不上就不指。一个事务，要放在所有记录落库之后。"""
+    """伏笔对照里"写出来了"的计划伏笔标成已埋（位置取这一章）。对照的原文和这次某条候选记录的原文相同时，
+    伏笔指向那条记录（成为它「埋下了什么」；made 是 {原文: 记录 id}）；对不上就不指。一个事务，要放在所有记录落库之后。"""
     plant = names["伏笔"]["plant"]
     with novels.session(root, novel_id) as s:
         for item in result["seed_check"]:
@@ -92,7 +92,6 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
                 root,
                 novel_id,
                 line_ids[0],
-                first["kind"],
                 first["text"],
                 first["note"],
                 card_id=card_id,
@@ -101,15 +100,18 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
                 end=end,
                 state=lines.PENDING,
                 closes_seed_id=close_ids.get(first["closes_seed"]),
+                closes_line=first["closes_line"],
             )
-            if first["kind"] == lines.KINDS[0]:
-                made.setdefault(first["text"], record["id"])
+            made.setdefault(first["text"], record["id"])
             if len(group) > 1:
                 lines.set_entries(
                     root,
                     novel_id,
                     record["id"],
-                    [(i, r["kind"], lines.KEEP, close_ids.get(r["closes_seed"])) for i, r in zip(line_ids, group)],
+                    [
+                        (i, lines.KEEP, close_ids.get(r["closes_seed"]), r["closes_line"])
+                        for i, r in zip(line_ids, group)
+                    ],
                 )
         for c in result["resource_changes"]:
             person_id = names["人物"][c["person"]].partition(":")[2]
@@ -161,7 +163,7 @@ def propose_updates(
     chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter_id)
     line_names = {line_id: name for name, line_id in confirmed.items()}
     planned_lines = [
-        {"name": line_names[u["line_id"]], "kind": u["kind"], "note": u["note"]}
+        {"name": line_names[u["line_id"]], "note": u["note"]}
         for u in plan.read_chapter(root, novel_id, chapter_id)["lines"]
         if u["line_id"] in line_names
     ]

@@ -250,7 +250,7 @@ def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path,
         nid,
         CA,
         world[CA][0],
-        {"needs": ["person:" + PER], "lines": [{"line_id": line["id"], "kind": "伏笔", "note": ""}]},
+        {"needs": ["person:" + PER], "lines": [{"line_id": line["id"], "note": "", "closes_line": False}]},
         volume=vol,
     )
     res = resources.add_resource(tmp_path, nid, PER, "股份", grade_ref=[grades["system"], grades["way"]])

@@ -1,4 +1,4 @@
-"""固定步骤的聊天驱动：新书在世界观页走开书的几步，进卷页走「主线」一步（都是 flow/graph 那张流程图），聊天只是它的界面。
+"""固定步骤的聊天驱动：新书在世界观页走开书的几步，进卷页走「主线」「卷纲」两步（都是 flow/graph 那张流程图），聊天只是它的界面。
 
 作者在聊天里说话或点按钮，这里把它翻译成对流程的回复，再把流程的结果翻译回聊天事件和聊天记忆：
   token {text}（AI 的话：回应、跳过固定问题的原因、要问的问题）
@@ -32,7 +32,13 @@ _TRAILING = " \t\n。．.!！~～，,"
 SAVE_HINT = "点稿子下面的「存下，下一步」就写进去了"
 MOVE_LABELS = {"save": "存下，下一步", "skip_step": "跳过这一步"}
 _LEADS = {"save": "已存下。", "skip_step": "这一步先跳过。"}
-_VOLUME_ENDS = {"save": "这一卷的主线定好了，接着聊卷纲吧。", "skip_step": "主线这一步先跳过，接着聊卷纲吧。"}
+# 卷页流程走完时的结束语，按 (最后一步, 存下还是跳过) 查
+_VOLUME_ENDS = {
+    ("mainline", "save"): "这一卷的主线定好了，接着聊吧。",
+    ("mainline", "skip_step"): "主线这一步先跳过，接着聊吧。",
+    ("outline", "save"): "这一卷的卷纲定好了，接着聊吧。",
+    ("outline", "skip_step"): "卷纲这一步先跳过，接着聊吧。",
+}
 
 
 def _event(name: str, **data) -> dict:
@@ -46,11 +52,14 @@ def _spoken(paused: dict, *, with_say: bool) -> str:
     return "\n\n".join(p for p in ([paused["say"]] if with_say else []) + skipped + asking if p)
 
 
-def _drafted(docs: list[dict], scope: str) -> str:
-    """AI 消息里记下的一行摘要。稿全文不进聊天记忆（每改一次涨一份）：稿在流程的检查点里，页面上看得到。"""
+def _drafted(docs: list[dict], scope: str, has_preview: bool = False) -> str:
+    """AI 消息里记下的一行摘要。稿全文不进聊天记忆（每改一次涨一份）：稿在流程的检查点里，页面上看得到。
+    has_preview：稿带给页面画的结构（卷页主线的建议卡）；卷页没有它的是卷纲，稿直接在聊天里。"""
     names = "、".join(d["name"] for d in docs)
     if scope == WORLD:
         return f"（起草了：{names}；稿在页面上，存下后可在设定里看到）"
+    if not has_preview:
+        return f"（起草了：{names}；稿在聊天里，存下后在卷纲里看到）"
     return f"（起草了：{names}；稿在聊天的建议卡里，采纳后在节拍表和线页面里看到）"
 
 
@@ -97,13 +106,17 @@ class Opening:
         chat = human.additional_kwargs["chat"]
         text = chat["text"].strip()
         self._remember([human])  # 先记下作者的话：出错、停止时它也在记忆里
-        paused, how = self._paused()
+        said = _with_context(chat, notes)
+        paused, how = self._paused(idea=said)
         if not paused.get("pending"):
             yield from self._conclude(self._present(paused))
             return
         shown = self._present(paused) if how == "resumed" and paused["kind"] != "error" else ("", [])
-        action = self._action_for(paused, text, _with_context(chat, notes), how)
-        if action is not None:
+        action = self._action_for(paused, text, said, how)
+        if how == "started" and paused["kind"] == "review":
+            # 这次刚启动就停在看稿上（先起草的步）：这句话已经作为想法进了起草，不再当改稿要求重写一遍
+            answered = self._present(paused)
+        elif action is not None:
             out = self._svc.reply_flow(self._novel_id, self._scope, action, **self._run)
             answered = self._present(out, before=paused)
         elif paused["kind"] == "review":
@@ -121,10 +134,11 @@ class Opening:
             out = self._svc.reply_flow(self._novel_id, self._scope, {"action": move}, **self._run)
         yield from self._conclude(self._present(out, before=paused, lead=_LEADS[move]))
 
-    def _paused(self) -> tuple[dict, str]:
+    def _paused(self, idea: str = "") -> tuple[dict, str]:
         """让流程停在一个暂停点上。返回 (暂停内容，或流程走完的结果；existing 是本来就停着、
         resumed 是这次从检查点续跑出来的、started 是这次启动的)。
-        停止、进程被杀会让流程停在节点中间，不在暂停点上：先从检查点续跑。还没开始就启动。"""
+        停止、进程被杀会让流程停在节点中间，不在暂停点上：先从检查点续跑。还没开始就启动。
+        idea 是作者这次说的话：卷页启动时第一步是先起草的步（卷纲），它作为作者的想法进起草；别的情况不用它。"""
         svc, novel_id, scope = self._svc, self._novel_id, self._scope
         found = svc.pending_flow(novel_id, scope)
         if found["pending"]:
@@ -132,17 +146,22 @@ class Opening:
         resumed = svc.resume_flow(novel_id, scope, **self._run)
         if resumed is not None:
             return self._noted(resumed), "resumed"
+        if scope != WORLD:
+            volume = parse_chat_scope(scope)[1]
+            if svc.volume_flow_state(novel_id, volume) != "pending":
+                return {"done": True}, "started"
+            # 第一步有固定问题（主线）时，作者的话是对第 1 问的回答，不另当想法
+            first = svc.volume_opening(novel_id, volume)
+            idea = idea if first and first["question"] is None else ""
+            return self._noted(svc.start_flow(novel_id, scope, None, idea=idea, **self._run)), "started"
         queue = self._queue()
         if not queue:
             return {"done": True}, "started"
         return self._noted(svc.start_flow(novel_id, scope, queue, **self._run)), "started"
 
     def _queue(self) -> list[str]:
-        """启动时要做的步骤；没有要做的返回空表。"""
+        """世界观启动时要做的步骤；没有要做的返回空表。"""
         svc, novel_id = self._svc, self._novel_id
-        if self._scope != WORLD:
-            volume = parse_chat_scope(self._scope)[1]
-            return [svc.mainline_task.id] if svc.mainline_state(novel_id, volume) == "pending" else []
         # 设定已有内容但没记完成的老书：这些步算做完，不从头重来盖掉已有的设定
         done = world_steps_done(svc.root, novel_id, svc.steps, svc.categories)
         queue = [s["id"] for s in undone_steps(svc.steps, done)]
@@ -173,8 +192,9 @@ class Opening:
             view = self._finished_view()
             if self._scope == WORLD:
                 spoken = f"{lead}世界观的 {view['total']} 步都走完了。"
-            else:  # 卷页只有主线一步：存下和跳过各说各的，不套「已存下。」「这一步先跳过。」
-                spoken = _VOLUME_ENDS["skip_step" if lead == _LEADS["skip_step"] else "save"]
+            else:  # 卷页按最后一步、存下还是跳过各说各的，不套「已存下。」「这一步先跳过。」
+                last = self._seen["task"] if self._seen else "outline"
+                spoken = _VOLUME_ENDS[(last, "skip_step" if lead == _LEADS["skip_step"] else "save")]
             return spoken, [_event("token", text=spoken), _event("step", **view)]
         if out["kind"] == "error":
             raise LLMError(out["message"])
@@ -185,7 +205,7 @@ class Opening:
         if out["kind"] == "review":
             extra = {"preview": out["preview"]} if "preview" in out else {}
             events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"], **extra))
-            spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"], self._scope)) if p)
+            spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"], self._scope, "preview" in out)) if p)
         return spoken, [*events, _event("step", **step_view(out))]
 
     def _conclude(self, shown: tuple[str, list[dict]]) -> Iterator[dict]:
@@ -201,7 +221,7 @@ class Opening:
         """整张流程图走完时的 step 事件：最后一步的样子，世界观再加上进整卷的确认卡。"""
         last = self._seen
         world = self._scope == WORLD
-        total = len(last["tasks"]) if last else (len(self._svc.steps) if world else 1)
+        total = len(last["tasks"]) if last else (len(self._svc.steps) if world else len(self._svc.volume_tasks))
         return {
             "step_id": last["task"] if last else "",
             "title": last["title"] if last else "",

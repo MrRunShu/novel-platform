@@ -41,37 +41,34 @@ def chapter(env, chapter_id):
 
 def test_put_lines_is_saved_and_listed(env):
     a, b = env.lines
-    uses = [{"line_id": a, "kind": "伏笔", "note": "埋下"}, {"line_id": b, "kind": "收束", "note": ""}]
+    uses = [{"line_id": a, "note": "埋下"}, {"line_id": b, "note": "", "closes_line": True}]
     assert put_plan(env, env.planned[0], {"lines": uses}).json() == {"ok": True}
     got = chapter(env, env.planned[0])["lines"]
-    assert [(u["line_id"], u["kind"], u["note"]) for u in got] == [(a, "伏笔", "埋下"), (b, "收束", "")]
+    assert [(u["line_id"], u["note"], u["closes_line"]) for u in got] == [(a, "埋下", False), (b, "", True)]
+    assert all("kind" not in u for u in got)
     assert [u["name"] for u in got] == ["线甲", "线乙"]
 
 
 def test_put_lines_empty_list_clears(env):
-    put_plan(env, env.planned[0], {"lines": [{"line_id": env.lines[0], "kind": "进展", "note": ""}]})
+    put_plan(env, env.planned[0], {"lines": [{"line_id": env.lines[0], "note": "", "closes_line": False}]})
     assert put_plan(env, env.planned[0], {"lines": []}).status_code == 200
     assert chapter(env, env.planned[0])["lines"] == []
 
 
 def test_unknown_line_is_404(env):
     assert (
-        put_plan(env, env.planned[0], {"lines": [{"line_id": MISSING, "kind": "伏笔", "note": ""}]}).status_code == 404
+        put_plan(env, env.planned[0], {"lines": [{"line_id": MISSING, "note": "", "closes_line": False}]}).status_code
+        == 404
     )
 
 
-def test_bad_kind_is_400(env):
-    r = put_plan(env, env.planned[0], {"lines": [{"line_id": env.lines[0], "kind": "别的", "note": ""}]})
-    assert r.status_code == 400, r.text
-
-
 def test_same_line_twice_is_400(env):
-    use = {"line_id": env.lines[0], "kind": "伏笔", "note": ""}
-    assert put_plan(env, env.planned[0], {"lines": [use, {**use, "kind": "进展"}]}).status_code == 400
+    use = {"line_id": env.lines[0], "note": "", "closes_line": False}
+    assert put_plan(env, env.planned[0], {"lines": [use, {**use, "note": "又一次"}]}).status_code == 400
 
 
 def test_lines_can_change_after_chapter_is_done(env):
-    use = {"line_id": env.lines[0], "kind": "收束", "note": "收了"}
+    use = {"line_id": env.lines[0], "note": "收了", "closes_line": False}
     assert chapter(env, env.done)["status"] == "done"
     assert put_plan(env, env.done, {"lines": [use]}).status_code == 200
     assert chapter(env, env.done)["lines"][0]["note"] == "收了"
@@ -82,7 +79,7 @@ def test_unit_id_is_not_accepted(env):
 
 
 def test_request_without_lines_still_works_and_keeps_lines(env):
-    use = {"line_id": env.lines[0], "kind": "伏笔", "note": ""}
+    use = {"line_id": env.lines[0], "note": "", "closes_line": False}
     put_plan(env, env.planned[0], {"lines": [use]})
     assert put_plan(env, env.planned[0], {"task": "新任务"}).status_code == 200
     got = chapter(env, env.planned[0])

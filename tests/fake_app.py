@@ -28,7 +28,7 @@ from novel_platform.storage.models import Beat
 ROLES = ("skill_pick", "worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
-ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft")
+ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft", "plan_outline_draft", "merge_check")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -85,7 +85,7 @@ def _world_draft(user: str) -> str:
 
 def _mainline_node(goal: str, change: str, why: str) -> dict:
     return {"谁": HERO, "地点": "公司", "目标": goal, "冲突": "（待定）", "结果": "（待定）", "主角变化": change,
-            "理由": why, "备注": "", "种类": "进展", "埋下": "", "回收伏笔": ""}  # fmt: skip
+            "理由": why, "备注": "", "埋下": "", "回收伏笔": ""}  # fmt: skip
 
 
 def _mainline_draft(user: str, n: int) -> str:
@@ -98,6 +98,39 @@ def _mainline_draft(user: str, n: int) -> str:
         _mainline_node("找到写下三页的人" + mark, "从被动求生到主动追查", "主线串剧情逐级升：卷末升一级"),
     ]
     return _json({"线": line, "节点": nodes})
+
+
+def _outline_draft(user: str) -> str:
+    """卷页卷纲一步的起草：以「## 这一卷讲什么」开头的一份卷纲；改稿时带记号，页面上分得出新旧稿。"""
+    mark = "（改稿）" if "修改要求" in user else ""
+    return (
+        f"## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期，找到写下三页的人{mark}\n\n"
+        "## 想要、阻碍、卷末状态\n- **他想要的**：活过试用期\n- **拦着他的**：公司的规则和管理层\n"
+        "- **卷末他处在**：知道三页是谁写的\n\n"
+        "## 主线与副线\n**主线**：查清手册为什么多出三页\n\n"
+        "## 关键场景\n- 林默在公司：入职第一夜活下来；规则杀人；他照着第一页活下来\n"
+        "- 林默在档案室：找到写下三页的人；管理层进门；他拍下半页记录"
+    )
+
+
+def _line_update(user: str) -> str:
+    """写完后更新：在本章计划的第一条线上记一条记录，原文取正文第一句；计划里没有线就用线库里的第一条线
+    （假规划不给章挂线，页面验收要看到节点下有记录）；线库也是空的就什么都不记。"""
+    body = user.split("本章正文：\n", 1)[1].split("\n\n本章计划的线", 1)[0]
+    planned = re.search(r"本章计划的线（只是计划，以正文为准）：\n- ([^\n——]+)", user)
+    library = re.search(r"【线库里的线】[^\n]*\n- ([^；\n]+)；", user)
+    found = planned or library
+    first = re.match(r"[^。！？]*[。！？]", body.strip())
+    if found is None or first is None:
+        return _json({"线记录": [], "资源变化": [], "新线候选": []})
+    record = {
+        "线": found.group(1).strip(),
+        "原文": first.group(0),
+        "说明": "这一章在这条线上写了这件事",
+        "收的伏笔": "",
+        "收了这条线": False,
+    }
+    return _json({"线记录": [record], "资源变化": [], "新线候选": []})
 
 
 def reply_for(role: str, user: str) -> str:
@@ -119,6 +152,8 @@ def reply_for(role: str, user: str) -> str:
         )
     if role == "mainline_draft":
         return _mainline_draft(user, n)
+    if role == "plan_outline_draft":  # 卷页卷纲一步：刚进入就起草，不调回应
+        return _outline_draft(user)
     if role == "plan_chapters":
         return plan_reply(2)
     if role == "plan_chapter_draft":
@@ -134,7 +169,9 @@ def reply_for(role: str, user: str) -> str:
     if role == "chapter_summary":
         return "新员工在宴上发现手册多出三页。"
     if role == "line_update":
-        return _json({"线记录": [], "资源变化": [], "新线候选": []})
+        return _line_update(user)
+    if role == "merge_check":
+        return _json({"冲突": []})
     if role == "draft_content":  # 专门起草：按"这次要写"回一份稿
         what = user.split("\n")[1]
         if what == "大纲":
@@ -198,7 +235,6 @@ def reply_for(role: str, user: str) -> str:
                     "谁": "新员工",
                     "地点": "档案室",
                     "线": "查清手册多出的三页",
-                    "种类": "进展",
                     "目标": "翻档案找第十三条",
                     "冲突": "管理层突然进门",
                     "结果": "只拍下半页",
@@ -404,8 +440,8 @@ def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> di
     def line(name: str, role: str, **marks) -> dict:
         return lines.create_line(root, nid, name, role, **marks)
 
-    def record(target: dict, kind: str, text: str, **where) -> dict:
-        return lines.add_record(root, nid, target["id"], kind, text, **where)
+    def record(target: dict, text: str, **where) -> dict:
+        return lines.add_record(root, nid, target["id"], text, **where)
 
     main = line("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见", is_main=True)
     long_ = line("公司的真正主人", "整本书最后才揭开", is_long=True)
@@ -414,22 +450,23 @@ def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> di
     plain = line("同期入职的老周", "和主角一起入职的同事")
 
     # 第 1 卷只有计划章：记录挂在卡上，没有章号
-    sow_a = record(main, "伏笔", "手册第十三条后面多出三页空白", card_id=first_card)
-    record(reference, "进展", "二十年前，第一个拿到多页手册的人失踪", card_id=first_card)
-    seed_a = seeds.add_seed(root, nid, "手册第十三条后面多出的三页空白", line_id=main["id"], record_id=sow_a["id"])
-    record(reference, "进展", "旧员工留下的工牌编号和主角只差一位", chapter_id=done[0])
-    record(absent, "进展", "前台的红衣人对主角点了点头", chapter_id=done[0])  # 之后又写完 6 章，她没再出现
-    sow_b = record(long_, "伏笔", "前台抽屉里上了锁的名册", chapter_id=done[1])
-    seed_b = seeds.add_seed(root, nid, "前台抽屉里上了锁的名册", line_id=long_["id"], record_id=sow_b["id"])
-    clash = record(main, "进展", "主角在档案室门口撞见管理层", chapter_id=done[2])
-    lines.set_entries(root, nid, clash["id"], [(main["id"], "进展"), (long_["id"], "进展", "clash")])
-    flow = record(plain, "进展", "老周把自己的发现告诉了主角", chapter_id=done[3])
-    lines.set_entries(root, nid, flow["id"], [(plain["id"], "进展"), (main["id"], "进展", "merge")])
+    sow_a = record(main, "手册第十三条后面多出三页空白", card_id=first_card, plants=["手册第十三条后面多出三页空白"])
+    seed_a = sow_a["plants"][0]
+    record(reference, "二十年前，第一个拿到多页手册的人失踪", card_id=first_card)
+    record(reference, "旧员工留下的工牌编号和主角只差一位", chapter_id=done[0])
+    record(absent, "前台的红衣人对主角点了点头", chapter_id=done[0])  # 之后又写完 6 章，她没再出现
+    sow_b = record(long_, "前台抽屉里上了锁的名册", chapter_id=done[1], plants=["前台抽屉里上了锁的名册"])
+    seed_b = sow_b["plants"][0]
+    clash = record(main, "主角在档案室门口撞见管理层", chapter_id=done[2])
+    lines.set_entries(root, nid, clash["id"], [(main["id"],), (long_["id"], "clash")])
+    flow = record(plain, "老周把自己的发现告诉了主角", chapter_id=done[3])
+    lines.set_entries(root, nid, flow["id"], [(plain["id"],), (main["id"], "merge")])
+    record(main, "第三页上写着主角自己的名字", chapter_id=done[4], closes_seed_id=seed_a["id"])  # 收伏笔，线还没完
+    record(long_, "名册的锁上有新鲜的划痕", chapter_id=done[5])
+    record(plain, "老周请了病假", chapter_id=done[6])
     record(
-        main, "收束", "第三页上写着主角自己的名字", chapter_id=done[4], closes_seed_id=seed_a["id"]
-    )  # 收伏笔，线还没完
-    record(long_, "进展", "名册的锁上有新鲜的划痕", chapter_id=done[5])
-    record(plain, "进展", "老周请了病假", chapter_id=done[6])
+        plain, "老周把调查笔记交给主角，退出了这件事", chapter_id=done[6], closes_line=True
+    )  # 线库「已收」里有一条线
     seeds.update_chapter_plan(
         root, nid, reveal, todo[0], {"plant": [{"what": "档案柜里少了一格", "plan_close": "第 2 章"}]}, volume=volume
     )
@@ -468,7 +505,6 @@ def seed_beats(svc: Service, nid: str, volume: str, main_line: str) -> list[str]
                 "outcome": "手册比别人的多三页；安心 → 不安",
                 "plant": "手册第十三条后面多出三页",
                 "line_id": main_line,
-                "kind": "进展",
             },
         ),
         beats.add_beat(
@@ -534,10 +570,11 @@ def seed_tension_card(svc: Service, nid: str, volume: str) -> str:
 
 def seed(svc: Service) -> dict:
     """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。
-    第 1 卷记为主线已做完（卷纲页走自由聊天，能演示聊天改节拍）；第 2 卷没做完，进卷纲页走主线流程。"""
+    第 1 卷记为固定流程（主线、卷纲）都已做完（卷纲页走自由聊天，能演示聊天改节拍）；第 2 卷没做完，进卷纲页走固定流程。"""
     nid = svc.create_novel("")
     volume = plan.create_volume(svc.root, nid)  # 新书不自带卷：预置书照旧要有第一卷
-    plan.mark_mainline_done(svc.root, nid, volume)
+    for step_id in plan.VOLUME_STEPS:
+        plan.mark_volume_step_done(svc.root, nid, volume, step_id)
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
     docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
     novels.set_genres(svc.root, nid, ["悬疑"])

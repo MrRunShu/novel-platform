@@ -1,8 +1,9 @@
-"""卷页的固定一步「主线」：节拍的新三栏、一个事务存主线、线页面的计划节点、解析校验、写库被拒进出错暂停、老书升级，
-以及流程扩到卷页（Service.mainline_state、卷页聊天交给流程、卷页按钮、卷页数据、两个范围互不干扰）。
+"""卷页固定流程的第 1 步「主线」：节拍的新三栏、一个事务存主线、线页面的计划节点、解析校验、写库被拒进出错暂停、老书升级，
+以及流程扩到卷页（Service.volume_flow_state、卷页聊天交给流程、卷页按钮、卷页数据、两个范围互不干扰）。
+第 2 步「卷纲」的测试在 test_outline_step.py。
 
 图本身的部分不经 service，直接用 InMemorySaver + Command(resume=…) 驱动流程图（卷流程的 ctx 带 volume）；
-经 service 和聊天的部分标 @pytest.mark.mainline（不标时 conftest 让卷页不走主线流程）。
+经 service 和聊天的部分标 @pytest.mark.volume_flow（不标时 conftest 让卷页不走固定流程）。
 """
 
 import dataclasses
@@ -52,7 +53,6 @@ def node(goal, **fields) -> dict:
         "主角变化": "更能忍",
         "理由": "用了主线串剧情逐级升：先给绝境",
         "备注": "",
-        "种类": "进展",
         "埋下": "",
         "回收伏笔": "",
     }
@@ -82,7 +82,7 @@ def pv(out):
 
 def nodes_of(*goals) -> list[dict]:
     """写库用的节点字段（parse_mainline 给 add_mainline 的样子）。"""
-    return [{"goal": g, "kind": "进展"} for g in goals]
+    return [{"goal": g} for g in goals]
 
 
 @pytest.fixture
@@ -98,7 +98,7 @@ class Flow:
     def __init__(self, book, volume, fake):
         self.book, self.volume, self.fake = book, volume, fake
         ctx = {"root": book.root, "novel_id": book.nid, "categories": CATEGORIES, "source": "ai", "volume": volume}
-        task = mainline_task(PLAN_GUIDE["mainline"])
+        task = mainline_task(PLAN_GUIDE["volume_steps"][0])
         self.cfg = {"configurable": {"thread_id": f"{book.nid}:volume:{volume}"}}
         self.graph = build_flow_graph({"mainline": task}, ctx, lambda task_id: fake, InMemorySaver())
 
@@ -146,7 +146,7 @@ def test_mainline_save_first_volume_creates_the_main_line_and_later_volumes_only
         got = beats.list_beats(book.root, book.nid, vol)
         assert [b["goal"] for b in got] == goals and [b["position"] for b in got] == list(range(1, len(goals) + 1))
         assert all(b["line"]["id"] == main.id and b["state"] == "" for b in got)
-        assert plan.mainline_done(book.root, book.nid, vol) is True
+        assert "mainline" in plan.volume_steps_done(book.root, book.nid, vol)
 
 
 # ---- B4：存盘要么全写要么全不写，重试不重复 ----
@@ -155,11 +155,11 @@ def test_mainline_save_first_volume_creates_the_main_line_and_later_volumes_only
 def test_mainline_atomic_add_mainline_writes_all_or_nothing_and_refuses_a_second_save(book):
     root, nid, vol = book.root, book.nid, book.vols[0]
     line = {"name": "求生", "role": "活下去"}
-    bad = [*nodes_of("开头", "中间"), {"goal": "长" * 201, "kind": "进展"}]
+    bad = [*nodes_of("开头", "中间"), {"goal": "长" * 201}]
     with pytest.raises(InvalidInput):
         beats.add_mainline(root, nid, vol, bad, line)
     assert lines.list_lines(root, nid) == [] and beats.list_beats(root, nid, vol) == []
-    assert plan.mainline_done(root, nid, vol) is False
+    assert "mainline" not in plan.volume_steps_done(root, nid, vol)
 
     saved = beats.add_mainline(root, nid, vol, nodes_of("开头", "中间", "卷末"), line)
     assert len(lines.list_lines(root, nid)) == 1 and len(beats.list_beats(root, nid, vol)) == 3
@@ -194,25 +194,20 @@ def test_mainline_parse_bad_draft_is_asked_again_then_pauses_on_error_and_retry_
     v = flow.to_review()
     assert v["kind"] == "error" and len(fake.calls) == 3  # 回应一次，起草两次（不合格自动重问一次）
 
-    good = mainline(node("开头", 备注="和卷末呼应"), node("卷末", 回收伏笔="S1", 种类="收束"), line=NEW_LINE)
+    good = mainline(node("开头", 备注="和卷末呼应"), node("卷末", 回收伏笔="S1"), line=NEW_LINE)
     fake.refill(good)
     r = pv(flow.send(RETRY))
     assert r["kind"] == "review" and [d["name"] for d in r["docs"]] == ["主线：求生"]
     draft = flow.graph.get_state(flow.cfg).values["draft"]
     first, last = draft["nodes"]
-    assert (first["why"], first["change"], first["note"], first["kind"]) == (
-        "用了主线串剧情逐级升：先给绝境",
-        "更能忍",
-        "和卷末呼应",
-        "进展",
-    )
-    assert (last["kind"], last["close_seed_id"]) == ("收束", seed["id"])
+    assert (first["why"], first["change"], first["note"]) == ("用了主线串剧情逐级升：先给绝境", "更能忍", "和卷末呼应")
+    assert last["close_seed_id"] == seed["id"]
     assert draft["line"] == {"name": "求生", "role": "从海上活下来，回到陆地"}
 
 
 def test_mainline_draft_input_has_the_material_and_the_respond_input_has_the_skills_slot(book):
     main = lines.create_line(book.root, book.nid, "求生", "活下去", is_main=True)
-    beats.add_beat(book.root, book.nid, book.vols[0], {"goal": "上一卷的卷末", "line_id": main["id"], "kind": "进展"})
+    beats.add_beat(book.root, book.nid, book.vols[0], {"goal": "上一卷的卷末", "line_id": main["id"]})
     beats.add_beat(book.root, book.nid, book.vols[1], {"goal": "已有的场景"})
     beats.add_beat(book.root, book.nid, book.vols[1], {"goal": "待采纳的"}, state="pending")
     fake = FakeChat(responses=[RESPOND_DRAFT, mainline(node("开头"), node("卷末"))])
@@ -231,11 +226,21 @@ def test_mainline_draft_input_has_the_material_and_the_respond_input_has_the_ski
 # ---- B6、B7：解析规则 ----
 
 
-def test_mainline_no_seeds_empty_plant_close_and_kind_pass_in_one_go():
-    reply = mainline(node("开头", 埋下="", 回收伏笔="", 种类=""), node("卷末", 种类=""), line=NEW_LINE)
+def test_mainline_no_seeds_empty_plant_and_close_pass_in_one_go():
+    reply = mainline(node("开头", 埋下="", 回收伏笔=""), node("卷末"), line=NEW_LINE)
     found = parse_mainline(reply, {}, set(), None)
-    assert [(n["kind"], n["plant"], n["close_seed_id"]) for n in found["nodes"]] == [("进展", "", None)] * 2
+    assert [(n["plant"], n["close_seed_id"]) for n in found["nodes"]] == [("", None)] * 2
     assert found["line"] == {"name": "求生", "role": "从海上活下来，回到陆地"}
+
+
+def test_saving_an_old_draft_node_with_kind_drops_it(book):
+    root, nid, vol = book.root, book.nid, book.vols[0]
+    nodes = [{"goal": "开头", "kind": "伏笔"}, {"goal": "卷末", "kind": "进展"}]
+    saved = beats.add_mainline(root, nid, vol, nodes, {"name": "主线", "role": ""})
+    assert len(saved["beats"]) == 2
+    assert all(b["line"]["id"] == saved["line"]["id"] and "kind" not in b for b in saved["beats"])
+    with pytest.raises(InvalidInput, match="节拍没有这些字段：kind"):
+        beats.add_beat(root, nid, vol, {"goal": "x", "kind": "进展"})
 
 
 def test_mainline_name_taken_new_line_with_an_existing_name_is_rewritten():
@@ -249,7 +254,6 @@ def test_parse_mainline_rules():
         mainline(node("只有一个"), line=NEW_LINE),  # 至少开头和卷末
         mainline(*good),  # 没有主线时要写线
         mainline(*good, line={"名字": "", "作用": ""}),
-        mainline(node("开头", 种类="乱写"), node("卷末"), line=NEW_LINE),
         mainline(node("开头", 理由="长" * 201), node("卷末"), line=NEW_LINE),
         mainline(node(""), node("卷末"), line=NEW_LINE),
     ):
@@ -266,7 +270,7 @@ def test_mainline_doc_lists_every_filled_field_per_node_and_skips_empty_ones():
     doc = parse_mainline(reply, {"S1": "a" * 12}, set(), None)["docs"]["主线：求生"]
     first, second = doc.split("\n\n")[1:]  # 第一段是线的作用
     assert first.splitlines()[0] == "1. 开头" and "埋下：木板上的刻字" in first and "备注" not in first
-    assert "主角变化：更能忍" in first and "理由：用了主线串剧情逐级升：先给绝境" in first and "种类：进展" in first
+    assert "主角变化：更能忍" in first and "理由：用了主线串剧情逐级升：先给绝境" in first and "种类" not in first
     assert "回收：S1" in second
     assert doc.startswith("作用：从海上活下来，回到陆地")
 
@@ -300,10 +304,10 @@ def test_commit_error_pause_refused_write_pauses_retry_writes_once_and_skip_mark
     out = other.send(SKIP_STEP)
     assert "__interrupt__" not in out
     assert beats.list_beats(book.root, book.nid, book.vols[1]) == []
-    assert plan.mainline_done(book.root, book.nid, book.vols[1]) is True
+    assert "mainline" in plan.volume_steps_done(book.root, book.nid, book.vols[1])
 
 
-# ---- B9：线页面显示计划节点 ----
+# ---- B9：线页面显示节点 ----
 
 
 @pytest.fixture
@@ -324,10 +328,10 @@ def _done_card(root, nid, vol) -> str:
     return card_id
 
 
-def test_planned_nodes_are_confirmed_beats_on_the_line_whose_card_is_not_written(api):
+def test_line_nodes_carry_every_confirmed_beat_with_its_state(api):
     root, nid, vol = api.root, api.nid, api.vol
     main = lines.create_line(root, nid, "求生", "活下去", is_main=True)
-    on_main = {"line_id": main["id"], "kind": "进展"}
+    on_main = {"line_id": main["id"]}
     first = beats.add_beat(root, nid, vol, {"goal": "漂流", "why": "先给绝境", "change": "学会忍", **on_main})
     written = beats.add_beat(root, nid, vol, {"goal": "已写完", **on_main})
     beats.add_beat(root, nid, vol, {"goal": "待采纳", **on_main}, state="pending")
@@ -335,12 +339,15 @@ def test_planned_nodes_are_confirmed_beats_on_the_line_whose_card_is_not_written
     card_id = _done_card(root, nid, vol)
     with db.session(root, nid) as s:
         s.get(Beat, written["id"]).card_id = card_id
+    lines.add_record(root, nid, main["id"], "正文", card_id=card_id)  # 节点要在线上有记录才算写完
     before = lines.read_line(root, nid, main["id"])
 
     got = api.client.get(f"{api.base}/lines/{main['id']}").json()
-    assert [p["id"] for p in got["planned"]] == [first["id"], second["id"]]
-    assert (got["planned"][0]["why"], got["planned"][0]["change"]) == ("先给绝境", "学会忍")
-    assert got["planned"][0]["volume"] == {"id": vol, "position": 1, "name": ""}
+    assert "planned" not in got
+    assert [p["id"] for p in got["nodes"]] == [first["id"], written["id"], second["id"]]
+    assert [p["node"] for p in got["nodes"]] == ["plan", "written", "plan"]
+    assert (got["nodes"][0]["why"], got["nodes"][0]["change"]) == ("先给绝境", "学会忍")
+    assert got["nodes"][0]["volume"] == {"id": vol, "position": 1, "name": ""}
     assert got["records"] == before["records"]
 
 
@@ -371,7 +378,12 @@ def test_beat_why_change_note_round_trip_through_the_api_and_beat_proposals(api)
 # ---- B11：老书升级 ----
 
 
+def _volume_columns(conn) -> set[str]:
+    return {c["name"] for c in inspect(conn).get_columns("volumes")}
+
+
 def test_mainline_upgrade_marks_used_volumes_done_and_is_idempotent(tmp_path):
+    """_add_mainline 再 _add_volume_steps：有卷纲的卷两步都记做完，只有节拍的卷只记主线，什么都没有的卷不记；旧列删掉。"""
     nid = novels.create(tmp_path, "老书")
     with_outline, with_beat, title_only = (plan.create_volume(tmp_path, nid) for _ in range(3))
     plan.write_outline(tmp_path, nid, "# 第一卷\n主角落海。", volume=with_outline)
@@ -381,7 +393,7 @@ def test_mainline_upgrade_marks_used_volumes_done_and_is_idempotent(tmp_path):
     with engine.begin() as conn:
         for column in ("why", "change", "note"):
             conn.execute(text(f'ALTER TABLE beats DROP COLUMN "{column}"'))
-        conn.execute(text("ALTER TABLE volumes DROP COLUMN mainline_done"))
+        conn.execute(text("ALTER TABLE volumes DROP COLUMN steps_done"))
         conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))  # 21
 
     for _ in range(2):  # 第二次升级不报错、结果不变
@@ -389,35 +401,46 @@ def test_mainline_upgrade_marks_used_volumes_done_and_is_idempotent(tmp_path):
         with engine.connect() as conn:
             assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
             assert {"why", "change", "note"} <= {c["name"] for c in inspect(conn).get_columns("beats")}
-        done = [plan.mainline_done(tmp_path, nid, v) for v in (with_outline, with_beat, title_only)]
-        assert done == [True, True, False]
+            assert "steps_done" in _volume_columns(conn) and "mainline_done" not in _volume_columns(conn)
+        done = [plan.volume_steps_done(tmp_path, nid, v) for v in (with_outline, with_beat, title_only)]
+        assert done == [["mainline", "outline"], ["mainline"], []]
         [got] = beats.list_beats(tmp_path, nid, with_beat)
         assert got["id"] == beat["id"] and (got["why"], got["change"], got["note"]) == ("", "", "")
 
 
 def test_mainline_upgrade_also_marks_a_volume_with_a_card_done(tmp_path):
+    """只有故事卡的卷：升级后只记主线做完，卷纲一步还要走；再升一遍结果不变。"""
     nid = novels.create(tmp_path, "老书")
     vol = plan.create_volume(tmp_path, nid)
     plan.add_card(tmp_path, nid, plan.new_card_id(tmp_path, nid), "", "# 卡\n正文", volume=vol)
     engine = db.engine_for(tmp_path, nid)
     with engine.begin() as conn:
-        conn.execute(text("UPDATE volumes SET mainline_done = 0"))
+        conn.execute(text("ALTER TABLE volumes DROP COLUMN steps_done"))
         conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))
-    db.ensure_schema(engine)
-    assert plan.mainline_done(tmp_path, nid, vol) is True
+    for _ in range(2):
+        db.ensure_schema(engine)
+        assert plan.volume_steps_done(tmp_path, nid, vol) == ["mainline"]
+        with engine.connect() as conn:
+            assert "mainline_done" not in _volume_columns(conn)
+    with engine.begin() as conn:  # 按新模型建的表再跑一遍：什么都不改
+        db._add_volume_steps(conn)
+    assert plan.volume_steps_done(tmp_path, nid, vol) == ["mainline"]
 
 
-def test_mark_mainline_done_and_new_volumes_start_undone(book):
-    assert plan.mainline_done(book.root, book.nid, book.vols[0]) is False
-    plan.mark_mainline_done(book.root, book.nid, book.vols[0])
-    assert plan.mainline_done(book.root, book.nid, book.vols[0]) is True
-    assert plan.mainline_done(book.root, book.nid, book.vols[1]) is False
+def test_mark_volume_step_done_and_new_volumes_start_undone(book):
+    assert plan.volume_steps_done(book.root, book.nid, book.vols[0]) == []
+    plan.mark_volume_step_done(book.root, book.nid, book.vols[0], "mainline")
+    plan.mark_volume_step_done(book.root, book.nid, book.vols[0], "mainline")  # 重复记不重复加
+    assert plan.volume_steps_done(book.root, book.nid, book.vols[0]) == ["mainline"]
+    assert plan.volume_steps_done(book.root, book.nid, book.vols[1]) == []
+    with pytest.raises(InvalidInput):
+        plan.mark_volume_step_done(book.root, book.nid, book.vols[0], "chapter")
 
 
 # ---- 流程扩到卷页：经 Service 和聊天 ----
 
-Q1 = PLAN_GUIDE["mainline"]["questions"][0]["question"]
-SKILLS = PLAN_GUIDE["mainline"]["skills"]
+Q1 = PLAN_GUIDE["volume_steps"][0]["questions"][0]["question"]
+SKILLS = PLAN_GUIDE["volume_steps"][0]["skills"]
 FOLLOW_UP = json.dumps({"say": "好", "action": "ask", "question": "他为什么落海？", "fixed": 0, "skipped": []})
 ASK_ENDING = json.dumps({"say": "好", "action": "ask", "question": "", "fixed": 2, "skipped": []})
 ALL_ASKED = json.dumps({"say": "够了", "action": "draft", "question": "", "fixed": 0, "skipped": []})
@@ -433,9 +456,10 @@ def events_named(events, name) -> list[dict]:
 
 
 class Page:
-    """一本书的第一卷，卷页的聊天、按钮和接口都从这里发。opened 为真时世界观已开完书。"""
+    """一本书的第一卷，卷页的聊天、按钮和接口都从这里发。opened 为真时世界观已开完书。
+    outline_done 为真时建卷后就把第 2 步「卷纲」记为做完：只测主线的测试存下或跳过主线后流程就结束，不用给卷纲的回复。"""
 
-    def __init__(self, tmp_path, script=(), *, opened=True, plan_guide=PLAN_GUIDE):
+    def __init__(self, tmp_path, script=(), *, opened=True, plan_guide=PLAN_GUIDE, outline_done=True):
         self.chat = FakeToolChat(script=[ai_message(x) for x in script])
         self.svc = Service(tmp_path, lambda: self.chat, GUIDE, plan_guide=plan_guide)
         self.client = TestClient(create_app(self.svc))
@@ -443,6 +467,8 @@ class Page:
         if opened:
             leave_opening(self.svc, self.nid)
         self.vol = plan.first_volume(tmp_path, self.nid)
+        if outline_done:
+            plan.mark_volume_step_done(tmp_path, self.nid, self.vol, "outline")
         self.scope = f"volume:{self.vol}"
         self.base = f"/api/novels/{self.nid}"
 
@@ -461,7 +487,7 @@ class Page:
         return self.svc.pending_flow(self.nid, self.scope)
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_first_message_on_a_new_volume_goes_to_the_flow(tmp_path):
     page = Page(tmp_path, [FOLLOW_UP])
     events = page.send("掉在海中央，只有一块木板")
@@ -471,12 +497,12 @@ def test_mainline_first_message_on_a_new_volume_goes_to_the_flow(tmp_path):
         "mainline",
         "question",
         "他为什么落海？",
-        1,
+        2,
     )
     assert "掉在海中央" in page.chat.seen[0][-1].content  # 作者第一句话是对第 1 题的回答
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_respond_follow_up_limit_and_skills_are_found_before_every_answer(book, monkeypatch):
     real = PROMPTS_DIR / "skills"
     if not all((real / "03_卷纲" / f"{name}.md").exists() for name in SKILLS):
@@ -516,7 +542,7 @@ def test_mainline_respond_follow_up_limit_and_skills_are_found_before_every_answ
     assert [c[0] for c in fake.calls[1::2]] == [load_prompt("mainline_respond")] * 4 + [load_prompt("mainline_draft")]
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_parse_failure_reaches_the_chat_as_an_error_and_the_next_message_retries(tmp_path):
     too_long = mainline(node("开头", 冲突="长" * 201), node("卷末"), line=NEW_LINE)
     wrong_seed = mainline(node("开头"), node("卷末", 回收伏笔="S9"), line=NEW_LINE)
@@ -530,7 +556,7 @@ def test_mainline_parse_failure_reaches_the_chat_as_an_error_and_the_next_messag
     assert page.pending()["kind"] == "review"
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_commit_error_pause_in_the_chat_then_retry_writes_once(tmp_path, monkeypatch):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
     page.send("掉在海中央")
@@ -547,20 +573,20 @@ def test_commit_error_pause_in_the_chat_then_retry_writes_once(tmp_path, monkeyp
     retried = page.send("再试一次")
     [step] = events_named(retried, "step")
     assert step["phase"] == "done" and step["next"] is None
-    assert events_named(retried, "token")[-1]["text"] == "这一卷的主线定好了，接着聊卷纲吧。"
+    assert events_named(retried, "token")[-1]["text"] == "这一卷的主线定好了，接着聊吧。"
     assert len(beats.list_beats(page.root, page.nid, page.vol)) == 3
-    assert page.svc.mainline_state(page.nid, page.vol) == "done"
+    assert page.svc.volume_flow_state(page.nid, page.vol) == "done"
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_skip_calls_no_model_and_the_volume_page_goes_back_to_free_chat(tmp_path):
     page = Page(tmp_path, ["好，聊卷纲"])
     skipped = page.press("skip_step")
     assert page.chat.seen == []  # 跳过不调模型
     [step] = events_named(skipped, "step")
-    assert step["phase"] == "done" and step["next"] is None and step["total"] == 1
-    assert events_named(skipped, "token")[0]["text"] == "主线这一步先跳过，接着聊卷纲吧。"
-    assert plan.mainline_done(page.root, page.nid, page.vol) is True
+    assert step["phase"] == "done" and step["next"] is None and step["total"] == 2
+    assert events_named(skipped, "token")[0]["text"] == "主线这一步先跳过，接着聊吧。"
+    assert "mainline" in plan.volume_steps_done(page.root, page.nid, page.vol)
     page.send()
     [system] = systems(page.chat)
     assert VOLUME_CHAT in system
@@ -568,7 +594,7 @@ def test_mainline_skip_calls_no_model_and_the_volume_page_goes_back_to_free_chat
 
 def test_volume_material_beats_shows_confirmed_beats_with_their_reason(tmp_path):
     page = Page(tmp_path, ["好"])
-    plan.mark_mainline_done(page.root, page.nid, page.vol)
+    plan.mark_volume_step_done(page.root, page.nid, page.vol, "mainline")
     beats.add_beat(page.root, page.nid, page.vol, {"goal": "漂流", "why": "加压力"})
     beats.add_beat(page.root, page.nid, page.vol, {"goal": "上岛"})
     beats.add_beat(page.root, page.nid, page.vol, {"goal": "AI 提的"}, state="pending")
@@ -579,39 +605,39 @@ def test_volume_material_beats_shows_confirmed_beats_with_their_reason(tmp_path)
     assert "AI 提的" not in said
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_no_plan_guide_volume_page_chats_freely_and_refuses_a_volume_flow(tmp_path):
     page = Page(tmp_path, ["好"], plan_guide=None)
-    assert page.svc.mainline_state(page.nid, page.vol) == "off"
+    assert page.svc.volume_flow_state(page.nid, page.vol) == "off"
     page.send()
     assert VOLUME_CHAT in systems(page.chat)[0]
     with pytest.raises(InvalidInput):
         page.svc.start_flow(page.nid, page.scope, ["mainline"])
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_waits_opening_until_the_world_is_done(tmp_path):
     page = Page(tmp_path, ["好", FOLLOW_UP], opened=False)
     shown = page.outline()
-    assert (shown["mainline"], shown["flow"], shown["mainline_question"]) == ("waiting", None, None)
+    assert (shown["volume_flow"], shown["flow"], shown["flow_opening"]) == ("waiting", None, None)
     page.send()
     assert VOLUME_CHAT in systems(page.chat)[0]
     leave_opening(page.svc, page.nid)
-    assert page.outline()["mainline"] == "pending"
+    assert page.outline()["volume_flow"] == "pending"
     page.send("掉在海中央")
     assert systems(page.chat)[1] == load_prompt("mainline_respond")
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_manual_start_while_the_world_is_still_opening(tmp_path):
     page = Page(tmp_path, [FOLLOW_UP], opened=False)
-    body = {"scope": page.scope, "queue": ["mainline"]}
+    body = {"scope": page.scope}
     started = page.client.post(f"{page.base}/flows/start", json=body)
     assert started.status_code == 200, started.text
     assert started.json()["pending"] is True and started.json()["question"] == Q1
     assert page.chat.seen == []  # 第 1 题问原文，不调模型
     shown = page.outline()
-    assert shown["mainline"] == "pending" and shown["flow"]["phase"] == "question"
+    assert shown["volume_flow"] == "pending" and shown["flow"]["phase"] == "question"
     page.send("掉在海中央")
     assert systems(page.chat) == [load_prompt("mainline_respond")]
     again = page.client.post(f"{page.base}/flows/start", json=body)
@@ -631,14 +657,14 @@ def _step(client, url, body) -> tuple[int, list]:
         return 200, events
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_step_page_scope_picks_which_flow_the_button_acts_on(tmp_path):
     page = Page(tmp_path, opened=False)  # 世界观还在开书
     page.svc.start_flow(page.nid, page.scope, ["mainline"])  # 作者在卷页手动开始了主线
     url = f"{page.base}/chat/{chat_session(page.svc, page.nid, page.scope)}/step"
     status, events = _step(page.client, url, {"move": "skip_step", "page_scope": page.scope})
     assert status == 200 and [d["phase"] for n, d in events if n == "step"] == ["done"]
-    assert plan.mainline_done(page.root, page.nid, page.vol) is True
+    assert "mainline" in plan.volume_steps_done(page.root, page.nid, page.vol)
 
     status, events = _step(page.client, url, {"move": "skip_step"})  # 不给 page_scope：世界观页的开书
     assert status == 200
@@ -650,29 +676,30 @@ def test_step_page_scope_picks_which_flow_the_button_acts_on(tmp_path):
     assert status == 422
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_step_on_a_volume_without_a_pending_mainline_is_refused(tmp_path):
     page = Page(tmp_path, opened=False)  # 世界观没开完、也没手动开始：waiting
     with pytest.raises(InvalidInput, match="没有进行中的固定步骤"):
         page.press("skip_step")
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_outline_flow_state_survives_a_reload(tmp_path):
     page = Page(tmp_path, [ASK_ENDING])
     first = page.outline()
-    assert (first["mainline"], first["flow"], first["mainline_question"]) == ("pending", None, Q1)
+    opening = {"step_id": "mainline", "title": "主线", "index": 0, "total": 2, "phase": "question", "question": Q1}
+    assert (first["volume_flow"], first["flow"], first["flow_opening"]) == ("pending", None, opening)
     page.send("掉在海中央")
     second = page.outline()
     assert second["flow"]["phase"] == "question" and second["flow"]["step_id"] == "mainline"
-    assert second["flow"]["question"] == PLAN_GUIDE["mainline"]["questions"][1]["question"]
-    assert second["mainline_question"] is None
+    assert second["flow"]["question"] == PLAN_GUIDE["volume_steps"][0]["questions"][1]["question"]
+    assert second["flow_opening"] is None
     page.press("skip_step")
     third = page.outline()
-    assert (third["mainline"], third["flow"], third["mainline_question"]) == ("done", None, None)
+    assert (third["volume_flow"], third["flow"], third["flow_opening"]) == ("done", None, None)
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_flow_scopes_world_and_volume_do_not_mix_and_deleting_the_book_takes_every_flow_lock(tmp_path):
     page = Page(tmp_path, opened=False)
     svc, nid = page.svc, page.nid
@@ -684,7 +711,7 @@ def test_flow_scopes_world_and_volume_do_not_mix_and_deleting_the_book_takes_eve
     got = page.client.get(f"{page.base}/flows/pending", params={"scope": page.scope}).json()
     assert got["question"] == Q1
     with pytest.raises(InvalidInput):
-        svc.start_flow(nid, page.scope, ["s1"])  # 卷里没有世界观的站
+        svc.start_flow(nid, page.scope, ["s1"])  # 卷范围不看给的队列，这一卷的流程正在进行
     assert (
         page.client.post(f"{page.base}/flows/start", json={"scope": "volume:" + "a" * 12, "queue": []}).status_code
         == 404
@@ -780,10 +807,10 @@ def _line_serial(root, nid) -> int:
         return novels.get_book(s, nid).line_serial
 
 
-CLOSING = (node("抱着木板漂在海上"), node("找到荒岛", 回收伏笔="S1", 种类="收束"), node("战胜区域副本 boss"))
+CLOSING = (node("抱着木板漂在海上"), node("找到荒岛", 回收伏笔="S1"), node("战胜区域副本 boss"))
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_review_preview_reaches_the_pause_the_chat_event_and_the_outline(tmp_path):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*CLOSING, line=NEW_LINE)])
     _planted_seed(page.root, page.nid, "猎枪")
@@ -802,12 +829,12 @@ def test_mainline_review_preview_reaches_the_pause_the_chat_event_and_the_outlin
             "用了主线串剧情逐级升：先给绝境",
         )
         closing = preview["nodes"][1]
-        assert (closing["close"], closing["close_what"], closing["kind"]) == ("S1", "猎枪", "收束")
+        assert (closing["close"], closing["close_what"]) == ("S1", "猎枪") and "kind" not in closing
         assert (first["close"], first["close_what"]) == ("", "")
     assert lines.list_lines(page.root, page.nid) == []  # 草稿不进库
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_preview_serial_is_the_colour_the_saved_line_gets(tmp_path):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
     page.send("掉在海中央")
@@ -817,7 +844,7 @@ def test_mainline_preview_serial_is_the_colour_the_saved_line_gets(tmp_path):
     assert main.serial == serial
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_preview_existing_line_takes_the_main_lines_colour_and_role(tmp_path):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE), RESPOND_DRAFT, mainline(*THREE)])
     page.send("掉在海中央")
@@ -831,7 +858,7 @@ def test_mainline_preview_existing_line_takes_the_main_lines_colour_and_role(tmp
     assert preview["name"] == "求生" and preview["volume"]["position"] == 2
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_draft_replaced_by_a_revision_and_dropped_by_skip(tmp_path):
     revised = (node("被渔船救起"), node("卷末夺船"))
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE), mainline(*revised, line=NEW_LINE)])
@@ -841,26 +868,26 @@ def test_mainline_draft_replaced_by_a_revision_and_dropped_by_skip(tmp_path):
     assert [n["goal"] for n in preview["nodes"]] == ["被渔船救起", "卷末夺船"]
     page.press("skip_step")
     assert lines.list_lines(page.root, page.nid) == [] and beats.list_beats(page.root, page.nid, page.vol) == []
-    assert plan.mainline_done(page.root, page.nid, page.vol) is True
+    assert "mainline" in plan.volume_steps_done(page.root, page.nid, page.vol)
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_review_without_preview_sends_the_draft_without_the_key(tmp_path):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
-    task = page.svc.mainline_task
+    task = page.svc.volume_tasks["mainline"]
 
     def parse(reply, ctx):  # 改动前起草、停在审稿的旧稿：没有 preview
         draft = task.parse(reply, ctx)
         draft.pop("preview")
         return draft
 
-    page.svc.mainline_task = dataclasses.replace(task, parse=parse)
+    page.svc.volume_tasks["mainline"] = dataclasses.replace(task, parse=parse)
     [drafted] = events_named(page.send("掉在海中央"), "flow_draft")
     assert set(drafted) == {"docs", "can_revise"}
     assert "preview" not in page.pending() and "preview" not in page.outline()["flow"]
 
 
-@pytest.mark.mainline
+@pytest.mark.volume_flow
 def test_mainline_drafted_note_points_to_the_suggestion_card(tmp_path):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
     page.send("掉在海中央")
