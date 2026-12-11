@@ -18,7 +18,6 @@ from conftest import (
     fake_id,
     pin_ids,
     write_skill,
-    quiet_picker,
 )
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
@@ -1102,70 +1101,62 @@ def test_deduce_session_gets_the_deduce_prompt_and_normal_one_does_not(tmp_path)
 
 @pytest.fixture
 def skill_lib(tmp_path, monkeypatch):
-    """四个格子各一条：10 资料库、11 作者相关（每个对话可读）、09 推演（只有推演对话可读）、05 按开关（谁都不可读）。"""
+    """三条技巧的小库：主旨里各带一个标志词，搜这个词时那条排第一（假向量化器按重合的字排）。"""
     lib = tmp_path / "skills_lib"
     monkeypatch.setenv("SKILLS_DIR", str(lib))
-    write_skill(lib, "资料条", cell="10_资料库", 正文="资料条的原文")
-    write_skill(lib, "作者条", cell="11_作者相关", 正文="作者条的原文")
-    write_skill(lib, "推演条", cell="09_推演与节拍表", 正文="推演条的原文")
-    write_skill(lib, "开关条", cell="05_写章_按开关", 正文="开关条的原文")
-    write_skill(lib, "待审条", cell="10_资料库", 状态="设计线建议待确认", 正文="待审条的原文")
+    write_skill(lib, "资料条", purpose="资料条的原文")
+    write_skill(lib, "作者条", purpose="作者条的原文")
+    write_skill(lib, "推演条", purpose="推演条的原文")
     return lib
 
 
-def skill_tools(svc, nid, cells):
-    return {
-        t.name: t
-        for t in usable_tools(svc.chat._tool_context(nid, Page("world"), chat_module._Mode(skill_cells=cells)))
-    }
+def skill_tools(svc, nid, **mode):
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, Page("world"), chat_module._Mode(**mode)))}
 
 
-def test_read_skill_cells(tmp_path, skill_lib):
+def test_find_skills_returns_the_found_files_in_full_and_an_event_with_their_titles(tmp_path, skill_lib):
     svc, nid, _ = make(tmp_path, [])
-    normal = skill_tools(svc, nid, chat_module.SKILL_CELLS)
-    deduce = skill_tools(svc, nid, chat_module.DEDUCE_SKILL_CELLS)
-    for name in ("资料条", "作者条"):
-        text, events = normal["read_skill"].func(name=name)
-        assert f"{name}的原文" in text and events == [{"event": "skill_read", "data": {"names": [name]}}]
-    for name in ("推演条", "开关条", "不存在"):
-        text, events = normal["read_skill"].func(name=name)
-        assert "没有这条技巧" in text and events == []
-    assert "推演条的原文" in deduce["read_skill"].func(name="推演条")[0]
-    assert "没有这条技巧" in deduce["read_skill"].func(name="开关条")[0]
-    assert "推演条" not in normal["list_skills"].func()[0] and "推演条" in deduce["list_skills"].func()[0]
-    assert "开关条" not in deduce["list_skills"].func()[0]
-    assert "read_skill" not in skill_tools(svc, nid, ())  # 没有可查的格子就没有这两个工具
+    tool = skill_tools(svc, nid)["find_skills"]
+    text, events = tool.func(query="资料条的原文")
+    assert "### 资料条" in text and "资料条的原文" in text  # 全文，标题降了两级
+    [event] = events
+    assert event["event"] == "skill_read" and event["data"]["names"][0] == "资料条"
+    assert all(isinstance(name, str) for name in event["data"]["names"]) and 3 <= len(event["data"]["names"]) <= 5
 
 
-def test_read_skill_honours_the_allowed_statuses(tmp_path, skill_lib, monkeypatch):
+def test_find_skills_with_nothing_to_find_says_so_and_sends_no_event(tmp_path, monkeypatch, tmp_path_factory):
+    monkeypatch.setenv("SKILLS_DIR", str(tmp_path_factory.mktemp("empty")))
     svc, nid, _ = make(tmp_path, [])
-    monkeypatch.setenv("SKILL_STATUSES", "用户已定")
-    tools = skill_tools(svc, nid, chat_module.SKILL_CELLS)
-    assert "没有这条技巧" in tools["read_skill"].func(name="待审条")[0]
-    monkeypatch.delenv("SKILL_STATUSES")
-    assert "待审条的原文" in skill_tools(svc, nid, chat_module.SKILL_CELLS)["read_skill"].func(name="待审条")[0]
+    assert skill_tools(svc, nid)["find_skills"].func(query="随便") == ("没有找到合适的技巧", [])
 
 
-def test_session_kind_decides_which_skill_cells_the_model_can_read(tmp_path, skill_lib):
-    call = ("read_skill", {"name": "推演条"})
-    svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好"), ai_message("", call), ai_message("好")])
-    quiet_picker(svc)
+def test_the_skill_tool_is_find_skills_only_and_only_in_modes_that_have_it(tmp_path, skill_lib):
+    svc, nid, _ = make(tmp_path, [])
+    with_tool = skill_tools(svc, nid)
+    assert {n for n in with_tool if "skill" in n} == {
+        "find_skills"
+    }  # B21：只有这一个技巧工具，旧的列目录、读一条都没了
+    without = skill_tools(svc, nid, skill_tool=False)
+    assert not {n for n in without if "skill" in n}
+    assert "find_skills" in skill_tools(svc, nid, skills_each_turn=True)
+
+
+def test_the_model_can_call_find_skills_in_a_chat_and_reads_the_full_text(tmp_path, skill_lib):
+    call = ("find_skills", {"query": "推演条的原文"})
+    svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好")])
     list(svc.chat.send(nid, chat_session(svc, nid, "world"), "world", "查"))
-    assert "没有这条技巧" in tool_texts(fake)[0]
-    list(svc.chat.send(nid, chat_session(svc, nid, "world", deduce=True), "world", "查"))
-    assert "推演条的原文" in tool_texts(fake)[0]
+    assert any("### 推演条" in text and "推演条的原文" in text for text in tool_texts(fake))
 
 
-def test_window_keeps_old_read_skill_until_compression(tmp_path, skill_lib):
+def test_window_keeps_an_old_find_skills_result_until_compression(tmp_path, skill_lib):
     svc, nid, fake = make(
         tmp_path,
         [
-            ai_message("", ("read_skill", {"name": "资料条"}), ("list_skills", {})),
+            ai_message("", ("find_skills", {"query": "资料条的原文"})),
             ai_message("第一轮答完"),
             ai_message("第二轮答完"),
         ],
     )
-    quiet_picker(svc)
     sid = chat_session(svc, nid, "world")
     list(svc.chat.send(nid, sid, "world", "第一轮"))
     in_turn = [m.content for m in fake.seen[1] if isinstance(m, ToolMessage)]
@@ -1187,9 +1178,9 @@ def test_window_leaves_other_tool_messages_and_failed_lookups_alone():
     assert out[1:3] == [keep, miss]
 
 
-def test_read_skill_shows_up_in_history_as_a_note_without_the_original_text(tmp_path, skill_lib):
-    svc, nid, _ = make(tmp_path, [ai_message("", ("read_skill", {"name": "资料条"})), ai_message("讲完了")])
-    quiet_picker(svc)
+def test_find_skills_shows_up_in_history_as_a_note_without_the_original_text(tmp_path, skill_lib):
+    svc, nid, _ = make(tmp_path, [ai_message("", ("find_skills", {"query": "资料条的原文"})), ai_message("讲完了")])
     list(chat_send(svc, nid, "world", "查一下"))
     events = [m for m in chat_history(svc, nid, "world")["messages"] if m["role"] == "event"]
-    assert events == [{"role": "event", "event": "skill_read", "data": {"names": ["资料条"]}}]
+    [event] = events
+    assert event["event"] == "skill_read" and event["data"]["names"][0] == "资料条" and "资料条的原文" not in str(event)

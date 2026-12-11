@@ -24,6 +24,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
+from novel_platform.skills import retrieve
 from novel_platform.storage import (
     cardplan,
     changes,
@@ -601,31 +602,31 @@ def test_the_planning_input_lists_the_switches_and_the_existing_chapters_show_th
     assert "开关：打斗戏" in user
 
 
-def test_the_planning_input_carries_the_picked_skills_and_skips_them_with_an_empty_library(tmp_path, monkeypatch):
+def test_the_planning_input_carries_the_found_skills_and_skips_them_with_an_empty_library(tmp_path, monkeypatch):
     svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
     svc.plan_card_chapters(nid, vol, card)  # conftest 把技巧库指向空目录
     assert len(fake.calls) == 1 and "## 可用的写作技巧" not in fake.calls[0][1]
 
     lib = tmp_path / "lib"
     monkeypatch.setenv("SKILLS_DIR", str(lib))
-    write_skill(lib, "技巧甲", 层="卡", 正文="甲的标志文字")
-    write_skill(lib, "技巧乙", 层="卷", 正文="乙的标志文字")
-    svc, nid, vol, card, fake = book(tmp_path / "b2", ['{"names": ["技巧甲"]}', plan_reply(3)])
+    write_skill(lib, "技巧甲", purpose="甲的标志文字")
+    write_skill(lib, "技巧乙", purpose="乙的标志文字")
+    svc, nid, vol, card, fake = book(tmp_path / "b2", [plan_reply(3)])
     svc.plan_card_chapters(nid, vol, card)
-    assert "技巧甲" in fake.calls[0][1] and "技巧乙" not in fake.calls[0][1]  # 第一次调用是选条目，只看得到本层目录
-    user = fake.calls[1][1]
-    assert "## 开关名单" in user and "## 可用的写作技巧" in user and "甲的标志文字" in user
-    assert "乙的标志文字" not in user
+    [(_, user)] = fake.calls  # 没有「挑技巧」的那一次调用了
+    assert "## 开关名单" in user and "## 可用的写作技巧" in user and "甲的标志文字" in user and "乙的标志文字" in user
 
 
-def test_the_card_planning_pick_call_carries_the_book_genres(tmp_path, monkeypatch):
+def test_the_card_planning_query_has_the_fixed_task_the_genres_and_stays_short(tmp_path, monkeypatch, fake_embedder):
     lib = tmp_path / "lib"
     monkeypatch.setenv("SKILLS_DIR", str(lib))
-    write_skill(lib, "技巧甲", 层="卡")
-    svc, nid, vol, card, fake = book(tmp_path / "b", ['{"names": []}', plan_reply(3)])
+    write_skill(lib, "技巧甲")
+    svc, nid, vol, card, fake = book(tmp_path / "b", [plan_reply(3)])
     novels.set_genres(tmp_path / "b", nid, ["悬疑", "升级流"])
     svc.plan_card_chapters(nid, vol, card)
-    assert "这本书的题材：悬疑、升级流" in fake.calls[0][1]
+    [query] = fake_embedder.queries
+    assert query.startswith("为故事卡拆章") and "悬疑、升级流" in query  # B15
+    assert len(query) <= retrieve.QUERY_CHARS
 
 
 # ---- 伏笔和线的新字段 ----

@@ -10,6 +10,7 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.parsing import parse_beats, parse_beats_check
 from novel_platform.planning import plan_beats
 from novel_platform.service import Service
+from novel_platform.skills import retrieve
 from novel_platform.storage import beats, changes, db, lines, novels, plan, seeds
 from novel_platform.storage.models import Beat, Seed
 
@@ -85,24 +86,25 @@ def test_request_beats_gives_up_after_two_bad_replies_and_drops_extra_beats_over
         plan_beats.request_beats(env["root"], env["nid"], env["vol"], env["fake"])
 
 
-def test_request_beats_appends_the_skills_of_the_volume_layer(env, monkeypatch, tmp_path_factory):
+def test_request_beats_puts_the_found_skills_in_front_and_the_query_has_the_task_and_genres(
+    env, monkeypatch, tmp_path_factory, fake_embedder
+):
     lib = tmp_path_factory.mktemp("skills")
     monkeypatch.setenv("SKILLS_DIR", str(lib))
-    write_skill(lib, "技巧甲", 层="卷", 正文="甲的标志文字")
-    write_skill(lib, "技巧乙", 层="章", 正文="乙的标志文字")
-    ask_beats(env, '{"names": ["技巧甲"]}', reply(item()))
-    pick, user = env["fake"].calls
-    assert "技巧甲" in pick[1] and "技巧乙" not in pick[1]  # 第一次调用选条目，只看得到卷层目录
-    assert "## 可用的写作技巧" in user[1] and "甲的标志文字" in user[1] and "乙的标志文字" not in user[1]
-
-
-def test_request_beats_tells_the_skill_picker_the_book_genres(env, monkeypatch, tmp_path_factory):
-    lib = tmp_path_factory.mktemp("skills")
-    monkeypatch.setenv("SKILLS_DIR", str(lib))
-    write_skill(lib, "技巧甲", 层="卷", 正文="甲的标志文字")
+    write_skill(lib, "技巧甲", purpose="甲的标志文字")
+    write_skill(lib, "技巧乙", purpose="乙的标志文字")
     novels.set_genres(env["root"], env["nid"], ["悬疑"])
-    ask_beats(env, '{"names": []}', reply(item()))
-    assert "这本书的题材：悬疑" in env["fake"].calls[0][1]  # 第一次调用是选条目的模型
+    ask_beats(env, reply(item()), answers="核心冲突是师门内斗")
+    [(_, user)] = env["fake"].calls  # 没有「挑技巧」的那一次调用了
+    assert user.startswith("## 可用的写作技巧") and "甲的标志文字" in user and "乙的标志文字" in user
+    [query] = fake_embedder.queries
+    assert query.startswith("提节拍") and "悬疑" in query and "核心冲突是师门内斗" in query  # B15
+    assert len(query) <= retrieve.QUERY_CHARS
+
+
+def test_request_beats_without_any_skill_library_adds_nothing(env):
+    ask_beats(env, reply(item()))
+    assert "可用的写作技巧" not in env["fake"].calls[0][1]
 
 
 def test_propose_beats_saves_every_candidate_as_pending_after_the_existing_ones(env):

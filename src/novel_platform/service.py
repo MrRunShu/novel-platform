@@ -7,7 +7,6 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Callable, Optional
 
-from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
@@ -28,7 +27,6 @@ from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning import new_card
 from novel_platform.planning.plan_card import plan_existing_card
-from novel_platform.skills.pick import with_picker
 from novel_platform.storage import (
     cardplan,
     chat_sessions,
@@ -96,11 +94,9 @@ class Service:
         guide: dict,
         plan_guide: Optional[dict] = None,
         check_chapter_end: bool = True,
-        get_pick_model: Callable[[], BaseChatModel] | None = None,
     ) -> None:
         self.root = Path(root)
         self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
-        self.get_pick_model = get_pick_model or get_model  # 挑写作技巧用的模型，可以单配便宜的
         self.guide = guide  # parse_guide 校验过的指导文件内容
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
         self.steps = [
@@ -181,18 +177,7 @@ class Service:
         只对直接调用有效：create_react_agent 给模型绑工具时会丢掉 with_config 带的回调，agent 要把回调放进运行配置（见 chat.py）。"""
         model = self.get_model()
         job = trace.Job(job) if isinstance(job, str) else job
-        bound = model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
-        picker = self.get_pick_model()
-        if picker is model:
-            return bound
-        return with_picker(bound, picker.with_config(callbacks=self.callbacks_for(novel_id, picker, job)))
-
-    def pick_model_for(self, novel_id: str, session_id: str, guard: BaseCallbackHandler) -> BaseChatModel:
-        """聊天每一轮挑技巧用的模型：用量记这本书、轨迹记进这个对话；guard 让作者点的停止拦得住它。"""
-        picker = self.get_pick_model()
-        return picker.with_config(
-            callbacks=[*self.callbacks_for(novel_id, picker), guard], metadata={trace.SESSION_KEY: session_id}
-        )
+        return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
 
     def _card_label(self, novel_id: str, volume: str, card_id: str) -> str:
         """轨迹文件名里认卡用。"""

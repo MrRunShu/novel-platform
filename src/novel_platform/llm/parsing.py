@@ -121,7 +121,6 @@ class Step(BaseModel):
     questions: Questions  # 流程图里作者要答的固定问题
     required: list[str] = []
     max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 本步追问轮数上限，也是作者"再改改"的次数上限
-    skills: list[NonEmptyStr] = []  # 回应前程序按名单找的技巧（技巧库里的名字）
 
     @model_validator(mode="after")
     def _required_in_questions(self):
@@ -148,7 +147,6 @@ class PlanStep(BaseModel):
     questions: Annotated[list[Question], Field(max_length=4), AfterValidator(_check_unique_ids)]
     draft_first: StrictBool = False
     max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 追问上限，也是作者看稿后"再改改"的次数上限
-    skills: list[NonEmptyStr] = []
 
     @model_validator(mode="after")
     def _questions_match_draft_first(self):
@@ -376,15 +374,6 @@ def parse_plan_guide(text: str) -> dict:
     except ValidationError as exc:
         raise InvalidInput(f"规划指导文件：{describe_errors(exc)}") from exc
     return guide.model_dump()
-
-
-class SkillNames(BaseModel):
-    names: list[StrictStr]
-
-
-def parse_skill_names(reply: str) -> list[str]:
-    """选技巧：{"names": [条目名...]} -> 名字列表。不合格抛 AgentOutputError。"""
-    return _validate(SkillNames, extract_json(reply), "选中的技巧").names
 
 
 TITLE_MAX = 16

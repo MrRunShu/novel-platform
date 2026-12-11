@@ -40,7 +40,7 @@ class Book(Base):
     abilities_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
     # 线的颜色序号发到几了：只增不减，删线后新线也不会拿到旧序号，颜色才不会"换人"
     line_serial: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # 题材标签，只能是 prompts/genres.json 名单里的词；技巧库按它判断哪些条目适用
+    # 题材标签，只能是 prompts/genres.json 名单里的词；检索技巧时会带进 query
     genres: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 开书第 1 站后还欠着哪一步挑选："point"（卖点）、"title"（书名）、""（不欠）。记在库里，作者离开页面后还能找回来
     pitch_step: Mapped[str] = mapped_column(Text, default="", server_default="")
@@ -148,7 +148,7 @@ class Chapter(Base):
     lines: Mapped[list[dict]] = mapped_column(
         JSON, default=list, server_default="[]"
     )  # [{line_id, note, closes_line}]；closes_line 缺了是假
-    # 这一章勾选的"有什么戏"（名字取自 prompts/skill_switches.json 的 A 类），写章按它加载对应技巧
+    # 这一章勾选的"有什么戏"（名字取自 prompts/skill_switches.json 的 A 类），写章时开关名会写进检索技巧的查询里
     switches: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 这一章的张力分：0＝没填，1–5＝平静…高潮；程序要比较、连成曲线，所以是整数不是文字
     tension: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

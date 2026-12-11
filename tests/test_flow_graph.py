@@ -18,7 +18,7 @@ from novel_platform.flow.discussion import SKIPPED
 from novel_platform.errors import InvalidInput
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import world_tasks
-from novel_platform.llm.client import load_prompt
+from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.flow.world_replies import FLOW_REPLY
 
@@ -465,72 +465,54 @@ def test_ask_beyond_the_last_fixed_question_becomes_drafting(tmp_path):
     assert pv(env.send(ANSWER_GENRE))["kind"] == "review"  # 固定问题已经问完，不能再要固定问题
 
 
-# ---- 技巧：由程序找，不靠模型 ----
+# ---- 技巧：由程序按检索找，不靠模型挑 ----
 
 
 def _skills(tmp_path, monkeypatch, n):
+    """n 条技巧：「技0」的主旨里写着「玄幻」，所以作者回答「玄幻」时它排第一。"""
     library = tmp_path / "skills"
     for i in range(n):
-        write_skill(library, f"技{i}", 正文=f"《技{i}》的正文")
+        write_skill(library, f"技{i}", purpose="玄幻的写法" if i == 0 else f"第{i}条的写法")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     return [f"技{i}" for i in range(n)]
 
 
-def test_forced_skills_five_listed_picking_fails_gives_the_first_three(tmp_path, monkeypatch):
-    names = _skills(tmp_path, monkeypatch, 5)
-    env = Env(tmp_path, ["坏", "坏", DRAFT], ["t1"], guide=chain_guide(1, skills=names))
+def test_each_step_searches_with_its_title_the_answer_and_the_genres_and_never_calls_a_picking_model(
+    tmp_path, monkeypatch, fake_embedder
+):
+    _skills(tmp_path, monkeypatch, 5)
+    env = Env(tmp_path, [DRAFT], ["t1"], guide=chain_guide(1))
     env.start()
     env.send(answer("x", "玄幻"))
-    assert "玄幻" in env.fake.calls[0][1]  # 挑技巧按作者这次的回答挑
-    sent = env.fake.calls[2][1]  # 挑了两次都不合格：退回名单前 3 条，回应照常调
-    assert all(f"《技{i}》的正文" in sent for i in range(3)) and "《技3》的正文" not in sent
-
-
-def test_forced_skills_five_listed_gives_the_three_picked(tmp_path, monkeypatch):
-    names = _skills(tmp_path, monkeypatch, 5)
-    pick = json.dumps({"names": ["技4", "技2", "技3", "技0"]})
-    env = Env(tmp_path, [pick, DRAFT], ["t1"], guide=chain_guide(1, skills=names))
-    env.start()
-    env.send(answer("x", "玄幻"))
-    sent = env.fake.calls[1][1]
-    assert [f"《技{i}》的正文" in sent for i in range(5)] == [False, False, True, True, True]
-
-
-def test_forced_skills_three_or_fewer_are_all_given_without_picking(tmp_path, monkeypatch):
-    names = _skills(tmp_path, monkeypatch, 3) + ["不存在的技巧"]
-    env = Env(tmp_path, [DRAFT], ["t1"], guide=chain_guide(1, skills=names))
-    env.start()
-    env.send(answer("x", "玄幻"))
-    assert len(env.fake.calls) == 1  # 没有挑选调用
-    assert all(f"《技{i}》的正文" in env.fake.calls[0][1] for i in range(3))
+    assert len(env.fake.calls) == 1  # 只有回应这一次调用：没有挑技巧的调用
+    query = fake_embedder.queries[-1]
+    assert "第1步" in query and "玄幻" in query  # B17：步骤名和作者这次的回答
+    sent = env.fake.calls[0][1]
+    assert "### 技0" in sent and "玄幻的写法" in sent
+    assert 3 <= sent.count("#### 主旨") <= 5
 
 
 def test_respond_input_has_the_task_the_fixed_questions_and_the_skills(tmp_path, monkeypatch):
-    names = _skills(tmp_path, monkeypatch, 2)
-    env = Env(tmp_path, [DRAFT], ["t1"], guide=chain_guide(1, skills=names))
+    _skills(tmp_path, monkeypatch, 2)
+    env = Env(tmp_path, [DRAFT], ["t1"], guide=chain_guide(1))
     env.start()
     env.send(answer("x", "玄幻"))
     system, sent = env.fake.calls[0]
     assert system == load_prompt("worldbuild_respond")
-    assert (
-        "1（已问）：1-1？" in sent and "2（还没问）：1-2？" in sent and "答：玄幻" in sent and "《技1》的正文" in sent
-    )
+    assert "1（已问）：1-1？" in sent and "2（还没问）：1-2？" in sent and "答：玄幻" in sent and "### 技1" in sent
 
 
-def test_draft_step_skills_come_from_the_steps_own_list_not_the_whole_catalog(tmp_path, monkeypatch):
-    names = _skills(tmp_path, monkeypatch, 5)
-    write_skill(tmp_path / "skills", "全书条目", 层="全书", 正文="《全书条目》的正文")  # 旧做法会从目录里挑到它
-    env = Env(tmp_path, ["坏", "坏", DRAFT_SKIP_2, "【文1】\n全文1"], ["t1"], guide=chain_guide(1, skills=names))
+def test_draft_step_skills_are_found_by_search_and_put_before_the_draft_input(tmp_path, monkeypatch):
+    _skills(tmp_path, monkeypatch, 5)
+    env = Env(tmp_path, [DRAFT_SKIP_2, "【文1】\n全文1"], ["t1"], guide=chain_guide(1))
     env.start()
     env.send(answer("x", "玄幻"))
-    sent = env.fake.calls[-1][1]  # 起草的输入：挑技巧失败，退回名单前 3 条
-    assert sent.startswith("## 可用的写作技巧")
-    assert all(f"《技{i}》的正文" in sent for i in range(3)) and "《技3》的正文" not in sent
-    assert "全书条目" not in sent
+    sent = env.fake.calls[-1][1]
+    assert sent.startswith("## 可用的写作技巧") and "玄幻的写法" in sent
     assert load_prompt("worldbuild_draft") == env.fake.calls[-1][0]
 
 
-def test_draft_step_skills_empty_list_adds_nothing(tmp_path):
+def test_draft_step_with_an_empty_library_adds_no_skills(tmp_path):
     env = Env(tmp_path, [DRAFT, DOC_S1], ["s1"])
     env.start()
     env.send(ANSWER_GENRE)
@@ -784,13 +766,17 @@ def test_task_tables_come_from_guides():
     assert {t.respond_role for t in world.values()} == {"worldbuild_respond"}
 
 
-def test_step_max_rounds_and_skills_come_from_its_own_step():
+def test_step_max_rounds_come_from_its_own_step_and_a_task_has_no_skills_field():
     raw = json.loads(json.dumps(CAST_GUIDE))
     raw["steps"][1]["max_rounds"] = 5
-    raw["steps"][1]["skills"] = ["甲", "乙"]
     tasks = world_tasks(parse_guide(json.dumps(raw)))
     assert [tasks["s1"].max_rounds, tasks["cast"].max_rounds] == [2, 5]
-    assert [tasks["s1"].skills, tasks["cast"].skills] == [(), ("甲", "乙")]
+    assert not hasattr(tasks["s1"], "skills") and not hasattr(tasks["cast"], "skills")  # B17
+
+
+def test_the_guide_files_no_longer_list_skill_names():
+    for name in ("worldbuild_guide.json", "plan_guide.json"):
+        assert '"skills"' not in (PROMPTS_DIR / name).read_text(encoding="utf-8")  # B17
 
 
 @pytest.mark.parametrize("count", [4, 6])

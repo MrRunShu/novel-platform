@@ -19,7 +19,7 @@ from novel_platform.llm import context
 COMPRESS_AT = 80_000  # 交给模型的历史超过这么多字符就压缩（工具调用的参数也算）
 KEEP_RECENT = 30_000  # 压缩后原样保留的最近轮次大约这么多字符；本轮不管多长都保留
 _CLIP = 600  # 给总结模型看的工具参数、工具返回各截到这么长
-_SKILL_TOOLS = ("read_skill", "list_skills")
+_SKILL_TOOLS = ("find_skills", "read_skill", "list_skills")  # 后两个是旧对话的历史里还有的旧工具
 _HEADER = "## 更早的对话（已压缩成摘要）"
 _THOUGHT_NOTE = "（回复前想过，原文已省略）"
 _log = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ def _forget(message):
 
 
 def _skills_forgotten(message):
-    """技巧原文换成占位。"""
+    """技巧原文换成占位。新消息里技巧只在搜技巧的工具结果里；作者消息里的「挑出的技巧」一节是旧对话留下的。"""
     if isinstance(message, HumanMessage) and message.additional_kwargs.get("picked"):
         note = f"（这一轮挑过技巧「{'、'.join(message.additional_kwargs['picked'])}」，原文已省略）"
         content = context.without_picked(message.content, note)

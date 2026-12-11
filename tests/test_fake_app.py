@@ -42,7 +42,7 @@ def test_replies_follow_the_role_and_change_on_every_call():
     first = parse_directions(fake_app.reply_for("plan_outline_directions", ""))
     second = parse_directions(fake_app.reply_for("plan_outline_directions", ""))
     assert first != second
-    assert json.loads(fake_app.reply_for("skill_pick", "")) == {"names": []}
+    assert not any("pick" in role for role in fake_app.ROLES)  # 没有挑技巧的模型了
 
 
 def test_chapter_replies_are_over_the_limit_and_the_compressed_ones_are_not_always_under_it():
@@ -174,11 +174,11 @@ def test_seed_has_a_plain_and_a_deduce_chat_session_and_the_deduce_one_comes_fir
     assert got[0]["started_on"] == f"volume:{made['volume']}"
 
 
-def test_the_deduce_session_has_a_read_skill_note_without_the_skill_text(tmp_path):
+def test_the_deduce_session_has_a_find_skills_note_without_the_skill_text(tmp_path):
     app, made = fake_app.build(tmp_path)
     got = app.state.service.chat.history(made["novel_id"], made["deduce_session"])
     notes = [m for m in got["messages"] if m["role"] == "event"]
-    assert notes == [{"role": "event", "event": "skill_read", "data": {"names": [made["skill"]]}}]
+    assert notes == [{"role": "event", "event": "skill_read", "data": {"names": made["skills"]}}]
     flat = json.dumps(got, ensure_ascii=False)
     marker = next(line for line in made["skill_text"].splitlines() if len(line.strip()) >= 12).strip()
     assert marker not in flat  # 技巧原文没有进历史

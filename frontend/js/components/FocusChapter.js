@@ -84,17 +84,12 @@ export default {
     watch(() => props.chapter.switches?.join(","), () => pack.value && loadBundle());
 
     const derived = computed(() => pack.value?.derived_switches ?? []);
-    const baseCount = computed(() => pack.value?.skill_names?.always.length ?? 0);
-    // 保底条目常有几十条：默认折成一个「保底 N 条」，点开才摆名字
-    const baseOpen = ref(false);
+    // skill_names 现在是标题数组；旧章的快照里还是 三类名字的字典，摊平成一个数组
     const skills = computed(() => {
       const names = pack.value?.skill_names;
       if (!names) return [];
-      return [
-        ...(baseOpen.value ? names.always.map((name) => ({ name, kind: "base", title: LS.always })) : []),
-        ...names.picked.map((name) => ({ name, kind: "tech", title: LS.picked })),
-        ...names.switched.map((name) => ({ name, kind: "tech", title: LS.switchedTitle })),
-      ];
+      const list = Array.isArray(names) ? names : Object.values(names).flat();
+      return list.map((name) => ({ name, title: LS.found }));
     });
 
     // ---- 这章有什么戏 ----
@@ -215,7 +210,7 @@ export default {
       closeMenu.value = null;
       await saveSeeds({ close: [...seedsOf.value.close.map((c) => ({ seed_id: c.id })), { seed_id: s.id }] });
     }
-    return { tension, tensionOpen, tensionBtn, tensionMenu, tensionError, toggleTension, closeTension, pickTension, plantInput, togglePlantForm, plantChips, closeChips, seedEditable, seedError, dropPlant, dropClose, plantForm, addPlant, closeMenu, openCloseMenu, addClose, L, LS, LN: LINES.chapterLines, chosen, derived, skills, baseOpen, baseCount, menu, menuOpen, canAddScene, sceneError, openMenu, dropScene, addScene, isOpen, annoTask, annoEnd, annoBody, endNotable, written, done, mode, heading, tag, words, verdict, over, pack, packError, packBusy, loadPack, field };
+    return { tension, tensionOpen, tensionBtn, tensionMenu, tensionError, toggleTension, closeTension, pickTension, plantInput, togglePlantForm, plantChips, closeChips, seedEditable, seedError, dropPlant, dropClose, plantForm, addPlant, closeMenu, openCloseMenu, addClose, L, LS, LN: LINES.chapterLines, chosen, derived, skills, menu, menuOpen, canAddScene, sceneError, openMenu, dropScene, addScene, isOpen, annoTask, annoEnd, annoBody, endNotable, written, done, mode, heading, tag, words, verdict, over, pack, packError, packBusy, loadPack, field };
   },
   template: `
     <div class="pl-row" :id="'fchap-' + chapter.id" :class="{ 'pl-weave': mode === 'pend', 'pl-row--hit': highlight }" :style="{ '--d': delay + 's' }">
@@ -280,10 +275,8 @@ export default {
           </div>
           <p v-if="seedError" class="form-error" role="alert">{{ seedError }}</p>
           <div class="pl-line"><span class="pl-lbl">{{ LS.skills }}</span>
-            <button v-if="baseCount" type="button" class="pl-chip tech base pl-chip--btn" :aria-expanded="baseOpen" :title="LS.always" @click="baseOpen = !baseOpen">{{ baseOpen ? LS.baseHide : LS.baseCount(baseCount) }}</button>
-            <span v-for="k in skills" :key="k.kind + k.name" class="pl-chip tech" :class="{ base: k.kind === 'base' }" :title="k.title">{{ k.name }}</span>
-            <span v-if="pack?.preview" class="fchap__none">{{ pack.preview_note }}</span>
-            <span v-if="!skills.length && !baseCount && !pack?.preview" class="fchap__none">{{ packBusy ? '加载中…' : LS.noSkills }}</span>
+            <span v-for="(k, i) in skills" :key="i + k.name" class="pl-chip tech" :title="k.title">{{ k.name }}</span>
+            <span v-if="!skills.length" class="fchap__none">{{ packBusy ? '加载中…' : LS.noSkills }}</span>
           </div>
           <div class="pl-line"><span class="pl-lbl">{{ L.sees }}</span>
             <template v-if="chapter.needs.length"><span v-for="n in chapter.needs" :key="n.ref" class="pl-chip clear">{{ n.name }}</span></template>

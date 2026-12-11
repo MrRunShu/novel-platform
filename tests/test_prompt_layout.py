@@ -8,7 +8,6 @@ import pytest
 from conftest import (
     PLAN_GUIDE,
     leave_opening,
-    FakeChat,
     FakeToolChat,
     UsageChat,
     ai_message,
@@ -29,12 +28,10 @@ from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
-from novel_platform.skills import library as skill_library
-from novel_platform.skills.pick import pick_from, with_skills
+from novel_platform.skills.retrieve import with_skills
 from novel_platform.storage import beats, docs, novels, plan, state
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
-PICK_ONE = '{"names": ["卷目录条"]}'
 QUESTION = {"id": "q", "header": "走向", "question": "怎么收？", "options": [], "multi": False}
 ASK = ("ask_user", {"type": "question", "card": {"questions": [QUESTION]}})
 
@@ -42,17 +39,17 @@ ASK = ("ask_user", {"type": "question", "card": {"questions": [QUESTION]}})
 @pytest.fixture
 def library(tmp_path_factory, monkeypatch):
     root = tmp_path_factory.mktemp("skills")
-    write_skill(root, "卷常备", 层="卷", 保底="是", 正文="常备的原文")
-    write_skill(root, "卷目录条", 层="卷", 正文="目录条的原文")
+    write_skill(root, "卷常备", purpose="常备的原文")
+    write_skill(root, "卷目录条", purpose="目录条的原文")
     monkeypatch.setenv("SKILLS_DIR", str(root))
 
 
-def make(tmp_path, script, *picks, **kwargs):
-    fake, picker = FakeToolChat(script=list(script), **kwargs), FakeChat(responses=list(picks) or ['{"names": []}'])
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE, get_pick_model=lambda: picker)
+def make(tmp_path, script, **kwargs):
+    fake = FakeToolChat(script=list(script), **kwargs)
+    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     leave_opening(svc, nid)
-    return svc, nid, fake, picker
+    return svc, nid, fake
 
 
 def write_setting(svc, nid, name, text):
@@ -85,6 +82,27 @@ def assert_continues(earlier, later) -> None:
     assert _flat(later)[: len(earlier)] == _flat(earlier)
 
 
+def _without_skills(content: str) -> str:
+    """去掉作者那一轮消息里「按话题挑出的写作技巧」一节（和没搜到技巧时的消息一样）。"""
+    start = content.find(context.PICKED_HEADER)
+    end = content.find("\n\n## ", start + len(context.PICKED_HEADER))  # 技巧里的标题都降到了三级以下，不会碰上
+    if start < 0 or end < 0:
+        return content
+    return content[:start].rstrip("\n") + content[end:]
+
+
+def assert_continues_except_skills(earlier, later) -> None:
+    """上一次请求正好是这一次的开头，唯一的例外：上一次最后那条作者消息里的技巧一节，到了下一轮就没有了
+    （技巧只给当次调用、不存进历史）。同一轮里工具调用后的续调那条作者消息不变，也算延续。"""
+    last = max(i for i, m in enumerate(earlier) if isinstance(m, HumanMessage))
+    flat_earlier, flat_later = _flat(earlier), _flat(later)
+    assert len(flat_later) >= len(earlier)
+    assert flat_later[:last] == flat_earlier[:last]
+    kind, content, calls = flat_earlier[last]
+    assert flat_later[last] in ((kind, content, calls), (kind, _without_skills(content), calls))
+    assert flat_later[last + 1 : len(earlier)] == flat_earlier[last + 1 :]
+
+
 def show(title: str, request) -> None:
     """pytest -s 时打出这次请求按块的字数。"""
     print(f"\n--- {title} ---")
@@ -97,7 +115,7 @@ def show(title: str, request) -> None:
 
 
 def test_world_chat_keeps_the_system_prompt_and_brings_no_material(tmp_path):
-    svc, nid, fake, _ = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
+    svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
     sid = chat_session(svc, nid, "world")
     for text in ("第一句", "第二句", "第三句"):
         list(svc.chat.send(nid, sid, "world", text))
@@ -110,7 +128,7 @@ def test_world_chat_keeps_the_system_prompt_and_brings_no_material(tmp_path):
 
 
 def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_changes(tmp_path):
-    svc, nid, fake, _ = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
+    svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
     scope = f"volume:{plan.first_volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "第一句"))
@@ -127,7 +145,7 @@ def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_ch
 
 
 def test_a_page_without_material_says_so_once_after_one_with_material(tmp_path):
-    svc, nid, fake, _ = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
+    svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
     volume = plan.first_volume(svc.root, nid)
     plan.write_outline(svc.root, nid, "## 这一卷讲什么\n有", volume=volume)  # 开书结束：世界观页是普通聊天
     sid = chat_session(svc, nid, f"volume:{volume}")
@@ -142,41 +160,58 @@ def test_a_page_without_material_says_so_once_after_one_with_material(tmp_path):
 # ---- 每次请求都是上一次的延续 ----
 
 
-def test_every_request_in_a_session_continues_the_previous_one(tmp_path, library):
-    """例外（这里不测）：重试会重挑技巧、原地替换同 id 的消息；答卡时换了页面（工具清单变，这里只比消息）；
+def test_every_request_in_a_session_continues_the_previous_one(tmp_path, library, fake_embedder):
+    """除了上一轮作者那句话里的技巧一节（技巧只给当次调用），每次请求都是上一次原样往后接。
+    例外（这里不测）：重试会重搜技巧、原地替换同 id 的消息；答卡时换了页面（工具清单变，这里只比消息）；
     开书结束后模式从开书变普通聊天（系统提示变一次）；压缩的那一次。"""
     script = [
-        ai_message("", ("read_skill", {"name": "卷目录条"})),
+        ai_message("", ("find_skills", {"query": "卷目录条的原文"})),
         ai_message("第一轮"),
         ai_message("", ASK),
         ai_message("收到"),
         ai_message("第三轮"),
     ]
-    svc, nid, fake, picker = make(tmp_path, script, PICK_ONE)
+    svc, nid, fake = make(tmp_path, script)
     volume = plan.first_volume(svc.root, nid)
     scope = f"volume:{volume}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "先聊主线"))
     list(svc.chat.send(nid, sid, scope, "问我"))
-    picks = len(picker.calls)
     pending = svc.chat.history(nid, sid)["pending"]
     answer = {"answers": {"q": {"choices": [], "text": "决战收"}}}
     list(svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"]))
-    assert len(picker.calls) == picks  # 答卡恢复不挑技巧
     write_setting(svc, nid, "大纲", "改过的大纲")  # 材料变了也只是接在新的一条消息里
     list(svc.chat.send(nid, sid, scope, "再说"))
 
     requests = chat_requests(fake)
     assert len(requests) == 5
     for earlier, later in zip(requests, requests[1:]):
-        assert_continues(earlier, later)
-    # 上一轮的技巧原文没压缩就不换占位
+        assert_continues_except_skills(earlier, later)
+    # 每一次请求最后那条作者消息都带这一轮的技巧；到了下一轮，上一轮那句话里的技巧一节没有了
+    assert all(context.PICKED_HEADER in said_of(r) for r in requests)
     turn_two = requests[2]
-    assert "目录条的原文" in [m for m in turn_two if isinstance(m, HumanMessage)][0].content
-    tool = next(m for m in turn_two if isinstance(m, ToolMessage) and m.name == "read_skill")
+    assert context.PICKED_HEADER not in [m for m in turn_two if isinstance(m, HumanMessage)][0].content
+    # 工具查来的技巧全文是工具结果，没压缩就原样留着
+    tool = next(m for m in turn_two if isinstance(m, ToolMessage) and m.name == "find_skills")
     assert "目录条的原文" in tool.content
     for n, request in enumerate(requests, 1):
         show(f"第 {n} 次请求", request)
+
+
+def test_the_only_difference_from_the_previous_request_is_the_skill_section_of_the_previous_turns_message(
+    tmp_path, library
+):
+    """上面那条测试的前提要成立：把上一次请求最后那条作者消息的技巧一节去掉后，它在下一轮请求里一字不差。"""
+    svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二")])
+    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    sid = chat_session(svc, nid, scope)
+    list(svc.chat.send(nid, sid, scope, "第一句"))
+    list(svc.chat.send(nid, sid, scope, "第二句"))
+    first, second = chat_requests(fake)
+    before = [m for m in first if isinstance(m, HumanMessage)][-1].content
+    after = [m for m in second if isinstance(m, HumanMessage)][0].content
+    assert context.PICKED_HEADER in before and context.PICKED_HEADER not in after
+    assert after == _without_skills(before) and "卷目录条" in before and "卷目录条" not in after
 
 
 def test_requests_after_a_compression_continue_each_other_and_keep_the_material(tmp_path, monkeypatch):
@@ -185,11 +220,11 @@ def test_requests_after_a_compression_continue_each_other_and_keep_the_material(
     script = [
         ai_message("回一"),
         ai_message("定了：主角叫罗兰"),  # 第二句时压缩，总结用的回复
-        ai_message("", ("list_skills", {})),
+        ai_message("", ("find_skills", {"query": "任意"})),
         ai_message("回二"),
         ai_message("回三"),
     ]
-    svc, nid, fake, _ = make(tmp_path, script, strict=True)
+    svc, nid, fake = make(tmp_path, script, strict=True)
     scope = f"volume:{plan.first_volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "主角叫罗兰" + "。" * 4000))
@@ -218,12 +253,13 @@ def _picked_turn(n: int) -> HumanMessage:
     return _human(n, content, picked=["卷目录条"])
 
 
-def test_skill_text_is_replaced_only_when_compressing_and_then_always_at_the_same_place(monkeypatch):
+@pytest.mark.parametrize("tool_name", ["find_skills", "read_skill"])  # read_skill：旧对话历史里还有，压缩时仍要认
+def test_skill_text_is_replaced_only_when_compressing_and_then_always_at_the_same_place(monkeypatch, tool_name):
     monkeypatch.setattr(compress, "COMPRESS_AT", 1000)
     monkeypatch.setattr(compress, "KEEP_RECENT", 900)
-    call = {"name": "read_skill", "args": {"name": "卷目录条"}, "id": "c1", "type": "tool_call"}
+    call = {"name": tool_name, "args": {"query": "卷目录条"}, "id": "c1", "type": "tool_call"}
     looked = ToolMessage(
-        "### 卷目录条\n目录条的原文", tool_call_id="c1", name="read_skill", id="t1", artifact=[_read("卷目录条")]
+        "### 卷目录条\n目录条的原文", tool_call_id="c1", name=tool_name, id="t1", artifact=[_read("卷目录条")]
     )
     messages = [
         _human(0, "长" * 1500),
@@ -246,7 +282,7 @@ def test_skill_text_is_replaced_only_when_compressing_and_then_always_at_the_sam
     assert next(m for m in out if m.id == "t1").content == "（查过技巧「卷目录条」，原文已省略，需要时再查）"
     assert messages[2].content.count("目录条的原文") == 1  # 记忆里的原消息不变
 
-    more = [*messages, AIMessage("", tool_calls=[{**call, "id": "c2"}], id="a2"), _looked_again()]
+    more = [*messages, AIMessage("", tool_calls=[{**call, "id": "c2"}], id="a2"), _looked_again(tool_name)]
     again, new = compress.context_for(more, cache, lambda text: "不该再总结")
     assert new is None
     assert _flat(again)[: len(out)] == _flat(out)  # 压缩后的下一次仍是上一次的延续
@@ -257,9 +293,9 @@ def _read(name: str) -> dict:
     return {"event": "skill_read", "data": {"names": [name]}}
 
 
-def _looked_again() -> ToolMessage:
+def _looked_again(tool_name: str) -> ToolMessage:
     return ToolMessage(
-        "### 卷目录条\n目录条的原文", tool_call_id="c2", name="read_skill", id="t2", artifact=[_read("卷目录条")]
+        "### 卷目录条\n目录条的原文", tool_call_id="c2", name=tool_name, id="t2", artifact=[_read("卷目录条")]
     )
 
 
@@ -342,7 +378,7 @@ def test_the_skill_directory_is_replaced_when_compressing(monkeypatch):
 def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path):
     from novel_platform.chat.running import RunningReply
 
-    svc, nid, _, _ = make(tmp_path, [])
+    svc, nid, _ = make(tmp_path, [])
     scope = f"volume:{plan.first_volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     page = Page(scope)
@@ -414,7 +450,7 @@ def test_streamed_usage_adds_up_the_details(tmp_path):
 
 def test_thinking_goes_into_the_trace_but_not_to_the_author(tmp_path):
     reply = AIMessage(content=[{"type": "thinking", "thinking": "想法X"}, {"type": "text", "text": "回复Y"}])
-    svc, nid, _, _ = make(tmp_path, [reply], tokens=(100, 30, 60, 20))
+    svc, nid, _ = make(tmp_path, [reply], tokens=(100, 30, 60, 20))
     events = list(chat_send(svc, nid, "world", "你好"))
     assert [e["data"]["text"] for e in events if e["event"] == "token"] == ["回复Y"]
     assert [m["text"] for m in chat_history(svc, nid)["messages"] if m["role"] == "assistant"] == ["回复Y"]
@@ -431,30 +467,19 @@ def test_thinking_goes_into_the_trace_but_not_to_the_author(tmp_path):
 
 
 def test_with_skills_puts_the_skills_before_the_task(library):
-    text = with_skills(None, "volume", "这次的任务文字", block="卷纲", genres=[])
+    text = with_skills("这次的任务文字", query="卷常备")
     assert text.startswith("## 可用的写作技巧\n") and text.index("常备的原文") < text.index("这次的任务文字")
     show("with_skills", [HumanMessage(text)])
-
-
-def test_pick_from_puts_the_directory_before_the_task(library):
-    picker = FakeChat(responses=['{"names": []}'])
-    pick_from(picker, [library_skill("卷目录条")], "这次要做的事", block="卷纲", genres=[])
-    asked = picker.calls[0][1]
-    assert asked.startswith("## 技巧目录\n") and asked.index("## 技巧目录") < asked.index("## 这次的任务")
-
-
-def library_skill(name: str):
-    return skill_library.get(name)
 
 
 def test_the_draft_call_puts_its_skills_before_the_material(tmp_path, tmp_path_factory, monkeypatch):
     from test_drafting import ENGINE, draft_call, draft_inputs, ref_of
 
     root = tmp_path_factory.mktemp("skills")
-    for name in ("松紧循环", "中段燃料"):  # 故事引擎的固定技巧
-        write_skill(root, name, cell="01_故事引擎", 层="全书", 保底="是", 正文=f"《{name}》的做法正文")
+    for name in ("松紧循环", "中段燃料"):
+        write_skill(root, name, purpose=f"《{name}》的做法正文")
     monkeypatch.setenv("SKILLS_DIR", str(root))
-    svc, nid, fake, _ = make(tmp_path, [])
+    svc, nid, fake = make(tmp_path, [])
     fake.script += [draft_call(ref_of(svc, nid, "故事引擎")), ai_message(ENGINE), ai_message("行吗")]
     list(chat_send(svc, nid, "world", "起草故事引擎"))
     [sent] = draft_inputs(fake)
@@ -492,7 +517,7 @@ def _described(tools) -> list[tuple]:
 
 
 def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descriptions(tmp_path):
-    svc, nid, _, _ = make(tmp_path, [])
+    svc, nid, _ = make(tmp_path, [])
     built = {
         name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, deduce)))
         for name, page in _pages(svc, nid).items()
@@ -507,7 +532,7 @@ def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descript
 
 
 def test_a_tool_called_on_the_wrong_page_does_nothing_and_says_so(tmp_path):
-    svc, nid, _, _ = make(tmp_path, [])
+    svc, nid, _ = make(tmp_path, [])
     pages = _pages(svc, nid)
     volume = plan.first_volume(svc.root, nid)
     on_world = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["世界观页"]))}

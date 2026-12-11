@@ -12,10 +12,12 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_direction_beats, parse_directions, parse_outline_proposal
 from novel_platform.planning.outline_beats import place_idea_beats
 from novel_platform.planning.plan_card import earlier_context, line_library, roster
-from novel_platform.skills.pick import with_skills
+from novel_platform.skills.retrieve import make_query, with_skills
 from novel_platform.storage import beats, changes, docs, novels, outline_plan, plan, refs, seeds
 
 _DIRECTIONS_BLOCK = "提方向"
+TASK_DIRECTIONS = "提卷纲方向"  # 检索文字开头的任务说明；固定成常量，测试按它断言
+TASK_OUTLINE = "起草卷纲"
 _OUTLINE_BLOCK = "卷纲"
 
 
@@ -98,7 +100,12 @@ def request_directions(
         earlier_cards=cards,
         **beat_args,
     )
-    text = with_skills(model, "volume", text, block=_DIRECTIONS_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
+    query = make_query(
+        TASK_DIRECTIONS,
+        genres=novels.get_meta(root, novel_id)["genres"],
+        fields=[("对象", target_text), ("作者的想法", idea)],
+    )
+    text = with_skills(text, query=query)
     return ask(
         model,
         "plan_outline_directions",
@@ -156,7 +163,17 @@ def request_outline(
     """按选定的方向调一次模型写卷纲草稿，返回 {body}（不合格当格式错误重问，最多再问 2 次）。不写盘。
     task 是规划指导文件里卷纲那个目标。"""
     text = outline_input(root, novel_id, volume, categories, task, direction=direction)
-    text = with_skills(model, "volume", text, block=_OUTLINE_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
+    info = plan.read_volume(root, novel_id, volume)
+    query = make_query(
+        TASK_OUTLINE,
+        genres=novels.get_meta(root, novel_id)["genres"],
+        fields=[
+            ("卷名", info["name"]),
+            ("方向", direction_text(direction)),
+            ("作者的想法", plan.read_volume_console(root, novel_id, volume)["idea"]),
+        ],
+    )
+    text = with_skills(text, query=query)
     return ask(model, "plan_outline_draft", text, parse_outline_proposal, format_retries=2, block=_OUTLINE_BLOCK)
 
 

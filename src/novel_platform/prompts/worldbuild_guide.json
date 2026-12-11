@@ -53,11 +53,7 @@
       "required": [
         "idea"
       ],
-      "max_rounds": 2,
-      "skills": [
-        "全书重心",
-        "不确定的写待定"
-      ]
+      "max_rounds": 2
     },
     {
       "id": "cast",
@@ -85,12 +81,7 @@
       "required": [
         "idea"
       ],
-      "max_rounds": 2,
-      "skills": [
-        "人物设定三问",
-        "优点缺点同一根",
-        "反派为什么非干不可"
-      ]
+      "max_rounds": 2
     },
     {
       "id": "power",
@@ -111,11 +102,7 @@
       "required": [
         "idea"
       ],
-      "max_rounds": 2,
-      "skills": [
-        "金手指怎么设计",
-        "力量体系的边界"
-      ]
+      "max_rounds": 2
     },
     {
       "id": "world",
@@ -151,11 +138,7 @@
       "required": [
         "idea"
       ],
-      "max_rounds": 2,
-      "skills": [
-        "设定只写生剧情的",
-        "力量体系的边界"
-      ]
+      "max_rounds": 2
     },
     {
       "id": "engine",
@@ -176,11 +159,7 @@
       "required": [
         "idea"
       ],
-      "max_rounds": 2,
-      "skills": [
-        "总基调与文风",
-        "人称和视角怎么选"
-      ]
+      "max_rounds": 2
     }
   ]
 }

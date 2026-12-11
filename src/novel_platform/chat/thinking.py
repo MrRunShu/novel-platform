@@ -1,4 +1,4 @@
-"""回复之前单独想一次：模型自己决定读哪几条写作技巧，写下思考。只产出文字，不读写任何库、不发事件。"""
+"""回复之前单独想一次：模型自己决定要不要搜写作技巧，写下思考。只产出文字，不读写任何库、不发事件。"""
 
 import contextvars
 import warnings
@@ -12,9 +12,9 @@ from langgraph.prebuilt import create_react_agent
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import EMPTY_REPLY, load_prompt
 from novel_platform.llm.trace import thinking_of
-from novel_platform.skills import library
+from novel_platform.skills import library, retrieve
 
-# 只为不让默认的步数上限（25）在读了十来条技巧后把思考换成一句"步数不够"
+# 只为不让默认的步数上限（25）在搜了好几次技巧后把思考换成一句"步数不够"
 _STEP_LIMIT = 100
 
 
@@ -22,29 +22,24 @@ _STEP_LIMIT = 100
 class Thought:
     text: str  # 模型写下的思考（读技巧前后写的都在内）
     summary: str  # 模型内部思考摘要；提供方不给就是空串
-    skills: list[str]  # 读过的技巧名，按先后
+    skills: list[str]  # 搜到过的技巧标题，按先后，不重复
 
 
-def think(model: BaseChatModel, task: str, skills: list[library.Skill], config: dict) -> Thought:
-    """想一次。task 是要想的事，skills 是能读的技巧，config 是运行配置（回调、标签、metadata）。
+def think(model: BaseChatModel, task: str, config: dict) -> Thought:
+    """想一次。task 是要想的事，config 是运行配置（回调、标签、metadata）。
     模型调用的异常原样抛出；什么都没写出来抛 LLMError。"""
-    by_name = {s.name: s for s in skills}
-    read: list[str] = []
+    found: list[str] = []
 
     @tool
-    def read_skill(name: str) -> str:
-        """读一条写作技巧的全文。name 是技巧目录里的名字，原样写。"""
-        if name not in by_name:
-            return f"没有这条技巧：{name}"
-        read.append(name)
-        return library.render([by_name[name]])
+    def find_skills(query: str) -> str:
+        """按话题搜写作技巧，返回最相关的几条的全文。query 写成一句话：这一步要想的事。"""
+        skills = retrieve.find(query)
+        found.extend(s.name for s in skills)
+        return library.render(skills) if skills else "没有找到合适的技巧"
 
-    catalog = "\n".join(library.catalog_line(s) for s in skills) or "（没有可读的技巧）"
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="create_react_agent has been moved")
-        agent = create_react_agent(
-            model, [read_skill], prompt=f"{load_prompt('chat_think')}\n\n## 技巧目录\n{catalog}", version="v2"
-        )
+        agent = create_react_agent(model, [find_skills], prompt=load_prompt("chat_think"), version="v2")
 
     def run() -> list:
         messages = []
@@ -64,4 +59,4 @@ def think(model: BaseChatModel, task: str, skills: list[library.Skill], config: 
     if not text:
         raise LLMError(EMPTY_REPLY)
     summary = "\n\n".join(filter(None, (thinking_of(m).strip() for m in replies)))
-    return Thought(text, summary, list(dict.fromkeys(read)))
+    return Thought(text, summary, list(dict.fromkeys(found)))

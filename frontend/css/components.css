@@ -2234,14 +2234,12 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .pitems--compact .pitem__role.inplace--editing { flex-basis: 100%; }
 .pitems--compact .pitem__role p.inplace__text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* 这章有什么戏：勾选的开关（绿，可去掉）、程序判断的（灰，不能去）、会加载的技巧（米黄 / 保底虚线） */
+/* 这章有什么戏：勾选的开关（绿，可去掉）、程序判断的（灰，不能去）、会加载的技巧（米黄） */
 .pl-chip.scn { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; padding: 0 4px 0 12px; background: var(--soft); color: var(--deep); border: 1px solid var(--line-done); }
 .pl-chip__x { min-width: 28px; min-height: 28px; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--deep); font-size: 16px; line-height: 1; cursor: pointer; }
 .pl-chip__x:hover:not(:disabled) { background: rgba(31, 42, 36, 0.1); }
 .pl-chip.auto { background: var(--track); color: var(--muted); border: 1px solid #DDD9CF; }
 .pl-chip.tech { background: #EFEAD6; color: #6B5A22; overflow-wrap: anywhere; }
-.pl-chip--btn { font-family: inherit; min-height: 32px; cursor: pointer; }
-.pl-chip.tech.base { background: var(--tray); color: var(--muted); border: 1px dashed var(--dashed); }
 .pl-addscn { min-height: 32px; padding: 0 12px; border: 1px dashed var(--dashed); border-radius: var(--r-pill); background: transparent; color: var(--deep); font-size: 13px; cursor: pointer; }
 .pl-addscn:hover:not(:disabled) { background: var(--soft); }
 .pl-menu { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding: 10px; border-radius: 16px; background: var(--tray-2); }

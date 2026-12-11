@@ -455,10 +455,8 @@ def test_parse_respond_rejects_bad_shapes(reply):
         parse_respond(reply)
 
 
-def test_guide_step_skills_default_to_empty_and_must_be_non_empty_strings():
+def test_guide_steps_have_no_skills_field_and_a_leftover_one_in_the_file_is_ignored():
     raw = json.loads(GUIDE_PATH.read_text(encoding="utf-8"))
-    del raw["steps"][0]["skills"]
-    assert parse_guide(json.dumps(raw))["steps"][0]["skills"] == []
-    raw["steps"][0]["skills"] = [" "]
-    with pytest.raises(InvalidInput):
-        parse_guide(json.dumps(raw))
+    assert all("skills" not in step for step in parse_guide(json.dumps(raw))["steps"])
+    raw["steps"][0]["skills"] = ["旧的技巧名"]  # 旧文件里残留的键不报错，也不进结果
+    assert "skills" not in parse_guide(json.dumps(raw))["steps"][0]

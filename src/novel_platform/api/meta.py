@@ -11,7 +11,7 @@ from novel_platform.api.common import NonBlank, Svc
 from novel_platform.llm.client import ModelSelector
 from novel_platform.service import WORLD
 from novel_platform.skills import switches
-from novel_platform.storage import changes, state
+from novel_platform.storage import changes, novels, state
 
 router = APIRouter(prefix="/api")
 
@@ -66,7 +66,7 @@ def get_skill_switches():
 
 @router.get("/genres")
 def get_genres():
-    return switches.read_genres_whitelist()
+    return novels.read_genres_whitelist()
 
 
 # ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----

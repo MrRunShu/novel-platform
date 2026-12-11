@@ -614,13 +614,10 @@ def retry_chapter_update(novel_id: str, volume: str, card_id: str, chapter_id: s
     return svc.retry_chapter_update(novel_id, volume, card_id, chapter_id)
 
 
-PREVIEW_NOTE = "预览不含模型挑选的技巧"  # 预览不调模型，「由模型挑的」那一类一定是空，免得作者以为没有
-
-
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/bundle")
 def get_chapter_bundle(novel_id: str, volume: str, card_id: str, chapter_id: str, svc: Svc):
     """这一章的写章组件：写过的章是开写时存下的快照（当时真发出去的），待写章现拼（将要发的）。
-    快照的 {sections, withheld, is_last} 之外带 source：snapshot / preview；预览还带 preview: true 和 preview_note。"""
+    快照的 {sections, withheld, is_last} 之外带 source：snapshot / preview。"""
     plan.check_chapter_id(chapter_id)  # 格式错报 400；put_chapter 沿用旧行为，格式错的章号按"找不到"
     chapter = plan.read_card_chapter(svc.root, novel_id, card_id, chapter_id, volume=volume)
     if chapter["status"] == plan.PLANNED:
@@ -629,7 +626,7 @@ def get_chapter_bundle(novel_id: str, volume: str, card_id: str, chapter_id: str
         live = bundle.assemble_bundle(
             svc.root, novel_id, volume, card_id, chapter_id, guide=svc.chapter_task, categories=svc.categories
         )
-        return {**live, "source": "preview", "preview": True, "preview_note": PREVIEW_NOTE}
+        return {**live, "source": "preview"}
     snapshot = plan.read_bundle(svc.root, novel_id, card_id, chapter_id, volume=volume)
     if snapshot is None:
         raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")

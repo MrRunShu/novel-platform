@@ -1,6 +1,8 @@
 """专门起草（聊天的 draft_content、save_draft）：起草调用看到什么、空处不能顺手写、看过的稿原样入库。
 用脚本化的假模型驱动真实的聊天流程；起草调用的回复也在同一份脚本里。"""
 
+import dataclasses
+
 import pytest
 from conftest import (
     PLAN_GUIDE,
@@ -9,7 +11,6 @@ from conftest import (
     ai_message,
     chat_history,
     chat_send,
-    quiet_picker,
     write_skill,
 )
 from langchain_core.messages import AIMessage, ToolMessage
@@ -21,6 +22,7 @@ from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.planning import drafting
 from novel_platform.service import Service
+from novel_platform.skills import retrieve
 from novel_platform.storage import beats, changes, docs, plan, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
@@ -68,18 +70,16 @@ def tool_texts(fake):
     return [m.content for m in fake.seen[-1] if m.type == "tool"]
 
 
-def test_the_draft_call_gets_the_authors_words_and_only_its_kinds_skills(tmp_path, monkeypatch):
+def test_the_draft_call_gets_the_authors_words_and_the_found_skills_and_searches_with_them(
+    tmp_path, monkeypatch, fake_embedder
+):
     library = tmp_path / "skills"
-    for name in ("松紧循环", "中段燃料", "卖点一句话"):
-        write_skill(library, name, cell="01_故事引擎", 层="全书", 保底="是", 正文=f"《{name}》的做法正文")
-    for n in range(5):
-        write_skill(library, f"另挑{n}", cell="01_故事引擎", 层="全书", 正文=f"《另挑{n}》的做法正文")
+    write_skill(library, "灯塔怎么写", purpose="灯塔故事的做法")
+    write_skill(library, "无关的技巧", purpose="完全不相干的内容")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, fake = make(tmp_path)
     docs.write_doc(svc.root, nid, ref_of(svc, nid, "大纲").split(":")[1], "卖点一句话：多三页的手册")
-    names = '{"names": ["另挑0", "另挑1", "另挑2", "另挑3", "另挑4"]}'
-    quiet_picker(svc, names)  # 世界观页的聊天不挑技巧，只有起草挑
-    say(svc, nid, fake, "我想写爽一点", ai_message("多久一个高潮？"))
+    say(svc, nid, fake, "我想写一个关于灯塔的故事", ai_message("多久一个高潮？"))
     say(
         svc,
         nid,
@@ -90,11 +90,16 @@ def test_the_draft_call_gets_the_authors_words_and_only_its_kinds_skills(tmp_pat
         ai_message("行吗"),
     )
     [sent] = draft_inputs(fake)
-    for part in ("我想写爽一点", "三章一次", "强调翻盘", "卖点一句话：多三页的手册", "爽点来源"):
+    for part in ("我想写一个关于灯塔的故事", "三章一次", "强调翻盘", "卖点一句话：多三页的手册", "爽点来源"):
         assert part in sent
-    assert "《松紧循环》的做法正文" in sent and "《中段燃料》的做法正文" in sent
-    assert "《卖点一句话》的做法正文" not in sent  # 大纲的固定技巧不进故事引擎
-    assert sum(f"《另挑{n}》的做法正文" in sent for n in range(5)) == drafting.MAX_EXTRA_SKILLS
+    assert sent.startswith("## 要照做的写作技巧") and "### 灯塔怎么写" in sent and "灯塔故事的做法" in sent
+    query = next(q for q in fake_embedder.queries if q.startswith("起草故事引擎"))  # B16：起草的东西是什么
+    assert "灯塔" in query and "强调翻盘" in query
+    assert len(query) <= retrieve.QUERY_CHARS
+
+
+def test_a_draft_kind_has_no_hard_coded_skill_names():
+    assert {f.name for f in dataclasses.fields(drafting._Kind)} == {"check"}  # B16：不再有 skills、stage 字段
 
 
 @pytest.mark.parametrize("target", ["故事引擎", "大纲", "世界观"])

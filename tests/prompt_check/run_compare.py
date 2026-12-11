@@ -155,14 +155,12 @@ class CapturingService(Service):
 
 
 def patch_models(main_extra: dict) -> None:
-    """建 Gemini 模型时都开 include_thoughts；主模型再多带 main_extra（挑技巧的型号不带）。
+    """建 Gemini 模型时都开 include_thoughts，再多带 main_extra。
     make_model 按 PROVIDERS 里的 factory 建模型，所以连那里的引用一起换。"""
     original = client.gemini
-    pick = load_settings().skill_pick_model
 
     def gemini(api_key: str, model: str):
-        extra = main_extra if model != pick else {}
-        return original(api_key, model).model_copy(update={"include_thoughts": True, **extra})
+        return original(api_key, model).model_copy(update={"include_thoughts": True, **main_extra})
 
     client.gemini = gemini
     for provider in client.PROVIDERS:
@@ -380,17 +378,17 @@ def main() -> None:
     if folder is not None:
         folder.mkdir(exist_ok=True)
     if args.dry_run:
-        main_model, picker = DryChat(), DryChat(reply='{"names": []}')
-        get_model, get_pick_model = (lambda: main_model), (lambda: picker)
+        main_model = DryChat()
+        get_model = lambda: main_model  # noqa: E731
     else:
         patch_models({"reasoning_effort": "high"} if args.config == "A" else {})
         models = client.ModelSelector(load_settings(), root)
         print(f"模型：{models.describe()}")
-        get_model, get_pick_model = models.get_model, models.get_pick_model
+        get_model = models.get_model
     session: dict = {}
     if args.config == "C":
         patch_think_first(session)
-    svc = dump_call.make_service(root, get_model, get_pick_model, service_class=CapturingService)
+    svc = dump_call.make_service(root, get_model, service_class=CapturingService)
     novel_id = svc.create_novel(BOOK_TITLE)
     session["id"] = svc.chat.create_session(novel_id, deduce=False, started_on=PAGE)["id"]
     log = drive(svc, novel_id, session["id"], args.turns)

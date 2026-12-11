@@ -30,16 +30,14 @@
           "multi": false
         }
       ],
-      "max_rounds": 2,
-      "skills": ["主线串剧情逐级升", "卷的核心问题", "主角的想要", "因果串起线的节点"]
+      "max_rounds": 2
     },
     {
       "id": "outline",
       "title": "卷纲",
       "questions": [],
       "draft_first": true,
-      "max_rounds": 2,
-      "skills": ["卷的核心问题", "主角和对手躲不开", "反推法先定后面", "卷的高潮"]
+      "max_rounds": 2
     }
   ]
 }

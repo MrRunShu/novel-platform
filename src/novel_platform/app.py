@@ -5,6 +5,7 @@
 
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -22,12 +23,13 @@ from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
 from novel_platform.api import people as api_people
 from novel_platform.api.stream import router_chat, router_stream
-from novel_platform.config import load_settings
+from novel_platform.config import Settings, load_settings
 from novel_platform.llm import trace
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.llm.test_input import DryRun
 from novel_platform.service import Service
+from novel_platform.skills import index, library
 
 # ---- 应用工厂 ----
 
@@ -52,6 +54,32 @@ _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
 }
 
 
+def _install_embedder(s: Settings) -> None:
+    """配了 GOOGLE_API_KEY 和 GOOGLE_EMBED_MODEL 就把 Gemini 的向量接口交给技巧检索，并在后台先建好索引；没配就不装，检索不可用、写作照常。
+    后台建索引：免得第一次打开待写章的聚焦页或第一轮聊天卡在建索引上。"""
+    if not (s.google_api_key and s.google_embed_model):
+        return
+    try:
+        # 在这里才 import：这个库很重，写在文件顶部会让所有测试和导入它的模块都变慢
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+        # 没设请求超时：已装的 langchain-google-genai 4.4.3 里 request_options 字段没被用到，设了也不生效
+        embeddings = GoogleGenerativeAIEmbeddings(model=s.google_embed_model, api_key=s.google_api_key)
+    except Exception:  # 构造不出来也要能启动：和没配一样，检索不可用、写作照常
+        logging.getLogger(__name__).warning("向量化器构造失败，技巧检索不可用", exc_info=True)
+        return
+    index.set_embedder(embeddings.embed_documents, embeddings.embed_query, f"google:{s.google_embed_model}")
+
+    def warm_up() -> None:
+        root = library.skills_dir()
+        try:
+            index.ensure(root, library.load_library(root), wait=True)
+        except Exception:  # 建不成就等第一次检索时再试（那时失败会记警告）；预热失败不该有任何别的影响
+            logging.getLogger(__name__).warning("技巧索引预热没成功", exc_info=True)
+
+    threading.Thread(target=warm_up, daemon=True).start()
+
+
 def create_app(service: Optional[Service] = None, models: Optional[ModelSelector] = None) -> FastAPI:
     """测试时传入用假模型的 Service（和可选的 ModelSelector）；运行时不传，按 .env 配置创建。"""
     if service is None:
@@ -61,9 +89,8 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
         # 每次取模型时才按当前选择创建（有缓存）：没配 key 也能启动；没配 key 时每次调用都报错（异常不缓存）；密钥只在启动时读入，补上后需重启
         guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
         plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-        service = Service(
-            s.data_dir, models.get_model, guide, plan_guide, s.check_chapter_end, get_pick_model=models.get_pick_model
-        )
+        service = Service(s.data_dir, models.get_model, guide, plan_guide, s.check_chapter_end)
+        _install_embedder(s)
 
     app = FastAPI(title="网文自动生成平台")
     app.state.service = service

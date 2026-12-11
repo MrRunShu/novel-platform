@@ -19,7 +19,6 @@ NO_DRY_RUN_ROLES = frozenset(
         "chapter_summary",
         "line_update",
         "chapter_check",
-        "skill_pick",
         "chapter_compress",
         "chat_title",
     }

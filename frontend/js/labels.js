@@ -22,12 +22,8 @@ export const LABELS = {
     remove: (name) => `去掉「${name}」`,
     auto: (name) => `程序自己判断的，不用勾：${name}`,
     skills: "会加载的技巧",
-    always: "保底：每章都加载全文",
-    picked: "写章前由模型从技巧目录里挑的",
-    switchedTitle: "按这一章的开关加载（勾选的和程序判断的）",
-    noSkills: "这一章没有要加载的技巧",
-    baseCount: (n) => `保底 ${n} 条`,
-    baseHide: "收起保底",
+    found: "按这一章的内容检索到的技巧",
+    noSkills: "这一章没有找到合适的技巧",
   },
   // 写章压缩
   compress: {

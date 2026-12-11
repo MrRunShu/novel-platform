@@ -19,6 +19,7 @@ dependencies = [
     "pathvalidate>=3.0",
     "python-frontmatter>=1.1",
     "sqlalchemy>=2.0",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]

@@ -324,3 +324,15 @@ def test_the_planning_prompt_keeps_its_placeholders_and_the_rendered_one_has_non
     for count in (None, 5):
         assert "{{" not in _system_prompt(count)
     assert "章数在 2 到 20 之间" in _system_prompt(None) and "指定了章数 5，就按它" in _system_prompt(5)
+
+
+def test_chat_pick_input_puts_the_authors_words_first_then_what_they_are_doing_then_the_recent_talk():
+    text = context.chat_pick_input("陪作者聊这一卷", ["最近一句"], "作者这句话")
+    assert text.index("作者这句话") < text.index("陪作者聊这一卷") < text.index("最近一句")
+
+
+def test_chat_pick_input_cuts_each_part_to_about_200_chars_keeping_the_latest_talk():
+    long_said, long_talk = "话" * 500, "旧" * 300 + "最新一句"
+    text = context.chat_pick_input("在做" + "事" * 500, [long_talk], long_said)
+    assert text.count("话") <= 200 and text.count("事") <= 200 and text.count("旧") <= 200
+    assert "最新一句" in text  # 对话取最近的那一头

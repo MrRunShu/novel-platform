@@ -9,6 +9,7 @@ from langchain_core.language_models import BaseChatModel, FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from fake_embedder import FakeEmbedder
 from pydantic import Field
 from sqlalchemy import select, update
 
@@ -17,6 +18,7 @@ from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
+from novel_platform.skills import index
 from novel_platform.storage import chat_sessions, db, docs, plan, state
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Card, Doc, Faction
@@ -27,11 +29,19 @@ STREAM_CHUNK = 5  # FakeChat 流式时每块的字符数
 
 @pytest.fixture(autouse=True)
 def _empty_skill_library(monkeypatch, tmp_path_factory):
-    """技巧库默认指向空目录：空库时不调选条目的模型、不加任何文本，现有按顺序放回复的假模型测试不受影响。
-    要测技巧库的测试自己 monkeypatch SKILLS_DIR。"""
+    """技巧库默认指向空目录：空库时检索返回空、不加任何文本，现有按顺序放回复的假模型测试不受影响。
+    要测技巧库的测试自己 monkeypatch SKILLS_DIR（指向 write_skill 造的临时小库，绝不能指向真库 prompts/skills）。"""
     empty = tmp_path_factory.mktemp("no_skills")
     monkeypatch.setenv("SKILLS_DIR", str(empty))
-    monkeypatch.delenv("SKILL_STATUSES", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def fake_embedder():
+    """每个测试都注入假向量化器（不联网、结果固定），测完恢复成「没注入」，免得一个测试的注入漏到下一个。
+    测试要看 query 或调用次数，就把 fake_embedder 写进参数。"""
+    embedder = FakeEmbedder().install()
+    yield embedder
+    index.clear_embedder()
 
 
 @pytest.fixture(autouse=True)
@@ -100,13 +110,6 @@ def usable_tools(ctx) -> list:
     测"哪个页面能用哪个工具"时用它。"""
     blocked = unusable_here(ctx)
     return [t for t in build_tools(ctx) if t.name not in blocked]
-
-
-def quiet_picker(svc, *replies: str) -> FakeChat:
-    """给挑技巧单配一个假模型，免得它吃掉聊天脚本里按顺序放的回复；不给 replies 就每次都挑零条。"""
-    picker = FakeChat(responses=list(replies) or ['{"names": []}'])
-    svc.get_pick_model = lambda: picker
-    return picker
 
 
 def usage_of(tokens_in: int, tokens_out: int, cache: int | None = None, think: int | None = None) -> dict:
@@ -407,22 +410,21 @@ def pin_ids(root, novel_id, categories, pinned: dict[str, str]):
                 s.execute(update(model).where(model.name == name).values(id=new_id))
 
 
-def write_skill(root: Path, name: str, *, cell="06_写章_通用", **fields) -> Path:
-    """在 root 下造一条技巧文件；fields 用中文键覆盖默认值（层、题材、保底、状态、目录说明、用法说明、正文）。"""
-    values = {
-        "目录说明": f"{name}的说明",
-        "开关": "无",
-        "层": "章",
-        "题材": "通用",
-        "保底": "否",
-        "轴": "无",
-        "状态": "用户已定",
-        "用法说明": f"{name}的用法",
-    }
-    body = fields.pop("正文", f"{name}的正文")
-    values.update(fields)
-    head = "\n".join(f"{k}: {v}" for k, v in {"名字": name, "格子": cell, **values}.items())
-    path = root / cell / f"{name}.md"
+def write_skill(
+    root: Path,
+    title: str,
+    *,
+    folder: str = "01_测试",
+    purpose: str | None = None,
+    tips: list[tuple[str, str, str]] | None = None,
+) -> Path:
+    """在 root 下造一条新格式的技巧文件（root/folder/标题.md）。tips 是 [(小标题, 做法, 适用)]，不给就一条；
+    purpose 不给就是「标题的主旨」。文件格式：# 标题 / ## 主旨 / ## 技巧 / ### 小标题 / - 做法： / - 适用： 。"""
+    tips = tips if tips is not None else [(f"{title}的小标题", f"{title}的做法", f"{title}的适用场合")]
+    lines = [f"# {title}", "", "## 主旨", purpose if purpose is not None else f"{title}的主旨", "", "## 技巧"]
+    for heading, practice, fit in tips:
+        lines += ["", f"### {heading}", f"- 做法：{practice}", f"- 适用：{fit}"]
+    path = root / folder / f"{title}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"---\n{head}\n---\n## 做法\n{body}\n", encoding="utf-8")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path

@@ -179,12 +179,11 @@ def build_flow_graph(
         return {**_FRESH_STEP, "index": state["index"] + 1, "adapt_entry": adapt_entry}
 
     def skills_text_of(state: FlowState) -> str:
-        """本步技巧全文，回应和起草共用：名单怎么给、挑不挑都在 respond.step_skills。
-        挑的依据是作者最近一次的回答；还没回答过（刚进入这一步）用步骤标题。"""
+        """本步技巧全文，回应和起草共用：怎么检索都在 respond.step_skills。
+        依据是步骤标题、题材和作者最近一次的回答（刚进入这一步还没回答过就只有前两样）。"""
         task, history = task_of(state), history_of(state)
-        reply_to = history[-1]["answer"] if history else task.title
         genres = novels.get_meta(root, novel_id)["genres"]
-        return step_skills(get_model(task.id), task.skills, reply_to, block=task.block, genres=genres)
+        return step_skills(history[-1]["answer"] if history else "", step_title=task.title, genres=genres)
 
     @catch_model_errors
     def respond(state: FlowState) -> dict:

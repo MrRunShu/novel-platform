@@ -1652,22 +1652,25 @@ def test_compress_if_over_keeps_the_title_when_the_reply_has_none():
     assert compress_if_over(fake, "原标题", "字" * 3500, block="写章") == ("原标题", "字" * 2500, False)
 
 
-# ---- 写章按开关加载技巧 ----
+# ---- 写章：开关名进检索 query ----
 
 
 @pytest.fixture
 def skill_lib(tmp_path_factory, monkeypatch):
-    """小技巧库：两条 05 格（按开关）、一条常驻保底、一条要模型挑的普通条目。"""
+    """小技巧库：每条的主旨里带一个标志词，检索文字里有这个词时它就排在前面。"""
     lib = tmp_path_factory.mktemp("lib")
     monkeypatch.setenv("SKILLS_DIR", str(lib))
-    write_skill(lib, "打戏先想局面怎么翻", cell="05_写章_按开关", 正文="打斗标志文字")
-    write_skill(lib, "开头套路加钩子", cell="05_写章_按开关", 正文="全书第一章标志文字")
-    write_skill(lib, "常驻规矩", cell="07_常驻规则", 保底="是", 正文="常驻标志文字")
-    write_skill(lib, "要挑的技巧", 正文="挑中标志文字")
+    for title, purpose in [
+        ("打戏先想局面怎么翻", "打斗标志文字"),
+        ("开头套路加钩子", "全书第一章标志文字"),
+        ("回忆怎么插进剧情", "回忆标志文字"),
+        ("别的技巧", "别的标志文字"),
+    ]:
+        write_skill(lib, title, purpose=purpose)
     return lib
 
 
-def _preview_user(svc, nid, position, model=None):
+def _preview_user(svc, nid, position):
     chapter = _chapters(svc, nid, statuses=plan.CHAPTER_STATUSES)[position - 1]["id"]
     got = bundle_mod.assemble_bundle(
         svc.root,
@@ -1677,57 +1680,62 @@ def _preview_user(svc, nid, position, model=None):
         chapter,
         guide=svc.chapter_task,
         categories=svc.categories,
-        model=model,
     )
     return got, "\n".join(s["text"] for s in got["sections"])
 
 
-def test_a_ticked_switch_loads_its_skill_text_into_the_prompt_and_an_unticked_one_does_not(tmp_path, skill_lib):
-    svc, fake, nid = _setup_fake(tmp_path, '{"names": []}', CHAPTER, "概述", UPDATE, planned=2)
+def test_a_ticked_switch_name_and_the_derived_position_go_into_the_query_and_the_found_skills_into_the_prompt(
+    tmp_path, skill_lib, fake_embedder
+):
+    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "概述", UPDATE, planned=2)
     first = _chapters(svc, nid, statuses=plan.CHAPTER_STATUSES)[0]["id"]
-    plan.update_chapter(svc.root, nid, fake_id("abc"), first, {"switches": ["打斗戏"]}, volume=_vol(svc, nid))
+    plan.update_chapter(svc.root, nid, fake_id("abc"), first, {"switches": ["回忆"]}, volume=_vol(svc, nid))
     _run(svc, nid)
-    user = fake.calls[1][1]  # 第 0 次调用是选条目
-    assert "## 写作技巧" in user
-    assert "### 打戏先想局面怎么翻" in user and "打斗标志文字" in user
-    assert "常驻标志文字" in user
+    query = fake_embedder.queries[0]
+    assert "回忆" in query and "一张卡的第一章" in query  # B13：勾选的和程序判断出的开关名都在 query 里
+    user = fake.calls[0][1]  # 没有挑技巧的调用了：第 0 次调用就是写章
+    assert "## 写作技巧" in user and "### 回忆怎么插进剧情" in user and "回忆标志文字" in user
     snapshot = plan.read_bundle(svc.root, nid, fake_id("abc"), first, volume=_vol(svc, nid))
-    assert snapshot["skill_names"] == {
-        "always": ["常驻规矩"],
-        "picked": [],
-        "switched": ["打戏先想局面怎么翻", "开头套路加钩子"],  # 第二条是程序判断的：全书第一章
-    }
+    assert isinstance(snapshot["skill_names"], list) and "回忆怎么插进剧情" in snapshot["skill_names"]
+    assert all(isinstance(name, str) for name in snapshot["skill_names"])
+    assert 3 <= len(snapshot["skill_names"]) <= 5
     _released(svc, nid)
 
 
-def test_without_the_switch_the_fight_skill_is_absent_and_the_first_chapter_skill_is_loaded_by_position(
-    tmp_path, skill_lib
-):
+def test_the_query_has_the_chapter_task_the_end_state_and_the_genres(tmp_path, skill_lib, fake_embedder):
     svc, _, nid = _setup_fake(tmp_path, planned=2)
-    got, text = _preview_user(svc, nid, 1)
-    assert "打斗标志文字" not in text and "全书第一章标志文字" in text
-    _, second = _preview_user(svc, nid, 2)
-    assert "全书第一章标志文字" not in second and "常驻标志文字" in second
+    chapter = _chapters(svc, nid, statuses=plan.CHAPTER_STATUSES)[0]
+    plan.update_chapter(svc.root, nid, fake_id("abc"), chapter["id"], {"end_state": "停在门口"}, volume=_vol(svc, nid))
+    _preview_user(svc, nid, 1)
+    query = fake_embedder.queries[-1]
+    assert query.startswith("写章") and chapter["task"] in query and "停在门口" in query
+    assert "一张卡的第一章" in query and "全书第一章" in query  # 开关名是程序按位置判断出来的
 
 
-def test_a_suggested_card_ahead_does_not_take_the_first_card_number(tmp_path, skill_lib):
+def test_the_second_chapter_is_not_the_first_chapter_of_the_card(tmp_path, skill_lib, fake_embedder):
+    svc, _, nid = _setup_fake(tmp_path, planned=2)
+    _preview_user(svc, nid, 1)
+    _preview_user(svc, nid, 2)
+    assert "一张卡的第一章" in fake_embedder.queries[0] and "一张卡的第一章" not in fake_embedder.queries[1]
+
+
+def test_a_suggested_card_ahead_does_not_take_the_first_card_number(tmp_path, skill_lib, fake_embedder):
     svc, _, nid = _setup_fake(tmp_path, planned=2)
     plan.add_card(svc.root, nid, fake_id("def"), "开头", CARD, pending=plan.PENDING_NEW, volume=_vol(svc, nid))
     ids = [c["id"] for c in plan.read_cards(svc.root, nid, volume=_vol(svc, nid))]
     assert ids.index(fake_id("abc")) == 1  # 建议卡确实排在前面
-    _, text = _preview_user(svc, nid, 1)
-    assert "全书第一章标志文字" in text
+    _preview_user(svc, nid, 1)
+    assert "全书第一章" in fake_embedder.queries[-1]
 
 
-def test_the_preview_does_not_call_the_model_and_skips_the_picked_skills(tmp_path, skill_lib):
+def test_the_preview_does_not_call_the_model_and_finds_the_same_skills_as_the_real_write(tmp_path, skill_lib):
     svc, fake, nid = _setup_fake(tmp_path, planned=2)
-    got, text = _preview_user(svc, nid, 1, model=None)
-    assert fake.calls == [] and "挑中标志文字" not in text
-    assert got["skill_names"]["picked"] == []
+    got, text = _preview_user(svc, nid, 1)
+    assert fake.calls == [] and "### 开头套路加钩子" in text
+    assert isinstance(got["skill_names"], list) and 3 <= len(got["skill_names"]) <= 5
 
 
-def test_the_model_picked_skill_is_loaded_when_a_model_is_given(tmp_path, skill_lib):
-    svc, nid = _setup(tmp_path, FakeChat(responses=['{"names": ["要挑的技巧"]}']), planned=2)
-    got, text = _preview_user(svc, nid, 1, model=svc.model_for(nid, "预览"))
-    assert "### 要挑的技巧" in text and "挑中标志文字" in text
-    assert got["skill_names"]["picked"] == ["要挑的技巧"]
+def test_an_empty_library_gives_no_skill_section_and_an_empty_name_list(tmp_path):
+    svc, _, nid = _setup_fake(tmp_path, planned=2)
+    got, text = _preview_user(svc, nid, 1)
+    assert got["skill_names"] == [] and "#### 主旨" not in text

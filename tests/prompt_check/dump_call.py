@@ -64,13 +64,11 @@ def _no_model():
     raise RuntimeError("这里只重建请求，不该调模型")
 
 
-def make_service(root: Path, get_model=_no_model, get_pick_model=None, service_class=Service) -> Service:
+def make_service(root: Path, get_model=_no_model, service_class=Service) -> Service:
     """照 app.py 建 Service，数据根目录是 root（临时目录）。不给模型时，任何模型调用都会报错。"""
     guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return service_class(
-        root, get_model, guide, plan_guide, load_settings().check_chapter_end, get_pick_model=get_pick_model
-    )
+    return service_class(root, get_model, guide, plan_guide, load_settings().check_chapter_end)
 
 
 @contextmanager

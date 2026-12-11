@@ -12,11 +12,12 @@ from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_beats, parse_beats_check
 from novel_platform.planning.plan_card import line_library
-from novel_platform.skills.pick import with_skills
+from novel_platform.skills.retrieve import make_query, with_skills
 from novel_platform.storage import beats, novels, plan, proposals, seeds
 
 _BLOCK = "节拍表"
 DEFAULT_COUNT = 5  # 一次提几个
+TASK_PROPOSE_BEATS = "提节拍"  # 检索文字开头的任务说明；固定成常量，测试按它断言
 
 
 def request_beats(
@@ -26,15 +27,21 @@ def request_beats(
     answers 是作者在聊天里回答的话（原文）。"""
     library, line_ids = line_library(root, novel_id)
     unclosed = seeds.unclosed_seeds(root, novel_id)
+    outline = plan.read_outline(root, novel_id, volume=volume)
     text = context.beats_input(
-        outline=plan.read_outline(root, novel_id, volume=volume),
+        outline=outline,
         library=library,
         seeds=unclosed,
         beats=beats.list_beats(root, novel_id, volume),
         answers=answers,
         n=n,
     )
-    text = with_skills(model, "volume", text, block=_BLOCK, genres=novels.get_meta(root, novel_id)["genres"])
+    query = make_query(
+        TASK_PROPOSE_BEATS,
+        genres=novels.get_meta(root, novel_id)["genres"],
+        fields=[("作者的话", answers), ("卷纲", outline)],
+    )
+    text = with_skills(text, query=query)
     codes = {x["code"]: x["id"] for x in unclosed}
     found = ask(model, "beats", text, lambda reply: parse_beats(reply, line_ids, codes), format_retries=2, block=_BLOCK)
     return found[:n]

@@ -1,6 +1,6 @@
 """专门起草：要紧的内容（故事引擎、大纲、世界观、人物、卷纲）新写或大改时，用一次干净上下文的模型调用来写。
 
-调用方只说"写什么、作者要什么"：材料怎么拼、带哪几条技巧、回复合不合格都在这里。这里只出稿，不写库。
+调用方只说"写什么、作者要什么"：材料怎么拼、检索哪些技巧、回复合不合格都在这里。这里只出稿，不写库。
 几种内容做法相同、只有内容不同，差别全在 _KINDS 这张表里。"""
 
 import json
@@ -14,14 +14,12 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_outline_proposal
-from novel_platform.skills import library
-from novel_platform.skills.pick import choose_skills
+from novel_platform.skills import retrieve
 from novel_platform.storage import abilities, docs, novels, plan, refs
 
 _BLOCK = "起草"
 _PERSON = "人物"
 _OUTLINE = "卷纲"
-MAX_EXTRA_SKILLS = 3  # 固定技巧之外最多再挑几条
 
 _PERSON_SPEC = (
     "一个人物。第一行写“标签：”加几个自由文字标签，用顿号隔开；空一行后写人物描述：身份和起点处境、性格和说话方式、"
@@ -61,38 +59,15 @@ def _check_person(text: str, name: str) -> str:
 
 @dataclass(frozen=True)
 class _Kind:
-    stage: str  # 技巧库的环节，另挑技巧时用
-    skills: tuple[str, ...]  # 固定带全文的技巧
     check: Callable[[str, str], str]  # (回复, 人物名) -> 稿子；不合格抛 AgentOutputError
 
 
 _KINDS = {
-    "故事引擎": _Kind(
-        "book",
-        ("松紧循环", "循环定套路换事件", "中段燃料", "冲突从哪来", "总基调与文风", "危机的三种死法"),
-        _with_items("爽点来源"),
-    ),
-    "大纲": _Kind("book", ("核心定位", "全书重心"), _with_items("核心定位")),
-    "世界观": _Kind("book", ("设定只写生剧情的", "世界层层套只埋入口"), _with_items()),
-    _PERSON: _Kind(
-        "book",
-        ("人物设定三问", "优点缺点同一根", "先让人喜欢再揭反差", "伙伴替主角露情绪", "配角按功能分"),
-        _check_person,
-    ),
-    _OUTLINE: _Kind(
-        "volume",
-        (
-            "主线串剧情逐级升",
-            "卷的核心问题",
-            "主角的想要",
-            "主角和对手躲不开",
-            "因果串起线的节点",
-            "反推法先定后面",
-            "卷的高潮",
-            "一卷三个节点",
-        ),
-        lambda text, name: parse_outline_proposal(text)["body"],
-    ),
+    "故事引擎": _Kind(_with_items("爽点来源")),
+    "大纲": _Kind(_with_items("核心定位")),
+    "世界观": _Kind(_with_items()),
+    _PERSON: _Kind(_check_person),
+    _OUTLINE: _Kind(lambda text, name: parse_outline_proposal(text)["body"]),
 }
 
 
@@ -151,14 +126,6 @@ def _abilities_text(root: Path, novel_id: str) -> str:
     return json.dumps(structure, ensure_ascii=False)
 
 
-def _skills_text(model: BaseChatModel, kind: _Kind, material: str, genres: list[str]) -> str:
-    """固定技巧的全文，加按这次任务另挑的几条；技巧库不在就是空串。"""
-    fixed = [s for s in map(library.get, kind.skills) if s is not None]
-    _, picked = choose_skills(model, kind.stage, material, block=_BLOCK, genres=genres)
-    extra = [s for s in picked if s.name not in kind.skills][:MAX_EXTRA_SKILLS]
-    return library.render([*fixed, *extra])
-
-
 def draft(
     root: Path,
     novel_id: str,
@@ -192,8 +159,12 @@ def draft(
         abilities=_abilities_text(root, novel_id),
         current=current,
     )
-    if skills := _skills_text(model, kind, material, meta["genres"]):
-        material = f"## 要照做的写作技巧\n{skills}\n\n{material}"  # 技巧在前：固定技巧不变，排前面才缓存得上
+    # 检索文字用「起草什么、题材、作者的要求和话」，不用 material 的开头：那里是固定的写法说明，检索会对这本书不敏感
+    query = retrieve.make_query(
+        f"起草{target.kind}", genres=meta["genres"], fields=[("要求", brief), ("作者的话", "\n".join(said))]
+    )
+    if skills := retrieve.skills_text(query):
+        material = f"## 要照做的写作技巧\n{skills}\n\n{material}"  # 技巧在前：和别处一致，会变的任务文字放后面
 
     def parse(reply: str) -> str:
         text = reply.strip()

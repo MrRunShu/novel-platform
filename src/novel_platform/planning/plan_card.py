@@ -15,12 +15,13 @@ from novel_platform.errors import InvalidInput
 from novel_platform.llm import context
 from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import parse_card_plan
-from novel_platform.skills.pick import with_skills
+from novel_platform.skills.retrieve import make_query, with_skills
 from novel_platform.skills.switches import switch_names
 from novel_platform.storage import cardplan, changes, docs, ledger, lines, novels, plan, refs, resources, seeds
 
 logger = logging.getLogger(__name__)
 ENGINE_DOC = "故事引擎"  # 开书流程里生成的设定名；节奏与张力的要求写在里面，规划给每章打张力分时整份给模型看
+TASK_SPLIT_CARD = "为故事卡拆章"  # 检索文字开头的任务说明；固定成常量，测试按它断言
 _RECORD_TEXT_SHOWN = 60  # 线库里每条记录的原文给规划看多少字
 
 
@@ -323,7 +324,12 @@ def request_plan(
         engine_text=engine["text"] if engine else "",
         ledger=ledger_material,
     )
-    text = with_skills(model, "card", text, block="故事卡", genres=novels.get_meta(root, novel_id)["genres"])
+    query = make_query(
+        TASK_SPLIT_CARD,
+        genres=novels.get_meta(root, novel_id)["genres"],
+        fields=[("这张卡", card_body), ("作者的想法", effective_idea), ("方向", direction), ("作者的意见", opinion)],
+    )
+    text = with_skills(text, query=query)
     result = ask(
         model,
         "plan_chapters",

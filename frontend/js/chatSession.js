@@ -69,6 +69,7 @@ const WORKING = {
   create_node: "正在新建…",
   plan_card_chapters: "正在规划章节…",
   read_abilities: "正在读取…",
+  find_skills: "正在查技巧…",
   read_skill: "正在查技巧…",
   list_skills: "正在查技巧…",
   propose_abilities: "正在整理建议…",

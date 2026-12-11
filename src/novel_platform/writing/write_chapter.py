@@ -423,7 +423,6 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
             guide=guide,
             categories=service.categories,
             idea=run.idea,
-            model=model,
         )
         # 续写沿用开写时的快照（检查对照它）；模型这次收到的是现拼的组件加上已写出的部分。
         # 作者这次续写时新给了要求的话，快照里的"作者的要求"换成新的，章页看到的才是模型实际收到的

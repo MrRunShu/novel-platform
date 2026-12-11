@@ -22,7 +22,8 @@ uvicorn --factory novel_platform.app:create_app
 | `DEEPSEEK_MODEL` | 默认 `deepseek-chat` |
 | `LLM_PROVIDER` | `deepseek`（默认）或 `google`；页面里也可以切换，选择存在数据目录的 `settings.json`（只存提供方和型号，密钥只在 `.env`） |
 | `GOOGLE_API_KEY`、`GOOGLE_MODEL` | 用 google 时填，型号请查 Google 官方文档 |
-| `SKILL_PICK_MODEL` | 可选。挑写作技巧单用的型号（`LLM_PROVIDER` 那一家的，一般填便宜的）：聊天每一轮挑、提方向、拆章、写章、起草时挑都走它。空着，或页面换到了别家，就用主模型 |
+| `GOOGLE_EMBED_MODEL` | 检索写作技巧用的向量模型名，型号请查 Google 官方文档。检索需要 `GOOGLE_API_KEY` 和它，建索引和每次检索都会调用 Google 的向量接口，需要联网；没填就没有写作技巧，其余照常 |
+| `SKILLS_DIR` | 可选。写作技巧库的文件夹，默认是源码里的 `prompts/skills`；向量索引缓存 `.index.npz` 也存在这里面 |
 | `DATA_DIR` | 小说目录，默认 `data/novels`，相对启动时的工作目录 |
 
 ## 目录结构
@@ -226,7 +227,7 @@ ruff format
 
 ## 聊天 agent
 
-没有固定问卷：开书、聊整卷、聊故事卡都是直接聊，按页面换提示词、材料和工具（`chat/agent.py` 的 `_Mode`），清单见 `chat/tools.py`。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西；整份改派系时人物集合必须不变。故事引擎、大纲、世界观、人物、卷纲的头一版走起草（`draft_content` 出稿给作者看，`save_draft` 原样写入）。开书、整卷、故事卡三种聊法的系统提示里只常备保底技巧，其余的每个作者回合由程序让模型挑一次，挑中的全文只给这一轮。事件见 `chat/agent.py` 开头的说明。
+没有固定问卷：开书、聊整卷、聊故事卡都是直接聊，按页面换提示词、材料和工具（`chat/agent.py` 的 `_Mode`），清单见 `chat/tools.py`。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西；整份改派系时人物集合必须不变。故事引擎、大纲、世界观、人物、卷纲的头一版走起草（`draft_content` 出稿给作者看，`save_draft` 原样写入）。开书、整卷、故事卡三种聊法的每个作者回合由程序按这句话的话题检索技巧（`skills/retrieve.py`），检索到的全文只给这一轮、不存进聊天历史。事件见 `chat/agent.py` 开头的说明。
 
 ## 前端的 id 约定
 

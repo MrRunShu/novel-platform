@@ -13,8 +13,8 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
   beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；
   beats_edited {change_id, volume, summary}（聊天批量改了某一卷的节拍，任何页面的聊天都可能发：撤销走 /beats/undo/<change_id>）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
   directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
-  skill_read {names}（聊天查过技巧：历史里只显示一行小字，不含技巧原文）；
-  thinking {}（开始回复前的思考）；thought {skills, text}（想完了：读过的技巧名，写下的思考加模型内部思考摘要）；
+  skill_read {names}（聊天用 find_skills 搜过技巧：历史里只显示一行小字，不含技巧原文）；
+  thinking {}（开始回复前的思考）；thought {skills, text}（想完了：搜到过的技巧标题，写下的思考加模型内部思考摘要）；
   think_failed {reason}（这次没想成，照常回复）；
   draft {draft_id, ref, name, title, text}（专门起草出了一稿，还没写进库：页面把全文画成一条消息；写进库时的 changed / node_created 带同一个 draft_id）；
   step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {scope, task, title, version, revisions, docs, can_revise, preview?}（开书、卷页的固定流程：流程停在哪一步、起草好的每一版稿；见 opening.py，这时作者的话不经过 agent。历史里的 flow_draft 另带 live：现在还能不能存它）；
@@ -55,8 +55,7 @@ from novel_platform.llm.parsing import describe_errors, parse_title
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC
-from novel_platform.skills import library
-from novel_platform.skills.pick import chat_skills, chat_skills_text, pick_from
+from novel_platform.skills import library, retrieve
 from novel_platform.storage import (
     abilities,
     ability_proposal,
@@ -77,7 +76,6 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "聊天"
-_PICK_BLOCK = "聊天选技巧"
 _THINK_BLOCK = "聊天思考"
 _THINK_ROLE = "chat_think"
 _THINK_EVENTS = ("thought", "think_failed")
@@ -97,11 +95,6 @@ _HISTORY_EVENTS = (
 _STREAM_MODES = ["messages", "updates", "custom"]
 _LIST_MAX = 40  # 摘要里最多列这么多项
 CHAT_DB = "chat.db"  # 聊天的检查点库，在这本书的目录里
-SKILL_CELLS = ("10_资料库", "11_作者相关")  # 每个对话都能查的技巧格子
-DEDUCE_SKILL_CELLS = ("09_推演与节拍表", *SKILL_CELLS)  # 推演对话多一格
-OPENING_SKILL_CELLS = ("01_故事引擎", "02_总纲", *SKILL_CELLS)  # 开书时多两格
-VOLUME_SKILL_CELLS = ("03_卷纲", *DEDUCE_SKILL_CELLS)  # 整卷页
-CARD_SKILL_CELLS = ("04_卡规划", *DEDUCE_SKILL_CELLS)  # 故事卡页（含新故事卡页）
 _FULL_DOCS = ("大纲", ENGINE_DOC)  # 聊整卷、聊卡时给全文的设定，其余只给目录
 _UNDOABLE_EVENTS = ("changed", "node_created", "card_created")
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
@@ -137,16 +130,16 @@ class Page:
 
 @dataclass(frozen=True)
 class _Mode:
-    """这一轮聊的是哪一种：差别（多一节哪份提示词、附什么材料、给哪些技巧、有没有开书工具）只在这里定。"""
+    """这一轮聊的是哪一种：差别（多一节哪份提示词、附什么材料、技巧怎么给、有没有开书工具）只在这里定。"""
 
     prompt: str = ""  # 接在 chat_system 后面的提示词名
-    skill_cells: tuple[str, ...] = SKILL_CELLS
+    skill_tool: bool = True  # 有 find_skills 工具：模型想查技巧时自己搜
     opening: bool = False  # 固定步骤（开书、卷页的主线）：作者的话和按钮交给流程，不走 agent
     volume_material: bool = False  # 附这一卷的材料（大纲、故事引擎、设定目录、卷纲全文）
     outline_guide: bool = False  # 材料里再带卷纲各节写法和新故事卡页的路由
-    stage: str = ""  # 技巧库的环节（book / volume / card）：系统提示里放这一环节的常备技巧，另按每一轮话题挑
-    doing: str = ""  # 给挑技巧的模型看的"在做什么"
-    thinks: bool = False  # 世界观页：先想后答，系统提示只用 chat_world，不放常备技巧、不挑技巧
+    skills_each_turn: bool = False  # 作者每说一句新话，程序按话题搜一次技巧，只给这一轮的模型调用（不存进记忆）
+    doing: str = ""  # 检索文字里的"在做什么"
+    thinks: bool = False  # 世界观页：先想后答，系统提示只用 chat_world，技巧由思考自己用 find_skills 搜
 
     @property
     def base(self) -> str:
@@ -155,24 +148,26 @@ class _Mode:
 
 
 _PLAIN = _Mode()
-_DEDUCE = _Mode("chat_deduce", DEDUCE_SKILL_CELLS)
-# 世界观页能读的技巧：回复前的思考和回复时的 read_skill 同一个范围
-_WORLD = _Mode(skill_cells=OPENING_SKILL_CELLS, stage="book", thinks=True)
+_DEDUCE = _Mode("chat_deduce")
+_WORLD = _Mode(thinks=True)
 # 固定步骤（开书、卷页的主线）由流程回答（opening.py），不用 agent 的提示词和工具；只是路由用
 _OPENING = _Mode(opening=True)
-_VOLUME = _Mode(
-    "chat_volume",
-    VOLUME_SKILL_CELLS,
-    volume_material=True,
-    outline_guide=True,
-    stage="volume",
-    doing="陪作者聊这一卷",
-)
-_CARD = _Mode("chat_card", CARD_SKILL_CELLS, volume_material=True, stage="card", doing="陪作者聊故事卡")
+_VOLUME = _Mode("chat_volume", volume_material=True, outline_guide=True, skills_each_turn=True, doing="陪作者聊这一卷")
+_CARD = _Mode("chat_card", volume_material=True, skills_each_turn=True, doing="陪作者聊故事卡")
 
 
 def _event(name: str, **data) -> dict:
     return {"event": name, "data": data}
+
+
+def _with_turn_skills(messages: list, skills_text: str) -> list:
+    """交给模型的消息里，最后一条作者消息换成带着这一轮技巧的拷贝；其余原样。
+    只改交给模型的这一份（messages 是 compress.context_for 的结果，拷贝了），检查点里的消息不动，所以技巧不进历史。"""
+    at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
+    if at is None:
+        return messages
+    content = context.with_turn_extras(messages[at].content, "", skills_text)
+    return [*messages[:at], messages[at].model_copy(update={"content": content}), *messages[at + 1 :]]
 
 
 def _tool_events(update: dict) -> Iterator[dict]:
@@ -377,7 +372,7 @@ class ChatManager:
         self,
         novel_id: str,
         page: Page,
-        mode: _Mode = _Mode(skill_cells=()),
+        mode: _Mode = _Mode(skill_tool=False),
         reply: Optional[RunningReply] = None,
         think: Optional[Callable] = None,
     ) -> ChatToolContext:
@@ -448,8 +443,7 @@ class ChatManager:
                 "volume": lambda: volume,
                 "card": lambda: plan.card_volume(svc.root, novel_id, card_id),
             }.get(kind, lambda: ""),
-            skill_cells=mode.skill_cells,
-            skill_stage=mode.stage,
+            skill_tool=mode.skill_tool,
             question_cards=not mode.thinks,
         )
 
@@ -493,28 +487,40 @@ class ChatManager:
         session: dict,
         history: list,
         said: str,
-        reply: RunningReply,
-    ) -> list[library.Skill]:
-        """这一轮另带哪几条技巧：整卷、故事卡在作者每说一句新话时由程序挑一次（答卡恢复、工具调用后的续调用不再挑）。
-        挑出的随作者这一轮的消息进记忆，之后不再变。挑不成就不带，照常回答。"""
+    ) -> str:
+        """这一轮另带的技巧全文：整卷、故事卡按作者这句话的话题搜一次（作者说一句新话时搜；答卡恢复那次调用也要，见 _run）。
+        返回的文字只交给这一轮的模型调用，不进记忆（见 _agent 的 window）。搜不到、搜不成就是空串，照常回答。"""
         mode = self._mode(novel_id, page, session["deduce"])
-        if mode.thinks or not mode.stage:
-            return []
+        if not mode.skills_each_turn:
+            return ""
         svc = self._service
         try:
-            _, rest = chat_skills(mode.stage, mode.skill_cells)
-            if not rest:
-                return []
             location = self._location_and_related(novel_id, *parse_chat_scope(page.scope))[0]
-            task = context.chat_pick_input(f"{mode.doing}（{location}）", memory.recent_talk(history), said)
-            model = svc.pick_model_for(novel_id, session["id"], reply.model_guard())
-            genres = novels.get_meta(svc.root, novel_id)["genres"]
-            picked = pick_from(model, rest, task, block=_PICK_BLOCK, genres=genres)
+            query = context.chat_pick_input(f"{mode.doing}（{location}）", memory.recent_talk(history), said)
+            scored = retrieve.find_scored(query)
         except Exception:
-            _log.warning("这一轮没挑成技巧", exc_info=True)
-            return []
-        trace.record(svc.root, novel_id, "skills_picked", session=session["id"], names=[s.name for s in picked])
-        return picked
+            _log.warning("这一轮没搜成技巧", exc_info=True)
+            return ""
+        found = [skill for skill, _ in scored]
+        # 排查轨迹里记下搜了什么、搜到了谁、各自多像：事后能看出每一轮为什么是这几个技巧（轨迹不发给模型）
+        trace.record(
+            svc.root,
+            novel_id,
+            "skills_picked",
+            session=session["id"],
+            names=[s.name for s in found],
+            query=query[: retrieve.QUERY_CHARS],
+            scores=[round(score, 3) for _, score in scored],
+        )
+        return library.render(found) if found else ""
+
+    def _resumed_turn_skills(self, novel_id: str, page: Page, session: dict, messages: list) -> str:
+        """答卡恢复时这一轮的技巧：作者那句话早已存进记忆（里面没有技巧），按它重搜一次。"""
+        at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
+        if at is None:
+            return ""
+        said = messages[at].additional_kwargs["chat"]["text"]
+        return self._turn_skills(novel_id, page, session, messages[:at], said)
 
     def _think_task(self, novel_id: str, history: list, said: str) -> str:
         """想一次要看的东西：对话、没入库的稿、这本书现在的内容、作者这一轮给的。"""
@@ -549,7 +555,6 @@ class ChatManager:
         reply.before_model()
         try:
             task = self._think_task(novel_id, history, said)
-            full, rest = chat_skills(_WORLD.stage, _WORLD.skill_cells)
             model = svc.get_model()
             usage, tracer = svc.callbacks_for(novel_id, model)
             tags = [block_tag(_THINK_BLOCK)]
@@ -558,7 +563,7 @@ class ChatManager:
                 "metadata": {trace.SESSION_KEY: session_id, **trace.labels(_THINK_ROLE, tags)},
                 "callbacks": [usage, reply.model_guard(), tracer],  # 顺序同 _run
             }
-            thought = thinking.think(model, task, [*full, *rest], config)
+            thought = thinking.think(model, task, config)
         except Stopped:
             raise
         except Exception as exc:
@@ -581,16 +586,11 @@ class ChatManager:
         return think
 
     def _system_prompt(self, novel_id: str, mode: _Mode = _PLAIN) -> str:
-        """系统提示词：世界观页只用 chat_world；其余是 chat_system 加这一模式的一节（推演、整卷、故事卡），整卷、故事卡再加常备的写作技巧。
-        同一模式下一字不变：它排在整段对话历史前面，一变历史就整段缓存不上。会变的材料、目录、挑出的技巧见 _turn_material。"""
+        """系统提示词：世界观页只用 chat_world；其余是 chat_system 加这一模式的一节（推演、整卷、故事卡），整卷、故事卡再加「每轮会附上按话题搜的技巧」的说明。
+        同一模式下一字不变：它排在整段对话历史前面，一变历史就整段缓存不上。会变的材料、目录见 _turn_material，每轮的技巧见 _agent。"""
         if mode.thinks:
             return load_prompt(mode.base)
-        skills = ""
-        if mode.stage:
-            full, _ = chat_skills(mode.stage, mode.skill_cells)
-            skills = chat_skills_text(full)
-        if skills:  # 技巧库不在（别人克隆的仓库）就什么都不加
-            skills = f"{load_prompt('chat_skills')}\n\n{skills}"
+        skills = load_prompt("chat_skills") if mode.skills_each_turn else ""
         parts = (load_prompt(mode.base), load_prompt(mode.prompt) if mode.prompt else "", skills)
         return "\n\n".join(p for p in parts if p)
 
@@ -614,8 +614,9 @@ class ChatManager:
     def _with_turn_extras(
         self, novel_id: str, page: Page, session: dict, new: HumanMessage, earlier: list, reply: RunningReply
     ) -> Optional[dict]:
-        """作者新说的一句话：带上和上一次不同的材料，以及这一轮回复前的思考（世界观页）或挑出的技巧（整卷、故事卡）。
+        """作者新说的一句话：带上和上一次不同的材料，以及这一轮回复前的思考（世界观页）。
         原地改 new（它就是 reply.human，停止时记下的是改过的这一份），存进记忆后不再变：之后每次请求都是这一次原样在后面接新内容。
+        技巧不在这里：它只给这一轮的模型调用，不存进记忆（见 _agent 的 window）。
         返回思考要发给页面的事件，没想过是 None。"""
         mode = self._mode(novel_id, page, session["deduce"])
         material = self._turn_material(novel_id, page, mode)
@@ -623,17 +624,12 @@ class ChatManager:
         # 这一页没有材料而历史里带过：明说一句，免得模型把旧材料当成这一页的
         carried = material or (context.NO_MATERIAL if last else "")
         carried = carried if carried != last else ""
-        picked = self._turn_skills(novel_id, page, session, earlier, new.additional_kwargs["chat"]["text"], reply)
         thought, shown = "", None
         if mode.thinks:
             thought, shown = self._think(novel_id, session["id"], reply, earlier, context.author_part(new.content))
-        content = context.with_turn_extras(new.content, carried, library.render(picked) if picked else "", thought)
-        extras = {
-            **({"material": carried} if carried else {}),
-            **({"picked": [s.name for s in picked]} if picked else {}),
-            **({"think": shown} if shown else {}),
-        }
-        reply.before_model()  # 想或挑技巧期间作者点了停止：不改，停止记下的是原样的这句话
+        content = context.with_turn_extras(new.content, carried, "", thought)
+        extras = {**({"material": carried} if carried else {}), **({"think": shown} if shown else {})}
+        reply.before_model()  # 想期间作者点了停止：不改，停止记下的是原样的这句话
         # 算好了一起换上，和停止之间的空档尽量小
         new.content, new.additional_kwargs = content, {**new.additional_kwargs, **extras}
         return shown
@@ -647,7 +643,9 @@ class ChatManager:
         saver: SqliteSaver,
         reply: Optional[RunningReply] = None,
         think: Optional[Callable] = None,
+        turn_skills: str = "",
     ):
+        """turn_skills 是这一轮的技巧全文（见 _turn_skills）：同一轮里每次调用模型都插同一份，所以一轮之内前后一字不差。"""
         mode = self._mode(novel_id, page, deduce)
         tools = build_tools(self._tool_context(novel_id, page, mode, reply, think))
 
@@ -660,6 +658,8 @@ class ChatManager:
             if reply is not None:
                 reply.before_model()
             messages, cache = compress.context_for(state["messages"], state.get("summary"), summarize)
+            if turn_skills:
+                messages = _with_turn_skills(messages, turn_skills)
             return {"llm_input_messages": messages, **({"summary": cache} if cache else {})}
 
         with warnings.catch_warnings():
@@ -740,15 +740,22 @@ class ChatManager:
                     "callbacks": [usage, reply.model_guard(), tracer],
                 }
                 with self._saver(novel_id, reply) as saver:
-                    if isinstance(agent_input, dict):  # 新的一句话；答卡恢复（Command）不挑技巧、不带材料
+                    if isinstance(agent_input, dict):  # 新的一句话；答卡恢复（Command）不带材料
                         new = agent_input["messages"][0]
                         earlier = [m for m in memory.messages_of(saver.get_tuple(config)) if m.id != new.id]
+                        turn_skills = self._turn_skills(
+                            novel_id, page, session, earlier, new.additional_kwargs["chat"]["text"]
+                        )
                         if mode.thinks:
                             yield _event("thinking")
                         if shown := self._with_turn_extras(novel_id, page, session, new, earlier, reply):
                             yield shown
+                    else:  # 恢复：作者那句话已在记忆里、里面没有技巧，这一次调用也要带，按那句话重搜
+                        turn_skills = self._resumed_turn_skills(
+                            novel_id, page, session, memory.messages_of(saver.get_tuple(config))
+                        )
                     think = self._card_thinker(novel_id, session["id"], reply) if mode.thinks else None
-                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply, think)
+                    agent = self._agent(novel_id, page, session["deduce"], model, saver, reply, think, turn_skills)
                     if isinstance(agent_input, dict):  # 恢复暂停时未回应的调用正是等着的那张卡
                         self._close_calls(agent, saver, config, memory.SKIPPED_BY_SAYING)
                     pending, produced = yield from self._stream(agent, agent_input, config, reply)

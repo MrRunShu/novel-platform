@@ -2,11 +2,9 @@
 
 import json
 
-import pytest
 
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
-from novel_platform.skills import library
 
 REAL_GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 
@@ -31,15 +29,11 @@ def test_engine_spec_requires_only_the_source_of_payoff():
     assert "必须有一节“爽点来源：”" in spec and "自己定" in spec
 
 
-def test_guide_content_has_plain_text_questions_two_rounds_and_known_skills(monkeypatch):
-    if not library.DEFAULT_SKILLS_DIR.is_dir():
-        pytest.skip("技巧库不在本机（它在 .gitignore 里）")
-    monkeypatch.setenv("SKILLS_DIR", str(library.DEFAULT_SKILLS_DIR))
+def test_guide_content_has_plain_text_questions_and_two_rounds_and_no_skill_names():
     for step in REAL_GUIDE["steps"]:
-        assert step["questions"] and step["max_rounds"] == 2 and step["skills"]
+        assert step["questions"] and step["max_rounds"] == 2 and "skills" not in step
         for q in step["questions"]:
             assert q["options"] == [] and q["multi"] is False
-        assert all(library.get(name) for name in step["skills"]), step["id"]
     core = REAL_GUIDE["steps"][0]
     assert (core["title"], core["intro"]) == ("故事核", "这本书讲什么")
     assert "从哪里开始" not in core["questions"][0]["question"]

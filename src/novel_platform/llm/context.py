@@ -753,7 +753,7 @@ def chapter_bundle_sections(
 
 
 def chapter_bundle(sections: list[dict]) -> str:
-    """写章组件分段 -> 交给模型的文本。写作技巧那一段排第一个（保底条目每章都一样，排前面才缓存得上），
+    """写章组件分段 -> 交给模型的文本。写作技巧那一段排第一个（和别处「技巧在前」一致），
     其余照原顺序；页面上的段顺序不变（按 chapter_bundle_sections）。"""
     ordered = sorted(sections, key=lambda s: s["key"] != "skill")  # sorted 是稳定的：其余段相对顺序不变
     return "\n\n".join(f"## {s['title']}\n{s['text']}" for s in ordered)
@@ -883,13 +883,15 @@ def chat_input(
 
 def with_turn_extras(content: str, material: str, picked_text: str, thought: str = "") -> str:
     """把这一轮带的材料、挑出的技巧、回复前的思考插进 chat_input 拼好的消息：素材声明那一行之后、「## 当前位置」之前，
-    作者的话仍是最后一段。材料自带二级标题，原样放；没有的段不出现，都没有就原样返回。"""
+    作者的话仍是最后一段。材料自带二级标题，原样放；没有的段不出现，都没有就原样返回。
+    素材声明那一行不一定在最开头：压缩后摘要会接在第一条消息前面，所以按它的位置找，不按开头算。"""
     sections = ((PICKED_HEADER, picked_text), (THOUGHT_HEADER, thought))
     extras = [p for p in (material, *(f"{head}\n{body}" for head, body in sections if body)) if p]
-    if not extras:
+    at = content.find(MATERIAL_NOTE)
+    if not extras or at < 0:
         return content
-    rest = content[len(MATERIAL_NOTE) :]  # 以空一行开头，接着「## 当前位置」
-    return f"{MATERIAL_NOTE}\n\n" + "\n\n".join(extras) + rest
+    end = at + len(MATERIAL_NOTE)  # 之后是空一行，接着「## 当前位置」
+    return f"{content[:end]}\n\n" + "\n\n".join(extras) + content[end:]
 
 
 def _without_section(content: str, header: str, note: str) -> str:
@@ -1120,8 +1122,22 @@ def mainline_draft_input(answers: list, idea: str, material: dict, revisions: li
     return "\n".join(lines)
 
 
+_PICK_SEGMENT_CHARS = 180  # 三段各留这么多字：加上小标题，总长不超过 retrieve.QUERY_CHARS（600）
+
+
 def chat_pick_input(doing: str, recent: list[str], said: str) -> str:
-    """聊天里每一轮挑技巧时的任务描述：在做什么、最近几轮对话、作者这句话。"""
+    """聊天里每一轮检索技巧用的文字。作者这句话放最前（最能说明这一轮要什么），再是在做什么、最近几轮对话；
+    每段截断：对话取最近的那一头，其余取开头。"""
+    recent_text = "\n".join(recent) if recent else _NONE
     return "\n".join(
-        ["## 在做什么", doing, "", "## 最近的对话", *(recent or [_NONE]), "", "## 作者这句话", said.strip()]
+        [
+            "## 作者这句话",
+            said.strip()[:_PICK_SEGMENT_CHARS],
+            "",
+            "## 在做什么",
+            doing[:_PICK_SEGMENT_CHARS],
+            "",
+            "## 最近的对话",
+            recent_text[-_PICK_SEGMENT_CHARS:],
+        ]
     )

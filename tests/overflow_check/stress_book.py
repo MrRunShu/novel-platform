@@ -5,6 +5,7 @@
 """
 
 import os
+import tempfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -55,15 +56,18 @@ def _titled(titles: list[str], width: int) -> str:
 
 def build(data_dir: Path) -> dict:
     """在 data_dir 里建好压力书，返回拼页面网址要用的各个 id。"""
-    old = os.environ.get("DATA_DIR")
-    os.environ["DATA_DIR"] = str(data_dir)  # create_app 从这个环境变量读数据目录
+    # create_app 从这两个环境变量读数据目录和技巧库目录；技巧库指到空的临时文件夹，免得往真库里写向量缓存
+    wanted = {"DATA_DIR": str(data_dir), "SKILLS_DIR": tempfile.mkdtemp(prefix="stress_skills_")}
+    old = {key: os.environ.get(key) for key in wanted}
+    os.environ.update(wanted)
     try:
         client = TestClient(create_app())
     finally:
-        if old is None:
-            del os.environ["DATA_DIR"]
-        else:
-            os.environ["DATA_DIR"] = old
+        for key, value in old.items():
+            if value is None:
+                del os.environ[key]
+            else:
+                os.environ[key] = value
 
     def call(method: str, path: str, body: dict | None = None):
         r = client.request(method, "/api" + path, json=body)

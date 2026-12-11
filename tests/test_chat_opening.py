@@ -25,8 +25,8 @@ OPENING_TOOLS = {"set_book", "propose_holdings"}
 @pytest.fixture
 def skills(tmp_path_factory, monkeypatch):
     root = tmp_path_factory.mktemp("skills")
-    for name, cell in (("卖点一句话", "02_总纲"), ("想卖点候选", "02_总纲"), ("松紧循环", "01_故事引擎")):
-        write_skill(root, name, cell=cell, 正文=f"{name}的原文")
+    for name in ("卖点一句话", "想卖点候选", "松紧循环"):
+        write_skill(root, name, purpose=f"{name}的原文")
     monkeypatch.setenv("SKILLS_DIR", str(root))
 
 

@@ -4,6 +4,7 @@ import logging
 
 import pytest
 
+from conftest import write_skill
 from novel_platform.flow.respond import first_question_only, settle, step_skills, strip_questions
 
 QUESTIONS = [
@@ -106,7 +107,17 @@ def test_a_followup_with_two_questions_keeps_only_the_first():
     assert out["question"] == "主角叫什么？"
 
 
-def test_step_skills_warns_about_a_name_the_library_does_not_have(caplog):
+def test_step_skills_searches_with_the_step_title_the_answer_and_the_genres(tmp_path, monkeypatch, fake_embedder):
+    library = tmp_path / "skills"
+    write_skill(library, "悬疑故事核", purpose="悬疑的故事核怎么定")
+    monkeypatch.setenv("SKILLS_DIR", str(library))
+    text = step_skills("我想写悬疑", step_title="故事核", genres=["悬疑"])
+    [query] = fake_embedder.queries
+    assert "故事核" in query and "我想写悬疑" in query and "悬疑" in query  # B17
+    assert "### 悬疑故事核" in text
+
+
+def test_step_skills_with_nothing_found_is_an_empty_string_and_not_an_error(caplog):
     with caplog.at_level(logging.WARNING):
-        assert step_skills(None, ("不存在的技巧",), "x", block="b", genres=[]) == ""
-    assert "不存在的技巧" in caplog.text
+        assert step_skills("x", step_title="故事核", genres=[]) == ""  # conftest 把技巧库指向空目录
+    assert "技巧库是空的" in caplog.text

@@ -14,7 +14,6 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
-    quiet_picker,
     write_skill,
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -43,15 +42,15 @@ CONFIRM = {
     "primary_action": "dismiss",
 }
 ASK_CONFIRM = ("ask_user", CONFIRM)
-READ = ("read_skill", {"name": "松紧循环"})
+READ = ("find_skills", {"query": "松紧循环的原文"})
 THOUGHT = "## 结论\n- 先问他偏哪一路"
 
 
 @pytest.fixture(autouse=True)
 def library(tmp_path_factory, monkeypatch):
     root = tmp_path_factory.mktemp("skills")
-    write_skill(root, "松紧循环", cell="01_故事引擎", 层="全书", 正文="松紧循环的原文")
-    write_skill(root, "卖点一句话", cell="02_总纲", 层="全书", 保底="是", 正文="卖点的原文")
+    write_skill(root, "松紧循环", purpose="松紧循环的原文")
+    write_skill(root, "卖点一句话", purpose="卖点的原文")
     monkeypatch.setenv("SKILLS_DIR", str(root))
 
 
@@ -94,12 +93,12 @@ def test_the_world_page_thinks_with_skills_before_replying(tmp_path):
     assert [e["event"] for e in events if e["event"] != "token"] == ["thinking", "thought", "done"]
     assert tokens(events) == "回复"  # 思考的字不混进回复
     [data] = of(events, "thought")
-    assert data["skills"] == ["松紧循环"]
+    assert data["skills"] == ["松紧循环", "卖点一句话"]  # 搜到的标题列表（库里只有这两条）
     assert data["text"] == f"先读一条。\n\n{THOUGHT}\n\n## 模型内部思考摘要\n内部想法"
 
     first, second = requests(fake, "chat_think")
     assert first[0].content.startswith(load_prompt("chat_think"))
-    assert "- 松紧循环：" in first[0].content and "- 卖点一句话：" in first[0].content
+    assert "## 技巧目录" not in first[0].content and "## 技巧目录" not in first[1].content  # B22：没有目录了
     assert "松紧循环的原文" not in first[0].content
     asked = first[1].content
     assert "大纲全文：手册多出三页" in asked and asked.endswith("## 作者说的话\n聊聊卖点")
@@ -140,7 +139,7 @@ def test_answering_a_card_thinks_again_and_the_thought_is_not_the_authors_words(
     assert [e["event"] for e in events if e["event"] != "token"] == ["thinking", "thought", "done"]
     assert tokens(events) == "好"
     [data] = of(events, "thought")
-    assert data == {"skills": ["松紧循环"], "text": THOUGHT}
+    assert data == {"skills": ["松紧循环", "卖点一句话"], "text": THOUGHT}
     asked = requests(fake, "chat_think")[1][1].content
     assert asked.endswith("## 作者在卡上的回答\n作者点了「再想想」。")
     result = requests(fake, "chat_world")[-1][-1]
@@ -164,7 +163,6 @@ def test_an_empty_reply_after_a_card_is_still_reported(tmp_path):
 @pytest.mark.parametrize("page", ["volume", "card", "new_card", "deduce"])
 def test_other_pages_and_deduce_do_not_think(tmp_path, page):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK), ai_message("好")])
-    svc.get_pick_model = lambda: FakeToolChat(script=[ai_message('{"names": []}')])
     volume = plan.first_volume(svc.root, nid)
     card = plan.add_card(svc.root, nid, plan.new_card_id(svc.root, nid), "", "# 卡", volume=volume)
     scope = {"volume": f"volume:{volume}", "card": f"card:{card['id']}", "new_card": f"volume:{volume}"}.get(
@@ -299,7 +297,6 @@ def think_input(fake) -> str:
 
 def test_the_think_input_shows_the_latest_unsaved_drafts(tmp_path):
     svc, nid, fake = make(tmp_path, [])
-    quiet_picker(svc)  # 起草时挑技巧的调用不能吃掉聊天脚本
     engine = docs.find_by_name(svc.root, nid, "故事引擎", svc.categories)
     world = docs.find_by_name(svc.root, nid, "世界观", svc.categories)
 
@@ -364,22 +361,13 @@ def test_each_person_appears_once_in_the_think_input(tmp_path):
     assert asked.count("新员工的全文") == 1 and "### 林默（未分配）\n标签：主角\n\n新员工的全文" in asked
 
 
-def test_the_reply_can_read_the_same_skills_the_think_step_lists(tmp_path, tmp_path_factory, monkeypatch):
-    root = tmp_path_factory.mktemp("more_skills")
-    write_skill(root, "引擎格子条", cell="01_故事引擎")
-    write_skill(root, "全书层条目", 层="全书")
-    write_skill(root, "资料条", cell="10_资料库")
-    write_skill(root, "别的格子条", cell="05_别的格子", 层="章")  # 不在世界观页的格子里，读不到
-    write_skill(root, "卷页的条", cell="03_卷纲", 层="卷")
-    monkeypatch.setenv("SKILLS_DIR", str(root))
+def test_the_world_page_reply_and_the_think_step_both_use_find_skills_and_no_catalog_is_listed(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("想"), ai_message("好")])
     list(chat_send(svc, nid, "world", "聊聊"))
-    catalog = requests(fake, "chat_think")[0][0].content.split("## 技巧目录\n")[1]
-    listed = {line[2:].split("：")[0] for line in catalog.splitlines()}
+    assert "## 技巧目录" not in "\n".join(str(m.content) for r in fake.seen for m in r)  # B22
     page = Page("world")
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
-    readable = {line[2:].split("：")[0] for line in tools["list_skills"].func()[0].splitlines()}
-    assert listed == readable == {"引擎格子条", "全书层条目", "资料条"}
+    tools = {t.name for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
+    assert {n for n in tools if "skill" in n} == {"find_skills"}
 
 
 def stored_messages(svc, nid) -> list:

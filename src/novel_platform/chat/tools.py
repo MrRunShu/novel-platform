@@ -37,8 +37,7 @@ from novel_platform.llm import context
 from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.planning import drafting
 from novel_platform.planning.outline_beats import place_beats_for_new_scenes
-from novel_platform.skills import library
-from novel_platform.skills.pick import chat_skills
+from novel_platform.skills import library, retrieve
 from novel_platform.storage import (
     abilities,
     ability_proposal,
@@ -114,8 +113,7 @@ class ChatToolContext:
         None  # 整卷页才有：给这一卷提节拍（参数是作者回答的原话，卷由页面定），返回 {beats}
     )
     outline_volume: str = ""  # 整卷页才有：这一卷的 id，set_volume_notes 写它的基调和涉及的线
-    skill_cells: tuple[str, ...] = ()  # 这个对话能按需查的技巧格子；空就没有 list_skills、read_skill
-    skill_stage: str = ""  # 世界观页、整卷、故事卡：再加上这一环节按层筛出的条目
+    skill_tool: bool = False  # 这个对话有没有 find_skills（按话题搜写作技巧）
     draft: Callable[[drafting.Target, str, list[str], str], str] | None = (
         None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
     )
@@ -144,8 +142,7 @@ _RESTRICTED: tuple[tuple[str, Callable[["ChatToolContext"], bool], str], ...] = 
     ("propose_directions", lambda ctx: ctx.directions is not None, "整卷页和故事卡页（新故事卡页不行）"),
     ("propose_beats", lambda ctx: ctx.propose_beats is not None, "整卷页（新故事卡页不行）"),
     ("set_volume_notes", lambda ctx: bool(ctx.outline_volume), "整卷页（新故事卡页不行）"),
-    ("list_skills", lambda ctx: bool(ctx.skill_cells), "聊天对话里"),
-    ("read_skill", lambda ctx: bool(ctx.skill_cells), "聊天对话里"),
+    ("find_skills", lambda ctx: ctx.skill_tool, "聊天对话里"),
 )
 
 
@@ -838,25 +835,13 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             [_event("proposed", points=done["points"])],
         )
 
-    def readable_skills() -> list[library.Skill]:
-        full, rest = chat_skills(ctx.skill_stage, ctx.skill_cells)
-        return [*full, *rest]
-
     @tool(response_format=_RESPONSE)
-    def list_skills():
-        """列出能查的写作技巧的目录（名字和一句话说明），再用 read_skill 读要用的那条。"""
-        found = readable_skills()
+    def find_skills(query: str):
+        """按话题搜写作技巧，返回最相关的几条的全文。query 写成一句话：作者想问的事，或这一步要想的事。读完用自己的话回答作者，不要原文照搬。"""
+        found = retrieve.find(query)
         if not found:
-            return "技巧库里没有可查的条目", []
-        return "\n".join(library.catalog_line(s) for s in found), []
-
-    @tool(response_format=_RESPONSE)
-    def read_skill(name: str):
-        """读一条写作技巧的全文。name 是 list_skills 目录里的名字，原样写。读完用自己的话回答作者，不要原文照搬。"""
-        found = next((s for s in readable_skills() if s.name == name), None)
-        if found is None:
-            return f"{_NOT_DONE}没有这条技巧：{name}；先用 list_skills 看目录", []
-        return library.render([found]), [_event("skill_read", names=[found.name])]
+            return "没有找到合适的技巧", []
+        return library.render(found), [_event("skill_read", names=[s.name for s in found])]
 
     @tool(response_format=_RESPONSE)
     def set_book(title: str = "", genres: Optional[list[str]] = None):
@@ -923,8 +908,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         set_volume_notes,
         read_beats,
         edit_beats,
-        list_skills,
-        read_skill,
+        find_skills,
     ]
     places = {name: place for name, _, place in _RESTRICTED}
     unusable = unusable_here(ctx)

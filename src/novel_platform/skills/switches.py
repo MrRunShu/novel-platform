@@ -1,16 +1,13 @@
-"""写章按开关加载 05 格的技巧，以及题材短名单。
-
-开关名单是数据（prompts/skill_switches.json）：A 类由卡规划给每章勾选，B 类由程序按章的位置判断。
-两类都是「开关名 -> 条目名列表」；改名单不用改程序。"""
+"""「这章有什么戏」的开关：A 类由卡规划给每章勾选，名单是数据（prompts/skill_switches.json 的 A 列表）；
+B 类由程序按章的位置判断（derived_switches）。开关只是名字：它们被写进写章的检索 query，让检索自己决定用哪些技巧，
+不再有「开关 -> 技巧名」的映射。"""
 
 import json
 from functools import cache
 from pathlib import Path
 
-from novel_platform.skills import library
 
-_SWITCHES_FILE = library.PROMPTS_DIR / "skill_switches.json"
-_GENRES_FILE = library.PROMPTS_DIR / "genres.json"
+_SWITCHES_FILE = Path(__file__).resolve().parents[1] / "prompts" / "skill_switches.json"
 
 
 @cache
@@ -21,10 +18,6 @@ def _read(path: Path) -> object:
 def switch_names() -> list[str]:
     """A 类开关名，卡规划从里面给每章勾选。"""
     return list(_read(_SWITCHES_FILE)["A"])
-
-
-def read_genres_whitelist() -> list[str]:
-    return list(_read(_GENRES_FILE))
 
 
 def derived_switches(position_ctx: dict) -> list[str]:
@@ -43,16 +36,3 @@ def derived_switches(position_ctx: dict) -> list[str]:
         "这一章收线": position_ctx["closes_line"],
     }
     return [name for name, hit in found.items() if hit]
-
-
-def switched_skills(root: Path, selected: list[str], derived: list[str]) -> list[library.Skill]:
-    """勾选的（A 类）和判断出的（B 类）开关对应的条目，去重；条目不在库里就跳过。"""
-    table = _read(_SWITCHES_FILE)
-    entry_names = [
-        entry
-        for group, names in (("A", selected), ("B", derived))
-        for name in names
-        for entry in table[group].get(name, [])
-    ]
-    by_name = {s.name: s for s in library.load_library(root)}
-    return [by_name[n] for n in dict.fromkeys(entry_names) if n in by_name]

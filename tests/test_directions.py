@@ -5,7 +5,17 @@ import json
 import threading
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send, usable_tools
+from conftest import (
+    GUIDE,
+    PLAN_GUIDE,
+    FakeChat,
+    FakeToolChat,
+    ai_message,
+    plan_reply,
+    chat_send,
+    usable_tools,
+    write_skill,
+)
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
 
@@ -16,7 +26,8 @@ from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm.parsing import parse_directions, parse_outline_proposal
 from novel_platform.planning import plan_outline
 from novel_platform.service import Service
-from novel_platform.storage import beats, changes, db, lines, outline_plan, plan, seeds, undo
+from novel_platform.skills import retrieve
+from novel_platform.storage import beats, changes, db, lines, novels, outline_plan, plan, seeds, undo
 from novel_platform.storage.models import Seed
 
 DIRECTIONS = [
@@ -118,6 +129,24 @@ def test_volume_directions_are_stored_and_the_input_is_built_from_stored_data(tm
     assert "三个方向" in system and "主角入山" in user and "热血" in user and "## 总纲" in user
     [item] = feed(tmp_path, nid, vol)
     assert item == {"kind": "directions", "key": vol, "target": "volume", "options": DIRECTIONS}
+
+
+def test_the_directions_and_outline_calls_search_skills_with_their_fixed_task_words(
+    tmp_path, monkeypatch, fake_embedder
+):
+    lib = tmp_path / "lib"
+    monkeypatch.setenv("SKILLS_DIR", str(lib))
+    write_skill(lib, "技巧甲", purpose="甲的标志文字")
+    svc, nid, vol, fake = book(tmp_path / "b", [directions_reply(), OUTLINE])
+    novels.set_genres(tmp_path / "b", nid, ["悬疑"])
+    svc.plan_volume_directions(nid, vol)
+    assert fake.calls[0][1].startswith("## 可用的写作技巧") and "甲的标志文字" in fake.calls[0][1]
+    svc.plan_volume_outline(nid, vol, 0)
+    first, second = fake_embedder.queries
+    assert first.startswith("提卷纲方向") and second.startswith("起草卷纲")  # B15
+    assert "悬疑" in first and "悬疑" in second
+    assert all(len(q) <= retrieve.QUERY_CHARS for q in (first, second))
+    assert "甲的标志文字" in fake.calls[1][1]
 
 
 def test_direction_reply_that_fails_validation_is_asked_again(tmp_path):

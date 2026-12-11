@@ -13,19 +13,19 @@ import tempfile
 from pathlib import Path
 
 from conftest import FakeChat, FakeToolChat, ai_message, plan_reply, write_skill
+from fake_embedder import FakeEmbedder
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from novel_platform.app import create_app
 from novel_platform.config import Settings
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
-from novel_platform.chat.agent import DEDUCE_SKILL_CELLS
 from novel_platform.service import Service
-from novel_platform.skills import library
+from novel_platform.skills import library, retrieve
 from novel_platform.storage import beats, chat_sessions, docs, ids, lines, novels, plan, seeds
 from novel_platform.storage.models import Beat
 
-ROLES = ("skill_pick", "worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
+ROLES = ("worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
 ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft", "plan_outline_draft", "merge_check")
@@ -144,8 +144,6 @@ def _line_update(user: str) -> str:
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
     n = _nth(role)
-    if role == "skill_pick":
-        return _json({"names": []})
     if role == "worldbuild_respond":  # 开书：作者答完就起草；没问的固定问题说作者已经说清楚了
         skipped = [{"n": k, "reason": "作者已经说清楚了"} for k in (2, 3)]
         return _json({"say": "好，我记下了。", "action": "draft", "question": "", "fixed": 0, "skipped": skipped})
@@ -189,7 +187,7 @@ def reply_for(role: str, user: str) -> str:
     if role == "merge_check":
         return _json({"冲突": []})
     if role == "draft_content":  # 专门起草：按"这次要写"回一份稿
-        what = user.split("\n")[1]
+        what = user.split("## 这次要写\n", 1)[1].split("\n")[0]  # 前面可能有「## 要照做的写作技巧」一节，不能按行号取
         if what == "大纲":
             return OUTLINE
         if what.startswith("人物"):
@@ -292,10 +290,9 @@ def _draft_ids(messages: list) -> list[str]:
 
 
 def think_reply(messages: list) -> AIMessage:
-    """回复前的思考：先读目录里的第一条技巧（目录空就不读），再写下思考。"""
-    found = re.search(r"## 技巧目录\n- (.+?)：", messages[0].content)
-    if found and not isinstance(messages[-1], ToolMessage):
-        return ai_message("", ("read_skill", {"name": found[1]}))
+    """回复前的思考：先用 find_skills 搜一次技巧（库是空的就不搜），再写下思考。"""
+    if library.load_library(library.skills_dir()) and not isinstance(messages[-1], ToolMessage):
+        return ai_message("", ("find_skills", {"query": "作者想接着聊设定"}))
     return AIMessage(
         content=[
             {"type": "thinking", "thinking": "（假模型）内部思考摘要：先看作者这句话要什么。"},
@@ -584,6 +581,27 @@ def seed_tension_card(svc: Service, nid: str, volume: str) -> str:
     return card
 
 
+OLD_SKILL_NAMES = {"always": ["开头先给钩子"], "picked": ["悬疑里埋线索"], "switched": ["打斗写反馈不写招式"]}
+
+
+def seed_written_chapter(svc: Service, nid: str, volume: str) -> dict:
+    """一张只有一章的卡，那一章已写过，开写时的写章组件快照用旧格式（skill_names 是 {always, picked, switched}
+    三类名字的字典）：聊天里的聚焦页点开「展开细节」时，要把三类名字合起来显示、不能报错。"""
+    with novels.session(svc.root, nid) as s:
+        card = ids.new_id(s)
+    plan.add_card(svc.root, nid, card, "卷末尾", "# 已写过的卡\n\n## 核心\n一章已经写完", volume=volume)
+    chapter = plan.add_card_chapter(svc.root, nid, card, "旧快照那一章", _han(300), volume=volume)
+    old_bundle = {
+        "sections": [{"key": "task", "title": "本章任务", "text": "这一章已经写完了"}],
+        "withheld": [],
+        "is_last": True,
+        "skill_names": OLD_SKILL_NAMES,
+        "derived_switches": [],
+    }
+    plan.update_chapter(svc.root, nid, card, chapter["id"], {"bundle": old_bundle}, volume=volume)
+    return {"written_card": card, "written_chapter": chapter["id"]}
+
+
 def seed(svc: Service) -> dict:
     """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。
     第 1 卷记为固定流程（主线、卷纲）都已做完（卷纲页走自由聊天，能演示聊天改节拍）；第 2 卷没做完，进卷纲页走固定流程。"""
@@ -614,6 +632,7 @@ def seed(svc: Service) -> dict:
         svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"]
     )  # 没有内容的卡：页面上提方向的按钮旁边有"会参考…"
     made["tension_card"] = seed_tension_card(svc, nid, made["volume2"])
+    made |= seed_written_chapter(svc, nid, volume)
     return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
 
 
@@ -625,28 +644,24 @@ def make_service(root: Path, model=None) -> Service:
 
 
 PLAIN_SESSION, DEDUCE_SESSION = "示例对话", "示例推演"
+DEDUCE_SKILL_QUERY = "推演悲剧：让读者先尝到甜再失去"
 
 
 def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
     """聊天对话列表要看的数据：一个普通对话、一个推演对话（名字「示例推演」，排在最前，里面有一次查技巧）。
     聊天消息要经真正的聊天流程才会落进检查点，所以用另一个带脚本工具模型的 Service 在同一个数据文件夹里跑一遍；
-    查的是推演对话才读得到的技巧（09 格），页面上应只看到「查过：…」，看不到它的原文。"""
-    found = [s for s in library.readable(DEDUCE_SKILL_CELLS) if s.cell.startswith("09_")]
-    if not found:  # 没有真技巧库（空库）：在数据文件夹里放一条演示技巧，页面上仍能看到「查过：」小字
-        demo = svc.root / "skills_demo"
-        write_skill(demo, "三十六种戏剧模型", cell="09_推演与节拍表", 正文="悲剧里要发糖：先让读者尝到甜，再拿走它。")
-        os.environ["SKILLS_DIR"] = str(demo)
-        found = library.readable(DEDUCE_SKILL_CELLS)
-    skill = found[0]
+    推演对话里 AI 用 find_skills 搜了一次技巧，页面上应只看到「查过：…」，看不到技巧原文。"""
+    query = DEDUCE_SKILL_QUERY
+    found = retrieve.find(
+        query
+    )  # 假向量化器、示例技巧库（build 里装好）：结果固定，和下面脚本里 find_skills 搜到的一样
     script = [
         ai_message("作者想先聊世界观。"),  # 世界观页回复前的思考
         ai_message("好的，我们先从卷纲聊起。"),
-        ai_message("", ("read_skill", {"name": skill.name})),
+        ai_message("", ("find_skills", {"query": query})),
         ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),
     ]
     scripted = make_service(svc.root, FakeToolChat(script=script))
-    picker = ScriptedChat(responses=[""])
-    scripted.get_pick_model = lambda: picker  # 开书对话每轮先挑技巧，不能吃掉上面按顺序放的回复
     made = {}
     for title, deduce, scope, text in (
         (PLAIN_SESSION, False, "world", "先聊聊世界观"),
@@ -656,11 +671,30 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
         chat_sessions.set_title(svc.root, nid, session["id"], title)
         list(scripted.chat.send(nid, session["id"], scope, text))
         made["deduce_session" if deduce else "plain_session"] = session["id"]
-    return {**made, "skill": skill.name, "skill_text": skill.body}
+    return {**made, "skills": [x.name for x in found], "skill_text": library.render(found)}
+
+
+DEMO_SKILLS = (  # (标题, 主旨, 小标题, 适用)：新格式的示例技巧，几条够页面上看「会加载的技巧」标签
+    ("三十六种戏剧模型", "悲剧里要发糖：先让读者尝到甜，再拿走它。", "先给甜再拿走", "推演悲剧、设计一条线的结局"),
+    ("开头先给钩子", "第一章开头先抛一个读者想知道答案的问题。", "开头用问题抓人", "写开头、第一章"),
+    ("悬疑里埋线索", "悬疑要把线索摆在明处，让读者看过却没当回事。", "线索藏在日常里", "悬疑、埋伏笔"),
+    ("打斗写反馈不写招式", "打斗戏写对手的反应和代价，不堆招式名。", "用反馈写打斗", "打斗戏、谈判戏"),
+    ("章末留一个小悬念", "每章最后一段留一个没答的问题，读者才会翻下一章。", "章末悬念", "章末、写章"),
+)
+
+
+def make_demo_library(root: Path) -> Path:
+    """在数据文件夹里放一个新格式的示例技巧库（不碰真库 prompts/skills）。"""
+    demo = root / "skills_demo"
+    for title, purpose, heading, fit in DEMO_SKILLS:
+        write_skill(demo, title, purpose=purpose, tips=[(heading, f"{title}：照主旨做。", fit)])
+    return demo
 
 
 def build(root: Path):
-    """(应用, 预置数据的 id)：测试和命令行共用。"""
+    """(应用, 预置数据的 id)：测试和命令行共用。技巧库指向数据文件夹里的示例库、向量化用假的（不联网、不调真接口）。"""
+    os.environ["SKILLS_DIR"] = str(make_demo_library(root))
+    FakeEmbedder().install()
     svc = make_service(root)
     # 页面右下角的"选择模型"要读 /api/model：给一个没有密钥的选择器，页面不报 400；真正的回复仍来自 ScriptedChat
     settings = Settings(root, "", "fake", "deepseek", "", "")

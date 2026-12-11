@@ -1,3 +1,5 @@
+"""技巧库 skills/library.py：读新格式文件（# 标题 / ## 主旨 / ## 技巧 / ### 小标题）、id、渲染、缓存。"""
+
 import logging
 
 import pytest
@@ -6,165 +8,134 @@ from conftest import write_skill
 from novel_platform.errors import InvalidInput
 from novel_platform.skills import library
 
-ALL = frozenset(library.STATUSES)
+
+def test_parse_skill_file_reads_title_purpose_and_search_text(tmp_path):
+    path = write_skill(
+        tmp_path,
+        "用读者预知堆期待感",
+        purpose="让读者先知道后面要发生什么。",
+        tips=[("先说结果再写过程", "做法甲", "适用：不对，这是适用的内容"), ("埋一个倒计时", "做法乙", "写紧张的戏")],
+    )
+    skill = library.parse_skill_file(path, tmp_path)
+    assert skill.name == "用读者预知堆期待感"
+    assert skill.id == "01_测试/用读者预知堆期待感.md"
+    assert skill.text == path.read_text(encoding="utf-8").strip()
+    # 被向量化的文字：标题、主旨、各个小标题、「- 适用：」行；「做法」不在里面（太长，会把检索带偏）
+    assert "用读者预知堆期待感" in skill.search_text
+    assert "让读者先知道后面要发生什么。" in skill.search_text
+    assert "先说结果再写过程" in skill.search_text and "埋一个倒计时" in skill.search_text
+    assert "- 适用：写紧张的戏" in skill.search_text
+    assert "做法甲" not in skill.search_text and "做法乙" not in skill.search_text
 
 
-@pytest.fixture
-def lib(tmp_path, monkeypatch):
-    """6 条小技巧：覆盖层、格子、保底、题材、状态的各种组合。"""
-    monkeypatch.setenv("SKILLS_DIR", str(tmp_path))
-    write_skill(tmp_path, "全书条", cell="01_故事引擎", 层="全书、卷")
-    write_skill(tmp_path, "卡条", cell="04_卡规划", 层="卡")
-    write_skill(tmp_path, "章条", cell="06_写章_通用", 层="章")
-    write_skill(tmp_path, "开关条", cell="05_写章_按开关", 层="章", 保底="是")
-    write_skill(tmp_path, "审核条", cell="08_审核", 层="全书、卷、卡、章")
-    write_skill(tmp_path, "保底条", cell="07_常驻规则", 层="全书、卷、卡、章", 保底="是")
-    return tmp_path
-
-
-def names(skills):
-    return [s.name for s in skills]
-
-
-def test_parse_skill_file_reads_all_fields(lib):
-    skill = library.parse_skill_file(lib / "01_故事引擎" / "全书条.md")
-    assert skill.name == "全书条"
-    assert skill.cell == "01_故事引擎"
-    assert skill.layers == ("全书", "卷")
-    assert skill.always is False
-    assert skill.usage == "全书条的用法"
-    assert skill.body == "## 做法\n全书条的正文"
-
-
-def test_parse_skill_file_missing_field_raises_with_path(tmp_path):
-    path = write_skill(tmp_path, "缺字段")
-    path.write_text(path.read_text(encoding="utf-8").replace("题材: 通用\n", ""), encoding="utf-8")
+def test_parse_skill_file_without_title_raises_with_path(tmp_path):
+    path = tmp_path / "没标题.md"
+    path.write_text("## 主旨\n有主旨没标题\n", encoding="utf-8")
     with pytest.raises(InvalidInput) as exc:
-        library.parse_skill_file(path)
-    assert "题材" in str(exc.value) and str(path) in str(exc.value)
+        library.parse_skill_file(path, tmp_path)
+    assert "标题" in str(exc.value) and str(path) in str(exc.value)
 
 
-def test_parse_skill_file_rejects_line_without_key_and_unknown_key(tmp_path):
-    path = write_skill(tmp_path, "坏头")
-    text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace("轴: 无\n", "一整行没有冒号的话\n"), encoding="utf-8")
-    with pytest.raises(InvalidInput):
-        library.parse_skill_file(path)
-    path.write_text(text.replace("轴: 无\n", "轴: 无\n来源: 某视频\n"), encoding="utf-8")
-    with pytest.raises(InvalidInput):
-        library.parse_skill_file(path)
+@pytest.mark.parametrize("body", ["# 标题\n\n## 技巧\n### 小标题\n", "# 标题\n\n## 主旨\n\n## 技巧\n"])
+def test_parse_skill_file_without_purpose_or_with_empty_purpose_raises_with_path(tmp_path, body):
+    path = tmp_path / "缺主旨.md"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(InvalidInput) as exc:
+        library.parse_skill_file(path, tmp_path)
+    assert "主旨" in str(exc.value) and str(path) in str(exc.value)
 
 
-def test_parse_skill_file_rejects_bad_values(tmp_path):
-    for old, new in (("层: 章", "层: 篇"), ("保底: 否", "保底: 也许"), ("状态: 用户已定", "状态: 乱写")):
-        path = write_skill(tmp_path, "坏值")
-        path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
-        with pytest.raises(InvalidInput):
-            library.parse_skill_file(path)
+def test_parse_skill_file_without_tips_still_loads_with_title_and_purpose_only(tmp_path):
+    path = tmp_path / "没有小标题.md"
+    path.write_text("# 附录\n\n## 主旨\n只有一段话\n", encoding="utf-8")
+    assert library.parse_skill_file(path, tmp_path).search_text == "附录\n只有一段话"
 
 
-def test_load_library_missing_and_empty_dir(tmp_path):
-    assert library.load_library(tmp_path / "不存在") == []
-    assert library.load_library(tmp_path) == []
-
-
-def test_load_library_skips_broken_file_and_logs_its_path(lib, caplog):
-    broken = lib / "06_写章_通用" / "坏文件.md"
-    broken.write_text("没有字段头的文字\n", encoding="utf-8")
+def test_load_library_skips_a_bad_file_with_a_warning_and_keeps_the_rest(tmp_path, caplog):
+    write_skill(tmp_path, "好条")
+    (tmp_path / "坏条.md").write_text("没有任何标题\n", encoding="utf-8")
     with caplog.at_level(logging.WARNING):
-        loaded = library.load_library(lib)
-    assert len(loaded) == 6
-    assert str(broken) in caplog.text
+        got = library.load_library(tmp_path)
+    assert [s.name for s in got] == ["好条"]
+    assert any("坏条.md" in r.getMessage() for r in caplog.records)
 
 
-def test_directory_for_filters_by_layer(lib):
-    listed, _ = library.directory_for("card", statuses=ALL)
-    assert names(listed) == ["卡条"]
-    listed, _ = library.directory_for("chapter", statuses=ALL)
-    assert names(listed) == ["章条"]
-    listed, _ = library.directory_for("book", statuses=ALL)
-    assert names(listed) == ["全书条"]
-    listed, _ = library.directory_for("volume", statuses=ALL)
-    assert names(listed) == ["全书条"]
+def test_load_library_missing_directory_is_empty(tmp_path):
+    assert library.load_library(tmp_path / "不存在") == []
 
 
-def test_directory_for_never_lists_switch_review_or_author_cells(tmp_path, monkeypatch):
+def test_load_library_ignores_dot_files_and_non_markdown(tmp_path):
+    write_skill(tmp_path, "好条")
+    (tmp_path / ".编辑器临时.md").write_text("# 临时\n\n## 主旨\n不该读\n", encoding="utf-8")
+    (tmp_path / "说明.txt").write_text("# 文本\n\n## 主旨\n不该读\n", encoding="utf-8")
+    (tmp_path / ".index.npz").write_bytes(b"cache")
+    assert [s.name for s in library.load_library(tmp_path)] == ["好条"]
+
+
+def test_ids_use_forward_slash_and_equal_the_relative_path(tmp_path):
+    write_skill(tmp_path, "甲", folder="来源甲/03_节奏")
+    write_skill(tmp_path, "乙", folder="来源乙")
+    got = {s.name: s.id for s in library.load_library(tmp_path)}
+    assert got == {"甲": "来源甲/03_节奏/甲.md", "乙": "来源乙/乙.md"}
+    assert all("\\" not in i and "/" in i for i in got.values())
+
+
+def test_titles_may_repeat_but_ids_stay_unique(tmp_path):
+    write_skill(tmp_path, "同名", folder="来源甲")
+    write_skill(tmp_path, "同名", folder="来源乙")
+    got = library.load_library(tmp_path)
+    assert [s.name for s in got] == ["同名", "同名"] and len({s.id for s in got}) == 2
+
+
+def test_render_lowers_every_heading_two_levels(tmp_path):
+    first = write_skill(tmp_path, "甲", purpose="甲的主旨", tips=[("甲的小标题", "做", "用")])
+    skill = library.parse_skill_file(first, tmp_path)
+    lines = library.render([skill]).splitlines()
+    assert lines[0] == "### 甲"
+    assert "#### 主旨" in lines and "##### 甲的小标题" in lines
+    heading = [line for line in lines if line.startswith("#")]
+    assert all(line.startswith("###") for line in heading)  # 没有以「# 」「## 」开头的行
+    assert not any(line.startswith(("# ", "## ")) for line in lines)
+
+
+def test_render_joins_files_in_order_and_empty_is_empty_string(tmp_path):
+    write_skill(tmp_path, "一号")
+    write_skill(tmp_path, "二号")
+    skills = library.load_library(tmp_path)  # 按文件路径排序
+    text = library.render(skills)
+    assert text.index("### 一号") < text.index("### 二号")
+    assert library.render([]) == ""
+
+
+def test_load_library_is_cached_until_a_file_changes(tmp_path, monkeypatch):
+    write_skill(tmp_path, "甲")
+    parsed = []
+    real = library.parse_skill_file
+    monkeypatch.setattr(library, "parse_skill_file", lambda path, root: parsed.append(path) or real(path, root))
+    assert len(library.load_library(tmp_path)) == 1 and len(parsed) == 1
+    assert len(library.load_library(tmp_path)) == 1 and len(parsed) == 1  # 没变：不重读
+    write_skill(tmp_path, "乙")
+    assert len(library.load_library(tmp_path)) == 2 and len(parsed) == 3  # 加了文件：整个重读
+    write_skill(tmp_path, "甲", purpose="改过的主旨，字数也变了")
+    assert [s for s in library.load_library(tmp_path) if s.name == "甲"][0].text.count("改过的主旨") == 1
+
+
+def test_load_library_returns_a_copy_so_callers_cannot_damage_the_cache(tmp_path):
+    write_skill(tmp_path, "甲")
+    library.load_library(tmp_path).clear()
+    assert len(library.load_library(tmp_path)) == 1
+
+
+def test_stamp_changes_when_files_are_added_or_changed_and_is_zero_for_a_missing_directory(tmp_path):
+    assert library.stamp(tmp_path / "不存在") == (0, 0, 0)
+    write_skill(tmp_path, "甲")
+    before = library.stamp(tmp_path)
+    write_skill(tmp_path, "乙")
+    assert library.stamp(tmp_path) != before
+
+
+def test_skills_dir_reads_the_environment_each_time(tmp_path, monkeypatch):
     monkeypatch.setenv("SKILLS_DIR", str(tmp_path))
-    for cell in ("05_写章_按开关", "08_审核", "11_作者相关"):
-        write_skill(tmp_path, cell, cell=cell, 层="全书、卷、卡、章")
-    for stage in ("book", "volume", "card", "chapter"):
-        listed, always = library.directory_for(stage, statuses=ALL)
-        assert listed == [] and always == []
-
-
-def test_directory_for_cells_09_and_10_only_in_book_stage(tmp_path, monkeypatch):
-    monkeypatch.setenv("SKILLS_DIR", str(tmp_path))
-    for cell in ("09_推演与节拍表", "10_资料库"):
-        write_skill(tmp_path, f"{cell}全书", cell=cell, 层="全书、卷、卡、章")
-        write_skill(tmp_path, f"{cell}章", cell=cell, 层="章")
-    listed, _ = library.directory_for("book", statuses=ALL)
-    assert sorted(names(listed)) == ["09_推演与节拍表全书", "10_资料库全书"]
-    for stage in ("volume", "card", "chapter"):
-        assert library.directory_for(stage, statuses=ALL) == ([], [])
-
-
-def test_directory_for_puts_always_skills_in_full_text_list_not_directory(lib):
-    listed, always = library.directory_for("chapter", statuses=ALL)
-    assert names(always) == ["保底条"]
-    assert "保底条" not in names(listed)
-
-
-def test_directory_for_always_skill_with_specific_genre_goes_to_directory(tmp_path, monkeypatch):
-    monkeypatch.setenv("SKILLS_DIR", str(tmp_path))
-    write_skill(tmp_path, "悬疑保底", 保底="是", 题材="悬疑")
-    write_skill(tmp_path, "通用保底", 保底="是", 题材="通用（悬疑尤其要查）")
-    listed, always = library.directory_for("chapter", statuses=ALL)
-    assert names(listed) == ["悬疑保底"]
-    assert names(always) == ["通用保底"]
-
-
-def test_directory_for_filters_by_status(tmp_path, monkeypatch):
-    monkeypatch.setenv("SKILLS_DIR", str(tmp_path))
-    write_skill(tmp_path, "已定", 状态="用户已定")
-    write_skill(tmp_path, "待看", 状态="待用户看")
-    listed, _ = library.directory_for("chapter", statuses=frozenset({"用户已定"}))
-    assert names(listed) == ["已定"]
-
-
-def test_directory_for_unknown_stage_raises(lib):
-    with pytest.raises(InvalidInput):
-        library.directory_for("别的", statuses=ALL)
-
-
-def test_allowed_statuses_reads_env(monkeypatch):
-    assert library.allowed_statuses() == ALL
-    monkeypatch.setenv("SKILL_STATUSES", "用户已定, 待用户看")
-    assert library.allowed_statuses() == {"用户已定", "待用户看"}
-
-
-def test_allowed_statuses_ignores_unknown_ones_and_logs(monkeypatch, caplog):
-    monkeypatch.setenv("SKILL_STATUSES", "用户已定,乱写")
-    assert library.allowed_statuses() == {"用户已定"}
-    assert "乱写" in caplog.text
-    monkeypatch.setenv("SKILL_STATUSES", "乱写")
-    assert library.allowed_statuses() == ALL  # 全都不认识就三种全开
-
-
-def test_get_returns_skill_by_name_or_none(lib):
-    assert library.get("卡条").cell == "04_卡规划"
-    assert library.get("没有这条") is None
-
-
-def test_render_and_catalog_line(lib):
-    skill = library.get("卡条")
-    assert library.render([skill]) == "### 卡条\n卡条的用法\n\n## 做法\n卡条的正文"
-    assert library.catalog_line(skill) == "- 卡条：卡条的说明（题材：通用）"
-
-
-def test_library_cache_rereads_after_a_file_changes_or_is_added(tmp_path):
-    write_skill(tmp_path, "条一", 正文="旧内容")
-    assert library.load_library(tmp_path)[0].body.endswith("旧内容")
-    write_skill(tmp_path, "条一", 正文="新内容，字数不同")
-    assert library.load_library(tmp_path)[0].body.endswith("新内容，字数不同")
-    write_skill(tmp_path, "条二")
-    assert [s.name for s in library.load_library(tmp_path)] == ["条一", "条二"]
+    assert library.skills_dir() == tmp_path
+    monkeypatch.delenv("SKILLS_DIR")
+    assert library.skills_dir() == library.DEFAULT_SKILLS_DIR

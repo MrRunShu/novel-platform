@@ -426,13 +426,10 @@ def test_opening_quote_modifier_and_notes_go_in_front_of_the_answer(tmp_path):
 
 
 def test_opening_legacy_old_question_cards_are_hidden_only_in_the_opening_world_chat(tmp_path, monkeypatch):
-    from conftest import quiet_picker
-
     from novel_platform.chat import agent
     from novel_platform.storage import plan
 
     svc, nid, _ = make_plain_chat(tmp_path, [ai_message("", ASK_QUESTION)] * 3)
-    quiet_picker(svc)
     world = svc.chat.create_session(nid, deduce=False, started_on="world")["id"]
     deduce = svc.chat.create_session(nid, deduce=True, started_on="world")["id"]
     volume = f"volume:{plan.first_volume(svc.root, nid)}"

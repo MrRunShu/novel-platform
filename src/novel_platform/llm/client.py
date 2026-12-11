@@ -126,15 +126,6 @@ class ModelSelector:
         cur = self.current()
         return self._model(cur["provider"], cur["model"])
 
-    def get_pick_model(self) -> BaseChatModel:
-        """挑写作技巧用的模型。SKILL_PICK_MODEL 是按 .env 里 LLM_PROVIDER 那一家填的型号：
-        没填、或页面换到了别家，就用主模型。"""
-        provider = self.current()["provider"]
-        name = self._settings.skill_pick_model
-        if not name or provider != self._settings.llm_provider:
-            return self.get_model()
-        return self._model(provider, name)
-
     def _model(self, provider: str, model: str) -> BaseChatModel:
         key = (provider, model)
         with self._lock:

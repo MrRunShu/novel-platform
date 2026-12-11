@@ -23,6 +23,7 @@ from conftest import (
     chat_session,
     leave_opening,
     talk_reply,
+    write_skill,
 )
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
@@ -36,7 +37,7 @@ from novel_platform.chat.scope import WORLD
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import mainline_task
-from novel_platform.llm.client import PROMPTS_DIR, load_prompt
+from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_beats, parse_mainline
 from novel_platform.service import Service
 from novel_platform.storage import beats, db, lines, novels, plan, seeds, state
@@ -443,7 +444,6 @@ def test_mark_volume_step_done_and_new_volumes_start_undone(book):
 # ---- 流程扩到卷页：经 Service 和聊天 ----
 
 Q1 = PLAN_GUIDE["volume_steps"][0]["questions"][0]["question"]
-SKILLS = PLAN_GUIDE["volume_steps"][0]["skills"]
 FOLLOW_UP = json.dumps({"say": "好", "action": "ask", "question": "他为什么落海？", "fixed": 0, "skipped": []})
 ASK_ENDING = json.dumps({"say": "好", "action": "ask", "question": "", "fixed": 2, "skipped": []})
 ALL_ASKED = json.dumps({"say": "够了", "action": "draft", "question": "", "fixed": 0, "skipped": []})
@@ -506,25 +506,15 @@ def test_mainline_first_message_on_a_new_volume_goes_to_the_flow(tmp_path):
 
 
 @pytest.mark.volume_flow
-def test_mainline_respond_follow_up_limit_and_skills_are_found_before_every_answer(book, monkeypatch):
-    real = PROMPTS_DIR / "skills"
-    if not all((real / "03_卷纲" / f"{name}.md").exists() for name in SKILLS):
-        pytest.skip("技巧库不在仓库里（.gitignore），本机没有这四条")
-    monkeypatch.setenv("SKILLS_DIR", str(real))
-    picked = SKILLS[:3]
-    pick = json.dumps({"names": picked}, ensure_ascii=False)
-    replies = [
-        pick,
-        FOLLOW_UP,
-        pick,
-        FOLLOW_UP,
-        pick,
-        FOLLOW_UP,
-        pick,
-        ALL_ASKED,
-        pick,
-        mainline(*THREE, line=NEW_LINE),
-    ]
+def test_mainline_respond_follow_up_limit_and_skills_are_searched_before_every_answer(
+    book, monkeypatch, tmp_path_factory, fake_embedder
+):
+    lib = tmp_path_factory.mktemp("skills")  # 临时小库：测试不碰真库 prompts/skills
+    monkeypatch.setenv("SKILLS_DIR", str(lib))
+    titles = ["主线怎么起", "卷末怎么收", "冲突怎么升级", "别的技巧"]
+    for title in titles:
+        write_skill(lib, title, purpose=f"{title}的主旨")
+    replies = [FOLLOW_UP, FOLLOW_UP, FOLLOW_UP, ALL_ASKED, mainline(*THREE, line=NEW_LINE)]  # 没有挑技巧的调用了
     fake = FakeChat(responses=replies)
     flow = Flow(book, book.vols[0], fake)
     flow.start()
@@ -536,13 +526,13 @@ def test_mainline_respond_follow_up_limit_and_skills_are_found_before_every_answ
         ("question", "ending"),  # 追问到上限，改问第 2 个固定问题
     ]
     review = pv(flow.send({"action": "answer", "answers": {"ending": {"text": "打赢区域 boss"}}}))
-    assert review["kind"] == "review" and len(fake.calls) == 10
-    for n, (system, user) in enumerate(fake.calls):
-        if n % 2 == 0:  # 挑技巧：目录就是这一步的四条名单
-            assert system == load_prompt("skill_pick") and all(f"- {name}：" in user for name in SKILLS)
-        else:  # 回应和起草：带着挑出的三条全文
-            assert all(f"### {name}\n" in user for name in picked)
-    assert [c[0] for c in fake.calls[1::2]] == [load_prompt("mainline_respond")] * 4 + [load_prompt("mainline_draft")]
+    assert review["kind"] == "review" and len(fake.calls) == 5
+    assert len(fake_embedder.queries) == 5 and all(
+        q.startswith("主线") for q in fake_embedder.queries
+    )  # 每次调用前搜一次
+    for system, user in fake.calls:
+        assert 3 <= user.count("#### 主旨") <= 4  # 带着搜到的几条全文
+    assert [c[0] for c in fake.calls] == [load_prompt("mainline_respond")] * 4 + [load_prompt("mainline_draft")]
 
 
 @pytest.mark.volume_flow

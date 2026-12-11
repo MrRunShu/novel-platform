@@ -1,7 +1,7 @@
 import re
 
 import pytest
-from conftest import CAST_GUIDE, PLAN_GUIDE, all_marks, fake_id, make_service
+from conftest import CAST_GUIDE, PLAN_GUIDE, all_marks, fake_id, make_service, write_skill
 from fastapi.testclient import TestClient
 
 from novel_platform.errors import NotFound
@@ -1466,7 +1466,12 @@ def test_structure_writes_are_refused_while_the_card_is_being_written_and_log_no
     svc.writers.release(handle)
 
 
-def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_the_snapshot(tmp_path):
+def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_the_snapshot(
+    tmp_path, tmp_path_factory, monkeypatch
+):
+    library = tmp_path_factory.mktemp("skill_lib")
+    write_skill(library, "入席怎么写")
+    monkeypatch.setenv("SKILLS_DIR", str(library))
     client = make_client(tmp_path)
     nid = new_novel(client)
     vol = plan.first_volume(tmp_path, nid)
@@ -1475,12 +1480,10 @@ def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_th
     bundle_url = card_url(client, nid, cid, tail=f"/chapters/{first}/bundle")
     preview = client.get(bundle_url).json()
     assert preview["source"] == "preview" and preview["is_last"] is False
-    assert preview["preview"] is True and "不含模型挑选" in preview["preview_note"]
-    assert "一张卡的第一章" in preview["derived_switches"] and set(preview["skill_names"]) == {
-        "always",
-        "picked",
-        "switched",
-    }
+    assert "preview" not in preview and "preview_note" not in preview  # 预览和真写用同一份检索，没有「不含…」的说明
+    assert "一张卡的第一章" in preview["derived_switches"]
+    assert preview["skill_names"] == ["入席怎么写"]  # 技巧标题列表（B14：预览里就有，和真写一致）
+    assert "写作技巧" in [s["title"] for s in preview["sections"]]
     sections = {s["key"]: s["text"] for s in preview["sections"]}
     assert sections["task"] == "入席" and sections["end_state"] == "停在门口" and "endpoint" not in sections
     # 写完的章给开写时存下的那一份，不事后重拼

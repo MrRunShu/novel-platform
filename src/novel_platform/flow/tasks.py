@@ -28,7 +28,6 @@ class Task:
     block: str  # 用量统计的块名
     questions: list  # 指导文件里的固定问题
     max_rounds: int  # 追问次数上限，也是作者"再改改"的次数上限
-    skills: tuple  # 回应前程序按名单找的技巧
     draft_role: str  # 起草用的提示词角色
     respond_role: str  # 回应用的提示词角色
     parse: Callable[[str, dict], dict]  # (模型回复, ctx) -> 草稿
@@ -144,7 +143,6 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
         block=_WORLD_BLOCK,
         questions=step["questions"],
         max_rounds=step["max_rounds"],
-        skills=tuple(step["skills"]),
         draft_role="worldbuild_draft",
         respond_role="worldbuild_respond",
         parse=parse,
@@ -256,7 +254,6 @@ def mainline_task(step: dict) -> Task:
         block=_MAINLINE_BLOCK,
         questions=step["questions"],
         max_rounds=step["max_rounds"],
-        skills=tuple(step["skills"]),
         draft_role="mainline_draft",
         respond_role="mainline_respond",
         parse=parse,
@@ -314,7 +311,6 @@ def volume_outline_task(step: dict, spec: str) -> Task:
         block=_OUTLINE_BLOCK,
         questions=step["questions"],
         max_rounds=step["max_rounds"],
-        skills=tuple(step["skills"]),
         draft_role="plan_outline_draft",
         respond_role="",
         parse=parse,

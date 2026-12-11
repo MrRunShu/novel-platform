@@ -10,7 +10,6 @@ from conftest import (
     chat_send,
     chat_session,
     plan_reply,
-    quiet_picker,
     write_skill,
 )
 
@@ -109,17 +108,17 @@ def test_card_pages_get_the_card_prompt_with_the_whole_volume_outline(tmp_path, 
     assert ("plan_card_chapters" in names) is not new_card
 
 
-def test_each_page_reads_its_own_skill_cell_and_deduce_wins(tmp_path, tmp_path_factory, monkeypatch):
+def test_every_page_has_the_same_find_skills_tool_and_deduce_wins(tmp_path, tmp_path_factory, monkeypatch):
     library = tmp_path_factory.mktemp("skills")
-    write_skill(library, "卷的技巧", cell="03_卷纲")
-    write_skill(library, "卡的技巧", cell="04_卡规划")
+    write_skill(library, "卷的技巧", purpose="卷的主旨")
+    write_skill(library, "卡的技巧", purpose="卡的主旨")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, fake = make(tmp_path)
     scope = f"volume:{volume}"
-    on_volume = tools_of(svc, nid, scope)["list_skills"].func()[0]
-    on_card = tools_of(svc, nid, scope, new_card=True)["list_skills"].func()[0]
-    assert "卷的技巧" in on_volume and "卡的技巧" not in on_volume
-    assert "卡的技巧" in on_card and "卷的技巧" not in on_card
+    on_volume = tools_of(svc, nid, scope)["find_skills"].func(query="卷的主旨")[0]
+    on_card = tools_of(svc, nid, scope, new_card=True)["find_skills"].func(query="卡的主旨")[0]
+    assert "### 卷的技巧" in on_volume and "### 卡的技巧" in on_volume  # 不再按页面分格子：库里有就搜得到
+    assert on_card.index("### 卡的技巧") < on_card.index("### 卷的技巧")  # 搜的话题不同，排序跟着变
     assert "create_card" not in tools_of(svc, nid, scope)
     session = svc.chat.create_session(nid, deduce=True, started_on=scope)
     fake.script += [ai_message("好"), ai_message("推演名")]
@@ -306,37 +305,24 @@ def test_only_the_volume_page_can_write_the_volume_notes(tmp_path):
 # ---- 整卷、故事卡带着写作技巧聊（世界观页先想后答，见 test_chat_thinking.py）----
 
 
-@pytest.mark.parametrize("stage, layer", [("volume", "卷"), ("card", "卡")])
-def test_each_chat_mode_gets_its_layer_skills_and_can_read_the_listed_ones(
-    tmp_path, tmp_path_factory, monkeypatch, stage, layer
+@pytest.mark.parametrize("new_card", [False, True])
+def test_the_volume_and_card_chats_explain_that_skills_come_with_each_turn_and_keep_them_out_of_the_system_prompt(
+    tmp_path, tmp_path_factory, monkeypatch, new_card
 ):
     library = tmp_path_factory.mktemp("skills")
-    for each in ("全书", "卷", "卡"):
-        write_skill(library, f"{each}保底", 层=each, 保底="是", 正文=f"{each}保底的原文")
-        write_skill(library, f"{each}目录条", 层=each, 正文=f"{each}目录条的原文")
-    write_skill(library, "卖点一句话", cell="02_总纲", 层="全书", 保底="是", 正文="卖点的原文")
+    write_skill(library, "卷的技巧", purpose="卷的主旨")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, fake = make(tmp_path)
-    picker = quiet_picker(svc)
-    scope = f"volume:{volume}"
-    kwargs = {"new_card": stage == "card"}
-    system = system_of(svc, nid, fake, scope, new_card_page=kwargs["new_card"])
-
-    assert f"{layer}保底的原文" in system and f"{layer}目录条" not in system  # 其余技巧不在系统提示里，每轮另挑
-    asked = picker.calls[0][1]
-    assert f"- {layer}目录条：" in asked
-    for other in {"全书", "卷", "卡"} - {layer}:
-        assert f"{other}保底" not in system and f"{other}目录条" not in asked
-    assert "不要主动查" in system and "先用 read_skill 读再回答" not in system
-    assert "卖点的原文" not in system
-    tools = tools_of(svc, nid, scope, **kwargs)
-    assert f"{layer}目录条的原文" in tools["read_skill"].func(name=f"{layer}目录条")[0]
-    assert f"- {layer}目录条：" in tools["list_skills"].func()[0]
+    system = system_of(svc, nid, fake, f"volume:{volume}", new_card_page=new_card)
+    assert load_prompt("chat_skills").strip() in system  # 说明每轮会附技巧、怎么再搜
+    assert "卷的主旨" not in system and "卷的技巧" not in system  # 技巧全文不在系统提示里，也没有「常备」
+    assert "卷的主旨" in said_of(fake)  # 作者这一轮的消息里有（只在这次调用里，见 test_chat_pick.py）
+    assert "find_skills" in set(tools_of(svc, nid, f"volume:{volume}", new_card=new_card))
 
 
 def test_the_world_page_system_prompt_carries_no_skills(tmp_path, tmp_path_factory, monkeypatch):
     library = tmp_path_factory.mktemp("skills")
-    write_skill(library, "卷保底", 层="卷", 保底="是", 正文="卷保底的原文")
+    write_skill(library, "卷保底", purpose="卷保底的原文")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, _ = make(tmp_path)
     plan.write_outline(svc.root, nid, OUTLINE, volume=volume)  # 开书结束，世界观页是普通聊天

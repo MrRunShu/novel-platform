@@ -5,13 +5,13 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import cache
 from pathlib import Path
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.skills.switches import read_genres_whitelist
 from novel_platform.storage import db
 from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
@@ -88,6 +88,17 @@ def rename(root: Path, novel_id: str, title: str) -> None:
 
 
 MAX_GENRES = 3
+
+
+@cache
+def _genres_file() -> tuple[str, ...]:
+    path = Path(__file__).resolve().parents[1] / "prompts" / "genres.json"
+    return tuple(json.loads(path.read_text(encoding="utf-8")))
+
+
+def read_genres_whitelist() -> list[str]:
+    """题材名单（prompts/genres.json）。它是书的元数据的一部分，不是技巧库的东西，所以放在这里；每次返回新列表，调用方随便改。"""
+    return list(_genres_file())
 
 
 def keep_genres(genres: list) -> tuple[list[str], list]:

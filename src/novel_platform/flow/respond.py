@@ -4,31 +4,19 @@
 不信模型：固定问题不能悄悄跳过，追问有次数上限，问号不能藏在 say 里。
 """
 
-import logging
 import re
 
-from langchain_core.language_models import BaseChatModel
+from novel_platform.skills import retrieve
 
-from novel_platform.skills import library
-from novel_platform.skills.pick import pick_from
-
-_log = logging.getLogger(__name__)
-SKILLS_GIVEN = 3  # 每次回应最多给模型几条技巧全文
 FOLLOWUP_ID = "followup"  # 追问没有固定问题的 id，回答用这个
 _CLOSERS = "」』”’）)\"'》】"  # 问号后面可能跟的引号、括号
 # 一句：句末标点（连着的几个）加后面的引号括号；换行归后一句开头
 _SENTENCE = re.compile(r"\n?[^。！？!?\n]*(?:[。！？!?]+[" + re.escape(_CLOSERS) + "]*)?")
 
 
-def step_skills(model: BaseChatModel, names: tuple[str, ...], answer: str, *, block: str, genres: list[str]) -> str:
-    """本步名单里的技巧全文。不超过 SKILLS_GIVEN 条全给；更多时按作者这次的回答挑，挑失败给名单前几条。
-    名单里技巧库没有的名字跳过，记一条警告（名字拼错了不该悄悄没人知道）。"""
-    listed = [skill for name in names if (skill := library.get(name))]
-    if missing := [name for name in names if not library.get(name)]:
-        _log.warning("本步的技巧名单里有技巧库没有的名字，已跳过：%s", "、".join(missing))
-    if len(listed) > SKILLS_GIVEN:
-        listed = pick_from(model, listed, answer, block=block, genres=genres)[:SKILLS_GIVEN] or listed[:SKILLS_GIVEN]
-    return library.render(listed)
+def step_skills(answer: str, *, step_title: str, genres: list[str]) -> str:
+    """本步要用的技巧全文：拿步骤名、作者这次的回答和题材去检索。刚进入这一步、作者还没回答时 answer 是空串。"""
+    return retrieve.skills_text(retrieve.make_query(step_title, genres=genres, fields=[("作者的回答", answer)]))
 
 
 def _sentences(text: str) -> list[str]:
