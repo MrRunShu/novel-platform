@@ -259,6 +259,19 @@ def parse_respond(reply: str) -> dict:
     return _validate(Respond, extract_json(reply), "回应回复").model_dump()
 
 
+class ReviewTalk(BaseModel):
+    """看稿时对作者一句话的判断：讨论（稿不动）还是改稿，外加回作者的一句话。多余的字段一律忽略。"""
+
+    say: NonEmptyStr
+    action: Literal["discuss", "revise"]
+
+
+def parse_review_talk(reply: str) -> dict:
+    """看稿时的判断回复：{'say', 'action'}。找不到 JSON 或结构不合格抛 AgentOutputError。
+    只管形状；改稿次数用没用完由流程图判断。"""
+    return _validate(ReviewTalk, extract_json(reply), "看稿判断回复").model_dump()
+
+
 # 单独成行的【名】；正文行内的【火球术】不是分隔符
 _DOC_TAG = re.compile(r"^[ \t\r]*【([^【】\n]+)】[ \t\r]*$", re.MULTILINE)
 _NEW_DOC_NAME_MAX = 12  # 比设定名上限（30）严：正文里单独成行的长短语多半是小标题，不是新文件
@@ -280,31 +293,35 @@ def parse_docs(reply: str, names: list[str], taken_names: Optional[set[str]] = N
     【名.md】等价于【名】。names 里缺文件或内容为空抛 AgentOutputError。
     taken_names 为 None：只认 names 里的名字，别的【…】不当分隔。
     taken_names 不为 None：它是不允许占用的名字（已有的全部设定名）；名字合法且不超过 12 字的其它单独成行的【X】
-    当作新文件，一次回复最多 5 个，超出的当正文；X 与 names 或 taken_names 重名抛 AgentOutputError。
+    当作新文件，一次回复最多 5 个，超出的当正文。X 是已有设定、但不在 names 里（不归这一步改）：这一段整段丢掉、记一条日志，
+    不报错——作者已有的那份设定不动，报错重问模型多半还会再写，流程就卡在出错暂停。
     已知局限：正文里单独成行的短词（如【火球术】）仍会被当成新文件，这由 Service 和提示词约束（只在允许新增派系时才开这个模式）。"""
-    tags = []  # (名字, 标签行起点, 标签行终点)，同名只认第一次出现
+    tags = []  # (名字, 标签行起点, 标签行终点)，同名只认第一次出现；名字为 None 是要丢掉的段（只当分隔）
     seen = set()
     for match in _DOC_TAG.finditer(reply):
         name = match.group(1).strip().removesuffix(".md")
         if name in seen:
             continue
         if name not in names:
-            if taken_names is None or not _is_new_doc_name(name):
+            if taken_names is None:
                 continue
             if name in taken_names:
-                raise AgentOutputError(f"新文件的名字和已有设定重名：{name}")
-            if len(seen - set(names)) >= _NEW_DOC_MAX:
+                logger.warning(f"起草回复写了不归这一步改的已有设定【{name}】，这一段丢掉")
+                tags.append((None, match.start(), match.end()))
+                continue
+            if not _is_new_doc_name(name) or len(seen - set(names)) >= _NEW_DOC_MAX:
                 continue
         seen.add(name)
         tags.append((name, match.start(), match.end()))
     sections = {}
     for i, (name, _, end) in enumerate(tags):
         stop = tags[i + 1][1] if i + 1 < len(tags) else len(reply)
-        sections[name] = reply[end:stop].strip()
+        if name is not None:
+            sections[name] = reply[end:stop].strip()
     for name in names:
         if not sections.get(name):
             raise AgentOutputError(f"起草回复缺少文件：{name}")
-    new_names = [name for name, _, _ in tags if name not in names]
+    new_names = [name for name, _, _ in tags if name is not None and name not in names]
     for name in new_names:
         if not sections[name]:
             raise AgentOutputError(f"新文件内容是空的：{name}")

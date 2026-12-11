@@ -193,6 +193,17 @@ def _asked(call: dict, result: str) -> Optional[dict]:
     }
 
 
+def flow_drafts(messages: list) -> list[dict]:
+    """记忆里所有 flow_draft 事件（固定流程出的每一版稿）的 data，按先后。"""
+    return [
+        e["data"]
+        for m in messages
+        if isinstance(m, AIMessage)
+        for e in m.additional_kwargs.get("events", [])
+        if e["event"] == "flow_draft"
+    ]
+
+
 def history_items(messages: list, event_names: tuple[str, ...]) -> Iterator[dict]:
     """页面刷新后要看到的东西，按发生顺序。"""
     calls: dict[str, dict] = {}
@@ -203,12 +214,15 @@ def history_items(messages: list, event_names: tuple[str, ...]) -> Iterator[dict
                 yield {"role": "event", **shown}
         elif isinstance(message, AIMessage):
             calls.update({c["id"]: c for c in message.tool_calls})
-            stopped = message.additional_kwargs.get("stopped")
-            text = message.text if stopped is None else stopped
+            extra = message.additional_kwargs
+            stopped = extra.get("stopped")
+            # 记了 shown 的（固定流程出稿的那条）：content 里的稿摘要是给模型看的，作者看 shown
+            text = extra["shown"] if "shown" in extra else message.text if stopped is None else stopped
             if text.strip():
                 yield {"role": "assistant", "text": text}
             if stopped is not None:
                 yield {"role": "event", "event": "stopped", "data": {}}
+            yield from ({"role": "event", **e} for e in extra.get("events", []) if e["event"] in event_names)
         elif isinstance(message, ToolMessage):
             if message.name == ASK_TOOL and message.tool_call_id in calls:
                 data = _asked(calls[message.tool_call_id], context.card_answer_part(message.text))

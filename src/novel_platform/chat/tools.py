@@ -314,7 +314,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             return failed(f"没改成 {ref}", exc)
         text, events = f"已改：{summary}", [_event("changed", change_id=change_id, ref=ref, summary=summary)]
         if volume and (beat_ids := place_beats_for_new_scenes(root, novel_id, volume, before, new_text)):
-            text += f"。另外按“关键场景”一节在这一卷的节拍表里放了 {len(beat_ids)} 个待确认的节拍，作者点“采纳”才算数。"
+            text += f"。另外按“主线”一节在这一卷的节拍表里放了 {len(beat_ids)} 个待确认的节拍，作者点“采纳”才算数。"
             events.append(_event("beats_placed", volume=volume, beat_ids=beat_ids))
         return text, events
 

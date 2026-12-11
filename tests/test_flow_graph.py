@@ -742,25 +742,26 @@ def test_cast_step_creates_new_faction_file_from_draft(tmp_path):
     assert env.doc("食人村") is None
 
 
-def test_new_faction_clashing_with_existing_doc_goes_to_error_pause(tmp_path):
+def test_existing_doc_outside_the_step_is_dropped_not_a_name_clash(tmp_path):
     clash = DOC_CAST + "\n【总纲】\n冒名的总纲"  # 总纲不是 cast 步的文件，却是已有设定名
-    env = Env(tmp_path, [DRAFT, clash, clash], ["cast"], guide=CAST_GUIDE)
+    env = Env(tmp_path, [DRAFT, clash], ["cast"], guide=CAST_GUIDE)
     env.start()
-    v = pv(env.send(ANSWER_IDEA))
-    assert v["kind"] == "error" and "总纲" in v["message"]
-    assert env.changes() == []
-    env.fake.refill(DOC_CAST)
-    assert pv(env.send(RETRY))["kind"] == "review"
+    r = pv(env.send(ANSWER_IDEA))
+    assert r["kind"] == "review"
+    assert [d["name"] for d in r["docs"]] == ["主角派系", "敌对派系"]
+    assert "冒名" not in r["docs"][1]["text"]  # 丢掉的段不并进上一份文件
+    env.send(SAVE)
+    assert env.doc("总纲")["text"] == ""
+    assert {c["ref"] for c in env.changes()} == {env.ref("主角派系"), env.ref("敌对派系")}
 
 
-def test_new_faction_clashing_with_author_added_faction_is_rejected(tmp_path):
-    env = Env(
-        tmp_path, [DRAFT, DOC_CAST + "\n【黑市】\n新的", DOC_CAST + "\n【黑市】\n新的"], ["cast"], guide=CAST_GUIDE
-    )
-    docs.create_faction(tmp_path, env.nid, "黑市", env.categories)  # 作者之前手动加的派系也算已有名字
+def test_author_added_faction_outside_the_step_is_left_as_it_is(tmp_path):
+    env = Env(tmp_path, [DRAFT, DOC_CAST + "\n【黑市】\n新的"], ["cast"], guide=CAST_GUIDE)
+    docs.create_doc(tmp_path, env.nid, "角色设计", "黑市", "作者写的黑市", env.categories)
     env.start()
-    v = pv(env.send(ANSWER_IDEA))
-    assert v["kind"] == "error" and "黑市" in v["message"]
+    assert pv(env.send(ANSWER_IDEA))["kind"] == "review"
+    env.send(SAVE)
+    assert env.doc("黑市")["text"] == "作者写的黑市\n"
 
 
 def test_step_without_faction_docs_ignores_extra_labels(tmp_path):
@@ -836,3 +837,50 @@ def test_flow_reply_shapes():
     ):
         with pytest.raises(ValidationError):
             FLOW_REPLY.validate_python(bad)
+
+
+# ---- 主角已移到派系文件后，改人物的步骤能改到它 ----
+
+POWER_GUIDE = _guide(
+    [
+        {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
+        {"name": "未分配", "spec": "还没定派系的人物", "category": "角色设计"},
+    ],
+    [
+        {
+            "id": "power",
+            "title": "金手指",
+            "intro": "主角的金手指",
+            "docs": ["未分配"],
+            "questions": [_question("idea", "金手指")],
+            "required": ["idea"],
+        },
+    ],
+)
+_CARAVAN = "主角所属的车队。\n\n## 陈平\n标签：主角\n\n车队成员。"
+
+
+def test_power_step_can_rewrite_the_faction_file_the_protagonist_lives_in(tmp_path):
+    rewritten = "【永火车队】\n主角所属的车队。\n\n## 陈平\n标签：主角\n\n车队成员，有杀戮系统。\n【未分配】\n## 反派\n标签：反派"
+    env = Env(tmp_path, [DRAFT, rewritten], ["power"], guide=POWER_GUIDE)
+    docs.create_doc(tmp_path, env.nid, "角色设计", "永火车队", _CARAVAN, env.categories)
+    env.start()
+    r = pv(env.send(answer("idea", "杀戮系统")))
+    assert r["kind"] == "review"
+    assert "### 永火车队" in env.fake.calls[-1][1].split("## 前面步骤已定稿的设定")[0]  # 列进本步要写的文件
+    out = env.send(SAVE)
+    assert "__interrupt__" not in out
+    assert "杀戮系统" in env.doc("永火车队")["text"]
+    assert [p["name"] for p in env.doc("永火车队")["people"]] == ["陈平"]
+    assert {r["ref"] for r in out["results"]} == {env.ref("永火车队"), env.ref("未分配")}
+
+
+def test_two_people_with_the_same_name_in_one_draft_file_are_rewritten_before_review(tmp_path):
+    dup = "【未分配】\n## （待定）\n标签：主角\n\n## （待定）\n标签：反派"  # 存下时会被判重名，起草时就要让模型重写
+    good = "【未分配】\n## 主角（名字待定）\n标签：主角\n\n## 反派（名字待定）\n标签：反派"
+    env = Env(tmp_path, [DRAFT, dup, good], ["power"], guide=POWER_GUIDE)
+    env.start()
+    r = pv(env.send(answer("idea", "杀戮系统")))
+    assert r["kind"] == "review" and "重名的人物：（待定）" in env.fake.calls[-1][1]
+    assert "__interrupt__" not in env.send(SAVE)
+    assert [p["name"] for p in env.doc("未分配")["people"]] == ["主角（名字待定）", "反派（名字待定）"]

@@ -60,22 +60,46 @@ def _doc_texts(ctx: dict) -> dict[str, str]:
 # ---- 世界观：每一站一个任务 ----
 
 
+# 主角所在的派系文件（不是本步指导文件里登记的）在「本步任务」里的说明
+_PROTAGONIST_FACTION_SPEC = (
+    "主角现在在这个派系文件里，本步要改主角就改这份。文件最前面是派系介绍，照原样保留；"
+    "之后每个人物一个小节，格式和上面的人物文件一样；其他人物照原样保留，只改本步要改的地方。"
+)
+
+
+def _protagonist_factions(ctx: dict, names: list[str]) -> list[str]:
+    """有标签「主角」的人物所在、且不在 names 里的派系名（按设定顺序）。
+    开书第 2 步可能把主角写进新派系文件；之后改人物的步骤要能改到这份，否则模型只能把主角写成"新文件"，和已有设定重名。"""
+    found = docs.list_docs(ctx["root"], ctx["novel_id"], ctx["categories"])
+    return [
+        d["name"]
+        for d in found
+        if d["kind"] == docs.FACTION and d["name"] not in names and any("主角" in p["tags"] for p in d["people"])
+    ]
+
+
 def _world_task(step: dict, specs: dict, categories: dict) -> Task:
-    names = list(step["docs"])
-    brief = {
-        "title": step["title"],
-        "required": step["required"],
-        "docs": [{"name": n, "spec": specs[n]} for n in names],
-        "questions": step["questions"],
-    }
-    new_category = docs.faction_category() if docs.faction_category() in {categories[n] for n in names} else None
+    fixed_names = list(step["docs"])
+    new_category = docs.faction_category() if docs.faction_category() in {categories[n] for n in fixed_names} else None
+
+    def step_names(ctx) -> list[str]:
+        """本步可改的文件：指导文件登记的；写人物的步再加上主角现在所在的派系文件。每次现算（主角可能刚移过去）。"""
+        return fixed_names + (_protagonist_factions(ctx, fixed_names) if new_category else [])
+
+    def brief(ctx) -> dict:
+        return {
+            "title": step["title"],
+            "required": step["required"],
+            "docs": [{"name": n, "spec": specs.get(n, _PROTAGONIST_FACTION_SPEC)} for n in step_names(ctx)],
+            "questions": step["questions"],
+        }
 
     def respond_input(ctx, state, asked, skills_text):
-        return context.respond_input(brief, _answers(state, step["id"]), _doc_texts(ctx), asked, skills_text)
+        return context.respond_input(brief(ctx), _answers(state, step["id"]), _doc_texts(ctx), asked, skills_text)
 
     def draft_input(ctx, state):
         answers = _answers(state, step["id"])
-        return context.world_draft_input(brief, answers, state["idea"], _doc_texts(ctx), state["revisions"])
+        return context.world_draft_input(brief(ctx), answers, state["idea"], _doc_texts(ctx), state["revisions"])
 
     def mark_done(ctx):
         state.mark_world_done(ctx["root"], ctx["novel_id"], step["id"])
@@ -83,10 +107,12 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
     def parse(reply, ctx):
         # 新文件不能占用任何已有的设定名
         taken = set(_doc_texts(ctx)) if new_category else None
-        drafts = parse_draft(reply, names, taken_names=taken, reserved=EXTRAS)
+        drafts = parse_draft(reply, step_names(ctx), taken_names=taken, reserved=EXTRAS)
         for name, text in drafts["docs"].items():  # 写盘时才发现会让整步出错暂停；这里让模型重写一次
+            if (categories.get(name) or new_category) != docs.faction_category():
+                continue  # 不登记的名字只会是派系：主角所在的派系文件或新派系
             try:
-                docs.check_fixed_intro(name, docs.split_doc(text)[0])
+                docs.check_faction_text(name, text)
             except InvalidInput as exc:
                 raise AgentOutputError(f"{name}：{exc}") from exc
         return drafts
@@ -96,8 +122,8 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
         categories = ctx["categories"]
         written = []
         for name, text in draft["docs"].items():
-            if name in names:
-                found = docs.find_by_name(root, novel_id, name, categories)
+            found = docs.find_by_name(root, novel_id, name, categories)
+            if found:  # 指导文件登记的，或主角所在的派系文件
                 ref = refs.make_ref(found["kind"], found["id"])
                 summary = f"补完世界观：{step['title']}"
                 change_id = changes.apply_write(root, novel_id, ref, text, "ai", categories, summary=summary)

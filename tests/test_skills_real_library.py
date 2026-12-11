@@ -19,10 +19,10 @@ def skills():
 
 def test_every_file_has_exactly_the_ten_header_keys_and_loads():
     files = sorted(REAL.rglob("*.md"))
-    assert len(files) == 476
+    assert len(files) == 463
     for path in files:
         library.parse_skill_file(path)  # 缺字段、多字段、取值不合法都会抛 InvalidInput
-    assert len(library.load_library(REAL)) == 476
+    assert len(library.load_library(REAL)) == 463
 
 
 def test_every_skill_has_usage_and_no_source_or_note_field(skills):

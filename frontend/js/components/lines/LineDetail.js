@@ -199,7 +199,7 @@ export default {
             <template v-if="readonly"><span v-for="f in flags" :key="f.field" class="lflag lflag--static" :class="{ 'lflag--on': f.on }" :title="f.tip">{{ f.label }}</span></template>
             <button v-else v-for="f in flags" :key="f.field" type="button" class="lflag" :class="{ 'lflag--on': f.on }" :aria-pressed="f.on" :title="f.tip" @click="toggleFlag(f)">{{ f.label }}</button>
           </div>
-          <p v-for="t in texts" :key="t.field" class="lprops__row"><span class="lprops__k">{{ t.label }}</span>
+          <p v-for="t in (line.is_main ? [] : texts)" :key="t.field" class="lprops__row"><span class="lprops__k">{{ t.label }}</span>
             <span v-if="readonly" class="inline-name__text lprops__v" :class="{ 'lprops__v--empty': !line[t.field] }">{{ line[t.field] || '—' }}</span>
             <InlineName v-else :value="line[t.field]" :label="t.label" :placeholder="t.holder" :max="500" :save="t.save"><span class="inline-name__text lprops__v" :class="{ 'lprops__v--empty': !line[t.field] }">{{ line[t.field] || t.holder }}</span></InlineName>
           </p>

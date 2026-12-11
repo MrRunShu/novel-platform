@@ -222,6 +222,11 @@ def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
     assert [s["phase"] for s in steps] == ["question"] * 4 + ["done"]
     assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
     assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
+    # 第 2 站把主角放进新派系，第 3 站（金手指）改的是那一份，没有在未分配里另抄一个主角
+    crew = docs.find_by_name(tmp_path, nid, fake_app.CREW, svc.categories)
+    assert [p["name"] for p in crew["people"]] == [fake_app.HERO]
+    unassigned = docs.find_by_name(tmp_path, nid, "未分配", svc.categories)
+    assert [p["name"] for p in unassigned["people"]] == ["反派（名字待定）"]
 
 
 @pytest.mark.volume_flow

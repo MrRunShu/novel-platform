@@ -186,7 +186,7 @@ def propose_outline(root, novel_id, volume, categories, model, *, task: dict, in
 def write_ai_outline(
     root: Path, novel_id: str, volume: str, categories: dict[str, str], body: str, summary: str
 ) -> dict:
-    """把 AI 写的卷纲落进这一卷（记改动、可撤销），再按它的关键场景放待确认的建议节拍。返回 {change_id, beat_ids}。
+    """把 AI 写的卷纲落进这一卷（记改动、可撤销），再按它的“主线”一节放待确认的建议节拍。返回 {change_id, beat_ids}。
     "让 AI 提方向"采纳卷纲、卷页流程的卷纲一步存下都走这里（采纳时只有写卷纲失败才还回草稿，所以两步分开调）。"""
     change_id = _write_outline(root, novel_id, volume, categories, body, summary)
     return {"change_id": change_id, "beat_ids": place_idea_beats(root, novel_id, volume, body)}

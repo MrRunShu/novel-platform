@@ -388,12 +388,11 @@ def test_rejecting_restores_the_changes_of_kept_chapters_too(tmp_path):
     assert [s["chapter_id"] for s in person_shifts(tmp_path, nid, vol, card)] == [first]
 
 
-def test_the_model_sees_the_existing_changes_and_is_told_the_program_keeps_them(tmp_path):
+def test_the_model_sees_the_existing_changes(tmp_path):
     svc, nid, vol, card, fake, _first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
     svc.plan_card_chapters(nid, vol, card)
-    system, user = fake.calls[0]
+    _system, user = fake.calls[0]
     assert "人物状态变化：罗兰：怕→不怕；资源变化：罗兰使用银币" in user
-    assert "沿用的章已有的人物状态变化和资源变化（【现有章表】里列着）由程序保留" in system
 
 
 def all_person_shifts(tmp_path, nid):

@@ -25,7 +25,7 @@ from novel_platform.storage import beats, changes, docs, plan, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 ENGINE = "爽点来源：靠读懂规则翻盘\n节奏：三章一个小高潮（✦ AI 建议）"
-OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 关键场景\n- 大厅：领手册"
+OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 主线\n- 大厅：领手册"
 
 
 def make(tmp_path, script=()):
@@ -119,7 +119,7 @@ def test_an_empty_outline_and_a_faction_with_new_people_are_refused_but_filled_c
     assert events == [] and "draft_content" in text
     assert create(template_id="faction", parent_ref="角色设计", name="商会", content="一个商会")[1]
     plan.write_outline(svc.root, nid, OUTLINE, volume=volume)
-    assert edit(ref=f"outline:{volume}", new_text=OUTLINE + "\n\n## 卷末钩子\n名字", summary="补钩子")[1]
+    assert edit(ref=f"outline:{volume}", new_text=OUTLINE + "\n\n## 想要、阻碍、卷末状态\n名字", summary="补钩子")[1]
     abilities_doc = ref_of(svc, nid, "能力与规则")  # 不走起草的设定照常直接写
     assert edit(ref=abilities_doc, new_text="力量来自手册", summary="写")[1]
 

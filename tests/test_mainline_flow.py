@@ -18,11 +18,14 @@ from conftest import (
     FakeToolChat,
     ai_message,
     chat_history,
+    chat_memory,
     chat_send,
     chat_session,
     leave_opening,
+    talk_reply,
 )
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from sqlalchemy import inspect, select, text
@@ -861,7 +864,10 @@ def test_mainline_preview_existing_line_takes_the_main_lines_colour_and_role(tmp
 @pytest.mark.volume_flow
 def test_mainline_draft_replaced_by_a_revision_and_dropped_by_skip(tmp_path):
     revised = (node("被渔船救起"), node("卷末夺船"))
-    page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE), mainline(*revised, line=NEW_LINE)])
+    page = Page(
+        tmp_path,
+        [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE), talk_reply("revise"), mainline(*revised, line=NEW_LINE)],
+    )
     page.send("掉在海中央")
     page.send("换一个开头")
     preview = page.pending()["preview"]
@@ -883,7 +889,7 @@ def test_review_without_preview_sends_the_draft_without_the_key(tmp_path):
 
     page.svc.volume_tasks["mainline"] = dataclasses.replace(task, parse=parse)
     [drafted] = events_named(page.send("掉在海中央"), "flow_draft")
-    assert set(drafted) == {"docs", "can_revise"}
+    assert set(drafted) == {"docs", "can_revise", "scope", "task", "title", "version", "revisions"}
     assert "preview" not in page.pending() and "preview" not in page.outline()["flow"]
 
 
@@ -891,8 +897,10 @@ def test_review_without_preview_sends_the_draft_without_the_key(tmp_path):
 def test_mainline_drafted_note_points_to_the_suggestion_card(tmp_path):
     page = Page(tmp_path, [RESPOND_DRAFT, mainline(*THREE, line=NEW_LINE)])
     page.send("掉在海中央")
+    note = "（起草了：主线：求生；稿在聊天的建议卡里，采纳后在节拍表和线页面里看到）"
+    last = [m for m in chat_memory(page.svc, page.nid, page.scope) if isinstance(m, AIMessage)][-1]
+    assert last.content.endswith(note)  # 摘要只留给模型
     history = chat_history(page.svc, page.nid, page.scope)["messages"]
-    last = [m["text"] for m in history if m["role"] == "assistant"][-1]
-    assert last.endswith("（起草了：主线：求生；稿在聊天的建议卡里，采纳后在节拍表和线页面里看到）")
+    assert all("起草了" not in m["text"] for m in history if m["role"] == "assistant")
     # 世界观开书起草后那句不变
     assert _drafted([{"name": "总纲"}], WORLD) == "（起草了：总纲；稿在页面上，存下后可在设定里看到）"

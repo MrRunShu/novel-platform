@@ -122,6 +122,7 @@ export const LABELS = {
     adopted: "✓ 已采纳",
     adoptedTag: "已采纳",
     rejectedTag: "已拒绝",
+    oldTag: "旧版", // 卷页主线改过稿后，聊天里留下的上一版建议卡
     undone: "已撤销",
     undo: "撤销",
     collapse: "收起",
@@ -908,6 +909,7 @@ export const BEATS = {
 // 聊天顶上的对话列表（画布 Volume 右边聊天顶栏）
 export const CHAT_SESSIONS = {
   menu: "这本书的对话",
+  retrySaid: "重试", // 流程停在出错、这个对话里作者还没说过话时，点「重试」替作者发的那句话
   buttonTitle: (name) => `${name}（点开切换对话）`,
   newChat: "＋ 新对话",
   newDeduce: "＋ 新推演",
@@ -946,6 +948,7 @@ export const CHAT_SESSIONS = {
   thought: (names) => (names.length ? `想过了 · 查过：${names.join(" · ")}` : "想过了"),
   thinkFailed: (reason) => `这次没想成：${reason}`,
   draftTitle: (title) => `起草稿：${title}`,
+  draftVersion: (title, n) => `起草稿：${title}（第 ${n} 版）`,
   draftFold: "收起",
   draftOpen: "展开全文",
   // 开书的固定步骤（步骤条、稿下面的按钮）
@@ -960,4 +963,8 @@ export const CHAT_SESSIONS = {
   outlineFirst: "主线已经定了。说一句你对卷纲的想法，或者就说「写吧」，我按主线写一稿卷纲。", // 已定主线的卷进来的开场白
   flowSave: "存下，下一步",
   flowReviseHint: "想改直接说一下",
+  // 固定流程的稿出现在别的页面的聊天里：按钮不在这里，给一行去流程自己页面的链接
+  flowGoVolume: "去卷纲页存下 ›",
+  flowGoWorld: "去世界观页存下 ›",
+  flowSaved: "已存下", // 世界观、卷纲的稿里作者存下的那一版
 };

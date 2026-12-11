@@ -5,6 +5,7 @@
 """
 
 import pytest
+from conftest import talk_reply
 from test_mainline_flow import (
     FOLLOW_UP,
     NEW_LINE,
@@ -22,11 +23,7 @@ from novel_platform.llm.client import load_prompt
 from novel_platform.service import FLOW_DB
 from novel_platform.storage import changes, novels, plan
 
-OUTLINE = (
-    "## 这一卷讲什么\n主角抱着木板漂到荒岛，最后打赢区域 boss\n\n"
-    "## 主线与副线\n**主线**：从海上活下来\n\n"
-    "## 关键场景\n- 主角在海上：抱住木板；风浪；活下来"
-)
+OUTLINE = "## 这一卷讲什么\n主角抱着木板漂到荒岛，最后打赢区域 boss\n\n## 主线\n- 主角在海上：抱住木板；风浪；活下来"
 REVISED = OUTLINE.replace("区域 boss", "区域 boss，留下悬念")
 BEATS_SECTION = "## 这一卷已确认的节拍（主线，按顺序）"
 REVISIONS_SECTION = "## 作者看过上一稿后提的修改要求（按先后，后面的优先）"
@@ -114,14 +111,14 @@ def test_saving_the_mainline_drafts_the_outline_at_once_and_saving_it_ends_the_f
 
 @pytest.mark.volume_flow
 def test_the_outline_can_be_revised_twice(tmp_path):
-    page = page_with_mainline_done(tmp_path, [OUTLINE, REVISED, REVISED])
+    page = page_with_mainline_done(tmp_path, [OUTLINE, talk_reply("revise"), REVISED, talk_reply("revise"), REVISED])
     page.send("写吧")
     first = page.send("卷末钩子再狠一点")
     [step] = events_named(first, "step")
     assert step["can_revise"] is True
     second = page.send("再短一点")
-    assert len(page.chat.seen) == 3  # 每次改稿都再起草一次
-    revisions = user_of(page, 2).split(REVISIONS_SECTION, 1)[1]
+    assert len(page.chat.seen) == 5  # 每次改稿先判断一次是不是要改，再起草一次
+    revisions = user_of(page, 4).split(REVISIONS_SECTION, 1)[1]
     assert "卷末钩子再狠一点" in revisions and "再短一点" in revisions
     [step] = events_named(second, "step")
     assert step["can_revise"] is False

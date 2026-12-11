@@ -709,6 +709,8 @@ svg { display: block; flex: 0 0 auto; }
 .mlwait { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 0 14px 6px 18px; }
 .mlwait__text { flex: 1 1 180px; min-width: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .mlwait__go { flex: none; }
+/* 固定流程的一版稿（稿气泡或主线建议卡，加按钮或"去…存下"一行）：排法和对话区一样 */
+.flowdraft { display: flex; flex-direction: column; gap: 12px; }
 .flowsave { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .flowsave__go { min-height: var(--hit); padding: 0 22px; font-size: 14px; }
 .flowsave__hint { font-size: 13px; color: var(--muted); }
@@ -768,6 +770,7 @@ svg { display: block; flex: 0 0 auto; }
 .bubble--draft { max-width: 100%; align-self: stretch; }
 .bubble--draft .md p, .bubble--draft .md li { white-space: pre-line; }
 .draft__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.draft__tag { margin-left: 8px; font-weight: 400; } /* 固定流程里存下的那一版：标题后的「已存下」 */
 .draft__fold { flex: none; border: 0; background: none; padding: 4px 6px; font: inherit; color: var(--deep); cursor: pointer; }
 .draft__body--folded { max-height: 9.6em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
 .bubble__quote { display: block; margin-bottom: 4px; font-size: 13px; color: var(--muted); }

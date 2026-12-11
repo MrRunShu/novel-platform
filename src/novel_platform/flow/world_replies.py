@@ -54,12 +54,17 @@ class Revise(_Reply):
     text: NonEmptyStr  # 作者对这一稿的一句话修改要求
 
 
+class Talk(_Reply):
+    action: Literal["talk"]
+    text: NonEmptyStr  # 作者看稿时说的一句话：讨论还是改稿由流程图判断
+
+
 class SkipStep(_Reply):
     action: Literal["skip_step"]
 
 
 FlowReply = Annotated[
-    Union[CardAnswer, CardSkip, CardRestAuto, CardBackRound, Discard, ErrorRetry, Save, Revise, SkipStep],
+    Union[CardAnswer, CardSkip, CardRestAuto, CardBackRound, Discard, ErrorRetry, Save, Revise, Talk, SkipStep],
     Field(discriminator="action"),
 ]
 # 校验一份回复：FLOW_REPLY.validate_python(dict) 返回对应动作的对象，形状不合格抛 ValidationError

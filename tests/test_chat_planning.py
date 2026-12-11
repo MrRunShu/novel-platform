@@ -21,7 +21,7 @@ from novel_platform.service import Service
 from novel_platform.storage import beats, changes, docs, lines, pending, plan, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
-OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 关键场景\n- 大厅：领手册\n- 档案室：翻记录"
+OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 主线\n- 大厅：领手册\n- 档案室：翻记录"
 CARD = "# 入职第一夜\n\n## 核心\n手册多出三页\n\n## 故事介绍\n他照着多出来的那页走。"
 BUILD = ("create_card", {"outline": CARD, "position": "开头", "idea": "写第一夜"})
 
@@ -135,7 +135,7 @@ def edit_outline(volume, text, summary="写卷纲"):
     return ai_message("", ("edit_content", {"ref": f"outline:{volume}", "new_text": text, "summary": summary}))
 
 
-FIRST_SECTION = "## 这一卷讲什么\n熬过试用期"  # 空卷纲不能直接 edit_content：先有一版没写关键场景的
+FIRST_SECTION = "## 这一卷讲什么\n熬过试用期"  # 空卷纲不能直接 edit_content：先有一版没写主线几步的
 
 
 def test_writing_the_outline_in_chat_places_pending_beats_only_the_first_time(tmp_path):
@@ -154,7 +154,7 @@ def test_writing_the_outline_in_chat_places_pending_beats_only_the_first_time(tm
     for beat in table:
         pending.reject(svc.root, nid, beat["id"])
     assert history_of(svc, nid, volume, "beats_placed")[0]["undoable"] is False
-    fake.script += [edit_outline(volume, OUTLINE + "\n\n## 卷末钩子\n名字"), ai_message("好")]
+    fake.script += [edit_outline(volume, OUTLINE + "\n\n## 想要、阻碍、卷末状态\n名字"), ai_message("好")]
     events = list(chat_send(svc, nid, scope, "加个钩子"))
     assert "beats_placed" not in [e["event"] for e in events]
     assert beats.list_beats(svc.root, nid, volume) == []

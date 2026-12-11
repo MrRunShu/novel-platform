@@ -2,8 +2,10 @@
 
   START -> respond -> answer -> respond ... -> draft -> review -> commit -> (还有下一步? -> respond : END)
   respond 问下一个问题（固定问题原文、改写后的、或追问），或者决定起草；answer 等作者回答。
-  respond、draft 调模型出错，或 commit 写库被拒 -> error_pause（等作者 retry / back_round / skip_step / discard）-> 回到出错的节点
-  review 等作者看稿：save 写盘；revise 带一句话回 draft 重写；skip_step 丢稿
+  respond、draft、consult 调模型出错，或 commit 写库被拒 -> error_pause（等作者 retry / back_round / skip_step / discard）-> 回到出错的节点
+  review 等作者看稿：save 写盘；revise 带一句话回 draft 重写；skip_step 丢稿；
+    talk（作者说了一句话）-> consult 调一次模型判断是讨论还是改稿：讨论回到 review（稿不动、不扣改稿次数），
+    改稿带上这一版看稿以来聊过的话回 draft；改稿次数用完时只回话、不重写
   answer、error_pause、review 里作者都可以 skip_step：丢掉本步还没写盘的内容，记这一步完成，进下一步，不调模型
 
 - 节点只做一件事；读写文件走 storage，拼输入和写盘怎么做由 flow/tasks 的 Task 配置，调模型走 llm.ask。
@@ -26,8 +28,9 @@ from novel_platform.errors import AgentOutputError, InvalidInput, LLMError, NotF
 from novel_platform.flow.discussion import SKIPPED, answer_text, catch_model_errors
 from novel_platform.flow.respond import asking, settle, step_skills
 from novel_platform.flow.tasks import Task, scope_of
+from novel_platform.llm import context
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import parse_respond
+from novel_platform.llm.parsing import parse_respond, parse_review_talk
 from novel_platform.storage import novels
 
 
@@ -48,6 +51,8 @@ class FlowState(TypedDict, total=False):
     answers: dict  # {任务 id: [{'id', 'question', 'answer', 'asked', 'followups', 'skipped', 'say'}]}，后四项是问这题时的状态
     draft: dict  # 当前步刚起草、还没写盘的稿子（形状由任务的 parse 决定）
     revisions: list  # 作者看稿后提的修改要求，按先后；每进一步清空
+    talks: list  # 这一版稿看稿以来的讨论 [{'author', 'say'}]；改稿时并进修改要求，draft 写完清空
+    talk: str  # 作者最近一次在看稿时说的、还没判断完的话：consult 出错重试时从这里取
     decision: Optional[dict]  # 作者最近一次的回复（出错暂停时额外记 'node'，retry 回到它）
     error: Optional[dict]  # 模型出错时 {'node', 'message'}，没出错为 None
     results: list  # 已写盘的内容 [{'ref', 'change_id', ...}]，所有任务累计
@@ -64,7 +69,10 @@ _FRESH_STEP = {
     "skipped": [],
     "draft": {},
     "revisions": [],
+    "talks": [],
+    "talk": "",
 }
+_NO_MORE_REVISIONS = "\n\n这一步改稿的次数用完了，点「存下，下一步」，或者跳过这一步。"
 
 
 def start_input(novel_id: str, queue: list, idea: str = "", skip_questions: bool = False) -> dict:
@@ -241,10 +249,10 @@ def build_flow_graph(
             format_retries=1,
             block=task.block,
         )
-        return {"draft": new}
+        return {"draft": new, "talks": []}
 
     def review(state: FlowState) -> dict:
-        """展示稿子，等作者看完回复。revise 只记下修改要求，重写在 draft 里。"""
+        """展示稿子，等作者看完回复。revise 只记下修改要求，重写在 draft 里；talk 只记下这句话，判断在 consult 里。"""
         task = task_of(state)
         docs = [{"name": name, "text": text} for name, text in state["draft"]["docs"].items()]
         reply = interrupt(
@@ -259,7 +267,38 @@ def build_flow_graph(
         )
         if reply["action"] == "revise":
             return {"decision": reply, "revisions": [*state["revisions"], reply["text"]]}
+        if reply["action"] == "talk":
+            return {"decision": reply, "talk": reply["text"]}
         return {"decision": reply}
+
+    @catch_model_errors
+    def consult(state: FlowState) -> dict:
+        """作者看稿时说了一句话：调一次模型判断是讨论还是改稿，并回他一句。不取技巧：只多一次轻调用。
+        改不改由程序裁定：次数用完了模型说改也不改，只回话。"""
+        task = task_of(state)
+        # 改动前就停在看稿的老检查点里没有 talks、talk（talk 那时还没有，review 这次刚写进去）
+        talks, revisions, text = state.get("talks", []), state["revisions"], state["talk"]
+        can_revise = len(revisions) < task.max_rounds
+        prompt = context.review_talk_input(task.title, state["draft"]["docs"], talks, text, can_revise)
+        verdict = ask(get_model(task.id), "review_talk", prompt, parse_review_talk, format_retries=1, block=task.block)
+        say = verdict["say"]
+        if verdict["action"] == "revise" and can_revise:
+            talked = "；".join(f"作者：{t['author']}／AI：{t['say']}" for t in talks)
+            request = f"（看稿时聊过：{talked}）{text}" if talks else text
+            return {
+                "say": say,
+                "revisions": [*revisions, request],
+                "talk": "",
+                "decision": {"action": "talk", "outcome": "revise"},
+            }
+        if verdict["action"] == "revise":
+            say += _NO_MORE_REVISIONS
+        return {
+            "say": say,
+            "talks": [*talks, {"author": text, "say": say}],
+            "talk": "",
+            "decision": {"action": "talk", "outcome": "discuss"},
+        }
 
     def commit(state: FlowState) -> dict:
         # 唯一写盘的节点；写完切到下一步，清掉当前步的字段。
@@ -307,7 +346,14 @@ def build_flow_graph(
         return "error_pause" if state["error"] else "review"
 
     def after_review(state: FlowState) -> str:
-        return {"save": "commit", "revise": "draft", "skip_step": "skip_step"}[state["decision"]["action"]]
+        return {"save": "commit", "revise": "draft", "talk": "consult", "skip_step": "skip_step"}[
+            state["decision"]["action"]
+        ]
+
+    def after_consult(state: FlowState) -> str:
+        if state["error"]:
+            return "error_pause"
+        return "draft" if state["decision"]["outcome"] == "revise" else "review"
 
     def after_next_step(state: FlowState) -> str:
         return "respond" if state["index"] < len(state["queue"]) else END
@@ -321,14 +367,17 @@ def build_flow_graph(
         ]
 
     g = StateGraph(FlowState)
-    for fn in (respond, answer, draft, review, commit, skip_step, error_pause):
+    for fn in (respond, answer, draft, review, consult, commit, skip_step, error_pause):
         g.add_node(fn.__name__, fn)
     g.add_edge(START, "respond")
     g.add_conditional_edges("respond", after_respond, ["error_pause", "answer", "draft"])
     g.add_conditional_edges("answer", after_answer, ["respond", "draft", "answer", "skip_step", END])
     g.add_conditional_edges("draft", after_draft, ["error_pause", "review"])
-    g.add_conditional_edges("review", after_review, ["commit", "draft", "skip_step"])
+    g.add_conditional_edges("review", after_review, ["commit", "draft", "consult", "skip_step"])
+    g.add_conditional_edges("consult", after_consult, ["error_pause", "draft", "review"])
     g.add_conditional_edges("commit", after_commit, ["error_pause", "respond", END])
     g.add_conditional_edges("skip_step", after_next_step, ["respond", END])
-    g.add_conditional_edges("error_pause", after_error, ["respond", "draft", "commit", "answer", "skip_step", END])
+    g.add_conditional_edges(
+        "error_pause", after_error, ["respond", "draft", "consult", "commit", "answer", "skip_step", END]
+    )
     return g.compile(checkpointer=checkpointer)

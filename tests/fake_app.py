@@ -29,6 +29,7 @@ ROLES = ("skill_pick", "worldbuild_respond", "worldbuild_draft", "plan_chapter_d
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
 ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft", "plan_outline_draft", "merge_check")
+ROLES += ("review_talk",)
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -69,17 +70,25 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+BAD_DRAFT = "坏稿"  # 演示开书出错暂停：见 reply_for
+CAST_STEP = "角色骨架与反派"  # 指导文件里第 2 站的标题：这一站把主角放进新派系「夜班组」
+CREW = "夜班组"
 WORLD_DRAFTS = {
     "大纲": OUTLINE,
     "故事引擎": ENGINE_DRAFT,
-    "未分配": "## 林默\n标签：主角、新员工\n\n新员工，说话慢半拍，遇事先记在手册背面。（✦ AI 建议）",
+    "未分配": "## 反派（名字待定）\n标签：反派\n\n（待定）",
+    CREW: "公司夜里值班的小组，主角刚被分进来。\n\n## 林默\n标签：主角、新员工\n\n"
+    "新员工，说话慢半拍，遇事先记在手册背面；手册比别人多出三页。（✦ AI 建议）",
 }
 
 
 def _world_draft(user: str) -> str:
-    """开书起草：按"本步要写的文件"里列的名字，每份回一段稿。"""
+    """开书起草：按"本步要写的文件"里列的名字，每份回一段稿。
+    第 2 站另写一份新派系文件「夜班组」，主角在里面；之后改人物的站，「本步要写的文件」里会列出它（主角所在的派系）。"""
     section = user.split("本步要写的文件：")[1].split("\n## ")[0]
     names = re.findall(r"^### (.+)$", section, re.M)
+    if f"步骤：{CAST_STEP}" in user and CREW not in names:
+        names.append(CREW)
     return "\n".join(f"【{n}】\n{WORLD_DRAFTS.get(n, '（✦ AI 建议）' + n + '的内容')}" for n in names)
 
 
@@ -107,8 +116,7 @@ def _outline_draft(user: str) -> str:
         f"## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期，找到写下三页的人{mark}\n\n"
         "## 想要、阻碍、卷末状态\n- **他想要的**：活过试用期\n- **拦着他的**：公司的规则和管理层\n"
         "- **卷末他处在**：知道三页是谁写的\n\n"
-        "## 主线与副线\n**主线**：查清手册为什么多出三页\n\n"
-        "## 关键场景\n- 林默在公司：入职第一夜活下来；规则杀人；他照着第一页活下来\n"
+        "## 主线\n- 林默在公司：入职第一夜活下来；规则杀人；他照着第一页活下来\n"
         "- 林默在档案室：找到写下三页的人；管理层进门；他拍下半页记录"
     )
 
@@ -142,6 +150,9 @@ def reply_for(role: str, user: str) -> str:
         skipped = [{"n": k, "reason": "作者已经说清楚了"} for k in (2, 3)]
         return _json({"say": "好，我记下了。", "action": "draft", "question": "", "fixed": 0, "skipped": skipped})
     if role == "worldbuild_draft":
+        # 作者的回答里有「坏稿」：头两次回不合格的稿（连重问一次都不合格），流程停在出错；作者点「重试」后正常起草
+        if BAD_DRAFT in user and _nth(BAD_DRAFT) <= 2:
+            return "不合格的稿"
         return _world_draft(user)
     if role == "mainline_respond":  # 卷页主线：第 2 个固定问题没问过就去问它，问过了就起草
         if "2（还没问）" in user:
@@ -154,6 +165,11 @@ def reply_for(role: str, user: str) -> str:
         return _mainline_draft(user, n)
     if role == "plan_outline_draft":  # 卷页卷纲一步：刚进入就起草，不调回应
         return _outline_draft(user)
+    if role == "review_talk":  # 看稿时作者说话：话里有「改」字就改稿，否则只讨论
+        said = user.split("## 作者这句话", 1)[1].split("## 还能不能改稿", 1)[0]
+        if "改" in said:
+            return _json({"say": "好，我按这个改。", "action": "revise"})
+        return _json({"say": "（假模型）我听明白了，稿先不动；要改就说「改一下」。", "action": "discuss"})
     if role == "plan_chapters":
         return plan_reply(2)
     if role == "plan_chapter_draft":
@@ -291,8 +307,8 @@ def think_reply(messages: list) -> AIMessage:
 VOLUME_MARK, CARD_MARK = "## 现在在聊这一卷", "## 现在在聊故事卡"
 VOLUME_OUTLINE = (
     "## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期\n\n"
-    "## 卷末钩子（✦ AI 建议）\n第三页上出现了他自己的名字\n\n"
-    "## 关键场景\n- 公司大厅：领到比别人厚的手册\n- 档案室：翻出二十年前的入职记录；管理层突然进门\n- 天台：手册自己翻到第三页"
+    "## 想要、阻碍、卷末状态（✦ AI 建议）\n- **卷末他处在**：第三页上出现了他自己的名字\n\n"
+    "## 主线\n- 公司大厅：领到比别人厚的手册\n- 档案室：翻出二十年前的入职记录；管理层突然进门\n- 天台：手册自己翻到第三页"
 )
 NEW_CARD = (
     f"# {LONG_TITLE}\n\n## 核心\n新员工发现下班铃响后走廊里多了一个人\n\n"

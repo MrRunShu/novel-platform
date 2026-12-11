@@ -49,7 +49,7 @@ _FLOW_JOBS = {"world": "补完世界观", "volume": "卷页固定步骤"}  # 流
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
 _KIND_ACTIONS = {
     "question": {"answer", "skip", "rest_auto", "back_round", "discard", "skip_step"},
-    "review": {"save", "revise", "skip_step"},
+    "review": {"save", "revise", "talk", "skip_step"},
     "error": {"retry", "back_round", "discard", "skip_step"},
 }
 

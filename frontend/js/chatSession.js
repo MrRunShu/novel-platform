@@ -16,7 +16,9 @@ import { streamPost } from "./stream.js";
 // cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
 // 开书的固定步骤：flow 是最近一次 step 事件的内容（加上审稿时的 docs 和 preview：卷页主线的稿给建议卡和线页面画节点的结构，别的是 null），不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
-// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
+// 固定流程起草的每一版稿是消息（flow_draft）：live 是"流程现在停着等作者存的就是这一版"，同一范围出了新版或流程往下走了就变假；
+// saved 是"作者点存下（采纳）存的就是这一版"。
+// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、flow_draft（固定流程的一版稿）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
 // undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
 // 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
@@ -97,6 +99,8 @@ export function useChatSession(where, handlers) {
     const { novelId, sessionId } = where();
     return `/novels/${encodeURIComponent(novelId)}/chat/${encodeURIComponent(sessionId)}`;
   };
+  // 取历史带上页面范围：这一页的流程正停在看稿、对话里却没有这一版时（新对话），后端补上它
+  const historyPath = () => `${base()}?scope=${encodeURIComponent(where().scope)}`;
   const make = (message) => reactive({ id: ++seq, ...message });
   const add = (message) => {
     const made = make(message);
@@ -123,6 +127,14 @@ export function useChatSession(where, handlers) {
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
   const draftRow = (d) => ({ kind: "draft", title: d.title, text: d.text });
+  const flowDraftRow = (d) => ({ kind: "flow_draft", scope: d.scope, task: d.task, title: d.title, version: d.version, docs: d.docs, preview: d.preview ?? null, live: d.live !== false, saved: !!d.saved });
+  // 这个范围的稿都不再等作者了；saving 为真（这一轮是点了存下）时，刚才还在等的那一版就是存下的那一版
+  const unliveDrafts = (scope, saving = false) =>
+    messages.value.forEach((m) => {
+      if (m.kind !== "flow_draft" || m.scope !== scope) return;
+      if (m.live) m.saved = saving;
+      m.live = false;
+    });
   // 回复前想过的、或没想成：两种历史事件各一行
   const thinkRows = {
     thought: (d) => ({ kind: "thought", title: CHAT_SESSIONS.thought(d.skills), text: d.text }),
@@ -134,6 +146,13 @@ export function useChatSession(where, handlers) {
     return { kind: "card", payload: { ...payload, ...key }, reply: null };
   };
   const stoppedNote = () => ({ kind: "note", quiet: true, text: "已停止" });
+  // 流程停在出错（报错本身不进记忆，后端按流程现状补的这一项）：和当场看到的一样是红色报错行，「重试」带 retry 重发作者最后一句话
+  const flowErrorRow = (d) => ({
+    kind: "error",
+    text: d.message,
+    retryable: true,
+    request: { retryable: true, path: base(), body: { page_scope: d.scope, new_card_page: false, text: d.retry_text || CHAT_SESSIONS.retrySaid, retry: true } },
+  });
   // 问题卡的每条回答自带问题原文（"问题：答案"），有回答时不再另写一遍问题
   const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.label].join(" → ") });
 
@@ -143,7 +162,9 @@ export function useChatSession(where, handlers) {
     if (m.event === "skill_read") return skillNote(m.data);
     if (m.event in thinkRows) return thinkRows[m.event](m.data);
     if (m.event === "draft") return draftRow(m.data);
+    if (m.event === "flow_draft") return flowDraftRow(m.data);
     if (m.event === "stopped") return stoppedNote();
+    if (m.event === "flow_error") return flowErrorRow(m.data);
     // 没回答的卡和当场看到的一样折成可展开的灰行
     if (m.event === "asked") return m.data.card ? { kind: "card", payload: m.data.card, reply: { skip: true } } : askedNote(m.data);
     return rowOf[m.event](m.data);
@@ -165,6 +186,20 @@ export function useChatSession(where, handlers) {
     }
   }
 
+  // step 事件到了，flow 里放哪份稿：不在看稿就没有稿（之前的各版都不再能存）；
+  // 在看稿、这一轮没出新稿（只是讨论）就沿用同一步现有的稿（上一次的 flow，刷新后是消息流里最新的那一版），
+  // 否则卷页"看这条线"会因为 preview 没了而关掉
+  function stepDraft(data, drafted, saving) {
+    if (data.phase !== "review") {
+      unliveDrafts(where().scope, saving);
+      return { docs: [], preview: null };
+    }
+    if (drafted) return drafted;
+    if (flow.value?.step_id === data.step_id && flow.value.docs?.length) return { docs: flow.value.docs, preview: flow.value.preview ?? null };
+    const row = messages.value.findLast((m) => m.kind === "flow_draft" && m.live && m.scope === where().scope && m.task === data.step_id);
+    return row ? { docs: row.docs, preview: row.preview } : { docs: [], preview: null };
+  }
+
   function paint(history) {
     summarized.value = !!history.context_summarized;
     return history.messages.map((m) => make(fromHistory(m)));
@@ -179,7 +214,7 @@ export function useChatSession(where, handlers) {
     messages.value = [];
     if (!where().sessionId) return;
     try {
-      const history = await api("GET", base());
+      const history = await api("GET", historyPath());
       if (mine !== epoch) return;
       const shown = paint(history);
       messages.value = [...shown];
@@ -201,7 +236,7 @@ export function useChatSession(where, handlers) {
       if (mine !== epoch) return;
       let history;
       try {
-        history = await api("GET", base());
+        history = await api("GET", historyPath());
       } catch {
         continue; // 一次没取到不要紧，下一次再取
       }
@@ -251,7 +286,8 @@ export function useChatSession(where, handlers) {
     let text = null;
     const waiting = (label) => add({ kind: "ai", text: "", streaming: true, wait: label });
     let made = null; // 这轮建出的故事卡
-    let drafted = { docs: [], preview: null }; // flow_draft 先到、step 随后到：稿子跟着 step 一起放进状态，两个事件之间页面不画半截
+    let drafted = null; // 这一轮收到的稿：flow_draft 先到、step 随后到，稿子跟着 step 一起放进 flow
+    const saving = request.body?.move === "save"; // 这一轮是点了"存下"：之后不再等作者的那一版标成已存下
 
     const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
     const seal = () => {
@@ -283,8 +319,11 @@ export function useChatSession(where, handlers) {
         return;
       }
       seal();
-      if (event === "flow_draft") drafted = { docs: data.docs, preview: data.preview ?? null };
-      else if (event === "step") flow.value = { ...data, ...(data.phase === "review" ? drafted : { docs: [], preview: null }) };
+      if (event === "flow_draft") {
+        unliveDrafts(data.scope, saving);
+        add(flowDraftRow({ ...data, live: true }));
+        drafted = { docs: data.docs, preview: data.preview ?? null };
+      } else if (event === "step") flow.value = { ...data, ...stepDraft(data, drafted, saving) };
       else if (event in thinkRows) {
         add(thinkRows[event](data));
         text = waiting(CHAT_SESSIONS.replying);

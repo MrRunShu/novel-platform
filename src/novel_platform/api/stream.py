@@ -188,5 +188,6 @@ def stop_reply(novel_id: str, session_id: str, request: Request):
 
 
 @router_chat.get("")
-def history(novel_id: str, session_id: str, request: Request):
-    return request.app.state.service.chat.history(novel_id, session_id)
+def history(novel_id: str, session_id: str, request: Request, scope: str | None = None):
+    # scope 是作者取历史时所在的页面：它的流程正停在看稿时，新对话里也要看得到这一版稿
+    return request.app.state.service.chat.history(novel_id, session_id, page_scope=scope)

@@ -813,7 +813,7 @@ def planning_material(
         rows += [
             "### 卷纲各节的写法",
             "节名用二级标题（##）。下面这段和「现在在聊这一卷」冲突时以那一节为准（没定的留（待定），不用替作者写一版）。"
-            "「关键场景」一节每个场景单独一行，用「- 」开头。",
+            "「主线」一节每一步单独一行，用「- 」开头。",
             outline_spec,
         ]
     if new_card_route:
@@ -1022,6 +1022,17 @@ def respond_input(task: dict, answers: list, docs: dict, asked: int, skills_text
     lines += ["", "## 本步已有的问答"] + _qa_lines(answers)
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
     lines += ["", "## 可用的技巧", skills_text or _NONE]
+    return "\n".join(lines)
+
+
+def review_talk_input(title: str, docs: dict, talks: list[dict], text: str, can_revise: bool) -> str:
+    """看稿时判断作者一句话的输入：本步任务 + 现在这一稿全文 + 这一版看稿以来聊过的 + 作者这句话 + 还能不能改稿。
+    docs 是 {文件名: 全文}（流程状态里稿的 docs），talks 是 [{'author', 'say'}]（作者说的、AI 回的），按先后。"""
+    lines = ["## 本步任务", f"步骤：{title}", "", "## 现在这一稿"] + _docs_lines(docs)
+    lines += ["", "## 这一版看稿以来聊过的"]
+    lines += [f"- 作者：{t['author']}\n  AI：{t['say']}" for t in talks] or [_NONE]
+    lines += ["", "## 作者这句话", text.strip()]
+    lines += ["", "## 还能不能改稿", "还能改" if can_revise else "这一步改稿的次数已经用完，不能再改"]
     return "\n".join(lines)
 
 

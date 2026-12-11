@@ -2,15 +2,21 @@
 
 作者在聊天里说话或点按钮，这里把它翻译成对流程的回复，再把流程的结果翻译回聊天事件和聊天记忆：
   token {text}（AI 的话：回应、跳过固定问题的原因、要问的问题）
-  flow_draft {docs: [{name, text}], can_revise, preview?}（起草好了等作者看；preview 只有卷页主线有，是给建议卡和线页面画节点的结构）
+  flow_draft {scope, task, title, version, revisions, docs: [{name, text}], can_revise, preview?}
+      （起草好了等作者看；version 是第几版（从 1 起），preview 只有卷页主线有，是给建议卡和线页面画节点的结构）
   step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}
       phase 是 question / review / done；走完整张图时（done）多一项 next：世界观是进整卷的确认卡（next_step.world_done_card），卷是 None
 流程出错（模型调用失败）变成抛出的 LLMError，由调用方发 error 事件；进度留在流程里，作者再说一句就重试。
 
 流程本身不知道聊天：它的检查点在 flow.db，聊天记忆在 chat.db。两边的话由这里同时记进聊天记忆，
 开书结束后的世界观页聊天才看得到之前的问答。
+每一版稿都作为一条 AI 消息记下：稿原文和事件放在 additional_kwargs（shown 是给作者看的话，events 是 flow_draft 事件，
+页面历史从这里还原），content 里只有话加一行「（起草了：……）」摘要，模型看不到稿全文（每改一次涨一份）。
+同一版稿（draft_key 相同：讨论后回到看稿、停止后续跑出同一版）只记一次、只发一次。
 """
 
+import hashlib
+import json
 from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
@@ -45,15 +51,19 @@ def _event(name: str, **data) -> dict:
     return {"event": name, "data": data}
 
 
-def _spoken(paused: dict, *, with_say: bool) -> str:
-    """AI 这一轮说的话：回应、跳过了哪些固定问题和原因、要问的问题。"""
+def _spoken(paused: dict, *, again: bool) -> str:
+    """AI 这一轮说的话：回应、跳过了哪些固定问题和原因、要问的问题。
+    again：从看稿或出错回到看稿：跳过固定问题的说明出稿时说过了，只说这次的回应。"""
+    if again:
+        return paused["say"]
     skipped = [f"（先不问第 {s['n']} 题：{s['reason']}）" for s in paused["skipped"]]
     asking = [paused["question"]] if paused["kind"] == "question" else []
-    return "\n\n".join(p for p in ([paused["say"]] if with_say else []) + skipped + asking if p)
+    return "\n\n".join(p for p in [paused["say"], *skipped, *asking] if p)
 
 
 def _drafted(docs: list[dict], scope: str, has_preview: bool = False) -> str:
-    """AI 消息里记下的一行摘要。稿全文不进聊天记忆（每改一次涨一份）：稿在流程的检查点里，页面上看得到。
+    """模型看到的 AI 消息里记下的一行摘要（作者看不到它）。稿全文不进模型的对话记忆（每改一次涨一份）：
+    原文在消息的 additional_kwargs 里，页面画得出来。
     has_preview：稿带给页面画的结构（卷页主线的建议卡）；卷页没有它的是卷纲，稿直接在聊天里。"""
     names = "、".join(d["name"] for d in docs)
     if scope == WORLD:
@@ -61,6 +71,27 @@ def _drafted(docs: list[dict], scope: str, has_preview: bool = False) -> str:
     if not has_preview:
         return f"（起草了：{names}；稿在聊天里，存下后在卷纲里看到）"
     return f"（起草了：{names}；稿在聊天的建议卡里，采纳后在节拍表和线页面里看到）"
+
+
+def flow_draft_data(paused: dict) -> dict:
+    """停在看稿上的流程内容 -> flow_draft 事件的 data。聊天里发的和历史里补的（ChatManager.history）都从这里取。"""
+    extra = {"preview": paused["preview"]} if "preview" in paused else {}
+    return {
+        "scope": paused["scope"],
+        "task": paused["task"],
+        "title": paused["title"],
+        "version": paused["revisions"] + 1,
+        "revisions": paused["revisions"],
+        "docs": paused["docs"],
+        "can_revise": paused["can_revise"],
+        **extra,
+    }
+
+
+def draft_key(data: dict) -> tuple:
+    """一版稿的标识。带上稿的哈希：出错后退回上一个问题再起草时 revisions 从 0 重数，只比前三项会把新稿当成旧稿。"""
+    digest = hashlib.sha256(json.dumps(data["docs"], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    return data["scope"], data["task"], data["revisions"], digest
 
 
 def _is_ok(text: str) -> bool:
@@ -85,7 +116,7 @@ def _joined(first: tuple[str, list[dict]], second: tuple[str, list[dict]]) -> tu
 
 class Opening:
     """一次固定步骤的聊天回复（作者说一句话，或点一个按钮）。scope 是流程的范围（world 或 volume:<卷id>），
-    remember(消息) 把消息追加进聊天记忆。"""
+    remember(消息) 把消息追加进聊天记忆；drafted() 是这个对话的记忆里已经记过的稿标识（draft_key）。"""
 
     def __init__(
         self,
@@ -94,8 +125,10 @@ class Opening:
         scope: str,
         reply: RunningReply,
         remember: Callable[[list[BaseMessage]], None],
+        drafted: Callable[[], set],
     ) -> None:
         self._svc, self._novel_id, self._scope, self._reply, self._remember = svc, novel_id, scope, reply, remember
+        self._drafted = drafted
         # 停止时掐断流程里的模型调用，并且停止之后流程的检查点不再写入（见 RunningReply）
         self._run = {"callbacks": [reply.model_guard()], "make_saver": reply.saver}
         self._seen: dict | None = None  # 流程最近一次停下时的内容：走完时用它说明最后一步是哪一步
@@ -182,7 +215,7 @@ class Opening:
         if kind == "question":
             return {"action": "answer", "answers": {paused["question_id"]: {"text": said}}}
         if kind == "review":
-            return None if _is_ok(text) else {"action": "revise", "text": said}
+            return None if _is_ok(text) else {"action": "talk", "text": said}
         # 出错：作者再说一句就是重试。但这次刚续跑就出了错，说明刚试过了，先让作者看到错误
         return None if how == "resumed" else {"action": "retry"}
 
@@ -199,23 +232,35 @@ class Opening:
         if out["kind"] == "error":
             raise LLMError(out["message"])
         self._seen = out
-        revised = before is not None and before["kind"] == "review" and out["kind"] == "review"  # 回应还是上一次的
-        spoken = "\n\n".join(p for p in (lead, _spoken(out, with_say=not revised)) if p)
+        # 之前停在看稿（讨论、改稿）或出错（重试）、现在停在看稿：跳过固定问题的说明出稿时说过了
+        again = before is not None and before["kind"] in ("review", "error") and out["kind"] == "review"
+        spoken = "\n\n".join(p for p in (lead, _spoken(out, again=again)) if p)
         events = [_event("token", text=spoken)] if spoken else []
         if out["kind"] == "review":
-            extra = {"preview": out["preview"]} if "preview" in out else {}
-            events.append(_event("flow_draft", docs=out["docs"], can_revise=out["can_revise"], **extra))
-            spoken = "\n\n".join(p for p in (spoken, _drafted(out["docs"], self._scope, "preview" in out)) if p)
+            events.append(_event("flow_draft", **flow_draft_data(out)))
         return spoken, [*events, _event("step", **step_view(out))]
 
     def _conclude(self, shown: tuple[str, list[dict]]) -> Iterator[dict]:
-        """把这一轮 AI 说的话记进聊天记忆，再发事件。"""
+        """把这一轮 AI 说的话和新出的稿记进聊天记忆，再发事件。已经记过（或这一轮里重复）的稿不记也不发。"""
         spoken, events = shown
-        if spoken:
+        seen, drafts, kept = self._drafted(), [], []
+        for event in events:
+            if event["event"] == "flow_draft":
+                key = draft_key(event["data"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                drafts.append(event)
+            kept.append(event)
+        if drafts:
+            notes = [_drafted(e["data"]["docs"], self._scope, "preview" in e["data"]) for e in drafts]
+            content = "\n\n".join(p for p in (spoken, *notes) if p)
+            self._remember([AIMessage(content, additional_kwargs={"shown": spoken, "events": drafts})])
+        elif spoken:
             self._remember([AIMessage(spoken)])
         if not self._reply.finish():  # 已经停止：停止的一方发过事件，这里什么都不发
             return
-        yield from events
+        yield from kept
 
     def _finished_view(self) -> dict:
         """整张流程图走完时的 step 事件：最后一步的样子，世界观再加上进整卷的确认卡。"""

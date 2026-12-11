@@ -142,9 +142,24 @@ def join_doc(intro: str, people: list[dict]) -> str:
 
 
 def check_fixed_intro(name: str, intro: str) -> None:
-    """固定的派系没有介绍。只在写入口（_apply_faction_text）查。"""
+    """固定的派系没有介绍。由 check_faction_text 查。"""
     if name == UNASSIGNED and intro.strip():
         raise InvalidInput(f"「{UNASSIGNED}」是固定的派系，没有介绍")
+
+
+def check_faction_text(name: str, text: str) -> tuple[str, list[dict]]:
+    """整份派系文本能不能写进名叫 name 的派系：切成 (介绍, 校验过的人物)，不合格抛 InvalidInput。
+    写入口（_apply_faction_text）和开书起草的解析（flow/tasks）共用，起草时就查出来、让模型重写，不等作者存下才报错。"""
+    intro, parsed = split_doc(text)
+    _check_no_h2(intro, "派系介绍")
+    check_fixed_intro(name, intro)
+    checked = [check_person(p) for p in parsed]
+    seen: set[str] = set()
+    for person in checked:
+        if person["name"] in seen:
+            raise InvalidInput(f"派系文本里有重名的人物：{person['name']}")
+        seen.add(person["name"])
+    return intro, checked
 
 
 def _check_no_h2(text: str, what: str) -> None:
@@ -348,12 +363,7 @@ def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[d
     这样模型重写整份文件时，人物 id（引用、作者标记）不会无故变化。
     restore：撤销时给的旧人物 [{id, name, marks}]。新建的人物若在其中且旧 id 没被占用，就用回旧 id 和旧作者标记，
     否则撤销"整份删人"会让人物换了 id，引用和作者标记都断。"""
-    intro, parsed = split_doc(text)
-    _check_no_h2(intro, "派系介绍")
-    check_fixed_intro(faction.name, intro)
-    checked = [check_person(p) for p in parsed]
-    if len({p["name"] for p in checked}) != len(checked):
-        raise InvalidInput("派系文本里有重名的人物")
+    intro, checked = check_faction_text(faction.name, text)
     existing = {p.name: p for p in faction.people}
     old = {r["name"]: r for r in restore or []}
     now = stamp()

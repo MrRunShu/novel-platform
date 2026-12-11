@@ -3,6 +3,7 @@ import { useChatSession } from "../chatSession.js";
 import { useCardHandover } from "../cardHandover.js";
 import { chatItems, recordOf, stillLive } from "../flowRows.js";
 import { CHAT_SESSIONS, LABELS } from "../labels.js";
+import { volumePath, worldRoute } from "../nodes.js";
 import { latestOnly } from "../latest.js";
 import { setPassed, shownCards, track } from "../passedCards.js";
 import { renderMarkdown } from "../markdown.js";
@@ -55,18 +56,20 @@ const AiText = {
   template: `<div class="ai-md md" :class="{ 'ai-md--live': streaming }"><div v-if="html" v-html="html"></div><template v-else>{{ text }}</template></div>`,
 };
 
-// 专门起草的一稿：全文先展开给作者看，超过 FOLDABLE 个字的可以收起
+// 专门起草的一稿、固定流程的一版稿：全文先展开给作者看，超过 FOLDABLE 个字的可以收起。
+// version 有值时标题带「第 N 版」；startFolded：一开始就收起（固定流程里被新版替下的旧稿），收起的总能再展开；tag 是标题后的小标签（已存下）
 const FOLDABLE = 300;
 const DraftBubble = {
   components: { AiText },
-  props: { title: { type: String, required: true }, text: { type: String, required: true } },
+  props: { title: { type: String, required: true }, text: { type: String, required: true }, version: { type: Number, default: null }, startFolded: Boolean, tag: { type: String, default: "" } },
   setup(props) {
-    const folded = ref(false);
-    return { folded, foldable: computed(() => props.text.length > FOLDABLE), L: CHAT_SESSIONS };
+    const folded = ref(props.startFolded);
+    const heading = computed(() => (props.version ? CHAT_SESSIONS.draftVersion(props.title, props.version) : CHAT_SESSIONS.draftTitle(props.title)));
+    return { folded, heading, foldable: computed(() => props.startFolded || props.text.length > FOLDABLE), L: CHAT_SESSIONS };
   },
   template: `
     <div class="bubble bubble--ai bubble--md bubble--draft">
-      <div class="draft__head"><span>{{ L.draftTitle(title) }}</span><button v-if="foldable" type="button" class="draft__fold" :aria-expanded="!folded" @click="folded = !folded">{{ folded ? L.draftOpen : L.draftFold }}</button></div>
+      <div class="draft__head"><span>{{ heading }}<span v-if="tag" class="pill-tag draft__tag">{{ tag }}</span></span><button v-if="foldable" type="button" class="draft__fold" :aria-expanded="!folded" @click="folded = !folded">{{ folded ? L.draftOpen : L.draftFold }}</button></div>
       <div :class="{ 'draft__body--folded': folded }"><AiText :text="text" /></div>
     </div>`,
 };
@@ -77,9 +80,12 @@ const DraftBubble = {
 // 没有对话时先显示空聊天，作者发第一句话时才建一个（所以列表里没有空对话）。
 // 开书、聊整卷、聊故事卡都是普通聊天。开场白两种：世界观页 opening 为真时空对话里放一句；
 // 整卷页（还没卷纲，或固定步骤主线、卷纲的第一句）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
-// 固定步骤条（FlowBar）在世界观页（开书）和整卷页（主线、卷纲）出现；banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
+// 固定步骤条（FlowBar）只在流程自己的页面出现：世界观页（开书，opening 为真）和整卷页（主线、卷纲）；线库页范围也是 world，但没有步骤条。
+// banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
+// 固定流程的每一版稿都是消息流里的一行（flow_draft）：最新那一版（live）展开，旧版收起；只有在流程自己的页面、停在这一步看稿、
+// 没有回复在跑时，最新那一版下面才有按钮，在别的页面换成一行"去…存下 ›"的链接。
 // 卷页主线的稿是一张建议卡：点"看这条线"emit open-draft，由卷页把中间那张卡换成这条线的线页面；稿有变化就 emit draft（preview 或 null），
-// 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观的稿是文字气泡。
+// 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观、卷纲的稿是文字气泡。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
   components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
@@ -211,7 +217,9 @@ export default {
       ([loaded, opener, replying]) => {
         if (!loaded || !opener || greeted.has(opener) || (replying && props.newCard)) return;
         greeted.add(opener);
-        if (!replying) session.add({ kind: "ai", text: opener });
+        // 这句已经在对话里了（流程停在某一问时，开场白就是这一问）：不再接一遍
+        const said = (m) => m.kind === "ai" && (m.text === opener || m.text.endsWith("\n\n" + opener)); // 问题常接在回应后面
+        if (!replying && !session.messages.value.some(said)) session.add({ kind: "ai", text: opener });
       },
       { immediate: true },
     );
@@ -330,23 +338,24 @@ export default {
     // 流程还没启动时用页面给的第一问顶替：步骤条和"跳过这一步"从空对话起就在。
     // 整卷页走完（phase 为 done）步骤条消失，回到普通卷页聊天；世界观页走完换成"进入整卷"的链接
     const volumePage = computed(() => props.scope.startsWith("volume:") && !props.newCard);
+    // 这一页是不是这个范围的固定流程自己的页面：只看范围不够，线库页范围也是 world。
+    // 世界观页刚走完最后一步时 opening 还没跟着变：留着步骤条上"进入整卷"的链接
+    const flowHome = computed(() => (props.scope === "world" ? props.opening || session.flow.value?.phase === "done" : volumePage.value));
     const stepNow = computed(() => {
+      if (!flowHome.value) return null;
       if (props.scope === "world") return session.flow.value ?? props.flow ?? props.openingQuestion;
       if (!volumePage.value) return null;
       const now = session.flow.value ?? props.flow ?? props.openingQuestion;
       return now?.phase === "done" ? null : now;
     });
     const flowAria = computed(() => (volumePage.value ? CHAT_SESSIONS.volumeFlowBarAria : CHAT_SESSIONS.flowBarAria));
-    // 稿只在没有回复在跑时画：作者说了"再改"或点了按钮，旧稿先收起，新稿随 flow_draft 来；出错时旧稿回来
-    const reviewing = computed(() => stepNow.value?.phase === "review" && !busy.value);
-    // 卷页主线的稿带 preview：画成一张建议卡（采纳就是"存下"），不画文字气泡；改动前停在审稿的旧稿没有 preview，照旧画气泡
-    const draftPreview = computed(() => (reviewing.value ? (stepNow.value.preview ?? null) : null));
-    const draftDocs = computed(() => (reviewing.value && !draftPreview.value ? stepNow.value.docs : []));
-    const mainlineCard = computed(() => {
-      const p = draftPreview.value;
-      if (!p) return null;
-      return { kind: "mainline", key: "mainline", name: p.name, one_line: p.role, points: p.nodes.map((n) => n.goal), phase: "pending", canRevise: stepNow.value.can_revise };
-    });
+    // 卷页主线的稿带 preview（给"看这条线"的线页面）：讨论时回复在跑也不收，卷页中间的线页面不会被关掉
+    const draftPreview = computed(() => (stepNow.value?.phase === "review" ? (stepNow.value.preview ?? null) : null));
+    // 这一版稿现在能不能在这里存：是最新那一版、在流程自己的页面、步骤条正停在这一步看稿（回复在跑时按钮在、但点不了）
+    const actionable = (m) => m.live && m.scope === props.scope && flowHome.value && stepNow.value?.phase === "review" && stepNow.value.step_id === m.task;
+    const homeLink = (m) => (m.scope === "world" ? worldRoute(props.novelId) : volumePath(props.novelId, m.scope.slice("volume:".length)));
+    // 卷页主线的一版稿画成建议卡：最新那一版待采纳，采纳了的标「已采纳」，别的旧版标「旧版」，后两种收起
+    const mainlineItem = (m) => ({ kind: "mainline", key: "mainline:" + m.id, name: m.preview.name, one_line: m.preview.role, points: m.preview.nodes.map((n) => n.goal), phase: m.saved ? "accepted" : m.live ? "pending" : "old", canRevise: stepNow.value?.can_revise ?? false });
     // 采纳了、跳过了、正在重新起草：稿没了（null），卷页据此切回卷纲内容
     watch(draftPreview, (p) => emit("draft", p), { immediate: true });
     const acceptDraft = () => press("save");
@@ -394,7 +403,7 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, draftDocs, mainlineCard, acceptDraft, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, mainlineItem, acceptDraft, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -419,6 +428,18 @@ export default {
 
           <DraftBubble v-else-if="it.m.kind === 'draft'" :title="it.m.title" :text="it.m.text" />
 
+          <div v-else-if="it.m.kind === 'flow_draft'" :key="it.m.id + ':' + it.m.live + ':' + it.m.saved" class="flowdraft">
+            <SuggestionCard v-if="it.m.preview" :item="mainlineItem(it.m)" :actionable="actionable(it.m)" :locked="busy" :accept="acceptDraft" :reject="noop" :undo="noop" @open="$emit('open-draft')" />
+            <template v-else>
+              <DraftBubble v-for="d in it.m.docs" :key="d.name" :title="d.name" :text="d.text" :version="it.m.version" :start-folded="!it.m.live" :tag="it.m.saved ? L.flowSaved : ''" />
+              <div v-if="actionable(it.m)" class="flowsave">
+                <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
+                <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
+              </div>
+            </template>
+            <div v-if="it.m.live && !actionable(it.m) && !busy" class="row row--note"><div class="row__line"><router-link class="row__text row__text--link" :to="homeLink(it.m)">{{ it.m.scope === 'world' ? L.flowGoWorld : L.flowGoVolume }}</router-link></div></div>
+          </div>
+
           <details v-else-if="it.m.kind === 'thought'" class="thought">
             <summary class="thought__head" @click="hold">{{ it.m.title }}</summary>
             <div class="bubble bubble--ai bubble--md thought__body"><AiText :text="it.m.text" /></div>
@@ -440,14 +461,6 @@ export default {
           <SuggestionCard v-else-if="it.m.kind === 'suggest'" :item="it.m.item" :undone="it.m.undone" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan && !it.m.undone" @replan="$emit('replan')" />
 
           <ChatCard v-else-if="it.m.kind === 'card'" :payload="it.m.payload" :novel-id="novelId" :on-reply="(v) => replyTo(it.m, v)" />
-        </template>
-        <SuggestionCard v-if="mainlineCard" :item="mainlineCard" :accept="acceptDraft" :reject="noop" :undo="noop" @open="$emit('open-draft')" />
-        <template v-else-if="draftDocs.length">
-          <DraftBubble v-for="d in draftDocs" :key="d.name" :title="d.name" :text="d.text" />
-          <div class="flowsave">
-            <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
-            <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
-          </div>
         </template>
         <div v-if="stopping" class="row row--note row--quiet" role="status"><div class="row__line"><span class="row__text">{{ stoppingText }}</span></div></div>
         <QuestionCard v-if="questionsShown" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />

@@ -5,7 +5,16 @@ import threading
 from typing import Any
 
 import pytest
-from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_history, chat_send, chat_session, leave_opening
+from conftest import (
+    PLAN_GUIDE,
+    FakeToolChat,
+    ai_message,
+    chat_history,
+    chat_send,
+    chat_session,
+    leave_opening,
+    talk_reply,
+)
 from fastapi.testclient import TestClient
 from pydantic import Field
 from test_api_chat import _post, _sid, _sse
@@ -117,7 +126,17 @@ def test_opening_events_review_carries_the_draft_and_the_last_step_carries_the_w
     svc, nid, _ = make(tmp_path, [DRAFT, DOC_S1, ENTRY, DRAFT, DOC_CAST])
     review = send(svc, nid, "玄幻")
     assert names(review) == ["flow_draft", "step", "done"]  # 回应是空的就不发 token
-    assert of(review, "flow_draft") == [{"docs": [{"name": "总纲", "text": "总纲全文"}], "can_revise": True}]
+    assert of(review, "flow_draft") == [
+        {
+            "scope": "world",
+            "task": "s1",
+            "title": "故事核",
+            "version": 1,
+            "revisions": 0,
+            "docs": [{"name": "总纲", "text": "总纲全文"}],
+            "can_revise": True,
+        }
+    ]
     assert of(review, "step")[0]["phase"] == "review"
     press(svc, nid, "save")
     send(svc, nid, "主角入山")
@@ -153,7 +172,9 @@ def test_opening_memory_the_chat_after_the_opening_sees_the_questions_and_answer
     history = chat_history(svc, nid)["messages"]
     assert [m["text"] for m in history if m["role"] == "user"] == ["玄幻", "叫林风", "（点了「存下，下一步」）"]
     assistant = [m["text"] for m in history if m["role"] == "assistant"]
-    assert assistant[0] == "主角叫什么？" and "（起草了：总纲；稿在页面上，存下后可在设定里看到）" in assistant[1]
+    assert assistant[0] == "主角叫什么？" and "起草了" not in assistant[1]  # 摘要只留给模型
+    [drafted] = [m["data"] for m in history if m.get("event") == "flow_draft"]
+    assert drafted["docs"][0]["name"] == "总纲"
     leave_opening(svc, nid)
     send(svc, nid, "现在聊别的")
     seen = "\n".join(m.text for m in fake.seen[-1])
@@ -228,6 +249,17 @@ def test_opening_error_a_retry_counts_once_and_keeps_one_user_message(tmp_path):
     assert [m["text"] for m in chat_history(svc, nid)["messages"] if m["role"] == "user"] == ["玄幻"]
 
 
+def test_opening_error_history_shows_the_paused_error_until_a_retry_clears_it(tmp_path):
+    svc, nid, _ = make(tmp_path, [RuntimeError("断了"), FOLLOW])
+    send(svc, nid, "玄幻")
+    last = chat_history(svc, nid)["messages"][-1]  # 离开页面再回来：报错不进记忆，按流程现状补一项
+    assert last["event"] == "flow_error"
+    assert last["data"]["scope"] == "world" and "断了" in last["data"]["message"]
+    assert last["data"]["retry_text"] == "玄幻"
+    send(svc, nid, last["data"]["retry_text"], retry=True)
+    assert all(m.get("event") != "flow_error" for m in chat_history(svc, nid)["messages"])
+
+
 def test_opening_error_any_sentence_after_an_error_retries(tmp_path):
     svc, nid, _ = make(tmp_path, [RuntimeError("断了"), DRAFT, DOC_S1])
     send(svc, nid, "玄幻")
@@ -239,15 +271,15 @@ def test_opening_error_any_sentence_after_an_error_retries(tmp_path):
 
 
 def test_opening_typed_ok_does_not_save_and_does_not_call_the_model(tmp_path):
-    svc, nid, fake = make(tmp_path, [DRAFT, DOC_S1, DOC_S1 + "\n再强一点"])
+    svc, nid, fake = make(tmp_path, [DRAFT, DOC_S1, talk_reply("revise"), DOC_S1 + "\n再强一点"])
     send(svc, nid, "玄幻")
     calls = len(fake.seen)
     for word in ("可以", " 好的 ", "OK", "ok", "行", "存下"):
         events = send(svc, nid, word)
         assert names(events) == ["token", "done"] and spoken(events) == SAVE_HINT
     assert len(fake.seen) == calls and doc_text(svc, nid, "总纲") == "" and state.world_done(svc.root, nid) == []
-    revised = send(svc, nid, "再强一点")  # 别的话是修改要求
-    assert len(fake.seen) == calls + 1
+    revised = send(svc, nid, "再强一点")  # 别的话先判断是讨论还是改稿（这里判成改稿），再起草
+    assert len(fake.seen) == calls + 2
     [draft] = of(revised, "flow_draft")
     assert "再强一点" in draft["docs"][0]["text"] and of(revised, "step")[0]["phase"] == "review"
     assert "再强一点" in fake.seen[-1][-1].content  # 修改要求送进了起草

@@ -12,6 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 from sqlalchemy import select, update
 
+from novel_platform.chat import memory
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
@@ -189,6 +190,18 @@ def chat_answer(svc, nid: str, scope: str, answer, *, deduce: bool = False):
 
 def chat_history(svc, nid: str, scope: str = "world", *, deduce: bool = False) -> dict:
     return svc.chat.history(nid, chat_session(svc, nid, scope, deduce=deduce))
+
+
+def chat_memory(svc, nid: str, scope: str = "world") -> list:
+    """这个范围专用的对话记在 chat.db 里的消息（模型看到的那份记忆）。"""
+    with svc.chat._saver(nid) as saver:
+        thread = svc.chat._thread_id(nid, chat_session(svc, nid, scope))
+        return memory.messages_of(saver.get_tuple({"configurable": {"thread_id": thread}}))
+
+
+def talk_reply(action: str, say: str = "") -> str:
+    """看稿时判断作者一句话（review_talk 角色）的假回复：action 是 discuss 或 revise。"""
+    return json.dumps({"say": say or ("好，我按这个改。" if action == "revise" else "我听明白了"), "action": action})
 
 
 def wait_for_title(root, nid: str, session_id: str, timeout: float = 5.0) -> str:

@@ -27,7 +27,7 @@ DIRECTIONS = [
 OUTLINE = (
     "## 这一卷讲什么\n主角入山拜师，在试炼里立足。后面还有别的事。\n\n"
     "## 想要、阻碍、卷末状态\n- 他想要：活下来\n\n"
-    "## 关键场景（✦ AI 建议）\n"
+    "## 主线（✦ AI 建议）\n"
     "- 主角在山门前：想拜入山门；守门弟子刁难；被留下\n"
     "- 主角在后山：想练成第一式；师兄抢灵草；夺了回来\n"
     "- 主角在大殿：想揭穿掌门；掌门反咬；两条线交汇\n"
@@ -101,7 +101,7 @@ def test_direction_errors_are_plain_chinese():
 def test_parse_outline_proposal_wants_the_first_section():
     assert parse_outline_proposal(OUTLINE)["body"].startswith("## 这一卷讲什么")
     with pytest.raises(AgentOutputError):
-        parse_outline_proposal("## 主线与副线\n只有这一节")
+        parse_outline_proposal("## 想要、阻碍、卷末状态\n只有这一节")
     with pytest.raises(AgentOutputError):
         parse_outline_proposal("   ")
 
@@ -162,11 +162,11 @@ def test_picking_writes_a_proposal_without_touching_the_outline(tmp_path):
     [item] = feed(tmp_path, nid, vol)
     assert item["kind"] == "outline" and item["key"] == vol and item["direction"] == DIRECTIONS[1]
     assert item["one_line"] == "主角入山拜师，在试炼里立足。"  # 第一节的首句
-    assert item["points"] == ["这一卷讲什么", "想要、阻碍、卷末状态", "关键场景"]
+    assert item["points"] == ["这一卷讲什么", "想要、阻碍、卷末状态", "主线"]
 
 
 def test_outline_reply_that_fails_validation_is_asked_again(tmp_path):
-    svc, nid, vol, fake = book(tmp_path, ["## 主线与副线\n缺第一节", OUTLINE])
+    svc, nid, vol, fake = book(tmp_path, ["## 想要、阻碍、卷末状态\n缺第一节", OUTLINE])
     stored_directions(svc, tmp_path, nid, vol)
     assert svc.plan_volume_outline(nid, vol, 0)["proposal"]["body"].startswith("## 这一卷讲什么")
     assert len(fake.calls) == 2

@@ -12,7 +12,9 @@ import { refreshSuggestions } from "../stores/chat.js";
 // directions 是 AI 提的三个方向，换成三张方向卡（DirectionCards，动作是 pick、clear，不是采纳、拒绝）。
 // lines 是聊天里提的、挂在这张卡上等确认的一条新线（名字、作用、"已挂到这张卡"）：拒绝不问原因，采纳后那一行旁边是"去重新规划"（canReplan 才有）。
 // mainline 是卷页主线流程起草好、停在审稿的稿（线名、作用、每个节点的目标）：按钮是"看这条线"（emit open，上层弹出线页面）和"采纳"，
-// 没有拒绝（不满意就在聊天里说，canRevise 时下面一行小字提示）。
+// 没有拒绝（不满意就在聊天里说，canRevise 时下面一行小字提示）。phase 是 old 时是改稿前的旧版（卡头标「旧版」、默认收起）。
+// actionable 为假：卡照常画，但不画采纳、拒绝、「看这条线」这些按钮（别的页面上的流程稿，按钮只在流程自己的页面）。
+// locked 为真：按钮还在，但点不了（聊天里正在回复）。
 // 返回的承诺失败时这里显示原因。拒绝先在卡里原地展开一个"哪里不满意"输入框，确认了才真的拒绝。
 // 卡头右边有"收起／展开"：待采纳的卡默认展开，采纳、拒绝后聊天里留下的那一行（phase 不是 pending）默认收起，收起时只剩卡头和一行摘要。
 // 展开状态只在这张卡自己身上（页面会话里），不存后端。undone 为真：这一行记的采纳／拒绝已经被撤销，只作历史，不再有按钮。
@@ -28,6 +30,8 @@ export default {
     canReplan: Boolean,
     novelId: { type: String, default: "" }, // lines 的作用就地改要用
     undone: Boolean,
+    actionable: { type: Boolean, default: true },
+    locked: Boolean,
   },
   emits: ["replan", "open"],
   setup(props) {
@@ -46,7 +50,7 @@ export default {
     }
     const status = computed(() => {
       if (props.undone) return LABELS.suggest.undone;
-      return { accepted: LABELS.suggest.adoptedTag, rejected: LABELS.suggest.rejectedTag }[props.item.phase] ?? "";
+      return { accepted: LABELS.suggest.adoptedTag, rejected: LABELS.suggest.rejectedTag, old: LABELS.suggest.oldTag }[props.item.phase] ?? "";
     });
     // 收起时的一行：几章、终点；没有章的（点子卡、线）用它的一句话
     const summary = computed(() => {
@@ -110,18 +114,18 @@ export default {
       <span v-if="item.kind === 'lines'" class="sug__end">{{ SL.attached }}</span>
       <div v-if="item.phase === 'accepted' && !undone" class="sug__ok">{{ item.kind === 'lines' ? SL.adopted : L.adopted }}<button v-if="item.kind === 'lines' && canReplan" type="button" class="soft-btn sug__go" @click="$emit('replan')">{{ SL.replan }}</button></div>
       <div v-else-if="planning" class="sug__ok sug__plan" role="status">{{ planningText }}</div>
-      <template v-else-if="live && item.kind === 'mainline'">
+      <template v-else-if="live && actionable && item.kind === 'mainline'">
         <div class="sug__btns">
-          <button type="button" class="soft-btn" :disabled="busy" @click="$emit('open')">{{ L.openLine }}</button>
-          <button type="button" class="soft-btn soft-btn--deep" :disabled="busy" @click="onAccept">{{ L.accept }}</button>
+          <button type="button" class="soft-btn" :disabled="busy || locked" @click="$emit('open')">{{ L.openLine }}</button>
+          <button type="button" class="soft-btn soft-btn--deep" :disabled="busy || locked" @click="onAccept">{{ L.accept }}</button>
         </div>
         <span v-if="item.canRevise" class="flowsave__hint">{{ reviseHint }}</span>
       </template>
-      <div v-else-if="live && !asking" class="sug__btns">
+      <div v-else-if="live && actionable && !asking" class="sug__btns">
         <button type="button" class="soft-btn soft-btn--deep" :disabled="busy" @click="onAccept">{{ L.accept }}</button>
         <button type="button" class="soft-btn" :disabled="busy" @click="item.kind === 'lines' ? onReject() : (asking = true)">{{ L.reject }}</button>
       </div>
-      <div v-else-if="live" class="sug__ask">
+      <div v-else-if="live && actionable" class="sug__ask">
         <label class="sug__ask-t" :for="'sug-' + (item.key ?? item.card_id)">{{ L.askReason }}</label>
         <textarea :id="'sug-' + (item.key ?? item.card_id)" v-model="reason" rows="2" class="sug__ask-in" :placeholder="L.reasonHint" maxlength="1000"></textarea>
         <div class="sug__btns sug__btns--end">

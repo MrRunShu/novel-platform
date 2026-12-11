@@ -17,7 +17,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：读过的技巧名，写下的思考加模型内部思考摘要）；
   think_failed {reason}（这次没想成，照常回复）；
   draft {draft_id, ref, name, title, text}（专门起草出了一稿，还没写进库：页面把全文画成一条消息；写进库时的 changed / node_created 带同一个 draft_id）；
-  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {docs, can_revise, preview?}（开书、卷页的主线：流程停在哪一步、起草好的稿；见 opening.py，这时作者的话不经过 agent）；
+  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {scope, task, title, version, revisions, docs, can_revise, preview?}（开书、卷页的固定流程：流程停在哪一步、起草好的每一版稿；见 opening.py，这时作者的话不经过 agent。历史里的 flow_draft 另带 live：现在还能不能存它）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 
@@ -91,6 +91,7 @@ _HISTORY_EVENTS = (
     "card_created",
     "skill_read",
     "draft",
+    "flow_draft",
     *_THINK_EVENTS,
 )  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
 _STREAM_MODES = ["messages", "updates", "custom"]
@@ -203,6 +204,20 @@ def _check_reply(payload: dict, answer: object) -> object:
         return {"skip": True}
     check_answers(reply.answers, payload["card"])
     return {"answers": {qid: item.model_dump() for qid, item in reply.answers.items()}}
+
+
+def _flow_scopes(items: list[dict], extra_scopes: list[Optional[str]]) -> list[str]:
+    """history 要查的流程范围：这个对话里出过稿的范围，加上 extra_scopes（对话开始的页面、取历史的页面）里的 world / volume:。"""
+    scopes = list(dict.fromkeys(i["data"]["scope"] for i in items if i.get("event") == "flow_draft"))
+    for scope in extra_scopes:
+        if scope and parse_chat_scope(scope)[0] in ("world", "volume") and scope not in scopes:
+            scopes.append(scope)
+    return scopes
+
+
+def _pressed(move: str) -> str:
+    """作者在固定步骤里点了按钮时记进聊天记忆的那句话。"""
+    return f"（点了「{opening.MOVE_LABELS[move]}」）"
 
 
 def _chapter_line(c: dict) -> str:
@@ -852,7 +867,11 @@ class ChatManager:
         def remember(messages: list) -> None:
             self._remember(novel_id, thread_id, reply, messages)
 
-        work = say(opening.Opening(self._service, novel_id, page.scope, reply, remember))
+        def drafted() -> set:
+            messages = memory.messages_of(self._checkpoint(novel_id, thread_id))
+            return {opening.draft_key(d) for d in memory.flow_drafts(messages)}
+
+        work = say(opening.Opening(self._service, novel_id, page.scope, reply, remember, drafted))
         return self._follow(thread_id, reply, self._run_opening(novel_id, session, thread_id, reply, name_from, work))
 
     def _run_opening(
@@ -955,7 +974,7 @@ class ChatManager:
         page = Page(page_scope)
         if not self._mode(novel_id, page, session["deduce"]).opening:
             raise InvalidInput("现在没有进行中的固定步骤")
-        label = f"（点了「{opening.MOVE_LABELS[move]}」）"
+        label = _pressed(move)
         human = HumanMessage(
             content=label,
             additional_kwargs={"chat": {"text": label, "quote": None, "modifier": None}},
@@ -1035,11 +1054,16 @@ class ChatManager:
                     reply.events.put(event)
         return verdict
 
-    def history(self, novel_id: str, session_id: str) -> dict:
+    def history(self, novel_id: str, session_id: str, page_scope: Optional[str] = None) -> dict:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
         消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
-        （已改、新建、放了节拍、改了节拍、建了卡、查过技巧、停止过、聊天问题卡的问和答）。能撤销的几种 data 带 undoable：现在还能不能撤。"""
+        （已改、新建、放了节拍、改了节拍、建了卡、查过技巧、停止过、聊天问题卡的问和答、固定流程的每一版稿）。
+        能撤销的几种 data 带 undoable：现在还能不能撤。flow_draft 的 data 带 live：是不是流程现在停着等作者存的那一版。
+        page_scope 是作者取历史时所在的页面：它的流程正停在看稿、这个对话里却没有这一版时（新对话、老数据），在末尾补上；
+        流程停在出错暂停时，末尾补一项 flow_error {scope, message, retry_text}（报错本身不进记忆）。"""
         session = self._check_session(novel_id, session_id)
+        if page_scope is not None:
+            self._check_page_scope(novel_id, page_scope)
         busy = self.is_busy(novel_id, session_id)  # 先读：读完才结束的回复，页面再轮询一次就拿到了
         found = self._checkpoint(novel_id, self._thread_id(novel_id, session_id))
         messages = memory.messages_of(found)
@@ -1057,6 +1081,9 @@ class ChatManager:
             else:
                 continue
             item["data"] = {**data, "undoable": undoable}
+        scopes = _flow_scopes(items, [session["started_on"], page_scope])
+        items += self._mark_live_drafts(novel_id, items, scopes)
+        items += self._paused_errors(novel_id, items, scopes)
         waiting = memory.interrupts_of(found)
         # 开书里的问题由流程问：老会话里停着的问题卡页面答不了，不再给出
         old_card = waiting and waiting[0].value["type"] == "question" and self._opening_session(novel_id, session)
@@ -1066,6 +1093,61 @@ class ChatManager:
             "busy": busy,
             "context_summarized": bool(found and found.checkpoint["channel_values"].get("summary")),
         }
+
+    def _paused_as(self, novel_id: str, scope: str, kind: str) -> Optional[dict]:
+        """这个范围的流程现在停在 kind 这种暂停（review 看稿、error 出错）上的内容；没停在这种暂停、
+        或卷已删掉（历史不该因此打不开）返回 None。"""
+        try:
+            found = self._service.pending_flow(novel_id, scope, lock=False)
+        except (NotFound, InvalidInput):
+            return None
+        return found if found["pending"] and found["kind"] == kind else None
+
+    def _paused_errors(self, novel_id: str, items: list[dict], scopes: list[str]) -> list[dict]:
+        """流程停在出错暂停的范围，各补一项 flow_error（只给页面，不写进记忆）：出错时的红色报错不进记忆，
+        作者离开页面再回来也要看得到它和「重试」。retry_text 是这个对话里作者最后一句话（重试就是带 retry 重发它），没有是空串。"""
+        said = [i["text"] for i in items if i.get("role") == "user"]
+        added = []
+        for scope in scopes:
+            paused = self._paused_as(novel_id, scope, "error")
+            if paused is not None:
+                data = {"scope": scope, "message": paused["message"], "retry_text": said[-1] if said else ""}
+                added.append({"role": "event", "event": "flow_error", "data": data})
+        return added
+
+    def _mark_live_drafts(self, novel_id: str, items: list[dict], scopes: list[str]) -> list[dict]:
+        """给历史里每个 flow_draft 补 live 和 saved（原地改），返回要补在末尾的项。
+        saved：这一步最后一版、已不再等作者，而且它之后作者在这个对话里点的第一个按钮是「存下」（不是跳过）。
+        scopes 是要查的流程范围（见 _flow_scopes）。
+        一个范围里只有最后一版、且和流程现在停着的那一版（步骤、改稿次数、稿内容）都对得上才 live；
+        流程停在看稿、最后一版却对不上（或这个对话里没有）时，按流程现在的内容补一项（只给页面，不写进记忆）。"""
+        drafts = [i for i in items if i.get("event") == "flow_draft"]
+        last: dict[str, dict] = {}
+        for item in drafts:
+            item["data"] = {**item["data"], "live": False}
+            last[item["data"]["scope"]] = item
+        added = []
+        for scope in scopes:
+            paused = self._paused_as(novel_id, scope, "review")
+            if paused is None:
+                continue
+            live = opening.flow_draft_data(paused)
+            item = last.get(scope)
+            if item is not None and all(item["data"][k] == live[k] for k in ("task", "revisions", "docs")):
+                item["data"]["live"] = True
+            else:
+                added.append({"role": "event", "event": "flow_draft", "data": {**live, "live": True, "saved": False}})
+        last_of_step = {
+            (i["data"]["scope"], i["data"]["task"]): n for n, i in enumerate(items) if i.get("event") == "flow_draft"
+        }
+        for item in drafts:
+            item["data"]["saved"] = False
+        for n in last_of_step.values():
+            data = items[n]["data"]
+            moves = (_pressed("save"), _pressed("skip_step"))  # 中间聊过的话不算，只看之后点的第一个按钮
+            pressed = next((m["text"] for m in items[n + 1 :] if m.get("role") == "user" and m["text"] in moves), None)
+            data["saved"] = not data["live"] and pressed == _pressed("save")
+        return added
 
     def _opening_session(self, novel_id: str, session: dict) -> bool:
         """这个对话是不是在开书的世界观页开的普通对话（推演和别的页面的不算）。"""
