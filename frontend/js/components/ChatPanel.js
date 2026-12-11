@@ -82,8 +82,8 @@ const DraftBubble = {
 // 整卷页（还没卷纲，或固定步骤主线、卷纲的第一句）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
 // 固定步骤条（FlowBar）只在流程自己的页面出现：世界观页（开书，opening 为真）和整卷页（主线、卷纲）；线库页范围也是 world，但没有步骤条。
 // banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
-// 固定流程的每一版稿都是消息流里的一行（flow_draft）：最新那一版（live）展开，旧版收起；只有在流程自己的页面、停在这一步看稿、
-// 没有回复在跑时，最新那一版下面才有按钮，在别的页面换成一行"去…存下 ›"的链接。
+// 固定流程的每一版稿都是消息流里的一行（flow_draft）：最新那一版（live）展开，旧版收起；作者看稿时说话（讨论）不会再出一版，
+// 文字稿的「存下，下一步」钉在输入框上面（流程自己的页面、停在这一步看稿时才有），在别的页面换成稿子下面一行"去…存下 ›"的链接。
 // 卷页主线的稿是一张建议卡：点"看这条线"emit open-draft，由卷页把中间那张卡换成这条线的线页面；稿有变化就 emit draft（preview 或 null），
 // 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观、卷纲的稿是文字气泡。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
@@ -359,6 +359,9 @@ export default {
     // 采纳了、跳过了、正在重新起草：稿没了（null），卷页据此切回卷纲内容
     watch(draftPreview, (p) => emit("draft", p), { immediate: true });
     const acceptDraft = () => press("save");
+    // 文字稿（世界观、卷纲）的「存下，下一步」钉在输入框上面：作者讨论了几句、稿子被推上去之后按钮也还在，稿子不用重发。
+    // 只看步骤现状，所以刷新后同样在；主线稿（有 preview）的采纳在它自己的建议卡上
+    const saveBar = computed(() => flowHome.value && stepNow.value?.phase === "review" && !draftPreview.value);
     useSuggestionHistory(suggest.list, settled, messages, session.add);
     // 写章状态分两种：进行中的一直画；已经停下的（写完、出错）算末尾的卡
     const runEnded = computed(() => ["done", "error"].includes(props.writeStatus?.phase));
@@ -403,7 +406,7 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, mainlineItem, acceptDraft, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, mainlineItem, acceptDraft, saveBar, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -432,10 +435,6 @@ export default {
             <SuggestionCard v-if="it.m.preview" :item="mainlineItem(it.m)" :actionable="actionable(it.m)" :locked="busy" :accept="acceptDraft" :reject="noop" :undo="noop" @open="$emit('open-draft')" />
             <template v-else>
               <DraftBubble v-for="d in it.m.docs" :key="d.name" :title="d.name" :text="d.text" :version="it.m.version" :start-folded="!it.m.live" :tag="it.m.saved ? L.flowSaved : ''" />
-              <div v-if="actionable(it.m)" class="flowsave">
-                <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
-                <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
-              </div>
             </template>
             <div v-if="it.m.live && !actionable(it.m) && !busy" class="row row--note"><div class="row__line"><router-link class="row__text row__text--link" :to="homeLink(it.m)">{{ it.m.scope === 'world' ? L.flowGoWorld : L.flowGoVolume }}</router-link></div></div>
           </div>
@@ -467,6 +466,10 @@ export default {
         <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :pick="suggest.pick" :clear="suggest.clear" :can-replan="canReplan" @replan="$emit('replan')" />
         <SuggestionCard v-if="abilityShown" :item="abilityShown" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
         <WriteStatus v-if="writeShown" :status="writeShown" @stop="$emit('stop-write')" @result="$emit('see-result')" />
+      </div>
+      <div v-if="saveBar" class="flowsave flowsave--pinned">
+        <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
+        <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
       </div>
       <Composer :modifier="modifier" :scope="scope" :busy="busy" :locked="locked" :handover="single" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
     </section>`,

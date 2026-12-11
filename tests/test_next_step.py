@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import fake_id
 
-from novel_platform.next_step import NO_PLANNED_CHAPTERS, next_step, world_done_card, world_steps_done
+from novel_platform.next_step import NO_PLANNED_CHAPTERS, next_step, volume_to_enter, world_done_card, world_steps_done
 from novel_platform.storage import docs, novels, plan, state
 
 STEPS = [
@@ -203,13 +203,55 @@ def test_overview_only_looks_at_the_current_volume(tmp_path, nid, vol):
 # ---- 各站记完 ----
 
 
-def test_world_done_card_leads_into_the_last_volume(tmp_path, nid):
-    last = plan.create_volume(tmp_path, nid)
+def test_world_done_card_with_volumes_enters_through_the_entry_page(tmp_path, nid):
+    plan.create_volume(tmp_path, nid)
     assert world_done_card(tmp_path, nid) == {
         "text": "世界观补完了，进入正文创作吗？",
-        "primary": {"label": "进入正文创作", "action": "goto", "target": f"#/n/{nid}/volume/{last}"},  # 最后一卷
+        "primary": {"label": "进入正文创作", "action": "goto", "target": f"#/n/{nid}/enter-volume"},
         "secondary": {"label": "再看看", "action": "dismiss"},
     }
+
+
+def test_world_done_card_without_volumes_offers_to_create_and_enter(tmp_path):
+    empty = novels.create(tmp_path, "空书")  # 不用 nid：它自带一卷
+    assert world_done_card(tmp_path, empty) == {
+        "text": "世界观补完了，现在新建第一卷并进入吗？",
+        "primary": {"label": "新建第一卷并进入", "action": "goto", "target": f"#/n/{empty}/enter-volume"},
+        "secondary": {"label": "再看看", "action": "dismiss"},
+    }
+
+
+def test_overview_without_volumes_and_world_done_uses_the_same_entry_target(tmp_path):
+    empty = novels.create(tmp_path, "空书")
+    for step in STEPS:
+        state.mark_world_done(tmp_path, empty, step["id"])
+    primary = next_step(tmp_path, empty, STEPS, CATS)["primary"]
+    assert primary == {
+        "label": "新建并进入",
+        "action": "goto",
+        "target": world_done_card(tmp_path, empty)["primary"]["target"],
+    }
+    assert plan.list_volumes(tmp_path, empty) == []  # 渲染建议不建卷
+
+
+def test_overview_world_not_done_still_points_at_the_world_page_without_volumes(tmp_path):
+    empty = novels.create(tmp_path, "空书")
+    assert next_step(tmp_path, empty, STEPS, CATS)["primary"]["target"] == f"#/n/{empty}/node/world"
+
+
+def test_volume_to_enter(tmp_path):
+    empty = novels.create(tmp_path, "空书")
+    assert volume_to_enter(tmp_path, empty) is None
+    first = plan.create_volume(tmp_path, empty)
+    second = plan.create_volume(tmp_path, empty)
+    assert volume_to_enter(tmp_path, empty) == second  # 有卷、没有上次位置：最新的一卷
+    state.set_last_position(tmp_path, empty, f"#/n/{empty}/card/{first}/abc123?chapter=2", "故事卡")
+    assert volume_to_enter(tmp_path, empty) == first  # 故事卡页的路由里取卷
+    state.set_last_position(tmp_path, empty, f"#/n/{empty}/volume/{second}", "卷页")
+    assert volume_to_enter(tmp_path, empty) == second
+    for route in (f"#/n/{empty}", f"#/n/{empty}/node/world", f"#/n/{empty}/volume/{'0' * 12}"):
+        state.set_last_position(tmp_path, empty, route, "别处")
+        assert volume_to_enter(tmp_path, empty) == second, route  # 不在某一卷、或那一卷已不存在：退回最新的一卷
 
 
 def add_idea(tmp_path, nid, vol, name, position="", pending="new"):

@@ -4,6 +4,7 @@ import Overview from "./pages/Overview.js";
 import Node from "./pages/Node.js";
 import Volume from "./pages/Volume.js";
 import Card from "./pages/Card.js";
+import EnterVolume from "./pages/EnterVolume.js";
 import Lines from "./pages/Lines.js";
 import { leaveGuard } from "./leaveGuard.js";
 
@@ -16,6 +17,7 @@ const routes = [
   { path: "/n/:id/node/:ref(.*)", component: Node, meta: { bare: true } },
   { path: "/n/:id/lines", component: Lines, meta: { bare: true } },
   { path: "/n/:id/volume/:vol", component: Volume, meta: { bare: true } },
+  { path: "/n/:id/enter-volume", component: EnterVolume }, // 过渡页：建好第一卷（若还没有）再跳卷页
   // 故事卡页只有一个：:card 是 new 时是新故事卡
   { path: "/n/:id/card/:vol/new", component: Card, meta: { bare: true } },
   { path: "/n/:id/card/:vol/:card", component: Card, meta: { bare: true } },

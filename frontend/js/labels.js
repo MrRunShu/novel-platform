@@ -262,6 +262,16 @@ export const VOLUME_SHELF = {
   addFirstMessage: "会新增第一卷。", // 新增一卷前的确认说明，零卷时
 };
 
+// 记下作者上次在哪的标签（books.last_position 的 label）
+export const POSITION = { volume: "卷页", card: "故事卡页" };
+
+// 点确认卡、总览建议位的"进入正文创作"后的过渡页：建好第一卷（若还没有）再跳卷页
+export const ENTER_VOLUME = {
+  working: "正在进入这一卷…",
+  failed: (detail) => `没能进入卷页：${detail}`,
+  back: "回到总览",
+};
+
 // 线库（线库页、线库栏、总览"故事线"卡、写完后聊天里的一句话）。字取自画布 Lines / Volume / Write / Overview2
 const clip = (text, n = 16) => (text.length > n ? `${text.slice(0, n)}…` : text);
 export const LINES = {

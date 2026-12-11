@@ -714,6 +714,7 @@ svg { display: block; flex: 0 0 auto; }
 .flowsave { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .flowsave__go { min-height: var(--hit); padding: 0 22px; font-size: 14px; }
 .flowsave__hint { font-size: 13px; color: var(--muted); }
+.flowsave--pinned { padding: 8px 20px 4px; }
 
 /* ---- 聊天顶上的对话列表（画布 Volume 右边聊天顶栏的 .ses-*） ---- */
 .chat { position: relative; }

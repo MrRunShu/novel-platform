@@ -284,6 +284,12 @@ def create_volume(novel_id: str, svc: Svc):
     return {"id": plan.create_volume(svc.root, novel_id)}
 
 
+@router.post("/novels/{novel_id}/enter-volume")
+def enter_volume(novel_id: str, svc: Svc):
+    """确认卡、总览建议位的"进入正文创作"：没有卷先建第一卷，返回该进的那一卷（见 Service.enter_volume）。"""
+    return svc.enter_volume(novel_id)
+
+
 @router.put("/novels/{novel_id}/volumes/{volume}")
 def rename_volume(novel_id: str, volume: str, body: VolumeNameIn, svc: Svc):
     plan.set_volume_name(svc.root, novel_id, body.name, volume=volume)

@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 import { api, errorText } from "../api.js";
+import { POSITION } from "../labels.js";
 
 // 侧栏和书架页共用的书列表；改动后一律重新拉，列表以后端为准
 export const novels = reactive({ list: [], loaded: false, error: null });
@@ -74,5 +75,22 @@ export function trackOpened(router) {
       api("POST", `${novelPath(id)}/opened`).catch((e) => console.warn("没能记下最近打开的书：", e.detail || e.message));
     }
     current = id;
+  });
+}
+
+// ---- 上次位置 ----
+// 作者进到某一卷的卷页、某张故事卡的页面时记一次，"进上次那一卷"（后端 next_step.volume_to_enter）靠它。
+// 放在路由钩子里：卷页、卡页、从过渡页跳进来都经过这里，不用每个页面各写一遍。
+// 只在位置变了时才发（页内换视图、改查询参数地址的 path 不变，不重复发）；失败只在控制台提一句，不能打扰写作。
+export function trackPosition(router) {
+  let sent = "";
+  router.afterEach((to, from, failure) => {
+    const id = to.params.id;
+    const label = id && to.params.vol ? (to.path.includes("/card/") ? POSITION.card : POSITION.volume) : "";
+    if (failure || !label) return;
+    const route = `#${to.path}`;
+    if (route === sent) return;
+    sent = route;
+    api("PUT", `${novelPath(id)}/last-position`, { route, label }).catch((e) => console.warn("没能记下上次的位置：", e.detail || e.message));
   });
 }

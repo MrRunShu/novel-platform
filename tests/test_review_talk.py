@@ -11,8 +11,8 @@ from conftest import PLAN_GUIDE, chat_history, chat_memory, chat_session, talk_r
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from test_mainline_flow import NEW_LINE, RESPOND_DRAFT, THREE, Page, events_named, mainline, node, systems
-from test_flow_graph import MULTI_GUIDE, reply
-from test_opening_chat import DOC_S1, DRAFT, Failing, Gated, doc_text, make, of, send
+from test_flow_graph import DOC_CAST, ENTRY, MULTI_GUIDE, reply
+from test_opening_chat import DOC_S1, DRAFT, Failing, Gated, doc_text, make, of, press, send
 from test_outline_step import OUTLINE, REVISED, page_with_mainline_done, user_of
 
 from novel_platform.chat import memory
@@ -105,6 +105,24 @@ def test_b5_the_world_steps_talk_before_redrafting_too(tmp_path):
     revised = send(svc, nid, "改一下")
     [draft] = of(revised, "flow_draft")
     assert draft["version"] == 2
+
+
+def test_b5b_talking_at_a_two_file_draft_only_adds_words_and_the_one_card_stays_live(tmp_path):
+    """用户截图：每说一句话，同样的两份稿（一个事件里两个文件）就再出现一次。讨论只回话，稿子在聊天记录里只有一份。"""
+    svc, nid, _ = make(tmp_path, [DRAFT, DOC_S1, ENTRY, DRAFT, DOC_CAST, DISCUSS, DISCUSS, DISCUSS])
+    send(svc, nid, "玄幻")
+    press(svc, nid, "save")
+    first = send(svc, nid, "主角入山")
+    assert [d["version"] for d in of(first, "flow_draft")] == [1]
+    for text in ("反派会不会太脸谱化", "再想想", "还有一个想法"):
+        talked = send(svc, nid, text)
+        assert of(talked, "flow_draft") == [] and of(talked, "step")[0]["phase"] == "review"
+        assert of(talked, "step")[0]["can_revise"] is True
+    history = chat_history(svc, nid)["messages"]
+    cast = [m["data"] for m in history if m.get("event") == "flow_draft" and m["data"]["task"] == "cast"]
+    assert [(d["version"], d["live"]) for d in cast] == [(1, True)]  # 刷新后一张稿，仍能存
+    pending = svc.pending_flow(nid, "world")
+    assert (pending["kind"], pending["revisions"], pending["can_revise"]) == ("review", 0, True)
 
 
 # ---- B6-B8：每一版稿留在历史里，模型只看摘要，刷新后知道哪一版能存 ----

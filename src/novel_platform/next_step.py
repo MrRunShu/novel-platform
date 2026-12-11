@@ -6,6 +6,7 @@ action 取 ACTIONS：goto（target 是前端路由）、write_chapter（target �
 总览在这一卷只有点子卡时另给 adopt_card（target 是卡页路由）。
 """
 
+import re
 from pathlib import Path
 
 from novel_platform.storage import docs, plan, refs, state
@@ -47,7 +48,7 @@ _OVERVIEW_COPY = {
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
     "plan": {"label": "去加一章", "note": "写章之前要先有本章功能和章末情形"},
     "loop": {"label": "继续创作", "note": ""},
-    "volume": {"label": "去新建", "note": "卷纲、故事卡都挂在卷下面"},
+    "volume": {"label": "新建并进入", "note": "卷纲、故事卡都挂在卷下面"},
 }
 
 
@@ -117,8 +118,10 @@ def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str
             left=len(left),
         )
     volumes = plan.list_volumes(root, novel_id)
-    if not volumes:  # 新书不自带卷：新建卷的按钮在总览上
-        return _overview_step("volume", "还没有卷，先新建第一卷", {"action": "goto", "target": _route(novel_id)})
+    if not volumes:  # 新书不自带卷：作者点这个按钮时才建
+        return _overview_step(
+            "volume", "还没有卷，先新建第一卷", {"action": "goto", "target": enter_volume_route(novel_id)}
+        )
     volume = volumes[-1]["id"]
     if not docs.has_content(plan.read_outline(root, novel_id, volume=volume)):
         return _overview_step(
@@ -150,15 +153,33 @@ def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str
     )
 
 
+_POSITION_VOLUME = re.compile(r"^#/n/[^/]+/(?:volume|card)/([^/?]+)")
+
+
+def volume_to_enter(root: Path, novel_id: str) -> str | None:
+    """作者该进哪一卷：上次工作的那一卷（books.last_position 的路由是卷页或故事卡页、且这一卷还在），
+    没有记录就是最新的一卷；一卷都没有是 None。"""
+    ids = [v["id"] for v in plan.list_volumes(root, novel_id)]
+    if not ids:
+        return None
+    position = state.get_last_position(root, novel_id)
+    match = _POSITION_VOLUME.match(position["route"]) if position else None
+    return match.group(1) if match and match.group(1) in ids else ids[-1]
+
+
+def enter_volume_route(novel_id: str) -> str:
+    """ "进入这本书的卷页"的入口地址。点到它才建卷（若还没有）并跳到该进的那一卷，见前端 pages/EnterVolume.js。
+    做成一个地址，是因为总览建议位、确认卡、步骤条三处的按钮只会按地址渲染和跳转，渲染时不能有副作用。"""
+    return _route(novel_id, "enter-volume")
+
+
 def world_done_card(root: Path, novel_id: str) -> dict:
-    """各站都记完时问作者要不要进整卷（这时还没有"当前卷"，取最后一卷；还没有卷就带作者去总览新建第一卷）。"""
-    volumes = plan.list_volumes(root, novel_id)
-    if not volumes:
-        primary = _goto("去新建第一卷", _route(novel_id))
-        return _confirm("世界观补完了，先新建第一卷吧？", primary, {"label": "再看看", "action": "dismiss"})
-    volume = volumes[-1]["id"]
-    primary = _goto("进入正文创作", _route(novel_id, "volume", volume))
-    return _confirm("世界观补完了，进入正文创作吗？", primary, {"label": "再看看", "action": "dismiss"})
+    """各站都记完时问作者要不要进整卷；主按钮直接进（还没有卷就先建好第一卷）。"""
+    if plan.list_volumes(root, novel_id):
+        text, label = "世界观补完了，进入正文创作吗？", "进入正文创作"
+    else:
+        text, label = "世界观补完了，现在新建第一卷并进入吗？", "新建第一卷并进入"
+    return _confirm(text, _goto(label, enter_volume_route(novel_id)), {"label": "再看看", "action": "dismiss"})
 
 
 def planned_left(root: Path, novel_id: str, card_ref: str) -> bool:

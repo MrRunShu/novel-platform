@@ -143,7 +143,7 @@ def test_opening_events_review_carries_the_draft_and_the_last_step_carries_the_w
     done = press(svc, nid, "save")
     [step] = of(done, "step")
     assert (step["phase"], step["step_id"], step["index"], step["total"]) == ("done", "cast", 1, 2)
-    assert step["next"]["primary"]["target"].startswith(f"#/n/{nid}/volume/")
+    assert step["next"]["primary"]["target"] == f"#/n/{nid}/enter-volume"
     assert names(done)[-1] == "done"
 
 

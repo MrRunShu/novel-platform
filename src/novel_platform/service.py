@@ -20,7 +20,7 @@ from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import volume_tasks, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
-from novel_platform.next_step import is_opening, next_step
+from novel_platform.next_step import is_opening, next_step, volume_to_enter
 from novel_platform.writing.lines_update import propose_for_chapter
 from novel_platform.llm import trace
 from novel_platform.llm.parsing import describe_errors
@@ -120,6 +120,7 @@ class Service:
         # 正在规划章的卡：同一张卡的规划是几十秒的模型调用，同时两次会各写一份章表
         self._planning: set[tuple[str, str]] = set()
         self._planning_lock = threading.Lock()
+        self._enter_volume_lock = threading.Lock()  # 全书共用一把：建第一卷很快，不值得按书分
         # 规划被校验打回、正在重问第几次：只在进程内，给前端轮询显示进度，规划结束就清掉
         self._plan_retries: dict[tuple[str, str], int] = {}
 
@@ -418,6 +419,16 @@ class Service:
 
     def create_novel(self, title: str = "") -> str:
         return novels.create(self.root, title)
+
+    def enter_volume(self, novel_id: str) -> dict:
+        """{volume: 该进的卷 id, created: 这次是不是刚建的}。还没有卷就建第一卷；已有卷就不建，选卷见 volume_to_enter。
+        连点两次或两个页面同时点，靠锁让后到的看见先到的建好的卷，不会建出两卷。"""
+        with self._enter_volume_lock:
+            volume = volume_to_enter(self.root, novel_id)
+            created = volume is None
+            if created:
+                volume = plan.create_volume(self.root, novel_id)
+        return {"volume": volume, "created": created}
 
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。排查记录搬到归档目录留着。"""

@@ -220,7 +220,7 @@ def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
         saved = list(svc.chat.step(nid, sid, "save"))
         steps += [e["data"] for e in saved if e["event"] == "step"]
     assert [s["phase"] for s in steps] == ["question"] * 4 + ["done"]
-    assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
+    assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/enter-volume"  # 点它才建卷（若还没有）并进上次那一卷
     assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
     # 第 2 站把主角放进新派系，第 3 站（金手指）改的是那一份，没有在未分配里另抄一个主角
     crew = docs.find_by_name(tmp_path, nid, fake_app.CREW, svc.categories)

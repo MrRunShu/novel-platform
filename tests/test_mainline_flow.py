@@ -738,7 +738,7 @@ def test_overview_no_volume_suggests_creating_the_first_volume(tmp_path):
     assert got.status_code == 200, got.text
     body = got.json()
     assert body["next"]["text"] == "还没有卷，先新建第一卷"
-    assert body["next"]["primary"] == {"label": "去新建", "action": "goto", "target": f"#/n/{nid}"}
+    assert body["next"]["primary"] == {"label": "新建并进入", "action": "goto", "target": f"#/n/{nid}/enter-volume"}
     assert body["volumes"] == []
 
 
@@ -750,8 +750,10 @@ def test_opening_done_no_volume_points_to_creating_the_first_volume(tmp_path):
     assert events_named(events, "error") == []
     step = events_named(events, "step")[-1]
     assert step["phase"] == "done"
-    assert step["next"]["primary"] == {"label": "去新建第一卷", "action": "goto", "target": f"#/n/{nid}"}
-    assert step["next"]["text"] == "世界观补完了，先新建第一卷吧？"
+    assert step["next"]["primary"] == {
+        "label": "新建第一卷并进入", "action": "goto", "target": f"#/n/{nid}/enter-volume"
+    }  # fmt: skip
+    assert step["next"]["text"] == "世界观补完了，现在新建第一卷并进入吗？"
 
     other = client.post("/api/novels", json={"title": "另一本"}).json()["novel_id"]
     svc.start_flow(other, "world", ["s1"])
