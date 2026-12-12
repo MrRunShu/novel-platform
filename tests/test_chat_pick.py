@@ -19,6 +19,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
+from novel_platform.skills import retrieve
 from novel_platform.storage import plan
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
@@ -141,3 +142,21 @@ def test_plain_and_deduce_chats_do_not_search_every_turn(tmp_path, library, fake
     list(svc.chat.send(nid, chat_session(svc, nid, scope, deduce=True), scope, "推演"))
     assert fake_embedder.queries == []
     assert all(HEADER not in said_of(seen) for seen in chat.seen)
+
+
+def test_a_card_page_also_searches_every_turn_and_a_failure_is_written_to_the_trace(
+    tmp_path, library, fake_embedder, monkeypatch
+):
+    """故事卡页的 scope 里没有卷 id：以前这里查卡时报错，被吞掉，卡页从来没搜过技巧。"""
+    svc, nid, scope, chat = make(tmp_path, [ai_message("好"), ai_message("好")])
+    volume = scope.split(":")[1]
+    plan.add_card(svc.root, nid, "abcd1234efgh", "", "# 一张卡\n聊聊技巧3", volume=volume)
+    card_scope = "card:abcd1234efgh"
+    list(chat_send(svc, nid, card_scope, "聊聊技巧3"))
+    assert len(fake_embedder.queries) == 1 and "### 技巧3\n" in said_of(chat.seen[0])
+    rows = trace_rows(svc, nid, card_scope)
+    assert [r["kind"] for r in rows if r["kind"].startswith("skills_")] == ["skills_picked"]
+    monkeypatch.setattr(retrieve, "find_scored", lambda query: 1 / 0)
+    list(chat_send(svc, nid, card_scope, "再聊"))
+    failed = [r for r in trace_rows(svc, nid, card_scope) if r["kind"] == "skills_failed"]
+    assert len(failed) == 1 and failed[0]["error"]

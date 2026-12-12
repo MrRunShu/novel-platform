@@ -40,10 +40,10 @@ MOVE_LABELS = {"save": "存下，下一步", "skip_step": "跳过这一步"}
 _LEADS = {"save": "已存下。", "skip_step": "这一步先跳过。"}
 # 卷页流程走完时的结束语，按 (最后一步, 存下还是跳过) 查
 _VOLUME_ENDS = {
-    ("mainline", "save"): "这一卷的主线定好了，接着聊吧。",
-    ("mainline", "skip_step"): "主线这一步先跳过，接着聊吧。",
-    ("outline", "save"): "这一卷的卷纲定好了，接着聊吧。",
-    ("outline", "skip_step"): "卷纲这一步先跳过，接着聊吧。",
+    ("mainline", "save"): "这一卷的主线定好了。",
+    ("mainline", "skip_step"): "主线这一步先跳过。",
+    ("outline", "save"): "这一卷的卷纲定好了。",
+    ("outline", "skip_step"): "卷纲这一步先跳过。",
 }
 
 

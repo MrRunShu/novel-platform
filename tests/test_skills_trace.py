@@ -85,3 +85,37 @@ def test_show_skills_renders_new_old_and_broken_lines():
     assert out[4].startswith("检索文字：检索") and out[4].endswith("…") and len(out[4]) == len("检索文字：") + 200 + 1
     assert out[5:8] == ["作者说：旧格式", "技巧：", "  1. 丙"]
     assert out[8:] == ["这一轮没搜到技巧"]
+
+
+def test_show_skills_tasks_lists_the_skills_each_non_chat_model_call_was_given(tmp_path):
+    """开书各步、规划、起草、写章没有单独的检索记录：从每次模型调用的完整输入里，读「写作技巧」那一节的小标题。"""
+    with_skills = {
+        "kind": "model",
+        "time": "2026-12-11T21:10:23+01:00",
+        "block": "故事卡",
+        "role": "plan_chapters",
+        "input": [
+            {
+                "type": "human",
+                "text": "## 可用的写作技巧\n### 技巧甲\n\n#### 主旨\n甲\n\n### 技巧乙\n#### 技巧\n乙\n\n故事想法：\n## 别的",
+            }
+        ],
+    }
+    without = {
+        "kind": "model",
+        "time": "2026-12-11T21:11:00+01:00",
+        "input": [{"type": "human", "text": "## 本步任务\n没有技巧"}],
+    }
+    lines = [
+        json.dumps(with_skills, ensure_ascii=False),
+        json.dumps(without),
+        "不是 JSON",
+        json.dumps({"kind": "action"}),
+    ]
+    script = load_script()
+    assert script.render_tasks(lines).splitlines() == ["21:10:23 故事卡（plan_chapters）", "  1. 技巧甲", "  2. 技巧乙"]
+    book = tmp_path / "书" / "轨迹" / "页面任务"
+    book.mkdir(parents=True)
+    (book / "一.jsonl").write_text("\n".join(lines), encoding="utf-8")
+    (tmp_path / "书" / "轨迹" / "页面操作.jsonl").write_text("{}", encoding="utf-8")
+    assert [p.name for p in script.task_files(tmp_path)] == ["一.jsonl"]

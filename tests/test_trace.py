@@ -83,8 +83,8 @@ def test_planning_started_from_chat_gets_its_own_file_under_the_session(tmp_path
     assert files(tmp_path, nid) == [chat, task] or files(tmp_path, nid) == [task, chat]
     assert what_of(task) == "规划卡_村长的晚宴"
     said = rows(tmp_path, nid, chat)
-    assert kinds(said) == ["model", "subtask", "tool", "model"]
-    assert said[1]["file"] == task and said[1]["what"] == "规划卡_村长的晚宴"
+    assert kinds(said) == ["skills_picked", "model", "subtask", "tool", "model"]
+    assert said[2]["file"] == task and said[2]["what"] == "规划卡_村长的晚宴"
     head, call = rows(tmp_path, nid, task)
     assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "规划卡_村长的晚宴"
     # 工具里的这次调用上挂着两个轨迹回调（继承来的和模型自带的）：只记一次，记在任务文件里

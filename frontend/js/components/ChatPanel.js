@@ -59,6 +59,13 @@ const AiText = {
 // 专门起草的一稿、固定流程的一版稿：全文先展开给作者看，超过 FOLDABLE 个字的可以收起。
 // version 有值时标题带「第 N 版」；startFolded：一开始就收起（固定流程里被新版替下的旧稿），收起的总能再展开；tag 是标题后的小标签（已存下）
 const FOLDABLE = 300;
+
+// 聊天里一版稿只留一行：稿名，加上稿里写了哪几项（人物稿里「某某」下一行是「标签：…」的就是一项）
+function docBrief(doc) {
+  const lines = doc.text.split("\n").map((l) => l.trim());
+  const items = lines.filter((l, i) => l && lines[i + 1]?.startsWith("标签：")).map((l) => l.replace(/（[^）]*）$/, ""));
+  return items.length ? `${doc.name}（${items.join("、")}）` : doc.name;
+}
 const DraftBubble = {
   components: { AiText },
   props: { title: { type: String, required: true }, text: { type: String, required: true }, version: { type: Number, default: null }, startFolded: Boolean, tag: { type: String, default: "" } },
@@ -82,7 +89,7 @@ const DraftBubble = {
 // 整卷页（还没卷纲，或固定步骤主线、卷纲的第一句）、新故事卡页给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
 // 固定步骤条（FlowBar）只在流程自己的页面出现：世界观页（开书，opening 为真）和整卷页（主线、卷纲）；线库页范围也是 world，但没有步骤条。
 // banner 插槽放在步骤条下面，给页面放一行提示（整卷页"先把世界观开完书"）。
-// 固定流程的每一版稿都是消息流里的一行（flow_draft）：最新那一版（live）展开，旧版收起；作者看稿时说话（讨论）不会再出一版，
+// 固定流程的每一版稿都是消息流里的一行（flow_draft）：每一版只在聊天里留一行通知（不贴正文）；作者看稿时说话（讨论）不会再出一版，
 // 文字稿的「存下，下一步」钉在输入框上面（流程自己的页面、停在这一步看稿时才有），在别的页面换成稿子下面一行"去…存下 ›"的链接。
 // 卷页主线的稿是一张建议卡：点"看这条线"emit open-draft，由卷页把中间那张卡换成这条线的线页面；稿有变化就 emit draft（preview 或 null），
 // 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观、卷纲的稿是文字气泡。
@@ -406,7 +413,7 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, mainlineItem, acceptDraft, saveBar, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, docBrief, mainlineItem, acceptDraft, saveBar, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -433,9 +440,7 @@ export default {
 
           <div v-else-if="it.m.kind === 'flow_draft'" :key="it.m.id + ':' + it.m.live + ':' + it.m.saved" class="flowdraft">
             <SuggestionCard v-if="it.m.preview" :item="mainlineItem(it.m)" :actionable="actionable(it.m)" :locked="busy" :accept="acceptDraft" :reject="noop" :undo="noop" @open="$emit('open-draft')" />
-            <template v-else>
-              <DraftBubble v-for="d in it.m.docs" :key="d.name" :title="d.name" :text="d.text" :version="it.m.version" :start-folded="!it.m.live" :tag="it.m.saved ? L.flowSaved : ''" />
-            </template>
+            <div v-else class="row row--note"><div class="row__line"><span class="row__text">{{ L.draftVersion(it.m.docs.map(docBrief).join('；'), it.m.version) }}{{ it.m.saved ? '（' + L.flowSaved + '）' : '' }}</span></div></div>
             <div v-if="it.m.live && !actionable(it.m) && !busy" class="row row--note"><div class="row__line"><router-link class="row__text row__text--link" :to="homeLink(it.m)">{{ it.m.scope === 'world' ? L.flowGoWorld : L.flowGoVolume }}</router-link></div></div>
           </div>
 

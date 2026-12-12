@@ -2,14 +2,19 @@
 
 用法（在仓库根目录跑）：
   python tests/prompt_check/show_skills.py <对话编号> [--novel <书id>] [--data <数据目录，默认 data/novels>]
+  python tests/prompt_check/show_skills.py --tasks [--novel <书id>] [--data ...]
 
 不给 --novel 时，在数据目录下所有书的 轨迹/ 里找 <对话编号>.jsonl，找到几个就列几个。
 按时间顺序打印：作者说的话（截到 80 字）、这一轮挑出的技巧（序号、标题、相似度）、拿去检索的文字（截到 200 字）。
 旧记录没有 query、scores 时只打印标题；其余记录和读不懂的行都跳过。
+
+--tasks：看开书各步、规划、起草、写章这些「不是聊天」的地方每次用了哪些技巧。它们没有单独的检索记录，
+但每次模型调用的完整输入都在轨迹里，输入里「写作技巧」那一节的小标题就是这次给了模型的技巧。
 """
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -66,6 +71,46 @@ def render(lines: list[str]) -> str:
     return "\n".join(out)
 
 
+_SKILL_HEADS = ("## 可用的写作技巧", "## 要照做的写作技巧", "## 写作技巧", "## 按这一轮话题挑出的写作技巧")
+_TITLE = re.compile(r"^### (.+)$", re.M)
+
+
+def skills_in(model_input) -> list[str]:
+    """一次模型调用的完整输入（轨迹里是消息列表 [{type, text}]）里，「写作技巧」那一节给了哪些技巧（小标题）；没有这一节是空表。"""
+    if not isinstance(model_input, list):
+        return []
+    text = "\n".join(m["text"] for m in model_input if isinstance(m, dict) and isinstance(m.get("text"), str))
+    starts = [text.find(head + "\n") for head in _SKILL_HEADS if head + "\n" in text]
+    if not starts:
+        return []
+    section = text[min(starts) :]
+    end = re.search(r"^## ", section[3:], re.M)  # 下一个二级标题就是这一节的结尾（技巧自己的标题是三级以下）
+    section = section[: end.start() + 3] if end else section
+    return _TITLE.findall(section)
+
+
+def render_tasks(lines: list[str]) -> str:
+    """一个轨迹文件里每次模型调用：时间、块、提示词名、给了哪些技巧。没带技巧的调用不列。"""
+    out = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("kind") != "model" or not isinstance(row.get("input"), list):
+            continue
+        if found := skills_in(row["input"]):
+            out.append(f"{str(row.get('time', ''))[11:19]} {row.get('block', '')}（{row.get('role', '')}）")
+            out += [f"  {n}. {name}" for n, name in enumerate(found, 1)]
+    return "\n".join(out)
+
+
+def task_files(data: Path, novel: str = "") -> list[Path]:
+    """各本书 轨迹/ 下所有的轨迹文件（聊天的对话文件也在内：聊天里的起草、规划调用也是模型调用）。"""
+    books = [data / novel] if novel else sorted(p for p in data.glob("*") if p.is_dir())
+    return sorted(f for book in books for f in (book / "轨迹").rglob("*.jsonl") if f.name != "页面操作.jsonl")
+
+
 def find_files(data: Path, session: str, novel: str = "") -> list[Path]:
     """<对话编号>.jsonl 在哪些书的 轨迹/ 里。"""
     books = [data / novel] if novel else sorted(p for p in data.glob("*") if p.is_dir())
@@ -75,10 +120,16 @@ def find_files(data: Path, session: str, novel: str = "") -> list[Path]:
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("session", help="对话编号")
+    parser.add_argument("session", nargs="?", default="", help="对话编号（用 --tasks 时不用给）")
+    parser.add_argument("--tasks", action="store_true", help="列开书各步、规划、起草、写章每次用了哪些技巧")
     parser.add_argument("--novel", default="", help="书 id；不给就在所有书里找")
     parser.add_argument("--data", type=Path, default=Path("data/novels"), help="数据目录")
     args = parser.parse_args()
+    if args.tasks:
+        for path in task_files(args.data, args.novel):
+            if shown := render_tasks(path.read_text(encoding="utf-8", errors="replace").splitlines()):
+                print(f"== {path} ==\n{shown}")
+        return
     files = find_files(args.data, args.session, args.novel)
     if not files:
         print(f"在 {args.data} 下没找到对话 {args.session} 的轨迹文件")

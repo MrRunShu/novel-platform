@@ -495,11 +495,16 @@ class ChatManager:
             return ""
         svc = self._service
         try:
-            location = self._location_and_related(novel_id, *parse_chat_scope(page.scope))[0]
+            kind, volume, card_id = parse_chat_scope(page.scope)
+            if kind == "card":  # 卡的 scope 里没有卷 id，要查出它在哪一卷
+                volume = plan.card_volume(svc.root, novel_id, card_id)
+            location = self._location_and_related(novel_id, kind, volume, card_id)[0]
             query = context.chat_pick_input(f"{mode.doing}（{location}）", memory.recent_talk(history), said)
             scored = retrieve.find_scored(query)
-        except Exception:
+        except Exception as exc:
             _log.warning("这一轮没搜成技巧", exc_info=True)
+            # 轨迹里也记一笔：不然事后只看到「这一轮没有检索记录」，分不清是没搜还是搜坏了
+            trace.record(svc.root, novel_id, "skills_failed", session=session["id"], error=repr(exc)[:300])
             return ""
         found = [skill for skill, _ in scored]
         # 排查轨迹里记下搜了什么、搜到了谁、各自多像：事后能看出每一轮为什么是这几个技巧（轨迹不发给模型）

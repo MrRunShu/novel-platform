@@ -99,7 +99,7 @@ def test_saving_the_mainline_drafts_the_outline_at_once_and_saving_it_ends_the_f
     finished = page.press("save")
     assert plan.read_outline(page.root, page.nid, volume=page.vol) == OUTLINE
     assert "AI 写了卷纲" in [c["summary"] for c in changes.read_changes(page.root, page.nid)]
-    assert events_named(finished, "token")[-1]["text"] == "这一卷的卷纲定好了，接着聊吧。"
+    assert events_named(finished, "token")[-1]["text"] == "这一卷的卷纲定好了。"
     assert step_of(finished)[3] == "done"
     assert page.svc.volume_flow_state(page.nid, page.vol) == "done"
     page.send("聊聊这一卷")
@@ -131,7 +131,7 @@ def test_skipping_the_outline_leaves_it_empty_and_marks_the_step_done(tmp_path):
     skipped = page.press("skip_step")
     assert plan.read_outline(page.root, page.nid, volume=page.vol) == ""
     assert "outline" in done_steps(page)
-    assert events_named(skipped, "token")[-1]["text"] == "卷纲这一步先跳过，接着聊吧。"
+    assert events_named(skipped, "token")[-1]["text"] == "卷纲这一步先跳过。"
     assert page.svc.volume_flow_state(page.nid, page.vol) == "done"
 
 

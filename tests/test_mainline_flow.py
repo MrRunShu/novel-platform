@@ -566,7 +566,7 @@ def test_commit_error_pause_in_the_chat_then_retry_writes_once(tmp_path, monkeyp
     retried = page.send("再试一次")
     [step] = events_named(retried, "step")
     assert step["phase"] == "done" and step["next"] is None
-    assert events_named(retried, "token")[-1]["text"] == "这一卷的主线定好了，接着聊吧。"
+    assert events_named(retried, "token")[-1]["text"] == "这一卷的主线定好了。"
     assert len(beats.list_beats(page.root, page.nid, page.vol)) == 3
     assert page.svc.volume_flow_state(page.nid, page.vol) == "done"
 
@@ -578,7 +578,7 @@ def test_mainline_skip_calls_no_model_and_the_volume_page_goes_back_to_free_chat
     assert page.chat.seen == []  # 跳过不调模型
     [step] = events_named(skipped, "step")
     assert step["phase"] == "done" and step["next"] is None and step["total"] == 2
-    assert events_named(skipped, "token")[0]["text"] == "主线这一步先跳过，接着聊吧。"
+    assert events_named(skipped, "token")[0]["text"] == "主线这一步先跳过。"
     assert "mainline" in plan.volume_steps_done(page.root, page.nid, page.vol)
     page.send()
     [system] = systems(page.chat)
