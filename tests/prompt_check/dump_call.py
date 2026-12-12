@@ -1,11 +1,11 @@
 """看某次模型调用实际发了什么、每次调用的缓存和思考、思考签名带没带回去。只读：先把整本书复制到临时目录再读副本。
 
 用法（在仓库根目录跑）：
-  python tests/prompt_check/dump_call.py <书目录> <轨迹文件> <行号>   打出那次调用发给模型的全文，按块标字数
+  python tests/prompt_check/dump_call.py <书目录> <会话文件或轨迹文件> <行号>   打出那次调用发给模型的全文，按块标字数
   python tests/prompt_check/dump_call.py --usage <书目录>             列每次聊天调用的输入、缓存命中、输出、思考
   python tests/prompt_check/dump_call.py --signatures <书目录>        数历史里工具调用的思考签名：原样、占位、缺
 
-<行号> 从 1 数，必须是 kind == "model" 的那一行。原书（data\\ 下）一个文件都不打开：所有读取都指向副本。
+<行号> 从 1 数，必须是 type（会话文件）或 kind（轨迹文件）是 request 的那一行。原书（data\\ 下）一个文件都不打开：所有读取都指向副本。
 同目录的实验脚本（run_thinking.py 等）复用这里的 copy_book、make_service、rebuild_call。
 """
 
@@ -15,27 +15,23 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langgraph.checkpoint.sqlite import SqliteSaver
 
-from novel_platform.chat import compress
-from novel_platform.chat.agent import CHAT_DB, Page
+from novel_platform.chat import compress, memory
+from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.config import load_settings
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
-from novel_platform.storage import chat_sessions, novels, state
+from novel_platform.storage import chat_sessions, state, transcript
 
 CHAT_ROLES = ("chat_system", "chat_world")  # 轨迹里聊天回复调用的角色（世界观页是后者）
-TRACE_DIR = "轨迹"  # 书目录下的轨迹文件夹（storage/state.py 里是私有常量，不为脚本去改产品代码）
 USAGE_NOTE = "缓存数是输入数的一部分，思考数是输出数的一部分，不要相加"
 _TYPES = {"human": HumanMessage, "ai": AIMessage, "system": SystemMessage}
 
@@ -46,7 +42,7 @@ _TYPES = {"human": HumanMessage, "ai": AIMessage, "system": SystemMessage}
 def copy_book(book_dir: Path) -> tuple[Path, str]:
     """把整本书的目录复制进系统临时目录下新建的根目录，返回 (根目录, 书 id)。之后只读写副本，原书不会被 sqlite 打开。"""
     book_dir = Path(book_dir).resolve()
-    if not (book_dir / CHAT_DB).exists() and not (book_dir / "book.db").exists():
+    if not (book_dir / "book.db").exists():
         sys.exit(f"不像一本书的目录：{book_dir}")
     root = Path(tempfile.mkdtemp(prefix="prompt_check_"))
     shutil.copytree(book_dir, root / book_dir.name)
@@ -71,26 +67,13 @@ def make_service(root: Path, get_model=_no_model, service_class=Service) -> Serv
     return service_class(root, get_model, guide, plan_guide, load_settings().check_chapter_end)
 
 
-@contextmanager
-def open_saver(root: Path, novel_id: str) -> Iterator[SqliteSaver]:
-    with novels.checkpoints(root, novel_id, CHAT_DB) as conn:
-        yield SqliteSaver(conn)
+def chat_ids(root: Path, novel_id: str) -> list[str]:
+    """这本书列表里的对话，最久没用的在前。"""
+    return [s["id"] for s in reversed(chat_sessions.list_sessions(root, novel_id))]
 
 
-def chat_threads(saver: SqliteSaver) -> list[str]:
-    """库里所有对话的 thread id，按最早的检查点先后。"""
-    seen: dict[str, None] = {}
-    for item in reversed(list(saver.list(None))):
-        seen.setdefault(item.config["configurable"]["thread_id"], None)
-    return list(seen)
-
-
-def _messages(item) -> list[BaseMessage]:
-    return item.checkpoint["channel_values"].get("messages", []) if item else []
-
-
-def _config(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}}
+def _messages(root: Path, novel_id: str, session_id: str) -> list[BaseMessage]:
+    return memory.messages_of(transcript.branch(root, novel_id, session_id).messages)
 
 
 # ---- 一次调用的重建 ----
@@ -126,34 +109,20 @@ def trace_in_copy(book_dir: Path, trace_file: Path, root: Path, novel_id: str) -
 
 
 def _target_index(messages: list, row: dict) -> int:
-    """检查点里和轨迹这一行用量相同的那条 AI 消息。"""
+    """这次调用回出来的那条 AI 消息：行 id 和调用 id 相同。"""
     for i, m in enumerate(messages):
-        usage = getattr(m, "usage_metadata", None) or {}
-        if isinstance(m, AIMessage) and (usage.get("input_tokens"), usage.get("output_tokens")) == (
-            row.get("tokens_in"),
-            row.get("tokens_out"),
-        ):
+        if m.id == row.get("id"):
             return i
-    raise LookupError(f"chat.db 里找不到用量是 {row.get('tokens_in')}/{row.get('tokens_out')} 的 AI 消息")
-
-
-def _summary_before(saver: SqliteSaver, thread_id: str, target_id: str, last_id: str | None) -> dict | None:
-    """那次调用当时的摘要缓存：最新的、已含它之前最后一条消息但还没有它本身的检查点里的 summary。"""
-    for item in saver.list(_config(thread_id)):  # 新的在前
-        ids = {m.id for m in _messages(item)}
-        if target_id not in ids and (last_id is None or last_id in ids):
-            return item.checkpoint["channel_values"].get("summary")
-    return None
+    raise LookupError(f"会话里找不到这次调用的回复 {row.get('id')}（出错、被停或已退回）")
 
 
 def _chat_history(root: Path, novel_id: str, row: dict, notes: list[str]) -> list[BaseMessage]:
     """聊天调用当时交给模型的整段消息（不含系统提示）：按现在的压缩逻辑重建。"""
-    thread_id = f"{novel_id}:chat:{row['session']}"
-    with open_saver(root, novel_id) as saver:
-        messages = _messages(saver.get_tuple(_config(thread_id)))
-        at = _target_index(messages, row)
-        earlier = messages[:at]
-        cache = _summary_before(saver, thread_id, messages[at].id, earlier[-1].id if earlier else None)
+    messages = _messages(root, novel_id, row["session"])
+    earlier = messages[: _target_index(messages, row)]
+    cache = transcript.branch(root, novel_id, row["session"]).compaction
+    if cache and cache.get("upto") not in {m.id for m in earlier}:
+        cache = None  # 那次调用之后才做的压缩
     wanted = []
 
     def summarize(text: str) -> str:
@@ -162,7 +131,7 @@ def _chat_history(root: Path, novel_id: str, row: dict, notes: list[str]) -> lis
         raise RuntimeError("重建不总结")
 
     sent, _ = compress.context_for(earlier, cache, summarize)
-    notes.append("更早的历史按现在的压缩逻辑重建：改动前的记录如果查过技巧、或压缩过，会和当时不同")
+    notes.append("更早的历史按现在的压缩逻辑、最后一条压缩边界重建：查过技巧、或压缩过，会和当时不同")
     if cache:
         notes.append(f"当时已有摘要缓存（总结到消息 {cache.get('upto')}）")
     if wanted:
@@ -173,7 +142,7 @@ def _chat_history(root: Path, novel_id: str, row: dict, notes: list[str]) -> lis
 def _page_of(rows: list[dict], line: int) -> tuple[str, bool]:
     """这一行之前最近一条页面操作的请求体里的 (page_scope, new_card_page)。"""
     for row in reversed(rows[: line - 1]):
-        if row.get("kind") != "action":
+        if row.get("type") != "page":
             continue
         try:
             body = json.loads(row.get("body") or "")
@@ -198,17 +167,22 @@ def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call
     if not 1 <= line <= len(rows):
         raise LookupError(f"轨迹只有 {len(rows)} 行，没有第 {line} 行")
     row = rows[line - 1]
-    if row.get("kind") != "model":
-        raise LookupError(f"第 {line} 行是 {row.get('kind')!r}，不是模型调用（kind == 'model'）")
+    kind = row.get("type") or row.get("kind")
+    if kind != "request":
+        raise LookupError(f"第 {line} 行是 {kind!r}，不是模型调用（request）")
+    texts = {r["sha256"]: r["text"] for r in rows if (r.get("type") or r.get("kind")) == "blob"}
+    system = texts[row["system"]]
+    recorded = [json.loads(texts[d]) for d in row["messages"]]
     if row.get("role") not in CHAT_ROLES:
-        new = [_TYPES.get(m["type"], HumanMessage)(m["text"]) for m in row.get("input", [])]
-        return Call(line, row, row.get("system", ""), [], new, notes=["非聊天调用：系统提示和消息都取自轨迹这一行"])
+        new = [_TYPES.get(m["type"], HumanMessage)(m["content"]) for m in recorded]
+        return Call(line, row, system, [], new, notes=["非聊天调用：系统提示和消息都取自记录"])
     notes: list[str] = []
     sent = _chat_history(root, novel_id, row, notes)
-    count = len(row.get("input", []))
+    # 这次新加的：最后一条 AI 消息之后的那些
+    count = len(recorded) - next((i + 1 for i in range(len(recorded) - 1, -1, -1) if recorded[i]["type"] == "ai"), 0)
     if not 0 < count <= len(sent):
-        raise LookupError(f"轨迹里这次新加了 {count} 条消息，重建出的消息只有 {len(sent)} 条，对不上")
-    call = Call(line, row, row.get("system", ""), sent[:-count], sent[-count:], notes=notes)
+        raise LookupError(f"记录里这次新加了 {count} 条消息，重建出的消息只有 {len(sent)} 条，对不上")
+    call = Call(line, row, system, sent[:-count], sent[-count:], notes=notes)
     try:
         scope, new_card = _page_of(rows, line)
         call.tools = rebuild_tools(make_service(root), novel_id, row["session"], scope, new_card)
@@ -290,16 +264,15 @@ def rate(part: int, whole: int) -> str:
 
 def print_usage(root: Path, novel_id: str) -> None:
     print(f"（{USAGE_NOTE}）")
-    with open_saver(root, novel_id) as saver:
-        for thread_id in chat_threads(saver):
-            print(f"\n## 对话 {thread_id}")
-            print("| # | 输入 | 缓存命中 | 命中率 | 输出 | 思考 | 调工具 |")
-            print("|---|---|---|---|---|---|---|")
-            calls = [m for m in _messages(saver.get_tuple(_config(thread_id))) if getattr(m, "usage_metadata", None)]
-            for n, m in enumerate(calls, 1):
-                tin, cache, tout, think = _usage_row(m.usage_metadata)
-                tools = "、".join(c["name"] for c in m.tool_calls) or "否"
-                print(f"| {n} | {tin} | {cache} | {rate(cache, tin)} | {tout} | {think} | {tools} |")
+    for session_id in chat_ids(root, novel_id):
+        print(f"\n## 对话 {session_id}")
+        print("| # | 输入 | 缓存命中 | 命中率 | 输出 | 思考 | 调工具 |")
+        print("|---|---|---|---|---|---|---|")
+        calls = [m for m in _messages(root, novel_id, session_id) if getattr(m, "usage_metadata", None)]
+        for n, m in enumerate(calls, 1):
+            tin, cache, tout, think = _usage_row(m.usage_metadata)
+            tools = "、".join(c["name"] for c in m.tool_calls) or "否"
+            print(f"| {n} | {tin} | {cache} | {rate(cache, tin)} | {tout} | {think} | {tools} |")
     print("\n## 用量.jsonl 里带 tokens_cache 的记录")
     records = [r for r in state.read_usage(root, novel_id) if "tokens_cache" in r]
     if not records:
@@ -313,9 +286,8 @@ def print_usage(root: Path, novel_id: str) -> None:
 
 def _model_of(root: Path, novel_id: str, session_id: str) -> str:
     """对话当时的型号：轨迹里最后一次聊天调用的 model；取不到用 .env 的 GOOGLE_MODEL。"""
-    file = novels.novel_dir(root, novel_id) / TRACE_DIR / state.chat_trace_file(session_id)
-    rows = read_trace(file) if file.exists() else []
-    found = [r["model"] for r in rows if r.get("kind") == "model" and r.get("role") in CHAT_ROLES and r.get("model")]
+    rows = transcript.rows(root, novel_id, session_id)
+    found = [r["model"] for r in rows if r["type"] == "request" and r.get("role") in CHAT_ROLES and r.get("model")]
     return found[-1] if found else load_settings().google_model
 
 
@@ -346,14 +318,13 @@ def signature_counts(messages: list[BaseMessage], model: str) -> dict[str, int]:
 def print_signatures(root: Path, novel_id: str) -> None:
     print("占位只会出现在最后一句作者的话之后那一段（库只在那里补）；更早轮次缺签名只会算进「缺」。")
     total = {"原样": 0, "占位": 0, "缺": 0}
-    with open_saver(root, novel_id) as saver:
-        for thread_id in chat_threads(saver):
-            model = _model_of(root, novel_id, thread_id.rsplit(":", 1)[-1])
-            counts = signature_counts(_messages(saver.get_tuple(_config(thread_id))), model)
-            total = {k: total[k] + counts[k] for k in total}
-            print(
-                f"- 对话 {thread_id}（传的型号 {model}）：原样 {counts['原样']}，占位 {counts['占位']}，缺 {counts['缺']}"
-            )
+    for session_id in chat_ids(root, novel_id):
+        model = _model_of(root, novel_id, session_id)
+        counts = signature_counts(_messages(root, novel_id, session_id), model)
+        total = {k: total[k] + counts[k] for k in total}
+        print(
+            f"- 对话 {session_id}（传的型号 {model}）：原样 {counts['原样']}，占位 {counts['占位']}，缺 {counts['缺']}"
+        )
     print(f"合计：原样 {total['原样']}，占位 {total['占位']}，缺 {total['缺']}")
 
 

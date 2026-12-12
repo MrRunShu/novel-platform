@@ -27,10 +27,8 @@ class RunningReply:
         self.dead = False  # 停止时已经当场收尾：这次运行之后的任何写入都丢弃
         self.acting = False  # 从某个工具开始做事，到它的结果交给下一次模型调用为止
         self.finished = False  # 已经开始正常收尾，再点停止不算数
-        self.page = None  # 当场收尾时重建 agent 用
-        self.deduce = False
         self.human = None  # 这一轮作者的话（HumanMessage）；回答卡时是 None
-        self.answered = ""  # 回答卡时：给模型看的回答，停止太早时补进记忆
+        self.answered = None  # 回答卡时：(卡的 id, 给模型看的回答 ToolMessage)，停止太早时补进记忆
         self._partial = ("", "")  # (模型消息 id, 已经说出来的字)
         self._lock = threading.Lock()
         self._ended = threading.Event()  # 没有后台线程在跑
@@ -59,6 +57,12 @@ class RunningReply:
             self.acting = False
             if self.stopped:
                 raise Stopped
+
+    def write(self, action) -> None:
+        """这次运行往会话文件里记东西都走这里：当场收尾之后不再记，不会排到停止记录和之后的新消息后面。"""
+        with self._lock:
+            if not self.dead:
+                action()
 
     def request_stop(self) -> str:
         """返回 'now'（调用方当场收尾）、'later'（工具做完后由运行线程收尾）或 'no'（已经结束了）。"""
@@ -100,7 +104,7 @@ class RunningReply:
             yield event
 
     def wait_ended(self, timeout: float) -> bool:
-        """等后台线程退出（它退出前聊天库一直开着）；timeout 秒内没退出返回 False。"""
+        """等后台线程退出（它退出前可能还在往书目录里写）；timeout 秒内没退出返回 False。"""
         return self._ended.wait(timeout)
 
     def model_guard(self) -> BaseCallbackHandler:
@@ -109,7 +113,7 @@ class RunningReply:
         return _ModelGuard(self)
 
     def saver(self, conn) -> SqliteSaver:
-        """这次运行用的检查点存储：当场收尾之后的写入全部丢弃，不会盖掉停止记录和之后的新消息。"""
+        """固定步骤这次运行用的流程检查点存储（flow.db）：当场收尾之后的写入全部丢弃。"""
         return _GuardedSaver(conn, self)
 
 

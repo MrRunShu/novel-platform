@@ -5,14 +5,15 @@ import IdeaFold from "./IdeaFold.js";
 import ChapterPending from "./lines/ChapterPending.js";
 import PrepareSteps from "./PrepareSteps.js";
 import InlineName from "./InlineName.js";
+import RequestView from "./RequestView.js";
 import { chapterTitleProblem } from "../chapterInfo.js";
-import { LABELS } from "../labels.js";
+import { LABELS, REQUESTS } from "../labels.js";
 
 // 一章的页面：标题上方是回到故事卡纲视图的链接，然后是标题和章标签、"依据"一行，然后是准备清单或正文框；写到一半时正文框下面是"写到一半停了"一栏。
 // 正文上方：写完后检测发现没有停在计划的章末时有一条横幅（不拦、不自动重写）。正文框之后是这一章的"待确认"条（给了 proposals 才有）。
 // 它只显示，写章的动作（接着写、重写、保存）都交给上层。
 export default {
-  components: { BasisBar, ChapterBody, ChapterPending, IdeaFold, InlineName, PrepareSteps },
+  components: { BasisBar, ChapterBody, ChapterPending, IdeaFold, InlineName, PrepareSteps, RequestView },
   props: {
     kicker: { type: String, required: true }, // 标题上方的返回链接文字："← 故事卡 · 卡名"
     backTo: { type: String, required: true }, // 卡的纲视图的路由
@@ -39,6 +40,7 @@ export default {
     onUnmark: { type: Function, default: null },
     quote: { type: Object, required: true },
     novelId: { type: String, default: "" },
+    chapterId: { type: String, default: "" }, // 已存的章才给：能看写这一章时发给模型的内容
     proposals: { type: String, default: "" }, // 这一章待确认东西的接口路径；写作中的章不给
     updateError: { type: String, default: "" }, // 写完后更新失败的原因（章页待确认条里显示，带重试）
     retryUpdate: { type: String, default: "" }, // 重试写完后更新的接口路径
@@ -47,7 +49,7 @@ export default {
     busy: Boolean, // 另一次写章正在进行：接着写、重写都不能点
   },
   emits: ["jump", "continue", "rewrite", "editing", "marks"],
-  setup: () => ({ L: LABELS.focus, idea: ref(""), chapterTitleProblem }),
+  setup: () => ({ L: LABELS.focus, R: REQUESTS, looking: ref(false), idea: ref(""), chapterTitleProblem }),
   template: `
     <div class="chapter">
       <header class="doc-head">
@@ -59,8 +61,10 @@ export default {
           </h1>
           <h1 v-else class="doc-head__title" :title="heading">{{ heading }}</h1>
         </div>
+        <button v-if="chapterId" type="button" class="soft-btn" @click="looking = true">{{ R.look }}</button>
         <span class="status" :class="'status--' + status.kind">{{ status.text }}</span>
       </header>
+      <RequestView v-if="looking" :novel-id="novelId" :chapter="chapterId" @close="looking = false" />
 
       <BasisBar :items="basis" :target="target" @jump="$emit('jump', $event)" />
 

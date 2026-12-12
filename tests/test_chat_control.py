@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from conftest import (
+    session_rows,
     usable_tools,
     leave_opening,
     PLAN_GUIDE,
@@ -307,8 +308,8 @@ def test_a_long_chat_is_compressed_but_history_stays_complete(tmp_path, monkeypa
     assert len(last) == 2 and "更早的对话（已压缩成摘要）" in last[1].content and "主角叫罗兰" in last[1].content
     assert "作者：主角叫罗兰" in fake.seen[1][-1].content  # 总结用的是作者原话
     history = chat_history(svc, nid)
-    traced = tmp_path / nid / "轨迹" / f"{chat_session(svc, nid, 'world')}.jsonl"  # 压缩那次也记在对话自己的轨迹里
-    roles_traced = [json.loads(x)["role"] for x in traced.read_text(encoding="utf-8").splitlines()]
+    traced = session_rows(tmp_path, nid, chat_session(svc, nid, "world"))  # 压缩那次也记在对话自己的会话文件里
+    roles_traced = [x["role"] for x in traced]
     assert roles_traced == ["chat_world", "chat_summary", "chat_world"]
     assert history["context_summarized"] is True and len(users(history)) == 2
     assert roles(history) == ["user", "assistant", "user", "assistant"]

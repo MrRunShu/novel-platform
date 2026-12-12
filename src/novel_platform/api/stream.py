@@ -187,6 +187,22 @@ def stop_reply(novel_id: str, session_id: str, request: Request):
     return request.app.state.service.chat.stop(novel_id, session_id)
 
 
+class TurnIn(BaseModel):
+    uuid: str = Field(max_length=_REF_MAX)  # 作者的那一句（历史里带的那个）
+
+
+@router_chat.post("/rewind")
+def rewind(novel_id: str, session_id: str, body: TurnIn, request: Request):
+    """退回到这一句之前。kept 是没退的 [{table, key, column, reason}]；还有 AI 的活在跑是 400。"""
+    return {"kept": request.app.state.service.chat.rewind(novel_id, session_id, body.uuid)}
+
+
+@router_chat.post("/fork")
+def fork(novel_id: str, session_id: str, body: TurnIn, request: Request):
+    """从这一句分叉，返回新对话。"""
+    return request.app.state.service.chat.fork(novel_id, session_id, body.uuid)
+
+
 @router_chat.get("")
 def history(novel_id: str, session_id: str, request: Request, scope: str | None = None):
     # scope 是作者取历史时所在的页面：它的流程正停在看稿时，新对话里也要看得到这一版稿

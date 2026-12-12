@@ -2,11 +2,13 @@
 聊天本身（发话、回答、历史）在 api/stream.py。
 """
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from novel_platform.api.common import Svc
-from novel_platform.storage import chat_sessions
+from novel_platform.storage import chat_sessions, transcript
 
 router = APIRouter(prefix="/api/novels/{novel_id}/chat-sessions")
 
@@ -23,6 +25,13 @@ class TitleIn(BaseModel):
 @router.get("")
 def list_sessions(novel_id: str, svc: Svc):
     return chat_sessions.list_sessions(svc.root, novel_id)
+
+
+@router.get("/search")
+def search_sessions(novel_id: str, q: Annotated[str, Query(max_length=200)], svc: Svc):
+    """这本书列表里所有对话中说过 q 的每一句 [{session_id, title, uuid, role, text}]。"""
+    titles = {s["id"]: s["title"] for s in chat_sessions.list_sessions(svc.root, novel_id)}
+    return [{**hit, "title": titles[hit["session_id"]]} for hit in transcript.search(svc.root, novel_id, q, titles)]
 
 
 @router.post("")

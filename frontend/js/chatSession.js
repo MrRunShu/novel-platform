@@ -158,8 +158,8 @@ export function useChatSession(where, handlers) {
   const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.label].join(" → ") });
 
   function fromHistory(m) {
-    if (m.role === "user") return { kind: "user", text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
-    if (m.role === "assistant") return { kind: "ai", text: m.text };
+    if (m.role === "user") return { kind: "user", uuid: m.uuid, rewindable: m.rewindable, text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
+    if (m.role === "assistant") return { kind: "ai", uuid: m.uuid, text: m.text };
     if (m.event === "skill_read") return skillNote(m.data);
     if (m.event in thinkRows) return thinkRows[m.event](m.data);
     if (m.event === "draft") return draftRow(m.data);
@@ -203,7 +203,9 @@ export function useChatSession(where, handlers) {
 
   function paint(history) {
     summarized.value = !!history.context_summarized;
-    return history.messages.map((m) => make(fromHistory(m)));
+    const rows = history.messages.map((m) => make(fromHistory(m)));
+    const bad = history.unreadable_lines;
+    return bad ? [make({ kind: "note", text: LABELS.unreadable(bad) }), ...rows] : rows;
   }
 
   async function load() {
@@ -275,6 +277,29 @@ export function useChatSession(where, handlers) {
     const status = to ? handlers.go(to) : { ok: false };
     add({ kind: "note", text: status.ok ? "已带你去写章页" : NO_ROUTE_TEXT });
   }
+
+  // 流式事件不带 uuid（退回、分叉、查看都靠它）：回复完重取历史，按角色和文字从后往前认到页面上的行上。
+  // 不整个重画：页面自己放进来的行（报错、带路提示）要留在原位
+  async function stamp() {
+    const mine = epoch;
+    let history;
+    try {
+      history = await api("GET", historyPath());
+    } catch {
+      return; // 这几行暂时没有操作按钮，下次打开对话就有
+    }
+    if (mine !== epoch) return;
+    const used = new Set(messages.value.map((m) => m.uuid));
+    const items = history.messages.filter((i) => i.uuid && !used.has(i.uuid));
+    for (const row of messages.value.filter((m) => (m.kind === "user" || m.kind === "ai") && !m.uuid).reverse()) {
+      const at = items.findLastIndex((i) => (i.role === "user" ? "user" : "ai") === row.kind && i.text.trim() === row.text.trim());
+      if (at >= 0) row.uuid = items.splice(at, 1)[0].uuid;
+    }
+  }
+
+  // 退回到某一句之前（书里那之后 AI 改的一起还原，返回没退的清单）、从某一句分叉（返回新对话）
+  const rewind = async (uuid) => (await api("POST", base() + "/rewind", { uuid })).kept;
+  const fork = (uuid) => api("POST", base() + "/fork", { uuid });
 
   // 一次流式请求。onRejected：服务器在开流前就拒绝时（还没产生任何内容）调用，让调用方撤回乐观更新。
   // 出错行记着自己的请求，"重试"重发的就是那一次，不是最近一次
@@ -373,6 +398,7 @@ export function useChatSession(where, handlers) {
     } finally {
       seal();
       if (mine === epoch) busy.value = false;
+      if (mine === epoch) stamp();
       if (mine === epoch && made) handlers.cardCreated?.(made);
     }
   }
@@ -456,5 +482,5 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  return { messages, busy, stopping, summarized, flow, add, remove, load, send, step, answer, retry, undo, stop, leave };
+  return { messages, busy, stopping, summarized, flow, add, remove, load, send, step, answer, retry, undo, stop, leave, rewind, fork };
 }

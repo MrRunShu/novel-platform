@@ -15,6 +15,7 @@ from conftest import (
     chat_send,
     usable_tools,
     write_skill,
+    unarmed_engine,
 )
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, text
@@ -612,7 +613,7 @@ def test_all_new_post_routes_report_clear_errors(tmp_path):
 
 def test_old_databases_get_the_new_columns_and_the_upgrade_is_idempotent(tmp_path):
     _, nid, _, _ = book(tmp_path)
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE volumes DROP COLUMN outline_directions"))
         conn.execute(text("ALTER TABLE volumes DROP COLUMN outline_proposal"))

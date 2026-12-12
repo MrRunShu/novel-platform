@@ -1,15 +1,15 @@
-"""事后看某个聊天对话里每一轮检索了哪些技巧、为什么。只读：只读这本书 轨迹/ 下的文件，不写任何东西，不联网。
+"""事后看某个聊天对话里每一轮检索了哪些技巧、为什么。只读：只读这本书 会话/、轨迹/ 下的文件，不写任何东西，不联网。
 
 用法（在仓库根目录跑）：
   python tests/prompt_check/show_skills.py <对话编号> [--novel <书id>] [--data <数据目录，默认 data/novels>]
   python tests/prompt_check/show_skills.py --tasks [--novel <书id>] [--data ...]
 
-不给 --novel 时，在数据目录下所有书的 轨迹/ 里找 <对话编号>.jsonl，找到几个就列几个。
+不给 --novel 时，在数据目录下所有书的 会话/ 里找 <对话编号>.jsonl，找到几个就列几个。
 按时间顺序打印：作者说的话（截到 80 字）、这一轮挑出的技巧（序号、标题、相似度）、拿去检索的文字（截到 200 字）。
 旧记录没有 query、scores 时只打印标题；其余记录和读不懂的行都跳过。
 
 --tasks：看开书各步、规划、起草、写章这些「不是聊天」的地方每次用了哪些技巧。它们没有单独的检索记录，
-但每次模型调用的完整输入都在轨迹里，输入里「写作技巧」那一节的小标题就是这次给了模型的技巧。
+但每次模型调用的完整输入都记着，输入里「写作技巧」那一节的小标题就是这次给了模型的技巧。
 """
 
 import argparse
@@ -27,7 +27,7 @@ def _clip(text: str, limit: int) -> str:
 
 
 def _author_said(row: dict) -> str:
-    """action 行的请求体里作者说的话；不是聊天请求（没有 text）就是空串。"""
+    """page 行（页面操作）的请求体里作者说的话；不是聊天请求（没有 text）就是空串。"""
     try:
         body = json.loads(row.get("body", ""))
     except (TypeError, ValueError):
@@ -54,7 +54,7 @@ def _picked(row: dict) -> list[str]:
 
 
 def render(lines: list[str]) -> str:
-    """把轨迹文件的各行（每行一个 JSON）整理成给人看的文字；坏行、不认识的行跳过。"""
+    """把会话文件的各行（每行一个 JSON）整理成给人看的文字；坏行、不认识的行跳过。"""
     out = []
     for line in lines:
         try:
@@ -63,10 +63,10 @@ def render(lines: list[str]) -> str:
             continue
         if not isinstance(row, dict):
             continue
-        if row.get("kind") == "action":
+        if row.get("type") == "page":
             if said := _author_said(row):
                 out.append(f"作者说：{_clip(said, SAID_CHARS)}")
-        elif row.get("kind") == "skills_picked":
+        elif row.get("type") == "skills_picked":
             out += _picked(row)
     return "\n".join(out)
 
@@ -76,7 +76,7 @@ _TITLE = re.compile(r"^### (.+)$", re.M)
 
 
 def skills_in(model_input) -> list[str]:
-    """一次模型调用的完整输入（轨迹里是消息列表 [{type, text}]）里，「写作技巧」那一节给了哪些技巧（小标题）；没有这一节是空表。"""
+    """一次模型调用的完整输入（消息列表 [{text}]）里，「写作技巧」那一节给了哪些技巧（小标题）；没有这一节是空表。"""
     if not isinstance(model_input, list):
         return []
     text = "\n".join(m["text"] for m in model_input if isinstance(m, dict) and isinstance(m.get("text"), str))
@@ -90,31 +90,46 @@ def skills_in(model_input) -> list[str]:
 
 
 def render_tasks(lines: list[str]) -> str:
-    """一个轨迹文件里每次模型调用：时间、块、提示词名、给了哪些技巧。没带技巧的调用不列。"""
-    out = []
+    """一个会话文件或轨迹文件里每次模型调用：时间、块、提示词名、给了哪些技巧。没带技巧的调用不列。"""
+    rows = []
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("kind") != "model" or not isinstance(row.get("input"), list):
+        if isinstance(row, dict):
+            rows.append(row)
+    texts = {r["sha256"]: r["text"] for r in rows if (r.get("type") or r.get("kind")) == "blob"}
+    out = []
+    for row in rows:
+        if (row.get("type") or row.get("kind")) != "request":
             continue
-        if found := skills_in(row["input"]):
+        sent = [json.loads(texts[d]) for d in row.get("messages", []) if d in texts]
+        if found := skills_in([{"text": m["content"]} for m in sent if isinstance(m.get("content"), str)]):
             out.append(f"{str(row.get('time', ''))[11:19]} {row.get('block', '')}（{row.get('role', '')}）")
             out += [f"  {n}. {name}" for n, name in enumerate(found, 1)]
     return "\n".join(out)
 
 
+def _books(data: Path, novel: str) -> list[Path]:
+    return [data / novel] if novel else sorted(p for p in data.glob("*") if p.is_dir())
+
+
 def task_files(data: Path, novel: str = "") -> list[Path]:
-    """各本书 轨迹/ 下所有的轨迹文件（聊天的对话文件也在内：聊天里的起草、规划调用也是模型调用）。"""
-    books = [data / novel] if novel else sorted(p for p in data.glob("*") if p.is_dir())
-    return sorted(f for book in books for f in (book / "轨迹").rglob("*.jsonl") if f.name != "页面操作.jsonl")
+    """各本书里记着模型调用的文件：单独的活（轨迹/）和会话文件（聊天里的起草、规划调用也是模型调用）。"""
+    return sorted(
+        f
+        for book in _books(data, novel)
+        for folder in ("轨迹", "会话")
+        for f in (book / folder).rglob("*.jsonl")
+        if f.name != "页面操作.jsonl"
+    )
 
 
 def find_files(data: Path, session: str, novel: str = "") -> list[Path]:
-    """<对话编号>.jsonl 在哪些书的 轨迹/ 里。"""
-    books = [data / novel] if novel else sorted(p for p in data.glob("*") if p.is_dir())
-    return [book / "轨迹" / f"{session}.jsonl" for book in books if (book / "轨迹" / f"{session}.jsonl").is_file()]
+    """<对话编号>.jsonl 在哪些书的 会话/ 里。"""
+    paths = (book / "会话" / f"{session}.jsonl" for book in _books(data, novel))
+    return [p for p in paths if p.is_file()]
 
 
 def main() -> None:
@@ -132,7 +147,7 @@ def main() -> None:
         return
     files = find_files(args.data, args.session, args.novel)
     if not files:
-        print(f"在 {args.data} 下没找到对话 {args.session} 的轨迹文件")
+        print(f"在 {args.data} 下没找到对话 {args.session} 的会话文件")
         return
     for path in files:
         print(f"== {path} ==")

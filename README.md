@@ -135,7 +135,7 @@ curl -X PUT http://127.0.0.1:8000/api/test-input/plan_chapters -H "Content-Type:
 
 写章这条链上的角色（`plan_chapter_draft`、`chapter_summary`、`line_update`、`chapter_check`）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
 
-数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接用 langgraph 调模型），贴了也不生效。
+数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接调模型），贴了也不生效。
 
 ## 溢出检查
 
@@ -158,7 +158,7 @@ book.db                             SQLite（SQLAlchemy ORM），作品内容都
                                       author_marks（每段是 ai 还是 user 写的）、seen_chapters（卡页看过的章）
                                       schema_info（结构版本号，升级见 storage/db.py 的 _UPGRADES）
 chapters/<章id>.md                  章正文，第一行是 “# 标题”（重写时另存 <章id>.md.bak）
-chat.db                             聊天的记忆（LangGraph 的断点库），不是作品内容
+会话/<会话id>.jsonl                  聊天记录，一个会话一个文件，一行一条
 改动记录.jsonl                       谁改了什么（撤销仓库在进程内，重启后撤销不了）
 用量.jsonl                           每次模型调用的 token 数，带“块”名
 ```

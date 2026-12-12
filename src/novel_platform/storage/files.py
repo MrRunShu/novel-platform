@@ -68,21 +68,48 @@ file_lock = threading.RLock()
 
 
 def append_jsonl(path: Path, record: dict) -> None:
-    with file_lock, open(path, "a", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    with file_lock:
+        if path.is_file() and path.stat().st_size:
+            with open(path, "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":  # 上次只写了一半：另起一行，别粘上去一起坏掉
+                    line = "\n" + line
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(line)
 
 
 def read_jsonl(path: Path) -> list[dict]:
     """文件可能被手改：坏行、不是对象的行、坏编码都跳过。"""
+    return read_jsonl_counting(path)[0]
+
+
+def read_jsonl_counting(path: Path) -> tuple[list[dict], int]:
+    """同 read_jsonl，另给跳过了几行（空行不算）。"""
     if not path.is_file():
-        return []
-    out = []
+        return [], 0
+    out, bad = [], 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if not line.strip():
+                continue
             try:
                 record = json.loads(line)
             except ValueError:
-                continue
+                record = None
             if isinstance(record, dict):
                 out.append(record)
-    return out
+            else:
+                bad += 1
+    return out, bad
+
+
+def append_with_blobs(path: Path, record: dict, blobs: dict[str, str], tag: str) -> None:
+    """追加一行；它用指纹引用的长文字（blobs: {指纹: 原文}）这个文件里还没有的，先各写一行 {tag: "blob"}。"""
+    with file_lock:
+        if blobs:
+            have = {x.get("sha256") for x in read_jsonl(path) if x.get(tag) == "blob"}
+            for digest, text in blobs.items():
+                if digest not in have:
+                    append_jsonl(path, {tag: "blob", "sha256": digest, "text": text})
+        append_jsonl(path, record)

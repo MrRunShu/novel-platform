@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 from conftest import (
+    session_rows,
+    chat_memory,
     PLAN_GUIDE,
     leave_opening,
     FakeToolChat,
@@ -257,9 +259,7 @@ def test_the_think_call_is_recorded_in_usage_and_trace(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", READ), ai_message(THOUGHT), ai_message("回复")], tokens=(7, 3))
     list(chat_send(svc, nid, "world", "聊聊"))
     assert [u["block"] for u in state.read_usage(svc.root, nid)] == ["聊天思考", "聊天思考", "聊天"]
-    path = svc.root / nid / "轨迹" / f"{chat_session(svc, nid)}.jsonl"
-    rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
-    models = [r for r in rows if r["kind"] == "model"]
+    models = [r for r in session_rows(svc.root, nid, chat_session(svc, nid)) if r["kind"] == "request"]
     expected = [("chat_think", "聊天思考")] * 2 + [("chat_world", "聊天")]
     assert [(r["role"], r["block"]) for r in models] == expected
 
@@ -371,6 +371,4 @@ def test_the_world_page_reply_and_the_think_step_both_use_find_skills_and_no_cat
 
 
 def stored_messages(svc, nid) -> list:
-    with svc.chat._saver(nid) as saver:
-        thread = svc.chat._thread_id(nid, chat_session(svc, nid))
-        return memory.messages_of(saver.get_tuple({"configurable": {"thread_id": thread}}))
+    return chat_memory(svc, nid)

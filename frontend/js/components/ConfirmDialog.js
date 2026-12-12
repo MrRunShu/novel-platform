@@ -38,7 +38,7 @@ export default {
                   :autofocus="i === 0" @click="$emit('choose', c.value)">{{ c.label }}</button>
         </div>
         <div v-else class="dialog__foot">
-          <button type="button" class="btn btn--quiet" @click="$emit('cancel')">{{ cancelLabel }}</button>
+          <button v-if="cancelLabel" type="button" class="btn btn--quiet" @click="$emit('cancel')">{{ cancelLabel }}</button>
           <button type="submit" class="btn" :class="{ 'btn--warm': warm }" :disabled="busy">{{ confirmLabel }}</button>
         </div>
       </form>

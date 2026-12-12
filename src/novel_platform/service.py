@@ -37,11 +37,12 @@ from novel_platform.storage import (
     refs,
     resources,
     state,
+    turns,
     undo,
 )
 from novel_platform.writing.write_chapter import ChapterWriters
 
-FLOW_DB = "flow.db"  # 流程（开书、卷页的固定步骤）的检查点库，在这本书的目录里，和聊天的 chat.db 并列
+FLOW_DB = novels.FLOW_DB
 WORLD = "world"  # 世界观的流程（开书）；卷页的流程是 volume:<卷id>
 _FLOW_JOBS = {"world": "补完世界观", "volume": "卷页固定步骤"}  # 流程轨迹的任务名，按范围的种类
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
@@ -175,7 +176,7 @@ class Service:
     def model_for(self, novel_id: str, job: str | trace.Job) -> BaseChatModel:
         """当前模型，挂上这本书的用量和轨迹回调。job 说这些调用是在干什么：一个动作取一次模型、全程用它，
         轨迹就在同一个文件里；跨几次请求的活自己留着 Job 传进来。
-        只对直接调用有效：create_react_agent 给模型绑工具时会丢掉 with_config 带的回调，agent 要把回调放进运行配置（见 chat.py）。"""
+        只对直接调用有效：给模型绑工具时会丢掉 with_config 带的回调，绑了工具的调用要把回调放进运行配置（见 chat/agent.py）。"""
         model = self.get_model()
         job = trace.Job(job) if isinstance(job, str) else job
         return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
@@ -200,6 +201,7 @@ class Service:
         lock: bool = True,
     ):
         """锁住这条流程（书 + 范围一条），给出 (图, 断点存储, 配置, 轨迹 Job)。scope 要先过 _check_scope。
+        拿锁跑流程期间算一件在跑的活（这本书不让退回）。
         make_saver 让聊天换上"停止后不再写入"的存储；lock=False 只给只读的查询用：流程在跑模型时它占着锁，总览不该等它。"""
         kind, volume, _ = parse_chat_scope(scope)
         thread_id = f"{novel_id}:{scope}"
@@ -208,7 +210,7 @@ class Service:
             ctx_base["volume"] = volume  # 任务的作用范围由它定（flow.tasks.scope_of）
         job = trace.Job(_FLOW_JOBS[kind])
         # 先开断点库再拿锁：id 不合法或小说不存在在这里就报错，不会往锁字典里塞任意字符串。
-        with novels.checkpoints(self.root, novel_id, FLOW_DB) as cp:
+        with novels.checkpoints(self.root, novel_id, FLOW_DB) as cp, turns.working(novel_id) if lock else nullcontext():
             with self._flow_locks.setdefault(thread_id, threading.Lock()) if lock else nullcontext():
                 saver = make_saver(cp)
                 graph = build_flow_graph(
@@ -433,7 +435,7 @@ class Service:
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。排查记录搬到归档目录留着。"""
         novels.get_meta(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
-        self.chat.stop_novel_and_wait(novel_id)  # 回复开着聊天库，目录改不了名；停不下来在这里就报错
+        self.chat.stop_novel_and_wait(novel_id)  # 回复还在往书目录里写；停不下来在这里就报错
         self.writers.stop_novel_and_wait(novel_id)  # 自动存盘会把刚删掉的目录重建出来
         # 流程开着 flow.db，目录改不了名：拿这本书所有流程（世界观和各卷）的锁，等正在跑的那一步结束再删。
         # 先拷一份键：遍历时别的线程可能往字典里加键；按键排序依次拿，两处不会互相等
@@ -457,12 +459,11 @@ class Service:
             undo.forget(novel_id, ref)
 
     def delete_chat_session(self, novel_id: str, session_id: str) -> None:
-        """删一个聊天对话：它的消息一并清掉；已经写进库里的东西不受影响。正在回复的对话不能删（删了检查点，流还在写）。
-        这个对话的轨迹文件和子文件夹故意不删：排查记录要留着（整本书删掉时搬到归档目录）。"""
+        """删一个聊天对话：只从列表里拿掉；已经写进库里的东西不受影响。正在回复的对话不能删（流还在写）。
+        会话文件、轨迹文件和子文件夹故意不删：记录要留着（整本书删掉时搬到归档目录）。"""
         if self.chat.is_busy(novel_id, session_id):
             raise errors.InvalidInput("这个对话正在回复")
         chat_sessions.delete(self.root, novel_id, session_id)
-        self.chat.forget(novel_id, session_id)
 
     def mark_accepted(self, novel_id: str, volume: str, card_id: str) -> dict:
         """只做"认可"这一步（清掉"待采纳"），不规划、不调模型；和 accept 的区别是 accept 对点子卡会先规划再调它。
@@ -698,7 +699,8 @@ class Service:
         if self.writers.is_active((novel_id, volume, card_id)):
             raise errors.InvalidInput("这张卡正在写章，请等写完再重试")
         with self._updating_chapter(novel_id, chapter_id):
-            model = self.model_for(novel_id, f"重试写后更新_第{chapter['position']}章")
+            job = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
+            model = self.model_for(novel_id, job)
             proposed, error = propose_for_chapter(self, novel_id, volume, card_id, chapter_id, chapter["body"], model)
         return {"proposed": proposed, "error": error}
 

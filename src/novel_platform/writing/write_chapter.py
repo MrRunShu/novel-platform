@@ -24,7 +24,7 @@ from novel_platform.writing import bundle as bundle_mod
 from novel_platform.writing.chapter_check import HARD_LIMIT, check_chapter, compress_if_over, han_count
 from novel_platform.errors import InvalidInput, LLMError, NovelPlatformError
 from novel_platform.writing.lines_update import propose_for_chapter
-from novel_platform.llm import context
+from novel_platform.llm import context, trace
 from novel_platform.llm.client import ask, load_prompt, stream_text
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
@@ -407,7 +407,8 @@ def _events(run: _Run, handle: Handle, autosave_every: float, clock: Callable[[]
         if run.mode != "new":  # 撤销要回到写之前的样子：重写回原章，续写回半成品
             old_text = refs.read_ref(root, run.novel_id, run.ref, service.categories)
         try:
-            model = service.model_for(run.novel_id, f"{_JOB_NAMES[run.mode]}_第{run.target_no}章")
+            job = trace.Job(f"{_JOB_NAMES[run.mode]}_第{run.target_no}章", chapter=run.chapter_id)
+            model = service.model_for(run.novel_id, job)
         except LLMError as exc:
             settled = True
             where = {"chapter_id": None, "position": None} if run.mode == "new" else run.where

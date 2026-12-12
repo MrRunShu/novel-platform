@@ -24,6 +24,7 @@ from conftest import (
     leave_opening,
     talk_reply,
     write_skill,
+    unarmed_engine,
 )
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
@@ -393,7 +394,7 @@ def test_mainline_upgrade_marks_used_volumes_done_and_is_idempotent(tmp_path):
     plan.write_outline(tmp_path, nid, "# 第一卷\n主角落海。", volume=with_outline)
     beat = beats.add_beat(tmp_path, nid, with_beat, {"goal": "漂流"})
     plan.write_outline(tmp_path, nid, "# 第三卷\n\n## 这一卷讲什么\n", volume=title_only)
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         for column in ("why", "change", "note"):
             conn.execute(text(f'ALTER TABLE beats DROP COLUMN "{column}"'))
@@ -417,7 +418,7 @@ def test_mainline_upgrade_also_marks_a_volume_with_a_card_done(tmp_path):
     nid = novels.create(tmp_path, "老书")
     vol = plan.create_volume(tmp_path, nid)
     plan.add_card(tmp_path, nid, plan.new_card_id(tmp_path, nid), "", "# 卡\n正文", volume=vol)
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE volumes DROP COLUMN steps_done"))
         conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))

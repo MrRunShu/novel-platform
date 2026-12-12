@@ -2,7 +2,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useChatSession } from "../chatSession.js";
 import { useCardHandover } from "../cardHandover.js";
 import { chatItems, recordOf, stillLive } from "../flowRows.js";
-import { CHAT_SESSIONS, LABELS } from "../labels.js";
+import { CHAT_SESSIONS, LABELS, REQUESTS, REWIND } from "../labels.js";
 import { volumePath, worldRoute } from "../nodes.js";
 import { latestOnly } from "../latest.js";
 import { setPassed, shownCards, track } from "../passedCards.js";
@@ -11,10 +11,14 @@ import { useGoto } from "../navigation.js";
 import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
 import { errorText } from "../api.js";
-import { chat, fillWorldChat, refreshSuggestions } from "../stores/chat.js";
-import { chatSessions, createSession, loadSessions, markUsed, sessionOf } from "../stores/chatSessions.js";
+import { chat, fillWorldChat, redrawPage, refillComposer, refreshSuggestions } from "../stores/chat.js";
+import { loadNovels } from "../stores/novel.js";
+import { mayDiscard } from "../leaveGuard.js";
+import { adoptSession, chatSessions, createSession, loadSessions, markUsed, renameSession, sessionOf } from "../stores/chatSessions.js";
 import ChatCard from "./ChatCard.js";
-import ChatSessions from "./ChatSessions.js";
+import ChatSessions, { displayName } from "./ChatSessions.js";
+import ConfirmDialog from "./ConfirmDialog.js";
+import RequestView from "./RequestView.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
 import FlowBar from "./FlowBar.js";
@@ -27,6 +31,8 @@ import WriteStatus from "./WriteStatus.js";
 // 流式追加时每 THROTTLE 毫秒最多重渲染一次（长回复每个字都重渲染会卡），封口（streaming 变假）立刻渲染最后一次。
 // 库还没加载好 / 第一次渲染前先按纯文本显示（插值，自动转义）；没闭合的标记（只来了 `**加`）marked 当字面处理，闭合后才变成加粗。
 const THROTTLE = 80;
+const TITLE_MAX = 40; // 对话名的字数上限（同改名框）
+const FOUND_MS = 2500; // 搜索跳到的那一句亮这么久
 const AiText = {
   props: { text: { type: String, required: true }, streaming: Boolean },
   setup(props) {
@@ -95,7 +101,7 @@ const DraftBubble = {
 // 卷页的"采纳"调这里的 acceptDraft（和卡上的采纳同一条路）。世界观、卷纲的稿是文字气泡。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, ChatSessions, Composer, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, ConfirmDialog, RequestView, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
@@ -178,7 +184,8 @@ export default {
       if (listError) session.add({ kind: "error", text: listError, retryable: false });
       // 刚还原的对话停在最新处。建卡后从宽聊天栏换成窄的，重排引起的滚动会被当成作者往上翻过
       stick = true;
-      nextTick(toBottom);
+      if (chat.jump) stick = false; // 搜索点过来的：停在那一句
+      else nextTick(toBottom);
       if (isLatest()) settled.value = true;
     }
     watch(() => [props.novelId, props.scope], () => restore(true), { immediate: true });
@@ -268,6 +275,64 @@ export default {
       const [ask] = chat.asks.splice(i, 1);
       send({ text: ask.text, quote: null, modifier: props.modifier, notes: ask.notes }, ask.onRejected ?? undefined);
     });
+    // ---- 退回、分叉、看发给模型的内容 ----
+    // 固定步骤里点按钮记下的那一句不是作者打的话，不放回输入框
+    const giveBack = (m) => /^（点了「.*」）$/.test(m.text) || refillComposer(m.text, m.quote ?? null);
+    const rewinding = ref(null); // 正在问"退回到这一句之前吗"：{row, busy, error}
+    const askRewind = (row) => (rewinding.value = { row, busy: false, error: "" });
+    async function confirmRewind() {
+      const asked = rewinding.value;
+      if (asked.busy || !(await mayDiscard())) return;
+      asked.busy = true;
+      let kept;
+      try {
+        kept = await session.rewind(asked.row.uuid);
+      } catch (e) {
+        Object.assign(asked, { busy: false, error: errorText(e) });
+        return;
+      }
+      rewinding.value = null;
+      chat.rewound = kept.length ? { novelId: props.novelId, kept } : null;
+      loadNovels(); // 书名也可能退回了
+      await redrawPage(); // 这个面板也随页面重画，之后的事由新的面板接着做
+      giveBack(asked.row);
+    }
+    let forking = false;
+    async function fork(row) {
+      if (forking) return;
+      forking = true;
+      const from = sessionOf(chatSessions.currentId);
+      try {
+        const made = await session.fork(row.uuid);
+        adoptSession(made);
+        giveBack(row);
+        // 起个名：没名字的空对话会被"新对话"当成可复用的那一个
+        const suffix = REWIND.forkSuffix;
+        await renameSession(props.novelId, made.id, displayName(from).slice(0, TITLE_MAX - suffix.length) + suffix);
+      } catch (e) {
+        session.add({ kind: "error", text: errorText(e), retryable: false });
+      } finally {
+        forking = false;
+      }
+    }
+    // 没退的清单：同样的话并成一行
+    const keptLines = computed(() => {
+      if (chat.rewound?.novelId !== props.novelId) return [];
+      const counts = new Map();
+      for (const k of chat.rewound.kept) {
+        const column = k.column && (REWIND.columns[k.column] ?? REWIND.otherColumn);
+        const line = REWIND.line(REWIND.tables[k.table] ?? REWIND.otherTable, k.name, column, k.reason);
+        counts.set(line, (counts.get(line) ?? 0) + 1);
+      }
+      return [...counts].map(([line, n]) => (n > 1 ? REWIND.times(line, n) : line));
+    });
+    const closeKept = () => (chat.rewound = null);
+    const viewing = ref(null); // 正在看哪条回复发给模型的内容：{requestId, turn}
+    const look = (row) => {
+      const before = session.messages.value.slice(0, session.messages.value.indexOf(row));
+      viewing.value = { requestId: row.uuid, turn: before.findLast((m) => m.kind === "user" && m.uuid)?.uuid ?? "" };
+    };
+
     function replyTo(m, v) {
       const { primary } = m.payload;
       // "去世界观接着聊"的确认卡：跳页由卡自己做，这里把话填进那一页的输入框
@@ -314,6 +379,24 @@ export default {
       follow.observe(list.value, { childList: true, subtree: true, characterData: true, attributes: true });
     });
     onBeforeUnmount(() => follow?.disconnect());
+    // 搜索点中的那一句：对话还原完后滚过去亮一下
+    const found = ref("");
+    watch(
+      [settled, () => chat.jump],
+      async () => {
+        const jump = chat.jump;
+        if (!settled.value || !jump || jump.sessionId !== chatSessions.currentId) return;
+        chat.jump = null;
+        stick = false;
+        found.value = jump.uuid;
+        const show = () => list.value?.querySelector(`[data-uuid="${CSS.escape(jump.uuid)}"]`)?.scrollIntoView({ block: "center" });
+        await nextTick();
+        show();
+        setTimeout(show, THROTTLE * 4); // Markdown 画完高度会变
+        setTimeout(() => (found.value = ""), FOUND_MS);
+      },
+      { immediate: true },
+    );
     // 发话和开书里点按钮的共同开头：跟随到底、确保有对话。没建成返回 false（原因已经放进消息流）
     async function begin() {
       stick = true;
@@ -413,7 +496,7 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value && !deducing.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, docBrief, mainlineItem, acceptDraft, saveBar, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { R: REQUESTS, W: REWIND, rewinding, askRewind, confirmRewind, fork, keptLines, closeKept, viewing, look, found, chatSessions, flowAria, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, deducing, greeting, stepNow, actionable, homeLink, docBrief, mainlineItem, acceptDraft, saveBar, noop: () => {}, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -427,14 +510,23 @@ export default {
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
-          <div v-else-if="it.m.kind === 'user'" class="bubble bubble--me">
-            <span v-if="it.m.quote" class="bubble__quote">引用 · {{ it.m.quote.text }}</span>
-            <span v-for="(n, i) in it.m.notes" :key="i" class="bubble__quote">{{ LA.line(n.label, n.text) }}</span>{{ it.m.text }}
+          <div v-else-if="it.m.kind === 'user'" class="turn" :class="{ 'turn--found': it.m.uuid && found === it.m.uuid }" :data-uuid="it.m.uuid">
+            <div class="bubble bubble--me">
+              <span v-if="it.m.quote" class="bubble__quote">引用 · {{ it.m.quote.text }}</span>
+              <span v-for="(n, i) in it.m.notes" :key="i" class="bubble__quote">{{ LA.line(n.label, n.text) }}</span>{{ it.m.text }}
+            </div>
+            <span v-if="it.m.uuid && !busy" class="turn__acts turn__acts--me">
+              <button v-if="it.m.rewindable !== false" type="button" class="turn__act" @click="askRewind(it.m)">{{ W.rewind }}</button>
+              <button type="button" class="turn__act" @click="fork(it.m)">{{ W.fork }}</button>
+            </span>
           </div>
 
           <div v-else-if="it.m.kind === 'ai' && it.m.wait" class="bubble bubble--ai" role="status">{{ it.m.wait }}<span class="trail__dots" aria-hidden="true"><i></i><i></i><i></i></span></div>
 
-          <div v-else-if="it.m.kind === 'ai'" class="bubble bubble--ai bubble--md"><AiText :text="it.m.text" :streaming="!!it.m.streaming" /></div>
+          <div v-else-if="it.m.kind === 'ai'" class="turn" :class="{ 'turn--found': it.m.uuid && found === it.m.uuid }" :data-uuid="it.m.uuid">
+            <div class="bubble bubble--ai bubble--md"><AiText :text="it.m.text" :streaming="!!it.m.streaming" /></div>
+            <span v-if="it.m.uuid" class="turn__acts"><button type="button" class="turn__act" @click="look(it.m)">{{ R.look }}</button></span>
+          </div>
 
           <DraftBubble v-else-if="it.m.kind === 'draft'" :title="it.m.title" :text="it.m.text" />
 
@@ -477,5 +569,10 @@ export default {
         <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
       </div>
       <Composer :modifier="modifier" :scope="scope" :busy="busy" :locked="locked" :handover="single" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
+      <ConfirmDialog v-if="rewinding" :title="W.askTitle" :message="W.askText" :confirm-label="W.confirm" warm :busy="rewinding.busy" :error="rewinding.error" @confirm="confirmRewind" @cancel="rewinding = null" />
+      <ConfirmDialog v-if="keptLines.length" :title="W.keptTitle" :message="W.keptText" :confirm-label="W.ok" cancel-label="" @confirm="closeKept" @cancel="closeKept">
+        <ul class="kept-list"><li v-for="line in keptLines" :key="line">{{ line }}</li></ul>
+      </ConfirmDialog>
+      <RequestView v-if="viewing" :novel-id="novelId" :session="chatSessions.currentId" :request-id="viewing.requestId" :turn="viewing.turn" @close="viewing = null" />
     </section>`,
 };

@@ -70,6 +70,12 @@ export async function choose(choice) {
   p.resolve(choice);
 }
 
+// 要把当前页面整个重画之前问（手改到一半的会丢），和离开页面是同一个确认框；返回能不能重画
+export async function mayDiscard() {
+  const state = current.value;
+  return !state || (!pending.value && (await ask(state)) !== "stay");
+}
+
 // router.beforeEach 用：要确认就等用户选，选"继续留在这里"或没做成就取消这次导航
 export async function leaveGuard(to, from) {
   const state = current.value;

@@ -4,7 +4,7 @@
 from types import SimpleNamespace
 
 import pytest
-from conftest import make_service
+from conftest import make_service, unarmed_engine
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -131,10 +131,12 @@ def test_status_route_gone(env):
 def test_upgrade_renames_done_status(env):
     old = _card(env.root, env.nid, env.vol, "老卡")
     working = _card(env.root, env.nid, env.vol, "在写")
-    engine = db.engine_for(env.root, env.nid)
+    engine = unarmed_engine(env.root, env.nid)
     with engine.begin() as conn:  # 退回到改名之前的版本，放一张点过「已完成」的卡
         conn.execute(text("UPDATE cards SET status = '已完成' WHERE id = :id"), {"id": old})
-        conn.execute(text("UPDATE schema_info SET version = :v"), {"v": len(db._UPGRADES)})
+        conn.execute(
+            text("UPDATE schema_info SET version = :v"), {"v": db._UPGRADES.index(db._rename_merged_status) + 1}
+        )
     db.ensure_schema(engine)
     with engine.connect() as conn:
         assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1

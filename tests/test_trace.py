@@ -1,4 +1,5 @@
-"""排查轨迹：什么记进哪个文件。聊天对话一个文件，它让 AI 干的活放在同名文件夹下，页面按钮发起的活在 页面任务/ 下，一次活一个文件。"""
+"""记录什么记进哪个文件。聊天对话记在会话文件里，它让 AI 干的活放在 轨迹/<对话id>/ 下，页面按钮发起、认不出对话的活在
+轨迹/页面任务/ 下，一次活一个文件。"""
 
 import json
 from datetime import datetime
@@ -14,6 +15,7 @@ from conftest import (
     fake_id,
     FakeToolChat,
     plan_reply,
+    session_rows,
 )
 from fastapi.testclient import TestClient
 from test_chat import EDIT, make, new_card, say
@@ -24,7 +26,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, call_failed, load_prompt
 from novel_platform.service import Service
-from novel_platform.storage import novels, plan, state, undo
+from novel_platform.storage import novels, plan, requests, state, transcript, undo
 
 
 @pytest.fixture(autouse=True)
@@ -43,8 +45,17 @@ def files(root, nid):
     return sorted(p.relative_to(folder(root, nid)).as_posix() for p in folder(root, nid).rglob("*.jsonl"))
 
 
-def rows(root, nid, file):
+def all_rows(root, nid, file):
     return [json.loads(x) for x in (folder(root, nid) / file).read_text(encoding="utf-8").splitlines()]
+
+
+def rows(root, nid, file):
+    """一个轨迹文件里除长文字（blob）以外的行。"""
+    return [x for x in all_rows(root, nid, file) if x["kind"] != "blob"]
+
+
+def session_file(root, nid, sid):
+    return root / nid / "会话" / f"{sid}.jsonl"
 
 
 def kinds(lines):
@@ -60,15 +71,16 @@ def test_a_chat_turn_goes_into_the_sessions_own_file(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("我改。", EDIT), ai_message("好了")], tokens=(7, 3))
     say(svc, nid, "改总纲")
     sid = chat_session(svc, nid, "world")
-    assert files(tmp_path, nid) == [f"{sid}.jsonl"]
-    first, tool, second = rows(tmp_path, nid, f"{sid}.jsonl")
-    assert kinds([first, tool, second]) == ["model", "tool", "model"]
+    assert files(tmp_path, nid) == []
+    first, tool, second = session_rows(tmp_path, nid, sid)
+    assert kinds([first, tool, second]) == ["request", "tool", "request"]
     assert first["session"] == sid and first["role"] == "chat_world"
     assert first["block"] == "聊天" and first["tokens_in"] == 7 and first["time"]
-    assert first["system"] == load_prompt("chat_world") and "改总纲" in first["input"][0]["text"]
     assert first["tool_calls"][0]["name"] == "edit_content" and first["reply"] == "我改。"
     assert tool["tool"] == "edit_content" and "已改" in tool["result"] and tool["args"]["new_text"] == "改后的总纲"
-    assert [m["type"] for m in second["input"]] == ["tool"]  # 只记这次新带上的消息
+    sent = requests.detail(tmp_path, nid, first["id"])
+    assert sent["system"] == load_prompt("chat_world") and "改总纲" in sent["messages"][0]["content"]
+    assert [m["type"] for m in requests.detail(tmp_path, nid, second["id"])["messages"]] == ["human", "ai", "tool"]
 
 
 def test_planning_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
@@ -79,16 +91,15 @@ def test_planning_started_from_chat_gets_its_own_file_under_the_session(tmp_path
     list(chat_send(svc, nid, scope, "帮我拆章"))
     sid = chat_session(svc, nid, scope)
 
-    chat, task = f"{sid}.jsonl", next(f for f in files(tmp_path, nid) if f.startswith(f"{sid}/"))
-    assert files(tmp_path, nid) == [chat, task] or files(tmp_path, nid) == [task, chat]
-    assert what_of(task) == "规划卡_村长的晚宴"
-    said = rows(tmp_path, nid, chat)
-    assert kinds(said) == ["skills_picked", "model", "subtask", "tool", "model"]
+    [task] = files(tmp_path, nid)
+    assert task.startswith(f"{sid}/") and what_of(task) == "规划卡_村长的晚宴"
+    said = session_rows(tmp_path, nid, sid)
+    assert kinds(said) == ["skills_picked", "request", "subtask", "tool", "request"]
     assert said[2]["file"] == task and said[2]["what"] == "规划卡_村长的晚宴"
     head, call = rows(tmp_path, nid, task)
     assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "规划卡_村长的晚宴"
     # 工具里的这次调用上挂着两个轨迹回调（继承来的和模型自带的）：只记一次，记在任务文件里
-    assert call["kind"] == "model" and call["role"] == "plan_chapters" and call["session"] == sid
+    assert call["kind"] == "request" and call["role"] == "plan_chapters" and call["session"] == sid
     assert call["block"] == "故事卡"
 
 
@@ -100,7 +111,7 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     assert file.startswith("页面任务/") and what_of(file) == "写章_第1章"
     head, *calls = rows(tmp_path, nid, file)
     assert head["kind"] == "task" and "from_session" not in head
-    assert len(calls) == len(fake.calls) >= 3 and set(kinds(calls)) == {"model"}
+    assert len(calls) == len(fake.calls) >= 3 and set(kinds(calls)) == {"request"}
     assert [c["role"] for c in calls][:2] == ["plan_chapter_draft", "chapter_summary"]
 
     fake.refill(CHAPTER, "又入席了。", reached, UPDATE)  # 重写是另一次活
@@ -118,7 +129,7 @@ def test_stop_is_recorded(tmp_path):
     svc.chat.stop(nid, sid)
     fake.gate.set()
     list(events)
-    assert next(x for x in rows(tmp_path, nid, f"{sid}.jsonl") if x["kind"] == "stop")["session"] == sid
+    assert next(x for x in session_rows(tmp_path, nid, sid) if x["kind"] == "stop")["session"] == sid
 
 
 def test_failed_calls_are_recorded_with_role_and_error(tmp_path):
@@ -129,7 +140,8 @@ def test_failed_calls_are_recorded_with_role_and_error(tmp_path):
         ask(model, "chat_title", "第二句话", str, block="聊天起名")
     [file] = files(tmp_path, nid)
     _, good, bad = rows(tmp_path, nid, file)
-    assert good["role"] == "chat_title" and good["block"] == "聊天起名" and good["input"][0]["text"] == "第一句话"
+    assert good["role"] == "chat_title" and good["block"] == "聊天起名"
+    assert requests.detail(tmp_path, nid, good["id"])["messages"] == [{"type": "human", "content": "第一句话"}]
     assert "预设响应已用完" in bad["error"] and "session" not in good
 
 
@@ -149,23 +161,28 @@ def test_illegal_characters_are_dropped_and_same_names_get_a_number(tmp_path, mo
 
 def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, monkeypatch):
     script = [ai_message("", ("plan_card_chapters", {})), ai_message(plan_reply(2)), ai_message("一")]
-    svc, nid, _ = make(tmp_path, [*script, ai_message("二"), ai_message("三")])
+    svc, nid, _ = make(tmp_path, [*script, ai_message("二")])
     cid = new_card(tmp_path, nid)
     monkeypatch.setenv("NOVEL_TRACE", "0")
     list(chat_send(svc, nid, f"card:{cid}", "拆章"))
-    assert not folder(tmp_path, nid).exists()
+    # 发给模型什么一直记（页面要看），只给排查的不记
+    said = session_rows(tmp_path, nid, chat_session(svc, nid, f"card:{cid}"))
+    assert kinds(said) == ["request", "subtask", "tool", "request"]
+    [task] = files(tmp_path, nid)
+    assert kinds(rows(tmp_path, nid, task)) == ["task", "request"]
     monkeypatch.delenv("NOVEL_TRACE")
 
-    sid = chat_session(svc, nid, "world")
-    say(svc, nid)
     monkeypatch.setattr(state, "TRACE_MAX_BYTES", 10)
-    say(svc, nid)
-    assert len(rows(tmp_path, nid, f"{sid}.jsonl")) == 1 and (folder(tmp_path, nid) / f"{sid}.1.jsonl").is_file()
+    state.append_trace(tmp_path, nid, "页面任务/a.jsonl", {"kind": "一"})
+    state.append_trace(tmp_path, nid, "页面任务/a.jsonl", {"kind": "二"})
+    assert (folder(tmp_path, nid) / "页面任务" / "a.1.jsonl").is_file()
+    assert kinds(state.read_trace(tmp_path, nid, "页面任务/a.jsonl")) == ["一", "二"]
 
     def boom(*args):
         raise OSError("盘满了")
 
     monkeypatch.setattr(state, "append_trace", boom)
+    monkeypatch.setattr(transcript, "note", boom)
     fresh = Service(tmp_path, lambda: FakeToolChat(script=[ai_message("照常")]), GUIDE, plan_guide=PLAN_GUIDE)
     assert [e["event"] for e in say(fresh, nid)][-1] == "done"
 
@@ -175,7 +192,7 @@ def test_deleting_a_session_keeps_its_trace(tmp_path):
     say(svc, nid)
     sid = chat_session(svc, nid, "world")
     svc.delete_chat_session(nid, sid)
-    assert files(tmp_path, nid) == [f"{sid}.jsonl"]
+    assert session_file(tmp_path, nid, sid).is_file()
 
 
 def test_naming_a_chat_is_recorded_in_that_chats_folder(tmp_path):
@@ -185,7 +202,7 @@ def test_naming_a_chat_is_recorded_in_that_chats_folder(tmp_path):
     wait_until(lambda: any("聊天起名" in f and len(rows(tmp_path, nid, f)) == 2 for f in files(tmp_path, nid)))
     [named] = [f for f in files(tmp_path, nid) if "聊天起名" in f]
     assert named.startswith(f"{sid}/")
-    assert any(x["kind"] == "subtask" and x["file"] == named for x in rows(tmp_path, nid, f"{sid}.jsonl"))
+    wait_until(lambda: any(x["kind"] == "subtask" and x["file"] == named for x in session_rows(tmp_path, nid, sid)))
 
 
 @pytest.mark.parametrize(
@@ -227,17 +244,17 @@ def test_page_actions_go_into_the_chat_named_by_the_header(tmp_path):
     failed = client.post(f"/api/novels/{nid}/undo/nothing?x=1", headers=head)
     assert failed.status_code >= 400
 
-    assert files(tmp_path, nid) == [f"{sid}.jsonl"]
-    renamed, undone = rows(tmp_path, nid, f"{sid}.jsonl")
-    assert kinds([renamed, undone]) == ["action", "action"]
-    assert renamed["method"] == "PUT" and renamed["path"] == f"/api/novels/{nid}" and renamed["session"] == sid
+    assert files(tmp_path, nid) == []
+    renamed, undone = session_rows(tmp_path, nid, sid)
+    assert kinds([renamed, undone]) == ["page", "page"]
+    assert renamed["method"] == "PUT" and renamed["path"] == f"/api/novels/{nid}"
     assert json.loads(renamed["body"]) == {"title": "改过的名字"}
     assert renamed["status"] == 200 and "error" not in renamed and renamed["time"]
     assert undone["path"] == f"/api/novels/{nid}/undo/nothing?x=1" and undone["status"] == failed.status_code
     assert json.loads(undone["error"]) == failed.json()
 
 
-@pytest.mark.parametrize("header", [None, "", "../../outside", "ABCDEFGHIJKL", "abc"])
+@pytest.mark.parametrize("header", [None, "", "../../outside", "ABCDEFGHIJKL", "abc", "abcdefghjkmn"])
 def test_actions_without_a_legal_session_go_into_the_page_file(tmp_path, header):
     _, nid, client = _client(tmp_path)
     head = {} if header is None else {"X-Chat-Session": header}
@@ -288,8 +305,8 @@ def test_a_streamed_reply_still_streams_and_its_request_is_recorded(tmp_path):
         f"/api/novels/{nid}/chat/{sid}", json={"page_scope": "world", "text": "你好"}, headers={"X-Chat-Session": sid}
     )
     assert res.status_code == 200 and res.text.count("event: token") > 1 and "event: done" in res.text
-    first, second = rows(tmp_path, nid, f"{sid}.jsonl")
-    assert kinds([first, second]) == ["action", "model"] and json.loads(first["body"])["text"] == "你好"
+    first, second = session_rows(tmp_path, nid, sid)
+    assert kinds([first, second]) == ["page", "request"] and json.loads(first["body"])["text"] == "你好"
 
 
 # ---- 删书归档 ----
@@ -304,7 +321,7 @@ def test_deleting_a_book_keeps_its_traces_in_the_archive(tmp_path, title, shown)
     assert client.delete(f"/api/novels/{nid}", headers={"X-Chat-Session": sid}).status_code == 200
     assert not (tmp_path / nid).exists()
     archived = tmp_path / "轨迹归档" / f"{shown}_{nid}"
-    assert (archived / f"{sid}.jsonl").read_text(encoding="utf-8").count('"kind": "model"') == 1
+    assert (archived / "会话" / f"{sid}.jsonl").read_text(encoding="utf-8").count('"type": "request"') == 1
     assert client.get("/api/novels").json() == []
 
 
@@ -314,8 +331,9 @@ def test_a_failing_archive_does_not_stop_the_delete(tmp_path):
     (tmp_path / "轨迹归档").write_text("占着名字", encoding="utf-8")  # 归档目录建不出来
     svc.delete_novel(nid)
     assert not (tmp_path / nid).exists() and novels.list_all(tmp_path) == []
-    [kept] = tmp_path.rglob("*.jsonl")  # 记录留在待删目录里
-    assert kept.parent.name == "轨迹" and kept.parent.parent.name.startswith(".deleting-")
+    kept = list(tmp_path.rglob("*.jsonl"))  # 记录留在待删目录里
+    assert [f.parent.name for f in kept] == ["会话"]
+    assert kept[0].parent.parent.name.startswith(".deleting-")
 
 
 def test_a_failed_delete_leaves_the_book_and_its_traces_alone(tmp_path, monkeypatch):
@@ -328,4 +346,5 @@ def test_a_failed_delete_leaves_the_book_and_its_traces_alone(tmp_path, monkeypa
     monkeypatch.setattr(Path, "rename", locked)
     with pytest.raises(PermissionError):
         svc.delete_novel(nid)
-    assert len(files(tmp_path, nid)) == 1 and not (tmp_path / "轨迹归档").exists()
+    assert session_file(tmp_path, nid, chat_session(svc, nid, "world")).is_file()
+    assert not (tmp_path / "轨迹归档").exists()

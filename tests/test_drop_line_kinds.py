@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import fake_id
+from conftest import fake_id, unarmed_engine
 from sqlalchemy import text
 
 from novel_platform.storage import beats, db, lines, novels, plan, seeds
@@ -58,7 +58,7 @@ def old_book(tmp_path):
     card = plan.read_card(tmp_path, nid, CA, volume=vol)
     legacy = db._legacy_fingerprint(card["body"], card["idea"], card["questions"], old_attached, card["people"])
     snapshot = {"planned_inputs": legacy, "chapters": [{"id": c0, "lines": old_uses}], "units": []}
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.exec_driver_sql("ALTER TABLE line_entries DROP COLUMN closes_line")
         conn.exec_driver_sql("ALTER TABLE line_entries ADD COLUMN kind TEXT NOT NULL DEFAULT ''")

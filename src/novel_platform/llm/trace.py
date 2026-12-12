@@ -1,32 +1,38 @@
-"""排查用的轨迹记录：每次模型调用、每次工具执行、聊天的停止，各记一行，放在这本书的 轨迹/ 下。
-记到哪个文件：属于某一次活（Job，比如写一章）的记进这次活自己的文件；其余的是聊天对话本身，记进对话的文件。
-聊天里发起的活放在那个对话名下，对话文件里有一行 subtask 指过去。目录结构见 storage/state.py。
-页面上改东西的请求（撤销、采纳、手改……）也算对话经过，由 ActionTrace 中间件记进请求头里那个对话的文件。
-页面不展示它。环境变量 NOVEL_TRACE=0 关掉（默认开）。写失败只记日志，不影响功能。
+"""记下发给模型什么，和排查用的记录；另有请求入口的中间件 ActionTrace。
+记到哪个文件：属于某一次活（Job，比如写一章）的记进这次活自己的文件（轨迹/，见 storage/state.py）；其余的是聊天对话本身，
+记进对话的会话文件（见 storage/transcript.py）。聊天里发起的活放在那个对话名下，会话文件里有一行 subtask 指过去。
+模型调用（request：系统提示词、全部消息、工具定义、回复、用量；长内容按指纹存一次）和工具执行（tool）页面要看（见
+storage/requests.py），一直记。其余的（停止、技巧检索、页面操作、流程暂停……）只给排查，环境变量 NOVEL_TRACE=0 关掉。
+写失败只记日志，不影响功能。
 
 模型和工具这两种靠 langchain 回调记，和用量统计挂在同一处（Service.callbacks_for），各调用点不用管。
 块名、角色（提示词名）、聊天对话 id 从运行配置的 metadata 里认。哪一次活则绑在回调实例上（Service.model_for 传入）：
 写章是流式生成器，每一段可能跑在不同线程上，上下文变量传不过去，跟着模型对象走才不会丢。
 """
 
+import hashlib
+import json
 import logging
 import os
 import re
+import uuid
 from pathlib import Path
 
 from langchain_core.callbacks import BaseCallbackHandler
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.runnables import ensure_config
 from starlette.concurrency import run_in_threadpool
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_of, details
-from novel_platform.storage import ids, novels, state
+from novel_platform.storage import chat_sessions, ids, novels, state, transcript, turns
 from novel_platform.storage.files import file_lock
 
 SESSION_KEY = "chat_session"  # 运行配置 metadata 里放对话 id 的键
+TOOLS_KEY = "trace_tools"  # 运行配置 metadata 里放这次绑的工具定义
 _ROLE_KEY, _BLOCK_KEY = "trace_role", "trace_block"
+_ALWAYS = ("request", "tool")  # 不受 NOVEL_TRACE 控制
 _log = logging.getLogger(__name__)
 
 # 开始了还没结束的调用。放模块级：聊天里工具内部的模型调用会同时挂着两个本类实例（继承来的和模型自带的），
@@ -58,45 +64,64 @@ def enabled() -> bool:
 
 
 def current_session() -> str:
-    """现在是哪个聊天对话在干活；页面按钮、后台线程里是空串。聊天工具里能认出来，是因为 langchain 把运行配置放在上下文变量里。"""
-    return ensure_config().get("metadata", {}).get(SESSION_KEY, "")
+    """现在是哪个聊天对话在干活；认不出是空串（没带对话的页面请求、后台线程）。
+    聊天工具里从 langchain 放在上下文变量里的运行配置认，固定步骤和页面按钮从 turns 认。"""
+    turn = turns.current()
+    return ensure_config().get("metadata", {}).get(SESSION_KEY, "") or (turn[0] if turn else "")
 
 
 class Job:
     """一次活：它的记录都进同一个文件。在发起它的地方建（对话 id 这时认）；文件到第一次有东西可记时才建，
     没调到模型的动作不留空文件。"""
 
-    def __init__(self, what: str, session: str = "") -> None:
+    def __init__(self, what: str, session: str = "", chapter: str = "") -> None:
         self.what = what  # 中文短名，进文件名
+        self.chapter = chapter  # 这次活是写哪一章的：写章页按它找
         self.session = session or current_session()  # 另起线程发起的认不出来，由调用方给
         self.file = ""
 
 
+def _turn() -> str:
+    turn = turns.current()
+    return turn[1] if turn else ""
+
+
+def _given(fields: dict) -> dict:
+    """值为空的字段不写。"""
+    return {k: v for k, v in fields.items() if v not in (None, "", [], {})}
+
+
 def _file_of(root: Path, novel_id: str, job: Job) -> str:
-    """第一次用到时占文件、写首行；聊天发起的同时在对话文件里记一行指过来。"""
+    """第一次用到时占文件、写首行；聊天发起的同时在会话文件里记一行指过来。"""
     with file_lock:
         if not job.file:
             job.file = state.new_task_trace_file(root, novel_id, job.session, job.what)
-            _append(root, novel_id, job.file, "task", what=job.what, from_session=job.session)
+            _append(root, novel_id, job.file, "task", what=job.what, from_session=job.session, chapter=job.chapter)
             if job.session:
-                chat = state.chat_trace_file(job.session)
-                _append(root, novel_id, chat, "subtask", file=job.file, what=job.what)
+                fields = _given({"file": job.file, "what": job.what, "turn": _turn()})
+                transcript.note(root, novel_id, job.session, "subtask", fields, {})
     return job.file
 
 
-def _append(root: Path, novel_id: str, to: str, kind: str, **fields) -> None:
+def _append(root: Path, novel_id: str, to: str, kind: str, blobs: dict | None = None, **fields) -> None:
     """往 to 这个轨迹文件记一行。"""
-    kept = {k: v for k, v in fields.items() if v not in (None, "", [], {})}
-    state.append_trace(root, novel_id, to, {"kind": kind, **kept})
+    state.append_trace(root, novel_id, to, {"kind": kind, **_given(fields)}, blobs)
 
 
-def record(root: Path, novel_id: str, kind: str, *, job: Job | None = None, **fields) -> None:
-    """记一行。给了 job 记进那次活的文件，没给就记进 fields 里 session 那个对话的文件。值为空的字段不写。"""
-    if not enabled():
+def record(
+    root: Path, novel_id: str, kind: str, *, job: Job | None = None, blobs: dict | None = None, **fields
+) -> None:
+    """记一行。给了 job 记进那次活的文件，没给就记进 fields 里 session 那个对话的会话文件。值为空的字段不写。
+    blobs 是这一行用指纹引用的长文字。"""
+    if kind not in _ALWAYS and not enabled():
         return
     try:
-        file = _file_of(root, novel_id, job) if job else state.chat_trace_file(fields["session"])
-        _append(root, novel_id, file, kind, **fields)
+        if kind in _ALWAYS:
+            fields["turn"] = _turn()
+        if job:
+            _append(root, novel_id, _file_of(root, novel_id, job), kind, blobs, **fields)
+        else:
+            transcript.note(root, novel_id, fields["session"], kind, _given(fields), blobs or {})
     except Exception:
         _log.warning("记录轨迹失败", exc_info=True)
 
@@ -107,6 +132,29 @@ _NOVEL_PATH = re.compile(r"/api/novels/([^/]+)(?:/.*)?")
 # 页面自己发的、不是作者的操作：进书记一次、每次换页记位置、打开卡片记看过的章
 _AUTOMATIC = re.compile(r"/api/novels/[^/]+/(?:opened|last-position|volumes/[^/]+/cards/[^/]+/seen)")
 _ACTION_TEXT_MAX = 20000
+# 分叉、退回的请求不记进会话文件：分叉时原会话文件一个字节都不变
+_NOT_IN_SESSION = re.compile(r"/api/novels/[^/]+/chat/[^/]+/(?:rewind|fork)")
+
+_NOVEL = "/api/novels/{novel_id}"
+_VOLUME = _NOVEL + "/volumes/{volume}"
+_CARD = _VOLUME + "/cards/{card_id}"
+# AI 动手的页面请求（都是 POST），全部只列在这里：这些请求里的写入能随聊天退回，跑着的时候这本书不让退回。
+# 聊天的发话、回答、按钮不在内：回复在后台线程里跑，由 chat/agent.py 自己登记。
+AI_ROUTES = (
+    *(_VOLUME + "/outline/" + x for x in ("directions", "directions/clear", "propose", "accept", "reject")),
+    _VOLUME + "/beats/check",
+    *(_CARD + "/" + x for x in ("plan/generate", "directions", "directions/pick", "directions/clear")),
+    *(_CARD + "/" + x for x in ("annotations/apply", "merge-check", "merge", "accept", "reject")),
+    _CARD + "/chapters/write",
+    _CARD + "/chapters/{chapter_id}/update/retry",
+    _NOVEL + "/abilities/proposal/accept",
+    _NOVEL + "/abilities/proposal/reject",
+    _NOVEL + "/pending/{obj_id}/accept",
+    _NOVEL + "/pending/{obj_id}/reject",
+    _NOVEL + "/flows/start",
+    _NOVEL + "/flows/reply",
+)
+_AI_PATH = re.compile("|".join(re.sub(r"\{\w+\}", "[^/]+", path) for path in AI_ROUTES))
 
 
 def _clip(raw: bytes) -> str:
@@ -116,23 +164,37 @@ def _clip(raw: bytes) -> str:
     return f"{text[:_ACTION_TEXT_MAX]}…（已截断，原文 {len(text)} 字）"
 
 
+def _known_session(root: Path, novel_id: str, header: str) -> str:
+    """请求头里的对话 id；不像 id、或这本书没有这个对话是空串。请求头是外面来的，要拼进路径。"""
+    if not re.fullmatch(ids.ID_PATTERN, header):
+        return ""
+    try:
+        chat_sessions.get(root, novel_id, header)
+    except (NotFound, InvalidInput):
+        return ""
+    return header
+
+
 def _record_action(root: Path, novel_id: str, session: str, **fields) -> None:
     try:
         try:
             novels.novel_dir(root, novel_id)
         except (NotFound, InvalidInput):
             return  # 没有这本书（含刚删掉的）：没地方记
-        if not re.fullmatch(ids.ID_PATTERN, session):  # 请求头是外面来的，要拼进路径
-            session = ""
-        file = state.chat_trace_file(session) if session else state.PAGE_ACTIONS_FILE
-        _append(root, novel_id, file, "action", session=session, **fields)
+        if session and not _NOT_IN_SESSION.fullmatch(fields["path"].split("?")[0]):
+            transcript.note(root, novel_id, session, "page", _given(fields), {})
+        else:
+            _append(root, novel_id, state.PAGE_ACTIONS_FILE, "action", session=session, **fields)
     except Exception:
         _log.warning("记录页面操作失败", exc_info=True)
 
 
 class ActionTrace:
-    """ASGI 中间件：某本书的写请求各记一行（方法、路径、请求体、状态码、失败时的响应体）。
-    只旁听收发的消息、原样转交，流式响应不受影响。成功的在响应开头记，失败的等错误文字收齐再记；都在发给页面之前。"""
+    """ASGI 中间件，管某本书的写请求。
+    AI 动手的请求（AI_ROUTES）整个包在 turns 里：请求头认得出对话的，在那个会话文件里记一行 action，写入记在它头上、能退回；
+    认不出的只算一件在跑的活。流式的响应整段都包在里面。
+    每个写请求另记一行排查记录（方法、路径、请求体、状态码、失败时的响应体）：只旁听收发的消息、原样转交。
+    成功的在响应开头记，失败的等错误文字收齐再记；都在发给页面之前。"""
 
     def __init__(self, app, root: Path) -> None:
         self.app = app
@@ -142,7 +204,26 @@ class ActionTrace:
         found = None
         if scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
             found = _NOVEL_PATH.fullmatch(scope["path"])
-        if not found or _AUTOMATIC.fullmatch(scope["path"]) or not enabled():
+        if not found or _AUTOMATIC.fullmatch(scope["path"]):
+            return await self.app(scope, receive, send)
+
+        novel_id = found[1]
+        header = dict(scope["headers"]).get(b"x-chat-session", b"").decode("latin-1")
+        session = await run_in_threadpool(_known_session, self.root, novel_id, header)
+        if scope["method"] != "POST" or not _AI_PATH.fullmatch(scope["path"]):
+            return await self._logged(scope, receive, send, novel_id, session)
+        if not session:
+            with turns.working(novel_id):
+                return await self._logged(scope, receive, send, novel_id, session)
+        turn_id = str(uuid.uuid4())
+        with turns.during(novel_id, session, turn_id):
+            await run_in_threadpool(
+                transcript.action, self.root, novel_id, session, turn_id, scope["method"], scope["path"]
+            )
+            await self._logged(scope, receive, send, novel_id, session)
+
+    async def _logged(self, scope, receive, send, novel_id: str, session: str) -> None:
+        if not enabled():
             return await self.app(scope, receive, send)
 
         asked, answered = bytearray(), bytearray()
@@ -155,8 +236,8 @@ class ActionTrace:
             await run_in_threadpool(  # 写文件要等锁，不能占着事件循环
                 _record_action,
                 self.root,
-                found[1],
-                dict(scope["headers"]).get(b"x-chat-session", b"").decode("latin-1"),
+                novel_id,
+                session,
                 method=scope["method"],
                 path=scope["path"] + (f"?{query}" if query else ""),
                 body=_clip(bytes(asked)),
@@ -193,14 +274,22 @@ class ActionTrace:
 def _who(metadata: dict | None) -> dict:
     metadata = metadata or {}
     return {
-        k: metadata.get(key, "") for k, key in (("session", SESSION_KEY), ("block", _BLOCK_KEY), ("role", _ROLE_KEY))
+        "session": metadata.get(SESSION_KEY, "") or current_session(),
+        "block": metadata.get(_BLOCK_KEY, ""),
+        "role": metadata.get(_ROLE_KEY, ""),
     }
 
 
-def _new_input(messages: list) -> list:
-    """这一次调用新带上的消息：最后一条 AI 回复之后的那些（单次调用就是除系统提示词外的全部）。"""
-    last = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], AIMessage)), -1)
-    return [m for m in messages[last + 1 :] if not isinstance(m, SystemMessage)]
+def _sent(message) -> dict:
+    """一条发给模型的消息记下来给人看的样子。测试补充输入约定好不落盘（见 test_input.py），只留它的标记。"""
+    content = message.content
+    if isinstance(content, str) and test_input.MARK in content:
+        content = content.split(test_input.MARK)[0] + test_input.MARK
+    kept = {"type": message.type, "content": content}
+    for name in ("tool_calls", "tool_call_id", "name"):
+        if value := getattr(message, name, None):
+            kept[name] = value
+    return kept
 
 
 def thinking_of(message) -> str:
@@ -221,14 +310,24 @@ class TraceHandler(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized, messages, *, run_id, tags=None, metadata=None, **kwargs) -> None:
         batch = messages[0]
+        blobs: dict[str, str] = {}
+
+        def keep(value) -> str:
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            blobs[digest] = text
+            return digest
+
         _running[run_id] = {
             # 聊天工具里发起的调用上，继承来的对话回调（没有 job）和模型自带的都会走到这里，先后不定：有 job 的算数
             "job": self.job or _running.get(run_id, {}).get("job"),
             **_who(metadata),
+            "id": str(run_id),
             "model": (metadata or {}).get("ls_model_name", ""),  # langchain 各家聊天模型都在这里报自己的型号
-            "system": "\n\n".join(m.text for m in batch if isinstance(m, SystemMessage)),
-            # 测试补充输入约定好不落盘（见 test_input.py），记到它的标记为止
-            "input": [{"type": m.type, "text": m.text.split(test_input.MARK)[0]} for m in _new_input(batch)],
+            "system": keep("\n\n".join(m.text for m in batch if isinstance(m, SystemMessage))),
+            "messages": [keep(_sent(m)) for m in batch if not isinstance(m, SystemMessage)],
+            "tools": keep((metadata or {}).get(TOOLS_KEY, [])),
+            "blobs": blobs,
         }
 
     def _finish(self, kind: str, run_id, **fields) -> None:
@@ -241,10 +340,10 @@ class TraceHandler(BaseCallbackHandler):
         usage = getattr(message, "usage_metadata", None) or {}
         cache, think = details(usage)
         self._finish(
-            "model",
+            "request",
             run_id,
             reply=message.text if message else response.generations[0][0].text,
-            tool_calls=[{"name": c["name"], "args": c["args"]} for c in getattr(message, "tool_calls", [])],
+            tool_calls=[{k: c[k] for k in ("id", "name", "args")} for c in getattr(message, "tool_calls", [])],
             tokens_in=usage.get("input_tokens"),
             tokens_out=usage.get("output_tokens"),
             tokens_cache=cache,
@@ -253,7 +352,7 @@ class TraceHandler(BaseCallbackHandler):
         )
 
     def on_llm_error(self, error, *, run_id, **kwargs) -> None:
-        self._finish("model", run_id, error=redact(repr(error)))
+        self._finish("request", run_id, error=redact(repr(error)))
 
     def on_tool_start(self, serialized, input_str, *, run_id, tags=None, metadata=None, inputs=None, **kwargs) -> None:
         _running[run_id] = {
@@ -265,8 +364,10 @@ class TraceHandler(BaseCallbackHandler):
         }
 
     def on_tool_end(self, output, *, run_id, **kwargs) -> None:
-        self._finish("tool", run_id, result=output.text if isinstance(output, ToolMessage) else str(output))
+        if isinstance(output, ToolMessage):
+            self._finish("tool", run_id, tool_call_id=output.tool_call_id, result=output.text)
+        else:
+            self._finish("tool", run_id, result=str(output))
 
     def on_tool_error(self, error, *, run_id, **kwargs) -> None:
-        # ask_user 的暂停也走这里：记下卡停住了，回答在恢复后的那次执行里
         self._finish("tool", run_id, error=redact(repr(error)))

@@ -12,6 +12,7 @@ export const LABELS = {
     beatsEdited: (summary) => `节拍表：${summary}`, // 聊天里 AI 直接改了这一卷的节拍（edit_beats）
   },
   summarized: "更早的对话已压缩成摘要",
+  unreadable: (n) => `对话记录里有 ${n} 行读不出，已经跳过，下面可能缺了几句。`,
   stopping: "正在停，这一步做完就停",
   tooManyNotes: (n, max) => `批注和补充说明一次最多带 ${max} 条（现在 ${n} 条），删掉几条再发`,
   // 章表每章的"这章有什么戏"（画布 Write 第 2 页）
@@ -931,8 +932,8 @@ export const CHAT_SESSIONS = {
   removeAria: "删除这个对话",
   removeConfirm: "删掉这个对话的聊天记录？已经写进库里的东西不受影响。",
   createFailed: "没能新建对话，这句话还没发出去",
-  search: "搜索对话",
-  searchNone: "没有匹配的对话",
+  search: "搜所有对话里说过的话",
+  searchNone: "没有搜到",
   // 开场白：新建一个对话后聊天里的第一句（只在界面里显示，不存）
   openingChat: "这是一次新对话，上下文是干净的。",
   openingDeduce: "这是一次推演：想深入聊这本书的什么都可以，比如一条线的结局、一场戏的核心。聊出来的东西，你同意了我才写进库里。",
@@ -973,4 +974,62 @@ export const CHAT_SESSIONS = {
   flowGoVolume: "去卷纲页存下 ›",
   flowGoWorld: "去世界观页存下 ›",
   flowSaved: "已存下", // 世界观、卷纲的稿里作者存下的那一版
+};
+
+// 聊天里的退回、分叉
+export const REWIND = {
+  rewind: "退回到这里",
+  fork: "从这里分叉",
+  forkSuffix: "（分叉）",
+  askTitle: "退回到这一句之前？",
+  askText: "这一句和之后的对话会收起，AI 在那之后写进书里的内容一起撤掉；你自己手改过的地方保留。另一个对话（分叉出来的，或分叉来源）里也还有的句子，它们改的内容不撤，退回后列给你看。这一句会放回输入框。",
+  confirm: "退回",
+  keptTitle: "有几处没有退",
+  keptText: "别的改动都撤掉了，下面这些保留现在的样子：",
+  ok: "知道了",
+  line: (table, name, column, reason) => `${table}${name ? `「${name}」` : ""}${column ? `的${column}` : ""}：${reason}`,
+  times: (line, n) => `${line}（${n} 处）`,
+  otherTable: "书里的内容",
+  otherColumn: "一项内容",
+  tables: {
+    books: "书的信息", volumes: "卷", cards: "故事卡", chapters: "章", beats: "节拍", shifts: "状态变化", units: "故事单元", docs: "设定",
+    factions: "派系", people: "人物", person_states: "人物状态", resources: "资源", resource_changes: "资源变化", lines: "线",
+    line_records: "线上记录", line_entries: "记录挂的线", seeds: "伏笔", facts: "事实", knowings: "谁知道了什么", author_marks: "作者标记",
+    flow: "固定步骤的进度",
+  },
+  columns: {
+    正文: "正文", title: "标题", name: "名字", body: "内容", content: "内容", text: "内容", outline: "卷纲", tone: "基调", idea: "想法",
+    status: "状态", state: "采纳状态", intro: "介绍", tags: "标签", role: "作用", note: "说明", what: "埋了什么", plan_close: "打算在哪收",
+    who: "谁", place: "地点", goal: "目标", conflict: "冲突", outcome: "结果", plant: "埋下的东西", why: "理由", value: "值", item: "项目",
+    task: "本章任务", end_state: "章末情形", endpoint: "终点", needs: "需要的设定", line_id: "挂的线", line_ids: "涉及的线", lines: "挂的线",
+    card_id: "所在故事卡", chapter_id: "所在章", abilities: "能力与规则", world_done: "补完过的步骤",
+  },
+};
+
+// 看 AI 每次发给模型什么、拿回什么
+export const REQUESTS = {
+  look: "看发给模型的内容",
+  allJobs: "AI 干过的活",
+  title: "发给模型的内容",
+  close: "关闭",
+  back: "‹ 回到清单",
+  loading: "读取中…",
+  none: "还没有调用模型的记录",
+  noOwn: "这一条没有自己单独的调用记录，下面是这个对话里的全部调用。",
+  reply: "聊天回复",
+  failed: "这次调用出错了",
+  usage: { tokens_in: "输入", tokens_out: "输出", tokens_cache: "缓存", tokens_think: "思考" },
+  system: "系统提示词",
+  messages: (n) => `发给模型的消息（${n} 条）`,
+  tools: (n) => `带了哪些工具（${n} 个）`,
+  noTools: "这次没带工具",
+  params: "参数",
+  answer: "模型回复",
+  thinking: "思考",
+  calls: "要调用的工具",
+  results: "工具返回",
+  empty: "（没有文字）",
+  me: "你",
+  ai: "AI",
+  types: { human: "发给模型的话", ai: "AI 之前说的", tool: "工具返回", system: "系统" },
 };

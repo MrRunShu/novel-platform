@@ -73,6 +73,14 @@ export async function createSession(novelId, { deduce, startedOn }) {
 
 export const selectSession = select;
 
+// 分叉出来的对话进列表并成为当前对话
+export function adoptSession(made) {
+  chatSessions.list = [made, ...chatSessions.list];
+  select(made.id);
+}
+
+export const searchSessions = (novelId, q) => api("GET", `${base(novelId)}/search?q=${encodeURIComponent(q)}`);
+
 export async function renameSession(novelId, id, title) {
   const renamed = await api("PUT", `${base(novelId)}/${encodeURIComponent(id)}`, { title });
   chatSessions.list = chatSessions.list.map((s) => (s.id === id ? renamed : s));

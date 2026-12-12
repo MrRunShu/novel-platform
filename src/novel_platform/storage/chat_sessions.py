@@ -1,4 +1,4 @@
-"""聊天对话（chat_sessions 表）的存取：只管对话的元数据；消息在 chat.db 的检查点里，由 ChatManager 管。
+"""聊天对话（chat_sessions 表）的存取：只管对话的元数据；消息在会话文件里（见 transcript.py）。
 
 对外一律是字典。title 空串表示还没起名：自动起名只填空的，作者手动改名不能改成空串。
 """

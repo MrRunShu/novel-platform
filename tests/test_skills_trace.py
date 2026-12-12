@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_session, write_skill
+from conftest import session_rows, PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_session, write_skill
 
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
@@ -39,8 +39,7 @@ def chat_rows(tmp_path, said="聊聊技巧3"):
     nid = svc.create_novel("")
     scope = f"volume:{plan.first_volume(tmp_path, nid)}"
     list(chat_send(svc, nid, scope, said))
-    path = svc.root / nid / "轨迹" / f"{chat_session(svc, nid, scope)}.jsonl"
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = session_rows(svc.root, nid, chat_session(svc, nid, scope))
     return [r for r in rows if r["kind"] == "skills_picked"]
 
 
@@ -65,14 +64,14 @@ def test_a_turn_that_finds_nothing_still_writes_a_row(tmp_path, fake_embedder): 
 
 
 JSONL = [
-    {"kind": "model", "role": "chat"},
-    {"kind": "action", "body": json.dumps({"text": "聊聊" + "很长" * 60})},
-    {"kind": "action", "body": json.dumps({"other": 1})},
-    {"kind": "skills_picked", "names": ["甲", "乙"], "scores": [0.8123, 0.7], "query": "检索" + "字" * 300},
+    {"type": "request", "role": "chat"},
+    {"type": "page", "body": json.dumps({"text": "聊聊" + "很长" * 60})},
+    {"type": "page", "body": json.dumps({"other": 1})},
+    {"type": "skills_picked", "names": ["甲", "乙"], "scores": [0.8123, 0.7], "query": "检索" + "字" * 300},
     "{坏的json",
-    {"kind": "action", "body": json.dumps({"text": "旧格式"})},
-    {"kind": "skills_picked", "names": ["丙"]},
-    {"kind": "skills_picked"},
+    {"type": "page", "body": json.dumps({"text": "旧格式"})},
+    {"type": "skills_picked", "names": ["丙"]},
+    {"type": "skills_picked"},
     {"kind": "tool", "name": "x"},
 ]
 
@@ -89,24 +88,24 @@ def test_show_skills_renders_new_old_and_broken_lines():
 
 def test_show_skills_tasks_lists_the_skills_each_non_chat_model_call_was_given(tmp_path):
     """开书各步、规划、起草、写章没有单独的检索记录：从每次模型调用的完整输入里，读「写作技巧」那一节的小标题。"""
+    said = {
+        "with": "## 可用的写作技巧\n### 技巧甲\n\n#### 主旨\n甲\n\n### 技巧乙\n#### 技巧\n乙\n\n故事想法：\n## 别的",
+        "without": "## 本步任务\n没有技巧",
+    }
+    blobs = [
+        {"type": "blob", "sha256": k, "text": json.dumps({"type": "human", "content": v}, ensure_ascii=False)}
+        for k, v in said.items()
+    ]
     with_skills = {
-        "kind": "model",
+        "kind": "request",
         "time": "2026-12-11T21:10:23+01:00",
         "block": "故事卡",
         "role": "plan_chapters",
-        "input": [
-            {
-                "type": "human",
-                "text": "## 可用的写作技巧\n### 技巧甲\n\n#### 主旨\n甲\n\n### 技巧乙\n#### 技巧\n乙\n\n故事想法：\n## 别的",
-            }
-        ],
+        "messages": ["with"],
     }
-    without = {
-        "kind": "model",
-        "time": "2026-12-11T21:11:00+01:00",
-        "input": [{"type": "human", "text": "## 本步任务\n没有技巧"}],
-    }
+    without = {"kind": "request", "time": "2026-12-11T21:11:00+01:00", "messages": ["without"]}
     lines = [
+        *(json.dumps(b, ensure_ascii=False) for b in blobs),
         json.dumps(with_skills, ensure_ascii=False),
         json.dumps(without),
         "不是 JSON",

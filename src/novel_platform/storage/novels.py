@@ -8,14 +8,16 @@ from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
+from langgraph.checkpoint.sqlite import SqliteSaver
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import db
+from novel_platform.storage import db, turns
 from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
 
+FLOW_DB = "flow.db"  # 流程（开书、卷页的固定步骤）的检查点库，在这本书的目录里
 _DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
 _ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
 
@@ -149,10 +151,14 @@ def session(root: Path, novel_id: str) -> Iterator[Session]:
 
 @contextmanager
 def checkpoints(root: Path, novel_id: str, filename: str):
-    """打开这本小说的一个断点库，给 LangGraph 的 SqliteSaver 用（现在只有聊天的 chat.db）。"""
+    """打开这本小说的一个断点库，给 LangGraph 的 SqliteSaver 用。flow.db 的改动要能跟着退回，打开时装上触发器。"""
     # check_same_thread=False：LangGraph 可能在别的线程里跑节点；同一时刻只有一个线程在用它。
     conn = sqlite3.connect(novel_dir(root, novel_id) / filename, check_same_thread=False)
     try:
+        if filename == FLOW_DB:
+            SqliteSaver(conn).setup()  # 全新的库还没有表，先建出来才装得上
+            conn.execute(turns.LOG_DDL)
+            turns.arm(conn)
         yield conn
     finally:
         conn.close()

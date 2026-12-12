@@ -4,7 +4,7 @@
   book.db         SQLite：书（书名、创建时间、世界观进度、上次位置）、卷（含卷纲）、故事卡（含卡纲）、章的记录，
                   设定、派系、人物，作者标记，看过的章
   chapters/       章的正文，每章一个 <章id>.md，第一行是 "# 标题"
-  chat.db         聊天的记忆（LangGraph 的断点库，不是作品内容）
+  会话/            聊天记录，一个对话一个 <对话id>.jsonl（不是作品内容）
   改动记录.jsonl、用量.jsonl  追加型的记录
 
 子模块各管一件事：
@@ -18,10 +18,12 @@
   marks    作者标记表的存取（在调用方的事务里）
   changes  写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
   undo     进程内撤销仓库
+  turns    按句记下 AI 的改动、退回还原（存在库里）
+  transcript  会话文件：追加、当前这一支、退回、分叉、搜索
   state    进度、上次位置、看过的章（book.db）和 用量.jsonl
 
 这里只做 id 的输入校验，不做 Agent 沙盒（现在 Agent 没有文件/命令工具）。
 断点放在小说目录里，删一本小说 = 删一个目录。
 """
 
-from . import changes, docs, files, ids, marks, novels, plan, refs, state, undo  # noqa: F401  让 storage.plan 等可用
+from . import changes, docs, files, ids, marks, novels, plan, refs, state, transcript, undo  # noqa: F401  让 storage.plan 等可用

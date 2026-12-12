@@ -1,5 +1,7 @@
 """聊天里的建议卡：接口数据从库现算、拒绝与撤销的路由、补充说明（notes）的通路、被拒绝的卡不进 AI 的上下文。"""
 
+from unittest.mock import ANY
+
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, leave_opening
 from fastapi.testclient import TestClient
@@ -130,7 +132,13 @@ def test_notes_travel_from_the_http_body_to_the_model_and_are_not_stored(tmp_pat
         list(response.iter_lines())
     assert "章数太多" in fake.seen[0][-1].content
     history = svc.chat.history(nid, sid)["messages"]
-    assert history[0] == {"role": "user", "text": "再来一版", "quote": None, "modifier": None}  # 说明条不进历史
+    assert history[0] == {
+        "role": "user",
+        "uuid": ANY,
+        "text": "再来一版",
+        "quote": None,
+        "modifier": None,
+    }  # 说明条不进历史
 
 
 @pytest.mark.parametrize(

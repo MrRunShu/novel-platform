@@ -11,7 +11,7 @@ from novel_platform.api.common import NonBlank, Svc
 from novel_platform.llm.client import ModelSelector
 from novel_platform.service import WORLD
 from novel_platform.skills import switches
-from novel_platform.storage import changes, novels, state
+from novel_platform.storage import changes, novels, requests, state
 
 router = APIRouter(prefix="/api")
 
@@ -44,6 +44,18 @@ def post_opened(novel_id: str, svc: Svc):
 def put_last_position(novel_id: str, body: LastPositionIn, svc: Svc):
     state.set_last_position(svc.root, novel_id, body.route, body.label)
     return {"ok": True}
+
+
+@router.get("/novels/{novel_id}/requests")
+def list_requests(novel_id: str, svc: Svc, session: str = "", chapter: str = ""):
+    """模型调用的清单（形状见 storage/requests.py）：给 session 只列那个对话的（含它让 AI 干的活），给 chapter 只列写这一章的。"""
+    return requests.listing(svc.root, novel_id, session, chapter)
+
+
+@router.get("/novels/{novel_id}/requests/{request_id}")
+def get_request(novel_id: str, request_id: str, svc: Svc):
+    """一次调用发给模型的全部内容和回复。"""
+    return requests.detail(svc.root, novel_id, request_id)
 
 
 @router.post("/novels/{novel_id}/undo/{change_id}")

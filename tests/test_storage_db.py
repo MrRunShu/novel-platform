@@ -3,7 +3,7 @@
 import threading
 
 import pytest
-from conftest import GUIDE, fake_id
+from conftest import GUIDE, fake_id, unarmed_engine
 from sqlalchemy import create_engine, inspect, select, text
 
 from novel_platform.errors import NotFound
@@ -98,7 +98,7 @@ def test_tables_and_schema_version(tmp_path, nid):
 
 def test_ensure_schema_runs_pending_upgrades_in_order_and_is_idempotent(tmp_path, nid, monkeypatch):
     seen = []
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("UPDATE schema_info SET version = 1"))
     monkeypatch.setattr(db, "_UPGRADES", [lambda conn: seen.append(2), lambda conn: seen.append(3)])
@@ -759,7 +759,7 @@ def test_new_book_db_has_every_new_table_and_ids_treat_them_as_taken(tmp_path, n
 
 
 def test_person_state_state_column_is_added_to_old_databases_and_the_upgrade_is_idempotent(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE person_states DROP COLUMN state"))
         conn.execute(text("UPDATE schema_info SET version = 9"))
@@ -771,7 +771,7 @@ def test_person_state_state_column_is_added_to_old_databases_and_the_upgrade_is_
 
 
 def test_planned_at_column_is_added_to_old_databases_with_empty_values_and_the_upgrade_is_idempotent(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE cards DROP COLUMN planned_at"))
         conn.execute(text("UPDATE schema_info SET version = 10"))
@@ -783,7 +783,7 @@ def test_planned_at_column_is_added_to_old_databases_with_empty_values_and_the_u
 
 
 def test_replan_memory_columns_are_added_to_old_databases_with_defaults_and_the_upgrade_is_idempotent(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE cards DROP COLUMN rejected_lines"))
         conn.execute(text("ALTER TABLE cards DROP COLUMN planned_inputs"))
@@ -799,7 +799,7 @@ def test_replan_memory_columns_are_added_to_old_databases_with_defaults_and_the_
 def test_update_error_column_is_added_to_old_databases_with_an_empty_default_and_the_upgrade_is_idempotent(
     tmp_path, nid
 ):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE chapters DROP COLUMN update_error"))
         conn.execute(text("UPDATE schema_info SET version = 12"))
@@ -820,7 +820,7 @@ def test_resource_amount_columns_are_added_to_version_13_databases_and_keep_the_
         ):
             s.add(row)
             s.flush()  # 没有 relationship，不手动 flush 的话插入顺序不定，外键会挂
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE resources DROP COLUMN unit"))
         conn.execute(text("ALTER TABLE resource_changes DROP COLUMN delta"))
@@ -843,7 +843,7 @@ def _downgrade_to_version_14(engine) -> None:
 
 
 def test_opening_fields_add_book_genres_and_chapter_switches_with_empty_defaults_and_are_idempotent(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     _downgrade_to_version_14(engine)
     db.ensure_schema(engine)
     db.ensure_schema(engine)
@@ -862,7 +862,7 @@ def test_outline_doc_is_renamed_from_zonggang_and_left_alone_when_an_outline_alr
         s.add(Doc(id="doc0000000b", name="总纲", category="故事基础", content="自己写的"))
         s.add(Doc(id="doc0000000c", name="大纲", category="故事基础", content="已有"))
     for novel_id in (nid, other):
-        engine = db.engine_for(tmp_path, novel_id)
+        engine = unarmed_engine(tmp_path, novel_id)
         _downgrade_to_version_14(engine)
         db.ensure_schema(engine)
         db.ensure_schema(engine)
@@ -876,7 +876,7 @@ def test_twist_is_removed_from_world_done_by_the_upgrade(tmp_path, nid):
     state.mark_world_done(tmp_path, nid, "core")
     state.mark_world_done(tmp_path, nid, "twist")
     state.mark_world_done(tmp_path, nid, "cast")
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     _downgrade_to_version_14(engine)
     db.ensure_schema(engine)
     assert state.world_done(tmp_path, nid) == ["core", "cast"]
@@ -886,7 +886,7 @@ def test_outline_rename_is_skipped_when_a_faction_is_already_named_outline(tmp_p
     with db.session(tmp_path, nid) as s:
         s.add(Doc(id="doc0000000a", name="总纲", category="故事基础", content="自己写的"))
         s.add(Faction(id="fac0000000a", position=0, name="大纲"))
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     _downgrade_to_version_14(engine)
     db.ensure_schema(engine)
     with db.session(tmp_path, nid) as s:
@@ -894,7 +894,7 @@ def test_outline_rename_is_skipped_when_a_faction_is_already_named_outline(tmp_p
 
 
 def test_a_null_world_done_does_not_break_the_upgrade(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     _downgrade_to_version_14(engine)
     with engine.begin() as conn:
         conn.execute(text("UPDATE books SET world_done = 'null'"))
@@ -906,7 +906,7 @@ def test_a_null_world_done_does_not_break_the_upgrade(tmp_path, nid):
 def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tmp_path, nid):
     line = lines.create_line(tmp_path, nid, "线甲", "作用")
     record = lines.add_record(tmp_path, nid, line["id"], "原文")
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         for column in ("is_main", "is_long", "is_reference", "main_impact", "planned_clash", "people_note"):
             conn.execute(text(f"ALTER TABLE lines DROP COLUMN {column}"))
@@ -946,7 +946,7 @@ def test_lines_and_seeds_columns_are_added_to_old_databases_and_keep_the_data(tm
 
 
 def test_beats_table_is_added_to_old_databases_and_keeps_the_data(tmp_path, nid, vol):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("DROP TABLE beats"))
         conn.execute(
@@ -970,7 +970,7 @@ def test_beats_table_upgrade_is_skipped_when_the_table_already_exists(tmp_path, 
 
 
 def test_chat_sessions_table_is_added_to_old_databases_and_keeps_the_data(tmp_path, nid, vol):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("DROP TABLE chat_sessions"))
         conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_chat_sessions) + 1}"))
@@ -999,7 +999,7 @@ def test_chat_sessions_upgrade_is_skipped_when_the_table_already_exists(tmp_path
 
 
 def test_card_released_beats_column_is_added_to_old_databases(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE cards DROP COLUMN released_beats"))
         conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_card_released_beats) + 1}"))
@@ -1015,7 +1015,7 @@ def test_upgrade_releases_beats_still_pointing_at_an_already_rejected_card(tmp_p
     b = beats.add_beat(tmp_path, nid, vol, {"goal": "乙"})["id"]
     card_id = beats.compose_card(tmp_path, nid, vol, [a, b])
     cardplan.reject_card(tmp_path, nid, card_id, volume=vol)
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:  # 还原成旧库的样子：卡已拒绝，节拍还指着它，卡上没有记录
         conn.execute(text("UPDATE cards SET released_beats = '[]' WHERE id = :c"), {"c": card_id})
         conn.execute(text("UPDATE beats SET card_id = :c"), {"c": card_id})
@@ -1041,7 +1041,7 @@ def test_tension_and_ledger_are_added_to_old_databases_and_the_upgrade_is_idempo
     vol = plan.first_volume(tmp_path, nid)
     plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
     chapter = plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol, task="旧章")["id"]
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     _downgrade_before_tension_and_ledger(engine)
     db.ensure_schema(engine)
     db.ensure_schema(engine)
@@ -1061,7 +1061,7 @@ def test_ledger_tables_are_registered_for_ids_and_have_the_expected_columns(tmp_
 
 
 def test_pitch_step_column_is_added_to_old_databases_as_empty_and_the_upgrade_is_idempotent(tmp_path, nid):
-    engine = db.engine_for(tmp_path, nid)
+    engine = unarmed_engine(tmp_path, nid)
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE books DROP COLUMN pitch_step"))
         conn.execute(text("UPDATE schema_info SET version = 20"))

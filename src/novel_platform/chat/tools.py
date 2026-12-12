@@ -10,9 +10,8 @@ read_beats、edit_beats 每个页面都有；edit_beats 改哪一卷由 ops 里�
 edit_content、create_node 在这里拒绝。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
 返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
-ask_user 用 interrupt() 暂停：恢复时这个工具从头再跑，所以 interrupt 之前只做校验，不产生副作用。
-拿到回答后，要先想后答的页面（ChatToolContext.think）在这里想一次，思考接在工具返回里。
-同一轮里和它并列的其它工具（比如 edit_content）是各自独立的任务，已经完成的不会在恢复时重跑（langgraph v2）。
+ask_user 只做校验和出卡（事件 card）：聊天循环见到这个事件就停下等作者，结果留到作者回答时由 card_answer 给出。
+draft_content、save_draft、create_card、ask_user 要看对话：参数 state 由聊天循环传，不在给模型的参数表里。
 """
 
 import threading
@@ -23,10 +22,7 @@ from pathlib import Path
 from typing import Annotated, Callable, Literal, Optional
 
 from langchain_core.messages import HumanMessage, ToolMessage
-from langchain_core.tools import BaseTool, InjectedToolCallId, tool
-from langgraph.config import get_stream_writer
-from langgraph.prebuilt import InjectedState
-from langgraph.types import interrupt
+from langchain_core.tools import BaseTool, InjectedToolArg, InjectedToolCallId, tool
 
 from novel_platform import templates
 from novel_platform.chat import memory
@@ -122,6 +118,7 @@ class ChatToolContext:
     think: Callable[[list, str], tuple[str, dict]] | None = (
         None  # 世界观页才有：作者答了卡之后想一次，(这之前的消息, 回答) -> (思考，没想成是空串, 给页面的事件)
     )
+    emit: Callable[[dict], object] = lambda event: None  # 事情做完之前就要让页面知道的事件从这里发
     # 作者所在页面属于哪一卷的 id（卷纲页、新故事卡页是这一卷，故事卡页是卡所在的卷）；世界观页、线库页返回空串。
     # 用到时才调（故事卡页要查一次库）。read_beats、edit_beats 选默认卷、判断要不要在 summary 前加卷号时用它
     page_volume: Callable[[], str] = lambda: ""
@@ -177,9 +174,7 @@ def _question_payload(card: Optional[Card]) -> dict:
     return {"type": "question", "card": card.model_dump(), "source": "chat"}
 
 
-def _confirm_payload(
-    ctx: ChatToolContext, text: str, primary_label: str, secondary_label: str, action: str, target: str
-) -> dict:
+def _check_confirm(ctx: ChatToolContext, text: str, primary_label: str, action: str, target: str) -> None:
     if not (text.strip() and primary_label.strip() and action):
         raise InvalidInput("type 是 confirm 时必须给 text、primary_label 和 primary_action")
     if action == "goto" and not target.startswith(f"#/n/{ctx.novel_id}/"):
@@ -188,11 +183,22 @@ def _confirm_payload(
         _card_ref(ctx, target)
     if action == "start_worldbuild" and target and target not in ctx.steps:
         raise InvalidInput(_unknown_station(ctx, target))
-    primary = {"label": primary_label.strip(), "action": action, **({"target": target} if target else {})}
+
+
+def card_payload(steps: dict[str, str], args: dict) -> dict:
+    """ask_user 的参数 -> 给页面的卡（不带 id）。出卡和刷新页面后重画都从这里来；参数不成一张卡时抛异常。"""
+    if args["type"] == "question":
+        card = args.get("card")
+        return _question_payload(None if card is None else Card.model_validate(card))
+    action, target = args.get("primary_action") or "", args.get("target", "")
+    primary = {"label": args.get("primary_label", "").strip(), "action": action}
+    if target:
+        primary["target"] = target
     if action == "start_worldbuild" and target:
-        primary["title"] = ctx.steps[target]  # 页面往输入框里填"接着聊：<站名>"
-    secondary = {"label": secondary_label.strip() or _DEFAULT_SECONDARY, "action": "dismiss"}
-    return {"type": "confirm", "text": text.strip(), "primary": primary, "secondary": secondary, "source": "chat"}
+        primary["title"] = steps[target]  # 页面往输入框里填"接着聊：<站名>"
+    secondary = {"label": args.get("secondary_label", "").strip() or _DEFAULT_SECONDARY, "action": "dismiss"}
+    text = args.get("text", "").strip()
+    return {"type": "confirm", "text": text, "primary": primary, "secondary": secondary, "source": "chat"}
 
 
 def _card_ref(ctx: ChatToolContext, card: str) -> None:
@@ -229,6 +235,17 @@ def answer_text(payload: dict, answer) -> str:
         else ""
     )
     return f"作者点了「{chosen['label']}」。{note}".strip()
+
+
+def card_answer(ctx: ChatToolContext, messages: list, payload: dict, answer) -> tuple[str, list[dict]]:
+    """作者答了卡：(ask_user 的工具返回, 事件)。messages 是到现在为止的对话。要先想后答的页面在这里想一次，
+    思考接在返回里。"""
+    said = answer_text(payload, answer)
+    if ctx.think is None:
+        return said, []
+    ctx.emit(_event("thinking"))  # 想完之前页面收不到别的事件，要另外告诉它在想
+    thought, shown = ctx.think(messages, said)
+    return context.with_card_thought(said, thought) if thought else said, [shown]
 
 
 def _first_ask(messages: list, tool_call_id: str) -> bool:
@@ -365,7 +382,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         return make_node(template_id, parent_ref, name, content, first_doc)
 
     @tool(response_format=_RESPONSE)
-    def draft_content(state: Annotated[dict, InjectedState], target: str, brief: str, name: str = ""):
+    def draft_content(state: Annotated[dict, InjectedToolArg], target: str, brief: str, name: str = ""):
         """专门起草一份内容（几十秒）：故事引擎、大纲、世界观、人物、卷纲新写或大改时用。只出稿给作者看，不写进库。
         target：设定的 doc:<id>、已有人物的 person:<id>、卷纲 outline:<卷id>；新人物填他要进的派系 faction:<id>，同时给 name（人名）。
         brief：这次要写成什么样，把和作者聊定的要点、他否掉的、要改哪里写清楚；作者的原话系统会另外带给起草的人。
@@ -395,7 +412,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     saved_now: set[str] = set()
 
     @tool(response_format=_RESPONSE)
-    def save_draft(state: Annotated[dict, InjectedState], draft_id: str):
+    def save_draft(state: Annotated[dict, InjectedToolArg], draft_id: str):
         """作者看过并认可了某一稿之后，把它原样写进对应的位置（可撤销）。draft_id 是 draft_content 返回的稿号。
         同一稿只写一次。"""
         drafts = memory.drafts_in(state["messages"])
@@ -422,7 +439,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
 
     @tool(response_format=_RESPONSE)
     def ask_user(
-        state: Annotated[dict, InjectedState],
+        state: Annotated[dict, InjectedToolArg],
         tool_call_id: Annotated[str, InjectedToolCallId],
         type: Literal["question", "confirm"],
         card: Optional[Card] = None,
@@ -442,20 +459,24 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         if type == "question" and not ctx.question_cards:
             return f"{_NOT_DONE}这个页面用不了问题卡：要问作者就直接用文字问，一次问一个", []
         try:
-            payload = (
-                _question_payload(card)
-                if type == "question"
-                else _confirm_payload(ctx, text, primary_label, secondary_label, primary_action or "", target)
-            )
+            if type == "question":
+                payload = _question_payload(card)
+            else:
+                _check_confirm(ctx, text, primary_label, primary_action or "", target)
+                payload = card_payload(
+                    ctx.steps,
+                    {
+                        "type": type,
+                        "text": text,
+                        "primary_label": primary_label,
+                        "secondary_label": secondary_label,
+                        "primary_action": primary_action,
+                        "target": target,
+                    },
+                )
         except (InvalidInput, NotFound) as exc:
             return failed("没弹出卡", exc)
-        answer = interrupt(payload)  # 恢复时从头重跑；上面只有校验
-        said = answer_text(payload, answer)
-        if ctx.think is None:
-            return said, []
-        get_stream_writer()(_event("thinking"))  # 工具做完前页面收不到结果事件，要另外告诉它在想
-        thought, shown = ctx.think(state["messages"], said)
-        return context.with_card_thought(said, thought) if thought else said, [shown]
+        return "", [{"event": "card", "data": payload}]
 
     @tool(response_format=_RESPONSE)
     def start_write_chapter(card: str, idea: str = ""):
@@ -499,7 +520,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     card_claim = threading.Lock()  # 同一条回复里并列的两次 create_card：先占住的那次做，建成了就不再放
 
     @tool(response_format=_RESPONSE)
-    def create_card(state: Annotated[dict, InjectedState], outline: str, position: str = "", idea: str = ""):
+    def create_card(state: Annotated[dict, InjectedToolArg], outline: str, position: str = "", idea: str = ""):
         """新建一张故事卡并拆章（几十秒）。作者点头了这张卡要写什么才调；一次只建一张。建出来的是建议卡，作者点“采纳”才算数。
         outline：完整的卡纲 Markdown，第一行“# 标题”，必须有“## 核心”一节。position：开头、卷中部、卷末尾，拿不准留空。
         idea：作者对这张卡说的原话，原样传入，不要改写；没有就不传。"""

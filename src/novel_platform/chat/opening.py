@@ -8,7 +8,7 @@
       phase 是 question / review / done；走完整张图时（done）多一项 next：世界观是进整卷的确认卡（next_step.world_done_card），卷是 None
 流程出错（模型调用失败）变成抛出的 LLMError，由调用方发 error 事件；进度留在流程里，作者再说一句就重试。
 
-流程本身不知道聊天：它的检查点在 flow.db，聊天记忆在 chat.db。两边的话由这里同时记进聊天记忆，
+流程本身不知道聊天：它的检查点在 flow.db，聊天记忆在会话文件里。两边的话由这里同时记进聊天记忆，
 开书结束后的世界观页聊天才看得到之前的问答。
 每一版稿都作为一条 AI 消息记下：稿原文和事件放在 additional_kwargs（shown 是给作者看的话，events 是 flow_draft 事件，
 页面历史从这里还原），content 里只有话加一行「（起草了：……）」摘要，模型看不到稿全文（每改一次涨一份）。

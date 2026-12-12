@@ -446,7 +446,7 @@ class ResourceChange(Base):
 
 
 class ChatSession(Base):
-    """聊天的一个对话（只存元数据，消息在 chat.db 的检查点里）。title 空串表示还没起名，前端显示「新对话」／「新推演」。
+    """聊天的一个对话（只存元数据，消息在会话文件里）。title 空串表示还没起名，前端显示「新对话」／「新推演」。
     started_on 是创建时所在的页面范围（world、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
 
     __tablename__ = "chat_sessions"
@@ -457,3 +457,20 @@ class ChatSession(Base):
     started_on: Mapped[str] = mapped_column(Text, default="world")
     created: Mapped[str] = mapped_column(Text, default="")
     last_used: Mapped[str] = mapped_column(Text, default="")
+
+
+class TurnLog(Base):
+    """AI 干活时改过什么，一行一条，退回时倒着还原；写入和读取都在 turns.py。flow.db 里也建一张同样的表。
+    数据库行的改动由触发器写：key、old、new 是 {列名: SQL 字面量} 的 JSON；章正文文件（op="f"）的 key 是相对路径、
+    old、new 是全文或 null。"""
+
+    __tablename__ = "turn_log"
+
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
+    turn_id: Mapped[str] = mapped_column(Text)
+    session_id: Mapped[str] = mapped_column(Text)
+    tbl: Mapped[str] = mapped_column(Text)
+    op: Mapped[str] = mapped_column(Text)  # i 新建 / u 修改 / d 删除 / f 文件
+    key: Mapped[str] = mapped_column(Text)
+    old: Mapped[str | None] = mapped_column(Text, default=None)
+    new: Mapped[str | None] = mapped_column(Text, default=None)

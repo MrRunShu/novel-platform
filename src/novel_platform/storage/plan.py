@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import docs, ids, marks, novels, proposals, units
+from novel_platform.storage import docs, ids, marks, novels, proposals, turns, units
 from novel_platform.storage.files import now, read_text, write_text
 from novel_platform.storage.files import stamp as _stamp
 from novel_platform.storage.models import (
@@ -826,6 +826,8 @@ def _remove_chapter_files(root: Path, novel_id: str, chapter_ids: list[str]) -> 
     for chapter_id in chapter_ids:
         path = _chapter_path(root, novel_id, chapter_id)
         for p in (path, path.with_name(path.name + ".bak")):
+            if p == path:
+                turns.record_file(root, novel_id, p, None)
             try:
                 p.unlink(missing_ok=True)
             except OSError:
@@ -945,6 +947,7 @@ def _put_chapter(
         rows = _chapter_rows(s, card_id)
     path = _chapter_path(root, novel_id, chapter_id)
     path.parent.mkdir(exist_ok=True)
+    turns.record_file(root, novel_id, path, text)
     write_text(path, text)  # 先登记再写文件：登记后文件还没出现的那一瞬，读取方会跳过它
     return [r["id"] for r in _present(root, novel_id, rows)].index(chapter_id) + 1
 

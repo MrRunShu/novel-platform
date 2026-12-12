@@ -2,6 +2,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import Icon from "./Icon.js";
 import LeaveDialog from "./LeaveDialog.js";
+import { chat } from "../stores/chat.js";
 import { worldRoute } from "../nodes.js";
 import { readStored, writeStored } from "../storage.js";
 import { novels, loadNovels, createBlankNovel, newBook, bookTitle, isUntitled } from "../stores/novel.js";
@@ -31,7 +32,7 @@ export default {
 
     const items = computed(() => novels.list.map((b) => ({ id: b.novel_id, name: bookTitle(b, novels.list), untitled: isUntitled(b) })));
 
-    return { open, toggle, items, newBook, atShelf, bookHref, route, startNew };
+    return { open, toggle, items, newBook, atShelf, bookHref, route, startNew, chat };
   },
   template: `
     <div class="shell">
@@ -63,7 +64,7 @@ export default {
         </template>
       </nav>
       <main class="shell__main" :class="{ 'shell__main--bare': route.meta.bare }">
-        <router-view />
+        <router-view :key="chat.pageTick" />
       </main>
       <LeaveDialog />
     </div>`,

@@ -7,7 +7,7 @@
 import threading
 
 import pytest
-from conftest import PLAN_GUIDE, chat_history, chat_memory, chat_session, talk_reply
+from conftest import PLAN_GUIDE, chat_history, chat_memory, chat_session, stored_memory, talk_reply
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from test_mainline_flow import NEW_LINE, RESPOND_DRAFT, THREE, Page, events_named, mainline, node, systems
@@ -18,7 +18,7 @@ from test_outline_step import OUTLINE, REVISED, page_with_mainline_done, user_of
 from novel_platform.chat import memory
 from novel_platform.llm.client import load_prompt
 from novel_platform.service import FLOW_DB, Service
-from novel_platform.storage import novels
+from novel_platform.storage import novels, transcript
 
 DISCUSS = talk_reply("discuss")  # say 是「我听明白了」
 REVISE = talk_reply("revise")  # say 是「好，我按这个改。」
@@ -260,9 +260,7 @@ def test_b13_a_new_conversation_sees_the_paused_draft(tmp_path):
     data = last["data"]
     assert (data["task"], data["live"]) == ("outline", True)
     assert data["docs"] == page.pending()["docs"]
-    with page.svc.chat._saver(page.nid) as saver:
-        thread = page.svc.chat._thread_id(page.nid, made["id"])
-        stored = memory.messages_of(saver.get_tuple({"configurable": {"thread_id": thread}}))
+    stored = stored_memory(page.svc, page.nid, made["id"])
     assert memory.flow_drafts(stored) == []
 
 
@@ -276,7 +274,7 @@ def test_b14_live_needs_the_same_draft_text(tmp_path):
     other.pop("live")
     event = {"event": "flow_draft", "data": other}
     stray = AIMessage("（起草了：卷纲）", additional_kwargs={"shown": "", "events": [event]})
-    page.svc.chat._remember(page.nid, page.svc.chat._thread_id(page.nid, sid), None, [stray])
+    transcript.append(page.root, page.nid, sid, stray)
     drafts = flow_drafts(page)
     assert drafts[-2]["docs"][0]["text"] == "另一份稿" and drafts[-2]["live"] is False
     assert drafts[-1]["live"] is True and drafts[-1]["docs"] == page.pending()["docs"]

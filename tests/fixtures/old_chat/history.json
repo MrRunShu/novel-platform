@@ -1,0 +1,121 @@
+{
+  "novel_id": "b0629810a19f4df2b139bd36fc5ad10f",
+  "sessions": {
+    "yz1pf4v23c6c": {
+      "messages": [
+        {
+          "role": "user",
+          "text": "帮我想想主角",
+          "quote": null,
+          "modifier": null
+        },
+        {
+          "role": "assistant",
+          "text": "先问一个"
+        },
+        {
+          "role": "event",
+          "event": "asked",
+          "data": {
+            "type": "question",
+            "text": "",
+            "questions": [
+              "主角什么出身？"
+            ],
+            "answers": [
+              "主角什么出身？：孤儿"
+            ],
+            "label": "",
+            "skipped": false
+          }
+        },
+        {
+          "role": "assistant",
+          "text": "好，主角是孤儿。"
+        },
+        {
+          "role": "user",
+          "text": "起草大纲",
+          "quote": null,
+          "modifier": null
+        },
+        {
+          "role": "event",
+          "event": "draft",
+          "data": {
+            "draft_id": "36ad90",
+            "ref": "doc:dc0200000000",
+            "name": "",
+            "title": "大纲",
+            "text": "核心定位：孤儿在码头长大。"
+          }
+        },
+        {
+          "role": "assistant",
+          "text": "这一稿行吗？"
+        },
+        {
+          "role": "user",
+          "text": "就这个",
+          "quote": null,
+          "modifier": null
+        },
+        {
+          "role": "event",
+          "event": "changed",
+          "data": {
+            "change_id": "2b890ad0d2a8",
+            "ref": "doc:dc0200000000",
+            "summary": "按起草稿写了大纲",
+            "draft_id": "36ad90",
+            "undoable": false
+          }
+        },
+        {
+          "role": "assistant",
+          "text": "写进去了。"
+        }
+      ],
+      "pending": null,
+      "busy": false,
+      "context_summarized": false
+    },
+    "51lljt47v0jo": {
+      "messages": [
+        {
+          "role": "user",
+          "text": "再问我一次",
+          "quote": null,
+          "modifier": null
+        }
+      ],
+      "pending": {
+        "type": "question",
+        "card": {
+          "questions": [
+            {
+              "id": "q1",
+              "header": "出身",
+              "question": "主角什么出身？",
+              "options": [
+                {
+                  "label": "孤儿",
+                  "description": "无依无靠"
+                },
+                {
+                  "label": "贵族",
+                  "description": "锦衣玉食"
+                }
+              ],
+              "multi": false
+            }
+          ]
+        },
+        "source": "chat",
+        "interrupt_id": "81793d7be8fb17644afc27cfb0d07ad0"
+      },
+      "busy": false,
+      "context_summarized": false
+    }
+  }
+}

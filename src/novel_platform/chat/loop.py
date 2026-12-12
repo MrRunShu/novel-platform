@@ -1,0 +1,115 @@
+"""聊天的一轮：调模型 → 有工具调用就按顺序执行、结果记下 → 再调模型，直到没有工具调用或弹出了卡。
+
+消息记在哪里这里不知道：history() 给现在的全部消息，record() 记一条。
+"""
+
+import uuid
+from collections.abc import Callable, Generator
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage, message_chunk_to_message
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+from novel_platform.chat.running import RunningReply
+from novel_platform.errors import LLMError
+from novel_platform.llm import trace
+from novel_platform.llm.parsing import describe_errors
+
+# 一次回复最多调这么多次模型：原来用的 LangGraph 默认步数上限 10007 步，一次调用连工具占 3 步
+MAX_MODEL_CALLS = 3335
+_THINK_EVENTS = ("thought", "think_failed")  # 想过不算回复过
+
+
+def _event(name: str, **data) -> dict:
+    return {"event": name, "data": data}
+
+
+def _invalid_arguments(exc) -> str:
+    return f"失败，库里什么都没改：参数不合格：{describe_errors(exc)}。改好参数再调"
+
+
+def _execute(
+    tools: dict[str, BaseTool], call: dict, messages: list[BaseMessage], config: RunnableConfig
+) -> ToolMessage:
+    """执行一个工具调用。要看对话的工具（参数里有 state）由这里把当前消息传进去。"""
+    tool = tools.get(call["name"])
+    if tool is None:
+        content = f"失败，库里什么都没改：没有这个工具：{call['name']}；可用：{'、'.join(tools)}"
+        return ToolMessage(content, tool_call_id=call["id"], name=call["name"], status="error")
+    args = call["args"]
+    if "state" in tool.get_input_schema().model_fields:
+        args = {**args, "state": {"messages": messages}}
+    return tool.invoke({**call, "args": args, "type": "tool_call"}, config)
+
+
+def run(
+    model: BaseChatModel,
+    tools: list[BaseTool],
+    system: str,
+    *,
+    history: Callable[[], list[BaseMessage]],
+    window: Callable[[list[BaseMessage]], tuple[list[BaseMessage], bool]],
+    record: Callable[[BaseMessage], None],
+    reply: RunningReply,
+    config: RunnableConfig,
+    max_calls: int | None = None,
+) -> Generator[dict, None, tuple[dict | None, bool]]:
+    """发出事件 token、working、context_summarized 和工具产生的事件。
+    window(全部消息) 返回 (交给模型的消息, 这次是否刚做了压缩)。
+    返回 (停着等作者的卡或 None, 有没有任何产出)；什么都没产出时，模型的空回复不记。
+    作者点了停止抛 Stopped；模型和工具的异常原样抛出。"""
+    bound = model.bind_tools(tools)
+    by_name = {tool.name: tool for tool in tools}
+    for tool in tools:
+        tool.handle_validation_error = _invalid_arguments
+    produced = False
+    max_calls = max_calls or MAX_MODEL_CALLS
+    # 绑了什么工具只有这里知道；只随模型调用的配置走，工具里面的调用拿不到
+    defined = list(map(convert_to_openai_tool, tools))
+    called = {**config, "metadata": {**config.get("metadata", {}), trace.TOOLS_KEY: defined}}
+    for _ in range(max_calls):
+        reply.before_model()
+        messages, summarized = window(history())
+        if summarized:
+            yield _event("context_summarized")
+        line_id = str(uuid.uuid4())  # 停止时按它认出这段话记下了没有
+        full, announced = None, set()
+        # 模型调用的 run_id 就是这条回复的行 id：页面按回复找得到那次调用（见 storage/requests.py）
+        asked = {**called, "run_id": uuid.UUID(line_id)}
+        for chunk in bound.stream([SystemMessage(system), *messages], asked):
+            full = chunk if full is None else full + chunk
+            if reply.stopped:  # 停了之后的字不要；掐断模型见 RunningReply.model_guard
+                continue
+            if chunk.text:
+                produced = produced or bool(chunk.text.strip())
+                reply.add_text(line_id, chunk.text)
+                yield _event("token", text=chunk.text)
+            for call in chunk.tool_call_chunks:
+                if call["name"] and call["index"] not in announced:
+                    announced.add(call["index"])
+                    produced = True
+                    yield _event("working", tool=call["name"])
+        answer: AIMessage = message_chunk_to_message(full)
+        answer.id = line_id
+        if not (produced or answer.tool_calls):
+            return None, False
+        record(answer)
+        if not answer.tool_calls:
+            return None, produced
+        card = None
+        for call in answer.tool_calls:
+            result = _execute(by_name, call, history(), config)
+            events = result.artifact or []
+            asked = next((e["data"] for e in events if e["event"] == "card"), None)
+            if asked is not None:  # 这个调用先不记结果：作者答了才有
+                card = card or {**asked, "interrupt_id": line_id}
+                continue
+            record(result)
+            for event in events:
+                produced = produced or event["event"] not in _THINK_EVENTS
+                yield event
+        if card is not None:
+            return card, produced
+    raise LLMError(f"这次回复调用模型的次数到了上限（{max_calls}），已停下")

@@ -34,13 +34,15 @@ export default {
     const quote = computed(quoteNow);
     watch(() => props.modifier?.ref, () => (modifierOn.value = true));
     onMounted(loadModel);
-    // 别处请世界观聊天的输入框里先放一句话（见 stores/chat.js 的 fill）：取走就清掉；框里已经写了字就不覆盖
+    // 别处请输入框里先放一句话（见 stores/chat.js 的 fill）：取走就清掉；框里已经写了字就不覆盖
     watch(
-      () => (props.scope === "world" && chat.fill?.novelId === chat.book ? chat.fill : null),
+      () => (chat.fill?.novelId === chat.book && (chat.fill.anyPage || props.scope === "world") ? chat.fill : null),
       async (fill) => {
         if (!fill) return;
         chat.fill = null;
         if (!text.value.trim()) text.value = fill.text;
+        else if (fill.anyPage && text.value !== fill.text) text.value += `\n${fill.text}`; // 那一句一定要放回来，已经打的字也不丢
+        if (fill.quote && !quoteNow()) setQuote(fill.quote);
         await nextTick();
         input.value?.focus();
       },

@@ -19,7 +19,7 @@ from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import index
-from novel_platform.storage import chat_sessions, db, docs, plan, state
+from novel_platform.storage import chat_sessions, db, docs, plan, state, transcript
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Card, Doc, Faction
 
@@ -196,10 +196,18 @@ def chat_history(svc, nid: str, scope: str = "world", *, deduce: bool = False) -
 
 
 def chat_memory(svc, nid: str, scope: str = "world") -> list:
-    """这个范围专用的对话记在 chat.db 里的消息（模型看到的那份记忆）。"""
-    with svc.chat._saver(nid) as saver:
-        thread = svc.chat._thread_id(nid, chat_session(svc, nid, scope))
-        return memory.messages_of(saver.get_tuple({"configurable": {"thread_id": thread}}))
+    """这个范围专用的对话记在会话文件里的消息（模型看到的那份记忆）。"""
+    return stored_memory(svc, nid, chat_session(svc, nid, scope))
+
+
+def stored_memory(svc, nid: str, session_id: str) -> list:
+    return memory.messages_of(transcript.branch(svc.root, nid, session_id).messages)
+
+
+def session_rows(root, nid: str, session_id: str) -> list[dict]:
+    """会话文件里树外的记录（模型调用、工具执行、排查记录），kind 是行的种类。"""
+    tree = ("user", "assistant", "tool_result", "system", "action", "rewind", "blob")
+    return [{**x, "kind": x["type"]} for x in transcript.rows(root, nid, session_id) if x["type"] not in tree]
 
 
 def talk_reply(action: str, say: str = "") -> str:
@@ -228,7 +236,7 @@ def ai_message(text: str = "", *calls: tuple) -> AIMessage:
 
 
 class FakeToolChat(BaseChatModel):
-    """按脚本依次吐出 AIMessage（可带 tool_calls），能被 create_react_agent 驱动。
+    """按脚本依次吐出 AIMessage（可带 tool_calls），能驱动聊天的工具循环。
     bind_tools 返回自身：脚本里写什么就调什么，不看工具表。每次调用收到的消息记在 seen 里；
     流式时文本按 STREAM_CHUNK 切块（content 是一串块时一块一个分块，像 Gemini 的思考块加文字块）、工具调用放在最后一块，
     用量（tokens）也只在最后一块上。"""
@@ -387,6 +395,12 @@ def all_marks(root, novel_id) -> dict[str, list[dict]]:
     """库里全部作者标记 {ref: 标记列表}，测试里用来看哪些 ref 有记录。"""
     with db.session(root, novel_id) as s:
         return {row.ref: row.marks for row in s.scalars(select(AuthorMarks))}
+
+
+def unarmed_engine(root, novel_id):
+    """这本书一个不装改动触发器的引擎：伪造旧库要删列、删表，装了触发器的连接上删不掉（升级本身跑在装触发器之前）。"""
+    db.dispose(root, novel_id)
+    return db._make_engine(Path(root) / novel_id / db.DB_FILE)
 
 
 def force_card_status(root, novel_id, card_id: str, status: str) -> None:

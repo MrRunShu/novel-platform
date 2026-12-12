@@ -1,4 +1,4 @@
-"""每本书一个 SQLite 库（<书目录>/book.db），SQLAlchemy 2.0 ORM。不依赖 storage 里别的模块；
+"""每本书一个 SQLite 库（<书目录>/book.db），SQLAlchemy 2.0 ORM。storage 里只依赖 models 和给连接装触发器的 turns；
 书存不存在由 novels.session 先查。
 
 写事务一开始就拿写锁（BEGIN IMMEDIATE）：先读后写的操作（取下一个序号、重排顺序）才不会和别的线程交叉。
@@ -14,6 +14,7 @@ from pathlib import Path
 from sqlalchemy import Connection, Engine, create_engine, event, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from novel_platform.storage import turns
 from novel_platform.storage.models import (
     AuthorMarks,
     Base,
@@ -35,6 +36,7 @@ from novel_platform.storage.models import (
     Seed,
     SeenChapter,
     Shift,
+    TurnLog,
     Unit,
 )
 
@@ -507,6 +509,11 @@ def _drop_card_line_kinds(conn: Connection) -> None:
         )
 
 
+def _add_turn_log(conn: Connection) -> None:
+    """25 -> 26：按句记改动的表。先建表：容忍"表是按当前模型建的"。"""
+    Base.metadata.create_all(conn, tables=[TurnLog.__table__])
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -533,6 +540,7 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _drop_line_kinds,
     _add_volume_steps,
     _rename_merged_status,
+    _add_turn_log,
 ]
 
 _engines: dict[str, Engine] = {}
@@ -591,6 +599,9 @@ def engine_for(root: Path, novel_id: str) -> Engine:
             except BaseException:
                 engine.dispose()  # 不是库文件（或升级失败）：别留着连接占住文件
                 raise
+            # 触发器只能给已有的表装：升级用过的连接丢掉，之后新建的连接都装
+            engine.dispose()
+            event.listen(engine, "connect", lambda dbapi_conn, _record: turns.arm(dbapi_conn))
             _engines[key] = engine
         return engine
 

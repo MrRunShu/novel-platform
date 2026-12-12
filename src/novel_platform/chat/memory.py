@@ -1,5 +1,5 @@
-"""聊天记忆（一串 langchain 消息）上的纯函数：半截的工具调用怎么补、停止和重试怎么记、页面历史怎么还原。
-不读写任何库，输入输出都是消息列表或字典。
+"""聊天记忆（会话文件当前这一支的消息）上的纯函数：半截的工具调用怎么补、哪张卡在等作者、停止和重试怎么记、
+页面历史怎么还原。不读写任何库，输入输出都是消息列表或字典。
 """
 
 import re
@@ -8,62 +8,72 @@ from typing import Iterator, Optional
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
 from novel_platform.llm import context
+from novel_platform.storage import transcript
 
 INTERRUPTED = "（这一步被中断了）"
 SKIPPED_BY_SAYING = "作者没有回答这张卡，直接说了别的话。"
 STOP_MARK = "（作者在这里点了停止）"
 ASK_TOOL = "ask_user"
-_INTERRUPT = "__interrupt__"  # langgraph 的暂停在检查点里用的键
 # ask_user 的工具结果里，只有这几种开头说明卡真的到过作者面前（别的是"没弹出卡"之类给模型的话）
 # "作者点了「"带引号：点了停止时工具回的说明也以"作者点了"开头，那不是对卡的回答
 _ASKED_PREFIXES = ("作者的回答", "作者跳过", "作者点了「", "作者没有回答")
 
 
-def messages_of(found) -> list[BaseMessage]:
-    """检查点元组里的消息；没有检查点是空列表。"""
-    return found.checkpoint["channel_values"].get("messages", []) if found else []
-
-
-def interrupts_of(found) -> list:
-    """检查点里停着的全部暂停（正常最多一个；旧数据里一轮弹过两张卡的会有两个）。"""
-    writes = found.pending_writes if found else []
-    return [item for _, channel, value in writes if channel == _INTERRUPT for item in value]
-
-
 # ---- 半截的工具调用 ----
 
 
-def _unanswered(messages: list) -> list[dict]:
-    """最后一条带工具调用的 AI 消息里还没有 ToolMessage 回应的调用。只看最后一条：补过之后更早的都是齐的。"""
-    last = next((i for i in range(len(messages) - 1, -1, -1) if getattr(messages[i], "tool_calls", None)), None)
-    if last is None:
-        return []
-    answered = {m.tool_call_id for m in messages[last + 1 :] if isinstance(m, ToolMessage)}
-    return [call for call in messages[last].tool_calls if call["id"] not in answered]
-
-
-def _saved_results(found) -> dict[str, ToolMessage]:
-    """已经做完、但整一步还没提交的工具结果（同一步里另一个工具没做完时会这样）。"""
-    results = {}
-    for _, channel, value in found.pending_writes if found else []:
-        if channel == "messages":
-            for message in value if isinstance(value, list) else [value]:
-                if isinstance(message, ToolMessage):
-                    results[message.tool_call_id] = message
-    return results
-
-
-def closing_results(found, ask_note: str) -> list[ToolMessage]:
-    """给没有回应的工具调用补上返回，模型才肯接受这段历史。做完了的用真结果（改过的东西历史里要看得到），
-    等着作者的 ask_user 用 ask_note，其余记为被中断。"""
-    saved = _saved_results(found)
+def closing_results(message: AIMessage, results: list[ToolMessage], ask_note: str) -> list[ToolMessage]:
+    """给 message 里没有返回的工具调用补上返回，模型才肯接受这段历史：ask_user 用 ask_note，其余记为被中断。
+    results 是已经有的返回。"""
+    answered = {m.tool_call_id for m in results}
     return [
-        saved.get(call["id"])
-        or ToolMessage(
-            ask_note if call["name"] == ASK_TOOL else INTERRUPTED, tool_call_id=call["id"], name=call["name"]
+        ToolMessage(
+            ask_note if call["name"] == ASK_TOOL else INTERRUPTED,
+            tool_call_id=call["id"],
+            name=call["name"],
+            id=f"{message.id}:{call['id']}",  # 压缩边界按 id 记位置，补出来的每次要一样
         )
-        for call in _unanswered(messages_of(found))
+        for call in message.tool_calls
+        if call["id"] not in answered
     ]
+
+
+def messages_of(recorded: list) -> list[BaseMessage]:
+    """记下的消息补齐半截的工具调用（只在读的时候补，不写回文件）：停止、出错、进程被杀、没回答的卡都会留下。"""
+    out, at = [], 0
+    while at < len(recorded):
+        message = recorded[at]
+        out.append(message)
+        at += 1
+        if not getattr(message, "tool_calls", None):
+            continue
+        results = []
+        while at < len(recorded) and isinstance(recorded[at], ToolMessage):
+            results.append(recorded[at])
+            at += 1
+        said = at < len(recorded) and isinstance(recorded[at], HumanMessage)
+        out += results + closing_results(message, results, SKIPPED_BY_SAYING if said else INTERRUPTED)
+    return out
+
+
+def interrupts_of(recorded: list) -> Optional[tuple[str, dict]]:
+    """停着等作者回答的卡：(那条回复的 id, ask_user 调用)；没有是 None。
+    还没有结果的 ask_user 调用、后面又没有别人说话，就是在等。"""
+    results = []
+    for message in reversed(recorded):
+        if not isinstance(message, ToolMessage):
+            break
+        results.append(message.tool_call_id)
+    else:
+        return None
+    return next(
+        (
+            (message.id, c)
+            for c in getattr(message, "tool_calls", [])
+            if c["name"] == ASK_TOOL and c["id"] not in results
+        ),
+        None,
+    )
 
 
 def stopped_message(partial: str) -> AIMessage:
@@ -209,17 +219,16 @@ def history_items(messages: list, event_names: tuple[str, ...]) -> Iterator[dict
     calls: dict[str, dict] = {}
     for message in messages:
         if isinstance(message, HumanMessage):
-            yield {"role": "user", **message.additional_kwargs["chat"]}
+            yield {"role": "user", "uuid": message.id, **message.additional_kwargs["chat"]}
             if shown := message.additional_kwargs.get("think"):  # 回复前想过（或没想成）：排在这句话后面
                 yield {"role": "event", **shown}
         elif isinstance(message, AIMessage):
             calls.update({c["id"]: c for c in message.tool_calls})
             extra = message.additional_kwargs
             stopped = extra.get("stopped")
-            # 记了 shown 的（固定流程出稿的那条）：content 里的稿摘要是给模型看的，作者看 shown
-            text = extra["shown"] if "shown" in extra else message.text if stopped is None else stopped
+            text = transcript.shown_text(message)
             if text.strip():
-                yield {"role": "assistant", "text": text}
+                yield {"role": "assistant", "uuid": message.id, "text": text}
             if stopped is not None:
                 yield {"role": "event", "event": "stopped", "data": {}}
             yield from ({"role": "event", **e} for e in extra.get("events", []) if e["event"] in event_names)

@@ -1,9 +1,11 @@
 """聊天 agent：用脚本化的假模型（FakeToolChat）驱动真实的 ChatManager 和工具，落到真实的小说目录上。"""
 
 import gc
+from unittest.mock import ANY
 
 import pytest
 from conftest import (
+    stored_memory,
     usable_tools,
     leave_opening,
     FakeToolChat,
@@ -811,6 +813,7 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
     first = history["messages"][0]
     assert first == {
         "role": "user",
+        "uuid": ANY,
         "text": "改总纲",
         "quote": {"ref": DOC, "text": "那一段"},
         "modifier": DOC,
@@ -861,12 +864,9 @@ def test_delete_session_removes_only_its_history(tmp_path):
     assert [s["id"] for s in chat_sessions.list_sessions(tmp_path, nid)] == [second]
     with pytest.raises(NotFound):
         svc.chat.history(nid, first)
-    with svc.chat._saver(nid) as saver:
-        assert saver.get_tuple({"configurable": {"thread_id": f"{nid}:chat:{first}"}}) is None
+    assert (tmp_path / nid / "会话" / f"{first}.jsonl").is_file()  # 只从列表里拿掉，记录留着
     assert len(svc.chat.history(nid, second)["messages"]) == 2
     assert len(chat_history(svc, other_nid, "world")["messages"]) == 2  # 别的书不受影响
-    svc.chat.forget(nid, second)
-    svc.chat.forget(nid, second)  # 没有可清的也不报错
 
 
 def test_delete_card_keeps_chats(tmp_path):
@@ -877,9 +877,11 @@ def test_delete_card_keeps_chats(tmp_path):
     svc.delete_card(nid, cid, volume=plan.first_volume(tmp_path, nid))
     assert len(chat_history(svc, nid, f"card:{cid}")["messages"]) == 2  # 聊天不跟卡走
     assert len(chat_history(svc, nid, "world")["messages"]) == 2
-    assert (tmp_path / nid / "chat.db").is_file()  # 删书前聊天库在书目录里
+    kept = sorted(f.name for f in (tmp_path / nid / "会话").iterdir())
     svc.delete_novel(nid)
-    assert not (tmp_path / nid).exists()  # 随书一起没了
+    assert not (tmp_path / nid).exists()
+    [archived] = (tmp_path / "轨迹归档").iterdir()
+    assert sorted(f.name for f in (archived / "会话").iterdir()) == kept and len(kept) == 2  # 对话跟着归档
 
 
 def test_delete_busy_session_is_rejected(tmp_path):
@@ -1165,9 +1167,7 @@ def test_window_keeps_an_old_find_skills_result_until_compression(tmp_path, skil
     later = [m.content for m in fake.seen[2] if isinstance(m, ToolMessage)]
     # 没压缩就不换占位：换了的话这一轮的请求和上一轮对不上，缓存不上（压缩时才换，见 test_prompt_layout.py）
     assert later == in_turn
-    with svc.chat._saver(nid) as saver:  # 记忆里的原消息不变
-        found = saver.get_tuple({"configurable": {"thread_id": f"{nid}:chat:{sid}"}})
-    stored = [m.content for m in found.checkpoint["channel_values"]["messages"] if isinstance(m, ToolMessage)]
+    stored = [m.content for m in stored_memory(svc, nid, sid) if isinstance(m, ToolMessage)]  # 记忆里的原消息不变
     assert any("资料条的原文" in c for c in stored)
 
 

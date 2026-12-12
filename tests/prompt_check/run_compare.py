@@ -175,8 +175,8 @@ def patch_think_first(session: dict) -> None:
 
     def wrapped(self, novel_id, page, text, *rest):
         message = original(self, novel_id, page, text, *rest)
-        found = self._checkpoint(novel_id, self._thread_id(novel_id, session["id"]))
-        talk = "\n".join(memory.recent_talk(memory.messages_of(found))) or "（无）"
+        recorded = memory.messages_of(self._recorded(novel_id, session["id"]))
+        talk = "\n".join(memory.recent_talk(recorded)) or "（无）"
         asked = [SystemMessage(THINK_SYSTEM), HumanMessage(f"## 最近的对话\n{talk}\n\n## 作者这句话\n{text.strip()}")]
         model = self._service.model_for(novel_id, THINK_BLOCK)
         analysis = client.invoke_text(model, asked, tags=[block_tag(THINK_BLOCK)], role="think_points")

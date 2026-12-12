@@ -13,6 +13,7 @@ from conftest import (
     chat_send,
     chat_session,
     write_skill,
+    session_rows,
 )
 
 from novel_platform.llm import context
@@ -57,8 +58,7 @@ def titles_in(text: str) -> list[str]:
 
 
 def trace_rows(svc, nid, scope):
-    path = svc.root / nid / "轨迹" / f"{chat_session(svc, nid, scope)}.jsonl"
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    return session_rows(svc.root, nid, chat_session(svc, nid, scope))
 
 
 def test_skills_go_only_into_this_calls_message_and_never_into_the_checkpoint(tmp_path, library):

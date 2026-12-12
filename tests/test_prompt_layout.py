@@ -6,6 +6,7 @@ import json
 
 import pytest
 from conftest import (
+    session_rows,
     PLAN_GUIDE,
     leave_opening,
     FakeToolChat,
@@ -14,6 +15,7 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
+    stored_memory,
     usage_of,
     write_skill,
 )
@@ -384,12 +386,11 @@ def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path
     page = Page(scope)
     message = svc.chat._human_message(nid, page, "你好", None, None, [])
     reply = RunningReply()
-    reply.page, reply.human = page, message
+    reply.human = message
     svc.chat._with_turn_extras(nid, page, svc.chat._check_session(nid, sid), message, [], reply)
     reply.stopped = True  # 改完消息之后作者点了停止
     svc.chat._record_stop(nid, svc.chat._thread_id(nid, sid), reply)
-    with svc.chat._saver(nid) as saver:
-        stored = memory.messages_of(saver.get_tuple({"configurable": {"thread_id": svc.chat._thread_id(nid, sid)}}))
+    stored = stored_memory(svc, nid, sid)
     [human] = [m for m in stored if isinstance(m, HumanMessage)]
     assert "## 这一卷要用的材料" in human.content
     assert human.additional_kwargs["material"].startswith("## 这一卷要用的材料")
@@ -455,8 +456,7 @@ def test_thinking_goes_into_the_trace_but_not_to_the_author(tmp_path):
     assert [e["data"]["text"] for e in events if e["event"] == "token"] == ["回复Y"]
     assert [m["text"] for m in chat_history(svc, nid)["messages"] if m["role"] == "assistant"] == ["回复Y"]
     sid = chat_session(svc, nid, "world")
-    rows = [json.loads(x) for x in (svc.root / nid / "轨迹" / f"{sid}.jsonl").read_text(encoding="utf-8").splitlines()]
-    [model_row] = [r for r in rows if r["kind"] == "model"]
+    [model_row] = [r for r in session_rows(svc.root, nid, sid) if r["kind"] == "request"]
     assert model_row["thinking"] == "想法X" and model_row["reply"] == "回复Y"
     assert (model_row["tokens_cache"], model_row["tokens_think"]) == (60, 20)
     usage = state.read_usage(svc.root, nid)[-1]

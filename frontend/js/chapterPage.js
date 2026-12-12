@@ -28,6 +28,7 @@ export function savedChapterProps(base, chapter, { busy, save, rename, marks = [
   const verdict = verdictOf(chapter.check);
   return {
     ...base,
+    chapterId: chapter.id,
     heading: chapterHeading(chapter.position, chapter.title),
     title: chapter.title,
     rename: chapter.status === CHAPTER_STATUS.DONE && !busy ? rename : null,
