@@ -94,15 +94,27 @@ def _check_name(s: Session, name, *, own_id: str | None = None) -> str:
 # ---- 位置：章号、记录在全书里的先后 ----
 
 
-def _chapter_keys(s: Session) -> list[tuple[int, int, int]]:
-    """全书每一章的 (卷号, 卡号, 章号)，从小到大。待写章也算：作者看到的"第几章"就是在整本书的章里数。"""
+def _book_chapters(s: Session) -> list[tuple]:
+    """全书算章号的每一章 (卷号, 卡号, 章号, 卡 id, 章 id)，按先后。全书第几章只在这里定：待写章也占号；
+    被拒绝的卡和还没采纳的新建议卡不算（它们还不是书的一部分）。"""
     rows = s.execute(
-        select(Volume.position, Card.position, Chapter.position)
+        select(Volume.position, Card.position, Chapter.position, Card.id, Chapter.id)
         .select_from(Chapter)
         .join(Card, Chapter.card_id == Card.id)
         .join(Volume, Card.volume_id == Volume.id)
+        .where(Card.pending.not_in((plan.PENDING_NEW, plan.PENDING_REJECTED)))
     ).all()
     return sorted(tuple(r) for r in rows)
+
+
+def _chapter_keys(s: Session) -> list[tuple[int, int, int]]:
+    """_book_chapters 的位置部分。"""
+    return [r[:3] for r in _book_chapters(s)]
+
+
+def chapter_order(s: Session) -> list[tuple[str, str]]:
+    """全书的 (卡 id, 章 id)，下标加 1 就是这一章在全书里的章号。"""
+    return [r[3:] for r in _book_chapters(s)]
 
 
 def live_place(s: Session, card_id: str | None, chapter_id: str | None) -> tuple[int, int, int, str] | None:
@@ -148,11 +160,23 @@ def precedes(place: tuple[int, int, int] | None, here: tuple[int, int, int]) -> 
 
 
 def chapter_label(s: Session, chapter_id: str) -> str:
-    """ "第 N 章"：章在全书里的序号。写进状态、变化里的文字，章以后被删也还在。"""
-    key = live_place(s, None, chapter_id)
-    if key is None:
+    """ "第 N 章"：章在全书里的序号。写进状态、变化里的文字，章以后被删也还在。
+    不算章号的章（还没采纳的建议卡里的）是空串，免得和下一张卡的章撞号。"""
+    order = [c for _, c in chapter_order(s)]
+    if chapter_id in order:
+        return f"第 {order.index(chapter_id) + 1} 章"
+    if s.get(Chapter, chapter_id) is None:
         raise NotFound("找不到这一章")
-    return f"第 {bisect_left(_chapter_keys(s), key[:3]) + 1} 章"
+    return ""
+
+
+def card_start(root: Path, novel_id: str, card_id: str) -> tuple[int, int, int]:
+    """这张卡开头的位置 (卷号, 卡号, 0)：给 precedes 用，问的是"在这张卡之前吗"。"""
+    with novels.session(root, novel_id) as s:
+        place = live_place(s, card_id, None)
+    if place is None:
+        raise NotFound("找不到这张故事卡")
+    return place[:3]
 
 
 def _place(s: Session, rec: LineRecord) -> tuple[int, int, int, str]:

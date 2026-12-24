@@ -1,4 +1,4 @@
-"""writing/merge.py 和并入正文的路由：检查只提示不拦、AI 冲突检查（失败照样能并）、输入只看本卷和上一卷、
+"""writing/merge.py 和并入正文的路由：检查只提示不拦、AI 审核（失败照样能并）、输入只看本卷和上一卷、
 正文一变就退回、旧的改状态路由没了、老书「已完成」升级成已并入、线详情里节点的三种状态。"""
 
 from types import SimpleNamespace
@@ -13,7 +13,7 @@ from novel_platform.errors import InvalidInput
 from novel_platform.storage import beats, db, lines, plan
 from novel_platform.writing import merge
 
-CLEAN = '{"冲突": []}'
+CLEAN = '{"问题": [], "张力": []}'
 
 
 @pytest.fixture
@@ -53,7 +53,7 @@ def test_merge_requires_all_done(env):
     assert plan.read_card(env.root, env.nid, card_id, volume=env.vol)["status"] == plan.WORKING
 
 
-def test_merge_check_hints(env):
+def test_program_hints(env):
     card_id = _card(env.root, env.nid, env.vol, chapters=3)
     first, second, third = _chapters(env.root, env.nid, env.vol, card_id)
     line = lines.create_line(env.root, env.nid, "线", "作用")
@@ -63,38 +63,25 @@ def test_merge_check_hints(env):
     plan.update_chapter(env.root, env.nid, card_id, third, {"check": check}, volume=env.vol)
     env.fake.refill(CLEAN)
     got = env.client.post(_url(env, card_id, "/merge-check")).json()
-    assert [h["kind"] for h in got["hints"]] == ["pending", "update_failed", "end"]
-    assert got["hints"][0]["text"] == "还有 1 条线记录、0 条资源变化等你确认，并入后它们仍然等你确认"
-    assert got["hints"][1]["text"] == "第 2 章写完后更新失败"
-    assert got["hints"][2]["text"] == "第 3 章可能没写到计划的章末"
+    assert [h["kind"] for h in got["items"]] == ["pending", "update_failed", "end"]
+    assert got["items"][0]["text"] == "还有 1 条线记录、0 条资源变化等你确认，并入后它们仍然等你确认"
+    assert got["items"][1]["text"] == "第 2 章写完后更新失败"
+    assert got["items"][2]["text"] == "第 3 章可能没写到计划的章末"
+    assert [(h["chapter"], h["chapter_id"]) for h in got["items"]] == [(None, None), (2, second), (3, third)]
     assert got["ai_error"] == ""
     assert plan.read_card(env.root, env.nid, card_id, volume=env.vol)["status"] == plan.WORKING  # 检查不改状态
 
 
-def test_merge_check_ai_conflict(env):
-    card_id = _card(env.root, env.nid, env.vol)
-    env.fake.refill(
-        '{"冲突": [{"本卡": "第 5 章", "对照": "罗兰", "问题": "x", "建议": "y"}]}',  # 章号不在这张卡里：重问
-        '{"冲突": [{"本卡": "第 2 章", "对照": "罗兰", "问题": "罗兰已经死了", "建议": "换个人"}]}',
-    )
-    got = merge.check_card(env.svc, env.nid, env.vol, card_id)
-    assert got == {
-        "hints": [{"kind": "conflict", "text": "第 2 章和「罗兰」对不上：罗兰已经死了。建议：换个人"}],
-        "ai_error": "",
-    }
-    assert env.fake.calls[-1][0].startswith("你是一名长篇网文的审稿编辑")
-
-
-def test_merge_check_ai_failure_still_ok(env):
+def test_review_failure_still_allows_merge(env):
     card_id = _card(env.root, env.nid, env.vol)
     env.fake.refill()  # 预设回复是空的：调用失败
     got = env.client.post(_url(env, card_id, "/merge-check")).json()
-    assert got["hints"] == [] and got["ai_error"].startswith("AI 冲突检查没做成：")
+    assert got["items"] == [] and got["ai_error"].startswith("AI 审核没做成：")
     assert env.client.post(_url(env, card_id, "/merge")).json() == {"ok": True}
     assert plan.read_card(env.root, env.nid, card_id, volume=env.vol)["status"] == plan.MERGED
 
 
-def test_merge_check_input_only_this_and_previous_volume(env):
+def test_review_input_only_this_and_previous_volume(env):
     second = plan.create_volume(env.root, env.nid)
     third = plan.create_volume(env.root, env.nid)
     for vol, title in ((env.vol, "第一卷的卡"), (second, "第二卷的卡"), (third, "第三卷的卡")):

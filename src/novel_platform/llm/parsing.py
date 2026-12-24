@@ -613,35 +613,60 @@ def parse_beats_check(reply: str, beat_ids: set[str]) -> dict:
     return result.model_dump()
 
 
-class _Conflict(BaseModel):
+def _blank_card_as_none(value):
+    """模型不想给补卡时常写成两项都空的对象。"""
+    if isinstance(value, dict) and not any(str(value.get(k) or "").strip() for k in ("标题", "故事")):
+        return None
+    return value
+
+
+def _whole_float_as_int(value):
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+_OptionalText = Annotated[StrictStr, BeforeValidator(_none_as_empty)]
+
+
+class _ReviewCard(BaseModel):
+    title: NonEmptyStr = Field(alias="标题")
+    story: NonEmptyStr = Field(alias="故事")
+
+
+class _Finding(BaseModel):
     chapter: NonEmptyStr = Field(alias="本卡")
-    against: NonEmptyStr = Field(alias="对照")
+    category: Literal["冲突", "缺前提", "像伏笔", "读者视角", "可以更精彩"] = Field(alias="类别")
+    against: _OptionalText = Field("", alias="对照")
     problem: NonEmptyStr = Field(alias="问题")
-    advice: StrictStr = Field("", alias="建议")
+    advice: _OptionalText = Field("", alias="建议")
+    skill: _OptionalText = Field("", alias="技巧")
+    quote: _OptionalText = Field("", alias="原句")
+    card: Annotated[_ReviewCard | None, BeforeValidator(_blank_card_as_none)] = Field(None, alias="补卡")
 
 
-class _MergeCheck(BaseModel):
-    conflicts: list[_Conflict] = Field(alias="冲突")
+class _Tension(BaseModel):
+    chapter: NonEmptyStr = Field(alias="本卡")
+    score: Annotated[StrictInt, Field(ge=1, le=5), BeforeValidator(_whole_float_as_int)] = Field(alias="分")
 
 
-def parse_merge_check(reply: str, chapter_nos: set[int]) -> list[dict]:
-    """并入正文前的冲突检查：[{chapter: 第几章, against, problem, advice}]。
-    「本卡」要写成「第 N 章」且 N 是这张卡的章号，否则抛 AgentOutputError（重问）。"""
-    result = _validate(_MergeCheck, extract_json(reply), "冲突检查结果")
-    out = []
-    for item in result.conflicts:
-        found = re.fullmatch(r"第\s*(\d+)\s*章", item.chapter)
-        if found is None or int(found.group(1)) not in chapter_nos:
-            raise AgentOutputError(f"「本卡」要写成这张卡里的「第 N 章」：{item.chapter}")
-        out.append(
-            {
-                "chapter": int(found.group(1)),
-                "against": item.against,
-                "problem": item.problem,
-                "advice": item.advice.strip(),
-            }
-        )
-    return out
+class _Review(BaseModel):
+    findings: list[_Finding] = Field(alias="问题")
+    tension: list[_Tension] = Field(alias="张力")
+
+
+def _card_chapter(text: str, chapter_nos: set[int]) -> int:
+    """「本卡」要写成「第 N 章」且 N 是这张卡的章号，否则抛 AgentOutputError（重问）。"""
+    found = re.fullmatch(r"第\s*(\d+)\s*章", text)
+    if found is None or int(found.group(1)) not in chapter_nos:
+        raise AgentOutputError(f"「本卡」要写成这张卡里的「第 N 章」：{text}")
+    return int(found.group(1))
+
+
+def parse_review(reply: str, chapter_nos: set[int]) -> dict:
+    """并入正文前的审核：{items: [{chapter, category, against, problem, advice, skill, quote, card: {title, story}|None}],
+    tension: {第几章: 分}}。类别不在名单、章号不对抛 AgentOutputError。"""
+    result = _validate(_Review, extract_json(reply), "审核结果")
+    items = [{**x.model_dump(), "chapter": _card_chapter(x.chapter, chapter_nos)} for x in result.findings]
+    return {"items": items, "tension": {_card_chapter(x.chapter, chapter_nos): x.score for x in result.tension}}
 
 
 class ChapterCheck(BaseModel):

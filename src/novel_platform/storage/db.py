@@ -514,6 +514,16 @@ def _add_turn_log(conn: Connection) -> None:
     Base.metadata.create_all(conn, tables=[TurnLog.__table__])
 
 
+def _add_merge_review(conn: Connection) -> None:
+    """26 -> 27：卡上记并入过正文没有，书上记审核开关。先看列在不在，容忍"表是按当前模型建的"；
+    升级时已经是已并入正文的卡记为并入过。可重复执行。"""
+    if "was_merged" not in _columns(conn, "cards"):
+        conn.exec_driver_sql('ALTER TABLE cards ADD COLUMN "was_merged" BOOLEAN NOT NULL DEFAULT 0')
+    if "review_on" not in _columns(conn, Book.__tablename__):
+        conn.exec_driver_sql('ALTER TABLE books ADD COLUMN "review_on" BOOLEAN NOT NULL DEFAULT 1')
+    conn.exec_driver_sql("UPDATE cards SET was_merged = 1 WHERE status = '已并入正文'")
+
+
 # _UPGRADES[n] 把结构从版本 n+1 升到 n+2；每加一条，新库的版本号随之变化，不需要别的登记
 _UPGRADES: list[Callable[[Connection], None]] = [
     _add_doc_tables,
@@ -541,6 +551,7 @@ _UPGRADES: list[Callable[[Connection], None]] = [
     _add_volume_steps,
     _rename_merged_status,
     _add_turn_log,
+    _add_merge_review,
 ]
 
 _engines: dict[str, Engine] = {}

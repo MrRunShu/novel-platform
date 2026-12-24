@@ -28,8 +28,24 @@ from novel_platform.storage.models import Beat
 ROLES = ("worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
 ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
-ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft", "plan_outline_draft", "merge_check")
+ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft", "plan_outline_draft", "review")
 ROLES += ("review_talk",)
+
+# 审核清单：一条能记成伏笔的、一条能补故事卡的
+_REVIEW = {
+    "问题": [
+        {"本卡": "第 1 章", "类别": "像伏笔", "问题": "手册多出的三页没进伏笔清单", "原句": "手册又厚了一点。"},
+        {
+            "本卡": "第 1 章",
+            "类别": "可以更精彩",
+            "问题": "发现手册的过程太顺",
+            "建议": "先让主角付一次代价",
+            "技巧": "代价先行",
+            "补卡": {"标题": "手册的代价", "故事": "主角为多看一页手册付出代价。"},
+        },
+    ],
+    "张力": [{"本卡": "第 1 章", "分": 3}],
+}
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -184,8 +200,8 @@ def reply_for(role: str, user: str) -> str:
         return "新员工在宴上发现手册多出三页。"
     if role == "line_update":
         return _line_update(user)
-    if role == "merge_check":
-        return _json({"冲突": []})
+    if role == "review":
+        return _json(_REVIEW)
     if role == "draft_content":  # 专门起草：按"这次要写"回一份稿
         what = user.split("## 这次要写\n", 1)[1].split("\n")[0]  # 前面可能有「## 要照做的写作技巧」一节，不能按行号取
         if what == "大纲":

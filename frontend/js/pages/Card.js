@@ -509,11 +509,25 @@ export default {
     // 空卡：没有章、卡纲也没写内容。控制台里改放"让 AI 提几个方向"；点子卡（卷纲放出的）有一句话，不算空，仍走采纳时规划
     const emptyCard = computed(() => !isNew.value && !!chapters.value && !chapters.value.length && !core.value);
     // 并入正文：先查（只提示），作者看过再并；之后正文一变或加了章，后端自动退回施工中
-    const checkMerge = () => api("POST", cardApi() + "/merge-check");
-    async function merge() {
-      await api("POST", cardApi() + "/merge");
-      await load();
-    }
+    const reviewApi = () => `/novels/${encodeURIComponent(id.value)}/review`; // 审核开关全书一个
+    const mergeActions = {
+      check: () => api("POST", cardApi() + "/merge-check"),
+      merge: async () => {
+        await api("POST", cardApi() + "/merge");
+        await load();
+      },
+      reviewOn: () => api("GET", reviewApi()),
+      setReviewOn: (on) => api("PUT", reviewApi(), { on }),
+      plantSeed: (body) => api("POST", cardApi() + "/review/seed", body),
+      // 补出来的是一张建议卡，到它的页面去采纳或拒绝；等的时候人已经走开了就不拉回来
+      insertCard: async (proposal) => {
+        const from = cardId.value;
+        const made = await api("POST", cardApi() + "/review/insert-card", proposal);
+        refreshSuggestions();
+        if (cardId.value === from) await router.push(cardRoute(id.value, vol.value, made.card_id));
+      },
+      goChapter: (chapterId) => router.push(chapterTo(chapterId)), // 地址里没有 focus=1，顺带退出聚焦
+    };
     const startNew = startNext;
     const writeStatus = run.status;
     const stopWrite = () => (run.on.value ? run.stop() : write.stop());
@@ -620,7 +634,7 @@ export default {
     return {
       id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, announce, chatScope, write, busy, load, begin, startNew, emptyCard,
       hasContent: computed(() => !isNew.value), opener: computed(() => (isNew.value ? CHAT_SESSIONS.openingCard : "")), tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
-      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, checkMerge, merge, adopt, focusTarget,
+      canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, mergeActions, adopt, focusTarget,
       LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, onCardCreated, toVolume, cardTarget,
     };
   },
@@ -650,7 +664,7 @@ export default {
           <ChapterView v-if="chapterProps" :key="viewPosition" v-bind="chapterProps" @jump="onJump" @editing="editing = $event" @marks="proposalsChanged" @continue="(idea) => begin({ mode: 'continue', chapterId: viewId, idea })" @rewrite="(idea) => begin({ mode: 'rewrite', chapterId: viewId, idea })" />
 
           <FocusView v-else-if="focusOn" :novel-id="id" :base="cardApiPath" :card="card" :chapters="chapters" :chapter-to="chapterTo" :busy="busy" :target="focusTarget"
-                     :actions="adopt" :check-merge="checkMerge" :merge="merge" :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
+                     :actions="adopt" :merge-actions="mergeActions" :refresh="refresh" @exit="exitFocus" @add="addChapter" @delete="askDelete" @write="(chapterId) => begin({ mode: 'new', chapterId })" />
 
           <div v-else class="cardview">
             <header v-if="!outlineOpen" class="doc-head">

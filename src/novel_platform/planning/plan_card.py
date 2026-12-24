@@ -97,9 +97,15 @@ def line_library(root: Path, novel_id: str, *, for_update: bool = False) -> tupl
 
 
 def _library_of(
-    root: Path, novel_id: str, all_lines: list[dict], *, for_update: bool = False
+    root: Path,
+    novel_id: str,
+    all_lines: list[dict],
+    *,
+    for_update: bool = False,
+    before: tuple[int, int, int] | None = None,
 ) -> tuple[list[dict], dict[str, str]]:
-    """line_library 的本体：线列表（lines.list_lines 的结果）由调用方给，要同时用线列表做别的事时只查一次。"""
+    """line_library 的本体：线列表（lines.list_lines 的结果）由调用方给，要同时用线列表做别的事时只查一次。
+    before 给了就只留位置在它之前的记录（没记位置的照留）。"""
     confirmed = [line for line in all_lines if line["state"] == "" and not (for_update and line["is_reference"])]
     library = []
     for line in confirmed:
@@ -114,6 +120,7 @@ def _library_of(
             }
             for r in lines.read_line(root, novel_id, line["id"])["records"]
             if r["state"] == ""
+            and (not before or not r["vol_no"] or lines.precedes((r["vol_no"], r["card_no"], r["chap_no"]), before))
         ]
         library.append(
             {
@@ -268,6 +275,7 @@ def request_plan(
     opinion: str = "",
     existing: list[dict] = (),
     on_retry: Callable[[int], None] | None = None,
+    before_id: str | None = None,
 ) -> dict:
     """调一次规划模型，返回 parse_card_plan 的结果（名字已对成 id；不合格当格式错误重问，最多再问 2 次），
     另带 planned_inputs（这次规划看到的输入指纹，交给 replace_plan 存）。不写盘。
@@ -275,12 +283,14 @@ def request_plan(
     idea 是调用方另有的（新建卡时作者在聊天里说的原话），有就代替卡上的。
     prev_end、earlier_cards 由调用方用 earlier_context 算。direction 是作者选定的方向（"标题：说明"），和 idea 分开传；opinion 是作者对这次规划的意见（原话，不经改写，不存进卡）。
     existing 是重新规划时这张卡现有的待写章（plan.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
-    （结果里的章见 parse_card_plan）；不给（新建卡）就和以前一样整体规划。on_retry 见 llm.client.ask。"""
+    （结果里的章见 parse_card_plan）；不给（新建卡）就和以前一样整体规划。on_retry 见 llm.client.ask。
+    before_id 是新卡要插在它前面的卡：它和它之后的线记录、伏笔不给模型看。"""
     book = roster(root, novel_id, categories)
     all_lines = lines.list_lines(root, novel_id)
-    library, confirmed = _library_of(root, novel_id, all_lines)
+    before = lines.card_start(root, novel_id, before_id) if before_id else None
+    library, confirmed = _library_of(root, novel_id, all_lines, before=before)
     main_line = main_line_name(all_lines)
-    unclosed = seeds.unclosed_seeds(root, novel_id)
+    unclosed = seeds.unclosed_seeds(root, novel_id, before=before)
     ledger_material = _ledger_material(root, novel_id, all_lines, {c["id"] for c in existing})
     engine = docs.find_by_name(root, novel_id, ENGINE_DOC, categories)
     stored = plan.read_planning_inputs(root, novel_id, volume, card_id)

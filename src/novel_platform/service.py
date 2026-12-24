@@ -546,7 +546,16 @@ class Service:
                 on_retry=on_retry,
             )
 
-    def create_card(self, novel_id: str, volume: str, *, outline: str, position: str = "", idea: str = "") -> dict:
+    def create_card(
+        self,
+        novel_id: str,
+        volume: str,
+        *,
+        outline: str,
+        position: str = "",
+        idea: str = "",
+        before_id: str | None = None,
+    ) -> dict:
         """聊天的 create_card 工具走这里：建一张建议卡并拆章（几十秒），占住这一卷的规划位。返回见 new_card.create_card。"""
         with self._planning_volume(novel_id, volume):
             return new_card.create_card(
@@ -558,7 +567,16 @@ class Service:
                 outline=outline,
                 position=position,
                 idea=idea,
+                before_id=before_id,
             )
+
+    def insert_card_before(self, novel_id: str, volume: str, card_id: str, *, title: str, story: str) -> dict:
+        """审核清单的「补一张故事卡」：按标题和故事建一张建议卡并拆章，插在 card_id 这张卡前面。返回同 create_card。"""
+        plan.read_card(self.root, novel_id, card_id, volume=volume)  # 目标卡不在就别白调模型
+        outline = f"# {' '.join(title.split())}\n\n## 核心\n\n{story}"
+        made = self.create_card(novel_id, volume, outline=outline, before_id=card_id)
+        plan.move_card_before(self.root, novel_id, made["card_id"], card_id, volume=volume)
+        return made
 
     def draft_content(
         self, novel_id: str, target: drafting.Target, *, brief: str, said: list[str], previous: str

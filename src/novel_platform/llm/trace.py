@@ -145,6 +145,7 @@ AI_ROUTES = (
     _VOLUME + "/beats/check",
     *(_CARD + "/" + x for x in ("plan/generate", "directions", "directions/pick", "directions/clear")),
     *(_CARD + "/" + x for x in ("annotations/apply", "merge-check", "merge", "accept", "reject")),
+    _CARD + "/review/insert-card",
     _CARD + "/chapters/write",
     _CARD + "/chapters/{chapter_id}/update/retry",
     _NOVEL + "/abilities/proposal/accept",

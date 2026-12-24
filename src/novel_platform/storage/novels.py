@@ -126,6 +126,17 @@ def set_genres(root: Path, novel_id: str, genres: list[str]) -> None:
         get_book(s, novel_id).genres = unique
 
 
+def get_review_on(root: Path, novel_id: str) -> bool:
+    """并入正文前要不要让模型审核。"""
+    with session(root, novel_id) as s:
+        return get_book(s, novel_id).review_on
+
+
+def set_review_on(root: Path, novel_id: str, on: bool) -> None:
+    with session(root, novel_id) as s:
+        get_book(s, novel_id).review_on = on
+
+
 def delete(root: Path, novel_id: str, salvage: Callable[[Path], bool] | None = None) -> None:
     """salvage 拿到已经改了名、即将清掉的书目录，把要留下的搬走；返回 False 表示没搬成，这个目录就整个不清。
     删掉整本小说（设定、正文、规划、业务库、断点库）。删除不可恢复，所以路径只来自校验过的 novel_id

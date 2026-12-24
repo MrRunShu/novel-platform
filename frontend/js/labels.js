@@ -107,6 +107,8 @@ export const LABELS = {
     merged: "已并入正文",
     mergeAsk: "并入正文前的检查",
     mergeClean: "没有发现问题。",
+    mergeOff: "审核已关闭，这次没有让 AI 看正文。",
+    mergeIgnored: "这几条都已忽略。",
     mergeOk: "并入",
     mergeAnyway: "仍然并入",
     mergeLater: "先不并",
@@ -1032,4 +1034,42 @@ export const REQUESTS = {
   me: "你",
   ai: "AI",
   types: { human: "发给模型的话", ai: "AI 之前说的", tool: "工具返回", system: "系统" },
+};
+
+// 并入正文前的审核清单和开关（没有画布，字取自设计草案）
+export const REVIEW = {
+  switch: (on) => `审核：${on ? "开" : "关"}`,
+  // 清单按这里的顺序分组，kinds 是后端 merge-check 给的 kind
+  groups: [
+    { name: "程序提示", kinds: ["pending", "update_failed", "end", "withheld"] },
+    { name: "冲突", kinds: ["conflict"] },
+    { name: "缺前提", kinds: ["premise"] },
+    { name: "像伏笔", kinds: ["foreshadow"] },
+    { name: "读者视角", kinds: ["reader"] },
+    { name: "可以更精彩", kinds: ["better"] },
+    { name: "张力对照", kinds: ["tension"] },
+  ],
+  fix: "去改",
+  ignore: "忽略",
+  plant: "记成伏笔",
+  planting: "正在记…",
+  planted: "✓ 已记成伏笔",
+  insert: "补一张故事卡",
+  inserting: "正在补卡…",
+  insertWait: "正在建卡并拆章，要等一会",
+  proposal: ({ title, story }) => `补卡「${title}」：${story}`,
+};
+
+// 正文页；占位行的字和导出的 txt 一致（storage/booktext.py）
+export const BOOK = {
+  title: "正文",
+  entry: "从头读到尾，导出 txt",
+  back: "‹ 总览",
+  export: "导出 txt",
+  toc: "目录",
+  chapter: (n, title) => `第 ${n} 章 ${title}`.trim(),
+  unwritten: (n) => `第 ${n} 章（这一章还没写完）`,
+  unmerged: (title) => `这里还有一张没并入的故事卡：${title}`,
+  changed: "改过，待重新并入",
+  empty: "还没有并入正文的章。在故事卡页点「并入正文」之后，会出现在这里。",
 };

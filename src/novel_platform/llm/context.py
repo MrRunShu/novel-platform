@@ -446,19 +446,32 @@ def beats_check_input(beats: list[dict]) -> str:
     return "\n".join(["## 这一卷的节拍表（按顺序）", _beat_lines(beats, with_id=True)])
 
 
-def merge_check_input(
-    *, story: str, chapters: list[dict], records: list[dict], earlier: list[dict], people: list[dict]
+def review_input(
+    *,
+    story: str,
+    chapters: list[dict],
+    records: list[dict],
+    planned: list[dict],
+    unclosed: list[dict],
+    earlier: list[dict],
+    later: list[dict],
+    people: list[dict],
 ) -> str:
-    """并入正文前 AI 冲突检查的用户消息。chapters 是这张卡的章 [{position, title, summary}]；
+    """并入正文前 AI 审核的用户消息。chapters 是这张卡的章 [{position, title, summary, body}]；
     records 是这张卡写出的线记录 [{chapter: 第几章|None, line, text, pending}]；
-    earlier 是本卷和上一卷已并入正文的卡 [{volume, title, story}]；people 是这张卡用到的人物（plan_card.roster 的人物项）。"""
+    planned 是这张卡各章计划的伏笔 [{chapter: 第几章, kind: 埋|收, what}]；unclosed 是全书没收的伏笔（_seed_lines 的入参）；
+    earlier、later 是本卷和上一卷里排在这张卡之前、之后的已并入正文的卡 [{volume, title, story}]；people 是这张卡用到的人物（plan_card.roster 的人物项）。"""
     chapter_rows = [f"第 {c['position']} 章 {c['title']}：{c['summary'].strip() or _NONE}" for c in chapters]
+    bodies = [f"### 第 {c['position']} 章 {c['title']}\n{_or_empty(c['body'])}" for c in chapters]
     record_rows = [
         f"{'第 ' + str(r['chapter']) + ' 章' if r['chapter'] else '（章已删）'}·{r['line']}："
         f"{r['text']}{'（待确认）' if r['pending'] else ''}"
         for r in records
     ]
-    earlier_rows = [f"第 {c['volume']} 卷·{c['title']}：{c['story'] or _NONE}" for c in earlier]
+    planned_rows = [f"第 {x['chapter']} 章·{x['kind']}：{x['what']}" for x in planned]
+    earlier_rows, later_rows = (
+        [f"第 {c['volume']} 卷·{c['title']}：{c['story'] or _NONE}" for c in cards] for cards in (earlier, later)
+    )
     return "\n".join(
         [
             "## 这张卡的故事",
@@ -467,11 +480,23 @@ def merge_check_input(
             "## 这张卡每章的摘要",
             "\n".join(chapter_rows) or "（没有）",
             "",
+            "## 这张卡每章的正文",
+            "\n\n".join(bodies) or "（没有）",
+            "",
             "## 这张卡在线上的记录（正文原文）",
             "\n".join(record_rows) or "（没有）",
             "",
-            "## 已并入正文的卡（本卷和上一卷，按先后）",
+            "## 这张卡计划的伏笔",
+            "\n".join(planned_rows) or "（没有）",
+            "",
+            "## 全书没收的伏笔",
+            _seed_lines(unclosed),
+            "",
+            "## 排在这张卡之前、已并入正文的卡（本卷和上一卷，按先后）",
             "\n".join(earlier_rows) or "（没有）",
+            "",
+            "## 排在这张卡之后、已并入正文的卡（按先后；不是这张卡的前文）",
+            "\n".join(later_rows) or "（没有）",
             "",
             "## 这张卡用到的人物现状",
             _people_lines(people),

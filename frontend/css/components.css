@@ -178,8 +178,21 @@ svg { display: block; flex: 0 0 auto; }
 .dialog__form { display: flex; flex-direction: column; gap: 14px; padding: 28px 28px 22px; }
 .dialog__title { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dialog__text { margin: 0; font-size: 15px; color: var(--muted); }
-/* 并入正文前的检查结果：一条一行，只提示 */
-.merge-hints { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 15px; line-height: 1.7; color: var(--ink); }
+/* 并入正文前的审核清单：条数没有上限，清单自己滚，弹窗标题和底下的按钮不动 */
+.dialog.dialog--review { width: min(620px, calc(100vw - 32px)); }
+.review { display: flex; flex-direction: column; gap: 14px; max-height: calc(52vh / var(--ui-scale, 1)); overflow-y: auto; }
+.review__group { display: flex; flex-direction: column; gap: 8px; }
+.review__name { margin: 0; font-size: 13px; font-weight: 700; color: var(--muted); }
+.review__list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.review__item { display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; }
+.review__text, .review__quote { margin: 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.review__quote { font-size: 13px; color: var(--muted); }
+.review__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.review__btn { min-height: 32px; padding: 0 14px; border: 0; border-radius: var(--r-pill); background: var(--soft-btn); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer; }
+.review__btn:hover { background: var(--hover-tint); }
+.review__btn:disabled { opacity: 0.6; cursor: default; }
+.review__btn--quiet { background: transparent; color: var(--muted); }
+.review__done { font-size: 13px; color: var(--muted); }
 .dialog__foot { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
 /* 竖排按钮的确认框（离开页面前的确认，画布 Write 版本 181）：比普通确认框略宽、遮罩略深；淡红底只用在"丢弃"上 */
 .dialog--stack { width: min(460px, calc(100vw - 32px)); box-shadow: 0 24px 60px rgba(31, 42, 36, 0.3); }
@@ -441,7 +454,7 @@ svg { display: block; flex: 0 0 auto; }
 .pulled__hint { font-size: 13px; line-height: 1.5; color: var(--muted); }
 
 /* 辅助一排 */
-.aux { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 20px; }
+.aux { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 20px; }
 .aux__card {
   border-radius: var(--r-card); padding: 24px 28px; box-sizing: border-box; min-height: 112px;
   display: flex; flex-direction: column; justify-content: space-between; gap: 16px;
@@ -1791,8 +1804,8 @@ span.axis__dot:hover { transform: translate(-50%, -50%); }
 .lib__empty { margin: 0; padding: 12px 8px; font-size: var(--fs-aux); color: var(--line-faint); }
 
 /* 总览最下一排的"故事线"卡 */
-.lines-card { text-decoration: none; color: var(--ink); background: var(--surface); box-shadow: var(--shadow-card); }
-.lines-card:hover { background: var(--line-hover); }
+.lines-card, .reader-entry { text-decoration: none; color: var(--ink); background: var(--surface); box-shadow: var(--shadow-card); }
+.lines-card:hover, .reader-entry:hover { background: var(--line-hover); }
 .lines-card__list { display: flex; flex-direction: column; gap: 6px; }
 .lines-card__item { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: var(--fs-aux); line-height: var(--lh-aux); }
 .lines-card__dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--lc); }
@@ -2556,3 +2569,25 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .req__h { margin: 8px 0 0; font-size: 15px; }
 .req__block summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 .req__text { margin: 4px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--tray-2); font-family: inherit; font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- 正文页：标题栏和目录固定，正文自己滚 ---- */
+.reader__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.reader__head .page__head { min-width: 0; }
+.reader__back { align-self: flex-start; text-decoration: none; }
+.reader__export { display: inline-flex; align-items: center; flex: none; text-decoration: none; }
+.page--fit > .reader__body { flex: 1 1 0; min-height: 0; display: flex; gap: 20px; }
+.reader__toc { flex: 0 0 220px; display: flex; flex-direction: column; gap: 2px; overflow-x: hidden; overflow-y: auto; }
+.reader__toc > * { flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader__tocvol { padding: 8px 12px 4px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.reader__tocitem { min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--r-row); background: transparent; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.reader__tocitem:hover { background: var(--hover-tint); }
+.reader__text { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 36px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); }
+.reader__vol { max-width: 760px; margin: 0 auto 32px; display: flex; flex-direction: column; gap: 24px; }
+.reader__volname { margin: 0; font-size: var(--fs-h2); line-height: var(--lh-h2); font-weight: 700; color: var(--muted); }
+.reader__item { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.reader__title { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.reader__title a { color: var(--ink); text-decoration: none; }
+.reader__title a:hover { text-decoration: underline; }
+.reader__para { margin: 0; align-self: stretch; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reader__gap { margin: 0; align-self: stretch; padding: 10px 14px; border: 2px dashed var(--dashed); border-radius: 14px; font-size: 14px; color: var(--muted); }
+

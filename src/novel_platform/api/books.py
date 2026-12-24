@@ -5,9 +5,10 @@
 """
 
 from typing import Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from fastapi import APIRouter, Depends, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
@@ -17,6 +18,7 @@ from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     abilities,
     ability_proposal,
+    booktext,
     cardplan,
     changes,
     docs,
@@ -44,6 +46,21 @@ class GenresIn(BaseModel):
 
 class BodyIn(BaseModel):
     body: str
+
+
+class ReviewSwitchIn(BaseModel):
+    on: StrictBool
+
+
+class FoundSeedIn(BaseModel):
+    chapter_id: str | None = None  # planted 为真时必给
+    what: NonBlank
+    planted: StrictBool
+
+
+class InsertCardIn(BaseModel):
+    title: NonBlank
+    story: NonBlank
 
 
 class FactionIn(BaseModel):
@@ -210,6 +227,37 @@ def put_genres(novel_id: str, body: GenresIn, svc: Svc):
 def delete_novel(novel_id: str, svc: Svc):
     svc.delete_novel(novel_id)
     return {"ok": True}
+
+
+# ---- 正文：从头读到尾、导出 ----
+
+
+@router.get("/novels/{novel_id}/book")
+def get_book(novel_id: str, svc: Svc):
+    """按卷、按卡顺序排的已并入的章，带全书章号（形状见 booktext.read_book）。"""
+    return booktext.read_book(svc.root, novel_id)
+
+
+@router.get("/novels/{novel_id}/book.txt")
+def download_book(novel_id: str, svc: Svc):
+    data = booktext.read_book(svc.root, novel_id)
+    name = quote(f"{data['title'] or '未命名'}.txt", safe="")  # HTTP 头只能是 ASCII，中文名按 RFC 5987 编码
+    return Response(
+        booktext.book_txt(data),
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=\"book.txt\"; filename*=UTF-8''{name}"},
+    )
+
+
+@router.get("/novels/{novel_id}/review")
+def get_review_switch(novel_id: str, svc: Svc):
+    return {"on": novels.get_review_on(svc.root, novel_id)}
+
+
+@router.put("/novels/{novel_id}/review")
+def put_review_switch(novel_id: str, body: ReviewSwitchIn, svc: Svc):
+    novels.set_review_on(svc.root, novel_id, body.on)
+    return {"on": body.on}
 
 
 # ---- 设定、派系、人物 ----
@@ -447,10 +495,27 @@ def put_card_console(novel_id: str, volume: str, card_id: str, body: CardConsole
 
 
 @router.post(_CARDS + "/{card_id}/merge-check")
-def merge_check(novel_id: str, volume: str, card_id: str, svc: Svc):
-    """并入正文前的检查：{hints: [{kind, text}], ai_error}。只提示，不拦。"""
+def review_card(novel_id: str, volume: str, card_id: str, svc: Svc):
+    """并入正文前的检查：{review_on, items, ai_error}（形状见 merge.check_card）。只提示，不拦。"""
     svc.ensure_not_writing(novel_id, volume, card_id)
     return merge.check_card(svc, novel_id, volume, card_id)
+
+
+@router.post(_CARDS + "/{card_id}/review/seed")
+def add_review_seed(novel_id: str, volume: str, card_id: str, body: FoundSeedIn, svc: Svc):
+    """审核清单的「记成伏笔」。"""
+    plan.read_card(svc.root, novel_id, card_id, volume=volume)
+    if body.chapter_id is not None:
+        plan.read_card_chapter(svc.root, novel_id, card_id, body.chapter_id, volume=volume)
+    seed_id = seeds.add_found(svc.root, novel_id, body.what, body.chapter_id, planted=body.planted)
+    return {"ok": True, "seed_id": seed_id}
+
+
+@router.post(_CARDS + "/{card_id}/review/insert-card")
+def insert_review_card(novel_id: str, volume: str, card_id: str, body: InsertCardIn, svc: Svc):
+    """审核清单的「补一张故事卡」：建一张插在这张卡前面的建议卡并拆章，返回 {card_id, ref, change_id, title, note, chapters}。
+    可能耗时几十秒。"""
+    return svc.insert_card_before(novel_id, volume, card_id, title=body.title, story=body.story)
 
 
 @router.post(_CARDS + "/{card_id}/merge")

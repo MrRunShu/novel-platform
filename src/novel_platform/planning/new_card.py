@@ -43,8 +43,10 @@ def create_card(
     outline: str,
     position: str = "",
     idea: str = "",
+    before_id: str | None = None,
 ) -> dict:
     """按给定的卡纲建卡并拆章，返回 {card_id, ref, change_id, title, note, chapters（章数）}。
+    before_id 是要插在它前面的卡：规划看到的前情只到它之前（挪位置由调用方做）。
     不合格的输入在调模型前就拒绝；拆章失败什么都不留。"""
     first = next((line.strip() for line in outline.splitlines() if line.strip()), "")
     if not (first.startswith("# ") and plan.card_title(first)):
@@ -65,7 +67,8 @@ def create_card(
         model,
         card_body=body,
         idea=idea,
-        **earlier_context(root, novel_id, volume, slot=position),
+        before_id=before_id,
+        **earlier_context(root, novel_id, volume, card_id=before_id, slot=position),
     )
     made = _save(root, novel_id, volume, position=position, body=body, idea=idea, card_plan=card_plan)
     return {**made, "chapters": len(card_plan["chapters"])}

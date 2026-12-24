@@ -44,6 +44,8 @@ class Book(Base):
     genres: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 开书第 1 站后还欠着哪一步挑选："point"（卖点）、"title"（书名）、""（不欠）。记在库里，作者离开页面后还能找回来
     pitch_step: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 并入正文前要不要让模型审核（全书一个开关）
+    review_on: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
 
 
 class Volume(Base):
@@ -79,6 +81,8 @@ class Card(Base):
     position: Mapped[int] = mapped_column(Integer)
     slot: Mapped[str] = mapped_column(Text, default="")  # 建议位置：开头 / 卷中部 / 卷末尾 / 空串
     status: Mapped[str] = mapped_column(Text, default="施工中")
+    # 并入过正文没有。正文一变 status 退回施工中，靠它区分"从没并入"和"改过待重新并入"
+    was_merged: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     source: Mapped[str] = mapped_column(Text, default="self")
     created: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")

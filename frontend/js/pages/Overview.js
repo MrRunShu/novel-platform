@@ -9,6 +9,7 @@ import LinesCard from "../components/lines/LinesCard.js";
 import UsageCard from "../components/UsageCard.js";
 import SoonCard from "../components/SoonCard.js";
 import { api, errorText } from "../api.js";
+import { BOOK } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { renameNovel, bookTitle, isUntitled } from "../stores/novel.js";
 
@@ -64,7 +65,7 @@ export default {
       data.value.title = title;
     }
 
-    return { data, error, adding, load, addVolume, suggestions, shownTitle, isUntitled, rename };
+    return { data, error, adding, load, addVolume, suggestions, shownTitle, isUntitled, rename, B: BOOK };
   },
   template: `
     <div class="page page--tight page--fit">
@@ -88,6 +89,10 @@ export default {
         </div>
         <div class="aux">
           <LinesCard v-if="data.lines" :novel-id="$route.params.id" :lines="data.lines" />
+          <router-link class="aux__card reader-entry lit" :to="'/n/' + encodeURIComponent($route.params.id) + '/book'">
+            <div class="usage__head"><span class="usage__title">{{ B.title }}</span><span class="usage__when">›</span></div>
+            <span class="usage__total">{{ B.entry }}</span>
+          </router-link>
           <UsageCard :usage="data.usage" />
           <SoonCard icon="image" title="设定图" sub="给角色、魔物画设定图" />
           <SoonCard icon="search" title="调研" sub="为设定查资料" />

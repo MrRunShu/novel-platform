@@ -300,10 +300,16 @@ def _annotate(b):
     return f"/volumes/{{v}}/cards/{cid}/annotations/apply", {"notes": [note]}
 
 
-def _merge_check(b):
+def _review_card(b):
     cid = b.card(done=1)
-    b.reply('{"冲突": []}')
+    b.reply('{"问题": [], "张力": []}')
     return f"/volumes/{{v}}/cards/{cid}/merge-check", None
+
+
+def _insert_card(b):
+    cid = b.card(done=1)
+    b.reply(plan_reply(2))
+    return f"/volumes/{{v}}/cards/{cid}/review/insert-card", {"title": "补卡", "story": "先交代钥匙的来历。"}
 
 
 def _merge(b):
@@ -380,7 +386,8 @@ CASES = {
     _CARD + "/directions/pick": (_card_pick, True),
     _CARD + "/directions/clear": (_card_clear, True),
     _CARD + "/annotations/apply": (_annotate, True),
-    _CARD + "/merge-check": (_merge_check, False),
+    _CARD + "/merge-check": (_review_card, False),
+    _CARD + "/review/insert-card": (_insert_card, True),
     _CARD + "/merge": (_merge, True),
     _CARD + "/accept": (_accept, True),
     _CARD + "/reject": (_reject, True),
@@ -416,6 +423,8 @@ def test_rewinding_undoes_what_each_ai_route_wrote(tmp_path, route):
 # 作者自己动手的：不记，所以不会被退回撤掉
 _AUTHOR = {
     ("PUT", "/genres"),
+    ("PUT", "/review"),
+    ("POST", "/volumes/{volume}/cards/{card_id}/review/seed"),
     ("PUT", ""),
     ("DELETE", ""),
     ("PUT", "/docs/{doc_id}"),

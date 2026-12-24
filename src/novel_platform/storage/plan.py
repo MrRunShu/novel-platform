@@ -399,6 +399,7 @@ def _card_dict(c: Card) -> dict:
         "id": c.id,
         "position": c.slot,
         "status": c.status,
+        "was_merged": c.was_merged,
         "source": c.source,
         "created": c.created,
         "endpoint": c.endpoint,
@@ -434,6 +435,18 @@ def _place_card(s: Session, volume: str, card: Card) -> None:
     at = max((i for i, c in enumerate(siblings) if rank(c) <= rank(card)), default=-1) + 1
     siblings.insert(at, card)
     _renumber(siblings)
+
+
+def move_card_before(root: Path, novel_id: str, card_id: str, before_id: str, *, volume: str) -> None:
+    """把卡挪到同卷另一张卡的正前面，建议位置随它，整卷重排序号。"""
+    with novels.session(root, novel_id) as s:
+        card, target = card_row(s, card_id, volume), card_row(s, before_id, volume)
+        siblings = list(
+            s.scalars(select(Card).where(Card.volume_id == volume, Card.id != card.id).order_by(Card.position))
+        )
+        card.slot = target.slot
+        siblings.insert(siblings.index(target), card)
+        _renumber(siblings)
 
 
 def new_card_id(root: Path, novel_id: str) -> str:
@@ -513,6 +526,7 @@ def merge_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> None:
         card = card_row(s, card_id, volume)
         check_mergeable(s, card)
         card.status = MERGED
+        card.was_merged = True
 
 
 def check_text(value, label: str, limit: int) -> str:
