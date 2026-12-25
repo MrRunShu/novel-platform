@@ -1,4 +1,4 @@
-"""作者说过、以后还要用的话：不要、留着、想表达的道理。"""
+"""作者说过、以后还要用的话：开书第一句、想要、不要、留着、想表达的道理。"""
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -7,8 +7,8 @@ from novel_platform.storage import ids
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import AuthorNote
 
-NO, KEEP, THEME = "no", "keep", "theme"
-ON, ONCE, OLD = "on", "once", "old"
+FIRST, WANT, NO, KEEP, THEME = "first", "want", "no", "keep", "theme"
+ON, RAW, OLD = "on", "raw", "old"
 
 
 def add(s: Session, kind: str, words: str, *, scope: str = "book", state: str = ON, origin: str = "said") -> AuthorNote:

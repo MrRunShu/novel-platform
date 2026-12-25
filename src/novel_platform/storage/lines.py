@@ -23,6 +23,7 @@ from novel_platform.storage.models import Card, Chapter, Line, LineEntry, LineRe
 from novel_platform.storage.timeline import Place, Timeline
 
 PENDING = proposals.PENDING
+CANDIDATE = "candidate"  # 只用在线上：作者把一个问题留作故事线，还没真的开
 NAME_MAX = 60
 RECORD_TEXT_MAX = 2000
 NOTE_MAX = 500
@@ -471,8 +472,8 @@ def new_line(
 ) -> Line:
     """在事务里加一条线（规划落笔建候选线和 create_line 共用）。颜色序号取书上的计数器再加一，删线不回退，所以颜色不会换人。
     opened_by_record 是开启它的那条记录，必须过 _require_closure。marks 是类别标记和三段文字（见 _apply_marks）。"""
-    if state not in ("", PENDING):
-        raise InvalidInput(f"线的状态只能是空或 {PENDING}")
+    if state not in ("", PENDING, CANDIDATE):
+        raise InvalidInput(f"线的状态只能是空、{PENDING} 或 {CANDIDATE}")
     name = _check_name(s, name)
     role = checks.check_text(role, "线的作用", checks.TEXT_MAX)
     if opened_by_record is not None:

@@ -47,6 +47,10 @@ class Book(Base):
     tags: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # {genre 流派, power 力量的路数, tone 基调}
+    # 一句话融合的方案，还没写进书，一本书一份；形状见 world/blend.py。没有是 None
+    blend_plan: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    # 融合以后对不上、等作者一条条定的地方；形状见 world/check.py
+    world_clashes: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
 
 
 class Volume(Base):
@@ -618,16 +622,29 @@ class AuthorNote(Base):
     __tablename__ = "author_notes"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    kind: Mapped[str] = mapped_column(Text)  # no 不要 / keep 留着 / theme 想表达的道理
+    kind: Mapped[str] = mapped_column(
+        Text
+    )  # first 开书时说的第一句 / want 想要 / no 不要 / keep 留着 / theme 想表达的道理
     words: Mapped[str] = mapped_column(Text)  # 原话，一字不改
     scope: Mapped[str] = mapped_column(Text)  # 说的是哪一处：book / volume:<卷id> / card:<卡id>
-    state: Mapped[str] = mapped_column(Text)  # on 照着做 / once 只记了一笔，先不带给 AI / old 并进别的规则了
+    state: Mapped[str] = mapped_column(
+        Text
+    )  # on 照着做 / raw 嫌写得不好，还没整理成规则，先不带给 AI / old 并进别的规则了
     # said 他说的 / unpicked 没选的候选 / replaced 被换掉的旧答案 / unsorted 没归类
     origin: Mapped[str] = mapped_column(Text)
     rule: Mapped[str] = mapped_column(Text, default="")  # 「不要」整理成的一条规则；没整理过是空，照原话
     why: Mapped[str] = mapped_column(Text, default="")
     edge: Mapped[str] = mapped_column(Text, default="")  # 规则管到哪为止
     created: Mapped[str] = mapped_column(Text, default="")
+
+
+class OpeningStep(Base):
+    """开书走过的一步。先后在 world/steps.py，读写在 opening_steps.py。"""
+
+    __tablename__ = "opening_steps"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)  # 问作者的一步是 {form_id}；干活的一步是干出来的东西，形状由那一步定
 
 
 class ChangeRecord(Base):

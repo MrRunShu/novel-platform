@@ -83,18 +83,20 @@ def test_one_sentence_fills_two_slots_and_keeps_the_no(tmp_path):
 
 def test_each_kind_lands_in_its_own_place(tmp_path):
     talk = Talk(tmp_path, START, END)
-    text = "沈知秋早点出场。人活着要被记住。太水了。鱼鹰怎么训？今天甲方真烦人"
+    text = "沈知秋早点出场。人活着要被记住。车队要分三六九等。太水了。鱼鹰怎么训？今天甲方真烦人"
     turn = talk.say(
         text,
         part("idea", "沈知秋早点出场"),
         part("theme", "人活着要被记住"),
+        part("want", "车队要分三六九等"),
         part("no", "太水了"),
         part("ask", "鱼鹰怎么训？"),
         part("off", "今天甲方真烦人"),
     )
     assert talk.notes("keep") == [("沈知秋早点出场", "on")]  # 和书无关的不存
     assert talk.notes("theme") == [("人活着要被记住", "on")]
-    assert talk.notes("no") == [("太水了", "once")]
+    assert talk.notes("want") == [("车队要分三六九等", "on")]
+    assert talk.notes("no") == [("太水了", "raw")]
     assert turn["heard"]["asks"] == ["鱼鹰怎么训"]
 
 
@@ -495,40 +497,68 @@ def test_rewinding_a_sentence_takes_the_answer_back(tmp_path):
 # ---- 整理「不要」 ----
 
 RULE = {
-    "same": ["n1"],
+    "same": [],
     "where": "想起妹妹",
     "rule": "每章至少推进一件事，同一段心理不写第二遍",
     "why": "他读着觉得没东西发生",
     "edge": "过渡的短段落不算",
 }
+AGAIN = {**RULE, "same": ["n1"], "rule": "每一章都要有一件事推进，心理只写一遍"}
 
 
-def complain(root, nid, words, *replies, passage="他又想起妹妹。"):
+def complain(root, nid, words, *replies, passage="他又想起妹妹。", state="raw", **more):
     with novels.session(root, nid) as s:
-        note = author_notes.add(s, "no", words, state="once")
+        note = author_notes.add(s, "no", words, state=state)
     model = FakeChat(responses=[json.dumps(r, ensure_ascii=False) for r in replies] or [""])
-    return tidy_no(root, nid, note.id, model, passage, session_id="s1", turn_id="t9"), model
+    return tidy_no(root, nid, note.id, model, passage, session_id="s1", turn_id="t9", **more), model
 
 
-def test_a_no_becomes_a_rule_only_the_second_time(tmp_path):
+def nos(root, nid):
+    with novels.session(root, nid) as s:
+        return [(n.rule or n.words, n.state) for n in author_notes.alive(s, "no")]
+
+
+def test_the_first_complaint_already_becomes_a_rule(tmp_path):
     nid = builders.book(tmp_path)
-    first, model = complain(tmp_path, nid, "太水了")
-    assert (first, model.calls) == (None, [])
-    second, _ = complain(tmp_path, nid, "怎么又这么水", RULE)
-    assert second["rule"] == RULE["rule"]
+    result, _ = complain(tmp_path, nid, "太水了", RULE)
+    assert (result["rule"], result["why"], result["edge"]) == (RULE["rule"], RULE["why"], RULE["edge"])
+    assert nos(tmp_path, nid) == [(RULE["rule"], "on")]
+
+
+def test_the_same_complaint_again_is_merged_into_one_rule(tmp_path):
+    nid = builders.book(tmp_path)
+    complain(tmp_path, nid, "太水了", RULE)
+    complain(tmp_path, nid, "怎么又这么水", AGAIN)
+    assert nos(tmp_path, nid) == [(AGAIN["rule"], "on")]
     with novels.session(tmp_path, nid) as s:
-        (rule,) = author_notes.alive(s, "no")
-        assert (rule.state, rule.why, rule.edge) == ("on", RULE["why"], RULE["edge"])
         assert s.query(AuthorNote).count() == 2  # 头一次的原话还在
 
 
-def test_a_different_complaint_stays_a_note(tmp_path):
+def test_a_different_complaint_is_a_rule_of_its_own(tmp_path):
     nid = builders.book(tmp_path)
-    complain(tmp_path, nid, "太水了")
-    result, _ = complain(tmp_path, nid, "女主好烦", {"same": []})
-    assert result is None
-    with novels.session(tmp_path, nid) as s:
-        assert [n.state for n in author_notes.alive(s, "no")] == ["once", "once"]
+    complain(tmp_path, nid, "太水了", RULE)
+    complain(tmp_path, nid, "女主好烦", {**RULE, "rule": "女主每次开口都要带来新消息"})
+    assert [rule for rule, _ in nos(tmp_path, nid)] == [RULE["rule"], "女主每次开口都要带来新消息"]
+
+
+def test_when_nobody_can_tell_what_bothered_him_he_is_asked(tmp_path):
+    nid = builders.book(tmp_path)
+    result, _ = complain(tmp_path, nid, "太水了", {"question": "是心思反复写，还是没推进事？"}, passage="")
+    assert result["question"] == "是心思反复写，还是没推进事？" and "rule" not in result
+    assert nos(tmp_path, nid) == [("太水了", "raw")], "还没问清，先不当规则用"
+    model = FakeChat(responses=[json.dumps({**RULE, "where": "心思反复写"}, ensure_ascii=False)])
+    told = {"told": "心思反复写", "session_id": "s1", "turn_id": "t10"}
+    assert tidy_no(tmp_path, nid, result["id"], model, **told)["rule"] == RULE["rule"]
+    assert "心思反复写" in model.calls[0][1]
+
+
+def test_a_concrete_no_stands_as_he_said_it(tmp_path):
+    nid = builders.book(tmp_path)
+    first, model = complain(tmp_path, nid, "不要恐怖片", state="on")
+    assert (first, model.calls) == (None, [])
+    second, _ = complain(tmp_path, nid, "不要后宫", {"same": []}, state="on")
+    assert second is None
+    assert nos(tmp_path, nid) == [("不要恐怖片", "on"), ("不要后宫", "on")]
 
 
 @pytest.mark.parametrize(
@@ -536,19 +566,19 @@ def test_a_different_complaint_stays_a_note(tmp_path):
 )
 def test_a_rule_nobody_can_check_is_refused(tmp_path, flaw):
     nid = builders.book(tmp_path)
-    complain(tmp_path, nid, "太水了")
     with pytest.raises(AgentOutputError):
-        complain(tmp_path, nid, "怎么又这么水", {**RULE, **flaw}, {**RULE, **flaw})
+        complain(tmp_path, nid, "太水了", {**RULE, **flaw}, {**RULE, **flaw})
+    assert nos(tmp_path, nid) == [("太水了", "raw")]
 
 
 def test_a_rule_made_in_the_background_goes_back_with_the_sentence(tmp_path):
     talk = Talk(tmp_path, START)
-    complain(tmp_path, talk.nid, "太水了")
+    complain(tmp_path, talk.nid, "太水了", RULE)
     with turns.during("s1", "t1"):
         turn = talk.say("怎么又这么水", part("no", "怎么又这么水"))
-    model = FakeChat(responses=[json.dumps({**RULE, "where": "又这么水"}, ensure_ascii=False)])
+    model = FakeChat(responses=[json.dumps({**AGAIN, "where": "又这么水"}, ensure_ascii=False)])
     note_id = turn["heard"]["notes"][0]["id"]
     assert tidy_no(tmp_path, talk.nid, note_id, model, session_id="s1", turn_id="t1")
     assert turns.rewind(tmp_path, talk.nid, ["t1"]) == []
-    assert talk.notes("no") == [("太水了", "once")]
+    assert nos(tmp_path, talk.nid) == [(RULE["rule"], "on")]
     assert tidy_no(tmp_path, talk.nid, note_id, model, session_id="s1", turn_id="t1") is None  # 晚到的结果写不进来

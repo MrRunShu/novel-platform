@@ -19,7 +19,7 @@ _MANY_IDEAS = 3  # 一句话里有这么多别的想法，说明他正说在兴�
 class Part(BaseModel):
     """作者一句话里的一段。read 保证 slot、choice 都是真有的。"""
 
-    kind: Literal["answer", "change", "idea", "theme", "no", "leave", "reject", "ask", "work", "off"]
+    kind: Literal["answer", "change", "idea", "want", "theme", "no", "leave", "reject", "ask", "work", "off"]
     words: str  # 原话，一字不改
     sure: bool
     slot: str = ""
@@ -154,10 +154,13 @@ def apply(form: Form, text: str, parts: list[Part]) -> Heard:
             heard.answered |= part.rest or slot is here
         elif part.kind == "idea":
             heard.idea(part.words)
+        elif part.kind == "want":
+            heard.notes.append({"kind": author_notes.WANT, "words": part.words})
+            heard.ideas += 1
         elif part.kind == "theme":
             heard.notes.append({"kind": author_notes.THEME, "words": part.words})
         elif part.kind == "no":
-            state = author_notes.ON if part.for_book else author_notes.ONCE
+            state = author_notes.ON if part.for_book else author_notes.RAW
             heard.notes.append({"kind": author_notes.NO, "words": part.words, "state": state})
         elif part.kind == "ask":
             heard.asks.append(part.words)

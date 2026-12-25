@@ -19,6 +19,7 @@ LABELS = {
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
     "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化", "flow": "固定步骤的进度",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
+    "opening_steps": "开书走到哪一步",
 }  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
 _NAME_COLUMNS = {

@@ -194,7 +194,7 @@ def _advance(s: Session, form: Form, heard: Heard | None = None, stay: str = "")
     if move.kind == "ask":
         _put_question(form, move.slots[0])
     form.state = {"suggest": "suggesting", "done": "done"}.get(move.kind, "asking")
-    # 「不要」和道理管整本书；别的想法记下是聊哪一处时说的
+    # 想要、不要和道理管整本书；别的想法记下是聊哪一处时说的
     notes = [
         author_notes.add(s, scope=form.scope if note["kind"] == author_notes.KEEP else "book", **note)
         for note in heard.notes

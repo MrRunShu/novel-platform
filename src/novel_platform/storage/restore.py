@@ -34,7 +34,7 @@ _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 _VIEW_ONLY = {"seen_chapters", "jobs"}  # 只记“看过”、“干到哪了”，不算挂在章、卡下面的东西
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
-_COPIES = {"bundle", "check", "snapshot", "marks"}
+_COPIES = {"bundle", "check", "snapshot", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
 _CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "snapshot", "people")
