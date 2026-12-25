@@ -29,6 +29,7 @@ _SHELF_TABLES = ("volumes", "cards")
 # 路线图、卷纲上程序自己用的格子：谁改过、登记过没有、和前面对不对得上
 _BOOKKEEPING = {
     "touched", "unconfirmed", "describe_dirty", "registered", "follows", "seen", "based_on", "out_of_date", "story_synced",
+    "lineup", "old_names",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
 _NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapshot", "ai_touched", *_BOOKKEEPING}
@@ -49,6 +50,10 @@ _ROWS_WITH_BODY = ("line_records", "resource_changes", "setting_changes", "seeds
 _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.card_id = it.card_id
     AND steps.draft_of IS it.draft_of WHERE it.id = {} AND NOT EXISTS (SELECT 1 FROM stages AS other
     WHERE other.card_id = it.card_id AND other.draft_of IS it.draft_of AND other.id <> it.id) LIMIT 1"""
+
+# 一步的变化、用到的东西是它自己的一部分，重新登记、改名都会换掉：步没了就跟着没，不拦也不单问。
+# 它们提到的人和设定仍然算「还在别处用着」
+_PARTS = {"step_changes": "step_id", "step_uses": "step_id"}
 
 BODY = "正文"  # 清单里章正文那一项的 column
 CHANGED = "后来又改过"
@@ -172,7 +177,8 @@ def _user_of(conn: sqlite3.Connection, table: str, obj_id: str, mentions: bool) 
         columns = conn.execute(f'PRAGMA table_info("{other}")').fetchall()
         key = row_json([c[1] for c in columns if c[5]])
         itself = f' AND "id" IS NOT {obj_id}' if other == table else ""
-        links = [f'"{k[3]}" = {obj_id}' for k in conn.execute(f'PRAGMA foreign_key_list("{other}")') if k[2] == table]
+        keys = conn.execute(f'PRAGMA foreign_key_list("{other}")').fetchall()
+        links = [f'"{k[3]}" = {obj_id}' for k in keys if k[2] == table and _PARTS.get(other) != k[3]]
         lists = [c[1] for c in columns if c[2].upper() == "JSON" and c[1] not in _COPIES]
         texts = [f'"{c}" LIKE \'%{before}{bare}"%\'' for c in lists for before in ('"', ":")]
         for tests, queries in ((links, by_key), (texts, by_mention)):
@@ -286,7 +292,12 @@ class _Rows:
                 column = _POSITIONS[table]
                 self.groups |= {(table, row[column] if column else None) for row in (e["old"], e["new"]) if row}
             {"i": self._created, "u": self._updated, "d": self._deleted}[e["op"]](table, e)
+        self.kept[:] = [k for k in self.kept if not self._went_along(k)]
         self._renumber()
+
+    def _went_along(self, item: dict) -> bool:
+        owner = _PARTS.get(item["table"])
+        return bool(owner) and read_row(self.conn, "steps", {"id": f"'{item['key'][owner]}'"}) is None
 
     def _set(self, table: str, key: dict, column: str, literal: str) -> None:
         try:

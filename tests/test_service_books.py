@@ -3,6 +3,7 @@
 import builders
 import pytest
 from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, FakeChat, all_marks, fake_id
+from fake_models import FakeModels
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service
@@ -10,7 +11,7 @@ from novel_platform.storage import cardstore, changes, chapterstore, docs, novel
 
 
 def make(tmp_path, guide=GUIDE):
-    svc = Service(tmp_path, lambda: FakeChat(responses=[]), guide, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), guide, plan_guide=PLAN_GUIDE)
     return svc, svc.create_novel("书")
 
 

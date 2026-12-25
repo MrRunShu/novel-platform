@@ -1,4 +1,4 @@
-"""十家模型服务商、四种接口。加一家：在 PROVIDERS 里加一行；加一种接口：写一个 _make_ 函数和一个 Interface。
+"""十家模型服务商、四种接口。加一家：在 PROVIDERS 里加一行；加一种接口：写一个 _make_、一个 _list_ 函数和一个 Interface。
 
 各家的包都在用到时才导入：没装的那几家只是不能选，不影响启动。
 """
@@ -11,7 +11,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 from importlib.util import find_spec
+from typing import NamedTuple
 
+import httpx
 from langchain_core.language_models import BaseChatModel
 from pydantic import SecretStr
 
@@ -21,19 +23,35 @@ EFFORTS = ("low", "medium", "high")  # 界面只有这三档；模型多出来�
 _NO_KEY = SecretStr("not-needed")
 _log = logging.getLogger(__name__)
 _LIMITS = {"timeout": 180, "max_retries": 1}
+# 2026-12-25 查过 Google 的弃用页：现在的稳定版。换型号要重建技巧索引（索引记着型号，会自己重建）：不同型号的向量不能放在一起比
+GOOGLE_EMBED_MODEL = "gemini-embedding-2"
+_LIST_SECONDS = 20  # 作者点了「验证」在等
+_CLAUDE_OUTPUT = 32_000  # 不写的话，库对不认识的新模型只要 4096，长一点的章会被截断；思考也算在里面
 _ENV_PREFIXES = ("OPENAI_", "ANTHROPIC_", "DEEPSEEK_", "GOOGLE_", "GEMINI_")
 _env_lock = threading.Lock()
 # LangChain 的资料里，OpenAI 这两档写的是上下文总长；官方写明最多能输入的是后面的数（2026-12-25 核实）
 _INPUT_OF_TOTAL = {1_050_000: 922_000, 400_000: 272_000}
 
 
+Listed = tuple[str, int | None]  # 服务商列出来的一个模型：名字、最多能输入多少 token（没说是 None）
+
+
+class NotAModelService(Exception):
+    """这个地址有回应，但回的不是模型列表。"""
+
+
 @dataclass(frozen=True)
 class Interface:
-    """一种接口：要装哪个包、怎么建模型对象。make 收（模型名、密钥、地址、思考强度，空串是不指定）。"""
+    """一种接口：要装哪个包、怎么建模型对象、怎么问服务商有哪些模型。
+
+    make 收（模型名、密钥、地址、思考强度，空串是不指定）。lister 收（密钥、地址），联网去问；
+    出错抛 httpx 的异常或 NotAModelService，密钥不对一定要报错。
+    """
 
     package: str  # pip 里的名字
     module: str
     make: Callable[[str, SecretStr, str, str], BaseChatModel]
+    lister: Callable[[str, str], list[Listed]]
 
     def build(self, model: str, key: SecretStr, base_url: str, effort: str) -> BaseChatModel:
         with _provider_env_hidden():
@@ -79,11 +97,18 @@ class Provider:
 
     def build(self, model: str, key: SecretStr | None, base_url: str = "", effort: str = "") -> BaseChatModel:
         """建模型对象，不联网。没装包时抛 ImportError；思考强度模型不支持就不传，免得服务商拒绝整个请求。"""
+        effort = effort if effort in self.facts(model).efforts else ""
+        return self.interface.build(model, key or _NO_KEY, self._address(base_url), effort)
+
+    def list_models(self, key: SecretStr | None, base_url: str = "") -> list[Listed]:
+        """联网问这家有哪些模型；不花钱，所以也拿它验证密钥。出错时抛什么见 Interface。"""
+        return self.interface.lister((key or _NO_KEY).get_secret_value(), self._address(base_url))
+
+    def _address(self, base_url: str) -> str:
         address = base_url or self.default_url
         if not address:  # 不给地址的话，库会用 OpenAI 的，把密钥发到那里
             raise InvalidInput("请填写 API 地址。")
-        effort = effort if effort in self.facts(model).efforts else ""
-        return self.interface.build(model, key or _NO_KEY, address, effort)
+        return address
 
     def facts(self, model: str) -> ModelFacts:
         """先信 LangChain 随包带的模型资料，它没有的才用自己写的。"""
@@ -135,20 +160,84 @@ def _make_openai(model: str, key: SecretStr, url: str, effort: str) -> BaseChatM
 
 
 def _make_anthropic(model: str, key: SecretStr, url: str, effort: str) -> BaseChatModel:
-    # 没核实：本机没装 langchain-anthropic，这里的参数名是凭记忆写的，装上以后要先试
     from langchain_anthropic import ChatAnthropic
 
     extra = {"effort": effort} if effort else {}
-    built = ChatAnthropic(model=model, api_key=key, base_url=url, stream_usage=True, **_LIMITS, **extra)
+    built = ChatAnthropic(
+        model=model, api_key=key, base_url=url, stream_usage=True, max_tokens=_CLAUDE_OUTPUT, **_LIMITS, **extra
+    )
+    built.max_tokens = min(_CLAUDE_OUTPUT, (built.profile or {}).get("max_output_tokens") or _CLAUDE_OUTPUT)
     # 它的客户端到第一次用才建，那时环境变量已经放回来了，所以现在就建好
     _ = built._client, built._async_client
     return built
 
 
-_DEEPSEEK = Interface("langchain-deepseek", "langchain_deepseek", _make_deepseek)
-_GOOGLE = Interface("langchain-google-genai", "langchain_google_genai", _make_google)
-_OPENAI = Interface("langchain-openai", "langchain_openai", _make_openai)
-_ANTHROPIC = Interface("langchain-anthropic", "langchain_anthropic", _make_anthropic)
+class Embedder(NamedTuple):
+    embed_documents: Callable[[list[str]], list[list[float]]]
+    embed_query: Callable[[str], list[float]]
+
+
+def google_embeddings(key: SecretStr, url: str) -> Embedder:
+    """Google 的向量接口（技巧检索用）。没有超时：已装的 langchain-google-genai 4.4.3 不认。
+    这个型号不看 task_type，哪边是搜的话、哪边是被搜的资料要写在文字里，格式是官方文档定的。"""
+    with _provider_env_hidden():
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+        google = GoogleGenerativeAIEmbeddings(model=GOOGLE_EMBED_MODEL, google_api_key=key, base_url=url)
+    return Embedder(
+        lambda texts: google.embed_documents([f"title: none | text: {t}" for t in texts]),
+        lambda text: google.embed_query(f"task: search result | query: {text}"),
+    )
+
+
+def _get(url: str, headers: dict[str, str]) -> httpx.Response:
+    answer = httpx.get(url, headers=headers, timeout=_LIST_SECONDS)
+    if not answer.is_success:  # 不用 raise_for_status：它的报错里没有服务商说的话
+        raise httpx.HTTPStatusError(answer.text, request=answer.request, response=answer)
+    return answer
+
+
+def _ask_list(url: str, headers: dict[str, str], field: str, name: str) -> list[dict]:
+    """取回列表里的每一项；field 是装列表的字段，name 是每一项里放名字的字段。
+    直接发请求，不用各家的库：四种接口都只是带着密钥取一个 JSON，库还会悄悄用上别的软件的环境变量。"""
+    answer = _get(url, headers)
+    try:
+        items = answer.json()[field]
+        if isinstance(items, list) and all(isinstance(m[name], str) for m in items):
+            return items
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise NotAModelService(url)
+
+
+def _list_openai(key: str, url: str) -> list[Listed]:
+    items = _ask_list(f"{url}/models", {"Authorization": f"Bearer {key}"}, "data", "id")
+    return [(m["id"], m.get("context_length")) for m in items]
+
+
+def _list_openrouter(key: str, url: str) -> list[Listed]:
+    # 它的模型列表谁都能看，看不出密钥对不对，所以另外问一次这把密钥
+    _get(f"{url}/key", {"Authorization": f"Bearer {key}"})
+    return _list_openai(key, url)
+
+
+def _list_anthropic(key: str, url: str) -> list[Listed]:
+    headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    items = _ask_list(f"{url}/v1/models?limit=1000", headers, "data", "id")
+    return [(m["id"], m.get("max_input_tokens")) for m in items]
+
+
+def _list_google(key: str, url: str) -> list[Listed]:
+    items = _ask_list(f"{url}/v1beta/models?pageSize=1000", {"x-goog-api-key": key}, "models", "name")
+    chat = [m for m in items if "generateContent" in m.get("supportedGenerationMethods", [])]
+    return [(m["name"].removeprefix("models/"), m.get("inputTokenLimit")) for m in chat]
+
+
+_DEEPSEEK = Interface("langchain-deepseek", "langchain_deepseek", _make_deepseek, _list_openai)
+_GOOGLE = Interface("langchain-google-genai", "langchain_google_genai", _make_google, _list_google)
+_OPENAI = Interface("langchain-openai", "langchain_openai", _make_openai, _list_openai)
+_OPENROUTER = Interface("langchain-openai", "langchain_openai", _make_openai, _list_openrouter)
+_ANTHROPIC = Interface("langchain-anthropic", "langchain_anthropic", _make_anthropic, _list_anthropic)
 
 _IN_PACKAGE = ModelFacts(None)  # 上下文长度和档位在 LangChain 的模型资料里有，不另写
 _CLAUDE = ModelFacts(1_000_000, EFFORTS)
@@ -222,7 +311,7 @@ PROVIDERS: tuple[Provider, ...] = (
     Provider(
         "openrouter",
         "OpenRouter",
-        _OPENAI,
+        _OPENROUTER,
         "https://openrouter.ai/api/v1",
         (("google/gemini-3.6-flash", ModelFacts(1_048_576)), ("openai/gpt-4o-mini", ModelFacts(128_000))),
     ),

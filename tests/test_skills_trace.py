@@ -7,6 +7,7 @@ from pathlib import Path
 import builders
 import pytest
 from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_session, session_rows, write_skill
+from fake_models import FakeModels
 
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
@@ -35,7 +36,7 @@ def library(tmp_path_factory, monkeypatch):
 
 def chat_rows(tmp_path, said="聊聊技巧3"):
     chat = FakeToolChat(script=[ai_message("好")])
-    svc = Service(tmp_path, lambda: chat, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: chat), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     scope = f"volume:{builders.volume(tmp_path, nid)}"
     list(chat_send(svc, nid, scope, said))

@@ -14,6 +14,7 @@ from conftest import (
     session_rows,
     write_skill,
 )
+from fake_models import FakeModels
 
 from novel_platform.llm import context
 from novel_platform.llm.client import PROMPTS_DIR
@@ -38,7 +39,7 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script):
     chat = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, lambda: chat, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: chat), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     return svc, nid, f"volume:{builders.volume(tmp_path, nid)}", chat
 

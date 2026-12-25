@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 import builders
 import pytest
 from conftest import GUIDE, fake_id
+from fake_models import FakeModels
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service
@@ -89,14 +90,14 @@ def lost(outcome):
 
 
 def test_an_edit_can_be_undone_after_closing_and_reopening_the_app(tmp_path):
-    svc = Service(tmp_path, lambda: None, GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None), GUIDE)
     nid = svc.create_novel("书")
     ref = "doc:" + docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["id"]
     docs.write_doc(tmp_path, nid, ref[4:], "原文")
     change_id = changes.apply_write(tmp_path, nid, ref, "改过", "ai", svc.categories)
     db.dispose(tmp_path, nid)
 
-    again = Service(tmp_path, lambda: None, GUIDE)
+    again = Service(tmp_path, FakeModels(lambda: None), GUIDE)
     assert again.undo_change(nid, change_id) == DONE
     assert docs.get_doc(tmp_path, nid, ref[4:])["text"] == "原文"
     db.dispose(tmp_path, nid)

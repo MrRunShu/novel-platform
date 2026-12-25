@@ -1,9 +1,7 @@
 import { nextTick, reactive } from "vue";
-import { api, errorText } from "../api.js";
 
 // 聊天面板和各页面共用的状态。book 是地址里现在这本书；quote 和 notes 记着自己属于哪本书，换到别的书就看不到、也发不出去。
 // quote 是用户点了"引用"的那段内容：{novelId, ref, text}，聊天输入框用 quoteNow 读它。showTick 加一是页面请聊天栏露出来。
-// model 是全局的模型选择（不属于某个对话）：多个页面的输入区共用一份，只请求一次。
 // outbox 是页面想放进某个对话的消息（写完一章的概述和确认卡）：对话面板可能没打开、或正在换对话，
 // 所以先放这里，由对应对话加载完后自己取走。
 // notes 是随下一条消息一起发给 AI 的补充说明条 [{id, novelId, scope, label, text}]（比如拒绝建议卡时说的原因），发出去就清掉，服务端不存。
@@ -35,7 +33,6 @@ export const chat = reactive({
   suggestTick: 0,
   applyTick: 0,
   applyScope: "",
-  model: { current: null, options: [], loaded: false, error: "" },
 });
 
 export const refreshSuggestions = () => chat.suggestTick++;
@@ -91,34 +88,3 @@ export const setQuote = (quote) => {
   chat.showTick++;
 };
 export const quoteNow = () => (chat.quote && inBook(chat.quote) ? chat.quote : null);
-
-function applyModel({ current, options }) {
-  Object.assign(chat.model, { current, options, error: "" });
-}
-
-// 失败后 inflight 要清掉：否则永远拿着那次失败的结果，重试不会再发请求
-let inflight = null;
-export function loadModel() {
-  inflight ??= api("GET", "/model")
-    .then(applyModel)
-    .catch((e) => {
-      inflight = null;
-      chat.model.error = errorText(e);
-    })
-    .finally(() => {
-      chat.model.loaded = true;
-    });
-  return inflight;
-}
-
-// 选同一家就不用请求；型号用这家的默认型号。失败时把原因放进 chat.model.error，模型菜单里显示
-export async function chooseModel(option) {
-  if (chat.model.current?.provider === option.id) return true;
-  try {
-    applyModel(await api("PUT", "/model", { provider: option.id, model: option.default_model }));
-    return true;
-  } catch (e) {
-    chat.model.error = errorText(e);
-    return false;
-  }
-}

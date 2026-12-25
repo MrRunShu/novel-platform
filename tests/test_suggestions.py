@@ -5,6 +5,7 @@ from unittest.mock import ANY
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, leave_opening
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from test_chat import make as make_chat
 from test_chat import new_card, say
@@ -17,7 +18,7 @@ from novel_platform.storage import cardplan, cardstore, chapterstore, shelf
 
 
 def make(tmp_path):
-    svc = Service(tmp_path, lambda: FakeToolChat(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeToolChat(script=[])), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     leave_opening(svc, nid)
     return svc, nid
@@ -99,7 +100,7 @@ def test_replan_reject_through_the_route_brings_back_the_old_plan(tmp_path):
     svc, nid = make(tmp_path)
     cid = add(tmp_path, nid, "# 卡", chapters=("老任务",), endpoint="老终点")
     old = cardplan.read_plan(tmp_path, nid, cid)
-    svc.get_model = lambda: FakeToolChat(script=[])
+    svc.models = FakeModels(lambda: FakeToolChat(script=[]))
     cardplan.replace_plan(tmp_path, nid, cid, {"endpoint": "新终点", "chapters": [{"task": "甲"}, {"task": "乙"}]})
     client = TestClient(create_app(svc))
     assert client.get(url(nid, "/suggestions")).json()[0]["state"] == "replan"

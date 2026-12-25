@@ -69,9 +69,9 @@ def delete(s: Session, ref: str) -> None:
 # ---- 待确认 ----
 
 
-def drop_unused(s: Session, gone: list[str] = ()) -> None:
+def drop_unused(s: Session, gone: list[str] = ()) -> list[dict]:
     """清掉推演带出来、作者还没点头、现在没有一步用着的新条目和新人物。还没登记的步带出来的先不动；gone 是当作已经没有的步。
-    作者往上加过东西的、被别的设定指着的不清，算作者收下了。"""
+    作者往上加过东西的、被别的设定指着的不清，算作者收下了。返回清掉了哪些 [{ref, name}]。"""
     used = set(s.scalars(select(StepUse.target).where(StepUse.step_id.not_in(gone))))
     waiting = set(s.scalars(select(Step.id).where(Step.registered.is_(False), Step.id.not_in(gone))))
     doomed = {
@@ -81,7 +81,7 @@ def drop_unused(s: Session, gone: list[str] = ()) -> None:
         if row.prev is None and row.from_step not in waiting and fields.ref_of(row) not in used
     }
     if not doomed:
-        return
+        return []
     others = [(row, _owner(row), repr(_cells(row))) for model in _HOLDERS for row in s.scalars(select(model))]
     while True:
         told = [text for row, owner, text in others if row.state == "" and owner not in doomed]
@@ -91,6 +91,7 @@ def drop_unused(s: Session, gone: list[str] = ()) -> None:
             fields.settle(s, doomed.pop(obj_id))
     for row in doomed.values():
         s.delete(row)
+    return [{"ref": fields.ref_of(row), "name": row.name} for row in doomed.values()]
 
 
 _HOLDERS = (Entry, EntryRule, Character, PersonItem, SettingChange)

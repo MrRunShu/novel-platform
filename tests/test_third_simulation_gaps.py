@@ -6,6 +6,7 @@ import json
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -20,7 +21,7 @@ from novel_platform.writing import bundle
 @pytest.fixture
 def env(tmp_path):
     model = FakeChat(responses=[])
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     nid = svc.create_novel("书")
     return svc, nid, builders.volume(tmp_path, nid), model
 

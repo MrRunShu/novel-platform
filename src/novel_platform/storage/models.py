@@ -429,6 +429,9 @@ class Stage(Base):
     position: Mapped[str] = mapped_column(Text)
     # 空＝正式的；不空＝AI 展开这一张梗概得来的草稿，作者还没采纳
     draft_of: Mapped[str | None] = mapped_column(ForeignKey("stages.id", ondelete="CASCADE"), default=None)
+    lineup: Mapped[str] = mapped_column(
+        Text, default=""
+    )  # 加进来时这一列有哪些阶段，按先后，见 route_order.keep_stage_order
     name: Mapped[str] = mapped_column(Text, default="")  # 空＝推出来的步还没归过阶段
     premise: Mapped[str] = mapped_column(Text, default="")  # 作者写的梗概原话
     intro: Mapped[str] = mapped_column(Text, default="")
@@ -674,6 +677,9 @@ class PersonItem(Base):
     person_id: Mapped[str] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"))
     column: Mapped[str] = mapped_column(Text)  # 能力 / 状态 / 资源 / 关系
     name: Mapped[str] = mapped_column(Text, default="")  # 关系没有名字
+    old_names: Mapped[list[str]] = mapped_column(
+        JSON, default=list
+    )  # 作者改名以前叫过什么：路线图上撤回来的步还用着旧叫法
     to_person_id: Mapped[str | None] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), default=None)
     note: Mapped[str] = mapped_column(Text, default="")
     unit: Mapped[str] = mapped_column(Text, default="")  # 数量的单位，只有资源用

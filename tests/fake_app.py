@@ -15,15 +15,20 @@ from pathlib import Path
 import this_copy
 from conftest import FakeChat, FakeToolChat, ai_message, plan_reply, write_skill
 from fake_embedder import FakeEmbedder
+from fake_keys import MemoryKeys
+from fake_models import FakeModels
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from pydantic import SecretStr
 
 from novel_platform.app import create_app
-from novel_platform.config import Settings
-from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
+from novel_platform.llm.client import PROMPTS_DIR, load_prompt
+from novel_platform.llm.models import Models
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.providers import Interface, ModelFacts, Provider
 from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import cardstore, chapterstore, chat_sessions, docs, ids, lines, novels, seeds, shelf
+from novel_platform.storage.app_settings import SettingsStore
 
 this_copy.check()
 
@@ -405,11 +410,25 @@ def seed(svc: Service) -> dict:
     return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
 
 
-def make_service(root: Path, model=None) -> Service:
+def _demo_models(key: str, url: str):
+    """假服务商：密钥以 demo 开头才认；还多列一个没有内置的模型。"""
+    if not key.startswith("demo"):
+        raise PermissionError(f"API key not valid: {key}")
+    return [("示例模型", 128_000), ("另一个模型", None)]
+
+
+_DEMO = Interface("langchain-core", "langchain_core", lambda *_: ScriptedChat(responses=[""]), _demo_models)
+# 设置页里能走一遍连接、选模型的假服务商：前一家启动时已经连上，后一家留着填密钥
+PROVIDERS = (
+    Provider("demo", "示例服务商", _DEMO, "https://demo.test", (("示例模型", ModelFacts(128_000)),)),
+    Provider("spare", "备用服务商", _DEMO, "https://spare.test", (("备用模型", ModelFacts(1_000_000)),)),
+)
+
+
+def make_service(root: Path, models) -> Service:
     guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    model = model or ScriptedChat(responses=[""])
-    return Service(root, lambda: model, guide, plan_guide)
+    return Service(root, models, guide, plan_guide)
 
 
 WORLD_SESSION, VOLUME_SESSION = "示例对话", "女骑士的悲剧"
@@ -430,7 +449,8 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
         ai_message("", ("find_skills", {"query": query})),
         ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),
     ]
-    scripted = make_service(svc.root, FakeToolChat(script=script))
+    scripted_chat = FakeToolChat(script=script)
+    scripted = make_service(svc.root, FakeModels(lambda: scripted_chat))
     made = {}
     for key, title, scope, text in (
         ("world_session", WORLD_SESSION, "world", "先聊聊世界观"),
@@ -464,10 +484,10 @@ def build(root: Path):
     """(应用, 预置数据的 id)：测试和命令行共用。技巧库指向数据文件夹里的示例库、向量化用假的（不联网、不调真接口）。"""
     os.environ["SKILLS_DIR"] = str(make_demo_library(root))
     FakeEmbedder().install()
-    svc = make_service(root)
-    # 页面右下角的"选择模型"要读 /api/model：给一个没有密钥的选择器，页面不报 400；真正的回复仍来自 ScriptedChat
-    settings = Settings(root, "", "fake", "deepseek", "", "")
-    return create_app(svc, ModelSelector(settings, root)), seed(svc)
+    models = Models(SettingsStore(root / "settings" / "app_settings.json", MemoryKeys()), PROVIDERS)
+    models.connect("demo", SecretStr("demo-key-1234567890"))
+    svc = make_service(root, models)
+    return create_app(svc), seed(svc)
 
 
 def main() -> None:

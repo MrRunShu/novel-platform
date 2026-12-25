@@ -1,13 +1,12 @@
-"""和书的内容无关的辅助路由：总览、最近打开、撤销、模板表、模型选择。"""
+"""和书的内容无关的辅助路由：总览、最近打开、撤销、模板表。"""
 
 from datetime import date
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from pydantic import BaseModel
 
-from novel_platform import errors, overview, templates
-from novel_platform.api.common import NonBlank, Svc
-from novel_platform.llm.client import ModelSelector
+from novel_platform import overview, templates
+from novel_platform.api.common import Svc
 from novel_platform.skills import switches
 from novel_platform.storage import changes, novels, requests, state
 
@@ -16,11 +15,6 @@ router = APIRouter(prefix="/api")
 
 class ConfirmIn(BaseModel):
     confirm: bool = False  # 作者看过清单、点了确定
-
-
-class ModelChoiceIn(BaseModel):
-    provider: str
-    model: NonBlank
 
 
 @router.get("/novels/{novel_id}/overview")
@@ -75,26 +69,3 @@ def get_skill_switches():
 @router.get("/genres")
 def get_genres():
     return novels.read_genres_whitelist()
-
-
-# ---- 模型选择：密钥只在 .env，这里只选提供方和型号 ----
-
-
-def _models(request: Request) -> ModelSelector:
-    models = request.app.state.models
-    if models is None:
-        raise errors.InvalidInput("未启用模型选择")
-    return models
-
-
-@router.get("/model")
-def get_model_choice(request: Request):
-    m = _models(request)
-    return {"current": m.current(), "options": m.options()}
-
-
-@router.put("/model")
-def put_model_choice(body: ModelChoiceIn, request: Request):
-    m = _models(request)
-    m.choose(body.provider, body.model)
-    return {"current": m.current(), "options": m.options()}

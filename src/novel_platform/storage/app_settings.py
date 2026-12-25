@@ -1,10 +1,8 @@
 """全软件一份的设置：连了哪些服务商、默认模型和各项任务用什么模型、聊天什么时候自动压缩。
 
-设置文件里没有密钥。密钥单独放在 KeyStore 后面：现在是设置文件旁边的一个本机文件，换成系统钥匙串时只换这个类。
+设置文件里没有密钥。密钥单独放在 KeyStore 后面：软件用系统的钥匙串，测试用内存里的。
 """
 
-import json
-import logging
 import os
 import threading
 import time
@@ -15,6 +13,8 @@ from pathlib import Path
 from typing import Literal, Protocol, TypeVar
 from urllib.parse import urlsplit
 
+import keyring
+from keyring.errors import NoKeyringError
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from novel_platform.errors import InvalidInput
@@ -25,13 +25,16 @@ else:
     import fcntl
 
 T = TypeVar("T")
-_log = logging.getLogger(__name__)
+KEYRING_SERVICE = "novel-platform"  # 改了它，用户存着的密钥就都找不到了
+_KEY_MAX = 1280  # Windows 的一条凭据最多 2560 字节，存的时候一个字符占两字节
 _TAIL = 4
 _TAIL_MIN_KEY = 12  # 比这短的密钥不给看末尾：四位已经占掉太多
 _RETRY_SECONDS = 1.0  # 杀毒软件、别的程序短暂占着文件时，重试这么久
 _LOCK_SECONDS = 10.0  # 等另一个进程写完最多等这么久
 _PAUSE = 0.005
+_SECRET_MIN = 8  # 比这短的不是真的密钥（本地服务随手填的 ollama 之类），去掉它会把正常的字也挖空
 _lock = threading.RLock()  # 放模块级：同一个文件可能有两个实例
+_seen: set[str] = set()  # 这次运行里经手过的密钥，给 hide_keys 用
 
 Effort = Literal["", "low", "medium", "high"]
 
@@ -64,6 +67,8 @@ class OwnModel(_Part):
 class ProviderEntry(_Part):
     base_url: str = ""  # 空是用这家的默认地址
     models: tuple[OwnModel, ...] = ()
+    favorites: tuple[str, ...] = ()  # 收藏的模型名
+    keyless: bool = False  # 地址换了、密钥还没换好：存着的那把是旧地址的，不能用
 
 
 class AppSettings(_Part):
@@ -80,6 +85,35 @@ class Access:
     base_url: str
     key: SecretStr | None
 
+    @property
+    def tail(self) -> str | None:
+        """密钥的末尾几位，能给人看；None 是没填，密钥太短时是空串。"""
+        if self.key is None:
+            return None
+        text = self.key.get_secret_value()
+        return text[-_TAIL:] if len(text) >= _TAIL_MIN_KEY else ""
+
+
+def hide_keys(text: str) -> str:
+    """把经手过的密钥原文从一段文字里去掉，还没存下的也算。写日志、给页面看服务商的报错之前过一遍。"""
+    with _lock:
+        keys = sorted(_seen, key=len, reverse=True)  # 先换长的：一把密钥可能是另一把的开头
+    for key in keys:
+        text = text.replace(key, "（密钥已隐藏）")
+    return text
+
+
+def checked_access(key: SecretStr | None, base_url: str) -> Access:
+    """用户填的密钥和地址：去掉首尾空白，不合格就拒绝。之后 hide_keys 认得这把密钥。"""
+    return Access(_clean_url(base_url), _remember(_clean_key(key)))
+
+
+def _remember(key: SecretStr | None) -> SecretStr | None:
+    if key and len(text := key.get_secret_value()) >= _SECRET_MIN:
+        with _lock:
+            _seen.add(text)
+    return key
+
 
 class KeyStore(Protocol):
     """SettingsStore 调用时已经拿着锁，实现里不用再锁。"""
@@ -92,43 +126,35 @@ class KeyStore(Protocol):
         """没有这一家也不报错。"""
 
 
-class FileKeyStore:
-    """密钥放在本机一个 JSON 文件里，明文；靠用户目录的权限保护。文件坏了时读会报错，写会直接盖掉它。"""
-
-    def __init__(self, path: Path):
-        self._path = Path(path)
+class KeyringStore:
+    """密钥放在系统的钥匙串里（Windows 是凭据管理器）。没有能用的钥匙串就报错，不退回明文文件。"""
 
     def get(self, provider: str) -> SecretStr | None:
-        key = self._read().get(provider)
-        return SecretStr(key) if key else None
+        text = _in_keyring(keyring.get_password, *_entry_name(provider))
+        return SecretStr(text) if text else None
 
     def set(self, provider: str, key: SecretStr) -> None:
-        _write_durably(self._path, json.dumps({**self._read_or_empty(), provider: key.get_secret_value()}))
+        _in_keyring(keyring.set_password, *_entry_name(provider), key.get_secret_value())
 
     def delete(self, provider: str) -> None:
-        if self._path.exists():
-            left = {k: v for k, v in self._read_or_empty().items() if k != provider}
-            _write_durably(self._path, json.dumps(left))
-
-    def _read(self) -> dict[str, str]:
-        text = _read_text(self._path)
-        keys = {} if text is None else _parse_keys(text)
-        if keys is None:
-            raise InvalidInput(f"密钥文件已损坏，请重新填写 API 密钥：{self._path}")
-        return keys
-
-    def _read_or_empty(self) -> dict[str, str]:
-        """只给写用：坏了的文件救不回来，留着它用户就没法重新填。"""
-        return _parse_keys(_read_text(self._path) or "{}") or {}
+        if self.get(provider):
+            _in_keyring(keyring.delete_password, *_entry_name(provider))
 
 
-def _parse_keys(text: str) -> dict[str, str] | None:
-    """坏了返回 None，不抛 JSON 的异常：它带着整份原文。"""
+def _entry_name(provider: str) -> tuple[str, str]:
+    """(服务名, 用户名)。每家一个服务名：几家共用一个的话，Windows 上每存一把都要把上一把挪走重写。"""
+    return f"{KEYRING_SERVICE}/{provider}", provider
+
+
+def _in_keyring(do: Callable[..., T], *args: str) -> T:
     try:
-        keys = json.loads(text)
-    except ValueError:
-        return None
-    return keys if isinstance(keys, dict) and all(isinstance(v, str) for v in keys.values()) else None
+        return do(*args)
+    except NoKeyringError:
+        problem = "这台电脑没有可用的系统钥匙串，无法保存或读取 API 密钥。请启用系统的钥匙串或凭据管理器后重试。"
+    except Exception as exc:  # noqa: BLE001 各个系统的钥匙串抛的种类不一样
+        problem = f"读写系统钥匙串失败，请确认它没有被锁住或禁用后重试。原因：{hide_keys(str(exc))}"
+    # 在 except 外面抛：原来的异常里可能带着密钥
+    raise InvalidInput(problem)
 
 
 class SettingsStore:
@@ -138,11 +164,10 @@ class SettingsStore:
     读不了、写不了、文件坏了都抛 InvalidInput。这里不认识有哪些服务商，连接请走 llm.models.Models.connect。
     """
 
-    def __init__(self, path: Path, keys: KeyStore | None = None):
+    def __init__(self, path: Path, keys: KeyStore):
         self._path = Path(path)
-        self._keys = keys or FileKeyStore(self._path.with_name("api_keys.json"))
+        self._keys = keys
         self._depth = 0  # 同一个线程里嵌套拿锁的层数，由 _lock 保护
-        self._seen: set[SecretStr] = set()  # 见过的密钥，给 redact 用
 
     def read(self) -> AppSettings:
         """没有文件是全空的设置；文件坏了要报出来，当成没设置的话下一次写入会把用户的设置盖掉。"""
@@ -164,44 +189,38 @@ class SettingsStore:
             return None
         with self._locked():
             entry = self.read().providers.get(provider)
-            return Access(entry.base_url, self._key(provider)) if entry else None
-
-    def key_tail(self, provider: str) -> str | None:
-        """None 是没填密钥；密钥太短时是空串。"""
-        access = self.access(provider)
-        if access is None or access.key is None:
-            return None
-        text = access.key.get_secret_value()
-        return text[-_TAIL:] if len(text) >= _TAIL_MIN_KEY else ""
-
-    def redact(self, text: str) -> str:
-        """把密钥原文从一段文字里去掉。写日志、给页面看服务商的报错之前过一遍。永远不抛错：文件读不了时去掉见过的那些。"""
-        try:
-            for provider in self.read().providers:
-                self.access(provider)
-        except Exception:  # noqa: BLE001 它常在处理别的错误时用，自己再抛就把那个错误盖住了
-            _log.warning("读不到存着的密钥，只能去掉这次运行里见过的")
-        with _lock:
-            keys = [k.get_secret_value() for k in self._seen]
-        # 先换长的：一把密钥可能是另一把的开头
-        for key in sorted(keys, key=len, reverse=True):
-            text = text.replace(key, "（密钥已隐藏）")
-        return text
+            if entry is None:
+                return None
+            return Access(entry.base_url, None if entry.keyless else _remember(self._keys.get(provider)))
 
     def connect(self, provider: str, key: SecretStr | None, base_url: str = "") -> None:
         """连一家服务商，或换掉它的密钥和地址；手动加的模型留着。不验证密钥能不能用。"""
-        key = _clean_key(key)
-        base_url = _clean_url(base_url)
+        access = checked_access(key, base_url)
         with self._locked():
-            old = self.read().providers.get(provider, ProviderEntry())
-            # 先删旧密钥、最后存新密钥：中途断电最多是没填密钥，不会把一把密钥配到另一个地址上
+            before = self.read()
+            entry = before.providers.get(provider)
+            if entry and entry.base_url == access.base_url and not entry.keyless:
+                self._put_key(provider, access.key)
+                return
+            new = (entry or ProviderEntry()).model_copy(update={"base_url": access.base_url})
+            # 三步走：先记下新地址、标明存着的那把密钥不能用，再换密钥，最后去掉标记。
+            # 断在哪一步都不会把旧密钥发到新地址；密钥没存成就整个放回去
+            self._put_entry(provider, new.model_copy(update={"keyless": True}))
+            try:
+                self._put_key(provider, access.key)
+            except Exception:
+                self._change(lambda s: dict(before))
+                raise
+            self._put_entry(provider, new.model_copy(update={"keyless": False}))
+
+    def _put_key(self, provider: str, key: SecretStr | None) -> None:
+        if key:
+            self._keys.set(provider, key)
+        else:
             self._keys.delete(provider)
-            self._change(
-                lambda s: {"providers": {**s.providers, provider: old.model_copy(update={"base_url": base_url})}}
-            )
-            if key:
-                self._seen.add(key)
-                self._keys.set(provider, key)
+
+    def _put_entry(self, provider: str, entry: ProviderEntry) -> None:
+        self._change(lambda s: {"providers": {**s.providers, provider: entry}})
 
     def disconnect(self, provider: str) -> None:
         """移除一家：密钥、手动加的模型、用到它的分配一起清掉。"""
@@ -232,11 +251,22 @@ class SettingsStore:
 
         def change(s: AppSettings) -> dict:
             entry = _entry(s, provider)
-            left = tuple(m for m in entry.models if m.name != name)
+            left = {
+                "models": tuple(m for m in entry.models if m.name != name),
+                "favorites": tuple(f for f in entry.favorites if f != name),
+            }
             return {
-                "providers": {**s.providers, provider: entry.model_copy(update={"models": left})},
+                "providers": {**s.providers, provider: entry.model_copy(update=left)},
                 **_without(s, lambda c: (c.provider, c.model) == (provider, name)),
             }
+
+        self._change(change)
+
+    def set_favorite(self, provider: str, name: str, on: bool) -> None:
+        def change(s: AppSettings) -> dict:
+            entry = _entry(s, provider)
+            names = tuple(f for f in entry.favorites if f != name) + ((name,) if on else ())
+            return {"providers": {**s.providers, provider: entry.model_copy(update={"favorites": names})}}
 
         self._change(change)
 
@@ -263,12 +293,6 @@ class SettingsStore:
                 _entry(settings, needs)
             new = AppSettings.model_validate({**dict(settings), **change(settings)})
             _write_durably(self._path, new.model_dump_json(indent=2) + "\n")
-
-    def _key(self, provider: str) -> SecretStr | None:
-        key = self._keys.get(provider)
-        if key:
-            self._seen.add(key)
-        return key
 
     @contextmanager
     def _locked(self) -> Iterator[None]:
@@ -325,6 +349,8 @@ def _clean_key(key: SecretStr | None) -> SecretStr | None:
     # 请求头只能放这些字符；放过去的话，编码报错会带着密钥原文
     if not all("!" <= c <= "~" for c in text):
         raise InvalidInput("API 密钥里不能有空格、中文或换行。")
+    if len(text) > _KEY_MAX:
+        raise InvalidInput(f"API 密钥太长（{len(text)} 个字符，最多 {_KEY_MAX} 个），请检查是不是多粘了内容。")
     return SecretStr(text) if text else None
 
 
@@ -401,7 +427,7 @@ def _write_durably(path: Path, text: str) -> None:
     """
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     with _readable_errors(path):
-        for left in path.parent.glob(f"{path.name}.*.tmp"):  # 拿着锁还在的，是断电留下的；里面可能有密钥
+        for left in path.parent.glob(f"{path.name}.*.tmp"):  # 拿着锁还在的，是断电留下的
             left.unlink(missing_ok=True)
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

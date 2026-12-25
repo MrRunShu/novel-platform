@@ -6,6 +6,8 @@
 
 import string
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -75,6 +77,8 @@ class Column:
         previous = self.rows[at - 1].position if at else ""
         row.position = _after(previous, self.rows[at].position if before is not None else None)
         self.rows.insert(at, row)
+        if isinstance(row, Stage) and not row.lineup:
+            row.lineup = " ".join(x.id for x in self.stages)
 
     def end_of(self, stage: Stage) -> Stage | None:
         """排到这个阶段最后，就是排到谁前面。"""
@@ -114,3 +118,65 @@ def column_of(s: Session, row: Stage | Step) -> Column:
         for x in s.scalars(select(model).where(model.card_id == row.card_id, model.draft_of.is_(row.draft_of)))
     ]
     return Column(same)
+
+
+# ---- 还原改动以后 ----
+
+_KEPT = "前后的分界后来又调过，保留现在的"
+
+
+@contextmanager
+def keep_stage_order(s: Session, tables: set[str]) -> Iterator[list[dict]]:
+    """包着一次还原。步的位置永不改，先后不会乱；阶段的分界能挪，把一条挪回原处可能越过后来挪过的另一条，两个阶段就倒了过来。
+    倒了的那一列保留还原以前的分界；这次才放回来的阶段插在它该在的地方，先空着。给出的清单里写明是哪几个。"""
+    notes: list[dict] = []
+    if "stages" not in tables:
+        yield notes
+        return
+    before = {x.id: x.position for x in s.scalars(select(Stage))}
+    yield notes
+    s.expire_all()
+    cards = set(s.scalars(select(Stage.card_id)))
+    found = {drafts: columns(s, list(cards), drafts=drafts) for drafts in (False, True)}
+    for column in (x for each in found.values() for card in each.values() for x in card):
+        if not _turned(column, before):
+            continue
+        told = [x for x in column.stages if x.position != before.get(x.id, x.position)]
+        for stage in told:
+            stage.position = before[stage.id]
+        column.rows.sort(key=lambda x: (x.position, x.id))
+        for stage in [x for x in column.stages if x.id not in before]:
+            if spot := _should_be_before(column, stage):
+                column.put(stage, spot[0])
+                told.append(stage)
+        notes += [{"table": "stages", "key": {"id": x.id}, "column": "position", "reason": _KEPT} for x in told]
+    s.flush()
+
+
+def _goes_first(one: Stage, other: Stage) -> bool | None:
+    """两个阶段一起在图上时谁在前；从没有哪一个加进来时另一个也在，就不知道。"""
+    for lineup in (one.lineup.split(), other.lineup.split()):
+        if one.id in lineup and other.id in lineup:
+            return lineup.index(one.id) < lineup.index(other.id)
+    return None
+
+
+def _turned(column: Column, before: dict[str, str]) -> bool:
+    stages = column.stages
+    for i, one in enumerate(stages):
+        for other in stages[i + 1 :]:
+            both = one.id in before and other.id in before
+            if (before[one.id] > before[other.id]) if both else _goes_first(one, other) is False:
+                return True
+    return False
+
+
+def _should_be_before(column: Column, stage: Stage) -> tuple[Stage | None] | None:
+    """放回来的阶段站错了地方时，该排到哪个阶段前面（None 是最后）；没站错返回 None。"""
+    stages = column.stages
+    at = stages.index(stage)
+    late = [x for x in stages[:at] if _goes_first(stage, x)]
+    early = [x for x in stages[at + 1 :] if _goes_first(x, stage)]
+    if late:
+        return (late[0],)
+    return (column.end_of(early[-1]),) if early else None

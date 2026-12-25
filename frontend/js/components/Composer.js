@@ -1,8 +1,10 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { ANNOTATION, draftsOf, hasIdeaDraft, isBodyNote } from "../annotations.js";
-import { LABELS } from "../labels.js";
-import { addNote, chat, chooseModel, loadModel, notesOf, quoteNow, removeNote, setQuote } from "../stores/chat.js";
+import { errorText } from "../api.js";
+import { LABELS, SETTINGS } from "../labels.js";
+import { addNote, chat, notesOf, quoteNow, removeNote, setQuote } from "../stores/chat.js";
+import { changeSettings, loadSettings, settings, usableModels } from "../stores/settings.js";
 import Icon from "./Icon.js";
 import PopMenu from "./PopMenu.js";
 
@@ -33,7 +35,7 @@ export default {
     const modifierOn = ref(true);
     const quote = computed(quoteNow);
     watch(() => props.modifier?.ref, () => (modifierOn.value = true));
-    onMounted(loadModel);
+    onMounted(loadSettings); // 每次都重取：刚在设置里改过的要看得到
     // 别处请输入框里先放一句话（见 stores/chat.js 的 fill）：取走就清掉；框里已经写了字就不覆盖
     watch(
       () => (chat.fill?.novelId === chat.book && (chat.fill.anyPage || props.scope === "world") ? chat.fill : null),
@@ -54,9 +56,11 @@ export default {
       if (props.locked) return LABELS.composerBusy;
       return quote.value ? "想怎么改这一段？直接说" : "想改什么、想聊什么，直接说";
     });
-    const modelLabel = computed(
-      () => chat.model.options.find((o) => o.id === chat.model.current?.provider)?.label ?? chat.model.current?.provider ?? "选择模型",
+    const using = computed(() => settings.data?.tasks.chat.using);
+    const models = computed(() =>
+      usableModels().map((m) => ({ ...m, on: m.provider === using.value?.provider && m.model === using.value?.model })),
     );
+    const modelError = ref("");
 
     const nearLimit = computed(() => text.value.length >= COUNT_FROM);
     // 已经发给 AI、在等结果的批注（sending）聊天里已有那条消息，不再显示在输入框上方，也不随下一条消息发出
@@ -111,13 +115,19 @@ export default {
       },
     );
 
-    // 成功才收起菜单；失败留着，原因就显示在菜单里
-    async function pickModel(option, close) {
-      if (await chooseModel(option)) close();
+    // 只换「对话」用的模型。成功才收起菜单；失败留着，原因就显示在菜单里
+    async function pickModel({ provider, model }, close) {
+      modelError.value = "";
+      try {
+        await changeSettings("PUT", "/tasks/chat", { provider, model, effort: "" });
+        close();
+      } catch (e) {
+        modelError.value = errorText(e);
+      }
     }
 
     return {
-      chat, quote, tooMany, LABELS, notes, flash, removeNote, text, input, composing, modifierOn, nearLimit, canSend, placeholder, modelLabel, submit, stopReply, onEnter, setQuote, pickModel, loadModel, INPUT_MAX,
+      chat, quote, tooMany, LABELS, notes, flash, removeNote, text, input, composing, modifierOn, nearLimit, canSend, placeholder, settings, using, models, modelError, SETTINGS, submit, stopReply, onEnter, setQuote, pickModel, INPUT_MAX,
     };
   },
   template: `
@@ -146,21 +156,18 @@ export default {
           <button v-if="handover" type="button" class="honey" :class="{ 'honey--flash': flash }" :disabled="handoverDisabled" @click="$emit('handover')"><Icon name="sparkle" :size="18" />交给 AI</button>
 
           <div class="composer__right">
-            <PopMenu v-if="chat.model.options.length || chat.model.error" align="right" :width="200">
+            <PopMenu v-if="settings.data || settings.error" align="right" :width="300">
               <template #trigger="{ open, toggle }">
-                <button type="button" class="model-btn" :aria-expanded="open" @click="toggle">{{ modelLabel }}<Icon name="down" :size="14" :stroke="2.4" /></button>
+                <button type="button" class="model-btn" :aria-expanded="open" @click="toggle">{{ using?.model ?? SETTINGS.noModel }}<Icon name="down" :size="14" :stroke="2.4" /></button>
               </template>
               <template #default="{ close }">
-                <p v-if="chat.model.error" class="pop__error" role="alert">
-                  <Icon name="warn" :size="16" :stroke="1.8" /><span>{{ chat.model.error }}</span>
-                  <button v-if="!chat.model.options.length" type="button" class="soft-btn" @click="loadModel">重试</button>
+                <p v-if="modelError || settings.error" class="pop__error" role="alert">
+                  <Icon name="warn" :size="16" :stroke="1.8" /><span>{{ modelError || settings.error }}</span>
                 </p>
-                <button v-for="o in chat.model.options" :key="o.id" type="button" class="pop__item lit"
-                        :class="{ 'pop__item--on': o.id === chat.model.current?.provider }" :disabled="!o.has_key"
-                        :title="o.has_key ? '' : '未配置密钥'" @click="pickModel(o, close)">
-                  <span>{{ o.label }}<span v-if="!o.has_key" class="pop__hint">未配置密钥</span></span>
-                  <span v-if="o.id === chat.model.current?.provider" class="pop__check">✓</span>
+                <button v-for="m in models" :key="m.key" type="button" class="pop__item lit" :class="{ 'pop__item--on': m.on }" @click="pickModel(m, close)">
+                  <span>{{ m.label }}</span><span v-if="m.on" class="pop__check">✓</span>
                 </button>
+                <a class="pop__item lit" href="#/settings">{{ SETTINGS.open }}</a>
               </template>
             </PopMenu>
             <button v-if="busy" type="button" class="send-btn" aria-label="停止" @click="stopReply"><Icon name="stop" :size="18" /></button>

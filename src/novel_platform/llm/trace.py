@@ -27,6 +27,7 @@ from novel_platform.errors import BookVersionError, InvalidInput, NotFound
 from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_of, details
 from novel_platform.storage import activity, changelog, chat_sessions, ids, novels, state, transcript, turns
+from novel_platform.storage.app_settings import hide_keys
 from novel_platform.storage.files import file_lock
 
 SESSION_KEY = "chat_session"  # 运行配置 metadata 里放对话 id 的键
@@ -49,8 +50,26 @@ _KEY_LIKE = re.compile(
 
 
 def redact(text: str) -> str:
-    """错误原文落盘、给页面看之前过一遍，把像 key 的串换掉。"""
-    return _KEY_LIKE.sub("（密钥已隐藏）", text)
+    """错误原文落盘、给页面看之前过一遍：去掉用着的密钥，再去掉长得像密钥的串。"""
+    return _KEY_LIKE.sub("（密钥已隐藏）", hide_keys(text))
+
+
+def redact_logs() -> None:
+    """让这个程序的日志里不出现密钥：带异常的记录，异常原文可能是服务商的报错。对全部日志生效，启动时调一次。"""
+    logging.setLogRecordFactory(_safe_record)
+
+
+def _safe_record(*args, **kwargs) -> logging.LogRecord:
+    record = logging.LogRecord(*args, **kwargs)
+    if record.levelno < logging.WARNING and not record.exc_info:
+        return record  # 平常的一行（每个请求都有）里没有报错原文
+    try:
+        record.msg, record.args = redact(record.getMessage()), None
+    except (TypeError, ValueError):  # 参数和格式对不上：留给日志库照它的办法报，不能在这里打断干活的代码
+        return record
+    if record.exc_info:
+        record.exc_text = redact(logging.Formatter().formatException(record.exc_info))  # 已经有文字，各处不再自己写
+    return record
 
 
 def labels(role: str, tags: list[str]) -> dict:

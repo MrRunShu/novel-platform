@@ -56,13 +56,12 @@ def _titled(titles: list[str], width: int) -> str:
 
 def build(data_dir: Path) -> dict:
     """在 data_dir 里建好压力书，返回拼页面网址要用的各个 id。"""
-    # create_app 从环境变量读数据目录、技巧库目录和密钥；技巧库指到空的临时文件夹，免得往真库里写向量缓存；
-    # 密钥置空，建压力书不调任何真接口
+    # create_app 从环境变量读数据、技巧库和设置的目录；技巧库指到空的临时文件夹，免得往真库里写向量缓存；
+    # 设置也是空的：读不到用户的密钥，建压力书不调任何真接口
     wanted = {
         "DATA_DIR": str(data_dir),
         "SKILLS_DIR": tempfile.mkdtemp(prefix="stress_skills_"),
-        "DEEPSEEK_API_KEY": "",
-        "GOOGLE_API_KEY": "",
+        "SETTINGS_DIR": tempfile.mkdtemp(prefix="stress_settings_"),
     }
     old = {key: os.environ.get(key) for key in wanted}
     os.environ.update(wanted)

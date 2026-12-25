@@ -4,6 +4,7 @@ import sqlite3
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -51,7 +52,7 @@ def _files(folder):
 
 @pytest.fixture
 def client(tmp_path):
-    return TestClient(create_app(Service(tmp_path, lambda: None, GUIDE, PLAN_GUIDE)))
+    return TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), GUIDE, PLAN_GUIDE)))
 
 
 def test_nothing_in_an_old_book_changes_whatever_the_new_software_does(tmp_path, client):

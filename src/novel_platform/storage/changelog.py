@@ -189,6 +189,19 @@ def entries(conn: sqlite3.Connection, change_ids: Iterable[str]) -> list[dict]:
     ]
 
 
+def out_of_turn(conn: sqlite3.Connection, change_id: str, *, back: bool) -> str:
+    """撤（back 为真是恢复）这一次之前，得先撤（恢复）哪一次，返回它的说明；不用就是空串。
+    这次加的步后来被别的改动拿掉了，先撤这次、再撤那次，那些步会凭空回来；恢复时两次对调。"""
+    mine, other = ("d", "i") if back else ("i", "d")
+    row = conn.execute(
+        f"SELECT summary FROM {_CHANGES} WHERE id <> ? AND kind NOT IN ('{TURN}', '{UNDO}') "
+        f"AND (undone_by <> '') = ? AND id IN (SELECT change_id FROM {_LOG} WHERE tbl = 'steps' AND op = ? AND key IN "
+        f"(SELECT key FROM {_LOG} WHERE change_id = ? AND tbl = 'steps' AND op = ?)) ORDER BY created DESC LIMIT 1",
+        (change_id, back, other, change_id, mine),
+    ).fetchone()
+    return "" if row is None else row[0] or "没有说明的一次改动"
+
+
 def forget(conn: sqlite3.Connection, change_ids: Iterable[str], *, book: bool = True) -> None:
     """这几次改动的记录整个删掉；book 为假是 flow.db，那里没有 changes 表。"""
     given = (json.dumps(list(change_ids)),)

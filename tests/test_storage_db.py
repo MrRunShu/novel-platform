@@ -5,6 +5,7 @@ import threading
 import builders
 import pytest
 from conftest import GUIDE, fake_id
+from fake_models import FakeModels
 from sqlalchemy import select, text
 
 from novel_platform.errors import NotFound
@@ -51,7 +52,7 @@ def test_novels_create_makes_book_db_beside_the_checkpoints_file_name(tmp_path):
 
 
 def test_a_new_book_has_no_volume_and_nothing_on_its_shelf(tmp_path):
-    svc = Service(tmp_path, lambda: None, GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None), GUIDE)
     novel_id = svc.create_novel("乙")
     assert volumestore.list_volumes(tmp_path, novel_id) == []
     assert shelf.story_order(tmp_path, novel_id) == []
@@ -229,7 +230,7 @@ def test_session_on_missing_novel_is_not_found(tmp_path):
 
 
 def test_delete_novel_releases_the_database_file(tmp_path):
-    svc = Service(tmp_path, lambda: None, GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None), GUIDE)
     novel_id = svc.create_novel("乙")
     shelf.add_card(tmp_path, novel_id, fake_id("abc"), "x")  # 连接池里有开着的连接
     svc.delete_novel(novel_id)

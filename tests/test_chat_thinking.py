@@ -18,6 +18,7 @@ from conftest import (
     session_rows,
     write_skill,
 )
+from fake_models import ROOMY, FakeModels
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import Field
 
@@ -57,7 +58,7 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script, **kwargs):
     fake = kwargs.pop("model", None) or FakeToolChat(script=list(script), strict=True, **kwargs)
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     leave_opening(svc, nid)
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
@@ -274,12 +275,11 @@ def test_compressing_replaces_earlier_thoughts_with_a_short_note(tmp_path, monke
     svc, nid, fake = make(tmp_path, script)
     list(chat_send(svc, nid, "world", "第一句"))
     list(chat_answer(svc, nid, "world", "secondary"))
-    monkeypatch.setattr(compress, "COMPRESS_AT", 100)
     stored = stored_messages(svc, nid)
     now = HumanMessage("现在这句", id="now", additional_kwargs={"chat": {"text": "现在这句"}})
     older = HumanMessage("更早的" * 10, id="old", additional_kwargs={"chat": {"text": "更早"}})
-    monkeypatch.setattr(compress, "_recent_start", lambda messages: 1)
-    out, _ = compress.context_for([older, *stored, now], None, lambda text: "摘要")
+    monkeypatch.setattr(compress, "_start", lambda view, budget: 1)
+    out, _ = compress.fit([older, *stored, now], None, lambda *_: "摘要", compress.Budget(100, ROOMY))
     text = "\n".join(m.text for m in out)
     assert "很长的思考" not in text
     assert text.count("（回复前想过，原文已省略）") == 2 and "再想想" in text

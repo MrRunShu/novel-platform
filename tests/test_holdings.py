@@ -1,6 +1,7 @@
 """金手指带来的资源和人物状态先存成待确认的（resources.propose_holdings，聊天工具 propose_holdings 走它），作者采纳才算数。"""
 
 from conftest import CAST_GUIDE
+from fake_models import FakeModels
 
 from novel_platform.service import Service
 from novel_platform.storage import docs, lines, novels, pending, resources
@@ -14,7 +15,7 @@ GOLD = {
 
 def power_book(tmp_path):
     """主角派系里有罗兰、已经提过一次金手指的书。返回 (svc, nid, 罗兰的 id, 跳过的原因)。"""
-    svc = Service(tmp_path, lambda: None, CAST_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None), CAST_GUIDE)
     nid = svc.create_novel("书")
     faction = docs.find_by_name(tmp_path, nid, "主角派系", svc.categories)
     person = docs.add_person(tmp_path, nid, faction["id"], {"name": "罗兰", "tags": [], "body": "商人"})["id"]

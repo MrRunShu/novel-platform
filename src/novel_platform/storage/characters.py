@@ -107,6 +107,7 @@ def edit_item(s: Session, item_id: str, changed: dict) -> None:
     old = item.name
     _set_fixed(s, item, changed)
     if item.name != old:
+        item.old_names = [*(x for x in item.old_names or [] if x != item.name), old]
         route.rename_hold(s, ids.make_ref(fields.PERSON, item.person_id), item.column, old, item.name)
 
 

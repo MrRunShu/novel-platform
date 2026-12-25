@@ -5,6 +5,7 @@ import re
 from dataclasses import replace
 
 from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, leave_opening
+from fake_models import FakeModels
 from langchain_core.messages import ToolMessage
 
 from novel_platform.chat.tools import build_tools
@@ -29,7 +30,7 @@ class ReactingChat(FakeToolChat):
 
 def make(tmp_path, script):
     fake = ReactingChat(script=list(script))
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     leave_opening(svc, nid)
     return svc, nid, fake

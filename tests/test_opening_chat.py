@@ -16,6 +16,7 @@ from conftest import (
     talk_reply,
     volume_page,
 )
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from pydantic import Field
 from test_api_chat import _post, _sid, _sse
@@ -61,7 +62,7 @@ class Gated(FakeToolChat):
 def make(tmp_path, script=(), model=None):
     """两步的小指导文件（s1 写总纲、cast 写两个派系）。script 里的字符串是模型的回复，异常原样抛出。"""
     fake = model or Failing(script=[s if isinstance(s, Exception) else ai_message(s) for s in script], strict=True)
-    svc = Service(tmp_path, lambda: fake, CAST_GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), CAST_GUIDE, plan_guide=PLAN_GUIDE)
     return svc, svc.create_novel("书"), fake
 
 
@@ -148,7 +149,7 @@ def test_a_skipped_fixed_question_is_shown_with_its_reason(tmp_path):
         "ask", say="明白。", question="主角叫什么？", fixed=3, skipped=[{"n": 2, "reason": "你已经说过了"}]
     )
     fake = Failing(script=[ai_message(skipping)])
-    svc = Service(tmp_path, lambda: fake, MULTI_GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), MULTI_GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     first = send(svc, nid, "甲")  # 第 1 题回答完：模型决定跳过第 2 题
     assert spoken(first) == "明白。\n\n（先不问第 2 题：你已经说过了）\n\n主角叫什么？"
@@ -444,7 +445,7 @@ def test_opening_legacy_a_book_with_settings_but_no_records_does_not_start_over(
 def test_opening_legacy_a_book_whose_settings_are_all_written_is_finished_at_once(tmp_path):
     from conftest import GUIDE
 
-    svc = Service(tmp_path, lambda: Failing(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: Failing(script=[])), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     docs.write_doc(svc.root, nid, docs.find_by_name(svc.root, nid, "总纲", svc.categories)["id"], "已有的总纲")
     events = send(svc, nid, "你好")

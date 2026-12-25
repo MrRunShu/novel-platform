@@ -14,6 +14,8 @@ INTERRUPTED = "（这一步被中断了）"
 SKIPPED_BY_SAYING = "作者没有回答这张卡，直接说了别的话。"
 STOP_MARK = "（作者在这里点了停止）"
 ASK_TOOL = "ask_user"
+_SKILL_TOOLS = ("find_skills", "read_skill", "list_skills")  # 后两个是旧对话的历史里还有的旧工具
+_THOUGHT_NOTE = "（回复前想过，原文已省略）"
 # ask_user 的工具结果里，只有这几种开头说明卡真的到过作者面前（别的是"没弹出卡"之类给模型的话）
 # "作者点了「"带引号：点了停止时工具回的说明也以"作者点了"开头，那不是对卡的回答
 _ASKED_PREFIXES = ("作者的回答", "作者跳过", "作者点了「", "作者没有回答")
@@ -99,6 +101,42 @@ def last_material(messages: list) -> str:
         if isinstance(message, HumanMessage) and "material" in message.additional_kwargs:
             return message.additional_kwargs["material"]
     return ""
+
+
+# ---- 长原文用完换成占位 ----
+
+
+def _thought_forgotten(message):
+    """作者那一轮消息里、卡的回答后面的思考换成占位。"""
+    if isinstance(message, HumanMessage) and message.additional_kwargs.get("think", {}).get("event") == "thought":
+        content = context.without_thought(message.content, _THOUGHT_NOTE)
+    elif isinstance(message, ToolMessage) and any(e["event"] == "thought" for e in message.artifact or []):
+        content = f"{context.card_answer_part(message.content)}\n\n{_THOUGHT_NOTE}"
+    else:
+        return message
+    return message.model_copy(update={"content": content})
+
+
+def forgotten(message):
+    """早先轮次的长原文换成一句占位：查技巧的工具结果、作者那一轮消息里挑出的技巧、回复前的思考。
+    它们很长，用完就不该一直占着上下文。用 model_copy 生成新消息，不改传进来的那一份。"""
+    return _skills_forgotten(_thought_forgotten(message))
+
+
+def _skills_forgotten(message):
+    """技巧原文换成占位。新消息里技巧只在搜技巧的工具结果里；作者消息里的「挑出的技巧」一节是旧对话留下的。"""
+    if isinstance(message, HumanMessage) and message.additional_kwargs.get("picked"):
+        note = f"（这一轮挑过技巧「{'、'.join(message.additional_kwargs['picked'])}」，原文已省略）"
+        content = context.without_picked(message.content, note)
+        return message if content == message.content else message.model_copy(update={"content": content})
+    if not isinstance(message, ToolMessage) or message.name not in _SKILL_TOOLS:
+        return message
+    if message.name == "list_skills":
+        return message.model_copy(update={"content": "（看过技巧目录，原文已省略）"})
+    names = [n for e in message.artifact or [] if e["event"] == "skill_read" for n in e["data"]["names"]]
+    if not names:  # 没查到：结果本来就只有一句话
+        return message
+    return message.model_copy(update={"content": f"（查过技巧「{'、'.join(names)}」，原文已省略，需要时再查）"})
 
 
 # ---- 起草：作者的原话和稿子 ----

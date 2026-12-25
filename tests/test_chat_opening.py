@@ -10,6 +10,7 @@ from conftest import (
     usable_tools,
     write_skill,
 )
+from fake_models import FakeModels
 
 from novel_platform import overview
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
@@ -32,7 +33,7 @@ def skills(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script=()):
     fake = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     return svc, svc.create_novel(""), fake
 
 

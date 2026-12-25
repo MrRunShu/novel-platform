@@ -3,6 +3,7 @@
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -215,7 +216,7 @@ CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 
 def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(tmp_path):
     model = FakeChat(responses=[plan_reply(2), CHAPTER, "罗兰入席。"])
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     client = TestClient(create_app(svc))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
 
@@ -236,7 +237,7 @@ def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(t
 
 def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_holds_it(tmp_path, fake_embedder):
     """「全书第一章」按全书章号判断：书下的卡的第一章算，卷里的卡排在它后面就不算。"""
-    svc = Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     loose = builders.card(tmp_path, nid)
     in_volume = builders.card(tmp_path, nid, builders.volume(tmp_path, nid))

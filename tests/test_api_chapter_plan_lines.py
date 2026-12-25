@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import CAST_GUIDE, PLAN_GUIDE, fake_id
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -17,7 +18,7 @@ MISSING = fake_id("zzzz")
 @pytest.fixture
 def env(tmp_path):
     """一本书，一张卡，两个待写章、一个已写完的章，两条线。"""
-    client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), CAST_GUIDE, plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     shelf.add_card(tmp_path, nid, CARD, "# 甲卡\n正文")
     planned = [chapterstore.add_planned_chapter(tmp_path, nid, CARD)["id"] for _ in range(2)]

@@ -6,15 +6,17 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 
-from novel_platform.chat import loop
+from novel_platform.chat import compress, loop
 from novel_platform.chat.running import RunningReply
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import EMPTY_REPLY, load_prompt
 from novel_platform.llm.trace import thinking_of
+from novel_platform.llm.usage import estimate_tokens
 from novel_platform.skills import library, retrieve
 
 # 想一次最多调这么多次模型：搜好几次技巧也够，又不会没完
 _MAX_MODEL_CALLS = 33
+_TOOL_TOKENS = 200  # find_skills 的说明占的，往多里算
 
 
 @dataclass(frozen=True)
@@ -24,15 +26,30 @@ class Thought:
     skills: list[str]  # 搜到过的技巧标题，按先后，不重复
 
 
-def think(model: BaseChatModel, task: str, config: dict) -> Thought:
-    """想一次。task 是要想的事，config 是运行配置（回调、标签、metadata）。
+def tokens_for(task: str) -> int:
+    """想这件事，第一次调用要用多少 token。"""
+    return estimate_tokens(load_prompt("chat_think")) + _TOOL_TOKENS + estimate_tokens(task)
+
+
+def _that_fit(skills: list[library.Skill], room: int) -> list[library.Skill]:
+    """按相关的先后，装得下几份给几份；一份技巧不从中间截断。"""
+    kept: list[library.Skill] = []
+    for skill in skills:
+        if estimate_tokens(library.render([*kept, skill])) <= room:
+            kept.append(skill)
+    return kept
+
+
+def think(model: BaseChatModel, task: str, config: dict, full_at: int) -> Thought:
+    """想一次。task 是要想的事，config 是运行配置（回调、标签、metadata），full_at 是一次调用最多多少 token。
     模型调用的异常原样抛出；什么都没写出来抛 LLMError。"""
     found: list[str] = []
 
     @tool
     def find_skills(query: str) -> str:
         """按话题搜写作技巧，返回最相关的几条的全文。query 写成一句话：这一步要想的事。"""
-        skills = retrieve.find(query)
+        room = full_at - tokens_for(task) - sum(map(compress.size, messages[1:]))
+        skills = _that_fit(retrieve.find(query), room)
         found.extend(s.name for s in skills)
         return library.render(skills) if skills else "没有找到合适的技巧"
 

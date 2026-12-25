@@ -23,6 +23,7 @@ from conftest import (
     volume_page,
     write_skill,
 )
+from fake_models import ROOMY, FakeModels
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from novel_platform.chat import agent as chat_module
@@ -65,7 +66,7 @@ EDIT = ("edit_content", {"ref": DOC, "new_text": "改后的总纲", "summary": "
 
 def make(tmp_path, script, guide=GUIDE, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, lambda: fake, guide, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), guide, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     leave_opening(svc, nid)
     pin_ids(tmp_path, nid, svc.categories, {"总纲": DOC_ID})
@@ -781,12 +782,12 @@ def test_the_model_keeps_seeing_the_whole_conversation(tmp_path):
 
 
 def test_a_long_tool_chain_keeps_the_current_human_message(tmp_path, monkeypatch):
-    monkeypatch.setattr(compress, "COMPRESS_AT", 100)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 0)
+    monkeypatch.setattr(compress, "KEEP_SHARE", 0)
     rounds = 9
     svc, nid, fake = make(
         tmp_path, [ai_message("先前的回复")] + [ai_message("", EDIT)] * rounds + [ai_message("改完了")], strict=True
     )
+    svc.models.compact_at = 100
     say(svc, nid, "先前的话")
     # 第一次超限要总结一次：摘要回复插在脚本里
     fake.script.insert(1, ai_message("摘要：聊过先前的话"))
@@ -837,6 +838,7 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
         "pending": None,
         "busy": False,
         "context_summarized": False,
+        "used_tokens": 0,
     }  # 辅助函数给每个页面范围各建一个对话，所以别的页面的对话是空的
 
 
@@ -856,7 +858,7 @@ def test_history_survives_restart(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("记着呢")])
     sid = chat_session(svc, nid, "world")
     say(svc, nid, "别忘了我")
-    restarted = Service(tmp_path, lambda: None, GUIDE, plan_guide=PLAN_GUIDE)  # 新进程：内存里什么都没有
+    restarted = Service(tmp_path, FakeModels(lambda: None), GUIDE, plan_guide=PLAN_GUIDE)  # 新进程：内存里什么都没有
     messages = restarted.chat.history(nid, sid)["messages"]
     assert [(m["role"], m["text"]) for m in messages] == [("user", "别忘了我"), ("assistant", "记着呢")]
 
@@ -968,7 +970,7 @@ class APIConnectionError(Exception):
 @pytest.mark.parametrize(
     "error, hint",
     [
-        (_KeyRejected("Error code: 401"), "key 无效"),
+        (_KeyRejected("Error code: 401"), "密钥无效"),
         (_RateLimited("Error code: 429"), "限流"),
         (APITimeoutError("Request timed out."), "超时"),
         (APIConnectionError("Connection error."), "连不上"),
@@ -998,11 +1000,11 @@ def test_model_factory_errors_are_reported_as_error_events(tmp_path):
     from novel_platform.errors import LLMError
 
     def no_key():
-        raise LLMError("未配置 GOOGLE_API_KEY")
+        raise LLMError("还没有可用的模型")
 
-    svc = Service(tmp_path, no_key, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(no_key), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    assert say(svc, nid) == [{"event": "error", "data": {"message": "未配置 GOOGLE_API_KEY"}}]
+    assert say(svc, nid) == [{"event": "error", "data": {"message": "还没有可用的模型"}}]
 
 
 # ---- 用量、写作输入 ----
@@ -1171,7 +1173,9 @@ def test_window_keeps_an_old_find_skills_result_until_compression(tmp_path, skil
 def test_window_leaves_other_tool_messages_and_failed_lookups_alone():
     keep = ToolMessage("改好了", tool_call_id="c1", name="edit_content")
     miss = ToolMessage("没有这条技巧：x", tool_call_id="c2", name="read_skill", artifact=[])
-    out, _ = compress.context_for([HumanMessage("旧"), keep, miss, HumanMessage("当前")], None, lambda text: "")
+    out, _ = compress.fit(
+        [HumanMessage("旧"), keep, miss, HumanMessage("当前")], None, lambda *_: "", compress.Budget(ROOMY, ROOMY)
+    )
     assert out[1:3] == [keep, miss]
 
 

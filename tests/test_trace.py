@@ -17,6 +17,7 @@ from conftest import (
     plan_reply,
     session_rows,
 )
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from test_chat import EDIT, make, new_card, say
 from test_chat_control import gated, wait_until
@@ -25,6 +26,7 @@ from test_write_chapter import CHAPTER, UPDATE, _run, _setup_fake
 from novel_platform.app import create_app
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, call_failed, load_prompt
+from novel_platform.llm.models import Task
 from novel_platform.service import Service
 from novel_platform.storage import chapterstore, novels, requests, state, transcript
 
@@ -126,7 +128,7 @@ def test_stop_is_recorded(tmp_path):
 
 def test_failed_calls_are_recorded_with_role_and_error(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("书名")])
-    model = svc.model_for(nid, "聊天起名")
+    model = svc.model_for(nid, Task.CHAT, "聊天起名")
     ask(model, "chat_title", "第一句话", str, block="聊天起名")
     with pytest.raises(Exception):
         ask(model, "chat_title", "第二句话", str, block="聊天起名")
@@ -175,7 +177,9 @@ def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, mon
 
     monkeypatch.setattr(state, "append_trace", boom)
     monkeypatch.setattr(transcript, "note", boom)
-    fresh = Service(tmp_path, lambda: FakeToolChat(script=[ai_message("照常")]), GUIDE, plan_guide=PLAN_GUIDE)
+    fresh = Service(
+        tmp_path, FakeModels(lambda: FakeToolChat(script=[ai_message("照常")])), GUIDE, plan_guide=PLAN_GUIDE
+    )
     assert [e["event"] for e in say(fresh, nid)][-1] == "done"
 
 
@@ -210,10 +214,10 @@ def test_key_like_strings_are_hidden_from_error_text(tmp_path, key):
         def _next(self, messages):
             raise exc
 
-    svc = Service(tmp_path, lambda: Broken(script=[]), GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: Broken(script=[])), GUIDE)
     nid = svc.create_novel("书")
     with pytest.raises(LLMError):
-        ask(svc.model_for(nid, "聊天起名"), "chat_title", "第一句话", str, block="聊天起名")
+        ask(svc.model_for(nid, Task.CHAT, "聊天起名"), "chat_title", "第一句话", str, block="聊天起名")
     [file] = files(tmp_path, nid)
     text = (folder(tmp_path, nid) / file).read_text(encoding="utf-8")
     assert key not in text and "密钥已隐藏" in text

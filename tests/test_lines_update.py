@@ -7,6 +7,7 @@ from typing import Any
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from fake_models import FakeModels
 from sqlalchemy import select
 
 from novel_platform.chat.tools import build_tools
@@ -47,7 +48,9 @@ def _reply(**parts) -> str:
 
 @pytest.fixture
 def svc(tmp_path):
-    return Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    return Service(
+        tmp_path, FakeModels(lambda: FakeChat(responses=[])), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False
+    )
 
 
 @pytest.fixture
@@ -386,7 +389,7 @@ def test_a_store_failure_leaves_no_half_proposal(svc, nid, world, monkeypatch):
 
 def _writer(tmp_path, *responses):
     model = FakeChat(responses=list(responses))
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     nid = svc.create_novel("书")
     with db.session(tmp_path, nid) as s:
         s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
@@ -460,7 +463,7 @@ class _StopOnUpdate(FakeChat):
 def test_stopping_during_the_update_leaves_the_chapter_written_undoable_and_marked_for_retry(tmp_path):
     svc, _, nid, chapter, line = _writer(tmp_path)
     model = _StopOnUpdate(responses=[CHAPTER, "概述", PROPOSAL, PROPOSAL])
-    svc.get_model = lambda: model
+    svc.models = FakeModels(lambda: model)
     model.stop = lambda: builders.stop_card(svc, nid, CA)
     events = _events(svc, nid)
     assert events.state == "stopped" and events.steps == ["prepare", "writing", "after"]

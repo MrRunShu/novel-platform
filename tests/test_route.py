@@ -346,9 +346,93 @@ def test_a_stage_that_is_the_only_home_of_later_steps_cannot_be_undone(story):
     assert story.ids() == [step]
 
 
+def test_undoing_an_older_border_move_never_swaps_two_stages(story):
+    story.stage("一", 3)
+    two, three = story.stage("二", 2), story.stage("三", 2)
+    ids = story.ids()
+    first = _recorded(story, route.set_range, two, ids[1], ids[4])
+    _recorded(story, route.set_range, three, ids[3], ids[6])
+    now = story.layout()
+
+    asked = _undo(story, first)
+    assert not asked["done"] and [(x["label"], x["name"], x["column"], x["reason"]) for x in asked["kept"]] == [
+        ("阶段", "二", "position", "前后的分界后来又调过，保留现在的")
+    ]
+    assert _undo(story, first, confirm=True)["done"] and story.layout() == now == [
+        ("一", [1]),
+        ("二", [2, 3]),
+        ("三", [4, 5, 6, 7]),
+    ]
+
+
+def test_a_merged_stage_returns_where_it_belongs_when_the_next_border_moved_past_it(story):
+    story.stage("一", 3)
+    two, three = story.stage("二", 2), story.stage("三", 2)
+    ids = story.ids()
+    merged = _recorded(story, route.merge, two)
+    story.do(route.set_range, three, ids[2], ids[6])
+    out = _undo(story, merged, confirm=True)
+    assert [x["name"] for x in out["kept"]] == ["二"]
+    assert story.layout() == [("一", [1, 2]), ("二", []), ("三", [3, 4, 5, 6, 7])]
+
+
+def _five_steps_by_ai(story) -> tuple:
+    with changes.recording(story.root, story.nid, who="ai", kind=changes.DEDUCE, summary="第一次推演") as change:
+        stage = story.stage()
+        for _ in range(5):
+            story.step(stage, changes=[story.gain("银币", delta=-1)])
+    return change, stage
+
+
+def test_registering_or_renaming_afterwards_does_not_keep_a_deduction_from_being_undone(story):
+    before = everything(story.root, story.nid)[0]["steps"]
+    place = builders.entry(story.root, story.nid, kinds.PLACE, "老码头")
+    change, _ = _five_steps_by_ai(story)
+    ids = story.ids()
+    story.do(route.register, ids[1], [story.gain("银币", delta=-2), story.gain("猎刀")], [place])
+    _rename(story, "银币", "银元")
+    assert _undo(story, change) == DONE
+    rows = everything(story.root, story.nid)[0]
+    assert rows["steps"] == before == [] and not (rows["stages"] or rows["step_uses"] or rows["step_changes"])
+
+
+def test_only_the_steps_own_parts_go_with_it(story):
+    """步的附表不拦撤步，可还拦着撤「建这个人」；步还在的时候，后来那次登记也不会不声不响没了。"""
+    with changes.recording(story.root, story.nid, who="user") as born:
+        friend = builders.character(story.root, story.nid, "周砚")
+    story.stage(steps=1)
+    [step] = story.ids()
+    first = _recorded(story, route.register, step, [{"who": friend, "column": "状态", "name": "受伤"}])
+    story.do(route.register, step, [{"who": friend, "column": "状态", "name": "痊愈"}])
+
+    assert [(x["label"], x["reason"]) for x in _undo(story, born)["kept"]] == [("人物", "还在别处用着")]
+    asked = _undo(story, first)
+    assert not asked["done"] and asked["lost"]
+    assert [x["name"] for x in story.read().steps[0]["changes"]] == ["痊愈"]
+
+
+def test_steps_a_later_change_took_away_are_undone_last_in_first_out(story):
+    first, stage = _five_steps_by_ai(story)
+    ids = story.ids()
+    made = everything(story.root, story.nid)
+    with changes.recording(story.root, story.nid, who="ai", kind=changes.DEDUCE, summary="第二次推演") as second:
+        spot = story.do(route.cut, ids[1], ids[2])
+        story.step(stage, "新", before=spot["before_id"])
+    both = everything(story.root, story.nid)
+    with pytest.raises(InvalidInput, match="先撤销后面那次「第二次推演」"):
+        _undo(story, first)
+    assert _undo(story, second) == DONE and everything(story.root, story.nid) == made
+    assert _undo(story, first) == DONE and story.ids() == []
+
+    with pytest.raises(InvalidInput, match="先恢复前面那次「第一次推演」"):
+        changes.redo(story.root, story.nid, second.id)
+    assert changes.redo(story.root, story.nid, first.id) == DONE
+    assert changes.redo(story.root, story.nid, second.id) == DONE and everything(story.root, story.nid) == both
+
+
 class _Shuffle:
     """随机地拆、并、调分界、归并、插、删、换段，再随便撤、恢复其中哪一次。两步只要同时在图上出现过，谁前谁后就永远不变；
-    拿掉的一段撤回来，不和它不在时插进同一处的步穿插。"""
+    阶段也一样。拿掉的一段撤回来，不和它不在时插进同一处的步穿插。"""
 
     def __init__(self, story, seed) -> None:
         self.story, self.random = story, random.Random(seed)
@@ -359,11 +443,13 @@ class _Shuffle:
         self.look()
 
     def look(self) -> list[str]:
-        ids = self.story.ids()
-        for i, a in enumerate(ids):
-            for b in ids[i + 1 :]:
-                assert (b, a) not in self.before, "先后倒了"
-                self.before.add((a, b))
+        found = self.story.read()
+        ids, stages = [x["id"] for x in found.steps], [x["id"] for x in found.stages]
+        for row, what in ((ids, "步"), (stages, "阶段")):
+            for i, a in enumerate(row):
+                for b in row[i + 1 :]:
+                    assert (b, a) not in self.before, f"{what}的先后倒了"
+                    self.before.add((a, b))
         return ids
 
     def write(self) -> None:
@@ -420,8 +506,11 @@ class _Shuffle:
 
     def redo(self) -> None:
         change = self.random.choice(self.undone)
+        try:
+            changes.redo(self.story.root, self.story.nid, change, confirm=True)
+        except InvalidInput:  # 要先恢复前面那次
+            return
         self.undone.remove(change)
-        changes.redo(self.story.root, self.story.nid, change, confirm=True)
         self.done.append(change)
         if change in self.gaps:
             self.gaps[change] = (self.gaps[change][0], self.clock)
@@ -567,12 +656,41 @@ def test_a_use_must_name_something_really_in_hand(story):
     assert len(story.ids()) == 1
 
 
+def _rename(story, old, new):
+    items = [x for p in story.do(setting_view.read, setting_view.AUTHOR, timeline.LATEST).people for x in p["items"]]
+    item = next(x["id"] for x in items if x["name"] == old)
+    return _recorded(story, characters.edit_item, item, {"name": new})
+
+
+def test_a_name_the_route_already_uses_for_something_else_is_refused(story):
+    stage = story.stage()
+    story.step(stage, changes=[story.gain("金币", delta=5)])
+    story.step(stage, changes=[story.gain("银币", delta=-5), story.gain("金币", delta=-1)])
+    before = everything(story.root, story.nid)
+    with pytest.raises(InvalidInput, match="已经有一样叫「金币」的资源"):
+        _rename(story, "银币", "金币")
+    assert everything(story.root, story.nid) == before
+
+
+def test_steps_that_come_back_use_the_name_of_today(story):
+    stage = story.stage()
+    first = story.step(stage, changes=[story.gain("银币", delta=-5)])
+    story.step(stage)
+    gone = _recorded(story, route.cut, first, first)
+    renamed = _rename(story, "银币", "银元")
+    assert _undo(story, gone) == DONE
+    assert story.read().affected() == {} and [x["amount"] for x in story.read().holdings(2)] == [25]
+
+    story.step(stage, changes=[story.gain("银元", delta=-5)])  # 改名以后才写的，撤掉改名也跟着回去
+    assert _undo(story, renamed)["done"]
+    assert [(x["name"], x["amount"]) for x in story.read().holdings(3)] == [("银币", 20)]
+
+
 def test_renaming_a_thing_in_the_settings_renames_it_on_the_route(story):
     _knife_road(story)
-    item = story.do(setting_view.read, setting_view.AUTHOR, timeline.LATEST).people[0]["items"][0]["id"]
     story.do(issues.add, "money", "钱不对", step_id=story.ids()[1], about=[story.coins])
     before = everything(story.root, story.nid)
-    change = _recorded(story, characters.edit_item, item, {"name": "银元"})
+    change = _rename(story, "银币", "银元")
     assert story.do(issues.unsolved)[0]["about"] == [route.hold_ref(story.hero, "资源", "银元")]
     found = story.read()
     assert found.affected() == {} and [x["amount"] for x in found.holdings(6) if x["name"] == "银元"] == [5]
@@ -680,13 +798,15 @@ def test_a_border_cannot_swallow_a_neighbour_or_leave_steps_homeless(story):
 
 def test_merging_never_loses_what_the_author_wrote(story):
     one = story.stage("甲", 3, intro="AI 的介绍")
-    cells = {"name": "作者名", "intro": "作者介绍", "lead_in": "桥断了", "premise": "作者梗概"}
+    story.do(route.edit_stage, one, {"est_chapters": 2}, "ai")
+    cells = {"name": "作者名", "intro": "作者介绍", "lead_in": "桥断了", "premise": "作者梗概", "est_chapters": 3}
     two = story.do(route.add_stage, story.card, cells, "user")
     story.step(two)
     story.do(route.merge, two)
     now = story.read().stages[0]
     assert (now["name"], now["intro"], now["premise"]) == ("作者名", "桥断了\n作者介绍", "作者梗概")
-    assert story.do(route.edit_stage, one, {"name": "x", "intro": "x", "premise": "x"}, "ai") == []
+    assert story.do(route.edit_stage, one, {"name": "x", "intro": "x", "premise": "x", "est_chapters": 9}, "ai") == []
+    assert now["est_chapters"] == 5
 
     three = story.do(route.add_stage, story.card, {"name": "作者又一个"}, "user")
     story.do(route.merge, three)
@@ -971,7 +1091,7 @@ def test_a_new_setting_goes_when_the_last_step_that_used_it_goes(story):
 
     inn = _emerged(story, b, "客栈")
     story.do(route.register, b, [], [inn])
-    story.do(route.register, b, [], [])  # 重新登记，不再提它
+    assert story.do(route.register, b, [], []) == [{"ref": inn, "name": "客栈"}]  # 重新登记，不再提它
     assert "客栈" not in _names(story)
 
     kept = _emerged(story, b, "驿站")

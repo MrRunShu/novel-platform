@@ -8,9 +8,11 @@ AI 展开梗概得来的草稿不在 read 里，另用 read_drafts。
 真的恢复了（改回去、撤销、接回来又有了）；这一步真的重推了（choose，或 cut 以后 add_step）；作者或审核说没关系（settle）。
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from itertools import pairwise
 
-from sqlalchemy import delete, literal, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -23,6 +25,7 @@ from novel_platform.storage.models import (
     Entry,
     Issue,
     Line,
+    PersonItem,
     Stage,
     Step,
     StepChange,
@@ -31,12 +34,12 @@ from novel_platform.storage.models import (
 )
 from novel_platform.storage.route_cells import AI, KNOWS, STORY, USER, ChangeHead, Option, StageCells, StepCells, check
 from novel_platform.storage.route_graph import HOLD, Route, bare, hold_ref, read, read_drafts, volume_routes
-from novel_platform.storage.route_order import column_of, columns
+from novel_platform.storage.route_order import column_of, columns, keep_stage_order
 
 __all__ = [
     "AI", "KNOWS", "USER", "Route", "add_stage", "add_step", "choose", "confirm_stage", "cut", "delete_stage",
     "edit_stage", "edit_step", "group", "hold_ref", "let_go", "merge", "read", "read_drafts", "register",
-    "rename_hold", "set_chapters", "set_range", "settle", "split", "volume_routes",
+    "rename_hold", "set_chapters", "set_range", "settle", "split", "steady", "volume_routes",
 ]  # fmt: skip
 
 _LISTED = 30  # 报错时最多列出手里多少样东西
@@ -211,15 +214,17 @@ def _with(accepted: list, now) -> list:
     return accepted if now in accepted else [*accepted, now]
 
 
-def register(s: Session, step_id: str, changes: list[dict], uses: list[str] = ()) -> None:
-    """登记这一步让什么变了、靠什么成立，整组换掉。
+def register(s: Session, step_id: str, changes: list[dict], uses: list[str] = ()) -> list[dict]:
+    """登记这一步让什么变了、靠什么成立，整组换掉。返回因此清掉的新设定 [{ref, name}]：还没点头、没有一步再用着的。
 
     changes 每项 {who, column, name 或 to, unit?, chapter_id?, 加 setting_changes.ItemContent 里这一栏能填的几格}；
     column 是 KNOWS 时只有 who（人物引用，或「读者」）和 name。同一样东西要一直用同一个叫法。
     uses 是 "entry:<id>"、"person:<id>"、holdings 里的 ref（要是这一步之前手里真有的），这一步自己带出来的新设定也要写上。
     变化里说到的人、被它改动的东西自动算进去。
 
-    重新登记不会抹掉受影响的标记：原来就靠着的沿用当时的样子，已经受影响的就算这次没写也留着。"""
+    重新登记不会抹掉受影响的标记：原来就靠着的沿用当时的样子，已经受影响的就算这次没写也留着。
+    所以 AI 用 edit_step 真改了一步、让它重新说得通，登记完要跟着 settle；用 choose 重推的不用。
+    choose、edit_step、register 放在同一个事务里：中间断开，图上会留下没登记的半步。"""
     step = _step_row(s, step_id)
     if step.draft_of:
         raise InvalidInput("草稿采纳以后才能登记")
@@ -248,8 +253,9 @@ def register(s: Session, step_id: str, changes: list[dict], uses: list[str] = ()
             seen = before["seen"] if before else [now[ref]]
             s.add(StepUse(step_id=step.id, target=ref, auto=(before or after)["auto"], seen=seen))
     s.flush()
-    setting_edit.drop_unused(s)
+    cleared = setting_edit.drop_unused(s)
     s.flush()
+    return cleared
 
 
 def _check_settings(s: Session, step: Step, refs: list[str]) -> None:
@@ -298,20 +304,48 @@ def _check_change(s: Session, given: dict) -> dict:
 
 
 def rename_hold(s: Session, who: str, column: str, old: str, new: str) -> None:
-    """作者给人物的一项改了名：各张图里说的是同一样东西，跟着改。"""
-    s.execute(
-        update(StepChange)
-        .where(StepChange.who == literal(who, StepChange.who.type), StepChange.column == column, StepChange.name == old)
-        .values(name=new)
-    )
+    """作者给人物的一项改了名：各张图里说的是同一样东西，跟着改。图里他已经有另一样叫这个名字就不许改：两样合起来数目会错。"""
     before, after = hold_ref(who, column, old), hold_ref(who, column, new)
-    for use in [x for x in s.scalars(select(StepUse)) if x.target == before]:
+    s.flush()
+    same = [x for x in s.scalars(select(StepChange).where(StepChange.column == column)) if x.who == who]
+    uses = [x for x in s.scalars(select(StepUse)) if x.target in (before, after)]
+    if any(x.name == new for x in same) or any(x.target == after for x in uses):
+        raise InvalidInput(f"剧情路线图里他已经有一样叫「{new}」的{column}，换个名字")
+    for change in same:
+        if change.name == old:
+            change.name = new
+    for use in uses:
         s.add(StepUse(step_id=use.step_id, target=after, auto=use.auto, seen=use.seen))
         s.delete(use)
     for issue in s.scalars(select(Issue)):
         if before in issue.about:
             issue.about = sorted(after if x == before else x for x in issue.about)
     s.flush()
+
+
+@contextmanager
+def steady(s: Session, tables: set[str]) -> Iterator[list[dict]]:
+    """倒着还原改动时包在外面，tables 是动到哪几张表。给出一张清单，还原完里面是没照样还原的分界（形状见 restore）。
+    阶段的先后不许因此倒过来（见 route_order.keep_stage_order）；撤回来的步、留下的步用着的旧叫法，改成那样东西现在的名字。"""
+    names = _item_names(s) if tables & {"steps", "step_changes", "step_uses", "person_items"} else {}
+    with keep_stage_order(s, tables) as notes:
+        yield notes
+    if not names:
+        return
+    s.expire_all()
+    now = _item_names(s)
+    taken = {x[:3] for x in now.values()}
+    for item_id, (who, column, name, old_names) in now.items():
+        was = names[item_id][2] if item_id in names else name
+        for old in dict.fromkeys([was, *old_names]):
+            if old != name and (who, column, old) not in taken:
+                with suppress(InvalidInput):  # 图里两个叫法都有了，说不清是不是同一样，不动
+                    rename_hold(s, who, column, old, name)
+
+
+def _item_names(s: Session) -> dict[str, tuple]:
+    rows = s.execute(select(PersonItem).where(PersonItem.name != "")).scalars()
+    return {x.id: (ids.make_ref(fields.PERSON, x.person_id), x.column, x.name, x.old_names) for x in rows}
 
 
 def settle(s: Session, step_ids: list[str]) -> None:
@@ -470,7 +504,7 @@ def split(s: Session, step_id: str) -> str:
 
 def merge(s: Session, stage_id: str) -> str:
     """并进前一个阶段，返回前一个的 id。名称和介绍：作者写过的留下，两边都是作者写的就拼起来，都不是就留步多的那一张的。
-    梗概拼起来；作者写的「中间的事」现在落在阶段里面，接进介绍。带着草稿的梗概张要先采纳或丢掉草稿。"""
+    梗概拼起来，预计章数相加；作者写的「中间的事」现在落在阶段里面，接进介绍。带着草稿的梗概张要先采纳或丢掉草稿。"""
     stage = _stage_row(s, stage_id)
     column = column_of(s, stage)
     at = column.stages.index(stage)
@@ -485,6 +519,10 @@ def merge(s: Session, stage_id: str) -> str:
         stage.touched = list(dict.fromkeys([*stage.touched, "intro"]))
     for cell, gap in (("name", "、"), ("intro", "\n"), ("premise", "\n")):
         _blend(into, stage, cell, gap, longer)
+    if stage.est_chapters:
+        into.est_chapters = (into.est_chapters or 0) + stage.est_chapters
+        if "est_chapters" in stage.touched:
+            into.touched = list(dict.fromkeys([*into.touched, "est_chapters"]))
     if column.steps_in(stage):
         into.describe_dirty = True
     s.delete(stage)
