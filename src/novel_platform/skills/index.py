@@ -57,7 +57,7 @@ def _guarded(call: Callable, *args):
     """调一次向量接口。没配、或刚失败过（还在 RETRY_AFTER 内）直接抛 IndexUnavailable；调失败了记下时间再抛。"""
     global _failed_at
     if call is None:
-        raise IndexUnavailable("没有配置向量化器（需要 GOOGLE_API_KEY 和 GOOGLE_EMBED_MODEL）")
+        raise IndexUnavailable("没有配置向量化器（要连接 Google Gemini）")
     if _failed_at is not None and time.monotonic() - _failed_at < RETRY_AFTER:
         raise IndexUnavailable("向量接口刚失败过，稍后再试")
     try:

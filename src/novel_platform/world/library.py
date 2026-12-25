@@ -9,6 +9,7 @@ import re
 import uuid
 from collections.abc import Collection
 from functools import cache
+from itertools import count
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -180,6 +181,18 @@ def _as_template_entry(x: dict) -> TemplateEntry:
         happened=plain(x["happened"]),
         spare=x["spare"],
     )
+
+
+def numbered(systems: list[dict]) -> list[dict]:
+    """预览用：补齐没写的格子，给每一项一个只在这一次有意义的 id。"""
+    n = count(1)
+
+    def fill(node):
+        if isinstance(node, dict):
+            return {k: f"s{next(n)}" if k == "id" else fill(v) for k, v in node.items()}
+        return [fill(x) for x in node] if isinstance(node, list) else node
+
+    return fill(Abilities(systems=systems).model_dump(mode="json")["systems"])
 
 
 def bare_systems(systems: list[dict]) -> list[dict]:

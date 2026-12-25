@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import AgentOutputError, InvalidInput, describe_errors
+from novel_platform.errors import AgentOutputError, InvalidInput, Locked, describe_errors
 from novel_platform.storage import (
     abilities,
     author_notes,
@@ -303,7 +303,7 @@ def accept_all(s: Session, what: tuple[type, ...], *, but_authors: bool) -> None
 def refuse_if_written(s: Session) -> None:
     """开始写正文以后，世界的底子就锁住了。"""
     if s.scalar(select(Chapter.id).where(Chapter.status != chapterstore.PLANNED).limit(1)):
-        raise InvalidInput("已经开始写正文，不能再换模板或融合。可以直接改各类里的条目。")
+        raise Locked("已经开始写正文，不能再换模板或融合。可以直接改各类里的条目。")
 
 
 def waiting(s: Session, what: tuple[type, ...]) -> bool:

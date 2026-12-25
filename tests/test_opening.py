@@ -127,7 +127,7 @@ class Run:
     def boot(self):
         """像软件刚打开那样：后台活的登记重新来过。"""
         self.jobs = Jobs(self.root)
-        self.opening = Opening(self.root, self.jobs, lambda task: self.ai)
+        self.opening = Opening(self.root, self.jobs, lambda novel_id, task: self.ai)
 
     def do(self, action, *args, **kw):
         self.last = getattr(self.opening, action)(self.nid, *args, **kw)
@@ -446,7 +446,7 @@ def test_each_piece_can_be_undone_and_rewinding_takes_the_steps_back(tmp_path):
 
 def lay_all(root, nid, template, picked=()):
     template = template.choose(picked)
-    build.lay(root, nid, dict.fromkeys(template.entries, template), systems=template.systems)
+    build.lay(root, nid, dict.fromkeys(template.entries, template), systems=template)
     with novels.session(root, nid) as s:
         build.set_main(s, nid, template)
 
@@ -734,16 +734,18 @@ def test_mixing_swaps_a_kind_but_leaves_what_the_author_touched(tmp_path):
     capital = run.ref("王都")
     with changes.recording(tmp_path, run.nid, who="user"), run.session() as s:
         setting_edit.edit(s, capital, {"intro": "我改的王都"})
-    fresh = build.mix(tmp_path, run.nid, "lord", [kinds.PLACE, kinds.LAW])
+    fresh = build.mix(tmp_path, run.nid, "lord", [kinds.PLACE, kinds.LAW, build.POWERS])
     places = {x["name"] for x in run.view().entries if x["kind_id"] == kinds.PLACE}
     assert places == {"王都", "我的小镇", "主角的领地", "资源点", "野外", "遗迹", "最近的大城"}
     assert "勇者" not in {x["name"] for x in run.view().entries} and run.entry("魔王")
     assert [x["name"] for x in abilities.get_abilities(tmp_path, run.nid)["systems"]] == ["领地等级", "兵种"]
     with run.session() as s:
         assert kinds.row(s, kinds.PLACE).template_id == "lord" and kinds.row(s, kinds.THREAT).template_id == "jp"
-        now = sheet.Sheet(s)
-    check.find(run.ai, "", now, [{"ref": ref} for ref in fresh])
-    assert "已经没了的条目" in run.ai.asked("world_check")[0]
+        assert build.mixed(s, run.nid) == {kinds.PLACE: "lord", kinds.LAW: "lord", build.POWERS: "lord"}
+    assert len(fresh) == 5 + len(library.get(tmp_path, "lord").choose().entries["力量与规则"])
+    build.mix(tmp_path, run.nid, "jp", [kinds.PLACE, kinds.LAW, build.POWERS])
+    with run.session() as s:
+        assert build.mixed(s, run.nid) == {}, "换回来就不算换过"
 
 
 def test_first_words_are_kept(tmp_path):
@@ -790,7 +792,8 @@ def test_the_template_is_locked_once_writing_has_started(tmp_path):
 
 def test_a_book_that_has_a_name_keeps_it_and_he_can_go_without(tmp_path):
     run = Run(tmp_path)
-    novels.rename(tmp_path, run.nid, "我起的")
+    with run.session() as s:
+        novels.rename(s, "我起的")
     assert run.do("start", mode="auto")["step"] == ""
     assert novels.get_meta(tmp_path, run.nid)["title"] == "我起的" and run.ai.asked("book_titles") == []
     other = Run(tmp_path)
@@ -807,7 +810,8 @@ def test_a_name_he_gives_while_the_question_is_out_wins(tmp_path):
     now = run.do("start", mode="key")
     while now["step"] != "title":
         now = run.do("answer", now["question"]["question"]["ask_id"], leave="this")
-    novels.rename(tmp_path, run.nid, "我在书架上起的")
+    with run.session() as s:
+        novels.rename(s, "我在书架上起的")
     run.pick("o1")
     assert novels.get_meta(tmp_path, run.nid)["title"] == "我在书架上起的"
 

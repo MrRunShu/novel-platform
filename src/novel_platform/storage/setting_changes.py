@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import chapterstore, checks, ids
+from novel_platform.storage import abilities, chapterstore, checks, ids
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, EntryRule, PersonItem, SettingChange
@@ -83,18 +83,30 @@ def _set_place(s: Session, change: SettingChange, place: str) -> None:
 # ---- 内容 ----
 
 
-def _set_item(s: Session, change: SettingChange, column: str | None, content: dict) -> None:
+def check_item(s: Session, column: str | None, content: dict, before: dict | None = None) -> ItemContent:
+    """小规则（column 为 None）、人物的一项变成了什么，合不合格；before 是改之前填着的几格。"""
     if extra := content.keys() - _CONTENT[column]:
         titles = [ItemContent.model_fields[x].title if x in ItemContent.model_fields else x for x in sorted(extra)]
         raise InvalidInput(f"「{column or '小规则'}」不能填：{'、'.join(titles)}")
     try:
-        said = ItemContent.model_validate(ItemContent.model_validate(change).model_dump() | content)
+        said = ItemContent.model_validate((before or {}) | content)
     except ValidationError as exc:
         raise fields.refusal(ItemContent, exc) from exc
     if not said.model_dump(exclude_defaults=True) or said.delta == 0:
         raise InvalidInput("要写明变成了什么")
-    fields.check_power(s, said.power)
-    for cell, value in said:
+    if said.power != (before or {}).get("power"):  # 本来指着的那一项后来删了，不能因此别的也改不了
+        fields.check_power(s, said.power)
+    return said
+
+
+def _set_item(s: Session, change: SettingChange, owner: EntryRule | PersonItem, content: dict) -> None:
+    """文字变了、没说指着力量体系里的哪一项：正好是同一层另一项的名字，就跟着换过去；不是，就不再指着原来的。"""
+    said = content.get("value") if "power" not in content else None
+    if said and (at := change.power or standing(confirmed(s, owner))["power"]):
+        path = abilities.beside(s, at, said)
+        content = content | {"power": path, "value": None if path else said}
+    before = ItemContent.model_validate(change).model_dump()
+    for cell, value in check_item(s, getattr(owner, "column", None), content, before):
         setattr(change, cell, value)
 
 
@@ -102,17 +114,26 @@ def _set_content(s: Session, change: SettingChange, owner, content: dict) -> Non
     if change.field == BORN:
         raise InvalidInput("这一条只能改从哪一章起")
     if isinstance(owner, (EntryRule, PersonItem)):
-        _set_item(s, change, getattr(owner, "column", None), content)
+        _set_item(s, change, owner, content)
     elif content.keys() == {"value"}:
-        change.value = fields.check(s, type(owner), {change.field: content["value"]})[change.field]
+        cell = {change.field: content["value"]}
+        change.value = fields.check(s, type(owner), cell, {change.field: change.value})[change.field]
     else:
         raise InvalidInput("要写明变成了什么，条目和人物的变化只写这一格")
 
 
-def standing(changes: list[SettingChange], opening: str = "") -> dict:
-    """人物的一项、一条小规则一路变下来是什么样。一次没写的那几格沿用前一次的；文字和它指着的体系是一起变的。"""
-    out = {"value": opening, "power": None, "status": "", "amount": None, "good": None, "ended": False}
-    for c in changes:
+def standing(changes: list, opening: str = "") -> dict:
+    """人物的一项、一条小规则一路变下来是什么样。changes 每个有 ItemContent 的几格（推演里打算的变化也用它算）。
+    一次没写的那几格沿用前一次的；文字和它指着的体系是一起变的。没有了以后又有，从头算起。
+    数量从头一次记下的数算起；头一次没写有多少，就一直不知道（None），后来的增减算不出结果。"""
+    fresh = {"value": "", "power": None, "status": "", "amount": None, "good": None, "ended": False}
+    out, counted = {**fresh, "value": opening}, False  # counted：数量是从头记着的
+    for n, c in enumerate(changes):
+        first = n == 0 or out["ended"]
+        if n and first:
+            out = dict(fresh)
+        if first:
+            counted = bool(c.delta)
         out["ended"] = c.ended
         if c.value or c.power:
             out["value"], out["power"] = c.value or "", c.power
@@ -120,7 +141,7 @@ def standing(changes: list[SettingChange], opening: str = "") -> dict:
             out["status"] = c.status
         if c.good is not None:
             out["good"] = c.good
-        if c.delta:
+        if c.delta and counted:
             total = round((out["amount"] or 0.0) + c.delta, 6)
             out["amount"] = int(total) if total.is_integer() else total
     return out
@@ -130,10 +151,11 @@ def check_amount(s: Session, item: PersonItem) -> None:
     """数量一路加下来不能小于 0：欠债要记成线，不记负资源。所在的章已经被删的那几步不单独查，
     否则删掉一章就可能让这件资源再也改不动；它们的增减仍算进后面。"""
     s.flush()
-    counted = [c for c in confirmed(s, item) if c.delta]
-    for n, change in enumerate(counted, 1):
-        total = standing(counted[:n])["amount"]
-        if total < 0 and (change.place == OPENING or change.chapter_id or n == len(counted)):
+    changes = confirmed(s, item)
+    counted = [n for n, c in enumerate(changes, 1) if c.delta]
+    for n in counted:
+        change, total = changes[n - 1], standing(changes[:n])["amount"]
+        if (total or 0) < 0 and (change.place == OPENING or change.chapter_id or n == counted[-1]):
             raise InvalidInput(f"「{item.name}」的数量不能小于 0：会变成 {total}；欠下的要记成线")
 
 
@@ -157,6 +179,10 @@ def _row(s: Session, change_id) -> SettingChange:
 def owner_ref(change: SettingChange) -> str:
     """这次变化说的是哪样东西。"""
     return next(ids.make_ref(kind, i) for kind, column in OWNER_COLUMNS.items() if (i := getattr(change, column)))
+
+
+def owner_of(s: Session, change_id: str) -> str:
+    return owner_ref(_row(s, change_id))
 
 
 def add(
@@ -221,6 +247,31 @@ def _fill(s: Session, change: SettingChange, owner, changed: dict) -> None:
     if isinstance(owner, PersonItem):
         check_amount(s, owner)
     s.flush()
+
+
+def in_same_chapter(s: Session, change_id: str) -> tuple[bool, list[SettingChange]]:
+    """同一样东西的同一栏，这一章还记过别的吗：(有没有内容一模一样的, 已经点过头的那几次)。"""
+    change = _row(s, change_id)
+    owner = getattr(SettingChange, next(c for c in OWNER_COLUMNS.values() if getattr(change, c)))
+    others = select(SettingChange).where(
+        owner == getattr(change, owner.key),
+        SettingChange.field == change.field,
+        SettingChange.chapter_id == change.chapter_id,
+        SettingChange.id != change.id,
+    )
+    rows = list(s.scalars(others.order_by(SettingChange.created)))
+    mine = _content(change)
+    return any(_content(x) == mine for x in rows), [x for x in rows if not x.state]
+
+
+def _content(change: SettingChange) -> list:
+    return [getattr(change, cell) for cell in ItemContent.model_fields]
+
+
+def note(s: Session, change_id: str, text: str) -> None:
+    """在为什么后面补一句。"""
+    change = _row(s, change_id)
+    change.why = "；".join(filter(None, [change.why, text]))
 
 
 def delete(s: Session, change_id: str) -> None:

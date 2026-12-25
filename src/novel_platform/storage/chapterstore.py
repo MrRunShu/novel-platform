@@ -1,25 +1,25 @@
 """章：挂在故事卡下，id 全书唯一。章的记录在 book.db，正文在 chapters/<章id>.md。
-position 是章在卡里的顺序，只在这里改；全书"第几章"由 timeline 算。
+章名以记录里的为准，正文文件的第一行跟着它写。position 是章在卡里的顺序，只在这里改；全书"第几章"由 timeline 算。
 对外一律是字典，不把 ORM 对象交给上层。
 """
 
 from pathlib import Path
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardstore, checks, docs, ids, marks, mdsections, novels, proposals, units
+from novel_platform.storage import cardstore, checks, ids, marks, mdsections, novels, proposals
 from novel_platform.storage.checks import TEXT_MAX, check_text
 from novel_platform.storage.files import today
 from novel_platform.storage.filewrites import BookFiles, FileWrites
-from novel_platform.storage.models import Chapter, Doc, Faction, Line, Person, Unit
+from novel_platform.storage.models import Chapter
 
 CHAPTER_STATUSES = ("planned", "partial", "done")  # planned：有计划、没有正文文件；partial：流式写到一半存下来的半成品
 PLANNED, PARTIAL, DONE = CHAPTER_STATUSES
 WRITTEN = (PARTIAL, DONE)  # 有正文文件的章；读章默认只要这些，待写章要显式要
-MIN_CHAPTERS, MAX_CHAPTERS = 2, 20  # 一张卡的章数范围
+STORY_MAX = 2000
+TITLE_MAX = 60
 CHAPTER_SUMMARY_MAX = 150
 _CHAPTERS_DIR = "chapters"
 
@@ -51,24 +51,23 @@ def _file_name(chapter_id: str) -> str:
     return f"{_CHAPTERS_DIR}/{chapter_id}.md"
 
 
-_PLAN_FIELDS = (
-    "task",
+# 章记录里随章一起读出来的格子；bundle 太大，不在内
+_FIELDS = (
+    "status",
+    "title",
+    "story",
     "end_state",
-    "needs",
-    "withheld",
+    "story_synced",
+    "out_of_date",
     "summary",
     "check",
     "ai_touched",
-    "unit_id",
-    "lines",
     "update_error",
-    "switches",
-    "tension",
-)  # 章记录里随计划走的字段；bundle 太大，不在内
+)
 
 
 def _row_dict(c: Chapter) -> dict:
-    return {"id": c.id, "status": c.status, "source": c.source, **{f: getattr(c, f) for f in _PLAN_FIELDS}}
+    return {"id": c.id, **{f: getattr(c, f) for f in _FIELDS}}
 
 
 def _chapter_rows(s: Session, card_id: str) -> list[dict]:
@@ -117,18 +116,10 @@ def find_chapter(root: Path, novel_id: str, chapter_id: str) -> tuple[str, int]:
 
 def _chapter_dict(files: BookFiles, row: dict, position: int) -> dict:
     """partial 是前端和写章现在还在用的旧写法，等价于 status == PARTIAL。"""
-    if row["status"] == PLANNED:
-        title, body = "", ""
-    else:
-        title, body = mdsections.parse_chapter_text(files.read(_file_name(row["id"])) or "")
-    return {
-        "id": row["id"],
-        "position": position,
-        "title": title,
-        "body": body,
-        "partial": row["status"] == PARTIAL,
-        **{f: row[f] for f in ("status", *_PLAN_FIELDS)},
-    }
+    body = ""
+    if row["status"] != PLANNED:
+        _, body = mdsections.parse_chapter_text(files.read(_file_name(row["id"])) or "")
+    return {**row, "position": position, "body": body, "partial": row["status"] == PARTIAL}
 
 
 def read_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
@@ -150,36 +141,35 @@ def read_card_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) 
     return chapter
 
 
-def _put_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, text: str, status: str, source: str) -> int:
+def _put_chapter(
+    root: Path, novel_id: str, card_id: str, chapter_id: str, title: str, body: str, status: str, source: str
+) -> int:
     """登记章（没有就加在这张卡末尾，有就只改状态）并写正文文件，返回第几章。待写章第一次落笔时，来源改成写它的人。
-    写章、续写、重写、自动存盘、手改、改章名都经过这里。"""
+    title 空着就留着原来的章名。写章、续写、重写、自动存盘、手改都经过这里。"""
     check_chapter_id(chapter_id)
     with novels.session_with_files(root, novel_id) as (s, files):
         cardstore.card_row(s, card_id)
         row = s.get(Chapter, chapter_id)
         if row is None:
-            count = s.scalar(select(func.count()).select_from(Chapter).where(Chapter.card_id == card_id))
-            s.add(
-                Chapter(
-                    id=chapter_id,
-                    card_id=card_id,
-                    position=count + 1,
-                    status=status,
-                    source=source,
-                    created=today(),
-                    unit_id=units.unit_for_new_chapter(s, card_id),  # 没有计划直接写出来的章，和加一章同一条规则
-                )
-            )
+            row = _add_row(s, card_id, chapter_id, status=status, source=source)
         elif row.card_id != card_id:
             raise InvalidInput("这一章属于别的故事卡")
-        else:
-            if row.status == PLANNED:
-                row.source = source
-            row.status = status
+        elif row.status == PLANNED:
+            row.source = source
+        row.status, row.title = status, mdsections.one_line(title) or row.title
         s.flush()
         rows = _chapter_rows(s, card_id)
-        files.put(_file_name(chapter_id), text)
+        files.put(_file_name(chapter_id), mdsections.chapter_text(row.title, body))
     return [r["id"] for r in _present(novels.files(root, novel_id), rows)].index(chapter_id) + 1
+
+
+def _add_row(s: Session, card_id: str, chapter_id: str, **cells) -> Chapter:
+    """在这张卡末尾加一章的记录。"""
+    count = s.scalar(select(func.count()).select_from(Chapter).where(Chapter.card_id == card_id))
+    row = Chapter(id=chapter_id, card_id=card_id, position=count + 1, created=today(), title="", touched=[], **cells)
+    s.add(row)
+    s.flush()
+    return row
 
 
 def add_card_chapter(
@@ -195,7 +185,7 @@ def add_card_chapter(
     checks.check_source(source)
     title = mdsections.one_line(title)
     chapter_id = new_chapter_id(root, novel_id)
-    position = _put_chapter(root, novel_id, card_id, chapter_id, mdsections.chapter_text(title, body), DONE, source)
+    position = _put_chapter(root, novel_id, card_id, chapter_id, title, body, DONE, source)
     return {"id": chapter_id, "position": position, "title": title, "body": body}
 
 
@@ -212,7 +202,7 @@ def write_chapter_partial(
     否则覆盖那一章（流式写作时反复存同一章；id 是新的就登记成新章）。"""
     if chapter_id is None:
         chapter_id = new_chapter_id(root, novel_id)
-    _put_chapter(root, novel_id, card_id, chapter_id, mdsections.chapter_text(title, body), PARTIAL, "ai")
+    _put_chapter(root, novel_id, card_id, chapter_id, title, body, PARTIAL, "ai")
     return chapter_id
 
 
@@ -223,222 +213,118 @@ def finish_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, tit
         source = chapter_row(s, card_id, chapter_id).source
     if not novels.files(root, novel_id).exists(_file_name(chapter_id)):
         raise NotFound("找不到这一章")
-    _put_chapter(root, novel_id, card_id, chapter_id, mdsections.chapter_text(title, body), DONE, source)
+    _put_chapter(root, novel_id, card_id, chapter_id, title, body, DONE, source)
 
 
 def delete_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> None:
-    """删库里的这一章（后面的章自动前移，它们的 id 不变；看过记录由外键级联清，作者标记、这一章的待确认项在同一事务里清），
-    正文文件跟着一起删。"""
+    """删这一章（后面的章自动前移，它们的 id 不变），正文文件跟着一起删。它对应的步空出来，等下次分章。"""
     with novels.session_with_files(root, novel_id) as (s, files):
         cardstore.card_row(s, card_id)
-        row = chapter_row(s, card_id, chapter_id)
-        # timeline 依赖本模块，顶部导入会成环
-        from novel_platform.storage import timeline
-
-        timeline.let_go(s, [chapter_id])
-        proposals.drop_proposals(s, [chapter_id])  # 先清：章一删外键就把记录的归属置空，按章就找不到了
-        proposals.drop_for_chapters(s, [chapter_id])
-        s.delete(row)
-        marks.drop(s, [ids.make_ref("chapter", chapter_id)])
-        s.flush()
-        renumber(list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))))
-        units.drop_empty_units(s, card_id)  # 同一事务：章没了、空单元也没了，不会留下半截
-        drop_chapter_files(files, [chapter_id])
+        chapter_row(s, card_id, chapter_id)
+        drop_chapters(s, files, card_id, [chapter_id])
 
 
-def check_chapter_count(count: int, *, floor: int = MIN_CHAPTERS) -> None:
-    """章数范围的唯一检查：规划落笔、解析模型的规划、加一章都调它（加一章只管上限，floor 传 1）。"""
-    if count > MAX_CHAPTERS:
-        raise InvalidInput(f"一张卡最多 {MAX_CHAPTERS} 章")
-    if count < floor:
-        raise InvalidInput(f"一张卡至少 {MIN_CHAPTERS} 章")
+def drop_chapters(s: Session, files: FileWrites, card_id: str, chapter_ids: list[str]) -> None:
+    """在调用方的事务里删这张卡的几章，剩下的重新排号。看过记录由外键级联清，作者标记、这几章的待确认项在这里清。"""
+    # timeline 依赖本模块，顶部导入会成环
+    from novel_platform.storage import timeline
+
+    timeline.let_go(s, chapter_ids)
+    proposals.drop_proposals(s, chapter_ids)  # 先清：章一删外键就把记录的归属置空，按章就找不到了
+    proposals.drop_for_chapters(s, chapter_ids)
+    marks.drop(s, [ids.make_ref("chapter", x) for x in chapter_ids])
+    for chapter_id in chapter_ids:
+        s.delete(chapter_row(s, card_id, chapter_id))
+    s.flush()
+    renumber(list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))))
+    drop_chapter_files(files, chapter_ids)
 
 
-def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, task: str = "") -> dict:
-    """在这张卡末尾加一个待写章（没有正文文件）。章数数的是卡里全部章记录。
-    终点只存在卡上，最后一章的章末就是它；所以原来的最后一章不再是最后一章时，把此刻的终点留成它自己的章末情形（终点空着就不动它），
-    新章成为最后一章、沿用终点。"""
-    task = check_text(task, "本章任务", TEXT_MAX)
+# ---- 章名和章纲 ----
+
+
+def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, title: str = "", story: str = "") -> dict:
+    """作者在这张卡末尾加一个待写章（没有正文文件）。"""
     with novels.session(root, novel_id) as s:
-        card = cardstore.card_row(s, card_id)
-        count = s.scalar(select(func.count()).select_from(Chapter).where(Chapter.card_id == card_id))
-        check_chapter_count(count + 1, floor=1)
-        if count and card.endpoint:  # 终点还空着时，原最后一章自己的章末情形不动，免得盖掉
-            s.execute(
-                update(Chapter)
-                .where(Chapter.card_id == card_id, Chapter.position == count)
-                .values(end_state=card.endpoint)
-            )
-        row = Chapter(
-            id=ids.new_id(s),
-            card_id=card_id,
-            position=count + 1,
-            status=PLANNED,
-            created=today(),
-            task=task,
-            unit_id=units.unit_for_new_chapter(s, card_id),
-        )
-        s.add(row)
-        s.flush()
+        cardstore.card_row(s, card_id)
+        row = _add_row(s, card_id, ids.new_id(s), status=PLANNED, source=checks.AUTHOR_SOURCE)
+        _put_outline(row, title, story)
         return _chapter_dict(novels.files(root, novel_id), _row_dict(row), row.position)
 
 
-NEED_MODELS = {docs.DOC: Doc, docs.FACTION: Faction, docs.PERSON: Person}  # 章可以点名要的设定种类
+def edit_outline(
+    root: Path, novel_id: str, card_id: str, chapter_id: str, *, title: str | None = None, story: str | None = None
+) -> None:
+    """作者改章名、那段话；没给的不动。写好的章也能改，正文不跟着变，只有章名那一行跟着改。"""
+    with novels.session_with_files(root, novel_id) as (s, files):
+        cardstore.card_row(s, card_id)
+        row = chapter_row(s, card_id, chapter_id)
+        renamed = _put_outline(row, title, story)
+        path = _file_name(chapter_id)
+        if renamed and (text := files.read(path)) is not None:
+            files.put(path, mdsections.chapter_text(row.title, mdsections.parse_chapter_text(text)[1]))
 
 
-def _check_needs(s: Session, value) -> list[str]:
-    """需要的设定：ref 形状对、库里存在（设定里的一项还在设定正文里）、种类限设定/派系/人物；重复的去掉。"""
-    if not isinstance(value, list):
-        raise InvalidInput("需要的设定必须是列表")
-    out = []
-    for ref in value:
-        kind, obj_id, item = docs.parse_need(ref)
-        ids.check_id(obj_id, docs.LABELS[kind])
-        row = s.get(NEED_MODELS[kind], obj_id)
-        if row is None:
-            raise NotFound(f"找不到需要的{docs.LABELS[kind]}")
-        if item is not None and not docs.item_exists(row.content, item):
-            raise NotFound(f"找不到需要的设定项：{item}")
-        if ref not in out:
-            out.append(ref)
-    return out
+def _put_outline(row: Chapter, title: str | None, story: str | None) -> bool:
+    """写进作者给的章名、那段话，返回章名变了没有。那段话变了，停在哪要重对；作者照着新的步改过，也就不算跟不上了。"""
+    old_title, old_story = row.title, row.story
+    if title is not None:
+        row.title = checks.check_name(title, "章名", TITLE_MAX)
+    if story is not None:
+        row.story = check_text(story, "章纲", STORY_MAX)
+    if row.story != old_story:
+        row.story_synced = row.out_of_date = False
+        checks.touch(row, "story")
+    if row.title != old_title:
+        checks.touch(row, "title")
+    return row.title != old_title
 
 
-def _check_withheld(_s: Session, value) -> list[dict]:
-    if not isinstance(value, list):
-        raise InvalidInput("不发的东西必须是列表")
-    out = []
-    for item in value:
-        ok = isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
-        ok = ok and isinstance(item.get("type"), str) and isinstance(item.get("keywords"), list)
-        if not ok or not all(isinstance(k, str) for k in item["keywords"]):
-            raise InvalidInput("不发的东西每一项要有 name、type 和 keywords（文字列表）")
-        keywords = [k.strip() for k in item["keywords"]]
-        out.append({"name": item["name"].strip(), "type": item["type"], "keywords": keywords})
-    return out
+def outline_of(s: Session, chapter_id: str) -> dict:
+    """一章讲什么、停在哪，给 AI 看：{id, title, story, end_state, synced}。没有章纲的用摘要。synced 为假时 end_state 是改之前的。"""
+    row = s.get(Chapter, chapter_id)
+    if row is None:
+        raise NotFound("找不到这一章")
+    said = {"title": row.title, "story": row.story or row.summary, "end_state": row.end_state}
+    return {"id": row.id, **said, "synced": row.story_synced}
 
 
-def _check_unit(s: Session, value) -> str | None:
-    """所属单元：必须是库里已有的单元（规划落笔时先建单元再建章），或 None。"""
-    if value is None:
-        return None
-    ids.check_id(value, "单元")
-    if s.get(Unit, value) is None:
-        raise NotFound("找不到这个单元")
-    return value
+def set_synced(s: Session, chapter_id: str, end_state: str) -> None:
+    """停在哪已经照作者改过的那段话重对了。"""
+    row = s.get(Chapter, chapter_id)
+    row.end_state, row.story_synced = check_text(end_state, "停在哪", TEXT_MAX), True
 
 
-def _check_lines(s: Session, value) -> list[dict]:
-    """这一章涉及的线 [{line_id, note, closes_line}]：线要存在，一条线只出现一次；closes_line（这一章计划收了这条线）
-    可以不给，不给是假，给了必须是布尔。存的时候总写出 closes_line。"""
-    if not isinstance(value, list):
-        raise InvalidInput("涉及的线必须是列表")
-    out = []
-    for item in value:
-        if not isinstance(item, dict) or not isinstance(item.get("line_id"), str):
-            raise InvalidInput("涉及的线每一项要有 line_id 和说明 note")
-        ids.check_id(item["line_id"], "线")
-        if s.get(Line, item["line_id"]) is None:
-            raise NotFound("找不到涉及的线")
-        if any(o["line_id"] == item["line_id"] for o in out):
-            raise InvalidInput("同一条线在一章里只能写一次")
-        closes_line = item.get("closes_line", False)
-        if not isinstance(closes_line, bool):
-            raise InvalidInput(f"涉及的线的 closes_line 只能是 true 或 false：{closes_line!r}")
-        out.append(
-            {
-                "line_id": item["line_id"],
-                "note": check_text(item.get("note", ""), "线的说明", TEXT_MAX),
-                "closes_line": closes_line,
-            }
-        )
-    return out
-
-
-def _check_json(label: str):
-    def check(_s: Session, value) -> dict | None:
-        if value is not None and not isinstance(value, dict):
-            raise InvalidInput(f"{label}必须是字典或 None")
-        return value
-
-    return check
-
-
-def _check_text(label: str, limit: int):
-    return lambda _s, value: check_text(value, label, limit)
+# ---- 程序写的格子 ----
 
 
 UPDATE_ERROR_MAX = 200
-SWITCHES_MAX = 8
 
 
-def _check_switches(_s: Session, value) -> list[str]:
-    """这一章的"有什么戏"：名字必须在开关名单里；重复的去掉，最多 8 个。"""
-    if not isinstance(value, list) or any(not isinstance(v, str) for v in value):
-        raise InvalidInput("这一章有什么戏必须是名字列表")
-    allowed = switch_names()
-    unknown = [v for v in value if v not in allowed]
-    if unknown:
-        raise InvalidInput(f"不在开关名单里的戏：{'、'.join(unknown)}")
-    unique = list(dict.fromkeys(value))
-    if len(unique) > SWITCHES_MAX:
-        raise InvalidInput(f"一章最多勾选 {SWITCHES_MAX} 种戏")
-    return unique
-
-
-TENSION_MAX = 5
-
-
-def _check_tension(_s: Session, value) -> int:
-    """张力分：0（没填）到 5 的整数。bool 是 int 的子类，要单独排除，否则 True 会被存成 1。"""
-    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= TENSION_MAX:
-        raise InvalidInput(f"张力分必须是 0 到 {TENSION_MAX} 的整数（0 表示没填）：{value!r}")
+def _check_dict(value, label: str) -> dict | None:
+    if value is not None and not isinstance(value, dict):
+        raise InvalidInput(f"{label}必须是字典或 None")
     return value
 
 
-# 章记录里能改的字段 -> 校验并规整的函数（边界校验只在这里做一次）；改字段名单只动这张表
+# 写章、写完以后程序要存的格子 -> 校验并规整的函数
 _CHAPTER_FIELDS = {
-    "task": _check_text("本章任务", TEXT_MAX),
-    "end_state": _check_text("章末情形", TEXT_MAX),
-    "needs": _check_needs,
-    "withheld": _check_withheld,
-    "summary": _check_text("章摘要", CHAPTER_SUMMARY_MAX),
-    "check": _check_json("检测结果"),
-    "bundle": _check_json("写章组件快照"),
-    "unit_id": _check_unit,
-    "lines": _check_lines,
-    "update_error": _check_text("更新失败原因", UPDATE_ERROR_MAX),
-    "switches": _check_switches,
-    "tension": _check_tension,
+    "summary": lambda value: check_text(value, "章摘要", CHAPTER_SUMMARY_MAX),
+    "check": lambda value: _check_dict(value, "检测结果"),
+    "bundle": lambda value: _check_dict(value, "写章组件快照"),
+    "update_error": lambda value: check_text(value, "更新失败原因", UPDATE_ERROR_MAX),
 }
-# 写完的章不能再改这些：改了也不会重写，容易误导；摘要、检测结果、快照是写完之后才产生的，仍要能存
-_LOCKED_WHEN_DONE = ("task", "end_state", "needs", "withheld")
-
-
-def checked_chapter_fields(s: Session, fields: dict) -> dict:
-    """章字段的入口校验：键必须在 _CHAPTER_FIELDS 里，返回规整后的值。改已有的章（update_chapter）和
-    规划落笔建章（cardplan.replace_plan）共用，校验只此一份。"""
-    unknown = set(fields) - set(_CHAPTER_FIELDS)
-    if unknown:
-        raise InvalidInput(f"章没有这些字段可改：{', '.join(sorted(unknown))}")
-    return {name: _CHAPTER_FIELDS[name](s, value) for name, value in fields.items()}
-
-
-def apply_chapter_fields(s: Session, card_id: str, chapter_id: str, fields: dict) -> Chapter:
-    """update_chapter 在调用方事务里的版本：伏笔和章字段要在同一个事务里改（seeds.update_chapter_plan）。"""
-    cardstore.card_row(s, card_id)
-    row = chapter_row(s, card_id, chapter_id)
-    if row.status == DONE and any(f in _LOCKED_WHEN_DONE for f in fields):
-        raise InvalidInput("这一章已经写完，本章任务、章末情形、需要的设定和不发的东西不能再改，只能改摘要")
-    for name, value in checked_chapter_fields(s, fields).items():
-        setattr(row, name, value)
-    return row
 
 
 def update_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict) -> None:
-    """改章记录的计划、摘要、检测结果、快照字段，一次全成功或全不改。"""
+    """改摘要、检测结果、快照、更新失败的原因，一次全成功或全不改。"""
+    if unknown := set(fields) - set(_CHAPTER_FIELDS):
+        raise InvalidInput(f"章没有这些字段可改：{', '.join(sorted(unknown))}")
     with novels.session(root, novel_id) as s:
-        apply_chapter_fields(s, card_id, chapter_id, fields)
+        cardstore.card_row(s, card_id)
+        row = chapter_row(s, card_id, chapter_id)
+        for name, value in fields.items():
+            setattr(row, name, _CHAPTER_FIELDS[name](value))
 
 
 def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict | None:
@@ -452,13 +338,6 @@ def next_to_write(chapters: list[dict]) -> dict | None:
     """下一个要写的章：第一个还没写完（待写或写到一半）的章。chapters 要含待写章、按先后，每项有 status；
     写章入口和"有没有章可写"的提示共用这一处定义。"""
     return next((c for c in chapters if c["status"] != DONE), None)
-
-
-def chapter_sources(root: Path, novel_id: str, card_id: str) -> dict[str, str]:
-    """这张卡下各章的来源 {章 id: self / ai}。来源不在 read_card_chapters 的结果里（那份是接口的返回值，多一项会被前端当成新字段）。"""
-    with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        return dict(s.execute(select(Chapter.id, Chapter.source).where(Chapter.card_id == card_id)).all())
 
 
 def chapter_index(root: Path, novel_id: str, card_id: str) -> list[dict]:
@@ -489,7 +368,7 @@ def read_card_chapters(
     statuses: tuple[str, ...] = WRITTEN,
     before_id: str | None = None,
 ) -> list[dict]:
-    """这张卡下的章，按先后；每项 {id, position(1 起), title, body, partial, status, 计划字段}，position 是真实位置
+    """这张卡下的章，按先后；每项 {id, position(1 起), title, body, partial, _FIELDS 的几格}，position 是真实位置
     （过滤掉别的状态也不变）。statuses 默认只要有正文的章：写章取前文、看过记录这些调用方不会误拿到空的待写章；
     章列表要显示待写章就把 PLANNED 也传进来。
     before_id 只要在这一章之前的章（重写某章只带前文）。卡不存在要报错，免得和"还没有章"分不清。"""
@@ -523,7 +402,7 @@ def clear_ai_touched(root: Path, novel_id: str, card_id: str) -> None:
 def mark_ai_touched(
     root: Path, novel_id: str, card_id: str, *, chapter_ids: list[str] = (), card: bool = False
 ) -> None:
-    """AI 刚改了这些章的计划格子（和/或这张卡的终点、人物状态格）：打上"✦ AI 刚改"，作者进聚焦页时清掉。"""
+    """AI 刚改了这些章的章纲、摘要（和/或这张卡的终点）：打上"✦ AI 刚改"，作者进聚焦页时清掉。"""
     with novels.session(root, novel_id) as s:
         row = cardstore.card_row(s, card_id)
         if card:

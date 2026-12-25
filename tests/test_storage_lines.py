@@ -6,17 +6,14 @@ from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, db, lines, novels, refs, seeds, shelf, timeline
+from novel_platform.storage import cardstore, chapterstore, db, ids, lines, novels, refs, seeds, shelf, timeline
 from novel_platform.storage.models import (
     Book,
     Card,
     Chapter,
-    Faction,
     LineEntry,
     LineRecord,
-    Person,
     Seed,
-    Unit,
     Volume,
 )
 
@@ -40,7 +37,7 @@ def world(tmp_path, nid):
     out = {}
     for card, body in ((CA, "# 甲卡\n正文"), (CB, "# 乙卡\n正文")):
         shelf.add_card(tmp_path, nid, card, body)
-        out[card] = [chapterstore.add_planned_chapter(tmp_path, nid, card)["id"] for _ in range(3 if card == CA else 2)]
+        out[card] = [builders.planned_chapter(tmp_path, nid, card) for _ in range(3 if card == CA else 2)]
     return out
 
 
@@ -266,24 +263,14 @@ def test_merge_moves_records_keeps_the_targets_marks_on_duplicates_and_drops_the
 
 def test_merge_repoints_references_to_the_target_line_without_duplicates(tmp_path, nid, vol, world):
     a, b, c = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙"), _line(tmp_path, nid, "丙")
-
-    def ref(line, note=""):
-        return {"line_id": line["id"], "note": note, "closes_line": False}
-
-    chapterstore.update_chapter(tmp_path, nid, CA, world[CA][0], {"lines": [ref(a)]})  # 只指着被并入的线
-    chapterstore.update_chapter(tmp_path, nid, CA, world[CA][1], {"lines": [ref(a), ref(b, "说明"), ref(c)]})
     with db.session(tmp_path, nid) as s:
-        s.add(Unit(id=fake_id("u1"), card_id=CA, position=1, lines=[ref(a)]))
-        card = s.get(Card, CA)
-        card.attached_lines, card.candidate_lines = [a["id"]], [a["id"], b["id"]]
+        s.get(Card, CA).attached_lines = [a["id"]]
+        s.get(Card, CB).attached_lines = [c["id"], a["id"], b["id"]]
         s.get(Volume, vol).line_ids = [a["id"]]
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])
     with db.session(tmp_path, nid) as s:
-        assert s.get(Chapter, world[CA][0]).lines == [ref(b)]  # 改指并入的线，说明留着
-        assert s.get(Chapter, world[CA][1]).lines == [ref(b, "说明"), ref(c)]  # 已经指着它的就只留它自己那项
-        assert s.get(Unit, fake_id("u1")).lines == [ref(b)]
-        card = s.get(Card, CA)
-        assert card.attached_lines == [b["id"]] and card.candidate_lines == [b["id"]]
+        assert s.get(Card, CA).attached_lines == [b["id"]]
+        assert s.get(Card, CB).attached_lines == [c["id"], b["id"]]  # 本来就有它的只留一个
         assert s.get(Volume, vol).line_ids == [b["id"]]
 
 
@@ -295,22 +282,13 @@ def test_delete_line_removes_exclusive_records_keeps_shared_ones_and_purges_refs
     mine = _record(tmp_path, nid, a, world[CA][0])
     shared = _record(tmp_path, nid, a, world[CA][1])
     lines.set_entries(tmp_path, nid, shared["id"], [(a["id"],), (b["id"],)])
-    ref_a = {"line_id": a["id"], "note": "", "closes_line": False}
-    ref_b = {"line_id": b["id"], "note": "", "closes_line": False}
-    chapterstore.update_chapter(tmp_path, nid, CA, world[CA][0], {"lines": [ref_a, ref_b]})
     with db.session(tmp_path, nid) as s:
-        s.add(Unit(id=fake_id("u1"), card_id=CA, position=1, lines=[ref_a, ref_b]))
-        card = s.get(Card, CA)
-        card.attached_lines, card.candidate_lines = [a["id"], b["id"]], [a["id"], b["id"]]
+        s.get(Card, CA).attached_lines = [a["id"], b["id"]]
         s.get(Volume, vol).line_ids = [a["id"], b["id"]]
     lines.delete_line(tmp_path, nid, a["id"])
     with db.session(tmp_path, nid) as s:
         assert s.get(LineRecord, mine["id"]) is None and s.get(LineRecord, shared["id"]) is not None
         assert s.scalars(select(LineEntry.line_id)).all() == [b["id"]]
-        assert s.get(Chapter, world[CA][0]).lines == [ref_b]
-        assert s.get(Unit, fake_id("u1")).lines == [ref_b]
-        card = s.get(Card, CA)
-        assert (card.attached_lines, card.candidate_lines) == ([b["id"]], [b["id"]])
         assert s.get(Volume, vol).line_ids == [b["id"]]
 
 
@@ -321,7 +299,7 @@ def test_accept_and_reject_pending_records_and_lines(tmp_path, nid, world):
     cand = _line(tmp_path, nid, "候选", state=lines.PENDING)
     rec = _record(tmp_path, nid, cand, world[CA][0], state=lines.PENDING)
     with db.session(tmp_path, nid) as s:
-        s.get(Card, CA).candidate_lines = [cand["id"]]
+        s.get(Card, CA).attached_lines = [cand["id"]]
     lines.accept(tmp_path, nid, rec["id"])
     with pytest.raises(InvalidInput):
         lines.accept(tmp_path, nid, rec["id"])  # 已经是正式的
@@ -333,11 +311,11 @@ def test_accept_and_reject_pending_records_and_lines(tmp_path, nid, world):
     other = _line(tmp_path, nid, "另一条", state=lines.PENDING)
     kept = _record(tmp_path, nid, other, state=lines.PENDING)
     with db.session(tmp_path, nid) as s:
-        s.get(Card, CA).candidate_lines = [cand["id"], other["id"]]
+        s.get(Card, CA).attached_lines = [cand["id"], other["id"]]
     lines.reject(tmp_path, nid, other["id"])
     with db.session(tmp_path, nid) as s:
         assert s.get(LineRecord, kept["id"]) is None  # 候选线连它名下待确认的记录一起走
-        assert s.get(Card, CA).candidate_lines == [cand["id"]]  # 引用也清了
+        assert s.get(Card, CA).attached_lines == [cand["id"]]  # 引用也清了
     extra = _record(tmp_path, nid, cand, state=lines.PENDING)
     lines.reject(tmp_path, nid, extra["id"])
     assert [r["id"] for r in lines.read_line(tmp_path, nid, cand["id"])["records"]] == [rec["id"]]
@@ -346,43 +324,18 @@ def test_accept_and_reject_pending_records_and_lines(tmp_path, nid, world):
 # ---- 相关人物 ----
 
 
-def test_related_people_come_from_chapters_that_need_them_and_carry_the_line(tmp_path, nid, world):
-    with db.session(tmp_path, nid) as s:
-        s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-        s.add(Person(id=fake_id("p1"), faction_id=fake_id("fac"), position=1, name="罗兰"))
-        s.add(Person(id=fake_id("p2"), faction_id=fake_id("fac"), position=2, name="莎伦"))
+def test_related_people_come_from_the_steps_of_the_line(tmp_path, nid, world):
+    first, second = (builders.character(tmp_path, nid, name) for name in ("罗兰", "莎伦"))
     a = _line(tmp_path, nid, "甲")
-    _line(tmp_path, nid, "乙")  # 没有章涉及它
-    ref = {"line_id": a["id"], "note": "", "closes_line": False}
-    chapterstore.update_chapter(tmp_path, nid, CA, world[CA][0], {"needs": ["person:" + fake_id("p1")], "lines": [ref]})
-    chapterstore.update_chapter(tmp_path, nid, CA, world[CA][1], {"needs": ["person:" + fake_id("p2")]})  # 没涉及线
+    _line(tmp_path, nid, "乙")  # 没有步属于它
+    builders.steps(
+        tmp_path, nid, CA, {"event": "开门", "line_id": a["id"], "uses": [first]}, {"event": "关门", "uses": [second]}
+    )
     got = {r["name"]: r["people"] for r in lines.list_lines(tmp_path, nid)}
-    assert got == {"甲": [{"id": fake_id("p1"), "name": "罗兰"}], "乙": []}
+    assert got == {"甲": [{"id": ids.id_of(first), "name": "罗兰"}], "乙": []}
     with db.session(tmp_path, nid) as s:
-        assert [x["id"] for x in lines.lines_of_person(s, fake_id("p1"))] == [a["id"]]
-        assert lines.lines_of_person(s, fake_id("p2")) == []
-
-
-# ---- 章里的 lines 字段校验（plan 的入口） ----
-
-
-def test_chapter_lines_field_is_validated_and_reads_back(tmp_path, nid, world):
-    a = _line(tmp_path, nid, "甲")
-    chapter = world[CA][0]
-    good = {"line_id": a["id"], "note": "说明", "closes_line": False}
-    chapterstore.update_chapter(tmp_path, nid, CA, chapter, {"lines": [good]})
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["lines"] == [good]
-    for bad, error in (
-        ("x", InvalidInput),
-        ([{"note": "x"}], InvalidInput),
-        ([{"line_id": a["id"], "note": "", "closes_line": "是"}], InvalidInput),
-        ([{"line_id": fake_id("zz"), "note": ""}], NotFound),
-        ([good, good], InvalidInput),
-    ):
-        with pytest.raises(error):
-            chapterstore.update_chapter(tmp_path, nid, CA, chapter, {"lines": bad})
-    with pytest.raises(NotFound):
-        chapterstore.update_chapter(tmp_path, nid, CA, chapter, {"unit_id": fake_id("zz")})
+        assert [x["id"] for x in lines.lines_by_person(s)[ids.id_of(first)]] == [a["id"]]
+        assert ids.id_of(second) not in lines.lines_by_person(s)
 
 
 # ---- refs 的只读 line: ----
@@ -394,11 +347,11 @@ def test_line_ref_is_readable_but_never_writable(tmp_path, nid, world):
     _record(tmp_path, nid, a, state=lines.PENDING)
     ref = refs.make_ref("line", a["id"])
     assert refs.parse_ref(ref).kind == "line"
-    text = refs.read_ref(tmp_path, nid, ref, {})
+    text = refs.read_ref(tmp_path, nid, ref)
     assert text == "甲\n\n作用：作用\n\n原文"  # 待确认的记录不进引用
-    assert refs.ref_exists(tmp_path, nid, ref, {}) and not refs.ref_exists(tmp_path, nid, "line:" + fake_id("zz"), {})
+    assert refs.ref_exists(tmp_path, nid, ref) and not refs.ref_exists(tmp_path, nid, "line:" + fake_id("zz"))
     with pytest.raises(InvalidInput):
-        refs.write_ref(tmp_path, nid, ref, "改", {})
+        refs.write_ref(tmp_path, nid, ref, "改")
     with pytest.raises(InvalidInput):
         refs.parse_ref("line:../x")
 
@@ -509,10 +462,10 @@ def test_merge_lines_keeps_the_seed_a_closure_points_at(tmp_path, nid, world):
 
 
 def test_absent_chapters_counts_only_written_chapters(tmp_path, nid, world):
-    extra = chapterstore.add_planned_chapter(tmp_path, nid, CB)["id"]
+    extra = builders.planned_chapter(tmp_path, nid, CB)
     all_chapters = [*world[CA], *world[CB], extra]  # 全书 6 章
     _finish(tmp_path, nid, all_chapters)
-    chapterstore.add_planned_chapter(tmp_path, nid, CB)  # 第 7 章只是计划，不算
+    builders.planned_chapter(tmp_path, nid, CB)  # 第 7 章只是计划，不算
     x = _line(tmp_path, nid, "离场的")
     _record(tmp_path, nid, x, world[CA][1])  # 第 2 章
     long_line, reference, closed, empty = (_line(tmp_path, nid, n) for n in ("长线", "参照线", "已收", "没记录"))
@@ -531,21 +484,6 @@ def test_absent_chapters_counts_only_written_chapters(tmp_path, nid, world):
         [chapterstore.read_card_chapters(tmp_path, nid, CB, statuses=("planned",))[0]["id"]],
     )
     assert _row(tmp_path, nid, x)["absent_chapters"] == 5  # 又写完一章，多一章没出现
-
-
-def test_reference_line_hides_records_and_spoiler_fields_from_the_chapter(tmp_path, nid, world):
-    plain, reference = _line(tmp_path, nid, "普通"), _line(tmp_path, nid, "参照")
-    lines.edit_line(
-        tmp_path, nid, reference["id"], is_reference=True, main_impact="影响", planned_clash="相撞", people_note="人物"
-    )
-    _record(tmp_path, nid, plain, world[CA][0])
-    _record(tmp_path, nid, reference, world[CA][0])
-    uses = [{"line_id": x["id"], "note": "写给这条线的话", "closes_line": False} for x in (plain, reference)]
-    got = lines.lines_before_chapter(tmp_path, nid, world[CA][1], uses)
-    assert [len(x["records"]) for x in got] == [1, 0]
-    assert got[1] == {"name": "参照", "note": "写给这条线的话", "closes_line": False, "records": []}
-    for item in got:
-        assert not {"role", "main_impact", "planned_clash", "people_note"} & set(item)
 
 
 def test_clash_and_confluence_are_relations_on_the_entry(tmp_path, nid, world):
@@ -576,18 +514,6 @@ def test_merging_a_clashing_line_into_its_partner_drops_the_self_clash(tmp_path,
     lines.merge_lines(tmp_path, nid, a["id"], b["id"])  # 乙不能和自己相撞
     only = lines.read_line(tmp_path, nid, b["id"])["records"][0]["entries"]
     assert [(e["line_name"], e["relation"]) for e in only] == [("乙", "")]
-
-
-def test_resolve_uses_carries_the_tags_shown_next_to_the_line_name(tmp_path, nid):
-    main = _line(tmp_path, nid, "主", is_main=True)
-    plain = _line(tmp_path, nid, "普通")
-    got = lines.resolve_uses(
-        tmp_path, nid, [{"line_id": x["id"], "note": "", "closes_line": False} for x in (main, plain)]
-    )
-    assert [(u["name"], u["is_main"], u["is_long"], u["is_reference"]) for u in got] == [
-        ("主", True, False, False),
-        ("普通", False, False, False),
-    ]
 
 
 # ---- 节点的两个属性：埋下了什么、收了什么 ----
@@ -668,8 +594,8 @@ def test_chapters_of_a_suggested_card_have_no_label(tmp_path, nid):
     suggested, kept = cardstore.new_card_id(tmp_path, nid), cardstore.new_card_id(tmp_path, nid)
     before = len(timeline.chapter_numbers(tmp_path, nid))
     shelf.add_card(tmp_path, nid, suggested, "# 建议", pending=cardstore.PENDING_NEW, source="ai")
-    first = chapterstore.add_planned_chapter(tmp_path, nid, suggested)["id"]
+    first = builders.planned_chapter(tmp_path, nid, suggested)
     shelf.add_card(tmp_path, nid, kept, "# 甲")
-    second = chapterstore.add_planned_chapter(tmp_path, nid, kept)["id"]
+    second = builders.planned_chapter(tmp_path, nid, kept)
     with db.session(tmp_path, nid) as s:
         assert (lines.chapter_label(s, first), lines.chapter_label(s, second)) == ("", f"第 {before + 1} 章")

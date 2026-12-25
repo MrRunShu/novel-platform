@@ -4,7 +4,7 @@ import { LINES } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 import { linesPath } from "../../nodes.js";
 
-// 总览最下一排的"故事线"卡：没完的线条数加最近三条，整张卡点进线库页（版式同 WorldCard / UsageCard 那一排）
+// 总览最下一排的"故事线"卡：没完的线条数加最近三条，整张卡点进线库页（版式同 UsageCard）
 export default {
   components: { LineTags },
   props: {

@@ -3,7 +3,7 @@
 记的单位是作者眼里的一次改动，不是一个事务：里面开多少个事务、动多少张表都算同一次，撤的时候一起撤。
 里面写到的每一格由库触发器自动记（changelog），调用方不用自己存旧值；存在 book.db 里，关掉再开还能撤。
 
-kind 说是哪一类：EDIT 改内容、PLAN 规划章、WRITE 写一章、DEDUCE 推演；UNDO、TURN 由程序自己记，不能单独撤。
+kind 说是哪一类：EDIT 改内容、PLAN 分章、WRITE 写一章、DEDUCE 推演；UNDO、TURN 由程序自己记，不能单独撤。
 who 是 user 或 ai。AI 改的还记着是哪个对话的哪句话；推演、写章的编号就是改动自己的 id，写的是哪一章在 target。
 """
 
@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, transcript
+from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, route, timeline, transcript
 from novel_platform.storage.changelog import TURN, UNDO, Change
 from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import ChangeRecord, ChatSession
@@ -65,6 +65,20 @@ def recording(
 
 
 @contextmanager
+def editing(
+    root: Path, novel_id: str, *, by_author: bool, summary: str = "", target: str = ""
+) -> Iterator[tuple[Session, Change]]:
+    """改设定、改书名流派的写入口，页面和聊天都走它：给出一个事务和这次改动。
+    by_author：作者在页面上改的、在聊天里让 AI 改的都算他改的；只有 AI 自己的主意不是。"""
+    with (
+        recording(root, novel_id, who="user" if by_author else "ai", summary=summary, target=target) as change,
+        novels.session(root, novel_id) as s,
+    ):
+        changelog.ensure_row(novels.raw_connection(s))  # 写的和原来一样时也留一行：给出去的 id 总要找得到
+        yield s, change
+
+
+@contextmanager
 def continuing(root: Path, novel_id: str, change_id: str) -> Iterator[Change]:
     """接着记进一次已有的改动：隔了一次模型调用、换了线程、重启以后都行。撤那一次就连这里写的一起撤。
     那次改动已经撤了就报 InvalidInput，里面的写入一格也不会进去：连"撤销和这里的写入赶在一起"也拦得住。"""
@@ -96,20 +110,18 @@ def _writing(root: Path, novel_id: str, change: Change) -> Iterator[None]:
                 s.execute(update(ChangeRecord).where(ChangeRecord.id == change.id).values(values))
 
 
-def apply_write(
-    root: Path, novel_id: str, ref: str, new_text: str, who: str, categories: dict[str, str], *, summary: str = ""
-) -> str:
+def apply_write(root: Path, novel_id: str, ref: str, new_text: str, who: str, *, summary: str = "") -> str:
     """把一样东西的全文换成 new_text，算一次改动，返回它的 id。ref 和 who 先校验，非法时一个字也不写。"""
     refs.parse_ref(ref)
     authors.check_who(who)
     with file_lock:
-        exists = refs.ref_exists(root, novel_id, ref, categories)
-        old = refs.read_ref(root, novel_id, ref, categories) if exists else ""
+        exists = refs.ref_exists(root, novel_id, ref)
+        old = refs.read_ref(root, novel_id, ref) if exists else ""
         summary = summary or f"{'修改' if exists else '新建'}了 {ref}"
         with recording(root, novel_id, who=who, summary=summary, target=ref) as change:
-            refs.write_ref(root, novel_id, ref, new_text, categories, by_author=who == "user")
+            refs.write_ref(root, novel_id, ref, new_text, by_author=who == "user")
             # 写入会规整文本（卡正文去首尾空白等），标作者要按实际存下的内容
-            written = refs.read_ref(root, novel_id, ref, categories)
+            written = refs.read_ref(root, novel_id, ref)
             authors.mark(root, novel_id, ref, written, who, old_text=old)
             with novels.session(root, novel_id) as s:  # 写的和原来一字不差时也留一行：返回的 id 总要找得到
                 changelog.ensure_row(novels.raw_connection(s))
@@ -130,6 +142,7 @@ def undo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) ->
     """撤销一次改动。返回 {done, lost, kept}，后两个是清单（形状见 restore）：
     lost 是后来又改过、一撤就没了的；kept 是撤不回去、会留着的（比如新建的人物已经被别处用到）。
     有任何一项而 confirm 为假时什么都不动，done 为假；confirm 为真照做，lost 里的也盖回去。撤完还能用 redo 恢复。
+    路线图上的步要从后往前撤：这次加的步后来被另一次改动拿掉了，先撤那一次；恢复反过来。
     撤不了的（主要改的那样东西已经删了、还被别处用着、放不回去）报 InvalidInput，说清原因。"""
     return _reverse(root, novel_id, change_id, confirm, back=False)
 
@@ -149,6 +162,8 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             row = _row(s, change_id)
             if back != bool(row.undone_by):
                 raise InvalidInput("这次改动没有撤销过" if back else "这次改动已经撤销过了")
+            if other := changelog.out_of_turn(conn, change_id, back=back):
+                raise InvalidInput(f"先{verb}{'前' if back else '后'}面那次「{other}」：两次动的是同样几步")
             # 撤销自己也记成一次改动；恢复就是把那次撤销倒回去，倒完它就没用了
             taken_back = None if back else Change(UNDO, "user", f"撤销：{row.summary}", row.target)
             source = row.undone_by if back else change_id
@@ -156,7 +171,10 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             with changelog.scope(taken_back):
                 if taken_back:
                     changelog.ensure_row(conn)
-                kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
+                tables = {e["tbl"] for e in entries}
+                with timeline.anchored(s, tables), route.steady(s, tables) as notes:
+                    kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
+                kept += notes
             kept = restore.named(conn, files, kept, entries)
             _check_target(row.target, kept, verb)
             if kept and not confirm:
@@ -260,7 +278,4 @@ def prune(root: Path, novel_id: str, *, now: datetime | None = None) -> int:
         return 0
     with novels.session(root, novel_id) as s:
         changelog.forget(novels.raw_connection(s), doomed)
-    if (novels.novel_dir(root, novel_id) / novels.FLOW_DB).is_file():
-        with changelog.scope(None), novels.checkpoints(root, novel_id, novels.FLOW_DB) as flow, flow:
-            changelog.forget(flow, doomed, book=False)
     return len(gone)

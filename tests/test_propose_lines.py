@@ -1,17 +1,27 @@
-"""聊天里给卡提线（propose_lines）：校验、一个事务、不进候选线、聊天建议卡（feed）、采纳拒绝，
+"""聊天里给卡提线（propose_lines）：校验、一个事务、聊天建议卡（feed）、采纳拒绝，
 以及待确认明细（proposals.pending_items）和章页的 /proposals 与清理、条数共用同一个选取口径。"""
 
+import builders
 import pytest
-from conftest import FakeToolChat, ai_message, chat_send, usable_tools
+from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, usable_tools
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
-from sqlalchemy import select
-from test_plan_card import book
 
 from novel_platform import overview
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardplan, cardstore, chapterstore, db, lines, novels, proposals, resources
+from novel_platform.service import Service
+from novel_platform.storage import card_proposals, cardstore, chapterstore, db, lines, novels, proposals
+from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Card
+
+
+def book(tmp_path, responses=(), model=None):
+    model = model or FakeChat(responses=list(responses))
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
+    nid = svc.create_novel("书")
+    vol = builders.volume(tmp_path, nid)
+    return svc, nid, vol, builders.card(tmp_path, nid, vol, body="# 入山\n\n主角入山拜师"), model
 
 
 def attached(tmp_path, nid, card):
@@ -20,7 +30,7 @@ def attached(tmp_path, nid, card):
 
 
 def propose(tmp_path, nid, card, new_lines=(), attach=()):
-    return cardplan.propose_lines(tmp_path, nid, card, list(new_lines), list(attach))
+    return card_proposals.propose_lines(tmp_path, nid, card, list(new_lines), list(attach))
 
 
 def line_row(tmp_path, nid, name):
@@ -30,20 +40,17 @@ def line_row(tmp_path, nid, name):
 # ---- 存储：propose_lines ----
 
 
-def test_new_lines_become_pending_lines_attached_to_the_card_and_not_candidates(tmp_path):
+def test_new_lines_become_pending_lines_attached_to_the_card(tmp_path):
     _, nid, _, card, _ = book(tmp_path)
     done = propose(tmp_path, nid, card, [{"name": "红祭司", "role": "查清仪式"}])
     assert done == {
         "created": ["红祭司"],
         "attached": ["红祭司"],
         "kept": [],
-        "replannable": True,
     }
     row = line_row(tmp_path, nid, "红祭司")
     assert (row["state"], row["role"]) == ("pending", "查清仪式")
     assert attached(tmp_path, nid, card) == [row["id"]]
-    with novels.session(tmp_path, nid) as s:
-        assert s.get(Card, card).candidate_lines == []  # 重新规划只清"规划建的"，这条不能被清
 
 
 def test_attach_resolves_names_and_refs_and_keeps_lines_already_attached(tmp_path):
@@ -104,30 +111,6 @@ def test_propose_needs_the_card_to_be_in_that_volume(tmp_path):
         propose(tmp_path, nid, cardstore.new_card_id(tmp_path, nid), [{"name": "新线", "role": ""}])
 
 
-def test_replannable_is_false_once_the_card_has_a_written_chapter(tmp_path):
-    _, nid, _, card, _ = book(tmp_path)
-    chapterstore.add_planned_chapter(tmp_path, nid, card)
-    assert propose(tmp_path, nid, card, [{"name": "甲", "role": ""}])["replannable"] is True
-    with db.session(tmp_path, nid) as s:
-        from novel_platform.storage.models import Chapter
-
-        s.scalars(select(Chapter).where(Chapter.card_id == card)).first().status = chapterstore.DONE
-    assert propose(tmp_path, nid, card, [{"name": "乙", "role": ""}])["replannable"] is False
-
-
-def test_chat_proposed_lines_survive_a_replan_and_stay_out_of_the_planning_input(tmp_path):
-    from conftest import plan_reply
-
-    svc, nid, _, card, fake = book(tmp_path, [plan_reply(3), plan_reply(3)])
-    propose(tmp_path, nid, card, [{"name": "聊出来的线", "role": "作用"}])
-    svc.plan_card_chapters(nid, card)
-    user = fake.calls[0][1]
-    assert "聊出来的线" not in user  # 待确认的线不进规划输入：线库里的线、用户指定要推进的线两处都不含
-    svc.plan_card_chapters(nid, card)  # 再规划一次：清的是"上次规划建的"候选线
-    assert line_row(tmp_path, nid, "聊出来的线")["state"] == "pending"
-    assert attached(tmp_path, nid, card) == [line_row(tmp_path, nid, "聊出来的线")["id"]]
-
-
 # ---- 聊天工具 ----
 
 
@@ -151,30 +134,12 @@ def test_the_tool_reports_what_was_done_and_tells_the_model_not_to_call_it_adopt
         new_lines=[{"name": "红祭司", "role": "查清仪式"}],
         attach=["旧线"],
     )
-    assert (
-        "红祭司" in text
-        and "已挂到这张卡：红祭司、旧线" in text
-        and "重新规划" in text
-        and "不要说已经加入线库" in text
-    )
+    assert "红祭司" in text and "已挂到这张卡：红祭司、旧线" in text and "不要说已经加入线库" in text
     assert events[0]["event"] == "proposed"
     again, _ = tool.func(summary="x", attach=["旧线"])
     assert "本来就挂在这张卡上：旧线" in again
     bad, events = tool.func(summary="x", new_lines=[{"name": "红祭司", "role": ""}])
     assert bad.startswith("失败，库里什么都没改：没提成：") and events == []
-
-
-def test_the_tool_text_says_so_when_the_card_cannot_be_replanned(tmp_path):
-    svc, nid, _, card, _ = book(tmp_path)
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)
-    with db.session(tmp_path, nid) as s:
-        from novel_platform.storage.models import Chapter
-
-        s.get(Chapter, chapter["id"]).status = chapterstore.DONE
-    text, _ = tools_of(svc, nid, f"card:{card}")["propose_lines"].func(
-        summary="x", new_lines=[{"name": "甲", "role": ""}]
-    )
-    assert "不能重新规划" in text
 
 
 def test_a_fake_model_can_drive_the_tool_through_a_real_chat(tmp_path):
@@ -203,8 +168,8 @@ def test_feed_lists_attached_pending_lines_and_adopting_or_rejecting_goes_throug
     a, b = (line_row(tmp_path, nid, n)["id"] for n in "甲乙")
     assert [i["key"] for i in feed] == [a, b]
     base = f"/api/novels/{nid}/pending"
-    assert client.post(f"{base}/{a}/accept").json() == {"ok": True}
-    assert client.post(f"{base}/{b}/reject").json() == {"ok": True}
+    assert client.post(f"{base}/{a}/accept").json()["change_id"]
+    assert client.post(f"{base}/{b}/reject").json()["change_id"]
     assert not [i for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"]
     assert line_row(tmp_path, nid, "甲")["state"] == ""  # 采纳：成了线库里的线，仍挂在卡上
     assert attached(tmp_path, nid, card) == [a]  # 拒绝：线和引用都清掉
@@ -220,7 +185,7 @@ def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
     assert [i["one_line"] for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"] == [
         "改后的作用"
     ]
-    assert client.post(f"/api/novels/{nid}/pending/{a}/accept").json() == {"ok": True}
+    assert client.post(f"/api/novels/{nid}/pending/{a}/accept").json()["change_id"]
     row = line_row(tmp_path, nid, "甲")
     assert (row["state"], row["role"]) == ("", "改后的作用")
 
@@ -228,71 +193,58 @@ def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
 def test_card_detail_tells_attached_pending_lines_from_unattached_candidates_and_reject_unattaches(tmp_path):
     svc, nid, _, card, _ = book(tmp_path)
     propose(tmp_path, nid, card, [{"name": "甲", "role": "作用甲"}])
-    cand = lines.create_line(tmp_path, nid, "规划候选", "作用", state="pending")
-    with db.session(tmp_path, nid) as s:
-        s.get(Card, card).candidate_lines = [cand["id"]]
+    cand = lines.create_line(tmp_path, nid, "写完后提的", "作用", state="pending")
+    lines.add_record(tmp_path, nid, cand["id"], "正文里的一句", card_id=card, state="pending")
     client = TestClient(create_app(svc))
     detail = client.get(f"/api/novels/{nid}/cards/{card}").json()
     a = line_row(tmp_path, nid, "甲")["id"]
-    assert {l["name"]: l["attached"] for l in detail["pending_lines"]} == {"甲": True, "规划候选": False}
+    assert {l["name"]: l["attached"] for l in detail["pending_lines"]} == {"甲": True, "写完后提的": False}
     assert detail["attached_lines"] == [a]
     client.post(f"/api/novels/{nid}/pending/{a}/reject")
     detail = client.get(f"/api/novels/{nid}/cards/{card}").json()
-    assert detail["attached_lines"] == [] and [l["name"] for l in detail["pending_lines"]] == ["规划候选"]
-
-
-def test_candidate_lines_from_planning_are_not_in_the_chat_feed(tmp_path):
-    _, nid, vol, card, _ = book(tmp_path)
-    cand = lines.create_line(tmp_path, nid, "规划候选", "作用", state="pending")
-    with db.session(tmp_path, nid) as s:
-        s.get(Card, card).candidate_lines = [cand["id"]]
-    assert not [i for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"]
-    assert [l["name"] for l in cardplan.pending_lines(tmp_path, nid, card)] == ["规划候选"]  # 控制台里有
+    assert detail["attached_lines"] == [] and [l["name"] for l in detail["pending_lines"]] == ["写完后提的"]
 
 
 # ---- 待确认明细：和 drop_proposals、pending_counts 同一口径 ----
 
 
 def pending_world(tmp_path, nid, card):
-    """一张卡、两章：各有待确认的记录、资源变化和新线候选；另一张卡也有一条，不该混进来。"""
-    chapterstore.add_planned_chapter(tmp_path, nid, card)
-    chapterstore.add_planned_chapter(tmp_path, nid, card)
+    """一张卡、两章：各有待确认的记录、设定变化和新线候选；另一张卡也有一条，不该混进来。"""
+    builders.planned_chapter(tmp_path, nid, card)
+    builders.planned_chapter(tmp_path, nid, card)
     ch1, ch2 = (
         c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
     )
     with db.session(tmp_path, nid) as s:
-        from novel_platform.storage.models import Chapter, Faction, Person
+        from novel_platform.storage.models import Chapter
 
-        s.add(Faction(id="fac000000001", position=1, name="小队"))
-        s.add(Person(id="per000000001", faction_id="fac000000001", position=1, name="罗兰"))
         for chapter in (ch1, ch2):
             s.get(Chapter, chapter).status = chapterstore.DONE
     confirmed = lines.create_line(tmp_path, nid, "旧线", "作用")
     cand = lines.create_line(tmp_path, nid, "新线", "新线的作用", state="pending")
     lines.add_record(tmp_path, nid, confirmed["id"], "原文一", card_id=card, chapter_id=ch1, state="pending")
     lines.add_record(tmp_path, nid, cand["id"], "原文二", card_id=card, chapter_id=ch2, state="pending")
-    res = resources.add_resource(tmp_path, nid, "per000000001", "怀表", state="pending")
-    resources.add_change(tmp_path, nid, res["id"], "获得", card_id=card, chapter_id=ch1, state="pending")
-    return ch1, ch2, cand, res
+    who = builders.person(tmp_path, nid, "罗兰")
+    item = builders.change(tmp_path, nid, who, fields.RESOURCE, "怀表", ch1, pending=True)
+    return ch1, ch2, cand, item
 
 
-def test_pending_items_describe_lines_records_and_resource_changes_by_chapter(tmp_path):
+def test_pending_items_describe_lines_records_and_setting_changes_by_chapter(tmp_path):
     _, nid, _, card, _ = book(tmp_path)
-    ch1, ch2, cand, res = pending_world(tmp_path, nid, card)
-    first = cardplan.chapter_pending_items(tmp_path, nid, card, ch1)
+    ch1, ch2, cand, _ = pending_world(tmp_path, nid, card)
+    first = card_proposals.chapter_pending_items(tmp_path, nid, card, ch1)
     assert [(i["kind"], i["name"], i["tag"], i["text"]) for i in first] == [
         ("record", "旧线", "", "原文一"),
-        ("resource", "罗兰 · 怀表", "获得", "持有"),
+        ("setting", "罗兰 · 怀表", "资源", "持有"),
     ]
-    assert first[1]["id"] == res["id"]  # 新资源还待确认：采纳、拒绝认资源，变化跟着走
-    second = cardplan.chapter_pending_items(tmp_path, nid, card, ch2)
+    second = card_proposals.chapter_pending_items(tmp_path, nid, card, ch2)
     assert [(i["kind"], i["name"], i["text"]) for i in second] == [
         ("line", "新线", "新线的作用"),
         ("record", "新线", "原文二"),
     ]
     assert second[0]["id"] == cand["id"]
     with pytest.raises(NotFound):
-        cardplan.chapter_pending_items(tmp_path, nid, card, "nosuchchap00")
+        card_proposals.chapter_pending_items(tmp_path, nid, card, "nosuchchap00")
 
 
 def test_items_counts_and_cleanup_agree_on_what_belongs_to_a_chapter(tmp_path):
@@ -302,11 +254,11 @@ def test_items_counts_and_cleanup_agree_on_what_belongs_to_a_chapter(tmp_path):
         every = proposals.pending_items(s, [], card)
         assert proposals.pending_counts(s, card) == {
             k: sum(i["kind"] == kind for i in every)
-            for k, kind in (("records", "record"), ("resources", "resource"), ("lines", "line"))
+            for k, kind in (("records", "record"), ("settings", "setting"), ("lines", "line"))
         }
         ids_in_ch2 = {i["id"] for i in proposals.pending_items(s, [ch2])}
-    resources.clear_chapter_proposals(tmp_path, nid, ch2)  # 重写第 2 章：它名下的待确认东西清掉
     with novels.session(tmp_path, nid) as s:
+        proposals.drop_proposals(s, [ch2])  # 重写第 2 章：它名下的待确认东西清掉
         left = {i["id"] for i in proposals.pending_items(s, [], card)}
         assert not ids_in_ch2 & left  # 明细里属于第 2 章的，清理都清了
         assert [i["name"] for i in proposals.pending_items(s, [ch1])] == ["旧线", "罗兰 · 怀表"]  # 第 1 章的没动
@@ -318,7 +270,7 @@ def test_card_proposals_route_carries_items_and_the_chapter_route_filters_one_ch
     client = TestClient(create_app(svc))
     base = f"/api/novels/{nid}/cards/{card}"
     got = client.get(f"{base}/proposals").json()
-    assert (got["records"], got["resources"], got["lines"]) == (2, 1, 1) and len(got["items"]) == 4
+    assert (got["records"], got["settings"], got["lines"]) == (2, 1, 1) and len(got["items"]) == 4
     assert len(client.get(f"{base}/chapters/{ch1}/proposals").json()) == 2
     assert len(client.get(f"{base}/chapters/{ch2}/proposals").json()) == 2
     assert client.get(f"{base}/chapters/nosuchchap00/proposals").status_code == 404
@@ -332,6 +284,6 @@ def test_a_record_on_several_lines_is_listed_once(tmp_path):
     a, b = lines.create_line(tmp_path, nid, "丙", ""), lines.create_line(tmp_path, nid, "丁", "")
     rec = lines.add_record(tmp_path, nid, a["id"], "汇流的原文", card_id=card, chapter_id=ch1, state="pending")
     lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"],)])
-    items = cardplan.chapter_pending_items(tmp_path, nid, card, ch1)
+    items = card_proposals.chapter_pending_items(tmp_path, nid, card, ch1)
     assert [i["id"] for i in items].count(rec["id"]) == 1
-    assert cardplan.pending_proposals(tmp_path, nid, card)["records"] == 3
+    assert card_proposals.pending_proposals(tmp_path, nid, card)["records"] == 3

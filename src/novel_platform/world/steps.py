@@ -223,7 +223,7 @@ def _build(book: Book) -> Save:
             book_style.guess(s, book.novel_id, template.style)
         s.flush()
         parts = dict.fromkeys(template.entries, template)
-        build.lay(book.root, book.novel_id, parts, systems=template.systems)
+        build.lay(book.root, book.novel_id, parts, systems=template)
         return {"template": template.name}
 
     return save
@@ -289,7 +289,7 @@ def _apply_rewrite(s: Session, book: Book, got: dict) -> list[dict]:
 # ---- 查打架 ----
 
 _ASK_AT_MOST = 2  # 一次最多拿这么多处去问作者，别的用推荐的改法
-_KEEP = Option("保留，我是故意的", "两条都不动", "keep")
+_KEEP = Option(check.KEPT, "两条都不动", check.KEEP)
 
 
 def _check(book: Book) -> Save:

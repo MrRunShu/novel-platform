@@ -30,8 +30,6 @@ def cards(tmp_path, nid):
 
 def test_missing_novel_is_not_found(tmp_path):
     for call in (
-        lambda: state.world_done(tmp_path, "0" * 32),
-        lambda: state.mark_world_done(tmp_path, "0" * 32, "s1"),
         lambda: state.mark_opened(tmp_path, "0" * 32),
         lambda: state.get_last_opened(tmp_path, "0" * 32),
         lambda: state.get_seen(tmp_path, "0" * 32, fake_id("abc")),
@@ -43,20 +41,10 @@ def test_missing_novel_is_not_found(tmp_path):
 
 
 def test_progress_lives_on_the_book_row_and_no_state_file_is_written(tmp_path, nid):
-    state.mark_world_done(tmp_path, nid, "s1")
+    state.mark_opened(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
-        book = s.get(Book, nid)
-        assert book.world_done == ["s1"]
+        assert s.get(Book, nid).last_opened
     assert not list((tmp_path / nid).glob("*.json"))
-
-
-def test_mark_world_done_dedups_and_keeps_order(tmp_path, nid):
-    assert state.world_done(tmp_path, nid) == []
-    for step in ("s1", "s2", "s1"):
-        state.mark_world_done(tmp_path, nid, step)
-    assert state.world_done(tmp_path, nid) == ["s1", "s2"]
-    with pytest.raises(InvalidInput):
-        state.mark_world_done(tmp_path, nid, "")
 
 
 def test_mark_opened_records_a_time_that_orders_consecutive_opens(tmp_path, nid, monkeypatch):
@@ -128,23 +116,6 @@ def test_has_new_chapter_is_a_finished_chapter_outside_the_seen_set(tmp_path, ni
         c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), statuses=(chapterstore.DONE,))
     }
     assert done - state.get_seen(tmp_path, nid, fake_id("abc")) == {new}
-
-
-def test_progress_and_seen_updates_do_not_clobber_each_other(tmp_path, nid, cards):
-    state.mark_world_done(tmp_path, nid, "s1")
-    state.set_seen(tmp_path, nid, fake_id("abc"), cards[fake_id("abc")][:1])
-    assert state.world_done(tmp_path, nid) == ["s1"]
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == set(cards[fake_id("abc")][:1])
-    assert novels.get_meta(tmp_path, nid)["title"] == "甲"
-
-
-def test_concurrent_world_done_updates_lose_nothing(tmp_path, nid):
-    threads = [threading.Thread(target=state.mark_world_done, args=(tmp_path, nid, f"s{i}")) for i in range(20)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(state.world_done(tmp_path, nid)) == sorted(f"s{i}" for i in range(20))
 
 
 # ---- 用量 ----

@@ -143,7 +143,7 @@ export default {
             </h1>
           </div></div>
 
-          <Console v-if="hasOutline && !outlineOpen" :key="'console-' + vol" kind="volume" :novel-id="id" accent="forest" title="卷纲" :target="'outline:' + vol" :scope="'volume:' + vol"
+          <Console v-if="hasOutline && !outlineOpen" :key="'console-' + vol" :novel-id="id" accent="forest" title="卷纲" :target="'outline:' + vol" :scope="'volume:' + vol"
                    :console-url="volConsole" :big="outline.tone" :idea="outline.idea" :lines="outline.line_ids" :save-big="saveTone"
                    @saved="load" @open-lines="libOpen = true" @open-text="outlineOpen = true" />
           <OutlineBlock v-else :key="vol" v-model:expanded="outlineOpen" class="vol-outline" accent="forest" title="卷纲" :kicker="shownName"

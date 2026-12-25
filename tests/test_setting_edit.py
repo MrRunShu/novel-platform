@@ -138,14 +138,51 @@ def test_accepting_an_ai_edit_keeps_it(tmp_path, nid, do):
         do(setting_edit.accept, town[6:])
 
 
-def test_an_edit_by_the_author_on_top_of_an_ai_edit_counts_as_accepting_it(tmp_path, nid, do):
-    """不然他之后点忽略，会把自己改的那一处也还原掉。"""
+def test_the_author_only_takes_the_cells_he_touched_of_an_ai_edit(tmp_path, nid, do):
+    town = _town(tmp_path, nid)
+    do(setting_edit.propose, town, {"intro": "AI 的", "tags": ["冷"]}, rules=["AI 的规则"])
+    do(setting_edit.edit, town, {"name": "作者的", "intro": "作者的介绍"})
+    do(entries.add_rule, town[6:], "作者的规则")
+    seen = _one(do, town, WRITE, timeline.OPENING)  # 标签还等着，写章看不到；他改的看得到
+    assert (seen["name"], seen["intro"], seen["tags"]) == ("作者的", "作者的介绍", ["旧"])
+    assert [r["text"] for r in seen["rules"]] == ["AI 的规则", "作者的规则"]  # 整组小规则算一格
+    do(setting_edit.reject, town[6:])
+    left = _one(do, town)
+    assert (left["name"], left["intro"], left["tags"]) == ("作者的", "作者的介绍", ["旧"])
+    assert [r["text"] for r in left["rules"]] == ["AI 的规则", "作者的规则"]
+
+
+def test_touching_every_cell_ai_changed_settles_the_entry_and_a_brand_new_one_settles_at_once(tmp_path, nid, do):
     town = _town(tmp_path, nid)
     do(setting_edit.propose, town, {"intro": "AI 的"})
-    do(setting_edit.edit, town, {"name": "作者的"})
-    assert _one(do, town, WRITE, timeline.OPENING)["intro"] == "AI 的"
-    with pytest.raises(InvalidInput):
-        do(setting_edit.reject, town[6:])
+    do(setting_edit.edit, town, {"intro": "AI 的"})
+    assert "pending" not in _one(do, town)
+    new = builders.entry(tmp_path, nid, kinds.PLACE, "新镇", intro="AI 的", pending=True)
+    do(setting_edit.edit, new, {"name": "改名"})
+    assert "pending" not in _one(do, new)
+
+
+def test_things_already_pointed_at_may_be_gone_but_new_ones_must_exist(tmp_path, nid, do):
+    town, gone = _town(tmp_path, nid), builders.entry(tmp_path, nid, kinds.THING, "怀表")
+    do(setting_edit.edit, town, {"links": [gone]})
+    hero = builders.character(tmp_path, nid)[7:]
+    watch = do(characters.add_item, hero, "资源", "怀表", OPENING, link=gone)
+    do(setting_edit.delete, gone)
+    do(setting_edit.edit, town, {"links": [gone], "intro": "照样能改"})
+    wanted = {"id": watch, "column": "资源", "name": "旧怀表", "link": gone, "unit": "", "status": "持有"}
+    do(characters.save_items, hero, [wanted])
+    assert _one(do, f"person:{hero}")["items"][0]["name"] == "旧怀表"
+    with pytest.raises(NotFound):
+        do(setting_edit.edit, town, {"links": ["entry:aaaaaaaaaaaa"]})
+
+
+def test_saving_the_page_keeps_ended_items_and_ones_it_had_not_seen(tmp_path, nid, do):
+    (chapter,) = _chapters(tmp_path, nid, 1)
+    hero = builders.character(tmp_path, nid)[7:]
+    healed, seen, later = (do(characters.add_item, hero, "状态", x, OPENING) for x in ("伤", "饿", "困"))
+    do(setting_changes.add, f"item:{healed}", "now", chapter, ended=True)
+    do(characters.save_items, hero, [], [healed, seen])
+    assert [i["id"] for i in _one(do, f"person:{hero}")["items"]] == [healed, later]
 
 
 def test_a_refused_new_entry_or_person_is_kept_only_to_tell_the_model(tmp_path, nid, do):
@@ -412,6 +449,14 @@ def test_an_entrys_history_includes_its_rules(tmp_path, nid, do):
     assert opening["now"]["value"] == "交税"
 
 
+def test_stepping_skips_the_spare_ones(tmp_path, nid, do):
+    a, _, c = (builders.entry(tmp_path, nid, kinds.HISTORY, x, spare=x == "乙") for x in "甲乙丙")
+    do(entries.step, c[6:], -1)
+    assert [x["name"] for x in do(setting_view.read, AUTHOR, LATEST).entries if not x["spare"]] == ["丙", "甲"]
+    do(entries.step, a[6:], 1)
+    assert [x["name"] for x in do(setting_view.read, AUTHOR, LATEST).entries if not x["spare"]] == ["丙", "甲"]
+
+
 def test_entries_move_up_and_down_within_their_kind(tmp_path, nid, do):
     a, b, c = (builders.entry(tmp_path, nid, kinds.HISTORY, x) for x in "甲乙丙")
     do(entries.move, c[6:], a[6:])
@@ -447,3 +492,26 @@ def test_what_a_change_came_from_skips_changes_not_yet_accepted_or_without_a_pla
     do(setting_changes.add, town, "intro", two, value="第2章")
     rows = {r["value"]: r["was"] for r in do(setting_history.history, town)}
     assert rows == {k: {"value": "开场"} for k in ("没点头", "第2章")} | {"没填位置": {"value": "第2章"}, "开场": None}
+
+
+def test_taking_some_cells_of_an_ai_edit_is_remembered_as_his_even_after_the_rest_is_refused(do):
+    """两条规矩一起：作者动哪几格就只收下哪几格；他动过这一条也要记下，退回 AI 别的格子以后仍然记得。"""
+    entry = do(entries.create, kinds.PLACE, "灰河镇", intro="小镇", source="ai")
+    ref = f"entry:{entry}"
+
+    def mine(s):
+        return fields.target(s, ref).mine
+
+    do(setting_edit.propose, ref, {"intro": "AI 的话", "happened": "AI 的时间"})
+    assert do(mine) == ""
+    do(setting_edit.edit, ref, {"intro": "我的话"})
+    assert _one(do, ref)["pending"] and do(mine), "另一格还等着，可是已经记下他动过"
+    do(setting_edit.reject, entry)
+    now = _one(do, ref)
+    assert (now["intro"], now["happened"]) == ("我的话", "") and do(mine)
+
+
+def test_accepting_for_him_is_not_remembered_as_his(do):
+    entry = do(entries.create, kinds.PLACE, "灰河镇", source="ai", pending=True)
+    do(setting_edit.accept, entry, by_author=False)
+    assert do(lambda s: (fields.target(s, f"entry:{entry}").state, fields.target(s, f"entry:{entry}").mine)) == ("", "")

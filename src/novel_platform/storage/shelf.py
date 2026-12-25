@@ -20,7 +20,9 @@ from novel_platform.storage import (
     marks,
     novels,
     proposals,
+    route,
     timeline,
+    volumes,
     volumestore,
 )
 from novel_platform.storage.files import stamp, today
@@ -130,8 +132,8 @@ def _drop_card(s: Session, card: Card) -> list[str]:
     marks.drop(s, [ids.make_ref("card", card.id), *(ids.make_ref("chapter", i) for i in chapter_ids)])
     proposals.drop_proposals(s, chapter_ids, card.id)
     proposals.drop_for_chapters(s, chapter_ids)
-    proposals.drop_candidates(s, list(card.candidate_lines), owner_card_id=card.id)
     forms.drop(s, ids.make_ref("card", card.id))
+    route.let_go(s, card.id)
     s.delete(card)
     return chapter_ids
 
@@ -145,7 +147,7 @@ def _drop_volume(s: Session, volume: Volume) -> None:
 
 def delete_card(root: Path, novel_id: str, card_id: str) -> list[str]:
     """连这张卡下的章一起删：章只属于这张卡，留下来没有任何入口能读到。库里的删除（卡、章、看过记录、
-    卡和章的作者标记、卡和章上的待确认项和候选线）和章文件一起成、一起退；文件被占用删不掉只留孤儿文件，不影响数据。
+    卡和章的作者标记、卡和章上的待确认项）和章文件一起成、一起退；文件被占用删不掉只留孤儿文件，不影响数据。
     返回被删的章 id。"""
     with novels.session_with_files(root, novel_id) as (s, files):
         card = cardstore.card_row(s, card_id)
@@ -208,7 +210,7 @@ def promote(root: Path, novel_id: str, card_id: str, name: str = "") -> str:
             raise InvalidInput("这张故事卡已经在一卷里，不能再升格")
         if not _shown(card):
             raise InvalidInput("这张故事卡已经被拒绝了，先撤销拒绝")
-        volume = Volume(id=ids.new_id(s), position=card.position, name=name, created=today())
+        volume = Volume(id=ids.new_id(s), position=card.position, name=name, created=today(), origin_card_id=card.id)
         s.add(volume)
         s.flush()  # 卷的行先落库，卡才能指向它
         card.volume_id, card.position = volume.id, 1
@@ -221,16 +223,19 @@ _VOLUME_CELLS = {"outline": "卷纲", "tone": "基调", "idea": "想法", "line_
 
 def demote(root: Path, novel_id: str, volume_id: str, *, confirm: bool = False) -> str:
     """撤销升格，返回那张卡的 id：卡回到书下那一列、占卷原来的位置，卷删掉。卡和它的章都留着。
-    只在卷里恰好一张看得见的卡时允许：有第二张，就说不清谁该占这个位置。被拒绝后藏起来的卡不算数，
-    它们跟着回到书下，排在那张卡后面（撤销拒绝还找得回来）。
-    卷自己的卷纲、基调、想法、涉及的线会随卷删掉、找不回来：有一格不空就拒绝并说明会丢什么，confirm 为真才照做。"""
+    只在卷里恰好一张看得见的卡、而且卷就是它升上来的时候允许：有第二张，就说不清谁该占这个位置；
+    直接建的卷没有升格可撤。被拒绝后藏起来的卡不算数，它们跟着回到书下，排在那张卡后面（撤销拒绝还找得回来）。
+    卷自己的卷纲（作者写的几格）、基调、想法、涉及的线会随卷删掉、找不回来：有一格不空就拒绝并说明会丢什么，confirm 为真才照做。"""
     with novels.session(root, novel_id) as s:
         volume = volumestore.volume_row(s, volume_id)
         inside = _column(s, volume_id)
         shown = [c for c in inside if _shown(c)]
         if len(shown) != 1:
             raise InvalidInput(f"这一卷里有 {len(shown)} 张故事卡，只有恰好一张时才能撤销升格")
+        if shown[0].id != volume.origin_card_id:
+            raise InvalidInput("这一卷不是从这张故事卡升格来的，没有升格可以撤销")
         filled = [label for column, label in _VOLUME_CELLS.items() if getattr(volume, column)]
+        filled += volumes.by_author(s, volume_id)
         if filled and not confirm:
             raise InvalidInput(f"撤销升格会删掉这一卷的{'、'.join(filled)}，删了找不回来。确定要撤销，请再确认一次")
         moved = [shown[0], *(c for c in inside if not _shown(c))]

@@ -14,15 +14,13 @@ from conftest import (
     session_rows,
     write_skill,
 )
+from fake_models import FakeModels
 
 from novel_platform.llm import context
-from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.skills import retrieve
 from novel_platform.storage import shelf, volumestore
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 HEADER = context.PICKED_HEADER  # 「## 按这一轮话题挑出的写作技巧（全文）」
 TITLES = [f"技巧{n}" for n in range(8)]
 
@@ -38,7 +36,7 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script):
     chat = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, lambda: chat, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: chat), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     return svc, nid, f"volume:{builders.volume(tmp_path, nid)}", chat
 
@@ -80,7 +78,7 @@ def test_skills_go_only_into_this_calls_message_and_never_into_the_checkpoint(tm
 
 
 def test_every_model_call_of_one_turn_gets_the_same_skill_section(tmp_path, library):
-    script = [ai_message("", ("read_content", {"ref": "doc:x"})), ai_message("答完")]
+    script = [ai_message("", ("read_content", {"ref": "entry:x"})), ai_message("答完")]
     svc, nid, scope, chat = make(tmp_path, script)
     list(chat_send(svc, nid, scope, "聊聊技巧3"))
     first, again = (said_of(seen) for seen in chat.seen)  # 工具调用后的续调
@@ -91,7 +89,7 @@ def test_every_model_call_of_one_turn_gets_the_same_skill_section(tmp_path, libr
 def test_the_search_runs_once_per_new_message_and_its_query_puts_the_authors_words_first(
     tmp_path, library, fake_embedder
 ):
-    script = [ai_message("", ("read_content", {"ref": "doc:x"})), ai_message("第一轮"), ai_message("第二轮")]
+    script = [ai_message("", ("read_content", {"ref": "entry:x"})), ai_message("第一轮"), ai_message("第二轮")]
     svc, nid, scope, chat = make(tmp_path, script)
     list(chat_send(svc, nid, scope, "聊聊这一卷"))
     assert len(fake_embedder.queries) == 1  # 工具调用后的续调不再搜

@@ -54,12 +54,12 @@ def test_numbers_shift_when_a_card_is_inserted(env):
 def test_every_finished_chapter_is_listed_and_an_unfinished_card_leaves_one_line(env):
     first = _card(env, "甲", chapters=1)
     for task in ("二", "三"):
-        chapterstore.add_planned_chapter(env.root, env.nid, first, task=task)
+        builders.planned_chapter(env.root, env.nid, first, story=task)
     chapterstore.write_chapter_partial(env.root, env.nid, first, "甲4", "半截")
     chapterstore.add_card_chapter(env.root, env.nid, first, "甲5", "后写的先写完了")
     empty = _card(env, "乙", chapters=0)
     last = _card(env, "丙", chapters=1)
-    chapterstore.add_planned_chapter(env.root, env.nid, last, task="还没写")  # 最后一章正文之后不放说明
+    builders.planned_chapter(env.root, env.nid, last, story="还没写")  # 最后一章正文之后不放说明
     _card(env, "丁", chapters=0)
     got = [(x["kind"], x["card_id"], x.get("number"), x.get("left")) for x in _items(env)]
     assert got == [
@@ -90,7 +90,7 @@ def test_suggested_card_takes_no_number(env):
 def test_book_txt(env):
     _card(env, "甲", chapters=1)
     middle = _card(env, "乙", chapters=0)
-    chapterstore.add_planned_chapter(env.root, env.nid, middle)
+    builders.planned_chapter(env.root, env.nid, middle)
     _card(env, "空", chapters=0)
     _card(env, "丙", chapters=1)
     res = env.client.get(f"/api/novels/{env.nid}/book.txt")

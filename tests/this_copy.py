@@ -1,11 +1,13 @@
 """拦住「跑到另一份代码上」「写到另一份的书里」：这台机器上还有用户平时用的那一份 novel_platform（这一份是它的
 git worktree），全局 Python 里装的也是那一份。pytest 靠 pyproject 里的 pythonpath 用到这一份；直接起程序
 （fake_app、溢出检查、prompt_check 的脚本）用错了 Python 或工作目录，就会跑到那一份，读它的 .env、动它的书。
-凡是起程序的入口，在导入 novel_platform 之前调一次 check()。"""
+凡是起程序的入口，在导入 novel_platform 之前调一次 check()；它顺带把真的系统钥匙串锁住。"""
 
 import os
 import sys
 from pathlib import Path
+
+from fake_keys import lock_keyring
 
 REPO = Path(__file__).resolve().parent.parent
 SRC = REPO / "src"
@@ -23,6 +25,7 @@ def _main_copy() -> Path | None:
 
 def check() -> None:
     """novel_platform 不是从这一份的 src 导入的，或数据目录落在另一份代码里，就退出。"""
+    lock_keyring()
     import novel_platform
 
     loaded = Path(novel_platform.__file__).resolve()

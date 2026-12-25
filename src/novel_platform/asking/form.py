@@ -88,7 +88,7 @@ def said(
     last_reply: str = "",
     earlier: list[str] = (),
 ) -> dict:
-    """作者打了一句话。last_reply 是 AI 上一句，帮模型看懂他在接什么。读不懂也不报错：整句留着，问题还摆着。"""
+    """作者打了一句话。last_reply 是 AI 上一句，帮模型看懂他在接什么；model 取 Task.CHAT 的。读不懂也不报错：整句留着，问题还摆着。"""
     text = text.strip()
     if not text:
         raise InvalidInput("还没有写内容")

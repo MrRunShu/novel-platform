@@ -1,7 +1,7 @@
 """写章：在后台一章一章地写，页面从这本书的事件流里看进度和逐字输出（见 jobs.py）。
 
 一件写章的活可以写一章，也可以按顺序写几章，或者把这张卡没写的章全写完。每一章的步子（落在活的 step 上）：
-  prepare 拼写章组件 → writing 流式出正文，隔几秒自动存成半成品 → compressing（超过硬上限才有，压缩一次）
+  prepare 作者改过章纲就重对停在哪，拼写章组件 → writing 流式出正文，隔几秒自动存成半成品 → compressing（超过硬上限才有，压缩一次）
   → after 概述、章末检查、写完后更新
 正文一齐就落笔并记改动，中间不再调模型，活同时换到 after 这一步；这之后被叫停、出错、软件被关，章都是写完的、撤得掉的，
 没做完的概述和写完后更新由章上的 update_error 标着，章页的"重试"补齐（finish_after）。
@@ -21,16 +21,29 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.jobs import Job
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import ask, load_prompt, stream_text
+from novel_platform.llm.models import Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
+from novel_platform.planning.chapters import sync_outline
 from novel_platform.stopping import Stopped
-from novel_platform.storage import authors, cardstore, changelog, changes, chapterstore, mdsections, refs, resources
+from novel_platform.storage import (
+    authors,
+    cardstore,
+    changelog,
+    changes,
+    chapterstore,
+    mdsections,
+    novels,
+    proposals,
+    refs,
+)
 from novel_platform.storage import jobs as store
 from novel_platform.writing import bundle as bundle_mod
 from novel_platform.writing.chapter_check import HARD_LIMIT, check_chapter, compress_if_over, han_count
@@ -50,7 +63,7 @@ _VERBS = {"new": "写", "continue": "续写", "rewrite": "重写", FINISH: "补�
 _TITLE_BODY_CHARS = 600  # 补章名时只给模型正文的开头：起个章名不需要整章
 _TITLE_MAX = 12  # 回复超过这个字数就当没起成（模型多半是在解释，不是在给章名）
 _TITLE_SYSTEM = (
-    "你是小说编辑。用户会给你一章小说的“本章任务”和这一章正文的开头，请给这一章起一个章名。"
+    "你是小说编辑。用户会给你一章小说的“章纲”和这一章正文的开头，请给这一章起一个章名。"
     "只回答章名本身：4 到 10 个字，不要“#”，不要引号、书名号、句号，不要解释，不要换行。"
 )
 
@@ -143,8 +156,8 @@ def _prepare(service: "Service", novel_id: str, card_id: str, mode: str, chapter
             raise InvalidInput("这一章不是下一个要写的章，请先写前面的章")
         if existing["status"] == chapterstore.PARTIAL:
             mode = "continue"
-        elif not existing["task"]:  # 旧章继续、重写没有计划也能写（组件里退回卡纲），新写的章必须先有计划
-            raise InvalidInput("这一章还没有本章任务，请先填写")
+        elif not existing["story"]:
+            raise InvalidInput("这一章还没有写要讲什么，请先写一段，或先分章")
     else:
         if chapter_id is None:
             raise InvalidInput(f"{mode} 要给 chapter_id")
@@ -172,7 +185,7 @@ class _Draft:
         if self._run.mode == "continue":  # 输出没有标题，直接接在已写的正文后面
             return self._run.existing["title"], self._run.existing["body"] + self.raw
         title, body = mdsections.parse_chapter_text(self.raw)
-        return title.strip(), body
+        return self._run.existing["title"] or title.strip(), body
 
     def save(self) -> None:
         """自动存盘，停止、出错时补存。"""
@@ -192,7 +205,7 @@ class _Draft:
 
     def mark_ai(self) -> None:
         run = self._run
-        text = refs.read_ref(run.service.root, run.novel_id, run.ref, run.service.categories)
+        text = refs.read_ref(run.service.root, run.novel_id, run.ref)
         authors.mark(run.service.root, run.novel_id, run.ref, text, "ai")
 
     def _replace_old(self) -> None:
@@ -203,7 +216,8 @@ class _Draft:
             fields["bundle"] = self.new_snapshot
         chapterstore.update_chapter(run.service.root, run.novel_id, run.card_id, run.chapter_id, fields)
         if run.mode != "new":  # 旧正文的待确认提议作废，已确认记录的位置也对不上新正文了
-            resources.clear_chapter_proposals(run.service.root, run.novel_id, run.chapter_id)
+            with novels.session(run.service.root, run.novel_id) as s:
+                proposals.drop_proposals(s, [run.chapter_id], clear_positions=True)
 
 
 def _with_idea(snapshot: dict, fresh_sections: list[dict]) -> dict:
@@ -221,11 +235,11 @@ def _clean_summary(reply: str) -> str:
     return cut[: end + 1] if end >= 0 else cut
 
 
-def _emit(job: Job, splitter: Optional[_TitleSplitter], text: str, *, final: bool = False) -> None:
+def _emit(job: Job, draft: _Draft, splitter: Optional[_TitleSplitter], text: str, *, final: bool = False) -> None:
     pieces = [("token", text)] if splitter is None else (splitter.flush() if final else splitter.feed(text))
     for name, piece in pieces:
         if name == "title":
-            job.live(title=piece)
+            job.live(title=draft.parts()[0])
         else:
             job.token(piece)
 
@@ -245,12 +259,15 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
     root = service.root
     draft = _Draft(job, run)
     landed = False  # 正文已经落笔：之后不能再把半成品存回去
-    seed = run.existing if run.mode == "continue" else {"title": "", "body": ""}
-    job.live(chapter_id=run.chapter_id, title=seed["title"], text=seed["body"])
+    written = run.existing["body"] if run.mode == "continue" else ""
+    job.live(chapter_id=run.chapter_id, title=run.existing["title"], text=written)
     job.progress("prepare", **run.where, mode=run.mode, target_words=None, chars=0, change_id=None)
     try:
         guide = service.chapter_task
-        model = _model(run)
+        call = _call(run)
+        model = service.model_for(run.novel_id, Task.WRITING, call)
+        checkers = after_models(service, run.novel_id, call)  # 现在就取：不能写完了才发现审核用的那家没连上
+        sync_outline(service, run.novel_id, run.card_id, run.chapter_id, call)
         old_bundle = chapterstore.read_bundle(root, run.novel_id, run.card_id, run.chapter_id)
         bundle = bundle_mod.assemble_bundle(
             root,
@@ -258,7 +275,6 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
             run.card_id,
             run.chapter_id,
             guide=guide,
-            categories=service.categories,
             idea=run.idea,
         )
         # 续写沿用开写时的快照（检查对照它）；模型这次收到的是现拼的组件加上已写出的部分。
@@ -279,12 +295,12 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
         last_save = clock()
         for text in stream_text(model, messages, tags=[block_tag(_BLOCK)], role="plan_chapter_draft"):
             draft.raw += text
-            _emit(job, splitter, text)
+            _emit(job, draft, splitter, text)
             now = clock()
             if now - last_save >= autosave_every:
                 draft.save()
                 last_save = now
-        _emit(job, splitter, "", final=True)
+        _emit(job, draft, splitter, "", final=True)
 
         title, body = draft.parts()
         body = body.strip()
@@ -297,7 +313,7 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
                 job.progress("compressing", han_chars=before, limit=HARD_LIMIT)
                 new_title, new_body, _ = compress_if_over(model, title, body, block=_BLOCK)
                 if new_body != body:
-                    title, body = new_title, new_body
+                    title, body = run.existing["title"] or new_title, new_body
                     compressed = {"before": before, "after": han_count(body)}
         except Stopped:
             pass
@@ -325,7 +341,7 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
         raise RuntimeError(f"写章出错: {exc}") from exc  # 自动存盘的 OSError 等：给作者看的话前面说明是写章
 
     job.check()  # 落笔之前就被叫停了：到此为止，没做的事章上标着
-    return _after(job, run, model, title, body, change_id=change.id, compressed=compressed)
+    return _after(job, run, checkers, title, body, change_id=change.id, compressed=compressed)
 
 
 def _finish_one(job: Job, run: _Run) -> dict:
@@ -334,7 +350,8 @@ def _finish_one(job: Job, run: _Run) -> dict:
     job.live(chapter_id=run.chapter_id, title=title, text=body)
     with same_change(run.service.root, run.novel_id, run.chapter_id) as change:
         job.progress(AFTER, **run.where, mode=run.mode, target_words=None, chars=len(body), change_id=change.id)
-        return _after(job, run, _model(run), title, body, change_id=change.id, compressed=None)
+        models = after_models(run.service, run.novel_id, _call(run), checked=run.existing["check"] is not None)
+        return _after(job, run, models, title, body, change_id=change.id, compressed=None)
 
 
 def same_change(root: Path, novel_id: str, chapter_id: str) -> AbstractContextManager[changelog.Change]:
@@ -346,8 +363,8 @@ def same_change(root: Path, novel_id: str, chapter_id: str) -> AbstractContextMa
     return changes.recording(root, novel_id, who="ai", kind=changes.WRITE, summary="补做了写完后的更新", target=ref)
 
 
-def _after(job: Job, run: _Run, model, title: str, body: str, **landed) -> dict:
-    after = finish_after(job, run.service, run.novel_id, run.card_id, run.chapter_id, model)
+def _after(job: Job, run: _Run, models: dict[Task, BaseChatModel], title: str, body: str, **landed) -> dict:
+    after = finish_after(job, run.service, run.novel_id, run.card_id, run.chapter_id, models)
     return {
         **run.where,
         "title": title,
@@ -358,12 +375,22 @@ def _after(job: Job, run: _Run, model, title: str, body: str, **landed) -> dict:
     }
 
 
-def _model(run: _Run):
-    job = trace.Job(f"{_JOB_NAMES[run.mode]}_第{run.target_no}章", chapter=run.chapter_id)
-    return run.service.model_for(run.novel_id, job)
+def _call(run: _Run) -> trace.Job:
+    """写一章的全部调用记在同一个轨迹文件里。"""
+    return trace.Job(f"{_JOB_NAMES[run.mode]}_第{run.target_no}章", chapter=run.chapter_id)
 
 
-def finish_after(job: Job, service: "Service", novel_id: str, card_id: str, chapter_id: str, model) -> dict:
+def after_models(
+    service: "Service", novel_id: str, call: trace.Job, *, checked: bool = False
+) -> dict[Task, BaseChatModel]:
+    """finish_after 要用的模型。checked 是这一章的章末检查已经做过；做过、或检查关着，就不要审核的模型。"""
+    review = [] if checked or not service.check_chapter_end else [Task.REVIEW]
+    return {task: service.model_for(novel_id, task, call) for task in (Task.AFTER, *review)}
+
+
+def finish_after(
+    job: Job, service: "Service", novel_id: str, card_id: str, chapter_id: str, models: dict[Task, BaseChatModel]
+) -> dict:
     """一章落笔之后的事：概述、章末检查、写完后更新。章上已经有的不重做，所以中途断掉以后再调一次就是补齐
     （章页的"重试"走这里）。返回 {summary, check, proposed, error}；失败不抛：原因记在章的 update_error 上，做完才清空。
     被叫停抛 Stopped，update_error 留着。"""
@@ -372,13 +399,13 @@ def finish_after(job: Job, service: "Service", novel_id: str, card_id: str, chap
     summary, check = chapter["summary"], chapter["check"]
     if not summary:
         ref = refs.chapter_ref(chapter_id)
-        summary = _summarize(model, refs.read_ref(root, novel_id, ref, service.categories))
+        summary = _summarize(models[Task.AFTER], refs.read_ref(root, novel_id, ref))
         with job.saving():
             chapterstore.update_chapter(root, novel_id, card_id, chapter_id, {"summary": summary})
     if check is None:
         snapshot = chapterstore.read_bundle(root, novel_id, card_id, chapter_id)
         check = check_chapter(
-            model if service.check_chapter_end and snapshot else None,
+            models.get(Task.REVIEW) if snapshot else None,
             text=chapter["body"],
             bundle=snapshot or {"withheld": []},
             plan_end=bundle_mod.plan_end(snapshot) if snapshot else "",
@@ -386,7 +413,9 @@ def finish_after(job: Job, service: "Service", novel_id: str, card_id: str, chap
         )
         with job.saving():
             chapterstore.update_chapter(root, novel_id, card_id, chapter_id, {"check": check})
-    proposed, error = propose_for_chapter(service, novel_id, card_id, chapter_id, chapter["body"], model, job.saving)
+    proposed, error = propose_for_chapter(
+        service, novel_id, card_id, chapter_id, chapter["body"], models[Task.AFTER], job.saving
+    )
     return {"summary": summary, "check": check, "proposed": proposed, "error": error}
 
 
@@ -420,8 +449,8 @@ def _clean_title(reply: str) -> str:
 
 
 def _fill_title(run: _Run, model, body: str) -> str:
-    """模型把章名写成空的时补一个：再问一次模型，起不成就用“第 N 章”。失败只记日志，不能让写好的章变成“写章出错”。"""
-    user = f"本章任务：{run.existing['task']}\n\n正文开头：\n{body[:_TITLE_BODY_CHARS]}"
+    """没有章名、模型也没写时补一个：再问一次模型，起不成就用“第 N 章”。失败只记日志，不能让写好的章变成“写章出错”。"""
+    user = f"章纲：{run.existing['story']}\n\n正文开头：\n{body[:_TITLE_BODY_CHARS]}"
     try:
         title = ask(model, "chapter_title", user, _clean_title, block=_BLOCK, system=_TITLE_SYSTEM)
     except Stopped:

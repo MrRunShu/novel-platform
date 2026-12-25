@@ -6,6 +6,7 @@ resume 都从没做完的那一步接着走；一步做到一半的什么都不�
 """
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -30,12 +31,12 @@ _NOT_STARTED = "还没有开始开书"
 
 
 class Opening:
-    """model_for 按任务取模型：读作者的话用 CHAT，想和写用 WORLD，筛点子用 REVIEW。
+    """model_for(书, 任务) 取模型：读作者的话用 CHAT，想和写用 WORLD，筛点子用 REVIEW。
 
     每个函数都返回 look 的结果。写了东西的函数收 turn；在页面上点的没有哪句话，就不给。
     """
 
-    def __init__(self, root: Path, jobs: Jobs, model_for: Callable[[Task], BaseChatModel]) -> None:
+    def __init__(self, root: Path, jobs: Jobs, model_for: Callable[[str, Task], BaseChatModel]) -> None:
         self.root, self.jobs, self.model_for = root, jobs, model_for
 
     def look(self, novel_id: str) -> dict:
@@ -126,19 +127,20 @@ class Opening:
 
     def replace(self, novel_id: str, template_id: str, *, turn: Turn | None = None) -> dict:
         """整份换成另一份模板，算一次改动。先给作者看 build.would_replace：会拿走什么、留下什么，他点了再调。
-        换完停着，不抢着往下走；作者说接着，调 resume，他定过的特化会改进新的世界，再查一遍、确认一遍。"""
+        换完停着，不抢着往下走；作者说接着，调 resume，他定过的特化会改进新的世界，再查一遍、确认一遍。
+        返回里多一个 change_id。"""
         template = library.get(self.root, template_id)
         self.jobs.ensure_free(novel_id, novel_id)
         with (
             during(turn),
             novels.session_with_files(self.root, novel_id),
-            changes.recording(self.root, novel_id, who="ai", summary=f"世界换成了「{template.name}」"),
+            changes.recording(self.root, novel_id, who="ai", summary=f"世界换成了「{template.name}」") as change,
         ):
             build.replace_all(self.root, novel_id, template_id)
             with novels.session(self.root, novel_id) as s:
                 novels.get_book(s, novel_id).world_clashes = []
                 self.world_made(s, template.name, choice=f"t:{template.id}")
-        return self.look(novel_id)
+        return {**self.look(novel_id), "change_id": change.id}
 
     def world_made(self, s: Session, name: str, *, choice: str = "", unless: str = "") -> None:
         """世界已经由别处（融合、一类一类挑、整份换）铺好了：底子就这么定，到铺好为止都算走过，没问完的表单作废。
@@ -161,14 +163,11 @@ class Opening:
             raise InvalidInput("主角没有待定的内容")
         self.jobs.ensure_free(novel_id, novel_id)
         with during(turn), novels.session_with_files(self.root, novel_id):
-            with (
-                changes.recording(self.root, novel_id, who="ai", summary="补全了主角"),
-                novels.session(self.root, novel_id) as s,
-            ):
+            with changes.editing(self.root, novel_id, by_author=False, summary="补全了主角") as (s, change):
                 hero.fill_open(s, written["hero"], written["open"])
             with novels.session(self.root, novel_id) as s:
                 opening_steps.put(s, "hero", {**written, "open": {}})
-        return self.look(novel_id)
+        return {**self.look(novel_id), "change_id": change.id}
 
     def set_mode(self, novel_id: str, mode: str, *, turn: Turn | None = None) -> dict:
         """中途换问法。作者已经答过的不动。"""
@@ -223,7 +222,7 @@ class Opening:
                     return
                 with novels.session(self.root, job.novel_id) as s:
                     mode = _manner(s)["mode"]
-                book = Book(self.root, job.novel_id, self.model_for, done, mode)
+                book = Book(self.root, job.novel_id, partial(self.model_for, job.novel_id), done, mode)
                 if waiting:
                     self._suggest(job, book, waiting["key"], waiting["form"])
                 elif key == BASE:
@@ -276,7 +275,7 @@ class Opening:
             opening_steps.put(s, key, {"form_id": form["form_id"]})
         if words:
             job.progress("看他说过没有")
-            asking.recall(self.root, book.novel_id, form["form_id"], words, self.model_for(Task.CHAT))
+            asking.recall(self.root, book.novel_id, form["form_id"], words, book.model_for(Task.CHAT))
             with job.saving(), book.session() as s:
                 if asking.look(s, form["form_id"])["move"] != "done":
                     asking.adjust(s, form["form_id"], mode=book.mode)
@@ -389,7 +388,7 @@ class Opening:
                 novel_id,
                 waiting["form_id"],
                 text,
-                self.model_for(Task.CHAT),
+                self.model_for(novel_id, Task.CHAT),
                 last_reply=last_reply,
                 earlier=earlier,
             )

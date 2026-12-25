@@ -18,12 +18,13 @@ from novel_platform.storage import (
     db,
     files,
     ids,
+    kinds,
     mdsections,
     novels,
     shelf,
     volumestore,
 )
-from novel_platform.storage.models import Card, Chapter, Doc, Volume
+from novel_platform.storage.models import Card, Chapter, Entry, Volume
 
 
 def chapter_file(root, nid, chapter_id):
@@ -37,18 +38,14 @@ def positions(root, nid, model):
 
 _PLAN_KEYS = (
     "status",
-    "task",
+    "story",
     "end_state",
-    "needs",
-    "withheld",
+    "story_synced",
+    "out_of_date",
     "summary",
     "check",
     "ai_touched",
-    "unit_id",
-    "lines",
     "update_error",
-    "switches",
-    "tension",
 )
 
 
@@ -245,9 +242,6 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "idea": "",
         "people": [],
         "attached_lines": [],
-        "questions": [],
-        "planned_inputs": "",
-        "planned_at": "",
     }
     assert cardstore.read_card(tmp_path, nid, fake_id("abc")) == card
 
@@ -340,9 +334,6 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
         "idea",
         "people",
         "attached_lines",
-        "questions",
-        "planned_inputs",
-        "planned_at",
     }
 
 
@@ -641,7 +632,7 @@ def test_chapter_md_is_pure_text_a_status_header_is_just_body(tmp_path, nid):
     chapter_file(tmp_path, nid, a).write_text("---\nstatus: 未写完\n---\n# 标\n\n文", encoding="utf-8")
     chapter_file(tmp_path, nid, b).write_text("---\n没有收尾的横线\n# 标\n文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert [(c["title"], c["partial"]) for c in got] == [("", False), ("", False)]  # 状态只认库里的
+    assert [(c["status"], c["partial"]) for c in got] == [("done", False), ("done", False)]  # 状态只认库里的
     assert got[0]["body"] == "---\nstatus: 未写完\n---\n# 标\n\n文"
 
 
@@ -682,7 +673,7 @@ def test_hand_editing_chapter_md_leaves_the_status_alone(tmp_path, nid):
     chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标", "半")
     chapter_file(tmp_path, nid, chapter_id).write_text("# 手改的标题\n\n手改的正文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]
-    assert (got["title"], got["body"], got["partial"]) == ("手改的标题", "手改的正文", True)
+    assert (got["title"], got["body"], got["partial"]) == ("标", "手改的正文", True)  # 章名以记录里的为准
 
 
 def test_new_chapter_id_is_unique_across_the_whole_book(tmp_path, nid, monkeypatch):
@@ -833,8 +824,8 @@ def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
 
 def _doc(tmp_path, nid, doc_id, name="魔法"):
     with db.session(tmp_path, nid) as s:
-        s.add(Doc(id=doc_id, name=name, category="世界设定"))
-    return f"doc:{doc_id}"
+        s.add(Entry(id=doc_id, kind_id=kinds.LAW, position=1, name=name))
+    return f"entry:{doc_id}"
 
 
 def _card(tmp_path, nid, card_id=None):
@@ -846,8 +837,8 @@ def _card(tmp_path, nid, card_id=None):
 def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid):
     card = _card(tmp_path, nid)
     done = chapterstore.add_card_chapter(tmp_path, nid, card, "一", "正文")["id"]
-    planned = chapterstore.add_planned_chapter(tmp_path, nid, card, task="入席")
-    assert (planned["status"], planned["position"], planned["task"], planned["title"], planned["body"]) == (
+    planned = chapterstore.add_planned_chapter(tmp_path, nid, card, story="入席")
+    assert (planned["status"], planned["position"], planned["story"], planned["title"], planned["body"]) == (
         "planned",
         2,
         "入席",
@@ -863,27 +854,10 @@ def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid):
     assert chapterstore.read_chapter(tmp_path, nid, planned["id"])["status"] == "planned"
 
 
-def test_adding_a_chapter_keeps_the_endpoint_as_the_old_last_chapters_end_and_reopens_a_finished_card(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    first = chapterstore.add_planned_chapter(tmp_path, nid, card, task="一")["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, first, {"end_state": "自己的章末"})
-    # 终点还空着：原最后一章自己的章末不动
-    second = chapterstore.add_planned_chapter(tmp_path, nid, card, task="二")["id"]
-    assert (
-        chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)[0]["end_state"]
-        == "自己的章末"
-    )
-    cardstore.set_card_endpoint(tmp_path, nid, card, "逃进黑森林")
-    chapterstore.add_planned_chapter(tmp_path, nid, card, task="三")
-    rows = chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
-    assert [(c["id"], c["end_state"]) for c in rows[:2]] == [(first, "自己的章末"), (second, "逃进黑森林")]
-    assert rows[2]["end_state"] == "" and cardstore.read_card(tmp_path, nid, card)["endpoint"] == "逃进黑森林"
-
-
 def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid):
     card = _card(tmp_path, nid)
-    a = chapterstore.add_planned_chapter(tmp_path, nid, card, task="一")["id"]
-    chapterstore.add_planned_chapter(tmp_path, nid, card, task="二")
+    a = builders.planned_chapter(tmp_path, nid, card, story="一")
+    builders.planned_chapter(tmp_path, nid, card, story="二")
     with novels.session(tmp_path, nid) as s:
         s.get(Card, card).ai_touched = True
         s.get(Chapter, a).ai_touched = True
@@ -898,7 +872,7 @@ def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid):
 
 def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_path, nid):
     card = _card(tmp_path, nid)
-    planned = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
+    planned = builders.planned_chapter(tmp_path, nid, card)
     partial = chapterstore.write_chapter_partial(tmp_path, nid, card, "二", "半")
     done = chapterstore.add_card_chapter(tmp_path, nid, card, "三", "正文")["id"]
 
@@ -911,95 +885,43 @@ def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_
     assert got(statuses=(chapterstore.DONE,)) == [(done, 3)]
 
 
-def test_add_planned_chapter_stops_at_the_limit_counting_every_record(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    chapterstore.add_card_chapter(tmp_path, nid, card, "旧章", "正文")
-    for _ in range(chapterstore.MAX_CHAPTERS - 1):
-        chapterstore.add_planned_chapter(tmp_path, nid, card)
-    with pytest.raises(InvalidInput, match="最多"):
-        chapterstore.add_planned_chapter(tmp_path, nid, card)
-    assert len(chapterstore.chapter_index(tmp_path, nid, card)) == chapterstore.MAX_CHAPTERS
-    with pytest.raises(InvalidInput):
-        chapterstore.add_planned_chapter(tmp_path, nid, card, task="字" * (checks.TEXT_MAX + 1))
-
-
-def test_check_chapter_count_is_the_one_range_check():
-    chapterstore.check_chapter_count(chapterstore.MIN_CHAPTERS)
-    chapterstore.check_chapter_count(chapterstore.MAX_CHAPTERS)
-    for bad in (0, 1, chapterstore.MAX_CHAPTERS + 1):
-        with pytest.raises(InvalidInput):
-            chapterstore.check_chapter_count(bad)
-    chapterstore.check_chapter_count(1, floor=1)  # 加一章只管上限
-
-
-def test_update_chapter_saves_plan_fields_and_normalises_them(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    ref = _doc(tmp_path, nid, fake_id("d1"))
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
-    chapterstore.update_chapter(
-        tmp_path,
-        nid,
-        card,
-        chapter,
-        {
-            "task": "  入席  ",
-            "end_state": "被赶出门",
-            "needs": [ref, ref],
-            "withheld": [{"name": " 叛徒 ", "type": "情节", "keywords": [" 内鬼 "]}],
-        },
-    )
-    got = chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)[0]
-    assert (got["task"], got["end_state"], got["needs"]) == ("入席", "被赶出门", [ref])  # 去空白、去重
-    assert got["withheld"] == [{"name": "叛徒", "type": "情节", "keywords": ["内鬼"]}]
-
-
 @pytest.mark.parametrize(
     "fields",
     [
         {"nope": "x"},
-        {"task": 5},
-        {"task": "字" * (checks.TEXT_MAX + 1)},
+        {"story": "x"},  # 章纲走 edit_outline
         {"summary": "字" * (chapterstore.CHAPTER_SUMMARY_MAX + 1)},
-        {"needs": "doc:x"},
-        {"needs": ["not-a-ref"]},
-        {"needs": ["doc:短"]},
-        {"needs": [f"card:{fake_id('abc')}"]},  # 种类只能是设定、派系、人物
-        {"withheld": [{"name": "甲"}]},
-        {"withheld": [{"name": "甲", "type": "人物", "keywords": [1]}]},
         {"check": "ok"},
     ],
 )
 def test_update_chapter_rejects_bad_fields_and_changes_nothing(tmp_path, nid, fields):
     card = _card(tmp_path, nid)
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card, task="原任务")["id"]
+    chapter = builders.planned_chapter(tmp_path, nid, card)
     with pytest.raises(InvalidInput):
-        chapterstore.update_chapter(tmp_path, nid, card, chapter, {"task": "新任务", **fields})
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["task"] == "原任务"
+        chapterstore.update_chapter(tmp_path, nid, card, chapter, {"update_error": "新的", **fields})
+    assert chapterstore.read_chapter(tmp_path, nid, chapter)["update_error"] == ""
 
 
-def test_update_chapter_needs_must_exist(tmp_path, nid):
+def test_editing_the_outline_marks_it_as_the_authors_and_asks_for_a_resync(tmp_path, nid):
     card = _card(tmp_path, nid)
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
-    with pytest.raises(NotFound):
-        chapterstore.update_chapter(tmp_path, nid, card, chapter, {"needs": [f"person:{fake_id('zzz')}"]})
+    chapter = builders.planned_chapter(tmp_path, nid, card, story="旧的", title="旧名", end_state="门口")
 
+    def cells():
+        with db.session(tmp_path, nid) as s:
+            row = s.get(Chapter, chapter)
+            return row.title, row.story, row.touched, row.story_synced, row.end_state
 
-def test_a_finished_chapter_only_accepts_summary_check_and_bundle(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, card, "一", "正文")["id"]
-    for field, value in (("task", "x"), ("end_state", "x"), ("needs", []), ("withheld", [])):
-        with pytest.raises(InvalidInput, match="写完"):
-            chapterstore.update_chapter(tmp_path, nid, card, chapter, {field: value})
-    fields = {"summary": "摘要", "check": {"words": 3}, "bundle": {"sections": []}}
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, fields)
-    got = chapterstore.read_chapter(tmp_path, nid, chapter)
-    assert (got["summary"], got["check"]) == ("摘要", {"words": 3})
-    assert chapterstore.read_bundle(tmp_path, nid, card, chapter) == {"sections": []}
+    chapterstore.edit_outline(tmp_path, nid, card, chapter, title="旧名", story="旧的")
+    assert cells() == ("旧名", "旧的", [], True, "门口")  # 没改就不算改过
+    chapterstore.edit_outline(tmp_path, nid, card, chapter, title=" 新名 ")
+    assert cells() == ("新名", "旧的", ["title"], True, "门口")
+    chapterstore.edit_outline(tmp_path, nid, card, chapter, story="新的")
+    assert cells() == ("新名", "新的", ["title", "story"], False, "门口")
 
 
 def test_bundle_is_not_loaded_with_chapter_records(tmp_path, nid):
     card = _card(tmp_path, nid)
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
+    chapter = builders.planned_chapter(tmp_path, nid, card)
     chapterstore.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"big": "x" * 100}})
     assert "bundle" not in chapterstore.read_chapter(tmp_path, nid, chapter)
     assert "bundle" not in chapterstore.chapter_index(tmp_path, nid, card)[0]
@@ -1010,10 +932,10 @@ def test_bundle_is_not_loaded_with_chapter_records(tmp_path, nid):
 
 def test_writing_into_a_planned_chapter_keeps_the_plan_and_takes_the_writers_source(tmp_path, nid):
     card = _card(tmp_path, nid)
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card, task="入席")["id"]
+    chapter = builders.planned_chapter(tmp_path, nid, card, story="入席")
     assert chapterstore.write_chapter_partial(tmp_path, nid, card, "标题", "半截", chapter_id=chapter) == chapter
     got = chapterstore.read_chapter(tmp_path, nid, chapter)
-    assert (got["status"], got["position"], got["task"], got["body"]) == ("partial", 1, "入席", "半截")
+    assert (got["status"], got["position"], got["story"], got["body"]) == ("partial", 1, "入席", "半截")
     with db.session(tmp_path, nid) as s:
         assert s.get(Chapter, chapter).source == "ai"  # 待写章是作者建的行，第一次落笔的是 AI
     chapterstore.finish_chapter(tmp_path, nid, card, chapter, "标题", "全文")
@@ -1095,39 +1017,3 @@ def test_with_core_replaces_only_the_core(body):
 def test_with_core_rejects_empty():
     with pytest.raises(InvalidInput):
         mdsections.with_core(_CORE_BODIES[0], "  ")
-
-
-def test_update_chapter_saves_switches_dedupes_them_and_rejects_bad_ones(tmp_path, nid):
-    card = fake_id("card")
-    shelf.add_card(tmp_path, nid, card, "# 卡\n正文")
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"switches": ["打斗戏", "打斗戏", "谈判戏"]})
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]
-    for bad in (["没有这种戏"], "打斗戏", [1], [f"x{n}" for n in range(9)]):
-        with pytest.raises(InvalidInput):
-            chapterstore.update_chapter(tmp_path, nid, card, chapter, {"switches": bad})
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]
-
-
-def test_update_chapter_saves_a_tension_score_from_0_to_5_and_a_done_chapter_can_change_it(tmp_path, nid):
-    card = fake_id("card")
-    shelf.add_card(tmp_path, nid, card, "# 卡\n正文")
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["tension"] == 0
-    for score in (5, 1, 0):
-        chapterstore.update_chapter(tmp_path, nid, card, chapter, {"tension": score})
-        assert chapterstore.read_chapter(tmp_path, nid, chapter)["tension"] == score
-    done = chapterstore.add_card_chapter(tmp_path, nid, card, "写完的", "正文")["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, done, {"tension": 4})
-    assert chapterstore.read_chapter(tmp_path, nid, done)["tension"] == 4
-
-
-@pytest.mark.parametrize("bad", [True, False, 6, -1, "高", "3", 3.0, None])
-def test_update_chapter_rejects_a_bad_tension_score_and_keeps_the_old_one(tmp_path, nid, bad):
-    card = fake_id("card")
-    shelf.add_card(tmp_path, nid, card, "# 卡\n正文")
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card)["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"tension": 3})
-    with pytest.raises(InvalidInput):
-        chapterstore.update_chapter(tmp_path, nid, card, chapter, {"tension": bad})
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["tension"] == 3

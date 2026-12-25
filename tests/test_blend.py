@@ -67,7 +67,7 @@ class Mixer(Run):
 
     def boot(self):
         super().boot()
-        self.blend = Blending(self.root, self.jobs, lambda task: self.ai, self.opening)
+        self.blend = Blending(self.root, self.jobs, lambda novel_id, task: self.ai, self.opening)
 
     def go(self, action, *args, **kw):
         getattr(self.blend, action)(self.nid, *args, **kw)
@@ -122,7 +122,9 @@ def test_needs_another_template_or_a_sentence_and_one_plan_at_a_time(tmp_path):
     assert run.plan(aux=[])["plan"]["rows"]["威胁"]["from"] == BOTH, "只说一句话也行"
     with pytest.raises(InvalidInput, match="已经有一份"):
         run.plan()
-    assert run.go("drop")["plan"] is None
+    dropped = run.go("drop")
+    assert dropped["state"] == "draft" and dropped["plan"]["rows"] == {}, "不要了，填的三样还在"
+    assert (dropped["plan"]["main"], dropped["plan"]["say"]) == ("road", "停下来建城")
     run.ai.replies["blend_plan"] = plan_reply()
     assert run.plan(words="")["plan"]["rows"], "不写话、只选辅模板也行"
 
@@ -173,12 +175,13 @@ def test_a_stopped_plan_can_be_tried_again(tmp_path):
     run.blend.stop(run.nid)
     run.settle()
     gate.release.set()
-    assert (run.seen["plan"]["rows"], run.seen["job"]["state"]) == ({}, "stopped")
-    with pytest.raises(InvalidInput, match="还没出来"):
+    assert (run.seen["plan"]["rows"], run.seen["state"]) == ({}, "draft")
+    with pytest.raises(InvalidInput, match="没有融合方案"):
         run.blend.adopt(run.nid)
     run.ai.replies["blend_plan"] = plan_reply()
-    plan = run.go("redo")["plan"]
-    assert plan["rows"] and (plan["say"], plan["notes"]) == ("停下来建城", [])
+    now = run.go("redo")
+    plan = now["plan"]
+    assert now["state"] == "ready" and plan["rows"] and (plan["say"], plan["notes"]) == ("停下来建城", [])
 
 
 def test_the_choice_he_made_in_a_template_is_the_one_blended(tmp_path):
@@ -214,12 +217,14 @@ def test_adopting_writes_only_the_mixed_kinds_and_one_undo_takes_it_all_back(tmp
     same = [x for x in before[0].entries if x["kind"] not in ("威胁", "地点")]
     assert [x["intro"] for x in run.view().entries if x["kind"] not in ("威胁", "地点")] == [x["intro"] for x in same]
     assert not any(x.get("pending") for k in KINDS if k not in ("威胁", "地点") for x in by_kind[k])
-    assert now["plan"] is None
-    done = now["job"]["detail"]["done"]
+    done = now["plan"]["done"]
+    assert now["state"] == "done"
     assert (done["entries"], done["kept"]) == (1 + len(lord), 0)
     assert "停下会出事和建城合不来" in run.ai.asked("world_check")[0], "方案里说的对不上，查的时候带上"
-    assert changes.undo(tmp_path, run.nid, done["change_id"]) == {"done": True, "lost": [], "kept": []}
-    assert run.state() == before
+    with run.session() as s:
+        assert build.mixed(s, run.nid) == {kinds.THREAT: "", kinds.PLACE: "lord"}, "合写的是空串"
+    assert run.blend.undo(run.nid) == {"done": True, "lost": [], "kept": []}
+    assert run.state() == before and (run.seen["state"], run.seen["plan"]) == ("", None)
 
 
 def test_what_the_author_wrote_changed_or_agreed_to_stays(tmp_path):
@@ -234,13 +239,12 @@ def test_what_the_author_wrote_changed_or_agreed_to_stays(tmp_path):
         setting_edit.accept(s, guest.partition(":")[2])
     kept = {n: run.entry(n) for n in ("我写的", "迷路雾", "劫道的人")}
     assert run.plan()["kept"] == 3
-    assert run.go("adopt")["job"]["detail"]["done"]["kept"] == 3
+    assert run.go("adopt")["plan"]["done"]["kept"] == 3
     threats = {x["name"] for x in run.view().entries if x["kind"] == "威胁"}
     assert threats == {"我写的", "迷路雾", "劫道的人", "新威胁"}
     for name, was in kept.items():
         now = run.entry(name)
         assert {k: v for k, v in now.items() if k != "links"} == {k: v for k, v in was.items() if k != "links"}
-        assert [x["ref"] for x in now["links"]] == [x["ref"] for x in was["links"]]
 
 
 def test_stopping_or_failing_while_adopting_leaves_book_and_plan_alone(tmp_path):
@@ -250,7 +254,7 @@ def test_stopping_or_failing_while_adopting_leaves_book_and_plan_alone(tmp_path)
     run.ai.replies["world_check"] = gate
     run.blend.adopt(run.nid)
     assert gate.reached.wait(10)
-    assert run.state() == before, "还在查，书没动"
+    assert run.state() == before and run.seen["state"] == "adopting", "还在查，书没动"
     with pytest.raises(InvalidInput, match="正在照方案融合"):
         run.blend.set_source(run.nid, "威胁", "road")
     run.blend.stop(run.nid)
@@ -308,12 +312,20 @@ def test_clashes_are_left_for_the_author_one_by_one(tmp_path):
     assert [x["what"] for x in clashes] == ["撞了", "又撞了"] and run.entry("新威胁")["intro"] == "合写的"
     assert clashes[0]["refs"] == [run.ref("新威胁")], "指的是真写进书的那一条"
     assert [x["state"] for x in lines.list_lines(tmp_path, run.nid)] == [lines.CANDIDATE]
-    left = run.go("settle", clashes[0]["id"], 1)["clashes"]
-    assert run.entry("新威胁")["intro"] == "改法乙" and [x["what"] for x in left] == ["又撞了"]
-    assert run.go("settle", left[0]["id"], None)["clashes"] == []
+    one, two = (x["id"] for x in clashes)
+    assert [x["answer"] for x in run.go("settle", one, "1")["clashes"]] == ["1", ""]
     assert run.entry("新威胁")["intro"] == "改法乙"
-    with pytest.raises(InvalidInput, match="已经定了"):
-        run.blend.settle(run.nid, left[0]["id"], None)
+    assert run.go("settle", two, "keep")["clashes"][1]["answer"] == "keep"
+    assert run.entry("新威胁")["intro"] == "改法乙"
+    with pytest.raises(InvalidInput, match="没有这种改法"):
+        run.blend.settle(run.nid, two, "3")
+    assert run.go("settle", one, "")["clashes"][0]["answer"] == "" and run.entry("新威胁")["intro"] == "合写的"
+    run.go("settle", one, "0")
+    with run.session() as s:
+        setting_edit.edit(s, run.ref("新威胁"), {"intro": "我改的"})
+    with pytest.raises(InvalidInput, match="不能重选"):
+        run.blend.settle(run.nid, one, "1")
+    assert run.entry("新威胁")["intro"] == "我改的"
 
 
 def test_undoing_the_blend_clears_its_clashes(tmp_path):
@@ -330,7 +342,7 @@ def test_undoing_the_blend_clears_its_clashes(tmp_path):
     run.plan()
     now = run.go("adopt")
     assert len(now["clashes"]) == 1
-    changes.undo(tmp_path, run.nid, now["job"]["detail"]["done"]["change_id"])
+    changes.undo(tmp_path, run.nid, now["plan"]["done"]["change_id"])
     assert run.seen["clashes"] == []
 
 
@@ -499,6 +511,22 @@ def test_a_fix_lands_on_the_entry_it_was_about(tmp_path):
     run.ai.replies["world_check"] = found
     run.plan(aux=[fog.id, "lord"])
     (one,) = run.go("adopt")["clashes"]
-    run.go("settle", one["id"], 0)
+    run.go("settle", one["id"], "0")
     assert run.entry("野外")["intro"] == "改了野外" and run.entry("白雾")["kind"] == "天气"
     assert run.entry("主角的领地")["intro"] == "我自己加的"
+
+
+def test_a_failed_or_finished_plan_lets_him_start_another(tmp_path):
+    run = Mixer(tmp_path)
+    run.ai.replies["blend_plan"] = "写坏了"
+    run.blend.propose(run.nid, "road", ["lord"], "停下来建城")
+    run.settle()
+    assert run.seen["state"] == "failed" and "可以重试" in run.seen["job"]["error"]
+    run.ai.replies["blend_plan"] = plan_reply()
+    assert run.plan()["state"] == "ready"
+    run.go("redo", "再阴森一点")
+    assert run.go("adopt")["state"] == "done"
+    with pytest.raises(InvalidInput, match="没有融合方案"):
+        run.blend.adopt(run.nid)
+    assert run.go("drop")["plan"] is None
+    assert run.plan()["state"] == "ready"

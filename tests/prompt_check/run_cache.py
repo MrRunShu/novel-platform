@@ -4,7 +4,7 @@
 用法（在仓库根目录跑）：
   python tests/prompt_check/run_cache.py --out <文件夹>     真跑，结果写 缓存命中.md 和 缓存命中.jsonl
   python tests/prompt_check/run_cache.py --dry-run          只打出要发什么（块名和字数），不发
-默认请求同 run_thinking.py；模型照 .env 原样建（思考档位、思考摘要都不改）。
+默认请求同 run_thinking.py；模型见 experiment.real_models（思考档位、思考摘要都不改）。
 """
 
 import argparse

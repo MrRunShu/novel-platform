@@ -15,6 +15,10 @@ class InvalidInput(NovelPlatformError):
     """调用方给的值不合法：novel_id 的形状不对、设定文件名不认识。"""
 
 
+class Locked(InvalidInput):
+    """已经开始写正文，世界的底子不能再换。"""
+
+
 class BookVersionError(NovelPlatformError):
     """这本书打不开：库坏了或是空的，版本太旧、太新，或升级没做成。消息给作者看，写清是哪一种。"""
 

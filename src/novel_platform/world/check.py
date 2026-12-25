@@ -6,16 +6,20 @@ from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import extract_json, validate
 from novel_platform.storage import changes, checks, lines, novels
+from novel_platform.storage.models import ChangeRecord
 from novel_platform.storage.setting_fields import Name
 from novel_platform.world import sheet
 from novel_platform.world.build import BLOCK
 from novel_platform.world.sheet import Op, Reply, Sheet
+
+KEEP, KEPT = "keep", "保留，我是故意的"  # 两条都不动，也是一种定法
 
 
 class _Fix(Reply):
@@ -94,8 +98,6 @@ def _clues(now: Sheet, changed: list[dict]) -> list[str]:
         if other := names.get(x["name"]):
             clues.append(f"{other} 和 {no} 重名：{x['name']}")
         names[x["name"]] = no
-        if any(not link["name"] for link in x["links"]):
-            clues.append(f"{no} 的关联里有已经没了的条目")
     gone = {x["was"] for x in changed if x.get("was")} - {x["name"] for x in now.entries.values() if not x["spare"]}
     for no, x in now.entries.items():
         text = x["intro"] + "".join(r["text"] for r in x["rules"])
@@ -118,36 +120,43 @@ def keep_lines(s: Session, novel_id: str, found: list[dict]) -> list[str]:
     return kept
 
 
-def put_open(s: Session, novel_id: str, found: list[dict]) -> None:
-    """留给作者一条条定，接在还没定的后面。存的是 find 返回的样子加一个 id。"""
+def put_open(s: Session, novel_id: str, found: list[dict], cause: str) -> None:
+    """留给作者一条条定，接在还没定的后面。存的是 find 返回的样子，加 id、answer（他定的是第几种改法或 KEEP，没定是空串）、
+    change_id（照着改的那次改动）、cause（换上设定、惹出它的那次改动）。"""
     book = novels.get_book(s, novel_id)
-    book.world_clashes = [*open_ones(s, novel_id), *({"id": secrets.token_hex(6), **x} for x in found)]
+    fresh = [{"id": secrets.token_hex(6), **x, "answer": "", "change_id": "", "cause": cause} for x in found]
+    book.world_clashes = [*(x for x in book.world_clashes if not x["answer"]), *fresh]
 
 
-def open_ones(s: Session, novel_id: str) -> list[dict]:
-    """还没定的。说的那几条有一条已经没了（撤了、删了），这处打架也就没了。"""
+def listed(s: Session, novel_id: str) -> list[dict]:
+    """给作者定的，定过的也在内。惹出它的那次改动撤了，或说的那几条有一条已经没了，这处打架也就没了。"""
     here = set(sheet.refs_by_name(s).values())
-    return [x for x in novels.get_book(s, novel_id).world_clashes if here.issuperset(x["refs"])]
+    undone = set(s.scalars(select(ChangeRecord.id).where(ChangeRecord.undone_by != "")))
+    clashes = novels.get_book(s, novel_id).world_clashes
+    return [x for x in clashes if x["cause"] not in undone and here.issuperset(x["refs"])]
 
 
-def settle(root: Path, novel_id: str, clash_id: str, fix: int | None) -> list[dict]:
-    """作者定了一处：fix 是第几种改法，None 是保留不改。改动是待确认的，能撤。返回还没定的。"""
+def settle(root: Path, novel_id: str, clash_id: str, answer: str) -> str:
+    """作者定一处：answer 是第几种改法（"0"、"1"……）、KEEP 保留不改，或空串：重选，上次照着改的先退回去。
+    改动是待确认的。返回这次改动的 id，没改设定是空串。"""
     with novels.session(root, novel_id) as s:
-        left = open_ones(s, novel_id)
-    clash = next((x for x in left if x["id"] == clash_id), None)
-    if clash is None or (fix is not None and not 0 <= fix < len(clash["fixes"])):
-        raise InvalidInput("这一处已经定了，或没有这种改法")
-    left.remove(clash)
+        clash = next((x for x in listed(s, novel_id) if x["id"] == clash_id), None)
+    if clash is None or answer not in ("", KEEP, *map(str, range(len(clash["fixes"])))):
+        raise InvalidInput("这一处已经没有了，或没有这种改法")
+    before = clash["change_id"]
+    if before and not changes.undone_among(root, novel_id, [before]).get(before, True):
+        if not changes.undo(root, novel_id, before)["done"]:
+            raise InvalidInput("照这种改法改过的设定，后来又动过，不能重选。请直接改那几条。")
     with novels.session_with_files(root, novel_id):
-        if fix is not None:
-            with (
-                changes.recording(root, novel_id, who="ai", summary="改了对不上的设定"),
-                novels.session(root, novel_id) as s,
-            ):
-                sheet.apply(s, clash["fixes"][fix]["ops"])
+        change_id = ""
+        if answer not in ("", KEEP):
+            with changes.editing(root, novel_id, by_author=False, summary="改了对不上的设定") as (s, change):
+                sheet.apply(s, clash["fixes"][int(answer)]["ops"])
+            change_id = change.id
         with novels.session(root, novel_id) as s:
-            novels.get_book(s, novel_id).world_clashes = left
-    return left
+            book, now = novels.get_book(s, novel_id), {"answer": answer, "change_id": change_id}
+            book.world_clashes = [{**x, **now} if x["id"] == clash_id else x for x in book.world_clashes]
+    return change_id
 
 
 def _listed(rows: list[str]) -> str:

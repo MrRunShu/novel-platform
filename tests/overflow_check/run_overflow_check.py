@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -34,7 +33,6 @@ import stress_book
 SCAN_JS = (HERE / "scan.js").read_text(encoding="utf-8")
 START_TIMEOUT = 30
 NORMAL_VIEWPORT = {"width": 1440, "height": 900}
-WIDE_VIEWPORT = {"width": 2200, "height": 1000}
 PAGE_SETTLE_MS = 2000
 EXPAND_SETTLE_MS = 1000
 # 人物页的资源行默认收起，每次变化（.pchg__delta 等）展开后才渲染；只点行头部的展开箭头，不碰会改数据的按钮
@@ -67,18 +65,9 @@ def wait_until_up(base: str, server: subprocess.Popen, log: Path) -> None:
 
 def page_paths(book: dict) -> list[str]:
     n = f"/#/n/{book['novel_id']}"
-    node = lambda ref: f"{n}/node/{urllib.parse.quote(ref, safe='')}"
-    paths = ["/#/", n, f"{n}/lines", f"{n}/volume/{book['volume']}"]
-    paths += [node(f"doc:{book['docs'][name]}") for name in ("大纲", "世界观", "能力与规则")]
-    paths += [node(f"person:{book['people'][i]}") for i in (0, 2)]  # 0 有 30 个资源和 10 个状态；2 的名字是无空格长串
-    paths += [node(f"faction:{fid}") for fid in book["factions"]]
+    paths = ["/#/", n, f"{n}/node/world", f"{n}/lines", f"{n}/volume/{book['volume']}"]
     paths += [f"{n}/card/{cid}" for cid in book["cards"]]
     return paths
-
-
-def wide_paths(book: dict) -> list[str]:
-    """“能力与规则”页只有在大框里（宽 600 以上）才该并排，1440 宽的窗口里这一页的框只有 400 多，量不到，所以再用宽窗口量一次。"""
-    return [f"/#/n/{book['novel_id']}/node/{urllib.parse.quote('doc:' + book['docs']['能力与规则'], safe='')}"]
 
 
 def scan_page(page, url: str) -> list[dict]:
@@ -137,14 +126,13 @@ def main() -> int:
                         str(port),
                     ],
                     cwd=REPO,
-                    # 起的是这一份代码；技巧库指到空文件夹、密钥置空：不建向量索引，不碰真库，不调真接口
+                    # 起的是这一份代码；技巧库和设置都指到空文件夹：不建向量索引，不碰真库和用户的密钥，不调真接口
                     env={
                         **os.environ,
                         "PYTHONPATH": str(this_copy.SRC),
                         "DATA_DIR": str(data_dir),
                         "SKILLS_DIR": str(skills_dir),
-                        "DEEPSEEK_API_KEY": "",
-                        "GOOGLE_API_KEY": "",
+                        "SETTINGS_DIR": str(skills_dir),
                     },
                     stdout=log_file,
                     stderr=subprocess.STDOUT,
@@ -155,11 +143,9 @@ def main() -> int:
                 with sync_playwright() as pw:
                     browser = pw.chromium.launch()
                     try:
-                        jobs = [(p, NORMAL_VIEWPORT) for p in page_paths(book)]
-                        jobs += [(p, WIDE_VIEWPORT) for p in wide_paths(book)]
-                        for path, viewport in jobs:
+                        for path in page_paths(book):
                             # 每页一个新标签：只有整页加载才拿得到 HTTP 状态，同页换“#”路由拿不到
-                            page = browser.new_page(viewport=viewport)
+                            page = browser.new_page(viewport=NORMAL_VIEWPORT)
                             rows += [(path, r) for r in scan_page(page, base + path)]
                             page.close()
                     finally:

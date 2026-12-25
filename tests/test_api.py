@@ -2,18 +2,18 @@ import re
 
 import builders
 import pytest
-from conftest import CAST_GUIDE, PLAN_GUIDE, all_marks, fake_id, make_service, write_skill
+from conftest import PLAN_GUIDE, all_marks, fake_id, make_service, write_skill
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.errors import NotFound
-from novel_platform.service import Service
 from novel_platform.storage import (
     authors,
     cardstore,
     changes,
     chapterstore,
     ids,
+    kinds,
     marks,
     mdsections,
     novels,
@@ -22,28 +22,20 @@ from novel_platform.storage import (
 )
 from novel_platform.storage.models import Card, Chapter
 
-CHAPTER_PLAN_FIELDS = (
-    "task",
-    "end_state",
-    "needs",
-    "withheld",
+CHAPTER_CELLS = (
+    "status",
+    "story",
+    "story_synced",
+    "out_of_date",
     "summary",
     "check",
     "ai_touched",
-    "unit_id",
-    "lines",
     "update_error",
-    "switches",
-    "tension",
 )
 
 
 def make_client(tmp_path, responses=()):
     return TestClient(create_app(make_service(tmp_path, responses)[0]))
-
-
-def doc_id(client, nid, name="总纲"):
-    return next(d["id"] for d in client.get(f"/api/novels/{nid}/docs").json() if d["name"] == name)
 
 
 def test_broken_book_db_does_not_break_the_list(tmp_path):
@@ -64,12 +56,10 @@ def test_errors_map_to_http_status(tmp_path):
     assert client.get("/api/novels/NOT-VALID-ID").status_code == 400
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     for bad in ("title", "总纲", "a:b", "ABCD", "abc"):  # 名字、旧路径、不合 id 形状的都是 400
-        assert client.put(f"/api/novels/{nid}/docs/{bad}", json={"body": "x"}).status_code == 400, bad
+        assert client.put(f"/api/novels/{nid}/world/entries/{bad}", json={"one": "x"}).status_code == 400, bad
     for unknown in (fake_id("zzzz"), fake_id("0000")):  # 形状对但没有这个对象
-        assert client.put(f"/api/novels/{nid}/docs/{unknown}", json={"body": "x"}).status_code == 404, unknown
-    assert client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={}).status_code == 422
-    assert [d["text"] for d in client.get(f"/api/novels/{nid}/docs").json()] == ["", ""]  # 被拒的没有写进任何东西
-    assert client.get(f"/api/novels/{'0' * 32}/docs").status_code == 404
+        assert client.put(f"/api/novels/{nid}/world/entries/{unknown}", json={"one": "x"}).status_code == 404, unknown
+    assert client.get(f"/api/novels/{'0' * 32}/world").status_code == 404
 
 
 def test_removed_routes_are_gone(tmp_path):
@@ -93,7 +83,7 @@ def test_removed_routes_are_gone(tmp_path):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405)
 
 
-def test_removed_flow_routes_are_gone(tmp_path):
+def test_removed_flow_and_setting_routes_are_gone(tmp_path):
     client = make_client(tmp_path)
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     for method, path in (
@@ -103,21 +93,12 @@ def test_removed_flow_routes_are_gone(tmp_path):
         ("POST", "plan/start"),
         ("GET", "plan/pending"),
         ("POST", "plan/reply"),
+        ("GET", "docs"),
+        ("POST", "factions"),
+        ("GET", "abilities"),
+        ("PUT", "genres"),
     ):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405), path
-
-
-def test_post_novel_lists_registered_docs_and_factions_as_empty_objects(tmp_path):
-    client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE)))
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    docs = client.get(f"/api/novels/{nid}/docs").json()
-    assert [(d["name"], d["category"], d["text"], d["kind"]) for d in docs] == [
-        ("总纲", "故事基础", "", "doc"),
-        ("主角派系", "角色设计", "", "faction"),
-        ("敌对派系", "角色设计", "", "faction"),
-    ]
-    assert docs[1]["people"] == [] and "people" not in docs[0]
-    assert len({d["id"] for d in docs}) == 3
 
 
 def test_rename_novel_over_http(tmp_path):
@@ -162,7 +143,7 @@ def test_delete_novel_over_http(tmp_path):
     client = make_client(tmp_path)
     a = client.post("/api/novels", json={"title": "甲"}).json()["novel_id"]
     b = client.post("/api/novels", json={"title": "乙"}).json()["novel_id"]
-    client.put(f"/api/novels/{a}/docs/{doc_id(client, a)}", json={"body": "设定"})
+    builders.entry(tmp_path, a, kinds.LAW)
     assert client.delete(f"/api/novels/{a}").json() == {"ok": True}
 
     assert [n["novel_id"] for n in client.get("/api/novels").json()] == [b]
@@ -182,51 +163,6 @@ def test_delete_keeps_unrelated_files_in_data_root(tmp_path):
     assert (svc.root / b / "book.db").is_file()
 
 
-def model_client(tmp_path, google_key="gk"):
-    from novel_platform.config import Settings
-    from novel_platform.llm.client import ModelSelector
-
-    s = Settings(
-        data_dir=tmp_path,
-        deepseek_api_key="dk",
-        deepseek_model="deepseek-chat",
-        llm_provider="deepseek",
-        google_api_key=google_key,
-        google_model="gem",
-    )
-    service, _ = make_service(tmp_path, [])
-    return TestClient(create_app(service, models=ModelSelector(s, tmp_path)))
-
-
-def test_get_model_lists_current_and_options(tmp_path):
-    body = model_client(tmp_path).get("/api/model").json()
-    assert body["current"] == {"provider": "deepseek", "model": "deepseek-chat", "source": "环境变量"}
-    assert [(o["id"], o["has_key"]) for o in body["options"]] == [("deepseek", True), ("google", True)]
-    assert all(set(o) == {"id", "label", "has_key", "default_model"} for o in body["options"])
-
-
-def test_put_model_changes_current(tmp_path):
-    c = model_client(tmp_path)
-    r = c.put("/api/model", json={"provider": "google", "model": " gem-2 "})
-    assert r.status_code == 200
-    assert r.json()["current"] == {"provider": "google", "model": "gem-2", "source": "页面选择"}
-    assert c.get("/api/model").json()["current"]["model"] == "gem-2"
-
-
-def test_put_model_errors(tmp_path):
-    c = model_client(tmp_path, google_key="")
-    assert c.put("/api/model", json={"provider": "google", "model": "m"}).status_code == 400
-    assert c.put("/api/model", json={"provider": "openai", "model": "m"}).status_code == 400
-    assert c.put("/api/model", json={"provider": "deepseek", "model": "  "}).status_code == 422
-    assert c.get("/api/model").json()["current"]["source"] == "环境变量"
-
-
-def test_model_routes_without_selector_are_400(tmp_path):
-    c = make_client(tmp_path)
-    assert c.get("/api/model").status_code == 400
-    assert c.put("/api/model", json={"provider": "deepseek", "model": "m"}).status_code == 400
-
-
 def test_static_files_are_revalidated_every_time(tmp_path):
     c = make_client(tmp_path)
     for path in ("/", "/index.html", "/css/tokens.css"):
@@ -243,11 +179,6 @@ def test_static_files_are_revalidated_every_time(tmp_path):
 
 def new_novel(client, title="书"):
     return client.post("/api/novels", json={"title": title}).json()["novel_id"]
-
-
-def cast_client(tmp_path):
-    """世界观指导文件里有两个默认派系（主角派系、敌对派系），用来测派系和人物。"""
-    return TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
 
 
 def new_volume(client, nid):
@@ -274,14 +205,10 @@ def recent_changes(client, nid):
     return client.get(f"/api/novels/{nid}/overview").json()["changes"]
 
 
-def faction_text(client, nid, name="主角派系"):
-    return next(d["text"] for d in client.get(f"/api/novels/{nid}/docs").json() if d["name"] == name)
-
-
 def test_get_novel_returns_title_and_created_at(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
-    assert set(client.get(f"/api/novels/{nid}").json()) == {"title", "created_at", "genres"}
+    assert set(client.get(f"/api/novels/{nid}").json()) == {"title", "created_at", "tags"}
 
 
 def test_shelf_progress(tmp_path):
@@ -289,17 +216,16 @@ def test_shelf_progress(tmp_path):
     nid = new_novel(client)
     (item,) = client.get("/api/novels").json()
     assert item["novel_id"] == nid and item["title"] == "书" and item["created_at"]
-    assert item["progress"] == {"world_done": 0, "world_total": 1, "volumes": 0, "cards": 0, "chapters": 0}
+    assert item["progress"] == {"volumes": 0, "cards": 0, "chapters": 0}
     assert "last_position" not in item
 
     cid = add_card(client, nid)
     chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
     chapterstore.write_chapter_partial(tmp_path, nid, cid, "第二章", "半截")  # 未写完的不算章数
     client.post(f"/api/novels/{nid}/volumes")
-    state.mark_world_done(tmp_path, nid, "s1")
 
     (item,) = client.get("/api/novels").json()
-    assert item["progress"] == {"world_done": 1, "world_total": 1, "volumes": 1, "cards": 1, "chapters": 1}
+    assert item["progress"] == {"volumes": 1, "cards": 1, "chapters": 1}
 
 
 def test_opened_endpoint_sets_last_opened_and_shelf_reports_it(tmp_path, monkeypatch):
@@ -343,7 +269,7 @@ def test_overview_has_every_field(tmp_path):
     assert set(out) == {
         "title",
         "created_at",
-        "genres",
+        "tags",
         "next",
         "world",
         "volumes",
@@ -353,26 +279,8 @@ def test_overview_has_every_field(tmp_path):
         "lines",
     }
     assert out["title"] == "总览书"
-    assert out["next"]["primary"]["action"] == "goto" and "故事核" in out["next"]["text"]
-    assert out["world"]["steps"] == [{"id": "s1", "title": "故事核", "intro": "这本书讲什么", "done": False}]
-    assert out["world"]["docs"] == [
-        {
-            "id": doc_id(client, nid),
-            "kind": "doc",
-            "name": "总纲",
-            "category": "故事基础",
-            "has_content": False,
-            "summary": "",
-        },
-        {
-            "id": doc_id(client, nid, "主角卡"),
-            "kind": "doc",
-            "name": "主角卡",
-            "category": "故事基础",
-            "has_content": False,
-            "summary": "",
-        },
-    ]
+    assert out["next"]["primary"]["target"] == f"#/n/{nid}/node/world"
+    assert out["world"] == {"count": 0, "pending": 0, "last_changed": ""}
     assert out["volumes"] == [] and out["loose_cards"] == []  # 新书没有卷，也没有故事卡
     assert out["changes"] == []
     assert out["usage"] == {"today": 0, "total": 0, "by_block": {}}
@@ -382,14 +290,12 @@ def test_overview_reflects_work_and_keeps_only_ten_changes(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     vol = builders.volume(tmp_path, nid)
-    state.mark_world_done(tmp_path, nid, "s1")
     state.append_usage(tmp_path, nid, "写章", "m", 7, 3)
     for i in range(12):
-        client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": f"第{i}版"})
+        client.post(f"/api/novels/{nid}/world/entries", json={"kind_id": kinds.PLACE, "name": f"第{i}处"})
     client.put(f"/api/novels/{nid}/volumes/{vol}/outline", json={"body": "卷纲"})
     out = client.get(f"/api/novels/{nid}/overview").json()
-    assert out["world"]["steps"][0]["done"] is True
-    assert [d["has_content"] for d in out["world"]["docs"]] == [True, False]
+    assert out["world"]["count"] == 12
     assert out["volumes"][0]["has_outline"] is True
     assert out["usage"]["total"] == 10 and out["usage"]["by_block"] == {"写章": 10}
     assert out["next"]["text"] == "新增一张故事卡"
@@ -404,212 +310,20 @@ def test_overview_missing_and_invalid_novel(tmp_path):
     assert client.get("/api/novels/NOT-VALID/overview").status_code == 400
 
 
-# ---- 设定、作者标记 ----
-
-
-def test_docs_roundtrip_has_content_authors_and_change_record(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    docs = client.get(f"/api/novels/{nid}/docs").json()
-    assert docs == [
-        {
-            "id": docs[0]["id"],
-            "kind": "doc",
-            "name": "总纲",
-            "category": "故事基础",
-            "text": "",
-            "has_content": False,
-            "authors": [],
-        },
-        {
-            "id": docs[1]["id"],
-            "kind": "doc",
-            "name": "主角卡",
-            "category": "故事基础",
-            "text": "",
-            "has_content": False,
-            "authors": [],
-        },
-    ]  # 指导文件里的顺序，没写过的是空串
-    assert re.fullmatch(ids.ID_PATTERN, docs[0]["id"])
-    r = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "# 总纲\n\n设定文本"})
-    assert r.status_code == 200 and r.json()["ok"] is True and re.fullmatch(r"[0-9a-f]{12}", r.json()["change_id"])
-    first = client.get(f"/api/novels/{nid}/docs").json()[0]
-    assert first["has_content"] is True
-    assert first["authors"] == [{"text": "# 总纲", "author": "user"}, {"text": "设定文本", "author": "user"}]
-    assert [c["who"] for c in changes.read_changes(tmp_path, nid)] == ["user"]  # 手改走 apply_write，留改动记录
-    assert (
-        client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid, '主角卡')}", json={"body": "# 主角卡\n"}).status_code
-        == 200
-    )
-    assert client.get(f"/api/novels/{nid}/docs").json()[1]["has_content"] is False  # 只有标题行不算有内容
-    assert client.get(f"/api/novels/{nid}").json()["title"] == "书"
-
-
-def test_docs_authors_mix_ai_and_user_paragraphs(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    changes.apply_write(tmp_path, nid, f"doc:{doc_id(client, nid)}", "甲\n\n乙", "ai", {"总纲": "故事基础"})
-    client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "甲\n\n丙"})
-    assert client.get(f"/api/novels/{nid}/docs").json()[0]["authors"] == [
-        {"text": "甲", "author": "ai"},
-        {"text": "丙", "author": "user"},
-    ]
-
-
-def test_undo_of_doc_edit_and_invalid_novel_docs(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "旧"})
-    change_id = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "新"}).json()["change_id"]
-    assert client.post(f"/api/novels/{nid}/changes/{change_id}/undo").json()["done"]
-    assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == "旧"
-    assert client.get("/api/novels/NOT-VALID/docs").status_code == 400
-
-
-# ---- 派系与人物 ----
-
-
-def test_create_faction_lists_it_and_can_be_undone(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    r = client.post(f"/api/novels/{nid}/factions", json={"name": "商会", "intro": "靠钱说话"})
-    assert r.status_code == 200
-    docs = {d["name"]: d for d in client.get(f"/api/novels/{nid}/docs").json()}
-    ref = f"faction:{docs['商会']['id']}"
-    assert (
-        set(r.json()) == {"ref", "change_id", "id"} and r.json()["ref"] == ref and r.json()["id"] == docs["商会"]["id"]
-    )
-    assert docs["商会"]["category"] == "角色设计" and docs["商会"]["text"] == "靠钱说话\n"
-    assert docs["商会"]["kind"] == "faction" and docs["商会"]["people"] == []
-    assert recent_changes(client, nid)[0]["ref"] == ref
-
-    client.post(f"/api/novels/{nid}/factions", json={"name": "空派系"})
-    assert faction_text(client, nid, "空派系") == ""
-
-    assert client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"]
-    assert "商会" not in [d["name"] for d in client.get(f"/api/novels/{nid}/docs").json()]
-
-
-def test_create_faction_errors(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    url = f"/api/novels/{nid}/factions"
-    for bad in ({}, {"name": ""}, {"name": "  "}, {"intro": "x"}):
-        assert client.post(url, json=bad).status_code == 422, bad
-    for name in ("主角派系", "总纲", "a/b", ".."):  # 与已有设定重名、不能作文件名
-        assert client.post(url, json={"name": name}).status_code == 400, name
-    assert client.post(f"/api/novels/{'0' * 32}/factions", json={"name": "新"}).status_code == 404
-    assert changes.read_changes(tmp_path, nid) == []  # 被拒的都没有记录
-
-
-def test_create_and_edit_person(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    base = f"/api/novels/{nid}/docs/{fid}/people"
-    r = client.post(base, json={"name": "蕾亚", "body": "标签：主角、主角团\n\n银发的剑士"})
-    pid = r.json()["id"]
-    assert r.status_code == 200 and r.json()["ref"] == f"person:{pid}" and r.json()["change_id"]
-    assert faction_text(client, nid) == "## 蕾亚\n标签：主角、主角团\n\n银发的剑士\n"
-    entry = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["name"] == "主角派系")
-    assert entry["people"] == [
-        {
-            "id": pid,
-            "name": "蕾亚",
-            "tags": ["主角", "主角团"],
-            "body": "银发的剑士",
-            "line_ids": [],
-            "resource_count": 0,
-            "stance": "",
-        }
-    ]
-
-    r = client.put(f"{base}/{pid}", json={"body": "标签：配角\n\n后来改投商会"})
-    assert r.status_code == 200 and r.json()["ok"] is True
-    assert faction_text(client, nid) == "## 蕾亚\n标签：配角\n\n后来改投商会\n"
-    assert [c["ref"] for c in recent_changes(client, nid)] == [f"person:{pid}"] * 2
-
-    assert client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"]
-    assert "标签：主角、主角团" in faction_text(client, nid)
-
-
-def test_put_whole_faction_text_keeps_person_ids(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    r = client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": "介绍\n\n## 蕾亚\n标签：主角\n\n剑士\n"})
-    assert r.status_code == 200
-    first = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["id"] == fid)
-    client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": "新介绍\n\n## 蕾亚\n标签：主角\n\n老剑士\n\n## 新人\n"})
-    second = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["id"] == fid)
-    assert second["people"][0]["id"] == first["people"][0]["id"] and second["people"][0]["body"] == "老剑士"
-    assert [p["name"] for p in second["people"]] == ["蕾亚", "新人"]
-    assert second["authors"][0] == {"text": "新介绍", "author": "user"}
-
-
-def test_put_faction_intro_only_changes_the_intro_and_is_undoable(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": "旧介绍\n\n## 蕾亚\n标签：主角\n\n剑士\n"})
-    before = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["id"] == fid)
-    r = client.put(f"/api/novels/{nid}/docs/{fid}/intro", json={"body": "新介绍"})
-    assert r.status_code == 200 and r.json()["ok"] is True
-    after = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["id"] == fid)
-    assert after["people"] == before["people"] and after["text"].startswith("新介绍\n\n## 蕾亚")
-    assert client.put(f"/api/novels/{nid}/docs/{fid}/intro", json={"body": ""}).status_code == 200  # 介绍可以清空
-    cleared = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["id"] == fid)
-    assert cleared["people"] == before["people"] and cleared["text"].startswith("## 蕾亚")
-    assert (
-        client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"] is False
-    )  # 之后又改过，先问
-
-
-def test_put_faction_intro_rejects_h2_and_bad_targets_in_plain_words(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": "介绍\n\n## 蕾亚\n\n剑士\n"})
-    r = client.put(f"/api/novels/{nid}/docs/{fid}/intro", json={"body": "含\n## 小节"})
-    assert r.status_code == 400 and "派系介绍" in r.json()["detail"]
-    assert (
-        client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}/intro", json={"body": "x"}).status_code == 404
-    )  # 是设定
-    assert client.put(f"/api/novels/{nid}/docs/{fake_id('zzzz')}/intro", json={"body": "x"}).status_code == 404
-    assert client.put(f"/api/novels/{nid}/docs/没有的/intro", json={"body": "x"}).status_code == 400
-    assert faction_text(client, nid) == "介绍\n\n## 蕾亚\n\n剑士\n"
-
-
-def test_whole_faction_text_cannot_be_blank_but_a_doc_can(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": "介绍\n\n## 蕾亚\n\n剑士\n"})
-    for blank in ("", "  \n"):
-        r = client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": blank})
-        assert r.status_code == 400 and "不能为空" in r.json()["detail"]
-    assert faction_text(client, nid) == "介绍\n\n## 蕾亚\n\n剑士\n"
-    assert client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": ""}).status_code == 200
-
-
 def test_error_details_shown_to_the_author_have_no_ids_or_model_hints(tmp_path):
-    client = cast_client(tmp_path)
+    client = make_client(tmp_path)
     nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
     z, bad = fake_id("zzzz"), "没有的"
     base = f"/api/novels/{nid}"
-    card = f"{base}/cards"
-    pid = client.post(f"{base}/docs/{fid}/people", json={"name": "蕾亚", "body": "描述"}).json()["id"]
+    card, world = f"{base}/cards", f"{base}/world"
     responses = [
-        client.put(f"{base}/docs/{z}", json={"body": "x"}),
-        client.put(f"{base}/docs/{bad}", json={"body": "x"}),
-        client.put(f"{base}/docs/{pid}", json={"body": "x"}),
-        client.put(f"{base}/docs/{z}/intro", json={"body": "x"}),
-        client.post(f"{base}/docs/{z}/people", json={"name": "新人", "body": "x"}),
-        client.post(f"{base}/docs/{bad}/people", json={"name": "新人", "body": "x"}),
-        client.put(f"{base}/docs/{fid}/people/{z}", json={"body": "x"}),
-        client.put(f"{base}/docs/{z}/people/{pid}", json={"body": "x"}),
+        client.put(f"{world}/entries/{z}", json={"one": "x"}),
+        client.put(f"{world}/entries/{bad}", json={"one": "x"}),
+        client.put(f"{world}/people/{z}", json={"one": "x"}),
+        client.delete(f"{world}/relations/{z}"),
+        client.delete(f"{world}/changes/{z}"),
+        client.delete(f"{world}/systems/{z}"),
+        client.post(f"{world}/decide", json={"verb": "accept", "refs": [f"entry:{z}"]}),
         client.put(f"{base}/volumes/{z}", json={"name": "x"}),
         client.put(f"{base}/volumes/{bad}", json={"name": "x"}),
         client.get(f"{card}/{z}"),
@@ -625,45 +339,6 @@ def test_error_details_shown_to_the_author_have_no_ids_or_model_hints(tmp_path):
         detail = r.json()["detail"]
         assert not re.search(r"[0-9a-z]{12}", detail), detail
         assert "ref" not in detail.lower() and "重试" not in detail, detail
-
-
-def test_person_errors(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid, other = doc_id(client, nid, "主角派系"), doc_id(client, nid, "敌对派系")
-    base = f"/api/novels/{nid}/docs/{fid}/people"
-    pid = client.post(base, json={"name": "蕾亚", "body": "描述"}).json()["id"]
-    assert client.post(base, json={"name": "蕾亚", "body": "又一次"}).status_code == 400  # 同派系重名
-    assert client.post(base, json={"name": "新人", "body": ""}).status_code == 400  # 模板要求有描述
-    assert client.post(base, json={"name": "新人", "body": "含\n## 小节\n"}).status_code == 400
-    assert client.post(base, json={"name": "新人"}).status_code == 422
-    assert client.post(base, json={"name": "", "body": "x"}).status_code == 422
-    new = {"name": "新人", "body": "x"}
-    assert (
-        client.post(f"/api/novels/{nid}/docs/{doc_id(client, nid)}/people", json=new).status_code == 404
-    )  # 是设定不是派系
-    assert client.post(f"/api/novels/{nid}/docs/{fake_id('zzzz')}/people", json=new).status_code == 404
-    assert client.post(f"/api/novels/{nid}/docs/没有的/people", json=new).status_code == 400  # 形状不对
-    assert client.put(f"{base}/{fake_id('zzzz')}", json={"body": "x"}).status_code == 404  # PUT 不新建
-    assert client.put(f"{base}/蕾亚", json={"body": "x"}).status_code == 400  # 名字不是 id
-    assert client.put(f"{base}/{pid}", json={}).status_code == 422
-    assert client.put(f"{base}/{pid}", json={"body": "含\n## 小节"}).status_code == 400
-    assert client.put(f"/api/novels/{nid}/docs/{fake_id('zzzz')}/people/{pid}", json={"body": "x"}).status_code == 404
-    assert client.put(f"/api/novels/{nid}/docs/没有的/people/{pid}", json={"body": "x"}).status_code == 400
-    assert (
-        client.put(f"/api/novels/{nid}/docs/{other}/people/{pid}", json={"body": "x"}).status_code == 404
-    )  # 不在这个派系
-    assert faction_text(client, nid) == "## 蕾亚\n\n描述\n"  # 被拒的没有改动
-
-
-def test_docs_path_accepts_doc_or_faction_id_but_not_a_person_id(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    pid = client.post(f"/api/novels/{nid}/docs/{fid}/people", json={"name": "蕾亚", "body": "描述"}).json()["id"]
-    assert client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "设定"}).status_code == 200
-    assert client.put(f"/api/novels/{nid}/docs/{fid}", json={"body": "介绍"}).status_code == 200
-    assert client.put(f"/api/novels/{nid}/docs/{pid}", json={"body": "x"}).status_code == 404
 
 
 # ---- 卷与卷纲 ----
@@ -1017,7 +692,7 @@ def test_chapters_list_includes_partial_and_authors(tmp_path):
         "authors",
         "seeds",
         "status",
-        *CHAPTER_PLAN_FIELDS,
+        *CHAPTER_CELLS,
     }
     assert (first["id"], first["position"], first["title"], first["body"], first["partial"]) == (
         first_id,
@@ -1036,7 +711,7 @@ def test_chapter_authors_follow_ai_writes(tmp_path):
     cid = add_card(client, nid)
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "原文")["id"]
     ref = f"chapter:{chapter_id}"
-    changes.apply_write(tmp_path, nid, ref, mdsections.chapter_text("第一章", "AI 的正文"), "ai", {})
+    changes.apply_write(tmp_path, nid, ref, mdsections.chapter_text("第一章", "AI 的正文"), "ai")
     client.put(
         card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"),
         json={"title": "第一章", "body": "AI 的正文\n\n我加的"},
@@ -1158,37 +833,33 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
 def test_undo_unknown_repeat_and_stale(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
+    vol = builders.volume(tmp_path, nid, "风起")
+    url = f"/api/novels/{nid}/volumes/{vol}/outline"
+    text = lambda: client.get(url).json()["text"]  # noqa: E731
     assert client.post(f"/api/novels/{nid}/changes/{'a' * 12}/undo").status_code == 404
-    first = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "一"}).json()["change_id"]
-    second = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "二"}).json()["change_id"]
+    first = client.put(url, json={"body": "一"}).json()["change_id"]
+    second = client.put(url, json={"body": "二"}).json()["change_id"]
     asked = client.post(f"/api/novels/{nid}/changes/{first}/undo").json()  # 之后又被改过：先说会丢什么，不动
-    assert (asked["done"], asked["lost"][0]["name"]) == (False, "总纲")
-    assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == "二"
+    assert asked["done"] is False and "风起" in asked["lost"][0]["name"] and text() == "二"
     assert client.post(f"/api/novels/{nid}/changes/{second}/undo").status_code == 200
     assert client.post(f"/api/novels/{nid}/changes/{second}/undo").status_code == 400  # 撤销过的不能再撤
     assert client.post(f"/api/novels/{nid}/changes/{first}/undo").json()["done"]  # 现在轮到它了
-    assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == ""
+    assert text() == ""
     assert client.post(f"/api/novels/{nid}/changes/{first}/redo").json()["done"]
-    assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == "一"
+    assert text() == "一"
     assert client.post(f"/api/novels/{'0' * 32}/changes/{first}/undo").status_code == 404
 
 
 def test_undo_is_logged_in_recent_changes(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
-    change_id = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "一"}).json()["change_id"]
+    vol = builders.volume(tmp_path, nid)
+    change_id = client.put(f"/api/novels/{nid}/volumes/{vol}/outline", json={"body": "一"}).json()["change_id"]
     client.post(f"/api/novels/{nid}/changes/{change_id}/undo")
-    assert recent_changes(client, nid)[0]["summary"] == f"撤销：修改了 doc:{doc_id(client, nid)}"
+    assert recent_changes(client, nid)[0]["summary"] == f"撤销：新建了 outline:{vol}"
 
 
-# ---- 模板、旧路由 ----
-
-
-def test_templates_route(tmp_path):
-    body = make_client(tmp_path).get("/api/templates").json()
-    assert {t["id"] for t in body["templates"]} >= {"world", "category", "faction", "doc", "person", "volume", "card"}
-    assert body["category_children"]["角色设计"] == "faction"
-    assert {t["accent"] for t in body["templates"]} == {"graphite"}
+# ---- 旧路由 ----
 
 
 def test_old_plan_routes_are_gone(tmp_path):
@@ -1209,62 +880,115 @@ def test_old_plan_routes_are_gone(tmp_path):
     assert client.get("/api/plan/cards").status_code == 404
 
 
-# ---- 章计划：终点、待写章、章计划、转折点、写章组件 ----
+# ---- 终点、待写章、章纲、写章组件 ----
 
 
 def planned_card(client, nid, tasks=("入席", "逃跑")):
     """一张带待写章的卡：返回 (卡 id, [章 id])。"""
     cid = add_card(client, nid)
     url = card_url(client, nid, cid, tail="/chapters")
-    return cid, [client.post(url, json={"task": task}).json()["id"] for task in tasks]
+    return cid, [client.post(url, json={"story": task}).json()["id"] for task in tasks]
 
 
-def test_card_detail_shows_endpoint_and_the_plan_as_text(tmp_path):
+def test_chapter_list_has_planned_chapters_and_never_says_where_a_chapter_stops(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
-    cid, _ = planned_card(client, nid)
-    assert client.get(card_url(client, nid, cid)).json()["plan_text"] == "## 章节安排\n1. 入席\n2. 逃跑"
-    assert client.put(card_url(client, nid, cid, tail="/endpoint"), json={"text": "魔物扑上来"}).json() == {"ok": True}
-    card = client.get(card_url(client, nid, cid)).json()
-    assert card["endpoint"] == "魔物扑上来" and card["plan_text"].endswith("## 结束时的状态\n魔物扑上来")
-    assert card["planned_chapters"] == 2 and card["chapters"] == 0
-    bare = add_card(client, nid)  # 没有章计划的卡：没有这两节
-    assert client.get(card_url(client, nid, bare)).json()["plan_text"] == ""
-
-
-def test_chapter_list_has_planned_chapters_with_status_expanded_needs_and_no_authors(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    cid, (planned,) = planned_card(client, nid, tasks=("入席",))
+    cid = add_card(client, nid)
+    planned = builders.planned_chapter(tmp_path, nid, cid, story="这一章要让他入席。", title="入席", end_state="门口")
     done = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
-    doc = doc_id(client, nid)
-    chapterstore.update_chapter(tmp_path, nid, cid, planned, {"needs": [f"doc:{doc}"], "end_state": "停在门口"})
     first, second = client.get(card_url(client, nid, cid, tail="/chapters")).json()
-    assert (first["id"], first["status"], first["partial"]) == (planned, "planned", False)
-    assert first["authors"] == [] and (first["title"], first["body"]) == ("", "")
-    assert first["task"] == "入席" and first["end_state"] == "停在门口"
-    assert first["needs"] == [{"ref": f"doc:{doc}", "name": "总纲"}]
-    assert (second["id"], second["status"], second["task"]) == (done, "done", "") and second["authors"]
-    chapterstore.write_chapter_partial(tmp_path, nid, cid, "第三章", "半截")
-    assert [c["status"] for c in client.get(card_url(client, nid, cid, tail="/chapters")).json()] == [
-        "planned",
-        "done",
-        "partial",
-    ]
+    assert (first["id"], first["status"], first["title"], first["body"]) == (planned, "planned", "入席", "")
+    assert first["story"] == "这一章要让他入席。" and first["authors"] == []
+    assert (second["id"], second["status"]) == (done, "done") and second["authors"]
+    route = client.get(card_url(client, nid, cid, tail="/route")).json()
+    for page in (first, second, *route["chapters"]):
+        assert "end_state" not in page and "门口" not in str(page)
 
 
-def test_get_plan_returns_chapters_shifts_and_warnings(tmp_path):
+def test_the_author_adds_and_edits_a_chapter_and_each_can_be_undone(tmp_path):
+    client = make_client(tmp_path)
+    nid = new_novel(client)
+    cid = add_card(client, nid)
+    url = card_url(client, nid, cid, tail="/chapters")
+    steps = builders.steps(tmp_path, nid, cid, "桥断了", "上了船")
+    made = client.post(url, json={"title": "断桥", "story": "桥断了。", "step_ids": steps[:1]}).json()
+    assert (made["title"], made["story"], made["position"]) == ("断桥", "桥断了。", 1) and "end_state" not in made
+    outline = f"{url}/{made['id']}/outline"
+    change = client.put(outline, json={"story": "桥断了，他得找船。"}).json()["change_id"]
+
+    def read():
+        [chapter] = client.get(card_url(client, nid, cid, tail="/route")).json()["chapters"]
+        return chapter["title"], chapter["story"], chapter["step_ids"]
+
+    assert read() == ("断桥", "桥断了，他得找船。", steps[:1])  # 没给的不动
+    assert client.post(f"/api/novels/{nid}/changes/{change}/undo").json()["done"]
+    assert read()[1] == "桥断了。"
+    assert client.put(outline, json={"story": "字" * 2001, "title": "新名"}).status_code == 400
+    assert client.put(outline, json={"title": "新名", "step_ids": ["nosuchstep00"]}).status_code == 404
+    assert read() == ("断桥", "桥断了。", steps[:1])  # 有一样不行就都不改
+    assert client.put(outline, json={"end_state": "门口"}).status_code == 422
+    assert client.put(f"{url}/{fake_id('zzz')}/outline", json={}).status_code == 404
+    other = add_card(client, nid)
+    assert client.put(card_url(client, nid, other, tail=f"/chapters/{made['id']}/outline"), json={}).status_code == 404
+
+
+def test_renaming_a_written_chapter_keeps_its_text(tmp_path):
+    client = make_client(tmp_path)
+    nid = new_novel(client)
+    cid = add_card(client, nid)
+    done = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧名", "正文\n\n第二段")["id"]
+    client.put(
+        card_url(client, nid, cid, tail=f"/chapters/{done}/outline"), json={"title": "新名", "story": "讲了什么"}
+    )
+    got = chapterstore.read_chapter(tmp_path, nid, done)
+    assert (got["title"], got["body"], got["status"]) == ("新名", "正文\n\n第二段", "done")
+    assert (tmp_path / nid / "chapters" / f"{done}.md").read_text(encoding="utf-8").startswith("# 新名\n\n正文")
+
+
+def test_structure_writes_are_refused_while_the_card_is_being_written(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid, (first, _) = planned_card(client, nid)
-    shift = client.post(card_url(client, nid, cid, tail="/shifts"), json={"kind": "plot", "content": "被赶出城"})
-    assert shift.status_code == 200
-    got = client.get(card_url(client, nid, cid, tail="/plan")).json()
-    assert got["endpoint"] == "" and got["chapters"][0]["id"] == first
-    assert got["shifts"][0]["content"] == "被赶出城" and got["shifts"][0]["chapter_id"] is None
-    assert got["warnings"] == ["转折点「被赶出城」没有对应的章"]  # 终点只存卡上，最后一章章末为空不再算问题
-    assert client.get(card_url(client, nid, fake_id("zzz"), tail="/plan")).status_code == 404
-    assert client.get(card_url(client, nid, "AB", tail="/plan")).status_code == 400
+    [step] = builders.steps(tmp_path, nid, cid, "桥断了")
+    calls = [
+        ("PUT", "/endpoint", {"text": "终点"}),
+        ("POST", "/chapters", {"story": "加"}),
+        ("PUT", f"/chapters/{first}/outline", {"story": "改"}),
+        ("POST", "/steps", {"event": "上了船"}),
+        ("PUT", f"/steps/{step}", {"event": "桥塌了"}),
+        ("DELETE", f"/steps/{step}", None),
+    ]
+    with builders.busy_card(client.app.state.service, nid, cid):
+        for method, tail, body in calls:
+            r = client.request(method, card_url(client, nid, cid, tail=tail), json=body)
+            assert r.status_code == 400 and "正在写" in r.json()["detail"], (method, tail)
+        assert client.get(card_url(client, nid, cid, tail="/route")).status_code == 200  # 读不受影响
+        other = add_card(client, nid)  # 别的卡不受影响
+        assert client.post(card_url(client, nid, other, tail="/chapters"), json={}).status_code == 200
+    for method, tail, body in calls:
+        assert client.request(method, card_url(client, nid, cid, tail=tail), json=body).status_code == 200, tail
+
+
+def test_steps_can_be_added_changed_deleted_and_undone(tmp_path):
+    client = make_client(tmp_path)
+    nid = new_novel(client)
+    cid = add_card(client, nid)
+    url = card_url(client, nid, cid, tail="/steps")
+    first = client.post(url, json={"event": "桥断了"}).json()["id"]
+    client.post(url, json={"event": "上了船", "choice": "付钱", "done": True, "result": "过河"})
+    client.put(f"{url}/{first}", json={"choice": "找船家"})
+
+    def events():
+        got = client.get(card_url(client, nid, cid, tail="/route")).json()
+        return [(x["event"], x["choice"]) for x in got["steps"]]
+
+    assert events() == [("桥断了", "找船家"), ("上了船", "付钱")]
+    gone = client.delete(f"{url}/{first}").json()["change_id"]
+    assert events() == [("上了船", "付钱")]
+    assert client.post(f"/api/novels/{nid}/changes/{gone}/undo").json()["done"] and len(events()) == 2
+    assert client.post(url, json={"nope": 1}).status_code == 422
+    other = add_card(client, nid)
+    assert client.delete(card_url(client, nid, other, tail=f"/steps/{first}")).status_code == 404
 
 
 def test_put_endpoint_rejects_bad_values_and_unknown_cards(tmp_path):
@@ -1280,130 +1004,6 @@ def test_put_endpoint_rejects_bad_values_and_unknown_cards(tmp_path):
     assert client.get(card_url(client, nid, cid)).json()["endpoint"] == ""
 
 
-def test_post_chapter_adds_a_planned_chapter_at_the_end_up_to_the_limit(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    cid = add_card(client, nid)
-    url = card_url(client, nid, cid, tail="/chapters")
-    made = client.post(url, json={}).json()  # task 可空
-    assert (made["status"], made["task"], made["position"], made["authors"]) == ("planned", "", 1, [])
-    assert client.post(url, json={"task": "字" * 501}).status_code == 400
-    for _ in range(chapterstore.MAX_CHAPTERS - 1):
-        assert client.post(url, json={"task": "再来一章"}).status_code == 200
-    over = client.post(url, json={"task": "多了"})
-    assert over.status_code == 400 and "最多" in over.json()["detail"]
-    assert client.post(card_url(client, nid, fake_id("zzz"), tail="/chapters"), json={}).status_code == 404
-
-
-def test_put_chapter_plan_edits_fields_and_rejects_bad_ones(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    vol = builders.volume(tmp_path, nid)
-    cid, (first, second) = planned_card(client, nid)
-    url = card_url(client, nid, cid, tail=f"/chapters/{first}/plan")
-    withheld = [{"name": "蕾亚", "type": "人物", "keywords": ["蕾亚"]}]
-    body = {"task": "新任务", "end_state": "新章末", "needs": [f"doc:{doc_id(client, nid)}"], "withheld": withheld}
-    assert client.put(url, json=body).json() == {"ok": True}
-    got = client.get(card_url(client, nid, cid, tail="/plan")).json()["chapters"][0]
-    assert (got["task"], got["end_state"], got["needs"], got["withheld"]) == (
-        "新任务",
-        "新章末",
-        [f"doc:{doc_id(client, nid)}"],
-        withheld,
-    )
-    assert client.put(url, json={"summary": "摘要"}).status_code == 200  # 没给的字段不动
-    assert client.get(card_url(client, nid, cid, tail="/plan")).json()["chapters"][0]["task"] == "新任务"
-    assert client.put(url, json={"bundle": {"x": 1}}).status_code == 422  # 快照、检测结果不开放
-    assert client.put(url, json={"check": {"x": 1}}).status_code == 422
-    assert client.put(url, json={"needs": [f"doc:{fake_id('zzzz')}"]}).status_code == 404  # 设定不存在
-    assert client.put(url, json={"needs": ["outline:" + vol]}).status_code == 400  # 只能是设定、派系、人物
-    assert client.put(url, json={"task": "字" * 501}).status_code == 400
-    assert client.put(url, json={"withheld": [{"name": "x"}]}).status_code == 400
-    assert client.put(card_url(client, nid, cid, tail=f"/chapters/{fake_id('zzz')}/plan"), json={}).status_code == 404
-    other = add_card(client, nid)
-    assert client.put(card_url(client, nid, other, tail=f"/chapters/{second}/plan"), json={}).status_code == 404
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "写完的", "正文")
-    done = chapterstore.read_card_chapters(tmp_path, nid, cid)[0]["id"]
-    locked = client.put(card_url(client, nid, cid, tail=f"/chapters/{done}/plan"), json={"task": "改"})
-    assert locked.status_code == 400 and "已经写完" in locked.json()["detail"]
-    assert (
-        client.put(card_url(client, nid, cid, tail=f"/chapters/{done}/plan"), json={"summary": "改摘要"}).status_code
-        == 200
-    )
-
-
-def test_shifts_can_be_added_changed_and_deleted(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    cid, (first, second) = planned_card(client, nid)
-    url = card_url(client, nid, cid, tail="/shifts")
-    plot = client.post(url, json={"kind": "plot", "content": "魔物太强", "chapter_id": second, "tag": "铺垫"}).json()
-    assert (plot["kind"], plot["chapter_id"], plot["tag"], plot["position"]) == ("plot", second, "铺垫", 1)
-    assert client.put(f"{url}/{plot['id']}", json={"chapter_id": first, "tag": ""}).json() == {"ok": True}
-    shifts = client.get(card_url(client, nid, cid, tail="/plan")).json()["shifts"]
-    assert [(s["chapter_id"], s["tag"]) for s in shifts] == [(first, "")]
-    assert client.put(f"{url}/{plot['id']}", json={"chapter_id": None}).status_code == 200  # 解除对应的章
-    assert client.delete(f"{url}/{plot['id']}").json() == {"ok": True}
-    assert client.get(card_url(client, nid, cid, tail="/plan")).json()["shifts"] == []
-    assert client.delete(f"{url}/{plot['id']}").status_code == 404
-
-
-def test_shift_requests_are_checked_at_the_door(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    cid, (first, _) = planned_card(client, nid)
-    other_card, (foreign,) = planned_card(client, nid, tasks=("别的卡的章",))
-    url = card_url(client, nid, cid, tail="/shifts")
-    assert client.post(url, json={}).status_code == 400  # 没有类型
-    assert client.post(url, json={"kind": "bogus"}).status_code == 400
-    assert client.post(url, json={"kind": "person", "after": "死"}).status_code == 400  # 人物状态变化要指明人物
-    assert client.post(url, json={"kind": "person", "person_id": fake_id("nobody")}).status_code == 404
-    assert client.post(url, json={"kind": "plot", "tag": "兑现"}).status_code == 400
-    assert client.post(url, json={"kind": "plot", "chapter_id": foreign}).status_code == 404  # 别的卡的章
-    assert client.post(url, json={"kind": "plot", "content": "字" * 501}).status_code == 400
-    assert client.post(card_url(client, nid, fake_id("zzz"), tail="/shifts"), json={"kind": "plot"}).status_code == 404
-    shift = client.post(url, json={"kind": "plot", "content": "x", "chapter_id": first}).json()["id"]
-    assert client.put(f"{url}/{shift}", json={"kind": "person"}).status_code == 400  # 类型建了就不能改
-    assert client.put(f"{url}/{fake_id('zzz')}", json={"content": "y"}).status_code == 404
-    assert (
-        client.put(card_url(client, nid, other_card, tail=f"/shifts/{shift}"), json={"content": "y"}).status_code == 404
-    )
-    assert client.get(card_url(client, nid, cid, tail="/plan")).json()["shifts"][0]["content"] == "x"
-
-
-def test_structure_writes_are_refused_while_the_card_is_being_written_and_log_no_changes(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    cid, (first, _) = planned_card(client, nid)
-    shift = client.post(card_url(client, nid, cid, tail="/shifts"), json={"kind": "plot", "content": "x"}).json()["id"]
-    logged = len(recent_changes(client, nid))  # 只有建卡那一条：这些新写接口不进改动记录
-    calls = [
-        ("PUT", "/endpoint", {"text": "终点"}),
-        ("POST", "/chapters", {"task": "加"}),
-        ("PUT", f"/chapters/{first}/plan", {"task": "改"}),
-        ("POST", "/shifts", {"kind": "plot", "content": "y"}),
-        ("PUT", f"/shifts/{shift}", {"content": "y"}),
-        ("DELETE", f"/shifts/{shift}", None),
-    ]
-    svc = client.app.state.service
-    handle = builders.busy_card(svc, nid, cid)
-    for method, tail, body in calls:
-        r = client.request(method, card_url(client, nid, cid, tail=tail), json=body)
-        assert r.status_code == 400 and "正在写" in r.json()["detail"], (method, tail)
-    assert client.get(card_url(client, nid, cid, tail="/plan")).status_code == 200  # 读不受影响
-    handle.close()
-    for method, tail, body in calls:
-        assert client.request(method, card_url(client, nid, cid, tail=tail), json=body).status_code == 200, (
-            method,
-            tail,
-        )
-    assert len(recent_changes(client, nid)) == logged
-    other = add_card(client, nid)  # 别的卡不受影响
-    handle = builders.busy_card(svc, nid, cid)
-    assert client.post(card_url(client, nid, other, tail="/chapters"), json={}).status_code == 200
-    handle.close()
-
-
 def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_the_snapshot(
     tmp_path, tmp_path_factory, monkeypatch
 ):
@@ -1412,8 +1012,9 @@ def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_th
     monkeypatch.setenv("SKILLS_DIR", str(library))
     client = make_client(tmp_path)
     nid = new_novel(client)
-    cid, (first, second) = planned_card(client, nid, tasks=("入席", "逃跑"))
-    chapterstore.update_chapter(tmp_path, nid, cid, first, {"end_state": "停在门口"})
+    cid = add_card(client, nid)
+    first = builders.planned_chapter(tmp_path, nid, cid, story="入席", end_state="停在门口")
+    second = builders.planned_chapter(tmp_path, nid, cid, story="逃跑")
     bundle_url = card_url(client, nid, cid, tail=f"/chapters/{first}/bundle")
     preview = client.get(bundle_url).json()
     assert preview["source"] == "preview" and preview["is_last"] is False
@@ -1422,15 +1023,16 @@ def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_th
     assert preview["skill_names"] == ["入席怎么写"]  # 技巧标题列表（B14：预览里就有，和真写一致）
     assert "写作技巧" in [s["title"] for s in preview["sections"]]
     sections = {s["key"]: s["text"] for s in preview["sections"]}
-    assert sections["task"] == "入席" and sections["end_state"] == "停在门口" and "endpoint" not in sections
+    assert sections["story"] == "入席" and sections["end_state"] == "停在门口"
     # 写完的章给开写时存下的那一份，不事后重拼
     snapshot = {
-        "sections": [{"key": "task", "title": "本章任务", "text": "当时发的"}],
+        "sections": [{"key": "story", "title": "这一章要写的", "text": "当时发的"}],
         "withheld": [],
         "is_last": False,
     }
     chapterstore.write_chapter_partial(tmp_path, nid, cid, "半", "半截", chapter_id=first)
-    chapterstore.update_chapter(tmp_path, nid, cid, first, {"bundle": snapshot, "task": "后来改的任务"})
+    chapterstore.update_chapter(tmp_path, nid, cid, first, {"bundle": snapshot})
+    chapterstore.edit_outline(tmp_path, nid, cid, first, story="后来改的")
     assert client.get(bundle_url).json() == {**snapshot, "source": "snapshot"}  # 写到一半的也是快照
     chapterstore.finish_chapter(tmp_path, nid, cid, first, "标题", "正文")
     assert client.get(bundle_url).json() == {**snapshot, "source": "snapshot"}
@@ -1452,64 +1054,11 @@ def test_manual_edit_of_a_planned_chapter_says_it_is_not_written_yet(tmp_path):
     assert client.get(card_url(client, nid, cid, tail="/chapters")).json()[0]["status"] == "planned"
 
 
-# ---- 固定的"未分配"派系（真实的指导文件） ----
-
-
-def test_a_new_book_has_only_the_fixed_unassigned_faction_and_its_entries_are_closed(tmp_path):
-    from pathlib import Path
-
-    from novel_platform.llm.parsing import parse_guide
-
-    path = Path(__file__).resolve().parents[1] / "src/novel_platform/prompts/worldbuild_guide.json"
-    client = TestClient(create_app(Service(tmp_path, lambda: None, parse_guide(path.read_text(encoding="utf-8")))))
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    base = f"/api/novels/{nid}"
-    factions = [d for d in client.get(f"{base}/docs").json() if d["kind"] == "faction"]
-    assert [(f["name"], f["fixed"], f["people"]) for f in factions] == [("未分配", True, [])]
-    fid = factions[0]["id"]
-    assert client.put(f"{base}/docs/{fid}/intro", json={"body": "介绍"}).status_code == 400  # 没有介绍
-    assert client.put(f"{base}/docs/{fid}", json={"body": "介绍\n\n## 罗兰\n标签：主角\n\n商人"}).status_code == 400
-    assert client.post(f"{base}/factions", json={"name": "未分配"}).status_code == 400  # 别的派系不得叫这个名字
-    made = client.post(f"{base}/docs/{fid}/people", json={"name": "罗兰", "body": "商人"})  # 人物照常能加进来
-    assert made.status_code == 200
-    assert client.post(f"{base}/factions", json={"name": "北境"}).status_code == 200  # 聊天和页面照常能建别的派系
-    names = [d["name"] for d in client.get(f"{base}/docs").json() if d["kind"] == "faction"]
-    assert names == ["北境", "未分配"]  # 固定的永远排最后
-
-
-# ---- 资源的数量（单位、增减量） ----
-
-
-def test_resource_amount_goes_through_the_api_and_negative_totals_are_rejected(tmp_path):
-    client = cast_client(tmp_path)
-    nid = new_novel(client)
-    fid = doc_id(client, nid, "主角派系")
-    pid = client.post(f"/api/novels/{nid}/docs/{fid}/people", json={"name": "蕾亚", "body": "剑士"}).json()["id"]
-    base = f"/api/novels/{nid}"
-    res = client.post(f"{base}/people/{pid}/resources", json={"name": "现金", "unit": "镑"}).json()
-    assert res["unit"] == "镑" and "amount" not in res
-    got = client.post(f"{base}/resources/{res['id']}/changes", json={"kind": "获得", "delta": 2962}).json()
-    assert got["delta"] == 2962
-    spent = client.post(f"{base}/resources/{res['id']}/changes", json={"kind": "使用", "delta": -53}).json()
-    [row] = client.get(f"{base}/people/{pid}/sheet").json()["resources"]
-    assert (row["amount"], row["unit"]) == (2909, "镑")
-
-    over = client.post(f"{base}/resources/{res['id']}/changes", json={"kind": "使用", "delta": -3000})
-    assert over.status_code == 400 and "不能小于 0" in over.json()["detail"]
-    assert client.put(f"{base}/resource-changes/{got['id']}", json={"delta": 10}).status_code == 400
-    assert client.put(f"{base}/resource-changes/{spent['id']}", json={"delta": None}).status_code == 200  # 清掉增减量
-    assert client.put(f"{base}/resource-changes/{spent['id']}", json={"note": None}).status_code == 400
-    assert client.put(f"{base}/resources/{res['id']}", json={"unit": None}).status_code == 400
-    assert client.put(f"{base}/resources/{res['id']}", json={"unit": "枚"}).json()["unit"] == "枚"
-    [row] = client.get(f"{base}/people/{pid}/sheet").json()["resources"]
-    assert row["amount"] == 2962
-
-
 def _ai_chapter(tmp_path, client, body="甲段\n\n乙段"):
     nid = new_novel(client)
     cid = add_card(client, nid)
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧章名", "原文")["id"]
-    changes.apply_write(tmp_path, nid, f"chapter:{chapter_id}", mdsections.chapter_text("旧章名", body), "ai", {})
+    changes.apply_write(tmp_path, nid, f"chapter:{chapter_id}", mdsections.chapter_text("旧章名", body), "ai")
     url = card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")
     list_url = card_url(client, nid, cid, tail="/chapters")
     return nid, chapter_id, url, lambda: client.get(list_url).json()[0]
@@ -1553,27 +1102,6 @@ def test_old_marks_with_title_still_read_and_realign(tmp_path):
     assert [m["a"] for m in all_marks(tmp_path, nid)[ref]] == ["ai", "ai"]
 
 
-def test_genres_are_set_over_http_from_the_whitelist_and_shown_on_the_shelf(tmp_path):
-    client = make_client(tmp_path)
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    assert client.get(f"/api/novels/{nid}").json()["genres"] == []
-    assert client.put(f"/api/novels/{nid}/genres", json={"genres": ["悬疑", "不存在的词"]}).status_code == 400
-    assert client.put(f"/api/novels/{nid}/genres", json={"genres": ["悬疑", "悬疑", "升级流"]}).json() == {
-        "genres": ["悬疑", "升级流"]
-    }
-    assert client.get(f"/api/novels/{nid}").json()["genres"] == ["悬疑", "升级流"]
-    assert client.get("/api/novels").json()[0]["genres"] == ["悬疑", "升级流"]
-    four = ["悬疑", "升级流", "言情", "都市"]
-    assert client.put(f"/api/novels/{nid}/genres", json={"genres": four}).status_code == 400
-    assert client.get(f"/api/novels/{nid}").json()["genres"] == ["悬疑", "升级流"]  # 被拒的不改
-
-
-def test_skill_switch_and_genre_lists_are_served(tmp_path):
-    client = make_client(tmp_path)
-    assert "打斗戏" in client.get("/api/skill-switches").json()
-    assert "悬疑" in client.get("/api/genres").json()
-
-
 # ---- 书下那一列：卡和卷混排、升格、撤销升格、删卷、挪动 ----
 
 
@@ -1611,7 +1139,7 @@ def test_promote_then_demote_puts_the_card_back_where_it_was(tmp_path):
     assert client.get(f"/api/novels/{nid}/volumes").json()[0]["name"] == "升出来的卷"
     assert client.post(card_url(client, nid, b, "/promote")).status_code == 400  # 已经在一卷里
 
-    assert client.post(f"/api/novels/{nid}/volumes/{made}/demote").json() == {"card_id": b}
+    assert client.post(f"/api/novels/{nid}/volumes/{made}/demote", json={"confirm": True}).json() == {"card_id": b}
 
     assert _shelf(client, nid) == [("card", a), ("card", b), ("card", c)]
     assert client.get(f"/api/novels/{nid}/volumes").json() == []

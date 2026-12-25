@@ -1,5 +1,5 @@
-"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物、单元、线、线记录、伏笔、人物状态、资源、资源变化、关键事实、知情条目，
-新存法里的设定种类、条目、小规则、人物、人物的一项、变化，表单、作者说过的话共用一个空间，全书任何两个现存对象的 id 都不同。
+"""对象 id：卷、故事卡、章、分章方案、线、线记录、伏笔、关键事实、知情条目，设定的种类、条目、小规则、人物、
+人物的一项、变化，表单、作者说过的话，阶段、步、问题、卷纲里的大事共用一个空间，全书任何两个现存对象的 id 都不同。
 这样引用 "类型:id" 里的 id 本身就能定位对象，类型只是给人和解析看的。
 """
 
@@ -14,28 +14,25 @@ from novel_platform.storage.models import (
     AuthorNote,
     Card,
     Chapter,
+    ChapterPlan,
     Character,
     ChatSession,
-    Doc,
     Entry,
     EntryRule,
     Fact,
-    Faction,
     Form,
+    Issue,
     Kind,
     Knowing,
     Line,
     LineRecord,
-    Person,
     PersonItem,
-    PersonState,
-    Resource,
-    ResourceChange,
     Seed,
     SettingChange,
-    Shift,
-    Unit,
+    Stage,
+    Step,
     Volume,
+    VolumeDebt,
 )
 
 ID_LEN = 12  # 所有对象 id 的位数，全项目只在这里定义
@@ -46,16 +43,9 @@ _MODELS = (
     Volume,
     Card,
     Chapter,
-    Shift,
-    Doc,
-    Faction,
-    Person,
-    Unit,
+    ChapterPlan,
     Line,
     LineRecord,
-    PersonState,
-    Resource,
-    ResourceChange,
     Seed,
     ChatSession,
     Fact,
@@ -68,6 +58,10 @@ _MODELS = (
     SettingChange,
     Form,
     AuthorNote,
+    Stage,
+    Step,
+    Issue,
+    VolumeDebt,
 )
 
 
@@ -85,8 +79,12 @@ def new_id(s: Session) -> str:
 
 
 def make_ref(kind: str, obj_id: str) -> str:
-    """引用字符串 "类型:id"。放在这里是因为删除操作（shelf、chapterstore、docs）要按它清作者标记，而 refs 依赖它们。"""
+    """引用字符串 "类型:id"。放在这里是因为删除操作（shelf、chapterstore）要按它清作者标记，而 refs 依赖它们。"""
     return f"{kind}:{obj_id}"
+
+
+def id_of(ref: str) -> str:
+    return ref.partition(":")[2]
 
 
 class BadId(InvalidInput):

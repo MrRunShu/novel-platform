@@ -2,45 +2,44 @@
 
 import builders
 import pytest
-from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, FakeChat, all_marks, fake_id
+from conftest import PLAN_GUIDE, FakeChat, all_marks, fake_id
+from fake_models import FakeModels
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import cardstore, changes, chapterstore, docs, novels, refs, shelf, state
+from novel_platform.storage import (
+    cardstore,
+    changes,
+    chapterstore,
+    kinds,
+    novels,
+    refs,
+    setting_view,
+    shelf,
+    state,
+    timeline,
+)
 
 
-def make(tmp_path, guide=GUIDE):
-    svc = Service(tmp_path, lambda: FakeChat(responses=[]), guide, plan_guide=PLAN_GUIDE)
+def make(tmp_path):
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), plan_guide=PLAN_GUIDE)
     return svc, svc.create_novel("书")
 
 
-def ref(svc, nid, name):
-    found = docs.find_by_name(svc.root, nid, name, svc.categories)
-    return refs.make_ref(found["kind"], found["id"])
-
-
-def test_new_novel_lists_every_registered_doc_and_faction_as_an_empty_object_with_an_id(tmp_path):
-    svc, nid = make(tmp_path, guide=CAST_GUIDE)
+def test_a_new_novel_has_the_built_in_kinds_and_nothing_else(tmp_path):
+    svc, nid = make(tmp_path)
     assert novels.get_meta(tmp_path, nid)["title"] == "书"
-    listed = docs.list_docs(tmp_path, nid, svc.categories)
-    assert [(d["name"], d["kind"], d["text"]) for d in listed] == [
-        ("总纲", "doc", ""),
-        ("主角派系", "faction", ""),
-        ("敌对派系", "faction", ""),
-    ]
-    assert len({d["id"] for d in listed}) == 3
-
-
-def test_categories_follow_guide_order(tmp_path):
-    svc, _ = make(tmp_path, guide=CAST_GUIDE)
-    assert list(svc.categories.items()) == [("总纲", "故事基础"), ("主角派系", "角色设计"), ("敌对派系", "角色设计")]
+    with novels.session(tmp_path, nid) as s:
+        view = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
+        assert len(kinds.list_kinds(s)) == 9
+    assert (view.entries, view.people, view.systems) == ([], [], [])
 
 
 def test_delete_novel_removes_that_book_only(tmp_path):
     svc, nid = make(tmp_path)
     other = svc.create_novel("乙")
-    changes.apply_write(tmp_path, nid, ref(svc, nid, "总纲"), "内容", "user", svc.categories)
-    changes.apply_write(tmp_path, other, ref(svc, other, "总纲"), "内容", "user", svc.categories)
+    changes.apply_write(tmp_path, nid, f"outline:{builders.volume(tmp_path, nid)}", "内容", "user")
+    changes.apply_write(tmp_path, other, f"outline:{builders.volume(tmp_path, other)}", "内容", "user")
 
     svc.delete_novel(nid)
     assert not (tmp_path / nid).exists()
@@ -65,11 +64,11 @@ def test_delete_card_removes_chapters_and_marks(tmp_path):
     second = chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第二章", "章正文")["id"]
     other = chapterstore.add_card_chapter(tmp_path, nid, fake_id("bbb"), "乙的章", "章正文")["id"]
     ref_a, ref_b, ref_other = (refs.chapter_ref(i) for i in (first, second, other))
-    changes.apply_write(tmp_path, nid, f"card:{fake_id('aaa')}", "# 甲\n改过", "user", svc.categories)
-    changes.apply_write(tmp_path, nid, ref_a, "# 第一章\n\n改过", "user", svc.categories)
-    changes.apply_write(tmp_path, nid, ref_b, "# 第二章\n\n改过", "ai", svc.categories)
-    changes.apply_write(tmp_path, nid, ref_other, "# 乙的章\n\n改过", "user", svc.categories)
-    changes.apply_write(tmp_path, nid, f"card:{fake_id('bbb')}", "# 乙\n改过", "user", svc.categories)
+    changes.apply_write(tmp_path, nid, f"card:{fake_id('aaa')}", "# 甲\n改过", "user")
+    changes.apply_write(tmp_path, nid, ref_a, "# 第一章\n\n改过", "user")
+    changes.apply_write(tmp_path, nid, ref_b, "# 第二章\n\n改过", "ai")
+    changes.apply_write(tmp_path, nid, ref_other, "# 乙的章\n\n改过", "user")
+    changes.apply_write(tmp_path, nid, f"card:{fake_id('bbb')}", "# 乙\n改过", "user")
     state.set_seen(tmp_path, nid, fake_id("aaa"), [first, second])
     state.set_seen(tmp_path, nid, fake_id("bbb"), [other])
     files = [tmp_path / nid / "chapters" / f"{i}.md" for i in (first, second)]
@@ -101,7 +100,7 @@ def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
     ids = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "章正文")["id"] for t in ("一", "二", "三")]
     refs_ = [refs.chapter_ref(i) for i in ids]
     for ref in refs_:
-        changes.apply_write(tmp_path, nid, ref, "# 改\n\n过", "ai", svc.categories)
+        changes.apply_write(tmp_path, nid, ref, "# 改\n\n过", "ai")
     state.set_seen(tmp_path, nid, fake_id("aaa"), ids)
 
     svc.delete_chapter(nid, fake_id("aaa"), ids[1])

@@ -4,7 +4,8 @@ from unittest.mock import ANY
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, leave_opening
+from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_session
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from test_chat import make as make_chat
 from test_chat import new_card, say
@@ -13,13 +14,12 @@ from novel_platform import overview
 from novel_platform.app import create_app
 from novel_platform.llm.context import chat_input
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, chapterstore, shelf
+from novel_platform.storage import cardstore, shelf
 
 
 def make(tmp_path):
-    svc = Service(tmp_path, lambda: FakeToolChat(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeToolChat(script=[])), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    leave_opening(svc, nid)
     return svc, nid
 
 
@@ -27,7 +27,7 @@ def add(tmp_path, nid, body, pending="", chapters=("任务一", "任务二"), en
     cid = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, cid, body, source="ai", pending=pending)
     for task in chapters:
-        chapterstore.add_planned_chapter(tmp_path, nid, cid, task=task)
+        builders.planned_chapter(tmp_path, nid, cid, title=task)
     cardstore.set_card_endpoint(tmp_path, nid, cid, endpoint)
     return cid
 
@@ -43,21 +43,17 @@ def test_suggestions_list_only_pending_cards_with_one_row_per_chapter(tmp_path):
     _, nid = make(tmp_path)
     body = "# 入山\n\n## 核心\n拜师\n\n## 故事介绍\n主角入山拜师，遇见魔物。"
     new = add(tmp_path, nid, body, "new", endpoint="魔物扑上来")
-    replan = add(tmp_path, nid, "# 下山\n\n核心句", "replan")
     add(tmp_path, nid, "# 普通卡")
     add(tmp_path, nid, "# 被拒绝", "rejected")
     got = {s["card_id"]: s for s in overview.suggestions(tmp_path, nid)}
-    assert set(got) == {new, replan}
+    assert set(got) == {new}
     assert got[new] == {
         "card_id": new,
         "title": "入山",
         "one_line": "主角入山拜师，遇见魔物。",
         "chapters": ["任务一", "任务二"],
         "endpoint": "魔物扑上来",
-        "state": "new",
-        "planned_at": "",
     }
-    assert got[replan]["state"] == "replan" and got[replan]["one_line"] == "核心句"
 
 
 def test_suggestions_route_and_reject_restore_round_trip(tmp_path):
@@ -93,20 +89,6 @@ def test_reject_and_restore_are_refused_while_the_card_is_being_written(tmp_path
     finally:
         handle.close()
     assert cardstore.read_card(tmp_path, nid, cid)["pending"] == "new"
-
-
-def test_replan_reject_through_the_route_brings_back_the_old_plan(tmp_path):
-    svc, nid = make(tmp_path)
-    cid = add(tmp_path, nid, "# 卡", chapters=("老任务",), endpoint="老终点")
-    old = cardplan.read_plan(tmp_path, nid, cid)
-    svc.get_model = lambda: FakeToolChat(script=[])
-    cardplan.replace_plan(tmp_path, nid, cid, {"endpoint": "新终点", "chapters": [{"task": "甲"}, {"task": "乙"}]})
-    client = TestClient(create_app(svc))
-    assert client.get(url(nid, "/suggestions")).json()[0]["state"] == "replan"
-    assert client.post(url(nid, f"/cards/{cid}/reject")).status_code == 200
-    assert cardplan.read_plan(tmp_path, nid, cid) == old
-    assert client.get(url(nid, "/suggestions")).json() == []
-    assert len(client.get(url(nid, "/shelf")).json()) == 1  # 卡本身还在
 
 
 # ---- notes ----

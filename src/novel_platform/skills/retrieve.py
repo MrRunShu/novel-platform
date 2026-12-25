@@ -24,12 +24,12 @@ def _normalized(matrix: np.ndarray) -> np.ndarray:
     return matrix / np.maximum(norms, 1e-12)
 
 
-def make_query(task: str, *, genres: list[str] | None = None, fields: list[tuple[str, str]] = ()) -> str:
+def make_query(task: str, *, tags: list[str] | None = None, fields: list[tuple[str, str]] = ()) -> str:
     """各调用点拼检索文字的统一写法：任务说明、题材，再加最能代表这次任务的几个字段（名字, 内容），空内容的跳过。
     不直接取任务材料的开头：那里常是固定的写法说明，检索会对这本书不敏感。"""
     lines = [task]
-    if genres:
-        lines.append(f"题材：{'、'.join(genres)}")
+    if named := [x for x in tags or [] if x]:
+        lines.append(f"题材：{'、'.join(named)}")
     lines += [f"{label}：{text.strip()[:FIELD_CHARS]}" for label, text in fields if text and text.strip()]
     return "\n".join(lines)[:QUERY_CHARS]
 

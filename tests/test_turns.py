@@ -3,8 +3,8 @@
 from contextlib import contextmanager
 from pathlib import Path
 
+import builders
 import pytest
-from conftest import make_service
 from sqlalchemy import select, text
 
 from novel_platform.errors import InvalidInput
@@ -232,7 +232,7 @@ def test_chapter_file_edited_by_author_is_kept(tmp_path, nid):
 
 def test_planned_chapter_written_by_ai_then_edited_by_author_stays_written(tmp_path, nid):
     cid = card(tmp_path, nid)
-    chid = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"]
+    chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
     with ai(nid):
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "章", "AI 写", chapter_id=chid)
     rewrite(tmp_path, nid, cid, chid, "手改")
@@ -243,7 +243,7 @@ def test_planned_chapter_written_by_ai_then_edited_by_author_stays_written(tmp_p
 
 def test_planned_chapter_written_by_ai_goes_back_to_planned(tmp_path, nid):
     cid = card(tmp_path, nid)
-    chid = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"]
+    chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
     before = snapshot(tmp_path, nid)
     with ai(nid):
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "章", "AI 写", chapter_id=chid)
@@ -255,7 +255,7 @@ def test_new_chapter_that_the_author_retouched_keeps_its_text(tmp_path, nid):
     cid = card(tmp_path, nid)
     with ai(nid):
         chid = chapter(tmp_path, nid, cid, body="AI 写")
-    chapterstore.update_chapter(tmp_path, nid, cid, chid, {"tension": 3})
+    chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "作者写的摘要"})
     kept = turns.rewind(tmp_path, nid, ["t1"])
     assert {("chapters", None), ("chapters", "正文")} <= columns_kept(kept)
     assert body_of(tmp_path, nid, chid) == "AI 写"
@@ -263,7 +263,7 @@ def test_new_chapter_that_the_author_retouched_keeps_its_text(tmp_path, nid):
 
 def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
     cid = card(tmp_path, nid, source="ai", pending="new")
-    chid = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"]
+    chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
     line = lines.create_line(tmp_path, nid, "旧线")["id"]
     with ai(nid):
         cardstore.accept_card(tmp_path, nid, cid)
@@ -388,71 +388,13 @@ def test_log_survives_a_restart(tmp_path, nid, vol):
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == ""
 
 
-# ---- flow.db ----
-
-
-def flow(root, nid, *statements):
-    with novels.checkpoints(root, nid, novels.FLOW_DB) as conn:
-        out = [conn.execute(s).fetchall() for s in statements]
-        conn.commit()
-    return out
-
-
-def put(thread, checkpoint, blob="01"):
-    return (
-        "INSERT OR REPLACE INTO writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value) "
-        f"VALUES ('{thread}', '', '{checkpoint}', 'k', 0, 'c', 'bytes', X'{blob}')"
-    )
-
-
-def writes(root, nid):
-    return flow(root, nid, "SELECT thread_id, checkpoint_id, value FROM writes ORDER BY 1, 2")[0]
-
-
-def test_flow_changes_are_rewound_including_replaced_rows(tmp_path, nid):
-    flow(tmp_path, nid, put("w", "1"), put("v", "1"))
-    before = writes(tmp_path, nid)
-    with ai(nid):
-        flow(tmp_path, nid, put("w", "1", "02"), put("w", "2"))  # 第一条是 REPLACE
-        flow(tmp_path, nid, "DELETE FROM writes WHERE thread_id = 'v'")
-    assert turns.rewind(tmp_path, nid, ["t1"]) == []
-    assert writes(tmp_path, nid) == before
-
-
-@pytest.mark.parametrize("later", ["另一个会话", "没记下来"])
-def test_flow_pushed_further_is_kept_whole(tmp_path, nid, later):
-    with ai(nid):
-        flow(tmp_path, nid, put("w", "1"), put("v", "1"))
-    if later == "另一个会话":
-        with ai(nid, "t9", "other"):
-            flow(tmp_path, nid, put("w", "2"))
-    else:
-        flow(tmp_path, nid, put("w", "1", "09"))
-    before = [r for r in writes(tmp_path, nid) if r[0] == "w"]
-    kept = turns.rewind(tmp_path, nid, ["t1"])
-    assert [(k["table"], k["key"], k["reason"]) for k in kept] == [
-        ("flow", {"thread_id": "w"}, "这条固定步骤后来又往下走过，整条保留")
-    ]
-    assert writes(tmp_path, nid) == before  # v 那条照退
-
-
-def test_a_real_flow_start_is_rewound(tmp_path):
-    svc, _ = make_service(tmp_path, [])
-    book = svc.create_novel("书")
-    assert svc.pending_flow(book) == {"pending": False}
-    with ai(book):
-        svc.start_flow(book, ["s1"])
-    assert turns.rewind(tmp_path, book, ["t1"]) == []
-    assert svc.pending_flow(book) == {"pending": False}
-
-
 @pytest.mark.parametrize("kind", ["rewrite", "remove"])
 def test_a_failed_chapter_file_leaves_everything_for_a_retry(tmp_path, nid, monkeypatch, kind):
     cid = card(tmp_path, nid)
     if kind == "rewrite":
         ids = [chapter(tmp_path, nid, cid), chapter(tmp_path, nid, cid)]
     else:
-        ids = [chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"] for _ in range(2)]
+        ids = [builders.planned_chapter(tmp_path, nid, cid, story="任务") for _ in range(2)]
     before = snapshot(tmp_path, nid)
     with ai(nid):
         for chid in ids:

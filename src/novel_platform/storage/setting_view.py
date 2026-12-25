@@ -23,7 +23,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
@@ -75,35 +75,56 @@ class Settings:
         found = {x["ref"]: x for x in [*self.entries, *self.people, *self.systems]}
         return [found[ref] for ref in dict.fromkeys(refs) if ref in found]
 
-    def text(self, refs: list[str]) -> str:
-        """点名的那几样写成给模型看的一段段文字。"""
-        return "\n\n".join(setting_text.whole(x) for x in self.full(refs))
+    def text(self, refs: list[str] | None = None) -> str:
+        """点名的那几样写成给模型看的一段段文字；不给是全部。"""
+        chosen = [*self.entries, *self.people, *self.systems] if refs is None else self.full(refs)
+        return "\n\n".join(setting_text.whole(x) for x in chosen)
 
 
-def read(s: Session, who: str, moment: Moment) -> Settings:
+def _columns(model):
+    """只读不改的几张表按行取，不建对象：聊天、写章每次都要读全书的，几千行时差出一倍。"""
+    return select(*model.__table__.columns)
+
+
+def read(s: Session, who: str, moment: Moment, items_of: list[str] | None = None) -> Settings:
     """who 是 AUTHOR、PLAN、CHECK、WRITE；moment 是 timeline 的 OPENING、before_chapter(章)、after_chapter(章)，
-    页面另可用 LATEST（不截断）。写第 N 章用 before_chapter：那一章才出场的人和东西看得到，那一章里的变化还没发生。"""
+    页面另可用 LATEST（不截断）。写第 N 章用 before_chapter：那一章才出场的人和东西看得到，那一章里的变化还没发生。
+    items_of 是要看哪几个人物的能力、状态、资源、关系（引用），其余人物的 items 是空的；不给是全部。书写长了，变化大半都在这里，
+    只要名单、只要几个人的就别全读。"""
     if who not in _HIDDEN_CELLS:
         raise InvalidInput("不知道是给谁看的")
     if moment == LATEST and who != AUTHOR:
         raise InvalidInput("给 AI 看的设定必须说清是哪一章的")
-    return _Reading(s, who, moment).settings()
+    said, items = _columns(SettingChange), _columns(PersonItem)
+    if items_of is not None:
+        items = items.where(PersonItem.person_id.in_([ids.id_of(ref) for ref in items_of]))
+        wanted = items.with_only_columns(PersonItem.id)
+        said = said.where(or_(SettingChange.item_id.is_(None), SettingChange.item_id.in_(wanted)))
+    return _Reading(s, who, moment, Timeline(s), said, items).settings()
+
+
+def in_hand(s: Session, order: Timeline, moment: Moment) -> dict[str, list[dict]]:
+    """规划看到的，那时候各人有的能力、状态、资源、关系 {人物引用: Settings.people 里的 items}。只要这些时用它，不用读整份设定。
+    order 是同一个事务里已经建好的 Timeline。"""
+    of_items = SettingChange.item_id.is_not(None) | (SettingChange.field == setting_changes.BORN)
+    said = _columns(SettingChange).where(of_items)
+    return _Reading(s, PLAN, moment, order, said, _columns(PersonItem)).in_hand()
 
 
 class _Reading:
-    def __init__(self, s: Session, who: str, moment: Moment) -> None:
-        self.s, self.who, self.moment = s, who, moment
-        self.order = Timeline(s)
-        self._sort_changes()
+    def __init__(self, s: Session, who: str, moment: Moment, order: Timeline, said, items) -> None:
+        """said、items 是要读哪些变化、人物的哪些项的查询。"""
+        self.s, self.who, self.moment, self.order, self.items = s, who, moment, order, items
+        self._sort_changes(said)
 
-    def _sort_changes(self) -> None:
+    def _sort_changes(self, said) -> None:
         until = self.order.until(self.moment)
         during = after_chapter(self.moment.chapter_id) if self.moment.chapter_id else self.moment
         appeared = self.order.until(during)
         self.changes = defaultdict(list)  # (谁的 id, 哪一栏) -> 那时候已经发生、点过头的变化，按先后
         self.waiting = defaultdict(list)  # 谁的 id -> 没点头的、没填位置的变化里他该看到的
         self.unborn = set()  # 那时候还没有的条目、小规则、人物的 id
-        rows = list(self.s.scalars(select(SettingChange).order_by(SettingChange.created)))
+        rows = list(self.s.execute(said.order_by(SettingChange.created)))
         if self.who == AUTHOR:
             for change in rows:
                 if change.state or change.place == setting_changes.UNSET:
@@ -131,7 +152,22 @@ class _Reading:
         people = self._visible(select(Character).order_by(Character.created))
         if self.who == WRITE:
             entries = [(row, cells) for row, cells in entries if row.kind_id != kinds.SECRET]
-        self.names = {fields.ref_of(row): cells["name"] for row, cells in [*entries, *people]}  # 这一方看得到的
+        self._name_things([*entries, *people])
+        rules, items = self._rules(), self._items()
+        return Settings(
+            [self._entry(row, cells, rules[row.id]) for row, cells in entries],
+            [{**self._thing(row, cells), "kind": "人物", "items": items[row.id]} for row, cells in people],
+            self.systems,
+        )
+
+    def in_hand(self) -> dict[str, list[dict]]:
+        people = self._visible(select(Character).order_by(Character.created))
+        self._name_things(people)
+        items = self._items()
+        return {fields.ref_of(row): items[row.id] for row, _ in people}
+
+    def _name_things(self, visible: list[tuple[Entry | Character, dict]]) -> None:
+        self.names = {fields.ref_of(row): cells["name"] for row, cells in visible}  # 这一方看得到的
         self.exists = {
             ids.make_ref(kind, obj_id): name
             for kind, model in ((fields.ENTRY, Entry), (fields.PERSON, Character))
@@ -141,12 +177,6 @@ class _Reading:
         self.systems = [
             {"ref": f"system:{x['id']}", "kind": "力量体系", **self._system(x)} for x in stored.get("systems", [])
         ]
-        rules, items = self._rules(), self._items()
-        return Settings(
-            [self._entry(row, cells, rules[row.id]) for row, cells in entries],
-            [{**self._thing(row, cells), "kind": "人物", "items": items[row.id]} for row, cells in people],
-            self.systems,
-        )
 
     def _visible(self, statement) -> list[tuple[Entry | Character, dict]]:
         """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，写章和检查看到的是改之前的。"""
@@ -194,9 +224,7 @@ class _Reading:
         return {"proposed": out} if out else {}
 
     def _shown(self, field: str, value):
-        if field == "links":
-            return self._links(value)
-        if field == "others":
+        if field in ("links", "others"):  # 指着的已经没了，就不带出来
             return [x for x in self._links(value) if x["name"]]
         if field == "main":  # 势力没了，人就是未分配
             return next((x for x in self._links([value]) if x["name"]), None) if value else None
@@ -213,7 +241,7 @@ class _Reading:
 
     def _rules(self) -> dict[str, list[EntryRule]]:
         out = defaultdict(list)
-        for rule in self.s.scalars(select(EntryRule).order_by(EntryRule.position)):
+        for rule in self.s.execute(_columns(EntryRule).order_by(EntryRule.position)):
             if rule.id not in self.unborn and not (rule.state and self.who in (WRITE, CHECK)):
                 out[rule.entry_id].append(rule)
         return out
@@ -235,7 +263,7 @@ class _Reading:
 
     def _items(self) -> dict[str, list[dict]]:
         out = defaultdict(list)
-        for row in self.s.scalars(select(PersonItem).order_by(PersonItem.created)):
+        for row in self.s.execute(self.items.order_by(PersonItem.created)):
             if shown := self._item(row):
                 out[row.person_id].append(shown)
         return out
@@ -250,7 +278,7 @@ class _Reading:
             there = there and not now["ended"]
         if not there and not self.waiting[row.id]:
             return None
-        out = {"ref": fields.ref_of(row), "id": row.id, "column": row.column}
+        out = {"ref": ids.make_ref(fields.ITEM, row.id), "id": row.id, "column": row.column}
         if row.column == fields.RELATION:
             to = self._links([ids.make_ref(fields.PERSON, row.to_person_id)])
             if not to:
@@ -264,7 +292,7 @@ class _Reading:
         if row.state:
             out["pending"] = True
         if self.who == AUTHOR:
-            return out | self._change_marks(row.id, changes)
+            return out | self._change_marks(row.id, changes, row.unit)
         return out | self._proposed(row.id, lambda c: ("", self._item_said(c, row.unit)))
 
     def _item_said(self, change: SettingChange, unit: str) -> str:
@@ -288,7 +316,7 @@ class _Reading:
             return node
         if isinstance(node, list):
             return [self._plain(x) for x in node]
-        return _MARK.sub(self._name_of, node) if isinstance(node, str) else node
+        return _MARK.sub(self._name_of, node) if isinstance(node, str) and "[[" in node else node
 
     def _name_of(self, mark: re.Match) -> str:
         """写章只认它看得到的名字：看不到的、已经删了的都不能露出来，标记里存的旧名字也不行。"""
@@ -309,22 +337,22 @@ class _Reading:
         """changed 是 {哪一栏: {times 变过几次, last 最近在全书第几章}}；prev 是 AI 改之前的样子，空＝新写的。"""
         changed = {f: self._times(c) for f in fields.CHANGING[type(row)] if (c := self.changes[row.id, f])}
         own = {k: getattr(row, k) for k in ("prev", "source", "from_step", "template_id") if hasattr(row, k)}
-        return {**own, "changed": changed, **self._to_handle(row.id)}
+        return {**own, "changed": changed, **self._to_handle(row.id, self._said)}
 
-    def _change_marks(self, obj_id: str, changes: list[SettingChange]) -> dict:
+    def _change_marks(self, obj_id: str, changes: list[SettingChange], unit: str = "") -> dict:
         """小规则和人物的一项都有的。change_id 是最近一次变化：页面上直接改现在的值、把结束了的改回来，动的就是它。"""
         last = changes[-1] if changes else None
         marks = {"change_id": last and last.id, "ended": bool(last and last.ended), "changed": self._times(changes)}
-        return marks | self._to_handle(obj_id)
+        return marks | self._to_handle(obj_id, lambda c: self._item_said(c, unit))
 
     def _times(self, changes: list[SettingChange]) -> dict:
         numbers = [self.order.place_of(c).chapter_no for c in changes if c.place != setting_changes.OPENING]
         return {"times": len(numbers), "last": numbers[-1] if numbers else 0}
 
-    def _to_handle(self, obj_id: str) -> dict:
-        """proposals 是待确认的变化；unplaced 是有几条没填位置。"""
+    def _to_handle(self, obj_id: str, say) -> dict:
+        """proposals 是待确认的变化，text 是 say(变化) 写成的几个字；unplaced 是有几条没填位置。"""
         mine = self.waiting[obj_id]
-        proposals = [setting_changes.describe(self.order, c) for c in mine if c.state]
+        proposals = [{**setting_changes.describe(self.order, c), "text": say(c)} for c in mine if c.state]
         return {"proposals": proposals, "unplaced": len(mine) - len(proposals)}
 
 

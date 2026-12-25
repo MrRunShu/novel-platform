@@ -4,6 +4,7 @@ const ICONS = {
   home: { d: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10" },
   book: { d: "M5 4h11a3 3 0 013 3v13H8a3 3 0 01-3-3zM5 17a3 3 0 013-3h11" },
   plus: { d: "M12 5v14M5 12h14" },
+  gear: { d: ["M4 7h9M17 7h3M4 17h3M11 17h9", "M13 7a2 2 0 104 0 2 2 0 10-4 0zM7 17a2 2 0 104 0 2 2 0 10-4 0z"] },
   arrow: { d: "M7 17L17 7M9 7h8v8" },
   prev: { d: "M15 6l-6 6 6 6" },
   next: { d: "M9 6l6 6-6 6" },

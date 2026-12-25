@@ -3,6 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from novel_platform.errors import NotFound
 from novel_platform.storage import ids
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import AuthorNote
@@ -17,6 +18,14 @@ def add(s: Session, kind: str, words: str, *, scope: str = "book", state: str = 
     )
     s.add(note)
     return note
+
+
+def drop(s: Session, note_id: str) -> None:
+    """作者自己拿掉的一条，不再算数。"""
+    note = s.get(AuthorNote, ids.check_id(note_id, "要求"))
+    if note is None:
+        raise NotFound("找不到这条要求")
+    note.state = OLD
 
 
 def alive(s: Session, kind: str) -> list[AuthorNote]:

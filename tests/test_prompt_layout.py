@@ -14,26 +14,25 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
-    leave_opening,
     session_rows,
     stored_memory,
     usage_of,
     write_skill,
 )
+from fake_models import ROOMY, FakeModels
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
 
 from novel_platform.chat import compress, memory
 from novel_platform.chat.tools import build_tools
 from novel_platform.llm import client, context
-from novel_platform.llm.client import PROMPTS_DIR, load_prompt
-from novel_platform.llm.parsing import parse_guide
+from novel_platform.llm.client import load_prompt
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
 from novel_platform.skills.retrieve import with_skills
-from novel_platform.storage import cardstore, docs, novels, shelf, state, volumestore
+from novel_platform.storage import cardstore, novels, shelf, state, volumestore
+from novel_platform.storage.models import Volume
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 QUESTION = {"id": "q", "header": "走向", "question": "怎么收？", "options": [], "multi": False}
 ASK = ("ask_user", {"type": "question", "card": {"questions": [QUESTION]}})
 
@@ -48,15 +47,9 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
-    leave_opening(svc, nid)
     return svc, nid, fake
-
-
-def write_setting(svc, nid, name, text):
-    found = docs.find_by_name(svc.root, nid, name, svc.categories)
-    docs.write_doc(svc.root, nid, found["id"], text)
 
 
 def chat_requests(fake) -> list[list]:
@@ -134,13 +127,14 @@ def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_ch
     scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "第一句"))
-    write_setting(svc, nid, "大纲", "改过的大纲")  # 卷材料里有大纲全文
+    with novels.session(svc.root, nid) as s:
+        s.get(Volume, scope.split(":")[1]).tone = "改过的基调"
     list(svc.chat.send(nid, sid, scope, "第二句"))
     list(svc.chat.send(nid, sid, scope, "第三句"))
     first, second, third = chat_requests(fake)
     assert first[0].content == second[0].content == third[0].content
     assert "## 这一卷要用的材料" in said_of(first) and "## 这一卷要用的材料" not in first[0].content
-    assert "## 这一卷要用的材料" in said_of(second) and "改过的大纲" in said_of(second)
+    assert "## 这一卷要用的材料" in said_of(second) and "改过的基调" in said_of(second)
     assert said_of(second).endswith("## 作者说的话\n第二句")
     assert "## 这一卷要用的材料" not in said_of(third)
     show("整卷三轮后的整段请求（看卷材料重带的膨胀）", third)
@@ -182,7 +176,8 @@ def test_every_request_in_a_session_continues_the_previous_one(tmp_path, library
     pending = svc.chat.history(nid, sid)["pending"]
     answer = {"answers": {"q": {"choices": [], "text": "决战收"}}}
     list(svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"]))
-    write_setting(svc, nid, "大纲", "改过的大纲")  # 材料变了也只是接在新的一条消息里
+    with novels.session(svc.root, nid) as s:  # 材料变了也只是接在新的一条消息里
+        s.get(Volume, scope.split(":")[1]).tone = "改过的基调"
     list(svc.chat.send(nid, sid, scope, "再说"))
 
     requests = chat_requests(fake)
@@ -217,8 +212,7 @@ def test_the_only_difference_from_the_previous_request_is_the_skill_section_of_t
 
 
 def test_requests_after_a_compression_continue_each_other_and_keep_the_material(tmp_path, monkeypatch):
-    monkeypatch.setattr(compress, "COMPRESS_AT", 3000)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 0)
+    monkeypatch.setattr(compress, "KEEP_SHARE", 0)
     script = [
         ai_message("回一"),
         ai_message("定了：主角叫罗兰"),  # 第二句时压缩，总结用的回复
@@ -229,6 +223,7 @@ def test_requests_after_a_compression_continue_each_other_and_keep_the_material(
     svc, nid, fake = make(tmp_path, script, strict=True)
     scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
+    svc.models.compact_at = 3000
     list(svc.chat.send(nid, sid, scope, "主角叫罗兰" + "。" * 4000))
     events = list(svc.chat.send(nid, sid, scope, "第二句"))
     assert "context_summarized" in [e["event"] for e in events]
@@ -257,8 +252,6 @@ def _picked_turn(n: int) -> HumanMessage:
 
 @pytest.mark.parametrize("tool_name", ["find_skills", "read_skill"])  # read_skill：旧对话历史里还有，压缩时仍要认
 def test_skill_text_is_replaced_only_when_compressing_and_then_always_at_the_same_place(monkeypatch, tool_name):
-    monkeypatch.setattr(compress, "COMPRESS_AT", 1000)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 900)
     call = {"name": tool_name, "args": {"query": "卷目录条"}, "id": "c1", "type": "tool_call"}
     looked = ToolMessage(
         "### 卷目录条\n目录条的原文", tool_call_id="c1", name=tool_name, id="t1", artifact=[_read("卷目录条")]
@@ -272,11 +265,11 @@ def test_skill_text_is_replaced_only_when_compressing_and_then_always_at_the_sam
         AIMessage("回一", id="a1b"),
         _human(2, "第二句"),
     ]
-    out, cache = compress.context_for(messages[2:], None, lambda text: "摘要")
+    out, cache = compress.fit(messages[2:], None, lambda *_: "摘要", compress.Budget(1000, ROOMY))
     assert cache is None  # 没有第 0 句那么长的历史：不压缩
     assert any("目录条的原文" in m.text for m in out)  # 也不换占位
 
-    out, cache = compress.context_for(messages, None, lambda text: "摘要")
+    out, cache = compress.fit(messages, None, lambda *_: "摘要", compress.Budget(1000, ROOMY))
     assert cache["forget_upto"] == "a1b" and cache["upto"] == "a0"
     turn_one = next(m for m in out if m.id == "h1")
     assert "（这一轮挑过技巧「卷目录条」，原文已省略）" in turn_one.content and "目录条的原文" not in turn_one.content
@@ -285,7 +278,7 @@ def test_skill_text_is_replaced_only_when_compressing_and_then_always_at_the_sam
     assert messages[2].content.count("目录条的原文") == 1  # 记忆里的原消息不变
 
     more = [*messages, AIMessage("", tool_calls=[{**call, "id": "c2"}], id="a2"), _looked_again(tool_name)]
-    again, new = compress.context_for(more, cache, lambda text: "不该再总结")
+    again, new = compress.fit(more, cache, lambda *_: "不该再总结", compress.Budget(1000, ROOMY))
     assert new is None
     assert _flat(again)[: len(out)] == _flat(out)  # 压缩后的下一次仍是上一次的延续
     assert "目录条的原文" in again[-1].content  # 这一轮查的原文还在
@@ -311,56 +304,38 @@ def _turns(n_from: int, n_to: int, material: str = "") -> list:
 
 
 def test_compressed_material_follows_the_summary(monkeypatch):
-    monkeypatch.setattr(compress, "COMPRESS_AT", 600)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 0)
+    monkeypatch.setattr(compress, "KEEP_SHARE", 0)
     messages = [*_turns(0, 3, material="## 开书要用的材料\n甲"), _human(3, "当前")]
-    out, cache = compress.context_for(messages, None, lambda text: "摘要一")
+    out, cache = compress.fit(messages, None, lambda *_: "摘要一", compress.Budget(600, 1000))
     assert cache["material"] == "## 开书要用的材料\n甲"
     assert out[0].content.startswith("## 更早的对话（已压缩成摘要）\n摘要一\n\n## 开书要用的材料\n甲\n\n")
 
     # 第二次压缩：材料已经在摘要后面，被压掉的这一段没有新材料 → 沿用
     messages = [*messages, AIMessage("回3", id="a3"), *_turns(4, 7), _human(7, "又一句")]
-    out, cache = compress.context_for(messages, cache, lambda text: "摘要二")
+    out, cache = compress.fit(messages, cache, lambda *_: "摘要二", compress.Budget(600, 1000))
     assert cache["material"] == "## 开书要用的材料\n甲"
     assert out[0].content.startswith("## 更早的对话（已压缩成摘要）\n摘要二\n\n## 开书要用的材料\n甲")
 
     # 总结失败：不出新缓存，旧缓存的材料照样接上
     messages = [*messages, AIMessage("回7", id="a7"), *_turns(8, 11), _human(11, "再一句")]
 
-    def broken(text):
+    def broken(*_):
         raise RuntimeError("总结失败")
 
-    out, new = compress.context_for(messages, cache, broken)
+    out, new = compress.fit(messages, cache, broken, compress.Budget(600, 1000))
     assert new is None and "## 开书要用的材料\n甲" in out[0].content
 
 
 def test_material_in_the_kept_turns_is_not_repeated_after_the_summary(monkeypatch):
-    monkeypatch.setattr(compress, "COMPRESS_AT", 600)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 0)
+    monkeypatch.setattr(compress, "KEEP_SHARE", 0)
     # 旧缓存里有材料、被压掉的这一段没有，但保留部分（这一轮）带了新材料：不再接旧的
     messages = [*_turns(0, 5), _human(5, "当前", material="新材料")]
     old = {"text": "旧摘要", "upto": "a0", "material": "旧缓存材料"}
-    out, cache = compress.context_for(messages, old, lambda text: "摘要")
+    out, cache = compress.fit(messages, old, lambda *_: "摘要", compress.Budget(600, 1000))
     assert cache["material"] == "" and "旧缓存材料" not in out[0].content
 
 
-def test_a_failed_first_summary_still_sends_the_dropped_material(monkeypatch):
-    """没有旧缓存时第一次压缩就总结失败：被丢掉的那一段里的材料也要接上，不然下一轮以为带过了、其实没发出去。"""
-    monkeypatch.setattr(compress, "COMPRESS_AT", 600)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 0)
-    messages = [*_turns(0, 3, material="## 开书要用的材料\n甲"), _human(3, "当前")]
-
-    def broken(text):
-        raise RuntimeError("总结失败")
-
-    out, cache = compress.context_for(messages, None, broken)
-    assert cache is None and out[0].id == "h3"
-    assert out[0].content == "## 开书要用的材料\n甲\n\n当前"
-
-
 def test_the_skill_directory_is_replaced_when_compressing(monkeypatch):
-    monkeypatch.setattr(compress, "COMPRESS_AT", 1000)
-    monkeypatch.setattr(compress, "KEEP_RECENT", 900)
     call = {"name": "list_skills", "args": {}, "id": "c1", "type": "tool_call"}
     listed = ToolMessage("- 卷目录条：目录条的说明", tool_call_id="c1", name="list_skills", id="t1")
     messages = [
@@ -372,7 +347,7 @@ def test_the_skill_directory_is_replaced_when_compressing(monkeypatch):
         AIMessage("回一", id="a1b"),
         _human(2, "第二句"),
     ]
-    out, cache = compress.context_for(messages, None, lambda text: "摘要")
+    out, cache = compress.fit(messages, None, lambda *_: "摘要", compress.Budget(1000, ROOMY))
     assert cache is not None
     assert next(m for m in out if m.id == "t1").content == "（看过技巧目录，原文已省略）"
 
@@ -398,12 +373,12 @@ def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path
 
 def test_an_old_cache_without_the_new_keys_counts_as_empty():
     messages = [_human(0, "旧"), AIMessage("回", id="a0"), _human(1, "当前")]
-    out, cache = compress.context_for(messages, {"text": "摘要", "upto": "a0"}, lambda text: "")
+    out, cache = compress.fit(messages, {"text": "摘要", "upto": "a0"}, lambda *_: "", compress.Budget(ROOMY, ROOMY))
     assert cache is None and out[0].content == "## 更早的对话（已压缩成摘要）\n摘要\n\n当前"
 
 
 def test_size_counts_only_the_text_and_the_tool_arguments():
-    call = {"name": "read_content", "args": {"ref": "doc:abc"}, "id": "c1", "type": "tool_call"}
+    call = {"name": "read_content", "args": {"ref": "entry:abc"}, "id": "c1", "type": "tool_call"}
     message = AIMessage(
         content=[
             {"type": "thinking", "thinking": "想" * 500},
@@ -412,7 +387,7 @@ def test_size_counts_only_the_text_and_the_tool_arguments():
         tool_calls=[call],
         additional_kwargs={"__gemini_function_call_thought_signatures__": {"c1": "签" * 3000}},
     )
-    assert compress._size(message) == len("回复") + len(json.dumps([call["args"]], ensure_ascii=False))
+    assert compress.size(message) == 14
     assert memory.last_material([message]) == ""
 
 
@@ -473,19 +448,17 @@ def test_with_skills_puts_the_skills_before_the_task(library):
 
 
 def test_the_draft_call_puts_its_skills_before_the_material(tmp_path, tmp_path_factory, monkeypatch):
-    from test_drafting import ENGINE, draft_call, draft_inputs, ref_of
+    from test_drafting import OUTLINE, draft_call, draft_inputs
 
     root = tmp_path_factory.mktemp("skills")
     for name in ("松紧循环", "中段燃料"):
         write_skill(root, name, purpose=f"《{name}》的做法正文")
     monkeypatch.setenv("SKILLS_DIR", str(root))
     svc, nid, fake = make(tmp_path, [])
-    fake.script += [draft_call(ref_of(svc, nid, "故事引擎")), ai_message(ENGINE), ai_message("行吗")]
-    list(chat_send(svc, nid, "world", "起草故事引擎"))
+    fake.script += [draft_call(f"outline:{builders.volume(svc.root, nid)}"), ai_message(OUTLINE), ai_message("行吗")]
+    list(chat_send(svc, nid, "world", "起草卷纲"))
     [sent] = draft_inputs(fake)
-    assert sent.startswith("## 要照做的写作技巧\n") and sent.index("《中段燃料》的做法正文") < sent.index(
-        "起草故事引擎"
-    )
+    assert sent.startswith("## 要照做的写作技巧\n") and sent.index("《中段燃料》的做法正文") < sent.index("起草卷纲")
 
 
 def test_the_chapter_bundle_text_starts_with_the_skills_but_the_page_order_stays():
@@ -518,13 +491,13 @@ def _described(tools) -> list[tuple]:
 def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descriptions(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     built = {
-        name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))
+        name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(page)))
         for name, page in _pages(svc, nid).items()
     }
     first, *rest = (_described(tools) for tools in built.values())
     assert all(each == first for each in rest)
     described = dict((name, text) for name, text, _ in first)
-    assert described["set_book"].endswith("只在世界观页能用。")
+    assert described["split_chapters"].endswith("只在故事卡页能用。")
     assert not described["read_content"].endswith("能用。")  # 不受限的不加
 
 
@@ -537,7 +510,5 @@ def test_a_tool_called_on_the_wrong_page_does_nothing_and_says_so(tmp_path):
     assert text.startswith("失败，库里什么都没改：这个页面用不了 set_volume_notes：只在整卷页能用。")
     assert "不要再调它" in text and events == []
     assert volumestore.read_volume_console(svc.root, nid, volume)["tone"] == ""
-    on_card = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["故事卡页"]))}
-    text, _ = on_card["set_book"].func(title="不该改")
-    assert text.startswith("失败，库里什么都没改：这个页面用不了 set_book")
-    assert novels.get_meta(svc.root, nid)["title"] != "不该改"
+    text, _ = on_world["split_chapters"].func()
+    assert text.startswith("失败，库里什么都没改：这个页面用不了 split_chapters")

@@ -1,5 +1,5 @@
 """叫停真的模型对象（服务商换成本机的假服务）：干活的线程马上醒，和服务商的连接当场断开，不留任务。
-停在等首字、停在逐字输出中间、非流式调用等回复，三种都测。Anthropic 的包没装，没有测。"""
+停在等首字、停在逐字输出中间、非流式调用等回复，三种都测。"""
 
 import asyncio
 import json
@@ -15,18 +15,26 @@ from langchain_deepseek import ChatDeepSeek
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_openai import ChatOpenAI
 from only_local import only_local  # noqa: F401
+from pydantic import SecretStr
 
 from novel_platform import stopping
 from novel_platform.llm import client as llm
+from novel_platform.llm.providers import find
 
 _OPENAI_CHUNK = {"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m"}
 _OPENAI_CHUNK["choices"] = [{"index": 0, "delta": {"role": "assistant", "content": "字"}, "finish_reason": None}]
 _GEMINI_CHUNK = {"candidates": [{"content": {"role": "model", "parts": [{"text": "字"}]}, "index": 0}]}
+_CLAUDE_START = {"type": "message_start", "message": {"id": "x", "type": "message", "role": "assistant"}}
+_CLAUDE_START["message"] |= {"model": "m", "content": [], "stop_reason": None, "stop_sequence": None}
+_CLAUDE_START["message"] |= {"usage": {"input_tokens": 1, "output_tokens": 1}}
+_CLAUDE_BLOCK = {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}
+_CLAUDE_CHUNK = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "字"}}
 OPTIONS = {"model": "m", "api_key": "x", "timeout": 60, "max_retries": 1}
 MODELS = {
     "openai": lambda url: ChatOpenAI(base_url=f"{url}/v1", **OPTIONS),
     "deepseek": lambda url: ChatDeepSeek(api_base=f"{url}/v1", **OPTIONS),
     "gemini": lambda url: ChatGoogleGenerativeAI(base_url=url, **OPTIONS),
+    "claude": lambda url: find("claude").build("claude-opus-5-6", SecretStr("x"), url),
 }
 
 
@@ -54,9 +62,15 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return True
 
+    def _send(self, event: dict) -> None:
+        name = f"event: {event['type']}\r\n" if "type" in event else ""  # 只有 Claude 的事件有名字
+        self.wfile.write(f"{name}data: {json.dumps(event)}\r\n\r\n".encode())
+
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers["content-length"]))
-        chunk = _GEMINI_CHUNK if "enerateContent" in self.path else _OPENAI_CHUNK
+        first, chunk = [], _GEMINI_CHUNK if "enerateContent" in self.path else _OPENAI_CHUNK
+        if self.path.endswith("/messages"):
+            first, chunk = [_CLAUDE_START, _CLAUDE_BLOCK], _CLAUDE_CHUNK
         self.server.connected += 1
         self.server.asked += 1
         try:
@@ -64,9 +78,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("content-type", "text/event-stream")
                 self.end_headers()
+                for event in first:
+                    self._send(event)
             while not self._hung_up():
                 if self.server.talks:
-                    self.wfile.write(f"data: {json.dumps(chunk)}\r\n\r\n".encode())
+                    self._send(chunk)
         except OSError:
             pass
         finally:

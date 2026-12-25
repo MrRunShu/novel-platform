@@ -1,303 +1,206 @@
 import { computed, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
-import Abilities from "../components/abilities/Abilities.js";
+import { useRoute } from "vue-router";
 import ChatPanel from "../components/ChatPanel.js";
 import CrumbBar from "../components/CrumbBar.js";
 import ErrorNotice from "../components/ErrorNotice.js";
-import GenreTags from "../components/GenreTags.js";
-import ItemList from "../components/ItemList.js";
+import InPlaceText from "../components/InPlaceText.js";
 import NameForm from "../components/NameForm.js";
-import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
-import PersonSheet from "../components/people/PersonSheet.js";
-import WorldToc from "../components/WorldToc.js";
+import PageToc from "../components/PageToc.js";
 import { api, errorText } from "../api.js";
-import { isAbilitiesDoc } from "../abilities/abilityTree.js";
-import { firstSentence } from "../format.js";
+import { changeRow } from "../chatSession.js";
+import { WORLD } from "../labels.js";
 import { latestOnly } from "../latest.js";
-import { groupByCategory, nodePath, objectRef, overviewRoute, parseAbilityRef, parseNodeRef, volumePath } from "../nodes.js";
-import { PERSON } from "../labels.js";
-import { lineColor } from "../lines/lineColors.js";
-import { hasH2Line, introOf, personText } from "../people.js";
-import { stanceKind } from "../stance.js";
-import { chat } from "../stores/chat.js";
+import { overviewRoute, worldRoute } from "../nodes.js";
+import { postToChat } from "../stores/chat.js";
 import { novels } from "../stores/novel.js";
 
-const WORLD_TITLE = "世界观设定";
-const FOLDED_DOCS = ["故事引擎", "大纲"]; // 每行"小标题：内容"的设定，页面画成折叠行
-const OUTLINE_DOC = "大纲"; // 题材标签放在这份设定的纲块顶上
-const PERSON_EMPTY = "这个派系还没有人物。点下面的「＋ 新增人物」自己加，或者让右边的 AI 帮你想。";
+// 世界观页：各类设定、人物、力量体系一条条列出来，双击改字，清空一条小规则、一样东西就是删掉它。
+// 数据是 GET /world 整份，每次写完整份重取。
+const TEXT_MAX = 2000;
 
-// 世界观节点页：根、类别、一份设定、一个派系、一个人物都是这一页，由路径里的 ref 决定显示什么；认不得的 ref（旧链接）回到世界观根页。
+// 力量体系的各项摊平成一列：[{node, depth}]，node 就是体系里的那一项，改了它整套存回去
+const flat = (nodes, depth = 0) => nodes.flatMap((node) => [{ node, depth }, ...flat(node.items, depth + 1)]);
+const rowsOf = (system) => [...flat(system.items), ...system.layers.flatMap((layer) => flat(layer.items, 1))];
+
 export default {
-  components: { Abilities, ChatPanel, CrumbBar, ErrorNotice, GenreTags, ItemList, NameForm, OutlineBlock, PageFrame, PersonSheet, WorldToc },
+  components: { ChatPanel, CrumbBar, ErrorNotice, InPlaceText, NameForm, PageFrame, PageToc },
   setup() {
     const route = useRoute();
-    const router = useRouter();
-    const docs = ref(null);
-    const overview = ref(null);
-    const templates = ref(null);
-    const volumes = ref([]);
-    const lineSerials = ref({}); // 线 id -> 颜色序号：人物行上的线色小点用
-    const error = ref("");
-    const introOpen = ref(false);
-    const addingPerson = ref(false);
-    const addingFaction = ref(false);
-
     const id = computed(() => route.params.id);
-    const node = computed(() => parseNodeRef(route.params.ref));
-    const path = () => `/novels/${encodeURIComponent(id.value)}`;
-    const docPath = (docId) => `${path()}/docs/${encodeURIComponent(docId)}`;
+    const world = ref(null);
+    const error = ref("");
+    const adding = ref(""); // 正在哪一处新建：种类 id、people 或 systems
+    const base = () => `/novels/${encodeURIComponent(id.value)}/world`;
 
-    const beginLoad = latestOnly(); // 换书、@changed 触发的并发 load 只采用最新一次
+    const beginLoad = latestOnly(); // 换书、连着改几处时只采用最新一次
     async function load() {
       const isLatest = beginLoad();
-      error.value = "";
       try {
-        const [d, t, v, o, l] = await Promise.all([
-          api("GET", path() + "/docs"),
-          templates.value ?? api("GET", "/templates"),
-          api("GET", path() + "/volumes").catch(() => []), // 只用来算"→"指向哪，拿不到不影响本页
-          api("GET", path() + "/overview").catch(() => null), // 只用来知道是不是在开书，拿不到就不放开场白
-          api("GET", path() + "/lines").catch(() => []), // 人物行上的线色点；拿不到就没有色点
-        ]);
-        if (isLatest()) {
-          [docs.value, templates.value, volumes.value, overview.value] = [d, t, v, o];
-          lineSerials.value = Object.fromEntries(l.map((x) => [x.id, x.serial]));
-        }
+        const got = await api("GET", base());
+        if (isLatest()) [world.value, error.value] = [got, ""];
       } catch (e) {
         if (isLatest()) error.value = errorText(e);
       }
     }
-    // 侧栏换书时本页不会重建，得自己重新拉
-    watch(id, () => { docs.value = null; overview.value = null; load(); }, { immediate: true });
-    watch(() => route.params.ref, () => {
-      introOpen.value = false;
-      addingPerson.value = false;
-      addingFaction.value = false;
-    });
+    watch(id, () => { world.value = null; load(); }, { immediate: true });
 
-    // 哪个类别放派系由模板表决定，不写死类别名
-    const factionCategory = computed(
-      () => Object.entries(templates.value?.category_children ?? {}).find(([, t]) => t === "faction")?.[0] ?? "",
-    );
-    // 设定、派系介绍的点缀色取自它所在类别能建的模板（规则同后端 category_child）；没写 accent 的模板后端已补成石墨绿
-    function accentOf(category) {
-      const t = templates.value;
-      if (!t) return "graphite";
-      const child = t.category_children[category] ?? t.templates.find((x) => x.id === "category")?.modules[0]?.child_template;
-      return t.templates.find((x) => x.id === child)?.accent ?? "graphite";
+    async function write(method, path, body) {
+      const made = await api(method, base() + path, body);
+      await load();
+      return made;
     }
-    // ---- 当前页要的数据 ----
-    const doc = computed(() => {
-      const { kind, id: objId } = node.value;
-      return kind === "doc" || kind === "faction" ? (docs.value?.find((d) => d.kind === kind && d.id === objId) ?? null) : null;
-    });
-    // 人物页的所属派系，从各派系的 people 里反查
-    const factionDoc = computed(() => {
-      const { kind, id: objId } = node.value;
-      if (kind === "faction") return doc.value;
-      return kind === "person" ? (docs.value?.find((d) => d.kind === "faction" && d.people.some((p) => p.id === objId)) ?? null) : null;
-    });
-    const person = computed(() => (node.value.kind === "person" ? (factionDoc.value?.people.find((p) => p.id === node.value.id) ?? null) : null));
-    const foldedDoc = computed(() => FOLDED_DOCS.includes(doc.value?.name));
-    // 每段都是 AI 写的才标"AI 写的"（作者标记按段，没有最近一次写入的单独记录）
-    const aiWritten = (d) => !!d.authors?.length && d.authors.every((a) => a.author === "ai");
-    const abilitiesPage = computed(() => isAbilitiesDoc(doc.value)); // "能力与规则"这份设定有专页
-    const abilitiesDocId = computed(() => docs.value?.find(isAbilitiesDoc)?.id ?? ""); // 人物页的等级点一下跳到这里
-    const focusRef = computed(() => parseAbilityRef(route.query.path)); // 要圈出的那一级（地址里的 path）
-    const intro = computed(() => (node.value.kind === "faction" && doc.value ? introOf(doc.value.text) : ""));
-    const categoryDocs = computed(() => docs.value?.filter((d) => d.category === node.value.name) ?? []);
-
-    const found = computed(() => {
-      const { kind } = node.value;
-      if (kind === "world") return true;
-      if (kind === "category") return categoryDocs.value.length > 0;
-      if (kind === "person") return !!person.value;
-      return (kind === "doc" || kind === "faction") && !!doc.value;
-    });
-    const missing = computed(() => !!docs.value && !found.value);
-    const worldPath = computed(() => nodePath(id.value, "world"));
-    watch(missing, (gone) => gone && router.replace(worldPath.value), { immediate: true });
-
-    // 世界观里一份设定都没写时，页面只留聊天（聊天优先）；数据没到之前不下结论，由 loading 显示占位
-    const loading = computed(() => !docs.value && !error.value);
-    // 开书中不显示设定页：聊着聊着版面突然变掉会打断作者，五步全走完（opening 变假）再按有没有内容显示
-    const hasContent = computed(
-      () => node.value.kind !== "world" || !docs.value || (!opening.value && docs.value.some((d) => d.has_content)),
-    );
-
-    const opening = computed(() => !!overview.value?.world.opening);
-    const flow = computed(() => overview.value?.world.flow ?? null); // 开书步骤：刷新后聊天从这里恢复
-    const openingQuestion = computed(() => overview.value?.world.opening_question ?? null);
-    // 有一句话正等着填进本页聊天的输入框：聊天栏关着要先打开
-    const fillWaiting = computed(() => chat.fill?.novelId === id.value);
-
-    // ---- 聊天：这次说的话针对哪个对象（根页和类别页没有） ----
-    const chatModifier = computed(() => {
-      const { kind } = node.value;
-      if (kind === "doc" && doc.value) return { ref: objectRef(kind, doc.value.id), label: `${WORLD_TITLE} · ${doc.value.name}` };
-      if (kind === "faction" && doc.value) return { ref: objectRef(kind, doc.value.id), label: `${doc.value.category} · ${doc.value.name}` };
-      if (kind === "person" && person.value) {
-        return { ref: objectRef(kind, person.value.id), label: `${factionDoc.value.category} · ${factionDoc.value.name} · ${person.value.name}` };
+    // 删除、确认这类点一下就做的：出错显示在页顶，做成了在对话里留一行可以撤销的
+    async function act(what, method, path, body) {
+      try {
+        const { change_id } = await write(method, path, body);
+        postToChat(id.value, "world", changeRow("已改", what, change_id));
+      } catch (e) {
+        error.value = errorText(e);
       }
-      return null;
-    });
-
-    // ---- 路径栏 ----
-    const crumbs = computed(() => {
-      const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
-      const world = { text: "世界观", to: worldPath.value };
-      const { kind } = node.value;
-      if (!docs.value || missing.value) return null;
-      if (kind === "world") return [book, { text: "世界观" }];
-      if (kind === "category") return [book, world, { text: node.value.name }];
-      const owner = doc.value ?? factionDoc.value;
-      const catCrumb = { text: owner.category, to: nodePath(id.value, `category:${owner.category}`) };
-      if (kind !== "person") return [book, world, catCrumb, { text: doc.value.name }];
-      return [book, world, catCrumb, { text: owner.name, to: nodePath(id.value, objectRef("faction", owner.id)) }, { text: person.value.name }];
-    });
-
-    // ---- 目录 ----
-    const current = computed(() => doc.value?.id ?? factionDoc.value?.id ?? "");
-    const forward = computed(() => {
-      const last = volumes.value.at(-1); // 后端按卷的顺序给，最后一项就是最后一卷
-      return last ? volumePath(id.value, last.id) : "";
-    });
-
-    // ---- 列表 ----
-    function docSummary(d) {
-      if (!d.has_content) return "还没有内容";
-      if (d.kind !== "faction") return firstSentence(d.text);
-      return firstSentence(introOf(d.text)) || `${d.people.length} 个人物`;
     }
-    const docItems = (list) =>
-      list.map((d) => ({
-        key: d.id,
-        title: d.name,
-        summary: docSummary(d),
-        muted: !d.has_content,
-        to: nodePath(id.value, objectRef(d.kind, d.id)),
-      }));
-    const groups = computed(() => groupByCategory(docs.value ?? []).map((g) => ({ name: g.name, items: docItems(g.items) })));
-    const categoryItems = computed(() => docItems(categoryDocs.value));
-    const peopleItems = computed(() =>
-      (doc.value?.people ?? []).map((p) => ({
-        key: p.id,
-        title: p.name,
-        tags: [p.stance && { text: p.stance, kind: stanceKind(p.stance) }, ...p.tags].filter(Boolean),
-        dots: p.line_ids.filter((l) => lineSerials.value[l]).map((l) => `background:${lineColor(lineSerials.value[l]).color}`),
-        dotsLabel: PERSON.dotsAria(p.line_ids.length, p.resource_count),
-        badge: p.resource_count ? PERSON.resourceCount(p.resource_count) : "",
-        summary: firstSentence(p.body),
-        to: nodePath(id.value, objectRef("person", p.id)),
-      })),
-    );
+    const remove = (thing, path) => act(WORLD.removed(thing.name), "DELETE", path);
+    const decide = (verb, ref, name) => act(WORLD.decided[verb](name), "POST", "/decide", { verb, refs: [ref] });
 
-    // ---- 写 ----
-    async function saveDoc(text) {
-      await api("PUT", docPath(doc.value.id), { body: text });
-      await load();
-    }
-    // 只改介绍走专门的接口：人物由后端从库里取，不会因为这边的快照过期而被冲掉
-    async function saveIntro(text) {
-      if (hasH2Line(text)) throw new Error("派系介绍里不能有以 ## 开头的行（会被当成新的人物）");
-      await api("PUT", `${docPath(doc.value.id)}/intro`, { body: text });
-      await load();
-    }
-    async function savePerson(text) {
-      await api("PUT", `${docPath(factionDoc.value.id)}/people/${encodeURIComponent(person.value.id)}`, { body: text });
-      await load();
-    }
-    async function addPerson(name, body) {
-      await api("POST", `${docPath(doc.value.id)}/people`, { name, body });
-      await load();
-    }
-    async function addFaction(name) {
-      const made = await api("POST", path() + "/factions", { name });
-      await load();
-      router.push(nodePath(id.value, made.ref));
-    }
+    const groups = computed(() => world.value?.kinds.map((k) => ({ ...k, entries: world.value.entries.filter((e) => e.kind_id === k.id) })) ?? []);
+    const saveEntry = (e, field) => (text) => write("PUT", `/entries/${e.id}`, { [field]: text });
+    // at 等于规则条数时是新加一条
+    const saveRule = (e, at) => (text) => {
+      const rules = e.rules.map(({ id: ruleId, text: old }) => ({ id: ruleId, text: old }));
+      rules.splice(at, 1, { id: e.rules[at]?.id ?? null, text });
+      return write("PUT", `/entries/${e.id}`, { rules: rules.filter((r) => r.text), rules_seen: e.rules.map((r) => r.id) });
+    };
 
-    // 人物页、设定页本身就是整页展开态，"收起"回上一级：人物 → 所属派系，设定 → 世界观根
-    const personBack = computed(() => (factionDoc.value ? nodePath(id.value, objectRef("faction", factionDoc.value.id)) : worldPath.value));
+    const savePerson = (p, body) => write("PUT", `/people/${p.id}`, body);
+    // 改了名字就不再指着力量体系里原来的那一项
+    const saveItem = (p, item, column) => (name) => {
+      const rest = p.items.filter((i) => i !== item && !i.pending);
+      return savePerson(p, { items_seen: p.items.map((i) => i.id), items: name ? [...rest, { ...(item ?? { column }), name, ref: "" }] : rest });
+    };
+    const saveRelation = (r) => (now) => (now ? write("PUT", `/relations/${r.id}`, { now }) : write("DELETE", `/relations/${r.id}`));
 
+    const saveSystem = (system, node, field) => (text) => {
+      const old = node[field];
+      node[field] = text;
+      return write("PUT", "/systems", system).catch((e) => {
+        node[field] = old;
+        throw e;
+      });
+    };
+
+    const add = {
+      entry: (kindId) => (name) => write("POST", "/entries", { kind_id: kindId, name }),
+      person: (name) => write("POST", "/people", { name }),
+      system: (name) => write("PUT", "/systems", { name, layers: [], items: [] }),
+    };
+
+    const crumbs = computed(() => [
+      { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) },
+      { text: "世界观" },
+    ]);
+    const jump = (key) => document.getElementById(`world-${key}`)?.scrollIntoView({ block: "start" });
     return {
-      fillWaiting, opening, flow, openingQuestion, docs, abilitiesPage, abilitiesDocId, foldedDoc, aiWritten, focusRef, error, load, chatModifier, node, doc, factionDoc, intro, person, missing, hasContent, loading, crumbs, current, forward, factionCategory, accentOf, groups,
-      categoryItems, peopleItems, worldPath, personBack, introOpen, addingPerson, addingFaction, id, route, personText, objectRef,
-      saveDoc, saveIntro, savePerson, addPerson, addFaction, PERSON_EMPTY, OUTLINE_DOC,
+      id, world, error, adding, load, groups, rowsOf, remove, decide, saveEntry, saveRule, savePerson, saveItem, saveRelation, saveSystem, add,
+      crumbs, jump, worldTo: computed(() => worldRoute(id.value)), W: WORLD, TEXT_MAX,
     };
   },
   template: `
     <div class="node">
       <CrumbBar :crumbs="crumbs" />
-
-      <PageFrame kind="node" :has-content="hasContent" :loading="loading" :need-chat="fillWaiting">
+      <PageFrame kind="node" :loading="!world && !error">
         <template #toc>
-          <WorldToc v-if="docs" :novel-id="id" :docs="docs" :faction-category="factionCategory" :current="current"
-                   :world-active="node.kind === 'world'" :forward="forward" :add-faction="addFaction" />
+          <PageToc :label="W.toc" icon="globe" :title="W.title" :to="worldTo" active>
+            <button v-for="g in groups" :key="g.id" type="button" class="toc__row lit" @click="jump(g.id)"><span class="toc__label">{{ g.name }}</span></button>
+            <button type="button" class="toc__row lit" @click="jump('people')"><span class="toc__label">{{ W.people }}</span></button>
+            <button type="button" class="toc__row lit" @click="jump('systems')"><span class="toc__label">{{ W.systems }}</span></button>
+          </PageToc>
         </template>
-
-        <template #chat>
-          <ChatPanel :novel-id="id" scope="world" :modifier="chatModifier" :opening="opening" :flow="flow" :opening-question="openingQuestion" @changed="load" />
-        </template>
+        <template #chat><ChatPanel :novel-id="id" scope="world" @changed="load" /></template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
-        <p v-else-if="!docs" class="page__hint">加载中…</p>
-        <p v-else-if="missing" class="page__hint">找不到这个页面，正在回到世界观。</p>
+        <p v-if="!world && !error" class="page__hint">加载中…</p>
+        <template v-if="world">
+          <section v-for="g in groups" :id="'world-' + g.id" :key="g.id" class="wsec">
+            <h2 class="wsec__title">{{ g.name }}</h2>
+            <article v-for="e in g.entries" :key="e.id" class="wcard">
+              <div class="wcard__head">
+                <InPlaceText class="wcard__name" :value="e.name" :label="W.name" :save="saveEntry(e, 'name')" :max="60" />
+                <span v-if="e.spare" class="pill-tag">{{ W.spare }}</span>
+                <template v-if="e.pending">
+                  <button type="button" class="soft-btn soft-btn--deep" @click="decide('accept', 'entry:' + e.id, e.name)">{{ W.accept }}</button>
+                  <button type="button" class="soft-btn" @click="decide('reject', 'entry:' + e.id, e.name)">{{ W.reject }}</button>
+                </template>
+                <button v-else type="button" class="soft-btn" @click="remove(e, '/entries/' + e.id)">{{ W.remove }}</button>
+              </div>
+              <InPlaceText :value="e.one" :label="W.one" :placeholder="W.one" :save="saveEntry(e, 'one')" :max="TEXT_MAX" />
+              <InPlaceText v-for="(r, i) in e.rules" :key="r.id" class="wcard__row" :value="r.text" :label="W.rule" :save="saveRule(e, i)" :max="TEXT_MAX" />
+              <InPlaceText class="wcard__row" value="" :label="W.rule" :placeholder="W.addRule" :save="saveRule(e, e.rules.length)" :max="TEXT_MAX" />
+              <InPlaceText class="wcard__row" :value="e.later" :label="W.later" :placeholder="W.later" :save="saveEntry(e, 'later')" :max="TEXT_MAX" />
+            </article>
+            <NameForm v-if="adding === g.id" :name-placeholder="W.name" :submit="add.entry(g.id)" @done="adding = ''" @cancel="adding = ''" />
+            <button v-else type="button" class="soft-btn" @click="adding = g.id">{{ W.add }}</button>
+          </section>
 
-        <template v-else-if="node.kind === 'world'">
-          <div class="doc-head"><div class="doc-head__text">
-            <span class="doc-head__kicker">世界观</span><h1 class="doc-head__title">世界观设定</h1>
-          </div></div>
-          <div class="items-stack">
-            <ItemList v-for="g in groups" :key="g.name" :title="g.name" :items="g.items" />
-          </div>
-        </template>
+          <section id="world-people" class="wsec">
+            <h2 class="wsec__title">{{ W.people }}</h2>
+            <article v-for="p in world.people" :key="p.id" class="wcard">
+              <div class="wcard__head">
+                <InPlaceText class="wcard__name" :value="p.name" :label="W.name" :save="(name) => savePerson(p, { name })" :max="60" />
+                <template v-if="p.pending">
+                  <button type="button" class="soft-btn soft-btn--deep" @click="decide('accept', 'person:' + p.id, p.name)">{{ W.accept }}</button>
+                  <button type="button" class="soft-btn" @click="decide('reject', 'person:' + p.id, p.name)">{{ W.reject }}</button>
+                </template>
+                <button v-else type="button" class="soft-btn" @click="remove(p, '/people/' + p.id)">{{ W.remove }}</button>
+              </div>
+              <InPlaceText :value="p.one" :label="W.one" :placeholder="W.one" :save="(one) => savePerson(p, { one })" :max="TEXT_MAX" />
+              <div v-for="t in p.texts" :key="t.key" class="wcard__pair"><span class="wcard__k">{{ t.label }}</span><InPlaceText :value="t.text" :label="t.label" :placeholder="W.blank" :save="(text) => savePerson(p, { texts: [{ key: t.key, text }] })" :max="TEXT_MAX" /></div>
+              <div v-for="(label, column) in W.columns" :key="column" class="wcard__pair">
+                <span class="wcard__k">{{ label }}</span>
+                <div>
+                  <template v-for="i in p.items" :key="i.id">
+                    <div v-if="i.column === column" class="wcard__item">
+                      <InPlaceText :value="i.name" :label="label" :save="saveItem(p, i)" :max="60" />
+                      <span v-if="i.value !== null" class="num">{{ i.value }} {{ i.unit }}</span>
+                      <template v-if="i.pending || i.proposal">
+                        <span v-if="i.proposal" class="pill-tag">{{ W.becomes(i.proposal.to) }}</span>
+                        <button type="button" class="soft-btn soft-btn--deep" @click="decide('accept', i.pending ? 'item:' + i.id : 'change:' + i.proposal.id, i.name)">{{ W.accept }}</button>
+                        <button type="button" class="soft-btn" @click="decide('reject', i.pending ? 'item:' + i.id : 'change:' + i.proposal.id, i.name)">{{ W.reject }}</button>
+                      </template>
+                    </div>
+                  </template>
+                  <InPlaceText value="" :label="label" :placeholder="W.blank" :save="saveItem(p, null, column)" :max="60" />
+                </div>
+              </div>
+              <div v-for="r in p.relations" :key="r.id" class="wcard__pair"><span class="wcard__k">{{ W.relation(r.to_name) }}</span><InPlaceText :value="r.now" :label="W.relation(r.to_name)" :save="saveRelation(r)" :max="TEXT_MAX" /></div>
+            </article>
+            <NameForm v-if="adding === 'people'" :name-placeholder="W.name" :submit="add.person" @done="adding = ''" @cancel="adding = ''" />
+            <button v-else type="button" class="soft-btn" @click="adding = 'people'">{{ W.add }}</button>
+          </section>
 
-        <template v-else-if="node.kind === 'category'">
-          <div class="doc-head"><div class="doc-head__text">
-            <span class="doc-head__kicker">世界观</span><h1 class="doc-head__title" :title="node.name">{{ node.name }}</h1>
-          </div></div>
-          <ItemList :items="categoryItems" :add-label="node.name === factionCategory ? '＋ 新增派系' : ''"
-                    :adding="addingFaction" :on-add="() => (addingFaction = true)">
-            <template #form>
-              <NameForm name-placeholder="新派系的名字" :submit="addFaction" @done="addingFaction = false" @cancel="addingFaction = false" />
-            </template>
-          </ItemList>
-        </template>
-
-        <template v-else-if="node.kind === 'doc' && abilitiesPage">
-          <Abilities :novel-id="id" :doc="doc" :accent="accentOf(doc.category)" :target="objectRef('doc', doc.id)" :save="saveDoc" :focus-ref="focusRef" v-model:intro-open="introOpen" @changed="load" />
-        </template>
-
-        <template v-else-if="node.kind === 'doc'">
-          <GenreTags v-if="doc.name === OUTLINE_DOC" :novel-id="id" :version="doc.text" />
-          <OutlineBlock :key="route.params.ref" :expanded="!foldedDoc" :folds="foldedDoc" :ai-written="foldedDoc && aiWritten(doc)" :collapse-to="foldedDoc ? '' : worldPath"
-                        :accent="accentOf(doc.category)" :title="doc.name" :kicker="doc.category" :text="doc.text" :target="objectRef('doc', doc.id)" :save="saveDoc" />
-        </template>
-
-        <template v-else-if="node.kind === 'faction'">
-          <div v-if="!introOpen" class="doc-head"><div class="doc-head__text">
-            <span class="doc-head__kicker">{{ doc.category }}</span><h1 class="doc-head__title" :title="doc.name">{{ doc.name }}</h1>
-          </div></div>
-          <OutlineBlock v-if="!doc.fixed" :key="route.params.ref" v-model:expanded="introOpen" :accent="accentOf(doc.category)" title="派系介绍" :kicker="doc.name"
-                        :text="intro" :target="objectRef('faction', doc.id)" :save="saveIntro" />
-          <ItemList v-if="!introOpen" title="人物" :items="peopleItems" :empty-text="PERSON_EMPTY" add-label="＋ 新增人物"
-                    :adding="addingPerson" :on-add="() => (addingPerson = true)">
-            <template #form>
-              <NameForm name-placeholder="人物的名字" body-placeholder="描述（首行可以写 标签：a、b）" :submit="addPerson"
-                        @done="addingPerson = false" @cancel="addingPerson = false" />
-            </template>
-          </ItemList>
-        </template>
-
-        <template v-else-if="node.kind === 'person'">
-          <OutlineBlock :key="route.params.ref" expanded :collapse-to="personBack" :title="person.name" :kicker="factionDoc.category + ' · ' + factionDoc.name"
-                        :text="personText(person)" :shown="person.body" :tags="person.tags"
-                        :target="objectRef('person', person.id)" :save="savePerson">
-            <template #after><PersonSheet :novel-id="id" :person-id="person.id" :abilities-doc-id="abilitiesDocId" @changed="load" /></template>
-          </OutlineBlock>
+          <section id="world-systems" class="wsec">
+            <h2 class="wsec__title">{{ W.systems }}</h2>
+            <article v-for="p in world.proposals" :key="p.id" class="wcard">
+              <div class="wcard__head">
+                <span class="wcard__name">{{ p.summary }}</span>
+                <button type="button" class="soft-btn soft-btn--deep" @click="decide('accept', 'proposal:' + p.id, p.name)">{{ W.accept }}</button>
+                <button type="button" class="soft-btn" @click="decide('reject', 'proposal:' + p.id, p.name)">{{ W.reject }}</button>
+              </div>
+              <p class="wcard__text">{{ p.text }}</p>
+            </article>
+            <article v-for="s in world.systems" :key="s.id" class="wcard">
+              <div class="wcard__head">
+                <InPlaceText class="wcard__name" :value="s.name" :label="W.name" :save="saveSystem(s, s, 'name')" :max="60" />
+                <button type="button" class="soft-btn" @click="remove(s, '/systems/' + s.id)">{{ W.remove }}</button>
+              </div>
+              <InPlaceText :value="s.text" :label="W.one" :placeholder="W.one" :save="saveSystem(s, s, 'text')" :max="TEXT_MAX" />
+              <div v-for="{ node, depth } in rowsOf(s)" :key="node.id" class="wcard__pair" :style="{ paddingLeft: depth * 20 + 'px' }">
+                <InPlaceText class="wcard__k" :value="node.name" :label="W.name" :save="saveSystem(s, node, 'name')" :max="60" />
+                <InPlaceText :value="node.text" :label="W.one" :placeholder="W.blank" :save="saveSystem(s, node, 'text')" :max="TEXT_MAX" />
+              </div>
+            </article>
+            <NameForm v-if="adding === 'systems'" :name-placeholder="W.name" :submit="add.system" @done="adding = ''" @cancel="adding = ''" />
+            <button v-else type="button" class="soft-btn" @click="adding = 'systems'">{{ W.add }}</button>
+          </section>
         </template>
       </PageFrame>
     </div>`,

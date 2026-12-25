@@ -1,8 +1,8 @@
-"""聊天的流式路由：发话、回答、开书按钮（SSE）、停止和历史。校验都在 ChatManager 里。"""
+"""聊天的流式路由：发话、回答（SSE）、停止和历史。校验都在 ChatManager 里。"""
 
 import json
 from collections.abc import Iterator
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -105,16 +105,6 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
     )
 
 
-class StepIn(BaseModel):
-    """开书的固定步骤里作者点的按钮。改稿（revise）不在这里：它带一句话，和普通发言走同一条路。"""
-
-    move: Literal["save", "skip_step"]
-
-
-def _start_step(novel_id: str, session_id: str, body: StepIn, request: Request) -> Iterator[dict]:
-    return request.app.state.service.chat.step(novel_id, session_id, body.move)
-
-
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
     return request.app.state.service.chat.answer(
         novel_id,
@@ -130,11 +120,6 @@ def send(events: Annotated[Iterator[dict], Depends(_start_chat)]):
     yield from _relay(events)
 
 
-@router_chat.post("/step", response_class=EventSourceResponse)
-def step(events: Annotated[Iterator[dict], Depends(_start_step)]):
-    yield from _relay(events)
-
-
 @router_chat.post("/answer", response_class=EventSourceResponse)
 def answer(events: Annotated[Iterator[dict], Depends(_start_answer)]):
     yield from _relay(events)
@@ -143,6 +128,12 @@ def answer(events: Annotated[Iterator[dict], Depends(_start_answer)]):
 @router_chat.post("/stop")
 def stop_reply(novel_id: str, session_id: str, request: Request):
     return request.app.state.service.chat.stop(novel_id, session_id)
+
+
+@router_chat.post("/compact")
+def compact(novel_id: str, session_id: str, request: Request):
+    """现在就把较早的对话压缩成摘要，返回压缩后的用量。"""
+    return request.app.state.service.chat.compact(novel_id, session_id)
 
 
 class TurnIn(BaseModel):
@@ -163,5 +154,4 @@ def fork(novel_id: str, session_id: str, body: TurnIn, request: Request):
 
 @router_chat.get("")
 def history(novel_id: str, session_id: str, request: Request, scope: str | None = None):
-    # scope 是作者取历史时所在的页面：它的流程正停在看稿时，新对话里也要看得到这一版稿
     return request.app.state.service.chat.history(novel_id, session_id, page_scope=scope)

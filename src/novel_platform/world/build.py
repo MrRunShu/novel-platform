@@ -11,8 +11,7 @@ from novel_platform.asking import Option
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import extract_json, validate
-from novel_platform.storage import entries, ids, kinds, novels, setting_edit, setting_fields
-from novel_platform.storage.abilities import get_abilities
+from novel_platform.storage import abilities, entries, ids, kinds, novels, setting_edit, setting_fields
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.models import Character, Entry
 from novel_platform.storage.setting_fields import PENDING, REJECTED
@@ -65,13 +64,13 @@ def lay(
     novel_id: str,
     parts: dict[str, Template],
     *,
-    systems: list[dict] | None = None,
+    systems: Template | None = None,
     pending: bool = False,
 ) -> list[str]:
     """把 parts 里的每一类铺成那一份里的（{种类的名字: 从哪一份拿，已经 choose 过}），返回新铺的条目的引用。选模板、换几类、融合、现写都走这里。
 
     这几类里原来铺的、没人动过的先拿走；作者写的、改过的、确认过的留着，新铺的和留着的同名就不铺。别的类一条不动。
-    systems 给了就把力量体系也换成这几套。
+    systems 给了就把力量体系也换成这一份的。
     模板来的直接在用，pending 是等作者点头；AI 现写的（没有 id）总是等他点头。"""
     with novels.session_with_files(root, novel_id) as (s, _):
         sheet.refuse_if_written(s)
@@ -83,8 +82,9 @@ def lay(
             entries.link(s, setting_fields.parse(ref)[1], [here[name] for name in links if name in here])
         _relink(s, {ref: here[name] for ref, name in gone.items() if name in here})
         if systems is not None:
+            novels.get_book(s, novel_id).systems_template = systems.id
             s.flush()
-            sheet.put_systems(root, novel_id, systems, clear=True)
+            sheet.put_systems(root, novel_id, systems.systems, clear=True)
     return [ref for ref, _ in made]
 
 
@@ -96,14 +96,26 @@ def set_main(s: Session, novel_id: str, template: Template, tags: dict | None = 
 
 
 def mix(root: Path, novel_id: str, template_id: str, kind_ids: list[str]) -> list[str]:
-    """这几类换成另一份模板的，返回新铺的条目的引用。换「力量与规则」时力量体系一起换。"""
+    """这几类换成另一份模板的，返回新铺的条目的引用。kind_ids 里的 POWERS 是力量体系。"""
     with novels.session(root, novel_id) as s:
         template = as_chosen(s, library.get(root, template_id))
         wanted = [k["name"] for k in kinds.list_kinds(s) if k["id"] in kind_ids and k["name"] in template.entries]
-    if not wanted:
+    systems = template if POWERS in kind_ids and template.systems else None
+    if not wanted and not systems:
         raise InvalidInput(f"「{template.name}」里没有这几类")
-    systems = template.systems if kinds.LAW in kind_ids else None
     return lay(root, novel_id, {name: template for name in wanted}, systems=systems)
+
+
+def mixed(s: Session, novel_id: str) -> dict[str, str]:
+    """内置的九类和 POWERS 里，不是来自主模板的那几类 {种类 id 或 POWERS: 模板 id}；AI 写的是空串。"""
+    book = novels.get_book(s, novel_id)
+    by_ai = set(s.scalars(select(Entry.kind_id).where(Entry.source == "ai", Entry.state != REJECTED)))
+    if any(not x["mine"] for x in abilities.read(s)["systems"]):
+        by_ai.add(POWERS)
+    origins = {k["id"]: k["template_id"] for k in kinds.list_kinds(s) if k["builtin"]} | {POWERS: book.systems_template}
+    return {
+        part: origin for part, origin in origins.items() if origin != book.world_template and (origin or part in by_ai)
+    }
 
 
 def count_kept(s: Session) -> int:
@@ -115,7 +127,7 @@ def replace_all(root: Path, novel_id: str, template_id: str) -> None:
     """整份换成另一份模板，主模板跟着变。留下什么同 lay；那份模板自带的问题用推荐的。"""
     with novels.session_with_files(root, novel_id) as (s, _):
         template = as_chosen(s, library.get(root, template_id))
-        lay(root, novel_id, _every_kind(s, template), systems=template.systems)
+        lay(root, novel_id, _every_kind(s, template), systems=template)
         set_main(s, novel_id, template)
 
 
@@ -126,7 +138,7 @@ def would_replace(root: Path, novel_id: str, template_id: str) -> dict:
         names = {k["id"]: k["name"] for k in kinds.list_kinds(s)}
         rows = s.scalars(select(Entry).where(Entry.state != REJECTED).order_by(Entry.position)).all()
         listed = [(not row.mine, {"kind": names[row.kind_id], "name": row.name}) for row in rows]
-    systems = get_abilities(root, novel_id)["systems"]
+    systems = abilities.get_abilities(root, novel_id)["systems"]
     kept = sheet.systems_kept(systems, template.systems, clear=True)
     listed += [(x not in kept, {"kind": POWERS, "name": x["name"]}) for x in systems]
     return {"goes": [x for gone, x in listed if gone], "stays": [x for gone, x in listed if not gone]}

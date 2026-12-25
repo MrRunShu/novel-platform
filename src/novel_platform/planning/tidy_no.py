@@ -37,7 +37,7 @@ def tidy_no(
     session_id: str,
     turn_id: str,
 ) -> dict | None:
-    """整理刚记下的那条「不要」。passage 是他嫌的那一段文字；session_id、turn_id 是他说这话的那一句，退回它时规则一起退。
+    """整理刚记下的那条「不要」。passage 是他嫌的那一段文字；session_id、turn_id 是他说这话的那一句，退回它时规则一起退；model 取 Task.AFTER 的。
     返回两种之一：{id, rule, why, edge}，告诉作者「我记成：……」；{id, question}，找不出是哪一处，拿它问作者一句，
     他答了再调一次、放在 told 里。不用整理（「不要恐怖片」照原话就行，以前也没说过同一件事）、那句话已经退回了，是 None。
     要等模型，适合放在后台。"""

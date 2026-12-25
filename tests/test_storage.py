@@ -5,14 +5,14 @@
 
 import re
 import shutil
-import sqlite3
 from pathlib import Path
 
+import builders
 import pytest
 from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, db, docs, ids, mdsections, novels, shelf, volumestore
+from novel_platform.storage import cardstore, chapterstore, db, ids, kinds, mdsections, novels, shelf, volumestore
 from novel_platform.storage.models import Book
 
 BAD_IDS = ["../x", "a/b", "A" * 32, "x" * 31, "0" * 32 + "\n", "", "C:\\x"]
@@ -35,7 +35,7 @@ def test_create_puts_the_book_row_in_book_db_and_writes_no_json(tmp_path):
     assert meta["title"] == "甲" and meta["created_at"]
     with db.session(tmp_path, nid) as s:
         book = s.get(Book, nid)
-        assert (book.title, book.created, book.world_done) == ("甲", meta["created_at"], [])
+        assert (book.title, book.created) == ("甲", meta["created_at"])
     assert not list((tmp_path / nid).glob("*.json"))
 
 
@@ -46,7 +46,6 @@ def test_invalid_id_rejected_everywhere(tmp_path, bad):
         lambda: chapterstore.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B"),
         lambda: chapterstore.read_card_chapters(tmp_path, bad, fake_id("abc")),
         lambda: volumestore.list_volumes(tmp_path, bad),
-        lambda: novels.checkpoints(tmp_path, bad, "chat.db").__enter__(),
     ):
         with pytest.raises(InvalidInput):
             call()
@@ -59,7 +58,6 @@ def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
         lambda: chapterstore.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B"),
         lambda: chapterstore.read_card_chapters(tmp_path, MISSING, fake_id("abc")),
         lambda: volumestore.list_volumes(tmp_path, MISSING),
-        lambda: novels.checkpoints(tmp_path, MISSING, "chat.db").__enter__(),
     ):
         with pytest.raises(NotFound):
             call()
@@ -85,7 +83,12 @@ def test_list_all_sorted_by_created_at_with_unusable_books_and_their_reason_firs
     assert [n["novel_id"] for n in got] == ["2" * 32, "3" * 32, "a" * 32, "b" * 32]
     assert "库坏了" in got[0]["problem"] and "是空的" in got[1]["problem"]
     assert (no_row / "book.db").read_bytes() == b"" and [p.name for p in no_row.iterdir()] == ["book.db"]
-    assert got[2] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00", "genres": []}
+    assert got[2] == {
+        "novel_id": "a" * 32,
+        "title": "甲",
+        "created_at": "2026-10-01T00:00:00+00:00",
+        "tags": ["", "", ""],
+    }
     assert str(garbage / "book.db") not in db._engines  # 坏库的连接没有留着
 
 
@@ -101,20 +104,6 @@ def test_directory_without_book_db_is_not_a_novel(tmp_path):
 
 def test_list_all_on_missing_root_is_empty(tmp_path):
     assert novels.list_all(tmp_path / "nope") == []
-
-
-def test_checkpoints_opens_a_sqlite_connection_in_the_novel_directory_and_closes_it(tmp_path):
-    nid = novels.create(tmp_path, "书")
-    with novels.checkpoints(tmp_path, nid, "chat.db") as cp:
-        assert isinstance(cp, sqlite3.Connection)
-        cp.execute("CREATE TABLE t (x)")
-    assert (tmp_path / nid / "chat.db").is_file()
-    assert (tmp_path / nid / "book.db").is_file()  # 业务库是另一个文件
-    with pytest.raises(sqlite3.ProgrammingError):  # 用完已关闭
-        cp.execute("SELECT 1")
-
-
-# ---- 排他写入 ----
 
 
 # ---- 手改后的文件：编码不对、JSON 坏了 ----
@@ -259,7 +248,7 @@ def test_hand_edited_card_chapter_without_title_line_is_all_body_and_does_not_ra
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
     [got] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert (got["title"], got["body"]) == ("", "没有标题行的正文\n第二行")
+    assert (got["title"], got["body"]) == ("T", "没有标题行的正文\n第二行")  # 章名以记录里的为准
 
 
 def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
@@ -270,7 +259,7 @@ def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
     (tmp_path / nid / "chapters" / f"{a}.md").write_text("# 标题\n\n正文", encoding="utf-8")
     (tmp_path / nid / "chapters" / f"{b}.md").write_text("# 无空行\n正文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert [(c["title"], c["body"]) for c in got] == [("标题", "正文"), ("无空行", "正文")]
+    assert [c["body"] for c in got] == ["正文", "正文"]
 
 
 # ---- 改名 / 删除 ----
@@ -279,7 +268,8 @@ def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
 def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
     nid = novels.create(tmp_path, "旧名")
     before = novels.get_meta(tmp_path, nid)
-    novels.rename(tmp_path, nid, "  新名  ")
+    with novels.session(tmp_path, nid) as s:
+        novels.rename(s, "  新名  ")
     after = novels.get_meta(tmp_path, nid)
     assert after == {**before, "title": "新名"}
     assert [n["title"] for n in novels.list_all(tmp_path)] == ["新名"]
@@ -288,15 +278,16 @@ def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
 def test_rename_blank_title_clears_it(tmp_path, blank):
     nid = novels.create(tmp_path, "旧名")
-    novels.rename(tmp_path, nid, blank)
+    with novels.session(tmp_path, nid) as s:
+        novels.rename(s, blank)
     assert novels.get_meta(tmp_path, nid)["title"] == ""
 
 
 def test_rename_missing_or_bad_id(tmp_path):
-    with pytest.raises(NotFound):
-        novels.rename(tmp_path, "0" * 32, "名")
-    with pytest.raises(InvalidInput):
-        novels.rename(tmp_path, "../x", "名")
+    with pytest.raises(NotFound), novels.session(tmp_path, "0" * 32) as s:
+        novels.rename(s, "名")
+    with pytest.raises(InvalidInput), novels.session(tmp_path, "../x") as s:
+        novels.rename(s, "名")
 
 
 def test_delete_removes_whole_novel_dir_only(tmp_path):
@@ -305,9 +296,7 @@ def test_delete_removes_whole_novel_dir_only(tmp_path):
     vol = shelf.create_volume(tmp_path, a)
     shelf.add_card(tmp_path, a, fake_id("abc"), "卡", volume_id=vol)
     chapterstore.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文")
-    docs.create_doc(tmp_path, a, "世界", "总纲", "x", {})
-    with novels.checkpoints(tmp_path, a, "chat.db"):
-        pass
+    builders.entry(tmp_path, a, kinds.LAW, "总纲")
     (tmp_path / "other.txt").write_text("别动", encoding="utf-8")
     novels.delete(tmp_path, a)
     assert not (tmp_path / a).exists()
@@ -351,44 +340,8 @@ def test_delete_bad_id_touches_nothing(tmp_path):
     assert (tmp_path / nid / "book.db").is_file()
 
 
-# ---- 页面选的模型：root/settings.json ----
-
-
-def test_model_choice_roundtrip_and_missing(tmp_path):
-    assert novels.read_model_choice(tmp_path) is None
-    novels.write_model_choice(tmp_path, "google", "gem-1")
-    assert novels.read_model_choice(tmp_path) == {"provider": "google", "model": "gem-1"}
-    novels.write_model_choice(tmp_path, "deepseek", "deepseek-chat")
-    assert novels.read_model_choice(tmp_path) == {"provider": "deepseek", "model": "deepseek-chat"}
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "{坏了",
-        "[]",
-        '"x"',
-        "{}",
-        '{"provider": "google"}',
-        '{"model": "m"}',
-        '{"provider": 1, "model": "m"}',
-        '{"provider": "google", "model": null}',
-        '{"provider": "", "model": "m"}',
-    ],
-)
-def test_model_choice_broken_file_is_none(tmp_path, text):
-    (tmp_path / "settings.json").write_text(text, encoding="utf-8")
-    assert novels.read_model_choice(tmp_path) is None
-
-
-def test_model_choice_write_creates_missing_root(tmp_path):
-    root = tmp_path / "a" / "b"
-    novels.write_model_choice(root, "google", "m")
-    assert novels.read_model_choice(root) == {"provider": "google", "model": "m"}
-
-
-def test_list_all_ignores_settings_json(tmp_path):
-    novels.write_model_choice(tmp_path, "google", "m")
+def test_list_all_ignores_stray_files(tmp_path):
+    (tmp_path / "settings.json").write_text("{}", encoding="utf-8")
     assert novels.list_all(tmp_path) == []
     nid = novels.create(tmp_path, "书")
     assert [n["novel_id"] for n in novels.list_all(tmp_path)] == [nid]
