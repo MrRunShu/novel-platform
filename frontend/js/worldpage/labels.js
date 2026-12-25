@@ -405,9 +405,13 @@ export const BLUEPRINT = {
   sync: "与 AI 助手同步",
   syncTip: "这里和右边 AI 助手是同一份内容：这里选了，AI 不再重复问；在对话里说的，这里跟着更新",
   locked: "已开始写正文，不能更换模板。",
-  lockedText: "「我的要求」照常可用；加人物、规则、力量体系，在下面各类里照常做。",
+  lockedText: "「我的要求」和「另存为模板」照常可用；加人物、规则、力量体系，在下面各类里照常做。",
   none: "这本书还没有蓝本",
-  badge: "主模板",
+  badge: (mixed) => (mixed ? `主模板 · 融合 ${mixed} 类` : "主模板"),
+  sources: "每一类来自：",
+  source: (name, parts) => `${name}：${parts.join("、")}`,
+  saveAs: "另存为模板",
+  saveTip: "把这本书现在的世界存成一份模板，下一本书可以直接用",
   next: "接下来可以：",
   toMix: "从别的模板换几类（融合）",
   writeRequirements: "写我的要求",
@@ -463,6 +467,14 @@ export const BLUEPRINT = {
   requirementsLead: "AI 起草设定、推演剧情、写正文时都会遵守。在对话里提的要求也会记到这里。",
   wantPlaceholder: "例：每个城市都有自己的节日",
   noPlaceholder: "例：不要会说话的动物",
+};
+
+export const SAVE = {
+  name: { label: "模板名" },
+  one: { label: "一句话", hint: "可选，写这个世界是什么样" },
+  groups: { label: "所属大类", hint: "可选，能选几个。总会放进「我的模板」" },
+  what: (entries, systems) => `把这本书现在的 ${entries} 条设定、${systems} 套力量体系存下来；人物和正文不带走`,
+  submit: "保存模板",
 };
 
 // 说一句话让 AI 融合；和聊天里一样的话在 worldtemplates/labels.js 的 BLEND

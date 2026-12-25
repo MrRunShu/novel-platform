@@ -292,7 +292,6 @@
 .wp-tc { background: var(--wp-mint); color: var(--ui-deep); box-shadow: inset 4px 0 0 var(--ui-deep); }
 .wp-setname { display: flex; align-items: center; gap: 10px; min-width: 0; font-family: var(--ui-font-work); font-size: 24px; line-height: 1.35; font-weight: 600; }
 .wp-seto { font-family: var(--ui-font-work); font-size: 14px; line-height: 1.7; color: var(--ui-ink-2); }
-.wp-cell { background: var(--wp-mint); color: var(--ui-deep); }
 .wp-a2 { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wp-b3 { font-family: var(--ui-font-num); font-weight: 700; font-size: 17px; }
 .wp-badge { flex: none; }

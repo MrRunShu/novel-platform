@@ -177,6 +177,14 @@ export function fakeWorld(make, templates, log) {
       const t = templates.byId(templateId);
       Object.assign(world(), { entries, systems, blueprint: { main: t.id, name: t.name, one: t.one, mix: {}, blend: null, clashes: [] }, tags: ["群岛求生", "守灯", "正剧"] });
     }),
+    // 和后端一样：有待确认的就不让存
+    saveTemplate: answer("saveTemplate", ({ name, one, groups }) => {
+      const waiting = world().entries.filter((e) => e.pending).length;
+      if (waiting) throw new Error(`还有 ${waiting} 条设定待确认，请先处理`);
+      const own = { id: "own-" + id(), name, initial: name[0], one, groups: [...groups, "own"], aliases: [], about: {}, parts: templates.byId("t-sea").parts };
+      templates.add(own);
+      return { id: own.id };
+    }),
     // 换回主模板的那一类，就从 mix 里拿掉
     mixPart: answer("mixPart", (part, templateId) => {
       const { main, mix } = world().blueprint;

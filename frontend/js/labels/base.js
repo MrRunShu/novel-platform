@@ -145,12 +145,13 @@ export const CREATE = {
   whereVolume: (name) => `放在「${name}」这一卷的最后`,
 };
 
+// 删书、卷、故事卡、章是真的删掉，写 final；别的删除、合并、撤销升级都能撤，写 undo
 export const REMOVE = {
   gone: "将同时删除",
   kept: "不受影响",
   undo: "可以撤销。",
   final: "删除后无法恢复。",
-  action: { card: "删除故事卡", volume: "删除这一卷", book: "删除小说" },
+  action: { card: "删除故事卡", volume: "删除这一卷", chapter: "删除这一章", book: "删除小说" },
 };
 
 export const BROKEN = { title: "打不开", hint: "书的文件还在，没有被改动。" };

@@ -648,6 +648,66 @@ def test_no_templates_still_lets_the_author_start(show):
     assert "blank" in s.log()
 
 
+def test_world_is_saved_as_my_own_template(show):
+    s = show("world-unwritten")
+    s.click(".wp-bp")
+    s.click(".wp-ph button", "另存为模板")
+    form = s(".wp-new")
+    ok = form.locator(".ui-b1")
+    assert ok.is_disabled() and "缺少「模板名」" in form.inner_text()
+    name = form.locator("input").first
+    name.fill("山谷领主")
+    assert ok.is_disabled() and "已存在同名的" in form.inner_text()
+    name.fill("雾渡的海")
+    form.locator(".wt-chip", has_text="水上").click()
+    form.locator(".wt-chip", has_text="经营").click()
+    form.locator(".wt-chip", has_text="经营").click()
+    assert "我的模板" not in form.locator(".wt-chip").all_inner_texts()  # 总会放进去，不用选
+    s.clean("另存为模板")
+    # 填到一半去看别的，回来还开着
+    s.kind("地点")
+    s.click(".wp-bp")
+    assert name.input_value() == "雾渡的海"
+    # 有没确认的条目：后端不让存，原因写在这里，字还在
+    ok.click()
+    form.locator("[role=alert]", has_text="条设定待确认，请先处理").wait_for()
+    assert name.input_value() == "雾渡的海"
+    s.clean("另存为模板没成")
+    s.page.evaluate("__world.state.world.entries.forEach((e) => (e.pending = false))")
+    ok.click()
+    form.wait_for(state="detached")
+    assert '"groups":["sea"]' in s.log()
+    assert s.text(".wt-chip.wt-on .ui-one") == "我的模板" and shown_rows(s) == ["雾渡的海"]
+    assert s.text(".wt-in > span") == "雾渡的海"
+    s.clean("另存好了")
+    # 写了正文照样能存；空书没有东西可存
+    locked = show("world")
+    locked.click(".wp-bp")
+    assert locked(".wp-ph button", "另存为模板").is_visible()
+    assert show("world-empty")(".wp-ph button", "另存为模板").count() == 0
+
+
+def test_main_card_shows_where_each_part_comes_from(show):
+    s = show("world-unwritten")
+    s.click(".wp-bp")
+    assert s(".wt-legend span").all_inner_texts() == ["群岛渡口（主模板）"]
+    s.page.evaluate(
+        "() => (__world.state.world.blueprint.mix = { places: { id: 't-lord', name: '山谷领主' },"
+        " systems: { id: 't-lord', name: '山谷领主' }, daily: { id: '', name: '' } })"
+    )
+    s.settle()
+    assert s(".wt-legend span").all_inner_texts() == [
+        "群岛渡口（主模板）",
+        "山谷领主：力量体系、地点",
+        "AI 合写：日常与社会运转",
+    ]
+    tone = "() => [...document.querySelectorAll('.wp-cell')].map((c) => [c.innerText.split('\\n')[0], c.className.match(/wt-tone\\S+/)[0]])"
+    tones = dict(s.page.evaluate(tone))
+    assert tones["地点"] == tones["力量体系"] != tones["规则"] and tones["日常与社会运转"] == "wt-tone-ai"
+    assert "融合 3 类" in s.text(".wp-badge")
+    s.clean("每一类来自")
+
+
 # ---- 蓝本：说一句话让 AI 融合 ----
 
 

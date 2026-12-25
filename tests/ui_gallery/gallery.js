@@ -393,8 +393,8 @@ const App = {
       <CreateForm v-model="drafts.book" kind="book" :names="['领主的日常']" @submit="note('submit', $event); open = ''" @cancel="open = ''" />
     </Dialog>
     <ConfirmDialog v-if="open === 'delete'" title="删除「欠债三亿的冒险者」？" gone="这张故事卡的卡纲、6 张阶段卡、14 章正文" kept="世界观、故事线（归在它上面的步变回无故事线）"
-                   :action="REMOVE.action.card" :work="drop" @done="open = ''" @cancel="open = ''" />
-    <ConfirmDialog v-if="open === 'delete-fail'" title="删除「一张名字特别特别特别特别特别特别特别特别特别特别特别特别长的故事卡」？" gone="这张故事卡的卡纲" :action="REMOVE.action.card" :work="drop" @done="open = ''" @cancel="open = ''" />
+                   :action="REMOVE.action.card" :note="REMOVE.final" :work="drop" @done="open = ''" @cancel="open = ''" />
+    <ConfirmDialog v-if="open === 'delete-fail'" title="删除「一张名字特别特别特别特别特别特别特别特别特别特别特别特别长的故事卡」？" gone="这张故事卡的卡纲" :action="REMOVE.action.card" :note="REMOVE.final" :work="drop" @done="open = ''" @cancel="open = ''" />
     <SettingsDialog v-if="open.startsWith('settings')" :key="settings.which + settings.tab" :settings="settings.data" data-dir="D:\\我的小说\\novels" :start-tab="settings.tab"
                     :busy="settings.busy" :outcome="settings.outcome" @close="open = ''" @connect="fakeConnect" @disconnect="note('disconnect', $event)"
                     @add-model="note('add-model', $event)" @remove-model="note('remove-model', $event)" @default="note('default', $event)" @assign="note('assign', $event)"

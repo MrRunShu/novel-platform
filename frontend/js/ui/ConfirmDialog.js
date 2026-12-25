@@ -12,7 +12,7 @@ export default {
     gone: { type: String, required: true },
     goneLabel: { type: String, default: REMOVE.gone },
     kept: { type: String, default: "" },
-    note: { type: String, default: REMOVE.undo }, // 删整本书才写 REMOVE.final
+    note: { type: String, default: REMOVE.undo }, // 删书、卷、故事卡、章要写 REMOVE.final：删了就没了
     action: { type: String, required: true }, // 按钮上的字
     plain: Boolean, // 不是删除：按钮不用红的
     work: { type: Function, required: true },

@@ -40,9 +40,9 @@ const World = {
   components: { ChatPanel, TwoPane, WorldPage },
   setup() {
     const { loading, error, make, ask, library = () => LIBRARY } = WORLD_SCENES[scene];
-    const stock = library();
-    const shelf = useShelf(() => stock);
-    const templates = { byId: shelf.byId, world: (id) => ({ ...data.normal().world, people: [], blueprint: { main: id, name: shelf.byId(id).name, one: "", mix: {}, blend: null, clashes: [] } }) };
+    const stock = ref(library());
+    const shelf = useShelf(() => stock.value);
+    const templates = { byId: shelf.byId, add: (t) => (stock.value = { ...stock.value, templates: [...stock.value.templates, t] }), world: (id) => ({ ...data.normal().world, people: [], blueprint: { main: id, name: shelf.byId(id).name, one: "", mix: {}, blend: null, clashes: [] } }) };
     const { state, actions } = fakeWorld(() => ({ ...make(), chapters: make().world.last_chapter ? data.CHAPTERS : [] }), templates, log);
     const pane = ref("both");
     const shown = ref(true); // 假装切到别的页再回来

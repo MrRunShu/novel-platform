@@ -261,7 +261,8 @@ def test_create_form_keeps_typed_text_and_ignores_ime_enter(gallery):
 
     page.locator("[data-open='delete-fail']").click()
     dialog = page.locator("dialog[open]")
-    assert "可以撤销" in dialog.inner_text()
+    # 故事卡和书一样，删了就没了
+    assert "删除后无法恢复" in dialog.inner_text() and "可以撤销" not in dialog.inner_text()
     assert ui_kit.greys_out(dialog.locator(".ui-del"))  # 正在删：不能再点
     dialog.locator(".fm-warn").wait_for()
     assert "正在推演" in dialog.locator(".fm-warn").inner_text() and dialog.locator(".ui-del").is_enabled()
