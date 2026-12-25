@@ -374,6 +374,10 @@ _AUTHOR = {
     ("POST", "/opening"),
     ("PUT", "/opening/mode"),
     *(("POST", "/opening/" + x) for x in ("said", "answer", "revise", "stop", "resume", "fill-hero")),
+    # 推演整次一次改动，用单独的撤销，不跟聊天退回
+    *(("POST", "/cards/{card_id}/push" + x) for x in ("", "/reroute", "/answer", "/say", "/resume")),
+    ("POST", "/issues/{issue_id}/act"),
+    ("POST", "/card-ideas"),
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
 _CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer")}
