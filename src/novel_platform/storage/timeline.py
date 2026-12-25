@@ -1,4 +1,4 @@
-"""故事的先后：谁在谁前面、全书第几章。只读，全部由 shelf 排好的那一列现算，不存。
+"""故事的先后：谁在谁前面、全书第几章。全部由 shelf 排好的那一列现算，不存；只在章被删时写一笔它上面的事接在谁后面（let_go）。
 
 书下那一列（卷和不属于任何卷的卡）从头走到尾，遇到卷就把卷里的卡依次走完，这就是卡的先后；卡的章依次排下去就是全书的章。
 全书章号只数算进书里的章：待写章也占号；被拒绝的卡、还没采纳的新建议卡不算（它们还不是书的一部分）。
@@ -6,17 +6,20 @@
 "先后"在别的模块里一律用 Place.at 比，不自己拿卷、卡的 position 拼：卡可以不属于任何卷，拼出来的会漏掉它们。
 """
 
-from dataclasses import dataclass
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import NotFound
-from novel_platform.storage import cardstore, chapterstore, mdsections, novels
-from novel_platform.storage.models import Card, Chapter, LineRecord, Seed, Volume
+from novel_platform.storage import cardstore, chapterstore, ids, mdsections, novels
+from novel_platform.storage.models import Card, Chapter, LineRecord, Seed, SettingChange, Volume
 
 UNNAMED_VOLUME = "未命名的卷"
+_BOOK = "book"
 _UNCOUNTED = (cardstore.PENDING_NEW, cardstore.PENDING_REJECTED)
 
 
@@ -24,21 +27,24 @@ _UNCOUNTED = (cardstore.PENDING_NEW, cardstore.PENDING_REJECTED)
 class Place:
     """一件事在故事里的位置。
 
-    at 是先后的键，只用来比大小：(n, 0) 是全书第 n 章；(n, 1) 是第 n 章之后、第 n+1 章之前
-    （挂在卡上没挂在章上的、不占章号的章里的、章已经被删的）。
-    chapter_no 是全书第几章；0 表示没有章号。章已经被删时是它被删前记下的章号。"""
+    at 是先后的键，只用来比大小。chapter_no 是全书第几章，0 表示没有章号。
+    gone 为真的原来挂的那一章已经删了，它排在两章之间：chapter_no 是它前面那一章的号，0 就是全书开头。"""
 
-    at: tuple[int, int]
+    at: tuple[int, int, int]
     chapter_no: int
     card_id: str | None
     card_name: str
     volume_id: str | None
     volume_name: str  # 卷名；不属于任何卷、或卷还没起名是空串
+    gone: bool = False
 
     def label(self) -> str:
         """给人和模型看的一句："卷名·卡名·全书第 3 章"。没有卷、卷没起名就不写卷，没有章号就不写章。
         写明"全书"：卡页上的"第 N 章"是卡里第几章，两个数不能混。"""
-        return "·".join(x for x in (self.volume_name, self.card_name, book_chapter_label(self.chapter_no)) if x)
+        chapter = book_chapter_label(self.chapter_no)
+        if self.gone:
+            chapter = f"{chapter}之后（原来那一章已删）" if chapter else "全书开头（原来那一章已删）"
+        return "·".join(x for x in (self.volume_name, self.card_name, chapter) if x)
 
 
 def chapter_label(chapter_no: int) -> str:
@@ -62,8 +68,34 @@ def precedes(place: Place | None, here: Place) -> bool:
     return place is not None and place.at < here.at
 
 
+@dataclass(frozen=True)
+class Moment:
+    """问设定“那时候是什么样”时的那时候。只用下面两个常量、两个函数造：写某一章之前、写完它之后是两种问法，
+    不让调用方自己加一减一。"""
+
+    kind: str
+    chapter_id: str | None = None
+
+
+OPENING = Moment("opening")  # 故事开场，第 1 章还没开始
+LATEST = Moment("latest")  # 到目前写到的最后，不截断
+
+
+def before_chapter(chapter_id: str) -> Moment:
+    """这一章开始之前。"""
+    return Moment("before", chapter_id)
+
+
+def after_chapter(chapter_id: str) -> Moment:
+    """这一章结束之后。"""
+    return Moment("after", chapter_id)
+
+
 class Timeline:
-    """全书此刻的先后，读一次库算好。同一个事务里库变了要重新建一个。"""
+    """全书此刻的先后，读一次库算好。同一个事务里库变了要重新建一个。
+
+    先后的键是 (全书里排到第几个章, 第几张卡, 次序)。章的次序是 0，紧跟在它后面的、挂着的章已删的事依次是 1、2……；
+    一张卡的开头排在前一张卡最后一章的后面、自己第一章的前面。"""
 
     def __init__(self, s: Session) -> None:
         volumes = {v.id: v for v in s.scalars(select(Volume))}
@@ -77,24 +109,27 @@ class Timeline:
         self.card_ids: list[str] = [c.id for c in cards]  # 全部的卡，按先后（含待采纳、被拒绝的）
         self.approved: list[str] = [c.id for c in cards if c.pending == cardstore.NO_PENDING]
         self.chapters: list[tuple[str, str]] = []  # 占章号的章 (卡 id, 章 id)，下标加 1 就是全书章号
-        self.written: list[tuple[int, int]] = []  # 写完的章的 at，从小到大
-        self._cards: dict[str, tuple[str, str | None, str, int]] = {}  # 卡 id -> (卡名, 卷 id, 卷名, 前面有几章)
+        self.written: list[tuple[int, int, int]] = []  # 写完的章的 at，从小到大
+        self._cards: dict[str, Place] = {}  # 卡 id -> 这张卡的开头
         self._chapters: dict[str, Place] = {}
-        for card in cards:
+        # 章已删的事能接在哪些地方后面，按先后：{"book" 全书开头、"card:<id>" 卡的开头、"chapter:<id>" 章: 那里的位置}
+        self._anchors: dict[str, Place] = {_BOOK: Place((0, -1, 0), 0, None, "", None, "", gone=True)}
+        rank = 0
+        for nth, card in enumerate(cards):
             volume = volumes.get(card.volume_id)
-            name, volume_name = mdsections.card_title(card.body), volume.name if volume else ""
-            before = len(self.chapters)
-            self._cards[card.id] = (name, card.volume_id, volume_name, before)
+            where = (card.id, mdsections.card_title(card.body), card.volume_id, volume.name if volume else "")
+            self._cards[card.id] = Place((rank, nth, 0), 0, *where)
+            self._anchors[ids.make_ref("card", card.id)] = Place((rank, nth, 0), len(self.chapters), *where, gone=True)
             for chapter_id, status in chapters[card.id]:
-                if card.pending in _UNCOUNTED:
-                    place = Place((before, 1), 0, card.id, name, card.volume_id, volume_name)
-                else:
+                rank += 1
+                counted = card.pending not in _UNCOUNTED
+                if counted:
                     self.chapters.append((card.id, chapter_id))
-                    number = len(self.chapters)
-                    place = Place((number, 0), number, card.id, name, card.volume_id, volume_name)
-                self._chapters[chapter_id] = place
+                at, number = (rank, nth, 0), len(self.chapters)
+                self._chapters[chapter_id] = Place(at, number if counted else 0, *where)
+                self._anchors[ids.make_ref("chapter", chapter_id)] = Place(at, number, *where, gone=True)
                 if status == chapterstore.DONE:
-                    self.written.append(place.at)
+                    self.written.append(at)
 
     def chapter(self, chapter_id: str) -> Place | None:
         """这一章现在的位置；章不在了是 None。"""
@@ -105,37 +140,27 @@ class Timeline:
         place = self._chapters.get(chapter_id)
         return place.chapter_no if place else 0
 
-    def card(self, card_id: str) -> Place | None:
-        """这张卡的位置（它第一章之前）；卡不在了是 None。"""
-        if card_id not in self._cards:
-            return None
-        name, volume_id, volume_name, before = self._cards[card_id]
-        return Place((before, 1), 0, card_id, name, volume_id, volume_name)
+    def place(self, card_id: str | None, chapter_id: str | None) -> Place | None:
+        """挂在这一章上、或只挂在这张卡上（排在卡的第一章之前）的东西的位置；都对不上是 None（位置不明）。"""
+        return self._chapters.get(chapter_id) or self._cards.get(card_id)
 
-    def place(
-        self, card_id: str | None, chapter_id: str | None, *, was_chapter: int = 0, was_card_name: str = ""
-    ) -> Place | None:
-        """挂在这张卡、这一章上的东西的位置。章还在就用章现在的位置；章不在了、但记过它当时是全书第几章
-        （was_chapter 大于 0），排在那个章号原来的地方，卡还在就限制在这张卡的范围里；
-        只挂着卡的排在卡的第一章之前。什么都对不上是 None（位置不明）。"""
-        if chapter_id is not None and chapter_id in self._chapters:
-            return self._chapters[chapter_id]
-        card = self.card(card_id) if card_id is not None else None
-        if not was_chapter:
-            return card
-        after = was_chapter - 1
-        if card is None:
-            return Place((after, 1), was_chapter, None, was_card_name, None, "")
-        first = card.at[0]
-        last = first + sum(1 for owner, _ in self.chapters if owner == card_id)
-        return Place(
-            (min(max(after, first), last), 1),
-            was_chapter,
-            card.card_id,
-            card.card_name,
-            card.volume_id,
-            card.volume_name,
-        )
+    def place_of(self, row: LineRecord | Seed | SettingChange) -> Place | None:
+        """这一行说的事的位置：章还在就是章现在的位置，章删了看它接在哪后面。"""
+        if row.chapter_id is None and row.lost_order:
+            anchor = self._anchors[row.lost_after]
+            return replace(anchor, at=(*anchor.at[:2], row.lost_order))
+        return self.place(getattr(row, "card_id", None), row.chapter_id)
+
+    def until(self, moment: Moment) -> tuple[int, ...]:
+        """到那时候为止：at 小于返回值的事都已经发生。"""
+        if moment == LATEST:
+            return (sys.maxsize,)
+        if moment == OPENING:
+            return (0, -1)
+        place = self.chapter(moment.chapter_id)
+        if place is None:
+            raise NotFound("找不到这一章")
+        return place.at if moment.kind == "before" else (*place.at[:2], 1)
 
     def approved_before(self, card_id: str) -> list[str]:
         """排在这张卡前面的、已认可的卡的 id，按先后；跨卷、跨书下的卡都算。卡不在了是全部已认可的卡。"""
@@ -144,16 +169,36 @@ class Timeline:
         return [c for c in earlier if c in approved]
 
 
-def remember_chapter_numbers(s: Session, chapter_ids: list[str]) -> None:
-    """这些章马上要被删：在同一个事务里、删之前调。挂在它们上面的线记录和伏笔记下此刻的全书章号和卡名。
-    创建时记的那个数可能早就过时了（前面加过章、插过卡），章一删就只能靠它排先后。"""
-    if not chapter_ids:
+def let_go(s: Session, chapter_ids: list[str], card_id: str | None = None) -> None:
+    """这些章（和这张卡）马上要被删：在同一个事务里、删之前调。挂在上面的事改成接在前一个还在的地方后面
+    （同一张卡里的前一章、卡的开头，卡也要删就再往前），原来已经接在这里的跟着往前挪，彼此的先后不变。
+    记的是接在谁后面而不是第几章：以后前面插章、挪卡、再删几章，它都跟着走。"""
+    if not chapter_ids and card_id is None:
         return
-    order = Timeline(s)
-    for model in (LineRecord, Seed):
-        for row in s.scalars(select(model).where(model.chapter_id.in_(chapter_ids))):
-            place = order.chapter(row.chapter_id)
-            row.book_chapter, row.card_name = place.chapter_no, place.card_name
+    going = {ids.make_ref("chapter", c) for c in chapter_ids}
+    if card_id is not None:
+        going.add(ids.make_ref("card", card_id))
+    hanging, lost = defaultdict(list), defaultdict(list)
+    for model in (LineRecord, Seed, SettingChange):
+        for row in s.scalars(select(model).where((model.lost_order > 0) | model.chapter_id.in_(chapter_ids))):
+            if row.chapter_id is not None:
+                hanging[ids.make_ref("chapter", row.chapter_id)].append(row)
+            else:
+                lost[row.lost_after].append(row)
+    only_card = select(LineRecord).where(
+        LineRecord.card_id == card_id, LineRecord.chapter_id.is_(None), LineRecord.lost_order == 0
+    )
+    hanging[ids.make_ref("card", card_id or "")] += s.scalars(only_card) if card_id else []
+    kept = _BOOK
+    for anchor in Timeline(s)._anchors:
+        if anchor not in going:
+            kept = anchor
+            continue
+        last = max((row.lost_order for row in lost[kept]), default=0) + 1
+        moving = [(row, last) for row in hanging[anchor]] + [(row, last + row.lost_order) for row in lost[anchor]]
+        for row, order in moving:
+            row.lost_after, row.lost_order = kept, order
+            lost[kept].append(row)
 
 
 # ---- 开一个事务读一样东西的简便入口 ----

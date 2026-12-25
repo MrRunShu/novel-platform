@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import BookVersionError, InvalidInput, NotFound
-from novel_platform.storage import db, turns
+from novel_platform.storage import db, kinds, turns
 from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
 
@@ -82,6 +82,7 @@ def create(root: Path, title: str) -> str:
     _dir(root, novel_id).mkdir()
     with db.session(root, novel_id) as s:  # 第一次打开就建出 book.db
         s.add(Book(id=novel_id, title=title.strip(), created=now()))
+        kinds.seed(s)
     return novel_id
 
 

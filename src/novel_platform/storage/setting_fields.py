@@ -1,0 +1,137 @@
+"""设定里有哪些东西、每样有哪些格子、每一格能填什么，规矩只在这里。
+
+一样东西的引用是 "种类:id"：entry 条目、rule 条目的一条小规则、person 人物、item 人物的一项（能力、状态、资源、关系）。
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from novel_platform.errors import InvalidInput, NotFound, describe_errors
+from novel_platform.storage import abilities, ids, kinds
+from novel_platform.storage.files import stamp
+from novel_platform.storage.models import Book, Character, Entry, EntryRule, PersonItem, SettingChange
+
+ENTRY, RULE, PERSON, ITEM = "entry", "rule", "person", "item"
+MODELS = {ENTRY: Entry, RULE: EntryRule, PERSON: Character, ITEM: PersonItem}
+_LABELS = {ENTRY: "设定", RULE: "小规则", PERSON: "人物", ITEM: "一项"}
+
+PENDING, REJECTED = "pending", "rejected"
+ABILITY, STATE, RESOURCE, RELATION = "能力", "状态", "资源", "关系"
+HELD = "持有"
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\r\n]*$")]
+Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=5000)]
+Sentence = Annotated[Text, StringConstraints(min_length=1)]
+
+
+class _Cells(BaseModel):
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+
+class EntryCells(_Cells):
+    name: Name = Field(title="名字")
+    intro: Text = Field("", title="介绍")
+    happened: Text = Field("", title="发生在")
+    tags: list[Name] = Field([], title="标签")
+    links: list[str] = Field([], title="关联")
+    later: Text = Field("", title="以后的打算")
+    spare: StrictBool = Field(False, title="备用")
+    hinders: StrictBool = Field(False, title="会不会拦住主角")
+    change_note: Text = Field("", title="改动说明")
+
+
+class PersonCells(_Cells):
+    name: Name = Field(title="名字")
+    tier: Literal["", "主角", "主要人物", "次要人物", "工具人"] = Field("", title="档位")
+    intro: Text = Field("", title="一句话")
+    main: str | None = Field(None, title="主要归属")
+    others: list[str] = Field([], title="其他归属")
+    tags: list[Name] = Field([], title="性格标签")
+    manner: Text = Field("", title="办事方式")
+    identity: Text = Field("", title="身份和经历")
+    stance: Text = Field("", title="立场")
+    last_resort: Text = Field("", title="底牌")
+    secret: Text = Field("", title="秘密")
+    later: Text = Field("", title="以后的打算")
+    spare: StrictBool = Field(False, title="备用")
+
+
+CELLS = {Entry: EntryCells, Character: PersonCells}
+# 会跟着章变的格子
+CHANGING = {
+    Entry: {"intro", "tags"},
+    Character: PersonCells.model_fields.keys() - {"name", "later", "spare"},
+}
+
+
+def parse(ref) -> tuple[str, str]:
+    """引用 -> (种类, id)。只查形状。"""
+    kind, _, obj_id = ref.partition(":") if isinstance(ref, str) else ("", "", "")
+    if kind not in MODELS:
+        raise InvalidInput("设定的引用格式不对")
+    return kind, ids.check_id(obj_id, _LABELS[kind])
+
+
+def target(s: Session, ref):
+    """引用指着的那一行；不在了 NotFound。"""
+    kind, obj_id = parse(ref)
+    found = s.get(MODELS[kind], obj_id)
+    if found is None:
+        raise NotFound(f"找不到这{_LABELS[kind]}")
+    return found
+
+
+def ref_of(row) -> str:
+    return ids.make_ref(next(kind for kind, model in MODELS.items() if isinstance(row, model)), row.id)
+
+
+def settle(s: Session, row) -> None:
+    """作者亲手动了 AI 提的一样东西（条目、人物、小规则、人物的一项、一次变化），就算收下：不然他之后点「忽略」，
+    会把自己改的也丢掉。变化说的那一项或小规则跟着收下；动了小规则，AI 对整条的改动也跟着收下，还原时会连它一起换掉。"""
+    if row.state == PENDING:
+        row.state = ""
+        if isinstance(row, (Entry, Character)):
+            row.prev = None
+    if isinstance(row, (Entry, Character)):
+        row.updated_at = stamp()
+    elif isinstance(row, EntryRule):
+        settle(s, s.get(Entry, row.entry_id))
+    elif isinstance(row, SettingChange) and (row.item_id or row.rule_id):
+        holder = s.get(PersonItem, row.item_id) if row.item_id else s.get(EntryRule, row.rule_id)
+        holder.state = ""
+
+
+# ---- 填得对不对 ----
+
+
+def refusal(shape: type[BaseModel], exc: ValidationError) -> InvalidInput:
+    return InvalidInput(describe_errors(exc, {name: cell.title or name for name, cell in shape.model_fields.items()}))
+
+
+def check(s: Session, model: type, changed: dict) -> dict:
+    """要改的几格 {格子: 值} 合不合格；返回整理过的。"""
+    shape = CELLS[model]
+    cells = shape.model_construct()
+    try:
+        for field, value in changed.items():
+            setattr(cells, field, value)
+    except ValidationError as exc:
+        raise refusal(shape, exc) from exc
+    out = {field: getattr(cells, field) for field in changed}
+    for field in ("links", "others"):
+        if field in out:
+            out[field] = list(dict.fromkeys(out[field]))
+    if any(not isinstance(target(s, ref), (Entry, Character)) for ref in out.get("links", [])):
+        raise InvalidInput("关联只能指着设定或人物")
+    for ref in [*out.get("others", []), *filter(None, [out.get("main")])]:
+        if getattr(target(s, ref), "kind_id", None) != kinds.FACTION:
+            raise InvalidInput("归属只能是「势力与种族」里的一条")
+    return out
+
+
+def check_power(s: Session, path: list | None) -> list | None:
+    """力量体系里的一项（路径）；规矩见 abilities.check_ref。"""
+    return path and abilities.check_ref(s.scalar(select(Book.abilities)), path)

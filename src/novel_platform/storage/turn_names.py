@@ -17,12 +17,21 @@ _NAME_COLUMNS = {
     "seeds": "what",
     "facts": "text",
     "shifts": "content",
+    "kinds": "name",
+    "entries": "name",
+    "entry_rules": "text",
+    "characters": "name",
 }
 # 名字要带上所属对象的表：表 -> [(指向对象的列, 对象的表)]，和自己这一列
 _OWNED = {
     "resources": ([("person_id", "people")], "name"),
     "person_states": ([("person_id", "people")], "item"),
     "resource_changes": ([("resource_id", "resources")], "result"),
+    "person_items": ([("person_id", "characters"), ("to_person_id", "characters")], "name"),
+    "setting_changes": (
+        [("entry_id", "entries"), ("rule_id", "entry_rules"), ("person_id", "characters"), ("item_id", "person_items")],
+        None,
+    ),
     "line_entries": ([("line_id", "lines"), ("record_id", "line_records")], None),
     "line_records": ([], "text"),
     "knowings": ([("fact_id", "facts")], "who"),

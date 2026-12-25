@@ -114,9 +114,9 @@ def add_card(
 
 def _drop_card(s: Session, card: Card) -> list[str]:
     """在调用方的事务里删一张卡和挂在它名下的东西，返回它的章 id（章的行由外键级联删，正文文件归调用方提交后删）。
-    删之前先让挂在这些章上的线记录、已埋的伏笔记下此刻的全书章号：章没了以后它们靠这个数排先后。"""
+    删之前先让挂在上面的事接到前一个还在的地方后面。"""
     chapter_ids = [c.id for c in card.chapters]
-    timeline.remember_chapter_numbers(s, chapter_ids)
+    timeline.let_go(s, chapter_ids, card.id)
     marks.drop(s, [ids.make_ref("card", card.id), *(ids.make_ref("chapter", i) for i in chapter_ids)])
     proposals.drop_proposals(s, chapter_ids, card.id)
     proposals.drop_for_chapters(s, chapter_ids)

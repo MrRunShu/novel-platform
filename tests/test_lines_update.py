@@ -926,7 +926,6 @@ def test_seed_check_marks_written_seeds_planted_and_points_at_the_candidate_fabl
     [record] = lines.read_line(svc.root, nid, line["id"])["records"]
     assert (rows["猎枪"].planted, rows["猎枪"].record_id, rows["猎枪"].chapter_id) == (True, record["id"], chapter)
     assert (rows["鱼竿"].planted, rows["鱼竿"].record_id) == (False, None)  # 没写出来的仍是计划
-    assert rows["猎枪"].card_name  # 埋下的位置快照也记了
 
 
 def test_rejecting_the_candidate_record_keeps_the_seed_planted_and_clears_its_record_id(svc, nid, world):

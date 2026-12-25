@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from novel_platform.errors import AgentOutputError, InvalidInput
+from novel_platform.errors import AgentOutputError, InvalidInput, describe_errors
 from novel_platform.skills.switches import switch_names
 from novel_platform.storage import cardplan, chapterstore, checks, docs, ledger, mdsections, units
 from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
@@ -165,32 +165,6 @@ class Guide(BaseModel):
             if unknown:
                 raise ValueError(f"步骤 {s.id} 引用了不存在的文件：{unknown}")
         return self
-
-
-def describe_errors(exc: ValidationError) -> str:
-    """把 pydantic 的错误整理成一行中文说明：位置：原因；位置：原因。校验函数抛的 ValueError，pydantic 会在前面加
-    英文的 "Value error, "，作者看到的是中文原因，去掉它。"""
-    parts = []
-    for err in exc.errors():
-        loc = ".".join(_FIELD_LABELS.get(p, str(p)) if isinstance(p, str) else str(p) for p in err["loc"])
-        # 校验函数抛的 ValueError 已经是中文原因；pydantic 自带的类型、长度错误是英文，按类型换成中文
-        msg = err["msg"].removeprefix("Value error, ") if err["type"] == "value_error" else _type_reason(err["type"])
-        parts.append(f"{loc}：{msg}" if loc else msg)
-    return "；".join(parts)
-
-
-# 模型回复里常见字段的中文叫法；没列的原样显示
-_FIELD_LABELS = {"title": "标题"}
-
-
-def _type_reason(err_type: str) -> str:
-    if err_type == "missing":
-        return "模型没有给出这一项"
-    if err_type.endswith("_too_short") or err_type == "too_short":
-        return "太短或是空的"
-    if err_type.endswith("_too_long") or err_type == "too_long":
-        return "太长"
-    return "格式不对"
 
 
 def _validate(model, data, what: str, context: dict | None = None):

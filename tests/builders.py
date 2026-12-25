@@ -16,6 +16,8 @@
     who = builders.person(tmp_path, nid, "林默")      # 派系按名字找，没有就建
     line = builders.line(tmp_path, nid, "主线")
     seed = builders.seed(tmp_path, nid, "墙上的猎枪")
+    place = builders.entry(tmp_path, nid, kinds.PLACE, "灰河镇", intro="一座小镇")   # 设定的新存法：一条设定
+    hero = builders.character(tmp_path, nid, "岑野", tier="主角")                      # 设定的新存法：一个人物
 
     old = builders.book_v27(tmp_path, volumes=2, cards=3, chapters=5)   # 一本 27 版的旧书，测升级用
     older = builders.book_v27(tmp_path, upgraded=True)                   # 同是 27 版，但是从更早的版本升上来的结构
@@ -27,7 +29,17 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from novel_platform.storage import cardstore, chapterstore, docs, lines, novels, seeds, shelf
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    characters,
+    docs,
+    entries,
+    lines,
+    novels,
+    seeds,
+    shelf,
+)
 
 # 27 版的建表语句，两份都固定不改。同是 27 版，表和列一样，列的先后和默认值的写法不同：
 SCHEMA_V27 = Path(__file__).with_name("schema_v27.sql")  # 新建的库：按模型一次建全
@@ -79,6 +91,18 @@ def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str
 def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
     """一笔伏笔，还没埋。"""
     return seeds.add_seed(root, novel_id, what)["id"]
+
+
+def entry(root: Path, novel_id: str, kind_id: str, name: str = "灰河镇", **cells) -> str:
+    """一条设定（新存法），返回引用 "entry:<id>"。cells 原样交给 entries.create。"""
+    with novels.session(root, novel_id) as s:
+        return f"entry:{entries.create(s, kind_id, name, **cells)}"
+
+
+def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
+    """一个人物（新存法），返回引用 "person:<id>"。cells 原样交给 characters.create。"""
+    with novels.session(root, novel_id) as s:
+        return f"person:{characters.create(s, name, **cells)}"
 
 
 def v27_chapter_text(number: int) -> str:

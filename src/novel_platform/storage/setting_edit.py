@@ -1,0 +1,126 @@
+"""改条目和人物：作者直接改、AI 改了等点头、收下、拒绝、删除。条目和人物同一套做法，所以都给引用（"entry:…"、"person:…"）。
+
+prev 的形状：改之前行上每一格的样子 {格子: 值}，条目另有 rules（那时的整组小规则）。
+"""
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import entries, ids, setting_changes
+from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.files import stamp
+from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange
+
+
+def _target(s: Session, ref: str) -> Entry | Character:
+    found = fields.target(s, ref)
+    if not isinstance(found, (Entry, Character)):
+        raise InvalidInput("小规则用 entries.edit_rule 改，人物的一项用 characters.edit_item 改")
+    return found
+
+
+def edit(s: Session, ref: str, changed: dict) -> None:
+    """作者改条目或人物的格子：直接换掉现在的样子，不留记录（要记第几章变的，用 setting_changes.add）。
+    后来变过的就改最近那一次变成的，没变过就改开场的。"""
+    found = _target(s, ref)
+    cells = fields.check(s, type(found), changed)
+    fields.settle(s, found)
+    last = {c.field: c for c in setting_changes.confirmed(s, found)}
+    for field, value in cells.items():
+        if field in last:
+            last[field].value = value
+        else:
+            setattr(found, field, value)
+
+
+def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = None) -> None:
+    """AI 改已有的条目或人物，等作者点头。rules 给了就是把条目的整组小规则换成这几句。
+    改之前的样子存进 prev；作者还没点头又改一次，prev 仍是最早那份。"""
+    found = _target(s, ref)
+    if found.state == fields.REJECTED:
+        raise InvalidInput("这一条作者已经拒绝了")
+    if rules is not None and not isinstance(found, Entry):
+        raise InvalidInput("人物没有小规则")
+    cells = fields.check(s, type(found), changed)
+    changed_later = cells.keys() & {c.field for c in setting_changes.confirmed(s, found)}
+    old_rules = entries.rules_of(s, found.id) if rules is not None else []
+    if changed_later or any(setting_changes.confirmed(s, rule) for rule in old_rules):
+        raise InvalidInput("有的栏后来变过，改它要记成一次变化")
+    if found.state == "":
+        found.state, found.prev = fields.PENDING, _snapshot(s, found)
+    for field, value in cells.items():
+        setattr(found, field, value)
+    if rules is not None:
+        entries.replace_rules(s, found.id, rules)
+    found.updated_at = stamp()
+
+
+def _snapshot(s: Session, found: Entry | Character) -> dict:
+    out = {field: getattr(found, field) for field in fields.CELLS[type(found)].model_fields}
+    return out | ({"rules": entries.rules_snapshot(s, found.id)} if isinstance(found, Entry) else {})
+
+
+def delete(s: Session, ref: str) -> None:
+    """删条目、人物或人物的一项，连同它的变化。删势力不删人：指着它的归属读出来就是未分配。"""
+    s.delete(fields.target(s, ref))
+
+
+# ---- 待确认 ----
+
+
+def _pending(s: Session, obj_id: str):
+    ids.check_id(obj_id, "待确认的项")
+    found = next((r for m in (*fields.MODELS.values(), SettingChange) if (r := s.get(m, obj_id))), None)
+    if found is None:
+        raise NotFound("找不到这一项")
+    if found.state != fields.PENDING:
+        raise InvalidInput("这一项不是待确认的")
+    return found
+
+
+def accept(s: Session, obj_id: str) -> None:
+    """收下一样待确认的东西（条目、人物、小规则、人物的一项、一次变化）。人物的一项连它待确认的变化一起收下；
+    收下一次变化时，它说的那一项、那条小规则要是还没收下，也一起收下。"""
+    found = _pending(s, obj_id)
+    if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
+        found.state = ""
+        return
+    fields.settle(s, found)
+    item = found if isinstance(found, PersonItem) else None
+    if item:
+        waiting = select(SettingChange).where(SettingChange.item_id == item.id, SettingChange.state == fields.PENDING)
+        for change in s.scalars(waiting):
+            change.state = ""
+    elif isinstance(found, SettingChange) and found.item_id:
+        item = s.get(PersonItem, found.item_id)
+    if item:  # 全部收下再查数量：先查到“用掉”、后查到“得到”会误报
+        setting_changes.check_amount(s, item)
+
+
+def reject(s: Session, obj_id: str) -> None:
+    """拒绝。AI 改过的还原成改之前；AI 新写的条目和人物留着、标成拒绝（rejected 列得出来，好告诉 AI 别再提）；
+    小规则、人物的一项、一次变化直接删。"""
+    found = _pending(s, obj_id)
+    if isinstance(found, SettingChange):
+        setting_changes.delete(s, found.id)
+    elif isinstance(found, (EntryRule, PersonItem)):
+        s.delete(found)
+    elif found.prev is None:
+        found.state = fields.REJECTED
+    else:
+        before = dict(found.prev)
+        if isinstance(found, Entry):
+            entries.restore_rules(s, found.id, before.pop("rules"))
+        for field, value in before.items():
+            setattr(found, field, value)
+        fields.settle(s, found)
+
+
+def rejected(s: Session) -> list[dict]:
+    """作者拒绝过的新条目和新人物 [{name, intro}]，推演时告诉模型别再提。"""
+    return [
+        {"name": r.name, "intro": r.intro}
+        for model in (Entry, Character)
+        for r in s.scalars(select(model).where(model.state == fields.REJECTED).order_by(model.created))
+    ]

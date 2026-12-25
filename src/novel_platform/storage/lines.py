@@ -85,19 +85,13 @@ def _check_name(s: Session, name, *, own_id: str | None = None) -> str:
 # ---- 位置：记录在全书里的先后（怎么算在 timeline，这里只说记录用哪一章、哪张卡去问） ----
 
 
-def record_place(t: Timeline, rec: LineRecord) -> Place | None:
-    """记录的位置：章还在就是章现在的位置；章被删了用记下的全书章号；只挂着卡的排在卡的第一章之前。
-    什么都对不上（手动记的、没有归属）是 None。伏笔视图也按它排。"""
-    return t.place(rec.card_id, rec.chapter_id, was_chapter=rec.book_chapter, was_card_name=rec.card_name)
-
-
-def _at(place: Place | None) -> tuple[int, int]:
+def _at(place: Place | None) -> tuple[int, ...]:
     """排序用：位置不明的排在最前。"""
-    return place.at if place else (0, 0)
+    return place.at if place else ()
 
 
 def _sort_key(t: Timeline, rec: LineRecord) -> tuple:
-    return (_at(record_place(t, rec)), rec.created)
+    return (_at(t.place_of(rec)), rec.created)
 
 
 def chapter_label(s: Session, chapter_id: str) -> str:
@@ -182,9 +176,10 @@ def node_note(item: dict) -> str:
 
 
 def _record_dict(t: Timeline, rec: LineRecord, entries: list[dict], plants: list[dict]) -> dict:
-    """chapter_no 是全书第几章（没挂在章上是 0）；volume_id、volume_name 是所在的卷（不属于任何卷是 None、空串）；
+    """chapter_no 是全书第几章（没挂在章上是 0；chapter_gone 为真时是它前面那一章的号）；
+    volume_id、volume_name 是所在的卷（不属于任何卷是 None、空串）；
     label 是 "卷名·卡名·全书第 3 章"；at 是先后的键，只用来比较（位置不明是 None）。"""
-    place = record_place(t, rec)
+    place = t.place_of(rec)
     return {
         "id": rec.id,
         "text": rec.text,
@@ -194,7 +189,7 @@ def _record_dict(t: Timeline, rec: LineRecord, entries: list[dict], plants: list
         "state": rec.state,
         "card_id": rec.card_id,
         "chapter_id": rec.chapter_id,
-        "chapter_gone": rec.chapter_id is None and rec.book_chapter > 0,  # 记过章、章后来被删了
+        "chapter_gone": bool(place and place.gone),  # 记过章、章后来被删了
         "chapter_no": place.chapter_no if place else 0,
         "card_name": place.card_name if place else "",
         "volume_id": place.volume_id if place else None,
@@ -231,7 +226,7 @@ def _summaries(s: Session, lines: list[Line]) -> dict[str, dict]:
             latest[line_id] = (key, rec)
     out = {}
     for line in lines:
-        place = record_place(t, latest[line.id][1]) if line.id in latest else None
+        place = t.place_of(latest[line.id][1]) if line.id in latest else None
         is_open = line.state == "" and _is_open(closes[line.id])
         reminded = is_open and not (line.is_long or line.is_reference) and place is not None
         last_place = None
@@ -344,7 +339,7 @@ def read_line(root: Path, novel_id: str, line_id: str) -> dict:
                 "also_in": [e for e in entries[rec.id] if e["line_id"] != line_id],
                 "gap": None,
             }
-            here = bisect_left(keys, _at(record_place(t, rec)))
+            here = bisect_left(keys, _at(t.place_of(rec)))
             if rec.state == "":
                 if previous is not None:
                     item["gap"] = max(0, here - previous - 1)
@@ -595,20 +590,11 @@ def _check_closes(closes_seed_id, closes_line) -> None:
 
 
 def _plant(s: Session, rec: LineRecord, line_id: str, what) -> None:
-    """已确认的记录埋下一笔：建一行已埋的伏笔，挂这条线、指着这条记录，位置快照取记录的。"""
+    """已确认的记录埋下一笔：建一行已埋的伏笔，挂这条线、指着这条记录；位置以记录的为准（seeds._place）。"""
     # seeds -> lines，放在顶部会成环
     from novel_platform.storage import seeds
 
-    fields = {"what": what, "line_id": line_id, "record_id": rec.id}
-    if rec.chapter_id is not None:
-        fields["chapter_id"] = rec.chapter_id
-    seeds.new_seed(
-        s,
-        **fields,
-        planted=True,
-        book_chapter=rec.book_chapter,
-        card_name=rec.card_name,
-    )
+    seeds.new_seed(s, planted=True, what=what, line_id=line_id, record_id=rec.id, chapter_id=rec.chapter_id)
 
 
 def add_record(
@@ -627,7 +613,7 @@ def add_record(
     closes_line: bool = False,
     plants: list[str] | tuple = (),
 ) -> dict:
-    """在一条线上加一条记录，同时记下那一章当时是全书第几章、卡叫什么（章、卡以后被删了还有依据）。给了章就以章所属的卡为准。
+    """在一条线上加一条记录。给了章就以章所属的卡为准。
     closes_seed_id＝这个节点收了那一笔伏笔，closes_line＝收了这条线，两者至多一个。
     plants 是它埋下的东西（每笔一句），同一事务里每笔建一行已埋的伏笔；只有已确认的记录能带（待确认的没被作者认可，不进伏笔视图）。"""
     if state not in ("", PENDING):
@@ -654,8 +640,6 @@ def add_record(
             card_id = chapter.card_id
         elif card_id is not None and s.get(Card, ids.check_id(card_id, "故事卡")) is None:
             raise NotFound("找不到这张故事卡")
-        t = Timeline(s)
-        place = t.place(card_id, chapter_id)
         rec = LineRecord(
             id=ids.new_id(s),
             card_id=card_id,
@@ -666,8 +650,6 @@ def add_record(
             end=end,
             state=state,
             created=stamp(),
-            book_chapter=place.chapter_no if place else 0,
-            card_name=place.card_name if place else "",
         )
         s.add(rec)
         s.flush()
@@ -675,7 +657,7 @@ def add_record(
         s.flush()
         for what in plants:
             _plant(s, rec, line_id, what)
-        return _record_dict(t, rec, _entries_of(s, [rec.id])[rec.id], _plants_of(s, [rec.id])[rec.id])
+        return _record_dict(Timeline(s), rec, _entries_of(s, [rec.id])[rec.id], _plants_of(s, [rec.id])[rec.id])
 
 
 def set_marks(root: Path, novel_id: str, record_id: str, line_id: str, *, plants, closes) -> None:

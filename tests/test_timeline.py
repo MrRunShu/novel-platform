@@ -154,7 +154,7 @@ def test_chapters_of_a_card_not_yet_accepted_take_no_number_and_sit_before_the_n
         timeline.chapter_place(tmp_path, nid, "a" * 12)
 
 
-# ---- 位置快照：升格不影响，章被删以后才用 ----
+# ---- 章被删以后排在哪 ----
 
 
 def test_promoting_a_card_keeps_its_records_where_they_were_and_only_adds_the_volume_name(tmp_path):
@@ -169,7 +169,7 @@ def test_promoting_a_card_keeps_its_records_where_they_were_and_only_adds_the_vo
     assert (after["label"], after["chapter_no"], after["at"]) == ("新卷·丙·全书第 3 章", 3, record["at"])
 
 
-def test_a_record_of_a_deleted_chapter_keeps_the_book_chapter_number_it_was_made_at(tmp_path):
+def test_a_record_of_a_deleted_chapter_stays_right_behind_the_place_it_was_at(tmp_path):
     nid, cards, chapters, _ = _mixed(tmp_path)
     line = builders.line(tmp_path, nid, "求生")
     gone = lines.add_record(tmp_path, nid, line, "乙里的事", chapter_id=chapters["乙"])
@@ -179,8 +179,10 @@ def test_a_record_of_a_deleted_chapter_keeps_the_book_chapter_number_it_was_made
 
     first, second = lines.read_line(tmp_path, nid, line)["records"]
     assert (first["id"], second["id"]) == (kept["id"], gone["id"])
-    assert (second["chapter_gone"], second["chapter_no"], second["label"]) == (True, 2, "乙卷·乙·全书第 2 章")
-    assert timeline.chapter_numbers(tmp_path, nid)[chapters["丙"]] == 2  # 活着的章现算，不看旧号
+    assert (second["chapter_gone"], second["chapter_no"], second["label"]) == (
+        True, 1, "乙卷·乙·全书第 1 章之后（原来那一章已删）",
+    )  # fmt: skip
+    assert timeline.chapter_numbers(tmp_path, nid)[chapters["丙"]] == 2
 
 
 # ---- B19：升格、撤销升格、删卷都不丢章 ----
@@ -302,7 +304,9 @@ def test_a_record_of_a_chapter_deleted_after_chapters_were_added_in_front_is_not
     assert _seen_when_writing(tmp_path, nid, line, in_b[0]) == []
     assert _seen_when_writing(tmp_path, nid, line, in_b[1]) == []
     [record] = lines.read_line(tmp_path, nid, line)["records"]
-    assert (record["chapter_gone"], record["chapter_no"], record["label"]) == (True, 8, "B·全书第 8 章")
+    assert (record["chapter_gone"], record["chapter_no"], record["label"]) == (
+        True, 7, "B·全书第 7 章之后（原来那一章已删）",
+    )  # fmt: skip
 
 
 def test_a_record_of_a_chapter_deleted_after_a_card_was_put_in_front_keeps_its_real_place(tmp_path):
@@ -315,10 +319,10 @@ def test_a_record_of_a_chapter_deleted_after_a_card_was_put_in_front_keeps_its_r
     chapterstore.delete_chapter(tmp_path, nid, b, in_b[2])
 
     assert _seen_when_writing(tmp_path, nid, line, in_b[1]) == []
-    assert lines.read_line(tmp_path, nid, line)["records"][0]["chapter_no"] == 9
+    assert lines.read_line(tmp_path, nid, line)["records"][0]["chapter_no"] == 8
 
 
-def test_deleting_a_card_or_a_volume_also_records_where_its_chapters_were_at_that_moment(tmp_path):
+def test_deleting_a_volume_puts_what_happened_in_it_behind_the_card_in_front(tmp_path):
     nid, a, b, in_b, line = _two_cards(tmp_path)
     seed = seeds.add_seed(tmp_path, nid, "墙上的猎枪", chapter_id=in_b[1])
     with novels.session(tmp_path, nid) as s:
@@ -329,6 +333,6 @@ def test_deleting_a_card_or_a_volume_also_records_where_its_chapters_were_at_tha
     shelf.delete_volume(tmp_path, nid, volume)
 
     [record] = lines.read_line(tmp_path, nid, line)["records"]
-    assert (record["chapter_no"], record["card_name"]) == (6, "B")
+    assert (record["chapter_no"], record["card_name"]) == (3, "A")
     [listed] = seeds.list_seeds(tmp_path, nid)
-    assert listed["chapter_label"] == "B·全书第 5 章"
+    assert listed["chapter_label"] == "A·全书第 3 章之后（原来那一章已删）"

@@ -13,8 +13,11 @@
   novels   小说目录和书对象的增删改查、库会话、断点库、页面选的模型
   ids      全书所有对象共用的 id 空间
   docs     设定、派系与人物（库里的对象，派系的整份文本与结构互转）
+  kinds、entries、characters  设定的新存法：种类、条目和小规则、人物和他的各项（新建）
+  setting_fields、setting_edit、setting_changes、setting_history  它们有哪些格子；改、收下、拒绝；跟着章的变化；变化记录
+  setting_view、setting_text  按谁看、看哪个时候读设定；写成给模型看的文字
   shelf    卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后）
-  timeline 故事的先后和全书第几章（只读，现算）
+  timeline 故事的先后和全书第几章（现算）；章被删时，挂在上面的事接到前一章后面
   volumestore、cardstore、chapterstore  卷、故事卡、章各自的格子；章的正文文件在 chapterstore
   mdsections  卡纲、卷纲的分节文字怎么读怎么改（纯函数）
   checks   几种对象共用的格子校验

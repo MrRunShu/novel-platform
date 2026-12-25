@@ -42,6 +42,11 @@ class Book(Base):
     genres: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 开书第 1 站后还欠着哪一步挑选："point"（卖点）、"title"（书名）、""（不欠）。记在库里，作者离开页面后还能找回来
     pitch_step: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 蓝本：主模板。每一类来自哪份在 kinds.template_id
+    world_template: Mapped[str] = mapped_column(Text, default="", server_default="")
+    tags: Mapped[dict] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )  # {genre 流派, power 力量的路数, tone 基调}
 
 
 class Volume(Base):
@@ -270,26 +275,31 @@ class Line(Base):
     people_note: Mapped[str] = mapped_column(Text, default="", server_default="")  # 涉及的主要人物，关系怎么变
 
 
-class LineRecord(Base):
+class _OnChapter:
+    """挂在某一章上的事。章被删后 chapter_id 变空，改看它接在谁后面：lost_after 是 "chapter:<id>"、"card:<id>"（卡的开头）
+    或 "book"（全书开头），lost_order 从 1 起、排同一处的几件；0＝没丢过章。只由 timeline.let_go 写、timeline 读。
+    lost_after 用 JSON 列：退回改动时，靠 JSON 列里的 id 认出这一章还有东西接着，不会把它删掉。"""
+
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    lost_after: Mapped[str | None] = mapped_column(JSON(none_as_null=True), default=None)
+    lost_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+
+class LineRecord(_OnChapter, Base):
     """线上的一条记录（线上的一个节点）：原文一段。它在每条线上各有一行 line_entries（收了什么记在那里）。
     它埋下的伏笔是 seeds.record_id 指着它的行（只有已确认的记录有）。
-    start/end 是原文在该章正文里的位置，不往正文里写标签。卡、章被删时记录留下，只是失去归属，
-    所以创建时把那一章当时是全书第几章存成快照（book_chapter），章被删以后排序和"隔了 N 章"还有依据。
-    章还在时不看快照，位置一律由 timeline 现算。"""
+    start/end 是原文在该章正文里的位置，不往正文里写标签。卡、章被删时记录留下，位置见 _OnChapter。"""
 
     __tablename__ = "line_records"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
-    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     text: Mapped[str] = mapped_column(Text, default="")
     note: Mapped[str] = mapped_column(Text, default="")
     start: Mapped[int | None] = mapped_column(Integer, default=None)
     end: Mapped[int | None] = mapped_column(Integer, default=None)
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
-    book_chapter: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0＝没挂在章上
-    card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class LineEntry(Base):
@@ -307,10 +317,9 @@ class LineEntry(Base):
     closes_line: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
-class Seed(Base):
+class Seed(_OnChapter, Base):
     """伏笔：可以不挂线。"收了没"不存，由收了它的节点算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
-    planted 为假的是规划里计划埋的（跟着章走，章被重新规划或删除时一起清）。book_chapter 是埋下时那一章是全书第几章，
-    只对 planted 的有意义、只在那一章被删以后用。"""
+    planted 为假的是规划里计划埋的（跟着章走，章被重新规划或删除时一起清）。"""
 
     __tablename__ = "seeds"
 
@@ -318,12 +327,9 @@ class Seed(Base):
     what: Mapped[str] = mapped_column(Text)  # 埋了什么
     plan_close: Mapped[str] = mapped_column(Text, default="", server_default="")  # 打算在哪收
     line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
-    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     close_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     record_id: Mapped[str | None] = mapped_column(ForeignKey("line_records.id", ondelete="SET NULL"), default=None)
     planted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    book_chapter: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0＝没挂在章上
-    card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -401,6 +407,154 @@ class ResourceChange(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
+
+
+# ---- 设定（新的存法）----
+# 种类 -> 条目 -> 小规则；人物 -> 他的能力、状态、资源、关系；会跟着章变的，变化都在 setting_changes 一张表里。
+# 行上的那一格是故事开场时的样子，之后每变一次在变化表里加一行；某一章时是什么样，由 setting_view 现算。
+# 没有外键的引用一律写成 "entry:<id>" 这样的字符串放在 JSON 列里：指着的东西没了，读的时候当没有这一条。
+
+
+class Kind(Base):
+    """设定的种类。内置的 id 固定（kinds.BUILTIN），每本书都一样；作者能自己加。"""
+
+    __tablename__ = "kinds"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)  # 只管先后，允许有空号；下面几张表的也是
+    name: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(Text, default="")  # 装什么，一句话
+    card_style: Mapped[str] = mapped_column(Text, default="")  # 卡面样子，取值见 kinds.CARD_STYLES
+    initial: Mapped[str] = mapped_column(Text, default="")  # 目录小章上的那个字
+    template_id: Mapped[str] = mapped_column(Text, default="")  # 蓝本：这一类来自哪份世界模板；空＝不是模板带来的
+
+
+class Entry(Base):
+    """一条设定；势力、种族、规则也都是条目。state：空＝正式的，pending＝AI 写的等作者点头，rejected＝作者不要的
+    （留着，好告诉 AI 别再提）。"""
+
+    __tablename__ = "entries"
+    __table_args__ = (Index("ix_entries_kind_position", "kind_id", "position"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind_id: Mapped[str] = mapped_column(ForeignKey("kinds.id", ondelete="RESTRICT"))
+    position: Mapped[int] = mapped_column(Integer)  # 作者能上下挪；历史一类就是先后
+    name: Mapped[str] = mapped_column(Text)
+    intro: Mapped[str] = mapped_column(Text, default="")  # 介绍，平常是一句话
+    happened: Mapped[str] = mapped_column(Text, default="")  # 发生在什么时候，只有历史用
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    links: Mapped[list[str]] = mapped_column(JSON, default=list)  # 关联的条目、人物
+    later: Mapped[str] = mapped_column(Text, default="")  # 以后的打算：推演看得到，写章看不到
+    spare: Mapped[bool] = mapped_column(Boolean, default=False)  # 备用：AI 不读
+    hinders: Mapped[bool] = mapped_column(Boolean, default=False)  # 是会拦住主角的规矩
+    source: Mapped[str] = mapped_column(Text, default="self")  # self 作者 / ai / template 世界模板带来的
+    template_id: Mapped[str] = mapped_column(Text, default="")
+    template_text: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 模板里的原样
+    change_note: Mapped[str] = mapped_column(Text, default="")  # 本书改了它的什么
+    from_step: Mapped[str] = mapped_column(Text, default="")  # 推演到哪一步冒出来的（步的 id）
+    state: Mapped[str] = mapped_column(Text, default="")
+    # AI 改了已有的条目、等作者点头时：改之前的样子（形状见 setting_edit）。空＝这一条是新写的
+    prev: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    created: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[str] = mapped_column(Text, default="")
+
+
+class EntryRule(Base):
+    """条目的一条小规则，能单条待确认。text 是开场时的，后来变成什么样、哪一章起没有了，也在变化表里。"""
+
+    __tablename__ = "entry_rules"
+    __table_args__ = (Index("ix_entry_rules_entry_position", "entry_id", "position"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    entry_id: Mapped[str] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
+
+
+class Character(Base):
+    """人物。不挂在势力下面：归属是 main、others 两格引用，势力删了人还在，只是变成未分配。state、prev 同 Entry。"""
+
+    __tablename__ = "characters"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    tier: Mapped[str] = mapped_column(Text, default="")  # 档位，取值见 setting_fields.PersonCells；空＝没定
+    intro: Mapped[str] = mapped_column(Text, default="")  # 一句话说清他是个什么样的人
+    main: Mapped[str | None] = mapped_column(JSON(none_as_null=True), default=None)  # 主要归属；空＝未分配
+    others: Mapped[list[str]] = mapped_column(JSON, default=list)  # 其他归属
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)  # 性格标签
+    manner: Mapped[str] = mapped_column(Text, default="")  # 办事方式
+    identity: Mapped[str] = mapped_column(Text, default="")  # 身份和经历
+    stance: Mapped[str] = mapped_column(Text, default="")  # 立场
+    last_resort: Mapped[str] = mapped_column(Text, default="")  # 底牌
+    secret: Mapped[str] = mapped_column(Text, default="")  # 秘密：不给写章看
+    later: Mapped[str] = mapped_column(Text, default="")
+    spare: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str] = mapped_column(Text, default="self")  # self / ai
+    from_step: Mapped[str] = mapped_column(Text, default="")
+    state: Mapped[str] = mapped_column(Text, default="")
+    prev: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    created: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[str] = mapped_column(Text, default="")
+
+
+class PersonItem(Base):
+    """人物的一样能力、状态、资源，或他和另一个人的关系（只记他这一边怎么看）。
+    这里只有不变的部分；现在是什么样、有多少、什么时候得来的，全在变化表里。没有变化就等于还没有这样东西。"""
+
+    __tablename__ = "person_items"
+    __table_args__ = (Index("ix_person_items_person", "person_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"))
+    column: Mapped[str] = mapped_column(Text)  # 能力 / 状态 / 资源 / 关系
+    name: Mapped[str] = mapped_column(Text, default="")  # 关系没有名字
+    to_person_id: Mapped[str | None] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), default=None)
+    note: Mapped[str] = mapped_column(Text, default="")
+    unit: Mapped[str] = mapped_column(Text, default="")  # 数量的单位，只有资源用
+    # 是哪一条设定（"entry:<id>"），或力量体系里的哪一项（路径，见 abilities.check_ref）
+    link: Mapped[str | list | None] = mapped_column(JSON(none_as_null=True), default=None)
+    from_step: Mapped[str] = mapped_column(Text, default="")
+    state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class SettingChange(_OnChapter, Base):
+    """一次变化：哪样东西（entry_id、rule_id、person_id、item_id 恰好一个）的哪一栏，从哪里起，变成什么。
+    “从什么变来”不存：就是前一次变成的样子，中间改一条、删一条，前后自己接上。
+
+    place 说从哪里起：opening 开场就有；chapter 从 chapter_id 那一章起；unset 没填（不算数，等作者补）。
+    章被删以后 place 仍是 chapter，不会变成“开场就有”；那时排在哪见 _OnChapter。"""
+
+    __tablename__ = "setting_changes"
+    __table_args__ = (
+        Index("ix_setting_changes_entry", "entry_id"),
+        Index("ix_setting_changes_rule", "rule_id"),
+        Index("ix_setting_changes_person", "person_id"),
+        Index("ix_setting_changes_item", "item_id"),
+        Index("ix_setting_changes_chapter", "chapter_id"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    entry_id: Mapped[str | None] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), default=None)
+    rule_id: Mapped[str | None] = mapped_column(ForeignKey("entry_rules.id", ondelete="CASCADE"), default=None)
+    person_id: Mapped[str | None] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), default=None)
+    item_id: Mapped[str | None] = mapped_column(ForeignKey("person_items.id", ondelete="CASCADE"), default=None)
+    field: Mapped[str] = mapped_column(Text)  # 哪一栏，见 setting_fields
+    value: Mapped[str | list | None] = mapped_column(JSON(none_as_null=True), default=None)  # 变成什么
+    power: Mapped[list | None] = mapped_column(JSON(none_as_null=True), default=None)  # 变成力量体系里的哪一项
+    delta: Mapped[float | None] = mapped_column(Float, default=None)  # 数量的增减；现在有多少是一路加起来的
+    status: Mapped[str] = mapped_column(Text, default="")  # 资源变成了：持有 / 待卖 / 已升级 / 已用完；空＝没变
+    good: Mapped[bool | None] = mapped_column(Boolean, default=None)  # 状态对他有利还是不利；空＝没说
+    ended: Mapped[bool] = mapped_column(Boolean, default=False)  # 从这里起就没有了
+    place: Mapped[str] = mapped_column(Text)
+    why: Mapped[str] = mapped_column(Text, default="")
+    quote: Mapped[str] = mapped_column(Text, default="")  # 正文里的原句
+    start: Mapped[int | None] = mapped_column(Integer, default=None)  # 原句在那一章正文里的起止
+    end: Mapped[int | None] = mapped_column(Integer, default=None)
+    state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
+    created: Mapped[str] = mapped_column(Text, default="")  # 登记时间：同一章里几次变化按它排先后
 
 
 class ChatSession(Base):

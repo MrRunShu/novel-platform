@@ -15,7 +15,7 @@ STALE = "文档在这之后被改过，请重新提"
 REFUSED = "这几处在改动之后又被改过，不能直接撤销"
 _KIND = {"rule": "规则", "system": "体系", "layer": "层", "item": "条目"}
 _FIELD = {
-    "name": "名字", "text": "说明", "applies_to": "适用对象", "range": "数字范围", "predecessor": "前身",
+    "name": "名字", "text": "说明", "later": "以后的打算", "applies_to": "适用对象", "range": "数字范围", "predecessor": "前身",
     "shared": "是否共用", "realistic": "现实向", "supernatural": "超常设定",
 }  # fmt: skip
 
