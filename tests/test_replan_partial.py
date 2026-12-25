@@ -11,7 +11,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, db, plan, resources
+from novel_platform.storage import cardplan, cardstore, chapterstore, db, resources, shelf
 from novel_platform.storage.models import Card, Faction, Person, Shift
 
 OLD_TASKS = ["第1章要做的事", "第2章要做的事", "第3章要做的事", "作者手加的老任务"]
@@ -59,32 +59,31 @@ def seeded(tmp_path, responses):
     fake = HookChat(responses=[plan_reply(3), *responses])
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", "# 入山\n\n主角入山拜师", volume=vol)
-    svc.plan_card_chapters(nid, vol, card)
-    svc.accept(nid, vol, card)
-    plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task=OLD_TASKS[3])
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
+    svc.plan_card_chapters(nid, card)
+    svc.accept(nid, card)
+    chapterstore.add_planned_chapter(tmp_path, nid, card, task=OLD_TASKS[3])
     fake.calls.clear()
-    return svc, nid, vol, card, fake
+    return svc, nid, card, fake
 
 
-def rows(tmp_path, nid, vol, card):
-    return plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)
+def rows(tmp_path, nid, card):
+    return chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
 
 
-def shape(tmp_path, nid, vol, card):
+def shape(tmp_path, nid, card):
     """章的完整记录（去掉位置以外会变的东西），用来比较"还原成规划前的样子"。"""
-    sources = plan.chapter_sources(tmp_path, nid, card, volume=vol)
+    sources = chapterstore.chapter_sources(tmp_path, nid, card)
     return [
         (c["id"], c["position"], c["status"], sources[c["id"]], c["task"], c["end_state"])
-        for c in rows(tmp_path, nid, vol, card)
+        for c in rows(tmp_path, nid, card)
     ]
 
 
 def test_existing_chapters_and_who_wrote_them_go_into_the_model_input(tmp_path):
-    svc, nid, vol, card, fake = seeded(tmp_path, [reply(keep(1), keep(2))])
-    svc.plan_card_chapters(nid, vol, card)
+    svc, nid, card, fake = seeded(tmp_path, [reply(keep(1), keep(2))])
+    svc.plan_card_chapters(nid, card)
     system, user = fake.calls[0]
     assert "【现有章表】" in user
     assert "第 1 章（AI 规划的）：功能：第1章要做的事；章末情形：第1章停在这里" in user
@@ -93,17 +92,17 @@ def test_existing_chapters_and_who_wrote_them_go_into_the_model_input(tmp_path):
 
 
 def test_keep_some_rewrite_one_add_one(tmp_path):
-    svc, nid, vol, card, _ = seeded(
+    svc, nid, card, _ = seeded(
         tmp_path,
         [reply(keep(1), chapter("改写后的第二章", 改写第几章=2), keep(3), chapter("全新的一章"))],
     )
-    before = {c["position"]: c for c in rows(tmp_path, nid, vol, card)}
-    sources_before = plan.chapter_sources(tmp_path, nid, card, volume=vol)
-    done = svc.plan_card_chapters(nid, vol, card)
-    sources_after = plan.chapter_sources(tmp_path, nid, card, volume=vol)
+    before = {c["position"]: c for c in rows(tmp_path, nid, card)}
+    sources_before = chapterstore.chapter_sources(tmp_path, nid, card)
+    done = svc.plan_card_chapters(nid, card)
+    sources_after = chapterstore.chapter_sources(tmp_path, nid, card)
     assert done["chapters"] == 4
     assert done["summary"].startswith("保留第 1、3 章，改写了第 2 章，新增第 4 章")
-    after = rows(tmp_path, nid, vol, card)
+    after = rows(tmp_path, nid, card)
     assert [c["position"] for c in after] == [1, 2, 3, 4]
     assert after[0]["id"] == before[1]["id"] and after[2]["id"] == before[3]["id"]  # 沿用的章记录不变
     for no, new in ((1, after[0]), (3, after[2])):  # 内容取库里的，不是模型复述的
@@ -117,27 +116,27 @@ def test_keep_some_rewrite_one_add_one(tmp_path):
     assert after[3]["task"] == "全新的一章" and after[3]["id"] not in {c["id"] for c in before.values()}
     assert before[4]["id"] not in {c["id"] for c in after}  # 没被沿用也没被改写的现有章被删掉
     assert after[3]["end_state"] == "魔物扑上来的前一刻。"
-    got = cardplan.read_plan(tmp_path, nid, card, volume=vol)
+    got = cardplan.read_plan(tmp_path, nid, card)
     assert [c["position"] for c in got["chapters"]] == [1, 2, 3, 4]
 
 
 def test_keeping_nothing_is_a_full_replan(tmp_path):
-    svc, nid, vol, card, _ = seeded(tmp_path, [reply(chapter("甲"), chapter("乙"))])
-    before = {c["id"] for c in rows(tmp_path, nid, vol, card)}
-    done = svc.plan_card_chapters(nid, vol, card)
+    svc, nid, card, _ = seeded(tmp_path, [reply(chapter("甲"), chapter("乙"))])
+    before = {c["id"] for c in rows(tmp_path, nid, card)}
+    done = svc.plan_card_chapters(nid, card)
     assert done["summary"].startswith("重新排了 2 章")
-    after = rows(tmp_path, nid, vol, card)
+    after = rows(tmp_path, nid, card)
     assert [c["task"] for c in after] == ["甲", "乙"] and not before & {c["id"] for c in after}
 
 
 def test_a_kept_chapter_may_move_but_only_with_a_reason(tmp_path):
     moved = reply(keep(3), keep(1))
     explained = reply(keep(3), keep(1, 理由="第 1 章的事要放在第 3 章之后"))
-    svc, nid, vol, card, fake = seeded(tmp_path, [moved, explained])
-    ids = {c["position"]: c["id"] for c in rows(tmp_path, nid, vol, card)}
-    svc.plan_card_chapters(nid, vol, card)  # 第一次缺理由，被当格式错误重问
+    svc, nid, card, fake = seeded(tmp_path, [moved, explained])
+    ids = {c["position"]: c["id"] for c in rows(tmp_path, nid, card)}
+    svc.plan_card_chapters(nid, card)  # 第一次缺理由，被当格式错误重问
     assert len(fake.calls) == 2 and "理由" in fake.calls[1][1]
-    assert [c["id"] for c in rows(tmp_path, nid, vol, card)] == [ids[3], ids[1]]
+    assert [c["id"] for c in rows(tmp_path, nid, card)] == [ids[3], ids[1]]
 
 
 @pytest.mark.parametrize(
@@ -152,61 +151,57 @@ def test_a_kept_chapter_may_move_but_only_with_a_reason(tmp_path):
     ids=["missing-number", "reused-twice", "reused-and-rewritten", "rewrite-missing-number", "empty-new-chapter"],
 )
 def test_bad_reuse_is_retried_as_a_format_error_then_gives_up_without_touching_the_card(tmp_path, bad, message):
-    svc, nid, vol, card, fake = seeded(tmp_path, [bad, bad, bad])
-    before = shape(tmp_path, nid, vol, card)
-    card_before = plan.read_card(tmp_path, nid, card, volume=vol)
+    svc, nid, card, fake = seeded(tmp_path, [bad, bad, bad])
+    before = shape(tmp_path, nid, card)
+    card_before = cardstore.read_card(tmp_path, nid, card)
     with pytest.raises(AgentOutputError, match=message):
-        svc.plan_card_chapters(nid, vol, card)
+        svc.plan_card_chapters(nid, card)
     assert len(fake.calls) == 3  # 第一次加最多再问 2 次
-    assert shape(tmp_path, nid, vol, card) == before
-    assert plan.read_card(tmp_path, nid, card, volume=vol) == card_before
+    assert shape(tmp_path, nid, card) == before
+    assert cardstore.read_card(tmp_path, nid, card) == card_before
 
 
 def test_reuse_is_refused_when_the_card_has_no_chapters(tmp_path):
     fake = FakeChat(responses=[reply(keep(1), chapter("x"))] * 3)
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", "# 入山\n\n主角入山拜师", volume=vol)
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
     with pytest.raises(AgentOutputError, match="没有章表"):
-        svc.plan_card_chapters(nid, vol, card)
-    assert rows(tmp_path, nid, vol, card) == []
+        svc.plan_card_chapters(nid, card)
+    assert rows(tmp_path, nid, card) == []
 
 
 def test_cells_the_author_touched_stay_and_kept_chapters_keep_the_authors_text(tmp_path):
-    svc, nid, vol, card, _ = seeded(tmp_path, [reply(keep(4), chapter("新的"), 终点="模型想改的终点")])
-    plan.set_card_endpoint(tmp_path, nid, card, "作者定的终点", volume=vol)  # 作者亲手改：记"作者改过"
-    plan.update_chapter(
-        tmp_path, nid, card, rows(tmp_path, nid, vol, card)[0]["id"], {"task": "作者改过的任务"}, volume=vol
-    )
-    svc.plan_card_chapters(nid, vol, card)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == "作者定的终点"
-    assert rows(tmp_path, nid, vol, card)[0]["task"] == OLD_TASKS[3]  # 沿用的第 4 章内容没变
+    svc, nid, card, _ = seeded(tmp_path, [reply(keep(4), chapter("新的"), 终点="模型想改的终点")])
+    cardstore.set_card_endpoint(tmp_path, nid, card, "作者定的终点")  # 作者亲手改：记"作者改过"
+    chapterstore.update_chapter(tmp_path, nid, card, rows(tmp_path, nid, card)[0]["id"], {"task": "作者改过的任务"})
+    svc.plan_card_chapters(nid, card)
+    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == "作者定的终点"
+    assert rows(tmp_path, nid, card)[0]["task"] == OLD_TASKS[3]  # 沿用的第 4 章内容没变
 
 
 def test_rejecting_restores_the_whole_plan_including_kept_chapters(tmp_path):
-    svc, nid, vol, card, _ = seeded(
+    svc, nid, card, _ = seeded(
         tmp_path, [reply(keep(1), chapter("改写后的第二章", 改写第几章=2), keep(3), chapter("全新的一章"))]
     )
-    before = shape(tmp_path, nid, vol, card)
-    plan_before = cardplan.read_plan(tmp_path, nid, card, volume=vol)
-    svc.plan_card_chapters(nid, vol, card)
-    assert shape(tmp_path, nid, vol, card) != before
-    svc.reject(nid, vol, card)
-    assert shape(tmp_path, nid, vol, card) == before
-    assert cardplan.read_plan(tmp_path, nid, card, volume=vol) == plan_before
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["pending"] == ""
+    before = shape(tmp_path, nid, card)
+    plan_before = cardplan.read_plan(tmp_path, nid, card)
+    svc.plan_card_chapters(nid, card)
+    assert shape(tmp_path, nid, card) != before
+    svc.reject(nid, card)
+    assert shape(tmp_path, nid, card) == before
+    assert cardplan.read_plan(tmp_path, nid, card) == plan_before
+    assert cardstore.read_card(tmp_path, nid, card)["pending"] == ""
 
 
 def test_input_without_existing_chapters_is_exactly_the_old_input(tmp_path):
     fake = FakeChat(responses=[plan_reply(3)])
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", "# 入山\n\n主角入山拜师", volume=vol)
-    svc.plan_card_chapters(nid, vol, card)
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
+    svc.plan_card_chapters(nid, card)
     system, user = fake.calls[0]
     assert "现有章表" not in user and not user.endswith("\n")
     kwargs = {"card_body": "x", "idea": "", "answers": [], "outline": "", "settings": [], "people": []}
@@ -234,8 +229,8 @@ def test_summary_wording():
 def test_summary_goes_to_the_change_log(tmp_path):
     from novel_platform.storage import changes
 
-    svc, nid, vol, card, _ = seeded(tmp_path, [reply(keep(1), keep(2), chapter("新"), 缺信息的问题=["谁？"])])
-    done = svc.plan_card_chapters(nid, vol, card)
+    svc, nid, card, _ = seeded(tmp_path, [reply(keep(1), keep(2), chapter("新"), 缺信息的问题=["谁？"])])
+    done = svc.plan_card_chapters(nid, card)
     assert done["summary"].startswith("保留第 1、2 章，新增第 3 章。AI 规划时有 1 个问题没法定")
     assert done["summary"] in [r["summary"] for r in changes.read_changes(tmp_path, nid)]
 
@@ -243,62 +238,61 @@ def test_summary_goes_to_the_change_log(tmp_path):
 # ---- 规划期间章表被改：沿用按位置号取，落库时核对章 id ----
 
 
-def _snapshot_of_card(tmp_path, nid, vol, card):
+def _snapshot_of_card(tmp_path, nid, card):
     return (
-        shape(tmp_path, nid, vol, card),
-        plan.read_card(tmp_path, nid, card, volume=vol),
-        cardplan.read_plan(tmp_path, nid, card, volume=vol),
+        shape(tmp_path, nid, card),
+        cardstore.read_card(tmp_path, nid, card),
+        cardplan.read_plan(tmp_path, nid, card),
     )
 
 
-def _author_acts_during_planning(fake, tmp_path, nid, vol, card, act) -> dict:
+def _author_acts_during_planning(fake, tmp_path, nid, card, act) -> dict:
     """模型被调用时作者先动手（act），并记下动完之后的样子；落库被拒时库里应该还是这个样子。"""
     seen: dict = {}
 
     def hook():
         act()
-        seen["state"] = _snapshot_of_card(tmp_path, nid, vol, card)
+        seen["state"] = _snapshot_of_card(tmp_path, nid, card)
 
     fake.hook = hook
     return seen
 
 
 def test_a_chapter_deleted_while_the_model_was_working_refuses_the_whole_plan(tmp_path):
-    svc, nid, vol, card, fake = seeded(tmp_path, [reply(keep(1), keep(2))])
-    first = rows(tmp_path, nid, vol, card)[0]["id"]
+    svc, nid, card, fake = seeded(tmp_path, [reply(keep(1), keep(2))])
+    first = rows(tmp_path, nid, card)[0]["id"]
     seen = _author_acts_during_planning(
-        fake, tmp_path, nid, vol, card, lambda: plan.delete_chapter(tmp_path, nid, vol, card, first)
+        fake, tmp_path, nid, card, lambda: chapterstore.delete_chapter(tmp_path, nid, card, first)
     )
     with pytest.raises(InvalidInput, match="规划期间章表变了，请重新规划"):
-        svc.plan_card_chapters(nid, vol, card)
-    assert len(rows(tmp_path, nid, vol, card)) == 3  # 删章生效了
-    assert _snapshot_of_card(tmp_path, nid, vol, card) == seen["state"]  # 规划一点没改
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["pending"] == ""
+        svc.plan_card_chapters(nid, card)
+    assert len(rows(tmp_path, nid, card)) == 3  # 删章生效了
+    assert _snapshot_of_card(tmp_path, nid, card) == seen["state"]  # 规划一点没改
+    assert cardstore.read_card(tmp_path, nid, card)["pending"] == ""
 
 
 def test_a_chapter_added_while_the_model_was_working_refuses_the_plan_too(tmp_path):
     # 不拒绝的话，作者刚加的章不在沿用也不在改写里，会被当成"被删掉"悄悄丢掉
-    svc, nid, vol, card, fake = seeded(tmp_path, [reply(keep(1), keep(2))])
+    svc, nid, card, fake = seeded(tmp_path, [reply(keep(1), keep(2))])
     seen = _author_acts_during_planning(
         fake,
         tmp_path,
         nid,
-        vol,
         card,
-        lambda: plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="期间加的"),
+        lambda: chapterstore.add_planned_chapter(tmp_path, nid, card, task="期间加的"),
     )
     with pytest.raises(InvalidInput, match="规划期间章表变了"):
-        svc.plan_card_chapters(nid, vol, card)
-    assert [c["task"] for c in rows(tmp_path, nid, vol, card)][-1] == "期间加的"
-    assert _snapshot_of_card(tmp_path, nid, vol, card) == seen["state"]
+        svc.plan_card_chapters(nid, card)
+    assert [c["task"] for c in rows(tmp_path, nid, card)][-1] == "期间加的"
+    assert _snapshot_of_card(tmp_path, nid, card) == seen["state"]
 
 
 def test_a_full_replan_does_not_depend_on_the_old_chapters(tmp_path):
-    svc, nid, vol, card, fake = seeded(tmp_path, [reply(chapter("甲"), chapter("乙"))])
-    first = rows(tmp_path, nid, vol, card)[0]["id"]
-    fake.hook = lambda: plan.delete_chapter(tmp_path, nid, vol, card, first)
-    assert svc.plan_card_chapters(nid, vol, card)["chapters"] == 2
-    assert [c["task"] for c in rows(tmp_path, nid, vol, card)] == ["甲", "乙"]
+    svc, nid, card, fake = seeded(tmp_path, [reply(chapter("甲"), chapter("乙"))])
+    first = rows(tmp_path, nid, card)[0]["id"]
+    fake.hook = lambda: chapterstore.delete_chapter(tmp_path, nid, card, first)
+    assert svc.plan_card_chapters(nid, card)["chapters"] == 2
+    assert [c["task"] for c in rows(tmp_path, nid, card)] == ["甲", "乙"]
 
 
 # ---- 沿用章的人物状态变化和资源变化 ----
@@ -306,44 +300,41 @@ def test_a_full_replan_does_not_depend_on_the_old_chapters(tmp_path):
 
 def seeded_with_changes(tmp_path, responses):
     """seeded 再加一个人物罗兰：第 1 章有一条人物状态变化和一条资源变化，第 2 章有一条资源变化。"""
-    svc, nid, vol, card, fake = seeded(tmp_path, responses)
+    svc, nid, card, fake = seeded(tmp_path, responses)
     with db.session(tmp_path, nid) as s:
         s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
         s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name="罗兰", body="少年"))
     resources.add_resource(tmp_path, nid, fake_id("per"), "银币")
-    first, second = (c["id"] for c in rows(tmp_path, nid, vol, card)[:2])
+    first, second = (c["id"] for c in rows(tmp_path, nid, card)[:2])
     cardplan.add_shift(
         tmp_path,
         nid,
         card,
         {"kind": "person", "person_id": fake_id("per"), "chapter_id": first, "before": "怕", "after": "不怕"},
-        volume=vol,
     )
     with db.session(tmp_path, nid) as s:
         s.get(Card, card).planned_resources = [
             {"person_id": fake_id("per"), "resource": "银币", "kind": "使用", "chapter_id": first, "note": "买路"},
             {"person_id": fake_id("per"), "resource": "银币", "kind": "使用", "chapter_id": second, "note": "第二章"},
         ]
-    return svc, nid, vol, card, fake, first, second
+    return svc, nid, card, fake, first, second
 
 
-def person_shifts(tmp_path, nid, vol, card):
-    return [s for s in cardplan.read_plan(tmp_path, nid, card, volume=vol)["shifts"] if s["kind"] == "person"]
+def person_shifts(tmp_path, nid, card):
+    return [s for s in cardplan.read_plan(tmp_path, nid, card)["shifts"] if s["kind"] == "person"]
 
 
-def position_of(tmp_path, nid, vol, card, chapter_id):
-    return next(c["position"] for c in rows(tmp_path, nid, vol, card) if c["id"] == chapter_id)
+def position_of(tmp_path, nid, card, chapter_id):
+    return next(c["position"] for c in rows(tmp_path, nid, card) if c["id"] == chapter_id)
 
 
 def test_kept_chapters_keep_their_shifts_and_resource_changes_under_the_new_number(tmp_path):
-    svc, nid, vol, card, _fake, first, second = seeded_with_changes(
-        tmp_path, [reply(chapter("新开头"), keep(1), keep(2))]
-    )
-    svc.plan_card_chapters(nid, vol, card)
-    shifts = person_shifts(tmp_path, nid, vol, card)
+    svc, nid, card, _fake, first, second = seeded_with_changes(tmp_path, [reply(chapter("新开头"), keep(1), keep(2))])
+    svc.plan_card_chapters(nid, card)
+    shifts = person_shifts(tmp_path, nid, card)
     assert [(s["chapter_id"], s["before"], s["after"]) for s in shifts] == [(first, "怕", "不怕")]
-    assert position_of(tmp_path, nid, vol, card, first) == 2  # 第 1 章挪到了第 2 位，变化跟着走
-    planned = cardplan.read_plan(tmp_path, nid, card, volume=vol)["planned_resources"]
+    assert position_of(tmp_path, nid, card, first) == 2  # 第 1 章挪到了第 2 位，变化跟着走
+    planned = cardplan.read_plan(tmp_path, nid, card)["planned_resources"]
     assert sorted((r["chapter_id"], r["position"], r["note"]) for r in planned) == sorted(
         [(first, 2, "买路"), (second, 3, "第二章")]
     )
@@ -353,7 +344,7 @@ def test_rewritten_and_new_chapters_take_the_models_changes_and_kept_ones_ignore
     shift = {"人物": "罗兰", "从": "冷", "到": "暖", "发生在章": 1}
     gain = {"人物": "罗兰", "资源": "钥匙", "变化": "获得", "发生在章": 3, "说明": "新增章里得到"}
     stray = {"人物": "罗兰", "从": "多余", "到": "多余", "发生在章": 2}  # 指向沿用章：不采用
-    svc, nid, vol, card, _fake, _first, _second = seeded_with_changes(
+    svc, nid, card, _fake, _first, _second = seeded_with_changes(
         tmp_path,
         [
             reply(
@@ -365,11 +356,11 @@ def test_rewritten_and_new_chapters_take_the_models_changes_and_kept_ones_ignore
             )
         ],
     )
-    svc.plan_card_chapters(nid, vol, card)
-    shifts = person_shifts(tmp_path, nid, vol, card)
+    svc.plan_card_chapters(nid, card)
+    shifts = person_shifts(tmp_path, nid, card)
     assert [(s["before"], s["after"]) for s in shifts] == [("冷", "暖")]  # 被改写的第 1 章原来的变化没了
-    assert position_of(tmp_path, nid, vol, card, shifts[0]["chapter_id"]) == 1
-    planned = cardplan.read_plan(tmp_path, nid, card, volume=vol)["planned_resources"]
+    assert position_of(tmp_path, nid, card, shifts[0]["chapter_id"]) == 1
+    planned = cardplan.read_plan(tmp_path, nid, card)["planned_resources"]
     assert sorted((r["resource"], r["position"], r["note"]) for r in planned) == [
         ("钥匙", 3, "新增章里得到"),
         ("银币", 2, "第二章"),  # 沿用的第 2 章（现在第 2 位）的资源变化留着
@@ -377,20 +368,18 @@ def test_rewritten_and_new_chapters_take_the_models_changes_and_kept_ones_ignore
 
 
 def test_rejecting_restores_the_changes_of_kept_chapters_too(tmp_path):
-    svc, nid, vol, card, _fake, first, _second = seeded_with_changes(
-        tmp_path, [reply(chapter("新开头"), keep(1), keep(2))]
-    )
-    before = _snapshot_of_card(tmp_path, nid, vol, card)
-    svc.plan_card_chapters(nid, vol, card)
-    assert _snapshot_of_card(tmp_path, nid, vol, card) != before
-    svc.reject(nid, vol, card)
-    assert _snapshot_of_card(tmp_path, nid, vol, card) == before
-    assert [s["chapter_id"] for s in person_shifts(tmp_path, nid, vol, card)] == [first]
+    svc, nid, card, _fake, first, _second = seeded_with_changes(tmp_path, [reply(chapter("新开头"), keep(1), keep(2))])
+    before = _snapshot_of_card(tmp_path, nid, card)
+    svc.plan_card_chapters(nid, card)
+    assert _snapshot_of_card(tmp_path, nid, card) != before
+    svc.reject(nid, card)
+    assert _snapshot_of_card(tmp_path, nid, card) == before
+    assert [s["chapter_id"] for s in person_shifts(tmp_path, nid, card)] == [first]
 
 
 def test_the_model_sees_the_existing_changes(tmp_path):
-    svc, nid, vol, card, fake, _first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
-    svc.plan_card_chapters(nid, vol, card)
+    svc, nid, card, fake, _first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
+    svc.plan_card_chapters(nid, card)
     _system, user = fake.calls[0]
     assert "人物状态变化：罗兰：怕→不怕；资源变化：罗兰使用银币" in user
 
@@ -408,38 +397,34 @@ def delete_roland(tmp_path, nid):
 
 
 def test_a_kept_chapter_whose_person_was_deleted_is_still_kept(tmp_path):
-    svc, nid, vol, card, _fake, first, _second = seeded_with_changes(
-        tmp_path, [reply(chapter("新开头"), keep(1), keep(2))]
-    )
+    svc, nid, card, _fake, first, _second = seeded_with_changes(tmp_path, [reply(chapter("新开头"), keep(1), keep(2))])
     delete_roland(tmp_path, nid)
     before = all_person_shifts(tmp_path, nid)
     assert [(b[1], b[2]) for b in before] == [(first, None)]  # 人物删了，变化行还在，person_id 空了
-    svc.plan_card_chapters(nid, vol, card)
+    svc.plan_card_chapters(nid, card)
     after = all_person_shifts(tmp_path, nid)
     assert after == before  # 同一行（id 不变），没有重复
-    assert position_of(tmp_path, nid, vol, card, first) == 2  # 章号跟着新位置
+    assert position_of(tmp_path, nid, card, first) == 2  # 章号跟着新位置
 
 
 def test_the_person_deleted_while_the_model_was_working_does_not_fail_the_plan(tmp_path):
-    svc, nid, vol, card, fake, first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
+    svc, nid, card, fake, first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
     fake.hook = lambda: delete_roland(tmp_path, nid)
-    svc.plan_card_chapters(nid, vol, card)
+    svc.plan_card_chapters(nid, card)
     assert [(b[1], b[2]) for b in all_person_shifts(tmp_path, nid)] == [(first, None)]
 
 
 def test_kept_shifts_are_not_duplicated_by_a_replan(tmp_path):
-    svc, nid, vol, card, _fake, _first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
+    svc, nid, card, _fake, _first, _second = seeded_with_changes(tmp_path, [reply(keep(1), keep(2))])
     before = all_person_shifts(tmp_path, nid)
-    svc.plan_card_chapters(nid, vol, card)
+    svc.plan_card_chapters(nid, card)
     assert all_person_shifts(tmp_path, nid) == before
 
 
 def test_rejecting_after_the_person_was_deleted_restores_the_same_shift_rows(tmp_path):
-    svc, nid, vol, card, _fake, _first, _second = seeded_with_changes(
-        tmp_path, [reply(chapter("新开头"), keep(1), keep(2))]
-    )
+    svc, nid, card, _fake, _first, _second = seeded_with_changes(tmp_path, [reply(chapter("新开头"), keep(1), keep(2))])
     delete_roland(tmp_path, nid)
     before = all_person_shifts(tmp_path, nid)
-    svc.plan_card_chapters(nid, vol, card)
-    svc.reject(nid, vol, card)
+    svc.plan_card_chapters(nid, card)
+    svc.reject(nid, card)
     assert all_person_shifts(tmp_path, nid) == before

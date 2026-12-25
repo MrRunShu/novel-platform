@@ -3,13 +3,14 @@
 import json
 from types import SimpleNamespace
 
+import builders
 import pytest
-from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, fake_id, FakeChat
+from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, FakeChat, fake_id
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import db, lines, plan, resources
+from novel_platform.storage import chapterstore, db, lines, resources, shelf
 from novel_platform.storage.models import Card, Faction, Person
 
 CA, CB = fake_id("carda"), fake_id("cardb")
@@ -22,15 +23,14 @@ def env(tmp_path):
     client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     base = f"/api/novels/{nid}"
-    vol = plan.first_volume(tmp_path, nid)
     faction = next(d["id"] for d in client.get(f"{base}/docs").json() if d["name"] == "主角派系")
     person = client.post(f"{base}/docs/{faction}/people", json={"name": "罗兰", "body": "商人"}).json()["id"]
     chapters = {}
     for card, body, count in ((CA, "# 甲卡\n正文", 3), (CB, "# 乙卡\n正文", 2)):
-        plan.add_card(tmp_path, nid, card, "", body, volume=vol)
-        chapters[card] = [plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"] for _ in range(count)]
+        shelf.add_card(tmp_path, nid, card, body)
+        chapters[card] = [chapterstore.add_planned_chapter(tmp_path, nid, card)["id"] for _ in range(count)]
     return SimpleNamespace(
-        client=client, root=tmp_path, nid=nid, base=base, vol=vol, person=person, faction=faction, chapters=chapters
+        client=client, root=tmp_path, nid=nid, base=base, person=person, faction=faction, chapters=chapters
     )
 
 
@@ -93,18 +93,17 @@ def test_list_gives_recent_nodes_last_place_open_and_related_people(env, monkeyp
     for closes_line, chapter in ((False, ch[0]), (False, ch[1]), (False, ch[2]), (True, ch[2])):
         make_record(env, line, chapter, closes_line=closes_line)
     # 罗兰出现在第 2 章的计划里，且这一章涉及这条线
-    plan.update_chapter(
+    chapterstore.update_chapter(
         env.root,
         env.nid,
         CA,
         ch[1],
         {"needs": [f"person:{env.person}"], "lines": [{"line_id": line["id"], "note": "", "closes_line": False}]},
-        volume=env.vol,
     )
     [row] = c.get(f"{env.base}/lines").json()
     assert row["recent_nodes"] == [False, False, True]  # 最近三条，从早到晚
     assert row["record_count"] == 4 and row["open"] is False
-    assert row["last_place"] == {"vol_no": 1, "card_no": 1, "chap_no": 3}
+    assert row["last_place"] == {"chapter_no": 3, "card_name": "甲卡", "volume_name": "", "label": "甲卡·全书第 3 章"}
     assert row["people"] == [{"id": env.person, "name": "罗兰"}]
 
 
@@ -122,13 +121,13 @@ def test_get_line_has_records_in_order_with_labels_gap_entries_and_pending_flag(
     got = c.get(f"{env.base}/lines/{line['id']}").json()
     assert [r["id"] for r in got["records"]] == [early["id"], late["id"], pend["id"]]
     first, second, third = got["records"]
-    assert first["label"] == "第 1 卷·甲卡·第 1 章" and first["gap"] is None and "kind" not in first
+    assert first["label"] == "甲卡·全书第 1 章" and first["gap"] is None and "kind" not in first
     assert first["also_in"] == [
         {"line_id": other["id"], "line_name": "线乙", "relation": "", "closes_seed": None, "closes_line": False}
     ]
     assert {e["line_id"] for e in first["entries"]} == {line["id"], other["id"]}
     assert second["gap"] == 1  # 第 1 章到第 3 章隔了一章
-    assert third["state"] == "pending" and third["gap"] is None and third["label"] == "第 1 卷·乙卡·第 1 章"
+    assert third["state"] == "pending" and third["gap"] is None and third["label"] == "乙卡·全书第 4 章"
     assert got["opened_by"] is None and got["opens"] == []
 
 
@@ -167,7 +166,7 @@ def test_add_record_by_hand_is_confirmed_and_rejects_closing_both_or_blank_text(
     c = env.client
     line = make_line(env)
     rec = make_record(env, line, env.chapters[CA][1], "他卖掉了股份")
-    assert rec["state"] == "" and rec["label"] == "第 1 卷·甲卡·第 2 章" and rec["text"] == "他卖掉了股份"
+    assert rec["state"] == "" and rec["label"] == "甲卡·全书第 2 章" and rec["text"] == "他卖掉了股份"
     assert rec["entries"] == [
         {"line_id": line["id"], "line_name": "线甲", "relation": "", "closes_seed": None, "closes_line": False}
     ]
@@ -340,7 +339,7 @@ def test_pending_accept_and_reject_for_all_four_tables(env):
 
 def test_card_proposals_count_what_waits_for_confirmation_and_shrink_as_it_is_handled(env):
     c = env.client
-    url = f"{env.base}/volumes/{env.vol}/cards/{CA}/proposals"
+    url = f"{env.base}/cards/{CA}/proposals"
     zero = {"records": 0, "resources": 0, "lines": 0}
 
     def counts(card=CA):  # 明细 items 另有测试，这里只数条数
@@ -365,9 +364,9 @@ def test_card_proposals_count_what_waits_for_confirmation_and_shrink_as_it_is_ha
     assert counts() == {"records": 1, "resources": 0, "lines": 1}
     c.post(f"{env.base}/pending/{cand['id']}/accept")
     assert counts() == {"records": 1, "resources": 0, "lines": 0}
-    c.delete(f"{env.base}/volumes/{env.vol}/cards/{CA}/chapters/{chapter}")  # 删章：它名下待确认的一并清掉
+    c.delete(f"{env.base}/cards/{CA}/chapters/{chapter}")  # 删章：它名下待确认的一并清掉
     assert counts() == zero
-    assert other["id"] and c.get(f"{env.base}/volumes/{env.vol}/cards/{MISSING}/proposals").status_code == 404
+    assert other["id"] and c.get(f"{env.base}/cards/{MISSING}/proposals").status_code == 404
 
 
 def test_pending_errors_unknown_id_not_pending_and_bad_shape(env):
@@ -468,13 +467,12 @@ def test_delete_resource_and_change_only_when_confirmed(env):
 def test_docs_people_carry_line_ids_resource_count_and_stance(env):
     c, ch = env.client, env.chapters[CA]
     line = make_line(env)
-    plan.update_chapter(
+    chapterstore.update_chapter(
         env.root,
         env.nid,
         CA,
         ch[0],
         {"needs": [f"person:{env.person}"], "lines": [{"line_id": line["id"], "note": "", "closes_line": False}]},
-        volume=env.vol,
     )
     base = f"{env.base}/people/{env.person}"
     c.post(f"{base}/states", json={"item": "立场", "value": "中立"})
@@ -492,10 +490,10 @@ def test_docs_people_carry_line_ids_resource_count_and_stance(env):
 def test_undoing_a_created_person_clears_the_cards_reference_to_them(env):
     c = env.client
     made = c.post(f"{env.base}/docs/{env.faction}/people", json={"name": "新人", "body": "x"}).json()
-    c.put(f"{env.base}/volumes/{env.vol}/cards/{CA}/console", json={"people": [made["id"], env.person]})
+    c.put(f"{env.base}/cards/{CA}/console", json={"people": [made["id"], env.person]})
     c.post(f"{env.base}/people/{made['id']}/states", json={"item": "立场", "value": "中立"})
     assert c.post(f"{env.base}/undo/{made['change_id']}").status_code == 200
-    card = c.get(f"{env.base}/volumes/{env.vol}/cards/{CA}").json()
+    card = c.get(f"{env.base}/cards/{CA}").json()
     assert card["people"] == [env.person]
     assert c.get(f"{env.base}/people/{made['id']}/sheet").status_code == 404
 
@@ -506,20 +504,21 @@ def test_undoing_a_created_person_clears_the_cards_reference_to_them(env):
 def test_volume_console_roundtrip_and_errors(env):
     c = env.client
     line = make_line(env)
-    url = f"{env.base}/volumes/{env.vol}/console"
+    vol = builders.volume(env.root, env.nid)
+    url = f"{env.base}/volumes/{vol}/console"
     assert c.put(url, json={"idea": "想写成悬疑", "tone": "压抑", "line_ids": [line["id"], line["id"]]}).json() == {
         "ok": True
     }
-    got = c.get(f"{env.base}/volumes/{env.vol}/outline").json()
+    got = c.get(f"{env.base}/volumes/{vol}/outline").json()
     assert (got["idea"], got["tone"], got["line_ids"]) == ("想写成悬疑", "压抑", [line["id"]])  # 重复的去掉
     c.put(url, json={"tone": "明亮"})
-    got = c.get(f"{env.base}/volumes/{env.vol}/outline").json()
+    got = c.get(f"{env.base}/volumes/{vol}/outline").json()
     assert (got["idea"], got["tone"]) == ("想写成悬疑", "明亮")  # 没给的不动
     assert c.put(url, json={"line_ids": [MISSING]}).status_code == 404
     assert c.put(url, json={"idea": "x" * 2001}).status_code == 400
     assert c.put(url, json={"questions": []}).status_code == 422  # 卷没有 questions
     assert c.put(f"{env.base}/volumes/{MISSING}/console", json={"idea": "x"}).status_code == 404
-    assert c.get(f"{env.base}/volumes/{env.vol}/outline").json()["tone"] == "明亮"  # 被拒的没有写进去
+    assert c.get(f"{env.base}/volumes/{vol}/outline").json()["tone"] == "明亮"  # 被拒的没有写进去
 
 
 def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
@@ -527,7 +526,7 @@ def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
     line = make_line(env)
     with db.session(env.root, env.nid) as s:
         s.get(Card, CA).questions = [{"q": "他叫什么？", "a": ""}, {"q": "谁赢？", "a": ""}]
-    url = f"{env.base}/volumes/{env.vol}/cards/{CA}/console"
+    url = f"{env.base}/cards/{CA}/console"
     body = {
         "idea": "我的想法",
         "people": [env.person],
@@ -535,12 +534,12 @@ def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
         "answers": [{"index": 1, "answer": "主角"}],
     }
     assert c.put(url, json=body).json() == {"ok": True}
-    card = c.get(f"{env.base}/volumes/{env.vol}/cards/{CA}").json()
+    card = c.get(f"{env.base}/cards/{CA}").json()
     assert card["idea"] == "我的想法" and card["people"] == [env.person]
     assert card["attached_lines"] == [line["id"]]
     assert card["questions"] == [{"q": "他叫什么？", "a": ""}, {"q": "谁赢？", "a": "主角"}]
     assert "touched" not in card
-    listed = next(x for x in c.get(f"{env.base}/volumes/{env.vol}/cards").json() if x["id"] == CA)
+    listed = next(x for x in c.get(f"{env.base}/shelf").json() if x["id"] == CA)
     assert listed["idea"] == "我的想法"
     with db.session(env.root, env.nid) as s:
         assert s.get(Card, CA).touched == ["idea"]  # 作者亲手改的想法，规划不再覆盖
@@ -548,10 +547,10 @@ def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
 
 def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
     c = env.client
-    url = f"{env.base}/volumes/{env.vol}/cards/{CA}"
+    url = f"{env.base}/cards/{CA}"
     body = "# 新卡\n\n## 核心\n\n旧核心\n\n## 故事介绍\n\n介绍"
-    plan.add_card(env.root, env.nid, fake_id("cardn"), "", body, source="ai", pending="new", volume=env.vol)
-    new_url = f"{env.base}/volumes/{env.vol}/cards/{fake_id('cardn')}"
+    shelf.add_card(env.root, env.nid, fake_id("cardn"), body, source="ai", pending="new")
+    new_url = f"{env.base}/cards/{fake_id('cardn')}"
     assert c.get(new_url).json()["core"] == "旧核心"
     assert c.put(f"{new_url}/console", json={"core": "  "}).status_code == 400
     assert c.get(new_url).json()["pending"] == "new"  # 被拒的不算认可
@@ -567,14 +566,14 @@ def test_card_console_rejects_bad_fields_and_changes_nothing(env):
     line = make_line(env)
     with db.session(env.root, env.nid) as s:
         s.get(Card, CA).questions = [{"q": "他叫什么？", "a": ""}]
-    url = f"{env.base}/volumes/{env.vol}/cards/{CA}/console"
+    url = f"{env.base}/cards/{CA}/console"
     assert c.put(url, json={"idea": "好", "people": [MISSING]}).status_code == 404
     assert "没有第 5" in error(c.put(url, json={"answers": [{"index": 5, "answer": "x"}]}), 400)
     assert c.put(url, json={"attached_lines": [{"line_id": line["id"]}]}).status_code == 422
     assert c.put(url, json={"attached_lines": [MISSING]}).status_code == 404
     assert c.put(url, json={"touched": ["idea"]}).status_code == 422
-    assert c.put(f"{env.base}/volumes/{env.vol}/cards/{MISSING}/console", json={"idea": "x"}).status_code == 404
-    card = c.get(f"{env.base}/volumes/{env.vol}/cards/{CA}").json()
+    assert c.put(f"{env.base}/cards/{MISSING}/console", json={"idea": "x"}).status_code == 404
+    card = c.get(f"{env.base}/cards/{CA}").json()
     assert card["idea"] == "" and card["people"] == [] and card["questions"][0]["a"] == ""
     with db.session(env.root, env.nid) as s:
         assert s.get(Card, CA).touched == []
@@ -582,8 +581,8 @@ def test_card_console_rejects_bad_fields_and_changes_nothing(env):
 
 def test_card_console_counts_as_the_author_approving_the_card_but_a_rejected_one_does_not(env):
     c = env.client
-    plan.add_card(env.root, env.nid, fake_id("cardn"), "", "# 新卡\n正文", source="ai", pending="new", volume=env.vol)
-    url = f"{env.base}/volumes/{env.vol}/cards/{fake_id('cardn')}"
+    shelf.add_card(env.root, env.nid, fake_id("cardn"), "# 新卡\n正文", source="ai", pending="new")
+    url = f"{env.base}/cards/{fake_id('cardn')}"
 
     def pending():
         return c.get(url).json()["pending"]
@@ -678,16 +677,15 @@ def test_write_stream_relays_the_proposed_event_to_the_client(tmp_path):
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     client = TestClient(create_app(svc))
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
         s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
         s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name="罗兰"))
-    plan.add_card(tmp_path, nid, CA, "", "# 卡\n\n正文", volume=vol)
-    row = plan.add_planned_chapter(tmp_path, nid, CA, volume=vol, task="功能")
-    plan.update_chapter(tmp_path, nid, CA, row["id"], {"end_state": "章末"}, volume=vol)
+    shelf.add_card(tmp_path, nid, CA, "# 卡\n\n正文")
+    row = chapterstore.add_planned_chapter(tmp_path, nid, CA, task="功能")
+    chapterstore.update_chapter(tmp_path, nid, CA, row["id"], {"end_state": "章末"})
     lines.create_line(tmp_path, nid, "盗笔记", "作用")
 
-    url = f"/api/novels/{nid}/volumes/{vol}/cards/{CA}/chapters/write"
+    url = f"/api/novels/{nid}/cards/{CA}/chapters/write"
     with client.stream("POST", url, json={"mode": "new"}) as r:
         assert r.status_code == 200
         text = "".join(r.iter_text())
@@ -770,7 +768,9 @@ def test_seeds_create_list_edit_and_delete_with_filters(env):
     assert [s["what"] for s in c.get(f"{env.base}/seeds").json()] == ["猎枪", "怀表"]
     assert [s["what"] for s in c.get(f"{env.base}/seeds?status=planned").json()] == ["猎枪", "怀表"]
     assert c.get(f"{env.base}/seeds?status=closed").json() == []
-    assert [s["what"] for s in c.get(f"{env.base}/seeds?volume=1").json()] == ["猎枪"]  # 怀表没挂章，不在任何卷
+    first, second = c.get(f"{env.base}/seeds").json()
+    assert (first["chapter_label"], first["volume_id"]) == ("甲卡·全书第 1 章", None)  # 卡不属于任何卷
+    assert (second["chapter_label"], second["volume_id"]) == ("", None)  # 怀表没挂章，没有位置
     assert c.put(f"{env.base}/seeds/{seed['id']}", json={"plan_close": "", "line_id": None}).json() == {"ok": True}
     got = next(s for s in c.get(f"{env.base}/seeds").json() if s["id"] == seed["id"])
     assert (got["plan_close"], got["line_id"]) == ("", None)  # null 是改成不挂线

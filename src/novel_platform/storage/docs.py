@@ -350,7 +350,7 @@ def create_faction(root, novel_id: str, name: str, categories: dict[str, str]) -
 
 def _check_person_removable(s: Session, person: Person) -> None:
     """人物有状态或资源时不能被整份派系文本悄悄删掉：外键会把它们级联删光。
-    这里直接查表而不用 resources：resources 依赖 plan，plan 又依赖 docs。"""
+    这里直接查表而不用 resources：resources 依赖 lines，lines 经 chapterstore 又依赖 docs。"""
     has_sheet = any(
         s.scalar(select(model.id).where(model.person_id == person.id).limit(1)) for model in (PersonState, Resource)
     )

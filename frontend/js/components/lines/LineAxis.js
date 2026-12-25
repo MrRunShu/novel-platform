@@ -47,7 +47,7 @@ export default {
           dot: ["ltrack__node--" + (r.closes_line ? "end" : "step"), { "axis__dot--pending": pending, "ltrack__node--live": !props.closed && i === lastConfirmed.value }],
           mark: r.closes_line && !pending ? "✓" : "",
           pending,
-          meta: `${LINES.volNo(r.vol_no)}${r.chap_no ? ` · 第 ${r.chap_no} 章` : ""}`,
+          meta: [r.volume_name, r.chapter_no ? LINES.bookChapter(r.chapter_no) : ""].filter(Boolean).join(" · "),
           marks: pending ? LINES.pendingTip : LINES.marksOf(r).join("；"),
           card: r.card_name,
           text: `「${snippet(r.text, EXCERPT)}」`,
@@ -55,7 +55,7 @@ export default {
         };
       });
     });
-    const endText = (r) => (r ? `${LINES.volNo(r.vol_no)} · ${r.card_name}` : "");
+    const endText = (r) => (r ? [r.volume_name, r.card_name].filter(Boolean).join(" · ") : "");
     const ends = computed(() => [endText(props.records[0]), props.records.length > 1 ? endText(props.records.at(-1)) : ""]);
     return { marks, ends, emit, LINES };
   },

@@ -9,8 +9,9 @@ import LinesCard from "../components/lines/LinesCard.js";
 import UsageCard from "../components/UsageCard.js";
 import SoonCard from "../components/SoonCard.js";
 import { api, errorText } from "../api.js";
-import { BOOK } from "../labels.js";
+import { BOOK, LOOSE_CARDS } from "../labels.js";
 import { latestOnly } from "../latest.js";
+import { cardRoute, newCardRoute } from "../nodes.js";
 import { renameNovel, bookTitle, isUntitled } from "../stores/novel.js";
 
 export default {
@@ -65,7 +66,11 @@ export default {
       data.value.title = title;
     }
 
-    return { data, error, adding, load, addVolume, suggestions, shownTitle, isUntitled, rename, B: BOOK };
+    // 不属于任何卷的故事卡：新书没有卷，从这里建第一张卡
+    const newCardTo = computed(() => newCardRoute(route.params.id));
+    const cardTo = (cardId) => cardRoute(route.params.id, cardId);
+
+    return { data, error, adding, load, addVolume, suggestions, shownTitle, isUntitled, rename, newCardTo, cardTo, B: BOOK, LC: LOOSE_CARDS };
   },
   template: `
     <div class="page page--tight page--fit">
@@ -88,6 +93,17 @@ export default {
           <VolumeShelf :novel-id="$route.params.id" :volumes="data.volumes" :adding="adding" @add="addVolume" />
         </div>
         <div class="aux">
+          <section class="aux__card loose-cards" :aria-label="LC.title">
+            <div class="usage__head">
+              <span class="usage__title">{{ LC.title }}</span>
+              <router-link class="soft-btn soft-btn--bold" :to="newCardTo">{{ LC.add }}</router-link>
+            </div>
+            <span v-if="!data.loose_cards.length" class="loose-cards__empty">{{ LC.empty }}</span>
+            <router-link v-for="c in data.loose_cards" :key="c.id" class="loose-cards__row lit" :to="cardTo(c.id)">
+              <span class="loose-cards__name" :title="c.title">{{ c.title || LC.untitled }}</span>
+              <span class="loose-cards__meta num">{{ LC.chapters(c.chapters) }}</span>
+            </router-link>
+          </section>
           <LinesCard v-if="data.lines" :novel-id="$route.params.id" :lines="data.lines" />
           <router-link class="aux__card reader-entry lit" :to="'/n/' + encodeURIComponent($route.params.id) + '/book'">
             <div class="usage__head"><span class="usage__title">{{ B.title }}</span><span class="usage__when">›</span></div>

@@ -4,7 +4,7 @@ import pytest
 from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import abilities, db, docs, lines, novels, plan, resources
+from novel_platform.storage import abilities, chapterstore, db, docs, lines, novels, resources, shelf
 from novel_platform.storage.models import Card, Faction, Person, PersonState, Resource, ResourceChange
 
 CA, CB = fake_id("carda"), fake_id("cardb")
@@ -14,7 +14,6 @@ PER = fake_id("per")
 @pytest.fixture
 def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, novel_id)
     return novel_id
 
 
@@ -36,20 +35,15 @@ def grades(tmp_path, nid):
 
 
 @pytest.fixture
-def vol(tmp_path, nid):
-    return plan.first_volume(tmp_path, nid)
-
-
-@pytest.fixture
-def world(tmp_path, nid, vol):
+def world(tmp_path, nid):
     """两张卡各两章；人物 PER 在派系 fac 里。返回 {卡: [章 id]}。"""
     with db.session(tmp_path, nid) as s:
         s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
         s.add(Person(id=PER, faction_id=fake_id("fac"), position=1, name="罗兰"))
     out = {}
     for card in (CA, CB):
-        plan.add_card(tmp_path, nid, card, "", f"# {card[:5]}\n正文", volume=vol)
-        out[card] = [plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"] for _ in range(2)]
+        shelf.add_card(tmp_path, nid, card, f"# {card[:5]}\n正文")
+        out[card] = [chapterstore.add_planned_chapter(tmp_path, nid, card)["id"] for _ in range(2)]
     return out
 
 
@@ -76,9 +70,9 @@ def test_state_keeps_older_values_and_labels_the_chapter(tmp_path, nid, world, g
         assert sorted(r.seq for r in s.query(PersonState)) == [1, 2, 3]  # 同一人物内递增
 
 
-def test_state_label_survives_the_chapter_and_inputs_are_checked(tmp_path, nid, vol, world):
+def test_state_label_survives_the_chapter_and_inputs_are_checked(tmp_path, nid, world):
     resources.set_state(tmp_path, nid, PER, "身份", "富翁", chapter_id=world[CA][1])
-    plan.delete_chapter(tmp_path, nid, vol, CA, world[CA][1])
+    chapterstore.delete_chapter(tmp_path, nid, CA, world[CA][1])
     [state] = resources.read_person_sheet(tmp_path, nid, PER)["states"]
     assert (state["label"], state["chapter_id"]) == ("第 2 章", None)
     for args in (("", "x"), ("项", ""), ("项", 3)):
@@ -197,11 +191,11 @@ def test_resource_without_confirmed_changes_counts_as_held_and_pending_changes_a
     assert _state(tmp_path, nid) == "已用完"
 
 
-def test_change_whose_chapter_was_deleted_sorts_as_old_news(tmp_path, nid, vol, world):
+def test_change_whose_chapter_was_deleted_sorts_as_old_news(tmp_path, nid, world):
     res = resources.add_resource(tmp_path, nid, PER, "项链")
     resources.add_change(tmp_path, nid, res["id"], "消耗", chapter_id=world[CA][0])
     resources.add_change(tmp_path, nid, res["id"], "获得", chapter_id=world[CA][1])
-    plan.delete_card(tmp_path, nid, CA, volume=vol)  # 两条都失去位置，只剩创建先后
+    shelf.delete_card(tmp_path, nid, CA)  # 两条都失去位置，只剩创建先后
     assert _state(tmp_path, nid) == "持有"
 
 
@@ -243,15 +237,14 @@ def test_accepting_a_proposed_held_resource_brings_its_pending_change_along(tmp_
 # ---- 人物页、清引用 ----
 
 
-def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path, nid, vol, world, grades):
+def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path, nid, world, grades):
     line = lines.create_line(tmp_path, nid, "线甲", "作用")
-    plan.update_chapter(
+    chapterstore.update_chapter(
         tmp_path,
         nid,
         CA,
         world[CA][0],
         {"needs": ["person:" + PER], "lines": [{"line_id": line["id"], "note": "", "closes_line": False}]},
-        volume=vol,
     )
     res = resources.add_resource(tmp_path, nid, PER, "股份", grade_ref=[grades["system"], grades["way"]])
     resources.add_change(tmp_path, nid, res["id"], "获得", chapter_id=world[CA][0], note="继承")

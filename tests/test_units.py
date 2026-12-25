@@ -1,14 +1,13 @@
 """解析与验收规则、规划输入（存储见 test_storage.py，指导文件和问题卡见 test_parsing.py）。"""
 
 import pytest
-
 from conftest import FakeChat
-from novel_platform.llm import context
-from novel_platform.llm import client as llm
-from novel_platform.writing.chapter_check import check_chapter
-from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import extract_json
 
+from novel_platform.errors import AgentOutputError
+from novel_platform.llm import client as llm
+from novel_platform.llm import context
+from novel_platform.llm.parsing import extract_json
+from novel_platform.writing.chapter_check import check_chapter
 
 # ---- 解析与验收规则 ----
 

@@ -7,7 +7,18 @@ import fake_app
 import pytest
 from fastapi.testclient import TestClient
 
-from novel_platform.storage import cardplan, chat_sessions, docs, lines, novels, plan, seeds
+from novel_platform.storage import (
+    cardplan,
+    cardstore,
+    chapterstore,
+    chat_sessions,
+    docs,
+    lines,
+    mdsections,
+    novels,
+    seeds,
+    volumestore,
+)
 from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
 
 pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
@@ -20,7 +31,7 @@ def test_seed_makes_an_untitled_book_with_an_outline_and_a_planned_two_chapter_c
     meta = novels.get_meta(tmp_path, nid)
     assert meta["title"] == "" and meta["genres"] == ["悬疑"]
     assert "卖点一句话：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
-    chapters = cardplan.read_plan(tmp_path, nid, made["card_id"], volume=made["volume"])["chapters"]
+    chapters = cardplan.read_plan(tmp_path, nid, made["card_id"])["chapters"]
     assert [c["task"] for c in chapters] == list(fake_app.TASKS)
     assert [c["switches"] for c in chapters] == [["打斗戏", "谈判戏"], []]
 
@@ -82,17 +93,17 @@ def test_seed_has_a_planned_card_with_plant_and_close_in_its_chapters(tmp_path):
     first, second = (seeds.seeds_of_chapter(tmp_path, made["novel_id"], c) for c in made["reveal_chapters"])
     assert [s["what"] for s in first["plant"]] == ["档案柜里少了一格"]
     assert [s["what"] for s in second["close"]] == ["前台抽屉里上了锁的名册"]
-    panel = seeds.card_seeds(tmp_path, made["novel_id"], made["reveal_card"], volume=made["volume2"])
+    panel = seeds.card_seeds(tmp_path, made["novel_id"], made["reveal_card"])
     assert [(s["what"], s["close_here"]) for s in panel["unclosed"]] == [("前台抽屉里上了锁的名册", True)]
 
 
 def test_seed_has_a_suggested_card_without_chapters_and_an_empty_card(tmp_path):
     _, made = fake_app.build(tmp_path)
     nid = made["novel_id"]
-    suggested = plan.read_card(tmp_path, nid, made["suggested_card"], volume=made["volume"])
-    assert (suggested["title"], suggested["pending"]) == ("天台上的手册", plan.PENDING_NEW)
-    assert plan.chapter_index(tmp_path, nid, made["suggested_card"], volume=made["volume"]) == []
-    assert plan.read_card(tmp_path, nid, made["empty_card"], volume=made["volume2"])["title"] == "空卡"
+    suggested = cardstore.read_card(tmp_path, nid, made["suggested_card"])
+    assert (suggested["title"], suggested["pending"]) == ("天台上的手册", cardstore.PENDING_NEW)
+    assert chapterstore.chapter_index(tmp_path, nid, made["suggested_card"]) == []
+    assert cardstore.read_card(tmp_path, nid, made["empty_card"])["title"] == "空卡"
 
 
 # ---- 聊天对话列表的预置数据（第 7 轮 ④，给对话列表、查过技巧小字的真实页面验收用）----
@@ -133,7 +144,7 @@ def test_chatting_in_the_fake_app_works_and_names_the_new_session(tmp_path):
 
 def test_seed_has_a_card_with_five_tension_scores(tmp_path):
     _, made = fake_app.build(tmp_path)
-    chapters = cardplan.read_plan(tmp_path, made["novel_id"], made["tension_card"], volume=made["volume2"])["chapters"]
+    chapters = cardplan.read_plan(tmp_path, made["novel_id"], made["tension_card"])["chapters"]
     assert [c["tension"] for c in chapters] == fake_app.TENSIONS == [2, 3, 5, 2, 4]
 
 
@@ -151,7 +162,7 @@ def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
         saved = list(svc.chat.step(nid, sid, "save"))
         steps += [e["data"] for e in saved if e["event"] == "step"]
     assert [s["phase"] for s in steps] == ["question"] * 4 + ["done"]
-    assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/enter-volume"  # 点它才建卷（若还没有）并进上次那一卷
+    assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/card/new"  # 新书没有卷：去建第一张故事卡
     assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
     # 第 2 站把主角放进新派系，第 3 站（金手指）改的是那一份，没有在未分配里另抄一个主角
     crew = docs.find_by_name(tmp_path, nid, fake_app.CREW, svc.categories)
@@ -181,6 +192,6 @@ def test_the_volume_script_drafts_and_saves_an_outline_then_points_to_the_new_ca
     assert "draft" in names and "changed" not in names
     names = say("写进去")
     assert {"changed", "card"} <= set(names) and "error" not in names
-    assert plan.section_text(plan.read_outline(tmp_path, nid, volume=volume), "这一卷讲什么")
+    assert mdsections.section_text(volumestore.read_outline(tmp_path, nid, volume), "这一卷讲什么")
     card = svc.chat.history(nid, new["id"])["pending"]
-    assert card["primary"]["target"] == f"#/n/{nid}/card/{volume}/new"
+    assert card["primary"]["target"] == f"#/n/{nid}/card/new?volume={volume}"

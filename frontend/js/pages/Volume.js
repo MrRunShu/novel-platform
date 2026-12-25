@@ -10,7 +10,7 @@ import OutlineBlock from "../components/OutlineBlock.js";
 import PageFrame from "../components/PageFrame.js";
 import VolumeToc from "../components/VolumeToc.js";
 import { api, errorText } from "../api.js";
-import { volumeLabel, volumeTitle } from "../format.js";
+import { volumeTitle } from "../format.js";
 import { CHAT_SESSIONS } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { nodePath, overviewRoute, volumePath } from "../nodes.js";
@@ -31,7 +31,7 @@ export default {
     const libOpen = ref(false); // 左栏换成线库：控制台的"＋ 加一条线"和目录最下面的"线库"都开它
     const adding = ref(false);
     const id = computed(() => route.params.id);
-    const vol = computed(() => route.params.vol);
+    const vol = computed(() => route.params.volume);
     const novelPath = () => `/novels/${encodeURIComponent(id.value)}`;
     const volPath = () => `${novelPath()}/volumes/${encodeURIComponent(vol.value)}`;
 
@@ -64,7 +64,6 @@ export default {
     const loaded = computed(() => !!volumes.value && !!outline.value && !!cards.value);
     const volume = computed(() => volumes.value?.find((v) => v.id === vol.value));
     const hasOutline = computed(() => !!volume.value?.has_outline);
-    const label = computed(() => (volume.value ? volumeLabel(volume.value.position) : ""));
     const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
     const loading = computed(() => !loaded.value && !error.value);
@@ -113,7 +112,7 @@ export default {
     }
 
     return {
-      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, label, shownName,
+      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, shownName,
       volume, outlineOpen, libOpen, adding, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
     };
@@ -128,7 +127,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" :suggest-volume="vol" @changed="load" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" suggest :suggest-volume="vol" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
@@ -139,7 +138,7 @@ export default {
             <span class="doc-head__kicker">正文创作</span>
             <h1 class="doc-head__title">
               <InlineName :value="volume.name" label="卷名" placeholder="给这一卷起个名字" :save="renameVolume">
-                <span class="inline-name__text" :class="{ untitled: !volume.name }">{{ volume.name || UNTITLED }}</span><span class="inline-name__no">{{ label }}</span>
+                <span class="inline-name__text" :class="{ untitled: !volume.name }">{{ volume.name || UNTITLED }}</span>
               </InlineName>
             </h1>
           </div></div>

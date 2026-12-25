@@ -111,14 +111,15 @@ export default {
     writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后；停下后和别的末尾卡一样，发话就过去
     canReplan: Boolean, // 卡页：章表现在能重新规划；聊天里新线被采纳后的那一行才放"去重新规划"
     questions: { type: Array, default: () => [] }, // 卡页：这张卡"缺信息的问题" [{q, a}]，非空就在消息流里放问题卡（只用于有 planBase 的卡页）
-    suggestVolume: { type: String, default: "" }, // 有值：消息流末尾放这一卷里待采纳的建议卡（卡页只放这张卡自己的）；空串不放
+    suggest: Boolean, // 消息流末尾放待采纳的建议卡（卡页只放这张卡自己的）
+    suggestVolume: { type: String, default: "" }, // 只放这一卷里的；空串是全书（故事卡不属于任何卷时）
   },
   emits: ["changed", "leave", "write-all", "rewrite-chapters", "write-after-accept", "stop-write", "see-result", "replan"],
   setup(props, { emit }) {
     const { go } = useGoto();
     // 建议卡从库现算：进入页面、聊天规划了章表、页面别处规划了章表、采纳拒绝之后都重取
     const suggest = useSuggestions(
-      () => ({ novelId: props.novelId, volume: props.suggestVolume, scope: props.scope }),
+      () => ({ novelId: props.novelId, volume: props.suggestVolume, scope: props.scope, show: props.suggest }),
       {
         changed: () => emit("changed"),
         leave: () => emit("leave"),
@@ -126,7 +127,7 @@ export default {
         accepted: () => props.scope.startsWith("card:") && emit("write-after-accept"),
       },
     );
-    watch(() => [props.novelId, props.suggestVolume, props.scope, chat.suggestTick], suggest.refresh, { immediate: true });
+    watch(() => [props.novelId, props.suggest, props.suggestVolume, props.scope, chat.suggestTick], suggest.refresh, { immediate: true });
     // 世界观的聊天里还有 AI 提的能力与规则修改（同一份也显示在能力与规则页顶部）
     const ability = useAbilityProposal(() => props.novelId, () => props.scope === "world", { changed: () => emit("changed") });
     const session = useChatSession(

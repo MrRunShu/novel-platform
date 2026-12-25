@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import plan
+from novel_platform.storage import chapterstore, shelf
 
 CARD = fake_id("carda")
 MISSING = fake_id("zzzz")
@@ -19,14 +19,13 @@ def env(tmp_path):
     """一本书，一张卡，两个待写章、一个已写完的章，两条线。"""
     client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    vol = plan.first_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, CARD, "", "# 甲卡\n正文", volume=vol)
-    planned = [plan.add_planned_chapter(tmp_path, nid, CARD, volume=vol)["id"] for _ in range(2)]
-    done = plan.add_card_chapter(tmp_path, nid, CARD, "写完的", "正文", volume=vol)["id"]
+    shelf.add_card(tmp_path, nid, CARD, "# 甲卡\n正文")
+    planned = [chapterstore.add_planned_chapter(tmp_path, nid, CARD)["id"] for _ in range(2)]
+    done = chapterstore.add_card_chapter(tmp_path, nid, CARD, "写完的", "正文")["id"]
     line_ids = [
         client.post(f"/api/novels/{nid}/lines", json={"name": n, "role": "作用"}).json()["id"] for n in ("线甲", "线乙")
     ]
-    base = f"/api/novels/{nid}/volumes/{vol}/cards/{CARD}"
+    base = f"/api/novels/{nid}/cards/{CARD}"
     return SimpleNamespace(client=client, base=base, planned=planned, done=done, lines=line_ids)
 
 
@@ -101,11 +100,11 @@ def seed_of(env, **body):
     """一笔已埋的伏笔：给它一条线上的伏笔记录。"""
     line = env.lines[0]
     rec = env.client.post(
-        f"{env.base.split('/volumes')[0]}/lines/{line}/records",
+        f"{env.base.split('/cards')[0]}/lines/{line}/records",
         json={"kind": "伏笔", "text": "原文", "chapter_id": env.done},
     ).json()
     return env.client.post(
-        f"{env.base.split('/volumes')[0]}/seeds", json={"what": "猎枪", "record_id": rec["id"], **body}
+        f"{env.base.split('/cards')[0]}/seeds", json={"what": "猎枪", "record_id": rec["id"], **body}
     ).json()
 
 

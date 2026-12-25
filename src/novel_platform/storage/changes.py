@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import docs, marks, novels, plan, refs, undo
+from novel_platform.storage import cardstore, chapterstore, docs, marks, novels, refs, undo
 from novel_platform.storage.files import append_jsonl, file_lock, now, read_jsonl
 
 WHO = ("ai", "user")
@@ -33,7 +33,7 @@ def _paragraphs(text: str) -> list[str]:
 def _marked_paragraphs(ref: str, text: str) -> list[str]:
     """记作者的段落。章文本开头的"# 标题"行不算：章名只是章的名字，改它不该让整章变成"你改过"。"""
     if refs.parse_ref(ref).kind == "chapter":
-        text = plan.parse_chapter_text(text)[1]
+        text = chapterstore.parse_chapter_text(text)[1]
     return _paragraphs(text)
 
 
@@ -190,16 +190,15 @@ def _current_text(root: Path, novel_id: str, ref: str, categories: dict[str, str
 
 def _card_in_use(root: Path, novel_id: str, card_id: str) -> str | None:
     """撤销"新建的卡"是把卡、章表、正文整个删掉：作者认可过或已经有正文就不能撤。返回原因。"""
-    volume = plan.card_volume(root, novel_id, card_id)
-    card = plan.read_card(root, novel_id, card_id, volume=volume)
+    card = cardstore.read_card(root, novel_id, card_id)
     # AI 的卡认可后 pending 清空（replan 也只从认可过的卡来）；作者自己建的卡一开始就是空串，不能算
-    if card["source"] == "ai" and card["pending"] in (plan.NO_PENDING, plan.PENDING_REPLAN):
+    if card["source"] == "ai" and card["pending"] in (cardstore.NO_PENDING, cardstore.PENDING_REPLAN):
         why = "已经采纳了"
-    elif plan.read_card_chapters(root, novel_id, card_id, volume=volume):
+    elif chapterstore.read_card_chapters(root, novel_id, card_id):
         why = "下面已经有写好或写到一半的章"
     else:
         return None
-    return f"这张故事卡{why}，撤销会把卡、章表和正文一起删掉，所以不能撤销。确实要删，请到整卷页删这张卡"
+    return f"这张故事卡{why}，撤销会把卡、章表和正文一起删掉，所以不能撤销。确实要删，请直接删这张卡"
 
 
 def _refusal(root: Path, novel_id: str, entry: undo.Entry, categories: dict[str, str]) -> str | None:

@@ -1,5 +1,3 @@
-import { findCardVolume } from "./cardVolume.js";
-
 // 节点页的 ref：world、doc:<设定id>、faction:<派系id>、person:<人物id>，和 category:<类别名>（最后一种只在前端用）。
 // ref 里有冒号，进路径前要编码。
 export const nodePath = (novelId, ref) => `/n/${encodeURIComponent(novelId)}/node/${encodeURIComponent(ref)}`;
@@ -33,9 +31,12 @@ export function linesPath(novelId, open = "", options = {}) {
 
 export const volumePath = (novelId, vol) => `/n/${encodeURIComponent(novelId)}/volume/${encodeURIComponent(vol)}`;
 
-// 故事卡页的路由；card 是卡 id，或 "new"（新增故事卡）
-export const cardRoute = (novelId, vol, card) =>
-  `/n/${encodeURIComponent(novelId)}/card/${encodeURIComponent(vol)}/${encodeURIComponent(card)}`;
+// 故事卡页的路由。卡可以不属于任何卷，地址里只有卡
+export const cardRoute = (novelId, card) => `/n/${encodeURIComponent(novelId)}/card/${encodeURIComponent(card)}`;
+
+// 新故事卡页的路由；volume 是建在哪一卷里，不给就不属于任何卷
+export const newCardRoute = (novelId, volume = "") =>
+  `/n/${encodeURIComponent(novelId)}/card/new${volume ? `?volume=${encodeURIComponent(volume)}` : ""}`;
 
 // 这张卡没有可写的章时统一的一句话（卡页空状态、地址里的 chapter=new）；后端的总览建议、聊天提示是同一句（next_step.py）
 export const NO_PLANNED_TEXT = '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章功能"和"章末情形"，再写这一章。';
@@ -43,14 +44,13 @@ export const NO_PLANNED_TEXT = '这张卡还没有待写的章。点"＋ 加一�
 export const IDEA_MAX = 2000; // 和"本章要求"输入框的上限一致：地址里带过去的不能比输入框能写的更长
 
 // 写章动作（确认卡主按钮、聊天的 open_write）的统一落点：到卡页，卡页看到 chapter=new 就自动开始写下一章。
-// cardRef 是 card:<卡id>，路由里还要卷 id，所以要先查；卡找不到时返回 null。
+// cardRef 是 card:<卡id>；不是卡的引用返回 null。
 // idea 是这一章的要求，随地址带过去，卡页读完就从地址里去掉。
-export async function writeRoute(novelId, cardRef, idea = "") {
+export function writeRoute(novelId, cardRef, idea = "") {
   const [kind, cardId] = cardRef.split(":");
-  const vol = kind === "card" && cardId ? await findCardVolume(novelId, cardId) : null;
-  if (!vol) return null;
+  if (kind !== "card" || !cardId) return null;
   const query = new URLSearchParams({ chapter: "new", ...(idea ? { idea: idea.slice(0, IDEA_MAX) } : {}) });
-  return `${cardRoute(novelId, vol, cardId)}?${query}`;
+  return `${cardRoute(novelId, cardId)}?${query}`;
 }
 
 // 点人物状态、资源的等级跳到"能力与规则"那份设定，带上引用路径（体系 id,项 id,…，末尾可以是数）；页面据此圈出那一级

@@ -3,10 +3,10 @@
 import threading
 
 import pytest
-
 from conftest import fake_id
+
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import db, docs, ids, novels, plan, refs
+from novel_platform.storage import cardstore, chapterstore, db, docs, ids, novels, refs, shelf
 from novel_platform.storage.models import Card, Chapter, Doc, Faction, Person, Volume
 
 CATS = {"总纲": "故事基础", "主角派系": "角色设计", "敌对派系": "角色设计", "世界观": "世界设定"}
@@ -465,13 +465,13 @@ def test_delete_doc_and_wrong_kind(tmp_path, nid):
 
 
 def test_every_object_id_is_distinct_across_all_kinds(tmp_path, nid):
-    volume = plan.create_volume(tmp_path, nid)
+    volume = shelf.create_volume(tmp_path, nid)
     for i in range(30):
         docs.create_doc(tmp_path, nid, "魔法", f"设定{i}", "x", CATS)
         docs.add_person(tmp_path, nid, fid(tmp_path, nid), {"name": f"人{i}"})
-        card_id = plan.new_card_id(tmp_path, nid)
-        plan.add_card(tmp_path, nid, card_id, "", "# 卡\n内容", volume=volume)
-        plan.add_card_chapter(tmp_path, nid, card_id, "题", "文", volume=volume)
+        card_id = cardstore.new_card_id(tmp_path, nid)
+        shelf.add_card(tmp_path, nid, card_id, "# 卡\n内容", volume_id=volume)
+        chapterstore.add_card_chapter(tmp_path, nid, card_id, "题", "文")
     with db.session(tmp_path, nid) as s:
         all_ids = [row.id for model in (Volume, Card, Chapter, Doc, Faction, Person) for row in s.query(model)]
     assert len(all_ids) == len(set(all_ids)) > 120
@@ -582,18 +582,18 @@ def test_dot_names_cannot_be_created_as_docs_or_categories(tmp_path, nid):
 
 
 def test_every_kind_of_object_gets_an_id_of_id_len(tmp_path, nid):
-    vol = plan.create_volume(tmp_path, nid)
-    second_vol = plan.create_volume(tmp_path, nid)
-    card_id = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card_id, "", "# 卡\n正文", volume=vol)
-    chapter = plan.add_card_chapter(tmp_path, nid, card_id, "章", "文", volume=vol)
+    vol = shelf.create_volume(tmp_path, nid)
+    second_vol = shelf.create_volume(tmp_path, nid)
+    card_id = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card_id, "# 卡\n正文", volume_id=vol)
+    chapter = chapterstore.add_card_chapter(tmp_path, nid, card_id, "章", "文")
     doc = docs.create_doc(tmp_path, nid, "世界设定", "魔法", "内容", CATS)
     faction = docs.create_faction(tmp_path, nid, "新派", CATS)
     person = docs.add_person(tmp_path, nid, faction["id"], {"name": "甲"})
     for made in (vol, second_vol, card_id, chapter["id"], doc["id"], faction["id"], person["id"]):
         assert len(made) == ids.ID_LEN
         assert ids.check_id(made, "对象") == made
-    assert plan.new_chapter_id(tmp_path, nid) and len(plan.new_chapter_id(tmp_path, nid)) == ids.ID_LEN
+    assert chapterstore.new_chapter_id(tmp_path, nid) and len(chapterstore.new_chapter_id(tmp_path, nid)) == ids.ID_LEN
 
 
 def test_check_id_rejects_old_lengths_uppercase_and_symbols():

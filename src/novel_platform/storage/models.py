@@ -1,8 +1,8 @@
 """book.db 的表。一本书一个库；卷、故事卡、设定、派系、人物的文字内容（卷纲、卡纲、设定文字、派系介绍、人物描述）是字段，
 章的正文在 chapters/<章id>.md。
 
-position 是同一个父对象下的顺序，从 1 起、连续（插入和删除时由 plan 在同一事务里重排）；
-"第几卷""第几章"就是它，不另存。
+position 是同一个父对象下的顺序，从 1 起、连续。卷和不属于任何卷的故事卡排在同一列里，共用一套号；
+卷里的卡在卷内另排。这两种 position 只由 shelf 改。全书"第几章"不存，由 timeline 按这一列的顺序现算。
 """
 
 from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
@@ -30,8 +30,6 @@ class Book(Base):
     title: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[str] = mapped_column(Text, default="")
     world_done: Mapped[list[str]] = mapped_column(JSON, default=list)  # 已补完的世界观站 id，按完成先后
-    # 已不用：前端不再记"上次停在哪个页面"，书架改按 last_opened 排；列和接口先留着，免得这次改动扩大
-    last_position: Mapped[dict | None] = mapped_column(JSON, default=None)  # {route, label, time}；没记过是 None
     last_opened: Mapped[str | None] = mapped_column(
         Text, default=None
     )  # 最近一次进入这本书的时间（ISO）；没进过是 None
@@ -59,9 +57,8 @@ class Volume(Base):
     line_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 这一卷涉及的线 id
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
 
-    cards: Mapped[list["Card"]] = relationship(
-        back_populates="volume", order_by="Card.position", cascade="all, delete-orphan", passive_deletes=True
-    )
+    # 卡不跟着卷删：卡可以从卷里拿出来放回书下（撤销升格），删卷时由 shelf 逐张删卡
+    cards: Mapped[list["Card"]] = relationship(back_populates="volume", order_by="Card.position", passive_deletes="all")
 
 
 class Card(Base):
@@ -69,9 +66,9 @@ class Card(Base):
     __table_args__ = (Index("ix_cards_volume_position", "volume_id", "position"),)
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    volume_id: Mapped[str] = mapped_column(ForeignKey("volumes.id", ondelete="CASCADE"))
+    # 空＝不属于任何卷，直接排在书下
+    volume_id: Mapped[str | None] = mapped_column(ForeignKey("volumes.id", ondelete="RESTRICT"), default=None)
     position: Mapped[int] = mapped_column(Integer)
-    slot: Mapped[str] = mapped_column(Text, default="")  # 建议位置：开头 / 卷中部 / 卷末尾 / 空串
     source: Mapped[str] = mapped_column(Text, default="self")
     created: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")
@@ -79,7 +76,7 @@ class Card(Base):
     endpoint: Mapped[str] = mapped_column(
         Text, default="", server_default=""
     )  # 卡的终点；写章不知道它，只有规划和最后一章用
-    # 建议卡状态，取值和含义见 plan.PENDING_STATES；"" 是普通卡
+    # 建议卡状态，取值和含义见 cardstore.PENDING_STATES；"" 是普通卡
     pending: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 作者进过这张卡的页面（POST …/seen 置真）；未进过的待采纳卡在整卷页有光扫
     entered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
@@ -101,10 +98,10 @@ class Card(Base):
     planned_at: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 作者拒绝过的新线 [{name, role}]，去重、有上限；再规划时告诉模型别再提。不进快照，也不被重新规划清掉
     rejected_lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
-    # 规划落库时那份"规划输入指纹"（plan.planning_fingerprint）；空串＝老卡。和现在的输入对不上就提示"规划还没更新"
+    # 规划落库时那份"规划输入指纹"（cardstore.planning_fingerprint）；空串＝老卡。和现在的输入对不上就提示"规划还没更新"
     planned_inputs: Mapped[str] = mapped_column(Text, default="", server_default="")
 
-    volume: Mapped[Volume] = relationship(back_populates="cards")
+    volume: Mapped[Volume | None] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
         back_populates="card", order_by="Chapter.position", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -277,7 +274,8 @@ class LineRecord(Base):
     """线上的一条记录（线上的一个节点）：原文一段。它在每条线上各有一行 line_entries（收了什么记在那里）。
     它埋下的伏笔是 seeds.record_id 指着它的行（只有已确认的记录有）。
     start/end 是原文在该章正文里的位置，不往正文里写标签。卡、章被删时记录留下，只是失去归属，
-    所以创建时把当时的位置存成快照（vol_no 等），归属丢了以后排序和"隔了 N 章"还有依据。"""
+    所以创建时把那一章当时是全书第几章存成快照（book_chapter），章被删以后排序和"隔了 N 章"还有依据。
+    章还在时不看快照，位置一律由 timeline 现算。"""
 
     __tablename__ = "line_records"
 
@@ -290,9 +288,7 @@ class LineRecord(Base):
     end: Mapped[int | None] = mapped_column(Integer, default=None)
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
-    vol_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    card_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    chap_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    book_chapter: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0＝没挂在章上
     card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
@@ -313,7 +309,8 @@ class LineEntry(Base):
 
 class Seed(Base):
     """伏笔：可以不挂线。"收了没"不存，由收了它的节点算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
-    planted 为假的是规划里计划埋的（跟着章走，章被重新规划或删除时一起清）。vol_no 等是埋下时的位置快照，只对 planted 的有意义。"""
+    planted 为假的是规划里计划埋的（跟着章走，章被重新规划或删除时一起清）。book_chapter 是埋下时那一章是全书第几章，
+    只对 planted 的有意义、只在那一章被删以后用。"""
 
     __tablename__ = "seeds"
 
@@ -325,9 +322,7 @@ class Seed(Base):
     close_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     record_id: Mapped[str | None] = mapped_column(ForeignKey("line_records.id", ondelete="SET NULL"), default=None)
     planted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    vol_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    card_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    chap_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    book_chapter: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # 0＝没挂在章上
     card_name: Mapped[str] = mapped_column(Text, default="", server_default="")
     created: Mapped[str] = mapped_column(Text, default="")
 

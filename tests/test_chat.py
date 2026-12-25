@@ -3,23 +3,24 @@
 import gc
 from unittest.mock import ANY
 
+import builders
 import pytest
 from conftest import (
-    volume_page,
-    stored_memory,
-    usable_tools,
-    leave_opening,
-    FakeToolChat,
     GUIDE,
     PLAN_GUIDE,
     STREAM_CHUNK,
+    FakeToolChat,
     ai_message,
     chat_answer,
     chat_history,
     chat_send,
     chat_session,
     fake_id,
+    leave_opening,
     pin_ids,
+    stored_memory,
+    usable_tools,
+    volume_page,
     write_skill,
 )
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
@@ -27,11 +28,21 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from novel_platform.chat import agent as chat_module
 from novel_platform.chat import compress
 from novel_platform.chat import tools as chat_tools_module
+from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
-from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.service import Service
-from novel_platform.storage import changes, chat_sessions, docs, plan, state, undo
+from novel_platform.storage import (
+    cardstore,
+    changes,
+    chapterstore,
+    chat_sessions,
+    docs,
+    shelf,
+    state,
+    undo,
+    volumestore,
+)
 from novel_platform.storage.files import file_lock
 from novel_platform.writing.write_chapter import write_chapter
 
@@ -74,16 +85,15 @@ def doc_text(tmp_path, nid):
 
 
 def new_card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭"):
-    cid = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, cid, "开头", body, volume=plan.first_volume(tmp_path, nid))
+    cid = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, cid, body)
     return cid
 
 
 def add_planned(tmp_path, nid, cid, count=2):
     """给这张卡加 count 个有本章任务的待写章。"""
-    vol = plan.first_volume(tmp_path, nid)
     for n in range(count):
-        plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task=f"任务{n + 1}")
+        chapterstore.add_planned_chapter(tmp_path, nid, cid, task=f"任务{n + 1}")
 
 
 def say(svc, nid, text="改一下", scope="world", **kwargs):
@@ -253,10 +263,9 @@ def test_read_content_returns_the_text_and_explains_failures(tmp_path):
 
 
 def edit_failures(tmp_path, nid):
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    plan.add_card_chapter(tmp_path, nid, cid, "一", "正文", volume=vol)
-    partial = plan.write_chapter_partial(tmp_path, nid, cid, "二", "半截", volume=vol)
+    chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")
+    partial = chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
     return {
         "bad kind": "bad:x",
         "bad name": "doc:../x",
@@ -274,32 +283,28 @@ def edit_failures(tmp_path, nid):
 )
 def test_edit_content_failure_writes_nothing_and_the_model_can_continue(tmp_path, case):
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
     ref = edit_failures(tmp_path, nid)[case]
     fake.script[:] = [
         ai_message("", ("edit_content", {"ref": ref, "new_text": "乱写", "summary": "x"})),
         ai_message("好吧没改"),
     ]
-    before = (doc_text(tmp_path, nid), plan.read_cards(tmp_path, nid, volume=vol))
-    chapters_before = [c["body"] for c in plan.read_card_chapters(tmp_path, nid, before[1][0]["id"], volume=vol)]
+    before = (doc_text(tmp_path, nid), cardstore.read_cards(tmp_path, nid, None))
+    chapters_before = [c["body"] for c in chapterstore.read_card_chapters(tmp_path, nid, before[1][0]["id"])]
 
     events = say(svc, nid)
 
     assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
     assert tool_texts(fake)[0].startswith(f"失败，库里什么都没改：没改成 {ref}：")
     assert reply_text(events) == "好吧没改" and events[-1]["data"] == {"pending": False}
-    assert (doc_text(tmp_path, nid), plan.read_cards(tmp_path, nid, volume=vol)) == before
-    assert [
-        c["body"] for c in plan.read_card_chapters(tmp_path, nid, before[1][0]["id"], volume=vol)
-    ] == chapters_before
+    assert (doc_text(tmp_path, nid), cardstore.read_cards(tmp_path, nid, None)) == before
+    assert [c["body"] for c in chapterstore.read_card_chapters(tmp_path, nid, before[1][0]["id"])] == chapters_before
 
 
 @pytest.mark.parametrize("new_text", ["", "# 只有标题", "# 只有标题\n\n  \n", "   "])
 def test_edit_content_refuses_to_blank_out_a_chapter(tmp_path, new_text):
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    ref = f"chapter:{plan.add_card_chapter(tmp_path, nid, cid, '一', '旧正文', volume=vol)['id']}"
+    ref = f"chapter:{chapterstore.add_card_chapter(tmp_path, nid, cid, '一', '旧正文')['id']}"
     fake.script[:] = [
         ai_message("", ("edit_content", {"ref": ref, "new_text": new_text, "summary": "清空"})),
         ai_message("好"),
@@ -307,14 +312,13 @@ def test_edit_content_refuses_to_blank_out_a_chapter(tmp_path, new_text):
     events = say(svc, nid)
     assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
     assert "正文是空的" in tool_texts(fake)[0]
-    assert plan.read_card_chapters(tmp_path, nid, cid, volume=vol)[0]["body"] == "旧正文"
+    assert chapterstore.read_card_chapters(tmp_path, nid, cid)[0]["body"] == "旧正文"
 
 
 def test_unfinished_chapter_message_points_to_the_write_flow(tmp_path):
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    partial = plan.write_chapter_partial(tmp_path, nid, cid, "二", "半截", volume=vol)
+    partial = chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
     args = {"ref": f"chapter:{partial}", "new_text": "y", "summary": "z"}
     fake.script[:] = [ai_message("", ("edit_content", args)), ai_message("好")]
     say(svc, nid)
@@ -323,20 +327,20 @@ def test_unfinished_chapter_message_points_to_the_write_flow(tmp_path):
 
 def test_edit_content_on_a_finished_chapter_and_on_a_written_outline(tmp_path):
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
+    vol = builders.volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, cid, "一", "旧正文", volume=vol)["id"]
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "旧正文")["id"]
     chapter = (
         "edit_content",
-        {"ref": f"chapter:{chapter_id}", "new_text": plan.chapter_text("一", "新正文"), "summary": "改章"},
+        {"ref": f"chapter:{chapter_id}", "new_text": chapterstore.chapter_text("一", "新正文"), "summary": "改章"},
     )
-    plan.write_outline(tmp_path, nid, "旧卷纲", volume=vol)  # 空卷纲的头一版走起草，见 test_drafting.py
+    volumestore.write_outline(tmp_path, nid, vol, "旧卷纲")  # 空卷纲的头一版走起草，见 test_drafting.py
     outline = ("edit_content", {"ref": f"outline:{vol}", "new_text": "新卷纲", "summary": "改卷纲"})
     fake.script[:] = [ai_message("", chapter, outline), ai_message("改完")]
     events = say(svc, nid)
     assert kinds(events).count("changed") == 2
-    assert plan.read_card_chapters(tmp_path, nid, cid, volume=vol)[0]["body"] == "新正文"
-    assert plan.read_outline(tmp_path, nid, volume=vol) == "新卷纲"
+    assert chapterstore.read_card_chapters(tmp_path, nid, cid)[0]["body"] == "新正文"
+    assert volumestore.read_outline(tmp_path, nid, vol) == "新卷纲"
 
 
 def faction_with_two_people(tmp_path, svc, nid):
@@ -536,7 +540,7 @@ def test_confirm_answer_must_be_primary_or_secondary(tmp_path):
 
 def test_confirm_card_targets_for_each_action(tmp_path):
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
+    vol = builders.volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
     route = f"#/n/{nid}/volume/{vol}"
     variants = [
@@ -614,7 +618,6 @@ def test_edit_next_to_ask_user_is_not_repeated_after_the_answer(tmp_path):
 
 def test_start_write_chapter_only_emits_an_event(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("")])
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
     add_planned(tmp_path, nid, cid)
     fake.script[:] = [
@@ -624,7 +627,7 @@ def test_start_write_chapter_only_emits_an_event(tmp_path):
     events = say(svc, nid)
     [opened] = [e for e in events if e["event"] == "open_write"]
     assert opened["data"] == {"card_ref": f"card:{cid}", "idea": "写村长的晚宴"}
-    assert plan.read_card_chapters(tmp_path, nid, cid, volume=vol) == [] and changes.read_changes(tmp_path, nid) == []
+    assert chapterstore.read_card_chapters(tmp_path, nid, cid) == [] and changes.read_changes(tmp_path, nid) == []
     [text] = tool_texts(fake)
     assert "已请页面打开" in text and "打没打开你看不到" in text  # 不断言页面状态
 
@@ -739,23 +742,39 @@ def test_a_new_person_is_drafted_into_the_faction_and_edit_content_then_uses_the
 
 def test_related_content_for_volume_and_card_scopes(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好"), ai_message("好")])
-    vol = plan.first_volume(tmp_path, nid)
-    cid = new_card(tmp_path, nid, "# 村长的晚宴\n\n一顿饭\n\n## 章节安排\n1. 开席")
-    first = plan.add_card_chapter(tmp_path, nid, cid, "开席", "正文", volume=vol)["id"]
-    second = plan.write_chapter_partial(tmp_path, nid, cid, "上菜", "半截", volume=vol)
-    plan.write_outline(tmp_path, nid, "# 卷纲\n\n这一卷讲村子的秘密", volume=vol)
+    vol = builders.volume(tmp_path, nid, "风起")
+    cid = builders.card(tmp_path, nid, vol, "# 村长的晚宴\n\n一顿饭\n\n## 章节安排\n1. 开席")
+    first = chapterstore.add_card_chapter(tmp_path, nid, cid, "开席", "正文")["id"]
+    second = chapterstore.write_chapter_partial(tmp_path, nid, cid, "上菜", "半截")
+    volumestore.write_outline(tmp_path, nid, vol, "# 卷纲\n\n这一卷讲村子的秘密")
     say(svc, nid, "聊聊卷", scope=f"volume:{vol}")
     say(svc, nid, "聊聊卡", scope=f"card:{cid}")
     volume_text, card_text = fake.seen[0][-1].content, fake.seen[1][-1].content
-    assert "第 1 卷的整卷页" in volume_text and "这一卷讲村子的秘密" in volume_text
+    assert "卷「风起」的整卷页" in volume_text and "这一卷讲村子的秘密" in volume_text  # 卷只叫名字，不写第几卷
     assert f"- card:{cid} 村长的晚宴：" in volume_text
     assert f"卷纲（outline:{vol}）：" in volume_text  # 模型要改卷纲，得知道它的 ref
     assert f"所属卷的卷纲：outline:{vol}" in card_text
-    assert f"故事卡「村长的晚宴」（第 1 卷，card:{cid}）" in card_text and "## 章节安排\n1. 开席" in card_text
+    assert f"故事卡「村长的晚宴」（在卷「风起」里，card:{cid}）" in card_text and "## 章节安排\n1. 开席" in card_text
     assert (
         f"- 第 1 章 开席（chapter:{first}）\n" in card_text  # 带上 ref，模型才能点名这一章
         and f"- 第 2 章 上菜（chapter:{second}）（未写完）" in card_text
     )
+
+
+def test_the_page_of_a_card_without_a_volume_says_so_and_has_no_outline(tmp_path):
+    """卡不属于任何卷时，卡页的聊天照常能用：位置和材料里都说清没有卷、没有卷纲，不去读一卷不存在的卷纲。"""
+    svc, nid, fake = make(tmp_path, [ai_message("好")])
+    cid = builders.card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭")
+    chapter = builders.planned_chapter(tmp_path, nid, cid, task="开席")
+
+    say(svc, nid, "聊聊卡", scope=f"card:{cid}")
+
+    card_text = fake.seen[0][-1].content
+    assert f"故事卡「村长的晚宴」（不属于任何卷，card:{cid}）的页面" in card_text
+    assert "这张故事卡不属于任何卷，没有卷纲。" in card_text and "outline:" not in card_text
+    assert "## 这张故事卡要用的材料" in card_text and "本卷卷纲全文" not in card_text
+    assert "第 1 章（待写，还没有内容）功能：开席" in card_text
+    assert chapterstore.read_chapter(tmp_path, nid, chapter)["status"] == "planned"
 
 
 def test_the_model_keeps_seeing_the_whole_conversation(tmp_path):
@@ -872,7 +891,7 @@ def test_delete_card_keeps_chats(tmp_path):
     cid = new_card(tmp_path, nid)
     say(svc, nid, "聊卡", scope=f"card:{cid}")
     say(svc, nid, "聊世界")
-    svc.delete_card(nid, cid, volume=plan.first_volume(tmp_path, nid))
+    svc.delete_card(nid, cid)
     assert len(chat_history(svc, nid, f"card:{cid}")["messages"]) == 2  # 聊天不跟卡走
     assert len(chat_history(svc, nid, "world")["messages"]) == 2
     kept = sorted(f.name for f in (tmp_path / nid / "会话").iterdir())
@@ -901,7 +920,7 @@ def test_only_one_send_per_session_at_a_time(tmp_path):
     first = chat_send(svc, nid, "world", "第一句")
     with pytest.raises(InvalidInput):
         chat_send(svc, nid, "world", "第二句")
-    other = chat_send(svc, nid, f"volume:{plan.first_volume(tmp_path, nid)}", "别的 scope 不受影响")
+    other = chat_send(svc, nid, f"volume:{builders.volume(tmp_path, nid)}", "别的 scope 不受影响")
     assert reply_text(list(first)) == "一"
     assert reply_text(list(chat_send(svc, nid, "world", "第二句"))) == "二"  # 结束后释放
     list(other)
@@ -912,9 +931,9 @@ def test_two_pages_cannot_send_to_the_same_session_at_once(tmp_path):
     sid = chat_session(svc, nid, "world")
     first = svc.chat.send(nid, sid, "world", "第一句")
     with pytest.raises(InvalidInput):
-        svc.chat.send(nid, sid, f"volume:{plan.first_volume(tmp_path, nid)}", "同一个对话，换了页面")
+        svc.chat.send(nid, sid, f"volume:{builders.volume(tmp_path, nid)}", "同一个对话，换了页面")
     assert reply_text(list(first)) == "一"
-    assert reply_text(list(svc.chat.send(nid, sid, f"volume:{plan.first_volume(tmp_path, nid)}", "结束后释放"))) == "二"
+    assert reply_text(list(svc.chat.send(nid, sid, f"volume:{builders.volume(tmp_path, nid)}", "结束后释放"))) == "二"
 
 
 def test_an_unstarted_send_releases_its_slot_when_dropped(tmp_path):
@@ -1007,13 +1026,12 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
     marker = "只在聊天里说过的暗号蓝莓派"
     script = [ai_message("收到"), ai_message("# 开席\n\n村长举杯。"), ai_message("村长举杯。")]
     svc, nid, fake = make(tmp_path, script)
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
     add_planned(tmp_path, nid, cid)
     say(svc, nid, marker, scope=f"card:{cid}")
     assert marker in fake.seen[0][-1].content  # 聊天里确实有
 
-    events = list(write_chapter(svc, nid, vol, cid, mode="new"))
+    events = list(write_chapter(svc, nid, cid, mode="new"))
     assert events[-1]["event"] == "done"
     writing_calls = fake.seen[1:]
     assert len(writing_calls) == 3  # 写章、概述、写完后更新
@@ -1022,9 +1040,8 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
 
 def test_chat_gets_a_clear_message_when_it_reads_or_edits_a_planned_chapter(tmp_path):
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    ref = f"chapter:{plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task='入席')['id']}"
+    ref = f"chapter:{chapterstore.add_planned_chapter(tmp_path, nid, cid, task='入席')['id']}"
     edit = {"ref": ref, "new_text": "# 标题\n\n正文", "summary": "写"}
     fake.script[:] = [ai_message("", ("read_content", {"ref": ref}), ("edit_content", edit)), ai_message("好")]
     events = say(svc, nid)
@@ -1036,11 +1053,10 @@ def test_chat_gets_a_clear_message_when_it_reads_or_edits_a_planned_chapter(tmp_
 
 def test_card_context_lists_planned_chapters_with_task_and_end_state_but_no_ref(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好")])
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    done = plan.add_card_chapter(tmp_path, nid, cid, "开席", "正文", volume=vol)["id"]
-    planned = plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task="出逃")["id"]
-    plan.update_chapter(tmp_path, nid, cid, planned, {"end_state": "进森林"}, volume=vol)
+    done = chapterstore.add_card_chapter(tmp_path, nid, cid, "开席", "正文")["id"]
+    planned = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="出逃")["id"]
+    chapterstore.update_chapter(tmp_path, nid, cid, planned, {"end_state": "进森林"})
     say(svc, nid, "聊聊卡", scope=f"card:{cid}")
     text = fake.seen[0][-1].content
     assert f"- 第 1 章 开席（chapter:{done}）\n" in text

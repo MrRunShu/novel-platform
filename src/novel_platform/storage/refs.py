@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import docs, ids, lines, plan, resources
+from novel_platform.storage import cardstore, chapterstore, docs, ids, lines, resources, shelf, volumestore
 
 LINE = "line"
 READ_ONLY = "线的引用是只读的"
@@ -47,13 +47,13 @@ def parse_ref(ref: str) -> Ref:
     if kind in (docs.DOC, docs.FACTION, docs.PERSON):
         return Ref(kind, (ids.check_id(rest, docs.LABELS[kind]),))
     if kind == "outline":
-        plan.check_volume_id(rest)
+        volumestore.check_volume_id(rest)
         return Ref(kind, (rest,))
     if kind == "card":
-        plan.check_card_id(rest)
+        cardstore.check_card_id(rest)
         return Ref(kind, (rest,))
     if kind == "chapter":
-        plan.check_chapter_id(rest)
+        chapterstore.check_chapter_id(rest)
         return Ref(kind, (rest,))
     if kind == LINE:
         return Ref(kind, (ids.check_id(rest, "线"),))
@@ -97,21 +97,20 @@ def read_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) ->
     if r.kind == LINE:
         return _line_text(lines.read_line(root, novel_id, r.parts[0]))
     if r.kind == "outline":
-        return plan.read_outline(root, novel_id, volume=r.parts[0])
+        return volumestore.read_outline(root, novel_id, r.parts[0])
     if r.kind == "card":
-        card_id = r.parts[0]
-        return plan.read_card(root, novel_id, card_id, volume=plan.card_volume(root, novel_id, card_id))["body"]
-    chapter = plan.read_chapter(root, novel_id, r.parts[0])
-    if chapter["status"] == plan.PLANNED:
+        return cardstore.read_card(root, novel_id, r.parts[0])["body"]
+    chapter = chapterstore.read_chapter(root, novel_id, r.parts[0])
+    if chapter["status"] == chapterstore.PLANNED:
         raise InvalidInput(NOT_WRITTEN)
-    return plan.chapter_text(chapter["title"], chapter["body"])
+    return chapterstore.chapter_text(chapter["title"], chapter["body"])
 
 
 def ref_exists(root: Path, novel_id: str, ref: str, categories: dict[str, str]) -> bool:
     r = parse_ref(ref)
     try:
         if r.kind == "outline":
-            return bool(plan.read_outline(root, novel_id, volume=r.parts[0]).strip())
+            return bool(volumestore.read_outline(root, novel_id, r.parts[0]).strip())
         read_ref(root, novel_id, ref, categories)
     except (NotFound, InvalidInput):  # 引用形状上面已经查过；这里的 InvalidInput 只会是"待写章还没有内容"
         return False
@@ -132,7 +131,7 @@ def write_ref(
     restore: list[dict] | None = None,
     by_author: bool = False,
 ) -> None:
-    """直接写，不记录。对象必须已存在：新卡由调用方用 plan.add_card 建（那里才有来源），
+    """直接写，不记录。对象必须已存在：新卡由调用方用 shelf.add_card 建（那里才有来源），
     新设定、派系、人物由 docs / templates 建（那里才会生成 id）。
     写章等于整章落笔（状态变成写完）：章的文本里没有状态，所以要回到半成品（撤销）时由调用方给 partial=True。
     写派系是整份文本（介绍 + 人物小节），人物按名字对上；写人物不能改名。restore 只给撤销用：派系被删掉的人物用回旧 id。
@@ -149,41 +148,37 @@ def write_ref(
         parsed = docs.parse_person(person["name"], text.splitlines())
         docs.set_person(root, novel_id, r.parts[0], docs.check_person(parsed))
     elif r.kind == "outline":
-        plan.write_outline(root, novel_id, text, volume=r.parts[0])
+        volumestore.write_outline(root, novel_id, r.parts[0], text)
     elif r.kind == "card":
-        card_id = r.parts[0]
-        volume = plan.card_volume(root, novel_id, card_id)  # 不存在则 NotFound
-        card = plan.read_card(root, novel_id, card_id, volume=volume)  # 保留原位置
-        plan.write_card(root, novel_id, card_id, card["position"], text, volume=volume, by_author=by_author)
+        cardstore.write_card(root, novel_id, r.parts[0], text, by_author=by_author)
     else:
-        if plan.read_chapter(root, novel_id, r.parts[0])["status"] == plan.PLANNED:
+        if chapterstore.read_chapter(root, novel_id, r.parts[0])["status"] == chapterstore.PLANNED:
             raise InvalidInput(NOT_WRITTEN)
-        volume, card_id, _ = plan.find_chapter(root, novel_id, r.parts[0])
-        title, body = plan.parse_chapter_text(text)
+        card_id, _ = chapterstore.find_chapter(root, novel_id, r.parts[0])
+        title, body = chapterstore.parse_chapter_text(text)
         if partial:
-            plan.write_chapter_partial(root, novel_id, card_id, title, body, chapter_id=r.parts[0], volume=volume)
+            chapterstore.write_chapter_partial(root, novel_id, card_id, title, body, chapter_id=r.parts[0])
         else:
-            plan.finish_chapter(root, novel_id, card_id, r.parts[0], title, body, volume=volume)
+            chapterstore.finish_chapter(root, novel_id, card_id, r.parts[0], title, body)
 
 
 def delete_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) -> None:
-    """只用来撤销"创建类"改动。撤销新建的卡会连卡下的章一起删：卡与章强绑定，和 plan.delete_card 的规则一致；
+    """只用来撤销"创建类"改动。撤销新建的卡会连卡下的章一起删：卡与章强绑定，和 shelf.delete_card 的规则一致；
     撤销新建的派系同理连它的人物一起删。"""
     r = parse_ref(ref)
     if r.kind == LINE:
         raise InvalidInput(READ_ONLY)
     if r.kind == "outline":
-        plan.delete_outline(root, novel_id, volume=r.parts[0])
+        volumestore.delete_outline(root, novel_id, r.parts[0])
     elif r.kind == "card":
-        card_id = r.parts[0]
-        plan.delete_card(root, novel_id, card_id, volume=plan.card_volume(root, novel_id, card_id))
+        shelf.delete_card(root, novel_id, r.parts[0])
     elif r.kind == "chapter":
-        chapter = plan.read_chapter(root, novel_id, r.parts[0])  # 不存在则 NotFound
+        chapter = chapterstore.read_chapter(root, novel_id, r.parts[0])  # 不存在则 NotFound
         resources.clear_chapter_proposals(root, novel_id, r.parts[0])  # 这次写出来的内容没了，它提的待确认项也没了
         if chapter["task"]:  # 有计划的章：只撤掉写出来的内容，别连作者填好的计划一起删
-            plan.reset_to_planned(root, novel_id, chapter["card_id"], r.parts[0], volume=chapter["volume"])
+            chapterstore.reset_to_planned(root, novel_id, chapter["card_id"], r.parts[0])
         else:
-            plan.delete_chapter(root, novel_id, chapter["volume"], chapter["card_id"], r.parts[0])
+            chapterstore.delete_chapter(root, novel_id, chapter["card_id"], r.parts[0])
     else:
         # 人物（或派系下的人物）一删，库里的状态、资源由外键级联删掉；卡上 JSON 里指着他们的引用要在这里清。
         # 放在这一层而不是 docs：docs 在依赖链最底下，不能反过来认识卡和资源

@@ -1,3 +1,5 @@
+import builders
+
 """线与资源的整条链路：规划 -> 逐章写 -> 写后更新提出待确认 -> 作者经 HTTP 采纳或拒绝 -> 重新规划被拒绝。
 案例是设计草案第三节的《诡秘之主》第四部第一张卡（三个单元、四章）。模型是一个按真实调用顺序排好回复的假模型，
 所以这里测的是各部件接在一起之后的样子；每一部件自己的细节在 test_plan_card、test_lines_update 里。"""
@@ -13,7 +15,7 @@ from sqlalchemy import select
 from novel_platform.app import create_app
 from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
-from novel_platform.storage import db, lines, plan, resources, units
+from novel_platform.storage import cardstore, chapterstore, db, lines, resources, shelf, units
 from novel_platform.storage.models import Card, Chapter, Faction, Line, Person
 from novel_platform.writing.write_chapter import write_chapter
 
@@ -217,8 +219,7 @@ def planned(tmp_path):
     model = FakeChat(responses=_responses())
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("诡秘之主")
-    vol1 = plan.first_volume(tmp_path, nid)
-    vol2 = plan.create_volume(tmp_path, nid)
+    vol1, vol2 = builders.volume(tmp_path, nid), builders.volume(tmp_path, nid)
     with db.session(tmp_path, nid) as s:
         s.add(Faction(id=fake_id("fac"), position=1, name="塔罗会"))
         for n, (key, name) in enumerate((("klein", "克莱恩"), ("sharon", "莎伦")), 1):
@@ -227,19 +228,19 @@ def planned(tmp_path):
     for name in ("股份", "项链和毒素瓶"):
         resources.add_resource(tmp_path, nid, klein, name)
 
-    last = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, last, "开头", "# 灰雾之上\n\n第三部的收尾。", volume=vol1)
-    ending = plan.add_card_chapter(tmp_path, nid, last, "收尾", "第三部最后一章。", volume=vol1)["id"]
-    plan.set_card_endpoint(tmp_path, nid, last, PREV_END, volume=vol1)
+    last = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, last, "# 灰雾之上\n\n第三部的收尾。", volume_id=vol1)
+    ending = chapterstore.add_card_chapter(tmp_path, nid, last, "收尾", "第三部最后一章。")["id"]
+    cardstore.set_card_endpoint(tmp_path, nid, last, PREV_END)
     notes = lines.create_line(tmp_path, nid, NOTES, NOTES_ROLE)
     debt = lines.create_line(tmp_path, nid, DEBT, "还清欠信使小姐的一万金币")
     lines.add_record(tmp_path, nid, notes["id"], SEEDED_NOTES, chapter_id=ending)
     lines.add_record(tmp_path, nid, debt["id"], SEEDED_DEBT, chapter_id=ending)
 
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", "# 立富翁\n\n克莱恩立起富翁身份，凑钱还债，探遗迹。", volume=vol2)
-    svc.plan_card_chapters(nid, vol2, card)
-    svc.accept(nid, vol2, card)
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 立富翁\n\n克莱恩立起富翁身份，凑钱还债，探遗迹。", volume_id=vol2)
+    svc.plan_card_chapters(nid, card)
+    svc.accept(nid, card)
     return SimpleNamespace(
         root=tmp_path,
         svc=svc,
@@ -257,14 +258,12 @@ def planned(tmp_path):
 @pytest.fixture
 def written(planned):
     """四章按顺序写完，planned.events 是每章的事件。"""
-    planned.events = [
-        list(write_chapter(planned.svc, planned.nid, planned.vol, planned.card, mode="new")) for _ in range(4)
-    ]
+    planned.events = [list(write_chapter(planned.svc, planned.nid, planned.card, mode="new")) for _ in range(4)]
     return planned
 
 
-def _chapters(story, statuses=plan.CHAPTER_STATUSES):
-    return plan.read_card_chapters(story.root, story.nid, story.card, statuses=statuses, volume=story.vol)
+def _chapters(story, statuses=chapterstore.CHAPTER_STATUSES):
+    return chapterstore.read_card_chapters(story.root, story.nid, story.card, statuses=statuses)
 
 
 def _line_id(story, name):
@@ -280,7 +279,7 @@ def test_the_planning_input_carries_library_people_resources_and_the_previous_en
     assert f"上一张卡的终点（可为空）：{PREV_END}" in user
     assert f"- {NOTES}；作用：{NOTES_ROLE}；已有记录：" in user and f"原文「{SEEDED_NOTES}」" in user
     assert f"- {DEBT}；" in user and f"原文「{SEEDED_DEBT}」" in user
-    assert "第 1 卷第 1 张卡第 1 章" in user
+    assert "灰雾之上·全书第 1 章" in user  # 记录的位置：卡名加全书章号（卷没起名就不写卷）
     assert "克莱恩：" in user and "莎伦：" in user
     assert "股份［现在：持有］" in user and "项链和毒素瓶［现在：持有］" in user
 
@@ -371,7 +370,7 @@ def test_planned_resource_changes_reach_the_writer_of_their_chapter_only(written
 
 def test_everything_the_update_proposes_is_pending_and_positions_match_the_text(written):
     ids = [c["id"] for c in _chapters(written)]
-    body = {n: plan.read_chapter(written.root, written.nid, ids[n - 1])["body"] for n in (1, 2, 3, 4)}
+    body = {n: chapterstore.read_chapter(written.root, written.nid, ids[n - 1])["body"] for n in (1, 2, 3, 4)}
     expected = {
         written.notes: [(1, Q1)],
         written.debt: [(2, Q2)],
@@ -431,7 +430,7 @@ def test_the_author_accepts_and_rejects_over_http(written):
     assert got["莎伦的收信地址"]["state"] == "pending"
 
     chapter = _chapters(written)[0]
-    assert plan.read_chapter(root, nid, chapter["id"])["body"].count(Q1) == 1  # 拒绝和采纳都不动正文
+    assert chapterstore.read_chapter(root, nid, chapter["id"])["body"].count(Q1) == 1  # 拒绝和采纳都不动正文
 
 
 # ---- 重新规划被拒绝 ----
@@ -440,25 +439,25 @@ def test_the_author_accepts_and_rejects_over_http(written):
 def test_a_rejected_replan_leaves_no_candidate_line_and_restores_the_units(planned):
     root, nid, vol, svc = planned.root, planned.nid, planned.vol, planned.svc
     # 已经写了章的卡不能再规划，所以拿另一张卡来走"规划、采纳、重新规划、拒绝"
-    other = plan.new_card_id(root, nid)
-    plan.add_card(root, nid, other, "卷末尾", "# 第二张\n\n另一个故事。", volume=vol)
+    other = cardstore.new_card_id(root, nid)
+    shelf.add_card(root, nid, other, "# 第二张\n\n另一个故事。", volume_id=vol)
     planned.model.refill(plan_reply(2), _replan_reply())
-    svc.plan_card_chapters(nid, vol, other)
-    svc.accept(nid, vol, other)
+    svc.plan_card_chapters(nid, other)
+    svc.accept(nid, other)
     with db.session(root, nid) as s:
         before = [(u.id, u.name, u.functions) for u in units.card_units(s, other)]
         chapter_units = {c.position: c.unit_id for c in s.scalars(select(Chapter).where(Chapter.card_id == other))}
     names_before = {x["name"] for x in lines.list_lines(root, nid)}
     assert len(before) == 1 and set(chapter_units.values()) == {before[0][0]}
 
-    svc.plan_card_chapters(nid, vol, other)
+    svc.plan_card_chapters(nid, other)
     with db.session(root, nid) as s:
         assert [u.name for u in units.card_units(s, other)] == ["新一", "新二"]
-        assert s.get(Card, other).pending == plan.PENDING_REPLAN
+        assert s.get(Card, other).pending == cardstore.PENDING_REPLAN
         assert s.get(Card, other).candidate_lines != []
     assert "达尼兹" in {x["name"] for x in lines.list_lines(root, nid)}
 
-    svc.reject(nid, vol, other)
+    svc.reject(nid, other)
     assert {x["name"] for x in lines.list_lines(root, nid)} == names_before  # 候选线没有残留
     with db.session(root, nid) as s:
         assert [(u.id, u.name, u.functions) for u in units.card_units(s, other)] == before
@@ -466,5 +465,5 @@ def test_a_rejected_replan_leaves_no_candidate_line_and_restores_the_units(plann
             chapter_units
         )
         card = s.get(Card, other)
-        assert card.pending == plan.NO_PENDING and card.candidate_lines == []
+        assert card.pending == cardstore.NO_PENDING and card.candidate_lines == []
     assert _line_id(planned, RED)  # 第一张卡的候选线不受影响

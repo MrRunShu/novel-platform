@@ -545,7 +545,6 @@ svg { display: block; flex: 0 0 auto; }
 .toc__dot--live { background: var(--ai-deep); }
 .toc__hint { flex: 0 0 auto; white-space: nowrap; margin-left: auto; padding: 0 8px; border-radius: var(--r-pill); background: var(--ai-bg); color: var(--ai-ink); font-size: var(--fs-aux); line-height: var(--lh-aux); font-weight: 400; }
 .toc__hint--idle { background: var(--track); color: var(--muted); }
-.toc__no { flex: none; white-space: nowrap; font-size: var(--fs-aux); line-height: var(--lh-aux); font-weight: 400; color: var(--faint-green); }
 .toc .name-form { margin: 4px 0 0 14px; }
 
 /* ---- 标题块：页面标题、纲块展开页的标题行共用 ---- */
@@ -947,7 +946,6 @@ svg { display: block; flex: 0 0 auto; }
 .inline-name__error { display: block; margin-top: 4px; font-family: var(--font-ui); font-size: 13px; font-weight: 400; }
 /* 没取名：淡灰"未命名"；封面上是彩底，颜色沿用封面字色、只降透明度 */
 .inline-name .untitled { color: var(--faint-title); }
-.inline-name__no { font-family: var(--font-ui); font-size: 14px; line-height: 1.5; font-weight: 400; color: var(--faint-title); white-space: nowrap; }
 
 /* ---- 整卷页（画布 Volume） ---- */
 /* 卷纲预览在整卷页是页面里最大的一块：不限 780 宽，文字限在 27em（画布 max-width:27em） */
@@ -1034,7 +1032,6 @@ svg { display: block; flex: 0 0 auto; }
 .badge--done { background: var(--soft); color: var(--deep); }
 .badge--ai { background: var(--osm-pill-bg); color: var(--osm-pill-ink); font-weight: 700; } /* 淡桂花，不是 AI 黄 */
 .badge--ai-mini { padding: 0 4px; background: transparent; color: var(--muted); font-size: 12px; } /* 认可后只留一个小来源标记 */
-.badge--pos { background: var(--tag-bg); color: var(--muted); }
 /* 未认可的 AI 创建卡：淡桂花虚线框；没进过的才有呼吸光晕和光扫，周期和起点由行上的 --d/--t/--d2/--sp 给（按卡 id 哈希） */
 .card-row--osm .card-row__main { border: 1.5px dashed var(--osm-line); background: var(--osm-bg); }
 .card-row--osm .card-row__main:hover { background: var(--osm-hover); box-shadow: 0 0 0 2px var(--osm-line); }
@@ -1743,6 +1740,13 @@ svg { display: block; flex: 0 0 auto; }
 .lib__empty { margin: 0; padding: 12px 8px; font-size: var(--fs-aux); color: var(--line-faint); }
 
 /* 总览最下一排的"故事线"卡 */
+/* 总览「故事卡」：不属于任何卷的故事卡，一张一行 */
+.loose-cards { background: var(--surface); box-shadow: var(--shadow-card); min-width: 0; }
+.loose-cards__empty { color: var(--muted); font-size: var(--fs-aux); line-height: var(--lh-aux); }
+.loose-cards__row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; padding: 4px 0; text-decoration: none; color: var(--ink); }
+.loose-cards__row:hover .loose-cards__name { text-decoration: underline; }
+.loose-cards__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.loose-cards__meta { flex: none; white-space: nowrap; color: var(--muted); font-size: var(--fs-aux); line-height: var(--lh-aux); }
 .lines-card, .reader-entry { text-decoration: none; color: var(--ink); background: var(--surface); box-shadow: var(--shadow-card); }
 .lines-card:hover, .reader-entry:hover { background: var(--line-hover); }
 .lines-card__list { display: flex; flex-direction: column; gap: 6px; }

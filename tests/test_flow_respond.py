@@ -3,8 +3,8 @@
 import logging
 
 import pytest
-
 from conftest import write_skill
+
 from novel_platform.flow.respond import first_question_only, settle, step_skills, strip_questions
 
 QUESTIONS = [

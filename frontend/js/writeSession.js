@@ -10,7 +10,7 @@ const STOP_GRACE = 4000; // 点停止后等后端自己收尾（它存盘后才�
 let pendingStop = Promise.resolve();
 
 // 一次流式写章的状态机：准备中 → 写作中 →（写完 / 中断 / 出错）。页面只读 state、调 start / stop。
-// where() 返回开始写章时的 {novelId, vol, card}；handlers：
+// where() 返回开始写章时的 {novelId, card}；handlers：
 //   began({mode, chapterId, follow})        一开始调用（不论后端接不接受），页面据此换地址；
 //   started({chapterId, position, follow})  收到后端的 start，新章的 id 和第几章定了；
 //   follow 是 start 的选项（默认真）：连续写章时给假，页面停在原处不跟着换地址。
@@ -43,7 +43,7 @@ export function useWriteSession(where, handlers) {
   let discarding = null; // 正在等后端答复的丢弃请求
 
   const chaptersUrl = () =>
-    `/novels/${encodeURIComponent(at.novelId)}/volumes/${encodeURIComponent(at.vol)}/cards/${encodeURIComponent(at.card)}/chapters`;
+    `/novels/${encodeURIComponent(at.novelId)}/cards/${encodeURIComponent(at.card)}/chapters`;
 
   function clearTimers() {
     clearInterval(ticker);

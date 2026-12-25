@@ -16,7 +16,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_line_update
 from novel_platform.planning import plan_card
-from novel_platform.storage import cardplan, ledger, lines, novels, plan, resources, seeds
+from novel_platform.storage import cardplan, chapterstore, ledger, lines, novels, resources, seeds
 from novel_platform.storage.models import Seed
 
 if TYPE_CHECKING:
@@ -148,7 +148,6 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
 def propose_updates(
     root: Path,
     novel_id: str,
-    volume: str,
     card_id: str,
     chapter_id: str,
     body: str,
@@ -164,13 +163,13 @@ def propose_updates(
     line_names = {line_id: name for name, line_id in confirmed.items()}
     planned_lines = [
         {"name": line_names[u["line_id"]], "note": u["note"]}
-        for u in plan.read_chapter(root, novel_id, chapter_id)["lines"]
+        for u in chapterstore.read_chapter(root, novel_id, chapter_id)["lines"]
         if u["line_id"] in line_names
     ]
     planned_resources = resources.chapter_resources(
-        root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id, volume=volume)
+        root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id)
     )
-    pending = cardplan.pending_candidate_lines(root, novel_id, card_id, volume=volume)
+    pending = cardplan.pending_candidate_lines(root, novel_id, card_id)
     planned_knowings = ledger.planned_for_chapter(
         root, novel_id, chapter_id
     )  # None：书里没有参照线，账本不启用，输入没有这一段，模型写的「知情对照」也不采用
@@ -215,21 +214,21 @@ def propose_updates(
 
 
 def propose_for_chapter(
-    service: "Service", novel_id: str, volume: str, card_id: str, chapter_id: str, body: str, model: BaseChatModel
+    service: "Service", novel_id: str, card_id: str, chapter_id: str, body: str, model: BaseChatModel
 ) -> tuple[dict, str]:
     """对一章做写完后更新并把结果记在章上，返回 ({records, resources, lines}, 失败原因)；成功时原因是空串。
     不抛错：失败的原因存进 update_error，章页据此显示"更新失败"和重试（成功时清掉）。
     人话只取 NovelPlatformError 自己的文案（模型调用失败、格式重问用尽等），别的异常的 str 可能带内部细节，一律用固定一句。"""
     try:
-        counts = propose_updates(service.root, novel_id, volume, card_id, chapter_id, body, model, service.categories)
+        counts = propose_updates(service.root, novel_id, card_id, chapter_id, body, model, service.categories)
         error = ""
     except Exception as exc:
         _log.warning("写完后更新失败", exc_info=True)
         counts = dict(_NOTHING)
         error = str(exc) if isinstance(exc, NovelPlatformError) and str(exc) else _UNKNOWN_ERROR
     try:
-        plan.update_chapter(
-            service.root, novel_id, card_id, chapter_id, {"update_error": error[: plan.UPDATE_ERROR_MAX]}, volume=volume
+        chapterstore.update_chapter(
+            service.root, novel_id, card_id, chapter_id, {"update_error": error[: chapterstore.UPDATE_ERROR_MAX]}
         )
     except NovelPlatformError:  # 更新途中章被删了：没有地方可记
         _log.warning("记录写完后更新的结果失败", exc_info=True)

@@ -6,7 +6,7 @@ from conftest import fake_id
 from novel_platform.errors import InvalidInput
 from novel_platform.llm import context
 from novel_platform.planning import plan_card
-from novel_platform.storage import db, lines, novels, plan, resources
+from novel_platform.storage import cardstore, chapterstore, db, lines, novels, resources, shelf
 from novel_platform.storage.models import Faction, Person
 
 PER = fake_id("per")
@@ -15,7 +15,6 @@ PER = fake_id("per")
 @pytest.fixture
 def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, novel_id)
     with db.session(tmp_path, novel_id) as s:
         s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
         s.add(Person(id=PER, faction_id=fake_id("fac"), position=1, name="罗兰"))
@@ -33,10 +32,9 @@ def _sheet_resource(tmp_path, nid, name="现金"):
 
 
 def _two_chapters(tmp_path, nid):
-    vol = plan.first_volume(tmp_path, nid)
     card = fake_id("card")
-    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
-    return [plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"] for _ in range(2)]
+    shelf.add_card(tmp_path, nid, card, "# 卡\n正文")
+    return [chapterstore.add_planned_chapter(tmp_path, nid, card)["id"] for _ in range(2)]
 
 
 def test_amount_is_the_sum_of_confirmed_deltas(tmp_path, nid):
@@ -155,9 +153,8 @@ def test_deleting_a_chapter_does_not_lock_the_resource(tmp_path, nid):
     res = resources.add_resource(tmp_path, nid, PER, "现金", unit="镑")
     resources.add_change(tmp_path, nid, res["id"], "获得", delta=100, chapter_id=ch1)
     resources.add_change(tmp_path, nid, res["id"], "使用", delta=-80, chapter_id=ch2)
-    vol = plan.first_volume(tmp_path, nid)
-    [card] = [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)]
-    plan.delete_chapter(tmp_path, nid, vol, card, ch2)  # 那条"使用"的章没了，变成没有位置
+    [card] = [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)]
+    chapterstore.delete_chapter(tmp_path, nid, card, ch2)  # 那条"使用"的章没了，变成没有位置
     assert _sheet_resource(tmp_path, nid)["amount"] == 20
     resources.add_change(tmp_path, nid, res["id"], "使用", delta=-10)  # 仍能正常记
     assert _sheet_resource(tmp_path, nid)["amount"] == 10

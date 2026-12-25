@@ -6,8 +6,8 @@ import threading
 
 import pytest
 from conftest import PLAN_GUIDE, chat_history, chat_memory, chat_session, stored_memory, talk_reply
-from langchain_core.messages import AIMessage
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
 from test_flow_graph import DOC_CAST, ENTRY, MULTI_GUIDE, reply
 from test_opening_chat import DOC_S1, DRAFT, Failing, Gated, make, of, press, send, spoken

@@ -8,7 +8,19 @@ from novel_platform.errors import NotFound
 from novel_platform.llm import context
 from novel_platform.skills import library, retrieve
 from novel_platform.skills.switches import derived_switches
-from novel_platform.storage import abilities, cardplan, docs, lines, novels, plan, refs, resources, seeds
+from novel_platform.storage import (
+    abilities,
+    cardplan,
+    cardstore,
+    chapterstore,
+    docs,
+    lines,
+    novels,
+    refs,
+    resources,
+    seeds,
+    timeline,
+)
 
 TAIL_CHARS = 500  # 上一章末尾原文带多少字，让这一章接得上
 
@@ -66,49 +78,42 @@ def _summary_of(c: dict) -> dict:
     return {
         "position": c["position"],
         "title": c["title"],
-        "summary": c["summary"] or c["body"][: plan.CHAPTER_SUMMARY_MAX],
+        "summary": c["summary"] or c["body"][: chapterstore.CHAPTER_SUMMARY_MAX],
         **({"from_card": c["from_card"]} if "from_card" in c else {}),
     }
 
 
-def _last_done_before_card(root: Path, novel_id: str, volume: str, card_id: str) -> dict | None:
-    """同一卷里排在这张卡前面、已认可的卡中，最近一张有写完的章的卡的最后一个写完的章，
+def _last_done_before_card(root: Path, novel_id: str, card_id: str) -> dict | None:
+    """全书里排在这张卡前面、已认可的卡中（按故事的先后，不管在不在卷里），最近一张有写完的章的卡的最后一个写完的章，
     加上 from_card {title, is_last}（卡标题、它是不是那张卡的最后一章）；没有是 None。
-    不跨卷：卷首卡没有前文（规划取上一张卡终点才跨卷，两处有意不同）。上一张卡还没写或只写了一半，就取更前面的卡或它最后一个写完的章。"""
-    for card in reversed(plan.approved_cards_before(root, novel_id, volume, card_id=card_id)):
-        done = plan.read_card_chapters(root, novel_id, card["id"], statuses=(plan.DONE,), volume=volume)
+    上一张卡还没写或只写了一半，就取更前面的卡或它最后一个写完的章。"""
+    for card in reversed(timeline.approved_cards_before(root, novel_id, card_id)):
+        done = chapterstore.read_card_chapters(root, novel_id, card["id"], statuses=(chapterstore.DONE,))
         if done:
             total = len(
-                plan.read_card_chapters(root, novel_id, card["id"], statuses=plan.CHAPTER_STATUSES, volume=volume)
+                chapterstore.read_card_chapters(root, novel_id, card["id"], statuses=chapterstore.CHAPTER_STATUSES)
             )
             last = done[-1]
             return {**last, "from_card": {"title": card["title"], "is_last": last["position"] == total}}
     return None
 
 
-def _prior(root: Path, novel_id: str, volume: str, card_id: str, chapter_id: str) -> tuple[list[dict], str]:
+def _prior(root: Path, novel_id: str, card_id: str, chapter_id: str) -> tuple[list[dict], str]:
     """这一章的前文：([{position, title, summary}], 上一章末尾原文)。本卡里在这一章之前有已写完的章就用它们；
     没有（每张卡的第一章）就只带上一张有写完章的卡的最后一章，不带更多历史。"""
     done = [
         c
-        for c in plan.read_card_chapters(root, novel_id, card_id, before_id=chapter_id, volume=volume)
-        if c["status"] == plan.DONE
+        for c in chapterstore.read_card_chapters(root, novel_id, card_id, before_id=chapter_id)
+        if c["status"] == chapterstore.DONE
     ]
-    if not done and (last := _last_done_before_card(root, novel_id, volume, card_id)):
+    if not done and (last := _last_done_before_card(root, novel_id, card_id)):
         done = [last]
     return [_summary_of(c) for c in done], done[-1]["body"][-TAIL_CHARS:] if done else ""
-
-
-def _confirmed_card_ids(root: Path, novel_id: str, volume: str, card_id: str) -> list[str]:
-    """本卷的卡序号只数已确认的卡：AI 新建、作者还没认可的建议卡不占号，否则它排在前面会让正式第 1 张卡被判成第 2 张。"""
-    cards = plan.read_cards(root, novel_id, volume=volume)
-    return [c["id"] for c in cards if c["pending"] != plan.PENDING_NEW or c["id"] == card_id]
 
 
 def _skill_text(
     root: Path,
     novel_id: str,
-    volume: str,
     card_id: str,
     chapter: dict,
     is_last: bool,
@@ -119,8 +124,7 @@ def _skill_text(
     genres = novels.get_meta(root, novel_id)["genres"]
     chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter["id"])
     position = {
-        "volume_no": plan.read_volume(root, novel_id, volume)["position"],
-        "card_no": _confirmed_card_ids(root, novel_id, volume, card_id).index(card_id) + 1,
+        "book_chapter_no": timeline.chapter_place(root, novel_id, chapter["id"]).chapter_no,
         "chapter_no": chapter["position"],
         "is_last": is_last,
         "genres": genres,
@@ -146,7 +150,6 @@ def _skill_text(
 def assemble_bundle(
     root: Path,
     novel_id: str,
-    volume: str,
     card_id: str,
     chapter_id: str,
     *,
@@ -157,19 +160,19 @@ def assemble_bundle(
     """{sections, withheld, is_last, skill_names, derived_switches}：sections 是写章组件的分段 [{key, title, text}]；withheld 是这一章"不发的东西"
     （不进 sections，存进快照给写完后的检查对照）；skill_names（技巧标题列表）和 derived_switches（程序判断出的开关名，前端画成灰标签）见 _skill_text；is_last 是这一章此刻是不是这张卡的最后一章，开写时算好、之后不再变。
     guide 是 plan_guide.json 里 chapter 目标。"""
-    card_plan = cardplan.read_plan(root, novel_id, card_id, volume=volume)
+    card_plan = cardplan.read_plan(root, novel_id, card_id)
     chapter = next((c for c in card_plan["chapters"] if c["id"] == chapter_id), None)
     if chapter is None:
         raise NotFound("找不到这一章")
     is_last = card_plan["chapters"][-1]["id"] == chapter_id
-    chapter_lines = plan.read_chapter(root, novel_id, chapter_id)["lines"]
-    skill_text, skill_names, derived = _skill_text(root, novel_id, volume, card_id, chapter, is_last, chapter_lines)
+    chapter_lines = chapterstore.read_chapter(root, novel_id, chapter_id)["lines"]
+    skill_text, skill_names, derived = _skill_text(root, novel_id, card_id, chapter, is_last, chapter_lines)
     people = _person_shifts(root, novel_id, card_plan["shifts"])
-    prior, tail = _prior(root, novel_id, volume, card_id, chapter_id)
+    prior, tail = _prior(root, novel_id, card_id, chapter_id)
     sections = context.chapter_bundle_sections(
         guide,
         chapter=chapter,
-        card_body=plan.read_card(root, novel_id, card_id, volume=volume)["body"],
+        card_body=cardstore.read_card(root, novel_id, card_id)["body"],
         is_last=is_last,
         endpoint=card_plan["endpoint"],
         settings=_needed_settings(root, novel_id, chapter["needs"], categories, chapter_id),
@@ -181,7 +184,7 @@ def assemble_bundle(
         idea=idea,
         lines=lines.lines_before_chapter(root, novel_id, chapter_id, chapter_lines),
         resources=resources.chapter_resources(
-            root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id, volume=volume)
+            root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id)
         ),
         rules=abilities.get_abilities(root, novel_id)["rules"],
     )

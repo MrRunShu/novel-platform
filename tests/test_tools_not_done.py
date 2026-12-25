@@ -8,10 +8,10 @@ from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, leave_open
 from langchain_core.messages import ToolMessage
 
 from novel_platform.chat.tools import build_tools
+from novel_platform.errors import InvalidInput
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.errors import InvalidInput
 from novel_platform.storage import docs, novels, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))

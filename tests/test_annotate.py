@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, changes, db, plan, plan_undo
+from novel_platform.storage import cardplan, cardstore, changes, chapterstore, db, plan_undo, shelf
 from novel_platform.storage.models import Card, Chapter, Faction, Person
 
 
@@ -34,18 +34,16 @@ class Book:
         self.root = tmp_path
         self.svc = Service(tmp_path, lambda: self.model, GUIDE, plan_guide=PLAN_GUIDE)
         self.nid = self.svc.create_novel("书")
-        self.vol = plan.first_volume(tmp_path, self.nid)
-        self.card = plan.new_card_id(tmp_path, self.nid)
-        plan.add_card(tmp_path, self.nid, self.card, "开头", "# 入山\n\n卡纲", source="ai", volume=self.vol)
-        done = plan.add_card_chapter(tmp_path, self.nid, self.card, "一", "正文", volume=self.vol)
+        self.card = cardstore.new_card_id(tmp_path, self.nid)
+        shelf.add_card(tmp_path, self.nid, self.card, "# 入山\n\n卡纲", source="ai")
+        done = chapterstore.add_card_chapter(tmp_path, self.nid, self.card, "一", "正文")
         self.c1 = done["id"]
         self.c2, self.c3 = (
-            plan.add_planned_chapter(tmp_path, self.nid, self.card, volume=self.vol, task=f"任务{n}")["id"]
-            for n in (2, 3)
+            chapterstore.add_planned_chapter(tmp_path, self.nid, self.card, task=f"任务{n}")["id"] for n in (2, 3)
         )
         self.update(self.c1, summary="实际收在门口", task="一的任务", end_state="一的章末")
         self.update(self.c2, end_state="二的章末")
-        plan.set_card_endpoint(tmp_path, self.nid, self.card, "到了山顶", volume=self.vol)
+        cardstore.set_card_endpoint(tmp_path, self.nid, self.card, "到了山顶")
         with db.session(tmp_path, self.nid) as s:
             s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
             s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name="罗兰"))
@@ -54,7 +52,6 @@ class Book:
             self.nid,
             self.card,
             {"kind": "person", "person_id": fake_id("per"), "before": "天真", "after": "多疑", "chapter_id": self.c2},
-            volume=self.vol,
         )["id"]
 
     def update(self, chapter_id, **fields):
@@ -67,16 +64,16 @@ class Book:
         return {"target": {"kind": kind, "chapter_id": chapter or self.c2}, "text": text}
 
     def apply(self, notes=None):
-        return self.svc.apply_annotations(self.nid, self.vol, self.card, notes or [self.note()])
+        return self.svc.apply_annotations(self.nid, self.card, notes or [self.note()])
 
     def view(self):
-        return cardplan.read_plan(self.root, self.nid, self.card, volume=self.vol)
+        return cardplan.read_plan(self.root, self.nid, self.card)
 
     def chapter(self, chapter_id):
         return next(c for c in self.view()["chapters"] if c["id"] == chapter_id)
 
     def card_row(self):
-        return plan.read_card(self.root, self.nid, self.card, volume=self.vol)
+        return cardstore.read_card(self.root, self.nid, self.card)
 
     def touched_flags(self):
         with db.session(self.root, self.nid) as s:
@@ -139,9 +136,7 @@ def test_changes_outside_the_whitelist_are_asked_again_then_fail(tmp_path, targe
 
 def test_a_plot_turning_cannot_change(tmp_path):
     b = Book(tmp_path)
-    plot = cardplan.add_shift(
-        tmp_path, b.nid, b.card, {"kind": "plot", "content": "起火", "chapter_id": b.c2}, volume=b.vol
-    )["id"]
+    plot = cardplan.add_shift(tmp_path, b.nid, b.card, {"kind": "plot", "content": "起火", "chapter_id": b.c2})["id"]
     b.model.refill(*[reply((f"shift:{plot}", "content", "不起火"))] * 3)
     with pytest.raises(AgentOutputError):
         b.apply()
@@ -194,13 +189,13 @@ def test_annotating_does_not_accept_the_card(tmp_path):
 
 def test_refused_while_writing(tmp_path):
     b = Book(tmp_path)
-    handle = b.svc.writers.start((b.nid, b.vol, b.card))
+    handle = b.svc.writers.start((b.nid, b.card))
     with pytest.raises(InvalidInput, match="正在写章"):
         b.apply()
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
     plan_undo.add(b.nid, "abc", [])
     with pytest.raises(InvalidInput, match="正在写章"):
-        b.svc.undo_plan_change(b.nid, b.vol, b.card, "abc")
+        b.svc.undo_plan_change(b.nid, b.card, "abc")
     b.svc.writers.release(handle)
     assert b.model.calls == []
 
@@ -215,12 +210,12 @@ def test_undo_restores_the_old_values(tmp_path):
         )
     )
     out = b.apply()
-    b.svc.undo_plan_change(b.nid, b.vol, b.card, out["change_id"])
+    b.svc.undo_plan_change(b.nid, b.card, out["change_id"])
     assert b.chapter(b.c2)["task"] == "任务2" and b.view()["endpoint"] == "到了山顶"
     assert next(s for s in b.view()["shifts"] if s["id"] == b.shift)["before"] == "天真"
     assert plan_undo.get(b.nid, out["change_id"]) is None
     with pytest.raises(NotFound):  # 撤销过一次就没了
-        b.svc.undo_plan_change(b.nid, b.vol, b.card, out["change_id"])
+        b.svc.undo_plan_change(b.nid, b.card, out["change_id"])
 
 
 def test_undo_clears_ai_touched_only_where_that_change_touched(tmp_path):
@@ -231,9 +226,9 @@ def test_undo_clears_ai_touched_only_where_that_change_touched(tmp_path):
     )
     first, second = b.apply(), b.apply()
     assert b.touched_flags() == (True, {b.c1: False, b.c2: True, b.c3: True})
-    b.svc.undo_plan_change(b.nid, b.vol, b.card, second["change_id"])
+    b.svc.undo_plan_change(b.nid, b.card, second["change_id"])
     assert b.touched_flags() == (False, {b.c1: False, b.c2: True, b.c3: False})  # 第一次改的 c2 标记还在
-    b.svc.undo_plan_change(b.nid, b.vol, b.card, first["change_id"])
+    b.svc.undo_plan_change(b.nid, b.card, first["change_id"])
     assert b.touched_flags() == (False, {b.c1: False, b.c2: False, b.c3: False})
 
 
@@ -241,9 +236,9 @@ def test_undo_is_refused_once_the_author_edited_one_of_the_cells(tmp_path):
     b = Book(tmp_path)
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务"), ("card", "endpoint", "新终点")))
     out = b.apply()
-    plan.set_card_endpoint(tmp_path, b.nid, b.card, "作者自己改的终点", volume=b.vol)
+    cardstore.set_card_endpoint(tmp_path, b.nid, b.card, "作者自己改的终点")
     with pytest.raises(InvalidInput, match="又被改过，不能直接撤销"):
-        b.svc.undo_plan_change(b.nid, b.vol, b.card, out["change_id"])
+        b.svc.undo_plan_change(b.nid, b.card, out["change_id"])
     assert b.chapter(b.c2)["task"] == "新任务" and b.view()["endpoint"] == "作者自己改的终点"  # 整体拒绝，一格都没动
     assert plan_undo.get(b.nid, out["change_id"]) is not None
 
@@ -253,9 +248,9 @@ def test_undo_store_is_keyed_by_change_id(tmp_path):
     b.model.refill(reply((f"chapter:{b.c2}", "task", "第一次")), reply((f"chapter:{b.c3}", "task", "第二次")))
     first, second = b.apply(), b.apply()
     assert first["change_id"] != second["change_id"]
-    b.svc.undo_plan_change(b.nid, b.vol, b.card, second["change_id"])
+    b.svc.undo_plan_change(b.nid, b.card, second["change_id"])
     assert b.chapter(b.c3)["task"] == "任务3" and b.chapter(b.c2)["task"] == "第一次"
-    b.svc.undo_plan_change(b.nid, b.vol, b.card, first["change_id"])
+    b.svc.undo_plan_change(b.nid, b.card, first["change_id"])
     assert b.chapter(b.c2)["task"] == "任务2"
 
 
@@ -270,19 +265,19 @@ def test_model_changing_nothing_is_reported_and_not_logged(tmp_path):
 def test_a_failed_write_rolls_back_what_was_written(tmp_path):
     b = Book(tmp_path)
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务"), (f"chapter:{b.c1}", "summary", "新摘要")))
-    original = plan.update_chapter
+    original = chapterstore.update_chapter
 
-    def flaky(root, nid, card, chapter_id, fields, *, volume):
+    def flaky(root, nid, card, chapter_id, fields):
         if chapter_id == b.c1:
             raise InvalidInput("写不进去")
-        original(root, nid, card, chapter_id, fields, volume=volume)
+        original(root, nid, card, chapter_id, fields)
 
-    plan.update_chapter = flaky
+    chapterstore.update_chapter = flaky
     try:
         with pytest.raises(InvalidInput, match="写不进去"):
             b.apply()
     finally:
-        plan.update_chapter = original
+        chapterstore.update_chapter = original
     assert b.chapter(b.c2)["task"] == "任务2"
 
 
@@ -290,7 +285,7 @@ def test_http_apply_and_undo(tmp_path):
     b = Book(tmp_path)
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
     client = TestClient(create_app(b.svc))
-    base = f"/api/novels/{b.nid}/volumes/{b.vol}/cards/{b.card}/annotations"
+    base = f"/api/novels/{b.nid}/cards/{b.card}/annotations"
     body = {
         "notes": [{"target": {"kind": "chapter_task", "chapter_id": b.c2}, "label": "第 2 章 · 本章任务", "text": "慢"}]
     }
@@ -307,9 +302,9 @@ def test_http_apply_and_undo(tmp_path):
 def test_http_refuses_while_writing(tmp_path):
     b = Book(tmp_path)
     client = TestClient(create_app(b.svc))
-    handle = b.svc.writers.start((b.nid, b.vol, b.card))
+    handle = b.svc.writers.start((b.nid, b.card))
     body = {"notes": [{"target": {"kind": "chapter_task", "chapter_id": b.c2}, "text": "慢"}]}
-    url = f"/api/novels/{b.nid}/volumes/{b.vol}/cards/{b.card}/annotations/apply"
+    url = f"/api/novels/{b.nid}/cards/{b.card}/annotations/apply"
     assert client.post(url, json=body).status_code == 400
     b.svc.writers.release(handle)
     assert b.model.calls == []
@@ -320,5 +315,5 @@ def test_ai_touched_is_cleared_by_seen_focus(tmp_path):
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
     b.apply()
     client = TestClient(create_app(b.svc))
-    client.post(f"/api/novels/{b.nid}/volumes/{b.vol}/cards/{b.card}/seen?focus=true")
+    client.post(f"/api/novels/{b.nid}/cards/{b.card}/seen?focus=true")
     assert b.touched_flags() == (False, {b.c1: False, b.c2: False, b.c3: False})

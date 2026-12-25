@@ -49,6 +49,11 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def today() -> str:
+    """今天的日期，卷、卡、章的创建日期用。"""
+    return now()[:10]
+
+
 _last_stamp = datetime.min.replace(tzinfo=timezone.utc)
 _stamp_lock = threading.Lock()
 

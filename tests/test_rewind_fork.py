@@ -5,6 +5,7 @@ import sqlite3
 import threading
 import uuid
 
+import builders
 import pytest
 from conftest import (
     GUIDE,
@@ -27,11 +28,13 @@ from novel_platform.service import Service
 from novel_platform.storage import (
     abilities,
     ability_proposal,
+    cardstore,
+    chapterstore,
     db,
     docs,
     lines,
     novels,
-    plan,
+    shelf,
     transcript,
     turns,
     undo,
@@ -103,7 +106,7 @@ class Book:
         leave_opening(self.svc, self.nid)
         pin_ids(root, self.nid, self.svc.categories, {"总纲": DOC_ID})
         docs.write_doc(root, self.nid, DOC_ID, "原来的总纲")
-        self.vol = plan.first_volume(root, self.nid)
+        self.vol = builders.volume(root, self.nid)
         self.line = lines.create_line(root, self.nid, "旧线")["id"]
         self.sid = self.new_session()
 
@@ -118,7 +121,7 @@ class Book:
         return f"/api/novels/{self.nid}{tail}"
 
     def card_url(self, card, tail=""):
-        return self.url(f"/volumes/{self.vol}/cards/{card}{tail}")
+        return self.url(f"/cards/{card}{tail}")
 
     def call(self, method, url, body=None, session=None, status=200):
         headers = {"X-Chat-Session": session or self.sid}
@@ -214,17 +217,17 @@ class Book:
     # ---- 造数据（在对话第一句之前，等于作者早就有的东西） ----
 
     def card(self, *, planned=0, done=0, **kwargs):
-        cid = plan.new_card_id(self.root, self.nid)
-        plan.add_card(self.root, self.nid, cid, "开头", CARD_TEXT, volume=self.vol, **kwargs)
+        cid = cardstore.new_card_id(self.root, self.nid)
+        shelf.add_card(self.root, self.nid, cid, CARD_TEXT, volume_id=self.vol, **kwargs)
         for n in range(planned):
-            row = plan.add_planned_chapter(self.root, self.nid, cid, volume=self.vol, task=f"任务{n + 1}")
-            plan.update_chapter(self.root, self.nid, cid, row["id"], {"end_state": f"章末{n + 1}"}, volume=self.vol)
+            row = chapterstore.add_planned_chapter(self.root, self.nid, cid, task=f"任务{n + 1}")
+            chapterstore.update_chapter(self.root, self.nid, cid, row["id"], {"end_state": f"章末{n + 1}"})
         for n in range(done):
-            plan.add_card_chapter(self.root, self.nid, cid, f"第{n}章", f"正文{n}", volume=self.vol)
+            chapterstore.add_card_chapter(self.root, self.nid, cid, f"第{n}章", f"正文{n}")
         return cid
 
     def chapters(self, card):
-        return plan.read_card_chapters(self.root, self.nid, card, statuses=plan.CHAPTER_STATUSES, volume=self.vol)
+        return chapterstore.read_card_chapters(self.root, self.nid, card, statuses=chapterstore.CHAPTER_STATUSES)
 
 
 GUIDE_WITH_RULES = _guide()
@@ -236,7 +239,7 @@ GUIDE_WITH_RULES = _guide()
 def _plan_generate(b):
     cid = b.card()
     b.reply(plan_reply(2))
-    return f"/volumes/{{v}}/cards/{cid}/plan/generate", None
+    return f"/cards/{cid}/plan/generate", None
 
 
 def _annotate(b):
@@ -245,29 +248,29 @@ def _annotate(b):
     changed = {"target": f"chapter:{first}", "field": "task", "value": "慢慢打听"}
     b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
     note = {"target": {"kind": "chapter_task", "chapter_id": first}, "text": "再慢一点"}
-    return f"/volumes/{{v}}/cards/{cid}/annotations/apply", {"notes": [note]}
+    return f"/cards/{cid}/annotations/apply", {"notes": [note]}
 
 
 def _accept(b):
-    return f"/volumes/{{v}}/cards/{b.card(planned=1, source='ai', pending='new')}/accept", None
+    return f"/cards/{b.card(planned=1, source='ai', pending='new')}/accept", None
 
 
 def _reject(b):
-    return f"/volumes/{{v}}/cards/{b.card(planned=1, source='ai', pending='new')}/reject", None
+    return f"/cards/{b.card(planned=1, source='ai', pending='new')}/reject", None
 
 
 def _write_chapter(b):
     cid = b.card(planned=1)
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
-    return f"/volumes/{{v}}/cards/{cid}/chapters/write", {"mode": "new"}
+    return f"/cards/{cid}/chapters/write", {"mode": "new"}
 
 
 def _retry_update(b):
     cid = b.card(done=1)
     chapter = b.chapters(cid)[0]["id"]
-    plan.update_chapter(b.root, b.nid, cid, chapter, {"update_error": "上次失败"}, volume=b.vol)
+    chapterstore.update_chapter(b.root, b.nid, cid, chapter, {"update_error": "上次失败"})
     b.reply(json.dumps({"线记录": [{"线": "旧线", "原文": "正文0"}]}, ensure_ascii=False))
-    return f"/volumes/{{v}}/cards/{cid}/chapters/{chapter}/update/retry", None
+    return f"/cards/{cid}/chapters/{chapter}/update/retry", None
 
 
 def _proposal(b):
@@ -292,7 +295,7 @@ def _pending(verb):
     return case
 
 
-_CARD = "/api/novels/{novel_id}/volumes/{volume}/cards/{card_id}"
+_CARD = "/api/novels/{novel_id}/cards/{card_id}"
 _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
@@ -320,7 +323,7 @@ def test_rewinding_undoes_what_each_ai_route_wrote(tmp_path, route):
     case, writes = CASES[route]
     tail, body = case(b)
     before = b.snapshot()
-    b.post(b.url(tail.replace("{v}", b.vol)), body)
+    b.post(b.url(tail), body)
     assert b.model.i == len(b.model.script), "脚本没用完"
     assert (b.snapshot() != before) is writes
     assert b.rewind() == []
@@ -353,26 +356,29 @@ _AUTHOR = {
     ("POST", "/docs/{faction_id}/people"),
     ("PUT", "/docs/{faction_id}/people/{person_id}"),
     ("POST", "/volumes"),
-    ("POST", "/enter-volume"),
     ("PUT", "/volumes/{volume}"),
     ("PUT", "/volumes/{volume}/outline"),
     ("PUT", "/volumes/{volume}/console"),
-    ("POST", "/volumes/{volume}/cards"),
-    ("PUT", "/volumes/{volume}/cards/{card_id}"),
-    ("DELETE", "/volumes/{volume}/cards/{card_id}"),
-    ("PUT", "/volumes/{volume}/cards/{card_id}/console"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/restore"),
-    ("PUT", "/volumes/{volume}/cards/{card_id}/endpoint"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/annotations/undo/{change_id}"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/chapters"),
-    ("PUT", "/volumes/{volume}/cards/{card_id}/chapters/{chapter_id}/plan"),
-    ("PUT", "/volumes/{volume}/cards/{card_id}/chapters/{chapter_id}"),
-    ("DELETE", "/volumes/{volume}/cards/{card_id}/chapters/{chapter_id}"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/chapters/stop"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/chapters/discard"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/shifts"),
-    ("PUT", "/volumes/{volume}/cards/{card_id}/shifts/{shift_id}"),
-    ("DELETE", "/volumes/{volume}/cards/{card_id}/shifts/{shift_id}"),
+    ("DELETE", "/volumes/{volume}"),
+    ("POST", "/volumes/{volume}/demote"),
+    ("POST", "/shelf/move"),
+    ("POST", "/cards"),
+    ("POST", "/cards/{card_id}/promote"),
+    ("PUT", "/cards/{card_id}"),
+    ("DELETE", "/cards/{card_id}"),
+    ("PUT", "/cards/{card_id}/console"),
+    ("POST", "/cards/{card_id}/restore"),
+    ("PUT", "/cards/{card_id}/endpoint"),
+    ("POST", "/cards/{card_id}/annotations/undo/{change_id}"),
+    ("POST", "/cards/{card_id}/chapters"),
+    ("PUT", "/cards/{card_id}/chapters/{chapter_id}/plan"),
+    ("PUT", "/cards/{card_id}/chapters/{chapter_id}"),
+    ("DELETE", "/cards/{card_id}/chapters/{chapter_id}"),
+    ("POST", "/cards/{card_id}/chapters/stop"),
+    ("POST", "/cards/{card_id}/chapters/discard"),
+    ("POST", "/cards/{card_id}/shifts"),
+    ("PUT", "/cards/{card_id}/shifts/{shift_id}"),
+    ("DELETE", "/cards/{card_id}/shifts/{shift_id}"),
     ("PUT", "/abilities"),
     ("POST", "/abilities/undo/{change_id}"),
     ("POST", "/undo/{change_id}"),
@@ -408,7 +414,6 @@ _UNRELATED = {
     ("PUT", "/api/test-input-dry-run"),
     ("POST", _NOVEL + "/opened"),
     ("POST", _CARD + "/seen"),
-    ("PUT", _NOVEL + "/last-position"),
     ("POST", _NOVEL + "/chat-sessions"),
     ("PUT", _NOVEL + "/chat-sessions/{session_id}"),
     ("DELETE", _NOVEL + "/chat-sessions/{session_id}"),

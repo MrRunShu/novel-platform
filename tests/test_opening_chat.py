@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from conftest import (
-    volume_page,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -15,6 +14,7 @@ from conftest import (
     chat_session,
     leave_opening,
     talk_reply,
+    volume_page,
 )
 from fastapi.testclient import TestClient
 from pydantic import Field
@@ -144,7 +144,7 @@ def test_opening_events_review_carries_the_draft_and_the_last_step_carries_the_w
     done = press(svc, nid, "save")
     [step] = of(done, "step")
     assert (step["phase"], step["step_id"], step["index"], step["total"]) == ("done", "cast", 1, 2)
-    assert step["next"]["primary"]["target"] == f"#/n/{nid}/enter-volume"
+    assert step["next"]["primary"]["target"] == f"#/n/{nid}/card/new"
     assert names(done)[-1] == "done"
 
 

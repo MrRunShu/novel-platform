@@ -13,9 +13,10 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import abilities, docs, ids, lines, novels, plan, proposals
+from novel_platform.storage import abilities, checks, docs, ids, lines, novels, proposals, timeline
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Person, PersonState, Resource, ResourceChange
+from novel_platform.storage.models import Card, Chapter, Person, PersonState, Resource, ResourceChange
+from novel_platform.storage.timeline import Place, Timeline
 
 KINDS = ("获得", "使用", "消耗", "变化")
 _HELD = "持有"
@@ -53,14 +54,14 @@ def _check_ref(s: Session, novel_id: str, value):
 
 
 def _check_chapter(s: Session, chapter_id) -> str | None:
-    if chapter_id is not None and lines.live_place(s, None, ids.check_id(chapter_id, "章")) is None:
+    if chapter_id is not None and s.get(Chapter, ids.check_id(chapter_id, "章")) is None:
         raise NotFound("找不到这一章")
     return chapter_id
 
 
 def _label(s: Session, chapter_id: str | None, label) -> str:
     """ "第 N 章"的文字：调用方给了就用，没给就按章算。"""
-    label = plan.check_text(label, "章的标注", NAME_MAX)
+    label = checks.check_text(label, "章的标注", NAME_MAX)
     return label or (lines.chapter_label(s, chapter_id) if chapter_id else "")
 
 
@@ -85,8 +86,8 @@ def set_state(
         raise InvalidInput(f"状态的状态只能是空或 {lines.PENDING}")
     with novels.session(root, novel_id) as s:
         _person(s, person_id)
-        item = plan.check_text(item, "状态项", NAME_MAX)
-        value = plan.check_text(value, "状态的值", plan.TEXT_MAX)
+        item = checks.check_text(item, "状态项", NAME_MAX)
+        value = checks.check_text(value, "状态的值", checks.TEXT_MAX)
         if not item or not value:
             raise InvalidInput("状态要有项名和值")
         top = s.scalar(select(func.coalesce(func.max(PersonState.seq), 0)).where(PersonState.person_id == person_id))
@@ -106,31 +107,36 @@ def set_state(
         return _state_dict(row)
 
 
-def _before(s: Session, card_id: str | None, chapter_id: str | None, here: tuple | None) -> bool:
+Here = tuple[Timeline, Place]  # 截到哪一章：(全书此刻的先后, 那一章的位置)
+
+
+def _before(card_id: str | None, chapter_id: str | None, here: Here | None) -> bool:
     """发生在这张卡、这一章的事算不算在 here 之前；here 为 None 不截断。归属已删、位置不明的当旧事算在前
-    （和 _ordered_changes 排在最前一致）。"之前"的口径本身在 lines.precedes。"""
+    （和 _ordered_changes 排在最前一致）。"之前"的口径本身在 timeline.precedes。"""
     if here is None:
         return True
-    place = lines.live_place(s, card_id, chapter_id)
-    return place is None or lines.precedes(place[:3], here)
+    order, place_here = here
+    place = order.place(card_id, chapter_id)
+    return place is None or timeline.precedes(place, place_here)
 
 
-def _here(s: Session, chapter_id: str | None) -> tuple | None:
+def _here(s: Session, chapter_id: str | None) -> Here | None:
     if chapter_id is None:
         return None
-    place = lines.live_place(s, None, ids.check_id(chapter_id, "章"))
+    order = Timeline(s)
+    place = order.chapter(ids.check_id(chapter_id, "章"))
     if place is None:
         raise NotFound("找不到这一章")
-    return place[:3]
+    return order, place
 
 
-def _states_by_item(s: Session, person_id: str, here: tuple | None = None) -> list[list[PersonState]]:
+def _states_by_item(s: Session, person_id: str, here: Here | None = None) -> list[list[PersonState]]:
     """每一项状态的全部已确认取值，旧的在前、当前值在最后；待确认的不算。here 给了就只要在它之前的。"""
     by_item: dict[str, list[PersonState]] = {}
     for row in s.scalars(
         select(PersonState).where(PersonState.person_id == person_id, PersonState.state == "").order_by(PersonState.seq)
     ):
-        if _before(s, None, row.chapter_id, here):
+        if _before(None, row.chapter_id, here):
             by_item.setdefault(row.item, []).append(row)
     return list(by_item.values())
 
@@ -205,7 +211,7 @@ def add_resource(
         raise InvalidInput(f"资源的状态只能是空或 {lines.PENDING}")
     with novels.session(root, novel_id) as s:
         _person(s, person_id)
-        name = plan.check_text(name, "资源名", NAME_MAX)
+        name = checks.check_text(name, "资源名", NAME_MAX)
         if not name:
             raise InvalidInput("资源名不能为空")
         if s.scalar(select(Resource.id).where(Resource.person_id == person_id, Resource.name == name)):
@@ -214,10 +220,10 @@ def add_resource(
             id=ids.new_id(s),
             person_id=person_id,
             name=name,
-            note=plan.check_text(note, "资源说明", plan.TEXT_MAX),
+            note=checks.check_text(note, "资源说明", checks.TEXT_MAX),
             state=state,
             grade_ref=_check_ref(s, novel_id, grade_ref),
-            unit=plan.check_text(unit, "资源的单位", UNIT_MAX),
+            unit=checks.check_text(unit, "资源的单位", UNIT_MAX),
             created=stamp(),
         )
         s.add(row)
@@ -230,7 +236,7 @@ def edit_resource(root: Path, novel_id: str, resource_id: str, fields: dict) -> 
     with novels.session(root, novel_id) as s:
         row = _resource(s, resource_id)
         if "name" in fields:
-            name = plan.check_text(fields["name"], "资源名", NAME_MAX)
+            name = checks.check_text(fields["name"], "资源名", NAME_MAX)
             if not name:
                 raise InvalidInput("资源名不能为空")
             if s.scalar(
@@ -241,9 +247,9 @@ def edit_resource(root: Path, novel_id: str, resource_id: str, fields: dict) -> 
                 raise InvalidInput(f"这个人物已经有资源「{name}」")
             row.name = name
         if "note" in fields:
-            row.note = plan.check_text(fields["note"], "资源说明", plan.TEXT_MAX)
+            row.note = checks.check_text(fields["note"], "资源说明", checks.TEXT_MAX)
         if "unit" in fields:
-            row.unit = plan.check_text(fields["unit"], "资源的单位", UNIT_MAX)
+            row.unit = checks.check_text(fields["unit"], "资源的单位", UNIT_MAX)
         if "grade_ref" in fields:
             row.grade_ref = _check_ref(s, novel_id, fields["grade_ref"])
         s.flush()
@@ -326,11 +332,11 @@ def add_change(
             id=ids.new_id(s),
             resource_id=resource_id,
             kind=kind,
-            result=plan.check_text(result, "变化后的状态", NAME_MAX) or _default_result(s, resource_id, kind, delta),
+            result=checks.check_text(result, "变化后的状态", NAME_MAX) or _default_result(s, resource_id, kind, delta),
             card_id=card_id,
             chapter_id=_check_chapter(s, chapter_id),
             label=_label(s, chapter_id, label),
-            note=plan.check_text(note, "变化说明", plan.TEXT_MAX),
+            note=checks.check_text(note, "变化说明", checks.TEXT_MAX),
             delta=delta,
             state=state,
             created=stamp(),
@@ -348,12 +354,12 @@ def edit_change(root: Path, novel_id: str, change_id: str, fields: dict) -> dict
         if row is None:
             raise NotFound("找不到这条资源变化")
         if "note" in fields:
-            row.note = plan.check_text(fields["note"], "变化说明", plan.TEXT_MAX)
+            row.note = checks.check_text(fields["note"], "变化说明", checks.TEXT_MAX)
         if "delta" in fields:
             row.delta = _check_delta(fields["delta"])
             _check_amount(s, row.resource_id)
         if "result" in fields:
-            row.result = plan.check_text(fields["result"], "变化后的状态", NAME_MAX) or _default_result(
+            row.result = checks.check_text(fields["result"], "变化后的状态", NAME_MAX) or _default_result(
                 s, row.resource_id, row.kind, row.delta, row.id
             )
         s.flush()
@@ -376,15 +382,16 @@ def _change_dict(row: ResourceChange) -> dict:
     return out
 
 
-def _ordered_changes(s: Session, resource_id: str, here: tuple | None = None) -> list[ResourceChange]:
-    """按发生的先后：卷、卡、章的位置，再按创建时间。归属被删的变化没有位置，排在最前（当旧事）。here 给了就只要在它之前的。"""
+def _ordered_changes(s: Session, resource_id: str, here: Here | None = None) -> list[ResourceChange]:
+    """按发生的先后：故事里的位置，再按创建时间。归属被删的变化没有位置，排在最前（当旧事）。here 给了就只要在它之前的。"""
+    order = here[0] if here else Timeline(s)
 
     def key(change: ResourceChange) -> tuple:
-        place = lines.live_place(s, change.card_id, change.chapter_id)
-        return (*(place[:3] if place else (0, 0, 0)), change.created)
+        place = order.place(change.card_id, change.chapter_id)
+        return (place.at if place else (0, 0), change.created)
 
     changes = s.scalars(select(ResourceChange).where(ResourceChange.resource_id == resource_id))
-    return sorted((c for c in changes if _before(s, c.card_id, c.chapter_id, here)), key=key)
+    return sorted((c for c in changes if _before(c.card_id, c.chapter_id, here)), key=key)
 
 
 def _confirmed(changes: list[ResourceChange]) -> list[ResourceChange]:
@@ -397,7 +404,7 @@ def _status(changes: list[ResourceChange]) -> str:
     return confirmed[-1].result if confirmed else _HELD
 
 
-def resource_state(s: Session, resource_id: str, here: tuple | None = None) -> str:
+def resource_state(s: Session, resource_id: str, here: Here | None = None) -> str:
     return _status(_ordered_changes(s, resource_id, here))
 
 
@@ -417,7 +424,7 @@ def _amount(changes: list[ResourceChange]) -> int | float | None:
     return _tidy(sum(deltas)) if deltas else None
 
 
-def amount_of(s: Session, resource_id: str, here: tuple | None = None) -> int | float | None:
+def amount_of(s: Session, resource_id: str, here: Here | None = None) -> int | float | None:
     return _amount(_ordered_changes(s, resource_id, here))
 
 
@@ -433,9 +440,10 @@ def _check_amount(s: Session, resource_id: str) -> None:
     changes = [c for c in _ordered_changes(s, resource_id) if c.state != lines.PENDING and c.delta is not None]
     total = 0.0
     first_low = None  # (位置文字, 累计)：有位置的变化处，累计第一次小于 0 的地方
+    order = Timeline(s)
     for c in changes:
         total += c.delta
-        if first_low is None and round(total, 6) < 0 and lines.live_place(s, c.card_id, c.chapter_id) is not None:
+        if first_low is None and round(total, 6) < 0 and order.place(c.card_id, c.chapter_id) is not None:
             first_low = (c.label or "这一步", total)
     if first_low is not None or round(total, 6) < 0:
         name = s.scalar(select(Resource.name).where(Resource.id == resource_id))

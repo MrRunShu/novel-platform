@@ -3,11 +3,10 @@
 import copy
 
 import pytest
-
 from conftest import fake_id
+
 from novel_platform import templates
-from novel_platform.errors import InvalidInput
-from novel_platform.errors import NotFound
+from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import changes, docs, novels, refs
 
 CATS = {"总纲": "故事基础", "主角派系": "角色设计", "敌对派系": "角色设计", "世界观": "世界设定"}

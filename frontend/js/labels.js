@@ -244,16 +244,17 @@ export const VOLUME_SHELF = {
   none: "还没有卷",
   addFirst: "新建第一卷",
   addFirstMessage: "会新增第一卷。", // 新增一卷前的确认说明，零卷时
+  addMessage: "会新增一卷，排在最后。",
+  unnamed: "未命名的卷",
 };
 
-// 记下作者上次在哪的标签（books.last_position 的 label）
-export const POSITION = { volume: "卷页", card: "故事卡页" };
-
-// 点确认卡、总览建议位的"进入正文创作"后的过渡页：建好第一卷（若还没有）再跳卷页
-export const ENTER_VOLUME = {
-  working: "正在进入这一卷…",
-  failed: (detail) => `没能进入卷页：${detail}`,
-  back: "回到总览",
+// 总览「故事卡」卡片：不属于任何卷的故事卡，和新建入口
+export const LOOSE_CARDS = {
+  title: "故事卡",
+  add: "新故事卡",
+  empty: "暂无不在卷内的故事卡。",
+  untitled: "未命名",
+  chapters: (n) => `${n} 章`,
 };
 
 // 线库（线库页、线库栏、总览"故事线"卡、写完后聊天里的一句话）。字取自画布 Lines / Volume / Write / Overview2
@@ -274,12 +275,12 @@ export const LINES = {
   count: (n) => `${n} 条`,
   people: (names) => `相关人物：${names || "—"}`,
   records: (n) => `${n} 条记录`,
-  recent: (v, c) => `最近 · 第 ${v} 卷${c ? ` · 第 ${c} 章` : ""}`,
-  // 记录的位置：挂卡不挂章的记录 chap_no 是 0，不写章，写到卡
-  recordMeta: (r) => {
-    if (r.chap_no) return `第 ${r.chap_no} 章`;
-    return r.vol_no ? `第 ${r.vol_no} 卷 · ${r.card_name}` : "";
-  },
+  // 线库、伏笔里的章号是全书章号，写明"全书"，和卡页上卡里的"第 N 章"分开
+  bookChapter: (n) => `全书第 ${n} 章`,
+  // 最近一条记录在哪：有章号写章号，没有就写卡名
+  recent: (place) => `最近 · ${place.chapter_no ? LINES.bookChapter(place.chapter_no) : place.card_name}`,
+  // 记录的位置：挂卡不挂章的记录 chapter_no 是 0，不写章，写到卡
+  recordMeta: (r) => (r.chapter_no ? LINES.bookChapter(r.chapter_no) : r.card_name),
   // 节点的两个属性（埋下了什么、收了什么）写在记录下面，一项一行；都没有是空数组。item 带 plants、closes_seed、closes_line
   marksOf: (item) => [
     ...(item.plants ?? []).map((p) => LINES.planted(p.what)),
@@ -317,7 +318,8 @@ export const LINES = {
   removeOk: "删除",
   dropAsk: "确定删掉这条记录吗？",
   dropBody: "正文不动，只是这条记录从线上拿掉。",
-  volNo: (n) => `第 ${n} 卷`,
+  noVolume: "不在卷内", // 记录、伏笔所在的卡不属于任何卷
+  unnamedVolume: "未命名的卷",
   pendingTip: "待确认",
   role: "作用",
   editName: "改线名",
@@ -393,7 +395,7 @@ export const LINES = {
     open: "没收",
     closed: "已收",
     planned: "计划中",
-    noVolume: "还没排到卷",
+    noVolume: "不在卷内",
     total: (n) => `共 ${n} 笔`,
     cols: { what: "埋了什么", at: "埋在", closeAt: "打算在哪收", line: "挂在哪条线", state: "收了没" },
     undecided: "（还没定）",

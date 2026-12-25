@@ -9,6 +9,7 @@
 """
 
 import sqlite3
+from bisect import bisect_left
 from collections.abc import Callable
 
 # ---- 27 → 28 ----
@@ -73,5 +74,81 @@ def _drop_retired(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM turn_log")
 
 
+# ---- 28 → 29 ----
+
+# 新的 cards 表：volume_id 可以空、删卷不再连带删卡、没有 slot。列和模型一致
+_CARDS_29 = """CREATE TABLE cards_new (
+    id TEXT NOT NULL,
+    volume_id TEXT,
+    position INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    created TEXT NOT NULL,
+    body TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    endpoint TEXT DEFAULT '' NOT NULL,
+    pending TEXT DEFAULT '' NOT NULL,
+    entered BOOLEAN DEFAULT '0' NOT NULL,
+    snapshot JSON,
+    ai_touched BOOLEAN DEFAULT '0' NOT NULL,
+    planned_resources JSON DEFAULT '[]' NOT NULL,
+    idea TEXT DEFAULT '' NOT NULL,
+    people JSON DEFAULT '[]' NOT NULL,
+    attached_lines JSON DEFAULT '[]' NOT NULL,
+    questions JSON DEFAULT '[]' NOT NULL,
+    touched JSON DEFAULT '[]' NOT NULL,
+    candidate_lines JSON DEFAULT '[]' NOT NULL,
+    planned_at TEXT DEFAULT '' NOT NULL,
+    rejected_lines JSON DEFAULT '[]' NOT NULL,
+    planned_inputs TEXT DEFAULT '' NOT NULL,
+    PRIMARY KEY (id),
+    FOREIGN KEY(volume_id) REFERENCES volumes (id) ON DELETE RESTRICT
+)"""
+_CARD_COLUMNS = (
+    "id, volume_id, position, source, created, body, updated_at, endpoint, pending, entered, snapshot, ai_touched,"
+    " planned_resources, idea, people, attached_lines, questions, touched, candidate_lines, planned_at,"
+    " rejected_lines, planned_inputs"
+)
+
+
+def _book_chapter_numbers(conn: sqlite3.Connection) -> list[tuple[int, int, int]]:
+    """全书占章号的章原来的位置 (卷号, 卡号, 章号)，从小到大；下标加 1 就是全书第几章。
+    被拒绝的卡、还没采纳的新建议卡里的章不占章号。"""
+    return sorted(
+        conn.execute(
+            "SELECT volumes.position, cards.position, chapters.position FROM chapters"
+            " JOIN cards ON cards.id = chapters.card_id JOIN volumes ON volumes.id = cards.volume_id"
+            " WHERE cards.pending NOT IN ('new', 'rejected')"
+        ).fetchall()
+    )
+
+
+def _one_chapter_number(conn: sqlite3.Connection, table: str, numbers: list[tuple[int, int, int]]) -> None:
+    """线记录、伏笔上存的位置快照 (vol_no, card_no, chap_no) 换成一个数 book_chapter：那一章是全书第几章。
+    没挂在章上的（chap_no 为 0）是 0。快照只在章被删以后用，章还在时位置一律现算。"""
+    conn.execute(f"ALTER TABLE {table} ADD COLUMN book_chapter INTEGER DEFAULT '0' NOT NULL")
+    rows = conn.execute(f"SELECT id, vol_no, card_no, chap_no FROM {table} WHERE chap_no > 0").fetchall()
+    for row_id, *place in rows:
+        number = bisect_left(numbers, tuple(place)) + 1
+        conn.execute(f"UPDATE {table} SET book_chapter = ? WHERE id = ?", (number, row_id))
+    for column in ("vol_no", "card_no", "chap_no"):
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+
+
+def _cards_without_volume(conn: sqlite3.Connection) -> None:
+    """故事卡可以不属于任何卷。SQLite 去不掉 NOT NULL，cards 表只能重建：建新表、搬数据、删旧表、新表改名
+    （反过来先把旧表改名，chapters 等表的外键会跟着指到旧表名上）。卡原来在哪一卷、排第几都不变。
+    顺带去掉没人读的 books.last_position。"""
+    numbers = _book_chapter_numbers(conn)
+    for table in ("line_records", "seeds"):
+        _one_chapter_number(conn, table, numbers)
+    conn.execute(_CARDS_29)
+    conn.execute(f"INSERT INTO cards_new ({_CARD_COLUMNS}) SELECT {_CARD_COLUMNS} FROM cards")
+    conn.execute("DROP TABLE cards")
+    conn.execute("ALTER TABLE cards_new RENAME TO cards")
+    conn.execute("CREATE INDEX ix_cards_volume_position ON cards (volume_id, position)")
+    conn.execute("ALTER TABLE books DROP COLUMN last_position")  # 上次停在哪个页面：没有地方读它了
+    conn.execute("DELETE FROM turn_log")
+
+
 # STEPS[n] 从 27 + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记
-STEPS: list[Callable[[sqlite3.Connection], None]] = [_drop_retired]
+STEPS: list[Callable[[sqlite3.Connection], None]] = [_drop_retired, _cards_without_volume]

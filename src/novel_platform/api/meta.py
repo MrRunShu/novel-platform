@@ -4,7 +4,7 @@ import re
 from datetime import date
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from novel_platform import errors, overview, templates
 from novel_platform.api.common import NonBlank, Svc
@@ -15,11 +15,6 @@ from novel_platform.storage import changes, novels, requests, state
 router = APIRouter(prefix="/api")
 
 _CHANGE_ID = re.compile(r"[0-9a-f]{12}")  # changes.append_log 生成的 id 的形状
-
-
-class LastPositionIn(BaseModel):
-    route: NonBlank = Field(max_length=300)
-    label: str = Field(max_length=100)
 
 
 class ModelChoiceIn(BaseModel):
@@ -36,12 +31,6 @@ def get_overview(novel_id: str, svc: Svc):
 @router.post("/novels/{novel_id}/opened")
 def post_opened(novel_id: str, svc: Svc):
     state.mark_opened(svc.root, novel_id)
-    return {"ok": True}
-
-
-@router.put("/novels/{novel_id}/last-position")
-def put_last_position(novel_id: str, body: LastPositionIn, svc: Svc):
-    state.set_last_position(svc.root, novel_id, body.route, body.label)
     return {"ok": True}
 
 

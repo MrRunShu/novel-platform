@@ -71,12 +71,14 @@ class _Names:
         if table == "chapters":
             return self._chapter(key["id"], row)
         if table == "cards":
-            # plan 经 db 依赖 turns，顶部导入会成环
-            from novel_platform.storage.plan import card_title
+            from novel_platform.storage.mdsections import card_title
 
             return _short(card_title(row["body"] or ""))
         if table == "volumes":
-            return row["name"] or f"第 {row['position']} 卷"
+            # timeline 经 novels、db 依赖 turns，顶部导入会成环
+            from novel_platform.storage.timeline import volume_label
+
+            return volume_label(row["name"])
         if table in _NAME_COLUMNS:
             return _short(row[_NAME_COLUMNS[table]])
         if table in _OWNED:
@@ -87,7 +89,8 @@ class _Names:
         return ""
 
     def _chapter(self, chapter_id: str, row: dict) -> str:
-        from novel_platform.storage.plan import parse_chapter_text
+        # chapterstore 经 novels、db 依赖 turns，顶部导入会成环
+        from novel_platform.storage.chapterstore import parse_chapter_text
 
         path = self.directory / "chapters" / f"{chapter_id}.md"
         text = path.read_text(encoding="utf-8") if path.is_file() else self.files.get(chapter_id, "")

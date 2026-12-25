@@ -211,10 +211,10 @@ export function useChatSession(where, handlers) {
     }
   }
 
-  // 卡在哪一卷要查（writeRoute），所以跳转是异步的；note 等查到了再放
+  // note 等地址算出来了再放
   async function openWrite({ card_ref, idea }) {
     const mine = epoch;
-    const to = card_ref ? await writeRoute(where().novelId, card_ref, idea).catch(() => null) : null;
+    const to = card_ref ? writeRoute(where().novelId, card_ref, idea) : null;
     if (mine !== epoch) return;
     const status = to ? handlers.go(to) : { ok: false };
     add({ kind: "note", text: status.ok ? "已带你去写章页" : NO_ROUTE_TEXT });

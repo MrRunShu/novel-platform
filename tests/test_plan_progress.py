@@ -9,7 +9,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm.client import ask
 from novel_platform.service import Service
-from novel_platform.storage import plan
+from novel_platform.storage import cardstore, shelf
 
 BAD = "这不是规划"
 
@@ -52,32 +52,31 @@ def _book(tmp_path, responses):
     model = _Spy(responses=list(responses), probe=lambda: holder["svc"].plan_retry(holder["nid"], holder["card"]))
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", "# 入山\n\n主角入山拜师", volume=vol)
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
     holder.update(svc=svc, nid=nid, card=card)
-    return svc, nid, vol, card, model
+    return svc, nid, card, model
 
 
 def test_status_shows_the_retry_during_the_re_ask_and_resets_after(tmp_path):
-    svc, nid, vol, card, model = _book(tmp_path, [BAD, plan_reply(3)])
-    assert svc.plan_card_chapters(nid, vol, card)["chapters"] == 3
+    svc, nid, card, model = _book(tmp_path, [BAD, plan_reply(3)])
+    assert svc.plan_card_chapters(nid, card)["chapters"] == 3
     assert model.seen == [0, 1]  # 第二次问的时候已经报告"第 1 次重问"
     assert svc.plan_retry(nid, card) == 0
 
 
 def test_status_resets_after_a_failed_planning(tmp_path):
-    svc, nid, vol, card, model = _book(tmp_path, [BAD, BAD, BAD])
+    svc, nid, card, model = _book(tmp_path, [BAD, BAD, BAD])
     with pytest.raises((AgentOutputError, LLMError)):
-        svc.plan_card_chapters(nid, vol, card)
+        svc.plan_card_chapters(nid, card)
     assert model.seen == [0, 1, 2]
     assert svc.plan_retry(nid, card) == 0
 
 
 def test_status_endpoint_shape(tmp_path):
-    svc, nid, vol, card, _ = _book(tmp_path, [plan_reply(3)])
+    svc, nid, card, _ = _book(tmp_path, [plan_reply(3)])
     client = TestClient(create_app(svc))
-    url = f"/api/novels/{nid}/volumes/{vol}/cards/{card}/plan/status"
+    url = f"/api/novels/{nid}/cards/{card}/plan/status"
     assert client.get(url).json() == {"retry": 0}
     svc._plan_retries[(nid, card)] = 2
     assert client.get(url).json() == {"retry": 2}

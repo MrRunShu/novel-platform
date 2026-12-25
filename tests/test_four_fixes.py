@@ -10,7 +10,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.parsing import describe_errors, parse_card_plan
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, changes, novels, plan, undo
+from novel_platform.storage import cardplan, cardstore, changes, checks, mdsections, novels, shelf, undo
 from novel_platform.storage.models import Card
 
 
@@ -34,15 +34,12 @@ def _card_row(root, nid, card_id):
 def pending_card(tmp_path):
     client = TestClient(create_app(Service(tmp_path, lambda: None, GUIDE, plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    vol = plan.first_volume(tmp_path, nid)
-    card_id = plan.new_card_id(tmp_path, nid)
-    plan.add_card(
-        tmp_path, nid, card_id, "", "# 新卡\n\n## 核心\n\n旧核心\n\n正文", source="ai", pending="new", volume=vol
-    )
+    card_id = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card_id, "# 新卡\n\n## 核心\n\n旧核心\n\n正文", source="ai", pending="new")
     with novels.session(tmp_path, nid) as s:
         s.get(Card, card_id).questions = [{"q": "师父是谁？", "a": ""}]
-    url = f"/api/novels/{nid}/volumes/{vol}/cards/{card_id}"
-    return client, url, tmp_path, nid, vol, card_id
+    url = f"/api/novels/{nid}/cards/{card_id}"
+    return client, url, tmp_path, nid, card_id
 
 
 def _pending(client, url):
@@ -50,11 +47,11 @@ def _pending(client, url):
 
 
 def test_answering_the_question_or_attaching_people_does_not_accept_the_card(pending_card):
-    client, url, root, nid, vol, card_id = pending_card
+    client, url, root, nid, card_id = pending_card
     assert client.put(f"{url}/console", json={"answers": [{"index": 0, "answer": "老剑客"}]}).status_code == 200
     assert client.put(f"{url}/console", json={"people": [], "attached_lines": []}).status_code == 200
     assert _pending(client, url) == "new"
-    cardplan.reject_card(root, nid, card_id, volume=vol)  # 仍可拒绝
+    cardplan.reject_card(root, nid, card_id)  # 仍可拒绝
     assert _pending(client, url) == "rejected"
 
 
@@ -67,7 +64,7 @@ def test_editing_the_idea_or_the_core_accepts_the_card(pending_card, fields):
 
 def test_a_refused_idea_edit_does_not_accept_the_card(pending_card):
     client, url, *_ = pending_card
-    assert client.put(f"{url}/console", json={"idea": "字" * (plan.IDEA_MAX + 1)}).status_code == 400
+    assert client.put(f"{url}/console", json={"idea": "字" * (checks.IDEA_MAX + 1)}).status_code == 400
     assert _pending(client, url) == "new"
 
 
@@ -80,33 +77,32 @@ def _replan_book(tmp_path, responses):
     model = FakeChat(responses=list(responses))
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", BODY, volume=vol)
-    return svc, nid, vol, card, model
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, BODY)
+    return svc, nid, card, model
 
 
 def test_replanning_replaces_only_the_story_section_and_rejecting_restores_the_body(tmp_path):
-    svc, nid, vol, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
-    svc.plan_card_chapters(nid, vol, card)
-    body = plan.read_card(tmp_path, nid, card, volume=vol)["body"]
-    assert plan.section_text(body, plan.STORY_SECTION) == "全新的故事"
-    assert plan.section_text(body, "核心") == "旧核心" and plan.section_text(body, "为什么这样写") == "理由"
-    svc.reject(nid, vol, card)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["body"] == BODY.strip()
+    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
+    svc.plan_card_chapters(nid, card)
+    body = cardstore.read_card(tmp_path, nid, card)["body"]
+    assert mdsections.section_text(body, mdsections.STORY_SECTION) == "全新的故事"
+    assert mdsections.section_text(body, "核心") == "旧核心" and mdsections.section_text(body, "为什么这样写") == "理由"
+    svc.reject(nid, card)
+    assert cardstore.read_card(tmp_path, nid, card)["body"] == BODY.strip()
 
 
 def test_a_story_section_the_author_edited_is_not_overwritten(tmp_path):
-    svc, nid, vol, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
+    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
     mine = BODY.replace("旧介绍", "我改的介绍")
     changes.apply_write(tmp_path, nid, f"card:{card}", mine, "user", svc.categories)
     assert "story" in _card_row(tmp_path, nid, card)[1]
-    svc.plan_card_chapters(nid, vol, card)
-    assert plan.section_text(plan.read_card(tmp_path, nid, card, volume=vol)["body"], "故事介绍") == "我改的介绍"
+    svc.plan_card_chapters(nid, card)
+    assert mdsections.section_text(cardstore.read_card(tmp_path, nid, card)["body"], "故事介绍") == "我改的介绍"
 
 
 def test_only_a_real_change_to_the_story_section_marks_it_as_the_authors(tmp_path):
-    svc, nid, _vol, card, _ = _replan_book(tmp_path, [])
+    svc, nid, card, _ = _replan_book(tmp_path, [])
     ref = f"card:{card}"
     changes.apply_write(tmp_path, nid, ref, BODY.replace("旧核心", "改了核心"), "user", svc.categories)
     changes.apply_write(tmp_path, nid, ref, BODY.replace("旧介绍", "AI 改的介绍"), "ai", svc.categories)
@@ -114,32 +110,36 @@ def test_only_a_real_change_to_the_story_section_marks_it_as_the_authors(tmp_pat
 
 
 def test_a_card_without_a_story_section_gets_one_appended_and_an_empty_story_changes_nothing(tmp_path):
-    svc, nid, vol, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="补上的故事"), plan_reply(3, 故事="")])
-    plan.write_card(tmp_path, nid, card, "开头", "# 入山\n\n## 核心\n\n旧核心", volume=vol)
-    svc.plan_card_chapters(nid, vol, card)
-    after = plan.read_card(tmp_path, nid, card, volume=vol)["body"]
-    assert plan.section_text(after, "故事介绍") == "补上的故事"
-    svc.plan_card_chapters(nid, vol, card)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["body"] == after
+    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="补上的故事"), plan_reply(3, 故事="")])
+    cardstore.write_card(tmp_path, nid, card, "# 入山\n\n## 核心\n\n旧核心")
+    svc.plan_card_chapters(nid, card)
+    after = cardstore.read_card(tmp_path, nid, card)["body"]
+    assert mdsections.section_text(after, "故事介绍") == "补上的故事"
+    svc.plan_card_chapters(nid, card)
+    assert cardstore.read_card(tmp_path, nid, card)["body"] == after
 
 
 def test_with_section_replaces_appends_and_keeps_other_sections():
-    assert plan.with_section(BODY, "故事介绍", "新") == BODY.replace("旧介绍", "新")
-    assert plan.with_section("# T\n\n## 核心\n\na", "故事介绍", " 新 ") == "# T\n\n## 核心\n\na\n\n## 故事介绍\n\n新"
+    assert mdsections.with_section(BODY, "故事介绍", "新") == BODY.replace("旧介绍", "新")
     assert (
-        plan.section_text(plan.with_section("# T\n\n## 故事介绍（✦ AI 建议）\n\n旧", "故事介绍", "新"), "故事介绍")
+        mdsections.with_section("# T\n\n## 核心\n\na", "故事介绍", " 新 ") == "# T\n\n## 核心\n\na\n\n## 故事介绍\n\n新"
+    )
+    assert (
+        mdsections.section_text(
+            mdsections.with_section("# T\n\n## 故事介绍（✦ AI 建议）\n\n旧", "故事介绍", "新"), "故事介绍"
+        )
         == "新"
     )
 
 
 def test_an_old_snapshot_without_a_body_still_restores(tmp_path):
-    svc, nid, vol, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
-    svc.plan_card_chapters(nid, vol, card)
+    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
+    svc.plan_card_chapters(nid, card)
     with novels.session(tmp_path, nid) as s:
         row = s.get(Card, card)
         row.snapshot = {k: v for k, v in row.snapshot.items() if k != "body"}
-    svc.reject(nid, vol, card)  # 旧快照没有正文：不报错，正文留在规划后的样子
-    assert plan.section_text(plan.read_card(tmp_path, nid, card, volume=vol)["body"], "故事介绍") == "全新的故事"
+    svc.reject(nid, card)  # 旧快照没有正文：不报错，正文留在规划后的样子
+    assert mdsections.section_text(cardstore.read_card(tmp_path, nid, card)["body"], "故事介绍") == "全新的故事"
 
 
 # ---- 4. 规划失败的原因 ----
@@ -149,9 +149,9 @@ def test_three_bad_plans_give_502_with_the_reason_and_no_pydantic_prefix(tmp_pat
     bad = json.loads(plan_reply(3))
     bad["章表"][0]["需要的设定"] = [{"类型": "设定", "名称": "贝克兰德"}]
     reply = json.dumps(bad, ensure_ascii=False)
-    svc, nid, vol, card, _ = _replan_book(tmp_path, [reply] * 3)
+    svc, nid, card, _ = _replan_book(tmp_path, [reply] * 3)
     client = TestClient(create_app(svc))
-    r = client.post(f"/api/novels/{nid}/volumes/{vol}/cards/{card}/plan/generate")
+    r = client.post(f"/api/novels/{nid}/cards/{card}/plan/generate")
     assert r.status_code == 502
     detail = r.json()["detail"]
     assert "第 1 章需要的设定「贝克兰德」不在名单里" in detail and "Value error" not in detail

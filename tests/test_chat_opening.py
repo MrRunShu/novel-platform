@@ -1,20 +1,21 @@
 """开书（新书世界观页的聊天）：判定、随消息带的材料、三个开书工具。用脚本化的假模型驱动真实的聊天流程。"""
 
+import builders
 import pytest
 from conftest import (
-    FakeToolChat,
     PLAN_GUIDE,
+    FakeToolChat,
     ai_message,
     chat_send,
-    write_skill,
     usable_tools,
+    write_skill,
 )
 
 from novel_platform import overview
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.storage import docs, novels, plan, resources, state
+from novel_platform.storage import cardstore, docs, novels, resources, shelf, state, volumestore
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 STEPS = [s["id"] for s in GUIDE["steps"]]
@@ -51,8 +52,8 @@ def tools_of(svc, nid, scope="world"):
 
 
 def add_card(svc, nid):
-    cid = plan.new_card_id(svc.root, nid)
-    plan.add_card(svc.root, nid, cid, "开头", "# 卡", volume=plan.first_volume(svc.root, nid))
+    cid = cardstore.new_card_id(svc.root, nid)
+    shelf.add_card(svc.root, nid, cid, "# 卡")
 
 
 def add_hero(svc, nid, name="林默"):
@@ -84,8 +85,8 @@ def test_all_stations_recorded_ends_the_opening_and_the_world_chat_is_the_plain_
 def test_a_book_with_volume_content_is_never_opening(tmp_path, written):
     svc, nid, fake = make(tmp_path)
     if written == "outline":
-        volume = plan.first_volume(svc.root, nid)
-        plan.write_outline(svc.root, nid, "这一卷讲入职第一夜", volume=volume)
+        volume = builders.volume(svc.root, nid)
+        volumestore.write_outline(svc.root, nid, volume, "这一卷讲入职第一夜")
     else:
         add_card(svc, nid)
     assert not is_opening(svc, nid)
@@ -95,7 +96,7 @@ def test_a_book_with_volume_content_is_never_opening(tmp_path, written):
 
 def test_other_pages_do_not_enter_the_opening(tmp_path):
     svc, nid, fake = make(tmp_path)
-    volume = plan.first_volume(svc.root, nid)
+    volume = builders.volume(svc.root, nid)
     assert not OPENING_TOOLS & set(tools_of(svc, nid, f"volume:{volume}"))
     system_of(svc, nid, fake, f"volume:{volume}")
     assert "## 开书要用的材料" not in said_of(fake)

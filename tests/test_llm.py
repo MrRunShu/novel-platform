@@ -151,9 +151,9 @@ def test_create_app_logs_model(monkeypatch, caplog, tmp_path):
 
 import threading  # noqa: E402
 
-from novel_platform.storage import novels  # noqa: E402
 from novel_platform.errors import InvalidInput  # noqa: E402
 from novel_platform.llm.client import ModelSelector  # noqa: E402
+from novel_platform.storage import novels  # noqa: E402
 
 _DK, _GK = "sk-DEEP-UNIQUE-777", "sk-GOOG-UNIQUE-888"
 

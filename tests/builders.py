@@ -8,9 +8,9 @@
     import builders
 
     nid = builders.book(tmp_path)                    # 空书，没有卷
-    vol = builders.volume(tmp_path, nid)             # 新卷，排在最后
-    card = builders.card(tmp_path, nid)              # 卡，放进最后一卷；一卷都没有就先建一卷
-    card2 = builders.card(tmp_path, nid, vol, body="# 卡名\n卡纲")
+    card = builders.card(tmp_path, nid)              # 卡，不属于任何卷，排在书下那一列的最后
+    vol = builders.volume(tmp_path, nid)             # 新卷，排在书下那一列的最后
+    card2 = builders.card(tmp_path, nid, vol, body="# 卡名\n卡纲")   # 要测卷里的卡，写明是哪一卷
     ch = builders.chapter(tmp_path, nid, card)       # 写完的一章
     todo = builders.planned_chapter(tmp_path, nid, card, task="本章任务")
     who = builders.person(tmp_path, nid, "林默")      # 派系按名字找，没有就建
@@ -20,14 +20,14 @@
     old = builders.book_v27(tmp_path, volumes=2, cards=3, chapters=5)   # 一本 27 版的旧书，测升级用
     older = builders.book_v27(tmp_path, upgraded=True)                   # 同是 27 版，但是从更早的版本升上来的结构
 
-以前写 plan.first_volume(root, nid) 再把卷传给 add_card 的测试，改成 builders.card(root, nid) 就不用再碰卷。
+卡默认不属于任何卷：书可以一卷都没有，这是平常的样子。测试要卷，就自己建卷、把卷传给 card。
 """
 
 import sqlite3
 import uuid
 from pathlib import Path
 
-from novel_platform.storage import docs, lines, novels, plan, seeds
+from novel_platform.storage import cardstore, chapterstore, docs, lines, novels, seeds, shelf
 
 # 27 版的建表语句，两份都固定不改。同是 27 版，表和列一样，列的先后和默认值的写法不同：
 SCHEMA_V27 = Path(__file__).with_name("schema_v27.sql")  # 新建的库：按模型一次建全
@@ -41,31 +41,26 @@ def book(root: Path, title: str = "测试书") -> str:
     return novels.create(root, title)
 
 
-def volume(root: Path, novel_id: str) -> str:
-    """排在最后的新卷。"""
-    return plan.create_volume(root, novel_id)
+def volume(root: Path, novel_id: str, name: str = "") -> str:
+    """一卷，排在书下那一列的最后。"""
+    return shelf.create_volume(root, novel_id, name)
 
 
-def card(root: Path, novel_id: str, volume_id: str | None = None, body: str = "# 卡\n卡纲") -> str:
-    """一张故事卡，排在卷末。不说哪一卷就放进最后一卷，一卷都没有就先建一卷。"""
-    if volume_id is None:
-        existing = plan.list_volumes(root, novel_id)
-        volume_id = existing[-1]["id"] if existing else volume(root, novel_id)
-    card_id = plan.new_card_id(root, novel_id)
-    plan.add_card(root, novel_id, card_id, "", body, volume=volume_id)
+def card(root: Path, novel_id: str, volume_id: str | None = None, body: str = "# 卡\n卡纲", **fields) -> str:
+    """一张故事卡，排在那一列的最后。不说哪一卷就不属于任何卷。fields 原样交给 shelf.add_card（source、pending）。"""
+    card_id = cardstore.new_card_id(root, novel_id)
+    shelf.add_card(root, novel_id, card_id, body, volume_id=volume_id, **fields)
     return card_id
 
 
 def chapter(root: Path, novel_id: str, card_id: str, body: str = "正文。", title: str = "章") -> str:
     """一章写完的正文，排在卡末。"""
-    volume_id = plan.card_volume(root, novel_id, card_id)
-    return plan.add_card_chapter(root, novel_id, card_id, title, body, volume=volume_id)["id"]
+    return chapterstore.add_card_chapter(root, novel_id, card_id, title, body)["id"]
 
 
 def planned_chapter(root: Path, novel_id: str, card_id: str, task: str = "") -> str:
     """一章还没写的（只有计划），排在卡末。"""
-    volume_id = plan.card_volume(root, novel_id, card_id)
-    return plan.add_planned_chapter(root, novel_id, card_id, volume=volume_id, task=task)["id"]
+    return chapterstore.add_planned_chapter(root, novel_id, card_id, task=task)["id"]
 
 
 def person(root: Path, novel_id: str, name: str = "林默", faction: str = "主角一方", body: str = "") -> str:

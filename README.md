@@ -39,7 +39,7 @@ src/novel_platform/
   errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
   api/              HTTP 路由，只做入口字段校验和转交 service
     books.py          书的内容路由：书架、设定、派系和人物、卷、故事卡、章
-    meta.py           总览、上次位置、撤销、模板表、模型选择
+    meta.py           总览、撤销、模板表、模型选择
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
     lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
     people.py         人物页路由：状态、资源、资源变化
@@ -73,7 +73,10 @@ src/novel_platform/
     ids.py            12 位对象 id 的生成与形状校验、引用字符串 类型:id
     novels.py         小说目录与书对象的增删改查、库会话、聊天的断点库、页面选的模型
     docs.py           设定、派系、人物，派系整份文本与结构的互转
-    plan.py           卷、卷纲、故事卡、章（章正文在 chapters/<章id>.md）
+    shelf.py          卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后；卡可以不属于任何卷）
+    timeline.py       故事的先后和全书第几章（只读，现算）
+    volumestore.py、cardstore.py、chapterstore.py  卷、故事卡、章各自的格子（章正文在 chapters/<章id>.md）
+    mdsections.py     卡纲、卷纲分节文字的纯函数；checks.py 共用的格子校验
     refs.py           内容引用（ref）的解析，按种类读、写、删
     marks.py          作者标记表的存取
     changes.py        写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
@@ -87,7 +90,7 @@ src/novel_platform/
     proposals.py      待确认项和线引用的清理（收 Session）
     resources.py      人物的状态、资源及其变化
     units.py          故事单元的存取和章增删时的自动调整
-    state.py          书的进度（世界观补完、上次位置）、看过的章、用量.jsonl
+    state.py          书的进度（世界观补完）、看过的章、用量.jsonl
   prompts/          提示词和指导文件
     worldbuild_guide.json  设定清单（名字、类别、写什么）和世界观的各站
     plan_guide.json        卷纲、章的写法说明
@@ -102,7 +105,7 @@ frontend/
     components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡、写章页脚等通用组件
     stores/         novel.js（当前书的数据）、chat.js
     chatSession.js、cardHandover.js、writeSession.js   一个对话、故事卡页的“交给 AI”、一次流式写章的状态
-    其余小模块：nodes（节点页和各处的路由、ref）、cardVolume（卡 id 查所在卷）、people、markdown、position、format、cardFilter、chapterInfo、chapterPage、navigation、autogrow、clipboard、uiScale
+    其余小模块：nodes（节点页和各处的路由、ref）、people、markdown、position、format、cardFilter、chapterInfo、chapterPage、navigation、autogrow、clipboard、uiScale
 tests/              pytest，全部用假模型
 ```
 
@@ -148,7 +151,7 @@ python tests/overflow_check/run_overflow_check.py
 
 ```
 book.db                             SQLite（SQLAlchemy ORM），作品内容都在这里：
-                                      books（书名、创建时间、世界观补完进度、上次位置）
+                                      books（书名、创建时间、世界观补完进度）
                                       volumes（含卷纲）、cards（含卡纲、建议位置、状态、来源）
                                       chapters（元数据：所属卡、顺序、partial/done、来源）
                                       docs（设定）、factions（含介绍）、people
@@ -183,7 +186,7 @@ ruff format
 
 | 方法与路径 | 说明 |
 |---|---|
-| `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`，自带第 1 卷） |
+| `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`；新书没有卷） |
 | `GET/PUT/DELETE /novels/{id}` | 读元数据；改书名；删除 |
 | `GET /novels/{id}/docs` | 设定和派系的列表，每项带 `id`、`kind`（doc / faction）、`name`、`category`、`text`、`has_content`、每段作者 `authors`；派系多带结构化的 `people`（`id`、`name`、`tags`、`body`），其 `text` 是介绍加人物小节的整段 Markdown |
 | `PUT /novels/{id}/docs/{doc_id}` | 整份写一份设定或派系（`{body}`；人物 id 不行；派系的整份文本不能为空） |
@@ -194,7 +197,9 @@ ruff format
 | `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷，返回 `{id}` |
 | `PUT /novels/{id}/volumes/{volume}` | 改卷名（空串清除） |
 | `GET/PUT /novels/{id}/volumes/{volume}/outline` | 读写卷纲 |
-| `GET/POST .../volumes/{volume}/cards` | 故事卡列表；新建（`{position, body}`），返回 `{id, change_id}` |
+| `GET .../volumes/{volume}/cards` | 这一卷的故事卡 |
+| `GET /novels/{id}/shelf` | 书下那一列：卷（带它的卡）和不属于任何卷的故事卡，按故事的先后 |
+| `POST /novels/{id}/cards` | 新建故事卡（`{body, volume_id?, before_id?}`，不给卷就不属于任何卷），返回 `{id, change_id}`；单张卡的接口都是 `/novels/{id}/cards/{card_id}/…` |
 | `GET/PUT/DELETE .../cards/{card_id}` | 读、写、删一张卡（删卡连带删它下面的章，不能撤销；读带 `target_words`、`chapter_plan`） |
 | `POST .../cards/{card_id}/seen` | 把这张卡现在所有写完的章记为看过 |
 | `GET .../cards/{card_id}/chapters` | 这张卡下全部章（带 `id`、顺序、`partial`、作者） |
@@ -206,7 +211,6 @@ ruff format
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /novels/{id}/overview` | 总览：进度、最近改动、用量、下一步确认卡 |
-| `PUT /novels/{id}/last-position` | 记“上次停在”哪个页面 |
 | `POST /novels/{id}/undo/{change_id}` | 撤销一次改动（仅本次进程内有效；change_id 是 12 位十六进制） |
 | `GET /templates` | 节点模板表 |
 | `GET/PUT /model` | 读、选模型提供方和型号 |
@@ -215,7 +219,7 @@ ruff format
 
 | 方法与路径 | 说明 |
 |---|---|
-| `POST /novels/{id}/volumes/{volume}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, chapter_id?, idea}`；continue、rewrite 要带 `chapter_id` |
+| `POST /novels/{id}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, chapter_id?, idea}`；continue、rewrite 要带 `chapter_id` |
 | `POST .../chapters/stop` | 停止这张卡正在写的章 |
 | `POST /novels/{id}/chat/{session_id}` | 聊天发话：`{page_scope, text, quote?, modifier?, notes?, retry?}`，SSE 事件流；page_scope 是作者此刻的页面：`world`、`volume:<卷id>` 或 `card:<卡id>` |
 | `POST /novels/{id}/chat/{session_id}/answer` | 回答聊天里等着的问题卡或确认卡 |

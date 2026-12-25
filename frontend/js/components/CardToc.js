@@ -2,7 +2,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import LineBars from "./lines/LineBars.js";
 import LineRail from "./lines/LineRail.js";
 import PageToc from "./PageToc.js";
-import { cardRoute, volumePath } from "../nodes.js";
+import { cardRoute, overviewRoute, volumePath } from "../nodes.js";
 import { chapterHeading } from "../chapterInfo.js";
 
 // 故事卡页的目录：第一项是这张卡的名字（点它是卡的纲），下面是这张卡的各章；章号（第几章）只在这张卡里。
@@ -12,7 +12,7 @@ export default {
   emits: ["open-card", "lines-saved", "update:lib"], // 点卡名：就算地址没变（已经在卡的纲视图），也要从展开的纲收回来
   props: {
     novelId: { type: String, required: true },
-    vol: { type: String, required: true },
+    vol: { type: String, default: "" }, // 这张卡所在的卷；空串是不属于任何卷
     card: { type: Object, default: null }, // {id, title}；null 是新故事卡
     // [{id, position, title, hint}]；hint: ''|'writing'|'prepare'|'partial'|'planned'；待写章还没有章页，它的链接回到卡页本身
     chapters: { type: Array, default: () => [] },
@@ -23,7 +23,7 @@ export default {
   },
   setup(props, { emit }) {
     const HINT = { writing: "写作中", prepare: "准备中", partial: "未写完", planned: "待写" };
-    const cardTo = computed(() => (props.card ? cardRoute(props.novelId, props.vol, props.card.id) : ""));
+    const cardTo = computed(() => (props.card ? cardRoute(props.novelId, props.card.id) : ""));
     const rows = computed(() =>
       props.chapters.map((c) => ({
         ...c,
@@ -37,7 +37,7 @@ export default {
     watch(() => props.lib, (v) => (lib.value = v));
     watch(lib, (v) => emit("update:lib", v));
     const consolePath = computed(
-      () => `/novels/${encodeURIComponent(props.novelId)}/volumes/${encodeURIComponent(props.vol)}/cards/${encodeURIComponent(props.card?.id ?? "")}/console`,
+      () => `/novels/${encodeURIComponent(props.novelId)}/cards/${encodeURIComponent(props.card?.id ?? "")}/console`,
     );
     // 章最多露出 6 行，再多的在这一栏里用滚轮：量前 6 行的实际高度（有的章名折成两行，高度不一样）当这一栏的最大高度
     const MAX_ROWS = 6;
@@ -59,7 +59,7 @@ export default {
     onMounted(() => fit().then(showCurrent));
     watch(() => [props.chapters.map((c) => c.title + c.hint).join("|"), lib.value], () => fit().then(showCurrent));
     watch(() => [props.current, props.onCard], showCurrent);
-    return { lib, consolePath, cardTo, rows, list, maxHeight, scrolls: computed(() => rows.value.length > MAX_ROWS), back: computed(() => volumePath(props.novelId, props.vol)) };
+    return { lib, consolePath, cardTo, rows, list, maxHeight, scrolls: computed(() => rows.value.length > MAX_ROWS), back: computed(() => (props.vol ? volumePath(props.novelId, props.vol) : overviewRoute(props.novelId))) };
   },
   template: `
     <LineRail v-if="lib && card" :novel-id="novelId" mode="card" :selected="attachedLines" :endpoint="consolePath" @close="lib = false" @saved="$emit('lines-saved')" />

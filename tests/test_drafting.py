@@ -3,14 +3,15 @@
 
 import dataclasses
 
+import builders
 import pytest
 from conftest import (
     PLAN_GUIDE,
-    leave_opening,
     FakeToolChat,
     ai_message,
     chat_history,
     chat_send,
+    leave_opening,
     write_skill,
 )
 from langchain_core.messages import AIMessage, ToolMessage
@@ -22,7 +23,7 @@ from novel_platform.llm.parsing import parse_guide
 from novel_platform.planning import drafting
 from novel_platform.service import Service
 from novel_platform.skills import retrieve
-from novel_platform.storage import changes, docs, plan, refs
+from novel_platform.storage import changes, docs, refs, volumestore
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 ENGINE = "爽点来源：靠读懂规则翻盘\n节奏：三章一个小高潮（✦ AI 建议）"
@@ -113,7 +114,7 @@ def test_an_empty_setting_cannot_be_written_directly(tmp_path, target):
 
 def test_an_empty_outline_and_a_faction_with_new_people_are_refused_but_filled_content_is_not(tmp_path):
     svc, nid, _ = make(tmp_path)
-    volume = plan.first_volume(svc.root, nid)
+    volume = builders.volume(svc.root, nid)
     page = "world"
     tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))}
     edit, create = tools["edit_content"].func, tools["create_node"].func
@@ -122,7 +123,7 @@ def test_an_empty_outline_and_a_faction_with_new_people_are_refused_but_filled_c
     text, events = create(template_id="faction", parent_ref="角色设计", name="商会", content="介绍\n\n## 老板\n\n有钱")
     assert events == [] and "draft_content" in text
     assert create(template_id="faction", parent_ref="角色设计", name="商会", content="一个商会")[1]
-    plan.write_outline(svc.root, nid, OUTLINE, volume=volume)
+    volumestore.write_outline(svc.root, nid, volume, OUTLINE)
     assert edit(ref=f"outline:{volume}", new_text=OUTLINE + "\n\n## 想要、阻碍、卷末状态\n名字", summary="补钩子")[1]
     abilities_doc = ref_of(svc, nid, "能力与规则")  # 不走起草的设定照常直接写
     assert edit(ref=abilities_doc, new_text="力量来自手册", summary="写")[1]
@@ -210,16 +211,16 @@ def test_a_new_person_and_an_outline_are_stored_exactly_as_shown(tmp_path):
     made = next(e["data"] for e in events if e["event"] == "node_created")
     assert refs.read_ref(svc.root, nid, made["ref"], svc.categories) == person["text"]
 
-    volume = plan.first_volume(svc.root, nid)
+    volume = builders.volume(svc.root, nid, "风起")
     scope = f"volume:{volume}"
     events = say(
         svc, nid, fake, "写卷纲", draft_call(f"outline:{volume}"), ai_message(OUTLINE), ai_message("行吗"), scope=scope
     )
     outline = drafted(events)
-    assert outline["title"] == "第 1 卷卷纲" and "新员工，话少。" in draft_inputs(fake)[-1]
+    assert outline["title"] == "卷「风起」的卷纲" and "新员工，话少。" in draft_inputs(fake)[-1]
     events = say(svc, nid, fake, "行", save_call(outline["draft_id"]), ai_message("好"), scope=scope)
     assert "changed" in [e["event"] for e in events]
-    assert plan.read_outline(svc.root, nid, volume=volume) == OUTLINE
+    assert volumestore.read_outline(svc.root, nid, volume) == OUTLINE
 
 
 def test_long_author_words_keep_the_most_recent():

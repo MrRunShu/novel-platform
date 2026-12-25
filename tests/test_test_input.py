@@ -8,7 +8,7 @@ from novel_platform.app import create_app
 from novel_platform.llm import test_input
 from novel_platform.llm.client import ask
 from novel_platform.service import Service
-from novel_platform.storage import plan
+from novel_platform.storage import cardstore, shelf
 
 ROLE = "plan_chapters"
 PASTED = "前面各卷概要：第一卷主角入山。"
@@ -25,10 +25,9 @@ def client_and_card(tmp_path, fake):
     """环境变量要在调用本函数之前设好：create_app 按它决定挂不挂路由。"""
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "开头", "# 入山\n\n主角入山拜师", volume=vol)
-    url = f"/api/novels/{nid}/volumes/{vol}/cards/{card}/plan/generate"
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
+    url = f"/api/novels/{nid}/cards/{card}/plan/generate"
     return TestClient(create_app(svc)), url
 
 

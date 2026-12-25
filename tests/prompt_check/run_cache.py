@@ -11,12 +11,13 @@ import argparse
 import sys
 from pathlib import Path
 
+import builders
 import dump_call
 import experiment
 from experiment import outcome, real_model
 
 from novel_platform.errors import NotFound
-from novel_platform.storage import plan
+from novel_platform.storage import shelf
 
 SAME_TIMES, VOLUME_TIMES = 3, 2
 
@@ -24,9 +25,9 @@ SAME_TIMES, VOLUME_TIMES = 3, 2
 def volume_scope(root: Path, novel_id: str) -> str:
     """副本里第一卷的整卷页范围；没有卷就在副本里建一卷。"""
     try:
-        volume = plan.first_volume(root, novel_id)
+        volume = builders.volume(root, novel_id)
     except NotFound:
-        volume = plan.create_volume(root, novel_id)
+        volume = shelf.create_volume(root, novel_id)
     return f"volume:{volume}"
 
 

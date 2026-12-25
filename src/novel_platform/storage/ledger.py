@@ -10,9 +10,10 @@ from pathlib import Path
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import ids, lines, novels
+from novel_platform.storage import ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Fact, Knowing, Line
+from novel_platform.storage.timeline import Timeline
 
 FACT_MAX = 200
 
@@ -56,28 +57,27 @@ def list_ledger(
     root: Path,
     novel_id: str,
     *,
-    volume: int | None = None,
     exclude_chapter_ids: frozenset[str] | set[str] = frozenset(),
 ) -> dict:
     """{facts: [{id, text, knowings: [{id, who, chapter_id, chapter_label, done}]}]}：事实按建立先后，每件事里按章的先后。
-    volume 是第几卷：只留这一卷的章里的条目。exclude_chapter_ids 里的章名下的条目不列（规划时这些章要被换掉，条目会跟着删）。
+    exclude_chapter_ids 里的章名下的条目不列（规划时这些章要被换掉，条目会跟着删）。
     没有参照线时是 {"facts": []}。"""
     with novels.session(root, novel_id) as s:
         if not _enabled(s):
             return {"facts": []}
-        out = []
+        out, order = [], Timeline(s)
         for fact in sorted(s.scalars(select(Fact)), key=lambda f: (f.created, f.text)):
             rows = []
             for k in s.scalars(select(Knowing).where(Knowing.fact_id == fact.id)):
-                place = lines.live_place(s, None, k.chapter_id)
+                place = order.chapter(k.chapter_id)
                 if k.chapter_id in exclude_chapter_ids:
                     continue
-                if place is not None and (volume is None or place[0] == volume):
+                if place is not None:
                     item = {"id": k.id, "who": k.who, "chapter_id": k.chapter_id, "done": k.done}
-                    rows.append((place, {**item, "chapter_label": lines.place_label(place[0], place[3], place[2])}))
+                    rows.append((place.at, {**item, "chapter_label": place.label()}))
             if rows:
                 out.append(
-                    {"id": fact.id, "text": fact.text, "knowings": [x for _, x in sorted(rows, key=lambda r: r[0][:3])]}
+                    {"id": fact.id, "text": fact.text, "knowings": [x for _, x in sorted(rows, key=lambda r: r[0])]}
                 )
         return {"facts": out}
 

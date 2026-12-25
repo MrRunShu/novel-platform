@@ -10,7 +10,7 @@ from langchain_core.outputs import ChatGenerationChunk
 from novel_platform.llm import client as llm
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
-from novel_platform.storage import novels, plan, state
+from novel_platform.storage import cardstore, novels, shelf, state
 
 
 def _handler_model(tmp_path, responses, **kwargs):
@@ -131,10 +131,9 @@ def test_a_service_action_records_usage_for_this_book_by_block_including_the_ret
     fake = UsageChat(responses=["不是章表", plan_reply(2)], tokens_in=10, tokens_out=5)
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    vol = plan.first_volume(tmp_path, nid)
-    card = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, card, "", "# 题\n\n## 核心\n有", volume=vol)
-    svc.plan_card_chapters(nid, vol, card)
+    card = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, card, "# 题\n\n## 核心\n有")
+    svc.plan_card_chapters(nid, card)
     rows = state.read_usage(tmp_path, nid)
     assert [r["block"] for r in rows] == ["故事卡", "故事卡"] and {r["model"] for r in rows} == {"usage-fake"}
     summary = state.usage_summary(tmp_path, nid, date.today())

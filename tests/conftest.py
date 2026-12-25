@@ -4,13 +4,14 @@ import weakref
 from pathlib import Path
 from typing import Any
 
+import builders
 import pytest
 import this_copy
+from fake_embedder import FakeEmbedder
 from langchain_core.language_models import BaseChatModel, FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-from fake_embedder import FakeEmbedder
 from pydantic import Field
 from sqlalchemy import select, update
 
@@ -20,7 +21,7 @@ from novel_platform.chat.tools import build_tools, unusable_here
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import index
-from novel_platform.storage import chat_sessions, db, docs, plan, state, transcript
+from novel_platform.storage import chat_sessions, db, docs, state, transcript, volumestore
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
@@ -54,23 +55,6 @@ def _no_thinking(request, monkeypatch):
         return
     monkeypatch.setattr(ChatManager, "_think", lambda *a, **k: ("", None))
     monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
-
-
-@pytest.fixture(autouse=True)
-def _auto_first_volume(request, monkeypatch):
-    """新书默认自带一卷（和去掉自带第一卷之前一样）：现有测试大量读"新书的第一卷"，它们测的不是建书时有没有卷。
-    只包 Service.create_novel（POST /api/novels 也走它）；直接调 novels.create 的测试本来就没有自带卷，不包。
-    要测零卷的测试标上 @pytest.mark.no_auto_volume。"""
-    if request.node.get_closest_marker("no_auto_volume"):
-        return
-    original = Service.create_novel
-
-    def create_with_volume(self, title: str = "") -> str:
-        novel_id = original(self, title)
-        plan.create_volume(self.root, novel_id)
-        return novel_id
-
-    monkeypatch.setattr(Service, "create_novel", create_with_volume)
 
 
 class FakeChat(FakeListChatModel):
@@ -172,8 +156,9 @@ def chat_session(svc, nid: str, scope: str = "world") -> str:
 
 
 def volume_page(svc, nid: str) -> str:
-    """第一卷的整卷页的范围。"""
-    return f"volume:{plan.first_volume(svc.root, nid)}"
+    """一卷的整卷页的范围。书默认没有卷：没有就新建一卷，有了就一直用排在最前面的那一卷（同一个页面才是同一个对话）。"""
+    volumes = volumestore.list_volumes(svc.root, nid)
+    return f"volume:{volumes[0]['id'] if volumes else builders.volume(svc.root, nid)}"
 
 
 def chat_send(svc, nid: str, scope: str, text: str, **kwargs):

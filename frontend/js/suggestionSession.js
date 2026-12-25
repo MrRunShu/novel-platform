@@ -8,7 +8,8 @@ import { addNote, chat, refreshSuggestions, removeNote } from "./stores/chat.js"
 // 聊天里的建议项：从库现算（GET …/suggestions），不靠聊天历史，所以刷新、重启后没处理的还在。
 // 一项是 {kind, key, …}：kind 是 card（待采纳的卡）、lines（聊天里提的、挂在这张卡上等确认的新线，一条线一项）。
 // 两种在同一套逻辑里，只在 KINDS 这张表上各有各的动作：card 有 accept/reject/undo，lines 有 accept/reject。
-// where() 返回 {novelId, volume, scope}：volume 为空串表示这个页面不放建议项；scope 是 card:<卡 id> 时只显示这张卡自己的。
+// where() 返回 {novelId, volume, scope, show}：show 为假表示这个页面不放建议项；volume 是只看哪一卷的，空串看全书
+// （卡不属于任何卷时）；scope 是 card:<卡 id> 时只显示这张卡自己的。
 // 卡页的聊天还多一句"这张卡里我提了 N 条…等你确认"：同样从库现算（GET …/cards/<卡>/proposals），三个数不全为 0 才有，
 // 处理完（采纳、拒绝、删章）再取一次就没了；新卡没有卡 id，不取。
 // 采纳、拒绝过的卡记在 chat.handled（见 stores/chat.js，键是 书:kind:key）：采纳后显示"已采纳"，拒绝后显示"已拒绝…撤销"，刷新页面后消失。
@@ -20,7 +21,7 @@ const keyOf = (item) => item.key ?? item.card_id;
 const handledKey = (novelId, item) => `${novelId}:${kindOf(item)}:${keyOf(item)}`;
 const withKind = (item) => ({ kind: kindOf(item), key: keyOf(item), ...item });
 
-const fetchFeed = (novelId, volume) => api("GET", `/novels/${enc(novelId)}/volumes/${enc(volume)}/suggestions`);
+const fetchFeed = (novelId, volume) => api("GET", `/novels/${enc(novelId)}/suggestions${volume ? `?volume=${enc(volume)}` : ""}`);
 
 // env：{where, handlers, cardPath(卡 id), mark(item, phase), unmark(item)}
 const KINDS = {
@@ -32,15 +33,17 @@ const KINDS = {
       env.handlers.accepted?.(item); // 可选：卡页用它在采纳后接着开写
       refreshSuggestions();
     },
-    // 新建的卡被拒绝就藏起来了：正停在这张卡的页面就回整卷页，原因的说明条放在整卷页的聊天里。
-    // 重新规划的卡被拒绝后还是这张卡（章表已还原），页面只刷新
+    // 新建的卡被拒绝就藏起来了：正停在这张卡的页面就离开它。卡在一卷里：回整卷页，原因的说明条放在整卷页的聊天里；
+    // 卡不属于任何卷：回总览，总览没有聊天栏，原因不留（留了也没处显示）。
+    // 重新规划的卡被拒绝后还是这张卡（章表已还原），页面只刷新，原因放在这一页的聊天里
     async reject(env, item, reason = "") {
       await api("POST", `${env.cardPath(item.card_id)}/reject`);
       env.mark(item, "rejected");
       const { volume, scope } = env.where();
       const leaving = item.state === "new" && scope.startsWith("card:");
       const text = reason.trim();
-      if (text) addNote({ id: `reject:${item.card_id}`, scope: leaving ? `volume:${volume}` : scope, label: LABELS.suggest.reasonLabel, text });
+      const noteScope = leaving ? (volume ? `volume:${volume}` : "") : scope;
+      if (text && noteScope) addNote({ id: `reject:${item.card_id}`, scope: noteScope, label: LABELS.suggest.reasonLabel, text });
       if (leaving) env.handlers.leave();
       else env.handlers.changed();
       refreshSuggestions();
@@ -71,7 +74,7 @@ const KINDS = {
 };
 
 export function suggestionActions(where, handlers, position = () => 0) {
-  const cardPath = (cardId) => `/novels/${enc(where().novelId)}/volumes/${enc(where().volume)}/cards/${enc(cardId)}`;
+  const cardPath = (cardId) => `/novels/${enc(where().novelId)}/cards/${enc(cardId)}`;
 
   // position(item) 是处理过的卡回到列表里的位置，没有列表（页脚）就放最前
   const mark = (item, phase) => {
@@ -95,13 +98,13 @@ export function useSuggestions(where, handlers) {
 
   async function refresh() {
     const isLatest = begin();
-    const { novelId, volume, scope } = where();
-    if (!volume) return void ((fetched.value = []), (counts.value = null));
+    const { novelId, volume, scope, show } = where();
+    if (!show) return void ((fetched.value = []), (counts.value = null));
     const cardId = scope.startsWith("card:") ? scope.slice(5) : "";
     try {
       const [rows, proposed] = await Promise.all([
         fetchFeed(novelId, volume),
-        cardId ? api("GET", `/novels/${enc(novelId)}/volumes/${enc(volume)}/cards/${enc(cardId)}/proposals`).catch(() => null) : null,
+        cardId ? api("GET", `/novels/${enc(novelId)}/cards/${enc(cardId)}/proposals`).catch(() => null) : null,
       ]);
       if (isLatest()) {
         // 库里又把它列为待处理（采纳后重新规划了）：之前"已采纳""已拒绝"的记录作废，不然新的建议卡被旧记录盖住
@@ -114,10 +117,10 @@ export function useSuggestions(where, handlers) {
   }
   const proposed = computed(() => proposedRow(counts.value, where().novelId));
 
-  // 这一卷的全部（卡页也先排全，位置才对得上整卷页）
+  // 这一卷（或全书）的全部（卡页也先排全，位置才对得上整卷页）
   const everything = computed(() => {
-    const { novelId, volume } = where();
-    if (!volume) return [];
+    const { novelId, volume, show } = where();
+    if (!show) return [];
     const handled = Object.values(chat.handled).filter((h) => h.novelId === novelId && h.volume === volume);
     const done = new Set(handled.map((h) => handledKey(novelId, h.item)));
     const rows = fetched.value.filter((i) => !done.has(handledKey(novelId, i))).map((item) => ({ ...item, phase: "pending" }));

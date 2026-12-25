@@ -7,9 +7,6 @@ from typing import Any
 
 import pytest
 from conftest import (
-    volume_page,
-    session_rows,
-    leave_opening,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -17,6 +14,9 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
+    leave_opening,
+    session_rows,
+    volume_page,
 )
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessageChunk, HumanMessage, ToolMessage

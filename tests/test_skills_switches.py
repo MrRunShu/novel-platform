@@ -14,8 +14,7 @@ from novel_platform.storage import novels
 
 def ctx(**over):
     base = {
-        "volume_no": 2,
-        "card_no": 3,
+        "book_chapter_no": 9,
         "chapter_no": 2,
         "is_last": False,
         "genres": [],
@@ -50,9 +49,9 @@ def test_skill_switches_endpoint_serves_the_same_list(tmp_path):
 
 
 def test_derived_first_chapter_of_book_and_of_card():
-    assert switches.derived_switches(ctx(volume_no=1, card_no=1, chapter_no=1)) == ["全书第一章", "一张卡的第一章"]
+    assert switches.derived_switches(ctx(book_chapter_no=1, chapter_no=1)) == ["全书第一章", "一张卡的第一章"]
     assert switches.derived_switches(ctx(chapter_no=1)) == ["一张卡的第一章"]
-    assert switches.derived_switches(ctx(volume_no=1, card_no=2, chapter_no=1)) == ["一张卡的第一章"]
+    assert switches.derived_switches(ctx(book_chapter_no=0, chapter_no=1)) == ["一张卡的第一章"]  # 不占章号的章
 
 
 def test_derived_last_chapter_of_card():

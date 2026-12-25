@@ -26,16 +26,16 @@ from novel_platform.storage.models import TurnLog
 LOG_DDL = str(CreateTable(TurnLog.__table__, if_not_exists=True).compile(dialect=sqlite.dialect()))
 
 _NOT_RECORDED = (TurnLog.__tablename__, "schema_info", "chat_sessions")
-# position 是同一父对象下连续的序号：还原完按组重排。值是分组的列，None 表示全书一组
+# position 是同一父对象下连续的序号：还原完按组重排。值是分组的列，None 表示全书一组。
+# 卷和故事卡不在这里：它们的号由 shelf 排（书下的卡和卷共用一套）
 _POSITIONS = {
-    "volumes": None,
     "factions": None,
-    "cards": "volume_id",
     "chapters": "card_id",
     "shifts": "card_id",
     "units": "card_id",
     "people": "faction_id",
 }
+_SHELF_TABLES = ("volumes", "cards")
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
 _NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapshot", "ai_touched"}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
@@ -346,11 +346,13 @@ class _BookRewind:
         self.held: set[tuple] = set()  # 已经保留下来的格子：更早的改动也不再退它
         self.restored: set[tuple] = set()  # 插回来的行，重排时同号排前面
         self.groups: set[tuple[str, str | None]] = set()
+        self.shelf_touched = False  # 动过卷或故事卡的行
 
     def run(self, entries: list[dict]) -> None:
         self.born = {(e["tbl"], *e["key"].values()) for e in entries if e["op"] == "i"}
         for e in entries:
             table = e["tbl"]
+            self.shelf_touched |= table in _SHELF_TABLES
             if table in _POSITIONS:
                 column = _POSITIONS[table]
                 self.groups |= {(table, row[column] if column else None) for row in (e["old"], e["new"]) if row}
@@ -410,6 +412,13 @@ class _BookRewind:
         self.restored.add((table, key.get("id")))
 
     def _renumber(self) -> None:
+        if self.shelf_touched:
+            # shelf 经 novels、db 依赖本模块，顶部导入会成环
+            from novel_platform.storage import shelf
+
+            shelf.renumber_after_rewind(
+                self.conn, {obj_id[1:-1] for table, obj_id in self.restored if table in _SHELF_TABLES and obj_id}
+            )
         for table, group in self.groups:
             column = _POSITIONS[table]
             where = f'WHERE "{column}" IS {group}' if column else ""

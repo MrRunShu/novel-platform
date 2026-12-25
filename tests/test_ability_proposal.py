@@ -2,13 +2,14 @@
 
 import copy
 
+import builders
 import pytest
 from conftest import make_service, usable_tools
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import abilities, ability_proposal, changes, db, docs, novels, plan
+from novel_platform.storage import abilities, ability_proposal, changes, db, docs, novels
 
 CATEGORIES = {"能力与规则": "世界设定"}
 
@@ -352,7 +353,7 @@ def test_abilities_tools_only_exist_on_the_world_page(tmp_path):
     nid = svc.create_novel("书")
     mine = {"read_abilities", "propose_abilities"}
     assert mine <= _tools(svc, nid, "world").keys()
-    assert not mine & _tools(svc, nid, f"volume:{plan.first_volume(tmp_path, nid)}").keys()
+    assert not mine & _tools(svc, nid, f"volume:{builders.volume(tmp_path, nid)}").keys()
 
 
 def test_propose_tool_stores_without_writing_and_reports_errors_as_text(tmp_path):

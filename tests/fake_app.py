@@ -23,7 +23,7 @@ from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
-from novel_platform.storage import chat_sessions, docs, ids, lines, novels, plan, seeds
+from novel_platform.storage import cardstore, chapterstore, chat_sessions, docs, ids, lines, novels, seeds, shelf
 
 this_copy.check()
 
@@ -277,21 +277,19 @@ IDEA_CARD = "# 天台上的手册\n\n## 核心\n\n主角把手册带到天台，
 PLAN_CARD = "# 揭晓\n\n## 核心\n撕掉的一页被找到\n\n## 章节安排（建议）\n1. 翻档案\n2. 对质"
 
 
-def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> dict:
+def seed_lines(svc: Service, nid: str, first_card: str) -> dict:
     """「线和伏笔」页面要看的数据，全部走存储函数直接写库（不靠模型回复）。
     第 2 卷：卡"前情"七章已写完，卡"揭晓"两章待写（章计划里带埋伏笔、收伏笔）；第 1 卷就是上面那张卡，所以线库阶段表有"前面的卷"这一列。
     线：主线、长线、参照线、一条停了六章没出现的线，再加一条普通线；两笔预置的伏笔：一笔已收、一笔埋下还没收，
     加上"揭晓"第 1 章计划埋的一笔（计划中），伏笔视图共三笔；"揭晓"第 2 章计划收那笔没收的。相撞、汇流各有一处。"""
     root = svc.root
-    volume = plan.create_volume(root, nid)
+    volume = shelf.create_volume(root, nid, "旧档案")
     with novels.session(root, nid) as s:
         past, reveal = ids.new_id(s), ids.new_id(s)
-    plan.add_card(root, nid, past, "开头", PAST_CARD, volume=volume)
-    done = [plan.add_card_chapter(root, nid, past, f"第{n}夜", _han(200), volume=volume)["id"] for n in range(1, 8)]
-    plan.add_card(root, nid, reveal, "卷末尾", PLAN_CARD, volume=volume)
-    todo = [
-        plan.add_planned_chapter(root, nid, reveal, volume=volume, task=t)["id"] for t in ("翻出旧档案", "当面对质")
-    ]
+    shelf.add_card(root, nid, past, PAST_CARD, volume_id=volume)
+    done = [chapterstore.add_card_chapter(root, nid, past, f"第{n}夜", _han(200))["id"] for n in range(1, 8)]
+    shelf.add_card(root, nid, reveal, PLAN_CARD, volume_id=volume)
+    todo = [chapterstore.add_planned_chapter(root, nid, reveal, task=t)["id"] for t in ("翻出旧档案", "当面对质")]
 
     def line(name: str, role: str, **marks) -> dict:
         return lines.create_line(root, nid, name, role, **marks)
@@ -324,9 +322,9 @@ def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> di
         plain, "老周把调查笔记交给主角，退出了这件事", chapter_id=done[6], closes_line=True
     )  # 线库「已收」里有一条线
     seeds.update_chapter_plan(
-        root, nid, reveal, todo[0], {"plant": [{"what": "档案柜里少了一格", "plan_close": "第 2 章"}]}, volume=volume
+        root, nid, reveal, todo[0], {"plant": [{"what": "档案柜里少了一格", "plan_close": "第 2 章"}]}
     )
-    seeds.update_chapter_plan(root, nid, reveal, todo[1], {"close": [{"seed_id": seed_b["id"]}]}, volume=volume)
+    seeds.update_chapter_plan(root, nid, reveal, todo[1], {"close": [{"seed_id": seed_b["id"]}]})
     return {
         "volume2": volume,
         "past_card": past,
@@ -347,27 +345,28 @@ def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> di
 TENSIONS = [2, 3, 5, 2, 4]  # 张力分验收用：卡"张力曲线"的五章，页面上章列表依次显示这五个分，聚焦页标题右边画成折线
 
 
-def seed_tension_card(svc: Service, nid: str, volume: str) -> str:
-    """一张已规划、五章都打了张力分（TENSIONS）的卡，走存储函数直接写库。"""
+def seed_tension_card(svc: Service, nid: str, before: str) -> str:
+    """一张已规划、五章都打了张力分（TENSIONS）的卡，走存储函数直接写库。它不属于任何卷，排在 before（一卷）前面。"""
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
-    plan.add_card(svc.root, nid, card, "卷中部", "# 张力曲线\n\n## 核心\n一夜里的五次起伏", volume=volume)
+    shelf.add_card(svc.root, nid, card, "# 张力曲线\n\n## 核心\n一夜里的五次起伏", before_id=before)
     for n, score in enumerate(TENSIONS, start=1):
-        row = plan.add_planned_chapter(svc.root, nid, card, volume=volume, task=f"第{n}个起伏")
-        plan.update_chapter(svc.root, nid, card, row["id"], {"tension": score}, volume=volume)
+        row = chapterstore.add_planned_chapter(svc.root, nid, card, task=f"第{n}个起伏")
+        chapterstore.update_chapter(svc.root, nid, card, row["id"], {"tension": score})
     return card
 
 
 OLD_SKILL_NAMES = {"always": ["开头先给钩子"], "picked": ["悬疑里埋线索"], "switched": ["打斗写反馈不写招式"]}
 
 
-def seed_written_chapter(svc: Service, nid: str, volume: str) -> dict:
+def seed_written_chapter(svc: Service, nid: str, before: str) -> dict:
     """一张只有一章的卡，那一章已写过，开写时的写章组件快照用旧格式（skill_names 是 {always, picked, switched}
-    三类名字的字典）：聊天里的聚焦页点开「展开细节」时，要把三类名字合起来显示、不能报错。"""
+    三类名字的字典）：聊天里的聚焦页点开「展开细节」时，要把三类名字合起来显示、不能报错。
+    它不属于任何卷，排在 before（一卷）前面。"""
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
-    plan.add_card(svc.root, nid, card, "卷末尾", "# 已写过的卡\n\n## 核心\n一章已经写完", volume=volume)
-    chapter = plan.add_card_chapter(svc.root, nid, card, "旧快照那一章", _han(300), volume=volume)
+    shelf.add_card(svc.root, nid, card, "# 已写过的卡\n\n## 核心\n一章已经写完", before_id=before)
+    chapter = chapterstore.add_card_chapter(svc.root, nid, card, "旧快照那一章", _han(300))
     old_bundle = {
         "sections": [{"key": "task", "title": "本章任务", "text": "这一章已经写完了"}],
         "withheld": [],
@@ -375,39 +374,38 @@ def seed_written_chapter(svc: Service, nid: str, volume: str) -> dict:
         "skill_names": OLD_SKILL_NAMES,
         "derived_switches": [],
     }
-    plan.update_chapter(svc.root, nid, card, chapter["id"], {"bundle": old_bundle}, volume=volume)
+    chapterstore.update_chapter(svc.root, nid, card, chapter["id"], {"bundle": old_bundle})
     return {"written_card": card, "written_chapter": chapter["id"]}
 
 
 def seed(svc: Service) -> dict:
     """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
     nid = svc.create_novel("")
-    volume = plan.create_volume(svc.root, nid)  # 新书不自带卷：预置书照旧要有第一卷
+    volume = shelf.create_volume(svc.root, nid, "入职")  # 预置书有两卷，另有两张不属于任何卷的卡
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
     docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
     novels.set_genres(svc.root, nid, ["悬疑"])
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
-    plan.add_card(svc.root, nid, card, "开头", CARD, volume=volume)
+    shelf.add_card(svc.root, nid, card, CARD, volume_id=volume)
     chapters = []
     for n, (task, scenes) in enumerate(zip(TASKS, SCENES), start=1):
-        row = plan.add_planned_chapter(svc.root, nid, card, volume=volume, task=task)
-        plan.update_chapter(
-            svc.root, nid, card, row["id"], {"end_state": f"章末{n}", "switches": scenes}, volume=volume
-        )
+        row = chapterstore.add_planned_chapter(svc.root, nid, card, task=task)
+        chapterstore.update_chapter(svc.root, nid, card, row["id"], {"end_state": f"章末{n}", "switches": scenes})
         chapters.append(row["id"])
-    plan.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条", volume=volume)
+    cardstore.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条")
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
-    made |= seed_lines(svc, nid, volume, card)
-    made["suggested_card"] = plan.new_card_id(svc.root, nid)
-    plan.add_card(
-        svc.root, nid, made["suggested_card"], "", IDEA_CARD, source="ai", pending=plan.PENDING_NEW, volume=volume
+    made |= seed_lines(svc, nid, card)
+    made["suggested_card"] = cardstore.new_card_id(svc.root, nid)
+    shelf.add_card(
+        svc.root, nid, made["suggested_card"], IDEA_CARD, source="ai", pending=cardstore.PENDING_NEW, volume_id=volume
     )  # 等采纳、还没有章的建议卡
     with novels.session(svc.root, nid) as s:
         empty = ids.new_id(s)
-    plan.add_card(svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"])  # 没有内容的卡
-    made["tension_card"] = seed_tension_card(svc, nid, made["volume2"])
-    made |= seed_written_chapter(svc, nid, volume)
+    shelf.add_card(svc.root, nid, empty, "# 空卡", volume_id=made["volume2"])  # 没有内容的卡
+    # 两张不属于任何卷的卡，排在两卷前面：书下那一列里卡和卷混着排
+    made["tension_card"] = seed_tension_card(svc, nid, volume)
+    made |= seed_written_chapter(svc, nid, made["tension_card"])
     return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
 
 

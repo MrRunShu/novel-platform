@@ -3,34 +3,35 @@
 from types import SimpleNamespace
 from urllib.parse import quote
 
+import builders
 import pytest
 from conftest import make_service
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from novel_platform.app import create_app
-from novel_platform.storage import booktext, db, plan
+from novel_platform.storage import booktext, cardstore, chapterstore, db, shelf
 
 
 @pytest.fixture
 def env(tmp_path):
     svc, _ = make_service(tmp_path, [])
     nid = svc.create_novel("夜航记")
-    vol = plan.first_volume(tmp_path, nid)
+    vol = builders.volume(tmp_path, nid)
     return SimpleNamespace(nid=nid, vol=vol, root=tmp_path, client=TestClient(create_app(svc)))
 
 
 def _card(env, title, *, chapters=3, **kwargs) -> str:
-    card_id = plan.new_card_id(env.root, env.nid)
-    plan.add_card(env.root, env.nid, card_id, "", f"# {title}\n正文", volume=env.vol, **kwargs)
+    card_id = cardstore.new_card_id(env.root, env.nid)
+    shelf.add_card(env.root, env.nid, card_id, f"# {title}\n正文", volume_id=env.vol, **kwargs)
     for n in range(1, chapters + 1):
-        plan.add_card_chapter(env.root, env.nid, card_id, f"{title}{n}", f"{title}的正文{n}", volume=env.vol)
+        chapterstore.add_card_chapter(env.root, env.nid, card_id, f"{title}{n}", f"{title}的正文{n}")
     return card_id
 
 
 def _items(env) -> list[dict]:
     got = env.client.get(f"/api/novels/{env.nid}/book").json()
-    return [x for v in got["volumes"] for x in v["items"]]
+    return [x for group in got["groups"] for x in group["items"]]
 
 
 def _numbers(env, card_id) -> list[int]:
@@ -53,12 +54,12 @@ def test_numbers_shift_when_a_card_is_inserted(env):
 def test_every_finished_chapter_is_listed_and_an_unfinished_card_leaves_one_line(env):
     first = _card(env, "甲", chapters=1)
     for task in ("二", "三"):
-        plan.add_planned_chapter(env.root, env.nid, first, volume=env.vol, task=task)
-    plan.write_chapter_partial(env.root, env.nid, first, "甲4", "半截", volume=env.vol)
-    plan.add_card_chapter(env.root, env.nid, first, "甲5", "后写的先写完了", volume=env.vol)
+        chapterstore.add_planned_chapter(env.root, env.nid, first, task=task)
+    chapterstore.write_chapter_partial(env.root, env.nid, first, "甲4", "半截")
+    chapterstore.add_card_chapter(env.root, env.nid, first, "甲5", "后写的先写完了")
     empty = _card(env, "乙", chapters=0)
     last = _card(env, "丙", chapters=1)
-    plan.add_planned_chapter(env.root, env.nid, last, volume=env.vol, task="还没写")  # 最后一章正文之后不放说明
+    chapterstore.add_planned_chapter(env.root, env.nid, last, task="还没写")  # 最后一章正文之后不放说明
     _card(env, "丁", chapters=0)
     got = [(x["kind"], x["card_id"], x.get("number"), x.get("left")) for x in _items(env)]
     assert got == [
@@ -74,13 +75,13 @@ def test_every_finished_chapter_is_listed_and_an_unfinished_card_leaves_one_line
 def test_a_chapter_edited_afterwards_shows_its_new_text(env):
     card = _card(env, "甲", chapters=1)
     chapter = _items(env)[0]["chapter_id"]
-    plan.finish_chapter(env.root, env.nid, card, chapter, "甲1", "改过的正文", volume=env.vol)
+    chapterstore.finish_chapter(env.root, env.nid, card, chapter, "甲1", "改过的正文")
     assert _items(env)[0]["body"] == "改过的正文"
 
 
 def test_suggested_card_takes_no_number(env):
     first = _card(env, "甲", chapters=1)
-    suggested = _card(env, "建议", chapters=2, source="ai", pending=plan.PENDING_NEW)
+    suggested = _card(env, "建议", chapters=2, source="ai", pending=cardstore.PENDING_NEW)
     second = _card(env, "乙", chapters=1)
     assert _numbers(env, suggested) == []
     assert (_numbers(env, first), _numbers(env, second)) == ([1], [2])
@@ -89,7 +90,7 @@ def test_suggested_card_takes_no_number(env):
 def test_book_txt(env):
     _card(env, "甲", chapters=1)
     middle = _card(env, "乙", chapters=0)
-    plan.add_planned_chapter(env.root, env.nid, middle, volume=env.vol)
+    chapterstore.add_planned_chapter(env.root, env.nid, middle)
     _card(env, "空", chapters=0)
     _card(env, "丙", chapters=1)
     res = env.client.get(f"/api/novels/{env.nid}/book.txt")
@@ -105,4 +106,4 @@ def test_book_txt(env):
 
 def test_empty_book(env):
     _card(env, "甲", chapters=0)
-    assert booktext.read_book(env.root, env.nid) == {"title": "夜航记", "volumes": []}
+    assert booktext.read_book(env.root, env.nid) == {"title": "夜航记", "groups": []}

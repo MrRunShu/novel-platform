@@ -13,7 +13,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_annotation
-from novel_platform.storage import cardplan, changes, docs, plan, plan_undo, planview, refs
+from novel_platform.storage import cardplan, cardstore, changes, chapterstore, docs, plan_undo, planview, refs
 
 TARGET_KINDS = ("chapter_task", "chapter_end", "chapter_actual", "head")  # 批注能指向的四类地方
 REFUSED = "这几处在改动之后又被改过，不能直接撤销"
@@ -32,7 +32,7 @@ def _where(note: dict, card_plan: dict) -> str:
     chapter, kind = chapters[index], target["kind"]
     if kind == "chapter_end" and index == len(chapters) - 1:
         return "终点（最后一章的章末）"
-    done = chapter["status"] == plan.DONE
+    done = chapter["status"] == chapterstore.DONE
     if kind == "chapter_actual":
         if not done:
             raise InvalidInput("这一章还没写完，没有实际结尾可以批注")
@@ -63,17 +63,17 @@ def _values(card_plan: dict) -> dict[tuple[str, str], str]:
     return out
 
 
-def _put(root: Path, novel_id: str, volume: str, card_id: str, target: str, fields: dict) -> None:
+def _put(root: Path, novel_id: str, card_id: str, target: str, fields: dict) -> None:
     kind, _, obj_id = target.partition(":")
     if kind == "chapter":
-        plan.update_chapter(root, novel_id, card_id, obj_id, fields, volume=volume)
+        chapterstore.update_chapter(root, novel_id, card_id, obj_id, fields)
     elif kind == "shift":
-        cardplan.write_shift(root, novel_id, card_id, obj_id, fields, volume=volume)
+        cardplan.write_shift(root, novel_id, card_id, obj_id, fields)
     else:
-        plan.set_card_endpoint(root, novel_id, card_id, fields["endpoint"], volume=volume, by_author=False)
+        cardstore.set_card_endpoint(root, novel_id, card_id, fields["endpoint"], by_author=False)
 
 
-def _write(root: Path, novel_id: str, volume: str, card_id: str, items: list[dict], key: str) -> None:
+def _write(root: Path, novel_id: str, card_id: str, items: list[dict], key: str) -> None:
     """把 items 的 key（old / new）写进各格子。每个存储函数各是一个事务，所以中途失败时把已写的换回另一边，不留一半。"""
     other = "old" if key == "new" else "new"
     groups: dict[str, list[dict]] = {}
@@ -81,7 +81,7 @@ def _write(root: Path, novel_id: str, volume: str, card_id: str, items: list[dic
         groups.setdefault(item["target"], []).append(item)
 
     def put(target: str, which: str) -> None:
-        _put(root, novel_id, volume, card_id, target, {i["field"]: i[which] for i in groups[target]})
+        _put(root, novel_id, card_id, target, {i["field"]: i[which] for i in groups[target]})
 
     done = []
     try:
@@ -101,13 +101,11 @@ def _touched_places(items: list[dict]) -> tuple[list[str], bool]:
     return chapters, len(chapters) < len(targets)
 
 
-def apply_annotations(
-    root: Path, novel_id: str, volume: str, card_id: str, notes: list[dict], model: BaseChatModel
-) -> dict:
+def apply_annotations(root: Path, novel_id: str, card_id: str, notes: list[dict], model: BaseChatModel) -> dict:
     """notes 是 [{target: {kind, chapter_id?}, text}]。返回 {change_id, summary, touched}：summary 是模型的一句话，
     touched 是被改的格子所在处（chapter:<章id> 或 card），都已打上"✦ AI 刚改"。调用方先查"这张卡不在写章"。
     模型改的格子都和现在一样（没有真改动）时报错，不记改动。"""
-    card_plan = cardplan.read_plan(root, novel_id, card_id, volume=volume)
+    card_plan = cardplan.read_plan(root, novel_id, card_id)
     cells = planview.editable_cells(card_plan)
     asked = [{"where": _where(n, card_plan), "text": n["text"]} for n in notes]
     text = context.annotate_input(asked, card_plan, cells, _people(root, novel_id, card_plan))
@@ -116,7 +114,7 @@ def apply_annotations(
     )
 
     # 改前值在写之前才读：模型想的这段时间里作者可能手改过
-    before = _values(cardplan.read_plan(root, novel_id, card_id, volume=volume))
+    before = _values(cardplan.read_plan(root, novel_id, card_id))
     if any((c["target"], c["field"]) not in before for c in result["changes"]):
         raise InvalidInput("AI 想的时候这张卡的章被改动了，请再发一次")
     items = [
@@ -126,14 +124,14 @@ def apply_annotations(
     ]
     if not items:
         raise InvalidInput("AI 看了一遍，觉得这些地方已经符合批注，没有改动。可以把批注写得更具体些再发送")
-    _write(root, novel_id, volume, card_id, items, "new")
+    _write(root, novel_id, card_id, items, "new")
 
-    after = _values(cardplan.read_plan(root, novel_id, card_id, volume=volume))  # 写进去的是存储校验规整后的值
+    after = _values(cardplan.read_plan(root, novel_id, card_id))  # 写进去的是存储校验规整后的值
     for item in items:
         item["new"] = after[(item["target"], item["field"])]
     touched, card_touched = _touched_places(items)
-    plan.mark_ai_touched(
-        root, novel_id, card_id, volume=volume, chapter_ids=[t.partition(":")[2] for t in touched], card=card_touched
+    chapterstore.mark_ai_touched(
+        root, novel_id, card_id, chapter_ids=[t.partition(":")[2] for t in touched], card=card_touched
     )
     change_id = changes.append_log(root, novel_id, refs.card_ref(card_id), "ai", result["reply"])
     plan_undo.add(novel_id, change_id, items)
@@ -142,18 +140,18 @@ def apply_annotations(
     return {"change_id": change_id, "summary": result["reply"], "touched": touched}
 
 
-def undo_annotations(root: Path, novel_id: str, volume: str, card_id: str, change_id: str) -> None:
+def undo_annotations(root: Path, novel_id: str, card_id: str, change_id: str) -> None:
     """撤销一次按批注改：这几格现在的值都还等于改后的值才还原，有一格被作者手改过就整体拒绝。"""
     items = plan_undo.get(novel_id, change_id)
     if items is None:
         raise NotFound("找不到这次改动，只有这次启动之后改的才能撤销")
-    now = _values(cardplan.read_plan(root, novel_id, card_id, volume=volume))
+    now = _values(cardplan.read_plan(root, novel_id, card_id))
     if any(now.get((item["target"], item["field"])) != item["new"] for item in items):
         raise InvalidInput(REFUSED)
-    _write(root, novel_id, volume, card_id, items, "old")
+    _write(root, novel_id, card_id, items, "old")
     plan_undo.remove(novel_id, change_id)
     # 改回去了就不再是"AI 刚改"；只清这次涉及的，别次改动的标记留着
     touched, card_touched = _touched_places(items)
-    plan.unmark_ai_touched(
-        root, novel_id, card_id, volume=volume, chapter_ids=[t.partition(":")[2] for t in touched], card=card_touched
+    chapterstore.unmark_ai_touched(
+        root, novel_id, card_id, chapter_ids=[t.partition(":")[2] for t in touched], card=card_touched
     )

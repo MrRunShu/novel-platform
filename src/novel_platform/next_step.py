@@ -5,10 +5,9 @@
 action 取 ACTIONS：goto（target 是前端路由）、write_chapter（target 是卡的 ref）、start_worldbuild、dismiss。
 """
 
-import re
 from pathlib import Path
 
-from novel_platform.storage import docs, plan, refs, state
+from novel_platform.storage import cardstore, chapterstore, docs, refs, shelf, state, volumestore
 
 ACTIONS = (
     "goto",
@@ -22,8 +21,14 @@ def _route(novel_id: str, *parts: str) -> str:
     return "#/" + "/".join(("n", novel_id, *parts))
 
 
-def new_card_route(novel_id: str, volume: str) -> str:
-    return _route(novel_id, "card", volume, "new")
+def card_route(novel_id: str, card_id: str) -> str:
+    """故事卡页的地址。卡不跟着卷走，地址里没有卷。"""
+    return _route(novel_id, "card", card_id)
+
+
+def new_card_route(novel_id: str, volume_id: str | None = None) -> str:
+    """新故事卡页的地址。volume_id 是建在哪一卷里；不给就不属于任何卷。"""
+    return _route(novel_id, "card", "new") + (f"?volume={volume_id}" if volume_id else "")
 
 
 def _confirm(text: str, primary: dict, secondary: dict | None = None) -> dict:
@@ -42,10 +47,10 @@ _OVERVIEW_COPY = {
     "world": {"label": "补完这一站", "note": "还差 {left} 站，世界观就写完了"},
     "outline": {"label": "立卷纲", "note": "有了卷纲，AI 写故事卡和章时才知道这一卷要去哪"},
     "card": {"label": "新增故事卡", "note": "卷纲有了，把第一段情节拆成一张故事卡"},
+    "first_card": {"label": "新故事卡", "note": "先写一张故事卡，章都写在卡里；以后可以把它升级为卷"},
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
     "plan": {"label": "去加一章", "note": "写章之前要先有本章功能和章末情形"},
     "loop": {"label": "继续创作", "note": ""},
-    "volume": {"label": "新建并进入", "note": "卷纲、故事卡都挂在卷下面"},
 }
 
 
@@ -83,14 +88,35 @@ def is_opening(root: Path, novel_id: str, steps: list[dict]) -> bool:
     if {s["id"] for s in steps} <= set(state.world_done(root, novel_id)):
         return False
     return not any(
-        docs.has_content(plan.read_outline(root, novel_id, volume=v["id"]))
-        or plan.read_cards(root, novel_id, volume=v["id"])
-        for v in plan.list_volumes(root, novel_id)
+        entry["kind"] == "card"
+        or entry["cards"]
+        or docs.has_content(volumestore.read_outline(root, novel_id, entry["id"]))
+        for entry in shelf.story_order(root, novel_id)
+    )
+
+
+def _card_step(root: Path, novel_id: str, card: dict) -> dict:
+    """已经有故事卡之后的那一步：写它的第一章、给它加章，或者接着写。"""
+    statuses = {c["status"] for c in chapterstore.chapter_index(root, novel_id, card["id"])}
+    if not statuses & set(chapterstore.WRITTEN):
+        if chapterstore.PLANNED in statuses:
+            return _overview_step(
+                "chapter",
+                f"写第一章：{card['title']}",
+                {"action": "write_chapter", "target": refs.card_ref(card["id"])},
+            )
+        return _overview_step(
+            "plan", NO_PLANNED_CHAPTERS, {"action": "goto", "target": card_route(novel_id, card["id"])}
+        )
+    return _overview_step(
+        "loop", f"继续写故事卡：{card['title']}", {"action": "goto", "target": card_route(novel_id, card["id"])}
     )
 
 
 def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str, str]) -> dict:
-    """总览的建议位。steps 是指导文件里的 [{id, title, docs}]，categories 是 {设定名: 类别}。按创作的先后顺序找第一件还没做的事；都做了就接着最近动过的卡。"""
+    """总览的建议位。steps 是指导文件里的 [{id, title, docs}]，categories 是 {设定名: 类别}。按创作的先后顺序找第一件还没做的事；
+    都做了就接着最近动过的卡。书可以一卷都没有：故事排在最后的是一卷，就照这一卷走（卷纲、卷里的卡）；
+    否则看不属于任何卷的故事卡，一张都没有就引导去建第一张。"""
     done = world_steps_done(root, novel_id, steps, categories)
     left = [s for s in steps if s["id"] not in done]
     if left:
@@ -100,68 +126,35 @@ def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str
             {"action": "goto", "target": _route(novel_id, "node", "world")},
             left=len(left),
         )
-    volumes = plan.list_volumes(root, novel_id)
-    if not volumes:  # 新书不自带卷：作者点这个按钮时才建
-        return _overview_step(
-            "volume", "还没有卷，先新建第一卷", {"action": "goto", "target": enter_volume_route(novel_id)}
-        )
-    volume = volumes[-1]["id"]
-    if not docs.has_content(plan.read_outline(root, novel_id, volume=volume)):
+    order = shelf.story_order(root, novel_id)
+    if not order:
+        return _overview_step("first_card", "新建第一张故事卡", {"action": "goto", "target": new_card_route(novel_id)})
+    if order[-1]["kind"] == "card":
+        return _card_step(root, novel_id, cardstore.latest_card(root, novel_id, None))
+    volume = order[-1]["id"]
+    if not docs.has_content(volumestore.read_outline(root, novel_id, volume)):
         return _overview_step(
             "outline", "该立这一卷的卷纲了", {"action": "goto", "target": _route(novel_id, "volume", volume)}
         )
-    card = plan.latest_card(root, novel_id, volume=volume)
+    card = cardstore.latest_card(root, novel_id, volume)
     if card is None:
         return _overview_step("card", "新增一张故事卡", {"action": "goto", "target": new_card_route(novel_id, volume)})
-    statuses = {c["status"] for c in plan.chapter_index(root, novel_id, card["id"], volume=volume)}
-    if not statuses & set(plan.WRITTEN):
-        if plan.PLANNED in statuses:
-            return _overview_step(
-                "chapter",
-                f"写第一章：{card['title']}",
-                {"action": "write_chapter", "target": refs.card_ref(card["id"])},
-            )
-        return _overview_step(
-            "plan", NO_PLANNED_CHAPTERS, {"action": "goto", "target": _route(novel_id, "card", volume, card["id"])}
-        )
-    return _overview_step(
-        "loop",
-        f"继续写故事卡：{card['title']}",
-        {"action": "goto", "target": _route(novel_id, "card", volume, card["id"])},
-    )
-
-
-_POSITION_VOLUME = re.compile(r"^#/n/[^/]+/(?:volume|card)/([^/?]+)")
-
-
-def volume_to_enter(root: Path, novel_id: str) -> str | None:
-    """作者该进哪一卷：上次工作的那一卷（books.last_position 的路由是卷页或故事卡页、且这一卷还在），
-    没有记录就是最新的一卷；一卷都没有是 None。"""
-    ids = [v["id"] for v in plan.list_volumes(root, novel_id)]
-    if not ids:
-        return None
-    position = state.get_last_position(root, novel_id)
-    match = _POSITION_VOLUME.match(position["route"]) if position else None
-    return match.group(1) if match and match.group(1) in ids else ids[-1]
-
-
-def enter_volume_route(novel_id: str) -> str:
-    """ "进入这本书的卷页"的入口地址。点到它才建卷（若还没有）并跳到该进的那一卷，见前端 pages/EnterVolume.js。
-    做成一个地址，是因为总览建议位、确认卡、步骤条三处的按钮只会按地址渲染和跳转，渲染时不能有副作用。"""
-    return _route(novel_id, "enter-volume")
+    return _card_step(root, novel_id, card)
 
 
 def world_done_card(root: Path, novel_id: str) -> dict:
-    """各站都记完时问作者要不要进整卷；主按钮直接进（还没有卷就先建好第一卷）。"""
-    if plan.list_volumes(root, novel_id):
-        text, label = "世界观补完了，进入正文创作吗？", "进入正文创作"
+    """各站都记完时问作者要不要进正文；主按钮去故事排在最后的那一卷或那张卡，还没有故事卡就去建第一张。"""
+    order = shelf.story_order(root, novel_id)
+    if not order:
+        text, action = "世界观补完了，现在新建第一张故事卡吗？", _goto("新故事卡", new_card_route(novel_id))
     else:
-        text, label = "世界观补完了，现在新建第一卷并进入吗？", "新建第一卷并进入"
-    return _confirm(text, _goto(label, enter_volume_route(novel_id)), {"label": "再看看", "action": "dismiss"})
+        last = order[-1]
+        target = card_route(novel_id, last["id"]) if last["kind"] == "card" else _route(novel_id, "volume", last["id"])
+        text, action = "世界观补完了，进入正文创作吗？", _goto("进入正文创作", target)
+    return _confirm(text, action, {"label": "再看看", "action": "dismiss"})
 
 
 def planned_left(root: Path, novel_id: str, card_ref: str) -> bool:
     """这张卡里还有没有下一章可写（待写的，或写到一半的）；和写章入口选"下一章"用同一个判断。"""
     card_id = refs.parse_ref(card_ref).parts[0]
-    volume = plan.card_volume(root, novel_id, card_id)
-    return plan.next_to_write(plan.chapter_index(root, novel_id, card_id, volume=volume)) is not None
+    return chapterstore.next_to_write(chapterstore.chapter_index(root, novel_id, card_id)) is not None

@@ -3,18 +3,19 @@
 import threading
 from typing import Any
 
+import builders
 import pytest
 from conftest import (
-    session_rows,
-    chat_memory,
     PLAN_GUIDE,
-    leave_opening,
     FakeToolChat,
     ai_message,
     chat_answer,
     chat_history,
+    chat_memory,
     chat_send,
     chat_session,
+    leave_opening,
+    session_rows,
     write_skill,
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -25,7 +26,7 @@ from novel_platform.chat.tools import build_tools
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.storage import ability_proposal, docs, novels, plan, state
+from novel_platform.storage import ability_proposal, cardstore, docs, novels, shelf, state
 
 pytestmark = pytest.mark.thinking
 
@@ -163,8 +164,8 @@ def test_an_empty_reply_after_a_card_is_still_reported(tmp_path):
 @pytest.mark.parametrize("page", ["volume", "card"])
 def test_other_pages_do_not_think(tmp_path, page):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK), ai_message("好")])
-    volume = plan.first_volume(svc.root, nid)
-    card = plan.add_card(svc.root, nid, plan.new_card_id(svc.root, nid), "", "# 卡", volume=volume)
+    volume = builders.volume(svc.root, nid)
+    card = shelf.add_card(svc.root, nid, cardstore.new_card_id(svc.root, nid), "# 卡", volume_id=volume)
     scope = {"volume": f"volume:{volume}", "card": f"card:{card['id']}"}[page]
     sid = chat_session(svc, nid, scope)
     events = list(svc.chat.send(nid, sid, scope, "聊聊"))

@@ -8,7 +8,6 @@ const RECENT_DAYS = 3;
 export const GROUPS = [
   { key: "progress", label: "进度" },
   { key: "source", label: "来源" },
-  { key: "position", label: "位置" },
   { key: "other", label: "其他" },
 ];
 
@@ -18,9 +17,6 @@ export const FILTERS = {
   done: { group: "progress", label: "已完成", test: (c) => c.progress === "done" },
   self: { group: "source", label: "自己建", test: (c) => c.source === "self" },
   ai: { group: "source", label: "AI 创建", test: (c) => c.source === "ai" },
-  start: { group: "position", label: "开头", test: (c) => c.position === "开头" },
-  middle: { group: "position", label: "卷中部", test: (c) => c.position === "卷中部" },
-  end: { group: "position", label: "卷末尾", test: (c) => c.position === "卷末尾" },
   news: { group: "other", label: "有新章", test: (c) => c.has_new },
   recent: { group: "other", label: `最近 ${RECENT_DAYS} 天`, test: (c, since) => c.created >= since },
 };

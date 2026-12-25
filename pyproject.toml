@@ -36,7 +36,6 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "thinking: 真的跑世界观页回复前的思考（默认跳过，见 tests/conftest.py）",
-    "no_auto_volume: 新书零卷（默认测试里新书自带一卷，见 tests/conftest.py）",
 ]
 
 [tool.ruff]

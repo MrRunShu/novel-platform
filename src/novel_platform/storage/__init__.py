@@ -1,5 +1,5 @@
-"""所有文件访问都在这个包里：别的模块不接触文件路径，调用方 `from novel_platform.storage import plan, docs, ...`
-再用 `plan.read_card(...)` 这样的写法。一本小说一个目录：
+"""所有文件访问都在这个包里：别的模块不接触文件路径，调用方 `from novel_platform.storage import cardstore, docs, ...`
+再用 `cardstore.read_card(...)` 这样的写法。一本小说一个目录：
 
   book.db         SQLite：书（书名、创建时间、世界观进度、上次位置）、卷（含卷纲）、故事卡（含卡纲）、章的记录，
                   设定、派系、人物，作者标记，看过的章
@@ -13,7 +13,11 @@
   novels   小说目录和书对象的增删改查、库会话、断点库、页面选的模型
   ids      全书所有对象共用的 id 空间
   docs     设定、派系与人物（库里的对象，派系的整份文本与结构互转）
-  plan     卷、卷纲、故事卡、章（库里的记录和章正文文件）
+  shelf    卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后）
+  timeline 故事的先后和全书第几章（只读，现算）
+  volumestore、cardstore、chapterstore  卷、故事卡、章各自的格子；章的正文文件在 chapterstore
+  mdsections  卡纲、卷纲的分节文字怎么读怎么改（纯函数）
+  checks   几种对象共用的格子校验
   refs     内容引用（ref）的解析，按种类读、写、删
   marks    作者标记表的存取（在调用方的事务里）
   changes  写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
@@ -26,4 +30,20 @@
 断点放在小说目录里，删一本小说 = 删一个目录。
 """
 
-from . import changes, docs, files, ids, marks, novels, plan, refs, state, transcript, undo  # noqa: F401  让 storage.plan 等可用
+from . import (  # noqa: F401  让 storage.cardstore 等可用
+    cardstore,
+    changes,
+    chapterstore,
+    docs,
+    files,
+    ids,
+    marks,
+    novels,
+    refs,
+    shelf,
+    state,
+    timeline,
+    transcript,
+    undo,
+    volumestore,
+)

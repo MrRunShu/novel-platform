@@ -75,7 +75,7 @@ export default {
           <LineTrack class="lrow__track" :nodes="r.recent_nodes" :delay="r.delay" />
           <span class="lrow__side">
             <span class="lrow__count">{{ LINES.records(r.record_count) }}</span>
-            <span v-if="r.last_place" class="lrow__where">{{ LINES.recent(r.last_place.vol_no, r.last_place.chap_no) }}</span>
+            <span v-if="r.last_place" class="lrow__where">{{ LINES.recent(r.last_place) }}</span>
             <span v-if="r.away" class="lrow__away"><span class="lrow__away-dot" aria-hidden="true"></span>{{ r.away }}</span>
           </span>
         </div>
@@ -108,7 +108,7 @@ export default {
             <LineTrack class="lrow__track" :nodes="r.recent_nodes" closed :delay="r.delay" />
             <span class="lrow__side">
               <span class="lrow__count">{{ LINES.records(r.record_count) }}</span>
-              <span v-if="r.last_place" class="lrow__where">{{ LINES.recent(r.last_place.vol_no, r.last_place.chap_no) }}</span>
+              <span v-if="r.last_place" class="lrow__where">{{ LINES.recent(r.last_place) }}</span>
             </span>
           </div>
         </template>

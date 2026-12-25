@@ -23,8 +23,8 @@ from novel_platform import templates
 from novel_platform.chat import memory
 from novel_platform.chat.question_card import answered_lines
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
-from novel_platform.llm.parsing import Card
 from novel_platform.llm import context
+from novel_platform.llm.parsing import Card
 from novel_platform.next_step import ACTIONS, NO_PLANNED_CHAPTERS, planned_left
 from novel_platform.planning import drafting
 from novel_platform.skills import library, retrieve
@@ -32,12 +32,13 @@ from novel_platform.storage import (
     abilities,
     ability_proposal,
     changes,
+    chapterstore,
     docs,
     ids,
     lines,
     novels,
-    plan,
     refs,
+    volumestore,
 )
 from novel_platform.storage import resources as person_store  # propose_holdings 的参数就叫 resources
 from novel_platform.storage.files import file_lock
@@ -253,16 +254,18 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         try:
             kind = refs.parse_ref(ref).kind
             status = (
-                plan.read_chapter(root, novel_id, refs.parse_ref(ref).parts[0])["status"] if kind == "chapter" else ""
+                chapterstore.read_chapter(root, novel_id, refs.parse_ref(ref).parts[0])["status"]
+                if kind == "chapter"
+                else ""
             )
-            if status == plan.PLANNED:  # 在"找不到"之前判断：待写章对 ref_exists 也是不存在，但原因不同
+            if status == chapterstore.PLANNED:  # 在"找不到"之前判断：待写章对 ref_exists 也是不存在，但原因不同
                 raise InvalidInput(f"{refs.NOT_WRITTEN}，没有内容可改；要写这一章用 start_write_chapter")
             if kind in _MUST_EXIST and not refs.ref_exists(root, novel_id, ref, categories):
                 raise NotFound("找不到这份内容")
             if kind == "chapter":
-                if status == plan.PARTIAL:
+                if status == chapterstore.PARTIAL:
                     raise InvalidInput("这一章还没写完，请用 start_write_chapter 让作者去写章页接着写")
-                _, body = plan.parse_chapter_text(new_text)
+                _, body = chapterstore.parse_chapter_text(new_text)
                 if not body.strip():
                     raise InvalidInput("new_text 去掉标题行后正文是空的，章不能改成空")
             if kind == "doc" and not new_text.strip():
@@ -467,7 +470,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         tone：一句话。这一卷已经有基调时，只有作者明确要你改它，才传 replace_tone=true。
         line_refs：线目录里的 ref（只能是已确认的线）；只会加上，不会去掉原来的。"""
         try:
-            console = plan.read_volume_console(root, novel_id, ctx.outline_volume)
+            console = volumestore.read_volume_console(root, novel_id, ctx.outline_volume)
             confirmed = {
                 refs.make_ref(refs.LINE, x["id"]): x for x in lines.list_lines(root, novel_id) if x["state"] == ""
             }
@@ -489,7 +492,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
                 fields["line_ids"] = [*console["line_ids"], *(x["id"] for x in new)]
                 done.append(f"本卷涉及的线加上{'、'.join(x['name'] for x in new)}")
             if fields:
-                plan.set_volume_console(root, novel_id, ctx.outline_volume, fields)
+                volumestore.set_volume_console(root, novel_id, ctx.outline_volume, fields)
         except (InvalidInput, NotFound) as exc:
             return failed("没改成", exc)
         what = "；".join(done)

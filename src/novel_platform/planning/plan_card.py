@@ -17,7 +17,22 @@ from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import parse_card_plan
 from novel_platform.skills.retrieve import make_query, with_skills
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardplan, changes, docs, ledger, lines, novels, plan, refs, resources, seeds
+from novel_platform.storage import (
+    cardplan,
+    cardstore,
+    changes,
+    chapterstore,
+    checks,
+    docs,
+    ledger,
+    lines,
+    novels,
+    refs,
+    resources,
+    seeds,
+    timeline,
+    volumestore,
+)
 
 logger = logging.getLogger(__name__)
 ENGINE_DOC = "故事引擎"  # 开书流程里生成的设定名；节奏与张力的要求写在里面，规划给每章打张力分时整份给模型看
@@ -79,11 +94,9 @@ def roster(root: Path, novel_id: str, categories: dict[str, str]) -> dict:
 
 
 def _record_place(rec: dict) -> str:
-    if not rec["vol_no"]:
+    if not rec["label"]:
         return "（没记位置）"  # 手动加的、没挂在卡和章上的记录
-    place = f"第 {rec['vol_no']} 卷第 {rec['card_no']} 张卡"
-    place += f"第 {rec['chap_no']} 章" if rec["chap_no"] else ""  # 挂卡不挂章的记录章号是 0
-    place += "（章已删）" if rec["chapter_gone"] else ""
+    place = rec["label"] + ("（章已删）" if rec["chapter_gone"] else "")
     return place + (f"，原文位置 {rec['start']}–{rec['end']}" if rec["start"] is not None else "")
 
 
@@ -147,10 +160,10 @@ STORY_MAX = 120  # 没写章的卡，计划里的故事介绍最多这么多字�
 STORY_ACTUAL_MAX = 300  # 写了章的卡，各章摘要合起来的上限；平分给每章，免得前几章把后面的章挤掉
 
 
-def card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
+def card_story(root: Path, novel_id: str, card: dict) -> str:
     """一张卡给规划看的概要：写完的章有摘要就让每章各占一份预算（按句子边界截）、按章序拼成实际概要，
     没写章的卡用计划里的故事介绍。"""
-    summaries = plan.done_summaries(root, novel_id, card["id"], volume=volume)
+    summaries = chapterstore.done_summaries(root, novel_id, card["id"])
     if not summaries:
         return context.clip_sentences(card["story"] or card["preview"], STORY_MAX)
     budget = STORY_ACTUAL_MAX // len(summaries)
@@ -158,25 +171,25 @@ def card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
     return "".join(p if p[-1] in "。！？!?…" else p + "。" for p in parts if p)
 
 
-def earlier_context(root: Path, novel_id: str, volume: str, *, card_id: str) -> dict:
-    """规划这张卡时它前面的内容：{prev_end, earlier_cards}。前面的卡是同卷里排在它前面的、已认可的卡，概要见 card_story；
-    prev_end 是其中最近一张的终点，同卷没有就取前面各卷里最后一张已认可的卡的终点，都没有是空串。
-    earlier_cards 是 [{title, story, endpoint}]。"""
-    before = plan.approved_cards_before(root, novel_id, volume, card_id=card_id)
+EARLIER_WITH_STORY = 12  # 前面的卡里，最近这么多张带故事概要；更早的只给标题和终点，书再长这一段也不会一直变长
+
+
+def earlier_context(root: Path, novel_id: str, *, card_id: str) -> dict:
+    """规划这张卡时它前面的内容：{prev_end, earlier_cards}。前面的卡是全书里排在它前面的、已认可的卡
+    （按故事的先后，不管在不在卷里、在哪一卷）；prev_end 是其中最近一张的终点，没有是空串。
+    earlier_cards 是 [{title, story, endpoint}]：最近 EARLIER_WITH_STORY 张的 story 是概要（见 card_story），
+    更早的 story 是 None（只给标题和终点）。"""
+    before = timeline.approved_cards_before(root, novel_id, card_id)
+    recent = len(before) - EARLIER_WITH_STORY
     earlier = [
         {
             "title": c["title"],
-            "story": card_story(root, novel_id, volume, c),
+            "story": card_story(root, novel_id, c) if n >= recent else None,
             "endpoint": c["endpoint"],
         }
-        for c in before
+        for n, c in enumerate(before)
     ]
-    if before:
-        prev_end = before[-1]["endpoint"]
-    else:
-        last = plan.last_approved_card_before_volume(root, novel_id, volume)
-        prev_end = last["endpoint"] if last else ""
-    return {"prev_end": prev_end, "earlier_cards": earlier}
+    return {"prev_end": before[-1]["endpoint"] if before else "", "earlier_cards": earlier}
 
 
 _EXISTING_SECTION = "【有现有章表时】"  # plan_chapters.md 里这一段只在重新规划（有现有章表）时给模型
@@ -186,8 +199,8 @@ def _system_prompt(chapter_count: int | None, *, with_existing: bool = False) ->
     """规划的系统提示词：prompts/plan_chapters.md 原文，只把 {{占位符}} 换成值。
     没有现有章表时去掉"有现有章表时"那一段，给模型的就和加这一段之前完全一样。"""
     values = {
-        "min_chapters": plan.MIN_CHAPTERS,
-        "max_chapters": plan.MAX_CHAPTERS,
+        "min_chapters": chapterstore.MIN_CHAPTERS,
+        "max_chapters": chapterstore.MAX_CHAPTERS,
         "chapter_count": chapter_count or "（本次没有指定）",
     }
     text = load_prompt("plan_chapters")
@@ -210,7 +223,7 @@ def _existing_view(
     knowings 是账本里这章登记的 [{fact, who}]，账本没启用是 None。"""
     return {
         "position": chapter["position"],
-        "by_author": chapter["source"] == plan.AUTHOR_SOURCE,
+        "by_author": chapter["source"] == checks.AUTHOR_SOURCE,
         "task": chapter["task"],
         "end_state": chapter["end_state"],
         "needs": [labels[n] for n in chapter["needs"] if n in labels],
@@ -251,10 +264,15 @@ def _ledger_material(
     return {**ledger.list_ledger(root, novel_id, exclude_chapter_ids=replaced_ids), "reference": reference}
 
 
+def _volume_outline(root: Path, novel_id: str, card_id: str) -> str:
+    """这张卡所在的卷的卷纲；卡不属于任何卷是空串。"""
+    volume_id = cardstore.card_volume(root, novel_id, card_id)
+    return volumestore.read_outline(root, novel_id, volume_id) if volume_id else ""
+
+
 def request_plan(
     root: Path,
     novel_id: str,
-    volume: str,
     categories: dict[str, str],
     model: BaseChatModel,
     *,
@@ -271,7 +289,7 @@ def request_plan(
     另带 planned_inputs（这次规划看到的输入指纹，交给 replace_plan 存）。不写盘。
     卡纲上看得到的就是输入：卡上的想法、对应的人物、挂的线、已回答的问题一起带上。
     prev_end、earlier_cards 由调用方用 earlier_context 算。opinion 是作者对这次规划的意见（原话，不经改写，不存进卡）。
-    existing 是重新规划时这张卡现有的待写章（plan.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
+    existing 是重新规划时这张卡现有的待写章（chapterstore.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
     （结果里的章见 parse_card_plan）；不给（卡上还没有章）就整体规划。on_retry 见 llm.client.ask。"""
     book = roster(root, novel_id, categories)
     all_lines = lines.list_lines(root, novel_id)
@@ -280,7 +298,7 @@ def request_plan(
     unclosed = seeds.unclosed_seeds(root, novel_id)
     ledger_material = _ledger_material(root, novel_id, all_lines, {c["id"] for c in existing})
     engine = docs.find_by_name(root, novel_id, ENGINE_DOC, categories)
-    stored = plan.read_planning_inputs(root, novel_id, volume, card_id)
+    stored = cardstore.read_planning_inputs(root, novel_id, card_id)
     names = {
         "设定": {e["label"]: e["ref"] for e in book["settings"]},
         "人物": {e["label"]: e["ref"] for e in book["people"]},
@@ -297,7 +315,7 @@ def request_plan(
         card_body=card_body,
         idea=stored["idea"],
         answers=[{"question": q["q"], "answer": q["a"]} for q in stored["questions"] if q["a"].strip()],
-        outline=plan.read_outline(root, novel_id, volume=volume),
+        outline=_volume_outline(root, novel_id, card_id),
         tone=stored["tone"],
         chosen_people=[by_id[p] for p in stored["people"] if p in by_id],
         settings=book["settings"],
@@ -336,7 +354,7 @@ def request_plan(
         on_retry=on_retry,
     )
     # 指纹只算存在卡上的输入（作者的意见不在卡上，算进去落库后就永远"对不上"）
-    result["planned_inputs"] = plan.planning_fingerprint(
+    result["planned_inputs"] = cardstore.planning_fingerprint(
         body=card_body,
         idea=stored["idea"],
         questions=stored["questions"],
@@ -375,7 +393,6 @@ def _plan_summary(chapters: list[dict], *, had_existing: bool) -> str:
 def plan_existing_card(
     root: Path,
     novel_id: str,
-    volume: str,
     card_id: str,
     categories: dict[str, str],
     model: BaseChatModel,
@@ -386,9 +403,9 @@ def plan_existing_card(
     卡上只有待写章时旧的待写章、终点、转折点被换掉，规划前的样子存在卡的 snapshot 里，作者拒绝就还原（cardplan.replace_plan）；
     有写好或写到一半的章就拒绝：不盖掉作者的东西。调用方先查"这张卡不在写章"（Service.ensure_not_writing）。
     改动记录只记不进撤销仓库：反悔走建议卡的拒绝。"""
-    card = plan.read_card(root, novel_id, card_id, volume=volume)
-    sources = plan.chapter_sources(root, novel_id, card_id, volume=volume)
-    card_plan = cardplan.read_plan(root, novel_id, card_id, volume=volume)
+    card = cardstore.read_card(root, novel_id, card_id)
+    sources = chapterstore.chapter_sources(root, novel_id, card_id)
+    card_plan = cardplan.read_plan(root, novel_id, card_id)
     existing = [
         {
             **c,
@@ -396,14 +413,13 @@ def plan_existing_card(
             "shifts": [s for s in card_plan["shifts"] if s["kind"] == cardplan.PERSON and s["chapter_id"] == c["id"]],
             "resources": [r for r in card_plan["planned_resources"] if r["chapter_id"] == c["id"]],
         }
-        for c in plan.read_card_chapters(root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
+        for c in chapterstore.read_card_chapters(root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
     ]
-    if any(c["status"] != plan.PLANNED for c in existing):
+    if any(c["status"] != chapterstore.PLANNED for c in existing):
         raise InvalidInput(cardplan.HAS_WRITTEN)  # 先于调模型：别白花一次调用
     result = request_plan(
         root,
         novel_id,
-        volume,
         categories,
         model,
         card_body=card["body"],
@@ -411,17 +427,11 @@ def plan_existing_card(
         opinion=opinion,
         existing=existing,
         on_retry=on_retry,
-        **earlier_context(root, novel_id, volume, card_id=card_id),
+        **earlier_context(root, novel_id, card_id=card_id),
     )
     # 模型调用要几十秒，作者可能在期间改了章表；沿用、改写按位置号取章，落库时靠这份"位置号→章 id"核对没错位
     cardplan.replace_plan(
-        root,
-        novel_id,
-        card_id,
-        result,
-        volume=volume,
-        update_story=True,
-        expected_chapters={c["position"]: c["id"] for c in existing},
+        root, novel_id, card_id, result, update_story=True, expected_chapters={c["position"]: c["id"] for c in existing}
     )
     summary = _plan_summary(result["chapters"], had_existing=bool(existing))
     if note := questions_note(result["questions"]):

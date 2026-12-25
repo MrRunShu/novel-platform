@@ -2,7 +2,6 @@
 
 import json
 
-
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 

@@ -14,9 +14,10 @@ from sqlalchemy import delete, select
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import novels
-from novel_platform.storage.files import append_jsonl, append_with_blobs, file_lock, now, read_jsonl, stamp
+from novel_platform.storage.cardstore import check_card_id
+from novel_platform.storage.chapterstore import check_chapter_id
+from novel_platform.storage.files import append_jsonl, append_with_blobs, file_lock, read_jsonl, stamp
 from novel_platform.storage.models import Card, Chapter, SeenChapter
-from novel_platform.storage.plan import check_card_id, check_chapter_id
 from novel_platform.storage.transcript import DIRECTORY
 
 _USAGE_FILE = "用量.jsonl"
@@ -38,18 +39,6 @@ def mark_world_done(root: Path, novel_id: str, step_id: str) -> None:
 def world_done(root: Path, novel_id: str) -> list[str]:
     with novels.session(root, novel_id) as s:
         return list(novels.get_book(s, novel_id).world_done)
-
-
-def set_last_position(root: Path, novel_id: str, route: str, label: str) -> None:
-    if not (isinstance(route, str) and route and isinstance(label, str)):
-        raise InvalidInput("上次位置需要路由和标签")
-    with novels.session(root, novel_id) as s:
-        novels.get_book(s, novel_id).last_position = {"route": route, "label": label, "time": now()}
-
-
-def get_last_position(root: Path, novel_id: str) -> dict | None:
-    with novels.session(root, novel_id) as s:
-        return novels.get_book(s, novel_id).last_position
 
 
 def mark_opened(root: Path, novel_id: str) -> None:

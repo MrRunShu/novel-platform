@@ -13,9 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import ids, lines, novels, plan
+from novel_platform.storage import cardstore, chapterstore, checks, ids, lines, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed
+from novel_platform.storage.timeline import Place, Timeline
 
 PLANNED, PLANTED, CLOSED = "planned", "planted", "closed"
 STATUSES = (PLANNED, PLANTED, CLOSED)
@@ -29,9 +30,7 @@ _SNAPSHOT_COLUMNS = (
     "close_chapter_id",
     "record_id",
     "planted",
-    "vol_no",
-    "card_no",
-    "chap_no",
+    "book_chapter",
     "card_name",
     "created",
 )
@@ -63,20 +62,19 @@ def seed_status(seed: Seed, closed: set[str]) -> str:
     return PLANTED if is_planted(seed) else PLANNED
 
 
-def _place(s: Session, seed: Seed) -> tuple[int, int, int, str] | None:
-    """埋在哪：有线上的记录以记录为准；否则章还在取章现在的位置，章没了的已埋伏笔用埋下时的快照；计划中又没有章的是 None。"""
+def _place(s: Session, t: Timeline, seed: Seed) -> Place | None:
+    """埋在哪：有线上的记录以记录为准；否则章还在取章现在的位置，章没了的已埋伏笔用埋下时记的全书章号；
+    计划中又没有章的是 None。"""
     if seed.record_id and (rec := s.get(LineRecord, seed.record_id)) is not None:
-        return lines.record_place(s, rec)
-    if seed.chapter_id and (live := lines.live_place(s, None, seed.chapter_id)) is not None:
-        return live
-    if seed.planted and seed.vol_no:
-        return seed.vol_no, seed.card_no, seed.chap_no, seed.card_name
-    return None
+        return lines.record_place(t, rec)
+    was = seed.book_chapter if seed.planted else 0
+    return t.place(None, seed.chapter_id, was_chapter=was, was_card_name=seed.card_name)
 
 
-def _seed_dict(s: Session, seed: Seed, closed: set[str], line_names: dict[str, str], place) -> dict:
-    """place 是 _place 的结果，调用方要排序也要用，所以由它传进来。"""
-    close_place = lines.live_place(s, None, seed.close_chapter_id) if seed.close_chapter_id else None
+def _seed_dict(t: Timeline, seed: Seed, closed: set[str], line_names: dict[str, str], place: Place | None) -> dict:
+    """place 是 _place 的结果，调用方要排序也要用，所以由它传进来。volume_id、volume_name 是埋在哪一卷
+    （不在任何卷里、还没有位置都是 None、空串）；chapter_label、close_label 是 "卷名·卡名·全书第 3 章"。"""
+    close_place = t.chapter(seed.close_chapter_id) if seed.close_chapter_id else None
     return {
         "id": seed.id,
         "what": seed.what,
@@ -88,15 +86,11 @@ def _seed_dict(s: Session, seed: Seed, closed: set[str], line_names: dict[str, s
         "record_id": seed.record_id,
         "planted": is_planted(seed),
         "status": seed_status(seed, closed),
-        "volume_no": place[0] if place else 0,
-        "chapter_label": lines.place_label(*_label_parts(place)) if place else "",
-        "close_label": lines.place_label(*_label_parts(close_place)) if close_place else "",
+        "volume_id": place.volume_id if place else None,
+        "volume_name": place.volume_name if place else "",
+        "chapter_label": place.label() if place else "",
+        "close_label": close_place.label() if close_place else "",
     }
-
-
-def _label_parts(place: tuple[int, int, int, str]) -> tuple[int, str, int]:
-    """place_label 的参数顺序是 (卷号, 卡名, 章号)，位置元组是 (卷号, 卡号, 章号, 卡名)。"""
-    return place[0], place[3], place[2]
 
 
 def _line_names(s: Session) -> dict[str, str]:
@@ -118,7 +112,7 @@ def _alive(s: Session, model, obj_id, label: str):
 
 def check_what(value) -> str:
     """伏笔「埋了什么」的校验（建、改、线上记录改埋下共用）：规整后的文字，空的报错。"""
-    what = plan.check_text(value, "埋了什么", plan.TEXT_MAX)
+    what = checks.check_text(value, "埋了什么", checks.TEXT_MAX)
     if not what:
         raise InvalidInput("伏笔埋了什么不能为空")
     return what
@@ -134,7 +128,7 @@ def _checked_fields(s: Session, fields: dict) -> dict:
         if name == "what":
             out[name] = check_what(value)
         elif name == "plan_close":
-            out[name] = plan.check_text(value, "打算在哪收", plan.TEXT_MAX)
+            out[name] = checks.check_text(value, "打算在哪收", checks.TEXT_MAX)
         elif name == "line_id":
             out[name] = _alive(s, Line, value, "线")
         elif name == "record_id":
@@ -152,7 +146,7 @@ def _seed_row(s: Session, seed_id) -> Seed:
     return row
 
 
-_PLANTED_FIELDS = ("planted", "vol_no", "card_no", "chap_no", "card_name")  # 已埋和位置快照：程序给，不经作者输入
+_PLANTED_FIELDS = ("planted", "book_chapter", "card_name")  # 已埋和位置快照：程序给，不经作者输入
 
 
 def new_seed(s: Session, **fields) -> Seed:
@@ -176,32 +170,31 @@ def _reference_line_ids(s: Session) -> set[str]:
     return set(s.scalars(select(Line.id).where(Line.is_reference.is_(True))))
 
 
-def list_seeds(root: Path, novel_id: str, *, volume: int | None = None, status: str | None = None) -> list[dict]:
-    """伏笔视图：seeds 表的行（计划中、手动记的、线上记录埋下的）。不列参照线上的伏笔。
-    每项 {id, what, plan_close, line_id, line_name, status, volume_no, chapter_label, close_label, record_id}。
-    volume 是埋在第几卷（计划中又没挂章的伏笔卷号是 0），status 取 planned/planted/closed。"""
+def list_seeds(root: Path, novel_id: str, *, status: str | None = None) -> list[dict]:
+    """伏笔视图：seeds 表的行（计划中、手动记的、线上记录埋下的）。不列参照线上的伏笔。按埋下的先后，还没有位置的排最后。
+    每项 {id, what, plan_close, line_id, line_name, status, volume_id, volume_name, chapter_label, close_label, record_id}。
+    status 取 planned/planted/closed。"""
     if status is not None and status not in STATUSES:
         raise InvalidInput(f"伏笔的状态只能是 {' / '.join(STATUSES)}：{status!r}")
     with novels.session(root, novel_id) as s:
         closed, names = _closed_ids(s), _line_names(s)
         reference = _reference_line_ids(s)
+        t = Timeline(s)
         items = []
         for seed in s.scalars(select(Seed)):
             if seed.line_id in reference:
                 continue
-            place = _place(s, seed)
-            items.append(({**_seed_dict(s, seed, closed, names, place), "created": seed.created}, place))
-        items.sort(key=lambda pair: (pair[0]["volume_no"] == 0, pair[1][:3] if pair[1] else (), pair[0]["created"]))
-        return [
-            {k: v for k, v in item.items() if k != "created"}
-            for item, _ in items
-            if (volume is None or item["volume_no"] == volume) and (status is None or item["status"] == status)
-        ]
+            place = _place(s, t, seed)
+            items.append(
+                (place is None, place.at if place else (), seed.created, _seed_dict(t, seed, closed, names, place))
+            )
+        items.sort(key=lambda x: x[:3])
+        return [item for *_, item in items if status is None or item["status"] == status]
 
 
 def seeds_of_chapters(s: Session, chapter_ids: list[str]) -> dict[str, dict]:
     """章 id -> {plant: 这一章计划埋或已埋的伏笔, close: 计划在这一章收的伏笔}（伏笔字典同 list_seeds 里 kind 为 seed 的项）。"""
-    closed, names = _closed_ids(s), _line_names(s)
+    closed, names, t = _closed_ids(s), _line_names(s), Timeline(s)
     out = {c: {"plant": [], "close": []} for c in chapter_ids}
     rows = s.scalars(
         select(Seed)
@@ -209,7 +202,7 @@ def seeds_of_chapters(s: Session, chapter_ids: list[str]) -> dict[str, dict]:
         .order_by(Seed.created, Seed.id)
     )
     for seed in rows:
-        item = _seed_dict(s, seed, closed, names, _place(s, seed))
+        item = _seed_dict(t, seed, closed, names, _place(s, t, seed))
         if seed.chapter_id in out:
             out[seed.chapter_id]["plant"].append(item)
         if seed.close_chapter_id in out:
@@ -233,12 +226,13 @@ def seeds_of_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
 def _unclosed(s: Session) -> list[dict]:
     """已埋又没收的伏笔，按埋下的先后，编号 S1、S2……（给规划看；计划中的不算：它们还没发生）。"""
     closed, names, reference = _closed_ids(s), _line_names(s), _reference_line_ids(s)
+    t = Timeline(s)
     found = []
     for seed in s.scalars(select(Seed)):
         if is_planted(seed) and seed.id not in closed and seed.line_id not in reference:
-            place = _place(s, seed)
-            found.append((place or (0, 0, 0, ""), seed.created, _seed_dict(s, seed, closed, names, place)))
-    found.sort(key=lambda x: (x[0][:3], x[1]))
+            place = _place(s, t, seed)
+            found.append((place.at if place else (0, 0), seed.created, _seed_dict(t, seed, closed, names, place)))
+    found.sort(key=lambda x: x[:2])
     return [{**item, "code": f"{CODE_PREFIX}{n}"} for n, (_, _, item) in enumerate(found, 1)]
 
 
@@ -247,10 +241,10 @@ def unclosed_seeds(root: Path, novel_id: str) -> list[dict]:
         return _unclosed(s)
 
 
-def card_seeds(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
+def card_seeds(root: Path, novel_id: str, card_id: str) -> dict:
     """一张卡的伏笔面板：{unclosed: 全书没收的伏笔（每项多一个 close_here：计划在这张卡收）, planned_close: 计划在这张卡的章里收的伏笔}。"""
     with novels.session(root, novel_id) as s:
-        plan.card_row(s, card_id, volume)
+        cardstore.card_row(s, card_id)
         chapter_ids = list(s.scalars(select(Chapter.id).where(Chapter.card_id == card_id)))
         here = {x["id"]: x for c in seeds_of_chapters(s, chapter_ids).values() for x in c["close"]}
         return {
@@ -265,12 +259,13 @@ def card_seeds(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
 def add_seed(root: Path, novel_id: str, what: str, **fields) -> dict:
     """手动记一笔伏笔。fields 取 SEED_FIELDS 里除 what 以外的：线（可不挂）、埋在哪章、打算在哪收、计划在哪章收、
     对应的线上记录（给了它就算已埋：给一条线上记录记一笔埋下）。"""
-    if fields.get("record_id") and isinstance(what, str) and len(what.strip()) > plan.TEXT_MAX:
+    if fields.get("record_id") and isinstance(what, str) and len(what.strip()) > checks.TEXT_MAX:
         # 线上记录原文可以到 2000 字，伏笔的 what 最长 TEXT_MAX：给记录建行时 what 取的是原文，超长就截断，不让用户收不了
-        what = what.strip()[: plan.TEXT_MAX - 1] + "…"
+        what = what.strip()[: checks.TEXT_MAX - 1] + "…"
     with novels.session(root, novel_id) as s:
         row = new_seed(s, what=what, **fields)
-        return _seed_dict(s, row, _closed_ids(s), _line_names(s), _place(s, row))
+        t = Timeline(s)
+        return _seed_dict(t, row, _closed_ids(s), _line_names(s), _place(s, t, row))
 
 
 def edit_seed(root: Path, novel_id: str, seed_id: str, **fields) -> None:
@@ -293,9 +288,10 @@ def delete_seed(root: Path, novel_id: str, seed_id: str) -> None:
 
 
 def _stamp_place(s: Session, seed: Seed, chapter_id: str | None) -> None:
-    """已埋伏笔的位置快照：章被删以后"埋在哪"还有依据。"""
-    place = lines.live_place(s, None, chapter_id) if chapter_id else None
-    seed.vol_no, seed.card_no, seed.chap_no, seed.card_name = place or (0, 0, 0, "")
+    """已埋的伏笔记下那一章当时是全书第几章、卡叫什么：章被删以后"埋在哪"还有依据。"""
+    place = Timeline(s).chapter(chapter_id) if chapter_id else None
+    seed.book_chapter = place.chapter_no if place else 0
+    seed.card_name = place.card_name if place else ""
 
 
 def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None = None) -> None:
@@ -344,16 +340,16 @@ def apply_plan_seeds(s: Session, chapters: list[Chapter], specs: list[dict | Non
             seed.close_chapter_id = row.id
 
 
-def update_chapter_plan(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict, *, volume: str) -> None:
-    """改章计划：fields 里的 plant、close 是这一章的伏笔，其余交给 plan 改章字段，同一个事务全成功或全不改。
+def update_chapter_plan(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict) -> None:
+    """改章计划：fields 里的 plant、close 是这一章的伏笔，其余交给 chapterstore 改章字段，同一个事务全成功或全不改。
     plant 是 [{id(可空), what, plan_close, line_id}]：带 id 的改那一笔，不带的新建，这一章原有的计划中伏笔不在里面的删掉；
     close 是 [{seed_id}]：整体替换"计划在这一章收"的伏笔。写完的章不能再改这两项。"""
     rest = {k: v for k, v in fields.items() if k not in ("plant", "close")}
     with novels.session(root, novel_id) as s:
-        row = plan.apply_chapter_fields(s, card_id, chapter_id, rest, volume=volume)
+        row = chapterstore.apply_chapter_fields(s, card_id, chapter_id, rest)
         if fields.get("plant") is None and fields.get("close") is None:
             return
-        if row.status == plan.DONE:
+        if row.status == chapterstore.DONE:
             raise InvalidInput(CHAPTER_DONE)
         if fields.get("plant") is not None:
             _replace_planned(s, row, fields["plant"])

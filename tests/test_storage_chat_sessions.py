@@ -3,13 +3,12 @@
 import pytest
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import chat_sessions, ids, novels, plan
+from novel_platform.storage import chat_sessions, ids, novels
 
 
 @pytest.fixture
 def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, novel_id)
     return novel_id
 
 

@@ -2,15 +2,16 @@
 
 import json
 
+import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
 
-from novel_platform.writing import bundle
-from novel_platform.planning import plan_card
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_card_plan
+from novel_platform.planning import plan_card
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, docs, plan, refs
+from novel_platform.storage import cardplan, cardstore, chapterstore, docs, refs, shelf
+from novel_platform.writing import bundle
 
 WORLD = "贝克兰德：北方的大都市，终年有雾。\n- **威廉姆斯街**：旧书店扎堆的老街\nTrinity: 英文冒号也认\n没有冒号的一行\n## 标题：不算\n贝克兰德：重复的名字取第一个"
 
@@ -100,24 +101,24 @@ def test_the_plan_check_accepts_item_names_and_the_whole_docs_that_are_not_split
 
 
 def _card_with_needs(svc, nid, needs):
-    vol = plan.first_volume(svc.root, nid)
-    card = plan.new_card_id(svc.root, nid)
-    plan.add_card(svc.root, nid, card, "", "# 卡\n\n正文", volume=vol)
-    chapter = plan.add_planned_chapter(svc.root, nid, card, volume=vol)["id"]
-    plan.update_chapter(svc.root, nid, card, chapter, {"needs": needs}, volume=vol)
+    vol = builders.volume(svc.root, nid)
+    card = cardstore.new_card_id(svc.root, nid)
+    shelf.add_card(svc.root, nid, card, "# 卡\n\n正文", volume_id=vol)
+    chapter = chapterstore.add_planned_chapter(svc.root, nid, card)["id"]
+    chapterstore.update_chapter(svc.root, nid, card, chapter, {"needs": needs})
     return vol, card, chapter
 
 
 def test_needs_with_items_are_stored_shown_by_item_name_and_warn_when_the_item_is_deleted(world):
     svc, nid, doc, _ = world
     need = f"doc:{doc['id']}#贝克兰德"
-    vol, card, _chapter = _card_with_needs(svc, nid, [need, need])  # 重复的去掉
-    got = cardplan.read_plan(svc.root, nid, card, volume=vol)
+    _, card, _chapter = _card_with_needs(svc, nid, [need, need])  # 重复的去掉
+    got = cardplan.read_plan(svc.root, nid, card)
     assert got["chapters"][0]["needs"] == [need] and got["chapters"][0]["missing_needs"] == []
     assert not any("被删掉" in w for w in got["warnings"])
     assert cardplan.expand_needs(svc.root, nid, [need]) == [{"ref": need, "name": "贝克兰德"}]
     docs.write_doc(svc.root, nid, doc["id"], "威廉姆斯街：还在")  # 项被删
-    got = cardplan.read_plan(svc.root, nid, card, volume=vol)
+    got = cardplan.read_plan(svc.root, nid, card)
     assert got["chapters"][0]["missing_needs"] == [need]
     assert any("需要的设定有的已经被删掉了" in w for w in got["warnings"])
     assert cardplan.expand_needs(svc.root, nid, [need]) == []
@@ -151,10 +152,9 @@ def test_a_card_plan_that_names_a_world_item_keeps_the_item_reference(world):
     reply = json.loads(plan_reply(3))
     reply["章表"][0]["需要的设定"] = [{"类型": "设定", "名称": "贝克兰德"}]
     model.refill(json.dumps(reply, ensure_ascii=False))
-    vol = plan.first_volume(svc.root, nid)
-    card = plan.new_card_id(svc.root, nid)
-    plan.add_card(svc.root, nid, card, "", "# 初见\n\n## 核心\n正文一", volume=vol)
-    svc.plan_card_chapters(nid, vol, card)
-    got = cardplan.read_plan(svc.root, nid, card, volume=vol)
+    card = cardstore.new_card_id(svc.root, nid)
+    shelf.add_card(svc.root, nid, card, "# 初见\n\n## 核心\n正文一")
+    svc.plan_card_chapters(nid, card)
+    got = cardplan.read_plan(svc.root, nid, card)
     assert got["chapters"][0]["needs"] == [f"doc:{doc['id']}#贝克兰德"] and got["warnings"] == []
     assert "贝克兰德：北方的大都市，终年有雾。" in model.calls[0][1]  # 名单里是每一项

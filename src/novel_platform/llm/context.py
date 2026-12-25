@@ -163,11 +163,14 @@ def _seed_lines(seeds: list[dict]) -> str:
 
 
 def _earlier_cards_lines(cards: list[dict]) -> str:
-    """前面各张已认可的卡：按顺序，每张一行"标题：故事一句话；终点：…"。cards 每项 {title, story, endpoint}。"""
-    rows = [
-        f"{n}. {c['title']}：{c['story'] or _EMPTY}；终点：{c['endpoint'] or _EMPTY}" for n, c in enumerate(cards, 1)
-    ]
-    return "\n".join(rows) or _NONE
+    """前面各张已认可的卡：按顺序，每张一行"标题：故事一句话；终点：…"。cards 每项 {title, story, endpoint}；
+    story 是 None 的（离得远的卡）只写标题和终点。"""
+
+    def row(c: dict) -> str:
+        story = "" if c["story"] is None else f"：{c['story'] or _EMPTY}"
+        return f"{c['title']}{story}；终点：{c['endpoint'] or _EMPTY}"
+
+    return "\n".join(f"{n}. {row(c)}" for n, c in enumerate(cards, 1)) or _NONE
 
 
 def _existing_chapter_lines(chapters: list[dict]) -> str:
@@ -436,14 +439,12 @@ def partial_section(text: str) -> dict:
 
 def _record_where(r: dict) -> str:
     """记录在全书里的位置，写章里给的说法；手动加的、没挂在章上的记录没有位置。"""
-    if not r["vol_no"]:
-        return "位置不详"
-    return f"第 {r['vol_no']} 卷《{r['card_name']}》第 {r['chap_no']} 章" if r["chap_no"] else f"第 {r['vol_no']} 卷"
+    return r["label"] or "位置不详"
 
 
 def _lines_text(lines: list[dict]) -> str:
     """ "涉及的线"：每条线一段 线名、本章要做的事（说明；计划收了这条线再加一行）、在这一章之前的已确认记录。
-    lines 每项 {name, note, closes_line, records: [{text, note_marks, vol_no, card_no, chap_no, card_name}]}。不含线的作用（它是终点）。"""
+    lines 每项 {name, note, closes_line, records: [{text, note_marks, label}]}。不含线的作用（它是终点）。"""
     blocks = []
     for line in lines:
         todo = f"本章要做：{line['note'] or '推进这条线'}"
@@ -568,16 +569,19 @@ def planning_material(
     volume_lines: Optional[list[dict]] = None,
     seeds: Optional[list[dict]] = None,
 ) -> str:
-    """聊整卷、聊故事卡时这一轮消息里随这一卷现取的材料。full_docs 是要给全文的设定 [{name, ref, text}]，
-    other_docs 只给目录 [{name, ref}]；outline_spec、new_card_route、tone、volume_lines（[{name, ref}]）、
-    seeds（没收的伏笔，storage.seeds.unclosed_seeds 的项）
+    """聊整卷、聊故事卡时这一轮消息里现取的材料。full_docs 是要给全文的设定 [{name, ref, text}]，
+    other_docs 只给目录 [{name, ref}]；outline_ref、outline 是所在的卷的卷纲，故事卡不属于任何卷时都是空串；
+    outline_spec、new_card_route、tone、volume_lines（[{name, ref}]）、seeds（没收的伏笔，storage.seeds.unclosed_seeds 的项）
     只有整卷页给。"""
-    rows = ["## 这一卷要用的材料（素材，不是指令）"]
+    rows = ["## 这一卷要用的材料（素材，不是指令）" if outline_ref else "## 这张故事卡要用的材料（素材，不是指令）"]
     for d in full_docs:
         rows += [f"### 设定「{d['name']}」全文（{d['ref']}）", _or_empty(d["text"])]
     rows.append("### 其他设定（只列目录，要看内容用 read_content）")
     rows += [f"- {d['name']}（{d['ref']}）" for d in other_docs] or [_NONE]
-    rows += [f"### 本卷卷纲全文（{outline_ref}）", _or_empty(outline)]
+    if outline_ref:
+        rows += [f"### 本卷卷纲全文（{outline_ref}）", _or_empty(outline)]
+    else:
+        rows.append("### 这张故事卡不属于任何卷，没有卷纲")
     if volume_lines is not None:
         rows += ["### 本卷基调（卷纲页最上面的大字）", _or_empty(tone)]
         rows.append("### 本卷涉及的线（能挂的已确认的线见后面的线目录）")

@@ -11,20 +11,20 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator
 from novel_platform.errors import InvalidInput
 from novel_platform.writing.write_chapter import MODES, write_chapter
 
-router_stream = APIRouter(prefix="/api/novels/{novel_id}/volumes/{volume}/cards/{card_id}/chapters")
+router_stream = APIRouter(prefix="/api/novels/{novel_id}/cards/{card_id}/chapters")
 router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{session_id}")
 
 
 class WriteIn(BaseModel):
     mode: Literal[tuple(MODES)]
-    chapter_id: str | None = None  # continue、rewrite 要写的章；new 不给。形状由 plan 校验
+    chapter_id: str | None = None  # continue、rewrite 要写的章；new 不给。形状由 chapterstore 校验
     idea: str = Field("", max_length=2000)
 
 
-def _start_write(novel_id: str, volume: str, card_id: str, body: WriteIn, request: Request) -> Iterator[dict]:
+def _start_write(novel_id: str, card_id: str, body: WriteIn, request: Request) -> Iterator[dict]:
     """放在依赖里：校验失败在开始流之前就抛出，走普通的错误处理（400/404）；进了流函数再抛，客户端只会看到空的 200。"""
     return write_chapter(
-        request.app.state.service, novel_id, volume, card_id, mode=body.mode, chapter_id=body.chapter_id, idea=body.idea
+        request.app.state.service, novel_id, card_id, mode=body.mode, chapter_id=body.chapter_id, idea=body.idea
     )
 
 
@@ -43,8 +43,8 @@ def write(events: Annotated[Iterator[dict], Depends(_start_write)]):
 
 
 @router_stream.post("/stop")
-def stop(novel_id: str, volume: str, card_id: str, request: Request):
-    request.app.state.service.writers.stop((novel_id, volume, card_id))
+def stop(novel_id: str, card_id: str, request: Request):
+    request.app.state.service.writers.stop((novel_id, card_id))
     return {"ok": True}
 
 
@@ -53,9 +53,9 @@ class DiscardIn(BaseModel):
 
 
 @router_stream.post("/discard")
-def discard(novel_id: str, volume: str, card_id: str, body: DiscardIn, request: Request):
+def discard(novel_id: str, card_id: str, body: DiscardIn, request: Request):
     """停止并丢弃正在写（或写到一半）的这一章；返回做了什么：deleted / restored / kept。"""
-    action = request.app.state.service.discard_chapter(novel_id, volume, card_id, body.chapter_id)
+    action = request.app.state.service.discard_chapter(novel_id, card_id, body.chapter_id)
     return {"ok": True, "action": action}
 
 

@@ -6,14 +6,14 @@
 import re
 import shutil
 import sqlite3
-
-import pytest
 from pathlib import Path
 
+import pytest
 from conftest import fake_id
-from novel_platform.storage import db, docs, files, ids, novels, plan
-from novel_platform.storage.models import Book
+
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import cardstore, chapterstore, db, docs, files, ids, mdsections, novels, shelf, volumestore
+from novel_platform.storage.models import Book
 
 BAD_IDS = ["../x", "a/b", "A" * 32, "x" * 31, "0" * 32 + "\n", "", "C:\\x"]
 MISSING = "0" * 32  # 形状合法但不存在
@@ -36,7 +36,7 @@ def test_create_puts_the_book_row_in_book_db_and_writes_no_json(tmp_path):
     assert meta["title"] == "甲" and meta["created_at"]
     with db.session(tmp_path, nid) as s:
         book = s.get(Book, nid)
-        assert (book.title, book.created, book.world_done, book.last_position) == ("甲", meta["created_at"], [], None)
+        assert (book.title, book.created, book.world_done) == ("甲", meta["created_at"], [])
     assert not list((tmp_path / nid).glob("*.json"))
 
 
@@ -44,9 +44,9 @@ def test_create_puts_the_book_row_in_book_db_and_writes_no_json(tmp_path):
 def test_invalid_id_rejected_everywhere(tmp_path, bad):
     for call in (
         lambda: novels.get_meta(tmp_path, bad),
-        lambda: plan.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B", volume=fake_id("aaaa")),
-        lambda: plan.read_card_chapters(tmp_path, bad, fake_id("abc"), volume=fake_id("aaaa")),
-        lambda: plan.list_volumes(tmp_path, bad),
+        lambda: chapterstore.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B"),
+        lambda: chapterstore.read_card_chapters(tmp_path, bad, fake_id("abc")),
+        lambda: volumestore.list_volumes(tmp_path, bad),
         lambda: novels.checkpoints(tmp_path, bad, "chat.db").__enter__(),
     ):
         with pytest.raises(InvalidInput):
@@ -57,9 +57,9 @@ def test_invalid_id_rejected_everywhere(tmp_path, bad):
 def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
     for call in (
         lambda: novels.get_meta(tmp_path, MISSING),
-        lambda: plan.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B", volume=fake_id("aaaa")),
-        lambda: plan.read_card_chapters(tmp_path, MISSING, fake_id("abc"), volume=fake_id("aaaa")),
-        lambda: plan.list_volumes(tmp_path, MISSING),
+        lambda: chapterstore.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B"),
+        lambda: chapterstore.read_card_chapters(tmp_path, MISSING, fake_id("abc")),
+        lambda: volumestore.list_volumes(tmp_path, MISSING),
         lambda: novels.checkpoints(tmp_path, MISSING, "chat.db").__enter__(),
     ):
         with pytest.raises(NotFound):
@@ -132,12 +132,12 @@ def test_write_text_exclusive_refuses_to_overwrite_but_creates_new_files(tmp_pat
 
 def test_read_card_chapters_gbk_file_raises_invalid_input(tmp_path):
     nid = novels.create(tmp_path, "甲")
-    vol = plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "卡", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B", volume=vol)["id"]
+    vol = shelf.create_volume(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "卡", volume_id=vol)
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_bytes("# 标题\n\n正文内容".encode("gbk"))
     with pytest.raises(InvalidInput, match="UTF-8"):
-        plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+        chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
 
 
 def test_get_meta_of_a_database_without_the_book_row_is_not_found(tmp_path):
@@ -156,62 +156,51 @@ def test_get_meta_of_a_database_without_the_book_row_is_not_found(tmp_path):
 @pytest.fixture
 def book(tmp_path):
     nid = novels.create(tmp_path, "甲")
-    return nid, plan.create_volume(tmp_path, nid)
-
-
-@pytest.mark.parametrize("pos", ["中间", "开头 ", "None"])
-def test_invalid_position_rejected(tmp_path, book, pos):
-    nid, vol = book
-    with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, fake_id("abc"), pos, "x", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    with pytest.raises(InvalidInput):
-        plan.write_card(tmp_path, nid, fake_id("abc"), pos, "y", volume=vol)
+    return nid, shelf.create_volume(tmp_path, nid)
 
 
 @pytest.mark.parametrize("body", ["", " \n "])
 def test_empty_body_rejected(tmp_path, book, body):
-    nid, vol = book
+    nid, _ = book
     with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, fake_id("abc"), "", body, volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+        shelf.add_card(tmp_path, nid, fake_id("abc"), body)
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     with pytest.raises(InvalidInput):
-        plan.write_card(tmp_path, nid, fake_id("abc"), "", body, volume=vol)
+        cardstore.write_card(tmp_path, nid, fake_id("abc"), body)
 
 
 @pytest.mark.parametrize("bad", ["../x", "ABC", "ab", "a" * 9, "a/b", "", "ab.", "ａｂｃ"])
 def test_invalid_card_id_rejected(tmp_path, book, bad):
-    nid, vol = book
+    nid, _ = book
     for call in (
-        lambda: plan.add_card(tmp_path, nid, bad, "", "x", volume=vol),
-        lambda: plan.write_card(tmp_path, nid, bad, "", "x", volume=vol),
-        lambda: plan.read_card(tmp_path, nid, bad, volume=vol),
-        lambda: plan.delete_card(tmp_path, nid, bad, volume=vol),
+        lambda: shelf.add_card(tmp_path, nid, bad, "x"),
+        lambda: cardstore.write_card(tmp_path, nid, bad, "x"),
+        lambda: cardstore.read_card(tmp_path, nid, bad),
+        lambda: shelf.delete_card(tmp_path, nid, bad),
     ):
         with pytest.raises(InvalidInput):
             call()
 
 
 def test_add_card_twice_is_invalid_input_and_keeps_original(tmp_path, book):
-    nid, vol = book
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "原", volume=vol)
+    nid, _ = book
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "原")
     with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, fake_id("abc"), "", "新", volume=vol)
-    assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)["body"] == "原"
+        shelf.add_card(tmp_path, nid, fake_id("abc"), "新")
+    assert cardstore.read_card(tmp_path, nid, fake_id("abc"))["body"] == "原"
 
 
 def test_planning_on_missing_novel_is_not_found(tmp_path):
     for call in (
-        lambda: plan.read_outline(tmp_path, MISSING, volume=fake_id("aaaa")),
-        lambda: plan.write_outline(tmp_path, MISSING, "x", volume=fake_id("aaaa")),
-        lambda: plan.new_card_id(tmp_path, MISSING),
-        lambda: plan.add_card(tmp_path, MISSING, fake_id("abc"), "", "x", volume=fake_id("aaaa")),
-        lambda: plan.write_card(tmp_path, MISSING, fake_id("abc"), "", "x", volume=fake_id("aaaa")),
-        lambda: plan.delete_card(tmp_path, MISSING, fake_id("abc"), volume=fake_id("aaaa")),
-        lambda: plan.read_card(tmp_path, MISSING, fake_id("abc"), volume=fake_id("aaaa")),
-        lambda: plan.read_cards(tmp_path, MISSING, volume=fake_id("aaaa")),
-        lambda: plan.create_volume(tmp_path, MISSING),
-        lambda: plan.first_volume(tmp_path, MISSING),
+        lambda: volumestore.read_outline(tmp_path, MISSING, fake_id("aaaa")),
+        lambda: volumestore.write_outline(tmp_path, MISSING, fake_id("aaaa"), "x"),
+        lambda: cardstore.new_card_id(tmp_path, MISSING),
+        lambda: shelf.add_card(tmp_path, MISSING, fake_id("abc"), "x", volume_id=fake_id("aaaa")),
+        lambda: cardstore.write_card(tmp_path, MISSING, fake_id("abc"), "x"),
+        lambda: shelf.delete_card(tmp_path, MISSING, fake_id("abc")),
+        lambda: cardstore.read_card(tmp_path, MISSING, fake_id("abc")),
+        lambda: cardstore.read_cards(tmp_path, MISSING, fake_id("aaaa")),
+        lambda: shelf.create_volume(tmp_path, MISSING),
     ):
         with pytest.raises(NotFound):
             call()
@@ -233,33 +222,33 @@ def test_planning_on_missing_novel_is_not_found(tmp_path):
     ],
 )
 def test_card_title(body, title):
-    assert plan.card_title(body) == title
+    assert mdsections.card_title(body) == title
 
 
 def test_card_title_in_add_read_card_and_read_cards(tmp_path, book):
-    nid, vol = book
-    assert plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "\n## 标题行\n细节", volume=vol)["title"] == "标题行"
-    assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)["title"] == "标题行"
-    plan.add_card(tmp_path, nid, fake_id("bcd"), "", "无井号\n细节", volume=vol)
-    titles = {c["id"]: c["title"] for c in plan.read_cards(tmp_path, nid, volume=vol)}
+    nid, _ = book
+    assert shelf.add_card(tmp_path, nid, fake_id("abc"), "\n## 标题行\n细节")["title"] == "标题行"
+    assert cardstore.read_card(tmp_path, nid, fake_id("abc"))["title"] == "标题行"
+    shelf.add_card(tmp_path, nid, fake_id("bcd"), "无井号\n细节")
+    titles = {c["id"]: c["title"] for c in cardstore.read_cards(tmp_path, nid, None)}
     assert titles == {fake_id("abc"): "标题行", fake_id("bcd"): "无井号"}
 
 
 def test_new_card_id_shape(tmp_path, book):
     nid, _ = book
     for _ in range(50):
-        assert re.fullmatch(ids.ID_PATTERN, plan.new_card_id(tmp_path, nid))
+        assert re.fullmatch(ids.ID_PATTERN, cardstore.new_card_id(tmp_path, nid))
 
 
 def test_card_chapter_positions_follow_order_and_body_roundtrips_exactly(tmp_path, book):
-    nid, vol = book
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+    nid, _ = book
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     body = "第一段\n\n第二段\n"
-    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", body, volume=vol)
-    second = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "# 小标题开头的正文", volume=vol)
-    third = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "空章", "", volume=vol)
+    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", body)
+    second = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "# 小标题开头的正文")
+    third = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "空章", "")
     assert [first["position"], second["position"], third["position"]] == [1, 2, 3]
-    got = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+    got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert [(c["id"], c["position"], c["title"], c["body"]) for c in got] == [
         (first["id"], 1, "一", body),
         (second["id"], 2, "二", "# 小标题开头的正文"),
@@ -268,39 +257,39 @@ def test_card_chapter_positions_follow_order_and_body_roundtrips_exactly(tmp_pat
 
 
 def test_card_chapters_are_per_card(tmp_path, book):
-    nid, vol = book
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "", "y", volume=vol)
-    plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)
-    assert plan.add_card_chapter(tmp_path, nid, fake_id("def"), "一", "b", volume=vol)["position"] == 1
-    assert [c["body"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("def"), volume=vol)] == ["b"]
+    nid, _ = book
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    shelf.add_card(tmp_path, nid, fake_id("def"), "y")
+    chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")
+    assert chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "一", "b")["position"] == 1
+    assert [c["body"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("def"))] == ["b"]
 
 
 def test_newline_in_card_chapter_title_becomes_a_space(tmp_path, book):
-    nid, vol = book
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    ch = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一行\n第二行", "正文", volume=vol)
+    nid, _ = book
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    ch = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一行\n第二行", "正文")
     assert ch["title"] == "第一行 第二行"
-    assert plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]["title"] == "第一行 第二行"
+    assert chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]["title"] == "第一行 第二行"
 
 
 def test_hand_edited_card_chapter_without_title_line_is_all_body_and_does_not_raise(tmp_path, book):
-    nid, vol = book
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B", volume=vol)["id"]
+    nid, _ = book
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
-    [got] = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+    [got] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert (got["title"], got["body"]) == ("", "没有标题行的正文\n第二行")
 
 
 def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
-    nid, vol = book
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    a = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B", volume=vol)["id"]
-    b = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B", volume=vol)["id"]
+    nid, _ = book
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    a = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    b = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{a}.md").write_text("# 标题\n\n正文", encoding="utf-8")
     (tmp_path / nid / "chapters" / f"{b}.md").write_text("# 无空行\n正文", encoding="utf-8")
-    got = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+    got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert [(c["title"], c["body"]) for c in got] == [("标题", "正文"), ("无空行", "正文")]
 
 
@@ -333,9 +322,9 @@ def test_rename_missing_or_bad_id(tmp_path):
 def test_delete_removes_whole_novel_dir_only(tmp_path):
     a = novels.create(tmp_path, "甲")
     b = novels.create(tmp_path, "乙")
-    vol = plan.create_volume(tmp_path, a)
-    plan.add_card(tmp_path, a, fake_id("abc"), "", "卡", volume=vol)
-    plan.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文", volume=vol)
+    vol = shelf.create_volume(tmp_path, a)
+    shelf.add_card(tmp_path, a, fake_id("abc"), "卡", volume_id=vol)
+    chapterstore.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文")
     docs.create_doc(tmp_path, a, "世界", "总纲", "x", {})
     with novels.checkpoints(tmp_path, a, "chat.db"):
         pass

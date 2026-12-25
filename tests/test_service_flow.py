@@ -11,7 +11,7 @@ from test_flow_graph import CAST_GUIDE, DRAFT, DRAFT_SKIP_2, ENTRY, FOLLOW, GUID
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.storage import changes, docs, plan, refs, state, undo
+from novel_platform.storage import changes, docs, refs, state, undo
 
 DOC_S1 = "【总纲】\n总纲全文"
 DOC_CAST = "【主角派系】\n主角这一边\n【敌对派系】\n反派那一边"
@@ -51,8 +51,8 @@ def test_world_single_step_start_reply_done_with_next(tmp_path):
     done = svc.reply_flow(nid, SAVE)
     assert done["done"] is True and done["discarded"] is False
     assert [r["ref"] for r in done["results"]] == [ref(svc, nid, "总纲")]
-    assert done["next"]["text"] == "该立这一卷的卷纲了"  # GUIDE 只有一站，写完就全覆盖，接着是卷纲
-    assert done["next"]["primary"]["target"] == f"#/n/{nid}/volume/{plan.first_volume(tmp_path, nid)}"
+    assert done["next"]["text"] == "新建第一张故事卡"  # GUIDE 只有一站，写完就全覆盖；书还没有卷，接着是第一张故事卡
+    assert done["next"]["primary"]["target"] == f"#/n/{nid}/card/new"
     assert svc.pending_flow(nid) == {"pending": False}  # 断点已清
     assert docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["text"] == "总纲全文"
 
@@ -81,7 +81,7 @@ def test_world_two_step_queue_and_partial_run_gets_overview_next(tmp_path):
         ref(svc, nid, "主角派系"),
         ref(svc, nid, "敌对派系"),
     ]
-    assert done["next"]["text"] == "该立这一卷的卷纲了"
+    assert done["next"]["text"] == "新建第一张故事卡"
 
     svc2, nid2, _ = make(tmp_path / "b", [DRAFT, DOC_S1], guide=CAST_GUIDE)
     svc2.start_flow(nid2, ["s1"])

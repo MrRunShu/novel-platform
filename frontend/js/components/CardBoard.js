@@ -3,7 +3,7 @@ import { useRouter } from "vue-router";
 import { errorText } from "../api.js";
 import { FILTERS, TAG_GROUPS, applyFilters, countBy } from "../cardFilter.js";
 import { LABELS } from "../labels.js";
-import { cardRoute } from "../nodes.js";
+import { cardRoute, newCardRoute } from "../nodes.js";
 import ConfirmDialog from "./ConfirmDialog.js";
 import Icon from "./Icon.js";
 import PopMenu from "./PopMenu.js";
@@ -60,7 +60,7 @@ export default {
     const activeTags = computed(() => activeNames.value.map((n) => ({ name: n, text: `${TAG_GROUPS.find((g) => g.key === FILTERS[n].group).label}：${FILTERS[n].label}` })));
     // 有"AI 创建、等你认可"的卡时，列表上方说一声（pending 为 new 的卡）
     const pendingNew = computed(() => props.cards.filter((c) => c.pending === "new").length);
-    const open = (id, query = "") => router.push(cardRoute(props.novelId, props.volume, id) + query);
+    const open = (id, query = "") => router.push(cardRoute(props.novelId, id) + query);
     const menuError = ref("");
     const busyId = ref(""); // 正在采纳的那张卡：期间行菜单不能再点
     // 行菜单里的动作：失败时在列表上方说一句，不进卡页
@@ -102,7 +102,7 @@ export default {
       on, query, newestFirst, rows, deleting, busy, error, tagQuery, tagGroups, activeTags, pendingNew, menuError, busyId, LABELS, adopt, startWrite,
       toggle: (name) => (on[name] = !on[name]),
       open, ask, confirmDelete,
-      add: () => open("new"),
+      add: () => router.push(newCardRoute(props.novelId, props.volume)), // 在这一卷里建卡
     };
   },
   template: `
@@ -152,7 +152,6 @@ export default {
             <span class="card-row__meta">
               <span class="badge" :class="c.progress === 'done' ? 'badge--done' : 'badge--wip'">{{ c.progressText }}</span>
               <span v-if="c.isAi" class="badge" :class="c.unaccepted ? 'badge--ai' : 'badge--ai-mini'">{{ LABELS.aiCreated }}</span>
-              <span v-if="c.position" class="badge badge--pos">{{ c.position }}</span>
             </span>
           </button>
           <div class="card-row__menu">

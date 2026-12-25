@@ -9,11 +9,11 @@ import pytest
 from conftest import (
     GUIDE,
     PLAN_GUIDE,
+    FakeToolChat,
     ai_message,
     chat_send,
     chat_session,
     fake_id,
-    FakeToolChat,
     plan_reply,
     session_rows,
 )
@@ -26,7 +26,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, call_failed, load_prompt
 from novel_platform.service import Service
-from novel_platform.storage import novels, plan, requests, state, transcript, undo
+from novel_platform.storage import chapterstore, novels, requests, state, transcript, undo
 
 
 @pytest.fixture(autouse=True)
@@ -115,8 +115,7 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     assert [c["role"] for c in calls][:2] == ["plan_chapter_draft", "chapter_summary"]
 
     fake.refill(CHAPTER, "又入席了。", reached, UPDATE)  # 重写是另一次活
-    card = {"volume": plan.first_volume(tmp_path, nid)}
-    [chapter] = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), **card)
+    [chapter] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     _run(svc, nid, mode="rewrite", chapter_id=chapter["id"])
     assert sorted(map(what_of, files(tmp_path, nid))) == ["写章_第1章", "重写_第1章"]
 
@@ -276,10 +275,8 @@ def test_action_bodies_are_clipped_and_keys_hidden(tmp_path):
 def test_automatic_requests_and_missing_books_leave_nothing(tmp_path, monkeypatch):
     _, nid, client = _client(tmp_path)
     assert client.post(f"/api/novels/{nid}/opened").status_code == 200
-    assert client.put(f"/api/novels/{nid}/last-position", json={"route": "/r", "label": "页"}).status_code == 200
     card = new_card(tmp_path, nid)
-    volume = plan.first_volume(tmp_path, nid)
-    assert client.post(f"/api/novels/{nid}/volumes/{volume}/cards/{card}/seen").status_code == 200
+    assert client.post(f"/api/novels/{nid}/cards/{card}/seen").status_code == 200
     gone = "0" * 32
     assert client.put(f"/api/novels/{gone}", json={"title": "x"}).status_code == 404
     assert not (tmp_path / gone).exists()

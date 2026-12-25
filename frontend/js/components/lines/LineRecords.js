@@ -38,16 +38,17 @@ export default {
     const items = computed(() => {
       const { records } = props.line;
       const n = records.length;
+      const anyVolume = records.some((x) => x.volume_id); // 书里没有卷时不写"在哪一卷"这一行
       const lastLive = records.findLastIndex((r) => r.state === "");
       let confirmed = 0;
       return records.map((record, i) => {
         const r = recordView(record);
         const prev = records[i - 1];
         const gap = r.pending ? 0 : (r.gap ?? 0);
-        const newVol = !prev || record.vol_no !== prev.vol_no;
+        const newVol = anyVolume && (!prev || record.volume_id !== prev.volume_id); // 卷换了（进卷、出卷也算）
         return {
           key: r.id, r, i, gap, newVol,
-          newCard: newVol || record.card_name !== prev.card_name,
+          newCard: !prev || newVol || record.card_name !== prev.card_name,
           no: r.pending ? "·" : ++confirmed,
           nodeKey: r.closes_line ? "end" : "step",
           fade: 0.35 + 0.65 * (n > 1 ? i / (n - 1) : 1), // 竖线上线段随记录越来越深
@@ -63,7 +64,7 @@ export default {
   template: `
     <section v-if="view === 'list'" class="recs" :aria-label="LINES.recordsTitle">
       <template v-for="p in items" :key="p.key">
-        <div v-if="p.newVol" class="recs__vol">{{ LINES.volNo(p.r.vol_no) }}</div>
+        <div v-if="p.newVol" class="recs__vol">{{ p.r.volume_id ? (p.r.volume_name || LINES.unnamedVolume) : LINES.noVolume }}</div>
         <div v-if="p.far" class="recs__gap"><span class="recs__gap-dot"></span>{{ LINES.gap(p.gap) }}</div>
         <div v-if="p.newCard" class="recs__group">{{ p.r.card_name }}</div>
         <div class="rec" :class="{ 'rec--picked': picked === p.i, 'rec--pending': p.r.pending }" :data-rec="p.i">
@@ -89,7 +90,7 @@ export default {
         </div>
         <div class="vrecs__row" :style="lineVars(line.serial) + '--fade:' + p.fade">
           <span class="vrecs__lead">
-            <span v-if="p.newVol" class="vrecs__vol">{{ LINES.volNo(p.r.vol_no) }}</span>
+            <span v-if="p.newVol" class="vrecs__vol">{{ p.r.volume_id ? (p.r.volume_name || LINES.unnamedVolume) : LINES.noVolume }}</span>
             <span v-if="p.newCard" class="vrecs__card">{{ p.r.card_name }}</span>
           </span>
           <span class="vrecs__rail" :class="p.rails"><span class="vrecs__dot" :class="['ltrack__node--' + p.nodeKey, { 'vrecs__dot--pending': p.r.pending, 'ltrack__node--live': p.live, 'vrecs__dot--join': p.r.also }]" :style="p.r.also ? p.r.alsoVars : ''"></span></span>

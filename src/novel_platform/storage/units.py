@@ -1,6 +1,6 @@
 """故事单元的存取，以及章增删时单元的自动调整。单元只是规划的内部结构（写章不读、前端不显示），
 所以这里只依赖 models 和 ids，函数都收一个 Session：调用方（规划落笔、增删章）在自己的事务里调，
-单元和章的变化同成同败，也不会和 plan 互相引用。
+单元和章的变化同成同败，也不会和 chapterstore 互相引用。
 """
 
 from sqlalchemy import delete, select

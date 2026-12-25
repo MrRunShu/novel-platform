@@ -148,8 +148,8 @@ def build(data_dir: Path) -> dict:
         body = (
             f"# {cjk(100, i)}\n\n{cjk(800, i)}\n\n## 故事介绍\n\n{cjk(1500, i)}\n\n## 为什么这样写\n\n{cjk(900, i)}\n"
         )
-        position = ["开头", "卷中部", "卷末尾"][i % 3]
-        cards.append(call("POST", V + "/cards", {"position": position, "body": body})["id"])
+        # 头两张不属于任何卷，其余在卷里：书下那一列里卡和卷都有
+        cards.append(call("POST", N + "/cards", {"body": body, "volume_id": volume if i >= 2 else None})["id"])
 
     person_refs = [f"person:{p}" for p in people[:8]]
     doc_refs = [f"doc:{docs['世界观']}#{n}" for n in item_names[:6]]
@@ -224,12 +224,12 @@ def build(data_dir: Path) -> dict:
             "new_lines": [{"name": uniq(40 + s, 60), "role": cjk(500, s)} for s in range(3)],
             "questions": [cjk(300, s) for s in range(3)],
         }
-        cardplan.replace_plan(data_dir, nid, cid, plan, volume=volume)
-        call("POST", f"{V}/cards/{cid}/accept")
+        cardplan.replace_plan(data_dir, nid, cid, plan)
+        call("POST", f"{N}/cards/{cid}/accept")
 
     attached = [lid for _, lid in lines[:10]]
     for cid in cards:
-        call("PUT", f"{V}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10], "attached_lines": attached})
+        call("PUT", f"{N}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10], "attached_lines": attached})
 
     for k, (_, lid) in enumerate(lines[:10]):
         for j in range(3):

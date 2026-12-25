@@ -51,16 +51,20 @@ from novel_platform.storage import (
     abilities,
     ability_proposal,
     cardplan,
+    cardstore,
     changes,
+    chapterstore,
     chat_sessions,
     docs,
     lines,
+    mdsections,
     novels,
-    plan,
     refs,
     seeds,
+    timeline,
     transcript,
     turns,
+    volumestore,
 )
 
 if TYPE_CHECKING:
@@ -172,9 +176,9 @@ def _pressed(move: str) -> str:
 
 def _chapter_line(c: dict) -> str:
     """卡页上下文里的一章。待写章没有内容可读，只给计划（功能、章末情形）。"""
-    if c["status"] == plan.PLANNED:
+    if c["status"] == chapterstore.PLANNED:
         return f"- 第 {c['position']} 章（待写，还没有内容）功能：{c['task'] or '（没填）'}；章末情形：{c['end_state'] or '（没填）'}"
-    partial = "（未写完）" if c["status"] == plan.PARTIAL else ""
+    partial = "（未写完）" if c["status"] == chapterstore.PARTIAL else ""
     return f"- 第 {c['position']} 章 {c['title']}（{refs.chapter_ref(c['id'])}）{partial}"
 
 
@@ -202,14 +206,15 @@ class ChatManager:
         return chat_sessions.get(self._service.root, novel_id, session_id)
 
     def _check_page_scope(self, novel_id: str, page_scope: str) -> tuple[str, Optional[str], Optional[str]]:
-        """形状和对象都在入口查一次：小说、卷、卡不存在报 NotFound。"""
+        """形状和对象都在入口查一次：小说、卷、卡不存在报 NotFound。返回 (种类, 卷 id, 卡 id)；
+        卡页的卷是这张卡所在的卷，卡不属于任何卷是 None。"""
         kind, volume, card_id = parse_chat_scope(page_scope)
         novels.novel_dir(self._service.root, novel_id)
         root = self._service.root
         if card_id is not None:
-            volume = plan.card_volume(root, novel_id, card_id)
+            volume = cardstore.card_volume(root, novel_id, card_id)
         if volume is not None:
-            plan.read_volume(root, novel_id, volume)
+            volumestore.read_volume(root, novel_id, volume)
         return kind, volume, card_id
 
     @staticmethod
@@ -257,24 +262,29 @@ class ChatManager:
                 lines += [f"  - {p['name']}（{refs.make_ref(docs.PERSON, p['id'])}）" for p in d.get("people", [])]
             return "世界观页", "\n".join(lines)
         if kind == "volume":
-            outline = plan.read_outline(root, novel_id, volume=volume)
+            outline = volumestore.read_outline(root, novel_id, volume)
             # 给出卷纲的 ref：模型要改卷纲得有它，卷 id 不会出现在别处
             lines = [
-                f"卷纲（{refs.outline_ref(volume)}）：{plan.core_preview(outline) if docs.has_content(outline) else '（还没有）'}",
+                f"卷纲（{refs.outline_ref(volume)}）：{mdsections.core_preview(outline) if docs.has_content(outline) else '（还没有）'}",
                 "故事卡：",
             ]
-            cards = plan.read_cards(root, novel_id, volume=volume)
+            cards = cardstore.read_cards(root, novel_id, volume)
             lines += [f"- {refs.card_ref(c['id'])} {c['title']}：{c['preview']}" for c in cards[:_LIST_MAX]] or [
                 "（还没有）"
             ]
-            return f"第 {plan.read_volume(root, novel_id, volume)['position']} 卷的整卷页", "\n".join(lines)
-        card = plan.read_card(root, novel_id, card_id, volume=volume)
-        # 卡页也要给卷纲的 ref：模型要改卷纲得有它
-        lines = [card["body"], "", f"所属卷的卷纲：{refs.outline_ref(volume)}", "", "已有的章："]
-        chapters = plan.read_card_chapters(root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
+            name = timeline.volume_label(volumestore.read_volume(root, novel_id, volume)["name"])
+            return f"卷「{name}」的整卷页", "\n".join(lines)
+        card = cardstore.read_card(root, novel_id, card_id)
+        if volume is None:
+            where, outline_line = "不属于任何卷", "这张故事卡不属于任何卷，没有卷纲。"
+        else:
+            name = timeline.volume_label(volumestore.read_volume(root, novel_id, volume)["name"])
+            # 卡页也要给卷纲的 ref：模型要改卷纲得有它
+            where, outline_line = f"在卷「{name}」里", f"所属卷的卷纲：{refs.outline_ref(volume)}"
+        lines = [card["body"], "", outline_line, "", "已有的章："]
+        chapters = chapterstore.read_card_chapters(root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
         lines += [_chapter_line(c) for c in chapters[:_LIST_MAX]] or ["（还没有）"]
-        number = plan.read_volume(root, novel_id, volume)["position"]
-        return f"故事卡「{card['title']}」（第 {number} 卷，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
+        return f"故事卡「{card['title']}」（{where}，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
 
     def _human_message(
         self, novel_id: str, page_scope: str, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]
@@ -333,25 +343,10 @@ class ChatManager:
                 novel_id, target, brief=brief, said=said, previous=previous
             ),
             plan_card=(
-                (
-                    lambda opinion: svc.plan_card_chapters(
-                        novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id, opinion=opinion
-                    )
-                )
-                if kind == "card"
-                else None
+                (lambda opinion: svc.plan_card_chapters(novel_id, card_id, opinion=opinion)) if kind == "card" else None
             ),
             propose_lines=(
-                (
-                    lambda new_lines, attach: cardplan.propose_lines(
-                        svc.root,
-                        novel_id,
-                        card_id,
-                        new_lines,
-                        attach,
-                        volume=plan.card_volume(svc.root, novel_id, card_id),
-                    )
-                )
+                (lambda new_lines, attach: cardplan.propose_lines(svc.root, novel_id, card_id, new_lines, attach))
                 if kind == "card"
                 else None
             ),
@@ -365,7 +360,7 @@ class ChatManager:
         svc = self._service
         _, volume, card_id = parse_chat_scope(page_scope)
         if card_id is not None:
-            volume = plan.card_volume(svc.root, novel_id, card_id)
+            volume = cardstore.card_volume(svc.root, novel_id, card_id)
         entries = [
             {"name": d["name"], "ref": refs.make_ref(d["kind"], d["id"]), "text": d["text"]}
             for d in docs.list_docs(svc.root, novel_id, svc.categories)
@@ -373,7 +368,7 @@ class ChatManager:
         by_name = {d["name"]: d for d in entries}
         extra = {}
         if outline_guide:
-            console = plan.read_volume_console(svc.root, novel_id, volume)
+            console = volumestore.read_volume_console(svc.root, novel_id, volume)
             names = {x["id"]: x["name"] for x in lines.list_lines(svc.root, novel_id)}
             extra = {
                 "tone": console["tone"],
@@ -385,8 +380,8 @@ class ChatManager:
         return context.planning_material(
             [by_name[n] for n in _FULL_DOCS if n in by_name],
             [d for d in entries if d["name"] not in _FULL_DOCS],
-            refs.outline_ref(volume),
-            plan.read_outline(svc.root, novel_id, volume=volume),
+            refs.outline_ref(volume) if volume else "",
+            volumestore.read_outline(svc.root, novel_id, volume) if volume else "",
             outline_spec=svc.outline_task["spec"] if outline_guide and svc.outline_task else "",
             new_card_route=new_card_route(novel_id, volume) if outline_guide else "",
             **extra,
@@ -408,8 +403,8 @@ class ChatManager:
         svc = self._service
         try:
             kind, volume, card_id = parse_chat_scope(page_scope)
-            if kind == "card":  # 卡的 scope 里没有卷 id，要查出它在哪一卷
-                volume = plan.card_volume(svc.root, novel_id, card_id)
+            if kind == "card":  # 卡的 scope 里没有卷 id，要查出它在哪一卷（可以不在任何卷里）
+                volume = cardstore.card_volume(svc.root, novel_id, card_id)
             location = self._location_and_related(novel_id, kind, volume, card_id)[0]
             query = context.chat_pick_input(f"{mode.doing}（{location}）", memory.recent_talk(history), said)
             scored = retrieve.find_scored(query)

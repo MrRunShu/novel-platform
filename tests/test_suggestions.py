@@ -2,6 +2,7 @@
 
 from unittest.mock import ANY
 
+import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, leave_opening
 from fastapi.testclient import TestClient
@@ -12,41 +13,40 @@ from novel_platform import overview
 from novel_platform.app import create_app
 from novel_platform.llm.context import chat_input
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, plan
+from novel_platform.storage import cardplan, cardstore, chapterstore, shelf
 
 
 def make(tmp_path):
     svc = Service(tmp_path, lambda: FakeToolChat(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     leave_opening(svc, nid)
-    vol = plan.first_volume(tmp_path, nid)
-    return svc, nid, vol
+    return svc, nid
 
 
-def add(tmp_path, nid, vol, body, pending="", chapters=("任务一", "任务二"), endpoint=""):
-    cid = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, cid, "开头", body, source="ai", pending=pending, volume=vol)
+def add(tmp_path, nid, body, pending="", chapters=("任务一", "任务二"), endpoint=""):
+    cid = cardstore.new_card_id(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, cid, body, source="ai", pending=pending)
     for task in chapters:
-        plan.add_planned_chapter(tmp_path, nid, cid, volume=vol, task=task)
-    plan.set_card_endpoint(tmp_path, nid, cid, endpoint, volume=vol)
+        chapterstore.add_planned_chapter(tmp_path, nid, cid, task=task)
+    cardstore.set_card_endpoint(tmp_path, nid, cid, endpoint)
     return cid
 
 
-def url(nid, vol, tail):
-    return f"/api/novels/{nid}/volumes/{vol}{tail}"
+def url(nid, tail):
+    return f"/api/novels/{nid}{tail}"
 
 
 # ---- GET suggestions ----
 
 
 def test_suggestions_list_only_pending_cards_with_one_row_per_chapter(tmp_path):
-    _, nid, vol = make(tmp_path)
+    _, nid = make(tmp_path)
     body = "# 入山\n\n## 核心\n拜师\n\n## 故事介绍\n主角入山拜师，遇见魔物。"
-    new = add(tmp_path, nid, vol, body, "new", endpoint="魔物扑上来")
-    replan = add(tmp_path, nid, vol, "# 下山\n\n核心句", "replan")
-    add(tmp_path, nid, vol, "# 普通卡")
-    add(tmp_path, nid, vol, "# 被拒绝", "rejected")
-    got = {s["card_id"]: s for s in overview.suggestions(tmp_path, nid, vol)}
+    new = add(tmp_path, nid, body, "new", endpoint="魔物扑上来")
+    replan = add(tmp_path, nid, "# 下山\n\n核心句", "replan")
+    add(tmp_path, nid, "# 普通卡")
+    add(tmp_path, nid, "# 被拒绝", "rejected")
+    got = {s["card_id"]: s for s in overview.suggestions(tmp_path, nid)}
     assert set(got) == {new, replan}
     assert got[new] == {
         "card_id": new,
@@ -61,54 +61,52 @@ def test_suggestions_list_only_pending_cards_with_one_row_per_chapter(tmp_path):
 
 
 def test_suggestions_route_and_reject_restore_round_trip(tmp_path):
-    svc, nid, vol = make(tmp_path)
-    cid = add(tmp_path, nid, vol, "# 入山\n\n拜师", "new")
+    svc, nid = make(tmp_path)
+    cid = add(tmp_path, nid, "# 入山\n\n拜师", "new")
     client = TestClient(create_app(svc))
-    assert [s["card_id"] for s in client.get(url(nid, vol, "/suggestions")).json()] == [cid]
-    assert client.post(url(nid, vol, f"/cards/{cid}/reject")).status_code == 200
-    assert client.get(url(nid, vol, "/suggestions")).json() == []
-    assert client.get(url(nid, vol, "/cards")).json() == []  # 列表也看不到
-    assert client.post(url(nid, vol, f"/cards/{cid}/restore")).status_code == 200
-    assert [s["card_id"] for s in client.get(url(nid, vol, "/suggestions")).json()] == [cid]
-    assert len(client.get(url(nid, vol, f"/cards/{cid}/chapters")).json()) == 2  # 章原样
+    assert [s["card_id"] for s in client.get(url(nid, "/suggestions")).json()] == [cid]
+    assert client.post(url(nid, f"/cards/{cid}/reject")).status_code == 200
+    assert client.get(url(nid, "/suggestions")).json() == []
+    assert client.get(url(nid, "/shelf")).json() == []  # 列表也看不到
+    assert client.post(url(nid, f"/cards/{cid}/restore")).status_code == 200
+    assert [s["card_id"] for s in client.get(url(nid, "/suggestions")).json()] == [cid]
+    assert len(client.get(url(nid, f"/cards/{cid}/chapters")).json()) == 2  # 章原样
 
 
 def test_reject_and_restore_routes_say_why_they_refuse(tmp_path):
-    svc, nid, vol = make(tmp_path)
-    plain = add(tmp_path, nid, vol, "# 普通卡")
+    svc, nid = make(tmp_path)
+    plain = add(tmp_path, nid, "# 普通卡")
     client = TestClient(create_app(svc))
-    refused = client.post(url(nid, vol, f"/cards/{plain}/reject"))
+    refused = client.post(url(nid, f"/cards/{plain}/reject"))
     assert refused.status_code == 400 and "已经认可或开始写" in refused.text
-    assert client.post(url(nid, vol, f"/cards/{plain}/restore")).status_code == 400
-    assert client.post(url(nid, vol, f"/cards/{'0' * 12}/reject")).status_code == 404
+    assert client.post(url(nid, f"/cards/{plain}/restore")).status_code == 400
+    assert client.post(url(nid, f"/cards/{'0' * 12}/reject")).status_code == 404
 
 
 def test_reject_and_restore_are_refused_while_the_card_is_being_written(tmp_path):
-    svc, nid, vol = make(tmp_path)
-    cid = add(tmp_path, nid, vol, "# 卡", "new")
+    svc, nid = make(tmp_path)
+    cid = add(tmp_path, nid, "# 卡", "new")
     client = TestClient(create_app(svc))
-    handle = svc.writers.start((nid, vol, cid))
+    handle = svc.writers.start((nid, cid))
     try:
-        assert client.post(url(nid, vol, f"/cards/{cid}/reject")).status_code == 400
+        assert client.post(url(nid, f"/cards/{cid}/reject")).status_code == 400
     finally:
         svc.writers.release(handle)
-    assert plan.read_card(tmp_path, nid, cid, volume=vol)["pending"] == "new"
+    assert cardstore.read_card(tmp_path, nid, cid)["pending"] == "new"
 
 
 def test_replan_reject_through_the_route_brings_back_the_old_plan(tmp_path):
-    svc, nid, vol = make(tmp_path)
-    cid = add(tmp_path, nid, vol, "# 卡", chapters=("老任务",), endpoint="老终点")
-    old = cardplan.read_plan(tmp_path, nid, cid, volume=vol)
+    svc, nid = make(tmp_path)
+    cid = add(tmp_path, nid, "# 卡", chapters=("老任务",), endpoint="老终点")
+    old = cardplan.read_plan(tmp_path, nid, cid)
     svc.get_model = lambda: FakeToolChat(script=[])
-    cardplan.replace_plan(
-        tmp_path, nid, cid, {"endpoint": "新终点", "chapters": [{"task": "甲"}, {"task": "乙"}]}, volume=vol
-    )
+    cardplan.replace_plan(tmp_path, nid, cid, {"endpoint": "新终点", "chapters": [{"task": "甲"}, {"task": "乙"}]})
     client = TestClient(create_app(svc))
-    assert client.get(url(nid, vol, "/suggestions")).json()[0]["state"] == "replan"
-    assert client.post(url(nid, vol, f"/cards/{cid}/reject")).status_code == 200
-    assert cardplan.read_plan(tmp_path, nid, cid, volume=vol) == old
-    assert client.get(url(nid, vol, "/suggestions")).json() == []
-    assert len(client.get(url(nid, vol, "/cards")).json()) == 1  # 卡本身还在
+    assert client.get(url(nid, "/suggestions")).json()[0]["state"] == "replan"
+    assert client.post(url(nid, f"/cards/{cid}/reject")).status_code == 200
+    assert cardplan.read_plan(tmp_path, nid, cid) == old
+    assert client.get(url(nid, "/suggestions")).json() == []
+    assert len(client.get(url(nid, "/shelf")).json()) == 1  # 卡本身还在
 
 
 # ---- notes ----
@@ -172,9 +170,11 @@ def test_too_many_notes_are_refused_in_chinese(tmp_path):
 
 def test_chat_context_never_mentions_a_rejected_card(tmp_path):
     svc, nid, fake = make_chat(tmp_path, [ai_message("好")])
-    vol = plan.first_volume(tmp_path, nid)
+    vol = builders.volume(tmp_path, nid)
     kept = new_card(tmp_path, nid, "# 留下的卡\n\n正文")
-    hidden = add(tmp_path, nid, vol, "# 藏起来的卡\n\n正文", "rejected")
+    hidden = add(tmp_path, nid, "# 藏起来的卡\n\n正文", "rejected")
+    for card_id in (kept, hidden):
+        shelf.move(tmp_path, nid, card_id, volume_id=vol)
     say(svc, nid, "聊聊整卷", scope=f"volume:{vol}")
     text = fake.seen[0][-1].content
     assert "留下的卡" in text and f"card:{kept}" in text

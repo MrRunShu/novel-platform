@@ -3,13 +3,14 @@
 import json
 import threading
 
+import builders
 import pytest
-
 from conftest import all_marks, fake_id
+
 from novel_platform import templates
-from novel_platform.storage import changes, docs, novels, plan, refs, undo
-from novel_platform.storage.models import Volume
 from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import cardstore, changes, chapterstore, docs, novels, refs, shelf, undo, volumestore
+from novel_platform.storage.models import Volume
 
 CATS = {"总纲": "故事基础", "势力甲": "角色设计"}
 
@@ -24,7 +25,6 @@ def _clean_undo_store():
 @pytest.fixture
 def nid(tmp_path):
     n = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, n)
     return n
 
 
@@ -42,20 +42,20 @@ def fac(tmp_path, nid):
 
 @pytest.fixture
 def vol(tmp_path, nid):
-    return plan.first_volume(tmp_path, nid)
+    return builders.volume(tmp_path, nid)
 
 
 @pytest.fixture
-def card(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "# 初遇\n\n两人在山门相见", volume=vol)
-    plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一章", "正文一", volume=vol)
+def card(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "# 初遇\n\n两人在山门相见")
+    chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一章", "正文一")
     return fake_id("abc")
 
 
 @pytest.fixture
-def chap(tmp_path, nid, card, vol):
+def chap(tmp_path, nid, card):
     """card 里那一章的 ref"""
-    return refs.chapter_ref(plan.read_card_chapters(tmp_path, nid, card, volume=vol)[0]["id"])
+    return refs.chapter_ref(chapterstore.read_card_chapters(tmp_path, nid, card)[0]["id"])
 
 
 def authors(tmp_path, nid, ref):
@@ -78,7 +78,7 @@ def authors(tmp_path, nid, ref):
         (f"chapter:{fake_id('0a9z')}", ("chapter", (fake_id("0a9z"),))),
     ],
 )
-def test_parse_ref_valid(ref, expected, vol):
+def test_parse_ref_valid(ref, expected):
     r = refs.parse_ref(ref)
     assert (r.kind, r.parts) == expected
 
@@ -131,7 +131,7 @@ def test_parse_ref_invalid(ref):
 
 def test_read_ref_each_kind(tmp_path, nid, card, chap, vol, doc, fac):
     docs.write_doc(tmp_path, nid, doc.removeprefix("doc:"), "# 总纲\n\n内容")
-    plan.write_outline(tmp_path, nid, "卷纲正文", volume=vol)
+    volumestore.write_outline(tmp_path, nid, vol, "卷纲正文")
     faction_id = fac.removeprefix("faction:")
     lin = docs.add_person(tmp_path, nid, faction_id, {"name": "林风", "tags": ["主角", "剑修"], "body": "少年"})
     plain = docs.add_person(tmp_path, nid, faction_id, {"name": "无标签", "tags": [], "body": "只有描述"})
@@ -165,7 +165,7 @@ def test_ref_exists(tmp_path, nid, card, chap, vol, doc, fac):
     assert not exists(f"doc:{fake_id('zzzz')}") and not exists(f"faction:{fake_id('zzzz')}")
     assert not exists(fac.replace("faction:", "doc:"))  # 种类和 id 要对得上
     assert not exists(f"outline:{vol}")
-    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
+    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
     assert exists(f"outline:{vol}")
     assert exists(f"card:{fake_id('abc')}") and not exists(f"card:{fake_id('zzz')}")
     assert exists(chap) and not exists(f"chapter:{fake_id('zzzz')}")
@@ -193,12 +193,12 @@ def test_write_ref_doc_unknown_id_is_not_found_and_creates_nothing(tmp_path, nid
 
 def test_write_ref_outline_card_chapter(tmp_path, nid, card, chap, vol):
     refs.write_ref(tmp_path, nid, f"outline:{vol}", "卷纲", CATS)
-    assert plan.read_outline(tmp_path, nid, volume=vol) == "卷纲"
+    assert volumestore.read_outline(tmp_path, nid, vol) == "卷纲"
     refs.write_ref(tmp_path, nid, f"card:{fake_id('abc')}", "# 新标题\n\n新内容", CATS)
-    c = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert (c["position"], c["body"], c["title"]) == ("开头", "# 新标题\n\n新内容", "新标题")  # 位置保留
+    c = cardstore.read_card(tmp_path, nid, fake_id("abc"))
+    assert (c["body"], c["title"]) == ("# 新标题\n\n新内容", "新标题")
     refs.write_ref(tmp_path, nid, chap, "# 改名\n\n新正文", CATS)
-    ch = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]
+    ch = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]
     assert (ch["title"], ch["body"], ch["partial"]) == ("改名", "新正文", False)
 
 
@@ -241,11 +241,11 @@ def test_delete_ref(tmp_path, nid, card, chap, vol, doc, fac):
         refs.delete_ref(tmp_path, nid, person, CATS)
 
     refs.delete_ref(tmp_path, nid, chap, CATS)
-    assert plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol) == []
+    assert chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc")) == []
     with pytest.raises(NotFound):
         refs.delete_ref(tmp_path, nid, chap, CATS)
     refs.delete_ref(tmp_path, nid, f"card:{fake_id('abc')}", CATS)
-    assert plan.read_cards(tmp_path, nid, volume=vol) == []
+    assert cardstore.read_cards(tmp_path, nid, vol) == []
 
     refs.delete_ref(tmp_path, nid, doc, CATS)
     assert not refs.ref_exists(tmp_path, nid, doc, CATS)
@@ -268,7 +268,7 @@ def test_delete_ref_of_the_last_doc_in_an_author_category_removes_the_category(t
 
 
 def test_apply_write_modify_each_kind(tmp_path, nid, card, chap, vol, fac):
-    plan.write_outline(tmp_path, nid, "旧卷纲", volume=vol)
+    volumestore.write_outline(tmp_path, nid, vol, "旧卷纲")
     texts = {
         fac: "派系介绍\n",  # 派系文本规整后以换行结尾
         f"outline:{vol}": "新卷纲",
@@ -539,7 +539,7 @@ def test_undo_unknown_change_is_not_found(tmp_path, nid):
         changes.undo_change(tmp_path, nid, "nope", CATS)
 
 
-def test_undo_creation_deletes_object_each_kind(tmp_path, nid, card, chap, vol, doc):
+def test_undo_creation_deletes_object_each_kind(tmp_path, nid, card, chap, doc):
     made = templates.create_node(
         tmp_path,
         nid,
@@ -564,45 +564,41 @@ def test_undo_creation_deletes_object_each_kind(tmp_path, nid, card, chap, vol, 
     assert docs.find_by_name(tmp_path, nid, "新派", CATS) is None
 
     # 新卡、新章由调用方先建，再 record_change(old_text=None)
-    plan.add_card(tmp_path, nid, fake_id("new"), "卷中部", "# 新卡\n\n内容", volume=vol)
+    shelf.add_card(tmp_path, nid, fake_id("new"), "# 新卡\n\n内容")
     cid = changes.record_change(tmp_path, nid, f"card:{fake_id('new')}", "ai", "新建卡", None, "# 新卡\n\n内容")
     changes.undo_change(tmp_path, nid, cid, CATS)
-    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [fake_id("abc")]
+    assert [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)] == [fake_id("abc")]
 
-    second = refs.chapter_ref(
-        plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二", volume=vol)["id"]
-    )
+    second = refs.chapter_ref(chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二")["id"])
     text = refs.read_ref(tmp_path, nid, second, CATS)
     cid = changes.record_change(tmp_path, nid, second, "ai", "新章", None, text)
     changes.undo_change(tmp_path, nid, cid, CATS)
-    assert [refs.chapter_ref(c["id"]) for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)] == [
-        chap
-    ]
+    assert [refs.chapter_ref(c["id"]) for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))] == [chap]
 
 
 def test_undo_first_creation_of_outline_deletes_it(tmp_path, nid, vol):
     cid = changes.apply_write(tmp_path, nid, f"outline:{vol}", "卷纲", "ai", CATS)
     changes.undo_change(tmp_path, nid, cid, CATS)
     assert not refs.ref_exists(tmp_path, nid, f"outline:{vol}", CATS)
-    assert plan.read_outline(tmp_path, nid, volume=vol) == ""
+    assert volumestore.read_outline(tmp_path, nid, vol) == ""
     assert f"outline:{vol}" not in all_marks(tmp_path, nid)
 
 
 def test_delete_outline_is_idempotent(tmp_path, nid, vol):
-    plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
-    plan.delete_outline(tmp_path, nid, volume=vol)
-    plan.delete_outline(tmp_path, nid, volume=vol)  # 已经没有了也不报错
-    assert plan.read_outline(tmp_path, nid, volume=vol) == ""
-    other = plan.create_volume(tmp_path, nid)
-    plan.write_outline(tmp_path, nid, "二卷纲", volume=other)
-    plan.delete_outline(tmp_path, nid, volume=vol)
-    assert plan.read_outline(tmp_path, nid, volume=other) == "二卷纲"
+    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
+    volumestore.delete_outline(tmp_path, nid, vol)
+    volumestore.delete_outline(tmp_path, nid, vol)  # 已经没有了也不报错
+    assert volumestore.read_outline(tmp_path, nid, vol) == ""
+    other = shelf.create_volume(tmp_path, nid)
+    volumestore.write_outline(tmp_path, nid, other, "二卷纲")
+    volumestore.delete_outline(tmp_path, nid, vol)
+    assert volumestore.read_outline(tmp_path, nid, other) == "二卷纲"
 
 
-def test_undo_chapter_modification(tmp_path, nid, card, chap, vol):
+def test_undo_chapter_modification(tmp_path, nid, card, chap):
     cid = changes.apply_write(tmp_path, nid, chap, "# 改\n\n新", "ai", CATS)
     changes.undo_change(tmp_path, nid, cid, CATS)
-    ch = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]
+    ch = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]
     assert (ch["title"], ch["body"]) == ("第一章", "正文一")
 
 
@@ -718,12 +714,12 @@ def test_apply_write_with_bad_who_or_ref_writes_nothing_and_records_nothing(tmp_
 # ---- 撤销新建的卡：卡与章强绑定 ----
 
 
-def test_undo_of_a_created_card_deletes_its_planned_chapters_too(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("new"), "卷中部", "# 新卡\n\n内容", volume=vol)
+def test_undo_of_a_created_card_deletes_its_planned_chapters_too(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("new"), "# 新卡\n\n内容")
     cid = changes.record_change(tmp_path, nid, f"card:{fake_id('new')}", "ai", "新建卡", None, "# 新卡\n\n内容")
-    plan.add_planned_chapter(tmp_path, nid, fake_id("new"), task="本章任务", volume=vol)
+    chapterstore.add_planned_chapter(tmp_path, nid, fake_id("new"), task="本章任务")
     changes.undo_change(tmp_path, nid, cid, CATS)
-    assert plan.read_cards(tmp_path, nid, volume=vol) == []
+    assert cardstore.read_cards(tmp_path, nid, None) == []
 
 
 def test_undo_depends_one_way_changes_to_undo():
@@ -742,20 +738,20 @@ def test_parse_ref_rejects_dot_names():
 # ---- 章 ref：按章 id ----
 
 
-def test_write_ref_chapter_keeps_the_text_free_of_status_and_makes_the_chapter_done(tmp_path, nid, card, vol):
-    chapter_id = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截", volume=vol)
+def test_write_ref_chapter_keeps_the_text_free_of_status_and_makes_the_chapter_done(tmp_path, nid, card):
+    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截")
     ref = refs.chapter_ref(chapter_id)
     assert refs.read_ref(tmp_path, nid, ref, CATS) == "# 半\n\n半截"  # 文本里没有状态
     refs.write_ref(tmp_path, nid, ref, "# 全\n\n完整", CATS)  # 落笔 = 写完
-    assert plan.read_chapter(tmp_path, nid, chapter_id)["partial"] is False
+    assert chapterstore.read_chapter(tmp_path, nid, chapter_id)["partial"] is False
 
 
-def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, chap, vol):
-    later = refs.chapter_ref(plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二", volume=vol)["id"])
-    assert plan.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[2] == 2
-    plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), chap.removeprefix("chapter:"))
+def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, chap):
+    later = refs.chapter_ref(chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二")["id"])
+    assert chapterstore.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[1] == 2
+    chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), chap.removeprefix("chapter:"))
     assert refs.read_ref(tmp_path, nid, later, CATS) == "# 第二章\n\n正文二"  # 引用不随位置变
-    assert plan.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[2] == 1
+    assert chapterstore.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[1] == 1
     assert not refs.ref_exists(tmp_path, nid, chap, CATS)
 
 
@@ -763,13 +759,13 @@ def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, c
 
 
 @pytest.fixture
-def planned(tmp_path, nid, card, vol):
+def planned(tmp_path, nid, card):
     """卡里一个有本章任务的待写章的 ref"""
-    made = plan.add_planned_chapter(tmp_path, nid, fake_id("abc"), volume=vol, task="入席")
+    made = chapterstore.add_planned_chapter(tmp_path, nid, fake_id("abc"), task="入席")
     return refs.chapter_ref(made["id"])
 
 
-def test_a_planned_chapter_does_not_exist_as_content(tmp_path, nid, planned, vol):
+def test_a_planned_chapter_does_not_exist_as_content(tmp_path, nid, planned):
     assert not refs.ref_exists(tmp_path, nid, planned, CATS)
     with pytest.raises(InvalidInput, match="还没写"):
         refs.read_ref(tmp_path, nid, planned, CATS)
@@ -778,27 +774,27 @@ def test_a_planned_chapter_does_not_exist_as_content(tmp_path, nid, planned, vol
     with pytest.raises(InvalidInput, match="还没写"):
         changes.apply_write(tmp_path, nid, planned, "# 标题\n\n正文", "user", CATS)
     assert changes.read_changes(tmp_path, nid) == []  # 失败的写入不留记录
-    assert plan.read_chapter(tmp_path, nid, planned.removeprefix("chapter:"))["status"] == "planned"
+    assert chapterstore.read_chapter(tmp_path, nid, planned.removeprefix("chapter:"))["status"] == "planned"
 
 
-def test_delete_ref_of_a_chapter_with_a_task_only_resets_it(tmp_path, nid, planned, vol):
+def test_delete_ref_of_a_chapter_with_a_task_only_resets_it(tmp_path, nid, planned):
     chapter_id = planned.removeprefix("chapter:")
-    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标题", "正文", chapter_id=chapter_id, volume=vol)
+    chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标题", "正文", chapter_id=chapter_id)
     refs.delete_ref(tmp_path, nid, planned, CATS)
-    got = plan.read_chapter(tmp_path, nid, chapter_id)
+    got = chapterstore.read_chapter(tmp_path, nid, chapter_id)
     assert (got["status"], got["task"]) == ("planned", "入席")
 
 
-def test_undoing_an_ai_written_chapter_returns_it_to_planned_instead_of_deleting_the_plan(tmp_path, nid, planned, vol):
+def test_undoing_an_ai_written_chapter_returns_it_to_planned_instead_of_deleting_the_plan(tmp_path, nid, planned):
     chapter_id = planned.removeprefix("chapter:")
-    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标题", "半截", chapter_id=chapter_id, volume=vol)
-    plan.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "标题", "正文", volume=vol)
+    chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标题", "半截", chapter_id=chapter_id)
+    chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "标题", "正文")
     text = refs.read_ref(tmp_path, nid, planned, CATS)
     cid = changes.record_change(tmp_path, nid, planned, "ai", "AI 写了第 1 章", None, text)
 
     changes.undo_change(tmp_path, nid, cid, CATS)
 
-    got = plan.read_chapter(tmp_path, nid, chapter_id)
+    got = chapterstore.read_chapter(tmp_path, nid, chapter_id)
     assert (got["status"], got["task"], got["body"]) == ("planned", "入席", "")
     assert not refs.ref_exists(tmp_path, nid, planned, CATS)
     assert planned not in all_marks(tmp_path, nid)

@@ -27,7 +27,7 @@ from pydantic import (
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardplan, docs, ledger, plan, units
+from novel_platform.storage import cardplan, chapterstore, checks, docs, ledger, mdsections, units
 from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
 
 logger = logging.getLogger(__name__)
@@ -365,7 +365,7 @@ def parse_outline_draft(reply: str) -> str:
     """卷纲草稿：整段 Markdown 原样返回。要有"这一卷讲什么"一节（卷纲预览靠它），
     没有或是空的当格式错误，让模型重写。"""
     body = reply.strip()
-    if not plan.section_text(body, OUTLINE_FIRST_SECTION):
+    if not mdsections.section_text(body, OUTLINE_FIRST_SECTION):
         raise AgentOutputError(f"卷纲缺少“{OUTLINE_FIRST_SECTION}”一节或这一节是空的")
     return body
 
@@ -384,8 +384,8 @@ def parse_check(reply: str) -> dict:
 # ---- 故事卡规划（拆章）：字段名按 prompts/plan_chapters.md 约定，是中文 ----
 
 _Text = Annotated[
-    str, StringConstraints(strip_whitespace=True, max_length=plan.TEXT_MAX)
-]  # 和 plan.check_text 同一个上限
+    str, StringConstraints(strip_whitespace=True, max_length=checks.TEXT_MAX)
+]  # 和 checks.check_text 同一个上限
 _PLOT_KEYWORDS = (1, 3)  # 情节类"不发的东西"的关键词个数
 _NEED_KINDS = ("设定", "人物")
 
@@ -440,7 +440,7 @@ _YesNo = Annotated[bool, BeforeValidator(_yes_no)]
 class _PlannedSeed(BaseModel):
     """这一章打算埋的一笔伏笔。线可空（不挂线）；线名是否合格在 CardPlan._cross_checks 里查。"""
 
-    what: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=plan.TEXT_MAX)] = Field(
+    what: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=checks.TEXT_MAX)] = Field(
         alias="内容"
     )
     plan_close: _Text = Field("", alias="打算在哪收")
@@ -478,7 +478,7 @@ class _PlannedChapter(BaseModel):
     plant: list[_PlannedSeed] = Field(default_factory=list, alias="本章埋伏笔")
     close: list[_SeedClose] = Field(default_factory=list, alias="本章收伏笔")
     # 新章、改写章必填 1–5（_reuse_problems 查）；沿用的章取库里的，可以不写
-    tension: StrictInt | None = Field(None, alias="张力", ge=1, le=plan.TENSION_MAX)
+    tension: StrictInt | None = Field(None, alias="张力", ge=1, le=chapterstore.TENSION_MAX)
     knowings: list[_PlannedKnowing] = Field(default_factory=list, alias="谁知道")
 
     @field_validator("knowings", mode="before")
@@ -582,7 +582,7 @@ def _reuse_problems(chapters: list[_PlannedChapter], existing: set[int]) -> list
         if c.reuse is not None and c.replaces is not None:
             problems.append(f"第 {c.number} 章不能既写「沿用第几章」又写「改写第几章」")
         if c.reuse is None and c.tension is None:
-            problems.append(f"第 {c.number} 章的张力不能是空的：每一章都要打 1 到 {plan.TENSION_MAX} 分")
+            problems.append(f"第 {c.number} 章的张力不能是空的：每一章都要打 1 到 {chapterstore.TENSION_MAX} 分")
         if c.reuse is None and c.replaces is None:
             if not c.task:
                 problems.append(f"第 {c.number} 章的功能不能是空的")
@@ -657,7 +657,7 @@ class CardPlan(BaseModel):
         count, problems = len(self.chapters), []
         # 1 章数与章号
         try:
-            plan.check_chapter_count(count)
+            chapterstore.check_chapter_count(count)
         except InvalidInput as exc:
             problems.append(f"{exc}（现在是 {count} 章）")
         if [c.number for c in self.chapters] != list(range(1, count + 1)):

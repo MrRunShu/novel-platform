@@ -68,7 +68,7 @@ def new_id(s: Session) -> str:
 
 
 def make_ref(kind: str, obj_id: str) -> str:
-    """引用字符串 "类型:id"。放在这里是因为删除操作（plan、docs）要按它清作者标记，而 refs 依赖它们。"""
+    """引用字符串 "类型:id"。放在这里是因为删除操作（shelf、chapterstore、docs）要按它清作者标记，而 refs 依赖它们。"""
     return f"{kind}:{obj_id}"
 
 

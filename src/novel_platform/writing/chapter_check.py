@@ -9,7 +9,7 @@ import re
 from novel_platform.errors import AgentOutputError, NovelPlatformError
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_check
-from novel_platform.storage import plan
+from novel_platform.storage import chapterstore
 
 _log = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ def compress_if_over(model, title: str, body: str, *, block: str) -> tuple[str, 
         return title, body, False
     try:
         new_title, new_body = ask(
-            model, "chapter_compress", plan.chapter_text(title, body), _parse_compressed, block=block
+            model, "chapter_compress", chapterstore.chapter_text(title, body), _parse_compressed, block=block
         )
     except NovelPlatformError:
         _log.warning("压缩超长章失败，保留第一版", exc_info=True)
@@ -42,7 +42,7 @@ def compress_if_over(model, title: str, body: str, *, block: str) -> tuple[str, 
 
 
 def _parse_compressed(reply: str) -> tuple[str, str]:
-    new_title, new_body = plan.parse_chapter_text(reply.strip())
+    new_title, new_body = chapterstore.parse_chapter_text(reply.strip())
     if not new_body.strip():
         raise AgentOutputError("压缩后的正文是空的")
     return new_title.strip(), new_body.strip()

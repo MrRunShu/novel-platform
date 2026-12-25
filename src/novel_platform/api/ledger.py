@@ -9,6 +9,6 @@ router = APIRouter(prefix="/api/novels/{novel_id}")
 
 
 @router.get("/ledger")
-def get_ledger(novel_id: str, svc: Svc, volume: int | None = None):
-    """{facts: [{id, text, knowings: [{id, who, chapter_id, chapter_label, done}]}]}；volume 是第几卷；书里没有参照线时 facts 为空。"""
-    return ledger.list_ledger(svc.root, novel_id, volume=volume)
+def get_ledger(novel_id: str, svc: Svc):
+    """{facts: [{id, text, knowings: [{id, who, chapter_id, chapter_label, done}]}]}；书里没有参照线时 facts 为空。"""
+    return ledger.list_ledger(svc.root, novel_id)

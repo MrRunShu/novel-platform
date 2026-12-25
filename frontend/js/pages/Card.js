@@ -48,7 +48,6 @@ export default {
     const route = useRoute();
     const router = useRouter();
     const id = computed(() => route.params.id);
-    const vol = computed(() => route.params.vol);
     const cardId = computed(() => route.params.card); // 新故事卡的路由没有这个参数
     const isNew = computed(() => !cardId.value);
 
@@ -72,10 +71,15 @@ export default {
     const bottom = ref(null);
     const announce = ref(""); // 读屏软件用的状态提示（写作中正文区不逐段念）
 
-    const volApi = () => `/novels/${encodeURIComponent(id.value)}/volumes/${encodeURIComponent(vol.value)}`;
-    const cardApi = () => `${volApi()}/cards/${encodeURIComponent(cardId.value)}`;
+    // 这张卡所在的卷；空串是不属于任何卷。新故事卡页看地址里的 ?volume=，已有的卡看它自己
+    const vol = computed(() => (isNew.value ? String(route.query.volume ?? "") : (card.value?.volume_id ?? "")));
+    const cardsApi = () => `/novels/${encodeURIComponent(id.value)}/cards`;
+    const cardApi = () => `${cardsApi()}/${encodeURIComponent(cardId.value)}`;
     const cardApiPath = computed(cardApi);
+    // 新故事卡页还没有卡：聊天算在它要进的那一卷头上。不进卷的新卡页没有聊天，卡建好了再聊
+    const noChat = computed(() => isNew.value && !vol.value);
     const chatScope = computed(() => (isNew.value ? `volume:${vol.value}` : `card:${cardId.value}`));
+    const parentRoute = () => (vol.value ? volumePath(id.value, vol.value) : overviewRoute(id.value));
     // 页面自己换地址（开始写、写完换到那一章）不算离开，不问
     const here = (query = {}) => withoutGuard(() => router.replace({ path: route.path, query }));
 
@@ -87,8 +91,8 @@ export default {
       try {
         const v = await api("GET", `/novels/${encodeURIComponent(id.value)}/volumes`);
         if (!isLatest()) return;
-        // 地址里的卷不存在（旧链接）：回总览，不显示错误
-        if (!v.some((x) => x.id === vol.value)) return void ((writeAfterLoad = false), router.replace(overviewRoute(id.value)));
+        // 新故事卡页地址里的卷不存在（旧链接）：回总览，不显示错误
+        if (isNew.value && vol.value && !v.some((x) => x.id === vol.value)) return void ((writeAfterLoad = false), router.replace(overviewRoute(id.value)));
         volumes.value = v;
         if (isNew.value) return;
         const [c, ch] = await Promise.all([api("GET", cardApi()), api("GET", cardApi() + "/chapters")]);
@@ -108,14 +112,14 @@ export default {
       } catch (e) {
         if (!isLatest()) return;
         writeAfterLoad = false; // 这次没取到章表，不开写；标记留着会让之后别的 load 突然开始写
-        // 卡不存在（删掉了、旧链接）：回它所在的整卷页
-        if (volumes.value && [400, 404].includes(e.status)) router.replace(volumePath(id.value, vol.value));
+        // 卡不存在（删掉了、旧链接）：回总览
+        if (volumes.value && [400, 404].includes(e.status)) router.replace(overviewRoute(id.value));
         else error.value = errorText(e);
       }
     }
 
     // ---- 流式写章 ----
-    const write = useWriteSession(() => ({ novelId: id.value, vol: vol.value, card: cardId.value }), {
+    const write = useWriteSession(() => ({ novelId: id.value, card: cardId.value }), {
       // 地址里的 chapter=new 是"开始写"的指令：开始后立刻去掉（连同 idea），否则准备阶段刷新页面会再写一遍。
       // 正在写新章的事由 writeSession 持有，收到 start 事件章 id 定了再换成 chapter=<章 id>
       // 连续写章（follow 为假）时页面停在卡页，不换地址
@@ -163,7 +167,7 @@ export default {
 
     // 换书、换卷、换卡：停掉正在写的，重新取数据
     watch(
-      [id, vol, cardId],
+      [id, cardId, () => (isNew.value ? vol.value : "")],
       () => {
         run.cancel();
         write.abort();
@@ -325,7 +329,7 @@ export default {
     watch(onCard, (on) => on || (outlineOpen.value = false));
 
     // ---- 章页的内容 ----
-    const cardTo = () => cardRoute(id.value, vol.value, cardId.value);
+    const cardTo = () => cardRoute(id.value, cardId.value);
     const chapterTo = (chapterId) => `${cardTo()}?chapter=${chapterId}`;
     function openOutline() {
       outlineOpen.value = true;
@@ -430,7 +434,6 @@ export default {
       return [
         { text: FILTERS[c.progress]?.label },
         c.source === "ai" && { text: LABELS.aiCreated, kind: c.pending === "new" ? "osm" : "" },
-        { text: c.position || "不指定" },
         { text: LABELS.chapterCount(chapterTally(chapters.value ?? [])) },
         c.created && { text: LABELS.createdOn(c.created) },
       ].filter((t) => t?.text);
@@ -493,7 +496,7 @@ export default {
     });
 
     async function saveOutline(text) {
-      await api("PUT", cardApi(), { position: card.value.position, body: text });
+      await api("PUT", cardApi(), { body: text });
       await load();
     }
     // 控制台的大字是正文里的"核心"一段，终点是卡自己的一格
@@ -533,27 +536,28 @@ export default {
     // 新故事卡页：建好就换到它的页面（replace：后退不该回到空的新卡页）
     async function createCard(name, story) {
       const body = [`# ${name}`, story.trim() && `## 核心\n\n${story.trim()}`].filter(Boolean).join("\n\n");
-      const made = await api("POST", `${volApi()}/cards`, { body });
-      await withoutGuard(() => router.replace(cardRoute(id.value, vol.value, made.id)));
+      const made = await api("POST", cardsApi(), { body, volume_id: vol.value || null });
+      await withoutGuard(() => router.replace(cardRoute(id.value, made.id)));
     }
 
-    const toVolume = () => router.push(volumePath(id.value, vol.value)); // 建议卡被拒绝、卡藏起来了
+    const toVolume = () => router.push(parentRoute()); // 建议卡被拒绝、卡藏起来了：回它所在的卷，不属于任何卷就回总览
     // 聚焦页脚的采纳、拒绝和聊天里的建议卡是同一套
-    const adopt = suggestionActions(() => ({ novelId: id.value, volume: vol.value, scope: chatScope.value }), { changed: load, leave: toVolume });
+    const adopt = suggestionActions(() => ({ novelId: id.value, volume: vol.value, scope: chatScope.value, show: true }), { changed: load, leave: toVolume });
 
-    const volCrumb = computed(() => ({
-      text: volumeTitle(volumes.value.find((v) => v.id === vol.value)),
-      to: volumePath(id.value, vol.value),
-    }));
+    // 路径栏里卷那一段：卡不属于任何卷就没有这一段
+    const volCrumbs = computed(() => {
+      const volume = volumes.value.find((v) => v.id === vol.value);
+      return volume ? [{ text: volumeTitle(volume), to: volumePath(id.value, volume.id) }] : [];
+    });
     const crumbs = computed(() => {
       if (!volumes.value) return null;
       const book = { text: novels.list.find((b) => b.novel_id === id.value)?.title ?? "", to: overviewRoute(id.value) };
-      if (isNew.value) return [book, volCrumb.value, { text: "新故事卡" }];
+      if (isNew.value) return [book, ...volCrumbs.value, { text: "新故事卡" }];
       if (!card.value) return null;
       const label = `故事卡 · ${cardName.value}`;
       return onCard.value
-        ? [book, volCrumb.value, { text: label }]
-        : [book, volCrumb.value, { text: label, to: cardTo() }, { text: `第 ${viewPosition.value} 章` }];
+        ? [book, ...volCrumbs.value, { text: label }]
+        : [book, ...volCrumbs.value, { text: label, to: cardTo() }, { text: `第 ${viewPosition.value} 章` }];
     });
 
     // ---- 底部操作条 ----
@@ -614,7 +618,7 @@ export default {
     );
 
     return {
-      id, vol, isNew, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, announce, chatScope, write, busy, load, begin, startNew, createCard, NC: LABELS.newCard,
+      id, vol, isNew, noChat, card, chapters, run, writeStatus, stopWrite, error, outlineOpen, asking, editing, bottom, announce, chatScope, write, busy, load, begin, startNew, createCard, NC: LABELS.newCard,
       tocCard, tocChapters, viewId, viewPosition, onCard, modifier, crumbs,
       canReplan, replanBox, goReplan, proposalsChanged, chapterProps, onJump, tags, cardApiPath, chapterItems, plannedCount, outlineShown, canAdd, addChapter, actionError, noPlanned, focusOn, startEditing, onEditStarted, enterFocus, exitFocus, chapterTo, refresh: load, NO_PLANNED_TEXT, askDelete, saveOutline, saveCore, saveEndpoint, core, libOpen, adopt, focusTarget,
       LABELS, footerMode, footerWords, canNext, target, deleting, deleteBusy, deleteError, deleteMessage, askDeleteViewed, confirmDelete, writeAsk, askWriteAll, startAfterAccept, confirmWriteAll, rewriteAsk, rewriteTitle, rewriteMessage, askRewrite, confirmRewrite, ARW: LABELS.anno.rewrite, RUN: LABELS.run, toVolume, cardTarget,
@@ -624,13 +628,13 @@ export default {
     <div class="node">
       <CrumbBar :crumbs="crumbs" />
 
-      <PageFrame kind="card" :footer="!!footerMode" :no-toc="focusOn">
+      <PageFrame kind="card" :footer="!!footerMode" :no-toc="focusOn" :no-chat="noChat">
         <template #toc>
           <CardToc v-if="isNew || card" :novel-id="id" :vol="vol" :card="tocCard" :chapters="tocChapters" :current="viewId" :on-card="onCard" v-model:lib="libOpen" :attached-lines="card?.attached_lines ?? []" @open-card="outlineOpen = false" @lines-saved="load" />
         </template>
 
-        <template #chat>
-          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :plan-base="isNew ? '' : cardApiPath" :suggest-volume="isNew ? '' : vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
+        <template v-if="!noChat" #chat>
+          <ChatPanel :novel-id="id" :scope="chatScope" :modifier="modifier" :plan-base="isNew ? '' : cardApiPath" :suggest="!isNew" :suggest-volume="vol" :write-status="isNew ? null : writeStatus" :can-replan="canReplan && !busy" :questions="card?.questions ?? []"
                      @changed="load" @replan="goReplan" @leave="toVolume" @write-all="askWriteAll" @rewrite-chapters="askRewrite" @write-after-accept="startAfterAccept" @stop-write="stopWrite" @see-result="enterFocus" />
         </template>
 

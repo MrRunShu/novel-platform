@@ -8,19 +8,19 @@ MULTI_GUIDE（s1 有三个固定问题、s2 有两个）、chain_guide(n)（n �
 import json
 
 import pytest
+from conftest import FakeChat, write_skill
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import ValidationError
 
-from conftest import FakeChat, write_skill
-from novel_platform.storage import changes, docs, novels, refs, state, undo
-from novel_platform.flow.discussion import SKIPPED
 from novel_platform.errors import InvalidInput
+from novel_platform.flow.discussion import SKIPPED
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import world_tasks
+from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
-from novel_platform.flow.world_replies import FLOW_REPLY
+from novel_platform.storage import changes, docs, novels, refs, state, undo
 
 CFG = {"configurable": {"thread_id": "t"}}
 

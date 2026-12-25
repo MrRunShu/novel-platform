@@ -1,5 +1,5 @@
-"""一张卡的"规划"这一层的存取：终点（在 Card 上，plan.set_card_endpoint 改）、章计划（在 Chapter 上，
-plan.update_chapter 改）和转折点、人物状态变化（Shift，这里管）。plan.py 管卷、卡、章单个对象，这里管把它们合起来看和整体落笔。
+"""一张卡的"规划"这一层的存取：终点（在 Card 上，cardstore.set_card_endpoint 改）、章计划（在 Chapter 上，
+chapterstore.update_chapter 改）和转折点、人物状态变化（Shift，这里管）。cardstore、chapterstore 管卡、章单个对象，这里管把它们合起来看和整体落笔。
 """
 
 from pathlib import Path
@@ -8,7 +8,21 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import docs, ids, ledger, lines, novels, plan, planview, proposals, seeds, units
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    checks,
+    docs,
+    ids,
+    ledger,
+    lines,
+    mdsections,
+    novels,
+    planview,
+    proposals,
+    seeds,
+    units,
+)
 from novel_platform.storage.files import now, stamp
 from novel_platform.storage.models import (
     Card,
@@ -47,7 +61,7 @@ def _missing_needs(s: Session, needs: list[str]) -> list[str]:
     out = []
     for ref in needs:
         kind, obj_id, item = docs.parse_need(ref)
-        row = s.get(plan.NEED_MODELS[kind], obj_id)
+        row = s.get(chapterstore.NEED_MODELS[kind], obj_id)
         if row is None or (item is not None and not docs.item_exists(row.content, item)):
             out.append(ref)
     return out
@@ -77,18 +91,18 @@ def _stale_by(s: Session, card: Card, needs: list[str]) -> list[dict]:
     refs_ = dict.fromkeys([*(docs.parse_need(n)[:2] for n in needs), *((docs.PERSON, p) for p in card.people)])
     out = []
     for kind, obj_id in refs_:
-        row = s.get(plan.NEED_MODELS[kind], obj_id)
+        row = s.get(chapterstore.NEED_MODELS[kind], obj_id)
         if row is not None and row.updated_at > card.planned_at:
             out.append({"name": row.name, "kind": kind})
     return out
 
 
-def read_plan(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
+def read_plan(root: Path, novel_id: str, card_id: str) -> dict:
     """{endpoint, chapters, shifts, warnings, planned_resources, stale_by, inputs_changed}。chapters 含待写章，每项是章的计划字段（不含正文）加 missing_needs；
     shifts 按 position；stale_by 见 _stale_by；inputs_changed：规划之后作者改过规划的输入（老卡没记指纹，恒为假）。"""
-    card = plan.read_card(root, novel_id, card_id, volume=volume)
+    card = cardstore.read_card(root, novel_id, card_id)
     endpoint = card["endpoint"]
-    rows = plan.read_card_chapters(root, novel_id, card_id, statuses=plan.CHAPTER_STATUSES, volume=volume)
+    rows = chapterstore.read_card_chapters(root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
     with novels.session(root, novel_id) as s:
         chapters = [
             {
@@ -115,23 +129,23 @@ def read_plan(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
         shifts = [
             _shift_dict(sh) for sh in s.scalars(select(Shift).where(Shift.card_id == card_id).order_by(Shift.position))
         ]
-        planned = _display_planned_resources(s, card_id, volume, {c["id"]: c["position"] for c in rows})
-        stale = _stale_by(s, plan.card_row(s, card_id, volume), [n for c in rows for n in c["needs"]])
+        planned = _display_planned_resources(s, card_id, {c["id"]: c["position"] for c in rows})
+        stale = _stale_by(s, cardstore.card_row(s, card_id), [n for c in rows for n in c["needs"]])
     card_plan = {"endpoint": endpoint, "chapters": chapters, "shifts": shifts}
     return {
         **card_plan,
         "planned_resources": planned,
         "stale_by": stale,
-        "inputs_changed": bool(card["planned_inputs"]) and card["planned_inputs"] != plan.card_fingerprint(card),
+        "inputs_changed": bool(card["planned_inputs"]) and card["planned_inputs"] != cardstore.card_fingerprint(card),
         "warnings": planview.plan_warnings(card_plan),
     }
 
 
-def _display_planned_resources(s: Session, card_id: str, volume: str, position: dict[str, int]) -> list[dict]:
+def _display_planned_resources(s: Session, card_id: str, position: dict[str, int]) -> list[dict]:
     """卡上存的规划资源变化（person_id / chapter_id）-> 能直接显示的 [{person, resource, kind, chapter_id, position, note}]；
     人物或章已经没了的跳过。ID 换名字、章换序号只在这一处做。"""
     out = []
-    for r in plan.card_row(s, card_id, volume).planned_resources:
+    for r in cardstore.card_row(s, card_id).planned_resources:
         person = s.get(Person, r["person_id"])
         if person is None or r["chapter_id"] not in position:
             continue
@@ -148,33 +162,33 @@ def _display_planned_resources(s: Session, card_id: str, volume: str, position: 
     return out
 
 
-def planned_resources_of(root: Path, novel_id: str, card_id: str, chapter_id: str, *, volume: str) -> list[dict]:
+def planned_resources_of(root: Path, novel_id: str, card_id: str, chapter_id: str) -> list[dict]:
     """规划出的、发生在这一章的资源变化 [{person_id, resource, kind, chapter_id, note}]（尚未发生，只供写章和写完后对照）。"""
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
+        card = cardstore.card_row(s, card_id)
         return [dict(r) for r in card.planned_resources if r["chapter_id"] == chapter_id]
 
 
-def pending_candidate_lines(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
+def pending_candidate_lines(root: Path, novel_id: str, card_id: str) -> list[dict]:
     """这张卡规划时建的候选线里仍待确认的 [{id, name, role}]；已被作者批准或拒绝的不在内。"""
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
+        card = cardstore.card_row(s, card_id)
         rows = s.scalars(select(Line).where(Line.id.in_(card.candidate_lines), Line.state == lines.PENDING))
         return [{"id": r.id, "name": r.name, "role": r.role} for r in rows]
 
 
-def pending_proposals(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
+def pending_proposals(root: Path, novel_id: str, card_id: str) -> dict:
     """这张卡名下待确认的 {records, resources, lines} 条数（口径见 proposals.pending_counts），加明细 items（见 proposals.pending_items）。"""
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
+        card = cardstore.card_row(s, card_id)
         return {**proposals.pending_counts(s, card.id), "items": proposals.pending_items(s, [], card.id)}
 
 
-def pending_lines(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
+def pending_lines(root: Path, novel_id: str, card_id: str) -> list[dict]:
     """这张卡上待作者确认的线 [{id, name, role, attached}]：聊天里提的、规划时建的候选、写完后提的新线；
     attached 是它挂没挂在这张卡上。"""
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
+        card = cardstore.card_row(s, card_id)
         return [
             {"id": i["id"], "name": i["name"], "role": i["text"], "attached": i["attached"]}
             for i in proposals.pending_items(s, [], card.id)
@@ -182,11 +196,11 @@ def pending_lines(root: Path, novel_id: str, card_id: str, *, volume: str) -> li
         ]
 
 
-def chapter_pending_items(root: Path, novel_id: str, card_id: str, chapter_id: str, *, volume: str) -> list[dict]:
+def chapter_pending_items(root: Path, novel_id: str, card_id: str, chapter_id: str) -> list[dict]:
     """这一章名下待确认的东西（线记录、因此提出的新线、资源变化），形状见 proposals.pending_items。"""
     with novels.session(root, novel_id) as s:
-        plan.card_row(s, card_id, volume)
-        plan.chapter_row(s, card_id, chapter_id)
+        cardstore.card_row(s, card_id)
+        chapterstore.chapter_row(s, card_id, chapter_id)
         return proposals.pending_items(s, [chapter_id])
 
 
@@ -202,7 +216,7 @@ def _attach_target(s: Session, ref) -> Line:
     return line
 
 
-def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, attach: list, *, volume: str) -> dict:
+def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, attach: list) -> dict:
     """聊天里给一张卡提线，一个事务，哪条不合格整个不做。
     new_lines [{name, role}]：建成待确认的新线（名字全书唯一，含待确认的），并挂到这张卡。
     它们不进 candidate_lines：那是"这一次规划建的"，重新规划会清掉没处理的，聊天里提的线不该被清。
@@ -214,7 +228,7 @@ def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, atta
     if not new_lines and not attach:
         raise InvalidInput("new_lines 和 attach 至少要给一条")
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
+        card = cardstore.card_row(s, card_id)
         order = list(card.attached_lines)
         result: dict = {"created": [], "attached": [], "kept": []}
 
@@ -240,7 +254,7 @@ def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, atta
             mount(_attach_target(s, item))
         card.attached_lines = order
         result["replannable"] = not s.scalar(
-            select(Chapter.id).where(Chapter.card_id == card_id, Chapter.status != plan.PLANNED).limit(1)
+            select(Chapter.id).where(Chapter.card_id == card_id, Chapter.status != chapterstore.PLANNED).limit(1)
         )
         return result
 
@@ -251,7 +265,7 @@ def propose_lines(root: Path, novel_id: str, card_id: str, new_lines: list, atta
 def _check_chapter(s: Session, card_id: str, value) -> str | None:
     if value is None:
         return None
-    plan.chapter_row(s, card_id, value)  # 不是本卡的章报 NotFound
+    chapterstore.chapter_row(s, card_id, value)  # 不是本卡的章报 NotFound
     return value
 
 
@@ -271,7 +285,7 @@ def _checked_shift(s: Session, card_id: str, fields: dict, kind: str) -> dict:
     if unknown:
         raise InvalidInput(f"变化没有这些字段可改：{', '.join(sorted(unknown))}")
     out = {
-        name: plan.check_text(fields[name], label, plan.TEXT_MAX)
+        name: checks.check_text(fields[name], label, checks.TEXT_MAX)
         for name, label in _SHIFT_TEXTS.items()
         if name in fields
     }
@@ -311,17 +325,17 @@ def _shift_row(s: Session, card_id: str, shift_id: str) -> Shift:
     return row
 
 
-def add_shift(root: Path, novel_id: str, card_id: str, fields: dict, *, volume: str) -> dict:
+def add_shift(root: Path, novel_id: str, card_id: str, fields: dict) -> dict:
     """加一条变化。fields 要有 kind（plot / person），人物状态变化还要有 person_id；chapter_id 可空（没有对应章）。"""
     with novels.session(root, novel_id) as s:
-        plan.card_row(s, card_id, volume)
+        cardstore.card_row(s, card_id)
         return _shift_dict(_new_shift(s, card_id, fields))
 
 
-def write_shift(root: Path, novel_id: str, card_id: str, shift_id: str, fields: dict, *, volume: str) -> None:
+def write_shift(root: Path, novel_id: str, card_id: str, shift_id: str, fields: dict) -> None:
     """改一条变化的内容、章、人物、标记；类型建了就不能改。"""
     with novels.session(root, novel_id) as s:
-        plan.card_row(s, card_id, volume)
+        cardstore.card_row(s, card_id)
         row = _shift_row(s, card_id, shift_id)
         for name, value in _checked_shift(s, card_id, fields, row.kind).items():
             setattr(row, name, value)
@@ -329,9 +343,9 @@ def write_shift(root: Path, novel_id: str, card_id: str, shift_id: str, fields: 
             raise InvalidInput("人物状态变化要指明是哪个人物")
 
 
-def delete_shift(root: Path, novel_id: str, card_id: str, shift_id: str, *, volume: str) -> None:
+def delete_shift(root: Path, novel_id: str, card_id: str, shift_id: str) -> None:
     with novels.session(root, novel_id) as s:
-        plan.card_row(s, card_id, volume)
+        cardstore.card_row(s, card_id)
         s.delete(_shift_row(s, card_id, shift_id))
 
 
@@ -426,7 +440,7 @@ def _clear_plan(s: Session, card_id: str, keep: set[str] = frozenset()) -> None:
             or_(Shift.chapter_id.is_(None), Shift.chapter_id.not_in(list(keep))),
         )
     )
-    doomed = Chapter.card_id == card_id, Chapter.status == plan.PLANNED, Chapter.id.not_in(list(keep))
+    doomed = Chapter.card_id == card_id, Chapter.status == chapterstore.PLANNED, Chapter.id.not_in(list(keep))
     proposals.drop_for_chapters(s, list(s.scalars(select(Chapter.id).where(*doomed))))  # 要在删章之前：删了就找不到
     s.execute(delete(Chapter).where(*doomed))
     s.execute(delete(Unit).where(Unit.card_id == card_id))
@@ -466,7 +480,7 @@ def _restore_snapshot(s: Session, card: Card) -> None:
     for c in snap["chapters"]:
         fields = {**c, "lines": _live_lines(s, c["lines"])}
         if (row := s.get(Chapter, c["id"])) is None:
-            s.add(Chapter(card_id=card.id, status=plan.PLANNED, **fields))
+            s.add(Chapter(card_id=card.id, status=chapterstore.PLANNED, **fields))
         else:
             for name, value in fields.items():
                 setattr(row, name, value)
@@ -554,7 +568,6 @@ def replace_plan(
     card_id: str,
     card_plan: dict,
     *,
-    volume: str,
     update_story: bool = False,
     expected_chapters: dict[int, str] | None = None,
 ) -> None:
@@ -569,8 +582,8 @@ def replace_plan(
     seeds: {plant, close}（可缺，格式见 seeds.apply_plan_seeds）, knowings: [{fact, who}]（可缺，格式见 ledger.apply_plan_ledger）}],
     shifts: [{kind, chapter_no(第几章，1 起), content, person_id, before, after, tag}],
     planned_resources: [{person_id, resource, kind, chapter_no, note}],
-    new_lines: [{name, role}], questions: [文字], planned_inputs: 这次规划看到的输入指纹（见 plan.planning_fingerprint，可缺）}；线按名字写，名字是库里已确认的线或 new_lines 里的候选；
-    章数在 plan.MIN/MAX_CHAPTERS 之间。
+    new_lines: [{name, role}], questions: [文字], planned_inputs: 这次规划看到的输入指纹（见 cardstore.planning_fingerprint，可缺）}；线按名字写，名字是库里已确认的线或 new_lines 里的候选；
+    章数在 chapterstore.MIN/MAX_CHAPTERS 之间。
     重新规划时 chapters 里的一项可以是 {reuse: 现有第几章, unit}：沿用这一章，保留原来的记录（id、状态、来源、创建日期、
     作者的标记、挂在上面的东西都不动），内容取库里的、不取调用方给的，只换位置和所属单元；其余各项是新内容，可带 replaces（取代现有第几章，
     只用于概述，这里不用）。现有第几章按先后从 1 数。没被沿用的现有待写章照旧删掉。
@@ -580,11 +593,11 @@ def replace_plan(
     位置号错位，悄悄沿用到别的章；有沿用或改写时，现在的章表必须和它完全一样（含作者期间加的章：不然它会被当作"没沿用"静悄悄删掉），
     不一样就整体拒绝、什么都不改。一章都不沿用也不改写（整个重排）不依赖旧章，不核对。"""
     chapters = card_plan["chapters"]
-    plan.check_chapter_count(len(chapters))
+    chapterstore.check_chapter_count(len(chapters))
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
+        card = cardstore.card_row(s, card_id)
         old = list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position)))
-        if any(c.status != plan.PLANNED for c in old):
+        if any(c.status != chapterstore.PLANNED for c in old):
             raise InvalidInput(HAS_WRITTEN)
         by_number = dict(enumerate(old, 1))
         depends_on_old = any("reuse" in f or "replaces" in f for f in chapters)
@@ -599,7 +612,7 @@ def replace_plan(
             raise InvalidInput("沿用的章号必须是现有章表里的、且各只能用一次")
         kept_ids = {by_number[n].id for n in kept_numbers}
         kept_resources = [r for r in card.planned_resources if r["chapter_id"] in kept_ids]
-        if card.pending == plan.NO_PENDING:
+        if card.pending == cardstore.NO_PENDING:
             old_shifts = list(s.scalars(select(Shift).where(Shift.card_id == card_id).order_by(Shift.position)))
             replaced = [c.id for c in old if c.id not in kept_ids]
             card.snapshot = _snapshot(
@@ -610,15 +623,15 @@ def replace_plan(
                 seeds.snapshot(s, [c.id for c in old]),
                 _ledger_snapshot(s, replaced),
             )
-            card.pending = plan.PENDING_REPLAN
+            card.pending = cardstore.PENDING_REPLAN
         _clear_plan(s, card_id, kept_ids)
         _drop_candidates(s, card)
         card.planned_at = stamp()
         card.planned_inputs = card_plan.get("planned_inputs", "")
         if "endpoint" not in card.touched:
-            card.endpoint = plan.check_text(card_plan.get("endpoint", ""), "终点", plan.TEXT_MAX)
+            card.endpoint = checks.check_text(card_plan.get("endpoint", ""), "终点", checks.TEXT_MAX)
         if update_story and card_plan.get("story") and "story" not in card.touched:
-            card.body = plan.with_section(card.body, plan.STORY_SECTION, card_plan["story"])
+            card.body = mdsections.with_section(card.body, mdsections.STORY_SECTION, card_plan["story"])
         candidates = _candidate_lines(s, novel_id, card_plan.get("new_lines", []))
         card.candidate_lines = list(candidates.values())
         unit_rows = units.replace_units(
@@ -649,10 +662,10 @@ def replace_plan(
                 id=ids.new_id(s),
                 card_id=card_id,
                 position=position,
-                status=plan.PLANNED,
+                status=chapterstore.PLANNED,
                 source="ai",
                 created=now()[:10],
-                **plan.checked_chapter_fields(s, fields),
+                **chapterstore.checked_chapter_fields(s, fields),
             )
             s.add(row)
             rows.append(row)
@@ -689,26 +702,26 @@ def replace_plan(
         _add_questions(card, card_plan.get("questions", []))
 
 
-def reject_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> None:
+def reject_card(root: Path, novel_id: str, card_id: str) -> None:
     """拒绝建议卡，只有待采纳（new / replan）的卡能拒绝，在这一处校验：认可之后卡可能已经写了章，不能再让旧建议卡把它丢掉。
     new：软删除，章、转折点、终点原样留着，撤销就是改回去；replan：一个事务还原规划前的终点、待写章、转折点。
     两种都清掉这份规划建的候选线里没人动过的。"""
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
-        if card.pending == plan.PENDING_NEW:
+        card = cardstore.card_row(s, card_id)
+        if card.pending == cardstore.PENDING_NEW:
             _drop_candidates(s, card)
-            card.pending = plan.PENDING_REJECTED
-        elif card.pending == plan.PENDING_REPLAN and card.snapshot is not None:
+            card.pending = cardstore.PENDING_REJECTED
+        elif card.pending == cardstore.PENDING_REPLAN and card.snapshot is not None:
             _restore_snapshot(s, card)
-            card.pending, card.snapshot = plan.NO_PENDING, None
+            card.pending, card.snapshot = cardstore.NO_PENDING, None
         else:
             raise InvalidInput(NOT_PENDING)
 
 
-def restore_rejected(root: Path, novel_id: str, card_id: str, *, volume: str) -> None:
+def restore_rejected(root: Path, novel_id: str, card_id: str) -> None:
     """撤销拒绝：被拒绝的卡变回待采纳。"""
     with novels.session(root, novel_id) as s:
-        card = plan.card_row(s, card_id, volume)
-        if card.pending != plan.PENDING_REJECTED:
+        card = cardstore.card_row(s, card_id)
+        if card.pending != cardstore.PENDING_REJECTED:
             raise InvalidInput(NOT_REJECTED)
-        card.pending = plan.PENDING_NEW
+        card.pending = cardstore.PENDING_NEW

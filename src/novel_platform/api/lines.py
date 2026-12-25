@@ -201,9 +201,9 @@ def delete_record(novel_id: str, record_id: str, svc: Svc, line: str | None = No
 
 
 @router.get("/seeds")
-def list_seeds(novel_id: str, svc: Svc, volume: int | None = None, status: str | None = None):
-    """伏笔视图：seeds 表的行；volume 是埋在第几卷，status 取 planned/planted/closed。"""
-    return seeds.list_seeds(svc.root, novel_id, volume=volume, status=status)
+def list_seeds(novel_id: str, svc: Svc, status: str | None = None):
+    """伏笔视图：seeds 表的行，每项带埋在哪一卷（volume_id、volume_name）；status 取 planned/planted/closed。"""
+    return seeds.list_seeds(svc.root, novel_id, status=status)
 
 
 @router.post("/seeds")

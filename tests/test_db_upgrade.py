@@ -4,6 +4,7 @@
 """
 
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -20,7 +21,19 @@ from fastapi.testclient import TestClient
 from novel_platform.app import create_app
 from novel_platform.errors import BookVersionError
 from novel_platform.service import Service
-from novel_platform.storage import booktext, chat_sessions, db, novels, plan, turns, upgrades
+from novel_platform.storage import (
+    booktext,
+    cardstore,
+    chapterstore,
+    chat_sessions,
+    db,
+    novels,
+    shelf,
+    timeline,
+    turns,
+    upgrades,
+    volumestore,
+)
 
 REAL_STEPS = list(upgrades.STEPS)
 LATEST = 27 + len(REAL_STEPS)
@@ -61,12 +74,12 @@ def _backups(root, nid) -> list[str]:
 
 
 def _rebuild_cards(conn) -> None:
-    """假升级步：重建 cards，把 volume_id 改成可空。SQLite 去不掉 NOT NULL，只能建新表、搬数据、删旧表、改名；
+    """假升级步：重建 cards（建新表、搬数据、删旧表、改名）。
     chapters 靠外键级联挂在 cards 下面，所以这一步最能看出外键有没有关好。"""
     (ddl,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'cards'").fetchone()
-    ddl = ddl.replace("CREATE TABLE cards", "CREATE TABLE cards_new").replace(
-        "volume_id TEXT NOT NULL", "volume_id TEXT"
-    )
+    # 表改过名以后，库里记的建表语句会给表名加上引号
+    ddl = re.sub(r'CREATE TABLE "?cards"?', "CREATE TABLE cards_new", ddl, count=1)
+    ddl = ddl.replace("volume_id TEXT NOT NULL", "volume_id TEXT")
     conn.execute(ddl)
     columns = ", ".join(f'"{row[1]}"' for row in conn.execute("PRAGMA table_info(cards)"))
     conn.execute(f"INSERT INTO cards_new ({columns}) SELECT {columns} FROM cards")
@@ -116,18 +129,18 @@ def _shape(path) -> dict:
 
 
 def test_an_upgraded_book_has_the_same_tables_columns_and_indexes_as_a_new_one(tmp_path, old):
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
     assert _shape(_path(tmp_path, old)) == _shape(_path(tmp_path, builders.book(tmp_path)))
 
 
 def test_an_up_to_date_book_opens_without_upgrade_or_backup(tmp_path, old, monkeypatch):
-    plan.list_volumes(tmp_path, old)  # 升到最新
+    volumestore.list_volumes(tmp_path, old)  # 升到最新
     db.dispose(tmp_path, old)
     (Path(tmp_path) / old / "book.v27.db").unlink()
     ran = []
     monkeypatch.setattr(upgrades, "STEPS", [ran.append for _ in REAL_STEPS])
-    assert len(plan.list_volumes(tmp_path, old)) == 2
-    assert plan.read_chapter(tmp_path, old, "chap00000004")["body"] == "第 4 章的正文。"
+    assert len(volumestore.list_volumes(tmp_path, old)) == 2
+    assert chapterstore.read_chapter(tmp_path, old, "chap00000004")["body"] == "第 4 章的正文。"
     assert ran == []
     assert _backups(tmp_path, old) == []
 
@@ -155,7 +168,7 @@ def test_upgrade_that_rebuilds_cards_keeps_every_volume_card_and_chapter(tmp_pat
 
     _add_steps(monkeypatch, rebuild)
 
-    assert len(plan.list_volumes(tmp_path, old)) == 2  # 第一次打开：升级
+    assert len(volumestore.list_volumes(tmp_path, old)) == 2  # 第一次打开：升级
 
     path = _path(tmp_path, old)
     assert foreign_keys_during_upgrade == [0]
@@ -163,8 +176,8 @@ def test_upgrade_that_rebuilds_cards_keeps_every_volume_card_and_chapter(tmp_pat
     assert _counts(path) == (2, 3, 5)
     assert _sql(path, "SELECT \"notnull\" FROM pragma_table_info('cards') WHERE name = 'volume_id'") == [(0,)]
     for number in range(1, 6):
-        chapter = plan.read_chapter(tmp_path, old, f"chap{number:08d}")
-        assert plan.chapter_text(chapter["title"], chapter["body"]) == builders.v27_chapter_text(number)
+        chapter = chapterstore.read_chapter(tmp_path, old, f"chap{number:08d}")
+        assert chapterstore.chapter_text(chapter["title"], chapter["body"]) == builders.v27_chapter_text(number)
     for number in range(1, 4):
         body = _sql(path, f"SELECT body FROM cards WHERE id = 'card{number:08d}'")
         assert body == [(f"# 第 {number} 张卡\n卡纲",)]
@@ -175,7 +188,7 @@ def test_upgrade_that_rebuilds_cards_keeps_every_volume_card_and_chapter(tmp_pat
 
 def test_upgrade_leaves_a_backup_of_the_old_version_that_opens_on_its_own(tmp_path, old, monkeypatch):
     _add_steps(monkeypatch, _rebuild_cards)
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
 
     assert _backups(tmp_path, old) == ["book.v27.db"]
     backup = Path(tmp_path) / old / "book.v27.db"
@@ -202,7 +215,7 @@ def test_backup_contains_writes_that_are_still_only_in_the_wal_file(tmp_path, ol
     assert path.with_name("book.db-wal").stat().st_size > 0
     _add_steps(monkeypatch, _rebuild_cards)
 
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
 
     backup = path.with_name("book.v27.db")
     assert _sql(backup, f"SELECT count(*) FROM cards WHERE id = '{late}'") == [(1,)]
@@ -214,7 +227,7 @@ def test_an_existing_backup_is_never_overwritten(tmp_path, old, monkeypatch):
     earlier.write_bytes(b"an earlier backup")
     _add_steps(monkeypatch, _rebuild_cards)
 
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
 
     assert earlier.read_bytes() == b"an earlier backup"
     assert _backups(tmp_path, old) == ["book.v27.2.db", "book.v27.db"]
@@ -224,12 +237,12 @@ def test_an_existing_backup_is_never_overwritten(tmp_path, old, monkeypatch):
 def test_upgrade_runs_only_the_steps_the_book_has_not_had(tmp_path, old, monkeypatch):
     ran = []
     _add_steps(monkeypatch, lambda conn: ran.append("first"))
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
     db.dispose(tmp_path, old)
     _add_steps(monkeypatch, lambda conn: ran.append("first"), lambda conn: ran.append("second"))
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
     db.dispose(tmp_path, old)
-    plan.list_volumes(tmp_path, old)
+    volumestore.list_volumes(tmp_path, old)
 
     assert ran == ["first", "second"]
     assert _sql(_path(tmp_path, old), "SELECT version FROM schema_info") == [(LATEST + 2,)]
@@ -249,7 +262,7 @@ def test_a_failing_step_rolls_everything_back_and_the_book_opens_again_later(tmp
     _add_steps(monkeypatch, _rebuild_cards, _boom)
 
     with pytest.raises(BookVersionError, match="书没有被改动") as failure:
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert "假升级步出错" in str(failure.value.__cause__)
     assert _snapshot(path) == before  # 第一步重建过的 cards 也退回去了
@@ -258,7 +271,7 @@ def test_a_failing_step_rolls_everything_back_and_the_book_opens_again_later(tmp
     assert str(path) not in db._engines
 
     _add_steps(monkeypatch, _rebuild_cards)  # 升级步修好以后，同一本书照常升级
-    assert len(plan.list_volumes(tmp_path, old)) == 2
+    assert len(volumestore.list_volumes(tmp_path, old)) == 2
     assert _counts(path) == (2, 3, 5)
 
 
@@ -280,7 +293,7 @@ def test_upgrade_is_refused_when_it_adds_a_dangling_foreign_key(tmp_path, old, m
     _add_steps(monkeypatch, lambda conn: conn.execute(_ORPHAN.format(id="chap99999999")))
 
     with pytest.raises(BookVersionError, match="检查外键时出错.*chapters 指向 cards 的 1 行.*书没有被改动"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     _unchanged_at_27(tmp_path, old)
     assert _backups(tmp_path, old) == []
@@ -293,7 +306,7 @@ def test_a_book_that_already_had_a_dangling_foreign_key_still_upgrades(tmp_path,
     conn.close()
     _add_steps(monkeypatch, _rebuild_cards)
 
-    assert len(plan.list_volumes(tmp_path, old)) == 2
+    assert len(volumestore.list_volumes(tmp_path, old)) == 2
 
     path = _path(tmp_path, old)
     assert _sql(path, "SELECT version FROM schema_info") == [(LATEST + 1,)]
@@ -308,7 +321,7 @@ def test_a_book_with_an_old_dangling_row_is_refused_when_the_upgrade_adds_anothe
     _add_steps(monkeypatch, lambda conn: conn.execute(_ORPHAN.format(id="chap99999998")))
 
     with pytest.raises(BookVersionError, match="chapters 指向 cards 的 2 行"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert _counts(_path(tmp_path, old)) == (2, 3, 6)
 
@@ -322,7 +335,7 @@ def test_a_step_cannot_end_the_transaction_itself(tmp_path, old, monkeypatch, st
     _add_steps(monkeypatch, step)
 
     with pytest.raises(BookVersionError, match="书没有被改动") as failure:
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert "not authorized" in str(failure.value.__cause__)
     _unchanged_at_27(tmp_path, old)
@@ -337,7 +350,7 @@ def test_a_step_cannot_use_executescript_because_it_commits_first(tmp_path, old,
     _add_steps(monkeypatch, step)
 
     with pytest.raises(BookVersionError, match="书没有被改动"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     _unchanged_at_27(tmp_path, old)
     assert _backups(tmp_path, old) == []
@@ -356,14 +369,14 @@ def test_running_out_of_disk_space_during_a_step_leaves_the_book_as_it_was(tmp_p
     _add_steps(monkeypatch, fill)
 
     with pytest.raises(BookVersionError, match="书没有被改动") as failure:
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert "full" in str(failure.value.__cause__)
     _unchanged_at_27(tmp_path, old)
     assert _backups(tmp_path, old) == []
 
     _add_steps(monkeypatch, _rebuild_cards)  # 腾出地方以后照常升级
-    assert len(plan.list_volumes(tmp_path, old)) == 2
+    assert len(volumestore.list_volumes(tmp_path, old)) == 2
 
 
 def test_an_error_after_sqlite_rolled_back_by_itself_is_still_reported_as_unchanged(tmp_path, old, monkeypatch):
@@ -378,7 +391,7 @@ def test_an_error_after_sqlite_rolled_back_by_itself_is_still_reported_as_unchan
     _add_steps(monkeypatch, step)
 
     with pytest.raises(BookVersionError, match="database or disk is full。书没有被改动"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     _unchanged_at_27(tmp_path, old)
     assert _backups(tmp_path, old) == []
@@ -392,7 +405,7 @@ def test_failing_to_write_the_backup_stops_the_upgrade_before_any_step_runs(tmp_
     (in_the_way / "x").write_text("x", encoding="utf-8")
 
     with pytest.raises(BookVersionError, match="存备份时出错.*书没有被改动") as failure:
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert isinstance(failure.value.__cause__, (OSError, sqlite3.Error))
     assert ran == []
@@ -412,7 +425,7 @@ def test_a_backup_that_cannot_be_deleted_does_not_hide_the_real_error(tmp_path, 
     monkeypatch.setattr(Path, "unlink", unlink)
 
     with pytest.raises(BookVersionError, match="假升级步出错。书没有被改动"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert _backups(tmp_path, old) == ["book.v27.db"]
     assert "没用的备份删不掉" in caplog.text
@@ -446,7 +459,7 @@ def test_the_backup_is_kept_when_the_final_commit_itself_fails(tmp_path, old, mo
     _add_steps(monkeypatch, _rebuild_cards)
 
     with pytest.raises(BookVersionError, match=r"最后保存时出错：disk I/O error.*book\.v27\.db"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert _backups(tmp_path, old) == ["book.v27.db"]
     assert _counts(Path(tmp_path) / old / "book.v27.db") == (2, 3, 5)
@@ -460,14 +473,14 @@ def test_changes_made_by_ai_after_an_upgrade_are_logged_and_can_be_rewound(tmp_p
     """记改动的触发器是按表装在连接上的；cards 在升级里被整张重建过，装的时机错了就记不到。"""
     _add_steps(monkeypatch, _rebuild_cards)
     card = "card00000001"
-    volume = plan.card_volume(tmp_path, old, card)  # 第一次打开：升级
+    cardstore.card_volume(tmp_path, old, card)  # 第一次打开：升级
 
     with turns.during(old, "s", "t1"):
-        plan.write_card(tmp_path, old, card, "", "# AI 改的\n新卡纲", volume=volume)
-    assert plan.read_card(tmp_path, old, card, volume=volume)["body"] == "# AI 改的\n新卡纲"
+        cardstore.write_card(tmp_path, old, card, "# AI 改的\n新卡纲")
+    assert cardstore.read_card(tmp_path, old, card)["body"] == "# AI 改的\n新卡纲"
 
     assert turns.rewind(tmp_path, old, ["t1"]) == []
-    assert plan.read_card(tmp_path, old, card, volume=volume)["body"] == "# 第 1 张卡\n卡纲"
+    assert cardstore.read_card(tmp_path, old, card)["body"] == "# 第 1 张卡\n卡纲"
 
 
 # ---- B2：版本对不上的书 ----
@@ -481,7 +494,7 @@ def test_a_book_older_than_27_is_refused_with_a_clear_message_and_not_touched(tm
 
     for _ in range(2):
         with pytest.raises(BookVersionError, match="版本太旧.*要先用旧版软件打开一次"):
-            plan.list_volumes(tmp_path, old)
+            volumestore.list_volumes(tmp_path, old)
 
     assert path.read_bytes() == before
     assert _backups(tmp_path, old) == []
@@ -493,7 +506,7 @@ def test_a_book_from_newer_software_is_refused_and_not_touched(tmp_path, old):
     before = _path(tmp_path, old).read_bytes()
 
     with pytest.raises(BookVersionError, match=f"更新的软件.*第 {LATEST + 1} 版"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert _path(tmp_path, old).read_bytes() == before
 
@@ -506,7 +519,7 @@ def test_a_book_without_a_version_number_is_refused_not_rebuilt_as_new(tmp_path,
     before = _path(tmp_path, old).read_bytes()
 
     with pytest.raises(BookVersionError, match="没有记版本号"):
-        plan.list_volumes(tmp_path, old)
+        volumestore.list_volumes(tmp_path, old)
 
     assert _path(tmp_path, old).read_bytes() == before
     assert _backups(tmp_path, old) == []
@@ -547,7 +560,7 @@ def test_two_threads_opening_the_same_old_book_upgrade_it_once(tmp_path, old, mo
 
     def open_book():
         start.wait()
-        results.append(len(plan.list_volumes(tmp_path, old)))
+        results.append(len(volumestore.list_volumes(tmp_path, old)))
 
     threads = [threading.Thread(target=open_book) for _ in range(2)]
     for t in threads:
@@ -565,7 +578,7 @@ def test_two_threads_opening_the_same_old_book_upgrade_it_once(tmp_path, old, mo
 _OPEN_IN_ANOTHER_PROCESS = """
 import sys, time
 from pathlib import Path
-from novel_platform.storage import plan, upgrades
+from novel_platform.storage import upgrades, volumestore
 
 def slow(conn):
     time.sleep(0.5)
@@ -574,7 +587,7 @@ def slow(conn):
 upgrades.STEPS.append(slow)
 print("ready", flush=True)
 sys.stdin.readline()
-print(len(plan.list_volumes(Path(sys.argv[1]), sys.argv[2])), flush=True)
+print(len(volumestore.list_volumes(Path(sys.argv[1]), sys.argv[2])), flush=True)
 """
 
 
@@ -645,13 +658,13 @@ def test_beats_become_numbered_lines_at_the_end_of_their_volume_outline(tmp_path
         _beat(4, V2, 1, goal="回村"),
     )
 
-    assert plan.read_outline(tmp_path, old, volume=V1) == (
+    assert volumestore.read_outline(tmp_path, old, V1) == (
         "## 这一卷讲什么\n\n进山找人。\n\n## 旧的节拍表\n\n"
         "1. 出发；埋下：半张地图；理由：开场；备注：第一段\n   第二段；线：求生\n"
         "2. 找到入口；谁：林默；地点：后山；冲突：大雾；结果：迷路；主角变化：开始怕\n"
         "3. 谁：老周；收伏笔：墙上的猎枪；故事卡：第 1 张卡\n"
     )
-    assert plan.read_outline(tmp_path, old, volume=V2) == "## 旧的节拍表\n\n1. 回村\n"  # 原来没有卷纲
+    assert volumestore.read_outline(tmp_path, old, V2) == "## 旧的节拍表\n\n1. 回村\n"  # 原来没有卷纲
 
 
 def test_a_volume_without_beats_of_the_author_keeps_its_outline_unchanged(tmp_path, old):
@@ -661,7 +674,7 @@ def test_a_volume_without_beats_of_the_author_keeps_its_outline_unchanged(tmp_pa
         f"UPDATE volumes SET outline = '  原样  ' WHERE id = '{V1}'",
         _beat(1, V1, 1, goal="AI 提的，没采纳", state="pending"),
     )
-    assert plan.read_outline(tmp_path, old, volume=V1) == "  原样  "
+    assert volumestore.read_outline(tmp_path, old, V1) == "  原样  "
 
 
 def test_the_log_of_ai_changes_is_emptied_because_its_rows_no_longer_fit(tmp_path, old):
@@ -700,5 +713,99 @@ def test_a_deduce_conversation_becomes_an_ordinary_one_with_every_message_kept(t
 def test_a_card_that_was_merged_still_shows_its_chapters_in_the_book(tmp_path, old):
     _fill(tmp_path, old, "UPDATE cards SET status = '已并入正文', was_merged = 1 WHERE id = 'card00000001'")
     book = booktext.read_book(tmp_path, old)
-    chapters = [x["body"] for v in book["volumes"] for x in v["items"]]
+    chapters = [x["body"] for group in book["groups"] for x in group["items"]]
     assert sorted(chapters) == [f"第 {n} 章的正文。" for n in range(1, 6)]  # 并没并入过都读得到
+
+
+# ---- 28 → 29：故事卡可以不属于任何卷 ----
+
+
+def _card_places(path) -> list[tuple]:
+    return _sql(path, "SELECT id, volume_id, position FROM cards ORDER BY id")
+
+
+def test_cards_stay_in_their_volumes_and_every_chapter_is_kept_when_the_volume_becomes_optional(tmp_path, old):
+    path = _path(tmp_path, old)
+    places = _card_places(path)
+
+    order = timeline.chapter_numbers(tmp_path, old)  # 第一次打开：升级
+
+    assert _counts(path) == (2, 3, 5)
+    assert _card_places(path) == places
+    for number in range(1, 6):
+        chapter = chapterstore.read_chapter(tmp_path, old, f"chap{number:08d}")
+        assert chapterstore.chapter_text(chapter["title"], chapter["body"]) == builders.v27_chapter_text(number)
+    # 全书章的先后和升级前一样：第 1 卷的卡 1（章 1、4）、卡 3（章 3），第 2 卷的卡 2（章 2、5）
+    assert order == {"chap00000001": 1, "chap00000004": 2, "chap00000003": 3, "chap00000002": 4, "chap00000005": 5}
+
+
+def test_after_the_upgrade_chapters_still_point_at_cards_and_deleting_a_volume_no_longer_cascades(tmp_path, old):
+    volumestore.list_volumes(tmp_path, old)
+    path = _path(tmp_path, old)
+
+    links = {row[3]: row[2] for row in _sql(path, "PRAGMA foreign_key_list(chapters)")}  # 列 -> 指向的表
+    assert links["card_id"] == "cards"  # 没有跟着改名指到旧表上
+    [link] = _sql(path, "PRAGMA foreign_key_list(cards)")
+    assert (link[2], link[3], link[6]) == ("volumes", "volume_id", "RESTRICT")
+    columns = {row[1]: row[3] for row in _sql(path, "PRAGMA table_info(cards)")}  # 列名 -> 是否 NOT NULL
+    assert columns["volume_id"] == 0 and "slot" not in columns
+
+
+def test_an_upgraded_book_takes_a_card_without_a_volume(tmp_path, old):
+    loose = builders.card(tmp_path, old)
+    chapter = builders.planned_chapter(tmp_path, old, loose)
+
+    assert cardstore.read_card(tmp_path, old, loose)["volume_id"] is None
+    assert [x["id"] for x in shelf.story_order(tmp_path, old)] == ["vol000000001", "vol000000002", loose]
+    assert timeline.chapter_numbers(tmp_path, old)[chapter] == 6
+    assert _sql(_path(tmp_path, old), "SELECT position FROM volumes ORDER BY position") == [(1,), (2,)]
+    assert _sql(_path(tmp_path, old), f"SELECT position FROM cards WHERE id = '{loose}'") == [(3,)]
+
+
+def _snapshot_row(table: str, row_id: str, place: tuple[int, int, int], **fields) -> str:
+    row = {
+        "id": row_id,
+        "created": "2026-12-01",
+        "vol_no": place[0],
+        "card_no": place[1],
+        "chap_no": place[2],
+        **fields,
+    }
+    values = ", ".join("NULL" if v is None else repr(v) for v in row.values())
+    return f"INSERT INTO {table} ({', '.join(row)}) VALUES ({values})"
+
+
+def test_stored_volume_card_chapter_snapshots_become_one_book_chapter_number(tmp_path, old):
+    """线记录和伏笔上存的 (卷号, 卡号, 章号) 换成「全书第几章」；没挂在章上的是 0。"""
+    record = {"text": "原文", "note": ""}
+    _fill(
+        tmp_path,
+        old,
+        # 章还在：第 1 卷第 2 张卡第 1 章就是 chap00000003，全书第 3 章
+        _snapshot_row("line_records", "rec000000001", (1, 2, 1), chapter_id="chap00000003", **record),
+        # 章和卡都已经被删：只剩快照。第 2 卷第 1 张卡第 2 章，全书第 5 章
+        _snapshot_row("line_records", "rec000000002", (2, 1, 2), chapter_id=None, card_id=None, **record),
+        # 只挂在卡上，没有章号
+        _snapshot_row("line_records", "rec000000003", (1, 1, 0), card_id="card00000001", **record),
+        _snapshot_row("seeds", "seed00000001", (2, 1, 1), what="墙上的猎枪", planted=1),
+        _snapshot_row("seeds", "seed00000002", (0, 0, 0), what="还没埋的"),
+    )
+
+    volumestore.list_volumes(tmp_path, old)
+
+    path = _path(tmp_path, old)
+    assert _sql(path, "SELECT id, book_chapter FROM line_records ORDER BY id") == [
+        ("rec000000001", 3),
+        ("rec000000002", 5),
+        ("rec000000003", 0),
+    ]
+    assert _sql(path, "SELECT id, book_chapter FROM seeds ORDER BY id") == [("seed00000001", 4), ("seed00000002", 0)]
+    for table in ("line_records", "seeds"):
+        columns = {row[1] for row in _sql(path, f"PRAGMA table_info({table})")}
+        assert not columns & {"vol_no", "card_no", "chap_no"}
+
+
+def test_the_unread_last_page_column_is_dropped(tmp_path, old):
+    _fill(tmp_path, old, """UPDATE books SET last_position = '{"route": "#/n/x", "label": "总览"}'""")
+    volumestore.list_volumes(tmp_path, old)
+    assert "last_position" not in {row[1] for row in _sql(_path(tmp_path, old), "PRAGMA table_info(books)")}

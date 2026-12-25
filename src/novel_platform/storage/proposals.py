@@ -1,5 +1,5 @@
 """待确认的东西（模型提出、等作者确认）和"线引用"的清理，全部收 Session、只依赖 models 和 errors。
-删章、删卡（plan）和重写、回到待写（resources）、删线（lines）都要清它们，放在这里 plan 才能在自己的事务里调，
+删章（chapterstore）、删卡（shelf）和重写、回到待写（resources）、删线（lines）都要清它们，放在这里它们才能在自己的事务里调，
 不用反过来依赖 lines、resources。
 """
 
@@ -194,7 +194,7 @@ def union_rejected_lines(s: Session, volume_id: str) -> list[dict]:
 def attach_accepted_line(s: Session, line: Line, fingerprint) -> None:
     """作者采纳一条规划建的新线候选：把它挂到每张把它记作候选的卡上（候选线会被几张卡复用）。
     已挂着的不动。挂线会改变规划输入指纹，所以只对"指纹本来对得上"的卡一并重算 planned_inputs，免得页面误报"规划还没更新"；
-    本来就对不上的不重算（别把作者的改动盖掉）。fingerprint 是 卡行 -> 指纹 的函数，由 plan 提供（这里不能依赖 plan）。
+    本来就对不上的不重算（别把作者的改动盖掉）。fingerprint 是 卡行 -> 指纹 的函数，由调用方提供（这里不能依赖 cardstore）。
     写完后更新提的线、聊天里提的线不进 candidate_lines，所以不挂。"""
     for card in s.scalars(select(Card).where(cast(Card.candidate_lines, Text).like(f"%{line.id}%"))):
         if line.id not in card.candidate_lines or line.id in card.attached_lines:

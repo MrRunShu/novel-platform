@@ -4,17 +4,18 @@
 
 import json
 
+import builders
 import pytest
 from conftest import (
-    session_rows,
     PLAN_GUIDE,
-    leave_opening,
     FakeToolChat,
     UsageChat,
     ai_message,
     chat_history,
     chat_send,
     chat_session,
+    leave_opening,
+    session_rows,
     stored_memory,
     usage_of,
     write_skill,
@@ -30,7 +31,7 @@ from novel_platform.llm.parsing import parse_guide
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
 from novel_platform.skills.retrieve import with_skills
-from novel_platform.storage import docs, novels, plan, state
+from novel_platform.storage import cardstore, docs, novels, shelf, state, volumestore
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 QUESTION = {"id": "q", "header": "走向", "question": "怎么收？", "options": [], "multi": False}
@@ -130,7 +131,7 @@ def test_world_chat_keeps_the_system_prompt_and_brings_no_material(tmp_path):
 
 def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_changes(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
-    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "第一句"))
     write_setting(svc, nid, "大纲", "改过的大纲")  # 卷材料里有大纲全文
@@ -147,8 +148,8 @@ def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_ch
 
 def test_a_page_without_material_says_so_once_after_one_with_material(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二"), ai_message("三")])
-    volume = plan.first_volume(svc.root, nid)
-    plan.write_outline(svc.root, nid, "## 这一卷讲什么\n有", volume=volume)  # 开书结束：世界观页是普通聊天
+    volume = builders.volume(svc.root, nid)
+    volumestore.write_outline(svc.root, nid, volume, "## 这一卷讲什么\n有")  # 开书结束：世界观页是普通聊天
     sid = chat_session(svc, nid, f"volume:{volume}")
     list(svc.chat.send(nid, sid, f"volume:{volume}", "在整卷页"))
     list(svc.chat.send(nid, sid, "world", "换到世界观页"))
@@ -173,7 +174,7 @@ def test_every_request_in_a_session_continues_the_previous_one(tmp_path, library
         ai_message("第三轮"),
     ]
     svc, nid, fake = make(tmp_path, script)
-    volume = plan.first_volume(svc.root, nid)
+    volume = builders.volume(svc.root, nid)
     scope = f"volume:{volume}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "先聊主线"))
@@ -204,7 +205,7 @@ def test_the_only_difference_from_the_previous_request_is_the_skill_section_of_t
 ):
     """上面那条测试的前提要成立：把上一次请求最后那条作者消息的技巧一节去掉后，它在下一轮请求里一字不差。"""
     svc, nid, fake = make(tmp_path, [ai_message("一"), ai_message("二")])
-    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "第一句"))
     list(svc.chat.send(nid, sid, scope, "第二句"))
@@ -226,7 +227,7 @@ def test_requests_after_a_compression_continue_each_other_and_keep_the_material(
         ai_message("回三"),
     ]
     svc, nid, fake = make(tmp_path, script, strict=True)
-    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "主角叫罗兰" + "。" * 4000))
     events = list(svc.chat.send(nid, sid, scope, "第二句"))
@@ -380,7 +381,7 @@ def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path
     from novel_platform.chat.running import RunningReply
 
     svc, nid, _ = make(tmp_path, [])
-    scope = f"volume:{plan.first_volume(svc.root, nid)}"
+    scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     page = scope
     message = svc.chat._human_message(nid, page, "你好", None, None, [])
@@ -500,8 +501,8 @@ def test_the_chapter_bundle_text_starts_with_the_skills_but_the_page_order_stays
 
 
 def _pages(svc, nid) -> dict:
-    volume = plan.first_volume(svc.root, nid)
-    card = plan.add_card(svc.root, nid, plan.new_card_id(svc.root, nid), "", "# 卡\n\n## 核心\n有", volume=volume)
+    volume = builders.volume(svc.root, nid)
+    card = shelf.add_card(svc.root, nid, cardstore.new_card_id(svc.root, nid), "# 卡\n\n## 核心\n有", volume_id=volume)
     return {
         "世界观页": "world",
         "整卷页": f"volume:{volume}",
@@ -530,12 +531,12 @@ def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descript
 def test_a_tool_called_on_the_wrong_page_does_nothing_and_says_so(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     pages = _pages(svc, nid)
-    volume = plan.first_volume(svc.root, nid)
+    volume = builders.volume(svc.root, nid)
     on_world = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["世界观页"]))}
     text, events = on_world["set_volume_notes"].func(tone="热血")
     assert text.startswith("失败，库里什么都没改：这个页面用不了 set_volume_notes：只在整卷页能用。")
     assert "不要再调它" in text and events == []
-    assert plan.read_volume_console(svc.root, nid, volume)["tone"] == ""
+    assert volumestore.read_volume_console(svc.root, nid, volume)["tone"] == ""
     on_card = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["故事卡页"]))}
     text, _ = on_card["set_book"].func(title="不该改")
     assert text.startswith("失败，库里什么都没改：这个页面用不了 set_book")

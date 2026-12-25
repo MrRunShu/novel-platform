@@ -26,17 +26,18 @@ export default {
     loading: Boolean,
     footer: Boolean, // 内容区下方有没有一条固定的操作条（默认不滚动，放 footer 插槽）
     noToc: Boolean, // 收起页内目录（故事卡的聚焦模式：内容要宽）
+    noChat: Boolean, // 这一页现在没有聊天（不属于任何卷的新故事卡页：卡建好了才有地方聊）：只剩内容，关不掉
     needChat: Boolean, // 有一件事正等着这一页的聊天去做：聊天栏关着就打开，页面刚建出来时也算
   },
   setup(props) {
     const key = `novel-platform.frame.${props.kind}`;
     const open = reactive(read(key));
     const chatFirst = computed(() => !props.loading && !props.hasContent);
-    const showContent = computed(() => props.loading || (!chatFirst.value && open.content));
-    const showChat = computed(() => !props.loading && (chatFirst.value || open.chat));
+    const showContent = computed(() => props.loading || props.noChat || (!chatFirst.value && open.content));
+    const showChat = computed(() => !props.loading && !props.noChat && (chatFirst.value || open.chat));
     const both = computed(() => showContent.value && showChat.value);
     const showToc = computed(() => !props.noToc && (showContent.value || chatFirst.value));
-    const showRail = computed(() => !props.loading && !chatFirst.value && !both.value);
+    const showRail = computed(() => !props.loading && !props.noChat && !chatFirst.value && !both.value);
 
     function toggle(name) {
       const other = name === "content" ? "chat" : "content";
@@ -46,8 +47,8 @@ export default {
     }
 
     // 页面上点了要用聊天的按钮（引用、批注发给 AI）而聊天栏关着：打开它
-    watch(() => chat.showTick, () => open.chat || toggle("chat"));
-    watch(() => props.needChat, (need) => need && !open.chat && toggle("chat"), { immediate: true });
+    watch(() => chat.showTick, () => props.noChat || open.chat || toggle("chat"));
+    watch(() => props.needChat, (need) => need && !props.noChat && !open.chat && toggle("chat"), { immediate: true });
 
     return { open, showContent, showChat, both, showToc, showRail, toggle };
   },
