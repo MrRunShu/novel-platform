@@ -13,7 +13,7 @@ from novel_platform.asking.quote import original
 from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import extract_json, validate
-from novel_platform.storage.models import Form
+from novel_platform.storage.models import Form, FormSlot
 
 _log = logging.getLogger(__name__)
 
@@ -30,8 +30,10 @@ class _Reply(BaseModel):
     parts: list[Any]
 
 
-def read(form: Form, text: str, model: BaseChatModel, last_reply: str = "") -> list[Part] | None:
-    """作者这句话拆成的段；没读懂（调用失败，或两次都不成形）是 None。"""
+def read(
+    form: Form, text: str, model: BaseChatModel, last_reply: str = "", before: list[FormSlot] = ()
+) -> list[Part] | None:
+    """作者这句话拆成的段；没读懂（调用失败，或两次都不成形）是 None。before 是别的表单里他已经答过的格子，改主意时只能 change。"""
     if part := whole_sentence(form, text):
         return [part]
     strict = iter((True, False))  # 有不合格的段先重问一次；还有就只丢那几段，别的照用
@@ -39,8 +41,8 @@ def read(form: Form, text: str, model: BaseChatModel, last_reply: str = "") -> l
         return ask(
             model,
             "read_author",
-            _input(form, text, last_reply),
-            lambda reply: _parse(reply, form, text, strict=next(strict)),
+            _input(form, text, last_reply, before),
+            lambda reply: _parse(reply, form, text, before, strict=next(strict)),
             format_retries=1,
             block="读懂作者的话",
         )
@@ -61,11 +63,11 @@ def whole_sentence(form: Form, text: str) -> Part | None:
     return None
 
 
-def _parse(reply: str, form: Form, text: str, *, strict: bool) -> list[Part]:
+def _parse(reply: str, form: Form, text: str, before: list[FormSlot], *, strict: bool) -> list[Part]:
     parts, problems = [], []
     for data in validate(_Reply, extract_json(reply), "拆段").parts:
         try:
-            parts.append(_checked(validate(Part, data, "这一段"), form, text))
+            parts.append(_checked(validate(Part, data, "这一段"), form, text, before))
         except AgentOutputError as exc:
             problems.append(str(exc))
     if problems and strict:
@@ -73,7 +75,7 @@ def _parse(reply: str, form: Form, text: str, *, strict: bool) -> list[Part]:
     return parts
 
 
-def _checked(part: Part, form: Form, text: str) -> Part:
+def _checked(part: Part, form: Form, text: str, before: list[FormSlot]) -> Part:
     """对得上原话、格子和选项的一段：words 换回作者的原字，没写 slot 的补上正在问的那一格。"""
     words = original(part.words, text)
     if not words:
@@ -83,7 +85,9 @@ def _checked(part: Part, form: Form, text: str) -> Part:
     part = part.model_copy(update={"words": words, "slot": key})
     if part.kind not in ("answer", "change", "reject"):
         return part
-    slot = next((x for x in form.slots if x.key == key), None)
+    slot = next((x for x in (*form.slots, *before) if x.key == key), None)
+    if slot in before and part.kind != "change":
+        return part.model_copy(update={"kind": "idea", "slot": ""})  # 说的还是以前那件事，没说要改成别的
     if slot is None:
         raise AgentOutputError(f"slot 没有「{key}」，只能是：{'、'.join(x.key for x in form.slots)}")
     if part.choice and part.choice not in {c["id"] for c in ledger.live(slot)}:
@@ -95,11 +99,11 @@ def _checked(part: Part, form: Form, text: str) -> Part:
     return part
 
 
-def _input(form: Form, text: str, last_reply: str) -> str:
+def _input(form: Form, text: str, last_reply: str, before: list[FormSlot]) -> str:
     slots = []
-    for slot in form.slots:
+    for slot in (*before, *form.slots):
         slots.append(f"- {slot.key}：{slot.title}（{f'已填：{slot.value}' if slot.by else '还没填'}）")
-        if not slot.by:
+        if not slot.by or slot in before:
             slots += [f"  - 选项 {c['id']}：{c['text']}{c['effect'] and '，' + c['effect']}" for c in ledger.live(slot)]
     return "\n\n".join(
         (

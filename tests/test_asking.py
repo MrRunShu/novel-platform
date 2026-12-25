@@ -193,11 +193,11 @@ def test_wandering_is_caught_then_asked_another_way(tmp_path):
     assert "正题" not in text
 
 
-def test_whatever_four_times_ends_with_an_ai_answer(tmp_path):
-    """B32：问两次，第三次给候选，第四次 AI 填。整句「随便」不调模型。"""
+def test_whatever_twice_ends_with_an_ai_answer(tmp_path):
+    """头一次说随便就给选项，看着选项还说随便就由 AI 填：不换个问法再问一遍。整句「随便」不调模型。"""
     talk = Talk(tmp_path, START, END)
-    assert talk.say("随便吧。")["question"]["title"] == START.again
-    turn = talk.say("你来定")
+    turn = talk.say("随便吧。")
+    assert turn["heard"]["left"] == ["start"]
     assert (turn["move"], [n["key"] for n in turn["need"]]) == ("suggest", ["start"])
     turn = talk.offer(start=ABC)
     assert (turn["move"], len(turn["question"]["options"])) == ("ask", 3)
@@ -211,11 +211,9 @@ def test_whatever_four_times_ends_with_an_ai_answer(tmp_path):
 
 def test_refused_options_never_come_back(tmp_path):
     talk = Talk(tmp_path, START)
-    talk.say("随便"), talk.say("随便"), talk.offer(start=ABC)
+    talk.say("随便"), talk.offer(start=ABC)
     turn = talk.say("都不要")
     assert turn["need"][0]["refused"] == [o.text for o in ABC]
-    with pytest.raises(InvalidInput):
-        talk.offer(start=ABC)
     talk.offer(start=[ABC[0], Option("去参加自己的葬礼")])
     assert (talk.turn["move"], talk.slot("start")["value"]) == ("done", "去参加自己的葬礼")
     assert talk.slot("start")["by"] == "ai"
@@ -296,6 +294,38 @@ def test_asking_back_about_the_options_decides_nothing(tmp_path):
     assert "不要替他选" in asking.brief(turn)
 
 
+def test_with_nothing_new_to_offer_the_old_ones_come_back_instead_of_getting_stuck(tmp_path):
+    talk = Talk(tmp_path, START)
+    talk.say("随便"), talk.offer(start=ABC), talk.say("都不要")
+    turn = talk.offer(start=ABC)
+    assert (turn["move"], len(turn["question"]["options"]), talk.slot("start")["by"]) == ("ask", 3, "")
+
+
+def test_what_he_said_before_fills_the_form_without_asking(tmp_path):
+    talk = Talk(tmp_path, START, END)
+    good = part("answer", "新娘上了船", slot="start", value="新娘上了船")
+    model = FakeChat(responses=[parts(good, part("idea", "要有鱼鹰"))])
+    turn = asking.recall(tmp_path, talk.nid, talk.turn["form_id"], "新娘上了船，要有鱼鹰", model)
+    assert (turn["slots"][0]["by"], turn["question"]["slot"]) == ("author", "end")
+    assert talk.notes("keep") == [], "以前就记过了，不记第二遍"
+
+
+def test_he_can_change_an_answer_in_an_earlier_form(tmp_path):
+    first = Talk(tmp_path, START)
+    first.say("新娘上了船", part("answer", "新娘上了船", slot="start"))
+    with first.session() as s:
+        now = asking.open_form(s, "后一张", "别的事", [END])
+    change = parts(part("change", "开头改成新郎上船", slot="start", value="新郎上了船"))
+    text = "开头改成新郎上船"
+    earlier = [first.turn["form_id"]]
+    turn = asking.said(tmp_path, first.nid, now["form_id"], text, FakeChat(responses=[change]), earlier=earlier)
+    assert turn["heard"]["revised"] == [{"slot": "start", "value": "新郎上了船", "words": text, "choice": ""}]
+    assert (turn["question"]["slot"], turn["heard"]["notes"]) == ("end", [])
+    with first.session() as s:
+        asking.change(s, earlier[0], "start", value="新郎上了船", words=text)
+        assert asking.look(s, earlier[0])["slots"][0]["value"] == "新郎上了船"
+
+
 def test_offer_takes_what_is_given_and_keeps_asking_for_the_rest(tmp_path):
     talk = Talk(tmp_path, START, END, WATCH)
     talk.say("随便"), talk.say("随便")
@@ -309,7 +339,7 @@ def test_offer_takes_what_is_given_and_keeps_asking_for_the_rest(tmp_path):
 def test_whatever_typed_on_the_card_is_not_an_answer(tmp_path):
     talk = Talk(tmp_path, START)
     turn = talk.answer(text="随便你")
-    assert (turn["move"], talk.slot("start")["by"]) == ("ask", "")
+    assert (turn["move"], talk.slot("start")["by"]) == ("suggest", "")
 
 
 def test_reader_sees_effects_and_no_stale_question(tmp_path):

@@ -75,6 +75,7 @@ class System(_Model):
     name: str = Field(min_length=1)
     text: str = ""
     applies_to: str = ""  # 适用对象：人、物品、势力……
+    mine: bool = False  # 作者写的或改过的，由 put_abilities 记，传进来的不算数
     layers: list[Layer] = Field(default=[], max_length=MAX_LAYERS)
     items: list[Item] = []  # 第 1 层的条目
 
@@ -214,14 +215,25 @@ def _validated(data) -> Abilities:
         raise InvalidInput(f"能力与规则的格式不对：{first['msg']}（{'.'.join(map(str, first['loc']))}）") from exc
 
 
-def put_abilities(root: Path, novel_id: str, data) -> dict:
-    """整份校验后存下，返回补好 id 的整份。不合格一个字也不存。"""
+def put_abilities(root: Path, novel_id: str, data, *, by_author: bool = True) -> dict:
+    """整份校验后存下，返回补好 id 的整份。不合格一个字也不存。by_author 为假是程序铺的、AI 写的。"""
     doc = _validated(data)
     with novels.session(root, novel_id) as s:
         _fill_ids(s, doc)
+        _mark_mine(doc, Abilities.model_validate(novels.get_book(s, novel_id).abilities or {}), by_author)
         saved = doc.model_dump(mode="json")
         novels.get_book(s, novel_id).abilities = saved
     return saved
+
+
+def _mark_mine(doc: Abilities, before: Abilities, by_author: bool) -> None:
+    """哪几套是作者的：以前就是的，和这次他加的、动过的。"""
+    old = {x.id: x for x in before.systems}
+    for system in doc.systems:
+        was = old.get(system.id)
+        system.mine = was.mine if was else False
+        if by_author and system != was:
+            system.mine = True
 
 
 # ---- 对整份文档的局部修改（patch）：一组"增／改／删"，按 id 指到对象 ----

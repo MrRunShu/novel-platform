@@ -79,14 +79,14 @@ def _pending(s: Session, obj_id: str):
     return found
 
 
-def accept(s: Session, obj_id: str) -> None:
+def accept(s: Session, obj_id: str, *, by_author: bool = True) -> None:
     """收下一样待确认的东西（条目、人物、小规则、人物的一项、一次变化）。人物的一项连它待确认的变化一起收下；
     收下一次变化时，它说的那一项、那条小规则要是还没收下，也一起收下。"""
     found = _pending(s, obj_id)
     if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
         found.state = ""
         return
-    fields.settle(s, found)
+    fields.settle(s, found, by_author=by_author)
     item = found if isinstance(found, PersonItem) else None
     if item:
         waiting = select(SettingChange).where(SettingChange.item_id == item.id, SettingChange.state == fields.PENDING)
@@ -114,7 +114,14 @@ def reject(s: Session, obj_id: str) -> None:
             entries.restore_rules(s, found.id, before.pop("rules"))
         for field, value in before.items():
             setattr(found, field, value)
-        fields.settle(s, found)
+        if isinstance(found, Entry):  # 等他点头的时候，关联着的可能已经没了
+            found.links = [ref for ref in found.links if _there(s, ref)]
+        fields.settle(s, found, by_author=False)
+
+
+def _there(s: Session, ref: str) -> bool:
+    kind, obj_id = fields.parse(ref)
+    return s.get(fields.MODELS[kind], obj_id) is not None
 
 
 def rejected(s: Session) -> list[dict]:

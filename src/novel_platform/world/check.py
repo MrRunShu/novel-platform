@@ -73,9 +73,11 @@ def _resolved(clash: _Clash, now: Sheet) -> dict:
     if unknown := [no for no in clash.ids if no not in now.entries]:
         raise AgentOutputError(f"没有编号：{'、'.join(unknown)}")
     return {
-        "what": clash.what,
+        "what": now.named(clash.what),
         "refs": [now.entries[no]["ref"] for no in clash.ids],
-        "fixes": [{"text": f.text, "effect": f.effect, "ops": now.resolve(f.ops)} for f in clash.fixes],
+        "fixes": [
+            {"text": now.named(f.text), "effect": now.named(f.effect), "ops": now.resolve(f.ops)} for f in clash.fixes
+        ],
         "line": clash.line.model_dump() if clash.line.name else None,
     }
 

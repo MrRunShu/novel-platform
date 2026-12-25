@@ -7,7 +7,6 @@ kind 说是哪一类：EDIT 改内容、PLAN 规划章、WRITE 写一章、DEDUC
 who 是 user 或 ai。AI 改的还记着是哪个对话的哪句话；推演、写章的编号就是改动自己的 id，写的是哪一章在 target。
 """
 
-import json
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
@@ -23,7 +22,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, transcript
 from novel_platform.storage.changelog import TURN, UNDO, Change
 from novel_platform.storage.files import file_lock
-from novel_platform.storage.models import ChangeLog, ChangeRecord, ChatSession
+from novel_platform.storage.models import ChangeRecord, ChatSession
 
 EDIT, PLAN, WRITE, DEDUCE = "edit", "plan", "write", "deduce"
 # 清理时一定留下的：最近这么多次、这么多天以内的。对话里还显示着的不受这两个数限制，见 prune
@@ -234,13 +233,6 @@ def touched_cards(root: Path, novel_id: str, change_id: str) -> set[str]:
             if e["op"] != "f" and e["tbl"] in ("cards", "chapters"):
                 found.add((e["new"] or e["old"])["id" if e["tbl"] == "cards" else "card_id"].strip("'"))
         return found
-
-
-def touched_by_author(s: Session, table: str, column: str = "") -> set[str]:
-    """这张表里作者亲手改过、还没撤的行的 id；给了 column（一格 JSON）就只算改过这一格的。"""
-    mine = select(ChangeRecord.id).where(ChangeRecord.who == "user", ChangeRecord.undone_by == "")
-    rows = s.execute(select(ChangeLog.key, ChangeLog.new).where(ChangeLog.tbl == table, ChangeLog.change_id.in_(mine)))
-    return {json.loads(key)["id"].strip("'") for key, new in rows if not column or column in json.loads(new or "{}")}
 
 
 # ---- 清理 ----

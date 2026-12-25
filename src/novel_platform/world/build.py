@@ -1,25 +1,27 @@
 """世界的底子：从模板铺，或者照作者的话现写；从别的模板换几类；替作者想那几件没想好的事。"""
 
-from collections.abc import Callable
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.asking import Option
 from novel_platform.errors import AgentOutputError, InvalidInput
-from novel_platform.llm.client import ask
+from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import extract_json, validate
-from novel_platform.storage import entries, ids, kinds, novels, setting_edit
-from novel_platform.storage.models import Entry
-from novel_platform.storage.setting_fields import PENDING
+from novel_platform.storage import entries, ids, kinds, novels, setting_edit, setting_fields
+from novel_platform.storage.abilities import get_abilities
+from novel_platform.storage.book_style import Style
+from novel_platform.storage.models import Character, Entry
+from novel_platform.storage.setting_fields import PENDING, REJECTED
 from novel_platform.world import library, sheet
 from novel_platform.world.library import Template, TemplateEntry
-from novel_platform.world.sheet import PowerSystem, Reply
+from novel_platform.world.sheet import PowerItem, PowerSystem, Reply
 
 BLOCK = "开书"  # 用量统计里算在这一块
+POWERS = "力量体系"  # 和九类并排的那一行叫什么
 
 
 class _Match(Reply):
@@ -44,6 +46,10 @@ def match(model: BaseChatModel, shelf: list[dict], said: str, *, he_left_it: boo
         found = validate(_Match, extract_json(reply), "配模板的回复")
         if found.choice not in known:
             raise AgentOutputError(f"没有编号「{found.choice}」，照抄列出来的，或者留空")
+        names = {f"t:{t.id}": f"「{t.name}」" for group in shelf for t in group["templates"]}
+        names |= {f"g:{group['id']}": f"「{group['name']}」" for group in shelf}
+        for no, name in names.items():  # 这一句是写给作者看的
+            found.why = found.why.replace(no, name)
         return found.model_dump()
 
     how = "他没指定，由你来挑，一定要挑一份。" if he_left_it else "只挑他要的。"
@@ -73,13 +79,13 @@ def lay(
         gone = _clear(s, kind_ids.values())
         made = [x for name, t in parts.items() for x in _put_entries(s, t, name, kind_ids[name], pending)]
         here = sheet.refs_by_name(s)
-        for ref, links, put in made:  # 都建好了再连：互相指着的两条都要先在
-            put(s, ref, {"links": [here[name] for name in links if name in here]})
+        for ref, links in made:  # 都建好了再连：互相指着的两条都要先在
+            entries.link(s, setting_fields.parse(ref)[1], [here[name] for name in links if name in here])
         _relink(s, {ref: here[name] for ref, name in gone.items() if name in here})
         if systems is not None:
             s.flush()
             sheet.put_systems(root, novel_id, systems, clear=True)
-    return [ref for ref, _, _ in made]
+    return [ref for ref, _ in made]
 
 
 def set_main(s: Session, novel_id: str, template: Template, tags: dict | None = None) -> None:
@@ -100,6 +106,39 @@ def mix(root: Path, novel_id: str, template_id: str, kind_ids: list[str]) -> lis
     return lay(root, novel_id, {name: template for name in wanted}, systems=systems)
 
 
+def count_kept(s: Session) -> int:
+    """作者写的、改过的、确认过的有几条：换模板、融合都会留下它们。"""
+    return s.scalar(select(func.count()).select_from(Entry).where(Entry.mine, Entry.state != REJECTED))
+
+
+def replace_all(root: Path, novel_id: str, template_id: str) -> None:
+    """整份换成另一份模板，主模板跟着变。留下什么同 lay；那份模板自带的问题用推荐的。"""
+    with novels.session_with_files(root, novel_id) as (s, _):
+        template = as_chosen(s, library.get(root, template_id))
+        lay(root, novel_id, _every_kind(s, template), systems=template.systems)
+        set_main(s, novel_id, template)
+
+
+def would_replace(root: Path, novel_id: str, template_id: str) -> dict:
+    """整份换之前告诉作者的：{goes: [{kind, name}] 会拿走的, stays: [{kind, name}] 会留下的}，力量体系也在里面。什么都不动。"""
+    template = library.get(root, template_id)
+    with novels.session(root, novel_id) as s:
+        names = {k["id"]: k["name"] for k in kinds.list_kinds(s)}
+        rows = s.scalars(select(Entry).where(Entry.state != REJECTED).order_by(Entry.position)).all()
+        listed = [(not row.mine, {"kind": names[row.kind_id], "name": row.name}) for row in rows]
+    systems = get_abilities(root, novel_id)["systems"]
+    kept = sheet.systems_kept(systems, template.systems, clear=True)
+    listed += [(x not in kept, {"kind": POWERS, "name": x["name"]}) for x in systems]
+    return {"goes": [x for gone, x in listed if gone], "stays": [x for gone, x in listed if not gone]}
+
+
+def _every_kind(s: Session, template: Template) -> dict[str, Template]:
+    """书里的每一类都换成这一份的；它没有的那几类，就只拿走不铺。"""
+    names = [*template.entries, *(k["name"] for k in kinds.list_kinds(s))]
+    full = template.model_copy(update={"entries": {name: template.entries.get(name, []) for name in names}})
+    return dict.fromkeys(names, full)
+
+
 def as_chosen(s: Session, template: Template) -> Template:
     """这份模板在这本书里的样子：以前铺过它，就照那时候选的来。"""
     laid = s.scalars(select(Entry.template_text).where(Entry.template_id == template.id))
@@ -117,28 +156,32 @@ def _kind_ids(s: Session, parts: dict[str, Template]) -> dict[str, str]:
 
 
 def _clear(s: Session, kind_ids) -> dict[str, str]:
-    """拿走这几类里没人动过的，返回 {引用: 名字}。"""
-    mine, gone = sheet.authors_own(s), {}
-    for row in list(s.scalars(select(Entry).where(Entry.kind_id.in_(kind_ids)))):
-        untouched = row.source == "template" and row.state == "" and not row.change_note
-        if row.id not in mine and (untouched or row.state == PENDING):
+    """拿走这几类里不是作者的（见 Entry.mine），返回 {引用: 名字}。作者的那几条，AI 又提了改动还没点头的，退回他的那一版。
+    他不要过的留着，好记得别再提。"""
+    gone = {}
+    for row in list(s.scalars(select(Entry).where(Entry.kind_id.in_(kind_ids), Entry.state != REJECTED))):
+        if not row.mine:
             gone[ids.make_ref("entry", row.id)] = row.name
             s.delete(row)
+        elif row.state == PENDING:
+            setting_edit.reject(s, row.id)
     s.flush()
     return gone
 
 
 def _relink(s: Session, moved: dict[str, str]) -> None:
-    """换掉的条目又铺了同名的：别处指着旧的，改指新的。找不到同名的留给查打架去认。"""
+    """换掉的条目又铺了同名的：别处指着旧的，改指新的。找不到同名的，关联留给查打架去认，人物就是未分配。"""
+    for person in s.scalars(select(Character)) if moved else ():
+        person.main = moved.get(person.main, person.main)
+        if moved.keys() & set(person.others):
+            person.others = [moved.get(ref, ref) for ref in person.others]
     for row in s.scalars(select(Entry)) if moved else ():
         if moved.keys() & set(row.links):
             row.links = [moved.get(ref, ref) for ref in row.links]
 
 
-def _put_entries(
-    s: Session, template: Template, kind: str, kind_id: str, pending: bool
-) -> list[tuple[str, list[str], Callable]]:
-    """铺一类，返回 [(引用, 要连到哪几条的名字, 用哪个函数写)]。"""
+def _put_entries(s: Session, template: Template, kind: str, kind_id: str, pending: bool) -> list[tuple[str, list[str]]]:
+    """铺一类，返回 [(引用, 要连到哪几条的名字)]。"""
     from_template = bool(template.id)
     pending = pending or not from_template
     here, made = sheet.refs_by_name(s), []
@@ -158,8 +201,7 @@ def _put_entries(
             template=(template.id, entry.model_dump()) if from_template else None,
             pending=pending,
         )
-        put = setting_edit.propose if pending else setting_edit.edit
-        made.append((ids.make_ref("entry", entry_id), entry.links, put))
+        made.append((ids.make_ref("entry", entry_id), entry.links))
     return made
 
 
@@ -170,6 +212,7 @@ class _Base(Reply):
     tags: dict[str, str] = Field({})
     entries: dict[str, list[TemplateEntry]] = Field({})
     systems: list[PowerSystem] = Field([])
+    style: Style | None = None
 
 
 def write(
@@ -180,9 +223,13 @@ def write(
     *,
     known: list[str] = (),
     powers: bool | None = None,
+    with_style: bool = False,
+    agreed: dict[str, list[str]] | None = None,
+    ladder: list[str] = (),
 ) -> Template:
     """照 wanted（要写成什么样）写出这几类，和模板同一种形状，交给 lay 铺。
-    known 是书里会有的别的条目，新写的可以连到它们。powers：力量体系要写、不写，None 是由模型看着办。"""
+    known 是书里会有的别的条目，新写的可以连到它们。powers：力量体系要写、不写，None 是由模型看着办。
+    with_style：顺带猜这本书的写法。agreed、ladder 是作者点过头的：某一类就写这几条，力量体系里要有这几级。"""
     names = [k["name"] for k in kind_list]
 
     def parse(reply: str) -> Template:
@@ -195,6 +242,11 @@ def write(
         titles = [e.name for e in written]
         if twice := {n for n in titles if titles.count(n) > 1}:
             raise AgentOutputError(f"有几条重名：{'、'.join(twice)}")
+        for kind, wanted_names in (agreed or {}).items():
+            if {e.name for e in base.entries.get(kind, [])} != set(wanted_names):
+                raise AgentOutputError(f"「{kind}」就写这几条，名字照抄：{'、'.join(wanted_names)}")
+        if ladder and not any(_climbs(ladder, x.items) for x in base.systems):
+            raise AgentOutputError(f"systems 里要有这一路，从低到高、名字照抄：{'、'.join(ladder)}")
         if taken := set(titles) & set(known):
             raise AgentOutputError(f"书里已经有这几条，换个名字：{'、'.join(taken)}")
         if blank := [e.name for e in written if not e.name or not e.intro]:
@@ -203,13 +255,27 @@ def write(
             raise AgentOutputError(f"links 指着不存在的：{'、'.join(lost)}")
         if powers and not base.systems:
             raise AgentOutputError("这次要写 systems")
+        need_style(base.style, wanted=with_style)
         systems = [] if powers is False else sheet.check_systems(base.systems)
-        return Template(id="", name="", tags=base.tags, entries=base.entries, systems=systems)
+        return Template(id="", name="", tags=base.tags, entries=base.entries, systems=systems, style=base.style)
 
     listed = "\n".join(f"- {k['name']}：{k['purpose']}" for k in kind_list) or "这次没有，entries 留空"
     power = {None: "有等级、职业、境界这类分层就写，没有就留空列表", True: "要写", False: "不写，留空列表"}[powers]
     text = f"{background}\n\n## 要写成的样子\n{wanted}\n\n## 类别\n{listed}\n\n## 力量体系\n{power}"
+    if with_style:
+        text += "\n\n" + load_prompt("book_style")
     return ask(model, "world_base", text, parse, format_retries=1, block=BLOCK)
+
+
+def _climbs(ladder: list[str], items: list[PowerItem]) -> bool:
+    """这几级是不是照样排在同一层里。"""
+    names = [x.name for x in items]
+    return [n for n in names if n in ladder] == list(ladder) or any(_climbs(ladder, x.children) for x in items)
+
+
+def need_style(style: Style | None, *, wanted: bool) -> None:
+    if wanted and style is None:
+        raise AgentOutputError("还要写 style")
 
 
 # ---- 替作者想答案 ----

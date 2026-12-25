@@ -78,7 +78,16 @@ def _candidates(row: FormSlot, options, *, ready: bool = False) -> list[dict]:
     return ledger.new_candidates(row, [(o.text, o.effect, o.id) for o in options], ready=ready)
 
 
-def said(root: Path, novel_id: str, form_id: str, text: str, model: BaseChatModel, *, last_reply: str = "") -> dict:
+def said(
+    root: Path,
+    novel_id: str,
+    form_id: str,
+    text: str,
+    model: BaseChatModel,
+    *,
+    last_reply: str = "",
+    earlier: list[str] = (),
+) -> dict:
     """作者打了一句话。last_reply 是 AI 上一句，帮模型看懂他在接什么。读不懂也不报错：整句留着，问题还摆着。"""
     text = text.strip()
     if not text:
@@ -86,18 +95,52 @@ def said(root: Path, novel_id: str, form_id: str, text: str, model: BaseChatMode
     with novels.session(root, novel_id) as s:
         form = _running(s, form_id)
         ask_id = _ask_id(form)
-    parts = read(form, text, model, last_reply)
+        before = [slot for i in earlier for slot in _get(s, i).slots]
+    parts = read(form, text, model, last_reply, before)
+    revised = [p for p in parts or [] if p.slot in {x.key for x in before}]
     with novels.session(root, novel_id) as s:
         form = _running(s, form_id)
         if parts is None:
             heard = Heard()
             heard.keep(text, "unsorted")
         else:
-            heard = ledger.apply(form, text, parts)
+            heard = ledger.apply(form, text, [p for p in parts if p not in revised], quoted=[p.words for p in revised])
+            heard.answered |= bool(revised)
         # 等模型的时候他在别处答过，问题已经换了：新问题他还没看，不算问过一次
         moved_on = _ask_id(form) != ask_id
         stay = "wait" if parts is None or moved_on else ledger.instead_of_asking(form, heard)
-        return _advance(s, form, heard, stay)
+        turn = _advance(s, form, heard, stay)
+        turn["heard"]["revised"] = [p.model_dump(include={"slot", "value", "words", "choice"}) for p in revised]
+        return turn
+
+
+def recall(root: Path, novel_id: str, form_id: str, words: str, model: BaseChatModel) -> dict:
+    """刚开的表单，先拿作者以前说过的话把说清楚了的几格填上，免得问他说过的事。没读懂就照常问。"""
+    with novels.session(root, novel_id) as s:
+        form = _running(s, form_id)
+    parts = read(form, words, model) or []
+    told = [p for p in parts if p.kind in ("answer", "change") and p.sure and p.enough]
+    with novels.session(root, novel_id) as s:
+        form = _running(s, form_id)
+        ledger.apply(form, "", [p for p in told if not _slot(form, p.slot).by])
+        return _advance(s, form, stay="" if ledger.current(form) is None else "wait")
+
+
+def change(s: Session, form_id: str, key: str, *, value: str, words: str, choice: str = "") -> None:
+    """作者改了以前答过的一格，那张表单可以已经问完。旧的那句记成「被换掉的」。"""
+    form = _get(s, form_id)
+    options = {c["id"]: c["text"] for c in _slot(form, key).candidates}
+    if choice and choice not in options:
+        raise InvalidInput("没有这个选项")
+    part = Part(kind="change", slot=key, words=words, value=value or options.get(choice, ""), choice=choice, sure=True)
+    _advance(s, form, ledger.apply(form, "", [part]))
+
+
+def _slot(form: Form, key: str) -> FormSlot:
+    found = next((x for x in form.slots if x.key == key), None)
+    if found is None:
+        raise NotFound("找不到这一格")
+    return found
 
 
 def answer(s: Session, form_id: str, ask_id: str, *, option: str = "", text: str = "", leave: str = "") -> dict:
@@ -122,19 +165,23 @@ def answer(s: Session, form_id: str, ask_id: str, *, option: str = "", text: str
 
 def offer(s: Session, form_id: str, options: dict[str, list[Option]]) -> dict:
     """交上想好的候选 {格子 key: 候选}，推荐的排前面。交了哪几格收哪几格，还缺的在返回的 need 里继续要。
-    作者不要过的、重复的会去掉；要的格子里一个新的都没有就报错，好重想。候选不用了（他已经自己答了）就不收。"""
+    作者不要过的、重复的会去掉。正问着的那一格一个新的都没有，就把他不要的重新摆出来，让他挑或自己说，总比卡住强。
+    候选不用了（他已经自己答了）就不收。"""
     form = _running(s, form_id)
     if form.state != "suggesting":
         return look(s, form_id)
-    got_new = False
-    for row in ledger.next_move(form).slots:
+    for n, row in enumerate(ledger.next_move(form).slots):
         known = {c["text"] for c in row.candidates}
         if fresh := [o for o in options.get(row.key, ()) if o.text not in known]:
             row.candidates = [*_candidates(row, fresh), *row.candidates]
-            row.halves = [{**h, "used": True} for h in row.halves]
-            got_new = True
-    if not got_new:
-        raise InvalidInput("没有新的候选")
+        elif n == 0 and row.candidates:
+            row.candidates = [{**c, "dropped": False} for c in row.candidates]
+            row.asked = 0  # 当没问过：不然会当他一直不答，由 AI 填上一个他说过不要的
+        elif n == 0:
+            raise InvalidInput("还没有想出选项，请重试")
+        else:
+            continue
+        row.halves = [{**h, "used": True} for h in row.halves]
     return _advance(s, form)
 
 
@@ -239,5 +286,7 @@ def _turn(form: Form, move: Move, heard: Heard, by_ai=(), notes=()) -> dict:
             "notes": [{"id": n.id, "kind": n.kind, "words": n.words, "origin": n.origin} for n in notes],
             "asks": heard.asks,
             "works": heard.works,
+            "left": heard.left,
+            "revised": [],
         },
     }

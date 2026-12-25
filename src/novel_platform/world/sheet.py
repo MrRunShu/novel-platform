@@ -3,6 +3,7 @@
 给模型看时每条编一个短号（e1、e2……），不让它抄随机的 id；resolve 把编号对回引用并查一遍，apply 落库。
 """
 
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,7 +15,6 @@ from novel_platform.errors import AgentOutputError, InvalidInput, describe_error
 from novel_platform.storage import (
     abilities,
     author_notes,
-    changes,
     chapterstore,
     entries,
     ids,
@@ -69,10 +69,13 @@ class PowerSystem(Reply):
         return {**self.model_dump(), "layers": [{"name": name} for name in self.layers]}
 
 
+_NUMBER = re.compile(r"(?<![A-Za-z0-9])[a-z]\d+(?![A-Za-z0-9])")
+
+
 class Sheet:
     def __init__(self, s: Session) -> None:
         view = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
-        mine = authors_own(s)
+        mine = set(s.scalars(select(Entry.id).where(Entry.mine)))
         self.entries = {f"e{n}": {**x, "mine": x["id"] in mine} for n, x in enumerate(view.entries, 1)}
         self.systems = view.systems
         self.people = view.people
@@ -89,6 +92,10 @@ class Sheet:
         x = self.entries[no]
         marks = "".join(f" · {mark}" for mark, on in (("备用", x["spare"]), ("作者写的", x["mine"])) if on)
         return f"[{no}{marks}] " + setting_text.whole({**x, "pending": False, "later": ""})
+
+    def named(self, text: str) -> str:
+        """写给作者看的话里，模型顺手写的编号换成名字。"""
+        return without_numbers(text, {no: f"「{x['name']}」" for no, x in self.entries.items()})
 
     def roster(self) -> str:
         """只有名字和一句话的名单。"""
@@ -138,10 +145,9 @@ class Sheet:
             if lost := [x for x in op.links or [] if x and x not in self.entries and x not in known]:
                 problems.append(f"「{what}」的 links 指着不存在的：{'、'.join(lost)}")
             links = [self.entries[x]["ref"] if x in self.entries else x for x in op.links or [] if x]
-            kind = self.kinds.get(op.kind, {}).get("id", "")
             rules = [r for r in op.rules or [] if r]
             ref = target["ref"] if target else ""
-            out.append({**op.model_dump(), "ref": ref, "kind": kind, "links": links, "rules": rules})
+            out.append({**op.model_dump(), "ref": ref, "links": links, "rules": rules, "note": self.named(op.note)})
         if problems:
             raise AgentOutputError("；".join(problems))
         return out
@@ -150,23 +156,46 @@ class Sheet:
 def background(s: Session, novel_id: str) -> str:
     """每次调用都带的：作者说过的话，和已经定下的流派、路数、基调。"""
     said = author_words(s)
+    said += [f"他不要的条目，别再提：{x['name']}" for x in setting_edit.rejected(s)]
     said += [f"不要：{n.rule or n.words}" for n in author_notes.alive(s, author_notes.NO) if n.state == author_notes.ON]
     tags = novels.get_book(s, novel_id).tags
     labels = (("genre", "流派"), ("power", "力量的路数"), ("tone", "基调"))
     fixed = [f"{label}：{tags[key]}" for key, label in labels if tags.get(key)]
-    return "## 作者说过的\n" + _listed(said) + "\n\n## 已经定下的\n" + _listed(fixed)
+    return "## 作者说过的\n" + _listed([flat(x) for x in said]) + "\n\n## 已经定下的\n" + _listed(fixed)
 
 
-def author_words(s: Session) -> list[str]:
-    first = [n.words for n in author_notes.alive(s, author_notes.FIRST)]
-    labels = ((author_notes.WANT, "一定要有"), (author_notes.KEEP, "想到过"), (author_notes.THEME, "想表达"))
+def author_words(s: Session, *, labelled: bool = True) -> list[str]:
+    """作者说过、还算数的话。他改了主意，被换掉的那几句从第一句话里也去掉。"""
+    notes = {kind: author_notes.alive(s, kind) for kind in (author_notes.FIRST, *_LABELS)}
+    dropped = [n.words for n in notes[author_notes.KEEP] if n.origin == "replaced"]
+    first = [n.words for n in notes[author_notes.FIRST]]
+    for old in dropped:
+        first = [x.replace(old, "") for x in first]
     later = [
-        f"{label}：{n.words}"
-        for kind, label in labels
-        for n in author_notes.alive(s, kind)
+        (label, n.words)
+        for kind, label in _LABELS.items()
+        for n in notes[kind]
         if n.origin in ("said", "unsorted") and not any(n.words in x for x in first)
     ]
-    return [*(f"开书时说：{x}" for x in first), *later]
+    said = [*(("开书时说", x) for x in first if x.strip(" ，。,.")), *later]
+    return [f"{label}：{words}" if labelled else words for label, words in said]
+
+
+_LABELS = {author_notes.WANT: "一定要有", author_notes.KEEP: "想到过", author_notes.THEME: "想表达"}
+
+
+def flat(text: str) -> str:
+    """压成一行：作者话里的换行和标题，拼进提示词以后会被当成提示词自己的。"""
+    return " ".join(text.split())
+
+
+def without_numbers(node, names: dict[str, str]):
+    """写给作者看的话里，模型顺手写的编号（e3、t1）换成名字。"""
+    if isinstance(node, dict):
+        return {k: without_numbers(v, names) for k, v in node.items()}
+    if isinstance(node, list):
+        return [without_numbers(x, names) for x in node]
+    return _NUMBER.sub(lambda m: names.get(m[0], m[0]), node) if isinstance(node, str) else node
 
 
 def _listed(lines: list[str]) -> str:
@@ -183,15 +212,18 @@ def refs_by_name(s: Session) -> dict[str, str]:
 
 def apply(s: Session, ops: list[dict]) -> list[dict]:
     """把 resolve 过的改动写成待确认的，返回真的动了的 [{ref, name, was, note, mine}]，was 是改名前的名字，
-    mine 是动了作者自己写的。已经删了、被作者拒绝过的跳过。"""
-    mine, done, to_link = authors_own(s), [], []
+    mine 是动了作者自己写的。已经删了的、作者不要过的跳过。"""
+    done, to_link = [], []
+    kind_ids = {k["name"]: k["id"] for k in kinds.list_kinds(s)}
+    unwanted = {x["name"] for x in setting_edit.rejected(s)}
     for op in ops:
+        links, mine = op["links"], False
         if op["op"] == "add":
-            if op["name"] in refs_by_name(s):  # 等作者选的时候，他自己写了一条同名的
+            if op["name"] in refs_by_name(s) or op["name"] in unwanted:
                 continue
             made = entries.create(
                 s,
-                op["kind"],
+                kind_ids[op["kind"]],
                 op["name"],
                 intro=op["intro"],
                 rules=op["rules"],
@@ -205,19 +237,18 @@ def apply(s: Session, ops: list[dict]) -> list[dict]:
             row = s.get(Entry, _id_of(ref))
             if row is None or row.state == REJECTED:
                 continue
-            was = row.name
+            was, mine = row.name, row.mine
             changed = {cell: op[cell] for cell in ("name", "intro") if op[cell]} | {"change_note": op["note"]}
             if op["op"] == "off":
                 changed = {"spare": True, "change_note": op["note"]}
             setting_edit.propose(s, ref, changed, rules=op["rules"] or None)
-        if op["links"]:
-            to_link.append((ref, op["links"]))
-        name = op["name"] or was
-        done.append({"ref": ref, "name": name, "was": was, "note": op["note"], "mine": _id_of(ref) in mine})
+        if links:
+            to_link.append((ref, links))
+        done.append({"ref": ref, "name": op["name"] or was, "was": was, "note": op["note"], "mine": mine})
     named = refs_by_name(s)  # 都建好了再连：互相指着的两条都要先在
     for ref, links in to_link:
         found = [named.get(x, x) for x in links]
-        setting_edit.propose(s, ref, {"links": [x for x in found if x in named.values()]})
+        entries.link(s, _id_of(ref), [x for x in found if x in named.values()])
     return done
 
 
@@ -229,20 +260,21 @@ def put_systems(root: Path, novel_id: str, new: list[dict], *, clear: bool = Fal
     """放进几套力量体系，换掉同名的；clear 是连别的也拿走。作者动过的留着，和留着的同名的不放。
     要在 novels.session_with_files 里面调：整份存一次，和旁边的写入算一个事务。"""
     stored = abilities.get_abilities(root, novel_id)
-    with novels.session(root, novel_id) as s:
-        touched = bool(changes.touched_by_author(s, "books", "abilities"))
-    # 作者改的是整份，看不出动了哪一套：和哪份模板都不一样的，就当是他动过的
-    untouched = [x for t in library.templates(root) for x in library.bare_systems(t.systems)] if touched else None
-    coming, names = library.bare_systems(new), {x["name"] for x in new}
-    kept = [
-        x
-        for x, bare in zip(stored["systems"], library.bare_systems(stored["systems"]))
-        if bare in coming or (untouched is not None and bare not in untouched) or not (clear or x["name"] in names)
-    ]
+    kept = systems_kept(stored["systems"], new, clear=clear)
     here = {x["name"] for x in kept}
     systems = [*kept, *(x for x in new if x["name"] not in here)]
     if systems != stored["systems"]:
-        abilities.put_abilities(root, novel_id, {**stored, "systems": systems})
+        abilities.put_abilities(root, novel_id, {**stored, "systems": systems}, by_author=False)
+
+
+def systems_kept(stored: list[dict], new: list[dict], *, clear: bool) -> list[dict]:
+    """照 put_systems 的规矩放进 new 时，现在的哪几套会留着。"""
+    coming, names = library.bare_systems(new), {x["name"] for x in new}
+    return [
+        x
+        for x, bare in zip(stored, library.bare_systems(stored))
+        if x["mine"] or bare in coming or not (clear or x["name"] in names)
+    ]
 
 
 def check_systems(systems: list[PowerSystem]) -> list[dict]:
@@ -256,19 +288,16 @@ def check_systems(systems: list[PowerSystem]) -> list[dict]:
 # ---- 谁写的、点头 ----
 
 
-def authors_own(s: Session) -> set[str]:
-    """作者自己写的、亲手改过的条目 id。"""
-    written = s.scalars(select(Entry.id).where(Entry.source == "self"))
-    return {*written, *changes.touched_by_author(s, "entries")}
+WORLD, PEOPLE = (Entry, EntryRule), (Character, PersonItem)
 
 
-def accept_all(s: Session, *, but_authors: bool) -> None:
-    """待确认的条目和人物全部收下。but_authors 是没有经作者点头：动了他自己写的那几条，仍然留着等他。"""
-    spared = authors_own(s) if but_authors else set()
-    for model in (Entry, EntryRule, Character, PersonItem):
+def accept_all(s: Session, what: tuple[type, ...], *, but_authors: bool) -> None:
+    """what（WORLD 或 PEOPLE）里待确认的全部收下。but_authors 是没有经作者点头：动了他自己写的那几条，仍然留着等他。"""
+    spared = set(s.scalars(select(Entry.id).where(Entry.mine))) if but_authors else set()
+    for model in what:
         for row in s.scalars(select(model).where(model.state == PENDING)):
             if (row.entry_id if model is EntryRule else row.id) not in spared:
-                setting_edit.accept(s, row.id)
+                setting_edit.accept(s, row.id, by_author=not but_authors)
 
 
 def refuse_if_written(s: Session) -> None:

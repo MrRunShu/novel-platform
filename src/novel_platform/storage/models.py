@@ -47,6 +47,8 @@ class Book(Base):
     tags: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # {genre 流派, power 力量的路数, tone 基调}
+    # 写法四格 {person, distance, romance, limits}，读写在 book_style.py
+    style: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     # 一句话融合的方案，还没写进书，一本书一份；形状见 world/blend.py。没有是 None
     blend_plan: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
     # 融合以后对不上、等作者一条条定的地方；形状见 world/check.py
@@ -453,6 +455,8 @@ class Entry(Base):
     template_id: Mapped[str] = mapped_column(Text, default="")
     template_text: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 模板里的原样
     change_note: Mapped[str] = mapped_column(Text, default="")  # 本书改了它的什么
+    # 作者写的、亲手改过的、点头收下的：换模板、融合都留着它。由存取它的函数记，见 setting_fields.settle
+    mine: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     from_step: Mapped[str] = mapped_column(Text, default="")  # 推演到哪一步冒出来的（步的 id）
     state: Mapped[str] = mapped_column(Text, default="")
     # AI 改了已有的条目、等作者点头时：改之前的样子（形状见 setting_edit）。空＝这一条是新写的
@@ -495,6 +499,7 @@ class Character(Base):
     spare: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str] = mapped_column(Text, default="self")  # self / ai
     from_step: Mapped[str] = mapped_column(Text, default="")
+    mine: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 同 Entry.mine
     state: Mapped[str] = mapped_column(Text, default="")
     prev: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
     created: Mapped[str] = mapped_column(Text, default="")

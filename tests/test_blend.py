@@ -17,7 +17,9 @@ from novel_platform.storage import (
     setting_edit,
 )
 from novel_platform.world import build, library
-from novel_platform.world.blend import BOTH, POWERS, Blending
+from novel_platform.world.blend import Blending
+from novel_platform.world.blend_plan import BOTH
+from novel_platform.world.build import POWERS
 
 KINDS = [b.name for b in kinds.BUILTIN.values()]
 
@@ -27,6 +29,7 @@ def plan_reply(rows=None, gives=("t2",), **more):
     full = {k: rows.get(k, ("t1", "")) for k in [*KINDS, POWERS]}
     return {
         "world": "车队停下来建城。",
+        "bone": "照车队赶路",
         "rows": {k: {"from": source, "what": what} for k, (source, what) in full.items()},
         "gives": {no: f"{no} 给的" for no in gives},
         "clashes": ["停下会出事和建城合不来"],
@@ -34,17 +37,31 @@ def plan_reply(rows=None, gives=("t2",), **more):
     }
 
 
+def items_reply(text):
+    """要合写的每一类给一条；力量体系合写就新加一路。"""
+    asked = re.findall(r"^- ([^，]+)，写成：", text.split("## 要合写的")[1].split("## 模板里原来的")[0], re.MULTILINE)
+    ladder = {"name": "城主", "steps": [{"name": "守夜", "text": "看门"}, {"name": "筑墙", "text": "修墙"}]}
+    return {
+        "items": {k: [{"name": f"新{k}", "text": f"{k}的一句话"}] for k in asked if k != POWERS},
+        "ladder": ladder if POWERS in asked else None,
+    }
+
+
 def write_reply(text):
     """照要写的类别各写一条；要写力量体系就写一套。"""
     asked = re.findall(r"^- ([^：]+)：", text.split("## 类别")[1].split("## 力量体系")[0], re.MULTILINE)
-    systems = [{"name": "城级", "layers": ["级"], "items": [{"name": "村"}]}] if text.endswith("要写") else []
+    systems = (
+        [{"name": "城级", "layers": ["级"], "items": [{"name": "守夜"}, {"name": "筑墙"}]}]
+        if text.endswith("要写")
+        else []
+    )
     return {"entries": {k: [{"name": f"新{k}", "intro": "合写的"}] for k in asked}, "systems": systems}
 
 
 class Mixer(Run):
     def __init__(self, root, template="road", **replies):
-        roles = {"blend_plan": plan_reply(), "world_base": write_reply}
-        super().__init__(root, usual(**roles, **replies))
+        roles = {"blend_plan": plan_reply(), "blend_items": items_reply, "world_base": write_reply}
+        super().__init__(root, usual(**{**roles, **replies}))
         if template:
             lay_all(root, self.nid, library.get(root, template))
 
@@ -81,8 +98,14 @@ def test_a_plan_changes_nothing_in_the_book_and_survives_a_restart(tmp_path):
     before = run.state()
     plan = run.plan()["plan"]
     assert run.state() == before
-    assert plan["world"] == "车队停下来建城。" and plan["gives"] == {"lord": "t2 给的"}
-    assert plan["rows"]["威胁"] == {"from": BOTH, "what": "诡异每晚攻城", "by": "ai"}
+    assert plan["world"] == "车队停下来建城。" and plan["gives"] == {"lord": "「领主流」 给的"}
+    assert plan["bone"] == "照车队赶路" and (plan["say"], plan["notes"]) == ("停下来建城", [])
+    threat = plan["rows"]["威胁"]
+    assert (threat["from"], threat["auto"], threat["by"], threat["what"]) == (BOTH, BOTH, "ai", "诡异每晚攻城")
+    assert threat["items"] == [{"name": "新威胁", "text": "威胁的一句话"}]
+    assert threat["gives"] == {"road": "诡异各有规则、敲窗客、迷路雾等 4 条", "lord": "野外的怪物、怪物潮、别的领主"}
+    assert plan["rows"]["地点"]["items"] == [] and plan["ladder"] is None
+    assert "诡异每晚攻城" in run.ai.asked("blend_items")[0] and run.seen["job"]["detail"]["stage"] == 2
     assert (plan["rows"]["地点"]["from"], plan["rows"][POWERS]["from"]) == ("lord", "road")
     assert set(plan["rows"]) == {*KINDS, POWERS}
     text = run.ai.asked("blend_plan")[0]
@@ -115,10 +138,12 @@ def test_changing_a_source_asks_no_model_and_survives_another_try(tmp_path):
         run.go("set_source", "地点", "jp")
     run.ai.replies["blend_plan"] = plan_reply({"历史": ("合写", "城的来历")}, world="新的一段。")
     plan = run.go("redo", "再阴森一点")["plan"]
-    assert (plan["world"], plan["words"]) == ("新的一段。", ["停下来建城", "再阴森一点"])
-    assert (plan["rows"]["威胁"]["from"], plan["rows"]["威胁"]["by"]) == ("lord", "author")
+    assert (plan["world"], plan["say"], plan["notes"]) == ("新的一段。", "停下来建城", ["再阴森一点"])
+    threat = plan["rows"]["威胁"]
+    assert (threat["from"], threat["by"], threat["auto"]) == ("lord", "author", BOTH), "还知道 AI 原来怎么安排"
     assert (plan["rows"]["历史"]["from"], plan["rows"]["历史"]["what"]) == (BOTH, "城的来历")
     text = run.ai.asked("blend_plan")[1]
+    assert "- 地点：t2" in text and "照最后一句改" in text, "重来时带上上一份各类怎么来"
     assert "威胁：t1、t2 里有。作者定了：t2" in text and "作者定了：合写" in text and "车队停下来建城。" in text
 
 
@@ -153,7 +178,7 @@ def test_a_stopped_plan_can_be_tried_again(tmp_path):
         run.blend.adopt(run.nid)
     run.ai.replies["blend_plan"] = plan_reply()
     plan = run.go("redo")["plan"]
-    assert plan["rows"] and plan["words"] == ["停下来建城"]
+    assert plan["rows"] and (plan["say"], plan["notes"]) == ("停下来建城", [])
 
 
 def test_the_choice_he_made_in_a_template_is_the_one_blended(tmp_path):
@@ -191,7 +216,7 @@ def test_adopting_writes_only_the_mixed_kinds_and_one_undo_takes_it_all_back(tmp
     assert not any(x.get("pending") for k in KINDS if k not in ("威胁", "地点") for x in by_kind[k])
     assert now["plan"] is None
     done = now["job"]["detail"]["done"]
-    assert done["entries"] == 1 + len(lord)
+    assert (done["entries"], done["kept"]) == (1 + len(lord), 0)
     assert "停下会出事和建城合不来" in run.ai.asked("world_check")[0], "方案里说的对不上，查的时候带上"
     assert changes.undo(tmp_path, run.nid, done["change_id"]) == {"done": True, "lost": [], "kept": []}
     assert run.state() == before
@@ -204,12 +229,12 @@ def test_what_the_author_wrote_changed_or_agreed_to_stays(tmp_path):
         entries.create(s, kinds.THREAT, "我写的", intro="一字不动")
         setting_edit.propose(s, guest, {"intro": "AI 改过、我点了头"})
         setting_edit.propose(s, knock, {"intro": "AI 改了、没点头"})
-    with changes.recording(tmp_path, run.nid, who="user"), run.session() as s:
+    with run.session() as s:
         setting_edit.edit(s, fog, {"intro": "我改的雾"})
         setting_edit.accept(s, guest.partition(":")[2])
     kept = {n: run.entry(n) for n in ("我写的", "迷路雾", "劫道的人")}
-    run.plan()
-    run.go("adopt")
+    assert run.plan()["kept"] == 3
+    assert run.go("adopt")["job"]["detail"]["done"]["kept"] == 3
     threats = {x["name"] for x in run.view().entries if x["kind"] == "威胁"}
     assert threats == {"我写的", "迷路雾", "劫道的人", "新威胁"}
     for name, was in kept.items():
@@ -371,3 +396,109 @@ def test_picking_a_kind_moves_links_to_the_new_entry_of_the_same_name(tmp_path):
     build.lay(tmp_path, run.nid, {"力量与规则": fake})
     new = run.ref("魔法")
     assert linked and all(new in [y["ref"] for y in run.entry(n)["links"]] for n in linked)
+
+
+def test_what_gets_written_is_what_he_nodded_to(tmp_path):
+    """模型想另写一套：退回去重写，两次都不照方案就算没成，书不变。"""
+    run = Mixer(tmp_path)
+    run.ai.replies["blend_plan"] = plan_reply({POWERS: ("合写", "新加一路")})
+    plan = run.plan()["plan"]
+    assert [x["name"] for x in plan["ladder"]["steps"]] == ["守夜", "筑墙"]
+    before = run.state()
+    other = {"entries": {"威胁": [{"name": "另一样", "intro": "没商量过"}]}, "systems": []}
+    run.ai.replies["world_base"] = lambda t: write_reply(t) if t.endswith("要写") else other
+    assert run.go("adopt")["job"]["state"] == "failed" and run.state() == before
+    text = run.ai.asked("world_base")
+    assert "- 新威胁：威胁的一句话" in text[1] and "名字照抄：新威胁" in text[2]
+    wrong = {
+        "entries": {},
+        "systems": [{"name": "城级", "layers": ["级"], "items": [{"name": "筑墙"}, {"name": "守夜"}]}],
+    }
+    run.ai.replies["world_base"] = wrong
+    assert run.go("adopt")["job"]["state"] == "failed"
+    assert "从低到高" in run.ai.asked("world_base")[-1]
+
+
+def test_a_kind_he_turned_into_a_mix_himself_is_left_to_the_writing(tmp_path):
+    run = Mixer(tmp_path)
+    run.plan()
+    row = run.go("set_source", "历史", BOTH)["plan"]["rows"]["历史"]
+    assert (row["what"], row["items"], row["auto"]) == ("", [], "road")
+    run.go("adopt")
+    assert run.entry("新历史")
+
+
+def test_names_in_the_plan_do_not_repeat(tmp_path):
+    same = {"items": {"威胁": [{"name": "主角的领地", "text": "撞了领主流的地点"}]}}
+    replies = iter([same, {"items": {"威胁": [{"name": "攻城夜", "text": "一句"}]}}])
+    run = Mixer(tmp_path, blend_items=lambda t: next(replies))
+    assert run.plan()["plan"]["rows"]["威胁"]["items"][0]["name"] == "攻城夜"
+
+
+def test_nothing_mixed_means_no_second_call(tmp_path):
+    run = Mixer(tmp_path)
+    run.ai.replies["blend_plan"] = plan_reply({"威胁": ("t2", "")})
+    run.plan()
+    assert run.ai.asked("blend_items") == []
+
+
+def test_blending_while_a_question_is_out_is_not_washed_away_by_the_answer(tmp_path):
+    """选了模板、正答它自带的问题时去融合：采纳以后那个问题作废，接着走也不会再铺一遍。"""
+    run = Mixer(tmp_path, template=None)
+    run.do("use", "jp")
+    assert run.now["step"] == "branch"
+    run.plan()
+    run.go("adopt")
+    assert run.now["question"] is None
+    before = [x["name"] for x in run.view().entries]
+    assert run.do("resume")["step"] == "twist"
+    assert [x["name"] for x in run.view().entries] == before
+
+
+def test_picking_a_kind_before_the_world_is_laid_settles_the_world_too(tmp_path):
+    run = Mixer(tmp_path, template=None)
+    run.do("use", "jp")
+    run.go("pick", "lord", [kinds.PLACE])
+    assert run.do("resume")["step"] == "twist"
+    assert {x["kind"] for x in run.view().entries} == {"地点"}
+
+
+def test_a_check_that_failed_after_a_pick_can_be_run_again(tmp_path):
+    run = Mixer(tmp_path)
+    run.ai.replies["world_check"] = "写坏了"
+    assert run.go("pick", "lord", [kinds.PLACE])["job"]["state"] == "failed"
+    run.ai.replies["world_check"] = {"clashes": []}
+    assert run.go("look_again")["job"]["state"] == "done"
+    assert "主角的领地" in [x["name"] for x in run.view().entries]
+
+
+def test_a_fix_lands_on_the_entry_it_was_about(tmp_path):
+    """查打架那会儿作者自己加了一条同名的：改法仍落在说的那一条上。辅模板带来的种类里加一条也行。"""
+    donor = Run(tmp_path)
+    lay_all(tmp_path, donor.nid, library.get(tmp_path, "jp"))
+    with donor.session() as s:
+        entries.create(s, kinds.create(s, "天气", "什么天"), "黑雨", intro="雨")
+    fog = library.save_own(tmp_path, donor.nid, "雾港", [])
+    run = Mixer(tmp_path)
+    reply = plan_reply()
+    reply["rows"]["地点"] = {"from": "t3", "what": ""}
+    reply["rows"]["天气"] = {"from": "t2", "what": ""}
+    reply["gives"]["t3"] = "地点"
+    run.ai.replies["blend_plan"] = reply
+
+    def found(text):
+        with run.session() as s:
+            entries.create(s, kinds.PLACE, "主角的领地", intro="我自己加的")
+        wild = numbers(text)["野外"]
+        ops = [
+            edit(text, "野外", intro="改了野外"),
+            {"op": "add", "kind": "天气", "name": "白雾", "intro": "雾", "note": "加"},
+        ]
+        return {"clashes": [{"ids": [wild], "what": "撞", "fixes": [{"text": "改", "ops": ops}]}]}
+
+    run.ai.replies["world_check"] = found
+    run.plan(aux=[fog.id, "lord"])
+    (one,) = run.go("adopt")["clashes"]
+    run.go("settle", one["id"], 0)
+    assert run.entry("野外")["intro"] == "改了野外" and run.entry("白雾")["kind"] == "天气"
+    assert run.entry("主角的领地")["intro"] == "我自己加的"

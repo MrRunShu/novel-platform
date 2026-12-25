@@ -27,9 +27,9 @@ _POSITIONS = {
 }
 _SHELF_TABLES = ("volumes", "cards")
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
-_NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapshot", "ai_touched"}
+_NOT_CONTENT = {"position", "updated_at", "state", "mine", "pending", "entered", "snapshot", "ai_touched"}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
-_SILENT = {"position", "updated_at", "entered", "ai_touched", "marks"}
+_SILENT = {"position", "updated_at", "mine", "entered", "ai_touched", "marks"}
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 _VIEW_ONLY = {"seen_chapters", "jobs"}  # 只记“看过”、“干到哪了”，不算挂在章、卡下面的东西
 _LOGS = {"change_log", "changes"}

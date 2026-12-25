@@ -17,6 +17,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.storage import kinds, novels, setting_view, timeline
 from novel_platform.storage.abilities import Abilities, get_abilities
+from novel_platform.storage.book_style import Style
 from novel_platform.storage.files import write_text
 from novel_platform.storage.setting_fields import Name
 
@@ -82,6 +83,7 @@ class Template(BaseModel):
     kinds: list[OwnKind] = []
     entries: dict[str, list[TemplateEntry]]  # 种类的名字 -> 条目
     systems: list[dict] = []  # 形状见 abilities.System
+    style: Style | None = None  # 只有 AI 现写的有：顺带猜的写法
 
     def choose(self, picked: Collection[str] = ()) -> "Template":
         """自带的问题答完以后的样子：没选中的选项，它的条目去掉。没答的按推荐的算。铺进书、给模型看之前都要先选。"""
@@ -185,7 +187,7 @@ def bare_systems(systems: list[dict]) -> list[dict]:
 
     def bare(node):
         if isinstance(node, dict):
-            return {k: bare(v) for k, v in node.items() if k not in ("id", "predecessor")}
+            return {k: bare(v) for k, v in node.items() if k not in ("id", "predecessor", "mine")}
         return [bare(x) for x in node] if isinstance(node, list) else node
 
     return bare(Abilities(systems=systems).model_dump(mode="json")["systems"])

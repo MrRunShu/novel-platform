@@ -363,6 +363,7 @@ def test_models_have_the_documented_columns():
         "pitch_step",
         "world_template",
         "tags",
+        "style",
         "blend_plan",
         "world_clashes",
     ]

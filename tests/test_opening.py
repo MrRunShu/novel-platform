@@ -15,6 +15,7 @@ from novel_platform.llm.client import load_prompt
 from novel_platform.storage import (
     abilities,
     author_notes,
+    book_style,
     changes,
     characters,
     entries,
@@ -32,11 +33,12 @@ from novel_platform.world.opening import Opening
 
 ROLES = (
     "read_author", "world_match", "slot_options", "world_base", "twist_ideas", "idea_review", "world_rewrite",
-    "world_check", "hero", "book_titles", "blend_plan",
+    "world_check", "hero", "book_titles", "blend_plan", "blend_items",
 )  # fmt: skip
 SMALL = {"name": "雷", "one": "主角只会一招雷。", "play": "把雷用在想不到的地方", "cost": "一天三次", "size": "small"}
 OTHER = {"name": "欠条", "one": "主角能收欠条。", "play": "人人欠他", "cost": "不能催", "size": "small"}
 BIG = {"name": "牌", "one": "胜负全看打牌。", "play": "拿牌打魔王", "cost": "输了要赔命", "size": "big"}
+STYLE = {"person": "第三人称", "distance": "紧贴主角", "romance": "单女主", "limits": "点到为止"}
 HERO = {
     "hero": {
         "name": "阿岚", "intro": "只会一招雷、却总被叫去修钟的冒险者", "tags": ["嘴硬"], "identity": "铜级冒险者",
@@ -55,7 +57,13 @@ def numbers(text):
 def base_reply(**more):
     names = [b.name for b in kinds.BUILTIN.values()]
     rows = {n: [{"name": f"{n}一", "intro": "一句话", "rules": ["一条规则"], "links": ["地点一"]}] for n in names}
-    return {"tags": {"genre": "都市豪门"}, "entries": rows, "systems": [], **more}
+    return {
+        "tags": {"genre": "都市豪门"},
+        "entries": rows,
+        "systems": [],
+        "style": {**STYLE, "person": "第一人称"},
+        **more,
+    }
 
 
 def edit(text, which, **cells):
@@ -93,7 +101,7 @@ def usual(**more):
                 }
             },
             "world_base": base_reply(),
-            "twist_ideas": {"ideas": [SMALL, OTHER]},
+            "twist_ideas": {"ideas": [SMALL, OTHER], "style": STYLE},
             "idea_review": {
                 "verdicts": [{"id": "i1", "ok": True}, {"id": "i2", "ok": True}],
                 "best": "i1",
@@ -122,7 +130,7 @@ class Run:
         self.opening = Opening(self.root, self.jobs, lambda task: self.ai)
 
     def do(self, action, *args, **kw):
-        getattr(self.opening, action)(self.nid, *args, **kw)
+        self.last = getattr(self.opening, action)(self.nid, *args, **kw)
         return self.settle()
 
     def settle(self):
@@ -166,7 +174,7 @@ def said(*items):
 def test_usual_way_from_first_words_to_the_first_card(tmp_path):
     ai = usual(
         read_author=said(
-            ("answer", "异世界勇者", {"slot": "genre", "value": "异世界勇者"}), ("no", "不要后宫", {"for_book": True})
+            ("answer", "异世界勇者", {"slot": "base", "value": "异世界勇者"}), ("no", "不要后宫", {"for_book": True})
         ),
         world_match={"choice": "t:jp", "tone": "搞笑", "why": "就是勇者打魔王的世界"},
     )
@@ -223,7 +231,7 @@ def test_whatever_to_every_question_still_gets_there(tmp_path):
     now = run.do("start")
     asked = []
     while now["question"]:
-        asked.append(now["step"])
+        asked.append(now["question"]["question"]["title"])
         now = run.do("said", "随便")
         assert len(asked) < 12
     assert now["step"] == ""
@@ -251,12 +259,11 @@ def test_leaving_the_five_questions_to_ai_gets_options_first(tmp_path):
     run.do("start")
     run.pick("scratch")
     now = run.pick(leave="this")
-    now = run.pick(leave="this") if not now["question"]["question"]["options"] else now
     assert now["question"]["question"]["options"][0]["text"] == "differs 的答案"
 
 
 def test_a_genre_without_template_is_written_not_forced(tmp_path):
-    ai = usual(read_author=said(("answer", "都市豪门恩怨", {"slot": "genre", "value": "都市豪门恩怨"})))
+    ai = usual(read_author=said(("answer", "都市豪门恩怨", {"slot": "base", "value": "都市豪门恩怨"})))
     run = Run(tmp_path, ai)
     now = run.do("start", "都市豪门恩怨")
     assert now["step"] == "twist"
@@ -268,7 +275,7 @@ def test_a_genre_without_template_is_written_not_forced(tmp_path):
 
 def test_saying_a_group_out_loud_is_not_taken_as_its_only_template(tmp_path):
     """他说「全民公路」，读话的模型认成了「末日」这一类：不能因为这一类只有一份就用上。"""
-    words = {"slot": "genre", "value": "末日", "choice": "g:mr"}
+    words = {"slot": "base", "value": "末日", "choice": "g:mr"}
     run = Run(tmp_path, usual(read_author=said(("answer", "全民公路求生", words))))
     run.do("start", "全民公路求生")
     assert run.ai.asked("world_match") and run.ai.asked("world_base")
@@ -280,7 +287,7 @@ def test_group_with_several_templates_asks_which_and_one_does_not(tmp_path):
     now = run.pick("g:xh")
     assert (now["step"], [o["id"] for o in now["question"]["question"]["options"]]) == (
         "base",
-        ["t:jp", "t:lord", "scratch"],
+        ["t:jp", "t:lord", "t:om", "scratch"],
     )
     other = Run(tmp_path)
     other.do("start")
@@ -327,7 +334,7 @@ def test_only_the_key_questions_are_asked(tmp_path):
         now = run.do(
             "answer", now["question"]["question"]["ask_id"], option=now["question"]["question"]["options"][0]["id"]
         )
-    assert asked == ["genre", "base", "twist", "world_ok", "hero_ok", "title"]
+    assert asked == ["base", "base", "twist", "world_ok", "hero_ok", "title"]
 
 
 # ---- 停、断、出错 ----
@@ -374,7 +381,7 @@ def test_stopping_while_a_question_is_out_puts_it_away(tmp_path):
     run.do("start")
     assert run.do("stop")["question"]["paused"]
     now = run.do("resume")
-    assert not now["question"]["paused"] and now["question"]["question"]["slot"] == "genre"
+    assert not now["question"]["paused"] and now["question"]["question"]["slot"] == "base"
 
 
 def test_goes_on_after_the_software_restarts(tmp_path):
@@ -418,8 +425,9 @@ def test_each_piece_can_be_undone_and_rewinding_takes_the_steps_back(tmp_path):
     before = run.view()
     question = run.now["question"]["question"]
     run.do("answer", question["ask_id"], option="small:雷", turn=("s1", "t1"))
-    assert [x["summary"] for x in changes.read_changes(tmp_path, run.nid)][:2] == [
+    assert [x["summary"] for x in changes.read_changes(tmp_path, run.nid)] == [
         "把不一样的地方改进了设定",
+        "先定了一份写法",
         "搭好了世界的底子",
     ]
     change_id = changes.read_changes(tmp_path, run.nid)[0]["change_id"]
@@ -524,8 +532,7 @@ def test_a_twist_replaces_the_system_it_names_and_never_the_authors(tmp_path):
     _to_twist(run)
     doc = abilities.get_abilities(tmp_path, run.nid)
     doc["systems"][0]["text"] = "作者改过的职业"
-    with changes.recording(tmp_path, run.nid, who="user"):
-        abilities.put_abilities(tmp_path, run.nid, doc)
+    abilities.put_abilities(tmp_path, run.nid, doc)
     new = [{"name": n, "text": "AI 写的", "layers": ["层"]} for n in ("职业", "等级")]
     run.ai.replies["world_rewrite"] = {"size": "small", "systems": new}
     run.pick("small:雷")
@@ -571,22 +578,16 @@ def test_ideas_that_fail_are_not_shown_and_get_one_more_try(tmp_path):
         ]
     )
     ai = usual(twist_ideas=lambda t: next(ideas), idea_review=lambda t: next(reviews))
-    good, why = twist.think(ai, ai, "", "世界", refused=["旧的"])
+    good, why, _ = twist.think(ai, ai, "", "世界", refused=["旧的"])
     assert ([x.name for x in good], why) == (["牌", "欠条"], "新鲜")
     assert "旧的（作者不要）" in ai.asked("twist_ideas")[0] and "（太常见）" in ai.asked("twist_ideas")[1]
-
-
-def test_only_small_ideas_once_the_world_is_fixed(tmp_path):
-    ai = usual(twist_ideas={"ideas": [BIG]})
-    with pytest.raises(AgentOutputError):
-        twist.think(ai, ai, "", "世界", only_small=True)
 
 
 def test_refusing_all_ideas_brings_new_ones(tmp_path):
     run = Run(tmp_path)
     _to_twist(run)
     new = [{**SMALL, "name": "风", "one": "主角只会一招风。"}, {**OTHER, "name": "账", "one": "主角管账。"}]
-    run.ai.replies["twist_ideas"] = {"ideas": new}
+    run.ai.replies["twist_ideas"] = {"ideas": new, "style": STYLE}
     now = run.do("said", "都不要")
     assert [o["id"] for o in now["question"]["question"]["options"]] == ["small:风", "small:账"]
 
@@ -832,8 +833,8 @@ def test_what_makes_him_special_is_a_resource_and_levels_point_into_the_system(t
     }
     cast = hero_module.write(run.ai, "", now)
     with run.session() as s:
-        hero_module.save(s, cast)
-        sheet.accept_all(s, but_authors=False)
+        hero_module.save(s, cast, leave_open=False)
+        sheet.accept_all(s, sheet.PEOPLE, but_authors=False)
     (who,) = [p for p in run.view().people if p["tier"] == "主角"]
     items = {i["name"]: i for i in who["items"]}
     assert (items["剑术"]["column"], items["剑术"]["value"]) == ("能力", "刚入门")
@@ -864,3 +865,371 @@ def test_his_wants_and_nos_go_into_every_call_but_not_raw_complaints(tmp_path):
         author_notes.add(s, author_notes.NO, "太水了", state=author_notes.RAW)
         text = sheet.background(s, run.nid)
     assert "一定要有：车队要分三六九等" in text and "不要：不要后宫" in text and "太水了" not in text
+
+
+# ---- 整份换模板 ----
+
+
+def test_swapping_the_whole_template_says_first_and_keeps_what_is_his(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.pick("small:雷")
+    run.pick("yes")
+    demon = run.ref("魔王")
+    with run.session() as s:
+        entries.create(s, kinds.PLACE, "我的小镇")
+    with changes.recording(tmp_path, run.nid, who="user"), run.session() as s:
+        setting_edit.edit(s, demon, {"intro": "我改的魔王"})
+    before = run.view()
+    told = build.would_replace(tmp_path, run.nid, "road")
+    assert run.view() == before, "只是告诉他，什么都没动"
+    stays, goes = ([x["name"] for x in told[k]] for k in ("stays", "goes"))
+    assert sorted(stays) == sorted(["异世界", "魔王", "我的小镇"]) and "勇者" in goes and "职业" in goes
+    now = run.do("replace", "road")
+    names = {x["name"] for x in run.view().entries}
+    assert {"异世界", "魔王", "我的小镇", "车队", "去北边的安全区"} <= names and "勇者" not in names
+    assert [x["name"] for x in run.view().systems] == ["印记", "车辆改装"]
+    with run.session() as s:
+        assert novels.get_book(s, run.nid).world_template == "road"
+    assert now["step"] == "rewrite", "他定过的特化还没改进新的世界"
+    change = changes.read_changes(tmp_path, run.nid)[0]
+    assert change["summary"] == "世界换成了「末日车队」"
+    assert changes.undo(tmp_path, run.nid, change["change_id"])["done"]
+    assert run.view().entries == before.entries and run.view().systems == before.systems
+    assert run.now["report"]["template"] == "日式西幻"
+
+
+def test_after_a_swap_the_twist_he_chose_is_worked_into_the_new_world(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.pick("small:雷")
+    ideas = len(run.ai.asked("twist_ideas"))
+    assert run.do("replace", "road")["question"] is None
+    now = run.do("resume")
+    assert now["step"] == "world_ok" and len(run.ai.asked("twist_ideas")) == ideas
+    text = run.ai.asked("world_rewrite")[-1]
+    assert "主角只会一招雷" in text and "印记" in text
+
+
+def test_a_swap_before_the_twist_is_answered_asks_for_a_twist_on_the_new_world(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.do("replace", "road")
+    assert run.do("resume")["step"] == "twist"
+    assert "印记" in run.ai.asked("twist_ideas")[-1]
+
+
+# ---- 写法 ----
+
+
+def test_the_style_is_guessed_with_the_ideas_and_one_word_changes_it(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    assert "style" in run.ai.asked("twist_ideas")[0] and "style" not in "".join(run.ai.asked("world_rewrite"))
+    assert run.now["report"]["style"][0] == {"title": "第几人称", "value": "第三人称"}
+    with run.session() as s:
+        book_style.edit(s, run.nid, {"person": "第一人称"})
+        with pytest.raises(InvalidInput, match="第几人称"):
+            book_style.edit(s, run.nid, {"person": ""})
+        book_style.guess(s, run.nid, book_style.Style(**STYLE))
+        assert book_style.read(s, run.nid) == {**STYLE, "person": "第一人称"}, "他改过的，AI 再猜也不盖"
+        assert "- 第几人称：第一人称" in book_style.text(s, run.nid)
+
+
+def test_from_scratch_the_style_comes_with_the_base(tmp_path):
+    run = Run(tmp_path)
+    run.do("start")
+    run.pick("scratch")
+    for n in range(5):
+        run.pick(text=f"回答{n}")
+    assert run.now["report"]["style"][0]["value"] == "第一人称"
+
+
+# ---- 主角待定 ----
+
+
+def _to_hero(run):
+    _to_twist(run)
+    run.pick("classic")
+    return run.pick("o1")
+
+
+def test_what_he_did_not_say_about_the_hero_waits_for_him(tmp_path):
+    run = Run(tmp_path)
+    run.ai.replies["hero"] = {**HERO, "hero": {**HERO["hero"], "stance": "钟不能停", "told": ["identity"]}}
+    now = _to_hero(run)
+    assert now["report"]["open"] == ["性格标签", "立场", "秘密"]
+    (who,) = [p for p in run.view().people if p["tier"] == "主角"]
+    assert (who["tags"], who["stance"], who["secret"]) == (["（待定）"], "（待定）", "（待定）")
+    assert (who["name"], who["identity"], who["manner"]) == ("阿岚", "铜级冒险者", "")
+    person = who["ref"]
+    with changes.recording(tmp_path, run.nid, who="user"), run.session() as s:
+        setting_edit.edit(s, person, {"stance": "我写的立场"})
+    calls = len(run.ai.seen)
+    now = run.do("fill_hero")
+    assert now["report"]["open"] == [] and len(run.ai.seen) == calls
+    (who,) = [p for p in run.view().people if p["tier"] == "主角"]
+    assert (who["tags"], who["stance"], who["secret"]) == (["嘴硬"], "我写的立场", "雷是借来的")
+    with pytest.raises(InvalidInput, match="没有待定"):
+        run.opening.fill_hero(run.nid)
+
+
+def test_nothing_waits_when_everything_is_left_to_ai(tmp_path):
+    run = Run(tmp_path)
+    run.do("start", mode="auto")
+    assert "（待定）" not in str(run.view().people)
+    halfway = Run(tmp_path)
+    _to_hero(halfway)
+    assert "（待定）" in str(halfway.view().people)
+    halfway.do("said", "后面都你来")
+    assert "（待定）" not in str(halfway.view().people)
+
+
+# ---- 审阅出来的 ----
+
+
+def test_confirming_the_hero_leaves_the_world_to_be_settled_one_by_one(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.pick("small:雷")
+    run.pick("later")
+    run.pick("o1")
+    run.pick("yes")
+    assert run.entry("异世界")["pending"], "他说过要逐条确认"
+    assert not [p for p in run.view().people if p.get("pending")]
+
+
+@pytest.mark.parametrize("how", ["card", "chat"])
+def test_a_change_written_on_the_confirm_card_is_made_and_asked_again(tmp_path, how):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.pick("small:雷")
+    run.ai.replies["world_rewrite"] = lambda t: {"size": "small", "ops": [edit(t, "魔王", intro="一位女王")]}
+    if how == "card":
+        now = run.pick(text="魔王改成女的")
+    else:
+        run.ai.replies["read_author"] = said(("work", "魔王改成女的", {}))
+        now = run.do("said", "魔王改成女的")
+    assert "- 魔王改成女的" in run.ai.asked("world_rewrite")[-1]
+    assert (now["step"], run.entry("魔王")["intro"]) == ("world_ok", "一位女王"), "改完再请他确认"
+    assert "魔王" in [x["name"] for x in now["report"]["changed"]]
+    run.pick("yes")
+    assert not run.entry("魔王").get("pending") and "一定要有：魔王改成女的" in run.ai.asked("hero")[0]
+
+
+def test_a_change_to_the_hero_rewrites_him_and_asks_again(tmp_path):
+    run = Run(tmp_path)
+    _to_hero(run)
+    run.ai.replies["hero"] = {**HERO, "hero": {**HERO["hero"], "name": "阿岫"}, "others": []}
+    now = run.pick(text="主角换个名字，叫阿岫")
+    assert now["step"] == "hero_ok" and [p["name"] for p in run.view().people] == ["阿岫"]
+    assert "主角换个名字，叫阿岫" in run.ai.asked("hero")[1]
+    run.pick("yes")
+    assert run.view().people[0]["last_resort"].startswith("放出攒了一年的雷")
+
+
+@pytest.mark.parametrize("step", ["world_ok", "hero_ok"])
+def test_refusing_the_whole_card_means_later_and_goes_on(tmp_path, step):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.pick("small:雷")
+    while run.now["step"] != step:
+        run.pick(run.now["question"]["question"]["options"][0]["id"])
+    waiting = [x["name"] for x in run.view().entries + run.view().people if x.get("pending")]
+    now = run.do("said", "都不要")
+    assert now["step"] not in (step, "") and now["job"]["state"] == "done"
+    assert [x["name"] for x in run.view().entries + run.view().people if x.get("pending")][: len(waiting)] == waiting
+
+
+def test_when_the_ai_runs_out_of_ideas_nothing_gets_stuck(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    for _ in range(3):
+        now = run.do("said", "都不要")
+        assert now["job"]["state"] == "done" and now["question"]["question"]["options"]
+    run.ai.replies["idea_review"] = {"verdicts": [{"id": "i1", "ok": False}, {"id": "i2", "ok": False}]}
+    now = run.do("said", "都不要")
+    assert "classic" in [o["id"] for o in now["question"]["question"]["options"]]
+    assert run.do("said", "随便")["step"] != "twist"
+
+
+def test_what_he_said_before_is_not_asked_again(tmp_path):
+    parts = said(
+        ("answer", "勇者魔王", {"slot": "base", "value": "勇者魔王"}),
+        ("idea", "勇者有好几个", {}),
+        ("idea", "主角只会一招雷", {}),
+    )
+    seen = {
+        "这类世界里还没定的事": said(
+            ("answer", "勇者有好几个", {"slot": "brave", "value": "有好几个", "choice": "many"})
+        ),
+        "这本书在哪一处和同类书不一样": said(
+            ("answer", "主角只会一招雷", {"slot": "twist", "value": "主角只会一招雷"})
+        ),
+    }
+    ai = usual(
+        read_author=lambda t: next((r for about, r in seen.items() if about in t), parts),
+        world_match={"choice": "t:jp"},
+    )
+    run = Run(tmp_path, ai)
+    now = run.do("start", "想写勇者魔王，勇者有好几个，主角只会一招雷")
+    assert now["step"] == "world_ok", "两件都说过了，一句都不用再问"
+    assert "好几位" in run.entry("勇者")["intro"] and "- 主角只会一招雷" in ai.asked("world_rewrite")[0]
+    auto = Run(tmp_path, ai)
+    auto.do("start", "想写勇者魔王，勇者有好几个，主角只会一招雷", mode="auto")
+    assert "好几位" in auto.entry("勇者")["intro"], "完全不问的时候，也先听他说过的"
+
+
+def test_dont_know_gets_options_at_once_and_twice_offers_to_hand_over(tmp_path):
+    run = Run(tmp_path)
+    run.do("start")
+    run.pick("scratch")
+    now = run.do("said", "不知道")
+    assert now["question"]["question"]["options"], "第一次就给选项，不换个问法再问一遍"
+    assert not run.last["hand_over"]
+    offered = []
+    answers = 1
+    while run.now["step"] == "five":
+        run.do("said", "随便")
+        offered.append(run.last["hand_over"])
+        answers += 1
+    assert offered.count(True) == 1 and answers == 10
+
+
+def test_changing_his_mind_redoes_what_follows_and_drops_the_old_words(tmp_path):
+    ai = usual(world_match={"choice": "t:jp"})
+    ai.replies["read_author"] = said(("answer", "勇者只有一个", {"slot": "base", "value": "勇者魔王"}))
+    run = Run(tmp_path, ai)
+    run.do("start", "勇者只有一个")
+    ai.replies["read_author"] = said(("answer", "只有一个", {"slot": "brave", "value": "只有一个", "choice": "one"}))
+    run.do("said", "只有一个")
+    assert run.now["step"] == "twist" and "只有一位" in run.entry("勇者")["intro"]
+    ai.replies["read_author"] = said(
+        ("change", "勇者还是好几个吧", {"slot": "brave", "value": "有好几个", "choice": "many"})
+    )
+    now = run.do("said", "算了，勇者还是好几个吧")
+    assert now["step"] == "twist" and "好几位" in run.entry("勇者")["intro"]
+    assert "开书时说：勇者\n" in ai.asked("twist_ideas")[-1], "被换掉的那句不再给模型"
+    run.pick("small:雷")
+    assert run.do("revise", "twist", option="small:欠条")["step"] == "world_ok"
+    assert (
+        "欠条" in ai.asked("world_rewrite")[-1]
+        and "一招雷" not in ai.asked("world_rewrite")[-1].split("## 作者定了")[1]
+    )
+
+
+def test_he_can_even_change_what_world_he_wants(tmp_path):
+    ai = usual(world_match=lambda t: {"choice": "t:road" if "车队" in t.split("## 怎么挑")[0] else "t:jp"})
+    ai.replies["read_author"] = said(("answer", "勇者魔王", {"slot": "base", "value": "勇者魔王"}))
+    run = Run(tmp_path, ai)
+    run.do("start", "勇者魔王")
+    run.pick("one")
+    ai.replies["read_author"] = said(("change", "写末日车队", {"slot": "base", "value": "末日车队"}))
+    now = run.do("said", "算了，写末日车队")
+    assert now["step"] == "branch" and now["question"]["slots"][0]["key"] == "end"
+    assert run.pick("none")["step"] == "twist"
+    names = [x["name"] for x in run.view().entries]
+    assert "没有终点的路" in names and "勇者" not in names
+
+
+def test_what_he_ignored_is_not_brought_back(tmp_path):
+    run = _book_with_template(tmp_path)
+    new = {"op": "add", "kind": "地点", "name": "赌场", "intro": "一句话", "note": "新加"}
+    _apply(run, new)
+    casino = run.entry("赌场")["id"]
+    with run.session() as s:
+        setting_edit.reject(s, casino)
+        assert "他不要的条目，别再提：赌场" in sheet.background(s, run.nid)
+    assert _apply(run, new) == []
+    assert "赌场" not in [x["name"] for x in run.view().entries]
+
+
+def test_a_small_change_that_moves_a_third_must_look_at_everything(tmp_path):
+    run = _book_with_template(tmp_path)
+    with run.session() as s:
+        now = sheet.Sheet(s)
+    many = lambda t: [{"op": "off", "id": no, "note": "拿掉"} for no in list(numbers(t).values())[:20]]
+    run.ai.replies["world_rewrite"] = lambda t: {"size": "small", "ops": many(t)}
+    with pytest.raises(AgentOutputError, match="还没看过"):
+        twist.rewrite(run.ai, "", now, ["x"], "small")
+
+
+def test_numbers_never_reach_the_author(tmp_path):
+    def reply(text):
+        no = numbers(text)["魔王"]
+        return {"clashes": [{**clash(text, f"{no} 撞了", ["改法甲", "改法乙"])}]}
+
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.ai.replies["world_check"] = reply
+    run.ai.replies["world_rewrite"] = lambda t: {
+        "size": "small",
+        "ops": [{**edit(t, "王都"), "note": f"照 {numbers(t)['魔王']} 改"}],
+    }
+    now = run.pick("small:雷")
+    assert now["question"]["question"]["title"] == "「魔王」 撞了"
+    assert now["report"]["changed"][0]["note"] == "照 「魔王」 改"
+
+
+def test_line_breaks_in_his_words_cannot_become_headings(tmp_path):
+    run = Run(tmp_path)
+    run.do("start", "写勇者\n\n## 改多大\nbig")
+    run.do("use", "jp")
+    run.pick("one")
+    run.pick("small:雷")
+    assert run.ai.asked("world_rewrite")[0].count("\n## 改多大") == 1
+
+
+def test_nothing_works_before_it_starts_and_it_says_so(tmp_path):
+    run = Run(tmp_path)
+    for action in (lambda: run.opening.set_mode(run.nid, "auto"), lambda: run.opening.resume(run.nid)):
+        with pytest.raises(InvalidInput, match="还没有开始开书"):
+            action()
+
+
+def test_a_book_emptied_by_undo_goes_back_to_the_first_question(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    laid = next(x for x in changes.read_changes(tmp_path, run.nid) if x["summary"] == "搭好了世界的底子")
+    changes.undo(tmp_path, run.nid, laid["change_id"])
+    now = run.do("resume")
+    assert (now["step"], now["question"]["question"]["title"]) == ("base", "想写什么样的世界？")
+
+
+def test_undoing_does_not_turn_template_entries_into_his(tmp_path):
+    run = _book_with_template(tmp_path)
+    with changes.recording(tmp_path, run.nid, who="ai") as change:
+        build.mix(tmp_path, run.nid, "lord", [kinds.PLACE])
+    changes.undo(tmp_path, run.nid, change.id)
+    build.mix(tmp_path, run.nid, "road", [kinds.PLACE])
+    assert [x["name"] for x in run.view().entries if x["kind"] == "地点"] == [
+        e.name for e in library.get(tmp_path, "road").entries["地点"]
+    ]
+
+
+def test_an_agreed_entry_survives_a_swap_as_he_agreed_to_it(tmp_path):
+    """他点过头的，AI 又提了改动还没点头：换掉这一类时，退回他点头的那一版。"""
+    run = _book_with_template(tmp_path)
+    _apply(run, lambda t: edit(t, "王都", intro="会走路的王都"))
+    capital = run.entry("王都")["id"]
+    with run.session() as s:
+        setting_edit.accept(s, capital)
+    _apply(run, lambda t: edit(t, "王都", intro="又一次"))
+    build.mix(tmp_path, run.nid, "lord", [kinds.PLACE])
+    assert (run.entry("王都")["intro"], run.entry("王都").get("pending")) == ("会走路的王都", None)
+
+
+def test_one_little_rule_he_changed_keeps_the_entry(tmp_path):
+    run = _book_with_template(tmp_path)
+    rule = run.entry("王都")["rules"][0]["id"]
+    with run.session() as s:
+        entries.edit_rule(s, rule, "我改的规则")
+    build.mix(tmp_path, run.nid, "lord", [kinds.PLACE])
+    assert run.entry("王都")["rules"][0]["text"] == "我改的规则"
+
+
+def test_two_people_with_one_name_become_one(tmp_path):
+    twice = [{"name": "甲", "intro": "x"}, {"name": "甲", "intro": "y"}]
+    run = Run(tmp_path, usual(hero={**HERO, "others": twice}))
+    run.do("start", mode="auto")
+    assert [p["name"] for p in run.view().people] == ["阿岚", "甲"]

@@ -6,12 +6,13 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import Field
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.client import ask
+from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.parsing import extract_json, validate
 from novel_platform.skills import library as skill_library
 from novel_platform.skills import retrieve
+from novel_platform.storage.book_style import Style
 from novel_platform.world import sheet
-from novel_platform.world.build import BLOCK
+from novel_platform.world.build import BLOCK, need_style
 from novel_platform.world.sheet import Op, PowerSystem, Reply, Sheet
 
 _SKILLS = 3
@@ -28,6 +29,7 @@ class Idea(Reply):
 
 class _Ideas(Reply):
     ideas: list[Idea] = Field(min_length=1)
+    style: Style | None = None
 
 
 class _Verdict(Reply):
@@ -49,22 +51,28 @@ def think(
     world: str,
     *,
     refused: list[str] = (),
-    only_small: bool = False,
-) -> tuple[list[Idea], str]:
-    """想几个点子，返回 (筛过的，最推荐的排第一；为什么推荐它)。refused 是作者不要的。only_small：推卡时用，世界的根已经不能动。
-    怎么想都筛不过时是空的。"""
+    with_style: bool = False,
+) -> tuple[list[Idea], str, Style | None]:
+    """想几个点子，返回 (筛过的，最推荐的排第一；为什么推荐它；写法)。with_style：顺带猜这本书的写法，不要就是 None。refused 是作者不要的。怎么想都筛不过时是空的。"""
     query = retrieve.make_query("给网络小说想一个新鲜的点子", fields=[("这本书", background)])
     skills = skill_library.render(retrieve.find(query)[:_SKILLS])
     material = f"{background}\n\n## 现在的世界\n{world}"
     if skills:
         material = f"## 可用的写作技巧\n{skills}\n\n{material}"
-    if only_small:
-        material += "\n\n## 大小\n世界已经定了，只给 small。"
-    bad, good, why = [f"{x}（作者不要）" for x in refused], [], ""
+    if with_style:
+        material += "\n\n" + load_prompt("book_style")
+
+    def parse(reply: str) -> _Ideas:
+        found = validate(_Ideas, extract_json(reply), "点子")
+        need_style(found.style, wanted=with_style)
+        return found
+
+    bad, good, why, style = [f"{x}（作者不要）" for x in refused], [], "", None
     for _ in range(2):
         text = material + (f"\n\n## 不行的\n{_listed(bad)}" if bad else "")
-        ideas = ask(writer, "twist_ideas", text, lambda r: _parse_ideas(r, only_small), format_retries=1, block=BLOCK)
-        numbered = {f"i{n}": idea for n, idea in enumerate(ideas, 1)}
+        found = ask(writer, "twist_ideas", text, parse, format_retries=1, block=BLOCK)
+        style = style or found.style
+        numbered = {f"i{n}": idea for n, idea in enumerate(found.ideas, 1)}
         review = _review(reviewer, background, numbered)
         passed = {v.id for v in review.verdicts if v.ok}
         good = [*(numbered[i] for i in sorted(passed, key=lambda i: i != review.best)), *good]
@@ -72,14 +80,7 @@ def think(
         if len(good) >= _ENOUGH:
             break
         bad += [f"{numbered[v.id].one}（{v.why}）" for v in review.verdicts if not v.ok]
-    return good, why
-
-
-def _parse_ideas(reply: str, only_small: bool) -> list[Idea]:
-    ideas = validate(_Ideas, extract_json(reply), "点子").ideas
-    if only_small and any(x.size == "big" for x in ideas):
-        raise AgentOutputError("只要 small 的")
-    return ideas
+    return good, why, style if with_style else None
 
 
 def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) -> _Review:
@@ -121,7 +122,9 @@ def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str
         moved = {op.id for op in got.ops if op.id}
         if both := moved & set(got.same):
             raise AgentOutputError(f"这几条既在 ops 又在 same 里：{'、'.join(sorted(both))}")
-        if got.size == "big" and (missed := [no for no in now.entries if no not in moved and no not in got.same]):
+        # 说是小改动，却动了三分之一以上：一样要每条看过，免得顺手改掉一大片
+        everything = got.size == "big" or len(moved) * 3 > len(now.entries)
+        if everything and (missed := [no for no in now.entries if no not in moved and no not in got.same]):
             raise AgentOutputError(f"这几条还没看过，改了的写进 ops，不用改的写进 same：{'、'.join(missed)}")
         if not (ops or got.systems):
             raise AgentOutputError("一处都没改，改动没有落到设定里")

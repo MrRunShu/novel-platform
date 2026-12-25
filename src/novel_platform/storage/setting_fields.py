@@ -88,7 +88,7 @@ def ref_of(row) -> str:
     return ids.make_ref(next(kind for kind, model in MODELS.items() if isinstance(row, model)), row.id)
 
 
-def settle(s: Session, row) -> None:
+def settle(s: Session, row, *, by_author: bool = True) -> None:
     """作者亲手动了 AI 提的一样东西（条目、人物、小规则、人物的一项、一次变化），就算收下：不然他之后点「忽略」，
     会把自己改的也丢掉。变化说的那一项或小规则跟着收下；动了小规则，AI 对整条的改动也跟着收下，还原时会连它一起换掉。"""
     if row.state == PENDING:
@@ -97,8 +97,9 @@ def settle(s: Session, row) -> None:
             row.prev = None
     if isinstance(row, (Entry, Character)):
         row.updated_at = stamp()
+        row.mine = row.mine or by_author
     elif isinstance(row, EntryRule):
-        settle(s, s.get(Entry, row.entry_id))
+        settle(s, s.get(Entry, row.entry_id), by_author=by_author)
     elif isinstance(row, SettingChange) and (row.item_id or row.rule_id):
         holder = s.get(PersonItem, row.item_id) if row.item_id else s.get(EntryRule, row.rule_id)
         holder.state = ""
