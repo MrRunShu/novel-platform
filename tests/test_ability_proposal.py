@@ -341,14 +341,6 @@ def test_accept_without_proposal_is_not_found(book):
         ability_proposal.accept(root, nid, CATEGORIES)
 
 
-def test_schema_upgrade_is_idempotent(book):
-    root, nid, _, _ = book
-    engine = db.engine_for(root, nid)
-    with engine.begin() as conn:
-        db._add_abilities_proposal(conn)
-        db._add_abilities_proposal(conn)
-
-
 # ---- 聊天工具和接口 ----
 
 

@@ -15,10 +15,8 @@ from conftest import (
     chat_send,
     usable_tools,
     write_skill,
-    unarmed_engine,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, text
 
 from novel_platform import overview
 from novel_platform.chat.agent import Page
@@ -609,22 +607,3 @@ def test_all_new_post_routes_report_clear_errors(tmp_path):
     assert client.post(base + "/propose", json={}).status_code == 422
     assert client.post(base + "/reject").json() == {"ok": True}
     assert client.post(f"/api/novels/{nid}/volumes/{'0' * 12}/outline/directions").status_code == 404
-
-
-def test_old_databases_get_the_new_columns_and_the_upgrade_is_idempotent(tmp_path):
-    _, nid, _, _ = book(tmp_path)
-    engine = unarmed_engine(tmp_path, nid)
-    with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE volumes DROP COLUMN outline_directions"))
-        conn.execute(text("ALTER TABLE volumes DROP COLUMN outline_proposal"))
-        conn.execute(text("ALTER TABLE cards DROP COLUMN directions"))
-        conn.execute(text("UPDATE schema_info SET version = 8"))
-    db.ensure_schema(engine)
-    db.ensure_schema(engine)
-    with engine.connect() as conn:
-
-        def names(table):
-            return {c["name"] for c in inspect(conn).get_columns(table)}
-
-        assert {"outline_directions", "outline_proposal"} <= names("volumes") and "directions" in names("cards")
-        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1

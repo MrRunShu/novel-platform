@@ -21,7 +21,14 @@ from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).parent
 REPO = HERE.parent.parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+import this_copy
+
+try:
+    this_copy.check()
+except SystemExit as wrong_copy:  # 退出码 1 留给「发现了溢出」
+    print(wrong_copy, file=sys.stderr)
+    sys.exit(2)
 import stress_book
 
 SCAN_JS = (HERE / "scan.js").read_text(encoding="utf-8")
@@ -105,9 +112,13 @@ def print_table(rows: list[tuple[str, dict]]) -> None:
 
 def main() -> int:
     server = None
-    with tempfile.TemporaryDirectory() as tmp:
+    # 清不掉临时目录不算检查失败，也不许盖住真正的出错原因：.venv 里的 python.exe 是个转接程序，
+    # 停掉它之后真正的服务进程要晚一点才退，那一会儿日志文件还被占着
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         data_dir = Path(tmp) / "data"
         data_dir.mkdir()
+        skills_dir = Path(tmp) / "skills"
+        skills_dir.mkdir()
         log = Path(tmp) / "app.log"
         with log.open("w", encoding="utf-8") as log_file:
             try:
@@ -126,7 +137,15 @@ def main() -> int:
                         str(port),
                     ],
                     cwd=REPO,
-                    env={**os.environ, "DATA_DIR": str(data_dir)},
+                    # 起的是这一份代码；技巧库指到空文件夹、密钥置空：不建向量索引，不碰真库，不调真接口
+                    env={
+                        **os.environ,
+                        "PYTHONPATH": str(this_copy.SRC),
+                        "DATA_DIR": str(data_dir),
+                        "SKILLS_DIR": str(skills_dir),
+                        "DEEPSEEK_API_KEY": "",
+                        "GOOGLE_API_KEY": "",
+                    },
                     stdout=log_file,
                     stderr=subprocess.STDOUT,
                 )

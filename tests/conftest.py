@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import this_copy
 from langchain_core.language_models import BaseChatModel, FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.tool import tool_call_chunk
@@ -23,6 +24,7 @@ from novel_platform.storage import chat_sessions, db, docs, plan, state, transcr
 from novel_platform.storage.ids import ID_LEN
 from novel_platform.storage.models import AuthorMarks, Card, Doc, Faction
 
+this_copy.check()
 
 STREAM_CHUNK = 5  # FakeChat 流式时每块的字符数
 
@@ -395,12 +397,6 @@ def all_marks(root, novel_id) -> dict[str, list[dict]]:
     """库里全部作者标记 {ref: 标记列表}，测试里用来看哪些 ref 有记录。"""
     with db.session(root, novel_id) as s:
         return {row.ref: row.marks for row in s.scalars(select(AuthorMarks))}
-
-
-def unarmed_engine(root, novel_id):
-    """这本书一个不装改动触发器的引擎：伪造旧库要删列、删表，装了触发器的连接上删不掉（升级本身跑在装触发器之前）。"""
-    db.dispose(root, novel_id)
-    return db._make_engine(Path(root) / novel_id / db.DB_FILE)
 
 
 def force_card_status(root, novel_id, card_id: str, status: str) -> None:

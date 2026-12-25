@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import shutil
 import sqlite3
@@ -12,11 +13,12 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import BookVersionError, InvalidInput, NotFound
 from novel_platform.storage import db, turns
 from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
 
+_log = logging.getLogger(__name__)
 FLOW_DB = "flow.db"  # 流程（开书、卷页的固定步骤）的检查点库，在这本书的目录里
 _DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
 _ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
@@ -182,12 +184,16 @@ def list_all(root: Path) -> list[dict]:
             continue
         try:
             meta = get_meta(root, entry.name)
+        except NotFound:  # 目录里没有库，或库里没有书那一行：不是一本书
+            continue
         except (
-            NotFound,
             InvalidInput,
+            BookVersionError,
             OSError,
+            sqlite3.Error,  # 对版本时直接用 sqlite3 读，不是库文件的报在这里
             SQLAlchemyError,
-        ):  # 没有库、库打不开或坏了：跳过，不让一个坏目录拖垮整个列表
+        ) as exc:  # 库打不开、坏了、版本对不上：跳过，不让一本书拖垮整个列表；记一笔，不然这本书只是悄悄不见
+            _log.warning("书架跳过了打不开的书 %s：%s", entry.name, exc)
             continue
         out.append({"novel_id": entry.name, **meta})
     return sorted(out, key=lambda n: n["created_at"])

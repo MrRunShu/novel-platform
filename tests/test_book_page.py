@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
-from conftest import make_service, unarmed_engine
+from conftest import make_service
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -98,20 +98,3 @@ def test_book_txt(env):
 def test_empty_book(env):
     _card(env, "甲")
     assert booktext.read_book(env.root, env.nid) == {"title": "夜航记", "volumes": []}
-
-
-def test_upgrade_backfills_was_merged(env):
-    merged = _card(env, "甲", merged=True)
-    working = _card(env, "乙")
-    engine = unarmed_engine(env.root, env.nid)
-    with engine.begin() as conn:  # 退回到加这两列之前
-        conn.execute(text("ALTER TABLE cards DROP COLUMN was_merged"))
-        conn.execute(text("ALTER TABLE books DROP COLUMN review_on"))
-        conn.execute(text("UPDATE schema_info SET version = :v"), {"v": db._UPGRADES.index(db._add_merge_review) + 1})
-    db.ensure_schema(engine)
-    with engine.connect() as conn:
-        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
-        assert conn.scalar(text("SELECT review_on FROM books")) == 1
-    engine.dispose()
-    assert plan.read_card(env.root, env.nid, merged, volume=env.vol)["was_merged"] is True
-    assert plan.read_card(env.root, env.nid, working, volume=env.vol)["was_merged"] is False

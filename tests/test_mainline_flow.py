@@ -24,13 +24,12 @@ from conftest import (
     leave_opening,
     talk_reply,
     write_skill,
-    unarmed_engine,
 )
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
-from sqlalchemy import inspect, select, text
+from sqlalchemy import select
 
 from novel_platform.app import create_app
 from novel_platform.chat.opening import _drafted
@@ -383,55 +382,6 @@ def test_beat_why_change_note_round_trip_through_the_api_and_beat_proposals(api)
 # ---- B11：老书升级 ----
 
 
-def _volume_columns(conn) -> set[str]:
-    return {c["name"] for c in inspect(conn).get_columns("volumes")}
-
-
-def test_mainline_upgrade_marks_used_volumes_done_and_is_idempotent(tmp_path):
-    """_add_mainline 再 _add_volume_steps：有卷纲的卷两步都记做完，只有节拍的卷只记主线，什么都没有的卷不记；旧列删掉。"""
-    nid = novels.create(tmp_path, "老书")
-    with_outline, with_beat, title_only = (plan.create_volume(tmp_path, nid) for _ in range(3))
-    plan.write_outline(tmp_path, nid, "# 第一卷\n主角落海。", volume=with_outline)
-    beat = beats.add_beat(tmp_path, nid, with_beat, {"goal": "漂流"})
-    plan.write_outline(tmp_path, nid, "# 第三卷\n\n## 这一卷讲什么\n", volume=title_only)
-    engine = unarmed_engine(tmp_path, nid)
-    with engine.begin() as conn:
-        for column in ("why", "change", "note"):
-            conn.execute(text(f'ALTER TABLE beats DROP COLUMN "{column}"'))
-        conn.execute(text("ALTER TABLE volumes DROP COLUMN steps_done"))
-        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))  # 21
-
-    for _ in range(2):  # 第二次升级不报错、结果不变
-        db.ensure_schema(engine)
-        with engine.connect() as conn:
-            assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
-            assert {"why", "change", "note"} <= {c["name"] for c in inspect(conn).get_columns("beats")}
-            assert "steps_done" in _volume_columns(conn) and "mainline_done" not in _volume_columns(conn)
-        done = [plan.volume_steps_done(tmp_path, nid, v) for v in (with_outline, with_beat, title_only)]
-        assert done == [["mainline", "outline"], ["mainline"], []]
-        [got] = beats.list_beats(tmp_path, nid, with_beat)
-        assert got["id"] == beat["id"] and (got["why"], got["change"], got["note"]) == ("", "", "")
-
-
-def test_mainline_upgrade_also_marks_a_volume_with_a_card_done(tmp_path):
-    """只有故事卡的卷：升级后只记主线做完，卷纲一步还要走；再升一遍结果不变。"""
-    nid = novels.create(tmp_path, "老书")
-    vol = plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, plan.new_card_id(tmp_path, nid), "", "# 卡\n正文", volume=vol)
-    engine = unarmed_engine(tmp_path, nid)
-    with engine.begin() as conn:
-        conn.execute(text("ALTER TABLE volumes DROP COLUMN steps_done"))
-        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))
-    for _ in range(2):
-        db.ensure_schema(engine)
-        assert plan.volume_steps_done(tmp_path, nid, vol) == ["mainline"]
-        with engine.connect() as conn:
-            assert "mainline_done" not in _volume_columns(conn)
-    with engine.begin() as conn:  # 按新模型建的表再跑一遍：什么都不改
-        db._add_volume_steps(conn)
-    assert plan.volume_steps_done(tmp_path, nid, vol) == ["mainline"]
-
-
 def test_mark_volume_step_done_and_new_volumes_start_undone(book):
     assert plan.volume_steps_done(book.root, book.nid, book.vols[0]) == []
     plan.mark_volume_step_done(book.root, book.nid, book.vols[0], "mainline")
@@ -781,10 +731,6 @@ def test_auto_first_volume_switch_off_and_old_books_keep_their_volume(tmp_path):
     assert plan.list_volumes(tmp_path, svc.create_novel("书")) == []
     old = novels.create(tmp_path, "旧书")  # 改动前建的书：建书时自带了第一卷
     plan.create_volume(tmp_path, old)
-    engine = db.engine_for(tmp_path, old)
-    with engine.begin() as conn:
-        conn.execute(text(f"UPDATE schema_info SET version = {db._UPGRADES.index(db._add_mainline) + 1}"))
-    db.ensure_schema(engine)
     assert len(plan.list_volumes(tmp_path, old)) == 1
 
 

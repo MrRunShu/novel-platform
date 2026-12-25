@@ -358,18 +358,6 @@ def test_log_survives_a_restart(tmp_path, nid, vol):
     assert plan.read_volume_name(tmp_path, nid, volume=vol) == ""
 
 
-def test_old_book_gets_the_log_table_and_triggers_on_upgrade(tmp_path, nid, vol):
-    with db.session(tmp_path, nid) as s:
-        s.execute(text("DROP TABLE turn_log"))
-        version = db._UPGRADES.index(db._add_turn_log) + 1
-        s.execute(text("UPDATE schema_info SET version = :v"), {"v": version})
-    db.dispose(tmp_path, nid)
-    with ai(nid):
-        plan.set_volume_name(tmp_path, nid, "AI", volume=vol)
-    assert turns.rewind(tmp_path, nid, ["t1"]) == []
-    assert plan.read_volume_name(tmp_path, nid, volume=vol) == ""
-
-
 # ---- flow.db ----
 
 

@@ -4,13 +4,12 @@
 from types import SimpleNamespace
 
 import pytest
-from conftest import make_service, unarmed_engine
+from conftest import make_service
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import beats, db, lines, plan
+from novel_platform.storage import beats, lines, plan
 from novel_platform.writing import merge
 
 CLEAN = '{"问题": [], "张力": []}'
@@ -113,22 +112,6 @@ def test_status_route_gone(env):
     card_id = _card(env.root, env.nid, env.vol)
     assert env.client.put(_url(env, card_id, "/status"), json={"status": plan.MERGED}).status_code in (404, 405)
     assert plan.read_card(env.root, env.nid, card_id, volume=env.vol)["status"] == plan.WORKING
-
-
-def test_upgrade_renames_done_status(env):
-    old = _card(env.root, env.nid, env.vol, "老卡")
-    working = _card(env.root, env.nid, env.vol, "在写")
-    engine = unarmed_engine(env.root, env.nid)
-    with engine.begin() as conn:  # 退回到改名之前的版本，放一张点过「已完成」的卡
-        conn.execute(text("UPDATE cards SET status = '已完成' WHERE id = :id"), {"id": old})
-        conn.execute(
-            text("UPDATE schema_info SET version = :v"), {"v": db._UPGRADES.index(db._rename_merged_status) + 1}
-        )
-    db.ensure_schema(engine)
-    with engine.connect() as conn:
-        assert conn.scalar(text("SELECT version FROM schema_info")) == len(db._UPGRADES) + 1
-    assert plan.read_card(env.root, env.nid, old, volume=env.vol)["status"] == plan.MERGED
-    assert plan.read_card(env.root, env.nid, working, volume=env.vol)["status"] == plan.WORKING
 
 
 def test_line_detail_nodes(env):

@@ -10,6 +10,10 @@ class InvalidInput(NovelPlatformError):
     """调用方给的值不合法：novel_id 的形状不对、设定文件名不认识。"""
 
 
+class BookVersionError(NovelPlatformError):
+    """这本书的库和现在的软件对不上：版本太旧、太新，或升级没做成。消息里写清是哪一种、书有没有被改动。"""
+
+
 # ---- LLM / Agent ----
 class LLMError(NovelPlatformError):
     """调用模型失败（网络、鉴权、空响应）。"""

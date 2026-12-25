@@ -49,6 +49,7 @@ class NoCacheStaticFiles(StaticFiles):
 _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
     errors.InvalidInput: 400,
     errors.NotFound: 404,
+    errors.BookVersionError: 409,
     errors.LLMError: 502,
     errors.AgentOutputError: 502,
 }

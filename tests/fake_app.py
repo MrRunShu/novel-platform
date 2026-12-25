@@ -12,6 +12,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import this_copy
 from conftest import FakeChat, FakeToolChat, ai_message, plan_reply, write_skill
 from fake_embedder import FakeEmbedder
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -24,6 +25,8 @@ from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import beats, chat_sessions, docs, ids, lines, novels, plan, seeds
 from novel_platform.storage.models import Beat
+
+this_copy.check()
 
 ROLES = ("worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")

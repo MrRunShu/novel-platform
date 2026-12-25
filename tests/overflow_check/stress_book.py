@@ -56,8 +56,14 @@ def _titled(titles: list[str], width: int) -> str:
 
 def build(data_dir: Path) -> dict:
     """在 data_dir 里建好压力书，返回拼页面网址要用的各个 id。"""
-    # create_app 从这两个环境变量读数据目录和技巧库目录；技巧库指到空的临时文件夹，免得往真库里写向量缓存
-    wanted = {"DATA_DIR": str(data_dir), "SKILLS_DIR": tempfile.mkdtemp(prefix="stress_skills_")}
+    # create_app 从环境变量读数据目录、技巧库目录和密钥；技巧库指到空的临时文件夹，免得往真库里写向量缓存；
+    # 密钥置空，建压力书不调任何真接口
+    wanted = {
+        "DATA_DIR": str(data_dir),
+        "SKILLS_DIR": tempfile.mkdtemp(prefix="stress_skills_"),
+        "DEEPSEEK_API_KEY": "",
+        "GOOGLE_API_KEY": "",
+    }
     old = {key: os.environ.get(key) for key in wanted}
     os.environ.update(wanted)
     try:
@@ -123,7 +129,7 @@ def build(data_dir: Path) -> dict:
             name = uniq(f * 10 + p, 30, "latin" if p == 2 else "cjk")
             people.append(call("POST", f"{N}/docs/{fid}/people", {"name": name, "body": body})["id"])
 
-    volume = call("GET", N + "/volumes")[0]["id"]
+    volume = call("POST", N + "/volumes")["id"]  # 新书没有自带的卷
     V = f"{N}/volumes/{volume}"
     call("PUT", V, {"name": cjk(30)})
     outline = ["# " + cjk(60), "", cjk(800)]

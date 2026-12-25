@@ -18,6 +18,11 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import this_copy
+
+this_copy.check()
+
 SAID_CHARS, QUERY_SHOWN_CHARS = 80, 200
 
 
