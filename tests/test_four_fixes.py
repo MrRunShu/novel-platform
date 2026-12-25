@@ -4,6 +4,7 @@ import json
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -25,7 +26,7 @@ def _card_row(root, nid, card_id):
 
 @pytest.fixture
 def pending_card(tmp_path):
-    client = TestClient(create_app(Service(tmp_path, lambda: None, GUIDE, plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), GUIDE, plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     card_id = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card_id, "# 新卡\n\n## 核心\n\n旧核心\n\n正文", source="ai", pending="new")
@@ -68,7 +69,7 @@ BODY = "# 入山\n\n## 核心\n\n旧核心\n\n## 故事介绍\n\n旧介绍\n\n##
 
 def _replan_book(tmp_path, responses):
     model = FakeChat(responses=list(responses))
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, BODY)

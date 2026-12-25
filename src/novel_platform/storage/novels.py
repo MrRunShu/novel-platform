@@ -15,36 +15,13 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import BookVersionError, InvalidInput, NotFound
 from novel_platform.storage import changelog, db, filewrites, kinds
-from novel_platform.storage.files import file_lock, now, read_text, write_text
+from novel_platform.storage.files import file_lock, now
 from novel_platform.storage.models import Book
 
 _log = logging.getLogger(__name__)
 FLOW_DB = "flow.db"  # 开书流程的检查点库，在这本书的目录里
 _DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
 _ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
-
-
-# ---- 页面选的模型：root/settings.json（只存提供方和型号，不存密钥）----
-
-
-def read_model_choice(root: Path):
-    """没有文件、读不了、JSON 坏了或字段不对都按"没有选择"返回 None：用户可能手改过。"""
-    try:
-        data = json.loads(read_text(Path(root) / "settings.json"))
-    except (OSError, ValueError, InvalidInput):
-        return None
-    if not isinstance(data, dict):
-        return None
-    provider, model = data.get("provider"), data.get("model")
-    if not (isinstance(provider, str) and isinstance(model, str) and provider and model):
-        return None
-    return {"provider": provider, "model": model}
-
-
-def write_model_choice(root: Path, provider: str, model: str) -> None:
-    root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    write_text(root / "settings.json", json.dumps({"provider": provider, "model": model}, ensure_ascii=False))
 
 
 def _dir(root: Path, novel_id: str) -> Path:

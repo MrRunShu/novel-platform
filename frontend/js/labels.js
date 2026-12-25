@@ -906,3 +906,28 @@ export const BOOK = {
   gap: (title, left) => `故事卡「${title}」${left ? `还有 ${left} 章未写完` : "未写"}`,
   empty: "暂无已写章节",
 };
+
+// 设置页和输入框旁的模型菜单
+export const SETTINGS = {
+  title: "设置",
+  open: "前往设置 ›",
+  providers: "服务商",
+  key: "API 密钥",
+  keyPlaceholder: "请输入 API 密钥",
+  keyFilled: (tail) => (tail ? `•••• •••• ${tail}` : "已填写"),
+  url: "API 地址",
+  verify: "验证并保存",
+  verifying: "验证中…",
+  connected: "已连接",
+  remove: "移除",
+  removeTitle: (name) => `移除 ${name}？`,
+  removeAsk: (name) => `移除后将无法使用 ${name} 的模型，已写好的内容不受影响。`,
+  needPackage: (name) => `需要安装 ${name}，安装后才能连接。`,
+  modelName: "模型名称，需与服务商文档一致",
+  context: "上下文长度，选填",
+  addModel: "添加",
+  noList: "该地址没有提供模型列表，无法验证密钥，也可能是地址不对。请手动添加模型名称。",
+  defaultModel: "默认模型",
+  noModel: "未连接模型",
+  foot: "API 密钥仅保存在本机。费用由服务商收取。",
+};

@@ -2,6 +2,7 @@
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -13,7 +14,7 @@ CARD = fake_id("abc")
 
 @pytest.fixture
 def env(tmp_path):
-    svc = Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     shelf.add_card(tmp_path, nid, CARD, "# 入山\n正文")
     chapters = [{"task": "甲", "end_state": "乙", "knowings": [{"fact": "账本被调包", "who": "读者"}]}]

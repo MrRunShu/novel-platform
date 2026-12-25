@@ -6,9 +6,12 @@ from pathlib import Path
 from typing import Any
 
 import builders
+import keyring
 import pytest
 import this_copy
 from fake_embedder import FakeEmbedder
+from fake_keys import OffLimits
+from fake_models import FakeModels
 from langchain_core.language_models import BaseChatModel, FakeListChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.tool import tool_call_chunk
@@ -16,6 +19,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 from sqlalchemy import select, update
 
+from novel_platform import app
 from novel_platform.chat import memory
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
@@ -37,6 +41,17 @@ def _empty_skill_library(monkeypatch, tmp_path_factory):
     要测技巧库的测试自己 monkeypatch SKILLS_DIR（指向 write_skill 造的临时小库，绝不能指向真库 prompts/skills）。"""
     empty = tmp_path_factory.mktemp("no_skills")
     monkeypatch.setenv("SKILLS_DIR", str(empty))
+
+
+@pytest.fixture(autouse=True)
+def _own_settings_and_keys(monkeypatch, tmp_path_factory):
+    """设置指到临时目录，系统钥匙串一碰就失败：测试绝不能碰用户的那一份。启动时后台的预热也不跑：它会动环境变量，影响后面的测试。"""
+    monkeypatch.setenv("SETTINGS_DIR", str(tmp_path_factory.mktemp("settings")))
+    monkeypatch.setattr(app, "_warm_up", lambda models: None)
+    keyring.set_keyring(OffLimits())
+    OffLimits.touched.clear()
+    yield
+    assert not OffLimits.touched, f"测试碰了系统钥匙串：{OffLimits.touched}"
 
 
 @pytest.fixture(autouse=True)
@@ -391,7 +406,7 @@ def plan_reply(chapters: int = 3, **override) -> str:
 
 def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
     fake = FakeChat(responses=list(responses))
-    return Service(tmp_path, lambda: fake, GUIDE, plan_guide=plan_guide), fake
+    return Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=plan_guide), fake
 
 
 def all_marks(root, novel_id) -> dict[str, list[dict]]:

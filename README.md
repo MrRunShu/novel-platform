@@ -6,11 +6,11 @@ AI 辅助的中文网文写作工具，个人自用。每本小说一个独立�
 
 ```bash
 pip install -e ".[dev]"
-cp .env.example .env        # 填入 DEEPSEEK_API_KEY
+cp .env.example .env        # 可以不改
 uvicorn --factory novel_platform.app:create_app
 ```
 
-打开 http://127.0.0.1:8000 。必须用 `-e`（可编辑安装）：前端文件按源码目录的相对位置找，装进 site-packages 后找不到。
+打开 http://127.0.0.1:8000 ，在左边的「设置」里选服务商、填 API 密钥、选模型，填完立刻能用。密钥存在系统的钥匙串里（Windows 是凭据管理器），不写进任何文件。连上 Google Gemini 才有写作技巧检索，建索引和每次检索都会调用它的向量接口；没连，其余照常。必须用 `-e`（可编辑安装）：前端文件按源码目录的相对位置找，装进 site-packages 后找不到。
 
 前端是 `frontend/` 下的 Vue 3，不用打包、没有 npm：依赖（vue、vue-router、marked、dompurify、fetch-event-source）和字体经 CDN 加载（见 `frontend/index.html` 的 import map），所以**首次打开需要联网**。
 
@@ -18,13 +18,9 @@ uvicorn --factory novel_platform.app:create_app
 
 | 变量 | 含义 |
 |---|---|
-| `DEEPSEEK_API_KEY` | 用 DeepSeek 时必填，调用模型时才检查 |
-| `DEEPSEEK_MODEL` | 默认 `deepseek-chat` |
-| `LLM_PROVIDER` | `deepseek`（默认）或 `google`；页面里也可以切换，选择存在数据目录的 `settings.json`（只存提供方和型号，密钥只在 `.env`） |
-| `GOOGLE_API_KEY`、`GOOGLE_MODEL` | 用 google 时填，型号请查 Google 官方文档 |
-| `GOOGLE_EMBED_MODEL` | 检索写作技巧用的向量模型名，型号请查 Google 官方文档。检索需要 `GOOGLE_API_KEY` 和它，建索引和每次检索都会调用 Google 的向量接口，需要联网；没填就没有写作技巧，其余照常 |
 | `SKILLS_DIR` | 可选。写作技巧库的文件夹，默认是源码里的 `prompts/skills`；向量索引缓存 `.index.npz` 也存在这里面 |
 | `DATA_DIR` | 小说目录，默认 `data/novels`，相对启动时的工作目录 |
+| `SETTINGS_DIR` | 可选。设置放的文件夹，默认在系统的用户目录下（Windows 是 `%LOCALAPPDATA%\novel-platform`） |
 
 ## 目录结构
 
@@ -39,7 +35,8 @@ src/novel_platform/
   errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
   api/              HTTP 路由，只做入口字段校验和转交 service
     books.py          书的内容路由：书架、设定、派系和人物、卷、故事卡、章
-    meta.py           总览、撤销、模板表、模型选择
+    meta.py           总览、撤销、模板表
+    settings.py       设置：服务商、模型分配、自动压缩
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
     lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
     people.py         人物页路由：状态、资源、资源变化
@@ -51,7 +48,10 @@ src/novel_platform/
     question_card.py  聊天问题卡作者回答的形状、校验和整理
     scope.py          scope（world / volume:<卷id> / card:<卡id>）的解析
   llm/              模型与提示词
-    client.py         取模型（DeepSeek / Google）和所有角色共用的一次调用 ask()、模型选择
+    client.py         所有角色共用的一次模型调用 ask()，调用失败的说法
+    providers.py      服务商表和四种接口：建模型、列模型
+    models.py         六项任务各用哪个模型、容量、压缩点
+    skill_search.py   技巧检索的向量接口，跟着 Google 的密钥走
     parsing.py        解析模型回复，验收指导文件
     context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
     usage.py          token 用量记录（模型回调）
@@ -71,7 +71,8 @@ src/novel_platform/
     upgrades.py       每一次升级的具体步骤（STEPS）
     models.py         book.db 的表（SQLAlchemy ORM）
     ids.py            12 位对象 id 的生成与形状校验、引用字符串 类型:id
-    novels.py         小说目录与书对象的增删改查、库会话、聊天的断点库、页面选的模型
+    novels.py         小说目录与书对象的增删改查、库会话、聊天的断点库
+    app_settings.py   全软件一份的设置；API 密钥存进系统钥匙串
     docs.py           设定、派系、人物，派系整份文本与结构的互转
     shelf.py          卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后；卡可以不属于任何卷）
     timeline.py       故事的先后和全书第几章（只读，现算）
@@ -168,8 +169,6 @@ chapters/<章id>.md                  章正文，第一行是 “# 标题”
 
 卷、故事卡、章、设定、派系、人物各有 12 位小写字母数字的随机 id（`storage/ids.py` 的 `ID_LEN`），全书唯一、不变；界面不显示，网址和引用里用。“第 N 卷”“第 N 章”是顺序算出来的，不存。引用统一写成 `类型:id`：`doc:`、`faction:`、`person:`、`outline:<卷id>`、`card:`、`chapter:`（解析在 `storage/refs.py`）。
 
-数据目录根下另有 `settings.json`，记页面选的模型。
-
 旧版软件的书（`book.db` 版本低于 30）不搬过来：书架上列出来、写明原因，点不开，文件夹里什么都不动。
 
 ## 测试与格式化
@@ -209,6 +208,17 @@ ruff format
 | `PUT .../cards/{card_id}/chapters/{chapter_id}` | 手改一章（没写完的章不能改） |
 | `DELETE .../cards/{card_id}/chapters/{chapter_id}` | 删一章，直接删、不能撤销；这张卡正在写章时 400 |
 
+**api/settings.py**（改动都返回改完以后的整份设置；返回里没有密钥）
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /settings` | 服务商、默认模型、六项任务用的模型、自动压缩、技巧检索有没有启用 |
+| `PUT/DELETE /settings/providers/{provider}` | 联网验证密钥后存下（`{key, base_url}`）；移除 |
+| `GET/PUT/DELETE /settings/providers/{provider}/models` | 联网问有哪些模型；加一个模型或改它的上下文长度（`{name, context}`）；移除（`?name=`） |
+| `PUT /settings/providers/{provider}/favorites` | 收藏或取消（`{name, on}`） |
+| `PUT /settings/default`、`PUT /settings/tasks/{task}` | 选模型（`{provider, model}`，任务另有 `effort`）；都空是取消 |
+| `PUT /settings/compact-at` | 自动压缩对话（`{value}`：20／40／60／70／80／90、`"off"`、null 是跟着模型走） |
+
 **api/meta.py**
 
 | 方法与路径 | 说明 |
@@ -216,7 +226,6 @@ ruff format
 | `GET /novels/{id}/overview` | 总览：进度、最近改动、用量、下一步确认卡 |
 | `POST /novels/{id}/changes/{change_id}/undo`、`.../redo` | 撤销一次改动、恢复撤销过的；返回 `{done, lost, kept}`，`done` 为假时什么都没动，确认后带 `{confirm: true}` 再来 |
 | `GET /templates` | 节点模板表 |
-| `GET/PUT /model` | 读、选模型提供方和型号 |
 
 **api/stream.py**（流式接口返回 SSE）
 
@@ -227,6 +236,7 @@ ruff format
 | `POST /novels/{id}/chat/{session_id}` | 聊天发话：`{page_scope, text, quote?, modifier?, notes?, retry?}`，SSE 事件流；page_scope 是作者此刻的页面：`world`、`volume:<卷id>` 或 `card:<卡id>` |
 | `POST /novels/{id}/chat/{session_id}/answer` | 回答聊天里等着的问题卡或确认卡 |
 | `GET /novels/{id}/chat/{session_id}` | 读聊天历史 |
+| `POST /novels/{id}/chat/{session_id}/compact` | 现在就把较早的对话压缩成摘要 |
 
 ## 聊天 agent
 

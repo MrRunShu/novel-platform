@@ -2405,3 +2405,7 @@ p.inplace__text:hover, p.inplace__text:focus-visible { box-shadow: 0 0 0 2px var
 .reader__para { margin: 0; align-self: stretch; line-height: 1.9; white-space: pre-wrap; overflow-wrap: anywhere; }
 .reader__gap { margin: 0; align-self: stretch; padding: 10px 14px; border: 2px dashed var(--dashed); border-radius: 14px; font-size: 14px; color: var(--muted); }
 
+.settings { display: flex; flex-direction: column; gap: 14px; max-width: 560px; }
+.settings__field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--muted); }
+.settings__row { display: flex; align-items: center; gap: 10px; }
+.settings__row .field-input { flex: 1; min-width: 0; }

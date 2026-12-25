@@ -10,6 +10,7 @@ from conftest import (
     usable_tools,
     write_skill,
 )
+from fake_models import FakeModels
 
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
@@ -23,7 +24,7 @@ CARD = "# 入职第一夜\n\n## 核心\n手册多出三页\n\n## 故事介绍\n�
 
 def make(tmp_path, script=()):
     fake = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     return svc, nid, builders.volume(tmp_path, nid), fake
 

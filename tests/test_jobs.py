@@ -12,6 +12,7 @@ import httpx
 import pytest
 import uvicorn
 from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, fake_id
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 
@@ -36,7 +37,7 @@ MSG = [HumanMessage("写")]
 
 
 def _book(tmp_path, model=None, planned=2):
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     nid = builders.book(tmp_path)
     builders.shelf.add_card(tmp_path, nid, CARD, "# 初见\n\n## 核心\n两人相遇")
     for n in range(planned):
@@ -348,7 +349,7 @@ def test_waiting_for_the_author_keeps_the_card_without_a_thread_and_survives_a_r
     row, _, _ = _ask_then_go_on(svc, nid)
     assert row["state"] == "waiting" and row["detail"]["question"]["text"] == "选哪条"
     assert not activity.busy(nid)  # 等几天也不挡着聊天退回
-    again = Service(tmp_path, svc.get_model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    again = Service(tmp_path, svc.models, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     assert _jobs(again, nid) == [row]  # 重启不变
     with pytest.raises(InvalidInput, match="推演停在第 3 步，等你选。请先回答，或先停止推演。"):
         builders.start_write(again, nid, CARD)
@@ -434,7 +435,9 @@ def test_a_new_service_sees_the_unfinished_job_as_interrupted_and_writing_can_go
     assert store.read(tmp_path, nid, job["id"])["state"] == "running"
     saved = chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]
 
-    again = Service(tmp_path, lambda: FakeChat(responses=["接着写完。", "概述", UPDATE]), GUIDE, plan_guide=PLAN_GUIDE)
+    again = Service(
+        tmp_path, FakeModels(lambda: FakeChat(responses=["接着写完。", "概述", UPDATE])), GUIDE, plan_guide=PLAN_GUIDE
+    )
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"], seen["label"]) == (job["id"], "interrupted", "写第 1 章")
     assert "live" not in seen  # 逐字输出只在内存里，重启就没了；已写的在章里
@@ -475,7 +478,9 @@ def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_
     [record] = changes.read_changes(tmp_path, nid)
     assert store.read(tmp_path, nid, job["id"])["detail"]["change_id"] == record["change_id"]
 
-    again = Service(tmp_path, lambda: FakeChat(responses=["概述", UPDATE][at - 1 :]), GUIDE, plan_guide=PLAN_GUIDE)
+    again = Service(
+        tmp_path, FakeModels(lambda: FakeChat(responses=["概述", UPDATE][at - 1 :])), GUIDE, plan_guide=PLAN_GUIDE
+    )
     assert [j["state"] for j in _jobs(again, nid)] == ["interrupted"]
     assert again.retry_chapter_update(nid, CARD, chapter["id"])["error"] == ""  # 章页的"重试"把剩下的补齐
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
@@ -508,7 +513,7 @@ def _kill_when(tmp_path, monkeypatch, name, *responses, **start):
         job = builders.start_write(svc, nid, CARD, **start)
         assert stuck.wait(10)
     left = FakeChat(responses=list(responses)[len(model.calls) :])
-    again = Service(tmp_path, lambda: left, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    again = Service(tmp_path, FakeModels(lambda: left), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"]) == (job["id"], "interrupted")
     go.set()

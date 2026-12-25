@@ -5,6 +5,7 @@ import json
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
+from fake_models import FakeModels
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_card_plan
@@ -46,7 +47,7 @@ def test_parse_need_accepts_items_only_on_settings_and_parse_ref_still_refuses_t
 @pytest.fixture
 def world(tmp_path):
     model = FakeChat(responses=[])
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     docs.write_doc(tmp_path, nid, docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["id"], "全书的方向。")
     doc = docs.create_doc(tmp_path, nid, "世界设定", "世界观", WORLD, svc.categories)

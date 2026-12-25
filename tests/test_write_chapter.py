@@ -12,6 +12,7 @@ from typing import Any
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, UsageChat, all_marks, fake_id, write_skill
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 from sqlalchemy import event
@@ -83,7 +84,7 @@ def _setup(tmp_path, model, planned=0, **service_kw):
     service_kw.setdefault(
         "check_chapter_end", False
     )  # 每章写完都会多一次检查调用：只在专门的测试里打开，免得挤占假模型的回复
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, **service_kw)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, **service_kw)
     nid = svc.create_novel("书")
     _add_card(svc, nid, planned)
     return svc, nid
@@ -238,14 +239,14 @@ def test_output_with_only_a_title_still_finishes(tmp_path):
 
 def test_missing_model_key_fails_the_job_and_leaves_no_chapter(tmp_path):
     def no_key():
-        raise LLMError("未配置 DEEPSEEK_API_KEY")
+        raise LLMError("还没有可用的模型")
 
-    svc = Service(tmp_path, no_key, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(no_key), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     _add_card(svc, nid, 2)
     events = _run(svc, nid)
     assert events.steps == ["prepare"] and events.state == "failed"
-    assert events.error == "未配置 DEEPSEEK_API_KEY" and events.detail["chars"] == 0
+    assert events.error == "还没有可用的模型" and events.detail["chars"] == 0
     assert _chapters(svc, nid) == []
     _released(svc, nid)
 
@@ -1308,7 +1309,7 @@ class RaisingChat(FakeChat):
 
 
 FAILURES = [
-    (_ApiError("Error code: 401", 401), "API key 无效"),
+    (_ApiError("Error code: 401", 401), "API 密钥无效"),
     (_ApiError("Error code: 429", 429), "限流"),
     (APITimeoutError("Request timed out."), "超时"),
     (APIConnectionError("Connection error."), "连不上"),

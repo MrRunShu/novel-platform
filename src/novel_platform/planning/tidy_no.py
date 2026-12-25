@@ -28,7 +28,7 @@ class _Tidied(BaseModel):
 def tidy_no(
     root: Path, novel_id: str, note_id: str, model: BaseChatModel, passage: str = "", *, session_id: str, turn_id: str
 ) -> dict | None:
-    """note_id 是刚记下的那条「不要」，passage 是他嫌的那一段文字；session_id、turn_id 是他说这话的那一句，退回它时规则一起退。
+    """note_id 是刚记下的那条「不要」，passage 是他嫌的那一段文字；session_id、turn_id 是他说这话的那一句，退回它时规则一起退；model 取 Task.AFTER 的。
     返回 {id, rule, why, edge}；头一次说、和以前说的不是一件事、或那句话已经退回了，返回 None。要等模型，适合放在后台。"""
     with novels.session(root, novel_id) as s:
         note = s.get(AuthorNote, note_id)

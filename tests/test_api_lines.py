@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import builders
 import pytest
 from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -20,7 +21,7 @@ MISSING = fake_id("zzzz")
 @pytest.fixture
 def env(tmp_path):
     """一本书："主角派系"里有罗兰；卡 A（甲卡，三个待写章）、卡 B（乙卡，两个待写章）。"""
-    client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), CAST_GUIDE, plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     base = f"/api/novels/{nid}"
     faction = next(d["id"] for d in client.get(f"{base}/docs").json() if d["name"] == "主角派系")
@@ -677,7 +678,7 @@ PROPOSAL = json.dumps(
 
 def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
     model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", "概述", PROPOSAL])
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     client = TestClient(create_app(svc))
     nid = svc.create_novel("书")
     with db.session(tmp_path, nid) as s:

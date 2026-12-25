@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -216,7 +217,7 @@ def _pending(root, nid, line_id):
 def planned(tmp_path):
     """建好书、前一卷的卡（带线库里已确认的记录）、这一卷的空卡，并已经规划过。"""
     model = FakeChat(responses=_responses())
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("诡秘之主")
     vol1, vol2 = builders.volume(tmp_path, nid), builders.volume(tmp_path, nid)
     with db.session(tmp_path, nid) as s:

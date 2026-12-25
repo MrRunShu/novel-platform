@@ -5,6 +5,7 @@
 
 import uuid
 from collections.abc import Callable, Generator
+from contextlib import closing
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage, message_chunk_to_message
@@ -12,6 +13,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
+from novel_platform import stopping
 from novel_platform.chat.running import RunningReply
 from novel_platform.errors import LLMError, describe_errors
 from novel_platform.llm import trace
@@ -77,19 +79,20 @@ def run(
         full, announced = None, set()
         # 模型调用的 run_id 就是这条回复的行 id：页面按回复找得到那次调用（见 storage/requests.py）
         asked = {**called, "run_id": uuid.UUID(line_id)}
-        for chunk in bound.stream([SystemMessage(system), *messages], asked):
-            full = chunk if full is None else full + chunk
-            if reply.stopped:  # 停了之后的字不要；掐断模型见 RunningReply.model_guard
-                continue
-            if chunk.text:
-                produced = produced or bool(chunk.text.strip())
-                reply.add_text(line_id, chunk.text)
-                yield _event("token", text=chunk.text)
-            for call in chunk.tool_call_chunks:
-                if call["name"] and call["index"] not in announced:
-                    announced.add(call["index"])
-                    produced = True
-                    yield _event("working", tool=call["name"])
+        with closing(stopping.stream(bound, [SystemMessage(system), *messages], asked)) as chunks:
+            for chunk in chunks:
+                full = chunk if full is None else full + chunk
+                if reply.stopped:  # 停了之后的字不要
+                    continue
+                if chunk.text:
+                    produced = produced or bool(chunk.text.strip())
+                    reply.add_text(line_id, chunk.text)
+                    yield _event("token", text=chunk.text)
+                for call in chunk.tool_call_chunks:
+                    if call["name"] and call["index"] not in announced:
+                        announced.add(call["index"])
+                        produced = True
+                        yield _event("working", tool=call["name"])
         answer: AIMessage = message_chunk_to_message(full)
         answer.id = line_id
         if not (produced or answer.tool_calls):

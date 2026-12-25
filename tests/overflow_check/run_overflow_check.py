@@ -137,14 +137,13 @@ def main() -> int:
                         str(port),
                     ],
                     cwd=REPO,
-                    # 起的是这一份代码；技巧库指到空文件夹、密钥置空：不建向量索引，不碰真库，不调真接口
+                    # 起的是这一份代码；技巧库和设置都指到空文件夹：不建向量索引，不碰真库和用户的密钥，不调真接口
                     env={
                         **os.environ,
                         "PYTHONPATH": str(this_copy.SRC),
                         "DATA_DIR": str(data_dir),
                         "SKILLS_DIR": str(skills_dir),
-                        "DEEPSEEK_API_KEY": "",
-                        "GOOGLE_API_KEY": "",
+                        "SETTINGS_DIR": str(skills_dir),
                     },
                     stdout=log_file,
                     stderr=subprocess.STDOUT,

@@ -18,6 +18,7 @@ from conftest import (
     usable_tools,
     write_skill,
 )
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -50,7 +51,7 @@ TOOL = ("plan_card_chapters", {})
 
 def book(tmp_path, responses=(), model=None):
     model = model or FakeChat(responses=list(responses))
-    svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     vol = builders.volume(tmp_path, nid)
     card = cardstore.new_card_id(tmp_path, nid)
@@ -141,11 +142,11 @@ def test_api_refuses_while_writing(tmp_path):
 
 
 def chat_book(tmp_path, script, planner):
-    """聊天用的假模型和规划用的假模型是两个：规划那次调用走 get_model，这里让它返回聊天模型，所以把规划回复接在脚本后面不行；
+    """聊天用的假模型和规划用的假模型是两个：规划那次调用也从 svc.models 取，这里它给的是聊天模型，所以把规划回复接在脚本后面不行；
     改为替换 Service.plan_card_chapters 的模型来源——直接给 model_for 换成规划假模型。"""
     chat_model = FakeToolChat(script=list(script))
     svc, nid, _, card, _ = book(tmp_path, model=chat_model)
-    svc.model_for = lambda novel_id, job: planner  # 规划调用用它
+    svc.model_for = lambda novel_id, task, job: planner  # 规划调用用它
     return svc, nid, card, chat_model
 
 
@@ -301,7 +302,7 @@ def test_the_planned_units_lines_and_candidate_lines_land_in_the_database(tmp_pa
         assert units.card_units(s, card)[0].lines == [{"line_id": line.id, "note": "总说", "closes_line": False}]
         assert all(c.unit_id for c in s.scalars(select(Chapter).where(Chapter.card_id == card)))
     # 再规划一次（这回不提这条线）：没人动过的候选线不残留
-    svc.model_for = lambda novel_id, job: FakeChat(responses=[plan_reply(2)])
+    svc.model_for = lambda novel_id, task, job: FakeChat(responses=[plan_reply(2)])
     svc.plan_card_chapters(nid, card)
     with db.session(tmp_path, nid) as s:
         assert s.scalars(select(Line)).all() == []
@@ -381,7 +382,7 @@ def test_the_planning_input_sends_the_endpoint_and_summary_of_the_card_before_it
 
 def test_people_with_the_same_name_in_two_factions_are_told_apart_by_faction(tmp_path):
     fake = FakeChat(responses=[])
-    svc = Service(tmp_path, lambda: fake, CAST_GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), CAST_GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     bodies = {"主角派系": "被赶出城的少年。", "敌对派系": "同名的敌人。"}
     made = {}

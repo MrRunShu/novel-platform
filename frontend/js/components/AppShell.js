@@ -49,6 +49,11 @@ export default {
           <span v-if="open" class="nav__label">书架（回到首页）</span>
         </a>
 
+        <a class="nav__item" href="#/settings" title="设置" :aria-current="route.path === '/settings' ? 'page' : 'false'">
+          <Icon name="gear" :size="22" :stroke="1.8" />
+          <span v-if="open" class="nav__label">设置</span>
+        </a>
+
         <template v-if="open">
           <div class="nav__divider"></div>
           <span class="nav__head">我的小说</span>

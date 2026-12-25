@@ -5,6 +5,7 @@ import json
 import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -26,7 +27,7 @@ class Book:
     def __init__(self, tmp_path, responses=()):
         self.model = FakeChat(responses=list(responses))
         self.root = tmp_path
-        self.svc = Service(tmp_path, lambda: self.model, GUIDE, plan_guide=PLAN_GUIDE)
+        self.svc = Service(tmp_path, FakeModels(lambda: self.model), GUIDE, plan_guide=PLAN_GUIDE)
         self.nid = self.svc.create_novel("书")
         self.card = cardstore.new_card_id(tmp_path, self.nid)
         shelf.add_card(tmp_path, self.nid, self.card, "# 入山\n\n卡纲", source="ai")

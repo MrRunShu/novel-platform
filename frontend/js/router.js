@@ -6,12 +6,14 @@ import Volume from "./pages/Volume.js";
 import Card from "./pages/Card.js";
 import Lines from "./pages/Lines.js";
 import Book from "./pages/Book.js";
+import Settings from "./pages/Settings.js";
 import { leaveGuard } from "./leaveGuard.js";
 
 // 路由全表（草案 5.10）。meta.fallback 标出通配兜底，聊天的跳转靠它判断"去不了"。
 // 带 ref 的路径要对 ref 做 encodeURIComponent（里面有 ":"）。
 const routes = [
   { path: "/", component: Shelf },
+  { path: "/settings", component: Settings },
   { path: "/n/:id", component: Overview },
   { path: "/n/:id/book", component: Book }, // 从头读到尾的正文
   // ref 里有编码过的冒号，用 (.*) 接住；bare 是整页铺满，不要外壳的内边距

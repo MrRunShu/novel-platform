@@ -106,6 +106,7 @@ def test_history_returns_messages(tmp_path):
         "pending": None,
         "busy": False,
         "context_summarized": False,
+        "used_tokens": 0,
     }
     _post(client, _url(nid, sid), {"text": "你好", "quote": {"ref": DOC, "text": "原来"}})
     messages = client.get(_url(nid, sid)).json()["messages"]

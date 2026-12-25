@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeChat
+from fake_models import FakeModels
 from test_flow_graph import CAST_GUIDE, DRAFT, DRAFT_SKIP_2, ENTRY, FOLLOW, GUIDE, SAVE, answer
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -22,7 +23,7 @@ WORLD = "world"
 
 def make(tmp_path, responses=(), guide=GUIDE):
     fake = FakeChat(responses=list(responses))
-    svc = Service(tmp_path, lambda: fake, guide)
+    svc = Service(tmp_path, FakeModels(lambda: fake), guide)
     return svc, svc.create_novel("书"), fake
 
 
@@ -279,7 +280,7 @@ def test_question_pause_with_followup_survives_restart(tmp_path):
     assert first["kind"] == "question" and first["question_id"] == "followup" and first["followups"] == 1
 
     fake2 = FakeChat(responses=[DRAFT, DOC_S1])
-    svc2 = Service(tmp_path, lambda: fake2, GUIDE)  # 新进程：只共享磁盘
+    svc2 = Service(tmp_path, FakeModels(lambda: fake2), GUIDE)  # 新进程：只共享磁盘
     assert svc2.pending_flow(nid) == first
     assert fake2.calls == []  # 查询不调用模型
     assert svc2.reply_flow(nid, answer("followup", "再补一点"))["kind"] == "review"
@@ -304,7 +305,7 @@ def test_error_pause_survives_restart_and_retry_continues(tmp_path):
     assert err["kind"] == "error"
 
     fake2 = FakeChat(responses=[DRAFT, DOC_S1])
-    svc2 = Service(tmp_path, lambda: fake2, GUIDE)
+    svc2 = Service(tmp_path, FakeModels(lambda: fake2), GUIDE)
     assert svc2.pending_flow(nid) == err
     assert svc2.reply_flow(nid, {"action": "retry"})["kind"] == "review"
     assert svc2.reply_flow(nid, SAVE)["done"] is True

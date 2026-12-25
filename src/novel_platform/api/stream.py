@@ -145,6 +145,12 @@ def stop_reply(novel_id: str, session_id: str, request: Request):
     return request.app.state.service.chat.stop(novel_id, session_id)
 
 
+@router_chat.post("/compact")
+def compact(novel_id: str, session_id: str, request: Request):
+    """现在就把较早的对话压缩成摘要，返回压缩后的用量。"""
+    return request.app.state.service.chat.compact(novel_id, session_id)
+
+
 class TurnIn(BaseModel):
     uuid: str = Field(max_length=_REF_MAX)  # 作者的那一句（历史里带的那个）
 

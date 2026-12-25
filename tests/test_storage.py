@@ -351,44 +351,8 @@ def test_delete_bad_id_touches_nothing(tmp_path):
     assert (tmp_path / nid / "book.db").is_file()
 
 
-# ---- 页面选的模型：root/settings.json ----
-
-
-def test_model_choice_roundtrip_and_missing(tmp_path):
-    assert novels.read_model_choice(tmp_path) is None
-    novels.write_model_choice(tmp_path, "google", "gem-1")
-    assert novels.read_model_choice(tmp_path) == {"provider": "google", "model": "gem-1"}
-    novels.write_model_choice(tmp_path, "deepseek", "deepseek-chat")
-    assert novels.read_model_choice(tmp_path) == {"provider": "deepseek", "model": "deepseek-chat"}
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "{坏了",
-        "[]",
-        '"x"',
-        "{}",
-        '{"provider": "google"}',
-        '{"model": "m"}',
-        '{"provider": 1, "model": "m"}',
-        '{"provider": "google", "model": null}',
-        '{"provider": "", "model": "m"}',
-    ],
-)
-def test_model_choice_broken_file_is_none(tmp_path, text):
-    (tmp_path / "settings.json").write_text(text, encoding="utf-8")
-    assert novels.read_model_choice(tmp_path) is None
-
-
-def test_model_choice_write_creates_missing_root(tmp_path):
-    root = tmp_path / "a" / "b"
-    novels.write_model_choice(root, "google", "m")
-    assert novels.read_model_choice(root) == {"provider": "google", "model": "m"}
-
-
-def test_list_all_ignores_settings_json(tmp_path):
-    novels.write_model_choice(tmp_path, "google", "m")
+def test_list_all_ignores_stray_files(tmp_path):
+    (tmp_path / "settings.json").write_text("{}", encoding="utf-8")
     assert novels.list_all(tmp_path) == []
     nid = novels.create(tmp_path, "书")
     assert [n["novel_id"] for n in novels.list_all(tmp_path)] == [nid]

@@ -21,12 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.jobs import Job
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import ask, load_prompt, stream_text
+from novel_platform.llm.models import Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.stopping import Stopped
@@ -250,7 +252,9 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
     job.progress("prepare", **run.where, mode=run.mode, target_words=None, chars=0, change_id=None)
     try:
         guide = service.chapter_task
-        model = _model(run)
+        call = _call(run)
+        model = service.model_for(run.novel_id, Task.WRITING, call)
+        checkers = after_models(service, run.novel_id, call)  # 现在就取：不能写完了才发现审核用的那家没连上
         old_bundle = chapterstore.read_bundle(root, run.novel_id, run.card_id, run.chapter_id)
         bundle = bundle_mod.assemble_bundle(
             root,
@@ -325,7 +329,7 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
         raise RuntimeError(f"写章出错: {exc}") from exc  # 自动存盘的 OSError 等：给作者看的话前面说明是写章
 
     job.check()  # 落笔之前就被叫停了：到此为止，没做的事章上标着
-    return _after(job, run, model, title, body, change_id=change.id, compressed=compressed)
+    return _after(job, run, checkers, title, body, change_id=change.id, compressed=compressed)
 
 
 def _finish_one(job: Job, run: _Run) -> dict:
@@ -334,7 +338,8 @@ def _finish_one(job: Job, run: _Run) -> dict:
     job.live(chapter_id=run.chapter_id, title=title, text=body)
     with same_change(run.service.root, run.novel_id, run.chapter_id) as change:
         job.progress(AFTER, **run.where, mode=run.mode, target_words=None, chars=len(body), change_id=change.id)
-        return _after(job, run, _model(run), title, body, change_id=change.id, compressed=None)
+        models = after_models(run.service, run.novel_id, _call(run), checked=run.existing["check"] is not None)
+        return _after(job, run, models, title, body, change_id=change.id, compressed=None)
 
 
 def same_change(root: Path, novel_id: str, chapter_id: str) -> AbstractContextManager[changelog.Change]:
@@ -346,8 +351,8 @@ def same_change(root: Path, novel_id: str, chapter_id: str) -> AbstractContextMa
     return changes.recording(root, novel_id, who="ai", kind=changes.WRITE, summary="补做了写完后的更新", target=ref)
 
 
-def _after(job: Job, run: _Run, model, title: str, body: str, **landed) -> dict:
-    after = finish_after(job, run.service, run.novel_id, run.card_id, run.chapter_id, model)
+def _after(job: Job, run: _Run, models: dict[Task, BaseChatModel], title: str, body: str, **landed) -> dict:
+    after = finish_after(job, run.service, run.novel_id, run.card_id, run.chapter_id, models)
     return {
         **run.where,
         "title": title,
@@ -358,12 +363,22 @@ def _after(job: Job, run: _Run, model, title: str, body: str, **landed) -> dict:
     }
 
 
-def _model(run: _Run):
-    job = trace.Job(f"{_JOB_NAMES[run.mode]}_第{run.target_no}章", chapter=run.chapter_id)
-    return run.service.model_for(run.novel_id, job)
+def _call(run: _Run) -> trace.Job:
+    """写一章的全部调用记在同一个轨迹文件里。"""
+    return trace.Job(f"{_JOB_NAMES[run.mode]}_第{run.target_no}章", chapter=run.chapter_id)
 
 
-def finish_after(job: Job, service: "Service", novel_id: str, card_id: str, chapter_id: str, model) -> dict:
+def after_models(
+    service: "Service", novel_id: str, call: trace.Job, *, checked: bool = False
+) -> dict[Task, BaseChatModel]:
+    """finish_after 要用的模型。checked 是这一章的章末检查已经做过；做过、或检查关着，就不要审核的模型。"""
+    review = [] if checked or not service.check_chapter_end else [Task.REVIEW]
+    return {task: service.model_for(novel_id, task, call) for task in (Task.AFTER, *review)}
+
+
+def finish_after(
+    job: Job, service: "Service", novel_id: str, card_id: str, chapter_id: str, models: dict[Task, BaseChatModel]
+) -> dict:
     """一章落笔之后的事：概述、章末检查、写完后更新。章上已经有的不重做，所以中途断掉以后再调一次就是补齐
     （章页的"重试"走这里）。返回 {summary, check, proposed, error}；失败不抛：原因记在章的 update_error 上，做完才清空。
     被叫停抛 Stopped，update_error 留着。"""
@@ -372,13 +387,13 @@ def finish_after(job: Job, service: "Service", novel_id: str, card_id: str, chap
     summary, check = chapter["summary"], chapter["check"]
     if not summary:
         ref = refs.chapter_ref(chapter_id)
-        summary = _summarize(model, refs.read_ref(root, novel_id, ref, service.categories))
+        summary = _summarize(models[Task.AFTER], refs.read_ref(root, novel_id, ref, service.categories))
         with job.saving():
             chapterstore.update_chapter(root, novel_id, card_id, chapter_id, {"summary": summary})
     if check is None:
         snapshot = chapterstore.read_bundle(root, novel_id, card_id, chapter_id)
         check = check_chapter(
-            model if service.check_chapter_end and snapshot else None,
+            models.get(Task.REVIEW) if snapshot else None,
             text=chapter["body"],
             bundle=snapshot or {"withheld": []},
             plan_end=bundle_mod.plan_end(snapshot) if snapshot else "",
@@ -386,7 +401,9 @@ def finish_after(job: Job, service: "Service", novel_id: str, card_id: str, chap
         )
         with job.saving():
             chapterstore.update_chapter(root, novel_id, card_id, chapter_id, {"check": check})
-    proposed, error = propose_for_chapter(service, novel_id, card_id, chapter_id, chapter["body"], model, job.saving)
+    proposed, error = propose_for_chapter(
+        service, novel_id, card_id, chapter_id, chapter["body"], models[Task.AFTER], job.saving
+    )
     return {"summary": summary, "check": check, "proposed": proposed, "error": error}
 
 

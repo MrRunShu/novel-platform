@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
+from fake_models import FakeModels
 from sqlalchemy import select
 
 from novel_platform.errors import AgentOutputError, InvalidInput
@@ -57,7 +58,7 @@ class HookChat(FakeChat):
 def seeded(tmp_path, responses):
     """一张已认可的卡：前三章是 AI 规划的，第 4 章是作者手加的（都是待写章）。返回 (svc, nid, vol, card, fake)。"""
     fake = HookChat(responses=[plan_reply(3), *responses])
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
@@ -163,7 +164,7 @@ def test_bad_reuse_is_retried_as_a_format_error_then_gives_up_without_touching_t
 
 def test_reuse_is_refused_when_the_card_has_no_chapters(tmp_path):
     fake = FakeChat(responses=[reply(keep(1), chapter("x"))] * 3)
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
@@ -197,7 +198,7 @@ def test_rejecting_restores_the_whole_plan_including_kept_chapters(tmp_path):
 
 def test_input_without_existing_chapters_is_exactly_the_old_input(tmp_path):
     fake = FakeChat(responses=[plan_reply(3)])
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")

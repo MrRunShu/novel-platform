@@ -6,6 +6,7 @@ import threading
 
 import pytest
 from conftest import PLAN_GUIDE, chat_history, chat_memory, chat_session, stored_memory, talk_reply
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -301,7 +302,7 @@ def test_back_at_the_review_only_the_reply_is_said_not_the_skipped_questions(tmp
     skips = [{"n": 2, "reason": "你已经说过了"}, {"n": 3, "reason": "你已经说过了"}]
     script = [reply("draft", say="好。", skipped=skips), DOC_S1, *([RuntimeError("断了")] if failing else []), DISCUSS]
     fake = Failing(script=[s if isinstance(s, Exception) else AIMessage(s) for s in script], strict=True)
-    svc = Service(tmp_path, lambda: fake, MULTI_GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), MULTI_GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     first = send(svc, nid, "甲")
     assert "先不问第 2 题" in spoken(first)

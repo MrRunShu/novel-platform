@@ -3,6 +3,7 @@ import re
 import builders
 import pytest
 from conftest import CAST_GUIDE, PLAN_GUIDE, all_marks, fake_id, make_service, write_skill
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -108,7 +109,7 @@ def test_removed_flow_routes_are_gone(tmp_path):
 
 
 def test_post_novel_lists_registered_docs_and_factions_as_empty_objects(tmp_path):
-    client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), CAST_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     docs = client.get(f"/api/novels/{nid}/docs").json()
     assert [(d["name"], d["category"], d["text"], d["kind"]) for d in docs] == [
@@ -182,51 +183,6 @@ def test_delete_keeps_unrelated_files_in_data_root(tmp_path):
     assert (svc.root / b / "book.db").is_file()
 
 
-def model_client(tmp_path, google_key="gk"):
-    from novel_platform.config import Settings
-    from novel_platform.llm.client import ModelSelector
-
-    s = Settings(
-        data_dir=tmp_path,
-        deepseek_api_key="dk",
-        deepseek_model="deepseek-chat",
-        llm_provider="deepseek",
-        google_api_key=google_key,
-        google_model="gem",
-    )
-    service, _ = make_service(tmp_path, [])
-    return TestClient(create_app(service, models=ModelSelector(s, tmp_path)))
-
-
-def test_get_model_lists_current_and_options(tmp_path):
-    body = model_client(tmp_path).get("/api/model").json()
-    assert body["current"] == {"provider": "deepseek", "model": "deepseek-chat", "source": "环境变量"}
-    assert [(o["id"], o["has_key"]) for o in body["options"]] == [("deepseek", True), ("google", True)]
-    assert all(set(o) == {"id", "label", "has_key", "default_model"} for o in body["options"])
-
-
-def test_put_model_changes_current(tmp_path):
-    c = model_client(tmp_path)
-    r = c.put("/api/model", json={"provider": "google", "model": " gem-2 "})
-    assert r.status_code == 200
-    assert r.json()["current"] == {"provider": "google", "model": "gem-2", "source": "页面选择"}
-    assert c.get("/api/model").json()["current"]["model"] == "gem-2"
-
-
-def test_put_model_errors(tmp_path):
-    c = model_client(tmp_path, google_key="")
-    assert c.put("/api/model", json={"provider": "google", "model": "m"}).status_code == 400
-    assert c.put("/api/model", json={"provider": "openai", "model": "m"}).status_code == 400
-    assert c.put("/api/model", json={"provider": "deepseek", "model": "  "}).status_code == 422
-    assert c.get("/api/model").json()["current"]["source"] == "环境变量"
-
-
-def test_model_routes_without_selector_are_400(tmp_path):
-    c = make_client(tmp_path)
-    assert c.get("/api/model").status_code == 400
-    assert c.put("/api/model", json={"provider": "deepseek", "model": "m"}).status_code == 400
-
-
 def test_static_files_are_revalidated_every_time(tmp_path):
     c = make_client(tmp_path)
     for path in ("/", "/index.html", "/css/tokens.css"):
@@ -247,7 +203,7 @@ def new_novel(client, title="书"):
 
 def cast_client(tmp_path):
     """世界观指导文件里有两个默认派系（主角派系、敌对派系），用来测派系和人物。"""
-    return TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
+    return TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), CAST_GUIDE, plan_guide=PLAN_GUIDE)))
 
 
 def new_volume(client, nid):
@@ -1461,7 +1417,9 @@ def test_a_new_book_has_only_the_fixed_unassigned_faction_and_its_entries_are_cl
     from novel_platform.llm.parsing import parse_guide
 
     path = Path(__file__).resolve().parents[1] / "src/novel_platform/prompts/worldbuild_guide.json"
-    client = TestClient(create_app(Service(tmp_path, lambda: None, parse_guide(path.read_text(encoding="utf-8")))))
+    client = TestClient(
+        create_app(Service(tmp_path, FakeModels(lambda: None), parse_guide(path.read_text(encoding="utf-8"))))
+    )
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     base = f"/api/novels/{nid}"
     factions = [d for d in client.get(f"{base}/docs").json() if d["kind"] == "faction"]

@@ -5,6 +5,7 @@ import logging
 
 import pytest
 from conftest import FakeChat
+from fake_models import FakeModels
 from test_flow_graph import SAVE, reply
 from test_service_flow import ANSWER_IDEA, REAL_GUIDE
 
@@ -42,7 +43,7 @@ def block(tag, data):
 
 def book(tmp_path, responses=()):
     model = FakeChat(responses=list(responses))
-    svc = Service(tmp_path, lambda: model, REAL_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), REAL_GUIDE)
     return svc, svc.create_novel("书"), model
 
 

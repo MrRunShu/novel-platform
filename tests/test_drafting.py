@@ -14,6 +14,7 @@ from conftest import (
     leave_opening,
     write_skill,
 )
+from fake_models import FakeModels
 from langchain_core.messages import AIMessage, ToolMessage
 
 from novel_platform.chat.tools import build_tools
@@ -32,7 +33,7 @@ OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 主线\n- 大厅：领�
 
 def make(tmp_path, script=()):
     fake = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     leave_opening(svc, nid)
     return svc, nid, fake

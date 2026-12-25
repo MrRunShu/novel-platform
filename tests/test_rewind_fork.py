@@ -18,6 +18,7 @@ from conftest import (
     plan_reply,
     stored_memory,
 )
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -103,7 +104,9 @@ class Book:
 
     def restart(self):
         """换一套应用对象，数据还是那个目录。"""
-        self.svc = Service(self.root, lambda: self.model, GUIDE_WITH_RULES, PLAN_GUIDE, check_chapter_end=False)
+        self.svc = Service(
+            self.root, FakeModels(lambda: self.model), GUIDE_WITH_RULES, PLAN_GUIDE, check_chapter_end=False
+        )
         self.client = TestClient(create_app(self.svc))
 
     # ---- 页面 ----
@@ -413,10 +416,16 @@ _AUTHOR = {
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
 _CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/step", "/answer")}
+_PROVIDER = "/api/settings/providers/{provider}"
 # 和书的内容无关
 _UNRELATED = {
     ("POST", "/api/novels"),
-    ("PUT", "/api/model"),
+    ("PUT", _PROVIDER),
+    ("DELETE", _PROVIDER),
+    ("PUT", _PROVIDER + "/models"),
+    ("DELETE", _PROVIDER + "/models"),
+    ("PUT", _PROVIDER + "/favorites"),
+    *(("PUT", "/api/settings/" + x) for x in ("tasks/{task}", "default", "compact-at")),
     ("PUT", "/api/test-input/{role}"),
     ("DELETE", "/api/test-input/{role}"),
     ("PUT", "/api/test-input-dry-run"),
@@ -425,13 +434,13 @@ _UNRELATED = {
     ("POST", _NOVEL + "/chat-sessions"),
     ("PUT", _NOVEL + "/chat-sessions/{session_id}"),
     ("DELETE", _NOVEL + "/chat-sessions/{session_id}"),
-    *(("POST", _NOVEL + "/chat/{session_id}/" + x) for x in ("stop", "rewind", "fork")),
+    *(("POST", _NOVEL + "/chat/{session_id}/" + x) for x in ("stop", "compact", "rewind", "fork")),
 }
 
 
 def test_every_write_route_is_sorted_into_one_kind(tmp_path, monkeypatch):
     monkeypatch.setenv("NOVEL_TEST_INPUTS", "1")
-    app = create_app(Service(tmp_path, lambda: None, GUIDE, PLAN_GUIDE))
+    app = create_app(Service(tmp_path, FakeModels(lambda: None), GUIDE, PLAN_GUIDE))
     found = {
         (method.upper(), path)
         for path, methods in app.openapi()["paths"].items()

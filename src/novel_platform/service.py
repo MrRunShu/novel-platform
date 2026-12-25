@@ -19,6 +19,7 @@ from novel_platform.flow.tasks import WORLD, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.jobs import Jobs, busy_message
 from novel_platform.llm import trace
+from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.next_step import next_step
 from novel_platform.planning import drafting
@@ -87,13 +88,13 @@ class Service:
     def __init__(
         self,
         root: Path,
-        get_model: Callable[[], BaseChatModel],
+        models: Models,
         guide: dict,
         plan_guide: Optional[dict] = None,
         check_chapter_end: bool = True,
     ) -> None:
         self.root = Path(root)
-        self.get_model = get_model  # 工厂：没配 key 时应用也能启动，调用模型时才报错
+        self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
         self.guide = guide  # parse_guide 校验过的指导文件内容
         self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
         self.steps = [
@@ -139,11 +140,11 @@ class Service:
         name = getattr(model, "model_name", None) or getattr(model, "model", None) or ""
         return [UsageHandler(self.root, novel_id, str(name)), trace.TraceHandler(self.root, novel_id, job)]
 
-    def model_for(self, novel_id: str, job: str | trace.Job) -> BaseChatModel:
-        """当前模型，挂上这本书的用量和轨迹回调。job 说这些调用是在干什么：一个动作取一次模型、全程用它，
+    def model_for(self, novel_id: str, task: Task, job: str | trace.Job) -> BaseChatModel:
+        """这项任务用的模型，挂上这本书的用量和轨迹回调。job 说这些调用是在干什么：一个动作取一次模型、全程用它，
         轨迹就在同一个文件里；跨几次请求的活自己留着 Job 传进来。
         只对直接调用有效：给模型绑工具时会丢掉 with_config 带的回调，绑了工具的调用要把回调放进运行配置（见 chat/agent.py）。"""
-        model = self.get_model()
+        model = self.models.get(task)
         job = trace.Job(job) if isinstance(job, str) else job
         return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
 
@@ -175,7 +176,7 @@ class Service:
             with self._flow_locks.setdefault(thread_id, threading.Lock()) if lock else nullcontext():
                 saver = make_saver(cp)
                 graph = build_flow_graph(
-                    self.world_tasks, ctx_base, lambda task_id: self.model_for(novel_id, job), saver
+                    self.world_tasks, ctx_base, lambda task_id: self.model_for(novel_id, Task.WORLD, job), saver
                 )
                 yield graph, saver, {"configurable": {"thread_id": thread_id}}, job
 
@@ -398,7 +399,7 @@ class Service:
                 novel_id,
                 card_id,
                 self.categories,
-                self.model_for(novel_id, f"规划卡_{self._card_label(novel_id, card_id)}"),
+                self.model_for(novel_id, Task.PLOT, f"规划卡_{self._card_label(novel_id, card_id)}"),
                 opinion=opinion,
                 on_retry=on_retry,
             )
@@ -412,7 +413,8 @@ class Service:
             specs["卷纲"] = self.outline_task["spec"]
         elif target.kind == "卷纲":
             raise errors.InvalidInput("未配置规划指导文件")
-        model = self.model_for(novel_id, f"起草_{target.title[:10]}")
+        task = Task.PLOT if target.kind == "卷纲" else Task.WORLD
+        model = self.model_for(novel_id, task, f"起草_{target.title[:10]}")
         return drafting.draft(
             self.root,
             novel_id,
@@ -429,7 +431,7 @@ class Service:
         """让 AI 按作者的批注改这张卡的章计划，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
         AI 的路径，不认可这张卡。"""
         self.ensure_card_free(novel_id, card_id)
-        model = self.model_for(novel_id, f"按批注改_{self._card_label(novel_id, card_id)}")
+        model = self.model_for(novel_id, Task.PLOT, f"按批注改_{self._card_label(novel_id, card_id)}")
         return apply_annotations(self.root, novel_id, card_id, notes, model)
 
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
@@ -453,7 +455,7 @@ class Service:
             raise errors.InvalidInput("这一章没有失败的更新可以重试")
         with self.jobs.hold(novel_id, card_id, "update", f"更新第 {chapter['position']} 章的记录") as held:
             job = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
-            model = self.model_for(novel_id, job)
+            models = write_chapter.after_models(self, novel_id, job, checked=chapter["check"] is not None)
             with write_chapter.same_change(self.root, novel_id, chapter_id):
-                after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, model)
+                after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, models)
         return {"proposed": after["proposed"], "error": after["error"]}

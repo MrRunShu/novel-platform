@@ -23,6 +23,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 回复在后台线程里跑（见 running.py）：事件流断开不等于停止，停止只走 stop()。对话太长时怎么压缩见 compress.py，记忆怎么还原成页面历史见 memory.py。
 """
 
+import json
 import logging
 import threading
 import time
@@ -31,7 +32,8 @@ import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Iterator, Optional
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novel_platform.chat import compress, loop, memory, opening, thinking
@@ -42,12 +44,13 @@ from novel_platform.chat.tools import ChatToolContext, answer_text, build_tools,
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError, describe_errors
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt
+from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import parse_title
-from novel_platform.llm.usage import block_tag
+from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC
 from novel_platform.skills import library, retrieve
-from novel_platform.stopping import Stopped
+from novel_platform.stopping import Stopped, stop_on
 from novel_platform.storage import (
     abilities,
     ability_proposal,
@@ -146,7 +149,7 @@ def _event(name: str, **data) -> dict:
 
 def _with_turn_skills(messages: list, skills_text: str) -> list:
     """交给模型的消息里，最后一条作者消息换成带着这一轮技巧的拷贝；其余原样。
-    只改交给模型的这一份（messages 是 compress.context_for 的结果，拷贝了），会话文件里的不动，所以技巧不进历史。"""
+    只改交给模型的这一份（messages 是 compress.fit 的结果，拷贝了），会话文件里的不动，所以技巧不进历史。"""
     at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
     if at is None:
         return messages
@@ -196,6 +199,7 @@ class ChatManager:
     def __init__(self, service: "Service") -> None:
         self._service = service
         self._lock = threading.Lock()
+        self._tools_tokens: dict[_Mode, int] = {}
         self._busy: dict[str, RunningReply] = {}  # 正在发送或恢复的 thread id -> 这次回复（也就是占位）
         # 回复 -> thread id。当场停掉的回复占位已经放了，后台线程却可能还没退出，删书时要靠这份账等它
         self._replies: "weakref.WeakKeyDictionary[RunningReply, str]" = weakref.WeakKeyDictionary()
@@ -231,11 +235,11 @@ class ChatManager:
         with self._lock:
             return self._thread_id(novel_id, session_id) in self._busy
 
-    def _claim(self, thread_id: str) -> RunningReply:
+    def _claim(self, thread_id: str, leaves_mark: bool = True) -> RunningReply:
         with self._lock:
             if thread_id in self._busy:
                 raise InvalidInput("这个对话正在回复，请等它结束")
-            reply = self._busy[thread_id] = RunningReply()
+            reply = self._busy[thread_id] = RunningReply(leaves_mark)
             self._replies[reply] = thread_id
             return reply
 
@@ -435,7 +439,7 @@ class ChatManager:
         said = messages[at].additional_kwargs["chat"]["text"]
         return self._turn_skills(novel_id, page_scope, session, messages[:at], said)
 
-    def _think_task(self, novel_id: str, history: list, said: str) -> str:
+    def _think_task(self, novel_id: str, history: list, talk: list[str], said: str) -> str:
         """想一次要看的东西：对话、没入库的稿、这本书现在的内容、作者这一轮给的。"""
         svc = self._service
         entries = docs.list_docs(svc.root, novel_id, svc.categories)
@@ -447,7 +451,7 @@ class ChatManager:
         meta = novels.get_meta(svc.root, novel_id)
         book = f"书名：{meta['title'] or '（还没起）'}；题材：{'、'.join(meta['genres']) or '（还没定）'}"
         return context.chat_think_input(
-            talk=memory.talk(history),
+            talk=talk,
             drafts=[(d["title"], d["text"]) for d in memory.open_drafts(history)],
             book=book,
             settings=[
@@ -467,8 +471,7 @@ class ChatManager:
         svc = self._service
         reply.before_model()
         try:
-            task = self._think_task(novel_id, history, said)
-            model = svc.get_model()
+            model = svc.models.get(Task.CHAT)
             usage, tracer = svc.callbacks_for(novel_id, model)
             tags = [block_tag(_THINK_BLOCK)]
             config = {
@@ -476,7 +479,10 @@ class ChatManager:
                 "metadata": {trace.SESSION_KEY: session_id, **trace.labels(_THINK_ROLE, tags)},
                 "callbacks": [usage, reply.model_guard(), tracer],  # 顺序同 _run
             }
-            thought = thinking.think(model, task, config)
+            full_at = svc.models.info(Task.CHAT).full_at
+            asker = model.with_config(**config)
+            task = self._think_task_that_fits(novel_id, session_id, reply, history, said, asker, full_at)
+            thought = thinking.think(model, task, config, full_at)
         except Stopped:
             raise
         except Exception as exc:
@@ -489,6 +495,40 @@ class ChatManager:
         if thought.summary:
             shown += f"\n\n## 模型内部思考摘要\n{thought.summary}"
         return thought.text, _event("thought", skills=thought.skills, text=shown)
+
+    def _think_task_that_fits(
+        self, novel_id: str, session_id: str, reply: RunningReply, history: list, said: str, model, full_at: int
+    ) -> str:
+        """要想的事，带上之前的对话：压缩过的那一段用摘要；连同设定全文装不下，就先压缩（和回复共用同一份摘要）。"""
+        root = self._service.root
+        cache = transcript.branch(root, novel_id, session_id).compaction
+        task = self._think_task(novel_id, history, compress.words(history, cache), said)
+        if thinking.tokens_for(task) <= full_at:
+            return task
+        alone = thinking.tokens_for(self._think_task(novel_id, history, [], said))
+        budget = compress.Budget(full_at, full_at, alone)
+        new = compress.compact(history, cache, compress.summarizer(model, full_at), budget)
+        if new:
+            reply.write(lambda: transcript.compacted(root, novel_id, session_id, new))
+            reply.events.put(_event("context_summarized"))
+            task = self._think_task(novel_id, history, compress.words(history, new), said)
+        if (needed := thinking.tokens_for(task)) > full_at:
+            raise compress.TooBig(needed, budget)
+        return task
+
+    def _fixed_tokens(self, novel_id: str, page_scope: str, mode: _Mode) -> int:
+        """聊天每次调用在对话以外占多少 token：系统提示和工具说明。工具说明每种页面都一样，只算一次。"""
+        if mode not in self._tools_tokens:
+            tools = build_tools(self._tool_context(novel_id, page_scope, mode))
+            shown = json.dumps(list(map(convert_to_openai_tool, tools)), ensure_ascii=False)
+            self._tools_tokens[mode] = estimate_tokens(shown)
+        return estimate_tokens(self._system_prompt(novel_id, mode)) + self._tools_tokens[mode]
+
+    def _budget(self, novel_id: str, page_scope: str, mode: _Mode, turn_skills: str = "") -> compress.Budget:
+        """聊天回复这种调用能用多少；没有能用的模型时抛 LLMError。"""
+        limits = self._service.models.info(Task.CHAT)
+        fixed = self._fixed_tokens(novel_id, page_scope, mode) + estimate_tokens(turn_skills)
+        return compress.Budget(limits.compact_at, limits.full_at, fixed, f"{limits.provider}/{limits.model}")
 
     def _card_thinker(self, novel_id: str, session_id: str, reply: RunningReply) -> Callable:
         """给 ask_user 工具用的"答卡后想一次"（见 ChatToolContext.think）。"""
@@ -547,19 +587,27 @@ class ChatManager:
         new.content, new.additional_kwargs = content, {**new.additional_kwargs, **extras}
         return shown
 
-    def _window(self, novel_id: str, session_id: str, model, turn_skills: str, reply: RunningReply, config: dict):
+    def _window(
+        self,
+        novel_id: str,
+        session_id: str,
+        model,
+        turn_skills: str,
+        budget: compress.Budget,
+        reply: RunningReply,
+        config: dict,
+    ):
         """loop.run 的 window：太长就压缩（边界记进会话文件），再插上这一轮的技巧。只改交给模型的那份。
         turn_skills 是这一轮的技巧全文（见 _turn_skills）：同一轮里每次调用模型都插同一份，所以一轮之内前后一字不差。"""
         root = self._service.root
         # 总结也是这一轮的调用：用量、掐断、轨迹跟着走
-        summarizer = model.with_config(callbacks=config["callbacks"], metadata={trace.SESSION_KEY: session_id})
-
-        def summarize(text: str) -> str:
-            return ask(summarizer, "chat_summary", text, str.strip, block="聊天压缩")
+        summarize = compress.summarizer(
+            model.with_config(callbacks=config["callbacks"], metadata={trace.SESSION_KEY: session_id}), budget.full_at
+        )
 
         def window(messages: list) -> tuple[list, bool]:
             cache = transcript.branch(root, novel_id, session_id).compaction
-            shown, new = compress.context_for(messages, cache, summarize)
+            shown, new = compress.fit(messages, cache, summarize, budget)
             if turn_skills:
                 shown = _with_turn_skills(shown, turn_skills)
             if new:
@@ -646,7 +694,7 @@ class ChatManager:
         def record(message) -> None:  # 停止时已经当场收尾的回复，什么都不再记
             reply.write(lambda: transcript.append(root, novel_id, session_id, message))
 
-        model = self._service.get_model()
+        model = self._service.models.get(Task.CHAT)
         mode = self._mode(novel_id, page_scope)
         usage, tracer = self._service.callbacks_for(novel_id, model)
         config = {
@@ -681,14 +729,29 @@ class ChatManager:
                     )
                 )
                 yield from events
+        budget = self._budget(novel_id, page_scope, mode, turn_skills)
+
+        def record_reply(message) -> None:
+            if isinstance(message, AIMessage):
+                message.additional_kwargs["spent"] = budget.spent()
+            record(message)
+
         return (
             yield from loop.run(
                 model,
                 build_tools(ctx),
                 self._system_prompt(novel_id, mode),
                 history=history,
-                window=self._window(novel_id, session_id, model, turn_skills, reply, config),
-                record=record,
+                window=self._window(
+                    novel_id,
+                    session_id,
+                    model,
+                    turn_skills,
+                    budget,
+                    reply,
+                    config,
+                ),
+                record=record_reply,
                 reply=reply,
                 config=config,
             )
@@ -720,7 +783,7 @@ class ChatManager:
         """按作者的第一句话给对话起名；名字已经有了就不动。失败不报错：名字留空，前端显示「新对话」。"""
         try:
             # 这里是另起的线程，认不出是哪个对话，要明说：轨迹才放进这个对话的文件夹
-            model = self._service.model_for(novel_id, trace.Job("聊天起名", session_id))
+            model = self._service.model_for(novel_id, Task.CHAT, trace.Job("聊天起名", session_id))
             title = ask(
                 model, "chat_title", first_text[:_TITLE_SOURCE_MAX], parse_title, format_retries=1, block="聊天起名"
             )
@@ -935,7 +998,7 @@ class ChatManager:
 
     def stop_novel_and_wait(self, novel_id: str) -> None:
         """停掉这本书所有对话正在进行的回复，并等后台线程退出：它们还在往书目录里写，Windows 上会让书删不掉。
-        等了 _STOP_WAIT 秒还没退出（工具没做完、模型迟迟不吐字）就报错。"""
+        等了 _STOP_WAIT 秒还没退出（工具没做完）就报错。"""
         prefix = self._thread_id(novel_id, "")
         with self._lock:
             busy = [(t, r) for t, r in self._busy.items() if t.startswith(prefix)]
@@ -952,7 +1015,8 @@ class ChatManager:
         verdict = reply.request_stop()
         if verdict == "now":
             try:
-                self._record_stop(novel_id, thread_id, reply)
+                if reply.leaves_mark:
+                    self._record_stop(novel_id, thread_id, reply)
             finally:
                 self._release(thread_id, reply)
                 for event in (_event("stopped"), _event("done", pending=False), None):
@@ -960,7 +1024,8 @@ class ChatManager:
         return verdict
 
     def history(self, novel_id: str, session_id: str, page_scope: Optional[str] = None) -> dict:
-        """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
+        """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要,
+        'used_tokens': 大约占着多少 token 的上下文}。
         消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
         （已改、新建、查过技巧、停止过、聊天问题卡的问和答、固定流程的每一版稿）。
         会话文件有读不出的行时多一项 unreadable_lines: 几行。
@@ -998,6 +1063,7 @@ class ChatManager:
             "pending": card,
             "busy": busy,
             "context_summarized": recorded.compaction is not None,
+            "used_tokens": self._used(novel_id, page_scope or session["started_on"], messages, recorded.compaction),
         }
         return {**found, "unreadable_lines": recorded.unreadable} if recorded.unreadable else found
 
@@ -1047,13 +1113,50 @@ class ChatManager:
         svc = self._service
         return session["started_on"] == WORLD and is_opening(svc.root, novel_id, svc.steps)
 
+    def _used(self, novel_id: str, page_scope: str, messages: list, cache: Optional[dict]) -> int:
+        """这个对话占着多少上下文；还没说过话是 0。"""
+        if not messages:
+            return 0
+        mode = self._mode(novel_id, page_scope)
+        try:
+            budget = self._budget(novel_id, page_scope, mode)
+        except NovelPlatformError:  # 没有能用的模型：历史照样要看得到
+            budget = compress.Budget(0, 0, self._fixed_tokens(novel_id, page_scope, mode))
+        return compress.used_tokens(messages, cache, budget)
+
+    def compact(self, novel_id: str, session_id: str) -> dict:
+        """现在就把较早的对话压缩成摘要，不管用了多少。返回 {used_tokens: 现在的用量, stopped: 是不是中途停掉了}，
+        停掉的什么都不变；正在回复、没有可压缩的都拒绝。"""
+        session = self._check_session(novel_id, session_id)
+        root, page = self._service.root, session["started_on"]
+        thread_id = self._thread_id(novel_id, session_id)
+        claim = self._claim(thread_id, leaves_mark=False)  # 压缩期间这个对话不能发话
+        try:
+            recorded = transcript.branch(root, novel_id, session_id)
+            messages = memory.messages_of(recorded.messages)
+            model = self._service.model_for(novel_id, Task.CHAT, trace.Job("压缩对话", session_id))
+            budget = self._budget(novel_id, page, self._mode(novel_id, page))
+            cache = recorded.compaction
+            try:
+                with stop_on(claim.cancelled):
+                    new = compress.compact(messages, cache, compress.summarizer(model, budget.full_at), budget)
+            except Stopped:
+                return {"used_tokens": self._used(novel_id, page, messages, cache), "stopped": True}
+            if new is None:
+                raise InvalidInput("没有可以压缩的内容。")
+            claim.write(lambda: transcript.compacted(root, novel_id, session_id, new))
+            cache = cache if claim.dead else new
+            return {"used_tokens": self._used(novel_id, page, messages, cache), "stopped": claim.dead}
+        finally:
+            self._release(thread_id, claim)
+
     def rewind(self, novel_id: str, session_id: str, turn_id: str) -> list[dict]:
         """退回到作者的某一句之前：这一支从那里接着，书里那之后 AI 改的东西还原。返回没退的清单（见 turns.rewind）。
         这本书还有 AI 的活在跑就拒绝。别的对话当前这一支里也有的句子（分叉前共有的）不撤书里的改动，列在清单里。"""
         self._check_session(novel_id, session_id)
         root = self._service.root
         thread_id = self._thread_id(novel_id, session_id)
-        claim = self._claim(thread_id)  # 退回期间这个对话不能发话
+        claim = self._claim(thread_id, leaves_mark=False)  # 退回期间这个对话不能发话
         try:
             others = [s["id"] for s in chat_sessions.list_sessions(root, novel_id) if s["id"] != session_id]
             return transcript.rewind(
