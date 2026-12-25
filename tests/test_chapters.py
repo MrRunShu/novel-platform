@@ -144,7 +144,7 @@ def test_chapters_never_cross_a_stage_and_the_authors_chapter_count_is_kept(tmp_
     b.split(bad, split_reply([(1, 2)], [(3, 3), (4, 4)]), outline_reply("甲。"), outline_reply("乙。", "丙。", first=2))
     assert b.spans() == [("章名1", 1, 2), ("章名2", 3, 3), ("章名3", 4, 4)]
     asked = b.model.calls[0][1]
-    assert asked.count("### 第 ") == 2 and "这个阶段一共分成 2 章，作者定的" in asked
+    assert asked.count("### 第 ") == 2 and "这个阶段还要分成 2 章，作者定的" in asked
     assert "作者定了还要 2 章，现在是 1 章" in b.model.calls[1][1]
     assert "「章名1」：甲。\n停在：甲。的最后一眼" in b.model.calls[3][1]  # 后一段看得到前一段停在哪
 
@@ -176,26 +176,49 @@ def test_steps_waiting_for_the_authors_choice_are_left_out(tmp_path):
 # ---- 那段话 ----
 
 
-def test_a_name_that_matters_is_asked_for_once_and_then_only_reported(tmp_path):
+def test_a_name_that_matters_is_asked_for_once_and_then_let_go(tmp_path):
     b = Book(tmp_path)
     town = b.do(lambda s: builders.entries.create(s, kinds.PLACE, "灰河镇"))
     hero = builders.character(b.root, b.nid, "岑野")
     coins = {"who": hero, "column": "资源", "name": "银币", "delta": -10, "unit": "枚"}
-    knows = {"who": "读者", "column": "知道", "name": "船家认得他的刀"}
-    b.steps = builders.steps(
-        b.root, b.nid, b.card, {"event": "过河", "uses": [f"entry:{town}"], "changes": [coins, knows]}
-    )
-    good = outline_reply("岑野付了银币。")
-    b.split(split_reply([(1, 1)]), outline_reply("他过了河。"), good)
+    uses = [f"entry:{town}", hero]
+    b.steps = builders.steps(b.root, b.nid, b.card, {"event": "过河", "uses": uses, "changes": [coins]})
+    job = b.split(split_reply([(1, 1)]), outline_reply("他过了河。"), outline_reply("小野过了河。"))
     asked, again = b.model.calls[1][1], b.model.calls[2][1]
-    assert "第 1 步里的「岑野」「银币」没有讲到" in again  # 用到的地方、知道的事换个说法讲也行，不逼着写名字
-    assert "岑野的资源「银币」少了 10 枚；读者知道了：船家认得他的刀" in asked and "灰河镇" in asked
-    assert b.rows()[0]["story"] == "岑野付了银币。"
+    assert "第 1 步里的「岑野」没有讲到" in again  # 用到的地方、变了的资源换个说法讲也行，不逼着写名字
+    assert "岑野的资源「银币」少了 10 枚" in asked and "灰河镇" in asked
+    assert b.rows()[0]["story"] == "小野过了河。" and len(b.model.calls) == 3  # 再漏就收下
+    assert not job["detail"].get("notes")  # 也不去打扰作者
 
-    c = Book(tmp_path / "另一本", {"event": "过河", "changes": [{"who": "船家", "column": "资源", "name": "银币"}]})
-    c.split(split_reply([(1, 1)]), *[outline_reply("他过了河。")] * 2, ask="慢一点")
-    assert c.rows()[0]["story"] == "他过了河。" and len(c.model.calls) == 3  # 再漏就收下
-    assert all("## 作者的意见\n慢一点" in user for _, user in c.model.calls)
+
+def test_the_outliner_is_told_what_later_steps_lean_on_and_the_rules_of_the_world_but_the_writer_is_not(tmp_path):
+    b = Book(tmp_path)
+    ledger, ticket, well = (
+        builders.entry(b.root, b.nid, kinds.THING, name, intro="旧的") for name in ("底簿", "当票", "枯井")
+    )
+    builders.entry(b.root, b.nid, kinds.LAW, "不能复活", intro="死了就是死了。")
+    hero = builders.character(b.root, b.nid, "许棠")
+    b.steps = builders.steps(
+        b.root,
+        b.nid,
+        b.card,
+        {"event": "收匣子", "uses": [ticket]},
+        {"event": "查账", "uses": [ledger, hero]},
+        {"event": "找人", "uses": [ticket]},
+        {"event": "下井"},
+    )
+    b.do(route.register, b.steps[3], [], [well])
+    b.split(split_reply([(1, 1), (2, 2), (3, 4)]), outline_reply("许棠甲。", "许棠乙。", "许棠丙。"))
+    asked = b.model.calls[1][1]
+    leaning = asked.split("## 后面的步要靠着的东西\n")[1].split("\n\n")[0].splitlines()
+    assert leaning == [
+        "- 「底簿」：第 2 步要用，前面的步都没提到",
+        "- 「当票」：第 3 步要用，第 1 步里有",
+        "- 「枯井」：第 4 步要用，前面的步都没提到",
+    ]
+    assert "## 这个世界\n- 不能复活：死了就是死了。" in asked
+    got = bundle.assemble_bundle(b.root, b.nid, b.card, b.rows()[0]["id"], guide=b.svc.chapter_task)
+    assert "不能复活" not in "".join(x["text"] for x in got["sections"])
 
 
 def test_a_story_written_as_a_list_is_asked_again(tmp_path):
@@ -276,7 +299,7 @@ def test_the_rest_of_a_half_written_step_goes_into_the_next_chapters(tmp_path):
     first = b.rows()[0]["id"]
     chapterstore.write_chapter_partial(b.root, b.nid, b.card, "", "写到一半", chapter_id=first)
     b.split(split_reply([(1, 2)]), outline_reply("打赢，进镇。", first=7))
-    assert "（这一步有一截已经在「章名1」里讲了：这一章讲第 1 件事。不要再讲）" in b.model.calls[0][1]
+    assert "（这一步前面一截已经在「章名1」里讲：这一章讲第 1 件事。从那以后写起）" in b.model.calls[0][1]
     chapters.adopt(b.svc, b.nid, b.card)
     assert b.spans() == [("章名1", 1, 1), ("章名7", 1, 2)]
 
@@ -295,21 +318,26 @@ def test_auto_takes_effect_without_asking_and_says_what_it_did(tmp_path):
     assert job["detail"]["summary"] == "重新分章：2 章换成 1 章" and b.spans() == [("章名1", 1, 2)]
 
 
-@pytest.mark.parametrize("who", ["章", "剧情的步"])
+@pytest.mark.parametrize("who", ["章", "章纲", "剧情的步"])
 def test_adopting_is_refused_when_the_author_changed_something_meanwhile(tmp_path, who):
-    b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
-    b.split(split_reply([(1, 2)]), outline_reply("都讲。"))
+    b = Book(tmp_path, "零", "一", "二")
+    kept = b.written("写好的", b.steps[0])
+    chapterstore.edit_outline(b.root, b.nid, b.card, kept, story="他上了桥")
+    b.split(split_reply([(2, 2), (3, 3)]), outline_reply("一。", "二。"))
+    b.split(split_reply([(2, 3)]), outline_reply("都讲。"))
     if who == "章":
         chapterstore.add_planned_chapter(b.root, b.nid, b.card, story="作者加的")
+    elif who == "章纲":
+        chapterstore.edit_outline(b.root, b.nid, b.card, kept, story="他根本没上桥")
     else:
-        b.do(route.edit_step, b.steps[1], {"result": "掉进河里"}, route.USER)
+        b.do(route.edit_step, b.steps[2], {"result": "掉进河里"}, route.USER)
     before = b.rows()
     refused = b.client.post(f"{b.url}/chapter-plan/accept")
-    assert refused.status_code == 400 and f"{who}又改过" in refused.json()["detail"]
+    assert refused.status_code == 400 and f"{who[:1] if who == '章纲' else who}又改过" in refused.json()["detail"]
     assert b.rows() == before and b.plan()["stale"]
-    b.split(split_reply([(1, 2)]), outline_reply("再来。"))  # 重新分一次就对得上了
+    b.split(split_reply([(2, 3)]), outline_reply("再来。"))  # 重新分一次就对得上了
     chapters.adopt(b.svc, b.nid, b.card)
-    assert b.rows()[0]["story"] == "再来。"
+    assert b.rows()[1]["story"] == "再来。" and not b.rows()[1]["out_of_date"]
 
 
 def test_why_a_plan_was_refused_is_told_to_the_next_one(tmp_path):
@@ -362,6 +390,15 @@ def test_a_stopped_split_leaves_the_old_chapters_and_a_restart_can_go_on(tmp_pat
     assert len(b.model.calls) == 1 and b.plan()["chapters"][0]["story"] == "接着写。" and b.rows() == before
 
 
+def test_resuming_remembers_that_the_author_asked_not_to_be_asked(tmp_path):
+    b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
+    failed = b.split(split_reply([(1, 2)]), "坏", "坏", "坏", auto=True)
+    b.refill(outline_reply("都讲。"))
+    assert b.client.post(f"/api/novels/{b.nid}/jobs/{failed['id']}/resume").status_code == 200
+    builders.finish_jobs(b.svc, b.nid)
+    assert b.spans() == [("章名1", 1, 2)] and b.plan() is None
+
+
 def test_a_half_done_plan_starts_over_when_the_steps_changed_or_there_is_a_new_opinion(tmp_path):
     b = two_stages(tmp_path)
     b.split(split_reply([(1, 1)], [(2, 2)]), outline_reply("甲。"))
@@ -377,7 +414,9 @@ def test_two_splits_at_once_are_refused_and_so_is_adopting_while_the_card_is_bus
     with builders.busy_card(b.svc, b.nid, b.card):
         with pytest.raises(InvalidInput, match="正在写第 1 章"):
             chapters.start(b.svc, b.nid, b.card)
-        assert b.client.post(f"{b.url}/chapter-plan/accept").status_code == 400
+        for act in ("accept", "reject"):
+            refused = b.client.post(f"{b.url}/chapter-plan/{act}", json={})
+            assert refused.status_code == 400 and "正在写第 1 章" in refused.json()["detail"]
     with pytest.raises(NotFound):
         chapters.start(b.svc, b.nid, "nosuchcard00")
 
@@ -450,7 +489,127 @@ def test_a_written_chapter_is_only_marked_when_its_step_changes(tmp_path):
     b.do(route.edit_step, b.steps[0], {"result": "全变了"}, route.USER)
     assert [x["out_of_date"] for x in b.route().chapters] == [True, False] and b.snapshot(first)[1] == file
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="照新的步改过。")
+    assert b.rows()[0]["out_of_date"]  # 正文还是旧的
+    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    assert builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=first).state == "done"
     assert not b.rows()[0]["out_of_date"]
+
+
+def test_an_unwritten_chapter_that_fell_behind_is_not_written_until_its_outline_is_fixed(tmp_path):
+    b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
+    b.do(route.edit_step, b.steps[1], {"result": "他被抓住了"}, route.USER)
+    first, second = (x["id"] for x in b.rows())
+    b.refill(CHAPTER, "摘要。", '{"线记录": []}')
+    done = builders.write(b.svc, b.nid, b.card, items=[], rest=True)  # 全写完：写到跟不上的那一章停下
+    assert done.state == "failed" and [x["status"] for x in b.rows()] == ["done", "planned"]
+    assert "剧情改过，第 2 章的章纲跟不上了" in done.error and "重新分章" in done.error
+    with pytest.raises(InvalidInput, match="跟不上了"):
+        builders.start_write(b.svc, b.nid, b.card)
+    chapterstore.edit_outline(b.root, b.nid, b.card, second, story="这一章他被抓住了。")
+    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    assert builders.write(b.svc, b.nid, b.card).state == "done"
+
+
+def test_a_renamed_chapter_that_fell_behind_is_pointed_out_when_splitting_again(tmp_path):
+    b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
+    chapterstore.edit_outline(b.root, b.nid, b.card, b.rows()[0]["id"], title="我起的")
+    b.do(route.edit_step, b.steps[0], {"result": "变了"}, route.USER)
+    b.split(split_reply([(2, 2)]), outline_reply("乙。"))
+    assert b.plan()["notes"] == ["「我起的」跟不上剧情了，因为是你改过的，没有动。请自己改一下它的章纲"]
+
+
+def test_a_chapter_split_again_is_no_longer_behind(tmp_path):
+    b = split_done(tmp_path, "一", spans=[(1, 1)])
+    b.do(route.edit_step, b.steps[0], {"result": "变了"}, route.USER)
+    kept = b.rows()[0]
+    b.split(split_reply([(1, 1)]), outline_reply("照新的来。"))
+    chapters.adopt(b.svc, b.nid, b.card)
+    assert kept["out_of_date"] and [(x["id"], x["out_of_date"]) for x in b.rows()] == [(kept["id"], False)]
+
+
+def half_told(root) -> tuple[Book, str, str]:
+    """一步分两章写，第一章已经写了。"""
+    b = split_done(root, "桥头一战", "进镇", spans=[(1, 1, "打起来"), (1, 1, "打赢"), (2, 2)])
+    first, second, _ = (x["id"] for x in b.rows())
+    chapterstore.write_chapter_partial(b.root, b.nid, b.card, "", "写到一半", chapter_id=first)
+    return b, first, second
+
+
+def test_losing_the_chapter_that_tells_the_rest_of_a_step_becomes_an_issue(tmp_path):
+    b, _, second = half_told(tmp_path / "删章")
+    assert b.client.delete(f"{b.url}/chapters/{second}").status_code == 200
+    [issue] = b.do(issues.unsolved, b.card)
+    assert issue["step_id"] == b.steps[0] and issue["text"] == "第 1 步有一截没有章写了：这一章讲第 2 件事。"
+
+    b, _, second = half_told(tmp_path / "改步")
+    assert b.client.put(f"{b.url}/chapters/{second}/outline", json={"step_ids": [b.steps[1]]}).status_code == 200
+    assert len(b.do(issues.unsolved, b.card)) == 1
+
+    b = split_done(tmp_path / "还能重分", "一", spans=[(1, 1, "前"), (1, 1, "后")])
+    b.client.delete(f"{b.url}/chapters/{b.rows()[1]['id']}")
+    assert b.do(issues.unsolved, b.card) == []  # 剩下的那章会重新分，整步都在
+
+
+def test_a_new_place_stays_hidden_until_the_chapter_that_names_it(tmp_path):
+    """一步分两章写时，它带出来的设定归后一章；章纲里写了名字，就提前给。"""
+    b = split_done(tmp_path, "找到门", "进镇", spans=[(1, 1, "找门"), (1, 2, "进密道")])
+    cave = b.do(lambda s: builders.entries.create(s, kinds.PLACE, "暗河", intro="地下的河", from_step=b.steps[0]))
+    b.do(route.register, b.steps[0], [], [f"entry:{cave}"])
+    first, second = (x["id"] for x in b.rows())
+
+    def seen(chapter):
+        got = bundle.assemble_bundle(b.root, b.nid, b.card, chapter, guide=b.svc.chapter_task)
+        return "地下的河" in "".join(x["text"] for x in got["sections"]), [x["name"] for x in got["withheld"]]
+
+    assert seen(first) == (False, ["暗河"]) and seen(second) == (True, [])
+    chapterstore.edit_outline(b.root, b.nid, b.card, first, story="让他提前到暗河。")
+    assert seen(first) == (True, [])
+
+
+def test_two_pieces_of_one_step_know_which_half_each_is(tmp_path):
+    b = split_done(tmp_path, "大战", spans=[(1, 1, "起"), (1, 1, "承"), (1, 1, "合")])
+    chapterstore.edit_outline(b.root, b.nid, b.card, b.rows()[1]["id"], story="打到一半。")
+    b.split(split_reply([(1, 1)], [(1, 1)]), outline_reply("前。"), outline_reply("后。", first=2))
+    before, after = b.model.calls[0][1].split("### 第 2 段")
+    assert "后面一截在「章名2」里讲：打到一半。只写到它之前" in before
+    assert "前面一截已经在「章名2」里讲：打到一半。从那以后写起" in after
+    assert "停在：" not in b.model.calls[2][1].split("## 前一章")[1].split("\n\n")[0]  # 改过还没重对，旧的停在哪不给
+
+
+def test_a_step_told_across_two_batches_is_not_asked_for_in_either(tmp_path):
+    b = Book(tmp_path)
+    hero = builders.character(b.root, b.nid, "岑野")
+    b.steps = builders.steps(b.root, b.nid, b.card, {"event": "长夜", "uses": [hero]})
+    spans = [(1, 1, f"第 {n} 截") for n in range(1, 10)]
+    job = b.split(split_reply(spans), outline_reply(*["他走着。"] * 8), outline_reply("他到了。", first=9))
+    assert job["state"] == "done" and len(b.model.calls) == 3
+
+
+def test_the_writer_sees_things_as_they_were_before_this_chapter(tmp_path):
+    b = split_done(tmp_path, "一", spans=[(1, 1)])
+    hero, first = builders.character(b.root, b.nid, "岑野"), b.rows()[0]["id"]
+    chapterstore.edit_outline(b.root, b.nid, b.card, first, story="岑野得了一把刀。")
+    chapterstore.write_chapter_partial(b.root, b.nid, b.card, "", "正文", chapter_id=first)
+    chapterstore.finish_chapter(b.root, b.nid, b.card, first, "", "正文")
+    builders.change(b.root, b.nid, hero.removeprefix("person:"), "资源", "断刀", first, value="拿在手里")
+    got = bundle.assemble_bundle(b.root, b.nid, b.card, first, guide=b.svc.chapter_task)
+    assert "断刀" not in "".join(x["text"] for x in got["sections"])
+
+
+def test_stopping_while_the_ending_is_resynced_writes_nothing(tmp_path):
+    b = split_done(tmp_path, "一", spans=[(1, 1)])
+    first = b.rows()[0]["id"]
+    chapterstore.edit_outline(b.root, b.nid, b.card, first, story="他自己游过去。")
+
+    class Stopping(FakeChat):
+        def _call(self, messages, *args, **kwargs):
+            builders.stop_card(b.svc, b.nid, b.card)
+            return super()._call(messages, *args, **kwargs)
+
+    b.model = Stopping(responses=['{"停在": "停", "不讲了": []}', CHAPTER])
+    assert builders.write(b.svc, b.nid, b.card).state == "stopped"
+    [row] = b.rows()
+    assert (row["status"], row["story_synced"]) == ("planned", False) and len(b.model.calls) == 1
 
 
 def test_the_chat_tool_only_starts_the_split_and_says_so(tmp_path):

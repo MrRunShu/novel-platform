@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import chapterstore, checks, ids, route
+from novel_platform.storage import chapterstore, checks, ids, issues, route
 from novel_platform.storage.files import stamp, today
 from novel_platform.storage.filewrites import FileWrites
 from novel_platform.storage.models import Chapter, ChapterPlan
@@ -15,6 +15,7 @@ from novel_platform.storage.route import Route
 from novel_platform.storage.route_graph import outcome
 
 WORKING, READY, USED, DROPPED = "working", "ready", "used", "dropped"
+LEFT_OUT = "left_out"  # 步里有的事没有章讲到：issues 里问题的种类
 _NOTHING = "没有要分的步：剧情路线图还是空的，或步都在写好的、你改过的章里了"
 _NOT_READY = "没有等你采纳的分章方案"
 
@@ -54,7 +55,9 @@ def _base(found: Route) -> dict:
     """分的时候图是什么样。采纳时再算一遍，不一样就是有人改过。"""
     return {
         "steps": [[x["stage_id"], x["event"], outcome(x)] for x in found.steps],
-        "chapters": [[x["id"], x["status"], locked(x), x["step_ids"]] for x in found.chapters],
+        "chapters": [
+            [x["id"], x["status"], locked(x), x["step_ids"], x["story"] if locked(x) else ""] for x in found.chapters
+        ],
     }
 
 
@@ -66,9 +69,22 @@ def _dict(row: ChapterPlan) -> dict:
     return {k: getattr(row, k) for k in ("id", "ask", "items", "notes")}
 
 
+def report_untold(s: Session, card_id: str, chapter_id: str, left: list[str] = ()) -> None:
+    """作者要删这一章，或不让它写某几步了（left 是还留着的）。和别的章合写的步，剩下的章要是都不能重新分，
+    它讲的那一截就再也没有章写，记成一个问题。"""
+    found = route.read(s, card_id)
+    chapter = next((x for x in found.chapters if x["id"] == chapter_id), None)
+    for step_id in chapter["step_ids"] if chapter else []:
+        others = [x for x in found.chapters if x is not chapter and step_id in x["step_ids"]]
+        if step_id not in left and others and all(map(locked, others)):
+            text = f"第 {found.step(step_id)['n']} 步有一截没有章写了：{chapter['story'] or chapter['title']}"
+            issues.add(s, LEFT_OUT, text, step_id=step_id)
+
+
 def begin(s: Session, card_id: str, ask: str = "") -> dict:
     """开始分章，返回 {id, ask, items, notes}。上次做了一半、图没变、也没有新的意见，就接着那一份；不然换一份新的。
-    没采纳的那一份的意见（含不要它的原因）接着算数。items 每项是 open_pieces 的一段加 chapters
+    没采纳的那一份的意见（含不要它的原因）接着算数。
+    notes 说清哪几章跟不上剧情、又因为作者改过没有动。items 每项是 open_pieces 的一段加 chapters
     [{step_ids, about, title, story, end_state}]，还没归好的是空的。"""
     found = route.read(s, card_id)
     base, last, ask = _base(found), _last(s, card_id), checks.check_text(ask, "意见", checks.IDEA_MAX)
@@ -78,7 +94,13 @@ def begin(s: Session, card_id: str, ask: str = "") -> dict:
     if last and last.state != USED:
         ask = "\n".join(dict.fromkeys(filter(None, [last.ask, ask])))
     s.execute(delete(ChapterPlan).where(ChapterPlan.card_id == card_id))
-    plan = ChapterPlan(id=ids.new_id(s), card_id=card_id, ask=ask, base=base, items=items, notes=[])
+    stuck = [
+        x["title"] or "没起名的一章"
+        for x in found.chapters
+        if x["out_of_date"] and x["status"] == chapterstore.PLANNED and locked(x)
+    ]
+    notes = [f"「{x}」跟不上剧情了，因为是你改过的，没有动。请自己改一下它的章纲" for x in stuck]
+    plan = ChapterPlan(id=ids.new_id(s), card_id=card_id, ask=ask, base=base, items=items, notes=notes)
     plan.state, plan.created = WORKING, stamp()
     s.add(plan)
     s.flush()

@@ -138,9 +138,7 @@ class Route:
         """这一章要用的设定：它的步用到的、带出来的，加章纲里写到名字的。作者拒绝过的、到这一章还不该露面的不在里面。"""
         chapter = self._chapter(chapter_id)
         refs = self.settings_of(chapter["step_ids"])
-        refs += [
-            ref for ref, x in self.settings.items() if len(x["name"]) >= _MIN_NAME and x["name"] in chapter["story"]
-        ]
+        refs += [ref for ref, x in self.settings.items() if _named(x["name"], chapter["story"])]
         hidden = {ref for ref, x in self.settings.items() if x["state"] == fields.REJECTED} | set(
             self.withheld(chapter_id)
         )
@@ -151,11 +149,40 @@ class Route:
         return list(dict.fromkeys(ref for x in step_ids for ref in _settings_in(self.step(x))))
 
     def withheld(self, chapter_id: str) -> list[str]:
-        """这张卡带出来的设定里，到这一章还没露面的：不发给写章。"""
-        so_far = self.chapters[: self.chapters.index(self._chapter(chapter_id)) + 1]
+        """这张卡带出来的设定里，到这一章还没露面的：不发给写章。这一章的步后面还有章接着写时，它带出来的算没露面；
+        章纲里写到了名字，就是该露面了。"""
+        at = self.chapters.index(self._chapter(chapter_id))
+        so_far = self.chapters[: at + 1]
         until = max((x["n"] for chapter in so_far for x in self._steps_of(chapter)), default=0)
-        seen = {ref for step in self.steps[:until] for ref in _settings_in(step)}
-        return [x["ref"] for step in self.steps[until:] for x in step["new"] if x["ref"] not in seen]
+        unfinished = {step_id for chapter in self.chapters[at + 1 :] for step_id in chapter["step_ids"]}
+        told = "\n".join(x["story"] for x in so_far)
+        seen = set()
+        for step in self.steps[:until]:
+            fresh = {x["ref"] for x in step["new"]} if step["id"] in unfinished else set()
+            seen |= {*_settings_in(step)} - fresh
+        fresh = [x for step in self.steps for x in step["new"]]
+        return [x["ref"] for x in fresh if x["ref"] not in seen and not _named(x["name"], told)]
+
+    def needed_later(self, step_ids: list[str]) -> list[tuple[str, int, int | None]]:
+        """这几步起，后面的步靠着什么才说得通 [(叫什么, 第几步要用, 前面第几步里有)]：那一步以前就得让读者见过。
+        这几步以前就有的、人物、那一步自己带出来的不算；前面哪一步都没提到的，最后一个是 None。"""
+        first = self.step(step_ids[0])["n"]
+        gone = {ref for ref, x in self.settings.items() if x["state"] == fields.REJECTED}
+        found, met = {}, {}
+        for step in self.steps:
+            fresh = {x["ref"] for x in step["new"]}
+            for ref in (x["ref"] for x in step["uses"] if x["ref"] not in fresh | gone):
+                known = ref.startswith(HOLD) or ref in self.settings
+                if (
+                    step["n"] > first
+                    and known
+                    and not ref.startswith(f"{fields.PERSON}:")
+                    and met.get(ref, first) >= first
+                ):
+                    found.setdefault(ref, (self._label(ref), step["n"], met.get(ref)))
+            for ref in [*(x["ref"] for x in step["uses"]), *fresh, *(x["ref"] for x in step["changes"])]:
+                met.setdefault(ref, step["n"])
+        return list(found.values())
 
     def _chapter(self, chapter_id: str) -> dict:
         found = next((x for x in self.chapters if x["id"] == chapter_id), None)
@@ -220,6 +247,10 @@ class Route:
         if column == fields.RELATION:
             return f"{self.name(who)}和{self.name(ref)}的关系"
         return f"{self.name(who)}{'知道的' if column == route_cells.KNOWS else '的'}「{self.name(ref)}」"
+
+
+def _named(name: str, text: str) -> bool:
+    return len(name) >= _MIN_NAME and name in text
 
 
 def _parts(ref: str) -> list[str]:

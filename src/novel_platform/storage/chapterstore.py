@@ -266,14 +266,16 @@ def edit_outline(
 
 
 def _put_outline(row: Chapter, title: str | None, story: str | None) -> bool:
-    """写进作者给的章名、那段话，返回章名变了没有。那段话变了，停在哪要重对；作者照着新的步改过，也就不算跟不上了。"""
+    """写进作者给的章名、那段话，返回章名变了没有。那段话变了，停在哪要重对。
+    待写的章作者照着新的步改过，就不算跟不上了；写过正文的章，正文还是旧的，重写了才算。"""
     old_title, old_story = row.title, row.story
     if title is not None:
         row.title = checks.check_name(title, "章名", TITLE_MAX)
     if story is not None:
         row.story = check_text(story, "章纲", STORY_MAX)
     if row.story != old_story:
-        row.story_synced = row.out_of_date = False
+        row.story_synced = False
+        row.out_of_date = row.out_of_date and row.status != PLANNED
         checks.touch(row, "story")
     if row.title != old_title:
         checks.touch(row, "title")
@@ -313,11 +315,12 @@ _CHAPTER_FIELDS = {
     "check": lambda value: _check_dict(value, "检测结果"),
     "bundle": lambda value: _check_dict(value, "写章组件快照"),
     "update_error": lambda value: check_text(value, "更新失败原因", UPDATE_ERROR_MAX),
+    "out_of_date": bool,
 }
 
 
 def update_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict) -> None:
-    """改摘要、检测结果、快照、更新失败的原因，一次全成功或全不改。"""
+    """改摘要、检测结果、快照、更新失败的原因、跟没跟上剧情，一次全成功或全不改。"""
     if unknown := set(fields) - set(_CHAPTER_FIELDS):
         raise InvalidInput(f"章没有这些字段可改：{', '.join(sorted(unknown))}")
     with novels.session(root, novel_id) as s:

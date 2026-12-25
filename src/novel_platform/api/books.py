@@ -21,6 +21,7 @@ from novel_platform.storage import (
     card_proposals,
     cardstore,
     changes,
+    chapter_plans,
     chapterstore,
     lines,
     mdsections,
@@ -466,6 +467,7 @@ def _recording(svc, novel_id: str, card_id: str, summary: str):
 def _put_steps(svc, novel_id: str, card_id: str, chapter_id: str, step_ids: list[str] | None) -> None:
     if step_ids is not None:
         with novels.session(svc.root, novel_id) as s:
+            chapter_plans.report_untold(s, card_id, chapter_id, left=step_ids)
             route.set_chapters(s, card_id, {chapter_id: step_ids})
 
 

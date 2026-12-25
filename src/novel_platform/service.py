@@ -18,6 +18,7 @@ from novel_platform.planning.annotate import apply_annotations
 from novel_platform.storage import (
     cardstore,
     changes,
+    chapter_plans,
     chapterstore,
     chat_sessions,
     novels,
@@ -163,7 +164,9 @@ class Service:
     def delete_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""
         self.ensure_card_free(novel_id, card_id)
-        chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
+        with novels.session_with_files(self.root, novel_id) as (s, _):
+            chapter_plans.report_untold(s, card_id, chapter_id)
+            chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
         """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（概述、章末检查、写完后更新，
