@@ -1,12 +1,11 @@
-"""storage/seeds.py：伏笔的增删改查、伏笔视图、没收清单、规划落库与重新规划、拒绝还原、章被删。"""
+"""storage/seeds.py：伏笔的增删改查、伏笔视图、没收清单、章被删。"""
 
+import builders
 import pytest
 from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import (
-    cardplan,
-    cardstore,
     chapterstore,
     checks,
     db,
@@ -17,7 +16,7 @@ from novel_platform.storage import (
     seeds,
     shelf,
 )
-from novel_platform.storage.models import Chapter, Seed
+from novel_platform.storage.models import Seed
 
 CARD = fake_id("seedcard")
 
@@ -34,9 +33,8 @@ def card(tmp_path, nid):
     return CARD
 
 
-def _plan(*specs):
-    """每章一项伏笔规格（None 是没有）；规划落笔的最小输入。"""
-    return {"endpoint": "终点", "chapters": [{"task": f"任务{n}", "seeds": spec} for n, spec in enumerate(specs, 1)]}
+def _two(tmp_path, nid):
+    return [builders.planned_chapter(tmp_path, nid, CARD) for _ in range(2)]
 
 
 def _chapters(tmp_path, nid):
@@ -166,7 +164,7 @@ def test_a_record_on_two_lines_is_one_seed_only_through_its_plant(tmp_path, nid)
 
 
 def test_seeds_of_card_chapters_gives_the_same_as_asking_chapter_by_chapter(tmp_path, nid, card):
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(None, None))
+    _two(tmp_path, nid)
     ch1, ch2 = _chapters(tmp_path, nid)
     seeds.add_seed(tmp_path, nid, "甲", chapter_id=ch1, close_chapter_id=ch2)
     got = seeds.seeds_of_card_chapters(tmp_path, nid, [ch1, ch2])
@@ -175,7 +173,7 @@ def test_seeds_of_card_chapters_gives_the_same_as_asking_chapter_by_chapter(tmp_
 
 
 def test_seed_view_lists_seed_rows_with_status_place_and_filters(tmp_path, nid, card):
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(None, None))
+    _two(tmp_path, nid)
     ch1, ch2 = _chapters(tmp_path, nid)
     plain, reference = _line(tmp_path, nid, "普通"), _line(tmp_path, nid, "参照")
     lines.edit_line(tmp_path, nid, reference["id"], is_reference=True)
@@ -201,47 +199,12 @@ def test_seed_view_lists_seed_rows_with_status_place_and_filters(tmp_path, nid, 
     assert [x["what"] for x in seeds.list_seeds(tmp_path, nid, status="closed")] == ["有 seeds 行的伏笔"]
 
 
-# ---- 规划落库 ----
-
-
-def test_replace_plan_creates_planned_seeds_and_close_links(tmp_path, nid, card):
-    old = seeds.add_seed(tmp_path, nid, "旧伏笔")
-    _mark_planted(tmp_path, nid, old["id"])
-    spec_1 = {"plant": [{"what": "红布", "plan_close": "第四章", "line_id": None}], "close": [{"seed_id": old["id"]}]}
-    spec_3 = {"plant": [], "close": [{"plant": [1, 1]}]}  # 收同一次规划里更早一章埋的
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(spec_1, None, spec_3))
-    ch1, _, ch3 = _chapters(tmp_path, nid)
-    plant = _seeds_of(tmp_path, nid, ch1)
-    assert [(x["what"], x["plan_close"], x["status"]) for x in plant["plant"]] == [("红布", "第四章", "planned")]
-    assert [x["what"] for x in plant["close"]] == ["旧伏笔"]
-    assert [x["what"] for x in _seeds_of(tmp_path, nid, ch3)["close"]] == ["红布"]
-
-
-@pytest.mark.parametrize(
-    "spec, message",
-    [
-        ({"close": [{"seed_id": "WAITING"}]}, "还没埋下"),
-        ({"close": [{"plant": [2, 1]}]}, "更早的章"),  # 收自己这一章或之后章埋的
-        ({"close": [{"plant": [1, 5]}]}, "更早的章"),
-        ({"close": [{"seed_id": fake_id("nope")}]}, "找不到"),
-    ],
-)
-def test_plan_seed_closes_are_checked(tmp_path, nid, card, spec, message):
-    waiting = seeds.add_seed(tmp_path, nid, "还没埋")
-    if spec["close"][0].get("seed_id") == "WAITING":
-        spec = {"close": [{"seed_id": waiting["id"]}]}
-    first = {"plant": [{"what": "红布", "plan_close": "", "line_id": None}]}
-    with pytest.raises(InvalidInput if "找不到" not in message else NotFound, match=message):
-        cardplan.replace_plan(tmp_path, nid, CARD, _plan(first, spec))
-    assert _chapters(tmp_path, nid) == []  # 整体回滚，什么都没落
-
-
 def test_deleting_a_waiting_chapter_deletes_its_unplanted_seeds(tmp_path, nid, card):
     kept = seeds.add_seed(tmp_path, nid, "旧伏笔")
     _mark_planted(tmp_path, nid, kept["id"])
-    spec = {"plant": [{"what": "红布", "plan_close": "", "line_id": None}], "close": [{"seed_id": kept["id"]}]}
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(spec, None))
-    first, second = _chapters(tmp_path, nid)
+    first, second = _two(tmp_path, nid)
+    seeds.add_seed(tmp_path, nid, "红布", chapter_id=first)
+    seeds.edit_seed(tmp_path, nid, kept["id"], close_chapter_id=first)
     planted_here = seeds.add_seed(tmp_path, nid, "已经埋下的", chapter_id=first)
     _mark_planted(tmp_path, nid, planted_here["id"])
     chapterstore.delete_chapter(tmp_path, nid, CARD, first)
@@ -255,99 +218,9 @@ def test_deleting_a_waiting_chapter_deletes_its_unplanted_seeds(tmp_path, nid, c
 
 
 def test_deleting_a_card_deletes_the_unplanted_seeds_of_its_chapters(tmp_path, nid, card):
-    spec = {"plant": [{"what": "红布", "plan_close": "", "line_id": None}]}
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(spec, None))
+    seeds.add_seed(tmp_path, nid, "红布", chapter_id=_two(tmp_path, nid)[0])
     shelf.delete_card(tmp_path, nid, CARD)
     assert seeds.list_seeds(tmp_path, nid) == []
-
-
-def test_replan_keeps_planted_seeds_and_kept_chapters_seeds(tmp_path, nid, card):
-    spec_1 = {"plant": [{"what": "第一章的", "plan_close": "", "line_id": None}]}
-    spec_2 = {"plant": [{"what": "第二章的", "plan_close": "", "line_id": None}]}
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(spec_1, spec_2))
-    first, second = _chapters(tmp_path, nid)
-    planted = seeds.add_seed(tmp_path, nid, "已经埋下的", chapter_id=second)
-    _mark_planted(tmp_path, nid, planted["id"])
-    new_spec = {"plant": [{"what": "新规划的", "plan_close": "", "line_id": None}]}
-    chapters = [{"reuse": 1}, {"task": "换掉第二章", "seeds": new_spec}]
-    cardplan.replace_plan(
-        tmp_path,
-        nid,
-        CARD,
-        {"endpoint": "终点", "chapters": chapters},
-        expected_chapters={1: first, 2: second},
-    )
-    got = {x["what"]: x for x in seeds.list_seeds(tmp_path, nid)}
-    assert set(got) == {"第一章的", "已经埋下的", "新规划的"}  # 被换掉的第二章名下计划中的没了
-    assert got["第一章的"]["chapter_id"] == first  # 沿用的章，伏笔原样
-    assert got["已经埋下的"]["chapter_id"] is None
-    assert got["新规划的"]["status"] == "planned"
-
-
-def test_rejecting_a_replan_restores_unplanted_seeds(tmp_path, nid, card):
-    old = seeds.add_seed(tmp_path, nid, "更早的伏笔")
-    _mark_planted(tmp_path, nid, old["id"])
-    spec_1 = {"plant": [{"what": "第一章的", "plan_close": "第四章", "line_id": None}]}
-    spec_2 = {"plant": [], "close": [{"seed_id": old["id"]}]}
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(spec_1, spec_2))
-    cardstore.accept_card(tmp_path, nid, CARD)  # 认可之后再规划，才会存快照、等作者采纳或拒绝
-    before = {x["what"]: x for x in seeds.list_seeds(tmp_path, nid)}
-    new_spec = {"plant": [{"what": "新规划的", "plan_close": "", "line_id": None}]}
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(new_spec, None, None))  # 重新规划，pending 变 replan
-    now = {x["what"] for x in seeds.list_seeds(tmp_path, nid)}
-    assert now == {"更早的伏笔", "新规划的"}
-    cardplan.reject_card(tmp_path, nid, CARD)
-    after = {x["what"]: x for x in seeds.list_seeds(tmp_path, nid)}
-    assert set(after) == {"更早的伏笔", "第一章的"}  # 现在这份规划的伏笔没了，规划前的回来
-    assert after["第一章的"]["id"] == before["第一章的"]["id"]  # 原 id
-    assert after["第一章的"]["plan_close"] == "第四章"
-    first, second = _chapters(tmp_path, nid)
-    assert after["第一章的"]["chapter_id"] == first
-    assert after["更早的伏笔"]["close_chapter_id"] == second  # 被换掉的章置空过，还原后接回去
-
-
-# ---- 改一章的伏笔计划 ----
-
-
-def test_update_chapter_plan_replaces_planned_seeds_and_closes_in_one_transaction(tmp_path, nid, card):
-    cardplan.replace_plan(tmp_path, nid, CARD, _plan(None, None))
-    first, second = _chapters(tmp_path, nid)
-    old = seeds.add_seed(tmp_path, nid, "旧伏笔")
-    _mark_planted(tmp_path, nid, old["id"])
-    seeds.update_chapter_plan(
-        tmp_path,
-        nid,
-        CARD,
-        first,
-        {"task": "新任务", "plant": [{"what": "红布", "plan_close": "后面"}], "close": [{"seed_id": old["id"]}]},
-    )
-    got = _seeds_of(tmp_path, nid, first)
-    assert [x["what"] for x in got["plant"]] == ["红布"] and [x["what"] for x in got["close"]] == ["旧伏笔"]
-    red = got["plant"][0]["id"]
-    seeds.update_chapter_plan(
-        tmp_path,
-        nid,
-        CARD,
-        first,
-        {"plant": [{"id": red, "what": "红布改"}, {"what": "另一笔"}], "close": []},
-    )
-    got = _seeds_of(tmp_path, nid, first)
-    assert sorted(x["what"] for x in got["plant"]) == ["另一笔", "红布改"] and got["close"] == []
-    with pytest.raises(InvalidInput):  # 整体失败：章字段也不改
-        seeds.update_chapter_plan(tmp_path, nid, CARD, first, {"task": "不该落下", "plant": [{"what": ""}]})
-    assert (
-        chapterstore.read_card_chapters(tmp_path, nid, CARD, statuses=chapterstore.CHAPTER_STATUSES)[0]["task"]
-        == "新任务"
-    )
-    with pytest.raises(InvalidInput, match="只能改这一章"):
-        seeds.update_chapter_plan(tmp_path, nid, CARD, second, {"plant": [{"id": red, "what": "x"}]})
-    waiting = seeds.add_seed(tmp_path, nid, "还没埋")
-    with pytest.raises(InvalidInput, match="还没埋下"):
-        seeds.update_chapter_plan(tmp_path, nid, CARD, second, {"close": [{"seed_id": waiting["id"]}]})
-    with db.session(tmp_path, nid) as s:
-        s.get(Chapter, second).status = chapterstore.DONE
-    with pytest.raises(InvalidInput, match="写完"):
-        seeds.update_chapter_plan(tmp_path, nid, CARD, second, {"plant": []})
 
 
 def test_proposals_drop_for_chapters_ignores_an_empty_list(tmp_path, nid):

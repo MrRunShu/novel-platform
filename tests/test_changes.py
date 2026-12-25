@@ -467,7 +467,7 @@ def test_a_power_cut_while_undoing_leaves_the_book_all_old_or_all_new(
 ):
     card, first = chapter
     second = chapterstore.add_card_chapter(tmp_path, nid, card, "章二", "原文二")["id"]
-    new = chapterstore.add_planned_chapter(tmp_path, nid, card, task="任务")["id"]
+    new = builders.planned_chapter(tmp_path, nid, card, story="任务")
     before = book(tmp_path, nid)
     with turns.during("s", "t1"), changes.recording(tmp_path, nid, who="ai") as change:
         for chid in (first, second):
@@ -595,7 +595,7 @@ def test_refusals_name_the_chapter_by_its_recorded_title_and_say_who_still_uses_
     card, chid = chapter
     change = changes.apply_write(tmp_path, nid, f"chapter:{chid}", "# 雪夜\n\n新", "user")
     chapterstore.delete_chapter(tmp_path, nid, card, chid)
-    with pytest.raises(InvalidInput, match="不能撤销：章「雪夜」后来已经删掉了"):
+    with pytest.raises(InvalidInput, match=r"不能撤销：章「第 1 章 · 雪夜（.+）」后来已经删掉了"):
         changes.undo(tmp_path, nid, change)
     with changes.recording(tmp_path, nid, who="ai") as made:
         person = builders.person(tmp_path, nid, "阿甲")

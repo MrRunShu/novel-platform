@@ -13,13 +13,13 @@ from conftest import (
     chat_send,
     chat_session,
     fake_id,
-    plan_reply,
     session_rows,
 )
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
-from test_chat import EDIT, make, new_card, say
+from test_chat import DOC_ID, EDIT, make, new_card, say
 from test_chat_control import gated, wait_until
+from test_drafting import OUTLINE, draft_call
 from test_write_chapter import CHAPTER, UPDATE, _run, _setup_fake
 
 from novel_platform.app import create_app
@@ -77,24 +77,24 @@ def test_a_chat_turn_goes_into_the_sessions_own_file(tmp_path):
     assert [m["type"] for m in requests.detail(tmp_path, nid, second["id"])["messages"]] == ["human", "ai", "tool"]
 
 
-def test_planning_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
-    script = [ai_message("", ("plan_card_chapters", {})), ai_message(plan_reply(2)), ai_message("规划好了")]
+def test_work_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
+    script = [draft_call(f"outline:{DOC_ID}"), ai_message(OUTLINE), ai_message("稿在上面")]
     svc, nid, _ = make(tmp_path, script)
     cid = new_card(tmp_path, nid)
     scope = f"card:{cid}"
-    list(chat_send(svc, nid, scope, "帮我拆章"))
+    list(chat_send(svc, nid, scope, "起草卷纲"))
     sid = chat_session(svc, nid, scope)
 
     [task] = files(tmp_path, nid)
-    assert task.startswith(f"{sid}/") and what_of(task) == "规划卡_村长的晚宴"
+    assert task.startswith(f"{sid}/") and what_of(task) == "起草卷纲"
     said = session_rows(tmp_path, nid, sid)
     assert kinds(said) == ["skills_picked", "request", "subtask", "tool", "request"]
-    assert said[2]["file"] == task and said[2]["what"] == "规划卡_村长的晚宴"
+    assert said[2]["file"] == task and said[2]["what"] == "起草卷纲"
     head, call = rows(tmp_path, nid, task)
-    assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "规划卡_村长的晚宴"
+    assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "起草卷纲"
     # 工具里的这次调用上挂着两个轨迹回调（继承来的和模型自带的）：只记一次，记在任务文件里
-    assert call["kind"] == "request" and call["role"] == "plan_chapters" and call["session"] == sid
-    assert call["block"] == "故事卡"
+    assert call["kind"] == "request" and call["role"] == "draft_outline" and call["session"] == sid
+    assert call["block"] == "起草"
 
 
 def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path):
@@ -153,11 +153,11 @@ def test_illegal_characters_are_dropped_and_same_names_get_a_number(tmp_path, mo
 
 
 def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, monkeypatch):
-    script = [ai_message("", ("plan_card_chapters", {})), ai_message(plan_reply(2)), ai_message("一")]
+    script = [draft_call(f"outline:{DOC_ID}"), ai_message(OUTLINE), ai_message("一")]
     svc, nid, _ = make(tmp_path, [*script, ai_message("二")])
     cid = new_card(tmp_path, nid)
     monkeypatch.setenv("NOVEL_TRACE", "0")
-    list(chat_send(svc, nid, f"card:{cid}", "拆章"))
+    list(chat_send(svc, nid, f"card:{cid}", "起草卷纲"))
     # 发给模型什么一直记（页面要看），只给排查的不记
     said = session_rows(tmp_path, nid, chat_session(svc, nid, f"card:{cid}"))
     assert kinds(said) == ["request", "subtask", "tool", "request"]

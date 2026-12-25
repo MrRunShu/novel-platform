@@ -1,7 +1,7 @@
 import { onBeforeUnmount, reactive, watch } from "vue";
 import { api } from "../api.js";
 
-// 一本书的后台活（写章、规划……）：先读一次现状，再听这本书的事件流，页面上的进度都从这里取。
+// 一本书的后台活（写章、分章……）：先读一次现状，再听这本书的事件流，页面上的进度都从这里取。
 // 活在后台跑，和页面开没开着无关：离开页面照样写，回来读现状就接上了。真相在后端的库里，这里只是它的一份镜像。
 //   jobs[id]：活的整行 {id, owner_id, kind, label, state, step, detail, error, rev}
 //     state：running 在干 / waiting 停着等作者回答（detail.question）/ done 做完 / stopped 停了 / failed 出错 / interrupted 上次软件关掉时没干完

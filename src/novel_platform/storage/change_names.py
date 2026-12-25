@@ -12,7 +12,7 @@ from novel_platform.storage.filewrites import FileWrites
 _SNIPPET = 20
 # 每张表给作者看的叫法；清单里每一项的 label
 LABELS = {
-    "books": "书的信息", "volumes": "卷", "cards": "故事卡", "chapters": "章", "shifts": "状态变化", "units": "故事单元",
+    "books": "书的信息", "volumes": "卷", "cards": "故事卡", "chapters": "章", 
     "lines": "线", "line_records": "线上记录", "line_entries": "记录挂的线", "seeds": "伏笔",
     "facts": "事实", "knowings": "谁知道了什么", "author_marks": "作者标记",
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
@@ -25,10 +25,8 @@ LABELS = {
 _NAME_COLUMNS = {
     "books": "title",
     "lines": "name",
-    "units": "name",
     "seeds": "what",
     "facts": "text",
-    "shifts": "content",
     "kinds": "name",
     "entries": "name",
     "entry_rules": "text",
@@ -126,10 +124,9 @@ class _Names:
         return ""
 
     def _chapter(self, chapter_id: str, row: dict | None) -> str:
-        text = self.book_files.read(f"chapters/{chapter_id}.md") or self.files.get(chapter_id, "")
-        title = _short(mdsections.parse_chapter_text(text)[0])
-        if row is None:  # 章删了，这次改动又只动过它的正文：只剩记录里的标题
-            return title
+        if row is None:  # 章删了，这次改动又只动过它的正文：只剩正文里的标题
+            return _short(mdsections.parse_chapter_text(self.files.get(chapter_id, ""))[0])
+        title = _short(row["title"])
         card = self.of("cards", {"id": row["card_id"]})
         name = f"第 {row['position']} 章" + (f" · {title}" if title else "")
         return f"{name}（{card}）" if card else name

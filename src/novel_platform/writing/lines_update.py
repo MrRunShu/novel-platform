@@ -6,8 +6,10 @@ propose_updates 自己保证"要么全落库、要么一条都不留"。
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
+from itertools import chain, count
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,10 +20,10 @@ from novel_platform.errors import NovelPlatformError
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import ENTRY_CELLS, ITEM_COLUMNS, PERSON_CELLS, parse_line_update
-from novel_platform.planning import plan_card
+from novel_platform.planning.step_text import change_text, step_text
 from novel_platform.stopping import Stopped
 from novel_platform.storage import (
-    cardplan,
+    card_proposals,
     cardstore,
     chapterstore,
     characters,
@@ -30,6 +32,7 @@ from novel_platform.storage import (
     ledger,
     lines,
     novels,
+    route,
     seeds,
     setting_changes,
     setting_text,
@@ -46,6 +49,8 @@ _BLOCK = "写后更新"
 _UNKNOWN_ERROR = "更新失败，请稍后重试"
 _NOTHING = {"records": 0, "settings": 0, "lines": 0}
 Saving = Callable[[], AbstractContextManager]  # 包着写库的那一段；不在后台活里就什么都不包
+_MARKS = ("is_main", "is_long", "main_impact", "planned_clash", "people_note")  # 新线候选另带的几格，采纳时一起生效
+_RECORD_TEXT_SHOWN = 60  # 线库里每条记录的原文给模型看多少字
 _log = logging.getLogger(__name__)
 
 
@@ -56,13 +61,18 @@ def _span(body: str, text: str) -> tuple[int | None, int | None]:
 
 
 def _candidate_ids(root: Path, novel_id: str, specs: list[dict]) -> tuple[dict[str, str], int]:
-    """新线候选 -> ({线名: 线 id}, 新建了几条)。全书里已有同名的待确认线（别的卡的规划候选、上一次没确认的提议）就复用，不重复建。"""
+    """新线候选 -> ({线名: 线 id}, 新建了几条)。全书里已有同名的待确认线（聊天里提的、上一次没确认的提议）就复用，不重复建。"""
     pending = {x["name"]: x["id"] for x in lines.list_lines(root, novel_id) if x["state"] == lines.PENDING}
     ids, created = {}, 0
     for spec in specs:
         if spec["name"] not in pending:
             made = lines.create_line(
-                root, novel_id, spec["name"], spec["role"], state=lines.PENDING, **cardplan.candidate_marks(spec)
+                root,
+                novel_id,
+                spec["name"],
+                spec["role"],
+                state=lines.PENDING,
+                **{k: spec[k] for k in _MARKS if k in spec},
             )
             created += 1
             pending[spec["name"]] = made["id"]
@@ -162,15 +172,61 @@ def _record_change(s: Session, c: dict, chapter_id: str, names: dict, span: tupl
     return True
 
 
-def _material(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str) -> dict:
+def _labels(things: list[dict]) -> dict[str, str]:
+    """{引用: 材料里的叫法}：平常就是名字；重名的后面写明是哪一类、哪一方的，还一样就再编号。模型按叫法点名才不会指错。"""
+    counts = Counter(x["name"] for x in things)
+    out, used = {}, set(counts)
+    for x in things:
+        label = x["name"]
+        if counts[label] > 1:
+            side = x["main"]["name"] if x.get("main") else x["kind"]
+            tries = (f"{x['name']}（{side}{n}）" for n in chain([""], count(2)))
+            label = next(said for said in tries if said not in used)
+            used.add(label)
+        out[x["ref"]] = label
+    return out
+
+
+def _record_place(rec: dict) -> str:
+    if not rec["label"]:
+        return "（没记位置）"  # 手动加的、没挂在卡和章上的记录
+    place = rec["label"] + ("（章已删）" if rec["chapter_gone"] else "")
+    return place + (f"，原文位置 {rec['start']}–{rec['end']}" if rec["start"] is not None else "")
+
+
+def _line_library(root: Path, novel_id: str) -> tuple[list[dict], dict[str, str]]:
+    """(线库里没完的线和它们的记录，形状见 context._library_lines, {已确认的线名: id})。只看已确认的。
+    参照线不写进正文，不会在正文里推进，两样里都没有它。"""
+    confirmed = [x for x in lines.list_lines(root, novel_id) if x["state"] == "" and not x["is_reference"]]
+    shown = ("name", "role", "is_main", "is_long", "main_impact", "planned_clash", "people_note")
+    library = [
+        {
+            **{k: line[k] for k in (*shown, "absent_chapters", "absent_notice")},
+            "records": [
+                {
+                    "id": r["id"],
+                    "marks": lines.node_note(r),
+                    "where": _record_place(r),
+                    "text": r["text"][:_RECORD_TEXT_SHOWN],
+                }
+                for r in lines.read_line(root, novel_id, line["id"])["records"]
+                if r["state"] == ""
+            ],
+        }
+        for line in confirmed
+        if line["open"]
+    ]
+    return library, {line["name"]: line["id"] for line in confirmed}
+
+
+def _material(root: Path, novel_id: str, card_id: str, needs: list[str], chapter_id: str, body: str) -> dict:
     """这一章开始之前的设定：{settings 提到的几样的全文, others 其余的名字, names 名字对引用的几张表}。
-    正文里出现了名字的、计划点了名的、这张卡上的人都算提到。"""
-    needs = chapterstore.read_chapter(root, novel_id, chapter_id)["needs"]
+    正文里出现了名字的、这一章要用的（needs）、这张卡上的人都算提到。"""
     people = cardstore.read_card(root, novel_id, card_id)["people"]
     asked = {*needs, *(ids.make_ref(fields.PERSON, p) for p in people)}
     with novels.session(root, novel_id) as s:
         view = setting_view.read(s, setting_view.CHECK, timeline.before_chapter(chapter_id))
-    named = plan_card.labels([*view.entries, *view.people])
+    named = _labels([*view.entries, *view.people])
     things = {x["ref"]: x for x in [*view.entries, *view.people]}
     told = [ref for ref, x in things.items() if ref in asked or x["name"] in body]
     return {
@@ -194,22 +250,12 @@ def _items_of(person: dict, named: dict[str, str]) -> dict[str, list[str]]:
     return out
 
 
-def _planned_changes(root: Path, novel_id: str, card_id: str, chapter_id: str) -> list[str]:
-    """计划里这一章人物、资源的变化，一句一条。"""
-    plan = cardplan.read_plan(root, novel_id, card_id)
-    shifts = [x for x in plan["shifts"] if x["kind"] == cardplan.PERSON and x["chapter_id"] == chapter_id]
-    with novels.session(root, novel_id) as s:
-        names = fields.names(s, [ids.make_ref(fields.PERSON, x["person_id"]) for x in shifts if x["person_id"]])
-    said = [
-        f"{names[ref]}：{x['before']} → {x['after']}"
-        for x in shifts
-        if (ref := ids.make_ref(fields.PERSON, x["person_id"] or "")) in names
-    ]
-    return said + [
-        f"{r['person']}{r['kind']}{r['resource']}" + (f"：{r['note']}" if r["note"] else "")
-        for r in plan["planned_resources"]
-        if r["chapter_id"] == chapter_id
-    ]
+def _planned(found: route.Route, chapter_id: str, line_names: dict[str, str]) -> tuple[list[dict], list[str]]:
+    """这一章的步打算的事：(属于哪几条线 [{name, note}], 带来的变化，一句一条)。"""
+    chapter = next(x for x in found.chapters if x["id"] == chapter_id)
+    steps = [found.step(x) for x in chapter["step_ids"]]
+    planned = [{"name": line_names[x["line_id"]], "note": step_text(x)} for x in steps if x["line_id"] in line_names]
+    return planned, [change_text(found, c) for x in steps for c in x["changes"]]
 
 
 def propose_updates(
@@ -222,19 +268,16 @@ def propose_updates(
     saving: Saving = nullcontext,
 ) -> dict:
     """让模型读这一章正文，提出线记录、人物和设定的变化、新线候选并以待确认落库，返回 {records, settings, lines} 条数。
-    body 是正文（不含标题行），记录的位置按它算。输入由程序从库里拼：本章计划的线和变化、线库、这一章提到的人物和设定。
+    body 是正文（不含标题行），记录的位置按它算。输入由程序从库里拼：本章的步属于的线和带来的变化、线库、这一章提到的人物和设定。
     saving 包着落库那一段（后台活传 job.saving：活已经被收走就写不进）。
     格式不合格重问最多 2 次（沿用 ask）；调用失败、落库失败向上抛，调用方只记日志。"""
-    material = _material(root, novel_id, card_id, chapter_id, body)
-    library, confirmed = plan_card.line_library(root, novel_id, for_update=True)  # 参照线不写进正文，不给模型看
+    with novels.session(root, novel_id) as s:
+        found = route.read(s, card_id)
+    material = _material(root, novel_id, card_id, found.needs(chapter_id), chapter_id, body)
+    library, confirmed = _line_library(root, novel_id)
     chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter_id)
-    line_names = {line_id: name for name, line_id in confirmed.items()}
-    planned_lines = [
-        {"name": line_names[u["line_id"]], "note": u["note"]}
-        for u in chapterstore.read_chapter(root, novel_id, chapter_id)["lines"]
-        if u["line_id"] in line_names
-    ]
-    pending = cardplan.pending_candidate_lines(root, novel_id, card_id)
+    planned_lines, planned_changes = _planned(found, chapter_id, {i: name for name, i in confirmed.items()})
+    pending = [x for x in card_proposals.pending_lines(root, novel_id, card_id) if x["attached"]]
     planned_knowings = ledger.planned_for_chapter(
         root, novel_id, chapter_id
     )  # None：书里没有参照线，账本不启用，输入没有这一段，模型写的「知情对照」也不采用
@@ -256,7 +299,7 @@ def propose_updates(
     text = context.line_update_input(
         body=body,
         planned_lines=planned_lines,
-        planned_changes=_planned_changes(root, novel_id, card_id, chapter_id),
+        planned_changes=planned_changes,
         library=library,
         settings=material["settings"],
         others=material["others"],

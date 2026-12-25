@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import chapterstore, db, lines, setting_changes, shelf
+from novel_platform.storage import db, lines, setting_changes, shelf
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Card
 
@@ -29,7 +29,7 @@ def env(tmp_path):
     chapters = {}
     for card, body, count in ((CA, "# 甲卡\n正文", 3), (CB, "# 乙卡\n正文", 2)):
         shelf.add_card(tmp_path, nid, card, body)
-        chapters[card] = [chapterstore.add_planned_chapter(tmp_path, nid, card)["id"] for _ in range(count)]
+        chapters[card] = [builders.planned_chapter(tmp_path, nid, card) for _ in range(count)]
     return SimpleNamespace(client=client, root=tmp_path, nid=nid, base=base, person=person, chapters=chapters)
 
 
@@ -91,14 +91,8 @@ def test_list_gives_recent_nodes_last_place_open_and_related_people(env, monkeyp
     line = make_line(env)
     for closes_line, chapter in ((False, ch[0]), (False, ch[1]), (False, ch[2]), (True, ch[2])):
         make_record(env, line, chapter, closes_line=closes_line)
-    # 罗兰出现在第 2 章的计划里，且这一章涉及这条线
-    chapterstore.update_chapter(
-        env.root,
-        env.nid,
-        CA,
-        ch[1],
-        {"needs": [f"person:{env.person}"], "lines": [{"line_id": line["id"], "note": "", "closes_line": False}]},
-    )
+    step = {"event": "开门", "line_id": line["id"], "uses": [f"person:{env.person}"]}
+    builders.steps(env.root, env.nid, CA, step)
     [row] = c.get(f"{env.base}/lines").json()
     assert row["recent_nodes"] == [False, False, True]  # 最近三条，从早到晚
     assert row["record_count"] == 4 and row["open"] is False
@@ -398,25 +392,21 @@ def test_volume_console_roundtrip_and_errors(env):
 def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
     c = env.client
     line = make_line(env)
-    with db.session(env.root, env.nid) as s:
-        s.get(Card, CA).questions = [{"q": "他叫什么？", "a": ""}, {"q": "谁赢？", "a": ""}]
     url = f"{env.base}/cards/{CA}/console"
     body = {
         "idea": "我的想法",
         "people": [env.person],
         "attached_lines": [line["id"]],
-        "answers": [{"index": 1, "answer": "主角"}],
     }
     assert c.put(url, json=body).json() == {"ok": True}
     card = c.get(f"{env.base}/cards/{CA}").json()
     assert card["idea"] == "我的想法" and card["people"] == [env.person]
     assert card["attached_lines"] == [line["id"]]
-    assert card["questions"] == [{"q": "他叫什么？", "a": ""}, {"q": "谁赢？", "a": "主角"}]
     assert "touched" not in card
     listed = next(x for x in c.get(f"{env.base}/shelf").json() if x["id"] == CA)
     assert listed["idea"] == "我的想法"
     with db.session(env.root, env.nid) as s:
-        assert s.get(Card, CA).touched == ["idea"]  # 作者亲手改的想法，规划不再覆盖
+        assert s.get(Card, CA).touched == ["idea"]  # 作者亲手改的想法
 
 
 def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
@@ -438,17 +428,14 @@ def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
 def test_card_console_rejects_bad_fields_and_changes_nothing(env):
     c = env.client
     line = make_line(env)
-    with db.session(env.root, env.nid) as s:
-        s.get(Card, CA).questions = [{"q": "他叫什么？", "a": ""}]
     url = f"{env.base}/cards/{CA}/console"
     assert c.put(url, json={"idea": "好", "people": [MISSING]}).status_code == 404
-    assert "没有第 5" in error(c.put(url, json={"answers": [{"index": 5, "answer": "x"}]}), 400)
     assert c.put(url, json={"attached_lines": [{"line_id": line["id"]}]}).status_code == 422
     assert c.put(url, json={"attached_lines": [MISSING]}).status_code == 404
     assert c.put(url, json={"touched": ["idea"]}).status_code == 422
     assert c.put(f"{env.base}/cards/{MISSING}/console", json={"idea": "x"}).status_code == 404
     card = c.get(f"{env.base}/cards/{CA}").json()
-    assert card["idea"] == "" and card["people"] == [] and card["questions"][0]["a"] == ""
+    assert card["idea"] == "" and card["people"] == []
     with db.session(env.root, env.nid) as s:
         assert s.get(Card, CA).touched == []
 
@@ -519,8 +506,7 @@ def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
     nid = svc.create_novel("书")
     builders.person(tmp_path, nid, "罗兰")
     shelf.add_card(tmp_path, nid, CA, "# 卡\n\n正文")
-    row = chapterstore.add_planned_chapter(tmp_path, nid, CA, task="功能")
-    chapterstore.update_chapter(tmp_path, nid, CA, row["id"], {"end_state": "章末"})
+    builders.planned_chapter(tmp_path, nid, CA, story="功能", end_state="章末")
     lines.create_line(tmp_path, nid, "盗笔记", "作用")
 
     started = client.post(f"/api/novels/{nid}/cards/{CA}/chapters/write", json={"items": [{"mode": "new"}]})

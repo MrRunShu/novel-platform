@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from novel_platform.next_step import next_step
 from novel_platform.storage import (
-    cardplan,
+    card_proposals,
     cardstore,
     changes,
     chapterstore,
@@ -90,12 +90,11 @@ def story_list(root: Path, novel_id: str) -> list[dict]:
 
 
 def suggestions(root: Path, novel_id: str, volume_id: str | None = None) -> list[dict]:
-    """待采纳（新建的、或重新规划过的）的卡，聊天里的建议卡从它现算。volume_id 给了只看这一卷，没给看全书：
-    {card_id, title, one_line, chapters: [每章一行：章的任务], endpoint, state: new | replan,
-    planned_at（认得出是不是重新规划过的另一份建议）}。"""
+    """待采纳的卡，聊天里的建议卡从它现算。volume_id 给了只看这一卷，没给看全书：
+    {card_id, title, one_line, chapters: [每章一行：章名], endpoint}。"""
     out = []
     for card in _cards(root, novel_id, volume_id):
-        if card["pending"] not in (cardstore.PENDING_NEW, cardstore.PENDING_REPLAN):
+        if card["pending"] != cardstore.PENDING_NEW:
             continue
         chapters = chapterstore.read_card_chapters(root, novel_id, card["id"], statuses=chapterstore.CHAPTER_STATUSES)
         out.append(
@@ -103,10 +102,8 @@ def suggestions(root: Path, novel_id: str, volume_id: str | None = None) -> list
                 "card_id": card["id"],
                 "title": card["title"],
                 "one_line": card["story"] or card["preview"],
-                "chapters": [c["task"] for c in chapters],
+                "chapters": [c["title"] for c in chapters],
                 "endpoint": card["endpoint"],
-                "state": card["pending"],
-                "planned_at": card["planned_at"],
             }
         )
     return out
@@ -119,8 +116,8 @@ def suggestion_feed(root: Path, novel_id: str, volume_id: str | None = None) -> 
     key 在同一种 kind 里唯一。"""
     feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume_id)]
     for card in _cards(root, novel_id, volume_id):
-        for line in cardplan.pending_lines(root, novel_id, card["id"]):
-            if line["attached"]:  # 没挂在卡上的候选线（规划、写完后提的）在控制台和章页确认，不在聊天里
+        for line in card_proposals.pending_lines(root, novel_id, card["id"]):
+            if line["attached"]:  # 没挂在卡上的候选线（写完后提的）在章页确认，不在聊天里
                 feed.append(
                     {
                         "kind": "lines",

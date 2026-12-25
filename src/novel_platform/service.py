@@ -1,8 +1,7 @@
-"""用户动作的编排：建书删书删卡、规划和采纳、按批注改。不碰 HTTP，也不碰文件路径。
+"""用户动作的编排：建书删书删卡、采纳、按批注改。不碰 HTTP，也不碰文件路径。
 每个方法都是"调用 storage / planning / 模型"。
 """
 
-from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -10,29 +9,24 @@ from langchain_core.language_models import BaseChatModel
 
 from novel_platform import errors
 from novel_platform.chat.agent import ChatManager
-from novel_platform.jobs import Jobs, busy_message
+from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning import drafting
 from novel_platform.planning.annotate import apply_annotations
-from novel_platform.planning.plan_card import plan_existing_card
 from novel_platform.storage import (
-    cardplan,
     cardstore,
     changes,
     chapterstore,
     chat_sessions,
-    checks,
     novels,
     shelf,
     state,
 )
 from novel_platform.writing import write_chapter
 
-_PLAN_KIND = "plan"  # 规划章这种活在 jobs 表里的名字
-
-# 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。answers、people、attached_lines 不是
+# 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people、attached_lines 不是
 ACCEPTING = {"idea", "core"}
 
 
@@ -51,30 +45,11 @@ class Service:
         targets = {t["id"]: t for t in plan_guide["targets"]} if plan_guide else {}
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
-        self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到计划章末
-        self.jobs = Jobs(self.root)  # 写章、规划这些大活的占位和后台线程：同一张卡同一时间只干一件
+        self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到该停的地方
+        self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
         # 新开书、融合接在这里：Opening(self.root, self.jobs, self.models.get)、Blending(同样三个, 上一个)；
         # 聊天的口子是 ChatManager.send：opening.look 里有 question 时，作者的话先交给 opening.said
         self.chat = ChatManager(self)
-        # 规划被校验打回、正在重问第几次：只在进程内，给前端轮询显示进度，规划结束就清掉
-        self._plan_retries: dict[tuple[str, str], int] = {}
-
-    def _planning_card(self, novel_id: str, card_id: str) -> AbstractContextManager:
-        """占住这张卡做规划（几十秒的模型调用）：卡上正有别的活就拒绝；成功或失败都放掉。"""
-        return self.jobs.hold(novel_id, card_id, _PLAN_KIND, "规划章")
-
-    @contextmanager
-    def _plan_progress(self, novel_id: str, card_id: str):
-        """规划期间给 plan_existing_card 的 on_retry 回调；无论成功失败，退出时都清掉这张卡的重问次数。"""
-        key = (novel_id, card_id)
-        try:
-            yield lambda n: self._plan_retries.__setitem__(key, n)
-        finally:
-            self._plan_retries.pop(key, None)
-
-    def plan_retry(self, novel_id: str, card_id: str) -> int:
-        """这张卡的规划正在重问第几次；没有进行中的重问是 0。"""
-        return self._plan_retries.get((novel_id, card_id), 0)
 
     # ---- 模型 ----
 
@@ -138,61 +113,25 @@ class Service:
 
     def mark_accepted(self, novel_id: str, card_id: str) -> dict:
         """只做"认可"这一步（清掉"待采纳"），不查卡有没有被拒绝；作者点"采纳"走 accept。
-        认可只由作者自己的动作触发：采纳、开始写、亲手改卡纲或章计划；AI 改的路径（聊天 edit_content、规划）不调它。
-        清 pending 的只有 cardstore.accept_card，经这里调用（cardplan.reject_card 还原 replan 卡时也会清，但那是还原不是认可）。"""
+        认可只由作者自己的动作触发：采纳、开始写、亲手改卡纲或章；AI 改的路径（聊天 edit_content、分章）不调它。"""
         return cardstore.accept_card(self.root, novel_id, card_id)
 
     def accept_if_edited(self, novel_id: str, card_id: str, fields: dict) -> None:
-        """控制台这次请求改了哪些格子：碰到作者亲手写的内容（ACCEPTING）才认可；只回答 AI 的问题、挂人挂线不算采纳。
-        例外：重新规划等着采纳时改想法不认可，认可会清掉快照，作者就没法拒绝还原了；想法是写给下一次规划的。
-        改卡纲正文（core）仍认可：那是作者亲手改了这张卡本身。"""
-        accepting = ACCEPTING & set(fields)
-        if accepting == {"idea"} and cardstore.read_card(self.root, novel_id, card_id)["pending"] == (
-            cardstore.PENDING_REPLAN
-        ):
-            return
-        if accepting:
+        """控制台这次请求改了哪些格子：碰到作者亲手写的内容（ACCEPTING）才认可；挂人挂线不算采纳。"""
+        if ACCEPTING & set(fields):
             self.mark_accepted(novel_id, card_id)
 
     def accept(self, novel_id: str, card_id: str) -> dict:
-        """作者点"采纳"（整卷页行菜单、聊天建议卡、聚焦页脚）：认可这张卡，返回最新的卡。
-        正在规划时拒绝：规划落库会按这张卡当时的状态决定要不要再等采纳。"""
-        holder = self.jobs.holder(novel_id, card_id)
-        if holder is not None and holder["kind"] == _PLAN_KIND:
-            raise errors.InvalidInput(busy_message(holder))
+        """作者点"采纳"：认可这张卡，返回最新的卡。"""
         card = cardstore.read_card(self.root, novel_id, card_id)
         if card["pending"] == cardstore.PENDING_REJECTED:
             raise errors.InvalidInput("这张卡已经被拒绝了，先撤销拒绝。")
         return self.mark_accepted(novel_id, card_id)
 
-    def reject(self, novel_id: str, card_id: str) -> None:
-        """拒绝建议卡：新建的卡藏起来，重新规划的卡还原成规划前的样子。只有待采纳的卡能拒绝（校验在 cardplan）。
-        原因不在这里存：前端把它当"补充说明"随下一条聊天消息发给 AI。"""
-        cardplan.reject_card(self.root, novel_id, card_id)
-
-    def restore_rejected(self, novel_id: str, card_id: str) -> None:
-        """撤销拒绝：被藏起来的卡回到待采纳。"""
-        cardplan.restore_rejected(self.root, novel_id, card_id)
-
     def ensure_card_free(self, novel_id: str, card_id: str) -> None:
-        """改这张卡的章结构（加章、删章、改章计划、改终点、转折点）之前调：卡上正有大活（写章、规划）时拒绝，并说清在干什么。
-        写章的自动存盘会把章再建出来，计划也会在写的途中被覆盖；这条保护只在这里写一处。"""
+        """改这张卡的步、章、终点之前调：卡上正有大活（写章、分章）时拒绝，并说清在干什么。
+        写章的自动存盘会把章再建出来，章纲也会在写的途中被覆盖；这条保护只在这里写一处。"""
         self.jobs.ensure_free(novel_id, card_id)
-
-    def plan_card_chapters(self, novel_id: str, card_id: str, opinion: str = "") -> dict:
-        """让 AI 给这张已有的卡规划章表并落库，返回 {chapters: 章数, summary}。卡上已有任何章、或正在写章时拒绝。
-        网页的按钮、聊天的 plan_card_chapters 工具、聊天的"交给 AI"都走这里。
-        opinion 是作者对这次规划的意见（原话）。"""
-        opinion = checks.check_text(opinion, "意见", checks.IDEA_MAX)
-        with self._planning_card(novel_id, card_id), self._plan_progress(novel_id, card_id) as on_retry:
-            return plan_existing_card(
-                self.root,
-                novel_id,
-                card_id,
-                self.model_for(novel_id, Task.PLOT, f"规划卡_{self._card_label(novel_id, card_id)}"),
-                opinion=opinion,
-                on_retry=on_retry,
-            )
 
     def draft_outline(self, novel_id: str, volume_id: str, *, brief: str, said: list[str], previous: str) -> str:
         """聊天的 draft_outline 工具走这里：专门起草这一卷的卷纲，只返回稿子全文。"""
@@ -203,7 +142,7 @@ class Service:
         return drafting.draft(self.root, novel_id, volume_id, model, spec, brief=brief, said=said, previous=previous)
 
     def apply_annotations(self, novel_id: str, card_id: str, notes: list[dict]) -> dict:
-        """让 AI 按作者的批注改这张卡的章计划，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
+        """让 AI 按作者的批注改这张卡的章，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
         AI 的路径，不认可这张卡。"""
         self.ensure_card_free(novel_id, card_id)
         model = self.model_for(novel_id, Task.PLOT, f"按批注改_{self._card_label(novel_id, card_id)}")

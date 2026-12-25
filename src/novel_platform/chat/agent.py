@@ -6,12 +6,12 @@
 world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消息带来，决定这一轮给模型哪些工具和上下文；
 对话只决定接着哪段记忆。模型和工具每次发送时现取（随小说、当前模型选择变），一轮怎么跑见 loop.py。
 每一轮算在作者那一句话头上（storage/turns.py）：AI 改的东西能按句退回。
-聊天内容不进写作输入：写章和规划的输入是 context 里的纯函数从文件拼的，从不读这里的消息。
+聊天内容不进写作输入：写章和分章的输入是 context 里的纯函数从文件拼的，从不读这里的消息。
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；
-  book_changed {verb, what}（改了书名、流派，带 change_id 的能撤；或这一卷的基调和线，没有撤销）；
-  proposed {points}（聊天提出了待确认的东西——设定的改动、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
+  book_changed {verb, what}（改了书名、流派，带 change_id 的能撤）；
+  proposed {points}（聊天提出了待确认的东西——设定的改动、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {}（聊天让这张卡开始分章：进度从后台活的事件流看，刷新页面后不重放）；open_write {card_ref, idea}；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天用 find_skills 搜过技巧：历史里只显示一行小字，不含技巧原文）；
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：搜到过的技巧标题，写下的思考加模型内部思考摘要）；
   think_failed {reason}（这次没想成，照常回复）；
@@ -47,12 +47,13 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.next_step import new_card_route
+from novel_platform.planning import chapters
 from novel_platform.skills import library, retrieve
 from novel_platform.stopping import Stopped, stop_on
 from novel_platform.storage import (
     abilities,
     activity,
-    cardplan,
+    card_proposals,
     cardstore,
     changes,
     chapterstore,
@@ -166,11 +167,12 @@ def _check_reply(payload: dict, answer: object) -> object:
 
 
 def _chapter_line(c: dict) -> str:
-    """卡页上下文里的一章。待写章没有内容可读，只给计划（功能、章末情形）。"""
+    """卡页上下文里的一章。待写章没有内容可读，只给章纲。"""
+    name = f"第 {c['position']} 章 {c['title']}".rstrip()
     if c["status"] == chapterstore.PLANNED:
-        return f"- 第 {c['position']} 章（待写，还没有内容）功能：{c['task'] or '（没填）'}；章末情形：{c['end_state'] or '（没填）'}"
+        return f"- {name}（待写，还没有内容）：{c['story'] or '（还没写要讲什么）'}"
     partial = "（未写完）" if c["status"] == chapterstore.PARTIAL else ""
-    return f"- 第 {c['position']} 章 {c['title']}（{refs.chapter_ref(c['id'])}）{partial}"
+    return f"- {name}（{refs.chapter_ref(c['id'])}）{partial}"
 
 
 def _parse_quote(quote: object) -> Optional[tuple[str, str]]:
@@ -323,11 +325,11 @@ class ChatManager:
             draft=lambda volume_id, brief, said, previous: svc.draft_outline(
                 novel_id, volume_id, brief=brief, said=said, previous=previous
             ),
-            plan_card=(
-                (lambda opinion: svc.plan_card_chapters(novel_id, card_id, opinion=opinion)) if kind == "card" else None
+            split_chapters=(
+                (lambda opinion: chapters.start(svc, novel_id, card_id, opinion)) if kind == "card" else None
             ),
             propose_lines=(
-                (lambda new_lines, attach: cardplan.propose_lines(svc.root, novel_id, card_id, new_lines, attach))
+                (lambda new_lines, attach: card_proposals.propose_lines(svc.root, novel_id, card_id, new_lines, attach))
                 if kind == "card"
                 else None
             ),

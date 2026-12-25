@@ -66,7 +66,7 @@ def test_card_progress_has_three_states_decided_only_here(tmp_path):
     _, nid = book(tmp_path)
     cid = card(tmp_path, nid)
     assert progress_of(tmp_path, nid, cid) == "not_started"
-    chapterstore.add_planned_chapter(tmp_path, nid, cid, task="待写")
+    builders.planned_chapter(tmp_path, nid, cid, story="待写")
     assert progress_of(tmp_path, nid, cid) == "not_started"  # 只有待写章还没开始
     chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
     assert progress_of(tmp_path, nid, cid) == "working"  # 写到一半也算在写
@@ -75,7 +75,7 @@ def test_card_progress_has_three_states_decided_only_here(tmp_path):
     for c in chapterstore.read_card_chapters(tmp_path, nid, cid, statuses=(chapterstore.PLANNED, chapterstore.PARTIAL)):
         chapterstore.delete_chapter(tmp_path, nid, cid, c["id"])
     assert progress_of(tmp_path, nid, cid) == "done"  # 剩下的章全写完了
-    chapterstore.add_planned_chapter(tmp_path, nid, cid, task="再加")
+    builders.planned_chapter(tmp_path, nid, cid, story="再加")
     assert progress_of(tmp_path, nid, cid) == "working"
 
 
@@ -299,7 +299,7 @@ def test_card_item_counts_planned_chapters_apart_and_they_are_never_new(tmp_path
         return overview.card_item(tmp_path, nid, cardstore.read_card(tmp_path, nid, cid))
 
     for task in ("一", "二", "三"):
-        chapterstore.add_planned_chapter(tmp_path, nid, cid, task=task)
+        builders.planned_chapter(tmp_path, nid, cid, story=task)
     got = item()
     assert (got["chapters"], got["partial_chapters"], got["planned_chapters"], got["has_new"]) == (0, 0, 3, False)
 

@@ -122,7 +122,7 @@ def ref_exists(root: Path, novel_id: str, ref: str) -> bool:
 
 def write_ref(root: Path, novel_id: str, ref: str, text: str, *, by_author: bool = False) -> None:
     """直接写，不记录。只管卷纲、故事卡、章，对象必须已存在：新卡由调用方用 shelf.add_card 建（那里才有来源）。
-    写章等于整章落笔（状态变成写完）。by_author：作者亲手写（卡正文里作者改过的格子规划不再覆盖）。"""
+    写章等于整章落笔（状态变成写完）。by_author：作者亲手写（卡正文里作者改过的格子 AI 不再覆盖）。"""
     r = parse_ref(ref)
     if r.kind == LINE or r.kind in SETTINGS:
         raise InvalidInput(READ_ONLY)

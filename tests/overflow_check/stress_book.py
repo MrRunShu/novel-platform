@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.storage import cardplan, chapterstore, db
+from novel_platform.storage import chapterstore, db
 
 POOL = (
     "潮声在档案馆最底层的书架之间回荡，守夜人沿着铁梯一级一级往下走，手里的煤油灯把无数封存的卷宗照得忽明忽暗。"
@@ -144,80 +144,13 @@ def build(data_dir: Path) -> dict:
         # 头两张不属于任何卷，其余在卷里：书下那一列里卡和卷都有
         cards.append(call("POST", N + "/cards", {"body": body, "volume_id": volume if i >= 2 else None})["id"])
 
-    person_refs = [f"person:{p}" for p in people[:8]]
-
-    def line_ref(i: int, k: int) -> dict:
-        return {"name": lines[i % len(lines)][0], "note": cjk(300, i + k), "closes_line": False}
-
     planned = cards[:4]
-    for ci, cid in enumerate(planned):
-        chapters = [
-            {
-                "task": cjk(500, ch),
-                "end_state": cjk(500, ch + 1),
-                "needs": person_refs[:4] + entries[:4],
-                "withheld": [
-                    {"name": uniq(w + ch, 30), "type": "情节", "keywords": [cjk(20, w), cjk(20, w + 1), cjk(20, w + 2)]}
-                    for w in range(5)
-                ],
-                "unit": 1 + ch // 4,
-                "lines": [line_ref(ch, 0), line_ref(ch + 1, 1), line_ref(ch + 2, 2)],
-            }
-            for ch in range(20)
-        ]
-        plot_shifts = [
-            {
-                "kind": "plot",
-                "chapter_no": 1 + s,
-                "person_id": None,
-                "content": cjk(450, s),
-                "before": "",
-                "after": "",
-                "tag": "铺垫" if s % 2 else "",
-            }
-            for s in range(6)
-        ]
-        person_shifts = [
-            {
-                "kind": "person",
-                "chapter_no": 2 + s,
-                "person_id": people[s],
-                "content": "",
-                "before": cjk(400, s),
-                "after": cjk(400, s + 2),
-                "tag": "",
-            }
-            for s in range(4)
-        ]
-        plan = {
-            "endpoint": cjk(500, ci),
-            "units": [
-                {
-                    "name": cjk(60, u),
-                    "phase": ["起", "承", "转", "合", ""][u],
-                    "functions": [cjk(80, u + k) for k in range(3)],
-                    "secondary": [cjk(100, u), cjk(100, u + 1)],
-                    "lines": [line_ref(u, 0), line_ref(u + 5, 1)],
-                }
-                for u in range(5)
-            ],
-            "chapters": chapters,
-            "shifts": plot_shifts + person_shifts,
-            "planned_resources": [
-                {
-                    "person_id": people[0],
-                    "resource": uniq(s, 60),
-                    "kind": ["获得", "使用", "消耗", "变化"][s % 4],
-                    "chapter_no": 1 + s,
-                    "note": cjk(300, s),
-                }
-                for s in range(6)
-            ],
-            "new_lines": [{"name": uniq(40 + s, 60), "role": cjk(500, s)} for s in range(3)],
-            "questions": [cjk(300, s) for s in range(3)],
-        }
-        cardplan.replace_plan(data_dir, nid, cid, plan)
-        call("POST", f"{N}/cards/{cid}/accept")
+    for cid in planned:
+        for i in range(12):
+            step = {"event": cjk(400, i), "choice": cjk(400, i + 1), "done": bool(i % 2), "result": cjk(400, i + 2)}
+            call("POST", f"{N}/cards/{cid}/steps", step)
+        for i in range(20):
+            call("POST", f"{N}/cards/{cid}/chapters", {"title": cjk(60, i), "story": cjk(2000, i)})
 
     attached = [lid for _, lid in lines[:10]]
     for cid in cards:

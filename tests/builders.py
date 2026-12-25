@@ -12,7 +12,8 @@
     vol = builders.volume(tmp_path, nid)             # 新卷，排在书下那一列的最后
     card2 = builders.card(tmp_path, nid, vol, body="# 卡名\n卡纲")   # 要测卷里的卡，写明是哪一卷
     ch = builders.chapter(tmp_path, nid, card)       # 写完的一章
-    todo = builders.planned_chapter(tmp_path, nid, card, task="本章任务")
+    todo = builders.planned_chapter(tmp_path, nid, card, story="这一章要写的")
+    steps = builders.steps(tmp_path, nid, card, "桥断了", "上了船")      # 路线图上的几步，返回步 id
     who = builders.person(tmp_path, nid, "林默")      # 人物的 id；势力按名字找，没有就建
     line = builders.line(tmp_path, nid, "主线")
     seed = builders.seed(tmp_path, nid, "墙上的猎枪")
@@ -38,10 +39,11 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    route,
     seeds,
     shelf,
 )
-from novel_platform.storage.models import Entry
+from novel_platform.storage.models import Chapter, Entry, Fact, Knowing
 from novel_platform.writing.write_chapter import KIND as WRITE_KIND
 from novel_platform.writing.write_chapter import start_writing
 
@@ -68,9 +70,30 @@ def chapter(root: Path, novel_id: str, card_id: str, body: str = "正文。", ti
     return chapterstore.add_card_chapter(root, novel_id, card_id, title, body)["id"]
 
 
-def planned_chapter(root: Path, novel_id: str, card_id: str, task: str = "") -> str:
-    """一章还没写的（只有计划），排在卡末。"""
-    return chapterstore.add_planned_chapter(root, novel_id, card_id, task=task)["id"]
+def planned_chapter(
+    root: Path, novel_id: str, card_id: str, story: str = "", title: str = "", end_state: str = ""
+) -> str:
+    """一章还没写的，和 AI 分出来的一样：停在哪已经定了，重新分章会换掉它。排在卡末。要作者加的用 chapterstore.add_planned_chapter。"""
+    chapter_id = chapterstore.add_planned_chapter(root, novel_id, card_id, title=title, story=story)["id"]
+    with novels.session(root, novel_id) as s:
+        row = s.get(Chapter, chapter_id)
+        row.source, row.touched = "ai", []
+        chapterstore.set_synced(s, chapter_id, end_state)
+    return chapter_id
+
+
+def steps(root: Path, novel_id: str, card_id: str, *events: str | dict) -> list[str]:
+    """在路线图最后加几步（没有阶段就先建一个），返回步 id。每步给一句出了什么事，或 {route.StepCells 的几格, changes, uses}。"""
+    out = []
+    with novels.session(root, novel_id) as s:
+        found = route.read(s, card_id)
+        stage = found.stages[-1]["id"] if found.stages else route.add_stage(s, card_id, {}, route.USER)
+        for event in events:
+            cells = {"event": event} if isinstance(event, str) else dict(event)
+            more = {k: cells.pop(k) for k in ("changes", "uses") if k in cells}
+            cells = {"choice": "想办法", "done": True, "result": f"{cells['event']}，过去了", **cells}
+            out.append(route.add_step(s, stage, cells, route.AI, changes=more.pop("changes", []), **more))
+    return out
 
 
 def person(root: Path, novel_id: str, name: str = "林默", faction: str = "主角一方", body: str = "") -> str:
@@ -107,6 +130,18 @@ def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
     """一个人物，返回引用 "person:<id>"。cells 原样交给 characters.create。"""
     with novels.session(root, novel_id) as s:
         return f"person:{characters.create(s, name, **cells)}"
+
+
+def knowings(root: Path, novel_id: str, rows: list[tuple[str, str, str]]) -> None:
+    """登记信息账本 [(事实, 谁, 章 id)]：同一句话是同一件事实。"""
+    with novels.session(root, novel_id) as s:
+        facts: dict[str, Fact] = {}
+        for n, (text, who, chapter_id) in enumerate(rows):
+            if text not in facts:
+                facts[text] = Fact(id=f"f{len(facts)}".ljust(12, "0"), text=text, created=f"{len(facts):03d}")
+                s.add(facts[text])
+                s.flush()
+            s.add(Knowing(id=f"k{n}".ljust(12, "0"), fact_id=facts[text].id, who=who, chapter_id=chapter_id))
 
 
 # ---- 后台活 ----

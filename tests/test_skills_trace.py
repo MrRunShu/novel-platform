@@ -98,7 +98,7 @@ def test_show_skills_tasks_lists_the_skills_each_non_chat_model_call_was_given(t
         "kind": "request",
         "time": "2026-12-11T21:10:23+01:00",
         "block": "故事卡",
-        "role": "plan_chapters",
+        "role": "chapter_outline",
         "messages": ["with"],
     }
     without = {"kind": "request", "time": "2026-12-11T21:11:00+01:00", "messages": ["without"]}
@@ -110,7 +110,11 @@ def test_show_skills_tasks_lists_the_skills_each_non_chat_model_call_was_given(t
         json.dumps({"kind": "action"}),
     ]
     script = load_script()
-    assert script.render_tasks(lines).splitlines() == ["21:10:23 故事卡（plan_chapters）", "  1. 技巧甲", "  2. 技巧乙"]
+    assert script.render_tasks(lines).splitlines() == [
+        "21:10:23 故事卡（chapter_outline）",
+        "  1. 技巧甲",
+        "  2. 技巧乙",
+    ]
     book = tmp_path / "书" / "轨迹" / "页面任务"
     book.mkdir(parents=True)
     (book / "一.jsonl").write_text("\n".join(lines), encoding="utf-8")

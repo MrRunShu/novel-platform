@@ -1,4 +1,4 @@
-"""写章组件里的"涉及的线"和设定、line_update 的校验和落库、写章里的"写完后更新"（重写、回到待写时的清理）、
+"""写章组件里的设定、line_update 的校验和落库、写章里的"写完后更新"（重写、回到待写时的清理）、
 聊天的线目录和设定目录、卡的想法。全部用假模型。"""
 
 import json
@@ -18,7 +18,7 @@ from novel_platform.llm.parsing import parse_line_update
 from novel_platform.service import Service
 from novel_platform.storage import (
     abilities,
-    cardplan,
+    card_proposals,
     cardstore,
     changes,
     chapterstore,
@@ -30,6 +30,7 @@ from novel_platform.storage import (
     novels,
     pending,
     proposals,
+    route,
     seeds,
     setting_changes,
     setting_view,
@@ -74,15 +75,10 @@ def world(svc, nid):
         shelf.add_card(svc.root, nid, card, f"# {card[:5]}\n正文")
         out[card] = []
         for n in range(1, count + 1):
-            row = chapterstore.add_planned_chapter(svc.root, nid, card, task=f"功能{n}")
-            chapterstore.update_chapter(svc.root, nid, card, row["id"], {"end_state": f"章末{n}"})
-            out[card].append(row["id"])
+            chapter_id = builders.planned_chapter(svc.root, nid, card, story=f"功能{n}", end_state=f"章末{n}")
+            out[card].append(chapter_id)
     cardstore.set_card_endpoint(svc.root, nid, CA, "终点")
     return out
-
-
-def _use(svc, nid, chapter, line, note=""):
-    chapterstore.update_chapter(svc.root, nid, CA, chapter, {"lines": [{"line_id": line["id"], "note": note}]})
 
 
 def _record(svc, nid, line, chapter, text, state="", card=CA, closes_line=False):
@@ -103,54 +99,6 @@ def _text(svc, nid, chapter, card=CA) -> str:
     return context.chapter_bundle(_bundle(svc, nid, chapter, card)["sections"])
 
 
-# ---- 写章组件：涉及的线 ----
-
-
-def test_lines_section_has_only_earlier_confirmed_records_and_never_the_role(svc, nid, world):
-    c1, c2, c3 = world[CA]
-    (d1,) = world[CB]
-    line = lines.create_line(svc.root, nid, "盗笔记", "这条线最终要拿到晋升信息")
-    _record(svc, nid, line, c1, "第一章埋下的伏笔")
-    _record(svc, nid, line, c1, "还没确认的记录", state=lines.PENDING)
-    _record(svc, nid, line, c2, "本章自己的旧记录")
-    _record(svc, nid, line, c3, "第三章的收线原文", closes_line=True)
-    _record(svc, nid, line, d1, "下一张卡的记录", card=CB)
-    _use(svc, nid, c2, line, "本章推进它")
-
-    section = _sections(svc, nid, c2)["lines"]
-    assert "### 盗笔记" in section and "本章要做：本章推进它" in section
-    assert "- carda·全书第 1 章：「第一章埋下的伏笔」" in section
-    whole = _text(svc, nid, c2)
-    for absent in (
-        "还没确认的记录",
-        "本章自己的旧记录",
-        "第三章的收线原文",
-        "下一张卡的记录",
-        "这条线最终要拿到晋升信息",
-    ):
-        assert absent not in whole  # pending、本章和之后的记录、线的作用（它是终点）都不发
-
-
-def test_closing_record_is_sent_only_to_chapters_after_it(svc, nid, world):
-    c1, c2, c3 = world[CA]
-    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
-    _record(svc, nid, line, c2, "第二章收了线", closes_line=True)
-    for chapter in (c1, c2, c3):
-        _use(svc, nid, chapter, line)
-    assert "第二章收了线" not in _text(svc, nid, c1) and "第二章收了线" not in _text(svc, nid, c2)
-    assert "第二章收了线" in _sections(svc, nid, c3)["lines"]  # 之后的章当然该知道它已经收了
-
-
-def test_pending_line_and_a_line_without_earlier_records(svc, nid, world):
-    c1, c2, _ = world[CA]
-    candidate = lines.create_line(svc.root, nid, "候选线", "还没批准", state=lines.PENDING)
-    _use(svc, nid, c1, candidate)
-    assert "lines" not in _sections(svc, nid, c1)  # 待确认的线一概不发，段也就不出现
-    fresh = lines.create_line(svc.root, nid, "新线", "作用")
-    _use(svc, nid, c2, fresh, "第一次抛出")
-    assert "在这之前这条线还没有记录。" in _sections(svc, nid, c2)["lines"]
-
-
 # ---- 写章组件：设定只给这一章开始时的样子，看不到的一处都没有 ----
 
 
@@ -163,8 +111,8 @@ def _done(svc, nid, *texts):
     return [chapterstore.add_card_chapter(svc.root, nid, CA, "章", x)["id"] for x in texts]
 
 
-def test_the_writer_gets_the_needed_settings_and_a_roster_and_nothing_from_later(svc, nid, world):
-    """B8、B9、B23：点了名的给全文，是这一章开始时的样子；其余的只给一句话；秘密、打算、没点头的、后面的变化都没有。"""
+def test_the_writer_gets_the_needed_settings_and_nothing_from_later(svc, nid, world):
+    """B8、B9、B23：点了名的给全文，是这一章开始时的样子；其余的一个字不提；秘密、打算、没点头的、后面的变化都没有。"""
     before, here, after = _done(svc, nid, "甲", "乙", "丙")
     town = builders.entry(svc.root, nid, kinds.PLACE, "灰河镇", intro="没有路灯的小镇", rules=["天黑关门"])
     law = builders.entry(svc.root, nid, kinds.LAW, "不得复活", intro="死者不能复活")
@@ -182,20 +130,30 @@ def test_the_writer_gets_the_needed_settings_and_a_roster_and_nothing_from_later
     _give(svc, nid, fields.STATE, "中毒", after, good=False)
     _give(svc, nid, fields.RESOURCE, "股份", setting_changes.OPENING, delta=3, unit="份")
     _give(svc, nid, fields.RESOURCE, "怀表", after)
-    with db.session(svc.root, nid) as s:
-        row = s.get(Card, CA)
-        row.planned_resources = [{"person_id": PER, "resource": "股份", "kind": "使用", "chapter_id": here, "note": ""}]
-    chapterstore.update_chapter(svc.root, nid, CA, world[CA][0], {"needs": [f"person:{PER}", town]})
-    with db.session(svc.root, nid) as s:  # 写完的章不能再改计划，这里借它的位置看重写时收到什么
-        s.get(chapterstore.Chapter, here).needs = [f"person:{PER}", town]
+    sells = {"who": f"person:{PER}", "column": "资源", "name": "股份", "delta": -1}
+    steps = builders.steps(svc.root, nid, CA, {"event": "进镇", "uses": [town], "changes": [sells]}, "出镇")
+    with novels.session(svc.root, nid) as s:
+        route.set_chapters(s, CA, {world[CA][0]: steps[:1], here: steps[:1]})
 
     sections = _sections(svc, nid, here)
     assert "灰河镇（地点）：没有路灯的小镇\n- 天黑关门" in sections["settings"]
     assert "序列：序列 8" in sections["settings"] and "左臂断了" in sections["settings"]
     assert "股份：3 份" in sections["settings"] and "袖子里有把枪" in sections["settings"]
-    assert sections["roster"] == "- 不得复活（力量与规则）：死者不能复活"  # 点了名的不再列一遍
     whole = load_prompt("plan_chapter_draft") + _text(svc, nid, here)
-    for hidden in ("镇长", "前任", "逃犯", "议员", "山洞", "港口", "序列 9", "序列 7", "序列 6", "中毒", "怀表"):
+    for hidden in (
+        "镇长",
+        "前任",
+        "逃犯",
+        "议员",
+        "山洞",
+        "港口",
+        "序列 9",
+        "序列 7",
+        "序列 6",
+        "中毒",
+        "怀表",
+        "不得复活",
+    ):
         assert hidden not in whole, hidden
     for title in ("当前状态", "人物状态变化", "用到的资源"):
         assert title not in whole
@@ -206,7 +164,7 @@ def test_the_writer_gets_the_needed_settings_and_a_roster_and_nothing_from_later
 def test_a_book_without_settings_has_no_setting_sections(svc, nid, world):
     with db.session(svc.root, nid) as s:
         s.delete(s.get(Character, PER))
-    assert {"settings", "roster", "lines"}.isdisjoint(_sections(svc, nid, world[CA][0]))
+    assert "settings" not in _sections(svc, nid, world[CA][0])
 
 
 # ---- line_update 的校验：每条一个失败用例 ----
@@ -368,11 +326,10 @@ def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, w
     """B24：写后更新提一条能力变化，作者点收下，下一章按位置取得到；这一章和更早的章还是原来的。"""
     _give(svc, nid, fields.ABILITY, "序列", setting_changes.OPENING, value="序列 9")
     chapter = _chapter(svc, nid)
-    following = chapterstore.add_planned_chapter(svc.root, nid, CA, task="接着写")["id"]
-    for c in (world[CA][0], following):
-        chapterstore.update_chapter(svc.root, nid, CA, c, {"needs": [f"person:{PER}"]})
+    following = builders.planned_chapter(svc.root, nid, CA, story="罗兰接着往前走")
+    chapterstore.edit_outline(svc.root, nid, CA, world[CA][0], story="罗兰上路")
     _propose(svc, nid, chapter, _reply(变化=[_change(哪一栏="能力", 名称="序列", 变成="序列 8", 为什么="喝了魔药")]))
-    [item] = cardplan.chapter_pending_items(svc.root, nid, CA, chapter)
+    [item] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
     assert item == {
         "id": item["id"],
         "kind": "setting",
@@ -385,7 +342,7 @@ def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, w
     pending.accept(svc.root, nid, item["id"])
     assert "序列：序列 8" in _sections(svc, nid, following)["settings"]
     assert "序列：序列 9" in _sections(svc, nid, world[CA][0])["settings"]
-    assert cardplan.chapter_pending_items(svc.root, nid, CA, chapter) == []
+    assert card_proposals.chapter_pending_items(svc.root, nid, CA, chapter) == []
 
 
 def test_something_gained_can_be_used_up_later_in_the_same_reply(svc, nid, world):
@@ -404,7 +361,7 @@ def test_rewriting_a_chapter_does_not_count_an_accepted_change_twice(svc, nid, w
     chapter = _chapter(svc, nid)
     again = _reply(变化=[_change(数量增减=-1), _change(数量增减=-1)])  # 一模一样的也只算一次
     assert _propose(svc, nid, chapter, again)[0]["settings"] == 1
-    [item] = cardplan.chapter_pending_items(svc.root, nid, CA, chapter)
+    [item] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
     pending.accept(svc.root, nid, item["id"])
     with db.session(svc.root, nid) as s:
         assert s.scalar(select(SettingChange.start).where(SettingChange.id == item["id"])) is not None
@@ -412,7 +369,7 @@ def test_rewriting_a_chapter_does_not_count_an_accepted_change_twice(svc, nid, w
         assert s.scalar(select(SettingChange.start).where(SettingChange.id == item["id"])) is None
     assert _propose(svc, nid, chapter, again)[0]["settings"] == 0
     _propose(svc, nid, chapter, _reply(变化=[_change(数量增减=-2, 为什么="还债")]))
-    [item] = cardplan.chapter_pending_items(svc.root, nid, CA, chapter)
+    [item] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
     assert item["note"] == "还债；这一章已经记过：少了 1"
 
 
@@ -428,11 +385,14 @@ def test_namesakes_are_told_apart_and_the_input_says_how_to_call_them(svc, nid, 
 
 def test_the_planned_changes_of_the_chapter_are_in_the_input(svc, nid, world):
     chapter = _chapter(svc, nid)
-    planned = {"person_id": PER, "resource": "股份", "kind": "使用", "chapter_id": chapter, "note": "还债"}
-    with db.session(svc.root, nid) as s:
-        s.get(Card, CA).planned_resources = [planned]
+    _give(svc, nid, fields.RESOURCE, "股份", setting_changes.OPENING, delta=3, unit="份")
+    sells = {"who": f"person:{PER}", "column": "资源", "name": "股份", "delta": -1}
+    steps = builders.steps(svc.root, nid, CA, {"event": "还债", "changes": [sells]})
+    with novels.session(svc.root, nid) as s:
+        route.set_chapters(s, CA, {chapter: steps})
     _, model = _propose(svc, nid, chapter, EMPTY)
-    assert "罗兰使用股份：还债" in model.calls[0][1]
+    planned = model.calls[0][1].split("本章计划的变化")[1].split("本章计划埋的伏笔")[0]
+    assert "罗兰" in planned and "股份" in planned
 
 
 def test_a_changed_grade_follows_the_power_system(svc, nid, world):
@@ -488,7 +448,7 @@ def test_a_pending_candidate_line_of_this_card_is_shown_and_recorded_without_rel
     made = lines.create_line(svc.root, nid, "红祭司", "查清仪式", state=lines.PENDING)
     other = lines.create_line(svc.root, nid, "别卡的线", "别处", state=lines.PENDING)
     with db.session(svc.root, nid) as s:
-        s.get(Card, CA).candidate_lines = [made["id"]]
+        s.get(Card, CA).attached_lines = [made["id"]]
     chapter = _chapter(svc, nid)
     reply = _reply(线记录=[{"线": "红祭司", "原文": "第二段正文。", "说明": "仪式"}])
     counts, model = _propose(svc, nid, chapter, reply)
@@ -503,7 +463,7 @@ def test_a_pending_candidate_line_of_this_card_is_shown_and_recorded_without_rel
 def test_a_rejected_candidate_line_is_no_longer_a_legal_name(svc, nid, world):
     made = lines.create_line(svc.root, nid, "红祭司", "查清仪式", state=lines.PENDING)
     with db.session(svc.root, nid) as s:
-        s.get(Card, CA).candidate_lines = [made["id"]]
+        s.get(Card, CA).attached_lines = [made["id"]]
     lines.reject(svc.root, nid, made["id"])
     chapter = _chapter(svc, nid)
     bad = _reply(线记录=[{"线": "红祭司", "原文": "第二段正文。"}])
@@ -541,10 +501,9 @@ def _writer(tmp_path, *responses):
     with db.session(tmp_path, nid) as s:
         s.add(Character(id=PER, name="罗兰"))
     shelf.add_card(tmp_path, nid, CA, "# 卡\n\n正文")
-    row = chapterstore.add_planned_chapter(tmp_path, nid, CA, task="功能")
-    chapterstore.update_chapter(tmp_path, nid, CA, row["id"], {"end_state": "章末"})
+    chapter_id = builders.planned_chapter(tmp_path, nid, CA, story="功能", end_state="章末")
     line = lines.create_line(tmp_path, nid, "盗笔记", "作用")
-    return svc, model, nid, row["id"], line
+    return svc, model, nid, chapter_id, line
 
 
 def _events(svc, nid, **kw):
@@ -690,18 +649,10 @@ def test_read_content_gives_a_line_with_its_confirmed_records_only(svc, nid, wor
     assert read.invoke({"ref": f"line:{candidate['id']}"}).startswith("失败，库里什么都没改：读不了")
 
 
-def test_chat_tool_texts_use_the_new_word_function_instead_of_turning_points(svc, nid):
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, f"card:{CA}"))}
-    description = tools["plan_card_chapters"].description
-    assert "转折点" not in description and "本章任务" not in description and "功能" in description
-    text = load_prompt("chat_system")
-    assert "转折点" not in text and "本章任务" not in text
-
-
 # ---- 卡的「我的想法」 ----
 
 
-def test_the_authors_idea_is_stored_marked_and_reaches_the_planning_input(svc, nid, world):
+def test_the_authors_idea_is_stored_and_marked(svc, nid, world):
     def write(text):
         cardstore.set_card_console(svc.root, nid, CA, {"idea": text})
 
@@ -710,7 +661,7 @@ def test_the_authors_idea_is_stored_marked_and_reaches_the_planning_input(svc, n
     with db.session(svc.root, nid) as s:
         assert s.get(Card, CA).idea == "再改一次" and s.get(Card, CA).touched.count("idea") == 1
     write("")  # 空串清除
-    assert cardstore.read_planning_inputs(svc.root, nid, CA)["idea"] == ""
+    assert cardstore.read_card(svc.root, nid, CA)["idea"] == ""
     with pytest.raises(InvalidInput):
         write("长" * (checks.IDEA_MAX + 1))
 
@@ -750,12 +701,11 @@ def test_deleting_a_chapter_clears_only_its_own_pending_items(svc, nid, world):
         assert names == {"股份", "别处提的"}  # 本章提出的新的一样没了；别处的不碰
 
 
-def test_deleting_a_card_clears_its_pending_items_and_candidate_lines(svc, nid, world):
+def test_deleting_a_card_clears_its_pending_items_and_the_new_lines_they_brought(svc, nid, world):
     c1, _, _ = world[CA]
     (d1,) = world[CB]
-    candidate = lines.create_line(svc.root, nid, "规划候选", "x", state=lines.PENDING)
-    with db.session(svc.root, nid) as s:
-        s.get(Card, CA).candidate_lines = [candidate["id"]]
+    candidate = lines.create_line(svc.root, nid, "写完后提的", "x", state=lines.PENDING)
+    _record(svc, nid, candidate, c1, "它的第一条", state=lines.PENDING)
     line = lines.create_line(svc.root, nid, "盗笔记", "作用")
     _record(svc, nid, line, c1, "A 的待确认", state=lines.PENDING)
     stays = _record(svc, nid, line, d1, "B 的待确认", card=CB, state=lines.PENDING)
@@ -801,16 +751,6 @@ def test_one_quote_moving_several_lines_is_one_record_with_several_entries(svc, 
     assert sorted((e["line_name"], e["closes_line"]) for e in first["entries"]) == [("旧账", True), ("盗笔记", False)]
     [only] = lines.read_line(svc.root, nid, b["id"])["records"]
     assert only["id"] == first["id"] and only["closes_line"] is True and only["state"] == "pending"
-
-
-def test_a_record_without_any_place_is_never_sent_to_the_writer(svc, nid, world):
-    c1, c2, _ = world[CA]
-    line = lines.create_line(svc.root, nid, "盗笔记", "作用")
-    lines.add_record(svc.root, nid, line["id"], "手动记的，没有位置")
-    _record(svc, nid, line, c1, "有位置的")
-    _use(svc, nid, c2, line)
-    section = _sections(svc, nid, c2)["lines"]
-    assert "有位置的" in section and "手动记的" not in section
 
 
 # ---- 写完后更新失败：记在章上、章页可重试 ----
@@ -915,7 +855,7 @@ def test_a_second_click_while_the_update_is_running_proposes_only_once(tmp_path)
     assert len(model.calls) == calls_before
 
 
-def test_the_error_is_cleared_when_the_chapter_is_rewritten_and_not_writable_through_the_plan_api(tmp_path):
+def test_the_error_is_cleared_when_the_chapter_is_rewritten_and_not_writable_through_the_outline_api(tmp_path):
     svc, model, nid, chapter, _, _ = _failed_chapter(tmp_path)
     assert _error_of(svc, nid, chapter) != ""
     model.refill("# 新\n\n全新的正文。", "概述", EMPTY)
@@ -927,7 +867,7 @@ def test_the_error_is_cleared_when_the_chapter_is_rewritten_and_not_writable_thr
     from novel_platform.app import create_app
 
     put = TestClient(create_app(svc)).put(
-        f"/api/novels/{nid}/cards/{CA}/chapters/{chapter}/plan", json={"update_error": "伪造"}
+        f"/api/novels/{nid}/cards/{CA}/chapters/{chapter}/outline", json={"update_error": "伪造"}
     )
     assert put.status_code == 422 and _error_of(svc, nid, chapter) == ""
 
@@ -1157,7 +1097,6 @@ def test_writing_both_closes_is_asked_again(svc, nid, world):
 def test_reference_line_is_hidden_from_the_update_input_and_cannot_take_records(svc, nid, world):
     lines.create_line(svc.root, nid, "盗笔记", "作用")
     hidden = lines.create_line(svc.root, nid, "只给规划看的线", "参照作用", is_reference=True)
-    _use(svc, nid, world[CA][0], hidden)  # 章计划里写给它的那句话也不发
     chapter = _chapter(svc, nid)
     bad = _reply(线记录=[{"线": "只给规划看的线", "原文": "第二段正文。"}])
     good = _reply(线记录=[{"线": "盗笔记", "原文": "第二段正文。"}])

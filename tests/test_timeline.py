@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -24,7 +24,6 @@ from novel_platform.storage import (
     volumestore,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import bundle as bundle_mod
 
@@ -75,10 +74,6 @@ def test_a_record_made_in_a_loose_card_comes_before_the_chapter_of_a_later_loose
     assert [r["id"] for r in got] == [in_a["id"], in_b["id"], in_c["id"]]
     assert [r["label"] for r in got] == ["甲·全书第 1 章", "乙卷·乙·全书第 2 章", "丙·全书第 3 章"]  # 卷只写名字
     assert [(r["volume_name"], r["chapter_no"]) for r in got] == [("", 1), ("乙卷", 2), ("", 3)]
-    use = [{"line_id": line, "note": "", "closes_line": False}]
-    seen_by_c = lines.lines_before_chapter(tmp_path, nid, chapters["丙"], use)[0]["records"]
-    assert [r["text"] for r in seen_by_c] == ["甲里的事", "乙里的事"]  # 写丙那一章只看得到它之前的
-    assert lines.lines_before_chapter(tmp_path, nid, chapters["甲"], use)[0]["records"] == []
 
 
 def test_the_absent_count_of_a_line_counts_written_chapters_of_loose_cards_too(tmp_path):
@@ -116,11 +111,7 @@ def test_seeds_setting_changes_and_the_ledger_all_place_things_in_loose_cards(tm
 def test_the_ledger_orders_who_knows_what_by_the_story_even_outside_volumes(tmp_path):
     nid, _, chapters, _ = _mixed(tmp_path)
     lines.create_line(tmp_path, nid, "真相", "只给规划看", is_reference=True)  # 有参照线，账本才启用
-    with novels.session(tmp_path, nid) as s:
-        rows = [s.get(Chapter, chapters["丙"]), s.get(Chapter, chapters["甲"])]
-        ledger.apply_plan_ledger(
-            s, rows, [[{"fact": "账本被调包", "who": "罗兰"}], [{"fact": "账本被调包", "who": "读者"}]]
-        )
+    builders.knowings(tmp_path, nid, [("账本被调包", "罗兰", chapters["丙"]), ("账本被调包", "读者", chapters["甲"])])
 
     [fact] = ledger.list_ledger(tmp_path, nid)["facts"]
 
@@ -209,20 +200,23 @@ def test_promote_demote_and_delete_volume_keep_every_card_chapter_row_and_chapte
         assert chapterstore.read_chapter(tmp_path, nid, chapters[name])["body"] == before[name]
 
 
-# ---- B3：书里一卷都没有，建卡、规划、写章都成 ----
+# ---- B3：书里一卷都没有，建卡、分章、写章都成 ----
 
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 
 
-def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(tmp_path):
-    model = FakeChat(responses=[plan_reply(2), CHAPTER, "罗兰入席。"])
+def test_a_book_without_any_volume_can_split_a_card_write_a_chapter_and_read_it(tmp_path):
+    model = FakeChat(
+        responses=[split_reply([(1, 1), (2, 2)]), outline_reply("桥断了。", "上了船。"), CHAPTER, "罗兰入席。"]
+    )
     svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
     client = TestClient(create_app(svc))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
 
     card = client.post(f"/api/novels/{nid}/cards", json={"body": "# 入山\n\n主角入山拜师"}).json()["id"]
-    planned = client.post(f"/api/novels/{nid}/cards/{card}/plan/generate")
-    assert planned.status_code == 200 and planned.json()["chapters"] == 2
+    builders.steps(tmp_path, nid, card, "桥断了", "上了船")
+    assert client.post(f"/api/novels/{nid}/cards/{card}/chapter-plan", json={}).status_code == 200
+    builders.finish_jobs(svc, nid)
     assert builders.write(svc, nid, card).state == "done"
     assert client.get(f"/api/novels/{nid}/volumes").json() == []  # 一路上没有建出卷
     first, second = chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
@@ -232,7 +226,6 @@ def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(t
     assert group["volume"] is None
     assert [(x["kind"], x.get("number")) for x in group["items"]] == [("chapter", 1)]  # 最后一章写完的正文之后不留空缺
     assert group["items"][0]["body"].startswith("第一段正文。")
-    assert "这张卡所在卷的卷纲" in model.calls[0][1] and "（未填写）" in model.calls[0][1]  # 没有卷：卷纲那一栏是空的
 
 
 def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_holds_it(tmp_path, fake_embedder):
@@ -241,8 +234,8 @@ def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_h
     nid = svc.create_novel("书")
     loose = builders.card(tmp_path, nid)
     in_volume = builders.card(tmp_path, nid, builders.volume(tmp_path, nid))
-    first = builders.planned_chapter(tmp_path, nid, loose, task="开场")
-    later = builders.planned_chapter(tmp_path, nid, in_volume, task="进卷")
+    first = builders.planned_chapter(tmp_path, nid, loose, story="开场")
+    later = builders.planned_chapter(tmp_path, nid, in_volume, story="进卷")
 
     def switches(card_id, chapter_id):
         made = bundle_mod.assemble_bundle(tmp_path, nid, card_id, chapter_id, guide=svc.chapter_task)
@@ -284,8 +277,11 @@ def _two_cards(root):
 
 
 def _seen_when_writing(root, nid, line, chapter_id) -> list[str]:
-    [use] = lines.lines_before_chapter(root, nid, chapter_id, [{"line_id": line, "note": "", "closes_line": False}])
-    return [r["text"] for r in use["records"]]
+    """排在这一章前面的记录。"""
+    records = lines.read_line(root, nid, line)["records"]
+    with novels.session(root, nid) as s:
+        here = timeline.Timeline(s).chapter(chapter_id)
+    return [r["text"] for r in records if tuple(r["at"]) < here.at]
 
 
 def test_a_record_of_a_chapter_deleted_after_chapters_were_added_in_front_is_not_shown_to_earlier_chapters(tmp_path):

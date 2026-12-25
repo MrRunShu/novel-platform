@@ -3,7 +3,7 @@
 记的单位是作者眼里的一次改动，不是一个事务：里面开多少个事务、动多少张表都算同一次，撤的时候一起撤。
 里面写到的每一格由库触发器自动记（changelog），调用方不用自己存旧值；存在 book.db 里，关掉再开还能撤。
 
-kind 说是哪一类：EDIT 改内容、PLAN 规划章、WRITE 写一章、DEDUCE 推演；UNDO、TURN 由程序自己记，不能单独撤。
+kind 说是哪一类：EDIT 改内容、PLAN 分章、WRITE 写一章、DEDUCE 推演；UNDO、TURN 由程序自己记，不能单独撤。
 who 是 user 或 ai。AI 改的还记着是哪个对话的哪句话；推演、写章的编号就是改动自己的 id，写的是哪一章在 target。
 """
 

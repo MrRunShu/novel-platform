@@ -18,8 +18,6 @@ from novel_platform.storage.filewrites import FileWrites
 # 卷和故事卡不在这里：书下的卡和卷共用一套号，见 _renumber_shelf
 _POSITIONS = {
     "chapters": "card_id",
-    "shifts": "card_id",
-    "units": "card_id",
     "entries": "kind_id",
     "entry_rules": "entry_id",
 }
@@ -30,7 +28,7 @@ _BOOKKEEPING = {
     "lineup", "old_names",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
-_NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapshot", "ai_touched", *_BOOKKEEPING}
+_NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "ai_touched", *_BOOKKEEPING}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
 _SILENT = {"position", "updated_at", "entered", "ai_touched", "marks", "lost_after", "lost_order", *_BOOKKEEPING}
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
@@ -38,10 +36,10 @@ _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 _VIEW_ONLY = {"seen_chapters", "jobs", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
-_COPIES = {"bundle", "check", "snapshot", "marks"}
+_COPIES = {"bundle", "check", "marks"}
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
-_CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
-_CARD_WITH_BODY = ("pending", "snapshot", "people")
+_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "check", "update_error", "ai_touched")
+_CARD_WITH_BODY = ("pending", "people")
 _ROWS_WITH_BODY = ("line_records", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
 
 # 阶段只是分界，撤掉以后里面的步归前一个；这张卡只剩它一个时不能撤，步会没有地方放

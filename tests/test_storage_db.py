@@ -29,7 +29,6 @@ from novel_platform.storage.models import (
     Chapter,
     Line,
     SeenChapter,
-    Shift,
     Volume,
 )
 
@@ -110,27 +109,6 @@ def test_foreign_key_cascade_and_integrity(tmp_path, nid):
                     "VALUES ('zzz', 'nope', 1, '', '', '', '')"
                 )
             )
-
-
-def test_shifts_cascade_with_the_card_and_lose_only_the_chapter_when_it_is_deleted(tmp_path, nid):
-    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, fake_id("abc"))["id"]
-    with db.session(tmp_path, nid) as s:
-        s.add(Shift(id="shft0000000a", card_id=fake_id("abc"), chapter_id=chapter, position=1, kind="plot"))
-    chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), chapter)
-    with db.session(tmp_path, nid) as s:
-        assert s.get(Shift, "shft0000000a").chapter_id is None  # 转折点留着，只是没有对应章
-    shelf.delete_card(tmp_path, nid, fake_id("abc"))
-    with db.session(tmp_path, nid) as s:
-        assert s.get(Shift, "shft0000000a") is None
-
-
-def test_ids_treat_a_shift_id_as_taken(tmp_path, nid):
-    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    with db.session(tmp_path, nid) as s:
-        s.add(Shift(id="shft0000000a", card_id=fake_id("abc"), position=1, kind="plot"))
-        assert not ids.is_free(s, "shft0000000a")
-        assert ids.is_free(s, "shft0000000b")
 
 
 def test_session_commits_on_success_and_rolls_back_on_error(tmp_path, nid, vol):
@@ -341,18 +319,11 @@ def test_models_have_the_documented_columns():
         "endpoint",
         "pending",
         "entered",
-        "snapshot",
         "ai_touched",
-        "planned_resources",
         "idea",
         "people",
         "attached_lines",
-        "questions",
         "touched",
-        "candidate_lines",
-        "planned_at",
-        "rejected_lines",
-        "planned_inputs",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",
@@ -374,41 +345,23 @@ def test_models_have_the_documented_columns():
         "status",
         "source",
         "created",
-        "task",
+        "title",
+        "story",
         "end_state",
-        "needs",
-        "withheld",
+        "story_synced",
+        "touched",
+        "out_of_date",
         "summary",
         "check",
         "update_error",
         "bundle",
         "ai_touched",
-        "unit_id",
-        "lines",
-        "switches",
-        "tension",
-        "title",
-        "story",
-        "story_synced",
-        "out_of_date",
-    ]
-    assert [c.name for c in Shift.__table__.columns] == [
-        "id",
-        "card_id",
-        "chapter_id",
-        "position",
-        "kind",
-        "content",
-        "person_id",
-        "before",
-        "after",
-        "tag",
     ]
 
 
-# ---- 线、单元、设定的表 ----
+# ---- 线、设定的表 ----
 
-_NEW_TABLES = {"units", "lines", "line_records", "line_entries", "person_items", "entry_rules"}
+_NEW_TABLES = {"lines", "line_records", "line_entries", "person_items", "entry_rules"}
 
 
 def test_new_book_db_has_every_new_table_and_ids_treat_them_as_taken(tmp_path, nid):

@@ -248,7 +248,7 @@ def test_hand_edited_card_chapter_without_title_line_is_all_body_and_does_not_ra
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
     [got] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert (got["title"], got["body"]) == ("", "没有标题行的正文\n第二行")
+    assert (got["title"], got["body"]) == ("T", "没有标题行的正文\n第二行")  # 章名以记录里的为准
 
 
 def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
@@ -259,7 +259,7 @@ def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
     (tmp_path / nid / "chapters" / f"{a}.md").write_text("# 标题\n\n正文", encoding="utf-8")
     (tmp_path / nid / "chapters" / f"{b}.md").write_text("# 无空行\n正文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert [(c["title"], c["body"]) for c in got] == [("标题", "正文"), ("无空行", "正文")]
+    assert [c["body"] for c in got] == ["正文", "正文"]
 
 
 # ---- 改名 / 删除 ----

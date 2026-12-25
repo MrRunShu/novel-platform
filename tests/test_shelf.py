@@ -167,7 +167,7 @@ def _book_with_volume_a_and_cards_x_y(root):
     builders.card(root, nid, volume)
     x = builders.card(root, nid, body="# X\n卡纲")
     y = builders.card(root, nid, body="# Y\n卡纲")
-    chapters = [builders.chapter(root, nid, x, body="第一章正文。"), builders.planned_chapter(root, nid, x, task="逃")]
+    chapters = [builders.chapter(root, nid, x, body="第一章正文。"), builders.planned_chapter(root, nid, x, story="逃")]
     return nid, volume, x, y, chapters
 
 

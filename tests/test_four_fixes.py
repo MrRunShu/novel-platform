@@ -1,27 +1,16 @@
-"""第 12 节的实现问题：答问题不算采纳、重新规划更新"故事介绍"、规划失败的原因给前端。模型一律是假的。"""
-
-import json
+"""亲手改想法、核心才算采纳；改故事介绍记成作者的；报错不带英文前缀。模型一律是假的。"""
 
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, plan_reply
+from conftest import PLAN_GUIDE
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ValidationError, field_validator
 
 from novel_platform.app import create_app
-from novel_platform.errors import AgentOutputError, describe_errors
-from novel_platform.llm.parsing import parse_card_plan
+from novel_platform.errors import describe_errors
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, changes, checks, mdsections, novels, shelf
+from novel_platform.storage import cardstore, changes, checks, novels, shelf
 from novel_platform.storage.models import Card
-
-
-def _card_row(root, nid, card_id):
-    with novels.session(root, nid) as s:
-        card = s.get(Card, card_id)
-        return card.idea, list(card.touched), card.pending, card.body
-
-
-# ---- 2. 回答缺信息的问题不算采纳 ----
 
 
 @pytest.fixture
@@ -30,8 +19,6 @@ def pending_card(tmp_path):
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     card_id = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card_id, "# 新卡\n\n## 核心\n\n旧核心\n\n正文", source="ai", pending="new")
-    with novels.session(tmp_path, nid) as s:
-        s.get(Card, card_id).questions = [{"q": "师父是谁？", "a": ""}]
     url = f"/api/novels/{nid}/cards/{card_id}"
     return client, url, tmp_path, nid, card_id
 
@@ -40,16 +27,7 @@ def _pending(client, url):
     return client.get(url).json()["pending"]
 
 
-def test_answering_the_question_or_attaching_people_does_not_accept_the_card(pending_card):
-    client, url, root, nid, card_id = pending_card
-    assert client.put(f"{url}/console", json={"answers": [{"index": 0, "answer": "老剑客"}]}).status_code == 200
-    assert client.put(f"{url}/console", json={"people": [], "attached_lines": []}).status_code == 200
-    assert _pending(client, url) == "new"
-    cardplan.reject_card(root, nid, card_id)  # 仍可拒绝
-    assert _pending(client, url) == "rejected"
-
-
-@pytest.mark.parametrize("fields", [{"idea": "我来定"}, {"core": "新核心"}, {"idea": "x", "answers": []}])
+@pytest.mark.parametrize("fields", [{"idea": "我来定"}, {"core": "新核心"}])
 def test_editing_the_idea_or_the_core_accepts_the_card(pending_card, fields):
     client, url, *_ = pending_card
     assert client.put(f"{url}/console", json=fields).status_code == 200
@@ -62,91 +40,17 @@ def test_a_refused_idea_edit_does_not_accept_the_card(pending_card):
     assert _pending(client, url) == "new"
 
 
-# ---- 3. 重新规划后更新"故事介绍" ----
-
-BODY = "# 入山\n\n## 核心\n\n旧核心\n\n## 故事介绍\n\n旧介绍\n\n## 为什么这样写\n\n理由"
-
-
-def _replan_book(tmp_path, responses):
-    model = FakeChat(responses=list(responses))
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
-    card = cardstore.new_card_id(tmp_path, nid)
-    shelf.add_card(tmp_path, nid, card, BODY)
-    return svc, nid, card, model
-
-
-def test_replanning_replaces_only_the_story_section_and_rejecting_restores_the_body(tmp_path):
-    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
-    svc.plan_card_chapters(nid, card)
-    body = cardstore.read_card(tmp_path, nid, card)["body"]
-    assert mdsections.section_text(body, mdsections.STORY_SECTION) == "全新的故事"
-    assert mdsections.section_text(body, "核心") == "旧核心" and mdsections.section_text(body, "为什么这样写") == "理由"
-    svc.reject(nid, card)
-    assert cardstore.read_card(tmp_path, nid, card)["body"] == BODY.strip()
-
-
-def test_a_story_section_the_author_edited_is_not_overwritten(tmp_path):
-    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
-    mine = BODY.replace("旧介绍", "我改的介绍")
-    changes.apply_write(tmp_path, nid, f"card:{card}", mine, "user")
-    assert "story" in _card_row(tmp_path, nid, card)[1]
-    svc.plan_card_chapters(nid, card)
-    assert mdsections.section_text(cardstore.read_card(tmp_path, nid, card)["body"], "故事介绍") == "我改的介绍"
-
-
-def test_only_a_real_change_to_the_story_section_marks_it_as_the_authors(tmp_path):
-    svc, nid, card, _ = _replan_book(tmp_path, [])
-    ref = f"card:{card}"
-    changes.apply_write(tmp_path, nid, ref, BODY.replace("旧核心", "改了核心"), "user")
-    changes.apply_write(tmp_path, nid, ref, BODY.replace("旧介绍", "AI 改的介绍"), "ai")
-    assert "story" not in _card_row(tmp_path, nid, card)[1]  # 没动介绍、或不是作者写的，都不算
-
-
-def test_a_card_without_a_story_section_gets_one_appended_and_an_empty_story_changes_nothing(tmp_path):
-    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="补上的故事"), plan_reply(3, 故事="")])
-    cardstore.write_card(tmp_path, nid, card, "# 入山\n\n## 核心\n\n旧核心")
-    svc.plan_card_chapters(nid, card)
-    after = cardstore.read_card(tmp_path, nid, card)["body"]
-    assert mdsections.section_text(after, "故事介绍") == "补上的故事"
-    svc.plan_card_chapters(nid, card)
-    assert cardstore.read_card(tmp_path, nid, card)["body"] == after
-
-
-def test_with_section_replaces_appends_and_keeps_other_sections():
-    assert mdsections.with_section(BODY, "故事介绍", "新") == BODY.replace("旧介绍", "新")
-    assert (
-        mdsections.with_section("# T\n\n## 核心\n\na", "故事介绍", " 新 ") == "# T\n\n## 核心\n\na\n\n## 故事介绍\n\n新"
-    )
-    assert (
-        mdsections.section_text(
-            mdsections.with_section("# T\n\n## 故事介绍（✦ AI 建议）\n\n旧", "故事介绍", "新"), "故事介绍"
-        )
-        == "新"
-    )
-
-
-# ---- 4. 规划失败的原因 ----
-
-
-def test_three_bad_plans_give_502_with_the_reason_and_no_pydantic_prefix(tmp_path):
-    bad = json.loads(plan_reply(3))
-    bad["章表"][0]["需要的设定"] = [{"类型": "设定", "名称": "贝克兰德"}]
-    reply = json.dumps(bad, ensure_ascii=False)
-    svc, nid, card, _ = _replan_book(tmp_path, [reply] * 3)
-    client = TestClient(create_app(svc))
-    r = client.post(f"/api/novels/{nid}/cards/{card}/plan/generate")
-    assert r.status_code == 502
-    detail = r.json()["detail"]
-    assert "第 1 章需要的设定「贝克兰德」不在名单里" in detail and "Value error" not in detail
+def test_only_a_real_change_to_the_story_section_marks_it_as_the_authors(pending_card):
+    _, _, root, nid, card = pending_card
+    body = "# 入山\n\n## 核心\n\n旧核心\n\n## 故事介绍\n\n旧介绍"
+    changes.apply_write(root, nid, f"card:{card}", body, "ai")
+    changes.apply_write(root, nid, f"card:{card}", body.replace("旧核心", "改了核心"), "user")
+    changes.apply_write(root, nid, f"card:{card}", body.replace("旧介绍", "AI 改的介绍"), "ai")
+    with novels.session(root, nid) as s:
+        assert "story" not in s.get(Card, card).touched  # 没动介绍、或不是作者写的，都不算
 
 
 def test_describe_errors_drops_the_english_prefix_of_value_errors():
-    with pytest.raises(AgentOutputError) as caught:
-        parse_card_plan(plan_reply(1), {"设定": {}, "人物": {}})  # 只有 1 章：章数不在范围内
-    assert "Value error" not in str(caught.value)
-    from pydantic import BaseModel, ValidationError, field_validator
-
     class M(BaseModel):
         x: int
 
@@ -155,6 +59,6 @@ def test_describe_errors_drops_the_english_prefix_of_value_errors():
         def _v(cls, value):
             raise ValueError("不行")
 
-    with pytest.raises(ValidationError) as caught2:
+    with pytest.raises(ValidationError) as caught:
         M(x=1)
-    assert describe_errors(caught2.value) == "x：不行"
+    assert describe_errors(caught.value) == "x：不行"

@@ -14,12 +14,10 @@ import { addNote, chat, refreshSuggestions, removeNote } from "./stores/chat.js"
 // 处理完（采纳、拒绝、删章）再取一次就没了；新卡没有卡 id，不取。
 // 采纳、拒绝过的卡记在 chat.handled（见 stores/chat.js，键是 书:kind:key）：采纳后显示"已采纳"，拒绝后显示"已拒绝…撤销"，刷新页面后消失。
 // handlers.changed()：卡、章表或卷纲变了，页面要重新取；handlers.leave()：这张卡被拒绝而藏起来了，页面该离开它。
-// 动作只有 suggestionActions 一份：聊天里的建议项、聚焦页脚的按钮都调它，作用在同一份数据上。
 const enc = encodeURIComponent;
-const kindOf = (item) => item.kind ?? "card"; // 聚焦页脚用卡页的数据拼的项没有 kind，就是卡
+const kindOf = (item) => item.kind;
 const keyOf = (item) => item.key ?? item.card_id;
 const handledKey = (novelId, item) => `${novelId}:${kindOf(item)}:${keyOf(item)}`;
-const withKind = (item) => ({ kind: kindOf(item), key: keyOf(item), ...item });
 
 const fetchFeed = (novelId, volume) => api("GET", `/novels/${enc(novelId)}/suggestions${volume ? `?volume=${enc(volume)}` : ""}`);
 
@@ -30,17 +28,15 @@ const KINDS = {
       await api("POST", `${env.cardPath(item.card_id)}/accept`);
       env.mark(item, "accepted");
       env.handlers.changed();
-      env.handlers.accepted?.(item); // 可选：卡页用它在采纳后接着开写
       refreshSuggestions();
     },
     // 新建的卡被拒绝就藏起来了：正停在这张卡的页面就离开它。卡在一卷里：回整卷页，原因的说明条放在整卷页的聊天里；
     // 卡不属于任何卷：回总览，总览没有聊天栏，原因不留（留了也没处显示）。
-    // 重新规划的卡被拒绝后还是这张卡（章表已还原），页面只刷新，原因放在这一页的聊天里
     async reject(env, item, reason = "") {
       await api("POST", `${env.cardPath(item.card_id)}/reject`);
       env.mark(item, "rejected");
       const { volume, scope } = env.where();
-      const leaving = item.state === "new" && scope.startsWith("card:");
+      const leaving = scope.startsWith("card:");
       const text = reason.trim();
       const noteScope = leaving ? (volume ? `volume:${volume}` : "") : scope;
       if (text && noteScope) addNote({ id: `reject:${item.card_id}`, scope: noteScope, label: LABELS.suggest.reasonLabel, text });
@@ -73,15 +69,15 @@ const KINDS = {
   },
 };
 
-export function suggestionActions(where, handlers, position = () => 0) {
+function suggestionActions(where, handlers, position) {
   const cardPath = (cardId) => `/novels/${enc(where().novelId)}/cards/${enc(cardId)}`;
 
-  // position(item) 是处理过的卡回到列表里的位置，没有列表（页脚）就放最前
+  // position(item) 是处理过的卡回到列表里的位置
   const mark = (item, phase) => {
     const { novelId, volume } = where();
     const key = handledKey(novelId, item);
     const at = chat.handled[key]?.at ?? position(item);
-    chat.handled[key] = { novelId, volume, item: withKind(item), phase, at };
+    chat.handled[key] = { novelId, volume, item, phase, at };
   };
   const unmark = (item) => delete chat.handled[handledKey(where().novelId, item)];
   const env = { where, handlers, cardPath, mark, unmark };
@@ -107,7 +103,7 @@ export function useSuggestions(where, handlers) {
         cardId ? api("GET", `/novels/${enc(novelId)}/cards/${enc(cardId)}/proposals`).catch(() => null) : null,
       ]);
       if (isLatest()) {
-        // 库里又把它列为待处理（采纳后重新规划了）：之前"已采纳""已拒绝"的记录作废，不然新的建议卡被旧记录盖住
+        // 库里又把它列为待处理：之前"已采纳""已拒绝"的记录作废，不然新的建议卡被旧记录盖住
         for (const row of rows) delete chat.handled[handledKey(novelId, row)];
         [fetched.value, counts.value] = [rows, proposed];
       }
@@ -155,7 +151,7 @@ export function useSuggestionHistory(list, ready, messages, add) {
         if (item.phase === "pending") {
           if (row) row.undone = true;
         } else if (!row) {
-          // 同一张卡先被拒绝（后来撤销、重新规划）再被采纳，聊天里只留最新一行：把这张卡之前"已撤销"的历史行去掉，免得两行标题一样看不出哪张是现在的
+          // 同一张卡先被拒绝（后来撤销）再被采纳，聊天里只留最新一行：把这张卡之前"已撤销"的历史行去掉，免得两行标题一样看不出哪张是现在的
           for (let i = messages.value.length - 1; i >= 0; i--) {
             const m = messages.value[i];
             if (m.kind === "suggest" && m.sid === sid && m.undone) messages.value.splice(i, 1);

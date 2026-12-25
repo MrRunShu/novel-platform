@@ -456,9 +456,8 @@ def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, c
 
 @pytest.fixture
 def planned(tmp_path, nid, card):
-    """卡里一个有本章任务的待写章的 ref"""
-    made = chapterstore.add_planned_chapter(tmp_path, nid, fake_id("abc"), task="入席")
-    return refs.chapter_ref(made["id"])
+    """卡里一个有章纲的待写章的 ref"""
+    return refs.chapter_ref(builders.planned_chapter(tmp_path, nid, fake_id("abc"), story="入席"))
 
 
 def test_a_planned_chapter_does_not_exist_as_content(tmp_path, nid, planned):
@@ -483,6 +482,6 @@ def test_undoing_an_ai_written_chapter_returns_it_to_planned_instead_of_deleting
     changes.undo(tmp_path, nid, change.id)
 
     got = chapterstore.read_chapter(tmp_path, nid, chapter_id)
-    assert (got["status"], got["task"], got["body"]) == ("planned", "入席", "")
+    assert (got["status"], got["story"], got["body"]) == ("planned", "入席", "")
     assert not refs.ref_exists(tmp_path, nid, planned)
     assert planned not in all_marks(tmp_path, nid)
