@@ -385,16 +385,6 @@ def test_reject_a_replan_restores_units_before_chapters_with_their_ids_and_links
         assert [(c.id, c.unit_id) for c in chapters] == list(zip(chapter_ids, unit_ids))
 
 
-def test_a_snapshot_made_before_units_existed_still_restores(tmp_path, nid, card, person):
-    old = _replan_setup(tmp_path, nid, person)
-    with db.session(tmp_path, nid) as s:
-        snap = dict(s.get(Card, CARD).snapshot)
-        snap.pop("units")
-        s.get(Card, CARD).snapshot = snap
-    cardplan.reject_card(tmp_path, nid, CARD)
-    assert _read(tmp_path, nid) == old
-
-
 # ---- 单元、涉及的线、资源变化、新线候选、缺信息的问题、作者改过的格子 ----
 
 

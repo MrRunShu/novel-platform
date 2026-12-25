@@ -1,11 +1,10 @@
 """故事的排列：卷和故事卡谁在前、谁在后，卡属于哪一卷。
 
 书下面是一列，里面是卷和不属于任何卷的故事卡，两样东西共用一套 position（1..n）；卷里的卡在卷内另有一套 1..n。
-这两套号只在本文件里改：建、删、挪、升格、撤销升格都从这里走，别处不写 Card.position、Volume.position、Card.volume_id。
+这两套号只在本文件里改：建、删、挪、升格、撤销升格都从这里走，别处不写 Card.position、Volume.position、Card.volume_id（撤销以后补齐断号在 restore）。
 两张表共用一套号没法用数据库约束保证，所以才收在一处。先后怎么读（谁在谁前面、全书第几章）在 timeline。
 """
 
-import sqlite3
 from pathlib import Path
 
 from sqlalchemy import select
@@ -113,7 +112,7 @@ def add_card(
 
 
 def _drop_card(s: Session, card: Card) -> list[str]:
-    """在调用方的事务里删一张卡和挂在它名下的东西，返回它的章 id（章的行由外键级联删，正文文件归调用方提交后删）。
+    """在调用方的事务里删一张卡和挂在它名下的东西，返回它的章 id（章的行由外键级联删，正文文件归调用方删）。
     删之前先让挂在这些章上的线记录、已埋的伏笔记下此刻的全书章号：章没了以后它们靠这个数排先后。"""
     chapter_ids = [c.id for c in card.chapters]
     timeline.remember_chapter_numbers(s, chapter_ids)
@@ -127,28 +126,28 @@ def _drop_card(s: Session, card: Card) -> list[str]:
 
 def delete_card(root: Path, novel_id: str, card_id: str) -> list[str]:
     """连这张卡下的章一起删：章只属于这张卡，留下来没有任何入口能读到。库里的删除（卡、章、看过记录、
-    卡和章的作者标记、卡和章上的待确认项和候选线）在一个事务里，提交之后才删章文件；文件删不掉只留孤儿文件，不影响数据。
-    返回被删的章 id，给调用方清撤销仓库。"""
-    with novels.session(root, novel_id) as s:
+    卡和章的作者标记、卡和章上的待确认项和候选线）和章文件一起成、一起退；文件被占用删不掉只留孤儿文件，不影响数据。
+    返回被删的章 id。"""
+    with novels.session_with_files(root, novel_id) as (s, files):
         card = cardstore.card_row(s, card_id)
         volume_id = card.volume_id
         chapter_ids = _drop_card(s, card)
         _close_gap(s, volume_id)
-    chapterstore.remove_chapter_files(root, novel_id, chapter_ids)
+        chapterstore.drop_chapter_files(files, chapter_ids)
     return chapter_ids
 
 
 def delete_volume(root: Path, novel_id: str, volume_id: str) -> list[str]:
     """删一卷，连它的卷纲、故事卡、章和正文文件；人物、线、设定、伏笔留着（线上的记录只是失去归属）。
     返回被删的章 id。卡要逐张删：卡名下的待确认项、作者标记不靠外键清。"""
-    with novels.session(root, novel_id) as s:
+    with novels.session_with_files(root, novel_id) as (s, files):
         volume = volumestore.volume_row(s, volume_id)
         chapter_ids = [i for card in _column(s, volume_id) for i in _drop_card(s, card)]
         s.flush()
         marks.drop(s, [ids.make_ref("outline", volume_id)])
         s.delete(volume)
         _close_gap(s, None)
-    chapterstore.remove_chapter_files(root, novel_id, chapter_ids)
+        chapterstore.drop_chapter_files(files, chapter_ids)
     return chapter_ids
 
 
@@ -226,24 +225,3 @@ def demote(root: Path, novel_id: str, volume_id: str, *, confirm: bool = False) 
         s.delete(volume)
         chapterstore.renumber([*column[:at], *moved, *column[at + 1 :]])
         return shown[0].id
-
-
-# ---- 退回之后重排（turns 用，直接在它的连接上做） ----
-
-
-def renumber_after_rewind(conn: sqlite3.Connection, restored: set[str]) -> None:
-    """退回把删掉的行插回来、把新建的行删掉以后，号会重、会断：把书下那一列和每一卷里的卡各自重排成 1..n。
-    原来的先后不变；同号时 restored 里的（刚插回来的行的 id）排前面，它本来就在那个位置，其余按建的先后（rowid）。"""
-    top = [
-        *conn.execute("SELECT 'volumes', id, position, rowid FROM volumes"),
-        *conn.execute("SELECT 'cards', id, position, rowid FROM cards WHERE volume_id IS NULL"),
-    ]
-    columns = [top]
-    for (volume_id,) in conn.execute("SELECT id FROM volumes").fetchall():
-        inside = "SELECT 'cards', id, position, rowid FROM cards WHERE volume_id = ?"
-        columns.append(conn.execute(inside, (volume_id,)).fetchall())
-    for rows in columns:
-        rows.sort(key=lambda r: (r[2], r[1] not in restored, r[0], r[3]))
-        for position, (table, row_id, old, _rowid) in enumerate(rows, 1):
-            if old != position:
-                conn.execute(f"UPDATE {table} SET position = ? WHERE id = ?", (position, row_id))

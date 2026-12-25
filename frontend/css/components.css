@@ -77,6 +77,8 @@ svg { display: block; flex: 0 0 auto; }
 
 .shelf-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
 .shelf-head__count { font-size: 14px; color: var(--muted); }
+.shelf-locked { margin: 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.shelf-locked b { margin-right: 12px; color: var(--ink); }
 
 /* ---- 书架：书卡 ---- */
 .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 32px; }

@@ -2,10 +2,11 @@
 再用 `cardstore.read_card(...)` 这样的写法。一本小说一个目录：
 
   book.db         SQLite：书（书名、创建时间、世界观进度、上次位置）、卷（含卷纲）、故事卡（含卡纲）、章的记录，
-                  设定、派系、人物，作者标记，看过的章
+                  设定、派系、人物，作者标记，看过的章，
+                  每次改动（谁改的、改了哪些格子，撤销靠它）
   chapters/       章的正文，每章一个 <章id>.md，第一行是 "# 标题"
   会话/            聊天记录，一个对话一个 <对话id>.jsonl（不是作品内容）
-  改动记录.jsonl、用量.jsonl  追加型的记录
+  用量.jsonl       追加型的记录
 
 子模块各管一件事：
   files    读写文本、jsonl、全局文件锁
@@ -16,13 +17,16 @@
   shelf    卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后）
   timeline 故事的先后和全书第几章（只读，现算）
   volumestore、cardstore、chapterstore  卷、故事卡、章各自的格子；章的正文文件在 chapterstore
-  mdsections  卡纲、卷纲的分节文字怎么读怎么改（纯函数）
+  mdsections  卡、卷、章的文字怎么读怎么改、怎么称呼（纯函数）
   checks   几种对象共用的格子校验
-  refs     内容引用（ref）的解析，按种类读、写、删
+  refs     内容引用（ref）的解析，按种类读、写
   marks    作者标记表的存取（在调用方的事务里）
-  changes  写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
-  undo     进程内撤销仓库
-  turns    按句记下 AI 的改动、退回还原（存在库里）
+  authors  每段文字是谁写的
+  changes  一次改动：开、续记、撤、恢复、列出来；改全文的入口 apply_write
+  turns    聊天的一句话：里面的改动算在它头上，整句退回
+  activity 这本书有没有 AI 的活在跑
+  changelog、restore、change_names  记账的触发器、倒着还原、清单里的名字（只给上面几个用）
+  filewrites  章文件和 book.db 一起成、一起退，断电也一样
   transcript  会话文件：追加、当前这一支、退回、分叉、搜索
   state    进度、上次位置、看过的章（book.db）和 用量.jsonl
 
@@ -31,6 +35,8 @@
 """
 
 from . import (  # noqa: F401  让 storage.cardstore 等可用
+    activity,
+    authors,
     cardstore,
     changes,
     chapterstore,
@@ -44,6 +50,6 @@ from . import (  # noqa: F401  让 storage.cardstore 等可用
     state,
     timeline,
     transcript,
-    undo,
+    turns,
     volumestore,
 )

@@ -7,6 +7,7 @@ from novel_platform.flow.view import flow_summary
 from novel_platform.llm.context import first_sentence
 from novel_platform.next_step import is_opening, next_step, undone_steps, world_steps_done
 from novel_platform.storage import (
+    authors,
     cardplan,
     cardstore,
     changes,
@@ -34,7 +35,7 @@ def doc_items(root: Path, novel_id: str, categories: dict[str, str]) -> list[dic
         item = {
             **d,
             "has_content": docs.has_content(d["text"]),
-            "authors": changes.paragraph_authors(root, novel_id, refs.make_ref(d["kind"], d["id"]), d["text"]),
+            "authors": authors.paragraph_authors(root, novel_id, refs.make_ref(d["kind"], d["id"]), d["text"]),
         }
         if d["kind"] == docs.FACTION:
             item["people"] = [{**p, **extras[p["id"]]} for p in d["people"]]

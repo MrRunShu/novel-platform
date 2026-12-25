@@ -400,8 +400,6 @@ def test_line_ref_is_readable_but_never_writable(tmp_path, nid, world):
     with pytest.raises(InvalidInput):
         refs.write_ref(tmp_path, nid, ref, "改", {})
     with pytest.raises(InvalidInput):
-        refs.delete_ref(tmp_path, nid, ref, {})
-    with pytest.raises(InvalidInput):
         refs.parse_ref("line:../x")
 
 

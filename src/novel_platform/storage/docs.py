@@ -216,15 +216,6 @@ def _get(s: Session, kind: str, obj_id: str):
     return row
 
 
-def _restored_id(s: Session, old: dict | None) -> str:
-    """撤销时按旧快照还原人物行：旧 id 还空着就用它（并还原作者标记），被占用了就退化为新 id。"""
-    if old is None or not ids.is_free(s, old["id"]):
-        return ids.new_id(s)
-    if old["marks"] is not None:
-        marks.put(s, ids.make_ref(PERSON, old["id"]), old["marks"])
-    return old["id"]
-
-
 def _name_taken(s: Session, name: str) -> bool:
     return any(s.scalar(select(m.id).where(m.name == name)) for m in (Doc, Faction))
 
@@ -358,21 +349,18 @@ def _check_person_removable(s: Session, person: Person) -> None:
         raise InvalidInput(f"人物「{person.name}」已有状态或资源，不能从派系文本里删掉")
 
 
-def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[dict] | None = None) -> None:
+def _apply_faction_text(s: Session, faction: Faction, text: str) -> None:
     """整份派系文本 -> 介绍 + 人物。人物按名字匹配：同名的保留 id、更新标签和描述，新名字新建，文本里没有的删掉；
-    这样模型重写整份文件时，人物 id（引用、作者标记）不会无故变化。
-    restore：撤销时给的旧人物 [{id, name, marks}]。新建的人物若在其中且旧 id 没被占用，就用回旧 id 和旧作者标记，
-    否则撤销"整份删人"会让人物换了 id，引用和作者标记都断。"""
+    这样模型重写整份文件时，人物 id（引用、作者标记）不会无故变化。"""
     intro, checked = check_faction_text(faction.name, text)
     existing = {p.name: p for p in faction.people}
-    old = {r["name"]: r for r in restore or []}
     now = stamp()
     people = []
     for position, person in enumerate(checked, 1):
         row = existing.get(person["name"])
         if row is None:
             row = Person(
-                id=_restored_id(s, old.get(person["name"])),
+                id=ids.new_id(s),
                 name=person["name"],
                 position=position,
                 created=now,
@@ -385,7 +373,7 @@ def _apply_faction_text(s: Session, faction: Faction, text: str, restore: list[d
         row.position, row.tags, row.body = position, person["tags"], person["body"]
         people.append(row)
     for name, row in existing.items():
-        if row not in people:  # 人物没了，它的作者标记也跟着清（和 delete_object 一致）
+        if row not in people:  # 人物没了，它的作者标记也跟着清
             _check_person_removable(s, row)
             marks.drop(s, [ids.make_ref(PERSON, row.id)])
     if faction.intro != intro or {p.id for p in people} != {p.id for p in existing.values()}:
@@ -401,18 +389,9 @@ def write_doc(root, novel_id: str, doc_id: str, text: str) -> None:
             doc.content, doc.updated_at = text, stamp()
 
 
-def write_faction(root, novel_id: str, faction_id: str, text: str, restore: list[dict] | None = None) -> None:
+def write_faction(root, novel_id: str, faction_id: str, text: str) -> None:
     with novels.session(root, novel_id) as s:
-        _apply_faction_text(s, _get(s, FACTION, faction_id), text, restore)
-
-
-def people_snapshot(root, novel_id: str, faction_id: str) -> list[dict]:
-    """派系现有人物的 [{id, name, marks}]，给撤销用：整份写入可能删人，撤销要能原样把人请回来。"""
-    with novels.session(root, novel_id) as s:
-        return [
-            {"id": p.id, "name": p.name, "marks": marks.get(s, ids.make_ref(PERSON, p.id))}
-            for p in _get(s, FACTION, faction_id).people
-        ]
+        _apply_faction_text(s, _get(s, FACTION, faction_id), text)
 
 
 def faction_text_with_intro(root, novel_id: str, faction_id: str, intro: str) -> str:
@@ -450,22 +429,3 @@ def set_person(root, novel_id: str, person_id: str, person: dict) -> None:
         if (row.name, row.tags, row.body) != (person["name"], person["tags"], person["body"]):
             row.updated_at = stamp()
         row.name, row.tags, row.body = person["name"], person["tags"], person["body"]
-
-
-def delete_object(root, novel_id: str, kind: str, obj_id: str) -> None:
-    """删设定、派系（连它的人物，外键级联）或人物，作者标记在同一事务里清。只用来撤销"新建"。"""
-    with novels.session(root, novel_id) as s:
-        row = _get(s, kind, obj_id)
-        if kind == FACTION and row.name == UNASSIGNED:
-            raise InvalidInput(f"「{UNASSIGNED}」是固定的派系，不能删")
-        dropped = [ids.make_ref(kind, obj_id)]
-        if kind == FACTION:
-            dropped += [ids.make_ref(PERSON, p.id) for p in row.people]
-        marks.drop(s, dropped)
-        if kind != PERSON:
-            s.delete(row)
-            return
-        faction = row.faction
-        faction.people.remove(row)  # delete-orphan 会删掉它；剩下的人物顺序接上
-        for position, p in enumerate(faction.people, 1):
-            p.position = position

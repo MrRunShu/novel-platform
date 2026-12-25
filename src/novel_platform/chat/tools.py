@@ -36,6 +36,7 @@ from novel_platform.storage import (
     docs,
     ids,
     lines,
+    mdsections,
     novels,
     refs,
     volumestore,
@@ -265,7 +266,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             if kind == "chapter":
                 if status == chapterstore.PARTIAL:
                     raise InvalidInput("这一章还没写完，请用 start_write_chapter 让作者去写章页接着写")
-                _, body = chapterstore.parse_chapter_text(new_text)
+                _, body = mdsections.parse_chapter_text(new_text)
                 if not body.strip():
                     raise InvalidInput("new_text 去掉标题行后正文是空的，章不能改成空")
             if kind == "doc" and not new_text.strip():
@@ -560,7 +561,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         """读这本书的能力与规则：概述全文，加带 id 的整份结构（规则、力量体系、层、条目）。提议修改前先读它，patch 里的 id 照这里原样写。"""
         try:
             overview = ability_proposal.overview_doc(root, novel_id, categories)["text"]
-            doc = abilities.with_ids(root, novel_id)
+            doc = abilities.get_abilities(root, novel_id)
         except (InvalidInput, NotFound) as exc:
             return failed("读不了能力与规则", exc)
         return context.abilities_text(overview, doc), []

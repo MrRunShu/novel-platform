@@ -41,19 +41,11 @@ from novel_platform.storage import (
     resources,
     seeds,
     shelf,
-    undo,
     units,
 )
 from novel_platform.storage.models import Card, Chapter, Doc, Fact, Faction, Line, Person, Resource, Seed, Volume
 
 TOOL = ("plan_card_chapters", {})
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 def book(tmp_path, responses=(), model=None):

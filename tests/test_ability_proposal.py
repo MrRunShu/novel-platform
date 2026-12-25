@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import abilities, ability_proposal, changes, db, docs, novels
+from novel_platform.storage import abilities, ability_proposal, changes, docs, novels
 
 CATEGORIES = {"能力与规则": "世界设定"}
 
@@ -153,16 +153,6 @@ def test_malformed_patch_shapes_are_rejected(raw):
         abilities.parse_patch(raw)
 
 
-def test_with_ids_fills_missing_layer_ids_on_old_books(book):
-    root, nid, _, _ = book
-    with db.session(root, nid) as s:
-        stored = copy.deepcopy(novels.get_book(s, nid).abilities)
-        for layer in stored["systems"][0]["layers"]:
-            layer.pop("id")
-        novels.get_book(s, nid).abilities = stored
-    assert all(layer["id"] for layer in abilities.with_ids(root, nid)["systems"][0]["layers"])
-
-
 # ---- 待确认修改 ----
 
 
@@ -276,31 +266,31 @@ def test_reject_clears_and_is_idempotent(book):
     assert abilities.get_abilities(root, nid) == saved
 
 
-def test_accept_writes_structure_and_overview_and_both_can_be_undone(book):
+def test_accept_writes_structure_and_overview_as_one_change(book):
     root, nid, overview, saved = book
     _propose(book, ops=[add("root", "rule", {"name": "新规则"})], overview="新概述")
     done = ability_proposal.accept(root, nid, CATEGORIES)
     assert ability_proposal.get(root, nid) is None
     assert [r["name"] for r in abilities.get_abilities(root, nid)["rules"]] == ["不可违背", "新规则"]
     assert docs.get_doc(root, nid, overview["id"])["text"] == "新概述"
-    ability_proposal.undo(root, nid, done["structure"]["change_id"])
+    assert changes.undo(root, nid, done["change_id"])["done"]
     assert abilities.get_abilities(root, nid) == saved
-    changes.undo_change(root, nid, done["overview"]["change_id"], CATEGORIES)
     assert docs.get_doc(root, nid, overview["id"])["text"] == "旧概述"
+    assert ability_proposal.get(root, nid) is None  # 处理过的提议不再摆出来
 
 
-def test_undo_restores_the_whole_old_document_and_refuses_after_hand_edits(book):
-    root, nid, _, _ = book
+def test_undo_asks_first_after_hand_edits(book):
+    root, nid, _, saved = book
     _propose(book, ops=[add("root", "rule", {"name": "新规则"})])
     done = ability_proposal.accept(root, nid, CATEGORIES)
-    assert done["overview"] is None
     edited = abilities.get_abilities(root, nid)
     edited["supernatural"] = "手改"
     abilities.put_abilities(root, nid, edited)
-    with pytest.raises(InvalidInput, match="不能直接撤销"):
-        ability_proposal.undo(root, nid, done["structure"]["change_id"])
-    with pytest.raises(NotFound):
-        ability_proposal.undo(root, nid, "nosuchchange")
+    asked = changes.undo(root, nid, done["change_id"])
+    assert not asked["done"] and [(k["table"], k["column"]) for k in asked["lost"]] == [("books", "abilities")]
+    assert abilities.get_abilities(root, nid)["supernatural"] == "手改"
+    assert changes.undo(root, nid, done["change_id"], confirm=True)["done"]
+    assert abilities.get_abilities(root, nid) == saved
 
 
 def test_accept_with_failing_structure_changes_nothing_and_keeps_the_proposal(book):
@@ -385,9 +375,8 @@ def test_http_get_accept_undo_reject(tmp_path):
     assert client.get(f"{base}/proposal").json()["points"] == ["改写概述", "新增规则「R」"]
     done = client.post(f"{base}/proposal/accept").json()
     assert client.get(base).json()["rules"][0]["name"] == "R"
-    assert client.post(f"{base}/undo/{done['structure']['change_id']}").status_code == 200
+    assert client.post(f"/api/novels/{nid}/changes/{done['change_id']}/undo").json()["done"]
     assert client.get(base).json()["rules"] == []
-    assert client.post(f"/api/novels/{nid}/undo/{done['overview']['change_id']}").status_code == 200
     ability_proposal.propose(tmp_path, nid, "加规则", {"overview": "又一版"}, svc.categories)
     assert client.post(f"{base}/proposal/reject").json() == {"ok": True}
     assert client.get(f"{base}/proposal").json() is None

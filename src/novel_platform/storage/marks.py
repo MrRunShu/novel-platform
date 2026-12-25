@@ -1,5 +1,5 @@
 """作者标记表 author_marks 的读写，全部在调用方给的 Session 里做，所以能和别的改动同属一个事务。
-标记怎么算（段落切分、对位）是 changes 的事；这里只存取，并给删除操作一个清理入口。
+标记怎么算（段落切分、对位）是 authors 的事；这里只存取，并给删除操作一个清理入口。
 """
 
 from collections.abc import Iterable

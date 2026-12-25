@@ -33,14 +33,15 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.service import Service
 from novel_platform.storage import (
+    authors,
     cardstore,
     changes,
     chapterstore,
     chat_sessions,
     docs,
+    mdsections,
     shelf,
     state,
-    undo,
     volumestore,
 )
 from novel_platform.storage.files import file_lock
@@ -61,13 +62,6 @@ QCARD = {
 }
 ASK_QUESTION = ("ask_user", {"type": "question", "card": QCARD})
 EDIT = ("edit_content", {"ref": DOC, "new_text": "改后的总纲", "summary": "换了总纲"})
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 def make(tmp_path, script, guide=GUIDE, **kwargs):
@@ -230,11 +224,11 @@ def test_edit_content_writes_logs_and_can_be_undone(tmp_path):
     [record] = changes.read_changes(tmp_path, nid)
     assert record["who"] == "ai" and record["ref"] == DOC and record["summary"] == "换了总纲"
     assert changed["data"] == {"change_id": record["change_id"], "ref": DOC, "summary": "换了总纲"}
-    assert [a["author"] for a in changes.paragraph_authors(tmp_path, nid, DOC, "改后的总纲")] == ["ai"]
+    assert [a["author"] for a in authors.paragraph_authors(tmp_path, nid, DOC, "改后的总纲")] == ["ai"]
     assert tool_texts(fake) == ["已改：换了总纲"]  # 模型看得到结果，才能接着说
     assert reply_text(events) == "我来改。改好了。"
 
-    changes.undo_change(tmp_path, nid, changed["data"]["change_id"], svc.categories)
+    changes.undo(tmp_path, nid, changed["data"]["change_id"])
     assert doc_text(tmp_path, nid) == "原来的总纲"
 
 
@@ -332,7 +326,7 @@ def test_edit_content_on_a_finished_chapter_and_on_a_written_outline(tmp_path):
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "旧正文")["id"]
     chapter = (
         "edit_content",
-        {"ref": f"chapter:{chapter_id}", "new_text": chapterstore.chapter_text("一", "新正文"), "summary": "改章"},
+        {"ref": f"chapter:{chapter_id}", "new_text": mdsections.chapter_text("一", "新正文"), "summary": "改章"},
     )
     volumestore.write_outline(tmp_path, nid, vol, "旧卷纲")  # 空卷纲的头一版走起草，见 test_drafting.py
     outline = ("edit_content", {"ref": f"outline:{vol}", "new_text": "新卷纲", "summary": "改卷纲"})

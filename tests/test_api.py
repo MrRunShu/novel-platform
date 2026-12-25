@@ -8,7 +8,18 @@ from fastapi.testclient import TestClient
 from novel_platform.app import create_app
 from novel_platform.errors import NotFound
 from novel_platform.service import Service
-from novel_platform.storage import cardstore, changes, chapterstore, ids, novels, shelf, state, undo
+from novel_platform.storage import (
+    authors,
+    cardstore,
+    changes,
+    chapterstore,
+    ids,
+    marks,
+    mdsections,
+    novels,
+    shelf,
+    state,
+)
 from novel_platform.storage.models import Card, Chapter
 
 CHAPTER_PLAN_FIELDS = (
@@ -41,7 +52,10 @@ def test_broken_book_db_does_not_break_the_list(tmp_path):
     bad = tmp_path / ("1" * 32)
     bad.mkdir()
     (bad / "book.db").write_text("not a database", encoding="utf-8")
-    assert [n["novel_id"] for n in client.get("/api/novels").json()] == [good]
+    assert [(n["novel_id"], "problem" in n) for n in client.get("/api/novels").json()] == [
+        (bad.name, True),
+        (good, False),
+    ]
 
 
 def test_errors_map_to_http_status(tmp_path):
@@ -448,7 +462,7 @@ def test_undo_of_doc_edit_and_invalid_novel_docs(tmp_path):
     nid = new_novel(client)
     client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "旧"})
     change_id = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "新"}).json()["change_id"]
-    assert client.post(f"/api/novels/{nid}/undo/{change_id}").json() == {"ref": f"doc:{doc_id(client, nid)}"}
+    assert client.post(f"/api/novels/{nid}/changes/{change_id}/undo").json()["done"]
     assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == "旧"
     assert client.get("/api/novels/NOT-VALID/docs").status_code == 400
 
@@ -473,7 +487,7 @@ def test_create_faction_lists_it_and_can_be_undone(tmp_path):
     client.post(f"/api/novels/{nid}/factions", json={"name": "空派系"})
     assert faction_text(client, nid, "空派系") == ""
 
-    assert client.post(f"/api/novels/{nid}/undo/{r.json()['change_id']}").json() == {"ref": ref}
+    assert client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"]
     assert "商会" not in [d["name"] for d in client.get(f"/api/novels/{nid}/docs").json()]
 
 
@@ -516,7 +530,7 @@ def test_create_and_edit_person(tmp_path):
     assert faction_text(client, nid) == "## 蕾亚\n标签：配角\n\n后来改投商会\n"
     assert [c["ref"] for c in recent_changes(client, nid)] == [f"person:{pid}"] * 2
 
-    assert client.post(f"/api/novels/{nid}/undo/{r.json()['change_id']}").json() == {"ref": f"person:{pid}"}
+    assert client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"]
     assert "标签：主角、主角团" in faction_text(client, nid)
 
 
@@ -547,7 +561,9 @@ def test_put_faction_intro_only_changes_the_intro_and_is_undoable(tmp_path):
     assert client.put(f"/api/novels/{nid}/docs/{fid}/intro", json={"body": ""}).status_code == 200  # 介绍可以清空
     cleared = next(d for d in client.get(f"/api/novels/{nid}/docs").json() if d["id"] == fid)
     assert cleared["people"] == before["people"] and cleared["text"].startswith("## 蕾亚")
-    assert client.post(f"/api/novels/{nid}/undo/{r.json()['change_id']}").status_code == 400  # 之后又改过，不能直接撤销
+    assert (
+        client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"] is False
+    )  # 之后又改过，先问
 
 
 def test_put_faction_intro_rejects_h2_and_bad_targets_in_plain_words(tmp_path):
@@ -599,8 +615,8 @@ def test_error_details_shown_to_the_author_have_no_ids_or_model_hints(tmp_path):
         client.get(f"{card}/{z}"),
         client.get(f"{base}/volumes/{z}/cards"),
         client.put(f"{card}/{z}/chapters/{z}", json={"title": "t", "body": "b"}),
-        client.post(f"{base}/undo/{z[:-1]}"),
-        client.post(f"{base}/undo/{'0' * 12}"),
+        client.post(f"{base}/changes/{z[:-1]}/undo"),
+        client.post(f"{base}/changes/{'0' * 12}/undo"),
         client.get(f"/api/novels/{'0' * 32}"),
         client.get("/api/novels/NOT-VALID-ID"),
     ]
@@ -708,7 +724,7 @@ def test_outline_first_creation_edit_and_undo(tmp_path):
 
     edited = client.put(url, json={"body": "改后的卷纲"}).json()
     assert client.get(url).json()["text"] == "改后的卷纲"
-    assert client.post(f"/api/novels/{nid}/undo/{edited['change_id']}").json() == {"ref": f"outline:{vol}"}
+    assert client.post(f"/api/novels/{nid}/changes/{edited['change_id']}/undo").json()["done"]
     assert client.get(url).json()["text"].startswith("# 卷纲")
     assert [c["summary"] for c in recent_changes(client, nid)][-1:] == [f"新建了 outline:{vol}"]  # 第一次是新建
 
@@ -719,7 +735,7 @@ def test_first_outline_creation_can_be_undone_to_nothing(tmp_path):
     vol = builders.volume(tmp_path, nid)
     url = f"/api/novels/{nid}/volumes/{vol}/outline"
     change_id = client.put(url, json={"body": "卷纲"}).json()["change_id"]
-    client.post(f"/api/novels/{nid}/undo/{change_id}")
+    client.post(f"/api/novels/{nid}/changes/{change_id}/undo")
     assert client.get(url).json()["text"] == ""
     assert client.get(f"/api/novels/{nid}/volumes").json()[0]["has_outline"] is False
 
@@ -793,7 +809,7 @@ def test_post_card_can_be_undone_which_deletes_it(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     r = client.post(f"/api/novels/{nid}/cards", json={"body": "# 卡\n正文"}).json()
-    assert client.post(f"/api/novels/{nid}/undo/{r['change_id']}").json() == {"ref": f"card:{r['id']}"}
+    assert client.post(f"/api/novels/{nid}/changes/{r['change_id']}/undo").json()["done"]
     assert client.get(card_url(client, nid, r["id"])).status_code == 404
     assert client.get(f"/api/novels/{nid}/shelf").json() == []
 
@@ -868,7 +884,7 @@ def test_put_card_updates_text_and_can_be_undone(tmp_path):
     assert (card["title"], card["body"]) == ("新标题", "# 新标题\n新正文")
     assert recent_changes(client, nid)[0]["ref"] == f"card:{cid}"
 
-    assert client.post(f"/api/novels/{nid}/undo/{r.json()['change_id']}").json() == {"ref": f"card:{cid}"}
+    assert client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"]
     assert client.get(card_url(client, nid, cid)).json()["body"] == "旧"
 
 
@@ -1020,7 +1036,7 @@ def test_chapter_authors_follow_ai_writes(tmp_path):
     cid = add_card(client, nid)
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "原文")["id"]
     ref = f"chapter:{chapter_id}"
-    changes.apply_write(tmp_path, nid, ref, chapterstore.chapter_text("第一章", "AI 的正文"), "ai", {})
+    changes.apply_write(tmp_path, nid, ref, mdsections.chapter_text("第一章", "AI 的正文"), "ai", {})
     client.put(
         card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"),
         json={"title": "第一章", "body": "AI 的正文\n\n我加的"},
@@ -1052,7 +1068,7 @@ def test_put_chapter_edits_records_and_undoes(tmp_path):
     (chapter,) = client.get(card_url(client, nid, cid, tail="/chapters")).json()
     assert (chapter["title"], chapter["body"], chapter["partial"]) == ("新题", "新正文", False)
     assert recent_changes(client, nid)[0]["ref"] == f"chapter:{chapter_id}"
-    assert client.post(f"/api/novels/{nid}/undo/{r.json()['change_id']}").json() == {"ref": f"chapter:{chapter_id}"}
+    assert client.post(f"/api/novels/{nid}/changes/{r.json()['change_id']}/undo").json()["done"]
     (chapter,) = client.get(card_url(client, nid, cid, tail="/chapters")).json()
     assert (chapter["title"], chapter["body"]) == ("旧题", "旧正文")
 
@@ -1089,7 +1105,7 @@ def test_delete_chapter_removes_everything_about_it_and_later_chapters_move_up(t
     nid = new_novel(client)
     cid = add_card(client, nid)
     ids = [chapterstore.add_card_chapter(tmp_path, nid, cid, t, f"{t}的正文")["id"] for t in ("一", "二", "三")]
-    for chapter_id in ids:  # 三章都改过：有作者标记、有撤销条目
+    for chapter_id in ids:  # 三章都改过：有作者标记
         client.put(
             card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"), json={"title": "改", "body": "改后的正文"}
         )
@@ -1103,7 +1119,6 @@ def test_delete_chapter_removes_everything_about_it_and_later_chapters_move_up(t
     assert [(c["id"], c["position"]) for c in listed] == [(ids[0], 1), (ids[2], 2)]  # 后面的章前移一位，id 不变
     marks = all_marks(tmp_path, nid)
     assert f"chapter:{ids[1]}" not in marks and {f"chapter:{ids[0]}", f"chapter:{ids[2]}"} <= set(marks)
-    assert f"chapter:{ids[1]}" not in {e.ref for e in undo._store[nid].values()}
     assert state.get_seen(tmp_path, nid, cid) == {ids[0], ids[2]}
     assert len(recent_changes(client, nid)) == changes_before  # 删除不记改动、不能撤销
     assert client.delete(card_url(client, nid, cid, tail=f"/chapters/{ids[1]}")).status_code == 404  # 删过了
@@ -1140,29 +1155,30 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
 # ---- 撤销 ----
 
 
-def test_undo_bad_shape_unknown_repeat_and_stale(tmp_path):
+def test_undo_unknown_repeat_and_stale(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
-    for bad in ("xyz", "A" * 12, "a" * 11, "a" * 13, "g" * 12):
-        assert client.post(f"/api/novels/{nid}/undo/{bad}").status_code == 400, bad
-    assert client.post(f"/api/novels/{nid}/undo/{'a' * 12}").status_code == 404  # 形状对但没有这条
+    assert client.post(f"/api/novels/{nid}/changes/{'a' * 12}/undo").status_code == 404
     first = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "一"}).json()["change_id"]
     second = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "二"}).json()["change_id"]
-    assert client.post(f"/api/novels/{nid}/undo/{first}").status_code == 400  # 之后又被改过，不覆盖
+    asked = client.post(f"/api/novels/{nid}/changes/{first}/undo").json()  # 之后又被改过：先说会丢什么，不动
+    assert (asked["done"], asked["lost"][0]["name"]) == (False, "总纲")
     assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == "二"
-    assert client.post(f"/api/novels/{nid}/undo/{second}").status_code == 200
-    assert client.post(f"/api/novels/{nid}/undo/{second}").status_code == 404  # 撤销过的不能再撤
-    assert client.post(f"/api/novels/{nid}/undo/{first}").status_code == 200  # 现在轮到它了
+    assert client.post(f"/api/novels/{nid}/changes/{second}/undo").status_code == 200
+    assert client.post(f"/api/novels/{nid}/changes/{second}/undo").status_code == 400  # 撤销过的不能再撤
+    assert client.post(f"/api/novels/{nid}/changes/{first}/undo").json()["done"]  # 现在轮到它了
     assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == ""
-    assert client.post(f"/api/novels/{'0' * 32}/undo/{first}").status_code == 404
+    assert client.post(f"/api/novels/{nid}/changes/{first}/redo").json()["done"]
+    assert client.get(f"/api/novels/{nid}/docs").json()[0]["text"] == "一"
+    assert client.post(f"/api/novels/{'0' * 32}/changes/{first}/undo").status_code == 404
 
 
 def test_undo_is_logged_in_recent_changes(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     change_id = client.put(f"/api/novels/{nid}/docs/{doc_id(client, nid)}", json={"body": "一"}).json()["change_id"]
-    client.post(f"/api/novels/{nid}/undo/{change_id}")
-    assert recent_changes(client, nid)[0]["summary"] == f"撤销了对 doc:{doc_id(client, nid)} 的改动"
+    client.post(f"/api/novels/{nid}/changes/{change_id}/undo")
+    assert recent_changes(client, nid)[0]["summary"] == f"撤销：修改了 doc:{doc_id(client, nid)}"
 
 
 # ---- 模板、旧路由 ----
@@ -1493,7 +1509,7 @@ def _ai_chapter(tmp_path, client, body="甲段\n\n乙段"):
     nid = new_novel(client)
     cid = add_card(client, nid)
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧章名", "原文")["id"]
-    changes.apply_write(tmp_path, nid, f"chapter:{chapter_id}", chapterstore.chapter_text("旧章名", body), "ai", {})
+    changes.apply_write(tmp_path, nid, f"chapter:{chapter_id}", mdsections.chapter_text("旧章名", body), "ai", {})
     url = card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")
     list_url = card_url(client, nid, cid, tail="/chapters")
     return nid, chapter_id, url, lambda: client.get(list_url).json()[0]
@@ -1528,12 +1544,13 @@ def test_old_marks_with_title_still_read_and_realign(tmp_path):
     client = make_client(tmp_path)
     nid, chapter_id, url, read = _ai_chapter(tmp_path, client)
     ref = f"chapter:{chapter_id}"
-    old = [{"h": changes._hash(p), "a": "ai"} for p in ("# 旧章名", "甲段", "乙段")]  # 旧版本：标题也记了一段
-    changes.restore_marks(tmp_path, nid, ref, old)
+    old = [{"h": authors._hash(p), "a": "ai"} for p in ("# 旧章名", "甲段", "乙段")]  # 旧版本：标题也记了一段
+    with novels.session(tmp_path, nid) as s:
+        marks.put(s, ref, old)
     assert [(a["text"], a["author"]) for a in read()["authors"]] == [("甲段", "ai"), ("乙段", "ai")]
     client.put(url, json={"title": "新章名", "body": "甲段\n\n乙段"})
     assert [a["author"] for a in read()["authors"]] == ["ai", "ai"]
-    assert [m["a"] for m in changes.marks_snapshot(tmp_path, nid, ref)] == ["ai", "ai"]
+    assert [m["a"] for m in all_marks(tmp_path, nid)[ref]] == ["ai", "ai"]
 
 
 def test_genres_are_set_over_http_from_the_whitelist_and_shown_on_the_shelf(tmp_path):

@@ -15,7 +15,7 @@ from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.flow.world_extras import EXTRAS, apply_extras
 from novel_platform.llm import context
 from novel_platform.llm.parsing import parse_draft
-from novel_platform.storage import changes, docs, refs, state
+from novel_platform.storage import authors, changes, docs, refs, state
 
 WORLD = "world"  # 暂停内容里的 scope：流程只有世界观这一种，整本书一份
 _WORLD_BLOCK = "世界观补完"
@@ -117,11 +117,12 @@ def _world_task(step: dict, specs: dict, categories: dict) -> Task:
                 summary = f"补完世界观：{step['title']}"
                 change_id = changes.apply_write(root, novel_id, ref, text, "ai", categories, summary=summary)
             else:
-                made = docs.create_doc(root, novel_id, new_category, name, text, categories)
-                ref = refs.make_ref(made["kind"], made["id"])
                 summary = f"补完世界观：{step['title']}（新增 {name}）"
-                written_text = refs.read_ref(root, novel_id, ref, categories)  # 落盘后的实际内容，撤销要拿它比对
-                change_id = changes.record_change(root, novel_id, ref, "ai", summary, None, written_text)
+                with changes.recording(root, novel_id, who="ai", summary=summary) as change:
+                    made = docs.create_doc(root, novel_id, new_category, name, text, categories)
+                    ref = change.target = refs.make_ref(made["kind"], made["id"])
+                    authors.mark(root, novel_id, ref, refs.read_ref(root, novel_id, ref, categories), "ai")
+                change_id = change.id
             written.append({"ref": ref, "change_id": change_id})
         apply_extras(ctx, draft["extras"])  # 设定都写好之后：结构建议要拿写好的概述做底
         mark_done(ctx)

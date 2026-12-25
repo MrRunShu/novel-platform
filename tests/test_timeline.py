@@ -74,7 +74,7 @@ def test_a_record_made_in_a_loose_card_comes_before_the_chapter_of_a_later_loose
     assert [r["id"] for r in got] == [in_a["id"], in_b["id"], in_c["id"]]
     assert [r["label"] for r in got] == ["甲·全书第 1 章", "乙卷·乙·全书第 2 章", "丙·全书第 3 章"]  # 卷只写名字
     assert [(r["volume_name"], r["chapter_no"]) for r in got] == [("", 1), ("乙卷", 2), ("", 3)]
-    use = [{"line_id": line, "note": ""}]
+    use = [{"line_id": line, "note": "", "closes_line": False}]
     seen_by_c = lines.lines_before_chapter(tmp_path, nid, chapters["丙"], use)[0]["records"]
     assert [r["text"] for r in seen_by_c] == ["甲里的事", "乙里的事"]  # 写丙那一章只看得到它之前的
     assert lines.lines_before_chapter(tmp_path, nid, chapters["甲"], use)[0]["records"] == []
@@ -261,7 +261,7 @@ def test_an_unnamed_volume_is_called_by_a_plain_name_not_by_its_number(tmp_path)
     nid = builders.book(tmp_path)
     builders.card(tmp_path, nid)
     volume = builders.volume(tmp_path, nid)
-    with turns.during(nid, "s", "t1"):
+    with turns.during("s", "t1"):
         volumestore.write_outline(tmp_path, nid, volume, "AI 写的卷纲")
     volumestore.write_outline(tmp_path, nid, volume, "作者又改了")
 
@@ -286,7 +286,7 @@ def _two_cards(root):
 
 
 def _seen_when_writing(root, nid, line, chapter_id) -> list[str]:
-    [use] = lines.lines_before_chapter(root, nid, chapter_id, [{"line_id": line, "note": ""}])
+    [use] = lines.lines_before_chapter(root, nid, chapter_id, [{"line_id": line, "note": "", "closes_line": False}])
     return [r["text"] for r in use["records"]]
 
 

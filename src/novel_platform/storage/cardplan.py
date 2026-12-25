@@ -466,15 +466,14 @@ def _restore_snapshot(s: Session, card: Card) -> None:
     _clear_plan(s, card.id, {c["id"] for c in snap["chapters"]})
     _drop_candidates(s, card)  # 被拒绝的是现在这份规划，它的候选线先清
     card.endpoint = snap["endpoint"]
-    if "body" in snap:  # 旧快照没有这一项
-        card.body = snap["body"]
-    card.planned_at = snap.get("planned_at", "")
-    card.planned_inputs = snap.get("planned_inputs", "")
-    card.planned_resources = snap.get("planned_resources", [])  # 旧快照没有这几项
+    card.body = snap["body"]
+    card.planned_at = snap["planned_at"]
+    card.planned_inputs = snap["planned_inputs"]
+    card.planned_resources = snap["planned_resources"]
     card.candidate_lines = list(
-        s.scalars(select(Line.id).where(Line.id.in_(snap.get("candidate_lines", [])), Line.state == lines.PENDING))
+        s.scalars(select(Line.id).where(Line.id.in_(snap["candidate_lines"]), Line.state == lines.PENDING))
     )
-    for u in snap.get("units", []):
+    for u in snap["units"]:
         s.add(Unit(card_id=card.id, **{**u, "lines": _live_lines(s, u["lines"])}))
     s.flush()  # 章指向单元（外键开着），单元先落库
     for c in snap["chapters"]:
@@ -485,11 +484,9 @@ def _restore_snapshot(s: Session, card: Card) -> None:
             for name, value in fields.items():
                 setattr(row, name, value)
     s.flush()  # 转折点指向章，章先落库
-    if "seeds" in snap:  # 旧快照没有这一项
-        seeds.restore(s, snap["seeds"])
-    if "ledger" in snap:  # 旧快照没有这一项
-        _restore_ledger(s, snap["ledger"])
-        ledger.drop_orphan_facts(s)
+    seeds.restore(s, snap["seeds"])
+    _restore_ledger(s, snap["ledger"])
+    ledger.drop_orphan_facts(s)
     for sh in snap["shifts"]:
         if s.scalar(select(Shift.id).where(Shift.id == sh["id"])) is not None:  # 情节转折点没被清，只把指向的章接回去
             s.execute(update(Shift).where(Shift.id == sh["id"]).values(chapter_id=sh["chapter_id"]))

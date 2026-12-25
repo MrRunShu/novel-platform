@@ -9,7 +9,7 @@ from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, say
 
 from novel_platform.chat import loop
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import transcript, turns
+from novel_platform.storage import activity, transcript
 
 
 def session_path(svc, nid, sid):
@@ -81,7 +81,7 @@ def test_rewind_is_refused_while_ai_work_is_running(tmp_path):
     sid = chat_session(svc, nid)
     say(svc, nid)
     before = session_path(svc, nid, sid).read_bytes()
-    with turns.working(nid), pytest.raises(InvalidInput, match="还在干活"):
+    with activity.working(nid), pytest.raises(InvalidInput, match="还在干活"):
         svc.chat.rewind(nid, sid, turn_ids(svc, nid, sid)[0])
     assert session_path(svc, nid, sid).read_bytes() == before and doc_text(tmp_path, nid) == "改后的总纲"
 

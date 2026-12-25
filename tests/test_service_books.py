@@ -6,14 +6,7 @@ from conftest import CAST_GUIDE, GUIDE, PLAN_GUIDE, FakeChat, all_marks, fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import cardstore, changes, chapterstore, docs, novels, refs, shelf, state, undo
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo_store():
-    undo._store.clear()
-    yield
-    undo._store.clear()
+from novel_platform.storage import cardstore, changes, chapterstore, docs, novels, refs, shelf, state
 
 
 def make(tmp_path, guide=GUIDE):
@@ -43,7 +36,7 @@ def test_categories_follow_guide_order(tmp_path):
     assert list(svc.categories.items()) == [("总纲", "故事基础"), ("主角派系", "角色设计"), ("敌对派系", "角色设计")]
 
 
-def test_delete_novel_removes_the_book_and_its_undo_entries_only(tmp_path):
+def test_delete_novel_removes_that_book_only(tmp_path):
     svc, nid = make(tmp_path)
     other = svc.create_novel("乙")
     changes.apply_write(tmp_path, nid, ref(svc, nid, "总纲"), "内容", "user", svc.categories)
@@ -51,7 +44,7 @@ def test_delete_novel_removes_the_book_and_its_undo_entries_only(tmp_path):
 
     svc.delete_novel(nid)
     assert not (tmp_path / nid).exists()
-    assert nid not in undo._store and other in undo._store
+    assert len(changes.read_changes(tmp_path, other)) == 1
     assert (tmp_path / other / "book.db").is_file()
 
 
@@ -63,7 +56,7 @@ def test_delete_novel_missing_or_invalid_id(tmp_path):
         svc.delete_novel("ABC")
 
 
-def test_delete_card_removes_chapters_undo_entries_and_marks(tmp_path):
+def test_delete_card_removes_chapters_and_marks(tmp_path):
     svc, nid = make(tmp_path)
     vol = builders.volume(tmp_path, nid)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文", volume_id=vol)
@@ -90,11 +83,16 @@ def test_delete_card_removes_chapters_undo_entries_and_marks(tmp_path):
     for chapter_id in (first, second):
         with pytest.raises(NotFound):
             chapterstore.find_chapter(tmp_path, nid, chapter_id)
-    assert {e.ref for e in undo._store[nid].values()} == {f"card:{fake_id('bbb')}", ref_other}
     assert set(all_marks(tmp_path, nid)) == {f"card:{fake_id('bbb')}", ref_other}
     assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
     assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {other}  # 别的卡不受影响
     assert chapterstore.find_chapter(tmp_path, nid, other) == (fake_id("bbb"), 1)
+    for c in changes.read_changes(tmp_path, nid):  # 删掉的东西不能再撤，说清原因；别的照样能撤
+        if c["ref"] in (f"card:{fake_id('bbb')}", ref_other):
+            assert changes.undo(tmp_path, nid, c["change_id"])["done"]
+        else:
+            with pytest.raises(InvalidInput, match="已经删掉了"):
+                changes.undo(tmp_path, nid, c["change_id"])
 
 
 def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
@@ -111,7 +109,6 @@ def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
         (ids[0], 1),
         (ids[2], 2),
     ]
-    assert {e.ref for e in undo._store[nid].values()} == {refs_[0], refs_[2]}  # 不做撤销
     assert set(all_marks(tmp_path, nid)) == {refs_[0], refs_[2]}
     assert state.get_seen(tmp_path, nid, fake_id("aaa")) == {ids[0], ids[2]}
     for call in (

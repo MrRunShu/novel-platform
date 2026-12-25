@@ -23,7 +23,7 @@ from novel_platform.storage import (
     shelf,
     volumestore,
 )
-from novel_platform.storage.models import AuthorMarks, Card, Chapter, Doc, SeenChapter, Volume
+from novel_platform.storage.models import Card, Chapter, Doc, Volume
 
 
 def chapter_file(root, nid, chapter_id):
@@ -138,7 +138,6 @@ def test_unknown_volume_is_not_found_everywhere(tmp_path, nid):
     for call in (
         lambda: volumestore.read_outline(tmp_path, nid, fake_id("zzzz")),
         lambda: volumestore.write_outline(tmp_path, nid, fake_id("zzzz"), "卷纲"),
-        lambda: volumestore.delete_outline(tmp_path, nid, fake_id("zzzz")),
         lambda: shelf.add_card(tmp_path, nid, fake_id("abc"), "卡", volume_id=fake_id("zzzz")),
         lambda: cardstore.read_cards(tmp_path, nid, fake_id("zzzz")),
         lambda: cardstore.latest_card(tmp_path, nid, fake_id("zzzz")),
@@ -171,16 +170,13 @@ def test_concurrent_create_volume_gives_distinct_ids_and_contiguous_positions(tm
 # ---- 卷纲 ----
 
 
-def test_outline_roundtrip_empty_default_and_delete(tmp_path, nid, vol):
+def test_outline_roundtrip_and_empty_default(tmp_path, nid, vol):
     assert volumestore.read_outline(tmp_path, nid, vol) == ""
     volumestore.write_outline(tmp_path, nid, vol, "# 纲\n正文\n")
     assert volumestore.read_outline(tmp_path, nid, vol) == "# 纲\n正文\n"  # 原样存，不改动
     for bad in ("", "  \n", 5):
         with pytest.raises(InvalidInput):
             volumestore.write_outline(tmp_path, nid, vol, bad)
-    volumestore.delete_outline(tmp_path, nid, vol)
-    volumestore.delete_outline(tmp_path, nid, vol)  # 本来就没有不算错
-    assert volumestore.read_outline(tmp_path, nid, vol) == ""
 
 
 def test_volumes_are_independent(tmp_path, nid, vol):
@@ -309,16 +305,13 @@ def test_delete_card_removes_its_chapters_and_their_files(tmp_path, nid):
     shelf.add_card(tmp_path, nid, fake_id("def"), "乙")
     chapter = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "章", "文")["id"]
     partial = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截")
-    backup = chapterstore.backup_chapter(tmp_path, nid, fake_id("abc"), chapter)
     keep = chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "留", "留")["id"]
-    assert backup.is_file()
     shelf.delete_card(tmp_path, nid, fake_id("abc"))
     assert [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)] == [fake_id("def")]
     for gone in (chapter, partial):
         assert not chapter_file(tmp_path, nid, gone).exists()
         with pytest.raises(NotFound):
             chapterstore.find_chapter(tmp_path, nid, gone)
-    assert not backup.exists()
     assert chapter_file(tmp_path, nid, keep).is_file()
     assert positions(tmp_path, nid, Chapter) == [1]
     with pytest.raises(NotFound):
@@ -761,7 +754,6 @@ def test_writes_to_different_cards_from_many_threads_all_land(tmp_path, nid):
 def test_delete_middle_chapter_shifts_positions_and_keeps_other_ids(tmp_path, nid, vol):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x", volume_id=vol)
     ids = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), t, t)["id"] for t in "一二三"]
-    backup = chapterstore.backup_chapter(tmp_path, nid, fake_id("abc"), ids[1])
     chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), ids[1])
     assert [
         (c["id"], c["position"], c["title"]) for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
@@ -770,7 +762,7 @@ def test_delete_middle_chapter_shifts_positions_and_keeps_other_ids(tmp_path, ni
         (ids[2], 2, "三"),
     ]
     assert positions(tmp_path, nid, Chapter) == [1, 2]
-    assert not chapter_file(tmp_path, nid, ids[1]).exists() and not backup.exists()  # 章文件和 .bak 都清了
+    assert not chapter_file(tmp_path, nid, ids[1]).exists()
     assert chapterstore.find_chapter(tmp_path, nid, ids[2]) == (fake_id("abc"), 2)
 
 
@@ -818,26 +810,13 @@ def test_find_chapter_and_read_chapter_look_across_volumes_and_cards(tmp_path, n
         chapterstore.find_chapter(tmp_path, nid, "02:def:2")
 
 
-def test_backup_chapter_uses_the_chapter_id_and_never_overwrites_an_older_backup(tmp_path, nid):
-    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "旧", "旧文")["id"]
-    backup = chapterstore.backup_chapter(tmp_path, nid, fake_id("abc"), chapter_id)
-    assert backup == chapter_file(tmp_path, nid, chapter_id).with_name(f"{chapter_id}.md.bak")
-    assert backup.read_text(encoding="utf-8") == "# 旧\n\n旧文"
-    chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截", chapter_id=chapter_id)
-    assert chapterstore.backup_chapter(tmp_path, nid, fake_id("abc"), chapter_id) is None  # 已有的 .bak 里才是原章
-    assert backup.read_text(encoding="utf-8") == "# 旧\n\n旧文"
-    with pytest.raises(NotFound):
-        chapterstore.backup_chapter(tmp_path, nid, fake_id("abc"), fake_id("zzzz"))
-
-
 def test_chapter_text_and_parse_chapter_text_are_inverse(tmp_path):
-    assert chapterstore.parse_chapter_text(chapterstore.chapter_text("标题", "正文\n第二行")) == (
+    assert mdsections.parse_chapter_text(mdsections.chapter_text("标题", "正文\n第二行")) == (
         "标题",
         "正文\n第二行",
     )
-    assert chapterstore.parse_chapter_text("没有标题行") == ("", "没有标题行")
-    assert chapterstore.parse_chapter_text("---\nstatus: 未写完\n---\n# 标") == ("", "---\nstatus: 未写完\n---\n# 标")
+    assert mdsections.parse_chapter_text("没有标题行") == ("", "没有标题行")
+    assert mdsections.parse_chapter_text("---\nstatus: 未写完\n---\n# 标") == ("", "---\nstatus: 未写完\n---\n# 标")
 
 
 def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
@@ -846,7 +825,7 @@ def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
     assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
         {"id": chapter_id, "position": 1, "title": "", "body": "", "partial": True}
     ]
-    assert chapterstore.parse_chapter_text(chapterstore.chapter_text("", "")) == ("", "")
+    assert mdsections.parse_chapter_text(mdsections.chapter_text("", "")) == ("", "")
 
 
 # ---- 待写章（planned）与章计划 ----
@@ -1039,44 +1018,6 @@ def test_writing_into_a_planned_chapter_keeps_the_plan_and_takes_the_writers_sou
         assert s.get(Chapter, chapter).source == "ai"  # 待写章是作者建的行，第一次落笔的是 AI
     chapterstore.finish_chapter(tmp_path, nid, card, chapter, "标题", "全文")
     assert chapterstore.read_chapter(tmp_path, nid, chapter)["status"] == "done"
-
-
-def test_reset_to_planned_removes_the_text_but_keeps_the_plan(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    chapter = chapterstore.add_planned_chapter(tmp_path, nid, card, task="入席")["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"end_state": "出门"})
-    chapterstore.write_chapter_partial(tmp_path, nid, card, "标题", "正文", chapter_id=chapter)
-    chapterstore.finish_chapter(tmp_path, nid, card, chapter, "标题", "正文")
-    fields = {"summary": "摘要", "check": {"w": 1}, "bundle": {"b": 1}}
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, fields)
-    backup = chapter_file(tmp_path, nid, chapter).with_name(f"{chapter}.md.bak")
-    backup.write_text("旧", encoding="utf-8")
-    with db.session(tmp_path, nid) as s:
-        s.add(AuthorMarks(ref=f"chapter:{chapter}", marks=[{"h": "x", "a": "ai"}]))
-        s.add(SeenChapter(card_id=card, chapter_id=chapter))
-
-    chapterstore.reset_to_planned(tmp_path, nid, card, chapter)
-
-    assert not chapter_file(tmp_path, nid, chapter).exists() and not backup.exists()
-    got = chapterstore.read_chapter(tmp_path, nid, chapter)
-    assert (got["status"], got["task"], got["end_state"]) == ("planned", "入席", "出门")  # 计划留着
-    assert (got["summary"], got["check"], got["body"]) == ("", None, "")
-    assert chapterstore.read_bundle(tmp_path, nid, card, chapter) is None
-    with db.session(tmp_path, nid) as s:
-        assert s.get(AuthorMarks, f"chapter:{chapter}") is None
-        assert s.get(SeenChapter, (card, chapter)) is None  # 再写出来时要重新算"新章"
-
-
-def test_restore_chapter_puts_the_old_bundle_back(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, card, "一", "旧文")["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"old": 1}})
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"new": 1}})  # 重写开写时换了新快照
-    chapterstore.restore_chapter(
-        tmp_path, nid, card, chapter, chapterstore.chapter_text("一", "旧文"), partial=False, bundle={"old": 1}
-    )
-    assert chapterstore.read_bundle(tmp_path, nid, card, chapter) == {"old": 1}
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["body"] == "旧文"
 
 
 def test_card_endpoint_roundtrip_and_validation(tmp_path, nid):

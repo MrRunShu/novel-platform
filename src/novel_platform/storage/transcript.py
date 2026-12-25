@@ -3,7 +3,6 @@
 树：user、assistant、tool_result（message 是 langchain 的 message_to_dict 原样）、system（压缩边界）、rewind
 这几种行带 uuid 和 parentUuid；文件里最后一条树上的行是当前这一支的末端。退回不删行，只追加一条
 parentUuid 指到那句话之前的 rewind 行。action 是作者在页面上让 AI 干活的一次请求。
-user、tool_result 行带 unrecorded: true 的是改造前转来的句子：当时没记 AI 改了什么，不能退回（分叉抄过去照样带着）。
 树外的行：derived-from（分叉自哪里）、request（一次模型调用）、tool（一次工具执行）、subtask（指向另一个文件里的一次活）、
 stop 等排查记录（见 llm/trace.py）、blob（request 里的长文字，按内容指纹存一次）。
 文件可能被手改或只写了一半：读不出的行跳过（history 会提示有几行），父行没了的接到它前面可用的那一行。
@@ -43,7 +42,6 @@ _TREE_KINDS = (*_MESSAGE_KINDS, "system", "action", "rewind")
 # AI 改书可能记在这几种行的 id 头上：作者的话、对问题卡的回答、页面上让 AI 干活的按钮
 _TURN_KINDS = ("user", "tool_result", "action")
 _BOUNDARY = "compact_boundary"
-_UNRECORDED = "unrecorded"
 _LINE_FIELDS = ("type", "subtype", "uuid", "parentUuid", "time")
 _T = TypeVar("_T")
 
@@ -51,11 +49,10 @@ _T = TypeVar("_T")
 @dataclass(frozen=True)
 class Branch:
     """当前这一支。messages 按先后，id 就是行的 uuid；compaction 是最后一条压缩边界记下的内容，没有是 None。
-    unrewindable 是这一支里不能退回的消息的 uuid；unreadable 是整个文件里读不出、跳过了的行数。"""
+    unreadable 是整个文件里读不出、跳过了的行数。"""
 
     messages: list[BaseMessage]
     compaction: Optional[dict]
-    unrewindable: frozenset[str]
     unreadable: int
 
 
@@ -141,12 +138,11 @@ def _node(kind: str, node_id: str, parent: Optional[str], **fields) -> dict:
     return {"type": kind, "uuid": node_id, "parentUuid": parent, "time": now(), **fields}
 
 
-def message_line(message: BaseMessage, parent: Optional[str], *, unrecorded: bool = False) -> dict:
+def message_line(message: BaseMessage, parent: Optional[str]) -> dict:
     """一条消息记进文件的样子（message.id 有就用它，没有就补上）。"""
     kind = next(kind for cls, kind in _KINDS if isinstance(message, cls))
     message.id = message.id or str(uuid.uuid4())
-    mark = {_UNRECORDED: True} if unrecorded and kind in _TURN_KINDS else {}
-    return _node(kind, message.id, parent, message=message_to_dict(message), **mark)
+    return _node(kind, message.id, parent, message=message_to_dict(message))
 
 
 def boundary_line(compaction: dict, parent: Optional[str]) -> dict:
@@ -189,6 +185,13 @@ def rows(root: Path, novel_id: str, session_id: str) -> list[dict]:
     return read_jsonl(path(root, novel_id, session_id))
 
 
+def raw_text(root: Path, novel_id: str, session_id: str) -> str:
+    """这个对话文件的原文，查某个编号还在不在里面用；没有文件是空串。"""
+    file = path(root, novel_id, session_id)
+    with file_lock:
+        return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else ""
+
+
 def session_ids(root: Path, novel_id: str) -> list[str]:
     """有会话文件的对话，含已经从列表里删掉的。"""
     return sorted(p.stem for p in (novels.novel_dir(root, novel_id) / DIRECTORY).glob("*.jsonl"))
@@ -200,8 +203,7 @@ def branch(root: Path, novel_id: str, session_id: str) -> Branch:
     lines = _branch_of(found)
     boundary = next((x for x in reversed(lines) if x.get("subtype") == _BOUNDARY), None)
     compaction = {k: v for k, v in boundary.items() if k not in _LINE_FIELDS} if boundary else None
-    unrewindable = frozenset(x["uuid"] for x in lines if x.get(_UNRECORDED))
-    return Branch(_messages(lines), compaction, unrewindable, bad + _tree(found)[1])
+    return Branch(_messages(lines), compaction, bad + _tree(found)[1])
 
 
 def _user_line(lines: list[dict], turn_id: str) -> int:
@@ -225,8 +227,6 @@ def rewind(
     file = path(root, novel_id, session_id)
     with file_lock:
         lines = _branch_of(read_jsonl(file))
-        if any(x["uuid"] == turn_id and x.get(_UNRECORDED) for x in lines):
-            raise InvalidInput("这是改造前的句子，当时没记书里的改动，不能退回；可以从这一句分叉")
         at = _user_line(lines, turn_id)
         removed = {x["uuid"] for x in lines[at:] if x["type"] in _TURN_KINDS}
         shared = set()

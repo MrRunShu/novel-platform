@@ -29,16 +29,9 @@ from novel_platform import overview
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput
 from novel_platform.service import Service
-from novel_platform.storage import docs, state, undo
+from novel_platform.storage import docs, state
 
 SAVE_HINT = "点稿子下面的「存下，下一步」就写进去了"
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 class Failing(FakeToolChat):

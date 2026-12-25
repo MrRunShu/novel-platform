@@ -3,20 +3,18 @@ position 是章在卡里的顺序，只在这里改；全书"第几章"由 timel
 对外一律是字典，不把 ORM 对象交给上层。
 """
 
-import logging
 from pathlib import Path
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardstore, checks, docs, ids, marks, novels, proposals, turns, units
+from novel_platform.storage import cardstore, checks, docs, ids, marks, mdsections, novels, proposals, units
 from novel_platform.storage.checks import TEXT_MAX, check_text
-from novel_platform.storage.files import read_text, today, write_text
-from novel_platform.storage.models import Chapter, Doc, Faction, Line, Person, SeenChapter, Unit
-
-log = logging.getLogger(__name__)
+from novel_platform.storage.files import read_text, today
+from novel_platform.storage.filewrites import FileWrites
+from novel_platform.storage.models import Chapter, Doc, Faction, Line, Person, Unit
 
 CHAPTER_STATUSES = ("planned", "partial", "done")  # planned：有计划、没有正文文件；partial：流式写到一半存下来的半成品
 PLANNED, PARTIAL, DONE = CHAPTER_STATUSES
@@ -47,9 +45,14 @@ def renumber(rows: list) -> None:
             row.position = position
 
 
-def _chapter_path(root: Path, novel_id: str, chapter_id: str) -> Path:
+def _file_name(chapter_id: str) -> str:
+    """章正文文件相对书目录的路径。"""
     check_chapter_id(chapter_id)
-    return novels.novel_dir(root, novel_id) / _CHAPTERS_DIR / f"{chapter_id}.md"
+    return f"{_CHAPTERS_DIR}/{chapter_id}.md"
+
+
+def _chapter_path(root: Path, novel_id: str, chapter_id: str) -> Path:
+    return novels.novel_dir(root, novel_id) / _file_name(chapter_id)
 
 
 _PLAN_FIELDS = (
@@ -84,16 +87,9 @@ def _present(root: Path, novel_id: str, rows: list[dict]) -> list[dict]:
     return [r for r in rows if r["status"] == PLANNED or _chapter_path(root, novel_id, r["id"]).is_file()]
 
 
-def remove_chapter_files(root: Path, novel_id: str, chapter_ids: list[str]) -> None:
+def drop_chapter_files(files: FileWrites, chapter_ids: list[str]) -> None:
     for chapter_id in chapter_ids:
-        path = _chapter_path(root, novel_id, chapter_id)
-        for p in (path, path.with_name(path.name + ".bak")):
-            if p == path:
-                turns.record_file(root, novel_id, p, None)
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                log.warning("章文件没删掉，留作孤儿文件：%s", p, exc_info=True)
+        files.drop(_file_name(chapter_id))
 
 
 def new_chapter_id(root: Path, novel_id: str) -> str:
@@ -123,31 +119,12 @@ def find_chapter(root: Path, novel_id: str, chapter_id: str) -> tuple[str, int]:
     return card_id, i + 1
 
 
-def _one_line(title: str) -> str:
-    return title.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")  # 标题只占一行
-
-
-def chapter_text(title: str, body: str) -> str:
-    """章文件（和 ref 里章的文本）的格式："# 标题"、空行、正文。状态在库里，不在文本里。"""
-    return f"# {_one_line(title)}\n\n{body}"
-
-
-def parse_chapter_text(text: str) -> tuple[str, str]:
-    """chapter_text 的逆：(标题, 正文)。没有标题行就整篇当正文；开头的 --- 也只是正文。"""
-    if not text.startswith("# "):  # 用户手改过，没有标题行：整个文件当正文
-        return "", text
-    first, _, rest = text.partition("\n")
-    if rest.startswith("\n"):  # 标题后紧跟的那个空行不算正文
-        rest = rest[1:]
-    return first[2:], rest
-
-
 def _chapter_dict(root: Path, novel_id: str, row: dict, position: int) -> dict:
     """partial 是前端和写章现在还在用的旧写法，等价于 status == PARTIAL。"""
     if row["status"] == PLANNED:
         title, body = "", ""
     else:
-        title, body = parse_chapter_text(read_text(_chapter_path(root, novel_id, row["id"])))
+        title, body = mdsections.parse_chapter_text(read_text(_chapter_path(root, novel_id, row["id"])))
     return {
         "id": row["id"],
         "position": position,
@@ -179,9 +156,9 @@ def read_card_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) 
 
 def _put_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, text: str, status: str, source: str) -> int:
     """登记章（没有就加在这张卡末尾，有就只改状态）并写正文文件，返回第几章。待写章第一次落笔时，来源改成写它的人。
-    写章、续写、重写、自动存盘、手改、改章名、取消重写时还原旧稿都经过这里。"""
+    写章、续写、重写、自动存盘、手改、改章名都经过这里。"""
     check_chapter_id(chapter_id)
-    with novels.session(root, novel_id) as s:
+    with novels.session_with_files(root, novel_id) as (s, files):
         cardstore.card_row(s, card_id)
         row = s.get(Chapter, chapter_id)
         if row is None:
@@ -205,10 +182,7 @@ def _put_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, text:
             row.status = status
         s.flush()
         rows = _chapter_rows(s, card_id)
-    path = _chapter_path(root, novel_id, chapter_id)
-    path.parent.mkdir(exist_ok=True)
-    turns.record_file(root, novel_id, path, text)
-    write_text(path, text)  # 先登记再写文件：登记后文件还没出现的那一瞬，读取方会跳过它
+        files.put(_file_name(chapter_id), text)
     return [r["id"] for r in _present(root, novel_id, rows)].index(chapter_id) + 1
 
 
@@ -223,9 +197,9 @@ def add_card_chapter(
 ) -> dict:
     """给这张卡新增一章（写完的），内容是 "# 标题"、空行、正文，原样写入。"""
     checks.check_source(source)
-    title = _one_line(title)
+    title = mdsections.one_line(title)
     chapter_id = new_chapter_id(root, novel_id)
-    position = _put_chapter(root, novel_id, card_id, chapter_id, chapter_text(title, body), DONE, source)
+    position = _put_chapter(root, novel_id, card_id, chapter_id, mdsections.chapter_text(title, body), DONE, source)
     return {"id": chapter_id, "position": position, "title": title, "body": body}
 
 
@@ -242,45 +216,8 @@ def write_chapter_partial(
     否则覆盖那一章（流式写作时反复存同一章；id 是新的就登记成新章）。"""
     if chapter_id is None:
         chapter_id = new_chapter_id(root, novel_id)
-    _put_chapter(root, novel_id, card_id, chapter_id, chapter_text(title, body), PARTIAL, "ai")
+    _put_chapter(root, novel_id, card_id, chapter_id, mdsections.chapter_text(title, body), PARTIAL, "ai")
     return chapter_id
-
-
-def backup_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> Path | None:
-    """重写会把原章覆盖成半成品，原文只在内存里：覆盖前先存一份 <章id>.md.bak（章扫描只认 .md，看不到它），进程被杀也不丢原章。
-    已经有 .bak 的话它是上次被杀时留下的、里面才是原章，不覆盖，返回 None（也就不归这次清理）。"""
-    with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        chapter_row(s, card_id, chapter_id)
-    source = _chapter_path(root, novel_id, chapter_id)
-    backup = source.with_name(source.name + ".bak")
-    if backup.exists():
-        return None
-    write_text(backup, read_text(source))
-    return backup
-
-
-def restore_chapter(
-    root: Path,
-    novel_id: str,
-    card_id: str,
-    chapter_id: str,
-    text: str,
-    *,
-    partial: bool,
-    bundle: dict | None = None,
-    update_error: str = "",
-) -> None:
-    """把已有的一章原样恢复成 text（章文件的全文），状态回到 partial 或写完；丢弃写到一半的重写、续写用。
-    写章组件快照也一起恢复成 bundle（开写时换了新的）；不给就是清空，所以调用方要把开写前读到的快照交回来。
-    update_error 同理：开写时清掉了，原来有失败记录的要交回来，章页才仍能重试。"""
-    with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        row = chapter_row(s, card_id, chapter_id)
-        source = row.source
-        row.bundle = bundle
-        row.update_error = update_error
-    _put_chapter(root, novel_id, card_id, chapter_id, text, PARTIAL if partial else DONE, source)
 
 
 def finish_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, title: str, body: str) -> None:
@@ -290,13 +227,13 @@ def finish_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, tit
         source = chapter_row(s, card_id, chapter_id).source
     if not _chapter_path(root, novel_id, chapter_id).is_file():
         raise NotFound("找不到这一章")
-    _put_chapter(root, novel_id, card_id, chapter_id, chapter_text(title, body), DONE, source)
+    _put_chapter(root, novel_id, card_id, chapter_id, mdsections.chapter_text(title, body), DONE, source)
 
 
 def delete_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> None:
     """删库里的这一章（后面的章自动前移，它们的 id 不变；看过记录由外键级联清，作者标记、这一章的待确认项在同一事务里清），
-    提交后删正文文件（连 .bak）。撤销仓库归调用方清。"""
-    with novels.session(root, novel_id) as s:
+    正文文件跟着一起删。"""
+    with novels.session_with_files(root, novel_id) as (s, files):
         cardstore.card_row(s, card_id)
         row = chapter_row(s, card_id, chapter_id)
         # timeline 依赖本模块，顶部导入会成环
@@ -310,7 +247,7 @@ def delete_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> 
         s.flush()
         renumber(list(s.scalars(select(Chapter).where(Chapter.card_id == card_id).order_by(Chapter.position))))
         units.drop_empty_units(s, card_id)  # 同一事务：章没了、空单元也没了，不会留下半截
-    remove_chapter_files(root, novel_id, [chapter_id])
+        drop_chapter_files(files, [chapter_id])
 
 
 def check_chapter_count(count: int, *, floor: int = MIN_CHAPTERS) -> None:
@@ -515,18 +452,6 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
         return chapter_row(s, card_id, chapter_id).bundle
 
 
-def reset_to_planned(root: Path, novel_id: str, card_id: str, chapter_id: str) -> None:
-    """让一章回到"待写"：删正文文件和 .bak、作者标记、看过记录，清摘要、检测结果、快照，保留计划字段。
-    丢弃新写的章、撤销 AI 写章用；这样不会把作者填好的计划一起删掉。"""
-    with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        row = chapter_row(s, card_id, chapter_id)
-        row.status, row.summary, row.check, row.bundle, row.update_error = PLANNED, "", None, None, ""
-        marks.drop(s, [ids.make_ref("chapter", chapter_id)])
-        s.execute(delete(SeenChapter).where(SeenChapter.chapter_id == chapter_id))
-    remove_chapter_files(root, novel_id, [chapter_id])
-
-
 def next_to_write(chapters: list[dict]) -> dict | None:
     """下一个要写的章：第一个还没写完（待写或写到一半）的章。chapters 要含待写章、按先后，每项有 status；
     写章入口和"有没有章可写"的提示共用这一处定义。"""
@@ -604,15 +529,3 @@ def mark_ai_touched(
             row.ai_touched = True
         for chapter_id in chapter_ids:
             chapter_row(s, card_id, chapter_id).ai_touched = True
-
-
-def unmark_ai_touched(
-    root: Path, novel_id: str, card_id: str, *, chapter_ids: list[str] = (), card: bool = False
-) -> None:
-    """mark_ai_touched 的反面，只清指定的这几处：撤销一次 AI 改动后，那几格回到改之前的样子，
-    "✦ AI 刚改"就不该再挂着；同一张卡上别次改动留下的标记不能连带清掉。"""
-    with novels.session(root, novel_id) as s:
-        if card:
-            cardstore.card_row(s, card_id).ai_touched = False
-        for chapter_id in chapter_ids:
-            chapter_row(s, card_id, chapter_id).ai_touched = False

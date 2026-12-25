@@ -23,10 +23,10 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.runnables import ensure_config
 from starlette.concurrency import run_in_threadpool
 
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import BookVersionError, InvalidInput, NotFound
 from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_of, details
-from novel_platform.storage import chat_sessions, ids, novels, state, transcript, turns
+from novel_platform.storage import activity, changelog, chat_sessions, ids, novels, state, transcript, turns
 from novel_platform.storage.files import file_lock
 
 SESSION_KEY = "chat_session"  # 运行配置 metadata 里放对话 id 的键
@@ -65,9 +65,9 @@ def enabled() -> bool:
 
 def current_session() -> str:
     """现在是哪个聊天对话在干活；认不出是空串（没带对话的页面请求、后台线程）。
-    聊天工具里从 langchain 放在上下文变量里的运行配置认，固定步骤和页面按钮从 turns 认。"""
-    turn = turns.current()
-    return ensure_config().get("metadata", {}).get(SESSION_KEY, "") or (turn[0] if turn else "")
+    聊天工具里从 langchain 放在上下文变量里的运行配置认，固定步骤和页面按钮从正在记的那次改动认。"""
+    change = changelog.current()
+    return ensure_config().get("metadata", {}).get(SESSION_KEY, "") or (change.session_id if change else "")
 
 
 class Job:
@@ -82,8 +82,8 @@ class Job:
 
 
 def _turn() -> str:
-    turn = turns.current()
-    return turn[1] if turn else ""
+    change = changelog.current()
+    return change.turn_id if change else ""
 
 
 def _given(fields: dict) -> dict:
@@ -164,7 +164,7 @@ def _known_session(root: Path, novel_id: str, header: str) -> str:
         return ""
     try:
         chat_sessions.get(root, novel_id, header)
-    except (NotFound, InvalidInput):
+    except (NotFound, InvalidInput, BookVersionError):
         return ""
     return header
 
@@ -173,8 +173,8 @@ def _record_action(root: Path, novel_id: str, session: str, **fields) -> None:
     try:
         try:
             novels.novel_dir(root, novel_id)
-        except (NotFound, InvalidInput):
-            return  # 没有这本书（含刚删掉的）：没地方记
+        except (NotFound, InvalidInput, BookVersionError):
+            return  # 没有这本书（含刚删掉的），或不归现在的软件管：不往里记
         if session and not _NOT_IN_SESSION.fullmatch(fields["path"].split("?")[0]):
             transcript.note(root, novel_id, session, "page", _given(fields), {})
         else:
@@ -185,8 +185,8 @@ def _record_action(root: Path, novel_id: str, session: str, **fields) -> None:
 
 class ActionTrace:
     """ASGI 中间件，管某本书的写请求。
-    AI 动手的请求（AI_ROUTES）整个包在 turns 里：请求头认得出对话的，在那个会话文件里记一行 action，写入记在它头上、能退回；
-    认不出的只算一件在跑的活。流式的响应整段都包在里面。
+    AI 动手的请求（AI_ROUTES）算一件在跑的活；请求头认得出对话的，另在那个会话文件里记一行 action，写入记在它头上、能退回。
+    流式的响应整段都包在里面。
     每个写请求另记一行排查记录（方法、路径、请求体、状态码、失败时的响应体）：只旁听收发的消息、原样转交。
     成功的在响应开头记，失败的等错误文字收齐再记；都在发给页面之前。"""
 
@@ -207,10 +207,10 @@ class ActionTrace:
         if scope["method"] != "POST" or not _AI_PATH.fullmatch(scope["path"]):
             return await self._logged(scope, receive, send, novel_id, session)
         if not session:
-            with turns.working(novel_id):
+            with activity.working(novel_id):
                 return await self._logged(scope, receive, send, novel_id, session)
         turn_id = str(uuid.uuid4())
-        with turns.during(novel_id, session, turn_id):
+        with activity.working(novel_id), turns.during(session, turn_id):
             await run_in_threadpool(
                 transcript.action, self.root, novel_id, session, turn_id, scope["method"], scope["path"]
             )

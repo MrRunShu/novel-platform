@@ -11,20 +11,13 @@ from test_flow_graph import CAST_GUIDE, DRAFT, DRAFT_SKIP_2, ENTRY, FOLLOW, GUID
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.storage import changes, docs, refs, state, undo
+from novel_platform.storage import changes, docs, refs, state
 
 DOC_S1 = "【总纲】\n总纲全文"
 DOC_CAST = "【主角派系】\n主角这一边\n【敌对派系】\n反派那一边"
 ANSWER_GENRE = answer("genre", "玄幻")
 ANSWER_IDEA = answer("idea", "主角入山")
 WORLD = "world"
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo_store():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 def make(tmp_path, responses=(), guide=GUIDE):
@@ -327,7 +320,7 @@ def test_author_edit_during_pause_shows_up_in_the_draft_input(tmp_path):
     assert "作者暂停时亲手写的主角：林风" in fake.calls[-1][1]  # 起草读的是磁盘上的最新内容
 
 
-def test_delete_novel_with_a_pending_flow_and_undo_entries(tmp_path):
+def test_delete_novel_with_a_pending_flow(tmp_path):
     svc, nid, _ = make(tmp_path)
     other = svc.create_novel("乙")
     svc.start_flow(nid, ["s1"])
@@ -336,7 +329,7 @@ def test_delete_novel_with_a_pending_flow_and_undo_entries(tmp_path):
 
     svc.delete_novel(nid)
     assert not (tmp_path / nid).exists()
-    assert nid not in undo._store and other in undo._store
+    assert len(changes.read_changes(tmp_path, other)) == 1
     with pytest.raises(NotFound):
         svc.pending_flow(nid)
     assert (tmp_path / other / "book.db").is_file()

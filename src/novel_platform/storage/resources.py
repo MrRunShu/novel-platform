@@ -27,8 +27,7 @@ _DEFAULT_RESULT = {"获得": _HELD, "使用": _HELD, "消耗": _USED_UP, "变化
 _SPENDING = ("使用", "消耗")  # 用数量记的资源，这两种要看还剩多少才知道是不是用完
 NAME_MAX = 60
 UNIT_MAX = 10
-PENDING_MODELS = (Resource, ResourceChange, PersonState)  # 能是待确认的三张表；采纳、拒绝按 id 在这里找
-_PERSON_REFS = ((Card, "people", None), (Card, "planned_resources", "person_id"))
+PENDING_MODELS = (Resource, ResourceChange, PersonState)
 
 
 def _person(s: Session, person_id) -> Person:
@@ -617,15 +616,3 @@ def clear_chapter_proposals(root: Path, novel_id: str, chapter_id: str, *, also_
     with novels.session(root, novel_id) as s:
         proposals.drop_proposals(s, [chapter_id], clear_positions=True)
         proposals.drop_idle_resources(s, also_resources)
-
-
-def purge_people(root: Path, novel_id: str, person_ids: list[str]) -> None:
-    """这些人物已被删：清掉卡上还指着他们的引用。"""
-    with novels.session(root, novel_id) as s:
-        for person_id in person_ids:
-            purge_person_refs(s, person_id)
-
-
-def purge_person_refs(s: Session, person_id: str) -> None:
-    """人物被删之后，清掉卡上"对应的人物"和规划出的资源变化里指着他的项。读取时仍会过滤不存在的 id。"""
-    proposals.drop_refs(s, _PERSON_REFS, person_id)

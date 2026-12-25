@@ -67,7 +67,7 @@ export function useCardHandover(chat, where, handlers) {
       () => planCard(base),
     );
 
-  // 按批注改：把输入框上方的批注条交给 AI，改好后聊天里出"已改：…（撤销）"一行，撤销走计划格子自己的接口。
+  // 按批注改：把输入框上方的批注条交给 AI，改好后聊天里出"已改：…（撤销）"一行。
   // 成功才清掉批注条；失败留着，可以重试。成功返回 true
   // then：成功后接着做的事（重试成功也会做）
   // 发送期间批注条标成 sending（输入框上方不显示），失败了再放回去
@@ -79,7 +79,7 @@ export function useCardHandover(chat, where, handlers) {
       () => api("POST", `${base}/annotations/apply`, { notes: notes.map(({ target, label, text }) => ({ target, label, text })) }),
       (done) => {
         notes.forEach((n) => removeNote(n.id));
-        chat.add(changeRow(LABELS.anno.applied, done.summary, done.change_id, `${base}/annotations/undo/${encodeURIComponent(done.change_id)}`));
+        chat.add(changeRow(LABELS.anno.applied, done.summary, done.change_id));
         then?.();
       },
       () => sendNotes(base, notes, then),

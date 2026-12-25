@@ -36,7 +36,6 @@ LINE_REFS = (
 
 def remap_refs(s: Session, specs, old_id: str, new_id: str | None = None) -> None:
     """把 JSON 列里指着 old_id 的项改指 new_id（那一处本来就有指着 new_id 的项，就只留它，不重复）；new_id 为 None 就直接删掉。
-    线（删、并入）和人物（resources.purge_person_refs）共用这一份。
     JSON 整个换新列表才会被 SQLAlchemy 发现；先用 LIKE 筛，免得把整本书的卡和章都读一遍。"""
 
     def ident(item, key):
@@ -58,13 +57,9 @@ def remap_refs(s: Session, specs, old_id: str, new_id: str | None = None) -> Non
                 setattr(row, column, kept)
 
 
-def drop_refs(s: Session, specs, obj_id: str) -> None:
-    remap_refs(s, specs, obj_id)
-
-
 def purge_refs(s: Session, line_id: str) -> None:
     """删线、拒绝候选线时清掉所有存着这条线 id 的地方。"""
-    drop_refs(s, LINE_REFS, line_id)
+    remap_refs(s, LINE_REFS, line_id)
 
 
 def split_plants(s: Session, record_ids: list[str]) -> tuple[list[Seed], list[Seed]]:

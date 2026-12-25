@@ -11,7 +11,7 @@ from typing import NamedTuple
 from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import changes, docs, refs
+from novel_platform.storage import authors, changes, docs, refs
 
 _TEMPLATES_FILE = Path(__file__).parent / "prompts" / "templates.json"
 _CATEGORY = "category"  # 其模块的子模板就是"没单独指定的类别"里能建的节点模板
@@ -204,18 +204,17 @@ def create_node(
 ) -> dict:
     """返回 {ref, id, name, change_id, kind}，新大类再带 category。ref 是 类型:id；name 是新建对象的名字
     （新大类时是它的第一份设定的名字）。"""
-    if who not in changes.WHO:  # 先于写盘：record_change 在写盘之后才会发现 who 不对
-        raise InvalidInput(f"who 只能是 {' / '.join(changes.WHO)}：{who!r}")
     plan = validate_node(root, novel_id, template_id, parent, name, content, categories, first_doc)
-    if plan.kind == "person":
-        person = docs.parse_person(plan.name, plan.text.splitlines())
-        made = {**docs.add_person(root, novel_id, plan.parent, person), "kind": docs.PERSON}
-    else:
-        made = docs.create_doc(root, novel_id, plan.category, plan.name, plan.text, categories)
-    ref = refs.make_ref(made["kind"], made["id"])
-    written = refs.read_ref(root, novel_id, ref, categories)  # 落盘后的实际内容，撤销要拿它比对
-    change_id = changes.record_change(root, novel_id, ref, who, f"新建了 {ref}", None, written)
-    out = {"ref": ref, "id": made["id"], "name": plan.name, "change_id": change_id, "kind": plan.kind}
+    with changes.recording(root, novel_id, who=who) as change:
+        if plan.kind == "person":
+            person = docs.parse_person(plan.name, plan.text.splitlines())
+            made = {**docs.add_person(root, novel_id, plan.parent, person), "kind": docs.PERSON}
+        else:
+            made = docs.create_doc(root, novel_id, plan.category, plan.name, plan.text, categories)
+        ref = change.target = refs.make_ref(made["kind"], made["id"])
+        change.summary = f"新建了 {ref}"
+        authors.mark(root, novel_id, ref, refs.read_ref(root, novel_id, ref, categories), who)
+    out = {"ref": ref, "id": made["id"], "name": plan.name, "change_id": change.id, "kind": plan.kind}
     if plan.kind == _CATEGORY:
         out["category"] = plan.category
     return out

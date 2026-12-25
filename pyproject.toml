@@ -10,6 +10,8 @@ dependencies = [
     "fastapi>=0.135",
     "uvicorn>=0.29",
     "pydantic>=2",
+    "keyring>=25",
+    "langchain-anthropic>=1.0",
     "langchain-core>=1.0",
     "langgraph>=1.0",
     "langchain-deepseek>=1.0",
@@ -18,7 +20,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "pathvalidate>=3.0",
     "python-frontmatter>=1.1",
-    "sqlalchemy>=2.0",
+    "sqlalchemy>=2.0.22",
     "numpy>=1.26",
 ]
 

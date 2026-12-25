@@ -103,7 +103,7 @@ export default {
     const foldedDoc = computed(() => FOLDED_DOCS.includes(doc.value?.name));
     // 每段都是 AI 写的才标"AI 写的"（作者标记按段，没有最近一次写入的单独记录）
     const aiWritten = (d) => !!d.authors?.length && d.authors.every((a) => a.author === "ai");
-    const abilitiesPage = computed(() => isAbilitiesDoc(doc.value)); // "能力与规则"（老书叫"力量体系"）这份设定有专页
+    const abilitiesPage = computed(() => isAbilitiesDoc(doc.value)); // "能力与规则"这份设定有专页
     const abilitiesDocId = computed(() => docs.value?.find(isAbilitiesDoc)?.id ?? ""); // 人物页的等级点一下跳到这里
     const focusRef = computed(() => parseAbilityRef(route.query.path)); // 要圈出的那一级（地址里的 path）
     const intro = computed(() => (node.value.kind === "faction" && doc.value ? introOf(doc.value.text) : ""));

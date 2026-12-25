@@ -473,19 +473,14 @@ def test_rewriting_drops_pending_proposals_and_clears_positions_of_confirmed_one
         assert s.scalars(select(Resource).where(Resource.state == "pending")).all() == []
 
 
-def test_resetting_or_undoing_a_written_chapter_clears_its_proposals(tmp_path):
+def test_undoing_a_written_chapter_clears_its_proposals(tmp_path):
     svc, _, nid, _, line = _writer(tmp_path, CHAPTER, "概述", PROPOSAL)
     _events(svc, nid)
     assert lines.read_line(svc.root, nid, line["id"])["records"]
-    changes.undo_change(svc.root, nid, changes.read_changes(svc.root, nid)[0]["change_id"], svc.categories)  # 撤销写章
+    changes.undo(svc.root, nid, changes.read_changes(svc.root, nid)[0]["change_id"])  # 撤销写章
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []
     assert [x["name"] for x in lines.list_lines(svc.root, nid)] == ["盗笔记"]
-
-    svc2, _, nid2, chapter2, line2 = _writer(tmp_path / "二", CHAPTER, "概述", PROPOSAL)
-    _events(svc2, nid2)
-    svc2.reset_chapter(nid2, CA, chapter2)  # 停止并丢弃走的也是这里
-    assert lines.read_line(svc2.root, nid2, line2["id"])["records"] == []
-    with db.session(svc2.root, nid2) as s:
+    with db.session(svc.root, nid) as s:
         assert s.scalars(select(ResourceChange)).all() == []
 
 
@@ -635,11 +630,11 @@ def test_deleting_a_card_clears_its_pending_items_and_candidate_lines(svc, nid, 
         assert [c.chapter_id for c in s.scalars(select(ResourceChange))] == [d1]
 
 
-def test_service_drop_chapter_clears_pending_too(svc, nid, world):
+def test_service_delete_chapter_clears_pending_too(svc, nid, world):
     c1, _, _ = world[CA]
     line = lines.create_line(svc.root, nid, "盗笔记", "作用")
     _record(svc, nid, line, c1, "待确认", state=lines.PENDING)
-    svc.drop_chapter(nid, CA, c1)
+    svc.delete_chapter(nid, CA, c1)
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []
 
 
@@ -802,16 +797,12 @@ def test_a_second_click_while_the_update_is_running_proposes_only_once(tmp_path)
     assert len(model.calls) == calls_before
 
 
-def test_the_error_is_cleared_when_the_chapter_is_rewritten_or_reset_and_not_writable_through_the_plan_api(tmp_path):
+def test_the_error_is_cleared_when_the_chapter_is_rewritten_and_not_writable_through_the_plan_api(tmp_path):
     svc, model, nid, chapter, _, _ = _failed_chapter(tmp_path)
     assert _error_of(svc, nid, chapter) != ""
     model.refill("# 新\n\n全新的正文。", "概述", EMPTY)
     _events(svc, nid, mode="rewrite", chapter_id=chapter)
     assert _error_of(svc, nid, chapter) == ""
-
-    svc2, _, nid2, chapter2, _, _ = _failed_chapter(tmp_path / "二")
-    svc2.reset_chapter(nid2, CA, chapter2)
-    assert _error_of(svc2, nid2, chapter2) == ""
 
     from fastapi.testclient import TestClient
 

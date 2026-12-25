@@ -20,7 +20,7 @@ from novel_platform.flow.tasks import world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
-from novel_platform.storage import changes, docs, novels, refs, state, undo
+from novel_platform.storage import changes, docs, novels, refs, state
 
 CFG = {"configurable": {"thread_id": "t"}}
 
@@ -213,13 +213,6 @@ def pv(out):
     return out["__interrupt__"][0].value
 
 
-@pytest.fixture(autouse=True)
-def _clean_undo_store():
-    undo._store.clear()
-    yield
-    undo._store.clear()
-
-
 # ---- 世界观单步 ----
 
 
@@ -245,7 +238,7 @@ def test_world_single_step_first_question_answer_draft_review_save(tmp_path):
     log = env.changes()
     assert len(log) == 1 and log[0]["ref"] == env.ref("总纲") and log[0]["who"] == "ai"
     assert out["results"] == [{"ref": env.ref("总纲"), "change_id": log[0]["change_id"]}]
-    changes.undo_change(tmp_path, env.nid, log[0]["change_id"], env.categories)  # 可撤销
+    changes.undo(tmp_path, env.nid, log[0]["change_id"])  # 可撤销
 
 
 def test_review_save_writes_only_after_save_and_revise_goes_back_to_drafting(tmp_path):
@@ -720,7 +713,7 @@ def test_cast_step_creates_new_faction_file_from_draft(tmp_path):
     assert {c["ref"] for c in env.changes()} == {env.ref("主角派系"), env.ref("敌对派系"), env.ref("食人村")}
     assert "食人村" in {d["name"] for d in docs.list_docs(tmp_path, env.nid, env.categories)}
     new_change = next(r for r in out["results"] if r["ref"] == env.ref("食人村"))["change_id"]
-    changes.undo_change(tmp_path, env.nid, new_change, env.categories)  # 新建的派系撤销＝删除
+    changes.undo(tmp_path, env.nid, new_change)  # 新建的派系撤销＝删除
     assert env.doc("食人村") is None
 
 

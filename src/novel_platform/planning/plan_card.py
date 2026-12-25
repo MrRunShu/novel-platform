@@ -402,7 +402,7 @@ def plan_existing_card(
     """给一张已有的、没有写好或写到一半的章的卡规划（重新规划）章表并落库，返回 {chapters: 章数, summary: 一段给人看的话}。
     卡上只有待写章时旧的待写章、终点、转折点被换掉，规划前的样子存在卡的 snapshot 里，作者拒绝就还原（cardplan.replace_plan）；
     有写好或写到一半的章就拒绝：不盖掉作者的东西。调用方先查"这张卡不在写章"（Service.ensure_not_writing）。
-    改动记录只记不进撤销仓库：反悔走建议卡的拒绝。"""
+    整件算一次改动；作者平时反悔走建议卡的拒绝。"""
     card = cardstore.read_card(root, novel_id, card_id)
     sources = chapterstore.chapter_sources(root, novel_id, card_id)
     card_plan = cardplan.read_plan(root, novel_id, card_id)
@@ -429,12 +429,12 @@ def plan_existing_card(
         on_retry=on_retry,
         **earlier_context(root, novel_id, card_id=card_id),
     )
-    # 模型调用要几十秒，作者可能在期间改了章表；沿用、改写按位置号取章，落库时靠这份"位置号→章 id"核对没错位
-    cardplan.replace_plan(
-        root, novel_id, card_id, result, update_story=True, expected_chapters={c["position"]: c["id"] for c in existing}
-    )
     summary = _plan_summary(result["chapters"], had_existing=bool(existing))
     if note := questions_note(result["questions"]):
         summary += "。" + note
-    changes.append_log(root, novel_id, refs.card_ref(card_id), "ai", summary)
+    card_ref = refs.card_ref(card_id)
+    # 模型调用要几十秒，作者可能在期间改了章表；沿用、改写按位置号取章，落库时靠这份"位置号→章 id"核对没错位
+    expected = {c["position"]: c["id"] for c in existing}
+    with changes.recording(root, novel_id, who="ai", kind=changes.PLAN, summary=summary, target=card_ref):
+        cardplan.replace_plan(root, novel_id, card_id, result, update_story=True, expected_chapters=expected)
     return {"chapters": len(result["chapters"]), "summary": summary}

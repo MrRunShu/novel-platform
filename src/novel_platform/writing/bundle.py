@@ -131,7 +131,7 @@ def _skill_text(
         # 章的伏笔在 seeds 里（这一章埋、这一章收）；收线只有章计划里写着
         "plants": bool(chapter_seeds["plant"]),
         "closes": bool(chapter_seeds["close"]),
-        "closes_line": any(line.get("closes_line", False) for line in chapter_lines),
+        "closes_line": any(line["closes_line"] for line in chapter_lines),
     }
     derived = derived_switches(position)
     query = retrieve.make_query(

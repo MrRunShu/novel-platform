@@ -1,15 +1,16 @@
 import { reactive } from "vue";
 import { api, errorText } from "../api.js";
 
-// 侧栏和书架页共用的书列表；改动后一律重新拉，列表以后端为准
-export const novels = reactive({ list: [], loaded: false, error: null });
+// 侧栏和书架页共用的书列表；改动后一律重新拉，列表以后端为准。locked 是打不开的书（旧版软件的），带原因 problem
+export const novels = reactive({ list: [], locked: [], loaded: false, error: null });
 
 // 侧栏和书架页启动时会同时要，合并成一次请求
 let inflight = null;
 export function loadNovels() {
   inflight ??= api("GET", "/novels")
-    .then((list) => {
-      novels.list = list;
+    .then((all) => {
+      novels.list = all.filter((b) => !b.problem);
+      novels.locked = all.filter((b) => b.problem);
       novels.error = null;
     })
     .catch((e) => {

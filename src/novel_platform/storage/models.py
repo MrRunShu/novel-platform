@@ -132,9 +132,7 @@ class Chapter(Base):
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
     ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
     unit_id: Mapped[str | None] = mapped_column(ForeignKey("units.id", ondelete="SET NULL"), default=None)
-    lines: Mapped[list[dict]] = mapped_column(
-        JSON, default=list, server_default="[]"
-    )  # [{line_id, note, closes_line}]；closes_line 缺了是假
+    lines: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")  # [{line_id, note, closes_line}]
     # 这一章勾选的"有什么戏"（名字取自 prompts/skill_switches.json 的 A 类），写章时开关名会写进检索技巧的查询里
     switches: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 这一章的张力分：0＝没填，1–5＝平静…高潮；程序要比较、连成曲线，所以是整数不是文字
@@ -416,18 +414,43 @@ class ChatSession(Base):
     last_used: Mapped[str] = mapped_column(Text, default="")
 
 
-class TurnLog(Base):
-    """AI 干活时改过什么，一行一条，退回时倒着还原；写入和读取都在 turns.py。flow.db 里也建一张同样的表。
-    数据库行的改动由触发器写：key、old、new 是 {列名: SQL 字面量} 的 JSON；章正文文件（op="f"）的 key 是相对路径、
-    old、new 是全文或 null。"""
+class ChangeRecord(Base):
+    """一次改动：谁、什么时候、改了什么、撤了没有。改到的每一格在 change_log；怎么开、怎么撤见 changes.py。"""
 
-    __tablename__ = "turn_log"
+    __tablename__ = "changes"
+    __table_args__ = (Index("ix_changes_turn", "turn_id"), Index("ix_changes_created", "created"))
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)  # 哪一类，取值见 changes.py 开头
+    who: Mapped[str] = mapped_column(Text)  # user / ai
+    summary: Mapped[str] = mapped_column(Text, default="", server_default="")
+    target: Mapped[str] = mapped_column(Text, default="", server_default="")  # 引用字符串（refs），说不清是空串
+    session_id: Mapped[str] = mapped_column(Text, default="", server_default="")  # 显示在哪个对话里
+    # 算在那个对话的哪句话头上：退回那句话就一起退。空＝聊天退回不动它
+    turn_id: Mapped[str] = mapped_column(Text, default="", server_default="")
+    undone_by: Mapped[str] = mapped_column(Text, default="", server_default="")  # 被哪次撤销撤掉了；空＝没撤
+    created: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+
+class ChangeLog(Base):
+    """一次改动里的一笔，撤的时候倒着还原；由 changelog.py 的触发器写。flow.db 里也建一张同样的表。
+    数据库行：key、old、new 是 {列名: SQL 字面量} 的 JSON；章正文文件（op="f"）的 key 是相对路径、old、new 是全文或 null。"""
+
+    __tablename__ = "change_log"
+    __table_args__ = (Index("ix_change_log_change", "change_id"),)
 
     seq: Mapped[int] = mapped_column(Integer, primary_key=True)
-    turn_id: Mapped[str] = mapped_column(Text)
-    session_id: Mapped[str] = mapped_column(Text)
+    change_id: Mapped[str] = mapped_column(Text)
     tbl: Mapped[str] = mapped_column(Text)
     op: Mapped[str] = mapped_column(Text)  # i 新建 / u 修改 / d 删除 / f 文件
     key: Mapped[str] = mapped_column(Text)
     old: Mapped[str | None] = mapped_column(Text, default=None)
     new: Mapped[str | None] = mapped_column(Text, default=None)
+
+
+class FileToken(Base):
+    """最近一次连文件一起改的事务的记号，最多一行；断电后靠它判断库提交了没有（filewrites.py）。"""
+
+    __tablename__ = "file_token"
+
+    token: Mapped[str] = mapped_column(Text, primary_key=True)

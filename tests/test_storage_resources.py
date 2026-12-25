@@ -5,7 +5,7 @@ from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import abilities, chapterstore, db, docs, lines, novels, resources, shelf
-from novel_platform.storage.models import Card, Faction, Person, PersonState, Resource, ResourceChange
+from novel_platform.storage.models import Faction, Person, PersonState, Resource, ResourceChange
 
 CA, CB = fake_id("carda"), fake_id("cardb")
 PER = fake_id("per")
@@ -257,18 +257,6 @@ def test_person_sheet_lists_related_lines_and_cascades_with_the_person(tmp_path,
         s.delete(s.get(Person, PER))
     with db.session(tmp_path, nid) as s:
         assert (s.query(PersonState).count(), s.query(Resource).count(), s.query(ResourceChange).count()) == (0, 0, 0)
-
-
-def test_purge_person_refs_clears_cards_people_and_planned_resources(tmp_path, nid, world):
-    keep = fake_id("other")
-    with db.session(tmp_path, nid) as s:
-        card = s.get(Card, CA)
-        card.people = [PER, keep]
-        card.planned_resources = [{"person_id": PER, "resource": "股份"}, {"person_id": keep, "resource": "笔记"}]
-        resources.purge_person_refs(s, PER)
-    with db.session(tmp_path, nid) as s:
-        assert s.get(Card, CA).people == [keep]
-        assert s.get(Card, CA).planned_resources == [{"person_id": keep, "resource": "笔记"}]
 
 
 # ---- docs：人物有状态或资源时不能被派系文本删掉 ----

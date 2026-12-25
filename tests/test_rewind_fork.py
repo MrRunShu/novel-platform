@@ -37,7 +37,6 @@ from novel_platform.storage import (
     shelf,
     transcript,
     turns,
-    undo,
 )
 
 DOC_ID = fake_id("dc01")
@@ -72,9 +71,7 @@ ANSWER = {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}
 def _guide():
     """小指导文件，多一份"能力与规则"（能力与规则的提议要落进它）。"""
     raw = {
-        "docs": [
-            {"name": n, "spec": "写法", "category": "故事基础"} for n in ("总纲", "主角卡", abilities.DOC_NAMES[0])
-        ],
+        "docs": [{"name": n, "spec": "写法", "category": "故事基础"} for n in ("总纲", "主角卡", abilities.DOC_NAME)],
         "steps": [
             {
                 "id": "s1",
@@ -86,13 +83,6 @@ def _guide():
         ],
     }
     return parse_guide(json.dumps(raw, ensure_ascii=False))
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 class Book:
@@ -154,7 +144,7 @@ class Book:
     def _in_turn(self, run, sid=None):
         """聊天推开书流程时的样子：改动算在这个对话的一句新话头上。"""
         sid, turn = sid or self.sid, str(uuid.uuid4())
-        with turns.during(self.nid, sid, turn):
+        with turns.during(sid, turn):
             transcript.action(self.root, self.nid, sid, turn, "POST", "/flow")
             return run()
 
@@ -186,7 +176,7 @@ class Book:
             names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             out = {}
             for table in names:
-                if table == "turn_log":
+                if table in ("change_log", "changes", "file_token"):
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
                 rows = [
@@ -202,7 +192,7 @@ class Book:
             conn.close()
 
     def snapshot(self):
-        """整库、流程进度、书目录里的其它文件（turn_log、流水号、最近使用时间、会话和记录、用量、改动记录除外）。"""
+        """整库、流程进度、书目录里的其它文件（改动记录、流水号、最近使用时间、会话和记录、用量除外）。"""
         book = self.root / self.nid
         files = {
             p.relative_to(book).as_posix(): p.read_text(encoding="utf-8")
@@ -210,7 +200,7 @@ class Book:
             if p.is_file()
             and p.relative_to(book).parts[0] not in ("会话", "轨迹")
             and ".db" not in p.name
-            and p.name not in ("用量.jsonl", "改动记录.jsonl")
+            and p.name != "用量.jsonl"
         }
         return {"book": self.tables("book.db"), "flow": self.tables(novels.FLOW_DB), "files": files}
 
@@ -369,7 +359,6 @@ _AUTHOR = {
     ("PUT", "/cards/{card_id}/console"),
     ("POST", "/cards/{card_id}/restore"),
     ("PUT", "/cards/{card_id}/endpoint"),
-    ("POST", "/cards/{card_id}/annotations/undo/{change_id}"),
     ("POST", "/cards/{card_id}/chapters"),
     ("PUT", "/cards/{card_id}/chapters/{chapter_id}/plan"),
     ("PUT", "/cards/{card_id}/chapters/{chapter_id}"),
@@ -380,8 +369,8 @@ _AUTHOR = {
     ("PUT", "/cards/{card_id}/shifts/{shift_id}"),
     ("DELETE", "/cards/{card_id}/shifts/{shift_id}"),
     ("PUT", "/abilities"),
-    ("POST", "/abilities/undo/{change_id}"),
-    ("POST", "/undo/{change_id}"),
+    ("POST", "/changes/{change_id}/undo"),
+    ("POST", "/changes/{change_id}/redo"),
     ("POST", "/lines"),
     ("PUT", "/lines/{line_id}"),
     ("DELETE", "/lines/{line_id}"),
