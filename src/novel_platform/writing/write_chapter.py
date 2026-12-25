@@ -158,6 +158,11 @@ def _prepare(service: "Service", novel_id: str, card_id: str, mode: str, chapter
             mode = "continue"
         elif not existing["story"]:
             raise InvalidInput("这一章还没有写要讲什么，请先写一段，或先分章")
+        elif existing["out_of_date"]:
+            raise InvalidInput(
+                f"剧情改过，第 {existing['position']} 章的章纲跟不上了，先不写。请重新分章；"
+                "这一章要是你改过的，重新分章不会动它，请自己改一下章纲"
+            )
     else:
         if chapter_id is None:
             raise InvalidInput(f"{mode} 要给 chapter_id")
@@ -212,6 +217,8 @@ class _Draft:
         """第一次存盘，旧正文从这时起才不算数：没等到首字就停下的话，原章和跟着它的东西都原样不动。"""
         run = self._run
         fields = {"update_error": ""}
+        if run.mode == "rewrite":  # 换成新写的正文了，不再是跟不上剧情的那一份
+            fields["out_of_date"] = False
         if self.new_snapshot is not None:  # 快照记的是开写那一刻发出去的内容
             fields["bundle"] = self.new_snapshot
         chapterstore.update_chapter(run.service.root, run.novel_id, run.card_id, run.chapter_id, fields)
@@ -267,7 +274,7 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
         call = _call(run)
         model = service.model_for(run.novel_id, Task.WRITING, call)
         checkers = after_models(service, run.novel_id, call)  # 现在就取：不能写完了才发现审核用的那家没连上
-        sync_outline(service, run.novel_id, run.card_id, run.chapter_id, call)
+        sync_outline(job, service, run.card_id, run.chapter_id, call)
         old_bundle = chapterstore.read_bundle(root, run.novel_id, run.card_id, run.chapter_id)
         bundle = bundle_mod.assemble_bundle(
             root,

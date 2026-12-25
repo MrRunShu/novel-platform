@@ -12,7 +12,7 @@ from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import NonEmptyStr, extract_json, validate
 from novel_platform.planning.step_text import change_text, step_text
-from novel_platform.storage import chapter_plans, chapterstore, checks, setting_view, timeline
+from novel_platform.storage import chapter_plans, chapterstore, checks, kinds, setting_text, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.route import Route
 
@@ -72,15 +72,23 @@ def _piece_text(found: Route, item: dict, n: int, wanted: dict) -> str:
     stage = next(x for x in found.stages if x["id"] == item["stage_id"])
     count, by_author = wanted.get(stage["id"], (0, False))
     head = f"### 第 {n} 段" + (f"（阶段「{stage['name']}」）" if stage["name"] else "")
-    lines = [f"这个阶段一共分成 {count} 章，作者定的" if by_author else f"估计 {count} 章"] if count else []
-    return "\n".join([head, *lines, *(_step_line(found, i) for i in item["step_ids"])])
+    lines = [f"这个阶段还要分成 {count} 章，作者定的" if by_author else f"估计 {count} 章"] if count else []
+    return "\n".join([head, *lines, *(_step_line(found, i, item["after"]) for i in item["step_ids"])])
 
 
-def _step_line(found: Route, step_id: str) -> str:
-    """第几步、发生了什么；有一截已经在定下来的章里讲了，也说清是哪一截。"""
+def _step_line(found: Route, step_id: str, after: str | None) -> str:
+    """第几步、发生了什么；有一截讲在定下来的章里，也说清是前面还是后面那一截。after 是要分的这一段排在哪一章后面。"""
     step = found.step(step_id)
-    told = [x for x in found.chapters if x["id"] in step["chapter_ids"] and chapter_plans.locked(x)]
-    note = "".join(f"（这一步有一截已经在「{x['title']}」里讲了：{x['story'].rstrip('。')}。不要再讲）" for x in told)
+    order = [None, *(x["id"] for x in found.chapters)]
+    note = ""
+    for chapter in found.chapters:
+        if chapter["id"] not in step["chapter_ids"] or not chapter_plans.locked(chapter):
+            continue
+        said = f"在「{chapter['title']}」里讲：{chapter['story'].rstrip('。')}"
+        if order.index(chapter["id"]) <= order.index(after):
+            note += f"（这一步前面一截已经{said}。从那以后写起）"
+        else:
+            note += f"（这一步后面一截{said}。只写到它之前）"
     return f"第 {step['n']} 步　{step_text(step)}{note}"
 
 
@@ -147,35 +155,37 @@ class _Outlines(BaseModel):
 
 def write_outlines(
     model: BaseChatModel, material: str, found: Route, chapters: list[dict], shared: set[str]
-) -> tuple[list[dict], list[str]]:
+) -> list[dict]:
     """给连着的几章写章名、那段话和停在哪；material 是 outline_material 拼好的材料，shared 是有一截讲在别的章里的步。
-    返回 (补全的 chapters, 要告诉作者的话)。
-    要紧的名字漏了重问一次；再漏就收下，只提醒作者，不逼模型硬塞。"""
+    返回补全的 chapters。要紧的名字漏了重问一次；再漏就收下，多半是换了个说法。"""
     asked = False
 
-    def parse(reply: str) -> tuple[list[dict], list[str]]:
+    def parse(reply: str) -> list[dict]:
         nonlocal asked
         said = validate(_Outlines, extract_json(reply), "章纲").chapters
         if [x.number for x in said] != list(range(1, len(chapters) + 1)):
             raise AgentOutputError(f"要写的是第 1 到 {len(chapters)} 章，每章恰好写一项，按先后")
         if listed := [x.title for x in said if _LIST_ITEM.search(x.story)]:
             raise AgentOutputError(f"「{'」「'.join(listed)}」的章纲列成了条目，要写成一段连着的话")
-        missed = _missed(found, chapters, [x.story for x in said], shared)
-        if missed and not asked:
+        if not asked and (missed := _missed(found, chapters, [x.story for x in said], shared)):
             asked = True
-            raise AgentOutputError("；".join(missed) + "。把它们自然地讲进故事里")
+            raise AgentOutputError("；".join(missed) + "。人和东西第一次提到时写全名，后面怎么叫都行")
         cells = ("title", "story", "end_state")
-        return [{**old, **new.model_dump(include=cells)} for old, new in zip(chapters, said, strict=True)], missed
+        return [{**old, **new.model_dump(include=cells)} for old, new in zip(chapters, said, strict=True)]
 
     return ask(model, "chapter_outline", material, parse, _RETRIES, block=_BLOCK)
 
 
-def outline_material(s: Session, found: Route, chapters: list[dict], before: dict | None, opinion: str) -> str:
-    """before 是紧挨着的前一章 {title, story, end_state, id?}（id 是已经在章表里的），end_state 空着就是还说不准。"""
+def outline_material(
+    s: Session, found: Route, after: str | None, chapters: list[dict], before: dict | None, opinion: str
+) -> str:
+    """after 是这一段排在哪一章后面；before 是紧挨着的前一章 {title, story, end_state, id?}（id 是已经在章表里的），end_state 空着就是还说不准。"""
     step_ids = list(dict.fromkeys(x for chapter in chapters for x in chapter["step_ids"]))
     last = found.step(step_ids[-1])["n"]
     moment = timeline.after_chapter(before["id"]) if before and "id" in before else timeline.before_card(found.card_id)
     settings = setting_view.read(s, setting_view.PLAN, moment)
+    used = found.settings_of(step_ids)
+    world = [x for x in settings.entries if x["kind_id"] in (kinds.PREMISE, kinds.LAW) and x["ref"] not in used]
     stage = next(x for x in found.stages if x["id"] == found.step(step_ids[0])["stage_id"])
     before_text = f"「{before['title']}」：{before['story']}" if before else ""
     if before and before["end_state"]:
@@ -183,11 +193,13 @@ def outline_material(s: Session, found: Route, chapters: list[dict], before: dic
     asked = [f"### 第 {n} 章：{x['about']}\n写第 {_range(found, x)} 步" for n, x in enumerate(chapters, 1)]
     return _sections(
         ("这几章各写什么", "\n".join(asked)),
-        ("这几步里发生的事", "\n".join(_step_whole(found, x) for x in step_ids)),
+        ("这几步里发生的事", "\n".join(_step_whole(found, x, after) for x in step_ids)),
         ("这几步在讲", "\n".join(filter(None, [stage["intro"], stage["lead_in"] and f"起头的事：{stage['lead_in']}"]))),
         ("前一章", before_text),
         ("后面接着的事", step_text(found.steps[last]) if last < len(found.steps) else ""),
-        ("用到的人物和设定", settings.text(found.settings_of(step_ids))),
+        ("后面的步要靠着的东西", "\n".join(_later_line(*x) for x in found.needed_later(step_ids))),
+        ("用到的人物和设定", settings.text(used)),
+        ("这个世界", "\n".join(f"- {x['name']}：{setting_text.brief(x)}" for x in world)),
         ("作者的意见", opinion),
     )
 
@@ -197,9 +209,13 @@ def _range(found: Route, chapter: dict) -> str:
     return f"{first}" if first == last else f"{first} 到 {last}"
 
 
-def _step_whole(found: Route, step_id: str) -> str:
+def _later_line(name: str, n: int, seen: int | None) -> str:
+    return f"- {name}：第 {n} 步要用，" + (f"第 {seen} 步里有" if seen else "前面的步都没提到")
+
+
+def _step_whole(found: Route, step_id: str, after: str | None) -> str:
     changes = [change_text(found, x) for x in found.step(step_id)["changes"]]
-    return _step_line(found, step_id) + (f"\n　　带来的变化：{'；'.join(changes)}" if changes else "")
+    return _step_line(found, step_id, after) + (f"\n　　带来的变化：{'；'.join(changes)}" if changes else "")
 
 
 def _missed(found: Route, chapters: list[dict], stories: list[str], shared: set[str]) -> list[str]:
@@ -208,16 +224,15 @@ def _missed(found: Route, chapters: list[dict], stories: list[str], shared: set[
     for step_id in dict.fromkeys(x for chapter in chapters for x in chapter["step_ids"] if x not in shared):
         told = "".join(story for x, story in zip(chapters, stories, strict=True) if step_id in x["step_ids"])
         step = found.step(step_id)
-        if names := [x for x in _names(found, step) if x not in told]:
+        if names := [x for x in _names(step) if x not in told]:
             problems.append(f"第 {step['n']} 步里的「{'」「'.join(names)}」没有讲到")
     return problems
 
 
-def _names(found: Route, step: dict) -> list[str]:
-    """不能漏的只有三种：出场的人、这一步才冒出来的东西、变了的能力和资源。用到的规矩、状态的叫法常常换个说法讲，查名字会逼出生硬的句子。"""
+def _names(step: dict) -> list[str]:
+    """不能漏的只有两种：出场的人、这一步才冒出来的设定。别的常常换个说法讲，查名字会逼出生硬的句子。"""
     people = [x["name"] for x in step["uses"] if x["ref"].startswith(f"{fields.PERSON}:")]
-    things = [x["name"] for x in step["changes"] if x["column"] in (fields.ABILITY, fields.RESOURCE)]
-    return list(dict.fromkeys([*people, *(x["name"] for x in step["new"]), *things]))
+    return list(dict.fromkeys([*people, *(x["name"] for x in step["new"])]))
 
 
 # ---- 作者改过以后 ----

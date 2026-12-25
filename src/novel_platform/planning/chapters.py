@@ -25,7 +25,6 @@ if TYPE_CHECKING:
 KIND = "plan"  # 这种活在 jobs 表里的名字
 _LABEL = "分章"
 _AT_ONCE = 8  # 一次最多写几章的话：再多，后面几章会越写越短
-_LEFT_OUT = "left_out"  # 作者改过那段话以后，步里有的事没讲到：问题的种类
 _log = logging.getLogger(__name__)
 
 
@@ -49,10 +48,11 @@ def _work(job: Job, service: "Service", card_id: str, model: BaseChatModel, ask:
     with job.saving("split"), novels.session(root, novel_id) as s:
         plan = chapter_plans.begin(s, card_id, ask)
         found = route.read(s, card_id)
-    items, notes = plan["items"], plan["notes"]
+    job.progress(notes=plan["notes"])
+    items = plan["items"]
     if not items[0]["chapters"]:
         items = chapter_ai.split(model, found, items, plan["ask"])
-        _keep(job, service, plan["id"], items, notes)
+        _keep(job, service, plan["id"], items)
     for item, first in [(x, n) for x in items for n in range(0, len(x["chapters"]), _AT_ONCE)]:
         batch = item["chapters"][first : first + _AT_ONCE]
         if "story" in batch[0]:
@@ -60,11 +60,10 @@ def _work(job: Job, service: "Service", card_id: str, model: BaseChatModel, ask:
         job.check()
         with novels.session(root, novel_id) as s:
             before = _before(s, items, item, first)
-            text = chapter_ai.outline_material(s, found, batch, before, plan["ask"])
-        written, missed = chapter_ai.write_outlines(model, text, found, batch, _shared(found, item, batch))
+            text = chapter_ai.outline_material(s, found, item["after"], batch, before, plan["ask"])
+        written = chapter_ai.write_outlines(model, text, found, batch, _shared(found, item, batch))
         item["chapters"][first : first + _AT_ONCE] = written
-        notes = [*notes, *missed]
-        _keep(job, service, plan["id"], items, notes)
+        _keep(job, service, plan["id"], items)
     job.check()
     _finish(job, service, card_id, plan["id"], auto)
 
@@ -76,11 +75,11 @@ def _shared(found: route.Route, item: dict, batch: list[dict]) -> set[str]:
     return {step_id for step_ids in elsewhere for step_id in step_ids}
 
 
-def _keep(job: Job, service: "Service", plan_id: str, items: list[dict], notes: list[str]) -> None:
+def _keep(job: Job, service: "Service", plan_id: str, items: list[dict]) -> None:
     chapters = [x for item in items for x in item["chapters"]]
     done = sum("story" in x for x in chapters)
-    with job.saving("outline", n=done, of=len(chapters), notes=notes), novels.session(service.root, job.novel_id) as s:
-        chapter_plans.save(s, plan_id, items=deepcopy(items), notes=notes)
+    with job.saving("outline", n=done, of=len(chapters)), novels.session(service.root, job.novel_id) as s:
+        chapter_plans.save(s, plan_id, items=deepcopy(items))
 
 
 def _before(s: Session, items: list[dict], item: dict, first: int) -> dict | None:
@@ -120,9 +119,10 @@ def adopt(service: "Service", novel_id: str, card_id: str, job: Job | None = Non
 # ---- 作者改过以后 ----
 
 
-def sync_outline(service: "Service", novel_id: str, card_id: str, chapter_id: str, call: trace.Job) -> None:
+def sync_outline(job: Job, service: "Service", card_id: str, chapter_id: str, call: trace.Job) -> None:
     """作者改过那段话的章，开写前重对停在哪。原来安排在这一章、现在不讲了的事记成一个问题，写章不等它。
     没对成不挡写章：这一章就不带「停在」，写完也不拿旧的判错。"""
+    novel_id = job.novel_id
     old = chapterstore.read_card_chapter(service.root, novel_id, card_id, chapter_id)
     if old["story_synced"] or not old["story"]:
         return
@@ -136,11 +136,11 @@ def sync_outline(service: "Service", novel_id: str, card_id: str, chapter_id: st
     except NovelPlatformError:
         _log.warning("重对章纲失败", exc_info=True)
         return
-    with novels.session(service.root, novel_id) as s:
+    with job.saving(), novels.session(service.root, novel_id) as s:
         chapterstore.set_synced(s, chapter_id, end_state)
         for issue in issues.unsolved(s, card_id):
-            if issue["kind"] == _LEFT_OUT and issue["chapter_id"] == chapter_id:
+            if issue["kind"] == chapter_plans.LEFT_OUT and issue["chapter_id"] == chapter_id:
                 issues.solve(s, issue["id"])
         if dropped:
             text = "这一章的章纲改过以后，步里的这几件事没有讲到：" + "；".join(dropped)
-            issues.add(s, _LEFT_OUT, text, chapter_id=chapter_id)
+            issues.add(s, chapter_plans.LEFT_OUT, text, chapter_id=chapter_id)
