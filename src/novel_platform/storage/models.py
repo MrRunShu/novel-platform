@@ -94,6 +94,12 @@ class Card(Base):
     people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
     attached_lines: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # [线 id]
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，AI 不覆盖
+    opening: Mapped[str] = mapped_column(Text, default="", server_default="")  # 推演从哪里起：主角这时的处境
+    pace: Mapped[str] = mapped_column(Text, default="", server_default="")  # 推演的节奏，取值见 deduction.PACES
+    recap: Mapped[str] = mapped_column(
+        Text, default="", server_default=""
+    )  # 推完后 AI 写给作者看的梗概；不动作者写的卡纲
+
     volume: Mapped[Volume | None] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
         back_populates="card", order_by="Chapter.position", cascade="all, delete-orphan", passive_deletes=True
@@ -233,6 +239,9 @@ class Seed(_OnChapter, Base):
     close_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     record_id: Mapped[str | None] = mapped_column(ForeignKey("line_records.id", ondelete="SET NULL"), default=None)
     planted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # 推演时打算埋在哪一步、收在哪一步
+    step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
+    close_step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
     created: Mapped[str] = mapped_column(Text, default="")
 
 
@@ -403,6 +412,22 @@ class Issue(Base):
     quote: Mapped[str] = mapped_column(Text, default="")  # 正文里的原句
     state: Mapped[str] = mapped_column(Text, default="open")  # open / solved / line 留作故事线 / ignored
     line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class Deduction(Base):
+    """一次推演。谁在跑、停没停在 jobs 表；这里只存接着推要知道的。id 就是它那次改动的 id（changes）。
+    改动记录不记这张表：撤掉一次推演，留下的这一行只说明有过这么一次。"""
+
+    __tablename__ = "deductions"
+    __table_args__ = (Index("ix_deductions_card", "card_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    mode: Mapped[str] = mapped_column(Text)  # ask 关键的地方停下来问 / auto 完全不问
+    progress: Mapped[dict] = mapped_column(JSON)  # 推到哪了，形状见 deduce.next_action.Progress
+    said: Mapped[list[dict]] = mapped_column(JSON, default=list)  # 作者中途说的话 [{n 说的时候在推第几步, text}]
+    account: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 推完的交代；空＝还没推完
     created: Mapped[str] = mapped_column(Text, default="")
 
 

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardstore, checks, ids, novels
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed
+from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed, Step
 from novel_platform.storage.timeline import Place, Timeline
 
 PLANNED, PLANTED, CLOSED = "planned", "planted", "closed"
@@ -137,6 +137,54 @@ def new_seed(s: Session, *, planted: bool = False, **fields) -> Seed:
     s.add(row)
     s.flush()
     return row
+
+
+# ---- 推演：打算埋在哪一步、收在哪一步 ----
+
+
+def on_steps(s: Session, step_ids: list[str]) -> dict[str, dict]:
+    """{步 id: {plants: 这一步埋下的, closes: 这一步收了的}}，每笔 {id, what}。"""
+    out = {i: {"plants": [], "closes": []} for i in step_ids}
+    mine = Seed.step_id.in_(step_ids) | Seed.close_step_id.in_(step_ids)
+    for seed in s.scalars(select(Seed).where(mine).order_by(Seed.created)):
+        for column, key in ((seed.step_id, "plants"), (seed.close_step_id, "closes")):
+            if column in out:
+                out[column][key].append({"id": seed.id, "what": seed.what})
+    return out
+
+
+def set_on_step(s: Session, step_id: str, plants: list[str], closes: list[str]) -> None:
+    """这一步埋下哪几笔（几句话）、收了哪几笔（伏笔 id），整组换掉。"""
+    let_go_steps(s, [step_id])
+    for what in plants:
+        new_seed(s, what=what).step_id = step_id
+    for seed_id in closes:
+        _seed_row(s, seed_id).close_step_id = step_id
+    s.flush()
+
+
+def let_go_steps(s: Session, step_ids: list[str]) -> None:
+    """这几步要拿掉或重写：只打算埋、还没写进正文的伏笔跟着没，在这里收的又算没收。"""
+    for seed in s.scalars(select(Seed).where(Seed.close_step_id.in_(step_ids))):
+        seed.close_step_id = None
+    for seed in s.scalars(select(Seed).where(Seed.step_id.in_(step_ids))):
+        if is_planted(seed):
+            seed.step_id = None
+        else:
+            s.delete(seed)
+    s.flush()
+
+
+def open_for(s: Session, card_id: str, step_ids: list[str]) -> list[dict]:
+    """这张卡推到这里还没收的伏笔 [{id, what}]，先埋的在前：正文里埋下的、别的卡打算埋的，和 step_ids（到现在为止的步）埋的。"""
+    later = select(Step.id).where(Step.card_id == card_id, Step.id.not_in(step_ids))
+    rows = select(Seed).where(Seed.close_step_id.is_(None) | Seed.close_step_id.in_(later)).order_by(Seed.created)
+    closed, hidden = _closed_ids(s), set(s.scalars(later))
+    return [
+        {"id": x.id, "what": x.what}
+        for x in s.scalars(rows)
+        if x.id not in closed and x.step_id not in hidden and (is_planted(x) or x.step_id)
+    ]
 
 
 # ---- 读 ----

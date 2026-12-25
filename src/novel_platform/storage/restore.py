@@ -35,7 +35,7 @@ _SILENT = {
 }  # fmt: skip
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 # 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“看过”、“干到哪了”、步对应哪几章、查出的问题
-_VIEW_ONLY = {"seen_chapters", "jobs", "step_chapters", "issues"}
+_VIEW_ONLY = {"seen_chapters", "jobs", "deductions", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
 _COPIES = {"bundle", "check", "marks", "world_clashes", "result"}  # result 是开书每一步的结果

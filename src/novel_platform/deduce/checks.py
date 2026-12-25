@@ -1,0 +1,154 @@
+"""程序能查的十条。都只看图，不碰库、不调模型；每条返回它找到的 [Found]。
+
+第七条（每步恰好在一个阶段里，阶段连着）不用查：阶段只是夹在步中间的分界，存法保证了，见 storage.route_order。
+第十条的后一半（没点头的不入库）也在存法里：新东西带着待确认的标记，只有 ingest 收下。
+"""
+
+from collections import Counter
+from dataclasses import dataclass, field
+from itertools import groupby
+
+from novel_platform.storage.route import AI, HOLD, Route
+from novel_platform.storage.setting_fields import PERSON, REJECTED
+
+READER = "读者"
+SAME_ENDINGS = 4  # 同一种结果连着这么多步就提醒
+FLAT_STEPS = 3  # 什么都没变的步连着这么多步就提醒
+_LUCKY = ("正好", "碰巧", "幸好", "恰好", "凑巧")
+
+
+@dataclass(frozen=True)
+class Found:
+    rule: str
+    text: str
+    step_id: str = ""
+    about: list[str] = field(default_factory=list)  # 牵涉哪几样东西（引用）
+
+
+def _here(step: dict, rule: str, text: str, *about: str) -> Found:
+    return Found(rule, f"第 {step['n']} 步{text}", step["id"], list(about))
+
+
+def unfilled(route: Route) -> list[Found]:
+    """一、该填的填了没有。"""
+    out = []
+    for step in route.steps:
+        lacks = [name for name, there in (("选择", step["choice"]), ("结果", step["result"])) if not there]
+        lacks += ["办成没有"] if step["done"] is None else []
+        lacks += ["没选的路"] if step["event"] and not step["options"] and step["choice_by"] == AI else []
+        lacks += ["新情况是好是坏"] if step["situation"] and step["situation_good"] is None else []
+        if lacks:
+            out.append(_here(step, "没填全", f"还缺：{'、'.join(lacks)}"))
+    return out
+
+
+def unknown(route: Route) -> list[Found]:
+    """二、用到的、说到的人和设定，名单里有没有。"""
+    out = []
+    for step in route.steps:
+        refs = [x["ref"] for x in step["uses"] if not x["ref"].startswith(HOLD)]
+        refs += [x for c in step["changes"] for x in (c["who"], c["to"]) if x and x != READER]
+        for ref in dict.fromkeys(refs):
+            if route.settings.get(ref, {"state": REJECTED})["state"] == REJECTED:
+                name = route.name(ref)
+                out.append(_here(step, "名单里没有", f"用到的「{name}」名单里没有", ref))
+    return out
+
+
+def unused(route: Route) -> list[Found]:
+    """三、带出来的新东西，后面再没用上的。刚带出来的（最后一步）不算。"""
+    out = []
+    for step in route.steps[:-1]:
+        later = {x["ref"] for other in route.steps[step["n"] :] for x in other["uses"]}
+        out += [
+            _here(step, "后面没用上", f"带出来的「{x['name']}」后面再没用上", x["ref"])
+            for x in step["new"]
+            if x["ref"] not in later
+        ]
+    return out
+
+
+def sudden(route: Route) -> list[Found]:
+    """四、最高潮那一步（离终点最近的变故）靠的东西，是不是到了那一步才冒出来。"""
+    peak = next((x for x in reversed(route.steps) if x["event"]), None)
+    if peak is None:
+        return []
+    fresh = {x["ref"] for x in peak["new"] if not x["ref"].startswith(f"{PERSON}:")}
+    return [
+        _here(peak, "前面没见过", f"靠的「{x['name']}」前面从没出现过", x["ref"])
+        for x in peak["uses"]
+        if x["ref"] in fresh
+    ]
+
+
+def orphaned(route: Route, first_id: str, last_id: str) -> list[Found]:
+    """五、拿掉这一段以后，后面哪些步还靠着它：手里的、新东西、伏笔。"""
+    first, last = route.step(first_id)["n"], route.step(last_id)["n"]
+    planted = {x["id"]: x["what"] for step in route.steps[first - 1 : last] for x in step["plants"]}
+    left = route.without(first_id, last_id)
+    affected = left.affected()
+    out = [Found("靠着拿掉的", f"第 {route.step(i)['n']} 步：{'；'.join(why)}", i) for i, why in affected.items()]
+    return out + [
+        _here(step, "靠着拿掉的", f"收的伏笔「{x['what']}」没有埋过", f"seed:{x['id']}")
+        for step in route.steps[last:]
+        for x in step["closes"]
+        if x["id"] in planted
+    ]
+
+
+def overspent(route: Route) -> list[Found]:
+    """六、钱和要紧的数对不对得上：没有的花不掉，不够的不能花。"""
+    out = []
+    for step in route.steps:
+        spent = Counter()
+        for change in step["changes"]:
+            spent[change["ref"]] -= change["delta"] or 0
+        spent = +spent  # 只留净用掉的
+        held = {x["ref"]: x for x in route.holdings(step["n"] - 1)} if spent else {}
+        for ref, need in spent.items():
+            name, has = route.name(ref), held.get(ref)
+            if has is None:
+                out.append(_here(step, "数对不上", f"用掉的「{name}」，这时手里没有", ref))
+            elif has["amount"] is not None and has["amount"] < need:
+                out.append(_here(step, "数对不上", f"要用掉 {need:g} 的「{name}」，这时只有 {has['amount']:g}", ref))
+    return out
+
+
+def monotonous(route: Route) -> list[Found]:
+    """八、同一种结果连着太多次，什么都没变的步连着太多步。"""
+    out = []
+    for (done, good), same in groupby(route.steps, key=lambda x: (x["done"], x["situation_good"])):
+        run = list(same)
+        if len(run) >= SAME_ENDINGS:
+            how = ("都办成了" if done else "都没办成") + {None: "", True: "、都有好事", False: "、都添了麻烦"}[good]
+            out.append(_here(run[0], "太像", f"到第 {run[-1]['n']} 步，连着 {len(run)} 步{how}"))
+    for flat, same in groupby(route.steps, key=lambda x: not x["situation"] and not x["changes"]):
+        run = list(same)
+        if flat and len(run) >= FLAT_STEPS:
+            out.append(_here(run[0], "太平", f"到第 {run[-1]['n']} 步，连着 {len(run)} 步什么都没变"))
+    return out
+
+
+def lucky(route: Route) -> list[Found]:
+    """九、「正好、碰巧、幸好」这类词。会误报，所以只提醒。"""
+    out = []
+    for step in route.steps:
+        if words := [w for w in _LUCKY if w in step["event"] + step["result"] + step["situation"]]:
+            out.append(_here(step, "太巧", f"写了「{'、'.join(words)}」，看看是不是巧合帮了忙"))
+    return out
+
+
+def not_ready(aims: dict) -> list[str]:
+    """十、开推前还差哪几样。"""
+    return [title for key, title in (("opening", "起点"), ("endpoint", "终点"), ("pace", "节奏")) if not aims[key]]
+
+
+def refuses(route: Route, step_id: str) -> str:
+    """这一步过不过得去：有错的几条，说清哪里不对；空＝没问题。"""
+    found = [x for check in (unfilled, unknown, overspent) for x in check(route) if x.step_id == step_id]
+    return "；".join(x.text for x in found)
+
+
+def reminders(route: Route) -> list[Found]:
+    """整张图推完以后只提醒的几条。"""
+    return [x for check in (unused, sudden, monotonous, lucky) for x in check(route)]

@@ -1,0 +1,828 @@
+"""推演（deduce 包）：用会讲故事的假模型（fake_story）从头推到尾，停、答、改走向、出错、重启、撤销。"""
+
+import sqlite3
+import time
+from itertools import pairwise
+
+import builders
+import pytest
+from conftest import PLAN_GUIDE, write_skill
+from fake_models import FakeModels
+from fake_story import Teller, fault, new, outcome, thought
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from novel_platform import deduce
+from novel_platform.app import create_app
+from novel_platform.deduce import Answer
+from novel_platform.errors import InvalidInput
+from novel_platform.llm.models import Task
+from novel_platform.service import Service
+from novel_platform.storage import (
+    author_notes,
+    changes,
+    characters,
+    deduction,
+    issues,
+    kinds,
+    lines,
+    novels,
+    route,
+    seeds,
+    setting_edit,
+    setting_view,
+    timeline,
+    turns,
+)
+from novel_platform.storage import setting_changes as sc
+from novel_platform.storage.models import ChangeRecord
+
+AIMS = {"opening": "身无分文，被赶下船", "endpoint": "站在对岸", "pace": "轻松"}
+
+
+class Tale:
+    """一本书、一张空卡、主角开场有 30 枚银币。"""
+
+    def __init__(self, root, teller: Teller) -> None:
+        self.root, self.teller = root, teller
+        self.nid = builders.book(root)
+        self.card = builders.card(root, self.nid, body="# 过江\n他要过江")
+        self.hero = builders.character(root, self.nid, "岑野", tier="主角", intro="摆渡的")
+        with self.session() as s:
+            characters.add_item(s, self.hero.partition(":")[2], "资源", "银币", sc.OPENING, unit="枚", delta=30)
+        self.open()
+
+    def open(self) -> None:
+        """开（或重开）软件。"""
+        self.models = FakeModels(lambda: self.teller)
+        self.svc = Service(self.root, self.models, plan_guide=PLAN_GUIDE)
+
+    def session(self):
+        return novels.session(self.root, self.nid)
+
+    def wait(self, job: dict) -> dict:
+        assert self.svc.jobs.wait(job["id"], 30), "一直没停"
+        return self.svc.jobs.read(self.nid, job["id"])
+
+    def push(self, mode="auto", **kw) -> dict:
+        return self.wait(deduce.start(self.svc, self.nid, self.card, mode=mode, aims=AIMS, **kw))
+
+    def reroute(self, n: int, back: int | None = None, mode="auto", **kw) -> dict:
+        ids = [x["id"] for x in self.steps]
+        kw |= {"rejoin_id": ids[back - 1]} if back else {}
+        return self.wait(deduce.reroute(self.svc, self.nid, self.card, ids[n - 1], mode=mode, **kw))
+
+    def answer(self, job: dict, key="", **kw) -> dict:
+        return self.wait(
+            deduce.answer(self.svc, self.nid, self.card, job["detail"]["question"]["id"], Answer(key, **kw))
+        )
+
+    def resume(self, **kw) -> dict:
+        return self.wait(deduce.resume(self.svc, self.nid, self.card, **kw))
+
+    def stop(self, job: dict) -> dict:
+        self.svc.jobs.stop(self.nid, job["id"])
+        return self.wait(job)
+
+    @property
+    def route(self) -> route.Route:
+        with self.session() as s:
+            return route.read(s, self.card)
+
+    @property
+    def steps(self) -> list[dict]:
+        return self.route.steps
+
+    @property
+    def look(self) -> dict:
+        return deduce.look(self.svc, self.nid, self.card)
+
+    @property
+    def account(self) -> dict:
+        return self.look["run"]["account"]
+
+    def issues(self, *, weak=False) -> list[dict]:
+        with self.session() as s:
+            return [x for x in issues.unsolved(s, self.card) if x["weak"] == weak]
+
+    def settings(self) -> dict[str, bool]:
+        """{设定、人物的名字: 还等着点头}"""
+        with self.session() as s:
+            found = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
+            return {x["name"]: x.get("pending", False) for x in [*found.entries, *found.people]}
+
+    def dump(self) -> list:
+        """书里会跟着撤销变的全部内容。"""
+        conn = sqlite3.connect(self.root / self.nid / "book.db")
+        try:
+            names = [x for (x,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+            skip = {"changes", "change_log", "jobs", "deductions", "file_token"}
+            conn.execute("UPDATE books SET line_serial = 0")  # 发号用的，只增不减；不提交
+            return [(x, sorted(map(repr, conn.execute(f'SELECT * FROM "{x}"')))) for x in names if x not in skip]
+        finally:
+            conn.close()
+
+
+@pytest.fixture
+def tale(tmp_path):
+    def make(odd=None, **kw) -> Tale:
+        return Tale(tmp_path, Teller(odd, **kw))
+
+    return make
+
+
+# ---- 从空卡推完 ----
+
+
+@pytest.mark.parametrize("mode", ["auto", "ask"])
+def test_an_empty_card_is_pushed_to_its_ending(tale, mode):
+    t = tale()
+    job = t.push(mode)
+
+    assert (job["state"], job["error"]) == ("done", "")
+    assert [x["n"] for x in t.steps] == list(range(1, 13))
+    assert all(x["choice"] and x["done"] is not None and x["registered"] for x in t.steps)
+    assert t.steps[0]["options"] and not t.steps[1]["event"]  # 平常的一步没有变故，也没有灰路
+    assert t.route.affected() == {}
+    assert t.look["aims"]["recap"] == "岑野是个摆渡的\n\n他过了江。"
+    assert t.account["steps"] == list(range(1, 13))
+    assert t.teller.count("deduce_think", "deduce_result", "review_step") == 36
+
+
+def test_pushing_needs_an_opening_an_ending_and_a_pace(tale):
+    t = tale()
+    assert t.look["missing"] == ["起点", "终点", "节奏"]
+    with pytest.raises(InvalidInput, match="还差：节奏"):
+        deduce.start(t.svc, t.nid, t.card, mode="auto", aims={"opening": "甲", "endpoint": "乙"})
+    assert t.look["run"] is None
+    assert t.look["aims"]["endpoint"] == ""  # 没开始，填的也不留半截
+    assert t.svc.jobs.holder(t.nid, t.card) is None
+
+
+def test_pushing_a_few_steps_stops_there_and_can_go_on(tale):
+    t = tale()
+    t.push(steps=3)
+    assert len(t.steps) == 3
+    assert t.account["short"] == ""
+    assert t.look["aims"]["recap"] == ""  # 没到终点不写梗概
+    t.push()
+    assert len(t.steps) == 12
+
+
+def test_a_card_never_grows_past_the_limit(tale):
+    t = tale(ends_at=99)
+    t.push()
+    assert len(t.steps) == 30
+    assert "还没到终点" in t.account["text"]
+    with pytest.raises(InvalidInput, match="已经有 30 步"):
+        t.push()
+
+
+def test_the_two_agents_use_their_own_models_and_the_reviewer_never_sees_the_reasons(tale):
+    ways = [{"做法": "绕路", "会怎样": "多花两天", "为什么": "心里的盘算"}, {"做法": "硬闯"}]
+    t = tale({("deduce_think", 1): thought("桥断了") | {"怎么办": ways}})
+    t.push(steps=1)
+    assert set(t.models.asked) == {Task.PLOT, Task.REVIEW}
+    seen = t.teller.heard("review_step", 1)
+    assert "绕路" in seen
+    assert "心里的盘算" not in seen
+    assert "多花两天" not in seen
+
+
+# ---- 模型写错了 ----
+
+
+def test_a_wrong_reply_is_sent_back_with_the_reason_and_leaves_nothing_behind(tale):
+    broke = outcome(变化=[{"谁": "岑野", "栏": "资源", "什么": "银币", "增减": -50}], 新东西=[new("老葛")])
+    fixed = outcome(变化=[{"谁": "岑野", "栏": "资源", "什么": "银币", "增减": -20}])
+    t = tale({("deduce_result", 1): [broke, fixed]})
+    t.push(steps=1)
+    assert "这时只有 30" in t.teller.heard("deduce_result", 1)
+    assert "老葛" not in t.settings()
+    assert next(x["amount"] for x in t.route.holdings(1) if x["name"] == "银币") == 10
+
+
+@pytest.mark.parametrize(
+    ("wrong", "reason"),
+    [
+        (outcome(变化=[{"谁": "没登记的人", "栏": "状态", "什么": "受伤"}]), "没有「没登记的人」这个人物"),
+        (outcome(用到=["宝剑"]), "用到的「宝剑」此刻手里没有。手里有：岑野的银币、银币"),
+        (outcome(收了=["F9"]), "没有这几笔伏笔"),
+        (outcome(新情况="天黑了"), "新情况是好是坏"),
+    ],
+)
+def test_what_the_program_refuses(tale, wrong, reason):
+    t = tale({("deduce_result", 1): [wrong, outcome()]})
+    assert t.push(steps=1)["state"] == "done"
+    assert reason in t.teller.heard("deduce_result", 1)
+
+
+def test_a_failure_stops_both_modes_and_retrying_goes_on_from_that_step(tale):
+    t = tale({("deduce_result", 3): ["不是 JSON"] * 3})
+    job = t.push("auto")
+    assert (job["state"], job["detail"]["n"]) == ("failed", 3)
+    assert [x["result"] for x in t.steps] == ["第1步的结果", "第2步的结果", ""]
+    before = t.steps[2]["id"]
+    assert t.resume()["state"] == "done"
+    assert t.steps[2]["id"] == before
+    assert len(t.steps) == 12
+
+
+# ---- 停、重启、同时 ----
+
+
+def test_stopped_at_step_five_a_reopened_program_goes_on_from_six(tale):
+    t = tale(hold_on=("deduce_think", 6))
+    job = deduce.start(t.svc, t.nid, t.card, mode="auto", aims=AIMS)
+    assert t.teller.reached.wait(10)
+    assert t.stop(job)["state"] == "stopped"
+    t.teller.release.set()
+    first = t.steps
+    assert len(first) == 5
+
+    t.open()
+    assert t.look["job"]["state"] == "stopped"
+    t.resume()
+    assert len(t.steps) == 12
+    assert [x["id"] for x in t.steps[:5]] == [x["id"] for x in first]
+    assert [x["result"] for x in t.steps[:5]] == [x["result"] for x in first]
+
+
+def test_an_old_thread_waking_up_writes_nothing(tale):
+    t = tale(hold_on=("deduce_result", 2))
+    job = deduce.start(t.svc, t.nid, t.card, mode="auto", aims=AIMS)
+    assert t.teller.reached.wait(10)
+    t.stop(job)
+    held = t.dump()
+    t.teller.release.set()
+    time.sleep(0.2)
+    assert t.dump() == held
+    assert (t.steps[1]["choice"] != "", t.steps[1]["done"]) == (True, None)
+
+
+def test_a_program_that_was_killed_shows_interrupted_and_can_go_on(tale):
+    t = tale(hold_on=("deduce_result", 4))
+    deduce.start(t.svc, t.nid, t.card, mode="auto", aims=AIMS)
+    assert t.teller.reached.wait(10)
+    dead = t.svc  # 不叫停、不收场，直接当它没了
+    t.open()
+    assert t.look["job"]["state"] == "interrupted"
+    t.resume()
+    assert len(t.steps) == 12
+    t.teller.release.set()
+    builders.finish_jobs(dead, t.nid)
+    assert len(t.steps) == 12
+
+
+def test_stopping_after_the_choice_does_not_ask_again(tale):
+    t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)}, hold_on=("deduce_result", 1))
+    job = t.push("ask", steps=1)
+    question = job["detail"]["question"]
+    deduce.answer(t.svc, t.nid, t.card, question["id"], Answer(question["options"][1]["key"]))
+    assert t.teller.reached.wait(10)
+    t.stop(job)
+    t.teller.release.set()
+    assert t.resume()["state"] == "done"
+    assert (t.steps[0]["choice"], t.steps[0]["choice_by"]) == ("硬闯", "user")
+    assert t.teller.count("deduce_think") == 1
+
+
+def test_answering_twice_pushes_once(tale):
+    t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)})
+    job = t.push("ask", steps=1)
+    t.answer(job, job["detail"]["question"]["options"][0]["key"])
+    with pytest.raises(InvalidInput, match="没有在等回答"):
+        t.answer(job, job["detail"]["question"]["options"][0]["key"])
+    assert t.teller.count("deduce_result") == 1
+
+
+def test_stopped_while_waiting_the_question_is_asked_again(tale):
+    t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)})
+    old = t.push("ask", steps=1)
+    t.stop(old)
+    job = t.resume()
+    assert job["state"] == "waiting"
+    assert t.teller.count("deduce_think") == 1  # 不重新想，只重新问
+    with pytest.raises(InvalidInput, match="已经答过"):
+        deduce.answer(t.svc, t.nid, t.card, old["detail"]["question"]["id"], Answer("skip"))
+    assert t.answer(job, "skip")["state"] == "done"
+    assert t.steps[0]["choice_by"] == "ai"
+
+
+def test_switching_to_never_asking_picks_for_the_author(tale):
+    t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)})
+    t.stop(t.push("ask", steps=1))
+    assert t.resume(mode="auto")["state"] == "done"
+    assert [x["choice"] for x in t.account["picked"]] == ["绕路"]
+
+
+def test_what_the_author_says_meanwhile_reaches_the_next_step(tale):
+    t = tale(hold_on=("deduce_result", 2))
+    job = deduce.start(t.svc, t.nid, t.card, mode="auto", steps=3, aims=AIMS)
+    assert t.teller.reached.wait(10)
+    deduce.say(t.svc, t.nid, t.card, "别让他受伤")
+    t.teller.release.set()
+    t.wait(job)
+    assert "别让他受伤" not in t.teller.heard("deduce_think", 2)
+    assert "推到第 2 步时说：别让他受伤" in t.teller.heard("deduce_think", 3)
+    with pytest.raises(InvalidInput, match="没有在推演"):
+        deduce.say(t.svc, t.nid, t.card, "再来")
+
+
+def test_another_card_is_free_while_this_one_waits(tale):
+    t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)})
+    assert t.push("ask")["state"] == "waiting"
+    t.svc.ensure_card_free(t.nid, builders.card(t.root, t.nid))
+    with pytest.raises(InvalidInput, match="推演「过江」停在第 1 步，等你选"):
+        t.svc.ensure_card_free(t.nid, t.card)
+
+
+# ---- 两种模式 ----
+
+STOPS = {
+    ("deduce_think", 1): thought("有人打听他爹", 线="爹的下落", 新线="找到他爹", 新东西=[new("老葛")]),
+    ("deduce_think", 2): thought("关口要路引", 新东西=[new("路引", "规矩", "没有路引不能过关", hinders=True)]),
+    ("deduce_think", 3): thought("桥断了", 走向不同=True),
+}
+
+
+def test_key_moments_stop_four_times(tale):
+    t = tale(STOPS)
+    job = t.push("ask")
+    asked = []
+    while job["state"] == "waiting":
+        question = job["detail"]["question"]
+        asked.append((question["about"], question["place"]))
+        job = t.answer(job, question["options"][0]["key"])
+    assert asked == [("new", "第 1 步"), ("new", "第 2 步"), ("way", "第 3 步"), ("ingest", "收尾")]
+    assert job["state"] == "done"
+    assert t.settings() == {"岑野": False, "老葛": False, "路引": False}
+    assert [(x["name"], x["state"]) for x in lines.list_lines(t.root, t.nid)] == [("爹的下落", "")]
+
+
+def test_never_asking_takes_everything_in_and_accounts_for_it(tale):
+    t = tale(STOPS)
+    assert t.push("auto")["state"] == "done"
+    assert t.settings() == {"岑野": False, "老葛": False, "路引": False}
+    assert t.account["kept"] == ["老葛", "路引", "爹的下落"]
+    assert [(x["n"], x["choice"]) for x in t.account["picked"]] == [(3, "绕路")]
+    assert t.account["text"] == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落。"
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_refusing_a_new_line_or_rule_thinks_up_another_event(tale, n):
+    t = tale({("deduce_think", 1): [STOPS["deduce_think", n], thought("船漏了")]})
+    job = t.push("ask", steps=1)
+    job = t.answer(job, "no", text="太老套")
+    assert job["state"] == "done"
+    assert t.steps[0]["event"] == "船漏了"
+    assert t.settings() == {"岑野": False}
+    assert lines.list_lines(t.root, t.nid) == []
+    assert "太老套" in t.teller.heard("deduce_think", 1)
+    assert "作者不要" in t.teller.heard("deduce_think", 1)
+
+
+def test_the_author_can_write_his_own_way_or_refuse_them_all(tale):
+    t = tale(
+        {
+            ("deduce_think", 1): [
+                thought("桥断了", 走向不同=True),
+                thought("桥断了", ways=("飞过去", "等"), 走向不同=True),
+            ]
+        }
+    )
+    job = t.answer(t.push("ask", steps=1), "own", text="都不要")
+    assert [x["text"] for x in job["detail"]["question"]["options"]] == ["飞过去", "等"]
+    t.answer(job, "own", text="游过去", reason="他水性好")
+    step = t.steps[0]
+    assert (step["choice"], step["choice_by"], step["choice_why"]) == ("游过去", "user", "他水性好")
+    assert [x["text"] for x in step["options"]] == ["飞过去", "等"]
+
+
+def test_unwanted_things_become_a_problem_on_the_steps_that_use_them(tale):
+    t = tale({("deduce_result", 1): outcome("老葛放行", 新东西=[new("老葛"), new("小满")])})
+    job = t.push("ask", steps=2)
+    items = job["detail"]["question"]["items"]
+    assert [(x["name"], x["kind"], x["steps"]) for x in items] == [("老葛", "人物", [1]), ("小满", "人物", [1])]
+    t.answer(job, "no", picks=[items[0]["ref"]])
+    assert t.settings() == {"岑野": False, "小满": True}
+    assert [x["text"] for x in t.issues()] == ["作者不要「老葛」，这一步还在用它"]
+
+
+# ---- 一步怎么来的 ----
+
+
+def test_a_twist_searches_for_techniques_and_plain_steps_do_not(tale, monkeypatch, tmp_path, fake_embedder):
+    monkeypatch.setenv("SKILLS_DIR", str(tmp_path / "skills"))
+    for n in range(5):
+        write_skill(tmp_path / "skills", f"技巧{n}")
+    t = tale({("deduce_think", 3): {"要意外": True}})
+    t.push()
+    assert len(fake_embedder.queries) == 2  # 出变故的那一步一次，整张图审精彩一次
+    assert t.teller.heard("deduce_twist", 3).count("的主旨") == 3
+    assert t.steps[2]["event"] == "第3件事"
+    assert t.teller.count("deduce_twist") == 1
+
+
+def test_without_techniques_a_twist_still_works(tale):
+    t = tale({("deduce_think", 1): {"要意外": True}})
+    assert t.push(steps=1)["state"] == "done"
+    assert "写作技巧\n" not in t.teller.heard("deduce_twist", 1)
+
+
+def test_the_model_can_ask_for_the_whole_text_of_a_setting(tale):
+    t = tale({("deduce_think", 1): [{"想看": ["灰河镇"]}, thought("桥断了")]})
+    builders.entry(t.root, t.nid, kinds.PLACE, "灰河镇", intro="一座小镇", rules=["夜里不许点灯"])
+    t.push(steps=1)
+    first, second = (text for role, _, text in t.teller.told if role == "deduce_think")
+    assert "夜里不许点灯" not in first
+    assert "一座小镇" in first
+    assert "夜里不许点灯" in second
+
+
+def test_a_foreseeable_event_is_rethought_once_or_only_marked(tale):
+    natural = {"问题": [fault("第1件事", "他早料到了", 哪一问="变故")]}
+    t = tale({("review_step", 1): [natural, natural]})
+    t.push("auto", steps=1)
+    assert t.teller.count("deduce_think") == 2
+    assert "他早料到了" in t.teller.heard("deduce_think", 1)
+    assert t.steps[0]["natural"] == "他早料到了"
+
+    other = tale({("review_step", 1): natural})
+    other.push("ask", steps=1)
+    assert other.teller.count("deduce_think") == 1
+    assert other.steps[0]["natural"] == "他早料到了"
+
+
+def test_a_result_that_does_not_follow_is_rewritten_once(tale):
+    wrong = {"问题": [fault("第1步的结果", "和选择没关系", 哪一问="结果")]}
+    t = tale({("review_step", 1): [wrong], ("deduce_result", 1): [outcome("第1步的结果"), outcome("船家点头")]})
+    t.push(steps=1)
+    assert t.steps[0]["result"] == "船家点头"
+    assert "和选择没关系" in t.teller.heard("deduce_result", 1)
+    assert t.issues() == []
+
+
+def test_an_opinion_must_quote_the_step(tale):
+    made_up = {"问题": [fault("图上没有的字", 哪一问="结果")]}
+    t = tale({("review_step", 1): [made_up, made_up]})
+    t.push(steps=1)
+    assert t.teller.count("review_step") == 2
+    assert t.teller.count("deduce_result") == 1
+
+
+def test_the_ending_counts_only_when_the_reviewer_agrees(tale):
+    not_yet = {"问题": [fault("第2步的结果", "人还在江这边", 哪一问="终点")]}
+    t = tale({("review_step", 2): not_yet}, ends_at=2)
+    t.push()
+    assert len(t.steps) == 3
+    assert "人还在江这边" in t.teller.heard("deduce_think", 3)
+
+
+def test_seeds_are_planted_and_collected_on_steps(tale):
+    t = tale({("deduce_result", 1): [outcome(埋下=["缺了口的刀"])], ("deduce_result", 3): [outcome(收了=["F1"])]})
+    t.push(steps=3)
+    assert [x["what"] for x in t.steps[0]["plants"]] == ["缺了口的刀"]
+    assert t.steps[2]["closes"] == t.steps[0]["plants"]
+    assert "F1 缺了口的刀" in t.teller.heard("deduce_think", 2)
+    t.reroute(3, choice="不管它")
+    assert t.steps[2]["closes"] == []
+    t.reroute(1, choice="别的走法")
+    assert seeds.list_seeds(t.root, t.nid) == []
+
+
+# ---- 改走向、接回 ----
+
+
+def test_changing_step_four_and_rejoining_at_nine(tale):
+    t = tale()
+    t.push()
+    old, before = t.steps, t.teller.count("review_rejoin", "review_route")
+    seen = deduce.preview(t.root, t.nid, t.card, old[3]["id"], old[8]["id"])
+    assert (seen["steps"], [x["id"] for x in seen["affected"]]) == ([4, 5, 6, 7, 8], [old[8]["id"]])
+
+    t.teller.ends_at = 8  # 第 8 步接上
+    assert t.reroute(4, back=9, choice="硬走", why="太顺了")["state"] == "done"
+    now = t.steps
+    keep = ("id", "event", "choice", "result", "uses", "changes")
+    assert [{k: x[k] for k in keep} for x in now[8:]] == [{k: x[k] for k in keep} for x in old[8:]]
+    assert [x["id"] for x in now[:4]] == [x["id"] for x in old[:4]]
+    assert not {x["id"] for x in now[4:8]} & {x["id"] for x in old}
+    assert t.teller.count("review_rejoin", "review_route") == before + 1
+    assert t.route.affected() == {}
+    assert (now[3]["choice"], now[3]["choice_by"], now[3]["choice_why"]) == ("硬走", "user", "太顺了")
+    assert old[3]["choice"] in [x["text"] for x in now[3]["options"]]
+    assert old[5]["choice"] in [x["text"] for x in now[5]["options"]] + [now[5]["choice"]]
+    told = t.teller.heard("deduce_think", 5)
+    assert "太顺了" in told
+    assert "要接上后面定好的这一步：第9件事" in told
+    assert t.account["steps"] == [4, 5, 6, 7, 8]
+
+
+def test_a_step_that_no_longer_holds_is_fixed_or_asked_about(tale):
+    bad = {"说不通": [fault("第9件事", "没有人告诉他", 步=9)]}
+    t = tale({("review_rejoin", 0): [bad]})
+    t.push()
+    old = t.steps
+    t.teller.ends_at = 8
+    t.reroute(4, back=9, choice="硬走")
+    assert t.account["solved"] == ["没有人告诉他"]
+    assert t.steps[8]["id"] != old[8]["id"]
+    assert t.steps[9]["id"] == old[9]["id"]
+
+    t.teller.odd["review_rejoin", 0] = [{"说不通": [fault("第9件事", "又对不上", 步=9)]}]
+    job = t.reroute(4, back=9, choice="再换", mode="ask")
+    assert job["detail"]["question"]["body"] == "又对不上"
+    assert list(t.route.affected()) == [t.steps[8]["id"]]  # 说不通的标记还在，等作者定
+    t.answer(job, "ignore")
+    assert t.issues() == []
+
+
+def test_adding_an_event_between_two_steps(tale):
+    t = tale()
+    t.push()
+    old = t.steps
+    t.teller.odd["deduce_think", 4] = thought("模型想改的", ways=("追", "算了"))
+    t.teller.odd["deduce_result", 4] = outcome(到了=True)
+    t.reroute(3, event="定金被人喝光了")
+    now = t.steps
+    assert [x["id"] for x in now if x["id"] in {y["id"] for y in old}] == [x["id"] for x in old]
+    assert (now[3]["event"], now[3]["choice"], len(now)) == ("定金被人喝光了", "追", 13)
+    assert "变故作者定了，照用：定金被人喝光了" in t.teller.heard("deduce_think", 4)
+
+
+def test_an_unfinished_gap_is_continued_not_pushed_past(tale):
+    t = tale()
+    t.push()
+    old = t.steps
+    t.teller.hold_on = ("deduce_think", 6)
+    ids = [x["id"] for x in old]
+    job = deduce.reroute(t.svc, t.nid, t.card, ids[3], mode="auto", choice="硬走", rejoin_id=ids[8])
+    assert t.teller.reached.wait(10)
+    t.stop(job)
+    t.teller.release.set()
+    assert t.steps[5]["id"] == ids[8]
+    assert ids[8] in t.route.affected()
+    with pytest.raises(InvalidInput, match="还没接上"):
+        t.push()
+    t.teller.ends_at = 7
+    t.resume()
+    assert [x["id"] for x in t.steps][-4:] == ids[-4:]
+
+
+@pytest.mark.parametrize("last", [9, 12])
+def test_going_on_after_the_author_removed_the_step_to_rejoin(tale, last):
+    """后面还有步就接那一步，没有了就推到终点。"""
+    t = tale()
+    t.push()
+    ids = [x["id"] for x in t.steps]
+    t.teller.hold_on = ("deduce_think", 6)
+    job = deduce.reroute(t.svc, t.nid, t.card, ids[3], mode="auto", choice="硬走", rejoin_id=ids[8])
+    assert t.teller.reached.wait(10)
+    t.stop(job)
+    t.teller.release.set()
+    with changes.recording(t.root, t.nid, who="user"), t.session() as s:
+        route.cut(s, ids[8], ids[last - 1])
+    assert t.resume()["state"] == "done"
+    now = [x["id"] for x in t.steps]
+    assert now[:5] != ids[:5]
+    assert now[-(12 - last) :] == ids[last:] if last < 12 else len(now) == 12
+    assert t.route.affected() == {}
+
+
+def test_old_names_are_handed_over_when_repushing(tale):
+    knife = outcome(变化=[{"谁": "岑野", "栏": "资源", "什么": "猎刀", "变成": "一把旧猎刀"}])
+    t = tale({("deduce_result", 5): [knife, knife]})
+    t.push(steps=7)
+    t.reroute(5, back=7)
+    assert "岑野的猎刀" in t.teller.heard("deduce_think", 5)
+    assert "猎刀" in [x["name"] for x in t.route.holdings(7)]
+
+
+# ---- 整张图 ----
+
+HOLE = {"漏洞": [fault("第5件事", "明明可以坐船", 步=5)], "可以更好": [fault("第7件事", "对手太弱", 步=7)]}
+
+
+def test_holes_are_fixed_and_checked_again(tale):
+    t = tale({("review_route", 0): [HOLE]})
+    t.push()
+    assert t.account["solved"] == ["明明可以坐船"]
+    assert t.teller.count("review_route") == 2
+    assert len(t.steps) == 12
+    assert "明明可以坐船" in t.teller.heard("deduce_think", 5)
+    assert "对手太弱" in [x["text"] for x in t.issues(weak=True)]
+    assert t.issues() == []
+
+
+def test_holes_are_worked_on_for_two_rounds_at_most(tale):
+    t = tale({("review_route", 0): [HOLE] * 9})
+    t.push()
+    assert t.teller.count("review_route") == 2
+    assert len(t.account["solved"]) == 2
+
+
+def test_the_author_settles_each_hole_one_of_three_ways(tale):
+    holes = {"漏洞": [fault(f"第{n}件事", f"问题{n}", 步=n) for n in (3, 5, 7)], "可以更好": []}
+    t = tale({("review_route", 0): [holes, holes]})
+    job = t.push("ask")
+    for key in ("fix", "line", "ignore"):  # 第 3 步解决，第 5 步留作故事线，第 7 步忽略
+        assert job["detail"]["question"]["about"] == "issue"
+        old = t.steps
+        job = t.answer(job, key)
+        assert (t.steps[2]["id"] != old[2]["id"]) == (key == "fix")
+    # 第二轮又查出同样三个：留作线的、忽略过的不再问
+    assert job["detail"]["question"]["body"] == "问题3"
+    job = t.answer(job, "ignore")
+    assert job["state"] == "done"
+    assert [(x["name"], x["state"]) for x in lines.list_lines(t.root, t.nid)] == [("问题5", "candidate")]
+    assert t.issues() == []
+
+
+def test_a_problem_can_be_solved_later_too(tale):
+    t = tale()
+    t.push()
+    old = t.steps
+    with t.session() as s:
+        found = issues.add(s, "漏洞", "他哪来的船", step_id=old[4]["id"], quote="第5件事")
+    t.teller.ends_at = 5
+    t.wait(deduce.solve(t.svc, t.nid, found, mode="ask", wish="让他借一条"))
+    assert "让他借一条" in t.teller.heard("deduce_think", 5)
+    assert (t.steps[4]["id"] != old[4]["id"], t.steps[5]["id"]) == (True, old[5]["id"])
+    assert t.issues() == []
+
+
+def test_steps_the_author_wrote_are_not_replaced_behind_his_back(tale):
+    t = tale({("deduce_think", 5): thought("第5件事", 走向不同=True)})
+    job = t.push("ask")
+    t.teller.odd["review_route", 0] = [HOLE]
+    with t.session() as s:
+        deduction.latest(s, t.card).mode = "auto"  # 他答完就改成完全不问
+    t.answer(job, "own", text="自己写的走法")
+    assert t.steps[4]["choice"] == "自己写的走法"
+    assert [x["text"] for x in t.account["left"]] == ["明明可以坐船"]
+
+
+# ---- 撤销 ----
+
+
+def test_undoing_a_push_brings_everything_back(tale):
+    t = tale(STOPS)
+    t.teller.odd["review_route", 0] = [HOLE]
+    before = t.dump()
+    t.push("auto")
+    run = t.look["run"]["id"]
+    assert t.svc.undo_change(t.nid, run) == {"done": True, "lost": [], "kept": []}
+    assert t.dump() == before
+    assert t.look["run"]["undone"]
+    assert t.svc.undo_change(t.nid, run, back=True)["done"]
+    assert len(t.steps) == 12
+
+
+def test_answers_and_stops_belong_to_the_same_change(tale):
+    t = tale(STOPS)
+    before = t.dump()
+    job = t.push("ask")
+    with pytest.raises(InvalidInput, match="停在第 1 步"):
+        t.svc.undo_change(t.nid, t.look["run"]["id"])
+    t.stop(t.answer(job, "yes"))
+    job = t.resume()
+    while job["state"] == "waiting":
+        job = t.answer(job, job["detail"]["question"]["options"][0]["key"])
+    t.svc.undo_change(t.nid, t.look["run"]["id"])
+    assert t.dump() == before
+    with pytest.raises(InvalidInput):
+        t.resume()
+
+
+def test_taking_back_a_chat_message_leaves_the_route_alone(tale):
+    t = tale()
+    with turns.during("talk", "said-1"):
+        t.push(steps=2)
+    with t.session() as s:
+        rows = [(x.kind, x.turn_id) for x in s.scalars(select(ChangeRecord))]
+    assert rows == [("deduce", "")]
+
+
+def test_undoing_says_what_the_author_changed_since(tale):
+    t = tale()
+    t.push(steps=2)
+    run = t.look["run"]["id"]
+    with changes.recording(t.root, t.nid, who="user"), t.session() as s:
+        route.edit_step(s, t.steps[1]["id"], {"result": "作者改的"}, "user")
+    asked = t.svc.undo_change(t.nid, run)
+    assert not asked["done"]
+    assert asked["lost"]
+    assert len(t.steps) == 2
+    assert t.svc.undo_change(t.nid, run, confirm=True)["done"]
+    assert t.steps == []
+
+
+def test_two_pushes_are_undone_from_the_last(tale):
+    t = tale()
+    t.push(steps=3)
+    first = t.look["run"]["id"]
+    t.reroute(2)
+    with pytest.raises(InvalidInput, match="先撤销后面那次「改走向重推「过江」，第 2～12 步」"):
+        t.svc.undo_change(t.nid, first)
+
+
+# ---- 前后的卡 ----
+
+
+def test_what_the_last_card_gained_is_in_hand_before_it_is_written(tale):
+    gain = [
+        {"谁": "岑野", "栏": "资源", "什么": "银币", "增减": -10},
+        {"谁": "岑野", "栏": "知道", "什么": "桥是人拆的"},
+    ]
+    t = tale({("deduce_result", 1): outcome(变化=gain)})
+    t.push(steps=1)
+    second = builders.card(t.root, t.nid, body="# 下一张\n接着走")
+
+    def held() -> dict:
+        with t.session() as s:
+            return {x["name"]: x["amount"] for x in route.read(s, second).holdings(0)}
+
+    assert held() == {"银币": 20, "桥是人拆的": None}
+    chapter = builders.chapter(t.root, t.nid, t.card)
+    with t.session() as s:
+        route.set_chapters(s, t.card, {chapter: [t.steps[0]["id"]]})
+        item = next(x for x in setting_view.read(s, setting_view.PLAN, timeline.after_chapter(chapter)).people)[
+            "items"
+        ][0]
+        change = sc.add(s, item["ref"], sc.NOW, chapter, delta=-10, pending=True)
+    assert held()["银币"] == 20  # 写成了正文，还没点头：仍照打算的算
+    with t.session() as s:
+        setting_edit.accept(s, change)
+    assert held()["银币"] == 20  # 点过头：正文那边算过了，不重复扣
+
+
+def test_new_settings_are_held_against_earlier_cards(tale):
+    t = tale({("deduce_result", 1): outcome("他进了灰河镇")})
+    builders.entry(t.root, t.nid, kinds.PLACE, "灰河镇", intro="一座小镇")
+    t.push(steps=2)
+    first, plain = t.steps
+    t.card = builders.card(t.root, t.nid, body="# 第二张\n回镇上")
+    curfew = new("宵禁", "规矩", "灰河镇入夜不许进出")
+    t.teller.odd |= {
+        ("deduce_result", 1): outcome("赶上宵禁", 新东西=[curfew]),
+        ("review_clash", 0): {"对不上": [fault("他进了灰河镇", "那时已经入夜", 步="A1")]},
+    }
+    t.push(steps=1)
+    sent = t.teller.heard("review_clash", 0)
+    assert "灰河镇入夜不许进出" in sent
+    assert "他进了灰河镇" in sent
+    assert plain["choice"] not in sent  # 没用到相关设定的步不看
+    with t.session() as s:
+        assert [(x["step_id"], x["text"]) for x in issues.unsolved(s) if not x["weak"]] == [
+            (first["id"], "那时已经入夜")
+        ]
+
+
+def test_card_ideas(tale):
+    t = tale()
+    with t.session() as s:
+        author_notes.add(s, "no", "不要恐怖片")
+    ideas = deduce.card_ideas(t.svc, t.nid, wish="想要轻松点", given=["点子1"])
+    assert ideas == [{"text": "点子2", "hook": "看点2"}, {"text": "点子3", "hook": "看点3"}]
+    sent = t.teller.heard("card_ideas", 0)
+    assert all(x in sent for x in ("不要恐怖片", "想要轻松点", "岑野", "他要过江"))
+
+
+# ---- 材料 ----
+
+
+def test_the_start_of_what_is_sent_stays_the_same_step_after_step(tale):
+    t = tale(STOPS)
+    builders.entry(t.root, t.nid, kinds.LAW, "渡河税", intro="过江要交税", rules=["见人收三枚银币"])
+    t.push()
+    for role in ("deduce_think", "deduce_result", "review_step"):
+        sent = [text for r, _, text in t.teller.told if r == role]
+        for one, following in pairwise(sent):
+            head = one[: one.index("## 到现在为止")]
+            assert following.startswith(head)
+        assert "见人收三枚银币" in head
+
+
+def test_the_whole_way_through_the_web_interface(tale):
+    """接口一整条：开推、现状、路线图、回答、撤销。"""
+    t = tale(STOPS)
+    web = TestClient(create_app(t.svc), raise_server_exceptions=False)
+    base = f"/api/novels/{t.nid}"
+    push = f"{base}/cards/{t.card}/push"
+    assert web.post(push, json={"mode": "ask"}).status_code == 400
+    job = web.post(push, json={"mode": "ask", **AIMS}).json()["job"]
+    assert web.post(push, json={"mode": "ask", **AIMS}).status_code == 400
+    for _ in range(4):
+        question = t.wait(job)["detail"]["question"]
+        reply = web.post(f"{push}/answer", json={"question_id": question["id"], "key": question["options"][0]["key"]})
+        assert reply.status_code == 200
+    t.wait(job)
+    look = web.get(push).json()
+    assert (look["job"]["state"], look["run"]["account"]["left"]) == ("done", [])
+    found = web.get(f"{base}/cards/{t.card}/route").json()
+    assert (len(found["steps"]), found["affected"]) == (12, {})
+    seen = web.get(f"{push}/preview", params={"step_id": found["steps"][3]["id"]}).json()
+    assert seen["steps"] == list(range(4, 13))
+    assert web.post(f"{base}/changes/{look['run']['id']}/undo").json()["done"]
+    assert web.get(f"{base}/cards/{t.card}/route").json()["steps"] == []
