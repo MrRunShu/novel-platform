@@ -167,7 +167,7 @@ class Guide(BaseModel):
         return self
 
 
-def _validate(model, data, what: str, context: dict | None = None):
+def validate(model, data, what: str, context: dict | None = None):
     """用 pydantic 模型校验模型回复里取出的数据，返回模型实例；不合格抛 AgentOutputError。
     context 是校验时要对照的外部材料（比如名单），模型里的校验函数从 info.context 取。"""
     try:
@@ -198,7 +198,7 @@ class Respond(BaseModel):
 def parse_respond(reply: str) -> dict:
     """回应回复：{'say', 'action', 'question', 'fixed', 'skipped'}。找不到 JSON 或结构不合格抛 AgentOutputError。
     只管形状；固定问题能不能这样问、追问有没有超限由流程图按状态判断。"""
-    return _validate(Respond, extract_json(reply), "回应回复").model_dump()
+    return validate(Respond, extract_json(reply), "回应回复").model_dump()
 
 
 class ReviewTalk(BaseModel):
@@ -211,7 +211,7 @@ class ReviewTalk(BaseModel):
 def parse_review_talk(reply: str) -> dict:
     """看稿时的判断回复：{'say', 'action'}。找不到 JSON 或结构不合格抛 AgentOutputError。
     只管形状；改稿次数用没用完由流程图判断。"""
-    return _validate(ReviewTalk, extract_json(reply), "看稿判断回复").model_dump()
+    return validate(ReviewTalk, extract_json(reply), "看稿判断回复").model_dump()
 
 
 # 单独成行的【名】；正文行内的【火球术】不是分隔符
@@ -351,7 +351,7 @@ class ChapterCheck(BaseModel):
 
 def parse_check(reply: str) -> dict:
     """一章写完后的章末检查结果：{"reached", "note"}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
-    result = _validate(ChapterCheck, extract_json(reply), "章检查结果")
+    result = validate(ChapterCheck, extract_json(reply), "章检查结果")
     return {"reached": result.reached, "note": result.note.strip()}
 
 
@@ -802,7 +802,7 @@ def parse_card_plan(reply: str, names: dict, existing: set[int] | None = None) -
     账本启用时每章另有 knowings: [{fact, who}]；没启用时模型写的「谁知道」一律丢掉。
     每章的 seeds 是 {plant: [{what, plan_close, line(线名或 None)}], close: [{seed_id} | {plant: [章号, 序号]}]}。
     不合格（附录一 1.4 的任何一条）抛 AgentOutputError，原因写全。"""
-    result = _validate(
+    result = validate(
         CardPlan, extract_json(reply), "规划回复", context={"names": names, "existing": existing or set()}
     )
     return result.to_plan(names)
@@ -842,7 +842,7 @@ class AnnotationReply(BaseModel):
 def parse_annotation(reply: str, cells: dict) -> dict:
     """按批注改的回复 -> {changes: [{target, field, value}], reply}。cells 是 planview.editable_cells；
     改了白名单外的格子、字数超限、没有任何修改都抛 AgentOutputError，原因写全。"""
-    result = _validate(AnnotationReply, extract_json(reply), "按批注改的回复", context={"cells": cells})
+    result = validate(AnnotationReply, extract_json(reply), "按批注改的回复", context={"cells": cells})
     return {
         "changes": [{"target": c.target, "field": c.field, "value": c.value.strip()} for c in result.changes],
         "reply": result.reply,
@@ -948,7 +948,7 @@ def parse_line_update(reply: str, body: str, names: dict) -> dict:
     resource_changes: [{person, resource, kind, result, note}], new_lines: [{name, role, main_impact, planned_clash, people_note, is_main, is_long}],
     seed_check: [{what, written, text}], knowing_check: [{fact, who, written}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
     线名不认识……）抛 AgentOutputError，原因写全。三样都可以是空的。"""
-    result = _validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
+    result = validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
     return {
         "records": [
             {

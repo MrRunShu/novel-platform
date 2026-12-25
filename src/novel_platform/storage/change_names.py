@@ -18,6 +18,7 @@ LABELS = {
     "facts": "事实", "knowings": "谁知道了什么", "author_marks": "作者标记",
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
     "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化", "flow": "固定步骤的进度",
+    "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
 }  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
 _NAME_COLUMNS = {
@@ -34,6 +35,8 @@ _NAME_COLUMNS = {
     "entries": "name",
     "entry_rules": "text",
     "characters": "name",
+    "form_slots": "title",
+    "author_notes": "words",
 }
 # 名字要带上所属对象的表：表 -> [(指向对象的列, 对象的表)]，和自己这一列
 _OWNED = {

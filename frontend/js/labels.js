@@ -862,6 +862,8 @@ export const REWIND = {
     card_id: "所在故事卡", chapter_id: "所在章", abilities: "能力与规则", world_done: "补完过的步骤",
     happened: "发生在", links: "关联", later: "以后的打算", spare: "备用", hinders: "会不会拦住主角", tier: "档位", main: "主要归属", others: "其他归属",
     manner: "办事方式", identity: "身份和经历", stance: "立场", last_resort: "底牌", secret: "秘密", power: "力量体系里的哪一项", delta: "增减的数量",
+    words: "原话", rule: "整理成的规则", edge: "规则的边界", candidates: "候选", halves: "说了一半的话", by: "谁填的", choice: "选中的",
+    asked: "问过几次", left_to_ai: "是不是交给 AI", mode: "怎么问", paused: "停着没有", pending: "正在问的问题",
   },
 };
 
