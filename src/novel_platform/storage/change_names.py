@@ -13,19 +13,15 @@ _SNIPPET = 20
 # 每张表给作者看的叫法；清单里每一项的 label
 LABELS = {
     "books": "书的信息", "volumes": "卷", "cards": "故事卡", "chapters": "章", "shifts": "状态变化", "units": "故事单元",
-    "docs": "设定", "factions": "派系", "people": "人物", "person_states": "人物状态", "resources": "资源",
-    "resource_changes": "资源变化", "lines": "线", "line_records": "线上记录", "line_entries": "记录挂的线", "seeds": "伏笔",
+    "lines": "线", "line_records": "线上记录", "line_entries": "记录挂的线", "seeds": "伏笔",
     "facts": "事实", "knowings": "谁知道了什么", "author_marks": "作者标记",
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
-    "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化", "flow": "固定步骤的进度",
+    "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
 }  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
 _NAME_COLUMNS = {
     "books": "title",
-    "docs": "name",
-    "factions": "name",
-    "people": "name",
     "lines": "name",
     "units": "name",
     "seeds": "what",
@@ -40,9 +36,6 @@ _NAME_COLUMNS = {
 }
 # 名字要带上所属对象的表：表 -> [(指向对象的列, 对象的表)]，和自己这一列
 _OWNED = {
-    "resources": ([("person_id", "people")], "name"),
-    "person_states": ([("person_id", "people")], "item"),
-    "resource_changes": ([("resource_id", "resources")], "result"),
     "person_items": ([("person_id", "characters"), ("to_person_id", "characters")], "name"),
     "setting_changes": (
         [("entry_id", "entries"), ("rule_id", "entry_rules"), ("person_id", "characters"), ("item_id", "person_items")],
@@ -53,10 +46,9 @@ _OWNED = {
     "knowings": ([("fact_id", "facts")], "who"),
 }
 _REF_TABLES = {
-    "doc": "docs",
     "entry": "entries",
-    "faction": "factions",
-    "person": "people",
+    "person": "characters",
+    "item": "person_items",
     "outline": "volumes",
     "card": "cards",
     "chapter": "chapters",
@@ -98,9 +90,6 @@ class _Names:
                 self.rows.setdefault(key, e["new"] or e["old"])
 
     def of(self, table: str, key: dict) -> str:
-        if table == "flow":
-            kind, _, volume = key["thread_id"].partition(":")[2].partition(":")
-            return self.of("volumes", {"id": volume}) if kind == "volume" else "世界观"
         if table == "author_marks":
             row = row_of(key["ref"])
             return self.of(*row) if row else ""

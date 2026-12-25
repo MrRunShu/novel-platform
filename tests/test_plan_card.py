@@ -5,8 +5,6 @@ import json
 import builders
 import pytest
 from conftest import (
-    CAST_GUIDE,
-    GUIDE,
     PLAN_GUIDE,
     FakeChat,
     FakeToolChat,
@@ -35,23 +33,25 @@ from novel_platform.storage import (
     chapterstore,
     checks,
     db,
-    docs,
+    kinds,
     ledger,
     lines,
     novels,
-    resources,
     seeds,
+    setting_changes,
+    setting_edit,
     shelf,
     units,
 )
-from novel_platform.storage.models import Card, Chapter, Doc, Fact, Faction, Line, Person, Resource, Seed, Volume
+from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Card, Chapter, Character, Fact, Line, Seed, Volume
 
 TOOL = ("plan_card_chapters", {})
 
 
 def book(tmp_path, responses=(), model=None):
     model = model or FakeChat(responses=list(responses))
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     vol = builders.volume(tmp_path, nid)
     card = cardstore.new_card_id(tmp_path, nid)
@@ -190,16 +190,19 @@ def test_the_tool_exists_only_on_card_pages(tmp_path):
 # ---- 规划的输入：线库、人物状态与资源、上一张卡的终点、前面各卡概要、卡纲上的想法 ----
 
 
-def _person(svc, tmp_path, nid, name="罗兰"):
-    """规划名单里的人物：直接写库，不依赖哪个世界观指导文件有"派系"。"""
+def _person(tmp_path, nid, name="罗兰") -> str:
     with db.session(tmp_path, nid) as s:
-        s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-        s.add(
-            Person(
-                id=fake_id("per"), faction_id=fake_id("fac"), position=1, name=name, body="被赶出城的少年，一路向北。"
-            )
-        )
-    return {"id": fake_id("per")}
+        s.add(Character(id=fake_id("per"), name=name, identity="被赶出城的少年，一路向北。"))
+    return fake_id("per")
+
+
+def _own(tmp_path, nid, person, column, name, **more):
+    builders.change(tmp_path, nid, person, column, name, setting_changes.OPENING, **more)
+
+
+def _rewrite(tmp_path, nid, person, identity="改过的描述。"):
+    with novels.session(tmp_path, nid) as s:
+        setting_edit.edit(s, f"person:{person}", {"identity": identity})
 
 
 def _set_card(tmp_path, nid, card, **fields):
@@ -210,7 +213,7 @@ def _set_card(tmp_path, nid, card, **fields):
 
 def test_the_planning_input_carries_the_library_people_resources_endpoint_earlier_cards_and_the_card_page(tmp_path):
     svc, nid, vol, first, fake = book(tmp_path, [plan_reply(3)])
-    person = _person(svc, tmp_path, nid)
+    person = _person(tmp_path, nid)
     # 前一张已认可的卡：卡纲有"故事介绍"，终点已定
     cardstore.write_card(tmp_path, nid, first, "# 入山\n\n## 故事介绍\n\n主角上山拜师，被师父收下。后面还有很长的话。")
     cardstore.set_card_endpoint(tmp_path, nid, first, "他进了山门。")
@@ -226,15 +229,15 @@ def test_the_planning_input_carries_the_library_people_resources_endpoint_earlie
     closed = lines.create_line(tmp_path, nid, "旧案", "已了结的")
     lines.add_record(tmp_path, nid, closed["id"], "旧案了结", closes_line=True)
     lines.create_line(tmp_path, nid, "待定线", "候选", state="pending")
-    resources.set_state(tmp_path, nid, person["id"], "立场", "中立")
-    resources.add_resource(tmp_path, nid, person["id"], "银币", "几枚")
-    resources.add_resource(tmp_path, nid, person["id"], "待确认的宝剑", state="pending")
+    _own(tmp_path, nid, person, fields.ABILITY, "剑术", value="入门")
+    _own(tmp_path, nid, person, fields.RESOURCE, "银币", delta=3, unit="枚")
+    builders.entry(tmp_path, nid, kinds.SECRET, "师父的身份", intro="他就是凶手", later="第三卷揭开")
     _set_card(
         tmp_path,
         nid,
         second,
         idea="想写下山",
-        people=[person["id"]],
+        people=[person],
         attached_lines=[open_line["id"]],
         questions=[{"q": "师父是谁？", "a": "老陈"}, {"q": "还没答的问题", "a": ""}],
     )
@@ -245,8 +248,8 @@ def test_the_planning_input_carries_the_library_people_resources_endpoint_earlie
     assert "作者的一句话想法：想写下山" in user and "作者指定这张卡对应的人物：罗兰" in user
     assert "- 问：师父是谁？\n  答：老陈" in user and "还没答的问题" not in user  # 只带已回答的
     assert "这一卷的基调：压抑" in user
-    assert "罗兰：被赶出城的少年，一路向北。；状态：立场：中立；资源：银币［现在：持有］；相关的线：（无）" in user
-    assert "待确认的宝剑" not in user  # 待确认的资源不进输入
+    assert "罗兰\n身份和经历：被赶出城的少年，一路向北。\n剑术：入门\n银币：3 枚\n相关的线：（无）" in user
+    assert "师父的身份：他就是凶手" in user  # 规划看得到秘密
     assert (
         "- 红祭司；作用：查清仪式；已有记录：" in user
         and "记录 " in user
@@ -310,8 +313,8 @@ def test_the_planned_units_lines_and_candidate_lines_land_in_the_database(tmp_pa
 
 def test_a_planned_card_keeps_resource_changes_for_later(tmp_path):
     svc, nid, _, card, fake = book(tmp_path)
-    person = _person(svc, tmp_path, nid)
-    resources.add_resource(tmp_path, nid, person["id"], "银币")
+    person = _person(tmp_path, nid)
+    _own(tmp_path, nid, person, fields.RESOURCE, "银币")
     reply = plan_reply(
         3,
         资源变化=[
@@ -325,15 +328,15 @@ def test_a_planned_card_keeps_resource_changes_for_later(tmp_path):
         chapters_ = list(s.scalars(select(Chapter).where(Chapter.card_id == card).order_by(Chapter.position)))
         assert s.get(Card, card).planned_resources == [
             {
-                "person_id": person["id"],
+                "person_id": person,
                 "resource": "银币",
                 "kind": "使用",
                 "chapter_id": chapters_[1].id,
                 "note": "买路",
             },
-            {"person_id": person["id"], "resource": "钥匙", "kind": "获得", "chapter_id": chapters_[2].id, "note": ""},
+            {"person_id": person, "resource": "钥匙", "kind": "获得", "chapter_id": chapters_[2].id, "note": ""},
         ]
-    assert "银币［现在：持有］" in fake.calls[0][1]  # 已有的资源进了输入，所以"使用银币"才合格
+    assert "\n银币\n" in fake.calls[0][1]  # 已有的资源进了输入，所以"使用银币"才合格
 
 
 # ---- 重问与失败 ----
@@ -382,21 +385,23 @@ def test_the_planning_input_sends_the_endpoint_and_summary_of_the_card_before_it
 
 def test_people_with_the_same_name_in_two_factions_are_told_apart_by_faction(tmp_path):
     fake = FakeChat(responses=[])
-    svc = Service(tmp_path, FakeModels(lambda: fake), CAST_GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    bodies = {"主角派系": "被赶出城的少年。", "敌对派系": "同名的敌人。"}
+    bodies = {"主角一方": "被赶出城的少年。", "敌对一方": "同名的敌人。"}
     made = {}
     for faction, body in bodies.items():
-        found = docs.find_by_name(tmp_path, nid, faction, svc.categories)
-        made[faction] = docs.add_person(tmp_path, nid, found["id"], {"name": "罗兰", "tags": [], "body": body})["id"]
+        made[faction] = builders.person(tmp_path, nid, "罗兰", faction, body)
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 初见\n\n## 核心\n正文一")
-    shift = {"人物": "罗兰（敌对派系）", "从": "", "到": "投降", "发生在章": 2}
+    shift = {"人物": "罗兰（敌对一方）", "从": "", "到": "投降", "发生在章": 2}
     fake.refill(plan_reply(2, 人物状态变化=[shift]))
     svc.plan_card_chapters(nid, card)
-    assert all(f"罗兰（{faction}）：{body}" in fake.calls[0][1] for faction, body in bodies.items())
+    assert all(
+        f"（输出里写成「罗兰（{faction}）」）\n罗兰（{faction}）\n身份和经历：{body}" in fake.calls[0][1]
+        for faction, body in bodies.items()
+    )
     (change,) = cardplan.read_plan(tmp_path, nid, card)["shifts"]
-    assert change["person_id"] == made["敌对派系"]
+    assert change["person_id"] == made["敌对一方"]
 
 
 # ---- 作者的意见：原话进规划输入，不进卡 ----
@@ -458,30 +463,27 @@ def test_an_opinion_does_not_unlock_a_card_with_written_chapters(tmp_path):
 
 def _plan_with_resource(tmp_path, resource_name, existing=("银币",), kind="使用"):
     svc, nid, _, card, fake = book(tmp_path)
-    person = _person(svc, tmp_path, nid)
+    person = _person(tmp_path, nid)
     for name in existing:
-        resources.add_resource(tmp_path, nid, person["id"], name)
+        _own(tmp_path, nid, person, fields.RESOURCE, name)
     change = {"人物": "罗兰", "资源": resource_name, "变化": kind, "发生在章": 2, "说明": ""}
     fake.responses, fake.i = [plan_reply(3, 资源变化=[change])], 0
     svc.plan_card_chapters(nid, card)
     with db.session(tmp_path, nid) as s:
-        return [r["resource"] for r in s.get(Card, card).planned_resources], list(s.scalars(select(Resource.name)))
+        return [r["resource"] for r in s.get(Card, card).planned_resources]
 
 
 @pytest.mark.parametrize("copied", ["银币［现在：持有］", "银币（持有）", "银币 （持有）", "银币"])
 def test_a_resource_name_copied_with_its_status_suffix_still_matches(tmp_path, copied):
-    planned, stored = _plan_with_resource(tmp_path, copied)
-    assert planned == ["银币"] and stored == ["银币"]
+    assert _plan_with_resource(tmp_path, copied) == ["银币"]
 
 
 def test_a_real_resource_name_with_brackets_is_matched_exactly_first(tmp_path):
-    planned, _ = _plan_with_resource(tmp_path, "怀表（旧）", existing=("怀表（旧）", "怀表"))
-    assert planned == ["怀表（旧）"]
+    assert _plan_with_resource(tmp_path, "怀表（旧）", existing=("怀表（旧）", "怀表")) == ["怀表（旧）"]
 
 
 def test_a_new_resource_gained_with_a_suffix_is_stored_without_it(tmp_path):
-    planned, _ = _plan_with_resource(tmp_path, "钥匙［现在：持有］", kind="获得")
-    assert planned == ["钥匙"]
+    assert _plan_with_resource(tmp_path, "钥匙［现在：持有］", kind="获得") == ["钥匙"]
 
 
 def test_a_resource_that_does_not_exist_is_still_refused(tmp_path):
@@ -494,7 +496,7 @@ def test_a_resource_that_does_not_exist_is_still_refused(tmp_path):
 
 def _planned_card_needing(tmp_path, kind="人物", name="罗兰"):
     svc, nid, _, card, fake = book(tmp_path)
-    person = _person(svc, tmp_path, nid)
+    person = _person(tmp_path, nid)
     reply = json.loads(plan_reply(3))
     reply["章表"][0]["需要的设定"] = [{"类型": kind, "名称": name}]
     fake.responses, fake.i = [json.dumps(reply, ensure_ascii=False)], 0
@@ -505,7 +507,7 @@ def _planned_card_needing(tmp_path, kind="人物", name="罗兰"):
 def test_changing_a_needed_person_after_planning_shows_up_in_stale_by_and_replanning_clears_it(tmp_path):
     svc, nid, card, person, fake = _planned_card_needing(tmp_path)
     assert cardplan.read_plan(tmp_path, nid, card)["stale_by"] == []
-    docs.set_person(tmp_path, nid, person["id"], {"name": "罗兰", "tags": [], "body": "改过的描述。"})
+    _rewrite(tmp_path, nid, person)
     assert cardplan.read_plan(tmp_path, nid, card)["stale_by"] == [{"name": "罗兰", "kind": "person"}]
     fake.responses, fake.i = [plan_reply(3)], 0
     svc.plan_card_chapters(nid, card)
@@ -514,28 +516,23 @@ def test_changing_a_needed_person_after_planning_shows_up_in_stale_by_and_replan
 
 def test_rewriting_a_person_with_the_same_content_is_not_a_change(tmp_path):
     _, nid, card, person, _ = _planned_card_needing(tmp_path)
-    same = docs.get_person(tmp_path, nid, person["id"])
-    docs.set_person(tmp_path, nid, person["id"], {"name": same["name"], "tags": same["tags"], "body": same["body"]})
+    _rewrite(tmp_path, nid, person, "被赶出城的少年，一路向北。")
     assert cardplan.read_plan(tmp_path, nid, card)["stale_by"] == []
 
 
-def test_the_people_picked_on_the_card_count_too(tmp_path, monkeypatch):
-    # 不依赖系统时钟精度：这台机器的 now() 约 15 毫秒才跳一次，规划时间和改人物的时间会相等（"晚于"就判成没改）
-    ticks = iter(f"2026-01-01T00:00:00.{n:06d}+00:00" for n in range(1, 1000))
-    monkeypatch.setattr(cardplan, "stamp", lambda: next(ticks))
-    monkeypatch.setattr(docs, "stamp", lambda: next(ticks))
+def test_the_people_picked_on_the_card_count_too(tmp_path):
     svc, nid, _, card, _ = book(tmp_path, [plan_reply(3)])
-    person = _person(svc, tmp_path, nid)
-    _set_card(tmp_path, nid, card, people=[person["id"]])
+    person = _person(tmp_path, nid)
+    _set_card(tmp_path, nid, card, people=[person])
     svc.plan_card_chapters(nid, card)
-    docs.set_person(tmp_path, nid, person["id"], {"name": "罗兰", "tags": [], "body": "又改了。"})
+    _rewrite(tmp_path, nid, person)
     assert cardplan.read_plan(tmp_path, nid, card)["stale_by"] == [{"name": "罗兰", "kind": "person"}]
 
 
 def test_a_card_planned_before_planned_at_existed_shows_no_hint(tmp_path):
     _, nid, card, person, _ = _planned_card_needing(tmp_path)
     _set_card(tmp_path, nid, card, planned_at="")
-    docs.set_person(tmp_path, nid, person["id"], {"name": "罗兰", "tags": [], "body": "改过的描述。"})
+    _rewrite(tmp_path, nid, person)
     assert cardplan.read_plan(tmp_path, nid, card)["stale_by"] == []
 
 
@@ -545,7 +542,7 @@ def test_rejecting_a_replan_restores_the_old_planned_at(tmp_path):
     with db.session(tmp_path, nid) as s:
         stamp_before = s.get(Card, card).planned_at
     assert stamp_before
-    docs.set_person(tmp_path, nid, person["id"], {"name": "罗兰", "tags": [], "body": "改过的描述。"})
+    _rewrite(tmp_path, nid, person)
     fake.responses, fake.i = [plan_reply(3)], 0
     svc.plan_card_chapters(nid, card)
     svc.reject(nid, card)
@@ -617,12 +614,13 @@ def test_the_planning_input_carries_the_found_skills_and_skips_them_with_an_empt
     assert "## 开关名单" in user and "## 可用的写作技巧" in user and "甲的标志文字" in user and "乙的标志文字" in user
 
 
-def test_the_card_planning_query_has_the_fixed_task_the_genres_and_stays_short(tmp_path, monkeypatch, fake_embedder):
+def test_the_card_planning_query_has_the_fixed_task_the_tags_and_stays_short(tmp_path, monkeypatch, fake_embedder):
     lib = tmp_path / "lib"
     monkeypatch.setenv("SKILLS_DIR", str(lib))
     write_skill(lib, "技巧甲")
     svc, nid, _, card, fake = book(tmp_path / "b", [plan_reply(3)])
-    novels.set_genres(tmp_path / "b", nid, ["悬疑", "升级流"])
+    with novels.session(tmp_path / "b", nid) as s:
+        novels.set_tags(s, ["悬疑", "升级流", ""])
     svc.plan_card_chapters(nid, card)
     [query] = fake_embedder.queries
     assert query.startswith("为故事卡拆章") and "悬疑、升级流" in query  # B15
@@ -804,22 +802,6 @@ def test_a_reused_chapter_needs_no_tension_and_keeps_the_stored_one(tmp_path):
     svc.plan_card_chapters(nid, card)
     got = cardplan.read_plan(tmp_path, nid, card)["chapters"]
     assert [(c["id"], c["tension"]) for c in got] == [(first["id"], 4), (got[1]["id"], 5)]
-
-
-def _engine(tmp_path, nid, text="节奏与张力：每三章一个小高潮，卡尾大高潮"):
-    with db.session(tmp_path, nid) as s:
-        s.add(Doc(id=fake_id("eng"), name="故事引擎", category="故事基础", content=text))
-
-
-def test_tension_input_carries_the_whole_story_engine_and_old_books_get_no_such_section(tmp_path):
-    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
-    svc.plan_card_chapters(nid, card)
-    assert "## 这本书的故事引擎" not in fake.calls[0][1]
-    svc, nid, _, card, fake = book(tmp_path / "b2", [plan_reply(3)])
-    _engine(tmp_path / "b2", nid)
-    svc.plan_card_chapters(nid, card)
-    user = fake.calls[0][1]
-    assert "## 这本书的故事引擎" in user and "每三章一个小高潮，卡尾大高潮" in user
 
 
 def test_existing_chapters_show_their_tension_in_the_planning_input(tmp_path):

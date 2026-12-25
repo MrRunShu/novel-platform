@@ -4,7 +4,7 @@
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, plan_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -18,7 +18,7 @@ CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 
 
 def make(tmp_path, model=None):
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     cid = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, cid, "# 初见\n卡的正文", source="ai")
@@ -245,7 +245,7 @@ def test_a_refused_write_does_not_accept(tmp_path):
 
 def make_idea(tmp_path, model):
     """一张等采纳、一个章都没有的建议卡。"""
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     cid = cardstore.new_card_id(tmp_path, nid)
     body = "# 初到小镇\n\n## 核心\n\n引入主角，不推进主线。"

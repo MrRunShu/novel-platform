@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import checks, ids, mdsections, novels, proposals, volumestore
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Person
+from novel_platform.storage.models import Card, Character
+from novel_platform.storage.setting_fields import REJECTED
 
 # 卡上的建议卡状态（库字段 pending）。AI 规划完的结果要摆给作者看一眼再算数，所以一张卡可以"待采纳"；
 # 状态放在卡自己身上，列表、总览、聊天里的建议卡都从它现算，不靠聊天记录。
@@ -167,7 +168,7 @@ def _check_people(s: Session, value) -> list[str]:
     out = []
     for person_id in value:
         ids.check_id(person_id, "人物")
-        if s.get(Person, person_id) is None:
+        if s.get(Character, person_id) is None:
             raise NotFound("找不到对应的人物")
         if person_id not in out:
             out.append(person_id)
@@ -210,7 +211,9 @@ def add_people_named_in(root: Path, novel_id: str, card_id: str, text: str) -> l
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
         have = set(card.people)
-        rows = s.execute(select(Person.id, Person.name).order_by(Person.faction_id, Person.position)).all()
+        rows = s.execute(
+            select(Character.id, Character.name).where(Character.state != REJECTED).order_by(Character.created)
+        ).all()
         found = [(pid, name) for pid, name in rows if len(name) >= _MIN_NAME_CHARS and name in text and pid not in have]
         if found:
             card.people = [*card.people, *(pid for pid, _ in found)]  # 重新赋值，JSON 列才会写回

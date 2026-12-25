@@ -23,74 +23,54 @@ from novel_platform.storage import (
     changes,
     chapterstore,
     checks,
-    docs,
     ledger,
     lines,
     novels,
     refs,
-    resources,
     seeds,
+    setting_view,
     timeline,
     volumestore,
 )
+from novel_platform.storage import setting_fields as fields
 
 logger = logging.getLogger(__name__)
-ENGINE_DOC = "故事引擎"  # 开书流程里生成的设定名；节奏与张力的要求写在里面，规划给每章打张力分时整份给模型看
 TASK_SPLIT_CARD = "为故事卡拆章"  # 检索文字开头的任务说明；固定成常量，测试按它断言
 _RECORD_TEXT_SHOWN = 60  # 线库里每条记录的原文给规划看多少字
 
 
-def _people_details(root: Path, novel_id: str, person_id: str) -> dict:
-    """人物的当前状态、已确认的资源（带状态）、相关的线名：规划输入里"人物名单"的后三项。"""
-    sheet = resources.read_person_sheet(root, novel_id, person_id)
-    return {
-        "states": [{"item": x["item"], "value": x["value"]} for x in sheet["states"]],
-        "resources": [
-            {"name": r["name"], "status": r["status"], **{k: r[k] for k in ("amount", "unit") if k in r}}
-            for r in sheet["resources"]
-            if r["state"] == ""
-        ],
-        "lines": [x["name"] for x in sheet["lines"]],
-    }
-
-
-def _setting_entries(entries: list[dict]) -> list[dict]:
-    """规划名单里的设定部分：派系各一项（说明取介绍，不含人物小节）；ITEMIZED 里的设定每项一条，ref 带项名；其余设定整份一条。
-    项名和派系名冲突时派系优先（名单按名字找，两个同名会让校验指错），丢掉的项记日志。"""
-    factions = {d["name"] for d in entries if d["kind"] == docs.FACTION}
-    out = []
-    for d in entries:
-        ref = refs.make_ref(d["kind"], d["id"])
-        if d["kind"] == docs.FACTION:
-            out.append({"label": d["name"], "ref": ref, "text": docs.split_doc(d["text"])[0]})
-        elif d["name"] in docs.ITEMIZED:
-            for item in docs.doc_items(d["text"]):
-                if item["name"] in factions:
-                    logger.warning("设定「%s」里的项「%s」和派系重名，名单里只留派系", d["name"], item["name"])
-                    continue
-                out.append({"label": item["name"], "ref": f"{ref}#{item['name']}", "text": item["text"]})
-        else:
-            out.append({"label": d["name"], "ref": ref, "text": d["text"]})
+def labels(things: list[dict]) -> dict[str, str]:
+    """{引用: 名单里的叫法}：平常就是名字；重名的后面写明是哪一类、哪一方的，模型按叫法点名才不会指错。"""
+    counts = Counter(x["name"] for x in things)
+    out = {}
+    for x in things:
+        side = x["main"]["name"] if x.get("main") else x["kind"]
+        out[x["ref"]] = x["name"] if counts[x["name"]] == 1 else f"{x['name']}（{side}）"
     return out
 
 
-def roster(root: Path, novel_id: str, categories: dict[str, str]) -> dict:
-    """规划要对照的名单：{"settings": [{label, ref, text}], "people": [{label, ref, text, states, resources, lines}]}。
-    设定的拆法见 _setting_entries；人物只在派系内不重名，所以全书里重名的人物 label 写成"名字（派系名）"，只在重名时。"""
-    entries = docs.list_docs(root, novel_id, categories)
-    settings = _setting_entries(entries)
-    members = [(p, f["name"]) for f in entries if f["kind"] == docs.FACTION for p in f["people"]]
-    counts = Counter(p["name"] for p, _ in members)
-    people = [
-        {
-            "label": p["name"] if counts[p["name"]] == 1 else f"{p['name']}（{faction}）",
-            "ref": refs.make_ref(docs.PERSON, p["id"]),
-            "text": p["body"],
-            **_people_details(root, novel_id, p["id"]),
-        }
-        for p, faction in members
-    ]
-    return {"settings": settings, "people": people}
+def roster(root: Path, novel_id: str, card_id: str) -> dict:
+    """规划这张卡要对照的名单，是这张卡开始之前的样子：
+    {"settings": [{label, ref, line}], "people": [{label, name, ref, text, lines, resources: [他的资源名]}]}。"""
+    with novels.session(root, novel_id) as s:
+        view = setting_view.read(s, setting_view.PLAN, timeline.before_card(s, card_id))
+        lines_of = lines.lines_by_person(s)
+    named = labels([*view.entries, *view.systems, *view.people])
+    people_refs = {p["ref"] for p in view.people}
+    return {
+        "settings": [{**x, "label": named[x["ref"]]} for x in view.roster() if x["ref"] not in people_refs],
+        "people": [
+            {
+                "label": named[p["ref"]],
+                "name": p["name"],
+                "ref": p["ref"],
+                "text": view.text([p["ref"]]),
+                "lines": [x["name"] for x in lines_of.get(p["id"], [])],
+                "resources": [i["name"] for i in p["items"] if i["column"] == fields.RESOURCE],
+            }
+            for p in view.people
+        ],
+    }
 
 
 def _record_place(rec: dict) -> str:
@@ -273,7 +253,6 @@ def _volume_outline(root: Path, novel_id: str, card_id: str) -> str:
 def request_plan(
     root: Path,
     novel_id: str,
-    categories: dict[str, str],
     model: BaseChatModel,
     *,
     card_body: str,
@@ -291,26 +270,25 @@ def request_plan(
     prev_end、earlier_cards 由调用方用 earlier_context 算。opinion 是作者对这次规划的意见（原话，不经改写，不存进卡）。
     existing 是重新规划时这张卡现有的待写章（chapterstore.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
     （结果里的章见 parse_card_plan）；不给（卡上还没有章）就整体规划。on_retry 见 llm.client.ask。"""
-    book = roster(root, novel_id, categories)
+    book = roster(root, novel_id, card_id)
     all_lines = lines.list_lines(root, novel_id)
     library, confirmed = _library_of(root, novel_id, all_lines)
     main_line = main_line_name(all_lines)
     unclosed = seeds.unclosed_seeds(root, novel_id)
     ledger_material = _ledger_material(root, novel_id, all_lines, {c["id"] for c in existing})
-    engine = docs.find_by_name(root, novel_id, ENGINE_DOC, categories)
     stored = cardstore.read_planning_inputs(root, novel_id, card_id)
     names = {
         "设定": {e["label"]: e["ref"] for e in book["settings"]},
         "人物": {e["label"]: e["ref"] for e in book["people"]},
         "线": confirmed,
-        "资源": {e["label"]: [r["name"] for r in e["resources"]] for e in book["people"]},
+        "资源": {e["label"]: e["resources"] for e in book["people"]},
         "主线": main_line,
         "伏笔": {x["code"]: x["id"] for x in unclosed},
         "账本": ledger_material is not None,
     }
     by_id = {e["ref"].partition(":")[2]: e["label"] for e in book["people"]}
     line_names = {line_id: name for name, line_id in confirmed.items()}
-    labels = {e["ref"]: e["label"] for e in [*book["settings"], *book["people"]]}
+    named = {e["ref"]: e["label"] for e in [*book["settings"], *book["people"]]}
     text = context.plan_chapters_input(
         card_body=card_body,
         idea=stored["idea"],
@@ -328,18 +306,17 @@ def request_plan(
         opinion=opinion,
         rejected_lines=stored["rejected_lines"],
         existing_chapters=[
-            _existing_view(c, labels, line_names, by_id, ledger.planned_for_chapter(root, novel_id, c["id"]))
+            _existing_view(c, named, line_names, by_id, ledger.planned_for_chapter(root, novel_id, c["id"]))
             for c in existing
         ],
         switches=switch_names(),
         seeds=unclosed,
         main_line=main_line,
-        engine_text=engine["text"] if engine else "",
         ledger=ledger_material,
     )
     query = make_query(
         TASK_SPLIT_CARD,
-        genres=novels.get_meta(root, novel_id)["genres"],
+        tags=novels.get_meta(root, novel_id)["tags"],
         fields=[("这张卡", card_body), ("作者的想法", stored["idea"]), ("作者的意见", opinion)],
     )
     text = with_skills(text, query=query)
@@ -394,7 +371,6 @@ def plan_existing_card(
     root: Path,
     novel_id: str,
     card_id: str,
-    categories: dict[str, str],
     model: BaseChatModel,
     opinion: str = "",
     on_retry: Callable[[int], None] | None = None,
@@ -420,7 +396,6 @@ def plan_existing_card(
     result = request_plan(
         root,
         novel_id,
-        categories,
         model,
         card_body=card["body"],
         card_id=card_id,

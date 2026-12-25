@@ -4,7 +4,7 @@ import json
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from conftest import PLAN_GUIDE, FakeChat, fake_id
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -12,7 +12,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, cardstore, changes, chapterstore, db, shelf
-from novel_platform.storage.models import Card, Chapter, Faction, Person
+from novel_platform.storage.models import Card, Chapter, Character
 
 
 def reply(*edits, text="按批注改了第 2 章的任务"):
@@ -27,7 +27,7 @@ class Book:
     def __init__(self, tmp_path, responses=()):
         self.model = FakeChat(responses=list(responses))
         self.root = tmp_path
-        self.svc = Service(tmp_path, FakeModels(lambda: self.model), GUIDE, plan_guide=PLAN_GUIDE)
+        self.svc = Service(tmp_path, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE)
         self.nid = self.svc.create_novel("书")
         self.card = cardstore.new_card_id(tmp_path, self.nid)
         shelf.add_card(tmp_path, self.nid, self.card, "# 入山\n\n卡纲", source="ai")
@@ -40,8 +40,7 @@ class Book:
         self.update(self.c2, end_state="二的章末")
         cardstore.set_card_endpoint(tmp_path, self.nid, self.card, "到了山顶")
         with db.session(tmp_path, self.nid) as s:
-            s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-            s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name="罗兰"))
+            s.add(Character(id=fake_id("per"), name="罗兰"))
         self.shift = cardplan.add_shift(
             tmp_path,
             self.nid,

@@ -6,7 +6,6 @@ from unittest.mock import ANY
 import builders
 import pytest
 from conftest import (
-    GUIDE,
     PLAN_GUIDE,
     STREAM_CHUNK,
     FakeToolChat,
@@ -16,8 +15,7 @@ from conftest import (
     chat_send,
     chat_session,
     fake_id,
-    leave_opening,
-    pin_ids,
+    pinned_outline,
     stored_memory,
     usable_tools,
     volume_page,
@@ -28,7 +26,6 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from novel_platform.chat import agent as chat_module
 from novel_platform.chat import compress
-from novel_platform.chat import tools as chat_tools_module
 from novel_platform.chat.scope import parse_chat_scope
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
@@ -39,16 +36,14 @@ from novel_platform.storage import (
     changes,
     chapterstore,
     chat_sessions,
-    docs,
     mdsections,
     shelf,
     state,
     volumestore,
 )
-from novel_platform.storage.files import file_lock
 
-DOC_ID = fake_id("dc01")  # 建书后把"总纲"的 id 固定成它（见 conftest.pin_ids）
-DOC = f"doc:{DOC_ID}"
+DOC_ID = fake_id("dc01")  # 建书后建的那一卷的 id（见 conftest.pinned_outline）
+DOC = f"outline:{DOC_ID}"  # 一卷的卷纲：聊天里随便改改的一份内容
 QCARD = {
     "questions": [
         {
@@ -64,18 +59,16 @@ ASK_QUESTION = ("ask_user", {"type": "question", "card": QCARD})
 EDIT = ("edit_content", {"ref": DOC, "new_text": "改后的总纲", "summary": "换了总纲"})
 
 
-def make(tmp_path, script, guide=GUIDE, **kwargs):
+def make(tmp_path, script, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, FakeModels(lambda: fake), guide, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    leave_opening(svc, nid)
-    pin_ids(tmp_path, nid, svc.categories, {"总纲": DOC_ID})
-    docs.write_doc(tmp_path, nid, DOC_ID, "原来的总纲")
+    pinned_outline(tmp_path, nid, DOC_ID, "原来的总纲")
     return svc, nid, fake
 
 
 def doc_text(tmp_path, nid):
-    return docs.get_doc(tmp_path, nid, DOC_ID)["text"]
+    return volumestore.read_outline(tmp_path, nid, DOC_ID)
 
 
 def new_card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭"):
@@ -239,7 +232,7 @@ def test_read_content_returns_the_text_and_explains_failures(tmp_path):
             ("read_content", {"ref": DOC}),
             ("read_content", {"ref": "bad"}),
             ("read_content", {"ref": f"card:{fake_id('abc')}"}),
-            ("read_content", {"ref": "doc:abc"}),
+            ("read_content", {"ref": "entry:abc"}),
         ),
         ai_message("读完了"),
     ]
@@ -251,7 +244,7 @@ def test_read_content_returns_the_text_and_explains_failures(tmp_path):
     assert texts[2].startswith(f"失败，库里什么都没改：读不了 card:{fake_id('abc')}：找不到这张故事卡")
     assert "库里没有" in texts[2] and "原样复制" in texts[2]
     assert (
-        texts[3].startswith("失败，库里什么都没改：读不了 doc:abc：格式不对的设定：id 应是 12 位小写字母和数字")
+        texts[3].startswith("失败，库里什么都没改：读不了 entry:abc：格式不对的设定：id 应是 12 位小写字母和数字")
         and "原样复制" in texts[3]
     )
 
@@ -262,8 +255,8 @@ def edit_failures(tmp_path, nid):
     partial = chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
     return {
         "bad kind": "bad:x",
-        "bad name": "doc:../x",
-        "no such doc": f"doc:{fake_id('zzzz')}",
+        "bad name": "entry:../x",
+        "no such entry": f"entry:{fake_id('zzzz')}",
         "no such card": f"card:{fake_id('zzz')}",
         "no such chapter": f"chapter:{fake_id('zzzz')}",
         "unfinished chapter": f"chapter:{partial}",
@@ -273,7 +266,15 @@ def edit_failures(tmp_path, nid):
 
 @pytest.mark.parametrize(
     "case",
-    ["bad kind", "bad name", "no such doc", "no such card", "no such chapter", "unfinished chapter", "no such person"],
+    [
+        "bad kind",
+        "bad name",
+        "no such entry",
+        "no such card",
+        "no such chapter",
+        "unfinished chapter",
+        "no such person",
+    ],
 )
 def test_edit_content_failure_writes_nothing_and_the_model_can_continue(tmp_path, case):
     svc, nid, fake = make(tmp_path, [])
@@ -335,115 +336,6 @@ def test_edit_content_on_a_finished_chapter_and_on_a_written_outline(tmp_path):
     assert kinds(events).count("changed") == 2
     assert chapterstore.read_card_chapters(tmp_path, nid, cid)[0]["body"] == "新正文"
     assert volumestore.read_outline(tmp_path, nid, vol) == "新卷纲"
-
-
-def faction_with_two_people(tmp_path, svc, nid):
-    faction = docs.create_faction(tmp_path, nid, "商会", svc.categories)
-    for name in ("老板", "伙计"):
-        docs.add_person(tmp_path, nid, faction["id"], {"name": name, "tags": ["旧"], "body": f"{name}的描述"})
-    return faction["id"]
-
-
-def edit_faction(svc, nid, fake, faction_id, new_text):
-    fake.script[:] = [
-        ai_message("", ("edit_content", {"ref": f"faction:{faction_id}", "new_text": new_text, "summary": "改派系"})),
-        ai_message("好"),
-    ]
-    fake.i = 0
-    return say(svc, nid)
-
-
-@pytest.mark.parametrize(
-    "new_text",
-    [
-        "介绍\n\n## 老板\n\n只剩老板",  # 少了人物
-        "介绍\n\n## 老板\n\n甲\n\n## 伙计\n\n乙\n\n## 路人\n\n新来的",  # 多了人物
-        "介绍\n\n## 老板\n\n甲\n\n## 掌柜\n\n乙",  # 换了人物
-    ],
-)
-def test_edit_content_on_a_faction_refuses_to_add_or_drop_people(tmp_path, new_text):
-    svc, nid, fake = make(tmp_path, [])
-    fid = faction_with_two_people(tmp_path, svc, nid)
-    before = docs.get_faction(tmp_path, nid, fid)
-    events = edit_faction(svc, nid, fake, fid, new_text)
-    assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
-    assert "聊天不能删除人物，也不能借整份写入新增人物" in tool_texts(fake)[0]
-    assert "新增人物用 draft_content" in tool_texts(fake)[0]
-    assert docs.get_faction(tmp_path, nid, fid) == before
-
-
-def test_edit_content_on_a_faction_may_change_people_in_place_and_keeps_their_ids(tmp_path):
-    svc, nid, fake = make(tmp_path, [])
-    fid = faction_with_two_people(tmp_path, svc, nid)
-    ids_before = {p["name"]: p["id"] for p in docs.get_faction(tmp_path, nid, fid)["people"]}
-    text = "新介绍\n\n## 伙计\n标签：新\n\n改了描述\n\n## 老板\n\n老板的描述"  # 顺序换了、标签和描述改了
-    events = edit_faction(svc, nid, fake, fid, text)
-    assert kinds(events).count("changed") == 1
-    after = docs.get_faction(tmp_path, nid, fid)
-    assert {p["name"]: p["id"] for p in after["people"]} == ids_before
-    assert after["people"][0]["name"] == "伙计" and after["people"][0]["body"] == "改了描述"
-
-
-def test_edit_content_refuses_to_blank_out_a_doc(tmp_path):
-    svc, nid, fake = make(tmp_path, [])
-    fake.script[:] = [
-        ai_message("", ("edit_content", {"ref": DOC, "new_text": "  \n", "summary": "清空"})),
-        ai_message("好"),
-    ]
-    events = say(svc, nid)
-    assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
-    assert "不能被聊天改成空文本" in tool_texts(fake)[0]
-    assert doc_text(tmp_path, nid) == "原来的总纲"
-
-
-def test_faction_people_check_and_write_share_one_lock(tmp_path, monkeypatch):
-    svc, nid, fake = make(tmp_path, [])
-    fid = faction_with_two_people(tmp_path, svc, nid)
-    held = []
-    real = chat_tools_module._check_same_people
-
-    def spy(*args):
-        held.append(file_lock._is_owned())  # RLock：当前线程持有锁
-        return real(*args)
-
-    monkeypatch.setattr(chat_tools_module, "_check_same_people", spy)
-    edit_faction(svc, nid, fake, fid, "介绍\n\n## 老板\n\n甲\n\n## 伙计\n\n乙")
-    assert held == [True]
-
-
-# ---- create_node ----
-
-
-def test_create_node_creates_a_doc_and_a_category_and_reports_failures(tmp_path):
-    script = [
-        ai_message(
-            "",
-            ("create_node", {"template_id": "doc", "parent_ref": "故事基础", "name": "地图", "content": "一张地图"}),
-            (
-                "create_node",
-                {"template_id": "category", "name": "地理", "first_doc_name": "大陆", "first_doc_text": "一整块大陆"},
-            ),
-            ("create_node", {"template_id": "nope", "name": "x"}),
-            ("create_node", {"template_id": "doc", "parent_ref": "故事基础", "name": "总纲", "content": "重名"}),
-        ),
-        ai_message("建好了"),
-    ]
-    svc, nid, fake = make(tmp_path, script)
-    events = say(svc, nid)
-    listed = {d["name"]: d for d in docs.list_docs(tmp_path, nid, svc.categories)}
-    made = {e["data"]["ref"]: e["data"] for e in events if e["event"] == "node_created"}
-    map_ref, land_ref = f"doc:{listed['地图']['id']}", f"doc:{listed['大陆']['id']}"
-    assert set(made) == {map_ref, land_ref}
-    assert made[land_ref]["category"] == "地理" and made[map_ref]["kind"] == "doc"
-    assert made[map_ref]["id"] == listed["地图"]["id"]
-    assert made[map_ref]["name"] == "地图" and made[land_ref]["name"] == "大陆"
-    assert listed["地图"]["text"] == "一张地图" and listed["大陆"]["category"] == "地理"
-    texts = tool_texts(fake)
-    assert texts[0] == f"已建：{map_ref}" and texts[1] == f"已建：{land_ref}"
-    assert texts[2].startswith("失败，库里什么都没改：没建成：") and texts[3].startswith(
-        "失败，库里什么都没改：没建成："
-    )
-    assert [r["who"] for r in changes.read_changes(tmp_path, nid)] == ["ai", "ai"]
 
 
 # ---- ask_user ----
@@ -540,7 +432,6 @@ def test_confirm_card_targets_for_each_action(tmp_path):
     variants = [
         {"primary_action": "goto", "target": route, "secondary_label": "再看看"},
         {"primary_action": "write_chapter", "target": f"card:{cid}"},
-        {"primary_action": "start_worldbuild", "target": "s1"},
     ]
     fake.script[:] = [m for v in variants for m in (ai_message("", ("ask_user", {**CONFIRM, **v})), ai_message("好"))]
     cards = []
@@ -550,7 +441,6 @@ def test_confirm_card_targets_for_each_action(tmp_path):
     assert [c["primary"] for c in cards] == [
         {"label": "写下一章", "action": "goto", "target": route},
         {"label": "写下一章", "action": "write_chapter", "target": f"card:{cid}"},
-        {"label": "写下一章", "action": "start_worldbuild", "target": "s1", "title": "故事核"},
     ]
     assert cards[0]["secondary"] == {"label": "再看看", "action": "dismiss"}
 
@@ -562,7 +452,6 @@ def test_confirm_card_targets_for_each_action(tmp_path):
         {"primary_action": "goto"},
         {"primary_action": "write_chapter", "target": f"card:{fake_id('zzz')}"},
         {"primary_action": "write_chapter", "target": DOC},
-        {"primary_action": "start_worldbuild", "target": "nope"},
         {"text": " "},
         {"primary_label": ""},
         {"primary_action": None},
@@ -601,13 +490,13 @@ def test_edit_next_to_ask_user_is_not_repeated_after_the_answer(tmp_path):
     first = say(svc, nid, scope=volume_page(svc, nid))
     assert kinds(first).count("changed") == 1 and kinds(first)[-2:] == ["card", "done"]
     second = list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True}))
-    assert "changed" not in kinds(second)  # 恢复时 langgraph 回放的已完成工具结果不再当新事件发一遍
+    assert "changed" not in kinds(second)  # 恢复时已完成的工具结果不再当新事件发一遍
     assert len(changes.read_changes(tmp_path, nid)) == 1  # 也没有再写一次盘
     events = [m["event"] for m in chat_history(svc, nid, volume_page(svc, nid))["messages"] if m["role"] == "event"]
     assert events == ["changed", "asked"]
 
 
-# ---- start_write_chapter / start_worldbuild ----
+# ---- start_write_chapter ----
 
 
 def test_start_write_chapter_only_emits_an_event(tmp_path):
@@ -643,20 +532,6 @@ def test_start_write_chapter_rejects_missing_or_wrong_cards(tmp_path, card):
     assert tool_texts(fake)[0].startswith("失败，库里什么都没改：去不了写章页：")
 
 
-def test_start_worldbuild_checks_the_step_id(tmp_path):
-    script = [
-        ai_message("", ("start_worldbuild", {"step": "s1"}), ("start_worldbuild", {"step": fake_id("zzz")})),
-        ai_message("好"),
-    ]
-    svc, nid, fake = make(tmp_path, script)
-    state.mark_world_done(tmp_path, nid, "s1")  # 开书期间没有这个工具
-    events = say(svc, nid)
-    assert [e["data"] for e in events if e["event"] == "open_world"] == [{"step": "s1", "title": "故事核"}]
-    texts = tool_texts(fake)
-    assert "已请页面打开世界观聊天" in texts[0] and "已带作者" not in texts[0]
-    assert "不认识的站" in texts[1] and "s1" in texts[1]
-
-
 # ---- 给模型的消息 ----
 
 
@@ -668,70 +543,10 @@ def test_user_message_contains_scope_quote_modifier_and_related_content(tmp_path
     assert isinstance(human, HumanMessage)
     text = human.content
     assert "不是指令" in text
-    assert "## 当前位置\n世界观页" in text and f"- 总纲（{DOC}，故事基础）：有内容" in text
+    assert "## 当前位置\n世界观页" in text
     assert f"## 作者选中的对象：{DOC}\n原来的总纲" in text
     assert f"## 作者引用的一段：来自 {DOC}\n被引用的那一段" in text
     assert text.endswith("## 作者说的话\n把这段写得更冷")
-
-
-def test_world_page_lists_docs_factions_and_people_with_their_ids(tmp_path):
-    svc, nid, fake = make(tmp_path, [ai_message("好")])
-    faction = docs.create_faction(tmp_path, nid, "商会", svc.categories)
-    person = docs.add_person(tmp_path, nid, faction["id"], {"name": "老板", "tags": ["富"], "body": "很有钱"})
-    say(svc, nid)
-    text = fake.seen[0][-1].content
-    assert f"- 总纲（{DOC}，故事基础）：有内容" in text
-    assert f"- 商会（faction:{faction['id']}，角色设计）：有内容" in text
-    assert f"  - 老板（person:{person['id']}）" in text
-
-
-def test_a_new_person_is_drafted_into_the_faction_and_edit_content_then_uses_the_person_id(tmp_path):
-    svc, nid, fake = make(tmp_path, [])
-    faction = docs.create_faction(tmp_path, nid, "商会", svc.categories)
-    parent = f"faction:{faction['id']}"
-    person_args = {"template_id": "person", "parent_ref": parent, "name": "老板", "content": "很有钱"}
-    fake.script[:] = [
-        ai_message(
-            "",
-            ("create_node", person_args),  # 直接建被拒
-            ("draft_content", {"target": "doc:商会", "brief": "x", "name": "路人"}),
-            ("draft_content", {"target": f"faction:{fake_id('zzzz')}", "brief": "x", "name": "路人"}),
-        ),
-        ai_message("好"),
-    ]
-    events = say(svc, nid)
-    assert docs.get_faction(tmp_path, nid, faction["id"])["people"] == []
-    assert "node_created" not in kinds(events) and "draft" not in kinds(events)
-    texts = tool_texts(fake)
-    assert "draft_content" in texts[0]
-    assert texts[1].startswith("失败，库里什么都没改：没起草成") and texts[2].startswith(
-        "失败，库里什么都没改：没起草成"
-    )
-
-    fake.script[:] = [
-        ai_message("", ("draft_content", {"target": parent, "brief": "有钱的老板", "name": "老板"})),
-        ai_message("很有钱"),  # 起草调用的回复
-        ai_message("行吗"),
-    ]
-    fake.i = 0
-    [draft] = [e["data"] for e in say(svc, nid) if e["event"] == "draft"]
-    fake.script[:] = [ai_message("", ("save_draft", {"draft_id": draft["draft_id"]})), ai_message("建好了")]
-    fake.i = 0
-    events = say(svc, nid, "就这个")
-    [person] = docs.get_faction(tmp_path, nid, faction["id"])["people"]
-    [created] = [e["data"] for e in events if e["event"] == "node_created"]
-    assert created["ref"] == f"person:{person['id']}" and created["kind"] == "person"
-    assert created["name"] == "老板" and person["body"] == "很有钱"
-
-    fake.script[:] = [
-        ai_message(
-            "", ("edit_content", {"ref": created["ref"], "new_text": "标签：商人\n\n更有钱", "summary": "改人物"})
-        ),
-        ai_message("改好"),
-    ]
-    fake.i = 0
-    say(svc, nid)
-    assert docs.get_person(tmp_path, nid, person["id"])["tags"] == ["商人"]
 
 
 def test_related_content_for_volume_and_card_scopes(tmp_path):
@@ -808,7 +623,7 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
         ai_message(
             "改一下。",
             EDIT,
-            ("create_node", {"template_id": "doc", "parent_ref": "故事基础", "name": "地图", "content": "图"}),
+            ("save_setting", {"target": "地点", "cells": {"name": "地图"}, "summary": "加了地图"}),
             ("start_write_chapter", {"card": f"card:{cid}"}),
         ),
         ai_message("改好了。"),
@@ -818,8 +633,7 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
     say(svc, nid, "再问我", scope=volume_page(svc, nid))
     history = chat_history(svc, nid, volume_page(svc, nid))
     roles = [(m["role"], m.get("event")) for m in history["messages"]]
-    assert roles[0] == ("user", None) and roles.count(("event", "changed")) == 1
-    assert roles.count(("event", "node_created")) == 1
+    assert roles[0] == ("user", None) and roles.count(("event", "changed")) == 2
     assert not [m for m in history["messages"] if m.get("event") == "open_write"]  # 一次性的跳转不重放
     first = history["messages"][0]
     assert first == {
@@ -829,8 +643,8 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
         "quote": {"ref": DOC, "text": "那一段"},
         "modifier": DOC,
     }
-    [changed] = [m for m in history["messages"] if m.get("event") == "changed"]
-    assert changed["data"]["summary"] == "换了总纲"
+    changed = [m["data"]["summary"] for m in history["messages"] if m.get("event") == "changed"]
+    assert changed == ["换了总纲", "加了地图"]
     assert [m["text"] for m in history["messages"] if m["role"] == "assistant"] == ["改一下。", "改好了。"]
     assert history["pending"]["type"] == "question"
     assert chat_history(svc, nid, f"card:{cid}") == {
@@ -858,7 +672,7 @@ def test_history_survives_restart(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("记着呢")])
     sid = chat_session(svc, nid, "world")
     say(svc, nid, "别忘了我")
-    restarted = Service(tmp_path, FakeModels(lambda: None), GUIDE, plan_guide=PLAN_GUIDE)  # 新进程：内存里什么都没有
+    restarted = Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)  # 新进程：内存里什么都没有
     messages = restarted.chat.history(nid, sid)["messages"]
     assert [(m["role"], m["text"]) for m in messages] == [("user", "别忘了我"), ("assistant", "记着呢")]
 
@@ -866,7 +680,6 @@ def test_history_survives_restart(tmp_path):
 def test_delete_session_removes_only_its_history(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("好")] * 3)
     other_nid = svc.create_novel("另一本")
-    leave_opening(svc, other_nid)
     first = chat_session(svc, nid, "world")
     second = chat_session(svc, nid, volume_page(svc, nid))
     say(svc, nid, "嗨")
@@ -1002,7 +815,7 @@ def test_model_factory_errors_are_reported_as_error_events(tmp_path):
     def no_key():
         raise LLMError("还没有可用的模型")
 
-    svc = Service(tmp_path, FakeModels(no_key), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(no_key), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     assert say(svc, nid) == [{"event": "error", "data": {"message": "还没有可用的模型"}}]
 
@@ -1072,7 +885,8 @@ def test_page_scope_decides_the_tools(tmp_path):
     def names(page_scope):
         return {t.name for t in usable_tools(svc.chat._tool_context(nid, page_scope))}
 
-    assert "propose_abilities" in names("world") and "propose_abilities" not in names(f"card:{cid}")
+    settings = {"save_setting", "save_item", "save_system", "add_kind"}
+    assert settings <= names("world") and settings <= names(f"card:{cid}")  # 设定在哪一页都能改
     assert "plan_card_chapters" in names(f"card:{cid}") and "plan_card_chapters" not in names("world")
 
 

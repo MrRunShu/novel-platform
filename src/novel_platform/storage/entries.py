@@ -72,6 +72,18 @@ def move(s: Session, entry_id: str, before_id: str | None = None) -> None:
         each.position = position
 
 
+def step(s: Session, entry_id: str, d: Literal[-1, 1]) -> None:
+    """和同一类里前一条（-1）、后一条（1）在用的换个先后；已经在头上、在末尾的不动。"""
+    entry = fields.target(s, ids.make_ref(fields.ENTRY, entry_id))
+    shown = Entry.kind_id == entry.kind_id, Entry.spare.is_(False), Entry.state != fields.REJECTED
+    row = list(s.scalars(select(Entry.id).where(*shown).order_by(Entry.position)))
+    at = row.index(entry.id) if entry.id in row else -1
+    if at < 0 or not 0 <= at + d < len(row):
+        return
+    before = row[at - 1] if d < 0 else next(iter(row[at + 2 :]), None)
+    move(s, entry_id, before)
+
+
 # ---- 小规则 ----
 
 
@@ -118,6 +130,32 @@ def delete_rule(s: Session, rule_id: str) -> None:
     rule = fields.target(s, ids.make_ref(fields.RULE, rule_id))
     fields.settle(s, rule)
     s.delete(rule)
+
+
+def save_rules(s: Session, entry_id: str, wanted: list[dict]) -> None:
+    """作者在页面上存一条设定时，小规则整组照 [{id, text}] 来，没有 id 的是新加的，没列出来的删掉。
+    页面上不在这一组里的（待确认的、后来没有了的）不动。"""
+    old = {r.id: r for r in rules_of(s, entry_id) if not r.state}
+    now = {i: setting_changes.standing(setting_changes.confirmed(s, r), r.text) for i, r in old.items()}
+    listed = {x["id"] for x in wanted if x.get("id")}
+    for rule_id in old.keys() - listed:
+        if not now[rule_id]["ended"]:
+            delete_rule(s, rule_id)
+    for position, x in enumerate(wanted, 1):
+        rule_id = x.get("id") or add_rule(s, entry_id, x["text"])
+        if rule_id in now and now[rule_id]["value"] != x["text"]:
+            edit_rule(s, rule_id, x["text"])
+        fields.target(s, ids.make_ref(fields.RULE, rule_id)).position = position
+
+
+def matched(s: Session, entry_id: str, texts: list[str]) -> list[dict]:
+    """只有文字的一组小规则，对上现在一字不差的那几条的 id，给 save_rules 用：没改字的留着原来的行和它的变化。"""
+    now = {
+        setting_changes.standing(setting_changes.confirmed(s, r), r.text)["value"]: r.id
+        for r in rules_of(s, entry_id)
+        if not r.state
+    }
+    return [{"id": now.pop(text, ""), "text": text} for text in texts]
 
 
 # ---- AI 改整组小规则、作者不要时换回来 ----

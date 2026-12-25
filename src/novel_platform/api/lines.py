@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import lines, pending, seeds
+from novel_platform.storage import changes, lines, pending, seeds
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -223,17 +223,19 @@ def delete_seed(novel_id: str, seed_id: str, svc: Svc):
     return {"ok": True}
 
 
-# ---- 待确认：线、线上的记录、资源、资源变化共用 ----
+# ---- 待确认：线、线上的记录、设定这边的共用 ----
 
 
 @router.post("/pending/{obj_id}/accept")
 def accept_pending(novel_id: str, obj_id: str, svc: Svc, body: AcceptIn | None = None):
     body = body or AcceptIn()
-    pending.accept(svc.root, novel_id, obj_id, line_id=body.line)
-    return {"ok": True}
+    with changes.recording(svc.root, novel_id, who="user", summary="确认了 AI 写的 1 处") as change:
+        pending.accept(svc.root, novel_id, obj_id, line_id=body.line)
+    return {"change_id": change.id}
 
 
 @router.post("/pending/{obj_id}/reject")
 def reject_pending(novel_id: str, obj_id: str, svc: Svc):
-    pending.reject(svc.root, novel_id, obj_id)
-    return {"ok": True}
+    with changes.recording(svc.root, novel_id, who="user", summary="忽略了 AI 写的 1 处") as change:
+        pending.reject(svc.root, novel_id, obj_id)
+    return {"change_id": change.id}

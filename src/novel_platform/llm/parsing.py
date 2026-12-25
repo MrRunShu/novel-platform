@@ -1,6 +1,6 @@
 """把模型的回复解析成结构化结果，以及验收规则：统一放在这里。
 
-模型回复解析失败抛 AgentOutputError；指导文件（配置）不合格抛 InvalidInput。
+模型回复解析失败抛 AgentOutputError；规划指导文件（配置）不合格抛 InvalidInput。
 具体到模型回复：parse_outline_draft、parse_card_plan、parse_check 等不合格都抛 AgentOutputError。
 结果都是字典/列表。
 """
@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    FiniteFloat,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -27,10 +28,11 @@ from pydantic import (
 
 from novel_platform.errors import AgentOutputError, InvalidInput, describe_errors
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardplan, chapterstore, checks, docs, ledger, mdsections, units
-from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
+from novel_platform.storage import cardplan, chapterstore, checks, ledger, mdsections, units
+from novel_platform.storage import setting_fields as fields
 
 logger = logging.getLogger(__name__)
+RESOURCE_KINDS = ("获得", "使用", "消耗", "变化")  # 规划出的资源变化有这几种
 
 
 def extract_json(text: str, kind: type = dict) -> dict | list:
@@ -89,44 +91,10 @@ class Question(BaseModel):
     multi: StrictBool
 
 
-# 聊天问题卡：1~4 个问题，id 不重复
-Questions = Annotated[list[Question], Field(min_length=1, max_length=4), AfterValidator(_check_unique_ids)]
-
-
 class Card(BaseModel):
-    questions: Questions
+    """聊天问题卡：1~4 个问题，id 不重复。"""
 
-
-class DocSpec(BaseModel):
-    name: str  # 不去空白：结尾的空格要判为非法
-    spec: NonEmptyStr
-    category: str  # 同样不去空白；类别名和设定名用同一套名字规则
-
-    @field_validator("name", "category")
-    @classmethod
-    def _is_filename(cls, value: str) -> str:
-        try:
-            return docs.check_name(value)
-        except InvalidInput as exc:
-            raise ValueError(str(exc)) from exc
-
-
-class Step(BaseModel):
-    id: NonEmptyStr
-    title: NonEmptyStr
-    intro: NonEmptyStr  # 总览的世界观卡每站下面那一行说明
-    docs: Annotated[list[str], Field(min_length=1)]
-    questions: Questions  # 流程图里作者要答的固定问题
-    required: list[str] = []
-    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 本步追问轮数上限，也是作者"再改改"的次数上限
-
-    @model_validator(mode="after")
-    def _required_in_questions(self):
-        ids = {q.id for q in self.questions}
-        unknown = [r for r in self.required if r not in ids]
-        if unknown:
-            raise ValueError(f"required 里有不是本步问题的 id：{unknown}")
-        return self
+    questions: Annotated[list[Question], Field(min_length=1, max_length=4), AfterValidator(_check_unique_ids)]
 
 
 class PlanTarget(BaseModel):
@@ -148,25 +116,6 @@ class PlanGuide(BaseModel):
         return self
 
 
-class Guide(BaseModel):
-    docs: Annotated[list[DocSpec], Field(min_length=1)]
-    steps: Annotated[list[Step], Field(min_length=1)]
-
-    @model_validator(mode="after")
-    def _cross_checks(self):
-        names = [d.name for d in self.docs]
-        if len(set(names)) != len(names):
-            raise ValueError("docs 的 name 有重复")
-        step_ids = [s.id for s in self.steps]
-        if len(set(step_ids)) != len(step_ids):
-            raise ValueError("steps 的 id 有重复")
-        for s in self.steps:
-            unknown = [n for n in s.docs if n not in names]
-            if unknown:
-                raise ValueError(f"步骤 {s.id} 引用了不存在的文件：{unknown}")
-        return self
-
-
 def validate(model, data, what: str, context: dict | None = None):
     """用 pydantic 模型校验模型回复里取出的数据，返回模型实例；不合格抛 AgentOutputError。
     context 是校验时要对照的外部材料（比如名单），模型里的校验函数从 info.context 取。"""
@@ -174,137 +123,6 @@ def validate(model, data, what: str, context: dict | None = None):
         return model.model_validate(data, context=context)
     except ValidationError as exc:
         raise AgentOutputError(f"{what}不合格：{describe_errors(exc)}") from exc
-
-
-def _none_as_empty(value):
-    return "" if value is None else value
-
-
-class _Skipped(BaseModel):
-    n: Annotated[StrictInt, Field(ge=1)]  # 被跳过的固定问题序号，从 1 起
-    reason: NonEmptyStr
-
-
-class Respond(BaseModel):
-    """回应：对作者的话说一句，再决定问一个问题还是起草。多余的字段（模型自作主张加的）一律忽略。"""
-
-    say: Annotated[str, BeforeValidator(_none_as_empty)] = ""
-    action: Literal["ask", "draft"]
-    question: Annotated[str, BeforeValidator(_none_as_empty)] = ""
-    fixed: Annotated[StrictInt, Field(ge=0)] = 0  # 问第几个固定问题（从 1 起）；0 是自己追问的
-    skipped: list[_Skipped] = []
-
-
-def parse_respond(reply: str) -> dict:
-    """回应回复：{'say', 'action', 'question', 'fixed', 'skipped'}。找不到 JSON 或结构不合格抛 AgentOutputError。
-    只管形状；固定问题能不能这样问、追问有没有超限由流程图按状态判断。"""
-    return validate(Respond, extract_json(reply), "回应回复").model_dump()
-
-
-class ReviewTalk(BaseModel):
-    """看稿时对作者一句话的判断：讨论（稿不动）还是改稿，外加回作者的一句话。多余的字段一律忽略。"""
-
-    say: NonEmptyStr
-    action: Literal["discuss", "revise"]
-
-
-def parse_review_talk(reply: str) -> dict:
-    """看稿时的判断回复：{'say', 'action'}。找不到 JSON 或结构不合格抛 AgentOutputError。
-    只管形状；改稿次数用没用完由流程图判断。"""
-    return validate(ReviewTalk, extract_json(reply), "看稿判断回复").model_dump()
-
-
-# 单独成行的【名】；正文行内的【火球术】不是分隔符
-_DOC_TAG = re.compile(r"^[ \t\r]*【([^【】\n]+)】[ \t\r]*$", re.MULTILINE)
-_NEW_DOC_NAME_MAX = 12  # 比设定名上限（30）严：正文里单独成行的长短语多半是小标题，不是新文件
-_NEW_DOC_MAX = 5
-
-
-def _is_new_doc_name(name: str) -> bool:
-    if len(name) > _NEW_DOC_NAME_MAX:
-        return False
-    try:
-        docs.check_name(name)
-    except InvalidInput:
-        return False
-    return True
-
-
-def parse_docs(reply: str, names: list[str], taken_names: Optional[set[str]] = None) -> dict[str, str]:
-    """起草回复：按单独成行的【文件名】切分，返回 {文件名: 全文}：先 names 的顺序，再新文件按出现顺序。
-    【名.md】等价于【名】。names 里缺文件或内容为空抛 AgentOutputError。
-    taken_names 为 None：只认 names 里的名字，别的【…】不当分隔。
-    taken_names 不为 None：它是不允许占用的名字（已有的全部设定名）；名字合法且不超过 12 字的其它单独成行的【X】
-    当作新文件，一次回复最多 5 个，超出的当正文。X 是已有设定、但不在 names 里（不归这一步改）：这一段整段丢掉、记一条日志，
-    不报错——作者已有的那份设定不动，报错重问模型多半还会再写，流程就卡在出错暂停。
-    已知局限：正文里单独成行的短词（如【火球术】）仍会被当成新文件，这由 Service 和提示词约束（只在允许新增派系时才开这个模式）。"""
-    tags = []  # (名字, 标签行起点, 标签行终点)，同名只认第一次出现；名字为 None 是要丢掉的段（只当分隔）
-    seen = set()
-    for match in _DOC_TAG.finditer(reply):
-        name = match.group(1).strip().removesuffix(".md")
-        if name in seen:
-            continue
-        if name not in names:
-            if taken_names is None:
-                continue
-            if name in taken_names:
-                logger.warning(f"起草回复写了不归这一步改的已有设定【{name}】，这一段丢掉")
-                tags.append((None, match.start(), match.end()))
-                continue
-            if not _is_new_doc_name(name) or len(seen - set(names)) >= _NEW_DOC_MAX:
-                continue
-        seen.add(name)
-        tags.append((name, match.start(), match.end()))
-    sections = {}
-    for i, (name, _, end) in enumerate(tags):
-        stop = tags[i + 1][1] if i + 1 < len(tags) else len(reply)
-        if name is not None:
-            sections[name] = reply[end:stop].strip()
-    for name in names:
-        if not sections.get(name):
-            raise AgentOutputError(f"起草回复缺少文件：{name}")
-    new_names = [name for name, _, _ in tags if name is not None and name not in names]
-    for name in new_names:
-        if not sections[name]:
-            raise AgentOutputError(f"新文件内容是空的：{name}")
-    return {name: sections[name] for name in [*names, *new_names]}
-
-
-def split_extras(reply: str, reserved) -> tuple[str, dict[str, str]]:
-    """从起草回复里切出保留标签（单独成行的【结构建议】之类）各自的内容，返回 (剩下的回复, {标签: 内容})。
-    一块从标签行到下一个单独成行的【…】（或结尾）；同名只认第一块，重复的块直接丢掉。保留标签不能被当成文件名，所以先于 parse_docs 切走。"""
-    matches = list(_DOC_TAG.finditer(reply))
-    extras: dict[str, str] = {}
-    kept, cursor = [], 0
-    for i, match in enumerate(matches):
-        name = match.group(1).strip()
-        if name not in reserved:
-            continue
-        stop = matches[i + 1].start() if i + 1 < len(matches) else len(reply)
-        kept.append(reply[cursor : match.start()])
-        cursor = stop
-        extras.setdefault(name, reply[match.end() : stop].strip())
-    kept.append(reply[cursor:])
-    return "".join(kept), extras
-
-
-def parse_draft(reply: str, names: list[str], taken_names: Optional[set[str]] = None, reserved=()) -> dict:
-    """世界观起草回复 -> {"docs": parse_docs 的结果, "extras": {保留标签: 内容}}；extras 只切出来，怎么用由写盘处决定。"""
-    rest, extras = split_extras(reply, reserved)
-    return {"docs": parse_docs(rest, names, taken_names), "extras": extras}
-
-
-def parse_guide(text: str) -> dict:
-    """校验指导文件（世界观的站和设定清单），不合格抛 InvalidInput。"""
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise InvalidInput(f"指导文件不是合法的 JSON：{exc}") from exc
-    try:
-        guide = Guide.model_validate(data)
-    except ValidationError as exc:
-        raise InvalidInput(f"指导文件：{describe_errors(exc)}") from exc
-    return guide.model_dump()
 
 
 def parse_plan_guide(text: str) -> dict:
@@ -798,7 +616,7 @@ def parse_card_plan(reply: str, names: dict, existing: set[int] | None = None) -
     existing 是重新规划时现有章的位置号集合，没有（新建卡）就不给：章可以写"沿用第几章"（结果里只有 {reuse, unit}，内容由
     replace_plan 从库里取）或"改写第几章"（完整内容，多一个 replaces）。
     names 是 {"设定": {名字: ref}, "人物": {名字: ref}, "线": {线名: id}, "资源": {人物名: [资源名]}, "主线": 库里已有的主线名, "伏笔": {编号: 伏笔 id},
-    "账本": 信息账本是否启用（书里有参照线）}（重名的人物键是"名字（派系名）"；"线""资源""主线""伏笔""账本"可缺）。
+    "账本": 信息账本是否启用（书里有参照线）}（重名的键是"名字（哪一类、哪一方）"；"线""资源""主线""伏笔""账本"可缺）。
     账本启用时每章另有 knowings: [{fact, who}]；没启用时模型写的「谁知道」一律丢掉。
     每章的 seeds 是 {plant: [{what, plan_close, line(线名或 None)}], close: [{seed_id} | {plant: [章号, 序号]}]}。
     不合格（附录一 1.4 的任何一条）抛 AgentOutputError，原因写全。"""
@@ -849,7 +667,7 @@ def parse_annotation(reply: str, cells: dict) -> dict:
     }
 
 
-# ---- 写完后更新：线上的记录、资源变化、新线候选（prompts/line_update.md） ----
+# ---- 写完后更新：线上的记录、设定的变化、新线候选（prompts/line_update.md） ----
 
 
 class _RecordCandidate(BaseModel):
@@ -876,16 +694,50 @@ class _KnowingCheck(BaseModel):
     written: StrictBool = Field(alias="写出来了")
 
 
-class _UpdateResource(_ResourceChange):
-    """和规划同一份资源规则（_resource_problems）；写完后更新只说这一章，所以章固定为 1。"""
+# 写完后更新能改的栏：人物的各项、人物的格子、设定的格子
+ITEM_COLUMNS = (fields.ABILITY, fields.STATE, fields.RESOURCE, fields.RELATION)
+PERSON_CELLS = {"身份和经历": "identity", "立场": "stance", "归属": "main"}
+ENTRY_CELLS = {"介绍": "intro"}
 
-    chapter: StrictInt = Field(1, alias="发生在章")
-    result: _Text = Field("", alias="结果")
+
+class _ChangeCandidate(BaseModel):
+    """这一章让谁（人物或设定）的哪一栏变成了什么。"""
+
+    who: NonEmptyStr = Field(alias="谁")
+    column: Literal[(*ITEM_COLUMNS, *PERSON_CELLS, *ENTRY_CELLS)] = Field(alias="哪一栏")
+    name: _Text = Field("", alias="名称")  # 哪一样能力、状态、资源；关系填对方的名字
+    to: _Text = Field("", alias="变成")
+    delta: FiniteFloat | None = Field(None, alias="数量增减")
+    good: StrictBool | None = Field(None, alias="有利")
+    ended: StrictBool = Field(False, alias="没有了")
+    why: _Text = Field("", alias="为什么")
+    quote: NonEmptyStr = Field(alias="原文")
+
+    def problem(self, body: str, names: dict) -> str:
+        """names 见 LineUpdate._cross_checks；没有问题是空串。"""
+        what = f"变化「{self.who} · {self.name or self.column}」"
+        if self.who not in names["设定" if self.column in ENTRY_CELLS else "人物"]:
+            return f"{what}：「{self.who}」不在名单里，或没有「{self.column}」这一栏"
+        if self.quote not in body:
+            return f"{what}的原文必须是正文里的原句，正文里找不到：「{self.quote[:30]}」"
+        if self.column not in ITEM_COLUMNS:
+            if not self.to or self.name or self.delta or self.ended or self.good is not None:
+                return f"{what}：「{self.column}」只写「变成」"
+            return "" if self.column != "归属" or self.to in names["势力"] else f"{what}：没有叫「{self.to}」的势力"
+        if self.column == fields.RELATION and (self.name not in names["人物"] or self.name == self.who):
+            return f"{what}：关系的「名称」要写人物名单里另一个人的名字"
+        if not self.name or not (self.to or self.delta or self.ended or self.good is not None):
+            return f"{what}要写明是哪一样、变成了什么"
+        if (self.delta and self.column != fields.RESOURCE) or (self.good is not None and self.column != fields.STATE):
+            return f"{what}：「数量增减」只有资源能写，「有利」只有状态能写"
+        if (self.name not in names["各项"][self.who][self.column]) and (self.ended or (self.delta or 0) < 0):
+            return f"{what}：他原来没有这一样，不能用掉或没有了"
+        return ""
 
 
 class LineUpdate(BaseModel):
     records: list[_RecordCandidate] = Field(default_factory=list, alias="线记录")
-    resource_changes: list[_UpdateResource] = Field(default_factory=list, alias="资源变化")
+    changes: list[_ChangeCandidate] = Field(default_factory=list, alias="变化")
     new_lines: list[_NewLine] = Field(default_factory=list, alias="新线候选")
     seed_check: list[_SeedCheck] = Field(default_factory=list, alias="伏笔对照")
     knowing_check: list[_KnowingCheck] = Field(default_factory=list, alias="知情对照")
@@ -898,7 +750,8 @@ class LineUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _cross_checks(self, info: ValidationInfo):
-        """body 是本章正文；names 是 {"人物": {名字: ref}, "资源": {人物名: [已有资源名]}, "线": {已确认的线名: id}，
+        """body 是本章正文；names 是 {"人物": {名字: ref}, "设定": {名字: ref}, "势力": {名字: ref}, "线": {已确认的线名: id}，
+        "各项": {人物名: {能力、状态、资源、关系: 现在有的几样的名字}}，
         可选 "待批线": {本卡规划时建、仍待确认的线名: id}，
         可选 "伏笔": {"plant": [本章计划埋的伏笔内容], "close": [本章计划收的、已经埋下的伏笔内容]}，
         可选 "知情": [(事实, 谁)]（本章信息账本里计划的条目；没有这个键就是账本没启用，「知情对照」被丢掉）}。所有问题一起报。"""
@@ -937,7 +790,7 @@ class LineUpdate(BaseModel):
                 problems.append(
                     f"知情对照里的「{c.who}知道{c.fact[:20]}」不在本章计划让谁知道的清单里：只对照清单，不要从正文里另找"
                 )
-        problems += _resource_problems(self.resource_changes, names, 1)
+        problems += filter(None, (c.problem(body, names) for c in self.changes))
         if problems:
             raise ValueError("；".join(problems))
         return self
@@ -945,8 +798,8 @@ class LineUpdate(BaseModel):
 
 def parse_line_update(reply: str, body: str, names: dict) -> dict:
     """写完后更新的回复 -> {records: [{line, text, note, closes_seed(收的伏笔内容，空＝没收伏笔), closes_line}],
-    resource_changes: [{person, resource, kind, result, note}], new_lines: [{name, role, main_impact, planned_clash, people_note, is_main, is_long}],
-    seed_check: [{what, written, text}], knowing_check: [{fact, who, written}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、资源规则、
+    changes: [{who, column, name, to, delta, good, ended, why, quote}], new_lines: [{name, role, main_impact, planned_clash, people_note, is_main, is_long}],
+    seed_check: [{what, written, text}], knowing_check: [{fact, who, written}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、
     线名不认识……）抛 AgentOutputError，原因写全。三样都可以是空的。"""
     result = validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
     return {
@@ -960,10 +813,7 @@ def parse_line_update(reply: str, body: str, names: dict) -> dict:
             }
             for r in result.records
         ],
-        "resource_changes": [
-            {"person": r.person, "resource": r.resource, "kind": r.kind, "result": r.result, "note": r.note}
-            for r in result.resource_changes
-        ],
+        "changes": [c.model_dump() for c in result.changes],
         "new_lines": _new_line_dicts(result.new_lines),
         "seed_check": [{"what": c.what, "written": c.written, "text": c.text} for c in result.seed_check],
         "knowing_check": [{"fact": c.fact, "who": c.who, "written": c.written} for c in result.knowing_check],

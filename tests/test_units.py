@@ -22,7 +22,7 @@ def test_extract_json_ignores_trailing_text():
 
 CHAPTER_GUIDE = {"title": "章", "spec": "按本章任务写", "target_words": 2500}
 THIS_CHAPTER = {"task": "主角赴宴", "end_state": "村长问几时离开"}
-SECTION_ORDER = ["spec", "task", "end_state", "settings", "prior", "skill", "idea"]
+SECTION_ORDER = ["spec", "task", "end_state", "settings", "roster", "prior", "skill", "idea"]
 
 
 def _sections(guide=CHAPTER_GUIDE, **kw):
@@ -31,11 +31,10 @@ def _sections(guide=CHAPTER_GUIDE, **kw):
         card_body="卡纲全文",
         is_last=False,
         endpoint="卡的终点",
-        settings=[{"name": "青云山", "text": "青云山修仙界"}],
+        settings="青云山（地点）：修仙界",
+        roster=[{"ref": "entry:x", "kind": "人物", "name": "老陈", "line": "一个老猎人"}],
         prior=[{"position": 1, "title": "入席", "summary": "罗兰入席。"}],
         tail="上一章的末尾",
-        here_shifts=[],
-        all_shifts=[],
         skill="技巧全文",
         idea="这章写比武",
     )
@@ -50,7 +49,11 @@ def _by_key(sections):
 def test_bundle_sections_in_fixed_order_and_empty_ones_are_dropped():
     sections = _sections()
     assert [s["key"] for s in sections] == SECTION_ORDER
-    assert [s["key"] for s in _sections(idea="", skill="", prior=[], settings=[])] == ["spec", "task", "end_state"]
+    assert [s["key"] for s in _sections(idea="", skill="", prior=[], settings="", roster=[])] == [
+        "spec",
+        "task",
+        "end_state",
+    ]
     assert all(s["title"] and s["text"] for s in sections)  # 界面按 title 显示，空段不出现
 
 
@@ -75,7 +78,8 @@ def test_bundle_text_joins_sections_with_titles():
     positions = [text.index(f"## {s['title']}\n") for s in rest]
     assert positions == sorted(positions)
     assert "## 本章任务\n主角赴宴" in text and "## 章末情形\n村长问几时离开" in text
-    assert "### 青云山\n青云山修仙界" in text
+    assert "## 相关设定\n青云山（地点）：修仙界" in text and "## 其他设定的名单\n- 老陈（人物）：一个老猎人" in text
+    assert "entry:x" not in text
 
 
 def test_bundle_prior_has_summaries_and_only_the_tail_of_the_last_chapter():
@@ -89,22 +93,10 @@ def test_bundle_prior_has_summaries_and_only_the_tail_of_the_last_chapter():
     assert "prior" not in _by_key(_sections(prior=[], tail=""))  # 第一章没有前文
 
 
-def test_bundle_last_chapter_end_state_is_the_endpoint_and_gets_person_outcomes():
-    shifts = [
-        {"name": "罗兰", "before": "天真", "after": "老练"},
-        {"name": "村长", "before": "", "after": "败露"},
-        {"name": "路人", "before": "旁观", "after": ""},
-    ]
-    middle = _by_key(_sections(is_last=False, all_shifts=shifts))
-    assert middle["end_state"] == "村长问几时离开" and "outcomes" not in middle
-    last = _by_key(_sections(is_last=True, all_shifts=shifts))
+def test_bundle_last_chapter_end_state_is_the_endpoint():
+    assert _by_key(_sections(is_last=False))["end_state"] == "村长问几时离开"
+    last = _by_key(_sections(is_last=True))
     assert last["end_state"] == "卡的终点" and "endpoint" not in last  # 终点只存卡上一处，不再单列一段
-    assert last["outcomes"] == "- 罗兰：老练\n- 村长：败露"  # 只要有结果的，不给"变化前"
-
-
-def test_bundle_shifts_of_this_chapter_show_before_and_after():
-    here = [{"name": "罗兰", "before": "天真", "after": "起了疑心"}]
-    assert _by_key(_sections(here_shifts=here))["shifts"] == "- 罗兰：天真 → 起了疑心"
 
 
 def test_bundle_old_chapter_without_task_falls_back_to_the_card_outline():
@@ -205,13 +197,13 @@ def _plan_chapters(**kw):
         "answers": [{"question": "功能？", "answer": "推动主线"}],
         "outline": "这一卷讲主角入山。",
         "settings": [
-            {"label": "黑森林", "text": "# 黑森林\n- **位置**：城外的林子。很危险。"},
-            {"label": "空设定", "text": ""},
+            {"label": "黑森林", "line": "城外的林子"},
+            {"label": "空设定", "line": ""},
         ],
         "people": [
-            {"label": "老陈（甲派）", "text": "一个老猎人。"},
-            {"label": "老陈（乙派）", "text": "一个老骗子。"},
-            {"label": "罗兰", "text": ""},
+            {"label": "老陈（甲派）", "name": "老陈", "text": "老陈（甲派）\n身份和经历：一个老猎人", "lines": []},
+            {"label": "老陈（乙派）", "name": "老陈", "text": "老陈（乙派）", "lines": []},
+            {"label": "罗兰", "name": "罗兰", "text": "罗兰", "lines": []},
         ],
     }
     return context.plan_chapters_input(**{**args, **kw})
@@ -224,10 +216,11 @@ def test_plan_chapters_input_follows_the_template_with_one_line_lists():
     )
     assert "这张卡所在卷的卷纲（只供你规划，不会给写章模型）：\n这一卷讲主角入山。" in text
     assert "章数范围" not in text  # 范围在系统提示词里
-    assert "【设定名单】（名字：一句话说明）\n黑森林：位置：城外的林子。\n空设定：（未填写）" in text
-    assert (  # 重名的人物已带派系名；没有状态、资源、线的写"（无）"
-        "老陈（甲派）：一个老猎人。；状态：（无）；资源：（无）；相关的线：（无）\n老陈（乙派）：一个老骗子。"
+    assert "【设定名单】（名字：一句话说明）\n黑森林：城外的林子\n空设定：（未填写）" in text
+    assert (  # 重名的人物说明输出里怎么叫；没有相关的线写"（无）"
+        "（输出里写成「老陈（甲派）」）\n老陈（甲派）\n身份和经历：一个老猎人\n相关的线：（无）\n\n（输出里写成"
     ) in text
+    assert text.count("输出里写成") == 2  # 不重名的不用说
     assert (
         "【线库里的线】（每条线：名字；作用；已有记录（编号、章和原文位置，有埋下、收了什么再写一句））\n（无）" in text
     )
@@ -246,9 +239,8 @@ def test_plan_chapters_input_carries_lines_people_resources_endpoint_and_earlier
         people=[
             {
                 "label": "罗兰",
-                "text": "一个刚到城里的年轻主角。",
-                "states": [{"item": "立场", "value": "中立"}, {"item": "等级", "value": "序列九"}],
-                "resources": [{"name": "银币", "status": "持有"}],
+                "name": "罗兰",
+                "text": "罗兰\n身份和经历：刚到城里\n银币：3 枚",
                 "lines": ["红祭司"],
             }
         ],
@@ -267,10 +259,7 @@ def test_plan_chapters_input_carries_lines_people_resources_endpoint_and_earlier
         earlier_cards=[{"title": "初见", "story": "罗兰进了城。", "endpoint": "罗兰站稳了脚。"}],
     )
     assert "这一卷的基调：压抑" in text and "作者指定这张卡对应的人物：罗兰" in text
-    assert (
-        "罗兰：一个刚到城里的年轻主角。；状态：立场：中立、等级：序列九；资源：银币［现在：持有］；相关的线：红祭司"
-        in text
-    )
+    assert "罗兰\n身份和经历：刚到城里\n银币：3 枚\n相关的线：红祭司" in text
     assert (
         "- 红祭司；作用：查清仪式；已有记录：\n  - 记录 rec1：第 1 卷第 2 张卡第 3 章，原文「第二张高背椅」；埋下：高背椅\n"
         "- 空线；作用：（未填写）；已有记录：（无）"

@@ -11,7 +11,7 @@ import builders
 import httpx
 import pytest
 import uvicorn
-from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, fake_id
+from conftest import PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, fake_id
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
@@ -24,7 +24,7 @@ from novel_platform.jobs import Ask, Jobs
 from novel_platform.llm import client as llm
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import activity, changes, chapterstore, mdsections, turns
+from novel_platform.storage import activity, changes, chapterstore, lines, mdsections, turns
 from novel_platform.storage import jobs as store
 from novel_platform.writing import write_chapter
 from novel_platform.writing.write_chapter import UPDATE_PENDING
@@ -37,7 +37,7 @@ MSG = [HumanMessage("写")]
 
 
 def _book(tmp_path, model=None, planned=2):
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
     nid = builders.book(tmp_path)
     builders.shelf.add_card(tmp_path, nid, CARD, "# 初见\n\n## 核心\n两人相遇")
     for n in range(planned):
@@ -349,7 +349,7 @@ def test_waiting_for_the_author_keeps_the_card_without_a_thread_and_survives_a_r
     row, _, _ = _ask_then_go_on(svc, nid)
     assert row["state"] == "waiting" and row["detail"]["question"]["text"] == "选哪条"
     assert not activity.busy(nid)  # 等几天也不挡着聊天退回
-    again = Service(tmp_path, svc.models, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    again = Service(tmp_path, svc.models, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     assert _jobs(again, nid) == [row]  # 重启不变
     with pytest.raises(InvalidInput, match="推演停在第 3 步，等你选。请先回答，或先停止推演。"):
         builders.start_write(again, nid, CARD)
@@ -436,7 +436,7 @@ def test_a_new_service_sees_the_unfinished_job_as_interrupted_and_writing_can_go
     saved = chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]
 
     again = Service(
-        tmp_path, FakeModels(lambda: FakeChat(responses=["接着写完。", "概述", UPDATE])), GUIDE, plan_guide=PLAN_GUIDE
+        tmp_path, FakeModels(lambda: FakeChat(responses=["接着写完。", "概述", UPDATE])), plan_guide=PLAN_GUIDE
     )
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"], seen["label"]) == (job["id"], "interrupted", "写第 1 章")
@@ -478,9 +478,7 @@ def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_
     [record] = changes.read_changes(tmp_path, nid)
     assert store.read(tmp_path, nid, job["id"])["detail"]["change_id"] == record["change_id"]
 
-    again = Service(
-        tmp_path, FakeModels(lambda: FakeChat(responses=["概述", UPDATE][at - 1 :])), GUIDE, plan_guide=PLAN_GUIDE
-    )
+    again = Service(tmp_path, FakeModels(lambda: FakeChat(responses=["概述", UPDATE][at - 1 :])), plan_guide=PLAN_GUIDE)
     assert [j["state"] for j in _jobs(again, nid)] == ["interrupted"]
     assert again.retry_chapter_update(nid, CARD, chapter["id"])["error"] == ""  # 章页的"重试"把剩下的补齐
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
@@ -513,7 +511,7 @@ def _kill_when(tmp_path, monkeypatch, name, *responses, **start):
         job = builders.start_write(svc, nid, CARD, **start)
         assert stuck.wait(10)
     left = FakeChat(responses=list(responses)[len(model.calls) :])
-    again = Service(tmp_path, FakeModels(lambda: left), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    again = Service(tmp_path, FakeModels(lambda: left), plan_guide=PLAN_GUIDE, check_chapter_end=False)
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"]) == (job["id"], "interrupted")
     go.set()
@@ -565,11 +563,11 @@ def test_a_rewrite_that_never_got_a_word_leaves_the_old_chapter_alone_and_resume
 def test_stopping_a_rewrite_before_the_first_word_keeps_its_pending_proposals(tmp_path, monkeypatch):
     svc, nid = _book(tmp_path, FakeChat(responses=[]), planned=0)
     chapter = builders.chapter(tmp_path, nid, CARD, "原来的正文。", "原")
-    cleared = []
-    monkeypatch.setattr(write_chapter.resources, "clear_chapter_proposals", lambda *a, **k: cleared.append(a))
+    line = lines.create_line(tmp_path, nid, "旧案", "作用")["id"]
+    lines.add_record(tmp_path, nid, line, "原来", chapter_id=chapter, state=lines.PENDING)
     monkeypatch.setattr(write_chapter, "stream_text", lambda *a, **k: (_ for _ in ()).throw(Stopped))
     assert builders.write(svc, nid, CARD, mode="rewrite", chapter_id=chapter).state == "stopped"
-    assert cleared == []
+    assert len(lines.read_line(tmp_path, nid, line)["records"]) == 1
 
 
 def test_resume_route_continues_a_half_written_chapter(tmp_path):

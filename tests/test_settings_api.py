@@ -5,7 +5,7 @@ import logging
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, leave_opening, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply
 from fake_keys import MemoryKeys
 from fastapi.testclient import TestClient
 from only_local import only_local  # noqa: F401
@@ -23,7 +23,7 @@ from novel_platform.storage.app_settings import SettingsStore
 KEY = "good-key-1234567890-wxyz"
 BAD = "bad-key-0987654321-abcd"
 URL = "/api/settings"
-UPDATE = '{"线记录": [], "资源变化": [], "新线候选": []}'
+UPDATE = '{"线记录": [], "变化": [], "新线候选": []}'
 _ORDINARY = {
     Task.CHAT: lambda: FakeToolChat(script=[ai_message("好")]),
     Task.WORLD: lambda: FakeChat(responses=["【总纲】\n一个小故事"]),
@@ -51,7 +51,7 @@ class World:
             Provider("other", "另一家", fake, "http://127.0.0.1:1", (("chat", ModelFacts(50_000)),)),
         )
         self.settings, self.keys = root / "设置" / "app_settings.json", MemoryKeys()
-        self.svc = Service(root / "书", Models(SettingsStore(self.settings, self.keys), self.table), GUIDE, PLAN_GUIDE)
+        self.svc = Service(root / "书", Models(SettingsStore(self.settings, self.keys), self.table), PLAN_GUIDE)
         self.http = TestClient(create_app(self.svc), raise_server_exceptions=False)
 
     def _make(self, name, key, url, effort):
@@ -88,9 +88,6 @@ def test_each_task_calls_only_its_own_model(world):
         return fresh
 
     nid = svc.create_novel("书")
-    svc.start_flow(nid, ["s1"], idea="想法", skip_questions=True)
-    assert newly_called() == {"world"}
-    leave_opening(svc, nid)
     session = svc.chat.create_session(nid, started_on="world")["id"]
     chat_sessions.set_title(root, nid, session, "测试")
     assert "done" in [e["event"] for e in svc.chat.send(nid, session, "world", "你好")]
@@ -157,7 +154,6 @@ def test_nothing_connected_then_connected_without_a_restart(world):
     view = world.http.get(URL).json()
     assert view["tasks"]["chat"]["using"] is None and "设置" in view["tasks"]["chat"]["problem"]
     nid = world.svc.create_novel("书")
-    leave_opening(world.svc, nid)
     session = world.http.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": "world"}).json()["id"]
     chat_sessions.set_title(world.svc.root, nid, session, "测试")
     say = {"page_scope": "world", "text": "你好"}
@@ -245,7 +241,6 @@ def test_the_stored_key_is_in_no_file(world, caplog, capsys):
         object.__setattr__(world.made[name], "_stream", boom)
         object.__setattr__(world.made[name], "_generate", boom)
     nid = world.svc.create_novel("书")
-    leave_opening(world.svc, nid)
     session = world.svc.chat.create_session(nid, started_on="world")["id"]
     card = builders.card(world.svc.root, nid)
     builders.planned_chapter(world.svc.root, nid, card, task="开席")

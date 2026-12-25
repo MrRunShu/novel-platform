@@ -32,7 +32,17 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.stopping import Stopped
-from novel_platform.storage import authors, cardstore, changelog, changes, chapterstore, mdsections, refs, resources
+from novel_platform.storage import (
+    authors,
+    cardstore,
+    changelog,
+    changes,
+    chapterstore,
+    mdsections,
+    novels,
+    proposals,
+    refs,
+)
 from novel_platform.storage import jobs as store
 from novel_platform.writing import bundle as bundle_mod
 from novel_platform.writing.chapter_check import HARD_LIMIT, check_chapter, compress_if_over, han_count
@@ -194,7 +204,7 @@ class _Draft:
 
     def mark_ai(self) -> None:
         run = self._run
-        text = refs.read_ref(run.service.root, run.novel_id, run.ref, run.service.categories)
+        text = refs.read_ref(run.service.root, run.novel_id, run.ref)
         authors.mark(run.service.root, run.novel_id, run.ref, text, "ai")
 
     def _replace_old(self) -> None:
@@ -205,7 +215,8 @@ class _Draft:
             fields["bundle"] = self.new_snapshot
         chapterstore.update_chapter(run.service.root, run.novel_id, run.card_id, run.chapter_id, fields)
         if run.mode != "new":  # 旧正文的待确认提议作废，已确认记录的位置也对不上新正文了
-            resources.clear_chapter_proposals(run.service.root, run.novel_id, run.chapter_id)
+            with novels.session(run.service.root, run.novel_id) as s:
+                proposals.drop_proposals(s, [run.chapter_id], clear_positions=True)
 
 
 def _with_idea(snapshot: dict, fresh_sections: list[dict]) -> dict:
@@ -262,7 +273,6 @@ def _write(job: Job, run: _Run, change: changelog.Change, autosave_every: float,
             run.card_id,
             run.chapter_id,
             guide=guide,
-            categories=service.categories,
             idea=run.idea,
         )
         # 续写沿用开写时的快照（检查对照它）；模型这次收到的是现拼的组件加上已写出的部分。
@@ -387,7 +397,7 @@ def finish_after(
     summary, check = chapter["summary"], chapter["check"]
     if not summary:
         ref = refs.chapter_ref(chapter_id)
-        summary = _summarize(models[Task.AFTER], refs.read_ref(root, novel_id, ref, service.categories))
+        summary = _summarize(models[Task.AFTER], refs.read_ref(root, novel_id, ref))
         with job.saving():
             chapterstore.update_chapter(root, novel_id, card_id, chapter_id, {"summary": summary})
     if check is None:

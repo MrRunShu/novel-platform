@@ -2,8 +2,9 @@
 
 from typing import Any
 
+import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, fake_id, plan_reply
 from fake_models import FakeModels
 from sqlalchemy import select
 
@@ -12,8 +13,9 @@ from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, chapterstore, db, resources, shelf
-from novel_platform.storage.models import Card, Faction, Person, Shift
+from novel_platform.storage import cardplan, cardstore, chapterstore, db, setting_changes, shelf
+from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Card, Character, Shift
 
 OLD_TASKS = ["第1章要做的事", "第2章要做的事", "第3章要做的事", "作者手加的老任务"]
 
@@ -58,7 +60,7 @@ class HookChat(FakeChat):
 def seeded(tmp_path, responses):
     """一张已认可的卡：前三章是 AI 规划的，第 4 章是作者手加的（都是待写章）。返回 (svc, nid, vol, card, fake)。"""
     fake = HookChat(responses=[plan_reply(3), *responses])
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
@@ -164,7 +166,7 @@ def test_bad_reuse_is_retried_as_a_format_error_then_gives_up_without_touching_t
 
 def test_reuse_is_refused_when_the_card_has_no_chapters(tmp_path):
     fake = FakeChat(responses=[reply(keep(1), chapter("x"))] * 3)
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
@@ -198,7 +200,7 @@ def test_rejecting_restores_the_whole_plan_including_kept_chapters(tmp_path):
 
 def test_input_without_existing_chapters_is_exactly_the_old_input(tmp_path):
     fake = FakeChat(responses=[plan_reply(3)])
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
@@ -303,9 +305,8 @@ def seeded_with_changes(tmp_path, responses):
     """seeded 再加一个人物罗兰：第 1 章有一条人物状态变化和一条资源变化，第 2 章有一条资源变化。"""
     svc, nid, card, fake = seeded(tmp_path, responses)
     with db.session(tmp_path, nid) as s:
-        s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-        s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name="罗兰", body="少年"))
-    resources.add_resource(tmp_path, nid, fake_id("per"), "银币")
+        s.add(Character(id=fake_id("per"), name="罗兰", identity="少年"))
+    builders.change(tmp_path, nid, fake_id("per"), fields.RESOURCE, "银币", setting_changes.OPENING)
     first, second = (c["id"] for c in rows(tmp_path, nid, card)[:2])
     cardplan.add_shift(
         tmp_path,
@@ -394,7 +395,7 @@ def all_person_shifts(tmp_path, nid):
 
 def delete_roland(tmp_path, nid):
     with db.session(tmp_path, nid) as s:
-        s.delete(s.get(Person, fake_id("per")))
+        s.delete(s.get(Character, fake_id("per")))
 
 
 def test_a_kept_chapter_whose_person_was_deleted_is_still_kept(tmp_path):

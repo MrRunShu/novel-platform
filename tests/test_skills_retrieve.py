@@ -214,14 +214,14 @@ def test_with_skills_puts_the_skills_before_the_task_text(lib):
 # ---- make_query ----
 
 
-def test_make_query_joins_task_genres_and_fields_and_skips_empty_fields():
+def test_make_query_joins_task_tags_and_fields_and_skips_empty_fields():
     query = retrieve.make_query(
-        "提节拍", genres=["悬疑", "都市"], fields=[("作者的话", "写灯塔"), ("卷纲", "  "), ("想法", "")]
+        "提节拍", tags=["悬疑", "都市"], fields=[("作者的话", "写灯塔"), ("卷纲", "  "), ("想法", "")]
     )
     assert query == "提节拍\n题材：悬疑、都市\n作者的话：写灯塔"
 
 
-def test_make_query_without_genres_has_no_genre_line():
+def test_make_query_without_tags_has_no_tag_line():
     assert retrieve.make_query("起草卷纲") == "起草卷纲"
 
 
@@ -229,5 +229,5 @@ def test_make_query_cuts_each_field_and_the_total():
     long = "字" * 1000
     query = retrieve.make_query("任务", fields=[("甲", long), ("乙", long)])
     assert f"甲：{'字' * retrieve.FIELD_CHARS}\n" in query and "字" * (retrieve.FIELD_CHARS + 1) not in query
-    many = retrieve.make_query("任务", genres=["悬疑"], fields=[(f"字段{n}", long) for n in range(10)])
+    many = retrieve.make_query("任务", tags=["悬疑"], fields=[(f"字段{n}", long) for n in range(10)])
     assert len(many) <= retrieve.QUERY_CHARS

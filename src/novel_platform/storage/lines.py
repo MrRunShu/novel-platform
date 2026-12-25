@@ -7,7 +7,7 @@
 待确认（pending）的线、记录不计入任何数：没完、记录数、最近位置都只看已确认的记录。
 
 对外一律是字典，不把 ORM 对象交给上层；root/novel_id 开头的函数各开一个事务，收 Session 的函数
-（lines_of_person、chapter_label 等）给别的存储模块在自己的事务里用。
+（lines_by_person、chapter_label 等）给别的存储模块在自己的事务里用。
 """
 
 from bisect import bisect_left, bisect_right
@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardstore, chapterstore, checks, ids, novels, proposals, timeline
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Chapter, Line, LineEntry, LineRecord, Person, Seed
+from novel_platform.storage.models import Card, Chapter, Character, Line, LineEntry, LineRecord, Seed
 from novel_platform.storage.timeline import Place, Timeline
 
 PENDING = proposals.PENDING
@@ -206,7 +206,7 @@ def _summaries(s: Session, lines: list[Line]) -> dict[str, dict]:
     已确认记录的位置 {chapter_no, card_name, volume_name, label}（没有记录或位置不明是 None）。"没完"、记录数、最近位置、
     最近三条节点、离场章数的算法只在这里：只看已确认的记录；recent_nodes 是最近三条记录在这条线上收没收这条线（布尔），从早到晚；
     absent_chapters 是最后一条已确认记录之后又写完了几章（长线、参照线、已收的线、待确认的线、没有已确认记录的线是 None，不提醒）。
-    list_lines、read_line、lines_of_person 都经过这里，所以每次调用多查一遍已写完章的章序。"""
+    list_lines、read_line、lines_by_person 都经过这里，所以每次调用多查一遍已写完章的章序。"""
     rows = s.execute(
         select(LineEntry.line_id, LineEntry.closes_line, LineRecord)
         .join(LineRecord, LineRecord.id == LineEntry.record_id)
@@ -258,23 +258,22 @@ def _chapter_line_people(s: Session) -> dict[str, set[str]]:
     return out
 
 
-def line_ids_by_person(s: Session) -> dict[str, list[str]]:
-    """人物 id -> 相关的已确认的线 id（按颜色序号）。派系列表上每个人物的线色点。"""
-    serial = dict(s.execute(select(Line.id, Line.serial).where(Line.state == "")).all())
-    out: dict[str, list[str]] = {}
-    for line_id, people in _chapter_line_people(s).items():
-        if line_id in serial:
-            for person_id in people:
-                out.setdefault(person_id, []).append(line_id)
-    return {p: sorted(found, key=serial.__getitem__) for p, found in out.items()}
-
-
-def lines_of_person(s: Session, person_id: str) -> list[dict]:
-    """某个人物相关的已确认的线（线库栏那样的紧凑信息）。"""
-    wanted = [line_id for line_id, people in _chapter_line_people(s).items() if person_id in people]
-    rows = list(s.scalars(select(Line).where(Line.id.in_(wanted), Line.state == "").order_by(Line.serial)))
-    summary = _summaries(s, rows)
-    return [{**_line_dict(r), "open": summary[r.id]["open"]} for r in rows]
+def lines_by_person(s: Session) -> dict[str, list[dict]]:
+    """人物 id -> 相关的已确认的线 [{id, name, open, last_chapter}]，按颜色序号；没有相关的线的人不在里面。"""
+    rows = list(s.scalars(select(Line).where(Line.state == "").order_by(Line.serial)))
+    summary, related = _summaries(s, rows), _chapter_line_people(s)
+    out: dict[str, list[dict]] = {}
+    for line in rows:
+        place = summary[line.id]["last_place"]
+        shown = {
+            "id": line.id,
+            "name": line.name,
+            "open": summary[line.id]["open"],
+            "last_chapter": place["chapter_no"] if place else 0,
+        }
+        for person_id in related.get(line.id, ()):
+            out.setdefault(person_id, []).append(shown)
+    return out
 
 
 # ---- 读 ----
@@ -286,7 +285,7 @@ def list_lines(root: Path, novel_id: str) -> list[dict]:
         rows = list(s.scalars(select(Line).order_by(Line.serial)))
         summary = _summaries(s, rows)
         related = _chapter_line_people(s)
-        names = dict(s.execute(select(Person.id, Person.name)).all())
+        names = dict(s.execute(select(Character.id, Character.name)).all())
         return [
             {
                 **_line_dict(r),

@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from conftest import make_service
 from sqlalchemy import select, text
 
 from novel_platform.errors import InvalidInput
@@ -386,64 +385,6 @@ def test_log_survives_a_restart(tmp_path, nid, vol):
     db.dispose(tmp_path, nid)
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == ""
-
-
-# ---- flow.db ----
-
-
-def flow(root, nid, *statements):
-    with novels.checkpoints(root, nid, novels.FLOW_DB) as conn:
-        out = [conn.execute(s).fetchall() for s in statements]
-        conn.commit()
-    return out
-
-
-def put(thread, checkpoint, blob="01"):
-    return (
-        "INSERT OR REPLACE INTO writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value) "
-        f"VALUES ('{thread}', '', '{checkpoint}', 'k', 0, 'c', 'bytes', X'{blob}')"
-    )
-
-
-def writes(root, nid):
-    return flow(root, nid, "SELECT thread_id, checkpoint_id, value FROM writes ORDER BY 1, 2")[0]
-
-
-def test_flow_changes_are_rewound_including_replaced_rows(tmp_path, nid):
-    flow(tmp_path, nid, put("w", "1"), put("v", "1"))
-    before = writes(tmp_path, nid)
-    with ai(nid):
-        flow(tmp_path, nid, put("w", "1", "02"), put("w", "2"))  # 第一条是 REPLACE
-        flow(tmp_path, nid, "DELETE FROM writes WHERE thread_id = 'v'")
-    assert turns.rewind(tmp_path, nid, ["t1"]) == []
-    assert writes(tmp_path, nid) == before
-
-
-@pytest.mark.parametrize("later", ["另一个会话", "没记下来"])
-def test_flow_pushed_further_is_kept_whole(tmp_path, nid, later):
-    with ai(nid):
-        flow(tmp_path, nid, put("w", "1"), put("v", "1"))
-    if later == "另一个会话":
-        with ai(nid, "t9", "other"):
-            flow(tmp_path, nid, put("w", "2"))
-    else:
-        flow(tmp_path, nid, put("w", "1", "09"))
-    before = [r for r in writes(tmp_path, nid) if r[0] == "w"]
-    kept = turns.rewind(tmp_path, nid, ["t1"])
-    assert [(k["table"], k["key"], k["reason"]) for k in kept] == [
-        ("flow", {"thread_id": "w"}, "这条固定步骤后来又往下走过，整条保留")
-    ]
-    assert writes(tmp_path, nid) == before  # v 那条照退
-
-
-def test_a_real_flow_start_is_rewound(tmp_path):
-    svc, _ = make_service(tmp_path, [])
-    book = svc.create_novel("书")
-    assert svc.pending_flow(book) == {"pending": False}
-    with ai(book):
-        svc.start_flow(book, ["s1"])
-    assert turns.rewind(tmp_path, book, ["t1"]) == []
-    assert svc.pending_flow(book) == {"pending": False}
 
 
 @pytest.mark.parametrize("kind", ["rewrite", "remove"])

@@ -14,7 +14,6 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
-    leave_opening,
     session_rows,
     stored_memory,
     usage_of,
@@ -27,14 +26,13 @@ from langchain_core.outputs import ChatGenerationChunk
 from novel_platform.chat import compress, memory
 from novel_platform.chat.tools import build_tools
 from novel_platform.llm import client, context
-from novel_platform.llm.client import PROMPTS_DIR, load_prompt
-from novel_platform.llm.parsing import parse_guide
+from novel_platform.llm.client import load_prompt
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
 from novel_platform.skills.retrieve import with_skills
-from novel_platform.storage import cardstore, docs, novels, shelf, state, volumestore
+from novel_platform.storage import cardstore, novels, shelf, state, volumestore
+from novel_platform.storage.models import Volume
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 QUESTION = {"id": "q", "header": "走向", "question": "怎么收？", "options": [], "multi": False}
 ASK = ("ask_user", {"type": "question", "card": {"questions": [QUESTION]}})
 
@@ -49,15 +47,9 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
-    leave_opening(svc, nid)
     return svc, nid, fake
-
-
-def write_setting(svc, nid, name, text):
-    found = docs.find_by_name(svc.root, nid, name, svc.categories)
-    docs.write_doc(svc.root, nid, found["id"], text)
 
 
 def chat_requests(fake) -> list[list]:
@@ -135,13 +127,14 @@ def test_volume_chat_keeps_the_system_prompt_and_brings_material_only_when_it_ch
     scope = f"volume:{builders.volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
     list(svc.chat.send(nid, sid, scope, "第一句"))
-    write_setting(svc, nid, "大纲", "改过的大纲")  # 卷材料里有大纲全文
+    with novels.session(svc.root, nid) as s:
+        s.get(Volume, scope.split(":")[1]).tone = "改过的基调"
     list(svc.chat.send(nid, sid, scope, "第二句"))
     list(svc.chat.send(nid, sid, scope, "第三句"))
     first, second, third = chat_requests(fake)
     assert first[0].content == second[0].content == third[0].content
     assert "## 这一卷要用的材料" in said_of(first) and "## 这一卷要用的材料" not in first[0].content
-    assert "## 这一卷要用的材料" in said_of(second) and "改过的大纲" in said_of(second)
+    assert "## 这一卷要用的材料" in said_of(second) and "改过的基调" in said_of(second)
     assert said_of(second).endswith("## 作者说的话\n第二句")
     assert "## 这一卷要用的材料" not in said_of(third)
     show("整卷三轮后的整段请求（看卷材料重带的膨胀）", third)
@@ -183,7 +176,8 @@ def test_every_request_in_a_session_continues_the_previous_one(tmp_path, library
     pending = svc.chat.history(nid, sid)["pending"]
     answer = {"answers": {"q": {"choices": [], "text": "决战收"}}}
     list(svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"]))
-    write_setting(svc, nid, "大纲", "改过的大纲")  # 材料变了也只是接在新的一条消息里
+    with novels.session(svc.root, nid) as s:  # 材料变了也只是接在新的一条消息里
+        s.get(Volume, scope.split(":")[1]).tone = "改过的基调"
     list(svc.chat.send(nid, sid, scope, "再说"))
 
     requests = chat_requests(fake)
@@ -384,7 +378,7 @@ def test_an_old_cache_without_the_new_keys_counts_as_empty():
 
 
 def test_size_counts_only_the_text_and_the_tool_arguments():
-    call = {"name": "read_content", "args": {"ref": "doc:abc"}, "id": "c1", "type": "tool_call"}
+    call = {"name": "read_content", "args": {"ref": "entry:abc"}, "id": "c1", "type": "tool_call"}
     message = AIMessage(
         content=[
             {"type": "thinking", "thinking": "想" * 500},
@@ -393,7 +387,7 @@ def test_size_counts_only_the_text_and_the_tool_arguments():
         tool_calls=[call],
         additional_kwargs={"__gemini_function_call_thought_signatures__": {"c1": "签" * 3000}},
     )
-    assert compress.size(message) == 13
+    assert compress.size(message) == 14
     assert memory.last_material([message]) == ""
 
 
@@ -454,19 +448,17 @@ def test_with_skills_puts_the_skills_before_the_task(library):
 
 
 def test_the_draft_call_puts_its_skills_before_the_material(tmp_path, tmp_path_factory, monkeypatch):
-    from test_drafting import ENGINE, draft_call, draft_inputs, ref_of
+    from test_drafting import OUTLINE, draft_call, draft_inputs
 
     root = tmp_path_factory.mktemp("skills")
     for name in ("松紧循环", "中段燃料"):
         write_skill(root, name, purpose=f"《{name}》的做法正文")
     monkeypatch.setenv("SKILLS_DIR", str(root))
     svc, nid, fake = make(tmp_path, [])
-    fake.script += [draft_call(ref_of(svc, nid, "故事引擎")), ai_message(ENGINE), ai_message("行吗")]
-    list(chat_send(svc, nid, "world", "起草故事引擎"))
+    fake.script += [draft_call(f"outline:{builders.volume(svc.root, nid)}"), ai_message(OUTLINE), ai_message("行吗")]
+    list(chat_send(svc, nid, "world", "起草卷纲"))
     [sent] = draft_inputs(fake)
-    assert sent.startswith("## 要照做的写作技巧\n") and sent.index("《中段燃料》的做法正文") < sent.index(
-        "起草故事引擎"
-    )
+    assert sent.startswith("## 要照做的写作技巧\n") and sent.index("《中段燃料》的做法正文") < sent.index("起草卷纲")
 
 
 def test_the_chapter_bundle_text_starts_with_the_skills_but_the_page_order_stays():
@@ -499,13 +491,13 @@ def _described(tools) -> list[tuple]:
 def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descriptions(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     built = {
-        name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))
+        name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(page)))
         for name, page in _pages(svc, nid).items()
     }
     first, *rest = (_described(tools) for tools in built.values())
     assert all(each == first for each in rest)
     described = dict((name, text) for name, text, _ in first)
-    assert described["set_book"].endswith("只在世界观页能用。")
+    assert described["plan_card_chapters"].endswith("只在故事卡页能用。")
     assert not described["read_content"].endswith("能用。")  # 不受限的不加
 
 
@@ -518,7 +510,5 @@ def test_a_tool_called_on_the_wrong_page_does_nothing_and_says_so(tmp_path):
     assert text.startswith("失败，库里什么都没改：这个页面用不了 set_volume_notes：只在整卷页能用。")
     assert "不要再调它" in text and events == []
     assert volumestore.read_volume_console(svc.root, nid, volume)["tone"] == ""
-    on_card = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["故事卡页"]))}
-    text, _ = on_card["set_book"].func(title="不该改")
-    assert text.startswith("失败，库里什么都没改：这个页面用不了 set_book")
-    assert novels.get_meta(svc.root, nid)["title"] != "不该改"
+    text, _ = on_world["plan_card_chapters"].func()
+    assert text.startswith("失败，库里什么都没改：这个页面用不了 plan_card_chapters")

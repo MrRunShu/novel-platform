@@ -12,7 +12,6 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     checks,
-    docs,
     ids,
     ledger,
     lines,
@@ -21,6 +20,7 @@ from novel_platform.storage import (
     planview,
     proposals,
     seeds,
+    setting_fields,
     timeline,
     units,
 )
@@ -28,10 +28,11 @@ from novel_platform.storage.files import now, stamp
 from novel_platform.storage.models import (
     Card,
     Chapter,
+    Character,
+    Entry,
     Fact,
     Knowing,
     Line,
-    Person,
     Shift,
     Unit,
 )
@@ -57,43 +58,23 @@ def _shift_dict(sh: Shift) -> dict:
     }
 
 
-def _missing_needs(s: Session, needs: list[str]) -> list[str]:
-    """needs 里库里已经没有的 ref（设定、派系、人物被删了，或设定里的那一项被删了）。"""
-    out = []
-    for ref in needs:
-        kind, obj_id, item = docs.parse_need(ref)
-        row = s.get(chapterstore.NEED_MODELS[kind], obj_id)
-        if row is None or (item is not None and not docs.item_exists(row.content, item)):
-            out.append(ref)
-    return out
-
-
 def expand_needs(root: Path, novel_id: str, needs: list[str]) -> list[dict]:
-    """章需要的设定 ref -> [{ref, name}]，给界面显示名字（设定里的一项显示项名）；已经被删掉的跳过（计划警告里会提）。"""
-    out = []
-    for ref in needs:
-        _, obj_id, item = docs.parse_need(ref)
-        try:
-            _, entry = docs.find_object(root, novel_id, obj_id)
-        except NotFound:
-            continue
-        if item is not None and not docs.item_exists(entry["text"], item):
-            continue
-        out.append({"ref": ref, "name": item or entry["name"]})
-    return out
+    """章需要的设定 ref -> [{ref, name}]，给界面显示名字；已经被删掉的跳过（计划警告里会提）。"""
+    with novels.session(root, novel_id) as s:
+        return [{"ref": ref, "name": name} for ref, name in setting_fields.names(s, needs).items()]
 
 
 def _stale_by(s: Session, card: Card, needs: list[str]) -> list[dict]:
-    """规划之后改过的设定 [{name, kind}]：这张卡的章计划里点名要的设定、派系、人物，加卡上对应的人物，
-    其 updated_at 晚于规划落库的时间。设定按整篇算（#项名只当整篇看，Doc 只有整篇的修改时间）；
-    人物的状态、资源改动不动 updated_at，不算。老卡没有 planned_at，不提示。"""
+    """规划之后作者改过的设定 [{name, kind}]：这张卡的章计划里点名要的，加卡上对应的人物。
+    后来记的变化不算改；力量体系没有修改时间，也不算。老卡没有 planned_at，不提示。"""
     if not card.planned_at:
         return []
-    refs_ = dict.fromkeys([*(docs.parse_need(n)[:2] for n in needs), *((docs.PERSON, p) for p in card.people)])
+    refs = dict.fromkeys([*needs, *(ids.make_ref(setting_fields.PERSON, p) for p in card.people)])
     out = []
-    for kind, obj_id in refs_:
-        row = s.get(chapterstore.NEED_MODELS[kind], obj_id)
-        if row is not None and row.updated_at > card.planned_at:
+    for kind, _, obj_id in (ref.partition(":") for ref in refs):
+        model = {setting_fields.ENTRY: Entry, setting_fields.PERSON: Character}.get(kind)
+        row = model and s.get(model, obj_id)
+        if row and row.updated_at > card.planned_at:
             out.append({"name": row.name, "kind": kind})
     return out
 
@@ -105,6 +86,7 @@ def read_plan(root: Path, novel_id: str, card_id: str) -> dict:
     endpoint = card["endpoint"]
     rows = chapterstore.read_card_chapters(root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
     with novels.session(root, novel_id) as s:
+        alive = setting_fields.names(s, [n for c in rows for n in c["needs"]])
         chapters = [
             {
                 **{
@@ -123,7 +105,7 @@ def read_plan(root: Path, novel_id: str, card_id: str) -> dict:
                     )
                 },
                 "check": c["check"],
-                "missing_needs": _missing_needs(s, c["needs"]),
+                "missing_needs": [ref for ref in c["needs"] if ref not in alive],
             }
             for c in rows
         ]
@@ -147,7 +129,7 @@ def _display_planned_resources(s: Session, card_id: str, position: dict[str, int
     人物或章已经没了的跳过。ID 换名字、章换序号只在这一处做。"""
     out = []
     for r in cardstore.card_row(s, card_id).planned_resources:
-        person = s.get(Person, r["person_id"])
+        person = s.get(Character, r["person_id"])
         if person is None or r["chapter_id"] not in position:
             continue
         out.append(
@@ -163,13 +145,6 @@ def _display_planned_resources(s: Session, card_id: str, position: dict[str, int
     return out
 
 
-def planned_resources_of(root: Path, novel_id: str, card_id: str, chapter_id: str) -> list[dict]:
-    """规划出的、发生在这一章的资源变化 [{person_id, resource, kind, chapter_id, note}]（尚未发生，只供写章和写完后对照）。"""
-    with novels.session(root, novel_id) as s:
-        card = cardstore.card_row(s, card_id)
-        return [dict(r) for r in card.planned_resources if r["chapter_id"] == chapter_id]
-
-
 def pending_candidate_lines(root: Path, novel_id: str, card_id: str) -> list[dict]:
     """这张卡规划时建的候选线里仍待确认的 [{id, name, role}]；已被作者批准或拒绝的不在内。"""
     with novels.session(root, novel_id) as s:
@@ -179,7 +154,7 @@ def pending_candidate_lines(root: Path, novel_id: str, card_id: str) -> list[dic
 
 
 def pending_proposals(root: Path, novel_id: str, card_id: str) -> dict:
-    """这张卡名下待确认的 {records, resources, lines} 条数（口径见 proposals.pending_counts），加明细 items（见 proposals.pending_items）。"""
+    """这张卡名下待确认的 {records, settings, lines} 条数（口径见 proposals.pending_counts），加明细 items（见 proposals.pending_items）。"""
     with novels.session(root, novel_id) as s:
         card = cardstore.card_row(s, card_id)
         return {**proposals.pending_counts(s, card.id), "items": proposals.pending_items(s, [], card.id)}
@@ -198,7 +173,7 @@ def pending_lines(root: Path, novel_id: str, card_id: str) -> list[dict]:
 
 
 def chapter_pending_items(root: Path, novel_id: str, card_id: str, chapter_id: str) -> list[dict]:
-    """这一章名下待确认的东西（线记录、因此提出的新线、资源变化），形状见 proposals.pending_items。"""
+    """这一章名下待确认的东西（线记录、因此提出的新线、设定的变化），形状见 proposals.pending_items。"""
     with novels.session(root, novel_id) as s:
         cardstore.card_row(s, card_id)
         chapterstore.chapter_row(s, card_id, chapter_id)
@@ -274,7 +249,7 @@ def _check_person(s: Session, value) -> str | None:
     if value is None:
         return None
     ids.check_id(value, "人物")
-    if s.get(Person, value) is None:
+    if s.get(Character, value) is None:
         raise NotFound("找不到这个人物")
     return value
 
@@ -494,7 +469,7 @@ def _restore_snapshot(s: Session, card: Card) -> None:
         if s.scalar(select(Shift.id).where(Shift.id == sh["id"])) is not None:  # 情节转折点没被清，只把指向的章接回去
             s.execute(update(Shift).where(Shift.id == sh["id"]).values(chapter_id=sh["chapter_id"]))
             continue
-        if sh["person_id"] is not None and s.get(Person, sh["person_id"]) is None:
+        if sh["person_id"] is not None and s.get(Character, sh["person_id"]) is None:
             if sh["kind"] == PERSON:  # 人物状态变化没了人物就没有意义
                 continue
             sh = {**sh, "person_id": None}

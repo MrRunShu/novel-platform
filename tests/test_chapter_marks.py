@@ -1,7 +1,7 @@
 """章页里线的标记：resolve_span 三种状态、chapter_marks、set_span，以及两个 HTTP 路由。"""
 
 import pytest
-from conftest import CAST_GUIDE, PLAN_GUIDE, fake_id
+from conftest import PLAN_GUIDE, fake_id
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -232,7 +232,7 @@ def test_set_span_moves_the_record_on_every_line_it_belongs_to(tmp_path, nid, ch
 
 @pytest.fixture
 def api(tmp_path, nid, chap):
-    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), CAST_GUIDE, plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)))
     base = f"/api/novels/{nid}"
     return client, base, f"{base}/cards/{CA}/chapters/{chap}/marks"
 

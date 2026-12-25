@@ -4,7 +4,7 @@ from unittest.mock import ANY
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeToolChat, ai_message, chat_session, leave_opening
+from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_session
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from test_chat import make as make_chat
@@ -18,9 +18,8 @@ from novel_platform.storage import cardplan, cardstore, chapterstore, shelf
 
 
 def make(tmp_path):
-    svc = Service(tmp_path, FakeModels(lambda: FakeToolChat(script=[])), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeToolChat(script=[])), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
-    leave_opening(svc, nid)
     return svc, nid
 
 

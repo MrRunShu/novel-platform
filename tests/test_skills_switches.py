@@ -1,15 +1,12 @@
-"""开关 skills/switches.py：A 类名单来自 skill_switches.json 的 A 列表，B 类由程序按章的位置判断；题材名单在 novels 里。"""
+"""开关 skills/switches.py：A 类名单来自 skill_switches.json 的 A 列表，B 类由程序按章的位置和这一章的伏笔、收线判断。"""
 
 import json
 
-import pytest
 from conftest import make_service
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.errors import InvalidInput
 from novel_platform.skills import library, switches
-from novel_platform.storage import novels
 
 
 def ctx(**over):
@@ -17,7 +14,7 @@ def ctx(**over):
         "book_chapter_no": 9,
         "chapter_no": 2,
         "is_last": False,
-        "genres": [],
+        "tags": [],
         "plants": False,
         "closes": False,
         "closes_line": False,
@@ -59,38 +56,12 @@ def test_derived_last_chapter_of_card():
 
 
 def test_derived_switches_follow_the_chapters_seeds_and_line_closes():
-    assert switches.derived_switches(ctx(plants=True, genres=["悬疑"])) == ["这一章埋伏笔", "这一章埋伏笔且书是悬疑"]
+    assert switches.derived_switches(ctx(plants=True, tags=["悬疑"])) == ["这一章埋伏笔", "这一章埋伏笔且书是悬疑"]
     assert switches.derived_switches(ctx(closes=True)) == ["这一章收伏笔"]
     assert switches.derived_switches(ctx(closes_line=True)) == ["这一章收线"]
 
 
 def test_derived_mystery_book_adds_misdirection_only_with_foreshadow():
-    got = switches.derived_switches(ctx(plants=True, genres=["悬疑", "升级流"]))
+    got = switches.derived_switches(ctx(plants=True, tags=["悬疑", "升级流"]))
     assert got == ["这一章埋伏笔", "这一章埋伏笔且书是悬疑"]
-    assert switches.derived_switches(ctx(genres=["悬疑"])) == []
-
-
-# ---- 题材名单：从 switches.py 搬到了 novels ----
-
-
-def test_genres_whitelist_is_the_json_list_and_each_call_returns_a_new_list():
-    path = library.PROMPTS_DIR / "genres.json"
-    genres = novels.read_genres_whitelist()
-    assert genres == json.loads(path.read_text(encoding="utf-8")) and "悬疑" in genres
-    genres.append("乱加的")
-    assert "乱加的" not in novels.read_genres_whitelist()
-
-
-def test_genres_endpoint_serves_the_whitelist(tmp_path):
-    client = TestClient(create_app(make_service(tmp_path, ())[0]))
-    assert client.get("/api/genres").json() == novels.read_genres_whitelist()
-
-
-def test_a_genre_outside_the_whitelist_is_still_rejected_and_one_inside_is_kept(tmp_path):
-    client = TestClient(create_app(make_service(tmp_path, ())[0]))
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    with pytest.raises(InvalidInput):
-        novels.set_genres(tmp_path, nid, ["不存在的词"])
-    assert client.put(f"/api/novels/{nid}/genres", json={"genres": ["不存在的词"]}).status_code == 400
-    novels.set_genres(tmp_path, nid, ["悬疑"])
-    assert client.get(f"/api/novels/{nid}").json()["genres"] == ["悬疑"]
+    assert switches.derived_switches(ctx(tags=["悬疑"])) == []

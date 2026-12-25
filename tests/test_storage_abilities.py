@@ -1,4 +1,4 @@
-"""storage/abilities.py：能力与规则整份校验、读写、生成 id。"""
+"""storage/abilities.py：力量体系整份校验、读写、生成 id，AI 的提议按体系各存一份。"""
 
 import copy
 
@@ -20,9 +20,6 @@ def _item(name, **kw):
 def _doc():
     """两层体系：途径 -> 序列（每条途径各写各的），第 3 层"消化程度"共用。"""
     return {
-        "realistic": False,
-        "supernatural": "",
-        "rules": [{"name": "不可违背", "text": "非凡特性守恒"}],
         "systems": [
             {
                 "name": "非凡者",
@@ -45,14 +42,14 @@ def _doc():
 
 def test_empty_book_has_an_empty_document(tmp_path, nid):
     got = abilities.get_abilities(tmp_path, nid)
-    assert got == {"realistic": False, "supernatural": "", "rules": [], "systems": []}
+    assert got == {"systems": []}
 
 
 def test_put_fills_ids_and_get_returns_the_same_document(tmp_path, nid):
     saved = abilities.put_abilities(tmp_path, nid, _doc())
     system = saved["systems"][0]
     path = system["items"][0]
-    nodes = [saved["rules"][0], system, path, *path["children"], *system["layers"][2]["shared_items"]]
+    nodes = [system, path, *path["children"], *system["layers"][2]["shared_items"]]
     new_ids = [n["id"] for n in nodes]
     assert all(len(i) == 12 for i in new_ids) and len(set(new_ids)) == len(new_ids)
     assert abilities.get_abilities(tmp_path, nid) == saved
@@ -92,9 +89,8 @@ def test_predecessor_must_be_a_sibling_by_id(tmp_path, nid):
         (lambda d: d["systems"][0]["items"][0]["children"][0].update(range={"start": 9, "end": 1}), "起点"),
         (lambda d: d["systems"][0].update(layers=[]), "还没有层"),
         (lambda d: d["systems"][0].update(extra=1), "extra"),
-        (lambda d: d["rules"].append({"name": ""}), "name"),
         (lambda d: d["systems"].append({"name": ""}), "name"),
-        (lambda d: d.update(realistic="也许"), "realistic"),
+        (lambda d: d.update(rules=[]), "rules"),  # 规则是条目，不在这里
     ],
 )
 def test_invalid_documents_are_rejected_and_nothing_is_stored(tmp_path, nid, edit, message):
@@ -119,20 +115,13 @@ def test_a_layer_below_a_shared_layer_must_be_shared_too(tmp_path, nid):
 def test_duplicate_ids_are_rejected(tmp_path, nid):
     saved = abilities.put_abilities(tmp_path, nid, _doc())
     dup = copy.deepcopy(saved)
-    dup["rules"][0]["id"] = dup["systems"][0]["id"]
+    dup["systems"][0]["items"][0]["id"] = dup["systems"][0]["id"]
     with pytest.raises(InvalidInput, match="重复"):
         abilities.put_abilities(tmp_path, nid, dup)
     badshape = copy.deepcopy(saved)
-    badshape["rules"][0]["id"] = "../x"
+    badshape["systems"][0]["items"][0]["id"] = "../x"
     with pytest.raises(InvalidInput):
         abilities.put_abilities(tmp_path, nid, badshape)
-
-
-def test_realistic_mode_keeps_everything_that_was_written(tmp_path, nid):
-    doc = _doc()
-    doc.update(realistic=True, supernatural="只有一个会预知的人")
-    saved = abilities.put_abilities(tmp_path, nid, doc)
-    assert saved["realistic"] is True and saved["supernatural"] == "只有一个会预知的人" and saved["systems"]
 
 
 def test_blank_range_unit_falls_back_to_the_default_unit(tmp_path, nid):
@@ -150,3 +139,45 @@ def test_blank_range_unit_falls_back_to_the_default_unit(tmp_path, nid):
         assert saved["systems"][0]["items"][0]["range"]["unit"] == abilities.DEFAULT_UNIT
     doc["systems"][0]["items"][0]["range"]["unit"] = "镑"
     assert abilities.put_abilities(tmp_path, nid, doc)["systems"][0]["items"][0]["range"]["unit"] == "镑"
+
+
+def _rename(system, name):
+    return [{"op": "set", "id": system["id"], "fields": {"name": name}}]
+
+
+def test_proposals_are_kept_per_system_and_accepted_one_by_one(tmp_path, nid):
+    one, two = abilities.put_abilities(tmp_path, nid, {"systems": [{"name": "甲"}, {"name": "乙"}]})["systems"]
+    with novels.session(tmp_path, nid) as s:
+        abilities.propose(s, "改甲", _rename(one, "甲一"))
+        abilities.propose(s, "改乙", _rename(two, "乙一"))
+        abilities.propose(s, "再改甲", _rename(one, "甲二"))  # 同一套只留最新的
+        waiting = {p["system"]["name"]: p["id"] for p in abilities.proposals(s)}
+        assert set(waiting) == {"乙一", "甲二"}
+        abilities.accept(s, waiting["乙一"])
+        assert [x["name"] for x in abilities.read(s)["systems"]] == ["甲", "乙一"]
+        abilities.reject(s, waiting["甲二"])
+        assert abilities.proposals(s) == [] and abilities.read(s)["systems"][0]["name"] == "甲"
+
+
+def test_a_proposal_dies_when_the_author_saves_that_system_and_is_refused_when_it_changed_otherwise(tmp_path, nid):
+    [one] = abilities.put_abilities(tmp_path, nid, {"systems": [{"name": "甲"}]})["systems"]
+    with novels.session(tmp_path, nid) as s:
+        abilities.propose(s, "改甲", _rename(one, "甲一"))
+        abilities.put_system(s, {**one, "text": "作者写的"})
+        assert abilities.proposals(s) == []
+        abilities.propose(s, "改甲", _rename(one, "甲一"))
+        abilities.apply(s, [{"op": "set", "id": one["id"], "fields": {"text": "又改了"}}])
+        with pytest.raises(InvalidInput):
+            abilities.accept(s, abilities.proposals(s)[0]["id"])
+
+
+def test_beside_moves_to_the_sibling_with_that_name_or_number(tmp_path, nid):
+    [system] = abilities.put_abilities(tmp_path, nid, _doc())["systems"]
+    path = system["items"][0]
+    nine, eight = path["children"]
+    fresh, half = system["layers"][2]["shared_items"]
+    at = [system["id"], path["id"], nine["id"], half["id"]]
+    with novels.session(tmp_path, nid) as s:
+        assert abilities.beside(s, at, "刚消化") == [*at[:3], fresh["id"]]
+        assert abilities.beside(s, at, "序列 8 小丑") == [*at[:2], eight["id"]]  # 升了上一层，下面从头来
+        assert abilities.beside(s, at, "没有的") is None

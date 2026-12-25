@@ -13,11 +13,11 @@
     card2 = builders.card(tmp_path, nid, vol, body="# 卡名\n卡纲")   # 要测卷里的卡，写明是哪一卷
     ch = builders.chapter(tmp_path, nid, card)       # 写完的一章
     todo = builders.planned_chapter(tmp_path, nid, card, task="本章任务")
-    who = builders.person(tmp_path, nid, "林默")      # 派系按名字找，没有就建
+    who = builders.person(tmp_path, nid, "林默")      # 人物的 id；势力按名字找，没有就建
     line = builders.line(tmp_path, nid, "主线")
     seed = builders.seed(tmp_path, nid, "墙上的猎枪")
-    place = builders.entry(tmp_path, nid, kinds.PLACE, "灰河镇", intro="一座小镇")   # 设定的新存法：一条设定
-    hero = builders.character(tmp_path, nid, "岑野", tier="主角")                      # 设定的新存法：一个人物
+    place = builders.entry(tmp_path, nid, kinds.PLACE, "灰河镇", intro="一座小镇")   # 一条设定的引用
+    hero = builders.character(tmp_path, nid, "岑野", tier="主角")                      # 一个人物的引用
 
     done = builders.write(svc, nid, card)            # 在后台写下一章并等它结束，看 done.state / done.text / done.done
     with builders.busy_card(svc, nid, card): ...     # 这张卡正有一件大活占着
@@ -28,17 +28,20 @@
 from contextlib import ExitStack
 from pathlib import Path
 
+from sqlalchemy import select
+
 from novel_platform.storage import (
     cardstore,
     chapterstore,
     characters,
-    docs,
     entries,
+    kinds,
     lines,
     novels,
     seeds,
     shelf,
 )
+from novel_platform.storage.models import Entry
 from novel_platform.writing.write_chapter import KIND as WRITE_KIND
 from novel_platform.writing.write_chapter import start_writing
 
@@ -71,11 +74,17 @@ def planned_chapter(root: Path, novel_id: str, card_id: str, task: str = "") -> 
 
 
 def person(root: Path, novel_id: str, name: str = "林默", faction: str = "主角一方", body: str = "") -> str:
-    """一个人物。派系按名字找，没有就建。"""
-    listed = docs.list_docs(root, novel_id, {})
-    found = next((d for d in listed if d["kind"] == docs.FACTION and d["name"] == faction), None)
-    faction_id = (found or docs.create_faction(root, novel_id, faction, {}))["id"]
-    return docs.add_person(root, novel_id, faction_id, {"name": name, "tags": [], "body": body})["id"]
+    """一个人物，返回 id（要引用用 character）。势力按名字找，没有就建；body 是身份和经历。"""
+    with novels.session(root, novel_id) as s:
+        found = s.scalar(select(Entry.id).where(Entry.kind_id == kinds.FACTION, Entry.name == faction))
+        main = f"entry:{found or entries.create(s, kinds.FACTION, faction)}"
+        return characters.create(s, name, main=main, identity=body)
+
+
+def change(root: Path, novel_id: str, person_id: str, column: str, name: str, place: str, **more) -> str:
+    """这个人的一样能力、状态、资源、关系从 place 起变成什么，返回这次变化的 id。place 是章 id 或 setting_changes.OPENING。"""
+    with novels.session(root, novel_id) as s:
+        return characters.record(s, person_id, column, name, place, **more)
 
 
 def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str:
@@ -89,13 +98,13 @@ def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
 
 
 def entry(root: Path, novel_id: str, kind_id: str, name: str = "灰河镇", **cells) -> str:
-    """一条设定（新存法），返回引用 "entry:<id>"。cells 原样交给 entries.create。"""
+    """一条设定，返回引用 "entry:<id>"。cells 原样交给 entries.create。"""
     with novels.session(root, novel_id) as s:
         return f"entry:{entries.create(s, kind_id, name, **cells)}"
 
 
 def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
-    """一个人物（新存法），返回引用 "person:<id>"。cells 原样交给 characters.create。"""
+    """一个人物，返回引用 "person:<id>"。cells 原样交给 characters.create。"""
     with novels.session(root, novel_id) as s:
         return f"person:{characters.create(s, name, **cells)}"
 

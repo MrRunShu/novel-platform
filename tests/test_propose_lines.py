@@ -1,6 +1,7 @@
 """聊天里给卡提线（propose_lines）：校验、一个事务、不进候选线、聊天建议卡（feed）、采纳拒绝，
 以及待确认明细（proposals.pending_items）和章页的 /proposals 与清理、条数共用同一个选取口径。"""
 
+import builders
 import pytest
 from conftest import FakeToolChat, ai_message, chat_send, usable_tools
 from fastapi.testclient import TestClient
@@ -10,7 +11,8 @@ from test_plan_card import book
 from novel_platform import overview
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardplan, cardstore, chapterstore, db, lines, novels, proposals, resources
+from novel_platform.storage import cardplan, cardstore, chapterstore, db, lines, novels, proposals
+from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Card
 
 
@@ -203,8 +205,8 @@ def test_feed_lists_attached_pending_lines_and_adopting_or_rejecting_goes_throug
     a, b = (line_row(tmp_path, nid, n)["id"] for n in "甲乙")
     assert [i["key"] for i in feed] == [a, b]
     base = f"/api/novels/{nid}/pending"
-    assert client.post(f"{base}/{a}/accept").json() == {"ok": True}
-    assert client.post(f"{base}/{b}/reject").json() == {"ok": True}
+    assert client.post(f"{base}/{a}/accept").json()["change_id"]
+    assert client.post(f"{base}/{b}/reject").json()["change_id"]
     assert not [i for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"]
     assert line_row(tmp_path, nid, "甲")["state"] == ""  # 采纳：成了线库里的线，仍挂在卡上
     assert attached(tmp_path, nid, card) == [a]  # 拒绝：线和引用都清掉
@@ -220,7 +222,7 @@ def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
     assert [i["one_line"] for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"] == [
         "改后的作用"
     ]
-    assert client.post(f"/api/novels/{nid}/pending/{a}/accept").json() == {"ok": True}
+    assert client.post(f"/api/novels/{nid}/pending/{a}/accept").json()["change_id"]
     row = line_row(tmp_path, nid, "甲")
     assert (row["state"], row["role"]) == ("", "改后的作用")
 
@@ -254,37 +256,34 @@ def test_candidate_lines_from_planning_are_not_in_the_chat_feed(tmp_path):
 
 
 def pending_world(tmp_path, nid, card):
-    """一张卡、两章：各有待确认的记录、资源变化和新线候选；另一张卡也有一条，不该混进来。"""
+    """一张卡、两章：各有待确认的记录、设定变化和新线候选；另一张卡也有一条，不该混进来。"""
     chapterstore.add_planned_chapter(tmp_path, nid, card)
     chapterstore.add_planned_chapter(tmp_path, nid, card)
     ch1, ch2 = (
         c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
     )
     with db.session(tmp_path, nid) as s:
-        from novel_platform.storage.models import Chapter, Faction, Person
+        from novel_platform.storage.models import Chapter
 
-        s.add(Faction(id="fac000000001", position=1, name="小队"))
-        s.add(Person(id="per000000001", faction_id="fac000000001", position=1, name="罗兰"))
         for chapter in (ch1, ch2):
             s.get(Chapter, chapter).status = chapterstore.DONE
     confirmed = lines.create_line(tmp_path, nid, "旧线", "作用")
     cand = lines.create_line(tmp_path, nid, "新线", "新线的作用", state="pending")
     lines.add_record(tmp_path, nid, confirmed["id"], "原文一", card_id=card, chapter_id=ch1, state="pending")
     lines.add_record(tmp_path, nid, cand["id"], "原文二", card_id=card, chapter_id=ch2, state="pending")
-    res = resources.add_resource(tmp_path, nid, "per000000001", "怀表", state="pending")
-    resources.add_change(tmp_path, nid, res["id"], "获得", card_id=card, chapter_id=ch1, state="pending")
-    return ch1, ch2, cand, res
+    who = builders.person(tmp_path, nid, "罗兰")
+    item = builders.change(tmp_path, nid, who, fields.RESOURCE, "怀表", ch1, pending=True)
+    return ch1, ch2, cand, item
 
 
-def test_pending_items_describe_lines_records_and_resource_changes_by_chapter(tmp_path):
+def test_pending_items_describe_lines_records_and_setting_changes_by_chapter(tmp_path):
     _, nid, _, card, _ = book(tmp_path)
-    ch1, ch2, cand, res = pending_world(tmp_path, nid, card)
+    ch1, ch2, cand, _ = pending_world(tmp_path, nid, card)
     first = cardplan.chapter_pending_items(tmp_path, nid, card, ch1)
     assert [(i["kind"], i["name"], i["tag"], i["text"]) for i in first] == [
         ("record", "旧线", "", "原文一"),
-        ("resource", "罗兰 · 怀表", "获得", "持有"),
+        ("setting", "罗兰 · 怀表", "资源", "持有"),
     ]
-    assert first[1]["id"] == res["id"]  # 新资源还待确认：采纳、拒绝认资源，变化跟着走
     second = cardplan.chapter_pending_items(tmp_path, nid, card, ch2)
     assert [(i["kind"], i["name"], i["text"]) for i in second] == [
         ("line", "新线", "新线的作用"),
@@ -302,11 +301,11 @@ def test_items_counts_and_cleanup_agree_on_what_belongs_to_a_chapter(tmp_path):
         every = proposals.pending_items(s, [], card)
         assert proposals.pending_counts(s, card) == {
             k: sum(i["kind"] == kind for i in every)
-            for k, kind in (("records", "record"), ("resources", "resource"), ("lines", "line"))
+            for k, kind in (("records", "record"), ("settings", "setting"), ("lines", "line"))
         }
         ids_in_ch2 = {i["id"] for i in proposals.pending_items(s, [ch2])}
-    resources.clear_chapter_proposals(tmp_path, nid, ch2)  # 重写第 2 章：它名下的待确认东西清掉
     with novels.session(tmp_path, nid) as s:
+        proposals.drop_proposals(s, [ch2])  # 重写第 2 章：它名下的待确认东西清掉
         left = {i["id"] for i in proposals.pending_items(s, [], card)}
         assert not ids_in_ch2 & left  # 明细里属于第 2 章的，清理都清了
         assert [i["name"] for i in proposals.pending_items(s, [ch1])] == ["旧线", "罗兰 · 怀表"]  # 第 1 章的没动
@@ -318,7 +317,7 @@ def test_card_proposals_route_carries_items_and_the_chapter_route_filters_one_ch
     client = TestClient(create_app(svc))
     base = f"/api/novels/{nid}/cards/{card}"
     got = client.get(f"{base}/proposals").json()
-    assert (got["records"], got["resources"], got["lines"]) == (2, 1, 1) and len(got["items"]) == 4
+    assert (got["records"], got["settings"], got["lines"]) == (2, 1, 1) and len(got["items"]) == 4
     assert len(client.get(f"{base}/chapters/{ch1}/proposals").json()) == 2
     assert len(client.get(f"{base}/chapters/{ch2}/proposals").json()) == 2
     assert client.get(f"{base}/chapters/nosuchchap00/proposals").status_code == 404

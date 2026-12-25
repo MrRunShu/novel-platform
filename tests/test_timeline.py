@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, plan_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -16,13 +16,14 @@ from novel_platform.storage import (
     ledger,
     lines,
     novels,
-    resources,
     seeds,
+    setting_view,
     shelf,
     timeline,
     turns,
     volumestore,
 )
+from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import bundle as bundle_mod
@@ -91,14 +92,14 @@ def test_the_absent_count_of_a_line_counts_written_chapters_of_loose_cards_too(t
     assert row["last_place"] == {"chapter_no": 1, "card_name": "甲", "volume_name": "", "label": "甲·全书第 1 章"}
 
 
-def test_seeds_states_resources_and_the_ledger_all_place_things_in_loose_cards(tmp_path):
+def test_seeds_setting_changes_and_the_ledger_all_place_things_in_loose_cards(tmp_path):
     nid, cards, chapters, volume = _mixed(tmp_path)
     who = builders.person(tmp_path, nid, "林默")
     builders.line(tmp_path, nid, "旧事", role="")
     seeds.add_seed(tmp_path, nid, "丙里埋的", chapter_id=chapters["丙"])
     seeds.add_seed(tmp_path, nid, "乙里埋的", chapter_id=chapters["乙"])
-    resources.set_state(tmp_path, nid, who, "立场", "中立", chapter_id=chapters["甲"])
-    resources.set_state(tmp_path, nid, who, "立场", "敌对", chapter_id=chapters["丙"])
+    for name, value in (("甲", "序列 9"), ("丙", "序列 7")):
+        builders.change(tmp_path, nid, who, fields.ABILITY, "序列", chapters[name], value=value)
 
     listed = seeds.list_seeds(tmp_path, nid)
     assert [(x["what"], x["chapter_label"], x["volume_id"]) for x in listed] == [
@@ -107,10 +108,9 @@ def test_seeds_states_resources_and_the_ledger_all_place_things_in_loose_cards(t
     ]
     with novels.session(tmp_path, nid) as s:
         assert lines.chapter_label(s, chapters["丙"]) == "第 3 章"
-    before_b = resources.current_states(tmp_path, nid, who, before_chapter=chapters["乙"])
-    assert [(x["item"], x["value"]) for x in before_b] == [("立场", "中立")]  # 丙里的变化还没发生
-    before_c = resources.current_states(tmp_path, nid, who, before_chapter=chapters["丙"])
-    assert [(x["item"], x["value"], x["label"]) for x in before_c] == [("立场", "中立", "第 1 章")]
+        for name in ("乙", "丙"):  # 丙里的变化还没发生
+            [person] = setting_view.read(s, setting_view.WRITE, timeline.before_chapter(chapters[name])).people
+            assert [(i["name"], i["value"]) for i in person["items"]] == [("序列", "序列 9")]
 
 
 def test_the_ledger_orders_who_knows_what_by_the_story_even_outside_volumes(tmp_path):
@@ -216,7 +216,7 @@ CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 
 def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(tmp_path):
     model = FakeChat(responses=[plan_reply(2), CHAPTER, "罗兰入席。"])
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
     client = TestClient(create_app(svc))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
 
@@ -237,7 +237,7 @@ def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(t
 
 def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_holds_it(tmp_path, fake_embedder):
     """「全书第一章」按全书章号判断：书下的卡的第一章算，卷里的卡排在它后面就不算。"""
-    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     loose = builders.card(tmp_path, nid)
     in_volume = builders.card(tmp_path, nid, builders.volume(tmp_path, nid))
@@ -245,9 +245,7 @@ def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_h
     later = builders.planned_chapter(tmp_path, nid, in_volume, task="进卷")
 
     def switches(card_id, chapter_id):
-        made = bundle_mod.assemble_bundle(
-            tmp_path, nid, card_id, chapter_id, guide=svc.chapter_task, categories=svc.categories
-        )
+        made = bundle_mod.assemble_bundle(tmp_path, nid, card_id, chapter_id, guide=svc.chapter_task)
         return made["derived_switches"]
 
     assert "全书第一章" in switches(loose, first)

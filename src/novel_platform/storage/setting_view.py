@@ -23,7 +23,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
@@ -80,19 +80,32 @@ class Settings:
         return "\n\n".join(setting_text.whole(x) for x in self.full(refs))
 
 
-def read(s: Session, who: str, moment: Moment) -> Settings:
+def _columns(model):
+    """只读不改的几张表按行取，不建对象：聊天、写章每次都要读全书的，几千行时差出一倍。"""
+    return select(*model.__table__.columns)
+
+
+def read(s: Session, who: str, moment: Moment, items_of: list[str] | None = None) -> Settings:
     """who 是 AUTHOR、PLAN、CHECK、WRITE；moment 是 timeline 的 OPENING、before_chapter(章)、after_chapter(章)，
-    页面另可用 LATEST（不截断）。写第 N 章用 before_chapter：那一章才出场的人和东西看得到，那一章里的变化还没发生。"""
+    页面另可用 LATEST（不截断）。写第 N 章用 before_chapter：那一章才出场的人和东西看得到，那一章里的变化还没发生。
+    items_of 是要看哪几个人物的能力、状态、资源、关系（引用），其余人物的 items 是空的；不给是全部。书写长了，变化大半都在这里，
+    只要名单、只要几个人的就别全读。"""
     if who not in _HIDDEN_CELLS:
         raise InvalidInput("不知道是给谁看的")
     if moment == LATEST and who != AUTHOR:
         raise InvalidInput("给 AI 看的设定必须说清是哪一章的")
-    return _Reading(s, who, moment).settings()
+    return _Reading(s, who, moment, items_of).settings()
 
 
 class _Reading:
-    def __init__(self, s: Session, who: str, moment: Moment) -> None:
+    def __init__(self, s: Session, who: str, moment: Moment, items_of: list[str] | None) -> None:
         self.s, self.who, self.moment = s, who, moment
+        self.items = _columns(PersonItem)
+        self.said = _columns(SettingChange)
+        if items_of is not None:
+            self.items = self.items.where(PersonItem.person_id.in_([ids.id_of(ref) for ref in items_of]))
+            wanted = self.items.with_only_columns(PersonItem.id)
+            self.said = self.said.where(or_(SettingChange.item_id.is_(None), SettingChange.item_id.in_(wanted)))
         self.order = Timeline(s)
         self._sort_changes()
 
@@ -103,7 +116,7 @@ class _Reading:
         self.changes = defaultdict(list)  # (谁的 id, 哪一栏) -> 那时候已经发生、点过头的变化，按先后
         self.waiting = defaultdict(list)  # 谁的 id -> 没点头的、没填位置的变化里他该看到的
         self.unborn = set()  # 那时候还没有的条目、小规则、人物的 id
-        rows = list(self.s.scalars(select(SettingChange).order_by(SettingChange.created)))
+        rows = list(self.s.execute(self.said.order_by(SettingChange.created)))
         if self.who == AUTHOR:
             for change in rows:
                 if change.state or change.place == setting_changes.UNSET:
@@ -213,7 +226,7 @@ class _Reading:
 
     def _rules(self) -> dict[str, list[EntryRule]]:
         out = defaultdict(list)
-        for rule in self.s.scalars(select(EntryRule).order_by(EntryRule.position)):
+        for rule in self.s.execute(_columns(EntryRule).order_by(EntryRule.position)):
             if rule.id not in self.unborn and not (rule.state and self.who in (WRITE, CHECK)):
                 out[rule.entry_id].append(rule)
         return out
@@ -235,7 +248,7 @@ class _Reading:
 
     def _items(self) -> dict[str, list[dict]]:
         out = defaultdict(list)
-        for row in self.s.scalars(select(PersonItem).order_by(PersonItem.created)):
+        for row in self.s.execute(self.items.order_by(PersonItem.created)):
             if shown := self._item(row):
                 out[row.person_id].append(shown)
         return out
@@ -250,7 +263,7 @@ class _Reading:
             there = there and not now["ended"]
         if not there and not self.waiting[row.id]:
             return None
-        out = {"ref": fields.ref_of(row), "id": row.id, "column": row.column}
+        out = {"ref": ids.make_ref(fields.ITEM, row.id), "id": row.id, "column": row.column}
         if row.column == fields.RELATION:
             to = self._links([ids.make_ref(fields.PERSON, row.to_person_id)])
             if not to:
@@ -288,7 +301,7 @@ class _Reading:
             return node
         if isinstance(node, list):
             return [self._plain(x) for x in node]
-        return _MARK.sub(self._name_of, node) if isinstance(node, str) else node
+        return _MARK.sub(self._name_of, node) if isinstance(node, str) and "[[" in node else node
 
     def _name_of(self, mark: re.Match) -> str:
         """写章只认它看得到的名字：看不到的、已经删了的都不能露出来，标记里存的旧名字也不行。"""

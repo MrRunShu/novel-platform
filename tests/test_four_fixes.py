@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, plan_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -26,7 +26,7 @@ def _card_row(root, nid, card_id):
 
 @pytest.fixture
 def pending_card(tmp_path):
-    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), GUIDE, plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     card_id = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card_id, "# 新卡\n\n## 核心\n\n旧核心\n\n正文", source="ai", pending="new")
@@ -69,7 +69,7 @@ BODY = "# 入山\n\n## 核心\n\n旧核心\n\n## 故事介绍\n\n旧介绍\n\n##
 
 def _replan_book(tmp_path, responses):
     model = FakeChat(responses=list(responses))
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, BODY)
@@ -89,7 +89,7 @@ def test_replanning_replaces_only_the_story_section_and_rejecting_restores_the_b
 def test_a_story_section_the_author_edited_is_not_overwritten(tmp_path):
     svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
     mine = BODY.replace("旧介绍", "我改的介绍")
-    changes.apply_write(tmp_path, nid, f"card:{card}", mine, "user", svc.categories)
+    changes.apply_write(tmp_path, nid, f"card:{card}", mine, "user")
     assert "story" in _card_row(tmp_path, nid, card)[1]
     svc.plan_card_chapters(nid, card)
     assert mdsections.section_text(cardstore.read_card(tmp_path, nid, card)["body"], "故事介绍") == "我改的介绍"
@@ -98,8 +98,8 @@ def test_a_story_section_the_author_edited_is_not_overwritten(tmp_path):
 def test_only_a_real_change_to_the_story_section_marks_it_as_the_authors(tmp_path):
     svc, nid, card, _ = _replan_book(tmp_path, [])
     ref = f"card:{card}"
-    changes.apply_write(tmp_path, nid, ref, BODY.replace("旧核心", "改了核心"), "user", svc.categories)
-    changes.apply_write(tmp_path, nid, ref, BODY.replace("旧介绍", "AI 改的介绍"), "ai", svc.categories)
+    changes.apply_write(tmp_path, nid, ref, BODY.replace("旧核心", "改了核心"), "user")
+    changes.apply_write(tmp_path, nid, ref, BODY.replace("旧介绍", "AI 改的介绍"), "ai")
     assert "story" not in _card_row(tmp_path, nid, card)[1]  # 没动介绍、或不是作者写的，都不算
 
 

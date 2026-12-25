@@ -17,7 +17,7 @@ from novel_platform.llm.parsing import TITLE_MAX, parse_card_plan, parse_title
 # ---- parse_card_plan：规划回复 -> cardplan.replace_plan 的入参 ----
 
 ROSTER = {
-    "设定": {"黑森林": f"doc:{fake_id('forest')}", "主角派系": f"faction:{fake_id('hero')}"},
+    "设定": {"黑森林": f"entry:{fake_id('forest')}", "主角一方": f"entry:{fake_id('hero')}"},
     "人物": {"罗兰": f"person:{fake_id('roland')}", "老陈（甲派）": f"person:{fake_id('chen1')}"},
     "线": {"黑森林的秘密": fake_id("secret")},
     "资源": {"罗兰": ["银币"]},

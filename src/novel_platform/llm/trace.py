@@ -2,7 +2,7 @@
 记到哪个文件：属于某一次活（Job，比如写一章）的记进这次活自己的文件（轨迹/，见 storage/state.py）；其余的是聊天对话本身，
 记进对话的会话文件（见 storage/transcript.py）。聊天里发起的活放在那个对话名下，会话文件里有一行 subtask 指过去。
 模型调用（request：系统提示词、全部消息、工具定义、回复、用量；长内容按指纹存一次）和工具执行（tool）页面要看（见
-storage/requests.py），一直记。其余的（停止、技巧检索、页面操作、流程暂停……）只给排查，环境变量 NOVEL_TRACE=0 关掉。
+storage/requests.py），一直记。其余的（停止、技巧检索、页面操作……）只给排查，环境变量 NOVEL_TRACE=0 关掉。
 写失败只记日志，不影响功能。
 
 模型和工具这两种靠 langchain 回调记，和用量统计挂在同一处（Service.callbacks_for），各调用点不用管。
@@ -84,7 +84,7 @@ def enabled() -> bool:
 
 def current_session() -> str:
     """现在是哪个聊天对话在干活；认不出是空串（没带对话的页面请求、后台线程）。
-    聊天工具里从 langchain 放在上下文变量里的运行配置认，固定步骤和页面按钮从正在记的那次改动认。"""
+    聊天工具里从 langchain 放在上下文变量里的运行配置认，页面按钮从正在记的那次改动认。"""
     change = changelog.current()
     return ensure_config().get("metadata", {}).get(SESSION_KEY, "") or (change.session_id if change else "")
 
@@ -163,10 +163,9 @@ AI_ROUTES = (
     _CARD + "/chapters/write",
     _CARD + "/chapters/{chapter_id}/update/retry",
     _NOVEL + "/jobs/{job_id}/resume",
-    _NOVEL + "/abilities/proposal/accept",
-    _NOVEL + "/abilities/proposal/reject",
     _NOVEL + "/pending/{obj_id}/accept",
     _NOVEL + "/pending/{obj_id}/reject",
+    _NOVEL + "/world/decide",
 )
 _AI_PATH = re.compile("|".join(re.sub(r"\{\w+\}", "[^/]+", path) for path in AI_ROUTES))
 

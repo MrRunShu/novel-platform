@@ -25,6 +25,8 @@ def edit(s: Session, ref: str, changed: dict) -> None:
     后来变过的就改最近那一次变成的，没变过就改开场的。"""
     found = _target(s, ref)
     cells = fields.check(s, type(found), changed)
+    if found.state == "" and _same(s, found, cells):  # 点了保存却什么都没改，不算改过
+        return
     fields.settle(s, found)
     last = {c.field: c for c in setting_changes.confirmed(s, found)}
     for field, value in cells.items():
@@ -32,6 +34,11 @@ def edit(s: Session, ref: str, changed: dict) -> None:
             last[field].value = value
         else:
             setattr(found, field, value)
+
+
+def _same(s: Session, found: Entry | Character, cells: dict) -> bool:
+    now = {c.field: c.value for c in setting_changes.confirmed(s, found)}
+    return all(now.get(field, getattr(found, field)) == value for field, value in cells.items())
 
 
 def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = None) -> None:

@@ -1,22 +1,9 @@
-// 节点页的 ref：world、doc:<设定id>、faction:<派系id>、person:<人物id>，和 category:<类别名>（最后一种只在前端用）。
-// ref 里有冒号，进路径前要编码。
+// 节点页的 ref 目前只有 world。
 export const nodePath = (novelId, ref) => `/n/${encodeURIComponent(novelId)}/node/${encodeURIComponent(ref)}`;
 
-export const objectRef = (kind, id) => `${kind}:${id}`;
-
-// ref 是路由已经解过一次码的：不能再解码。认不得的（旧链接里按名字的 ref 会被当成找不到的 id）由页面回退
-export function parseNodeRef(ref) {
-  if (ref === "world") return { kind: "world" };
-  const [kind, ...rest] = ref.split(":");
-  const tail = rest.join(":");
-  if (kind === "category") return { kind, name: tail };
-  if (kind === "doc" || kind === "faction" || kind === "person") return { kind, id: tail };
-  return { kind: "unknown" };
-}
-
-// 后端自动写的改动说明里会带 ref（"修改了 doc:ab12"）；界面不显示 id，换成这一种对象的名称
-const REF_WORD = { doc: "设定", faction: "派系", person: "人物", card: "故事卡", chapter: "章", outline: "卷纲" };
-export const hideRefs = (text) => text.replace(/\s?\b(doc|faction|person|card|chapter|outline):[0-9a-z]+/g, (_, kind) => REF_WORD[kind]);
+// 后端自动写的改动说明里会带 ref（"修改了 entry:ab12"）；界面不显示 id，换成这一种对象的名称
+const REF_WORD = { entry: "设定", person: "人物", system: "力量体系", card: "故事卡", chapter: "章", outline: "卷纲" };
+export const hideRefs = (text) => text.replace(/\s?\b(entry|person|system|card|chapter|outline):[0-9a-z]+/g, (_, kind) => REF_WORD[kind]);
 
 export const overviewRoute = (novelId) => `/n/${encodeURIComponent(novelId)}`;
 
@@ -53,15 +40,6 @@ export function writeRoute(novelId, cardRef, idea = "") {
   return `${cardRoute(novelId, cardId)}?${query}`;
 }
 
-// 点人物状态、资源的等级跳到"能力与规则"那份设定，带上引用路径（体系 id,项 id,…，末尾可以是数）；页面据此圈出那一级
-export const abilityPath = (novelId, docId, ref) => `${nodePath(novelId, objectRef("doc", docId))}?path=${ref.map((x) => encodeURIComponent(x)).join(",")}`;
-
-// abilityPath 的逆：地址里的 path -> 引用数组（纯数字的段还原成数）；没有或为空返回 null
-export const parseAbilityRef = (text) => {
-  const parts = String(text ?? "").split(",").filter(Boolean);
-  return parts.length ? parts.map((p) => (/^\d+(\.\d+)?$/.test(p) && p.length < 32 ? Number(p) : p)) : null;
-};
-
 export const worldRoute = (novelId) => nodePath(novelId, "world");
 
 // 后端给的下一步动作（总览横幅、聊天确认卡）对应的前端路由；没有目标或认不得的动作（dismiss 等）返回 null
@@ -71,19 +49,7 @@ export async function actionRoute({ action, target }, novelId) {
       return target?.replace(/^#/, "") || null; // 后端给的是 "#/n/..."，router 要不带 # 的
     case "write_chapter":
       return target ? writeRoute(novelId, target) : null;
-    case "start_worldbuild":
-      return worldRoute(novelId);
     default:
       return null;
   }
-}
-
-// 文档列表按类别分组，类别名和顺序都来自后端
-export function groupByCategory(docs) {
-  const byName = new Map();
-  for (const d of docs) {
-    if (!byName.has(d.category)) byName.set(d.category, []);
-    byName.get(d.category).push(d);
-  }
-  return [...byName].map(([name, items]) => ({ name, items }));
 }

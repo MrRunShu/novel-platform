@@ -1,5 +1,5 @@
-"""写完后更新：模型读刚写完的一章，提出线上的记录、资源变化、新线候选，校验后一律以待确认（pending）落库，
-作者在线库页、人物页采纳或拒绝才算数。仿 annotate.py：拼输入、调模型、写盘都在 propose_updates 一处。
+"""写完后更新：模型读刚写完的一章，提出线上的记录、人物和设定的变化、新线候选，校验后一律以待确认（pending）落库，
+作者在线库页、世界观页采纳或拒绝才算数。仿 annotate.py：拼输入、调模型、写盘都在 propose_updates 一处。
 
 propose_for_chapter 是对外的一个入口：写完一章和章页上的"重试"都走它；失败不挡写章，原因记在章上（chapters.update_error）。
 propose_updates 自己保证"要么全落库、要么一条都不留"。
@@ -12,14 +12,30 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from langchain_core.language_models import BaseChatModel
+from sqlalchemy.orm import Session
 
 from novel_platform.errors import NovelPlatformError
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import parse_line_update
+from novel_platform.llm.parsing import ENTRY_CELLS, ITEM_COLUMNS, PERSON_CELLS, parse_line_update
 from novel_platform.planning import plan_card
 from novel_platform.stopping import Stopped
-from novel_platform.storage import cardplan, chapterstore, ledger, lines, novels, resources, seeds
+from novel_platform.storage import (
+    cardplan,
+    cardstore,
+    chapterstore,
+    characters,
+    ids,
+    kinds,
+    ledger,
+    lines,
+    novels,
+    seeds,
+    setting_changes,
+    setting_view,
+    timeline,
+)
+from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Seed
 
 if TYPE_CHECKING:
@@ -27,7 +43,7 @@ if TYPE_CHECKING:
 
 _BLOCK = "写后更新"
 _UNKNOWN_ERROR = "更新失败，请稍后重试"
-_NOTHING = {"records": 0, "resources": 0, "lines": 0}
+_NOTHING = {"records": 0, "settings": 0, "lines": 0}
 Saving = Callable[[], AbstractContextManager]  # 包着写库的那一段；不在后台活里就什么都不包
 _log = logging.getLogger(__name__)
 
@@ -77,7 +93,7 @@ def _mark_planted_seeds(root: Path, novel_id: str, chapter_id: str, result: dict
 
 def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, result: dict, names: dict) -> dict:
     """校验过的提议落库，全部是待确认（计划伏笔写出来了只是把伏笔标成已埋，见 _mark_planted_seeds）。
-    返回 {records, resources, lines} 各提了几条（lines 只数这次新建的）。"""
+    返回 {records, settings, lines} 各提了几条（lines 只数这次新建的）。"""
     made: dict[str, str] = {}
     close_ids = names.get("伏笔", {}).get("close", {})
     candidates, created = _candidate_ids(root, novel_id, result["new_lines"])
@@ -110,26 +126,80 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
                 record["id"],
                 [(i, lines.KEEP, close_ids.get(r["closes_seed"]), r["closes_line"]) for i, r in zip(line_ids, group)],
             )
-    for c in result["resource_changes"]:
-        person_id = names["人物"][c["person"]].partition(":")[2]
-        resource_id = resources.ensure_resource(root, novel_id, person_id, c["resource"])
-        resources.add_change(
-            root,
-            novel_id,
-            resource_id,
-            c["kind"],
-            result=c["result"],
-            card_id=card_id,
-            chapter_id=chapter_id,
-            note=c["note"],
-            state=lines.PENDING,
-        )
+    with novels.session(root, novel_id) as s:
+        for c in result["changes"]:
+            _record_change(s, c, chapter_id, names, _span(body, c["quote"]))
     if result.get("seed_check") and names.get("伏笔"):
         _mark_planted_seeds(root, novel_id, chapter_id, result, names, made)
     if written := [c for c in result["knowing_check"] if c["written"]]:
         with novels.session(root, novel_id) as s:
             ledger.mark_done(s, chapter_id, written)
-    return {"records": len(groups), "resources": len(result["resource_changes"]), "lines": created}
+    return {"records": len(groups), "settings": len(result["changes"]), "lines": created}
+
+
+def _record_change(s: Session, c: dict, chapter_id: str, names: dict, span: tuple) -> None:
+    """模型提的一次变化记成待确认的。"""
+    why = {"why": c["why"], "quote": c["quote"], "span": span}
+    column, person = c["column"], names["人物"].get(c["who"], "")
+    if column in ITEM_COLUMNS:
+        name = ids.id_of(names["人物"][c["name"]]) if column == fields.RELATION else c["name"]
+        said = {"value": c["to"] or None, "delta": c["delta"], "good": c["good"], "ended": c["ended"] or None}
+        said = {cell: x for cell, x in said.items() if x is not None}
+        characters.record(s, ids.id_of(person), column, name, chapter_id, pending=True, **said, **why)
+        return
+    ref, cell = (
+        (names["设定"][c["who"]], ENTRY_CELLS[column]) if column in ENTRY_CELLS else (person, PERSON_CELLS[column])
+    )
+    value = names["势力"][c["to"]] if cell == "main" else c["to"]
+    setting_changes.add(s, ref, cell, chapter_id, pending=True, value=value, **why)
+
+
+def _material(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str) -> dict:
+    """这一章开始之前的设定：{settings 提到的几样的全文, others 其余的名字, names 名字对引用的几张表}。
+    正文里出现了名字的、计划点了名的、这张卡上的人都算提到。"""
+    needs = chapterstore.read_chapter(root, novel_id, chapter_id)["needs"]
+    people = cardstore.read_card(root, novel_id, card_id)["people"]
+    asked = {*needs, *(ids.make_ref(fields.PERSON, p) for p in people)}
+    with novels.session(root, novel_id) as s:
+        view = setting_view.read(s, setting_view.CHECK, timeline.before_chapter(chapter_id))
+    named = plan_card.labels([*view.entries, *view.people])
+    things = {x["ref"]: x for x in [*view.entries, *view.people]}
+    told = [ref for ref, x in things.items() if ref in asked or x["name"] in body]
+    return {
+        "settings": view.text(told),
+        "others": [label for ref, label in named.items() if ref not in told],
+        "names": {
+            "人物": {named[p["ref"]]: p["ref"] for p in view.people},
+            "设定": {named[e["ref"]]: e["ref"] for e in view.entries},
+            "势力": {named[e["ref"]]: e["ref"] for e in view.entries if e["kind_id"] == kinds.FACTION},
+            "各项": {named[p["ref"]]: _items_of(p, named) for p in view.people},
+        },
+    }
+
+
+def _items_of(person: dict, named: dict[str, str]) -> dict[str, list[str]]:
+    out = {column: [] for column in ITEM_COLUMNS}
+    for item in person["items"]:
+        out[item["column"]].append(named[item["to"]["ref"]] if "to" in item else item["name"])
+    return out
+
+
+def _planned_changes(root: Path, novel_id: str, card_id: str, chapter_id: str) -> list[str]:
+    """计划里这一章人物、资源的变化，一句一条。"""
+    plan = cardplan.read_plan(root, novel_id, card_id)
+    shifts = [x for x in plan["shifts"] if x["kind"] == cardplan.PERSON and x["chapter_id"] == chapter_id]
+    with novels.session(root, novel_id) as s:
+        names = fields.names(s, [ids.make_ref(fields.PERSON, x["person_id"]) for x in shifts if x["person_id"]])
+    said = [
+        f"{names[ref]}：{x['before']} → {x['after']}"
+        for x in shifts
+        if (ref := ids.make_ref(fields.PERSON, x["person_id"] or "")) in names
+    ]
+    return said + [
+        f"{r['person']}{r['kind']}{r['resource']}" + (f"：{r['note']}" if r["note"] else "")
+        for r in plan["planned_resources"]
+        if r["chapter_id"] == chapter_id
+    ]
 
 
 def propose_updates(
@@ -139,14 +209,13 @@ def propose_updates(
     chapter_id: str,
     body: str,
     model: BaseChatModel,
-    categories: dict[str, str],
     saving: Saving = nullcontext,
 ) -> dict:
-    """让模型读这一章正文，提出线记录、资源变化、新线候选并以待确认落库，返回 {records, resources, lines} 条数。
-    body 是正文（不含标题行），记录的位置按它算。输入由程序从库里拼：本章计划的线和资源变化、线库、人物名单。
+    """让模型读这一章正文，提出线记录、人物和设定的变化、新线候选并以待确认落库，返回 {records, settings, lines} 条数。
+    body 是正文（不含标题行），记录的位置按它算。输入由程序从库里拼：本章计划的线和变化、线库、这一章提到的人物和设定。
     saving 包着落库那一段（后台活传 job.saving：活已经被收走就写不进）。
     格式不合格重问最多 2 次（沿用 ask）；调用失败、落库失败向上抛，调用方只记日志。"""
-    book = plan_card.roster(root, novel_id, categories)
+    material = _material(root, novel_id, card_id, chapter_id, body)
     library, confirmed = plan_card.line_library(root, novel_id, for_update=True)  # 参照线不写进正文，不给模型看
     chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter_id)
     line_names = {line_id: name for name, line_id in confirmed.items()}
@@ -155,17 +224,13 @@ def propose_updates(
         for u in chapterstore.read_chapter(root, novel_id, chapter_id)["lines"]
         if u["line_id"] in line_names
     ]
-    planned_resources = resources.chapter_resources(
-        root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id)
-    )
     pending = cardplan.pending_candidate_lines(root, novel_id, card_id)
     planned_knowings = ledger.planned_for_chapter(
         root, novel_id, chapter_id
     )  # None：书里没有参照线，账本不启用，输入没有这一段，模型写的「知情对照」也不采用
     names = {
-        "人物": {e["label"]: e["ref"] for e in book["people"]},
+        **material["names"],
         "待批线": {x["name"]: x["id"] for x in pending},
-        "资源": {e["label"]: [r["name"] for r in e["resources"]] for e in book["people"]},
         "线": confirmed,
         "伏笔": {
             "plant": {
@@ -181,9 +246,10 @@ def propose_updates(
     text = context.line_update_input(
         body=body,
         planned_lines=planned_lines,
-        planned_resources=planned_resources,
+        planned_changes=_planned_changes(root, novel_id, card_id, chapter_id),
         library=library,
-        people=book["people"],
+        settings=material["settings"],
+        others=material["others"],
         pending_lines=pending,
         planned_seeds={
             "plant": chapter_seeds["plant"],
@@ -212,11 +278,11 @@ def propose_for_chapter(
     model: BaseChatModel,
     saving: Saving = nullcontext,
 ) -> tuple[dict, str]:
-    """对一章做写完后更新并把结果记在章上，返回 ({records, resources, lines}, 失败原因)；成功时原因是空串。
+    """对一章做写完后更新并把结果记在章上，返回 ({records, settings, lines}, 失败原因)；成功时原因是空串。
     不抛错：失败的原因存进 update_error，章页据此显示"更新失败"和重试（成功时清掉）。
     人话只取 NovelPlatformError 自己的文案（模型调用失败、格式重问用尽等），别的异常的 str 可能带内部细节，一律用固定一句。"""
     try:
-        counts = propose_updates(service.root, novel_id, card_id, chapter_id, body, model, service.categories, saving)
+        counts = propose_updates(service.root, novel_id, card_id, chapter_id, body, model, saving)
         error = ""
     except Stopped:  # 被叫停不是失败：章上原来的标记留着，之后还能补做
         raise

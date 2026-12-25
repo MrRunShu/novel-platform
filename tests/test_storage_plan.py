@@ -18,12 +18,13 @@ from novel_platform.storage import (
     db,
     files,
     ids,
+    kinds,
     mdsections,
     novels,
     shelf,
     volumestore,
 )
-from novel_platform.storage.models import Card, Chapter, Doc, Volume
+from novel_platform.storage.models import Card, Chapter, Entry, Volume
 
 
 def chapter_file(root, nid, chapter_id):
@@ -833,8 +834,8 @@ def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
 
 def _doc(tmp_path, nid, doc_id, name="魔法"):
     with db.session(tmp_path, nid) as s:
-        s.add(Doc(id=doc_id, name=name, category="世界设定"))
-    return f"doc:{doc_id}"
+        s.add(Entry(id=doc_id, kind_id=kinds.LAW, position=1, name=name))
+    return f"entry:{doc_id}"
 
 
 def _card(tmp_path, nid, card_id=None):
@@ -960,10 +961,10 @@ def test_update_chapter_saves_plan_fields_and_normalises_them(tmp_path, nid):
         {"task": 5},
         {"task": "字" * (checks.TEXT_MAX + 1)},
         {"summary": "字" * (chapterstore.CHAPTER_SUMMARY_MAX + 1)},
-        {"needs": "doc:x"},
+        {"needs": "entry:x"},
         {"needs": ["not-a-ref"]},
-        {"needs": ["doc:短"]},
-        {"needs": [f"card:{fake_id('abc')}"]},  # 种类只能是设定、派系、人物
+        {"needs": ["entry:短"]},
+        {"needs": [f"card:{fake_id('abc')}"]},  # 种类只能是设定、人物、力量体系
         {"withheld": [{"name": "甲"}]},
         {"withheld": [{"name": "甲", "type": "人物", "keywords": [1]}]},
         {"check": "ok"},

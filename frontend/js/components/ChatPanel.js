@@ -3,15 +3,13 @@ import { useChatSession } from "../chatSession.js";
 import { useCardHandover } from "../cardHandover.js";
 import { chatItems, recordOf, stillLive } from "../flowRows.js";
 import { CHAT_SESSIONS, LABELS, REQUESTS, REWIND, UNDO } from "../labels.js";
-import { worldRoute } from "../nodes.js";
 import { latestOnly } from "../latest.js";
 import { setPassed, shownCards, track } from "../passedCards.js";
 import { renderMarkdown } from "../markdown.js";
 import { useGoto } from "../navigation.js";
-import { useAbilityProposal } from "../abilities/abilityProposal.js";
 import { useSuggestionHistory, useSuggestions } from "../suggestionSession.js";
 import { errorText } from "../api.js";
-import { chat, fillWorldChat, redrawPage, refillComposer, refreshSuggestions } from "../stores/chat.js";
+import { chat, redrawPage, refillComposer, refreshSuggestions } from "../stores/chat.js";
 import { loadNovels } from "../stores/novel.js";
 import { mayDiscard } from "../leaveGuard.js";
 import { adoptSession, chatSessions, createSession, loadSessions, markUsed, renameSession, sessionOf } from "../stores/chatSessions.js";
@@ -21,7 +19,6 @@ import ConfirmDialog from "./ConfirmDialog.js";
 import RequestView from "./RequestView.js";
 import Composer from "./Composer.js";
 import ErrorNotice from "./ErrorNotice.js";
-import FlowBar from "./FlowBar.js";
 import FlowTrail from "./FlowTrail.js";
 import QuestionCard from "./QuestionCard.js";
 import SuggestionCard from "./SuggestionCard.js";
@@ -62,27 +59,19 @@ const AiText = {
   template: `<div class="ai-md md" :class="{ 'ai-md--live': streaming }"><div v-if="html" v-html="html"></div><template v-else>{{ text }}</template></div>`,
 };
 
-// 专门起草的一稿、固定流程的一版稿：全文先展开给作者看，超过 FOLDABLE 个字的可以收起。
-// version 有值时标题带「第 N 版」；startFolded：一开始就收起（固定流程里被新版替下的旧稿），收起的总能再展开；tag 是标题后的小标签（已存下）
+// 专门起草的一稿：全文先展开给作者看，超过 FOLDABLE 个字的可以收起。
 const FOLDABLE = 300;
 
-// 聊天里一版稿只留一行：稿名，加上稿里写了哪几项（人物稿里「某某」下一行是「标签：…」的就是一项）
-function docBrief(doc) {
-  const lines = doc.text.split("\n").map((l) => l.trim());
-  const items = lines.filter((l, i) => l && lines[i + 1]?.startsWith("标签：")).map((l) => l.replace(/（[^）]*）$/, ""));
-  return items.length ? `${doc.name}（${items.join("、")}）` : doc.name;
-}
 const DraftBubble = {
   components: { AiText },
-  props: { title: { type: String, required: true }, text: { type: String, required: true }, version: { type: Number, default: null }, startFolded: Boolean, tag: { type: String, default: "" } },
+  props: { title: { type: String, required: true }, text: { type: String, required: true } },
   setup(props) {
-    const folded = ref(props.startFolded);
-    const heading = computed(() => (props.version ? CHAT_SESSIONS.draftVersion(props.title, props.version) : CHAT_SESSIONS.draftTitle(props.title)));
-    return { folded, heading, foldable: computed(() => props.startFolded || props.text.length > FOLDABLE), L: CHAT_SESSIONS };
+    const folded = ref(false);
+    return { folded, foldable: computed(() => props.text.length > FOLDABLE), L: CHAT_SESSIONS };
   },
   template: `
     <div class="bubble bubble--ai bubble--md bubble--draft">
-      <div class="draft__head"><span>{{ heading }}<span v-if="tag" class="pill-tag draft__tag">{{ tag }}</span></span><button v-if="foldable" type="button" class="draft__fold" :aria-expanded="!folded" @click="folded = !folded">{{ folded ? L.draftOpen : L.draftFold }}</button></div>
+      <div class="draft__head"><span>{{ L.draftTitle(title) }}</span><button v-if="foldable" type="button" class="draft__fold" :aria-expanded="!folded" @click="folded = !folded">{{ folded ? L.draftOpen : L.draftFold }}</button></div>
       <div :class="{ 'draft__body--folded': folded }"><AiText :text="text" /></div>
     </div>`,
 };
@@ -91,21 +80,14 @@ const DraftBubble = {
 // 对话（session）属于这本书，由顶上的对话列表选，换页面不变；scope 是作者此刻在哪个页面（world、volume:<卷 id>、card:<卡 id>），
 // 随每条消息发给后端决定 AI 有哪些工具和聊法，建议卡、批注也都跟着它走；modifier 是当前页面的对象，随消息一起发。
 // 没有对话时先显示空聊天，作者发第一句话时才建一个（所以列表里没有空对话）。
-// 开书、聊整卷、聊故事卡都是普通聊天。开场白两种：世界观页 opening 为真时空对话里放一句；
 // 整卷页还没卷纲时给 opener：对话全书共用，所以每次进页面都接在历史后面放一句。
-// 开书的固定步骤条（FlowBar）只在世界观页出现（opening 为真）；线库页范围也是 world，但没有步骤条。
-// 固定流程的每一版稿都是消息流里的一行（flow_draft）：每一版只在聊天里留一行通知（不贴正文）；作者看稿时说话（讨论）不会再出一版，
-// 「存下，下一步」钉在输入框上面（世界观页、停在这一步看稿时才有），在别的页面换成稿子下面一行"去…存下 ›"的链接。
 // 已有的故事卡页上"交给 AI"的动作在这里处理，因为它的状态行都在这个对话的消息流里。
 export default {
-  components: { AiText, ChatCard, ChatSessions, Composer, ConfirmDialog, RequestView, DraftBubble, ErrorNotice, FlowBar, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
+  components: { AiText, ChatCard, ChatSessions, Composer, ConfirmDialog, RequestView, DraftBubble, ErrorNotice, FlowTrail, QuestionCard, SuggestionCard, WriteStatus },
   props: {
     novelId: { type: String, required: true },
     scope: { type: String, required: true },
     modifier: { type: Object, default: null },
-    opening: Boolean, // 世界观页：这本书还在开书（后端判定，见总览的 world.opening）
-    flow: { type: Object, default: null }, // 世界观页：总览的 world.flow（刷新后恢复固定步骤用；本页收到过 step 事件后以事件为准）
-    openingQuestion: { type: Object, default: null }, // 流程还没启动时顶替步骤条的第一步：总览的 world.opening_question（空对话先问它）
     opener: { type: String, default: "" }, // 进页面时 AI 说的一句（只在界面里，不进模型记忆）；页面数据到了、确实该说才给
     planBase: { type: String, default: "" }, // 已有的故事卡页：这张卡的接口路径；有值时才有"交给 AI"按钮（见 cardHandover.js）
     writeStatus: { type: Object, default: null }, // 写章状态（见 continuousWrite.status）：画在消息流末尾，写作期间一直在最后；停下后和别的末尾卡一样，发话就过去
@@ -128,17 +110,14 @@ export default {
       },
     );
     watch(() => [props.novelId, props.suggest, props.suggestVolume, props.scope, chat.suggestTick], suggest.refresh, { immediate: true });
-    // 世界观的聊天里还有 AI 提的能力与规则修改（同一份也显示在能力与规则页顶部）
-    const ability = useAbilityProposal(() => props.novelId, () => props.scope === "world", { changed: () => emit("changed") });
     const session = useChatSession(
       () => ({ novelId: props.novelId, scope: props.scope, sessionId: chatSessions.currentId }),
       {
         changed: () => {
           emit("changed");
-          refreshSuggestions(); // 撤销、"已改"之后建议卡和能力与规则页也要重取
+          refreshSuggestions(); // 撤销、"已改"之后建议卡也要重取
         },
         go,
-        station: (title) => fillWorldChat(props.novelId, CHAT_SESSIONS.keepTalking(title)),
       },
     );
     const handover = useCardHandover(session, () => ({ novelId: props.novelId, scope: props.scope }), {
@@ -269,8 +248,7 @@ export default {
       send({ text: ask.text, quote: null, modifier: props.modifier, notes: ask.notes }, ask.onRejected ?? undefined);
     });
     // ---- 退回、分叉、看发给模型的内容 ----
-    // 固定步骤里点按钮记下的那一句不是作者打的话，不放回输入框
-    const giveBack = (m) => /^（点了「.*」）$/.test(m.text) || refillComposer(m.text, m.quote ?? null);
+    const giveBack = (m) => refillComposer(m.text, m.quote ?? null);
     const rewinding = ref(null); // 正在问"退回到这一句之前吗"：{row, busy, error}
     const askRewind = (row) => (rewinding.value = { row, busy: false, error: "" });
     async function confirmRewind() {
@@ -339,12 +317,7 @@ export default {
       viewing.value = { requestId: row.uuid, turn: before.findLast((m) => m.kind === "user" && m.uuid)?.uuid ?? "" };
     };
 
-    function replyTo(m, v) {
-      const { primary } = m.payload;
-      // "去世界观接着聊"的确认卡：跳页由卡自己做，这里把话填进那一页的输入框
-      if (v === "primary" && primary?.action === "start_worldbuild" && primary.title) fillWorldChat(props.novelId, CHAT_SESSIONS.keepTalking(primary.title));
-      return session.answer(m, v);
-    }
+    const replyTo = (m, v) => session.answer(m, v);
 
     // 用户往上翻看旧消息时不强拉到底：离底部不到 40px 算"在底部"，跟随；往上滚过就不拉
     const list = ref(null);
@@ -403,16 +376,11 @@ export default {
       },
       { immediate: true },
     );
-    // 发话和开书里点按钮的共同开头：跟随到底、确保有对话。没建成返回 false（原因已经放进消息流）
-    async function begin() {
-      stick = true;
-      if (!(await ensureSession())) return false;
-      markUsed(chatSessions.currentId);
-      return true;
-    }
     async function send(payload, restore) {
       const passed = passing();
-      if (!(await begin())) return restore?.(CHAT_SESSIONS.createFailed);
+      stick = true;
+      if (!(await ensureSession())) return restore?.(CHAT_SESSIONS.createFailed);
+      markUsed(chatSessions.currentId);
       const novelId = props.novelId;
       setPassed(novelId, passed);
       const rejected = (why) => {
@@ -423,23 +391,7 @@ export default {
       nextTick(toBottom);
     }
 
-    async function press(move) {
-      if (!(await begin())) return;
-      session.step(move)?.finally(refreshSessions);
-      nextTick(toBottom);
-    }
-
     const { messages, busy, stopping, summarized, retry, stop } = session;
-    // 开书的固定步骤：收到过 step 事件以事件为准，否则用页面给的（刷新后）。
-    // 流程还没启动时用页面给的第一问顶替：步骤条和"跳过这一步"从空对话起就在。走完换成"进入整卷"的链接
-    // 这一页是不是开书自己的页面：只看范围不够，线库页范围也是 world。
-    // 刚走完最后一步时 opening 还没跟着变：留着步骤条上"进入整卷"的链接
-    const flowHome = computed(() => props.scope === "world" && (props.opening || session.flow.value?.phase === "done"));
-    const stepNow = computed(() => (flowHome.value ? (session.flow.value ?? props.flow ?? props.openingQuestion) : null));
-    // 这一版稿现在能不能在这里存：是最新那一版、在世界观页、步骤条正停在这一步看稿（回复在跑时按钮在、但点不了）
-    const actionable = (m) => m.live && stepNow.value?.phase === "review" && stepNow.value.step_id === m.task;
-    // 「存下，下一步」钉在输入框上面：作者讨论了几句、稿子被推上去之后按钮也还在，稿子不用重发。只看步骤现状，所以刷新后同样在
-    const saveBar = computed(() => stepNow.value?.phase === "review");
     useSuggestionHistory(suggest.list, settled, messages, session.add);
     // 写章状态分两种：进行中的一直画；已经停下的（写完、出错）算末尾的卡
     const runEnded = computed(() => ["done", "error"].includes(props.writeStatus?.phase));
@@ -451,7 +403,6 @@ export default {
       const asked = props.questions.length && props.planBase && props.canReplan;
       return [
         ...suggest.list.value.filter((s) => s.phase === "pending"),
-        ability.item.value,
         asked ? { kind: "questions", card_id: props.scope, questions: props.questions } : null,
         runEnded.value ? props.writeStatus : null,
       ].filter(Boolean).filter((card) => live.value(recordOf(card).key));
@@ -466,8 +417,7 @@ export default {
       const records = [...shownCards(props.novelId), ...[...waiting.value, ...handled].map(recordOf)];
       return [...new Map(records.filter((r) => live.value(r.key)).map((r) => [r.key, r])).values()].slice(0, 30);
     }
-    const suggestions = computed(() => waiting.value.filter((c) => !["abilities", "questions", "run"].includes(c.kind)));
-    const abilityShown = computed(() => waiting.value.find((c) => c.kind === "abilities"));
+    const suggestions = computed(() => waiting.value.filter((c) => !["questions", "run"].includes(c.kind)));
     const questionsShown = computed(() => waiting.value.some((c) => c.kind === "questions"));
     const writeShown = computed(() => (runEnded.value ? waiting.value.find((c) => c.kind === "run") : props.writeStatus));
     // "这张卡里我提了 N 条…"那一句排在消息之后、建议卡之前，和聊天里别的提示行是同一种行
@@ -479,19 +429,14 @@ export default {
       return CHAT_SESSIONS.openingChat;
     });
     const untouched = computed(() => !messages.value.some((m) => m.kind === "user" || m.kind === "ai"));
-    const greet = computed(() => props.opening && settled.value && untouched.value);
-    // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
-    const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { R: REQUESTS, W: REWIND, U: UNDO, flipping, flip, confirmFlip, rewinding, askRewind, confirmRewind, fork, keptLines, closeKept, viewing, look, found, chatSessions, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, greeting, stepNow, actionable, worldRoute, docBrief, saveBar, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { R: REQUESTS, W: REWIND, U: UNDO, flipping, flip, confirmFlip, rewinding, askRewind, confirmRewind, fork, keptLines, closeKept, viewing, look, found, chatSessions, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
       <div class="chat__head"><ChatSessions :novel-id="novelId" :scope="scope" /></div>
-      <FlowBar v-if="stepNow" :flow="stepNow" :novel-id="novelId" :busy="busy" @skip="press('skip_step')" />
       <div ref="list" class="chat__list" role="log" @scroll="onScroll">
         <div v-if="summarized" class="row row--note row--quiet"><div class="row__line"><span class="row__text">{{ summarizedText }}</span></div></div>
-        <div v-if="greet" class="bubble bubble--ai">{{ greeting }}</div>
-        <p v-else-if="!opening && (chatSessionsCurrent ? untouched : !items.length && !waiting.length)" class="chat__empty">{{ emptyText }}</p>
+        <p v-if="chatSessionsCurrent ? untouched : !items.length && !waiting.length" class="chat__empty">{{ emptyText }}</p>
         <template v-for="it in items" :key="it.key">
           <FlowTrail v-if="it.kind === 'trail'" :rows="it.rows" />
 
@@ -514,11 +459,6 @@ export default {
           </div>
 
           <DraftBubble v-else-if="it.m.kind === 'draft'" :title="it.m.title" :text="it.m.text" />
-
-          <div v-else-if="it.m.kind === 'flow_draft'" :key="it.m.id + ':' + it.m.live + ':' + it.m.saved" class="flowdraft">
-            <div class="row row--note"><div class="row__line"><span class="row__text">{{ L.draftVersion(it.m.docs.map(docBrief).join('；'), it.m.version) }}{{ it.m.saved ? '（' + L.flowSaved + '）' : '' }}</span></div></div>
-            <div v-if="it.m.live && !actionable(it.m) && !busy" class="row row--note"><div class="row__line"><router-link class="row__text row__text--link" :to="worldRoute(novelId)">{{ L.flowGoWorld }}</router-link></div></div>
-          </div>
 
           <details v-else-if="it.m.kind === 'thought'" class="thought">
             <summary class="thought__head" @click="hold">{{ it.m.title }}</summary>
@@ -545,12 +485,7 @@ export default {
         <div v-if="stopping" class="row row--note row--quiet" role="status"><div class="row__line"><span class="row__text">{{ stoppingText }}</span></div></div>
         <QuestionCard v-if="questionsShown" :key="scope" :questions="questions" :console-url="planBase + '/console'" :plan-base="planBase" @saved="$emit('changed')" />
         <SuggestionCard v-for="s in suggestions" :key="s.kind + ':' + s.key" :item="s" :novel-id="novelId" :accept="suggest.accept" :reject="suggest.reject" :undo="suggest.undo" :can-replan="canReplan" @replan="$emit('replan')" />
-        <SuggestionCard v-if="abilityShown" :item="abilityShown" :accept="ability.accept" :reject="ability.reject" :undo="ability.undo" />
         <WriteStatus v-if="writeShown" :status="writeShown" @stop="$emit('stop-write')" @result="$emit('see-result')" />
-      </div>
-      <div v-if="saveBar" class="flowsave flowsave--pinned">
-        <button type="button" class="btn flowsave__go" :disabled="busy" @click="press('save')">{{ L.flowSave }}</button>
-        <span v-if="stepNow.can_revise" class="flowsave__hint">{{ L.flowReviseHint }}</span>
       </div>
       <Composer :modifier="modifier" :scope="scope" :busy="busy" :locked="locked" :handover="single" :handover-disabled="handoverDisabled" @send="send" @stop="stop" @handover="onHandover" />
       <ConfirmDialog v-if="rewinding" :title="W.askTitle" :message="W.askText" :confirm-label="W.confirm" warm :busy="rewinding.busy" :error="rewinding.error" @confirm="confirmRewind" @cancel="rewinding = null" />

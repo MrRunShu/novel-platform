@@ -12,6 +12,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import builders
 import this_copy
 from conftest import FakeChat, FakeToolChat, ai_message, plan_reply, write_skill
 from fake_embedder import FakeEmbedder
@@ -23,31 +24,31 @@ from pydantic import SecretStr
 from novel_platform.app import create_app
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.models import Models
-from novel_platform.llm.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.llm.providers import Interface, ModelFacts, Provider
 from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
-from novel_platform.storage import cardstore, chapterstore, chat_sessions, docs, ids, lines, novels, seeds, shelf
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    chat_sessions,
+    ids,
+    kinds,
+    lines,
+    novels,
+    seeds,
+    setting_changes,
+    shelf,
+)
+from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.app_settings import SettingsStore
 
 this_copy.check()
 
-ROLES = ("worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
-ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
-ROLES += ("chat_title", "chat_system", "draft_content", "chat_world", "chat_think", "review_talk")
+ROLES = ("plan_chapter_draft", "chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
+ROLES += ("chat_title", "chat_system", "draft_outline", "chat_world", "chat_think")
 
-OUTLINE = (
-    "预计篇幅：200 万字\n"
-    "卖点一句话：规则怪谈里的新员工，拿到的手册和别人不一样\n"
-    "核心定位：规则怪谈 × 职场反差\n"
-    "故事内核：新员工靠一本多出三页的员工手册，在怪谈公司里活下来\n"
-    "主线：查清手册为什么多出三页"
-)
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
-ENGINE_DRAFT = "\n".join(
-    f"{head}：" + "新员工每过一夜就在手册上多看懂一条规则，代价是忘掉一件自己的事。" * 3
-    for head in ("爽点来源", "松紧节奏", "冲突来源", "总基调与文风", "中段燃料")
-)
 TASKS = ("压缩后能降到 3000 字以内的长章", "压缩后仍超过 3000 字的长章")  # 任务文字里的标记决定假模型回哪种稿
 SCENES = (["打斗戏", "谈判戏"], [])  # 每章勾选的"有什么戏"
 
@@ -75,64 +76,31 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-BAD_DRAFT = "坏稿"  # 演示开书出错暂停：见 reply_for
-CAST_STEP = "角色骨架与反派"  # 指导文件里第 2 站的标题：这一站把主角放进新派系「夜班组」
-CREW = "夜班组"
-WORLD_DRAFTS = {
-    "大纲": OUTLINE,
-    "故事引擎": ENGINE_DRAFT,
-    "未分配": "## 反派（名字待定）\n标签：反派\n\n（待定）",
-    CREW: "公司夜里值班的小组，主角刚被分进来。\n\n## 林默\n标签：主角、新员工\n\n"
-    "新员工，说话慢半拍，遇事先记在手册背面；手册比别人多出三页。（✦ AI 建议）",
-}
-
-
-def _world_draft(user: str) -> str:
-    """开书起草：按"本步要写的文件"里列的名字，每份回一段稿。
-    第 2 站另写一份新派系文件「夜班组」，主角在里面；之后改人物的站，「本步要写的文件」里会列出它（主角所在的派系）。"""
-    section = user.split("本步要写的文件：")[1].split("\n## ")[0]
-    names = re.findall(r"^### (.+)$", section, re.M)
-    if f"步骤：{CAST_STEP}" in user and CREW not in names:
-        names.append(CREW)
-    return "\n".join(f"【{n}】\n{WORLD_DRAFTS.get(n, '（✦ AI 建议）' + n + '的内容')}" for n in names)
-
-
 def _line_update(user: str) -> str:
     """写完后更新：在本章计划的第一条线上记一条记录，原文取正文第一句；计划里没有线就用线库里的第一条线
-    （假规划不给章挂线，页面验收要看到节点下有记录）；线库也是空的就什么都不记。"""
+    （假规划不给章挂线，页面验收要看到节点下有记录）；线库也是空的就不记。这一章提到了主角，就让他多看懂一条规则。"""
     body = user.split("本章正文：\n", 1)[1].split("\n\n本章计划的线", 1)[0]
     planned = re.search(r"本章计划的线（只是计划，以正文为准）：\n- ([^\n——]+)", user)
-    library = re.search(r"【线库里的线】[^\n]*\n- ([^；\n]+)；", user)
-    found = planned or library
+    found = planned or re.search(r"【线库里的线】[^\n]*\n- ([^；\n]+)；", user)
     first = re.match(r"[^。！？]*[。！？]", body.strip())
-    if found is None or first is None:
-        return _json({"线记录": [], "资源变化": [], "新线候选": []})
-    record = {
-        "线": found.group(1).strip(),
-        "原文": first.group(0),
-        "说明": "这一章在这条线上写了这件事",
-        "收的伏笔": "",
-        "收了这条线": False,
+    if first is None:
+        return _json({"线记录": [], "变化": [], "新线候选": []})
+    record = {"线": found and found[1].strip(), "原文": first[0], "说明": "这一章在这条线上写了这件事"}
+    change = {
+        "谁": HERO,
+        "哪一栏": "能力",
+        "名称": "看懂规则",
+        "变成": "第二条",
+        "为什么": "熬过一夜",
+        "原文": first[0],
     }
-    return _json({"线记录": [record], "资源变化": [], "新线候选": []})
+    told = HERO in user.split("【这一章提到的人物和设定】")[1].split("【其他名字】")[0]
+    return _json({"线记录": [record] if found else [], "变化": [change] if told else [], "新线候选": []})
 
 
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
     n = _nth(role)
-    if role == "worldbuild_respond":  # 开书：作者答完就起草；没问的固定问题说作者已经说清楚了
-        skipped = [{"n": k, "reason": "作者已经说清楚了"} for k in (2, 3)]
-        return _json({"say": "好，我记下了。", "action": "draft", "question": "", "fixed": 0, "skipped": skipped})
-    if role == "worldbuild_draft":
-        # 作者的回答里有「坏稿」：头两次回不合格的稿（连重问一次都不合格），流程停在出错；作者点「重试」后正常起草
-        if BAD_DRAFT in user and _nth(BAD_DRAFT) <= 2:
-            return "不合格的稿"
-        return _world_draft(user)
-    if role == "review_talk":  # 看稿时作者说话：话里有「改」字就改稿，否则只讨论
-        said = user.split("## 作者这句话", 1)[1].split("## 还能不能改稿", 1)[0]
-        if "改" in said:
-            return _json({"say": "好，我按这个改。", "action": "revise"})
-        return _json({"say": "（假模型）我听明白了，稿先不动；要改就说「改一下」。", "action": "discuss"})
     if role == "plan_chapters":
         return plan_reply(2)
     if role == "plan_chapter_draft":
@@ -149,15 +117,8 @@ def reply_for(role: str, user: str) -> str:
         return "新员工在宴上发现手册多出三页。"
     if role == "line_update":
         return _line_update(user)
-    if role == "draft_content":  # 专门起草：按"这次要写"回一份稿
-        what = user.split("## 这次要写\n", 1)[1].split("\n")[0]  # 前面可能有「## 要照做的写作技巧」一节，不能按行号取
-        if what == "大纲":
-            return OUTLINE
-        if what.startswith("人物"):
-            return "标签：主角、新员工\n\n新员工，说话慢半拍，遇事先记在手册背面。（✦ AI 建议）"
-        if what.endswith("卷纲"):
-            return VOLUME_OUTLINE
-        return ENGINE_DRAFT
+    if role == "draft_outline":  # 专门起草卷纲
+        return VOLUME_OUTLINE
     if role == "chapter_check":
         return _json({"reached": True, "note": ""})
     if role == "chat_title":  # 聊天第一句话之后起名
@@ -183,7 +144,7 @@ def _draft_ids(messages: list) -> list[str]:
     return [
         found[1]
         for m in messages
-        if isinstance(m, ToolMessage) and m.name == "draft_content" and (found := re.match(r"稿号 (\w+)", m.content))
+        if isinstance(m, ToolMessage) and m.name == "draft_outline" and (found := re.match(r"稿号 (\w+)", m.content))
     ]
 
 
@@ -228,9 +189,9 @@ def planning_reply(messages: list) -> AIMessage | None:
             if drafted := _draft_ids(messages):
                 return call(messages, "好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
             ref = re.findall(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[-1]  # 对话跨页面：现在这一卷的材料在最后
-            args = {"target": ref, "brief": "按我们聊的写这一卷"}
-            return call(messages, "好，按我们聊的起草卷纲。", ("draft_content", args))
-        if done == "draft_content":
+            args = {"volume": ref, "brief": "按我们聊的写这一卷"}
+            return call(messages, "好，按我们聊的起草卷纲。", ("draft_outline", args))
+        if done == "draft_outline":
             return call(messages, "稿在上面，行吗？")
         if done == "save_draft":
             card = {
@@ -379,13 +340,24 @@ def seed_written_chapter(svc: Service, nid: str, before: str) -> dict:
     return {"written_card": card, "written_chapter": chapter["id"]}
 
 
+def seed_world(svc: Service, nid: str) -> dict:
+    """几条设定、一个势力、主角和他的一样能力、一条「秘密与留白」。"""
+    root = svc.root
+    place = builders.entry(root, nid, kinds.PLACE, "公司大厅", intro="新员工入职的地方，夜里灯不灭。")
+    builders.entry(root, nid, kinds.LAW, "手册上的规则", intro="写在员工手册里的规则，违反了就会被带走。")
+    secret = builders.entry(root, nid, kinds.SECRET, "多出来的三页", intro="是二十年前失踪的员工自己加的。")
+    hero = builders.person(root, nid, HERO, faction="夜班组", body="新员工，说话慢半拍，遇事先记在手册背面。")
+    builders.change(root, nid, hero, fields.ABILITY, "看懂规则", setting_changes.OPENING, value="第一条")
+    return {"place": place, "secret": secret, "hero": hero}
+
+
 def seed(svc: Service) -> dict:
-    """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
+    """预置一本书：有几条设定和主角、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
     nid = svc.create_novel("")
     volume = shelf.create_volume(svc.root, nid, "入职")  # 预置书有两卷，另有两张不属于任何卷的卡
-    outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
-    docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
-    novels.set_genres(svc.root, nid, ["悬疑"])
+    with novels.session(svc.root, nid) as s:
+        novels.set_tags(s, ["悬疑", "", ""])
+    made_world = seed_world(svc, nid)
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
     shelf.add_card(svc.root, nid, card, CARD, volume_id=volume)
@@ -396,7 +368,7 @@ def seed(svc: Service) -> dict:
         chapters.append(row["id"])
     cardstore.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条")
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
-    made |= seed_lines(svc, nid, card)
+    made |= {**made_world, **seed_lines(svc, nid, card)}
     made["suggested_card"] = cardstore.new_card_id(svc.root, nid)
     shelf.add_card(
         svc.root, nid, made["suggested_card"], IDEA_CARD, source="ai", pending=cardstore.PENDING_NEW, volume_id=volume
@@ -426,9 +398,8 @@ PROVIDERS = (
 
 
 def make_service(root: Path, models) -> Service:
-    guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return Service(root, models, guide, plan_guide)
+    return Service(root, models, plan_guide)
 
 
 WORLD_SESSION, VOLUME_SESSION = "示例对话", "女骑士的悲剧"

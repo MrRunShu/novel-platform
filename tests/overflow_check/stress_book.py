@@ -11,7 +11,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.storage import cardplan, db, state
+from novel_platform.storage import cardplan, chapterstore, db
 
 POOL = (
     "潮声在档案馆最底层的书架之间回荡，守夜人沿着铁梯一级一级往下走，手里的煤油灯把无数封存的卷宗照得忽明忽暗。"
@@ -45,13 +45,9 @@ def _items(depth: int, per: int, base: int) -> list[dict]:
     for i in range(per):
         node = {"name": uniq(base + i, 30), "text": cjk(400, i)}
         if depth > 1:
-            node["children"] = _items(depth - 1, per - 1 if per > 2 else per, base + i + 1)
+            node["items"] = _items(depth - 1, per - 1 if per > 2 else per, base + i + 1)
         out.append(node)
     return out
-
-
-def _titled(titles: list[str], width: int) -> str:
-    return "\n".join(f"{t}：{cjk(width, i)}" for i, t in enumerate(titles))
 
 
 def build(data_dir: Path) -> dict:
@@ -90,43 +86,41 @@ def build(data_dir: Path) -> dict:
         raise RuntimeError("建书失败：所有书名长度都被拒绝")
     N = f"/novels/{nid}"
 
-    docs = {d["name"]: d["id"] for d in call("GET", N + "/docs")}
-    core_titles = ["预计篇幅", "卖点一句话", "核心定位", "故事内核", "主线", "重心"]
-    call("PUT", f"{N}/docs/{docs['大纲']}", {"body": _titled(core_titles, 300)})
-    engine_titles = ["爽点来源", "基调与文风", "叙事视角", "节奏与张力"]
-    call("PUT", f"{N}/docs/{docs['故事引擎']}", {"body": _titled(engine_titles, 300)})
-    item_names = [uniq(i, 30) if i % 3 else uniq(i, 30, "latin") for i in range(30)]
-    world_body = "\n".join(f"{nm}：{cjk(220, i)}" for i, nm in enumerate(item_names))
-    call("PUT", f"{N}/docs/{docs['世界观']}", {"body": world_body})
-    call("PUT", f"{N}/docs/{docs['能力与规则']}", {"body": _titled(["力量来源", "主要代价或限制", "主角的起点"], 300)})
-    call(
-        "PUT",
-        N + "/abilities",
-        {
-            "realistic": False,
-            "rules": [{"name": uniq(i, 30), "text": cjk(400, i)} for i in range(8)],
-            "systems": [
-                {
-                    "name": uniq(1, 30),
-                    "text": cjk(500),
-                    "applies_to": cjk(30),
-                    "layers": [{"name": uniq(i, 30)} for i in range(3)],
-                    "items": _items(3, 6, 0),
-                }
-            ],
-        },
-    )
+    W = N + "/world"
+    call("PUT", W + "/tags", {"tags": [cjk(30, i) for i in range(3)]})
+    entries, factions = [], []
+    for k in call("GET", W)["kinds"]:
+        for i in range(8 if k["builtin"] == "factions" else 3):
+            body = {
+                "kind_id": k["id"],
+                "name": uniq(i, 30, "latin" if i == 2 else "cjk"),
+                "one": cjk(400, i),
+                "rules": [cjk(200, i + n) for n in range(4)],
+                "tags": [cjk(10, n) for n in range(5)],
+                "later": URLISH,
+            }
+            ref = "entry:" + call("POST", W + "/entries", body)["id"]
+            (factions if k["builtin"] == "factions" else entries).append(ref)
+    system = {
+        "name": uniq(1, 30),
+        "text": cjk(500),
+        "target": cjk(30),
+        "layers": [{"name": uniq(i, 30), "shared": False} for i in range(3)],
+        "items": _items(3, 6, 0),
+    }
+    call("PUT", W + "/systems", system)
 
-    factions, people = [], []
-    for f in range(8):
-        fname = uniq(f, 30, "latin" if f == 3 else "cjk")
-        fid = call("POST", N + "/factions", {"name": fname, "intro": cjk(600, f)})["id"]
-        factions.append(fid)
+    people = []
+    for f, faction in enumerate(factions):
         for p in range(6):
-            tags = "、".join(cjk(10, t) + str(t) for t in range(10))
-            body = f"标签：{tags}\n\n{cjk(800, p)}\n\n{cjk(500, p + 3)}\n\n{URLISH}"
-            name = uniq(f * 10 + p, 30, "latin" if p == 2 else "cjk")
-            people.append(call("POST", f"{N}/docs/{fid}/people", {"name": name, "body": body})["id"])
+            body = {
+                "name": uniq(f * 10 + p, 30, "latin" if p == 2 else "cjk"),
+                "one": cjk(300, p),
+                "tags": [cjk(10, n) + str(n) for n in range(10)],
+                "main_affiliation": faction.removeprefix("entry:"),
+                "texts": [{"key": key, "text": cjk(800, p)} for key in ("identity", "secret", "last_resort", "stance")],
+            }
+            people.append(call("POST", W + "/people", body)["id"])
 
     volume = call("POST", N + "/volumes")["id"]  # 新书没有自带的卷
     V = f"{N}/volumes/{volume}"
@@ -151,7 +145,6 @@ def build(data_dir: Path) -> dict:
         cards.append(call("POST", N + "/cards", {"body": body, "volume_id": volume if i >= 2 else None})["id"])
 
     person_refs = [f"person:{p}" for p in people[:8]]
-    doc_refs = [f"doc:{docs['世界观']}#{n}" for n in item_names[:6]]
 
     def line_ref(i: int, k: int) -> dict:
         return {"name": lines[i % len(lines)][0], "note": cjk(300, i + k), "closes_line": False}
@@ -162,7 +155,7 @@ def build(data_dir: Path) -> dict:
             {
                 "task": cjk(500, ch),
                 "end_state": cjk(500, ch + 1),
-                "needs": person_refs[:4] + doc_refs[:4],
+                "needs": person_refs[:4] + entries[:4],
                 "withheld": [
                     {"name": uniq(w + ch, 30), "type": "情节", "keywords": [cjk(20, w), cjk(20, w + 1), cjk(20, w + 2)]}
                     for w in range(5)
@@ -240,29 +233,27 @@ def build(data_dir: Path) -> dict:
             }
             call("POST", f"{N}/lines/{lid}/records", record)
 
-    who = people[0]
-    for s in range(10):
-        call("POST", f"{N}/people/{who}/states", {"item": cjk(30, s), "value": cjk(200, s), "label": cjk(30, s)})
-    for r in range(30):
-        rid = call("POST", f"{N}/people/{who}/resources", {"name": uniq(r, 60), "note": cjk(500, r)})["id"]
-        for kind in ("获得", "使用", "变化"):
-            change = {"kind": kind, "result": cjk(30), "note": cjk(300), "card_id": cards[0], "label": cjk(30)}
-            call("POST", f"{N}/resources/{rid}/changes", change)
-
-    # 带数量的资源：单位取允许的最大长度，数量很大，名字 60 字；先获得再使用，累计不会小于 0
-    counted = [
-        (uniq(39, 60), cjk(10, 1), [("获得", 123456789.123456), ("使用", -3456789.5)]),
-        (uniq(40, 60), cjk(10, 2), [("获得", 987654321.987654), ("使用", -123456789.123456)]),
-        (uniq(41, 60, "latin"), nosp(10), [("获得", 999999999999.0), ("使用", -1.5), ("获得", 0.000123)]),
+    # 头一个人物：30 样资源（带数量的单位取满）、10 样状态、10 样能力，每样变过两次；和 10 个人有关系
+    items = [
+        {
+            "column": "resource",
+            "name": uniq(i, 60, "latin" if i == 2 else "cjk"),
+            "value": 123456789.5,
+            "unit": cjk(10, i),
+        }
+        for i in range(30)
     ]
-    for name, unit, changes in counted:
-        rid = call("POST", f"{N}/people/{who}/resources", {"name": name, "note": cjk(500), "unit": unit})["id"]
-        for kind, delta in changes:
-            change = {"kind": kind, "delta": delta, "result": cjk(30), "note": cjk(300), "label": cjk(30)}
-            call("POST", f"{N}/resources/{rid}/changes", {**change, "card_id": cards[0]})
-
-    for step in ("core", "cast", "power", "world", "engine"):
-        state.mark_world_done(data_dir, nid, step)
+    items += [{"column": column, "name": uniq(i, 60)} for column in ("state", "ability") for i in range(10)]
+    call("PUT", f"{W}/people/{people[0]}", {"items": items})
+    written = [chapterstore.add_card_chapter(data_dir, nid, cards[5], cjk(60, i), cjk(3000, i))["id"] for i in range(2)]
+    who = f"person:{people[0]}"
+    for item in next(x for x in call("GET", W)["people"] if x["id"] == people[0])["items"]:
+        for n, chapter in enumerate(written):
+            to = f"98765432{n}.25" if item["column"] == "resource" else cjk(60, n)
+            change = {"target": who, "track": f"item:{item['id']}", "chapter_id": chapter, "to": to, "why": cjk(300)}
+            call("POST", W + "/changes", change)
+    for other in people[1:11]:
+        call("POST", W + "/relations", {"person_id": people[0], "to": other, "now": cjk(200)})
 
     db.dispose(data_dir, nid)  # Windows 上连接不放掉，调用方删不掉临时目录
 
@@ -272,8 +263,6 @@ def build(data_dir: Path) -> dict:
         "volume": volume,
         "cards": cards,
         "planned_cards": planned,
-        "docs": docs,
-        "factions": factions,
         "people": people,
         "lines": [lid for _, lid in lines],
     }

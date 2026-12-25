@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { CONSOLE } from "../labels.js";
 
 // 卡纲控制台的选人弹层：从全书人物里挑几个加到这张卡上。人多，所以默认不全摊开：
-// 顶部搜索（名字或标签），已加上的不再列，"计划里提到的"在最上面，其余按派系分组，一个派系超过 FOLD 个只先露前 FOLD 个。
+// 顶部搜索（名字或标签），已加上的不再列，"计划里提到的"在最上面，其余按势力分组，一个势力超过 FOLD 个只先露前 FOLD 个。
 // 选中一个只发出 add，弹层不关（可连着加）；点弹层外（触发它的按钮除外，那个按钮自己管开关）或按 Esc 发出 close。
 // 位置和最大高度由 .ppick 的样式管：贴在控制台里、宽度不超过控制台，人多了在 .ppick__body 里滚动。
 const FOLD = 8;
@@ -10,7 +10,7 @@ const L = CONSOLE.picker;
 
 export default {
   props: {
-    people: { type: Array, required: true }, // 全书人物 [{id, name, tags, faction}]，顺序就是派系和人物的原顺序
+    people: { type: Array, required: true }, // 全书人物 [{id, name, tags, faction}]，同一个势力的挨着
     selected: { type: Array, default: () => [] }, // 已经加上的人物 id
     planned: { type: Array, default: () => [] }, // 各章计划点名的人物 id
   },

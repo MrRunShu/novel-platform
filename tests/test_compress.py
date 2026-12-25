@@ -14,14 +14,12 @@ from typing import Any
 
 import pytest
 from conftest import (
-    GUIDE,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
     chat_history,
     chat_send,
     chat_session,
-    leave_opening,
     session_rows,
     usage_of,
 )
@@ -104,12 +102,11 @@ class Talk:
         facts = tuple((name, ModelFacts(m.capacity)) for name, m in models.items())
         home = Provider("home", "本地", interface, "http://127.0.0.1:1", facts, needs_key=False)
         store = SettingsStore(tmp_path / "set" / "s.json", MemoryKeys())
-        self.svc = Service(tmp_path / "书", Models(store, (home,)), GUIDE, PLAN_GUIDE)
+        self.svc = Service(tmp_path / "书", Models(store, (home,)), PLAN_GUIDE)
         self.settings = store
         store.connect("home", None)
         self.use(next(iter(models)))
         self.nid = self.svc.create_novel("书")
-        leave_opening(self.svc, self.nid)
         self.sid = chat_session(self.svc, self.nid, "world")
 
     def use(self, name: str) -> None:
@@ -217,7 +214,7 @@ def test_what_cannot_fit_says_what_really_helps():
 
 
 def _fixed(talk: Talk) -> int:
-    return talk.svc.chat._fixed_tokens(talk.nid, "world", talk.svc.chat._mode(talk.nid, "world"))
+    return talk.svc.chat._fixed_tokens(talk.nid, "world", talk.svc.chat._mode("world"))
 
 
 def test_fixed_costs_above_the_chosen_share_do_not_cause_a_compression_every_turn(tmp_path):

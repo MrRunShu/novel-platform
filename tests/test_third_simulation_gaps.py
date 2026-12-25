@@ -5,7 +5,7 @@ import json
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, fake_id, plan_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -13,15 +13,15 @@ from novel_platform.app import create_app
 from novel_platform.llm import context
 from novel_platform.planning import plan_card
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, chapterstore, db, lines, pending, proposals, resources, shelf
-from novel_platform.storage.models import Card, Faction, Person
+from novel_platform.storage import cardplan, cardstore, chapterstore, db, lines, pending, proposals, shelf
+from novel_platform.storage.models import Card, Character
 from novel_platform.writing import bundle
 
 
 @pytest.fixture
 def env(tmp_path):
     model = FakeChat(responses=[])
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
     nid = svc.create_novel("书")
     return svc, nid, builders.volume(tmp_path, nid), model
 
@@ -40,8 +40,7 @@ def write_done(svc, nid, card, title, body, summary):
 
 def person(root, nid, name="罗兰"):
     with db.session(root, nid) as s:
-        s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-        s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name=name, body="一个少年。"))
+        s.add(Character(id=fake_id("per"), name=name, identity="一个少年。"))
     return fake_id("per")
 
 
@@ -49,9 +48,7 @@ def person(root, nid, name="罗兰"):
 
 
 def prior_text(svc, nid, card, chapter):
-    sections = bundle.assemble_bundle(svc.root, nid, card, chapter, guide=svc.chapter_task, categories=svc.categories)[
-        "sections"
-    ]
+    sections = bundle.assemble_bundle(svc.root, nid, card, chapter, guide=svc.chapter_task)["sections"]
     return next((s["text"] for s in sections if s["key"] == "prior"), "")
 
 
@@ -448,45 +445,6 @@ def test_rejecting_a_replan_restores_the_previous_fingerprint(env):
     svc.reject(nid, a)
     assert cardstore.read_card(svc.root, nid, a)["planned_inputs"] == first
     assert changed(svc, nid, a) is True  # 想法在还原之后仍是新的，对不上旧规划
-
-
-# ---- 6. 待确认条里资源变化的说明能改 ----
-
-
-def test_pending_resource_items_carry_each_changes_own_id_so_two_changes_of_one_new_resource_stay_apart(env):
-    svc, nid, _, _ = env
-    a = add_card(svc, nid, "# 甲\n\n正文")
-    (chapter,) = planned(svc, nid, a, 1)
-    owner = person(svc.root, nid)
-    res = resources.add_resource(svc.root, nid, owner, "宝剑", state="pending")
-    first = resources.add_change(
-        svc.root, nid, res["id"], "获得", chapter_id=chapter, card_id=a, note="捡到", state="pending"
-    )
-    second = resources.add_change(
-        svc.root, nid, res["id"], "使用", chapter_id=chapter, card_id=a, note="用掉", state="pending"
-    )
-    items = cardplan.chapter_pending_items(svc.root, nid, a, chapter)
-    rows = [i for i in items if i["kind"] == "resource"]
-    assert {i["change_id"] for i in rows} == {first["id"], second["id"]}
-    assert {i["id"] for i in rows} == {res["id"]}  # 新资源待确认时，采纳拒绝认资源 id
-    assert {i["change_id"]: i["note"] for i in rows} == {first["id"]: "捡到", second["id"]: "用掉"}
-
-    client = TestClient(create_app(svc))
-    put = client.put(f"/api/novels/{nid}/resource-changes/{second['id']}", json={"note": "改成：交给了师兄"})
-    assert put.status_code == 200
-    again = cardplan.chapter_pending_items(svc.root, nid, a, chapter)
-    assert {i["change_id"]: i["note"] for i in again if i["kind"] == "resource"}[second["id"]] == "改成：交给了师兄"
-
-
-def test_a_pending_change_on_a_confirmed_resource_has_its_own_id_as_item_id(env):
-    svc, nid, _, _ = env
-    a = add_card(svc, nid, "# 甲\n\n正文")
-    (chapter,) = planned(svc, nid, a, 1)
-    owner = person(svc.root, nid)
-    res = resources.add_resource(svc.root, nid, owner, "银币")
-    change = resources.add_change(svc.root, nid, res["id"], "获得", chapter_id=chapter, card_id=a, state="pending")
-    [item] = [i for i in cardplan.chapter_pending_items(svc.root, nid, a, chapter) if i["kind"] == "resource"]
-    assert item["id"] == item["change_id"] == change["id"]
 
 
 # ---- 7. 章末检测：前端用 check.reached，后端只是照存 ----

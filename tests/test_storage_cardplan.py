@@ -10,6 +10,7 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     db,
+    kinds,
     ledger,
     lines,
     novels,
@@ -18,7 +19,7 @@ from novel_platform.storage import (
     shelf,
     units,
 )
-from novel_platform.storage.models import Card, Chapter, Doc, Fact, Faction, Knowing, Line, Person, Shift
+from novel_platform.storage.models import Card, Chapter, Character, Entry, Fact, Knowing, Line, Shift
 
 CARD = fake_id("abc")
 
@@ -38,8 +39,7 @@ def card(tmp_path, nid):
 @pytest.fixture
 def person(tmp_path, nid):
     with db.session(tmp_path, nid) as s:
-        s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-        s.add(Person(id=fake_id("per"), faction_id=fake_id("fac"), position=1, name="罗兰"))
+        s.add(Character(id=fake_id("per"), name="罗兰"))
     return fake_id("per")
 
 
@@ -60,13 +60,13 @@ def _read(tmp_path, nid):
 
 def test_replace_plan_writes_endpoint_chapters_and_shifts_in_one_go(tmp_path, nid, card, person):
     with db.session(tmp_path, nid) as s:
-        s.add(Doc(id=fake_id("doc"), name="魔法", category="世界设定"))
+        s.add(Entry(id=fake_id("doc"), kind_id=kinds.LAW, position=1, name="魔法"))
     shifts = [
         {"kind": "plot", "chapter_no": 2, "content": "被赶出城", "tag": "铺垫"},
         {"kind": "person", "chapter_no": 1, "person_id": person, "before": "天真", "after": "多疑"},
     ]
     chapters = [
-        {"task": "入席", "end_state": "被怀疑", "needs": [f"doc:{fake_id('doc')}"], "withheld": []},
+        {"task": "入席", "end_state": "被怀疑", "needs": [f"entry:{fake_id('doc')}"], "withheld": []},
         {"task": "出逃", "end_state": "进森林"},
     ]
     cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "逃进黑森林", "chapters": chapters, "shifts": shifts})
@@ -77,7 +77,7 @@ def test_replace_plan_writes_endpoint_chapters_and_shifts_in_one_go(tmp_path, ni
         (1, "planned", "入席"),
         (2, "planned", "出逃"),
     ]
-    assert got["chapters"][0]["needs"] == [f"doc:{fake_id('doc')}"]
+    assert got["chapters"][0]["needs"] == [f"entry:{fake_id('doc')}"]
     assert [(s["kind"], s["chapter_id"]) for s in got["shifts"]] == [
         ("plot", got["chapters"][1]["id"]),
         ("person", got["chapters"][0]["id"]),
@@ -153,7 +153,7 @@ def test_reject_a_replan_restores_endpoint_chapters_and_shifts(tmp_path, nid, ca
 def test_reject_a_replan_drops_a_person_change_whose_person_is_gone(tmp_path, nid, card, person):
     _replan_setup(tmp_path, nid, person)
     with db.session(tmp_path, nid) as s:
-        s.delete(s.get(Person, person))
+        s.delete(s.get(Character, person))
     cardplan.reject_card(tmp_path, nid, CARD)
     assert [s["kind"] for s in _read(tmp_path, nid)["shifts"]] == ["plot"]
 
@@ -201,7 +201,7 @@ def test_replace_plan_failing_midway_writes_nothing(tmp_path, nid, card):
     with pytest.raises(InvalidInput):
         cardplan.replace_plan(tmp_path, nid, CARD, _plan(shifts=[bad_shift]))
     bad_chapter = _plan()
-    bad_chapter["chapters"][1]["needs"] = [f"doc:{fake_id('none')}"]  # 库里没有
+    bad_chapter["chapters"][1]["needs"] = [f"entry:{fake_id('none')}"]  # 库里没有
     with pytest.raises(NotFound):
         cardplan.replace_plan(tmp_path, nid, CARD, bad_chapter)
     got = _read(tmp_path, nid)
@@ -294,15 +294,15 @@ def test_deleting_the_card_deletes_its_shifts(tmp_path, nid, card):
 
 def test_read_plan_reports_needs_whose_object_was_deleted(tmp_path, nid, card):
     with db.session(tmp_path, nid) as s:
-        s.add(Doc(id=fake_id("doc"), name="魔法", category="世界设定"))
+        s.add(Entry(id=fake_id("doc"), kind_id=kinds.LAW, position=1, name="魔法"))
     cardplan.replace_plan(
-        tmp_path, nid, CARD, {"chapters": [{"needs": [f"doc:{fake_id('doc')}"]}, {"end_state": "完"}]}
+        tmp_path, nid, CARD, {"chapters": [{"needs": [f"entry:{fake_id('doc')}"]}, {"end_state": "完"}]}
     )
     assert _read(tmp_path, nid)["chapters"][0]["missing_needs"] == []
     with db.session(tmp_path, nid) as s:
-        s.delete(s.get(Doc, fake_id("doc")))
+        s.delete(s.get(Entry, fake_id("doc")))
     got = _read(tmp_path, nid)
-    assert got["chapters"][0]["missing_needs"] == [f"doc:{fake_id('doc')}"]
+    assert got["chapters"][0]["missing_needs"] == [f"entry:{fake_id('doc')}"]
     assert any("第 1 章" in w and "设定" in w for w in got["warnings"])
 
 
@@ -331,7 +331,7 @@ def test_plan_warnings_is_pure_and_reports_only_what_the_backend_can_judge():
     )  # 最后一章章末就是终点，空不算问题
     orphan = {"chapter_id": None, "content": "", "after": "多疑"}
     assert planview.plan_warnings(_view(chapters=[_ch(1), _ch(2)], shifts=[orphan])) == ["转折点「多疑」没有对应的章"]
-    assert len(planview.plan_warnings(_view(chapters=[_ch(1, missing=["doc:x"]), _ch(2)]))) == 1
+    assert len(planview.plan_warnings(_view(chapters=[_ch(1, missing=["entry:x"]), _ch(2)]))) == 1
 
 
 def test_render_sections_is_generated_from_the_chapter_table():
@@ -654,10 +654,10 @@ def test_read_plan_shows_planned_resources_with_names_and_chapter_numbers(tmp_pa
         }
     ]
     with db.session(tmp_path, nid) as s:
-        s.get(Person, person).name = "改名"
+        s.get(Character, person).name = "改名"
     assert cardplan.read_plan(tmp_path, nid, CARD)["planned_resources"][0]["person"] == "改名"
     with db.session(tmp_path, nid) as s:
-        s.delete(s.get(Person, person))
+        s.delete(s.get(Character, person))
     assert cardplan.read_plan(tmp_path, nid, CARD)["planned_resources"] == []  # 人物没了就跳过
 
 

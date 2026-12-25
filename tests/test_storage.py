@@ -5,14 +5,14 @@
 
 import re
 import shutil
-import sqlite3
 from pathlib import Path
 
+import builders
 import pytest
 from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, db, docs, ids, mdsections, novels, shelf, volumestore
+from novel_platform.storage import cardstore, chapterstore, db, ids, kinds, mdsections, novels, shelf, volumestore
 from novel_platform.storage.models import Book
 
 BAD_IDS = ["../x", "a/b", "A" * 32, "x" * 31, "0" * 32 + "\n", "", "C:\\x"]
@@ -35,7 +35,7 @@ def test_create_puts_the_book_row_in_book_db_and_writes_no_json(tmp_path):
     assert meta["title"] == "甲" and meta["created_at"]
     with db.session(tmp_path, nid) as s:
         book = s.get(Book, nid)
-        assert (book.title, book.created, book.world_done) == ("甲", meta["created_at"], [])
+        assert (book.title, book.created) == ("甲", meta["created_at"])
     assert not list((tmp_path / nid).glob("*.json"))
 
 
@@ -46,7 +46,6 @@ def test_invalid_id_rejected_everywhere(tmp_path, bad):
         lambda: chapterstore.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B"),
         lambda: chapterstore.read_card_chapters(tmp_path, bad, fake_id("abc")),
         lambda: volumestore.list_volumes(tmp_path, bad),
-        lambda: novels.checkpoints(tmp_path, bad, "chat.db").__enter__(),
     ):
         with pytest.raises(InvalidInput):
             call()
@@ -59,7 +58,6 @@ def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
         lambda: chapterstore.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B"),
         lambda: chapterstore.read_card_chapters(tmp_path, MISSING, fake_id("abc")),
         lambda: volumestore.list_volumes(tmp_path, MISSING),
-        lambda: novels.checkpoints(tmp_path, MISSING, "chat.db").__enter__(),
     ):
         with pytest.raises(NotFound):
             call()
@@ -85,7 +83,12 @@ def test_list_all_sorted_by_created_at_with_unusable_books_and_their_reason_firs
     assert [n["novel_id"] for n in got] == ["2" * 32, "3" * 32, "a" * 32, "b" * 32]
     assert "库坏了" in got[0]["problem"] and "是空的" in got[1]["problem"]
     assert (no_row / "book.db").read_bytes() == b"" and [p.name for p in no_row.iterdir()] == ["book.db"]
-    assert got[2] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00", "genres": []}
+    assert got[2] == {
+        "novel_id": "a" * 32,
+        "title": "甲",
+        "created_at": "2026-10-01T00:00:00+00:00",
+        "tags": ["", "", ""],
+    }
     assert str(garbage / "book.db") not in db._engines  # 坏库的连接没有留着
 
 
@@ -101,20 +104,6 @@ def test_directory_without_book_db_is_not_a_novel(tmp_path):
 
 def test_list_all_on_missing_root_is_empty(tmp_path):
     assert novels.list_all(tmp_path / "nope") == []
-
-
-def test_checkpoints_opens_a_sqlite_connection_in_the_novel_directory_and_closes_it(tmp_path):
-    nid = novels.create(tmp_path, "书")
-    with novels.checkpoints(tmp_path, nid, "chat.db") as cp:
-        assert isinstance(cp, sqlite3.Connection)
-        cp.execute("CREATE TABLE t (x)")
-    assert (tmp_path / nid / "chat.db").is_file()
-    assert (tmp_path / nid / "book.db").is_file()  # 业务库是另一个文件
-    with pytest.raises(sqlite3.ProgrammingError):  # 用完已关闭
-        cp.execute("SELECT 1")
-
-
-# ---- 排他写入 ----
 
 
 # ---- 手改后的文件：编码不对、JSON 坏了 ----
@@ -305,9 +294,7 @@ def test_delete_removes_whole_novel_dir_only(tmp_path):
     vol = shelf.create_volume(tmp_path, a)
     shelf.add_card(tmp_path, a, fake_id("abc"), "卡", volume_id=vol)
     chapterstore.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文")
-    docs.create_doc(tmp_path, a, "世界", "总纲", "x", {})
-    with novels.checkpoints(tmp_path, a, "chat.db"):
-        pass
+    builders.entry(tmp_path, a, kinds.LAW, "总纲")
     (tmp_path / "other.txt").write_text("别动", encoding="utf-8")
     novels.delete(tmp_path, a)
     assert not (tmp_path / a).exists()

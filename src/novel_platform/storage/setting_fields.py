@@ -1,6 +1,7 @@
 """设定里有哪些东西、每样有哪些格子、每一格能填什么，规矩只在这里。
 
-一样东西的引用是 "种类:id"：entry 条目、rule 条目的一条小规则、person 人物、item 人物的一项（能力、状态、资源、关系）。
+一样东西的引用是 "种类:id"：entry 条目、rule 条目的一条小规则、person 人物、item 人物的一项（能力、状态、资源、关系）、
+system 一套力量体系（整份存在一格里，存取在 abilities）。
 """
 
 from typing import Annotated, Literal
@@ -14,7 +15,7 @@ from novel_platform.storage import abilities, ids, kinds
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Book, Character, Entry, EntryRule, PersonItem, SettingChange
 
-ENTRY, RULE, PERSON, ITEM = "entry", "rule", "person", "item"
+ENTRY, RULE, PERSON, ITEM, SYSTEM = "entry", "rule", "person", "item", "system"
 MODELS = {ENTRY: Entry, RULE: EntryRule, PERSON: Character, ITEM: PersonItem}
 _LABELS = {ENTRY: "设定", RULE: "小规则", PERSON: "人物", ITEM: "一项"}
 
@@ -86,6 +87,24 @@ def target(s: Session, ref):
 
 def ref_of(row) -> str:
     return ids.make_ref(next(kind for kind, model in MODELS.items() if isinstance(row, model)), row.id)
+
+
+def names(s: Session, refs) -> dict[str, str]:
+    """点名的条目、人物、力量体系现在叫什么 {引用: 名字}。不在了的、作者拒绝过的不在返回里；别的种类、形状不对报错。"""
+    wanted: dict[str, set[str]] = {ENTRY: set(), PERSON: set(), SYSTEM: set()}
+    for ref in refs:
+        kind, _, obj_id = ref.partition(":") if isinstance(ref, str) else ("", "", "")
+        if kind not in wanted:
+            raise InvalidInput("只能点名设定、人物或力量体系")
+        wanted[kind].add(ids.check_id(obj_id, "设定"))
+    found = {}
+    for kind, model in ((ENTRY, Entry), (PERSON, Character)):
+        rows = select(model.id, model.name).where(model.id.in_(wanted[kind]), model.state != REJECTED)
+        found |= {ids.make_ref(kind, i): name for i, name in s.execute(rows)} if wanted[kind] else {}
+    if wanted[SYSTEM]:
+        systems = abilities.read(s)["systems"]
+        found |= {ids.make_ref(SYSTEM, x["id"]): x["name"] for x in systems if x["id"] in wanted[SYSTEM]}
+    return {ref: found[ref] for ref in refs if ref in found}
 
 
 def settle(s: Session, row) -> None:

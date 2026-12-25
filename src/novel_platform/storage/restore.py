@@ -14,14 +14,12 @@ from novel_platform.storage import change_names, ids
 from novel_platform.storage.changelog import row_json
 from novel_platform.storage.filewrites import FileWrites
 
-# position 是同一父对象下连续的序号：还原完按组重排。值是分组的列，None 表示全书一组。
+# position 是同一父对象下连续的序号：还原完按组重排。值是分组的列。
 # 卷和故事卡不在这里：书下的卡和卷共用一套号，见 _renumber_shelf
 _POSITIONS = {
-    "factions": None,
     "chapters": "card_id",
     "shifts": "card_id",
     "units": "card_id",
-    "people": "faction_id",
     "entries": "kind_id",
     "entry_rules": "entry_id",
 }
@@ -38,7 +36,7 @@ _COPIES = {"bundle", "check", "snapshot", "marks"}
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
 _CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "snapshot", "people")
-_ROWS_WITH_BODY = ("line_records", "resource_changes", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
+_ROWS_WITH_BODY = ("line_records", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
 
 BODY = "正文"  # 清单里章正文那一项的 column
 CHANGED = "后来又改过"
@@ -111,19 +109,6 @@ def named(conn: sqlite3.Connection, files: FileWrites, kept: list[dict], entries
 def note(kept: list[dict], table: str, key: dict, column: str | None, reason: str, by: tuple | None = None) -> None:
     item = {"table": table, "key": _plain(key), "column": column, "reason": reason}
     kept.append(item if by is None else {**item, "by": {"table": by[0], "key": _plain(by[1])}})
-
-
-def undo_exactly(conn: sqlite3.Connection, entries: list[dict]) -> bool:
-    """逐条倒回去；有一行和当时写的对不上就返回 False。"""
-    for e in entries:
-        table, key = e["tbl"], e["key"]
-        if read_row(conn, table, key) != e["new"]:
-            return False
-        if e["op"] != "d":
-            conn.execute(f'DELETE FROM "{table}" WHERE {_where(key)}')
-        if e["op"] != "i":
-            _insert(conn, table, e["old"])
-    return True
 
 
 # ---- 一行 ----
@@ -207,13 +192,13 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             cards.add((change, row["card_id"]))
 
     rows = [e for e in entries if e["op"] != "f"]
-    products, hanging = [], set()  # hanging: 这些行挂着的线、资源、记录，跟着它们一起留
+    products, hanging = [], set()  # hanging: 这些行挂着的线、人物的一项、记录，跟着它们一起留
     for e in rows:
         row = e["new"] or e["old"]
         if e["tbl"] in _ROWS_WITH_BODY and (e["change_id"], row["chapter_id"]) in wrote:
             products.append(e)
             hanging.add((e["change_id"], e["key"]["id"]))
-            hanging.add((e["change_id"], row.get("resource_id")))
+            hanging.add((e["change_id"], row.get("item_id")))
     for e in rows:
         if e["tbl"] == "line_entries" and (e["change_id"], e["key"]["record_id"]) in hanging:
             products.append(e)
@@ -225,7 +210,7 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
         table, change, key = e["tbl"], e["change_id"], e["key"]
         if id(e) in skipped:
             continue
-        if table in ("lines", "resources") and e["op"] != "u" and (change, key["id"]) in hanging:
+        if table in ("lines", "person_items") and e["op"] != "u" and (change, key["id"]) in hanging:
             continue
         if table == "author_marks" and (change, key["ref"]) in marks:
             continue
@@ -259,7 +244,7 @@ class _Rows:
         self.born: set[tuple] = set()  # 这几次改动里新建过的行
         self.held: set[tuple] = set()  # 已经保留下来的格子：更早的改动也不再退它
         self.restored: set[tuple] = set()  # 插回来的行，重排时同号排前面
-        self.groups: set[tuple[str, str | None]] = set()
+        self.groups: set[tuple[str, str]] = set()
         self.shelf_touched = False  # 动过卷或故事卡的行
 
     def run(self, entries: list[dict]) -> None:
@@ -272,7 +257,7 @@ class _Rows:
             self.shelf_touched |= table in _SHELF_TABLES
             if table in _POSITIONS:
                 column = _POSITIONS[table]
-                self.groups |= {(table, row[column] if column else None) for row in (e["old"], e["new"]) if row}
+                self.groups |= {(table, row[column]) for row in (e["old"], e["new"]) if row}
             {"i": self._created, "u": self._updated, "d": self._deleted}[e["op"]](table, e)
         self._renumber()
 
@@ -344,9 +329,8 @@ class _Rows:
             _renumber_shelf(self.conn, {i[1:-1] for table, i in self.restored if table in _SHELF_TABLES and i})
         for table, group in self.groups:
             column = _POSITIONS[table]
-            where = f'WHERE "{column}" IS {group}' if column else ""
             rows = self.conn.execute(
-                f'SELECT quote(id), position FROM "{table}" {where} ORDER BY position, rowid'
+                f'SELECT quote(id), position FROM "{table}" WHERE "{column}" IS {group} ORDER BY position, rowid'
             ).fetchall()
             rows.sort(key=lambda r: (r[1], (table, r[0]) not in self.restored))
             for position, (obj_id, old) in enumerate(rows, 1):

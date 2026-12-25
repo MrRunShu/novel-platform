@@ -10,11 +10,11 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import cardstore, checks, docs, ids, marks, mdsections, novels, proposals, units
+from novel_platform.storage import cardstore, checks, ids, marks, mdsections, novels, proposals, setting_fields, units
 from novel_platform.storage.checks import TEXT_MAX, check_text
 from novel_platform.storage.files import today
 from novel_platform.storage.filewrites import BookFiles, FileWrites
-from novel_platform.storage.models import Chapter, Doc, Faction, Line, Person, Unit
+from novel_platform.storage.models import Chapter, Line, Unit
 
 CHAPTER_STATUSES = ("planned", "partial", "done")  # planned：有计划、没有正文文件；partial：流式写到一半存下来的半成品
 PLANNED, PARTIAL, DONE = CHAPTER_STATUSES
@@ -283,25 +283,13 @@ def add_planned_chapter(root: Path, novel_id: str, card_id: str, *, task: str = 
         return _chapter_dict(novels.files(root, novel_id), _row_dict(row), row.position)
 
 
-NEED_MODELS = {docs.DOC: Doc, docs.FACTION: Faction, docs.PERSON: Person}  # 章可以点名要的设定种类
-
-
 def _check_needs(s: Session, value) -> list[str]:
-    """需要的设定：ref 形状对、库里存在（设定里的一项还在设定正文里）、种类限设定/派系/人物；重复的去掉。"""
+    """需要的设定：条目、人物、力量体系的引用，要在库里；重复的去掉。"""
     if not isinstance(value, list):
         raise InvalidInput("需要的设定必须是列表")
-    out = []
-    for ref in value:
-        kind, obj_id, item = docs.parse_need(ref)
-        ids.check_id(obj_id, docs.LABELS[kind])
-        row = s.get(NEED_MODELS[kind], obj_id)
-        if row is None:
-            raise NotFound(f"找不到需要的{docs.LABELS[kind]}")
-        if item is not None and not docs.item_exists(row.content, item):
-            raise NotFound(f"找不到需要的设定项：{item}")
-        if ref not in out:
-            out.append(ref)
-    return out
+    if setting_fields.names(s, value).keys() != set(value):
+        raise NotFound("找不到需要的设定")
+    return list(dict.fromkeys(value))
 
 
 def _check_withheld(_s: Session, value) -> list[dict]:

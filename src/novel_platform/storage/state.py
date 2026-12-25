@@ -1,4 +1,4 @@
-"""运行记录：书对象上的进度（世界观补完、最近打开）、看过的章（都在 book.db），以及 用量.jsonl（token 用量）。
+"""运行记录：最近一次打开、看过的章（都在 book.db），以及 用量.jsonl（token 用量）。
 
 不是作品内容；缺了都按缺省处理，不影响写作。
 """
@@ -24,21 +24,7 @@ _USAGE_FILE = "用量.jsonl"
 _log = logging.getLogger(__name__)
 
 
-# ---- 书对象上的进度 ----
-
-
-def mark_world_done(root: Path, novel_id: str, step_id: str) -> None:
-    if not isinstance(step_id, str) or not step_id:
-        raise InvalidInput("不认识的步骤")
-    with novels.session(root, novel_id) as s:
-        book = novels.get_book(s, novel_id)
-        if step_id not in book.world_done:
-            book.world_done = [*book.world_done, step_id]  # JSON 列要整个换掉，原地 append 不会被发现
-
-
-def world_done(root: Path, novel_id: str) -> list[str]:
-    with novels.session(root, novel_id) as s:
-        return list(novels.get_book(s, novel_id).world_done)
+# ---- 最近打开 ----
 
 
 def mark_opened(root: Path, novel_id: str) -> None:

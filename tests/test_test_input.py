@@ -1,7 +1,7 @@
 """测试用补充输入（NOVEL_TEST_INPUTS）：关闭时不改任何东西；开启时补充文字拼进用户消息、干跑不调模型。"""
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, plan_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -24,7 +24,7 @@ def _clean_state():
 
 def client_and_card(tmp_path, fake):
     """环境变量要在调用本函数之前设好：create_app 按它决定挂不挂路由。"""
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 入山\n\n主角入山拜师")
@@ -74,7 +74,7 @@ def test_dry_run(tmp_path, monkeypatch):
 
 def test_route_absent(tmp_path, monkeypatch):
     monkeypatch.delenv("NOVEL_TEST_INPUTS", raising=False)
-    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None))))
     assert client.get("/api/test-input").status_code == 404
     resp = client.put("/api/test-input-dry-run", json={"on": True})  # 静态文件挂载会让它是 405，不是 404
     assert resp.status_code != 200 and "dry_run" not in resp.text

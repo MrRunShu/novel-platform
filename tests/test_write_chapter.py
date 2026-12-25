@@ -11,7 +11,7 @@ from typing import Any
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, UsageChat, all_marks, fake_id, write_skill
+from conftest import PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, UsageChat, all_marks, fake_id, write_skill
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
@@ -29,8 +29,8 @@ from novel_platform.storage import (
     changes,
     chapterstore,
     db,
-    docs,
     filewrites,
+    kinds,
     lines,
     mdsections,
     refs,
@@ -44,7 +44,7 @@ from novel_platform.writing.write_chapter import UPDATE_PENDING
 
 CARD = "# 初见\n\n## 核心\n两人相遇\n\n## 章节安排（建议）\n1. 入席：村长设宴\n2. 夜谈：说出真相"
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
-UPDATE = '{"线记录": [], "资源变化": [], "新线候选": []}'  # 写完后更新：什么都没提
+UPDATE = '{"线记录": [], "变化": [], "新线候选": []}'  # 写完后更新：什么都没提
 LONG_TEXT = "# 一个很长的章节标题\n\n" + "".join(f"这是第{i}句话。" for i in range(60))
 MSG = [HumanMessage("写")]
 FIRST, OTHER_CARD = "<第一章>", "<别的卡的章>"  # 参数化时章 id 还不存在，用占位
@@ -84,7 +84,7 @@ def _setup(tmp_path, model, planned=0, **service_kw):
     service_kw.setdefault(
         "check_chapter_end", False
     )  # 每章写完都会多一次检查调用：只在专门的测试里打开，免得挤占假模型的回复
-    svc = Service(tmp_path, FakeModels(lambda: model), GUIDE, plan_guide=PLAN_GUIDE, **service_kw)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, **service_kw)
     nid = svc.create_novel("书")
     _add_card(svc, nid, planned)
     return svc, nid
@@ -241,7 +241,7 @@ def test_missing_model_key_fails_the_job_and_leaves_no_chapter(tmp_path):
     def no_key():
         raise LLMError("还没有可用的模型")
 
-    svc = Service(tmp_path, FakeModels(no_key), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(no_key), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     _add_card(svc, nid, 2)
     events = _run(svc, nid)
@@ -399,7 +399,7 @@ def test_rewrite_error_midway_undo_restores_original(tmp_path):
 def _one_record(text):
     """写完后更新：在旧线上提一条记录。"""
     quote = text.split("\n\n")[1][:12]
-    return json.dumps({"线记录": [{"线": "旧线", "原文": quote}], "资源变化": [], "新线候选": []}, ensure_ascii=False)
+    return json.dumps({"线记录": [{"线": "旧线", "原文": quote}], "变化": [], "新线候选": []}, ensure_ascii=False)
 
 
 def _book_rows(root, nid):
@@ -640,7 +640,7 @@ def test_empty_title_is_filled_by_one_more_model_call(tmp_path):
     assert done["title"] == "雪夜来客"
     chapter = _chapters(svc, nid)[0]
     assert (chapter["title"], chapter["body"]) == ("雪夜来客", ("夜里下了雪。" * 150).strip())
-    assert refs.read_ref(svc.root, nid, refs.chapter_ref(chapter["id"]), svc.categories).startswith("# 雪夜来客\n")
+    assert refs.read_ref(svc.root, nid, refs.chapter_ref(chapter["id"])).startswith("# 雪夜来客\n")
     rows = state.read_usage(tmp_path, nid)
     assert [r["block"] for r in rows[:3]] == ["写章", "写章", "写章"]  # 正文、补章名、概述
     _released(svc, nid)
@@ -925,7 +925,7 @@ def test_stop_route_stops_the_running_job(tmp_path):
 
 def _authors(svc, nid, no=1):
     ref = refs.chapter_ref(_cid(svc, nid, no))
-    text = refs.read_ref(svc.root, nid, ref, svc.categories)
+    text = refs.read_ref(svc.root, nid, ref)
     return [p["author"] for p in authors.paragraph_authors(svc.root, nid, ref, text)]
 
 
@@ -983,7 +983,7 @@ def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
     chapterstore.write_chapter_partial(svc.root, nid, fake_id("abc"), "入席", "第一段。\n\n第二段。")
     ref = refs.chapter_ref(_cid(svc, nid))
     authors.mark(svc.root, nid, ref, mdsections.chapter_text("入席", "第一段。\n\n第二段。"), "ai")
-    old = refs.read_ref(svc.root, nid, ref, svc.categories)
+    old = refs.read_ref(svc.root, nid, ref)
     chapterstore.write_chapter_partial(
         svc.root,
         nid,
@@ -992,7 +992,7 @@ def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
         "第一段。\n\n我改的第二段。",
         chapter_id=_cid(svc, nid, 1),
     )
-    new = refs.read_ref(svc.root, nid, ref, svc.categories)
+    new = refs.read_ref(svc.root, nid, ref)
     authors.mark(svc.root, nid, ref, new, "user", old_text=old)
     _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
     assert _authors(svc, nid) == ["ai", "user", "ai"]  # 第一段、手改的一段、续写的一段（标题行不算）
@@ -1067,33 +1067,28 @@ def test_undoing_an_interrupted_rewrite_of_a_finished_chapter_makes_it_finished_
 
 # ---- 写章组件：发给模型的只有该发的，开写时存快照 ----
 
-WORLD_TEXT, HERO_TEXT = "总纲正文：青云山", "主角卡正文：不该出现"
+WORLD_TEXT, SECRET_TEXT = "总纲正文：青云山", "秘密正文：不该出现"
 ENDPOINT = "终点：罗兰离开村子"
 PLOT_TWISTS = ("转折点甲：账本被调包", "转折点乙：师父现身")  # 分别挂在第 2、3 章，两章的输入里都不该出现
 
 
 def _rich(tmp_path, *responses, **kw):
-    """3 个待写章的卡，另有卷纲、两份设定（第 2 章只点名要总纲）、一个人物、第 3 章的一条人物状态变化、
+    """3 个待写章的卡，另有卷纲、一条设定（第 2 章点名要它）、一条秘密、一个人物、第 3 章的一条人物状态变化（计划里的，不发）、
     第 2 章不发的东西（人物、情节各一条）、第 2 和第 3 章各一条情节转折点。"""
     svc, fake, nid = _setup_fake(tmp_path, *responses, planned=3, **kw)
     vol, card = builders.volume(svc.root, nid), fake_id("abc")
     shelf.move(svc.root, nid, card, volume_id=vol)  # 这张卡在一卷里：写章要带上这一卷的卷纲
     volumestore.write_outline(svc.root, nid, vol, "卷纲独有的一句话")
-    world = docs.find_by_name(svc.root, nid, "总纲", svc.categories)
-    hero = docs.find_by_name(svc.root, nid, "主角卡", svc.categories)
-    docs.write_doc(svc.root, nid, world["id"], WORLD_TEXT)
-    docs.write_doc(svc.root, nid, hero["id"], HERO_TEXT)
-    faction = docs.create_faction(svc.root, nid, "商会", svc.categories)
-    boss = docs.add_person(svc.root, nid, faction["id"], {"name": "老板", "tags": [], "body": "很有钱"})
+    world = builders.entry(svc.root, nid, kinds.LAW, "总纲", intro=WORLD_TEXT)
+    builders.entry(svc.root, nid, kinds.SECRET, "掌柜的来历", intro=SECRET_TEXT)
+    boss = builders.person(svc.root, nid, "老板", "商会", "很有钱")
     chapter_ids = [c["id"] for c in _chapters(svc, nid, statuses=chapterstore.CHAPTER_STATUSES)]
     withheld = [
         {"name": "黑衣人", "type": "人物", "keywords": []},
         {"name": "身世", "type": "情节", "keywords": ["血脉", "遗孤"]},
     ]
-    chapterstore.update_chapter(
-        svc.root, nid, card, chapter_ids[1], {"needs": [f"doc:{world['id']}"], "withheld": withheld}
-    )
-    shift = {"kind": "person", "person_id": boss["id"], "chapter_id": chapter_ids[2], "before": "富有", "after": "破产"}
+    chapterstore.update_chapter(svc.root, nid, card, chapter_ids[1], {"needs": [world], "withheld": withheld})
+    shift = {"kind": "person", "person_id": boss, "chapter_id": chapter_ids[2], "before": "富有", "after": "破产"}
     cardplan.add_shift(svc.root, nid, card, shift)
     for chapter_id, content in zip(chapter_ids[1:], PLOT_TWISTS):
         cardplan.add_shift(svc.root, nid, card, {"kind": "plot", "content": content, "chapter_id": chapter_id})
@@ -1119,10 +1114,10 @@ def test_middle_chapter_input_has_only_what_the_bundle_allows(tmp_path):
         ENDPOINT,  # 终点只给最后一章
         "任务1",
         "任务3",  # 别的章的任务
-        HERO_TEXT,  # 没列入 needs 的设定
+        SECRET_TEXT,  # 秘密一类连名单里都没有
+        "破产",  # 计划里的人物状态变化不发给写章
         "黑衣人",
         "血脉",  # 不发的东西
-        "老板",
         "破产",  # 第 3 章才有的人物状态变化
         *PLOT_TWISTS,  # 转折点是给作者看的，不发给写章模型
     ):
@@ -1166,10 +1161,8 @@ def test_every_chapter_is_checked_against_its_planned_end_and_the_last_one_again
     user = fake.calls[8][1]
     assert f"## 章末情形\n{ENDPOINT}" in user and "## 这张卡的终点" not in user  # 终点只在"章末情形"里出现一次
     assert user.count(ENDPOINT) == 1
-    assert "## 全部人物状态变化的结果\n- 老板：破产" in user
-    assert "## 本章里发生的人物状态变化\n- 老板：富有 → 破产" in user
     assert "任务3" in user and "任务2" not in user and "卷纲独有的一句话" not in user
-    assert not any(twist in user for twist in PLOT_TWISTS)
+    assert not any(x in user for x in (*PLOT_TWISTS, "破产"))
     assert len(fake.calls) == 12  # 三章各一次写、摘要、章末检查、写完后更新
     for n, expected in ((2, "章末1"), (6, "章末2"), (10, ENDPOINT)):  # 检查对照的是计划章末，最后一章是终点
         system, check_user = fake.calls[n]
@@ -1332,9 +1325,8 @@ def test_a_failed_write_tells_the_author_what_went_wrong(tmp_path, error, hint):
 
 
 def _people(svc, nid, *names, faction="商会"):
-    """建派系并加人物，返回 {名字: id}（同名时后建的覆盖前面的）。"""
-    f = docs.create_faction(svc.root, nid, faction, svc.categories)
-    return {n: docs.add_person(svc.root, nid, f["id"], {"name": n, "tags": [], "body": ""})["id"] for n in names}
+    """建势力并加人物，返回 {名字: id}（同名时后建的覆盖前面的）。"""
+    return {n: builders.person(svc.root, nid, n, faction) for n in names}
 
 
 def _card_people(svc, nid):
@@ -1540,7 +1532,6 @@ def _preview_user(svc, nid, position):
         fake_id("abc"),
         chapter,
         guide=svc.chapter_task,
-        categories=svc.categories,
     )
     return got, "\n".join(s["text"] for s in got["sections"])
 
@@ -1563,7 +1554,7 @@ def test_a_ticked_switch_name_and_the_derived_position_go_into_the_query_and_the
     _released(svc, nid)
 
 
-def test_the_query_has_the_chapter_task_the_end_state_and_the_genres(tmp_path, skill_lib, fake_embedder):
+def test_the_query_has_the_chapter_task_the_end_state_and_the_tags(tmp_path, skill_lib, fake_embedder):
     svc, _, nid = _setup_fake(tmp_path, planned=2)
     chapter = _chapters(svc, nid, statuses=chapterstore.CHAPTER_STATUSES)[0]
     chapterstore.update_chapter(svc.root, nid, fake_id("abc"), chapter["id"], {"end_state": "停在门口"})

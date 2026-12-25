@@ -159,6 +159,10 @@ def owner_ref(change: SettingChange) -> str:
     return next(ids.make_ref(kind, i) for kind, column in OWNER_COLUMNS.items() if (i := getattr(change, column)))
 
 
+def owner_of(s: Session, change_id: str) -> str:
+    return owner_ref(_row(s, change_id))
+
+
 def add(
     s: Session,
     ref: str,

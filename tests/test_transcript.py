@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import FakeToolChat, ai_message, chat_history, chat_send, chat_session, leave_opening, volume_page
+from conftest import FakeToolChat, ai_message, chat_history, chat_send, chat_session, volume_page
 from langchain_core.messages import HumanMessage, ToolMessage
 from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, say
 
@@ -149,7 +149,6 @@ def test_a_waiting_card_is_an_ask_user_call_without_a_result(tmp_path):
 @pytest.mark.parametrize("call, told", [(("read_content", {}), "参数不合格"), (("没有的工具", {}), "没有这个工具")])
 def test_a_bad_tool_call_is_told_to_the_model(tmp_path, call, told):
     svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好")], strict=True)
-    leave_opening(svc, nid)
     assert [e["event"] for e in chat_send(svc, nid, "world", "读")][-1] == "done"
     [result] = [m for m in fake.seen[-1] if isinstance(m, ToolMessage)]
     assert told in result.content

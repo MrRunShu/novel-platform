@@ -6,7 +6,7 @@ import { refreshSuggestions } from "../stores/chat.js";
 
 // 聊天里的建议卡：AI 规划完摆给作者看的一张小卡（卡名、一句话、每章一行、终点、采纳 / 拒绝）。
 // item 是 GET …/suggestions 的一项加 phase：pending / accepted / rejected。动作由上层给（accept、reject(reason)、undo），
-// item 也可以是别的待采纳的东西（能力与规则的修改）：给 name 就不套《》，给 points 就列要点，没有 chapters。
+// 给 name 就不套《》。
 // 按 item.kind 变样子：card（默认）是待采纳的卡。
 // lines 是聊天里提的、挂在这张卡上等确认的一条新线（名字、作用、"已挂到这张卡"）：拒绝不问原因，采纳后那一行旁边是"去重新规划"（canReplan 才有）。
 // 返回的承诺失败时这里显示原因。拒绝先在卡里原地展开一个"哪里不满意"输入框，确认了才真的拒绝。
@@ -43,9 +43,9 @@ export default {
     });
     // 收起时的一行：几章、终点；没有章的用它的一句话
     const summary = computed(() => {
-      const { chapters, points, endpoint, one_line: oneLine } = props.item;
+      const { chapters, endpoint, one_line: oneLine } = props.item;
       const L = LABELS.suggest;
-      const parts = [chapters?.length ? L.chapterCount(chapters.length) : "", points?.length ? L.pointCount(points.length) : "", endpoint ? L.endpoint(endpoint) : "", chapters?.length ? "" : oneLine];
+      const parts = [chapters?.length ? L.chapterCount(chapters.length) : "", endpoint ? L.endpoint(endpoint) : "", chapters?.length ? "" : oneLine];
       return parts.filter(Boolean).join(" · ");
     });
     async function run(action) {
@@ -87,9 +87,6 @@ export default {
       <template v-else>
       <LineRole v-if="item.kind === 'lines' && item.phase !== 'accepted'" class="serif sug__core" :novel-id="novelId" :line-id="item.key" :value="item.one_line" @saved="refresh" />
       <p v-else class="serif sug__core">{{ item.state === 'replan' ? L.replanned : item.one_line }}</p>
-      <ul v-if="item.points?.length" class="sug__chapters">
-        <li v-for="(point, i) in item.points" :key="i">{{ point }}</li>
-      </ul>
       <ul v-if="item.chapters?.length" class="sug__chapters">
         <li v-for="(task, i) in item.chapters" :key="i"><b>{{ L.chapterNo(i + 1) }}</b>{{ task }}</li>
       </ul>

@@ -12,7 +12,8 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_annotation
-from novel_platform.storage import cardplan, cardstore, changes, chapterstore, docs, novels, planview, refs
+from novel_platform.storage import cardplan, cardstore, changes, chapterstore, novels, planview, refs, setting_fields
+from novel_platform.storage.setting_fields import PERSON
 
 TARGET_KINDS = ("chapter_task", "chapter_end", "chapter_actual", "head")  # 批注能指向的四类地方
 
@@ -42,13 +43,9 @@ def _where(note: dict, card_plan: dict) -> str:
 
 def _people(root: Path, novel_id: str, card_plan: dict) -> dict[str, str]:
     """计划里出现的人物 {id: 名字}；已经被删掉的人物不在里面。"""
-    out = {}
-    for person_id in {s["person_id"] for s in card_plan["shifts"] if s["person_id"]}:
-        try:
-            out[person_id] = docs.find_object(root, novel_id, person_id)[1]["name"]
-        except NotFound:
-            continue
-    return out
+    refs_ = [refs.make_ref(PERSON, x["person_id"]) for x in card_plan["shifts"] if x["person_id"]]
+    with novels.session(root, novel_id) as s:
+        return {ref.partition(":")[2]: name for ref, name in setting_fields.names(s, refs_).items()}
 
 
 def _values(card_plan: dict) -> dict[tuple[str, str], str]:

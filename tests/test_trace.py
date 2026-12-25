@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 from conftest import (
-    GUIDE,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -177,9 +176,7 @@ def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, mon
 
     monkeypatch.setattr(state, "append_trace", boom)
     monkeypatch.setattr(transcript, "note", boom)
-    fresh = Service(
-        tmp_path, FakeModels(lambda: FakeToolChat(script=[ai_message("照常")])), GUIDE, plan_guide=PLAN_GUIDE
-    )
+    fresh = Service(tmp_path, FakeModels(lambda: FakeToolChat(script=[ai_message("照常")])), plan_guide=PLAN_GUIDE)
     assert [e["event"] for e in say(fresh, nid)][-1] == "done"
 
 
@@ -214,7 +211,7 @@ def test_key_like_strings_are_hidden_from_error_text(tmp_path, key):
         def _next(self, messages):
             raise exc
 
-    svc = Service(tmp_path, FakeModels(lambda: Broken(script=[])), GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: Broken(script=[])))
     nid = svc.create_novel("书")
     with pytest.raises(LLMError):
         ask(svc.model_for(nid, Task.CHAT, "聊天起名"), "chat_title", "第一句话", str, block="聊天起名")

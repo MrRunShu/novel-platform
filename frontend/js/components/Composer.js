@@ -38,7 +38,7 @@ export default {
     onMounted(loadSettings); // 每次都重取：刚在设置里改过的要看得到
     // 别处请输入框里先放一句话（见 stores/chat.js 的 fill）：取走就清掉；框里已经写了字就不覆盖
     watch(
-      () => (chat.fill?.novelId === chat.book && (chat.fill.anyPage || props.scope === "world") ? chat.fill : null),
+      () => (chat.fill?.novelId === chat.book ? chat.fill : null),
       async (fill) => {
         if (!fill) return;
         chat.fill = null;

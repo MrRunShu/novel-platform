@@ -9,67 +9,17 @@ from novel_platform.llm import context
 from novel_platform.skills import library, retrieve
 from novel_platform.skills.switches import derived_switches
 from novel_platform.storage import (
-    abilities,
     cardplan,
     cardstore,
     chapterstore,
-    docs,
     lines,
     novels,
-    refs,
-    resources,
     seeds,
+    setting_view,
     timeline,
 )
 
 TAIL_CHARS = 500  # 上一章末尾原文带多少字，让这一章接得上
-
-
-def _with_states(root: Path, novel_id: str, person_id: str, text: str, chapter_id: str) -> str:
-    """人物的设定后面接上他在这一章之前的各项状态（等级、身份……）：状态是人物的属性，不单列一段；重写前面的章时
-    不带后面章才发生的状态。没有状态就原样。"""
-    states = resources.current_states(root, novel_id, person_id, before_chapter=chapter_id)
-    if not states:
-        return text
-    rows = [f"- {s['item']}：{s['value']}" + (f"（{s['label']}）" if s["label"] else "") for s in states]
-    return "\n\n".join([text, "当前状态：\n" + "\n".join(rows)])
-
-
-def _needed_settings(
-    root: Path, novel_id: str, needs: list[str], categories: dict[str, str], chapter_id: str
-) -> list[dict]:
-    """这一章点名要的设定（设定或设定里的一项、派系、人物），按 needs 的顺序；已经被删掉的跳过（计划里会有警告）。人物带上这一章之前的状态。"""
-    found = []
-    for ref in needs:
-        try:
-            kind, obj_id, item = docs.parse_need(ref)
-            _, entry = docs.find_object(root, novel_id, obj_id)
-            if item is not None:  # 点到设定里的一项：只拼这一项，不把整份设定都带上
-                content = next((i["text"] for i in docs.doc_items(entry["text"]) if i["name"] == item), None)
-                if content is not None:
-                    found.append({"name": item, "text": content})
-                continue
-            text = refs.read_ref(root, novel_id, ref, categories)
-            if kind == docs.PERSON:
-                text = _with_states(root, novel_id, obj_id, text, chapter_id)
-            found.append({"name": entry["name"], "text": text})
-        except NotFound:
-            continue
-    return found
-
-
-def _person_shifts(root: Path, novel_id: str, shifts: list[dict]) -> list[dict]:
-    """人物状态变化 -> [{chapter_id, name, before, after}]；人物已被删的变化不要（没有名字没法说清是谁）。"""
-    out = []
-    for s in shifts:
-        if s["kind"] != cardplan.PERSON or s["person_id"] is None:
-            continue
-        try:
-            name = docs.get_person(root, novel_id, s["person_id"])["name"]
-        except NotFound:
-            continue
-        out.append({"chapter_id": s["chapter_id"], "name": name, "before": s["before"], "after": s["after"]})
-    return out
 
 
 def _summary_of(c: dict) -> dict:
@@ -121,13 +71,13 @@ def _skill_text(
 ) -> tuple[str, list[str], list[str]]:
     """ "写作技巧"一段的文本、用到的技巧标题，和程序判断出的开关名（都存进快照，已写的章也能看到当时用了哪些）。
     检索文字是本章任务、章末情形、勾选的和程序判断出的开关名、题材：开关名直接交给检索去决定用哪些技巧。"""
-    genres = novels.get_meta(root, novel_id)["genres"]
+    tags = novels.get_meta(root, novel_id)["tags"]
     chapter_seeds = seeds.seeds_of_chapter(root, novel_id, chapter["id"])
     position = {
         "book_chapter_no": timeline.chapter_place(root, novel_id, chapter["id"]).chapter_no,
         "chapter_no": chapter["position"],
         "is_last": is_last,
-        "genres": genres,
+        "tags": tags,
         # 章的伏笔在 seeds 里（这一章埋、这一章收）；收线只有章计划里写着
         "plants": bool(chapter_seeds["plant"]),
         "closes": bool(chapter_seeds["close"]),
@@ -136,7 +86,7 @@ def _skill_text(
     derived = derived_switches(position)
     query = retrieve.make_query(
         "写章",
-        genres=genres,
+        tags=tags,
         fields=[
             ("本章任务", chapter["task"]),
             ("章末情形", chapter["end_state"]),
@@ -154,7 +104,6 @@ def assemble_bundle(
     chapter_id: str,
     *,
     guide: dict,
-    categories: dict[str, str],
     idea: str = "",
 ) -> dict:
     """{sections, withheld, is_last, skill_names, derived_switches}：sections 是写章组件的分段 [{key, title, text}]；withheld 是这一章"不发的东西"
@@ -167,7 +116,8 @@ def assemble_bundle(
     is_last = card_plan["chapters"][-1]["id"] == chapter_id
     chapter_lines = chapterstore.read_chapter(root, novel_id, chapter_id)["lines"]
     skill_text, skill_names, derived = _skill_text(root, novel_id, card_id, chapter, is_last, chapter_lines)
-    people = _person_shifts(root, novel_id, card_plan["shifts"])
+    with novels.session(root, novel_id) as s:
+        view = setting_view.read(s, setting_view.WRITE, timeline.before_chapter(chapter_id), chapter["needs"])
     prior, tail = _prior(root, novel_id, card_id, chapter_id)
     sections = context.chapter_bundle_sections(
         guide,
@@ -175,18 +125,13 @@ def assemble_bundle(
         card_body=cardstore.read_card(root, novel_id, card_id)["body"],
         is_last=is_last,
         endpoint=card_plan["endpoint"],
-        settings=_needed_settings(root, novel_id, chapter["needs"], categories, chapter_id),
+        settings=view.text(chapter["needs"]),
+        roster=[x for x in view.roster() if x["ref"] not in chapter["needs"]],
         prior=prior,
         tail=tail,
-        here_shifts=[s for s in people if s["chapter_id"] == chapter_id],
-        all_shifts=people,
         skill=skill_text,
         idea=idea,
         lines=lines.lines_before_chapter(root, novel_id, chapter_id, chapter_lines),
-        resources=resources.chapter_resources(
-            root, novel_id, cardplan.planned_resources_of(root, novel_id, card_id, chapter_id)
-        ),
-        rules=abilities.get_abilities(root, novel_id)["rules"],
     )
     return {
         "sections": sections,

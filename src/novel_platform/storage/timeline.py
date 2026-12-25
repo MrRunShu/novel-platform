@@ -85,6 +85,19 @@ def after_chapter(chapter_id: str) -> Moment:
     return Moment("after", chapter_id)
 
 
+def so_far(s: Session) -> Moment:
+    """到现在为止：最后一章之后；一章都没有就是开场。和 LATEST 不同，它说得清是哪一章，能给 AI 用。"""
+    chapters = Timeline(s).chapters
+    return after_chapter(chapters[-1][1]) if chapters else OPENING
+
+
+def before_card(s: Session, card_id: str) -> Moment:
+    """这张卡开始之前：排在它前面的最后一章之后；前面没有章就是开场。"""
+    order = Timeline(s)
+    earlier = set(order.approved_before(card_id))
+    return next((after_chapter(c) for card, c in reversed(order.chapters) if card in earlier), OPENING)
+
+
 class Timeline:
     """全书此刻的先后，读一次库算好。同一个事务里库变了要重新建一个。
 
@@ -93,7 +106,7 @@ class Timeline:
 
     def __init__(self, s: Session) -> None:
         volumes = {v.id: v for v in s.scalars(select(Volume))}
-        cards = list(s.scalars(select(Card)))
+        cards = list(s.execute(select(Card.id, Card.volume_id, Card.position, Card.pending, Card.body)))
         cards.sort(key=lambda c: (volumes[c.volume_id].position, c.position) if c.volume_id else (c.position, 0))
         chapters: dict[str, list[tuple[str, str]]] = {c.id: [] for c in cards}
         for chapter_id, card_id, status in s.execute(

@@ -57,8 +57,8 @@ export default {
     // 人物状态变化只存人物 id，名字从设定里取；取不到不影响别的
     async function loadPeople() {
       try {
-        const docs = await api("GET", `/novels/${encodeURIComponent(props.novelId)}/docs`);
-        people.value = Object.fromEntries(docs.flatMap((d) => d.people ?? []).map((p) => [p.id, p.name]));
+        const world = await api("GET", `/novels/${encodeURIComponent(props.novelId)}/world`);
+        people.value = Object.fromEntries(world.people.map((p) => [p.id, p.name]));
       } catch {
         people.value = {};
       }

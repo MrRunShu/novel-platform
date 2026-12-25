@@ -7,14 +7,12 @@ from typing import Any
 
 import pytest
 from conftest import (
-    PLAN_GUIDE,
     FakeToolChat,
     ai_message,
     chat_answer,
     chat_history,
     chat_send,
     chat_session,
-    leave_opening,
     volume_page,
 )
 from fake_models import FakeModels
@@ -29,11 +27,8 @@ from novel_platform.chat import agent as chat_agent
 from novel_platform.chat import tools as chat_tools
 from novel_platform.chat.running import RunningReply
 from novel_platform.errors import InvalidInput
-from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide
-from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import abilities, ability_proposal, changelog, changes, novels, state
+from novel_platform.storage import abilities, changelog, changes, novels, state
 from novel_platform.storage.files import stamp
 
 SECOND_EDIT = ("edit_content", {"ref": DOC, "new_text": "再改一次", "summary": "二"})
@@ -253,16 +248,7 @@ def test_history_says_whether_a_change_can_still_be_undone(tmp_path):
 # ---- 力量体系三层 ----
 
 
-def three_levels(root, nid):
-    [system] = abilities.get_abilities(root, nid)["systems"]
-    assert [x["name"] for x in system["layers"]] == ["途径", "序列"]
-    [path] = system["items"]
-    assert path["name"] == "御雷人" and path["range"] is None
-    assert [re.match(r"序列(\d)", c["name"])[1] for c in path["children"]] == list("987654321")
-    assert all(c["range"] is None for c in path["children"])
-
-
-def test_chat_proposal_with_named_levels_lands_as_three_levels(tmp_path):
+def test_a_system_with_named_levels_lands_as_three_levels(tmp_path):
     levels = [{"name": f"序列{n}（待定）", "text": "（待定）"} for n in range(9, 0, -1)]
     data = {
         "name": "超凡序列",
@@ -270,18 +256,17 @@ def test_chat_proposal_with_named_levels_lands_as_three_levels(tmp_path):
         "items": [{"name": "御雷人", "children": levels}],
     }
     call = (
-        "propose_abilities",
+        "save_system",
         {"summary": "搭序列", "ops": [{"op": "add", "parent": "root", "kind": "system", "data": data}]},
     )
-    svc, nid, _ = make(tmp_path, [ai_message("", call), ai_message("提好了")])
-
-    real = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
-    svc = Service(tmp_path, svc.models, real, plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
-    leave_opening(svc, nid)
+    svc, nid, _ = make(tmp_path, [ai_message("", call), ai_message("搭好了")])
     say(svc, nid, "主角是御雷人序列")
-    ability_proposal.accept(tmp_path, nid, svc.categories)
-    three_levels(tmp_path, nid)
+    [system] = abilities.get_abilities(tmp_path, nid)["systems"]
+    assert [x["name"] for x in system["layers"]] == ["途径", "序列"]
+    [path] = system["items"]
+    assert path["name"] == "御雷人" and path["range"] is None
+    assert [re.match(r"序列(\d)", c["name"])[1] for c in path["children"]] == list("987654321")
+    assert all(c["range"] is None for c in path["children"])
 
 
 def test_stamps_are_strictly_increasing_even_when_the_clock_has_not_ticked():

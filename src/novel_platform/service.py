@@ -2,31 +2,22 @@
 每个方法都是"调用 storage / planning / 模型"。
 """
 
-import threading
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.types import Command
-from pydantic import ValidationError
 
 from novel_platform import errors
 from novel_platform.chat.agent import ChatManager
-from novel_platform.flow.graph import build_flow_graph, start_input
-from novel_platform.flow.tasks import WORLD, world_tasks
-from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.jobs import Jobs, busy_message
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
-from novel_platform.next_step import next_step
 from novel_platform.planning import drafting
 from novel_platform.planning.annotate import apply_annotations
 from novel_platform.planning.plan_card import plan_existing_card
 from novel_platform.storage import (
-    activity,
     cardplan,
     cardstore,
     changes,
@@ -39,46 +30,7 @@ from novel_platform.storage import (
 )
 from novel_platform.writing import write_chapter
 
-FLOW_DB = novels.FLOW_DB
 _PLAN_KIND = "plan"  # 规划章这种活在 jobs 表里的名字
-_FLOW_JOB = "补完世界观"  # 流程轨迹的任务名
-# 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
-_KIND_ACTIONS = {
-    "question": {"answer", "skip", "rest_auto", "back_round", "discard", "skip_step"},
-    "review": {"save", "revise", "talk", "skip_step"},
-    "error": {"retry", "back_round", "discard", "skip_step"},
-}
-
-
-def _check_reply(reply: object, payload: dict) -> dict:
-    """先校验形状（world_replies），再校验依赖当前暂停状态的部分；返回规范化后要送进图的回复。"""
-    try:
-        parsed = FLOW_REPLY.validate_python(reply)
-    except ValidationError as exc:
-        raise errors.InvalidInput(f"回复不合格：{errors.describe_errors(exc)}") from exc
-    allowed = _KIND_ACTIONS[payload["kind"]]
-    if parsed.action not in allowed:
-        raise errors.InvalidInput(f"现在只能回复这些动作: {', '.join(sorted(allowed))}；收到 {parsed.action!r}")
-    if parsed.action == "answer":
-        unknown = set(parsed.answers) - {payload["question_id"]}
-        if unknown:
-            raise errors.InvalidInput(f"现在要回答的问题是 {payload['question_id']!r}，不认识 {sorted(unknown)}")
-    elif parsed.action == "revise" and not payload["can_revise"]:
-        raise errors.InvalidInput("这一步改稿的次数已经用完，请存下，或者跳过这一步")
-    elif parsed.action == "back_round" and not payload["can_back"]:
-        raise errors.InvalidInput("现在没有上一个问题可以退回")
-    # exclude_none：图只认出现的键，别把没填的字段当成 None 送进去
-    return parsed.model_dump(exclude_none=True)
-
-
-def pending_review(graph, cfg) -> Optional[dict]:
-    """是否在等用户回复的唯一定义：真正停在 interrupt() 上才算，返回暂停的内容；否则 None。
-    模型报错、解析失败、进程被杀留下的失败检查点 next 也非空，但它们的任务里没有 interrupt，不算。"""
-    for task in graph.get_state(cfg).tasks:
-        for it in task.interrupts:
-            return it.value
-    return None
-
 
 # 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。answers、people、attached_lines 不是
 ACCEPTING = {"idea", "core"}
@@ -89,30 +41,21 @@ class Service:
         self,
         root: Path,
         models: Models,
-        guide: dict,
         plan_guide: Optional[dict] = None,
         check_chapter_end: bool = True,
     ) -> None:
         self.root = Path(root)
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
-        self.guide = guide  # parse_guide 校验过的指导文件内容
-        self.categories = {d["name"]: d["category"] for d in guide["docs"]}  # 指导文件里的顺序
-        self.steps = [
-            {"id": s["id"], "title": s["title"], "intro": s["intro"], "docs": s["docs"], "questions": s["questions"]}
-            for s in guide["steps"]
-        ]
         # 规划指导文件按目标取：chapter 是写章的说明和目标字数，outline 是卷纲各节的写法。
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到时才报错
         targets = {t["id"]: t for t in plan_guide["targets"]} if plan_guide else {}
-        self.world_tasks = world_tasks(guide)
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
         self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到计划章末
         self.jobs = Jobs(self.root)  # 写章、规划这些大活的占位和后台线程：同一张卡同一时间只干一件
+        # 新开书、融合接在这里：Opening(self.root, self.jobs, self.models.get)、Blending(同样三个, 上一个)；
+        # 聊天的口子是 ChatManager.send：opening.look 里有 question 时，作者的话先交给 opening.said
         self.chat = ChatManager(self)
-        # 每本书的开书流程（thread_id）一把锁：同一条流程的两次操作同时跑会互相覆盖。只在本进程内有效（单进程部署）。
-        # 用 setdefault 取锁：它是原子的，两个线程不会各拿到一把不同的锁。
-        self._flow_locks: dict[str, threading.Lock] = {}
         # 规划被校验打回、正在重问第几次：只在进程内，给前端轮询显示进度，规划结束就清掉
         self._plan_retries: dict[tuple[str, str], int] = {}
 
@@ -152,156 +95,6 @@ class Service:
         """轨迹文件名里认卡用。"""
         return cardstore.read_card(self.root, novel_id, card_id)["title"][:10]
 
-    # ---- 开书流程：启动、查询、回复 ----
-
-    @contextmanager
-    def _flow(
-        self,
-        novel_id: str,
-        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
-        *,
-        lock: bool = True,
-    ):
-        """锁住这本书的开书流程，给出 (图, 断点存储, 配置, 轨迹 Job)。
-        拿锁跑流程期间算一件在跑的活（这本书不让退回）。
-        make_saver 让聊天换上"停止后不再写入"的存储；lock=False 只给只读的查询用：流程在跑模型时它占着锁，总览不该等它。"""
-        thread_id = f"{novel_id}:{WORLD}"
-        ctx_base = {"root": self.root, "novel_id": novel_id, "categories": self.categories, "source": "ai"}
-        job = trace.Job(_FLOW_JOB)
-        # 先开断点库再拿锁：id 不合法或小说不存在在这里就报错，不会往锁字典里塞任意字符串。
-        with (
-            novels.checkpoints(self.root, novel_id, FLOW_DB) as cp,
-            activity.working(novel_id) if lock else nullcontext(),
-        ):
-            with self._flow_locks.setdefault(thread_id, threading.Lock()) if lock else nullcontext():
-                saver = make_saver(cp)
-                graph = build_flow_graph(
-                    self.world_tasks, ctx_base, lambda task_id: self.model_for(novel_id, Task.WORLD, job), saver
-                )
-                yield graph, saver, {"configurable": {"thread_id": thread_id}}, job
-
-    def _settle(self, novel_id: str, out: dict, saver: SqliteSaver, cfg: dict, job: trace.Job) -> dict:
-        """图跑完一段后的返回：停住就带暂停内容，断点留着；走完就删断点（不让断点库越积越大）并给出结果和下一步。"""
-        if out.get("__interrupt__"):
-            paused = out["__interrupt__"][0].value
-            trace.record(
-                self.root,
-                novel_id,
-                "flow_pause",
-                job=job,
-                task=paused["task"],
-                asked=paused["asked"],
-                followups=paused["followups"],
-                pause=paused["kind"],
-                question=paused["question"],
-                error=paused.get("message"),
-            )
-            return {"pending": True, **paused}
-        saver.delete_thread(cfg["configurable"]["thread_id"])
-        return {
-            "done": True,
-            "discarded": out["discarded"],
-            "results": out["results"],
-            "next": next_step(self.root, novel_id, self.steps, self.categories),
-        }
-
-    @staticmethod
-    def _run_config(cfg: dict, callbacks: list | None) -> dict:
-        """callbacks 是聊天给的（停止时掐断模型调用）；图里每次调模型都继承它。"""
-        return {**cfg, "callbacks": callbacks} if callbacks else cfg
-
-    def start_flow(
-        self,
-        novel_id: str,
-        queue: list[str],
-        idea: str = "",
-        skip_questions: bool = False,
-        *,
-        callbacks: list | None = None,
-        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
-    ) -> dict:
-        """启动开书流程，依次做 queue 里的步骤，运行到第一次暂停（第一个固定问题）或走完。"""
-        if not queue:
-            raise errors.InvalidInput("没有要做的任务")
-        for task_id in queue:
-            if task_id not in self.world_tasks:
-                raise errors.InvalidInput(f"开书没有这个任务：{task_id!r}")
-        if len(set(queue)) != len(queue):  # 图的答案、问题卡按任务 id 存，同一个任务做两遍会互相覆盖
-            raise errors.InvalidInput(f"队列里有重复的任务：{queue!r}")
-        with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
-            if (paused := pending_review(graph, cfg)) is not None:
-                if not self._left_over(novel_id, paused):  # 直接重新开始会悄悄丢掉进行中的流程
-                    raise errors.InvalidInput("有一次流程正在进行，请先处理")
-                saver.delete_thread(cfg["configurable"]["thread_id"])
-            trace.record(self.root, novel_id, "flow_start", job=job, queue=queue, idea=idea)
-            out = graph.invoke(start_input(novel_id, queue, idea, skip_questions), self._run_config(cfg, callbacks))
-            return self._settle(novel_id, out, saver, cfg, job)
-
-    def pending_flow(self, novel_id: str, *, lock: bool = True) -> dict:
-        """这条流程当前是否停在暂停上；有则返回和暂停时一样的内容，没有返回 {'pending': False}。"""
-        if not (novels.novel_dir(self.root, novel_id) / FLOW_DB).exists():  # 没开过流程：不为查询建一个空库
-            return {"pending": False}
-        with self._flow(novel_id, lock=lock) as (graph, _, cfg, _job):
-            payload = pending_review(graph, cfg)
-        if payload is None or self._left_over(novel_id, payload):
-            return {"pending": False}
-        return {"pending": True, **payload}
-
-    def _left_over(self, novel_id: str, paused: dict) -> bool:
-        """停着的这一步书里已经记了完成（比如流程退回了、书没有退回）：这条断点是遗留的，当它不存在，下次启动时删掉。"""
-        return paused["task"] in state.world_done(self.root, novel_id)
-
-    def reply_flow(
-        self,
-        novel_id: str,
-        reply: object,
-        *,
-        callbacks: list | None = None,
-        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
-    ) -> dict:
-        """提交对当前暂停的回复，运行到下一次暂停或走完。
-        reply 里可以带 task（第几步）、asked（问到第几个固定问题）、followups（追问了几次）、revisions（改过几次稿），说明回的是哪一次暂停：
-        和现在停着的对不上就拒绝。"""
-        expected = {}
-        if isinstance(reply, dict):
-            expected = {k: reply[k] for k in ("task", "asked", "followups", "revisions") if k in reply}
-            reply = {k: v for k, v in reply.items() if k not in expected}
-        with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
-            payload = pending_review(graph, cfg)
-            if payload is None:
-                raise errors.InvalidInput("没有进行中的流程")
-            if any(payload[key] != value for key, value in expected.items()):
-                raise errors.InvalidInput("这个问题已经过时了，流程已经往下走了。请看现在的问题再回答。")
-            # resume 之前校验：坏值一旦送进去，会连同失败的节点一起留在断点里，之后再 resume 还会读到它
-            checked = _check_reply(reply, payload)
-            trace.record(
-                self.root,
-                novel_id,
-                "flow_reply",
-                job=job,
-                task=payload["task"],
-                asked=payload["asked"],
-                followups=payload["followups"],
-                reply=checked,
-            )
-            out = graph.invoke(Command(resume=checked), self._run_config(cfg, callbacks))
-            return self._settle(novel_id, out, saver, cfg, job)
-
-    def resume_flow(
-        self,
-        novel_id: str,
-        *,
-        callbacks: list | None = None,
-        make_saver: Callable[..., SqliteSaver] = SqliteSaver,
-    ) -> dict | None:
-        """流程停在节点中间（作者点了停止、进程被杀：没有停在暂停点上）时，从断点续跑到下一次暂停或走完，返回同 reply_flow；
-        不是这种状态返回 None。"""
-        with self._flow(novel_id, make_saver) as (graph, saver, cfg, job):
-            if not graph.get_state(cfg).next or pending_review(graph, cfg) is not None:
-                return None
-            out = graph.invoke(None, self._run_config(cfg, callbacks))
-            return self._settle(novel_id, out, saver, cfg, job)
-
     # ---- 小说和故事卡的增删 ----
 
     def create_novel(self, title: str = "") -> str:
@@ -309,13 +102,11 @@ class Service:
 
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。排查记录搬到归档目录留着。"""
-        novels.get_meta(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
+        novels.get_meta(self.root, novel_id)  # id 不合法或不存在先报错
         self.chat.stop_novel_and_wait(novel_id)  # 回复还在往书目录里写；停不下来在这里就报错
         self.jobs.stop_and_wait(novel_id)  # 写章的自动存盘会把刚删掉的目录重建出来
-        # 流程开着 flow.db，目录改不了名：拿开书流程的锁，等正在跑的那一步结束再删
-        with self._flow_locks.setdefault(f"{novel_id}:{WORLD}", threading.Lock()):
-            title = novels.get_meta(self.root, novel_id)["title"]
-            novels.delete(self.root, novel_id, lambda d: state.archive_trace(self.root, d, novel_id, title))
+        title = novels.get_meta(self.root, novel_id)["title"]
+        novels.delete(self.root, novel_id, lambda d: state.archive_trace(self.root, d, novel_id, title))
         self.jobs.forget(novel_id)
 
     def delete_card(self, novel_id: str, card_id: str) -> None:
@@ -398,34 +189,18 @@ class Service:
                 self.root,
                 novel_id,
                 card_id,
-                self.categories,
                 self.model_for(novel_id, Task.PLOT, f"规划卡_{self._card_label(novel_id, card_id)}"),
                 opinion=opinion,
                 on_retry=on_retry,
             )
 
-    def draft_content(
-        self, novel_id: str, target: drafting.Target, *, brief: str, said: list[str], previous: str
-    ) -> str:
-        """聊天的 draft_content 工具走这里：专门起草一份内容，只返回稿子全文。"""
-        specs = {d["name"]: d["spec"] for d in self.guide["docs"]}
-        if self.outline_task:
-            specs["卷纲"] = self.outline_task["spec"]
-        elif target.kind == "卷纲":
+    def draft_outline(self, novel_id: str, volume_id: str, *, brief: str, said: list[str], previous: str) -> str:
+        """聊天的 draft_outline 工具走这里：专门起草这一卷的卷纲，只返回稿子全文。"""
+        if self.outline_task is None:
             raise errors.InvalidInput("未配置规划指导文件")
-        task = Task.PLOT if target.kind == "卷纲" else Task.WORLD
-        model = self.model_for(novel_id, task, f"起草_{target.title[:10]}")
-        return drafting.draft(
-            self.root,
-            novel_id,
-            self.categories,
-            specs,
-            model,
-            target,
-            brief=brief,
-            said=said,
-            previous=previous,
-        )
+        model = self.model_for(novel_id, Task.PLOT, "起草卷纲")
+        spec = self.outline_task["spec"]
+        return drafting.draft(self.root, novel_id, volume_id, model, spec, brief=brief, said=said, previous=previous)
 
     def apply_annotations(self, novel_id: str, card_id: str, notes: list[dict]) -> dict:
         """让 AI 按作者的批注改这张卡的章计划，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。

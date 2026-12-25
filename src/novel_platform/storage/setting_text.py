@@ -5,7 +5,11 @@
 
 import re
 
+from sqlalchemy.orm import Session
+
+from novel_platform.storage import abilities
 from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange
 
 _BRIEF_MAX = 60
 _SENTENCE = re.compile(r"[^。！？!?\n]*[。！？!?]?")
@@ -121,6 +125,23 @@ def changed_to(value: str, grade: str, change, unit: str) -> str:
     )
     ended = "没有了" if change.ended else ""
     return "、".join(filter(None, [value or grade, amount, change.status, ended])) or "变了利弊"
+
+
+def told(s: Session, change: SettingChange) -> tuple[str, str, str]:
+    """一次变化给作者看的三样：(说的是谁, 哪一栏, 写成了什么)。"""
+    if item := change.item_id and s.get(PersonItem, change.item_id):
+        name = item.name or s.get(Character, item.to_person_id).name
+        said = changed_to(change.value or "", grade(abilities.read(s)["systems"], change.power), change, item.unit)
+        return f"{s.get(Character, item.person_id).name} · {name}", item.column, said
+    if rule := change.rule_id and s.get(EntryRule, change.rule_id):
+        return s.get(Entry, rule.entry_id).name, "小规则", changed_to(change.value or "", "", change, "")
+    row = s.get(Entry, change.entry_id) if change.entry_id else s.get(Character, change.person_id)
+    if change.field not in fields.CHANGING[type(row)]:
+        return row.name, "", "从这一章起才有"
+    refs = change.value if isinstance(change.value, list) else [change.value]
+    known = fields.names(s, [x for x in refs if change.field in ("main", "others") and x])
+    said = "、".join(known.get(x, x) for x in refs if x)
+    return row.name, fields.CELLS[type(row)].model_fields[change.field].title, said or "空的"
 
 
 def _system(x: dict) -> list[str]:

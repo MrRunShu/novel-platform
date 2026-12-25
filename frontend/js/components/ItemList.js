@@ -6,9 +6,8 @@ import PopMenu from "./PopMenu.js";
 const TAG_MAX_SHOWN = 3;
 const TAG_MAX_CHARS = 8;
 
-// "一行摘要、点开进入、底部＋新增" 的子项列表：派系的人物、类别下的设定、故事卡下的章都用它。
+// "一行摘要、点开进入、底部＋新增" 的子项列表：故事卡下的章用它。
 // item.tags 里的项是字符串，或 {text, kind}（kind：ai / mine，给"AI 写的""你改过"上色）；item.meta 是名字旁的一小段灰字（字数）；
-// item.dots（线色的 style 串）和 item.badge 是名字后面的几个小色点和一小段灰字（人物行的相关的线、"资源 N"）；
 // item.tension（0–5，0 或没有就不显示）是行最右边的张力分，4、5 分深绿底。
 // item.paper 让这一行用稿纸色（章）；item.live 是这一行正在被 AI 写（名字前一个金色呼吸小点）；item.planned 是待写的章（虚线框，没有正文）。
 // item.lines（可选）是这一行涉及的线（章表每章一行线胶囊，见 ChapterLines）。
@@ -45,8 +44,6 @@ export default {
             <span class="items__tail" :class="{ 'items__tail--boxed': it.tags?.length }">
               <span v-for="t in shownTags(it.tags)" :key="t.text ?? t" class="pill-tag pill-tag--capped" :class="t.kind && 'pill-tag--' + t.kind" :style="tagStyle" :title="t.text ?? t">{{ t.text ?? t }}</span>
               <span v-if="hiddenTags(it.tags).length" class="pill-tag pill-tag--more" :title="hiddenTags(it.tags).map((t) => t.text ?? t).join('、')">+{{ hiddenTags(it.tags).length }}</span>
-              <span v-if="it.dots?.length" class="items__dots" :aria-label="it.dotsLabel" role="img"><i v-for="(d, i) in it.dots" :key="i" :style="d"></i></span>
-              <span v-if="it.badge" class="items__meta">{{ it.badge }}</span>
               <span v-if="it.meta" class="items__meta">{{ it.meta }}</span>
               <span class="items__summary">{{ it.summary }}</span>
               <span v-if="it.tension" class="tz-score" :class="{ 'tz-score--hi': it.tension >= 4 }" :title="'张力 ' + it.tension + ' 分'" :aria-label="'张力 ' + it.tension + ' 分'" role="img">{{ it.tension }}</span>

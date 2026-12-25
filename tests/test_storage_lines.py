@@ -11,10 +11,9 @@ from novel_platform.storage.models import (
     Book,
     Card,
     Chapter,
-    Faction,
+    Character,
     LineEntry,
     LineRecord,
-    Person,
     Seed,
     Unit,
     Volume,
@@ -348,9 +347,8 @@ def test_accept_and_reject_pending_records_and_lines(tmp_path, nid, world):
 
 def test_related_people_come_from_chapters_that_need_them_and_carry_the_line(tmp_path, nid, world):
     with db.session(tmp_path, nid) as s:
-        s.add(Faction(id=fake_id("fac"), position=1, name="小队"))
-        s.add(Person(id=fake_id("p1"), faction_id=fake_id("fac"), position=1, name="罗兰"))
-        s.add(Person(id=fake_id("p2"), faction_id=fake_id("fac"), position=2, name="莎伦"))
+        s.add(Character(id=fake_id("p1"), name="罗兰"))
+        s.add(Character(id=fake_id("p2"), name="莎伦"))
     a = _line(tmp_path, nid, "甲")
     _line(tmp_path, nid, "乙")  # 没有章涉及它
     ref = {"line_id": a["id"], "note": "", "closes_line": False}
@@ -359,8 +357,8 @@ def test_related_people_come_from_chapters_that_need_them_and_carry_the_line(tmp
     got = {r["name"]: r["people"] for r in lines.list_lines(tmp_path, nid)}
     assert got == {"甲": [{"id": fake_id("p1"), "name": "罗兰"}], "乙": []}
     with db.session(tmp_path, nid) as s:
-        assert [x["id"] for x in lines.lines_of_person(s, fake_id("p1"))] == [a["id"]]
-        assert lines.lines_of_person(s, fake_id("p2")) == []
+        assert [x["id"] for x in lines.lines_by_person(s)[fake_id("p1")]] == [a["id"]]
+        assert fake_id("p2") not in lines.lines_by_person(s)
 
 
 # ---- 章里的 lines 字段校验（plan 的入口） ----
@@ -394,11 +392,11 @@ def test_line_ref_is_readable_but_never_writable(tmp_path, nid, world):
     _record(tmp_path, nid, a, state=lines.PENDING)
     ref = refs.make_ref("line", a["id"])
     assert refs.parse_ref(ref).kind == "line"
-    text = refs.read_ref(tmp_path, nid, ref, {})
+    text = refs.read_ref(tmp_path, nid, ref)
     assert text == "甲\n\n作用：作用\n\n原文"  # 待确认的记录不进引用
-    assert refs.ref_exists(tmp_path, nid, ref, {}) and not refs.ref_exists(tmp_path, nid, "line:" + fake_id("zz"), {})
+    assert refs.ref_exists(tmp_path, nid, ref) and not refs.ref_exists(tmp_path, nid, "line:" + fake_id("zz"))
     with pytest.raises(InvalidInput):
-        refs.write_ref(tmp_path, nid, ref, "改", {})
+        refs.write_ref(tmp_path, nid, ref, "改")
     with pytest.raises(InvalidInput):
         refs.parse_ref("line:../x")
 

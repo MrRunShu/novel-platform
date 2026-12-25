@@ -13,19 +13,13 @@ import { novels, loadNovels, createBlankNovel, newBook, renameNovel, deleteNovel
 
 const COVER_THEMES = 4; // 样式见 tokens.css 的 .cover-0 ~ .cover-3
 
-// "世界观 2 / 5 站 · 故事卡 3 张 · 已写 7 章"；cards/chapters 为 null（数不出来）时省略该段
-function progressText({ world_done, world_total, cards, chapters }) {
-  const worldDone = world_total > 0 && world_done >= world_total;
+// "故事卡 3 张 · 已写 7 章"
+function progressText({ cards, chapters }) {
   const parts = [];
-  if (worldDone) parts.push("世界观已完成");
-  else if (world_done > 0) parts.push(`世界观 ${world_done} / ${world_total} 站`);
   if (cards > 0) parts.push(`故事卡 ${cards} 张`);
-  else if (cards === 0 && worldDone) parts.push("还没有故事卡");
   if (chapters > 0) parts.push(`已写 ${chapters} 章`);
   return parts.join(" · ") || "还没开始";
 }
-
-const percent = ({ world_done, world_total }) => (world_total > 0 ? Math.min(100, Math.round((world_done / world_total) * 100)) : 0);
 
 // 问候按本地时间
 function greeting(now = new Date()) {
@@ -80,11 +74,9 @@ export default {
           href: `#/n/${encodeURIComponent(b.novel_id)}`,
           date: dateOnly(b.created_at),
           progressText: progressText(b.progress),
-          pct: percent(b.progress),
           last: i === 0 && !!b.last_opened, // 上次打开的那本：放大、带"上次"药丸
           spines: spines(b.volume_chapters),
           stats: [
-            { value: `${b.progress.world_done}/${b.progress.world_total}`, unit: "世界观" },
             { value: b.progress.volumes, unit: "卷" },
             { value: b.progress.chapters ?? 0, unit: "章" },
           ],
@@ -188,7 +180,6 @@ export default {
                 <span v-for="st in b.stats" :key="st.unit"><span class="num book__stat">{{ st.value }}</span><span class="book__unit">{{ st.unit }}</span></span>
               </div>
               <span class="book__progress" :title="b.progressText">{{ b.progressText }}</span>
-              <div class="bar"><div class="bar__fill" :style="{ width: b.pct + '%' }"></div></div>
             </div>
             <a class="enter" :href="b.href" :aria-label="'进入《' + b.name + '》'"><Icon name="arrow" /></a>
           </div>

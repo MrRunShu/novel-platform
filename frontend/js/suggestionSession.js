@@ -93,7 +93,7 @@ export function suggestionActions(where, handlers, position = () => 0) {
 
 export function useSuggestions(where, handlers) {
   const fetched = ref([]);
-  const counts = ref(null); // 这张卡名下待确认的 {records, resources, lines}
+  const counts = ref(null); // 这张卡名下待确认的 {records, settings, lines}
   const begin = latestOnly();
 
   async function refresh() {

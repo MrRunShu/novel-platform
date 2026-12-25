@@ -23,6 +23,13 @@ const KINDS = {
   volume: { linesField: "line_ids", people: false, plan: false },
 };
 
+// 选人弹层按势力分组：人物带上他主要归属的名字
+function peopleByFaction({ people, entries }) {
+  const names = new Map(entries.map((e) => [e.id, e.name]));
+  const all = people.filter((p) => !p.pending).map(({ id, name, tags, main_affiliation }) => ({ id, name, tags, faction: names.get(main_affiliation) ?? CONSOLE.picker.noFaction }));
+  return all.sort((a, b) => a.faction.localeCompare(b.faction));
+}
+
 export default {
   components: { InPlaceText, PendingItems, PersonPicker },
   props: {
@@ -64,8 +71,7 @@ export default {
       const base = `/novels/${encodeURIComponent(props.novelId)}`;
       try {
         lineList.value = await api("GET", `${base}/lines`);
-        // 派系是人物的分组：docs 里派系带 people，设定没有
-        if (cfg.people) peopleList.value = (await api("GET", `${base}/docs`)).flatMap((d) => (d.people ?? []).map((p) => ({ id: p.id, name: p.name, tags: p.tags ?? [], faction: d.name })));
+        if (cfg.people) peopleList.value = peopleByFaction(await api("GET", `${base}/world`));
       } catch (e) {
         error.value = errorText(e);
       }

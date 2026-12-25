@@ -10,10 +10,11 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import (
     cardstore,
     chapterstore,
-    docs,
+    kinds,
     lines,
     novels,
     seeds,
+    setting_fields,
     shelf,
     turns,
     volumestore,
@@ -263,7 +264,7 @@ def test_delete_volume_removes_its_cards_chapters_and_files_but_keeps_people_lin
     line = builders.line(tmp_path, nid, "求生")
     record = lines.add_record(tmp_path, nid, line, "他推开门", chapter_id=gone_chapters[0])
     seed = builders.seed(tmp_path, nid)
-    doc = docs.create_doc(tmp_path, nid, "世界", "灵气", "稀薄", {})
+    law = builders.entry(tmp_path, nid, kinds.LAW, "灵气", intro="稀薄")
 
     assert sorted(shelf.delete_volume(tmp_path, nid, volume)) == sorted(gone_chapters)
 
@@ -274,8 +275,8 @@ def test_delete_volume_removes_its_cards_chapters_and_files_but_keeps_people_lin
     for chapter_id in gone_chapters:
         assert not (tmp_path / nid / "chapters" / f"{chapter_id}.md").exists()
     assert (tmp_path / nid / "chapters" / f"{kept_chapter}.md").is_file()
-    assert docs.get_person(tmp_path, nid, who)["name"] == "林默"
-    assert docs.get_doc(tmp_path, nid, doc["id"])["text"] == "稀薄"
+    with novels.session(tmp_path, nid) as s:
+        assert setting_fields.names(s, {f"person:{who}", law}) == {f"person:{who}": "林默", law: "灵气"}
     [kept_record] = lines.read_line(tmp_path, nid, line)["records"]
     assert kept_record["id"] == record["id"] and kept_record["chapter_gone"]
     assert [x["id"] for x in seeds.list_seeds(tmp_path, nid)] == [seed]

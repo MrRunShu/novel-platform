@@ -2,14 +2,15 @@
 聊天流和刷新页面后的历史都从那里读，不另开一条通道。
 
 参数错误（ref 不合法、对象不存在、内容不合格）一律变成中文文本回给模型让它自己改，不抛异常。
-故事引擎、大纲、世界观、人物、卷纲的头一版走起草（draft_content 出稿、save_draft 原样写入）：这几处还空着时
-edit_content、create_node 在这里拒绝。
+卷纲的头一版走起草（draft_outline 出稿、save_draft 原样写入）：还空着时 edit_content 在这里拒绝。
+设定、人物、力量体系的每个写入工具都有 idea：作者让写的直接生效、能撤，算作者改的；AI 自己的主意存成待确认，作者点头才算。
 作者点了停止之后，任何工具都不再做事（build_tools 末尾统一包一层）。
 返回给模型的话不断言页面上发生了什么：工具只存数据、发事件，页面显示与否这里看不到。
 ask_user 只做校验和出卡（事件 card）：聊天循环见到这个事件就停下等作者，结果留到作者回答时由 card_answer 给出。
-draft_content、save_draft、ask_user 要看对话：参数 state 由聊天循环传，不在给模型的参数表里。
+draft_outline、save_draft、ask_user 要看对话：参数 state 由聊天循环传，不在给模型的参数表里。
 """
 
+import json
 import threading
 import uuid
 from dataclasses import dataclass
@@ -18,8 +19,8 @@ from pathlib import Path
 from typing import Annotated, Callable, Literal, Optional
 
 from langchain_core.tools import BaseTool, InjectedToolArg, InjectedToolCallId, tool
+from sqlalchemy.orm import Session
 
-from novel_platform import templates
 from novel_platform.chat import memory
 from novel_platform.chat.question_card import answered_lines
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
@@ -30,22 +31,24 @@ from novel_platform.planning import drafting
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import (
     abilities,
-    ability_proposal,
     changes,
     chapterstore,
-    docs,
+    characters,
+    entries,
     ids,
+    kinds,
     lines,
     mdsections,
     novels,
     refs,
+    setting_changes,
+    setting_edit,
     volumestore,
 )
-from novel_platform.storage import resources as person_store  # propose_holdings 的参数就叫 resources
-from novel_platform.storage.files import file_lock
+from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Character
 
 _RESPONSE = "content_and_artifact"
-_MUST_EXIST = ("card", "chapter")  # 这两种 write_ref 会凭空新建；新建要走 create_node 或写章
 # 所有"没做成"的回话都用这个开头：模型一眼认得出失败了、库里没变，不会对作者说成已保存
 _NOT_DONE = "失败，库里什么都没改："
 _STOPPED = f"{_NOT_DONE}作者点了停止，这一步没有执行。"
@@ -56,30 +59,25 @@ START_WRITING_HINT = (
     "想细改章表时才需要进聚焦模式（卡纲右上角），这只是可选项。"
 )
 _DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
-_DRAFT_FIRST = "这里现在还是空的，头一版要专门起草：用 draft_content 出稿给作者看，他认可后用 save_draft 写进去。"
-_DRAFT_PERSON_FIRST = (
-    "新人物要专门起草：用 draft_content(target=派系的 ref, name=人名) 出稿给作者看，他认可后用 save_draft 建。"
-    "新派系只写介绍建好，里面的人物再一个个起草。"
-)
+_DRAFT_FIRST = "这一卷还没有卷纲，头一版要专门起草：用 draft_outline 出稿给作者看，他认可后用 save_draft 写进去。"
+_PERSON_KIND = "人物"
+_IDEA_SAVED = "已存成待确认的，作者点头才算数：告诉他你提了什么，不要说已经改了。"
 
 
 @dataclass(frozen=True)
 class ChatToolContext:
     root: Path
     novel_id: str
-    categories: dict[str, str]
-    steps: dict[str, str]  # 世界观的各站 {站 id: 站名}（指导文件里的顺序）
     plan_card: Optional[Callable[[str], dict]] = (
         None  # 卡页才有：给这张卡规划章表（参数是作者的意见原话，可为空串），返回 {chapters, summary}
     )
     propose_lines: Callable[[list, list], dict] | None = (
         None  # 卡页才有：给这张卡提线（参数是 new_lines、attach），返回 cardplan.propose_lines 的结果
     )
-    abilities: bool = False  # 世界观页才有：读、提议修改能力与规则
     outline_volume: str = ""  # 整卷页才有：这一卷的 id，set_volume_notes 写它的基调和涉及的线
     skill_tool: bool = False  # 这个对话有没有 find_skills（按话题搜写作技巧）
-    draft: Callable[[drafting.Target, str, list[str], str], str] | None = (
-        None  # 专门起草：(写什么, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_content、save_draft
+    draft: Callable[[str, str, list[str], str], str] | None = (
+        None  # 专门起草卷纲：(卷 id, 要求, 作者原话, 上一稿) -> 稿子全文；给了才有 draft_outline、save_draft
     )
     question_cards: bool = True  # 世界观页是 False：问题用文字问，不弹问题卡
     may_act: Callable[[], bool] = lambda: True  # 每个工具执行前问一句：作者点了停止就返回 False
@@ -92,14 +90,10 @@ class ChatToolContext:
 # 受限的工具：(工具名, 这个页面能不能用, 在哪能用)。工具清单不管在哪个页面都一样（固定顺序、说明不变）：
 # 工具说明在请求里排在对话历史前面，清单一变历史就整段缓存不上。不能用的照样给，调了只回一句"用不了"。
 _RESTRICTED: tuple[tuple[str, Callable[["ChatToolContext"], bool], str], ...] = (
-    ("draft_content", lambda ctx: ctx.draft is not None, "聊天对话里"),
+    ("draft_outline", lambda ctx: ctx.draft is not None, "聊天对话里"),
     ("save_draft", lambda ctx: ctx.draft is not None, "聊天对话里"),
     ("plan_card_chapters", lambda ctx: ctx.plan_card is not None, "故事卡页"),
     ("propose_lines", lambda ctx: ctx.propose_lines is not None, "故事卡页"),
-    ("read_abilities", lambda ctx: ctx.abilities, "世界观页"),
-    ("propose_abilities", lambda ctx: ctx.abilities, "世界观页"),
-    ("set_book", lambda ctx: ctx.abilities, "世界观页"),
-    ("propose_holdings", lambda ctx: ctx.abilities, "世界观页"),
     ("set_volume_notes", lambda ctx: bool(ctx.outline_volume), "整卷页"),
     ("find_skills", lambda ctx: ctx.skill_tool, "聊天对话里"),
 )
@@ -126,10 +120,6 @@ def _event(name: str, /, **data) -> dict:  # name 仅限位置参数：事件数
     return {"event": name, "data": data}
 
 
-def _unknown_station(ctx: ChatToolContext, step: str) -> str:
-    return f"不认识的站：{step!r}；可用：{', '.join(sorted(ctx.steps))}"
-
-
 def _question_payload(card: Optional[Card]) -> dict:
     if card is None:
         raise InvalidInput("type 是 question 时必须给 card")
@@ -143,11 +133,9 @@ def _check_confirm(ctx: ChatToolContext, text: str, primary_label: str, action: 
         raise InvalidInput(f"goto 的 target 要是页面路由，形如 #/n/{ctx.novel_id}/volume/<卷id>")
     if action == "write_chapter":
         _card_ref(ctx, target)
-    if action == "start_worldbuild" and target and target not in ctx.steps:
-        raise InvalidInput(_unknown_station(ctx, target))
 
 
-def card_payload(steps: dict[str, str], args: dict) -> dict:
+def card_payload(args: dict) -> dict:
     """ask_user 的参数 -> 给页面的卡（不带 id）。出卡和刷新页面后重画都从这里来；参数不成一张卡时抛异常。"""
     if args["type"] == "question":
         card = args.get("card")
@@ -156,8 +144,6 @@ def card_payload(steps: dict[str, str], args: dict) -> dict:
     primary = {"label": args.get("primary_label", "").strip(), "action": action}
     if target:
         primary["target"] = target
-    if action == "start_worldbuild" and target:
-        primary["title"] = steps[target]  # 页面往输入框里填"接着聊：<站名>"
     secondary = {"label": args.get("secondary_label", "").strip() or _DEFAULT_SECONDARY, "action": "dismiss"}
     text = args.get("text", "").strip()
     return {"type": "confirm", "text": text, "primary": primary, "secondary": secondary, "source": "chat"}
@@ -167,20 +153,8 @@ def _card_ref(ctx: ChatToolContext, card: str) -> None:
     """card 必须是已存在的故事卡的 ref。"""
     if refs.parse_ref(card).kind != "card":
         raise InvalidInput(f"需要故事卡的 ref（card:<卡id>）：{card!r}")
-    if not refs.ref_exists(ctx.root, ctx.novel_id, card, ctx.categories):
+    if not refs.ref_exists(ctx.root, ctx.novel_id, card):
         raise NotFound("找不到这张故事卡")
-
-
-def _check_same_people(root: Path, novel_id: str, faction_id: str, new_text: str) -> None:
-    """聊天整份写入派系时，人物名集合必须和库里一致：写入会按名字增删人物，而聊天不删东西，也不借这条路新增。"""
-    old = {p["name"] for p in docs.get_faction(root, novel_id, faction_id)["people"]}
-    new = {p["name"] for p in docs.split_doc(new_text)[1]}
-    if new != old:
-        lost, added = "、".join(sorted(old - new)) or "无", "、".join(sorted(new - old)) or "无"
-        raise InvalidInput(
-            f"聊天不能删除人物，也不能借整份写入新增人物（缺少：{lost}；多出：{added}）："
-            "请把现有全部人物小节原样带上（只改要改的内容）；只想改某个人用 person:<id>；新增人物用 draft_content"
-        )
 
 
 def answer_text(payload: dict, answer) -> str:
@@ -226,7 +200,7 @@ def _stoppable(func: Callable, may_act: Callable[[], bool]) -> Callable:
 
 
 def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
-    root, novel_id, categories = ctx.root, ctx.novel_id, ctx.categories
+    root, novel_id = ctx.root, ctx.novel_id
 
     def failed(what: str, exc: Exception):
         # 重试提示只给模型：作者在界面上看不到 id，存储层的文案因此不能带它
@@ -238,122 +212,213 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             reason = str(exc)
         return f"{_NOT_DONE}{what}：{reason}", []
 
-    def partly(done: str, exc: Exception) -> str:
-        # 前面几步已经写进库了：不能说"什么都没改"
-        return f"只做成了一部分：{done}；后面的没做成：{exc}"
-
     @tool(response_format=_RESPONSE)
     def read_content(ref: str):
-        """读一份内容的全文。ref：doc:设定id、faction:派系id、person:人物id、outline:卷id、card:卡id、chapter:章id。"""
+        """读一份内容的全文。ref 从上下文的括号里原样抄：设定 entry:…、人物 person:…、力量体系 system:…、线 line:…、
+        卷纲 outline:…、故事卡 card:…、章 chapter:…。"""
         try:
-            return refs.read_ref(root, novel_id, ref, categories), []
+            parsed = refs.parse_ref(ref)
+            if parsed.kind == fields.SYSTEM:  # 改它要用里面的 id
+                return json.dumps(_system(parsed.parts[0]), ensure_ascii=False, indent=1), []
+            if parsed.kind == refs.LINE and lines.read_line(root, novel_id, parsed.parts[0])["state"] != "":
+                raise NotFound("找不到这条线")  # 待确认的线是 AI 自己提的，作者还没认
+            return refs.read_ref(root, novel_id, ref), []
         except (InvalidInput, NotFound) as exc:
             return failed(f"读不了 {ref}", exc)
+
+    def _system(system_id: str) -> dict:
+        found = [x for x in abilities.get_abilities(root, novel_id)["systems"] if x["id"] == system_id]
+        if not found:
+            raise NotFound("找不到这套力量体系")
+        return found[0]
 
     def write_content(ref: str, new_text: str, summary: str):
         """改一份已有内容的写入路径：edit_content 和 save_draft 共用。"""
         try:
-            kind = refs.parse_ref(ref).kind
-            status = (
-                chapterstore.read_chapter(root, novel_id, refs.parse_ref(ref).parts[0])["status"]
-                if kind == "chapter"
-                else ""
-            )
-            if status == chapterstore.PLANNED:  # 在"找不到"之前判断：待写章对 ref_exists 也是不存在，但原因不同
-                raise InvalidInput(f"{refs.NOT_WRITTEN}，没有内容可改；要写这一章用 start_write_chapter")
-            if kind in _MUST_EXIST and not refs.ref_exists(root, novel_id, ref, categories):
-                raise NotFound("找不到这份内容")
+            kind, parts = refs.parse_ref(ref)
             if kind == "chapter":
+                status = chapterstore.read_chapter(root, novel_id, parts[0])["status"]
+                if status == chapterstore.PLANNED:
+                    raise InvalidInput(f"{refs.NOT_WRITTEN}，没有内容可改；要写这一章用 start_write_chapter")
                 if status == chapterstore.PARTIAL:
                     raise InvalidInput("这一章还没写完，请用 start_write_chapter 让作者去写章页接着写")
-                _, body = mdsections.parse_chapter_text(new_text)
-                if not body.strip():
+                if not mdsections.parse_chapter_text(new_text)[1].strip():
                     raise InvalidInput("new_text 去掉标题行后正文是空的，章不能改成空")
-            if kind == "doc" and not new_text.strip():
-                raise InvalidInput("设定不能被聊天改成空文本；要改请给出完整的新全文")
             summary = summary.strip() or f"修改了 {ref}"
-            with file_lock:  # 人物名检查和写入之间不能插进别的写入，否则检查就白做了
-                if kind == "faction":
-                    _check_same_people(root, novel_id, refs.parse_ref(ref).parts[0], new_text)
-                change_id = changes.apply_write(root, novel_id, ref, new_text, "ai", categories, summary=summary)
+            change_id = changes.apply_write(root, novel_id, ref, new_text, "ai", summary=summary)
         except (InvalidInput, NotFound) as exc:
             return failed(f"没改成 {ref}", exc)
         return f"已改：{summary}", [_event("changed", change_id=change_id, ref=ref, summary=summary)]
 
     @tool(response_format=_RESPONSE)
     def edit_content(ref: str, new_text: str, summary: str):
-        """改一份已有的内容（设定、卷纲、故事卡、章、人物）并立刻存下，作者可撤销。new_text 是改完后的完整全文；
-        summary 一句话说清改了什么。没写完的章不能改，要接着写用 start_write_chapter。
-        故事引擎、大纲、世界观、人物、卷纲还空着时不能用它写头一版，用 draft_content。"""
+        """改一份已有的卷纲、故事卡或章并立刻存下，作者可撤销。new_text 是改完后的完整全文；summary 一句话说清改了什么。
+        没写完的章不能改，要接着写用 start_write_chapter。设定、人物用 save_setting。"""
         try:
-            if ctx.draft is not None and drafting.needs_draft(root, novel_id, ref):
-                raise InvalidInput(_DRAFT_FIRST)
+            kind, parts = refs.parse_ref(ref)
+            empty = kind == "outline" and not mdsections.has_content(volumestore.read_outline(root, novel_id, parts[0]))
         except (InvalidInput, NotFound) as exc:
             return failed(f"没改成 {ref}", exc)
+        if empty and ctx.draft is not None:
+            return f"{_NOT_DONE}没改成 {ref}：{_DRAFT_FIRST}", []
         return write_content(ref, new_text, summary)
 
-    def make_node(template_id: str, parent_ref: str, name: str, content: str, first_doc: dict | None = None):
-        """按模板新建的写入路径：create_node 和 save_draft 共用。"""
+    # ---- 设定、人物、力量体系 ----
+
+    def save(summary: str, idea: bool, work: Callable[[Session], str]):
+        """work 写库并返回动的是哪样东西的引用；整件算一次能撤的改动。作者让写的记成他改的：新开书、融合靠改动记录认出
+        哪些是作者的，不去盖。"""
+        who = "ai" if idea else "user"
         try:
-            made = templates.create_node(
-                root,
-                novel_id,
-                template_id,
-                parent_ref.strip() or None,
-                name,
-                content,
-                categories,
-                "ai",
-                first_doc=first_doc,
-            )
+            with (
+                changes.recording(root, novel_id, who=who, summary=summary) as change,
+                novels.session(root, novel_id) as s,
+            ):
+                change.target = ref = work(s)
         except (InvalidInput, NotFound) as exc:
-            return failed("没建成", exc)
-        return f"已建：{made['ref']}", [_event("node_created", **made)]
+            return failed("没存成", exc)
+        at = f"（{ref}）" if ref else ""
+        if idea:
+            return f"{_IDEA_SAVED}{at}", [_event("proposed", points=[summary])]
+        return f"已改：{summary}{at}", [_event("changed", change_id=change.id, ref=ref, summary=summary)]
+
+    def chapter_id(ref: str) -> str:
+        parsed = refs.parse_ref(ref)
+        if parsed.kind != "chapter":
+            raise InvalidInput("chapter 要填章的 ref（chapter:…）")
+        return parsed.parts[0]
 
     @tool(response_format=_RESPONSE)
-    def create_node(
-        template_id: str,
-        parent_ref: str = "",
-        name: str = "",
-        content: str = "",
-        first_doc_name: str = "",
-        first_doc_text: str = "",
+    def save_setting(target: str, cells: dict, summary: str, chapter: str = "", idea: bool = False):
+        """建或改一条设定、一个人物。target：要改的 ref；新建填种类的名字，人物填「人物」。cells 只写要变的格子，没写的不动。
+        设定的格子：name、intro（一句话）、rules（小规则，一组短句，整组换）、tags、links（关联的 ref）、later（以后的打算）、
+        happened（发生在什么时候，历史用）、spare（备用，true 就先收起来）。
+        人物的格子：name、tier（主角、主要人物、次要人物、工具人）、intro（一句话名片）、main（主要归属，势力的 ref）、others（其他归属）、
+        tags（性格）、manner（办事方式）、identity（身份和经历）、stance（立场）、last_resort（底牌）、secret（秘密）、later。
+        chapter：故事写到某一章才变成这样的，填那一章的 ref；本来就是这样、或原来写错了，不填。
+        idea：作者让你写的不填；你自己的主意填 true，等他点头。"""
+
+        def work(s: Session) -> str:
+            rules = cells.get("rules")
+            rest = {cell: x for cell, x in cells.items() if cell != "rules"}
+            if ":" not in target:
+                return _create(s, target, rest, rules, chapter_id(chapter) if chapter else None, idea)
+            if chapter:
+                if rules is not None:
+                    raise InvalidInput("小规则不能记成从哪一章起变的，直接改")
+                for cell, value in rest.items():
+                    setting_changes.add(s, target, cell, chapter_id(chapter), value=value, pending=idea)
+            elif idea:
+                setting_edit.propose(s, target, rest, rules=rules)
+            else:
+                setting_edit.edit(s, target, rest)
+                if rules is not None:
+                    entries.save_rules(s, ids.id_of(target), entries.matched(s, ids.id_of(target), rules))
+            return target
+
+        return save(summary, idea, work)
+
+    def _create(s: Session, kind: str, cells: dict, rules: list | None, born: str | None, idea: bool) -> str:
+        made = {**cells, "born": born, "pending": idea, "source": "ai" if idea else "self"}
+        if kind == _PERSON_KIND:
+            if rules:
+                raise InvalidInput("人物没有小规则")
+            return ids.make_ref(fields.PERSON, characters.create(s, made.pop("name", ""), **made))
+        known = {k["name"]: k["id"] for k in kinds.list_kinds(s)}
+        if kind not in known:
+            raise InvalidInput(f"没有「{kind}」这个种类；现在有：{'、'.join(known)}、人物。要加新种类用 add_kind")
+        entry_id = entries.create(s, known[kind], made.pop("name", ""), rules=rules or [], **made)
+        return ids.make_ref(fields.ENTRY, entry_id)
+
+    @tool(response_format=_RESPONSE)
+    def add_kind(name: str, purpose: str):
+        """作者想加一类现有种类装不下的设定时（例：歌谣）加一个种类。purpose 一句话说它装什么。"""
+        return save(f"加了一个种类：{name}", False, lambda s: ids.make_ref("kind", kinds.create(s, name, purpose)))
+
+    @tool(response_format=_RESPONSE)
+    def save_item(
+        person: str,
+        column: Literal[fields.ABILITY, fields.STATE, fields.RESOURCE, fields.RELATION],
+        name: str,
+        summary: str,
+        value: str = "",
+        grade: str = "",
+        amount: Optional[float] = None,
+        unit: str = "",
+        good: Optional[bool] = None,
+        ended: bool = False,
+        chapter: str = "",
+        idea: bool = False,
     ):
-        """按模板新建设定（doc）、派系（faction）、人物（person）或设定大类（category）。
-        parent_ref：建设定或派系时填它所在的类别名（如 世界设定、角色设计）；建人物时填派系的 ref（faction:派系id）；建大类时留空。
-        建大类时 name 是类别名，并同时用 first_doc_name、first_doc_text 给出第一份设定。
-        新人物不能用它建，用 draft_content。"""
-        new_people = template_id == docs.PERSON or (template_id == docs.FACTION and docs.split_doc(content)[1])
-        if ctx.draft is not None and new_people:
-            return f"{_NOT_DONE}没建成：{_DRAFT_PERSON_FIRST}", []
-        first_doc = {"name": first_doc_name, "text": first_doc_text} if first_doc_name.strip() else None
-        return make_node(template_id, parent_ref, name, content, first_doc)
+        """给一个人物加、改一样能力、状态、资源或关系。person 是人物的 ref；name 是哪一样，关系填对方的 ref。
+        value：现在怎么样（能力到哪一级、关系成了什么）；grade：能力是力量体系里的一项时填 体系id/项id/项id，末尾可以再接等级数字；amount、unit：资源一共有多少；good：状态有利填 true，不利填 false；
+        ended：从 chapter 起没有了。chapter、idea 同 save_setting。"""
+
+        def work(s: Session) -> str:
+            who = ids.id_of(person) if isinstance(fields.target(s, person), Character) else ""
+            if not who:
+                raise InvalidInput("person 要填人物的 ref（person:…）")
+            what = refs.parse_ref(name).parts[0] if column == fields.RELATION else name
+            power = (
+                [float(x) if x.isdigit() and len(x) < ids.ID_LEN else x for x in grade.split("/")] if grade else None
+            )
+            said = {"value": value or None, "power": power, "good": good}
+            said = {cell: x for cell, x in said.items() if x is not None}
+            item = characters.find_item(s, who, column, what)
+            if chapter or item is None:
+                place = chapter_id(chapter) if chapter else setting_changes.OPENING
+                more = {"ended": True} if ended else {}
+                characters.record(s, who, column, what, place, unit=unit, amount=amount, pending=idea, **said, **more)
+            elif idea or ended:
+                raise InvalidInput("他已经有这一样了，要写明从哪一章起变（chapter）")
+            else:
+                characters.overwrite(s, item, **said, **({} if amount is None else {"amount": amount}))
+            return person
+
+        return save(summary, idea, work)
 
     @tool(response_format=_RESPONSE)
-    def draft_content(state: Annotated[dict, InjectedToolArg], target: str, brief: str, name: str = ""):
-        """专门起草一份内容（几十秒）：故事引擎、大纲、世界观、人物、卷纲新写或大改时用。只出稿给作者看，不写进库。
-        target：设定的 doc:<id>、已有人物的 person:<id>、卷纲 outline:<卷id>；新人物填他要进的派系 faction:<id>，同时给 name（人名）。
+    def save_system(ops: list[dict], summary: str, idea: bool = False):
+        """建或改力量体系。改之前先用 read_content 读它，id 照抄。idea 同 save_setting。ops 按顺序执行，最多 50 条：
+        {"op":"add","parent":"root","kind":"system","data":{"name","text","applies_to","layers":[{"name","shared"}],"items":[…]}}
+        {"op":"add","parent":体系、层或上一层某一项的 id,"kind":"item"（或 "layer"）,"data":{"name","text","children":[…]}}
+        {"op":"set","id":…,"fields":{"name","text"…}}、{"op":"remove","id":…}
+        体系最多分四层（例：途径、序列）。有名字的分支、等级各建一项，低一级的在前；只有数字的等级（Lv1～Lv69）才在一项上写
+        "range":{"start","end","unit"}。每一项下面都一样的那一层写 "shared":true，内容放那一层的 shared_items。"""
+
+        def work(s: Session) -> str:
+            before = {x["id"]: x for x in abilities.read(s)["systems"]}
+            if idea:
+                abilities.propose(s, summary, ops)
+                return ""
+            abilities.apply(s, ops)
+            touched = [x["id"] for x in abilities.read(s)["systems"] if x != before.get(x["id"])]
+            return ids.make_ref(fields.SYSTEM, touched[0]) if touched else ""
+
+        return save(summary, idea, work)
+
+    # ---- 卷纲 ----
+
+    @tool(response_format=_RESPONSE)
+    def draft_outline(state: Annotated[dict, InjectedToolArg], volume: str, brief: str):
+        """专门起草一卷的卷纲（几十秒）：新写或大改时用。只出稿给作者看，不写进库。volume：outline:<卷id>。
         brief：这次要写成什么样，把和作者聊定的要点、他否掉的、要改哪里写清楚；作者的原话系统会另外带给起草的人。
-        对同一处再调一次就是在上一稿上改。"""
+        对同一卷再调一次就是在上一稿上改。"""
         try:
-            wanted = drafting.target_of(root, novel_id, target, name)
-            drafts = memory.drafts_in(state["messages"]).values()
-            previous = next(
-                (
-                    d["text"]
-                    for d in reversed(drafts)
-                    if (d["ref"], d["name"]) == (wanted.ref, wanted.name) and not d["saved"]
-                ),
-                "",
-            )
-            text = ctx.draft(wanted, brief, memory.author_words(state["messages"]), previous)
+            parsed = refs.parse_ref(volume)
+            if parsed.kind != "outline":
+                raise InvalidInput("只有卷纲能起草（outline:<卷id>）")
+            title = drafting.title_of(root, novel_id, parsed.parts[0])
+            last = memory.open_draft(state["messages"])
+            previous = last["text"] if last and last["ref"] == volume else ""
+            text = ctx.draft(parsed.parts[0], brief, memory.author_words(state["messages"]), previous)
         except NovelPlatformError as exc:  # 起草是模型调用，它的错误也要如实告诉模型
             return failed("没起草成", exc)
         draft_id = uuid.uuid4().hex[:6]
         return (
-            f"稿号 {draft_id}（{wanted.title}），还没写进库。稿子作者已经看到了，不要复述，问他行不行或改哪里；"
+            f"稿号 {draft_id}（{title}），还没写进库。稿子作者已经看到了，不要复述，问他行不行或改哪里；"
             "他认可了才用 save_draft。下面是稿子原文，只用来回答他的追问：\n\n" + text,
-            [_event("draft", draft_id=draft_id, ref=wanted.ref, name=wanted.name, title=wanted.title, text=text)],
+            [_event("draft", draft_id=draft_id, ref=volume, title=title, text=text)],
         )
 
     save_lock = threading.Lock()  # 同一条回复里并列的两次 save_draft：记忆里还看不到另一次
@@ -361,7 +426,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
 
     @tool(response_format=_RESPONSE)
     def save_draft(state: Annotated[dict, InjectedToolArg], draft_id: str):
-        """作者看过并认可了某一稿之后，把它原样写进对应的位置（可撤销）。draft_id 是 draft_content 返回的稿号。
+        """作者看过并认可了某一稿之后，把它原样写进对应的位置（可撤销）。draft_id 是 draft_outline 返回的稿号。
         同一稿只写一次。"""
         drafts = memory.drafts_in(state["messages"])
         found = drafts.get(draft_id)
@@ -376,10 +441,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         with save_lock:
             if found["saved"] or draft_id in saved_now:
                 return f"{_NOT_DONE}没写：这一稿已经写进去过了（{found['title']}）；要改内容直接用 edit_content", []
-            if refs.parse_ref(found["ref"]).kind == docs.FACTION:
-                text, events = make_node(docs.PERSON, found["ref"], found["name"], found["text"])
-            else:
-                text, events = write_content(found["ref"], found["text"], f"按起草稿写了{found['title']}")
+            text, events = write_content(found["ref"], found["text"], f"按起草稿写了{found['title']}")
             if events:
                 saved_now.add(draft_id)
                 events[0]["data"]["draft_id"] = draft_id
@@ -400,8 +462,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         """向作者弹一张卡，作者点完才继续；一次只弹一张，不要和别的工具在同一轮里一起调。
         type=question：弹小问题卡，给 card（questions，每题带选项）。
         type=confirm：弹确认卡，给 text（一段话）、primary_label（主按钮）、可选 secondary_label（次按钮，默认“先看看”）、
-        primary_action（goto 跳页面，target 填页面路由；write_chapter 去写章，target 填故事卡 ref；
-        start_worldbuild 请页面打开世界观聊天接着聊，target 可填站 id；dismiss 只关掉）。"""
+        primary_action（goto 跳页面，target 填页面路由；write_chapter 去写章，target 填故事卡 ref；dismiss 只关掉）。"""
         if not _first_ask(state["messages"], tool_call_id):
             return _ONE_CARD, []
         if type == "question" and not ctx.question_cards:
@@ -412,7 +473,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             else:
                 _check_confirm(ctx, text, primary_label, primary_action or "", target)
                 payload = card_payload(
-                    ctx.steps,
                     {
                         "type": type,
                         "text": text,
@@ -439,16 +499,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         return (
             "已请页面打开这张卡的写章页；打没打开你看不到，只说接下来在写章页写，不要说已经带到或已经开始写。",
             [_event("open_write", card_ref=card, idea=idea.strip())],
-        )
-
-    @tool(response_format=_RESPONSE)
-    def start_worldbuild(step: str):
-        """请页面打开世界观聊天，接着聊某一站的设定。step 是站 id。"""
-        if step not in ctx.steps:
-            return _NOT_DONE + _unknown_station(ctx, step), []
-        return (
-            "已请页面打开世界观聊天；打没打开你看不到，只说接下来在世界观页接着聊，不要说已经带到。",
-            [_event("open_world", step=step, title=ctx.steps[step])],
         )
 
     @tool(response_format=_RESPONSE)
@@ -529,65 +579,6 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     @tool(response_format=_RESPONSE)
-    def read_line(line: str):
-        """读一条线：它的作用（这条线最终要到哪里）和全部已确认的记录（线上的节点，带原文和埋下、收了什么）。line 是线目录里括号内的 ref（line:线id）。
-        只能读已确认的线；作者问某条线的来龙去脉时才读，不要一上来全读。"""
-        try:
-            parsed = refs.parse_ref(line)
-            if parsed.kind != refs.LINE:
-                raise InvalidInput(f"需要线的 ref（line:线id）：{line!r}")
-            if lines.read_line(root, novel_id, parsed.parts[0])["state"] != "":
-                raise NotFound("找不到这条线")  # 待确认的线是 AI 自己提的，作者还没认
-            return refs.read_ref(root, novel_id, line, categories), []
-        except (InvalidInput, NotFound) as exc:
-            return failed(f"读不了 {line}", exc)
-
-    @tool(response_format=_RESPONSE)
-    def read_person_sheet(person: str):
-        """读一个人物的人物页：现在的各项状态（等级、身份、立场……，带旧值）、资源（带当前状态和每次变化）、相关的线。
-        person 是人物目录里括号内的 ref（person:人物id）。待确认的资源和变化不给。"""
-        try:
-            parsed = refs.parse_ref(person)
-            if parsed.kind != docs.PERSON:
-                raise InvalidInput(f"需要人物的 ref（person:人物id）：{person!r}")
-            name = docs.get_person(root, novel_id, parsed.parts[0])["name"]
-            sheet = person_store.read_person_sheet(root, novel_id, parsed.parts[0])
-        except (InvalidInput, NotFound) as exc:
-            return failed(f"读不了 {person}", exc)
-        return context.person_sheet_text(name, sheet), []
-
-    @tool(response_format=_RESPONSE)
-    def read_abilities():
-        """读这本书的能力与规则：概述全文，加带 id 的整份结构（规则、力量体系、层、条目）。提议修改前先读它，patch 里的 id 照这里原样写。"""
-        try:
-            overview = ability_proposal.overview_doc(root, novel_id, categories)["text"]
-            doc = abilities.get_abilities(root, novel_id)
-        except (InvalidInput, NotFound) as exc:
-            return failed("读不了能力与规则", exc)
-        return context.abilities_text(overview, doc), []
-
-    @tool(response_format=_RESPONSE)
-    def propose_abilities(summary: str, ops: list[dict] | None = None, overview: str | None = None):
-        """对能力与规则提出修改，存成待确认修改：不会直接改，作者在聊天卡上点“采纳”才落库。summary 一句话说清想改什么。
-        ops 是按顺序执行的操作：{"op":"add","parent":…,"kind":…,"data":{…}}、{"op":"set","id":…,"fields":{…}}、{"op":"remove","id":…}。
-        overview 是新的概述全文（要改概述才给）。格式见系统提示词。新提议会盖掉还没处理的旧提议。
-        力量体系里有名字的分支和等级各建一项（体系 → 途径各一项 → 每条途径的 children 里序列9 到序列1 各一项），
-        不要用一个项加数字范围 range 代替；range 只给本来就没有名字的等级（如 Lv1～Lv69）。"""
-        try:
-            done = ability_proposal.propose(
-                root, novel_id, summary, {"ops": ops or [], "overview": overview}, categories
-            )
-        except (InvalidInput, NotFound) as exc:
-            return failed("没提成", exc)
-        return (
-            (
-                "已存成待确认的建议，作者在“✦ AI 建议”卡或能力与规则页顶部点“采纳”才会改。"
-                "请告诉作者你提了什么，等他决定；不要说已经改了。"
-            ),
-            [_event("proposed", points=done["points"])],
-        )
-
-    @tool(response_format=_RESPONSE)
     def find_skills(query: str):
         """按话题搜写作技巧，返回最相关的几条的全文。query 写成一句话：作者想问的事，或这一步要想的事。读完用自己的话回答作者，不要原文照搬。"""
         found = retrieve.find(query)
@@ -596,64 +587,36 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         return library.render(found), [_event("skill_read", names=[s.name for s in found])]
 
     @tool(response_format=_RESPONSE)
-    def set_book(title: str = "", genres: Optional[list[str]] = None):
-        """改这本书的书名、题材标签，立刻存下。作者定了才调。title 不改就留空；genres 是题材名单里的词（整份替换原来的），不改就不传。"""
-        # 先把输入都整理、校验完再写：写到一半失败，前面那一项已经改了
-        kept, dropped = novels.keep_genres(genres) if genres else ([], [])
-        notes = (
-            [f"这些题材没用上（不在题材名单里，或超过 {novels.MAX_GENRES} 个）：{'、'.join(dropped)}"]
-            if dropped
-            else []
-        )
-        done = []
+    def set_book(title: str = "", genre: str = "", power: str = "", tone: str = ""):
+        """改这本书的书名、流派（genre）、力量的路数（power，例：序列、等级）、基调（tone），立刻存下。作者定了才调，不改的不填。"""
+        given = [genre.strip(), power.strip(), tone.strip()]
+        done = [*([f"书名《{title.strip()}》"] if title.strip() else []), *filter(None, given)]
         try:
+            if any(given):
+                now = novels.get_meta(root, novel_id)["tags"]
+                with novels.session(root, novel_id) as s:
+                    novels.set_tags(s, [new or old for new, old in zip(given, now)])
             if title.strip():
                 novels.rename(root, novel_id, title)
-                done.append(f"书名《{title.strip()}》")
-            if kept:
-                novels.set_genres(root, novel_id, kept)
-                done.append(f"题材 {'、'.join(kept)}")
         except (InvalidInput, NotFound) as exc:
-            if not done:
-                return failed("没改成", exc)
-            what = "；".join(done)
-            return partly(f"已改{what}", exc), [_event("book_changed", verb="已改", what=what)]
+            return failed("没改成", exc)
         what = "；".join(done)
-        text = "。".join([f"已改：{what}" if done else "什么都没改", *notes])
-        return text, [_event("book_changed", verb="已改", what=what)] if done else []
-
-    @tool(response_format=_RESPONSE)
-    def propose_holdings(resources: Optional[list[dict]] = None, states: Optional[list[dict]] = None):
-        """把主角（或别的人物）金手指带来的资源、等级状态存成待确认的，作者在人物页采纳才算数。人物要先建好。
-        resources 每条 {"人物": 人名, "名称": 资源名, "说明": 一句话}；states 每条 {"人物": 人名, "项": 例如"等级", "值": 现在的值}。"""
-        try:
-            stored, skipped = person_store.propose_holdings(root, novel_id, categories, resources or [], states or [])
-        except (InvalidInput, NotFound) as exc:
-            return failed("没提成", exc)
-        notes = []
-        if stored:
-            notes.append(f"已存成待确认的：{'、'.join(stored)}；作者在人物页采纳才算数，不要说已经加上了")
-        if skipped:
-            notes.append(f"这几条没存：{'；'.join(skipped)}。人物还没建的，先起草建好再提")
-        return "。".join(notes) or "没给任何资源或状态", [_event("proposed", points=stored)] if stored else []
+        return (f"已改：{what}", [_event("book_changed", verb="已改", what=what)]) if done else ("什么都没改", [])
 
     tools = [
         read_content,
-        read_line,
-        read_person_sheet,
         edit_content,
-        create_node,
+        save_setting,
+        save_item,
+        save_system,
+        add_kind,
         ask_user,
         start_write_chapter,
-        start_worldbuild,
-        draft_content,
+        draft_outline,
         save_draft,
         plan_card_chapters,
         propose_lines,
-        read_abilities,
-        propose_abilities,
         set_book,
-        propose_holdings,
         set_volume_notes,
         find_skills,
     ]

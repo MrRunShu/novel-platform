@@ -23,12 +23,12 @@ from novel_platform import app
 from novel_platform.chat import memory
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
-from novel_platform.llm.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import index
-from novel_platform.storage import chat_sessions, db, docs, state, transcript, volumestore
+from novel_platform.storage import chat_sessions, db, transcript, volumestore
 from novel_platform.storage.ids import ID_LEN
-from novel_platform.storage.models import AuthorMarks, Doc, Faction
+from novel_platform.storage.models import AuthorMarks, Volume
 
 this_copy.check()
 
@@ -172,12 +172,6 @@ class UsageChat(BaseChatModel):
 _SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围): 对话 id}
 
 
-def leave_opening(svc, nid: str) -> None:
-    """让这本书不在开书（世界观各站都记完）。测普通的世界观页聊天时用：开书由流程回答，不走聊天 agent。"""
-    for step in svc.steps:
-        state.mark_world_done(svc.root, nid, step["id"])
-
-
 def chat_session(svc, nid: str, scope: str = "world") -> str:
     """测试用：给 (书, 页面范围) 建一个对话并取好名字，返回它的 id；同一个范围再调用拿到同一个。
     取了名字就不会触发自动起名（起名会多调一次模型，吃掉假模型的脚本、污染 fake.seen）。"""
@@ -226,11 +220,6 @@ def session_rows(root, nid: str, session_id: str) -> list[dict]:
     """会话文件里树外的记录（模型调用、工具执行、排查记录），kind 是行的种类。"""
     tree = ("user", "assistant", "tool_result", "system", "action", "rewind", "blob")
     return [{**x, "kind": x["type"]} for x in transcript.rows(root, nid, session_id) if x["type"] not in tree]
-
-
-def talk_reply(action: str, say: str = "") -> str:
-    """看稿时判断作者一句话（review_talk 角色）的假回复：action 是 discuss 或 revise。"""
-    return json.dumps({"say": say or ("好，我按这个改。" if action == "revise" else "我听明白了"), "action": action})
 
 
 def wait_for_title(root, nid: str, session_id: str, timeout: float = 5.0) -> str:
@@ -326,50 +315,6 @@ class FakeToolChat(BaseChatModel):
         )
 
 
-# 每个步骤至少一个固定问题（指导文件的要求）；测试里不关心它问什么
-_QUESTIONS = [{"id": "idea", "header": "想法", "question": "先说说你的想法？", "multi": False}]
-
-# 测试用的小指导文件：两份设定、一步
-GUIDE = parse_guide(
-    json.dumps(
-        {
-            "docs": [
-                {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
-                {"name": "主角卡", "spec": "主角的样子", "category": "故事基础"},
-            ],
-            "steps": [
-                {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"], "questions": _QUESTIONS}
-            ],
-        },
-        ensure_ascii=False,
-    )
-)
-
-# 两站、带两个派系的小指导文件，测派系和人物用
-CAST_GUIDE = parse_guide(
-    json.dumps(
-        {
-            "docs": [
-                {"name": "总纲", "spec": "全书的方向", "category": "故事基础"},
-                {"name": "主角派系", "spec": "主角这一边", "category": "角色设计"},
-                {"name": "敌对派系", "spec": "反派那一边", "category": "角色设计"},
-            ],
-            "steps": [
-                {"id": "s1", "title": "故事核", "intro": "这本书讲什么", "docs": ["总纲"], "questions": _QUESTIONS},
-                {
-                    "id": "cast",
-                    "title": "角色",
-                    "intro": "主角和对手是谁",
-                    "docs": ["主角派系", "敌对派系"],
-                    "questions": _QUESTIONS,
-                },
-            ],
-        },
-        ensure_ascii=False,
-    )
-)
-
-
 # 真实的规划指导文件
 PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "plan_guide.json"
 PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
@@ -406,7 +351,7 @@ def plan_reply(chapters: int = 3, **override) -> str:
 
 def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
     fake = FakeChat(responses=list(responses))
-    return Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=plan_guide), fake
+    return Service(tmp_path, FakeModels(lambda: fake), plan_guide=plan_guide), fake
 
 
 def all_marks(root, novel_id) -> dict[str, list[dict]]:
@@ -420,14 +365,14 @@ def fake_id(name: str) -> str:
     return name.ljust(ID_LEN, "0")
 
 
-def pin_ids(root, novel_id, categories, pinned: dict[str, str]):
-    """把指定名字的设定或派系的 id 换成固定值：脚本化的测试数据（假模型的工具调用、写死的 ref）要在建书之前写好，
-    等不到随机 id。只能在给它们建人物之前用，人物按 id 指着派系。"""
-    docs.list_docs(root, novel_id, categories)
+def pinned_outline(root, novel_id, volume_id: str, text: str) -> str:
+    """一卷，id 固定成给的值，卷纲写好；返回卷纲的引用。脚本化的测试数据（假模型的工具调用、写死的 ref）要在建书之前写好，
+    等不到随机 id。"""
+    made = builders.volume(root, novel_id)
     with db.session(root, novel_id) as s:
-        for name, new_id in pinned.items():
-            for model in (Doc, Faction):
-                s.execute(update(model).where(model.name == name).values(id=new_id))
+        s.execute(update(Volume).where(Volume.id == made).values(id=volume_id))
+    volumestore.write_outline(root, novel_id, volume_id, text)
+    return f"outline:{volume_id}"
 
 
 def write_skill(

@@ -1,4 +1,4 @@
-"""书的内容路由：书架、设定（含派系和人物）、卷、故事卡、章。
+"""书的内容路由：书架、卷、故事卡、章。设定和人物在 world.py。
 
 路由都用普通 def：FastAPI 放进线程池执行。id 等的校验在 storage 的入口函数里做，这里不重复。
 作者在页面上手写的内容都走 changes.apply_write（who='user'），所以都有改动记录、能撤销。
@@ -10,13 +10,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from novel_platform import overview, templates
+from novel_platform import overview
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
-    abilities,
-    ability_proposal,
     authors,
     booktext,
     cardplan,
@@ -24,7 +22,6 @@ from novel_platform.storage import (
     changes,
     chapterstore,
     checks,
-    docs,
     lines,
     mdsections,
     novels,
@@ -44,22 +41,8 @@ class TitleIn(BaseModel):
     title: str = ""  # 书名只是显示名，可为空、可重复；strip 在 storage 里做
 
 
-class GenresIn(BaseModel):
-    genres: list[str]  # 是否在名单里、个数由 novels.set_genres 校验
-
-
 class BodyIn(BaseModel):
     body: str
-
-
-class FactionIn(BaseModel):
-    name: NonBlank
-    intro: str = ""
-
-
-class PersonIn(BaseModel):
-    name: NonBlank
-    body: str  # 首行可选"标签：a、b"，其后是描述；是否为空由模板校验
 
 
 class VolumeNameIn(BaseModel):
@@ -114,7 +97,7 @@ class ChapterPlanIn(BaseModel):
 
     task: str | None = None
     end_state: str | None = None
-    needs: list[str] | None = None  # 设定、派系、人物的 ref
+    needs: list[str] | None = None  # 设定、人物、力量体系的 ref
     withheld: list[dict] | None = None
     lines: list[dict] | None = None  # 涉及的线 [{line_id, note, closes_line}]；所属单元 unit_id 不开放
     summary: str | None = None
@@ -179,7 +162,7 @@ class AnnotationsIn(BaseModel):
 
 
 def _user_write(svc, novel_id: str, ref: str, text: str) -> dict:
-    change_id = changes.apply_write(svc.root, novel_id, ref, text, "user", svc.categories)
+    change_id = changes.apply_write(svc.root, novel_id, ref, text, "user")
     return {"ok": True, "change_id": change_id}
 
 
@@ -204,8 +187,7 @@ UserEdit = [Depends(_user_edit, scope="function")]
 def list_novels(svc: Svc):
     """书架。打不开的书原样给出 {novel_id, title, created_at, problem}，没有进度那些项。"""
     return [
-        entry if "problem" in entry else overview.shelf_item(svc.root, entry, svc.steps, svc.categories)
-        for entry in novels.list_all(svc.root)
+        entry if "problem" in entry else overview.shelf_item(svc.root, entry) for entry in novels.list_all(svc.root)
     ]
 
 
@@ -223,12 +205,6 @@ def get_novel(novel_id: str, svc: Svc):
 def rename_novel(novel_id: str, body: TitleIn, svc: Svc):
     novels.rename(svc.root, novel_id, body.title)
     return {"ok": True}
-
-
-@router.put("/novels/{novel_id}/genres")
-def put_genres(novel_id: str, body: GenresIn, svc: Svc):
-    novels.set_genres(svc.root, novel_id, body.genres)
-    return {"genres": novels.get_meta(svc.root, novel_id)["genres"]}
 
 
 @router.delete("/novels/{novel_id}")
@@ -255,65 +231,6 @@ def download_book(novel_id: str, svc: Svc):
         media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename=\"book.txt\"; filename*=UTF-8''{name}"},
     )
-
-
-# ---- 设定、派系、人物 ----
-
-
-@router.get("/novels/{novel_id}/docs")
-def get_docs(novel_id: str, svc: Svc):
-    """设定和派系；派系多带结构化的 people，它的 text 是介绍加人物小节的整段 Markdown；
-    每个人物再带 line_ids（相关的线）、resource_count（没用完的资源数）、stance（立场）。"""
-    return overview.doc_items(svc.root, novel_id, svc.categories)
-
-
-@router.put("/novels/{novel_id}/docs/{doc_id}")
-def put_doc(novel_id: str, doc_id: str, body: BodyIn, svc: Svc):
-    """设定或派系（整段文本）的 id；人物 id 不算。"""
-    kind, _ = docs.find_object(svc.root, novel_id, doc_id)
-    if kind == docs.PERSON:
-        raise NotFound("找不到这份设定")
-    if kind == docs.FACTION and not body.body.strip():  # 整份写入会按名字删人；清空等于一次删光，只改介绍请走 /intro
-        raise InvalidInput("派系的整份内容不能为空；要改介绍请只改介绍，人物请逐个修改")
-    return _user_write(svc, novel_id, refs.make_ref(kind, doc_id), body.body)
-
-
-@router.put("/novels/{novel_id}/docs/{faction_id}/intro")
-def put_faction_intro(novel_id: str, faction_id: str, body: BodyIn, svc: Svc):
-    """只改派系介绍：人物从库里取，不经过前端，所以不会被冲掉。"""
-    text = docs.faction_text_with_intro(svc.root, novel_id, faction_id, body.body)
-    return _user_write(svc, novel_id, refs.make_ref(docs.FACTION, faction_id), text)
-
-
-@router.post("/novels/{novel_id}/factions")
-def create_faction(novel_id: str, body: FactionIn, svc: Svc):
-    made = templates.create_node(
-        svc.root,
-        novel_id,
-        "faction",
-        docs.faction_category(),
-        body.name,
-        body.intro,
-        svc.categories,
-        "user",
-    )
-    return {"ref": made["ref"], "change_id": made["change_id"], "id": made["id"]}
-
-
-@router.post("/novels/{novel_id}/docs/{faction_id}/people")
-def create_person(novel_id: str, faction_id: str, body: PersonIn, svc: Svc):
-    docs.get_faction(svc.root, novel_id, faction_id)  # 派系的形状和存在先查，报错才是给作者看的话
-    parent = refs.make_ref(docs.FACTION, faction_id)
-    made = templates.create_node(svc.root, novel_id, "person", parent, body.name, body.body, svc.categories, "user")
-    return {"ref": made["ref"], "change_id": made["change_id"], "id": made["id"]}
-
-
-@router.put("/novels/{novel_id}/docs/{faction_id}/people/{person_id}")
-def put_person(novel_id: str, faction_id: str, person_id: str, body: BodyIn, svc: Svc):
-    docs.get_faction(svc.root, novel_id, faction_id)  # 派系的形状和存在先查
-    if docs.get_person(svc.root, novel_id, person_id)["faction_id"] != faction_id:
-        raise NotFound("找不到这个人物")
-    return _user_write(svc, novel_id, refs.make_ref(docs.PERSON, person_id), body.body)
 
 
 # ---- 卷与卷纲 ----
@@ -407,7 +324,7 @@ def list_suggestions(novel_id: str, svc: Svc, volume: str | None = None):
 
 @router.get(_CARDS + "/{card_id}/proposals")
 def card_proposals(novel_id: str, card_id: str, svc: Svc):
-    """这张卡名下模型提的、等作者确认的线记录、资源变化、新线候选各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""
+    """这张卡名下模型提的、等作者确认的线记录、设定的变化、新线候选各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""
     return cardplan.pending_proposals(svc.root, novel_id, card_id)
 
 
@@ -594,13 +511,13 @@ def get_card_seeds(novel_id: str, card_id: str, svc: Svc):
 
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/proposals")
 def chapter_proposals(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章写完后模型提的、等作者确认的东西（线记录、新线候选、资源变化），章页下方的"待确认"条用。"""
+    """这一章写完后模型提的、等作者确认的东西（线记录、新线候选、设定的变化），章页下方的"待确认"条用。"""
     return cardplan.chapter_pending_items(svc.root, novel_id, card_id, chapter_id)
 
 
 @router.post(_CARDS + "/{card_id}/chapters/{chapter_id}/update/retry")
 def retry_chapter_update(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """写完后更新失败的章再试一次（作者点了才做，不自动重试）。返回 {proposed: {records, resources, lines}, error}；
+    """写完后更新失败的章再试一次（作者点了才做，不自动重试）。返回 {proposed: {records, changes, lines}, error}；
     这一章没有失败的更新、卡正在写章、这一章正在更新都是 400。"""
     return svc.retry_chapter_update(novel_id, card_id, chapter_id)
 
@@ -614,9 +531,7 @@ def get_chapter_bundle(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     if chapter["status"] == chapterstore.PLANNED:
         if svc.chapter_task is None:
             raise InvalidInput("未配置规划指导文件")
-        live = bundle.assemble_bundle(
-            svc.root, novel_id, card_id, chapter_id, guide=svc.chapter_task, categories=svc.categories
-        )
+        live = bundle.assemble_bundle(svc.root, novel_id, card_id, chapter_id, guide=svc.chapter_task)
         return {**live, "source": "preview"}
     snapshot = chapterstore.read_bundle(svc.root, novel_id, card_id, chapter_id)
     if snapshot is None:
@@ -662,36 +577,4 @@ def put_chapter(novel_id: str, card_id: str, chapter_id: str, body: ChapterIn, s
 def delete_chapter(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     """直接删，不记改动、不能撤销；正在写这张卡时 400。"""
     svc.delete_chapter(novel_id, card_id, chapter_id)
-    return {"ok": True}
-
-
-# ---- 能力与规则：整份读写 ----
-
-
-@router.get("/novels/{novel_id}/abilities")
-def get_abilities(novel_id: str, svc: Svc):
-    return abilities.get_abilities(svc.root, novel_id)
-
-
-@router.put("/novels/{novel_id}/abilities")
-def put_abilities(novel_id: str, body: dict, svc: Svc):
-    """整份校验后存下，返回补好 id 的整份；不合格一个字也不存（400）。"""
-    return abilities.put_abilities(svc.root, novel_id, body)
-
-
-@router.get("/novels/{novel_id}/abilities/proposal")
-def get_abilities_proposal(novel_id: str, svc: Svc):
-    """聊天里的 AI 提的、等作者确认的修改（没有是 null）。聊天里的建议卡和能力与规则页顶部都从它现算。"""
-    return ability_proposal.get(svc.root, novel_id)
-
-
-@router.post("/novels/{novel_id}/abilities/proposal/accept")
-def accept_abilities_proposal(novel_id: str, svc: Svc):
-    """采纳：结构经整份校验落库，概述写进那份设定；校验不过 400，提议留着。返回 {change_id, summary}。"""
-    return ability_proposal.accept(svc.root, novel_id, svc.categories)
-
-
-@router.post("/novels/{novel_id}/abilities/proposal/reject")
-def reject_abilities_proposal(novel_id: str, svc: Svc):
-    ability_proposal.reject(svc.root, novel_id)
     return {"ok": True}

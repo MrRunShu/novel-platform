@@ -4,7 +4,7 @@ import threading
 
 import builders
 import pytest
-from conftest import GUIDE, fake_id
+from conftest import fake_id
 from fake_models import FakeModels
 from sqlalchemy import select, text
 
@@ -52,7 +52,7 @@ def test_novels_create_makes_book_db_beside_the_checkpoints_file_name(tmp_path):
 
 
 def test_a_new_book_has_no_volume_and_nothing_on_its_shelf(tmp_path):
-    svc = Service(tmp_path, FakeModels(lambda: None), GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None))
     novel_id = svc.create_novel("乙")
     assert volumestore.list_volumes(tmp_path, novel_id) == []
     assert shelf.story_order(tmp_path, novel_id) == []
@@ -76,9 +76,10 @@ def test_tables_and_schema_version(tmp_path, nid):
             "volumes",
             "cards",
             "chapters",
-            "docs",
-            "factions",
-            "people",
+            "kinds",
+            "entries",
+            "characters",
+            "setting_changes",
             "author_marks",
             "seen_chapters",
         } <= tables
@@ -230,7 +231,7 @@ def test_session_on_missing_novel_is_not_found(tmp_path):
 
 
 def test_delete_novel_releases_the_database_file(tmp_path):
-    svc = Service(tmp_path, FakeModels(lambda: None), GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None))
     novel_id = svc.create_novel("乙")
     shelf.add_card(tmp_path, novel_id, fake_id("abc"), "x")  # 连接池里有开着的连接
     svc.delete_novel(novel_id)
@@ -355,13 +356,10 @@ def test_models_have_the_documented_columns():
         "id",
         "title",
         "created",
-        "world_done",
         "last_opened",
         "abilities",
-        "abilities_proposal",
+        "ability_proposals",
         "line_serial",
-        "genres",
-        "pitch_step",
         "world_template",
         "tags",
     ]
@@ -402,9 +400,9 @@ def test_models_have_the_documented_columns():
     ]
 
 
-# ---- 线、资源、单元的表 ----
+# ---- 线、单元、设定的表 ----
 
-_NEW_TABLES = {"units", "lines", "line_records", "line_entries", "person_states", "resources", "resource_changes"}
+_NEW_TABLES = {"units", "lines", "line_records", "line_entries", "person_items", "entry_rules"}
 
 
 def test_new_book_db_has_every_new_table_and_ids_treat_them_as_taken(tmp_path, nid):

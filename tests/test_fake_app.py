@@ -12,7 +12,6 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     chat_sessions,
-    docs,
     lines,
     mdsections,
     novels,
@@ -24,13 +23,11 @@ from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
 pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
 
 
-def test_seed_makes_an_untitled_book_with_an_outline_and_a_planned_two_chapter_card(tmp_path):
-    app, made = fake_app.build(tmp_path)
-    svc = app.state.service
+def test_seed_makes_an_untitled_book_with_a_planned_two_chapter_card(tmp_path):
+    _, made = fake_app.build(tmp_path)
     nid = made["novel_id"]
     meta = novels.get_meta(tmp_path, nid)
-    assert meta["title"] == "" and meta["genres"] == ["悬疑"]
-    assert "卖点一句话：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
+    assert meta["title"] == "" and meta["tags"][0] == "悬疑"
     chapters = cardplan.read_plan(tmp_path, nid, made["card_id"])["chapters"]
     assert [c["task"] for c in chapters] == list(fake_app.TASKS)
     assert [c["switches"] for c in chapters] == [["打斗戏", "谈判戏"], []]
@@ -39,7 +36,7 @@ def test_seed_makes_an_untitled_book_with_an_outline_and_a_planned_two_chapter_c
 def test_the_app_serves_the_seeded_book_and_the_switch_list(tmp_path):
     app, made = fake_app.build(tmp_path)
     client = TestClient(app)
-    assert client.get(f"/api/novels/{made['novel_id']}").json()["genres"] == ["悬疑"]
+    assert client.get(f"/api/novels/{made['novel_id']}").json()["tags"][0] == "悬疑"
     assert "打斗戏" in client.get("/api/skill-switches").json()
 
 
@@ -146,29 +143,6 @@ def test_seed_has_a_card_with_five_tension_scores(tmp_path):
     _, made = fake_app.build(tmp_path)
     chapters = cardplan.read_plan(tmp_path, made["novel_id"], made["tension_card"])["chapters"]
     assert [c["tension"] for c in chapters] == fake_app.TENSIONS == [2, 3, 5, 2, 4]
-
-
-def test_a_new_book_walks_through_the_five_opening_steps(tmp_path):
-    """浏览器验收走的那一段开书：每步说一句、看稿、点「存下，下一步」，五步走完出现进整卷的确认卡。"""
-    app, _ = fake_app.build(tmp_path)
-    svc = app.state.service
-    nid = svc.create_novel("")
-    sid = svc.chat.create_session(nid, started_on="world")["id"]
-    chat_sessions.set_title(tmp_path, nid, sid, "开书")
-    steps = []
-    for n in range(5):
-        said = list(svc.chat.send(nid, sid, "world", f"第 {n + 1} 步我想这样"))
-        assert [e["event"] for e in said][-3:] == ["flow_draft", "step", "done"], said
-        saved = list(svc.chat.step(nid, sid, "save"))
-        steps += [e["data"] for e in saved if e["event"] == "step"]
-    assert [s["phase"] for s in steps] == ["question"] * 4 + ["done"]
-    assert steps[-1]["next"]["primary"]["target"] == f"#/n/{nid}/card/new"  # 新书没有卷：去建第一张故事卡
-    assert "核心定位：" in docs.find_by_name(tmp_path, nid, "大纲", svc.categories)["text"]
-    # 第 2 站把主角放进新派系，第 3 站（金手指）改的是那一份，没有在未分配里另抄一个主角
-    crew = docs.find_by_name(tmp_path, nid, fake_app.CREW, svc.categories)
-    assert [p["name"] for p in crew["people"]] == [fake_app.HERO]
-    unassigned = docs.find_by_name(tmp_path, nid, "未分配", svc.categories)
-    assert [p["name"] for p in unassigned["people"]] == ["反派（名字待定）"]
 
 
 # ---- 聊整卷的脚本（第 7 轮 ㉓）----

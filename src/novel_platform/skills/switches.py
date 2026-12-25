@@ -22,7 +22,7 @@ def switch_names() -> list[str]:
 def derived_switches(position_ctx: dict) -> list[str]:
     """B 类：按章的位置和内容判断出的开关名。
 
-    position_ctx = {"book_chapter_no": 全书第几章, "chapter_no": 卡里第几章, "is_last": bool, "genres": [str],
+    position_ctx = {"book_chapter_no": 全书第几章, "chapter_no": 卡里第几章, "is_last": bool, "tags": [str],
                     "plants": 这一章计划埋或已埋伏笔, "closes": 这一章计划收伏笔, "closes_line": 章计划里有一条线收了这条线}"""
     first_in_card = position_ctx["chapter_no"] == 1
     found = {
@@ -30,7 +30,7 @@ def derived_switches(position_ctx: dict) -> list[str]:
         "一张卡的第一章": first_in_card,
         "一张卡的最后一章": position_ctx["is_last"],
         "这一章埋伏笔": position_ctx["plants"],
-        "这一章埋伏笔且书是悬疑": position_ctx["plants"] and "悬疑" in position_ctx["genres"],
+        "这一章埋伏笔且书是悬疑": position_ctx["plants"] and any("悬疑" in x for x in position_ctx["tags"]),
         "这一章收伏笔": position_ctx["closes"],
         "这一章收线": position_ctx["closes_line"],
     }
