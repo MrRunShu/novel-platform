@@ -860,6 +860,8 @@ export const REWIND = {
     who: "谁", place: "地点", goal: "目标", conflict: "冲突", outcome: "结果", plant: "埋下的东西", why: "理由", value: "值", item: "项目",
     task: "本章任务", end_state: "章末情形", endpoint: "终点", needs: "需要的设定", line_id: "挂的线", line_ids: "涉及的线", lines: "挂的线",
     card_id: "所在故事卡", chapter_id: "所在章", abilities: "能力与规则", world_done: "补完过的步骤",
+    words: "原话", rule: "整理成的规则", edge: "规则的边界", candidates: "候选", halves: "说了一半的话", by: "谁填的", choice: "选中的",
+    asked: "问过几次", left_to_ai: "是不是交给 AI", mode: "怎么问", paused: "停着没有", pending: "正在问的问题",
   },
 };
 

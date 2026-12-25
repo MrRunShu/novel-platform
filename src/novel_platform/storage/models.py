@@ -414,6 +414,68 @@ class ChatSession(Base):
     last_used: Mapped[str] = mapped_column(Text, default="")
 
 
+class Form(Base):
+    """一件要向作者问清的事，由 asking 包推着走。"""
+
+    __tablename__ = "forms"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(Text)  # 开表单的人起的名字，只给他自己认；同一 scope 里没问完的不重名
+    scope: Mapped[str] = mapped_column(Text)  # book / volume:<卷id> / card:<卡id>
+    about: Mapped[str] = mapped_column(Text)  # 这件事是什么，一句话，给模型看
+    mode: Mapped[str] = mapped_column(Text)  # ask 照常问 / key 只问关键的格 / auto 全由 AI 填
+    state: Mapped[str] = mapped_column(Text)  # asking 问着 / suggesting 等候选 / done 问完了
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 最近发出去的问题 {ask_id, slot, title, options}；等候选时还留着上一个，用来保证下一问和它不一样
+    pending: Mapped[dict | None] = mapped_column(JSON, default=None)
+    created: Mapped[str] = mapped_column(Text, default="")
+
+    slots: Mapped[list["FormSlot"]] = relationship(
+        order_by="FormSlot.position", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class FormSlot(Base):
+    """表单的一格：怎么问，和问到了什么。"""
+
+    __tablename__ = "form_slots"
+
+    form_id: Mapped[str] = mapped_column(ForeignKey("forms.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    position: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(Text)
+    again: Mapped[str] = mapped_column(Text, default="")  # 第二次问用的另一种问法
+    how: Mapped[str] = mapped_column(Text)  # 取值见 asking.Slot
+    value: Mapped[str] = mapped_column(Text, default="")
+    choice: Mapped[str] = mapped_column(Text, default="")  # 选中的候选 id；作者自己说的是空
+    words: Mapped[str] = mapped_column(Text, default="")  # 作者原话，一字不改
+    by: Mapped[str] = mapped_column(Text, default="")  # author 他说的 / picked 他挑的 / ai AI 填的；空是还没填
+    asked: Mapped[int] = mapped_column(Integer, default=0)
+    left_to_ai: Mapped[bool] = mapped_column(Boolean, default=False)  # 作者看过选项，说这一格你来
+    # [{id, text, effect, ready, dropped}]，推荐的在前。ready 是开表单时就有的，dropped 是作者不要的
+    candidates: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    # 作者只说了个大概的话 [{words, used}]；used 是已经交给想候选的调用用过
+    halves: Mapped[list[dict]] = mapped_column(JSON, default=list)
+
+
+class AuthorNote(Base):
+    """作者说过、以后还要用的话。读写在 author_notes.py。"""
+
+    __tablename__ = "author_notes"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)  # no 不要 / keep 留着 / theme 想表达的道理
+    words: Mapped[str] = mapped_column(Text)  # 原话，一字不改
+    scope: Mapped[str] = mapped_column(Text)  # 说的是哪一处：book / volume:<卷id> / card:<卡id>
+    state: Mapped[str] = mapped_column(Text)  # on 照着做 / once 只记了一笔，先不带给 AI / old 并进别的规则了
+    # said 他说的 / unpicked 没选的候选 / replaced 被换掉的旧答案 / unsorted 没归类
+    origin: Mapped[str] = mapped_column(Text)
+    rule: Mapped[str] = mapped_column(Text, default="")  # 「不要」整理成的一条规则；没整理过是空，照原话
+    why: Mapped[str] = mapped_column(Text, default="")
+    edge: Mapped[str] = mapped_column(Text, default="")  # 规则管到哪为止
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
 class ChangeRecord(Base):
     """一次改动：谁、什么时候、改了什么、撤了没有。改到的每一格在 change_log；怎么开、怎么撤见 changes.py。"""
 

@@ -11,7 +11,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import cardstore, chapterstore, checks, ids, marks, novels, proposals, timeline, volumestore
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    checks,
+    forms,
+    ids,
+    marks,
+    novels,
+    proposals,
+    timeline,
+    volumestore,
+)
 from novel_platform.storage.files import stamp, today
 from novel_platform.storage.models import Card, Volume
 
@@ -120,8 +131,16 @@ def _drop_card(s: Session, card: Card) -> list[str]:
     proposals.drop_proposals(s, chapter_ids, card.id)
     proposals.drop_for_chapters(s, chapter_ids)
     proposals.drop_candidates(s, list(card.candidate_lines), owner_card_id=card.id)
+    forms.drop(s, ids.make_ref("card", card.id))
     s.delete(card)
     return chapter_ids
+
+
+def _drop_volume(s: Session, volume: Volume) -> None:
+    """删卷自己这一行和指着它的东西；里面的卡先由调用方处理好。"""
+    marks.drop(s, [ids.make_ref("outline", volume.id)])
+    forms.drop(s, ids.make_ref("volume", volume.id))
+    s.delete(volume)
 
 
 def delete_card(root: Path, novel_id: str, card_id: str) -> list[str]:
@@ -144,8 +163,7 @@ def delete_volume(root: Path, novel_id: str, volume_id: str) -> list[str]:
         volume = volumestore.volume_row(s, volume_id)
         chapter_ids = [i for card in _column(s, volume_id) for i in _drop_card(s, card)]
         s.flush()
-        marks.drop(s, [ids.make_ref("outline", volume_id)])
-        s.delete(volume)
+        _drop_volume(s, volume)
         _close_gap(s, None)
         chapterstore.drop_chapter_files(files, chapter_ids)
     return chapter_ids
@@ -221,7 +239,6 @@ def demote(root: Path, novel_id: str, volume_id: str, *, confirm: bool = False) 
         for card in moved:
             card.volume_id = None
         s.flush()  # 卡先离开卷：外键不许删还有卡的卷
-        marks.drop(s, [ids.make_ref("outline", volume_id)])
-        s.delete(volume)
+        _drop_volume(s, volume)
         chapterstore.renumber([*column[:at], *moved, *column[at + 1 :]])
         return shown[0].id
