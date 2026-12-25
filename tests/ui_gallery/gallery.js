@@ -10,19 +10,23 @@ import Sidebar from "../../frontend/js/shell/Sidebar.js";
 import BrokenBook from "../../frontend/js/ui/BrokenBook.js";
 import Capsule from "../../frontend/js/ui/Capsule.js";
 import CreateForm, { emptyDraft, isDirty } from "../../frontend/js/ui/CreateForm.js";
-import DeleteDialog from "../../frontend/js/ui/DeleteDialog.js";
+import ConfirmDialog from "../../frontend/js/ui/ConfirmDialog.js";
 import Dialog from "../../frontend/js/ui/Dialog.js";
 import EditInPlace from "../../frontend/js/ui/EditInPlace.js";
+import FormActs from "../../frontend/js/ui/FormActs.js";
 import FormPopover from "../../frontend/js/ui/FormPopover.js";
 import LineChip from "../../frontend/js/ui/LineChip.js";
 import LinePicker from "../../frontend/js/ui/LinePicker.js";
+import Notice from "../../frontend/js/ui/Notice.js";
 import PageHeader from "../../frontend/js/ui/PageHeader.js";
 import Popover from "../../frontend/js/ui/Popover.js";
 import ResultMark from "../../frontend/js/ui/ResultMark.js";
+import SearchBox from "../../frontend/js/ui/SearchBox.js";
 import Segmented from "../../frontend/js/ui/Segmented.js";
 import SelectMenu from "../../frontend/js/ui/SelectMenu.js";
 import StateBlock from "../../frontend/js/ui/StateBlock.js";
 import TwoPane from "../../frontend/js/ui/TwoPane.js";
+import { hasDrafts, openDraftsOf, useDraft } from "../../frontend/js/ui/drafts.js";
 import { LINE_COLORS, nextLineColor } from "../../frontend/js/ui/linePalette.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
 import { BOOKS, LINES, LONG_TREE, MANY_LINES, SETTINGS_CASES, SETTINGS_NO_CONTEXT, TREE, makeRoute, showcaseRoute, thinkingRoute, volumeRoute } from "./fixtures.js";
@@ -34,18 +38,18 @@ function routeDemo(name, source, extra = {}) {
   const state = reactive({ name, mode: "open", routeId: name, selected: "", steps: source.steps, zones: source.zones, lines: [...(extra.lines || LINES)], redo: null, ...extra });
   const step = (id) => state.steps.find((s) => s.id === id);
   state.on = {
-    assign: ({ stepIds, lineId }) => stepIds.forEach((id) => (step(id).lineId = lineId || "")),
-    createLine: ({ stepIds, name: lineName, intro }) => {
+    "assign-line": ({ stepIds, lineId }) => stepIds.forEach((id) => (step(id).lineId = lineId || "")),
+    "create-line": ({ stepIds, name: lineName, intro }) => {
       const line = { id: "new" + state.lines.length, name: lineName, intro, color: nextLineColor(state.lines.map((l) => l.color)), seeds: [] };
       state.lines.push(line);
       stepIds.forEach((id) => (step(id).lineId = line.id));
     },
-    edit: ({ stepId, field, value }) => (step(stepId)[field] = value),
-    option: ({ stepId, index }) => {
+    "edit-step": ({ stepId, field, value }) => (step(stepId)[field] = value),
+    "pick-option": ({ stepId, index }) => {
       const s = step(stepId);
       Object.assign(s, { pending: false, choice: s.options[index], options: s.options.filter((_, k) => k !== index), result: { ok: true, text: "选好了", tone: null, extra: "" } });
     },
-    moveDivider: ({ stageId, beforeStepId }) => {
+    "move-divider": ({ stageId, beforeStepId }) => {
       const at = state.steps.findIndex((s) => s.id === beforeStepId);
       const old = state.steps.findIndex((s) => s.stageId === stageId);
       const left = state.steps[old - 1].stageId;
@@ -53,13 +57,13 @@ function routeDemo(name, source, extra = {}) {
         if (i >= Math.min(at, old) && i < Math.max(at, old)) s.stageId = at < old ? stageId : left;
       });
     },
-    merge: ({ stageId }) => {
+    "merge-stage": ({ stageId }) => {
       const first = state.steps.findIndex((s) => s.stageId === stageId);
       const left = state.steps[first - 1].stageId;
       state.steps.forEach((s) => s.stageId === stageId && (s.stageId = left));
       state.zones = state.zones.filter((z) => z.id !== stageId);
     },
-    group: ({ stepIds }) => {
+    "group-stage": ({ stepIds }) => {
       const zone = { id: "g" + state.zones.length, no: "＊", name: "新的一张", premise: "" };
       const at = state.zones.findIndex((z) => z.id === step(stepIds[0]).stageId);
       state.zones.splice(at + 1, 0, zone);
@@ -82,7 +86,7 @@ function routeDemo(name, source, extra = {}) {
       state.redo = state.redo ? null : { fromStepId: state.steps[1].id, toStepId: state.steps[4].id, candidates: [state.steps[3].id, state.steps[4].id, state.steps[5].id], optionIndex: 0 };
     },
     rejoin: ({ stepId }) => (state.redo = { ...state.redo, toStepId: stepId }),
-    split: ({ stepId }) => {
+    "split-stage": ({ stepId }) => {
       const at = state.steps.findIndex((s) => s.id === stepId);
       const old = state.steps[at].stageId;
       const zone = { id: "p" + state.zones.length, no: "＊", name: "另起的一张", premise: "" };
@@ -90,12 +94,36 @@ function routeDemo(name, source, extra = {}) {
       for (let i = at; i < state.steps.length && state.steps[i].stageId === old; i++) state.steps[i].stageId = zone.id;
     },
   };
+  // window.__failRoute = "原因" 时下一次失败
+  state.perform = async ({ type, ...more }) => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    if (window.__failRoute) {
+      const reason = window.__failRoute;
+      window.__failRoute = "";
+      throw new Error(reason);
+    }
+    state.on[type]?.(more);
+    return true;
+  };
   return state;
 }
 
+// 没存的字：same 为真时两张卡共用一格，用来看换了卡字会不会串
+const DraftDemo = {
+  props: { id: { type: String, required: true }, save: { type: Function, required: true } },
+  setup(props) {
+    const { draft, open, save, drop } = useDraft(() => `card:${props.id}/demo`, () => ({ text: "原来的字 " + props.id }));
+    return { draft, open, drop, submit: () => save((now) => props.save(props.id, now.text)) };
+  },
+  template: `
+    <button v-if="!draft" type="button" class="ui-lk" @click="open">改 {{ id }}</button>
+    <form v-else @submit.prevent="submit"><input v-model="draft.now.text" class="ui-in" aria-label="草稿"><FormActs :busy="draft.busy" :error="draft.error" @cancel="drop" /></form>`,
+  components: { FormActs },
+};
+
 const App = {
   components: {
-    BrokenBook, Capsule, ChatStatusBar, CreateForm, DeleteDialog, Dialog, EditInPlace, FormPopover, LineChip, LinePicker, PageHeader, Popover, ResultMark, RouteMap, Segmented,
+    BrokenBook, Capsule, ChatStatusBar, ConfirmDialog, CreateForm, Dialog, DraftDemo, EditInPlace, FormPopover, LineChip, LinePicker, Notice, PageHeader, Popover, ResultMark, RouteMap, SearchBox, Segmented,
     SelectMenu, SettingsDialog, ShelfNav, Sidebar, StateBlock, TwoPane,
   },
   setup() {
@@ -111,11 +139,11 @@ const App = {
     const pane = ref("both");
     const side = reactive({ collapsed: false, min: true, draft: { volumeId: "v1", text: "和真被迫去讨伐冬将军" }, flashId: "k5", tree: TREE, current: "k2" });
     // 改名：等一会儿才有结果；名字里带「错」就失败
-    const renameNode = (node, text) =>
+    const renameNode = (ref, text) =>
       new Promise((resolve, reject) =>
         setTimeout(() => {
           if (text.includes("错")) return reject(new Error("改名失败：连不上本机服务。"));
-          note("rename", { ...node, name: text });
+          note("rename", { ref, name: text });
           resolve();
         }, 150),
       );
@@ -128,6 +156,19 @@ const App = {
       name.value = text;
       note("save", text);
     };
+    const demo = reactive({ id: "a", shown: true, hold: false, saved: [], query: "" });
+    const saveDemo = async (id, text) => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (text.includes("错")) throw new Error("保存失败：连不上本机服务。");
+      demo.saved.push([id, text]);
+    };
+    const drop = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      if (open.value === "delete-fail") throw new Error("删除失败：这张卡正在推演，请先停止。");
+      note("delete");
+    };
+    window.__demo = demo;
+    window.__drafts = { hasDrafts, openDraftsOf };
     const maps = {
       showcase: routeDemo("15 步，各种记号", showcaseRoute(), { selected: "r3" }),
       redo: routeDemo("调整走向：正在重推的一段（点带黄圈的圆点换接回点）", makeRoute(9, { perZone: 3 }), {}),
@@ -161,7 +202,7 @@ const App = {
       }, 400);
     };
     return {
-      log, note, open, seg, sel, pop, name, pane, side, drafts, saveName, renameNode, refreshTree, maps, mapRefs, origin, settings, openSettings, fakeConnect, isDirty,
+      demo, saveDemo, drop, log, note, open, seg, sel, pop, name, pane, side, drafts, saveName, renameNode, refreshTree, maps, mapRefs, origin, settings, openSettings, fakeConnect, isDirty,
       SWATCHES, LINE_COLORS, LINES, MANY_LINES, TREE, LONG_TREE, BOOKS, SETTINGS_CASES, SETTINGS_NO_CONTEXT, CREATE, REMOVE,
       OPTS: [{ value: "a", label: "甲" }, { value: "b", label: "乙" }, { value: "c", label: "丙", disabled: true }],
       SEL: [{ value: "a", label: "gemini-3.6-flash", note: "Google Gemini" }, { value: "b", label: "deepseek-chat", note: "DeepSeek" }, { value: "c", label: "一个名字特别特别特别长的模型名称用来看省略号", note: "自定义" }],
@@ -237,8 +278,13 @@ const App = {
       <div class="g-row">
         <div class="g-case"><h3>输入框</h3><div class="g-box g-box--col" style="width:300px"><input class="ui-in" type="text" placeholder="普通" aria-label="普通">
           <input class="ui-in ui-in--work" type="text" value="作品里的名字用宋体" aria-label="宋体"><textarea class="ui-in" rows="2" aria-label="多行">多行</textarea><input class="ui-in ui-in--s" type="text" value="小号" aria-label="小号"></div></div>
-        <div class="g-case"><h3>原地改字（EditInPlace）：失焦就存</h3><div class="g-box" style="width:300px"><EditInPlace :value="name" label="卡名" :save="saveName" work data-test="edit-blur" /></div></div>
-        <div class="g-case"><h3>带「保存」「取消」，失焦不存（名字里带「错」会保存失败）</h3><div class="g-box" style="width:300px"><EditInPlace :value="name" label="卡名" :save="saveName" buttons work data-test="edit-buttons" /></div></div>
+        <div class="g-case"><h3>原地改字（EditInPlace）：失焦就存</h3><div class="g-box" style="width:300px"><EditInPlace keep="card:demo/name" :value="name" label="卡名" :save="saveName" work data-test="edit-blur" /></div></div>
+        <div class="g-case"><h3>带「保存」「取消」，失焦不存（名字里带「错」会保存失败）</h3><div class="g-box" style="width:300px"><EditInPlace keep="card:demo/name2" :value="name" label="卡名" :save="saveName" buttons work data-test="edit-buttons" /></div></div>
+        <div class="g-case" data-test="draft"><h3>没存的字（useDraft）：换一张卡、切走再回来</h3><div class="g-box g-box--col" style="width:300px">
+          <button type="button" class="ui-b2 ui-b2--s" data-act="swap-card" @click="demo.id = demo.id === 'a' ? 'b' : 'a'">换一张卡</button>
+          <button type="button" class="ui-b2 ui-b2--s" data-act="leave" @click="demo.shown = !demo.shown">切走／回来</button><DraftDemo v-if="demo.shown" :id="demo.id" :save="saveDemo" /></div></div>
+        <div class="g-case"><h3>搜索框、提示条</h3><div class="g-box g-box--col" style="width:300px"><SearchBox v-model="demo.query" label="搜索" /><SearchBox v-model="demo.query" label="小号搜索" small />
+          <Notice text="连不上本机的服务，这一步没有做成。" @close="note('notice')" /></div></div>
       </div>
     </section>
 
@@ -269,12 +315,12 @@ const App = {
       <div class="g-row">
         <div class="g-case"><h3>展开：当前是卷里的一张卡；有虚线占位、刚建好亮一下的一行</h3><div class="g-side" data-shot="sidebar">
           <Sidebar v-model:collapsed="side.collapsed" :book="BOOKS[0]" :books="BOOKS" :tree="side.tree" :current-id="side.current" default-model="gemini-3.6-flash" :draft="side.draft" :flash-id="side.flashId"
-                   :rename="renameNode" @go="note('go', $event)" @shelf="note('shelf')" @open="side.current = $event.id; note('open', $event)" @remove="note('remove', $event)"
+                   :rename="renameNode" @go="$event.startsWith('card:') && (side.current = $event.slice(5)); note('go', $event)" @shelf="note('shelf')" @remove="note('remove', $event)"
                    @add="note('add', $event)" @book="note('book', $event)" @new-book="note('new-book')" @settings="note('settings')" /></div></div>
         <div class="g-case"><h3>演示用的按钮</h3><div class="g-box g-box--col"><button type="button" class="ui-b2 ui-b2--s" data-act="refresh-tree" @click="refreshTree">刷新这棵树</button>
           <button type="button" class="ui-b2 ui-b2--s" data-act="flash-long" @click="side.flashId = 'x29'">在很长的那棵树末尾建好一张</button></div></div>
         <div class="g-case"><h3>收起</h3><div class="g-side"><Sidebar v-model:collapsed="side.min" :book="BOOKS[0]" :books="BOOKS" :tree="TREE" page="overview" default-model="gemini-3.6-flash"
-                   @go="note('go', $event)" @open="note('open', $event)" @add="note('add', $event)" @settings="note('settings')" /><div style="width:300px"></div></div></div>
+                   @go="note('go', $event)" @add="note('add', $event)" @settings="note('settings')" /><div style="width:300px"></div></div></div>
         <div class="g-case"><h3>卡很多：只有「故事」那一段滚；没连模型；书没起名</h3><div class="g-side" data-test="long-side"><Sidebar :book="BOOKS[2]" :books="BOOKS" :tree="LONG_TREE" page="lines" :flash-id="side.flashId" /></div></div>
         <div class="g-case"><h3>一张卡都没有</h3><div class="g-side g-side--short"><Sidebar :book="BOOKS[1]" :books="BOOKS" :tree="[]" page="world" default-model="deepseek-chat" /></div></div>
         <div class="g-case"><h3>书架页的侧栏（ShelfNav）</h3><div class="g-side g-side--short"><ShelfNav :books="BOOKS" default-model="gemini-3.6-flash" @book="note('book', $event)" @new-book="note('new-book')" @settings="note('settings')" /></div></div>
@@ -300,7 +346,7 @@ const App = {
       <div class="g-row"><div class="g-box">
         <button type="button" class="ui-b2" data-open="new-book" @click="open = 'new-book'">新建小说（居中的框）</button>
         <button type="button" class="ui-b2" data-open="delete" @click="open = 'delete'">删除确认</button>
-        <button type="button" class="ui-b2" data-open="delete-busy" @click="open = 'delete-busy'">删除确认：正在删、上次失败</button>
+        <button type="button" class="ui-b2" data-open="delete-fail" @click="open = 'delete-fail'">删除确认：删不掉</button>
       </div></div>
     </section>
 
@@ -316,12 +362,9 @@ const App = {
         <div class="g-map" :class="{ 'g-map--mini': m.mode === 'mini' }">
           <RouteMap :ref="(el) => (mapRefs[key] = el)" v-model:mode="m.mode" v-model:selected="m.selected" :route-id="m.routeId" :steps="m.steps" :zones="m.zones" :lines="m.lines"
                     :origin="m.origin || origin" :end="m.end" :now="m.now" :redo="m.redo" :readonly="m.readonly" :show-empty-zones="m.showEmptyZones" :meta="m.meta || ''"
-                    @rejoin="m.on.rejoin($event); note('rejoin', $event)"
-                    @zone="note('zone', $event)" @line="note('line', $event)" @insert="note('insert', $event)" @option="m.on.option($event); note('option', $event)"
-                    @move-divider="m.on.moveDivider($event); note('move-divider', $event)" @merge="m.on.merge($event); note('merge', $event)"
-                    @assign="m.on.assign($event); note('assign', $event)" @create-line="m.on.createLine($event); note('create-line', $event)" @group="m.on.group($event); note('group', $event)"
-                    @edit="m.on.edit($event); note('edit', $event)" @switch="note('switch', $event)" @add-option="note('add-option', $event)" @split="m.on.split($event); note('split', $event)"
-                    @mark="note('mark', $event)" @ref="note('ref', $event)" @go-edit="note('go-edit', $event)">
+                    :perform="async (a) => (note(a.type, { ...a, type: undefined }), m.perform(a))"
+                    @rejoin="m.on.rejoin($event); note('rejoin', $event)" @zone="note('zone', $event)" @insert="note('insert', $event)" @go="note('go', $event)"
+                    @switch="note('switch', $event)" @add-option="note('add-option', $event)" @go-edit="note('go-edit', $event)">
             <template v-if="key === 'volume'" #actions><button type="button" class="ui-lk ui-lk--s">查看阶段卡</button><button type="button" class="ui-lk ui-lk--s">打开故事卡 ›</button></template>
           </RouteMap>
         </div></div>
@@ -349,10 +392,9 @@ const App = {
     <Dialog v-if="open === 'new-book'" :title="CREATE.book.title" :dirty="isDirty(drafts.book)" @close="open = ''">
       <CreateForm v-model="drafts.book" kind="book" :names="['领主的日常']" @submit="note('submit', $event); open = ''" @cancel="open = ''" />
     </Dialog>
-    <DeleteDialog v-if="open === 'delete'" title="删除「欠债三亿的冒险者」？" gone="这张故事卡的卡纲、6 张阶段卡、14 章正文" kept="世界观、故事线（归在它上面的步变回无故事线）"
-                  :action="REMOVE.action.card" @confirm="note('delete'); open = ''" @cancel="open = ''" />
-    <DeleteDialog v-if="open === 'delete-busy'" title="删除「一张名字特别特别特别特别特别特别特别特别特别特别特别特别长的故事卡」？" gone="这张故事卡的卡纲" :action="REMOVE.action.card" busy
-                  error="删除失败：这张卡正在推演，请先停止。" @cancel="open = ''" />
+    <ConfirmDialog v-if="open === 'delete'" title="删除「欠债三亿的冒险者」？" gone="这张故事卡的卡纲、6 张阶段卡、14 章正文" kept="世界观、故事线（归在它上面的步变回无故事线）"
+                   :action="REMOVE.action.card" :work="drop" @done="open = ''" @cancel="open = ''" />
+    <ConfirmDialog v-if="open === 'delete-fail'" title="删除「一张名字特别特别特别特别特别特别特别特别特别特别特别特别长的故事卡」？" gone="这张故事卡的卡纲" :action="REMOVE.action.card" :work="drop" @done="open = ''" @cancel="open = ''" />
     <SettingsDialog v-if="open.startsWith('settings')" :key="settings.which + settings.tab" :settings="settings.data" data-dir="D:\\我的小说\\novels" :start-tab="settings.tab"
                     :busy="settings.busy" :outcome="settings.outcome" @close="open = ''" @connect="fakeConnect" @disconnect="note('disconnect', $event)"
                     @add-model="note('add-model', $event)" @remove-model="note('remove-model', $event)" @default="note('default', $event)" @assign="note('assign', $event)"

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>世界观页和卷纲页的演示页（不进正式软件）</title>
+  <!-- 字体和 vue 的来源同 tests/ui_gallery。地址栏 ?scene=名字 挑一种样子，名字见 app.js 的 SCENES；?old=1 同时载入旧样式 -->
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@400;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+  <script>
+    if (new URLSearchParams(location.search).has("old")) {
+      for (const name of ["tokens", "components"]) document.write('<link rel="stylesheet" href="../../frontend/css/' + name + '.css">');
+    }
+  </script>
+  <link rel="stylesheet" href="../../frontend/css/ui/tokens.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/base.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/form.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/shell.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/route.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/settings.css">
+  <link rel="stylesheet" href="../../frontend/css/worldpage/world.css">
+  <link rel="stylesheet" href="../../frontend/css/worldpage/entries.css">
+  <link rel="stylesheet" href="../../frontend/css/worldpage/person.css">
+  <link rel="stylesheet" href="../../frontend/css/worldpage/power.css">
+  <link rel="stylesheet" href="../../frontend/css/volumepage/volume.css">
+  <link rel="stylesheet" href="../../frontend/css/volumepage/cards.css">
+  <link rel="stylesheet" href="app.css">
+  <script type="importmap">
+  { "imports": { "vue": "https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.esm-browser.js" } }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

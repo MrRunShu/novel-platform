@@ -2,145 +2,24 @@
 检查没有报错、没有出框和重叠、几种主要的交互真的能用。1600 和 1280 两种窗口宽各跑一遍
 （1280 宽时整页缩放 0.8，凡是拿鼠标位置定位的地方算错了就会在这里露出来）。
 
-演示页和正式页面一样从 jsdelivr 取 vue。开头只查一次取不取得到：取不到（断网）整组标成「没测」并发一条警告，
-不逐条去等；字体取不到不算失败。
-设了环境变量 UI_GALLERY_SHOTS=<文件夹> 就把几处的截图存进去，人工对照画布用。
 """
 
-import json
-import os
-import re
-import sys
-import threading
-import urllib.request
-import warnings
-from pathlib import Path
-
 import pytest
+import ui_kit
+from ui_kit import center, inside, settle
 
-sync_api = pytest.importorskip("playwright.sync_api")
+pytest.importorskip("playwright.sync_api")
 
-GALLERY = Path(__file__).parent / "ui_gallery"
-sys.path.insert(0, str(GALLERY))
-import serve
-
-SCAN_JS = (GALLERY / "scan.js").read_text(encoding="utf-8")
-SHOTS = os.environ.get("UI_GALLERY_SHOTS")
-SIZES = {1600: 1000, 1280: 800}
-LOCAL = "127.0.0.1"
+PAGE = "/tests/ui_gallery/"
 FRAME_BUDGET_MS = 50  # 拖动时平均一帧不能超过这么久
 OPEN_BUDGET_MS = 600  # 200 步的图从细路摊开到画出来
 
 
-VUE_URL = re.search(r'"vue":\s*"([^"]+)"', (GALLERY / "index.html").read_text(encoding="utf-8"))[1]
-
-
-@pytest.fixture(scope="module")
-def online():
-    """整组只查这一次。取不到 vue 就全部跳过，并让 pytest 的警告小结里写明「没测」。"""
-    try:
-        urllib.request.urlopen(VUE_URL, timeout=8).close()
-    except OSError as exc:
-        warnings.warn(f"界面底座的浏览器检查没测：取不到 vue（{exc}）", stacklevel=1)
-        pytest.skip("没测：取不到 vue（没有网络）")
-
-
-@pytest.fixture(scope="module")
-def base_url(online):
-    server = serve.make_server()
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}{serve.PAGE}"
-    server.shutdown()
-    server.server_close()
-
-
-@pytest.fixture(scope="module")
-def browser():
-    with sync_api.sync_playwright() as pw:
-        try:
-            chromium = pw.chromium.launch()
-        except sync_api.Error as exc:
-            pytest.skip(f"没有可用的 Playwright 浏览器：{exc}")
-        yield chromium
-        chromium.close()
-
-
-class Gallery:
-    """一个打开了演示页的标签页，记着页面上出过的所有错。"""
-
-    def __init__(self, browser, base_url: str, width: int, query: str = ""):
-        self.problems: list[str] = []
-        self.width = width
-        self.page = browser.new_page(viewport={"width": width, "height": SIZES[width]})
-        self.page.on("pageerror", lambda e: self.problems.append(f"脚本报错：{e}"))
-        self.page.on("console", self._console)
-        self.page.on("requestfailed", lambda r: LOCAL in r.url and self.problems.append(f"文件没加载成功：{r.url}"))
-        self.page.on(
-            "response",
-            lambda r: r.status >= 400 and LOCAL in r.url and self.problems.append(f"HTTP {r.status}：{r.url}"),
-        )
-        self.page.goto(base_url + query, wait_until="load")
-        try:
-            self.page.wait_for_function("window.__galleryReady === true", timeout=20000)
-        except sync_api.TimeoutError:
-            raise AssertionError(f"演示页没有起来：{self.problems}") from None
-        self.page.wait_for_timeout(400)
-
-    def _console(self, message) -> None:
-        # 外面的东西（字体）取不到不算我们的错
-        outside = message.location.get("url", "").startswith("http") and LOCAL not in message.location["url"]
-        if message.type == "error" and not outside:
-            self.problems.append(f"控制台报错：{message.text}")
-
-    def all_problems(self) -> list[str]:
-        thrown = self.page.evaluate("[...(window.__galleryErrors || []), ...(window.__galleryWarnings || [])]")
-        return self.problems + thrown
-
-    def scan(self) -> list[dict]:
-        return json.loads(self.page.evaluate(SCAN_JS))
-
-    def log(self) -> str:
-        return self.page.locator(".g-log").inner_text()
-
-    def map(self, name: str):
-        box = self.page.locator(f"[data-map='{name}']")
-        box.scroll_into_view_if_needed()
-        return box
-
-    def shot(self, name: str, locator=None) -> None:
-        if not SHOTS:
-            return
-        Path(SHOTS).mkdir(parents=True, exist_ok=True)
-        (locator or self.page).screenshot(path=str(Path(SHOTS) / f"{name}_{self.width}.png"))
-
-    def close(self) -> None:
-        self.page.close()
-
-
-@pytest.fixture(params=sorted(SIZES), ids=lambda w: f"{w}宽")
-def gallery(request, browser, base_url):
-    g = Gallery(browser, base_url, request.param)
+@pytest.fixture(params=sorted(ui_kit.SIZES), ids=lambda w: f"{w}宽")
+def gallery(request, ui_site):
+    g = ui_kit.Gallery(ui_site, PAGE, request.param)
     yield g
     g.close()
-
-
-def settle(page) -> None:
-    """等弹层的淡入动画放完再量位置（动画时它在下面 12 像素）。"""
-    page.wait_for_timeout(300)
-
-
-def center(locator) -> tuple[float, float]:
-    box = locator.bounding_box()
-    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-
-
-def inside(inner: dict, outer: dict, slack: float = 1) -> bool:
-    return (
-        inner["x"] >= outer["x"] - slack
-        and inner["y"] >= outer["y"] - slack
-        and inner["x"] + inner["width"] <= outer["x"] + outer["width"] + slack
-        and inner["y"] + inner["height"] <= outer["y"] + outer["height"] + slack
-    )
 
 
 def test_page_loads_every_section_without_errors(gallery):
@@ -171,15 +50,15 @@ def test_scan_does_report_a_broken_box(gallery):
     assert kinds == {("文字比自己的盒子大", "x-small"), ("文字重叠", "x-a"), ("固定的块出现滚动条", "x-scroll")}
 
 
-def test_old_styles_loaded_together_change_nothing(browser, base_url):
+def test_old_styles_loaded_together_change_nothing(ui_site):
     """旧的 tokens.css、components.css 和新样式同时载入，新组件的样子不能变。"""
     probe = """() => ["ui-b1", "ui-b2", "ui-lk", "ui-in", "side-nav", "side-pg", "rt-label", "rt-zone__name", "ui-seg__opt", "ctb__btn"].map((c) => {
       const cs = getComputedStyle(document.querySelector("." + c));
       const r = document.querySelector("." + c).getBoundingClientRect();
       return [c, cs.color, cs.backgroundColor, cs.fontSize, cs.fontFamily, cs.borderRadius, Math.round(r.width), Math.round(r.height)];
     })"""
-    alone = Gallery(browser, base_url, 1600)
-    both = Gallery(browser, base_url, 1600, "?old=1")
+    alone = ui_kit.Gallery(ui_site, PAGE, 1600)
+    both = ui_kit.Gallery(ui_site, PAGE, 1600, "?old=1")
     try:
         assert both.page.evaluate(
             "[...document.styleSheets].some((s) => (s.href || '').endsWith('/css/components.css'))"
@@ -219,8 +98,8 @@ def test_route_step_panel_selection_and_line_card(gallery):
     area.locator(".rt-picked button", has_text="归入故事线").click()
     gallery.shot("选几步", area)
     area.locator(".ui-linepick__item", has_text="欠债线").click()
-    assert 'assign {"stepIds":["r2","r3","r4","r5"],"lineId":"l2"}' in gallery.log()
-    assert area.locator(".rt-picked").count() == 0
+    area.locator(".rt-picked").wait_for(state="detached")
+    assert 'assign-line {"stepIds":["r2","r3","r4","r5"],"lineId":"l2"}' in gallery.log()
 
     # 鼠标停在路上：线卡马上出现、整张在图的窗口里；1 秒后固定，之后鼠标再动它不跟着走；离开半秒后消失
     road = area.locator(".rt-line--named .rt-hit").first
@@ -261,11 +140,12 @@ def test_route_divider_drag_snaps_and_reports_on_release(gallery):
     assert 'move-divider {"stageId":"z2","from":"r7","beforeStepId":"r6"}' in gallery.log()
     assert area.locator(".rt-cut").count() == 0
 
+    page.wait_for_timeout(200)  # 等新的分界传回来
     # 没拖动就是点击：弹出小框，可以和前一张合并
     handle = area.locator(".rt-div__handle").first
     handle.click()
     area.locator(".rt-div__menu button").click()
-    assert 'merge {"stageId":"z2"}' in gallery.log()
+    assert 'merge-stage {"stageId":"z2"}' in gallery.log()
     assert gallery.all_problems() == []
 
 
@@ -276,8 +156,8 @@ def test_route_pending_step_can_be_answered_on_the_map(gallery):
     assert inside(ask.bounding_box(), area.locator(".rt-view").bounding_box())
     assert ask.locator(".rt-ask__opt").count() == 3
     ask.locator(".rt-ask__opt").nth(1).click()
-    assert 'option {"stepId":"r6","index":1}' in gallery.log()
-    assert area.locator(".rt-ask").count() == 0
+    area.locator(".rt-ask").wait_for(state="detached")
+    assert 'pick-option {"stepId":"r6","index":1}' in gallery.log()
     assert gallery.all_problems() == []
 
 
@@ -349,7 +229,7 @@ def test_sidebar_rename_menu_and_collapsed_story_popup(gallery):
     box.press("Enter")
     assert box.is_visible()  # 还在等结果
     side.locator(".side-ren").wait_for(state="detached")
-    assert 'rename {"type":"card","id":"k1","name":"新名字"}' in gallery.log()
+    assert 'rename {"ref":"card:k1","name":"新名字"}' in gallery.log()
 
     # 收起的侧栏：点「故事」图标从旁边弹出同一组，整个在窗口里
     mini = page.locator(".side-nav--min").first
@@ -357,7 +237,7 @@ def test_sidebar_rename_menu_and_collapsed_story_popup(gallery):
     popup = mini.locator(".side-pop--story")
     assert popup.locator(".side-row").count() >= 2
     popup.locator(".side-row__go").first.click()
-    assert 'open {"type":"card","id":"k1"}' in gallery.log()
+    assert 'go "card:k1"' in gallery.log()
     assert mini.locator(".side-pop--story").count() == 0
     assert gallery.all_problems() == []
 
@@ -368,7 +248,7 @@ def test_create_form_keeps_typed_text_and_ignores_ime_enter(gallery):
     dialog = page.locator("dialog[open]")
     name = dialog.locator("input")
     name.fill("领主的日常")
-    assert dialog.locator(".fm-warn").inner_text() == "已经有一个叫这个的"
+    assert dialog.locator(".fm-warn").inner_text() == "已存在同名的"
     name.dispatch_event("keydown", {"key": "Enter", "isComposing": True})
     assert dialog.is_visible() and "submit" not in gallery.log()
     # 打过字以后点框外面不关；Esc 任何时候都关
@@ -379,11 +259,16 @@ def test_create_form_keeps_typed_text_and_ignores_ime_enter(gallery):
     page.keyboard.press("Escape")
     assert page.locator("dialog[open]").count() == 0
 
-    page.locator("[data-open='delete-busy']").click()
+    page.locator("[data-open='delete-fail']").click()
     dialog = page.locator("dialog[open]")
+    assert "可以撤销" in dialog.inner_text()
+    assert ui_kit.greys_out(dialog.locator(".ui-del"))  # 正在删：不能再点
+    dialog.locator(".fm-warn").wait_for()
+    assert "正在推演" in dialog.locator(".fm-warn").inner_text() and dialog.locator(".ui-del").is_enabled()
     settle(page)
-    assert dialog.locator(".ui-del").is_disabled() and dialog.locator(".ui-del").inner_text() == "正在删…"
-    assert inside(dialog.bounding_box(), {"x": 0, "y": 0, "width": gallery.width, "height": SIZES[gallery.width]})
+    assert inside(
+        dialog.bounding_box(), {"x": 0, "y": 0, "width": gallery.width, "height": ui_kit.SIZES[gallery.width]}
+    )
     assert gallery.scan() == []
     gallery.shot("删除确认")
     assert gallery.all_problems() == []
@@ -396,7 +281,9 @@ def test_settings_window_fits_and_has_no_overflow(gallery, which, tab):
     page.locator(f"[data-open='settings-{which}-{tab}']").click()
     dialog = page.locator("dialog[open]")
     settle(page)
-    assert inside(dialog.bounding_box(), {"x": 0, "y": 0, "width": gallery.width, "height": SIZES[gallery.width]})
+    assert inside(
+        dialog.bounding_box(), {"x": 0, "y": 0, "width": gallery.width, "height": ui_kit.SIZES[gallery.width]}
+    )
     assert gallery.scan() == []
     gallery.shot(f"设置_{which}_{tab}")
     assert gallery.all_problems() == []
@@ -601,9 +488,9 @@ def test_roads_take_colour_and_style_from_the_step_that_made_the_choice(gallery)
     assert "rt-mini__seg--done" in mini.locator(".rt-mini__seg[data-into='r6']").get_attribute("class")
 
 
-def test_reduced_motion_turns_animations_off(browser, base_url):
-    still = Gallery(browser, base_url, 1600)
-    moving = Gallery(browser, base_url, 1600)
+def test_reduced_motion_turns_animations_off(ui_site):
+    still = ui_kit.Gallery(ui_site, PAGE, 1600)
+    moving = ui_kit.Gallery(ui_site, PAGE, 1600)
     try:
         still.page.emulate_media(reduced_motion="reduce")
         probe = """() => [getComputedStyle(document.querySelector(".side-st--run i")).animationName,
@@ -621,6 +508,7 @@ def test_new_steps_are_followed_and_a_different_card_starts_over(gallery):
     area = gallery.map("pending")
     view = area.locator(".rt-view")
     area.locator(".rt-ask__opt").first.click()
+    area.locator(".rt-ask").wait_for(state="detached")
     for _ in range(4):  # 先往回看到起点，新的一步长在看不见的地方
         area.locator(".ui-arr").nth(0).click()
     page.wait_for_timeout(600)
@@ -726,15 +614,16 @@ def test_step_panel_edits_keep_drafts_tone_and_refuse_empty_text(gallery):
     event = panel.locator(".rt-field").first
     event.locator(".rt-field__edit").click()
     event.locator("textarea").fill("   ")
-    assert event.locator(".ui-b1").is_disabled()
+    assert event.locator(".ui-edit button", has_text="保存").is_disabled()
     # 改到一半点了别的步，再回来，打的字还在
     event.locator("textarea").fill("改到一半的变故")
     area.locator(".rt-dot[data-step='r3']").click()
     assert panel.locator("textarea").count() == 0
     area.locator(".rt-dot[data-step='r2']").click()
     assert panel.locator(".rt-field").first.locator("textarea").input_value() == "改到一半的变故"
-    panel.locator(".rt-field").first.locator(".ui-b1").click()
-    assert 'edit {"stepId":"r2","field":"event","value":"改到一半的变故"}' in gallery.log()
+    panel.locator(".rt-field").first.locator(".ui-edit button", has_text="保存").click()
+    panel.locator("textarea").wait_for(state="detached")
+    assert 'edit-step {"stepId":"r2","field":"event","value":"改到一半的变故"}' in gallery.log()
 
     # 改结果：新情况的好坏要跟着存；再改一次只动字，好坏不能丢
     result = panel.locator(".rt-field", has_text="结果")
@@ -742,18 +631,19 @@ def test_step_panel_edits_keep_drafts_tone_and_refuse_empty_text(gallery):
     form = panel.locator(".rt-result-form")
     form.locator(".ui-seg__opt", has_text="未达成").click()
     form.locator("textarea").nth(0).fill("没成")
-    form.locator(".ui-seg__opt", has_text="对主角坏").click()
+    form.locator(".ui-seg__opt", has_text="不利").click()
     form.locator("textarea").nth(1).fill("还欠了新债")
     form.locator(".ui-b1").click()
+    form.wait_for(state="detached")
     assert (
-        'edit {"stepId":"r2","field":"result","value":{"ok":false,"text":"没成","tone":"bad","extra":"还欠了新债"}}'
+        'edit-step {"stepId":"r2","field":"result","value":{"ok":false,"text":"没成","tone":"bad","extra":"还欠了新债"}}'
         in gallery.log()
     )
     result.locator(".rt-field__edit").click()
     form.locator("textarea").nth(0).fill("还是没成")
     form.locator(".ui-b1").click()
     assert (
-        'edit {"stepId":"r2","field":"result","value":{"ok":false,"text":"还是没成","tone":"bad","extra":"还欠了新债"}}'
+        'edit-step {"stepId":"r2","field":"result","value":{"ok":false,"text":"还是没成","tone":"bad","extra":"还欠了新债"}}'
         in gallery.log()
     )
     assert gallery.all_problems() == []
@@ -862,3 +752,88 @@ def test_provider_squares_and_broken_book_row(gallery):
         and squares[4][0] == "千"
         and squares[9] == ["＋", "rgb(141, 151, 143)"]
     )
+
+
+# ---- 没存的字、等结果 ----
+
+
+def test_drafts_stay_with_their_own_thing_and_survive_leaving(gallery):
+    page = gallery.page
+    case = page.locator("[data-test='draft']")
+    box = case.get_by_label("草稿")
+    swap, leave = (page.locator(f"[data-act='{a}']") for a in ("swap-card", "leave"))
+    assert page.evaluate("__drafts.hasDrafts('card')") is False
+    case.get_by_text("改 a").click()
+    box.fill("给 a 写到一半")
+    assert page.evaluate("__drafts.hasDrafts('card')") is True
+    swap.click()  # 换到 b：a 的字不能出现在这里
+    assert box.count() == 0
+    case.get_by_text("改 b").click()
+    assert box.input_value() == "原来的字 b"
+    box.fill("给 b 写的错字")
+    case.locator(".ui-b1").click()
+    case.locator(".fm-warn").wait_for()
+    assert box.input_value() == "给 b 写的错字"  # 没存成：字还在
+    leave.click()
+    assert box.count() == 0
+    leave.click()
+    assert box.input_value() == "给 b 写的错字"
+    swap.click()
+    assert box.input_value() == "给 a 写到一半"
+    # 正在存的时候切走：存的是 a 的字，存成了就清掉，b 的不动
+    case.locator(".ui-b1").click()
+    swap.click()
+    page.wait_for_function("__demo.saved.length === 1")
+    assert page.evaluate("__demo.saved") == [["a", "给 a 写到一半"]]
+    assert box.input_value() == "给 b 写的错字"
+    swap.click()
+    assert box.count() == 0
+    # 换一本书：看不到上一本的；换回来还在
+    page.evaluate("__drafts.openDraftsOf('另一本')")
+    leave.click()
+    swap.click()
+    leave.click()
+    assert box.count() == 0
+    page.evaluate("__drafts.openDraftsOf('')")
+    leave.click()
+    leave.click()
+    assert box.input_value() == "给 b 写的错字"
+
+
+def test_closing_the_window_warns_only_with_unsaved_text(gallery):
+    page = gallery.page
+    warned = """() => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; }"""
+    assert page.evaluate(warned) is False
+    case = page.locator("[data-test='draft']")
+    case.get_by_text("改 a").click()
+    assert page.evaluate(warned) is False  # 点开了但没改过
+    case.get_by_label("草稿").fill("改过了")
+    assert page.evaluate(warned) is True
+    case.locator(".ui-b2", has_text="取消").click()
+    assert page.evaluate(warned) is False
+
+
+def test_failed_map_action_says_why_and_keeps_the_picked_steps(gallery):
+    area = gallery.map("r36")
+    area.locator(".rt-dot[data-step='r2']").click(modifiers=["Control"])
+    area.locator(".rt-dot[data-step='r3']").click(modifiers=["Control"])
+    gallery.page.evaluate("window.__failRoute = '这张卡正在推演，请先停止。'")
+    group = area.locator(".rt-picked button", has_text="归为一张阶段卡")
+    assert ui_kit.greys_out(group)  # 等结果时不能再点
+    area.locator(".ui-notice").wait_for()
+    assert "正在推演" in area.locator(".ui-notice").inner_text()
+    assert area.locator(".rt-picked .ui-pm").inner_text() == "已选 2 步"
+    assert gallery.scan() == []
+    group.click()
+    area.locator(".rt-picked").wait_for(state="detached")
+    assert area.locator(".ui-notice").count() == 0
+
+
+def test_now_line_and_end_do_not_cover_names(gallery):
+    area = gallery.map("volume")
+    rect = "(e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }"
+    names = area.locator(".rt-zone__name").evaluate_all(f"(els) => els.map({rect})")
+    for mark in (".rt-now", ".rt-now span", ".rt-end-text"):
+        a = area.locator(mark).evaluate(rect)
+        for b in names:
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (mark, a, b)

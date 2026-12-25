@@ -1,4 +1,4 @@
-// 故事线的颜色表（定稿画布线库页的 12 种）和自动配色。纯函数。
+// 故事线的颜色表和自动配色。纯函数。
 // ink：这种颜色当字色用时的深一档。麦秆、苔灰、陶土、枯苇原色当字太淡，方块和线用原色，字用 ink。
 // auto：自动配色、选色用不用它。雾蓝、姜黄和「避开金黄、紫、蓝」冲突，表里留着是为了认旧数据，不再分给新线。
 export const LINE_COLORS = [
@@ -27,6 +27,9 @@ export function lineInk(color) {
   const hit = LINE_COLORS.find((c) => same(c.color, color));
   return hit ? hit.ink : color;
 }
+
+// 按 id 找线，带上当字色用的 ink
+export const lineMap = (lines) => new Map(lines.map((l) => [l.id, { ...l, ink: lineInk(l.color) }]));
 
 // 给新线挑颜色：先挑没用过的；都用过了挑用得最少的。used 是现有各条线的颜色。
 export function nextLineColor(used = []) {

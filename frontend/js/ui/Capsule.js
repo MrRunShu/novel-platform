@@ -8,7 +8,8 @@ export default {
     onClick: Function,
   },
   template: `
-    <component :is="onClick ? 'button' : 'span'" :type="onClick ? 'button' : null" class="ui-cap2" :class="{ 'ui-cap2--gone': gone, 'ui-cap2--big': big }" :title="name">
+    <component :is="onClick ? 'button' : 'span'" :type="onClick ? 'button' : null" class="ui-cap2" :class="{ 'ui-cap2--gone': gone, 'ui-cap2--big': big }"
+               :title="name" @click="onClick?.($event)">
       <span v-if="head" class="ui-cap2__head">{{ head }}</span><span class="ui-cap2__name">{{ name }}</span>
     </component>`,
 };

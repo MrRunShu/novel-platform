@@ -1,7 +1,6 @@
 import { computed, ref } from "vue";
-import { useDismiss } from "../ui/dismiss.js";
+import { localPoint, useDismiss } from "../ui/index.js";
 import { DIVIDER } from "../labels/route.js";
-import { localPoint } from "../ui/zoom.js";
 import { cutRange, cutX, nearestCut } from "./layout.js";
 
 const CLICK_SLOP = 4; // 鼠标动不到这么多算点击

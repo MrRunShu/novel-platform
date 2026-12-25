@@ -2,7 +2,6 @@
 
 export const SETTINGS = {
   title: "设置",
-  close: "关闭",
   tabs: { providers: "服务商", tasks: "模型分配", storage: "存储" },
 };
 
@@ -21,9 +20,7 @@ export const PROVIDER = {
   verify: "验证并保存",
   verifying: "验证中…",
   change: "更换",
-  remove: "移除",
   removeAsk: (name) => `移除后将无法使用 ${name} 的模型，已写好的内容不受影响。`,
-  cancel: "取消",
   needPackage: (name) => `需要安装 ${name}，安装后才能连接。`,
   models: "模型",
   search: "搜索模型",
@@ -36,7 +33,6 @@ export const PROVIDER = {
   adding: "添加中…",
   context: "上下文长度，选填",
   contextLabel: "上下文长度",
-  removeModel: "移除",
   foot: "API 密钥仅保存在本机。费用由服务商收取。",
 };
 
@@ -70,7 +66,6 @@ export const TASKS = {
 
 export const STORAGE = {
   dir: "书籍保存位置",
-  open: "打开文件夹",
   note: "书籍、设定和对话都保存在此文件夹。复制整个文件夹即可备份。",
 };
 

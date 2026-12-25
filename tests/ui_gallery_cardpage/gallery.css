@@ -1,0 +1,4 @@
+/* 只给故事卡页演示页用：一种情况一个框，框的大小就是真页面里中间内容区的大小（1600 宽窗口、侧栏收起、聊天开着）。 */
+.g-frame { box-sizing: border-box; height: 972px; display: flex; flex-direction: column; padding: 0; background: var(--ui-bg); }
+.g-frame--short { height: 420px; }
+.g-pad { padding: 14px; border-radius: 16px; background: var(--ui-surface); }

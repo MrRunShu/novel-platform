@@ -1,0 +1,70 @@
+import { computed, nextTick, ref, watch } from "vue";
+import { COMMON } from "../labels/base.js";
+import { dropDrafts, useDraft } from "../ui/index.js";
+import { countCards, newDraft, queueCards } from "./cardQueue.js";
+import { CARDS } from "./cards.js";
+import { DOCK } from "./labels.js";
+
+// 摊开的一张。填到一半的内容、正在提交、没成的原因都按卡记着（ui/drafts.js）：收起、换到下一张再回来都还在
+const Leaf = {
+  props: { card: { type: Object, required: true }, act: { type: Function, required: true } },
+  emits: ["fold"],
+  setup(props) {
+    const { card, act } = props;
+    const { draft, save } = useDraft(() => `inbox:${card.id}/answer`, () => newDraft(card), true);
+    const leaf = ref(null);
+    async function answer(reply) {
+      if (await save(() => act(card, reply))) return;
+      await nextTick();
+      leaf.value?.lastElementChild.scrollIntoView({ block: "nearest" }); // 卡很长时原因在最下面
+    }
+    return { draft, leaf, answer, view: CARDS[card.type], label: card.label || DOCK.kind[card.type], COMMON, DOCK };
+  },
+  template: `
+    <div ref="leaf" data-scroll class="ch-leaf" :class="{ 'ch-leaf--err': card.type === 'error' }" :data-card="card.type">
+      <div class="ch-leaf__head">
+        <span class="ch-tab"><svg v-if="card.type === 'error'" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M6 1.5 11 10.5H1L6 1.5zM6 5v2.6M6 9.1v.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" /></svg>{{ card.type === 'error' ? DOCK.errorTab : DOCK.tab }}</span>
+        <span class="ch-leaf__kind ui-one">{{ label }}</span><span v-if="card.progress" class="ch-leaf__kind">{{ DOCK.progress(card.progress.n, card.progress.of) }}</span>
+        <span class="ui-sp"></span><button type="button" class="ch-leaf__fold" @click="$emit('fold')">{{ COMMON.fold }}</button></div>
+      <div v-if="card.title" class="ch-leaf__title" :class="{ 'ch-leaf__title--work': card.work }">{{ card.title }}</div>
+      <div v-if="card.body" class="ch-leaf__text">{{ card.body }}</div>
+      <component :is="view" :card="card" :draft="draft.now" :busy="draft.busy" @answer="answer" />
+      <div v-if="draft.error" class="ch-fail" role="alert">{{ draft.error }}</div>
+    </div>`,
+};
+
+// 夹在记录和输入框之间的一页：现在要作者动手的那一件。只展开一张，其余写成「还有 N 件待处理 ›」。
+// 处理完一张，下一张自己补上来；作者没理它、直接说话（foldTick 变了），它收成一行，不消失。
+export default {
+  components: { Leaf },
+  props: {
+    cards: { type: Array, required: true },
+    act: { type: Function, required: true }, // (card, 回答) => Promise
+    pinned: { type: Object, default: null }, // { id }：作者在别处点名要处理的那张。每点一次给一个新对象，同一张收起了也会再展开
+    foldTick: { type: Number, default: 0 },
+  },
+  emits: ["inbox"],
+  setup(props) {
+    const queue = computed(() => queueCards(props.cards, props.pinned?.id));
+    const card = computed(() => queue.value[0]);
+    const rest = computed(() => countCards(queue.value.slice(1)));
+    // 收起的是「这一张」：换了一张排到最前，自然是展开的
+    const foldedId = ref("");
+    const fold = () => (foldedId.value = card.value?.id || "");
+    const unfold = () => (foldedId.value = "");
+    watch(() => props.foldTick, fold);
+    watch(() => props.pinned, unfold);
+    // 处理掉的卡，填到一半的也不要了
+    watch(() => props.cards.map((c) => c.id), (ids, before) => before.filter((id) => !ids.includes(id)).forEach((id) => dropDrafts("inbox:" + id)));
+    return { card, rest, foldedId, fold, unfold, DOCK };
+  },
+  template: `
+    <div v-if="card" class="ch-dock" role="region" :aria-label="DOCK.tab">
+      <button v-if="card.id === foldedId" type="button" class="ch-slip" :class="{ 'ch-slip--err': card.type === 'error' }" aria-expanded="false" @click="unfold">
+        <span class="ch-tab">{{ card.type === 'error' ? DOCK.errorTab : DOCK.tab }}</span>
+        <span class="ch-slip__text ui-one">{{ card.title || card.body }}</span><span class="ch-slip__go">{{ DOCK.unfold }}</span></button>
+      <Leaf v-else :key="card.id" :card="card" :act="act" @fold="fold" />
+      <button v-if="rest" type="button" class="ch-more" @click="$emit('inbox')">{{ DOCK.more(rest) }}</button>
+    </div>`,
+};

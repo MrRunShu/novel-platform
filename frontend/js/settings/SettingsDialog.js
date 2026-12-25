@@ -1,7 +1,7 @@
 import { onMounted, ref } from "vue";
+import { COMMON } from "../labels/base.js";
 import { SETTINGS, STORAGE } from "../labels/settings.js";
-import Glyph from "../ui/Glyph.js";
-import Segmented from "../ui/Segmented.js";
+import { Glyph, Segmented } from "../ui/index.js";
 import ProviderPane from "./ProviderPane.js";
 import TaskModels from "./TaskModels.js";
 
@@ -23,12 +23,12 @@ export default {
     onMounted(() => dialog.value.showModal());
     const onBackdrop = (e) => e.target === dialog.value && emit("close");
     const TABS = Object.entries(SETTINGS.tabs).map(([value, label]) => ({ value, label }));
-    return { dialog, tab, onBackdrop, TABS, SETTINGS, STORAGE };
+    return { dialog, tab, onBackdrop, TABS, SETTINGS, STORAGE, COMMON };
   },
   template: `
     <dialog ref="dialog" class="ui-root ui-on-paper ui-dialog st-dialog" :aria-label="SETTINGS.title" @cancel.prevent="$emit('close')" @click="onBackdrop">
       <div class="st-head"><b>{{ SETTINGS.title }}</b><Segmented v-model="tab" :options="TABS" :label="SETTINGS.title" /><span class="ui-sp"></span>
-        <button type="button" class="ui-icon ui-icon--s" :aria-label="SETTINGS.close" @click="$emit('close')"><Glyph name="close" :size="13" /></button></div>
+        <button type="button" class="ui-icon ui-icon--s" :aria-label="COMMON.close" @click="$emit('close')"><Glyph name="close" :size="13" /></button></div>
       <ProviderPane v-if="tab === 'providers'" :providers="settings.providers" :default-using="settings.default.using" :busy="busy" :outcome="outcome"
                     @connect="$emit('connect', $event)" @disconnect="$emit('disconnect', $event)" @add-model="$emit('add-model', $event)"
                     @remove-model="$emit('remove-model', $event)" @default="$emit('default', $event)" @open-site="$emit('open-site', $event)" />
@@ -37,7 +37,7 @@ export default {
       <div v-else class="st-body st-body--one">
         <div class="st-f"><span class="st-f__label">{{ STORAGE.dir }}</span>
           <div class="st-key st-key--saved"><code class="st-key__path" :title="dataDir">{{ dataDir }}</code><span class="ui-sp"></span>
-            <button type="button" class="ui-lk" @click="$emit('open-folder')">{{ STORAGE.open }}</button></div></div>
+            <button type="button" class="ui-lk" @click="$emit('open-folder')">{{ COMMON.openFolder }}</button></div></div>
         <div class="st-note">{{ STORAGE.note }}</div>
       </div>
     </dialog>`,

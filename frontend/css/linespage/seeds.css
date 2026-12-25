@@ -1,0 +1,67 @@
+/* 线库 · 伏笔，画法甲「一条一行」：两个半圆是埋设和回收，中间的小点按隔了多久分三档宽。照定稿画布 FinalFore。
+   没回收的一圈圈往外荡（用户要求保留）；系统设了减少动画时停成静止的三道弧。 */
+.lp-key { flex: none; display: flex; align-items: center; gap: 0 2px; min-height: 36px; padding: 0 4px 4px 2px; border-bottom: 1px solid var(--ui-line-soft); font-size: 12px; color: var(--ui-ink-3); }
+.lp-key > span:not(.ui-sp) { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px; white-space: nowrap; }
+.lp-key .lp-half { width: 6px; height: 12px; }
+.lp-key .lp-ripple { transform: scale(0.8); }
+.lp-key .lp-key__note { margin-right: 4px; color: var(--ui-muted); }
+
+.lp-half { flex: none; display: block; box-sizing: border-box; width: 11px; height: 22px; border-radius: 11px 0 0 11px; background: var(--lp-color, var(--ui-ink-3)); }
+.lp-half--r { border-radius: 0 11px 11px 0; }
+.lp-half--s { width: 7px; height: 14px; }
+.lp-half--no { background: transparent; }
+.lp-half--plan { opacity: 0.4; }
+.lp-mark { flex: none; display: inline-flex; align-items: center; gap: 7px; }
+.lp-mark__dots { flex: none; height: 22px; opacity: 0.4; color: var(--lp-color, var(--ui-ink-3)); background: radial-gradient(circle, currentColor 1.1px, transparent 1.6px) 0 50% / 9px 9px repeat-x; }
+.lp-ripple { position: relative; flex: none; display: block; width: 30px; height: 22px; color: var(--lp-color, var(--ui-ink-3)); }
+.lp-ripple i { position: absolute; top: 50%; box-sizing: border-box; width: 7px; border: 2px solid currentColor; border-left: 0; border-radius: 0 9px 9px 0; }
+.lp-ripple i:nth-child(1) { left: 3px; height: 14px; margin-top: -7px; opacity: 0.75; }
+.lp-ripple i:nth-child(2) { left: 11px; height: 18px; margin-top: -9px; opacity: 0.45; }
+.lp-ripple i:nth-child(3) { left: 19px; height: 22px; margin-top: -11px; opacity: 0.22; }
+@keyframes lp-ripple { 0% { transform: translateX(-6px) scaleY(0.7); opacity: 0; } 30% { opacity: 0.9; } 100% { transform: translateX(8px) scaleY(1.1); opacity: 0.05; } }
+@keyframes lp-meet { 0% { transform: scale(0.2); opacity: 0; } 60% { transform: scale(1.35); opacity: 1; } 100% { transform: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .lp-ripple i { animation: lp-ripple 2.6s ease-out infinite; }
+  .lp-ripple i:nth-child(2) { animation-delay: 0.5s; }
+  .lp-ripple i:nth-child(3) { animation-delay: 1s; }
+  .lp-seed--met .lp-seed__pair .lp-half--r { animation: lp-meet 0.7s cubic-bezier(0.3, 1.5, 0.5, 1) both; }
+}
+.lp-mark--s { gap: 2px; }
+.lp-mark--s .lp-half { width: 7px; height: 14px; }
+.lp-mark--s .lp-ripple { transform: scale(0.62); transform-origin: 0 50%; margin-right: -12px; }
+
+.lp-group { display: flex; flex-direction: column; }
+.lp-group__head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; min-height: 38px; box-sizing: border-box; padding: 6px 12px 4px 6px; border: 0; background: var(--ui-surface); box-shadow: 0 1px 0 var(--ui-bg); text-align: left; cursor: pointer; }
+.lp-group__head:hover { background: var(--ui-tray-2); }
+.lp-group__head b { font-size: 13px; color: var(--ui-deep); }
+.lp-group__turn { flex: none; color: var(--ui-faint-2); transition: transform var(--ui-t-turn); }
+.lp-group__turn--shut { transform: rotate(-90deg); }
+
+.lp-seed { border-radius: 14px; }
+.lp-seed:hover { background: #FAF9F6; }
+.lp-seed--open, .lp-seed--open:hover { background: var(--ui-tray-2); }
+.lp-seed__row { display: flex; align-items: center; gap: 12px; min-height: 50px; }
+.lp-seed__main { flex: 1; min-width: 0; min-height: 50px; padding: 6px 0 6px 12px; border: 0; border-radius: 14px; background: transparent; font-family: var(--ui-font-work); font-size: 16px; line-height: 1.55; color: var(--ui-ink); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.lp-seed .lp-seed__main--done { color: var(--ui-muted); }
+.lp-seed__pair { flex: 0 0 47%; min-width: 0; display: flex; align-items: center; gap: 7px; }
+.lp-seed__ch { flex: 0 0 70px; min-height: 44px; padding: 0 4px; border: 0; border-radius: 10px; background: transparent; font-size: 13px; color: var(--ui-ink-2); text-align: right; white-space: nowrap; cursor: pointer; }
+.lp-seed__ch--end { text-align: left; }
+.lp-seed__ch:hover { background: var(--ui-line-soft); color: var(--ui-ink); }
+.lp-seed__open { font-size: 13px; color: var(--ui-muted); white-space: nowrap; }
+.lp-seed__more { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 12px; }
+.lp-seed__more .lp-inline { margin: 4px 0 0; }
+.lp-seed__how { display: flex; align-items: flex-start; gap: 9px; font-family: var(--ui-font-work); font-size: 14px; line-height: 1.6; color: var(--ui-ink-2); overflow-wrap: anywhere; }
+.lp-seed__how > span { min-width: 0; }
+.lp-seed__how .lp-half { margin-top: 4px; }
+.lp-num { width: 92px; }
+.lp-linequery { width: 130px; border-radius: 999px; }
+
+.lp-linefilter { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.lp-linebtn { display: inline-flex; align-items: center; gap: 7px; max-width: 230px; min-height: 42px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--ui-bg); font-size: 13px; color: var(--ui-muted); cursor: pointer; }
+.lp-linebtn:hover { background: var(--ui-hover-paper); color: var(--ui-ink); }
+.lp-linebtn .lp-half { background: var(--lp-color, var(--ui-faint-2)); }
+.lp-linebtn--on { background: var(--ui-soft); color: var(--ui-deep); font-weight: 700; }
+.lp-linelist { display: flex; flex-direction: column; max-height: 336px; margin-top: 6px; overflow-y: auto; }
+.lp-linelist > * { flex: none; }
+.lp-linelist .ui-row { min-height: 40px; padding: 0 10px; }
+.lp-linesearch { flex: none; }

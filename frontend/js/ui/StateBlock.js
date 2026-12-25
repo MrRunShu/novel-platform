@@ -15,7 +15,7 @@ export default {
       <div class="ui-state__error"><span class="ui-state__text">{{ text }}</span>
         <button v-if="onRetry" type="button" class="ui-lk ui-lk--s" @click="onRetry">{{ COMMON.retry }}</button></div>
     </div>
-    <div v-else class="ui-state" :class="{ 'ui-state--inline': inline }" :role="kind === 'loading' ? 'status' : null">
+    <div v-else class="ui-state" :class="{ 'ui-state--inline': inline, 'ui-state--loading': kind === 'loading' }" :role="kind === 'loading' ? 'status' : null">
       <span v-if="kind === 'loading'" class="ui-state__dots" aria-hidden="true"><i></i><i></i><i></i></span>
       <span class="ui-state__text">{{ text || (kind === 'loading' ? COMMON.loading : '') }}</span>
       <slot />

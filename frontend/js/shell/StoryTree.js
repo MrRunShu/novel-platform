@@ -1,12 +1,11 @@
 import { computed, nextTick, reactive, ref, watch } from "vue";
 import { COMMON, NAV } from "../labels/base.js";
-import EditInPlace from "../ui/EditInPlace.js";
-import Glyph from "../ui/Glyph.js";
+import { EditInPlace, Glyph, refOf } from "../ui/index.js";
 
 const PREMISE_HEAD = 14; // 没起名的卡显示梗概开头几个字
 
 // 「故事」一组：故事卡和卷的树。只管长相和交互：点一行、展开卷、「⋯」改名删除、「＋」新建、虚线占位。
-// 改名要等结果：rename 是 (那一行, 新名字) => Promise，失败就留在输入框里，原因写在下面，打的字不丢。
+// 改名要等结果：rename 是 (那一行的引用, 新名字) => Promise，失败就留在输入框里，原因写在下面，打的字不丢。
 // 行用 id 认，不用名字（会有同名的卡，也有没起名的卡）。
 export default {
   components: { EditInPlace, Glyph },
@@ -15,9 +14,9 @@ export default {
     currentId: { type: String, default: "" },
     draft: { type: Object, default: null }, // 正在填的新卡或新卷：{ volumeId: 放进哪一卷 | null, text: 现在打的字 }
     flashId: { type: String, default: "" }, // 刚建好的那一行亮一下
-    rename: { type: Function, default: null }, // ({ type, id }, 新名字) => Promise；不给就没有「改名」
+    rename: { type: Function, default: null }, // (引用, 新名字) => Promise；不给就没有「改名」
   },
-  emits: ["open", "remove", "add"],
+  emits: ["go", "remove", "add"],
   setup(props, { emit }) {
     const shut = ref(false); // 整组收起
     const adding = ref(false); // 「＋」下面那两个按钮
@@ -29,26 +28,18 @@ export default {
     // 当前这张卡所在的卷自动展开，每换一张卡只管一次：作者自己收起以后，树刷新了也不替他再展开。
     // 树可能比 currentId 晚到，所以也盯着树，但展开过就记下来
     let openedFor = "";
-    watch(
-      () => [props.currentId, props.tree],
-      () => {
-        const home = props.currentId !== openedFor && volumeOf(props.currentId);
-        if (!home) return;
-        opened.add(home.id);
-        openedFor = props.currentId;
-      },
-      { immediate: true },
-    );
+    watch(() => [props.currentId, props.tree], () => {
+      const home = props.currentId !== openedFor && volumeOf(props.currentId);
+      if (!home) return;
+      opened.add(home.id);
+      openedFor = props.currentId;
+    }, { immediate: true });
     // 要在卷里新建、刚在卷里建好：那一卷得开着
-    watch(
-      () => [props.draft?.volumeId, props.flashId],
-      ([draftIn, flash]) => {
-        if (draftIn) opened.add(draftIn);
-        const home = flash && volumeOf(flash);
-        if (home) opened.add(home.id);
-      },
-      { immediate: true },
-    );
+    watch(() => [props.draft?.volumeId, props.flashId], ([draftIn, flash]) => {
+      if (draftIn) opened.add(draftIn);
+      const home = flash && volumeOf(flash);
+      if (home) opened.add(home.id);
+    }, { immediate: true });
     // 当前卡、刚建好的一行、虚线占位：滚到看得见（只滚这个列表，不动外面）
     function reveal(selector) {
       const box = list.value;
@@ -90,14 +81,14 @@ export default {
     };
     const remove = (node) => {
       menuId.value = "";
-      emit("remove", { type: node.type, id: node.id, name: node.name });
+      emit("remove", { ref: refOf(node.type, node.id), name: node.name });
     };
     const add = (kind, volumeId = null) => {
       adding.value = false;
       emit("add", { kind, volumeId });
     };
-    const saveName = (node) => (name) => props.rename({ type: node.type, id: node.id }, name);
-    return { list, shut, adding, opened, menuId, renameId, rows, shown, tip, toggle, toggleMenu, startRename, remove, add, saveName, NAV };
+    const saveName = (node) => (name) => props.rename(refOf(node.type, node.id), name);
+    return { list, shut, adding, opened, menuId, renameId, rows, shown, tip, toggle, toggleMenu, startRename, remove, add, saveName, COMMON, NAV, refOf };
   },
   template: `
     <div class="side-grp" :class="{ 'side-grp--shut': shut }" :aria-label="NAV.story">
@@ -114,7 +105,7 @@ export default {
         <template v-for="(r, i) in rows" :key="r.kind + (r.node ? r.node.id : i)">
           <div v-if="r.kind === 'row'" class="side-row" :title="tip(r.node)"
                :class="{ 'side-row--on': r.node.id === currentId, 'side-row--in': r.inside, 'side-row--vol': r.node.type === 'volume', 'side-row--un': !r.node.name, 'side-row--new': r.node.id === flashId }">
-            <button type="button" class="side-row__go" :aria-current="r.node.id === currentId ? 'page' : null" @click="$emit('open', { type: r.node.type, id: r.node.id })">
+            <button type="button" class="side-row__go" :aria-current="r.node.id === currentId ? 'page' : null" @click="$emit('go', refOf(r.node.type, r.node.id))">
               <span class="side-row__name">{{ shown(r.node) }}</span>
               <span v-if="r.node.type === 'volume'" class="side-tag">{{ NAV.volume }}</span>
               <span v-if="r.node.ai_named" class="side-tag side-tag--ai" :title="NAV.aiNamedTip">{{ NAV.aiNamed }}</span>
@@ -130,11 +121,11 @@ export default {
                   :aria-label="r.node.running ? NAV.running : NAV.state[r.node.state]" :title="r.node.running ? NAV.running : NAV.state[r.node.state]"><i></i></span>
           </div>
           <div v-else-if="r.kind === 'menu'" class="side-menu" :class="{ 'side-menu--in': r.inside }">
-            <button v-if="rename" type="button" @click="startRename(r.node)">{{ NAV.rename }}</button>
-            <button type="button" class="side-menu__del" @click="remove(r.node)">{{ NAV.remove }}</button>
+            <button v-if="rename" type="button" @click="startRename(r.node)">{{ COMMON.rename }}</button>
+            <button type="button" class="side-menu__del" @click="remove(r.node)">{{ COMMON.remove }}</button>
           </div>
           <div v-else-if="r.kind === 'rename'" class="side-ren" :class="{ 'side-ren--in': r.inside }">
-            <EditInPlace :value="r.node.name" :label="NAV.name" :placeholder="NAV.name" :save="saveName(r.node)" buttons start-open work :max="40" @close="renameId = ''" />
+            <EditInPlace :keep="r.node.type + ':' + r.node.id + '/name'" :value="r.node.name" :label="NAV.name" :placeholder="NAV.name" :save="saveName(r.node)" buttons start-open work :max="40" @close="renameId = ''" />
           </div>
           <div v-else class="side-draft" :class="{ 'side-draft--in': r.inside }" :title="NAV.draftTip"><span class="ui-one">{{ draft.text || NAV.draftTip }}</span></div>
         </template>

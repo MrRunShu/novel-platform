@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>故事卡页演示页（不进正式软件）</title>
+  <!-- ?case=名字：只摆那一种。?old=1：同时载入旧样式 -->
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@400;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+  <script>
+    if (new URLSearchParams(location.search).has("old")) {
+      for (const name of ["tokens", "components"]) document.write('<link rel="stylesheet" href="../../frontend/css/' + name + '.css">');
+    }
+  </script>
+  <link rel="stylesheet" href="../../frontend/css/ui/tokens.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/base.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/form.css">
+  <link rel="stylesheet" href="../../frontend/css/ui/route.css">
+  <link rel="stylesheet" href="../../frontend/css/cardpage/page.css">
+  <link rel="stylesheet" href="../../frontend/css/cardpage/stage.css">
+  <link rel="stylesheet" href="../../frontend/css/cardpage/chapter.css">
+  <link rel="stylesheet" href="../ui_gallery/gallery.css">
+  <link rel="stylesheet" href="gallery.css">
+  <script type="importmap">
+  { "imports": { "vue": "https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.esm-browser.js" } }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="gallery.js"></script>
+</body>
+</html>

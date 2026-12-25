@@ -1,0 +1,4 @@
+/* 一格就是真页面的大小：宽高由每种情况给。书架、总览、正文带着侧栏摆；线库带着右边聊天栏的空位摆 */
+.g-frame { display: flex; box-sizing: border-box; overflow: hidden; border-radius: 12px; background: var(--ui-bg); box-shadow: inset 0 0 0 1px var(--ui-line); }
+.g-lines { flex: 1; min-width: 0; display: flex; padding: 12px 24px 16px; }
+.g-lines--both { padding-right: 440px; }

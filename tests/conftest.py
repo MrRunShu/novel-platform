@@ -13,6 +13,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from fake_embedder import FakeEmbedder
 from pydantic import Field
 from sqlalchemy import select, update
+from ui_kit import ui_site  # noqa: F401  五份浏览器检查共用的浏览器
 
 from novel_platform.chat import memory
 from novel_platform.chat.agent import ChatManager

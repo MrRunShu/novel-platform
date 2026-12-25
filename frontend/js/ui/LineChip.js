@@ -18,7 +18,7 @@ export default {
   },
   template: `
     <component :is="onClick ? 'button' : 'span'" :type="onClick ? 'button' : null" class="ui-linechip"
-               :class="['ui-linechip--' + look, { 'ui-linechip--on': on }]" :style="style" :title="line ? line.name : LINE.none">
+               :class="['ui-linechip--' + look, { 'ui-linechip--on': on }]" :style="style" :title="line ? line.name : LINE.none" @click="onClick?.($event)">
       <i class="ui-linechip__sw" aria-hidden="true"></i><span class="ui-linechip__name">{{ line ? line.name : LINE.none }}</span>
     </component>`,
 };

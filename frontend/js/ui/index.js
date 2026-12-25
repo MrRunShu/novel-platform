@@ -1,0 +1,30 @@
+// 底座小件的大门：页面里的组件都从这里拿，不用记哪样在哪个文件。
+// 不碰页面的纯函数文件（model、layout……）直接拿自己要的那一个文件，这样 node 里不用装 vue 也能测。
+export { default as BrokenBook } from "./BrokenBook.js";
+export { default as Capsule } from "./Capsule.js";
+export { default as ConfirmDialog } from "./ConfirmDialog.js";
+export { default as CreateForm, emptyDraft, isDirty } from "./CreateForm.js";
+export { default as Dialog } from "./Dialog.js";
+export { default as EditInPlace } from "./EditInPlace.js";
+export { default as FormActs } from "./FormActs.js";
+export { default as FormPopover } from "./FormPopover.js";
+export { default as Glyph } from "./Glyph.js";
+export { default as LineChip } from "./LineChip.js";
+export { default as LinePicker } from "./LinePicker.js";
+export { default as Notice } from "./Notice.js";
+export { default as PageHeader } from "./PageHeader.js";
+export { default as Popover } from "./Popover.js";
+export { default as ResultMark } from "./ResultMark.js";
+export { default as SearchBox } from "./SearchBox.js";
+export { default as Segmented } from "./Segmented.js";
+export { default as SelectMenu } from "./SelectMenu.js";
+export { default as StateBlock } from "./StateBlock.js";
+export { default as TwoPane } from "./TwoPane.js";
+export { useDismiss } from "./dismiss.js";
+export { openDraftsOf, hasDrafts, peekDraft, isKept, dropDrafts, useDraft, useForm } from "./drafts.js";
+export { LINE_COLORS, NO_LINE_COLOR, NO_LINE_INK, lineInk, lineMap, nextLineColor } from "./linePalette.js";
+export { refOf, refType, refId } from "./refs.js";
+export { roomAround } from "./room.js";
+export { reasonOf, useTask } from "./useTask.js";
+export { dateText, whenText } from "./when.js";
+export { scaleOf, localPoint } from "./zoom.js";

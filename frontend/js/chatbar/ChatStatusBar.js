@@ -1,7 +1,6 @@
 import { computed, ref } from "vue";
 import { CHATBAR, TASKS } from "../labels/settings.js";
-import Glyph from "../ui/Glyph.js";
-import { useDismiss } from "../ui/dismiss.js";
+import { Glyph, useDismiss } from "../ui/index.js";
 import { allModels, compactPercent, modelKey, shortTokens, usedPercent } from "../settings/modelOptions.js";
 
 const LIST_MAX = 6; // 模型单子最多列几个

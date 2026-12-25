@@ -1,0 +1,7 @@
+/* 只给演示页自己用：一屏一种样子，左边假的窄侧栏、右边假的聊天栏，尺寸和正式页面一样。 */
+html { zoom: var(--ui-scale, 1); }
+body { margin: 0; background: var(--ui-bg); }
+.g-page { height: calc(100vh / var(--ui-scale, 1)); display: flex; overflow: hidden; }
+.g-side { flex: 0 0 60px; background: var(--ui-surface); border-right: 1px solid var(--ui-line-soft); }
+.g-chat { flex: 1; }
+.g-log { display: none; }

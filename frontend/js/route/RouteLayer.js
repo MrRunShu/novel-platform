@@ -1,7 +1,7 @@
 import { onUpdated, ref } from "vue";
+import { STEP } from "../labels/base.js";
 import { ROUTE } from "../labels/route.js";
-import Glyph from "../ui/Glyph.js";
-import ResultMark from "../ui/ResultMark.js";
+import { Glyph, ResultMark } from "../ui/index.js";
 import { GEO } from "./layout.js";
 
 // 图上重的那一层：路、灰短线、圆点、字。只跟排布和步的内容有关。
@@ -27,7 +27,7 @@ export default {
   setup() {
     const svg = ref(null);
     onUpdated(() => svg.value && (svg.value.dataset.renders = Number(svg.value.dataset.renders || 0) + 1));
-    return { svg, GEO, ROUTE };
+    return { svg, GEO, ROUTE, STEP };
   },
   template: `
     <svg ref="svg" class="rt-svg rt-svg--roads" :width="width" :height="GEO.height" aria-hidden="true" data-renders="0">
@@ -72,7 +72,7 @@ export default {
               :class="{ 'rt-dot--tick': !n.hasEvent, 'rt-dot--ask': n.pending || candidates.has(n.id), 'rt-dot--unapproved': steps[i].unapproved,
                         'rt-dot--hit': n.id === hitId, 'rt-dot--new': fresh.has(n.id), 'rt-dim': dimmed.has(n.id) }"
               :data-step="n.id" :aria-label="ROUTE.stepTip(numbers[i], steps[i].event) + (steps[i].unapproved ? '。' + ROUTE.unapproved : '')"
-              :title="candidates.has(n.id) ? ROUTE.rejoinTip : n.hasEvent ? ROUTE.multiHint : ROUTE.noEvent"
+              :title="candidates.has(n.id) ? ROUTE.rejoinTip : n.hasEvent ? ROUTE.multiHint : STEP.noEvent"
               @click="$emit('step', n.id, $event)" @focus="$emit('focus-step', n.id, $event)"><i></i></button>
       <button v-if="steps[i].mark" type="button" class="rt-q" :style="{ left: n.x + 'px', top: n.y - 27 + 'px' }" :title="ROUTE.markTip[steps[i].mark]"
               :aria-label="ROUTE.markTip[steps[i].mark]" @click="$emit('step', n.id, $event)">?</button>

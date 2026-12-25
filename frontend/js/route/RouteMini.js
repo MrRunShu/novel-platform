@@ -1,4 +1,5 @@
 import { computed } from "vue";
+import { COMMON } from "../labels/base.js";
 import { ROUTE } from "../labels/route.js";
 import { GEO, miniPercent, roadState, stepNumber } from "./layout.js";
 
@@ -31,11 +32,11 @@ export default {
           : nodes.filter((n) => n.index === 0 || n.newStage).map((n) => ({ key: n.id, left: pc(n.roadFrom + 6), text: zoneNo.value.get(n.stageId) })).filter((m) => m.text),
       };
     });
-    return { model, pc, GEO, ROUTE };
+    return { model, pc, GEO, ROUTE, COMMON };
   },
   template: `
-    <section class="ui-card rt rt-mini" :class="{ 'rt-mini--dense': model.dense }" :aria-label="ROUTE.title">
-      <span class="ui-kick">{{ ROUTE.title }}</span><span class="ui-pm">{{ meta }}</span>
+    <section class="ui-card rt rt-mini" :class="{ 'rt-mini--dense': model.dense }" :aria-label="COMMON.route">
+      <span class="ui-kick">{{ COMMON.route }}</span><span class="ui-pm">{{ meta }}</span>
       <div class="rt-mini__track">
         <i v-for="s in model.segs" :key="s.id" :data-into="s.id" class="rt-mini__seg" :class="'rt-mini__seg--' + s.state" :style="{ left: s.left, width: 'calc(' + s.right + ' - ' + s.left + ')' }"></i>
         <i class="rt-mini__origin" :style="{ left: pc(GEO.x0) }"></i>

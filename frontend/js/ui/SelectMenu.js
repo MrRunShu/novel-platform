@@ -1,10 +1,9 @@
 import { computed, nextTick, ref, watch } from "vue";
 import Glyph from "./Glyph.js";
 import { useDismiss } from "./dismiss.js";
-import { scaleOf } from "./zoom.js";
+import { roomAround } from "./room.js";
 
 let instances = 0;
-const GAP = 12; // 单子离裁切边至少这么远
 const MIN_ROOM = 120;
 
 // 自己画的下拉：下面放不下就往上开。键盘：上下键移动，回车选，Esc 收起。
@@ -39,18 +38,6 @@ export default {
     });
     useDismiss(root, () => open.value, close);
 
-    // 能用的上下边界：窗口，或者外层会裁切的容器
-    function clipBox() {
-      let top = 0;
-      let bottom = window.innerHeight;
-      for (let el = root.value.parentElement; el && el !== document.body; el = el.parentElement) {
-        if (!/(auto|scroll|hidden|clip)/.test(getComputedStyle(el).overflowY)) continue;
-        const box = el.getBoundingClientRect();
-        top = Math.max(top, box.top);
-        bottom = Math.min(bottom, box.bottom);
-      }
-      return { top, bottom };
-    }
     // 下面放得下就往下开；放不下而上面更宽敞就往上开。两边都不够高时把单子压矮，让它自己滚
     async function toggle() {
       if (open.value) return close();
@@ -59,11 +46,7 @@ export default {
       active.value = props.options.findIndex((o) => o.value === props.modelValue);
       open.value = true;
       await nextTick();
-      const k = scaleOf(root.value);
-      const clip = clipBox();
-      const at = root.value.getBoundingClientRect();
-      const below = (clip.bottom - at.bottom) / k - GAP;
-      const above = (at.top - clip.top) / k - GAP;
+      const { above, below } = roomAround(root.value);
       up.value = list.value.offsetHeight > below && above > below;
       room.value = Math.max(MIN_ROOM, up.value ? above : below);
     }

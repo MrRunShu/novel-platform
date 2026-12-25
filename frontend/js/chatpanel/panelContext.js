@@ -1,0 +1,19 @@
+import { inject, provide } from "vue";
+import { useTask } from "../ui/useTask.js";
+
+// 聊天栏里各行、各张卡共用的几样东西，免得一层层往下传：
+//   go(引用)          去看某样东西（页面决定怎么去）
+//   rowAction(row, 哪个动作) => Promise
+//   replying          AI 正在回复（computed）
+//   arriving.value    这会儿挂上来的行是不是「新来的」（新来的亮一下；打开对话时一次读出来的不亮）
+const KEY = Symbol("chatpanel");
+
+export const providePanel = (context) => provide(KEY, context);
+export const usePanel = () => inject(KEY);
+
+// 一行上的按钮：点了先变灰，失败把原因写在这一行下面。同一行同一时刻只做一件
+export function useRowAction(props) {
+  const { rowAction } = usePanel();
+  const { busy, error, run } = useTask();
+  return { busy, error, run: (name) => run(() => rowAction(props.row, name)) };
+}

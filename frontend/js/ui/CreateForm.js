@@ -1,5 +1,6 @@
 import { computed } from "vue";
 import { COMMON, CREATE } from "../labels/base.js";
+import FormActs from "./FormActs.js";
 
 // 新故事卡、新卷、新小说的填写内容和校验，不管外框（外框是 FormPopover 或 Dialog）。
 // 三种东西只有文字和「有没有梗概一栏」不同，都在 labels/base.js 的 CREATE 里。
@@ -8,6 +9,7 @@ export const emptyDraft = () => ({ premise: "", name: "" });
 export const isDirty = (draft) => !!(draft.premise.trim() || draft.name.trim());
 
 export default {
+  components: { FormActs },
   props: {
     kind: { type: String, required: true }, // card | volume | book
     modelValue: { type: Object, required: true },
@@ -20,7 +22,7 @@ export default {
   emits: ["update:modelValue", "submit", "cancel", "ai"],
   setup(props, { emit }) {
     const text = computed(() => CREATE[props.kind]);
-    const missing = computed(() => (text.value.premise && !props.modelValue.premise.trim() ? CREATE.missing(text.value.premise) : ""));
+    const missing = computed(() => COMMON.missing(!props.modelValue.premise.trim() && text.value.premise));
     const duplicate = computed(() => !!props.modelValue.name.trim() && props.names.includes(props.modelValue.name.trim()));
     const set = (field, value) => emit("update:modelValue", { ...props.modelValue, [field]: value });
     const submit = () => {
@@ -33,7 +35,7 @@ export default {
       e.preventDefault();
       submit();
     };
-    return { text, missing, duplicate, set, submit, onEnter, COMMON, CREATE };
+    return { text, missing, duplicate, set, submit, onEnter, COMMON };
   },
   template: `
     <form class="fm" @submit.prevent="submit">
@@ -48,12 +50,8 @@ export default {
         <span class="fm-lb">{{ text.name }}<span class="fm-lb__opt">{{ text.nameHint }}</span></span>
         <input type="text" class="ui-in ui-in--work" :value="modelValue.name" :aria-label="text.name" :disabled="busy" maxlength="40"
                @input="set('name', $event.target.value)" @keydown.enter="onEnter($event, false)">
-        <span v-if="duplicate" class="fm-warn">{{ CREATE.duplicate }}</span>
+        <span v-if="duplicate" class="fm-warn">{{ COMMON.duplicate }}</span>
       </label>
-      <span v-if="error" class="fm-warn" role="alert">{{ error }}</span>
-      <div class="fm-acts"><span v-if="missing" class="fm-need">{{ missing }}</span><span class="ui-sp"></span>
-        <button type="button" class="ui-b2" :disabled="busy" @click="$emit('cancel')">{{ COMMON.cancel }}</button>
-        <button type="submit" class="ui-b1" :disabled="busy || !!missing">{{ busy ? text.busy : text.submit }}</button>
-      </div>
+      <FormActs :submit="COMMON.create" :busy-text="COMMON.creating" :busy="busy" :error="error" :need="missing" @cancel="$emit('cancel')" />
     </form>`,
 };

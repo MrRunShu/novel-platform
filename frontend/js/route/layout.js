@@ -1,12 +1,5 @@
 // 剧情路线图的排布：纯函数，不碰页面元素，node 能直接测。故事卡页和卷纲页共用。
-//
-// 来源：定稿画布 FinalCard.dc.html（版本 1798188521-e62d）第 2960-2967、3170-3194、3256、3266-3282、3309、
-// 3313-3317、3908 行。数字全部是画布原值；调查时用画布原代码跑过 15 步、36 步、只有一步在等选三种数据，
-// 圆点、文字框、分界线、总宽、小起伏全部一致（误差不超过 0.05px）。
-// 和画布不同的三处：
-// 1. 画布把「上一步的结果」存在下一步身上，这里存在自己身上（step.result）。
-// 2. 分区（zones）由这里算好交出去；给了 zones 参数时，没有步的分区（还没推演的卡）按顺序占一格，不漏掉。
-// 3. 没有变故的步、一步都没有，都不报错。
+// 一步的结果存在这一步自己身上（step.result）。没有步的分区（还没推演的卡）按顺序也占一格；没有变故的步、一步都没有，都不报错。
 
 export const GEO = {
   x0: 214, // 起点圆圈的 x
@@ -60,8 +53,7 @@ export const stepNumber = (steps, index) => steps[index].no ?? index + 1;
 const ease = (u) => u * u * (3 - 2 * u);
 export const roadY = (x1, y1, x2, y2, x) => y1 + (y2 - y1) * ease(Math.max(0, Math.min(1, (x - x1) / (x2 - x1))));
 
-// 画布用 clip-path 剪 29 个点的带子；它的曲线 y=3u²-2u³、x 均匀，恰好等于这一条三次贝塞尔。
-// 两头水平，所以相邻两段接在一起没有折角
+// 高低按 y=3u²-2u³ 走（和 roadY 同一条曲线），正好是这一条三次贝塞尔。两头水平，所以相邻两段接在一起没有折角
 export const roadPath = (x1, y1, x2, y2) => {
   const t = (x2 - x1) / 3;
   return `M${x1} ${y1}C${x1 + t} ${y1} ${x2 - t} ${y2} ${x2} ${y2}`;
@@ -232,6 +224,28 @@ export function cutRange(layout, divider) {
   while (layout.nodes[last + 1] && layout.nodes[last + 1].stageId === right) last++;
   return [first, last];
 }
+
+// 细路：一步一截，故事卡页、卷纲页那两排格子顶上都画它。
+// → [{ stepId, lineId, starts（一条线从这一截开始，这里写线名）, ends, again（这条线前面出现过，名字淡一点）,
+//      room（线名最多能占几截：到下一个线名或末尾为止，免得两个名字压在一起） }]
+export function lineRuns(steps, seen = new Set()) {
+  const lineAt = (i) => steps[i]?.lineId || "";
+  const runs = steps.map((step, i) => {
+    const lineId = lineAt(i);
+    const starts = !!lineId && lineAt(i - 1) !== lineId;
+    const again = starts && seen.has(lineId);
+    if (lineId) seen.add(lineId);
+    return { stepId: step.id, lineId, starts, ends: !!lineId && lineAt(i + 1) !== lineId, again, room: 1 };
+  });
+  runs.forEach((run, i) => {
+    const next = runs.findIndex((r, k) => k > i && r.starts);
+    run.room = (next < 0 ? runs.length : next) - i;
+  });
+  return runs;
+}
+
+// 轮廓的点 → CSS 的 clip-path
+export const clipPolygon = (points) => (points.length ? `polygon(${points.map(([x, y]) => `${x.toFixed(2)}% ${y.toFixed(2)}%`).join(",")})` : "none");
 
 // 阶段卡格子里的小起伏。高低用整张卡算一遍，各格共用同一把尺；返回 0-100 的坐标，直接当 clip-path 或 SVG 用
 export function stageSilhouette(layout, stageId, done = Infinity) {

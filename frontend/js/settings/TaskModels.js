@@ -1,7 +1,6 @@
 import { computed } from "vue";
 import { TASKS } from "../labels/settings.js";
-import Glyph from "../ui/Glyph.js";
-import SelectMenu from "../ui/SelectMenu.js";
+import { Glyph, SelectMenu } from "../ui/index.js";
 import { allModels, modelKey, parseKey } from "./modelOptions.js";
 
 const COMPACT_STEPS = [20, 40, 60, 70, 80, 90];

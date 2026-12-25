@@ -1,0 +1,42 @@
+import { ref } from "vue";
+import { Glyph } from "../ui/index.js";
+import AiText from "./AiText.js";
+import { ROW } from "./labels.js";
+import { useRowAction, usePanel } from "./panelContext.js";
+
+// 作者的话。能做的事（退回、分叉……）收在左边的「⋯」里，点了在下面原地出一行，不弹浮层
+export const AuthorRow = {
+  components: { Glyph },
+  props: { row: { type: Object, required: true } },
+  setup(props) {
+    const { replying } = usePanel();
+    const open = ref(false);
+    return { ...useRowAction(props), replying, open, ROW };
+  },
+  template: `
+    <div class="ch-u-line">
+      <button v-if="row.can?.length" type="button" class="ch-u-more" :class="{ 'ch-u-more--on': open }" :title="ROW.more" :aria-label="ROW.more" :aria-expanded="open"
+              @click="open = !open"><Glyph name="more" :size="14" /></button>
+      <div class="ch-u"><div v-if="row.quote" class="ch-u__quote ui-one" :title="row.quote">{{ ROW.quote(row.quote) }}</div>{{ row.text }}</div>
+    </div>
+    <div v-if="open" class="ch-u-tools">
+      <button v-for="name in row.can" :key="name" type="button" class="ch-x" :disabled="replying || busy" @click="run(name)">{{ ROW.tools[name] }}</button>
+    </div>
+    <div v-if="row.queued" class="ch-u-sub">{{ ROW.queued }}</div>
+    <div v-if="error" class="ch-fail" role="alert">{{ error }}</div>`,
+};
+
+// AI 的话，前面可以带一段「想的过程」，默认收着
+export const AiRow = {
+  components: { AiText, Glyph },
+  props: { row: { type: Object, required: true } },
+  setup: () => ({ open: ref(false), ROW }),
+  template: `
+    <template v-if="row.thought">
+      <button type="button" class="ch-think" :aria-expanded="open" @click="open = !open">
+        <span v-if="row.thought.running" class="ch-dots">{{ ROW.thinking }}<i></i><i></i><i></i></span><span v-else>{{ ROW.thought(row.thought.seconds) }}</span>
+        <Glyph name="down" class="ch-cv" :class="{ 'ch-cv--up': open }" /></button>
+      <div v-if="open" class="ch-think__body">{{ row.thought.text }}</div>
+    </template>
+    <div v-if="row.text" class="ch-a"><AiText :text="row.text" :streaming="!!row.streaming" /></div>`,
+};

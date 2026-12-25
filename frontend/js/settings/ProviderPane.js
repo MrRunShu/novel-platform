@@ -1,11 +1,12 @@
 import { computed, ref, watch } from "vue";
+import { COMMON } from "../labels/base.js";
 import { PROVIDER } from "../labels/settings.js";
-import ResultMark from "../ui/ResultMark.js";
+import { ResultMark } from "../ui/index.js";
 import { searchModels } from "./modelOptions.js";
 
 const SEARCH_OVER = 8; // 模型多于这么多才出搜索框
 const LIST_MAX = 60; // 一次最多列这么多，其余请搜索
-// 服务商名字前的小方块：上面的字和底色，照定稿画布。表里没有的（以后新加的服务商）用名字的第一个字、灰底
+// 服务商名字前的小方块：上面的字和底色。表里没有的（以后新加的服务商）用名字的第一个字、灰底
 const SQUARES = {
   deepseek: ["D", "#4E6E8E"], claude: ["C", "#B5714E"], openai: ["O", "#3F4A44"], google: ["G", "#5E8B70"], qwen: ["千", "#6E6A5C"],
   kimi: ["K", "#34413A"], zhipu: ["智", "#4E8C84"], openrouter: ["R", "#A9713F"], local: ["本", "#8A8A35"], custom: ["＋", "#8D978F"],
@@ -41,10 +42,7 @@ export default {
     };
     watch(currentId, reset, { immediate: true });
     // 连上了：收起输入框，密钥不再留在页面里（换去看别家时 reset 已经清过一次）
-    watch(
-      () => props.outcome,
-      (now) => now && now.ok && now.where === "connect" && now.provider === currentId.value && reset(),
-    );
+    watch(() => props.outcome, (now) => now && now.ok && now.where === "connect" && now.provider === currentId.value && reset());
     const cancelChange = () => reset();
     const waiting = (where) => !!props.busy && props.busy.where === where && props.busy.provider === currentId.value;
     const failed = (where) => (props.outcome && !props.outcome.ok && props.outcome.where === where && props.outcome.provider === currentId.value ? props.outcome.text : "");
@@ -76,7 +74,7 @@ export default {
     const square = (p) => SQUARES[p.id] || [[...p.label][0], "#8D978F"];
     return {
       currentId, provider, changing, asking, key, url, visible, query, newName, typing, needsUrl, canConnect, connect, isDefault, found, addModel, setContext,
-      remove, square, cancelChange, waiting, failed, PROVIDER, SEARCH_OVER, LIST_MAX,
+      remove, square, cancelChange, waiting, failed, PROVIDER, SEARCH_OVER, LIST_MAX, COMMON,
     };
   },
   template: `
@@ -93,20 +91,17 @@ export default {
         <template v-if="typing">
           <label v-if="needsUrl" class="st-f"><span class="st-f__label">{{ PROVIDER.url }}</span>
             <input v-model="url" class="ui-in" type="url" :placeholder="provider.default_url || 'https://…/v1'" :aria-label="PROVIDER.url"></label>
-          <div v-if="provider.needs_key" class="st-f">
-            <span class="st-f__label">{{ PROVIDER.key }}
+          <div class="st-f">
+            <span v-if="provider.needs_key" class="st-f__label">{{ PROVIDER.key }}
               <button v-if="provider.key_url" type="button" class="st-link" @click="$emit('open-site', provider.id)">{{ PROVIDER.getKey }}</button></span>
             <div class="st-key">
-              <input v-model="key" class="ui-in" :type="visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :aria-label="PROVIDER.key" :placeholder="PROVIDER.keyPlaceholder"
-                     @keydown.enter="connect">
-              <button type="button" class="ui-lk ui-lk--gray" @click="visible = !visible">{{ visible ? PROVIDER.hide : PROVIDER.show }}</button>
+              <template v-if="provider.needs_key">
+                <input v-model="key" class="ui-in" :type="visible ? 'text' : 'password'" autocomplete="off" spellcheck="false" :aria-label="PROVIDER.key" :placeholder="PROVIDER.keyPlaceholder"
+                       @keydown.enter="connect">
+                <button type="button" class="ui-lk ui-lk--gray" @click="visible = !visible">{{ visible ? PROVIDER.hide : PROVIDER.show }}</button></template>
+              <span v-else class="ui-sp"></span>
               <button type="button" class="ui-b1" :disabled="!canConnect" @click="connect">{{ waiting('connect') ? PROVIDER.verifying : PROVIDER.verify }}</button>
-              <button v-if="changing" type="button" class="ui-b2" @click="cancelChange">{{ PROVIDER.cancel }}</button>
-            </div>
-          </div>
-          <div v-else class="st-key"><span class="ui-sp"></span>
-            <button type="button" class="ui-b1" :disabled="!canConnect" @click="connect">{{ waiting('connect') ? PROVIDER.verifying : PROVIDER.verify }}</button>
-            <button v-if="changing" type="button" class="ui-b2" @click="cancelChange">{{ PROVIDER.cancel }}</button></div>
+              <button v-if="changing" type="button" class="ui-b2" @click="cancelChange">{{ COMMON.cancel }}</button></div></div>
           <div v-if="failed('connect')" class="st-err" role="alert">{{ failed('connect') }}</div>
         </template>
 
@@ -117,11 +112,11 @@ export default {
               <code v-else class="st-key__path">{{ provider.base_url || provider.default_url }}</code>
               <span class="st-ok"><ResultMark kind="ok" />{{ PROVIDER.connected }}</span><span class="ui-sp"></span>
               <button type="button" class="ui-lk" @click="changing = true">{{ PROVIDER.change }}</button>
-              <button type="button" class="ui-lk ui-lk--gray" @click="asking = true">{{ PROVIDER.remove }}</button>
+              <button type="button" class="ui-lk ui-lk--gray" @click="asking = true">{{ COMMON.takeOut }}</button>
             </div></div>
           <div v-if="asking" class="st-ask"><span>{{ PROVIDER.removeAsk(provider.label) }}</span>
-            <button type="button" class="ui-b2 ui-b2--s" @click="asking = false">{{ PROVIDER.cancel }}</button>
-            <button type="button" class="ui-b1 ui-b1--s" @click="remove">{{ PROVIDER.remove }}</button></div>
+            <button type="button" class="ui-b2 ui-b2--s" @click="asking = false">{{ COMMON.cancel }}</button>
+            <button type="button" class="ui-b1 ui-b1--s" @click="remove">{{ COMMON.takeOut }}</button></div>
 
           <div class="st-f"><span class="st-f__label">{{ PROVIDER.models }}</span>
             <div v-if="provider.models.length > SEARCH_OVER" class="st-search">
@@ -141,7 +136,7 @@ export default {
                 <template v-if="m.own">
                   <input class="st-model__ctx" type="text" inputmode="numeric" :aria-label="PROVIDER.contextLabel" :placeholder="PROVIDER.context" :value="m.context || ''"
                          @change="setContext(m, $event.target.value)">
-                  <button type="button" class="st-model__rm" :aria-label="PROVIDER.removeModel" :title="PROVIDER.removeModel"
+                  <button type="button" class="st-model__rm" :aria-label="COMMON.takeOut" :title="COMMON.takeOut"
                           @click="$emit('remove-model', { provider: provider.id, name: m.name })">×</button>
                 </template>
               </div>

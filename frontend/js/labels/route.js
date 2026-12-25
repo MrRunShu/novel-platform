@@ -1,13 +1,11 @@
 // 剧情路线图的界面文字。用词照《界面用词表_第7轮》。
 
 export const ROUTE = {
-  title: "剧情路线图",
   stats: (events, options) => `${events} 个变故 · ${options} 个未选选项`,
   open: "摊开 ▾",
   close: "收起剧情路线图",
   earlier: "往前看",
   later: "往后看",
-  legend: "说明",
   legendTitle: "从左往右读，就是故事",
   legendRows: {
     dot: "圆点：变故，写在圆点上方",
@@ -21,8 +19,6 @@ export const ROUTE = {
   origin: "起点",
   originSub: "主角一开始面临的问题",
   step: (n) => `第 ${n} 步`,
-  noEvent: "这一步没有变故",
-  unpushed: "未推演",
   rewritePending: "待确认",
   thinking: "思考中",
   ask: "选择后续",
@@ -54,14 +50,12 @@ export const PICKED = {
   assign: "归入故事线 ▾",
   group: "归为一张阶段卡",
   needContiguous: "需选择连续的步骤",
-  cancel: "取消",
 };
 
 export const LINE_CARD = {
   insert: "＋ 在此插入变故",
   change: "更换所属故事线",
   join: "将此步归入故事线",
-  view: "查看 ›",
   none: "无故事线",
   pinning: "悬停 1 秒固定",
   pinned: "已固定",
@@ -75,28 +69,16 @@ export const LINE_CARD = {
 
 export const PANEL = {
   label: "这一步",
-  close: "关闭",
   edit: "改",
-  event: "变故",
-  choice: "选择",
-  result: "结果",
   current: "当前",
   switch: "切换",
   addOption: "添加选项",
   otherOptions: (n) => `其他选项 ${n} 条`,
   otherOptionsSwitch: (n) => `其他选项 ${n} 条，点击可切换`,
-  needText: (what) => `缺少「${what}」`,
   insertAfter: "插在这一步后面",
   insertAfterTip: "在这一步和下一步之间插入一个变故",
-  extra: "新情况",
   extraHint: "另外带来的，可留空",
-  ok: "达成",
-  bad: "未达成",
-  good: "↑ 对主角好",
-  harm: "↓ 对主角坏",
-  save: "保存",
-  cancel: "取消",
-  notPushed: "未推演",
+  tones: { good: "↑ 有利", bad: "↓ 不利" },
   line: "所属故事线",
   lineHint: "点击修改",
   lineBy: { author: "由你指定", ai: "由 AI 归入", review: "由审核推断，确认后归入" },

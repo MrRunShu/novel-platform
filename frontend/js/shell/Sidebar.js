@@ -1,7 +1,6 @@
 import { computed, ref } from "vue";
 import { COMMON, NAV } from "../labels/base.js";
-import Glyph from "../ui/Glyph.js";
-import { useDismiss } from "../ui/dismiss.js";
+import { Glyph, useDismiss } from "../ui/index.js";
 import StoryTree from "./StoryTree.js";
 import { bookCover, bookInitial } from "./bookCover.js";
 
@@ -10,6 +9,7 @@ const PAGES_BOTTOM = ["lines", "read"];
 
 // 侧栏（除书架外各页同一份）。展开 244 宽、收起 60 宽，收起时同样这几样只剩图标。
 // 只管长相和交互：数据全从外面传入，点了什么往外抛，自己不取数、不跳页。
+// 要去的地方都是 go 事件，带一个引用：page:overview、card:c1、volume:v1。
 export default {
   components: { Glyph, StoryTree },
   props: {
@@ -22,9 +22,9 @@ export default {
     collapsed: Boolean,
     draft: { type: Object, default: null },
     flashId: { type: String, default: "" },
-    rename: { type: Function, default: null }, // ({ type, id }, 新名字) => Promise：存上了才收起输入框，抛错就把原因写在输入框下面
+    rename: { type: Function, default: null }, // (引用, 新名字) => Promise：存上了才收起输入框，抛错就把原因写在输入框下面
   },
-  emits: ["update:collapsed", "go", "shelf", "open", "remove", "add", "book", "new-book", "settings"],
+  emits: ["update:collapsed", "go", "shelf", "remove", "add", "book", "new-book", "settings"],
   setup(props, { emit }) {
     const root = ref(null);
     const popup = ref(""); // books | story
@@ -54,11 +54,11 @@ export default {
         </button>
         <div class="side-hr"></div>
         <button v-for="p in PAGES_TOP" :key="p" type="button" class="side-pg" :class="{ 'side-pg--on': page === p }" :aria-current="page === p ? 'page' : null"
-                @click="$emit('go', p)"><Glyph :name="p" />{{ NAV.pages[p] }}</button>
+                @click="$emit('go', 'page:' + p)"><Glyph :name="p" />{{ NAV.pages[p] }}</button>
         <StoryTree :tree="tree" :current-id="currentId" :draft="draft" :flash-id="flashId" :rename="rename"
-                   @open="$emit('open', $event)" @remove="$emit('remove', $event)" @add="$emit('add', $event)" />
+                   @go="$emit('go', $event)" @remove="$emit('remove', $event)" @add="$emit('add', $event)" />
         <button v-for="p in PAGES_BOTTOM" :key="p" type="button" class="side-pg" :class="{ 'side-pg--on': page === p }" :aria-current="page === p ? 'page' : null"
-                @click="$emit('go', p)"><Glyph :name="p" />{{ NAV.pages[p] }}</button>
+                @click="$emit('go', 'page:' + p)"><Glyph :name="p" />{{ NAV.pages[p] }}</button>
         <span class="side-gap"></span>
         <div class="side-hr"></div>
         <button type="button" class="side-ai" @click="$emit('settings')"><Glyph name="settings" />
@@ -73,12 +73,12 @@ export default {
           <span class="side-spine" :style="{ background: bookCover(book) }">{{ bookInitial(book) }}</span></button>
         <div class="side-hr"></div>
         <button v-for="p in PAGES_TOP" :key="p" type="button" class="side-ic" :class="{ 'side-ic--on': page === p }" :aria-label="NAV.pages[p]" :title="NAV.pages[p]"
-                :aria-current="page === p ? 'page' : null" @click="$emit('go', p)"><Glyph :name="p" /></button>
+                :aria-current="page === p ? 'page' : null" @click="$emit('go', 'page:' + p)"><Glyph :name="p" /></button>
         <button type="button" class="side-ic" :class="{ 'side-ic--on': popup === 'story' || inStory }" :aria-label="NAV.story"
                 :title="waiting ? NAV.story + ' · ' + NAV.waiting(waiting) : NAV.story" :aria-expanded="popup === 'story'" @click="toggle('story')">
           <Glyph name="story" /><i v-if="running" class="side-ic__dot" aria-hidden="true"></i><i v-else-if="waiting" class="side-ic__n ui-num">{{ waiting }}</i></button>
         <button v-for="p in PAGES_BOTTOM" :key="p" type="button" class="side-ic" :class="{ 'side-ic--on': page === p }" :aria-label="NAV.pages[p]" :title="NAV.pages[p]"
-                :aria-current="page === p ? 'page' : null" @click="$emit('go', p)"><Glyph :name="p" /></button>
+                :aria-current="page === p ? 'page' : null" @click="$emit('go', 'page:' + p)"><Glyph :name="p" /></button>
         <span class="side-gap"></span>
         <button type="button" class="side-ic" :aria-label="NAV.settings" :title="NAV.settings + ' · ' + (defaultModel || NAV.noModel)" @click="$emit('settings')"><Glyph name="settings" /></button>
       </template>
@@ -97,7 +97,7 @@ export default {
       </div>
       <div v-if="popup === 'story'" class="ui-pop side-pop side-pop--story" role="dialog" :aria-label="NAV.story">
         <StoryTree :tree="tree" :current-id="currentId" :draft="draft" :flash-id="flashId" :rename="rename"
-                   @open="pick('open', $event)" @remove="pick('remove', $event)" @add="pick('add', $event)" />
+                   @go="pick('go', $event)" @remove="pick('remove', $event)" @add="pick('add', $event)" />
       </div>
     </nav>`,
 };

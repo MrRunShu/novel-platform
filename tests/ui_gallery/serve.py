@@ -18,6 +18,8 @@ TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css"
 
 
 class Handler(SimpleHTTPRequestHandler):
+    # 一条连接接着用：每个文件各开一条的话，整套检查跑下来会把本机的临时端口用光
+    protocol_version = "HTTP/1.1"
     extensions_map: ClassVar[dict[str, str]] = {**SimpleHTTPRequestHandler.extensions_map, **TYPES}
 
     def end_headers(self) -> None:

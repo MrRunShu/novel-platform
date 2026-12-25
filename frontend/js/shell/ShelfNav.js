@@ -1,5 +1,5 @@
 import { COMMON, NAV } from "../labels/base.js";
-import Glyph from "../ui/Glyph.js";
+import { Glyph } from "../ui/index.js";
 import { bookCover, bookInitial } from "./bookCover.js";
 
 // 书架页的侧栏：只有「书架」（亮着）、全部的书、＋ 新建小说、设置。书的列表自己滚。

@@ -1,8 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { COMMON } from "../labels/base.js";
+import { COMMON, STEP } from "../labels/base.js";
 import { ROUTE } from "../labels/route.js";
-import { NO_LINE_COLOR, lineInk } from "../ui/linePalette.js";
-import { localPoint } from "../ui/zoom.js";
+import { NO_LINE_COLOR, lineMap, localPoint } from "../ui/index.js";
 import LineCard from "./LineCard.js";
 import RouteLayer from "./RouteLayer.js";
 import RouteOverlay from "./RouteOverlay.js";
@@ -59,7 +58,7 @@ export default {
     const trackWidth = computed(() => Math.max(props.layout.width + (props.end ? END_ROOM : 0), size.width));
     const pan = computed(() => Math.max(Math.min(0, size.width - trackWidth.value), Math.min(0, -left.value)));
     const centerOn = (x) => (left.value = -panOffset(x, trackWidth.value, size.width));
-    const lineOf = computed(() => new Map(props.lines.map((l) => [l.id, { ...l, ink: lineInk(l.color) }])));
+    const lineOf = computed(() => lineMap(props.lines));
     const zoneOf = computed(() => new Map(props.zones.map((z) => [z.id, z])));
     const numbers = computed(() => props.steps.map((_, i) => stepNumber(props.steps, i)));
     const numberOf = computed(() => new Map(props.steps.map((s, i) => [s.id, numbers.value[i]])));
@@ -168,38 +167,28 @@ export default {
       else if (at > size.width - EDGE) left.value = node.x - size.width + EDGE;
     }
     // 右侧面板一开，窗口变窄，选中的那一步可能被挤出去
-    watch(
-      () => size.width,
-      () => props.selectedId && keepVisible(props.selectedId),
-    );
+    watch(() => size.width, () => props.selectedId && keepVisible(props.selectedId));
 
     // ---- 新来的步；换了一张图 ----
-    const waitingStep = () => props.steps.find((s) => s.pending || s.thinking);
-    watch(
-      () => props.routeId,
-      () => {
-        known = new Set(props.steps.map((s) => s.id));
-        fresh.clear();
-        hover.close();
-        hitId.value = "";
-        left.value = 0;
-        const waiting = waitingStep();
-        if (waiting) nextTick(() => showStep(waiting.id));
-      },
-    );
-    watch(
-      () => props.steps.map((s) => s.id),
-      (ids) => {
-        const added = ids.filter((id) => !known.has(id));
-        known = new Set(ids);
-        if (!added.length) return;
-        added.forEach((id) => fresh.add(id));
-        clearTimeout(growTimer);
-        growTimer = setTimeout(() => fresh.clear(), GROW_FOR);
-        showStep(added[added.length - 1]); // 图跟着新长出来的那一步走
-      },
-      { flush: "post" },
-    );
+    // 一打开先看 AI 停着的地方，没有就看「当前」
+    const startAt = () => showStep(props.steps.find((s) => s.pending || s.thinking)?.id || props.now?.beforeStepId);
+    watch(() => props.routeId, () => {
+      known = new Set(props.steps.map((s) => s.id));
+      fresh.clear();
+      hover.close();
+      hitId.value = "";
+      left.value = 0;
+      nextTick(startAt);
+    });
+    watch(() => props.steps.map((s) => s.id), (ids) => {
+      const added = ids.filter((id) => !known.has(id));
+      known = new Set(ids);
+      if (!added.length) return;
+      added.forEach((id) => fresh.add(id));
+      clearTimeout(growTimer);
+      growTimer = setTimeout(() => fresh.clear(), GROW_FOR);
+      showStep(added[added.length - 1]); // 图跟着新长出来的那一步走
+    }, { flush: "post" });
 
     // ---- 线卡 ----
     const planeTop = () => size.height / 2 - PLANE_HALF;
@@ -247,14 +236,12 @@ export default {
     // 用键盘走到窗口外的圆点：图跟过去。鼠标点的不算（那一步本来就看得见，不许动）
     const focusStep = (id, e) => e.target.matches(":focus-visible") && keepVisible(id);
 
+    const measure = () => Object.assign(size, { width: view.value.clientWidth, height: view.value.clientHeight });
     onMounted(() => {
-      observer = new ResizeObserver(() => {
-        size.width = view.value.clientWidth;
-        size.height = view.value.clientHeight;
-      });
+      measure(); // 宽度要先有，不然下面算出来的「正中」是按 0 宽算的
+      observer = new ResizeObserver(measure);
       observer.observe(view.value);
-      const waiting = waitingStep();
-      if (waiting) showStep(waiting.id); // 一打开先看 AI 停着的地方
+      startAt();
     });
     onBeforeUnmount(() => {
       observer?.disconnect();
@@ -265,7 +252,7 @@ export default {
 
     return {
       uid, view, cardEl, atEl, size, pan, trackWidth, draw, redoView, activeZone, zoneBands, originBox, endBox, nowLine, movable, card, cardLine, pinnedKey,
-      hitId, fresh, numbers, numberOf, lineOf, hover, enterRoad, moveAt, clickRoad, cardDo, locate, clickStep, focusStep, GEO, COMMON, ROUTE,
+      hitId, fresh, numbers, numberOf, lineOf, hover, enterRoad, moveAt, clickRoad, cardDo, locate, clickStep, focusStep, GEO, COMMON, ROUTE, STEP,
     };
   },
   template: `
@@ -276,9 +263,9 @@ export default {
           <button type="button" class="rt-zone__name" :title="z.meta.name" @click="$emit('zone', z.id)">
             <span :style="{ marginLeft: z.nameShift + 'px' }"><b v-if="z.meta.no">{{ z.meta.no }}</b>{{ z.meta.name || COMMON.unnamed }}<i v-if="z.meta.rewritePending" class="rt-zone__wait"> · {{ ROUTE.rewritePending }}</i></span>
           </button>
-          <div v-if="z.empty" class="rt-zone__blank"><b>{{ ROUTE.unpushed }}</b><span v-if="z.meta.premise">{{ z.meta.premise }}</span></div>
+          <div v-if="z.empty" class="rt-zone__blank" :style="{ width: GEO.emptyZone - 28 + 'px' }"><b>{{ STEP.unpushed }}</b><span v-if="z.meta.premise">{{ z.meta.premise }}</span></div>
         </div>
-        <div v-if="nowLine" class="rt-now" :style="{ left: nowLine.x + 'px', height: 'calc(50% - ' + (152 - nowLine.bottom) + 'px)' }"><span>{{ nowLine.label }}</span></div>
+        <div v-if="nowLine" class="rt-now" :style="{ left: nowLine.x + 'px', height: 'calc(50% - ' + (184 - nowLine.bottom) + 'px)' }"><span>{{ nowLine.label }}</span></div>
         <template v-if="editable && !redo">
           <StageDivider v-for="m in movable" :key="m.divider.beforeStep" :layout="layout" :divider="m.divider" :names="m.names" :numbers="numbers"
                         :flip="m.divider.x + pan > size.width - 300" @move="$emit('move-divider', $event)" @merge="$emit('merge', $event)" />

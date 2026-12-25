@@ -1,14 +1,99 @@
 // 八页共用小件的界面文字。换说法只改这里；用词照《界面用词表_第7轮》。
 
+// 每一页都会说的话：同一件事只有这一种说法
 export const COMMON = {
+  aiWrote: "AI 写的",
+  all: "全部",
+  bookName: "书名",
+  cardName: "卡名",
+  current: "当前",
+  fold: "收起",
+  goWrite: "前往写作 ›",
+  legend: "说明",
+  mergeView: "合并视图",
+  nextStep: "下一步",
+  noChapter: "未分章",
+  nothing: "暂无内容",
+  openFolder: "打开文件夹",
+  route: "剧情路线图",
+  splitView: "拆分视图",
+  stop: "停止",
+  takeOut: "移除",
   save: "保存",
+  saving: "正在保存…",
+  create: "创建",
+  creating: "正在创建…",
   cancel: "取消",
   close: "关闭",
-  retry: "重试",
+  edit: "修改",
+  rename: "改名",
+  remove: "删除",
+  quote: "引用",
+  note: "批注",
+  confirm: "确认",
+  adopt: "采纳",
+  ignore: "忽略",
+  resume: "从中断处继续",
+  busy: "正在处理…",
   loading: "正在读取…",
+  retry: "重试",
+  dismiss: "知道了",
+  clear: "清空",
+  undo: "撤销",
+  see: "查看 ›",
   unnamed: "未命名",
+  noMatch: "无匹配结果",
+  duplicate: "已存在同名的",
   required: "必填",
+  optional: "可选",
+  // 还没填的几栏的名字；填好的给 false：missing(!name && "名称", !intro && "简介")。都填好了是空字
+  missing: (...names) => (names.some(Boolean) ? `缺少「${names.filter(Boolean).join("」「")}」` : ""),
+  more: (n) => `还有 ${n} 条，请搜索`,
+  step: (n) => `第 ${n} 步`,
+  chapter: (n) => `第 ${n} 章`,
+  chapters: (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}–${to} 章`),
+  chaptersShort: (from, to) => (from === to ? `章 ${from}` : `章 ${from}–${to}`),
+  steps: (n) => `${n} 步`,
+  today: "今天",
+  yesterday: "昨天",
 };
+
+// { 值: 字 } → 切换条、一排胶囊要的 [{ value, label }]
+export const optionsOf = (labels) => Object.entries(labels).map(([value, label]) => ({ value, label }));
+
+// 一步的几格，路线图、阶段卡、线库、卷纲都这么叫
+export const STEP = { event: "变故", choice: "选择", result: "结果", extra: "新情况", noEvent: "这一步没有变故", unpushed: "未推演" };
+
+const CIRCLED = [..."①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"];
+// 第几张的编号：到 ⑳，再往后写 21、22
+export const circled = (n) => CIRCLED[n - 1] || String(n);
+
+// AI 正在干的活写成一行：前半句是哪件活、到哪了，后半句是这会儿在做什么。加一种活在 JOBS 里加一行
+export const PHASES = {
+  event: "正在构思变故",
+  choice: "正在构思选择",
+  result: "正在构思结果",
+  review: "正在审核",
+  thinking: "正在构思",
+  writing: "正在写正文",
+  checking: "正在检查",
+  revising: "正在修改",
+};
+const JOBS = {
+  push: (j) => COMMON.step(j.n),
+  repush: (j) => `重新推演第 ${j.n} 步`,
+  expand: () => "正在展开阶段卡",
+  plan: () => "正在规划章节",
+  write: (j) => COMMON.chapter(j.n),
+  write_many: (j) => `第 ${j.n} 章（共 ${j.of} 章）`,
+  rewrite: (j) => `重写第 ${j.n} 章`,
+  notes: (j) => `正在按 ${j.n} 条意见修改`,
+  volume: () => "正在生成卷纲",
+};
+export function jobText(job) {
+  const what = JOBS[job.kind]?.(job) || "AI 正在处理";
+  return PHASES[job.phase] ? `${what} · ${PHASES[job.phase]}` : what;
+}
 
 export const NAV = {
   label: "侧栏",
@@ -30,8 +115,6 @@ export const NAV = {
   aiNamed: "AI 起的",
   aiNamedTip: "这个名字由 AI 生成，可以修改",
   more: "改名、删除",
-  rename: "改名",
-  remove: "删除",
   name: "名字",
   running: "AI 正在干活",
   waiting: (n) => `有 ${n} 件待处理`,
@@ -53,14 +136,10 @@ export const CREATE = {
     premiseExample: "例：和真拿到一大笔钱，再也不想出门冒险",
     name: "卡名",
     nameHint: "可选，AI 将自动命名",
-    submit: "创建",
-    busy: "正在建…",
     ai: "AI 生成",
   },
-  volume: { title: "新卷", premise: "本卷梗概", name: "卷名", nameHint: "可选", submit: "创建", busy: "正在建…" },
-  book: { title: "新建小说", name: "书名", nameHint: "可选", submit: "创建", busy: "正在建…" },
-  missing: (label) => `缺少「${label}」`,
-  duplicate: "已经有一个叫这个的",
+  volume: { title: "新卷", premise: "本卷梗概", name: "卷名", nameHint: "可选" },
+  book: { title: "新建小说", name: "书名", nameHint: "可选" },
   whereEnd: "放在这本书的最后",
   whereVolume: (name) => `放在「${name}」这一卷的最后`,
 };
@@ -68,9 +147,9 @@ export const CREATE = {
 export const REMOVE = {
   gone: "将同时删除",
   kept: "不受影响",
+  undo: "可以撤销。",
   final: "删除后无法恢复。",
-  busy: "正在删…",
-  action: { card: "删除故事卡", volume: "删除这一卷", book: "删除小说", line: "删除故事线", seed: "删除伏笔" },
+  action: { card: "删除故事卡", volume: "删除这一卷", book: "删除小说" },
 };
 
 export const BROKEN = { title: "打不开", hint: "书的文件还在，没有被改动。" };
@@ -80,12 +159,8 @@ export const MARK = { ok: "达成", bad: "未达成", up: "有利", down: "不�
 export const LINE = {
   none: "无故事线",
   search: "搜索故事线",
-  more: (n) => `还有 ${n} 条，请搜索`,
-  noMatch: "没有匹配的故事线。",
   create: "＋ 新建故事线",
-  name: "线名",
-  intro: "一句话介绍",
-  introHint: "线名和介绍都必填，供 AI 推演参考",
-  submit: "创建",
-  missing: (what) => `缺少「${what}」`,
+  name: "名称",
+  intro: "简介",
+  introHint: "都必填，供 AI 推演时参考",
 };

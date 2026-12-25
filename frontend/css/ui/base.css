@@ -137,6 +137,20 @@ button.ui-cap2:hover { background: var(--ui-soft); }
 .ui-root .ui-in--work { font-family: var(--ui-font-work); }
 .ui-in--s { min-height: var(--ui-hit-dense); padding: 4px 10px; border-radius: var(--ui-r-10); }
 
+/* 搜索框（SearchBox.js） */
+.ui-search { flex: 0 1 340px; min-width: 160px; display: flex; align-items: center; gap: 8px; height: 44px; box-sizing: border-box; padding: 0 6px 0 16px; border-radius: var(--ui-r-pill); background: var(--ui-tray); color: var(--ui-muted); }
+.ui-search:focus-within { box-shadow: 0 0 0 2px var(--ui-ring); }
+.ui-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: transparent; outline: none; font-size: var(--ui-fs-14); color: var(--ui-ink); }
+.ui-root .ui-search input:focus { outline: none; }
+.ui-search input::placeholder { color: var(--ui-faint); }
+.ui-search button { flex: none; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.ui-search button:hover { background: var(--ui-hover-paper); color: var(--ui-ink); }
+.ui-search--s { flex: 0 1 240px; min-width: 0; height: 40px; }
+
+/* 提示条（Notice.js）：没做成的原因 */
+.ui-notice { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; box-sizing: border-box; padding: 2px 8px 2px 16px; border-radius: var(--ui-r-14); background: var(--ui-err-bg); color: var(--ui-err-ink); font-size: var(--ui-fs-14); }
+.ui-root .ui-notice .ui-lk { color: var(--ui-err-ink); }
+
 /* 内容卡、弹层 */
 .ui-card { border-radius: var(--ui-r-card); background: var(--ui-surface); box-shadow: var(--ui-sh-card); }
 .ui-pop {
@@ -145,8 +159,6 @@ button.ui-cap2:hover { background: var(--ui-soft); }
   animation: ui-in var(--ui-t-pop) ease-out;
 }
 .ui-pop--menu { border: 1px solid var(--ui-line); border-radius: var(--ui-r-16); box-shadow: var(--ui-sh-menu); }
-
-
 .ui-pop__hint { flex: none; padding: 6px 12px 4px; font-size: var(--ui-fs-13); color: var(--ui-muted); }
 .ui-row {
   display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; min-height: var(--ui-hit); padding: 0 12px; border: 0;
@@ -219,6 +231,9 @@ button.ui-linechip--pill:hover { border-color: var(--ui-ring); background: var(-
 
 /* 空、等待、出错 */
 .ui-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px 20px; text-align: center; }
+/* 很快就读完的不闪一下：等 0.3 秒还没好才出「正在读取…」 */
+.ui-state--loading { animation: ui-late 0.3s step-end backwards; }
+@keyframes ui-late { from { visibility: hidden; } }
 .ui-state__text { max-width: 30em; font-size: var(--ui-fs-14); line-height: 1.7; color: var(--ui-muted); }
 .ui-state__dots { display: inline-flex; gap: 5px; }
 .ui-state__dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-mid-green); animation: ui-blink 1.2s infinite; }
