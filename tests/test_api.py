@@ -1218,7 +1218,7 @@ def test_promote_then_demote_puts_the_card_back_where_it_was(tmp_path):
     assert client.get(f"/api/novels/{nid}/volumes").json()[0]["name"] == "升出来的卷"
     assert client.post(card_url(client, nid, b, "/promote")).status_code == 400  # 已经在一卷里
 
-    assert client.post(f"/api/novels/{nid}/volumes/{made}/demote").json() == {"card_id": b}
+    assert client.post(f"/api/novels/{nid}/volumes/{made}/demote", json={"confirm": True}).json() == {"card_id": b}
 
     assert _shelf(client, nid) == [("card", a), ("card", b), ("card", c)]
     assert client.get(f"/api/novels/{nid}/volumes").json() == []

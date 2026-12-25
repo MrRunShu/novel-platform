@@ -10,7 +10,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import entries, ids, setting_changes
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange
+from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange, Step, StepUse
 
 
 def _target(s: Session, ref: str) -> Entry | Character:
@@ -74,6 +74,49 @@ def delete(s: Session, ref: str) -> None:
 
 
 # ---- 待确认 ----
+
+
+def drop_unused(s: Session, gone: list[str] = ()) -> list[dict]:
+    """清掉推演带出来、作者还没点头、现在没有一步用着的新条目和新人物。还没登记的步带出来的先不动；gone 是当作已经没有的步。
+    作者往上加过东西的、被别的设定指着的不清，算作者收下了。返回清掉了哪些 [{ref, name}]。"""
+    used = set(s.scalars(select(StepUse.target).where(StepUse.step_id.not_in(gone))))
+    waiting = set(s.scalars(select(Step.id).where(Step.registered.is_(False), Step.id.not_in(gone))))
+    doomed = {
+        row.id: row
+        for model in (Entry, Character)
+        for row in s.scalars(select(model).where(model.state == fields.PENDING, model.from_step != ""))
+        if row.prev is None and row.from_step not in waiting and fields.ref_of(row) not in used
+    }
+    if not doomed:
+        return []
+    others = [(row, _owner(row), repr(_cells(row))) for model in _HOLDERS for row in s.scalars(select(model))]
+    while True:
+        told = [text for row, owner, text in others if row.state == "" and owner not in doomed]
+        if not (wanted := [obj_id for obj_id in doomed if any(obj_id in text for text in told)]):
+            break
+        for obj_id in wanted:
+            fields.settle(s, doomed.pop(obj_id))
+    for row in doomed.values():
+        s.delete(row)
+    return [{"ref": fields.ref_of(row), "name": row.name} for row in doomed.values()]
+
+
+_HOLDERS = (Entry, EntryRule, Character, PersonItem, SettingChange)
+
+
+def _cells(row) -> list:
+    return [getattr(row, c.key) for c in row.__table__.columns]
+
+
+def _owner(row) -> str:
+    """这一行是跟着哪条设定、哪个人一起来的；作者另外加上去的各项、变化是空串。"""
+    if isinstance(row, (Entry, Character)):
+        return row.id
+    if isinstance(row, EntryRule):  # 作者亲手加一条小规则，条目当场就收下了，留到这里的都是跟着来的
+        return row.entry_id
+    if isinstance(row, SettingChange) and row.field == setting_changes.BORN:
+        return row.entry_id or row.person_id or ""
+    return ""
 
 
 def _pending(s: Session, obj_id: str):

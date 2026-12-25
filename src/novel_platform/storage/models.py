@@ -56,6 +56,8 @@ class Volume(Base):
     tone: Mapped[str] = mapped_column(Text, default="", server_default="")  # 基调
     line_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 这一卷涉及的线 id
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
+    shape: Mapped[str] = mapped_column(Text, default="", server_default="")  # 走势是哪一种，见 volumes.SHAPES
+    origin_card_id: Mapped[str] = mapped_column(Text, default="", server_default="")  # 从哪张卡升格来的；直接建的卷是空
 
     # 卡不跟着卷删：卡可以从卷里拿出来放回书下（撤销升格），删卷时由 shelf 逐张删卡
     cards: Mapped[list["Card"]] = relationship(back_populates="volume", order_by="Card.position", passive_deletes="all")
@@ -137,6 +139,11 @@ class Chapter(Base):
     switches: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 这一章的张力分：0＝没填，1–5＝平静…高潮；程序要比较、连成曲线，所以是整数不是文字
     tension: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    title: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章名；没写的章也有
+    story: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章纲，一段普通文字，作者能直接改
+    # 假＝作者改过 story，end_state 还没跟着重对
+    story_synced: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    out_of_date: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 它对应的步后来改过、换过
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -198,7 +205,7 @@ class Unit(Base):
 
 class Line(Base):
     """线：独立存在，名字全书唯一。"是否没完"不存，由记录算（lines.py 一处）。
-    state 为 "pending" 是模型提出、等作者批准的新线候选。"""
+    state 为 "pending" 是模型提出、等作者批准的新线候选；"candidate" 是作者把一个问题留作故事线，还没真的开。"""
 
     __tablename__ = "lines"
 
@@ -304,6 +311,168 @@ class Knowing(Base):
     done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
+# ---- 剧情路线图 ----
+# 阶段和步排在同一列里，阶段是分界，步属于它前面最近的阶段；position 怎么排、怎么算属于谁，见 route_order。只由 route 读写。
+
+
+class Stage(Base):
+    """故事卡里的一个阶段。没有步的，是作者只写了梗概、还没推的。"""
+
+    __tablename__ = "stages"
+    __table_args__ = (Index("ix_stages_card", "card_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    position: Mapped[str] = mapped_column(Text)
+    # 空＝正式的；不空＝AI 展开这一张梗概得来的草稿，作者还没采纳
+    draft_of: Mapped[str | None] = mapped_column(ForeignKey("stages.id", ondelete="CASCADE"), default=None)
+    lineup: Mapped[str] = mapped_column(
+        Text, default=""
+    )  # 加进来时这一列有哪些阶段，按先后，见 route_order.keep_stage_order
+    name: Mapped[str] = mapped_column(Text, default="")  # 空＝推出来的步还没归过阶段
+    premise: Mapped[str] = mapped_column(Text, default="")  # 作者写的梗概原话
+    intro: Mapped[str] = mapped_column(Text, default="")
+    lead_in: Mapped[str] = mapped_column(Text, default="")  # 从上一阶段过来之间的那件事；空＝自然过去
+    lead_in_step_id: Mapped[str] = mapped_column(Text, default="")  # 那件事就是哪一步；步没了当没填
+    lead_in_ask: Mapped[str] = mapped_column(Text, default="")  # 那件事不在步里：asking 等作者说怎么办，noted 只记着
+    est_chapters: Mapped[int | None] = mapped_column(Integer, default=None)  # 预计几章
+    describe_dirty: Mapped[bool] = mapped_column(Boolean, default=False)  # 步变了，名称和介绍还没重写
+    unconfirmed: Mapped[list[str]] = mapped_column(JSON, default=list)  # AI 重写了、等作者认的格子
+    touched: Mapped[list[str]] = mapped_column(JSON, default=list)  # 作者亲手改过的格子，AI 不覆盖
+
+
+class Step(Base):
+    """路线图上的一步：变故（可以没有）、选择、结果。最后一步可以还没有选择。"""
+
+    __tablename__ = "steps"
+    __table_args__ = (Index("ix_steps_card", "card_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    position: Mapped[str] = mapped_column(Text)
+    draft_of: Mapped[str | None] = mapped_column(ForeignKey("stages.id", ondelete="CASCADE"), default=None)
+    event: Mapped[str] = mapped_column(Text, default="")
+    event_short: Mapped[str] = mapped_column(Text, default="")  # 图上写的短句
+    choice: Mapped[str] = mapped_column(Text, default="")
+    choice_why: Mapped[str] = mapped_column(Text, default="")
+    choice_by: Mapped[str] = mapped_column(Text, default="")  # ai / user
+    options: Mapped[list[dict]] = mapped_column(JSON, default=list)  # 没选的 [{text, effect, why, by}]
+    done: Mapped[bool | None] = mapped_column(Boolean, default=None)  # 办成没有；空＝还没推出来
+    result: Mapped[str] = mapped_column(Text, default="")
+    situation: Mapped[str] = mapped_column(Text, default="")  # 结果带来的新情况，可空
+    situation_good: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
+    natural: Mapped[str] = mapped_column(Text, default="")  # 被判成自然后果的理由
+    natural_ok: Mapped[bool] = mapped_column(Boolean, default=False)  # 作者说就这样
+    registered: Mapped[bool] = mapped_column(
+        Boolean, default=False
+    )  # 假＝变化和用到的东西没登记过，或字改了还没重新登记
+    # 前一步是这几种样子（指纹）时，它都接得上：写它的时候那样，和后来对过、说没关系的。现在的不在里面就是受影响
+    follows: Mapped[list[str]] = mapped_column(JSON, default=list)
+    touched: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class StepChapter(Base):
+    """步和章的对应：一章能跨几步，一步能跨几章。"""
+
+    __tablename__ = "step_chapters"
+    __table_args__ = (Index("ix_step_chapters_chapter", "chapter_id"),)
+
+    step_id: Mapped[str] = mapped_column(ForeignKey("steps.id", ondelete="CASCADE"), primary_key=True)
+    chapter_id: Mapped[str] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"), primary_key=True)
+
+
+class StepChange(Base):
+    """这一步让谁的哪一样变了。是打算，不是已经写进正文的事：那是 setting_changes。
+    内容的几格和 setting_changes 同名同义；同一个人同一栏同一个名字就是同一样东西。"""
+
+    __tablename__ = "step_changes"
+
+    step_id: Mapped[str] = mapped_column(ForeignKey("steps.id", ondelete="CASCADE"), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
+    who: Mapped[str] = mapped_column(JSON)  # "person:<id>"，或没有人物卡的一个名字（“读者”）
+    column: Mapped[str] = mapped_column(Text)  # 能力 / 状态 / 资源 / 关系 / 知道
+    name: Mapped[str] = mapped_column(Text, default="")  # 叫什么；知道的是那件事的一句话；关系没有名字
+    to: Mapped[str | None] = mapped_column(JSON(none_as_null=True), default=None)  # 关系：对谁
+    unit: Mapped[str] = mapped_column(Text, default="")
+    value: Mapped[str | None] = mapped_column(Text, default=None)
+    power: Mapped[list | None] = mapped_column(JSON(none_as_null=True), default=None)
+    delta: Mapped[float | None] = mapped_column(Float, default=None)
+    status: Mapped[str] = mapped_column(Text, default="")
+    good: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    ended: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 一步跨几章时，打算写在哪一章
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+
+
+class StepUse(Base):
+    """这一步靠什么成立。target 是 "entry:<id>"、"person:<id>"，或手里的一样东西 "hold:…"（route.hold_ref）。"""
+
+    __tablename__ = "step_uses"
+
+    step_id: Mapped[str] = mapped_column(ForeignKey("steps.id", ondelete="CASCADE"), primary_key=True)
+    target: Mapped[str] = mapped_column(JSON, primary_key=True)
+    # 真＝没有明写，是从这一步的变化看出来的：花掉、用没了，或这时才得到。只看有没有、够不够，不比别的
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 它是这几种样子时，这一步都说得通（见 Step.follows）
+    seen: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class Issue(Base):
+    """查出来的一个问题。读写在 issues.py。"""
+
+    __tablename__ = "issues"
+    __table_args__ = (Index("ix_issues_card", "card_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    # 说的是哪里，由小到大填到知道的为止；全空＝整本书（世界观的审核）
+    card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"), default=None)
+    step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="CASCADE"), default=None)
+    chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"), default=None)
+    kind: Mapped[str] = mapped_column(Text)  # 哪一条检查查出来的，查的人自己定
+    about: Mapped[list[str]] = mapped_column(JSON, default=list)  # 牵涉哪几样东西（引用），排好序
+    weak: Mapped[bool] = mapped_column(Boolean, default=False)  # 真＝没错，只是写得不够好
+    text: Mapped[str] = mapped_column(Text)
+    suggestion: Mapped[str] = mapped_column(Text, default="")
+    quote: Mapped[str] = mapped_column(Text, default="")  # 正文里的原句
+    state: Mapped[str] = mapped_column(Text, default="open")  # open / solved / line 留作故事线 / ignored
+    line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+# ---- 卷纲 ----
+
+
+class VolumeCell(Base):
+    """卷纲的一格；有哪几格见 volumes.CELLS。一格一行：作者改了这一格，AI 改的另一格照样能单独撤。"""
+
+    __tablename__ = "volume_cells"
+
+    volume_id: Mapped[str] = mapped_column(ForeignKey("volumes.id", ondelete="CASCADE"), primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    by: Mapped[str] = mapped_column(Text)  # user / ai
+    why: Mapped[str] = mapped_column(Text, default="")  # AI 为什么这么填
+    based_on: Mapped[dict] = mapped_column(JSON, default=dict)  # AI 写它的时候，它靠着的那几格写的是什么 {格子: 文字}
+
+
+class VolumeDebt(Base):
+    """读者盼着的一件大事，还没写就先打算好的；正文里已经埋下的是伏笔（Seed）。"""
+
+    __tablename__ = "volume_debts"
+    __table_args__ = (Index("ix_volume_debts_volume", "volume_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    volume_id: Mapped[str] = mapped_column(ForeignKey("volumes.id", ondelete="CASCADE"))
+    position: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    plan: Mapped[str] = mapped_column(Text)  # pay 这一卷兑现 / keep 留给后面
+    paid_card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
+    by: Mapped[str] = mapped_column(Text)
+    based_on: Mapped[str] = mapped_column(Text, default="")  # AI 写它的时候，完结条件写的是什么
+
+
 # ---- 设定 ----
 # 种类 -> 条目 -> 小规则；人物 -> 他的能力、状态、资源、关系；会跟着章变的，变化都在 setting_changes 一张表里。
 # 行上的那一格是故事开场时的样子，之后每变一次在变化表里加一行；某一章时是什么样，由 setting_view 现算。
@@ -405,6 +574,9 @@ class PersonItem(Base):
     person_id: Mapped[str] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"))
     column: Mapped[str] = mapped_column(Text)  # 能力 / 状态 / 资源 / 关系
     name: Mapped[str] = mapped_column(Text, default="")  # 关系没有名字
+    old_names: Mapped[list[str]] = mapped_column(
+        JSON, default=list
+    )  # 作者改名以前叫过什么：路线图上撤回来的步还用着旧叫法
     to_person_id: Mapped[str | None] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), default=None)
     note: Mapped[str] = mapped_column(Text, default="")
     unit: Mapped[str] = mapped_column(Text, default="")  # 数量的单位，只有资源用

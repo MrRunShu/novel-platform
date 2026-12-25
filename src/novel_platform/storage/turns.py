@@ -12,7 +12,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import activity, changelog, novels, restore
+from novel_platform.storage import activity, changelog, novels, restore, route, timeline
 from novel_platform.storage.changelog import Change
 from novel_platform.storage.models import ChangeRecord
 
@@ -45,7 +45,10 @@ def rewind(root: Path, novel_id: str, turn_ids: Iterable[str], shared: Iterable[
         mine, theirs = _changes_of(s, set(turn_ids)), _changes_of(s, set(shared))
         entries = changelog.entries(conn, [c for c, undone_by in mine.items() if not undone_by])
         others = changelog.entries(conn, [c for c, undone_by in theirs.items() if not undone_by])
-        kept = restore.put_back(conn, files, entries)
+        tables = {e["tbl"] for e in entries}
+        with timeline.anchored(s, tables), route.steady(s, tables) as notes:
+            kept = restore.put_back(conn, files, entries)
+        kept += notes
         kept += restore.still_there(conn, files, others, _SHARED)
         changelog.forget(conn, [*mine, *(u for u in mine.values() if u)])
         return restore.named(conn, files, kept, entries + others)

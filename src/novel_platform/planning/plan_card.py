@@ -53,7 +53,7 @@ def roster(root: Path, novel_id: str, card_id: str) -> dict:
     """规划这张卡要对照的名单，是这张卡开始之前的样子：
     {"settings": [{label, ref, line}], "people": [{label, name, ref, text, lines, resources: [他的资源名]}]}。"""
     with novels.session(root, novel_id) as s:
-        view = setting_view.read(s, setting_view.PLAN, timeline.before_card(s, card_id))
+        view = setting_view.read(s, setting_view.PLAN, timeline.before_card(card_id))
         lines_of = lines.lines_by_person(s)
     named = labels([*view.entries, *view.systems, *view.people])
     people_refs = {p["ref"] for p in view.people}

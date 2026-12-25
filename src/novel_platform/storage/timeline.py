@@ -8,6 +8,8 @@
 
 import sys
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -64,11 +66,12 @@ def precedes(place: Place | None, here: Place) -> bool:
 
 @dataclass(frozen=True)
 class Moment:
-    """问设定“那时候是什么样”时的那时候。只用下面两个常量、两个函数造：写某一章之前、写完它之后是两种问法，
+    """问设定“那时候是什么样”时的那时候。只用下面两个常量、三个函数造：写某一章之前、写完它之后是两种问法，
     不让调用方自己加一减一。"""
 
     kind: str
     chapter_id: str | None = None
+    card_id: str | None = None
 
 
 OPENING = Moment("opening")  # 故事开场，第 1 章还没开始
@@ -91,11 +94,9 @@ def so_far(s: Session) -> Moment:
     return after_chapter(chapters[-1][1]) if chapters else OPENING
 
 
-def before_card(s: Session, card_id: str) -> Moment:
-    """这张卡开始之前：排在它前面的最后一章之后；前面没有章就是开场。"""
-    order = Timeline(s)
-    earlier = set(order.approved_before(card_id))
-    return next((after_chapter(c) for card, c in reversed(order.chapters) if card in earlier), OPENING)
+def before_card(card_id: str) -> Moment:
+    """这张卡开头：前面的卡写完的章里发生的都算，自己的一件都不算。卡里还没有章也能问。"""
+    return Moment("before", card_id=card_id)
 
 
 class Timeline:
@@ -164,9 +165,9 @@ class Timeline:
             return (sys.maxsize,)
         if moment == OPENING:
             return (0, -1)
-        place = self.chapter(moment.chapter_id)
+        place = self.place(moment.card_id, moment.chapter_id)
         if place is None:
-            raise NotFound("找不到这一章")
+            raise NotFound("找不到这张故事卡" if moment.card_id else "找不到这一章")
         return place.at if moment.kind == "before" else (*place.at[:2], 1)
 
     def approved_before(self, card_id: str) -> list[str]:
@@ -186,7 +187,7 @@ def let_go(s: Session, chapter_ids: list[str], card_id: str | None = None) -> No
     if card_id is not None:
         going.add(ids.make_ref("card", card_id))
     hanging, lost = defaultdict(list), defaultdict(list)
-    for model in (LineRecord, Seed, SettingChange):
+    for model in _ANCHORED:
         for row in s.scalars(select(model).where((model.lost_order > 0) | model.chapter_id.in_(chapter_ids))):
             if row.chapter_id is not None:
                 hanging[ids.make_ref("chapter", row.chapter_id)].append(row)
@@ -206,6 +207,32 @@ def let_go(s: Session, chapter_ids: list[str], card_id: str | None = None) -> No
         for row, order in moving:
             row.lost_after, row.lost_order = kept, order
             lost[kept].append(row)
+
+
+_ANCHORED = (LineRecord, Seed, SettingChange)
+
+
+@contextmanager
+def anchored(s: Session, tables: set[str]) -> Iterator[None]:
+    """倒着还原改动时包在外面，tables 是动到哪几张表。恢复一次“删掉某章”，它上面的事会接回当时的前一章后面，
+    而那一章可能后来也删了：接的地方没了的，照还原之前的先后，改接在前一个还在的地方后面。"""
+    if not tables & {m.__tablename__ for m in (Chapter, Card, *_ANCHORED)}:
+        yield
+        return
+    before = Timeline(s)
+    was = {row.id: place.at for m in _ANCHORED for row in s.scalars(select(m)) if (place := before.place_of(row))}
+    yield
+    s.expire_all()
+    there = Timeline(s)._anchors
+    lost = [row for m in _ANCHORED for row in s.scalars(select(m).where(m.chapter_id.is_(None), m.lost_order > 0))]
+    stray = [row for row in lost if row.lost_after not in there]
+    for row in sorted(stray, key=lambda r: was.get(r.id, (0, 0, 0))):
+        at = was.get(row.id, (0, 0, 0))
+        row.lost_after = [a for a, place in before._anchors.items() if a in there and place.at <= at][-1]
+        row.lost_order = 1 + max(
+            (x.lost_order for x in lost if x is not row and x.lost_after == row.lost_after), default=0
+        )
+    s.flush()
 
 
 # ---- 开一个事务读一样东西的简便入口 ----

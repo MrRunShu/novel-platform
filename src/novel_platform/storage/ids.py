@@ -1,5 +1,5 @@
 """对象 id：卷、故事卡、章、变化（Shift）、单元、线、线记录、伏笔、关键事实、知情条目，设定的种类、条目、小规则、人物、
-人物的一项、变化，表单、作者说过的话共用一个空间，全书任何两个现存对象的 id 都不同。
+人物的一项、变化，表单、作者说过的话，阶段、步、问题、卷纲里的大事共用一个空间，全书任何两个现存对象的 id 都不同。
 这样引用 "类型:id" 里的 id 本身就能定位对象，类型只是给人和解析看的。
 """
 
@@ -20,6 +20,7 @@ from novel_platform.storage.models import (
     EntryRule,
     Fact,
     Form,
+    Issue,
     Kind,
     Knowing,
     Line,
@@ -28,8 +29,11 @@ from novel_platform.storage.models import (
     Seed,
     SettingChange,
     Shift,
+    Stage,
+    Step,
     Unit,
     Volume,
+    VolumeDebt,
 )
 
 ID_LEN = 12  # 所有对象 id 的位数，全项目只在这里定义
@@ -56,6 +60,10 @@ _MODELS = (
     SettingChange,
     Form,
     AuthorNote,
+    Stage,
+    Step,
+    Issue,
+    VolumeDebt,
 )
 
 

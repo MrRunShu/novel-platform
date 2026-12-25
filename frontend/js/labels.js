@@ -650,6 +650,10 @@ export const REWIND = {
     manner: "办事方式", identity: "身份和经历", stance: "立场", last_resort: "底牌", secret: "秘密", power: "力量体系里的哪一项", delta: "增减的数量",
     words: "原话", rule: "整理成的规则", edge: "规则的边界", candidates: "候选", halves: "说了一半的话", by: "谁填的", choice: "选中的",
     asked: "问过几次", left_to_ai: "是不是交给 AI", mode: "怎么问", paused: "停着没有", pending: "正在问的问题",
+    position: "从哪一步开始", event: "变故", choice_why: "为什么这么选", options: "没选的选项", done: "办成没有", result: "结果", situation: "新情况",
+    situation_good: "新情况有利还是不利", natural: "自然后果的理由", natural_ok: "就这样", event_short: "变故的短句", choice_by: "谁选的",
+    premise: "梗概", lead_in: "中间的事", lead_in_ask: "中间的事怎么办", est_chapters: "预计章数", stage_id: "所在阶段", story: "章纲",
+    suggestion: "建议", quote: "原句", about: "牵涉的东西", shape: "走势", plan: "这一卷兑现还是留给后面", paid_card_id: "在哪张故事卡兑现",
   },
 };
 

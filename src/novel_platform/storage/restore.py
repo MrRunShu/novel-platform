@@ -24,12 +24,18 @@ _POSITIONS = {
     "entry_rules": "entry_id",
 }
 _SHELF_TABLES = ("volumes", "cards")
+# 路线图、卷纲上程序自己用的格子：谁改过、登记过没有、和前面对不对得上
+_BOOKKEEPING = {
+    "touched", "unconfirmed", "describe_dirty", "registered", "follows", "seen", "based_on", "out_of_date", "story_synced",
+    "lineup", "old_names",
+}  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
-_NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapshot", "ai_touched"}
+_NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapshot", "ai_touched", *_BOOKKEEPING}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
-_SILENT = {"position", "updated_at", "entered", "ai_touched", "marks"}
+_SILENT = {"position", "updated_at", "entered", "ai_touched", "marks", "lost_after", "lost_order", *_BOOKKEEPING}
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
-_VIEW_ONLY = {"seen_chapters", "jobs"}  # 只记“看过”、“干到哪了”，不算挂在章、卡下面的东西
+# 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“看过”、“干到哪了”、步对应哪几章、查出的问题
+_VIEW_ONLY = {"seen_chapters", "jobs", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
 _COPIES = {"bundle", "check", "snapshot", "marks"}
@@ -37,6 +43,15 @@ _COPIES = {"bundle", "check", "snapshot", "marks"}
 _CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "snapshot", "people")
 _ROWS_WITH_BODY = ("line_records", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
+
+# 阶段只是分界，撤掉以后里面的步归前一个；这张卡只剩它一个时不能撤，步会没有地方放
+_ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.card_id = it.card_id
+    AND steps.draft_of IS it.draft_of WHERE it.id = {} AND NOT EXISTS (SELECT 1 FROM stages AS other
+    WHERE other.card_id = it.card_id AND other.draft_of IS it.draft_of AND other.id <> it.id) LIMIT 1"""
+
+# 一步的变化、用到的东西是它自己的一部分，重新登记、改名都会换掉：步没了就跟着没，不拦也不单问。
+# 它们提到的人和设定仍然算「还在别处用着」
+_PARTS = {"step_changes": "step_id", "step_uses": "step_id"}
 
 BODY = "正文"  # 清单里章正文那一项的 column
 CHANGED = "后来又改过"
@@ -137,6 +152,8 @@ def _insert(conn: sqlite3.Connection, table: str, row: dict) -> None:
 def _user_of(conn: sqlite3.Connection, table: str, obj_id: str, mentions: bool) -> tuple[str, tuple[str, dict]] | None:
     """还有哪一行指着它：(说法, (表, 主键))。先看外键（挂在它下面的），mentions 为真再看 JSON 格子里提到的 id（含 "类型:id"）。
     obj_id 是带引号的字面量。"""
+    if table == "stages" and (left := conn.execute(_ONLY_STAGE.format(obj_id)).fetchone()):
+        return ATTACHED, ("steps", {"id": left[0]})
     bare = obj_id.strip("'")
     by_key, by_mention = [], []
     for (other,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
@@ -145,7 +162,8 @@ def _user_of(conn: sqlite3.Connection, table: str, obj_id: str, mentions: bool) 
         columns = conn.execute(f'PRAGMA table_info("{other}")').fetchall()
         key = row_json([c[1] for c in columns if c[5]])
         itself = f' AND "id" IS NOT {obj_id}' if other == table else ""
-        links = [f'"{k[3]}" = {obj_id}' for k in conn.execute(f'PRAGMA foreign_key_list("{other}")') if k[2] == table]
+        keys = conn.execute(f'PRAGMA foreign_key_list("{other}")').fetchall()
+        links = [f'"{k[3]}" = {obj_id}' for k in keys if k[2] == table and _PARTS.get(other) != k[3]]
         lists = [c[1] for c in columns if c[2].upper() == "JSON" and c[1] not in _COPIES]
         texts = [f'"{c}" LIKE \'%{before}{bare}"%\'' for c in lists for before in ('"', ":")]
         for tests, queries in ((links, by_key), (texts, by_mention)):
@@ -259,7 +277,12 @@ class _Rows:
                 column = _POSITIONS[table]
                 self.groups |= {(table, row[column]) for row in (e["old"], e["new"]) if row}
             {"i": self._created, "u": self._updated, "d": self._deleted}[e["op"]](table, e)
+        self.kept[:] = [k for k in self.kept if not self._went_along(k)]
         self._renumber()
+
+    def _went_along(self, item: dict) -> bool:
+        owner = _PARTS.get(item["table"])
+        return bool(owner) and read_row(self.conn, "steps", {"id": f"'{item['key'][owner]}'"}) is None
 
     def _set(self, table: str, key: dict, column: str, literal: str) -> None:
         try:

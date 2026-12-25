@@ -20,6 +20,10 @@
   shelf    卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后）
   timeline 故事的先后和全书第几章（现算）；章被删时，挂在上面的事接到前一章后面
   volumestore、cardstore、chapterstore  卷、故事卡、章各自的格子；章的正文文件在 chapterstore
+  volumes  卷纲的十一格和读者盼着的大事
+  route    剧情路线图：阶段、步、每步的变化、步对应哪几章；手里有什么、哪几步受影响由它算。
+           route_graph 读和算、route_order 先后、route_cells 格子，只给它用
+  issues   查出来的问题和作者怎么处理的
   mdsections  卡、卷、章的文字怎么读怎么改、怎么称呼（纯函数）
   checks   几种对象共用的格子校验
   refs     内容引用（ref）的解析，按种类读、写

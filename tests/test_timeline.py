@@ -197,7 +197,7 @@ def test_promote_demote_and_delete_volume_keep_every_card_chapter_row_and_chapte
     before = texts()
     made = shelf.promote(tmp_path, nid, cards["甲"], "甲卷")
     assert texts() == before and timeline.chapter_numbers(tmp_path, nid)[chapters["甲"]] == 1
-    shelf.demote(tmp_path, nid, made)
+    shelf.demote(tmp_path, nid, made, confirm=True)
     assert texts() == before and cardstore.read_card(tmp_path, nid, cards["甲"])["volume_id"] is None
     assert [x["id"] for x in shelf.story_order(tmp_path, nid)] == [cards["甲"], volume, cards["丙"]]
 

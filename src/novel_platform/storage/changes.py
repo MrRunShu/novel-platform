@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, transcript
+from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, route, timeline, transcript
 from novel_platform.storage.changelog import TURN, UNDO, Change
 from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import ChangeRecord, ChatSession
@@ -128,6 +128,7 @@ def undo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) ->
     """撤销一次改动。返回 {done, lost, kept}，后两个是清单（形状见 restore）：
     lost 是后来又改过、一撤就没了的；kept 是撤不回去、会留着的（比如新建的人物已经被别处用到）。
     有任何一项而 confirm 为假时什么都不动，done 为假；confirm 为真照做，lost 里的也盖回去。撤完还能用 redo 恢复。
+    路线图上的步要从后往前撤：这次加的步后来被另一次改动拿掉了，先撤那一次；恢复反过来。
     撤不了的（主要改的那样东西已经删了、还被别处用着、放不回去）报 InvalidInput，说清原因。"""
     return _reverse(root, novel_id, change_id, confirm, back=False)
 
@@ -147,6 +148,8 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             row = _row(s, change_id)
             if back != bool(row.undone_by):
                 raise InvalidInput("这次改动没有撤销过" if back else "这次改动已经撤销过了")
+            if other := changelog.out_of_turn(conn, change_id, back=back):
+                raise InvalidInput(f"先{verb}{'前' if back else '后'}面那次「{other}」：两次动的是同样几步")
             # 撤销自己也记成一次改动；恢复就是把那次撤销倒回去，倒完它就没用了
             taken_back = None if back else Change(UNDO, "user", f"撤销：{row.summary}", row.target)
             source = row.undone_by if back else change_id
@@ -154,7 +157,10 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             with changelog.scope(taken_back):
                 if taken_back:
                     changelog.ensure_row(conn)
-                kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
+                tables = {e["tbl"] for e in entries}
+                with timeline.anchored(s, tables), route.steady(s, tables) as notes:
+                    kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
+                kept += notes
             kept = restore.named(conn, files, kept, entries)
             _check_target(row.target, kept, verb)
             if kept and not confirm:

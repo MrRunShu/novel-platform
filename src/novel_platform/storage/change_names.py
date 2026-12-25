@@ -17,6 +17,8 @@ LABELS = {
     "facts": "事实", "knowings": "谁知道了什么", "author_marks": "作者标记",
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
     "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化",
+    "stages": "阶段", "steps": "剧情路线图的一步", "step_chapters": "步和章的对应", "step_changes": "一步带来的变化",
+    "step_uses": "一步用到的东西", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
 }  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
@@ -33,6 +35,9 @@ _NAME_COLUMNS = {
     "characters": "name",
     "form_slots": "title",
     "author_notes": "words",
+    "stages": "name",
+    "issues": "text",
+    "volume_debts": "text",
 }
 # 名字要带上所属对象的表：表 -> [(指向对象的列, 对象的表)]，和自己这一列
 _OWNED = {
@@ -44,12 +49,19 @@ _OWNED = {
     "line_entries": ([("line_id", "lines"), ("record_id", "line_records")], None),
     "line_records": ([], "text"),
     "knowings": ([("fact_id", "facts")], "who"),
+    "step_chapters": ([("step_id", "steps"), ("chapter_id", "chapters")], None),
+    "step_changes": ([("step_id", "steps")], "name"),
+    "step_uses": ([("step_id", "steps")], None),
+    "volume_cells": ([("volume_id", "volumes")], None),
 }
 _REF_TABLES = {
     "entry": "entries",
     "person": "characters",
     "item": "person_items",
     "outline": "volumes",
+    "volume": "volumes",
+    "stage": "stages",
+    "step": "steps",
     "card": "cards",
     "chapter": "chapters",
 }
@@ -100,6 +112,8 @@ class _Names:
             return ""
         if table == "cards":
             return _short(mdsections.card_title(row["body"] or ""))
+        if table == "steps":
+            return _short(row["event"] or row["choice"])
         if table == "volumes":
             return mdsections.volume_label(row["name"])
         if table in _NAME_COLUMNS:

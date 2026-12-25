@@ -723,3 +723,23 @@ def test_writes_inside_session_with_files_land_together_and_read_their_own_chapt
         cardstore.set_card_endpoint(tmp_path, nid, card, "终点")
     assert chapterstore.read_chapter(tmp_path, nid, chapter)["body"] == "第一稿。"
     assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == "终点"
+
+
+def test_redoing_a_chapter_removal_after_its_neighbour_went_too(tmp_path, nid):
+    """恢复“删掉第 3 章”时，它上面的记录要接的第 2 章已经删了：改接在第 1 章后面，位置读得出，撤回去还在第 3 章。"""
+    card = builders.card(tmp_path, nid)
+    one, two, three, _four = (builders.chapter(tmp_path, nid, card) for _ in range(4))
+    line = builders.line(tmp_path, nid)
+    lines.add_record(tmp_path, nid, line, "第三章的事", chapter_id=three)
+    with changes.recording(tmp_path, nid, who="user") as gone:
+        chapterstore.delete_chapter(tmp_path, nid, card, three)
+    changes.undo(tmp_path, nid, gone.id)
+    chapterstore.delete_chapter(tmp_path, nid, card, two)
+
+    assert changes.redo(tmp_path, nid, gone.id) == DONE
+
+    [record] = lines.read_line(tmp_path, nid, line)["records"]
+    assert (record["chapter_no"], record["chapter_gone"]) == (1, True)
+    assert changes.undo(tmp_path, nid, gone.id) == DONE
+    [record] = lines.read_line(tmp_path, nid, line)["records"]
+    assert (record["chapter_id"], record["chapter_gone"]) == (three, False) and one

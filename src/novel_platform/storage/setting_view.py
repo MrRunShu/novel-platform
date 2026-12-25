@@ -94,29 +94,36 @@ def read(s: Session, who: str, moment: Moment, items_of: list[str] | None = None
         raise InvalidInput("不知道是给谁看的")
     if moment == LATEST and who != AUTHOR:
         raise InvalidInput("给 AI 看的设定必须说清是哪一章的")
-    return _Reading(s, who, moment, items_of).settings()
+    said, items = _columns(SettingChange), _columns(PersonItem)
+    if items_of is not None:
+        items = items.where(PersonItem.person_id.in_([ids.id_of(ref) for ref in items_of]))
+        wanted = items.with_only_columns(PersonItem.id)
+        said = said.where(or_(SettingChange.item_id.is_(None), SettingChange.item_id.in_(wanted)))
+    return _Reading(s, who, moment, Timeline(s), said, items).settings()
+
+
+def in_hand(s: Session, order: Timeline, moment: Moment) -> dict[str, list[dict]]:
+    """规划看到的，那时候各人有的能力、状态、资源、关系 {人物引用: Settings.people 里的 items}。只要这些时用它，不用读整份设定。
+    order 是同一个事务里已经建好的 Timeline。"""
+    of_items = SettingChange.item_id.is_not(None) | (SettingChange.field == setting_changes.BORN)
+    said = _columns(SettingChange).where(of_items)
+    return _Reading(s, PLAN, moment, order, said, _columns(PersonItem)).in_hand()
 
 
 class _Reading:
-    def __init__(self, s: Session, who: str, moment: Moment, items_of: list[str] | None) -> None:
-        self.s, self.who, self.moment = s, who, moment
-        self.items = _columns(PersonItem)
-        self.said = _columns(SettingChange)
-        if items_of is not None:
-            self.items = self.items.where(PersonItem.person_id.in_([ids.id_of(ref) for ref in items_of]))
-            wanted = self.items.with_only_columns(PersonItem.id)
-            self.said = self.said.where(or_(SettingChange.item_id.is_(None), SettingChange.item_id.in_(wanted)))
-        self.order = Timeline(s)
-        self._sort_changes()
+    def __init__(self, s: Session, who: str, moment: Moment, order: Timeline, said, items) -> None:
+        """said、items 是要读哪些变化、人物的哪些项的查询。"""
+        self.s, self.who, self.moment, self.order, self.items = s, who, moment, order, items
+        self._sort_changes(said)
 
-    def _sort_changes(self) -> None:
+    def _sort_changes(self, said) -> None:
         until = self.order.until(self.moment)
         during = after_chapter(self.moment.chapter_id) if self.moment.chapter_id else self.moment
         appeared = self.order.until(during)
         self.changes = defaultdict(list)  # (谁的 id, 哪一栏) -> 那时候已经发生、点过头的变化，按先后
         self.waiting = defaultdict(list)  # 谁的 id -> 没点头的、没填位置的变化里他该看到的
         self.unborn = set()  # 那时候还没有的条目、小规则、人物的 id
-        rows = list(self.s.execute(self.said.order_by(SettingChange.created)))
+        rows = list(self.s.execute(said.order_by(SettingChange.created)))
         if self.who == AUTHOR:
             for change in rows:
                 if change.state or change.place == setting_changes.UNSET:
@@ -144,7 +151,22 @@ class _Reading:
         people = self._visible(select(Character).order_by(Character.created))
         if self.who == WRITE:
             entries = [(row, cells) for row, cells in entries if row.kind_id != kinds.SECRET]
-        self.names = {fields.ref_of(row): cells["name"] for row, cells in [*entries, *people]}  # 这一方看得到的
+        self._name_things([*entries, *people])
+        rules, items = self._rules(), self._items()
+        return Settings(
+            [self._entry(row, cells, rules[row.id]) for row, cells in entries],
+            [{**self._thing(row, cells), "kind": "人物", "items": items[row.id]} for row, cells in people],
+            self.systems,
+        )
+
+    def in_hand(self) -> dict[str, list[dict]]:
+        people = self._visible(select(Character).order_by(Character.created))
+        self._name_things(people)
+        items = self._items()
+        return {fields.ref_of(row): items[row.id] for row, _ in people}
+
+    def _name_things(self, visible: list[tuple[Entry | Character, dict]]) -> None:
+        self.names = {fields.ref_of(row): cells["name"] for row, cells in visible}  # 这一方看得到的
         self.exists = {
             ids.make_ref(kind, obj_id): name
             for kind, model in ((fields.ENTRY, Entry), (fields.PERSON, Character))
@@ -154,12 +176,6 @@ class _Reading:
         self.systems = [
             {"ref": f"system:{x['id']}", "kind": "力量体系", **self._system(x)} for x in stored.get("systems", [])
         ]
-        rules, items = self._rules(), self._items()
-        return Settings(
-            [self._entry(row, cells, rules[row.id]) for row, cells in entries],
-            [{**self._thing(row, cells), "kind": "人物", "items": items[row.id]} for row, cells in people],
-            self.systems,
-        )
 
     def _visible(self, statement) -> list[tuple[Entry | Character, dict]]:
         """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，写章和检查看到的是改之前的。"""
