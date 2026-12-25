@@ -360,7 +360,7 @@ def read_line(root: Path, novel_id: str, line_id: str) -> dict:
 
 
 def lines_before_chapter(root: Path, novel_id: str, chapter_id: str, uses: list[dict]) -> list[dict]:
-    """写章要看的线：uses 是这一章计划里的 [{line_id, note, closes_line}]（closes_line 老数据可能没有，缺了是假）。
+    """写章要看的线：uses 是这一章计划里的 [{line_id, note, closes_line}]。
     每条线给 {name, note, closes_line, records}，
     records 只含位置严格在这一章之前（timeline.precedes）的已确认记录，位置不明的手动记录不发
     （{text, note_marks: node_note 写成的一句话, label, chapter_no, card_name, volume_name}）。
@@ -387,7 +387,7 @@ def lines_before_chapter(root: Path, novel_id: str, chapter_id: str, uses: list[
             {
                 "name": line["name"],
                 "note": use["note"],
-                "closes_line": use.get("closes_line", False),
+                "closes_line": use["closes_line"],
                 "records": earlier,
             }
         )
@@ -407,7 +407,7 @@ def resolve_uses(root: Path, novel_id: str, uses: list[dict]) -> list[dict]:
             "serial": rows[u["line_id"]].serial,
             **{f: getattr(rows[u["line_id"]], f) for f in FLAG_FIELDS},
             "note": u["note"],
-            "closes_line": u.get("closes_line", False),
+            "closes_line": u["closes_line"],
             "state": rows[u["line_id"]].state,
         }
         for u in uses

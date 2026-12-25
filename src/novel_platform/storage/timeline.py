@@ -18,7 +18,6 @@ from novel_platform.errors import NotFound
 from novel_platform.storage import cardstore, chapterstore, ids, mdsections, novels
 from novel_platform.storage.models import Card, Chapter, LineRecord, Seed, SettingChange, Volume
 
-UNNAMED_VOLUME = "未命名的卷"
 _BOOK = "book"
 _UNCOUNTED = (cardstore.PENDING_NEW, cardstore.PENDING_REJECTED)
 
@@ -55,11 +54,6 @@ def chapter_label(chapter_no: int) -> str:
 def book_chapter_label(chapter_no: int) -> str:
     """ "全书第 N 章"：和卡里的"第 N 章"摆在一起看时用；没有章号是空串。"""
     return f"全书第 {chapter_no} 章" if chapter_no else ""
-
-
-def volume_label(name: str) -> str:
-    """要单独称呼一卷时怎么叫：只用名字，不写"第几卷"；没起名的叫"未命名的卷"。"""
-    return name or UNNAMED_VOLUME
 
 
 def precedes(place: Place | None, here: Place) -> bool:

@@ -767,7 +767,6 @@ export const ABILITIES = {
     name: "能力与规则",
     badge: "AI 提的，等你确认",
     changed: "能力与规则",
-    introChanged: "力量体系介绍",
     rejectLabel: "拒绝这条能力与规则建议",
     // 随"让 AI 搭／写"那句话一起发给 AI 的补充说明：让它走提议、别直接改
     note: { label: "能力与规则", text: "请先用 read_abilities 看现状，再用 propose_abilities 把修改提给我确认；不要用 edit_content 直接改。" },
@@ -833,6 +832,13 @@ export const CHAT_SESSIONS = {
   flowSaved: "已存下", // 稿里作者存下的那一版
 };
 
+// 聊天里"已改"那一行的撤销和恢复；清单的写法和退回共用 REWIND
+export const UNDO = {
+  undone: "已撤销",
+  undo: { go: "撤销", title: "撤销这次改动？", lost: "下列内容在这次改动之后又修改过，撤销后将被覆盖（可恢复）：", kept: "下列内容不会撤销：" },
+  redo: { go: "恢复", title: "恢复这次改动？", lost: "下列内容在撤销之后又修改过，恢复后将被覆盖：", kept: "下列内容不会恢复：" },
+};
+
 // 聊天里的退回、分叉
 export const REWIND = {
   rewind: "退回到这里",
@@ -844,22 +850,18 @@ export const REWIND = {
   keptTitle: "有几处没有退",
   keptText: "别的改动都撤掉了，下面这些保留现在的样子：",
   ok: "知道了",
-  line: (table, name, column, reason) => `${table}${name ? `「${name}」` : ""}${column ? `的${column}` : ""}：${reason}`,
+  line: (label, name, column, reason) => `${label}${name ? `「${name}」` : ""}${column ? `的${column}` : ""}：${reason}`,
+  by: (reason, name) => `${reason}（${name}）`,
   times: (line, n) => `${line}（${n} 处）`,
-  otherTable: "书里的内容",
   otherColumn: "一项内容",
-  tables: {
-    books: "书的信息", volumes: "卷", cards: "故事卡", chapters: "章", shifts: "状态变化", units: "故事单元", docs: "设定",
-    factions: "派系", people: "人物", person_states: "人物状态", resources: "资源", resource_changes: "资源变化", lines: "线",
-    line_records: "线上记录", line_entries: "记录挂的线", seeds: "伏笔", facts: "事实", knowings: "谁知道了什么", author_marks: "作者标记",
-    flow: "固定步骤的进度",
-  },
   columns: {
     正文: "正文", title: "标题", name: "名字", body: "内容", content: "内容", text: "内容", outline: "卷纲", tone: "基调", idea: "想法",
     status: "状态", state: "采纳状态", intro: "介绍", tags: "标签", role: "作用", note: "说明", what: "埋了什么", plan_close: "打算在哪收",
     who: "谁", place: "地点", goal: "目标", conflict: "冲突", outcome: "结果", plant: "埋下的东西", why: "理由", value: "值", item: "项目",
     task: "本章任务", end_state: "章末情形", endpoint: "终点", needs: "需要的设定", line_id: "挂的线", line_ids: "涉及的线", lines: "挂的线",
     card_id: "所在故事卡", chapter_id: "所在章", abilities: "能力与规则", world_done: "补完过的步骤",
+    happened: "发生在", links: "关联", later: "以后的打算", spare: "备用", hinders: "会不会拦住主角", tier: "档位", main: "主要归属", others: "其他归属",
+    manner: "办事方式", identity: "身份和经历", stance: "立场", last_resort: "底牌", secret: "秘密", power: "力量体系里的哪一项", delta: "增减的数量",
   },
 };
 

@@ -343,7 +343,7 @@ def test_join_doc_empty_and_intro_only_and_people_only():
     assert docs.join_doc("", [{"name": "甲", "tags": [], "body": "x"}]) == "## 甲\n\nx\n"
 
 
-# ---- add_person / set_person / delete_object ----
+# ---- add_person / set_person ----
 
 
 def test_add_person_appends_to_end_and_returns_id(tmp_path, nid):
@@ -432,35 +432,6 @@ def test_set_person_missing_is_not_found_and_rename_collision_rejected(tmp_path,
     assert [p["name"] for p in people_of(tmp_path, nid, f)] == ["林风", "陈玄", "空人"]
 
 
-def test_delete_person_closes_the_gap_in_order(tmp_path, nid):
-    f = fid(tmp_path, nid)
-    docs.write_faction(tmp_path, nid, f, CANONICAL)
-    first = people_of(tmp_path, nid, f)[0]["id"]
-    docs.delete_object(tmp_path, nid, "person", first)
-    docs.add_person(tmp_path, nid, f, {"name": "尾巴"})
-    assert [p["name"] for p in people_of(tmp_path, nid, f)] == ["陈玄", "空人", "尾巴"]
-    with db.session(tmp_path, nid) as s:
-        assert [p.position for p in s.get(Faction, f).people] == [1, 2, 3]
-    with pytest.raises(NotFound):
-        docs.delete_object(tmp_path, nid, "person", first)
-
-
-def test_delete_faction_deletes_its_people_by_foreign_key_cascade(tmp_path, nid):
-    f = fid(tmp_path, nid)
-    docs.write_faction(tmp_path, nid, f, CANONICAL)
-    docs.delete_object(tmp_path, nid, "faction", f)
-    with db.session(tmp_path, nid) as s:
-        assert s.query(Person).count() == 0 and s.get(Faction, f) is None
-
-
-def test_delete_doc_and_wrong_kind(tmp_path, nid):
-    made = docs.create_doc(tmp_path, nid, "魔法", "火系", "x", CATS)
-    with pytest.raises(NotFound):
-        docs.delete_object(tmp_path, nid, "faction", made["id"])
-    docs.delete_object(tmp_path, nid, "doc", made["id"])
-    assert named(tmp_path, nid, "火系") is None
-
-
 # ---- 对象 id：全书唯一 ----
 
 
@@ -545,17 +516,6 @@ def test_ref_of_the_wrong_kind_or_missing_object_is_not_found(tmp_path, nid):
 def test_parse_ref_rejects_name_based_and_malformed_refs(bad):
     with pytest.raises(InvalidInput):
         refs.parse_ref(bad)
-
-
-def test_delete_ref_of_each_object_kind(tmp_path, nid):
-    f = fid(tmp_path, nid)
-    person = docs.add_person(tmp_path, nid, f, {"name": "甲"})
-    doc = docs.create_doc(tmp_path, nid, "魔法", "火系", "x", CATS)
-    for ref in (f"person:{person['id']}", f"doc:{doc['id']}", f"faction:{f}"):
-        refs.delete_ref(tmp_path, nid, ref, CATS)
-        assert not refs.ref_exists(tmp_path, nid, ref, CATS)
-        with pytest.raises(NotFound):
-            refs.delete_ref(tmp_path, nid, ref, CATS)
 
 
 # ---- check_name：设定名、派系名和类别名共用 ----
@@ -647,8 +607,6 @@ def test_unassigned_cannot_get_an_intro_be_deleted_or_duplicated(tmp_path, nid):
         docs.write_faction(tmp_path, nid, un["id"], "介绍\n\n## 罗兰\n标签：主角\n\n商人")
     with pytest.raises(InvalidInput):  # 只改介绍的路径也走同一处校验
         docs.write_faction(tmp_path, nid, un["id"], docs.faction_text_with_intro(tmp_path, nid, un["id"], "x"))
-    with pytest.raises(InvalidInput):
-        docs.delete_object(tmp_path, nid, docs.FACTION, un["id"])
     with pytest.raises(InvalidInput):
         docs.create_faction(tmp_path, nid, docs.UNASSIGNED, UN_CATS)  # 其他派系不得叫这个名字
 

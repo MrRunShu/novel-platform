@@ -9,14 +9,7 @@ from fastapi.testclient import TestClient
 from test_chat import ASK_QUESTION, CONFIRM, DOC, DOC_ID, EDIT, QCARD, make, new_card
 
 from novel_platform.app import create_app
-from novel_platform.storage import docs, files, undo
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
+from novel_platform.storage import docs, files
 
 
 def _url(nid, session_id, tail=""):
@@ -76,7 +69,7 @@ def test_edit_shows_up_as_changed_in_overview_and_can_be_undone(tmp_path):
     assert changed["ref"] == DOC
     listed = client.get(f"/api/novels/{nid}/overview").json()["changes"]
     assert changed["change_id"] in [c["change_id"] for c in listed]
-    assert client.post(f"/api/novels/{nid}/undo/{changed['change_id']}").status_code == 200
+    assert client.post(f"/api/novels/{nid}/changes/{changed['change_id']}/undo").status_code == 200
     assert docs.get_doc(tmp_path, nid, DOC_ID)["text"] == "原来的总纲"
 
 

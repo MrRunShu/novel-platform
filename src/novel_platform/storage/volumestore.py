@@ -63,12 +63,6 @@ def write_outline(root: Path, novel_id: str, volume_id: str, text: str) -> None:
         volume_row(s, volume_id).outline = text
 
 
-def delete_outline(root: Path, novel_id: str, volume_id: str) -> None:
-    """只用来撤销"第一次创建的卷纲"；本来就没有不算错。"""
-    with novels.session(root, novel_id) as s:
-        volume_row(s, volume_id).outline = ""
-
-
 def read_volume_console(root: Path, novel_id: str, volume_id: str) -> dict:
     """卷控制台里作者填的格子 {idea, tone, line_ids}（touched 是后台标记，不出库）。"""
     with novels.session(root, novel_id) as s:

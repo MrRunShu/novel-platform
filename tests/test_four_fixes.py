@@ -10,15 +10,8 @@ from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, describe_errors
 from novel_platform.llm.parsing import parse_card_plan
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, changes, checks, mdsections, novels, shelf, undo
+from novel_platform.storage import cardplan, cardstore, changes, checks, mdsections, novels, shelf
 from novel_platform.storage.models import Card
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 def _card_row(root, nid, card_id):
@@ -130,16 +123,6 @@ def test_with_section_replaces_appends_and_keeps_other_sections():
         )
         == "新"
     )
-
-
-def test_an_old_snapshot_without_a_body_still_restores(tmp_path):
-    svc, nid, card, _ = _replan_book(tmp_path, [plan_reply(3, 故事="全新的故事")])
-    svc.plan_card_chapters(nid, card)
-    with novels.session(tmp_path, nid) as s:
-        row = s.get(Card, card)
-        row.snapshot = {k: v for k, v in row.snapshot.items() if k != "body"}
-    svc.reject(nid, card)  # 旧快照没有正文：不报错，正文留在规划后的样子
-    assert mdsections.section_text(cardstore.read_card(tmp_path, nid, card)["body"], "故事介绍") == "全新的故事"
 
 
 # ---- 4. 规划失败的原因 ----

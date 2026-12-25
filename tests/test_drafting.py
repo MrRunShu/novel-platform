@@ -148,7 +148,7 @@ def test_a_draft_is_saved_verbatim_once_and_can_be_undone(tmp_path):
 
     kept = [m["data"] for m in chat_history(svc, nid, "world")["messages"] if m.get("event") == "draft"]
     assert kept == [draft]  # 刷新页面后稿子还在
-    changes.undo_change(svc.root, nid, changed["change_id"], svc.categories)
+    changes.undo(svc.root, nid, changed["change_id"])
     assert refs.read_ref(svc.root, nid, ref, svc.categories) == ""
 
 

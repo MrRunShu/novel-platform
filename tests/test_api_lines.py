@@ -487,15 +487,18 @@ def test_docs_people_carry_line_ids_resource_count_and_stance(env):
     assert held["id"] != spent["id"] and person["name"] == "罗兰"
 
 
-def test_undoing_a_created_person_clears_the_cards_reference_to_them(env):
+def test_a_created_person_already_used_elsewhere_cannot_be_undone(env):
     c = env.client
     made = c.post(f"{env.base}/docs/{env.faction}/people", json={"name": "新人", "body": "x"}).json()
     c.put(f"{env.base}/cards/{CA}/console", json={"people": [made["id"], env.person]})
     c.post(f"{env.base}/people/{made['id']}/states", json={"item": "立场", "value": "中立"})
-    assert c.post(f"{env.base}/undo/{made['change_id']}").status_code == 200
-    card = c.get(f"{env.base}/cards/{CA}").json()
-    assert card["people"] == [env.person]
-    assert c.get(f"{env.base}/people/{made['id']}/sheet").status_code == 404
+    refused = c.post(f"{env.base}/changes/{made['change_id']}/undo", json={"confirm": True})
+    assert (
+        refused.status_code == 400
+        and "不能撤销：人物「新人」下面还挂着别的东西（人物状态「新人 · 立场」）" in refused.json()["detail"]
+    )
+    assert made["id"] in c.get(f"{env.base}/cards/{CA}").json()["people"]
+    assert c.get(f"{env.base}/people/{made['id']}/sheet").status_code == 200
 
 
 # ---- 控制台 ----

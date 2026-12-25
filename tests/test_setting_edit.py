@@ -315,7 +315,7 @@ def test_everything_ai_wrote_in_one_message_is_rewound(tmp_path, nid, do):
     town = _town(tmp_path, nid)
     hero = builders.character(tmp_path, nid)
     before = do(setting_view.read, AUTHOR, LATEST)
-    with turns.during(nid, "s", "t"):
+    with turns.during("s", "t"):
         kind = do(kinds.create, "菜谱")
         dish = builders.entry(tmp_path, nid, kind, "鱼汤", rules=["要热"], pending=True)
         do(setting_edit.propose, town, {"name": "新名"}, rules=["新规矩"])
@@ -331,7 +331,7 @@ def test_everything_ai_wrote_in_one_message_is_rewound(tmp_path, nid, do):
 
 
 def test_things_the_author_built_on_are_kept_and_named_when_rewinding(tmp_path, nid, do):
-    with turns.during(nid, "s", "t"):
+    with turns.during("s", "t"):
         north = builders.entry(tmp_path, nid, kinds.FACTION, "北线车队")
         hero = builders.character(tmp_path, nid, "岑野")
         oil = do(characters.add_item, hero[7:], "资源", "油", OPENING)
@@ -358,7 +358,7 @@ def test_a_change_stays_with_the_chapter_text_the_author_edited(tmp_path, nid, d
     hero = builders.character(tmp_path, nid)
     arm = "item:" + do(characters.add_item, hero[7:], "状态", "手", OPENING, value="好的")
     card = builders.card(tmp_path, nid)
-    with turns.during(nid, "s", "t"):
+    with turns.during("s", "t"):
         chapter = builders.chapter(tmp_path, nid, card, "他断了手。")
         do(setting_changes.add, arm, "now", chapter, value="断了", pending=True)
     chapterstore.finish_chapter(tmp_path, nid, card, chapter, "章", "他真的断了手。")

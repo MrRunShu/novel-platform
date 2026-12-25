@@ -34,17 +34,10 @@ from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import abilities, ability_proposal, changes, state, undo
+from novel_platform.storage import abilities, ability_proposal, changelog, changes, novels, state
 from novel_platform.storage.files import stamp
 
 SECOND_EDIT = ("edit_content", {"ref": DOC, "new_text": "再改一次", "summary": "二"})
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 def wait_until(check, timeout=10.0):
@@ -249,9 +242,13 @@ def test_history_says_whether_a_change_can_still_be_undone(tmp_path):
     def change():
         return next(m for m in chat_history(svc, nid)["messages"] if m.get("event") == "changed")["data"]
 
-    assert change()["undoable"] is True
-    changes.undo_change(tmp_path, nid, change()["change_id"], svc.categories)
-    assert change()["undoable"] is False
+    change_id = change()["change_id"]
+    assert (change()["undoable"], change()["undone"]) == (True, False)
+    changes.undo(tmp_path, nid, change_id)
+    assert (change()["undoable"], change()["undone"]) == (True, True)  # 撤掉的样子，还能恢复
+    with novels.session(tmp_path, nid) as s:
+        changelog.forget(novels.raw_connection(s), [change_id])  # 太早，清理掉了
+    assert (change()["undoable"], change()["undone"]) == (False, False)
 
 
 # ---- 上下文压缩 ----

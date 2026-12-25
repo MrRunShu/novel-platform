@@ -16,7 +16,7 @@ class InvalidInput(NovelPlatformError):
 
 
 class BookVersionError(NovelPlatformError):
-    """这本书的库和现在的软件对不上：版本太旧、太新，或升级没做成。消息里写清是哪一种、书有没有被改动。"""
+    """这本书打不开：库坏了或是空的，版本太旧、太新，或升级没做成。消息给作者看，写清是哪一种。"""
 
 
 # ---- LLM / Agent ----

@@ -136,7 +136,7 @@ def test_create_doc(tmp_path, nid):
     assert "category" not in out and made["category"] == "世界设定" and made["text"] == "魔力来自月亮"
     log = changes.read_changes(tmp_path, nid)
     assert [r["ref"] for r in log] == [out["ref"]] and log[0]["change_id"] == out["change_id"]
-    changes.undo_change(tmp_path, nid, out["change_id"], CATS)
+    changes.undo(tmp_path, nid, out["change_id"])
     assert "魔法体系" not in listed(tmp_path, nid)
 
 
@@ -146,7 +146,7 @@ def test_create_faction_empty_and_with_intro(tmp_path, nid):
     assert out["ref"] == f"faction:{entry['id']}" and entry["kind"] == "faction" and entry["text"] == ""
     create(tmp_path, nid, "faction", "角色设计", "商会", "靠买卖周旋")
     assert listed(tmp_path, nid)["商会"]["text"] == "靠买卖周旋\n"
-    changes.undo_change(tmp_path, nid, out["change_id"], CATS)
+    changes.undo(tmp_path, nid, out["change_id"])
     assert "中立派系" not in listed(tmp_path, nid)
 
 
@@ -156,7 +156,7 @@ def test_create_person_with_tags_returns_person_ref(tmp_path, nid):
     assert out["ref"] == f"person:{person['id']}" and out["id"] == person["id"] and out["kind"] == "person"
     assert person == {"id": person["id"], "name": "阿明", "tags": ["主角", "少年"], "body": "爱吃面"}
     assert [r["ref"] for r in changes.read_changes(tmp_path, nid)] == [out["ref"]]
-    changes.undo_change(tmp_path, nid, out["change_id"], CATS)
+    changes.undo(tmp_path, nid, out["change_id"])
     assert listed(tmp_path, nid)["主角派系"]["people"] == []
 
 
@@ -179,7 +179,7 @@ def test_create_category_with_first_doc(tmp_path, nid):
     }
     assert made["category"] == "地理"
     assert changes.read_changes(tmp_path, nid)[0]["ref"] == out["ref"]
-    changes.undo_change(tmp_path, nid, out["change_id"], CATS)
+    changes.undo(tmp_path, nid, out["change_id"])
     assert "地理" not in {d["category"] for d in docs.list_docs(tmp_path, nid, CATS)}  # 撤销后不留空大类
     # 新大类建成后，里面能继续建设定
     create(tmp_path, nid, "category", None, "地理", first_doc={"name": "大陆", "text": "x"})

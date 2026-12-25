@@ -8,7 +8,7 @@ import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
 import { loadNovels } from "./stores/novel.js";
 import { streamPost } from "./stream.js";
 
-// 一个对话（一个 session）的全部状态和动作：还原历史、发送、回答卡、撤销、停止。
+// 一个对话（一个 session）的全部状态和动作：还原历史、发送、回答卡、撤销和恢复、停止。
 // 回复在后端跑完，页面只是读它：还原时发现还在回复（busy），就显示"正在回复"和停止按钮，隔一会儿重取历史直到完成。
 // where() 返回当前 {novelId, scope, sessionId}：sessionId 是对话本身（属于书，换页面不变），scope 是作者此刻在哪个页面（随页面变，每次发话都带给后端，决定 AI 有哪些工具）；
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
@@ -16,10 +16,10 @@ import { streamPost } from "./stream.js";
 // 开书的固定步骤：flow 是最近一次 step 事件的内容，不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
 // 固定流程起草的每一版稿是消息（flow_draft）：live 是"流程现在停着等作者存的就是这一版"，同一范围出了新版或流程往下走了就变假；
 // saved 是"作者点存下（采纳）存的就是这一版"。
-// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、flow_draft（固定流程的一版稿）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
-// "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
-// undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）
-export const changeRow = (verb, what, changeId, undoPath = "") => ({ kind: "change", verb, what, changeId, undoPath, state: "applied", busy: false, reason: "" });
+// 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、flow_draft（固定流程的一版稿）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销、可恢复）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
+// "已改 / 已新建"那一行：聊天事件和页面（写完一章、按批注改）放进来的都是这个形状。
+// state：applied 能撤销、undone 撤掉了能恢复、fixed 不能撤（没有记录，或太早已经清掉）
+export const changeRow = (verb, what, changeId) => ({ kind: "change", verb, what, changeId, state: "applied", busy: false, reason: "" });
 
 // 这张卡名下模型提的线记录、资源变化、新线候选还在等确认：聊天里一行，点它去线库确认；三个数都是 0 就没有这一行。
 // 数目由 GET …/cards/<卡>/proposals 现算（见 suggestionSession），这是生成这一行的唯一一处
@@ -83,11 +83,11 @@ export function useChatSession(where, handlers) {
     messages.value = messages.value.filter((m) => m !== row);
   };
 
-  // undoable 为假：这次改动现在撤不了（撤过了、又被改过、服务重启过），不给撤销按钮
-  const fixedUnless = (d, row) => (d.undoable === false ? { ...row, state: "fixed" } : row);
+  // 当场收到的事件没有 undoable、undone 两项，就是能撤；取历史时后端按现状补上
+  const stateOf = (d) => (d.undoable === false ? "fixed" : d.undone ? "undone" : "applied");
   const rowOf = {
-    changed: (d) => fixedUnless(d, changeRow("已改", hideRefs(d.summary), d.change_id)),
-    node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
+    changed: (d) => ({ ...changeRow("已改", hideRefs(d.summary), d.change_id), state: stateOf(d) }),
+    node_created: (d) => ({ ...changeRow("已新建", createdWhat(d), d.change_id), state: stateOf(d) }),
     book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名题材、聊完的站：没有撤销
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
@@ -123,7 +123,7 @@ export function useChatSession(where, handlers) {
   const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.label].join(" → ") });
 
   function fromHistory(m) {
-    if (m.role === "user") return { kind: "user", uuid: m.uuid, rewindable: m.rewindable, text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
+    if (m.role === "user") return { kind: "user", uuid: m.uuid, text: m.text, quote: m.quote, modifier: m.modifier, passed: m.passed };
     if (m.role === "assistant") return { kind: "ai", uuid: m.uuid, text: m.text };
     if (m.event === "skill_read") return skillNote(m.data);
     if (m.event in thinkRows) return thinkRows[m.event](m.data);
@@ -399,19 +399,25 @@ export function useChatSession(where, handlers) {
     return run(row.request);
   }
 
-  async function undo(row) {
+  // 撤销；已经撤销的恢复回来。后来又改过、或有东西会留下时后端先不动，返回清单 {lost, kept} 给作者看，确定后带 confirm 再来；做成了返回 null
+  async function flip(row, confirm = false) {
+    const undone = row.state === "undone";
     Object.assign(row, { busy: true, reason: "" });
     try {
-      await api("POST", row.undoPath || `/novels/${encodeURIComponent(where().novelId)}/undo/${encodeURIComponent(row.changeId)}`);
-      row.state = "undone";
+      const { novelId } = where();
+      const path = `/novels/${encodeURIComponent(novelId)}/changes/${encodeURIComponent(row.changeId)}/${undone ? "redo" : "undo"}`;
+      const { done, lost, kept } = await api("POST", path, { confirm });
+      if (!done) return { lost, kept };
+      row.state = undone ? "applied" : "undone";
       handlers.changed();
+      return null;
     } catch (e) {
-      // 后端对"找不到"只回一个编号，没有说明；重新打开页面后撤销过的行会再出现，多半是这种情况
-      row.reason = e.status === 404 ? "这次改动已经撤销过了，或者找不到记录" : errorText(e);
+      row.reason = errorText(e);
+      return null;
     } finally {
       row.busy = false;
     }
   }
 
-  return { messages, busy, stopping, summarized, flow, add, remove, load, send, step, answer, retry, undo, stop, leave, rewind, fork };
+  return { messages, busy, stopping, summarized, flow, add, remove, load, send, step, answer, retry, flip, stop, leave, rewind, fork };
 }

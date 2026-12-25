@@ -25,6 +25,18 @@ def make(tmp_path, model=None):
     return svc, nid, cid, chapters
 
 
+# 重新规划前的样子：只有终点有内容
+SNAPSHOT = {
+    "endpoint": "旧终点",
+    "body": "# 旧卡",
+    "planned_at": "",
+    "planned_inputs": "",
+    "seeds": {"seeds": [], "closings": []},
+    "ledger": {"facts": [], "knowings": []},
+    **{name: [] for name in ("units", "chapters", "shifts", "planned_resources", "candidate_lines")},
+}
+
+
 def set_pending(tmp_path, nid, cid, pending, snapshot=None):
     with novels.session(tmp_path, nid) as s:
         card = s.get(Card, cid)
@@ -127,13 +139,12 @@ def test_every_user_edit_route_accepts_the_card(tmp_path, name, before):
 
 def test_an_edit_the_backend_rejects_does_not_accept_and_keeps_the_replan_snapshot(tmp_path):
     client, _, nid, cid, _ = make_client(tmp_path)
-    snapshot = {"endpoint": "旧终点", "chapters": [], "shifts": []}
-    set_pending(tmp_path, nid, cid, "replan", snapshot)
+    set_pending(tmp_path, nid, cid, "replan", SNAPSHOT)
     refused = client.put(url(nid, cid), json={"body": "   "})  # 空白的卡纲写不进去
     assert refused.status_code == 422
     assert pending_of(tmp_path, nid, cid) == "replan"
     with novels.session(tmp_path, nid) as s:
-        assert s.get(Card, cid).snapshot == snapshot
+        assert s.get(Card, cid).snapshot == SNAPSHOT
     assert client.post(url(nid, cid, "/reject")).status_code == 200  # 拒绝重新规划仍然能还原
     assert pending_of(tmp_path, nid, cid) == ""
     assert cardstore.read_card(tmp_path, nid, cid)["endpoint"] == "旧终点"
@@ -141,13 +152,12 @@ def test_an_edit_the_backend_rejects_does_not_accept_and_keeps_the_replan_snapsh
 
 def test_editing_the_idea_of_a_replan_card_does_not_accept_and_rejecting_still_restores(tmp_path):
     client, _, nid, cid, _ = make_client(tmp_path)
-    snapshot = {"endpoint": "旧终点", "chapters": [], "shifts": []}
-    set_pending(tmp_path, nid, cid, "replan", snapshot)
+    set_pending(tmp_path, nid, cid, "replan", SNAPSHOT)
     console = url(nid, cid, "/console")
     assert client.put(console, json={"idea": "我换个想法"}).status_code == 200
     assert pending_of(tmp_path, nid, cid) == "replan"
     with novels.session(tmp_path, nid) as s:
-        assert s.get(Card, cid).snapshot == snapshot
+        assert s.get(Card, cid).snapshot == SNAPSHOT
     assert client.post(url(nid, cid, "/reject")).status_code == 200
     assert cardstore.read_card(tmp_path, nid, cid)["endpoint"] == "旧终点"
 

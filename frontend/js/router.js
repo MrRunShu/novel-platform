@@ -21,10 +21,6 @@ const routes = [
   // 故事卡页只有一个：没有 :card 是新故事卡（建在哪一卷里写在 ?volume=，不写就不属于任何卷）。卡不跟着卷走，地址里没有卷
   { path: "/n/:id/card/new", component: Card, meta: { bare: true } },
   { path: "/n/:id/card/:card", component: Card, meta: { bare: true } },
-  // 旧地址（卡前面带着卷）：聊天记录、收藏里还有，跳到新地址
-  { path: "/n/:id/card/:vol/new", redirect: (to) => ({ path: `/n/${to.params.id}/card/new`, query: { ...to.query, volume: to.params.vol } }) },
-  { path: "/n/:id/card/:vol/:card", redirect: (to) => ({ path: `/n/${to.params.id}/card/${to.params.card}`, query: to.query }) },
-  { path: "/n/:id/enter-volume", redirect: (to) => `/n/${to.params.id}` },
   { path: "/:rest(.*)*", redirect: "/", meta: { fallback: true } },
 ];
 

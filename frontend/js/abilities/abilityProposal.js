@@ -8,7 +8,7 @@ import { addNote, chat, postToChat, refreshSuggestions } from "../stores/chat.js
 // AI 提的、等作者确认的能力与规则修改：从库现算（GET …/abilities/proposal），不靠聊天历史，所以刷新后还在。
 // 聊天里的"✦ AI 建议"卡和能力与规则页顶部是同一份，各自用这个函数，采纳、拒绝后靠 chat.suggestTick 一起重取。
 // enabled() 为假（不是世界观的对话）就不取。handlers.changed()：设定正文或结构变了，页面要重新取。
-// 采纳后在世界观的聊天里放"已改"行（结构一条、概述一条，各自可撤销）；页面顶部那对按钮（PendingActions）和聊天卡都走 settle。
+// 采纳后在世界观的聊天里放"已改"行（结构和概述算一次改动，一起撤）；页面顶部那对按钮（PendingActions）和聊天卡都走 settle。
 const enc = encodeURIComponent;
 
 export function useAbilityProposal(novelId, enabled, handlers) {
@@ -31,9 +31,7 @@ export function useAbilityProposal(novelId, enabled, handlers) {
 
   function settle({ verb, result }) {
     if (verb === "accept") {
-      const { structure, overview } = result;
-      if (structure) postToChat(novelId(), "world", changeRow("已改", L.changed, structure.change_id, `${base()}/undo/${enc(structure.change_id)}`));
-      if (overview) postToChat(novelId(), "world", changeRow("已改", L.introChanged, overview.change_id));
+      postToChat(novelId(), "world", changeRow("已改", L.changed, result.change_id));
     }
     handlers.changed();
     refreshSuggestions();

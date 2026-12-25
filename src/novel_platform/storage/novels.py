@@ -6,15 +6,15 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cache
 from pathlib import Path
 
 from langgraph.checkpoint.sqlite import SqliteSaver
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import BookVersionError, InvalidInput, NotFound
-from novel_platform.storage import db, kinds, turns
+from novel_platform.storage import changelog, db, filewrites, kinds
 from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
 
@@ -55,19 +55,18 @@ def _dir(root: Path, novel_id: str) -> Path:
 
 
 def novel_dir(root: Path, novel_id: str) -> Path:
-    """检查这本小说存在（目录里有 book.db），并返回目录"""
+    """检查这本小说存在（目录里有 book.db）、现在的软件打得开，并返回目录。
+    读写这个目录都要先过这一关：版本对不上的书报 BookVersionError，里面任何文件都不碰。"""
     d = _dir(root, novel_id)
     if not (d / db.DB_FILE).is_file():
         raise NotFound("找不到这本小说")
+    db.engine_for(root, novel_id)
     return d
 
 
 def get_book(s: Session, novel_id: str) -> Book:
-    """库里的书对象；book.db 里没有这一行（库是空的或没初始化）按不存在算。"""
-    row = s.get(Book, novel_id)
-    if row is None:
-        raise NotFound("找不到这本小说")
-    return row
+    """库里的书对象。每本书的库里都有这一行，没有的在打开时就拒绝了（db）。"""
+    return s.get_one(Book, novel_id)
 
 
 def get_meta(root: Path, novel_id: str) -> dict:
@@ -80,9 +79,12 @@ def create(root: Path, title: str) -> str:
     root.mkdir(parents=True, exist_ok=True)
     novel_id = uuid.uuid4().hex
     _dir(root, novel_id).mkdir()
-    with db.session(root, novel_id) as s:  # 第一次打开就建出 book.db
+
+    def first_rows(s: Session) -> None:
         s.add(Book(id=novel_id, title=title.strip(), created=now()))
         kinds.seed(s)
+
+    db.create(root, novel_id, first_rows)
     return novel_id
 
 
@@ -152,38 +154,91 @@ def session(root: Path, novel_id: str) -> Iterator[Session]:
         yield s
 
 
+_files: ContextVar[filewrites.FileWrites | None] = ContextVar("files", default=None)  # 正开着的那一份
+
+
+def files(root: Path, novel_id: str) -> filewrites.BookFiles:
+    """读这本书目录里的文件。在 session_with_files 里面时，登记了要改的按改后的算。"""
+    directory = novel_dir(root, novel_id)
+    outer = _files.get()
+    return outer if outer is not None and outer.directory == directory else filewrites.BookFiles(directory)
+
+
+@contextmanager
+def session_with_files(root: Path, novel_id: str) -> Iterator[tuple[Session, filewrites.FileWrites]]:
+    """同 session，另给一份 FileWrites：里面登记的章文件改动和库一起成、一起退，断电也一样（见 filewrites.py）。
+
+    里面再调别的存储函数（它们自己开 session、session_with_files），都并进这一个事务：要么全成，要么全不成。
+    其中一个自己出错又被接住的，只退回它那一次。全程拿着 file_lock 和库的写锁，里面别做慢事、别调模型。"""
+    outer = files(root, novel_id)
+    if isinstance(outer, filewrites.FileWrites):
+        with outer.part(), db.session(root, novel_id) as s:
+            raw_connection(s)  # 保存点现在就开：登记文件时记的账也在里面
+            yield s, outer
+        return
+    directory = outer.directory
+
+    def settle() -> None:
+        if filewrites.unfinished(directory):
+            with db.session(root, novel_id) as s:
+                filewrites.settle(directory, raw_connection(s))
+
+    with file_lock:
+        settle()  # 上一次出错后没能放回去的（文件一直被占用），动别的之前再试一次
+        try:
+            with db.transaction(root, novel_id) as conn:
+                writes = filewrites.FileWrites(directory, conn.connection.driver_connection)
+                token = _files.set(writes)
+                try:
+                    with db.session(root, novel_id) as s:
+                        yield s, writes
+                finally:
+                    _files.reset(token)
+                writes.apply()
+        except BaseException:
+            settle()
+            raise
+        filewrites.finish(directory)
+
+
+def raw_connection(s: Session) -> sqlite3.Connection:
+    """这个会话底下的 sqlite3 连接，和会话在同一个事务里。"""
+    return s.connection().connection.driver_connection
+
+
 @contextmanager
 def checkpoints(root: Path, novel_id: str, filename: str):
-    """打开这本小说的一个断点库，给 LangGraph 的 SqliteSaver 用。flow.db 的改动要能跟着退回，打开时装上触发器。"""
+    """打开这本小说的一个断点库，给 LangGraph 的 SqliteSaver 用。flow.db 的改动要能跟着退回，打开时装上触发器。
+    flow.db 里没有 changes 表，所以先在 book.db 里给现在这次改动留一行：退回时按那里的句子找到它。"""
+    if filename == FLOW_DB and changelog.current() is not None:
+        with session(root, novel_id) as s:
+            changelog.ensure_row(raw_connection(s))
     # check_same_thread=False：LangGraph 可能在别的线程里跑节点；同一时刻只有一个线程在用它。
     conn = sqlite3.connect(novel_dir(root, novel_id) / filename, check_same_thread=False)
     try:
         if filename == FLOW_DB:
             SqliteSaver(conn).setup()  # 全新的库还没有表，先建出来才装得上
-            conn.execute(turns.LOG_DDL)
-            turns.arm(conn)
+            for ddl in changelog.LOG_DDL:
+                conn.execute(ddl)
+            changelog.arm(conn, book=False)
         yield conn
     finally:
         conn.close()
 
 
 def list_all(root: Path) -> list[dict]:
+    """全部的书，按创建时间。版本对不上、打不开的书只有 {novel_id, title, created_at, problem}：
+    problem 是给作者看的原因，title 读不到就是文件夹名，created_at 是空串。"""
     out = []
     for entry in root.iterdir() if root.is_dir() else []:
         if entry.name.startswith(_DELETING) or not _ID.fullmatch(entry.name):
             continue
         try:
             meta = get_meta(root, entry.name)
-        except NotFound:  # 目录里没有库，或库里没有书那一行：不是一本书
+        except NotFound:  # 目录里没有库：不是一本书
             continue
-        except (
-            InvalidInput,
-            BookVersionError,
-            OSError,
-            sqlite3.Error,  # 对版本时直接用 sqlite3 读，不是库文件的报在这里
-            SQLAlchemyError,
-        ) as exc:  # 库打不开、坏了、版本对不上：跳过，不让一本书拖垮整个列表；记一笔，不然这本书只是悄悄不见
-            _log.warning("书架跳过了打不开的书 %s：%s", entry.name, exc)
-            continue
+        except BookVersionError as exc:
+            title = db.peek_title(root, entry.name) or entry.name
+            meta = {"title": title, "created_at": "", "problem": str(exc)}
         out.append({"novel_id": entry.name, **meta})
     return sorted(out, key=lambda n: n["created_at"])

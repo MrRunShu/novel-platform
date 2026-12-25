@@ -2,7 +2,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useChatSession } from "../chatSession.js";
 import { useCardHandover } from "../cardHandover.js";
 import { chatItems, recordOf, stillLive } from "../flowRows.js";
-import { CHAT_SESSIONS, LABELS, REQUESTS, REWIND } from "../labels.js";
+import { CHAT_SESSIONS, LABELS, REQUESTS, REWIND, UNDO } from "../labels.js";
 import { worldRoute } from "../nodes.js";
 import { latestOnly } from "../latest.js";
 import { setPassed, shownCards, track } from "../passedCards.js";
@@ -308,17 +308,30 @@ export default {
         forking = false;
       }
     }
-    // 没退的清单：同样的话并成一行
-    const keptLines = computed(() => {
-      if (chat.rewound?.novelId !== props.novelId) return [];
+    // 后端给的清单（没退的、会丢的、会留下的）写成一行一条，同样的话并成一行
+    function listed(items) {
       const counts = new Map();
-      for (const k of chat.rewound.kept) {
+      for (const k of items) {
         const column = k.column && (REWIND.columns[k.column] ?? REWIND.otherColumn);
-        const line = REWIND.line(REWIND.tables[k.table] ?? REWIND.otherTable, k.name, column, k.reason);
+        const reason = k.by ? REWIND.by(k.reason, k.by) : k.reason;
+        const line = REWIND.line(k.label, k.name, column, reason);
         counts.set(line, (counts.get(line) ?? 0) + 1);
       }
       return [...counts].map(([line, n]) => (n > 1 ? REWIND.times(line, n) : line));
-    });
+    }
+    const keptLines = computed(() => (chat.rewound?.novelId === props.novelId ? listed(chat.rewound.kept) : []));
+    // ---- 撤销、恢复一处改动 ----
+    const flipping = ref(null); // 正在问"撤了会丢这些，确定吗"：{row, words, lost: [行], kept: [行]}
+    async function flip(row) {
+      const words = UNDO[row.state === "undone" ? "redo" : "undo"];
+      const asked = await session.flip(row);
+      if (asked) flipping.value = { row, words, lost: listed(asked.lost), kept: listed(asked.kept) };
+    }
+    async function confirmFlip() {
+      const { row } = flipping.value;
+      flipping.value = null;
+      await session.flip(row, true);
+    }
     const closeKept = () => (chat.rewound = null);
     const viewing = ref(null); // 正在看哪条回复发给模型的内容：{requestId, turn}
     const look = (row) => {
@@ -416,7 +429,7 @@ export default {
       nextTick(toBottom);
     }
 
-    const { messages, busy, stopping, summarized, undo, retry, stop } = session;
+    const { messages, busy, stopping, summarized, retry, stop } = session;
     // 开书的固定步骤：收到过 step 事件以事件为准，否则用页面给的（刷新后）。
     // 流程还没启动时用页面给的第一问顶替：步骤条和"跳过这一步"从空对话起就在。走完换成"进入整卷"的链接
     // 这一页是不是开书自己的页面：只看范围不够，线库页范围也是 world。
@@ -469,7 +482,7 @@ export default {
     const greet = computed(() => props.opening && settled.value && untouched.value);
     // 空对话的第一句：当前步的固定问题（流程已启动用流程的，没启动用总览给的第一问）
     const greeting = computed(() => (props.flow ? props.flow.question : props.openingQuestion?.question) || CHAT_SESSIONS.openingBook);
-    return { R: REQUESTS, W: REWIND, rewinding, askRewind, confirmRewind, fork, keptLines, closeKept, viewing, look, found, chatSessions, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, greeting, stepNow, actionable, worldRoute, docBrief, saveBar, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, undo, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
+    return { R: REQUESTS, W: REWIND, U: UNDO, flipping, flip, confirmFlip, rewinding, askRewind, confirmRewind, fork, keptLines, closeKept, viewing, look, found, chatSessions, LA, stopping, stoppingText: LABELS.stopping, summarizedText: LABELS.summarized, summarized, emptyText, untouched, greet, greeting, stepNow, actionable, worldRoute, docBrief, saveBar, press, L: CHAT_SESSIONS, chatSessionsCurrent: computed(() => !!sessionOf(chatSessions.currentId)), messages, items, suggestions, ability, abilityShown, questionsShown, writeShown, waiting, single, handoverDisabled, suggest, busy, retry, stop, list, onScroll, hold, send, onHandover, locked, replyTo };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -488,7 +501,7 @@ export default {
               <span v-for="(n, i) in it.m.notes" :key="i" class="bubble__quote">{{ LA.line(n.label, n.text) }}</span>{{ it.m.text }}
             </div>
             <span v-if="it.m.uuid && !busy" class="turn__acts turn__acts--me">
-              <button v-if="it.m.rewindable !== false" type="button" class="turn__act" @click="askRewind(it.m)">{{ W.rewind }}</button>
+              <button type="button" class="turn__act" @click="askRewind(it.m)">{{ W.rewind }}</button>
               <button type="button" class="turn__act" @click="fork(it.m)">{{ W.fork }}</button>
             </span>
           </div>
@@ -515,8 +528,8 @@ export default {
           <div v-else-if="it.m.kind === 'change'" class="row" :class="{ 'row--undone': it.m.state === 'undone' }">
             <div class="row__line">
               <router-link v-if="it.m.to && it.m.state !== 'undone'" class="row__text row__text--link" :to="it.m.to">{{ it.m.verb }}：{{ it.m.what }}</router-link>
-              <span v-else class="row__text">{{ it.m.state === 'undone' ? '已撤销' : it.m.verb }}：{{ it.m.what }}</span>
-              <button v-if="it.m.state === 'applied'" type="button" class="row__undo" :disabled="it.m.busy" @click="undo(it.m)">撤销</button>
+              <span v-else class="row__text">{{ it.m.state === 'undone' ? U.undone : it.m.verb }}：{{ it.m.what }}</span>
+              <button v-if="it.m.state !== 'fixed'" type="button" class="row__undo" :disabled="it.m.busy" @click="flip(it.m)">{{ it.m.state === 'undone' ? U.redo.go : U.undo.go }}</button>
             </div>
             <p v-if="it.m.reason" class="row__reason">{{ it.m.reason }}</p>
           </div>
@@ -543,6 +556,10 @@ export default {
       <ConfirmDialog v-if="rewinding" :title="W.askTitle" :message="W.askText" :confirm-label="W.confirm" warm :busy="rewinding.busy" :error="rewinding.error" @confirm="confirmRewind" @cancel="rewinding = null" />
       <ConfirmDialog v-if="keptLines.length" :title="W.keptTitle" :message="W.keptText" :confirm-label="W.ok" cancel-label="" @confirm="closeKept" @cancel="closeKept">
         <ul class="kept-list"><li v-for="line in keptLines" :key="line">{{ line }}</li></ul>
+      </ConfirmDialog>
+      <ConfirmDialog v-if="flipping" :title="flipping.words.title" :confirm-label="flipping.words.go" warm @confirm="confirmFlip" @cancel="flipping = null">
+        <template v-if="flipping.lost.length"><p class="dialog__text">{{ flipping.words.lost }}</p><ul class="kept-list"><li v-for="line in flipping.lost" :key="line">{{ line }}</li></ul></template>
+        <template v-if="flipping.kept.length"><p class="dialog__text">{{ flipping.words.kept }}</p><ul class="kept-list"><li v-for="line in flipping.kept" :key="line">{{ line }}</li></ul></template>
       </ConfirmDialog>
       <RequestView v-if="viewing" :novel-id="novelId" :session="chatSessions.currentId" :request-id="viewing.requestId" :turn="viewing.turn" @close="viewing = null" />
     </section>`,

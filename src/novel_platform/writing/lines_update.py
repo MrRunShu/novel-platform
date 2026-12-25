@@ -2,7 +2,7 @@
 作者在线库页、人物页采纳或拒绝才算数。仿 annotate.py：拼输入、调模型、写盘都在 propose_updates 一处。
 
 propose_for_chapter 是对外的一个入口：写完一章和章页上的"重试"都走它；失败不挡写章，原因记在章上（chapters.update_error）。
-propose_updates 自己保证"要么全落库、要么一条都不留"：落库中途出错就把这一章已经提出的待确认项清掉再抛出。
+propose_updates 自己保证"要么全落库、要么一条都不留"。
 """
 
 import logging
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform.errors import NotFound, NovelPlatformError
+from novel_platform.errors import NovelPlatformError
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_line_update
@@ -38,20 +38,19 @@ def _span(body: str, text: str) -> tuple[int | None, int | None]:
     return (start, start + len(text)) if start >= 0 else (None, None)
 
 
-def _candidate_ids(root: Path, novel_id: str, specs: list[dict], created: list[str]) -> dict[str, str]:
-    """新线候选 -> {线名: 线 id}。全书里已有同名的待确认线（别的卡的规划候选、上一次没确认的提议）就复用，不重复建；
-    这次新建的线 id 追加进 created，落库失败时按它清理。"""
+def _candidate_ids(root: Path, novel_id: str, specs: list[dict]) -> tuple[dict[str, str], int]:
+    """新线候选 -> ({线名: 线 id}, 新建了几条)。全书里已有同名的待确认线（别的卡的规划候选、上一次没确认的提议）就复用，不重复建。"""
     pending = {x["name"]: x["id"] for x in lines.list_lines(root, novel_id) if x["state"] == lines.PENDING}
-    ids = {}
+    ids, created = {}, 0
     for spec in specs:
         if spec["name"] not in pending:
             made = lines.create_line(
                 root, novel_id, spec["name"], spec["role"], state=lines.PENDING, **cardplan.candidate_marks(spec)
             )
-            created.append(made["id"])
+            created += 1
             pending[spec["name"]] = made["id"]
         ids[spec["name"]] = pending[spec["name"]]
-    return ids
+    return ids, created
 
 
 def _by_text(records: list[dict]) -> list[list[dict]]:
@@ -79,74 +78,58 @@ def _mark_planted_seeds(root: Path, novel_id: str, chapter_id: str, result: dict
 def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, result: dict, names: dict) -> dict:
     """校验过的提议落库，全部是待确认（计划伏笔写出来了只是把伏笔标成已埋，见 _mark_planted_seeds）。
     返回 {records, resources, lines} 各提了几条（lines 只数这次新建的）。"""
-    created: list[str] = []
-    ensured: list[str] = []
     made: dict[str, str] = {}
     close_ids = names.get("伏笔", {}).get("close", {})
-    try:
-        candidates = _candidate_ids(root, novel_id, result["new_lines"], created)
-        groups = _by_text(result["records"])
-        for group in groups:
-            first = group[0]
-            start, end = _span(body, first["text"])
-            line_ids = [
-                names["线"].get(r["line"]) or names["待批线"].get(r["line"]) or candidates[r["line"]] for r in group
-            ]
-            record = lines.add_record(
+    candidates, created = _candidate_ids(root, novel_id, result["new_lines"])
+    groups = _by_text(result["records"])
+    for group in groups:
+        first = group[0]
+        start, end = _span(body, first["text"])
+        line_ids = [
+            names["线"].get(r["line"]) or names["待批线"].get(r["line"]) or candidates[r["line"]] for r in group
+        ]
+        record = lines.add_record(
+            root,
+            novel_id,
+            line_ids[0],
+            first["text"],
+            first["note"],
+            card_id=card_id,
+            chapter_id=chapter_id,
+            start=start,
+            end=end,
+            state=lines.PENDING,
+            closes_seed_id=close_ids.get(first["closes_seed"]),
+            closes_line=first["closes_line"],
+        )
+        made.setdefault(first["text"], record["id"])
+        if len(group) > 1:
+            lines.set_entries(
                 root,
                 novel_id,
-                line_ids[0],
-                first["text"],
-                first["note"],
-                card_id=card_id,
-                chapter_id=chapter_id,
-                start=start,
-                end=end,
-                state=lines.PENDING,
-                closes_seed_id=close_ids.get(first["closes_seed"]),
-                closes_line=first["closes_line"],
+                record["id"],
+                [(i, lines.KEEP, close_ids.get(r["closes_seed"]), r["closes_line"]) for i, r in zip(line_ids, group)],
             )
-            made.setdefault(first["text"], record["id"])
-            if len(group) > 1:
-                lines.set_entries(
-                    root,
-                    novel_id,
-                    record["id"],
-                    [
-                        (i, lines.KEEP, close_ids.get(r["closes_seed"]), r["closes_line"])
-                        for i, r in zip(line_ids, group)
-                    ],
-                )
-        for c in result["resource_changes"]:
-            person_id = names["人物"][c["person"]].partition(":")[2]
-            resource_id = resources.ensure_resource(root, novel_id, person_id, c["resource"])
-            ensured.append(resource_id)
-            resources.add_change(
-                root,
-                novel_id,
-                resource_id,
-                c["kind"],
-                result=c["result"],
-                card_id=card_id,
-                chapter_id=chapter_id,
-                note=c["note"],
-                state=lines.PENDING,
-            )
-        if result.get("seed_check") and names.get("伏笔"):
-            _mark_planted_seeds(root, novel_id, chapter_id, result, names, made)
-        # 放在最后一步：前面任何一步失败时它还没做，所以账本不用回滚；对照只改 done 标记，不影响正文和线记录
-        if written := [c for c in result["knowing_check"] if c["written"]]:
-            with novels.session(root, novel_id) as s:
-                ledger.mark_done(s, chapter_id, written)
-    except Exception:
-        resources.clear_chapter_proposals(root, novel_id, chapter_id, also_resources=ensured)
-        for line_id in created:  # 没挂上记录的候选线清理不到，按这次新建的名单删
-            try:
-                lines.reject(root, novel_id, line_id)
-            except NotFound:
-                pass  # 已随记录一起清掉
-        raise
-    return {"records": len(groups), "resources": len(result["resource_changes"]), "lines": len(created)}
+    for c in result["resource_changes"]:
+        person_id = names["人物"][c["person"]].partition(":")[2]
+        resource_id = resources.ensure_resource(root, novel_id, person_id, c["resource"])
+        resources.add_change(
+            root,
+            novel_id,
+            resource_id,
+            c["kind"],
+            result=c["result"],
+            card_id=card_id,
+            chapter_id=chapter_id,
+            note=c["note"],
+            state=lines.PENDING,
+        )
+    if result.get("seed_check") and names.get("伏笔"):
+        _mark_planted_seeds(root, novel_id, chapter_id, result, names, made)
+    if written := [c for c in result["knowing_check"] if c["written"]]:
+        with novels.session(root, novel_id) as s:
+            ledger.mark_done(s, chapter_id, written)
+    return {"records": len(groups), "resources": len(result["resource_changes"]), "lines": created}
 
 
 def propose_updates(
@@ -216,7 +199,7 @@ def propose_updates(
         format_retries=2,
         block=_BLOCK,
     )
-    with saving():
+    with saving(), novels.session_with_files(root, novel_id):  # 要么全落库，要么一条都不留
         return _store(root, novel_id, card_id, chapter_id, body, result, names)
 
 

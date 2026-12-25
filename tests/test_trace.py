@@ -26,14 +26,7 @@ from novel_platform.app import create_app
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, call_failed, load_prompt
 from novel_platform.service import Service
-from novel_platform.storage import chapterstore, novels, requests, state, transcript, undo
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
+from novel_platform.storage import chapterstore, novels, requests, state, transcript
 
 
 def folder(root, nid):
@@ -240,7 +233,7 @@ def test_page_actions_go_into_the_chat_named_by_the_header(tmp_path):
     head = {"X-Chat-Session": sid}
     assert client.put(f"/api/novels/{nid}", json={"title": "改过的名字"}, headers=head).status_code == 200
     assert client.get(f"/api/novels/{nid}", headers=head).status_code == 200  # 读请求不记
-    failed = client.post(f"/api/novels/{nid}/undo/nothing?x=1", headers=head)
+    failed = client.post(f"/api/novels/{nid}/changes/nothing/undo?x=1", headers=head)
     assert failed.status_code >= 400
 
     assert files(tmp_path, nid) == []
@@ -249,7 +242,7 @@ def test_page_actions_go_into_the_chat_named_by_the_header(tmp_path):
     assert renamed["method"] == "PUT" and renamed["path"] == f"/api/novels/{nid}"
     assert json.loads(renamed["body"]) == {"title": "改过的名字"}
     assert renamed["status"] == 200 and "error" not in renamed and renamed["time"]
-    assert undone["path"] == f"/api/novels/{nid}/undo/nothing?x=1" and undone["status"] == failed.status_code
+    assert undone["path"] == f"/api/novels/{nid}/changes/nothing/undo?x=1" and undone["status"] == failed.status_code
     assert json.loads(undone["error"]) == failed.json()
 
 

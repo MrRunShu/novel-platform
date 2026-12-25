@@ -1,5 +1,6 @@
 """storage/turns.py：during 里的改动记得下、退得回；还原规则和补充规则一条条查。during 外面的改动代表作者手改。"""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -7,10 +8,23 @@ from conftest import make_service
 from sqlalchemy import select, text
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import cardstore, changes, chapterstore, db, lines, novels, seeds, shelf, turns, volumestore
-from novel_platform.storage.models import Book, Card, Line, LineRecord, TurnLog, Volume
+from novel_platform.storage import (
+    activity,
+    authors,
+    cardstore,
+    chapterstore,
+    db,
+    filewrites,
+    lines,
+    novels,
+    seeds,
+    shelf,
+    turns,
+    volumestore,
+)
+from novel_platform.storage.models import Book, Card, ChangeLog, ChangeRecord, Line, LineRecord, Volume
 
-SKIP = {"turn_log", "schema_info", "chat_sessions"}
+SKIP = {"change_log", "changes", "file_token", "schema_info", "chat_sessions"}
 
 
 @pytest.fixture
@@ -23,8 +37,10 @@ def vol(tmp_path, nid):
     return shelf.create_volume(tmp_path, nid)
 
 
+@contextmanager
 def ai(nid, turn="t1", session="s"):
-    return turns.during(nid, session, turn)
+    with activity.working(nid), turns.during(session, turn):
+        yield
 
 
 def snapshot(root, nid):
@@ -86,17 +102,15 @@ def columns_kept(kept):
 
 
 def test_only_changes_inside_during_are_logged(tmp_path, nid, vol):
-    assert turns.current() is None
     change(tmp_path, nid, Volume, vol, name="手改")
     with ai(nid):
-        assert turns.current() == ("s", "t1")
-        assert turns.busy(nid)
+        assert activity.busy(nid)
         change(tmp_path, nid, Volume, vol, name="AI 改")
-    assert not turns.busy(nid)
+    assert not activity.busy(nid)
     with db.session(tmp_path, nid) as s:
-        assert [(e.tbl, e.op, e.session_id, e.turn_id) for e in s.scalars(select(TurnLog))] == [
-            ("volumes", "u", "s", "t1")
-        ]
+        [made] = s.scalars(select(ChangeRecord))
+        assert (made.kind, made.who, made.session_id, made.turn_id) == ("turn", "ai", "s", "t1")
+        assert [(e.change_id, e.tbl, e.op) for e in s.scalars(select(ChangeLog))] == [(made.id, "volumes", "u")]
 
 
 def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, vol):
@@ -122,7 +136,7 @@ def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, v
     assert turns.rewind(tmp_path, nid, ["t1", "t2"]) == []
     assert snapshot(tmp_path, nid) == before
     with db.session(tmp_path, nid) as s:
-        assert s.scalars(select(TurnLog)).all() == []
+        assert s.scalars(select(ChangeLog)).all() == s.scalars(select(ChangeRecord)).all() == []
 
 
 def test_rewind_only_touches_the_given_turns(tmp_path, nid, vol):
@@ -146,7 +160,14 @@ def test_cell_changed_again_is_kept_and_earlier_turns_do_not_override_it(tmp_pat
     change(tmp_path, nid, Volume, vol, name="又手改")
     kept = turns.rewind(tmp_path, nid, ["t1", "t2"])
     assert kept == [
-        {"table": "volumes", "key": {"id": vol}, "column": "name", "reason": "后来又改过", "name": "又手改"}
+        {
+            "table": "volumes",
+            "key": {"id": vol},
+            "column": "name",
+            "reason": "后来又改过",
+            "label": "卷",
+            "name": "又手改",
+        }
     ]
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == "又手改"
     assert value(tmp_path, nid, Volume, vol, "tone") == ""  # 同一行没动过的格子照退
@@ -165,7 +186,16 @@ def test_new_row_with_edited_content_is_kept(tmp_path, nid):
         cid = card(tmp_path, nid)
     change(tmp_path, nid, Card, cid, body="作者改的")
     kept = turns.rewind(tmp_path, nid, ["t1"])
-    assert kept == [{"table": "cards", "key": {"id": cid}, "column": None, "reason": "后来又改过", "name": "作者改的"}]
+    assert kept == [
+        {
+            "table": "cards",
+            "key": {"id": cid},
+            "column": None,
+            "reason": "后来又改过",
+            "label": "故事卡",
+            "name": "作者改的",
+        }
+    ]
     assert value(tmp_path, nid, Card, cid, "body") == "作者改的"
 
 
@@ -240,7 +270,7 @@ def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
         chapterstore.update_chapter(tmp_path, nid, cid, chid, {"bundle": {"sections": []}})
         # 写章接口的顺序：快照、正文、标记、摘要和检查、写完后的提议
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "开宴", "AI 写", chapter_id=chid)
-        changes.mark_authors(tmp_path, nid, f"chapter:{chid}", "AI 写", "ai")
+        authors.mark(tmp_path, nid, f"chapter:{chid}", "AI 写", "ai")
         chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "摘要", "check": {"words": 3}})
         new_line = lines.create_line(tmp_path, nid, "新线", state=lines.PENDING)["id"]
         record = lines.add_record(tmp_path, nid, new_line, "AI 写", chapter_id=chid, state=lines.PENDING)["id"]
@@ -330,7 +360,7 @@ def test_row_still_referenced_inside_json_is_kept(tmp_path, nid, vol, as_ref):
         line = lines.create_line(tmp_path, nid, "AI 的线")["id"]
     change(tmp_path, nid, Volume, vol, line_ids=[f"line:{line}" if as_ref else line])
     kept = turns.rewind(tmp_path, nid, ["t1"])
-    assert [(k["table"], k["reason"]) for k in kept] == [("lines", "下面还挂着别的东西")]
+    assert [(k["table"], k["reason"]) for k in kept] == [("lines", "还在别处用着")]
     assert value(tmp_path, nid, Line, line, "name") == "AI 的线"
 
 
@@ -431,7 +461,7 @@ def test_a_failed_chapter_file_leaves_everything_for_a_retry(tmp_path, nid, monk
             else:
                 chapterstore.write_chapter_partial(tmp_path, nid, cid, "章", "AI 写", chapter_id=chid)
     written = snapshot(tmp_path, nid)
-    owner, name = (turns, "write_text") if kind == "rewrite" else (Path, "unlink")
+    owner, name = (filewrites, "write_text") if kind == "rewrite" else (Path, "unlink")
     real, calls = getattr(owner, name), []
 
     def second_fails(*args, **kwargs):

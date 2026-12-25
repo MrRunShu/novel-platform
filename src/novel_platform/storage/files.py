@@ -16,15 +16,19 @@ def read_text(path: Path) -> str:
         raise InvalidInput(f"文件不是 UTF-8 编码：{path.name}，请另存为 UTF-8") from exc
 
 
-def write_text(path: Path, text: str, exclusive: bool = False) -> None:
-    if exclusive:  # 排他创建：目标已存在就抛 FileExistsError，不覆盖
-        with open(path, "x", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        return
+def write_text(path: Path, text: str, *, durable: bool = False) -> None:
+    write_bytes(path, text.encode("utf-8"), durable=durable)
+
+
+def write_bytes(path: Path, data: bytes, *, durable: bool = True) -> None:
+    """整文件替换。durable：等数据真的落盘才返回，断电也不会留下一个空文件。"""
     fmd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
     try:
-        with os.fdopen(fmd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        with os.fdopen(fmd, "wb") as f:
+            f.write(data)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         with file_lock:  # 与 read_text 互斥；调用方已持锁时可重入
             os.replace(tmp, path)
     except BaseException:
@@ -41,8 +45,8 @@ def read_json(path: Path):
         return None
 
 
-def write_json(path: Path, data) -> None:
-    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+def write_json(path: Path, data, *, durable: bool = False) -> None:
+    write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", durable=durable)
 
 
 def now() -> str:
@@ -67,8 +71,8 @@ def stamp() -> str:
         return _last_stamp.isoformat(timespec="microseconds")
 
 
-# 整本书的 jsonl、撤销仓库会被写章线程、聊天、用户手改同时访问；
-# 它们的"读—改—写"共用这一把锁。可重入：apply_write 持锁时还会调 record_change、撤销仓库。
+# 整本书的 jsonl、章文件会被写章线程、聊天、用户手改同时访问；它们的"读—改—写"共用这一把锁。可重入。
+# 又要它又要库的写事务时，先拿它、再开事务（novels.session_with_files 就是这个顺序）：反过来会互相等。
 file_lock = threading.RLock()
 
 

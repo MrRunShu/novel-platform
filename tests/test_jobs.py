@@ -23,7 +23,7 @@ from novel_platform.jobs import Ask, Jobs
 from novel_platform.llm import client as llm
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import changes, chapterstore, turns
+from novel_platform.storage import activity, changes, chapterstore, mdsections, turns
 from novel_platform.storage import jobs as store
 from novel_platform.writing import write_chapter
 from novel_platform.writing.write_chapter import UPDATE_PENDING
@@ -159,12 +159,12 @@ def test_a_job_runs_in_the_background_and_its_progress_is_in_the_database(tmp_pa
     job = _start(svc, nid, work)
     assert job["state"] == "running" and job["owner_id"] == CARD
     _until(lambda: store.read(tmp_path, nid, job["id"])["step"] == "第一步")
-    assert turns.busy(nid)  # 有活在跑：这本书不让退回
+    assert activity.busy(nid)  # 有活在跑：这本书不让退回
     go.set()
     assert svc.jobs.wait(job["id"], 10)
     final = store.read(tmp_path, nid, job["id"])
     assert (final["state"], final["step"], final["detail"]) == ("done", "第二步", {"count": 1, "extra": "有"})
-    assert not turns.busy(nid) and svc.jobs.holder(nid, CARD) is None
+    assert not activity.busy(nid) and svc.jobs.holder(nid, CARD) is None
 
 
 def test_an_error_is_stored_with_its_reason_and_frees_the_slot(tmp_path):
@@ -219,7 +219,7 @@ def test_a_hold_occupies_while_the_request_runs_and_leaves_nothing_behind(tmp_pa
 
 def test_writes_of_the_jobs_table_are_never_logged_under_a_chat_turn(tmp_path):
     svc, nid = _book(tmp_path)
-    with turns.during(nid, "s" * 12, "t1"):
+    with turns.during("s" * 12, "t1"):
         job = _start(svc, nid, lambda job: job.progress("一步"))
         assert svc.jobs.wait(job["id"], 10)
         with svc.jobs.hold(nid, fake_id("def"), "plan", "规划章"):
@@ -230,7 +230,7 @@ def test_writes_of_the_jobs_table_are_never_logged_under_a_chat_turn(tmp_path):
 
 def test_a_chapter_mentioned_in_a_job_can_still_be_rewound(tmp_path):
     svc, nid = _book(tmp_path)
-    with turns.during(nid, "s" * 12, "t1"):
+    with turns.during("s" * 12, "t1"):
         chapter = builders.planned_chapter(tmp_path, nid, CARD, task="聊天里加的")
     job = _start(svc, nid, lambda job: job.progress(chapter_id=chapter))
     assert svc.jobs.wait(job["id"], 10)
@@ -347,7 +347,7 @@ def test_waiting_for_the_author_keeps_the_card_without_a_thread_and_survives_a_r
     svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, "概述", UPDATE]))
     row, _, _ = _ask_then_go_on(svc, nid)
     assert row["state"] == "waiting" and row["detail"]["question"]["text"] == "选哪条"
-    assert not turns.busy(nid)  # 等几天也不挡着聊天退回
+    assert not activity.busy(nid)  # 等几天也不挡着聊天退回
     again = Service(tmp_path, svc.get_model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     assert _jobs(again, nid) == [row]  # 重启不变
     with pytest.raises(InvalidInput, match="推演停在第 3 步，等你选。请先回答，或先停止推演。"):
@@ -411,7 +411,7 @@ def _write_until_held(tmp_path, *responses, hold_at=6):
     svc, nid = _book(tmp_path, model)
     job = builders.start_write(svc, nid, CARD, autosave_every=0)
     assert model.reached.wait(10)
-    held = chapterstore.parse_chapter_text(responses[0][: hold_at * STREAM_CHUNK])[1]  # 停住之前模型给出的正文
+    held = mdsections.parse_chapter_text(responses[0][: hold_at * STREAM_CHUNK])[1]  # 停住之前模型给出的正文
     # 等写章的线程把这几块都处理完、存过盘：之后它只是等着，不再动任何东西
     _until(lambda: [c["body"] for c in chapterstore.read_card_chapters(tmp_path, nid, CARD)] == [held])
     return svc, nid, model, job
@@ -438,7 +438,7 @@ def test_a_new_service_sees_the_unfinished_job_as_interrupted_and_writing_can_go
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"], seen["label"]) == (job["id"], "interrupted", "写第 1 章")
     assert "live" not in seen  # 逐字输出只在内存里，重启就没了；已写的在章里
-    assert changes.read_changes(tmp_path, nid) == []  # 没写完的章没有改动记录，也不需要撤
+    assert [c["summary"] for c in changes.read_changes(tmp_path, nid)] == ["AI 写了第 1 章"]  # 没写完也有记录，能撤
     done = builders.write(again, nid, CARD, mode="continue", chapter_id=saved["id"])  # 从中断处继续
     assert done.state == "done"
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
@@ -473,7 +473,6 @@ def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_
     assert chapter["status"] == "done" and chapter["body"] == "第一段正文。\n\n第二段正文。"
     assert chapter["update_error"] == UPDATE_PENDING, step  # 没做完的事标在章上
     [record] = changes.read_changes(tmp_path, nid)
-    assert changes.can_undo(tmp_path, nid, record["change_id"], svc.categories)  # 写完了就撤得掉
     assert store.read(tmp_path, nid, job["id"])["detail"]["change_id"] == record["change_id"]
 
     again = Service(tmp_path, lambda: FakeChat(responses=["概述", UPDATE][at - 1 :]), GUIDE, plan_guide=PLAN_GUIDE)
@@ -483,6 +482,9 @@ def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_
     assert (chapter["summary"], chapter["update_error"]) == ("概述", "")
     model.release.set()
     svc.jobs.shutdown()
+    assert [c["change_id"] for c in changes.read_changes(tmp_path, nid)] == [record["change_id"]]  # 补的也算在那一次里
+    assert again.undo_change(nid, record["change_id"])["done"]
+    assert chapterstore.read_card_chapters(tmp_path, nid, CARD) == []
 
 
 def _kill_when(tmp_path, monkeypatch, name, *responses, **start):
@@ -595,7 +597,7 @@ def test_a_chapter_that_failed_midway_leaves_a_partial_and_the_next_start_contin
     done = builders.write(svc, nid, CARD, rest=True)  # 接着来：和开始是同一个动作
     assert done.state == "done" and done.detail["wrote"] == 2
     assert [c["status"] for c in chapterstore.read_card_chapters(tmp_path, nid, CARD)] == ["done", "done"]
-    assert len(changes.read_changes(tmp_path, nid)) == 2
+    assert len(changes.read_changes(tmp_path, nid)) == 3  # 写了一半、接着写完、第二章
 
 
 # ---- 连续写几章 ----

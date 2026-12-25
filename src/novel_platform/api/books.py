@@ -17,6 +17,7 @@ from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     abilities,
     ability_proposal,
+    authors,
     booktext,
     cardplan,
     cardstore,
@@ -201,7 +202,11 @@ UserEdit = [Depends(_user_edit, scope="function")]
 
 @router.get("/novels")
 def list_novels(svc: Svc):
-    return [overview.shelf_item(svc.root, entry, svc.steps, svc.categories) for entry in novels.list_all(svc.root)]
+    """书架。打不开的书原样给出 {novel_id, title, created_at, problem}，没有进度那些项。"""
+    return [
+        entry if "problem" in entry else overview.shelf_item(svc.root, entry, svc.steps, svc.categories)
+        for entry in novels.list_all(svc.root)
+    ]
 
 
 @router.post("/novels")
@@ -366,7 +371,7 @@ def get_outline(novel_id: str, volume: str, svc: Svc):
         "text": text,
         **volumestore.read_volume_console(svc.root, novel_id, volume),
         "preview": mdsections.core_preview(text),
-        "authors": changes.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
+        "authors": authors.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
     }
 
 
@@ -408,14 +413,15 @@ def card_proposals(novel_id: str, card_id: str, svc: Svc):
 
 @router.post(_CARDS)
 def create_card(novel_id: str, body: NewCardIn, svc: Svc):
-    """作者自己写的卡，可以不属于任何卷：add_card 只建卡，改动记录要在这里补（新建的撤销就是删除）。"""
+    """作者自己写的卡，可以不属于任何卷：新建的撤销就是删除。"""
     card_id = cardstore.new_card_id(svc.root, novel_id)
-    card = shelf.add_card(
-        svc.root, novel_id, card_id, body.body, volume_id=body.volume_id, before_id=body.before_id, source="self"
-    )
     ref = refs.card_ref(card_id)
-    change_id = changes.record_change(svc.root, novel_id, ref, "user", f"新建了 {ref}", None, card["body"])
-    return {"id": card_id, "change_id": change_id}
+    with changes.recording(svc.root, novel_id, who="user", summary=f"新建了 {ref}", target=ref) as change:
+        card = shelf.add_card(
+            svc.root, novel_id, card_id, body.body, volume_id=body.volume_id, before_id=body.before_id, source="self"
+        )
+        authors.mark(svc.root, novel_id, ref, card["body"], "user")
+    return {"id": card_id, "change_id": change.id}
 
 
 @router.get(_CARDS + "/{card_id}")
@@ -428,7 +434,7 @@ def get_card(novel_id: str, card_id: str, svc: Svc):
         "body_shown": mdsections.without_section(
             card["body"], mdsections.WHY_SECTION
         ),  # 展开页正文：why 有独立小块，不重复
-        "authors": changes.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
+        "authors": authors.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
         "target_words": (svc.chapter_task or {}).get("target_words"),
         "pending_lines": cardplan.pending_lines(svc.root, novel_id, card_id),
     }
@@ -493,18 +499,18 @@ def mark_seen(novel_id: str, card_id: str, svc: Svc, focus: bool = False):
 def _chapter_item(svc, novel_id: str, c: dict, chapter_seeds: dict | None = None) -> dict:
     """章列表里的一项：计划字段里的 needs 展开成 [{ref, name}]、lines 解析成线名等（已删的线不列）；待写章没有正文，也就没有作者标记。
     chapter_seeds 是这一章的伏笔 {plant, close}：列章时调用方一次查好整张卡的再分发；不给就现查。"""
-    authors = []
+    paragraphs = []
     if c["status"] != chapterstore.PLANNED:
-        # 传 ref 的整段文本（含标题行）；changes 自己把标题行排除在作者标记之外
-        authors = changes.paragraph_authors(
-            svc.root, novel_id, refs.chapter_ref(c["id"]), chapterstore.chapter_text(c["title"], c["body"])
+        # 传 ref 的整段文本（含标题行）；authors 自己把标题行排除在作者标记之外
+        paragraphs = authors.paragraph_authors(
+            svc.root, novel_id, refs.chapter_ref(c["id"]), mdsections.chapter_text(c["title"], c["body"])
         )
     return {
         **c,
         "needs": cardplan.expand_needs(svc.root, novel_id, c["needs"]),
         "lines": lines.resolve_uses(svc.root, novel_id, c["lines"]),
         "seeds": chapter_seeds or seeds.seeds_of_chapter(svc.root, novel_id, c["id"]),
-        "authors": authors,
+        "authors": paragraphs,
     }
 
 
@@ -558,13 +564,6 @@ def put_endpoint(novel_id: str, card_id: str, body: EndpointIn, svc: Svc):
 def apply_annotations(novel_id: str, card_id: str, body: AnnotationsIn, svc: Svc):
     """让 AI 按批注改这张卡的章计划；AI 的路径，不认可这张卡。返回 {change_id, summary, touched}。"""
     return svc.apply_annotations(novel_id, card_id, [n.model_dump() for n in body.notes])
-
-
-@router.post(_CARDS + "/{card_id}/annotations/undo/{change_id}", dependencies=Writable)
-def undo_annotations(novel_id: str, card_id: str, change_id: str, svc: Svc):
-    """撤销一次按批注改；这几处之后被手改过就 400。"""
-    svc.undo_plan_change(novel_id, card_id, change_id)
-    return {"ok": True}
 
 
 @router.get(_CARDS + "/{card_id}/chapters")
@@ -656,7 +655,7 @@ def put_chapter(novel_id: str, card_id: str, chapter_id: str, body: ChapterIn, s
         raise InvalidInput(refs.NOT_WRITTEN)
     if chapter["status"] == chapterstore.PARTIAL:  # 手改会把它变成"写完"，先让作者接着写或重写
         raise InvalidInput("这一章还没写完，请先接着写或重写")
-    return _user_write(svc, novel_id, refs.chapter_ref(chapter["id"]), chapterstore.chapter_text(body.title, body.body))
+    return _user_write(svc, novel_id, refs.chapter_ref(chapter["id"]), mdsections.chapter_text(body.title, body.body))
 
 
 @router.delete(_CARDS + "/{card_id}/chapters/{chapter_id}", dependencies=UserEdit)
@@ -688,18 +687,11 @@ def get_abilities_proposal(novel_id: str, svc: Svc):
 
 @router.post("/novels/{novel_id}/abilities/proposal/accept")
 def accept_abilities_proposal(novel_id: str, svc: Svc):
-    """采纳：结构经整份校验落库，概述写进那份设定；校验不过 400，提议留着。"""
+    """采纳：结构经整份校验落库，概述写进那份设定；校验不过 400，提议留着。返回 {change_id, summary}。"""
     return ability_proposal.accept(svc.root, novel_id, svc.categories)
 
 
 @router.post("/novels/{novel_id}/abilities/proposal/reject")
 def reject_abilities_proposal(novel_id: str, svc: Svc):
     ability_proposal.reject(svc.root, novel_id)
-    return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/abilities/undo/{change_id}")
-def undo_abilities_change(novel_id: str, change_id: str, svc: Svc):
-    """撤销一次采纳里的结构改动（还原整份旧文档）；之后又被改过就 400。概述的撤销走通用的 /undo。"""
-    ability_proposal.undo(svc.root, novel_id, change_id)
     return {"ok": True}

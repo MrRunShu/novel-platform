@@ -22,21 +22,19 @@ from novel_platform.llm import trace
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.next_step import next_step
 from novel_platform.planning import drafting
-from novel_platform.planning.annotate import apply_annotations, undo_annotations
+from novel_platform.planning.annotate import apply_annotations
 from novel_platform.planning.plan_card import plan_existing_card
 from novel_platform.storage import (
+    activity,
     cardplan,
     cardstore,
+    changes,
     chapterstore,
     chat_sessions,
     checks,
     novels,
-    plan_undo,
-    refs,
     shelf,
     state,
-    turns,
-    undo,
 )
 from novel_platform.writing import write_chapter
 
@@ -170,7 +168,10 @@ class Service:
         ctx_base = {"root": self.root, "novel_id": novel_id, "categories": self.categories, "source": "ai"}
         job = trace.Job(_FLOW_JOB)
         # 先开断点库再拿锁：id 不合法或小说不存在在这里就报错，不会往锁字典里塞任意字符串。
-        with novels.checkpoints(self.root, novel_id, FLOW_DB) as cp, turns.working(novel_id) if lock else nullcontext():
+        with (
+            novels.checkpoints(self.root, novel_id, FLOW_DB) as cp,
+            activity.working(novel_id) if lock else nullcontext(),
+        ):
             with self._flow_locks.setdefault(thread_id, threading.Lock()) if lock else nullcontext():
                 saver = make_saver(cp)
                 graph = build_flow_graph(
@@ -314,42 +315,27 @@ class Service:
         with self._flow_locks.setdefault(f"{novel_id}:{WORLD}", threading.Lock()):
             title = novels.get_meta(self.root, novel_id)["title"]
             novels.delete(self.root, novel_id, lambda d: state.archive_trace(self.root, d, novel_id, title))
-        undo.forget(novel_id)  # 作者标记在 book.db 里，随目录一起删了
-        plan_undo.forget(novel_id)
         self.jobs.forget(novel_id)
 
     def delete_card(self, novel_id: str, card_id: str) -> None:
-        """删故事卡（连它下面的章）。库里的记录、作者标记、已看记录由存储层在一个事务里清；
-        这里清撤销仓库；聊天不跟卡走（全书一个对话列表），不清。"""
+        """删故事卡（连它下面的章）。聊天不跟卡走（全书一个对话列表），不清。"""
         self.jobs.stop_and_wait(novel_id, card_id)  # 同上：先停写章再删文件
-        chapter_ids = shelf.delete_card(self.root, novel_id, card_id)
+        shelf.delete_card(self.root, novel_id, card_id)
         self.jobs.forget(novel_id, card_id)
-        card_ref = refs.card_ref(card_id)
-        for ref in (card_ref, *map(refs.chapter_ref, chapter_ids)):
-            undo.forget(novel_id, ref)
 
     def demote_volume(self, novel_id: str, volume_id: str, *, confirm: bool = False) -> str:
         """撤销升格：卷里恰好一张看得见的卡时，卡回到书下，卷删掉，返回那张卡的 id。
         卷纲、基调、想法、涉及的线有一格不空就拒绝并说明会丢什么，confirm 为真才照做（见 shelf.demote）。"""
-        card_id = shelf.demote(self.root, novel_id, volume_id, confirm=confirm)
-        undo.forget(novel_id, refs.outline_ref(volume_id))  # 卷没了，它的卷纲也就没有可撤销的改动了
-        return card_id
+        return shelf.demote(self.root, novel_id, volume_id, confirm=confirm)
 
     def delete_volume(self, novel_id: str, volume_id: str) -> None:
         """删一卷，连它的卷纲、故事卡、章和正文；人物、线、设定留着。先停掉这一卷里正在写的章，再删文件。"""
         cards = cardstore.read_cards(self.root, novel_id, volume_id)
         for card in cards:
             self.jobs.stop_and_wait(novel_id, card["id"])
-        chapter_ids = shelf.delete_volume(self.root, novel_id, volume_id)
+        shelf.delete_volume(self.root, novel_id, volume_id)
         for card in cards:
             self.jobs.forget(novel_id, card["id"])
-        gone = [
-            refs.outline_ref(volume_id),
-            *(refs.card_ref(c["id"]) for c in cards),
-            *map(refs.chapter_ref, chapter_ids),
-        ]
-        for ref in gone:
-            undo.forget(novel_id, ref)
 
     def delete_chat_session(self, novel_id: str, session_id: str) -> None:
         """删一个聊天对话：只从列表里拿掉；已经写进库里的东西不受影响。正在回复的对话不能删（流还在写）。
@@ -446,16 +432,17 @@ class Service:
         model = self.model_for(novel_id, f"按批注改_{self._card_label(novel_id, card_id)}")
         return apply_annotations(self.root, novel_id, card_id, notes, model)
 
-    def undo_plan_change(self, novel_id: str, card_id: str, change_id: str) -> None:
-        """撤销一次按批注改；这几处之后被作者手改过就拒绝。"""
-        self.ensure_card_free(novel_id, card_id)
-        undo_annotations(self.root, novel_id, card_id, change_id)
+    def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
+        """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝。"""
+        for card_id in changes.touched_cards(self.root, novel_id, change_id):
+            self.ensure_card_free(novel_id, card_id)
+        act = changes.redo if back else changes.undo
+        return act(self.root, novel_id, change_id, confirm=confirm)
 
     def delete_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""
         self.ensure_card_free(novel_id, card_id)
         chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
-        undo.forget(novel_id, refs.chapter_ref(chapter_id))
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
         """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（概述、章末检查、写完后更新，
@@ -467,5 +454,6 @@ class Service:
         with self.jobs.hold(novel_id, card_id, "update", f"更新第 {chapter['position']} 章的记录") as held:
             job = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
             model = self.model_for(novel_id, job)
-            after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, model)
+            with write_chapter.same_change(self.root, novel_id, chapter_id):
+                after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, model)
         return {"proposed": after["proposed"], "error": after["error"]}

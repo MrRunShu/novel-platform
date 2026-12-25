@@ -303,7 +303,7 @@ def test_rewinding_an_ai_turn_renumbers_loose_cards_and_volumes_together(tmp_pat
     inner = builders.card(tmp_path, nid, volume)
     b = builders.card(tmp_path, nid)
 
-    with turns.during(nid, "s1", "t1"):
+    with turns.during("s1", "t1"):
         made = cardstore.new_card_id(tmp_path, nid)
         shelf.add_card(tmp_path, nid, made, "# AI 建的\n卡纲", before_id=volume, source="ai", pending="new")
         shelf.delete_card(tmp_path, nid, a)

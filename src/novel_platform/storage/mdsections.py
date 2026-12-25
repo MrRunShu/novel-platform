@@ -1,10 +1,11 @@
-"""卡纲、卷纲这类分节的 Markdown 文字怎么读、怎么改：标题、"核心"、按名字取节、换节、去节。全是纯函数，不碰库。"""
+"""卡、卷、章的文字怎么读、怎么改：标题和怎么称呼、章文件的格式、卡纲卷纲按名字取节、换节、去节。全是纯函数，不碰库。"""
 
 import re
 
 from novel_platform.errors import InvalidInput
 
 _PREVIEW_MAX = 120
+UNNAMED_VOLUME = "未命名的卷"
 
 
 def card_title(body: str) -> str:
@@ -14,6 +15,30 @@ def card_title(body: str) -> str:
         if line:
             return line.lstrip("#").lstrip()
     return ""
+
+
+def volume_label(name: str) -> str:
+    """要单独称呼一卷时怎么叫：只用名字，不写"第几卷"；没起名的叫"未命名的卷"。"""
+    return name or UNNAMED_VOLUME
+
+
+def one_line(title: str) -> str:
+    return title.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")  # 标题只占一行
+
+
+def chapter_text(title: str, body: str) -> str:
+    """章文件（和 ref 里章的文本）的格式："# 标题"、空行、正文。状态在库里，不在文本里。"""
+    return f"# {one_line(title)}\n\n{body}"
+
+
+def parse_chapter_text(text: str) -> tuple[str, str]:
+    """chapter_text 的逆：(标题, 正文)。没有标题行就整篇当正文；开头的 --- 也只是正文。"""
+    if not text.startswith("# "):  # 用户手改过，没有标题行：整个文件当正文
+        return "", text
+    first, _, rest = text.partition("\n")
+    if rest.startswith("\n"):  # 标题后紧跟的那个空行不算正文
+        rest = rest[1:]
+    return first[2:], rest
 
 
 def _squash(text: str, limit: int = _PREVIEW_MAX) -> str:

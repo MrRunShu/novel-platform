@@ -141,7 +141,7 @@ export default {
     const listError = computed(() => (novels.error ? errorText(novels.error) : ""));
 
     return {
-      books, greet, listError, loadNovels, newBook, create, SLOGAN_SLOTS, slogans, redraw,
+      books, novels, greet, listError, loadNovels, newBook, create, SLOGAN_SLOTS, slogans, redraw,
       titleClick, titleDblclick, rename, setEditor, startRename, dialog, openDelete, closeDialog, confirmDelete,
     };
   },
@@ -204,6 +204,8 @@ export default {
           <button type="button" class="btn" :disabled="newBook.busy" @click="create">新建小说</button>
         </div>
       </div>
+
+      <p v-for="b in novels.locked" :key="b.novel_id" class="shelf-locked"><b>{{ b.title }}</b>{{ b.problem }}</p>
 
       <ConfirmDialog v-if="dialog"
         :title="'删除《' + dialog.book.name + '》？'" message="这本书的所有设定、卷和章都会被永久删除，不能恢复"

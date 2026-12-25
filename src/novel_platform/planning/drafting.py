@@ -15,7 +15,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_outline_draft
 from novel_platform.skills import retrieve
-from novel_platform.storage import abilities, docs, novels, refs, timeline, volumestore
+from novel_platform.storage import abilities, docs, mdsections, novels, refs, volumestore
 
 _BLOCK = "起草"
 _PERSON = "人物"
@@ -100,7 +100,7 @@ def target_of(root: Path, novel_id: str, ref: str, name: str = "") -> Target:
             raise InvalidInput(f"这个派系里已有人物：{person}；要改他用 person:<人物id>")
         return Target(_PERSON, ref, person, f"人物「{person}」")
     if parsed.kind == "outline":
-        name = timeline.volume_label(volumestore.read_volume(root, novel_id, obj_id)["name"])
+        name = mdsections.volume_label(volumestore.read_volume(root, novel_id, obj_id)["name"])
         return Target(_OUTLINE, ref, "", f"卷「{name}」的卷纲")
     raise InvalidInput("只有设定、人物和卷纲能起草")
 

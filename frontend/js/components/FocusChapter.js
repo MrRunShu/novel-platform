@@ -84,13 +84,7 @@ export default {
     watch(() => props.chapter.switches?.join(","), () => pack.value && loadBundle());
 
     const derived = computed(() => pack.value?.derived_switches ?? []);
-    // skill_names 现在是标题数组；旧章的快照里还是 三类名字的字典，摊平成一个数组
-    const skills = computed(() => {
-      const names = pack.value?.skill_names;
-      if (!names) return [];
-      const list = Array.isArray(names) ? names : Object.values(names).flat();
-      return list.map((name) => ({ name, title: LS.found }));
-    });
+    const skills = computed(() => (pack.value?.skill_names ?? []).map((name) => ({ name, title: LS.found })));
 
     // ---- 这章有什么戏 ----
     const chosen = computed(() => props.chapter.switches ?? []);

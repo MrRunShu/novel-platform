@@ -356,25 +356,21 @@ def seed_tension_card(svc: Service, nid: str, before: str) -> str:
     return card
 
 
-OLD_SKILL_NAMES = {"always": ["开头先给钩子"], "picked": ["悬疑里埋线索"], "switched": ["打斗写反馈不写招式"]}
-
-
 def seed_written_chapter(svc: Service, nid: str, before: str) -> dict:
-    """一张只有一章的卡，那一章已写过，开写时的写章组件快照用旧格式（skill_names 是 {always, picked, switched}
-    三类名字的字典）：聊天里的聚焦页点开「展开细节」时，要把三类名字合起来显示、不能报错。
+    """一张只有一章的卡，那一章已写过，带开写时的写章组件快照：聚焦页点开「展开细节」时显示它用过的技巧名。
     它不属于任何卷，排在 before（一卷）前面。"""
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
     shelf.add_card(svc.root, nid, card, "# 已写过的卡\n\n## 核心\n一章已经写完", before_id=before)
-    chapter = chapterstore.add_card_chapter(svc.root, nid, card, "旧快照那一章", _han(300))
-    old_bundle = {
+    chapter = chapterstore.add_card_chapter(svc.root, nid, card, "带快照的一章", _han(300))
+    bundle = {
         "sections": [{"key": "task", "title": "本章任务", "text": "这一章已经写完了"}],
         "withheld": [],
         "is_last": True,
-        "skill_names": OLD_SKILL_NAMES,
+        "skill_names": ["开头先给钩子", "悬疑里埋线索"],
         "derived_switches": [],
     }
-    chapterstore.update_chapter(svc.root, nid, card, chapter["id"], {"bundle": old_bundle})
+    chapterstore.update_chapter(svc.root, nid, card, chapter["id"], {"bundle": bundle})
     return {"written_card": card, "written_chapter": chapter["id"]}
 
 

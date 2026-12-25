@@ -1,23 +1,42 @@
 """后台写章：步子和逐字输出、自动存盘、停止、出错、续写、重写、丢弃、占位，以及路由。"""
 
 import itertools
+import json
 import logging
+import shutil
+import sqlite3
 import threading
 import time
 from typing import Any
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, UsageChat, fake_id, write_skill
+from conftest import GUIDE, PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, UsageChat, all_marks, fake_id, write_skill
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
+from sqlalchemy import event
 
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, LLMError, NotFound
 from novel_platform.llm import client as llm
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, changes, chapterstore, docs, refs, shelf, state, volumestore
+from novel_platform.storage import (
+    authors,
+    cardplan,
+    cardstore,
+    changes,
+    chapterstore,
+    db,
+    docs,
+    filewrites,
+    lines,
+    mdsections,
+    refs,
+    shelf,
+    state,
+    volumestore,
+)
 from novel_platform.writing import bundle as bundle_mod
 from novel_platform.writing.chapter_check import compress_if_over, han_count
 from novel_platform.writing.write_chapter import UPDATE_PENDING
@@ -247,14 +266,13 @@ def _snapshots(svc, nid, **kw):
     return snaps, _run(svc, nid, clock=clock, **kw)
 
 
-def test_autosave_writes_partial_prefix_without_change_records(tmp_path):
+def test_autosave_writes_partial_prefix_and_the_whole_run_is_one_change(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述", planned=2)
     snaps, final = _snapshots(svc, nid, autosave_every=2)
     body = _chapters(svc, nid)[0]["body"]
     saved = [chapters[0] for chapters, _ in snaps if chapters and chapters[0]["partial"]]
     assert saved and all(body.startswith(chapter["body"]) for chapter in saved)
     assert len({chapter["body"] for chapter in saved}) > 1  # 不止存了一次
-    assert all(records == [] for _, records in snaps)  # 写完之前没有改动记录
     assert final.state == "done" and not _chapters(svc, nid)[0]["partial"]
     assert len(_changes(svc, nid)) == 1
 
@@ -268,7 +286,7 @@ def test_no_autosave_before_interval_passes(tmp_path):
 # ---- 停止、出错、中途放弃 ----
 
 
-def test_stop_saves_partial_and_records_nothing(tmp_path):
+def test_stop_saves_partial(tmp_path):
     svc, fake, nid = _setup_fake(tmp_path, LONG_TEXT, "概述", planned=2)
     events = _stop_after(svc, nid, 9)
     assert events.state == "stopped" and events.steps == ["prepare", "writing"]
@@ -276,7 +294,8 @@ def test_stop_saves_partial_and_records_nothing(tmp_path):
     assert chapter["partial"] and chapter["body"] == events.text and events.text
     detail = events.detail
     assert (detail["chapter_id"], detail["position"], detail["chars"]) == (chapter["id"], 1, len(chapter["body"]))
-    assert detail["change_id"] is None and _changes(svc, nid) == []
+    assert detail["change_id"] is None  # 新写的章停在半路，页面不给撤销按钮；改动照样有记录
+    assert [c["summary"] for c in _changes(svc, nid)] == ["AI 写了第 1 章（中途停止）"]
     assert len(fake.calls) == 1  # 没有去生成概述
     _released(svc, nid)
 
@@ -295,7 +314,7 @@ def test_model_error_saves_partial_and_fails_the_job(tmp_path):
     chapter = _chapters(svc, nid)[0]
     assert chapter["partial"] and chapter["body"] == events.text
     assert events.detail["chars"] == len(chapter["body"])
-    assert _changes(svc, nid) == []
+    assert [c["summary"] for c in _changes(svc, nid)] == ["AI 写了第 1 章（中途停止）"]
     _released(svc, nid)
 
 
@@ -337,12 +356,12 @@ def test_rewrite_replaces_chapter_and_undo_restores_it(tmp_path):
     assert events.started["mode"] == "rewrite" and events.state == "done"
     assert _chapters(svc, nid)[0]["title"] == "新标题" and _chapters(svc, nid)[0]["body"] == "新正文。"
     (record,) = _changes(svc, nid)
-    changes.undo_change(svc.root, nid, record["change_id"], svc.categories)
+    changes.undo(svc.root, nid, record["change_id"])
     assert _core(_chapters(svc, nid)) == [{"position": 1, "title": "旧标题", "body": "旧正文。", "partial": False}]
 
 
 def _undo_last(svc, nid):
-    changes.undo_change(svc.root, nid, _changes(svc, nid)[0]["change_id"], svc.categories)
+    changes.undo(svc.root, nid, _changes(svc, nid)[0]["change_id"])
 
 
 def test_continue_undo_returns_to_the_partial_before_continuing(tmp_path):
@@ -376,53 +395,74 @@ def test_rewrite_error_midway_undo_restores_original(tmp_path):
     _released(svc, nid)
 
 
-def _backup_path(svc, nid):
-    return svc.root / nid / "chapters" / f"{_cid(svc, nid)}.md.bak"
+def _one_record(text):
+    """写完后更新：在旧线上提一条记录。"""
+    quote = text.split("\n\n")[1][:12]
+    return json.dumps({"线记录": [{"线": "旧线", "原文": quote}], "资源变化": [], "新线候选": []}, ensure_ascii=False)
 
 
-def _watch_backup(svc, nid, **kw):
-    """每处理完一块正文看一眼备份：返回 (备份内容或 None) 的列表，和这次写章的结果。"""
-    ticks, seen = itertools.count(), []
-
-    def clock():
-        if next(ticks):
-            path = _backup_path(svc, nid)
-            seen.append(path.read_text(encoding="utf-8") if path.exists() else None)
-        return len(seen)
-
-    final = _run(svc, nid, mode="rewrite", chapter_id=_cid(svc, nid, 1), autosave_every=2, clock=clock, **kw)
-    return seen, final
+def _book_rows(root, nid):
+    """书里的全部内容（记账的表除外）和章文件，比对撤得干不干净用。"""
+    conn = sqlite3.connect(root / nid / "book.db")
+    try:
+        names = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        names -= {"change_log", "changes", "file_token", "jobs"}
+        rows = {n: sorted(map(repr, conn.execute(f'SELECT * FROM "{n}"'))) for n in names if n != "books"}
+    finally:
+        conn.close()
+    return rows, {p.name: p.read_text(encoding="utf-8") for p in (root / nid / "chapters").glob("*")}
 
 
-def test_rewrite_keeps_the_original_in_a_backup_until_it_is_recorded(tmp_path):
-    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
-    chapterstore.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。")
-    original = chapterstore.chapter_text("旧标题", "旧正文。")
-    seen, final = _watch_backup(svc, nid)
-    assert final.state == "done"
-    assert any(text == original for text in seen)  # 自动存盘覆盖原章之后，备份里还是原章
-    assert set(seen) <= {None, original}
-    assert not _backup_path(svc, nid).exists()  # 写完后清掉
-    assert [c["position"] for c in _chapters(svc, nid)] == [1]  # 备份不会被当成章
+def _at_every_write(monkeypatch, root, nid):
+    """每个写入点（章文件换好、库提交之前、提交之后）都把书目录抄走一份，就像在那一刻断电。返回抄下来的根目录。"""
+    copies = []
+
+    def copy(*_args):
+        copies.append(root.parent / f"copy{len(copies)}")
+        shutil.copytree(root / nid, copies[-1] / nid, ignore=shutil.ignore_patterns("*-shm"))  # 开着时锁着，会自己重建
+
+    def after(module, name):
+        real = getattr(module, name)
+
+        def run(*args, **kwargs):
+            real(*args, **kwargs)
+            copy()
+
+        monkeypatch.setattr(module, name, run)
+
+    after(filewrites, "write_text")
+    after(filewrites, "finish")
+    event.listen(db.engine_for(root, nid), "commit", copy)
+    return copies
 
 
-def test_rewrite_backup_is_dropped_after_error_and_stop_are_recorded(tmp_path):
-    svc, nid = _setup(tmp_path, FlakyChat(responses=[LONG_TEXT], fail_after=3))
-    chapterstore.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。")
-    _, final = _watch_backup(svc, nid)
-    assert final.state == "failed" and not _backup_path(svc, nid).exists()
-    assert len(_changes(svc, nid)) == 1
-    _released(svc, nid)
-
-
-def test_a_leftover_backup_from_a_killed_process_is_not_overwritten(tmp_path):
-    svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
-    chapterstore.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "半截的覆盖品")
-    leftover = _backup_path(svc, nid)
-    leftover.write_text("真正的原章", encoding="utf-8")
-    _, final = _watch_backup(svc, nid)
-    assert final.state == "done" and leftover.read_text(encoding="utf-8") == "真正的原章"
-    assert [c["position"] for c in _chapters(svc, nid)] == [1]
+@pytest.mark.parametrize("mode", ["new", "continue", "rewrite"])
+def test_a_run_cut_off_at_any_write_leaves_a_change_that_undoes_all_of_it(tmp_path, monkeypatch, mode):
+    text = "接着写。\n\n" + "好" * 40 if mode == "continue" else LONG_TEXT
+    svc, _, nid = _setup_fake(tmp_path / "book", text, "概述", _one_record(text), planned=1 if mode == "new" else 0)
+    lines.create_line(svc.root, nid, "旧线")
+    extra = {}
+    if mode == "rewrite":
+        extra["chapter_id"] = builders.chapter(svc.root, nid, fake_id("abc"), "旧正文。", "旧标题")
+    if mode == "continue":
+        extra["chapter_id"] = chapterstore.write_chapter_partial(svc.root, nid, fake_id("abc"), "旧标题", "写了一半。")
+    svc.mark_accepted(nid, fake_id("abc"))
+    before = _book_rows(svc.root, nid)
+    copies = _at_every_write(monkeypatch, svc.root, nid)
+    assert _run(svc, nid, mode=mode, autosave_every=0, **extra).state == "done"
+    monkeypatch.undo()
+    finished = 0
+    for root in copies:
+        volumestore.list_volumes(root, nid)  # 打开书：没走完的写入先收拾好
+        records = changes.read_changes(root, nid)
+        assert len(records) == (_book_rows(root, nid) != before)  # 书变了就一定有那一次改动，没变就没有
+        [chapter] = chapterstore.read_card_chapters(root, nid, fake_id("abc"), statuses=chapterstore.CHAPTER_STATUSES)
+        finished += bool(records) and chapter["status"] == "done"
+        for record in records:
+            assert changes.undo(root, nid, record["change_id"]) == {"done": True, "lost": [], "kept": []}
+            assert _book_rows(root, nid) == before
+        db.dispose(root, nid)
+    assert finished > 5 and finished < len(copies)
 
 
 def test_non_llm_errors_fail_the_job_and_keep_the_partial(tmp_path, monkeypatch):
@@ -473,7 +513,7 @@ def test_rewrite_stopped_before_any_text_leaves_original_and_no_record(tmp_path)
 def test_undo_of_a_new_chapter_removes_it(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, CHAPTER, "概述", planned=2)
     _run(svc, nid)
-    changes.undo_change(svc.root, nid, _changes(svc, nid)[0]["change_id"], svc.categories)
+    changes.undo(svc.root, nid, _changes(svc, nid)[0]["change_id"])
     assert _chapters(svc, nid) == []
 
 
@@ -885,7 +925,7 @@ def test_stop_route_stops_the_running_job(tmp_path):
 def _authors(svc, nid, no=1):
     ref = refs.chapter_ref(_cid(svc, nid, no))
     text = refs.read_ref(svc.root, nid, ref, svc.categories)
-    return [p["author"] for p in changes.paragraph_authors(svc.root, nid, ref, text)]
+    return [p["author"] for p in authors.paragraph_authors(svc.root, nid, ref, text)]
 
 
 def test_done_carries_the_change_id_of_a_new_chapter(tmp_path):
@@ -941,7 +981,7 @@ def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
     svc, _, nid = _setup_fake(tmp_path, "\n\n接着写的一段。", "概述")
     chapterstore.write_chapter_partial(svc.root, nid, fake_id("abc"), "入席", "第一段。\n\n第二段。")
     ref = refs.chapter_ref(_cid(svc, nid))
-    changes.mark_authors(svc.root, nid, ref, chapterstore.chapter_text("入席", "第一段。\n\n第二段。"), "ai")
+    authors.mark(svc.root, nid, ref, mdsections.chapter_text("入席", "第一段。\n\n第二段。"), "ai")
     old = refs.read_ref(svc.root, nid, ref, svc.categories)
     chapterstore.write_chapter_partial(
         svc.root,
@@ -952,7 +992,7 @@ def test_user_edit_after_stop_only_turns_that_paragraph_user(tmp_path):
         chapter_id=_cid(svc, nid, 1),
     )
     new = refs.read_ref(svc.root, nid, ref, svc.categories)
-    changes.record_change(svc.root, nid, ref, "user", "手改", old, new)
+    authors.mark(svc.root, nid, ref, new, "user", old_text=old)
     _run(svc, nid, mode="continue", chapter_id=_cid(svc, nid, 1))
     assert _authors(svc, nid) == ["ai", "user", "ai"]  # 第一段、手改的一段、续写的一段（标题行不算）
 
@@ -961,12 +1001,12 @@ def test_rewrite_midway_stop_marks_new_text_ai_and_undo_restores_original_marks(
     svc, _, nid = _setup_fake(tmp_path, LONG_TEXT, "概述")
     chapterstore.add_card_chapter(svc.root, nid, fake_id("abc"), "旧标题", "旧正文。")
     ref = refs.chapter_ref(_cid(svc, nid))
-    before = changes.marks_snapshot(svc.root, nid, ref)
+    before = all_marks(svc.root, nid).get(ref)
     seen = _stop_after(svc, nid, 9, mode="rewrite", chapter_id=_cid(svc, nid, 1))
     assert seen.state == "stopped"
     assert set(_authors(svc, nid)) == {"ai"}
     _undo_last(svc, nid)
-    assert changes.marks_snapshot(svc.root, nid, ref) == before
+    assert all_marks(svc.root, nid).get(ref) == before
     assert _authors(svc, nid) == ["user"]  # 正文（标题行不算）
     _released(svc, nid)
 
@@ -1301,7 +1341,7 @@ def _card_people(svc, nid):
 
 
 def _people_logs(svc, nid):
-    return [r["summary"] for r in _changes(svc, nid) if r["summary"].startswith("出场人物更新")]
+    return [r["summary"] for r in _changes(svc, nid) if "出场人物" in r["summary"]]
 
 
 def test_written_chapter_adds_people_named_in_the_text(tmp_path):
@@ -1309,7 +1349,7 @@ def test_written_chapter_adds_people_named_in_the_text(tmp_path):
     ids = _people(svc, nid, "莎伦", "艾辛格·斯坦顿", "休", "路人甲")
     _run(svc, nid)
     assert _card_people(svc, nid) == [ids["莎伦"], ids["艾辛格·斯坦顿"]]  # "休" 只有 1 个字，不参与
-    assert _people_logs(svc, nid) == ["出场人物更新：加了莎伦、艾辛格·斯坦顿"]
+    assert _changes(svc, nid)[0]["summary"] == "AI 写了第 1 章，出场人物加了莎伦、艾辛格·斯坦顿"
     _released(svc, nid)
 
 

@@ -23,7 +23,7 @@ from novel_platform.storage import ids, novels
 
 MAX_LAYERS = 4
 DEFAULT_UNIT = "级"
-DOC_NAMES = ("能力与规则", "力量体系")  # "概述"所在的那份设定：新书叫前者，老书叫后者
+DOC_NAME = "能力与规则"  # "概述"所在的那份设定
 
 
 class _Model(BaseModel):
@@ -377,14 +377,6 @@ def check_patch(root: Path, novel_id: str, patch: dict) -> dict:
     _validated(merged)
     _check_new_names(before, merged)
     return merged
-
-
-def with_ids(root: Path, novel_id: str) -> dict:
-    """整份；老书里还没有 id 的对象（层）在这时补上并存下，之后 patch 才指得到。"""
-    doc = get_abilities(root, novel_id)
-    if any(not e[0]["id"] for e in walk(doc)):
-        return put_abilities(root, novel_id, doc)
-    return doc
 
 
 def doc_hash(structure: dict, overview: str) -> str:

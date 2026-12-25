@@ -1,14 +1,27 @@
-"""退回后“没退的”清单里，每一项叫什么：作者认得出的章号和标题、卡名、设定名、线名等。
+"""撤销、退回的清单里，每一项叫什么：作者认得出的章号和标题、卡名、设定名、线名等。
 
 行还在库里就按现在的样子起名；已经不在了，按退回记录里最后记下的样子。
 """
 
 import sqlite3
-from pathlib import Path
+from pathlib import PurePosixPath
+
+from novel_platform.storage import mdsections
+from novel_platform.storage.filewrites import FileWrites
 
 _SNIPPET = 20
+# 每张表给作者看的叫法；清单里每一项的 label
+LABELS = {
+    "books": "书的信息", "volumes": "卷", "cards": "故事卡", "chapters": "章", "shifts": "状态变化", "units": "故事单元",
+    "docs": "设定", "factions": "派系", "people": "人物", "person_states": "人物状态", "resources": "资源",
+    "resource_changes": "资源变化", "lines": "线", "line_records": "线上记录", "line_entries": "记录挂的线", "seeds": "伏笔",
+    "facts": "事实", "knowings": "谁知道了什么", "author_marks": "作者标记",
+    "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
+    "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化", "flow": "固定步骤的进度",
+}  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
 _NAME_COLUMNS = {
+    "books": "title",
     "docs": "name",
     "factions": "name",
     "people": "name",
@@ -38,6 +51,7 @@ _OWNED = {
 }
 _REF_TABLES = {
     "doc": "docs",
+    "entry": "entries",
     "faction": "factions",
     "person": "people",
     "outline": "volumes",
@@ -46,23 +60,36 @@ _REF_TABLES = {
 }
 
 
-def add_names(conn: sqlite3.Connection, directory: Path, kept: list[dict], entries: list[dict]) -> None:
-    """给 kept 的每一项加上 name（认不出是空串）。conn 是 book.db，entries 是这次退回处理掉的记录（新的在前）。"""
-    names = _Names(conn, directory, entries)
+def add_names(conn: sqlite3.Connection, files: FileWrites, kept: list[dict], entries: list[dict]) -> None:
+    """给 kept 的每一项加上 label 和 name（认不出是空串），带 by 的换成"故事卡「夜奔」"这样的话。conn 是 book.db，entries 是这次看过的记录（新的在前）。"""
+    names = _Names(conn, files, entries)
     for item in kept:
-        item["name"] = names.of(item["table"], item["key"])
+        item["label"], item["name"] = label(item["table"]), names.of(item["table"], item["key"])
+        if by := item.get("by"):
+            name = names.of(by["table"], by["key"])
+            item["by"] = f"{label(by['table'])}「{name}」" if name else label(by["table"])
+
+
+def label(table: str) -> str:
+    return LABELS.get(table, "书里的内容")
+
+
+def row_of(ref: str) -> tuple[str, dict] | None:
+    """引用指的是哪张表的哪一行；说不清是 None。"""
+    kind, _, obj_id = ref.partition(":")
+    return (_REF_TABLES[kind], {"id": obj_id}) if kind in _REF_TABLES else None
 
 
 class _Names:
-    def __init__(self, conn: sqlite3.Connection, directory: Path, entries: list[dict]) -> None:
+    def __init__(self, conn: sqlite3.Connection, files: FileWrites, entries: list[dict]) -> None:
         self.conn = conn
-        self.directory = directory
+        self.book_files = files
         self.rows: dict[tuple, dict] = {}  # 记录里的行，键是 (表, 主键值...)，值还是 SQL 字面量
         self.files: dict[str, str] = {}  # 章 id -> 记录里最后一份非空的章文件全文
         for e in entries:
             if e["op"] == "f":
                 if text := e["new"] or e["old"]:
-                    self.files.setdefault(Path(e["key"]).stem, text)
+                    self.files.setdefault(PurePosixPath(e["key"]).stem, text)
             else:
                 key = (e["tbl"], *(v.strip("'") for v in e["key"].values()))
                 self.rows.setdefault(key, e["new"] or e["old"])
@@ -72,22 +99,17 @@ class _Names:
             kind, _, volume = key["thread_id"].partition(":")[2].partition(":")
             return self.of("volumes", {"id": volume}) if kind == "volume" else "世界观"
         if table == "author_marks":
-            kind, _, obj_id = key["ref"].partition(":")
-            return self.of(_REF_TABLES[kind], {"id": obj_id}) if kind in _REF_TABLES else ""
+            row = row_of(key["ref"])
+            return self.of(*row) if row else ""
         row = self._row(table, key)
-        if row is None:
-            return ""
         if table == "chapters":
             return self._chapter(key["id"], row)
+        if row is None:
+            return ""
         if table == "cards":
-            from novel_platform.storage.mdsections import card_title
-
-            return _short(card_title(row["body"] or ""))
+            return _short(mdsections.card_title(row["body"] or ""))
         if table == "volumes":
-            # timeline 经 novels、db 依赖 turns，顶部导入会成环
-            from novel_platform.storage.timeline import volume_label
-
-            return volume_label(row["name"])
+            return mdsections.volume_label(row["name"])
         if table in _NAME_COLUMNS:
             return _short(row[_NAME_COLUMNS[table]])
         if table in _OWNED:
@@ -97,13 +119,11 @@ class _Names:
             return " · ".join(p for p in parts if p)
         return ""
 
-    def _chapter(self, chapter_id: str, row: dict) -> str:
-        # chapterstore 经 novels、db 依赖 turns，顶部导入会成环
-        from novel_platform.storage.chapterstore import parse_chapter_text
-
-        path = self.directory / "chapters" / f"{chapter_id}.md"
-        text = path.read_text(encoding="utf-8") if path.is_file() else self.files.get(chapter_id, "")
-        title = parse_chapter_text(text)[0]
+    def _chapter(self, chapter_id: str, row: dict | None) -> str:
+        text = self.book_files.read(f"chapters/{chapter_id}.md") or self.files.get(chapter_id, "")
+        title = _short(mdsections.parse_chapter_text(text)[0])
+        if row is None:  # 章删了，这次改动又只动过它的正文：只剩记录里的标题
+            return title
         card = self.of("cards", {"id": row["card_id"]})
         name = f"第 {row['position']} 章" + (f" · {title}" if title else "")
         return f"{name}（{card}）" if card else name

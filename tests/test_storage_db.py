@@ -10,13 +10,11 @@ from sqlalchemy import select, text
 from novel_platform.errors import NotFound
 from novel_platform.service import Service
 from novel_platform.storage import (
+    authors,
     cardstore,
-    changes,
     chapterstore,
     db,
-    docs,
     ids,
-    marks,
     novels,
     shelf,
     state,
@@ -83,7 +81,7 @@ def test_tables_and_schema_version(tmp_path, nid):
             "author_marks",
             "seen_chapters",
         } <= tables
-        assert s.scalar(text("SELECT version FROM schema_info")) == 27 + len(upgrades.STEPS)
+        assert s.scalar(text("SELECT version FROM schema_info")) == db.BASE_VERSION + len(upgrades.STEPS)
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
 
 
@@ -144,7 +142,7 @@ def test_session_commits_on_success_and_rolls_back_on_error(tmp_path, nid, vol):
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == "改了"
 
 
-def test_delete_card_is_one_transaction_files_go_only_after_commit(tmp_path, nid, monkeypatch):
+def test_delete_card_takes_its_files_along_or_changes_nothing(tmp_path, nid, monkeypatch):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "甲")
     shelf.add_card(tmp_path, nid, fake_id("def"), "乙")
     chapter = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
@@ -163,17 +161,9 @@ def test_delete_card_is_one_transaction_files_go_only_after_commit(tmp_path, nid
     assert [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))] == [chapter]
     assert file.is_file()
 
-    seen_at_file_removal = []
-    real_remove = chapterstore.remove_chapter_files
-
-    def spy(root, novel_id, ids):
-        with db.session(root, novel_id) as s:  # 删文件时库里已经提交
-            seen_at_file_removal.append((s.get(Card, fake_id("abc")), s.get(Chapter, chapter), file.is_file()))
-        real_remove(root, novel_id, ids)
-
-    monkeypatch.setattr(chapterstore, "remove_chapter_files", spy)
     shelf.delete_card(tmp_path, nid, fake_id("abc"))
-    assert seen_at_file_removal == [(None, None, True)]
+    with db.session(tmp_path, nid) as s:
+        assert s.get(Card, fake_id("abc")) is None and s.get(Chapter, chapter) is None
     assert not file.exists()
 
 
@@ -261,7 +251,7 @@ def _seed_card_with_traces(tmp_path, nid):
     mine = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), t, "正文")["id"] for t in "一二"]
     other = chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "三", "正文")["id"]
     for ref in (f"card:{fake_id('abc')}", f"card:{fake_id('def')}", *(f"chapter:{i}" for i in (*mine, other))):
-        changes.mark_authors(tmp_path, nid, ref, "一段", "ai")
+        authors.mark(tmp_path, nid, ref, "一段", "ai")
     state.set_seen(tmp_path, nid, fake_id("abc"), mine)
     state.set_seen(tmp_path, nid, fake_id("def"), [other])
     return mine, other
@@ -312,54 +302,6 @@ def test_delete_chapter_rolls_back_marks_and_seen_too(tmp_path, nid, monkeypatch
     with pytest.raises(RuntimeError):
         chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), mine[0])
     assert _traces(tmp_path, nid) == before
-
-
-def _seed_objects(tmp_path, nid):
-    faction = docs.create_faction(tmp_path, nid, "宗门", {})
-    person = docs.add_person(tmp_path, nid, faction["id"], {"name": "林风"})
-    doc = docs.create_doc(tmp_path, nid, "世界", "总纲", "x", {})
-    keep = docs.create_doc(tmp_path, nid, "世界", "地理", "y", {})
-    refs_ = [f"faction:{faction['id']}", f"person:{person['id']}", f"doc:{doc['id']}", f"doc:{keep['id']}"]
-    for ref in refs_:
-        changes.mark_authors(tmp_path, nid, ref, "一段", "ai")
-    return faction, person, doc, keep, refs_
-
-
-def _mark_refs(tmp_path, nid):
-    with db.session(tmp_path, nid) as s:
-        return set(s.scalars(select(AuthorMarks.ref)))
-
-
-def test_delete_object_clears_marks_of_the_object_and_what_hangs_under_it(tmp_path, nid):
-    faction, person, doc, keep, refs_ = _seed_objects(tmp_path, nid)
-    docs.delete_object(tmp_path, nid, "doc", doc["id"])
-    assert _mark_refs(tmp_path, nid) == set(refs_) - {f"doc:{doc['id']}"}
-    docs.delete_object(tmp_path, nid, "person", person["id"])
-    assert _mark_refs(tmp_path, nid) == {f"faction:{faction['id']}", f"doc:{keep['id']}"}
-    docs.delete_object(tmp_path, nid, "faction", faction["id"])
-    assert _mark_refs(tmp_path, nid) == {f"doc:{keep['id']}"}
-
-
-def test_deleting_a_faction_clears_its_people_marks_too(tmp_path, nid):
-    faction, person, doc, keep, refs_ = _seed_objects(tmp_path, nid)
-    docs.delete_object(tmp_path, nid, "faction", faction["id"])
-    assert _mark_refs(tmp_path, nid) == {f"doc:{doc['id']}", f"doc:{keep['id']}"}
-
-
-def test_delete_object_rolls_back_marks_when_the_transaction_fails(tmp_path, nid, monkeypatch):
-    faction, person, doc, keep, refs_ = _seed_objects(tmp_path, nid)
-    real_drop = marks.drop
-
-    def drop_then_fail(s, refs):
-        real_drop(s, refs)
-        s.flush()
-        raise RuntimeError("事务中途出错")
-
-    monkeypatch.setattr(docs.marks, "drop", drop_then_fail)
-    with pytest.raises(RuntimeError):
-        docs.delete_object(tmp_path, nid, "faction", faction["id"])
-    assert _mark_refs(tmp_path, nid) == set(refs_)
-    assert docs.get_faction(tmp_path, nid, faction["id"])["people"][0]["id"] == person["id"]
 
 
 def test_seen_rows_follow_cards_and_chapters_through_foreign_key_cascade(tmp_path, nid):

@@ -77,15 +77,18 @@ src/novel_platform/
     timeline.py       故事的先后和全书第几章（只读，现算）
     volumestore.py、cardstore.py、chapterstore.py  卷、故事卡、章各自的格子（章正文在 chapters/<章id>.md）
     mdsections.py     卡纲、卷纲分节文字的纯函数；checks.py 共用的格子校验
-    refs.py           内容引用（ref）的解析，按种类读、写、删
+    refs.py           内容引用（ref）的解析，按种类读、写
     marks.py          作者标记表的存取
-    changes.py        写盘入口 apply_write：记改动、标作者、交撤销仓库；撤销
-    undo.py           进程内撤销仓库
+    authors.py        每段文字是谁写的
+    changes.py        一次改动：开、续记、撤、恢复、列出来；改全文的入口 apply_write
+    turns.py          聊天的一句话：里面的改动算在它头上，整句退回
+    activity.py       这本书有没有 AI 的活在跑
+    changelog.py、restore.py、change_names.py  记账的触发器、倒着还原、清单里的名字
+    filewrites.py     章文件和 book.db 一起成、一起退，断电也一样
     abilities.py、ability_proposal.py  能力与规则（每本书一份整存整取）及其待确认提议
     cardplan.py       一张卡的规划层：终点、章计划、转折点和人物状态变化
     lines.py          线、线上的记录
     pending.py        待确认项（线、线记录、资源、资源变化）的采纳与拒绝
-    plan_undo.py      章计划批注的撤销（按 change_id 存改前后的值）
     planview.py       章计划转成警告和文字版（纯函数）
     proposals.py      待确认项和线引用的清理（收 Session）
     resources.py      人物的状态、资源及其变化
@@ -156,10 +159,10 @@ book.db                             SQLite（SQLAlchemy ORM），作品内容都
                                       chapters（元数据：所属卡、顺序、partial/done、来源）
                                       docs（设定）、factions（含介绍）、people
                                       author_marks（每段是 ai 还是 user 写的）、seen_chapters（卡页看过的章）
+                                      changes、change_log（每次改动和它改的每一格，撤销靠它）
                                       schema_info（结构版本号，升级步在 storage/upgrades.py）
-chapters/<章id>.md                  章正文，第一行是 “# 标题”（重写时另存 <章id>.md.bak）
+chapters/<章id>.md                  章正文，第一行是 “# 标题”
 会话/<会话id>.jsonl                  聊天记录，一个会话一个文件，一行一条
-改动记录.jsonl                       谁改了什么（撤销仓库在进程内，重启后撤销不了）
 用量.jsonl                           每次模型调用的 token 数，带“块”名
 ```
 
@@ -167,7 +170,7 @@ chapters/<章id>.md                  章正文，第一行是 “# 标题”（�
 
 数据目录根下另有 `settings.json`，记页面选的模型。
 
-旧格式（`novel.json`、`state.json`、`作者标记.json`、`设定/`、`规划/` 目录）新代码不读。三本旧书已经一次性迁入 `book.db`，旧文件保留在原目录作备份；迁移前的整体备份在 `data/_backup_20261116_premigrate/`（`data/` 被 git 忽略）。迁移脚本不在仓库里。
+旧版软件的书（`book.db` 版本低于 30）不搬过来：书架上列出来、写明原因，点不开，文件夹里什么都不动。
 
 ## 测试与格式化
 
@@ -211,7 +214,7 @@ ruff format
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /novels/{id}/overview` | 总览：进度、最近改动、用量、下一步确认卡 |
-| `POST /novels/{id}/undo/{change_id}` | 撤销一次改动（仅本次进程内有效；change_id 是 12 位十六进制） |
+| `POST /novels/{id}/changes/{change_id}/undo`、`.../redo` | 撤销一次改动、恢复撤销过的；返回 `{done, lost, kept}`，`done` 为假时什么都没动，确认后带 `{confirm: true}` 再来 |
 | `GET /templates` | 节点模板表 |
 | `GET/PUT /model` | 读、选模型提供方和型号 |
 

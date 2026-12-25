@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, changes, chapterstore, db, plan_undo, shelf
+from novel_platform.storage import cardplan, cardstore, changes, chapterstore, db, shelf
 from novel_platform.storage.models import Card, Chapter, Faction, Person
 
 
@@ -18,13 +18,6 @@ def reply(*edits, text="按批注改了第 2 章的任务"):
     return json.dumps(
         {"changes": [{"target": t, "field": f, "value": v} for t, f, v in edits], "reply": text}, ensure_ascii=False
     )
-
-
-@pytest.fixture(autouse=True)
-def _clean():
-    plan_undo._store.clear()
-    yield
-    plan_undo._store.clear()
 
 
 class Book:
@@ -194,11 +187,11 @@ def test_refused_while_writing(tmp_path):
     with pytest.raises(InvalidInput, match="正在写第 1 章"):
         b.apply()
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
-    plan_undo.add(b.nid, "abc", [])
-    with pytest.raises(InvalidInput, match="正在写第 1 章"):
-        b.svc.undo_plan_change(b.nid, b.card, "abc")
     handle.close()
     assert b.model.calls == []
+    done = b.apply()
+    with builders.busy_card(b.svc, b.nid, b.card), pytest.raises(InvalidInput, match="正在写第 1 章"):
+        b.svc.undo_change(b.nid, done["change_id"])
 
 
 def test_undo_restores_the_old_values(tmp_path):
@@ -211,12 +204,11 @@ def test_undo_restores_the_old_values(tmp_path):
         )
     )
     out = b.apply()
-    b.svc.undo_plan_change(b.nid, b.card, out["change_id"])
+    b.svc.undo_change(b.nid, out["change_id"])
     assert b.chapter(b.c2)["task"] == "任务2" and b.view()["endpoint"] == "到了山顶"
     assert next(s for s in b.view()["shifts"] if s["id"] == b.shift)["before"] == "天真"
-    assert plan_undo.get(b.nid, out["change_id"]) is None
-    with pytest.raises(NotFound):  # 撤销过一次就没了
-        b.svc.undo_plan_change(b.nid, b.card, out["change_id"])
+    with pytest.raises(InvalidInput, match="已经撤销过了"):
+        b.svc.undo_change(b.nid, out["change_id"])
 
 
 def test_undo_clears_ai_touched_only_where_that_change_touched(tmp_path):
@@ -227,32 +219,22 @@ def test_undo_clears_ai_touched_only_where_that_change_touched(tmp_path):
     )
     first, second = b.apply(), b.apply()
     assert b.touched_flags() == (True, {b.c1: False, b.c2: True, b.c3: True})
-    b.svc.undo_plan_change(b.nid, b.card, second["change_id"])
+    b.svc.undo_change(b.nid, second["change_id"])
     assert b.touched_flags() == (False, {b.c1: False, b.c2: True, b.c3: False})  # 第一次改的 c2 标记还在
-    b.svc.undo_plan_change(b.nid, b.card, first["change_id"])
+    b.svc.undo_change(b.nid, first["change_id"])
     assert b.touched_flags() == (False, {b.c1: False, b.c2: False, b.c3: False})
 
 
-def test_undo_is_refused_once_the_author_edited_one_of_the_cells(tmp_path):
+def test_undo_asks_first_once_the_author_edited_one_of_the_cells(tmp_path):
     b = Book(tmp_path)
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务"), ("card", "endpoint", "新终点")))
     out = b.apply()
     cardstore.set_card_endpoint(tmp_path, b.nid, b.card, "作者自己改的终点")
-    with pytest.raises(InvalidInput, match="又被改过，不能直接撤销"):
-        b.svc.undo_plan_change(b.nid, b.card, out["change_id"])
-    assert b.chapter(b.c2)["task"] == "新任务" and b.view()["endpoint"] == "作者自己改的终点"  # 整体拒绝，一格都没动
-    assert plan_undo.get(b.nid, out["change_id"]) is not None
-
-
-def test_undo_store_is_keyed_by_change_id(tmp_path):
-    b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "第一次")), reply((f"chapter:{b.c3}", "task", "第二次")))
-    first, second = b.apply(), b.apply()
-    assert first["change_id"] != second["change_id"]
-    b.svc.undo_plan_change(b.nid, b.card, second["change_id"])
-    assert b.chapter(b.c3)["task"] == "任务3" and b.chapter(b.c2)["task"] == "第一次"
-    b.svc.undo_plan_change(b.nid, b.card, first["change_id"])
-    assert b.chapter(b.c2)["task"] == "任务2"
+    asked = b.svc.undo_change(b.nid, out["change_id"])
+    assert not asked["done"] and [(k["table"], k["column"]) for k in asked["lost"]] == [("cards", "endpoint")]
+    assert b.chapter(b.c2)["task"] == "新任务" and b.view()["endpoint"] == "作者自己改的终点"  # 一格都没动
+    assert b.svc.undo_change(b.nid, out["change_id"], confirm=True)["done"]
+    assert b.chapter(b.c2)["task"] == "任务2" and b.view()["endpoint"] == "到了山顶"
 
 
 def test_model_changing_nothing_is_reported_and_not_logged(tmp_path):
@@ -292,9 +274,10 @@ def test_http_apply_and_undo(tmp_path):
     }
     got = client.post(base + "/apply", json=body)
     assert got.status_code == 200 and set(got.json()) == {"change_id", "summary", "touched"}
-    assert client.post(base + "/undo/" + got.json()["change_id"]).json() == {"ok": True}
+    undo = f"/api/novels/{b.nid}/changes/{got.json()['change_id']}/undo"
+    assert client.post(undo).json() == {"done": True, "lost": [], "kept": []}
     assert b.chapter(b.c2)["task"] == "任务2"
-    assert client.post(base + "/undo/" + got.json()["change_id"]).status_code == 404
+    assert client.post(undo).status_code == 400
     assert client.post(base + "/apply", json={"notes": []}).status_code == 422
     bad = {"notes": [{"target": {"kind": "nonsense"}, "text": "x"}]}
     assert client.post(base + "/apply", json=bad).status_code == 422

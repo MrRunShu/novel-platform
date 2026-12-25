@@ -51,6 +51,7 @@ from novel_platform.stopping import Stopped
 from novel_platform.storage import (
     abilities,
     ability_proposal,
+    activity,
     cardplan,
     cardstore,
     changes,
@@ -62,7 +63,6 @@ from novel_platform.storage import (
     novels,
     refs,
     seeds,
-    timeline,
     transcript,
     turns,
     volumestore,
@@ -273,13 +273,13 @@ class ChatManager:
             lines += [f"- {refs.card_ref(c['id'])} {c['title']}：{c['preview']}" for c in cards[:_LIST_MAX]] or [
                 "（还没有）"
             ]
-            name = timeline.volume_label(volumestore.read_volume(root, novel_id, volume)["name"])
+            name = mdsections.volume_label(volumestore.read_volume(root, novel_id, volume)["name"])
             return f"卷「{name}」的整卷页", "\n".join(lines)
         card = cardstore.read_card(root, novel_id, card_id)
         if volume is None:
             where, outline_line = "不属于任何卷", "这张故事卡不属于任何卷，没有卷纲。"
         else:
-            name = timeline.volume_label(volumestore.read_volume(root, novel_id, volume)["name"])
+            name = mdsections.volume_label(volumestore.read_volume(root, novel_id, volume)["name"])
             # 卡页也要给卷纲的 ref：模型要改卷纲得有它
             where, outline_line = f"在卷「{name}」里", f"所属卷的卷纲：{refs.outline_ref(volume)}"
         lines = [card["body"], "", outline_line, "", "已有的章："]
@@ -441,7 +441,7 @@ class ChatManager:
         entries = docs.list_docs(svc.root, novel_id, svc.categories)
         try:
             overview = ability_proposal.overview_doc(svc.root, novel_id, svc.categories)
-            rules = context.abilities_text(overview["text"], abilities.with_ids(svc.root, novel_id))
+            rules = context.abilities_text(overview["text"], abilities.get_abilities(svc.root, novel_id))
         except NotFound:  # 没有"能力与规则"这份设定的书
             overview, rules = None, ""
         meta = novels.get_meta(svc.root, novel_id)
@@ -598,7 +598,7 @@ class ChatManager:
                 turn_id = turn.line_id
             else:
                 turn_id = self._turn_id(novel_id, session["id"], turn, reply)
-            with turns.during(novel_id, session["id"], turn_id):
+            with activity.working(novel_id), turns.during(session["id"], turn_id):
                 try:
                     pending, produced = yield from self._turn(novel_id, page_scope, session, turn, reply)
                     if not (produced or pending or reply.stopped):
@@ -803,7 +803,7 @@ class ChatManager:
             return
         try:
             turn_id = self._turn_id(novel_id, session["id"], human, reply)
-            with turns.during(novel_id, session["id"], turn_id):
+            with activity.working(novel_id), turns.during(session["id"], turn_id):
                 try:
                     yield from work
                 except Stopped:
@@ -963,10 +963,9 @@ class ChatManager:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
         消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
         （已改、新建、查过技巧、停止过、聊天问题卡的问和答、固定流程的每一版稿）。
-        不能退回的 user 项带 rewindable: false（改造前转来的句子）。
         会话文件有读不出的行时多一项 unreadable_lines: 几行。
-        能撤销的几种 data 带 undoable：现在还能不能撤。flow_draft 的 data 带 live：是不是流程现在停着等作者存的那一版。
-        page_scope 是作者取历史时所在的页面：它的流程正停在看稿、这个对话里却没有这一版时（新对话、老数据），在末尾补上；
+        能撤销的几种 data 带 undoable（记录还在，能撤或恢复）和 undone（现在是撤掉的样子）。flow_draft 的 data 带 live：是不是流程现在停着等作者存的那一版。
+        page_scope 是作者取历史时所在的页面：它的流程正停在看稿、这个对话里却没有这一版时（新对话），在末尾补上；
         流程停在出错暂停时，末尾补一项 flow_error {scope, message, retry_text}（报错本身不进记忆）。"""
         session = self._check_session(novel_id, session_id)
         if page_scope is not None:
@@ -974,15 +973,16 @@ class ChatManager:
         busy = self.is_busy(novel_id, session_id)  # 先读：读完才结束的回复，页面再轮询一次就拿到了
         recorded = transcript.branch(self._service.root, novel_id, session_id)
         messages = memory.messages_of(recorded.messages)
-        root, categories = self._service.root, self._service.categories
+        root = self._service.root
         items = list(memory.history_items(messages, _HISTORY_EVENTS))
+        undone = changes.undone_among(
+            root, novel_id, {i["data"]["change_id"] for i in items if i.get("event") in _UNDOABLE_EVENTS}
+        )
         for item in items:
-            if item["role"] == "user" and item["uuid"] in recorded.unrewindable:
-                item["rewindable"] = False
             data = item.get("data")
             if item.get("event") in _UNDOABLE_EVENTS:
-                undoable = changes.can_undo(root, novel_id, data["change_id"], categories)
-                item["data"] = {**data, "undoable": undoable}
+                change_id = data["change_id"]
+                item["data"] = {**data, "undoable": change_id in undone, "undone": undone.get(change_id, False)}
         flow_drafts = any(i.get("event") == "flow_draft" and i["data"]["scope"] == WORLD for i in items)
         follows_flow = flow_drafts or WORLD in (session["started_on"], page_scope)
         paused = self._service.pending_flow(novel_id, lock=False) if follows_flow else {"pending": False}

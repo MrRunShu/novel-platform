@@ -12,7 +12,7 @@ import pytest
 from conftest import fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, db, docs, files, ids, mdsections, novels, shelf, volumestore
+from novel_platform.storage import cardstore, chapterstore, db, docs, ids, mdsections, novels, shelf, volumestore
 from novel_platform.storage.models import Book
 
 BAD_IDS = ["../x", "a/b", "A" * 32, "x" * 31, "0" * 32 + "\n", "", "C:\\x"]
@@ -22,8 +22,7 @@ MISSING = "0" * 32  # 形状合法但不存在
 def make_book(root, novel_id, title, created):
     """直接在库里放一本指定书名和创建时间的书。"""
     (root / novel_id).mkdir(parents=True)
-    with db.session(root, novel_id) as s:
-        s.add(Book(id=novel_id, title=title, created=created))
+    db.create(root, novel_id, lambda s: s.add(Book(id=novel_id, title=title, created=created)))
 
 
 # ---- 小说本身 ----
@@ -67,7 +66,7 @@ def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_list_all_sorted_by_created_at_and_skips_anything_broken(tmp_path):
+def test_list_all_sorted_by_created_at_with_unusable_books_and_their_reason_first(tmp_path):
     make_book(tmp_path, "b" * 32, "乙", "2026-10-02T00:00:00+00:00")
     make_book(tmp_path, "a" * 32, "甲", "2026-10-01T00:00:00+00:00")
     (tmp_path / "junk").mkdir()  # 名字不是 id
@@ -78,13 +77,15 @@ def test_list_all_sorted_by_created_at_and_skips_anything_broken(tmp_path):
     (garbage / "book.db").write_bytes(b"not a database" * 100)  # 不是 SQLite 文件
     no_row = tmp_path / ("3" * 32)
     no_row.mkdir()
-    db.engine_for(tmp_path, "3" * 32)  # 有库、没有书对象那一行
+    (no_row / "book.db").write_bytes(b"")  # 空文件：不能当成新库建出来
     (tmp_path / "stray.txt").write_text("x", encoding="utf-8")  # 根目录里的普通文件
 
     got = novels.list_all(tmp_path)
 
-    assert [n["novel_id"] for n in got] == ["a" * 32, "b" * 32]
-    assert got[0] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00", "genres": []}
+    assert [n["novel_id"] for n in got] == ["2" * 32, "3" * 32, "a" * 32, "b" * 32]
+    assert "库坏了" in got[0]["problem"] and "是空的" in got[1]["problem"]
+    assert (no_row / "book.db").read_bytes() == b"" and [p.name for p in no_row.iterdir()] == ["book.db"]
+    assert got[2] == {"novel_id": "a" * 32, "title": "甲", "created_at": "2026-10-01T00:00:00+00:00", "genres": []}
     assert str(garbage / "book.db") not in db._engines  # 坏库的连接没有留着
 
 
@@ -116,17 +117,6 @@ def test_checkpoints_opens_a_sqlite_connection_in_the_novel_directory_and_closes
 # ---- 排他写入 ----
 
 
-def test_write_text_exclusive_refuses_to_overwrite_but_creates_new_files(tmp_path):
-    existing = tmp_path / "a.md"
-    existing.write_text("旧内容", encoding="utf-8")
-    with pytest.raises(FileExistsError):
-        files.write_text(existing, "x", exclusive=True)
-    assert existing.read_text(encoding="utf-8") == "旧内容"
-    fresh = tmp_path / "b.md"
-    files.write_text(fresh, "新内容", exclusive=True)
-    assert fresh.read_text(encoding="utf-8") == "新内容"
-
-
 # ---- 手改后的文件：编码不对、JSON 坏了 ----
 
 
@@ -138,16 +128,6 @@ def test_read_card_chapters_gbk_file_raises_invalid_input(tmp_path):
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_bytes("# 标题\n\n正文内容".encode("gbk"))
     with pytest.raises(InvalidInput, match="UTF-8"):
         chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-
-
-def test_get_meta_of_a_database_without_the_book_row_is_not_found(tmp_path):
-    nid = novels.create(tmp_path, "甲")
-    with db.session(tmp_path, nid) as s:
-        s.delete(s.get(Book, nid))
-    with pytest.raises(NotFound):
-        novels.get_meta(tmp_path, nid)
-    with pytest.raises(NotFound):
-        novels.rename(tmp_path, nid, "乙")
 
 
 # ---- 规划：输入校验 ----

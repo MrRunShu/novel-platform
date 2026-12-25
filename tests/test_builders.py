@@ -31,16 +31,3 @@ def test_builders_make_a_book_with_volumes_cards_chapters_people_lines_and_seeds
     assert [p["id"] for p in faction["people"]] == [who, other]
     assert [x["id"] for x in lines.list_lines(tmp_path, nid)] == [line]
     assert [x["id"] for x in seeds.list_seeds(tmp_path, nid)] == [seed]
-
-
-def test_book_v27_spreads_cards_over_volumes_and_chapters_over_cards(tmp_path):
-    nid = builders.book_v27(tmp_path, volumes=2, cards=3, chapters=5)
-
-    volumes = [v["id"] for v in volumestore.list_volumes(tmp_path, nid)]
-    assert volumes == ["vol000000001", "vol000000002"]
-    cards = {c: cardstore.card_volume(tmp_path, nid, c) for c in ("card00000001", "card00000002", "card00000003")}
-    assert list(cards.values()) == [volumes[0], volumes[1], volumes[0]]
-    chapters = [chapterstore.read_chapter(tmp_path, nid, f"chap{n:08d}") for n in range(1, 6)]
-    assert [c["card_id"] for c in chapters] == [*cards, "card00000001", "card00000002"]
-    assert [c["position"] for c in chapters] == [1, 1, 1, 2, 2]
-    assert chapters[4]["body"] == "第 5 章的正文。"

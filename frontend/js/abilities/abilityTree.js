@@ -5,9 +5,9 @@
 
 export const MAX_LAYERS = 4;
 export const DEFAULT_UNIT = "级";
-export const ABILITY_DOC_NAMES = ["能力与规则", "力量体系"]; // 新书叫前者，老书叫后者
+const ABILITY_DOC_NAME = "能力与规则";
 
-export const isAbilitiesDoc = (doc) => !!doc && doc.kind === "doc" && ABILITY_DOC_NAMES.includes(doc.name);
+export const isAbilitiesDoc = (doc) => !!doc && doc.kind === "doc" && doc.name === ABILITY_DOC_NAME;
 export const clone = (doc) => JSON.parse(JSON.stringify(doc));
 
 const newItem = (name) => ({ id: "", name, text: "", range: null, predecessor: null, children: [] });

@@ -470,10 +470,11 @@ def test_stopping_during_the_update_leaves_the_chapter_written_undoable_and_mark
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []  # 更新的结果回来得晚，没人收
     record = changes.read_changes(svc.root, nid)[0]  # 最新一条是写章
     assert record["change_id"] == events.detail["change_id"]
-    assert changes.can_undo(svc.root, nid, record["change_id"], svc.categories)
     got = _retry(svc, nid, chapter)  # 补做：概述已经有了，只做写完后更新
     assert got.json() == {"proposed": {"records": 2, "resources": 1, "lines": 1}, "error": ""}
     assert _error_of(svc, nid, chapter) == "" and len(model.calls) == 4
+    assert svc.undo_change(nid, record["change_id"])["done"]  # 撤掉写章，补做时提的也一起撤
+    assert lines.read_line(svc.root, nid, line["id"])["records"] == []
 
 
 def test_rewriting_drops_pending_proposals_and_clears_positions_of_confirmed_ones(tmp_path):
@@ -499,9 +500,11 @@ def test_undoing_a_written_chapter_clears_its_proposals(tmp_path):
     svc, _, nid, _, line = _writer(tmp_path, CHAPTER, "概述", PROPOSAL)
     _events(svc, nid)
     assert lines.read_line(svc.root, nid, line["id"])["records"]
-    changes.undo_change(svc.root, nid, changes.read_changes(svc.root, nid)[0]["change_id"], svc.categories)  # 撤销写章
+    changes.undo(svc.root, nid, changes.read_changes(svc.root, nid)[0]["change_id"])  # 撤销写章
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []
     assert [x["name"] for x in lines.list_lines(svc.root, nid)] == ["盗笔记"]
+    with db.session(svc.root, nid) as s:
+        assert s.scalars(select(ResourceChange)).all() == []
 
 
 # ---- 聊天：目录和工具 ----

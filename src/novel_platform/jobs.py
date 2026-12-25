@@ -29,7 +29,7 @@ from novel_platform import stopping
 from novel_platform.errors import InvalidInput, NovelPlatformError
 from novel_platform.feed import Feed
 from novel_platform.stopping import Stopped
-from novel_platform.storage import db, novels, turns
+from novel_platform.storage import activity, novels
 from novel_platform.storage import jobs as store
 
 _WAIT_SECONDS = 15.0
@@ -91,9 +91,9 @@ class Job:
 
     @contextmanager
     def saving(self, step: str | None = None, **detail) -> Iterator[dict]:
-        """里面写业务表，和进度落在同一个事务里：一起成，或一起不成。先确认这件活还在跑，已经被收走就抛 Stopped、
+        """里面写业务表和章正文，和进度落在同一个事务里：一起成，或一起不成。先确认这件活还在跑，已经被收走就抛 Stopped、
         一个字也不写，所以旧线程醒来写不进业务表。给出的字典是要记的进度，写的时候才知道的往里加。里面不要调模型。"""
-        with db.transaction(self._root, self.novel_id):
+        with novels.session_with_files(self._root, self.novel_id):
             self._note(step, {})
             yield detail
             row = self._note(None, detail)
@@ -207,7 +207,7 @@ class Jobs:
         编号对不上（重复点、过期、已经停了）就拒绝，什么都不变。返回这件活。"""
 
         def take() -> dict:
-            with db.transaction(self.root, novel_id):
+            with novels.session_with_files(self.root, novel_id):
                 row = store.read(self.root, novel_id, job_id)
                 question = row and row["detail"].get("question")
                 if not question or question["id"] != question_id:
@@ -231,7 +231,7 @@ class Jobs:
 
     def _run(self, job: Job, work: Work, entered: threading.Event) -> None:
         end = {"state": store.DONE}
-        with turns.working(job.novel_id):
+        with activity.working(job.novel_id):
             entered.set()
             try:
                 with stopping.stop_on(job.stopping):

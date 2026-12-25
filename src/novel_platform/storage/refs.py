@@ -1,4 +1,4 @@
-"""内容引用（ref）：一处定义格式、一处解析，再按种类读、写、删。
+"""内容引用（ref）：一处定义格式、一处解析，再按种类读、写。
 
   doc:<设定id>  faction:<派系id>  person:<人物id>  outline:<卷id>  card:<卡id>  chapter:<章id>  line:<线id>
 
@@ -6,14 +6,14 @@ line 只读：线的内容由线库管，不接聊天的写入和撤销，只给
 
 id 全书唯一（见 ids），改名不影响引用。
 
-这里的写是"直接写，不记录"：改动记录、作者标记、撤销在 changes.py。
+这里的写是"直接写"：不开改动、不标作者，要能撤的写入走 changes.py。
 """
 
 from pathlib import Path
 from typing import NamedTuple
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, docs, ids, lines, resources, shelf, volumestore
+from novel_platform.storage import cardstore, chapterstore, docs, ids, lines, mdsections, volumestore
 
 LINE = "line"
 READ_ONLY = "线的引用是只读的"
@@ -103,7 +103,7 @@ def read_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) ->
     chapter = chapterstore.read_chapter(root, novel_id, r.parts[0])
     if chapter["status"] == chapterstore.PLANNED:
         raise InvalidInput(NOT_WRITTEN)
-    return chapterstore.chapter_text(chapter["title"], chapter["body"])
+    return mdsections.chapter_text(chapter["title"], chapter["body"])
 
 
 def ref_exists(root: Path, novel_id: str, ref: str, categories: dict[str, str]) -> bool:
@@ -117,7 +117,7 @@ def ref_exists(root: Path, novel_id: str, ref: str, categories: dict[str, str]) 
     return True
 
 
-# ---- 写、删 ----
+# ---- 写 ----
 
 
 def write_ref(
@@ -127,14 +127,11 @@ def write_ref(
     text: str,
     categories: dict[str, str],
     *,
-    partial: bool = False,
-    restore: list[dict] | None = None,
     by_author: bool = False,
 ) -> None:
     """直接写，不记录。对象必须已存在：新卡由调用方用 shelf.add_card 建（那里才有来源），
     新设定、派系、人物由 docs / templates 建（那里才会生成 id）。
-    写章等于整章落笔（状态变成写完）：章的文本里没有状态，所以要回到半成品（撤销）时由调用方给 partial=True。
-    写派系是整份文本（介绍 + 人物小节），人物按名字对上；写人物不能改名。restore 只给撤销用：派系被删掉的人物用回旧 id。
+    写章等于整章落笔（状态变成写完）。写派系是整份文本（介绍 + 人物小节），人物按名字对上；写人物不能改名。
     by_author：作者亲手写（卡正文里作者改过的格子规划不再覆盖）。"""
     r = parse_ref(ref)
     if r.kind == LINE:
@@ -142,7 +139,7 @@ def write_ref(
     if r.kind == docs.DOC:
         docs.write_doc(root, novel_id, r.parts[0], text)
     elif r.kind == docs.FACTION:
-        docs.write_faction(root, novel_id, r.parts[0], text, restore)
+        docs.write_faction(root, novel_id, r.parts[0], text)
     elif r.kind == docs.PERSON:
         person = docs.get_person(root, novel_id, r.parts[0])
         parsed = docs.parse_person(person["name"], text.splitlines())
@@ -155,35 +152,5 @@ def write_ref(
         if chapterstore.read_chapter(root, novel_id, r.parts[0])["status"] == chapterstore.PLANNED:
             raise InvalidInput(NOT_WRITTEN)
         card_id, _ = chapterstore.find_chapter(root, novel_id, r.parts[0])
-        title, body = chapterstore.parse_chapter_text(text)
-        if partial:
-            chapterstore.write_chapter_partial(root, novel_id, card_id, title, body, chapter_id=r.parts[0])
-        else:
-            chapterstore.finish_chapter(root, novel_id, card_id, r.parts[0], title, body)
-
-
-def delete_ref(root: Path, novel_id: str, ref: str, categories: dict[str, str]) -> None:
-    """只用来撤销"创建类"改动。撤销新建的卡会连卡下的章一起删：卡与章强绑定，和 shelf.delete_card 的规则一致；
-    撤销新建的派系同理连它的人物一起删。"""
-    r = parse_ref(ref)
-    if r.kind == LINE:
-        raise InvalidInput(READ_ONLY)
-    if r.kind == "outline":
-        volumestore.delete_outline(root, novel_id, r.parts[0])
-    elif r.kind == "card":
-        shelf.delete_card(root, novel_id, r.parts[0])
-    elif r.kind == "chapter":
-        chapter = chapterstore.read_chapter(root, novel_id, r.parts[0])  # 不存在则 NotFound
-        resources.clear_chapter_proposals(root, novel_id, r.parts[0])  # 这次写出来的内容没了，它提的待确认项也没了
-        if chapter["task"]:  # 有计划的章：只撤掉写出来的内容，别连作者填好的计划一起删
-            chapterstore.reset_to_planned(root, novel_id, chapter["card_id"], r.parts[0])
-        else:
-            chapterstore.delete_chapter(root, novel_id, chapter["card_id"], r.parts[0])
-    else:
-        # 人物（或派系下的人物）一删，库里的状态、资源由外键级联删掉；卡上 JSON 里指着他们的引用要在这里清。
-        # 放在这一层而不是 docs：docs 在依赖链最底下，不能反过来认识卡和资源
-        dropped = [r.parts[0]] if r.kind == docs.PERSON else []
-        if r.kind == docs.FACTION:
-            dropped = [p["id"] for p in docs.get_faction(root, novel_id, r.parts[0])["people"]]
-        docs.delete_object(root, novel_id, r.kind, r.parts[0])
-        resources.purge_people(root, novel_id, dropped)
+        title, body = mdsections.parse_chapter_text(text)
+        chapterstore.finish_chapter(root, novel_id, card_id, r.parts[0], title, body)

@@ -10,7 +10,7 @@ from test_service_flow import ANSWER_IDEA, REAL_GUIDE
 
 from novel_platform.llm.parsing import parse_draft, split_extras
 from novel_platform.service import Service
-from novel_platform.storage import abilities, ability_proposal, docs, lines, novels, pending, resources, undo
+from novel_platform.storage import abilities, ability_proposal, docs, lines, novels, pending, resources
 from novel_platform.storage.models import PersonState
 
 CAST = "【未分配】\n## 罗兰\n标签：主角\n\n商人，怀里总揣着一块旧怀表。"
@@ -30,13 +30,6 @@ SYSTEM_OPS = {
         }
     ],
 }
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
 
 
 # 回应：说够了就起草，没问到的固定问题（真实指导文件里最多三个）都给原因
