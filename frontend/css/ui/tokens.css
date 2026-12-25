@@ -1,0 +1,140 @@
+/* 第 7 轮八页共用的设计变量。值照定稿画布（版本 1798188521-e62d）统计出的变量表。
+   名字都带 --ui- 前缀：旧的 css/tokens.css 里有同名不同值的变量（例：--surface 是 #FFFFFF），两份要能同时载入。
+   注意 --ui-scale 是 js/uiScale.js 写的整页缩放值，不在这里。 */
+:root {
+  /* 颜色 */
+  --ui-bg: #F2F1ED;            /* 页面底；卡片里的凹底、悬停底 */
+  --ui-surface: #FDFCF9;       /* 卡片、侧栏、弹层、输入框 */
+  --ui-paper: #FAF9F5;         /* 正文页的阅读底 */
+  --ui-ink: #1F2A24;           /* 主要文字 */
+  --ui-ink-2: #4A524C;         /* 次一级文字、次要按钮的字 */
+  --ui-ink-3: #34413A;         /* 图上的深色记号、没归线的步 */
+  --ui-muted: #636A63;         /* 说明文字 */
+  --ui-faint: #8D978F;         /* 只给图上的大号说明字和图标用；13px 以下的说明文字用 --ui-muted（对比度够） */
+  --ui-faint-2: #A9A498;       /* 更淡的图标 */
+  --ui-disabled: #C9C5BA;      /* 禁用的底、最淡的箭头 */
+  --ui-deep: #2F5D43;          /* 主按钮、选中的字、小标题 */
+  --ui-deep-hover: #27503A;
+  --ui-deep-ink: #24503A;      /* 浅绿底上的深字 */
+  --ui-mid-green: #5E8B70;     /* 输入框聚焦、虚线框、进度 */
+  --ui-light-green: #BFDCC8;
+  --ui-soft: #E7EFE9;          /* 选中底 */
+  --ui-soft-2: #F1F6F2;        /* 选项悬停、虚线占位的底 */
+  --ui-soft-3: #EAF2EC;        /* 下拉、列表里选中的一行 */
+  --ui-ring: #BBD3C0;          /* 悬停描边 */
+  --ui-flash: #CFE2D5;         /* 新出现的一行亮一下 */
+  --ui-line: #E4E2DB;          /* 卡片内描边 */
+  --ui-line-soft: #EDEBE5;     /* 分隔细线 */
+  --ui-line-paper: #D9D5CB;    /* 排版页的细线 */
+  --ui-dashed: #D2CEC3;        /* 虚线、输入框描边 */
+  --ui-tray: #F5F4F0;          /* 聊天输入区 */
+  --ui-tray-2: #F7F6F2;        /* 浅底块 */
+  --ui-hover-paper: #E9E7E0;   /* 排版页的悬停和次要按钮底 */
+  --ui-hover-card: #F0EEE8;    /* 卡片页的悬停和次要按钮底 */
+  --ui-ai-bg: #F6EBB5;         /* AI 真改了内容 */
+  --ui-ai-ink: #7A5A14;
+  --ui-ai-line: #E8D78A;
+  --ui-ai-tag: #F0E3A0;
+  --ui-ai-wash: #FBF6DC;       /* 待确认的一行 */
+  --ui-ai-road: #E2C858;       /* 路线图上 AI 推的、还没确认的路 */
+  --ui-honey: #E7C443;         /* 「交给 AI」；AI 在干活的金点 */
+  --ui-honey-top: #F6DE6E;
+  --ui-honey-ink: #3A2A08;
+  --ui-delete: #6B5A52;        /* 删除按钮：暖灰褐，不用红 */
+  --ui-delete-hover: #5C4D46;
+  --ui-ok: #3E7A57;            /* 达成 ✓、有利 ↑ */
+  --ui-bad: #B5533C;           /* 未达成 ✕、不利 ↓ */
+  --ui-err-bg: #F6E3DC;        /* 报错 */
+  --ui-err-ink: #8A3B22;
+  --ui-err-text: #A24A35;
+  --ui-warn-ink: #7A5320;      /* 重名提醒、填错提示 */
+  --ui-unnamed: #857F71;       /* 没起名的灰字 */
+  --ui-unnamed-side: #A39E91;  /* 侧栏里没起名的灰字 */
+  --ui-veil: rgba(31, 42, 36, 0.28);
+
+  /* 字 */
+  --ui-font: 'Noto Sans SC', system-ui, sans-serif;       /* 界面 */
+  --ui-font-work: 'Noto Serif SC', serif;                 /* 作品文字：书名、卡名、线名、步 */
+  --ui-font-num: 'Space Grotesk', 'Noto Sans SC', sans-serif;
+  --ui-fs-11: 11px;
+  --ui-fs-12: 12px;
+  --ui-fs-13: 13px;
+  --ui-fs-14: 14px;
+  --ui-fs-15: 15px;
+  --ui-fs-17: 17px;
+  --ui-fs-20: 20px;
+
+  /* 间距和点击区 */
+  --ui-gap-2: 2px;
+  --ui-gap-4: 4px;
+  --ui-gap-6: 6px;
+  --ui-gap-8: 8px;
+  --ui-gap-10: 10px;
+  --ui-gap-12: 12px;
+  --ui-gap-14: 14px;
+  --ui-gap-20: 20px;
+  --ui-hit: 44px;              /* 主要点击区 */
+  --ui-hit-2: 40px;            /* 次要 */
+  --ui-hit-dense: 36px;        /* 密集处 */
+  --ui-hit-min: 34px;          /* 最小：输入框下面一栏 */
+
+  /* 圆角 */
+  --ui-r-pill: 999px;
+  --ui-r-8: 8px;
+  --ui-r-10: 10px;
+  --ui-r-12: 12px;
+  --ui-r-14: 14px;
+  --ui-r-16: 16px;
+  --ui-r-pop: 20px;            /* 弹层 */
+  --ui-r-card: 24px;           /* 内容卡 */
+  --ui-r-window: 28px;         /* 设置窗口 */
+
+  /* 阴影 */
+  --ui-sh-card: 0 8px 24px rgba(31, 42, 36, 0.06);
+  --ui-sh-pop: 0 12px 36px rgba(31, 42, 36, 0.16);
+  --ui-sh-menu: 0 16px 40px rgba(31, 42, 36, 0.16);
+  --ui-sh-dialog: 0 16px 48px rgba(31, 42, 36, 0.2);
+  --ui-sh-window: 0 24px 64px rgba(31, 42, 36, 0.26);
+  --ui-sh-leaf: 0 10px 30px rgba(31, 42, 36, 0.13);
+  --ui-focus: 0 0 0 3px rgba(94, 139, 112, 0.15);
+
+  /* 动效时长；曲线随用处写在各自的规则里 */
+  --ui-t-pop: 0.18s;           /* 弹层淡入 */
+  --ui-t-dialog: 0.22s;
+  --ui-t-flash: 1.8s;          /* 新的一行亮一下 */
+  --ui-t-turn: 0.15s;          /* 箭头转向 */
+
+  /* 叠放次序 */
+  --ui-z-sticky: 5;
+  --ui-z-pop: 30;
+  --ui-z-nav: 40;
+  --ui-z-form: 45;             /* 从侧栏伸出的填写框 */
+  --ui-z-chat-pop: 46;
+  --ui-z-dialog: 60;
+  --ui-z-dropdown: 70;
+}
+
+/* 夜间：只有正文页用。重设同一批变量，侧栏和正文跟着一起变暗；弹出的小框自己再包一层 .ui-day 回到亮色。 */
+.ui-night {
+  --ui-bg: #1E2521;
+  --ui-paper: #1E2521;
+  --ui-surface: #262E29;
+  --ui-ink: #C9CFC8;
+  --ui-ink-2: #C9CFC8;
+  --ui-muted: #9BA69D;
+  --ui-faint: #9BA69D;
+  --ui-faint-2: #7E8A81;
+  --ui-deep: #8FB39C;
+  --ui-deep-ink: #CFE2D5;
+  --ui-mid-green: #8FB39C;
+  --ui-soft: #2F4237;
+  --ui-soft-2: #2B342F;
+  --ui-soft-3: #35493D;
+  --ui-line: #333C36;
+  --ui-line-soft: #333C36;
+  --ui-line-paper: #333C36;
+  --ui-tray-2: #222A25;
+  --ui-hover-paper: #2B342F;
+  --ui-hover-card: #2B342F;
+  --ui-unnamed-side: #7E8A81;
+}

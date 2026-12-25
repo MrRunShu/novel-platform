@@ -1,0 +1,46 @@
+import { nextTick, onBeforeUnmount, ref } from "vue";
+
+const PIN_AFTER = 1000; // 鼠标停这么久，线卡固定下来、能点
+const HIDE_AFTER = 500; // 离开以后这么久消失
+
+// 线卡什么时候出现、固定、消失。大图和阶段卡上的细路共用这一份规矩：
+// 鼠标停到一条线上马上出现（不能点）；停满 1 秒固定；固定以后不再跟着鼠标换位置；
+// 离开线和卡 0.5 秒后消失；没固定就离开，立刻消失。
+// 用法：
+//   const hover = useLineCardHover();
+//   线上：@pointerenter="hover.enter(key, 带给卡的东西, 放哪)"  @pointerleave="hover.leave()"
+//   卡上：@pointerenter="hover.stay()"  @pointerleave="hover.leave()"
+//   画卡：v-if="hover.card.value"，位置 card.x / card.y，card.placed 之前先藏着（要先量出卡的大小）
+// 「放哪」是一个函数，卡画出来以后调用，返回 { x, y }。
+export function useLineCardHover() {
+  const card = ref(null); // { key, data, x, y, pinned, placed }
+  let pinTimer = 0;
+  let hideTimer = 0;
+  function close() {
+    clearTimeout(pinTimer);
+    clearTimeout(hideTimer);
+    card.value = null;
+  }
+  // 返回 true = 这次换了一张新卡
+  async function enter(key, data, place) {
+    clearTimeout(hideTimer);
+    if (card.value && card.value.key === key) return false;
+    close();
+    const mine = { key, data, x: 0, y: 0, pinned: false, placed: false };
+    card.value = mine;
+    await nextTick();
+    if (card.value?.key !== key) return false;
+    Object.assign(card.value, place(), { placed: true });
+    pinTimer = setTimeout(() => card.value && (card.value.pinned = true), PIN_AFTER);
+    return true;
+  }
+  function leave() {
+    if (!card.value) return;
+    if (!card.value.pinned) return close();
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(close, HIDE_AFTER);
+  }
+  const stay = () => clearTimeout(hideTimer);
+  onBeforeUnmount(close);
+  return { card, enter, leave, stay, close };
+}

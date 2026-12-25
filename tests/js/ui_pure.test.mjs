@@ -1,0 +1,85 @@
+// 界面底座里不碰页面的几个纯函数：线色、设置数据里选模型。node --test 直接跑。
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { allModels, compactPercent, modelKey, parseKey, searchModels, shortTokens, usedPercent } from "../../frontend/js/settings/modelOptions.js";
+import { bookCover, bookInitial } from "../../frontend/js/shell/bookCover.js";
+import { LINE_COLORS, NO_LINE_INK, lineInk, nextLineColor } from "../../frontend/js/ui/linePalette.js";
+
+// 相对亮度和对比度（WCAG）
+const luminance = (hex) => {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
+
+test("线色当字色用的那一档，在卡片底上对比度够 4.5", () => {
+  for (const c of LINE_COLORS) assert.ok(contrast(c.ink, "#FDFCF9") >= 4.5, `${c.name} ${c.ink} 只有 ${contrast(c.ink, "#FDFCF9").toFixed(2)}`);
+});
+
+test("自动配色：不给雾蓝和姜黄；先挑没用过的，都用过了挑用得最少的", () => {
+  const auto = LINE_COLORS.filter((c) => c.auto).map((c) => c.color);
+  assert.equal(auto.length, 10);
+  assert.ok(!auto.includes("#5F7F9E") && !auto.includes("#9A7B1F"));
+  assert.equal(nextLineColor([]), auto[0]);
+  assert.equal(nextLineColor([auto[0], auto[1].toLowerCase()]), auto[2]);
+  const twice = [...auto, ...auto.filter((c) => c !== auto[4])];
+  assert.equal(nextLineColor(twice), auto[4]);
+});
+
+test("线的字色：表里的用深一档，没有线用灰，旧数据里表外的颜色原样用", () => {
+  assert.equal(lineInk("#b5935a"), "#806431");
+  assert.equal(lineInk(""), NO_LINE_INK);
+  assert.equal(lineInk("#123456"), "#123456");
+});
+
+test("书脊：没起名的书用灰的、上面不写字；同一本书每次同一种颜色", () => {
+  assert.equal(bookCover({ id: "x", name: "" }), "#E9E7E0");
+  assert.equal(bookInitial({ id: "x", name: "" }), "");
+  assert.equal(bookInitial({ id: "x", name: "为美好的世界" }), "为");
+  assert.equal(bookCover({ id: "abc", name: "书" }), bookCover({ id: "abc", name: "书改名了" }));
+  assert.equal(bookCover({ id: "x", name: "书", cover: "#111111" }), "#111111");
+});
+
+const provider = (id, over) => ({ id, label: id.toUpperCase(), connected: true, missing_package: "", models: [], ...over });
+const settings = {
+  providers: [
+    provider("a", { models: [{ name: "a/one" }, { name: "a:two" }] }),
+    provider("b", { connected: false, models: [{ name: "b1" }] }),
+    provider("c", { missing_package: "some-package", models: [{ name: "c1" }] }),
+    provider("d", { models: [{ name: "d1" }] }),
+  ],
+  tasks: { chat: { using: { recommended_percent: 80 } } },
+  compact_at: null,
+};
+
+test("能选的模型：只有连上了、包也装了的服务商的", () => {
+  assert.deepEqual(allModels(settings).map((m) => [m.provider, m.model, m.providerLabel]), [["a", "a/one", "A"], ["a", "a:two", "A"], ["d", "d1", "D"]]);
+});
+
+test("服务商和模型拼成一个值再拆开：模型名里有斜杠、冒号也不乱", () => {
+  assert.deepEqual(parseKey(modelKey("openrouter", "google/gemini:free")), { provider: "openrouter", model: "google/gemini:free" });
+  assert.equal(modelKey("", ""), "");
+  assert.deepEqual(parseKey(""), { provider: "", model: "" });
+});
+
+test("搜模型：几个词都要对上，不分大小写", () => {
+  const models = [{ name: "openai/GPT-4o-mini" }, { name: "openai/gpt-4o" }, { name: "google/gemini" }];
+  assert.deepEqual(searchModels(models, "gpt MINI").map((m) => m.name), ["openai/GPT-4o-mini"]);
+  assert.equal(searchModels(models, "  ").length, 3);
+  assert.equal(searchModels(models, "claude").length, 0);
+});
+
+test("用量：知道上限给百分比，不知道给 null；数字缩写", () => {
+  assert.equal(usedPercent(650000, 1048576), 62);
+  assert.equal(usedPercent(5, 0), null);
+  assert.equal(usedPercent(5, null), null);
+  assert.equal(usedPercent(9e9, 1000), 100);
+  assert.deepEqual([shortTokens(79000), shortTokens(1048576), shortTokens(512)], ["79K", "1M", "512"]);
+});
+
+test("自动压缩在哪一档：选了用选的，没选用推荐的，关了就是关了", () => {
+  assert.equal(compactPercent(settings), 80);
+  assert.equal(compactPercent({ ...settings, compact_at: 60 }), 60);
+  assert.equal(compactPercent({ ...settings, compact_at: "off" }), "off");
+  assert.equal(compactPercent({ ...settings, tasks: { chat: { using: null } } }), null);
+});
