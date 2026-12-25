@@ -20,7 +20,6 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import ids, novels, plan, proposals
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import (
-    Beat,
     Card,
     Chapter,
     Line,
@@ -168,15 +167,6 @@ def chapter_label(s: Session, chapter_id: str) -> str:
     if s.get(Chapter, chapter_id) is None:
         raise NotFound("找不到这一章")
     return ""
-
-
-def card_start(root: Path, novel_id: str, card_id: str) -> tuple[int, int, int]:
-    """这张卡开头的位置 (卷号, 卡号, 0)：给 precedes 用，问的是"在这张卡之前吗"。"""
-    with novels.session(root, novel_id) as s:
-        place = live_place(s, card_id, None)
-    if place is None:
-        raise NotFound("找不到这张故事卡")
-    return place[:3]
 
 
 def _place(s: Session, rec: LineRecord) -> tuple[int, int, int, str]:
@@ -549,12 +539,6 @@ def _settle_relations(s: Session, record_ids) -> None:
     )
 
 
-def next_serial(root: Path, novel_id: str) -> int:
-    """下一条新线会拿到的颜色序号（和 new_line 的发法一样，只读不改）：看稿时还没建的线要先用它的颜色。"""
-    with novels.session(root, novel_id) as s:
-        return novels.get_book(s, novel_id).line_serial + 1
-
-
 def new_line(
     s: Session,
     novel_id: str,
@@ -624,7 +608,7 @@ def delete_line(root: Path, novel_id: str, line_id: str) -> None:
 
 def merge_lines(root: Path, novel_id: str, from_id: str, into_id: str) -> None:
     """并入：from 线的记录全部挪到 into 线（同一条记录已在 into 上就保留 into 上那一行收了什么，关系回到同属：它不能和自己相撞），
-    章、单元、卡、卷里对 from 线的引用改指 into 线（已经指着 into 的就并成一项），from 线的伏笔和节拍表里的节拍改挂 into 线，
+    章、单元、卡、卷里对 from 线的引用改指 into 线（已经指着 into 的就并成一项），from 线的伏笔改挂 into 线，
     然后 from 线消失。from 是主线而全书没有别的主线时 into 成为主线；长线、参照线取两者任一；三段文字 into 有就留着，没有取 from 的。"""
     if from_id == into_id:
         raise InvalidInput("不能把一条线并入它自己")
@@ -649,7 +633,6 @@ def merge_lines(root: Path, novel_id: str, from_id: str, into_id: str) -> None:
         )
         _settle_relations(s, [r for r, *_ in moved])
         s.execute(update(Seed).where(Seed.line_id == from_id).values(line_id=into_id))
-        s.execute(update(Beat).where(Beat.line_id == from_id).values(line_id=into_id))  # 不然删线会把节拍的挂线置空
         if source.is_main and not target.is_main:
             other_main = s.scalar(
                 select(func.count())

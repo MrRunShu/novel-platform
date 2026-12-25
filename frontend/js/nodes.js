@@ -22,7 +22,7 @@ export const hideRefs = (text) => text.replace(/\s?\b(doc|faction|person|card|ch
 
 export const overviewRoute = (novelId) => `/n/${encodeURIComponent(novelId)}`;
 
-// 线库页；open 是要一进页就展开的线 id；options.view 是列表／阶段／伏笔（list|stage|seed）三种看法，给了就写进地址的 ?view=
+// 线库页；open 是要一进页就展开的线 id；options.view 是列表／伏笔（list|seed）两种看法，给了就写进地址的 ?view=
 export function linesPath(novelId, open = "", options = {}) {
   const query = new URLSearchParams();
   if (open) query.set("open", open);

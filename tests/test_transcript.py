@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from conftest import FakeToolChat, ai_message, chat_history, chat_send, chat_session, leave_opening
+from conftest import FakeToolChat, ai_message, chat_history, chat_send, chat_session, leave_opening, volume_page
 from langchain_core.messages import HumanMessage, ToolMessage
 from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, say
 
@@ -114,7 +114,7 @@ def test_fork_from_an_unknown_sentence_leaves_no_session_behind(tmp_path):
 def test_search_finds_the_sentence_and_not_what_was_rewound(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("蓝鲸回复"), ai_message("好")])
     first = chat_session(svc, nid)
-    second = chat_session(svc, nid, deduce=True)
+    second = chat_session(svc, nid, volume_page(svc, nid))
     say(svc, nid, "长颈鹿")
     list(svc.chat.send(nid, second, "world", "犀牛"))
     everyone = [first, second]
@@ -140,10 +140,10 @@ def test_long_texts_are_stored_once_by_their_digest(tmp_path):
 
 def test_a_waiting_card_is_an_ask_user_call_without_a_result(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION)])
-    say(svc, nid, deduce=True)
-    sid = chat_session(svc, nid, deduce=True)
+    say(svc, nid, scope=volume_page(svc, nid))
+    sid = chat_session(svc, nid, volume_page(svc, nid))
     assert [x["type"] for x in tree(svc, nid, sid)] == ["user", "assistant"]
-    assert chat_history(svc, nid, deduce=True)["pending"]["interrupt_id"] == tree(svc, nid, sid)[1]["uuid"]
+    assert chat_history(svc, nid, volume_page(svc, nid))["pending"]["interrupt_id"] == tree(svc, nid, sid)[1]["uuid"]
 
 
 @pytest.mark.parametrize("call, told", [(("read_content", {}), "参数不合格"), (("没有的工具", {}), "没有这个工具")])

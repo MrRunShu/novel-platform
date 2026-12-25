@@ -2,15 +2,9 @@
 export const LABELS = {
   aiCreated: "✦ AI 创建",
   accept: "采纳这张卡",
+  newCard: { title: "新建故事卡", name: "故事卡名", story: "故事梗概（可选）", create: "创建" },
   planning: "AI 正在规划章节", // 规划章表要等几十秒
   planRetry: (n) => `规划没通过检查，正在重新规划（第 ${n} 次）`, // 规划被校验打回重问时，替换上一句
-  // 卷纲落笔后聊天里的行（画布上的字）：已改 + 新增的建议节拍
-  outlineRows: {
-    changed: "已改",
-    added: "已新增",
-    beats: (n) => `${n} 个建议节拍`, // 卷纲落笔后放出的待确认节拍（画布里这一行写的是故事卡，这一轮改成节拍）
-    beatsEdited: (summary) => `节拍表：${summary}`, // 聊天里 AI 直接改了这一卷的节拍（edit_beats）
-  },
   summarized: "更早的对话已压缩成摘要",
   unreadable: (n) => `对话记录里有 ${n} 行读不出，已经跳过，下面可能缺了几句。`,
   stopping: "正在停，这一步做完就停",
@@ -102,16 +96,6 @@ export const LABELS = {
     accepted: "已采纳。可以开始写了",
     writeFirst: (n) => `写第 ${n} 章`,
     allDone: (words) => `这张卡写完了 · 共约 ${words} 字`,
-    merge: "并入正文",
-    merging: "正在检查…",
-    merged: "已并入正文",
-    mergeAsk: "并入正文前的检查",
-    mergeClean: "没有发现问题。",
-    mergeOff: "审核已关闭，这次没有让 AI 看正文。",
-    mergeIgnored: "这几条都已忽略。",
-    mergeOk: "并入",
-    mergeAnyway: "仍然并入",
-    mergeLater: "先不并",
   },
   // 聊天里的建议卡（画布上的字）；replanned 是已有的卡被重新规划时代替一句话写的
   suggest: {
@@ -121,15 +105,12 @@ export const LABELS = {
     adopted: "✓ 已采纳",
     adoptedTag: "已采纳",
     rejectedTag: "已拒绝",
-    oldTag: "旧版", // 卷页主线改过稿后，聊天里留下的上一版建议卡
     undone: "已撤销",
     undo: "撤销",
     collapse: "收起",
     expand: "展开",
     chapterCount: (n) => `${n} 章`,
     pointCount: (n) => `${n} 条`,
-    nodeCount: (n) => `${n} 个节点`,
-    openLine: "看这条线",
     cancel: "取消",
     askReason: "哪里不满意？可以不填",
     reasonHint: "比如：章数太多；终点不对",
@@ -251,10 +232,10 @@ export const LABELS = {
   noteChip: (label, text) => `批注 · ${label}：${text}`,
   removeNote: "去掉这条批注",
   composerBusy: "等 AI 处理完再说", // AI 在忙时输入框的占位字（"AI 正在……"这一行在聊天里画）
-  // AI 创建的卡第一次进卡页时，聊天里说的一句话；没有章的点子卡（卷纲放出的，采纳时才规划）说采纳，带章的说怎么写
+  // AI 创建的卡第一次进卡页时，聊天里说的一句话；没有章的说采纳后怎么规划，带章的说怎么写
   cardOpening: (name, hasChapters) =>
     !hasChapters
-      ? `这是我为你建议的一张卡：《${name}》。觉得合适就点“采纳”，我再把每章写什么规划出来。`
+      ? `这是我为你建议的一张卡：《${name}》。觉得合适就点“采纳”，再点“让 AI 规划章节”。`
       : `这是我为你建议的一张卡：《${name}》。故事介绍和每章写什么我都想好了，你可以直接改，也可以点第 1 章右边的“写这一章”，我马上开始写。想逐章细看、逐条批注，点上面卡片右上角的“聚焦模式”。`,
 };
 
@@ -351,20 +332,7 @@ export const LINES = {
   axis: "轨迹",
   axisHint: "鼠标移到点上看是哪一章；点一个点，下面那条记录会高亮；双击也可以切换列表和竖线",
   recordsTitle: "记录",
-  // 计划节点：挂在这条线上、还没写成正文的节拍（节拍表里同一批数据），接在记录后面画；看稿时还有这次的草稿节点
-  planGroup: "计划中（还没写成正文）",
-  planTag: "计划",
-  planLead: "计划中",
-  planMeta: (vol) => vol,
-  planTip: (vol) => `${LINES.planLead} · ${LINES.planMeta(vol)}`,
-  // 节点的另两种样子（认领它的卡写完了、这个节点在线上有记录）：还没并入正文、已并入正文；内容换成这些记录，计划原文折叠在下面
-  nodeWritten: "写完待并入",
-  nodeMerged: "已并入",
-  planOriginal: "计划原文",
-  sheetTitle: "AI 构思的主线 · 等你采纳",
-  sheetBack: "返回卷纲",
-  sheetNoMain: "书里的主线找不到了，刷新页面再试试",
-  recSummary: (n, pending, planned) => `${n} 条${pending ? ` · ${pending} 条待确认` : ""}${planned ? ` · ${planned} 个计划节点` : ""}`,
+  recSummary: (n, pending) => `${n} 条${pending ? ` · ${pending} 条待确认` : ""}`,
   view: "记录的显示方式",
   viewList: "列表",
   viewLine: "竖线",
@@ -413,27 +381,8 @@ export const LINES = {
   // 线的三种标签、"几章没出现"提醒（画布 Lines）
   tags: { main: "主线", long: "长线", reference: "参照线" },
   absent: (n) => `已经 ${n} 章没出现`,
-  // 线库的三种看法：存在地址的 ?view= 上
-  views: { aria: "线库的看法", list: "列表", stage: "阶段", seed: "伏笔" },
-  // 阶段表（画布 Lines 视图二）
-  stages: {
-    aria: "阶段线表",
-    hint: "横着是阶段，竖着是线。每格是这条线在这一段的几个节点归纳出来的；空格就是这条线在这一段没戏。点下面的线名，只看这几条。",
-    pickAria: "选哪几条线看",
-    lineCol: "线",
-    earlier: "前面的卷",
-    earlierSub: "已经写完的卷",
-    expand: "点开按卷看",
-    collapse: "收起",
-    clash: (name) => `✕ 和「${name}」相撞`,
-    clashed: (name) => `✕ 「${name}」撞过来`,
-    merge: (name) => `⤳ 汇流进「${name}」，这条线到此为止`,
-    merged: (name) => `「${name}」汇流进来`,
-    more: (n) => `还有 ${n} 条`,
-    none: "还没有没完的线",
-    noPick: "上面一条线都没选，点线名选几条来看。",
-    loading: "加载中…",
-  },
+  // 线库的两种看法：存在地址的 ?view= 上
+  views: { aria: "线库的看法", list: "列表", seed: "伏笔" },
   // 伏笔视图（画布 Lines 视图三）：只读
   seeds: {
     aria: "伏笔",
@@ -828,92 +777,7 @@ export const ABILITIES = {
     rules: "请帮我写这个世界不能违反的规则。",
   },
 };
-// 让 AI 提几个方向（卷纲、故事卡共用一套）：提方向 -> 选一个 -> 写卷纲／规划章 -> 采纳、拒绝；字取自画布 kcStageEmpty / kcStageOptions
-export const DIRECTIONS = {
-  ask: "✦ 让 AI 提几个方向",
-  askAgain: "✦ 让 AI 重新提方向", // 卷已有卷纲时：采纳后覆盖，可撤销
-  asking: "AI 正在想方向…",
-  heading: "✦ AI 提了三个方向，选一个，我再往下规划",
-  pick: "选这个",
-  none: "都不要，我自己写",
-  picking: { volume: "AI 正在写卷纲…", card: "AI 正在规划章节…" },
-  empty: {
-    volume: ["这一卷还没有卷纲。", "你可以在聊天里先聊聊，也可以让 AI 先提几个方向。"],
-    card: ["这张卡还没有内容。", "你可以在下面“我的想法”里先写几句，也可以让 AI 先提几个方向。"],
-  },
-  refer: "会参考：卷纲、这一卷的节拍表、还没收的伏笔", // 卡页空卡：提方向的按钮旁边（画布 Write）
-  suggestedBeats: "AI 顺带建议的节拍（点了才写进节拍表）",
-  outlineName: "卷纲建议",
-  direction: (title) => `方向：${title}`,
-  rejectLabel: "拒绝这份卷纲建议", // 原因变成输入框上方的补充说明条时的标签
-  outlineWhat: "卷纲",
-};
 export const GRADE_ITEM = "等级"; // 人物状态里这一项用等级选择器
-
-// 整卷页的节拍表（画布 Volume 第 4 页）。字取自画布原文；
-// 实线框图例不带画布里「同时成为那条线上的一条记录」那半句：这一轮节拍写进正文后不会自动在线上建记录，写了会误导。
-export const BEATS = {
-  name: "节拍表",
-  open: "打开这一卷的节拍表",
-  summary: (n, written, merged, cards) =>
-    n ? `一卷一张 · ${n} 个节拍 · 写完待并入 ${written} · 已并入 ${merged} · 已合成 ${cards} 张卡` : "一卷一张 · 还没有节拍",
-  check: "检验",
-  checking: "AI 正在检验…",
-  recheck: "重新检验",
-  staleCheck: "节拍改过，之前的检验结果清掉了。",
-  askMore: "✦ 让 AI 再提几个节拍",
-  askFirst: "✦ 让 AI 先提几个关键场景",
-  askText: "帮我提几个这一卷的关键场景", // 点按钮时替作者发给聊天的话
-  emptyLines: ["这一卷还没有节拍。节拍是一个个具体的场景：谁在什么地方、想做什么、撞上什么、结果怎样。", "先写几个关键场景，再往中间补；几个相邻的节拍合起来就是一张故事卡。"],
-  emptyNote: "AI 会先在聊天里问你几个问题；提出来的场景会用技巧库过一遍（比如：危机是不是主角自己的选择导致的）。也可以自己在下面“＋ 写一个节拍”。",
-  write: "＋ 写一个节拍",
-  loading: "加载中…",
-  group: {
-    card: (status) => `故事卡 · ${status}`,
-    suggested: "建议卡",
-    suggestedNote: "在聊天里等你采纳",
-    none: "还没合成卡",
-    noneNote: "勾选几个相邻的节拍，可以合成一张建议卡",
-    enter: "进入这张卡 ›",
-  },
-  field: { goal: "目标", conflict: "冲突", outcome: "结果和价值变化", plant: "伏笔", why: "理由", change: "主角变化", note: "备注" },
-  addExtra: (label) => `＋ ${label}`, // 节拍小卡上空着的理由、主角变化、备注：平时藏起来，移上来才出，点了就地填
-  noLine: "不挂线",
-  plant: (what) => `埋：${what}`,
-  close: (what) => `收：${what}`,
-  noPlant: "—",
-  adopt: "采纳",
-  reject: "拒绝",
-  edit: "改",
-  up: "上移",
-  down: "下移",
-  remove: "删除",
-  removeTitle: "删掉这个节拍？",
-  removeMessage: (goal) => `「${goal}」会从节拍表里去掉；它所在的卡不受影响。`,
-  pickLabel: (n) => `选中第 ${n} 个节拍`,
-  selected: (n) => `选中了 ${n} 个节拍`,
-  notAdjacent: "只能合并相邻的节拍",
-  compose: "合成一张建议卡",
-  composeOne: "用这个节拍建一张建议卡",
-  claim: "挂到故事卡…",
-  unclaim: "不挂卡",
-  composing: "正在合成…",
-  composeNote: "建议卡会发到聊天里，采纳后变成普通故事卡",
-  composed: (from, to, title) => `${from === to ? `第 ${from} 个节拍` : `第 ${from}–${to} 个节拍`}合成建议卡「${title}」，发到了聊天里，等你采纳。`,
-  legend: ["实线框：所在的故事卡已并入正文", "细实线浅底：卡写完了，还没并入正文", "虚线框：还是计划", "淡金虚线：AI 提的，等你采纳"],
-  checks: { state_changed: "主角状态变了", exposes_gap: "选择暴露了缺口", opponent_harder: "对手比上次更难" },
-  checkWhy: { state_changed: "这一场开头和结尾，主角的状态没变", exposes_gap: "这一场主角没有做选择", opponent_harder: "对手和上一次差不多难" },
-  linkBroken: "？",
-  linkBrokenTip: "这两个节拍连不上：既不是“所以”也不是“但是”",
-  linkAcross: (word) => `↑ 和上一张卡的最后一个节拍：${word}`,
-  form: {
-    who: "谁", place: "在什么地方", goal: "场景目标", conflict: "冲突", outcome: "结果和价值的变化", plant: "埋下什么（可不写）",
-    change: "主角变化（可不写）", why: "理由（可不写）", note: "备注（可不写）",
-    line: "挂哪条线", noLine: "不挂线", close: "回收哪笔伏笔", noClose: "不回收", submit: "加进节拍表", goalRequired: "场景目标不能空",
-  },
-  addToBeats: "加进节拍表",
-  added: "已加进节拍表",
-};
 
 // 聊天顶上的对话列表（画布 Volume 右边聊天顶栏）
 export const CHAT_SESSIONS = {
@@ -921,11 +785,8 @@ export const CHAT_SESSIONS = {
   retrySaid: "重试", // 流程停在出错、这个对话里作者还没说过话时，点「重试」替作者发的那句话
   buttonTitle: (name) => `${name}（点开切换对话）`,
   newChat: "＋ 新对话",
-  newDeduce: "＋ 新推演",
   hint: "这本书的全部对话 · 在哪个页面都能接着聊",
   untitled: "新对话",
-  untitledDeduce: "新推演",
-  deduceTag: "推演",
   rename: "改名",
   renameInput: "对话的名字",
   save: "保存",
@@ -938,12 +799,10 @@ export const CHAT_SESSIONS = {
   searchNone: "没有搜到",
   // 开场白：新建一个对话后聊天里的第一句（只在界面里显示，不存）
   openingChat: "这是一次新对话，上下文是干净的。",
-  openingDeduce: "这是一次推演：想深入聊这本书的什么都可以，比如一条线的结局、一场戏的核心。聊出来的东西，你同意了我才写进库里。",
   // 开书中（新书的世界观页）空对话里 AI 的第一句话：只在界面里显示，不进模型记忆
   openingBook: "聊聊这本书吧。想到哪说到哪：什么类型、主角是谁、你最想写的是哪一口，一句话也行。",
-  // 进还没有卷纲的整卷页、进新故事卡页时，聊天里放的一句：只在界面里显示，不进模型记忆
+  // 进还没有卷纲的整卷页时，聊天里放的一句：只在界面里显示，不进模型记忆
   openingVolume: "聊聊这一卷吧：主角想要什么、什么在拦着他、卷末走到哪，想到哪说到哪。",
-  openingCard: "这张故事卡想写什么？一场戏、一个冲突、一个念头都行；还没想法，我给你几个挑。",
   keepTalking: (station) => `接着聊：${station}`, // 被带到世界观页时先填进输入框的话，作者自己点发送
   pages: { world: "世界观页", volume: "整卷页", card: "故事卡页" },
   just: "刚刚",
@@ -965,17 +824,11 @@ export const CHAT_SESSIONS = {
   flowStep: (n, total, title) => `第 ${n} 步 / 共 ${total} 步：${title}`,
   flowSkip: "跳过这一步",
   flowDone: "开书的步骤都走完了",
-  // 整卷页的固定步骤「主线」「卷纲」：界面上不出现"开书"二字（卷页不是开书）；步名由后端给
-  volumeFlowBarAria: "卷纲固定步骤",
-  mainlineWaiting: "先把世界观开完书，再来定这一卷的主线和卷纲",
-  mainlineStart: "现在开始",
-  outlineFirst: "主线已经定了。说一句你对卷纲的想法，或者就说「写吧」，我按主线写一稿卷纲。", // 已定主线的卷进来的开场白
   flowSave: "存下，下一步",
   flowReviseHint: "想改直接说一下",
-  // 固定流程的稿出现在别的页面的聊天里：按钮不在这里，给一行去流程自己页面的链接
-  flowGoVolume: "去卷纲页存下 ›",
+  // 开书的稿出现在别的页面的聊天里：按钮不在这里，给一行去世界观页的链接
   flowGoWorld: "去世界观页存下 ›",
-  flowSaved: "已存下", // 世界观、卷纲的稿里作者存下的那一版
+  flowSaved: "已存下", // 稿里作者存下的那一版
 };
 
 // 聊天里的退回、分叉
@@ -994,7 +847,7 @@ export const REWIND = {
   otherTable: "书里的内容",
   otherColumn: "一项内容",
   tables: {
-    books: "书的信息", volumes: "卷", cards: "故事卡", chapters: "章", beats: "节拍", shifts: "状态变化", units: "故事单元", docs: "设定",
+    books: "书的信息", volumes: "卷", cards: "故事卡", chapters: "章", shifts: "状态变化", units: "故事单元", docs: "设定",
     factions: "派系", people: "人物", person_states: "人物状态", resources: "资源", resource_changes: "资源变化", lines: "线",
     line_records: "线上记录", line_entries: "记录挂的线", seeds: "伏笔", facts: "事实", knowings: "谁知道了什么", author_marks: "作者标记",
     flow: "固定步骤的进度",
@@ -1036,31 +889,7 @@ export const REQUESTS = {
   types: { human: "发给模型的话", ai: "AI 之前说的", tool: "工具返回", system: "系统" },
 };
 
-// 并入正文前的审核清单和开关（没有画布，字取自设计草案）
-export const REVIEW = {
-  switch: (on) => `审核：${on ? "开" : "关"}`,
-  // 清单按这里的顺序分组，kinds 是后端 merge-check 给的 kind
-  groups: [
-    { name: "程序提示", kinds: ["pending", "update_failed", "end", "withheld"] },
-    { name: "冲突", kinds: ["conflict"] },
-    { name: "缺前提", kinds: ["premise"] },
-    { name: "像伏笔", kinds: ["foreshadow"] },
-    { name: "读者视角", kinds: ["reader"] },
-    { name: "可以更精彩", kinds: ["better"] },
-    { name: "张力对照", kinds: ["tension"] },
-  ],
-  fix: "去改",
-  ignore: "忽略",
-  plant: "记成伏笔",
-  planting: "正在记…",
-  planted: "✓ 已记成伏笔",
-  insert: "补一张故事卡",
-  inserting: "正在补卡…",
-  insertWait: "正在建卡并拆章，要等一会",
-  proposal: ({ title, story }) => `补卡「${title}」：${story}`,
-};
-
-// 正文页；占位行的字和导出的 txt 一致（storage/booktext.py）
+// 正文页；没写完的卡那一行和导出的 txt 一致（storage/booktext.py）
 export const BOOK = {
   title: "正文",
   entry: "从头读到尾，导出 txt",
@@ -1068,8 +897,6 @@ export const BOOK = {
   export: "导出 txt",
   toc: "目录",
   chapter: (n, title) => `第 ${n} 章 ${title}`.trim(),
-  unwritten: (n) => `第 ${n} 章（这一章还没写完）`,
-  unmerged: (title) => `这里还有一张没并入的故事卡：${title}`,
-  changed: "改过，待重新并入",
-  empty: "还没有并入正文的章。在故事卡页点「并入正文」之后，会出现在这里。",
+  gap: (title, left) => `故事卡「${title}」${left ? `还有 ${left} 章未写完` : "未写"}`,
+  empty: "暂无已写章节",
 };

@@ -17,7 +17,7 @@ from novel_platform.llm.parsing import (
     Card,
     parse_check,
     parse_guide,
-    parse_outline_proposal,
+    parse_outline_draft,
     parse_plan_guide,
     parse_respond,
 )
@@ -302,13 +302,7 @@ def make_plan_guide():
     def target(tid):
         return {"id": tid, "title": tid, "spec": "说明"}
 
-    mainline = {
-        "id": "mainline",
-        "title": "主线",
-        "questions": [{"id": "opening", "header": "开头", "question": "开头？", "multi": False}],
-    }
-    outline = {"id": "outline", "title": "卷纲", "questions": [], "draft_first": True}
-    return {"targets": [target("outline"), target("chapter")], "volume_steps": [mainline, outline]}
+    return {"targets": [target("outline"), target("chapter")]}
 
 
 def plan_text(mutate=None):
@@ -347,13 +341,6 @@ PLAN_BAD = {
     "target_words_zero": plan_text(_set_target(1, target_words=0)),
     "spec_empty": plan_text(_set_target(0, spec="")),
     "spec_blank": plan_text(_set_target(0, spec="  ")),
-    "no_volume_steps": plan_text(lambda d: d.pop("volume_steps")),
-    "mainline_no_questions": plan_text(lambda d: d["volume_steps"][0].update(questions=[])),
-    "volume_steps_without_outline": plan_text(lambda d: d["volume_steps"].pop()),
-    "volume_steps_in_the_wrong_order": plan_text(lambda d: d["volume_steps"].reverse()),
-    "draft_first_with_questions": plan_text(
-        lambda d: d["volume_steps"][1].update(questions=d["volume_steps"][0]["questions"])
-    ),
 }
 
 
@@ -375,17 +362,17 @@ def test_plan_guide_error_has_prefix():
         parse_plan_guide(PLAN_BAD["third_id"])
 
 
-# ---- parse_outline_proposal ----
+# ---- parse_outline_draft ----
 
 
-def test_outline_proposal_is_stripped_and_kept_whole():
-    assert parse_outline_proposal("\n  ## 这一卷讲什么\n主角出山\n\n") == {"body": "## 这一卷讲什么\n主角出山"}
+def test_outline_draft_is_stripped_and_kept_whole():
+    assert parse_outline_draft("\n  ## 这一卷讲什么\n主角出山\n\n") == "## 这一卷讲什么\n主角出山"
 
 
 @pytest.mark.parametrize("reply", ["", "\n\t\n", "没有那一节", "## 这一卷讲什么\n"])
-def test_outline_proposal_without_its_first_section_raises(reply):
+def test_outline_draft_without_its_first_section_raises(reply):
     with pytest.raises(AgentOutputError, match="这一卷讲什么"):
-        parse_outline_proposal(reply)
+        parse_outline_draft(reply)
 
 
 # ---- 最后一章的检查结果 ----

@@ -822,18 +822,6 @@ def test_put_entries_takes_a_relation_and_keeps_it_when_not_given(env):
     assert c.put(f"{env.base}/records/{rec['id']}/entries", json=bad).status_code == 400
 
 
-def test_lines_stages_is_a_route_of_its_own_not_a_line_id(env):
-    c = env.client
-    line = make_line(env)
-    make_record(env, line, env.chapters[CA][0], text="埋下")
-    r = c.get(f"{env.base}/lines/stages")
-    assert r.status_code == 200
-    table = r.json()
-    assert [col["kind"] for col in table["columns"]] == ["stage"]
-    assert table["rows"][0]["line_id"] == line["id"] and table["rows"][0]["cells"][0][0]["text"] == "埋下"
-    assert c.get(f"{env.base}/lines/{MISSING}").status_code == 404  # 别的 id 仍当线 id 查
-
-
 # ---- 节点的两个属性：埋下了什么、收了什么 ----
 
 

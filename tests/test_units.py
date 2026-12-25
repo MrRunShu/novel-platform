@@ -19,33 +19,6 @@ def test_extract_json_ignores_trailing_text():
         extract_json("没有 json")
 
 
-# ---- 卷纲草稿输入 ----
-
-PLAN_DOCS = {"总纲": "青云山修仙界", "主角卡": "林风：少年主角"}
-
-
-def _outline(idea="", tone="", title="测试小说"):
-    book = {"library": [], "seeds": [], "people": []}
-    task = {"title": "卷纲", "spec": "这一卷要讲好什么故事"}
-    direction = {"title": "拜师", "desc": "主角入山"}
-    return context.outline_plan_input(task, PLAN_DOCS, idea, tone, title, direction, book, [])
-
-
-def test_outline_input_sections_in_order():
-    text = _outline(idea="  想写拜师  ", tone="轻松")
-    assert "要写的东西：卷纲" in text and "说明：\n这一卷要讲好什么故事" in text
-    assert "### 总纲\n青云山修仙界" in text and "## 作者的一句话想法\n想写拜师\n这一卷的基调：轻松" in text
-    heads = ["## 本次要生成", "## 设定", "### 总纲", "### 主角卡", "## 作者的一句话想法", "## 作品：测试小说"]
-    positions = [text.index(h) for h in [*heads, "## 选定的方向\n拜师：主角入山"]]
-    assert positions == sorted(positions)
-
-
-@pytest.mark.parametrize("blank", ["", "  \n "])
-def test_outline_input_omits_a_blank_idea_and_title(blank):
-    text = _outline(idea=blank, title=blank)
-    assert "## 作者的一句话想法" not in text and "## 作品" not in text
-
-
 # ---- 写章输入 ----
 
 CHAPTER_GUIDE = {"title": "章", "spec": "按本章任务写", "target_words": 2500}

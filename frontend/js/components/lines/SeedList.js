@@ -64,7 +64,7 @@ export default {
       <ErrorNotice v-if="error" :text="error" @retry="load" />
       <p v-else-if="!items" class="page__hint">{{ LINES.loading }}</p>
       <template v-else>
-        <p class="lstage__hint">{{ S.hint }}</p>
+        <p class="seedlist__hint">{{ S.hint }}</p>
         <div class="lseed__filters">
           <div class="lseed__group" role="group" :aria-label="S.volume">
             <span class="lseed__k">{{ S.volume }}</span>

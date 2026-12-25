@@ -15,7 +15,6 @@ from conftest import (
 )
 from langchain_core.messages import AIMessage, ToolMessage
 
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.llm import context
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
@@ -23,7 +22,7 @@ from novel_platform.llm.parsing import parse_guide
 from novel_platform.planning import drafting
 from novel_platform.service import Service
 from novel_platform.skills import retrieve
-from novel_platform.storage import beats, changes, docs, plan, refs
+from novel_platform.storage import changes, docs, plan, refs
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 ENGINE = "爽点来源：靠读懂规则翻盘\n节奏：三章一个小高潮（✦ AI 建议）"
@@ -115,8 +114,8 @@ def test_an_empty_setting_cannot_be_written_directly(tmp_path, target):
 def test_an_empty_outline_and_a_faction_with_new_people_are_refused_but_filled_content_is_not(tmp_path):
     svc, nid, _ = make(tmp_path)
     volume = plan.first_volume(svc.root, nid)
-    page = Page("world")
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
+    page = "world"
+    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))}
     edit, create = tools["edit_content"].func, tools["create_node"].func
     text, events = edit(ref=f"outline:{volume}", new_text=OUTLINE, summary="写")
     assert events == [] and "draft_content" in text
@@ -160,7 +159,7 @@ def test_a_draft_cannot_be_saved_before_the_author_replies(tmp_path):
     events = list(chat_send(svc, nid, "world", "起草吧"))
     draft = drafted(events)
     # 稿号要到出稿后才知道：用出稿那一轮结束时的记忆直接调工具
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page("world")))}
+    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, "world"))}
     state = {
         "messages": [AIMessage(""), ToolMessage("", tool_call_id="1", artifact=[{"event": "draft", "data": draft}])]
     }
@@ -219,9 +218,8 @@ def test_a_new_person_and_an_outline_are_stored_exactly_as_shown(tmp_path):
     outline = drafted(events)
     assert outline["title"] == "第 1 卷卷纲" and "新员工，话少。" in draft_inputs(fake)[-1]
     events = say(svc, nid, fake, "行", save_call(outline["draft_id"]), ai_message("好"), scope=scope)
-    assert "beats_placed" in [e["event"] for e in events]
+    assert "changed" in [e["event"] for e in events]
     assert plan.read_outline(svc.root, nid, volume=volume) == OUTLINE
-    assert [b["state"] for b in beats.list_beats(svc.root, nid, volume)] == ["pending"]
 
 
 def test_long_author_words_keep_the_most_recent():

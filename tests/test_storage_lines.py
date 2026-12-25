@@ -5,7 +5,7 @@ from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import beats, db, lines, novels, plan, refs, seeds
+from novel_platform.storage import db, lines, novels, plan, refs, seeds
 from novel_platform.storage.models import (
     Book,
     Card,
@@ -502,16 +502,6 @@ def test_merge_lines_moves_seeds_and_inherits_main(tmp_path, nid, world):
     assert _row(tmp_path, nid, c)["planned_clash"] == "撞乙"  # 目标线空着的取被并线的
 
 
-def test_merge_lines_moves_beats(tmp_path, nid, world):
-    a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
-    vol = plan.first_volume(tmp_path, nid)
-    beats.add_beat(tmp_path, nid, vol, {"goal": "进村", "line_id": a["id"]})
-    beats.add_beat(tmp_path, nid, vol, {"goal": "不挂线"})
-    lines.merge_lines(tmp_path, nid, a["id"], b["id"])
-    got = beats.list_beats(tmp_path, nid, vol)
-    assert [x["line"] and x["line"]["id"] for x in got] == [b["id"], None]
-
-
 def test_merge_lines_keeps_the_seed_a_closure_points_at(tmp_path, nid, world):
     a, b = _line(tmp_path, nid, "甲"), _line(tmp_path, nid, "乙")
     seed = _seed(tmp_path, nid)
@@ -679,3 +669,20 @@ def test_editing_a_plant_uses_the_seed_check_for_its_words(tmp_path, nid, world)
             )
     lines.set_marks(tmp_path, nid, rec["id"], line["id"], plants=[{"id": plant["id"], "what": "  甲改  "}], closes=None)
     assert lines.read_line(tmp_path, nid, line["id"])["records"][0]["plants"] == [{"id": plant["id"], "what": "甲改"}]
+
+
+def test_chapters_of_a_suggested_card_have_no_label(tmp_path, nid):
+    vol = plan.first_volume(tmp_path, nid)
+    suggested, kept = plan.new_card_id(tmp_path, nid), plan.new_card_id(tmp_path, nid)
+    before = len(_chapter_order(tmp_path, nid))
+    plan.add_card(tmp_path, nid, suggested, "", "# 建议", pending=plan.PENDING_NEW, source="ai", volume=vol)
+    first = plan.add_planned_chapter(tmp_path, nid, suggested, volume=vol)["id"]
+    plan.add_card(tmp_path, nid, kept, "", "# 甲", volume=vol)
+    second = plan.add_planned_chapter(tmp_path, nid, kept, volume=vol)["id"]
+    with db.session(tmp_path, nid) as s:
+        assert (lines.chapter_label(s, first), lines.chapter_label(s, second)) == ("", f"第 {before + 1} 章")
+
+
+def _chapter_order(root, nid):
+    with db.session(root, nid) as s:
+        return lines.chapter_order(s)

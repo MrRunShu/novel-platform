@@ -31,15 +31,13 @@ export default {
     }
     watch(id, () => { data.value = null; load(); }, { immediate: true });
 
-    // 「改过」是整张卡的事，只标在这张卡的第一项上
     const volumes = computed(() =>
       (data.value?.volumes ?? []).map((v) => ({
         id: v.id,
         name: volumeTitle(v),
-        items: v.items.map((x, i) => ({
+        items: v.items.map((x) => ({
           ...x,
           key: x.chapter_id ?? x.card_id,
-          marked: x.changed && v.items[i - 1]?.card_id !== x.card_id,
           to: x.kind === "chapter" ? `${cardRoute(id.value, v.id, x.card_id)}?chapter=${x.chapter_id}` : "",
         })),
       })),
@@ -78,12 +76,11 @@ export default {
           <section v-for="v in volumes" :key="v.id" class="reader__vol">
             <h2 class="reader__volname">{{ v.name }}</h2>
             <div v-for="x in v.items" :key="x.key" :id="'read-' + x.key" class="reader__item">
-              <span v-if="x.marked" class="pill-tag reader__mark">{{ B.changed }}</span>
               <template v-if="x.kind === 'chapter'">
                 <h3 class="reader__title"><router-link :to="x.to">{{ B.chapter(x.number, x.title) }}</router-link></h3>
                 <p class="reader__para">{{ x.body }}</p>
               </template>
-              <p v-else class="reader__gap">{{ x.kind === 'unwritten' ? B.unwritten(x.number) : B.unmerged(x.card_title) }}</p>
+              <p v-else class="reader__gap">{{ B.gap(x.card_title, x.left) }}</p>
             </div>
           </section>
         </article>

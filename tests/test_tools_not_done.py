@@ -7,7 +7,6 @@ from dataclasses import replace
 from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, leave_opening
 from langchain_core.messages import ToolMessage
 
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
@@ -66,7 +65,7 @@ def test_saving_a_draft_the_author_has_not_seen_fails_with_the_fixed_opening(tmp
 
 def test_a_failed_tool_and_a_stopped_tool_start_with_the_fixed_opening(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-    context = svc.chat._tool_context(nid, Page("world"))
+    context = svc.chat._tool_context(nid, "world")
     tools = {t.name: t for t in build_tools(context)}
     text, events = tools["read_content"].func(ref="doc:abc")
     assert text.startswith(f"{NOT_DONE}读不了 doc:abc：") and events == []
@@ -76,8 +75,8 @@ def test_a_failed_tool_and_a_stopped_tool_start_with_the_fixed_opening(tmp_path)
 
 
 def _world_tools(svc, nid):
-    page = Page("world")
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
+    page = "world"
+    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))}
 
 
 def test_set_book_that_fails_halfway_says_what_was_already_changed(tmp_path, monkeypatch):

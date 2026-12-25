@@ -4,8 +4,7 @@ import { draftKey, dropDraft } from "./cardDrafts.js";
 import { liveCards } from "./flowRows.js";
 import { CHAT_SESSIONS, LABELS, LINES } from "./labels.js";
 import { NO_ROUTE_TEXT } from "./navigation.js";
-import { cardRoute, hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
-import { refreshSuggestions } from "./stores/chat.js";
+import { hideRefs, linesPath, worldRoute, writeRoute } from "./nodes.js";
 import { loadNovels } from "./stores/novel.js";
 import { streamPost } from "./stream.js";
 
@@ -13,39 +12,14 @@ import { streamPost } from "./stream.js";
 // 回复在后端跑完，页面只是读它：还原时发现还在回复（busy），就显示"正在回复"和停止按钮，隔一会儿重取历史直到完成。
 // where() 返回当前 {novelId, scope, sessionId}：sessionId 是对话本身（属于书，换页面不变），scope 是作者此刻在哪个页面（随页面变，每次发话都带给后端，决定 AI 有哪些工具）；
 // 没有 sessionId（还没建对话）时没有历史可还原，也不能发；handlers：changed() 内容被改了，go(path) 要换页面（返回 {ok, here}，见 navigation.js），
-// cardCreated(data) 聊天在新故事卡页建出了卡（这轮回复读完才调，页面换到新卡页后历史里就是完整的）；
 // station(站名) AI 把作者带去世界观页接着聊某一站。
-// 开书的固定步骤：flow 是最近一次 step 事件的内容（加上审稿时的 docs 和 preview：卷页主线的稿给建议卡和线页面画节点的结构，别的是 null），不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
+// 开书的固定步骤：flow 是最近一次 step 事件的内容，不是消息；页面刷新后由页面从总览补上，见 ChatPanel。
 // 固定流程起草的每一版稿是消息（flow_draft）：live 是"流程现在停着等作者存的就是这一版"，同一范围出了新版或流程往下走了就变假；
 // saved 是"作者点存下（采纳）存的就是这一版"。
 // 消息的 kind：user、ai、draft（专门起草的一稿，还没写进库）、flow_draft（固定流程的一版稿）、thought（回复前想过的，默认折叠）、change（已改/已新建，可撤销）、note、error、card。"交给 AI"（cardHandover）也往这里加消息。
 // "已改 / 已新建"那一行（带撤销）：聊天事件和页面（写完一章）放进来的都是这个形状
-// undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）；
-// 行上有 undoCall（异步函数）时撤销就是调它（卷纲放出的一批建议节拍、几个节拍合成的建议卡）
+// undoPath：撤销走哪个接口；不给就是通用的 /undo/<change_id>（按批注改的计划格子有自己的撤销，见 cardHandover 的 applyNotes）
 export const changeRow = (verb, what, changeId, undoPath = "") => ({ kind: "change", verb, what, changeId, undoPath, state: "applied", busy: false, reason: "" });
-
-// 卷纲落笔后放出的一批建议节拍："已新增 N 个建议节拍"一行；撤销就是把这批节拍都拒绝掉，走拒绝待确认对象的同一个接口（/pending）。
-// 聊天里改卷纲和"采纳卷纲建议"（suggestionSession）共用
-export function placedBeatsRow(novelId, beatIds) {
-  const R = LABELS.outlineRows;
-  const row = changeRow(R.added, R.beats(beatIds.length), "");
-  row.undoCall = async () => {
-    let failure = null; // 其中已经采纳的节拍会被拒绝接口挡下：别的照常撤销，最后把原因说出来
-    for (const id of beatIds) await api("POST", `/novels/${encodeURIComponent(novelId)}/pending/${encodeURIComponent(id)}/reject`).catch((e) => (failure ??= e));
-    if (failure) throw failure;
-  };
-  return row;
-}
-
-// 几个节拍合成了一张建议卡："已改：第 N–M 个节拍合成建议卡「标题」，…"；撤销就是拒绝这张建议卡（节拍随之回到"还没合成卡"）
-export function composedCardRow(novelId, volume, cardId, text) {
-  const row = changeRow(LABELS.outlineRows.changed, text, "");
-  row.undoCall = async () => {
-    await api("POST", `/novels/${encodeURIComponent(novelId)}/volumes/${encodeURIComponent(volume)}/cards/${encodeURIComponent(cardId)}/reject`);
-    refreshSuggestions();
-  };
-  return row;
-}
 
 // 这张卡名下模型提的线记录、资源变化、新线候选还在等确认：聊天里一行，点它去线库确认；三个数都是 0 就没有这一行。
 // 数目由 GET …/cards/<卡>/proposals 现算（见 suggestionSession），这是生成这一行的唯一一处
@@ -74,13 +48,9 @@ const WORKING = {
   list_skills: "正在查技巧…",
   propose_abilities: "正在整理建议…",
   propose_lines: "正在整理线…",
-  propose_directions: "正在想方向…",
-  propose_beats: "正在提节拍…",
   start_write_chapter: "正在准备写章…",
   start_worldbuild: "正在打开世界观…",
-  create_card: "正在建卡、拆章…",
   set_volume_notes: "正在修改…",
-  edit_beats: "正在修改…",
   draft_content: "正在起草…",
   save_draft: "正在写入…",
 };
@@ -91,7 +61,7 @@ export function useChatSession(where, handlers) {
   const busy = ref(false);
   const stopping = ref(false); // 点了停止，但有个工具正在做事，做完才停
   watch(busy, (replying) => replying || (stopping.value = false));
-  const flow = ref(null); // 开书现在停在哪一步：{step_id, title, index, total, phase, question, can_revise, docs, preview, next?}；没收到过 step 事件是 null
+  const flow = ref(null); // 开书现在停在哪一步：{step_id, title, index, total, phase, question, can_revise, next?}；没收到过 step 事件是 null
   const summarized = ref(false); // 较早的对话是否已经压缩成摘要
   let epoch = 0; // 换了对话后，旧请求的结果不能再写进来
   let seq = 0;
@@ -119,16 +89,11 @@ export function useChatSession(where, handlers) {
     changed: (d) => fixedUnless(d, changeRow("已改", hideRefs(d.summary), d.change_id)),
     node_created: (d) => fixedUnless(d, changeRow("已新建", createdWhat(d), d.change_id)),
     book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名题材、聊完的站：没有撤销
-    beats_placed: (d) => fixedUnless(d, placedBeatsRow(where().novelId, d.beat_ids)),
-    // 聊天里 AI 直接改了这一卷的节拍：撤销走节拍表自己的接口（整批还原）
-    beats_edited: (d) => fixedUnless(d, changeRow(LABELS.outlineRows.changed, LABELS.outlineRows.beatsEdited(hideRefs(d.summary)), d.change_id, `/novels/${encodeURIComponent(where().novelId)}/beats/undo/${encodeURIComponent(d.change_id)}`)),
-    // to：点这一行进那张卡。建卡途中刷新、离开过的作者只剩这一行能找到它
-    card_created: (d) => fixedUnless(d, { ...changeRow("已新建", `故事卡「${d.title}」${d.note ? `。${d.note}` : ""}`, d.change_id), to: cardRoute(where().novelId, d.volume, d.card_id) }),
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
   const draftRow = (d) => ({ kind: "draft", title: d.title, text: d.text });
-  const flowDraftRow = (d) => ({ kind: "flow_draft", scope: d.scope, task: d.task, title: d.title, version: d.version, docs: d.docs, preview: d.preview ?? null, live: d.live !== false, saved: !!d.saved });
+  const flowDraftRow = (d) => ({ kind: "flow_draft", scope: d.scope, task: d.task, title: d.title, version: d.version, docs: d.docs, live: d.live !== false, saved: !!d.saved });
   // 这个范围的稿都不再等作者了；saving 为真（这一轮是点了存下）时，刚才还在等的那一版就是存下的那一版
   const unliveDrafts = (scope, saving = false) =>
     messages.value.forEach((m) => {
@@ -152,7 +117,7 @@ export function useChatSession(where, handlers) {
     kind: "error",
     text: d.message,
     retryable: true,
-    request: { retryable: true, path: base(), body: { page_scope: d.scope, new_card_page: false, text: d.retry_text || CHAT_SESSIONS.retrySaid, retry: true } },
+    request: { retryable: true, path: base(), body: { page_scope: d.scope, text: d.retry_text || CHAT_SESSIONS.retrySaid, retry: true } },
   });
   // 问题卡的每条回答自带问题原文（"问题：答案"），有回答时不再另写一遍问题
   const askedNote = (d) => ({ kind: "note", quiet: true, text: d.answers.join("；") || [d.text || d.questions.join("；"), d.label].join(" → ") });
@@ -185,20 +150,6 @@ export function useChatSession(where, handlers) {
     } catch (e) {
       add({ kind: "error", text: errorText(e), retryable: false });
     }
-  }
-
-  // step 事件到了，flow 里放哪份稿：不在看稿就没有稿（之前的各版都不再能存）；
-  // 在看稿、这一轮没出新稿（只是讨论）就沿用同一步现有的稿（上一次的 flow，刷新后是消息流里最新的那一版），
-  // 否则卷页"看这条线"会因为 preview 没了而关掉
-  function stepDraft(data, drafted, saving) {
-    if (data.phase !== "review") {
-      unliveDrafts(where().scope, saving);
-      return { docs: [], preview: null };
-    }
-    if (drafted) return drafted;
-    if (flow.value?.step_id === data.step_id && flow.value.docs?.length) return { docs: flow.value.docs, preview: flow.value.preview ?? null };
-    const row = messages.value.findLast((m) => m.kind === "flow_draft" && m.live && m.scope === where().scope && m.task === data.step_id);
-    return row ? { docs: row.docs, preview: row.preview } : { docs: [], preview: null };
   }
 
   function paint(history) {
@@ -256,17 +207,8 @@ export function useChatSession(where, handlers) {
       if (history.pending) add(cardOf(history.pending));
       handlers.changed(); // 这轮回复可能改过内容
       loadNovels(); // 也可能改过书名（书架、侧栏、顶栏读这份列表）
-      arrive(history.messages);
       return;
     }
-  }
-
-  // 离开过又回来、等到回复完成：这一轮（最后一句话之后）在作者眼前这个新故事卡页的卷里建出了卡，就带他过去
-  function arrive(history) {
-    const turn = history.slice(history.findLastIndex((m) => m.role === "user") + 1);
-    const made = turn.find((m) => m.event === "card_created")?.data;
-    const { scope, newCard } = where();
-    if (made && made.undoable !== false && newCard && scope === `volume:${made.volume}`) handlers.cardCreated?.(made);
   }
 
   // 卡在哪一卷要查（writeRoute），所以跳转是异步的；note 等查到了再放
@@ -311,8 +253,6 @@ export function useChatSession(where, handlers) {
     // wait 有值（"AI 正在想"、"正在读取…"）时这行还没有字，画成等待气泡；第一个字到达时同一行变成回复气泡，没等到字就被收掉
     let text = null;
     const waiting = (label) => add({ kind: "ai", text: "", streaming: true, wait: label });
-    let made = null; // 这轮建出的故事卡
-    let drafted = null; // 这一轮收到的稿：flow_draft 先到、step 随后到，稿子跟着 step 一起放进 flow
     const saving = request.body?.move === "save"; // 这一轮是点了"存下"：之后不再等作者的那一版标成已存下
 
     const errorRow = (text, retryable) => add({ kind: "error", text, retryable, request });
@@ -348,9 +288,10 @@ export function useChatSession(where, handlers) {
       if (event === "flow_draft") {
         unliveDrafts(data.scope, saving);
         add(flowDraftRow({ ...data, live: true }));
-        drafted = { docs: data.docs, preview: data.preview ?? null };
-      } else if (event === "step") flow.value = { ...data, ...stepDraft(data, drafted, saving) };
-      else if (event in thinkRows) {
+      } else if (event === "step") {
+        if (data.phase !== "review") unliveDrafts(where().scope, saving); // 不在看稿：之前的各版都不再能存
+        flow.value = data;
+      } else if (event in thinkRows) {
         add(thinkRows[event](data));
         text = waiting(CHAT_SESSIONS.replying);
       } else if (event === "skill_read") {
@@ -360,16 +301,12 @@ export function useChatSession(where, handlers) {
         add(draftRow(data)); // 还没写进库：页面内容没变，不用重取
         text = waiting(THINKING);
       } else if (event in rowOf) {
-        if (event === "card_created") made = data;
         add(rowOf[event](data));
         handlers.changed();
         if (event === "book_changed") loadNovels();
         text = waiting(THINKING); // 工具做完了，模型接着说；没有下文时 done / 下一个事件会收掉
       } else if (event === "proposed") {
         handlers.changed(); // 待确认修改存进库里了：建议卡和页面顶部重取
-        text = waiting(THINKING);
-      } else if (event === "directions") {
-        handlers.changed(); // 方向存进库里了：聊天里的方向卡和页面上的方向块重取
         text = waiting(THINKING);
       } else if (event === "planned") {
         handlers.changed(); // 只刷新页面（章表变了），不画"已改"行：这次规划不进撤销
@@ -399,15 +336,11 @@ export function useChatSession(where, handlers) {
       seal();
       if (mine === epoch) busy.value = false;
       if (mine === epoch) stamp();
-      if (mine === epoch && made) handlers.cardCreated?.(made);
     }
   }
 
   // 这一刻作者面前的页面，随每次请求带给后端
-  const page = () => {
-    const { scope, newCard } = where();
-    return { page_scope: scope, new_card_page: !!newCard };
-  };
+  const page = () => ({ page_scope: where().scope });
 
   // restore(原因)：被开流前拒绝时调用，把输入框里的字放回去
   // passed：这句话越过的待处理卡记录（见 flowRows.js）。记在这一行上，被拒绝撤掉这一行时卡也就回来了
@@ -437,9 +370,8 @@ export function useChatSession(where, handlers) {
   }
 
   // 固定步骤里点按钮（save：存下进下一步；skip_step：丢掉未存的稿进下一步）。回复照常以 token 文字到达；存了稿，页面内容变了，所以结束后让页面重取。
-  // page_scope 说明是哪一页的流程（世界观页的开书、整卷页的主线）
   function step(move) {
-    return run({ retryable: false, path: base() + "/step", body: { move, page_scope: where().scope } }).then(() => handlers.changed());
+    return run({ retryable: false, path: base() + "/step", body: { move } }).then(() => handlers.changed());
   }
 
   function answer(card, value) {
@@ -470,8 +402,7 @@ export function useChatSession(where, handlers) {
   async function undo(row) {
     Object.assign(row, { busy: true, reason: "" });
     try {
-      if (row.undoCall) await row.undoCall();
-      else await api("POST", row.undoPath || `/novels/${encodeURIComponent(where().novelId)}/undo/${encodeURIComponent(row.changeId)}`);
+      await api("POST", row.undoPath || `/novels/${encodeURIComponent(where().novelId)}/undo/${encodeURIComponent(row.changeId)}`);
       row.state = "undone";
       handlers.changed();
     } catch (e) {

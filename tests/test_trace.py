@@ -197,7 +197,7 @@ def test_deleting_a_session_keeps_its_trace(tmp_path):
 
 def test_naming_a_chat_is_recorded_in_that_chats_folder(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("在的"), ai_message("改总纲")])
-    sid = svc.chat.create_session(nid, deduce=False, started_on="world")["id"]
+    sid = svc.chat.create_session(nid, started_on="world")["id"]
     list(svc.chat.send(nid, sid, "world", "帮我改总纲"))
     wait_until(lambda: any("聊天起名" in f and len(rows(tmp_path, nid, f)) == 2 for f in files(tmp_path, nid)))
     [named] = [f for f in files(tmp_path, nid) if "聊天起名" in f]

@@ -1,5 +1,5 @@
-"""聊天 agent：和作者在"和 AI 聊"里对话，能读改内容、新建节点、弹卡问作者、把作者带去写章或世界观页。聊整卷、聊故事卡也是它：按页面换提示词、材料和工具（见 _Mode）。新书开书、进卷页定主线不走 agent：作者的话和按钮交给固定流程（opening.py）。
-世界观页（推演对话除外）先想后答：作者说一句话或答一张卡，先单独想一次（见 thinking.py），把写下的思考交给回复那次调用。
+"""聊天 agent：和作者在"和 AI 聊"里对话，能读改内容、新建节点、弹卡问作者、把作者带去写章或世界观页。聊整卷、聊故事卡也是它：按页面换提示词、材料和工具（见 _Mode）。新书开书不走 agent：作者的话和按钮交给固定流程（opening.py）。
+世界观页先想后答：作者说一句话或答一张卡，先单独想一次（见 thinking.py），把写下的思考交给回复那次调用。
 
 一本书有多个对话（chat_sessions 表存名字等元数据），每个对话的消息记在它自己的会话文件里
 （见 storage/transcript.py），重启还在。对话（session）和页面范围（page_scope：这一次发话时作者在
@@ -11,14 +11,12 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；node_created {ref, id, name, change_id, kind, category?}；
   book_changed {verb, what}（改了书名题材：没有撤销）；
-  beats_placed {volume, beat_ids}（改卷纲时放出了待确认的节拍；撤销是把它们拒绝掉）；
-  beats_edited {change_id, volume, summary}（聊天批量改了某一卷的节拍，任何页面的聊天都可能发：撤销走 /beats/undo/<change_id>）；card_created {card_id, volume, ref, change_id, title, note}（新故事卡页建出了建议卡：页面跳到新卡页）；
-  directions {}（聊天给这一卷的卷纲／这张卡提了三个方向：页面只需刷新建议卡，不画"已改"行）；proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
+  proposed {points}（聊天提出了待确认的东西——能力与规则的修改、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；open_world {step, title}（请页面打开世界观聊天接着聊这一站）；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天用 find_skills 搜过技巧：历史里只显示一行小字，不含技巧原文）；
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：搜到过的技巧标题，写下的思考加模型内部思考摘要）；
   think_failed {reason}（这次没想成，照常回复）；
   draft {draft_id, ref, name, title, text}（专门起草出了一稿，还没写进库：页面把全文画成一条消息；写进库时的 changed / node_created 带同一个 draft_id）；
-  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {scope, task, title, version, revisions, docs, can_revise, preview?}（开书、卷页的固定流程：流程停在哪一步、起草好的每一版稿；见 opening.py，这时作者的话不经过 agent。历史里的 flow_draft 另带 live：现在还能不能存它）；
+  step {step_id, title, index, total, phase, question, skipped, asked, followups, can_revise}、flow_draft {scope, task, title, version, revisions, docs, can_revise}（开书的固定流程：流程停在哪一步、起草好的每一版稿；见 opening.py，这时作者的话不经过 agent。历史里的 flow_draft 另带 live：现在还能不能存它）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 
@@ -52,7 +50,6 @@ from novel_platform.skills import library, retrieve
 from novel_platform.storage import (
     abilities,
     ability_proposal,
-    beats,
     cardplan,
     changes,
     chat_sessions,
@@ -60,7 +57,6 @@ from novel_platform.storage import (
     lines,
     novels,
     plan,
-    proposals,
     refs,
     seeds,
     transcript,
@@ -78,9 +74,6 @@ _HISTORY_EVENTS = (
     "changed",
     "node_created",
     "book_changed",
-    "beats_placed",
-    "beats_edited",
-    "card_created",
     "skill_read",
     "draft",
     "flow_draft",
@@ -88,7 +81,7 @@ _HISTORY_EVENTS = (
 )  # 刷新页面后还要看到的事件；open_* 是一次性的跳转，不重放
 _LIST_MAX = 40  # 摘要里最多列这么多项
 _FULL_DOCS = ("大纲", ENGINE_DOC)  # 聊整卷、聊卡时给全文的设定，其余只给目录
-_UNDOABLE_EVENTS = ("changed", "node_created", "card_created")
+_UNDOABLE_EVENTS = ("changed", "node_created")
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
 _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
@@ -103,14 +96,6 @@ class _QuestionReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     answers: dict[str, AnswerItem] = {}
     skip: bool = False
-
-
-@dataclass(frozen=True)
-class Page:
-    """这一次请求时作者面前的页面：决定给模型哪些工具和上下文。"""
-
-    scope: str  # world / volume:<卷id> / card:<卡id>
-    new_card: bool = False  # 范围是整卷、但作者其实在"新故事卡"页（卡还没建出来）
 
 
 @dataclass(frozen=True)
@@ -129,7 +114,7 @@ class _Mode:
 
     prompt: str = ""  # 接在 chat_system 后面的提示词名
     skill_tool: bool = True  # 有 find_skills 工具：模型想查技巧时自己搜
-    opening: bool = False  # 固定步骤（开书、卷页的主线）：作者的话和按钮交给流程，不走 agent
+    opening: bool = False  # 开书的固定步骤：作者的话和按钮交给流程，不走 agent
     volume_material: bool = False  # 附这一卷的材料（大纲、故事引擎、设定目录、卷纲全文）
     outline_guide: bool = False  # 材料里再带卷纲各节写法和新故事卡页的路由
     skills_each_turn: bool = False  # 作者每说一句新话，程序按话题搜一次技巧，只给这一轮的模型调用（不存进记忆）
@@ -143,9 +128,8 @@ class _Mode:
 
 
 _PLAIN = _Mode()
-_DEDUCE = _Mode("chat_deduce")
 _WORLD = _Mode(thinks=True)
-# 固定步骤（开书、卷页的主线）由流程回答（opening.py），不用 agent 的提示词和工具；只是路由用
+# 开书由流程回答（opening.py），不用 agent 的提示词和工具；只是路由用
 _OPENING = _Mode(opening=True)
 _VOLUME = _Mode("chat_volume", volume_material=True, outline_guide=True, skills_each_turn=True, doing="陪作者聊这一卷")
 _CARD = _Mode("chat_card", volume_material=True, skills_each_turn=True, doing="陪作者聊故事卡")
@@ -179,15 +163,6 @@ def _check_reply(payload: dict, answer: object) -> object:
         return {"skip": True}
     check_answers(reply.answers, payload["card"])
     return {"answers": {qid: item.model_dump() for qid, item in reply.answers.items()}}
-
-
-def _flow_scopes(items: list[dict], extra_scopes: list[Optional[str]]) -> list[str]:
-    """history 要查的流程范围：这个对话里出过稿的范围，加上 extra_scopes（对话开始的页面、取历史的页面）里的 world / volume:。"""
-    scopes = list(dict.fromkeys(i["data"]["scope"] for i in items if i.get("event") == "flow_draft"))
-    for scope in extra_scopes:
-        if scope and parse_chat_scope(scope)[0] in ("world", "volume") and scope not in scopes:
-            scopes.append(scope)
-    return scopes
 
 
 def _pressed(move: str) -> str:
@@ -241,10 +216,10 @@ class ChatManager:
     def _thread_id(novel_id: str, session_id: str) -> str:
         return f"{novel_id}:chat:{session_id}"
 
-    def create_session(self, novel_id: str, *, deduce: bool, started_on: str) -> dict:
+    def create_session(self, novel_id: str, *, started_on: str) -> dict:
         """新开一个对话。started_on 是作者此刻所在的页面范围，只用来在列表里写「在哪个页面开始的」。"""
         self._check_page_scope(novel_id, started_on)
-        return chat_sessions.create(self._service.root, novel_id, deduce=deduce, started_on=started_on)
+        return chat_sessions.create(self._service.root, novel_id, started_on=started_on)
 
     def is_busy(self, novel_id: str, session_id: str) -> bool:
         with self._lock:
@@ -302,10 +277,10 @@ class ChatManager:
         return f"故事卡「{card['title']}」（第 {number} 卷，{refs.card_ref(card_id)}）的页面", "\n".join(lines)
 
     def _human_message(
-        self, novel_id: str, page: Page, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]
+        self, novel_id: str, page_scope: str, text: str, quote: object, modifier: object, notes: list[tuple[str, str]]
     ) -> HumanMessage:
         """入口校验作者这一轮的话，拼成给模型的用户消息；作者原话、引用、选中的对象记在 additional_kwargs 里给 history 用。"""
-        kind, volume, card_id = self._check_page_scope(novel_id, page.scope)
+        kind, volume, card_id = self._check_page_scope(novel_id, page_scope)
         if not isinstance(text, str) or not text.strip():
             raise InvalidInput("消息不能为空")
         quoted = _parse_quote(quote)
@@ -314,8 +289,6 @@ class ChatManager:
             ref = modifier.get("ref") if isinstance(modifier, dict) else None
             picked = (ref, refs.read_ref(self._service.root, novel_id, ref, self._service.categories))
         location, related = self._location_and_related(novel_id, kind, volume, card_id)
-        if page.new_card:
-            location = f"{location}里的“新故事卡”页（这张新卡还没建出来）"
         shown = {
             "text": text.strip(),
             "quote": {"ref": quoted[0], "text": quoted[1]} if quoted else None,
@@ -329,45 +302,30 @@ class ChatManager:
 
     # ---- agent ----
 
-    def _mode(self, novel_id: str, page: Page, deduce: bool) -> _Mode:
-        if deduce:
-            return _DEDUCE
-        kind = parse_chat_scope(page.scope)[0]
-        if kind == "card" or (kind == "volume" and page.new_card):
+    def _mode(self, novel_id: str, page_scope: str) -> _Mode:
+        kind = parse_chat_scope(page_scope)[0]
+        if kind == "card":
             return _CARD
         if kind == "volume":
-            # 这一卷的固定步骤（主线、卷纲）还要走（Service.volume_flow_state 说了算）：交给流程；否则照旧自由聊天
-            volume = parse_chat_scope(page.scope)[1]
-            return _OPENING if self._service.volume_flow_state(novel_id, volume) == "pending" else _VOLUME
+            return _VOLUME
         return _OPENING if is_opening(self._service.root, novel_id, self._service.steps) else _WORLD
 
     def _tool_context(
         self,
         novel_id: str,
-        page: Page,
+        page_scope: str,
         mode: _Mode = _Mode(skill_tool=False),
         reply: Optional[RunningReply] = None,
         think: Optional[Callable] = None,
         emit: Callable[[dict], object] = lambda event: None,
     ) -> ChatToolContext:
         svc = self._service
-        page_scope = page.scope
         kind, volume, card_id = parse_chat_scope(page_scope)
         return ChatToolContext(
             svc.root,
             novel_id,
             svc.categories,
             {s["id"]: s["title"] for s in svc.steps},
-            volume=volume if page.new_card else "",
-            create_card=(
-                (
-                    lambda outline, position, idea: svc.create_card(
-                        novel_id, volume, outline=outline, position=position, idea=idea
-                    )
-                )
-                if kind == "volume" and page.new_card
-                else None
-            ),
             may_act=reply.start_tool if reply else lambda: True,
             think=think,
             emit=emit,
@@ -398,26 +356,7 @@ class ChatManager:
                 else None
             ),
             abilities=kind == "world",
-            # 新故事卡页没有放整卷方向卡和节拍表的地方：给了这两个工具，作者看不到结果
-            directions=None
-            if page.new_card
-            else {
-                "volume": lambda: svc.plan_volume_directions(novel_id, volume),
-                "card": lambda: svc.plan_card_directions(
-                    novel_id, plan.card_volume(svc.root, novel_id, card_id), card_id
-                ),
-            }.get(kind),
-            propose_beats=(
-                (lambda answers: svc.propose_beats(novel_id, volume, answers))
-                if kind == "volume" and not page.new_card
-                else None
-            ),
-            outline_volume=volume if kind == "volume" and not page.new_card else "",
-            # 用到时才查：故事卡页建工具时不去查卡所在的卷
-            page_volume={
-                "volume": lambda: volume,
-                "card": lambda: plan.card_volume(svc.root, novel_id, card_id),
-            }.get(kind, lambda: ""),
+            outline_volume=volume if kind == "volume" else "",
             skill_tool=mode.skill_tool,
             question_cards=not mode.thinks,
         )
@@ -441,8 +380,6 @@ class ChatManager:
                 "volume_lines": [
                     {"name": names[i], "ref": refs.make_ref(refs.LINE, i)} for i in console["line_ids"] if i in names
                 ],
-                # 只给已确认的：待采纳的是 AI 的提议，作者还没认（主线节点存下即已确认）
-                "beats": [b for b in beats.list_beats(svc.root, novel_id, volume) if b["state"] == ""],
                 "seeds": seeds.unclosed_seeds(svc.root, novel_id),
             }
         return context.planning_material(
@@ -458,19 +395,19 @@ class ChatManager:
     def _turn_skills(
         self,
         novel_id: str,
-        page: Page,
+        page_scope: str,
         session: dict,
         history: list,
         said: str,
     ) -> str:
         """这一轮另带的技巧全文：整卷、故事卡按作者这句话的话题搜一次（作者说一句新话时搜；答卡恢复那次调用也要，见 _run）。
         返回的文字只交给这一轮的模型调用，不进记忆（见 _window）。搜不到、搜不成就是空串，照常回答。"""
-        mode = self._mode(novel_id, page, session["deduce"])
+        mode = self._mode(novel_id, page_scope)
         if not mode.skills_each_turn:
             return ""
         svc = self._service
         try:
-            kind, volume, card_id = parse_chat_scope(page.scope)
+            kind, volume, card_id = parse_chat_scope(page_scope)
             if kind == "card":  # 卡的 scope 里没有卷 id，要查出它在哪一卷
                 volume = plan.card_volume(svc.root, novel_id, card_id)
             location = self._location_and_related(novel_id, kind, volume, card_id)[0]
@@ -494,13 +431,13 @@ class ChatManager:
         )
         return library.render(found) if found else ""
 
-    def _resumed_turn_skills(self, novel_id: str, page: Page, session: dict, messages: list) -> str:
+    def _resumed_turn_skills(self, novel_id: str, page_scope: str, session: dict, messages: list) -> str:
         """答卡恢复时这一轮的技巧：作者那句话早已存进记忆（里面没有技巧），按它重搜一次。"""
         at = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
         if at is None:
             return ""
         said = messages[at].additional_kwargs["chat"]["text"]
-        return self._turn_skills(novel_id, page, session, messages[:at], said)
+        return self._turn_skills(novel_id, page_scope, session, messages[:at], said)
 
     def _think_task(self, novel_id: str, history: list, said: str) -> str:
         """想一次要看的东西：对话、没入库的稿、这本书现在的内容、作者这一轮给的。"""
@@ -566,7 +503,7 @@ class ChatManager:
         return think
 
     def _system_prompt(self, novel_id: str, mode: _Mode = _PLAIN) -> str:
-        """系统提示词：世界观页只用 chat_world；其余是 chat_system 加这一模式的一节（推演、整卷、故事卡），整卷、故事卡再加「每轮会附上按话题搜的技巧」的说明。
+        """系统提示词：世界观页只用 chat_world；其余是 chat_system 加这一模式的一节（整卷、故事卡），整卷、故事卡再加「每轮会附上按话题搜的技巧」的说明。
         同一模式下一字不变：它排在整段对话历史前面，一变历史就整段缓存不上。会变的材料、目录见 _turn_material，每轮的技巧见 _window。"""
         if mode.thinks:
             return load_prompt(mode.base)
@@ -574,7 +511,7 @@ class ChatManager:
         parts = (load_prompt(mode.base), load_prompt(mode.prompt) if mode.prompt else "", skills)
         return "\n\n".join(p for p in parts if p)
 
-    def _turn_material(self, novel_id: str, page: Page, mode: _Mode) -> str:
+    def _turn_material(self, novel_id: str, page_scope: str, mode: _Mode) -> str:
         """随作者这一轮的话带的材料（这一卷的材料）加这本书的线和人物目录，两块之间空一行；都没有是空串。
         每次现取，作者新建了线、人物下一句话就看得到。线只列已确认的（待确认的是模型自己提的，作者还没认）。"""
         svc = self._service
@@ -588,18 +525,18 @@ class ChatManager:
             for d in docs.list_docs(svc.root, novel_id, svc.categories)
             for p in d.get("people", [])
         ]
-        material = self._volume_material(novel_id, page.scope, mode.outline_guide) if mode.volume_material else ""
+        material = self._volume_material(novel_id, page_scope, mode.outline_guide) if mode.volume_material else ""
         return "\n\n".join(p for p in (material, context.chat_directory(confirmed, people)) if p)
 
     def _with_turn_extras(
-        self, novel_id: str, page: Page, session: dict, new: HumanMessage, earlier: list, reply: RunningReply
+        self, novel_id: str, page_scope: str, session: dict, new: HumanMessage, earlier: list, reply: RunningReply
     ) -> Optional[dict]:
         """作者新说的一句话：带上和上一次不同的材料，以及这一轮回复前的思考（世界观页）。
         原地改 new（它就是 reply.human，停止时记下的是改过的这一份），存进记忆后不再变：之后每次请求都是这一次原样在后面接新内容。
         技巧不在这里：它只给这一轮的模型调用，不存进记忆（见 _window）。
         返回思考要发给页面的事件，没想过是 None。"""
-        mode = self._mode(novel_id, page, session["deduce"])
-        material = self._turn_material(novel_id, page, mode)
+        mode = self._mode(novel_id, page_scope)
+        material = self._turn_material(novel_id, page_scope, mode)
         last = memory.last_material(earlier)
         # 这一页没有材料而历史里带过：明说一句，免得模型把旧材料当成这一页的
         carried = material or (context.NO_MATERIAL if last else "")
@@ -647,7 +584,7 @@ class ChatManager:
     def _run(
         self,
         novel_id: str,
-        page: Page,
+        page_scope: str,
         session: dict,
         thread_id: str,
         turn: HumanMessage | _Answer,
@@ -667,7 +604,7 @@ class ChatManager:
                 turn_id = self._turn_id(novel_id, session["id"], turn, reply)
             with turns.during(novel_id, session["id"], turn_id):
                 try:
-                    pending, produced = yield from self._turn(novel_id, page, session, turn, reply)
+                    pending, produced = yield from self._turn(novel_id, page_scope, session, turn, reply)
                     if not (produced or pending or reply.stopped):
                         said = isinstance(turn, HumanMessage)  # 说话能重试，回答卡不能
                         yield _event("error", message=EMPTY_REPLY if said else _EMPTY_AFTER_ANSWER)
@@ -699,7 +636,7 @@ class ChatManager:
     def _turn(
         self,
         novel_id: str,
-        page: Page,
+        page_scope: str,
         session: dict,
         turn: HumanMessage | _Answer,
         reply: RunningReply,
@@ -714,7 +651,7 @@ class ChatManager:
             reply.write(lambda: transcript.append(root, novel_id, session_id, message))
 
         model = self._service.get_model()
-        mode = self._mode(novel_id, page, session["deduce"])
+        mode = self._mode(novel_id, page_scope)
         usage, tracer = self._service.callbacks_for(novel_id, model)
         config = {
             "tags": [block_tag(_BLOCK)],
@@ -727,17 +664,19 @@ class ChatManager:
         think = self._card_thinker(novel_id, session_id, reply) if mode.thinks else None
         # 停止之后页面不再收事件
         ctx = self._tool_context(
-            novel_id, page, mode, reply, think, emit=lambda event: reply.stopped or reply.events.put(event)
+            novel_id, page_scope, mode, reply, think, emit=lambda event: reply.stopped or reply.events.put(event)
         )
         if isinstance(turn, HumanMessage) and all(m.id != turn.id for m in earlier):
-            turn_skills = self._turn_skills(novel_id, page, session, earlier, turn.additional_kwargs["chat"]["text"])
+            turn_skills = self._turn_skills(
+                novel_id, page_scope, session, earlier, turn.additional_kwargs["chat"]["text"]
+            )
             if mode.thinks:
                 yield _event("thinking")
-            if shown := self._with_turn_extras(novel_id, page, session, turn, earlier, reply):
+            if shown := self._with_turn_extras(novel_id, page_scope, session, turn, earlier, reply):
                 yield shown
             record(turn)
         else:  # 答卡、重试：作者那句话已在记忆里、里面没有技巧，这一次调用也要带，按那句话重搜
-            turn_skills = self._resumed_turn_skills(novel_id, page, session, earlier)
+            turn_skills = self._resumed_turn_skills(novel_id, page_scope, session, earlier)
             if isinstance(turn, _Answer):
                 content, events = card_answer(ctx, earlier, turn.payload, turn.value)
                 record(
@@ -796,7 +735,7 @@ class ChatManager:
     def _start(
         self,
         novel_id: str,
-        page: Page,
+        page_scope: str,
         session: dict,
         turn: HumanMessage | _Answer,
         name_from: Optional[str] = None,
@@ -805,7 +744,9 @@ class ChatManager:
         """占住这个对话再返回事件流；流没被迭代就被丢掉时回复不会开跑，所以另外登记一次释放。"""
         human = turn if isinstance(turn, HumanMessage) else None
         thread_id, reply = self._claim_for(novel_id, session, human, answered)
-        return self._follow(thread_id, reply, self._run(novel_id, page, session, thread_id, turn, reply, name_from))
+        return self._follow(
+            thread_id, reply, self._run(novel_id, page_scope, session, thread_id, turn, reply, name_from)
+        )
 
     def _claim_for(
         self,
@@ -828,14 +769,13 @@ class ChatManager:
     def _start_opening(
         self,
         novel_id: str,
-        page: Page,
         session: dict,
         human: HumanMessage,
         say: Callable[[opening.Opening], Iterator[dict]],
         name_from: Optional[str] = None,
     ) -> Iterator[dict]:
-        """固定步骤（开书、卷页的主线）的一次回复：作者的话或按钮交给流程（见 opening.py），占位、停止、出错、起名同普通回复。
-        流程的范围就是页面的范围（world 或 volume:<卷id>）。say 拿到这次回复的 Opening，返回它的事件。"""
+        """开书固定步骤的一次回复：作者的话或按钮交给流程（见 opening.py），占位、停止、出错、起名同普通回复。
+        say 拿到这次回复的 Opening，返回它的事件。"""
         thread_id, reply = self._claim_for(novel_id, session, human)
 
         def remember(messages: list) -> None:
@@ -848,7 +788,7 @@ class ChatManager:
         def drafted() -> set:
             return {opening.draft_key(d) for d in memory.flow_drafts(self._recorded(novel_id, session["id"]))}
 
-        work = say(opening.Opening(self._service, novel_id, page.scope, reply, remember, drafted))
+        work = say(opening.Opening(self._service, novel_id, reply, remember, drafted))
         run = self._run_opening(novel_id, session, thread_id, human, reply, name_from, work)
         return self._follow(thread_id, reply, run)
 
@@ -915,7 +855,6 @@ class ChatManager:
         modifier: Optional[dict] = None,
         notes: Optional[list[tuple[str, str]]] = None,
         *,
-        new_card_page: bool = False,
         retry: bool = False,
         passed: Optional[list[dict]] = None,
     ) -> Iterator[dict]:
@@ -926,8 +865,7 @@ class ChatManager:
         对话里还停着一张聊天问题卡时不拦着：那张卡按没回答处理（卡不挡路）。
         retry 为真是"重试"：从已经记下的那句话接着跑，不再追加一条。"""
         session = self._check_session(novel_id, session_id)
-        page = Page(page_scope, new_card_page)
-        message = self._human_message(novel_id, page, text, quote, modifier, notes or [])
+        message = self._human_message(novel_id, page_scope, text, quote, modifier, notes or [])
         if passed:
             message.additional_kwargs["chat"]["passed"] = passed
         if retry:
@@ -936,25 +874,21 @@ class ChatManager:
                 message.id = said  # 记过的那一句：接着它跑，不再记一条
         chat_sessions.touch(self._service.root, novel_id, session_id)  # 先于 _start：touch 失败时不会留下占位
         name_from = text if not session["title"] else None
-        if self._mode(novel_id, page, session["deduce"]).opening:  # 开书由流程回答，不走 agent
+        if self._mode(novel_id, page_scope).opening:  # 开书由流程回答，不走 agent
             return self._start_opening(
                 novel_id,
-                page,
                 session,
                 message,
                 lambda talk: talk.author_said(message, notes or []),
                 name_from=name_from,
             )
-        return self._start(novel_id, page, session, message, name_from=name_from)
+        return self._start(novel_id, page_scope, session, message, name_from=name_from)
 
-    def step(self, novel_id: str, session_id: str, move: str, page_scope: str = WORLD) -> Iterator[dict]:
+    def step(self, novel_id: str, session_id: str, move: str) -> Iterator[dict]:
         """固定步骤里作者点了按钮：save（存下这一步的稿，进下一步）或 skip_step（跳过这一步）。事件同 send。
-        page_scope 是按钮所在的页面（世界观页开书，或卷页的主线）。
         记进聊天记忆的是一句"（点了「…」）"，之后的聊天看得到作者做过这个选择。"""
         session = self._check_session(novel_id, session_id)
-        self._check_page_scope(novel_id, page_scope)
-        page = Page(page_scope)
-        if not self._mode(novel_id, page, session["deduce"]).opening:
+        if not self._mode(novel_id, WORLD).opening:
             raise InvalidInput("现在没有进行中的固定步骤")
         label = _pressed(move)
         human = HumanMessage(
@@ -963,7 +897,7 @@ class ChatManager:
             id=str(uuid.uuid4()),
         )
         chat_sessions.touch(self._service.root, novel_id, session_id)
-        return self._start_opening(novel_id, page, session, human, lambda talk: talk.pressed(move, human))
+        return self._start_opening(novel_id, session, human, lambda talk: talk.pressed(move, human))
 
     def answer(
         self,
@@ -972,7 +906,6 @@ class ChatManager:
         page_scope: str,
         answer: object,
         *,
-        new_card_page: bool = False,
         interrupt_id: str,
     ) -> Iterator[dict]:
         """回答当前停着的卡：问题卡 {answers: {题 id: {choices, text}}} 或 {skip: true}；确认卡 'primary' / 'secondary'。
@@ -984,17 +917,16 @@ class ChatManager:
         if waiting is None:
             raise InvalidInput("没有等你回答的卡")
         call_id, card = waiting  # 和 history 给页面的是同一张
-        page = Page(page_scope, new_card_page)
         # 开书里的问题由流程问，页面上不会再有问题卡；留下的是旧的
         if card["interrupt_id"] != interrupt_id or (
-            card["type"] == "question" and self._mode(novel_id, page, session["deduce"]).opening
+            card["type"] == "question" and self._mode(novel_id, page_scope).opening
         ):
             raise InvalidInput(_STALE_CARD)
         value = _check_reply(card, answer)  # 先校验再记：坏值不能进记忆
         line_id = str(uuid.uuid4())
         note = ToolMessage(answer_text(card, value), tool_call_id=call_id, name=memory.ASK_TOOL, id=line_id)
         turn = _Answer(line_id, call_id, card, value)
-        return self._start(novel_id, page, session, turn, answered=(card["interrupt_id"], note))
+        return self._start(novel_id, page_scope, session, turn, answered=(card["interrupt_id"], note))
 
     def stop(self, novel_id: str, session_id: str) -> dict:
         """停掉这个对话正在进行的回复。返回 {stopped: 有没有停到东西, busy: 是否还在收尾（有个工具正在做，做完才停）}。"""
@@ -1034,7 +966,7 @@ class ChatManager:
     def history(self, novel_id: str, session_id: str, page_scope: Optional[str] = None) -> dict:
         """{'messages': 全部, 'pending': 卡 | None, 'busy': 是否正在回复, 'context_summarized': 较早的对话是否已压缩成摘要}。
         消息三种：{'role': 'user', text, quote, modifier}、{'role': 'assistant', text}、{'role': 'event', event, data}
-        （已改、新建、放了节拍、改了节拍、建了卡、查过技巧、停止过、聊天问题卡的问和答、固定流程的每一版稿）。
+        （已改、新建、查过技巧、停止过、聊天问题卡的问和答、固定流程的每一版稿）。
         不能退回的 user 项带 rewindable: false（改造前转来的句子）。
         会话文件有读不出的行时多一项 unreadable_lines: 几行。
         能撤销的几种 data 带 undoable：现在还能不能撤。flow_draft 的 data 带 live：是不是流程现在停着等作者存的那一版。
@@ -1054,17 +986,12 @@ class ChatManager:
             data = item.get("data")
             if item.get("event") in _UNDOABLE_EVENTS:
                 undoable = changes.can_undo(root, novel_id, data["change_id"], categories)
-            elif item.get("event") == "beats_placed":  # 撤销是拒绝节拍：还有待确认的才撤得了
-                table = beats.list_beats(root, novel_id, data["volume"])
-                undoable = any(b["id"] in data["beat_ids"] and b["state"] == proposals.PENDING for b in table)
-            elif item.get("event") == "beats_edited":
-                undoable = beats.can_undo_edit(root, novel_id, data["change_id"])
-            else:
-                continue
-            item["data"] = {**data, "undoable": undoable}
-        scopes = _flow_scopes(items, [session["started_on"], page_scope])
-        items += self._mark_live_drafts(novel_id, items, scopes)
-        items += self._paused_errors(novel_id, items, scopes)
+                item["data"] = {**data, "undoable": undoable}
+        flow_drafts = any(i.get("event") == "flow_draft" and i["data"]["scope"] == WORLD for i in items)
+        follows_flow = flow_drafts or WORLD in (session["started_on"], page_scope)
+        paused = self._service.pending_flow(novel_id, lock=False) if follows_flow else {"pending": False}
+        items += self._mark_live_drafts(items, paused)
+        items += self._paused_errors(items, paused)
         waiting = self._waiting_card(recorded.messages)
         card = waiting[1] if waiting and not busy else None
         # 开书里的问题由流程问：老会话里停着的问题卡页面答不了，不再给出
@@ -1078,47 +1005,33 @@ class ChatManager:
         }
         return {**found, "unreadable_lines": recorded.unreadable} if recorded.unreadable else found
 
-    def _paused_as(self, novel_id: str, scope: str, kind: str) -> Optional[dict]:
-        """这个范围的流程现在停在 kind 这种暂停（review 看稿、error 出错）上的内容；没停在这种暂停、
-        或卷已删掉（历史不该因此打不开）返回 None。"""
-        try:
-            found = self._service.pending_flow(novel_id, scope, lock=False)
-        except (NotFound, InvalidInput):
-            return None
-        return found if found["pending"] and found["kind"] == kind else None
-
-    def _paused_errors(self, novel_id: str, items: list[dict], scopes: list[str]) -> list[dict]:
-        """流程停在出错暂停的范围，各补一项 flow_error（只给页面，不写进记忆）：出错时的红色报错不进记忆，
-        作者离开页面再回来也要看得到它和「重试」。retry_text 是这个对话里作者最后一句话（重试就是带 retry 重发它），没有是空串。"""
+    @staticmethod
+    def _paused_errors(items: list[dict], paused: dict) -> list[dict]:
+        """开书流程停在出错暂停时补一项 flow_error（只给页面，不写进记忆）：出错时的红色报错不进记忆，
+        作者离开页面再回来也要看得到它和「重试」。retry_text 是这个对话里作者最后一句话（重试就是带 retry 重发它），没有是空串。
+        paused 是 Service.pending_flow 的返回。"""
+        if not paused["pending"] or paused["kind"] != "error":
+            return []
         said = [i["text"] for i in items if i.get("role") == "user"]
-        added = []
-        for scope in scopes:
-            paused = self._paused_as(novel_id, scope, "error")
-            if paused is not None:
-                data = {"scope": scope, "message": paused["message"], "retry_text": said[-1] if said else ""}
-                added.append({"role": "event", "event": "flow_error", "data": data})
-        return added
+        data = {"scope": WORLD, "message": paused["message"], "retry_text": said[-1] if said else ""}
+        return [{"role": "event", "event": "flow_error", "data": data}]
 
-    def _mark_live_drafts(self, novel_id: str, items: list[dict], scopes: list[str]) -> list[dict]:
-        """给历史里每个 flow_draft 补 live 和 saved（原地改），返回要补在末尾的项。
+    @staticmethod
+    def _mark_live_drafts(items: list[dict], paused: dict) -> list[dict]:
+        """给历史里每个 flow_draft 补 live 和 saved（原地改），返回要补在末尾的项。paused 是 Service.pending_flow 的返回。
         saved：这一步最后一版、已不再等作者，而且它之后作者在这个对话里点的第一个按钮是「存下」（不是跳过）。
-        scopes 是要查的流程范围（见 _flow_scopes）。
-        一个范围里只有最后一版、且和流程现在停着的那一版（步骤、改稿次数、稿内容）都对得上才 live；
-        流程停在看稿、最后一版却对不上（或这个对话里没有）时，按流程现在的内容补一项（只给页面，不写进记忆）。"""
+        只有开书的最后一版、且和流程现在停着的那一版（步骤、改稿次数、稿内容）都对得上才 live；
+        流程停在看稿、最后一版却对不上（或这个对话里没有）时，按流程现在的内容补一项（只给页面，不写进记忆）。
+        老对话里可能有卷页的稿（那套固定步骤已经没了）：它们永远不 live。"""
         drafts = [i for i in items if i.get("event") == "flow_draft"]
-        last: dict[str, dict] = {}
         for item in drafts:
             item["data"] = {**item["data"], "live": False}
-            last[item["data"]["scope"]] = item
         added = []
-        for scope in scopes:
-            paused = self._paused_as(novel_id, scope, "review")
-            if paused is None:
-                continue
+        if paused["pending"] and paused["kind"] == "review":
             live = opening.flow_draft_data(paused)
-            item = last.get(scope)
-            if item is not None and all(item["data"][k] == live[k] for k in ("task", "revisions", "docs")):
-                item["data"]["live"] = True
+            last = next((i for i in reversed(drafts) if i["data"]["scope"] == WORLD), None)
+            if last is not None and all(last["data"][k] == live[k] for k in ("task", "revisions", "docs")):
+                last["data"]["live"] = True
             else:
                 added.append({"role": "event", "event": "flow_draft", "data": {**live, "live": True, "saved": False}})
         last_of_step = {
@@ -1134,9 +1047,9 @@ class ChatManager:
         return added
 
     def _opening_session(self, novel_id: str, session: dict) -> bool:
-        """这个对话是不是在开书的世界观页开的普通对话（推演和别的页面的不算）。"""
+        """这个对话是不是在开书的世界观页开的对话（别的页面的不算）。"""
         svc = self._service
-        return not session["deduce"] and session["started_on"] == WORLD and is_opening(svc.root, novel_id, svc.steps)
+        return session["started_on"] == WORLD and is_opening(svc.root, novel_id, svc.steps)
 
     def rewind(self, novel_id: str, session_id: str, turn_id: str) -> list[dict]:
         """退回到作者的某一句之前：这一支从那里接着，书里那之后 AI 改的东西还原。返回没退的清单（见 turns.rewind）。
@@ -1162,7 +1075,7 @@ class ChatManager:
         """从作者的某一句分叉：新对话带着那一句之前的全部，原对话和书的内容都不动。返回新对话。"""
         session = self._check_session(novel_id, session_id)
         root = self._service.root
-        made = chat_sessions.create(root, novel_id, deduce=session["deduce"], started_on=session["started_on"])
+        made = chat_sessions.create(root, novel_id, started_on=session["started_on"])
         try:
             transcript.fork(root, novel_id, session_id, turn_id, made["id"])
         except InvalidInput:

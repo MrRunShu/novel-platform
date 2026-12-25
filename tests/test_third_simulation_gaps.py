@@ -4,7 +4,7 @@
 import json
 
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, force_card_status, plan_reply
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id, plan_reply
 from fastapi.testclient import TestClient
 
 from novel_platform.writing import bundle
@@ -262,7 +262,6 @@ def test_rejecting_a_candidate_line_is_stored_on_the_card_that_used_it_and_read_
     pending.reject(svc.root, nid, line_id(svc, nid, "黑塔"))
     assert rejected_of(svc, nid, vol, a) == [{"name": "黑塔", "role": "黑塔的作用"}]
     assert rejected_of(svc, nid, vol, b) == rejected_of(svc, nid, vol, a)  # 同卷别的卡也看得到
-    assert rejected_of(svc, nid, vol, None) == rejected_of(svc, nid, vol, a)  # 新建卡（还没落库）也看得到
     with db.session(svc.root, nid) as s:
         assert s.get(Card, b).rejected_lines == []  # 存储仍是卡级，读时才合并
     assert lines.list_lines(svc.root, nid) == []
@@ -275,7 +274,7 @@ def test_rejections_in_another_volume_do_not_leak_into_this_one(env):
     b = add_card(svc, nid, vol2, "# 乙\n\n正文")
     propose(svc, nid, vol, a, "黑塔")
     pending.reject(svc.root, nid, line_id(svc, nid, "黑塔"))
-    assert rejected_of(svc, nid, vol2, b) == [] and rejected_of(svc, nid, vol2, None) == []
+    assert rejected_of(svc, nid, vol2, b) == []
 
 
 def test_the_volume_union_dedupes_by_name_keeps_the_latest_twenty_in_card_order(env):
@@ -360,7 +359,6 @@ def test_the_planning_input_names_the_rejected_lines_only_when_there_are_some(en
     propose(svc, nid, vol, a, "黑塔", "白河")
     for name in ("黑塔", "白河"):
         pending.reject(svc.root, nid, line_id(svc, nid, name))
-    force_card_status(svc.root, nid, a, plan.WORKING)
     svc.plan_card_chapters(nid, vol, a)
     assert "作者已拒绝的新线（不要再提）：黑塔：黑塔的作用；白河：白河的作用" in model.calls[-1][1]
     svc.plan_card_chapters(nid, vol, b)
@@ -426,7 +424,7 @@ def test_changing_any_planning_input_flags_it_and_replanning_clears_it(env, what
 def test_an_old_card_without_a_fingerprint_is_never_flagged(env):
     svc, nid, vol, _ = env
     a = add_card(svc, nid, vol, "# 甲\n\n正文")
-    plan.set_card_idea(svc.root, nid, a, "想法", volume=vol)
+    plan.set_card_console(svc.root, nid, a, {"idea": "想法"}, volume=vol)
     assert plan.read_card(svc.root, nid, a, volume=vol)["planned_inputs"] == ""
     assert changed(svc, nid, vol, a) is False
 
@@ -436,7 +434,7 @@ def test_rejecting_a_replan_restores_the_previous_fingerprint(env):
     a = planned_card(env)
     first = plan.read_card(svc.root, nid, a, volume=vol)["planned_inputs"]
     plan.accept_card(svc.root, nid, a, volume=vol)
-    plan.set_card_idea(svc.root, nid, a, "换个想法", volume=vol)
+    plan.set_card_console(svc.root, nid, a, {"idea": "换个想法"}, volume=vol)
     model.refill(plan_reply(3))
     svc.plan_card_chapters(nid, vol, a)
     second = plan.read_card(svc.root, nid, a, volume=vol)["planned_inputs"]
@@ -444,18 +442,6 @@ def test_rejecting_a_replan_restores_the_previous_fingerprint(env):
     svc.reject(nid, vol, a)
     assert plan.read_card(svc.root, nid, a, volume=vol)["planned_inputs"] == first
     assert changed(svc, nid, vol, a) is True  # 想法在还原之后仍是新的，对不上旧规划
-
-
-def test_a_card_created_by_the_new_card_flow_with_the_same_inputs_is_not_flagged(env):
-    """新建卡时规划先于落库：指纹用的是同样的输入，落库后不能一上来就"对不上"。"""
-    svc, nid, vol, model = env
-    model.refill(plan_reply(3))
-    body = "# 甲\n\n## 核心\n\n主角上山。"
-    result = plan_card.request_plan(svc.root, nid, vol, svc.categories, model, card_body=body, idea="作者的想法")
-    card = add_card(svc, nid, vol, body, pending_state=plan.PENDING_NEW)
-    plan.set_card_idea(svc.root, nid, card, "作者的想法", volume=vol)
-    cardplan.replace_plan(svc.root, nid, card, result, volume=vol)
-    assert changed(svc, nid, vol, card) is False
 
 
 # ---- 6. 待确认条里资源变化的说明能改 ----

@@ -1,8 +1,8 @@
-import { DIRECTIONS, LABELS, LINES } from "./labels.js";
+import { LABELS, LINES } from "./labels.js";
 import { passedKeys } from "./passedCards.js";
 
 // 把聊天消息整理成"要画的东西"。一条规则管所有的卡，没有例外：过去了的卡不再画成卡，变成一段灰色文字（原来说了什么、有哪些选项）。
-// "过去了"：聊天问题卡、确认卡是回答过，或作者没回答就直接说话；其余的卡（建议卡、卷纲建议、方向卡、新线、能力与规则、
+// "过去了"：聊天问题卡、确认卡是回答过，或作者没回答就直接说话；其余的卡（建议卡、新线、能力与规则、
 // 卡上的问题、写完或出错停下的写章状态卡，以及采纳、拒绝后留在聊天里的那张）是作者一发话。
 // 后一类的记录 {key, title, lines} 记在那句话上（passed，后端存进聊天记录、原样还回来），画在那句话前面；记过的 key 不再画成卡。
 // key 认的是"AI 给的这一份"：AI 重新给了一份就变，作者自己改里面的字不变。
@@ -22,17 +22,7 @@ const PASSABLE = {
     title: `《${c.title}》`,
     lines: [c.one_line, ...c.chapters.map((task, i) => `${S.chapterNo(i + 1)} ${task}`), c.endpoint && S.endpoint(c.endpoint), choicesLine(S.accept, S.reject)],
   }),
-  outline: (c) => ({
-    id: [c.key, c.one_line, c.points, c.direction],
-    title: DIRECTIONS.outlineName,
-    lines: [c.one_line, ...c.points, c.direction && DIRECTIONS.direction(c.direction.title), choicesLine(S.accept, S.reject)],
-  }),
   lines: (c) => ({ id: [c.key], title: c.name, lines: [c.one_line, LINES.suggestLine.act(c.act), choicesLine(S.accept, S.reject)] }),
-  directions: (c) => ({
-    id: [c.key, c.options],
-    title: DIRECTIONS.heading,
-    lines: [...c.options.map((o) => `${o.title}：${o.desc}`), choicesLine(DIRECTIONS.pick, DIRECTIONS.none)],
-  }),
   abilities: (c) => ({ id: [c.created, c.one_line], title: c.name, lines: [c.one_line, ...c.points, choicesLine(S.accept, S.reject)] }),
   questions: (c) => ({ id: [c.card_id, c.questions.map((q) => q.q)], title: LABELS.qcard.title, lines: c.questions.map((q) => (q.a ? `${q.q}：${q.a}` : q.q)) }),
   run: (c) => ({ id: [c.at], title: c.title, lines: [c.sub, c.message, c.phase === "done" && choicesLine(LABELS.run.result)] }), // at：这一次是什么时候停下的

@@ -6,7 +6,6 @@ import pytest
 from conftest import make_service, usable_tools
 from fastapi.testclient import TestClient
 
-from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import abilities, ability_proposal, changes, db, docs, novels, plan
@@ -345,7 +344,7 @@ def test_accept_without_proposal_is_not_found(book):
 
 
 def _tools(svc, nid, scope):
-    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, Page(scope)))}
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, scope))}
 
 
 def test_abilities_tools_only_exist_on_the_world_page(tmp_path):

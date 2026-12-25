@@ -5,96 +5,58 @@ import { snippet } from "../../format.js";
 const FAR = 10; // 隔了这么多章以上：线段画成淡点线（和记录列表里写"隔了 N 章"是同一个门槛）
 const EXCERPT = 22;
 
-// 轨迹：这条线的"点"（lines/linePoints.js：记录和节点合成的一份）沿"章"排成一条横轴，线段由浅到深，隔得远的一段画点线；
+// 轨迹：这条线的记录沿"章"排成一条横轴，线段由浅到深，隔得远的一段画点线；
 // 悬停节点浮出小卡片，点一个点让下面那一项高亮，双击切换记录的列表和竖线。
-// 后端不给全书的章序号，只给相邻两条已确认记录之间隔了几章（gap），所以横轴从这条线的第一个点量起，不是整本书的章轴：
-// 记录点和带记录的节点按 gap 排（待确认的紧挨前一个），其余的点各往后一步。
-// 画法按点的状态：已确认的记录和已并入的节点是实心点；写完待并入是实线线色圈、浅线色心，通向它的线段半透明；
-// 计划节点是白心虚线圈、虚线段，不可点，只有悬停提示。线色取自外层元素的 --lc / --lh。
+// 后端不给全书的章序号，只给相邻两条已确认记录之间隔了几章（gap），所以横轴从这条线的第一条记录量起，不是整本书的章轴：
+// 按 gap 排，待确认的紧挨前一个。线色取自外层元素的 --lc / --lh。
 export default {
   props: {
-    points: { type: Array, required: true }, // linePoints 的结果
-    picked: { type: Number, default: -1 }, // 点的下标
+    records: { type: Array, required: true }, // GET /lines/{id} 的 records，已按线上先后排
+    picked: { type: Number, default: -1 }, // 记录的下标
     closed: Boolean,
   },
   emits: ["pick", "toggle"],
   setup(props, { emit }) {
-    const confirmedRecord = (p) => p.type === "record" && p.record.state === "";
+    const gapOf = (r) => (r.state === "" ? (r.gap ?? 0) : 0);
     // 横轴上的位置（步数），max 是最远那一点
     const layout = computed(() => {
       let at = 0;
-      const steps = props.points.map((p, i) => {
-        if (i > 0) at += p.records.length && p.records[0].state === "" ? (p.gap ?? 0) + 1 : 1;
+      const steps = props.records.map((r, i) => {
+        if (i > 0) at += gapOf(r) + 1;
         return at;
       });
       return { steps, max: Math.max(1, steps.at(-1) ?? 0) };
     });
     const place = (at) => 4 + (at / layout.value.max) * 92;
-    const lastConfirmed = computed(() => props.points.findLastIndex((p) => confirmedRecord(p) || p.state === "merged"));
+    const lastConfirmed = computed(() => props.records.findLastIndex((r) => r.state === ""));
     const marks = computed(() => {
       const { steps } = layout.value;
-      const n = props.points.length;
-      return props.points.map((p, i) => {
+      const n = props.records.length;
+      return props.records.map((r, i) => {
         const left = place(steps[i]);
-        const side = left < 25 ? "left" : left > 80 ? "right" : "mid";
-        const head = p.records[0];
-        const live = !props.closed && i === lastConfirmed.value;
-        const solid = p.state === "record" || p.state === "merged"; // 线段照旧由浅到深的两种
-        const far = solid && i > 0 && head?.state === "" && (p.gap ?? 0) >= FAR;
-        const fade = 0.35 + 0.65 * (n > 1 ? i / (n - 1) : 1); // 线段颜色随点越来越深：从 0.35 到 1
-        const base = {
-          key: p.key,
+        const pending = r.state !== "";
+        const far = i > 0 && gapOf(r) >= FAR;
+        const fade = 0.35 + 0.65 * (n > 1 ? i / (n - 1) : 1); // 线段颜色随记录越来越深：从 0.35 到 1
+        return {
+          key: r.id,
           left,
           from: i > 0 ? place(steps[i - 1]) : null,
-          seg: { "axis__seg--far": far, "axis__seg--plan": p.state === "plan", "axis__seg--written": p.state === "written" },
-          opacity: solid ? (far ? fade * 0.6 : fade) : null,
-          clickable: p.records.length > 0,
-          side,
-        };
-        if (p.type === "record") {
-          const r = p.record;
-          return {
-            ...base,
-            dot: ["ltrack__node--" + (r.closes_line ? "end" : "step"), { "axis__dot--pending": r.state !== "", "ltrack__node--live": live }],
-            mark: r.closes_line && r.state === "" ? "✓" : "",
-            pending: r.state !== "",
-            meta: `${LINES.volNo(r.vol_no)}${r.chap_no ? ` · 第 ${r.chap_no} 章` : ""}`,
-            marks: r.state !== "" ? LINES.pendingTip : LINES.marksOf(r).join("；"),
-            card: r.card_name,
-            text: `「${snippet(r.text, EXCERPT)}」`,
-            label: [r.label || LINES.chapterGone, ...LINES.marksOf(r)].join("　"),
-          };
-        }
-        const vol = LINES.volNo(p.node.volume.position);
-        if (p.state === "plan") {
-          return {
-            ...base,
-            dot: p.draft ? "axis__dot--pending" : "axis__dot--plan",
-            mark: "",
-            pending: p.draft,
-            meta: LINES.planTip(vol),
-            marks: "",
-            card: "",
-            text: p.node.goal,
-            label: `${LINES.planTip(vol)}　${p.node.goal}`,
-          };
-        }
-        const meta = [vol, p.node.card?.title, p.state === "written" ? LINES.nodeWritten : LINES.nodeMerged].filter(Boolean).join(" · ");
-        return {
-          ...base,
-          dot: p.state === "written" ? "axis__dot--written" : ["ltrack__node--step", { "ltrack__node--live": live }],
-          mark: "",
-          pending: false,
-          meta,
-          marks: "",
-          card: "",
-          text: head ? `「${snippet(head.text, EXCERPT)}」` : p.node.goal, // 没有记录写场景目标
-          label: `${meta}　${head ? head.text : p.node.goal}`,
+          seg: { "axis__seg--far": far },
+          opacity: far ? fade * 0.6 : fade,
+          side: left < 25 ? "left" : left > 80 ? "right" : "mid",
+          dot: ["ltrack__node--" + (r.closes_line ? "end" : "step"), { "axis__dot--pending": pending, "ltrack__node--live": !props.closed && i === lastConfirmed.value }],
+          mark: r.closes_line && !pending ? "✓" : "",
+          pending,
+          meta: `${LINES.volNo(r.vol_no)}${r.chap_no ? ` · 第 ${r.chap_no} 章` : ""}`,
+          marks: pending ? LINES.pendingTip : LINES.marksOf(r).join("；"),
+          card: r.card_name,
+          text: `「${snippet(r.text, EXCERPT)}」`,
+          label: [r.label || LINES.chapterGone, ...LINES.marksOf(r)].join("　"),
         };
       });
     });
-    const endText = (p) => (!p ? "" : p.type === "record" ? `${LINES.volNo(p.record.vol_no)} · ${p.record.card_name}` : LINES.volNo(p.node.volume.position));
-    const ends = computed(() => [endText(props.points[0]), props.points.length > 1 ? endText(props.points.at(-1)) : ""]);
+    const endText = (r) => (r ? `${LINES.volNo(r.vol_no)} · ${r.card_name}` : "");
+    const ends = computed(() => [endText(props.records[0]), props.records.length > 1 ? endText(props.records.at(-1)) : ""]);
     return { marks, ends, emit, LINES };
   },
   template: `
@@ -106,9 +68,8 @@ export default {
         <span class="axis__end axis__end--l">{{ ends[0] }}</span>
         <span class="axis__end axis__end--r">{{ ends[1] }}</span>
         <span v-for="(m, i) in marks" :key="m.key" class="axis__wrap" :style="{ left: m.left + '%' }">
-          <button v-if="m.clickable" type="button" class="axis__dot" :class="[m.dot, { 'axis__dot--on': picked === i }]"
+          <button type="button" class="axis__dot" :class="[m.dot, { 'axis__dot--on': picked === i }]"
                   :style="{ '--i': i }" :aria-label="m.label" @click.stop="emit('pick', i)" @dblclick.stop>{{ m.mark }}</button>
-          <span v-else class="axis__dot" :class="m.dot" :style="{ '--i': i }" role="img" :aria-label="m.label"></span>
           <span class="axis__tip" :class="'axis__tip--' + m.side" role="tooltip">
             <span class="axis__tip-meta">{{ m.meta }}<b v-if="m.marks"> · {{ m.marks }}</b></span>
             <span v-if="m.card" class="axis__tip-card">{{ m.card }}</span>

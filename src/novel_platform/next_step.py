@@ -2,8 +2,7 @@
 
 返回 {'text', 'primary': {'label', 'action', 'target'?}, 'secondary'?: {'label', 'action'}}；
 总览另带 'stage'（handoff 或 loop）和一行说明 'note'，给总览的建议位用。
-action 取 ACTIONS：goto（target 是前端路由）、write_chapter（target 是卡的 ref）、start_worldbuild、dismiss；
-总览在这一卷只有点子卡时另给 adopt_card（target 是卡页路由）。
+action 取 ACTIONS：goto（target 是前端路由）、write_chapter（target 是卡的 ref）、start_worldbuild、dismiss。
 """
 
 import re
@@ -35,8 +34,6 @@ def _goto(label: str, target: str) -> dict:
     return {"label": label, "action": "goto", "target": target}
 
 
-ADOPT_CARD = "adopt_card"  # 只有总览用，不在 ACTIONS 里：聊天的 ask_user 不能发它
-
 # 卡里没有待写章时各处（总览、聊天提示、卡页空状态）共用的这一句
 NO_PLANNED_CHAPTERS = '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章功能"和"章末情形"，再写这一章。'
 
@@ -50,20 +47,6 @@ _OVERVIEW_COPY = {
     "loop": {"label": "继续创作", "note": ""},
     "volume": {"label": "新建并进入", "note": "卷纲、故事卡都挂在卷下面"},
 }
-
-
-def _is_idea(root: Path, novel_id: str, volume: str, card: dict) -> bool:
-    """点子卡：卷纲放出、还没采纳、没有章。"""
-    return card["pending"] == plan.PENDING_NEW and not plan.chapter_index(root, novel_id, card["id"], volume=volume)
-
-
-def _adopt_idea(novel_id: str, volume: str, idea: dict) -> dict:
-    """ "先写哪一张？"确认卡：主按钮是先采纳这张点子卡（采纳时才规划）。"""
-    title = idea["title"]
-    route = _route(novel_id, "card", volume, idea["id"])
-    return _confirm(
-        f"先写哪一张？从「{title}」开始？", {"label": f"写「{title}」", "action": ADOPT_CARD, "target": route}
-    )
 
 
 def _overview_step(stage: str, text: str, action: dict, **fmt) -> dict:
@@ -127,11 +110,6 @@ def next_step(root: Path, novel_id: str, steps: list[dict], categories: dict[str
         return _overview_step(
             "outline", "该立这一卷的卷纲了", {"action": "goto", "target": _route(novel_id, "volume", volume)}
         )
-    # 这一卷只有点子卡（卷纲放出、还没采纳、没有章）时，没有"最近写的卡"可接，先带作者挑一张点子
-    cards = plan.read_cards(root, novel_id, volume=volume)
-    ideas = [c for c in cards if _is_idea(root, novel_id, volume, c)]
-    if ideas and len(ideas) == len(cards):
-        return {**_adopt_idea(novel_id, volume, ideas[0]), "note": "", "stage": "handoff"}
     card = plan.latest_card(root, novel_id, volume=volume)
     if card is None:
         return _overview_step("card", "新增一张故事卡", {"action": "goto", "target": new_card_route(novel_id, volume)})

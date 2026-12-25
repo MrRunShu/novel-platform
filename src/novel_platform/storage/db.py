@@ -11,7 +11,7 @@ import logging
 import sqlite3
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -19,20 +19,12 @@ from sqlalchemy import Engine, create_engine, event, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from novel_platform.errors import BookVersionError
-from novel_platform.storage import turns
+from novel_platform.storage import turns, upgrades
 from novel_platform.storage.models import Base, SchemaInfo
 
 DB_FILE = "book.db"
 _BUSY_SECONDS = 30  # 别的线程、别的进程在写时最多等这么久
-_BASE_VERSION = 27  # 更早的升级步已经删了：低于它的书要先用旧版软件打开一次
-
-# _UPGRADES[n] 把结构从 _BASE_VERSION + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记。
-# 每一步拿到的是关了外键、已经在事务里的 sqlite3 连接。写法上的规矩：
-# - 只用 conn.execute 手写 SQL，不引用模型类：模型以后还会变，旧的升级步要一直跑得出当年的结果。
-# - 不提交、不回滚，不用 executescript（它会先提交）：整次升级是一个事务，出错才能整个退回。写了会被拦下报错。
-# - 搬数据（INSERT … SELECT）两边都写明列名，不写 SELECT *：老书是一版版升上来的，列的先后和新库不一样。
-# - 建出来的表要和模型建的一致：新库不跑升级步，直接按模型建。
-_UPGRADES: list[Callable[[sqlite3.Connection], None]] = []
+_BASE_VERSION = 27  # 更早的升级步已经删了：低于它的书要先用旧版软件打开一次。之后的升级步在 upgrades.STEPS
 
 _log = logging.getLogger(__name__)
 _engines: dict[str, Engine] = {}
@@ -165,7 +157,7 @@ def _upgrade(path: Path, latest: int) -> None:
             before = _dangling(conn)  # 升级前就悬空的不算这次的错，否则这本书永远升不上去
             conn.set_authorizer(_no_transaction_control)
             try:
-                for step in _UPGRADES[version - _BASE_VERSION :]:
+                for step in upgrades.STEPS[version - _BASE_VERSION :]:
                     step(conn)
             finally:
                 conn.set_authorizer(_anything)  # Python 3.10 不能传 None 来撤掉
@@ -193,7 +185,7 @@ def _upgrade(path: Path, latest: int) -> None:
 
 
 def _bring_up_to_date(path: Path) -> None:
-    latest = _BASE_VERSION + len(_UPGRADES)
+    latest = _BASE_VERSION + len(upgrades.STEPS)
     version = _stored_version(path)
     if version is None:
         _create(path, latest)

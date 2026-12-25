@@ -132,7 +132,9 @@ def test_a_service_action_records_usage_for_this_book_by_block_including_the_ret
     svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     vol = plan.first_volume(tmp_path, nid)
-    svc.create_card(nid, vol, outline="# 题\n\n## 核心\n有")
+    card = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, card, "", "# 题\n\n## 核心\n有", volume=vol)
+    svc.plan_card_chapters(nid, vol, card)
     rows = state.read_usage(tmp_path, nid)
     assert [r["block"] for r in rows] == ["故事卡", "故事卡"] and {r["model"] for r in rows} == {"usage-fake"}
     summary = state.usage_summary(tmp_path, nid, date.today())

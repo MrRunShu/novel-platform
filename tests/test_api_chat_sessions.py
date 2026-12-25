@@ -2,7 +2,6 @@
 
 import json
 
-import pytest
 from conftest import ai_message, fake_id, wait_for_title
 from fastapi.testclient import TestClient
 from test_chat import make, new_card
@@ -21,7 +20,7 @@ def _url(nid, tail=""):
 
 
 def _create(client, nid, **body):
-    response = client.post(_url(nid), json={"deduce": False, "started_on": "world", **body})
+    response = client.post(_url(nid), json={"started_on": "world", **body})
     assert response.status_code == 200
     return response.json()
 
@@ -42,9 +41,9 @@ def test_list_is_empty_for_a_new_book(tmp_path):
 def test_create_returns_the_session_and_list_shows_newest_used_first(tmp_path):
     _, nid, _, client = _setup(tmp_path)
     first = _create(client, nid)
-    second = _create(client, nid, deduce=True)
-    assert set(second) == {"id", "title", "deduce", "started_on", "created", "last_used"}
-    assert second["deduce"] is True and first["deduce"] is False and second["title"] == ""
+    second = _create(client, nid)
+    assert set(second) == {"id", "title", "started_on", "created", "last_used"}
+    assert second["title"] == ""
     assert [s["id"] for s in client.get(_url(nid)).json()] == [second["id"], first["id"]]
 
 
@@ -60,9 +59,9 @@ def test_sending_moves_the_session_to_the_top(tmp_path):
 def test_create_checks_started_on(tmp_path):
     _, nid, _, client = _setup(tmp_path)
     new_card(tmp_path, nid)
-    assert client.post(_url(nid), json={"deduce": False, "started_on": "oops"}).status_code == 400
+    assert client.post(_url(nid), json={"started_on": "oops"}).status_code == 400
     assert client.post(_url(nid), json={"started_on": f"volume:{fake_id('zzzz')}"}).status_code == 404
-    assert client.post(_url(nid), json={"deduce": False}).status_code == 422
+    assert client.post(_url(nid), json={}).status_code == 422
     assert client.get(_url(nid)).json() == []  # 失败的不留下空对话
     assert client.post(_url("0" * 32), json={"started_on": "world"}).status_code == 404
 
@@ -144,9 +143,8 @@ def test_a_session_that_already_has_a_title_is_not_named_again(tmp_path):
     assert fake.i == 1
 
 
-@pytest.mark.parametrize("deduce", [False, True])
-def test_both_kinds_of_session_get_named(tmp_path, deduce):
+def test_a_session_gets_named_after_its_first_sentence(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("好"), ai_message("起好的名字")])
-    sid = _create(client, nid, deduce=deduce)["id"]
+    sid = _create(client, nid)["id"]
     _send(client, nid, sid)
     assert wait_for_title(tmp_path, nid, sid) == "起好的名字"

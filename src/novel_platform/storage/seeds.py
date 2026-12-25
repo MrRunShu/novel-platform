@@ -230,24 +230,21 @@ def seeds_of_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
         return seeds_of_chapters(s, [chapter_id])[chapter_id]
 
 
-def _unclosed(s: Session, before: tuple[int, int, int] | None = None) -> list[dict]:
-    """已埋又没收的伏笔，按埋下的先后，编号 S1、S2……（给规划看；计划中的不算：它们还没发生）。
-    before 给了就只留埋在它之前的（位置不明的照留）。"""
+def _unclosed(s: Session) -> list[dict]:
+    """已埋又没收的伏笔，按埋下的先后，编号 S1、S2……（给规划看；计划中的不算：它们还没发生）。"""
     closed, names, reference = _closed_ids(s), _line_names(s), _reference_line_ids(s)
     found = []
     for seed in s.scalars(select(Seed)):
         if is_planted(seed) and seed.id not in closed and seed.line_id not in reference:
             place = _place(s, seed)
-            if before and place and not lines.precedes(place[:3], before):
-                continue
             found.append((place or (0, 0, 0, ""), seed.created, _seed_dict(s, seed, closed, names, place)))
     found.sort(key=lambda x: (x[0][:3], x[1]))
     return [{**item, "code": f"{CODE_PREFIX}{n}"} for n, (_, _, item) in enumerate(found, 1)]
 
 
-def unclosed_seeds(root: Path, novel_id: str, *, before: tuple[int, int, int] | None = None) -> list[dict]:
+def unclosed_seeds(root: Path, novel_id: str) -> list[dict]:
     with novels.session(root, novel_id) as s:
-        return _unclosed(s, before)
+        return _unclosed(s)
 
 
 def card_seeds(root: Path, novel_id: str, card_id: str, *, volume: str) -> dict:
@@ -274,21 +271,6 @@ def add_seed(root: Path, novel_id: str, what: str, **fields) -> dict:
     with novels.session(root, novel_id) as s:
         row = new_seed(s, what=what, **fields)
         return _seed_dict(s, row, _closed_ids(s), _line_names(s), _place(s, row))
-
-
-def add_found(root: Path, novel_id: str, what: str, chapter_id: str | None, *, planted: bool) -> str:
-    """审核清单里记一笔伏笔，返回它的 id。planted 为真是正文里已经写出来了（已埋，位置取 chapter_id）；
-    为假是前面还缺的交代（计划中，不挂章，chapter_id 不用）。what 常是整句原文，超长截断。"""
-    if len(what.strip()) > plan.TEXT_MAX:
-        what = what.strip()[: plan.TEXT_MAX - 1] + "…"
-    if planted and chapter_id is None:
-        raise InvalidInput("记成已埋的伏笔要说明在哪一章")
-    with novels.session(root, novel_id) as s:
-        if not planted:
-            return new_seed(s, what=what).id
-        row = new_seed(s, what=what, chapter_id=chapter_id, planted=True)
-        _stamp_place(s, row, chapter_id)
-        return row.id
 
 
 def edit_seed(root: Path, novel_id: str, seed_id: str, **fields) -> None:

@@ -22,7 +22,7 @@ from novel_platform.service import Service
 from novel_platform.skills import index
 from novel_platform.storage import chat_sessions, db, docs, plan, state, transcript
 from novel_platform.storage.ids import ID_LEN
-from novel_platform.storage.models import AuthorMarks, Card, Doc, Faction
+from novel_platform.storage.models import AuthorMarks, Doc, Faction
 
 this_copy.check()
 
@@ -54,15 +54,6 @@ def _no_thinking(request, monkeypatch):
         return
     monkeypatch.setattr(ChatManager, "_think", lambda *a, **k: ("", None))
     monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
-
-
-@pytest.fixture(autouse=True)
-def _no_volume_flow(request, monkeypatch):
-    """新卷默认不走卷页的固定流程（主线、卷纲）：现有在卷页聊天的测试照旧走自由聊天，按顺序放回复的假模型脚本不受影响。
-    要走固定流程的测试标上 @pytest.mark.volume_flow。"""
-    if request.node.get_closest_marker("volume_flow"):
-        return
-    monkeypatch.setattr(Service, "volume_flow_state", lambda *a, **k: "off")
 
 
 @pytest.fixture(autouse=True)
@@ -159,7 +150,7 @@ class UsageChat(BaseChatModel):
         yield ChatGenerationChunk(message=AIMessageChunk(content=text[half:], usage_metadata=self._usage()))
 
 
-_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围, 推演): 对话 id}
+_SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围): 对话 id}
 
 
 def leave_opening(svc, nid: str) -> None:
@@ -168,33 +159,38 @@ def leave_opening(svc, nid: str) -> None:
         state.mark_world_done(svc.root, nid, step["id"])
 
 
-def chat_session(svc, nid: str, scope: str = "world", *, deduce: bool = False) -> str:
+def chat_session(svc, nid: str, scope: str = "world") -> str:
     """测试用：给 (书, 页面范围) 建一个对话并取好名字，返回它的 id；同一个范围再调用拿到同一个。
     取了名字就不会触发自动起名（起名会多调一次模型，吃掉假模型的脚本、污染 fake.seen）。"""
     known = _SESSIONS.setdefault(svc, {})
-    key = (nid, scope, deduce)
+    key = (nid, scope)
     if key not in known:
-        made = svc.chat.create_session(nid, deduce=deduce, started_on=scope)
+        made = svc.chat.create_session(nid, started_on=scope)
         chat_sessions.set_title(svc.root, nid, made["id"], "测试")
         known[key] = made["id"]
     return known[key]
 
 
-def chat_send(svc, nid: str, scope: str, text: str, *, deduce: bool = False, **kwargs):
+def volume_page(svc, nid: str) -> str:
+    """第一卷的整卷页的范围。"""
+    return f"volume:{plan.first_volume(svc.root, nid)}"
+
+
+def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
     """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。
-    世界观页的普通对话没有问题卡：要测问题卡就用 deduce=True 的推演对话。"""
-    return svc.chat.send(nid, chat_session(svc, nid, scope, deduce=deduce), scope, text, **kwargs)
+    世界观页的普通对话没有问题卡：要测问题卡就在 volume_page 上说。"""
+    return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
 
 
-def chat_answer(svc, nid: str, scope: str, answer, *, deduce: bool = False):
+def chat_answer(svc, nid: str, scope: str, answer):
     """像页面一样回答现在停着的那张卡；没有卡时 id 给空串，由被测代码报错。"""
-    sid = chat_session(svc, nid, scope, deduce=deduce)
+    sid = chat_session(svc, nid, scope)
     pending = svc.chat.history(nid, sid)["pending"]
     return svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"] if pending else "")
 
 
-def chat_history(svc, nid: str, scope: str = "world", *, deduce: bool = False) -> dict:
-    return svc.chat.history(nid, chat_session(svc, nid, scope, deduce=deduce))
+def chat_history(svc, nid: str, scope: str = "world") -> dict:
+    return svc.chat.history(nid, chat_session(svc, nid, scope))
 
 
 def chat_memory(svc, nid: str, scope: str = "world") -> list:
@@ -397,12 +393,6 @@ def all_marks(root, novel_id) -> dict[str, list[dict]]:
     """库里全部作者标记 {ref: 标记列表}，测试里用来看哪些 ref 有记录。"""
     with db.session(root, novel_id) as s:
         return {row.ref: row.marks for row in s.scalars(select(AuthorMarks))}
-
-
-def force_card_status(root, novel_id, card_id: str, status: str) -> None:
-    """只为造数据：直接把卡状态写进库。产品里只有 plan.merge_card 能设成已并入（要求章全写完），测试有时要绕过它。"""
-    with db.session(root, novel_id) as s:
-        s.execute(update(Card).where(Card.id == card_id).values(status=status))
 
 
 def fake_id(name: str) -> str:

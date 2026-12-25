@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import beats, lines, pending, seeds, stages
+from novel_platform.storage import lines, pending, seeds
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -126,20 +126,10 @@ def create_line(novel_id: str, body: LineIn, svc: Svc):
     return lines.create_line(svc.root, novel_id, **body.model_dump())
 
 
-@router.get("/lines/stages")
-def get_line_stages(novel_id: str, svc: Svc):
-    """线库的阶段视图：{columns, rows}。要写在 /lines/{line_id} 前面，否则 stages 会被当成线 id。"""
-    return stages.stage_table(svc.root, novel_id)
-
-
 @router.get("/lines/{line_id}")
 def get_line(novel_id: str, line_id: str, svc: Svc):
-    """线和它的记录，再加 nodes：挂在线上的全部已确认节拍，每个带节点状态 node 和分到的 record_ids
-    （beats 引用 lines、lines 不引用 beats，所以在这里拼）。"""
-    return {
-        **lines.read_line(svc.root, novel_id, line_id),
-        "nodes": beats.nodes_on_line(svc.root, novel_id, line_id),
-    }
+    """线和它的记录。"""
+    return lines.read_line(svc.root, novel_id, line_id)
 
 
 @router.put("/lines/{line_id}")

@@ -23,32 +23,13 @@ from novel_platform.llm.client import PROMPTS_DIR, ModelSelector, load_prompt
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
-from novel_platform.storage import beats, chat_sessions, docs, ids, lines, novels, plan, seeds
-from novel_platform.storage.models import Beat
+from novel_platform.storage import chat_sessions, docs, ids, lines, novels, plan, seeds
 
 this_copy.check()
 
 ROLES = ("worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
-ROLES += ("beats", "beats_check", "plan_outline_directions", "chat_title", "chat_system", "draft_content")
-ROLES += ("chat_world", "chat_think", "mainline_respond", "mainline_draft", "plan_outline_draft", "review")
-ROLES += ("review_talk",)
-
-# 审核清单：一条能记成伏笔的、一条能补故事卡的
-_REVIEW = {
-    "问题": [
-        {"本卡": "第 1 章", "类别": "像伏笔", "问题": "手册多出的三页没进伏笔清单", "原句": "手册又厚了一点。"},
-        {
-            "本卡": "第 1 章",
-            "类别": "可以更精彩",
-            "问题": "发现手册的过程太顺",
-            "建议": "先让主角付一次代价",
-            "技巧": "代价先行",
-            "补卡": {"标题": "手册的代价", "故事": "主角为多看一页手册付出代价。"},
-        },
-    ],
-    "张力": [{"本卡": "第 1 章", "分": 3}],
-}
+ROLES += ("chat_title", "chat_system", "draft_content", "chat_world", "chat_think", "review_talk")
 
 OUTLINE = (
     "预计篇幅：200 万字\n"
@@ -111,35 +92,6 @@ def _world_draft(user: str) -> str:
     return "\n".join(f"【{n}】\n{WORLD_DRAFTS.get(n, '（✦ AI 建议）' + n + '的内容')}" for n in names)
 
 
-def _mainline_node(goal: str, change: str, why: str) -> dict:
-    return {"谁": HERO, "地点": "公司", "目标": goal, "冲突": "（待定）", "结果": "（待定）", "主角变化": change,
-            "理由": why, "备注": "", "埋下": "", "回收伏笔": ""}  # fmt: skip
-
-
-def _mainline_draft(user: str, n: int) -> str:
-    """卷页主线起草：开头、中间一件事、卷末三个节点；书里还没有主线时起一条新线（名字带次数，不和线库重名）。"""
-    line = None if "书里已有主线" in user else {"名字": f"手册之谜{n}", "作用": "查清手册为什么多出三页"}
-    mark = "（改稿）" if "修改要求" in user else ""  # 改稿时目标带记号，页面上分得出新旧稿
-    nodes = [
-        _mainline_node("入职第一夜活下来" + mark, "从不信规则到半信半疑", "主角的想要：先活下来"),
-        _mainline_node("读懂手册多出的第一页" + mark, "开始主动查规则", "因果串起线的节点：活下来所以要查"),
-        _mainline_node("找到写下三页的人" + mark, "从被动求生到主动追查", "主线串剧情逐级升：卷末升一级"),
-    ]
-    return _json({"线": line, "节点": nodes})
-
-
-def _outline_draft(user: str) -> str:
-    """卷页卷纲一步的起草：以「## 这一卷讲什么」开头的一份卷纲；改稿时带记号，页面上分得出新旧稿。"""
-    mark = "（改稿）" if "修改要求" in user else ""
-    return (
-        f"## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期，找到写下三页的人{mark}\n\n"
-        "## 想要、阻碍、卷末状态\n- **他想要的**：活过试用期\n- **拦着他的**：公司的规则和管理层\n"
-        "- **卷末他处在**：知道三页是谁写的\n\n"
-        "## 主线\n- 林默在公司：入职第一夜活下来；规则杀人；他照着第一页活下来\n"
-        "- 林默在档案室：找到写下三页的人；管理层进门；他拍下半页记录"
-    )
-
-
 def _line_update(user: str) -> str:
     """写完后更新：在本章计划的第一条线上记一条记录，原文取正文第一句；计划里没有线就用线库里的第一条线
     （假规划不给章挂线，页面验收要看到节点下有记录）；线库也是空的就什么都不记。"""
@@ -171,17 +123,6 @@ def reply_for(role: str, user: str) -> str:
         if BAD_DRAFT in user and _nth(BAD_DRAFT) <= 2:
             return "不合格的稿"
         return _world_draft(user)
-    if role == "mainline_respond":  # 卷页主线：第 2 个固定问题没问过就去问它，问过了就起草
-        if "2（还没问）" in user:
-            question = "卷末你想让他走到哪一步？打赢谁、得到什么、变成什么样都行，说个大概"
-            return _json({"say": "开头记下了。", "action": "ask", "question": question, "fixed": 2, "skipped": []})
-        return _json(
-            {"say": "开头和卷末都有了，我写一稿给你看。", "action": "draft", "question": "", "fixed": 0, "skipped": []}
-        )
-    if role == "mainline_draft":
-        return _mainline_draft(user, n)
-    if role == "plan_outline_draft":  # 卷页卷纲一步：刚进入就起草，不调回应
-        return _outline_draft(user)
     if role == "review_talk":  # 看稿时作者说话：话里有「改」字就改稿，否则只讨论
         said = user.split("## 作者这句话", 1)[1].split("## 还能不能改稿", 1)[0]
         if "改" in said:
@@ -203,8 +144,6 @@ def reply_for(role: str, user: str) -> str:
         return "新员工在宴上发现手册多出三页。"
     if role == "line_update":
         return _line_update(user)
-    if role == "review":
-        return _json(_REVIEW)
     if role == "draft_content":  # 专门起草：按"这次要写"回一份稿
         what = user.split("## 这次要写\n", 1)[1].split("\n")[0]  # 前面可能有「## 要照做的写作技巧」一节，不能按行号取
         if what == "大纲":
@@ -216,71 +155,6 @@ def reply_for(role: str, user: str) -> str:
         return ENGINE_DRAFT
     if role == "chapter_check":
         return _json({"reached": True, "note": ""})
-    if role == "beats":  # 聊天里"提几个节拍"：回一个不挂线的场景，每次编号不同
-        return _json(
-            {
-                "beats": [
-                    {
-                        "谁": "主角",
-                        "地点": "前台",
-                        "目标": f"第{n}次探前台抽屉",
-                        "冲突": "红衣人盯着他",
-                        "结果": "抽屉里的名册少了一页",
-                    }
-                ]
-            }
-        )
-    if (
-        role == "beats_check"
-    ):  # 按输入里的 id 逐个回：相邻交替"所以／但是"，第 2 个节拍"选择没暴露缺口"，最后一个"对手没更难"
-        found = re.findall(r"id ([0-9a-z]{12})", user)
-        verdicts = [
-            {
-                "id": i,
-                "state_changed": True,
-                "exposes_gap": k != 1,
-                "opponent_harder": k != len(found) - 1,
-                "reasons": {},
-            }
-            for k, i in enumerate(found)
-        ]
-        for k, v in enumerate(verdicts):
-            if not v["exposes_gap"]:
-                v["reasons"]["exposes_gap"] = "这一场主角没有做选择"
-            if not v["opponent_harder"]:
-                v["reasons"]["opponent_harder"] = "对手和上一次差不多难"
-        return _json(
-            {
-                "links": [
-                    {"from_id": a, "to_id": b, "link": "所以" if k % 2 == 0 else "但是"}
-                    for k, (a, b) in enumerate(zip(found, found[1:]))
-                ],
-                "items": verdicts,
-            }
-        )
-    if (
-        role == "plan_outline_directions"
-    ):  # 节拍表为空的卡页会带"节拍建议"（没有节拍表的卷才有这一项，见 prompts/plan_outline_directions.md）
-        out = {"directions": [{"title": f"方向{i}", "desc": f"第{n}次提的方向{i}"} for i in (1, 2, 3)]}
-        if "这一卷还没有节拍表" in user:
-            out["节拍建议"] = [
-                {
-                    "谁": "新员工",
-                    "地点": "档案室",
-                    "线": "查清手册多出的三页",
-                    "目标": "翻档案找第十三条",
-                    "冲突": "管理层突然进门",
-                    "结果": "只拍下半页",
-                },
-                {
-                    "谁": "老周",
-                    "地点": "走廊",
-                    "目标": "提醒主角别回头",
-                    "冲突": "身后有脚步声",
-                    "结果": "两人一起跑掉",
-                },
-            ]
-        return _json(out)
     if role == "chat_title":  # 聊天第一句话之后起名
         return f"第{n}次聊的话题"
     if role in ("chat_system", "chat_world"):  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
@@ -320,15 +194,11 @@ def think_reply(messages: list) -> AIMessage:
     )
 
 
-VOLUME_MARK, CARD_MARK = "## 现在在聊这一卷", "## 现在在聊故事卡"
+VOLUME_MARK = "## 现在在聊这一卷"
 VOLUME_OUTLINE = (
     "## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期\n\n"
     "## 想要、阻碍、卷末状态（✦ AI 建议）\n- **卷末他处在**：第三页上出现了他自己的名字\n\n"
     "## 主线\n- 公司大厅：领到比别人厚的手册\n- 档案室：翻出二十年前的入职记录；管理层突然进门\n- 天台：手册自己翻到第三页"
-)
-NEW_CARD = (
-    f"# {LONG_TITLE}\n\n## 核心\n新员工发现下班铃响后走廊里多了一个人\n\n"
-    "## 故事介绍\n他照着多出来的那一页走，别人都照着旧手册走。\n\n## 这张卡的作用\n推动主线。"
 )
 
 
@@ -340,57 +210,19 @@ def call(messages: list, text: str, *calls: tuple) -> AIMessage:
     return made
 
 
-def _free_beat(table: str) -> str | None:
-    """节拍表文字里第一个没开写的节拍 id；没有就是 None。"""
-    free = (
-        m[1] for m in re.finditer(r"- 第 \d+ 个（id ([0-9a-z]+)）：(.*)", table) if "（卡已开写，不能改）" not in m[2]
-    )
-    return next(free, None)
-
-
-def world_reply(messages: list) -> AIMessage | None:
-    """世界观页、线库页（范围都是 world）的脚本：作者说的话里有「删了」时，先 read_beats 读第 1 卷，
-    再删第一个没开写的节拍（不写 volume：卷由节拍 id 决定），最后回一句；别的话返回 None，走固定回复。"""
-    said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
-    if "删了" not in said.additional_kwargs["chat"]["text"]:
-        return None
-    last = messages[-1]
-    done = last.name if isinstance(last, ToolMessage) else ""
-    if done == "read_beats":
-        beat = _free_beat(last.content)
-        if beat is None:
-            return call(messages, "第 1 卷没有能删的节拍。")
-        ops = [{"op": "delete", "beat": beat}]
-        return call(messages, "", ("edit_beats", {"ops": ops, "summary": "删掉了一个节点"}))
-    if done == "edit_beats":
-        return call(messages, "删好了，不对可以点撤销。")
-    return call(messages, "", ("read_beats", {"volume": 1}))
-
-
 def planning_reply(messages: list) -> AIMessage | None:
-    """聊整卷、聊故事卡的脚本，同样按"最后收到的是什么"现算；已有卡的页面返回 None，走固定回复。
-    整卷页说第一句：起草卷纲；说第二句：写进去（节拍表里出现待确认节拍）→ 弹确认卡去新故事卡页。
-    整卷页说的话里有「删了」：删掉节拍表里第一个没开写的节拍（edit_beats），聊天里出现可撤销的「已改」行。
-    世界观页、线库页（范围都是 world）说的话里有「删了」：先 read_beats 读第 1 卷，再删第一个没开写的节拍（见 world_reply）。
-    新故事卡页说一句：建卡并拆章（页面换到新卡页）。"""
+    """聊整卷的脚本，按"最后收到的是什么"现算；别的页面返回 None，走固定回复。
+    说第一句：起草卷纲；说第二句：写进去，再弹确认卡去新故事卡页。"""
     system, last = messages[0].content, messages[-1]
-    said = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
     # 卷材料随作者的消息带（变了的那一轮才带），在整段历史里找
     material = "\n".join(m.content for m in messages if isinstance(m, HumanMessage))
     done = last.name if isinstance(last, ToolMessage) else ""
 
     if VOLUME_MARK in system:
-        if not done and "删了" in said.additional_kwargs["chat"]["text"]:
-            table = material.rsplit("### 本卷节拍表", 1)[-1].split("\n###", 1)[0]  # 最近一次带来的节拍表
-            if beat := _free_beat(table):
-                ops = [{"op": "delete", "beat": beat}]
-                return call(messages, "", ("edit_beats", {"ops": ops, "summary": "删掉了一个节点"}))
-        if done == "edit_beats":
-            return call(messages, "删好了，不对可以点撤销。")
         if not done:
             if drafted := _draft_ids(messages):
                 return call(messages, "好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
-            ref = re.search(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[1]
+            ref = re.findall(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[-1]  # 对话跨页面：现在这一卷的材料在最后
             args = {"target": ref, "brief": "按我们聊的写这一卷"}
             return call(messages, "好，按我们聊的起草卷纲。", ("draft_content", args))
         if done == "draft_content":
@@ -401,17 +233,10 @@ def planning_reply(messages: list) -> AIMessage | None:
                 "text": "卷纲写好了，去开一张故事卡吗？",
                 "primary_label": "开一张故事卡",
                 "primary_action": "goto",
-                "target": re.search(r"target 原样填它）：(#\S+)", material)[1],
+                "target": re.findall(r"target 原样填它）：(#\S+)", material)[-1],
             }
             return call(messages, "", ("ask_user", card))
         return call(messages, "好。")
-    if CARD_MARK in system and "“新故事卡”页" in said.content:
-        if not done:
-            author = said.additional_kwargs["chat"]["text"]
-            return call(
-                messages, "就按这个建。", ("create_card", {"outline": NEW_CARD, "position": "开头", "idea": author})
-            )
-        return call(messages, "卡建好了，还是建议状态：看一眼，没问题点“采纳这张卡”。")
     return None
 
 
@@ -419,16 +244,14 @@ class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
 
     def bind_tools(self, tools, **kwargs):
-        return self  # 聊天 agent 要给模型绑工具；假模型只在开书、聊整卷、聊新卡时调用工具
+        return self  # 聊天 agent 要给模型绑工具；假模型只在世界观页的思考、聊整卷时调用工具
 
     def _scripted(self, messages) -> FakeToolChat | None:
         system = messages[0].content
         role = role_of(system)
         if role == "chat_think":
             return FakeToolChat(script=[think_reply(messages)])
-        if (VOLUME_MARK in system or CARD_MARK in system) and (reply := planning_reply(messages)):
-            return FakeToolChat(script=[reply])
-        if role == "chat_world" and (reply := world_reply(messages)):
+        if VOLUME_MARK in system and (reply := planning_reply(messages)):
             return FakeToolChat(script=[reply])
         return None
 
@@ -450,6 +273,7 @@ class ScriptedChat(FakeChat):
 
 
 PAST_CARD = "# 前情\n\n## 核心\n新员工度过前七夜\n\n## 章节安排（建议）\n1. 到岗\n2. 夜巡"
+IDEA_CARD = "# 天台上的手册\n\n## 核心\n\n主角把手册带到天台，午夜大门锁上"
 PLAN_CARD = "# 揭晓\n\n## 核心\n撕掉的一页被找到\n\n## 章节安排（建议）\n1. 翻档案\n2. 对质"
 
 
@@ -520,72 +344,6 @@ def seed_lines(svc: Service, nid: str, first_volume: str, first_card: str) -> di
     }
 
 
-def seed_beats(svc: Service, nid: str, volume: str, main_line: str) -> list[str]:
-    """第 1 卷的节拍表：4 个节拍（挂线的、不挂线的、AI 提的待确认的、属于一张建议卡的），全部走存储函数直接写库。
-    前两个是已确认、没有卡、相邻的，页面上可以勾选合成建议卡；第 2 卷没有节拍，所以那里的空卡提方向时会带节拍建议。"""
-    root = svc.root
-    made = [
-        beats.add_beat(
-            root,
-            nid,
-            volume,
-            {
-                "who": "新员工",
-                "place": "公司大厅",
-                "goal": "领到入职手册",
-                "conflict": "前台的红衣人一直盯着他",
-                "outcome": "手册比别人的多三页；安心 → 不安",
-                "plant": "手册第十三条后面多出三页",
-                "line_id": main_line,
-            },
-        ),
-        beats.add_beat(
-            root,
-            nid,
-            volume,
-            {
-                "who": "老周",
-                "place": "茶水间",
-                "goal": "探听手册的来历",
-                "conflict": "老周一直岔开话题",
-                "outcome": "知道别人的手册只有薄薄一本",
-            },
-        ),
-        beats.add_beat(
-            root,
-            nid,
-            volume,
-            {
-                "who": "新员工",
-                "place": "档案室",
-                "goal": "翻出二十年前的入职记录",
-                "conflict": "管理层提前巡视",
-                "outcome": "找到半页记录；好奇 → 被盯上",
-            },
-            state="pending",
-        ),
-        beats.add_beat(
-            root,
-            nid,
-            volume,
-            {
-                "who": "主角",
-                "place": "天台",
-                "goal": "把手册带出公司",
-                "conflict": "大门在午夜自己锁上",
-                "outcome": "手册自己翻到第三页",
-            },
-        ),
-    ]
-    with novels.session(root, nid) as s:
-        card = ids.new_id(s)
-    body = plan.idea_card_body("天台上的手册", "主角把手册带到天台，午夜大门锁上")
-    plan.add_card(root, nid, card, "", body, source="ai", pending=plan.PENDING_NEW, volume=volume)
-    with novels.session(root, nid) as s:
-        s.get(Beat, made[3]["id"]).card_id = card
-    return [b["id"] for b in made]
-
-
 TENSIONS = [2, 3, 5, 2, 4]  # 张力分验收用：卡"张力曲线"的五章，页面上章列表依次显示这五个分，聚焦页标题右边画成折线
 
 
@@ -622,12 +380,9 @@ def seed_written_chapter(svc: Service, nid: str, volume: str) -> dict:
 
 
 def seed(svc: Service) -> dict:
-    """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。
-    第 1 卷记为固定流程（主线、卷纲）都已做完（卷纲页走自由聊天，能演示聊天改节拍）；第 2 卷没做完，进卷纲页走固定流程。"""
+    """预置一本书：大纲已写、书名为空；一张已规划的两章卡，每章带"有什么戏"；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
     nid = svc.create_novel("")
     volume = plan.create_volume(svc.root, nid)  # 新书不自带卷：预置书照旧要有第一卷
-    for step_id in plan.VOLUME_STEPS:
-        plan.mark_volume_step_done(svc.root, nid, volume, step_id)
     outline = docs.find_by_name(svc.root, nid, "大纲", svc.categories)
     docs.write_doc(svc.root, nid, outline["id"], OUTLINE)
     novels.set_genres(svc.root, nid, ["悬疑"])
@@ -644,12 +399,13 @@ def seed(svc: Service) -> dict:
     plan.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条", volume=volume)
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
     made |= seed_lines(svc, nid, volume, card)
-    made["beat_ids"] = seed_beats(svc, nid, volume, made["lines"]["main"])
+    made["suggested_card"] = plan.new_card_id(svc.root, nid)
+    plan.add_card(
+        svc.root, nid, made["suggested_card"], "", IDEA_CARD, source="ai", pending=plan.PENDING_NEW, volume=volume
+    )  # 等采纳、还没有章的建议卡
     with novels.session(svc.root, nid) as s:
         empty = ids.new_id(s)
-    plan.add_card(
-        svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"]
-    )  # 没有内容的卡：页面上提方向的按钮旁边有"会参考…"
+    plan.add_card(svc.root, nid, empty, "卷中部", "# 空卡", volume=made["volume2"])  # 没有内容的卡
     made["tension_card"] = seed_tension_card(svc, nid, made["volume2"])
     made |= seed_written_chapter(svc, nid, volume)
     return {**made, "empty_card": empty, **seed_chat_sessions(svc, nid, volume)}
@@ -662,15 +418,15 @@ def make_service(root: Path, model=None) -> Service:
     return Service(root, lambda: model, guide, plan_guide)
 
 
-PLAIN_SESSION, DEDUCE_SESSION = "示例对话", "示例推演"
-DEDUCE_SKILL_QUERY = "推演悲剧：让读者先尝到甜再失去"
+WORLD_SESSION, VOLUME_SESSION = "示例对话", "女骑士的悲剧"
+SKILL_QUERY = "写悲剧：让读者先尝到甜再失去"
 
 
 def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
-    """聊天对话列表要看的数据：一个普通对话、一个推演对话（名字「示例推演」，排在最前，里面有一次查技巧）。
-    聊天消息要经真正的聊天流程才会落进检查点，所以用另一个带脚本工具模型的 Service 在同一个数据文件夹里跑一遍；
-    推演对话里 AI 用 find_skills 搜了一次技巧，页面上应只看到「查过：…」，看不到技巧原文。"""
-    query = DEDUCE_SKILL_QUERY
+    """聊天对话列表要看的数据：世界观页的一个对话、整卷页的一个对话（排在最前，里面有一次查技巧）。
+    聊天消息要经真正的聊天流程才会记下来，所以用另一个带脚本工具模型的 Service 在同一个数据文件夹里跑一遍；
+    整卷页那个对话里 AI 用 find_skills 搜了一次技巧，页面上应只看到「查过：…」，看不到技巧原文。"""
+    query = SKILL_QUERY
     found = retrieve.find(
         query
     )  # 假向量化器、示例技巧库（build 里装好）：结果固定，和下面脚本里 find_skills 搜到的一样
@@ -682,19 +438,19 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
     ]
     scripted = make_service(svc.root, FakeToolChat(script=script))
     made = {}
-    for title, deduce, scope, text in (
-        (PLAIN_SESSION, False, "world", "先聊聊世界观"),
-        (DEDUCE_SESSION, True, f"volume:{volume}", "想推演女骑士这条线的悲剧"),
+    for key, title, scope, text in (
+        ("world_session", WORLD_SESSION, "world", "先聊聊世界观"),
+        ("volume_session", VOLUME_SESSION, f"volume:{volume}", "想聊女骑士这条线的悲剧"),
     ):
-        session = scripted.chat.create_session(nid, deduce=deduce, started_on=scope)
+        session = scripted.chat.create_session(nid, started_on=scope)
         chat_sessions.set_title(svc.root, nid, session["id"], title)
         list(scripted.chat.send(nid, session["id"], scope, text))
-        made["deduce_session" if deduce else "plain_session"] = session["id"]
+        made[key] = session["id"]
     return {**made, "skills": [x.name for x in found], "skill_text": library.render(found)}
 
 
 DEMO_SKILLS = (  # (标题, 主旨, 小标题, 适用)：新格式的示例技巧，几条够页面上看「会加载的技巧」标签
-    ("三十六种戏剧模型", "悲剧里要发糖：先让读者尝到甜，再拿走它。", "先给甜再拿走", "推演悲剧、设计一条线的结局"),
+    ("三十六种戏剧模型", "悲剧里要发糖：先让读者尝到甜，再拿走它。", "先给甜再拿走", "悲剧、设计一条线的结局"),
     ("开头先给钩子", "第一章开头先抛一个读者想知道答案的问题。", "开头用问题抓人", "写开头、第一章"),
     ("悬疑里埋线索", "悬疑要把线索摆在明处，让读者看过却没当回事。", "线索藏在日常里", "悬疑、埋伏笔"),
     ("打斗写反馈不写招式", "打斗戏写对手的反应和代价，不堆招式名。", "用反馈写打斗", "打斗戏、谈判戏"),

@@ -5,6 +5,7 @@ import json
 import pytest
 from conftest import (
     usable_tools,
+    CAST_GUIDE,
     GUIDE,
     PLAN_GUIDE,
     FakeChat,
@@ -19,7 +20,6 @@ from conftest import (
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from novel_platform.chat.agent import Page
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.planning import plan_card
@@ -183,7 +183,7 @@ def test_the_tool_exists_only_on_card_pages(tmp_path):
     svc, nid, vol, card, _ = book(tmp_path)
 
     def names(scope):
-        return {t.name for t in usable_tools(svc.chat._tool_context(nid, Page(scope)))}
+        return {t.name for t in usable_tools(svc.chat._tool_context(nid, scope))}
 
     assert "plan_card_chapters" in names(f"card:{card}")
     assert "plan_card_chapters" not in names("world") and "plan_card_chapters" not in names(f"volume:{vol}")
@@ -287,21 +287,9 @@ def test_prev_end_skips_unapproved_cards_and_falls_back_to_the_last_card_of_the_
     plan.add_card(tmp_path, nid, target, "卷中部", "# 本卡\n\n正文", volume=vol2)
     got = plan_card.earlier_context(tmp_path, nid, vol2, card_id=target)
     assert got == {"prev_end": "上一卷的终点", "earlier_cards": []}  # 同卷没有已认可的前一张
-    # 新建卡（没落库）按要放的位置算：放在"开头"时前面没有同卷的卡
-    assert plan_card.earlier_context(tmp_path, nid, vol2, slot="开头")["earlier_cards"] == []
     plan.accept_card(tmp_path, nid, suggested, volume=vol2)
     again = plan_card.earlier_context(tmp_path, nid, vol2, card_id=target)
     assert again["prev_end"] == "还没认可的终点" and [c["title"] for c in again["earlier_cards"]] == ["建议卡"]
-
-
-def test_a_new_card_is_planned_after_the_cards_of_its_own_slot_group(tmp_path):
-    _, nid, vol, first, _ = book(tmp_path)  # first 在"开头"
-    plan.set_card_endpoint(tmp_path, nid, first, "开头卡的终点", volume=vol)
-    late = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, late, "卷末尾", "# 末\n\n正文", volume=vol)
-    plan.set_card_endpoint(tmp_path, nid, late, "末尾卡的终点", volume=vol)
-    assert plan_card.earlier_context(tmp_path, nid, vol, slot="卷中部")["prev_end"] == "开头卡的终点"
-    assert plan_card.earlier_context(tmp_path, nid, vol, slot="")["prev_end"] == "末尾卡的终点"  # 不指定排在最后
 
 
 def test_the_planned_units_lines_and_candidate_lines_land_in_the_database(tmp_path):
@@ -386,18 +374,37 @@ def test_a_failed_call_is_not_retried(tmp_path):
     assert len(fake.calls) == 1
 
 
-def test_a_new_card_also_sends_the_endpoint_and_summary_of_the_cards_before_it(tmp_path):
-    from test_new_card import plan_book
-
-    svc, nid, fake, _ = plan_book(tmp_path, [plan_reply(3)])
-    vol = plan.first_volume(tmp_path, nid)
+def test_the_planning_input_sends_the_endpoint_and_summary_of_the_card_before_it(tmp_path):
+    svc, nid, vol, card, fake = book(tmp_path, [plan_reply(3)])
     earlier = plan.new_card_id(tmp_path, nid)
-    plan.add_card(tmp_path, nid, earlier, "开头", "# 序章\n\n## 故事介绍\n\n主角醒来发现自己在陌生的城里。", volume=vol)
+    plan.add_card(tmp_path, nid, earlier, "", "# 序章\n\n## 故事介绍\n\n主角醒来发现自己在陌生的城里。", volume=vol)
     plan.set_card_endpoint(tmp_path, nid, earlier, "他走出了旅店。", volume=vol)
-    svc.create_card(nid, vol, outline="# 初见\n\n## 核心\n正文一")
+    later = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, later, "", "# 初见\n\n## 核心\n正文一", volume=vol)
+    svc.plan_card_chapters(nid, vol, later)
     user = fake.calls[0][1]
     assert "上一张卡的终点（可为空）：他走出了旅店。" in user
-    assert "1. 序章：主角醒来发现自己在陌生的城里。；终点：他走出了旅店。" in user
+    assert "序章：主角醒来发现自己在陌生的城里。；终点：他走出了旅店。" in user
+
+
+def test_people_with_the_same_name_in_two_factions_are_told_apart_by_faction(tmp_path):
+    fake = FakeChat(responses=[])
+    svc = Service(tmp_path, lambda: fake, CAST_GUIDE, plan_guide=PLAN_GUIDE)
+    nid = svc.create_novel("书")
+    vol = plan.first_volume(tmp_path, nid)
+    bodies = {"主角派系": "被赶出城的少年。", "敌对派系": "同名的敌人。"}
+    made = {}
+    for faction, body in bodies.items():
+        found = docs.find_by_name(tmp_path, nid, faction, svc.categories)
+        made[faction] = docs.add_person(tmp_path, nid, found["id"], {"name": "罗兰", "tags": [], "body": body})["id"]
+    card = plan.new_card_id(tmp_path, nid)
+    plan.add_card(tmp_path, nid, card, "", "# 初见\n\n## 核心\n正文一", volume=vol)
+    shift = {"人物": "罗兰（敌对派系）", "从": "", "到": "投降", "发生在章": 2}
+    fake.refill(plan_reply(2, 人物状态变化=[shift]))
+    svc.plan_card_chapters(nid, vol, card)
+    assert all(f"罗兰（{faction}）：{body}" in fake.calls[0][1] for faction, body in bodies.items())
+    (change,) = cardplan.read_plan(tmp_path, nid, card, volume=vol)["shifts"]
+    assert change["person_id"] == made["敌对派系"]
 
 
 # ---- 作者的意见：原话进规划输入，不进卡 ----

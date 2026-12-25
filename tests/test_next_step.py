@@ -267,23 +267,11 @@ def _outlined_volume(tmp_path, nid, vol):
     plan.write_outline(tmp_path, nid, "卷纲", volume=vol)
 
 
-def test_overview_with_only_idea_cards_asks_which_to_write_first(tmp_path, nid, vol):
+def test_overview_with_only_a_suggested_card_without_chapters_goes_to_that_card(tmp_path, nid, vol):
     _outlined_volume(tmp_path, nid, vol)
-    add_idea(tmp_path, nid, vol, "反杀村长", "卷末尾")
-    first = add_idea(tmp_path, nid, vol, "初到小镇", "开头")
+    idea = add_idea(tmp_path, nid, vol, "初到小镇", "开头")
     out = next_step(tmp_path, nid, STEPS, CATS)
-    assert out["text"] == "先写哪一张？从「初到小镇」开始？"
-    assert out["primary"] == {"label": "写「初到小镇」", "action": "adopt_card", "target": card_page(nid, first, vol)}
-    assert out["secondary"] == {"label": "先看看", "action": "dismiss"}
-    assert out["stage"] == "handoff"
-
-
-def test_overview_idea_card_does_not_hide_an_approved_card(tmp_path, nid, vol):
-    _outlined_volume(tmp_path, nid, vol)
-    add_idea(tmp_path, nid, vol, "点子", "开头")
-    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 已认可的卡\n正文", volume=vol)
-    plan.add_planned_chapter(tmp_path, nid, fake_id("aaa"), volume=vol, task="入席")
-    assert next_step(tmp_path, nid, STEPS, CATS)["primary"]["action"] != "adopt_card"
+    assert out["primary"] == {"label": "去加一章", "action": "goto", "target": card_page(nid, idea, vol)}
 
 
 def test_returned_dicts_are_not_shared_between_calls(tmp_path, nid):

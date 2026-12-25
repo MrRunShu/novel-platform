@@ -28,7 +28,6 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform.chat import compress, memory
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.config import load_settings
 from novel_platform.llm.client import PROMPTS_DIR
@@ -144,8 +143,8 @@ def _chat_history(root: Path, novel_id: str, row: dict, notes: list[str]) -> lis
     return sent
 
 
-def _page_of(rows: list[dict], line: int) -> tuple[str, bool]:
-    """这一行之前最近一条页面操作的请求体里的 (page_scope, new_card_page)。"""
+def _page_of(rows: list[dict], line: int) -> str:
+    """这一行之前最近一条页面操作的请求体里的 page_scope。"""
     for row in reversed(rows[: line - 1]):
         if row.get("type") != "page":
             continue
@@ -154,16 +153,14 @@ def _page_of(rows: list[dict], line: int) -> tuple[str, bool]:
         except json.JSONDecodeError:
             continue
         if isinstance(body, dict) and body.get("page_scope"):
-            return body["page_scope"], bool(body.get("new_card_page"))
+            return body["page_scope"]
     raise LookupError("这一行之前没有带 page_scope 的页面操作")
 
 
-def rebuild_tools(svc: Service, novel_id: str, session_id: str, page_scope: str, new_card: bool) -> list[BaseTool]:
+def rebuild_tools(svc: Service, novel_id: str, page_scope: str) -> list[BaseTool]:
     """按现在的代码和副本里书现在的状态，重建作者在这个页面时聊天拿到的工具。"""
-    page = Page(page_scope, new_card)
-    deduce = chat_sessions.get(svc.root, novel_id, session_id)["deduce"]
-    mode = svc.chat._mode(novel_id, page, deduce)
-    return build_tools(svc.chat._tool_context(novel_id, page, mode))
+    mode = svc.chat._mode(novel_id, page_scope)
+    return build_tools(svc.chat._tool_context(novel_id, page_scope, mode))
 
 
 def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call:
@@ -189,11 +186,9 @@ def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call
         raise LookupError(f"记录里这次新加了 {count} 条消息，重建出的消息只有 {len(sent)} 条，对不上")
     call = Call(line, row, system, sent[:-count], sent[-count:], notes=notes)
     try:
-        scope, new_card = _page_of(rows, line)
-        call.tools = rebuild_tools(make_service(root), novel_id, row["session"], scope, new_card)
-        call.notes.append(
-            f"工具说明按现在的代码、副本里书现在的状态重建（页面 {scope}{'，新故事卡页' if new_card else ''}）"
-        )
+        scope = _page_of(rows, line)
+        call.tools = rebuild_tools(make_service(root), novel_id, scope)
+        call.notes.append(f"工具说明按现在的代码、副本里书现在的状态重建（页面 {scope}）")
     except Exception as exc:  # noqa: BLE001  重建失败只记一行原因，全文照打
         call.notes.append(f"工具说明没重建成：{type(exc).__name__}: {exc}")
     return call

@@ -1,5 +1,5 @@
 """第 3 步：写章组件里的"涉及的线／用到的资源／规则"、人物状态并进设定、line_update 的校验和落库、
-写章里的"写完后更新"（重写、回到待写时的清理）、聊天的线目录和人物目录、set_card_idea。全部用假模型。"""
+写章里的"写完后更新"（重写、回到待写时的清理）、聊天的线目录和人物目录、卡的想法。全部用假模型。"""
 
 import json
 
@@ -7,7 +7,6 @@ import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
 from sqlalchemy import select
 
-from novel_platform.chat.agent import Page
 from novel_platform.writing import bundle as bundle_mod
 from novel_platform.writing import write_chapter as wc
 from novel_platform.chat.tools import build_tools
@@ -17,7 +16,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_line_update
 from novel_platform.service import Service
-from novel_platform.storage import abilities, changes, db, lines, pending, plan, refs, resources, seeds
+from novel_platform.storage import abilities, changes, db, lines, pending, plan, resources, seeds
 from novel_platform.storage.models import Card, Faction, Line, LineRecord, Person, Resource, ResourceChange, Seed
 
 CA, CB = fake_id("carda"), fake_id("cardb")
@@ -496,7 +495,7 @@ def test_chat_directory_lists_confirmed_lines_and_people_only(svc, nid, vol, wor
     done_line = lines.create_line(svc.root, nid, "收了的线", "了结作用")
     _record(svc, nid, done_line, world[CA][0], "收了", closes_line=True)
     lines.create_line(svc.root, nid, "候选线", "待批准", state=lines.PENDING)
-    prompt = svc.chat._turn_material(nid, Page("world"), svc.chat._mode(nid, Page("world"), False))
+    prompt = svc.chat._turn_material(nid, "world", svc.chat._mode(nid, "world"))
     assert f"- 没完的线（line:{open_line['id']}）：要到哪里；没完" in prompt
     assert "收了的线" in prompt and "了结作用；已收" in prompt
     assert f"- 罗兰（person:{PER}）：一个做买卖的商人。" in prompt
@@ -508,7 +507,7 @@ def test_chat_directory_is_absent_in_a_book_without_lines_or_people(svc, nid, vo
 
 
 def _tool(svc, nid, name):
-    return next(t for t in build_tools(svc.chat._tool_context(nid, Page("world"))) if t.name == name)
+    return next(t for t in build_tools(svc.chat._tool_context(nid, "world")) if t.name == name)
 
 
 def test_read_line_tool_gives_role_and_confirmed_records_only(svc, nid, vol, world):
@@ -556,7 +555,7 @@ def test_read_person_sheet_tool_gives_states_resources_and_lines(svc, nid, vol, 
 
 
 def test_chat_tool_texts_use_the_new_word_function_instead_of_turning_points(svc, nid):
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, Page(f"card:{CA}")))}
+    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, f"card:{CA}"))}
     assert {"read_line", "read_person_sheet"} <= set(tools)
     description = tools["plan_card_chapters"].description
     assert "转折点" not in description and "本章任务" not in description and "功能" in description
@@ -564,23 +563,21 @@ def test_chat_tool_texts_use_the_new_word_function_instead_of_turning_points(svc
     assert "转折点" not in text and "本章任务" not in text
 
 
-# ---- set_card_idea ----
+# ---- 卡的「我的想法」 ----
 
 
-def test_set_card_idea_marks_touched_only_for_the_author(svc, nid, vol, world):
-    plan.set_card_idea(svc.root, nid, CA, "我想写一场宴会", volume=vol, by_author=False)
-    assert plan.read_planning_inputs(svc.root, nid, vol, CA)["idea"] == "我想写一场宴会"
-    with db.session(svc.root, nid) as s:
-        assert "idea" not in s.get(Card, CA).touched  # AI 的路径不算作者改过
-    plan.set_card_idea(svc.root, nid, CA, "  改成一场审判  ", volume=vol)
-    plan.set_card_idea(svc.root, nid, CA, "再改一次", volume=vol)
+def test_the_authors_idea_is_stored_marked_and_reaches_the_planning_input(svc, nid, vol, world):
+    def write(text):
+        plan.set_card_console(svc.root, nid, CA, {"idea": text}, volume=vol)
+
+    write("  改成一场审判  ")
+    write("再改一次")
     with db.session(svc.root, nid) as s:
         assert s.get(Card, CA).idea == "再改一次" and s.get(Card, CA).touched.count("idea") == 1
-    plan.set_card_idea(svc.root, nid, CA, "", volume=vol)  # 空串清除
+    write("")  # 空串清除
     assert plan.read_planning_inputs(svc.root, nid, vol, CA)["idea"] == ""
     with pytest.raises(InvalidInput):
-        plan.set_card_idea(svc.root, nid, CA, "长" * (plan.IDEA_MAX + 1), volume=vol)
-    assert refs.LINE == "line"
+        write("长" * (plan.IDEA_MAX + 1))
 
 
 # ---- 第二刀审阅后的修正 ----

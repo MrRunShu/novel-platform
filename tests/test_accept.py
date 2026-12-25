@@ -1,8 +1,6 @@
-"""认可：清 pending 的只有 plan.accept_card，经 Service.mark_accepted（Service.accept 对点子卡先规划再调它）；
+"""认可：清 pending 的只有 plan.accept_card，经 Service.mark_accepted；
 只有作者自己的动作触发（采纳、亲手改、开始写），AI 改的路径不触发。cardplan.reject_card 还原 replan 卡时也会清 pending，
 那是还原不是认可。"""
-
-import threading
 
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, plan_reply, chat_send
@@ -258,43 +256,33 @@ def test_a_write_refused_at_the_second_prepare_does_not_accept(tmp_path, monkeyp
     svc.writers.release(svc.writers.start((nid, vol, cid)))  # 登记已释放，不会卡住下一次
 
 
-# ---- 采纳点子卡：此时才规划 ----
+# ---- 采纳没有章的卡：只认可，不规划 ----
 
 
 def make_idea(tmp_path, model):
-    """一张卷纲放出的点子卡：待采纳、一个章都没有。"""
+    """一张等采纳、一个章都没有的建议卡。"""
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     vol = plan.first_volume(tmp_path, nid)
     cid = plan.new_card_id(tmp_path, nid)
-    body = plan.idea_card_body("初到小镇", "引入主角，不推进主线。")
+    body = "# 初到小镇\n\n## 核心\n\n引入主角，不推进主线。"
     plan.add_card(tmp_path, nid, cid, "开头", body, source="ai", pending="new", volume=vol)
     return svc, nid, vol, cid
 
 
-def test_accepting_an_idea_card_plans_it_and_makes_it_an_ordinary_card(tmp_path):
-    model = FakeChat(responses=[plan_reply(3)])
+def test_accepting_a_card_without_chapters_makes_it_ordinary_and_plans_nothing(tmp_path):
+    model = FakeChat(responses=[])
     svc, nid, vol, cid = make_idea(tmp_path, model)
-    assert len(model.calls) == 0
     card = svc.accept(nid, vol, cid)
-    assert len(model.calls) == 1  # 采纳时才规划，一次调用
-    assert card["pending"] == "" and card["source"] == "ai"
-    chapters = plan.read_card_chapters(tmp_path, nid, cid, statuses=plan.CHAPTER_STATUSES, volume=vol)
-    assert [c["status"] for c in chapters] == ["planned"] * 3
-    assert plan.read_card(tmp_path, nid, cid, volume=vol)["endpoint"] == "魔物扑上来的前一刻。"
-    assert pending_of(tmp_path, nid, vol, cid) == ""  # 不会变成"重新规划待采纳"
-    with novels.session(tmp_path, nid) as s:
-        assert s.get(Card, cid).snapshot is None
+    assert (card["pending"], card["source"]) == ("", "ai")
+    assert plan.chapter_index(tmp_path, nid, cid, volume=vol) == [] and model.calls == []
 
 
-def test_a_failed_plan_keeps_the_idea_card_pending(tmp_path):
-    model = FakeChat(responses=[])  # 一次回复都没有：调用会抛错
-    svc, nid, vol, cid = make_idea(tmp_path, model)
-    with pytest.raises(Exception) as err:
-        svc.accept(nid, vol, cid)
-    assert "预设响应已用完" in str(err.value)
-    assert pending_of(tmp_path, nid, vol, cid) == "new"
-    assert plan.read_card_chapters(tmp_path, nid, cid, statuses=plan.CHAPTER_STATUSES, volume=vol) == []
+def test_an_accepted_card_can_then_be_planned_from_its_outline(tmp_path):
+    svc, nid, vol, cid = make_idea(tmp_path, FakeChat(responses=[plan_reply(3)]))
+    svc.accept(nid, vol, cid)
+    assert svc.plan_card_chapters(nid, vol, cid)["chapters"] == 3
+    assert [c["status"] for c in plan.chapter_index(tmp_path, nid, cid, volume=vol)] == ["planned"] * 3
 
 
 def test_accepting_a_card_that_has_chapters_does_not_plan(tmp_path):
@@ -305,26 +293,17 @@ def test_accepting_a_card_that_has_chapters_does_not_plan(tmp_path):
     assert model.calls == []
 
 
-def test_the_user_edit_and_write_paths_approve_without_planning(tmp_path):
-    model = FakeChat(responses=[])
-    svc, nid, vol, cid = make_idea(tmp_path, model)
-    assert svc.mark_accepted(nid, vol, cid)["pending"] == ""
-    assert model.calls == []
-
-
-def test_a_card_rejected_while_it_is_being_planned_keeps_the_plan_but_is_not_accepted(tmp_path):
+def test_a_card_rejected_while_it_is_being_planned_keeps_the_plan_for_after_the_rejection_is_undone(tmp_path):
     class RejectingChat(FakeChat):
         def _generate(self, *args, **kwargs):
             cardplan.reject_card(tmp_path, nid, cid, volume=vol)  # 作者在规划的几十秒里点了拒绝
             return super()._generate(*args, **kwargs)
 
     svc, nid, vol, cid = make_idea(tmp_path, RejectingChat(responses=[plan_reply(3)]))
-    with pytest.raises(InvalidInput, match="这张卡在规划期间被拒绝了，先撤销拒绝。"):
-        svc.accept(nid, vol, cid)
+    svc.plan_card_chapters(nid, vol, cid)
     assert pending_of(tmp_path, nid, vol, cid) == "rejected"
     svc.restore_rejected(nid, vol, cid)
-    chapters = plan.read_card_chapters(tmp_path, nid, cid, statuses=plan.CHAPTER_STATUSES, volume=vol)
-    assert len(chapters) == 3  # 规划结果还在
+    assert len(plan.chapter_index(tmp_path, nid, cid, volume=vol)) == 3
     assert svc.accept(nid, vol, cid)["pending"] == ""
 
 
@@ -350,39 +329,8 @@ def test_a_second_accept_or_plan_on_a_card_being_planned_is_refused_and_released
     assert svc.accept(nid, vol, cid)["pending"] == ""  # 释放后可以
 
 
-def test_planning_is_released_after_a_failure(tmp_path):
+def test_a_failed_plan_releases_the_card(tmp_path):
     svc, nid, vol, cid = make_idea(tmp_path, FakeChat(responses=[]))
-    with pytest.raises(Exception, match="预设响应已用完"):
-        svc.accept(nid, vol, cid)
-    with pytest.raises(Exception, match="预设响应已用完"):  # 不是"正在规划"
-        svc.plan_card_chapters(nid, vol, cid)
-
-
-def test_two_threads_accepting_the_same_card_plan_it_only_once(tmp_path):
-    entered, release = threading.Event(), threading.Event()
-
-    class SlowChat(FakeChat):
-        def _generate(self, *args, **kwargs):
-            entered.set()
-            release.wait(5)
-            return super()._generate(*args, **kwargs)
-
-    model = SlowChat(responses=[plan_reply(2)])
-    svc, nid, vol, cid = make_idea(tmp_path, model)
-    first = threading.Thread(target=svc.accept, args=(nid, vol, cid))
-    first.start()
-    assert entered.wait(5)
-    with pytest.raises(InvalidInput, match="正在规划"):
-        svc.accept(nid, vol, cid)
-    release.set()
-    first.join(5)
-    assert len(model.calls) == 1
-    assert pending_of(tmp_path, nid, vol, cid) == ""
-
-
-def test_accept_route_plans_an_idea_card_and_returns_the_card(tmp_path):
-    model = FakeChat(responses=[plan_reply(2)])
-    svc, nid, vol, cid = make_idea(tmp_path, model)
-    res = TestClient(create_app(svc)).post(url(nid, vol, cid, "/accept"))
-    assert res.status_code == 200
-    assert res.json()["pending"] == "" and res.json()["planned_chapters"] == 2
+    for _ in range(2):  # 第二次还是同一个错，不是"正在规划"
+        with pytest.raises(Exception, match="预设响应已用完"):
+            svc.plan_card_chapters(nid, vol, cid)

@@ -45,7 +45,7 @@ export default {
       writeStored(key, JSON.stringify(open));
     }
 
-    // 页面上点了要用聊天的按钮（让 AI 提节拍、引用、批注发给 AI）而聊天栏关着：打开它
+    // 页面上点了要用聊天的按钮（引用、批注发给 AI）而聊天栏关着：打开它
     watch(() => chat.showTick, () => open.chat || toggle("chat"));
     watch(() => props.needChat, (need) => need && !open.chat && toggle("chat"), { immediate: true });
 

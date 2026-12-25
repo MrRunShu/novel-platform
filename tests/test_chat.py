@@ -5,6 +5,7 @@ from unittest.mock import ANY
 
 import pytest
 from conftest import (
+    volume_page,
     stored_memory,
     usable_tools,
     leave_opening,
@@ -23,7 +24,6 @@ from conftest import (
 )
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
-from novel_platform.chat.agent import Page
 from novel_platform.chat import agent as chat_module
 from novel_platform.chat import compress
 from novel_platform.chat import tools as chat_tools_module
@@ -453,28 +453,28 @@ def test_create_node_creates_a_doc_and_a_category_and_reports_failures(tmp_path)
 
 def test_question_card_pauses_then_answer_resumes_and_the_model_sees_the_answer(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
-    first = say(svc, nid, deduce=True)
+    first = say(svc, nid, scope=volume_page(svc, nid))
     assert kinds(first)[-2:] == ["card", "done"] and "error" not in kinds(first)
     card = first[-2]["data"]
     assert card["type"] == "question" and card["source"] == "chat" and card["card"] == QCARD
     assert first[-1]["data"] == {"pending": True}
     assert reply_text(first) == "先问你一个。"
-    assert chat_history(svc, nid, "world", deduce=True)["pending"] == card
+    assert chat_history(svc, nid, volume_page(svc, nid))["pending"] == card
 
     second = list(
-        chat_answer(svc, nid, "world", {"answers": {"q1": {"choices": ["孤儿"], "text": "无父无母"}}}, deduce=True)
+        chat_answer(svc, nid, volume_page(svc, nid), {"answers": {"q1": {"choices": ["孤儿"], "text": "无父无母"}}})
     )
     assert kinds(second)[-1] == "done" and second[-1]["data"] == {"pending": False}
     assert reply_text(second) == "好，按孤儿来。" and "card" not in kinds(second)
     [text] = tool_texts(fake)
     assert "作者的回答" in text and "主角什么出身？" in text and "孤儿" in text and "无父无母" in text
-    assert chat_history(svc, nid, "world", deduce=True)["pending"] is None
+    assert chat_history(svc, nid, volume_page(svc, nid))["pending"] is None
 
 
 def test_question_card_skip(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("那先放着")])
-    say(svc, nid, deduce=True)
-    out = list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))
+    say(svc, nid, scope=volume_page(svc, nid))
+    out = list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True}))
     assert reply_text(out) == "那先放着"
     assert tool_texts(fake) == ["作者跳过了这张问题卡，没有回答。"]
 
@@ -482,8 +482,8 @@ def test_question_card_skip(tmp_path):
 def test_answer_is_validated_before_resuming(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")])
     with pytest.raises(InvalidInput):  # 没有等回答的卡
-        chat_answer(svc, nid, "world", {"skip": True}, deduce=True)
-    say(svc, nid, deduce=True)
+        chat_answer(svc, nid, volume_page(svc, nid), {"skip": True})
+    say(svc, nid, scope=volume_page(svc, nid))
     for bad in (
         {"answers": {"q1": {"choices": ["不在卡里"], "text": ""}}},
         {"answers": {"q9": {"choices": [], "text": "x"}}},
@@ -494,9 +494,9 @@ def test_answer_is_validated_before_resuming(tmp_path):
         None,
     ):
         with pytest.raises(InvalidInput):
-            chat_answer(svc, nid, "world", bad, deduce=True)
-    assert chat_history(svc, nid, "world", deduce=True)["pending"] is not None  # 坏回复没有消耗这张卡
-    assert reply_text(list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))) == "好"
+            chat_answer(svc, nid, volume_page(svc, nid), bad)
+    assert chat_history(svc, nid, volume_page(svc, nid))["pending"] is not None  # 坏回复没有消耗这张卡
+    assert reply_text(list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True}))) == "好"
 
 
 CONFIRM = {
@@ -600,12 +600,12 @@ def test_question_card_must_have_a_valid_card(tmp_path):
 
 def test_edit_next_to_ask_user_is_not_repeated_after_the_answer(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", EDIT, ASK_QUESTION), ai_message("好")])
-    first = say(svc, nid, deduce=True)
+    first = say(svc, nid, scope=volume_page(svc, nid))
     assert kinds(first).count("changed") == 1 and kinds(first)[-2:] == ["card", "done"]
-    second = list(chat_answer(svc, nid, "world", {"skip": True}, deduce=True))
+    second = list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True}))
     assert "changed" not in kinds(second)  # 恢复时 langgraph 回放的已完成工具结果不再当新事件发一遍
     assert len(changes.read_changes(tmp_path, nid)) == 1  # 也没有再写一次盘
-    events = [m["event"] for m in chat_history(svc, nid, "world", deduce=True)["messages"] if m["role"] == "event"]
+    events = [m["event"] for m in chat_history(svc, nid, volume_page(svc, nid))["messages"] if m["role"] == "event"]
     assert events == ["changed", "asked"]
 
 
@@ -789,9 +789,7 @@ def test_a_long_tool_chain_keeps_the_current_human_message(tmp_path, monkeypatch
 
 
 def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
-    cid = None
     svc, nid, fake = make(tmp_path, [])
-    vol = plan.first_volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
     fake.script[:] = [
         ai_message(
@@ -803,9 +801,9 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
         ai_message("改好了。"),
         ai_message("", ASK_QUESTION),
     ]
-    say(svc, nid, "改总纲", quote={"ref": DOC, "text": "那一段"}, modifier={"ref": DOC}, deduce=True)
-    say(svc, nid, "再问我", deduce=True)
-    history = chat_history(svc, nid, "world", deduce=True)
+    say(svc, nid, "改总纲", quote={"ref": DOC, "text": "那一段"}, modifier={"ref": DOC}, scope=volume_page(svc, nid))
+    say(svc, nid, "再问我", scope=volume_page(svc, nid))
+    history = chat_history(svc, nid, volume_page(svc, nid))
     roles = [(m["role"], m.get("event")) for m in history["messages"]]
     assert roles[0] == ("user", None) and roles.count(("event", "changed")) == 1
     assert roles.count(("event", "node_created")) == 1
@@ -822,7 +820,7 @@ def test_history_restores_user_events_assistant_and_pending_card(tmp_path):
     assert changed["data"]["summary"] == "换了总纲"
     assert [m["text"] for m in history["messages"] if m["role"] == "assistant"] == ["改一下。", "改好了。"]
     assert history["pending"]["type"] == "question"
-    assert chat_history(svc, nid, f"volume:{vol}") == {
+    assert chat_history(svc, nid, f"card:{cid}") == {
         "messages": [],
         "pending": None,
         "busy": False,
@@ -856,7 +854,7 @@ def test_delete_session_removes_only_its_history(tmp_path):
     other_nid = svc.create_novel("另一本")
     leave_opening(svc, other_nid)
     first = chat_session(svc, nid, "world")
-    second = chat_session(svc, nid, "world", deduce=True)
+    second = chat_session(svc, nid, volume_page(svc, nid))
     say(svc, nid, "嗨")
     list(svc.chat.send(nid, second, "world", "嗨"))
     say(svc, other_nid, "嗨")
@@ -1062,7 +1060,7 @@ def test_page_scope_decides_the_tools(tmp_path):
     cid = new_card(tmp_path, nid)
 
     def names(page_scope):
-        return {t.name for t in usable_tools(svc.chat._tool_context(nid, Page(page_scope)))}
+        return {t.name for t in usable_tools(svc.chat._tool_context(nid, page_scope))}
 
     assert "propose_abilities" in names("world") and "propose_abilities" not in names(f"card:{cid}")
     assert "plan_card_chapters" in names(f"card:{cid}") and "plan_card_chapters" not in names("world")
@@ -1092,15 +1090,6 @@ def test_send_checks_the_session_and_the_page_scope_separately(tmp_path):
         svc.chat.send(nid, sid, "nope", "嗨")
 
 
-def test_deduce_session_gets_the_deduce_prompt_and_normal_one_does_not(tmp_path):
-    svc, nid, fake = make(tmp_path, [ai_message("好"), ai_message("好")])
-    assert "这是一次推演" in svc.chat._system_prompt(nid, chat_module._DEDUCE)
-    assert "这是一次推演" not in svc.chat._system_prompt(nid)
-    list(svc.chat.send(nid, chat_session(svc, nid, "world", deduce=True), "world", "嗨"))
-    list(svc.chat.send(nid, chat_session(svc, nid, "world"), "world", "嗨"))
-    assert "这是一次推演" in fake.seen[0][0].content and "这是一次推演" not in fake.seen[1][0].content
-
-
 @pytest.fixture
 def skill_lib(tmp_path, monkeypatch):
     """三条技巧的小库：主旨里各带一个标志词，搜这个词时那条排第一（假向量化器按重合的字排）。"""
@@ -1108,12 +1097,12 @@ def skill_lib(tmp_path, monkeypatch):
     monkeypatch.setenv("SKILLS_DIR", str(lib))
     write_skill(lib, "资料条", purpose="资料条的原文")
     write_skill(lib, "作者条", purpose="作者条的原文")
-    write_skill(lib, "推演条", purpose="推演条的原文")
+    write_skill(lib, "悲剧条", purpose="悲剧条的原文")
     return lib
 
 
 def skill_tools(svc, nid, **mode):
-    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, Page("world"), chat_module._Mode(**mode)))}
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, "world", chat_module._Mode(**mode)))}
 
 
 def test_find_skills_returns_the_found_files_in_full_and_an_event_with_their_titles(tmp_path, skill_lib):
@@ -1144,10 +1133,10 @@ def test_the_skill_tool_is_find_skills_only_and_only_in_modes_that_have_it(tmp_p
 
 
 def test_the_model_can_call_find_skills_in_a_chat_and_reads_the_full_text(tmp_path, skill_lib):
-    call = ("find_skills", {"query": "推演条的原文"})
+    call = ("find_skills", {"query": "悲剧条的原文"})
     svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好")])
     list(svc.chat.send(nid, chat_session(svc, nid, "world"), "world", "查"))
-    assert any("### 推演条" in text and "推演条的原文" in text for text in tool_texts(fake))
+    assert any("### 悲剧条" in text and "悲剧条的原文" in text for text in tool_texts(fake))
 
 
 def test_window_keeps_an_old_find_skills_result_until_compression(tmp_path, skill_lib):

@@ -20,7 +20,6 @@ def _dict(row: ChatSession) -> dict:
     return {
         "id": row.id,
         "title": row.title,
-        "deduce": row.deduce,
         "started_on": row.started_on,
         "created": row.created,
         "last_used": row.last_used,
@@ -42,10 +41,10 @@ def list_sessions(root: Path, novel_id: str) -> list[dict]:
         return [_dict(r) for r in rows]
 
 
-def create(root: Path, novel_id: str, *, deduce: bool, started_on: str) -> dict:
+def create(root: Path, novel_id: str, *, started_on: str) -> dict:
     with novels.session(root, novel_id) as s:
         now = stamp()
-        row = ChatSession(id=ids.new_id(s), title="", deduce=deduce, started_on=started_on, created=now, last_used=now)
+        row = ChatSession(id=ids.new_id(s), title="", started_on=started_on, created=now, last_used=now)
         s.add(row)
         s.flush()
         return _dict(row)

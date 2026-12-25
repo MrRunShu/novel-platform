@@ -31,7 +31,7 @@ uvicorn --factory novel_platform.app:create_app
 ```
 src/novel_platform/
   app.py            应用工厂（入口 novel_platform.app:create_app）、异常到状态码的映射、挂载 frontend/
-  service.py        用户动作的编排：建书删书删卡、规划和采纳、提方向、按批注改
+  service.py        用户动作的编排：建书删书删卡、规划和采纳、按批注改
   templates.py      节点模板表与按模板创建节点，校验在一处
   overview.py       总览页和书架要的聚合数据（只读）
   next_step.py      下一步该做什么：用规则算，不调模型
@@ -63,14 +63,12 @@ src/novel_platform/
     lines_update.py   写完后更新：提线记录、资源变化、新线候选（待确认）
   planning/         规划：给卷纲、故事卡出方案
     annotate.py       按作者对章计划的批注，让 AI 改对应的格子
-    outline_cards.py  卷纲落笔后把“关键故事卡”点子放成建议卡
     plan_card.py      对一张故事卡让 AI 规划章表
-    plan_outline.py   卷纲的方向和草稿
-    new_card.py       聊天建一张建议故事卡并拆章
     drafting.py       专门起草：故事引擎、大纲、世界观、人物、卷纲带对口技巧单独调一次模型出稿
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
-    db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级（_UPGRADES）
+    db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级
+    upgrades.py       每一次升级的具体步骤（STEPS）
     models.py         book.db 的表（SQLAlchemy ORM）
     ids.py            12 位对象 id 的生成与形状校验、引用字符串 类型:id
     novels.py         小说目录与书对象的增删改查、库会话、聊天的断点库、页面选的模型
@@ -83,7 +81,6 @@ src/novel_platform/
     abilities.py、ability_proposal.py  能力与规则（每本书一份整存整取）及其待确认提议
     cardplan.py       一张卡的规划层：终点、章计划、转折点和人物状态变化
     lines.py          线、线上的记录
-    outline_plan.py   AI 提的方向和卷纲草稿（等作者批准）
     pending.py        待确认项（线、线记录、资源、资源变化）的采纳与拒绝
     plan_undo.py      章计划批注的撤销（按 change_id 存改前后的值）
     planview.py       章计划转成警告和文字版（纯函数）
@@ -156,7 +153,7 @@ book.db                             SQLite（SQLAlchemy ORM），作品内容都
                                       chapters（元数据：所属卡、顺序、partial/done、来源）
                                       docs（设定）、factions（含介绍）、people
                                       author_marks（每段是 ai 还是 user 写的）、seen_chapters（卡页看过的章）
-                                      schema_info（结构版本号，升级见 storage/db.py 的 _UPGRADES）
+                                      schema_info（结构版本号，升级步在 storage/upgrades.py）
 chapters/<章id>.md                  章正文，第一行是 “# 标题”（重写时另存 <章id>.md.bak）
 会话/<会话id>.jsonl                  聊天记录，一个会话一个文件，一行一条
 改动记录.jsonl                       谁改了什么（撤销仓库在进程内，重启后撤销不了）
@@ -199,7 +196,6 @@ ruff format
 | `GET/PUT /novels/{id}/volumes/{volume}/outline` | 读写卷纲 |
 | `GET/POST .../volumes/{volume}/cards` | 故事卡列表；新建（`{position, body}`），返回 `{id, change_id}` |
 | `GET/PUT/DELETE .../cards/{card_id}` | 读、写、删一张卡（删卡连带删它下面的章，不能撤销；读带 `target_words`、`chapter_plan`） |
-| `PUT .../cards/{card_id}/status` | 改状态（施工中 / 已完成） |
 | `POST .../cards/{card_id}/seen` | 把这张卡现在所有写完的章记为看过 |
 | `GET .../cards/{card_id}/chapters` | 这张卡下全部章（带 `id`、顺序、`partial`、作者） |
 | `PUT .../cards/{card_id}/chapters/{chapter_id}` | 手改一章（没写完的章不能改） |
@@ -221,7 +217,7 @@ ruff format
 |---|---|
 | `POST /novels/{id}/volumes/{volume}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, chapter_id?, idea}`；continue、rewrite 要带 `chapter_id` |
 | `POST .../chapters/stop` | 停止这张卡正在写的章 |
-| `POST /novels/{id}/chat/{session_id}` | 聊天发话：`{page_scope, text, quote?, modifier?, notes?, new_card_page?, retry?}`，SSE 事件流；page_scope 是作者此刻的页面：`world`、`volume:<卷id>` 或 `card:<卡id>` |
+| `POST /novels/{id}/chat/{session_id}` | 聊天发话：`{page_scope, text, quote?, modifier?, notes?, retry?}`，SSE 事件流；page_scope 是作者此刻的页面：`world`、`volume:<卷id>` 或 `card:<卡id>` |
 | `POST /novels/{id}/chat/{session_id}/answer` | 回答聊天里等着的问题卡或确认卡 |
 | `GET /novels/{id}/chat/{session_id}` | 读聊天历史 |
 
@@ -235,6 +231,6 @@ ruff format
 
 ## 已知限制
 
-- RAG 下一轮做；“接入正文”和全书章号下一轮做。
+- RAG 下一轮做；全书章号下一轮做。
 - 没有删卷。
 - DeepSeek 流式调用的 token 用量没有验证过。

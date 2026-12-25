@@ -27,7 +27,7 @@ from langgraph.types import interrupt
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError, NotFound
 from novel_platform.flow.discussion import SKIPPED, answer_text, catch_model_errors
 from novel_platform.flow.respond import asking, settle, step_skills
-from novel_platform.flow.tasks import Task, scope_of
+from novel_platform.flow.tasks import WORLD, Task
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_respond, parse_review_talk
@@ -101,13 +101,10 @@ def build_flow_graph(
     ctx_base: dict,
     get_model: Callable[[str], BaseChatModel],
     checkpointer,
-    whole: bool = False,
 ):
     """tasks 是 {任务 id: Task}；
     ctx_base 是 {root, novel_id, categories, ...}，title 由这里每次现读补上；
-    get_model(任务 id) 是工厂：没配 key 也能启动，调用时才报错。
-    whole：暂停内容里的"第几步 / 共几步"按什么编号。为真（卷页）按整张 tasks 表编号，已做完的步也算在"共几步"里；
-    为假（世界观页）按这次运行的队列编号。"""
+    get_model(任务 id) 是工厂：没配 key 也能启动，调用时才报错。"""
     root, novel_id = ctx_base["root"], ctx_base["novel_id"]
 
     def task_of(state: FlowState) -> Task:
@@ -122,13 +119,12 @@ def build_flow_graph(
     def where(state: FlowState) -> dict:
         """各种暂停共有的内容；前端按它画进度、回应和问题。"""
         task = task_of(state)
-        listed = list(tasks) if whole else state["queue"]
         return {
-            "scope": scope_of(task, ctx_base),
+            "scope": WORLD,
             "task": task.id,
             "title": task.title,
-            "index": listed.index(task.id) if whole else state["index"],
-            "tasks": [{"id": tasks[t].id, "title": tasks[t].title} for t in listed],
+            "index": state["index"],
+            "tasks": [{"id": tasks[t].id, "title": tasks[t].title} for t in state["queue"]],
             "say": state["say"],
             "question": state["question"],
             "question_id": state["question_id"],
@@ -191,11 +187,10 @@ def build_flow_graph(
         - skip_questions 为真：不问。
         - 一步里的第一个问题：直接问固定问题第 1 个原文；上一步是存稿进来的，调一次模型判断怎么问
           （模型出错就退回问原文，不进出错暂停：这一步作者还什么都没说，没有可重试的东西）。
-        - 作者刚回答过：程序先找本步技巧，再调一次模型回应；裁定在 respond.settle。
-        - 先起草的步（task.draft_first）刚进入就起草，不调模型回应。"""
+        - 作者刚回答过：程序先找本步技巧，再调一次模型回应；裁定在 respond.settle。"""
         task = task_of(state)
         history = history_of(state)
-        if state["skip_questions"] or (task.draft_first and not history):
+        if state["skip_questions"]:
             return {"question": None}
         entry = not history
         if entry and not state["adapt_entry"]:
@@ -260,8 +255,6 @@ def build_flow_graph(
                 **where(state),
                 "docs": docs,
                 "can_revise": len(state["revisions"]) < task.max_rounds,
-                # 稿里有给页面画的结构（卷页主线）就带上；图不认识它，世界观的稿没有这一项
-                **({"preview": state["draft"]["preview"]} if "preview" in state["draft"] else {}),
             }
         )
         if reply["action"] == "revise":
@@ -302,8 +295,7 @@ def build_flow_graph(
     def commit(state: FlowState) -> dict:
         # 唯一写盘的节点；写完切到下一步，清掉当前步的字段。
         # 写库被拒时不切步、进出错暂停：否则异常直接冒出去，流程停在没有暂停点的地方，作者没有按钮可按。
-        # 重试是安全的：主线一个事务写完（被拒就整体回滚），设定是逐份覆盖写；
-        # 卷纲一步是"整份覆盖写卷纲 + 放建议节拍 + 记做完"，前两步之后被拒，重试写进去的内容一样，但会多一条改动记录。
+        # 重试是安全的：设定是逐份覆盖写。
         try:
             written = task_of(state).write(ctx_of(), state["draft"])["written"]
         except (InvalidInput, NotFound) as exc:

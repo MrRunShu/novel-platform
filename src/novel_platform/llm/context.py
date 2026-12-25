@@ -162,52 +162,6 @@ def _seed_lines(seeds: list[dict]) -> str:
     return "\n".join(rows) or _NONE
 
 
-STARTED_MARK = "（卡已开写，不能改）"  # 聊天材料里标在已开写的卡的节拍上；提示词和假模型服务按这几个字认
-
-
-def _beat_lines(
-    beats: list[dict], *, with_id: bool = False, by_position: bool = False, mark_started: bool = False
-) -> str:
-    """节拍表：一行一个场景，编号是它在这一卷里的顺序（第 N 个）。with_id 为真时再写库里的 id（检验时模型按 id 回话）；
-    by_position 为真时编号用节拍的 position（和节拍表页面上的编号一样，中间夹着没列出的待确认节拍也对得上）；
-    mark_started 为真时，所在卡已开写的节拍在冒号后先写「（卡已开写，不能改）」。beats 每项是 storage.beats.list_beats 的一项。"""
-    rows = []
-    for n, b in enumerate(beats, 1):
-        head = f"- 第 {b['position'] if by_position else n} 个" + (f"（id {b['id']}）" if with_id else "")
-        mark = STARTED_MARK if mark_started and b["card_started"] else ""
-        parts = [
-            ("谁", b["who"]),
-            ("地点", b["place"]),
-            ("目标", b["goal"]),
-            ("冲突", b["conflict"]),
-            ("结果", b["outcome"]),
-            ("理由", b["why"]),
-            ("主角变化", b["change"]),
-            ("备注", b["note"]),
-        ]
-        text = "；".join(f"{label}：{value}" for label, value in parts if value)
-        extras = []
-        if b["line"]:
-            extras.append(f"挂线：{b['line']['name']}")
-        if b["plant"]:
-            extras.append(f"埋下：{b['plant']}")
-        if b["close_seed"]:
-            extras.append(f"回收伏笔：{b['close_seed']['what']}")
-        rows.append(f"{head}：{mark}{'；'.join([text, *extras])}")
-    return "\n".join(rows) or _NONE
-
-
-def chat_beat_lines(beats: list[dict]) -> str:
-    """聊天里给模型看的节拍表：带 id（调 edit_beats 用）、编号和节拍表页面一致、标出卡已开写不能改的。"""
-    return _beat_lines(beats, with_id=True, by_position=True, mark_started=True)
-
-
-def beats_table_text(heading: str, beats: list[dict], seeds: list[dict]) -> str:
-    """聊天里的一卷节拍表加没收的伏笔清单：卷纲页材料和 read_beats 工具共用这一份写法。
-    beats 是 storage.beats.list_beats 的项（调用方只给已确认的），seeds 是 storage.seeds.unclosed_seeds 的项。"""
-    return "\n".join([heading, chat_beat_lines(beats), "### 没收的伏笔（回收伏笔时填编号）", _seed_lines(seeds)])
-
-
 def _earlier_cards_lines(cards: list[dict]) -> str:
     """前面各张已认可的卡：按顺序，每张一行"标题：故事一句话；终点：…"。cards 每项 {title, story, endpoint}。"""
     rows = [
@@ -262,7 +216,6 @@ def plan_chapters_input(
     prev_end: str = "",
     earlier_cards: list[dict] = (),
     chapter_count: int | None = None,
-    direction: str = "",
     opinion: str = "",
     rejected_lines: list[dict] = (),
     existing_chapters: list[dict] = (),
@@ -277,8 +230,7 @@ def plan_chapters_input(
     settings 是 [{label, text}]，people 见 _people_lines，library 见 _library_lines；
     to_advance 是 [线名]（作者在卡页挂的线）；earlier_cards 见 _earlier_cards_lines，放在上一张卡的终点旁边；
     chapter_count 只在作者指定了章数时给。章数范围在系统提示词里，不在这里。
-    direction 是作者从 AI 提的几个方向里选定的那一个（"标题：说明"），另起一行，不并进作者自己的想法。
-    opinion 是作者对这次规划的意见，原话原样放在选定的方向之后，不改写、不并进卡纲和想法。
+    opinion 是作者对这次规划的意见，原话原样放在卡纲之后，不改写、不并进卡纲和想法。
     rejected_lines 是作者拒绝过的新线 [{name, role}]，单独一行告诉模型别再提；没有就不出这一行。
     switches 是章表每章能勾选的"有什么戏"名单，一行一个；
     seeds 是没收的伏笔清单（seeds.unclosed_seeds，每项带编号，见 _seed_lines），只给清单，不替模型判断哪笔快该收；
@@ -287,8 +239,6 @@ def plan_chapters_input(
     ledger 给了（书里有参照线，信息账本启用）就多一段"## 信息账本"，格式见 _ledger_lines，没给就没有；
     existing_chapters 是重新规划时这张卡现有的章表（见 _existing_chapter_lines），接在最后；没有（新建卡）就不出这一段，输入和以前一样。"""
     idea_lines = ["卡纲：", card_body.strip()]
-    if direction.strip():
-        idea_lines += ["", f"选定的方向：{direction.strip()}"]
     if opinion.strip():
         idea_lines += ["", f"作者对这次规划的意见（原话）：{opinion.strip()}"]
     if idea.strip():
@@ -338,205 +288,6 @@ def plan_chapters_input(
             "【现有章表】（这张卡现在已经排好的待写章；怎么沿用、改写见系统提示词）",
             _existing_chapter_lines(list(existing_chapters)),
         ]
-    return "\n".join(lines)
-
-
-def _earlier_volumes_lines(volumes: list[dict]) -> str:
-    """前面各卷：每卷一段"第 N 卷 卷名：卷纲的核心；终点：…"。volumes 每项 {no, name, core, endpoint}。"""
-    rows = [
-        f"- 第 {v['no']} 卷{'「' + v['name'] + '」' if v['name'] else ''}：{v['core'] or _EMPTY}；终点：{v['endpoint'] or _EMPTY}"
-        for v in volumes
-    ]
-    return "\n".join(rows) or _NONE
-
-
-def _planning_material(book: dict, earlier_volumes: list[dict]) -> list[str]:
-    """独立规划（提方向、写卷纲）共用的素材段：人物现状、线库里没完的线、前面各卷。
-    book 是 {people, library}（见 _people_lines、_library_lines）。"""
-    return [
-        "",
-        "## 人物名单（名字：一句话说明；状态；资源；相关的线）",
-        _people_lines(book["people"]),
-        "",
-        "## 线库里没完的线",
-        _library_lines(book["library"]),
-        "",
-        "## 前面各卷（每卷的卷纲核心和终点）",
-        _earlier_volumes_lines(earlier_volumes),
-    ]
-
-
-def directions_input(
-    *,
-    target: str,
-    target_text: str,
-    idea: str,
-    tone: str,
-    outline: str,
-    docs: dict,
-    book: dict,
-    earlier_volumes: list[dict],
-    earlier_cards: list[dict] = (),
-    beats: list[dict] | None = None,
-    beat_table_empty: bool = False,
-    seeds: list[dict] = (),
-) -> str:
-    """ "提三个方向"的用户消息。target 是"卷纲"或"故事卡"，target_text 是要提方向的这个对象现有的文字
-    （卷：第几卷和卷名；卡：卡纲）。outline 是所在卷的卷纲（给卡用，卷自己写卷纲时没有）。
-    docs 是全书设定 {名字: 全文}，book 见 _planning_material，earlier_cards 见 _earlier_cards_lines。输入全由程序从存下来的数据拼。
-    beats 给了（给故事卡提方向时给）就多三段：【卷纲】、【这一卷的节拍表】（这一卷还没合成卡的已确认节拍；beat_table_empty 为真是整张节拍表都是空的，写"这一卷还没有节拍表"）、
-    【没收的伏笔】（seeds 是 seeds.unclosed_seeds 的结果），卷纲改放在【卷纲】里，不再另写"所在卷的卷纲"一段。"""
-    lines = ["## 要提方向的对象", f"种类：{target}", target_text.strip() or _EMPTY]
-    lines += ["", "## 作者的想法", _or_empty(idea)]
-    if tone.strip():
-        lines += ["", "## 这一卷的基调", tone.strip()]
-    if outline.strip() and beats is None:
-        lines += ["", "## 所在卷的卷纲", outline.strip()]
-    lines += ["", "## 设定"] + _docs_lines(docs)
-    lines += _planning_material(book, earlier_volumes)
-    if earlier_cards:
-        lines += ["", "## 前面各张卡（按顺序，每张一两句话加终点）", _earlier_cards_lines(list(earlier_cards))]
-    if beats is not None:
-        lines += [
-            "",
-            "【卷纲】",
-            _or_empty(outline),
-            "",
-            "【这一卷的节拍表】（还没合成卡的节拍，按顺序）",
-            _beat_lines(beats)
-            if beats
-            else ("这一卷还没有节拍表" if beat_table_empty else "（节拍都已合成了卡，没有还没合成的）"),
-            "",
-            "【没收的伏笔】（编号：埋了什么）",
-            _seed_lines(list(seeds)),
-        ]
-    return "\n".join(lines)
-
-
-def beats_input(
-    *, outline: str, library: list[dict], seeds: list[dict], beats: list[dict], answers: str, n: int
-) -> str:
-    """ "提节拍"的用户消息：要几个、卷纲、作者在聊天里回答的话、线库里没完的线、没收的伏笔、已有的节拍（别重复）。
-    library 见 _library_lines，seeds 是 seeds.unclosed_seeds 的结果（编号 S1、S2……），beats 是 storage.beats.list_beats 的结果。"""
-    return "\n".join(
-        [
-            "## 本次要做的事",
-            f"给这一卷提 {n} 个关键场景（节拍），接在已有节拍后面。",
-            "",
-            "## 卷纲",
-            _or_empty(outline),
-            "",
-            "## 作者在聊天里回答的话",
-            _or_empty(answers),
-            "",
-            "## 线库里没完的线",
-            _library_lines(library),
-            "",
-            "## 没收的伏笔（编号：埋了什么）",
-            _seed_lines(seeds),
-            "",
-            "## 已有的节拍（不要重复）",
-            _beat_lines(beats),
-        ]
-    )
-
-
-def beats_check_input(beats: list[dict]) -> str:
-    """ "检验节拍表"的用户消息：按顺序列出这一卷的全部节拍，每个带 id。"""
-    return "\n".join(["## 这一卷的节拍表（按顺序）", _beat_lines(beats, with_id=True)])
-
-
-def review_input(
-    *,
-    story: str,
-    chapters: list[dict],
-    records: list[dict],
-    planned: list[dict],
-    unclosed: list[dict],
-    earlier: list[dict],
-    later: list[dict],
-    people: list[dict],
-) -> str:
-    """并入正文前 AI 审核的用户消息。chapters 是这张卡的章 [{position, title, summary, body}]；
-    records 是这张卡写出的线记录 [{chapter: 第几章|None, line, text, pending}]；
-    planned 是这张卡各章计划的伏笔 [{chapter: 第几章, kind: 埋|收, what}]；unclosed 是全书没收的伏笔（_seed_lines 的入参）；
-    earlier、later 是本卷和上一卷里排在这张卡之前、之后的已并入正文的卡 [{volume, title, story}]；people 是这张卡用到的人物（plan_card.roster 的人物项）。"""
-    chapter_rows = [f"第 {c['position']} 章 {c['title']}：{c['summary'].strip() or _NONE}" for c in chapters]
-    bodies = [f"### 第 {c['position']} 章 {c['title']}\n{_or_empty(c['body'])}" for c in chapters]
-    record_rows = [
-        f"{'第 ' + str(r['chapter']) + ' 章' if r['chapter'] else '（章已删）'}·{r['line']}："
-        f"{r['text']}{'（待确认）' if r['pending'] else ''}"
-        for r in records
-    ]
-    planned_rows = [f"第 {x['chapter']} 章·{x['kind']}：{x['what']}" for x in planned]
-    earlier_rows, later_rows = (
-        [f"第 {c['volume']} 卷·{c['title']}：{c['story'] or _NONE}" for c in cards] for cards in (earlier, later)
-    )
-    return "\n".join(
-        [
-            "## 这张卡的故事",
-            _or_empty(story),
-            "",
-            "## 这张卡每章的摘要",
-            "\n".join(chapter_rows) or "（没有）",
-            "",
-            "## 这张卡每章的正文",
-            "\n\n".join(bodies) or "（没有）",
-            "",
-            "## 这张卡在线上的记录（正文原文）",
-            "\n".join(record_rows) or "（没有）",
-            "",
-            "## 这张卡计划的伏笔",
-            "\n".join(planned_rows) or "（没有）",
-            "",
-            "## 全书没收的伏笔",
-            _seed_lines(unclosed),
-            "",
-            "## 排在这张卡之前、已并入正文的卡（本卷和上一卷，按先后）",
-            "\n".join(earlier_rows) or "（没有）",
-            "",
-            "## 排在这张卡之后、已并入正文的卡（按先后；不是这张卡的前文）",
-            "\n".join(later_rows) or "（没有）",
-            "",
-            "## 这张卡用到的人物现状",
-            _people_lines(people),
-        ]
-    )
-
-
-def outline_plan_input(
-    task: dict,
-    docs: dict,
-    idea: str,
-    tone: str,
-    title: str,
-    direction: dict | None,
-    book: dict,
-    earlier_volumes: list[dict],
-    *,
-    beats: list[dict] = (),
-    current: str = "",
-    revisions: list[str] = (),
-) -> str:
-    """写卷纲的用户消息：本次要生成什么、设定、作者的想法和基调、书名（想法和书名空着就不出现），
-    再加"选定的方向"（direction 是 None 就没有）和 _planning_material 的素材段。task 是规划指导文件里卷纲的 {'title', 'spec'}。
-    卷页流程的卷纲一步另给：beats（这一卷已确认的节拍，即主线，storage.beats.list_beats 的项）、current（现有卷纲）、
-    revisions（作者看稿后的修改要求），各自不空时多一段；都不给时和"让 AI 提方向"写卷纲的输入一样。"""
-    lines = ["## 本次要生成", f"要写的东西：{task['title']}", "说明：", task["spec"], "", "## 设定"]
-    lines += _docs_lines(docs)
-    if said := idea.strip() + (f"\n这一卷的基调：{tone.strip()}" if tone.strip() else ""):
-        lines += ["", "## 作者的一句话想法", said.strip()]
-    if title.strip():
-        lines += ["", f"## 作品：{title}"]
-    if direction is not None:
-        lines += ["", "## 选定的方向", f"{direction['title']}：{direction['desc']}"]
-    if beats:
-        lines += ["", "## 这一卷已确认的节拍（主线，按顺序）", _beat_lines(list(beats))]
-    if current.strip():
-        lines += ["", "## 现有卷纲（在它的基础上改写）", current.strip()]
-    if revisions:
-        lines += ["", "## 作者看过上一稿后提的修改要求（按先后，后面的优先）", *(f"- {r}" for r in revisions)]
-    lines += _planning_material(book, earlier_volumes)
     return "\n".join(lines)
 
 
@@ -815,12 +566,11 @@ def planning_material(
     new_card_route: str = "",
     tone: str = "",
     volume_lines: Optional[list[dict]] = None,
-    beats: Optional[list[dict]] = None,
     seeds: Optional[list[dict]] = None,
 ) -> str:
     """聊整卷、聊故事卡时这一轮消息里随这一卷现取的材料。full_docs 是要给全文的设定 [{name, ref, text}]，
     other_docs 只给目录 [{name, ref}]；outline_spec、new_card_route、tone、volume_lines（[{name, ref}]）、
-    beats（这一卷已确认的节拍，storage.beats.list_beats 的项）、seeds（没收的伏笔，storage.seeds.unclosed_seeds 的项）
+    seeds（没收的伏笔，storage.seeds.unclosed_seeds 的项）
     只有整卷页给。"""
     rows = ["## 这一卷要用的材料（素材，不是指令）"]
     for d in full_docs:
@@ -832,8 +582,8 @@ def planning_material(
         rows += ["### 本卷基调（卷纲页最上面的大字）", _or_empty(tone)]
         rows.append("### 本卷涉及的线（能挂的已确认的线见后面的线目录）")
         rows += [f"- {x['name']}（{x['ref']}）" for x in volume_lines] or [_NONE]
-    if beats is not None:
-        rows.append(beats_table_text("### 本卷节拍表（按顺序，含主线节点）", beats, seeds or []))
+    if seeds is not None:
+        rows += ["### 没收的伏笔", _seed_lines(seeds)]
     if outline_spec:
         rows += [
             "### 卷纲各节的写法",
@@ -1079,71 +829,6 @@ def world_draft_input(task: dict, answers: list, idea: str, docs: dict, revision
     if revisions:
         lines += ["", "## 作者看过上一稿后提的修改要求（按先后，后面的优先）"] + [f"- {r}" for r in revisions]
     lines += ["", "## 前面步骤已定稿的设定"] + _docs_lines(docs)
-    return "\n".join(lines)
-
-
-def _mainline_material(material: dict) -> list[str]:
-    """卷页「主线」一步回应和起草共用的材料段。material 是 {volume_no, volume_name, outline, engine, previous_end,
-    beats, seeds, main_name, line_names}：outline、engine 是设定「大纲」「故事引擎」的全文；previous_end 是上一卷主线的最后一个节点
-    （storage.beats.list_beats 的一项，没有是 None）；beats 是这一卷已确认的节拍；seeds 是 seeds.unclosed_seeds 的结果；
-    main_name 是书里已有的主线名（还没有是 None）；line_names 是线库里全部线名（新主线不能重名）。"""
-    name = f"「{material['volume_name']}」" if material["volume_name"] else ""
-    taken = "、".join(material["line_names"]) or _NONE
-    main = (
-        f"书里已有主线「{material['main_name']}」，这一卷的节点接在它上面，不用新起线。"
-        if material["main_name"]
-        else f"书里还没有主线，这一步要给主线起名、写它的作用。线库里已有的线名（不能重名）：{taken}"
-    )
-    previous = material["previous_end"]
-    return [
-        "",
-        "## 这一卷",
-        f"第 {material['volume_no']} 卷{name}",
-        "",
-        "## 主线",
-        main,
-        "",
-        "## 大纲",
-        _or_empty(material["outline"]),
-        "",
-        "## 故事引擎",
-        _or_empty(material["engine"]),
-        "",
-        "## 上一卷末的主线节点",
-        _beat_lines([previous]) if previous else _NONE,
-        "",
-        "## 这一卷已有的节拍（按顺序）",
-        _beat_lines(material["beats"]),
-        "",
-        "## 没收的伏笔（编号：埋了什么）",
-        _seed_lines(material["seeds"]),
-    ]
-
-
-def mainline_respond_input(questions: list, answers: list, asked: int, material: dict, skills_text: str) -> str:
-    """卷页「主线」一步的回应输入：固定问题（标已问／还没问）+ 本步已有问答 + 材料（见 _mainline_material）+ 技巧全文。"""
-    lines = ["## 本步任务", "步骤：主线（定这一卷主线上的重要场景：开头 → 几个重要场景 → 卷末）", "", "## 固定问题"]
-    for n, q in enumerate(questions, 1):
-        lines.append(f"{n}（{'已问' if n <= asked else '还没问'}）：{q['question']}")
-    lines += ["", "## 本步已有的问答"] + _qa_lines(answers)
-    lines += _mainline_material(material)
-    lines += ["", "## 可用的技巧", skills_text or _NONE]
-    return "\n".join(lines)
-
-
-def mainline_draft_input(answers: list, idea: str, material: dict, revisions: list[str]) -> str:
-    """卷页「主线」一步的起草输入（技巧由流程图放在前面）：本步回答或作者的一句话想法 + 修改要求 + 材料。"""
-    lines = ["## 本步任务", "步骤：主线（定这一卷主线上的重要场景：开头 → 几个重要场景 → 卷末）"]
-    if answers:
-        lines += ["", "## 本步回答"] + _qa_lines(answers)
-    if idea.strip():
-        lines += ["", "## 作者的一句话想法", idea.strip()]
-    if not answers and not idea.strip():
-        # 同 world_draft_input：没有回答只会出在作者按"剩下的你来定"，那是作者主动把这一步交给 AI
-        lines += ["", "## 作者的材料", "作者没有给任何材料，把这一步交给你了：请按材料补全"]
-    if revisions:
-        lines += ["", "## 作者看过上一稿后提的修改要求（按先后，后面的优先）"] + [f"- {r}" for r in revisions]
-    lines += _mainline_material(material)
     return "\n".join(lines)
 
 

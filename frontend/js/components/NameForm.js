@@ -1,4 +1,4 @@
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { errorText } from "../api.js";
 import { autoGrow } from "../autogrow.js";
 
@@ -20,6 +20,7 @@ export default {
     const error = ref("");
     const input = ref(null);
     onMounted(() => input.value.focus());
+    watch([name, body], () => (error.value = "")); // 改了内容，上一次的错误提示就过时了
 
     async function onSubmit() {
       if (!name.value.trim()) {

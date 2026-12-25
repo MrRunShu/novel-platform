@@ -14,7 +14,7 @@ class Base(DeclarativeBase):
 
 
 class SchemaInfo(Base):
-    """库的结构版本，只有一行；升级见 db._UPGRADES。"""
+    """库的结构版本，只有一行；升级见 upgrades.STEPS。"""
 
     __tablename__ = "schema_info"
 
@@ -44,8 +44,6 @@ class Book(Base):
     genres: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 开书第 1 站后还欠着哪一步挑选："point"（卖点）、"title"（书名）、""（不欠）。记在库里，作者离开页面后还能找回来
     pitch_step: Mapped[str] = mapped_column(Text, default="", server_default="")
-    # 并入正文前要不要让模型审核（全书一个开关）
-    review_on: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
 
 
 class Volume(Base):
@@ -60,12 +58,6 @@ class Volume(Base):
     tone: Mapped[str] = mapped_column(Text, default="", server_default="")  # 基调
     line_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 这一卷涉及的线 id
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
-    # AI 提的三个卷纲方向 [{title, desc}]，等作者选；没有是 None
-    outline_directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)
-    # 选定方向后 AI 写的卷纲草稿 {direction, body}，等作者采纳才落进卷纲；没有是 None
-    outline_proposal: Mapped[dict | None] = mapped_column(JSON, default=None)
-    # 卷页固定流程里做完或跳过的步骤 id（mainline、outline）
-    steps_done: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
     cards: Mapped[list["Card"]] = relationship(
         back_populates="volume", order_by="Card.position", cascade="all, delete-orphan", passive_deletes=True
@@ -80,9 +72,6 @@ class Card(Base):
     volume_id: Mapped[str] = mapped_column(ForeignKey("volumes.id", ondelete="CASCADE"))
     position: Mapped[int] = mapped_column(Integer)
     slot: Mapped[str] = mapped_column(Text, default="")  # 建议位置：开头 / 卷中部 / 卷末尾 / 空串
-    status: Mapped[str] = mapped_column(Text, default="施工中")
-    # 并入过正文没有。正文一变 status 退回施工中，靠它区分"从没并入"和"改过待重新并入"
-    was_merged: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     source: Mapped[str] = mapped_column(Text, default="self")
     created: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")
@@ -108,7 +97,6 @@ class Card(Base):
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
     # 本次规划新建的候选线 id；重新规划或拒绝时按它清掉没人动过的候选线
     candidate_lines: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
-    directions: Mapped[list[dict] | None] = mapped_column(JSON, default=None)  # AI 提的三个方向 [{title, desc}]
     # 章表规划落库的时间（files.stamp）；空串＝没记过（老卡）。比它晚改过的设定、人物，卡上提示"设定已变"
     planned_at: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 作者拒绝过的新线 [{name, role}]，去重、有上限；再规划时告诉模型别再提。不进快照，也不被重新规划清掉
@@ -120,8 +108,6 @@ class Card(Base):
     chapters: Mapped[list["Chapter"]] = relationship(
         back_populates="card", order_by="Chapter.position", cascade="all, delete-orphan", passive_deletes=True
     )
-    # 拒绝这张建议卡时放回"没合成"的节拍 id，撤销拒绝时按它挂回；平时是空
-    released_beats: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
 
 
 class Chapter(Base):
@@ -370,33 +356,6 @@ class Knowing(Base):
     done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
-class Beat(Base):
-    """节拍：一卷里的一个场景，按 position 排。节点状态（计划／写完待并入／已并入）不存，靠认领它的卡现算（beats.node_state 一处）。
-    card_id 是合成它们的建议卡；卡被拒绝时 card_id 置空（记在卡的 released_beats 上），撤销拒绝再挂回。
-    state 为 "pending" 是模型提的、等作者采纳的节拍。"""
-
-    __tablename__ = "beats"
-    __table_args__ = (Index("ix_beats_volume_position", "volume_id", "position"),)
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    volume_id: Mapped[str] = mapped_column(ForeignKey("volumes.id", ondelete="CASCADE"))
-    card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
-    position: Mapped[int] = mapped_column(Integer)
-    who: Mapped[str] = mapped_column(Text, default="", server_default="")
-    place: Mapped[str] = mapped_column(Text, default="", server_default="")
-    line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
-    goal: Mapped[str] = mapped_column(Text, default="", server_default="")  # 场景目标
-    conflict: Mapped[str] = mapped_column(Text, default="", server_default="")
-    outcome: Mapped[str] = mapped_column(Text, default="", server_default="")  # 结果和价值的变化
-    plant: Mapped[str] = mapped_column(Text, default="", server_default="")  # 这个场景埋下什么
-    why: Mapped[str] = mapped_column(Text, default="", server_default="")  # 理由：为什么放这个场景、用了哪条技巧
-    change: Mapped[str] = mapped_column(Text, default="", server_default="")  # 主角在这一步的变化
-    note: Mapped[str] = mapped_column(Text, default="", server_default="")  # 备注
-    close_seed_id: Mapped[str | None] = mapped_column(ForeignKey("seeds.id", ondelete="SET NULL"), default=None)
-    state: Mapped[str] = mapped_column(Text, default="", server_default="")
-    created: Mapped[str] = mapped_column(Text, default="")
-
-
 class PersonState(Base):
     """人物的一项状态的一次取值：当前值是同 item 里 seq 最大的一行，更早的行是旧值。"""
 
@@ -450,14 +409,13 @@ class ResourceChange(Base):
 
 
 class ChatSession(Base):
-    """聊天的一个对话（只存元数据，消息在会话文件里）。title 空串表示还没起名，前端显示「新对话」／「新推演」。
+    """聊天的一个对话（只存元数据，消息在会话文件里）。title 空串表示还没起名，前端显示「新对话」。
     started_on 是创建时所在的页面范围（world、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
 
     __tablename__ = "chat_sessions"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     title: Mapped[str] = mapped_column(Text, default="")
-    deduce: Mapped[bool] = mapped_column(Boolean, default=False)
     started_on: Mapped[str] = mapped_column(Text, default="world")
     created: Mapped[str] = mapped_column(Text, default="")
     last_used: Mapped[str] = mapped_column(Text, default="")

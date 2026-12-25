@@ -11,14 +11,11 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import docs, ids, ledger, lines, novels, plan, planview, proposals, seeds, units
 from novel_platform.storage.files import now, stamp
 from novel_platform.storage.models import (
-    Beat,
     Card,
     Chapter,
     Fact,
     Knowing,
     Line,
-    LineEntry,
-    LineRecord,
     Person,
     Shift,
     Unit,
@@ -171,32 +168,6 @@ def pending_proposals(root: Path, novel_id: str, card_id: str, *, volume: str) -
     with novels.session(root, novel_id) as s:
         card = plan.card_row(s, card_id, volume)
         return {**proposals.pending_counts(s, card.id), "items": proposals.pending_items(s, [], card.id)}
-
-
-def card_records(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
-    """这张卡写出来的线记录（已确认和待确认的），按创建先后：[{chapter_id, line, text, pending}]。
-    同一条记录在几条线上只列一次，line 取颜色序号最小的那条线的名字。并入正文前的冲突检查用。"""
-    with novels.session(root, novel_id) as s:
-        plan.card_row(s, card_id, volume)
-        rows = s.execute(
-            select(LineRecord, Line.name)
-            .join(LineEntry, LineEntry.record_id == LineRecord.id)
-            .join(Line, Line.id == LineEntry.line_id)
-            .where(LineRecord.card_id == card_id)
-            .order_by(LineRecord.created, LineRecord.id, Line.serial)
-        )
-        out: dict[str, dict] = {}
-        for rec, line in rows:
-            out.setdefault(
-                rec.id,
-                {
-                    "chapter_id": rec.chapter_id,
-                    "line": line,
-                    "text": rec.text,
-                    "pending": rec.state == proposals.PENDING,
-                },
-            )
-        return list(out.values())
 
 
 def pending_lines(root: Path, novel_id: str, card_id: str, *, volume: str) -> list[dict]:
@@ -644,7 +615,6 @@ def replace_plan(
         _drop_candidates(s, card)
         card.planned_at = stamp()
         card.planned_inputs = card_plan.get("planned_inputs", "")
-        card.status = plan.WORKING  # 有了没写的章：已并入正文的卡自动回到施工中
         if "endpoint" not in card.touched:
             card.endpoint = plan.check_text(card_plan.get("endpoint", ""), "终点", plan.TEXT_MAX)
         if update_story and card_plan.get("story") and "story" not in card.touched:
@@ -719,31 +689,6 @@ def replace_plan(
         _add_questions(card, card_plan.get("questions", []))
 
 
-def _release_beats(s: Session, card: Card) -> None:
-    """拒绝建议卡：它合成的节拍放回"没合成"，id 记在卡上，撤销拒绝时挂回。
-    直接用 Beat 模型而不 import beats：beats 已经 import 这个文件。"""
-    beats = list(s.scalars(select(Beat).where(Beat.card_id == card.id)))
-    card.released_beats = [b.id for b in beats]
-    for beat in beats:
-        beat.card_id = None
-
-
-def _retake_beats(s: Session, card: Card) -> None:
-    """撤销拒绝：把放回去的节拍挂回这张卡；已经被删的跳过，只挂回还在的；有被别的卡占了的、或挂回去后这张卡的节拍
-    不挨在一起的（拒绝之后节拍被挪过），一个都不挂并拒绝撤销。连续校验和认领共用 beats.check_together。"""
-    from novel_platform.storage import beats  # beats 引用 cardplan，放在顶部会成环
-
-    alive = [b for b in (s.get(Beat, beat_id) for beat_id in card.released_beats) if b is not None]
-    for beat in alive:
-        if beat.card_id is not None:
-            other = s.get(Card, beat.card_id)
-            raise InvalidInput(f"节拍「{beat.goal[:10]}」已经合进卡「{plan.card_title(other.body)}」")
-    beats.check_together(s, card.volume_id, [b.id for b in alive], card.id)
-    for beat in alive:
-        beat.card_id = card.id
-    card.released_beats = []
-
-
 def reject_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> None:
     """拒绝建议卡，只有待采纳（new / replan）的卡能拒绝，在这一处校验：认可之后卡可能已经写了章，不能再让旧建议卡把它丢掉。
     new：软删除，章、转折点、终点原样留着，撤销就是改回去；replan：一个事务还原规划前的终点、待写章、转折点。
@@ -753,7 +698,6 @@ def reject_card(root: Path, novel_id: str, card_id: str, *, volume: str) -> None
         if card.pending == plan.PENDING_NEW:
             _drop_candidates(s, card)
             card.pending = plan.PENDING_REJECTED
-            _release_beats(s, card)
         elif card.pending == plan.PENDING_REPLAN and card.snapshot is not None:
             _restore_snapshot(s, card)
             card.pending, card.snapshot = plan.NO_PENDING, None
@@ -767,5 +711,4 @@ def restore_rejected(root: Path, novel_id: str, card_id: str, *, volume: str) ->
         card = plan.card_row(s, card_id, volume)
         if card.pending != plan.PENDING_REJECTED:
             raise InvalidInput(NOT_REJECTED)
-        _retake_beats(s, card)
         card.pending = plan.PENDING_NEW

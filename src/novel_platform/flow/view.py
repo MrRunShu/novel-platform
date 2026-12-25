@@ -23,5 +23,4 @@ def flow_summary(pending: dict) -> dict | None:
         return None
     view = step_view(pending)
     view.pop("asked"), view.pop("followups")
-    extra = {"preview": pending["preview"]} if "preview" in pending else {}  # 卷页主线的稿：刷新后建议卡还画得出来
-    return {**view, "docs": pending.get("docs", []), **extra}
+    return {**view, "docs": pending.get("docs", [])}

@@ -13,7 +13,7 @@ from langchain_core.language_models import BaseChatModel
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import parse_outline_proposal
+from novel_platform.llm.parsing import parse_outline_draft
 from novel_platform.skills import retrieve
 from novel_platform.storage import abilities, docs, novels, plan, refs
 
@@ -67,7 +67,7 @@ _KINDS = {
     "大纲": _Kind(_with_items("核心定位")),
     "世界观": _Kind(_with_items()),
     _PERSON: _Kind(_check_person),
-    _OUTLINE: _Kind(lambda text, name: parse_outline_proposal(text)["body"]),
+    _OUTLINE: _Kind(lambda text, name: parse_outline_draft(text)),
 }
 
 

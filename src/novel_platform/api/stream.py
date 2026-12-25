@@ -92,7 +92,6 @@ class _PageIn(BaseModel):
     """这一次请求时作者面前的页面。"""
 
     page_scope: str = Field(max_length=_REF_MAX)  # world / volume:<卷id> / card:<卡id>；形状在 ChatManager 校验
-    new_card_page: bool = False  # 范围是整卷，但作者在"新故事卡"页
 
 
 class ChatIn(_PageIn):
@@ -139,21 +138,18 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
         modifier=modifier,
         notes=notes,
         passed=[p.model_dump() for p in body.passed],
-        new_card_page=body.new_card_page,
         retry=body.retry,
     )
 
 
 class StepIn(BaseModel):
-    """固定步骤（开书、卷页的主线）里作者点的按钮。改稿（revise）不在这里：它带一句话，和普通发言走同一条路。"""
+    """开书的固定步骤里作者点的按钮。改稿（revise）不在这里：它带一句话，和普通发言走同一条路。"""
 
     move: Literal["save", "skip_step"]
-    # 按钮在哪一页：world 或 volume:<卷id>；不给就是世界观（老前端照旧能用）。形状在 ChatManager 校验
-    page_scope: str = Field("world", max_length=_REF_MAX)
 
 
 def _start_step(novel_id: str, session_id: str, body: StepIn, request: Request) -> Iterator[dict]:
-    return request.app.state.service.chat.step(novel_id, session_id, body.move, body.page_scope)
+    return request.app.state.service.chat.step(novel_id, session_id, body.move)
 
 
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
@@ -162,7 +158,6 @@ def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Reque
         session_id,
         body.page_scope,
         body.answer,
-        new_card_page=body.new_card_page,
         interrupt_id=body.interrupt_id,
     )
 

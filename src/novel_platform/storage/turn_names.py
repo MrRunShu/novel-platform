@@ -17,7 +17,6 @@ _NAME_COLUMNS = {
     "seeds": "what",
     "facts": "text",
     "shifts": "content",
-    "beats": "goal",
 }
 # 名字要带上所属对象的表：表 -> [(指向对象的列, 对象的表)]，和自己这一列
 _OWNED = {

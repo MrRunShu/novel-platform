@@ -7,8 +7,8 @@ from conftest import make_service
 from sqlalchemy import select, text
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import beats, changes, db, lines, novels, plan, turns
-from novel_platform.storage.models import Beat, Book, Card, Line, LineRecord, TurnLog, Volume
+from novel_platform.storage import changes, db, lines, novels, plan, seeds, turns
+from novel_platform.storage.models import Book, Card, Line, LineRecord, TurnLog, Volume
 
 SKIP = {"turn_log", "schema_info", "chat_sessions"}
 
@@ -105,7 +105,7 @@ def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, v
     doomed = card(tmp_path, nid, vol, body="# 要删的\n\n内容")
     chapter(tmp_path, nid, vol, doomed, body="要删的正文")
     line = lines.create_line(tmp_path, nid, "旧线")["id"]
-    beat = beats.add_beat(tmp_path, nid, vol, {"goal": "原目标", "line_id": line})["id"]
+    seed = seeds.add_seed(tmp_path, nid, "墙上的猎枪", line_id=line)["id"]
     before = snapshot(tmp_path, nid)
 
     with ai(nid, "t1"):
@@ -113,10 +113,10 @@ def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, v
         rewrite(tmp_path, nid, vol, cid, chid, "AI 重写")
         new_card = card(tmp_path, nid, vol, source="ai", pending="new")
         chapter(tmp_path, nid, vol, new_card, body="AI 写的章")
-        beats.claim_beat(tmp_path, nid, beat, new_card)
+        seeds.edit_seed(tmp_path, nid, seed, plan_close="卷末")
     with ai(nid, "t2"):
         plan.delete_card(tmp_path, nid, doomed, volume=vol)  # 级联删章
-        lines.delete_line(tmp_path, nid, line)  # 节拍的 line_id 置空
+        lines.delete_line(tmp_path, nid, line)  # 伏笔的 line_id 置空
         rewrite(tmp_path, nid, vol, cid, chid, "AI 又写")
 
     assert turns.rewind(tmp_path, nid, ["t1", "t2"]) == []
@@ -295,12 +295,12 @@ def test_positions_are_renumbered_after_removing_an_ai_row(tmp_path, nid, vol):
 
 
 def test_restored_row_takes_its_old_place_among_new_ones(tmp_path, nid, vol):
-    a, b = (beats.add_beat(tmp_path, nid, vol, {"goal": g})["id"] for g in "ab")
+    a, b = (card(tmp_path, nid, vol) for _ in "ab")
     with ai(nid):
-        beats.delete_beat(tmp_path, nid, a)
-    c = beats.add_beat(tmp_path, nid, vol, {"goal": "c"})["id"]
+        plan.delete_card(tmp_path, nid, a, volume=vol)
+    c = card(tmp_path, nid, vol)
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
-    assert places(tmp_path, nid, Beat) == [(a, 1), (b, 2), (c, 3)]
+    assert places(tmp_path, nid, Card) == [(a, 1), (b, 2), (c, 3)]
 
 
 def test_unique_conflict_is_skipped_and_reported(tmp_path, nid, vol):
@@ -409,11 +409,11 @@ def test_flow_pushed_further_is_kept_whole(tmp_path, nid, later):
 def test_a_real_flow_start_is_rewound(tmp_path):
     svc, _ = make_service(tmp_path, [])
     book = svc.create_novel("书")
-    assert svc.pending_flow(book, "world") == {"pending": False}
+    assert svc.pending_flow(book) == {"pending": False}
     with ai(book):
-        svc.start_flow(book, "world", ["s1"])
+        svc.start_flow(book, ["s1"])
     assert turns.rewind(tmp_path, book, ["t1"]) == []
-    assert svc.pending_flow(book, "world") == {"pending": False}
+    assert svc.pending_flow(book) == {"pending": False}
 
 
 @pytest.mark.parametrize("kind", ["rewrite", "remove"])

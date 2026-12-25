@@ -1,8 +1,6 @@
 """整卷、故事卡页作者每说一句新话由程序搜一次写作技巧：技巧全文只放进这一轮交给模型的消息（只在当次调用里），
 不存进检查点（聊天历史）；一轮之内前后一致；答卡恢复那次调用也带技巧。"""
 
-import json
-
 import pytest
 from conftest import (
     PLAN_GUIDE,
@@ -135,11 +133,10 @@ def test_finding_nothing_or_failing_to_search_still_answers_without_a_skill_sect
     assert HEADER not in said_of(chat.seen[0])
 
 
-def test_plain_and_deduce_chats_do_not_search_every_turn(tmp_path, library, fake_embedder):
-    svc, nid, scope, chat = make(tmp_path, [ai_message("好"), ai_message("好")])
+def test_the_world_chat_does_not_search_every_turn(tmp_path, library, fake_embedder):
+    svc, nid, scope, chat = make(tmp_path, [ai_message("好")])
     plan.write_outline(svc.root, nid, "## 这一卷讲什么\n有", volume=scope.split(":")[1])  # 开书结束
     list(chat_send(svc, nid, "world", "聊聊"))
-    list(svc.chat.send(nid, chat_session(svc, nid, scope, deduce=True), scope, "推演"))
     assert fake_embedder.queries == []
     assert all(HEADER not in said_of(seen) for seen in chat.seen)
 

@@ -1,7 +1,7 @@
 """把模型的回复解析成结构化结果，以及验收规则：统一放在这里。
 
 模型回复解析失败抛 AgentOutputError；指导文件（配置）不合格抛 InvalidInput。
-具体到模型回复：parse_outline_proposal、parse_card_plan、parse_check 等不合格都抛 AgentOutputError。
+具体到模型回复：parse_outline_draft、parse_card_plan、parse_check 等不合格都抛 AgentOutputError。
 结果都是字典/列表。
 """
 
@@ -27,9 +27,7 @@ from pydantic import (
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.skills.switches import switch_names
-from novel_platform.storage import beats, cardplan, docs, ledger, plan, units
-from novel_platform.storage.lines import NAME_MAX as LINE_NAME_MAX
-from novel_platform.storage.outline_plan import DIRECTION_COUNT
+from novel_platform.storage import cardplan, docs, ledger, plan, units
 from novel_platform.storage.resources import KINDS as RESOURCE_KINDS
 
 logger = logging.getLogger(__name__)
@@ -138,36 +136,8 @@ class PlanTarget(BaseModel):
     target_words: Optional[Annotated[int, Field(gt=0)]] = None
 
 
-class PlanStep(BaseModel):
-    """卷页固定流程的一步（主线、卷纲）：固定问题、追问上限、技巧名单的写法同世界观的 Step。
-    draft_first 为真的步没有固定问题，一进这一步就起草（卷纲）；为假的步要有 1 到 4 个固定问题。"""
-
-    id: NonEmptyStr
-    title: NonEmptyStr
-    questions: Annotated[list[Question], Field(max_length=4), AfterValidator(_check_unique_ids)]
-    draft_first: StrictBool = False
-    max_rounds: Annotated[StrictInt, Field(gt=0)] = 2  # 追问上限，也是作者看稿后"再改改"的次数上限
-
-    @model_validator(mode="after")
-    def _questions_match_draft_first(self):
-        if self.draft_first and self.questions:
-            raise ValueError(f"{self.id}：先起草的步（draft_first）不问固定问题，questions 要为空")
-        if not self.draft_first and not self.questions:
-            raise ValueError(f"{self.id}：至少要有一个固定问题")
-        return self
-
-
 class PlanGuide(BaseModel):
     targets: list[PlanTarget]
-    volume_steps: list[PlanStep]  # 进卷页的固定流程，按先后：主线、卷纲
-
-    @model_validator(mode="after")
-    def _volume_step_ids(self):
-        # 程序按 id 认每一步（做完记录、存下怎么写），步骤和先后必须和 plan.VOLUME_STEPS 对上
-        ids = tuple(s.id for s in self.volume_steps)
-        if ids != plan.VOLUME_STEPS:
-            raise ValueError(f"volume_steps 的 id 必须依次是 {'、'.join(plan.VOLUME_STEPS)}，现在是：{list(ids)}")
-        return self
 
     @model_validator(mode="after")
     def _exactly_two_targets(self):
@@ -210,7 +180,7 @@ def describe_errors(exc: ValidationError) -> str:
 
 
 # 模型回复里常见字段的中文叫法；没列的原样显示
-_FIELD_LABELS = {"directions": "方向列表", "title": "标题", "desc": "说明"}
+_FIELD_LABELS = {"title": "标题"}
 
 
 def _type_reason(err_type: str) -> str:
@@ -364,7 +334,7 @@ def parse_guide(text: str) -> dict:
 
 
 def parse_plan_guide(text: str) -> dict:
-    """校验规划指导文件（卷纲、章两个目标，卷页固定流程的两步「主线」「卷纲」），不合格抛 InvalidInput。"""
+    """校验规划指导文件（卷纲、章两个目标），不合格抛 InvalidInput。"""
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -388,285 +358,16 @@ def parse_title(reply: str) -> str:
     return title[:TITLE_MAX]
 
 
-OUTLINE_FIRST_SECTION = "这一卷讲什么"  # 卷纲必须的第一节，提示词 plan_outline_draft.md 里写的同名
+OUTLINE_FIRST_SECTION = "这一卷讲什么"  # 卷纲必须的第一节，plan_guide.json 里卷纲的写法说明写的同名
 
 
-def parse_outline_proposal(reply: str) -> dict:
-    """卷纲草稿 {"body"}：整段 Markdown 原样返回。要有"这一卷讲什么"一节（聊天里的建议卡和卷纲预览都靠它），
+def parse_outline_draft(reply: str) -> str:
+    """卷纲草稿：整段 Markdown 原样返回。要有"这一卷讲什么"一节（卷纲预览靠它），
     没有或是空的当格式错误，让模型重写。"""
     body = reply.strip()
     if not plan.section_text(body, OUTLINE_FIRST_SECTION):
         raise AgentOutputError(f"卷纲缺少“{OUTLINE_FIRST_SECTION}”一节或这一节是空的")
-    return {"body": body}
-
-
-class Direction(BaseModel):
-    title: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)]
-    desc: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-
-
-class Directions(BaseModel):
-    directions: list[Direction]
-
-    @field_validator("directions")
-    @classmethod
-    def _check_count(cls, items: list[Direction]) -> list[Direction]:
-        if len(items) != DIRECTION_COUNT:
-            raise ValueError(f"要恰好 {DIRECTION_COUNT} 个方向，收到 {len(items)} 个")
-        if len({d.title.casefold() for d in items}) != len(items):
-            raise ValueError("方向的标题之间不能重复")
-        return items
-
-
-def parse_directions(reply: str) -> list[dict]:
-    """三个方向：{"directions": [{"title", "desc"} × 3]} -> [{title, desc}]。不合格抛 AgentOutputError。"""
-    return [d.model_dump() for d in _validate(Directions, extract_json(reply), "方向").directions]
-
-
-# ---- 节拍：提议、检验、卡页方向里顺带的建议 ----
-
-BEAT_SUGGESTION_MAX = 4  # 卡页方向里最多顺带建议几个节拍
-_BeatText = Annotated[StrictStr, StringConstraints(strip_whitespace=True, max_length=beats.TEXT_MAX)]
-
-
-class _BeatItem(BaseModel):
-    """模型写的一个节拍；字段名是中文，和 prompts/beats.md 约定的一致。缺的字段按空串补。"""
-
-    who: _BeatText = Field("", alias="谁")
-    place: _BeatText = Field("", alias="地点")
-    line: _BeatText = Field("", alias="线")
-    goal: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=beats.TEXT_MAX)] = (
-        Field(alias="目标")
-    )
-    conflict: _BeatText = Field("", alias="冲突")
-    outcome: _BeatText = Field("", alias="结果")
-    plant: _BeatText = Field("", alias="埋下")
-    close_seed: _BeatText = Field("", alias="回收伏笔")
-    why: _BeatText = Field("", alias="理由")
-    change: _BeatText = Field("", alias="主角变化")
-    note: _BeatText = Field("", alias="备注")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _drop_nulls(cls, value):
-        return {k: v for k, v in value.items() if v is not None} if isinstance(value, dict) else value
-
-
-def _beat_fields(item: _BeatItem, line_ids: dict[str, str], seed_codes: dict[str, str], *, strict: bool) -> dict:
-    """把线名、伏笔编号转成 id。strict：对不上就抛 AgentOutputError（让模型重问）；否则只丢掉对不上的那一项（挂线，或回收的伏笔）。"""
-    line_id = None
-    if item.line:
-        if item.line in line_ids:
-            line_id = line_ids[item.line]
-        elif strict:
-            raise AgentOutputError(f"线名不在线库里：{item.line}（线只能用线库里已有的线名；不挂线就不写）")
-    seed_id = None
-    if item.close_seed:
-        if item.close_seed in seed_codes:
-            seed_id = seed_codes[item.close_seed]
-        elif strict:
-            raise AgentOutputError(
-                f"伏笔编号不在清单里：{item.close_seed}（只能用没收的伏笔清单里的编号；不收伏笔就不写）"
-            )
-    return {
-        "who": item.who,
-        "place": item.place,
-        "line_id": line_id,
-        "goal": item.goal,
-        "conflict": item.conflict,
-        "outcome": item.outcome,
-        "plant": item.plant,
-        "why": item.why,
-        "change": item.change,
-        "note": item.note,
-        "close_seed_id": seed_id,
-    }
-
-
-def parse_beats(reply: str, line_ids: dict[str, str], seed_codes: dict[str, str]) -> list[dict]:
-    """{"beats": [{谁, 地点, 线, 目标, 冲突, 结果, 理由, 主角变化, 备注, 埋下, 回收伏笔}…]} -> 节拍字段字典的列表（线名、伏笔编号已转成 id）。
-    理由、主角变化、备注可以不写，缺了是空串。
-    不合格（没有节拍、字段太长、线名或伏笔编号对不上）抛 AgentOutputError。"""
-    items = extract_json(reply).get("beats")
-    if not isinstance(items, list) or not items:
-        raise AgentOutputError("beats 必须是一个非空数组")
-    parsed = [_validate(_BeatItem, item, f"第 {n} 个节拍") for n, item in enumerate(items, 1)]
-    return [_beat_fields(item, line_ids, seed_codes, strict=True) for item in parsed]
-
-
-def parse_direction_beats(reply: str, line_ids: dict[str, str]) -> list[dict]:
-    """卡页方向的回复里顺带的"节拍建议"（可选，最多 BEAT_SUGGESTION_MAX 个）。只是附带的，所以宽松：
-    写不合格的节拍直接丢掉，线名对不上只丢掉挂线，不让方向跟着重问。"""
-    items = extract_json(reply).get("节拍建议")
-    found = []
-    for raw in items if isinstance(items, list) else []:
-        try:
-            item = _BeatItem.model_validate(raw)
-        except ValidationError:
-            continue
-        found.append(_beat_fields(item, line_ids, {}, strict=False))
-    return found[:BEAT_SUGGESTION_MAX]
-
-
-# ---- 卷页「主线」一步的起草 ----
-
-MAINLINE_MIN_NODES = 2  # 至少有开头和卷末
-# 文字稿里每个节点逐行列的栏：(栏名, 节点字段)；回收伏笔显示模型写的编号
-_MAINLINE_ROWS = (
-    ("谁", "who"),
-    ("地点", "place"),
-    ("冲突", "conflict"),
-    ("结果", "outcome"),
-    ("主角变化", "change"),
-    ("理由", "why"),
-    ("备注", "note"),
-    ("埋下", "plant"),
-    ("回收", "close_seed"),
-)
-
-
-_PREVIEW_KEYS = ("goal", "who", "place", "conflict", "outcome", "change", "why", "note", "plant")
-
-
-class _MainlineLine(BaseModel):
-    name: Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1, max_length=LINE_NAME_MAX)] = (
-        Field(alias="名字")
-    )
-    role: Annotated[StrictStr, StringConstraints(strip_whitespace=True, max_length=plan.TEXT_MAX)] = Field(
-        "", alias="作用"
-    )
-
-
-def _mainline_doc(nodes: list[tuple[int, dict, str]], role: str) -> str:
-    """给作者看稿的文字稿：每个节点一段"顺序. 目标"，下面逐行写各栏，空的不写。nodes 每项 (顺序, 节点字段, 回收的编号)。"""
-    blocks = [f"作用：{role}"] if role else []
-    for n, fields, code in nodes:
-        values = {**fields, "close_seed": code}
-        rows = [f"{label}：{values[key]}" for label, key in _MAINLINE_ROWS if values[key]]
-        blocks.append("\n".join([f"{n}. {fields['goal']}", *rows]))
-    return "\n\n".join(blocks)
-
-
-def parse_mainline(reply: str, seed_codes: dict[str, str], line_names: set[str], main_name: str | None) -> dict:
-    """主线起草回复 {"线": {名字, 作用} 或 null, "节点": [{谁, 地点, 目标, 冲突, 结果, 主角变化, 理由, 备注, 埋下, 回收伏笔}…]}
-    -> {"line": {name, role} 或 None, "nodes": [节点字段字典…], "docs": {"主线：<线名>": 文字稿},
-        "preview": {"name": 线名, "role": 新线的作用（已有主线时空串）, "nodes": [{goal, who, place, conflict, outcome, change, why, note,
-        plant, close}…]}}；preview 给页面逐个画节点，close 是回收的伏笔编号（没有是空串）。
-    seed_codes 是没收的伏笔 {编号: id}；line_names 是线库里全部线名（含待确认的）；main_name 是书里已有的主线名，没有是 None
-    （有主线时「线」一律忽略，节点接在已有主线上）。节点的线在写库时才定（挂主线），所以节点里的「线」忽略。
-    不合格抛 AgentOutputError 让模型重写：节点不到两个、某栏超长、目标空、回收的编号不在清单里、
-    没有主线时新线名空或和线库里的线重名。伏笔（埋下、回收）可以全空，不做必填或比例校验。"""
-    data = extract_json(reply)
-    raw_nodes = data.get("节点")
-    if not isinstance(raw_nodes, list) or len(raw_nodes) < MAINLINE_MIN_NODES:
-        raise AgentOutputError(f"节点必须是数组，至少 {MAINLINE_MIN_NODES} 个（第一个是开头，最后一个是卷末）")
-    line = None
-    if main_name is None:
-        if not isinstance(data.get("线"), dict):
-            raise AgentOutputError("书里还没有主线：要写「线」{名字, 作用}")
-        found = _validate(_MainlineLine, data["线"], "线")
-        if found.name in line_names:
-            raise AgentOutputError(f"线库里已经有一条叫「{found.name}」的线，主线要换一个名字")
-        line = {"name": found.name, "role": found.role}
-    nodes, shown = [], []
-    for n, raw in enumerate(raw_nodes, 1):
-        item = _validate(_BeatItem, raw, f"第 {n} 个节点").model_copy(update={"line": ""})
-        fields = _beat_fields(item, {}, seed_codes, strict=True)
-        nodes.append(fields)
-        shown.append((n, fields, item.close_seed))
-    name = main_name if line is None else line["name"]
-    role = line["role"] if line else ""
-    preview = {
-        "name": name,
-        "role": role,
-        "nodes": [{**{key: fields[key] for key in _PREVIEW_KEYS}, "close": code} for _, fields, code in shown],
-    }
-    return {"line": line, "nodes": nodes, "docs": {f"主线：{name}": _mainline_doc(shown, role)}, "preview": preview}
-
-
-class _Link(BaseModel):
-    from_id: StrictStr
-    to_id: StrictStr
-    link: Literal["所以", "但是", "断了"]
-
-
-class _BeatVerdict(BaseModel):
-    id: StrictStr
-    state_changed: StrictBool
-    exposes_gap: StrictBool
-    opponent_harder: StrictBool
-    reasons: dict[str, StrictStr] = Field(default_factory=dict)  # 三项里不满足的，写原因
-
-
-class _BeatsCheck(BaseModel):
-    links: list[_Link]
-    items: list[_BeatVerdict]
-
-
-def parse_beats_check(reply: str, beat_ids: set[str]) -> dict:
-    """节拍检验：{"links": [{from_id, to_id, link}], "items": [{id, state_changed, exposes_gap, opponent_harder, reasons}]}。
-    引用的节拍 id 必须在这一卷的节拍里，否则抛 AgentOutputError。"""
-    result = _validate(_BeatsCheck, extract_json(reply), "节拍检验结果")
-    mentioned = {x for link in result.links for x in (link.from_id, link.to_id)} | {v.id for v in result.items}
-    if stray := sorted(mentioned - beat_ids):
-        raise AgentOutputError(f"检验结果里有不在这一卷的节拍编号：{'、'.join(stray)}")
-    return result.model_dump()
-
-
-def _blank_card_as_none(value):
-    """模型不想给补卡时常写成两项都空的对象。"""
-    if isinstance(value, dict) and not any(str(value.get(k) or "").strip() for k in ("标题", "故事")):
-        return None
-    return value
-
-
-def _whole_float_as_int(value):
-    return int(value) if isinstance(value, float) and value.is_integer() else value
-
-
-_OptionalText = Annotated[StrictStr, BeforeValidator(_none_as_empty)]
-
-
-class _ReviewCard(BaseModel):
-    title: NonEmptyStr = Field(alias="标题")
-    story: NonEmptyStr = Field(alias="故事")
-
-
-class _Finding(BaseModel):
-    chapter: NonEmptyStr = Field(alias="本卡")
-    category: Literal["冲突", "缺前提", "像伏笔", "读者视角", "可以更精彩"] = Field(alias="类别")
-    against: _OptionalText = Field("", alias="对照")
-    problem: NonEmptyStr = Field(alias="问题")
-    advice: _OptionalText = Field("", alias="建议")
-    skill: _OptionalText = Field("", alias="技巧")
-    quote: _OptionalText = Field("", alias="原句")
-    card: Annotated[_ReviewCard | None, BeforeValidator(_blank_card_as_none)] = Field(None, alias="补卡")
-
-
-class _Tension(BaseModel):
-    chapter: NonEmptyStr = Field(alias="本卡")
-    score: Annotated[StrictInt, Field(ge=1, le=5), BeforeValidator(_whole_float_as_int)] = Field(alias="分")
-
-
-class _Review(BaseModel):
-    findings: list[_Finding] = Field(alias="问题")
-    tension: list[_Tension] = Field(alias="张力")
-
-
-def _card_chapter(text: str, chapter_nos: set[int]) -> int:
-    """「本卡」要写成「第 N 章」且 N 是这张卡的章号，否则抛 AgentOutputError（重问）。"""
-    found = re.fullmatch(r"第\s*(\d+)\s*章", text)
-    if found is None or int(found.group(1)) not in chapter_nos:
-        raise AgentOutputError(f"「本卡」要写成这张卡里的「第 N 章」：{text}")
-    return int(found.group(1))
-
-
-def parse_review(reply: str, chapter_nos: set[int]) -> dict:
-    """并入正文前的审核：{items: [{chapter, category, against, problem, advice, skill, quote, card: {title, story}|None}],
-    tension: {第几章: 分}}。类别不在名单、章号不对抛 AgentOutputError。"""
-    result = _validate(_Review, extract_json(reply), "审核结果")
-    items = [{**x.model_dump(), "chapter": _card_chapter(x.chapter, chapter_nos)} for x in result.findings]
-    return {"items": items, "tension": {_card_chapter(x.chapter, chapter_nos): x.score for x in result.tension}}
+    return body
 
 
 class ChapterCheck(BaseModel):

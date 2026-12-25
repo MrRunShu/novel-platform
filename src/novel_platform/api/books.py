@@ -8,12 +8,11 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from novel_platform import overview, templates
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.flow.view import flow_summary
 from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     abilities,
@@ -30,7 +29,6 @@ from novel_platform.storage import (
     seeds,
     state,
 )
-from novel_platform.writing import merge
 from novel_platform.writing import bundle
 
 router = APIRouter(prefix="/api")
@@ -46,21 +44,6 @@ class GenresIn(BaseModel):
 
 class BodyIn(BaseModel):
     body: str
-
-
-class ReviewSwitchIn(BaseModel):
-    on: StrictBool
-
-
-class FoundSeedIn(BaseModel):
-    chapter_id: str | None = None  # planted 为真时必给
-    what: NonBlank
-    planted: StrictBool
-
-
-class InsertCardIn(BaseModel):
-    title: NonBlank
-    story: NonBlank
 
 
 class FactionIn(BaseModel):
@@ -154,10 +137,6 @@ class ShiftIn(BaseModel):
     tag: str | None = None
 
 
-class PickIn(BaseModel):
-    index: int  # 选了第几个方向，从 0 起；序号对不对由 outline_plan 认领时校验
-
-
 class NoteTargetIn(BaseModel):
     kind: Literal[TARGET_KINDS]
     chapter_id: str | None = None  # head 以外都要给；这章在不在这张卡里由 annotate 校验
@@ -234,7 +213,7 @@ def delete_novel(novel_id: str, svc: Svc):
 
 @router.get("/novels/{novel_id}/book")
 def get_book(novel_id: str, svc: Svc):
-    """按卷、按卡顺序排的已并入的章，带全书章号（形状见 booktext.read_book）。"""
+    """全书写完的章，按现有先后，带全书章号（形状见 booktext.read_book）。"""
     return booktext.read_book(svc.root, novel_id)
 
 
@@ -247,17 +226,6 @@ def download_book(novel_id: str, svc: Svc):
         media_type="text/plain; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename=\"book.txt\"; filename*=UTF-8''{name}"},
     )
-
-
-@router.get("/novels/{novel_id}/review")
-def get_review_switch(novel_id: str, svc: Svc):
-    return {"on": novels.get_review_on(svc.root, novel_id)}
-
-
-@router.put("/novels/{novel_id}/review")
-def put_review_switch(novel_id: str, body: ReviewSwitchIn, svc: Svc):
-    novels.set_review_on(svc.root, novel_id, body.on)
-    return {"on": body.on}
 
 
 # ---- 设定、派系、人物 ----
@@ -346,25 +314,13 @@ def rename_volume(novel_id: str, volume: str, body: VolumeNameIn, svc: Svc):
 
 @router.get("/novels/{novel_id}/volumes/{volume}/outline")
 def get_outline(novel_id: str, volume: str, svc: Svc):
-    """卷页加载时调。volume_flow 是这一卷固定流程（主线、卷纲）走到哪（off / done / pending / waiting，见 Service.volume_flow_state）；
-    pending 时 flow 是流程当前停在哪（还没启动是 None）；流程还没启动时 flow_opening 是要做的第一步（见 Service.volume_opening），
-    页面拿它画步骤条、给空对话当开场。"""
+    """卷页加载时调：卷纲全文、作者填的几格、预览、每段是谁写的。"""
     text = plan.read_outline(svc.root, novel_id, volume=volume)
-    volume_flow = svc.volume_flow_state(novel_id, volume)
-    flow = opening = None
-    if volume_flow == "pending":
-        # lock=False 同总览：不等正在跑模型的那一步
-        flow = flow_summary(svc.pending_flow(novel_id, f"volume:{volume}", lock=False))
-        if flow is None:
-            opening = svc.volume_opening(novel_id, volume)
     return {
         "text": text,
         **plan.read_volume_console(svc.root, novel_id, volume),
         "preview": plan.core_preview(text),
         "authors": changes.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
-        "volume_flow": volume_flow,
-        "flow": flow,
-        "flow_opening": opening,
     }
 
 
@@ -380,41 +336,6 @@ def put_volume_console(novel_id: str, volume: str, body: VolumeConsoleIn, svc: S
     return {"ok": True}
 
 
-# 卷纲的"让 AI 提方向"：提方向 -> 选一个（写一份卷纲草稿）-> 采纳／拒绝。草稿和方向从 /suggestions 现算
-_OUTLINE_PLAN = "/novels/{novel_id}/volumes/{volume}/outline"
-
-
-@router.post(_OUTLINE_PLAN + "/directions")
-def propose_outline_directions(novel_id: str, volume: str, svc: Svc):
-    """让 AI 给这一卷的卷纲提三个方向，返回 {directions}；卷纲正在问答中 400。可能耗时几十秒。"""
-    return svc.plan_volume_directions(novel_id, volume)
-
-
-@router.post(_OUTLINE_PLAN + "/directions/clear")
-def clear_outline_directions(novel_id: str, volume: str, svc: Svc):
-    """ "都不要，我自己写"。"""
-    svc.clear_volume_directions(novel_id, volume)
-    return {"ok": True}
-
-
-@router.post(_OUTLINE_PLAN + "/propose")
-def propose_outline(novel_id: str, volume: str, body: PickIn, svc: Svc):
-    """选定一个方向，AI 写一份卷纲草稿存起来（不落卷纲），返回 {proposal}。可能耗时几十秒。"""
-    return svc.plan_volume_outline(novel_id, volume, body.index)
-
-
-@router.post(_OUTLINE_PLAN + "/accept")
-def accept_outline(novel_id: str, volume: str, svc: Svc):
-    """采纳卷纲草稿：落卷纲、放建议节拍，返回 {change_id, beat_ids}；已经没有草稿 400。"""
-    return svc.accept_outline(novel_id, volume)
-
-
-@router.post(_OUTLINE_PLAN + "/reject")
-def reject_outline(novel_id: str, volume: str, svc: Svc):
-    svc.reject_outline(novel_id, volume)
-    return {"ok": True}
-
-
 # ---- 故事卡 ----
 
 _CARDS = "/novels/{novel_id}/volumes/{volume}/cards"
@@ -427,7 +348,7 @@ def list_cards(novel_id: str, volume: str, svc: Svc):
 
 @router.get("/novels/{novel_id}/volumes/{volume}/suggestions")
 def list_suggestions(novel_id: str, volume: str, svc: Svc):
-    """聊天里的建议项：待采纳的卡、AI 提的方向、写好等采纳的卷纲（形状见 overview.suggestion_feed）。
+    """聊天里的建议项：待采纳的卡、等确认的新线（形状见 overview.suggestion_feed）。
     卡页的聊天只显示这张卡自己的，由前端过滤。"""
     return overview.suggestion_feed(svc.root, novel_id, volume)
 
@@ -491,38 +412,6 @@ def put_card_console(novel_id: str, volume: str, card_id: str, body: CardConsole
     if new_body is not None:
         _user_write(svc, novel_id, refs.card_ref(card_id), new_body)
     svc.accept_if_edited(novel_id, volume, card_id, body.model_dump(exclude_unset=True))
-    return {"ok": True}
-
-
-@router.post(_CARDS + "/{card_id}/merge-check")
-def review_card(novel_id: str, volume: str, card_id: str, svc: Svc):
-    """并入正文前的检查：{review_on, items, ai_error}（形状见 merge.check_card）。只提示，不拦。"""
-    svc.ensure_not_writing(novel_id, volume, card_id)
-    return merge.check_card(svc, novel_id, volume, card_id)
-
-
-@router.post(_CARDS + "/{card_id}/review/seed")
-def add_review_seed(novel_id: str, volume: str, card_id: str, body: FoundSeedIn, svc: Svc):
-    """审核清单的「记成伏笔」。"""
-    plan.read_card(svc.root, novel_id, card_id, volume=volume)
-    if body.chapter_id is not None:
-        plan.read_card_chapter(svc.root, novel_id, card_id, body.chapter_id, volume=volume)
-    seed_id = seeds.add_found(svc.root, novel_id, body.what, body.chapter_id, planted=body.planted)
-    return {"ok": True, "seed_id": seed_id}
-
-
-@router.post(_CARDS + "/{card_id}/review/insert-card")
-def insert_review_card(novel_id: str, volume: str, card_id: str, body: InsertCardIn, svc: Svc):
-    """审核清单的「补一张故事卡」：建一张插在这张卡前面的建议卡并拆章，返回 {card_id, ref, change_id, title, note, chapters}。
-    可能耗时几十秒。"""
-    return svc.insert_card_before(novel_id, volume, card_id, title=body.title, story=body.story)
-
-
-@router.post(_CARDS + "/{card_id}/merge")
-def merge_card(novel_id: str, volume: str, card_id: str, svc: Svc):
-    """作者看过检查后并入正文（卡状态设成已并入正文）。这是唯一能设成已并入的入口。"""
-    svc.ensure_not_writing(novel_id, volume, card_id)
-    merge.merge_card(svc, novel_id, volume, card_id)
     return {"ok": True}
 
 
@@ -603,24 +492,6 @@ def generate_plan(novel_id: str, volume: str, card_id: str, svc: Svc, body: Plan
 def get_plan_status(novel_id: str, card_id: str, svc: Svc):
     """这张卡的规划被校验打回、正在重问第几次（前端等待提示轮询）；没有进行中的重问是 {retry: 0}。"""
     return {"retry": svc.plan_retry(novel_id, card_id)}
-
-
-@router.post(_CARDS + "/{card_id}/directions", dependencies=Writable)
-def propose_card_directions(novel_id: str, volume: str, card_id: str, svc: Svc):
-    """让 AI 给这张还没有章的卡提三个方向，返回 {directions, beats}（beats 是节拍表为空时顺带建议的节拍，不落库）；已经有章 400。"""
-    return svc.plan_card_directions(novel_id, volume, card_id)
-
-
-@router.post(_CARDS + "/{card_id}/directions/pick", dependencies=Writable)
-def pick_card_direction(novel_id: str, volume: str, card_id: str, body: PickIn, svc: Svc):
-    """选定一个方向，按它规划章表（结果是待采纳的建议卡），返回 {chapters, summary}。"""
-    return svc.plan_card_with_direction(novel_id, volume, card_id, body.index)
-
-
-@router.post(_CARDS + "/{card_id}/directions/clear", dependencies=Writable)
-def clear_card_directions(novel_id: str, volume: str, card_id: str, svc: Svc):
-    svc.clear_card_directions(novel_id, volume, card_id)
-    return {"ok": True}
 
 
 @router.put(_CARDS + "/{card_id}/endpoint", dependencies=Writable + UserEdit)

@@ -17,6 +17,7 @@ from novel_platform.storage import (
     novels,
     plan,
     state,
+    upgrades,
 )
 from novel_platform.storage.models import (
     AuthorMarks,
@@ -79,7 +80,7 @@ def test_tables_and_schema_version(tmp_path, nid):
             "author_marks",
             "seen_chapters",
         } <= tables
-        assert s.scalar(text("SELECT version FROM schema_info")) == 27 + len(db._UPGRADES)
+        assert s.scalar(text("SELECT version FROM schema_info")) == 27 + len(upgrades.STEPS)
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
 
 
@@ -102,8 +103,8 @@ def test_foreign_key_cascade_and_integrity(tmp_path, nid, vol):
         with pytest.raises(Exception, match="FOREIGN KEY"):
             s.execute(
                 text(
-                    "INSERT INTO cards (id, volume_id, position, slot, status, source, created, body, updated_at) "
-                    "VALUES ('zzz', 'nope', 1, '', '', '', '', '', '')"
+                    "INSERT INTO cards (id, volume_id, position, slot, source, created, body, updated_at) "
+                    "VALUES ('zzz', 'nope', 1, '', '', '', '', '')"
                 )
             )
 
@@ -380,17 +381,12 @@ def test_models_have_the_documented_columns():
         "tone",
         "line_ids",
         "touched",
-        "outline_directions",
-        "outline_proposal",
-        "steps_done",
     ]
     assert [c.name for c in Card.__table__.columns] == [
         "id",
         "volume_id",
         "position",
         "slot",
-        "status",
-        "was_merged",
         "source",
         "created",
         "body",
@@ -407,11 +403,9 @@ def test_models_have_the_documented_columns():
         "questions",
         "touched",
         "candidate_lines",
-        "directions",
         "planned_at",
         "rejected_lines",
         "planned_inputs",
-        "released_beats",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",
@@ -425,7 +419,6 @@ def test_models_have_the_documented_columns():
         "line_serial",
         "genres",
         "pitch_step",
-        "review_on",
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]

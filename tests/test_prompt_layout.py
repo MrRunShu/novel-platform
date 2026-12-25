@@ -23,7 +23,6 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 from langchain_core.outputs import ChatGenerationChunk
 
 from novel_platform.chat import compress, memory
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.llm import client, context
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
@@ -31,7 +30,7 @@ from novel_platform.llm.parsing import parse_guide
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
 from novel_platform.skills.retrieve import with_skills
-from novel_platform.storage import beats, docs, novels, plan, state
+from novel_platform.storage import docs, novels, plan, state
 
 GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 QUESTION = {"id": "q", "header": "走向", "question": "怎么收？", "options": [], "multi": False}
@@ -383,7 +382,7 @@ def test_a_stop_after_the_message_was_filled_records_the_filled_message(tmp_path
     svc, nid, _ = make(tmp_path, [])
     scope = f"volume:{plan.first_volume(svc.root, nid)}"
     sid = chat_session(svc, nid, scope)
-    page = Page(scope)
+    page = scope
     message = svc.chat._human_message(nid, page, "你好", None, None, [])
     reply = RunningReply()
     reply.human = message
@@ -504,10 +503,9 @@ def _pages(svc, nid) -> dict:
     volume = plan.first_volume(svc.root, nid)
     card = plan.add_card(svc.root, nid, plan.new_card_id(svc.root, nid), "", "# 卡\n\n## 核心\n有", volume=volume)
     return {
-        "世界观页": Page("world"),
-        "整卷页": Page(f"volume:{volume}"),
-        "新故事卡页": Page(f"volume:{volume}", new_card=True),
-        "故事卡页": Page(f"card:{card['id']}"),
+        "世界观页": "world",
+        "整卷页": f"volume:{volume}",
+        "故事卡页": f"card:{card['id']}",
     }
 
 
@@ -519,14 +517,12 @@ def _described(tools) -> list[tuple]:
 def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descriptions(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     built = {
-        name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, deduce)))
+        name: build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))
         for name, page in _pages(svc, nid).items()
-        for deduce in (False, True)
     }
     first, *rest = (_described(tools) for tools in built.values())
     assert all(each == first for each in rest)
     described = dict((name, text) for name, text, _ in first)
-    assert described["create_card"].endswith("只在新故事卡页能用。")
     assert described["set_book"].endswith("只在世界观页能用。")
     assert not described["read_content"].endswith("能用。")  # 不受限的不加
 
@@ -536,14 +532,10 @@ def test_a_tool_called_on_the_wrong_page_does_nothing_and_says_so(tmp_path):
     pages = _pages(svc, nid)
     volume = plan.first_volume(svc.root, nid)
     on_world = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["世界观页"]))}
-    cards_before = plan.read_cards(svc.root, nid, volume=volume)
-    text, events = on_world["create_card"].func(state={"messages": []}, outline="# 新卡\n\n## 核心\n有")
-    assert text.startswith("失败，库里什么都没改：这个页面用不了 create_card：只在新故事卡页能用。")
+    text, events = on_world["set_volume_notes"].func(tone="热血")
+    assert text.startswith("失败，库里什么都没改：这个页面用不了 set_volume_notes：只在整卷页能用。")
     assert "不要再调它" in text and events == []
-    assert plan.read_cards(svc.root, nid, volume=volume) == cards_before
-    text, events = on_world["propose_beats"].func(answers="三段")
-    assert text.startswith("失败，库里什么都没改：这个页面用不了 propose_beats") and events == []
-    assert beats.list_beats(svc.root, nid, volume) == []
+    assert plan.read_volume_console(svc.root, nid, volume)["tone"] == ""
     on_card = {t.name: t for t in build_tools(svc.chat._tool_context(nid, pages["故事卡页"]))}
     text, _ = on_card["set_book"].func(title="不该改")
     assert text.startswith("失败，库里什么都没改：这个页面用不了 set_book")

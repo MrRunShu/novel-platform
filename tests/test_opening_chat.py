@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 from conftest import (
+    volume_page,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -201,7 +202,7 @@ def test_opening_stop_keeps_the_progress_and_the_next_sentence_goes_on(tmp_path,
     thread.join(5)
     assert names(got)[-2:] == ["stopped", "done"]
     fake.gate.set()  # 被停掉的那次这时才醒过来：它做的事不许留下
-    assert svc.pending_flow(nid, "world") == {"pending": False}  # 流程在节点中间，不在暂停点上；这一查也等它走完
+    assert svc.pending_flow(nid) == {"pending": False}  # 流程在节点中间，不在暂停点上；这一查也等它走完
     assert not svc.chat.is_busy(nid, sid)
 
     if during == "respond":
@@ -214,7 +215,7 @@ def test_opening_stop_keeps_the_progress_and_the_next_sentence_goes_on(tmp_path,
     else:
         events = send(svc, nid, "可以")
         assert "error" not in names(events) and spoken(events) == SAVE_HINT
-        assert svc.pending_flow(nid, "world")["kind"] == "review"  # 续跑把被停的起草补完了
+        assert svc.pending_flow(nid)["kind"] == "review"  # 续跑把被停的起草补完了
     kinds = [m.get("event") or m["role"] for m in svc.chat.history(nid, sid)["messages"]]
     assert kinds[:3] == ["user", "stopped", "user"]  # 停止记下了，作者的话在它前面
 
@@ -230,7 +231,7 @@ def test_opening_stop_does_not_leave_the_stopped_reply_writing_into_the_flow(tmp
     svc.chat.stop(nid, sid)
     thread.join(5)
     fake.gate.set()
-    svc.pending_flow(nid, "world")  # 等被停掉的那次走完
+    svc.pending_flow(nid)  # 等被停掉的那次走完
     assert len(fake.seen) == 1  # 它醒来后想接着起草，被掐断了，没有第二次模型调用
     assert state.world_done(svc.root, nid) == [] and doc_text(svc, nid, "总纲") == ""
 
@@ -242,7 +243,7 @@ def test_opening_error_a_retry_counts_once_and_keeps_one_user_message(tmp_path):
     svc, nid, fake = make(tmp_path, [RuntimeError("断了"), FOLLOW])
     failed = send(svc, nid, "玄幻")
     assert names(failed) == ["error"] and "断了" in of(failed, "error")[0]["message"]
-    assert svc.pending_flow(nid, "world")["kind"] == "error"  # 进度还在原地
+    assert svc.pending_flow(nid)["kind"] == "error"  # 进度还在原地
     retried = send(svc, nid, "玄幻", retry=True)
     assert names(retried) == ["token", "step", "done"] and of(retried, "step")[0]["followups"] == 1
     assert len(fake.seen) == 2  # 失败一次、重试一次
@@ -318,8 +319,6 @@ def test_the_step_route_validates_the_move_and_only_works_while_opening(tmp_path
     with client.stream("POST", url, json={"move": "skip_step"}) as response:
         assert response.status_code == 200
         assert [n for n, _ in _sse(response)] == ["token", "step", "done"]
-    deduce = _sid(client, nid, deduce=True)
-    assert client.post(f"/api/novels/{nid}/chat/{deduce}/step", json={"move": "save"}).status_code == 400
     leave_opening(svc, nid)
     assert client.post(url, json={"move": "skip_step"}).status_code == 400
 
@@ -341,7 +340,7 @@ def test_a_reply_that_is_still_running_blocks_the_next_sentence(tmp_path):
 # ---- 没有问题卡 ----
 
 
-def test_no_question_card_on_the_world_page_but_the_deduce_chat_still_gets_it(tmp_path):
+def test_no_question_card_on_the_world_page_but_the_volume_page_gets_it(tmp_path):
     svc, nid, fake = make_plain_chat(
         tmp_path, [ai_message("", ASK_QUESTION), ai_message("好"), ai_message("", ASK_QUESTION)]
     )
@@ -349,8 +348,8 @@ def test_no_question_card_on_the_world_page_but_the_deduce_chat_still_gets_it(tm
     assert "card" not in names(events) and spoken(events) == "好"
     [result] = [m.content for m in fake.seen[-1] if m.type == "tool"]
     assert "用不了问题卡" in result and result.startswith("失败，库里什么都没改：")
-    deduce = plain_say(svc, nid, deduce=True)
-    assert names(deduce)[-2:] == ["card", "done"]
+    on_volume = plain_say(svc, nid, scope=volume_page(svc, nid))
+    assert names(on_volume)[-2:] == ["card", "done"]
 
 
 # ---- 总览 ----
@@ -405,7 +404,7 @@ def test_opening_typed_ok_ignores_trailing_punctuation_and_case(tmp_path):
         events = send(svc, nid, word)
         assert names(events) == ["token", "done"] and spoken(events) == SAVE_HINT
     assert len(fake.seen) == 2  # 没调过模型
-    paused = svc.pending_flow(nid, "world")
+    paused = svc.pending_flow(nid)
     assert paused["kind"] == "review" and paused["can_revise"] is True  # 改稿次数没耗
 
 
@@ -427,18 +426,17 @@ def test_opening_quote_modifier_and_notes_go_in_front_of_the_answer(tmp_path):
 
 def test_opening_legacy_old_question_cards_are_hidden_only_in_the_opening_world_chat(tmp_path, monkeypatch):
     from novel_platform.chat import agent
-    from novel_platform.storage import plan
 
     svc, nid, _ = make_plain_chat(tmp_path, [ai_message("", ASK_QUESTION)] * 3)
-    world = svc.chat.create_session(nid, deduce=False, started_on="world")["id"]
-    deduce = svc.chat.create_session(nid, deduce=True, started_on="world")["id"]
-    volume = f"volume:{plan.first_volume(svc.root, nid)}"
+    world = svc.chat.create_session(nid, started_on="world")["id"]
+    volume = volume_page(svc, nid)
+    elsewhere = svc.chat.create_session(nid, started_on=volume)["id"]
     list(svc.chat.send(nid, world, volume, "问我"))  # 老版本里世界观页的会话弹过问题卡
-    list(svc.chat.send(nid, deduce, "world", "问我"))
+    list(svc.chat.send(nid, elsewhere, volume, "问我"))
     assert svc.chat.history(nid, world)["pending"] is not None
     monkeypatch.setattr(agent, "is_opening", lambda *a: True)
     assert svc.chat.history(nid, world)["pending"] is None
-    assert svc.chat.history(nid, deduce)["pending"] is not None  # 推演照旧
+    assert svc.chat.history(nid, elsewhere)["pending"] is not None  # 别的页面开的照旧
 
 
 def test_opening_legacy_a_book_with_settings_but_no_records_does_not_start_over(tmp_path):

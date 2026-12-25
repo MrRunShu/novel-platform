@@ -31,7 +31,6 @@ _POSITIONS = {
     "volumes": None,
     "factions": None,
     "cards": "volume_id",
-    "beats": "volume_id",
     "chapters": "card_id",
     "shifts": "card_id",
     "units": "card_id",
@@ -45,7 +44,7 @@ _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 _VIEW_ONLY = {"seen_chapters"}  # 只记“看过”，不算挂在章、卡下面的东西
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
 _CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
-_CARD_WITH_BODY = ("status", "pending", "snapshot", "people")
+_CARD_WITH_BODY = ("pending", "snapshot", "people")
 _ROWS_WITH_BODY = ("line_records", "resource_changes", "seeds", "knowings")  # 带 chapter_id 的整行
 
 _CHANGED = "后来又改过"

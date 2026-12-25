@@ -5,9 +5,8 @@ from pathlib import Path
 
 from novel_platform.flow.view import flow_summary
 from novel_platform.llm.context import first_sentence
-from novel_platform.llm.parsing import OUTLINE_FIRST_SECTION
 from novel_platform.next_step import is_opening, next_step, undone_steps, world_steps_done
-from novel_platform.storage import cardplan, changes, docs, lines, novels, outline_plan, plan, refs, resources, state
+from novel_platform.storage import cardplan, changes, docs, lines, novels, plan, refs, resources, state
 
 RECENT_CHANGES = 10
 RECENT_LINES = 3
@@ -42,14 +41,14 @@ def lines_block(root: Path, novel_id: str) -> dict:
     }
 
 
-def _progress(card: dict, written: int) -> str:
-    """卡的进度三态，规则只在这一处：
-    done         卡已并入正文（plan.MERGED）；
+def _progress(statuses: list[str]) -> str:
+    """卡的进度三态，按各章的状态现算，规则只在这一处：
+    done         有章，而且全写完了；
     not_started  没有任何写完或在写的章（只有待写章也算）；
-    working      其余：有章写完或在写、卡还是施工中。"""
-    if card["status"] == plan.MERGED:
-        return "done"
-    return "working" if written else "not_started"
+    working      其余。"""
+    if not any(status in plan.WRITTEN for status in statuses):
+        return "not_started"
+    return "done" if all(status == plan.DONE for status in statuses) else "working"
 
 
 def card_item(root: Path, novel_id: str, volume: str, card: dict) -> dict:
@@ -62,7 +61,7 @@ def card_item(root: Path, novel_id: str, volume: str, card: dict) -> dict:
         "partial_chapters": len(by_status[plan.PARTIAL]),
         "planned_chapters": len(by_status[plan.PLANNED]),
         "has_new": bool(by_status[plan.DONE] - state.get_seen(root, novel_id, card["id"])),
-        "progress": _progress(card, len(by_status[plan.DONE]) + len(by_status[plan.PARTIAL])),
+        "progress": _progress([c["status"] for c in chapters]),
     }
 
 
@@ -95,11 +94,8 @@ def suggestions(root: Path, novel_id: str, volume: str) -> list[dict]:
 
 def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
     """聊天里所有的建议项，从库现算：{kind, key, …}。kind 是 card（待采纳的卡，见 suggestions）、
-    directions（AI 提的三个方向，等作者选：{target: volume|card, card_id?, options}）、
-    outline（选定方向后写好的卷纲草稿，等作者采纳：{one_line, points, direction}）、
     lines（聊天里提的、已挂在某张卡上等作者确认的新线，一条线一项：{target: card, card_id, name, one_line: 作用}，key 是线 id）。
     key 在同一种 kind 里唯一。"""
-    waiting = outline_plan.volume_state(root, novel_id, volume)
     feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume)]
     for card in plan.read_cards(root, novel_id, volume=volume):
         for line in cardplan.pending_lines(root, novel_id, card["id"], volume=volume):
@@ -114,28 +110,13 @@ def suggestion_feed(root: Path, novel_id: str, volume: str) -> list[dict]:
                         "one_line": line["role"],
                     }
                 )
-    if options := waiting["directions"]:
-        feed.append({"kind": "directions", "key": volume, "target": "volume", "options": options})
-    for card_id, options in waiting["cards"].items():
-        feed.append({"kind": "directions", "key": card_id, "target": "card", "card_id": card_id, "options": options})
-    if proposal := waiting["proposal"]:
-        body = proposal["body"]
-        feed.append(
-            {
-                "kind": "outline",
-                "key": volume,
-                "one_line": first_sentence(plan.section_text(body, OUTLINE_FIRST_SECTION)),
-                "points": plan.section_titles(body),
-                "direction": proposal["direction"],
-            }
-        )
     return feed
 
 
 def _volume_status(has_outline: bool, cards: int, cards_writing: int) -> str:
     """书脊的三种状态：
     done    所有故事卡都完成，且至少有一张卡；
-    writing 还有施工中的卡；
+    writing 还有没写完的卡；
     empty   没有卷纲也没有任何故事卡（还没开始）；
     其余（有卷纲、还没有卡）算 writing：已经动手了，只是卡还没拆出来。"""
     if cards and not cards_writing:
@@ -148,7 +129,7 @@ def _volume_status(has_outline: bool, cards: int, cards_writing: int) -> str:
 def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
     cards = card_items(root, novel_id, volume["id"])
     has_outline = docs.has_content(plan.read_outline(root, novel_id, volume=volume["id"]))
-    cards_done = sum(1 for c in cards if c["status"] == plan.MERGED)
+    cards_done = sum(1 for c in cards if c["progress"] == "done")
     cards_writing = len(cards) - cards_done
     return {
         **volume,

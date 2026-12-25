@@ -49,7 +49,6 @@ export default {
     planKey: { type: String, default: "" }, // 变了就是规划被换了（重新规划、拒绝还原）：开着"AI 的规划"就重取
     canReplan: Boolean, // 章表能重新规划：规划之后设定改过的提示旁才放"重新规划"
     onFocusMode: Function, // 给了就在右上多一个"聚焦模式"（只有卡）
-    empty: Boolean, // 还没有内容（空卡）：大字和终点的位置换成 empty 插槽（"让 AI 提几个方向"），下面的"我的想法"等照旧
   },
   emits: ["saved", "open-lines", "open-text", "replan"],
   setup(props, { emit }) {
@@ -253,24 +252,20 @@ export default {
       <div class="block__bar">
         <span class="block__label">{{ text.kicker }}</span>
         <span class="block__actions" @dblclick.stop>
-          <slot name="actions" />
           <button v-if="onFocusMode" type="button" class="soft-btn soft-btn--bold" :title="CONSOLE.focusTip" @click="onFocusMode">{{ CONSOLE.focus }}</button>
           <button type="button" class="soft-btn soft-btn--bold" @click="quote">{{ CONSOLE.quote }}</button>
         </span>
       </div>
 
-      <div v-if="empty" @dblclick.stop><slot name="empty" /></div>
-      <template v-else>
-        <div class="console__big-row">
-          <InPlaceText class="console__big" :value="big" :label="kind === 'card' ? CONSOLE.coreAria : CONSOLE.toneAria"
-                       :placeholder="kind === 'card' ? CONSOLE.coreHolder : CONSOLE.toneHolder" :save="saveBig" />
-          <button type="button" class="console__big-enter" :aria-label="text.openText" :title="text.openText" @click.stop="$emit('open-text')" @dblclick.stop>›</button>
-        </div>
-        <div v-if="endpoint !== null" class="console__end">
-          <span class="console__end-k">{{ CONSOLE.endpoint }}</span>
-          <InPlaceText class="console__end-v" :value="endpoint" :label="CONSOLE.endpointAria" :placeholder="CONSOLE.endpointHolder" :save="saveEndpoint" />
-        </div>
-      </template>
+      <div class="console__big-row">
+        <InPlaceText class="console__big" :value="big" :label="kind === 'card' ? CONSOLE.coreAria : CONSOLE.toneAria"
+                     :placeholder="kind === 'card' ? CONSOLE.coreHolder : CONSOLE.toneHolder" :save="saveBig" />
+        <button type="button" class="console__big-enter" :aria-label="text.openText" :title="text.openText" @click.stop="$emit('open-text')" @dblclick.stop>›</button>
+      </div>
+      <div v-if="endpoint !== null" class="console__end">
+        <span class="console__end-k">{{ CONSOLE.endpoint }}</span>
+        <InPlaceText class="console__end-v" :value="endpoint" :label="CONSOLE.endpointAria" :placeholder="CONSOLE.endpointHolder" :save="saveEndpoint" />
+      </div>
 
       <div class="console__caps" role="group" :aria-label="text.kicker" @dblclick.stop>
         <button v-for="c in caps" :key="c.id" type="button" class="console__cap" :class="{ 'console__cap--on': c.on }" :aria-pressed="c.on" @click="pick(c.id)">

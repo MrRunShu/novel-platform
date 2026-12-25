@@ -6,7 +6,7 @@ import logging
 import pytest
 from conftest import FakeChat
 from test_flow_graph import SAVE, reply
-from test_service_flow import ANSWER_IDEA, REAL_GUIDE, WORLD
+from test_service_flow import ANSWER_IDEA, REAL_GUIDE
 
 from novel_platform.llm.parsing import parse_draft, split_extras
 from novel_platform.service import Service
@@ -54,9 +54,9 @@ def book(tmp_path, responses=()):
 
 
 def run_step(svc, nid, step):
-    svc.start_flow(nid, WORLD, [step])
-    svc.reply_flow(nid, WORLD, ANSWER_IDEA)
-    return svc.reply_flow(nid, WORLD, SAVE)
+    svc.start_flow(nid, [step])
+    svc.reply_flow(nid, ANSWER_IDEA)
+    return svc.reply_flow(nid, SAVE)
 
 
 def roland(svc, nid):

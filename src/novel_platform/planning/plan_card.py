@@ -1,7 +1,7 @@
 """AI 把一张故事卡拆成故事单元和章表（章、终点、涉及的线、人物状态变化、资源变化、新线候选）。
 
-新建卡（planning/new_card，卡还没落库）和对已有卡重新规划（Service.plan_card_chapters）共用 request_plan：
-拼输入、调模型、名字对成 id 都只在这里做一遍。plan_existing_card 再加上"有写好的章就拒绝"、落库和记一条改动记录。
+request_plan 拼输入、调模型、名字对成 id；plan_existing_card（Service.plan_card_chapters 走这里）再加上"有写好的章就拒绝"、
+落库和记一条改动记录。
 """
 
 import logging
@@ -97,15 +97,9 @@ def line_library(root: Path, novel_id: str, *, for_update: bool = False) -> tupl
 
 
 def _library_of(
-    root: Path,
-    novel_id: str,
-    all_lines: list[dict],
-    *,
-    for_update: bool = False,
-    before: tuple[int, int, int] | None = None,
+    root: Path, novel_id: str, all_lines: list[dict], *, for_update: bool = False
 ) -> tuple[list[dict], dict[str, str]]:
-    """line_library 的本体：线列表（lines.list_lines 的结果）由调用方给，要同时用线列表做别的事时只查一次。
-    before 给了就只留位置在它之前的记录（没记位置的照留）。"""
+    """line_library 的本体：线列表（lines.list_lines 的结果）由调用方给，要同时用线列表做别的事时只查一次。"""
     confirmed = [line for line in all_lines if line["state"] == "" and not (for_update and line["is_reference"])]
     library = []
     for line in confirmed:
@@ -120,7 +114,6 @@ def _library_of(
             }
             for r in lines.read_line(root, novel_id, line["id"])["records"]
             if r["state"] == ""
-            and (not before or not r["vol_no"] or lines.precedes((r["vol_no"], r["card_no"], r["chap_no"]), before))
         ]
         library.append(
             {
@@ -155,7 +148,7 @@ STORY_ACTUAL_MAX = 300  # 写了章的卡，各章摘要合起来的上限；平
 
 
 def card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
-    """一张卡给规划、并入检查看的概要：写完的章有摘要就让每章各占一份预算（按句子边界截）、按章序拼成实际概要，
+    """一张卡给规划看的概要：写完的章有摘要就让每章各占一份预算（按句子边界截）、按章序拼成实际概要，
     没写章的卡用计划里的故事介绍。"""
     summaries = plan.done_summaries(root, novel_id, card["id"], volume=volume)
     if not summaries:
@@ -165,11 +158,11 @@ def card_story(root: Path, novel_id: str, volume: str, card: dict) -> str:
     return "".join(p if p[-1] in "。！？!?…" else p + "。" for p in parts if p)
 
 
-def earlier_context(root: Path, novel_id: str, volume: str, *, card_id: str | None = None, slot: str = "") -> dict:
+def earlier_context(root: Path, novel_id: str, volume: str, *, card_id: str) -> dict:
     """规划这张卡时它前面的内容：{prev_end, earlier_cards}。前面的卡是同卷里排在它前面的、已认可的卡，概要见 card_story；
     prev_end 是其中最近一张的终点，同卷没有就取前面各卷里最后一张已认可的卡的终点，都没有是空串。
-    卡还没落库（新建卡）时不给 card_id，给它要放的位置 slot。earlier_cards 是 [{title, story, endpoint}]。"""
-    before = plan.approved_cards_before(root, novel_id, volume, card_id=card_id, slot=slot)
+    earlier_cards 是 [{title, story, endpoint}]。"""
+    before = plan.approved_cards_before(root, novel_id, volume, card_id=card_id)
     earlier = [
         {
             "title": c["title"],
@@ -266,31 +259,25 @@ def request_plan(
     model: BaseChatModel,
     *,
     card_body: str,
-    card_id: str | None = None,
-    idea: str = "",
+    card_id: str,
     prev_end: str = "",
     earlier_cards: list = (),
     chapter_count: int | None = None,
-    direction: str = "",
     opinion: str = "",
     existing: list[dict] = (),
     on_retry: Callable[[int], None] | None = None,
-    before_id: str | None = None,
 ) -> dict:
     """调一次规划模型，返回 parse_card_plan 的结果（名字已对成 id；不合格当格式错误重问，最多再问 2 次），
     另带 planned_inputs（这次规划看到的输入指纹，交给 replace_plan 存）。不写盘。
-    卡纲上看得到的就是输入：card_id 给了（已有的卡）就连卡上的想法、对应的人物、挂的线、已回答的问题一起带上；
-    idea 是调用方另有的（新建卡时作者在聊天里说的原话），有就代替卡上的。
-    prev_end、earlier_cards 由调用方用 earlier_context 算。direction 是作者选定的方向（"标题：说明"），和 idea 分开传；opinion 是作者对这次规划的意见（原话，不经改写，不存进卡）。
+    卡纲上看得到的就是输入：卡上的想法、对应的人物、挂的线、已回答的问题一起带上。
+    prev_end、earlier_cards 由调用方用 earlier_context 算。opinion 是作者对这次规划的意见（原话，不经改写，不存进卡）。
     existing 是重新规划时这张卡现有的待写章（plan.read_card_chapters 的结果，每章再加 source、shifts、resources，见 plan_existing_card）：给了就让模型看到它们，由模型决定沿用、改写还是重排
-    （结果里的章见 parse_card_plan）；不给（新建卡）就和以前一样整体规划。on_retry 见 llm.client.ask。
-    before_id 是新卡要插在它前面的卡：它和它之后的线记录、伏笔不给模型看。"""
+    （结果里的章见 parse_card_plan）；不给（卡上还没有章）就整体规划。on_retry 见 llm.client.ask。"""
     book = roster(root, novel_id, categories)
     all_lines = lines.list_lines(root, novel_id)
-    before = lines.card_start(root, novel_id, before_id) if before_id else None
-    library, confirmed = _library_of(root, novel_id, all_lines, before=before)
+    library, confirmed = _library_of(root, novel_id, all_lines)
     main_line = main_line_name(all_lines)
-    unclosed = seeds.unclosed_seeds(root, novel_id, before=before)
+    unclosed = seeds.unclosed_seeds(root, novel_id)
     ledger_material = _ledger_material(root, novel_id, all_lines, {c["id"] for c in existing})
     engine = docs.find_by_name(root, novel_id, ENGINE_DOC, categories)
     stored = plan.read_planning_inputs(root, novel_id, volume, card_id)
@@ -305,11 +292,10 @@ def request_plan(
     }
     by_id = {e["ref"].partition(":")[2]: e["label"] for e in book["people"]}
     line_names = {line_id: name for name, line_id in confirmed.items()}
-    effective_idea = idea or stored["idea"]
     labels = {e["ref"]: e["label"] for e in [*book["settings"], *book["people"]]}
     text = context.plan_chapters_input(
         card_body=card_body,
-        idea=effective_idea,
+        idea=stored["idea"],
         answers=[{"question": q["q"], "answer": q["a"]} for q in stored["questions"] if q["a"].strip()],
         outline=plan.read_outline(root, novel_id, volume=volume),
         tone=stored["tone"],
@@ -321,7 +307,6 @@ def request_plan(
         prev_end=prev_end,
         earlier_cards=list(earlier_cards),
         chapter_count=chapter_count,
-        direction=direction,
         opinion=opinion,
         rejected_lines=stored["rejected_lines"],
         existing_chapters=[
@@ -337,7 +322,7 @@ def request_plan(
     query = make_query(
         TASK_SPLIT_CARD,
         genres=novels.get_meta(root, novel_id)["genres"],
-        fields=[("这张卡", card_body), ("作者的想法", effective_idea), ("方向", direction), ("作者的意见", opinion)],
+        fields=[("这张卡", card_body), ("作者的想法", stored["idea"]), ("作者的意见", opinion)],
     )
     text = with_skills(text, query=query)
     result = ask(
@@ -350,10 +335,10 @@ def request_plan(
         system=_system_prompt(chapter_count, with_existing=bool(existing)),
         on_retry=on_retry,
     )
-    # 指纹只算存在卡上的输入（别处带进来的话不在卡上，算进去落库后就永远"对不上"）
+    # 指纹只算存在卡上的输入（作者的意见不在卡上，算进去落库后就永远"对不上"）
     result["planned_inputs"] = plan.planning_fingerprint(
         body=card_body,
-        idea=effective_idea,
+        idea=stored["idea"],
         questions=stored["questions"],
         attached_lines=stored["attached_lines"],
         people=stored["people"],
@@ -394,7 +379,6 @@ def plan_existing_card(
     card_id: str,
     categories: dict[str, str],
     model: BaseChatModel,
-    direction: str = "",
     opinion: str = "",
     on_retry: Callable[[int], None] | None = None,
 ) -> dict:
@@ -424,7 +408,6 @@ def plan_existing_card(
         model,
         card_body=card["body"],
         card_id=card_id,
-        direction=direction,
         opinion=opinion,
         existing=existing,
         on_retry=on_retry,

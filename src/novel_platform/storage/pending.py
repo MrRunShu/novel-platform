@@ -1,4 +1,4 @@
-"""待确认的东西（线、线记录、资源、资源变化、节拍）的采纳与拒绝：id 全书唯一，所以前端只给 id，
+"""待确认的东西（线、线记录、资源、资源变化）的采纳与拒绝：id 全书唯一，所以前端只给 id，
 这里按"哪张表里有这个 id"分发给各自的模块。要加新一种待确认的东西，只在 _OWNERS 加一行。
 """
 
@@ -7,11 +7,11 @@ from pathlib import Path
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import beats, ids, lines, novels, proposals, resources
+from novel_platform.storage import ids, lines, novels, proposals, resources
 from novel_platform.storage.models import Line, LineRecord
 
 # 模块 -> 它管的表；模块要有 accept、reject 两个函数
-_OWNERS = {lines: (Line, LineRecord), resources: resources.PENDING_MODELS, beats: beats.PENDING_MODELS}
+_OWNERS = {lines: (Line, LineRecord), resources: resources.PENDING_MODELS}
 
 
 def _owner(root: Path, novel_id: str, obj_id: str):

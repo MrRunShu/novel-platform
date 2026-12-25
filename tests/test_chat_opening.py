@@ -11,7 +11,6 @@ from conftest import (
 )
 
 from novel_platform import overview
-from novel_platform.chat.agent import Page
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
@@ -47,9 +46,8 @@ def said_of(fake) -> str:
     return [m.content for m in fake.seen[-1] if m.type == "human"][-1]
 
 
-def tools_of(svc, nid, scope="world", deduce=False):
-    page = Page(scope)
-    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, deduce)))}
+def tools_of(svc, nid, scope="world"):
+    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, scope, svc.chat._mode(nid, scope)))}
 
 
 def add_card(svc, nid):
@@ -95,7 +93,7 @@ def test_a_book_with_volume_content_is_never_opening(tmp_path, written):
     assert "## 开书要用的材料" not in said_of(fake)
 
 
-def test_deduce_sessions_and_other_pages_do_not_enter_the_opening(tmp_path):
+def test_other_pages_do_not_enter_the_opening(tmp_path):
     svc, nid, fake = make(tmp_path)
     volume = plan.first_volume(svc.root, nid)
     assert not OPENING_TOOLS & set(tools_of(svc, nid, f"volume:{volume}"))

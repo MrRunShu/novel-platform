@@ -3,11 +3,12 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from conftest import make_service
+from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, chat_session, leave_opening, make_service
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.storage import plan, state
+from novel_platform.service import Service
+from novel_platform.storage import novels, plan, state
 
 
 @pytest.fixture
@@ -94,3 +95,72 @@ def test_unknown_or_malformed_book_is_a_clear_error(app):
     _, client = app
     assert enter(client, "0" * 32).status_code == 404
     assert enter(client, "NOT-VALID").status_code == 400
+
+
+# ---- 一卷都没有的书 ----
+
+
+def zero_volume_app(tmp_path):
+    svc = Service(tmp_path, lambda: FakeToolChat(script=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    client = TestClient(create_app(svc))
+    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
+    return svc, client, nid
+
+
+@pytest.mark.no_auto_volume
+def test_new_book_no_volume(tmp_path):
+    svc, client, nid = zero_volume_app(tmp_path)
+    assert client.get(f"/api/novels/{nid}/volumes").json() == []
+
+
+@pytest.mark.no_auto_volume
+def test_overview_no_volume_suggests_creating_the_first_volume(tmp_path):
+    svc, client, nid = zero_volume_app(tmp_path)
+    leave_opening(svc, nid)
+    got = client.get(f"/api/novels/{nid}/overview")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["next"]["text"] == "还没有卷，先新建第一卷"
+    assert body["next"]["primary"] == {"label": "新建并进入", "action": "goto", "target": f"#/n/{nid}/enter-volume"}
+    assert body["volumes"] == []
+
+
+@pytest.mark.no_auto_volume
+def test_opening_done_no_volume_points_to_creating_the_first_volume(tmp_path):
+    svc, client, nid = zero_volume_app(tmp_path)
+    session = chat_session(svc, nid, "world")
+    events = list(svc.chat.step(nid, session, "skip_step"))  # GUIDE 只有一站：跳过它就开完书
+    assert [e for e in events if e["event"] == "error"] == []
+    step = [e["data"] for e in events if e["event"] == "step"][-1]
+    assert step["phase"] == "done"
+    assert step["next"]["primary"] == {
+        "label": "新建第一卷并进入", "action": "goto", "target": f"#/n/{nid}/enter-volume"
+    }  # fmt: skip
+    assert step["next"]["text"] == "世界观补完了，现在新建第一卷并进入吗？"
+
+    other = client.post("/api/novels", json={"title": "另一本"}).json()["novel_id"]
+    svc.start_flow(other, ["s1"])
+    out = svc.reply_flow(other, {"action": "skip_step"})
+    assert out["next"] == client.get(f"/api/novels/{other}/overview").json()["next"]
+    assert out["next"]["text"] == "还没有卷，先新建第一卷"
+
+
+@pytest.mark.no_auto_volume
+def test_delete_no_volume_book(tmp_path):
+    svc, client, nid = zero_volume_app(tmp_path)
+    assert client.delete(f"/api/novels/{nid}").status_code == 200
+    assert nid not in [b["id"] for b in client.get("/api/novels").json()]
+
+
+def test_auto_first_volume_switch_gives_new_books_one_volume(tmp_path):
+    svc = Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    assert len(plan.list_volumes(tmp_path, svc.create_novel("书"))) == 1
+
+
+@pytest.mark.no_auto_volume
+def test_auto_first_volume_switch_off_and_old_books_keep_their_volume(tmp_path):
+    svc = Service(tmp_path, lambda: FakeChat(responses=[]), GUIDE, plan_guide=PLAN_GUIDE)
+    assert plan.list_volumes(tmp_path, svc.create_novel("书")) == []
+    old = novels.create(tmp_path, "旧书")  # 改动前建的书：建书时自带了第一卷
+    plan.create_volume(tmp_path, old)
+    assert len(plan.list_volumes(tmp_path, old)) == 1

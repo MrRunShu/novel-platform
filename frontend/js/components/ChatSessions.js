@@ -7,13 +7,13 @@ import { chatSessions, createSession, removeSession, renameSession, searchSessio
 import Icon from "./Icon.js";
 import RequestView from "./RequestView.js";
 
-// 聊天顶上的"当前对话名 ▾"和弹出的对话列表（盖在聊天上）：切换、新建对话/推演、改名、删除。
+// 聊天顶上的"当前对话名 ▾"和弹出的对话列表（盖在聊天上）：切换、新建对话、改名、删除。
 // 改名和删除确认都在行内：整行点击是切换，所以改名只靠悬停才出现的铅笔，删除确认不用原生弹窗。
 const SEARCH_WAIT = 250; // 停手这么久才搜
 const AROUND = 20; // 搜索结果里命中处前后各带几个字
 const NEW_MINUTES = 10;
 
-export const displayName = (s) => s.title || (s.deduce ? L.untitledDeduce : L.untitled);
+export const displayName = (s) => s.title || L.untitled;
 
 // "刚刚 · 在整卷页"、"昨天 · …"、"12-03 · 在世界观页"：时间用本地时区；started_on 是 world / volume:<卷id> / card:<卡id>
 export function whenText(session, now = new Date()) {
@@ -128,10 +128,10 @@ export default {
       showJobs.value = true;
     };
     let making = false; // 请求还没回来时再点不算：否则连点会建出两个
-    const make = async (deduce) => {
+    const make = async () => {
       if (making) return;
       making = true;
-      if (await attempt(() => createSession(props.novelId, { deduce, startedOn: props.scope }))) close();
+      if (await attempt(() => createSession(props.novelId, { startedOn: props.scope }))) close();
       making = false;
     };
     async function edit(s) {
@@ -161,13 +161,11 @@ export default {
     <div ref="root" class="ses">
       <button ref="button" type="button" class="ses__btn" aria-haspopup="true" :aria-expanded="open" :title="L.buttonTitle(label)" @click="toggle">
         <span class="ses__name">{{ label }}</span>
-        <span v-if="current?.deduce" class="ses__tag">{{ L.deduceTag }}</span>
         <Icon name="down" :size="16" :stroke="2.2" />
       </button>
       <div v-if="open" class="ses__menu" role="group" :aria-label="L.menu">
         <div class="ses__new">
-          <button type="button" class="ses__new-chat" @click="make(false)">{{ L.newChat }}</button>
-          <button type="button" class="ses__new-deduce" @click="make(true)">{{ L.newDeduce }}</button>
+          <button type="button" class="ses__new-chat" @click="make">{{ L.newChat }}</button>
         </div>
         <span class="ses__hint">{{ L.hint }}</span>
         <input v-model="query" class="ses__search" type="search" :aria-label="L.search" :placeholder="L.search">
@@ -189,7 +187,7 @@ export default {
             </template>
             <template v-else>
               <button type="button" class="ses__pick" :title="r.name" @click="pick(r)">
-                <span class="ses__line"><span class="ses__title">{{ r.name }}</span><span v-if="r.deduce" class="ses__tag ses__tag--small">{{ L.deduceTag }}</span></span>
+                <span class="ses__line"><span class="ses__title">{{ r.name }}</span></span>
                 <span class="ses__when">{{ r.when }}</span>
               </button>
               <span class="ses__ops">

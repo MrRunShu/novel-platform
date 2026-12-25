@@ -59,7 +59,6 @@ def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
         lambda: novels.get_meta(tmp_path, MISSING),
         lambda: plan.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B", volume=fake_id("aaaa")),
         lambda: plan.read_card_chapters(tmp_path, MISSING, fake_id("abc"), volume=fake_id("aaaa")),
-        lambda: plan.merge_card(tmp_path, MISSING, fake_id("abc"), volume=fake_id("aaaa")),
         lambda: plan.list_volumes(tmp_path, MISSING),
         lambda: novels.checkpoints(tmp_path, MISSING, "chat.db").__enter__(),
     ):

@@ -1,6 +1,5 @@
 """世界观页先想后答：回复前单独想一次（自己读技巧），答卡后也想；别的页面不变；停止、出错、刷新、压缩。"""
 
-import json
 import threading
 from typing import Any
 
@@ -22,7 +21,6 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from pydantic import Field
 
 from novel_platform.chat import compress, memory
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.llm.client import PROMPTS_DIR, load_prompt
 from novel_platform.llm.parsing import parse_guide
@@ -162,19 +160,16 @@ def test_an_empty_reply_after_a_card_is_still_reported(tmp_path):
     assert [e["event"] for e in events] == ["thinking", "thought", "error"]
 
 
-@pytest.mark.parametrize("page", ["volume", "card", "new_card", "deduce"])
-def test_other_pages_and_deduce_do_not_think(tmp_path, page):
+@pytest.mark.parametrize("page", ["volume", "card"])
+def test_other_pages_do_not_think(tmp_path, page):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK), ai_message("好")])
     volume = plan.first_volume(svc.root, nid)
     card = plan.add_card(svc.root, nid, plan.new_card_id(svc.root, nid), "", "# 卡", volume=volume)
-    scope = {"volume": f"volume:{volume}", "card": f"card:{card['id']}", "new_card": f"volume:{volume}"}.get(
-        page, "world"
-    )
-    sid = chat_session(svc, nid, scope, deduce=page == "deduce")
-    kwargs = {"new_card_page": page == "new_card"}
-    events = list(svc.chat.send(nid, sid, scope, "聊聊", **kwargs))
+    scope = {"volume": f"volume:{volume}", "card": f"card:{card['id']}"}[page]
+    sid = chat_session(svc, nid, scope)
+    events = list(svc.chat.send(nid, sid, scope, "聊聊"))
     waiting = svc.chat.history(nid, sid)["pending"]
-    events += list(svc.chat.answer(nid, sid, scope, ANSWER, interrupt_id=waiting["interrupt_id"], **kwargs))
+    events += list(svc.chat.answer(nid, sid, scope, ANSWER, interrupt_id=waiting["interrupt_id"]))
     assert not {"thinking", "thought", "think_failed"} & {e["event"] for e in events}
     assert requests(fake, "chat_think") == [] and len(fake.seen) == 2
     assert "回复前想好的" not in str([m.content for m in fake.seen[-1][1:]])
@@ -344,7 +339,7 @@ def test_the_think_input_shows_the_abilities_the_pending_proposal_and_the_book(t
     list(chat_send(svc, nid, "world", "聊聊规则"))
     asked = think_input(fake)
     assert "## 作品\n书名：手册多三页；题材：悬疑" in asked
-    page = svc.chat._tool_context(nid, Page("world"), svc.chat._mode(nid, Page("world"), False))
+    page = svc.chat._tool_context(nid, "world", svc.chat._mode(nid, "world"))
     [read_abilities] = [t for t in build_tools(page) if t.name == "read_abilities"]
     assert f"## 能力与规则\n{read_abilities.func()[0]}" in asked
     assert asked.count("概述只出现一次") == 1
@@ -365,8 +360,8 @@ def test_the_world_page_reply_and_the_think_step_both_use_find_skills_and_no_cat
     svc, nid, fake = make(tmp_path, [ai_message("想"), ai_message("好")])
     list(chat_send(svc, nid, "world", "聊聊"))
     assert "## 技巧目录" not in "\n".join(str(m.content) for r in fake.seen for m in r)  # B22
-    page = Page("world")
-    tools = {t.name for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
+    page = "world"
+    tools = {t.name for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page)))}
     assert {n for n in tools if "skill" in n} == {"find_skills"}
 
 

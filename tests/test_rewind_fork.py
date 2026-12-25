@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import threading
+import uuid
 
 import pytest
 from conftest import (
@@ -26,13 +27,13 @@ from novel_platform.service import Service
 from novel_platform.storage import (
     abilities,
     ability_proposal,
-    beats,
     db,
     docs,
     lines,
     novels,
-    outline_plan,
     plan,
+    transcript,
+    turns,
     undo,
 )
 
@@ -42,29 +43,14 @@ OUTLINE = (
     "## 这一卷讲什么\n主角入山拜师，在试炼里立足。\n\n## 想要、阻碍、卷末状态\n- 他想要：活下来\n\n"
     "## 主线（✦ AI 建议）\n- 主角在山门前：想拜入山门；守门弟子刁难；被留下\n"
 )
-DIRECTIONS = [{"title": t, "desc": "卷末他拿到第一把钥匙。"} for t in ("入山拜师", "山下风波", "逃出生天")]
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 UPDATE = json.dumps({"线记录": [{"线": "旧线", "原文": "第一段正文。"}]}, ensure_ascii=False)
-NODE = {
-    "谁": "主角",
-    "地点": "海上",
-    "冲突": "风浪",
-    "结果": "活下来",
-    "主角变化": "更能忍",
-    "理由": "逐级升",
-    "备注": "",
-    "埋下": "",
-    "回收伏笔": "",
-}
 RESPOND = json.dumps(
-    {"say": "够了", "action": "draft", "question": "", "fixed": 0, "skipped": [{"n": 2, "reason": "说过了"}]},
+    {"say": "够了", "action": "draft", "question": "", "fixed": 0, "skipped": []},
     ensure_ascii=False,
 )
-MAINLINE = json.dumps(
-    {"线": {"名字": "求生", "作用": "活下来"}, "节点": [{**NODE, "目标": g} for g in ("漂着", "上岛", "打赢")]},
-    ensure_ascii=False,
-)
-OPENING_ANSWER = {"action": "answer", "answers": {"opening": {"text": "掉在海中央；卷末打赢"}}}
+WORLD_DRAFT = "【总纲】\n主角漂到荒岛，最后打赢区域 boss"
+OPENING_ANSWER = {"action": "answer", "answers": {"idea": {"text": "掉在海中央；卷末打赢"}}}
 QCARD = {
     "questions": [
         {
@@ -146,8 +132,8 @@ class Book:
             assert "event: done" in res.text and "event: error" not in res.text, res.text
         return res
 
-    def new_session(self, *, deduce=True):
-        sid = self.post(self.url("/chat-sessions"), {"deduce": deduce, "started_on": "world"}, session="-").json()["id"]
+    def new_session(self):
+        sid = self.post(self.url("/chat-sessions"), {"started_on": "world"}, session="-").json()["id"]
         self.call("PUT", self.url(f"/chat-sessions/{sid}"), {"title": "测试"}, session="-")  # 有名字就不另起名
         return sid
 
@@ -155,11 +141,25 @@ class Book:
         """接下来模型依次回这些。"""
         self.model.script.extend(ai_message(r) if isinstance(r, str) else r for r in replies)
 
-    def say(self, text, *replies, scope="world", sid=None, **body):
-        sid = sid or self.sid
+    def say(self, text, *replies, scope=None, sid=None, **body):
+        """默认在整卷页上说：那里有问题卡；改书名之类的工具要到世界观页（scope="world"）。"""
+        sid, scope = sid or self.sid, scope or f"volume:{self.vol}"
         self.reply(*replies)
         self.post(self.url(f"/chat/{sid}"), {"page_scope": scope, "text": text, **body}, session=sid)
         assert self.model.i == len(self.model.script), "脚本没用完"
+
+    def _in_turn(self, run, sid=None):
+        """聊天推开书流程时的样子：改动算在这个对话的一句新话头上。"""
+        sid, turn = sid or self.sid, str(uuid.uuid4())
+        with turns.during(self.nid, sid, turn):
+            transcript.action(self.root, self.nid, sid, turn, "POST", "/flow")
+            return run()
+
+    def start_flow(self):
+        return self._in_turn(lambda: self.svc.start_flow(self.nid, ["s1"]))
+
+    def reply_flow(self, reply, sid=None):
+        return self._in_turn(lambda: self.svc.reply_flow(self.nid, reply), sid)
 
     def history(self, sid=None):
         return self.call("GET", self.url(f"/chat/{sid or self.sid}")).json()
@@ -233,62 +233,10 @@ GUIDE_WITH_RULES = _guide()
 # ---- B6：每条 AI 路由各真跑一次再退回 ----
 
 
-def _outline_directions(b):
-    b.reply(json.dumps({"directions": DIRECTIONS}, ensure_ascii=False))
-    return "/volumes/{v}/outline/directions", None
-
-
-def _outline_clear(b):
-    outline_plan.put(b.root, b.nid, outline_plan.VOLUME, b.vol, DIRECTIONS, volume=b.vol)
-    return "/volumes/{v}/outline/directions/clear", None
-
-
-def _outline_propose(b):
-    outline_plan.put(b.root, b.nid, outline_plan.VOLUME, b.vol, DIRECTIONS, volume=b.vol)
-    b.reply(OUTLINE)
-    return "/volumes/{v}/outline/propose", {"index": 0}
-
-
-def _outline_accept(b):
-    outline_plan.put_proposal(b.root, b.nid, b.vol, {"direction": DIRECTIONS[0], "body": OUTLINE})
-    return "/volumes/{v}/outline/accept", None
-
-
-def _outline_reject(b):
-    outline_plan.put_proposal(b.root, b.nid, b.vol, {"direction": DIRECTIONS[0], "body": OUTLINE})
-    return "/volumes/{v}/outline/reject", None
-
-
-def _beats_check(b):
-    beat = beats.add_beat(b.root, b.nid, b.vol, {"goal": "目标"})["id"]
-    verdict = {"id": beat, "state_changed": True, "exposes_gap": True, "opponent_harder": True}
-    b.reply(json.dumps({"links": [], "items": [verdict]}))
-    return "/volumes/{v}/beats/check", None
-
-
 def _plan_generate(b):
     cid = b.card()
     b.reply(plan_reply(2))
     return f"/volumes/{{v}}/cards/{cid}/plan/generate", None
-
-
-def _card_directions(b):
-    cid = b.card()
-    b.reply(json.dumps({"directions": DIRECTIONS}, ensure_ascii=False))
-    return f"/volumes/{{v}}/cards/{cid}/directions", None
-
-
-def _card_pick(b):
-    cid = b.card()
-    outline_plan.put(b.root, b.nid, outline_plan.CARD, cid, DIRECTIONS, volume=b.vol)
-    b.reply(plan_reply(2))
-    return f"/volumes/{{v}}/cards/{cid}/directions/pick", {"index": 0}
-
-
-def _card_clear(b):
-    cid = b.card()
-    outline_plan.put(b.root, b.nid, outline_plan.CARD, cid, DIRECTIONS, volume=b.vol)
-    return f"/volumes/{{v}}/cards/{cid}/directions/clear", None
 
 
 def _annotate(b):
@@ -298,22 +246,6 @@ def _annotate(b):
     b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
     note = {"target": {"kind": "chapter_task", "chapter_id": first}, "text": "再慢一点"}
     return f"/volumes/{{v}}/cards/{cid}/annotations/apply", {"notes": [note]}
-
-
-def _review_card(b):
-    cid = b.card(done=1)
-    b.reply('{"问题": [], "张力": []}')
-    return f"/volumes/{{v}}/cards/{cid}/merge-check", None
-
-
-def _insert_card(b):
-    cid = b.card(done=1)
-    b.reply(plan_reply(2))
-    return f"/volumes/{{v}}/cards/{cid}/review/insert-card", {"title": "补卡", "story": "先交代钥匙的来历。"}
-
-
-def _merge(b):
-    return f"/volumes/{{v}}/cards/{b.card(done=1)}/merge", None
 
 
 def _accept(b):
@@ -360,35 +292,12 @@ def _pending(verb):
     return case
 
 
-def _flow_start(b):
-    return "/flows/start", {"scope": f"volume:{b.vol}"}
-
-
-def _flow_reply(b):
-    b.post(b.url("/flows/start"), {"scope": f"volume:{b.vol}"}, session="-")
-    b.reply(RESPOND, MAINLINE)
-    return f"/flows/reply?scope=volume:{b.vol}", OPENING_ANSWER
-
-
 _CARD = "/api/novels/{novel_id}/volumes/{volume}/cards/{card_id}"
-_VOLUME = "/api/novels/{novel_id}/volumes/{volume}"
 _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
-    _VOLUME + "/outline/directions": (_outline_directions, True),
-    _VOLUME + "/outline/directions/clear": (_outline_clear, True),
-    _VOLUME + "/outline/propose": (_outline_propose, True),
-    _VOLUME + "/outline/accept": (_outline_accept, True),
-    _VOLUME + "/outline/reject": (_outline_reject, True),
-    _VOLUME + "/beats/check": (_beats_check, False),
     _CARD + "/plan/generate": (_plan_generate, True),
-    _CARD + "/directions": (_card_directions, True),
-    _CARD + "/directions/pick": (_card_pick, True),
-    _CARD + "/directions/clear": (_card_clear, True),
     _CARD + "/annotations/apply": (_annotate, True),
-    _CARD + "/merge-check": (_review_card, False),
-    _CARD + "/review/insert-card": (_insert_card, True),
-    _CARD + "/merge": (_merge, True),
     _CARD + "/accept": (_accept, True),
     _CARD + "/reject": (_reject, True),
     _CARD + "/chapters/write": (_write_chapter, True),
@@ -397,8 +306,6 @@ CASES = {
     _NOVEL + "/abilities/proposal/reject": (_abilities_reject, True),
     _NOVEL + "/pending/{obj_id}/accept": (_pending("accept"), True),
     _NOVEL + "/pending/{obj_id}/reject": (_pending("reject"), True),
-    _NOVEL + "/flows/start": (_flow_start, True),
-    _NOVEL + "/flows/reply": (_flow_reply, True),
 }
 
 
@@ -420,11 +327,24 @@ def test_rewinding_undoes_what_each_ai_route_wrote(tmp_path, route):
     assert b.snapshot() == before
 
 
+def test_rewinding_undoes_each_step_of_the_opening_flow(tmp_path):
+    b = Book(tmp_path)
+    b.say("开始", "好")
+    before = b.snapshot()
+    b.start_flow()
+    assert b.snapshot() != before
+    assert b.rewind() == [] and b.snapshot() == before
+    b.say("再开始", "好")
+    b.reply(RESPOND, WORLD_DRAFT)
+    b.start_flow()
+    b.reply_flow(OPENING_ANSWER)
+    assert b.svc.pending_flow(b.nid) == {"pending": False}  # 这本书标成了开完
+    assert b.rewind() == [] and b.snapshot() == before
+
+
 # 作者自己动手的：不记，所以不会被退回撤掉
 _AUTHOR = {
     ("PUT", "/genres"),
-    ("PUT", "/review"),
-    ("POST", "/volumes/{volume}/cards/{card_id}/review/seed"),
     ("PUT", ""),
     ("DELETE", ""),
     ("PUT", "/docs/{doc_id}"),
@@ -469,13 +389,6 @@ _AUTHOR = {
     ("POST", "/seeds"),
     ("PUT", "/seeds/{seed_id}"),
     ("DELETE", "/seeds/{seed_id}"),
-    ("POST", "/volumes/{volume}/beats"),
-    ("PUT", "/beats/{beat_id}"),
-    ("DELETE", "/beats/{beat_id}"),
-    ("POST", "/beats/undo/{change_id}"),
-    ("POST", "/beats/{beat_id}/move"),
-    ("PUT", "/beats/{beat_id}/card"),
-    ("POST", "/volumes/{volume}/beats/compose"),
     ("POST", "/people/{person_id}/states"),
     ("POST", "/people/{person_id}/resources"),
     ("PUT", "/resources/{resource_id}"),
@@ -528,7 +441,6 @@ def test_every_write_route_is_sorted_into_one_kind(tmp_path, monkeypatch):
 @pytest.mark.parametrize("restarted", [False, True], ids=["B4", "B7重启后"])
 def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, restarted):
     b = Book(tmp_path)
-    doomed = beats.add_beat(tmp_path, b.nid, b.vol, {"goal": "要删的节拍"})["id"]
     accepted = b.card(planned=1, source="ai", pending="new")
     rejected = b.card(planned=1, source="ai", pending="new")
     noted = b.card(planned=2)
@@ -538,11 +450,11 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
 
     b.say("开始", "好")
     edit = ("edit_content", {"ref": f"doc:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
-    ops = [{"op": "add", "after": "end", "fields": {"goal": "新节拍"}}, {"op": "delete", "beat": doomed}]
     b.say(
-        "改设定、书名、节拍",
-        ai_message("", edit, ("set_book", {"title": "新书名"}), ("edit_beats", {"ops": ops, "summary": "换节拍"})),
+        "改设定、书名",
+        ai_message("", edit, ("set_book", {"title": "新书名"})),
         "好",
+        scope="world",
     )
     b.say("记卷基调", ai_message("", ("set_volume_notes", {"tone": "冷"})), "好", scope=f"volume:{b.vol}")
     b.say("问我", ai_message("", ASK))
@@ -552,33 +464,26 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
         b.url(f"/chat/{b.sid}/answer"),
         {"page_scope": "world", "answer": ANSWER, "interrupt_id": card["interrupt_id"]},
     )
-    b.say(
-        "建张卡",
-        ai_message("", ("create_card", {"outline": "# 新卡\n\n## 核心\n内容"})),
-        plan_reply(2),
-        "建好了",
-        scope=f"volume:{b.vol}",
-        new_card_page=True,
-    )
     b.post(b.card_url(accepted, "/accept"))
     b.post(b.card_url(rejected, "/reject"))
     changed = {"target": f"chapter:{first_chapter}", "field": "task", "value": "慢慢打听"}
     b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
     note = {"target": {"kind": "chapter_task", "chapter_id": first_chapter}, "text": "再慢一点"}
     b.post(b.card_url(noted, "/annotations/apply"), {"notes": [note]})
-    b.post(b.url("/flows/start"), {"scope": f"volume:{b.vol}"})
-    b.reply(RESPOND, MAINLINE)
-    b.post(b.url(f"/flows/reply?scope=volume:{b.vol}"), OPENING_ANSWER)
-    saved = b.post(b.url(f"/flows/reply?scope=volume:{b.vol}"), {"action": "save"}).json()
-    assert "mainline" in plan.volume_steps_done(tmp_path, b.nid, b.vol), saved
+    b.start_flow()
+    b.reply(RESPOND, WORLD_DRAFT)
+    b.reply_flow(OPENING_ANSWER)
+    saved = b.reply_flow({"action": "save"})
+    assert "打赢区域 boss" in docs.get_doc(tmp_path, b.nid, DOC_ID)["text"], saved
+    b.start_flow()  # 走完就清空了断点：再开一次，留一条停在半路的流程
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
     b.post(b.card_url(written, "/chapters/write"), {"mode": "new"})
 
     results = [m.text for m in stored_memory(b.svc, b.nid, b.sid) if m.type == "tool"]
-    assert len(results) == 7 and not [x for x in results if "失败" in x or "用不了" in x], results
+    assert len(results) == 5 and not [x for x in results if "失败" in x or "用不了" in x], results
     after = b.snapshot()
     assert novels.get_meta(tmp_path, b.nid)["title"] == "新书名"
-    assert len(after["book"]["cards"]) == 5 and after["book"]["line_records"] and after["flow"] != before["flow"]
+    assert len(after["book"]["cards"]) == 4 and after["book"]["line_records"] and after["flow"] != before["flow"]
     if restarted:
         db.dispose(tmp_path, b.nid)
         b.restart()
@@ -698,37 +603,20 @@ def test_a_line_recreated_by_the_author_blocks_the_restore(tmp_path):
     assert_positions_in_order(b)
 
 
-def test_an_ai_card_holding_a_hand_written_chapter_stays(tmp_path):
-    b = Book(tmp_path)
-    b.say(
-        "建张卡",
-        ai_message("", ("create_card", {"outline": "# 新卡\n\n## 核心\n内容"})),
-        plan_reply(2),
-        "建好了",
-        scope=f"volume:{b.vol}",
-        new_card_page=True,
-    )
-    [made] = b.call("GET", b.url(f"/volumes/{b.vol}/cards")).json()
-    b.card()
-    plan.add_card_chapter(tmp_path, b.nid, made["id"], "手写", "手写的正文", volume=b.vol)
-    kept = b.rewind()
-    assert ("cards", made["id"], "下面还挂着别的东西") in [(k["table"], k["key"]["id"], k["reason"]) for k in kept]
-    assert [c["title"] for c in b.chapters(made["id"])][-1] == "手写"
-    assert_positions_in_order(b)
-
-
 def test_a_flow_pushed_by_another_session_stays_whole(tmp_path):
     b = Book(tmp_path)
     other = b.new_session()
     b.say("开始", "好")
-    b.post(b.url("/flows/start"), {"scope": f"volume:{b.vol}"})
-    b.reply(RESPOND, MAINLINE)
-    b.post(b.url(f"/flows/reply?scope=volume:{b.vol}"), OPENING_ANSWER, session=other)
+    b.start_flow()
+    b.reply(RESPOND, WORLD_DRAFT)
+    b.reply_flow(OPENING_ANSWER, sid=other)
     flow = b.tables(novels.FLOW_DB)
     kept = b.rewind()
     assert [(k["table"], k["reason"]) for k in kept] == [("flow", "这条固定步骤后来又往下走过，整条保留")]
     assert b.tables(novels.FLOW_DB) == flow
-    assert b.call("GET", b.url(f"/flows/pending?scope=volume:{b.vol}")).json()["kind"] == "review"
+    with novels.session(tmp_path, b.nid) as s:  # 开完书的书不再认进行中的流程：先当没开完
+        novels.get_book(s, b.nid).world_done = []
+    assert b.svc.pending_flow(b.nid)["kind"] == "review"
     assert_positions_in_order(b)
 
 
@@ -804,11 +692,11 @@ def test_what_the_view_shows_is_what_was_sent(tmp_path):
 
     # 固定步骤
     at = len(b.model.seen)
-    b.post(b.url("/flows/start"), {"scope": f"volume:{b.vol}"})
-    b.reply(RESPOND, MAINLINE)
-    b.post(b.url(f"/flows/reply?scope=volume:{b.vol}"), OPENING_ANSWER)
+    b.start_flow()
+    b.reply(RESPOND, WORLD_DRAFT)
+    b.reply_flow(OPENING_ANSWER)
     flow = [x for x in b.call("GET", b.url(f"/requests?session={b.sid}")).json() if x["job"]]
-    assert [x["job"] for x in flow] == ["卷页固定步骤"] * 2
+    assert [x["job"] for x in flow] == ["补完世界观"] * 2
     for row, sent in zip(flow, b.model.seen[at:]):
         _check_seen(b, row["id"], sent)
 

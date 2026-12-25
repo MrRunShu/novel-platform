@@ -146,13 +146,15 @@ def test_the_chapter_bundle_gets_only_the_named_item_and_whole_docs_still_work(w
     assert "贝克兰德" not in json.dumps(got, ensure_ascii=False)
 
 
-def test_a_new_card_plan_that_names_a_world_item_keeps_the_item_reference(world):
+def test_a_card_plan_that_names_a_world_item_keeps_the_item_reference(world):
     svc, nid, doc, model = world
     reply = json.loads(plan_reply(3))
     reply["章表"][0]["需要的设定"] = [{"类型": "设定", "名称": "贝克兰德"}]
     model.refill(json.dumps(reply, ensure_ascii=False))
     vol = plan.first_volume(svc.root, nid)
-    made = svc.create_card(nid, vol, outline="# 初见\n\n## 核心\n正文一")
-    got = cardplan.read_plan(svc.root, nid, made["card_id"], volume=vol)
+    card = plan.new_card_id(svc.root, nid)
+    plan.add_card(svc.root, nid, card, "", "# 初见\n\n## 核心\n正文一", volume=vol)
+    svc.plan_card_chapters(nid, vol, card)
+    got = cardplan.read_plan(svc.root, nid, card, volume=vol)
     assert got["chapters"][0]["needs"] == [f"doc:{doc['id']}#贝克兰德"] and got["warnings"] == []
     assert "贝克兰德：北方的大都市，终年有雾。" in model.calls[0][1]  # 名单里是每一项

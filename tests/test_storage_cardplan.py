@@ -1,7 +1,7 @@
 """storage/cardplan.py 与 planview.py：整体规划落笔、转折点和人物状态变化、计划警告、文字版。"""
 
 import pytest
-from conftest import fake_id, force_card_status
+from conftest import fake_id
 from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -80,12 +80,6 @@ def test_replace_plan_writes_endpoint_chapters_and_shifts_in_one_go(tmp_path, ni
     ]
     assert got["shifts"][0]["tag"] == "铺垫" and got["shifts"][1]["person_id"] == person
     assert got["warnings"] == []
-
-
-def test_replace_plan_puts_a_finished_card_back_to_in_progress(tmp_path, nid, vol, card):
-    force_card_status(tmp_path, nid, card, plan.MERGED)
-    cardplan.replace_plan(tmp_path, nid, card, _plan(), volume=vol)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == plan.WORKING
 
 
 @pytest.mark.parametrize("count", [0, 1, 21])

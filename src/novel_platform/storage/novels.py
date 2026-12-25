@@ -19,7 +19,7 @@ from novel_platform.storage.files import file_lock, now, read_text, write_text
 from novel_platform.storage.models import Book
 
 _log = logging.getLogger(__name__)
-FLOW_DB = "flow.db"  # 流程（开书、卷页的固定步骤）的检查点库，在这本书的目录里
+FLOW_DB = "flow.db"  # 开书流程的检查点库，在这本书的目录里
 _DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
 _ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
 
@@ -126,17 +126,6 @@ def set_genres(root: Path, novel_id: str, genres: list[str]) -> None:
         raise InvalidInput(f"题材最多选 {MAX_GENRES} 个")
     with session(root, novel_id) as s:
         get_book(s, novel_id).genres = unique
-
-
-def get_review_on(root: Path, novel_id: str) -> bool:
-    """并入正文前要不要让模型审核。"""
-    with session(root, novel_id) as s:
-        return get_book(s, novel_id).review_on
-
-
-def set_review_on(root: Path, novel_id: str, on: bool) -> None:
-    with session(root, novel_id) as s:
-        get_book(s, novel_id).review_on = on
 
 
 def delete(root: Path, novel_id: str, salvage: Callable[[Path], bool] | None = None) -> None:

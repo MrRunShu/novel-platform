@@ -92,18 +92,6 @@ def test_removed_flow_routes_are_gone(tmp_path):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405), path
 
 
-def test_flow_routes_start_pending_and_reply_for_world(tmp_path):
-    client = make_client(tmp_path)
-    nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
-    base = f"/api/novels/{nid}/flows"
-    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == {"pending": False}
-    started = client.post(f"{base}/start", json={"scope": "world", "queue": ["s1"]}).json()
-    assert started["pending"] and started["task"] == "s1"
-    assert client.get(f"{base}/pending", params={"scope": "world"}).json() == started
-    assert client.post(f"{base}/reply", params={"scope": "world"}, json={"action": "bad"}).status_code == 400
-    assert client.post(f"{base}/start", json={"scope": "volume:x", "queue": ["s1"]}).status_code == 400
-
-
 def test_post_novel_lists_registered_docs_and_factions_as_empty_objects(tmp_path):
     client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE)))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
@@ -742,9 +730,6 @@ def test_outline_first_creation_edit_and_undo(tmp_path):
         "idea": "",
         "tone": "",
         "line_ids": [],
-        "volume_flow": "off",
-        "flow": None,
-        "flow_opening": None,
     }
 
     created = client.put(url, json={"body": "# 卷纲\n\n第一卷讲入山。\n\n第二段"}).json()
@@ -804,12 +789,11 @@ def test_post_card_lists_it_with_counts_and_records_change(tmp_path):
     cid = r.json()["id"]
     assert re.fullmatch(ids.ID_PATTERN, cid) and re.fullmatch(r"[0-9a-f]{12}", r.json()["change_id"])
     (card,) = client.get(base).json()
-    assert {k: card[k] for k in ("id", "position", "title", "body", "status", "source")} == {
+    assert {k: card[k] for k in ("id", "position", "title", "body", "source")} == {
         "id": cid,
         "position": "开头",
         "title": "初遇",
         "body": "# 初遇\n林风遇见陈玄",
-        "status": "施工中",
         "source": "self",
     }
     assert card["created"] and card["preview"]
@@ -890,7 +874,7 @@ def test_card_detail_has_authors_target_words_and_endpoint(tmp_path):
     assert "chapter_plan" not in card and card["endpoint"] == ""  # 章计划不再从卡纲文字里解析
     assert (card["chapters"], card["partial_chapters"], card["planned_chapters"]) == (1, 1, 0)
     assert card["authors"][0] == {"text": "# 夜宴", "author": "user"} and len(card["authors"]) == 3
-    assert card["body"] == body and card["status"] == "施工中" and card["has_new"] is True
+    assert card["body"] == body and card["has_new"] is True
 
 
 def test_card_without_plan_guide_has_no_target_words(tmp_path):
@@ -917,7 +901,6 @@ def test_put_card_updates_text_and_position_and_undo_keeps_position(tmp_path):
     assert r.status_code == 200 and r.json()["ok"] is True and r.json()["change_id"]
     card = client.get(card_url(client, nid, cid)).json()
     assert (card["position"], card["title"], card["body"]) == ("卷末尾", "新标题", "# 新标题\n新正文")
-    assert card["status"] == "施工中"
     assert recent_changes(client, nid)[0]["ref"] == f"card:{cid}"
 
     assert client.post(f"/api/novels/{nid}/undo/{r.json()['change_id']}").json() == {"ref": f"card:{cid}"}
@@ -925,16 +908,15 @@ def test_put_card_updates_text_and_position_and_undo_keeps_position(tmp_path):
     assert card["body"] == "旧" and card["position"] == "卷末尾"  # 位置变更不记撤销
 
 
-def test_put_card_keeps_status_source_and_chapters(tmp_path):
+def test_put_card_keeps_source_and_chapters(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     vol = plan.first_volume(tmp_path, nid)
     cid = add_card(client, nid)
     plan.add_card_chapter(tmp_path, nid, cid, "第一章", "正文", volume=vol)
-    assert client.post(card_url(client, nid, cid, tail="/merge")).json() == {"ok": True}
     client.put(card_url(client, nid, cid), json={"position": "卷末尾", "body": "# 改了\n新正文"})
     card = client.get(card_url(client, nid, cid)).json()
-    assert card["status"] == plan.MERGED and card["source"] == "self" and card["created"] and card["chapters"] == 1
+    assert card["progress"] == "done" and card["source"] == "self" and card["created"] and card["chapters"] == 1
 
 
 def test_put_card_errors_leave_card_untouched(tmp_path):

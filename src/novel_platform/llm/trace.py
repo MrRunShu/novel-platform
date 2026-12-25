@@ -141,19 +141,13 @@ _CARD = _VOLUME + "/cards/{card_id}"
 # AI 动手的页面请求（都是 POST），全部只列在这里：这些请求里的写入能随聊天退回，跑着的时候这本书不让退回。
 # 聊天的发话、回答、按钮不在内：回复在后台线程里跑，由 chat/agent.py 自己登记。
 AI_ROUTES = (
-    *(_VOLUME + "/outline/" + x for x in ("directions", "directions/clear", "propose", "accept", "reject")),
-    _VOLUME + "/beats/check",
-    *(_CARD + "/" + x for x in ("plan/generate", "directions", "directions/pick", "directions/clear")),
-    *(_CARD + "/" + x for x in ("annotations/apply", "merge-check", "merge", "accept", "reject")),
-    _CARD + "/review/insert-card",
+    *(_CARD + "/" + x for x in ("plan/generate", "annotations/apply", "accept", "reject")),
     _CARD + "/chapters/write",
     _CARD + "/chapters/{chapter_id}/update/retry",
     _NOVEL + "/abilities/proposal/accept",
     _NOVEL + "/abilities/proposal/reject",
     _NOVEL + "/pending/{obj_id}/accept",
     _NOVEL + "/pending/{obj_id}/reject",
-    _NOVEL + "/flows/start",
-    _NOVEL + "/flows/reply",
 )
 _AI_PATH = re.compile("|".join(re.sub(r"\{\w+\}", "[^/]+", path) for path in AI_ROUTES))
 

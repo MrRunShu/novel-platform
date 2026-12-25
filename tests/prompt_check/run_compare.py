@@ -390,7 +390,7 @@ def main() -> None:
         patch_think_first(session)
     svc = dump_call.make_service(root, get_model, service_class=CapturingService)
     novel_id = svc.create_novel(BOOK_TITLE)
-    session["id"] = svc.chat.create_session(novel_id, deduce=False, started_on=PAGE)["id"]
+    session["id"] = svc.chat.create_session(novel_id, started_on=PAGE)["id"]
     log = drive(svc, novel_id, session["id"], args.turns)
     print(f"走了 {len(log)} 个回合、{len(CALLS)} 次模型调用" + ("（假模型，没发请求）" if args.dry_run else ""))
     if folder is None:
