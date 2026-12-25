@@ -12,6 +12,7 @@ import re
 import tempfile
 from pathlib import Path
 
+import fake_story
 import this_copy
 from conftest import FakeChat, FakeToolChat, ai_message, plan_reply, write_skill
 from fake_embedder import FakeEmbedder
@@ -34,6 +35,7 @@ this_copy.check()
 
 ROLES = ("worldbuild_respond", "worldbuild_draft", "plan_chapter_draft")
 ROLES += ("chapter_compress", "chapter_summary", "line_update", "chapter_check", "plan_chapters")
+ROLES += fake_story.ROLES
 ROLES += ("chat_title", "chat_system", "draft_content", "chat_world", "chat_think", "review_talk")
 
 OUTLINE = (
@@ -117,8 +119,13 @@ def _line_update(user: str) -> str:
     return _json({"线记录": [record], "资源变化": [], "新线候选": []})
 
 
+_teller = fake_story.Teller()
+
+
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
+    if role in fake_story.ROLES:  # 推演
+        return _teller.reply(role, user)
     n = _nth(role)
     if role == "worldbuild_respond":  # 开书：作者答完就起草；没问的固定问题说作者已经说清楚了
         skipped = [{"n": k, "reason": "作者已经说清楚了"} for k in (2, 3)]

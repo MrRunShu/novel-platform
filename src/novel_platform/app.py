@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from novel_platform import errors
 from novel_platform.api import books as api_books
 from novel_platform.api import chat_sessions as api_chat_sessions
+from novel_platform.api import deduce as api_deduce
 from novel_platform.api import jobs as api_jobs
 from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
@@ -147,6 +148,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_meta.router)
     app.include_router(api_settings.router)
     app.include_router(api_jobs.router)
+    app.include_router(api_deduce.router)
     app.include_router(router_chat)
 
     @app.exception_handler(errors.NovelPlatformError)

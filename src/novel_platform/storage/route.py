@@ -16,7 +16,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, ids, route_graph, setting_changes, setting_edit
+from novel_platform.storage import cardstore, ids, route_graph, seeds, setting_changes, setting_edit
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import (
@@ -37,7 +37,7 @@ from novel_platform.storage.route_graph import HOLD, Route, bare, hold_ref, read
 from novel_platform.storage.route_order import column_of, columns, keep_stage_order
 
 __all__ = [
-    "AI", "KNOWS", "USER", "Route", "add_stage", "add_step", "choose", "confirm_stage", "cut", "delete_stage",
+    "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "bare", "choose", "confirm_stage", "cut", "delete_stage",
     "edit_stage", "edit_step", "group", "hold_ref", "let_go", "merge", "read", "read_drafts", "register",
     "rename_hold", "set_chapters", "set_range", "settle", "split", "steady", "volume_routes",
 ]  # fmt: skip
@@ -196,6 +196,7 @@ def choose(s: Session, step_id: str, text: str, by: str, *, why: str = "") -> No
     step.touched = [x for x in step.touched if x not in STORY - {"event"}] + (["choice"] if by == USER else [])
     for part in (StepChange, StepUse):
         s.execute(delete(part).where(part.step_id == step_id))
+    seeds.let_go_steps(s, [step_id])
     _outdate(s, [step_id])
     _describe_again(s, step)
     steps = column_of(s, step).steps
@@ -393,6 +394,7 @@ def cut(s: Session, first_id: str, last_id: str) -> dict:
         emptied = all(x in gone for x in column.steps_in(stage))
         if emptied and stage is not home and not stage.premise and not any(getattr(stage, k) for k in stage.touched):
             s.delete(stage)
+    seeds.let_go_steps(s, [x.id for x in gone])
     for step in gone:
         s.delete(step)
     s.flush()
@@ -580,5 +582,7 @@ def set_chapters(s: Session, card_id: str, steps_of: dict[str, list[str]]) -> No
 
 
 def let_go(s: Session, card_id: str) -> None:
-    """这张卡马上要被删。阶段、步、问题由外键带走，这里只管它带出来、还没点头的新设定。"""
-    setting_edit.drop_unused(s, [x.id for x in columns(s, [card_id])[card_id][0].steps])
+    """这张卡马上要被删。阶段、步、问题由外键带走，这里只管它带出来、还没点头的新设定，和只打算埋的伏笔。"""
+    steps = [x.id for x in columns(s, [card_id])[card_id][0].steps]
+    setting_edit.drop_unused(s, steps)
+    seeds.let_go_steps(s, steps)

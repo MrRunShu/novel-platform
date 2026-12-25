@@ -1,0 +1,280 @@
+"""推演对外的入口：开推、改走向重推、停下以后接着推、回答、中途说一句、现状、处理一个问题。
+
+怎么停、怎么知道进度用现成的后台活（jobs）：活的 owner 是故事卡，kind 是 KIND，step 是正在干什么
+（event 想变故和选择、result 写结果、review 审核、checking 查、writing 写梗概），detail 有 n（第几步）、run_id，
+等作者时有 question（形状见 answers）。一次推演从开推到推完，停几次、答几次，都算同一次改动，id 就是 run_id，撤它就回到开推前。
+"""
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from sqlalchemy.orm import Session
+
+from novel_platform.deduce import answers, checks, repush
+from novel_platform.deduce.answers import Answer
+from novel_platform.deduce.desk import desk
+from novel_platform.deduce.next_action import Progress
+from novel_platform.deduce.push import Push
+from novel_platform.errors import InvalidInput
+from novel_platform.jobs import Job
+from novel_platform.storage import changelog, changes, chapterstore, deduction, ids, issues, novels, route
+from novel_platform.storage.models import Deduction, Issue
+from novel_platform.storage.route import USER
+from novel_platform.storage.timeline import Timeline
+
+if TYPE_CHECKING:
+    from novel_platform.service import Service
+
+KIND = "push"
+
+
+# ---- 开推 ----
+
+
+def start(
+    service: "Service", novel_id: str, card_id: str, *, mode: str, steps: int | None = None, aims: dict | None = None
+) -> dict:
+    """从现有的最后一步往终点推，返回这件活。steps 是推几步就停。aims 是作者在开推卡上定的 opening、endpoint、pace，给了哪样改哪样；
+    三样缺一样就不开始。"""
+
+    def prepare(s: Session) -> Progress:
+        deduction.set_aims(s, card_id, aims or {})
+        if lacks := checks.not_ready(deduction.aims(s, card_id)):
+            raise InvalidInput(f"开始推演前还差：{'、'.join(lacks)}")
+        last = deduction.latest(s, card_id)
+        if last and not last.account and _has_gap(last) and not _undone(service.root, novel_id, last.id):
+            raise InvalidInput("上次改走向还没接上，请先接着推演，或撤销那一次")
+        found = route.read(s, card_id)
+        half = found.steps[-1]["id"] if found.steps and found.steps[-1]["done"] is None else ""
+        stretch = repush.onward(s, card_id, steps, half=bool(half))
+        return Progress(stretch=stretch, step_id=half)
+
+    return _launch(service, novel_id, card_id, mode, prepare, "推演")
+
+
+def _undone(root: Path, novel_id: str, run_id: str) -> bool:
+    """这次推演撤掉了没有。改动记录太老、已经清掉的，不能再接着记，也当成撤了。"""
+    return changes.undone_among(root, novel_id, [run_id]).get(run_id, True)
+
+
+def _has_gap(run: Deduction) -> bool:
+    """中间拿掉了几步，还没推到接回的那一步。"""
+    stretch = Progress.model_validate(run.progress).stretch
+    return bool(stretch and stretch.rejoin_id)
+
+
+def reroute(
+    service: "Service",
+    novel_id: str,
+    card_id: str,
+    step_id: str,
+    *,
+    mode: str,
+    choice: str = "",
+    event: str = "",
+    why: str = "",
+    rejoin_id: str = "",
+) -> dict:
+    """改走向，返回这件活。why 是作者说的原因；rejoin_id 是接回后面哪一步，不给就从这里一直重推到终点。三种用法：
+    choice    这一步改选它（没选的那几条里的一条，或自己写的），重推结果和后面的；
+    event     在这一步后面加一件事（可以连 choice 一起给），接回下一步；
+    都不给    这一步起整个重想。"""
+
+    def prepare(s: Session) -> Progress:
+        found = route.read(s, card_id)
+        n = found.step(step_id)["n"]
+        if rejoin_id and found.step(rejoin_id)["n"] <= n:
+            raise InvalidInput("接回的那一步要排在后面")
+        if event:
+            back = rejoin_id or (found.steps[n]["id"] if n < len(found.steps) else "")
+            spot = repush.after(found, step_id, back, why)
+            cells = {"event": event} | ({"choice": choice} if choice else {})
+            new_id = route.add_step(s, spot.stage_id, cells, USER, before_id=spot.before_id)
+            p = Progress(stretch=spot, step_id=new_id, steps=[new_id])
+            following = n
+        elif choice:
+            route.choose(s, step_id, choice, USER, why=why)
+            p = Progress(stretch=repush.after(found, step_id, rejoin_id, why), step_id=step_id, steps=[step_id])
+            following = n
+        else:
+            return Progress(stretch=repush.replace(s, found, step_id, rejoin_id, why), whole=not rejoin_id)
+        p.whole = not p.stretch.rejoin_id
+        next_id = found.steps[following]["id"] if following < len(found.steps) else ""
+        if next_id and next_id != p.stretch.rejoin_id:  # 中间还隔着几步：一起换掉
+            p.stretch = repush.replace(s, route.read(s, card_id), next_id, p.stretch.rejoin_id, why)
+            p.stretch.room += 1
+        return p
+
+    return _launch(service, novel_id, card_id, mode, prepare, "改走向重推")
+
+
+def solve(service: "Service", novel_id: str, issue_id: str, *, mode: str, wish: str = "") -> dict:
+    """解决一个问题：重推它说的那一步，接回下一步。"""
+    with novels.session(service.root, novel_id) as s:
+        issue = _open_issue(s, issue_id)
+        if not issue.step_id:
+            raise InvalidInput("这个问题没有说是哪一步，不能重新推演")
+        card_id = issue.card_id
+
+    def prepare(s: Session) -> Progress:
+        p = Progress(whole=False)
+        answers.start_fix(s, p, route.read(s, card_id), issue_id, wish)
+        return p
+
+    return _launch(service, novel_id, card_id, mode, prepare, "解决问题重推")
+
+
+def settle_issue(root: Path, novel_id: str, issue_id: str, key: str) -> str:
+    """忽略一个问题，或留作故事线；返回改动的 id。"""
+    with (
+        changes.recording(root, novel_id, who="user", summary="处理了一个问题") as change,
+        novels.session(root, novel_id) as s,
+    ):
+        _open_issue(s, issue_id)
+        if key == answers.LINE:
+            answers.keep_as_line(s, novel_id, issue_id)
+        else:
+            issues.ignore(s, issue_id)
+    return change.id
+
+
+def _open_issue(s: Session, issue_id: str) -> Issue:
+    found = s.get(Issue, ids.check_id(issue_id, "问题"))
+    if found is None or found.state != issues.OPEN:
+        raise InvalidInput("这个问题已经处理过了，或已经不在了")
+    return found
+
+
+def _launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, what: str) -> dict:
+    """占住这张卡，同一个事务里把要推的那一段准备好，然后在后台推。"""
+    root = service.root
+    deduction.check_mode(mode)
+    with novels.session(root, novel_id) as s:
+        name = deduction.aims(s, card_id)["name"]
+    recording = changes.recording(
+        root,
+        novel_id,
+        who="ai",
+        kind=changes.DEDUCE,
+        summary=f"{what}「{name}」",
+        target=ids.make_ref("card", card_id),
+        detached=True,
+    )
+    with recording as change:
+
+        def accept() -> None:
+            with novels.session(root, novel_id) as s:
+                changelog.ensure_row(novels.raw_connection(s))  # 一步都没推出来就停了，也要能接着记进这一次
+                deduction.create(s, change.id, card_id, mode, prepare(s).model_dump())
+
+        detail = {"run_id": change.id}
+        return service.jobs.start(
+            novel_id, card_id, KIND, f"推演「{name}」", _work(service, change.id), detail, accept=accept
+        )
+
+
+def _work(service: "Service", run_id: str):
+    def work(job: Job):
+        with changes.continuing(service.root, job.novel_id, run_id) as change:
+            what = change.summary.partition("，")[0]
+            try:
+                return Push(job, service, run_id).go()
+            finally:
+                change.summary = what + _span(service.root, job.novel_id, run_id)
+
+    return work
+
+
+def _span(root: Path, novel_id: str, run_id: str) -> str:
+    """这次动到第几步到第几步：撤销的先后对不上时，靠这句话说清是哪一次。"""
+    with desk(root, novel_id, run_id) as d:
+        n = [x["n"] for x in d.route.steps if x["id"] in d.p.steps]
+    return f"，第 {min(n)}～{max(n)} 步" if n else ""
+
+
+# ---- 推到一半 ----
+
+
+def resume(service: "Service", novel_id: str, card_id: str, *, mode: str | None = None) -> dict:
+    """停了、出错了、软件重启以后，从断的地方接着推。mode 给了就换成那一种。"""
+    with novels.session(service.root, novel_id) as s:
+        run = deduction.latest(s, card_id)
+        if run is None or run.account:
+            raise InvalidInput("没有推到一半的推演")
+        run_id, name = run.id, deduction.aims(s, card_id)["name"]
+
+    def accept() -> None:
+        with desk(service.root, novel_id, run_id) as d:
+            if mode:
+                deduction.check_mode(mode)
+                deduction.row(d.s, run_id).mode = mode
+            repush.mend(d.s, d.p, d.route)
+
+    detail = {"run_id": run_id}
+    with changes.continuing(service.root, novel_id, run_id):
+        work = _work(service, run_id)
+        return service.jobs.start(novel_id, card_id, KIND, f"推演「{name}」", work, detail, accept=accept)
+
+
+def answer(service: "Service", novel_id: str, card_id: str, question_id: str, given: Answer) -> dict:
+    """作者答了停下来的那个问题，接着推；同一个问题答第二次是「已经答过了」。"""
+    job = service.jobs.holder(novel_id, card_id)
+    if job is None or job["kind"] != KIND:
+        raise InvalidInput("推演没有在等回答")
+    run_id = job["detail"]["run_id"]
+
+    def accept() -> None:
+        with desk(service.root, novel_id, run_id) as d:
+            answers.take(d, given)
+
+    with changes.continuing(service.root, novel_id, run_id):
+        return service.jobs.answer(novel_id, job["id"], question_id, _work(service, run_id), accept)
+
+
+def say(service: "Service", novel_id: str, card_id: str, text: str) -> None:
+    """推演的时候作者说了一句：不打断，想下一步时读到。"""
+    text = text.strip()
+    job = service.jobs.holder(novel_id, card_id)
+    if job is None or job["kind"] != KIND:
+        raise InvalidInput("这张卡现在没有在推演")
+    if not text:
+        raise InvalidInput("还没有写内容")
+    with desk(service.root, novel_id, job["detail"]["run_id"]) as d:
+        d.said(text)
+
+
+# ---- 看 ----
+
+
+def look(service: "Service", novel_id: str, card_id: str) -> dict:
+    """{aims, missing, job, run}。aims 是起点、终点、节奏、梗概，missing 是开推前还差哪几样；job 是这张卡现在占着的或上一次的活；
+    run 是最近一次推演 {id, mode, said, account, undone}，account 空是还没推完、能接着推。"""
+    root = service.root
+    held = next((x for x in service.jobs.snapshot(novel_id)["jobs"] if x["owner_id"] == card_id), None)
+    with novels.session(root, novel_id) as s:
+        aims, run = deduction.aims(s, card_id), deduction.latest(s, card_id)
+        if not aims["opening"] and (before := Timeline(s).approved_before(card_id)):
+            aims["opening"] = deduction.earlier_cards(s, before[-1:])[0]["endpoint"]
+        seen = run and {k: getattr(run, k) for k in ("id", "mode", "said", "account")}
+    if seen:
+        seen["undone"] = changes.undone_among(root, novel_id, [seen["id"]]).get(seen["id"], False)
+    return {"aims": aims, "missing": checks.not_ready(aims), "job": held, "run": seen}
+
+
+def preview(root: Path, novel_id: str, card_id: str, step_id: str, rejoin_id: str = "") -> dict:
+    """重推以前先看会连累谁，什么都不改：steps 会重推第几步，affected 后面哪几步受影响、为什么，
+    chapters 动到的步里已经写成正文的是全书第几章。"""
+    with novels.session(root, novel_id) as s:
+        found = route.read(s, card_id)
+    first = found.step(step_id)["n"]
+    last = found.step(rejoin_id)["n"] - 1 if rejoin_id else len(found.steps)
+    if last < first:
+        raise InvalidInput("接回的那一步要排在后面")
+    hit = checks.orphaned(found, step_id, found.steps[last - 1]["id"]) if rejoin_id else []
+    touched = {x["id"] for x in found.steps[first - 1 : last]} | {x.step_id for x in hit}
+    done = [x for x in found.chapters if x["status"] == chapterstore.DONE and touched & set(x["step_ids"])]
+    return {
+        "steps": list(range(first, last + 1)),
+        "affected": [{"id": x.step_id, "text": x.text} for x in hit],
+        "chapters": [x["no"] for x in done],
+    }

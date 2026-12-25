@@ -12,13 +12,24 @@ from sqlalchemy import literal, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, ids, route_cells, route_order, setting_changes, setting_view
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    ids,
+    route_cells,
+    route_order,
+    seeds,
+    setting_changes,
+    setting_view,
+)
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import (
     Card,
     Chapter,
     Character,
     Entry,
+    PersonItem,
+    SettingChange,
     Stage,
     Step,
     StepChange,
@@ -48,7 +59,8 @@ class Route:
     stages   route_cells.StageCells 的几格，加 id、n、describe_dirty、unconfirmed、touched。没有步的是只写了梗概的
     steps    route_cells.StepCells 的几格，加 id、n、stage_id、registered、touched、chapter_ids；
              uses 用到的 [{ref, name, pending}]；leans 比 uses 多出这一步才得到的，只给 affected 用；new 这一步带出来的新设定、新人物 [{ref, name, pending, hinders}]；
-             changes [{ref, who, column, name, to, unit, chapter_id, 加 setting_changes.ItemContent 的几格}]
+             changes [{ref, who, column, name, to, unit, chapter_id, 加 setting_changes.ItemContent 的几格}]；
+             plants、closes 这一步埋下的、收了的伏笔 [{id, what}]
     chapters [{id, no, title, story, status, out_of_date, stage_id, step_ids}]。没有步的章跟着前一章；
              no 是全书第几章，0＝还不能给号：没写的章，前面有阶段还没有章；或这张卡还没算进书里
     """
@@ -58,7 +70,7 @@ class Route:
     steps: list[dict]
     chapters: list[dict]
     # 算东西用的，页面不要
-    start: dict[str, dict]  # 这张卡开头各人手里的 {hold 引用: 一次变化的样子}
+    start: dict[str, list[dict]]  # 这张卡开头以前的变化 {hold 引用: [按先后的几次]}：各人手里的，和谁知道什么
     settings: dict[str, dict]  # {引用: {name, state, hinders, from_step, elsewhere}}
 
     def step(self, step_id: str) -> dict:
@@ -147,7 +159,7 @@ class Route:
         return [x for x in self.steps if x["id"] in chapter["step_ids"]]
 
     def _held(self, n: int) -> dict[str, list[dict]]:
-        held = {ref: [thing] for ref, thing in self.start.items()}
+        held = {ref: list(things) for ref, things in self.start.items()}
         for step in self.steps[:n]:
             _take(held, step)
         return held
@@ -285,8 +297,8 @@ def read_drafts(s: Session, card_id: str) -> dict:
     return {"stages": found.stages, "steps": found.steps}
 
 
-def _start(s: Session, order: Timeline, card_id: str) -> dict[str, dict]:
-    """这张卡开头各人手里的，写成一次变化的样子，后面的步就接着它往下算。"""
+def _start(s: Session, order: Timeline, card_id: str) -> dict[str, list[dict]]:
+    """这张卡开头以前的变化：写进正文的合成一次，再接上前面各卡推好、还没写成正文的步带来的。"""
     out = {}
     for who, items in setting_view.in_hand(s, order, before_card(card_id)).items():
         for item in items:
@@ -296,8 +308,46 @@ def _start(s: Session, order: Timeline, card_id: str) -> dict[str, dict]:
             to = item["to"]["ref"] if "to" in item else None
             column, name = item["column"], item.get("name", "")
             thing = {"who": who, "column": column, "name": name, "to": to, "unit": item.get("unit", ""), "n": 0}
-            out[hold_ref(who, column, to or name)] = {**thing, **now, "good": item["good"], "ended": False}
+            out[hold_ref(who, column, to or name)] = [{**thing, **now, "good": item["good"], "ended": False}]
+    for change in _unwritten(s, order.approved_before(card_id)):
+        out.setdefault(change["ref"], []).append({**change, "n": 0})
     return out
+
+
+def _unwritten(s: Session, card_ids: list[str]) -> list[dict]:
+    """这几张卡的步带来的、还没算进「写进正文的」的变化，按先后。
+    步写成了章，只有还等作者点头的算在这里；点过头的已经在正文那边，正文里没写出来的不算。
+    谁知道什么，正文那边还没有按人物记，一律从步里取。"""
+    in_cards = Step.card_id.in_(card_ids) & Step.draft_of.is_(None)
+    # 只取列，不建对象：一本书写到后面有上千行，每读一次图都要过一遍
+    rows = select(*StepChange.__table__.columns, Step.card_id).join(Step, Step.id == StepChange.step_id).where(in_cards)
+    rows = s.execute(rows.order_by(Step.position, StepChange.position)).all()
+    if not rows:
+        return []
+    links = select(StepChapter.step_id, Chapter.id, Chapter.status).join(Chapter).join(Step).where(in_cards)
+    chapters = defaultdict(dict)
+    for step_id, chapter_id, status in s.execute(links):
+        chapters[step_id][chapter_id] = status == chapterstore.DONE
+    told = defaultdict(set)  # {章: {(手里的哪一样, 点过头没有)}}
+    items = select(SettingChange.chapter_id, SettingChange.state, PersonItem).join(
+        PersonItem, PersonItem.id == SettingChange.item_id
+    )
+    for chapter_id, state, item in s.execute(items.where(SettingChange.chapter_id.is_not(None))):
+        to = item.to_person_id and ids.make_ref(fields.PERSON, item.to_person_id)
+        ref = hold_ref(ids.make_ref(fields.PERSON, item.person_id), item.column, to or item.name)
+        told[chapter_id].add((ref, not state))
+
+    def counts(change: StepChange) -> bool:
+        if change.column == route_cells.KNOWS:
+            return True
+        mine = chapters[change.step_id]
+        ref = hold_ref(change.who, change.column, change.to or change.name)
+        said = {agreed for c in mine for r, agreed in told[c] if r == ref}
+        return True not in said and (False in said or not mine or not all(mine.values()))
+
+    nth = {card_id: n for n, card_id in enumerate(card_ids)}
+    rows.sort(key=lambda x: nth[x.card_id])
+    return [_change_dict(x) for x in rows if counts(x)]
 
 
 def _settings(s: Session, own_steps: set[str]) -> dict[str, dict]:
@@ -341,6 +391,7 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
     chapters = select(Chapter).where(Chapter.card_id.in_(card_ids)).order_by(Chapter.position)
     chapters = _grouped(s.scalars(chapters), "card_id")
     settings = _settings(s, own)
+    planted = seeds.on_steps(s, list(own))
     born = defaultdict(list)
     for ref, x in settings.items():
         if x["from_step"] and x["state"] != fields.REJECTED:
@@ -366,6 +417,7 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
                         "leans": leans,
                         "new": [x for x in born[row.id] if x["ref"] in refs or not row.registered],
                         "changes": [_change_dict(x) for x in parts[StepChange][row.id]],
+                        **planted[row.id],
                     }
                 )
         route.chapters.extend(_chapters(route, chapters[card_id], steps_of, order))

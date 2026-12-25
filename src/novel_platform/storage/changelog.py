@@ -19,7 +19,7 @@ from sqlalchemy.dialects import sqlite
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import ChangeLog, ChangeRecord, ChatSession, FileToken, Job, SchemaInfo
+from novel_platform.storage.models import ChangeLog, ChangeRecord, ChatSession, Deduction, FileToken, Job, SchemaInfo
 
 _LOG, _CHANGES = ChangeLog.__tablename__, ChangeRecord.__tablename__
 # flow.db 里也要一张同样的 change_log
@@ -31,7 +31,7 @@ LOG_DDL = tuple(
     )
 )
 # 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活进行到哪）
-_NOT_RECORDED = {t.__tablename__ for t in (ChangeLog, ChangeRecord, FileToken, SchemaInfo, ChatSession, Job)}
+_NOT_RECORDED = {t.__tablename__ for t in (ChangeLog, ChangeRecord, FileToken, SchemaInfo, ChatSession, Job, Deduction)}
 UNDONE = "这次改动已经撤销了，不能再接着改"
 
 TURN = "turn"  # 聊天一句话里没有单独开改动的那些写入：只跟着整句退回，不单列出来

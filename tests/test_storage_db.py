@@ -352,6 +352,9 @@ def test_models_have_the_documented_columns():
         "planned_at",
         "rejected_lines",
         "planned_inputs",
+        "opening",
+        "pace",
+        "recap",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",

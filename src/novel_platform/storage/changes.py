@@ -232,11 +232,11 @@ def undone_among(root: Path, novel_id: str, change_ids: Iterable[str]) -> dict[s
 
 
 def touched_cards(root: Path, novel_id: str, change_id: str) -> set[str]:
-    """这次改动碰过哪些卡（含碰过它下面的章）：撤之前要查它们是不是正在写章。"""
+    """这次改动碰过哪些卡（含碰过它下面的章、阶段、步）：撤之前要查它们是不是正有活在干。"""
     with novels.session(root, novel_id) as s:
         found = set()
         for e in changelog.entries(novels.raw_connection(s), [change_id]):
-            if e["op"] != "f" and e["tbl"] in ("cards", "chapters"):
+            if e["op"] != "f" and e["tbl"] in ("cards", "chapters", "stages", "steps"):
                 found.add((e["new"] or e["old"])["id" if e["tbl"] == "cards" else "card_id"].strip("'"))
         return found
 
