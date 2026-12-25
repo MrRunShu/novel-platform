@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import activity, changelog, novels, restore
+from novel_platform.storage import activity, changelog, novels, restore, timeline
 from novel_platform.storage.changelog import Change
 from novel_platform.storage.models import ChangeRecord
 
@@ -48,7 +48,8 @@ def rewind(root: Path, novel_id: str, turn_ids: Iterable[str], shared: Iterable[
         mine, theirs = _changes_of(s, set(turn_ids)), _changes_of(s, set(shared))
         entries = changelog.entries(conn, [c for c, undone_by in mine.items() if not undone_by])
         others = changelog.entries(conn, [c for c, undone_by in theirs.items() if not undone_by])
-        kept = restore.put_back(conn, files, entries)
+        with timeline.anchored(s, {e["tbl"] for e in entries}):
+            kept = restore.put_back(conn, files, entries)
         kept += restore.still_there(conn, files, others, _SHARED)
         changelog.forget(conn, [*mine, *(u for u in mine.values() if u)])
         # 流程在 book.db 提交之前退：中间断电，最多是流程退了、书没退，那种断点启动流程时会被当成遗留的删掉

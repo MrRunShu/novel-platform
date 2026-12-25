@@ -325,6 +325,8 @@ def test_models_have_the_documented_columns():
         "tone",
         "line_ids",
         "touched",
+        "shape",
+        "origin_card_id",
     ]
     assert [c.name for c in Card.__table__.columns] == [
         "id",
@@ -386,6 +388,10 @@ def test_models_have_the_documented_columns():
         "lines",
         "switches",
         "tension",
+        "title",
+        "story",
+        "story_synced",
+        "out_of_date",
     ]
     assert [c.name for c in Shift.__table__.columns] == [
         "id",

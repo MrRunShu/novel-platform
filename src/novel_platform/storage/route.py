@@ -1,0 +1,546 @@
+"""剧情路线图：一张故事卡的阶段、步、每步的变化，和步对应哪几章。别的模块读写都只经过这里。
+
+读：read 给一份完整的图（Route，见 route_graph），手里有什么、谁知道什么、哪几步受影响、一章要用哪些设定，都从它现算。
+写：每个函数收 Session，在调用方的事务里做；by 说是谁写的（USER 或 AI）。先后怎么排、步属于哪个阶段见 route_order。
+AI 展开梗概得来的草稿不在 read 里，另用 read_drafts。
+
+受影响不存成标记。一步写下的时候记住它靠着的东西当时是什么样，以后和现在的比，对不上就是受影响。标记只有三种方式消失：
+真的恢复了（改回去、撤销、接回来又有了）；这一步真的重推了（choose，或 cut 以后 add_step）；作者或审核说没关系（settle）。
+"""
+
+from itertools import pairwise
+
+from sqlalchemy import delete, literal, select, update
+from sqlalchemy.orm import Session
+
+from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.storage import cardstore, ids, route_graph, setting_changes, setting_edit
+from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.files import stamp
+from novel_platform.storage.models import (
+    Chapter,
+    Character,
+    Entry,
+    Issue,
+    Line,
+    Stage,
+    Step,
+    StepChange,
+    StepChapter,
+    StepUse,
+)
+from novel_platform.storage.route_cells import AI, KNOWS, STORY, USER, ChangeHead, Option, StageCells, StepCells, check
+from novel_platform.storage.route_graph import HOLD, Route, bare, hold_ref, read, read_drafts, volume_routes
+from novel_platform.storage.route_order import column_of, columns
+
+__all__ = [
+    "AI", "KNOWS", "USER", "Route", "add_stage", "add_step", "choose", "confirm_stage", "cut", "delete_stage",
+    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "merge", "read", "read_drafts", "register",
+    "rename_hold", "set_chapters", "set_range", "settle", "split", "volume_routes",
+]  # fmt: skip
+
+_LISTED = 30  # 报错时最多列出手里多少样东西
+
+
+# ---- 写：公用的 ----
+
+
+def _row(s: Session, model: type, obj_id: str, label: str):
+    row = s.get(model, ids.check_id(obj_id, label))
+    if row is None:
+        raise NotFound(f"找不到这{label}")
+    return row
+
+
+def _step_row(s: Session, step_id: str) -> Step:
+    return _row(s, Step, step_id, "一步")
+
+
+def _stage_row(s: Session, stage_id: str) -> Stage:
+    return _row(s, Stage, stage_id, "个阶段")
+
+
+def _put(row: Stage | Step, cells: dict, by: str) -> dict:
+    """写进行里，返回真的变了的几格 {格子: 原来的}。作者写过的格子，AI 不覆盖。"""
+    if by == AI:
+        cells = {k: v for k, v in cells.items() if k not in row.touched}
+    changed = {k: getattr(row, k) for k, v in cells.items() if getattr(row, k) != v}
+    for cell in changed:
+        setattr(row, cell, cells[cell])
+    if by == USER:
+        row.touched = list(dict.fromkeys([*row.touched, *changed]))
+    return changed
+
+
+def _outdate(s: Session, step_ids: list[str]) -> None:
+    """这几步变了：对应的章跟不上了。"""
+    theirs = select(StepChapter.chapter_id).where(StepChapter.step_id.in_(step_ids))
+    s.execute(update(Chapter).where(Chapter.id.in_(theirs), Chapter.out_of_date.is_(False)).values(out_of_date=True))
+
+
+# ---- 写：步 ----
+
+
+def add_step(
+    s: Session,
+    stage_id: str,
+    cells: dict,
+    by: str,
+    *,
+    before_id: str | None = None,
+    changes: list[dict] | None = None,
+    uses: list[str] = (),
+) -> str:
+    """加一步，返回 id。排在这个阶段里 before_id 那一步前面，不给就排在这个阶段最后。cells 见 StepCells。
+    changes、uses 见 register；不给 changes 就是还没登记（作者手写的、草稿里的）。
+    插在同一章的两步中间，它就算进那一章，那一章标成跟不上。"""
+    stage = _stage_row(s, stage_id)
+    cells = _check_step(s, cells)
+    if cells.get("choice") and not cells.get("choice_by"):
+        cells["choice_by"] = by
+    column = column_of(s, stage)
+    before = column.end_of(stage)
+    if before_id is not None:
+        before = next((x for x in column.steps_in(stage) if x.id == before_id), None)
+        if before is None:
+            raise InvalidInput("要排在它前面的那一步不在这个阶段里")
+    step = Step(id=ids.new_id(s), card_id=stage.card_id, draft_of=stage.draft_of, created=stamp())
+    step.touched, step.options, step.registered = [], [], False
+    _put(step, cells, by)
+    column.put(step, before)
+    steps, at = column.steps, column.steps.index(step)
+    previous = steps[at - 1] if at else None
+    step.follows = [_outcome(previous)]
+    s.add(step)
+    stage.describe_dirty = True
+    s.flush()
+    if previous is not None and at + 1 < len(steps):
+        _join_chapter(s, step, previous, steps[at + 1])
+    if changes is not None:
+        register(s, step.id, changes, uses)
+    return step.id
+
+
+def _outcome(step: Step | None) -> str:
+    return route_graph.outcome(step and {c.key: getattr(step, c.key) for c in Step.__table__.columns})
+
+
+def _join_chapter(s: Session, step: Step, previous: Step, following: Step) -> None:
+    def chapters(x: Step) -> set[str]:
+        return set(s.scalars(select(StepChapter.chapter_id).where(StepChapter.step_id == x.id)))
+
+    s.add_all(StepChapter(step_id=step.id, chapter_id=c) for c in chapters(previous) & chapters(following))
+    s.flush()
+    _outdate(s, [step.id])
+
+
+def _check_step(s: Session, cells: dict) -> dict:
+    cells = check(StepCells, cells)
+    if cells.get("line_id") and s.get(Line, cells["line_id"]) is None:
+        raise NotFound("找不到这条线")
+    return cells
+
+
+def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: bool = False) -> list[str]:
+    """改一步的几格，没给的不动；返回真的改了哪几格。作者写过的格子 AI 不覆盖。
+    改的是故事本身时，对应的章标成跟不上，这一步要重新登记（registered 变假），下一步自然算受影响。
+    只动了标点、空白不算；wording_only 是作者说只改字、意思没变，也不算。"""
+    step = _step_row(s, step_id)
+    before = _outcome(step)
+    changed = _put(step, _check_step(s, cells), by)
+    if "choice" in changed and "choice_by" not in cells:
+        step.choice_by = by
+    if wording_only:
+        steps = column_of(s, step).steps
+        following = steps[steps.index(step) + 1 :][:1]
+        if following and before in following[0].follows:
+            following[0].follows = [*following[0].follows, _outcome(step)]
+    elif any(bare(old) != bare(getattr(step, cell)) for cell, old in changed.items() if cell in STORY):
+        step.registered = False
+        _outdate(s, [step_id])
+        _describe_again(s, step)
+    s.flush()
+    return list(changed)
+
+
+def _describe_again(s: Session, step: Step) -> None:
+    column_of(s, step).stage_of(step).describe_dirty = True
+
+
+def choose(s: Session, step_id: str, text: str, by: str, *, why: str = "") -> None:
+    """换一个选择：text 是没选的选项之一就用它，不是就当新写的。原来的选择留进 options。作者选的，AI 不能换。
+    结果、新情况、登记过的东西、还没点头的新设定都是跟着原来的选择来的，一起清空，等重新推出来。
+
+    换选择和接着的重推要放在同一次改动里（changes.recording，隔了模型调用用 continuing）：分成两次，
+    单独撤掉换选择，新结果会留下来配着旧选择。"""
+    step = _step_row(s, step_id)
+    text = check(StepCells, {"choice": text})["choice"]
+    if not text:
+        raise InvalidInput("要写明选了什么")
+    if text == step.choice:
+        return
+    if step.choice and step.choice_by == USER and by == AI:
+        raise InvalidInput("这一步的选择是作者定的，不能替他换")
+    taken = next((x for x in step.options if x["text"] == text), None)
+    options = [x for x in step.options if x is not taken]
+    if step.choice:
+        options.append(_as_option(step))
+    step.options = options
+    step.choice, step.choice_by = text, by
+    step.choice_why = why or (taken["why"] if taken else "")
+    step.done, step.result, step.situation, step.situation_good = None, "", "", None
+    step.natural, step.natural_ok, step.registered = "", False, False
+    step.touched = [x for x in step.touched if x not in STORY - {"event"}] + (["choice"] if by == USER else [])
+    for part in (StepChange, StepUse):
+        s.execute(delete(part).where(part.step_id == step_id))
+    _outdate(s, [step_id])
+    _describe_again(s, step)
+    steps = column_of(s, step).steps
+    at = steps.index(step)
+    step.follows = _with(step.follows, _outcome(steps[at - 1] if at else None))
+    setting_edit.drop_unused(s, [step_id])
+    s.flush()
+
+
+def _as_option(step: Step) -> dict:
+    """这一步选了的那一条，写成没选的样子。"""
+    return Option(text=step.choice, effect=step.result, why=step.choice_why, by=step.choice_by or AI).model_dump()
+
+
+def _with(accepted: list, now) -> list:
+    return accepted if now in accepted else [*accepted, now]
+
+
+def register(s: Session, step_id: str, changes: list[dict], uses: list[str] = ()) -> None:
+    """登记这一步让什么变了、靠什么成立，整组换掉。
+
+    changes 每项 {who, column, name 或 to, unit?, chapter_id?, 加 setting_changes.ItemContent 里这一栏能填的几格}；
+    column 是 KNOWS 时只有 who（人物引用，或「读者」）和 name。同一样东西要一直用同一个叫法。
+    uses 是 "entry:<id>"、"person:<id>"、holdings 里的 ref（要是这一步之前手里真有的），这一步自己带出来的新设定也要写上。
+    变化里说到的人、被它改动的东西自动算进去。
+
+    重新登记不会抹掉受影响的标记：原来就靠着的沿用当时的样子，已经受影响的就算这次没写也留着。"""
+    step = _step_row(s, step_id)
+    if step.draft_of:
+        raise InvalidInput("草稿采纳以后才能登记")
+    rows = [StepChange(step_id=step.id, position=n, **_check_change(s, x)) for n, x in enumerate(changes, 1)]
+    people = [x for row in rows for x in (row.who, row.to) if x and x.startswith(f"{fields.PERSON}:")]
+    told = list(dict.fromkeys([*uses, *people]))
+    _check_settings(s, step, told)
+    touched = [hold_ref(x.who, x.column, x.to or x.name) for x in rows if not (x.delta and x.delta > 0)]
+    mine = select(StepUse).where(StepUse.step_id == step.id)
+    old = {x.target: {"ref": x.target, "auto": x.auto, "seen": x.seen} for x in s.scalars(mine)}
+    new = {ref: {"ref": ref, "auto": ref not in told} for ref in [*told, *touched]}
+    for part in (StepChange, StepUse):
+        s.execute(delete(part).where(part.step_id == step.id))
+    s.add_all(rows)
+    step.registered = True
+    s.flush()
+
+    route = read(s, step.card_id)
+    _check_holds(route, step_id, [x for x in uses if x not in old])
+    was, now = route.footing(step_id, old.values())[1], route.footing(step_id, new.values())[1]
+    for ref in old | new:
+        before, after = old.get(ref), new.get(ref)
+        if before and not (after and before["auto"] == after["auto"]) and route_graph.fits(before, was[ref]):
+            before = None
+        if before or after:
+            seen = before["seen"] if before else [now[ref]]
+            s.add(StepUse(step_id=step.id, target=ref, auto=(before or after)["auto"], seen=seen))
+    s.flush()
+    setting_edit.drop_unused(s)
+    s.flush()
+
+
+def _check_settings(s: Session, step: Step, refs: list[str]) -> None:
+    for ref in refs:
+        if ref.startswith(HOLD):
+            continue
+        found = fields.target(s, ref)
+        if not isinstance(found, (Entry, Character)):
+            raise InvalidInput("用到的只能是设定、人物，或手里的东西")
+        origin = select(StepUse.target).where(StepUse.step_id == found.from_step)
+        if found.from_step not in ("", step.id) and ref not in s.scalars(origin).all():
+            found.from_step = step.id  # 原来带出它的那一步换掉了、不提它了，现在算这一步带出来的
+
+
+def _check_holds(route: Route, step_id: str, refs: list[str]) -> None:
+    """说要用的手里的东西，那时要真有；没有就把手里有什么列出来，给模型改正用。"""
+    held = route.holdings(route.step(step_id)["n"] - 1)
+    missing = [x for x in refs if x.startswith(HOLD) and x not in {h["ref"] for h in held}]
+    if missing:
+        have = (
+            "；".join(f"{h['who_name']}的{route.name(h['ref'])}（{h['ref']}）" for h in held[:_LISTED]) or "什么都没有"
+        )
+        raise InvalidInput(f"这一步之前手里没有：{'、'.join(missing)}。这时有：{have}")
+
+
+def _check_change(s: Session, given: dict) -> dict:
+    out = check(ChangeHead, {k: v for k, v in given.items() if k in ChangeHead.model_fields})
+    column = out["column"]
+    content = {k: v for k, v in given.items() if k not in ChangeHead.model_fields}
+    for who in filter(None, (out["who"], out.get("to"))):
+        if who.startswith(f"{fields.PERSON}:"):
+            fields.target(s, who)
+        elif "/" in who or ":" in who:
+            raise InvalidInput("人名里不能有「/」和「:」")
+    if out.get("to" if column == fields.RELATION else "name") in (None, ""):
+        raise InvalidInput("关系要写明对谁" if column == fields.RELATION else "要写明是哪一样")
+    if out.get("chapter_id"):
+        _row(s, Chapter, out["chapter_id"], "一章")
+    if column != KNOWS:
+        if not content:  # 没写内容：资源是持有，别的名字就是全部，和 characters.add_item 一样
+            content = {"status": fields.HELD} if column == fields.RESOURCE else {"value": out.get("name")}
+        return out | setting_changes.check_item(s, column, content).model_dump()
+    if content:
+        raise InvalidInput("谁知道了什么，只写是谁和哪件事")
+    return out
+
+
+def rename_hold(s: Session, who: str, column: str, old: str, new: str) -> None:
+    """作者给人物的一项改了名：各张图里说的是同一样东西，跟着改。"""
+    s.execute(
+        update(StepChange)
+        .where(StepChange.who == literal(who, StepChange.who.type), StepChange.column == column, StepChange.name == old)
+        .values(name=new)
+    )
+    before, after = hold_ref(who, column, old), hold_ref(who, column, new)
+    for use in [x for x in s.scalars(select(StepUse)) if x.target == before]:
+        s.add(StepUse(step_id=use.step_id, target=after, auto=use.auto, seen=use.seen))
+        s.delete(use)
+    for issue in s.scalars(select(Issue)):
+        if before in issue.about:
+            issue.about = sorted(after if x == before else x for x in issue.about)
+    s.flush()
+
+
+def settle(s: Session, step_ids: list[str]) -> None:
+    """作者或审核说没关系：这几步靠着的东西是现在这样也说得通，不再算受影响。
+    原来的样子照样算说得通，所以以后撤回去也不会又冒出标记。"""
+    if not step_ids:
+        return
+    route = read(s, _step_row(s, step_ids[0]).card_id)
+    for step_id in {x["id"] for x in route.steps}.intersection(step_ids):
+        follows, now = route.footing(step_id)
+        step = s.get(Step, step_id)
+        step.follows = _with(step.follows, follows)
+        for use in s.scalars(select(StepUse).where(StepUse.step_id == step_id)):
+            if not route_graph.fits({"seen": use.seen}, now[use.target]):
+                use.seen = [*use.seen, now[use.target]]
+    s.flush()
+
+
+def cut(s: Session, first_id: str, last_id: str) -> dict:
+    """拿掉从 first_id 到 last_id 的步（可以是同一步）。前后的步一格都不动；没有步再用着的新设定一起拿掉。
+
+    重推这一段时先 cut，再把新的步一步步 add_step 进去。返回 {stage_id, before_id, dropped}：前两样就是要传给 add_step 的位置，
+    中途停了也接得上；dropped 是拿掉的每一步 [{event, choice, choice_by, options}]，options 里已经带上它原来选的那一条，
+    放进新的步，作者走过的路就还看得到。
+    接回去以后看 affected，没问题的 settle。只是删步的话，那个阶段空了可以 delete_stage。"""
+    column = column_of(s, _step_row(s, first_id))
+    if column.rows[0].draft_of:
+        raise InvalidInput("草稿里的步不能这样拿掉")
+    steps = column.steps
+    first, last = route_graph.span([x.id for x in steps], first_id, last_id)
+    gone, following = steps[first : last + 1], steps[last + 1 : last + 2]
+    stages = {id(x): x for x in map(column.stage_of, gone)}.values()
+    home = column.stage_of(gone[0])
+    before_id = next((x.id for x in following if column.stage_of(x) is home), None)
+    dropped = [
+        {
+            **{k: getattr(x, k) for k in ("event", "choice", "choice_by")},
+            "options": [*x.options, *([_as_option(x)] if x.choice else [])],
+        }
+        for x in gone
+    ]
+    _outdate(s, [x.id for x in gone])
+    for stage in stages:
+        stage.describe_dirty = True
+        emptied = all(x in gone for x in column.steps_in(stage))
+        if emptied and stage is not home and not stage.premise and not any(getattr(stage, k) for k in stage.touched):
+            s.delete(stage)
+    for step in gone:
+        s.delete(step)
+    s.flush()
+    setting_edit.drop_unused(s)
+    s.flush()
+    return {"stage_id": home.id, "before_id": before_id, "dropped": dropped}
+
+
+# ---- 写：阶段 ----
+
+
+def add_stage(s: Session, card_id: str, cells: dict, by: str, *, draft_of: str | None = None) -> str:
+    """在这张卡最后加一个阶段，返回 id。推出来的步先放进一个没有名字的阶段，归完再起名；只写梗概的就只填 premise。
+    draft_of 是 AI 展开的那一张只有梗概的阶段：加的是草稿，采纳以前不在 read 里。"""
+    cardstore.card_row(s, card_id)
+    if draft_of is not None and _stage_row(s, draft_of).card_id != card_id:
+        raise NotFound("找不到这个阶段")
+    stage = Stage(id=ids.new_id(s), card_id=card_id, draft_of=draft_of)
+    stage.touched, stage.unconfirmed = [], []
+    _put(stage, check(StageCells, cells), by)
+    column_of(s, stage).put(stage, None)
+    s.add(stage)
+    s.flush()
+    return stage.id
+
+
+def edit_stage(s: Session, stage_id: str, cells: dict, by: str, *, confirmed: bool = False) -> list[str]:
+    """改阶段的几格，返回真的改了哪几格。作者改过的 AI 不覆盖；AI 改的进 unconfirmed，等作者认，confirmed 为真就不用等。"""
+    stage = _stage_row(s, stage_id)
+    changed = _put(stage, check(StageCells, cells), by)
+    if by == USER:
+        stage.unconfirmed = [x for x in stage.unconfirmed if x not in cells]
+    else:
+        stage.describe_dirty = False
+        if not confirmed:
+            stage.unconfirmed = list(dict.fromkeys([*stage.unconfirmed, *changed]))
+    s.flush()
+    return list(changed)
+
+
+def confirm_stage(s: Session, stage_id: str) -> None:
+    """作者认了 AI 重写的名称、介绍。"""
+    _stage_row(s, stage_id).unconfirmed = []
+
+
+def delete_stage(s: Session, stage_id: str) -> None:
+    """删一个没有步的阶段，它展开出来的草稿一起删。有步的先 cut 或并进别的阶段。草稿的阶段连它的步一起删。"""
+    stage = _stage_row(s, stage_id)
+    steps = column_of(s, stage).steps_in(stage)
+    if steps and not stage.draft_of:
+        raise InvalidInput("这个阶段里还有步")
+    for step in steps:
+        s.delete(step)
+    s.delete(stage)
+    s.flush()
+
+
+def set_range(s: Session, stage_id: str, first_id: str, last_id: str) -> None:
+    """调分界：这个阶段改成从 first_id 到 last_id，多出来的给前后的阶段，不够的从前后的阶段拿。
+    不能把旁边的阶段拿空（那是合并），也不能让头尾的步没有阶段可去（那是拆分）。"""
+    stage = _stage_row(s, stage_id)
+    column = column_of(s, stage)
+    steps, mine = column.steps, column.steps_in(stage)
+    first, last = route_graph.span([x.id for x in steps], first_id, last_id)
+    if not mine or first > steps.index(mine[-1]) or last < steps.index(mine[0]):
+        raise InvalidInput("范围要和这个阶段现在的步有重合")
+    start, end = steps.index(mine[0]), steps.index(mine[-1])
+    before = column.stage_of(steps[start - 1]) if start else None
+    after = column.stage_of(steps[end + 1]) if end + 1 < len(steps) else None
+    if (first > start and before is None) or (last < end and after is None):
+        raise InvalidInput("移出去的步没有相邻的阶段可以放，请用「从此处拆分」")
+    outside = [column.stage_of(x) for x in steps[:first] + steps[last + 1 :]]
+    if any(x is not stage and x not in outside for x in map(column.stage_of, steps[first : last + 1])):
+        raise InvalidInput("不能把旁边的阶段整个拿走，请用「与前一张合并」")
+    if first != start:
+        column.move_border(stage, steps[first])
+        before.describe_dirty = stage.describe_dirty = True
+    if last != end:
+        column.move_border(after, steps[last + 1])
+        after.describe_dirty = stage.describe_dirty = True
+    s.flush()
+
+
+def split(s: Session, step_id: str) -> str:
+    """从这一步起拆成新的阶段，返回新阶段的 id。原来的名称和介绍归步多的那一半，等 AI 重写。"""
+    step = _step_row(s, step_id)
+    column = column_of(s, step)
+    old = column.stage_of(step)
+    mine = column.steps_in(old)
+    at = mine.index(step)
+    if at == 0:
+        raise InvalidInput("这一步已经是阶段的第一步了")
+    new = Stage(id=ids.new_id(s), card_id=old.card_id, draft_of=old.draft_of, name="", intro="")
+    new.touched, new.unconfirmed = [], []
+    column.put(new, step)
+    if len(mine) - at > at:
+        named = ("name", "intro")
+        for cell in named:
+            setattr(new, cell, getattr(old, cell))
+            setattr(old, cell, "")
+        for marks in ("touched", "unconfirmed"):
+            setattr(new, marks, [x for x in getattr(old, marks) if x in named])
+            setattr(old, marks, [x for x in getattr(old, marks) if x not in named])
+    old.describe_dirty = new.describe_dirty = True
+    s.add(new)
+    s.flush()
+    return new.id
+
+
+def merge(s: Session, stage_id: str) -> str:
+    """并进前一个阶段，返回前一个的 id。名称和介绍：作者写过的留下，两边都是作者写的就拼起来，都不是就留步多的那一张的。
+    梗概拼起来；作者写的「中间的事」现在落在阶段里面，接进介绍。带着草稿的梗概张要先采纳或丢掉草稿。"""
+    stage = _stage_row(s, stage_id)
+    column = column_of(s, stage)
+    at = column.stages.index(stage)
+    if at == 0:
+        raise InvalidInput("前面没有阶段可以合并")
+    into = column.stages[at - 1]
+    if s.scalar(select(Stage.id).where(Stage.draft_of.in_([stage.id, into.id])).limit(1)):
+        raise InvalidInput("这张梗概还有没采纳的草稿，先采纳或忽略草稿再合并")
+    longer = stage if len(column.steps_in(stage)) > len(column.steps_in(into)) else into
+    if "lead_in" in stage.touched and stage.lead_in:
+        stage.intro = "\n".join(filter(None, [stage.lead_in, stage.intro if "intro" in stage.touched else ""]))
+        stage.touched = list(dict.fromkeys([*stage.touched, "intro"]))
+    for cell, gap in (("name", "、"), ("intro", "\n"), ("premise", "\n")):
+        _blend(into, stage, cell, gap, longer)
+    if column.steps_in(stage):
+        into.describe_dirty = True
+    s.delete(stage)
+    s.flush()
+    return into.id
+
+
+def _blend(into: Stage, stage: Stage, cell: str, gap: str, longer: Stage) -> None:
+    """合并时一格留谁的：作者写过的优先，梗概都算作者写的。标记跟着字走。"""
+    written = [x for x in (into, stage) if getattr(x, cell) and (cell in x.touched or cell == "premise")]
+    source = written or [next((x for x in (longer, into, stage) if getattr(x, cell)), into)]
+    unconfirmed = not written and cell in source[0].unconfirmed
+    setattr(into, cell, gap.join(dict.fromkeys(getattr(x, cell) for x in source)))
+    into.touched = [x for x in into.touched if x != cell] + ([cell] if any(cell in x.touched for x in source) else [])
+    into.unconfirmed = [x for x in into.unconfirmed if x != cell] + ([cell] if unconfirmed else [])
+
+
+def group(s: Session, first_id: str, last_id: str) -> str:
+    """这几步归成一个阶段，返回它的 id：头尾落在别的阶段中间就先拆开，再把中间的都并起来。"""
+    step = _step_row(s, first_id)
+    column = column_of(s, step)
+    steps = column.steps
+    first, last = route_graph.span([x.id for x in steps], first_id, last_id)
+    if last + 1 < len(steps) and column.stage_of(steps[last + 1]) is column.stage_of(steps[last]):
+        split(s, steps[last + 1].id)
+    if first and column.stage_of(steps[first - 1]) is column.stage_of(steps[first]):
+        split(s, first_id)
+    column = column_of(s, step)
+    home, stage_id = column.stage_of(steps[first]).id, column.stage_of(steps[last]).id
+    while stage_id != home:
+        stage_id = merge(s, stage_id)
+    return home
+
+
+# ---- 写：步和章 ----
+
+
+def set_chapters(s: Session, card_id: str, steps_of: dict[str, list[str]]) -> None:
+    """这几章各写哪几步 {章 id: [步 id]}，没提到的章不动。全卡合起来，章的先后不能和步的先后倒过来。"""
+    route = read(s, card_id)
+    step_no = {x["id"]: x["n"] for x in route.steps}
+    chapter_no = {x["id"]: n for n, x in enumerate(route.chapters)}
+    if not steps_of.keys() <= chapter_no.keys() or any(x not in step_no for xs in steps_of.values() for x in xs):
+        raise NotFound("找不到这一章或这一步")
+    wanted = {x["id"]: x["step_ids"] for x in route.chapters} | steps_of
+    pairs = sorted((step_no[x], chapter_no[c]) for c, xs in wanted.items() for x in xs)
+    if any(earlier[1] > later[1] for earlier, later in pairwise(pairs)):
+        raise InvalidInput("前面的步不能写在后面的章里")
+    s.execute(delete(StepChapter).where(StepChapter.chapter_id.in_(steps_of)))
+    s.add_all(StepChapter(step_id=x, chapter_id=c) for c, xs in steps_of.items() for x in dict.fromkeys(xs))
+    s.flush()
+
+
+# ---- 删卡 ----
+
+
+def let_go(s: Session, card_id: str) -> None:
+    """这张卡马上要被删。阶段、步、问题由外键带走，这里只管它带出来、还没点头的新设定。"""
+    setting_edit.drop_unused(s, [x.id for x in columns(s, [card_id])[card_id][0].steps])

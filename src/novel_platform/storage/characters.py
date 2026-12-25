@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import checks, ids, setting_changes
+from novel_platform.storage import checks, ids, route, setting_changes
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Character, Entry, PersonItem
@@ -104,7 +104,10 @@ def edit_item(s: Session, item_id: str, changed: dict) -> None:
     fields.settle(s, item)
     if item.column == fields.RELATION or changed.keys() - {"name", "note", "unit", "link"}:
         raise InvalidInput("这一项没有能这样改的格子")
+    old = item.name
     _set_fixed(s, item, changed)
+    if item.name != old:
+        route.rename_hold(s, ids.make_ref(fields.PERSON, item.person_id), item.column, old, item.name)
 
 
 def _set_fixed(s: Session, item: PersonItem, changed: dict) -> None:

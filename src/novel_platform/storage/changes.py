@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, transcript
+from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, timeline, transcript
 from novel_platform.storage.changelog import TURN, UNDO, Change
 from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import ChangeRecord, ChatSession
@@ -156,7 +156,8 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             with changelog.scope(taken_back):
                 if taken_back:
                     changelog.ensure_row(conn)
-                kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
+                with timeline.anchored(s, {e["tbl"] for e in entries}):
+                    kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
             kept = restore.named(conn, files, kept, entries)
             _check_target(row.target, kept, verb)
             if kept and not confirm:

@@ -206,7 +206,7 @@ def test_demote_restores_exactly_what_was_there_before_the_promotion(tmp_path):
 
     made = shelf.promote(tmp_path, nid, x, "新卷")
     assert _everything(tmp_path, nid) != before
-    assert shelf.demote(tmp_path, nid, made) == x
+    assert shelf.demote(tmp_path, nid, made, confirm=True) == x  # 卷名是作者起的，要先确认
 
     assert _everything(tmp_path, nid) == before
     assert (tmp_path / nid / "chapters" / f"{chapters[0]}.md").read_text(encoding="utf-8").endswith("第一章正文。")

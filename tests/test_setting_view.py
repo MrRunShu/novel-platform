@@ -528,3 +528,17 @@ def test_someone_first_seen_in_a_chapter_is_known_when_that_chapter_is_written(b
         seen = [book.one(new, who, before_chapter(book.ch[n])) is not None for n in range(4)]
         assert seen == [False, False, True, True]
         assert book.one(new, who, after_chapter(book.ch[1])) is None
+
+
+@pytest.mark.parametrize(
+    "changes, amount",
+    [
+        ([{"status": "持有"}, {"delta": -5.0}], None),  # 头一次没说有多少：花了几个也不知道还剩多少
+        ([{"delta": 30.0}, {"ended": True}, {"delta": 10.0}], 10),  # 全没了再得，从零算
+        ([{"delta": 30.0}, {"ended": True}, {"status": "持有"}, {"delta": 10.0}], None),
+        ([{"delta": 30.0}, {"status": "待卖"}, {"delta": -5.0}], 25),
+    ],
+)
+def test_an_amount_is_only_known_when_it_was_counted_from_the_start(changes, amount):
+    rows = [setting_changes.ItemContent.model_validate(x) for x in changes]
+    assert setting_changes.standing(rows)["amount"] == amount
