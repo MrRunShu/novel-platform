@@ -10,8 +10,8 @@ from langchain_core.messages import HumanMessage
 
 MARK = "【测试补充，不属于这本书】"
 
-# 写章这条链上的角色：补充文字照样拼进去，但干跑时仍照常调模型。
-# 原因：写章走 SSE，调用前后会改库、清待确认项和 update_error，中途抛 DryRun 会被宽泛的 except 吞掉并留下副作用。
+# 在后台跑的角色（写章、分章）：补充文字照样拼进去，但干跑时仍照常调模型。
+# 原因：后台活中途抛 DryRun 没有请求可以回，还会留下做了一半的东西。
 # 想看写章的提示词，用已有的 GET .../chapters/{id}/bundle 预览。
 NO_DRY_RUN_ROLES = frozenset(
     {
@@ -21,6 +21,9 @@ NO_DRY_RUN_ROLES = frozenset(
         "chapter_check",
         "chapter_compress",
         "chat_title",
+        "chapter_split",
+        "chapter_outline",
+        "outline_sync",
     }
 )
 

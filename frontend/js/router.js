@@ -7,7 +7,6 @@ import Card from "./pages/Card.js";
 import Lines from "./pages/Lines.js";
 import Book from "./pages/Book.js";
 import Settings from "./pages/Settings.js";
-import { leaveGuard } from "./leaveGuard.js";
 
 // 路由全表（草案 5.10）。meta.fallback 标出通配兜底，聊天的跳转靠它判断"去不了"。
 // 带 ref 的路径要对 ref 做 encodeURIComponent（里面有 ":"）。
@@ -27,4 +26,3 @@ const routes = [
 ];
 
 export const router = createRouter({ history: createWebHashHistory(), routes });
-router.beforeEach(leaveGuard);

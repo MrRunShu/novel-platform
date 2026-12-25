@@ -4,11 +4,11 @@ import { LABELS, LINES } from "../labels.js";
 import LineRole from "./lines/LineRole.js";
 import { refreshSuggestions } from "../stores/chat.js";
 
-// 聊天里的建议卡：AI 规划完摆给作者看的一张小卡（卡名、一句话、每章一行、终点、采纳 / 拒绝）。
+// 聊天里的建议卡：AI 建的卡摆给作者看的一张小卡（卡名、一句话、每章一行、终点、采纳 / 拒绝）。
 // item 是 GET …/suggestions 的一项加 phase：pending / accepted / rejected。动作由上层给（accept、reject(reason)、undo），
 // 给 name 就不套《》。
 // 按 item.kind 变样子：card（默认）是待采纳的卡。
-// lines 是聊天里提的、挂在这张卡上等确认的一条新线（名字、作用、"已挂到这张卡"）：拒绝不问原因，采纳后那一行旁边是"去重新规划"（canReplan 才有）。
+// lines 是聊天里提的、挂在这张卡上等确认的一条新线（名字、作用、"已挂到这张卡"）：拒绝不问原因。
 // 返回的承诺失败时这里显示原因。拒绝先在卡里原地展开一个"哪里不满意"输入框，确认了才真的拒绝。
 // 卡头右边有"收起／展开"：待采纳的卡默认展开，采纳、拒绝后聊天里留下的那一行（phase 不是 pending）默认收起，收起时只剩卡头和一行摘要。
 // 展开状态只在这张卡自己身上（页面会话里），不存后端。undone 为真：这一行记的采纳／拒绝已经被撤销，只作历史，不再有按钮。
@@ -19,11 +19,9 @@ export default {
     accept: { type: Function, required: true },
     reject: { type: Function, required: true },
     undo: { type: Function, required: true },
-    canReplan: Boolean,
     novelId: { type: String, default: "" }, // lines 的作用就地改要用
     undone: Boolean,
   },
-  emits: ["replan"],
   setup(props) {
     const asking = ref(false);
     const reason = ref("");
@@ -79,20 +77,20 @@ export default {
       <div class="sug__head">
         <span class="serif sug__name">{{ item.name || '《' + item.title + '》' }}</span><span class="pill-tag pill-tag--osm">{{ L.tag }}</span><span v-if="status" class="pill-tag">{{ status }}</span>
         <span class="sug__head-end">
-          <button v-if="item.phase === 'rejected' && item.state === 'new' && !undone" type="button" class="sug__link" :disabled="busy" @click="onUndo">{{ L.undo }}</button>
+          <button v-if="item.phase === 'rejected' && item.kind !== 'lines' && !undone" type="button" class="sug__link" :disabled="busy" @click="onUndo">{{ L.undo }}</button>
           <button type="button" class="sug__link" :aria-expanded="open" @click="toggle">{{ open ? L.collapse : L.expand }}</button>
         </span>
       </div>
       <p v-if="!open" class="sug__sum">{{ summary }}</p>
       <template v-else>
       <LineRole v-if="item.kind === 'lines' && item.phase !== 'accepted'" class="serif sug__core" :novel-id="novelId" :line-id="item.key" :value="item.one_line" @saved="refresh" />
-      <p v-else class="serif sug__core">{{ item.state === 'replan' ? L.replanned : item.one_line }}</p>
+      <p v-else class="serif sug__core">{{ item.one_line }}</p>
       <ul v-if="item.chapters?.length" class="sug__chapters">
         <li v-for="(task, i) in item.chapters" :key="i"><b>{{ L.chapterNo(i + 1) }}</b>{{ task }}</li>
       </ul>
       <span v-if="item.endpoint" class="sug__end">{{ L.endpoint(item.endpoint) }}</span>
       <span v-if="item.kind === 'lines'" class="sug__end">{{ SL.attached }}</span>
-      <div v-if="item.phase === 'accepted' && !undone" class="sug__ok">{{ item.kind === 'lines' ? SL.adopted : L.adopted }}<button v-if="item.kind === 'lines' && canReplan" type="button" class="soft-btn sug__go" @click="$emit('replan')">{{ SL.replan }}</button></div>
+      <div v-if="item.phase === 'accepted' && !undone" class="sug__ok">{{ item.kind === 'lines' ? SL.adopted : L.adopted }}</div>
       <div v-else-if="live && !asking" class="sug__btns">
         <button type="button" class="soft-btn soft-btn--deep" :disabled="busy" @click="onAccept">{{ L.accept }}</button>
         <button type="button" class="soft-btn" :disabled="busy" @click="item.kind === 'lines' ? onReject() : (asking = true)">{{ L.reject }}</button>

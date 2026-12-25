@@ -73,7 +73,7 @@ def test_the_card_page_gets_the_card_prompt_with_the_whole_volume_outline(tmp_pa
     assert load_prompt("chat_card").strip() in system and "现在在聊这一卷" not in system
     assert "- 档案室：翻记录" in said
     assert "卷纲各节的写法" not in said
-    assert "plan_card_chapters" in tools_of(svc, nid, scope)
+    assert "split_chapters" in tools_of(svc, nid, scope)
 
 
 def test_the_volume_and_card_pages_search_the_same_skill_library(tmp_path, tmp_path_factory, monkeypatch):

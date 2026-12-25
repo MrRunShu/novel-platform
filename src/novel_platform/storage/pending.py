@@ -5,7 +5,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import abilities, ids, lines, novels, proposals, setting_edit
+from novel_platform.storage import abilities, ids, lines, novels, setting_edit
 from novel_platform.storage.models import Line, LineRecord
 
 
@@ -21,16 +21,11 @@ def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None
 
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:
-    """拒绝。拒绝待确认的新线（或它上面的记录）时，先把线记进卡的 rejected_lines：拒绝后引用就清掉了，再也查不到是哪些卡。
-    只在这里记：写完后更新落库失败时回滚新线走的是 lines.reject，那不是作者的拒绝。"""
+    """拒绝。"""
     with novels.session(root, novel_id) as s:
-        row = _on_line(s, obj_id)
-        if row is None:
+        if _on_line(s, obj_id) is None:
             _settings(s, obj_id).reject(s, obj_id)
             return
-        if row.state == proposals.PENDING:
-            remember = proposals.remember_rejected_line if isinstance(row, Line) else proposals.remember_rejected_record
-            remember(s, row)
     lines.reject(root, novel_id, obj_id)
 
 

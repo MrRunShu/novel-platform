@@ -30,7 +30,7 @@ def new_card_route(novel_id: str, volume_id: str | None = None) -> str:
 
 
 # 卡里没有待写章时各处（总览、聊天提示、卡页空状态）共用的这一句
-NO_PLANNED_CHAPTERS = '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章功能"和"章末情形"，再写这一章。'
+NO_PLANNED_CHAPTERS = "这张卡没有待写的章。请先分章，或加一章并写明这一章要讲什么。"
 
 # 总览"建议位"：按钮字是具体动作，note 是一行说明；handoff 是阶段交接（出现建议），loop 是写作循环（不出现）
 _OVERVIEW_COPY = {
@@ -39,7 +39,7 @@ _OVERVIEW_COPY = {
     "card": {"label": "新增故事卡", "note": "卷纲有了，把第一段情节拆成一张故事卡"},
     "first_card": {"label": "新故事卡", "note": "先写一张故事卡，章都写在卡里；以后可以把它升级为卷"},
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
-    "plan": {"label": "去加一章", "note": "写章之前要先有本章功能和章末情形"},
+    "plan": {"label": "去分章", "note": "先把剧情分到各章，再开始写"},
     "loop": {"label": "继续创作", "note": ""},
 }
 

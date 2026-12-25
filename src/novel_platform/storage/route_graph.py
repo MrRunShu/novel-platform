@@ -49,7 +49,7 @@ class Route:
     steps    route_cells.StepCells 的几格，加 id、n、stage_id、registered、touched、chapter_ids；
              uses 用到的 [{ref, name, pending}]；leans 比 uses 多出这一步才得到的，只给 affected 用；new 这一步带出来的新设定、新人物 [{ref, name, pending, hinders}]；
              changes [{ref, who, column, name, to, unit, chapter_id, 加 setting_changes.ItemContent 的几格}]
-    chapters [{id, no, title, story, status, out_of_date, stage_id, step_ids}]。没有步的章跟着前一章；
+    chapters [{id, no, title, story, status, source, out_of_date, touched, stage_id, step_ids}]。没有步的章跟着前一章；
              no 是全书第几章，0＝还不能给号：没写的章，前面有阶段还没有章；或这张卡还没算进书里
     """
 
@@ -121,7 +121,7 @@ class Route:
     def needs(self, chapter_id: str) -> list[str]:
         """这一章要用的设定：它的步用到的、带出来的，加章纲里写到名字的。作者拒绝过的、到这一章还不该露面的不在里面。"""
         chapter = self._chapter(chapter_id)
-        refs = [ref for step in self._steps_of(chapter) for ref in _settings_in(step)]
+        refs = self.settings_of(chapter["step_ids"])
         refs += [
             ref for ref, x in self.settings.items() if len(x["name"]) >= _MIN_NAME and x["name"] in chapter["story"]
         ]
@@ -129,6 +129,10 @@ class Route:
             self.withheld(chapter_id)
         )
         return [ref for ref in dict.fromkeys(refs) if ref in self.settings and ref not in hidden]
+
+    def settings_of(self, step_ids: list[str]) -> list[str]:
+        """这几步用到的、带出来的设定和人物。"""
+        return list(dict.fromkeys(ref for x in step_ids for ref in _settings_in(self.step(x))))
 
     def withheld(self, chapter_id: str) -> list[str]:
         """这张卡带出来的设定里，到这一章还没露面的：不发给写章。"""
@@ -397,7 +401,7 @@ def _chapters(route: Route, rows: list[Chapter], steps_of: dict[str, set], order
     for row in rows:
         mine = [x["id"] for x in route.steps if x["id"] in steps_of[row.id]]
         stage_id = where[mine[0]] if mine else stage_id
-        cells = {k: getattr(row, k) for k in ("id", "title", "story", "status", "out_of_date")}
+        cells = {k: getattr(row, k) for k in ("id", "title", "story", "status", "source", "out_of_date", "touched")}
         out.append({**cells, "no": order.number(row.id), "stage_id": stage_id, "step_ids": mine})
     have = {x["stage_id"] for x in out}
     gap = next((x["n"] for x in route.stages if x["id"] not in have), len(route.stages))

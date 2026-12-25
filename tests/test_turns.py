@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 
+import builders
 import pytest
 from sqlalchemy import select, text
 
@@ -231,7 +232,7 @@ def test_chapter_file_edited_by_author_is_kept(tmp_path, nid):
 
 def test_planned_chapter_written_by_ai_then_edited_by_author_stays_written(tmp_path, nid):
     cid = card(tmp_path, nid)
-    chid = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"]
+    chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
     with ai(nid):
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "章", "AI 写", chapter_id=chid)
     rewrite(tmp_path, nid, cid, chid, "手改")
@@ -242,7 +243,7 @@ def test_planned_chapter_written_by_ai_then_edited_by_author_stays_written(tmp_p
 
 def test_planned_chapter_written_by_ai_goes_back_to_planned(tmp_path, nid):
     cid = card(tmp_path, nid)
-    chid = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"]
+    chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
     before = snapshot(tmp_path, nid)
     with ai(nid):
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "章", "AI 写", chapter_id=chid)
@@ -254,7 +255,7 @@ def test_new_chapter_that_the_author_retouched_keeps_its_text(tmp_path, nid):
     cid = card(tmp_path, nid)
     with ai(nid):
         chid = chapter(tmp_path, nid, cid, body="AI 写")
-    chapterstore.update_chapter(tmp_path, nid, cid, chid, {"tension": 3})
+    chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "作者写的摘要"})
     kept = turns.rewind(tmp_path, nid, ["t1"])
     assert {("chapters", None), ("chapters", "正文")} <= columns_kept(kept)
     assert body_of(tmp_path, nid, chid) == "AI 写"
@@ -262,7 +263,7 @@ def test_new_chapter_that_the_author_retouched_keeps_its_text(tmp_path, nid):
 
 def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
     cid = card(tmp_path, nid, source="ai", pending="new")
-    chid = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"]
+    chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
     line = lines.create_line(tmp_path, nid, "旧线")["id"]
     with ai(nid):
         cardstore.accept_card(tmp_path, nid, cid)
@@ -393,7 +394,7 @@ def test_a_failed_chapter_file_leaves_everything_for_a_retry(tmp_path, nid, monk
     if kind == "rewrite":
         ids = [chapter(tmp_path, nid, cid), chapter(tmp_path, nid, cid)]
     else:
-        ids = [chapterstore.add_planned_chapter(tmp_path, nid, cid, task="任务")["id"] for _ in range(2)]
+        ids = [builders.planned_chapter(tmp_path, nid, cid, story="任务") for _ in range(2)]
     before = snapshot(tmp_path, nid)
     with ai(nid):
         for chid in ids:

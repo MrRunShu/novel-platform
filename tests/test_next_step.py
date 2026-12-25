@@ -74,7 +74,7 @@ def _ready_card(tmp_path, nid, vol):
 
 def test_overview_card_with_a_planned_chapter_goes_to_write_the_first_chapter(tmp_path, nid, vol):
     _ready_card(tmp_path, nid, vol)
-    chapterstore.add_planned_chapter(tmp_path, nid, fake_id("aaa"), task="入席")
+    builders.planned_chapter(tmp_path, nid, fake_id("aaa"), story="入席")
     out = next_step(tmp_path, nid)
     assert out["text"] == "写第一章：第一张卡" and out["stage"] == "handoff"
     assert out["primary"] == {"label": "写第一章", "action": "write_chapter", "target": f"card:{fake_id('aaa')}"}
@@ -84,13 +84,7 @@ def test_overview_card_without_planned_chapter_goes_to_the_card_page_instead_of_
     _ready_card(tmp_path, nid, vol)
     out = next_step(tmp_path, nid)
     assert out["text"] == NO_PLANNED_CHAPTERS and out["stage"] == "handoff"
-    assert out["primary"] == {"label": "去加一章", "action": "goto", "target": card_page(nid, fake_id("aaa"))}
-
-
-def test_the_guide_sentence_is_the_agreed_wording():
-    assert NO_PLANNED_CHAPTERS == (
-        '这张卡还没有待写的章。点"＋ 加一章"，在聚焦模式里填好"本章功能"和"章末情形"，再写这一章。'
-    )
+    assert out["primary"] == {"label": "去分章", "action": "goto", "target": card_page(nid, fake_id("aaa"))}
 
 
 def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, monkeypatch):
@@ -127,11 +121,11 @@ def test_overview_without_volumes_or_cards_points_at_the_first_story_card(tmp_pa
 def test_overview_with_a_card_outside_any_volume_writes_its_first_chapter_then_continues_it(tmp_path, nid):
     card = builders.card(tmp_path, nid, body="# 入山\n正文")
     assert next_step(tmp_path, nid)["primary"] == {
-        "label": "去加一章",
+        "label": "去分章",
         "action": "goto",
         "target": card_page(nid, card),
     }
-    builders.planned_chapter(tmp_path, nid, card, task="入席")
+    builders.planned_chapter(tmp_path, nid, card, story="入席")
     out = next_step(tmp_path, nid)
     assert out["primary"] == {"label": "写第一章", "action": "write_chapter", "target": f"card:{card}"}
     builders.chapter(tmp_path, nid, card)
@@ -159,4 +153,4 @@ def test_overview_with_only_a_suggested_card_without_chapters_goes_to_that_card(
     _outlined_volume(tmp_path, nid, vol)
     idea = add_idea(tmp_path, nid, "初到小镇", vol)
     out = next_step(tmp_path, nid)
-    assert out["primary"] == {"label": "去加一章", "action": "goto", "target": card_page(nid, idea)}
+    assert out["primary"] == {"label": "去分章", "action": "goto", "target": card_page(nid, idea)}

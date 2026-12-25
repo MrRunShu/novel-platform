@@ -4,7 +4,7 @@
 已埋（planted 为真，或有 record_id 指向埋下它的那条线上记录）、已收（有一条已确认的节点指着它收）。
 伏笔视图（list_seeds）＝ seeds 表的行：伏笔只有这一处来源，和规划的「没收的伏笔」清单口径一致。
 
-对外一律是字典；root/novel_id 开头的函数各开一个事务，收 Session 的函数给规划落库（cardplan）在自己的事务里用。
+对外一律是字典；root/novel_id 开头的函数各开一个事务，收 Session 的函数给别的存储模块在自己的事务里用。
 """
 
 from pathlib import Path
@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, checks, ids, novels
+from novel_platform.storage import cardstore, checks, ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed
 from novel_platform.storage.timeline import Place, Timeline
@@ -21,19 +21,7 @@ from novel_platform.storage.timeline import Place, Timeline
 PLANNED, PLANTED, CLOSED = "planned", "planted", "closed"
 STATUSES = (PLANNED, PLANTED, CLOSED)
 SEED_FIELDS = ("what", "plan_close", "line_id", "chapter_id", "close_chapter_id", "record_id")
-_SNAPSHOT_COLUMNS = (
-    "id",
-    "what",
-    "plan_close",
-    "line_id",
-    "chapter_id",
-    "close_chapter_id",
-    "record_id",
-    "planted",
-    "created",
-)
 CODE_PREFIX = "S"  # 给规划看的没收伏笔清单里的短编号 S1、S2……
-CHAPTER_DONE = "这一章已经写完，计划里的伏笔不能再改"
 
 
 # ---- 状态和位置 ----
@@ -141,7 +129,7 @@ def _seed_row(s: Session, seed_id) -> Seed:
 
 
 def new_seed(s: Session, *, planted: bool = False, **fields) -> Seed:
-    """加一笔伏笔（手动记、规划落库、线上记录埋下共用）。fields 取 SEED_FIELDS 里的。"""
+    """加一笔伏笔（手动记、线上记录埋下共用）。fields 取 SEED_FIELDS 里的。"""
     fields = _checked_fields(s, fields)
     if "what" not in fields:
         raise InvalidInput("伏笔要写埋了什么")
@@ -281,126 +269,3 @@ def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None 
     seed.planted, seed.chapter_id = True, chapter_id
     if record_id is not None:
         seed.record_id = record_id
-
-
-# ---- 规划落库 ----
-
-
-def _plan_target(s: Session, seed_id) -> Seed:
-    """规划要收的伏笔：必须存在、而且已经埋下。"""
-    seed = _seed_row(s, seed_id)
-    if not is_planted(seed):
-        raise InvalidInput("规划要收的伏笔还没埋下")
-    return seed
-
-
-def apply_plan_seeds(s: Session, chapters: list[Chapter], specs: list[dict | None]) -> None:
-    """规划落库：chapters 是这张卡落库后的章行（按章表先后），specs 和它一一对应，每项是
-    {plant: [{what, plan_close, line_id(可空)}], close: [{seed_id} | {plant: [章号, 序号]}]}，没有要处理的（沿用的章）是 None。
-    plant 建成"计划中"的伏笔、挂在这一章；close 把那笔伏笔的"计划在哪章收"设成这一章。
-    {plant: [章号, 序号]} 指同一次规划里更早的某章写的第几笔 plant（章号从 1 起）。章已经落库、flush 过。"""
-    made: dict[tuple[int, int], Seed] = {}
-    for number, (row, spec) in enumerate(zip(chapters, specs, strict=True), 1):
-        for index, item in enumerate((spec or {}).get("plant", []), 1):
-            made[(number, index)] = new_seed(
-                s,
-                what=item["what"],
-                plan_close=item.get("plan_close", ""),
-                line_id=item.get("line_id"),
-                chapter_id=row.id,
-            )
-    for number, (row, spec) in enumerate(zip(chapters, specs, strict=True), 1):
-        for item in (spec or {}).get("close", []):
-            if "seed_id" in item:
-                seed = _plan_target(s, item["seed_id"])
-            else:
-                key = tuple(item["plant"])
-                if key not in made or key[0] >= number:
-                    raise InvalidInput(f"第 {number} 章要收的伏笔必须是更早的章里埋的：{list(key)}")
-                seed = made[key]
-            seed.close_chapter_id = row.id
-
-
-def update_chapter_plan(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict) -> None:
-    """改章计划：fields 里的 plant、close 是这一章的伏笔，其余交给 chapterstore 改章字段，同一个事务全成功或全不改。
-    plant 是 [{id(可空), what, plan_close, line_id}]：带 id 的改那一笔，不带的新建，这一章原有的计划中伏笔不在里面的删掉；
-    close 是 [{seed_id}]：整体替换"计划在这一章收"的伏笔。写完的章不能再改这两项。"""
-    rest = {k: v for k, v in fields.items() if k not in ("plant", "close")}
-    with novels.session(root, novel_id) as s:
-        row = chapterstore.apply_chapter_fields(s, card_id, chapter_id, rest)
-        if fields.get("plant") is None and fields.get("close") is None:
-            return
-        if row.status == chapterstore.DONE:
-            raise InvalidInput(CHAPTER_DONE)
-        if fields.get("plant") is not None:
-            _replace_planned(s, row, fields["plant"])
-        if fields.get("close") is not None:
-            _replace_closes(s, row, fields["close"])
-
-
-def _replace_planned(s: Session, chapter: Chapter, items) -> None:
-    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
-        raise InvalidInput("本章埋的伏笔必须是列表，每一项是 {what, plan_close, line_id}")
-    mine = {x.id: x for x in s.scalars(select(Seed).where(Seed.chapter_id == chapter.id, Seed.planted.is_(False)))}
-    keep = set()
-    for item in items:
-        fields = {k: item[k] for k in ("what", "plan_close", "line_id") if k in item}
-        if item.get("id") is None:
-            new_seed(s, chapter_id=chapter.id, **fields)
-        elif item["id"] in mine:
-            keep.add(item["id"])
-            for name, value in _checked_fields(s, fields).items():
-                setattr(mine[item["id"]], name, value)
-        else:
-            raise InvalidInput("只能改这一章计划埋的伏笔")
-    for seed_id, seed in mine.items():
-        if seed_id not in keep:
-            s.delete(seed)
-
-
-def _replace_closes(s: Session, chapter: Chapter, items) -> None:
-    if not isinstance(items, list) or not all(isinstance(i, dict) and "seed_id" in i for i in items):
-        raise InvalidInput("本章收的伏笔必须是列表，每一项是 {seed_id}")
-    wanted = {i["seed_id"] for i in items}
-    for seed_id in wanted:
-        _plan_target(s, seed_id).close_chapter_id = chapter.id
-    for seed in s.scalars(select(Seed).where(Seed.close_chapter_id == chapter.id, Seed.id.not_in(wanted))):
-        seed.close_chapter_id = None
-
-
-# ---- 重新规划的快照：拒绝重新规划时把计划中的伏笔原样还原 ----
-
-
-def snapshot(s: Session, chapter_ids: list[str]) -> dict:
-    """这些章名下计划中的伏笔（所有列）；加计划在这些章收的其他伏笔 [{seed_id, chapter_id}]（章被换掉后外键会把它们置空）。已埋的伏笔不进快照。"""
-    own = list(s.scalars(select(Seed).where(Seed.chapter_id.in_(chapter_ids), Seed.planted.is_(False))))
-    own_ids = {x.id for x in own}
-    closing = s.scalars(select(Seed).where(Seed.close_chapter_id.in_(chapter_ids)))
-    return {
-        "seeds": [{c: getattr(x, c) for c in _SNAPSHOT_COLUMNS} for x in own],
-        "closings": [{"seed_id": x.id, "chapter_id": x.close_chapter_id} for x in closing if x.id not in own_ids],
-    }
-
-
-def restore(s: Session, snap: dict) -> None:
-    """还原快照：已经没了的计划中伏笔按原 id 加回（线、章、记录有不在了的，那一项置空），还在的把"计划在哪章收"改回去。
-    要在快照里的章已经还原之后调。"""
-
-    def alive(model, obj_id):
-        return obj_id if obj_id is not None and s.get(model, obj_id) is not None else None
-
-    for d in snap["seeds"]:
-        links = {
-            "line_id": alive(Line, d["line_id"]),
-            "chapter_id": alive(Chapter, d["chapter_id"]),
-            "close_chapter_id": alive(Chapter, d["close_chapter_id"]),
-            "record_id": alive(LineRecord, d["record_id"]),
-        }
-        if (row := s.get(Seed, d["id"])) is None:
-            s.add(Seed(**{**d, **links}))
-        else:
-            row.close_chapter_id = links["close_chapter_id"]
-    s.flush()
-    for c in snap["closings"]:
-        if (row := s.get(Seed, c["seed_id"])) is not None:
-            row.close_chapter_id = alive(Chapter, c["chapter_id"])

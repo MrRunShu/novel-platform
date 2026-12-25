@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
+from novel_platform.planning import chapters
 from novel_platform.writing.write_chapter import MODES, resume_writing, start_writing
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
@@ -51,8 +52,12 @@ def stop(novel_id: str, job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/resume")
 def resume(novel_id: str, job_id: str, request: Request):
-    """接着一件没写完的写章：接着写、重写还是只补更新由后端按章的现状定。返回新的那件活。"""
-    return {"job": resume_writing(request.app.state.service, novel_id, job_id)}
+    """接着一件停了、出错、中断的写章或分章，返回新的那件活。写章是接着写、重写还是只补更新由后端按章的现状定。"""
+    service = request.app.state.service
+    job = service.jobs.read(novel_id, job_id)
+    if job and job["kind"] == chapters.KIND:
+        return {"job": chapters.start(service, novel_id, job["owner_id"], auto=job["detail"]["auto"])}
+    return {"job": resume_writing(service, novel_id, job_id)}
 
 
 @router.delete("/jobs/{job_id}")

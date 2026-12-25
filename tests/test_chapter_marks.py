@@ -1,5 +1,6 @@
 """章页里线的标记：resolve_span 三种状态、chapter_marks、set_span，以及两个 HTTP 路由。"""
 
+import builders
 import pytest
 from conftest import PLAN_GUIDE, fake_id
 from fake_models import FakeModels
@@ -250,7 +251,7 @@ def test_marks_route_returns_marks_and_checks_the_chapter_belongs_to_the_card(tm
 
 def test_marks_route_of_a_planned_chapter_is_empty(tmp_path, nid, api):
     client, base, _ = api
-    planned = chapterstore.add_planned_chapter(tmp_path, nid, CA)["id"]
+    planned = builders.planned_chapter(tmp_path, nid, CA)
     assert client.get(f"{base}/cards/{CA}/chapters/{planned}/marks").json() == []
 
 

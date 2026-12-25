@@ -497,7 +497,7 @@ def test_every_page_gets_the_same_tools_in_the_same_order_with_the_same_descript
     first, *rest = (_described(tools) for tools in built.values())
     assert all(each == first for each in rest)
     described = dict((name, text) for name, text, _ in first)
-    assert described["plan_card_chapters"].endswith("只在故事卡页能用。")
+    assert described["split_chapters"].endswith("只在故事卡页能用。")
     assert not described["read_content"].endswith("能用。")  # 不受限的不加
 
 
@@ -510,5 +510,5 @@ def test_a_tool_called_on_the_wrong_page_does_nothing_and_says_so(tmp_path):
     assert text.startswith("失败，库里什么都没改：这个页面用不了 set_volume_notes：只在整卷页能用。")
     assert "不要再调它" in text and events == []
     assert volumestore.read_volume_console(svc.root, nid, volume)["tone"] == ""
-    text, _ = on_world["plan_card_chapters"].func()
-    assert text.startswith("失败，库里什么都没改：这个页面用不了 plan_card_chapters")
+    text, _ = on_world["split_chapters"].func()
+    assert text.startswith("失败，库里什么都没改：这个页面用不了 split_chapters")

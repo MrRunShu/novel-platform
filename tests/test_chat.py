@@ -78,9 +78,9 @@ def new_card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭"):
 
 
 def add_planned(tmp_path, nid, cid, count=2):
-    """给这张卡加 count 个有本章任务的待写章。"""
+    """给这张卡加 count 个有章纲的待写章。"""
     for n in range(count):
-        chapterstore.add_planned_chapter(tmp_path, nid, cid, task=f"任务{n + 1}")
+        builders.planned_chapter(tmp_path, nid, cid, story=f"任务{n + 1}")
 
 
 def say(svc, nid, text="改一下", scope="world", **kwargs):
@@ -574,7 +574,7 @@ def test_the_page_of_a_card_without_a_volume_says_so_and_has_no_outline(tmp_path
     """卡不属于任何卷时，卡页的聊天照常能用：位置和材料里都说清没有卷、没有卷纲，不去读一卷不存在的卷纲。"""
     svc, nid, fake = make(tmp_path, [ai_message("好")])
     cid = builders.card(tmp_path, nid, body="# 村长的晚宴\n\n一顿饭")
-    chapter = builders.planned_chapter(tmp_path, nid, cid, task="开席")
+    chapter = builders.planned_chapter(tmp_path, nid, cid, story="开席")
 
     say(svc, nid, "聊聊卡", scope=f"card:{cid}")
 
@@ -582,7 +582,7 @@ def test_the_page_of_a_card_without_a_volume_says_so_and_has_no_outline(tmp_path
     assert f"故事卡「村长的晚宴」（不属于任何卷，card:{cid}）的页面" in card_text
     assert "这张故事卡不属于任何卷，没有卷纲。" in card_text and "outline:" not in card_text
     assert "## 这张故事卡要用的材料" in card_text and "本卷卷纲全文" not in card_text
-    assert "第 1 章（待写，还没有内容）功能：开席" in card_text
+    assert "（待写，还没有内容）：开席" in card_text
     assert chapterstore.read_chapter(tmp_path, nid, chapter)["status"] == "planned"
 
 
@@ -848,7 +848,7 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
 def test_chat_gets_a_clear_message_when_it_reads_or_edits_a_planned_chapter(tmp_path):
     svc, nid, fake = make(tmp_path, [])
     cid = new_card(tmp_path, nid)
-    ref = f"chapter:{chapterstore.add_planned_chapter(tmp_path, nid, cid, task='入席')['id']}"
+    ref = f"chapter:{builders.planned_chapter(tmp_path, nid, cid, story='入席')}"
     edit = {"ref": ref, "new_text": "# 标题\n\n正文", "summary": "写"}
     fake.script[:] = [ai_message("", ("read_content", {"ref": ref}), ("edit_content", edit)), ai_message("好")]
     events = say(svc, nid)
@@ -858,16 +858,15 @@ def test_chat_gets_a_clear_message_when_it_reads_or_edits_a_planned_chapter(tmp_
     assert "changed" not in kinds(events) and changes.read_changes(tmp_path, nid) == []
 
 
-def test_card_context_lists_planned_chapters_with_task_and_end_state_but_no_ref(tmp_path):
+def test_card_context_lists_planned_chapters_with_their_outline_but_no_ref(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好")])
     cid = new_card(tmp_path, nid)
     done = chapterstore.add_card_chapter(tmp_path, nid, cid, "开席", "正文")["id"]
-    planned = chapterstore.add_planned_chapter(tmp_path, nid, cid, task="出逃")["id"]
-    chapterstore.update_chapter(tmp_path, nid, cid, planned, {"end_state": "进森林"})
+    planned = builders.planned_chapter(tmp_path, nid, cid, story="这一章要让他逃出去。", title="出逃")
     say(svc, nid, "聊聊卡", scope=f"card:{cid}")
     text = fake.seen[0][-1].content
     assert f"- 第 1 章 开席（chapter:{done}）\n" in text
-    assert "- 第 2 章（待写，还没有内容）功能：出逃；章末情形：进森林" in text
+    assert "- 第 2 章 出逃（待写，还没有内容）：这一章要让他逃出去。" in text
     assert f"chapter:{planned}" not in text  # 待写章没有内容可读可改，不给 ref
 
 
@@ -887,7 +886,7 @@ def test_page_scope_decides_the_tools(tmp_path):
 
     settings = {"save_setting", "save_item", "save_system", "add_kind"}
     assert settings <= names("world") and settings <= names(f"card:{cid}")  # 设定在哪一页都能改
-    assert "plan_card_chapters" in names(f"card:{cid}") and "plan_card_chapters" not in names("world")
+    assert "split_chapters" in names(f"card:{cid}") and "split_chapters" not in names("world")
 
 
 def test_one_session_follows_the_author_across_pages(tmp_path):

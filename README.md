@@ -27,7 +27,7 @@ uvicorn --factory novel_platform.app:create_app
 ```
 src/novel_platform/
   app.py            应用工厂（入口 novel_platform.app:create_app）、异常到状态码的映射、挂载 frontend/
-  service.py        用户动作的编排：建书删书删卡、规划和采纳、按批注改
+  service.py        用户动作的编排：建书删书删卡、采纳、按批注改
   overview.py       总览页和书架要的聚合数据（只读）
   next_step.py      下一步该做什么：用规则算，不调模型
   config.py         读 .env 与环境变量
@@ -37,6 +37,7 @@ src/novel_platform/
     world.py          世界观页的路由：种类、设定、人物、力量体系、变化记录、待确认的；world_shapes.py 是页面的叫法和存储的格子互换
     meta.py           总览、撤销
     settings.py       设置：服务商、模型分配、自动压缩
+    route.py、chapter_plans.py  剧情路线图（看，加、改、删一步）；分章（开始、看方案、采纳、不要）
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
     lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
     test_input.py     测试用补充输入的路由，只在 NOVEL_TEST_INPUTS=1 时挂载
@@ -58,11 +59,13 @@ src/novel_platform/
   writing/          写章
     write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
     bundle.py         写章组件：这一章开写时交给模型的分段
-    chapter_check.py  写完后的程序检查：字数、不发清单、是否写到章末
+    chapter_check.py  写完后的程序检查：字数、还不该露面的设定、有没有写到该停的地方
     lines_update.py   写完后更新：提线记录、设定变化、新线候选（待确认）
-  planning/         规划：给卷纲、故事卡出方案
-    annotate.py       按作者对章计划的批注，让 AI 改对应的格子
-    plan_card.py      对一张故事卡让 AI 规划章表
+  planning/         分章、起草卷纲、按批注改
+    chapters.py       分章的一条路：后台活、停和接着做、生效，作者改过章纲以后重对停在哪
+    chapter_ai.py     分章问模型的三件事：步归成章、每章的章纲、重对停在哪
+    step_text.py      路线图上的步写成给模型看的话
+    annotate.py       按作者的批注，让 AI 改章纲、实际结尾、终点
     drafting.py       专门起草卷纲：带对口技巧单独调一次模型出稿
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
@@ -90,26 +93,26 @@ src/novel_platform/
     changelog.py、restore.py、change_names.py  记账的触发器、倒着还原、清单里的名字
     filewrites.py     章文件和 book.db 一起成、一起退，断电也一样
     abilities.py      力量体系（每本书一份整存整取）和 AI 对它提的待确认改动
-    cardplan.py       一张卡的规划层：终点、章计划、转折点和人物状态变化
+    route.py（和 route_graph、route_order、route_cells）  剧情路线图：阶段、步、步和章的对应
+    chapter_plans.py  分章方案：哪些章不动、哪几段步要分，采纳时换进章表
+    card_proposals.py 一张卡、一章名下等作者确认的东西；聊天里给卡提线
     lines.py          线、线上的记录
     pending.py        待确认项（线、线记录、设定）的采纳与拒绝
-    planview.py       章计划转成警告和文字版（纯函数）
     proposals.py      待确认项和线引用的清理（收 Session）
-    units.py          故事单元的存取和章增删时的自动调整
     state.py          上次打开、看过的章、用量.jsonl
   prompts/          提示词和指导文件
     plan_guide.json        卷纲、章的写法说明
-    *.md                   各角色的提示词（规划、写章、聊天、章概要、写作技巧）
+    *.md                   各角色的提示词（分章、写章、聊天、章概要、写作技巧）
 frontend/
   index.html        入口，含 import map
   css/              tokens.css（设计变量）、components.css
   js/
     main.js、router.js、api.js、stream.js   启动、路由、请求、SSE
     pages/          Shelf（书架）、Overview（总览）、Node（世界观）、Volume（整卷）、Card（故事卡）
-    components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡、写章页脚等通用组件
+    components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡等通用组件
     stores/         novel.js（当前书的数据）、chat.js
-    chatSession.js、cardHandover.js、writeSession.js   一个对话、故事卡页的“交给 AI”、一次流式写章的状态
-    其余小模块：nodes（节点页和各处的路由、ref）、markdown、position、format、cardFilter、chapterInfo、chapterPage、navigation、autogrow、clipboard、uiScale
+    chatSession.js   一个对话的状态
+    其余小模块：nodes（节点页和各处的路由、ref）、markdown、format、cardFilter、ideaDraft、navigation、autogrow、uiScale
 tests/              pytest，全部用假模型
 ```
 
@@ -123,14 +126,14 @@ tests/              pytest，全部用假模型
 $env:NOVEL_TEST_INPUTS="1"; uvicorn --factory novel_platform.app:create_app
 ```
 
-给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `plan_chapters`、`plan_chapter_draft`）：
+给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `chapter_outline`、`plan_chapter_draft`）：
 
 ```powershell
-Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/api/test-input/plan_chapters -ContentType "application/json; charset=utf-8" -Body '{"text": "第一卷：主角入山拜师。"}'
+Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/api/test-input/chapter_outline -ContentType "application/json; charset=utf-8" -Body '{"text": "第一卷：主角入山拜师。"}'
 ```
 
 ```bash
-curl -X PUT http://127.0.0.1:8000/api/test-input/plan_chapters -H "Content-Type: application/json" -d '{"text": "第一卷：主角入山拜师。"}'
+curl -X PUT http://127.0.0.1:8000/api/test-input/chapter_outline -H "Content-Type: application/json" -d '{"text": "第一卷：主角入山拜师。"}'
 ```
 
 之后这个角色的每次模型调用，最后一条用户消息末尾会多出一行 `【测试补充，不属于这本书】` 和你贴的文字。`GET /api/test-input` 看现有补充，`DELETE /api/test-input/{role}` 删掉一条。

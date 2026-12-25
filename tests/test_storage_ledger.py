@@ -1,11 +1,12 @@
 """storage/ledger.py：信息账本（谁在哪一章知道了哪件事）。有已确认的参照线才启用；规划时登记，写完后只对照。"""
 
+import builders
 import pytest
 from conftest import fake_id
 from sqlalchemy import select
 
-from novel_platform.storage import chapterstore, db, ids, ledger, lines, novels, shelf
-from novel_platform.storage.models import Chapter, Fact, Knowing
+from novel_platform.storage import db, ids, ledger, lines, novels, shelf
+from novel_platform.storage.models import Fact, Knowing
 
 CARD = fake_id("abc")
 
@@ -20,7 +21,7 @@ def nid(tmp_path):
 def chapters(tmp_path, nid):
     """一张卡，三个待写章；返回章 id 列表。"""
     shelf.add_card(tmp_path, nid, CARD, "# 入山\n正文")
-    return [chapterstore.add_planned_chapter(tmp_path, nid, CARD, task=f"功能{n}")["id"] for n in (1, 2, 3)]
+    return [builders.planned_chapter(tmp_path, nid, CARD, story=f"功能{n}") for n in (1, 2, 3)]
 
 
 @pytest.fixture
@@ -28,20 +29,8 @@ def truth(tmp_path, nid):
     return lines.create_line(tmp_path, nid, "真相", "调包案的真相", is_reference=True)["id"]
 
 
-def _register(tmp_path, nid, rows):
-    """直接登记 [(事实, 谁, 章 id)]：同一句话是同一件事实。"""
-    with db.session(tmp_path, nid) as s:
-        facts: dict[str, Fact] = {}
-        for n, (text, who, chapter) in enumerate(rows):
-            if text not in facts:
-                facts[text] = Fact(id=fake_id(f"f{len(facts)}"), text=text, created=f"{len(facts):03d}")
-                s.add(facts[text])
-                s.flush()
-            s.add(Knowing(id=fake_id(f"k{n}"), fact_id=facts[text].id, who=who, chapter_id=chapter))
-
-
 def test_ledger_is_off_without_a_confirmed_reference_line(tmp_path, nid, chapters):
-    _register(tmp_path, nid, [("账本被调包", "读者", chapters[0])])
+    builders.knowings(tmp_path, nid, [("账本被调包", "读者", chapters[0])])
     assert ledger.enabled(tmp_path, nid) is False
     assert ledger.list_ledger(tmp_path, nid) == {"facts": []}
     lines.create_line(tmp_path, nid, "普通线", "作用")
@@ -54,7 +43,7 @@ def test_ledger_is_off_without_a_confirmed_reference_line(tmp_path, nid, chapter
 def test_ledger_lists_facts_in_creation_order_with_each_persons_chapter_in_chapter_order(
     tmp_path, nid, chapters, truth
 ):
-    _register(
+    builders.knowings(
         tmp_path,
         nid,
         [("掌柜是内鬼", "读者", chapters[2]), ("账本被调包", "罗兰", chapters[1]), ("账本被调包", "读者", chapters[0])],
@@ -69,7 +58,7 @@ def test_ledger_lists_facts_in_creation_order_with_each_persons_chapter_in_chapt
 
 
 def test_ledger_mark_done_only_confirms_the_same_fact_person_and_chapter(tmp_path, nid, chapters, truth):
-    _register(
+    builders.knowings(
         tmp_path,
         nid,
         [("账本被调包", "读者", chapters[0]), ("账本被调包", "罗兰", chapters[1]), ("掌柜是内鬼", "读者", chapters[0])],
@@ -88,31 +77,8 @@ def test_ledger_mark_done_only_confirms_the_same_fact_person_and_chapter(tmp_pat
     assert done == {("账本被调包", "读者"): True, ("账本被调包", "罗兰"): False, ("掌柜是内鬼", "读者"): False}
 
 
-def test_ledger_apply_plan_registers_a_fact_once_per_person_and_skips_reused_chapters(tmp_path, nid, chapters, truth):
-    with db.session(tmp_path, nid) as s:
-        rows = list(s.scalars(select(Chapter).order_by(Chapter.position)))
-        specs = [[{"fact": "甲", "who": "读者"}, {"fact": "甲", "who": "读者"}], None, [{"fact": "甲", "who": "读者"}]]
-        ledger.apply_plan_ledger(s, rows, specs)
-    got = ledger.list_ledger(tmp_path, nid)["facts"]
-    assert [(f["text"], [(k["who"], k["chapter_id"]) for k in f["knowings"]]) for f in got] == [
-        ("甲", [("读者", chapters[0])])
-    ]
-
-
-def test_ledger_apply_plan_registers_nothing_without_a_reference_line_but_still_drops_orphan_facts(
-    tmp_path, nid, chapters
-):
-    with db.session(tmp_path, nid) as s:
-        s.add(Fact(id=fake_id("old"), text="没人知道的事实"))
-    with db.session(tmp_path, nid) as s:
-        rows = list(s.scalars(select(Chapter)))
-        ledger.apply_plan_ledger(s, rows, [[{"fact": "甲", "who": "读者"}]] * len(rows))
-    with db.session(tmp_path, nid) as s:
-        assert s.scalars(select(Fact.id)).first() is None and s.scalars(select(Knowing.id)).first() is None
-
-
 def test_ledger_entries_go_with_the_chapter_when_the_card_is_deleted(tmp_path, nid, chapters, truth):
-    _register(tmp_path, nid, [("甲", "读者", chapters[0]), ("甲", "罗兰", chapters[1])])
+    builders.knowings(tmp_path, nid, [("甲", "读者", chapters[0]), ("甲", "罗兰", chapters[1])])
     shelf.delete_card(tmp_path, nid, CARD)
     with db.session(tmp_path, nid) as s:
         assert s.scalars(select(Knowing.id)).first() is None
@@ -120,21 +86,17 @@ def test_ledger_entries_go_with_the_chapter_when_the_card_is_deleted(tmp_path, n
 
 
 def test_ledger_ids_share_the_id_space_so_a_new_object_never_reuses_them(tmp_path, nid, chapters, truth):
-    _register(tmp_path, nid, [("甲", "读者", chapters[0])])
+    builders.knowings(tmp_path, nid, [("甲", "读者", chapters[0])])
     with db.session(tmp_path, nid) as s:
         assert not ids.is_free(s, fake_id("f0")) and not ids.is_free(s, fake_id("k0"))
-
-
-def test_list_ledger_leaves_out_the_excluded_chapters_entries_and_facts_left_with_none(tmp_path, nid, chapters, truth):
-    _register(tmp_path, nid, [("甲", "读者", chapters[0]), ("甲", "罗兰", chapters[1]), ("乙", "读者", chapters[0])])
-    got = ledger.list_ledger(tmp_path, nid, exclude_chapter_ids={chapters[0]})["facts"]
-    assert [(f["text"], [k["who"] for k in f["knowings"]]) for f in got] == [("甲", ["罗兰"])]
 
 
 def test_planned_for_chapter_is_one_chapters_unconfirmed_entries_and_none_when_the_ledger_is_off(
     tmp_path, nid, chapters
 ):
-    _register(tmp_path, nid, [("甲", "读者", chapters[0]), ("乙", "读者", chapters[0]), ("甲", "罗兰", chapters[1])])
+    builders.knowings(
+        tmp_path, nid, [("甲", "读者", chapters[0]), ("乙", "读者", chapters[0]), ("甲", "罗兰", chapters[1])]
+    )
     assert ledger.planned_for_chapter(tmp_path, nid, chapters[0]) is None
     lines.create_line(tmp_path, nid, "真相", "作用", is_reference=True)
     assert ledger.planned_for_chapter(tmp_path, nid, chapters[0]) == [
@@ -150,7 +112,7 @@ def test_planned_for_chapter_is_one_chapters_unconfirmed_entries_and_none_when_t
 def test_two_knowings_of_the_same_fact_and_person_are_refused_by_the_database(tmp_path, nid, chapters):
     from sqlalchemy.exc import IntegrityError
 
-    _register(tmp_path, nid, [("甲", "读者", chapters[0])])
+    builders.knowings(tmp_path, nid, [("甲", "读者", chapters[0])])
     with pytest.raises(IntegrityError), db.session(tmp_path, nid) as s:
         fact_id = s.scalar(select(Fact.id))
         s.add(Knowing(id=fake_id("dup"), fact_id=fact_id, who="读者", chapter_id=chapters[1]))

@@ -1,4 +1,4 @@
-"""和书的内容无关的辅助路由：总览、最近打开、撤销、技巧开关。"""
+"""和书的内容无关的辅助路由：总览、最近打开、撤销。"""
 
 from datetime import date
 
@@ -7,7 +7,6 @@ from pydantic import BaseModel
 
 from novel_platform import overview
 from novel_platform.api.common import Svc
-from novel_platform.skills import switches
 from novel_platform.storage import changes, requests, state
 
 router = APIRouter(prefix="/api")
@@ -52,9 +51,3 @@ def undo_change(novel_id: str, change_id: str, svc: Svc, body: ConfirmIn | None 
 def redo_change(novel_id: str, change_id: str, svc: Svc, body: ConfirmIn | None = None):
     """恢复撤销过的改动；返回值和确认的办法同上。"""
     return svc.undo_change(novel_id, change_id, confirm=bool(body and body.confirm), back=True)
-
-
-@router.get("/skill-switches")
-def get_skill_switches():
-    """章表每章能勾选的"有什么戏"名单。"""
-    return switches.switch_names()

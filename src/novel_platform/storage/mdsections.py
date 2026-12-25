@@ -135,13 +135,3 @@ def without_section(body: str, title: str) -> str:
     if len(kept) == len(sections):
         return body
     return (lead + "".join(h + t for h, t in kept)).strip()
-
-
-def with_section(body: str, title: str, text: str) -> str:
-    """卡纲里名为 title 的那一节换成 text（与 without_section 对称）；没有这一节就追加在最后。"""
-    lead, sections = _split_sections(body)
-    text = text.strip()
-    if not any(_heading_name(h) == title for h, _ in sections):
-        return f"{body.rstrip()}\n\n## {title}\n\n{text}"
-    swapped = ((h, f"\n\n{text}\n\n" if _heading_name(h) == title else t) for h, t in sections)
-    return (lead + "".join(h + t for h, t in swapped)).strip()

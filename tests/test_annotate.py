@@ -1,4 +1,4 @@
-"""按批注改章计划：Service、HTTP 接口、撤销仓库。模型一律是假的。"""
+"""按批注改章：Service、HTTP 接口、撤销。模型一律是假的。"""
 
 import json
 
@@ -11,141 +11,93 @@ from fastapi.testclient import TestClient
 from novel_platform.app import create_app
 from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, cardstore, changes, chapterstore, db, shelf
-from novel_platform.storage.models import Card, Chapter, Character
+from novel_platform.storage import cardstore, changes, chapterstore, db
+from novel_platform.storage.models import Card, Chapter
 
 
-def reply(*edits, text="按批注改了第 2 章的任务"):
+def reply(*edits, text="按批注改了第 2 章"):
     return json.dumps(
         {"changes": [{"target": t, "field": f, "value": v} for t, f, v in edits], "reply": text}, ensure_ascii=False
     )
 
 
 class Book:
-    """一张卡：第 1 章写完了，第 2、3 章待写；有终点和一条人物状态变化。"""
+    """一张卡：第 1 章写完了，第 2、3 章待写；有终点。"""
 
     def __init__(self, tmp_path, responses=()):
         self.model = FakeChat(responses=list(responses))
         self.root = tmp_path
         self.svc = Service(tmp_path, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE)
         self.nid = self.svc.create_novel("书")
-        self.card = cardstore.new_card_id(tmp_path, self.nid)
-        shelf.add_card(tmp_path, self.nid, self.card, "# 入山\n\n卡纲", source="ai")
-        done = chapterstore.add_card_chapter(tmp_path, self.nid, self.card, "一", "正文")
-        self.c1 = done["id"]
+        self.card = builders.card(tmp_path, self.nid, body="# 入山\n\n卡纲", source="ai")
+        self.c1 = builders.chapter(tmp_path, self.nid, self.card, title="一")
         self.c2, self.c3 = (
-            chapterstore.add_planned_chapter(tmp_path, self.nid, self.card, task=f"任务{n}")["id"] for n in (2, 3)
+            builders.planned_chapter(tmp_path, self.nid, self.card, story=f"章纲{n}", end_state="门口") for n in (2, 3)
         )
-        self.update(self.c1, summary="实际收在门口", task="一的任务", end_state="一的章末")
-        self.update(self.c2, end_state="二的章末")
+        chapterstore.update_chapter(tmp_path, self.nid, self.card, self.c1, {"summary": "实际收在门口"})
         cardstore.set_card_endpoint(tmp_path, self.nid, self.card, "到了山顶")
-        with db.session(tmp_path, self.nid) as s:
-            s.add(Character(id=fake_id("per"), name="罗兰"))
-        self.shift = cardplan.add_shift(
-            tmp_path,
-            self.nid,
-            self.card,
-            {"kind": "person", "person_id": fake_id("per"), "before": "天真", "after": "多疑", "chapter_id": self.c2},
-        )["id"]
 
-    def update(self, chapter_id, **fields):
-        with db.session(self.root, self.nid) as s:
-            row = s.get(Chapter, chapter_id)
-            for name, value in fields.items():
-                setattr(row, name, value)
-
-    def note(self, kind="chapter_task", chapter=None, text="再慢一点"):
+    def note(self, kind="chapter_story", chapter=None, text="再慢一点"):
         return {"target": {"kind": kind, "chapter_id": chapter or self.c2}, "text": text}
 
-    def apply(self, notes=None):
+    def apply(self, *notes):
         return self.svc.apply_annotations(self.nid, self.card, notes or [self.note()])
 
-    def view(self):
-        return cardplan.read_plan(self.root, self.nid, self.card)
-
     def chapter(self, chapter_id):
-        return next(c for c in self.view()["chapters"] if c["id"] == chapter_id)
+        return chapterstore.read_chapter(self.root, self.nid, chapter_id)
 
-    def card_row(self):
-        return cardstore.read_card(self.root, self.nid, self.card)
+    def endpoint(self):
+        return cardstore.read_card(self.root, self.nid, self.card)["endpoint"]
 
     def touched_flags(self):
         with db.session(self.root, self.nid) as s:
-            return s.get(Card, self.card).ai_touched, {c: s.get(Chapter, c).ai_touched for c in self.chapters()}
-
-    def chapters(self):
-        return [self.c1, self.c2, self.c3]
+            chapters = [s.get(Chapter, c).ai_touched for c in (self.c1, self.c2, self.c3)]
+            return s.get(Card, self.card).ai_touched, chapters
 
 
 def test_applies_valid_changes_and_marks_ai_touched(tmp_path):
     b = Book(tmp_path)
-    b.model.refill(
-        reply((f"chapter:{b.c2}", "task", "在山门口慢慢打听"), ("card", "endpoint", "站在山顶"), text="改了任务和终点")
-    )
+    b.model.refill(reply((f"chapter:{b.c2}", "story", "慢慢打听"), ("card", "endpoint", "站在山顶"), text="改了两处"))
     out = b.apply()
-    assert out["summary"] == "改了任务和终点"
-    assert out["touched"] == [f"chapter:{b.c2}", "card"]
-    assert b.chapter(b.c2)["task"] == "在山门口慢慢打听" and b.view()["endpoint"] == "站在山顶"
-    card_flag, chapter_flags = b.touched_flags()
-    assert card_flag is True and chapter_flags == {b.c1: False, b.c2: True, b.c3: False}
+    assert out["summary"] == "改了两处" and out["touched"] == [f"chapter:{b.c2}", "card"]
+    assert b.chapter(b.c2)["story"] == "慢慢打听" and b.endpoint() == "站在山顶"
+    assert b.touched_flags() == (True, [False, True, False])
     [record] = changes.read_changes(tmp_path, b.nid)
-    assert record["who"] == "ai" and record["summary"] == "改了任务和终点" and record["change_id"] == out["change_id"]
+    assert record["who"] == "ai" and record["change_id"] == out["change_id"]
     prompt = b.model.calls[0][1]
-    assert "再慢一点" in prompt and "第 2 章 · 本章任务" in prompt and f"chapter:{b.c2} / task" in prompt
+    assert "对「第 2 章 · 章纲」：再慢一点" in prompt and f"[可改：chapter:{b.c2} / story]" in prompt
+    assert "门口\n" not in prompt.replace("实际收在门口", "")  # 停在哪是后台的东西，作者没看见，也不给这里
 
 
-def test_a_finished_chapters_summary_and_a_persons_state_can_change(tmp_path):
+def test_a_changed_story_is_treated_as_the_authors_own_words(tmp_path):
     b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c1}", "summary", "实际停在门外"), (f"shift:{b.shift}", "after", "更多疑")))
-    out = b.apply([b.note("chapter_actual", b.c1, "太平了"), {"target": {"kind": "head"}, "text": "罗兰更警惕"}])
-    assert b.chapter(b.c1)["summary"] == "实际停在门外"
-    assert next(s for s in b.view()["shifts"] if s["id"] == b.shift)["after"] == "更多疑"
-    assert out["touched"] == [f"chapter:{b.c1}", "card"]
-    assert "终点和人物状态变化" in b.model.calls[0][1] and "罗兰" in b.model.calls[0][1]
+    b.model.refill(reply((f"chapter:{b.c2}", "story", "慢慢打听")))
+    b.apply()
+    assert not b.chapter(b.c2)["story_synced"]  # 开写前重对停在哪
+    with db.session(tmp_path, b.nid) as s:
+        assert s.get(Chapter, b.c2).touched == ["story"]  # 重新分章不动它
 
 
-@pytest.mark.parametrize(
-    "target, field",
-    [
-        ("c1", "task"),  # 已写章的任务
-        ("c1", "end_state"),  # 已写章的章末
-        ("c3", "end_state"),  # 最后一章的章末就是终点，要改终点
-        ("c2", "summary"),  # 没写完的章没有实际结尾
-        ("c2", "needs"),  # 不在白名单的字段
-        ("card", "body"),
-        ("nope", "task"),
-    ],
-)
+def test_a_finished_chapters_summary_can_change(tmp_path):
+    b = Book(tmp_path)
+    b.model.refill(reply((f"chapter:{b.c1}", "summary", "实际停在门外")))
+    out = b.apply(b.note("chapter_actual", b.c1, "太平了"))
+    assert b.chapter(b.c1)["summary"] == "实际停在门外" and out["touched"] == [f"chapter:{b.c1}"]
+
+
+@pytest.mark.parametrize("target, field", [("c2", "summary"), ("c2", "end_state"), ("card", "body"), ("nope", "story")])
 def test_changes_outside_the_whitelist_are_asked_again_then_fail(tmp_path, target, field):
     b = Book(tmp_path)
-    cell = {"c1": f"chapter:{b.c1}", "c2": f"chapter:{b.c2}", "c3": f"chapter:{b.c3}"}.get(target, target)
-    bad = reply((cell, field, "乱改"))
-    b.model.refill(bad, bad, bad)
+    cell = {"c2": f"chapter:{b.c2}"}.get(target, target)
+    b.model.refill(*[reply((cell, field, "乱改"))] * 3)
     with pytest.raises(AgentOutputError, match="不是可改的格子"):
         b.apply()
-    assert len(b.model.calls) == 3  # 一次加两次重问
-    assert b.chapter(b.c1)["task"] == "一的任务" and b.view()["endpoint"] == "到了山顶"
-    assert changes.read_changes(tmp_path, b.nid) == []
-
-
-def test_a_plot_turning_cannot_change(tmp_path):
-    b = Book(tmp_path)
-    plot = cardplan.add_shift(tmp_path, b.nid, b.card, {"kind": "plot", "content": "起火", "chapter_id": b.c2})["id"]
-    b.model.refill(*[reply((f"shift:{plot}", "content", "不起火"))] * 3)
-    with pytest.raises(AgentOutputError):
-        b.apply()
-
-
-def test_bad_reply_is_retried_and_the_second_try_applies(tmp_path):
-    b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c1}", "task", "x")), reply((f"chapter:{b.c2}", "task", "好的任务")))
-    b.apply()
-    assert b.chapter(b.c2)["task"] == "好的任务" and len(b.model.calls) == 2
+    assert len(b.model.calls) == 3 and changes.read_changes(tmp_path, b.nid) == []
 
 
 def test_too_long_or_empty_changes_are_format_errors(tmp_path):
     b = Book(tmp_path)
-    b.model.refill(*[reply((f"chapter:{b.c2}", "task", "长" * 501))] * 3)
+    b.model.refill(*[reply((f"chapter:{b.c2}", "story", "长" * 2001))] * 3)
     with pytest.raises(AgentOutputError, match="最长"):
         b.apply()
     b.model.refill(*[reply()] * 3)
@@ -153,151 +105,77 @@ def test_too_long_or_empty_changes_are_format_errors(tmp_path):
         b.apply()
 
 
-def test_notes_on_a_finished_chapters_task_or_end_are_refused_before_asking(tmp_path):
+def test_notes_on_missing_places_are_refused_before_asking(tmp_path):
     b = Book(tmp_path)
-    for kind in ("chapter_task", "chapter_end"):
-        with pytest.raises(InvalidInput, match="只能批注实际结尾"):
-            b.apply([b.note(kind, b.c1)])
     with pytest.raises(InvalidInput, match="还没写完"):
-        b.apply([b.note("chapter_actual", b.c2)])
+        b.apply(b.note("chapter_actual", b.c2))
     with pytest.raises(NotFound):
-        b.apply([b.note("chapter_task", fake_id("zzz"))])
+        b.apply(b.note(chapter=fake_id("zzz")))
     assert b.model.calls == []
 
 
-def test_a_note_on_the_last_chapters_end_is_a_note_on_the_endpoint(tmp_path):
-    b = Book(tmp_path, [reply(("card", "endpoint", "站在山顶看日出"))])
-    b.apply([b.note("chapter_end", b.c3, "要看见日出")])
-    assert "终点（最后一章的章末）" in b.model.calls[0][1]
-    assert b.view()["endpoint"] == "站在山顶看日出"
-
-
 def test_annotating_does_not_accept_the_card(tmp_path):
-    b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
+    b = Book(tmp_path, [])
+    b.model.refill(reply((f"chapter:{b.c2}", "story", "新的")))
     with db.session(tmp_path, b.nid) as s:
         s.get(Card, b.card).pending = "new"
     b.apply()
-    assert b.card_row()["pending"] == "new"
+    assert cardstore.read_card(tmp_path, b.nid, b.card)["pending"] == "new"
 
 
 def test_refused_while_writing(tmp_path):
     b = Book(tmp_path)
-    handle = builders.busy_card(b.svc, b.nid, b.card)
-    with pytest.raises(InvalidInput, match="正在写第 1 章"):
-        b.apply()
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
-    handle.close()
-    assert b.model.calls == []
-    done = b.apply()
     with builders.busy_card(b.svc, b.nid, b.card), pytest.raises(InvalidInput, match="正在写第 1 章"):
-        b.svc.undo_change(b.nid, done["change_id"])
+        b.apply()
+    assert b.model.calls == []
 
 
-def test_undo_restores_the_old_values(tmp_path):
+def test_undo_restores_the_old_values_and_asks_first_when_the_author_edited_one(tmp_path):
     b = Book(tmp_path)
-    b.model.refill(
-        reply(
-            (f"chapter:{b.c2}", "task", "新任务"),
-            (f"shift:{b.shift}", "before", "单纯"),
-            ("card", "endpoint", "新终点"),
-        )
-    )
-    out = b.apply()
-    b.svc.undo_change(b.nid, out["change_id"])
-    assert b.chapter(b.c2)["task"] == "任务2" and b.view()["endpoint"] == "到了山顶"
-    assert next(s for s in b.view()["shifts"] if s["id"] == b.shift)["before"] == "天真"
-    with pytest.raises(InvalidInput, match="已经撤销过了"):
-        b.svc.undo_change(b.nid, out["change_id"])
-
-
-def test_undo_clears_ai_touched_only_where_that_change_touched(tmp_path):
-    b = Book(tmp_path)
-    b.model.refill(
-        reply((f"chapter:{b.c2}", "task", "第一次")),
-        reply((f"chapter:{b.c3}", "task", "第二次"), ("card", "endpoint", "新终点")),
-    )
-    first, second = b.apply(), b.apply()
-    assert b.touched_flags() == (True, {b.c1: False, b.c2: True, b.c3: True})
-    b.svc.undo_change(b.nid, second["change_id"])
-    assert b.touched_flags() == (False, {b.c1: False, b.c2: True, b.c3: False})  # 第一次改的 c2 标记还在
-    b.svc.undo_change(b.nid, first["change_id"])
-    assert b.touched_flags() == (False, {b.c1: False, b.c2: False, b.c3: False})
-
-
-def test_undo_asks_first_once_the_author_edited_one_of_the_cells(tmp_path):
-    b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务"), ("card", "endpoint", "新终点")))
+    b.model.refill(*[reply((f"chapter:{b.c2}", "story", "新的"), ("card", "endpoint", "新终点"))] * 2)
+    b.svc.undo_change(b.nid, b.apply()["change_id"])
+    assert b.chapter(b.c2)["story"] == "章纲2" and b.endpoint() == "到了山顶"
+    assert b.chapter(b.c2)["story_synced"] and b.touched_flags() == (False, [False] * 3)
     out = b.apply()
     cardstore.set_card_endpoint(tmp_path, b.nid, b.card, "作者自己改的终点")
     asked = b.svc.undo_change(b.nid, out["change_id"])
     assert not asked["done"] and [(k["table"], k["column"]) for k in asked["lost"]] == [("cards", "endpoint")]
-    assert b.chapter(b.c2)["task"] == "新任务" and b.view()["endpoint"] == "作者自己改的终点"  # 一格都没动
-    assert b.svc.undo_change(b.nid, out["change_id"], confirm=True)["done"]
-    assert b.chapter(b.c2)["task"] == "任务2" and b.view()["endpoint"] == "到了山顶"
+    assert b.svc.undo_change(b.nid, out["change_id"], confirm=True)["done"] and b.endpoint() == "到了山顶"
 
 
 def test_model_changing_nothing_is_reported_and_not_logged(tmp_path):
     b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "任务2")))
+    b.model.refill(reply((f"chapter:{b.c2}", "story", "章纲2")))
     with pytest.raises(InvalidInput, match="没有改动"):
         b.apply()
     assert changes.read_changes(tmp_path, b.nid) == []
 
 
-def test_a_failed_write_rolls_back_what_was_written(tmp_path):
+def test_a_failed_write_rolls_back_what_was_written(tmp_path, monkeypatch):
     b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务"), (f"chapter:{b.c1}", "summary", "新摘要")))
-    original = chapterstore.update_chapter
+    b.model.refill(reply((f"chapter:{b.c2}", "story", "新的"), (f"chapter:{b.c1}", "summary", "新摘要")))
 
-    def flaky(root, nid, card, chapter_id, fields):
-        if chapter_id == b.c1:
-            raise InvalidInput("写不进去")
-        original(root, nid, card, chapter_id, fields)
+    def broken(*args):
+        raise InvalidInput("写不进去")
 
-    chapterstore.update_chapter = flaky
-    try:
-        with pytest.raises(InvalidInput, match="写不进去"):
-            b.apply()
-    finally:
-        chapterstore.update_chapter = original
-    assert b.chapter(b.c2)["task"] == "任务2"
+    monkeypatch.setattr(chapterstore, "update_chapter", broken)
+    with pytest.raises(InvalidInput, match="写不进去"):
+        b.apply()
+    assert b.chapter(b.c2)["story"] == "章纲2"
 
 
-def test_http_apply_and_undo(tmp_path):
+def test_http_apply_undo_and_seen(tmp_path):
     b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
+    b.model.refill(*[reply((f"chapter:{b.c2}", "story", "新的"))] * 2)
     client = TestClient(create_app(b.svc))
-    base = f"/api/novels/{b.nid}/cards/{b.card}/annotations"
-    body = {
-        "notes": [{"target": {"kind": "chapter_task", "chapter_id": b.c2}, "label": "第 2 章 · 本章任务", "text": "慢"}]
-    }
-    got = client.post(base + "/apply", json=body)
+    card = f"/api/novels/{b.nid}/cards/{b.card}"
+    url, body = f"{card}/annotations/apply", {"notes": [b.note()]}
+    got = client.post(url, json=body)
     assert got.status_code == 200 and set(got.json()) == {"change_id", "summary", "touched"}
     undo = f"/api/novels/{b.nid}/changes/{got.json()['change_id']}/undo"
     assert client.post(undo).json() == {"done": True, "lost": [], "kept": []}
-    assert b.chapter(b.c2)["task"] == "任务2"
     assert client.post(undo).status_code == 400
-    assert client.post(base + "/apply", json={"notes": []}).status_code == 422
-    bad = {"notes": [{"target": {"kind": "nonsense"}, "text": "x"}]}
-    assert client.post(base + "/apply", json=bad).status_code == 422
-
-
-def test_http_refuses_while_writing(tmp_path):
-    b = Book(tmp_path)
-    client = TestClient(create_app(b.svc))
-    handle = builders.busy_card(b.svc, b.nid, b.card)
-    body = {"notes": [{"target": {"kind": "chapter_task", "chapter_id": b.c2}, "text": "慢"}]}
-    url = f"/api/novels/{b.nid}/cards/{b.card}/annotations/apply"
-    assert client.post(url, json=body).status_code == 400
-    handle.close()
-    assert b.model.calls == []
-
-
-def test_ai_touched_is_cleared_by_seen_focus(tmp_path):
-    b = Book(tmp_path)
-    b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
-    b.apply()
-    client = TestClient(create_app(b.svc))
-    client.post(f"/api/novels/{b.nid}/cards/{b.card}/seen?focus=true")
-    assert b.touched_flags() == (False, {b.c1: False, b.c2: False, b.c3: False})
+    assert client.post(url, json=body).status_code == 200 and b.touched_flags()[1][1]
+    assert client.post(f"{card}/seen?focus=true").status_code == 200 and not b.touched_flags()[1][1]
+    assert client.post(url, json={"notes": []}).status_code == 422
+    assert client.post(url, json={"notes": [{"target": {"kind": "nonsense"}, "text": "x"}]}).status_code == 422

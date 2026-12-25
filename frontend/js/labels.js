@@ -3,100 +3,14 @@ export const LABELS = {
   aiCreated: "✦ AI 创建",
   accept: "采纳这张卡",
   newCard: { title: "新建故事卡", name: "故事卡名", story: "故事梗概（可选）", create: "创建" },
-  planning: "AI 正在规划章节", // 规划章表要等几十秒
-  planRetry: (n) => `规划没通过检查，正在重新规划（第 ${n} 次）`, // 规划被校验打回重问时，替换上一句
   summarized: "更早的对话已压缩成摘要",
   unreadable: (n) => `对话记录里有 ${n} 行读不出，已经跳过，下面可能缺了几句。`,
   stopping: "正在停，这一步做完就停",
   tooManyNotes: (n, max) => `批注和补充说明一次最多带 ${max} 条（现在 ${n} 条），删掉几条再发`,
-  // 章表每章的"这章有什么戏"（画布 Write 第 2 页）
-  scenes: {
-    label: "这章有什么戏",
-    add: "＋ 加一种戏",
-    menu: "从开关名单里选",
-    remove: (name) => `去掉「${name}」`,
-    auto: (name) => `程序自己判断的，不用勾：${name}`,
-    skills: "会加载的技巧",
-    found: "按这一章的内容检索到的技巧",
-    noSkills: "这一章没有找到合适的技巧",
-  },
-  // 写章压缩
-  compress: {
-    running: "正文超过 3000 字，正在压缩…",
-    over: "这一章压缩后仍超过 3000 字，请手动删减",
-  },
   startWrite: "开始写这张卡",
   edit: "修改",
   remove: "删除",
-  story: "故事介绍",
-  aiWhy: "AI 为什么这样写",
-  createdOn: (date) => `创建于 ${date.slice(5)}`,
-  // 卡页概况里的章数：已写 = 写完的章；写到一半的另说（有才说）；没全写完才说计划几章；一章也没有就不说
-  chapterCount: ({ total, done, partial }) => {
-    if (!total) return "";
-    return [done && `已写 ${done} 章`, partial && `写到一半 ${partial} 章`, done < total && `计划 ${total} 章`].filter(Boolean).join(" · ");
-  },
-  // 聚焦页（卡的章表）：字取自画布；"章末""这一章看得到／看不到（没发给它）"是设计线暂定的名字，用户用过后可能改
-  focus: {
-    title: "章节安排",
-    exit: "退出聚焦模式",
-    endpoint: "终点",
-    people: "人物状态变化",
-    check: "检测",
-    task: "本章功能",
-    end: "章末",
-    plannedEnd: "计划章末",
-    actual: "实际",
-    details: "展开这一章的细节",
-    sees: "这一章看得到",
-    chapterPeople: "涉及的人物",
-    unseen: "看不到（没发给它）",
-    pack: "看看写章组件（发给写章模型的）",
-    packSent: "开写时真发给模型的",
-    packWillSend: "写的时候将要发给模型的",
-    aiTouched: "✦ AI 刚改",
-    write: "写这一章",
-    remove: "删除这一章",
-    reached: "✓ 达成",
-    off: "⚠ 偏离",
-    // 章页正文上方的横幅：这一章写完后检测发现没有停在计划的章末（"没写到"和"写越过"检测里分不开，所以用词中性）
-    offEndBanner: "这一章没有停在计划的章末",
-    overstep: (names) => `可能越界：${names}`,
-    // 检测汇总行："N 章达成、M 章偏离"，有不发清单命中时另说一句条数
-    tally: (reached, off) => [reached && `${reached} 章达成`, off && `${off} 章偏离`].filter(Boolean).join("、"),
-    oversteps: (n) => `可能越界 ${n} 条`,
-    deleteLast: "删除后，最后一章的章末就是卡的终点。",
-    // 展开细节里的"本章伏笔"
-    seeds: "本章伏笔",
-    seedsNone: "这一章没有伏笔",
-    plant: (what, to) => `埋：${what}${to ? ` → 打算收：${to}` : ""}`,
-    close: (what, at) => `收：${what}${at ? `（${at}埋的）` : ""}`,
-    removeSeed: (what) => `去掉「${what}」`,
-    addPlant: "＋ 埋一笔",
-    addClose: "＋ 收一笔",
-    plantWhat: "埋了什么",
-    plantTo: "打算在哪收（选填）",
-    plantOk: "加上",
-    plantCancel: "取消",
-    closePick: "收哪一笔",
-    closeNone: "没有可收的伏笔",
-    closeMenu: "从没收的伏笔里选",
-    // 张力分：1 最松，5 最紧；0 是没填
-    tension: "张力",
-    tensionNone: "—",
-    tensionMenu: "选张力分",
-    tensionNotes: ["平静", "有暗流、不安", "有明显冲突或危险", "危机、局势变坏", "高潮"],
-    tensionTitle: (score) => (score ? `张力 ${score} 分：点这里改` : "还没打张力分：点这里选"),
-    curve: { label: "张力", aria: "每章的张力分", point: (position, score) => `第 ${position} 章 · ${score} 分` },
-  },
-  // 聚焦页脚
-  foot: {
-    pending: "这张卡就这样？",
-    accepted: "已采纳。可以开始写了",
-    writeFirst: (n) => `写第 ${n} 章`,
-    allDone: (words) => `这张卡写完了 · 共约 ${words} 字`,
-  },
-  // 聊天里的建议卡（画布上的字）；replanned 是已有的卡被重新规划时代替一句话写的
+  // 聊天里的建议卡（画布上的字）
   suggest: {
     tag: "✦ AI 建议",
     accept: "采纳",
@@ -114,127 +28,11 @@ export const LABELS = {
     reasonHint: "比如：章数太多；终点不对",
     chapterNo: (n) => `第 ${n} 章`,
     endpoint: (text) => `终点：${text}`,
-    replanned: "重新规划了这张卡的章",
     reasonLabel: "拒绝这张建议卡", // 原因变成输入框上方的补充说明条时的标签
   },
-  // 连续写章（"交给 AI"在卡页上的单一动作）和单章写章在聊天里的状态；字取自画布
-  run: {
-    live: "写作中",
-    stop: "停止",
-    result: "看看结果",
-    wrote: "已写",
-    // 一章的名字：第 N 章 · 标题（没有标题就只有章号）
-    chapter: (n, title) => `第 ${n} 章${title ? ` · ${title}` : ""}`,
-    writing: (what) => `正在写：${what}`,
-    progress: (at, total, wrote) => `第 ${at} / ${total} 章 · 已写 ${wrote} 章`,
-    done: (n) => `写完了，${n} 章`,
-    doneSub: (words, reached) => `共约 ${words} 字${reached ? "，终点已到达" : ""}`,
-    stopped: "已停止",
-    stoppedSub: (n) => `已写 ${n} 章，可以接着写`,
-    // "交给 AI"要连续写章时先问一句。total 是章总数，left 是还没写完的章数（含写到一半的），position 是从第几章开始，resume 为真是第一章写到一半
-    askWrite: {
-      title: ({ position, resume, total, left }) =>
-        resume
-          ? `要接着写第 ${position} 章，并连续写完剩下的 ${left} 章吗？`
-          : left === total
-            ? `要让 AI 连续写完这张卡的 ${total} 章吗？`
-            : `要让 AI 接着写这张卡剩下的 ${left} 章吗？`,
-      message: ({ position, adopt }) =>
-        `会从第 ${position} 章开始，一章接一章写下去，直到写完或你点停止。写章会用掉一次生成。${adopt ? "这张卡也会被采纳。" : ""}`,
-      confirm: "开始写",
-    },
-    rewriteDone: (n) => `重写完了，${n} 章`,
-    rewriteStoppedSub: (n) => `已重写 ${n} 章，没重写的批注还留着`,
-    allDone: "这张卡的章都写完了，想改哪里点聚焦模式，或在聊天里告诉我。",
-    prepareSteps: ["读本章任务", "拼写章组件", "回顾前文摘要"], // 准备阶段页面自己一条条演的清单
-    interrupted: "生成中断，可从中断处继续。", // 上次软件关掉时这一章没写完
-  },
-  // 聚焦页的批注（画布上的字）：每处的名字、批注框、标记
-  anno: {
-    applying: "AI 正在按批注修改……", // 聊天里"发送给 AI"之后的等待行
-    entry: "批注",
-    hint: "点本章功能、章末或终点旁边的“批注”，可以批注",
-    title: (label) => `对「${label}」说点什么`,
-    placeholder: "想怎么改这个？比如：再慢一点、这里不要写陷阱",
-    send: "发送给 AI",
-    keep: "保存",
-    draft: "批注待发送",
-    draftTip: "点一下继续编辑",
-    discard: "删除这条批注",
-    sent: "批注已发送",
-    applied: "已改",
-    where: {
-      head: "终点和人物状态变化",
-      task: (n) => `第 ${n} 章 · 本章功能`,
-      end: (n, last) => (last ? "终点" : `第 ${n} 章 · 章末`),
-      body: (n) => `第 ${n} 章 · 这一章`,
-    },
-    // 聊天里发出去的批注那一行
-    line: (label, text) => `批注 · ${label}：${text}`,
-    // 标题放不下太多章号（弹窗标题不折行）：4 章起只写章数，章号挪到内容第一句
-    rewrite: {
-      title: (positions) => (positions.length > 3 ? `要让 AI 按批注重写 ${positions.length} 章吗？` : `要让 AI 按批注重写第 ${positions.join("、")} 章吗？`),
-      message: (positions) =>
-        (positions.length > 3 ? `要重写的是第 ${positions.join("、")} 章。` : "") +
-        (positions.length > 1 ? "会一章接一章重写，每章用掉一次生成；" : "只重写这一章，用掉一次生成；") +
-        `重写会替换${positions.length > 1 ? "这几章" : "这一章"}现在的正文，别的章不动（写的过程中点停止，或在这一章页里丢弃，可以还原）。`,
-      confirm: "开始重写",
-    },
-    busyKeep: "现在正在写，批注先留着，写完再点“发送给 AI”或“交给 AI”",
-    chapterGone: "要重写的章已经不在了，这些批注已去掉",
-  },
-  // 聊天里的问题卡：卡上"规划时必须知道、又没法补"的问题；和控制台"待回答"页签是同一份回答
-  qcard: {
-    title: "AI 想先问你几个问题",
-    answered: "已回答",
-    unsaved: "未保存",
-    no: (i, n) => `问题 ${i} / ${n}`,
-    prev: "上一题",
-    skip: "跳过",
-    next: "下一题",
-    holder: "写下你的回答",
-    aria: (q) => `回答：${q}`,
-    save: "保存",
-    replan: "按回答重新规划",
-    busy: "AI 正在规划…",
-    busyRetry: (n) => LABELS.planRetry(n),
-  },
-  // 章页正文里线的标记（画布 Write）：图例、点一下的小框、改范围；位置对不上的那句是施工线暂定的
-  marks: {
-    legend: "线的标记，点一下看",
-    popup: "这一段属于哪条线",
-    title: (lineName) => lineName,
-    quote: (text) => `「${text}」`,
-    range: "改范围",
-    goLine: "去线库看 ›",
-    hint: "用鼠标选中新的范围",
-    cancel: "取消",
-    rangeOk: "改成这一段",
-    stale: (n) => `有 ${n} 条标记位置对不上了，去线库看`,
-    // 选中文字自己标成线
-    pick: {
-      title: "把这段标成线",
-      line: "属于哪条线",
-      note: "一句说明（选填）",
-      ok: "标上",
-      loading: "正在读线…",
-      noLines: "这本书还没有线，先到线库里建一条",
-      short: (n, min) => `至少 ${min} 个字，现在只选了 ${n} 个`,
-      long: (n, max) => `最多 ${max} 个字，现在选了 ${n} 个`,
-      duplicate: (line) => `这一段已经标在「${line}」上了`,
-    },
-    remove: "删掉标记",
-    removeAsk: { title: "删掉这个标记吗？", message: "会同时删掉线库里这条记录。", shared: (line) => `这条记录还在别的线上，只会从「${line}」里拿掉。`, ok: "删掉" },
-  },
-  // 输入框上方的补充说明条（拒绝原因、批注）：画布上写成"批注 · 标签：内容"
+  // 输入框上方的补充说明条（拒绝原因）：画布上写成"批注 · 标签：内容"
   noteChip: (label, text) => `批注 · ${label}：${text}`,
   removeNote: "去掉这条批注",
-  composerBusy: "等 AI 处理完再说", // AI 在忙时输入框的占位字（"AI 正在……"这一行在聊天里画）
-  // AI 创建的卡第一次进卡页时，聊天里说的一句话；没有章的说采纳后怎么规划，带章的说怎么写
-  cardOpening: (name, hasChapters) =>
-    !hasChapters
-      ? `这是我为你建议的一张卡：《${name}》。觉得合适就点“采纳”，再点“让 AI 规划章节”。`
-      : `这是我为你建议的一张卡：《${name}》。故事介绍和每章写什么我都想好了，你可以直接改，也可以点第 1 章右边的“写这一章”，我马上开始写。想逐章细看、逐条批注，点上面卡片右上角的“聚焦模式”。`,
 };
 
 // 总览「写作」区域的书脊书架：新书不自带卷，零卷时的空状态
@@ -362,7 +160,7 @@ export const LINES = {
     cancel: "取消",
   },
   // 卡页聊天里 propose_lines 提的新线（建议卡）、卡页控制台"故事线"里的新线候选、章页下方的待确认条
-  suggestLine: { adopted: "线已加入，并挂在这张卡上。要重新规划才会用上它。", replan: "去重新规划", attached: "已挂到这张卡" },
+  suggestLine: { adopted: "线已加入，并挂在这张卡上。", attached: "已挂到这张卡" },
   roleEdit: { label: "这条线的作用", holder: "这条线最终要到哪里（双击修改）" },
   chapterPending: {
     title: "待确认",
@@ -375,7 +173,7 @@ export const LINES = {
     retry: "重试",
     retrying: "重试中…",
   },
-  chapterLines: { title: "涉及的线", pending: "待确认", closesLine: "收线" },
+
   // 线的三种标签、"几章没出现"提醒（画布 Lines）
   tags: { main: "主线", long: "长线", reference: "参照线" },
   absent: (n) => `已经 ${n} 章没出现`,
@@ -440,119 +238,75 @@ export const LINES = {
   proposed: (records, settings, lines) => `这张卡里我提了 ${records} 条线的记录、${settings} 处设定变化、${lines} 条新线候选，等你确认。去线库看 ›`,
 };
 
-// 卡的"让 AI 规划章节"：没有章时是首次规划，有章（都是待写章）时是重新规划，同一个组件
-export const PLAN_AI = {
-  emptyText: "这张卡还没有章。",
-  emptyHint: "让 AI 按卡纲规划章节，或自己点“＋ 加一章”一章一章写。",
-  replanText: "想换个排法？写下意见，AI 会连同你回答过的问题一起重排。结果先当建议等你采纳，不要就拒绝，会还原成现在这样。",
-  opinion: "你的意见（可不填）",
-  opinionHolder: "例：第二章先让他遇到师兄，别直接见师父",
-  plan: "让 AI 规划章节",
-  replan: "按我的回答和意见重新规划",
-  replanOpen: "对章表不满意？重新规划…",
-  busy: "AI 正在规划…",
-  busyRetry: (n) => LABELS.planRetry(n),
-};
-
-// 写章时"对这一章的要求"的收起入口（重写、接着写）
-export const WRITE_IDEA = {
-  fold: "对这一章有要求？",
-  holder: "例：这次让主角更克制一点",
-  close: "收起，不带要求",
-};
-
-// 卡纲、卷纲的控制台（画布 Write / Volume）：同一个组件，胶囊由这里的表决定；warn 的数字用淡金色（要用户动手）
+// 卷纲的控制台（画布 Volume）
 export const CONSOLE = {
   editTag: "正在修改 · 回车完成",
   editHint: "双击修改，点别处或按回车完成",
-  focus: "聚焦模式",
-  focusTip: "逐章细看、直接改章表",
-  quote: "引用",
-  mineSave: "保存",
-  mineUnsent: "想法未发送",
-  mineSend: "发送给 AI",
-  mineSendTip: "把这段话当作你在聊天里说的一句话，连同还没发的批注一起发给 AI",
-  mineHeld: (n) => `还有 ${n} 条“重写本章”的批注没发，在聊天里点“交给 AI”`,
-  answerOk: "答好了",
-  answered: "已回答",
-  reopen: "改",
-  answerHolder: "写下你的回答",
-  answerAria: (q) => `回答：${q}`,
-  reopenAria: (q) => `修改对“${q}”的回答`,
-  noQuestions: "没有要回答的",
-  noLineYet: "还没有挂线",
-  noLineVolume: "还没有",
-  noPeopleYet: "写完章后会自动列出出场的人物，也可以点“＋ 加人物”自己加。",
-  addPerson: "＋ 加人物",
-  dropPersonTip: (name) => `点一下取下${name}`,
-  chapterLineTip: "这张卡章计划里涉及的线，只读；要改去章表",
-  // 控制台"伏笔 N"：全书没收的伏笔，标出哪些计划在这张卡收
-  seedsNone: "全书没有没收的伏笔",
-  seedAt: (label) => (label ? `埋在 ${label}` : "埋的位置未定"),
-  seedAi: "AI 提议这张卡收",
-  seedNotHere: "不在这张卡收",
-  seedsNote: "规划这张卡时，AI 拿到的是这份清单，自己提议收哪几笔；什么时候到下一个大转折由卷纲给建议。",
-  chaptersLoading: "正在读各章计划…",
-  fromChapters: (positions) => `来自第 ${[...positions].sort((a, b) => a - b).join("、")} 章`,
-  // 选人弹层（PersonPicker）
-  picker: {
-    title: "加人物",
-    search: "搜名字或标签",
-    planned: "计划里提到的",
-    none: "没有别的人物了",
-    noMatch: "没有匹配的人物",
-    noFaction: "无归属",
-    more: (n) => `还有 ${n} 个`,
-  },
-  endpoint: "终点",
-  endpointAria: "这张卡的终点",
-  endpointHolder: "这张卡最后停在哪里？双击写",
-  coreAria: "这张卡讲什么故事",
-  coreHolder: "这张卡讲什么故事？双击写",
+  openText: "展开卷纲",
+  kicker: "卷纲　这一卷的基调",
   toneAria: "这一卷的基调",
   toneHolder: "这一卷的基调？双击写",
-  mineEmpty: { card: "点这里写下你对这张卡的想法", volume: "点这里写下你对这一卷的想法" },
-  mineHolder: { card: "对这张卡有什么想法，随时写在这里", volume: "对这一卷有什么想法，随时写在这里" },
+  quote: "引用",
+  caps: [
+    { id: "mine", label: "我的想法", hint: "我的想法　随时写" },
+    { id: "lines", label: "涉及的线", hint: "这一卷涉及的线　点“＋ 加一条线”，到线库里选" },
+  ],
   mineAria: "我的想法",
   mineEdit: "修改我的想法",
   mineTip: "点一下修改",
-  removeLine: (name) => `取下${name}`,
+  mineEmpty: "点这里写下你对这一卷的想法",
+  mineHolder: "对这一卷有什么想法，随时写在这里",
+  mineSave: "保存",
+  mineUnsent: "想法未发送",
+  mineSend: "发送给 AI",
+  mineSendTip: "把这段话当作你在聊天里说的一句话发给 AI",
+  addLine: "＋ 加一条线",
+  noLines: "还没有",
   quoteLine: (name) => `引用${name}`,
-  planShifts: "人物状态变化",
-  planResources: "资源变化",
-  planStory: "故事介绍",
-  planNone: "这张卡里没有",
-  planStale: (names) => `设定已变：${names.join("、")}在规划之后改过。`,
-  planStaleGo: "重新规划",
-  // 和"设定已变"同一行：规划之后作者改过规划的输入（回答、挂的线、想法、人物、卡纲）
-  planInputsChanged: "输入改过，规划还没更新，可以重新规划。",
-  planStoryNone: "还没有故事介绍",
-  resourceText: (person, resource, kind, note, chapter) => `${person}：${kind}「${resource}」${chapter ? `（第 ${chapter} 章）` : ""}${note ? ` ${note}` : ""}`,
-  shiftText: (name, before, after, chapter) => `${name}：${before || "（无）"} → ${after || "（无）"}${chapter ? `（第 ${chapter} 章）` : ""}`,
-  // 两种控制台各自的字：kicker 是框顶的小标题；caps 的 id 对应 Console.js 里的 PANELS
-  card: {
-    openText: "展开故事卡纲",
-    kicker: "故事卡纲　这张卡要讲什么故事",
-    addLine: "＋ 挂一条线",
-    caps: [
-      { id: "mine", label: "我的想法", hint: "我的想法　随时写，规划时原样交给 AI" },
-      { id: "lines", label: "故事线", hint: "涉及的线　点“＋ 挂一条线”，到线库里选" },
-      { id: "people", label: "人物", hint: "对应的人物　点名字取下，点“＋ 加人物”加上" },
-      { id: "questions", label: "待回答", hint: "缺信息的问题　规划时必须知道、又没法补的" },
-      { id: "seeds", label: "伏笔", hint: "没收的伏笔　已经埋下、还没收的" },
-      { id: "plan", label: "AI 的规划", hint: "AI 的规划　人物状态变化、资源变化、故事介绍" },
-    ],
-  },
-  volume: {
-    openText: "展开卷纲",
-    kicker: "卷纲　这一卷的基调",
-    addLine: "＋ 加一条线",
-    caps: [
-      { id: "mine", label: "我的想法", hint: "我的想法　随时写，规划时原样交给 AI" },
-      { id: "lines", label: "涉及的线", hint: "这一卷涉及的线　点“＋ 加一条线”，到线库里选" },
-      { id: "questions", label: "待回答", hint: "缺信息的问题　规划时必须知道、又没法补的" },
-    ],
-  },
+  removeLine: (name) => `取下${name}`,
+};
+
+// 故事卡页
+const CELL = { event: "变故", choice: "选择", result: "结果" };
+export const CARD_PAGE = {
+  loading: "加载中…",
+  empty: "双击填写",
+  outline: "故事卡纲",
+  steps: "剧情",
+  cells: CELL,
+  addStep: "＋ 加一步",
+  chapters: "章",
+  no: (n) => `第 ${n} 章`,
+  title: "章名",
+  untitled: "未命名",
+  story: "章纲",
+  storyHolder: "这一章要讲什么？双击写",
+  status: { planned: "待写", partial: "未写完", done: "已写完" },
+  span: (steps) => (steps[0] === steps.at(-1) ? `第 ${steps[0]} 步` : `第 ${steps[0]}–${steps.at(-1)} 步`),
+  outOfDate: "剧情已变，这一章跟不上",
+  body: "正文",
+  write: "写这一章",
+  goOn: "接着写",
+  rewrite: "重写",
+  writeAll: "写完剩下的章",
+  addChapter: "＋ 加一章",
+  remove: "删除",
+  removeAsk: "确定删除这一章吗？",
+  removeText: "删除后无法恢复。",
+  split: "分章",
+  splitAgain: "重新分章",
+  ask: "对分章的意见（可不填）",
+  plan: "分章方案",
+  planTitle: ({ kept, replaced, chapters }) => `分章方案：${replaced.length} 章换成 ${chapters.length} 章${kept.length ? `，${kept.length} 章不动` : ""}`,
+  stale: "剧情或章又改过，这份方案不能用了，请重新分章。",
+  reason: "哪里不合适（可不填）",
+  accept: "采纳",
+  reject: "不要",
+  running: ({ label, detail }) => (detail.of ? `正在${label}，${detail.n} / ${detail.of} 章` : `正在${label}`),
+  broken: ({ label, error }) => `${label}${error ? `没做完：${error}` : "已停止"}`,
+  stop: "停止",
+  resume: "接着做",
+  dismiss: "知道了",
 };
 
 // 世界观页和总览上它的入口
@@ -644,7 +398,7 @@ export const REWIND = {
     正文: "正文", title: "标题", name: "名字", body: "内容", content: "内容", text: "内容", outline: "卷纲", tone: "基调", idea: "想法",
     status: "状态", state: "采纳状态", intro: "介绍", tags: "标签", role: "作用", note: "说明", what: "埋了什么", plan_close: "打算在哪收",
     who: "谁", place: "地点", goal: "目标", conflict: "冲突", outcome: "结果", plant: "埋下的东西", why: "理由", value: "值", item: "项目",
-    task: "本章任务", end_state: "章末情形", endpoint: "终点", needs: "需要的设定", line_id: "挂的线", line_ids: "涉及的线", lines: "挂的线",
+    end_state: "停在哪", endpoint: "终点", line_id: "挂的线", line_ids: "涉及的线",
     card_id: "所在故事卡", chapter_id: "所在章", abilities: "力量体系",
     happened: "发生在", links: "关联", later: "以后的打算", spare: "备用", hinders: "会不会拦住主角", tier: "档位", main: "主要归属", others: "其他归属",
     manner: "办事方式", identity: "身份和经历", stance: "立场", last_resort: "底牌", secret: "秘密", power: "力量体系里的哪一项", delta: "增减的数量",

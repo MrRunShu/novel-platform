@@ -41,7 +41,7 @@ def _book(tmp_path, model=None, planned=2):
     nid = builders.book(tmp_path)
     builders.shelf.add_card(tmp_path, nid, CARD, "# 初见\n\n## 核心\n两人相遇")
     for n in range(planned):
-        builders.planned_chapter(tmp_path, nid, CARD, task=f"任务{n + 1}")
+        builders.planned_chapter(tmp_path, nid, CARD, story=f"任务{n + 1}")
     return svc, nid
 
 
@@ -172,14 +172,14 @@ def test_an_error_is_stored_with_its_reason_and_frees_the_slot(tmp_path):
     svc, nid = _book(tmp_path)
 
     def known(job):
-        raise InvalidInput("这一章还没有本章任务，请先填写")
+        raise InvalidInput("这一章还没有写要讲什么")
 
     def unknown(job):
         raise KeyError("内部字段")
 
     job = _start(svc, nid, known)
     assert svc.jobs.wait(job["id"], 10)
-    assert [(j["state"], j["error"]) for j in _jobs(svc, nid)] == [("failed", "这一章还没有本章任务，请先填写")]
+    assert [(j["state"], j["error"]) for j in _jobs(svc, nid)] == [("failed", "这一章还没有写要讲什么")]
     job = _start(svc, nid, unknown)  # 上一件的结果到这里才换掉
     assert svc.jobs.wait(job["id"], 10)
     [final] = _jobs(svc, nid)
@@ -194,7 +194,7 @@ def test_only_one_job_per_owner_and_the_refusal_says_what_is_running(tmp_path):
         _start(svc, nid, lambda job: None)
     with pytest.raises(InvalidInput, match="正在推演"):
         svc.jobs.ensure_free(nid, CARD)
-    with pytest.raises(InvalidInput, match="正在推演"), svc.jobs.hold(nid, CARD, "plan", "规划章"):
+    with pytest.raises(InvalidInput, match="正在推演"), svc.jobs.hold(nid, CARD, "plan", "分章"):
         pass
     other = _start(svc, nid, lambda job: None, owner=fake_id("def"))  # 别的对象不受影响
     assert svc.jobs.wait(other["id"], 10)
@@ -206,14 +206,14 @@ def test_only_one_job_per_owner_and_the_refusal_says_what_is_running(tmp_path):
 def test_a_hold_occupies_while_the_request_runs_and_leaves_nothing_behind(tmp_path):
     svc, nid = _book(tmp_path)
     cursor = svc.jobs.snapshot(nid)["cursor"]
-    with svc.jobs.hold(nid, CARD, "plan", "规划章"):
+    with svc.jobs.hold(nid, CARD, "plan", "分章"):
         assert [(j["kind"], j["state"]) for j in _jobs(svc, nid)] == [("plan", "running")]
-        with pytest.raises(InvalidInput, match="正在规划章"):
+        with pytest.raises(InvalidInput, match="正在分章"):
             builders.start_write(svc, nid, CARD)
     assert _jobs(svc, nid) == []
     events = [(name, data.get("gone", False)) for _, name, data in svc.jobs.feed(nid).since(cursor)]
     assert events == [("job", False), ("job", True)]
-    with pytest.raises(RuntimeError), svc.jobs.hold(nid, CARD, "plan", "规划章"):
+    with pytest.raises(RuntimeError), svc.jobs.hold(nid, CARD, "plan", "分章"):
         raise RuntimeError("规划出错")
     assert _jobs(svc, nid) == []  # 出错也放掉
 
@@ -223,7 +223,7 @@ def test_writes_of_the_jobs_table_are_never_logged_under_a_chat_turn(tmp_path):
     with turns.during("s" * 12, "t1"):
         job = _start(svc, nid, lambda job: job.progress("一步"))
         assert svc.jobs.wait(job["id"], 10)
-        with svc.jobs.hold(nid, fake_id("def"), "plan", "规划章"):
+        with svc.jobs.hold(nid, fake_id("def"), "plan", "分章"):
             pass
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
     assert [j["state"] for j in _jobs(svc, nid)] == ["done"]  # 退回那句话，活的记录原样还在
@@ -232,7 +232,7 @@ def test_writes_of_the_jobs_table_are_never_logged_under_a_chat_turn(tmp_path):
 def test_a_chapter_mentioned_in_a_job_can_still_be_rewound(tmp_path):
     svc, nid = _book(tmp_path)
     with turns.during("s" * 12, "t1"):
-        chapter = builders.planned_chapter(tmp_path, nid, CARD, task="聊天里加的")
+        chapter = builders.planned_chapter(tmp_path, nid, CARD, story="聊天里加的")
     job = _start(svc, nid, lambda job: job.progress(chapter_id=chapter))
     assert svc.jobs.wait(job["id"], 10)
     assert turns.rewind(tmp_path, nid, ["t1"]) == []  # 活的记录里提到它，不算下面挂着东西

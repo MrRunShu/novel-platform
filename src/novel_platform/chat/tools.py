@@ -53,11 +53,6 @@ _RESPONSE = "content_and_artifact"
 _NOT_DONE = "失败，库里什么都没改："
 _STOPPED = f"{_NOT_DONE}作者点了停止，这一步没有执行。"
 _ONE_CARD = f"{_NOT_DONE}没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
-START_WRITING_HINT = (
-    "下一步：章表已经存进这张卡，页面上应当有一张建议卡列着每章一行和终点（页面显示与否你看不到）；"
-    "让作者看一眼，没问题就点建议卡上的“采纳”，不满意可以点“拒绝”（拒绝会还原成规划前的样子）。"
-    "想细改章表时才需要进聚焦模式（卡纲右上角），这只是可选项。"
-)
 _DEFAULT_SECONDARY = "先看看"  # 和 next_step 的确认卡一致
 _DRAFT_FIRST = "这一卷还没有卷纲，头一版要专门起草：用 draft_outline 出稿给作者看，他认可后用 save_draft 写进去。"
 _PERSON_KIND = "人物"
@@ -68,11 +63,9 @@ _IDEA_SAVED = "已存成待确认的，作者点头才算数：告诉他你提�
 class ChatToolContext:
     root: Path
     novel_id: str
-    plan_card: Optional[Callable[[str], dict]] = (
-        None  # 卡页才有：给这张卡规划章表（参数是作者的意见原话，可为空串），返回 {chapters, summary}
-    )
+    split_chapters: Callable[[str], dict] | None = None  # 卡页才有：开始给这张卡分章（参数是作者的意见原话）
     propose_lines: Callable[[list, list], dict] | None = (
-        None  # 卡页才有：给这张卡提线（参数是 new_lines、attach），返回 cardplan.propose_lines 的结果
+        None  # 卡页才有：给这张卡提线（参数是 new_lines、attach），返回 card_proposals.propose_lines 的结果
     )
     outline_volume: str = ""  # 整卷页才有：这一卷的 id，set_volume_notes 写它的基调和涉及的线
     skill_tool: bool = False  # 这个对话有没有 find_skills（按话题搜写作技巧）
@@ -92,7 +85,7 @@ class ChatToolContext:
 _RESTRICTED: tuple[tuple[str, Callable[["ChatToolContext"], bool], str], ...] = (
     ("draft_outline", lambda ctx: ctx.draft is not None, "聊天对话里"),
     ("save_draft", lambda ctx: ctx.draft is not None, "聊天对话里"),
-    ("plan_card_chapters", lambda ctx: ctx.plan_card is not None, "故事卡页"),
+    ("split_chapters", lambda ctx: ctx.split_chapters is not None, "故事卡页"),
     ("propose_lines", lambda ctx: ctx.propose_lines is not None, "故事卡页"),
     ("set_volume_notes", lambda ctx: bool(ctx.outline_volume), "整卷页"),
     ("find_skills", lambda ctx: ctx.skill_tool, "聊天对话里"),
@@ -502,17 +495,17 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         )
 
     @tool(response_format=_RESPONSE)
-    def plan_card_chapters(opinion: str = ""):
-        """让 AI 按卡纲给当前这张故事卡规划章表（每章的功能、章末情形，以及终点、人物状态变化）并存下。
-        作者要求"重新规划""拆章""规划章节"时用它；只改卡纲文字不会改章表。卡上有写好或写到一半的章时会被拒绝，如实告诉作者。
-        opinion：作者对这次规划提的意见，传作者的原话，原样传入，不要改写、不要自己扩写；作者没提意见就不传。"""
+    def split_chapters(opinion: str = ""):
+        """把当前这张故事卡推好的剧情分成章，给每一章写一段这章要写什么。作者要求"分章""重新分章""拆章"时用它；
+        写好的章、作者改过的章不会动。opinion：作者对怎么分的意见，传他的原话，不要改写、不要扩写；没提就不传。"""
         try:
-            done = ctx.plan_card(opinion)
+            ctx.split_chapters(opinion)
         except (InvalidInput, NotFound) as exc:
-            return failed("没规划成", exc)
+            return failed("没分成", exc)
         return (
-            f"已规划：{done['summary']}。{START_WRITING_HINT}请把这句话转述给作者。",
-            [_event("planned", chapters=done["chapters"])],
+            "已经开始分章，在后台做，还没有分好。告诉作者在页面上能看到进度；这张卡已有没写的章时，"
+            "分好以后先给他看方案，他采纳了才换。",
+            [_event("planned")],
         )
 
     @tool(response_format=_RESPONSE)
@@ -556,7 +549,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         （每条 {"name": 线名, "role": 这条线最终要到哪里，一句话}）：它们存成待确认的新线，并挂到这张卡，
         作者在聊天卡或卡页控制台的"故事线"里点"采纳"才算数。线库里已有的线放 attach（每条是线名或线目录里的 ref）：
         直接挂到这张卡上（作者随时可摘），已经挂着的不变。重名（含待确认的）、attach 里没有这条线都会报错，改好再提；
-        整个调用要么全做要么全不做。summary 一句话说清提了什么。线只在重新规划章表时才会被用上；不要说已经采纳。"""
+        整个调用要么全做要么全不做。summary 一句话说清提了什么。不要说已经采纳。"""
         try:
             done = ctx.propose_lines(new_lines or [], attach or [])
         except (InvalidInput, NotFound) as exc:
@@ -568,13 +561,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
             notes.append("已挂到这张卡：" + "、".join(done["attached"]))
         if done["kept"]:
             notes.append("这些线本来就挂在这张卡上：" + "、".join(done["kept"]))
-        replan = (
-            "线要重新规划章表才会用上它们；告诉作者，由他决定要不要重新规划，不要替他重新规划。"
-            if done["replannable"]
-            else "这张卡已有写好或写到一半的章，不能重新规划；线只记在卡上，告诉作者这点。"
-        )
         return (
-            "。".join(notes) + "。" + replan + "新线要作者点“采纳”才算数，不要说已经加入线库。",
+            "。".join(notes) + "。新线要作者点“采纳”才算数，不要说已经加入线库。",
             [_event("proposed", points=[*done["created"], *done["attached"]])],
         )
 
@@ -614,7 +602,7 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         start_write_chapter,
         draft_outline,
         save_draft,
-        plan_card_chapters,
+        split_chapters,
         propose_lines,
         set_book,
         set_volume_notes,

@@ -34,7 +34,7 @@ const WORKING = {
   save_item: "正在保存设定…",
   save_system: "正在保存力量体系…",
   add_kind: "正在保存设定…",
-  plan_card_chapters: "正在规划章节…",
+  split_chapters: "正在开始分章…",
   find_skills: "正在查技巧…",
   propose_lines: "正在整理线…",
   start_write_chapter: "正在准备写章…",
@@ -269,7 +269,7 @@ export function useChatSession(where, handlers) {
         handlers.changed();
         text = waiting(THINKING);
       } else if (event === "planned") {
-        handlers.changed(); // 只刷新页面（章表变了），不画"已改"行：这次规划不进撤销
+        handlers.changed(); // 分章在后台做，进度在故事卡页看
         text = waiting(THINKING);
       } else if (event === "card") add(cardOf(data));
       else if (event === "stopped") add(stoppedNote());

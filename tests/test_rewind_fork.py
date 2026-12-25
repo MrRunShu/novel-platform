@@ -11,8 +11,9 @@ from conftest import (
     FakeToolChat,
     ai_message,
     fake_id,
+    outline_reply,
     pinned_outline,
-    plan_reply,
+    split_reply,
     stored_memory,
 )
 from fake_models import FakeModels
@@ -21,6 +22,7 @@ from fastapi.testclient import TestClient
 from novel_platform.app import create_app
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.client import load_prompt
+from novel_platform.planning import chapters
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
 from novel_platform.storage import (
@@ -93,7 +95,7 @@ class Book:
         res = self.call("POST", url, body, **kwargs)
         if res.headers["content-type"].startswith("text/event-stream"):
             assert "event: done" in res.text and "event: error" not in res.text, res.text
-        if url.endswith(("/chapters/write", "/resume")):  # 写章在后台跑：等它写完再往下
+        if url.endswith(("/chapters/write", "/resume", "/chapter-plan")):  # 在后台跑：等它做完再往下
             builders.finish_jobs(self.svc, self.nid)
             job = self.svc.jobs.snapshot(self.nid)["jobs"][-1]
             assert job["state"] == "done", job
@@ -137,7 +139,13 @@ class Book:
             names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             out = {}
             for table in names:
-                if table in ("change_log", "changes", "file_token", "jobs"):  # 后台活干到哪一步不跟着退回
+                if table in (
+                    "change_log",
+                    "changes",
+                    "file_token",
+                    "jobs",
+                    "chapter_plans",
+                ):  # 后台活干到哪一步、分章的方案不跟着退回
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
                 rows = [
@@ -171,8 +179,7 @@ class Book:
         cid = cardstore.new_card_id(self.root, self.nid)
         shelf.add_card(self.root, self.nid, cid, CARD_TEXT, volume_id=self.vol, **kwargs)
         for n in range(planned):
-            row = chapterstore.add_planned_chapter(self.root, self.nid, cid, task=f"任务{n + 1}")
-            chapterstore.update_chapter(self.root, self.nid, cid, row["id"], {"end_state": f"章末{n + 1}"})
+            builders.planned_chapter(self.root, self.nid, cid, story=f"任务{n + 1}", end_state=f"章末{n + 1}")
         for n in range(done):
             chapterstore.add_card_chapter(self.root, self.nid, cid, f"第{n}章", f"正文{n}")
         return cid
@@ -184,18 +191,28 @@ class Book:
 # ---- B6：每条 AI 路由各真跑一次再退回 ----
 
 
-def _plan_generate(b):
+def _split_chapters(b):
     cid = b.card()
-    b.reply(plan_reply(2))
-    return f"/cards/{cid}/plan/generate", None
+    builders.steps(b.root, b.nid, cid, "桥断了")
+    b.reply(split_reply([(1, 1)]), outline_reply("桥断了。"))
+    return f"/cards/{cid}/chapter-plan", {}
+
+
+def _accept_split(b):
+    cid = b.card(planned=1)
+    builders.steps(b.root, b.nid, cid, "桥断了")
+    b.reply(split_reply([(1, 1)]), outline_reply("桥断了。"))
+    chapters.start(b.svc, b.nid, cid)
+    builders.finish_jobs(b.svc, b.nid)
+    return f"/cards/{cid}/chapter-plan/accept", None
 
 
 def _annotate(b):
     cid = b.card(planned=2)
     first = b.chapters(cid)[0]["id"]
-    changed = {"target": f"chapter:{first}", "field": "task", "value": "慢慢打听"}
+    changed = {"target": f"chapter:{first}", "field": "story", "value": "慢慢打听"}
     b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
-    note = {"target": {"kind": "chapter_task", "chapter_id": first}, "text": "再慢一点"}
+    note = {"target": {"kind": "chapter_story", "chapter_id": first}, "text": "再慢一点"}
     return f"/cards/{cid}/annotations/apply", {"notes": [note]}
 
 
@@ -251,7 +268,8 @@ _CARD = "/api/novels/{novel_id}/cards/{card_id}"
 _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
-    _CARD + "/plan/generate": (_plan_generate, True),
+    _CARD + "/chapter-plan": (_split_chapters, True),
+    _CARD + "/chapter-plan/accept": (_accept_split, True),
     _CARD + "/annotations/apply": (_annotate, True),
     _CARD + "/accept": (_accept, True),
     _CARD + "/reject": (_reject, True),
@@ -300,14 +318,15 @@ _AUTHOR = {
     ("POST", "/cards/{card_id}/restore"),
     ("PUT", "/cards/{card_id}/endpoint"),
     ("POST", "/cards/{card_id}/chapters"),
-    ("PUT", "/cards/{card_id}/chapters/{chapter_id}/plan"),
+    ("PUT", "/cards/{card_id}/chapters/{chapter_id}/outline"),
+    ("POST", "/cards/{card_id}/chapter-plan/reject"),
+    ("POST", "/cards/{card_id}/steps"),
+    ("PUT", "/cards/{card_id}/steps/{step_id}"),
+    ("DELETE", "/cards/{card_id}/steps/{step_id}"),
     ("PUT", "/cards/{card_id}/chapters/{chapter_id}"),
     ("DELETE", "/cards/{card_id}/chapters/{chapter_id}"),
     ("POST", "/jobs/{job_id}/stop"),
     ("DELETE", "/jobs/{job_id}"),
-    ("POST", "/cards/{card_id}/shifts"),
-    ("PUT", "/cards/{card_id}/shifts/{shift_id}"),
-    ("DELETE", "/cards/{card_id}/shifts/{shift_id}"),
     ("POST", "/changes/{change_id}/undo"),
     ("POST", "/changes/{change_id}/redo"),
     ("POST", "/lines"),
@@ -418,9 +437,9 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     )
     b.post(b.card_url(accepted, "/accept"))
     b.post(b.card_url(rejected, "/reject"))
-    changed = {"target": f"chapter:{first_chapter}", "field": "task", "value": "慢慢打听"}
+    changed = {"target": f"chapter:{first_chapter}", "field": "story", "value": "慢慢打听"}
     b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
-    note = {"target": {"kind": "chapter_task", "chapter_id": first_chapter}, "text": "再慢一点"}
+    note = {"target": {"kind": "chapter_story", "chapter_id": first_chapter}, "text": "再慢一点"}
     b.post(b.card_url(noted, "/annotations/apply"), {"notes": [note]})
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
     b.post(b.card_url(written, "/chapters/write"), {"items": [{"mode": "new"}]})

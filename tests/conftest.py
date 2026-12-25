@@ -320,33 +320,23 @@ PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform"
 PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
 
 
-def plan_reply(chapters: int = 3, **override) -> str:
-    """规划模型的合格回复（prompts/plan_chapters.md 约定的 JSON）：一个单元含全部 chapters 章，没有需要的设定、线和资源；
-    override 按中文字段名覆盖顶层。"""
-    body = {
-        "故事": "一个小故事",
-        "终点": "魔物扑上来的前一刻。",
-        "人物状态变化": [],
-        "单元表": [{"单元": 1, "名称": "单元一", "功能": ["交代背景"], "次要目标": [], "线": []}],
-        "章表": [
-            {
-                "章号": n,
-                "标题": f"第{n}章",
-                "单元": 1,
-                "功能": f"第{n}章要做的事",
-                "章末情形": "魔物扑上来的前一刻。" if n == chapters else f"第{n}章停在这里",
-                "需要的设定": [],
-                "不发的东西": [],
-                "线": [],
-                "张力": 3,
-            }
-            for n in range(1, chapters + 1)
-        ],
-        "资源变化": [],
-        "新线候选": [],
-        "缺信息的问题": [],
-    }
-    return json.dumps({**body, **override}, ensure_ascii=False)
+def split_reply(*pieces: list[tuple]) -> str:
+    """步归成章的合格回复：每段一个列表，每章 (从, 到) 或 (从, 到, 写什么)。"""
+
+    def chapter(first: int, last: int, about: str = "") -> dict:
+        return {"从": first, "到": last, "写什么": about or f"写第 {first} 到 {last} 步"}
+
+    body = [{"第几段": n, "章": [chapter(*x) for x in piece]} for n, piece in enumerate(pieces, 1)]
+    return json.dumps({"段": body}, ensure_ascii=False)
+
+
+def outline_reply(*stories: str, first: int = 1) -> str:
+    """每章那段话的合格回复。first 只管章名从几起，免得几次回复重名。"""
+    body = [
+        {"第几章": n, "章名": f"章名{n + first - 1}", "章纲": story, "停在": f"{story}的最后一眼"}
+        for n, story in enumerate(stories, 1)
+    ]
+    return json.dumps({"章": body}, ensure_ascii=False)
 
 
 def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
