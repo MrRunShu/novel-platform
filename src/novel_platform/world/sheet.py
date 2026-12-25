@@ -75,7 +75,7 @@ _NUMBER = re.compile(r"(?<![A-Za-z0-9])[a-z]\d+(?![A-Za-z0-9])")
 class Sheet:
     def __init__(self, s: Session) -> None:
         view = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
-        mine = set(s.scalars(select(Entry.id).where(Entry.mine)))
+        mine = set(s.scalars(select(Entry.id).where(Entry.mine != "")))
         self.entries = {f"e{n}": {**x, "mine": x["id"] in mine} for n, x in enumerate(view.entries, 1)}
         self.systems = view.systems
         self.people = view.people
@@ -237,7 +237,7 @@ def apply(s: Session, ops: list[dict]) -> list[dict]:
             row = s.get(Entry, _id_of(ref))
             if row is None or row.state == REJECTED:
                 continue
-            was, mine = row.name, row.mine
+            was, mine = row.name, bool(row.mine)
             changed = {cell: op[cell] for cell in ("name", "intro") if op[cell]} | {"change_note": op["note"]}
             if op["op"] == "off":
                 changed = {"spare": True, "change_note": op["note"]}
@@ -293,7 +293,7 @@ WORLD, PEOPLE = (Entry, EntryRule), (Character, PersonItem)
 
 def accept_all(s: Session, what: tuple[type, ...], *, but_authors: bool) -> None:
     """what（WORLD 或 PEOPLE）里待确认的全部收下。but_authors 是没有经作者点头：动了他自己写的那几条，仍然留着等他。"""
-    spared = set(s.scalars(select(Entry.id).where(Entry.mine))) if but_authors else set()
+    spared = set(s.scalars(select(Entry.id).where(Entry.mine != ""))) if but_authors else set()
     for model in what:
         for row in s.scalars(select(model).where(model.state == PENDING)):
             if (row.entry_id if model is EntryRule else row.id) not in spared:
@@ -306,6 +306,6 @@ def refuse_if_written(s: Session) -> None:
         raise InvalidInput("已经开始写正文，不能再换模板或融合。可以直接改各类里的条目。")
 
 
-def waiting(s: Session) -> bool:
-    """还有没有等作者点头的条目。"""
-    return s.scalar(select(Entry.id).where(Entry.state == PENDING).limit(1)) is not None
+def waiting(s: Session, what: tuple[type, ...]) -> bool:
+    """what（WORLD 或 PEOPLE）里还有没有等作者点头的。"""
+    return any(s.scalar(select(model.id).where(model.state == PENDING).limit(1)) for model in what)

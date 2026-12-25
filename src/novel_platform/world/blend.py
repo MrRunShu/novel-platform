@@ -194,7 +194,7 @@ class Blending:
             with novels.session(self.root, novel_id) as s:
                 novels.get_book(s, novel_id).blend_plan = None
                 check.put_open(s, novel_id, _renamed(found, then, sheet.refs_by_name(s)))
-                self.opening.world_made(s, name, unless="accept_world")
+                self.opening.world_made(s, name)
             detail["done"] = {"change_id": change.id, "entries": len(laid), "kept": kept}
 
     def _parts(

@@ -34,7 +34,7 @@ def create(
         source=source,
         from_step=from_step,
         state=fields.PENDING if pending else "",
-        mine=source == "self",
+        mine=now if source == "self" else "",
         created=now,
         updated_at=now,
         **fields.check(s, Character, {"name": name, **cells}),

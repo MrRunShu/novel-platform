@@ -18,6 +18,7 @@ from novel_platform.world.sheet import Reply, Sheet
 _LEAD = "主角"
 OPEN = "（待定）"
 _MAY_WAIT = ("tags", "manner", "identity", "stance", "secret")  # 作者没说到时，这几格先不替他定
+_BY_HAND = ("name", "intro", *_MAY_WAIT)  # 归属会跟着势力换，底牌是问出来的，看这几格就知道他动没动过
 
 
 class _Person(Reply):
@@ -86,53 +87,83 @@ def write(model: BaseChatModel, background: str, now: Sheet, *, wish: str = "") 
     return ask(model, "hero", text, parse, format_retries=1, block=BLOCK)
 
 
-def save(s: Session, cast: Cast, *, leave_open: bool, again: bool = False) -> dict:
-    """存成待确认的，返回 {hero: 引用, people: [名字], open: {格子: AI 想好的}}。作者已经建了的人只补空着的格子，他写过的一格不动。
+def save(s: Session, cast: Cast, *, leave_open: bool, before: dict | None = None, wish: str = "") -> dict:
+    """存成待确认的，返回这一步的结果 {hero: 引用, people: [名字], open: {格子: AI 想好的}, wrote: {格子: AI 写成的}}。
+    书里已经有主角的，只写空着的、和上一次 AI 写了没人动过的格子；作者加的、改过的各项留着。人一个也不删。
     leave_open：作者没说到的几格先写「（待定）」，AI 想好的放在 open 里，他要了再用 fill_open 填上。
-    again 是照他说的重写：上一次 AI 写的换掉。"""
-    if again:
-        for row in s.scalars(select(Character).where(~Character.mine, Character.state == setting_fields.PENDING)).all():
-            s.delete(row)
-        s.flush()
+    before 是上一次写主角的结果。wish 是作者看过以后说要改的：他点了名的几格，自己写过的也照改，等他点头。"""
     here = {p.name: p for p in s.scalars(select(Character).where(Character.state != setting_fields.REJECTED))}
-    lead = next((p for p in here.values() if p.tier == _LEAD), None) or here.get(cast.hero.name)
+    lead = find(s, before) or next((p for p in here.values() if p.tier == _LEAD), None) or here.get(cast.hero.name)
+    wrote = before["wrote"] if before and find(s, before) else {}
     cells = cast.hero.model_dump(exclude={"abilities", "edges", "faction", "told"}) | {
         "main": cast.hero.faction or None,
         "tier": _LEAD,
     }
     waiting = {c: cells[c] for c in _MAY_WAIT if leave_open and c not in cast.hero.told and cells[c]}
     if lead:
-        waiting = {c: value for c, value in waiting.items() if not getattr(lead, c)}
-        if again:  # 作者自己建的主角，他点了名要改的几格照改
-            told = {c: cells[c] for c in cast.hero.told if cells.get(c) and cells[c] != getattr(lead, c)}
-            if told:
-                setting_edit.propose(s, ids.make_ref("person", lead.id), told)
-        cells = {c: value for c, value in cells.items() if c not in waiting}
-        ref = ids.make_ref("person", lead.id)
-        blank = {cell: value for cell, value in cells.items() if value and not getattr(lead, cell)}
-        if blank:
-            setting_edit.propose(s, ref, blank)
-    else:
+        named = set(cast.hero.told) if wish else set()
+        cells = {c: value for c, value in cells.items() if _free(getattr(lead, c), wrote.get(c)) or c in named}
+        waiting = {c: value for c, value in waiting.items() if c in cells}
+    if wrote or not lead:  # 作者自己建的人，没说到的就空着，不替他写上「（待定）」
         cells |= {c: [OPEN] if c == "tags" else OPEN for c in waiting}
+    else:
+        cells = {c: value for c, value in cells.items() if c not in waiting}
+    if lead:
+        ref = ids.make_ref("person", lead.id)
+        if wrote and lead.last_resort in before["last_resorts"]:
+            cells["last_resort"] = ""  # 是照上一版的主角选的，重新问他
+        changed = {c: value for c, value in cells.items() if value != getattr(lead, c) and (value or wrote)}
+        if changed:
+            setting_edit.propose(s, ref, changed)
+    else:
         ref = ids.make_ref("person", characters.create(s, source="ai", pending=True, **cells))
-    _, person_id = setting_fields.parse(ref)
+    _write_items(s, setting_fields.parse(ref)[1], cast.hero)
+    others = list({p.name: p for p in cast.others if p.name not in here and p.name != cast.hero.name}.values())
+    for p in others:
+        characters.create(s, p.name, source="ai", pending=True, intro=p.intro, main=p.faction or None)
+    name = setting_fields.target(s, ref).name
+    people = list(dict.fromkeys([name, *(before["people"][1:] if wrote else ()), *(p.name for p in others)]))
+    return {"hero": ref, "people": people, "open": waiting, "wrote": {**wrote, **cells}}
+
+
+def _write_items(s: Session, person_id: str, hero: _Hero) -> None:
+    """能力和金手指。上一次 AI 写的换掉，作者加的、改过的留着。"""
+    for item in s.scalars(select(PersonItem).where(PersonItem.person_id == person_id, PersonItem.mine == "")).all():
+        if item.column in (setting_fields.ABILITY, setting_fields.RESOURCE):
+            s.delete(item)
+    s.flush()
     has = set(s.scalars(select(PersonItem.name).where(PersonItem.person_id == person_id)))
     first = {"place": setting_changes.OPENING, "pending": True}
-    for x in cast.hero.abilities:
+    for x in hero.abilities:
         if x.name not in has:
             grade = {"power": x.grade} if x.grade else {}
             characters.add_item(s, person_id, setting_fields.ABILITY, x.name, value=x.now or x.name, **grade, **first)
             has.add(x.name)
-    for x in cast.hero.edges:  # 金手指记成资源：推演算他手里有什么，只看各项
+    for x in hero.edges:  # 金手指记成资源：推演算他手里有什么，只看各项
         if x.name not in has:
             characters.add_item(
                 s, person_id, setting_fields.RESOURCE, x.name, note=x.limit, link=x.entry or None, **first
             )
             has.add(x.name)
-    others = list({p.name: p for p in cast.others if p.name not in here and p.name != cast.hero.name}.values())
-    for p in others:
-        characters.create(s, p.name, source="ai", pending=True, intro=p.intro, main=p.faction or None)
-    return {"hero": ref, "people": [lead.name if lead else cast.hero.name, *(p.name for p in others)], "open": waiting}
+
+
+def find(s: Session, written: dict | None) -> Character | None:
+    """上一次写的主角还在不在：撤掉了、作者忽略了的都算没了。"""
+    person = s.get(Character, setting_fields.parse(written["hero"])[1]) if written else None
+    return person if person and person.state != setting_fields.REJECTED else None
+
+
+def touched(s: Session, written: dict) -> bool:
+    """作者亲手动过上一次写的主角没有。只点头收下的不算。"""
+    person = find(s, written)
+    items = select(PersonItem.id).where(PersonItem.person_id == person.id, PersonItem.mine != "")
+    by_hand = any(getattr(person, c) != value for c, value in written["wrote"].items() if c in _BY_HAND)
+    return by_hand or s.scalar(items.limit(1)) is not None
+
+
+def _free(value, wrote) -> bool:
+    """这一格能不能由 AI 写：空着、待定，或者还是它上一次写的样子。"""
+    return value in ("", None, [], OPEN, [OPEN]) or value == wrote
 
 
 def fill_open(s: Session, ref: str, waiting: dict) -> None:
@@ -160,13 +191,11 @@ class _Titles(Reply):
 
 
 def titles(model: BaseChatModel, background: str, now: Sheet, refused: list[str] = ()) -> list[Option]:
-    """想几个书名，推荐的在前。"""
+    """想几个书名，推荐的在前。混进来的他不要过的，由 asking.offer 去掉。"""
 
     def parse(reply: str) -> list[Option]:
         found = validate(_Titles, extract_json(reply), "书名").titles
         named = {x.title.strip("《》 "): x.why for x in found}
-        if again := [x for x in named if x in refused]:
-            raise AgentOutputError(f"这几个他不要：{'、'.join(again)}")
         return [Option(title, why) for title, why in named.items()]
 
     people = "\n\n".join(setting_text.whole({**p, "pending": False}) for p in now.people)

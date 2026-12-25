@@ -1,6 +1,6 @@
 """改条目和人物：作者直接改、AI 改了等点头、收下、拒绝、删除。条目和人物同一套做法，所以都给引用（"entry:…"、"person:…"）。
 
-prev 的形状：改之前行上每一格的样子 {格子: 值}，条目另有 rules（那时的整组小规则）。
+prev 的形状：改之前行上每一格的样子 {格子: 值}，和那时的 mine；条目另有 rules（那时的整组小规则）。
 """
 
 from sqlalchemy import select
@@ -57,7 +57,7 @@ def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = No
 
 
 def _snapshot(s: Session, found: Entry | Character) -> dict:
-    out = {field: getattr(found, field) for field in fields.CELLS[type(found)].model_fields}
+    out = {field: getattr(found, field) for field in (*fields.CELLS[type(found)].model_fields, "mine")}
     return out | ({"rules": entries.rules_snapshot(s, found.id)} if isinstance(found, Entry) else {})
 
 
@@ -86,7 +86,8 @@ def accept(s: Session, obj_id: str, *, by_author: bool = True) -> None:
     if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
         found.state = ""
         return
-    fields.settle(s, found, by_author=by_author)
+    by_hand = by_author and not isinstance(found, (PersonItem, SettingChange))  # 点头收下一项，不算亲手改过它
+    fields.settle(s, found, by_author=by_hand)
     item = found if isinstance(found, PersonItem) else None
     if item:
         waiting = select(SettingChange).where(SettingChange.item_id == item.id, SettingChange.state == fields.PENDING)

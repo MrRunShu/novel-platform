@@ -108,7 +108,7 @@ def mix(root: Path, novel_id: str, template_id: str, kind_ids: list[str]) -> lis
 
 def count_kept(s: Session) -> int:
     """作者写的、改过的、确认过的有几条：换模板、融合都会留下它们。"""
-    return s.scalar(select(func.count()).select_from(Entry).where(Entry.mine, Entry.state != REJECTED))
+    return s.scalar(select(func.count()).select_from(Entry).where(Entry.mine != "", Entry.state != REJECTED))
 
 
 def replace_all(root: Path, novel_id: str, template_id: str) -> None:
@@ -163,8 +163,10 @@ def _clear(s: Session, kind_ids) -> dict[str, str]:
         if not row.mine:
             gone[ids.make_ref("entry", row.id)] = row.name
             s.delete(row)
-        elif row.state == PENDING:
+        elif row.state == PENDING and (row.prev or {}).get("mine") == row.mine:
             setting_edit.reject(s, row.id)
+        elif row.state == PENDING:  # 他是在 AI 的改动上接着改的（后来撤过点头，才又成了待确认）：留他现在的样子
+            setting_fields.settle(s, row, by_author=False)
     s.flush()
     return gone
 
@@ -291,15 +293,12 @@ class _Answers(Reply):
 
 
 def answers(model: BaseChatModel, background: str, material: str, need: list[dict]) -> dict[str, list[Option]]:
-    """need 是表单要的那几格（asking 返回的 need），给每一格想两三个候选。"""
+    """need 是表单要的那几格（asking 返回的 need），给每一格想两三个候选。混进来的他不要过的，由 asking.offer 去掉。"""
 
     def parse(reply: str) -> dict[str, list[Option]]:
         found = validate(_Answers, extract_json(reply), "候选").options
         if missing := [x["key"] for x in need if not found.get(x["key"])]:
             raise AgentOutputError(f"这几件没有给答案：{'、'.join(missing)}")
-        for x in need:
-            if any(a.text in x["refused"] for a in found[x["key"]]):
-                raise AgentOutputError(f"{x['key']} 里有他不要过的，换一个方向")
         return {x["key"]: [Option(a.text, a.effect) for a in found[x["key"]]] for x in need}
 
     asked = []

@@ -455,8 +455,9 @@ class Entry(Base):
     template_id: Mapped[str] = mapped_column(Text, default="")
     template_text: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 模板里的原样
     change_note: Mapped[str] = mapped_column(Text, default="")  # 本书改了它的什么
-    # 作者写的、亲手改过的、点头收下的：换模板、融合都留着它。由存取它的函数记，见 setting_fields.settle
-    mine: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # 作者写的、亲手改过的、点头收下的：换模板、融合都留着它。由存取它的函数记，见 setting_fields.settle。
+    # 记的是最近一次动它的时间，空＝没动过：只记真假的话，点头以后他又改过，再撤那次点头，就认不出他改过了
+    mine: Mapped[str] = mapped_column(Text, default="", server_default="")
     from_step: Mapped[str] = mapped_column(Text, default="")  # 推演到哪一步冒出来的（步的 id）
     state: Mapped[str] = mapped_column(Text, default="")
     # AI 改了已有的条目、等作者点头时：改之前的样子（形状见 setting_edit）。空＝这一条是新写的
@@ -499,7 +500,7 @@ class Character(Base):
     spare: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str] = mapped_column(Text, default="self")  # self / ai
     from_step: Mapped[str] = mapped_column(Text, default="")
-    mine: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 同 Entry.mine
+    mine: Mapped[str] = mapped_column(Text, default="", server_default="")  # 同 Entry.mine
     state: Mapped[str] = mapped_column(Text, default="")
     prev: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
     created: Mapped[str] = mapped_column(Text, default="")
@@ -523,6 +524,8 @@ class PersonItem(Base):
     # 是哪一条设定（"entry:<id>"），或力量体系里的哪一项（路径，见 abilities.check_ref）
     link: Mapped[str | list | None] = mapped_column(JSON(none_as_null=True), default=None)
     from_step: Mapped[str] = mapped_column(Text, default="")
+    # 作者加的、亲手改过的；点头收下的不算。重写主角时留着它
+    mine: Mapped[str] = mapped_column(Text, default="", server_default="")
     state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
     created: Mapped[str] = mapped_column(Text, default="")
 

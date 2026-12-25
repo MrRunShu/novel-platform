@@ -21,4 +21,4 @@ faction 写他所属的「势力与种族」条目的编号，没有就空着。
 
 只输出一个 JSON 对象：
 
-{"hero": {"name": "", "intro": "", "tags": [""], "manner": "", "identity": "", "stance": "", "abilities": [{"name": "", "now": "", "grade": []}], "edges": [{"name": "", "limit": "", "entry": ""}], "secret": "", "faction": "e1", "told": ["tags"]}, "last_resorts": [{"does": "", "cost": ""}], "others": [{"name": "", "intro": "", "faction": ""}]}
+{"hero": {"name": "", "intro": "", "tags": [""], "manner": "", "identity": "", "stance": "", "abilities": [{"name": "", "now": "", "grade": []}], "edges": [{"name": "", "limit": "", "entry": ""}], "secret": "", "faction": "e1", "told": []}, "last_resorts": [{"does": "", "cost": ""}], "others": [{"name": "", "intro": "", "faction": ""}]}

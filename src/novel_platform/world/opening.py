@@ -9,13 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform import asking
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job, Jobs
 from novel_platform.llm.models import Task
-from novel_platform.storage import author_notes, book_style, changes, novels, opening_steps
+from novel_platform.storage import author_notes, book_style, changes, forms, novels, opening_steps
+from novel_platform.storage.models import Book as BookRow
 from novel_platform.world import build, hero, library, sheet, steps
 from novel_platform.world.running import Turn, during, readable
 from novel_platform.world.sheet import flat
@@ -82,8 +84,9 @@ class Opening:
         with during(turn), novels.session(self.root, novel_id) as s:
             for part in heard["heard"]["revised"]:
                 self._revise(s, novel_id, part["slot"], part["value"], part["words"], part["choice"])
-            if key in CONFIRMS and heard["move"] != "done" and (heard["heard"]["works"] or heard["heard"]["notes"]):
-                form = asking.look(s, heard["form_id"])
+            told = any(heard["heard"][x] for x in ("works", "notes", "halves"))
+            if key in CONFIRMS and heard["move"] != "done" and told and not heard["heard"]["revised"]:
+                form = asking.offer(s, heard["form_id"], {})  # 只说了半句的，把卡重新摆好才能替他答上
                 done = asking.answer(s, form["form_id"], form["question"]["ask_id"], text=text)
                 heard = {**done, "heard": {**heard["heard"], "works": []}}  # 这件活开书自己做，聊天不用再做
         hand_over = self._count_left(novel_id, key, heard, turn)
@@ -143,7 +146,7 @@ class Opening:
         done, _ = self._progress(s)
         if unless in done:
             return
-        opening_steps.clear(s, set(steps.UP_TO_BUILD) | steps.redo_after_base(done))
+        self._redo(s, done, set(steps.UP_TO_BUILD) | steps.redo_after_base(done))
         self._settle_base(s, choice, name)
         for key in ("branch", "five"):
             opening_steps.put(s, key, {})
@@ -152,7 +155,9 @@ class Opening:
     def fill_hero(self, novel_id: str, *, turn: Turn | None = None) -> dict:
         """「剩下的 AI 来写」：主角还待定的几格都写上，等作者点头。不调模型，写主角那次已经想好了。"""
         written = self._read(novel_id)[0].get("hero")
-        if not written or not written["open"]:
+        with novels.session(self.root, novel_id) as s:
+            there = hero.find(s, written) is not None
+        if not there or not written["open"]:
             raise InvalidInput("主角没有待定的内容")
         self.jobs.ensure_free(novel_id, novel_id)
         with during(turn), novels.session_with_files(self.root, novel_id):
@@ -185,7 +190,7 @@ class Opening:
         return self.look(novel_id)
 
     def resume(self, novel_id: str, *, turn: Turn | None = None) -> dict:
-        """从停下、出错、中断的地方接着走。铺好的底子被他整个撤掉了，就回到第一问。"""
+        """从停下、出错、中断的地方接着走。铺好的底子被他整个撤掉了，就回到第一问；主角被撤掉了，就重写。"""
         with novels.session(self.root, novel_id) as s:
             _manner(s)
         if self._emptied(novel_id) and not self.jobs.holder(novel_id, novel_id):
@@ -199,6 +204,10 @@ class Opening:
     # ---- 往下走 ----
 
     def _go(self, novel_id: str, turn: Turn | None) -> None:
+        with during(turn), novels.session(self.root, novel_id) as s:
+            done, _ = self._progress(s)
+            if "hero" in done and hero.find(s, done["hero"]) is None:
+                self._redo(s, done, set(steps.HERO))
         done, waiting = self._read(novel_id)
         if not steps.next_step(done) or _needs_author(waiting) or self.jobs.holder(novel_id, novel_id):
             return
@@ -227,8 +236,17 @@ class Opening:
     def _ask_base(self, s: Session, group: str) -> None:
         """问写什么样的世界；group 是已经说定的大类，这回问是里面的哪一种。"""
         slot = steps.base_slot(self.root, group)
-        form = asking.open_form(s, f"{_LABEL}·{BASE}", steps.BASE_ABOUT, [slot], mode=_manner(s)["mode"])
+        form = self._open(s, BASE, steps.BASE_ABOUT, [slot], _manner(s)["mode"])
         opening_steps.put(s, BASE, {"form_id": form["form_id"], "group": group})
+
+    def _open(self, s: Session, key: str, about: str, slots: list, mode: str) -> dict:
+        """开一张表单。撤销会把步骤退回去，那之后开的表单没人认领了，先清掉，不然同名的开不了、「待处理」里也多一张。"""
+        known = {row.get("form_id") for row in opening_steps.read(s).values()}
+        for old in forms.unfinished(s):
+            if old.name.startswith(f"{_LABEL}·") and old.id not in known:
+                s.delete(old)
+        s.flush()
+        return asking.open_form(s, f"{_LABEL}·{key}", about, slots, mode=mode)
 
     def _decide_base(self, job: Job, book: Book) -> None:
         """作者答完了：弄清他要的是哪一份；只说了大类、里面又不止一份的，再问一次是哪一种。"""
@@ -254,7 +272,7 @@ class Opening:
         with job.saving(), book.session() as s:
             # 他以前说过话，就先照常问的样子开，把说过的填上再换成他要的问法：不然完全不问时，AI 会抢在前面填
             mode = "ask" if words else book.mode
-            form = asking.open_form(s, f"{_LABEL}·{key}", question.about, slots, mode=mode)
+            form = self._open(s, key, question.about, slots, mode)
             opening_steps.put(s, key, {"form_id": form["form_id"]})
         if words:
             job.progress("看他说过没有")
@@ -264,6 +282,10 @@ class Opening:
                     asking.adjust(s, form["form_id"], mode=book.mode)
 
     def _suggest(self, job: Job, book: Book, key: str, form: dict) -> None:
+        if key == BASE:  # 大类就这么多，没有「另想几个」可给：重新摆出来，请他直接说想写什么
+            with job.saving(), book.session() as s:
+                asking.offer(s, form["form_id"], {})
+            return
         if key in CONFIRMS:  # 整套都不要，没有「另想几个」可给：先留着，往下走
             with job.saving(), book.session() as s:
                 now = asking.offer(s, form["form_id"], {})
@@ -300,12 +322,25 @@ class Opening:
             raise InvalidInput("找不到以前答过的这一格")
         old = next(x for x in form["slots"] if x["key"] == slot)
         asking.change(s, form["form_id"], slot, value=value, words=words or value, choice=choice)
-        done, _ = self._progress(s)
+        done, waiting = self._progress(s)
         if key == "title" and novels.get_book(s, novel_id).title == steps.as_title(old["value"]):
             novels.get_book(s, novel_id).title = ""
-        opening_steps.clear(s, steps.redo_after(key, done))
+        if key == "twist" and (added := [x["ref"] for x in done.get("rewrite", {}).get("changed", []) if not x["was"]]):
+            opening_steps.put(s, steps.OLD_TWIST, {"refs": [*done.get(steps.OLD_TWIST, {}).get("refs", []), *added]})
+        # 后面正问着的，是照旧答案问的
+        stale = {waiting["key"]} if waiting and STEPS.index(waiting["key"]) > STEPS.index(key) else set()
+        self._redo(s, done, steps.redo_after(key, done) | stale)
         if key == BASE:
             opening_steps.put(s, BASE, {"form_id": form["form_id"], "group": ""})
+
+    def _redo(self, s: Session, done: dict[str, dict], keys: set[str]) -> None:
+        """这几步当没走过。要重写的主角记下上一次写成什么样；书名是从给的几个里挑的就重想，他自己起的不动。"""
+        if "hero" in keys and "hero" in done:
+            opening_steps.put(s, steps.HERO_BEFORE, done["hero"])
+        book = s.scalar(select(BookRow))
+        if "titles" in keys and book.title in [x["text"] for x in done.get("titles", {}).get("options", [])]:
+            book.title = ""
+        opening_steps.clear(s, keys)
 
     # ---- 小件 ----
 

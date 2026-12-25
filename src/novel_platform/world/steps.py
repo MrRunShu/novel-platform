@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.asking import Option, Slot
 from novel_platform.llm.models import Task
-from novel_platform.storage import author_notes, book_style, kinds, novels
+from novel_platform.storage import author_notes, book_style, kinds, novels, setting_edit
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.setting_fields import PersonCells
 from novel_platform.world import build, check, hero, library, sheet, twist
@@ -22,7 +22,7 @@ from novel_platform.world.sheet import Sheet
 
 STEPS = (
     "base", "branch", "five", "build",
-    "ideas", "twist", "rewrite", "check", "clash", "fix", "recheck", "world_ok", "accept_world",
+    "ideas", "twist", "rewrite", "check", "clash", "fix", "recheck", "leftover", "drop_leftover", "world_ok", "accept_world",
     "hero", "last_resort", "hero_ok", "accept_hero", "titles", "title", "name_book",
 )  # fmt: skip
 
@@ -31,12 +31,17 @@ BASE = "base"
 UP_TO_BUILD = STEPS[: STEPS.index("build") + 1]
 CONFIRMS = ("world_ok", "hero_ok")
 CAN_CHANGE = (BASE, "branch", "five", "twist", "last_resort", "title")  # 答过以后还能改主意的
-_INTO_WORLD = STEPS[STEPS.index("rewrite") : STEPS.index("accept_world") + 1]  # 把特化改进世界，到确认为止
+_FROM_TWIST = STEPS[STEPS.index("rewrite") :]  # 把特化改进世界，和后面照着世界写的主角、书名
+HERO = STEPS[STEPS.index("hero") : STEPS.index("accept_hero") + 1]
+# opening_steps 里不是一步的几行：
+ASKED = "asked"  # 确认世界观时他说要改、改了哪几处
+HERO_BEFORE = "hero_before"  # 要重写的主角，上一次写成什么样
+OLD_TWIST = "old_twist"  # 他换掉的那个特化加过哪几条
 
 
 def redo_after_base(done: dict[str, dict]) -> set[str]:
     """底子换了，后面要重走的。他答过的特化不重问，照原话改进新的世界；没答的按新的世界另想。"""
-    return {*_INTO_WORLD, *(() if done.get("twist") else ("ideas", "twist"))}
+    return {*_FROM_TWIST, *(() if done.get("twist") else ("ideas", "twist"))}
 
 
 def redo_after(key: str, done: dict[str, dict]) -> set[str]:
@@ -46,7 +51,7 @@ def redo_after(key: str, done: dict[str, dict]) -> set[str]:
     if key in ("branch", "five"):
         return {"build", *redo_after_base(done)}
     # 特化改了要从干净的底子重来；底牌和书名只重写自己那一处
-    return {"twist": {"build", *_INTO_WORLD}, "last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[key]
+    return {"twist": {"build", *_FROM_TWIST}, "last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[key]
 
 
 def next_step(done: dict[str, dict]) -> str:
@@ -352,8 +357,36 @@ def _confirm(key: str, title: str) -> list[Slot]:
 
 def _world_confirm(book: Book) -> list[Slot]:
     with book.session() as s:
-        waiting = sheet.waiting(s)
+        waiting = sheet.waiting(s, sheet.WORLD)
     return _confirm("world_ok", "整套世界观这样定，可以吗？") if waiting else []
+
+
+def _leftover_question(book: Book) -> list[Slot]:
+    """换过特化、旧的又已经点头收下过：问他旧特化加的那几条还要不要。推荐留着：他点过头、可能还改过，
+    他说随便时不能替他删。"""
+    names = [name for _, name in _leftover(book)]
+    if not names:
+        return []
+    title = f"以前那个特化加过这几条，现在还要吗？{'、'.join(names)}"
+    options = (Option("留着", "和新的特化一起用", "keep"), Option("拿掉", "它们是跟着旧特化来的", "drop"))
+    return [Slot("leftover", title, f"拿掉还是留着：{'、'.join(names)}", options, how="key")]
+
+
+def _leftover(book: Book) -> list[tuple[str, str]]:
+    refs = book.done.get(OLD_TWIST, {}).get("refs", [])
+    return [(x["ref"], x["name"]) for x in book.sheet().entries.values() if x["ref"] in refs]
+
+
+def _drop_leftover(book: Book) -> Save:
+    slot = book.done["leftover"].get("leftover")
+    going = [ref for ref, _ in _leftover(book)] if slot and slot["choice"] == "drop" else []
+
+    def save(s: Session) -> dict:
+        for ref in going:
+            setting_edit.delete(s, ref)
+        return {"also": {OLD_TWIST: {}}}
+
+    return save
 
 
 def _his_changes(slot: dict | None) -> str:
@@ -375,9 +408,6 @@ def _accept_world(book: Book) -> Save:
     return _accept(slot, sheet.WORLD)
 
 
-ASKED = "asked"  # opening_steps 里不是一步的另一行：确认世界观时他说要改、改了哪几处
-
-
 def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
     if not slot or slot["choice"] != _YES.id:
         return _nothing
@@ -393,15 +423,31 @@ def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
 
 
 def _hero(book: Book) -> Save:
+    """头一次写；底子、特化改过以后再走到这里，就重写。他亲手动过的主角不重写，留着并在交代里说一声。"""
+    before = book.done.get(HERO_BEFORE)
+    with book.session() as s:
+        before = before if hero.find(s, before) else None
+        if before and hero.touched(s, before):
+            return lambda s: {**before, "kept": True}
     cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet())
     resorts = [f"{x.does}代价：{x.cost}" for x in cast.last_resorts]
-    return lambda s: {**hero.save(s, cast, leave_open=book.mode != "auto"), "last_resorts": resorts}
+    leave_open = book.mode != "auto"
+    return lambda s: {**hero.save(s, cast, leave_open=leave_open, before=before), "last_resorts": resorts}
 
 
 def _last_resort_question(book: Book) -> list[Slot]:
+    with book.session() as s:
+        if hero.find(s, book.done["hero"]).last_resort:  # 主角是留下来的，底牌早就选过了
+            return []
     options = tuple(Option(x) for x in book.done["hero"]["last_resorts"])
     title, again = "主角的底牌，选哪一个？", "走到绝路时，他能拿出什么？"
     return [Slot("last_resort", title, again, options)] if options else []
+
+
+def _hero_confirm(book: Book) -> list[Slot]:
+    with book.session() as s:
+        waiting = sheet.waiting(s, sheet.PEOPLE)
+    return _confirm("hero_ok", "主角这样写，可以吗？") if waiting else []
 
 
 def _accept_hero(book: Book) -> Save:
@@ -411,9 +457,9 @@ def _accept_hero(book: Book) -> Save:
 
         def rewrite(s: Session) -> dict:
             author_notes.add(s, author_notes.WANT, wish)
-            written = hero.save(s, cast, leave_open=book.mode != "auto", again=True)
-            written["last_resorts"] = book.done["hero"]["last_resorts"]
-            return {"again": ("hero_ok",), "also": {"hero": written}}
+            before = book.done["hero"]
+            written = hero.save(s, cast, leave_open=book.mode != "auto", before=before, wish=wish)
+            return {"again": ("hero_ok",), "also": {"hero": {**before, **written}}}
 
         return rewrite
     accept = _accept(book.done["hero_ok"].get("hero_ok"), sheet.PEOPLE)
@@ -421,7 +467,9 @@ def _accept_hero(book: Book) -> Save:
     def save(s: Session) -> dict:
         if book.mode == "auto":  # 中途说了「后面都你来」：待定的也替他写上
             hero.fill_open(s, book.done["hero"]["hero"], book.done["hero"]["open"])
-        if slot:
+        if slot and not book.done["hero_ok"]:  # 主角早就确认过了，这一回只是他改选了底牌
+            setting_edit.edit(s, book.done["hero"]["hero"], {"last_resort": slot["value"]})
+        elif slot:
             hero.set_last_resort(s, book.done["hero"]["hero"], slot["value"], book.done["hero"]["last_resorts"])
         accept(s)
         return {"filled": book.mode == "auto"}
@@ -492,9 +540,10 @@ QUESTIONS = {
     "five": Question("从零搭一个世界，问清它的底子", _five_questions, may_have_said=True),
     "twist": Question("这本书在哪一处和同类书不一样", _twist_question, _other_ideas, may_have_said=True),
     "clash": Question("设定里互相打架的地方怎么改", _clash_question),
+    "leftover": Question("旧特化加的几条设定还要不要", _leftover_question, lambda book, need: {}),
     "world_ok": Question("整套世界观要不要确认", _world_confirm),
     "last_resort": Question("主角走投无路时的底牌", _last_resort_question),
-    "hero_ok": Question("主角要不要确认", lambda book: _confirm("hero_ok", "主角这样写，可以吗？")),
+    "hero_ok": Question("主角要不要确认", _hero_confirm),
     "title": Question(
         "给这本书起名",
         _title_question,
@@ -509,6 +558,7 @@ WORKS = {
     "check": Work("检查设定有没有冲突", "改了互相冲突的设定", _check),
     "fix": Work("改有冲突的设定", "按选定的办法改了冲突的设定", _fix),
     "recheck": Work("再检查一遍", "改了互相冲突的设定", _recheck),
+    "drop_leftover": Work("处理旧特化加的设定", "拿掉了旧特化加的设定", _drop_leftover),
     "accept_world": Work("处理世界观的确认", "确认了整套世界观", _accept_world),
     "hero": Work("写主角", "写了主角和点名的人物", _hero),
     "accept_hero": Work("处理主角的确认", "确认了主角", _accept_hero),
@@ -524,6 +574,7 @@ def report(done: dict[str, dict]) -> dict:
     """到现在定了什么、为什么、改了哪几处，给确认卡和最后的交代用。
     decided [{title, value, by, why}]，by 同 asking；changed [{ref, name, note, mine}]，mine 是动了作者自己写的；
     clashes [{what, did}]；lines 存下的故事线候选；people 写了哪些人；
+    hero_kept 为真是世界改过，但主角他亲手动过，所以没有重写，要跟他说一声；
     open 是主角身上还待定的几格的名字，作者要「剩下的 AI 来写」就调 Opening.fill_hero。"""
     base, why = done.get(BASE), {"twist": done.get("ideas", {}).get("why", "")}
     asked = [{"title": _BASE_TITLE, "key": BASE, "value": base["value"], "by": base["by"]}] if base else []
@@ -540,5 +591,6 @@ def report(done: dict[str, dict]) -> dict:
         "clashes": [x for w in works for x in w.get("clashes", [])],
         "lines": [x for w in works for x in w.get("lines", [])],
         "people": done.get("hero", {}).get("people", []),
+        "hero_kept": done.get("hero", {}).get("kept", False),
         "open": [PersonCells.model_fields[c].title for c in waiting],
     }

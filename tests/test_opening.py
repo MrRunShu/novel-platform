@@ -1022,7 +1022,7 @@ def test_a_change_to_the_hero_rewrites_him_and_asks_again(tmp_path):
     _to_hero(run)
     run.ai.replies["hero"] = {**HERO, "hero": {**HERO["hero"], "name": "阿岫"}, "others": []}
     now = run.pick(text="主角换个名字，叫阿岫")
-    assert now["step"] == "hero_ok" and [p["name"] for p in run.view().people] == ["阿岫"]
+    assert now["step"] == "hero_ok" and [p["name"] for p in run.view().people] == ["阿岫", "沈知秋"], "人一个也不删"
     assert "主角换个名字，叫阿岫" in run.ai.asked("hero")[1]
     run.pick("yes")
     assert run.view().people[0]["last_resort"].startswith("放出攒了一年的雷")
@@ -1233,3 +1233,255 @@ def test_two_people_with_one_name_become_one(tmp_path):
     run = Run(tmp_path, usual(hero={**HERO, "others": twice}))
     run.do("start", mode="auto")
     assert [p["name"] for p in run.view().people] == ["阿岚", "甲"]
+
+
+# ---- 复验出来的 ----
+
+
+def _walk_to(run, step):
+    """走到问 step 那一问为止。"""
+    if step == "base":
+        return run.do("start")
+    if step == "five":
+        run.do("start")
+        return run.pick("scratch")
+    run.do("use", "jp")
+    while run.now["step"] != step:
+        run.pick(run.now["question"]["question"]["options"][0]["id"])
+    return run.now
+
+
+@pytest.mark.parametrize("words", ["都不要", "要那种有点怪的", "随便", "这是什么意思"])
+@pytest.mark.parametrize(
+    "step", ["base", "branch", "five", "twist", "clash", "world_ok", "last_resort", "hero_ok", "title"]
+)
+def test_no_question_ever_gets_stuck(tmp_path, step, words):
+    """每一问遇上都不要、半句、随便、反问，连说三遍也不卡，之后照样走得完。"""
+
+    def heard(text):
+        if not text.rstrip().endswith(words):
+            return {"parts": []}
+        if words == "这是什么意思":
+            return said(("ask", words, {}))
+        keys = re.findall(r"^- (\w+)：.*还没填", text, re.MULTILINE)
+        return said(("answer", words, {"slot": keys[0], "value": words, "enough": False}))
+
+    fights = [lambda t: {"clashes": [clash(t, "撞了", ["改法甲", "改法乙"])]}]
+    run = Run(tmp_path, usual(read_author=heard))
+    run.ai.replies["world_check"] = lambda t: fights.pop()(t) if step == "clash" and fights else {"clashes": []}
+    _walk_to(run, step)
+    for _ in range(3):
+        if run.now["step"] != step:
+            break
+        now = run.do("said", words)
+        assert not now["job"] or now["job"]["state"] == "done", now["job"]
+        assert now["step"] == "" or now["question"]["question"]
+    for _ in range(20):
+        now = run.now
+        if now["step"] == "":
+            break
+        options = now["question"]["question"]["options"]
+        run.pick(options[0]["id"]) if options else run.pick(text="收尾")
+    assert run.now["step"] == ""
+
+
+def test_refusing_the_first_question_puts_the_groups_back_and_whatever_takes_the_first(tmp_path):
+    run = Run(tmp_path)
+    before = run.do("start")["question"]["question"]
+    now = run.do("said", "都不要")["question"]["question"]
+    assert now["options"] == before["options"] and "直接说你想写的" in now["title"]
+    run.do("said", "随便")
+    assert run.now["report"]["decided"][0]["by"] == "ai" and run.now["step"] != "base"
+
+
+def _hero_of(run):
+    return next(p for p in run.view().people if p["tier"] == "主角")
+
+
+@pytest.mark.parametrize("what", ["add", "edit"])
+def test_what_he_put_on_the_hero_survives_a_rewrite(tmp_path, what):
+    run = Run(tmp_path)
+    _to_hero(run)
+    who = _hero_of(run)
+    with run.session() as s:
+        if what == "add":
+            characters.add_item(s, who["id"], "能力", "我加的本事", value="很强", place="opening")
+        else:
+            characters.edit_item(s, who["items"][0]["id"], {"note": "我写的说明"})
+        setting_edit.edit(s, who["ref"], {"manner": "我写的习惯"})
+    hero = {**HERO["hero"], "manner": "AI 的习惯", "intro": "更倔的人", "abilities": [{"name": "打铁"}]}
+    run.ai.replies["hero"] = {**HERO, "hero": hero, "others": []}
+    assert run.pick(text="他要更倔")["step"] == "hero_ok"
+    now = _hero_of(run)
+    assert (now["id"], now["manner"], now["intro"]) == (who["id"], "我写的习惯", "更倔的人")
+    items = {i["name"]: i["note"] for i in now["items"]}
+    assert items == ({"我加的本事": "", "打铁": ""} if what == "add" else {"修钟": "我写的说明", "打铁": ""})
+    assert "沈知秋" in [p["name"] for p in run.view().people]
+
+
+@pytest.mark.parametrize("step", ["last_resort", "hero_ok", "title"])
+def test_undoing_the_hero_writes_him_again(tmp_path, step):
+    run = Run(tmp_path)
+    _walk_to(run, step)
+    wrote = next(x for x in changes.read_changes(tmp_path, run.nid) if x["summary"] == "写了主角和点名的人物")
+    assert changes.undo(tmp_path, run.nid, wrote["change_id"], confirm=True)["done"]
+    assert run.view().people == []
+    run.do("resume")
+    for _ in range(8):
+        if run.now["step"] == "":
+            break
+        run.pick(run.now["question"]["question"]["options"][0]["id"])
+    assert run.now["step"] == "" and _hero_of(run)["name"] == "阿岚"
+
+
+def _change_world(run):
+    """聊天里说改写末日车队。"""
+    run.ai.replies["world_match"] = {"choice": "t:road"}
+    run.ai.replies["read_author"] = lambda t: said(
+        *([("change", "写末日车队", {"slot": "base", "value": "末日车队"})] if t.endswith("算了，写末日车队") else [])
+    )
+    return run.do("said", "算了，写末日车队")
+
+
+def _start_in_words(tmp_path):
+    ai = usual(world_match={"choice": "t:jp"})
+    ai.replies["read_author"] = lambda t: said(
+        *([("answer", "勇者魔王", {"slot": "base", "value": "勇者魔王"})] if t.endswith("勇者魔王") else [])
+    )
+    run = Run(tmp_path, ai)
+    run.do("start", "勇者魔王")
+    return run
+
+
+def _finish(run):
+    for _ in range(12):
+        if run.now["step"] == "":
+            return
+        run.pick(run.now["question"]["question"]["options"][0]["id"])
+
+
+def test_changing_the_world_late_voids_the_open_question_and_rewrites_hero_and_title(tmp_path):
+    run = _start_in_words(tmp_path)
+    while run.now["step"] != "title":
+        run.pick(run.now["question"]["question"]["options"][0]["id"])
+    now = _change_world(run)
+    assert (now["step"], now["question"]["slots"][0]["key"]) == ("branch", "end"), "正问着的书名作废"
+    run.ai.replies["hero"] = {**HERO, "hero": {**HERO["hero"], "intro": "车队里修钟的人"}}
+    run.ai.replies["book_titles"] = {"titles": [{"title": "末班车队"}]}
+    _finish(run)
+    assert _hero_of(run)["intro"] == "车队里修钟的人" and len([p for p in run.view().people]) == 2
+    assert _hero_of(run)["last_resort"].startswith("放出攒了一年的雷")
+    assert novels.get_meta(tmp_path, run.nid)["title"] == "末班车队"
+    assert not run.now["report"]["hero_kept"]
+
+
+def test_a_hero_he_touched_and_a_title_he_wrote_stay_when_the_world_changes(tmp_path):
+    run = _start_in_words(tmp_path)
+    while run.now["step"] != "title":
+        run.pick(run.now["question"]["question"]["options"][0]["id"])
+    run.pick(text="我起的名")
+    with run.session() as s:
+        ref = characters_ref(s)
+        setting_edit.edit(s, ref, {"stance": "我写的立场"})
+    before, wrote = _hero_of(run), len(run.ai.asked("hero"))
+    run.ai.replies["world_match"] = {"choice": "t:road"}
+    run.do("revise", "base", text="末日车队")
+    _finish(run)
+    assert len(run.ai.asked("hero")) == wrote and run.now["report"]["hero_kept"]
+    now = _hero_of(run)
+    assert (now["stance"], now["intro"], now["last_resort"]) == ("我写的立场", before["intro"], before["last_resort"])
+    assert novels.get_meta(tmp_path, run.nid)["title"] == "我起的名"
+
+
+def characters_ref(s):
+    return next(
+        p["ref"] for p in setting_view.read(s, setting_view.AUTHOR, timeline.LATEST).people if p["tier"] == "主角"
+    )
+
+
+def test_changing_only_the_last_resort_leaves_the_rest(tmp_path):
+    run = Run(tmp_path)
+    _walk_to(run, "title")
+    run.do("revise", "last_resort", option="o2")
+    assert run.now["step"] == "title" and _hero_of(run)["last_resort"].startswith("把命押给女神")
+    assert not _hero_of(run).get("pending") and len(run.ai.asked("hero")) == 1
+
+
+@pytest.mark.parametrize("option", ["drop", "keep", "随便"])
+def test_after_changing_an_agreed_twist_he_is_asked_about_what_the_old_one_added(tmp_path, option):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.ai.replies["world_rewrite"] = lambda t: {
+        "size": "small",
+        "ops": [
+            {
+                "op": "add", "kind": "地点", "intro": "x", "note": "n",
+                "name": "雷塔" if "一招雷" in t.split("## 作者定了")[1] else "欠条行",
+            }
+        ],
+    }  # fmt: skip
+    run.pick("small:雷")
+    run.pick("yes")
+    now = run.do("revise", "twist", text="主角收欠条")
+    assert now["step"] == "leftover" and "雷塔" in now["question"]["question"]["title"]
+    now = run.do("said", option) if option == "随便" else run.pick(option)
+    names = [x["name"] for x in run.view().entries]
+    assert ("雷塔" in names) is (option != "drop") and "欠条行" in names
+    assert now["step"] == "world_ok"
+
+
+def test_one_refused_name_among_new_ones_is_just_left_out(tmp_path):
+    run = Run(tmp_path)
+    _walk_to(run, "title")
+    run.ai.replies["book_titles"] = {"titles": [{"title": "借来的雷"}, {"title": "新名字"}]}
+    now = run.do("said", "都不要")
+    assert [o["text"] for o in now["question"]["question"]["options"]] == ["新名字"]
+    assert len(run.ai.asked("book_titles")) == 2, "不为混进来的一个重问"
+
+
+def test_what_he_changed_after_agreeing_is_still_his_when_the_agreeing_is_undone(tmp_path):
+    run = Run(tmp_path)
+    _to_twist(run)
+    run.pick("small:雷")
+    run.pick("yes")
+    other = run.ref("异世界")
+    with run.session() as s:
+        setting_edit.edit(s, other, {"intro": "我改的"})
+    agreed = next(x for x in changes.read_changes(tmp_path, run.nid) if x["summary"] == "确认了整套世界观")
+    changes.undo(tmp_path, run.nid, agreed["change_id"], confirm=True)
+    run.do("replace", "road")
+    assert run.entry("异世界")["intro"] == "我改的"
+
+
+def test_undoing_a_swap_after_going_on_does_not_leave_a_stray_question_in_the_way(tmp_path):
+    run = Run(tmp_path)
+    _walk_to(run, "last_resort")
+    run.do("replace", "road")
+    assert run.do("resume")["step"] == "world_ok"
+    swap = next(x for x in changes.read_changes(tmp_path, run.nid) if x["summary"].startswith("世界换成了"))
+    assert changes.undo(tmp_path, run.nid, swap["change_id"], confirm=True)["done"]
+    run.do("resume")
+    run.do("replace", "om")
+    run.do("resume")
+    _finish(run)
+    assert run.now["step"] == "" and run.now["job"]["state"] == "done"
+
+
+def test_filling_a_hero_that_is_gone_says_so(tmp_path):
+    run = Run(tmp_path)
+    _to_hero(run)
+    wrote = next(x for x in changes.read_changes(tmp_path, run.nid) if x["summary"] == "写了主角和点名的人物")
+    changes.undo(tmp_path, run.nid, wrote["change_id"], confirm=True)
+    with pytest.raises(InvalidInput, match="没有待定"):
+        run.opening.fill_hero(run.nid)
+
+
+def test_a_title_picked_from_the_given_ones_is_thought_again_after_the_world_changes(tmp_path):
+    run = _start_in_words(tmp_path)
+    _finish(run)
+    assert novels.get_meta(tmp_path, run.nid)["title"] == "借来的雷"
+    run.ai.replies["world_match"] = {"choice": "t:road"}
+    run.ai.replies["book_titles"] = {"titles": [{"title": "末班车队"}]}
+    run.do("revise", "base", text="末日车队")
+    _finish(run)
+    assert novels.get_meta(tmp_path, run.nid)["title"] == "末班车队"

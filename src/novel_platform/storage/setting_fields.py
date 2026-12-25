@@ -97,12 +97,16 @@ def settle(s: Session, row, *, by_author: bool = True) -> None:
             row.prev = None
     if isinstance(row, (Entry, Character)):
         row.updated_at = stamp()
-        row.mine = row.mine or by_author
+        row.mine = stamp() if by_author else row.mine
     elif isinstance(row, EntryRule):
         settle(s, s.get(Entry, row.entry_id), by_author=by_author)
     elif isinstance(row, SettingChange) and (row.item_id or row.rule_id):
         holder = s.get(PersonItem, row.item_id) if row.item_id else s.get(EntryRule, row.rule_id)
         holder.state = ""
+        if isinstance(holder, PersonItem):
+            settle(s, holder, by_author=by_author)
+    elif isinstance(row, PersonItem) and by_author:
+        row.mine = s.get(Character, row.person_id).mine = stamp()
 
 
 # ---- 填得对不对 ----

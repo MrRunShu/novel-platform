@@ -42,7 +42,7 @@ def create(
         template_text=template_text,
         from_step=from_step,
         state=fields.PENDING if pending else "",
-        mine=source == "self",
+        mine=now if source == "self" else "",
         created=now,
         updated_at=now,
         **fields.check(s, Entry, {"name": name, **cells}),
