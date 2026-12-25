@@ -60,7 +60,7 @@ export default {
     const activeTags = computed(() => activeNames.value.map((n) => ({ name: n, text: `${TAG_GROUPS.find((g) => g.key === FILTERS[n].group).label}：${FILTERS[n].label}` })));
     // 有"AI 创建、等你认可"的卡时，列表上方说一声（pending 为 new 的卡）
     const pendingNew = computed(() => props.cards.filter((c) => c.pending === "new").length);
-    const open = (id, query = "") => router.push(cardRoute(props.novelId, id) + query);
+    const open = (id) => router.push(cardRoute(props.novelId, id));
     const menuError = ref("");
     const busyId = ref(""); // 正在采纳的那张卡：期间行菜单不能再点
     // 行菜单里的动作：失败时在列表上方说一句，不进卡页
@@ -164,7 +164,7 @@ export default {
               <template #default="{ close }">
                 <button v-if="c.unaccepted" type="button" class="pop__item pop__item--deep lit" :disabled="!!busyId" @click="close(); adopt(c)">{{ LABELS.accept }}</button>
                 <button type="button" class="pop__item pop__item--deep lit" :disabled="!!busyId" @click="close(); startWrite(c)">{{ LABELS.startWrite }}</button>
-                <button type="button" class="pop__item lit" @click="close(); open(c.id, '?edit=1')">{{ LABELS.edit }}</button>
+                <button type="button" class="pop__item lit" @click="close(); open(c.id)">{{ LABELS.edit }}</button>
                 <button type="button" class="pop__item pop__item--delete lit" @click="close(); ask(c)">{{ LABELS.remove }}</button>
               </template>
             </PopMenu>

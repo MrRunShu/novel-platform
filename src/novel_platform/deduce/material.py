@@ -113,8 +113,8 @@ _PACE_MEANS = {
 
 def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:
     """搜写作技巧。没启用、没搜到是空串，照常往下干。"""
-    genres = novels.get_meta(root, novel_id)["genres"]
-    return library.render(retrieve.find(retrieve.make_query(task, genres=genres, fields=list(said)))[:_TIPS])
+    tags = novels.get_meta(root, novel_id)["tags"]
+    return library.render(retrieve.find(retrieve.make_query(task, tags=tags, fields=list(said)))[:_TIPS])
 
 
 class Material:

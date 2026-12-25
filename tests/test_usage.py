@@ -2,14 +2,16 @@
 
 from datetime import date
 
+import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, UsageChat, plan_reply
+from conftest import PLAN_GUIDE, FakeChat, UsageChat, outline_reply, split_reply
 from fake_models import FakeModels
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 
 from novel_platform.llm import client as llm
 from novel_platform.llm.usage import UsageHandler, block_tag
+from novel_platform.planning import chapters
 from novel_platform.service import Service
 from novel_platform.storage import cardstore, novels, shelf, state
 
@@ -129,13 +131,17 @@ def test_invoke_text_wraps_errors_and_empty_reply():
 
 
 def test_a_service_action_records_usage_for_this_book_by_block_including_the_retry(tmp_path):
-    fake = UsageChat(responses=["不是章表", plan_reply(2)], tokens_in=10, tokens_out=5)
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    fake = UsageChat(
+        responses=["不是 JSON", split_reply([(1, 1)]), outline_reply("桥断了。")], tokens_in=10, tokens_out=5
+    )
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 题\n\n## 核心\n有")
-    svc.plan_card_chapters(nid, card)
+    builders.steps(tmp_path, nid, card, "桥断了")
+    chapters.start(svc, nid, card)
+    builders.finish_jobs(svc, nid)
     rows = state.read_usage(tmp_path, nid)
-    assert [r["block"] for r in rows] == ["故事卡", "故事卡"] and {r["model"] for r in rows} == {"usage-fake"}
+    assert [r["block"] for r in rows] == ["分章"] * 3 and {r["model"] for r in rows} == {"usage-fake"}
     summary = state.usage_summary(tmp_path, nid, date.today())
-    assert summary["by_block"] == {"故事卡": 30} and summary["total"] == 30
+    assert summary["by_block"] == {"分章": 45} and summary["total"] == 45

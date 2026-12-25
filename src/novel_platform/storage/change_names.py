@@ -12,27 +12,22 @@ from novel_platform.storage.filewrites import FileWrites
 _SNIPPET = 20
 # 每张表给作者看的叫法；清单里每一项的 label
 LABELS = {
-    "books": "书的信息", "volumes": "卷", "cards": "故事卡", "chapters": "章", "shifts": "状态变化", "units": "故事单元",
-    "docs": "设定", "factions": "派系", "people": "人物", "person_states": "人物状态", "resources": "资源",
-    "resource_changes": "资源变化", "lines": "线", "line_records": "线上记录", "line_entries": "记录挂的线", "seeds": "伏笔",
+    "books": "书的信息", "volumes": "卷", "cards": "故事卡", "chapters": "章", 
+    "lines": "线", "line_records": "线上记录", "line_entries": "记录挂的线", "seeds": "伏笔",
     "facts": "事实", "knowings": "谁知道了什么", "author_marks": "作者标记",
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
-    "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化", "flow": "固定步骤的进度",
+    "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化",
     "stages": "阶段", "steps": "剧情路线图的一步", "step_chapters": "步和章的对应", "step_changes": "一步带来的变化",
     "step_uses": "一步用到的东西", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
+    "opening_steps": "开书走到哪一步",
 }  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
 _NAME_COLUMNS = {
     "books": "title",
-    "docs": "name",
-    "factions": "name",
-    "people": "name",
     "lines": "name",
-    "units": "name",
     "seeds": "what",
     "facts": "text",
-    "shifts": "content",
     "kinds": "name",
     "entries": "name",
     "entry_rules": "text",
@@ -45,9 +40,6 @@ _NAME_COLUMNS = {
 }
 # 名字要带上所属对象的表：表 -> [(指向对象的列, 对象的表)]，和自己这一列
 _OWNED = {
-    "resources": ([("person_id", "people")], "name"),
-    "person_states": ([("person_id", "people")], "item"),
-    "resource_changes": ([("resource_id", "resources")], "result"),
     "person_items": ([("person_id", "characters"), ("to_person_id", "characters")], "name"),
     "setting_changes": (
         [("entry_id", "entries"), ("rule_id", "entry_rules"), ("person_id", "characters"), ("item_id", "person_items")],
@@ -62,10 +54,9 @@ _OWNED = {
     "volume_cells": ([("volume_id", "volumes")], None),
 }
 _REF_TABLES = {
-    "doc": "docs",
     "entry": "entries",
-    "faction": "factions",
-    "person": "people",
+    "person": "characters",
+    "item": "person_items",
     "outline": "volumes",
     "volume": "volumes",
     "stage": "stages",
@@ -110,9 +101,6 @@ class _Names:
                 self.rows.setdefault(key, e["new"] or e["old"])
 
     def of(self, table: str, key: dict) -> str:
-        if table == "flow":
-            kind, _, volume = key["thread_id"].partition(":")[2].partition(":")
-            return self.of("volumes", {"id": volume}) if kind == "volume" else "世界观"
         if table == "author_marks":
             row = row_of(key["ref"])
             return self.of(*row) if row else ""
@@ -137,10 +125,9 @@ class _Names:
         return ""
 
     def _chapter(self, chapter_id: str, row: dict | None) -> str:
-        text = self.book_files.read(f"chapters/{chapter_id}.md") or self.files.get(chapter_id, "")
-        title = _short(mdsections.parse_chapter_text(text)[0])
-        if row is None:  # 章删了，这次改动又只动过它的正文：只剩记录里的标题
-            return title
+        if row is None:  # 章删了，这次改动又只动过它的正文：只剩正文里的标题
+            return _short(mdsections.parse_chapter_text(self.files.get(chapter_id, ""))[0])
+        title = _short(row["title"])
         card = self.of("cards", {"id": row["card_id"]})
         name = f"第 {row['position']} 章" + (f" · {title}" if title else "")
         return f"{name}（{card}）" if card else name

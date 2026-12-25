@@ -23,7 +23,6 @@
   --spine: #A8C3B1;            /* 书脊（非最后一卷） */
   --shelf-board: #C9D3CB;      /* 书架横板 */
   --faint: #9A978E;            /* 未完成项 */
-  --faint-green: #8A988F;      /* 卷号小字 */
   --badge-bg: #E3EAE1;         /* "以后"徽标底 */
 
   /* 总览写作卡（画布 Overview2 v144 内联出现的值） */
@@ -48,12 +47,7 @@
   --bar-track: #EFEDE6;        /* 卷进度条槽 */
 
   /* 总览世界观卡（画布 Overview2 内联出现的颜色） */
-  --glow-a: rgba(191, 220, 200, 0.38);   /* 光晕 g1 */
-  --glow-b: rgba(214, 230, 221, 0.5);    /* 光晕 g2 */
-  --dot-off: #D9E3DC;          /* 翻页进度点（未到） */
-  --line-later: #E3E1D9;       /* 时间线：未完成站之间的线 */
   --line-done: #CFE0D4;        /* 聊天里补完记录：已完成段的线 */
-  --step-no: #A5ADA6;          /* 站号淡灰 */
   --faint-title: #A5ADA6;      /* 标题里的淡灰：未命名、卷序号 */
   --pager: #6E7A72;            /* 翻页器"3 / 3" */
   --pen: #8D978F;              /* 可改名标题后的铅笔 */
@@ -64,8 +58,6 @@
   --suggest-bg: #E9EFEA;       /* 总览建议位的底 */
   --suggest-dot: #C5D4C9;      /* 建议位里没选中的圆点 */
   --honey-v: linear-gradient(180deg, #F6DE6E, #E7C443);  /* "交给 AI 了"那一站的圆点 */
-  --row-hover: #F3F6F2;        /* 时间线一行悬停底 */
-  --word-hover: #1F3D2C;       /* 设定名/台词悬停 */
   --quote-s: #7F9C8B;          /* 台词小档 */
 
   /* 设计系统补全 */
@@ -79,7 +71,6 @@
   --honey: linear-gradient(135deg, #F6DE6E, #E7C443);  /* "交给 AI" */
   --honey-ink: #3A2A08;
   --honey-glow: 0 2px 10px rgba(231, 196, 67, 0.45);
-  --mine-bg: #F0EEE8;         /* 你改的 */
   --mine-ink: #4A524C;
   --delete-ink: #6B5A52;      /* 删除：暖灰褐，不用红 */
   /* 出错：设计系统只规定"柔和的红、带图标和文字"，具体值是本步按这个原则选的 */
@@ -184,7 +175,7 @@
   --lh-h2: 1.4;
   --fs-body: 16px;             /* 正文：展开页、Markdown 渲染、章正文、人物描述 */
   --lh-body: 1.85;
-  --fs-preview: 15px;          /* 预览：纲块、派系介绍、故事卡纲 */
+  --fs-preview: 15px;          /* 预览：纲块、故事卡纲 */
   --lh-preview: 1.75;
   --fs-row: 15px;              /* 列表行标题：卡行、人物行、章行 */
   --lh-row: 1.5;
@@ -226,34 +217,4 @@
   --console-pick-bg: #E1F0E5;                     /* 点名字选人：选中 */
   --console-pick-off: #F3F2EE;
   --console-edit-tag: #2F5D43;                    /* 原地修改的小标签 */
-  --stance-friend-bg: #E3EEE6; --stance-friend-ink: #2F5D43;
-  --stance-neutral-bg: #EFEBDF; --stance-neutral-ink: #6B5E3E;
-  --stance-foe-bg: #F3E2DD; --stance-foe-ink: #7A3E2E;
-  --res-held-bg: #E7EFE9; --res-held-ink: #2F5D43;
-  --res-sale-bg: #F6EBB5; --res-sale-ink: #7A5A14;
-  --res-up-bg: #E6E9F2; --res-up-ink: #3D4A6B;
-  --res-used-bg: #ECEBE6; --res-used-ink: #8D978F;
-  --chg-get-bg: #E7EFE9; --chg-get-ink: #2F5D43;
-  --chg-use-bg: #E6E9F2; --chg-use-ink: #3D4A6B;
-  --chg-spend-bg: #F3E4DF; --chg-spend-ink: #7A3E2E;
-  --chg-turn-bg: #F6EBB5; --chg-turn-ink: #7A5A14;
-}
-
-/* 能力与规则页（画布 WorldView2 里力量体系、规则、选择器的内联值） */
-:root {
-  --abil-frame-bg: #FBFBF9;        /* 大框：开着 */
-  --abil-off-bg: #F7F6F2;          /* 大框：折叠 */
-  --abil-off-line: #ECEAE4;
-  --abil-off-ink: #A5ADA6;
-  --abil-off-note: #B7BDB8;
-  --abil-switch-off: #CFCBC0;      /* 胶囊开关：关 */
-  --abil-sum-bg: #EDF0EE;          /* 右侧小结 */
-  --abil-empty-bg: #F7FAF8;        /* 往下分小框 */
-  --abil-empty-line: #D9E4DC;
-  --abil-seg-dim: #8D978F;         /* 路径条没走到的层名 */
-  --abil-seg-ghost: #C4C8C2;
-  --abil-flash: #E1F0E5;           /* 移动后闪一下 */
-  --abil-danger-bg: #F6E3E0;       /* 删除类按钮 */
-  --abil-danger-ink: #8A4B3F;
-  --abil-rule-ink: #3F7455;        /* 规则名 */
 }

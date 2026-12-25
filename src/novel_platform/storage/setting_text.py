@@ -5,7 +5,11 @@
 
 import re
 
+from sqlalchemy.orm import Session
+
+from novel_platform.storage import abilities
 from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange
 
 _BRIEF_MAX = 60
 _SENTENCE = re.compile(r"[^。！？!?\n]*[。！？!?]?")
@@ -27,22 +31,20 @@ def _first_sentence(text: str) -> str:
 
 def grade(systems: list[dict], power: list | None) -> str:
     """力量体系里的一项写成文字：“序列 › 风暴 › 序列 8 · 78 级”。体系后来改没了的那一段写不出来，到那里为止。"""
-    system = next((x for x in systems if power and x["id"] == power[0]), None)
-    if system is None:
+    if not power:
         return ""
-    names, items, node = [system["name"]], system.get("items", []), None
-    layers = system.get("layers", [])
-    for depth, part in enumerate(power[1:], 1):
-        if not isinstance(part, str):
-            unit = ((node or {}).get("range") or {}).get("unit", "")
-            return " › ".join(names) + f" · {part:g} {unit}".rstrip()
-        node = next((i for i in items if i["id"] == part), None)
-        if node is None:
-            break
-        names.append(node["name"])
-        below = layers[depth] if depth < len(layers) else {}
-        items = below.get("shared_items", []) if below.get("shared") else node.get("children", [])
-    return " › ".join(names)
+    system, steps = abilities.walk(systems, power)
+    names = [x["name"] for x in (system, *(node for _, node in steps)) if x]
+    number = ""
+    if names and not isinstance(power[-1], str):
+        node = steps[-1][1] if steps else None
+        number = f" · {power[-1]:g} {((node or {}).get('range') or {}).get('unit', '')}".rstrip()
+    return " › ".join(names) + number
+
+
+def item_name(column: str, name: str, value: str, grade: str) -> str:
+    """人物的一样在页面上叫什么：能力、状态显示现在的样子（升到了哪一级、伤成什么样），资源是它自己的名字。"""
+    return name if column == fields.RESOURCE else value or grade.split(" › ")[-1].split(" · ")[0] or name
 
 
 def whole(x: dict) -> str:
@@ -72,13 +74,9 @@ def _entry(x: dict) -> list[str]:
     return lines
 
 
-_PERSON_TEXTS = (
-    ("manner", "办事方式"),
-    ("identity", "身份和经历"),
-    ("stance", "立场"),
-    ("last_resort", "底牌"),
-    ("secret", "秘密"),
-)
+_PERSON_TEXTS = {
+    c: fields.PersonCells.model_fields[c].title for c in ("manner", "identity", "stance", "last_resort", "secret")
+}
 
 
 def _person(x: dict) -> list[str]:
@@ -86,7 +84,7 @@ def _person(x: dict) -> list[str]:
     lines = [_head(x, notes, x["intro"])]
     if x["tags"]:
         lines.append("性格：" + "、".join(x["tags"]))
-    lines += [f"{label}：{x[cell]}" for cell, label in _PERSON_TEXTS if x.get(cell)]
+    lines += [f"{label}：{x[cell]}" for cell, label in _PERSON_TEXTS.items() if x.get(cell)]
     lines += [_item(i) for i in x["items"]]
     return lines
 
@@ -121,6 +119,23 @@ def changed_to(value: str, grade: str, change, unit: str) -> str:
     )
     ended = "没有了" if change.ended else ""
     return "、".join(filter(None, [value or grade, amount, change.status, ended])) or "变了利弊"
+
+
+def told(s: Session, change: SettingChange) -> tuple[str, str, str]:
+    """一次变化给作者看的三样：(说的是谁, 哪一栏, 写成了什么)。"""
+    if item := change.item_id and s.get(PersonItem, change.item_id):
+        name = item.name or s.get(Character, item.to_person_id).name
+        said = changed_to(change.value or "", grade(abilities.read(s)["systems"], change.power), change, item.unit)
+        return f"{s.get(Character, item.person_id).name} · {name}", item.column, said
+    if rule := change.rule_id and s.get(EntryRule, change.rule_id):
+        return s.get(Entry, rule.entry_id).name, "小规则", changed_to(change.value or "", "", change, "")
+    row = s.get(Entry, change.entry_id) if change.entry_id else s.get(Character, change.person_id)
+    if change.field not in fields.CHANGING[type(row)]:
+        return row.name, "", "从这一章起才有"
+    refs = change.value if isinstance(change.value, list) else [change.value]
+    known = fields.names(s, [x for x in refs if change.field in ("main", "others") and x])
+    said = "、".join(known.get(x, x) for x in refs if x)
+    return row.name, fields.CELLS[type(row)].model_fields[change.field].title, said or "空的"
 
 
 def _system(x: dict) -> list[str]:

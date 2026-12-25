@@ -12,27 +12,19 @@ from conftest import (
 )
 from fake_models import FakeModels
 
-from novel_platform.llm.client import PROMPTS_DIR, load_prompt
-from novel_platform.llm.parsing import parse_guide
+from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
-from novel_platform.storage import docs, lines, refs, volumestore
+from novel_platform.storage import kinds, lines, refs, volumestore
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 OUTLINE = "## 这一卷讲什么\n熬过试用期\n\n## 主线\n- 大厅：领手册\n- 档案室：翻记录"
 CARD = "# 入职第一夜\n\n## 核心\n手册多出三页\n\n## 故事介绍\n他照着多出来的那页走。"
 
 
 def make(tmp_path, script=()):
     fake = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, FakeModels(lambda: fake), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
     return svc, nid, builders.volume(tmp_path, nid), fake
-
-
-def write_setting(svc, nid, name, text):
-    found = docs.find_by_name(svc.root, nid, name, svc.categories)
-    docs.write_doc(svc.root, nid, found["id"], text)
-    return refs.make_ref(found["kind"], found["id"])
 
 
 def add_card(svc, nid, volume=None) -> str:
@@ -41,7 +33,7 @@ def add_card(svc, nid, volume=None) -> str:
 
 
 def tools_of(svc, nid, scope):
-    context = svc.chat._tool_context(nid, scope, svc.chat._mode(nid, scope))
+    context = svc.chat._tool_context(nid, scope, svc.chat._mode(scope))
     return {t.name: t for t in usable_tools(context)}
 
 
@@ -61,30 +53,27 @@ def said_of(fake) -> str:
 
 def test_the_volume_page_gets_its_prompt_and_material(tmp_path):
     svc, nid, volume, fake = make(tmp_path)
-    outline_ref = write_setting(svc, nid, "大纲", "大纲正文在这里")
-    write_setting(svc, nid, "故事引擎", "爽点来源：翻盘")
+    town = builders.entry(svc.root, nid, kinds.PLACE, "灰河镇", intro="没有路灯的小镇")
     volumestore.write_outline(svc.root, nid, volume, OUTLINE)
     system = system_of(svc, nid, fake, f"volume:{volume}")
     said = said_of(fake)
     assert load_prompt("chat_volume").strip() in system and "现在在聊故事卡" not in system
-    for part in ("大纲正文在这里", "爽点来源：翻盘", outline_ref, "- 大厅：领手册", f"outline:{volume}"):
+    for part in ("- 大厅：领手册", f"outline:{volume}"):
         assert part in said and part not in system
     assert PLAN_GUIDE["targets"][0]["spec"] in said and f"#/n/{nid}/card/new?volume={volume}" in said
-    people_doc = docs.find_by_name(svc.root, nid, "未分配", svc.categories)
-    assert f"- 未分配（faction:{people_doc['id']}）" in said
+    assert f"- 灰河镇（{town}，地点）：没有路灯的小镇" in said  # 设定只列目录，要看全文用工具
 
 
 def test_the_card_page_gets_the_card_prompt_with_the_whole_volume_outline(tmp_path):
     svc, nid, volume, fake = make(tmp_path)
-    write_setting(svc, nid, "大纲", "大纲正文在这里")
     volumestore.write_outline(svc.root, nid, volume, OUTLINE)
     scope = add_card(svc, nid, volume)
     system = system_of(svc, nid, fake, scope)
     said = said_of(fake)
     assert load_prompt("chat_card").strip() in system and "现在在聊这一卷" not in system
-    assert "大纲正文在这里" in said and "- 档案室：翻记录" in said
+    assert "- 档案室：翻记录" in said
     assert "卷纲各节的写法" not in said
-    assert "plan_card_chapters" in tools_of(svc, nid, scope)
+    assert "split_chapters" in tools_of(svc, nid, scope)
 
 
 def test_the_volume_and_card_pages_search_the_same_skill_library(tmp_path, tmp_path_factory, monkeypatch):
@@ -172,6 +161,6 @@ def test_the_world_page_system_prompt_carries_no_skills(tmp_path, tmp_path_facto
     write_skill(library, "卷保底", purpose="卷保底的原文")
     monkeypatch.setenv("SKILLS_DIR", str(library))
     svc, nid, volume, _ = make(tmp_path)
-    volumestore.write_outline(svc.root, nid, volume, OUTLINE)  # 开书结束，世界观页是普通聊天
-    system = svc.chat._system_prompt(nid, svc.chat._mode(nid, "world"))
+    volumestore.write_outline(svc.root, nid, volume, OUTLINE)
+    system = svc.chat._system_prompt(nid, svc.chat._mode("world"))
     assert system == load_prompt("chat_world")

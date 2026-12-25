@@ -58,12 +58,6 @@ def book_chapter_label(chapter_no: int) -> str:
     return f"全书第 {chapter_no} 章" if chapter_no else ""
 
 
-def precedes(place: Place | None, here: Place) -> bool:
-    """place 严格在 here 之前。写章只能看到这一章之前发生的事，"之前"的口径只在这里。
-    位置不明（None）的不算在前：调用方要把它当旧事就自己先判。"""
-    return place is not None and place.at < here.at
-
-
 @dataclass(frozen=True)
 class Moment:
     """问设定“那时候是什么样”时的那时候。只用下面两个常量、三个函数造：写某一章之前、写完它之后是两种问法，
@@ -88,6 +82,12 @@ def after_chapter(chapter_id: str) -> Moment:
     return Moment("after", chapter_id)
 
 
+def so_far(s: Session) -> Moment:
+    """到现在为止：最后一章之后；一章都没有就是开场。和 LATEST 不同，它说得清是哪一章，能给 AI 用。"""
+    chapters = Timeline(s).chapters
+    return after_chapter(chapters[-1][1]) if chapters else OPENING
+
+
 def before_card(card_id: str) -> Moment:
     """这张卡开头：前面的卡写完的章里发生的都算，自己的一件都不算。卡里还没有章也能问。"""
     return Moment("before", card_id=card_id)
@@ -101,7 +101,7 @@ class Timeline:
 
     def __init__(self, s: Session) -> None:
         volumes = {v.id: v for v in s.scalars(select(Volume))}
-        cards = list(s.scalars(select(Card)))
+        cards = list(s.execute(select(Card.id, Card.volume_id, Card.position, Card.pending, Card.body)))
         cards.sort(key=lambda c: (volumes[c.volume_id].position, c.position) if c.volume_id else (c.position, 0))
         chapters: dict[str, list[tuple[str, str]]] = {c.id: [] for c in cards}
         for chapter_id, card_id, status in s.execute(

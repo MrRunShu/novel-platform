@@ -42,17 +42,24 @@ def create(
         template_text=template_text,
         from_step=from_step,
         state=fields.PENDING if pending else "",
+        mine=now if source == "self" else "",
         created=now,
         updated_at=now,
         **fields.check(s, Entry, {"name": name, **cells}),
     )
     s.add(entry)
     s.flush()
-    for text in rules:
+    for text in _texts(rules):
         _add_rule(s, entry.id, text)
     if born:
         setting_changes.add(s, fields.ref_of(entry), setting_changes.BORN, born)
     return entry.id
+
+
+def link(s: Session, entry_id: str, refs: list[str]) -> None:
+    """程序给刚铺好的条目连上关联：不算谁改过它，待确认的仍然待确认。"""
+    entry = fields.target(s, ids.make_ref(fields.ENTRY, entry_id))
+    entry.links = fields.check(s, Entry, {"links": refs})["links"]
 
 
 def _next(s: Session, position, where) -> int:
@@ -72,7 +79,26 @@ def move(s: Session, entry_id: str, before_id: str | None = None) -> None:
         each.position = position
 
 
+def step(s: Session, entry_id: str, d: Literal[-1, 1]) -> None:
+    """和同一类里前一条（-1）、后一条（1）在用的换个先后；已经在头上、在末尾的不动。"""
+    entry = fields.target(s, ids.make_ref(fields.ENTRY, entry_id))
+    shown = Entry.kind_id == entry.kind_id, Entry.spare.is_(False), Entry.state != fields.REJECTED
+    row = list(s.scalars(select(Entry.id).where(*shown).order_by(Entry.position)))
+    at = row.index(entry.id) if entry.id in row else -1
+    if at < 0 or not 0 <= at + d < len(row):
+        return
+    before = row[at - 1] if d < 0 else next(iter(row[at + 2 :]), None)
+    move(s, entry_id, before)
+
+
 # ---- 小规则 ----
+
+
+def _texts(rules) -> list[str]:
+    """一组小规则必须是一条一条的文字：聊天的 AI 会只给一句话，当成一组就拆成一个字一条了。"""
+    if isinstance(rules, str) or any(not isinstance(text, str) for text in rules):
+        raise InvalidInput("小规则要写成一组文字，一条一句")
+    return list(rules)
 
 
 def _rule_text(text) -> str:
@@ -96,7 +122,7 @@ def add_rule(s: Session, entry_id: str, text: str, *, born: str | None = None, p
     fields.target(s, ids.make_ref(fields.ENTRY, entry_id))
     rule = _add_rule(s, entry_id, text, fields.PENDING if pending else "")
     if not pending:
-        fields.settle(s, rule)
+        _settle(s, entry_id)
     if born:
         setting_changes.add(s, fields.ref_of(rule), setting_changes.BORN, born)
     return rule.id
@@ -105,19 +131,54 @@ def add_rule(s: Session, entry_id: str, text: str, *, born: str | None = None, p
 def edit_rule(s: Session, rule_id: str, text: str) -> None:
     """作者直接换掉一条小规则现在的样子，不留记录：后来变过就改最近那一次变成的，没变过就改开场的。"""
     rule = fields.target(s, ids.make_ref(fields.RULE, rule_id))
-    fields.settle(s, rule)
+    rule.state = ""
     said = [c for c in setting_changes.confirmed(s, rule) if c.value]
     if said:
         said[-1].value = _rule_text(text)
     else:
         rule.text = _rule_text(text)
+    _settle(s, rule.entry_id)
+
+
+def _settle(s: Session, entry_id: str) -> None:
+    """作者动了小规则：整组小规则算他收下的一格。"""
+    s.flush()
+    fields.settle(s, s.get(Entry, entry_id), {"rules": rules_snapshot(s, entry_id)})
 
 
 def delete_rule(s: Session, rule_id: str) -> None:
     """整条删掉，连同它的变化。从哪一章起没有了，用 setting_changes.add(ended=True)。"""
     rule = fields.target(s, ids.make_ref(fields.RULE, rule_id))
-    fields.settle(s, rule)
     s.delete(rule)
+    _settle(s, rule.entry_id)
+
+
+def save_rules(s: Session, entry_id: str, wanted: list[dict], seen: list[str] | None = None) -> None:
+    """作者在页面上存一条设定时，小规则整组照 [{id, text}] 来，没有 id 的是新加的，没列出来的删掉。
+    页面上不在这一组里的（待确认的、后来没有了的）不动，seen 给了就只删他打开页面时见过的那几个 id。"""
+    old = {r.id: r for r in rules_of(s, entry_id) if not r.state}
+    now = {i: setting_changes.standing(setting_changes.confirmed(s, r), r.text) for i, r in old.items()}
+    listed = {x["id"] for x in wanted if x.get("id")}
+    for rule_id in old.keys() - listed:
+        if not now[rule_id]["ended"] and (seen is None or rule_id in seen):
+            delete_rule(s, rule_id)
+    for position, x in enumerate(wanted, 1):
+        rule_id = x.get("id") or add_rule(s, entry_id, x["text"])
+        if rule_id in now and now[rule_id]["value"] != x["text"]:
+            edit_rule(s, rule_id, x["text"])
+        fields.target(s, ids.make_ref(fields.RULE, rule_id)).position = position
+    if fields.target(s, ids.make_ref(fields.ENTRY, entry_id)).state:  # 一句没改也算他看过、收下了这一组
+        _settle(s, entry_id)
+
+
+def matched(s: Session, entry_id: str, texts: list[str]) -> list[dict]:
+    """只有文字的一组小规则，对上现在一字不差的那几条的 id，给 save_rules 用：没改字的留着原来的行和它的变化。"""
+    now = {
+        setting_changes.standing(setting_changes.confirmed(s, r), r.text)["value"]: r.id
+        for r in rules_of(s, entry_id)
+        if not r.state
+    }
+    return [{"id": now.pop(text, ""), "text": text} for text in _texts(texts)]
 
 
 # ---- AI 改整组小规则、作者不要时换回来 ----
@@ -134,7 +195,7 @@ def rules_snapshot(s: Session, entry_id: str) -> list[dict]:
 def replace_rules(s: Session, entry_id: str, texts: list[str]) -> None:
     """整组换成这几句。没改字的那几条留着原来的行；AI 单条补的、等作者点头的不动。"""
     old = {r.text: r for r in rules_of(s, entry_id) if r.state == ""}
-    for position, text in enumerate(texts, 1):
+    for position, text in enumerate(_texts(texts), 1):
         rule = old.pop(text, None) or _add_rule(s, entry_id, text)
         rule.position = position
     for rule in old.values():

@@ -15,7 +15,7 @@ _SIGNATURES_KEY = "__gemini_function_call_thought_signatures__"  # 库把工具�
 
 
 def _history() -> list:
-    call = {"name": "read_content", "args": {"ref": "doc:abc"}, "id": "c1", "type": "tool_call"}
+    call = {"name": "read_content", "args": {"ref": "entry:abc"}, "id": "c1", "type": "tool_call"}
     return [
         HumanMessage("看看设定", id="h1"),
         AIMessage(

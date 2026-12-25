@@ -25,5 +25,5 @@ def put(s: Session, ref: str, marks: list[dict]) -> None:
 
 
 def drop(s: Session, refs: Iterable[str]) -> None:
-    """没有记录的 ref 不算错。删对象（卡、章、设定、派系、人物）时，在删对象的同一个事务里调。"""
+    """没有记录的 ref 不算错。删对象（卡、章）时，在删对象的同一个事务里调。"""
     s.execute(delete(AuthorMarks).where(AuthorMarks.ref.in_(list(refs))))

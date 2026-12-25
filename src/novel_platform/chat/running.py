@@ -9,10 +9,9 @@
 
 import threading
 from queue import SimpleQueue
-from typing import Iterator, Optional
+from typing import Iterator
 
 from langchain_core.callbacks import BaseCallbackHandler
-from langgraph.checkpoint.sqlite import SqliteSaver
 
 from novel_platform.stopping import Stopped, stop_on
 
@@ -114,10 +113,6 @@ class RunningReply:
         停止时工具还在做事（不是 dead）则不拦：那个工具里面的模型调用要让它做完。"""
         return _ModelGuard(self)
 
-    def saver(self, conn) -> SqliteSaver:
-        """固定步骤这次运行用的流程检查点存储（flow.db）：当场收尾之后的写入全部丢弃。"""
-        return _GuardedSaver(conn, self)
-
 
 class _ModelGuard(BaseCallbackHandler):
     raise_error = True  # 默认回调里抛的异常只记一条日志，模型照样生成下去
@@ -135,27 +130,3 @@ class _ModelGuard(BaseCallbackHandler):
 
     def on_llm_new_token(self, *args, **kwargs) -> None:
         self._check()
-
-
-class _GuardedSaver(SqliteSaver):
-    def __init__(self, conn, reply: RunningReply) -> None:
-        super().__init__(conn)
-        self._reply = reply
-
-    def put(self, config, checkpoint, metadata, new_versions):
-        with self._reply._lock:
-            if not self._reply.dead:
-                return super().put(config, checkpoint, metadata, new_versions)
-        c = config["configurable"]
-        return {
-            "configurable": {
-                "thread_id": c["thread_id"],
-                "checkpoint_ns": c.get("checkpoint_ns", ""),
-                "checkpoint_id": checkpoint["id"],
-            }
-        }
-
-    def put_writes(self, config, writes, task_id, task_path: Optional[str] = ""):
-        with self._reply._lock:
-            if not self._reply.dead:
-                super().put_writes(config, writes, task_id, task_path)

@@ -9,7 +9,6 @@ import pytest
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import (
     abilities,
-    cardplan,
     cardstore,
     chapterstore,
     characters,
@@ -148,15 +147,14 @@ def test_deleting_a_whole_card_keeps_its_changes_after_the_card_in_front_of_it(b
     assert "断手" in book.holds(hero, WRITE, before_chapter(after))  # 后来新写的那一章排在它后面
 
 
-def test_replanning_a_card_keeps_the_place_of_things_tied_to_its_planned_chapters(book):
+def test_dropping_a_planned_chapter_keeps_the_place_of_things_tied_to_it(book):
     todo = builders.planned_chapter(book.root, book.nid, book.card)
     town = book.entry(name="新镇", born=todo)
     front = builders.card(book.root, book.nid)
     shelf.move(book.root, book.nid, front, before_id=book.card)
     for _ in range(2):  # 待写章从第 5 章变成第 7 章；按记的时候的 5 排，就会跑到还在的第 5、6 章前面
         builders.chapter(book.root, book.nid, front)
-    with novels.session(book.root, book.nid) as s:
-        cardplan._clear_plan(s, book.card)
+    chapterstore.delete_chapter(book.root, book.nid, book.card, todo)
     assert book.one(town, PLAN, before_chapter(book.ch[3])) is None
     assert book.one(town, PLAN, after_chapter(book.ch[3])) is None  # 它原来排在这一章后面
     assert book.one(town, AUTHOR, LATEST)["name"] == "新镇"
@@ -394,7 +392,9 @@ def test_marks_in_the_text_become_current_names_for_ai_and_stay_for_the_page(boo
             "links"
         ] == [{"ref": town, "name": "新名"}]
     mine = book.one(road, AUTHOR, LATEST)
-    assert f"[[{town}|旧名]]" in mine["intro"] and mine["links"][1] == {"ref": gone, "name": ""}
+    assert f"[[{town}|旧名]]" in mine["intro"] and mine["links"] == [
+        {"ref": town, "name": "新名"}
+    ]  # 没了的不带出来，整份存回去才不会被拒
 
 
 def test_a_mark_pointing_at_something_the_writer_cannot_see_does_not_give_its_name_away(book):

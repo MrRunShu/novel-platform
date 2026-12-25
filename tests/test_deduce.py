@@ -6,7 +6,7 @@ from itertools import pairwise
 
 import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, write_skill
+from conftest import PLAN_GUIDE, write_skill
 from fake_models import FakeModels
 from fake_story import Teller, fault, new, outcome, thought
 from fastapi.testclient import TestClient
@@ -56,7 +56,7 @@ class Tale:
     def open(self) -> None:
         """开（或重开）软件。"""
         self.models = FakeModels(lambda: self.teller)
-        self.svc = Service(self.root, self.models, GUIDE, plan_guide=PLAN_GUIDE)
+        self.svc = Service(self.root, self.models, plan_guide=PLAN_GUIDE)
 
     def session(self):
         return novels.session(self.root, self.nid)

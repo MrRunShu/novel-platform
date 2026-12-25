@@ -246,7 +246,7 @@ def engine_for(root: Path, novel_id: str) -> Engine:
                 filewrites.settle(path.parent, conn.connection.driver_connection)
             engine.dispose()  # 这个连接还没装触发器，不能留在池里
             # 触发器只能给已有的表装，所以排在建表、升级之后
-            event.listen(engine, "connect", lambda dbapi_conn, _record: changelog.arm(dbapi_conn, book=True))
+            event.listen(engine, "connect", lambda dbapi_conn, _record: changelog.arm(dbapi_conn))
             _engines[key] = engine
         return engine
 

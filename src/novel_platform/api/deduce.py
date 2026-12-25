@@ -1,4 +1,4 @@
-"""推演的路由：开推、改走向、接着推、回答、中途说一句、现状、路线图、处理一个问题、建卡前的点子。
+"""推演的路由：开推、改走向、接着推、回答、中途说一句、现状、处理一个问题、建卡前的点子。
 停止用 POST jobs/{id}/stop，进度从 jobs 的事件流看，撤销整次用 POST changes/{run_id}/undo。规矩都在 deduce 包里。"""
 
 from typing import Literal
@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field
 
 from novel_platform import deduce
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import issues, novels, route
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _PUSH = "/cards/{card_id}/push"
@@ -99,22 +98,6 @@ def answer(novel_id: str, card_id: str, body: AnswerIn, svc: Svc):
 def say(novel_id: str, card_id: str, body: SayIn, svc: Svc):
     deduce.say(svc, novel_id, card_id, body.text)
     return {"ok": True}
-
-
-@router.get("/cards/{card_id}/route")
-def read_route(novel_id: str, card_id: str, svc: Svc):
-    """这张卡的剧情路线图：阶段、步、章，受影响的步和原因，最后各人手里有什么，还没处理的问题。"""
-    with novels.session(svc.root, novel_id) as s:
-        found = route.read(s, card_id)
-        problems = issues.unsolved(s, card_id)
-    return {
-        "stages": found.stages,
-        "steps": found.steps,
-        "chapters": found.chapters,
-        "affected": found.affected(),
-        "holdings": found.holdings(len(found.steps)),
-        "issues": problems,
-    }
 
 
 @router.post("/issues/{issue_id}/act")

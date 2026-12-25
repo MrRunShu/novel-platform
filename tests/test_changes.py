@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import builders
 import pytest
-from conftest import GUIDE, fake_id
+from conftest import fake_id
 from fake_models import FakeModels
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -23,7 +23,6 @@ from novel_platform.storage import (
     chapterstore,
     chat_sessions,
     db,
-    docs,
     filewrites,
     kinds,
     lines,
@@ -41,7 +40,6 @@ from novel_platform.storage import (
 from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import Card, ChangeRecord, Entry
 
-CATS = {"总纲": "故事基础"}
 DONE = {"done": True, "lost": [], "kept": []}
 _BOOKKEEPING = {"change_log", "changes", "file_token"}
 
@@ -58,7 +56,7 @@ def vol(tmp_path, nid):
 
 @pytest.fixture
 def doc(tmp_path, nid):
-    return "doc:" + docs.find_by_name(tmp_path, nid, "总纲", CATS)["id"]
+    return "outline:" + builders.volume(tmp_path, nid, "总纲")
 
 
 def book(root, nid):
@@ -90,19 +88,19 @@ def lost(outcome):
 
 
 def test_an_edit_can_be_undone_after_closing_and_reopening_the_app(tmp_path):
-    svc = Service(tmp_path, FakeModels(lambda: None), GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: None))
     nid = svc.create_novel("书")
-    ref = "doc:" + docs.find_by_name(tmp_path, nid, "总纲", svc.categories)["id"]
-    docs.write_doc(tmp_path, nid, ref[4:], "原文")
-    change_id = changes.apply_write(tmp_path, nid, ref, "改过", "ai", svc.categories)
+    vol = builders.volume(tmp_path, nid)
+    volumestore.write_outline(tmp_path, nid, vol, "原文")
+    change_id = changes.apply_write(tmp_path, nid, f"outline:{vol}", "改过", "ai")
     db.dispose(tmp_path, nid)
 
-    again = Service(tmp_path, FakeModels(lambda: None), GUIDE)
+    again = Service(tmp_path, FakeModels(lambda: None))
     assert again.undo_change(nid, change_id) == DONE
-    assert docs.get_doc(tmp_path, nid, ref[4:])["text"] == "原文"
+    assert outline(tmp_path, nid, vol) == "原文"
     db.dispose(tmp_path, nid)
     assert again.undo_change(nid, change_id, back=True) == DONE  # 撤销也能撤回来，同样跨重启
-    assert docs.get_doc(tmp_path, nid, ref[4:])["text"] == "改过"
+    assert outline(tmp_path, nid, vol) == "改过"
 
 
 def test_who_what_when_and_whether_undone(tmp_path, nid, vol):
@@ -130,10 +128,10 @@ def test_a_recording_that_writes_nothing_leaves_no_trace_and_one_inside_another_
     assert changes.read_changes(tmp_path, nid) == []
     with changes.recording(tmp_path, nid, who="ai", summary="整件") as outer:
         volumestore.write_outline(tmp_path, nid, vol, "甲")
-        assert changes.apply_write(tmp_path, nid, doc, "乙", "ai", CATS) == outer.id
+        assert changes.apply_write(tmp_path, nid, doc, "乙", "ai") == outer.id
     assert [c["summary"] for c in changes.read_changes(tmp_path, nid)] == ["整件"]
     changes.undo(tmp_path, nid, outer.id)
-    assert outline(tmp_path, nid, vol) == "" and docs.get_doc(tmp_path, nid, doc[4:])["text"] == ""
+    assert outline(tmp_path, nid, vol) == "" and outline(tmp_path, nid, doc[8:]) == ""
 
 
 def test_what_was_written_before_an_error_is_still_one_undoable_change(tmp_path, nid, vol):
@@ -208,7 +206,7 @@ def _deduce(root, nid, write, session_id=""):
 
 def test_rewinding_the_chat_leaves_a_background_deduction_alone(tmp_path, nid, vol):
     with turns.during("sess", "t1"):
-        changes.apply_write(tmp_path, nid, f"outline:{vol}", "聊天改的", "ai", CATS)
+        changes.apply_write(tmp_path, nid, f"outline:{vol}", "聊天改的", "ai")
         run = _deduce(tmp_path, nid, lambda: volumestore.set_volume_name(tmp_path, nid, vol, "推出来的"), "sess")
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
     assert outline(tmp_path, nid, vol) == ""
@@ -219,7 +217,7 @@ def test_rewinding_the_chat_leaves_a_background_deduction_alone(tmp_path, nid, v
 
 def test_rewinding_does_not_cover_what_a_deduction_changed_on_the_same_cell(tmp_path, nid, vol):
     with turns.during("sess", "t1"):
-        changes.apply_write(tmp_path, nid, f"outline:{vol}", "聊天改的", "ai", CATS)
+        changes.apply_write(tmp_path, nid, f"outline:{vol}", "聊天改的", "ai")
         _deduce(tmp_path, nid, lambda: volumestore.write_outline(tmp_path, nid, vol, "推出来的"))
     kept = turns.rewind(tmp_path, nid, ["t1"])
     assert [(k["table"], k["column"]) for k in kept] == [("volumes", "outline")]
@@ -232,8 +230,8 @@ def test_rewinding_does_not_cover_what_a_deduction_changed_on_the_same_cell(tmp_
 def test_a_later_edit_is_named_first_then_covered_and_comes_back_with_redo(tmp_path, nid, vol):
     ref = f"outline:{vol}"
     volumestore.set_volume_name(tmp_path, nid, vol, "北境")
-    first = changes.apply_write(tmp_path, nid, ref, "AI 写的", "ai", CATS)
-    changes.apply_write(tmp_path, nid, ref, "作者后来改的", "user", CATS)
+    first = changes.apply_write(tmp_path, nid, ref, "AI 写的", "ai")
+    changes.apply_write(tmp_path, nid, ref, "作者后来改的", "user")
     before = book(tmp_path, nid)
     assert lost(changes.undo(tmp_path, nid, first)) == [("volumes", "outline", "北境")]
     assert book(tmp_path, nid) == before and not changes.read_changes(tmp_path, nid)[1]["undone"]
@@ -244,7 +242,7 @@ def test_a_later_edit_is_named_first_then_covered_and_comes_back_with_redo(tmp_p
 
 
 def test_redo_also_says_what_it_would_cover(tmp_path, nid, vol):
-    change = changes.apply_write(tmp_path, nid, f"outline:{vol}", "AI 写的", "ai", CATS)
+    change = changes.apply_write(tmp_path, nid, f"outline:{vol}", "AI 写的", "ai")
     changes.undo(tmp_path, nid, change)
     volumestore.write_outline(tmp_path, nid, vol, "撤完又写的")
     assert lost(changes.redo(tmp_path, nid, change)) == [("volumes", "outline", "未命名的卷")]
@@ -280,13 +278,12 @@ def test_a_change_over_many_tables_and_files_goes_back_and_forth_exactly(tmp_pat
 
 
 def test_things_used_elsewhere_stay_and_are_listed_before_anything_moves(tmp_path, nid):
-    faction = docs.create_doc(tmp_path, nid, "角色设计", "山门", "", CATS)["id"]
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 夜奔")
     with changes.recording(tmp_path, nid, who="ai", kind=changes.DEDUCE, target=f"card:{card}") as change:
         cardstore.write_card(tmp_path, nid, card, "# 夜奔\n\n推演后")
-        used = docs.add_person(tmp_path, nid, faction, {"name": "被用到的"})["id"]
-        docs.add_person(tmp_path, nid, faction, {"name": "没人用的"})
+        used = builders.character(tmp_path, nid, "被用到的")[7:]
+        builders.character(tmp_path, nid, "没人用的")
     other = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, other, "# 别的卡")
     cardstore.set_card_console(tmp_path, nid, other, {"people": [used]})
@@ -297,14 +294,14 @@ def test_things_used_elsewhere_stay_and_are_listed_before_anything_moves(tmp_pat
     assert (kept["name"], kept["reason"], kept["by"]) == ("被用到的", "还在别处用着", "故事卡「别的卡」")
     assert cardstore.read_card(tmp_path, nid, card)["body"].endswith("推演后")
     assert changes.undo(tmp_path, nid, change.id, confirm=True)["kept"] == [kept]
-    assert [p["name"] for p in docs.get_faction(tmp_path, nid, faction)["people"]] == ["被用到的"]
+    assert query(tmp_path, nid, "SELECT name FROM characters") == [("被用到的",)]
     assert cardstore.read_card(tmp_path, nid, card)["body"] == "# 夜奔"
 
 
 def test_a_change_whose_object_is_gone_is_refused_with_the_reason(tmp_path, nid):
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 夜奔")
-    change = changes.apply_write(tmp_path, nid, f"card:{card}", "# 夜奔\n\n改", "ai", CATS)
+    change = changes.apply_write(tmp_path, nid, f"card:{card}", "# 夜奔\n\n改", "ai")
     shelf.delete_card(tmp_path, nid, card)
     with pytest.raises(InvalidInput, match="不能撤销：故事卡「夜奔」后来已经删掉了"):
         changes.undo(tmp_path, nid, change, confirm=True)
@@ -313,7 +310,7 @@ def test_a_change_whose_object_is_gone_is_refused_with_the_reason(tmp_path, nid)
 def test_leftovers_and_undos_themselves_have_no_undo_of_their_own(tmp_path, nid, vol):
     with turns.during("sess", "t1"):
         volumestore.set_volume_name(tmp_path, nid, vol, "没单独开改动")
-    change = changes.apply_write(tmp_path, nid, f"outline:{vol}", "甲", "ai", CATS)
+    change = changes.apply_write(tmp_path, nid, f"outline:{vol}", "甲", "ai")
     changes.undo(tmp_path, nid, change)
     for (other,) in query(tmp_path, nid, "SELECT id FROM changes WHERE id <> ?", change):
         with pytest.raises(NotFound):
@@ -322,13 +319,13 @@ def test_leftovers_and_undos_themselves_have_no_undo_of_their_own(tmp_path, nid,
 
 def test_rewinding_after_one_of_its_changes_was_undone_alone(tmp_path, nid, vol, doc):
     with turns.during("sess", "t1"):
-        changes.apply_write(tmp_path, nid, f"outline:{vol}", "一", "ai", CATS)
-        second = changes.apply_write(tmp_path, nid, f"outline:{vol}", "二", "ai", CATS)
-        changes.apply_write(tmp_path, nid, doc, "总纲", "ai", CATS)
+        changes.apply_write(tmp_path, nid, f"outline:{vol}", "一", "ai")
+        second = changes.apply_write(tmp_path, nid, f"outline:{vol}", "二", "ai")
+        changes.apply_write(tmp_path, nid, doc, "总纲", "ai")
     changes.undo(tmp_path, nid, second)
     assert outline(tmp_path, nid, vol) == "一"
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
-    assert outline(tmp_path, nid, vol) == "" and docs.get_doc(tmp_path, nid, doc[4:])["text"] == ""
+    assert outline(tmp_path, nid, vol) == "" and outline(tmp_path, nid, doc[8:]) == ""
     assert query(tmp_path, nid, "SELECT (SELECT count(*) FROM changes), (SELECT count(*) FROM change_log)") == [(0, 0)]
 
 
@@ -390,9 +387,9 @@ def test_old_changes_are_cleaned_up_but_not_the_ones_a_conversation_still_shows(
 
     def write(text, session="", turn=""):
         if not session:
-            return changes.apply_write(tmp_path, nid, ref, text, "user", CATS)
+            return changes.apply_write(tmp_path, nid, ref, text, "user")
         with turns.during(session, turns_by_name[turn]):
-            return changes.apply_write(tmp_path, nid, ref, text, "ai", CATS)
+            return changes.apply_write(tmp_path, nid, ref, text, "ai")
 
     mine, shown, copied, dropped = (
         write("甲"),
@@ -470,7 +467,7 @@ def test_a_power_cut_while_undoing_leaves_the_book_all_old_or_all_new(
 ):
     card, first = chapter
     second = chapterstore.add_card_chapter(tmp_path, nid, card, "章二", "原文二")["id"]
-    new = chapterstore.add_planned_chapter(tmp_path, nid, card, task="任务")["id"]
+    new = builders.planned_chapter(tmp_path, nid, card, story="任务")
     before = book(tmp_path, nid)
     with turns.during("s", "t1"), changes.recording(tmp_path, nid, who="ai") as change:
         for chid in (first, second):
@@ -523,8 +520,8 @@ def test_a_write_that_fails_halfway_changes_nothing(tmp_path, nid, chapter, monk
 
 
 def test_only_the_author_marks_of_an_undone_paragraph_go_back(tmp_path, nid, doc):
-    changes.apply_write(tmp_path, nid, doc, "甲\n\n乙", "user", CATS)
-    change = changes.apply_write(tmp_path, nid, doc, "甲\n\nAI 的乙", "ai", CATS)
+    changes.apply_write(tmp_path, nid, doc, "甲\n\n乙", "user")
+    change = changes.apply_write(tmp_path, nid, doc, "甲\n\nAI 的乙", "ai")
     changes.undo(tmp_path, nid, change)
     assert [p["author"] for p in authors.paragraph_authors(tmp_path, nid, doc, "甲\n\n乙")] == ["user", "user"]
 
@@ -596,9 +593,9 @@ def test_going_back_to_a_value_the_same_change_passed_through_still_counts_as_an
 
 def test_refusals_name_the_chapter_by_its_recorded_title_and_say_who_still_uses_a_person(tmp_path, nid, chapter):
     card, chid = chapter
-    change = changes.apply_write(tmp_path, nid, f"chapter:{chid}", "# 雪夜\n\n新", "user", CATS)
+    change = changes.apply_write(tmp_path, nid, f"chapter:{chid}", "# 雪夜\n\n新", "user")
     chapterstore.delete_chapter(tmp_path, nid, card, chid)
-    with pytest.raises(InvalidInput, match="不能撤销：章「雪夜」后来已经删掉了"):
+    with pytest.raises(InvalidInput, match=r"不能撤销：章「第 1 章 · 雪夜（.+）」后来已经删掉了"):
         changes.undo(tmp_path, nid, change)
     with changes.recording(tmp_path, nid, who="ai") as made:
         person = builders.person(tmp_path, nid, "阿甲")
@@ -633,14 +630,14 @@ def test_undoing_the_plan_of_a_chapter_written_since_takes_its_text_along_and_re
 
 
 def test_redoing_the_removal_of_a_person_a_card_still_mentions(tmp_path, nid):
-    faction = docs.create_faction(tmp_path, nid, "山门", CATS)["id"]
     person = builders.person(tmp_path, nid, "阿甲", "山门")
     card = builders.card(tmp_path, nid)
     cardstore.set_card_console(tmp_path, nid, card, {"people": [person]})
-    change = changes.apply_write(tmp_path, nid, f"faction:{faction}", "介绍\n\n## 阿乙\n新人", "ai", CATS)
+    with changes.recording(tmp_path, nid, who="user") as change, novels.session(tmp_path, nid) as s:
+        setting_edit.delete(s, f"person:{person}")
     after = book(tmp_path, nid)
-    assert changes.undo(tmp_path, nid, change) == DONE
-    assert changes.redo(tmp_path, nid, change) == DONE
+    assert changes.undo(tmp_path, nid, change.id) == DONE
+    assert changes.redo(tmp_path, nid, change.id) == DONE
     assert book(tmp_path, nid) == after
 
 

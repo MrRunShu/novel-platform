@@ -1,25 +1,25 @@
 """GET /api/novels/{id}/ledger：信息账本只读接口。"""
 
+import builders
 import pytest
-from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
+from conftest import PLAN_GUIDE, FakeChat, fake_id
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import cardplan, lines, shelf
+from novel_platform.storage import lines, shelf
 
 CARD = fake_id("abc")
 
 
 @pytest.fixture
 def env(tmp_path):
-    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     shelf.add_card(tmp_path, nid, CARD, "# 入山\n正文")
-    chapters = [{"task": "甲", "end_state": "乙", "knowings": [{"fact": "账本被调包", "who": "读者"}]}]
-    chapters.append({"task": "丙", "end_state": "丁", "knowings": [{"fact": "账本被调包", "who": "罗兰"}]})
-    cardplan.replace_plan(tmp_path, nid, CARD, {"endpoint": "终", "chapters": chapters})
+    chapters = [builders.planned_chapter(tmp_path, nid, CARD) for _ in range(2)]
+    builders.knowings(tmp_path, nid, [("账本被调包", "读者", chapters[0]), ("账本被调包", "罗兰", chapters[1])])
     return TestClient(create_app(svc)), svc, nid, tmp_path
 
 
@@ -31,18 +31,6 @@ def test_get_ledger_returns_an_empty_list_for_a_book_without_a_reference_line(en
 def test_get_ledger_returns_the_registered_facts_when_the_book_has_a_reference_line(env):
     client, _, nid, root = env
     lines.create_line(root, nid, "真相", "作用", is_reference=True)
-    cardplan.replace_plan(  # 有了参照线后再规划，条目才会登记
-        root,
-        nid,
-        CARD,
-        {
-            "endpoint": "终",
-            "chapters": [
-                {"task": "甲", "end_state": "乙", "knowings": [{"fact": "账本被调包", "who": "读者"}]},
-                {"task": "丙", "end_state": "丁", "knowings": [{"fact": "账本被调包", "who": "罗兰"}]},
-            ],
-        },
-    )
     [fact] = client.get(f"/api/novels/{nid}/ledger").json()["facts"]
     assert fact["text"] == "账本被调包"
     assert [(k["who"], k["chapter_label"], k["done"]) for k in fact["knowings"]] == [

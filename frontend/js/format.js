@@ -39,10 +39,6 @@ function firstLine(text) {
   return line.replace(/^\s*(?:[-+*]|\d+\.)\s+/, "").replace(/[*_`>]/g, "").trim();
 }
 
-export function firstSentence(text) {
-  return firstLine(text).match(/^[^。！？!?]*[。！？!?]?/)[0];
-}
-
 export function snippet(text, max = 18) {
   const line = firstLine(text);
   return line.length > max ? `${line.slice(0, max)}……` : line;

@@ -1,29 +1,25 @@
-"""故事卡自己的格子：卡纲、终点、控制台里作者填的几格、待采纳的状态、规划输入的指纹。
+"""故事卡自己的格子：卡纲、终点、控制台里作者填的几格、待采纳的状态。
 建卡、删卡、卡排在哪、属于哪一卷由 shelf 管；卡下面的章由 chapterstore 管。
 对外一律是字典，不把 ORM 对象交给上层。
 """
 
-import hashlib
-import json
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import checks, ids, mdsections, novels, proposals, volumestore
+from novel_platform.storage import checks, ids, mdsections, novels, volumestore
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Person
+from novel_platform.storage.models import Card, Character
+from novel_platform.storage.setting_fields import REJECTED
 
-# 卡上的建议卡状态（库字段 pending）。AI 规划完的结果要摆给作者看一眼再算数，所以一张卡可以"待采纳"；
-# 状态放在卡自己身上，列表、总览、聊天里的建议卡都从它现算，不靠聊天记录。
+# 卡上的建议卡状态（库字段 pending）。AI 建的卡要给作者看一眼再算数；列表、总览、聊天里的建议卡都从它现算，不靠聊天记录。
 # ""         普通卡（作者建的，或已采纳／开始写／亲手改过）
 # "new"      新建的 AI 卡，还没被作者认可
-# "replan"   已有的卡被重新规划，规划前的样子存在 snapshot 里，等作者采纳
 # "rejected" 被拒绝：软删除，所有列表和计数都不显示，撤销就是改回 "new"
-PENDING_STATES = ("", "new", "replan", "rejected")
-NO_PENDING, PENDING_NEW, PENDING_REPLAN, PENDING_REJECTED = PENDING_STATES
-QUESTION_ANSWER_MAX = 2000
+PENDING_STATES = ("", "new", "rejected")
+NO_PENDING, PENDING_NEW, PENDING_REJECTED = PENDING_STATES
 _MIN_NAME_CHARS = 2  # 1 个字的名字（如"休"）在正文里太容易误中（"休息"）
 
 
@@ -67,9 +63,6 @@ def card_dict(c: Card) -> dict:
         "idea": c.idea,
         "people": list(c.people),
         "attached_lines": list(c.attached_lines),
-        "questions": list(c.questions),  # touched 是后台标记，不出库
-        "planned_inputs": c.planned_inputs,
-        "planned_at": c.planned_at,
     }
 
 
@@ -120,7 +113,7 @@ def latest_card(root: Path, novel_id: str, volume_id: str | None) -> dict | None
 
 def write_card(root: Path, novel_id: str, card_id: str, body: str, *, by_author: bool = False) -> None:
     """改卡纲；不动来源、创建日期。by_author 为真（作者亲手改）且"故事介绍"这一节确实变了，才记"作者改过"：
-    重新规划不再覆盖它。"""
+    AI 不再覆盖它。"""
     body = check_body(body)
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
@@ -141,15 +134,30 @@ def set_card_endpoint(root: Path, novel_id: str, card_id: str, text: str, *, by_
 
 
 def accept_card(root: Path, novel_id: str, card_id: str) -> dict:
-    """认可：把"待采纳"清成普通卡，返回最新的卡。已经是普通卡或被拒绝的不动（不报错）。
-    清 pending 只有这里（经 Service.mark_accepted）；另外 cardplan.reject_card 还原 replan 卡时也会把 pending 清成
-    普通卡，但那是"回到规划前"，不是认可。snapshot 只对 replan 有意义，认可后就没用了，一并清掉。"""
+    """认可：把"待采纳"清成普通卡，返回最新的卡。已经是普通卡或被拒绝的不动（不报错）。"""
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
-        if card.pending in (PENDING_NEW, PENDING_REPLAN):
+        if card.pending == PENDING_NEW:
             card.pending = NO_PENDING
-            card.snapshot = None
         return card_dict(card)
+
+
+def reject_card(root: Path, novel_id: str, card_id: str) -> None:
+    """拒绝建议卡：软删除，章和终点原样留着，撤销就是改回去。认可以后不能再拒绝：卡可能已经写了章。"""
+    with novels.session(root, novel_id) as s:
+        card = card_row(s, card_id)
+        if card.pending != PENDING_NEW:
+            raise InvalidInput("这张卡已经认可或开始写了，不能再拒绝")
+        card.pending = PENDING_REJECTED
+
+
+def restore_rejected(root: Path, novel_id: str, card_id: str) -> None:
+    """撤销拒绝：被拒绝的卡变回待采纳。"""
+    with novels.session(root, novel_id) as s:
+        card = card_row(s, card_id)
+        if card.pending != PENDING_REJECTED:
+            raise InvalidInput("这张卡没有被拒绝，不需要撤销")
+        card.pending = PENDING_NEW
 
 
 def mark_entered(root: Path, novel_id: str, card_id: str) -> None:
@@ -167,29 +175,16 @@ def _check_people(s: Session, value) -> list[str]:
     out = []
     for person_id in value:
         ids.check_id(person_id, "人物")
-        if s.get(Person, person_id) is None:
+        if s.get(Character, person_id) is None:
             raise NotFound("找不到对应的人物")
         if person_id not in out:
             out.append(person_id)
     return out
 
 
-def _answer_questions(card: Card, answers) -> list[dict]:
-    """answers 是 [{index, answer}]：index 是问题在 questions 里的序号（从 0 起），答案写在问题自己那一格。"""
-    if not isinstance(answers, list):
-        raise InvalidInput("答案必须是列表")
-    questions = [dict(q) for q in card.questions]
-    for item in answers:
-        index = item.get("index") if isinstance(item, dict) else None
-        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(questions):
-            raise InvalidInput(f"没有第 {index!r} 个问题（共 {len(questions)} 个，序号从 0 起）")
-        questions[index]["a"] = checks.check_text(item.get("answer"), "答案", QUESTION_ANSWER_MAX)
-    return questions
-
-
 def set_card_console(root: Path, novel_id: str, card_id: str, fields: dict) -> None:
-    """卡的控制台：{idea, people, attached_lines, answers} 里给了哪些就改哪些，都是作者亲手填的。一次全成功或全不改。"""
-    unknown = set(fields) - {"idea", "people", "attached_lines", "answers"}
+    """卡的控制台：{idea, people, attached_lines} 里给了哪些就改哪些，都是作者亲手填的。一次全成功或全不改。"""
+    unknown = set(fields) - {"idea", "people", "attached_lines"}
     if unknown:
         raise InvalidInput(f"卡的控制台没有这些格子：{', '.join(sorted(unknown))}")
     with novels.session(root, novel_id) as s:
@@ -198,8 +193,6 @@ def set_card_console(root: Path, novel_id: str, card_id: str, fields: dict) -> N
             card.people = _check_people(s, fields["people"])
         if "attached_lines" in fields:
             card.attached_lines = checks.check_line_ids(s, fields["attached_lines"])
-        if "answers" in fields:
-            card.questions = _answer_questions(card, fields["answers"])
         if "idea" in fields:
             checks.put_idea(card, fields["idea"])
 
@@ -210,55 +203,10 @@ def add_people_named_in(root: Path, novel_id: str, card_id: str, text: str) -> l
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
         have = set(card.people)
-        rows = s.execute(select(Person.id, Person.name).order_by(Person.faction_id, Person.position)).all()
+        rows = s.execute(
+            select(Character.id, Character.name).where(Character.state != REJECTED).order_by(Character.created)
+        ).all()
         found = [(pid, name) for pid, name in rows if len(name) >= _MIN_NAME_CHARS and name in text and pid not in have]
         if found:
             card.people = [*card.people, *(pid for pid, _ in found)]  # 重新赋值，JSON 列才会写回
         return [name for _, name in found]
-
-
-# ---- 规划的输入 ----
-
-
-def read_planning_inputs(root: Path, novel_id: str, card_id: str) -> dict:
-    """规划的输入里存在库里、卡纲页上看得到的几格：{tone, idea, people, attached_lines, questions, rejected_lines}。
-    tone 是卡所在的卷的基调，卡不属于任何卷是空串；后五项是卡上的。questions 是 [{q, a}]，
-    rejected_lines 是作者拒绝过的新线 [{name, role}]：取同一列（同一卷，或都不属于任何卷）里所有卡记下的并集
-    （同名只留一条，上限同 REJECTED_LINES_MAX、丢最早的）——作者拒绝的是"这条线不要"，不是"这张卡不要"。"""
-    with novels.session(root, novel_id) as s:
-        card = card_row(s, card_id)
-        return {
-            "tone": card.volume.tone if card.volume else "",
-            "idea": card.idea,
-            "people": list(card.people),
-            "attached_lines": list(card.attached_lines),
-            "questions": list(card.questions),
-            "rejected_lines": proposals.union_rejected_lines(s, card.volume_id),
-        }
-
-
-def planning_fingerprint(
-    *, body: str, idea: str, questions: list[dict], attached_lines: list[str], people: list[str]
-) -> str:
-    """规划输入的指纹：卡纲正文、一句话想法、已回答的问题、挂的线、对应的人物，稳定序列化后取哈希。
-    "故事介绍"一节不算：重新规划会自己改写它，算进去规划完马上就"对不上"。
-    规划落库时记一份（cards.planned_inputs），读规划时和现在的输入再算一份比。"""
-    material = {
-        "body": " ".join(mdsections.without_section(body, mdsections.STORY_SECTION).split()),
-        "idea": idea.strip(),
-        "answered": [[q["q"], q["a"].strip()] for q in questions if q["a"].strip()],
-        "lines": sorted(attached_lines),
-        "people": sorted(people),
-    }
-    return hashlib.sha1(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
-
-def card_fingerprint(card: dict) -> str:
-    """read_card 取出的卡现在的规划输入指纹。"""
-    return planning_fingerprint(
-        body=card["body"],
-        idea=card["idea"],
-        questions=card["questions"],
-        attached_lines=card["attached_lines"],
-        people=card["people"],
-    )

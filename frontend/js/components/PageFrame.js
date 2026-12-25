@@ -25,9 +25,8 @@ export default {
     hasContent: { type: Boolean, default: true },
     loading: Boolean,
     footer: Boolean, // 内容区下方有没有一条固定的操作条（默认不滚动，放 footer 插槽）
-    noToc: Boolean, // 收起页内目录（故事卡的聚焦模式：内容要宽）
+    noToc: Boolean, // 收起页内目录（故事卡页、线库：内容要宽）
     noChat: Boolean, // 这一页现在没有聊天（不属于任何卷的新故事卡页：卡建好了才有地方聊）：只剩内容，关不掉
-    needChat: Boolean, // 有一件事正等着这一页的聊天去做：聊天栏关着就打开，页面刚建出来时也算
   },
   setup(props) {
     const key = `novel-platform.frame.${props.kind}`;
@@ -48,7 +47,6 @@ export default {
 
     // 页面上点了要用聊天的按钮（引用、批注发给 AI）而聊天栏关着：打开它
     watch(() => chat.showTick, () => props.noChat || open.chat || toggle("chat"));
-    watch(() => props.needChat, (need) => need && !props.noChat && !open.chat && toggle("chat"), { immediate: true });
 
     return { open, showContent, showChat, both, showToc, showRail, toggle };
   },

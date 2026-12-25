@@ -133,7 +133,6 @@ def _drop_card(s: Session, card: Card) -> list[str]:
     marks.drop(s, [ids.make_ref("card", card.id), *(ids.make_ref("chapter", i) for i in chapter_ids)])
     proposals.drop_proposals(s, chapter_ids, card.id)
     proposals.drop_for_chapters(s, chapter_ids)
-    proposals.drop_candidates(s, list(card.candidate_lines), owner_card_id=card.id)
     forms.drop(s, ids.make_ref("card", card.id))
     deduction.let_go(s, card.id)
     route.let_go(s, card.id)
@@ -150,7 +149,7 @@ def _drop_volume(s: Session, volume: Volume) -> None:
 
 def delete_card(root: Path, novel_id: str, card_id: str) -> list[str]:
     """连这张卡下的章一起删：章只属于这张卡，留下来没有任何入口能读到。库里的删除（卡、章、看过记录、
-    卡和章的作者标记、卡和章上的待确认项和候选线）和章文件一起成、一起退；文件被占用删不掉只留孤儿文件，不影响数据。
+    卡和章的作者标记、卡和章上的待确认项）和章文件一起成、一起退；文件被占用删不掉只留孤儿文件，不影响数据。
     返回被删的章 id。"""
     with novels.session_with_files(root, novel_id) as (s, files):
         card = cardstore.card_row(s, card_id)

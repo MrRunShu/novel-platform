@@ -2,7 +2,7 @@ import { onMounted, ref, watch } from "vue";
 import { errorText } from "../api.js";
 import { autoGrow } from "../autogrow.js";
 
-// 新增派系、新增人物共用：名字必填，描述可选（bodyPlaceholder 有值时才出现）。
+// 新增设定、人物共用：名字必填，描述可选（bodyPlaceholder 有值时才出现）。
 // submit 抛错就在行内显示，成功后通知父级收起。
 export default {
   directives: { autoGrow },

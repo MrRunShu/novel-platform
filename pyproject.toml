@@ -14,15 +14,11 @@ dependencies = [
     "keyring>=25",
     "langchain-anthropic>=1.0",
     "langchain-core>=1.0",
-    "langgraph>=1.0",
     "langchain-deepseek>=1.0",
     "langchain-google-genai>=4.0",
     "langchain-openai>=1.0",
-    "langgraph-checkpoint-sqlite>=3.0",
     "python-dotenv>=1.0",
-    "pathvalidate>=3.0",
     "platformdirs>=4.0",
-    "python-frontmatter>=1.1",
     "sqlalchemy>=2.0.22",
     "numpy>=1.26",
 ]
@@ -34,7 +30,7 @@ dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "playwright>=1.40"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-novel_platform = ["prompts/*.md", "prompts/*.json"]
+novel_platform = ["prompts/*.md", "prompts/*.json", "prompts/worlds/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
