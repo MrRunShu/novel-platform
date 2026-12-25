@@ -21,6 +21,7 @@ from novel_platform.storage import (
     planview,
     proposals,
     seeds,
+    timeline,
     units,
 )
 from novel_platform.storage.files import now, stamp
@@ -441,7 +442,9 @@ def _clear_plan(s: Session, card_id: str, keep: set[str] = frozenset()) -> None:
         )
     )
     doomed = Chapter.card_id == card_id, Chapter.status == chapterstore.PLANNED, Chapter.id.not_in(list(keep))
-    proposals.drop_for_chapters(s, list(s.scalars(select(Chapter.id).where(*doomed))))  # 要在删章之前：删了就找不到
+    doomed_ids = list(s.scalars(select(Chapter.id).where(*doomed)))
+    timeline.let_go(s, doomed_ids)  # 这两句要在删章之前：删了就找不到
+    proposals.drop_for_chapters(s, doomed_ids)
     s.execute(delete(Chapter).where(*doomed))
     s.execute(delete(Unit).where(Unit.card_id == card_id))
     s.flush()

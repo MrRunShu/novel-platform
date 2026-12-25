@@ -16,6 +16,8 @@
     who = builders.person(tmp_path, nid, "林默")      # 派系按名字找，没有就建
     line = builders.line(tmp_path, nid, "主线")
     seed = builders.seed(tmp_path, nid, "墙上的猎枪")
+    place = builders.entry(tmp_path, nid, kinds.PLACE, "灰河镇", intro="一座小镇")   # 设定的新存法：一条设定
+    hero = builders.character(tmp_path, nid, "岑野", tier="主角")                      # 设定的新存法：一个人物
 
     done = builders.write(svc, nid, card)            # 在后台写下一章并等它结束，看 done.state / done.text / done.done
     with builders.busy_card(svc, nid, card): ...     # 这张卡正有一件大活占着
@@ -31,7 +33,17 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
-from novel_platform.storage import cardstore, chapterstore, docs, lines, novels, seeds, shelf
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    characters,
+    docs,
+    entries,
+    lines,
+    novels,
+    seeds,
+    shelf,
+)
 from novel_platform.writing.write_chapter import KIND as WRITE_KIND
 from novel_platform.writing.write_chapter import start_writing
 
@@ -85,6 +97,18 @@ def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str
 def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
     """一笔伏笔，还没埋。"""
     return seeds.add_seed(root, novel_id, what)["id"]
+
+
+def entry(root: Path, novel_id: str, kind_id: str, name: str = "灰河镇", **cells) -> str:
+    """一条设定（新存法），返回引用 "entry:<id>"。cells 原样交给 entries.create。"""
+    with novels.session(root, novel_id) as s:
+        return f"entry:{entries.create(s, kind_id, name, **cells)}"
+
+
+def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
+    """一个人物（新存法），返回引用 "person:<id>"。cells 原样交给 characters.create。"""
+    with novels.session(root, novel_id) as s:
+        return f"person:{characters.create(s, name, **cells)}"
 
 
 # ---- 后台活 ----

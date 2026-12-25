@@ -34,6 +34,8 @@ _POSITIONS = {
     "shifts": "card_id",
     "units": "card_id",
     "people": "faction_id",
+    "entries": "kind_id",
+    "entry_rules": "entry_id",
 }
 _SHELF_TABLES = ("volumes", "cards")
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
@@ -45,7 +47,7 @@ _VIEW_ONLY = {"seen_chapters", "jobs"}  # 只记“看过”、“干到哪了�
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
 _CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "snapshot", "people")
-_ROWS_WITH_BODY = ("line_records", "resource_changes", "seeds", "knowings")  # 带 chapter_id 的整行
+_ROWS_WITH_BODY = ("line_records", "resource_changes", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
 
 _CHANGED = "后来又改过"
 _ATTACHED = "下面还挂着别的东西"

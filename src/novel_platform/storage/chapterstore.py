@@ -279,7 +279,7 @@ def delete_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> 
         # timeline 依赖本模块，顶部导入会成环
         from novel_platform.storage import timeline
 
-        timeline.remember_chapter_numbers(s, [chapter_id])
+        timeline.let_go(s, [chapter_id])
         proposals.drop_proposals(s, [chapter_id])  # 先清：章一删外键就把记录的归属置空，按章就找不到了
         proposals.drop_for_chapters(s, [chapter_id])
         s.delete(row)

@@ -57,6 +57,7 @@ class Item(_Model):
     id: str = ""  # 空表示新增，put 时生成
     name: str = Field(min_length=1)
     text: str = ""
+    later: str = ""  # 以后的打算
     range: NumberRange | None = None  # 有数字就不再往下分
     predecessor: Predecessor | None = None
     children: list["Item"] = []

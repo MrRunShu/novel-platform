@@ -19,7 +19,6 @@ from novel_platform.flow.tasks import WORLD, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
 from novel_platform.jobs import Jobs, busy_message
 from novel_platform.llm import trace
-from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.next_step import next_step
 from novel_platform.planning import drafting
@@ -57,7 +56,7 @@ def _check_reply(reply: object, payload: dict) -> dict:
     try:
         parsed = FLOW_REPLY.validate_python(reply)
     except ValidationError as exc:
-        raise errors.InvalidInput(f"回复不合格：{describe_errors(exc)}") from exc
+        raise errors.InvalidInput(f"回复不合格：{errors.describe_errors(exc)}") from exc
     allowed = _KIND_ACTIONS[payload["kind"]]
     if parsed.action not in allowed:
         raise errors.InvalidInput(f"现在只能回复这些动作: {', '.join(sorted(allowed))}；收到 {parsed.action!r}")

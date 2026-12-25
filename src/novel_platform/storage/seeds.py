@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, chapterstore, checks, ids, lines, novels
+from novel_platform.storage import cardstore, chapterstore, checks, ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed
 from novel_platform.storage.timeline import Place, Timeline
@@ -30,8 +30,6 @@ _SNAPSHOT_COLUMNS = (
     "close_chapter_id",
     "record_id",
     "planted",
-    "book_chapter",
-    "card_name",
     "created",
 )
 CODE_PREFIX = "S"  # 给规划看的没收伏笔清单里的短编号 S1、S2……
@@ -63,12 +61,8 @@ def seed_status(seed: Seed, closed: set[str]) -> str:
 
 
 def _place(s: Session, t: Timeline, seed: Seed) -> Place | None:
-    """埋在哪：有线上的记录以记录为准；否则章还在取章现在的位置，章没了的已埋伏笔用埋下时记的全书章号；
-    计划中又没有章的是 None。"""
-    if seed.record_id and (rec := s.get(LineRecord, seed.record_id)) is not None:
-        return lines.record_place(t, rec)
-    was = seed.book_chapter if seed.planted else 0
-    return t.place(None, seed.chapter_id, was_chapter=was, was_card_name=seed.card_name)
+    """埋在哪：有线上的记录以记录为准。"""
+    return t.place_of(s.get(LineRecord, seed.record_id) if seed.record_id else seed)
 
 
 def _seed_dict(t: Timeline, seed: Seed, closed: set[str], line_names: dict[str, str], place: Place | None) -> dict:
@@ -146,17 +140,12 @@ def _seed_row(s: Session, seed_id) -> Seed:
     return row
 
 
-_PLANTED_FIELDS = ("planted", "book_chapter", "card_name")  # 已埋和位置快照：程序给，不经作者输入
-
-
-def new_seed(s: Session, **fields) -> Seed:
-    """加一笔伏笔（手动记、规划落库、线上记录埋下共用）。SEED_FIELDS 里的经校验；planted 和位置快照（_PLANTED_FIELDS）
-    由调用方给时原样写入（线上记录埋下的伏笔一律已埋、带记录的位置）。"""
-    given = {k: fields.pop(k) for k in _PLANTED_FIELDS if k in fields}
+def new_seed(s: Session, *, planted: bool = False, **fields) -> Seed:
+    """加一笔伏笔（手动记、规划落库、线上记录埋下共用）。fields 取 SEED_FIELDS 里的。"""
     fields = _checked_fields(s, fields)
     if "what" not in fields:
         raise InvalidInput("伏笔要写埋了什么")
-    row = Seed(id=ids.new_id(s), created=stamp(), **fields, **given)
+    row = Seed(id=ids.new_id(s), created=stamp(), planted=planted, **fields)
     s.add(row)
     s.flush()
     return row
@@ -231,7 +220,7 @@ def _unclosed(s: Session) -> list[dict]:
     for seed in s.scalars(select(Seed)):
         if is_planted(seed) and seed.id not in closed and seed.line_id not in reference:
             place = _place(s, t, seed)
-            found.append((place.at if place else (0, 0), seed.created, _seed_dict(t, seed, closed, names, place)))
+            found.append((place.at if place else (), seed.created, _seed_dict(t, seed, closed, names, place)))
     found.sort(key=lambda x: x[:2])
     return [{**item, "code": f"{CODE_PREFIX}{n}"} for n, (_, _, item) in enumerate(found, 1)]
 
@@ -269,13 +258,13 @@ def add_seed(root: Path, novel_id: str, what: str, **fields) -> dict:
 
 
 def edit_seed(root: Path, novel_id: str, seed_id: str, **fields) -> None:
-    """改伏笔：改挂到别的线、改成不挂线（line_id 给 None）、改打算在哪收等；没给的不动。已埋的伏笔改了埋在哪章，位置快照跟着换。"""
+    """改伏笔：改挂到别的线、改成不挂线（line_id 给 None）、改打算在哪收等；没给的不动。"""
     with novels.session(root, novel_id) as s:
         row = _seed_row(s, seed_id)
         for name, value in _checked_fields(s, fields).items():
             setattr(row, name, value)
-        if "chapter_id" in fields and row.planted:
-            _stamp_place(s, row, row.chapter_id)
+        if "chapter_id" in fields:
+            row.lost_after, row.lost_order = None, 0  # 作者重新说了埋在哪
 
 
 def delete_seed(root: Path, novel_id: str, seed_id: str) -> None:
@@ -287,19 +276,11 @@ def delete_seed(root: Path, novel_id: str, seed_id: str) -> None:
         s.delete(row)
 
 
-def _stamp_place(s: Session, seed: Seed, chapter_id: str | None) -> None:
-    """已埋的伏笔记下那一章当时是全书第几章、卡叫什么：章被删以后"埋在哪"还有依据。"""
-    place = Timeline(s).chapter(chapter_id) if chapter_id else None
-    seed.book_chapter = place.chapter_no if place else 0
-    seed.card_name = place.card_name if place else ""
-
-
 def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None = None) -> None:
     """写完这一章后确认伏笔真的写出来了：置已埋、位置取这一章；对得上线上的记录时一并记下 record_id（成为那条记录埋下的伏笔）。"""
     seed.planted, seed.chapter_id = True, chapter_id
     if record_id is not None:
         seed.record_id = record_id
-    _stamp_place(s, seed, chapter_id)
 
 
 # ---- 规划落库 ----

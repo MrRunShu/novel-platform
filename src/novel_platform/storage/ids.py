@@ -1,4 +1,5 @@
-"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物、单元、线、线记录、伏笔、人物状态、资源、资源变化、关键事实、知情条目共用一个空间，全书任何两个现存对象的 id 都不同。
+"""对象 id：卷、故事卡、章、变化（Shift）、设定、派系、人物、单元、线、线记录、伏笔、人物状态、资源、资源变化、关键事实、知情条目，
+新存法里的设定种类、条目、小规则、人物、人物的一项、变化共用一个空间，全书任何两个现存对象的 id 都不同。
 这样引用 "类型:id" 里的 id 本身就能定位对象，类型只是给人和解析看的。
 """
 
@@ -12,18 +13,24 @@ from novel_platform.errors import InvalidInput
 from novel_platform.storage.models import (
     Card,
     Chapter,
+    Character,
     ChatSession,
     Doc,
+    Entry,
+    EntryRule,
     Fact,
     Faction,
+    Kind,
     Knowing,
     Line,
     LineRecord,
     Person,
+    PersonItem,
     PersonState,
     Resource,
     ResourceChange,
     Seed,
+    SettingChange,
     Shift,
     Unit,
     Volume,
@@ -51,6 +58,12 @@ _MODELS = (
     ChatSession,
     Fact,
     Knowing,
+    Kind,
+    Entry,
+    EntryRule,
+    Character,
+    PersonItem,
+    SettingChange,
 )
 
 

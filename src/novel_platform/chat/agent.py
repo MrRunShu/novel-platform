@@ -39,10 +39,10 @@ from novel_platform.chat.question_card import AnswerItem, check_answers
 from novel_platform.chat.running import RunningReply
 from novel_platform.chat.scope import WORLD, parse_chat_scope
 from novel_platform.chat.tools import ChatToolContext, answer_text, build_tools, card_answer, card_payload
-from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
+from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError, describe_errors
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import EMPTY_REPLY, ask, call_failed, load_prompt
-from novel_platform.llm.parsing import describe_errors, parse_title
+from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC

@@ -148,12 +148,12 @@ def test_record_keeps_its_place_after_chapter_and_card_are_deleted(tmp_path, nid
     got = {r["id"]: r for r in lines.read_line(tmp_path, nid, line["id"])["records"]}
     assert got[first["id"]]["chapter_gone"] is True and got[first["id"]]["chapter_id"] is None
     assert (got[first["id"]]["start"], got[first["id"]]["end"]) == (3, 9)  # 记录和位置都还在
-    assert got[first["id"]]["chapter_no"] == 2  # 取创建时记下的全书章号
+    assert got[first["id"]]["chapter_no"] == 1  # 它前面还在的那一章
     assert [r["id"] for r in got.values()] == [first["id"], second["id"]]  # 仍排在后来的第 3 章（原第 4 章）之前
     shelf.delete_card(tmp_path, nid, CA)
     got = {r["id"]: r for r in lines.read_line(tmp_path, nid, line["id"])["records"]}
     assert set(got) == {first["id"], second["id"]}  # 记录都在
-    assert (got[first["id"]]["chapter_no"], got[first["id"]]["card_name"]) == (2, "甲卡")
+    assert (got[first["id"]]["chapter_no"], got[first["id"]]["chapter_gone"]) == (0, True)  # 卡也删了，它前面什么都没有
 
 
 def test_add_record_checks_its_inputs(tmp_path, nid, world):

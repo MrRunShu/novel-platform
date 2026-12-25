@@ -388,7 +388,7 @@ def _ordered_changes(s: Session, resource_id: str, here: Here | None = None) -> 
 
     def key(change: ResourceChange) -> tuple:
         place = order.place(change.card_id, change.chapter_id)
-        return (place.at if place else (0, 0), change.created)
+        return (place.at if place else (), change.created)
 
     changes = s.scalars(select(ResourceChange).where(ResourceChange.resource_id == resource_id))
     return sorted((c for c in changes if _before(c.card_id, c.chapter_id, here)), key=key)
