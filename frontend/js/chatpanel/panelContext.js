@@ -6,6 +6,7 @@ import { useTask } from "../ui/useTask.js";
 //   rowAction(row, 哪个动作) => Promise
 //   replying          AI 正在回复（computed）
 //   arriving.value    这会儿挂上来的行是不是「新来的」（新来的亮一下；打开对话时一次读出来的不亮）
+//   shelf             模板库（选世界模板的卡用）
 const KEY = Symbol("chatpanel");
 
 export const providePanel = (context) => provide(KEY, context);

@@ -1,10 +1,13 @@
-import { createApp, reactive, ref } from "vue";
+import { computed, createApp, reactive, ref } from "vue";
+import ChatPanel from "../../frontend/js/chatpanel/ChatPanel.js";
 import { hasDrafts } from "../../frontend/js/ui/drafts.js";
 import TwoPane from "../../frontend/js/ui/TwoPane.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
 import VolumePage from "../../frontend/js/volumepage/VolumePage.js";
 import WorldPage from "../../frontend/js/worldpage/WorldPage.js";
+import { useShelf } from "../../frontend/js/worldtemplates/useShelf.js";
 import { fakeWorld } from "./fakeWorld.js";
+import { LIBRARY, manyTemplates, noTemplates, withOwn } from "./templateData.js";
 import { VOLUMES } from "./volumeData.js";
 import * as data from "./worldData.js";
 
@@ -14,34 +17,64 @@ window.__galleryErrors = [];
 window.__galleryWarnings = [];
 const lines = ref([]);
 const log = (name, value) => lines.value.push(value === undefined ? name : `${name} ${JSON.stringify(value)}`);
-const templates = { list: data.TEMPLATES, world: (id) => ({ ...data.normal().world, people: [], blueprint: { main: id, name: data.TEMPLATES.find((t) => t.id === id).name, one: "" } }) };
 
 const WORLD_SCENES = {
   world: { make: data.normal },
   "world-unwritten": { make: data.unwritten },
   "world-empty": { make: data.empty },
+  "world-own": { make: data.empty, library: withOwn },
+  "world-many": { make: data.empty, library: manyTemplates },
+  "world-none": { make: data.empty, library: noTemplates },
+  // 真的聊天栏放在右边，夹着「想写什么样的世界」那张卡：和左边是同一份模板库
+  "world-ask": { make: data.empty, ask: true },
+  "world-ask-blend": { make: data.unwritten, ask: true },
+  "world-ask-own": { make: data.empty, library: withOwn, ask: true },
+  "world-ask-none": { make: data.empty, library: noTemplates, ask: true },
+  "world-ask-many": { make: data.empty, library: manyTemplates, ask: true },
   "world-crowded": { make: data.crowded },
   "world-loading": { make: data.normal, loading: true },
   "world-error": { make: data.normal, loading: true, error: "读取失败：连不上本机的服务" },
 };
 
 const World = {
-  components: { TwoPane, WorldPage },
+  components: { ChatPanel, TwoPane, WorldPage },
   setup() {
-    const { loading, error, make } = WORLD_SCENES[scene];
+    const { loading, error, make, ask, library = () => LIBRARY } = WORLD_SCENES[scene];
+    const stock = library();
+    const shelf = useShelf(() => stock);
+    const templates = { byId: shelf.byId, world: (id) => ({ ...data.normal().world, people: [], blueprint: { main: id, name: shelf.byId(id).name, one: "", mix: {}, blend: null, clashes: [] } }) };
     const { state, actions } = fakeWorld(() => ({ ...make(), chapters: make().world.last_chapter ? data.CHAPTERS : [] }), templates, log);
     const pane = ref("both");
     const shown = ref(true); // 假装切到别的页再回来
     const page = ref(null);
     window.__world = { state, page, pane, shown };
     window.__hasDrafts = hasDrafts;
-    const events = Object.fromEntries(["retry", "quote", "go", "blank", "place"].map((name) => [name, (...value) => log(name, value.length > 1 ? value : value[0])]));
-    return { state, actions, pane, page, shown, events, loading, error: error || "", templates: data.TEMPLATES };
+    const events = Object.fromEntries(["retry", "quote", "go", "blank", "say", "place"].map((name) => [name, (...value) => log(name, value.length > 1 ? value : value[0])]));
+    // 假的接线：聊天里去哪都走 goTo；用上模板以后，后端把那张卡收走
+    const chat = reactive({ cards: ask && !state.world.blueprint.main ? [{ id: "w1", type: "template", title: "想写什么样的世界？" }] : [], request: null });
+    const chatActions = {
+      send: async (text) => log("send", text),
+      async card(card, answer) {
+        log("card", answer);
+        if (card.type === "blend") return { yes: actions.adoptBlend, no: actions.dropBlend, own: () => actions.redoBlend(answer.text) }[answer.key]();
+        if (answer.key === "yes") await actions.applyTemplate(answer.picks[0]);
+        chat.cards = [];
+      },
+    };
+    // 方案好了，聊天里夹一张卡：blend 就是页面上那一份
+    const blend = computed(() => state.world.blueprint.blend);
+    const cards = computed(() => (blend.value?.state === "ready" ? [{ id: "b1", type: "blend", title: [blend.value.main, ...blend.value.aids].map((t) => t.name).join(" ＋ "), work: true, blend: blend.value }] : chat.cards));
+    const job = computed(() => (blend.value?.state === "running" ? { kind: "blend" } : null));
+    const goTo = (target) => (log("goTo", target), page.value.open(target));
+    if (ask) events.say = (text) => (log("say", text), (chat.request = { text }));
+    return { state, actions, pane, page, shown, events, loading, error: error || "", shelf, ask, chat, cards, job, chatActions, goTo };
   },
   template: `
     <TwoPane v-model:open="pane" main-label="世界观"><template #main>
-      <WorldPage v-if="shown" ref="page" :world="loading ? null : state.world" :error="error" :chapters="state.chapters" :templates="templates" :actions="actions" :closable="pane === 'both'" v-on="events" @close="pane = 'chat'" />
-    </template><template #chat><div class="ui-card g-chat"></div></template></TwoPane>`,
+      <WorldPage v-if="shown" ref="page" :world="loading ? null : state.world" :error="error" :chapters="state.chapters" :shelf="shelf" :actions="actions" :closable="pane === 'both'" v-on="events" @close="pane = 'chat'" />
+    </template><template #chat>
+      <ChatPanel v-if="ask" :sessions="[]" :conversation="{ id: '', state: 'ready', error: '', rows: [] }" :cards="cards" :job="job" :request="chat.request" :composer="{ place: '世界观 · 蓝本', quotes: [], notes: [], handoff: { hint: '' } }" :shelf="shelf" :actions="chatActions" @go="goTo" @stop-job="actions.stopBlend" />
+      <div v-else class="ui-card g-chat"></div></template></TwoPane>`,
 };
 
 const Volume = {

@@ -1,5 +1,6 @@
 // 演示页用的假世界观。故事是为测试现编的，不出自任何书。形状和施工记录里给后端的清单一致。
 import { refToken } from "../../frontend/js/worldpage/refs.js";
+import { LIBRARY } from "./templateData.js";
 
 const KINDS = [
   ["premise", "世界前提", "slab", "前", "时代、和现实差在哪、世界怎么变成这样的。所有条目的根。"],
@@ -143,13 +144,7 @@ const CHANGES = () => [
 
 const REQUIREMENTS = () => ({ want: [{ id: 1, text: "每座岛都有自己的规矩" }, { id: 2, text: `${E(20, "市集船")}要热闹，写出吃的东西` }], no: [{ id: 3, text: "不要会说话的动物" }, { id: 4, text: "不要把雾解释清楚" }] });
 
-export const TEMPLATES = [
-  { id: "t-sea", name: "群岛渡口", one: "陆地被淹以后，靠船来往的一座座小岛。", entry_count: 35, system_count: 2 },
-  { id: "t-sword", name: "剑与旅店", one: "一条商路、一间旅店，来来往往的冒险者。", entry_count: 25, system_count: 2 },
-  { id: "t-lord", name: "山谷领主", one: "从一块没人要的山谷开始，修路、招人、过冬。", entry_count: 25, system_count: 2 },
-];
-
-const base = (more) => ({ title: "雾渡", tags: ["群岛求生", "守灯", "正剧"], has_written: true, last_chapter: 63, blueprint: { main: "t-sea", name: "群岛渡口", one: TEMPLATES[0].one }, requirements: REQUIREMENTS(), kinds: KINDS.map((k) => ({ ...k })), ...more });
+const base = (more) => ({ title: "雾渡", tags: ["群岛求生", "守灯", "正剧"], has_written: true, last_chapter: 63, blueprint: { main: "t-sea", name: "群岛渡口", one: LIBRARY.templates[0].one, mix: {}, blend: null, clashes: [] }, requirements: REQUIREMENTS(), kinds: KINDS.map((k) => ({ ...k })), ...more });
 
 export const normal = () => ({ world: base({ entries: ENTRIES(), systems: SYSTEMS(), people: PEOPLE() }), changes: CHANGES() });
 export const unwritten = () => {
@@ -158,7 +153,7 @@ export const unwritten = () => {
   world.entries.forEach((e) => (e.changes = 0));
   return { world: { ...world, has_written: false, last_chapter: 0 }, changes: changes.filter((c) => !c.chapter) };
 };
-export const empty = () => ({ world: base({ tags: [], has_written: false, last_chapter: 0, blueprint: { main: null, name: "", one: "" }, requirements: { want: [], no: [] }, entries: [], systems: [], people: [] }), changes: [] });
+export const empty = () => ({ world: base({ tags: [], has_written: false, last_chapter: 0, blueprint: { main: null, name: "", one: "", mix: {}, blend: null, clashes: [] }, requirements: { want: [], no: [] }, entries: [], systems: [], people: [] }), changes: [] });
 
 const LONG = "这一句话写得非常非常长，用来看看卡片里放不下的时候会不会伸到外面去，会不会把旁边的东西挤歪，会不会把按钮顶到看不见的地方，再写长一点，直到它无论如何也放不下为止";
 // 每样都很多、名字和说明都很长

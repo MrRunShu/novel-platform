@@ -1,6 +1,7 @@
 // 聊天栏的界面文字。换说法只改这里；用词照《界面用词表_第7轮》。
 import { optionsOf } from "../labels/base.js";
 import { whenText } from "../ui/when.js";
+import { BLEND } from "../worldtemplates/labels.js";
 
 export const PANEL = {
   label: "AI 助手",
@@ -65,7 +66,7 @@ export const DOCK = {
   unfold: "展开 ›",
   more: (n) => `还有 ${n} 件待处理 ›`,
   // 后端没给 label 时，按卡的种类写
-  kind: { push: "确认", confirm: "确认", question: "问题", proposal: "建议", batch: "新内容", error: "" },
+  kind: { push: "确认", confirm: "确认", question: "问题", proposal: "建议", batch: "新内容", template: "问题", blend: `融合方案 · ${BLEND.unsaved}`, error: "" },
   progress: (n, of) => `${n} / ${of}`,
 };
 
@@ -82,6 +83,24 @@ export const CARD = {
   group: { setting: "设定", person: "人物", line: "故事线", resource: "资源" },
   detail: { what: "内容", why: "产生原因", adopted: "采纳后", ignored: "忽略后" },
 };
+
+// 问「想写什么样的世界」那张卡；和世界观页一样的话在 worldtemplates/labels.js
+export const TEMPLATE = {
+  groups: "先挑一个大类，再看这一类里的几份。",
+  empty: "暂无模板。可以从零开始，或者直接说说想写的世界，由 AI 起草。",
+  inGroup: (name, n) => `「${name}」里有 ${n} 份，想看哪一份？`,
+  found: (q, n) => `「${q}」找到 ${n} 份，想看哪一份？`,
+  notFoundText: "换一个词，或者先挑一个大类；也可以直接说说想写的世界，由 AI 起草。",
+  more: (n) => `还有 ${n} 份，在左边看 ›`,
+  moreGroups: (n) => `还有 ${n} 个大类，在左边看 ›`,
+  use: "使用这一份",
+  backToList: "‹ 换一份看",
+  backToGroups: "‹ 换一个大类",
+  find: "搜索",
+};
+
+// 融合方案那张卡
+export const MIX = { adoptHint: "写进去的先是待确认，可以撤销", see: "在蓝本里看每一类怎么来 ›" };
 
 export const PUSH = {
   origin: "起点",

@@ -24,22 +24,22 @@ const NOT_KINDS = ["blueprint", "systems", "new-kind"];
 // 约定：actions 里每个函数返回 Promise，**等新的 world 传进来以后才算完成**；抛错时 message 是给作者看的原因。
 // 要去别的页都发 go，带引用：
 //   line:id｜read:章 id（第二个参数 { quote } 是要找的原文）｜page:lines（第二个参数 { person } 是只看谁的线）
-// 对外的方法：open(引用) 翻开它｜addChange(引用, track, 原文) 打开填写变化的抽屉（正文页「记为变化」过来）。
+// 对外的方法：open(引用) 翻开它（template:id 是预览那份模板，template: 是打开模板库，blend: 是打开融合）｜addChange(引用, track, 原文) 打开填写变化的抽屉（正文页「记为变化」过来）。
 export default {
   components: { Blueprint, ChangeDrawer, ConfirmDialog, EntrySheet, KindNav, KindPane, NewKind, Notice, PersonSheet, PowerSystems, RefPicker, StateBlock, WorldHeader },
   props: {
     world: { type: Object, default: null }, // null = 还在取
     error: { type: String, default: "" }, // 没取到的原因
     chapters: { type: Array, default: () => [] }, // 写完的章：[{ id, number, name }]
-    templates: { type: Array, default: () => [] },
+    shelf: { type: Object, required: true }, // 模板库，worldtemplates/useShelf.js 造的；和聊天用同一个
     actions: { type: Object, required: true },
     closable: Boolean, // 聊天也开着，才能收起这一块
   },
-  emits: ["close", "retry", "go", "quote", "blank", "place"],
+  emits: ["close", "retry", "go", "quote", "blank", "say", "place"],
   setup(props, { emit, expose }) {
     const root = ref(null);
     const sheet = ref(null);
-    const at = reactive({ selected: "", tab: "templates", power: { systemId: "", path: [] } }); // 右边放哪样
+    const at = reactive({ selected: "", tab: "templates", libraryOpen: false, power: { systemId: "", path: [] } }); // 右边放哪样
     const opened = ref(null); // 翻开的：{ ref, factionId, back }
     const factionsOpen = reactive(new Set());
     const preview = ref(null); // 预览的模板：{ id, world }
@@ -147,22 +147,26 @@ export default {
     });
 
     // ---- 模板 ----
+    function openBlueprint(tab) {
+      leave();
+      preview.value = null;
+      Object.assign(at, { selected: "blueprint", tab, libraryOpen: true });
+    }
     async function openPreview(id) {
       const world = await attempt("preview:" + id, () => props.actions.loadTemplate(id));
       if (!world) return;
       leave();
+      props.shelf.look(id); // 退出预览时，它的简介开着
       preview.value = { id, world };
       at.selected = world.kinds[0].id;
     }
     function exitPreview() {
       const { id } = preview.value;
-      leave();
-      preview.value = null;
+      openBlueprint("templates");
       seen.value = id;
-      Object.assign(at, { selected: "blueprint", tab: "templates" });
       land(root.value, "template:" + id);
     }
-    const previewed = computed(() => props.templates.findIndex((t) => t.id === preview.value?.id));
+    const previewed = computed(() => preview.value && props.shelf.byId(preview.value.id));
     // 书里还没有模板直接用；有了先说清会换掉什么。用完留在蓝本
     async function useTemplate(template) {
       const work = () => props.actions.applyTemplate(template.id);
@@ -170,13 +174,21 @@ export default {
       const words = { title: ASK.swap.title(template.name), gone: ASK.swap.gone(name), goneLabel: ASK.swapGone, kept: ASK.swap.kept, action: BLUEPRINT.swap, plain: true, work };
       if (!(await (main ? ask(words) : attempt("use:" + template.id, work)))) return;
       if (preview.value) exitPreview();
+      props.shelf.open();
+      at.libraryOpen = false;
       seen.value = "";
       justUsed.value = true;
       flash("", template.name);
     }
 
     expose({
-      open: (target) => props.world && openRef(target),
+      open(target) {
+        if (!props.world) return;
+        if (refType(target) === "blend") openBlueprint("mix");
+        else if (refType(target) !== "template") openRef(target);
+        else if (refId(target)) openPreview(refId(target));
+        else openBlueprint("templates");
+      },
       addChange: async (target, track, text = "") => {
         openRef(target);
         await nextTick();
@@ -197,20 +209,20 @@ export default {
         <WorldHeader :closable="closable" :just-saved="justSaved.name" :previewing="readonly" @close="$emit('close')" />
         <section class="ui-card wp-sheet" :class="{ 'wp-pv': readonly }" :aria-label="PAGE.title">
           <div v-if="readonly" class="wp-pvbar">
-            <span class="wp-pvtag">{{ BLUEPRINT.preview }}</span><b class="ui-one" :title="templates[previewed]?.name">{{ templates[previewed]?.name }}</b><span class="ui-one">{{ PREVIEW.note }}</span>
+            <span class="wp-pvtag">{{ BLUEPRINT.preview }}</span><b class="ui-one" :title="previewed.name">{{ previewed.name }}</b><span class="ui-one">{{ PREVIEW.note }}</span>
             <span class="ui-sp"></span>
-            <button type="button" class="ui-lk" :disabled="previewed <= 0 || busyRef" @click="openPreview(templates[previewed - 1].id)">{{ PREVIEW.prev }}</button>
-            <button type="button" class="ui-lk" :disabled="previewed >= templates.length - 1 || busyRef" @click="openPreview(templates[previewed + 1].id)">{{ PREVIEW.next }}</button>
+            <button type="button" class="ui-lk" :disabled="!shelf.beside(preview.id, -1) || busyRef" @click="openPreview(shelf.beside(preview.id, -1).id)">{{ PREVIEW.prev }}</button>
+            <button type="button" class="ui-lk" :disabled="!shelf.beside(preview.id, 1) || busyRef" @click="openPreview(shelf.beside(preview.id, 1).id)">{{ PREVIEW.next }}</button>
             <button type="button" class="ui-b2" @click="exitPreview">{{ PREVIEW.exit }}</button>
-            <button v-if="!world.has_written" type="button" class="ui-b1" :disabled="busyRef || preview.id === world.blueprint.main" @click="useTemplate(templates[previewed])">
+            <button v-if="!world.has_written" type="button" class="ui-b1" :disabled="busyRef || preview.id === world.blueprint.main" @click="useTemplate(previewed)">
               {{ preview.id === world.blueprint.main ? BLUEPRINT.current : PREVIEW.use }}</button></div>
           <Notice class="wp-notice" :text="notice" @close="clearNotice" />
           <div class="wp-row">
-            <KindNav :selected="at.selected" :preview-name="readonly ? templates[previewed]?.name : ''" @select="select" @add="select('new-kind')" />
+            <KindNav :selected="at.selected" :preview-name="previewed?.name" @select="select" @add="select('new-kind')" />
             <div class="wp-pane">
               <NewKind v-if="at.selected === 'new-kind'" @made="select" @cancel="select(shown.kinds[0].id)" />
-              <Blueprint v-else-if="at.selected === 'blueprint'" v-model:tab="at.tab" :templates="templates" :seen="seen" :just-used="justUsed"
-                         @preview="openPreview" @use="useTemplate" @blank="$emit('blank')" @world="select(shown.kinds[0].id)" />
+              <Blueprint v-else-if="at.selected === 'blueprint'" v-model:tab="at.tab" v-model:library-open="at.libraryOpen" :shelf="shelf" :seen="seen" :just-used="justUsed"
+                         @preview="openPreview" @use="useTemplate" @blank="$emit('blank')" @say="$emit('say', $event)" @world="select(shown.kinds[0].id)" />
               <PowerSystems v-else-if="at.selected === 'systems'" v-model:at="at.power" />
               <KindPane v-else-if="kind" :key="kind.id" :kind="kind" :factions-open="factionsOpen" :fresh-ref="justSaved.ref" @open="lift" />
               <EntrySheet v-if="openedThing && refType(opened.ref) === 'entry'" ref="sheet" :entry="openedThing" :history-open="!!drawer"

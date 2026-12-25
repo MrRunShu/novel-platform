@@ -2,10 +2,12 @@ import { computed, nextTick, ref } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { COMMON } from "../labels/base.js";
 import { Segmented } from "../ui/index.js";
+import BlendCard from "./BlendCard.js";
 import { batchItems, pushMissing } from "./cardQueue.js";
 import { CARD, PUSH } from "./labels.js";
 import Lines from "./Lines.js";
 import { usePanel } from "./panelContext.js";
+import TemplateCard from "./TemplateCard.js";
 
 // 「等你动手」的几种卡的中间部分和按钮。外框（标签、标题、收起、报错）在 ChatDock.js。
 // 每种卡都是同一套输入：card（后端给的）、draft（作者填到一半的，见 cardQueue.js 的 newDraft）、busy；
@@ -183,4 +185,4 @@ const ErrorCard = {
 };
 
 // 加一种确认、提问都不用改这里：种类只管长相，写什么由后端给
-export const CARDS = { question: QuestionCard, confirm: ConfirmCard, push: PushCard, proposal: ProposalCard, batch: BatchCard, error: ErrorCard };
+export const CARDS = { question: QuestionCard, confirm: ConfirmCard, push: PushCard, proposal: ProposalCard, batch: BatchCard, template: TemplateCard, blend: BlendCard, error: ErrorCard };

@@ -301,3 +301,9 @@ button.ch-it__name:hover { background: var(--ui-soft); }
 .ch-tray__x { flex: none; width: 44px; height: 48px; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .ch .ch-tray__x { font-size: 16px; color: var(--ui-muted); }
 .ch-tray__foot { padding: 4px 4px 0; font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-muted); }
+
+/* 选世界模板的卡：大类排两列，省地方 */
+.ch-groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+.ch-groups .ch-opt { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+.ch-groups .ch-opt__effect { flex: none; }
+.ch-back { display: flex; flex-wrap: wrap; gap: 0 4px; margin: -2px 0 -4px -10px; }

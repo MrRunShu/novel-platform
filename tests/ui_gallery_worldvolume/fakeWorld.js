@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { CLASHES, makePlan } from "./blendData.js";
 
 // 演示页的假后端：在内存里改 world，约定和真后端一样，等改完才算完成。
 // window.__fail = "原因" 时下一次请求失败；log 收到每一次请求，测试照它断言。
@@ -26,6 +27,34 @@ export function fakeWorld(make, templates, log) {
     const [kind, key] = change.track.split(":");
     return kind === "item" ? byId(person.items, key) : kind === "relation" ? byId(person.relations, key) : kind === "text" ? person.texts.find((t) => t.key === key) : null;
   };
+  let beforeBlend = "";
+  const blend = () => world().blueprint.blend;
+  const named = (templateId) => ({ id: templateId, name: templates.byId(templateId).name });
+  function runBlend(asked, mine = {}) {
+    world().blueprint.blend = { state: "running", step: 0, plan: null, kept: 3, error: "", ...asked };
+    const mineNow = blend();
+    const next = () => {
+      if (blend() !== mineNow || mineNow.state !== "running") return;
+      if (window.__blendFail) {
+        Object.assign(mineNow, { state: "failed", error: window.__blendFail });
+        window.__blendFail = "";
+      } else if (mineNow.step === 2) {
+        const plan = makePlan(asked.main, asked.aids, asked.say, asked.notes);
+        plan.parts.forEach((p) => (p.from = mine[p.part] || p.from)); // 作者改过的来源，重来以后还在
+        Object.assign(mineNow, { state: "ready", plan });
+      } else if (!(window.__holdBlend && mineNow.step === 1)) mineNow.step++;
+      setTimeout(next, 60);
+    };
+    setTimeout(next, 60);
+  }
+  function adopt() {
+    const { main, aids, say, plan } = blend();
+    beforeBlend = JSON.stringify({ ...world(), blueprint: { ...world().blueprint, blend: null } });
+    const mix = Object.fromEntries(plan.parts.filter((p) => p.from !== "main").map((p) => [p.part, p.from === "both" ? { id: "", name: "" } : named(p.from)]));
+    const written = plan.parts.filter((p) => p.from === "both").flatMap((p) => p.items.map((x) => ({ part: p.part, ...x })));
+    for (const x of written) world().entries.push({ id: id(), kind_id: world().kinds.find((k) => k.builtin === x.part).id, name: x.name, one: x.text, when: "", tags: [], rules: [], relations: [], later: "", spare: false, pending: true, clash: "", changes: 0, notes: [] });
+    Object.assign(world().blueprint, { main: main.id, name: main.name, one: templates.byId(main.id).one, mix, clashes: CLASHES(), blend: { state: "done", main, aids, say, wrote: written.length, kept: 3 } });
+  }
   // 现在的值 = 按章排的最后一次
   function settle(target, track) {
     const list = state.changes.filter((c) => c.target === target && c.track === track && !c.pending).sort((a, b) => (a.chapter?.number || 0) - (b.chapter?.number || 0));
@@ -145,9 +174,40 @@ export function fakeWorld(make, templates, log) {
     loadTemplate: answer("loadTemplate", (templateId) => ({ ...templates.world(templateId) })),
     applyTemplate: answer("applyTemplate", (templateId) => {
       const { entries, systems } = templates.world(templateId);
-      const t = templates.list.find((x) => x.id === templateId);
-      Object.assign(world(), { entries, systems, blueprint: { main: t.id, name: t.name, one: t.one }, tags: ["群岛求生", "守灯", "正剧"] });
+      const t = templates.byId(templateId);
+      Object.assign(world(), { entries, systems, blueprint: { main: t.id, name: t.name, one: t.one, mix: {}, blend: null, clashes: [] }, tags: ["群岛求生", "守灯", "正剧"] });
     }),
+    // 换回主模板的那一类，就从 mix 里拿掉
+    mixPart: answer("mixPart", (part, templateId) => {
+      const { main, mix } = world().blueprint;
+      const t = templates.byId(templateId);
+      if (templateId === main) delete mix[part];
+      else mix[part] = { id: t.id, name: t.name };
+      if (part === "systems") return;
+      const kind = world().kinds.find((k) => k.builtin === part);
+      const made = t.parts[part].names.map((name) => ({ id: id(), kind_id: kind.id, name, one: "从模板带来的一条。", when: "", tags: [], rules: [], relations: [], later: "", spare: false, pending: false, clash: "", changes: 0, notes: [] }));
+      world().entries = [...world().entries.filter((e) => e.kind_id !== kind.id), ...made];
+    }),
+    // 融合：出方案分三步走，window.__holdBlend = true 停在正在做的那一步，window.__blendFail = "原因" 这一次做不成
+    startBlend: answer("startBlend", ({ main, aids, say }) => runBlend({ main: named(main), aids: aids.map(named), say, notes: [] })),
+    stopBlend: answer("stopBlend", () => void (blend().state = blend().state === "adopting" ? "ready" : "draft")),
+    redoBlend: answer("redoBlend", (text) => {
+      const { main, aids, say, notes, plan } = blend();
+      const mine = Object.fromEntries(plan.parts.filter((p) => p.from !== p.auto).map((p) => [p.part, p.from]));
+      runBlend({ main, aids, say, notes: [...notes, text] }, mine);
+    }),
+    setBlendSource: answer("setBlendSource", (part, from) => void (blend().plan.parts.find((p) => p.part === part).from = from)),
+    dropBlend: answer("dropBlend", () => void (blend().state === "done" ? (world().blueprint.blend = null) : Object.assign(blend(), { state: "draft", plan: null, notes: [] }))),
+    // 写进书也在后台做，停得下来：停了回到方案
+    adoptBlend: answer("adoptBlend", () => {
+      blend().state = "adopting";
+      const wait = () => (blend().state !== "adopting" ? null : window.__holdBlend ? setTimeout(wait, 60) : adopt());
+      setTimeout(wait, 60);
+    }),
+    undoBlend: answer("undoBlend", () => {
+      state.world = JSON.parse(beforeBlend);
+    }),
+    decideClash: answer("decideClash", (clashId, key) => void (byId(world().blueprint.clashes, clashId).answer = key)),
   };
   return { state, actions };
 }

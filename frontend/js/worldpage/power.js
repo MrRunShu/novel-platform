@@ -3,7 +3,7 @@
 // 项 = { id, name, text, range: [从, 到] | null, unit, before（同一列里前身的 id）, later, items: [下一层的项] }
 // 共用的层：它的项只写一份，放在 layer.items，上一层每一项下面都是它。
 // path = 从第一层起选中的项的 id。新建的项、体系没有 id（由后端给）。
-export const MAX_LAYERS = 5;
+export const MAX_LAYERS = 4;
 
 // 第 depth 层的一列；上一层还没选中时是 null
 export function columnOf(system, path, depth) {

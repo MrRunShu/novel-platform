@@ -31,7 +31,7 @@ export default {
     const blueprint = computed(() => {
       const { world } = book.value;
       const n = world.requirements.want.length + world.requirements.no.length;
-      return { name: props.previewName ? NAV.previewing(props.previewName) : world.blueprint.name || HEAD.noTemplate, note: props.previewName ? NAV.backToLibrary : NAV.requirements(n), locked: world.has_written && !props.previewName };
+      return { name: props.previewName ? NAV.previewing(props.previewName) : world.blueprint.name || HEAD.noTemplate, note: props.previewName ? NAV.backToLibrary : NAV.blueprintSum(Object.keys(world.blueprint.mix).length, n), locked: world.has_written && !props.previewName };
     });
     const newName = computed(() => peekDraft(draftKey("kind"))?.fields.name.trim() || "");
     return { rows, blueprint, readonly, newName, NAV };

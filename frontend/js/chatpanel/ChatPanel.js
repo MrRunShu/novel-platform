@@ -27,6 +27,7 @@ export default {
     composer: { type: Object, default: () => ({}) }, // {place, quotes, notes, handoff}
     status: { type: Object, default: null }, // 输入框下面一栏：{settings, usedTokens, compacting}；设置还没读出来是 null
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
+    shelf: { type: Object, default: null }, // 模板库，和世界观页用同一个（worldtemplates/useShelf.js）；有 type=template 的卡时必须给
     closable: Boolean,
     actions: { type: Object, required: true },
   },
@@ -59,7 +60,7 @@ export default {
       rewinding.value = null;
     }
 
-    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false) });
+    providePanel({ go: (ref) => emit("go", ref), rowAction, replying: computed(() => !!props.reply), arriving: ref(false), shelf: props.shelf });
 
     const blocked = computed(() => {
       if (props.job) return COMPOSER.blockedByJob;

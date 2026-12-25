@@ -1,6 +1,6 @@
 // 「等你动手」的几张卡：谁排前面、还剩几件、打到一半的内容初始是什么。不碰页面。
 
-const ORDER = { error: 0, question: 1, confirm: 2, push: 2, proposal: 3, batch: 3 };
+const ORDER = { error: 0, question: 1, template: 1, confirm: 2, push: 2, blend: 2, proposal: 3, batch: 3 };
 
 // 出错 → 等着才能往下走的问题 → 确认 → 建议；同一档按来的先后。first：作者在别处点名要处理的那张，排最前
 export function queueCards(cards, first = "") {

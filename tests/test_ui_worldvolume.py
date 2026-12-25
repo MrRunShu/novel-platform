@@ -13,6 +13,8 @@ pytest.importorskip("playwright.sync_api")
 
 PAGE = "/tests/ui_gallery_worldvolume/"
 HERO = "[data-card='person:1@12'] .wp-pb"
+TEMPLATE_ROW = "[data-card='template:{}'] .wt-rm"
+SAY = ".wt-field > input"
 
 # 盖在上面的东西（翻开的卡、抽屉、小窗）下面的字看不见，量重叠时先藏起来。
 # 底座的路线图里「当前」会压住分区里的字，已写进施工记录，这里不重复报
@@ -119,7 +121,7 @@ def test_every_kind_fits(show, scene):
 def test_empty_loading_and_error(show):
     s = show("world-empty")
     assert s.text(".wp-tagl") == "未选模板"
-    assert s(".wp-hero").is_visible()
+    assert s.text(".wt-gt") == "这本书还没有蓝本"
     s.clean("空书")
     s.kind("地点")
     assert s(".wp-empty").is_visible() and "蓝本" in s.text(".wp-empty")
@@ -440,42 +442,515 @@ def test_power_system_unfolds_and_grows(show):
     s.click(".wp-coldraft .ui-b1")
     s(".wp-coldraft").wait_for(state="detached")
     assert '"name":"第四层","shared":true' in s.log()
+    ghost = s(".wp-ghost", "最多 4 层")
+    ghost.wait_for()
+    assert ghost.is_disabled()  # 后端也只收 4 层
     # 从人物的牌面跳过来，选中那一项
     s.hero()
     s.click(".wp-tile .wp-tb0")
     assert s.text(".wp-pwd .wp-on2") == "三级 塔灯"
 
 
+# ---- 蓝本：挑模板 ----
+
+
+def shown_rows(s) -> list[str]:
+    return s(".wt-rn .ui-one").all_inner_texts()
+
+
+def chip_names(s) -> list[str]:
+    return s(".wt-find .wt-chip .ui-one").all_inner_texts()
+
+
 def test_template_preview_is_readonly_and_use_stays_on_blueprint(show):
     s = show("world-empty")
-    s.click("[data-card='template:t-sword'] button", "预览")
+    s.click(".wt-chip", "行路")
+    s.click(TEMPLATE_ROW.format("t-sword"))
+    s.click(".wt-aside button", "预览全部设定")
     s(".wp-pvbar").wait_for()
     assert s(".wp-addt").count() == 0 and s(".wp-nkb").count() == 0
     s.clean("预览模板")
     s.kind("势力与种族")
     assert s(".wp-fac.wp-free").count() == 0
+    # 上一份、下一份只在眼前这一类里走，退出后停在最后看的那份的简介上
+    s.click(".wp-pvbar button", "下一份")
+    s(".wp-pvbar b", "长路车队").wait_for()
     s.click(".wp-pvbar button", "退出预览")
-    assert "刚看过" in s.text("[data-card='template:t-sword']")
-    s.click("[data-card='template:t-sea'] button", "使用")
+    assert "刚看过" in s.text(TEMPLATE_ROW.format("t-lane"))
+    assert "长路车队" in s.text(".wt-aside .wt-in") and len(shown_rows(s)) == 4
+    # 从别处点过来的那一份不在眼前这一类里：回到全部，它的简介照样开着
+    s.page.evaluate("window.__world.page.value.open('template:t-lord')")
+    s(".wp-pvbar b", "山谷领主").wait_for()
+    s.click(".wp-pvbar button", "退出预览")
+    assert s.text(".wt-chip.wt-on .ui-one") == "全部" and s.text(".wt-in > span") == "山谷领主"
+    assert "applyTemplate" not in s.log()
+    # 每份上一步就能用
+    s.click("[data-card='template:t-lane'] .ui-lk", "使用")
     s(".wp-set").wait_for()
+    assert s.text(".wp-setname .ui-one") == "长路车队"
     assert s.text(".wp-next.wp-just .wp-nt") == "接下来可以："
     s.clean("用上模板")
-    # 已经有模板：先说清会换掉什么
-    s.click("[data-card='template:t-lord'] button", "换成这份")
-    assert "你改过的" in s("dialog[open]").inner_text()
-    s.click("dialog .ui-b2")
     s.click(".wp-tab", "我的要求")
     s(".wp-reqc").first.locator(".wp-rt").fill("要有冬天")
     s(".wp-reqc").first.locator(".ui-b1").click()
     s(".wp-reqi", "要有冬天").wait_for()
 
 
+def test_groups_come_from_the_data_and_intro_sits_beside_the_list(show):
+    s = show("world-own")
+    # 没有模板的大类不出现，自己存的排最后；一份在两个大类里只算一份
+    assert chip_names(s) == ["全部", "水上", "行路", "经营", "城里的怪事", "我的模板"]
+    assert s.text(".wt-chip i") == "11"
+    s.click(".wt-chip", "水上")
+    assert shown_rows(s) == ["群岛渡口", "漂流船队", "深水之下"]
+    assert "也在行路" in s.text(TEMPLATE_ROW.format("t-fleet"))
+    assert "和群岛渡口不同" in s.text(".wt-aside")  # 还没点开哪份：先写这几份有什么不同
+    s.clean("看大类")
+    s.click(TEMPLATE_ROW.format("t-fleet"))
+    names = s(".wt-about > div > span:first-child").all_inner_texts()
+    assert names == ["和相近的不同", "世界", "主角", "力量怎么升", "读者爱看"]
+    s.clean("看简介")
+    s.click(TEMPLATE_ROW.format("t-sea"))
+    assert s.text(".wt-in") == "群岛渡口"
+    s.click(TEMPLATE_ROW.format("t-fleet"))
+    s.click(".wt-at button", "行路")
+    assert shown_rows(s) == ["漂流船队", "剑与旅店", "长路车队", "最后的邮差"]
+    s.click(".wt-chip", "我的模板")
+    s.click(TEMPLATE_ROW.format("mine-1"))
+    assert s(".wt-about").count() == 0  # 自己存的没有那几栏简介
+    s.clean("我的模板")
+
+
+def test_search_covers_aliases_and_offers_ways_out(show):
+    s = show("world-empty")
+    s.click(".wt-chip", "经营")
+    s(".wt-top input").fill("海上流浪")  # 只在别名里
+    assert shown_rows(s) == ["漂流船队"]
+    assert "水上 · 行路" in s.text(TEMPLATE_ROW.format("t-fleet"))
+    assert s.text(".wt-in") == "漂流船队"  # 第一份的简介直接放出来
+    assert s(".wt-chip.wt-on").count() == 0
+    s.clean("搜索")
+    s(".wt-top input").fill("没有这种")
+    assert "没有找到「没有这种」" in s.text(".wt-none")
+    s.clean("搜不到")
+    s.click(".wt-none button", "告诉 AI")
+    assert 'say "我想写：没有这种"' in s.log()
+    s.click(".wt-none button", "清除搜索")
+    assert s.text(".wt-chip.wt-on .ui-one") == "经营" and len(shown_rows(s)) == 3
+    s.click(".wt-top button", "从零开始")
+    assert "blank" in s.log()
+
+
+def test_swapping_asks_first_and_failure_changes_nothing(show):
+    s = show("world-unwritten")
+    s.click(".wp-bp")
+    assert s(".wt-find").count() == 0  # 已经有模板：平时收成一行
+    s.clean("已用收起")
+    s.click(".wt-fold")
+    s.clean("已用展开")
+    main = s(TEMPLATE_ROW.format("t-sea")).first
+    assert "正在用" in main.inner_text() and main.locator("xpath=..").locator(".ui-lk").count() == 0
+    s.click(".wt-chip", "经营")
+    top = s(".wt-chips").bounding_box()["y"]
+    s.click(".wt-chip", "城里的怪事")
+    assert abs(s(".wt-chips").bounding_box()["y"] - top) < 2  # 份数少了，大类也不跳
+    s.click(".wt-chip", "经营")
+    s.click("[data-card='template:t-lord'] .ui-lk", "换成这份")
+    assert "你改过的" in s("dialog[open]").inner_text() and "applyTemplate" not in s.log()
+    s.click("dialog .ui-b2")
+    assert s.text(".wp-setname .ui-one") == "群岛渡口"
+    s.click(TEMPLATE_ROW.format("t-lord"))
+    s.click(".wt-aside .ui-b1", "换成这份")
+    s.fail_next("模板文件打不开")
+    s.click("dialog .ui-b1, dialog .ui-del")
+    s("dialog", "模板文件打不开").wait_for()
+    assert s.text(".wp-setname .ui-one") == "群岛渡口"
+    s.click("dialog .ui-b1, dialog .ui-del")
+    s(".wp-setname", "山谷领主").wait_for()
+    assert s(".wt-find").count() == 0  # 换好了又收起
+
+
 def test_template_is_locked_once_written(show):
     s = show("world")
     s.click(".wp-bp")
     assert s(".wp-lock").is_visible()
-    assert s(".wp-tpa .ui-b1").count() == 0 and s(".wp-tpa .ui-b2").count() == 3
     s.clean("锁住")
+    s.click(".wt-fold")
+    s.click(".wt-chip", "行路")
+    s.click(TEMPLATE_ROW.format("t-fleet"))
+    assert s(".wt-row .ui-lk").count() == 0 and s(".wt-ia button").all_inner_texts() == ["预览全部设定"]
+    assert "不能更换模板" in s.text(".wt-ia + .wt-cap")
+    s.clean("锁住看模板库")
+    s.click(".wt-ia button")
+    s(".wp-pvbar b", "漂流船队").wait_for()
+    assert s(".wp-pvbar .ui-b1").count() == 0
+    s.click(".wp-pvbar button", "退出预览")
+    s.click(".wp-tab", "融合")
+    assert s(".wt-slot").count() == s(".wt-slot:disabled").count() == 10
+    s.clean("锁住融合")
+
+
+def test_mixing_picks_a_part_with_the_same_finder(show):
+    s = show("world-unwritten")
+    s.click(".wp-bp")
+    s.click(".wp-next button", "融合")
+    s.click("[data-card='mix:places']")
+    pick = s(".wt-pick")
+    assert pick.locator(".wt-chip.wt-on .ui-one").inner_text() == "水上"  # 先看主模板那一类
+    assert "现用" in pick.locator(".wt-opt", has_text="群岛渡口（主模板）").inner_text()
+    s.clean("融合挑一类")
+    pick.locator(".ui-search input").fill("没有这种")
+    assert "没有找到" in pick.inner_text()
+    pick.locator(".wt-chip", has_text="经营").click()
+    s.fail_next("模板文件打不开")
+    pick.locator(".wt-opt", has_text="山谷领主").click()
+    s(".ui-notice", "模板文件打不开").wait_for()
+    assert "群岛渡口" in s.text("[data-card='mix:places']")
+    pick.locator(".wt-opt", has_text="山谷领主").click()
+    pick.wait_for(state="detached")
+    assert '请求 mixPart ["places","t-lord"]' in s.log()
+    slot = s("[data-card='mix:places']")
+    assert "山谷领主" in slot.inner_text() and "wt-tone1" in slot.get_attribute("class")
+    assert "群岛渡口" in s.text("[data-card='mix:threats']")
+    assert "融合 1 类" in s.text(".wp-bp")
+    s.clean("融合")
+    # 融合里翻过的大类不影响模板库
+    s.click(".wp-tab", "模板")
+    s.click(".wt-fold")
+    assert s.text(".wt-chip.wt-on .ui-one") == "全部"
+
+
+def test_mixing_needs_a_main_template(show):
+    s = show("world-empty")
+    s.click(".wp-tab", "融合")
+    assert s(".wt-slot").count() == 0
+    s.clean("融合没有主模板")
+    s.click(".wt-note button", "去选主模板")
+    assert s(".wt-find").is_visible()
+
+
+def test_dozens_of_templates_with_long_names_fit(show):
+    s = show("world-many")
+    assert s(".wt-chip").count() == 17 and s.text(".wt-chip i") == "90"
+    s.clean("模板很多")
+    s(".wt-rm").nth(60).click()
+    aside, box = s(".wt-aside").bounding_box(), s(".wt-room").bounding_box()
+    assert ui_kit.inside(aside, box)  # 滚到下面再点，简介还在眼前，从头看得到
+    assert s(".wt-kick").bounding_box()["y"] > box["y"]
+    s.clean("模板很多_简介")
+
+
+def test_no_templates_still_lets_the_author_start(show):
+    s = show("world-none")
+    assert s(".wt-find").count() == 0 and "暂无模板" in s.text(".wt-none")
+    s.clean("一份模板都没有")
+    s.click(".wt-none button", "从零开始")
+    assert "blank" in s.log()
+
+
+# ---- 蓝本：说一句话让 AI 融合 ----
+
+
+def to_blend(s) -> None:
+    s.click(".wp-bp")
+    s.click(".wp-tab", "融合")
+
+
+def add_aid(s, name: str) -> None:
+    s(".wt-card .ui-lk", "辅" if s(".wt-tag:not(.wt-main)").count() == 0 else "再加一份").first.click()
+    s.click(".wt-card .wt-chip", "全部")
+    s.click(".wt-card .wt-opt", name)
+    s.click(".wt-pick button", "选好了")
+
+
+def aids(s) -> list[str]:
+    return s(".wt-tag:not(.wt-main) b").all_inner_texts()
+
+
+def make_plan(s, *names: str, say: str = "把礁石一年一年建成岛") -> None:
+    for name in names:
+        add_aid(s, name)
+    s(SAY).fill(say)
+    s.click(".wt-card .ui-ai")
+    s(".wt-plan").wait_for()
+
+
+def book_of(s) -> str:
+    """这本书现在的设定：融合动没动过书，就看它变没变。"""
+    return s.page.evaluate(
+        "() => { const { entries, systems, people, blueprint } = __world.state.world;"
+        " return JSON.stringify([entries, systems, people, blueprint.main, blueprint.mix, blueprint.clashes]); }"
+    )
+
+
+def test_blend_form_says_what_is_missing_and_keeps_the_words(show):
+    s = show("world-unwritten")
+    to_blend(s)
+    start = s(".wt-card .ui-ai")
+    assert "群岛渡口" in s.text(".wt-main") and "这本书正在用的" in s.text(".wt-main")
+    assert start.is_disabled() and s.text(".wt-card .fm-need") == "辅和一句话，至少要有一样"
+    s.clean("融合填写空着")
+    s(SAY).fill("雾里能看见别的岛")
+    assert start.is_enabled() and s(".wt-card .fm-need").count() == 0
+    s(SAY).fill("  ")
+    assert start.is_disabled()
+    # 辅能选几份；已经是主的不能再当辅
+    s.click(".wt-card .ui-lk", "选辅")
+    assert s(".wt-opt", "群岛渡口").first.is_disabled()
+    s.click(".wt-opt", "漂流船队")
+    s.click(".wt-chip", "城里的怪事")
+    s.click(".wt-opt", "夜班管理处")
+    assert aids(s) == ["漂流船队", "夜班管理处"] and start.is_enabled()
+    s.clean("融合选辅")
+    s.click(".wt-tag button", "去掉")
+    assert aids(s) == ["夜班管理处"]
+    # 把辅换成主：它就不再是辅
+    s.click(".wt-card .ui-lk", "换")
+    s.click(".wt-card .wt-chip", "全部")
+    s.click(".wt-opt", "夜班管理处")
+    assert aids(s) == [] and "采纳后主模板会换成它" in s.text(".wt-main")
+    s(SAY).fill("雾里能看见别的岛")
+    # 填到一半切走，再回来还在
+    s.page.evaluate("__world.shown.value = false")
+    s(".wp-page").wait_for(state="detached")
+    s.page.evaluate("__world.shown.value = true")
+    to_blend(s)
+    assert s(SAY).input_value() == "雾里能看见别的岛" and "夜班管理处" in s.text(".wt-main")
+
+
+def test_blend_can_be_stopped_and_says_why_it_failed(show):
+    s = show("world-unwritten")
+    to_blend(s)
+    before = book_of(s)
+    s.page.evaluate("window.__holdBlend = true")
+    add_aid(s, "山谷领主")
+    s(SAY).fill("把礁石一年一年建成岛")
+    s.click(".wt-card .ui-ai")
+    s(".wt-step.wt-now", "定骨架").wait_for()
+    s.clean("融合正在做")
+    # 切走再回来，还是正在做
+    s.page.evaluate("__world.shown.value = false")
+    s(".wp-page").wait_for(state="detached")
+    s.page.evaluate("__world.shown.value = true")
+    to_blend(s)
+    s.click(".wt-running button", "停止")
+    s(SAY).wait_for()
+    assert aids(s) == ["山谷领主"] and s(SAY).input_value() == "把礁石一年一年建成岛"
+    s.page.evaluate("() => { window.__holdBlend = false; window.__blendFail = '服务商没有回应'; }")
+    s.click(".wt-card .ui-ai")
+    s(".wt-card [role=alert]", "服务商没有回应").wait_for()
+    assert aids(s) == ["山谷领主"] and s(".wt-card .ui-ai").is_enabled()
+    s.clean("融合没做成")
+    assert book_of(s) == before
+
+
+def test_blend_plan_changes_nothing_in_the_book_until_adopted(show):
+    s = show("world-unwritten")
+    to_blend(s)
+    before = book_of(s)
+    make_plan(s, "山谷领主", "夜班管理处")
+    assert s(".wt-part").count() == 10
+    assert s(".wt-both .wt-part > .wt-line > b").all_inner_texts() == ["世界前提", "力量体系", "地点", "日常与社会运转"]
+    gives = s.text("[data-part='premise'] .wt-gives")
+    assert "主给" in gives and "「山谷领主」给" in gives and "「夜班管理处」给" in gives
+    assert s(".wt-aid b").all_inner_texts() == ["「山谷领主」带来的", "「夜班管理处」带来的"]
+    assert "退潮的两个时辰" in s.text("[data-part='daily'] .wt-what") and s(".wt-list-clash li").count() == 2
+    assert s(".wt-ladder b").all_inner_texts() == ["礁石", "棚屋岛", "灯港", "连岛"]
+    s.clean("融合方案")
+    # 改某一类的来源：它搬到那一段去，标着是你改的
+    s.click("[data-part='places'] button", "改来源")
+    assert "两边合写（AI 原来的安排）" in s.text("[data-part='places'] .wt-chip.wt-on")
+    s.clean("融合改来源")
+    s.fail_next("连不上本机的服务")
+    s.click("[data-part='places'] .wt-chip", "用「山谷领主」的")
+    s(".wt-acts [role=alert]", "连不上").wait_for()
+    s.click("[data-part='places'] .wt-chip", "用「山谷领主」的")
+    s(".wt-band[aria-label='用「山谷领主」的'] [data-part='places']", "你改的").wait_for()
+    # 重来：补的话带上，改过的来源还在
+    redo = s(".wt-acts .ui-b2", "重来")
+    assert redo.is_disabled()
+    s(".wt-acts input").fill("冬天再长一点")
+    redo.click()
+    s(".wt-said", "冬天再长一点").wait_for()
+    assert "你改的" in s.text("[data-part='places']") and s(".wt-acts input").input_value() == ""
+    # 不要了：书没动，填的还在
+    s.click(".wt-acts .ui-b2", "不要了")
+    s(SAY).wait_for()
+    assert aids(s) == ["山谷领主", "夜班管理处"] and s(SAY).input_value() == "把礁石一年一年建成岛"
+    assert book_of(s) == before
+
+
+def test_blend_adopt_undo_settle_clashes_then_swap_one_part(show):
+    s = show("world-unwritten")
+    to_blend(s)
+    before = book_of(s)
+    make_plan(s, "山谷领主")
+    assert "你改过的和自己加的 3 条会留下" in s.text(".wt-plan") and "这 2 处对不上" in s.text(".wt-plan")
+    # 写进书也要等，停下就回到方案，书没动
+    s.page.evaluate("window.__holdBlend = true")
+    s.click(".wt-acts .ui-b1", "采纳")
+    s(".wt-running", "正在写进书").wait_for()
+    s.clean("融合正在写进书")
+    s.click(".wt-running button", "停止")
+    s(".wt-plan").wait_for()
+    assert book_of(s) == before
+    s.page.evaluate("window.__holdBlend = false")
+    s.click(".wt-acts .ui-b1", "采纳")
+    s(".wt-done").wait_for()
+    assert "都是待确认" in s.text(".wt-done") and book_of(s) != before
+    assert "AI 合写" in s.text("[data-card='mix:places']") and "融合 4 类" in s.text(".wp-bp")
+    assert aids(s) == [] and s(SAY).input_value() == ""  # 写好了，填写的那张重新开始
+    s.clean("融合写好了")
+    s.click(".wt-done button", "撤销这次融合")
+    s(".wt-done").wait_for(state="detached")
+    assert book_of(s) == before
+
+    make_plan(s, "山谷领主")
+    s.click(".wt-acts .ui-b1", "采纳")
+    s(".wt-clash").first.wait_for()
+    assert s.text(".wp-tab.wp-on .wp-n") == "2" and "还有 2 处没定" in s(".wp-libh").last.inner_text()
+    s.click(".wt-clash button", "保留原样")
+    s(".wt-clash.wt-settled", "已定：保留原样").wait_for()
+    assert s.text(".wp-tab.wp-on .wp-n") == "1"
+    s.clean("融合对不上")
+    s.click(".wt-clash button", "重选")
+    s(".wt-settled").wait_for(state="detached")
+    # 接着一类一类挑：只动那一类
+    s.click(".wt-done button", "知道了")
+    s(".wt-done").wait_for(state="detached")
+    s.click("[data-card='mix:daily']")
+    s.click(".wt-slots .wt-chip", "行路")
+    s.click(".wt-slots .wt-opt", "剑与旅店")
+    s("[data-card='mix:daily']", "剑与旅店").wait_for()
+    assert "AI 合写" in s.text("[data-card='mix:places']")
+
+
+def test_blend_works_without_a_template_and_not_after_writing(show):
+    s = show("world-empty")
+    s.click(".wp-tab", "融合")
+    s(SAY).fill("只有一座岛还亮着灯")
+    assert s.text(".wt-card .fm-need") == "缺少「主」" and s(".wt-card .ui-ai").is_disabled()
+    s.click(".wt-card .ui-lk", "选一份")
+    s.clean("融合新书")
+    s.click(".wt-card .wt-opt", "群岛渡口")
+    s.click(".wt-card .ui-ai")
+    s(".wt-plan").wait_for()
+    assert s.text(".wt-both .wt-bh b") == "按你的话改写"  # 没有选辅
+    s.click(".wt-acts .ui-b1", "采纳")
+    s(".wp-bp", "群岛渡口").wait_for()
+    assert s(".wt-slot").count() == 10
+
+    locked = show("world")
+    to_blend(locked)
+    assert locked(".wt-card").count() == 0 and locked(".wt-slot").count() == 10
+
+
+def test_long_blend_plan_fits(show):
+    s = show("world-many")
+    s.click(".wp-tab", "融合")
+    s.click(".wt-card .ui-lk", "选一份")
+    s.click(".wt-card .wt-opt", "名字特别特别长")
+    make_plan(s, "漂流船队", "长路车队", "山谷领主", say="这一句话写得特别长，" * 12)
+    s.page.evaluate(
+        """() => { const { plan } = __world.state.world.blueprint.blend; const long = "这一段写得特别长，".repeat(14);
+        plan.world = long + long; plan.parts[1].from = "both"; plan.parts[1].items = Array.from({ length: 6 }, (_, i) => ({ name: "名字特别长的一条" + i, text: long }));
+        plan.gives[Object.keys(plan.gives)[0]] = long; plan.clashes.push(long); plan.parts[3].ladder.steps.push(...Array.from({ length: 5 }, (_, i) => ({ name: "名字很长的一级" + i, text: long.slice(0, 60) }))); }"""
+    )
+    s.clean("融合方案很长")
+
+
+def test_chat_shows_the_same_plan(show):
+    s = show("world-ask-blend")
+    to_blend(s)
+    s.page.evaluate("window.__holdBlend = true")
+    s(SAY).fill("把礁石一年一年建成岛")
+    s.click(".wt-card .ui-ai")
+    s(".ch-pg__text", "正在出融合方案").wait_for()
+    s.page.evaluate("window.__holdBlend = false")
+    card = s(".ch-leaf[data-card='blend']")
+    card.wait_for()
+    assert s.text(".wt-world") in card.inner_text() and "还没有写进书" in card.inner_text()
+    s.clean("聊天融合方案")
+    # 左边改来源，右边跟着变
+    s.click("[data-part='history'] button", "改来源")
+    s.click("[data-part='history'] .wt-chip", "按你的话改写")
+    s(".ch-leaf .ch-kv", "按你的话改写").get_by_text("历史").wait_for()
+    # 右边补一句，两边一起重来
+    card.locator("input").fill("冬天再长一点")
+    card.locator("button", has_text="重来").click()
+    s(".wt-said", "冬天再长一点").wait_for()
+    s.kind("地点")
+    card.locator("button", has_text="在蓝本里看").click()
+    s(".wt-plan").wait_for()
+    card.locator(".ch-opt", has_text="采纳").click()
+    s(".wt-done").wait_for()
+    assert card.count() == 0
+
+
+# ---- 聊天里问「想写什么样的世界」 ----
+
+
+def test_chat_asks_group_first_and_both_sides_follow(show):
+    s = show("world-ask")
+    opts = s(".ch-leaf .ch-opt > span:first-child")
+    assert opts.all_inner_texts() == ["水上", "行路", "经营", "城里的怪事"]
+    assert s(".ch-opt", "从零开始").is_visible()
+    s.clean("聊天问大类")
+    s.click(".ch-opt", "行路")
+    assert s.text(".wt-chip.wt-on .ui-one") == "行路"
+    assert opts.all_inner_texts() == shown_rows(s) == ["漂流船队", "剑与旅店", "长路车队", "最后的邮差"]
+    s.click(".ch-opt", "剑与旅店")
+    assert s.text(".wt-in") == "剑与旅店"
+    s.clean("聊天看一份")
+    # 左边换一份，右边跟着换
+    s.click(TEMPLATE_ROW.format("t-lane"))
+    assert "长路车队" in s.text(".ch-leaf__title--work")
+    s.click(".ch-opt", "预览全部设定")
+    s(".wp-pvbar b", "长路车队").wait_for()
+    s.click(".ch-back button", "换一个大类")
+    s.click(".wp-pvbar button", "退出预览")
+    s(".ch-fill input").fill("船队")
+    s.click(".ch-fill button")
+    assert s(".wt-top input").input_value() == "船队" and shown_rows(s)[0] == "漂流船队"
+    s.click(".ch-opt", "漂流船队")
+    s.click(".ch-opt", "使用这一份")
+    s(".wp-setname", "漂流船队").wait_for()
+    assert 'card {"key":"yes","picks":["t-fleet"]}' in s.log()
+    assert s(".ch-leaf").count() == 0
+
+
+def test_chat_skips_the_second_question_when_a_group_has_one(show):
+    s = show("world-ask-own")
+    s.click(".ch-groups .ch-opt", "我的模板")
+    assert s.text(".ch-leaf__title--work") == "雾港" == s.text(".wt-in > span")
+    assert s.text(".ch-back").strip() == "‹ 换一个大类"
+
+
+def test_chat_never_pours_out_everything(show):
+    s = show("world-ask-many")
+    assert s(".ch-groups .ch-opt").count() == 12
+    s.clean("聊天大类很多")
+    s.click(".ch-groups .ch-opt", "大类1")
+    assert s(".ch-leaf .ch-opt").count() == 6
+    s.kind("地点")
+    s.click(".ch-back button", "还有 9 份")
+    assert len(shown_rows(s)) == 15  # 左边打开模板库，还是这一类
+    s.clean("聊天一类很多")
+
+
+def test_chat_without_templates_and_tell_ai(show):
+    s = show("world-ask-none")
+    assert "暂无模板" in s.text(".ch-leaf") and s(".ch-fill").count() == 0
+    s.click(".ch-opt", "从零开始")
+    s(".ch-leaf").wait_for(state="detached")
+    assert 'card {"key":"no"}' in s.log()
+    s = show("world-ask")
+    s(".wt-top input").fill("没有这种")
+    assert "没有找到「没有这种」" in s.text(".ch-leaf")
+    s.click(".wt-none button", "告诉 AI")
+    s.page.wait_for_function(
+        "[...document.querySelectorAll('.ch textarea')].some((x) => x.value === '我想写：没有这种')"
+    )
 
 
 def test_new_kind_rename_and_delete(show):

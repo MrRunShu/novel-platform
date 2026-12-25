@@ -89,6 +89,7 @@ const JOBS = {
   rewrite: (j) => `重写第 ${j.n} 章`,
   notes: (j) => `正在按 ${j.n} 条意见修改`,
   volume: () => "正在生成卷纲",
+  blend: () => "正在出融合方案",
 };
 export function jobText(job) {
   const what = JOBS[job.kind]?.(job) || "AI 正在处理";
