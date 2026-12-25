@@ -15,6 +15,7 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     checks,
+    deduction,
     forms,
     ids,
     marks,
@@ -134,6 +135,7 @@ def _drop_card(s: Session, card: Card) -> list[str]:
     proposals.drop_for_chapters(s, chapter_ids)
     proposals.drop_candidates(s, list(card.candidate_lines), owner_card_id=card.id)
     forms.drop(s, ids.make_ref("card", card.id))
+    deduction.let_go(s, card.id)
     route.let_go(s, card.id)
     s.delete(card)
     return chapter_ids

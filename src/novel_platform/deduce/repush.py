@@ -11,22 +11,29 @@ from novel_platform.storage.models import Line, Step
 from novel_platform.storage.route import AI, Route
 
 _SPARE = 2  # 接回去的一段，最多比原来多推几步
-_BLANK_RESULT = {"done": None, "result": "", "situation": "", "situation_good": None}
+BLANK_RESULT = {"done": None, "result": "", "situation": "", "situation_good": None}
 _BLANK = {
     "event": "", "event_short": "", "choice": "", "choice_why": "", "choice_by": "", "options": [], "line_id": None,
-    **_BLANK_RESULT,
+    **BLANK_RESULT,
 }  # fmt: skip
 
 
 def onward(s: Session, card_id: str, steps: int | None = None, *, half: bool = False) -> Stretch:
-    """接着最后一步往终点推；steps 是推几步就停，不给就一直推到终点。half 是最后一步还没有结果，从它接着。"""
+    """接着最后一步往终点推。half 是最后一步还没有结果，从它接着。"""
     found = route.read(s, card_id)
+    stage_id = found.stages[-1]["id"] if found.stages else route.add_stage(s, card_id, {}, AI)
+    stretch = Stretch(stage_id=stage_id, room=0)
+    reach(stretch, found, steps, half=half)
+    return stretch
+
+
+def reach(stretch: Stretch, found: Route, steps: int | None, *, half: bool) -> None:
+    """定这一段推多远：steps 是推几步就停，不给就一直推到终点。"""
     left = MAX_STEPS - len(found.steps) + half
     if left <= 0:
         raise InvalidInput(f"这张卡已经有 {len(found.steps)} 步了，不能再往后推")
-    stage_id = found.stages[-1]["id"] if found.stages else route.add_stage(s, card_id, {}, AI)
-    limited = steps is not None and steps <= left
-    return Stretch(stage_id=stage_id, room=steps if limited else left, limited=limited)
+    stretch.limited = steps is not None and steps <= left
+    stretch.room = steps if stretch.limited else left
 
 
 def replace(s: Session, found: Route, first_id: str, rejoin_id: str, guide: str, fixing: str = "") -> Stretch:
@@ -50,9 +57,8 @@ def replace(s: Session, found: Route, first_id: str, rejoin_id: str, guide: str,
 
 def after(found: Route, step_id: str, rejoin_id: str, guide: str) -> Stretch:
     """step_id 这一步留着、要重新推结果，再从它接到 rejoin_id 或终点。"""
-    step = found.step(step_id)
-    following = found.steps[step["n"] : step["n"] + 1]
-    before_id = following[0]["id"] if following and following[0]["stage_id"] == step["stage_id"] else None
+    step, following = found.step(step_id), found.following(step_id)
+    before_id = following["id"] if following and following["stage_id"] == step["stage_id"] else None
     room = 1 + _SPARE if rejoin_id else MAX_STEPS - step["n"] + 1
     return Stretch(stage_id=step["stage_id"], before_id=before_id, rejoin_id=rejoin_id, room=room, guide=guide)
 
@@ -61,7 +67,9 @@ def mend(s: Session, p: Progress, found: Route) -> None:
     """停着的时候作者可能动过图：正在推的那一步没了就重新想；要接回的那一步没了，改接它后面的，后面也没有了就往终点推。"""
     there = {x["id"]: x for x in found.steps}
     if p.step_id not in there:
-        p.step_id, p.was, p.fork, p.redone = "", {}, False, False
+        p.next_step()
+    elif waits_for_choice(there[p.step_id]):
+        p.fork = True
     stretch = p.stretch
     if stretch is None:
         return
@@ -79,6 +87,11 @@ def mend(s: Session, p: Progress, found: Route) -> None:
     stretch.before_id = follows if same_stage else None
 
 
+def waits_for_choice(step: dict) -> bool:
+    """停在选路上的一步，或作者清空了选择的。接着推时要再问他，不能替他选了不说。"""
+    return bool(step["options"]) and not step["choice"]
+
+
 def _brought(found: Route, step: dict) -> str:
     """这一步当时登记的叫法。"""
     names = [f"{found.name(c['who'])}的{found.name(c['ref'])}" for c in step["changes"]]
@@ -93,14 +106,14 @@ def rethink(s: Session, p: Progress, step_id: str, note: str) -> None:
     route.edit_step(s, step_id, _BLANK, AI)
     setting_edit.drop_unused(s, [step_id])
     drop_lines(s, p)
-    p.note, p.redone, p.fork = note, True, False
+    p.note, p.fork, p.redone = note, False, False
 
 
 def rewrite(s: Session, p: Progress, step: dict, note: str) -> None:
     """正在推的这一步只重写结果；结果里带出来的不要了，变故带出来的留着。"""
     route.register(s, step["id"], [], [x["ref"] for x in step["new"] if x["ref"] not in p.brought])
-    route.edit_step(s, step["id"], _BLANK_RESULT, AI)
-    p.note, p.redone = note, True
+    route.edit_step(s, step["id"], BLANK_RESULT, AI)
+    p.note = note
 
 
 def drop_lines(s: Session, p: Progress) -> None:

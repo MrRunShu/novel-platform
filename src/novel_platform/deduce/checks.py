@@ -1,17 +1,17 @@
 """程序能查的十条。都只看图，不碰库、不调模型；每条返回它找到的 [Found]。
 
+第二条（用到的人和设定名单里都要有）不在这里：叫错的名字在认名字时就退回了，见 material.Material.recognise。
 第七条（每步恰好在一个阶段里，阶段连着）不用查：阶段只是夹在步中间的分界，存法保证了，见 storage.route_order。
-第十条的后一半（没点头的不入库）也在存法里：新东西带着待确认的标记，只有 ingest 收下。
+第十条的后一半（没点头的不入库）也在存法里：新东西带着待确认的标记，只有 brought.accept 收下。
 """
 
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import groupby
 
-from novel_platform.storage.route import AI, HOLD, Route
-from novel_platform.storage.setting_fields import PERSON, REJECTED
+from novel_platform.storage.route import AI, Route
+from novel_platform.storage.setting_fields import PERSON
 
-READER = "读者"
 SAME_ENDINGS = 4  # 同一种结果连着这么多步就提醒
 FLAT_STEPS = 3  # 什么都没变的步连着这么多步就提醒
 _LUCKY = ("正好", "碰巧", "幸好", "恰好", "凑巧")
@@ -30,28 +30,16 @@ def _here(step: dict, rule: str, text: str, *about: str) -> Found:
 
 
 def unfilled(route: Route) -> list[Found]:
-    """一、该填的填了没有。"""
+    """一、该填的填了没有。变故或选择是作者自己写的，不要求有没选的路。"""
     out = []
     for step in route.steps:
+        by_author = step["choice_by"] != AI or "event" in step["touched"]
         lacks = [name for name, there in (("选择", step["choice"]), ("结果", step["result"])) if not there]
         lacks += ["办成没有"] if step["done"] is None else []
-        lacks += ["没选的路"] if step["event"] and not step["options"] and step["choice_by"] == AI else []
+        lacks += ["没选的路"] if step["event"] and not step["options"] and not by_author else []
         lacks += ["新情况是好是坏"] if step["situation"] and step["situation_good"] is None else []
         if lacks:
             out.append(_here(step, "没填全", f"还缺：{'、'.join(lacks)}"))
-    return out
-
-
-def unknown(route: Route) -> list[Found]:
-    """二、用到的、说到的人和设定，名单里有没有。"""
-    out = []
-    for step in route.steps:
-        refs = [x["ref"] for x in step["uses"] if not x["ref"].startswith(HOLD)]
-        refs += [x for c in step["changes"] for x in (c["who"], c["to"]) if x and x != READER]
-        for ref in dict.fromkeys(refs):
-            if route.settings.get(ref, {"state": REJECTED})["state"] == REJECTED:
-                name = route.name(ref)
-                out.append(_here(step, "名单里没有", f"用到的「{name}」名单里没有", ref))
     return out
 
 
@@ -114,6 +102,26 @@ def overspent(route: Route) -> list[Found]:
     return out
 
 
+def mixed_units(route: Route) -> list[Found]:
+    """六的另一半：同一样东西前后按同一个单位算，不然加减出来的数是错的。"""
+    out = []
+    for step in route.steps:
+        units = {x["ref"]: x["unit"] for x in route.holdings(step["n"] - 1)}
+        for change in step["changes"]:
+            was = units.get(change["ref"])
+            if was and change["unit"] and change["unit"] != was:
+                name = route.name(change["ref"])
+                out.append(
+                    _here(
+                        step,
+                        "数对不上",
+                        f"的「{name}」一直按「{was}」算，这里写成了「{change['unit']}」",
+                        change["ref"],
+                    )
+                )
+    return out
+
+
 def monotonous(route: Route) -> list[Found]:
     """八、同一种结果连着太多次，什么都没变的步连着太多步。"""
     out = []
@@ -143,10 +151,10 @@ def not_ready(aims: dict) -> list[str]:
     return [title for key, title in (("opening", "起点"), ("endpoint", "终点"), ("pace", "节奏")) if not aims[key]]
 
 
-def refuses(route: Route, step_id: str) -> str:
-    """这一步过不过得去：有错的几条，说清哪里不对；空＝没问题。"""
-    found = [x for check in (unfilled, unknown, overspent) for x in check(route) if x.step_id == step_id]
-    return "；".join(x.text for x in found)
+def refuses(route: Route, step_id: str) -> list[str]:
+    """这一步过不过得去：说清哪里不对；空＝没问题。"""
+    found = [x for check in (unfilled, overspent, mixed_units) for x in check(route) if x.step_id == step_id]
+    return [x.text for x in found]
 
 
 def reminders(route: Route) -> list[Found]:

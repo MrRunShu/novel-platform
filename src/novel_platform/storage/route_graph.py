@@ -79,6 +79,10 @@ class Route:
             raise NotFound("找不到这一步")
         return found
 
+    def following(self, step_id: str) -> dict | None:
+        """紧跟在它后面的那一步；它是最后一步就是 None。"""
+        return next(iter(self.steps[self.step(step_id)["n"] :]), None)
+
     def holdings(self, n: int) -> list[dict]:
         """第 n 步以后（0 是这张卡开头），各人有的东西、状态、关系，和谁知道了什么：
         [{ref, who, who_name, column, name, to, unit, since, value, power, status, amount, good}]。since 是第几步变成这样的。"""

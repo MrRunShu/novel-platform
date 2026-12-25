@@ -342,7 +342,7 @@ def test_a_stage_that_is_the_only_home_of_later_steps_cannot_be_undone(story):
     with changes.recording(story.root, story.nid, who="ai") as change:
         stage = story.stage("甲")
     step = story.step(stage)
-    assert [(x["label"], x["by"]) for x in _undo(story, change)["kept"]] == [("阶段", "剧情路线图的一步「S1出事」")]
+    assert [x["reason"] for x in _undo(story, change)["kept"]] == ["第 1 步是接着这几步推的，会留在图上"]
     assert story.ids() == [step]
 
 

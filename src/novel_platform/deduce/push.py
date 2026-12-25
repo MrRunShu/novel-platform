@@ -3,6 +3,7 @@
 模型写的东西当场往库里写，写不进去（叫错名字、花了没有的钱）整个退回，把原因说给它听，让它改（ask 的重问）。
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -11,10 +12,10 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
 
-from novel_platform.deduce import answers, checks, replies, repush, review
+from novel_platform.deduce import answers, brought, checks, replies, repush, review
 from novel_platform.deduce.account import account
-from novel_platform.deduce.desk import Desk, desk
-from novel_platform.deduce.material import READER, Material, joined, section, step_text, tips
+from novel_platform.deduce.desk import Desk, desk, progress_of
+from novel_platform.deduce.material import READER, Material, joined, mentioned, section, step_text, tips
 from novel_platform.deduce.next_action import Do, Progress, next_action
 from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.jobs import Ask, Job
@@ -43,6 +44,9 @@ if TYPE_CHECKING:
 _BLOCK = "推演"
 _RETRIES = 2  # 回复不合格最多重问几次
 _LOOKS = 2  # 想一步时，最多先看几回设定、要一回意外
+# 不许没完没了地花钱：同一处同一件事做到这么多次、一口气做了这么多件还没停，就停下来说明
+_SAME_MOST = 6
+_ACTIONS_MOST = 400
 
 
 @dataclass(frozen=True)
@@ -88,20 +92,32 @@ class Push:
 
     def go(self) -> Ask | None:
         """一直干到推完（None），或要等作者（Ask）。"""
+        done = Counter()
         while True:
             self.job.check()
             now = self._read()
             action = next_action(now.route, now.p, asks=now.asks)
+            self._brake(done, action, now)
             question = self._do[action](now)
             if question or action is Do.DONE:
                 return question
+
+    def _brake(self, done: Counter, action: Do, now: _Now) -> None:
+        p, steps = now.p, len(now.route.steps)
+        where = (action, p.step_id, steps, p.stretch and p.stretch.rejoin_id, len(p.queue))
+        done[where] += 1
+        if done[where] >= _SAME_MOST:
+            n = now.step["n"] if p.step_id else steps
+            raise InvalidInput(f"推到第 {n} 步时一直在原地打转，先停下了。可以改一改这一步，再接着推")
+        if done.total() > _ACTIONS_MOST:
+            raise InvalidInput("这一次推得太久了，先停下了。看看现在的剧情，再决定要不要接着推")
 
     # ---- 读、写、调模型 ----
 
     def _read(self) -> _Now:
         with novels.session(self.root, self.novel_id) as s:
             row = deduction.row(s, self.run_id)
-            p, asks = Progress.model_validate(row.progress), row.mode == deduction.ASK
+            p, asks = progress_of(s, row), row.mode == deduction.ASK
             return _Now(route.read(s, self.card_id), p, asks, lambda: self._material(p))
 
     def _material(self, p: Progress) -> Material:
@@ -133,23 +149,28 @@ class Push:
     def _think(self, now: _Now) -> None:
         m, p = now.material, now.p
         role, found, refs = "deduce_think", "", m.recent()
-        given = f"\n变故作者定了，照用：{now.step['event']}" if p.step_id else ""
-        task = section("这一次", joined(f"想第 {m.n} 步。{m.goal()}{given}", p.note and f"上一稿不用了：{p.note}"))
+        event = now.step["event"] if p.step_id else ""
+        given = f"\n变故已经定了，照用：{event}" if event else ""
+        told = f"想第 {m.n} 步。{m.goal()}{given}"
+        missing = []
         for spent in range(_LOOKS + 1):
-            take = partial(self._take_thought, m, role == "deduce_think" and spent < _LOOKS)
+            take = partial(self._take_thought, m, role == "deduce_think" and spent < _LOOKS, event)
+            lost = missing and f"你要看的「{'、'.join(missing)}」名单上没有，照名单上的名字写，或者不看了。"
+            task = section("这一次", joined(told, p.note and f"上一稿不用了：{p.note}", lost or ""))
             user = joined(m.story(), m.now(), m.guidance(), m.look(refs), section("可以参考的写作技巧", found), task)
             thought = self._ask(role, "event", now, user, take)
             if thought.ways:
                 return
             refs += [m.names[x] for x in thought.look if x in m.names]
+            missing = [x for x in thought.look if x not in m.names]
             if thought.twist:
                 role = "deduce_twist"
                 last = m.route.steps[m.n - 2] if m.n > 1 else None
                 said = [("正在发生", step_text(last) if last else m.aims["opening"]), ("故事", m.aims["outline"])]
                 found = tips(self.novel_id, self.root, "想一件主角预料不到、又说得通的变故", *said)
 
-    def _take_thought(self, m: Material, may_defer: bool, reply: str) -> replies.Thought:
-        thought = replies.parse_thought(reply, may_defer=may_defer)
+    def _take_thought(self, m: Material, may_defer: bool, event: str, reply: str) -> replies.Thought:
+        thought = replies.parse_thought(reply, may_defer=may_defer, event=event)
         if thought.ways:
             self._keep_thought(m, thought)
         return thought
@@ -160,6 +181,8 @@ class Push:
             options = [{"text": x.text, "effect": x.effect, "why": x.why, "by": AI} for x in t.ways]
             cells = {"event": t.event, "event_short": t.short, "options": options, "line_id": self._line(d, m, t)}
             if p.step_id:
+                if d.route.step(p.step_id)["event"]:  # 已经定好的变故，模型没抄一遍也不能抹掉
+                    del cells["event"]
                 route.edit_step(d.s, p.step_id, cells, AI)
             else:
                 stretch = p.stretch
@@ -167,11 +190,12 @@ class Push:
                 p.was = stretch.dropped.pop(0) if stretch.dropped else {}
                 p.steps.append(p.step_id)
             self._bring(d.s, m, p.step_id, t.new)
-            p.fork, p.note = t.fork, ""
+            p.fork, p.note, p.heard = t.fork, "", max(p.heard, m.told)
 
     def _line(self, d: Desk, m: Material, t: replies.Thought) -> str | None:
         if not t.line or t.line in m.lines:
             return m.lines.get(t.line)
+        _not_refused(m, t.line)
         if not t.line_role:
             raise AgentOutputError(f"没有「{t.line}」这条故事线；要开新线，在「新线」里写它最终要到哪里")
         line = lines.new_line(d.s, self.novel_id, t.line, t.line_role, state=lines.PENDING)
@@ -185,7 +209,9 @@ class Push:
         for x in things:
             if x.name in m.names:
                 out[x.name] = m.names[x.name]
-            elif x.kind == replies.PERSON:
+                continue
+            _not_refused(m, x.name)
+            if x.kind == replies.PERSON:
                 out[x.name] = ids.make_ref(fields.PERSON, characters.create(s, x.name, intro=x.intro, **made))
             else:
                 kind_id = replies.KINDS[x.kind]
@@ -220,32 +246,45 @@ class Push:
             "deduce_result",
             "result",
             now,
-            joined(m.story(), m.now(), m.guidance(), m.look(m.recent()), goal, task),
+            joined(m.story(), m.now(), m.guidance(), m.look_near(now.step), goal, task),
             take,
         )
 
     def _keep_outcome(self, d: Desk, m: Material, o: replies.Outcome) -> None:
+        """写下结果和变化。有几处不对就一次全说出来：重问的次数有限。"""
         s, step_id = d.s, d.p.step_id
         good = o.good if o.situation else None
         cells = {"done": o.done, "result": o.result, "situation": o.situation, "situation_good": good}
         route.edit_step(s, step_id, cells, AI)
-        brought = self._bring(s, m, step_id, o.new)
-        names, held = m.names | brought, m.held()
-        if lost := [x for x in o.uses if x not in held and x not in names]:
-            raise AgentOutputError(
-                f"用到的「{'、'.join(lost)}」此刻手里没有。手里有：{'、'.join(held) or '什么都没有'}"
-            )
-        if lost := [x for x in o.closes if x not in m.seeds]:
-            raise AgentOutputError(f"没有这几笔伏笔：{'、'.join(lost)}。没收的在「还没收的伏笔」里，写编号")
-        now = route.read(s, self.card_id).step(step_id)
-        uses = [held.get(x) or names[x] for x in o.uses] + [x["ref"] for x in now["new"]] + _mentioned(now, names)
-        changes = [_change(x, names) for x in o.changes]
-        d.p.cleared += [x["name"] for x in route.register(s, step_id, changes, list(dict.fromkeys(uses)))]
+        new = self._bring(s, m, step_id, o.new)
+        names = m.names | new
+        step = route.read(s, self.card_id).step(step_id)
+
+        uses, unknown = m.recognise(o.uses, names)
+        no_seed = [x for x in o.closes if x not in m.seeds]
+        wrong = [f"用到的「{'、'.join(unknown)}」此刻手里没有。手里有：{m.in_hand()}"] if unknown else []
+        if no_seed:
+            wrong.append(f"没有「{'、'.join(no_seed)}」这笔伏笔。没收的在「还没收的伏笔」里，写前面的编号")
+        changes = []
+        for x in o.changes:
+            try:
+                changes.append(_change(x, names))
+            except AgentOutputError as exc:
+                wrong.append(str(exc))
+
+        uses += [x["ref"] for x in step["new"]] + mentioned(step, names)
+        try:
+            cleared = route.register(s, step_id, changes, list(dict.fromkeys(uses)))
+        except InvalidInput as exc:
+            raise AgentOutputError("；".join([*wrong, str(exc)])) from exc
+        d.p.cleared += [x["name"] for x in cleared]
         route.settle(s, [step_id])
-        seeds.set_on_step(s, step_id, o.plants, [m.seeds[x]["id"] for x in o.closes])
-        if wrong := checks.refuses(route.read(s, self.card_id), step_id):
-            raise AgentOutputError(wrong)
-        d.p.stretch.arrived, d.p.note, d.p.brought = o.arrived, "", list(brought.values())
+        seeds.set_on_step(s, step_id, o.plants, [m.seeds[x]["id"] for x in o.closes if x in m.seeds])
+        wrong += checks.refuses(route.read(s, self.card_id), step_id)
+        if wrong:
+            raise AgentOutputError("；".join(wrong))
+        p = d.p
+        p.stretch.arrived, p.note, p.brought, p.heard = o.arrived, "", list(new.values()), max(p.heard, m.told)
 
     def _review(self, now: _Now) -> None:
         self.job.progress("review", n=now.material.n)
@@ -258,22 +297,31 @@ class Push:
 
     def _join(self, now: _Now) -> None:
         rejoin_id = now.p.stretch.rejoin_id
-        affected, faults = {}, {}
+        affected, faults, short = {}, {}, []
         if rejoin_id:
             first = now.route.step(rejoin_id)["n"]
             affected = {i: why for i, why in now.route.affected().items() if now.route.step(i)["n"] >= first}
+            short = [x for x in checks.overspent(now.route) if now.route.step(x.step_id)["n"] >= first]
             self.job.progress("review", n=first)
-            faults = review.after_rejoin(self._reviewer, now.material, first, affected)
+            changed = sorted(now.route.step(i)["n"] for i in now.p.steps if i in {x["id"] for x in now.route.steps})
+            faults = review.after_rejoin(self._reviewer, now.material, first, changed, affected)
         with self._saving() as d:
             p, stretch = d.p, d.p.stretch
             for step_id, fault in faults.items():
                 _add_issue(d, step_id, "接回以后说不通", fault, p.later)
-            route.settle(d.s, [x for x in affected if x not in faults])
+            for x in short:  # 钱不够是算出来的，审核没挑也不能当它说得通
+                issue_id = issues.add(d.s, x.rule, x.text, step_id=x.step_id, about=x.about)
+                _found(d, issue_id)
+                p.later += [issue_id] if issue_id else []
+            wrong = {*faults, *(x.step_id for x in short)}
+            route.settle(d.s, [x for x in affected if x not in wrong])
             if not stretch.arrived and not stretch.limited:
                 p.short = f"还没接上第 {first} 步" if rejoin_id else f"推到第 {len(now.route.steps)} 步还没到终点"
             elif stretch.fixing:
-                p.solved.append(stretch.fixing)
-            p.ended = p.ended if rejoin_id else stretch.arrived
+                _fixed(d, first - 1 if rejoin_id else len(now.route.steps), stretch.fixing)
+            if not rejoin_id:
+                p.ended = now.route.steps[-1]["id"] if stretch.arrived else ""
+                p.endpoint = deduction.aims(d.s, self.card_id)["endpoint"]
             p.stretch, p.changed = None, True
 
     def _issue(self, now: _Now) -> Ask | None:
@@ -292,7 +340,8 @@ class Push:
 
     def _scan(self, now: _Now) -> None:
         holes, better, reminders = [], [], []
-        if now.p.whole and now.p.ended:
+        reviewed = now.p.whole and bool(now.p.ended)
+        if reviewed:
             self.job.progress("checking")
             reminders = checks.reminders(now.route)
             found = tips(
@@ -301,7 +350,9 @@ class Push:
             holes, better = review.whole(self._reviewer, now.material, found)
         with self._saving() as d:
             for x in reminders:
-                issues.add(d.s, x.rule, x.text, step_id=x.step_id, about=x.about, weak=True)
+                _found(d, issues.add(d.s, x.rule, x.text, step_id=x.step_id, about=x.about, weak=True))
+            if reviewed:
+                d.p.fixed = [x | {"checked": True} for x in d.p.fixed]
             for step_id, fault in better:
                 _add_issue(d, step_id, "可以更好", fault, None)
             for step_id, fault in holes:
@@ -313,10 +364,11 @@ class Push:
 
     def _ingest(self, now: _Now) -> Ask | None:
         with self._saving() as d:
-            things = answers.waiting(d)
+            things = brought.waiting(d)
             if things and now.asks:
                 return answers.ask_ingest(d, things)
-            answers.ingest(d, things)
+            for x in things:
+                brought.accept(d, x["ref"])
             d.p.ingested = True
         return None
 
@@ -343,7 +395,7 @@ class Push:
                 deduction.set_recap(d.s, self.card_id, f"{told.short}\n\n{told.whole}")
                 d.p.told = True
 
-        self._ask("deduce_recap", "writing", now, now.material.story(), take)
+        self._ask("deduce_recap", "writing", now, now.material.whole(), take)
 
     def _done(self, now: _Now) -> None:
         with self._saving() as d:
@@ -355,13 +407,15 @@ def _redo(d: Desk, now: _Now, faults: dict[str, replies.Fault]) -> bool:
     step = now.step
     said = {k: f"「{x.quote}」{x.why}{'。' + x.fix if x.fix else ''}" for k, x in faults.items()}
     by_author = step["choice_by"] == USER or "event" in step["touched"]
+    wrong = [said[k] for k in ("结果", "规矩") if k in said]
     if not by_author and ("选择" in said or ("变故" in said and not now.asks)):
         repush.rethink(d.s, d.p, step["id"], "；".join(said.values()))
-        return True
-    if "结果" in said:
-        repush.rewrite(d.s, d.p, step, said["结果"])
-        return True
-    return False
+    elif wrong:
+        repush.rewrite(d.s, d.p, step, "；".join(wrong))
+    else:
+        return False
+    d.p.redone = True
+    return True
 
 
 def _close(d: Desk, step: dict, faults: dict[str, replies.Fault]) -> None:
@@ -369,9 +423,9 @@ def _close(d: Desk, step: dict, faults: dict[str, replies.Fault]) -> None:
     p, stretch = d.p, d.p.stretch
     if natural := faults.get("变故"):
         route.edit_step(d.s, step["id"], {"natural": natural.why}, AI)
-    for key in ("选择", "结果"):
+    for key, kind in (("选择", "选择对不上"), ("结果", "结果对不上"), ("规矩", "违反了规矩")):
         if key in faults:
-            _add_issue(d, step["id"], f"{key}对不上", faults[key], p.later)
+            _add_issue(d, step["id"], kind, faults[key], p.later)
     if goal := faults.get("终点"):
         stretch.arrived, p.note = False, f"还没到：{goal.why}"
     if p.was.get("choice") and p.was["choice"] not in [step["choice"], *(x["text"] for x in step["options"])]:
@@ -379,7 +433,7 @@ def _close(d: Desk, step: dict, faults: dict[str, replies.Fault]) -> None:
         why = f"原来的变故：{p.was['event']}" if p.was["event"] else old["why"]
         route.edit_step(d.s, step["id"], {"options": [*step["options"], old | {"why": why}]}, AI)
     stretch.room -= 1
-    p.step_id, p.was, p.fork, p.redone = "", {}, False, False
+    p.next_step()
 
 
 def _add_issue(d: Desk, step_id: str, kind: str, fault: replies.Fault, queue: list | None, about=()) -> None:
@@ -387,21 +441,34 @@ def _add_issue(d: Desk, step_id: str, kind: str, fault: replies.Fault, queue: li
     given = {"suggestion": fault.fix, "quote": fault.quote, "about": list(about)}
     weak = queue is None and not about
     issue_id = issues.add(d.s, kind, fault.why, step_id=step_id, weak=weak, **given)
+    _found(d, issue_id)
     if issue_id and queue is not None:
         queue.append(issue_id)
 
 
-def _mentioned(step: dict, names: dict[str, str]) -> list[str]:
-    """这一步的文字里提到的人和设定：模型不用另外报，漏不掉。一个字的名字太容易误中，不认。"""
-    text = "".join(step[k] for k in ("event", "choice", "result", "situation"))
-    return [ref for name, ref in names.items() if len(name) > 1 and name in text]
+def _found(d: Desk, issue_id: str | None) -> None:
+    if issue_id and issue_id not in d.p.found:
+        d.p.found.append(issue_id)
+
+
+def _fixed(d: Desk, n: int, text: str) -> None:
+    """记下第 n 步因为这个问题重推过。同一处同一句话修了两回，只算一处。"""
+    d.p.fixed = [x for x in d.p.fixed if (x["n"], x["text"]) != (n, text)]
+    d.p.fixed.append({"n": n, "text": text, "checked": False})
+
+
+def _not_refused(m: Material, name: str) -> None:
+    if name in m.refused:
+        raise AgentOutputError(f"作者说过不要「{name}」，换一个")
 
 
 def _change(x: replies.Change, names: dict[str, str]) -> dict:
     """模型写的一条变化，换成 route.register 要的样子。"""
 
     def ref_of(name: str) -> str:
-        if not names.get(name, "").startswith(f"{fields.PERSON}:"):
+        if name in names and not names[name].startswith(f"{fields.PERSON}:"):
+            raise AgentOutputError(f"「{name}」不是人物；地方、势力的变化写进「新情况」")
+        if name not in names:
             raise AgentOutputError(f"没有「{name}」这个人物；新出场的先写进「新东西」")
         return names[name]
 

@@ -4,7 +4,7 @@
 接着是步，一步一行，写了就不变。最后（now）是这时候才有的：冒出来的新东西、各人手里的、没收的伏笔、作者中途的话。
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +32,7 @@ from novel_platform.storage.timeline import Moment, Timeline
 
 READER = "读者"
 _WHOLE_KINDS = (kinds.PREMISE, kinds.LAW)  # 这两类每次都给全文，别的只给名单
+_IN_HAND = (fields.ABILITY, fields.STATE, fields.RESOURCE)
 _MAIN_TIERS = ("主角", "主要人物")
 _RECENT = 2  # 最近几步用到的设定给全文
 _TIPS = 3  # 每次最多带几份写作技巧
@@ -104,6 +105,12 @@ def volume_text(s: Session, volume_id: str | None) -> str:
     return "\n".join(f"{title}：{cells[key]['text']}" for key, title in _VOLUME_SAYS.items() if cells[key]["text"])
 
 
+_PACE_MEANS = {
+    "轻松": "麻烦来得缓，多半靠巧劲或闹笑话过去，输了也不伤筋动骨",
+    "紧张": "一件逼着一件，不给他喘气，每过一关都要付出点什么",
+}
+
+
 def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:
     """搜写作技巧。没启用、没搜到是空串，照常往下干。"""
     genres = novels.get_meta(root, novel_id)["genres"]
@@ -125,7 +132,8 @@ class Material:
         self.lines = {x["name"]: x["id"] for x in listed if x["state"] in ("", lines.PENDING)}
         self.names = self._name_things()
         self._born, self._said, self._stretch = born, said, p.stretch
-        self._refused = setting_edit.rejected(s)
+        self.told = len(said)  # 作者中途的话，这份材料里有几句
+        self.refused = list(dict.fromkeys([*(x["name"] for x in setting_edit.rejected(s)), *p.refused]))
         self._open_lines = open_lines(listed, p.lines)
         self.n = self._at(p)  # 正在推第几步
         so_far = [x["id"] for x in found.steps[: self.n - 1]]
@@ -148,7 +156,7 @@ class Material:
             ("讲什么", a["outline"]),
             ("从哪里开始", a["opening"]),
             ("到哪里结束", a["endpoint"]),
-            ("节奏", a["pace"]),
+            ("节奏", a["pace"] and f"{a['pace']}。{_PACE_MEANS[a['pace']]}"),
         )
         return "\n".join([f"「{a['name']}」", *(f"{title}：{text}" for title, text in told if text)])
 
@@ -162,15 +170,21 @@ class Material:
             out.setdefault(name, x["ref"])
         return out
 
-    def held(self) -> dict[str, str]:
-        """这一步之前各人手里的 {叫法: 引用}：只有一个人有就能只写名字，也都能写成「谁的什么」。"""
-        out, twice = {}, set()
-        for h in self.route.holdings(self.n - 1):
-            name = self.route.name(h["ref"])
-            out[f"{h['who_name']}的{name}"] = h["ref"]
-            twice |= {name} & out.keys()
-            out[name] = h["ref"]
-        return {k: v for k, v in out.items() if k not in twice}
+    def recognise(self, called: list[str], names: dict[str, str]) -> tuple[list[str], list[str]]:
+        """「用到」里写的叫法是哪几样：([引用], [认不出的叫法])。手里的东西只有一个人有时能只写名字，也都能写成「谁的什么」。"""
+        held = self._held()
+        times = Counter(x["name"] for x in held)
+        refs = {x["name"]: x["ref"] for x in held if times[x["name"]] == 1} | {_whose(x): x["ref"] for x in held}
+        found = {x: refs.get(x) or names.get(x) for x in called}
+        return [ref for ref in found.values() if ref], [x for x, ref in found.items() if not ref]
+
+    def in_hand(self) -> str:
+        """这时手里有什么，说给叫错名字的模型听。"""
+        return "、".join(map(_whose, self._held())) or "什么都没有"
+
+    def _held(self) -> list[dict]:
+        """这一步之前各人手里的。谁知道什么、和谁什么关系不算手里的。"""
+        return [h for h in self.route.holdings(self.n - 1) if h["column"] in _IN_HAND]
 
     # ---- 给模型看的 ----
 
@@ -178,6 +192,16 @@ class Material:
         """这几样的全文，开头已经给过全文的不重复。"""
         wanted = [x for x in refs if not self._in_full(x)]
         return section("要用到的人和设定，全文", self._world.settings.text(wanted))
+
+    def look_near(self, step: dict) -> str:
+        """写这一步的结果、审这一步时要看全文的：它自己提到的，和最近几步用到的。"""
+        return self.look(list(dict.fromkeys([*mentioned(step, self.names), *self.recent()])))
+
+    def whole(self) -> str:
+        """推完以后的整张图：审整张图、审接回、写梗概都看它。"""
+        everything = [ref for step in self.route.steps for ref in mentioned(step, self.names)]
+        last = len(self.route.steps)
+        return joined(self.story(upto=last), self.now(after=last), self.look(list(dict.fromkeys(everything))))
 
     def recent(self) -> list[str]:
         """最近几步用到的设定。"""
@@ -212,9 +236,11 @@ class Material:
         """第 after 步以后（不给就是正在推的这一步之前）的此刻。"""
         after = self.n - 1 if after is None else after
         new = [x for x in self._world.settings.roster() if x["ref"] in self._born]
-        told = [f"- {x['name']}（{x['kind']}）：{x['line']}" for x in new]
+        rules = [x["ref"] for x in self._world.settings.entries if x["kind_id"] in _WHOLE_KINDS]
+        told = [f"- {x['name']}（{x['kind']}）：{x['line']}" for x in new if x["ref"] not in rules]
         return joined(
             self._open_lines,
+            section("这张卡里新立的规矩", self._world.settings.text([x for x in rules if x in self._born])),
             section("这张卡里新冒出来的", "\n".join(told)),
             section("此刻各人手里有什么、知道什么", _holdings(self.route.holdings(after), self.route)),
         )
@@ -224,7 +250,7 @@ class Material:
         s = self._stretch or Stretch(stage_id="", room=0)
         return joined(
             section("还没收的伏笔", "\n".join(f"- {code} {x['what']}" for code, x in self.seeds.items())),
-            section("作者不要的东西，别再提", "、".join(x["name"] for x in self._refused)),
+            section("作者不要的东西，别再提", "、".join(self.refused)),
             section("作者中途说的话，照着做", "\n".join(f"- 推到第 {x['n']} 步时说：{x['text']}" for x in self._said)),
             section("为什么重推这一段", s.guide),
             section(
@@ -236,8 +262,47 @@ class Material:
         """这一段推到哪算到了。"""
         if self._rejoins():
             step = self.route.step(self._stretch.rejoin_id)
-            return f"要接上后面定好的这一步：{step['event'] or step['choice']}。它的前提都有了，就算到了。"
+            needed = _needed(self.route, step["n"])
+            needs = f"后面还要用到：{'、'.join(needed)}，别弄没了。" if needed else ""
+            return f"要接上后面定好的这一步：{step['event'] or step['choice']}。它的前提都有了，就算到了。{needs}"
         return f"要走到：{self.aims['endpoint']}"
+
+
+def mentioned(step: dict, names: dict[str, str]) -> list[str]:
+    """这一步的文字里提到的人和设定：模型不用另外报，漏不掉。一个字的名字太容易误中，不认。"""
+    text = "".join(step[k] for k in ("event", "choice", "result", "situation"))
+    return [ref for name, ref in names.items() if len(name) > 1 and name in text]
+
+
+def _whose(held: dict) -> str:
+    return f"{held['who_name']}的{held['name']}"
+
+
+def _needed(found: route.Route, first: int) -> list[str]:
+    """第 first 步起的那几步，要靠那之前手里就有的哪些东西，各要多少。"""
+    need, balance, gained = {}, Counter(), set()
+    for step in found.steps[first - 1 :]:
+        for ref in (x["ref"] for x in step["uses"]):
+            if ref.startswith(route.HOLD) and ref not in gained:
+                need.setdefault(ref, 0)
+        for change in step["changes"]:
+            ref = change["ref"]
+            balance[ref] += change["delta"] or 0
+            if ref in need:
+                need[ref] = max(need[ref], -balance[ref])
+            else:
+                gained.add(ref)
+    units = {c["ref"]: c["unit"] for step in found.steps for c in step["changes"]}
+    units |= {h["ref"]: h["unit"] for h in found.holdings(first - 1)}
+    out = []
+    for ref, amount in need.items():
+        who, column, _ = ref.removeprefix(route.HOLD).split("/", 2)
+        if column in _IN_HAND:
+            out.append(
+                f"{found.name(who)}的{found.name(ref)}"
+                + (f" {amount:g} {units.get(ref, '')}".rstrip() if amount else "")
+            )
+    return out
 
 
 def _holdings(held: list[dict], found: route.Route) -> str:

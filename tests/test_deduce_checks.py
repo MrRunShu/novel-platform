@@ -9,11 +9,10 @@ from novel_platform.deduce.next_action import MAX_ROUNDS, Do, Progress, Stretch,
 from novel_platform.storage import route
 from novel_platform.storage.route import Route
 
-HERO, FRIEND, KNIFE = "person:hero", "person:friend", "entry:knife"
+HERO, KNIFE = "person:hero", "entry:knife"
 COINS = route.hold_ref(HERO, "资源", "银币")
 SETTINGS = {
     HERO: {"name": "岑野", "state": "", "hinders": False, "from_step": "", "elsewhere": False},
-    FRIEND: {"name": "周砚", "state": "rejected", "hinders": False, "from_step": "", "elsewhere": False},
     KNIFE: {"name": "断刀", "state": "pending", "hinders": False, "from_step": "s1", "elsewhere": False},
 }
 
@@ -27,7 +26,7 @@ def step(**cells) -> dict:
     usual = {
         "event": "桥断了", "choice": "绕路", "choice_by": "ai", "options": [{"text": "硬闯"}], "done": True,
         "result": "到了", "situation": "", "situation_good": None, "uses": [], "leans": [], "new": [], "changes": [],
-        "plants": [], "closes": [], "follows": [], "line_id": None,
+        "plants": [], "closes": [], "follows": [], "line_id": None, "touched": [],
     }  # fmt: skip
     return usual | cells
 
@@ -46,10 +45,13 @@ FLAT = step(event="", options=[])
 GOOD = step(situation="有人搭话", situation_good=True)
 
 CASES = {
-    "一 没填全": (checks.unfilled, [step(options=[])], [step(), FLAT, step(options=[], choice_by="user")]),
+    "一 没填全": (
+        checks.unfilled,
+        [step(options=[])],
+        [step(), FLAT, step(options=[], choice_by="user"), step(options=[], touched=["event"])],
+    ),
     "一 没有结果": (checks.unfilled, [step(done=None, result="")], [step()]),
     "一 新情况没说好坏": (checks.unfilled, [step(situation="天黑了")], [GOOD]),
-    "二 名单里没有": (checks.unknown, [step(**using(FRIEND))], [step(**using(HERO))]),
     "三 后面没用上": (checks.unused, [step(**BORN), step()], [step(**BORN), step(**using(KNIFE))]),
     "四 前面没见过": (
         checks.sudden,
@@ -60,6 +62,11 @@ CASES = {
         checks.overspent,
         [step(changes=[coins(-20)]), step(changes=[coins(-20)])],
         [step(changes=[coins(-20)]), step(changes=[coins(15), coins(-20)])],
+    ),
+    "六 单位不一样": (
+        checks.mixed_units,
+        [step(changes=[coins(-3) | {"unit": "箱"}])],
+        [step(changes=[coins(-3)]), step(changes=[coins(-3) | {"unit": ""}])],
     ),
     "八 太像": (checks.monotonous, [GOOD] * 4, [GOOD, GOOD, step(done=False), GOOD]),
     "八 太平": (checks.monotonous, [FLAT] * 3, [FLAT, FLAT, GOOD, FLAT]),
@@ -121,12 +128,14 @@ def at(step_cells: dict | None = None, *, asks=True, **progress) -> Do:
 
 def test_what_comes_next_inside_a_stretch():
     going = {"stretch": Stretch(stage_id="g", room=3)}
-    blank = {"choice": "", "done": None, "result": ""}
+    blank = {"choice": "", "done": None, "result": "", "options": [{"text": "硬闯"}, {"text": "等"}]}
     rule = {"new": [{"ref": KNIFE, "name": "禁令", "pending": True, "hinders": True}]}
     assert at(**going) is Do.THINK
     assert at(blank | {"options": []}, **going) is Do.THINK  # 作者只写了变故
     assert at(blank, **going) is Do.CHOOSE
     assert at(blank | rule, **going) is Do.APPROVE
+    assert at(blank | rule, fork=True, **going) is Do.CHOOSE  # 有路要选，合成一问
+    assert at(blank | {"options": [{"text": "只剩一条"}]}, **going) is Do.THINK
     assert at(blank | rule, asks=False, **going) is Do.CHOOSE
     assert at(blank | {"line_id": "l1"}, lines=["l1"], **going) is Do.APPROVE
     assert at({"done": None}, **going) is Do.RESULT
@@ -139,7 +148,7 @@ def test_what_comes_next_after_a_stretch():
     assert at(queue=["i1"], changed=True) is Do.ISSUE
     assert at(changed=True) is Do.SCAN
     assert at(changed=True, round=MAX_ROUNDS) is Do.INGEST
-    assert at(ingested=True, fresh=[KNIFE], ended=True) is Do.CLASH
-    assert at(ingested=True, ended=True) is Do.RECAP
-    assert at(ingested=True, ended=True, told=True) is Do.DONE
+    assert at(ingested=True, fresh=[KNIFE], ended="s1") is Do.CLASH
+    assert at(ingested=True, ended="s1") is Do.RECAP
+    assert at(ingested=True, ended="s1", told=True) is Do.DONE
     assert at(ingested=True) is Do.DONE

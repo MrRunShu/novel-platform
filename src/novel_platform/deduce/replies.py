@@ -2,10 +2,10 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.parsing import extract_json
 from novel_platform.storage import kinds
 
 Said = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -106,14 +106,29 @@ class Idea(Reply):
 
 def parse(shape: type[Reply], reply: str | dict) -> Reply:
     """reply 是模型的原文，或已经取出来的一条。"""
-    return validate(shape, extract_json(reply) if isinstance(reply, str) else reply, "回复")
+    data = extract_json(reply) if isinstance(reply, str) else reply
+    try:
+        return shape.model_validate(data)
+    except ValidationError as exc:
+        raise AgentOutputError("；".join(map(_told, exc.errors()))) from exc
 
 
-def parse_thought(reply: str, *, may_defer: bool) -> Thought:
-    """may_defer 是还能不能先不写、只说要看什么或要人帮着想。"""
+def _told(err: dict) -> str:
+    """一处错，写成照着就能改的话：「变化」第 1 条的「栏」只能是能力、状态、资源、关系、知道。"""
+    place = "的".join(f"第 {x + 1} 条" if isinstance(x, int) else f"「{x}」" for x in err["loc"]) or "回复"
+    if err["type"] == "literal_error":
+        return f"{place}只能是{err['ctx']['expected'].replace(' or ', '、').replace(', ', '、')}".replace("'", "")
+    wanted = {"missing": "没有写", "list_type": "要写成列表", "model_type": "要写成例子里那样的一组"}
+    wanted |= {"float_parsing": "要写成数字", "bool_parsing": "只能是 true 或 false", "string_too_short": "是空的"}
+    wanted |= {"string_too_long": "太长", "string_pattern_mismatch": "里不能有「/」「:」和换行"}
+    return place + wanted.get(err["type"], "格式不对")
+
+
+def parse_thought(reply: str, *, may_defer: bool, event: str = "") -> Thought:
+    """may_defer 是还能不能先不写、只说要看什么或要人帮着想。event 是作者定好的变故，模型不必再抄一遍。"""
     found = parse(Thought, reply)
     if found.ways:
-        if found.event and len(found.ways) < 2:
+        if (found.event or event) and len(found.ways) < 2:
             raise AgentOutputError("有变故时，怎么办要写 2～3 条")
         return found
     if may_defer and (found.twist or found.look):

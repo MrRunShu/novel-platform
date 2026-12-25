@@ -1,6 +1,7 @@
 """审核 agent：干净的上下文，只看材料和推出来的结果，看不到推演是怎么想的。只挑问题，不改。
 
-每条意见都要指到哪一步、哪几个字：引的原话对不上就重问一次，还对不上的那条丢掉。
+每条意见都要指到哪一步、哪几个字：引的原话对不上就重问一次。还对不上的，整张图的留下、只是不带原话（漏洞本身可能是真的）；
+审一步的丢掉：为它重写一步不值得。
 """
 
 from collections.abc import Callable
@@ -18,25 +19,31 @@ _BLOCK = "推演审核"
 
 
 def one_step(model: BaseChatModel, m: Material, *, arrived: bool) -> dict[str, Fault]:
-    """刚推出来的一步 {哪一问: 意见}：变故、选择、结果，说到了的另有终点。"""
+    """刚推出来的一步 {哪一问: 意见}：变故、选择、结果、规矩，说到了的另有终点。"""
     step = m.route.steps[m.n - 1]
     claim = f"它说到这里就到了。{m.goal()}" if arrived else ""
-    user = joined(m.story(), m.now(), section("要看的这一步", numbered(step)), section("终点", claim))
-    asked = {"变故", "选择", "结果", *(["终点"] if arrived else [])}
+    user = joined(
+        m.story(), m.now(), m.look_near(step), section("要看的这一步", numbered(step)), section("终点", claim)
+    )
+    asked = {"变故", "选择", "结果", "规矩", *(["终点"] if arrived else [])}
 
     def read(reply: str, strict: bool) -> dict[str, Fault]:
-        faults = _faults(reply, "问题", lambda x: step_text(step), strict)
+        faults = [x for x in _faults(reply, "问题", lambda x: step_text(step), strict) if x.quote]
         return {x.about: x for x in faults if x.about in asked}
 
     return _ask(model, "review_step", user, read)
 
 
-def after_rejoin(model: BaseChatModel, m: Material, first: int, affected: dict[str, list[str]]) -> dict[str, Fault]:
-    """换过中间一段以后，从第 first 步起说不通的 {步 id: 意见}。affected 是程序找到的线索 {步 id: [原因]}。"""
+def after_rejoin(
+    model: BaseChatModel, m: Material, first: int, changed: list[int], affected: dict[str, list[str]]
+) -> dict[str, Fault]:
+    """换过中间一段以后，从第 first 步起说不通的 {步 id: 意见}。changed 是换过第几步，affected 是程序找到的线索 {步 id: [原因]}。"""
     clues = [f"- 第 {x['n']} 步：{'；'.join(affected[x['id']])}" for x in m.route.steps if x["id"] in affected]
     user = joined(
-        m.story(upto=len(m.route.steps)),
-        section("要看的", f"第 {first} 步到第 {len(m.route.steps)} 步。前面有几步刚换过。"),
+        m.whole(),
+        section(
+            "要看的", f"第 {first} 步到第 {len(m.route.steps)} 步。刚换过的是第 {'、'.join(map(str, changed))} 步。"
+        ),
         section("程序对出来的变化", "\n".join(clues)),
     )
 
@@ -48,7 +55,7 @@ def after_rejoin(model: BaseChatModel, m: Material, first: int, affected: dict[s
 
 def whole(model: BaseChatModel, m: Material, tips: str) -> tuple[list[tuple[str, Fault]], list[tuple[str, Fault]]]:
     """整张图 (漏洞, 可以更好的)，每条是 (步 id, 意见)。tips 是搜来的写作技巧，只给第二份用。"""
-    user = joined(m.story(upto=len(m.route.steps)), section("找「可以更好」时可以参考的写作技巧", tips))
+    user = joined(m.whole(), section("找「可以更好」时可以参考的写作技巧", tips))
 
     def read(reply: str, strict: bool):
         holes, better = (_on_steps(m, reply, key, strict) for key in ("漏洞", "可以更好"))
@@ -93,10 +100,13 @@ def _faults(reply: str, key: str, text_of: Callable[[Fault], str], strict: bool)
         except AgentOutputError as exc:
             wrong.append(str(exc))
             continue
-        if bare(fault.quote) in bare(text_of(fault)):
+        text = text_of(fault)
+        if bare(fault.quote) in bare(text):
             out.append(fault)
-        else:
-            wrong.append(f"「{fault.quote}」不是那一步里的字，原话要逐字照抄，步号要写对")
+            continue
+        wrong.append(f"「{fault.quote}」不是那一步里的字，原话要逐字照抄，步号要写对")
+        if text:
+            out.append(fault.model_copy(update={"quote": ""}))
     if wrong and strict:
         raise AgentOutputError("；".join(wrong))
     return out

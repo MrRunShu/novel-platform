@@ -38,8 +38,9 @@ from novel_platform.storage.route_order import column_of, columns, keep_stage_or
 
 __all__ = [
     "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "bare", "choose", "confirm_stage", "cut", "delete_stage",
-    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "merge", "read", "read_drafts", "register",
-    "rename_hold", "set_chapters", "set_range", "settle", "split", "steady", "volume_routes",
+    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "merge", "numbered", "read", "read_drafts",
+    "register", "rename_hold", "set_chapters", "set_range", "settle", "split", "steady", "tell_what_stays",
+    "volume_routes",
 ]  # fmt: skip
 
 _LISTED = 30  # 报错时最多列出手里多少样东西
@@ -64,7 +65,7 @@ def _stage_row(s: Session, stage_id: str) -> Stage:
 
 
 def _put(row: Stage | Step, cells: dict, by: str) -> dict:
-    """写进行里，返回真的变了的几格 {格子: 原来的}。作者写过的格子，AI 不覆盖。"""
+    """写进行里，返回真的变了的几格 {格子: 原来的}。作者写过的格子，AI 不覆盖；步上他清空了的等于没写过，AI 照样填。"""
     if by == AI:
         cells = {k: v for k, v in cells.items() if k not in row.touched}
     changed = {k: getattr(row, k) for k, v in cells.items() if getattr(row, k) != v}
@@ -72,6 +73,8 @@ def _put(row: Stage | Step, cells: dict, by: str) -> dict:
         setattr(row, cell, cells[cell])
     if by == USER:
         row.touched = list(dict.fromkeys([*row.touched, *changed]))
+        if isinstance(row, Step):
+            row.touched = [k for k in row.touched if getattr(row, k) not in ("", None, [])]
     return changed
 
 
@@ -152,7 +155,7 @@ def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: b
     before = _outcome(step)
     changed = _put(step, _check_step(s, cells), by)
     if "choice" in changed and "choice_by" not in cells:
-        step.choice_by = by
+        step.choice_by = by if step.choice else ""
     if wording_only:
         steps = column_of(s, step).steps
         following = steps[steps.index(step) + 1 :][:1]
@@ -579,6 +582,24 @@ def set_chapters(s: Session, card_id: str, steps_of: dict[str, list[str]]) -> No
 
 
 # ---- 删卡 ----
+
+
+def numbered(s: Session, stage_ids: list[str]) -> dict[str, dict[str, int]]:
+    """这几个阶段各在的那张卡，每一步是第几步 {阶段 id: {步 id: 第几步}}。撤销之前先记下，给 tell_what_stays 用。"""
+    cards = {x.id: x.card_id for x in s.scalars(select(Stage).where(Stage.id.in_(stage_ids)))}
+    steps = {card_id: {x["id"]: x["n"] for x in read(s, card_id).steps} for card_id in set(cards.values())}
+    return {stage_id: steps[card_id] for stage_id, card_id in cards.items()}
+
+
+def tell_what_stays(s: Session, kept: list[dict], before: dict[str, dict[str, int]]) -> None:
+    """撤销的清单里，阶段因为后来又接着推了几步而留下的：说清留下的是第几步，「阶段下面还挂着东西」作者看不懂。"""
+    for item in kept:
+        steps = before.get(item["key"].get("id"), {}) if item["table"] == "stages" and item["column"] is None else {}
+        left = [steps[i] for i in s.scalars(select(Step.id).where(Step.id.in_(steps)))]
+        if left:
+            item.pop("by", None)
+            which = f"第 {min(left)}～{max(left)} 步" if len(left) > 1 else f"第 {left[0]} 步"
+            item |= {"label": "剧情路线图", "name": "", "reason": f"{which}是接着这几步推的，会留在图上"}
 
 
 def let_go(s: Session, card_id: str) -> None:

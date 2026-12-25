@@ -34,10 +34,12 @@ class Progress(BaseModel):
     was: dict = {}  # 这一步顶替的原来那一步走过的选择，定下来时留进没选的路（形状见 route.cut）
     redone: bool = False  # 这一步已经照审核的意见重来过一次
     asking: dict | None = None  # 停下来问的是什么 {about, ref, form_id, ask_id}
-    lines: list[str] = []  # 这次提出来、还没点头的新线
+    lines: list[str] = []  # 这张卡里提出来、还没点头的新线；读出来时已经去掉作者在别处处理过的（desk.progress_of）
+    refused: list[str] = []  # 作者说过不要的叫什么
 
     whole: bool = True  # 推的是整张卡；只改中间一段的不审整张图
-    ended: bool = False  # 到终点了
+    ended: str = ""  # 到了终点的那一步；空＝还没到
+    endpoint: str = ""  # 那时的终点写的是什么
     changed: bool = False  # 推完了一段，还没有查过
     round: int = 0  # 查过几轮
     later: list[str] = []  # 下一轮要处理的问题
@@ -49,10 +51,16 @@ class Progress(BaseModel):
     # 写交代用的
     steps: list[str] = []  # 这次推出来的步
     picked: list[str] = []  # 替作者选了走向的步
-    solved: list[str] = []
+    fixed: list[dict] = []  # 有问题重推过的 [{n, text, checked 后来有没有再审过整张图}]
+    found: list[str] = []  # 这次记下的问题
+    heard: int = 0  # 作者中途说的话，模型读到第几句了
     kept: list[str] = []  # 收进来的东西叫什么
     cleared: list[str] = []  # 提过、后来用不上拿掉了的
     short: str = ""  # 没推到该到的地方
+
+    def next_step(self) -> None:
+        """正在推的这一步放下，该想下一步了。"""
+        self.step_id, self.was, self.fork, self.redone = "", {}, False, False
 
 
 class Do(Enum):
@@ -90,14 +98,13 @@ def _in_stretch(route: Route, p: Progress, asks: bool) -> Do:
         return Do.JOIN if p.stretch.arrived or p.stretch.room <= 0 else Do.THINK
     step = route.step(p.step_id)
     if not step["choice"]:
-        if asks and to_approve(step, p):
+        if asks and not p.fork and to_approve(step, p):  # 有路要选的，和选路合成一问
             return Do.APPROVE
-        return Do.CHOOSE if step["options"] else Do.THINK
+        return Do.CHOOSE if len(step["options"]) > bool(step["event"]) else Do.THINK  # 有变故的至少要有两条路可选
     return Do.RESULT if step["done"] is None else Do.REVIEW
 
 
-def to_approve(step: dict, p: Progress) -> list[dict]:
-    """这一步带出来的、要作者先点头的 [{ref, name}]：会拦住主角的规矩，新线（名字由调用方查）。"""
-    rules = [{"ref": x["ref"], "name": x["name"]} for x in step["new"] if x["pending"] and x["hinders"]]
-    line = [{"ref": f"line:{step['line_id']}", "name": ""}] if step["line_id"] in p.lines else []
-    return rules + line
+def to_approve(step: dict, p: Progress) -> list[str]:
+    """这一步带出来、要作者先点头的：会拦住主角的规矩，新线。返回引用。"""
+    rules = [x["ref"] for x in step["new"] if x["pending"] and x["hinders"]]
+    return rules + ([f"line:{step['line_id']}"] if step["line_id"] in p.lines else [])

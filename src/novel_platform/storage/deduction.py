@@ -4,9 +4,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import cardstore, checks, mdsections
+from novel_platform.storage import cardstore, checks, lines, mdsections
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Card, Deduction
+from novel_platform.storage.models import Card, Deduction, Line, Step
 
 ASK, AUTO = MODES = ("ask", "auto")
 PACES = ("轻松", "紧张")
@@ -57,10 +57,20 @@ def row(s: Session, run_id: str) -> Deduction:
     return s.get_one(Deduction, run_id)
 
 
-def latest(s: Session, card_id: str) -> Deduction | None:
+def runs(s: Session, card_id: str) -> list[Deduction]:
+    """这张卡推演过的每一次，新的在前，撤掉的也在内。"""
     cardstore.card_row(s, card_id)
     mine = select(Deduction).where(Deduction.card_id == card_id)
-    return s.scalar(mine.order_by(Deduction.created.desc()).limit(1))
+    return list(s.scalars(mine.order_by(Deduction.created.desc())))
+
+
+def let_go(s: Session, card_id: str) -> None:
+    """这张卡马上要被删：它带出来、还没点头的新线跟着没；别的卡的步也在用的留着。"""
+    proposed = {x for run in runs(s, card_id) for x in run.progress["lines"]}
+    elsewhere = select(Step.line_id).where(Step.card_id != card_id, Step.line_id.is_not(None))
+    for line in s.scalars(select(Line).where(Line.id.in_(proposed), Line.state == lines.PENDING)):
+        if line.id not in set(s.scalars(elsewhere)):
+            s.delete(line)
 
 
 def earlier_cards(s: Session, card_ids: list[str]) -> list[dict]:

@@ -122,7 +122,7 @@ def act_on_issue(novel_id: str, issue_id: str, body: IssueIn, svc: Svc):
     """解决是重新推演那一步，回 {job}；留作故事线、忽略当场做完，回 {change_id}。"""
     if body.key == "fix":
         return {"job": deduce.solve(svc, novel_id, issue_id, mode=body.mode, wish=body.text)}
-    return {"change_id": deduce.settle_issue(svc.root, novel_id, issue_id, body.key)}
+    return {"change_id": deduce.settle_issue(svc.root, novel_id, issue_id, body.key, body.text)}
 
 
 @router.post("/card-ideas")

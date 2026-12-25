@@ -188,9 +188,10 @@ def let_go_steps(s: Session, step_ids: list[str]) -> None:
 
 
 def open_for(s: Session, card_id: str, step_ids: list[str]) -> list[dict]:
-    """这张卡推到这里还没收的伏笔 [{id, what}]，先埋的在前：正文里埋下的、别的卡打算埋的，和 step_ids（到现在为止的步）埋的。"""
+    """这张卡推到这里还没收的伏笔 [{id, what}]，先埋的在前：正文里埋下的、别的卡打算埋的，和 step_ids（到现在为止的步）埋的。
+    后面定好的步会收的不在内：在这里收掉，那一步就没得收了。"""
     later = select(Step.id).where(Step.card_id == card_id, Step.id.not_in(step_ids))
-    rows = select(Seed).where(Seed.close_step_id.is_(None) | Seed.close_step_id.in_(later)).order_by(Seed.created)
+    rows = select(Seed).where(Seed.close_step_id.is_(None)).order_by(Seed.created)
     closed, hidden = _closed_ids(s), set(s.scalars(later))
     return [
         {"id": x.id, "what": x.what}
