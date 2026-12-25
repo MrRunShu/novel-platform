@@ -5,7 +5,7 @@ position 是同一个父对象下的顺序，从 1 起、连续。卷和不属�
 卷里的卡在卷内另排。这两种 position 只由 shelf 改。全书"第几章"不存，由 timeline 按这一列的顺序现算。
 """
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, UniqueConstraint, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 
@@ -431,3 +431,26 @@ class TurnLog(Base):
     key: Mapped[str] = mapped_column(Text)
     old: Mapped[str | None] = mapped_column(Text, default=None)
     new: Mapped[str | None] = mapped_column(Text, default=None)
+
+
+class Job(Base):
+    """一件大活（写章、规划，以后的推演、检查）：谁占着哪个对象、干到哪一步。读写都在 storage/jobs.py。
+    state 是 running、waiting 的行就是占位，同一个 owner_id 同时只能有一行；别的状态是上一次的结果，下一次占位时就清掉，
+    所以要长期留着的东西（推好的步）不放这里。撤销、退回都不碰它（turns 不记这张表）。"""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        Index("ix_jobs_owner", "owner_id", unique=True, sqlite_where=text("state IN ('running', 'waiting')")),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    owner_id: Mapped[str] = mapped_column(Text)  # 被占住的对象：现在都是故事卡 id
+    kind: Mapped[str] = mapped_column(Text)  # 哪一种活，程序认的
+    label: Mapped[str] = mapped_column(Text, default="")  # 在干什么，给人看
+    can_stop: Mapped[bool] = mapped_column(Boolean)  # 在请求里当场做的活停不了
+    state: Mapped[str] = mapped_column(Text)  # running / waiting / done / stopped / failed / interrupted
+    step: Mapped[str] = mapped_column(Text, default="")  # 干到哪一步，各种活自己定
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)  # 进度和结果，各种活自己定
+    error: Mapped[str] = mapped_column(Text, default="")  # failed 时的原因，给人看
+    rev: Mapped[int] = mapped_column(Integer, default=0)  # 每改一次加 1：页面据此丢掉晚到的旧消息
+    created: Mapped[str] = mapped_column(Text, default="")

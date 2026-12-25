@@ -28,11 +28,12 @@ from novel_platform.app import create_app
 from novel_platform.chat import agent as chat_agent
 from novel_platform.chat import compress
 from novel_platform.chat import tools as chat_tools
-from novel_platform.chat.running import RunningReply, Stopped
+from novel_platform.chat.running import RunningReply
 from novel_platform.errors import InvalidInput
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
+from novel_platform.stopping import Stopped
 from novel_platform.storage import abilities, ability_proposal, changes, state, undo
 from novel_platform.storage.files import stamp
 

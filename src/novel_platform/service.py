@@ -3,7 +3,7 @@
 """
 
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -17,6 +17,7 @@ from novel_platform.chat.agent import ChatManager
 from novel_platform.flow.graph import build_flow_graph, start_input
 from novel_platform.flow.tasks import WORLD, world_tasks
 from novel_platform.flow.world_replies import FLOW_REPLY
+from novel_platform.jobs import Jobs, busy_message
 from novel_platform.llm import trace
 from novel_platform.llm.parsing import describe_errors
 from novel_platform.llm.usage import UsageHandler
@@ -33,16 +34,15 @@ from novel_platform.storage import (
     novels,
     plan_undo,
     refs,
-    resources,
     shelf,
     state,
     turns,
     undo,
 )
-from novel_platform.writing.lines_update import propose_for_chapter
-from novel_platform.writing.write_chapter import ChapterWriters
+from novel_platform.writing import write_chapter
 
 FLOW_DB = novels.FLOW_DB
+_PLAN_KIND = "plan"  # 规划章这种活在 jobs 表里的名字
 _FLOW_JOB = "补完世界观"  # 流程轨迹的任务名
 # 每种暂停（kind）允许的回复动作（回复的形状由 world_replies.FLOW_REPLY 校验）
 _KIND_ACTIONS = {
@@ -110,33 +110,17 @@ class Service:
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
         self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到计划章末
-        self.writers = ChapterWriters()
+        self.jobs = Jobs(self.root)  # 写章、规划这些大活的占位和后台线程：同一张卡同一时间只干一件
         self.chat = ChatManager(self)
         # 每本书的开书流程（thread_id）一把锁：同一条流程的两次操作同时跑会互相覆盖。只在本进程内有效（单进程部署）。
         # 用 setdefault 取锁：它是原子的，两个线程不会各拿到一把不同的锁。
         self._flow_locks: dict[str, threading.Lock] = {}
-        # 正在规划章的卡：同一张卡的规划是几十秒的模型调用，同时两次会各写一份章表
-        self._planning: set[tuple[str, str]] = set()
-        self._planning_lock = threading.Lock()
         # 规划被校验打回、正在重问第几次：只在进程内，给前端轮询显示进度，规划结束就清掉
         self._plan_retries: dict[tuple[str, str], int] = {}
 
-    @contextmanager
-    def _planning_slot(self, novel_id: str, owner_id: str, busy_message: str):
-        """占住一张卡或一卷的"规划"（都是几十秒的模型调用）：已被占住就拒绝；成功或失败都释放。卡和卷的 id 全书唯一，共用一张表。"""
-        key = (novel_id, owner_id)
-        with self._planning_lock:
-            if key in self._planning:
-                raise errors.InvalidInput(busy_message)
-            self._planning.add(key)
-        try:
-            yield
-        finally:
-            with self._planning_lock:
-                self._planning.discard(key)
-
-    def _planning_card(self, novel_id: str, card_id: str):
-        return self._planning_slot(novel_id, card_id, "这张卡正在规划，请稍等。")
+    def _planning_card(self, novel_id: str, card_id: str) -> AbstractContextManager:
+        """占住这张卡做规划（几十秒的模型调用）：卡上正有别的活就拒绝；成功或失败都放掉。"""
+        return self.jobs.hold(novel_id, card_id, _PLAN_KIND, "规划章")
 
     @contextmanager
     def _plan_progress(self, novel_id: str, card_id: str):
@@ -150,14 +134,6 @@ class Service:
     def plan_retry(self, novel_id: str, card_id: str) -> int:
         """这张卡的规划正在重问第几次；没有进行中的重问是 0。"""
         return self._plan_retries.get((novel_id, card_id), 0)
-
-    def _updating_chapter(self, novel_id: str, chapter_id: str):
-        """占住一章的"写完后更新"（模型调用，几十秒）：连点重试、重试时重写都被挡住。章 id 全书唯一，和卡、卷共用一张表。"""
-        return self._planning_slot(novel_id, chapter_id, "这一章正在更新，请稍等。")
-
-    def ensure_chapter_not_updating(self, novel_id: str, chapter_id: str) -> None:
-        if (novel_id, chapter_id) in self._planning:
-            raise errors.InvalidInput("这一章正在更新，请稍等。")
 
     # ---- 模型 ----
 
@@ -334,19 +310,21 @@ class Service:
         """删除整本小说。书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。排查记录搬到归档目录留着。"""
         novels.get_meta(self.root, novel_id)  # id 不合法或不存在先报错，不往锁字典里塞任意字符串
         self.chat.stop_novel_and_wait(novel_id)  # 回复还在往书目录里写；停不下来在这里就报错
-        self.writers.stop_novel_and_wait(novel_id)  # 自动存盘会把刚删掉的目录重建出来
+        self.jobs.stop_and_wait(novel_id)  # 写章的自动存盘会把刚删掉的目录重建出来
         # 流程开着 flow.db，目录改不了名：拿开书流程的锁，等正在跑的那一步结束再删
         with self._flow_locks.setdefault(f"{novel_id}:{WORLD}", threading.Lock()):
             title = novels.get_meta(self.root, novel_id)["title"]
             novels.delete(self.root, novel_id, lambda d: state.archive_trace(self.root, d, novel_id, title))
         undo.forget(novel_id)  # 作者标记在 book.db 里，随目录一起删了
         plan_undo.forget(novel_id)
+        self.jobs.forget(novel_id)
 
     def delete_card(self, novel_id: str, card_id: str) -> None:
         """删故事卡（连它下面的章）。库里的记录、作者标记、已看记录由存储层在一个事务里清；
         这里清撤销仓库；聊天不跟卡走（全书一个对话列表），不清。"""
-        self.writers.stop_and_wait((novel_id, card_id))  # 同上：先停写章再删文件
+        self.jobs.stop_and_wait(novel_id, card_id)  # 同上：先停写章再删文件
         chapter_ids = shelf.delete_card(self.root, novel_id, card_id)
+        self.jobs.forget(novel_id, card_id)
         card_ref = refs.card_ref(card_id)
         for ref in (card_ref, *map(refs.chapter_ref, chapter_ids)):
             undo.forget(novel_id, ref)
@@ -362,8 +340,10 @@ class Service:
         """删一卷，连它的卷纲、故事卡、章和正文；人物、线、设定留着。先停掉这一卷里正在写的章，再删文件。"""
         cards = cardstore.read_cards(self.root, novel_id, volume_id)
         for card in cards:
-            self.writers.stop_and_wait((novel_id, card["id"]))
+            self.jobs.stop_and_wait(novel_id, card["id"])
         chapter_ids = shelf.delete_volume(self.root, novel_id, volume_id)
+        for card in cards:
+            self.jobs.forget(novel_id, card["id"])
         gone = [
             refs.outline_ref(volume_id),
             *(refs.card_ref(c["id"]) for c in cards),
@@ -400,11 +380,13 @@ class Service:
     def accept(self, novel_id: str, card_id: str) -> dict:
         """作者点"采纳"（整卷页行菜单、聊天建议卡、聚焦页脚）：认可这张卡，返回最新的卡。
         正在规划时拒绝：规划落库会按这张卡当时的状态决定要不要再等采纳。"""
-        with self._planning_card(novel_id, card_id):
-            card = cardstore.read_card(self.root, novel_id, card_id)
-            if card["pending"] == cardstore.PENDING_REJECTED:
-                raise errors.InvalidInput("这张卡已经被拒绝了，先撤销拒绝。")
-            return self.mark_accepted(novel_id, card_id)
+        holder = self.jobs.holder(novel_id, card_id)
+        if holder is not None and holder["kind"] == _PLAN_KIND:
+            raise errors.InvalidInput(busy_message(holder))
+        card = cardstore.read_card(self.root, novel_id, card_id)
+        if card["pending"] == cardstore.PENDING_REJECTED:
+            raise errors.InvalidInput("这张卡已经被拒绝了，先撤销拒绝。")
+        return self.mark_accepted(novel_id, card_id)
 
     def reject(self, novel_id: str, card_id: str) -> None:
         """拒绝建议卡：新建的卡藏起来，重新规划的卡还原成规划前的样子。只有待采纳的卡能拒绝（校验在 cardplan）。
@@ -415,18 +397,16 @@ class Service:
         """撤销拒绝：被藏起来的卡回到待采纳。"""
         cardplan.restore_rejected(self.root, novel_id, card_id)
 
-    def ensure_not_writing(self, novel_id: str, card_id: str) -> None:
-        """改这张卡的章结构（加章、删章、改章计划、改终点、转折点）之前调：正在写章时拒绝。
+    def ensure_card_free(self, novel_id: str, card_id: str) -> None:
+        """改这张卡的章结构（加章、删章、改章计划、改终点、转折点）之前调：卡上正有大活（写章、规划）时拒绝，并说清在干什么。
         写章的自动存盘会把章再建出来，计划也会在写的途中被覆盖；这条保护只在这里写一处。"""
-        if self.writers.is_active((novel_id, card_id)):
-            raise errors.InvalidInput("这张卡正在写章，请先停止再改")
+        self.jobs.ensure_free(novel_id, card_id)
 
     def plan_card_chapters(self, novel_id: str, card_id: str, opinion: str = "") -> dict:
         """让 AI 给这张已有的卡规划章表并落库，返回 {chapters: 章数, summary}。卡上已有任何章、或正在写章时拒绝。
         网页的按钮、聊天的 plan_card_chapters 工具、聊天的"交给 AI"都走这里。
         opinion 是作者对这次规划的意见（原话）。"""
         opinion = checks.check_text(opinion, "意见", checks.IDEA_MAX)
-        self.ensure_not_writing(novel_id, card_id)
         with self._planning_card(novel_id, card_id), self._plan_progress(novel_id, card_id) as on_retry:
             return plan_existing_card(
                 self.root,
@@ -463,56 +443,30 @@ class Service:
     def apply_annotations(self, novel_id: str, card_id: str, notes: list[dict]) -> dict:
         """让 AI 按作者的批注改这张卡的章计划，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
         AI 的路径，不认可这张卡。"""
-        self.ensure_not_writing(novel_id, card_id)
+        self.ensure_card_free(novel_id, card_id)
         model = self.model_for(novel_id, f"按批注改_{self._card_label(novel_id, card_id)}")
         return apply_annotations(self.root, novel_id, card_id, notes, model)
 
     def undo_plan_change(self, novel_id: str, card_id: str, change_id: str) -> None:
         """撤销一次按批注改；这几处之后被作者手改过就拒绝。"""
-        self.ensure_not_writing(novel_id, card_id)
+        self.ensure_card_free(novel_id, card_id)
         undo_annotations(self.root, novel_id, card_id, change_id)
 
     def delete_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""
-        self.ensure_not_writing(novel_id, card_id)
-        self.drop_chapter(novel_id, card_id, chapter_id)
-
-    def drop_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
-        """删章并清掉它的撤销条目。不查是否正在写：写章任务自己丢弃半成品时也走这里。"""
+        self.ensure_card_free(novel_id, card_id)
         chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
         undo.forget(novel_id, refs.chapter_ref(chapter_id))
 
-    def reset_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
-        """让一章回到待写（计划留着）并清掉它的撤销条目。和 drop_chapter 一样不查是否正在写。"""
-        chapterstore.reset_to_planned(self.root, novel_id, card_id, chapter_id)
-        resources.clear_chapter_proposals(self.root, novel_id, chapter_id)
-        undo.forget(novel_id, refs.chapter_ref(chapter_id))
-
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
-        """章页上"更新失败"的重试：对写完的、记着失败的章再做一次写完后更新（和写完时同一个函数），返回 {proposed, error}。
-        这张卡正在写章、这一章正在更新时拒绝；这次又失败了也不是 HTTP 错误（失败原因照样存在章上，error 非空）。不自动重试，只有作者点才做。"""
+        """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（概述、章末检查、写完后更新，
+        和写完时同一个函数），返回 {proposed, error}。这张卡正有别的活时拒绝；这次又失败了也不是 HTTP 错误
+        （失败原因照样存在章上，error 非空）。不自动重试，只有作者点才做。"""
         chapter = chapterstore.read_card_chapter(self.root, novel_id, card_id, chapter_id)
         if chapter["status"] != chapterstore.DONE or not chapter["update_error"]:
             raise errors.InvalidInput("这一章没有失败的更新可以重试")
-        if self.writers.is_active((novel_id, card_id)):
-            raise errors.InvalidInput("这张卡正在写章，请等写完再重试")
-        with self._updating_chapter(novel_id, chapter_id):
+        with self.jobs.hold(novel_id, card_id, "update", f"更新第 {chapter['position']} 章的记录") as held:
             job = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
             model = self.model_for(novel_id, job)
-            proposed, error = propose_for_chapter(self, novel_id, card_id, chapter_id, chapter["body"], model)
-        return {"proposed": proposed, "error": error}
-
-    def discard_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> str:
-        """停掉正在写的这一章并丢弃已写的内容：新章回到待写（计划留着），重写、续写恢复成原来的样子。
-        返回 deleted / restored / kept。这一章现在没在写：写到一半的保留着（kept），其它的不能丢弃。"""
-        chapterstore.check_chapter_id(chapter_id)
-        outcome = self.writers.discard((novel_id, card_id), chapter_id)
-        if outcome is not None:
-            return outcome
-        chapter = next(
-            (c for c in chapterstore.read_card_chapters(self.root, novel_id, card_id) if c["id"] == chapter_id),
-            None,
-        )
-        if chapter is None or not chapter["partial"]:
-            raise errors.InvalidInput("这一章现在没有在写，也不是写到一半的，没有可以丢弃的内容")
-        return "kept"
+            after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, model)
+        return {"proposed": after["proposed"], "error": after["error"]}

@@ -14,9 +14,7 @@ from typing import Iterator, Optional
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-
-class Stopped(Exception):
-    """作者点了停止：在两步之间、或模型调用中途抛出，结束这次运行。"""
+from novel_platform.stopping import Stopped
 
 
 class RunningReply:

@@ -128,25 +128,25 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
     svc, nid = make(tmp_path)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文")
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), "一", "正文")["id"]
-    handle = svc.writers.start((nid, fake_id("aaa")))
+    handle = builders.busy_card(svc, nid, fake_id("aaa"))
     with pytest.raises(InvalidInput):
         svc.delete_chapter(nid, fake_id("aaa"), chapter_id)
     assert [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("aaa"))] == [chapter_id]
-    svc.writers.release(handle)
+    handle.close()
     svc.delete_chapter(nid, fake_id("aaa"), chapter_id)
     assert chapterstore.read_card_chapters(tmp_path, nid, fake_id("aaa")) == []
 
 
-def test_ensure_not_writing_guards_one_card_only(tmp_path):
+def test_ensure_card_free_guards_one_card_only(tmp_path):
     svc, nid = make(tmp_path)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文")
-    svc.ensure_not_writing(nid, fake_id("aaa"))  # 没在写：放行
-    handle = svc.writers.start((nid, fake_id("aaa")))
-    with pytest.raises(InvalidInput, match="正在写章"):
-        svc.ensure_not_writing(nid, fake_id("aaa"))
-    svc.ensure_not_writing(nid, fake_id("bbb"))  # 另一张卡不受影响
-    svc.writers.release(handle)
-    svc.ensure_not_writing(nid, fake_id("aaa"))
+    svc.ensure_card_free(nid, fake_id("aaa"))  # 没在写：放行
+    handle = builders.busy_card(svc, nid, fake_id("aaa"))
+    with pytest.raises(InvalidInput, match="正在写第 1 章"):
+        svc.ensure_card_free(nid, fake_id("aaa"))
+    svc.ensure_card_free(nid, fake_id("bbb"))  # 另一张卡不受影响
+    handle.close()
+    svc.ensure_card_free(nid, fake_id("aaa"))
 
 
 def test_delete_card_in_a_volume_and_errors(tmp_path):

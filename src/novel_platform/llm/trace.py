@@ -143,6 +143,7 @@ AI_ROUTES = (
     *(_CARD + "/" + x for x in ("plan/generate", "annotations/apply", "accept", "reject")),
     _CARD + "/chapters/write",
     _CARD + "/chapters/{chapter_id}/update/retry",
+    _NOVEL + "/jobs/{job_id}/resume",
     _NOVEL + "/abilities/proposal/accept",
     _NOVEL + "/abilities/proposal/reject",
     _NOVEL + "/pending/{obj_id}/accept",

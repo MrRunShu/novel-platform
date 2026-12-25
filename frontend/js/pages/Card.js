@@ -1,4 +1,4 @@
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CardToc from "../components/CardToc.js";
 import ChapterView from "../components/ChapterView.js";
@@ -25,8 +25,9 @@ import { useContinuousWrite } from "../continuousWrite.js";
 import { formatNumber, snippet, volumeTitle, wordCount } from "../format.js";
 import { LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
-import { useLeaveGuard, withoutGuard } from "../leaveGuard.js";
+import { withoutGuard } from "../leaveGuard.js";
 import { IDEA_MAX, NO_PLANNED_TEXT, cardRoute, linesPath, nodePath, overviewRoute, volumePath } from "../nodes.js";
+import { useBookJobs } from "../stores/jobs.js";
 import { novels } from "../stores/novel.js";
 import { backToDraft } from "../annotations.js";
 import { markSending, postToChat, refreshSuggestions, removeNote } from "../stores/chat.js";
@@ -118,7 +119,8 @@ export default {
       }
     }
 
-    // ---- 流式写章 ----
+    // ---- 写章：章在后台写，这里看着这本书的后台活 ----
+    useBookJobs(() => id.value);
     const write = useWriteSession(() => ({ novelId: id.value, card: cardId.value }), {
       // 地址里的 chapter=new 是"开始写"的指令：开始后立刻去掉（连同 idea），否则准备阶段刷新页面会再写一遍。
       // 正在写新章的事由 writeSession 持有，收到 start 事件章 id 定了再换成 chapter=<章 id>
@@ -144,7 +146,7 @@ export default {
     }
 
     // 连续写章：每一章（follow 为假）写完只刷新数据，不换地址；"下一步"由循环接着写、结束后聊天里的状态卡说结论
-    const run = useContinuousWrite({ chapters: () => chapters.value, write, begin });
+    const run = useContinuousWrite({ chapters: () => chapters.value, write });
     // 正在写章（含连续写章章与章之间的空隙）：结构类操作都禁用
     const busy = computed(() => write.active.value || run.on.value);
 
@@ -165,13 +167,10 @@ export default {
       }
     }
 
-    // 换书、换卷、换卡：停掉正在写的，重新取数据
+    // 换书、换卷、换卡：重新取数据。正在写的章在后台接着写，回到那张卡还看得到
     watch(
       [id, cardId, () => (isNew.value ? vol.value : "")],
       () => {
-        run.cancel();
-        write.abort();
-        write.clearError();
         writeAfterLoad = false;
         volumes.value = card.value = chapters.value = null;
         outlineOpen.value = libOpen.value = asking.value = editing.value = noPlanned.value = false;
@@ -249,49 +248,6 @@ export default {
       { immediate: true },
     );
 
-    onBeforeUnmount(() => {
-      run.cancel();
-      write.abort();
-    });
-
-    // 确认离开后写作状态先收尾，正在写的那一章随之"不存在"：这时别把地址改回卡页，否则会顶掉正要去的那次导航
-    let leaving = false;
-    watch(() => route.fullPath, () => (leaving = false));
-    const leave = (action) => async () => {
-      leaving = true;
-      try {
-        await action();
-      } catch (e) {
-        leaving = false;
-        throw e;
-      }
-    };
-
-    const leaveText = () => (run.rewriting.value ? LABELS.run.leaveRewrite : LABELS.run.leave);
-    // 离开前的确认：正在写（含准备中）。"保留"是照旧停写（后端把已写的存成写到一半），"丢弃"让后端停下并丢掉这次写的
-    // 连续写章中：不再开下一章，当前这一章按选的处理；离开了循环也就结束了
-    useLeaveGuard(() =>
-      run.on.value
-        ? {
-            title: leaveText().title,
-            message: leaveText().message,
-            keepLabel: leaveText().keep,
-            dropLabel: leaveText().drop,
-            keep: leave(async () => (run.halt(), await write.abort(), run.cancel())),
-            drop: leave(async () => (run.halt(), await write.discard(), run.cancel())),
-          }
-        : write.active.value
-        ? {
-            title: "这一章还没写完",
-            message: `现在离开会中断它。已经写出来的 ${formatNumber(wordCount(write.state.text))} 字，你想怎么处理？`,
-            keepLabel: "保留已写的内容并离开",
-            dropLabel: "丢弃这一章已写的内容并离开",
-            keep: leave(write.abort),
-            drop: leave(write.discard),
-          }
-        : null,
-    );
-
     // ---- 看哪一块 ----
     const written = computed(() => (chapters.value ?? []).filter((c) => c.status !== CHAPTER_STATUS.PLANNED)); // 有章页的章
     const livePosition = computed(() => write.state.position ?? nextToWrite(chapters.value ?? [])?.position ?? 1);
@@ -324,7 +280,7 @@ export default {
     const cardName = computed(() => card.value?.title ?? "");
     const target = computed(() => (live.value ? write.state.target : null) ?? card.value?.target_words ?? null);
 
-    watch(missing, (gone) => gone && !leaving && here({}));
+    watch(missing, (gone) => gone && here({}));
     // 进了某一章就算离开了展开的纲，回来时是卡的纲视图本身
     watch(onCard, (on) => on || (outlineOpen.value = false));
 
@@ -649,7 +605,7 @@ export default {
           <p class="sr-only" role="status">{{ announce }}</p>
           <p v-if="write.state.compressing" class="page__hint" role="status">{{ LABELS.compress.running }}</p>
           <ErrorNotice v-if="actionError" :text="actionError" :on-discard="() => (actionError = '')" />
-          <ErrorNotice v-if="write.state.error" :text="write.state.error.message" :on-retry="() => begin(write.state.error.retry)" :on-discard="write.clearError" />
+          <ErrorNotice v-if="write.state.error" :text="write.state.error.message" :on-retry="write.state.error.retry" :on-discard="write.clearError" />
 
           <ChapterView v-if="chapterProps" :key="viewPosition" v-bind="chapterProps" @jump="onJump" @editing="editing = $event" @marks="proposalsChanged" @continue="(idea) => begin({ mode: 'continue', chapterId: viewId, idea })" @rewrite="(idea) => begin({ mode: 'rewrite', chapterId: viewId, idea })" />
 

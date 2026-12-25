@@ -1067,18 +1067,6 @@ def test_reset_to_planned_removes_the_text_but_keeps_the_plan(tmp_path, nid):
         assert s.get(SeenChapter, (card, chapter)) is None  # 再写出来时要重新算"新章"
 
 
-def test_restore_chapter_puts_the_old_bundle_back(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, card, "一", "旧文")["id"]
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"old": 1}})
-    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"new": 1}})  # 重写开写时换了新快照
-    chapterstore.restore_chapter(
-        tmp_path, nid, card, chapter, chapterstore.chapter_text("一", "旧文"), partial=False, bundle={"old": 1}
-    )
-    assert chapterstore.read_bundle(tmp_path, nid, card, chapter) == {"old": 1}
-    assert chapterstore.read_chapter(tmp_path, nid, chapter)["body"] == "旧文"
-
-
 def test_card_endpoint_roundtrip_and_validation(tmp_path, nid):
     card = _card(tmp_path, nid)
     assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == ""

@@ -401,7 +401,7 @@ def plan_existing_card(
 ) -> dict:
     """给一张已有的、没有写好或写到一半的章的卡规划（重新规划）章表并落库，返回 {chapters: 章数, summary: 一段给人看的话}。
     卡上只有待写章时旧的待写章、终点、转折点被换掉，规划前的样子存在卡的 snapshot 里，作者拒绝就还原（cardplan.replace_plan）；
-    有写好或写到一半的章就拒绝：不盖掉作者的东西。调用方先查"这张卡不在写章"（Service.ensure_not_writing）。
+    有写好或写到一半的章就拒绝：不盖掉作者的东西。调用方先占住这张卡（Service._planning_card），写章和规划不会同时进行。
     改动记录只记不进撤销仓库：反悔走建议卡的拒绝。"""
     card = cardstore.read_card(root, novel_id, card_id)
     sources = chapterstore.chapter_sources(root, novel_id, card_id)

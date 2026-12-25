@@ -1129,11 +1129,11 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
     cid = add_card(client, nid)
     chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
     svc = client.app.state.service
-    handle = svc.writers.start((nid, cid))
+    handle = builders.busy_card(svc, nid, cid)
     r = client.delete(card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"))
     assert r.status_code == 400 and "正在写" in r.json()["detail"]
     assert [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, cid)] == [chapter_id]
-    svc.writers.release(handle)
+    handle.close()
     assert client.delete(card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")).json() == {"ok": True}
 
 
@@ -1370,12 +1370,12 @@ def test_structure_writes_are_refused_while_the_card_is_being_written_and_log_no
         ("DELETE", f"/shifts/{shift}", None),
     ]
     svc = client.app.state.service
-    handle = svc.writers.start((nid, cid))
+    handle = builders.busy_card(svc, nid, cid)
     for method, tail, body in calls:
         r = client.request(method, card_url(client, nid, cid, tail=tail), json=body)
         assert r.status_code == 400 and "正在写" in r.json()["detail"], (method, tail)
     assert client.get(card_url(client, nid, cid, tail="/plan")).status_code == 200  # 读不受影响
-    svc.writers.release(handle)
+    handle.close()
     for method, tail, body in calls:
         assert client.request(method, card_url(client, nid, cid, tail=tail), json=body).status_code == 200, (
             method,
@@ -1383,9 +1383,9 @@ def test_structure_writes_are_refused_while_the_card_is_being_written_and_log_no
         )
     assert len(recent_changes(client, nid)) == logged
     other = add_card(client, nid)  # 别的卡不受影响
-    handle = svc.writers.start((nid, cid))
+    handle = builders.busy_card(svc, nid, cid)
     assert client.post(card_url(client, nid, other, tail="/chapters"), json={}).status_code == 200
-    svc.writers.release(handle)
+    handle.close()
 
 
 def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_the_snapshot(

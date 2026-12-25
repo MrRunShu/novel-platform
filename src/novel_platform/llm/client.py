@@ -10,6 +10,7 @@ from typing import Any, Callable, Iterator
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from novel_platform import stopping
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.usage import block_tag
@@ -193,10 +194,13 @@ def _config(tags: list[str], role: str) -> dict:
 
 def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> str:
     """调用一次模型，返回回复文本。tags 交给回调（用量统计按它归块）；调用失败和空回复都包成 LLMError。
-    role 是提示词名：排查轨迹记它，测试补充输入按它找该角色的补充文字（见 test_input.py）。"""
+    role 是提示词名：排查轨迹记它，测试补充输入按它找该角色的补充文字（见 test_input.py）。
+    所在的活被叫停时抛 Stopped（见 stopping.py），不算调用失败。"""
     messages = test_input.apply(role, messages)
     try:
-        reply = model.invoke(messages, config=_config(tags, role)).text
+        reply = stopping.invoke(model, messages, _config(tags, role)).text
+    except stopping.Stopped:
+        raise
     except Exception as exc:
         raise call_failed(exc) from exc
     if not reply:
@@ -205,16 +209,18 @@ def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str], role: 
 
 
 def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> Iterator[str]:
-    """流式调用一次模型，逐块给出文本。出错和一块文本都没有的空回复，规则和 invoke_text 相同。"""
+    """流式调用一次模型，逐块给出文本。出错、被叫停和一块文本都没有的空回复，规则和 invoke_text 相同。"""
     messages = test_input.apply(role, messages)
     got_text = False
     try:
         # closing：消费方半路放弃时立刻断开和模型的连接，不等垃圾回收
-        with closing(model.stream(messages, config=_config(tags, role))) as chunks:
+        with closing(stopping.stream(model, messages, _config(tags, role))) as chunks:
             for chunk in chunks:
                 if chunk.text:
                     got_text = True
                     yield chunk.text
+    except stopping.Stopped:
+        raise
     except Exception as exc:
         raise call_failed(exc) from exc
     if not got_text:
@@ -235,7 +241,8 @@ def ask(
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
-    on_retry(n) 在每次重问前调用（n 从 1 起），给要向作者显示进度的调用方用。"""
+    on_retry(n) 在每次重问前调用（n 从 1 起），给要向作者显示进度的调用方用。
+    所在的活被叫停时，正在等的这次调用当场断开，抛 Stopped。"""
     system = load_prompt(role) if system is None else system
     message = user
     for attempt in range(format_retries + 1):

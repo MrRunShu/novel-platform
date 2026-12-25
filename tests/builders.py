@@ -17,6 +17,9 @@
     line = builders.line(tmp_path, nid, "主线")
     seed = builders.seed(tmp_path, nid, "墙上的猎枪")
 
+    done = builders.write(svc, nid, card)            # 在后台写下一章并等它结束，看 done.state / done.text / done.done
+    with builders.busy_card(svc, nid, card): ...     # 这张卡正有一件大活占着
+
     old = builders.book_v27(tmp_path, volumes=2, cards=3, chapters=5)   # 一本 27 版的旧书，测升级用
     older = builders.book_v27(tmp_path, upgraded=True)                   # 同是 27 版，但是从更早的版本升上来的结构
 
@@ -25,9 +28,12 @@
 
 import sqlite3
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
 from novel_platform.storage import cardstore, chapterstore, docs, lines, novels, seeds, shelf
+from novel_platform.writing.write_chapter import KIND as WRITE_KIND
+from novel_platform.writing.write_chapter import start_writing
 
 # 27 版的建表语句，两份都固定不改。同是 27 版，表和列一样，列的先后和默认值的写法不同：
 SCHEMA_V27 = Path(__file__).with_name("schema_v27.sql")  # 新建的库：按模型一次建全
@@ -79,6 +85,99 @@ def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str
 def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
     """一笔伏笔，还没埋。"""
     return seeds.add_seed(root, novel_id, what)["id"]
+
+
+# ---- 后台活 ----
+
+_JOB_SECONDS = 30  # 等一件活结束最多这么久：假模型下几十毫秒就完，等满就是卡死了
+
+
+class Written:
+    """一件写章的活结束后的样子：最后的那一行（job）和它从开始到结束发过的事件（events，[(事件名, 数据)]）。"""
+
+    def __init__(self, job: dict, events: list[tuple[str, dict]]) -> None:
+        self.job = job
+        self.events = events
+
+    @property
+    def state(self) -> str:
+        return self.job["state"]
+
+    @property
+    def error(self) -> str:
+        return self.job["error"]
+
+    @property
+    def detail(self) -> dict:
+        return self.job["detail"]
+
+    @property
+    def done(self) -> dict:
+        """最后写完的那一章的结果。"""
+        return self.detail["done"][-1]
+
+    @property
+    def rows(self) -> list[dict]:
+        """这件活每一次变化后的整行，按先后。"""
+        return [data for name, data in self.events if name == "job"]
+
+    @property
+    def steps(self) -> list[str]:
+        """走过的步，按先后，相邻重复的只留一个。"""
+        steps = [row["step"] for row in self.rows if row["step"]]
+        return [step for n, step in enumerate(steps) if n == 0 or steps[n - 1] != step]
+
+    @property
+    def started(self) -> dict:
+        """第一次进到「正在写」那一刻，说的是哪一章、什么模式、目标字数。"""
+        row = next(row for row in self.rows if row["step"] == "writing")
+        return {key: row["detail"][key] for key in ("chapter_id", "position", "mode", "target_words")}
+
+    @property
+    def titles(self) -> list[str]:
+        """逐字输出里发过的章名（每章开头清空的那一次不算）。"""
+        return [d["title"] for name, d in self.events if name == "live" and "title" in d and "chapter_id" not in d]
+
+    @property
+    def text(self) -> str:
+        """逐字输出的正文。"""
+        return "".join(data["text"] for name, data in self.events if name == "token")
+
+
+def finish_jobs(svc, novel_id: str) -> None:
+    """等这本书所有在跑的活结束。"""
+    for job in svc.jobs.snapshot(novel_id)["jobs"]:
+        assert svc.jobs.wait(job["id"], _JOB_SECONDS), f"{job['label']}一直没结束"
+
+
+def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, mode="new", **kw) -> dict:
+    """开始写章，不等它，返回这件活。不给 items 就是写一章：mode、chapter_id、idea 说写哪一章、怎么写。"""
+    clock = {key: kw.pop(key) for key in ("autosave_every", "clock") if key in kw}
+    return start_writing(svc, novel_id, card_id, [{"mode": mode, **kw}] if items is None else items, rest=rest, **clock)
+
+
+def write(svc, novel_id: str, card_id: str, **kw) -> Written:
+    """写章并等它结束。参数同 start_write。"""
+    cursor = svc.jobs.snapshot(novel_id)["cursor"]
+    job = start_write(svc, novel_id, card_id, **kw)
+    assert svc.jobs.wait(job["id"], _JOB_SECONDS), "写章一直没结束"
+    events = [event[1:] for event in svc.jobs.feed(novel_id).since(cursor)]
+    final = next(row for row in svc.jobs.snapshot(novel_id)["jobs"] if row["id"] == job["id"])
+    return Written(final, [(name, data) for name, data in events if data.get("id", data.get("job_id")) == job["id"]])
+
+
+def stop_card(svc, novel_id: str, card_id: str) -> None:
+    """点「停止」：叫停这张卡上正在干的活，不等它。"""
+    holder = svc.jobs.holder(novel_id, card_id)
+    if holder is not None:
+        svc.jobs.stop(novel_id, holder["id"])
+
+
+def busy_card(svc, novel_id: str, card_id: str, label: str = "写第 1 章") -> ExitStack:
+    """让这张卡正有一件大活占着（默认装成在写章），返回时已经占上。用 with 包着，或者用完调 close() 放掉。"""
+    stack = ExitStack()
+    stack.enter_context(svc.jobs.hold(novel_id, card_id, WRITE_KIND, label))
+    return stack
 
 
 def v27_chapter_text(number: int) -> str:

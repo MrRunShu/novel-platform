@@ -25,6 +25,7 @@ from novel_platform.llm import test_input, trace
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
+from novel_platform.stopping import Stopped
 from novel_platform.storage import (
     abilities,
     ability_proposal,
@@ -133,6 +134,10 @@ class Book:
         res = self.call("POST", url, body, **kwargs)
         if res.headers["content-type"].startswith("text/event-stream"):
             assert "event: done" in res.text and "event: error" not in res.text, res.text
+        if url.endswith(("/chapters/write", "/resume")):  # 写章在后台跑：等它写完再往下
+            builders.finish_jobs(self.svc, self.nid)
+            job = self.svc.jobs.snapshot(self.nid)["jobs"][-1]
+            assert job["state"] == "done", job
         return res
 
     def new_session(self):
@@ -186,7 +191,7 @@ class Book:
             names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
             out = {}
             for table in names:
-                if table == "turn_log":
+                if table in ("turn_log", "jobs"):  # 后台活干到哪一步不跟着退回
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
                 rows = [
@@ -202,7 +207,7 @@ class Book:
             conn.close()
 
     def snapshot(self):
-        """整库、流程进度、书目录里的其它文件（turn_log、流水号、最近使用时间、会话和记录、用量、改动记录除外）。"""
+        """整库、流程进度、书目录里的其它文件（turn_log、后台活、流水号、最近使用时间、会话和记录、用量、改动记录除外）。"""
         book = self.root / self.nid
         files = {
             p.relative_to(book).as_posix(): p.read_text(encoding="utf-8")
@@ -262,7 +267,20 @@ def _reject(b):
 def _write_chapter(b):
     cid = b.card(planned=1)
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
-    return f"/cards/{cid}/chapters/write", {"mode": "new"}
+    return f"/cards/{cid}/chapters/write", {"items": [{"mode": "new"}]}
+
+
+def _resume(b):
+    cid = b.card(planned=1)
+
+    def stopped(job):
+        raise Stopped
+
+    detail = {"items": [{"mode": "new", "chapter_id": None}], "rest": False, "wrote": 0, "done": []}
+    job = b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", stopped, detail)
+    builders.finish_jobs(b.svc, b.nid)
+    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    return f"/jobs/{job['id']}/resume", None
 
 
 def _retry_update(b):
@@ -305,6 +323,7 @@ CASES = {
     _CARD + "/reject": (_reject, True),
     _CARD + "/chapters/write": (_write_chapter, True),
     _CARD + "/chapters/{chapter_id}/update/retry": (_retry_update, True),
+    _NOVEL + "/jobs/{job_id}/resume": (_resume, True),
     _NOVEL + "/abilities/proposal/accept": (_abilities_accept, True),
     _NOVEL + "/abilities/proposal/reject": (_abilities_reject, True),
     _NOVEL + "/pending/{obj_id}/accept": (_pending("accept"), True),
@@ -374,8 +393,8 @@ _AUTHOR = {
     ("PUT", "/cards/{card_id}/chapters/{chapter_id}/plan"),
     ("PUT", "/cards/{card_id}/chapters/{chapter_id}"),
     ("DELETE", "/cards/{card_id}/chapters/{chapter_id}"),
-    ("POST", "/cards/{card_id}/chapters/stop"),
-    ("POST", "/cards/{card_id}/chapters/discard"),
+    ("POST", "/jobs/{job_id}/stop"),
+    ("DELETE", "/jobs/{job_id}"),
     ("POST", "/cards/{card_id}/shifts"),
     ("PUT", "/cards/{card_id}/shifts/{shift_id}"),
     ("DELETE", "/cards/{card_id}/shifts/{shift_id}"),
@@ -482,7 +501,7 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     assert "打赢区域 boss" in docs.get_doc(tmp_path, b.nid, DOC_ID)["text"], saved
     b.start_flow()  # 走完就清空了断点：再开一次，留一条停在半路的流程
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
-    b.post(b.card_url(written, "/chapters/write"), {"mode": "new"})
+    b.post(b.card_url(written, "/chapters/write"), {"items": [{"mode": "new"}]})
 
     results = [m.text for m in stored_memory(b.svc, b.nid, b.sid) if m.type == "tool"]
     assert len(results) == 5 and not [x for x in results if "失败" in x or "用不了" in x], results
@@ -651,8 +670,7 @@ def test_rewind_is_refused_while_a_chapter_is_being_written(tmp_path):
     turn = b.turns()[0]
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
     model.armed = True
-    writing = threading.Thread(target=lambda: b.post(b.card_url(cid, "/chapters/write"), {"mode": "new"}))
-    writing.start()
+    b.call("POST", b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})  # 马上返回，章在后台写
     try:
         assert model.started.wait(10)
         before, session = b.snapshot(), (tmp_path / b.nid / "会话" / f"{b.sid}.jsonl").read_bytes()
@@ -661,7 +679,7 @@ def test_rewind_is_refused_while_a_chapter_is_being_written(tmp_path):
         assert b.snapshot() == before and (tmp_path / b.nid / "会话" / f"{b.sid}.jsonl").read_bytes() == session
     finally:
         model.release.set()
-        writing.join(10)
+        builders.finish_jobs(b.svc, b.nid)
     assert b.rewind() == []
 
 
@@ -718,7 +736,7 @@ def test_what_the_view_shows_is_what_was_sent(tmp_path):
     chapter = b.chapters(cid)[0]["id"]
     at = len(b.model.seen)
     b.reply(CHAPTER, "罗兰入席。", UPDATE)
-    b.post(b.card_url(cid, "/chapters/write"), {"mode": "new"})
+    b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     wrote = b.call("GET", b.url(f"/requests?chapter={chapter}")).json()
     assert [x["role"] for x in wrote] == ["plan_chapter_draft", "chapter_summary", "line_update"]
     for row, sent in zip(wrote, b.model.seen[at:]):
@@ -733,7 +751,7 @@ def test_the_test_supplement_is_shown_only_as_its_mark(tmp_path, monkeypatch):
     try:
         cid = b.card(planned=1)
         b.reply(CHAPTER, "罗兰入席。", UPDATE)
-        b.post(b.card_url(cid, "/chapters/write"), {"mode": "new"})
+        b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     finally:
         test_input.reset()
     first = b.call("GET", b.url("/requests")).json()[0]

@@ -87,11 +87,11 @@ def test_reject_and_restore_are_refused_while_the_card_is_being_written(tmp_path
     svc, nid = make(tmp_path)
     cid = add(tmp_path, nid, "# 卡", "new")
     client = TestClient(create_app(svc))
-    handle = svc.writers.start((nid, cid))
+    handle = builders.busy_card(svc, nid, cid)
     try:
         assert client.post(url(nid, f"/cards/{cid}/reject")).status_code == 400
     finally:
-        svc.writers.release(handle)
+        handle.close()
     assert cardstore.read_card(tmp_path, nid, cid)["pending"] == "new"
 
 

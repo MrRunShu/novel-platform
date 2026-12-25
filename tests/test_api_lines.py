@@ -660,7 +660,7 @@ def test_overview_recent_lines_carry_the_tags_shown_next_to_the_name(env):
     )
 
 
-# ---- 写章流里的 proposed 事件 ----
+# ---- 写章这件活的结果里带着提议的条数 ----
 
 PROPOSAL = json.dumps(
     {
@@ -672,7 +672,7 @@ PROPOSAL = json.dumps(
 )
 
 
-def test_write_stream_relays_the_proposed_event_to_the_client(tmp_path):
+def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
     model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", "概述", PROPOSAL])
     svc = Service(tmp_path, lambda: model, GUIDE, plan_guide=PLAN_GUIDE, check_chapter_end=False)
     client = TestClient(create_app(svc))
@@ -685,15 +685,12 @@ def test_write_stream_relays_the_proposed_event_to_the_client(tmp_path):
     chapterstore.update_chapter(tmp_path, nid, CA, row["id"], {"end_state": "章末"})
     lines.create_line(tmp_path, nid, "盗笔记", "作用")
 
-    url = f"/api/novels/{nid}/cards/{CA}/chapters/write"
-    with client.stream("POST", url, json={"mode": "new"}) as r:
-        assert r.status_code == 200
-        text = "".join(r.iter_text())
-    sent = [line.split(": ", 1) for line in text.splitlines() if line.startswith(("event: ", "data: "))]
-    events = [value for key, value in sent if key == "event"]
-    assert events[-3:] == ["summary", "proposed", "done"]
-    proposed = json.loads(sent[sent.index(["event", "proposed"]) + 1][1])
-    assert proposed["records"] == 1 and proposed["resources"] == 1 and "text" not in proposed
+    started = client.post(f"/api/novels/{nid}/cards/{CA}/chapters/write", json={"items": [{"mode": "new"}]})
+    assert started.status_code == 200
+    builders.finish_jobs(svc, nid)
+    [job] = client.get(f"/api/novels/{nid}/jobs").json()["jobs"]
+    proposed = job["detail"]["done"][0]["proposed"]
+    assert job["state"] == "done" and proposed == {"records": 1, "resources": 1, "lines": 0}
 
 
 def test_state_ref_out_of_range_and_bad_deltas_are_rejected_over_http(env):

@@ -1,4 +1,4 @@
-"""每本书一个 SQLite 库（<书目录>/book.db），SQLAlchemy 2.0 ORM。storage 里只依赖 models 和给连接装触发器的 turns；
+"""每本书一个 SQLite 库（<书目录>/book.db），SQLAlchemy 2.0 ORM。storage 里只依赖 models、files 和给连接装触发器的 turns；
 书存不存在由 novels.session 先查。
 
 写事务一开始就拿写锁（BEGIN IMMEDIATE）：先读后写的操作（取下一个序号、重排顺序）才不会和别的线程交叉。
@@ -13,13 +13,15 @@ import threading
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event, inspect, select
+from sqlalchemy import Connection, Engine, create_engine, event, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from novel_platform.errors import BookVersionError
 from novel_platform.storage import turns, upgrades
+from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import Base, SchemaInfo
 
 DB_FILE = "book.db"
@@ -29,6 +31,7 @@ _BASE_VERSION = 27  # 更早的升级步已经删了：低于它的书要先用�
 _log = logging.getLogger(__name__)
 _engines: dict[str, Engine] = {}
 _lock = threading.Lock()
+_shared: ContextVar[Connection | None] = ContextVar("transaction", default=None)  # transaction 正开着的连接
 
 
 def _db_path(root: Path, novel_id: str) -> Path:
@@ -221,9 +224,26 @@ def engine_for(root: Path, novel_id: str) -> Engine:
 
 @contextmanager
 def session(root: Path, novel_id: str) -> Iterator[Session]:
-    """一次调用一个 Session：成功提交，抛异常回滚。"""
-    with sessionmaker(engine_for(root, novel_id), expire_on_commit=False).begin() as s:
+    """一次调用一个 Session：成功提交，抛异常回滚。在 transaction 里面时并进那个事务，回滚只退自己这一次。"""
+    engine = engine_for(root, novel_id)
+    shared = _shared.get()
+    bind = shared if shared is not None and shared.engine is engine else engine
+    make = sessionmaker(bind, expire_on_commit=False, join_transaction_mode="create_savepoint")
+    with make.begin() as s:
         yield s
+
+
+@contextmanager
+def transaction(root: Path, novel_id: str) -> Iterator[None]:
+    """里面对这本书的每一次 session 都落在同一个事务里：一起提交，异常抛出去就一起退回（章正文是文件，退不回）。
+    全程占着库的写锁，里面不要调模型。"""
+    # file_lock 先拿：别处都是拿着它再开库，反过来拿会互相等
+    with file_lock, engine_for(root, novel_id).begin() as conn:
+        token = _shared.set(conn)
+        try:
+            yield
+        finally:
+            _shared.reset(token)
 
 
 def dispose(root: Path, novel_id: str) -> None:

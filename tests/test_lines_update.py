@@ -2,7 +2,9 @@
 写章里的"写完后更新"（重写、回到待写时的清理）、聊天的线目录和人物目录、卡的想法。全部用假模型。"""
 
 import json
+from typing import Any
 
+import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
 from sqlalchemy import select
@@ -397,7 +399,8 @@ def _writer(tmp_path, *responses):
 
 
 def _events(svc, nid, **kw):
-    return list(wc.write_chapter(svc, nid, CA, **{"mode": "new", **kw}))
+    """写一章并等它结束，见 builders.Written。"""
+    return builders.write(svc, nid, CA, **kw)
 
 
 PROPOSAL = _reply(
@@ -413,11 +416,9 @@ PROPOSAL = _reply(
 def test_writing_proposes_after_the_chapter_is_saved_and_tells_the_chat_the_counts(tmp_path):
     svc, _, nid, chapter, line = _writer(tmp_path, CHAPTER, "概述", PROPOSAL)
     events = _events(svc, nid)
-    names = [e["event"] for e in events]
-    assert names[-3:] == ["summary", "proposed", "done"]
-    proposed = events[-2]["data"]
-    assert proposed == {"records": 2, "resources": 1, "lines": 1}  # 那一句话由前端按数生成，事件只带条数
-    assert events[-1]["data"]["proposed"] == {"records": 2, "resources": 1, "lines": 1}
+    assert events.state == "done" and events.steps[-1] == "after"
+    # 那一句话由前端按数生成，这里只带条数
+    assert events.done["proposed"] == {"records": 2, "resources": 1, "lines": 1}
     assert chapterstore.read_chapter(svc.root, nid, chapter)["status"] == chapterstore.DONE
     [rec] = lines.read_line(svc.root, nid, line["id"])["records"]
     assert rec["state"] == "pending" and chapterstore.read_chapter(svc.root, nid, chapter)["body"][
@@ -425,18 +426,17 @@ def test_writing_proposes_after_the_chapter_is_saved_and_tells_the_chat_the_coun
     ].startswith("罗兰卖掉了股份。")
 
 
-def test_nothing_proposed_sends_no_chat_event_and_zero_counts_in_done(tmp_path):
+def test_nothing_proposed_gives_zero_counts_in_done(tmp_path):
     svc, _, nid, _, _ = _writer(tmp_path, CHAPTER, "概述", EMPTY)
     events = _events(svc, nid)
-    assert "proposed" not in [e["event"] for e in events]
-    assert events[-1]["data"]["proposed"] == {"records": 0, "resources": 0, "lines": 0}
+    assert events.done["proposed"] == {"records": 0, "resources": 0, "lines": 0}
 
 
 def test_a_failing_update_never_blocks_the_chapter(tmp_path, caplog):
     bad = _reply(线记录=[{"线": "盗笔记", "原文": "凭空编的"}])
     svc, _, nid, chapter, line = _writer(tmp_path, CHAPTER, "概述", bad)
     events = _events(svc, nid)
-    assert events[-1]["event"] == "done" and events[-1]["data"]["proposed"] == {
+    assert events.state == "done" and events.done["proposed"] == {
         "records": 0,
         "resources": 0,
         "lines": 0,
@@ -446,12 +446,34 @@ def test_a_failing_update_never_blocks_the_chapter(tmp_path, caplog):
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []
 
 
-def test_a_stopped_writer_skips_the_update(tmp_path):
-    handle = wc.Handle(("n", "v", "c"))
-    handle.stop.set()
-    model = FakeChat(responses=[])
-    assert wc._propose(None, handle, model, BODY) == {"records": 0, "resources": 0, "lines": 0}
-    assert model.calls == []
+class _StopOnUpdate(FakeChat):
+    """写完后更新那一次调用（第 2 次，从 0 数）进行到一半时，作者点了停止。"""
+
+    stop: Any = None
+
+    def _call(self, messages, stop=None, run_manager=None, **kwargs):
+        if len(self.calls) == 2:
+            self.stop()
+        return super()._call(messages, stop, run_manager, **kwargs)
+
+
+def test_stopping_during_the_update_leaves_the_chapter_written_undoable_and_marked_for_retry(tmp_path):
+    svc, _, nid, chapter, line = _writer(tmp_path)
+    model = _StopOnUpdate(responses=[CHAPTER, "概述", PROPOSAL, PROPOSAL])
+    svc.get_model = lambda: model
+    model.stop = lambda: builders.stop_card(svc, nid, CA)
+    events = _events(svc, nid)
+    assert events.state == "stopped" and events.steps == ["prepare", "writing", "after"]
+    saved = chapterstore.read_chapter(svc.root, nid, chapter)
+    assert saved["status"] == chapterstore.DONE and saved["summary"] == "概述"
+    assert saved["update_error"] == wc.UPDATE_PENDING  # 不是「失败」：没做完，章页能补
+    assert lines.read_line(svc.root, nid, line["id"])["records"] == []  # 更新的结果回来得晚，没人收
+    record = changes.read_changes(svc.root, nid)[0]  # 最新一条是写章
+    assert record["change_id"] == events.detail["change_id"]
+    assert changes.can_undo(svc.root, nid, record["change_id"], svc.categories)
+    got = _retry(svc, nid, chapter)  # 补做：概述已经有了，只做写完后更新
+    assert got.json() == {"proposed": {"records": 2, "resources": 1, "lines": 1}, "error": ""}
+    assert _error_of(svc, nid, chapter) == "" and len(model.calls) == 4
 
 
 def test_rewriting_drops_pending_proposals_and_clears_positions_of_confirmed_ones(tmp_path):
@@ -473,20 +495,13 @@ def test_rewriting_drops_pending_proposals_and_clears_positions_of_confirmed_one
         assert s.scalars(select(Resource).where(Resource.state == "pending")).all() == []
 
 
-def test_resetting_or_undoing_a_written_chapter_clears_its_proposals(tmp_path):
+def test_undoing_a_written_chapter_clears_its_proposals(tmp_path):
     svc, _, nid, _, line = _writer(tmp_path, CHAPTER, "概述", PROPOSAL)
     _events(svc, nid)
     assert lines.read_line(svc.root, nid, line["id"])["records"]
     changes.undo_change(svc.root, nid, changes.read_changes(svc.root, nid)[0]["change_id"], svc.categories)  # 撤销写章
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []
     assert [x["name"] for x in lines.list_lines(svc.root, nid)] == ["盗笔记"]
-
-    svc2, _, nid2, chapter2, line2 = _writer(tmp_path / "二", CHAPTER, "概述", PROPOSAL)
-    _events(svc2, nid2)
-    svc2.reset_chapter(nid2, CA, chapter2)  # 停止并丢弃走的也是这里
-    assert lines.read_line(svc2.root, nid2, line2["id"])["records"] == []
-    with db.session(svc2.root, nid2) as s:
-        assert s.scalars(select(ResourceChange)).all() == []
 
 
 # ---- 聊天：目录和工具 ----
@@ -635,11 +650,11 @@ def test_deleting_a_card_clears_its_pending_items_and_candidate_lines(svc, nid, 
         assert [c.chapter_id for c in s.scalars(select(ResourceChange))] == [d1]
 
 
-def test_service_drop_chapter_clears_pending_too(svc, nid, world):
+def test_service_delete_chapter_clears_pending_too(svc, nid, world):
     c1, _, _ = world[CA]
     line = lines.create_line(svc.root, nid, "盗笔记", "作用")
     _record(svc, nid, line, c1, "待确认", state=lines.PENDING)
-    svc.drop_chapter(nid, CA, c1)
+    svc.delete_chapter(nid, CA, c1)
     assert lines.read_line(svc.root, nid, line["id"])["records"] == []
 
 
@@ -723,10 +738,7 @@ def _retry(svc, nid, chapter):
 
 def test_a_failed_update_is_stored_on_the_chapter_while_the_chapter_itself_is_written(tmp_path):
     svc, _, nid, chapter, _, events = _failed_chapter(tmp_path)
-    assert (
-        events[-1]["event"] == "done"
-        and chapterstore.read_chapter(svc.root, nid, chapter)["status"] == chapterstore.DONE
-    )
+    assert events.state == "done" and chapterstore.read_chapter(svc.root, nid, chapter)["status"] == chapterstore.DONE
     assert _error_of(svc, nid, chapter) != ""
 
 
@@ -786,32 +798,27 @@ def test_retry_is_refused_for_unfinished_chapters_chapters_without_an_error_and_
         from novel_platform.storage.models import Chapter
 
         s.get(Chapter, chapter).update_error = "更新失败，请稍后重试"
-    handle = svc.writers.start((nid, CA))  # 这张卡正在写章
-    assert _retry(svc, nid, chapter).status_code == 400
-    svc.writers.release(handle)
+    with builders.busy_card(svc, nid, CA):  # 这张卡正在写章
+        assert _retry(svc, nid, chapter).status_code == 400
 
 
 def test_a_second_click_while_the_update_is_running_proposes_only_once(tmp_path):
     svc, model, nid, chapter, _, _ = _failed_chapter(tmp_path)
     calls_before = len(model.calls)
-    with svc._updating_chapter(nid, chapter):  # 第一次点击还在跑
+    with builders.busy_card(svc, nid, CA, "更新第 1 章的记录"):  # 第一次点击还在跑
         got = _retry(svc, nid, chapter)
-        assert got.status_code == 400 and "正在更新" in got.json()["detail"]
+        assert got.status_code == 400 and "正在更新第 1 章的记录" in got.json()["detail"]
         with pytest.raises(InvalidInput):  # 重试期间点重写也挡住
-            wc.write_chapter(svc, nid, CA, mode="rewrite", chapter_id=chapter)
+            builders.start_write(svc, nid, CA, mode="rewrite", chapter_id=chapter)
     assert len(model.calls) == calls_before
 
 
-def test_the_error_is_cleared_when_the_chapter_is_rewritten_or_reset_and_not_writable_through_the_plan_api(tmp_path):
+def test_the_error_is_cleared_when_the_chapter_is_rewritten_and_not_writable_through_the_plan_api(tmp_path):
     svc, model, nid, chapter, _, _ = _failed_chapter(tmp_path)
     assert _error_of(svc, nid, chapter) != ""
     model.refill("# 新\n\n全新的正文。", "概述", EMPTY)
     _events(svc, nid, mode="rewrite", chapter_id=chapter)
     assert _error_of(svc, nid, chapter) == ""
-
-    svc2, _, nid2, chapter2, _, _ = _failed_chapter(tmp_path / "二")
-    svc2.reset_chapter(nid2, CA, chapter2)
-    assert _error_of(svc2, nid2, chapter2) == ""
 
     from fastapi.testclient import TestClient
 
@@ -821,20 +828,6 @@ def test_the_error_is_cleared_when_the_chapter_is_rewritten_or_reset_and_not_wri
         f"/api/novels/{nid}/cards/{CA}/chapters/{chapter}/plan", json={"update_error": "伪造"}
     )
     assert put.status_code == 422 and _error_of(svc, nid, chapter) == ""
-
-
-def test_a_discarded_rewrite_brings_the_old_error_back_so_the_chapter_can_still_be_retried(tmp_path):
-    svc, model, nid, chapter, _, _ = _failed_chapter(tmp_path)
-    old = _error_of(svc, nid, chapter)
-    model.refill("# 新\n\n新正文。")
-    events = wc.write_chapter(svc, nid, CA, mode="rewrite", chapter_id=chapter)
-    next(events)  # prepare
-    next(events)  # start
-    handle = svc.writers._tasks[(nid, CA)]
-    handle.discard = True
-    handle.stop.set()
-    list(events)  # 开写时清掉旧错误，第一块输出就收到停止并丢弃：章原样恢复，旧错误也回来
-    assert _error_of(svc, nid, chapter) == old
 
 
 # ---- 伏笔：写后更新只对照规划时记下的清单 ----

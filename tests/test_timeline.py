@@ -25,7 +25,6 @@ from novel_platform.storage import (
 from novel_platform.storage.models import Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import bundle as bundle_mod
-from novel_platform.writing.write_chapter import write_chapter
 
 
 def _mixed(root):
@@ -221,9 +220,7 @@ def test_a_book_without_any_volume_can_plan_a_card_write_a_chapter_and_read_it(t
     card = client.post(f"/api/novels/{nid}/cards", json={"body": "# 入山\n\n主角入山拜师"}).json()["id"]
     planned = client.post(f"/api/novels/{nid}/cards/{card}/plan/generate")
     assert planned.status_code == 200 and planned.json()["chapters"] == 2
-    events = list(write_chapter(svc, nid, card, mode="new"))
-
-    assert events[-1]["event"] == "done"
+    assert builders.write(svc, nid, card).state == "done"
     assert client.get(f"/api/novels/{nid}/volumes").json() == []  # 一路上没有建出卷
     first, second = chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
     assert (first["status"], second["status"]) == ("done", "planned")

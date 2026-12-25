@@ -120,11 +120,11 @@ def test_replans_a_card_with_only_planned_chapters_and_rejecting_restores_it(tmp
 
 def test_refuses_while_the_card_is_being_written(tmp_path):
     svc, nid, _, card, fake = book(tmp_path, [plan_reply(3)])
-    handle = svc.writers.start((nid, card))
-    with pytest.raises(InvalidInput, match="正在写章"):
+    handle = builders.busy_card(svc, nid, card)
+    with pytest.raises(InvalidInput, match="正在写第 1 章"):
         svc.plan_card_chapters(nid, card)
     assert fake.calls == []
-    svc.writers.release(handle)
+    handle.close()
     assert svc.plan_card_chapters(nid, card)["chapters"] == 3
 
 
@@ -143,9 +143,9 @@ def test_api_generates_and_refuses(tmp_path):
 def test_api_refuses_while_writing(tmp_path):
     svc, nid, _, card, _ = book(tmp_path, [plan_reply(3)])
     client = TestClient(create_app(svc))
-    handle = svc.writers.start((nid, card))
+    handle = builders.busy_card(svc, nid, card)
     assert client.post(f"/api/novels/{nid}/cards/{card}/plan/generate").status_code == 400
-    svc.writers.release(handle)
+    handle.close()
 
 
 def chat_book(tmp_path, script, planner):

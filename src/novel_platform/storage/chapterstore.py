@@ -260,29 +260,6 @@ def backup_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> 
     return backup
 
 
-def restore_chapter(
-    root: Path,
-    novel_id: str,
-    card_id: str,
-    chapter_id: str,
-    text: str,
-    *,
-    partial: bool,
-    bundle: dict | None = None,
-    update_error: str = "",
-) -> None:
-    """把已有的一章原样恢复成 text（章文件的全文），状态回到 partial 或写完；丢弃写到一半的重写、续写用。
-    写章组件快照也一起恢复成 bundle（开写时换了新的）；不给就是清空，所以调用方要把开写前读到的快照交回来。
-    update_error 同理：开写时清掉了，原来有失败记录的要交回来，章页才仍能重试。"""
-    with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        row = chapter_row(s, card_id, chapter_id)
-        source = row.source
-        row.bundle = bundle
-        row.update_error = update_error
-    _put_chapter(root, novel_id, card_id, chapter_id, text, PARTIAL if partial else DONE, source)
-
-
 def finish_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, title: str, body: str) -> None:
     """把已有的一章整章覆盖成写完的章（去掉 partial）。写完一章和手改一章是同一个动作，所以只此一个函数。"""
     with novels.session(root, novel_id) as s:

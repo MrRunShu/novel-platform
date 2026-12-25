@@ -509,8 +509,8 @@ def _chapter_item(svc, novel_id: str, c: dict, chapter_seeds: dict | None = None
 
 
 def _structure_writable(novel_id: str, card_id: str, svc: Svc) -> None:
-    """改章结构（加章、章计划、终点、转折点）的路由共用：这张卡正在写章就拒绝。保护只在 Service.ensure_not_writing 一处。"""
-    svc.ensure_not_writing(novel_id, card_id)
+    """改章结构（加章、章计划、终点、转折点）的路由共用：这张卡正在写章就拒绝。保护只在 Service.ensure_card_free 一处。"""
+    svc.ensure_card_free(novel_id, card_id)
 
 
 Writable = [Depends(_structure_writable)]

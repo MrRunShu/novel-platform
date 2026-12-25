@@ -2,6 +2,7 @@
 
 import json
 
+import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, fake_id
 from fastapi.testclient import TestClient
@@ -189,14 +190,14 @@ def test_annotating_does_not_accept_the_card(tmp_path):
 
 def test_refused_while_writing(tmp_path):
     b = Book(tmp_path)
-    handle = b.svc.writers.start((b.nid, b.card))
-    with pytest.raises(InvalidInput, match="正在写章"):
+    handle = builders.busy_card(b.svc, b.nid, b.card)
+    with pytest.raises(InvalidInput, match="正在写第 1 章"):
         b.apply()
     b.model.refill(reply((f"chapter:{b.c2}", "task", "新任务")))
     plan_undo.add(b.nid, "abc", [])
-    with pytest.raises(InvalidInput, match="正在写章"):
+    with pytest.raises(InvalidInput, match="正在写第 1 章"):
         b.svc.undo_plan_change(b.nid, b.card, "abc")
-    b.svc.writers.release(handle)
+    handle.close()
     assert b.model.calls == []
 
 
@@ -302,11 +303,11 @@ def test_http_apply_and_undo(tmp_path):
 def test_http_refuses_while_writing(tmp_path):
     b = Book(tmp_path)
     client = TestClient(create_app(b.svc))
-    handle = b.svc.writers.start((b.nid, b.card))
+    handle = builders.busy_card(b.svc, b.nid, b.card)
     body = {"notes": [{"target": {"kind": "chapter_task", "chapter_id": b.c2}, "text": "慢"}]}
     url = f"/api/novels/{b.nid}/cards/{b.card}/annotations/apply"
     assert client.post(url, json=body).status_code == 400
-    b.svc.writers.release(handle)
+    handle.close()
     assert b.model.calls == []
 
 

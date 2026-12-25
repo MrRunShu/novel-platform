@@ -130,7 +130,9 @@ def _shape(path) -> dict:
 
 def test_an_upgraded_book_has_the_same_tables_columns_and_indexes_as_a_new_one(tmp_path, old):
     volumestore.list_volumes(tmp_path, old)
-    assert _shape(_path(tmp_path, old)) == _shape(_path(tmp_path, builders.book(tmp_path)))
+    new = _shape(_path(tmp_path, builders.book(tmp_path)))
+    new.pop("jobs")  # 这张表只加在模型里：旧书不搬进新版（用户 2026-12-25 定），没有给它写升级步
+    assert _shape(_path(tmp_path, old)) == new
 
 
 def test_an_up_to_date_book_opens_without_upgrade_or_backup(tmp_path, old, monkeypatch):

@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 import weakref
 from pathlib import Path
@@ -74,12 +75,31 @@ class FakeChat(FakeListChatModel):
         for start in range(0, len(text), STREAM_CHUNK):
             yield ChatGenerationChunk(message=AIMessageChunk(content=text[start : start + STREAM_CHUNK]))
 
+    _astream = BaseChatModel._astream  # 后台活走异步：别用 FakeListChatModel 自己那份，照旧经过上面的 _stream
+
     def refill(self, *replies: str) -> None:
         """把预设回复整个换掉、下标归零。
 
         FakeListChatModel 读到最后一条后会把下标绕回 0，所以出错暂停后往 responses 末尾追加的回复读不到。"""
         self.responses[:] = list(replies)
         self.i = 0
+
+
+class GateChat(FakeChat):
+    """流式输出到第 hold_at 块时停住（reached 置位），等 release 才往下出。用来让一次写章停在半路。
+    from_call：前面已经有过这么多次调用才停（连续写章时让后面某一章停住）。"""
+
+    hold_at: int = 6
+    from_call: int = 0
+    reached: threading.Event = Field(default_factory=threading.Event)
+    release: threading.Event = Field(default_factory=threading.Event)
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        for n, chunk in enumerate(super()._stream(messages, stop, run_manager, **kwargs)):
+            if n == self.hold_at and len(self.calls) > self.from_call and not self.release.is_set():
+                self.reached.set()
+                self.release.wait(20)
+            yield chunk
 
 
 def usable_tools(ctx) -> list:

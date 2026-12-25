@@ -2,17 +2,16 @@
 只有作者自己的动作触发（采纳、亲手改、开始写），AI 改的路径不触发。cardplan.reject_card 还原 replan 卡时也会清 pending，
 那是还原不是认可。"""
 
+import builders
 import pytest
 from conftest import GUIDE, PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, plan_reply
 from fastapi.testclient import TestClient
 
-import novel_platform.writing.write_chapter as write_module
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput
 from novel_platform.service import Service
 from novel_platform.storage import cardplan, cardstore, chapterstore, novels, shelf
 from novel_platform.storage.models import Card
-from novel_platform.writing.write_chapter import write_chapter
 
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 
@@ -74,11 +73,8 @@ def url(nid, cid, tail=""):
 def test_accept_route_returns_the_card_and_is_allowed_while_writing(tmp_path):
     client, svc, nid, cid, _ = make_client(tmp_path)
     set_pending(tmp_path, nid, cid, "new")
-    handle = svc.writers.start((nid, cid))  # 正在写章：结构修改被拒，采纳不是结构修改
-    try:
+    with builders.busy_card(svc, nid, cid):  # 正在写章：结构修改被拒，采纳不是结构修改
         response = client.post(url(nid, cid, "/accept"))
-    finally:
-        svc.writers.release(handle)
     assert response.status_code == 200
     body = response.json()
     assert (body["id"], body["pending"], body["source"]) == (cid, "", "ai")
@@ -173,11 +169,8 @@ def test_editing_the_idea_of_a_new_pending_card_still_accepts_it(tmp_path):
 def test_a_structure_edit_refused_because_the_card_is_being_written_does_not_accept(tmp_path):
     client, svc, nid, cid, _ = make_client(tmp_path)
     set_pending(tmp_path, nid, cid, "new")
-    handle = svc.writers.start((nid, cid))
-    try:
+    with builders.busy_card(svc, nid, cid):
         refused = client.put(url(nid, cid, "/endpoint"), json={"text": "终点"})
-    finally:
-        svc.writers.release(handle)
     assert refused.status_code == 400
     assert pending_of(tmp_path, nid, cid) == "new"
 
@@ -221,36 +214,19 @@ def test_ai_planning_an_existing_card_does_not_accept(tmp_path):
 def test_starting_to_write_accepts_the_card(tmp_path):
     svc, nid, cid, _ = make(tmp_path, FakeChat(responses=[CHAPTER, "概述。"]))
     set_pending(tmp_path, nid, cid, "new")
-    stream = write_chapter(svc, nid, cid, mode="new")
-    assert pending_of(tmp_path, nid, cid) == ""  # 路由在流开始前就返回：认可不等流跑完
-    list(stream)
+    assert builders.write(svc, nid, cid).state == "done"
+    assert pending_of(tmp_path, nid, cid) == ""
 
 
-def test_a_write_refused_at_the_first_prepare_does_not_accept(tmp_path):
+def test_a_refused_write_does_not_accept(tmp_path):
     svc, nid, cid, _ = make(tmp_path, FakeChat(responses=[]))
     set_pending(tmp_path, nid, cid, "new")
     with pytest.raises(InvalidInput):
-        write_chapter(svc, nid, cid, mode="continue")  # 没给章
+        builders.start_write(svc, nid, cid, mode="continue")  # 没给章
     assert pending_of(tmp_path, nid, cid) == "new"
-
-
-def test_a_write_refused_at_the_second_prepare_does_not_accept(tmp_path, monkeypatch):
-    svc, nid, cid, _ = make(tmp_path, FakeChat(responses=[]))
-    set_pending(tmp_path, nid, cid, "new")
-    real, calls = write_module._prepare, []
-
-    def second_refuses(*args):
-        calls.append(1)
-        if len(calls) == 2:
-            raise InvalidInput("停掉旧任务之后不能写了")
-        return real(*args)
-
-    monkeypatch.setattr(write_module, "_prepare", second_refuses)
-    with pytest.raises(InvalidInput):
-        write_chapter(svc, nid, cid, mode="new")
-    assert len(calls) == 2
+    with builders.busy_card(svc, nid, cid, "规划章"), pytest.raises(InvalidInput, match="正在规划章"):
+        builders.start_write(svc, nid, cid)  # 请求没毛病，但卡上正有别的活
     assert pending_of(tmp_path, nid, cid) == "new"
-    svc.writers.release(svc.writers.start((nid, cid)))  # 登记已释放，不会卡住下一次
 
 
 # ---- 采纳没有章的卡：只认可，不规划 ----
@@ -317,9 +293,9 @@ def test_a_second_accept_or_plan_on_a_card_being_planned_is_refused_and_released
     model = FakeChat(responses=[plan_reply(2)])
     svc, nid, cid = make_idea(tmp_path, model)
     with svc._planning_card(nid, cid):  # 手动占位＝另一个请求正在规划
-        with pytest.raises(InvalidInput, match="这张卡正在规划，请稍等。"):
+        with pytest.raises(InvalidInput, match="正在规划章，请等它完成。$"):
             svc.accept(nid, cid)
-        with pytest.raises(InvalidInput, match="这张卡正在规划，请稍等。"):
+        with pytest.raises(InvalidInput, match="正在规划章，请等它完成。$"):
             svc.plan_card_chapters(nid, cid)
         assert model.calls == []
     assert svc.accept(nid, cid)["pending"] == ""  # 释放后可以

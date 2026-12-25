@@ -1,4 +1,4 @@
-"""流式路由：写章（SSE）、停止，聊天的发话、回答、开书按钮（SSE）、停止和历史。校验都在 write_chapter、ChatManager 里。"""
+"""聊天的流式路由：发话、回答、开书按钮（SSE）、停止和历史。校验都在 ChatManager 里。"""
 
 import json
 from collections.abc import Iterator
@@ -9,54 +9,17 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from novel_platform.errors import InvalidInput
-from novel_platform.writing.write_chapter import MODES, write_chapter
 
-router_stream = APIRouter(prefix="/api/novels/{novel_id}/cards/{card_id}/chapters")
 router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{session_id}")
 
 
-class WriteIn(BaseModel):
-    mode: Literal[tuple(MODES)]
-    chapter_id: str | None = None  # continue、rewrite 要写的章；new 不给。形状由 chapterstore 校验
-    idea: str = Field("", max_length=2000)
-
-
-def _start_write(novel_id: str, card_id: str, body: WriteIn, request: Request) -> Iterator[dict]:
-    """放在依赖里：校验失败在开始流之前就抛出，走普通的错误处理（400/404）；进了流函数再抛，客户端只会看到空的 200。"""
-    return write_chapter(
-        request.app.state.service, novel_id, card_id, mode=body.mode, chapter_id=body.chapter_id, idea=body.idea
-    )
-
-
 def _relay(events: Iterator[dict]) -> Iterator[ServerSentEvent]:
-    """事件字典 -> SSE 事件；客户端断线时关掉迭代器。写章据此立刻存盘、释放占位；聊天只是不再读事件，回复在后台照样跑完。"""
+    """事件字典 -> SSE 事件；客户端断线时关掉迭代器：只是不再读事件，回复在后台照样跑完。"""
     try:
         for event in events:
             yield ServerSentEvent(event=event["event"], data=event["data"])
     finally:
         events.close()
-
-
-@router_stream.post("/write", response_class=EventSourceResponse)
-def write(events: Annotated[Iterator[dict], Depends(_start_write)]):
-    yield from _relay(events)
-
-
-@router_stream.post("/stop")
-def stop(novel_id: str, card_id: str, request: Request):
-    request.app.state.service.writers.stop((novel_id, card_id))
-    return {"ok": True}
-
-
-class DiscardIn(BaseModel):
-    chapter_id: str
-
-
-@router_stream.post("/discard")
-def discard(novel_id: str, card_id: str, body: DiscardIn, request: Request):
-    """停止并丢弃正在写（或写到一半）的这一章；返回做了什么：deleted / restored / kept。"""
-    action = request.app.state.service.discard_chapter(novel_id, card_id, body.chapter_id)
-    return {"ok": True, "action": action}
 
 
 _REF_MAX = 200
@@ -123,7 +86,7 @@ class AnswerIn(_PageIn):  # 恢复要重建 agent，工具随回答时的页面�
 
 
 def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) -> Iterator[dict]:
-    """同写章：占位和校验在依赖里完成，失败走普通的 400/404。"""
+    """放在依赖里：占位和校验失败在开始流之前就抛出，走普通的 400/404；进了流函数再抛，页面只会看到空的 200。"""
     if len(body.notes) > _NOTES_MAX:  # 不用 Field(max_length)：它的报错是英文
         raise InvalidInput(f"批注和补充说明一次最多带 {_NOTES_MAX} 条（现在 {len(body.notes)} 条），请先删掉几条再发")
     quote = body.quote.model_dump() if body.quote else None

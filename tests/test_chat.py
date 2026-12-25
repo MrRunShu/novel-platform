@@ -44,7 +44,6 @@ from novel_platform.storage import (
     volumestore,
 )
 from novel_platform.storage.files import file_lock
-from novel_platform.writing.write_chapter import write_chapter
 
 DOC_ID = fake_id("dc01")  # 建书后把"总纲"的 id 固定成它（见 conftest.pin_ids）
 DOC = f"doc:{DOC_ID}"
@@ -1031,8 +1030,7 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
     say(svc, nid, marker, scope=f"card:{cid}")
     assert marker in fake.seen[0][-1].content  # 聊天里确实有
 
-    events = list(write_chapter(svc, nid, cid, mode="new"))
-    assert events[-1]["event"] == "done"
+    assert builders.write(svc, nid, cid).state == "done"
     writing_calls = fake.seen[1:]
     assert len(writing_calls) == 3  # 写章、概述、写完后更新
     assert not any(marker in str(m.content) for call in writing_calls for m in call)

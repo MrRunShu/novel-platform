@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from novel_platform.chat import compress, loop, memory, opening, thinking
 from novel_platform.chat.question_card import AnswerItem, check_answers
-from novel_platform.chat.running import RunningReply, Stopped
+from novel_platform.chat.running import RunningReply
 from novel_platform.chat.scope import WORLD, parse_chat_scope
 from novel_platform.chat.tools import ChatToolContext, answer_text, build_tools, card_answer, card_payload
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
@@ -47,6 +47,7 @@ from novel_platform.llm.usage import block_tag
 from novel_platform.next_step import is_opening, new_card_route
 from novel_platform.planning.plan_card import ENGINE_DOC
 from novel_platform.skills import library, retrieve
+from novel_platform.stopping import Stopped
 from novel_platform.storage import (
     abilities,
     ability_proposal,

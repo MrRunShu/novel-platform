@@ -17,7 +17,6 @@ from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
 from novel_platform.storage import cardstore, chapterstore, db, lines, resources, shelf, units
 from novel_platform.storage.models import Card, Chapter, Faction, Line, Person
-from novel_platform.writing.write_chapter import write_chapter
 
 NOTES, DEBT, RED, LINK = "盗安提哥努斯笔记", "欠信使小姐的债", "红祭司", "莎伦的联络"
 NOTES_ROLE = "获得晋升信息"
@@ -257,8 +256,8 @@ def planned(tmp_path):
 
 @pytest.fixture
 def written(planned):
-    """四章按顺序写完，planned.events 是每章的事件。"""
-    planned.events = [list(write_chapter(planned.svc, planned.nid, planned.card, mode="new")) for _ in range(4)]
+    """四章按顺序写完，planned.events 是每章的结果（builders.Written）。"""
+    planned.events = [builders.write(planned.svc, planned.nid, planned.card) for _ in range(4)]
     return planned
 
 
@@ -335,8 +334,7 @@ def test_every_chapter_makes_the_four_calls_in_order_and_ends_with_the_proposal(
     calls = written.model.calls
     assert len(calls) == 1 + 4 * 4  # 一次规划，之后每章四次调用
     for n, events in enumerate(written.events, 1):
-        names = [e["event"] for e in events]
-        assert names[-3:] == ["summary", "proposed", "done"]
+        assert events.state == "done" and events.steps == ["prepare", "writing", "after"]
         assert [_call(written, n, step)[0] for step in (0, 1, 2, 3)] == [
             load_prompt("plan_chapter_draft"),
             load_prompt("chapter_summary"),
@@ -344,10 +342,8 @@ def test_every_chapter_makes_the_four_calls_in_order_and_ends_with_the_proposal(
             load_prompt("line_update"),
         ]
         expected = PROPOSED[n - 1]
-        assert events[-1]["data"]["proposed"] == expected
-        assert events[-1]["data"]["check"]["reached"] is True
-        assert events[-2]["data"] == expected
-    assert sum(e["event"] == "proposed" for events in written.events for e in events) == 4
+        assert events.done["proposed"] == expected
+        assert events.done["check"]["reached"] is True
     assert [c["status"] for c in _chapters(written)] == ["done"] * 4
 
 

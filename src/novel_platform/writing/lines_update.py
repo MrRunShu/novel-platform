@@ -6,6 +6,8 @@ propose_updates 自己保证"要么全落库、要么一条都不留"：落库�
 """
 
 import logging
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +18,7 @@ from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import parse_line_update
 from novel_platform.planning import plan_card
+from novel_platform.stopping import Stopped
 from novel_platform.storage import cardplan, chapterstore, ledger, lines, novels, resources, seeds
 from novel_platform.storage.models import Seed
 
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
 _BLOCK = "写后更新"
 _UNKNOWN_ERROR = "更新失败，请稍后重试"
 _NOTHING = {"records": 0, "resources": 0, "lines": 0}
+Saving = Callable[[], AbstractContextManager]  # 包着写库的那一段；不在后台活里就什么都不包
 _log = logging.getLogger(__name__)
 
 
@@ -153,9 +157,11 @@ def propose_updates(
     body: str,
     model: BaseChatModel,
     categories: dict[str, str],
+    saving: Saving = nullcontext,
 ) -> dict:
     """让模型读这一章正文，提出线记录、资源变化、新线候选并以待确认落库，返回 {records, resources, lines} 条数。
     body 是正文（不含标题行），记录的位置按它算。输入由程序从库里拼：本章计划的线和资源变化、线库、人物名单。
+    saving 包着落库那一段（后台活传 job.saving：活已经被收走就写不进）。
     格式不合格重问最多 2 次（沿用 ask）；调用失败、落库失败向上抛，调用方只记日志。"""
     book = plan_card.roster(root, novel_id, categories)
     library, confirmed = plan_card.line_library(root, novel_id, for_update=True)  # 参照线不写进正文，不给模型看
@@ -210,26 +216,36 @@ def propose_updates(
         format_retries=2,
         block=_BLOCK,
     )
-    return _store(root, novel_id, card_id, chapter_id, body, result, names)
+    with saving():
+        return _store(root, novel_id, card_id, chapter_id, body, result, names)
 
 
 def propose_for_chapter(
-    service: "Service", novel_id: str, card_id: str, chapter_id: str, body: str, model: BaseChatModel
+    service: "Service",
+    novel_id: str,
+    card_id: str,
+    chapter_id: str,
+    body: str,
+    model: BaseChatModel,
+    saving: Saving = nullcontext,
 ) -> tuple[dict, str]:
     """对一章做写完后更新并把结果记在章上，返回 ({records, resources, lines}, 失败原因)；成功时原因是空串。
     不抛错：失败的原因存进 update_error，章页据此显示"更新失败"和重试（成功时清掉）。
     人话只取 NovelPlatformError 自己的文案（模型调用失败、格式重问用尽等），别的异常的 str 可能带内部细节，一律用固定一句。"""
     try:
-        counts = propose_updates(service.root, novel_id, card_id, chapter_id, body, model, service.categories)
+        counts = propose_updates(service.root, novel_id, card_id, chapter_id, body, model, service.categories, saving)
         error = ""
+    except Stopped:  # 被叫停不是失败：章上原来的标记留着，之后还能补做
+        raise
     except Exception as exc:
         _log.warning("写完后更新失败", exc_info=True)
         counts = dict(_NOTHING)
         error = str(exc) if isinstance(exc, NovelPlatformError) and str(exc) else _UNKNOWN_ERROR
     try:
-        chapterstore.update_chapter(
-            service.root, novel_id, card_id, chapter_id, {"update_error": error[: chapterstore.UPDATE_ERROR_MAX]}
-        )
+        with saving():
+            chapterstore.update_chapter(
+                service.root, novel_id, card_id, chapter_id, {"update_error": error[: chapterstore.UPDATE_ERROR_MAX]}
+            )
     except NovelPlatformError:  # 更新途中章被删了：没有地方可记
         _log.warning("记录写完后更新的结果失败", exc_info=True)
     return counts, error

@@ -3,25 +3,32 @@
 路由都用普通 def：FastAPI 放进线程池执行，调模型要等几十秒，不会卡住别的请求。
 """
 
+import asyncio
 import logging
 import os
+import signal
 import threading
+from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from novel_platform import errors
 from novel_platform.api import books as api_books
 from novel_platform.api import chat_sessions as api_chat_sessions
+from novel_platform.api import jobs as api_jobs
 from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
 from novel_platform.api import people as api_people
-from novel_platform.api.stream import router_chat, router_stream
+from novel_platform.api.stream import router_chat
 from novel_platform.config import Settings, load_settings
+from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.client import PROMPTS_DIR, ModelSelector
 from novel_platform.llm.parsing import parse_guide, parse_plan_guide
@@ -79,6 +86,45 @@ def _install_embedder(s: Settings) -> None:
     threading.Thread(target=warm_up, daemon=True).start()
 
 
+def close_streams_on_exit(jobs: Jobs, loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
+    """收到退出信号（Ctrl+C）时先关掉所有事件流，再交给原来的处理。返回一个函数，调用它就恢复原来的处理。
+    事件流是一直开着的连接：不关，服务器会一直等它结束，退不出去，后面的收场也轮不到。
+    信号只能在主线程里接；不在主线程（测试里的应用）就什么都不装。"""
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    previous = {}
+
+    def on_exit(number, frame) -> None:
+        # 排到事件循环里做：信号会打断主线程正在跑的任何一句，当场做可能去等它自己拿着的锁
+        loop.call_soon_threadsafe(jobs.close_streams)
+        handler = previous[number]
+        if callable(handler):
+            handler(number, frame)
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):  # 最后一个只有 Windows 有
+        number = getattr(signal, name, None)
+        if number is not None:
+            previous[number] = signal.signal(number, on_exit)
+
+    def restore() -> None:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+    return restore
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """软件退出时的收场：叫停还在干的后台活，让它们把写到一半的存下；它们在库里记成「中断了」，下次打开可以接着来。"""
+    jobs = app.state.service.jobs
+    restore = close_streams_on_exit(jobs, asyncio.get_running_loop())
+    try:
+        yield
+    finally:
+        restore()
+        await run_in_threadpool(jobs.shutdown)
+
+
 def create_app(service: Optional[Service] = None, models: Optional[ModelSelector] = None) -> FastAPI:
     """测试时传入用假模型的 Service（和可选的 ModelSelector）；运行时不传，按 .env 配置创建。"""
     if service is None:
@@ -91,7 +137,7 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
         service = Service(s.data_dir, models.get_model, guide, plan_guide, s.check_chapter_end)
         _install_embedder(s)
 
-    app = FastAPI(title="网文自动生成平台")
+    app = FastAPI(title="网文自动生成平台", lifespan=_lifespan)
     app.state.service = service
     app.state.models = models
     app.add_middleware(trace.ActionTrace, root=service.root)
@@ -101,7 +147,7 @@ def create_app(service: Optional[Service] = None, models: Optional[ModelSelector
     app.include_router(api_chat_sessions.router)
     app.include_router(api_people.router)
     app.include_router(api_meta.router)
-    app.include_router(router_stream)
+    app.include_router(api_jobs.router)
     app.include_router(router_chat)
 
     @app.exception_handler(errors.NovelPlatformError)

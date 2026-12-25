@@ -25,7 +25,7 @@ from novel_platform.storage.models import TurnLog
 
 LOG_DDL = str(CreateTable(TurnLog.__table__, if_not_exists=True).compile(dialect=sqlite.dialect()))
 
-_NOT_RECORDED = (TurnLog.__tablename__, "schema_info", "chat_sessions")
+_NOT_RECORDED = (TurnLog.__tablename__, "schema_info", "chat_sessions", "jobs")  # jobs：干到第几步不跟着那句话退
 # position 是同一父对象下连续的序号：还原完按组重排。值是分组的列，None 表示全书一组。
 # 卷和故事卡不在这里：它们的号由 shelf 排（书下的卡和卷共用一套）
 _POSITIONS = {
@@ -41,7 +41,7 @@ _NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "snapsh
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
 _SILENT = {"position", "updated_at", "entered", "ai_touched", "marks"}
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
-_VIEW_ONLY = {"seen_chapters"}  # 只记“看过”，不算挂在章、卡下面的东西
+_VIEW_ONLY = {"seen_chapters", "jobs"}  # 只记“看过”、“干到哪了”，不算挂在章、卡下面的东西
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
 _CHAPTER_WITH_BODY = ("status", "source", "bundle", "summary", "check", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "snapshot", "people")
