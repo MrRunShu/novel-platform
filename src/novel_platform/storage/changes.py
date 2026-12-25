@@ -65,6 +65,20 @@ def recording(
 
 
 @contextmanager
+def editing(
+    root: Path, novel_id: str, *, by_author: bool, summary: str = "", target: str = ""
+) -> Iterator[tuple[Session, Change]]:
+    """改设定、改书名流派的写入口，页面和聊天都走它：给出一个事务和这次改动。
+    by_author：作者在页面上改的、在聊天里让 AI 改的都算他改的；只有 AI 自己的主意不是。"""
+    with (
+        recording(root, novel_id, who="user" if by_author else "ai", summary=summary, target=target) as change,
+        novels.session(root, novel_id) as s,
+    ):
+        changelog.ensure_row(novels.raw_connection(s))  # 写的和原来一样时也留一行：给出去的 id 总要找得到
+        yield s, change
+
+
+@contextmanager
 def continuing(root: Path, novel_id: str, change_id: str) -> Iterator[Change]:
     """接着记进一次已有的改动：隔了一次模型调用、换了线程、重启以后都行。撤那一次就连这里写的一起撤。
     那次改动已经撤了就报 InvalidInput，里面的写入一格也不会进去：连"撤销和这里的写入赶在一起"也拦得住。"""

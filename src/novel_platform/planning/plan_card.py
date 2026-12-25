@@ -7,6 +7,7 @@ request_plan 拼输入、调模型、名字对成 id；plan_existing_card（Serv
 import logging
 from collections import Counter
 from collections.abc import Callable
+from itertools import chain, count
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -40,12 +41,17 @@ _RECORD_TEXT_SHOWN = 60  # 线库里每条记录的原文给规划看多少字
 
 
 def labels(things: list[dict]) -> dict[str, str]:
-    """{引用: 名单里的叫法}：平常就是名字；重名的后面写明是哪一类、哪一方的，模型按叫法点名才不会指错。"""
+    """{引用: 名单里的叫法}：平常就是名字；重名的后面写明是哪一类、哪一方的，还一样就再编号。模型按叫法点名才不会指错。"""
     counts = Counter(x["name"] for x in things)
-    out = {}
+    out, used = {}, set(counts)
     for x in things:
-        side = x["main"]["name"] if x.get("main") else x["kind"]
-        out[x["ref"]] = x["name"] if counts[x["name"]] == 1 else f"{x['name']}（{side}）"
+        label = x["name"]
+        if counts[label] > 1:
+            side = x["main"]["name"] if x.get("main") else x["kind"]
+            tries = (f"{x['name']}（{side}{n}）" for n in chain([""], count(2)))
+            label = next(said for said in tries if said not in used)
+            used.add(label)
+        out[x["ref"]] = label
     return out
 
 

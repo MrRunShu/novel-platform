@@ -3,11 +3,11 @@
 prev 的形状：改之前行上每一格的样子 {格子: 值}，条目另有 rules（那时的整组小规则）。
 """
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import entries, ids, setting_changes
+from novel_platform.storage import entries, ids, setting_changes, setting_text
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Character, Entry, EntryRule, PersonItem, SettingChange, Step, StepUse
@@ -24,21 +24,23 @@ def edit(s: Session, ref: str, changed: dict) -> None:
     """作者改条目或人物的格子：直接换掉现在的样子，不留记录（要记第几章变的，用 setting_changes.add）。
     后来变过的就改最近那一次变成的，没变过就改开场的。"""
     found = _target(s, ref)
-    cells = fields.check(s, type(found), changed)
-    if found.state == "" and _same(s, found, cells):  # 点了保存却什么都没改，不算改过
-        return
-    fields.settle(s, found)
     last = {c.field: c for c in setting_changes.confirmed(s, found)}
+    now = {field: last[field].value if field in last else getattr(found, field) for field in _cells_of(found)}
+    cells = fields.check(s, type(found), changed, now)
+    if found.state == "" and all(
+        now[field] == value for field, value in cells.items()
+    ):  # 点了保存却什么都没改，不算改过
+        return
     for field, value in cells.items():
         if field in last:
             last[field].value = value
         else:
             setattr(found, field, value)
+    fields.settle(s, found, {field: value for field, value in cells.items() if field not in last})
 
 
-def _same(s: Session, found: Entry | Character, cells: dict) -> bool:
-    now = {c.field: c.value for c in setting_changes.confirmed(s, found)}
-    return all(now.get(field, getattr(found, field)) == value for field, value in cells.items())
+def _cells_of(found: Entry | Character) -> dict:
+    return {field: getattr(found, field) for field in fields.CELLS[type(found)].model_fields}
 
 
 def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = None) -> None:
@@ -49,7 +51,7 @@ def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = No
         raise InvalidInput("这一条作者已经拒绝了")
     if rules is not None and not isinstance(found, Entry):
         raise InvalidInput("人物没有小规则")
-    cells = fields.check(s, type(found), changed)
+    cells = fields.check(s, type(found), changed, _cells_of(found))
     changed_later = cells.keys() & {c.field for c in setting_changes.confirmed(s, found)}
     old_rules = entries.rules_of(s, found.id) if rules is not None else []
     if changed_later or any(setting_changes.confirmed(s, rule) for rule in old_rules):
@@ -64,8 +66,7 @@ def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = No
 
 
 def _snapshot(s: Session, found: Entry | Character) -> dict:
-    out = {field: getattr(found, field) for field in fields.CELLS[type(found)].model_fields}
-    return out | ({"rules": entries.rules_snapshot(s, found.id)} if isinstance(found, Entry) else {})
+    return _cells_of(found) | ({"rules": entries.rules_snapshot(s, found.id)} if isinstance(found, Entry) else {})
 
 
 def delete(s: Session, ref: str) -> None:
@@ -129,29 +130,50 @@ def _pending(s: Session, obj_id: str):
     return found
 
 
-def accept(s: Session, obj_id: str) -> None:
-    """收下一样待确认的东西（条目、人物、小规则、人物的一项、一次变化）。人物的一项连它待确认的变化一起收下；
+def waiting(s: Session) -> dict[str, str]:
+    """全书设定里还等着点头的 {id: 说的是谁}。"""
+    out = {r.id: r.name for m in (Entry, Character) for r in s.scalars(select(m).where(m.state == fields.PENDING))}
+    out |= {r.id: r.text for r in s.scalars(select(EntryRule).where(EntryRule.state == fields.PENDING))}
+    for change in s.scalars(select(SettingChange).where(SettingChange.state == fields.PENDING)):
+        out[change.id] = "：".join(filter(None, setting_text.told(s, change)))
+    return out
+
+
+def accept(s: Session, *obj_ids: str) -> None:
+    """收下几样待确认的东西（条目、人物、小规则、人物的一项、一次变化），要么都收下，要么都不。人物的一项连它待确认的变化一起收下；
     收下一次变化时，它说的那一项、那条小规则要是还没收下，也一起收下。"""
-    found = _pending(s, obj_id)
-    if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
-        found.state = ""
-        return
-    fields.settle(s, found)
-    item = found if isinstance(found, PersonItem) else None
-    if item:
-        waiting = select(SettingChange).where(SettingChange.item_id == item.id, SettingChange.state == fields.PENDING)
-        for change in s.scalars(waiting):
-            change.state = ""
-    elif isinstance(found, SettingChange) and found.item_id:
-        item = s.get(PersonItem, found.item_id)
-    if item:  # 全部收下再查数量：先查到“用掉”、后查到“得到”会误报
+    items = {}
+    for found in [_pending(s, obj_id) for obj_id in obj_ids]:
+        if found.state != fields.PENDING:  # 前一样已经带着它一起收下了
+            continue
+        if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
+            found.state = ""
+            continue
+        fields.settle(s, found)
+        item = found if isinstance(found, PersonItem) else None
+        if item:
+            mine = select(SettingChange).where(SettingChange.item_id == item.id, SettingChange.state == fields.PENDING)
+            for change in s.scalars(mine):
+                change.state = ""
+        elif isinstance(found, SettingChange) and found.item_id:
+            item = s.get(PersonItem, found.item_id)
+        if item:
+            items[item.id] = item
+    for item in items.values():  # 全部收下再查数量：先查到“用掉”、后查到“得到”会误报
         setting_changes.check_amount(s, item)
 
 
-def reject(s: Session, obj_id: str) -> None:
+def reject(s: Session, *obj_ids: str) -> None:
     """拒绝。AI 改过的还原成改之前；AI 新写的条目和人物留着、标成拒绝（rejected 列得出来，好告诉 AI 别再提）；
     小规则、人物的一项、一次变化直接删。"""
-    found = _pending(s, obj_id)
+    for found in [_pending(s, obj_id) for obj_id in obj_ids]:
+        s.flush()
+        kind, obj_id = type(found), inspect(found).identity[0]
+        if s.scalar(select(kind.id).where(kind.id == obj_id)):  # 一项和它的变化，删了一样另一样会跟着没
+            _reject(s, found)
+
+
+def _reject(s: Session, found) -> None:
     if isinstance(found, SettingChange):
         setting_changes.delete(s, found.id)
     elif isinstance(found, (EntryRule, PersonItem)):

@@ -68,14 +68,14 @@ export default {
     const saveRule = (e, at) => (text) => {
       const rules = e.rules.map(({ id: ruleId, text: old }) => ({ id: ruleId, text: old }));
       rules.splice(at, 1, { id: e.rules[at]?.id ?? null, text });
-      return write("PUT", `/entries/${e.id}`, { rules: rules.filter((r) => r.text) });
+      return write("PUT", `/entries/${e.id}`, { rules: rules.filter((r) => r.text), rules_seen: e.rules.map((r) => r.id) });
     };
 
     const savePerson = (p, body) => write("PUT", `/people/${p.id}`, body);
     // 改了名字就不再指着力量体系里原来的那一项
     const saveItem = (p, item, column) => (name) => {
       const rest = p.items.filter((i) => i !== item && !i.pending);
-      return savePerson(p, { items: name ? [...rest, { ...(item ?? { column }), name, ref: "" }] : rest });
+      return savePerson(p, { items_seen: p.items.map((i) => i.id), items: name ? [...rest, { ...(item ?? { column }), name, ref: "" }] : rest });
     };
     const saveRelation = (r) => (now) => (now ? write("PUT", `/relations/${r.id}`, { now }) : write("DELETE", `/relations/${r.id}`));
 

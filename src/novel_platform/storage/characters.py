@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import abilities, checks, ids, route, setting_changes
+from novel_platform.storage import abilities, checks, ids, route, setting_changes, setting_text
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Character, Entry, PersonItem, SettingChange
@@ -142,7 +142,7 @@ def record(
     **change,
 ) -> str:
     """他的这一样从 place 起变成什么，返回这次变化的 id；还没有这一样就先建（unit 只在这时用）。关系的 name 是对方的 id。
-    amount 是变成一共有多少，换成增减再记；change 是 setting_changes.add 收的几格。能力指着力量体系的，变成的文字是同一层另一项的名字时，指着的也跟着换。"""
+    amount 是变成一共有多少，换成增减再记；change 是 setting_changes.add 收的几格。"""
     item = find_item(s, person_id, column, name)
     if amount is not None:
         change["delta"] = delta_to(s, item, amount, place) if item else amount
@@ -152,10 +152,6 @@ def record(
         else:
             item_id = add_item(s, person_id, column, name, place, unit=unit, pending=pending, **change)
         return s.scalar(select(SettingChange.id).where(SettingChange.item_id == item_id))
-    if change.get("value") and "power" not in change:
-        now = setting_changes.standing(setting_changes.confirmed(s, item))
-        if beside := now["power"] and abilities.beside(s, now["power"], change["value"]):
-            change |= {"power": beside, "value": None}
     return setting_changes.add(s, fields.ref_of(item), setting_changes.NOW, place, pending=pending, **change)
 
 
@@ -175,6 +171,7 @@ def overwrite(s: Session, item: PersonItem, **now) -> None:
     """作者直接改这一样现在的样子，不留记录：改的是最近那一次变成的。now 有 value、power、status、good，amount 是改成有多少。"""
     changes = setting_changes.confirmed(s, item)
     old = setting_changes.standing(changes)
+    old["value"] = old["value"] or None
     new = {cell: x for cell, x in now.items() if x != old[cell]}
     if "amount" in new:
         before = (changes[-1].delta if changes else 0) or 0
@@ -185,34 +182,52 @@ def overwrite(s: Session, item: PersonItem, **now) -> None:
         setting_changes.add(s, fields.ref_of(item), setting_changes.NOW, setting_changes.OPENING, **new)
 
 
-def save_items(s: Session, person_id: str, wanted: list[dict]) -> None:
+def save_items(s: Session, person_id: str, wanted: list[dict], seen: list[str] | None = None) -> None:
     """作者在页面上存一个人物时，他的能力、状态、资源整组照 wanted 来，没列出来的删掉；页面上不在这一组里的
-    （关系、待确认的、已经结束的）不动。每样是 {id, column, name, link, unit}，加 overwrite 收的 power、status、good、amount；
-    没有 id 的是新加的，开场就有。name 是页面上显示的那几个字：变过的状态、能力显示的是现在的样子，改了就是改现在的样子。"""
-    old = select(PersonItem).where(PersonItem.person_id == person_id, PersonItem.column != fields.RELATION)
+    （关系、待确认的、已经结束的）不动，seen 给了就只删他打开页面时见过的那几个 id。每样是 {id, column, name, link, unit}，
+    加 overwrite 收的 power、status、good、amount；没有 id 的是新加的，开场就有。name 是页面上显示的那几个字（setting_text.item_name）。"""
+    theirs = select(PersonItem).where(PersonItem.person_id == person_id, PersonItem.column != fields.RELATION)
+    old = {item.id: item for item in s.scalars(theirs)}
     listed = {x["id"] for x in wanted if x.get("id")}
-    for item in s.scalars(old.where(PersonItem.state == "", PersonItem.id.not_in(listed))):
+    if listed - old.keys():
+        raise InvalidInput("有一样不是这个人的，或已经删掉了")
+    for item_id in old.keys() - listed:
+        item = old[item_id]
+        if item.state or (seen is not None and item_id not in seen):
+            continue
         if not setting_changes.standing(setting_changes.confirmed(s, item))["ended"]:
             s.delete(item)
     s.flush()
+    systems = abilities.read(s)["systems"]
     for x in wanted:
-        fixed = {cell: x[cell] for cell in ("link", "unit") if cell in x}
-        now = {cell: x[cell] for cell in ("power", "status", "good") if x.get(cell) is not None}
-        if not x.get("id"):
-            delta = {"delta": x["amount"]} if x.get("amount") else {}
-            add_item(s, person_id, x["column"], x["name"], setting_changes.OPENING, **fixed, **now, **delta)
+        if x.get("id"):
+            _save_item(s, old[x["id"]], x, systems)
             continue
-        item = fields.target(s, ids.make_ref(fields.ITEM, x["id"]))
-        shown = setting_changes.standing(setting_changes.confirmed(s, item))["value"] or item.name
-        if x["name"] != shown and not now.get("power") and item.column != fields.RESOURCE:
-            now["value"] = x["name"]
-        if item.column == fields.RESOURCE or (item.name == shown and not now.get("power")):
+        first = {cell: x[cell] for cell in ("link", "unit", "power", "status", "good") if x.get(cell) is not None}
+        if x.get("amount"):
+            first["delta"] = x["amount"]
+        add_item(s, person_id, x["column"], x["name"], setting_changes.OPENING, **first)
+
+
+def _save_item(s: Session, item: PersonItem, x: dict, systems: list[dict]) -> None:
+    now = setting_changes.standing(setting_changes.confirmed(s, item))
+    shown = setting_text.item_name(item.column, item.name, now["value"], setting_text.grade(systems, now["power"]))
+    fixed = {cell: x[cell] for cell in ("link", "unit") if cell in x}
+    if isinstance(item.link, list) and not fixed.get("link"):  # 指着力量体系的关联页面上不画，没带回来不是要去掉
+        fixed.pop("link", None)
+    said = {cell: x[cell] for cell in ("status", "good") if x.get(cell) is not None}
+    power = x.get("power", now["power"])
+    if item.column == fields.RESOURCE:
+        fixed["name"], said["amount"] = x["name"], x.get("amount")
+    elif power != now["power"]:  # 换了指着的那一项，或不指着了：只剩显示的字
+        said |= {"power": power, "value": None if power and x["name"] == shown else x["name"]}
+    elif x["name"] != shown:
+        said["value"] = x["name"]
+        if shown == item.name:
             fixed["name"] = x["name"]
-        if item.column == fields.RESOURCE:
-            now["amount"] = x.get("amount")
-        if any(getattr(item, cell) != x for cell, x in fixed.items()):  # 没动过的待确认的一样，不能算他收下了
-            edit_item(s, item.id, fixed)
-        overwrite(s, item, **now)
+    if fixed := {cell: value for cell, value in fixed.items() if getattr(item, cell) != value}:
+        edit_item(s, item.id, fixed)  # 没动过的不进来：待确认的一样，不能算他收下了
+    overwrite(s, item, **said)
 
 
 def _set_fixed(s: Session, item: PersonItem, changed: dict) -> None:

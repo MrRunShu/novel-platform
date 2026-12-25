@@ -58,12 +58,6 @@ def book_chapter_label(chapter_no: int) -> str:
     return f"全书第 {chapter_no} 章" if chapter_no else ""
 
 
-def precedes(place: Place | None, here: Place) -> bool:
-    """place 严格在 here 之前。写章只能看到这一章之前发生的事，"之前"的口径只在这里。
-    位置不明（None）的不算在前：调用方要把它当旧事就自己先判。"""
-    return place is not None and place.at < here.at
-
-
 @dataclass(frozen=True)
 class Moment:
     """问设定“那时候是什么样”时的那时候。只用下面两个常量、三个函数造：写某一章之前、写完它之后是两种问法，

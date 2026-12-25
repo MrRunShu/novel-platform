@@ -3,12 +3,10 @@
 每个写接口都算作者的一次改动，返回里都有 change_id，撤销靠它。
 """
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from novel_platform.api import world_shapes as shapes
@@ -16,7 +14,6 @@ from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import (
     abilities,
-    changelog,
     changes,
     characters,
     entries,
@@ -33,8 +30,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.changelog import Change
-from novel_platform.storage.models import Character, SettingChange
+from novel_platform.storage.models import Character, EntryRule, SettingChange
 
 router = APIRouter(prefix="/api/novels/{novel_id}/world")
 
@@ -62,7 +58,7 @@ class RuleIn(_Body):
 
 
 class EntryIn(_Body):
-    """没给的不动；rules 给了就是整组。"""
+    """没给的不动；rules 给了就是整组，rules_seen 是打开页面时见过的那几条的 id：给了就不删后来别处加的。"""
 
     kind_id: str | None = None  # 只有新建时给
     name: NonBlank | None = None
@@ -70,6 +66,7 @@ class EntryIn(_Body):
     when: str | None = None
     tags: list[str] | None = None
     rules: list[NonBlank | RuleIn] | None = None
+    rules_seen: list[str] | None = None
     relations: list[str] | None = None
     later: str | None = None
 
@@ -95,14 +92,14 @@ class ItemIn(BaseModel):  # 页面把读到的整样带回来，多出来的（�
     value: float | None = None
     unit: str | None = None
     good: bool | None = None
-    status: str | None = None
+    status: Literal[tuple(shapes.STATUS_OF)] | None = None
 
 
 class PersonIn(_Body):
-    """没给的不动；items 给了就是能力、状态、资源整组，关系不在里面。"""
+    """没给的不动；items 给了就是能力、状态、资源整组，关系不在里面；items_seen 同 rules_seen。"""
 
     name: NonBlank | None = None
-    tier: str | None = None
+    tier: Literal[("", *shapes.TIER_OF)] | None = None
     one: str | None = None
     way: str | None = None
     later: str | None = None
@@ -111,6 +108,7 @@ class PersonIn(_Body):
     other_affiliations: list[str] | None = None
     texts: list[TextIn] | None = None
     items: list[ItemIn] | None = None
+    items_seen: list[str] | None = None
 
 
 class RelationIn(_Body):
@@ -124,11 +122,13 @@ class NowIn(_Body):
 
 
 class ChangeIn(_Body):
+    """改的时候没给的不动。"""
+
     chapter_id: str
-    to: str = ""
-    ended: bool = False
+    to: str | None = None
+    ended: bool | None = None
     good: bool | None = None
-    status: str | None = None
+    status: Literal[tuple(shapes.STATUS_OF)] | None = None
     why: str = ""
     quote: str = ""
     start: int | None = None  # 原文在正文里的位置，正文页划句子时才有
@@ -137,22 +137,16 @@ class ChangeIn(_Body):
 
 class NewChangeIn(ChangeIn):
     target: str  # person:… 或 entry:…
-    track: str  # item:id、relation:id、text:identity、one；还没有的写 new:ability、with:人物id
+    track: str  # 见 world_shapes.read_track
 
 
 class DecideIn(_Body):
     verb: Literal["accept", "reject"]
-    refs: list[str]
+    refs: list[str] = Field(min_length=1)
 
 
-@contextmanager
-def _edit(svc, novel_id: str, summary: str, target: str = "") -> Iterator[tuple[Session, Change]]:
-    with (
-        changes.recording(svc.root, novel_id, who="user", summary=summary, target=target) as change,
-        novels.session(svc.root, novel_id) as s,
-    ):
-        changelog.ensure_row(novels.raw_connection(s))  # 写的和原来一样时也留一行：返回的 change_id 总要找得到
-        yield s, change
+def _edit(svc, novel_id: str, summary: str, target: str = ""):
+    return changes.editing(svc.root, novel_id, by_author=True, summary=summary, target=target)
 
 
 def _name(s: Session, ref: str) -> str:
@@ -260,7 +254,7 @@ def put_entry(novel_id: str, entry_id: str, body: EntryIn, svc: Svc):
     with _edit(svc, novel_id, "", ref) as (s, change):
         setting_edit.edit(s, ref, shapes.entry_cells(body.given()))
         if (rules := _rules(body)) is not None:
-            entries.save_rules(s, entry_id, rules)
+            entries.save_rules(s, entry_id, rules, body.rules_seen)
         change.summary = f"修改了「{_name(s, ref)}」"
     return {"change_id": change.id}
 
@@ -321,7 +315,7 @@ def put_person(novel_id: str, person_id: str, body: PersonIn, svc: Svc):
     with _edit(svc, novel_id, "", ref) as (s, change):
         setting_edit.edit(s, ref, shapes.person_cells(body.given()))
         if (items := _items(body)) is not None:
-            characters.save_items(s, person_id, items)
+            characters.save_items(s, person_id, items, body.items_seen)
         change.summary = f"修改了人物「{_name(s, ref)}」"
     return {"change_id": change.id}
 
@@ -360,77 +354,71 @@ def delete_relation(novel_id: str, relation_id: str, svc: Svc):
 
 
 def _said(body: ChangeIn) -> dict:
-    span = None if body.start is None or body.end is None else (body.start, body.end)
-    return {"why": body.why, "quote": body.quote, "span": span}
-
-
-def _became(column: str, body: ChangeIn) -> dict:
-    """一样能力、状态、资源、关系变成了什么。资源的 to 是数字时是一共有多少，其余是文字。"""
-    out = {"value": body.to or None, "ended": body.ended, "good": body.good}
-    if column == fields.RESOURCE:
-        out |= {"status": shapes.STATUS_OF.get(body.status, ""), "value": None}
-        out |= _amount(body.to)
-    return {cell: x for cell, x in out.items() if x not in (None, "")}
-
-
-def _amount(text: str) -> dict:
-    try:
-        return {"amount": float(text)}
-    except ValueError:
-        return {"value": text}
+    given = body.given()
+    said = {cell: given[cell] for cell in ("why", "quote") if cell in given}
+    if "start" in given:
+        said["span"] = None if body.start is None or body.end is None else (body.start, body.end)
+    return said
 
 
 @router.post("/changes")
 def create_change(novel_id: str, body: NewChangeIn, svc: Svc):
     """记一次变化。返回里的 track 是真的那一样：写 new:、with: 的，这里先把它建出来。"""
+    what, rest = shapes.read_track(body.track)
     with _edit(svc, novel_id, "", body.target) as (s, change):
-        what, _, rest = body.track.partition(":")
-        if what in ("item", "relation", "new", "with"):
-            change_id, track = _record_item(s, body, what, rest)
+        if what == "cell":
+            change_id = setting_changes.add(s, body.target, rest, body.chapter_id, value=body.to or "", **_said(body))
+        elif what == "rule":
+            ref = _part_of(s, body.target, ids.make_ref(fields.RULE, rest))
+            became = shapes.became("", body.given())
+            change_id = setting_changes.add(s, ref, setting_changes.NOW, body.chapter_id, **became, **_said(body))
         else:
-            track, field = body.track, {"one": "intro", "text": rest}.get(what, what)
-            said = {"value": body.to, **_said(body)}
-            change_id = setting_changes.add(s, body.target, field, body.chapter_id, **said)
+            change_id = _record_item(s, body, what, rest)
         change.summary = f"记了「{_name(s, body.target)}」的一次变化"
+        ref, column = setting_changes.owner_of(s, change_id), ""
+        if what not in ("cell", "rule"):
+            column = fields.target(s, ref).column
+        track = shapes.track(ref, column, rest)
     return {"id": change_id, "track": track, "change_id": change.id}
 
 
-def _column(shown: str) -> str:
-    if shown not in shapes.COLUMN_OF:
-        raise InvalidInput("只能新加能力、状态、资源")
-    return shapes.COLUMN_OF[shown]
+def _part_of(s: Session, target: str, ref: str) -> str:
+    """这条小规则、这一样是不是 target 的：别把别人的记到他身上。"""
+    part, owner = fields.target(s, ref), fields.parse(target)[1]
+    if owner != getattr(part, "entry_id" if isinstance(part, EntryRule) else "person_id"):
+        raise InvalidInput("说的不是它的东西")
+    return ref
 
 
-def _record_item(s: Session, body: NewChangeIn, what: str, rest: str) -> tuple[str, str]:
+def _record_item(s: Session, body: NewChangeIn, what: str, rest: str) -> str:
     person = fields.target(s, body.target)
     if not isinstance(person, Character):
         raise InvalidInput("只有人物才有能力、状态、资源和关系")
-    if what in ("item", "relation"):
-        item = fields.target(s, ids.make_ref(fields.ITEM, rest))
+    if what == "item":
+        item = fields.target(s, _part_of(s, body.target, ids.make_ref(fields.ITEM, rest)))
         column, name = item.column, item.name or item.to_person_id
-    elif what == "with":
-        column, name = fields.RELATION, rest
     else:
-        column, name = _column(rest), body.to
-    became = {} if what == "new" and column == fields.RESOURCE else _became(column, body)
-    change_id = characters.record(s, person.id, column, name, body.chapter_id, **became, **_said(body))
-    item_id = s.get(SettingChange, change_id).item_id
-    return change_id, ids.make_ref("relation" if column == fields.RELATION else "item", item_id)
+        column, name = (fields.RELATION, rest) if what == "with" else (rest, body.to or "")
+    became = {} if what == "new" and column == fields.RESOURCE else shapes.became(column, body.given())
+    return characters.record(s, person.id, column, name, body.chapter_id, **became, **_said(body))
 
 
 @router.put("/changes/{change_id}")
 def put_change(novel_id: str, change_id: str, body: ChangeIn, svc: Svc):
     with _edit(svc, novel_id, "修改了一次变化") as (s, change):
-        ref = setting_changes.owner_of(s, change_id)
-        kind, _, owner_id = ref.partition(":")
-        became = {"value": body.to}
-        if kind == fields.ITEM:
+        change.target = ref = setting_changes.owner_of(s, change_id)
+        kind = fields.parse(ref)[0]
+        became = {}
+        if kind == fields.RULE:
+            became = shapes.became("", body.given())
+        elif kind == fields.ITEM:
             item = fields.target(s, ref)
-            became = _became(item.column, body)
+            became = shapes.became(item.column, body.given())
             if "amount" in became:
                 became["delta"] = characters.delta_to(s, item, became.pop("amount"), body.chapter_id, besides=change_id)
+        elif body.to is not None and shapes.rewritten(s.get(SettingChange, change_id).field):
+            became = {"value": body.to}
         setting_changes.edit(s, change_id, {"place": body.chapter_id, **became, **_said(body)})
-        change.target = ref
     return {"change_id": change.id}
 
 
@@ -449,11 +437,8 @@ def delete_change(novel_id: str, change_id: str, svc: Svc):
 def decide(novel_id: str, body: DecideIn, svc: Svc):
     """收下或忽略 AI 写的，能一次好几样；refs 是 entry:、person:、rule:、change:、item:，力量体系的改动是 proposal:。"""
     summary = f"{'确认' if body.verb == 'accept' else '忽略'}了 AI 写的 {len(body.refs)} 处"
-    act = pending.accept if body.verb == "accept" else pending.reject
     with changes.recording(svc.root, novel_id, who="user", summary=summary) as change:
-        with novels.session_with_files(svc.root, novel_id):  # 要么都算，要么都不算
-            for ref in body.refs:
-                act(svc.root, novel_id, ids.id_of(ref))
+        pending.decide(svc.root, novel_id, body.verb, [ids.id_of(ref) for ref in body.refs])
     return {"change_id": change.id}
 
 

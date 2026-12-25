@@ -32,6 +32,7 @@ from novel_platform.storage import (
     novels,
     seeds,
     setting_changes,
+    setting_text,
     setting_view,
     timeline,
 )
@@ -127,31 +128,38 @@ def _store(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str, 
                 [(i, lines.KEEP, close_ids.get(r["closes_seed"]), r["closes_line"]) for i, r in zip(line_ids, group)],
             )
     with novels.session(root, novel_id) as s:
-        for c in result["changes"]:
-            _record_change(s, c, chapter_id, names, _span(body, c["quote"]))
+        said = sum(_record_change(s, c, chapter_id, names, _span(body, c["quote"])) for c in result["changes"])
     if result.get("seed_check") and names.get("伏笔"):
         _mark_planted_seeds(root, novel_id, chapter_id, result, names, made)
     if written := [c for c in result["knowing_check"] if c["written"]]:
         with novels.session(root, novel_id) as s:
             ledger.mark_done(s, chapter_id, written)
-    return {"records": len(groups), "settings": len(result["changes"]), "lines": created}
+    return {"records": len(groups), "settings": said, "lines": created}
 
 
-def _record_change(s: Session, c: dict, chapter_id: str, names: dict, span: tuple) -> None:
-    """模型提的一次变化记成待确认的。"""
+def _record_change(s: Session, c: dict, chapter_id: str, names: dict, span: tuple) -> bool:
+    """模型提的一次变化记成待确认的；这一章已经记过一样的就不记，返回假（重写一章，点过头的变化还在）。"""
     why = {"why": c["why"], "quote": c["quote"], "span": span}
     column, person = c["column"], names["人物"].get(c["who"], "")
     if column in ITEM_COLUMNS:
         name = ids.id_of(names["人物"][c["name"]]) if column == fields.RELATION else c["name"]
         said = {"value": c["to"] or None, "delta": c["delta"], "good": c["good"], "ended": c["ended"] or None}
         said = {cell: x for cell, x in said.items() if x is not None}
-        characters.record(s, ids.id_of(person), column, name, chapter_id, pending=True, **said, **why)
-        return
-    ref, cell = (
-        (names["设定"][c["who"]], ENTRY_CELLS[column]) if column in ENTRY_CELLS else (person, PERSON_CELLS[column])
-    )
-    value = names["势力"][c["to"]] if cell == "main" else c["to"]
-    setting_changes.add(s, ref, cell, chapter_id, pending=True, value=value, **why)
+        change_id = characters.record(s, ids.id_of(person), column, name, chapter_id, pending=True, **said, **why)
+    else:
+        ref, cell = (
+            (names["设定"][c["who"]], ENTRY_CELLS[column]) if column in ENTRY_CELLS else (person, PERSON_CELLS[column])
+        )
+        value = names["势力"][c["to"]] if cell == "main" else c["to"]
+        change_id = setting_changes.add(s, ref, cell, chapter_id, pending=True, value=value, **why)
+    same, others = setting_changes.in_same_chapter(s, change_id)
+    if same:
+        setting_changes.delete(s, change_id)
+        return False
+    if others:
+        before = "、".join(setting_text.told(s, x)[2] for x in others)
+        setting_changes.note(s, change_id, f"这一章已经记过：{before}")
+    return True
 
 
 def _material(root: Path, novel_id: str, card_id: str, chapter_id: str, body: str) -> dict:
@@ -166,7 +174,9 @@ def _material(root: Path, novel_id: str, card_id: str, chapter_id: str, body: st
     things = {x["ref"]: x for x in [*view.entries, *view.people]}
     told = [ref for ref, x in things.items() if ref in asked or x["name"] in body]
     return {
-        "settings": view.text(told),
+        "settings": "\n\n".join(
+            context.called(named[ref], things[ref]["name"], view.text([ref])) for ref in things if ref in told
+        ),
         "others": [label for ref, label in named.items() if ref not in told],
         "names": {
             "人物": {named[p["ref"]]: p["ref"] for p in view.people},

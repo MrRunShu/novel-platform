@@ -266,21 +266,19 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
     # ---- 设定、人物、力量体系 ----
 
     def save(summary: str, idea: bool, work: Callable[[Session], str]):
-        """work 写库并返回动的是哪样东西的引用；整件算一次能撤的改动。作者让写的记成他改的：新开书、融合靠改动记录认出
-        哪些是作者的，不去盖。"""
-        who = "ai" if idea else "user"
+        """work 写库并返回动的是哪样东西的引用；整件算一次能撤的改动，idea 之外的都算作者改的。"""
         try:
-            with (
-                changes.recording(root, novel_id, who=who, summary=summary) as change,
-                novels.session(root, novel_id) as s,
-            ):
+            with changes.editing(root, novel_id, by_author=not idea, summary=summary) as (s, change):
+                before = setting_edit.waiting(s)
                 change.target = ref = work(s)
+                taken = [said for i, said in before.items() if i not in setting_edit.waiting(s)]
         except (InvalidInput, NotFound) as exc:
             return failed("没存成", exc)
         at = f"（{ref}）" if ref else ""
         if idea:
             return f"{_IDEA_SAVED}{at}", [_event("proposed", points=[summary])]
-        return f"已改：{summary}{at}", [_event("changed", change_id=change.id, ref=ref, summary=summary)]
+        also = f"。原来等他点头的这几处也算他收下了，告诉他：{'；'.join(taken)}" if taken else ""
+        return f"已改：{summary}{at}{also}", [_event("changed", change_id=change.id, ref=ref, summary=summary)]
 
     def chapter_id(ref: str) -> str:
         parsed = refs.parse_ref(ref)
@@ -301,6 +299,8 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         def work(s: Session) -> str:
             rules = cells.get("rules")
             rest = {cell: x for cell, x in cells.items() if cell != "rules"}
+            if not cells:
+                raise InvalidInput("cells 是空的，没写要改什么")
             if ":" not in target:
                 return _create(s, target, rest, rules, chapter_id(chapter) if chapter else None, idea)
             if chapter:
@@ -591,17 +591,18 @@ def build_tools(ctx: ChatToolContext) -> list[BaseTool]:
         """改这本书的书名、流派（genre）、力量的路数（power，例：序列、等级）、基调（tone），立刻存下。作者定了才调，不改的不填。"""
         given = [genre.strip(), power.strip(), tone.strip()]
         done = [*([f"书名《{title.strip()}》"] if title.strip() else []), *filter(None, given)]
+        if not done:
+            return "什么都没改", []
         try:
-            if any(given):
-                now = novels.get_meta(root, novel_id)["tags"]
-                with novels.session(root, novel_id) as s:
-                    novels.set_tags(s, [new or old for new, old in zip(given, now)])
-            if title.strip():
-                novels.rename(root, novel_id, title)
+            with changes.editing(root, novel_id, by_author=True, summary=f"改了{'；'.join(done)}") as (s, change):
+                now = novels.get_book(s, novel_id).tags
+                novels.set_tags(s, [new or now.get(key, "") for key, new in zip(novels.TAGS, given)])
+                if title.strip():
+                    novels.rename(s, title)
         except (InvalidInput, NotFound) as exc:
             return failed("没改成", exc)
         what = "；".join(done)
-        return (f"已改：{what}", [_event("book_changed", verb="已改", what=what)]) if done else ("什么都没改", [])
+        return f"已改：{what}", [_event("book_changed", verb="已改", what=what, change_id=change.id)]
 
     tools = [
         read_content,

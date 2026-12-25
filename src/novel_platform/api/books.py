@@ -203,7 +203,8 @@ def get_novel(novel_id: str, svc: Svc):
 
 @router.put("/novels/{novel_id}")
 def rename_novel(novel_id: str, body: TitleIn, svc: Svc):
-    novels.rename(svc.root, novel_id, body.title)
+    with changes.editing(svc.root, novel_id, by_author=True, summary="改了书名") as (s, _):
+        novels.rename(s, body.title)
     return {"ok": True}
 
 

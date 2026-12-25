@@ -308,7 +308,8 @@ def test_deleting_a_book_keeps_its_traces_in_the_archive(tmp_path, title, shown)
     svc, nid, client = _client(tmp_path, [ai_message("好")])
     say(svc, nid)
     sid = chat_session(svc, nid, "world")
-    novels.rename(tmp_path, nid, title)
+    with novels.session(tmp_path, nid) as s:
+        novels.rename(s, title)
     assert client.delete(f"/api/novels/{nid}", headers={"X-Chat-Session": sid}).status_code == 200
     assert not (tmp_path / nid).exists()
     archived = tmp_path / "轨迹归档" / f"{shown}_{nid}"

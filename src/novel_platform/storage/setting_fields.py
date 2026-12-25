@@ -107,20 +107,34 @@ def names(s: Session, refs) -> dict[str, str]:
     return {ref: found[ref] for ref in refs if ref in found}
 
 
-def settle(s: Session, row) -> None:
-    """作者亲手动了 AI 提的一样东西（条目、人物、小规则、人物的一项、一次变化），就算收下：不然他之后点「忽略」，
-    会把自己改的也丢掉。变化说的那一项或小规则跟着收下；动了小规则，AI 对整条的改动也跟着收下，还原时会连它一起换掉。"""
-    if row.state == PENDING:
-        row.state = ""
-        if isinstance(row, (Entry, Character)):
-            row.prev = None
+def settle(s: Session, row, given: dict | None = None) -> None:
+    """作者亲手动了 AI 提的一样东西（条目、人物、人物的一项、一次变化），就算收下：不然他之后点「忽略」，会把自己改的也丢掉。
+    变化说的那一项或小规则跟着收下。
+    given 是他这次给了条目、人物的哪几格，值已经写到行上了（条目的整组小规则也算一格 rules，见 entries.rules_snapshot）：
+    AI 改过的一条只收下这几格，别的格子还等着，退回时也不动这几格。AI 新写的一条没法只要一半，整条算收下。"""
     if isinstance(row, (Entry, Character)):
         row.updated_at = stamp()
-    elif isinstance(row, EntryRule):
-        settle(s, s.get(Entry, row.entry_id))
-    elif isinstance(row, SettingChange) and (row.item_id or row.rule_id):
+        if row.state == PENDING and row.prev and given is not None:
+            row.prev = row.prev | given
+            if _waiting(s, row):
+                return
+        if row.state == PENDING:
+            row.prev = None
+    if row.state == PENDING:
+        row.state = ""
+    if isinstance(row, SettingChange) and (row.item_id or row.rule_id):
         holder = s.get(PersonItem, row.item_id) if row.item_id else s.get(EntryRule, row.rule_id)
         holder.state = ""
+
+
+def _waiting(s: Session, row: Entry | Character) -> bool:
+    """AI 改的格子里还有没有作者没点头的。"""
+    if any(row.prev[cell] != getattr(row, cell) for cell in CELLS[type(row)].model_fields):
+        return True
+    rules = select(EntryRule.id, EntryRule.text).where(EntryRule.entry_id == row.id, EntryRule.state == "")
+    return {(r["id"], r["text"]) for r in row.prev.get("rules", []) if not r["state"]} != {
+        *map(tuple, s.execute(rules))
+    }
 
 
 # ---- 填得对不对 ----
@@ -130,8 +144,9 @@ def refusal(shape: type[BaseModel], exc: ValidationError) -> InvalidInput:
     return InvalidInput(describe_errors(exc, {name: cell.title or name for name, cell in shape.model_fields.items()}))
 
 
-def check(s: Session, model: type, changed: dict) -> dict:
-    """要改的几格 {格子: 值} 合不合格；返回整理过的。"""
+def check(s: Session, model: type, changed: dict, before: dict | None = None) -> dict:
+    """要改的几格 {格子: 值} 合不合格；返回整理过的。before 是这几格现在的值：本来就指着的东西后来删了，不能因此别的也存不了，
+    所以只查新填的引用。"""
     shape = CELLS[model]
     cells = shape.model_construct()
     try:
@@ -143,12 +158,18 @@ def check(s: Session, model: type, changed: dict) -> dict:
     for field in ("links", "others"):
         if field in out:
             out[field] = list(dict.fromkeys(out[field]))
-    if any(not isinstance(target(s, ref), (Entry, Character)) for ref in out.get("links", [])):
+    old = before or {}
+    if any(not isinstance(target(s, ref), (Entry, Character)) for ref in _added(out, old, "links")):
         raise InvalidInput("关联只能指着设定或人物")
-    for ref in [*out.get("others", []), *filter(None, [out.get("main")])]:
+    main = [out["main"]] if out.get("main") and out["main"] != old.get("main") else []
+    for ref in [*_added(out, old, "others"), *main]:
         if getattr(target(s, ref), "kind_id", None) != kinds.FACTION:
             raise InvalidInput("归属只能是「势力与种族」里的一条")
     return out
+
+
+def _added(now: dict, old: dict, cell: str) -> list[str]:
+    return [ref for ref in now.get(cell, []) if ref not in old.get(cell, [])]
 
 
 def check_power(s: Session, path: list | None) -> list | None:

@@ -362,7 +362,7 @@ def read_line(root: Path, novel_id: str, line_id: str) -> dict:
 def lines_before_chapter(root: Path, novel_id: str, chapter_id: str, uses: list[dict]) -> list[dict]:
     """写章要看的线：uses 是这一章计划里的 [{line_id, note, closes_line}]。
     每条线给 {name, note, closes_line, records}，
-    records 只含位置严格在这一章之前（timeline.precedes）的已确认记录，位置不明的手动记录不发
+    records 只含位置严格在这一章之前的已确认记录，位置不明的手动记录不发
     （{text, note_marks: node_note 写成的一句话, label, chapter_no, card_name, volume_name}）。
     线的"作用"是它最终要到哪里，不返回：写章不能知道终点；怎么影响主线、会和哪条线相撞、涉及的人物同样不返回。
     参照线不写进正文，records 一律是空：写章只看到章表里写给这条线的那句话。待确认的线、已被删的线不给；这一章自己的和之后的记录也不给。"""

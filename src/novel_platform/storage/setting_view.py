@@ -75,9 +75,10 @@ class Settings:
         found = {x["ref"]: x for x in [*self.entries, *self.people, *self.systems]}
         return [found[ref] for ref in dict.fromkeys(refs) if ref in found]
 
-    def text(self, refs: list[str]) -> str:
-        """点名的那几样写成给模型看的一段段文字。"""
-        return "\n\n".join(setting_text.whole(x) for x in self.full(refs))
+    def text(self, refs: list[str] | None = None) -> str:
+        """点名的那几样写成给模型看的一段段文字；不给是全部。"""
+        chosen = [*self.entries, *self.people, *self.systems] if refs is None else self.full(refs)
+        return "\n\n".join(setting_text.whole(x) for x in chosen)
 
 
 def _columns(model):
@@ -223,9 +224,7 @@ class _Reading:
         return {"proposed": out} if out else {}
 
     def _shown(self, field: str, value):
-        if field == "links":
-            return self._links(value)
-        if field == "others":
+        if field in ("links", "others"):  # 指着的已经没了，就不带出来
             return [x for x in self._links(value) if x["name"]]
         if field == "main":  # 势力没了，人就是未分配
             return next((x for x in self._links([value]) if x["name"]), None) if value else None
@@ -293,7 +292,7 @@ class _Reading:
         if row.state:
             out["pending"] = True
         if self.who == AUTHOR:
-            return out | self._change_marks(row.id, changes)
+            return out | self._change_marks(row.id, changes, row.unit)
         return out | self._proposed(row.id, lambda c: ("", self._item_said(c, row.unit)))
 
     def _item_said(self, change: SettingChange, unit: str) -> str:
@@ -338,22 +337,22 @@ class _Reading:
         """changed 是 {哪一栏: {times 变过几次, last 最近在全书第几章}}；prev 是 AI 改之前的样子，空＝新写的。"""
         changed = {f: self._times(c) for f in fields.CHANGING[type(row)] if (c := self.changes[row.id, f])}
         own = {k: getattr(row, k) for k in ("prev", "source", "from_step", "template_id") if hasattr(row, k)}
-        return {**own, "changed": changed, **self._to_handle(row.id)}
+        return {**own, "changed": changed, **self._to_handle(row.id, self._said)}
 
-    def _change_marks(self, obj_id: str, changes: list[SettingChange]) -> dict:
+    def _change_marks(self, obj_id: str, changes: list[SettingChange], unit: str = "") -> dict:
         """小规则和人物的一项都有的。change_id 是最近一次变化：页面上直接改现在的值、把结束了的改回来，动的就是它。"""
         last = changes[-1] if changes else None
         marks = {"change_id": last and last.id, "ended": bool(last and last.ended), "changed": self._times(changes)}
-        return marks | self._to_handle(obj_id)
+        return marks | self._to_handle(obj_id, lambda c: self._item_said(c, unit))
 
     def _times(self, changes: list[SettingChange]) -> dict:
         numbers = [self.order.place_of(c).chapter_no for c in changes if c.place != setting_changes.OPENING]
         return {"times": len(numbers), "last": numbers[-1] if numbers else 0}
 
-    def _to_handle(self, obj_id: str) -> dict:
-        """proposals 是待确认的变化；unplaced 是有几条没填位置。"""
+    def _to_handle(self, obj_id: str, say) -> dict:
+        """proposals 是待确认的变化，text 是 say(变化) 写成的几个字；unplaced 是有几条没填位置。"""
         mine = self.waiting[obj_id]
-        proposals = [setting_changes.describe(self.order, c) for c in mine if c.state]
+        proposals = [{**setting_changes.describe(self.order, c), "text": say(c)} for c in mine if c.state]
         return {"proposals": proposals, "unplaced": len(mine) - len(proposals)}
 
 

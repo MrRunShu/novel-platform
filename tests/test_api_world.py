@@ -97,7 +97,7 @@ def test_every_write_is_the_authors_and_can_be_undone(world):
 
 def test_rules_keep_their_ids_and_moving_swaps_with_the_neighbour(world):
     first, second = world.entry(rules=["一", "二"]), world.entry(name="码头")
-    shown = lambda: [e["name"] for e in world.read()["entries"]]  # noqa: E731
+    shown = lambda: [e["name"] for e in world.read()["entries"]]
     rules = world.read()["entries"][0]["rules"]
     world.go("PUT", f"/entries/{first}", {"rules": [{"id": rules[1]["id"], "text": "二改"}, "三"]})
     after = world.read()["entries"][0]["rules"]
@@ -207,3 +207,131 @@ def test_bad_bodies_are_refused(world):
     ):
         world.go(method, path, body, status=status)
     assert changes.read_changes(world.root, world.nid) == []
+
+
+def test_whatever_ai_proposes_on_an_item_the_page_still_opens(world):
+    layers = [{"name": "序列", "shared": False}]
+    items = [{"name": "序列 9"}, {"name": "序列 8"}]
+    system = world.go("PUT", "/systems", {"name": "非凡", "layers": layers, "items": items})
+    at = f"system:{system['id']}/{system['items'][0]['id']}"
+    who = world.person(
+        items=[
+            {"column": "ability", "name": "途径", "ref": at},
+            {"column": "state", "name": "伤"},
+            {"column": "resource", "name": "金镑", "value": 3},
+        ]
+    )
+    chapter = world.chapter()
+    for column, name, became, said in (
+        (fields.ABILITY, "途径", {"value": "序列 8"}, "非凡 › 序列 8"),
+        (fields.STATE, "伤", {"ended": True}, "没有了"),
+        (fields.STATE, "伤", {"good": False}, "变了利弊"),
+        (fields.RESOURCE, "金镑", {"delta": -1}, "少了 1"),
+        (fields.RESOURCE, "金镑", {"status": "待卖"}, "待卖"),
+    ):
+        builders.change(world.root, world.nid, who, column, name, chapter, pending=True, **became)
+        [person] = world.read()["people"]
+        shown = "序列 9" if name == "途径" else name
+        assert next(i for i in person["items"] if i["name"] == shown)["proposal"]["to"] == said
+
+
+def test_a_new_word_for_a_level_moves_the_level_or_lets_go_of_it(world):
+    system = world.go(
+        "PUT",
+        "/systems",
+        {
+            "name": "非凡",
+            "layers": [{"name": "序列", "shared": False}],
+            "items": [{"name": f"序列 {n}"} for n in (9, 8, 7)],
+        },
+    )
+    refs = [f"system:{system['id']}/{i['id']}" for i in system["items"]]
+    who = world.person(items=[{"column": "ability", "name": "途径", "ref": refs[0]}])
+    item = lambda: world.read()["people"][0]["items"][0]
+    made = world.record(who, f"item:{item()['id']}", chapter := world.chapter(), to="序列 8")["id"]
+    assert (item()["name"], item()["ref"]) == ("序列 8", refs[1])
+    world.go("PUT", f"/changes/{made}", {"chapter_id": chapter, "to": "序列 7"})
+    assert (item()["name"], item()["ref"]) == ("序列 7", refs[2])
+    world.go("PUT", f"/people/{who}", {"items": [{**item(), "name": "序列 9"}]})
+    assert (item()["name"], item()["ref"]) == ("序列 9", refs[0])
+    world.go("PUT", f"/people/{who}", {"items": [{**item(), "name": "夜视", "ref": ""}]})
+    assert (item()["name"], item()["ref"]) == ("夜视", "")
+    world.go("DELETE", f"/systems/{system['id']}")
+    world.go("PUT", f"/people/{who}", {"items": [{**item(), "name": "夜视二段"}]})  # 体系没了照样能改
+
+
+def test_every_row_of_the_history_can_be_sent_back_and_only_what_is_given_changes(world):
+    one, two = world.entry(kinds.FACTION, "商会"), world.entry(kinds.FACTION, "教会", rules=["不许说话"])
+    who, chapter = world.person(main_affiliation=one), world.chapter()
+    [rule] = [r["id"] for e in world.read()["entries"] for r in e["rules"]]
+    with novels.session(world.root, world.nid) as s:
+        for field, value in (("main", f"entry:{two}"), ("tags", ["冷"]), ("identity", "会长")):
+            setting_changes.add(s, f"person:{who}", field, chapter, value=value)
+        setting_changes.add(s, f"rule:{rule}", "now", chapter, ended=True)
+    before = world.read()
+    rows = [
+        r
+        for ref in (f"person:{who}", f"entry:{two}")
+        for r in world.go("GET", f"/changes?target={ref}")
+        if r["chapter"]
+    ]
+    assert len(rows) == 4
+    for row in rows:
+        world.go(
+            "PUT", f"/changes/{row['id']}", {"chapter_id": chapter, "to": row["to"], "ended": row["ended"], "why": "补"}
+        )
+        world.go("PUT", f"/changes/{row['id']}", {"chapter_id": chapter, "quote": "原文"})
+    assert world.read() == before
+    [ended] = [r for r in world.go("GET", f"/changes?target=entry:{two}") if r["chapter"]]
+    assert (ended["why"], ended["quote"]) == ("补", "原文")
+    world.go("PUT", f"/changes/{ended['id']}", {"chapter_id": chapter, "to": "夜里不许说话", "ended": False})
+    assert [r["text"] for e in world.read()["entries"] for r in e["rules"]] == ["夜里不许说话"]
+
+
+def test_correcting_an_amount_does_not_count_the_change_itself(world):
+    who = world.person(items=[{"column": "resource", "name": "金镑", "value": 3}])
+    amount = lambda: world.read()["people"][0]["items"][0]["value"]
+    track = f"item:{world.read()['people'][0]['items'][0]['id']}"
+    made = world.record(who, track, chapter := world.chapter(), to="5")["id"]
+    world.go("PUT", f"/changes/{made}", {"chapter_id": chapter, "to": "9"})
+    assert amount() == 9
+
+
+def test_an_item_and_its_changes_are_decided_together_in_any_order(world):
+    who, chapter = world.person(), world.chapter()
+    for verb in ("reject", "accept"):
+        got = builders.change(world.root, world.nid, who, fields.RESOURCE, "油", chapter, delta=5, pending=True)
+        used = builders.change(world.root, world.nid, who, fields.RESOURCE, "油", chapter, delta=-3, pending=True)
+        [item] = world.read()["people"][0]["items"]
+        refs = [f"change:{used}", f"item:{item['id']}", f"change:{got}"]
+        world.go("POST", "/decide", {"verb": verb, "refs": refs})
+        assert [i["value"] for i in world.read()["people"][0]["items"]] == ([] if verb == "reject" else [2])
+
+
+def test_saving_a_system_keeps_how_an_item_came_from_the_one_before(world):
+    layers = [{"name": "序列", "shared": False}]
+    system = world.go("PUT", "/systems", {"name": "非凡", "layers": layers, "items": [{"name": "九"}, {"name": "八"}]})
+    with novels.session(world.root, world.nid) as s:
+        [stored] = abilities.read(s)["systems"]
+        stored["items"][1]["predecessor"] = {"item_id": stored["items"][0]["id"], "note": "喝药以后"}
+        abilities.put_system(s, stored)
+    world.go("PUT", "/systems", world.read()["systems"][0])
+    with novels.session(world.root, world.nid) as s:
+        assert abilities.read(s)["systems"][0]["items"][1]["predecessor"]["note"] == "喝药以后"
+    assert system["items"][1]["before"] is None
+
+
+def test_things_of_someone_else_and_unknown_tiers_are_refused(world):
+    who, other = world.person(items=[{"column": "resource", "name": "股份"}]), world.person("小满", tier="lead")
+    [item] = world.read()["people"][0]["items"]
+    chapter = world.chapter()
+    before = world.read()
+    body = {"target": f"person:{other}", "track": f"item:{item['id']}", "chapter_id": chapter, "to": "9"}
+    world.go("POST", "/changes", body, status=400)
+    world.go("PUT", f"/people/{other}", {"items": [item]}, status=400)
+    world.go("PUT", f"/people/{other}", {"tier": "龙套"}, status=422)
+    world.go("PUT", f"/people/{who}", {"items": [{**item, "status": "丢了"}]}, status=422)
+    world.go("POST", "/decide", {"verb": "accept", "refs": []}, status=422)
+    assert world.read() == before
+    world.go("PUT", f"/people/{other}", {"tier": ""})
+    assert world.read()["people"][1]["tier"] == ""

@@ -10,7 +10,7 @@ world / volume:<卷id> / card:<卡id>）是两回事：页面范围随每条消�
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；
-  book_changed {verb, what}（改了书名、流派：没有撤销）；
+  book_changed {verb, what}（改了书名、流派，带 change_id 的能撤；或这一卷的基调和线，没有撤销）；
   proposed {points}（聊天提出了待确认的东西——设定的改动、卡上的新线：页面只需刷新建议卡，不画“已改”行）；planned {chapters}（聊天给这张卡规划了章表：页面只需刷新，不画"已改"行，刷新页面后不重放）；open_write {card_ref, idea}；card {type, ..., source: 'chat', interrupt_id}（等作者回答，回答时带上 interrupt_id；随后是 done）；
   skill_read {names}（聊天用 find_skills 搜过技巧：历史里只显示一行小字，不含技巧原文）；
   thinking {}（开始回复前的思考）；thought {skills, text}（想完了：搜到过的技巧标题，写下的思考加模型内部思考摘要）；
@@ -425,7 +425,7 @@ class ChatManager:
             talk=talk,
             draft=f"{draft['title']}\n{draft['text']}" if draft else "",
             book=context.book_line(novels.get_meta(root, novel_id)),
-            settings=view.text([x["ref"] for x in view.roster()]),
+            settings=view.text(),
             proposed="\n\n".join(proposed),
             said=said,
         )

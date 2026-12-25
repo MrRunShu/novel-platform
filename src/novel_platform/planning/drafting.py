@@ -43,7 +43,7 @@ def draft(
         brief=brief,
         said=said,
         book=context.book_line(meta),
-        settings=view.text([x["ref"] for x in view.roster()]),
+        settings=view.text(),
         current=previous or volumestore.read_outline(root, novel_id, volume_id),
     )
     # 检索文字用作者的要求和话，不用 material 的开头：那里是固定的写法说明，检索会对这本书不敏感

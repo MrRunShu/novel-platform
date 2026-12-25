@@ -29,6 +29,7 @@ from novel_platform.storage import (
     lines,
     novels,
     pending,
+    proposals,
     seeds,
     setting_changes,
     setting_view,
@@ -385,6 +386,53 @@ def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, w
     assert "序列：序列 8" in _sections(svc, nid, following)["settings"]
     assert "序列：序列 9" in _sections(svc, nid, world[CA][0])["settings"]
     assert cardplan.chapter_pending_items(svc.root, nid, CA, chapter) == []
+
+
+def test_something_gained_can_be_used_up_later_in_the_same_reply(svc, nid, world):
+    chapter = _chapter(svc, nid)
+    counts, _ = _propose(
+        svc, nid, chapter, _reply(变化=[_change(名称="油", 数量增减=5), _change(名称="油", 数量增减=-2)])
+    )
+    assert counts["settings"] == 2
+    gone = [_change(名称="油", 数量增减=5), _change(名称="油", 没有了=True), _change(名称="油", 数量增减=-2)]
+    with pytest.raises(AgentOutputError, match="他原来没有这一样"):
+        _parse(变化=gone)
+
+
+def test_rewriting_a_chapter_does_not_count_an_accepted_change_twice(svc, nid, world):
+    _give(svc, nid, fields.RESOURCE, "股份", setting_changes.OPENING, delta=3)
+    chapter = _chapter(svc, nid)
+    again = _reply(变化=[_change(数量增减=-1), _change(数量增减=-1)])  # 一模一样的也只算一次
+    assert _propose(svc, nid, chapter, again)[0]["settings"] == 1
+    [item] = cardplan.chapter_pending_items(svc.root, nid, CA, chapter)
+    pending.accept(svc.root, nid, item["id"])
+    with db.session(svc.root, nid) as s:
+        assert s.scalar(select(SettingChange.start).where(SettingChange.id == item["id"])) is not None
+        proposals.drop_proposals(s, [chapter], clear_positions=True)  # 重写：点过头的留着，旧正文里的位置不算了
+        assert s.scalar(select(SettingChange.start).where(SettingChange.id == item["id"])) is None
+    assert _propose(svc, nid, chapter, again)[0]["settings"] == 0
+    _propose(svc, nid, chapter, _reply(变化=[_change(数量增减=-2, 为什么="还债")]))
+    [item] = cardplan.chapter_pending_items(svc.root, nid, CA, chapter)
+    assert item["note"] == "还债；这一章已经记过：少了 1"
+
+
+def test_namesakes_are_told_apart_and_the_input_says_how_to_call_them(svc, nid, world):
+    second = builders.character(svc.root, nid, "罗兰", identity="第二个")[7:]
+    chapter = _chapter(svc, nid)
+    reply = _reply(变化=[_change(谁="罗兰（人物2）", 哪一栏="状态", 名称="中毒", 变成="中毒")])
+    _, model = _propose(svc, nid, chapter, reply)
+    assert "（输出里写成「罗兰（人物2）」）\n罗兰\n身份和经历：第二个" in model.calls[0][1]
+    with db.session(svc.root, nid) as s:
+        assert s.scalar(select(PersonItem.person_id).where(PersonItem.name == "中毒")) == second
+
+
+def test_the_planned_changes_of_the_chapter_are_in_the_input(svc, nid, world):
+    chapter = _chapter(svc, nid)
+    planned = {"person_id": PER, "resource": "股份", "kind": "使用", "chapter_id": chapter, "note": "还债"}
+    with db.session(svc.root, nid) as s:
+        s.get(Card, CA).planned_resources = [planned]
+    _, model = _propose(svc, nid, chapter, EMPTY)
+    assert "罗兰使用股份：还债" in model.calls[0][1]
 
 
 def test_a_changed_grade_follows_the_power_system(svc, nid, world):

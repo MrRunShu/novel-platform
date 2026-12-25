@@ -52,14 +52,18 @@ def _roster_lines(entries: list[dict]) -> str:
 _NONE = "（无）"
 
 
+def called(label: str, name: str, text: str) -> str:
+    """一样设定的全文；重名的在前面写明输出里该怎么叫它。"""
+    return text if label == name else f"（输出里写成「{label}」）\n{text}"
+
+
 def _people_lines(people: list[dict]) -> str:
     """人物名单：每个人物一段全文（身份、能力、状态、资源），加上相关的线。people 每项 {label, name, text, lines: [线名]}；
     重名的人在前面写明输出里该怎么叫他。"""
     blocks = [
         "\n".join(
             [
-                *([f"（输出里写成「{p['label']}」）"] if p["label"] != p["name"] else []),
-                p["text"],
+                called(p["label"], p["name"], p["text"]),
                 "相关的线：" + ("、".join(p["lines"]) or _NONE),
             ]
         )

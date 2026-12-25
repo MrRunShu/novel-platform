@@ -53,16 +53,6 @@ def extract_json(text: str, kind: type = dict) -> dict | list:
     raise AgentOutputError(f"模型回复里找不到可解析的 JSON {'对象' if kind is dict else '数组'}")
 
 
-def section(text: str, start_tag: str, end_tag: Optional[str] = None) -> str:
-    """取 start_tag 之后、end_tag 之前的文本；没有 end_tag（模型漏写）则取到结尾；找不到 start_tag 返回空串。"""
-    start = text.find(start_tag)
-    if start == -1:
-        return ""
-    start += len(start_tag)
-    end = text.find(end_tag, start) if end_tag else -1
-    return (text[start:] if end == -1 else text[start:end]).strip()
-
-
 # ---- 校验模型（pydantic）----
 
 # 去首尾空白后非空的字符串
@@ -696,8 +686,11 @@ class _KnowingCheck(BaseModel):
 
 # 写完后更新能改的栏：人物的各项、人物的格子、设定的格子
 ITEM_COLUMNS = (fields.ABILITY, fields.STATE, fields.RESOURCE, fields.RELATION)
-PERSON_CELLS = {"身份和经历": "identity", "立场": "stance", "归属": "main"}
-ENTRY_CELLS = {"介绍": "intro"}
+PERSON_CELLS = {fields.PersonCells.model_fields[cell].title: cell for cell in ("identity", "stance")} | {"归属": "main"}
+ENTRY_CELLS = {fields.EntryCells.model_fields["intro"].title: "intro"}
+
+
+_ItemName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60, pattern=r"^[^\r\n]*$")]
 
 
 class _ChangeCandidate(BaseModel):
@@ -705,7 +698,7 @@ class _ChangeCandidate(BaseModel):
 
     who: NonEmptyStr = Field(alias="谁")
     column: Literal[(*ITEM_COLUMNS, *PERSON_CELLS, *ENTRY_CELLS)] = Field(alias="哪一栏")
-    name: _Text = Field("", alias="名称")  # 哪一样能力、状态、资源；关系填对方的名字
+    name: _ItemName = Field("", alias="名称")  # 哪一样能力、状态、资源；关系填对方的名字
     to: _Text = Field("", alias="变成")
     delta: FiniteFloat | None = Field(None, alias="数量增减")
     good: StrictBool | None = Field(None, alias="有利")
@@ -713,8 +706,8 @@ class _ChangeCandidate(BaseModel):
     why: _Text = Field("", alias="为什么")
     quote: NonEmptyStr = Field(alias="原文")
 
-    def problem(self, body: str, names: dict) -> str:
-        """names 见 LineUpdate._cross_checks；没有问题是空串。"""
+    def problem(self, body: str, names: dict, has: set[tuple[str, str, str]]) -> str:
+        """names 见 LineUpdate._cross_checks；has 是到这一条为止谁的哪一栏有哪几样，这一条的结果也记进去。没有问题是空串。"""
         what = f"变化「{self.who} · {self.name or self.column}」"
         if self.who not in names["设定" if self.column in ENTRY_CELLS else "人物"]:
             return f"{what}：「{self.who}」不在名单里，或没有「{self.column}」这一栏"
@@ -730,8 +723,10 @@ class _ChangeCandidate(BaseModel):
             return f"{what}要写明是哪一样、变成了什么"
         if (self.delta and self.column != fields.RESOURCE) or (self.good is not None and self.column != fields.STATE):
             return f"{what}：「数量增减」只有资源能写，「有利」只有状态能写"
-        if (self.name not in names["各项"][self.who][self.column]) and (self.ended or (self.delta or 0) < 0):
+        mine = (self.who, self.column, self.name)
+        if mine not in has and (self.ended or (self.delta or 0) < 0):
             return f"{what}：他原来没有这一样，不能用掉或没有了"
+        (has.discard if self.ended else has.add)(mine)
         return ""
 
 
@@ -790,7 +785,9 @@ class LineUpdate(BaseModel):
                 problems.append(
                     f"知情对照里的「{c.who}知道{c.fact[:20]}」不在本章计划让谁知道的清单里：只对照清单，不要从正文里另找"
                 )
-        problems += filter(None, (c.problem(body, names) for c in self.changes))
+        had = names["各项"].items() if self.changes else ()
+        has = {(who, column, name) for who, columns in had for column, mine in columns.items() for name in mine}
+        problems += filter(None, [c.problem(body, names, has) for c in self.changes])
         if problems:
             raise ValueError("；".join(problems))
         return self

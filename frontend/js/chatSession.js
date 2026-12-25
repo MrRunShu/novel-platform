@@ -72,7 +72,7 @@ export function useChatSession(where, handlers) {
   const stateOf = (d) => (d.undoable === false ? "fixed" : d.undone ? "undone" : "applied");
   const rowOf = {
     changed: (d) => ({ ...changeRow("已改", hideRefs(d.summary), d.change_id), state: stateOf(d) }),
-    book_changed: (d) => ({ ...changeRow(d.verb, d.what, ""), state: "fixed" }), // 书名、流派和基调：没有撤销
+    book_changed: (d) => ({ ...changeRow(d.verb, d.what, d.change_id), state: d.change_id ? stateOf(d) : "fixed" }), // 书名、流派和基调能撤；整卷的基调和线不能
   };
   // AI 查过技巧：一行小字，只写技巧名，不放原文；不是内容改动，所以不触发页面重取
   const skillNote = (d) => ({ kind: "note", quiet: true, text: CHAT_SESSIONS.skillRead(d.names) });
@@ -360,6 +360,7 @@ export function useChatSession(where, handlers) {
       if (!done) return { lost, kept };
       row.state = undone ? "applied" : "undone";
       handlers.changed();
+      loadNovels(); // 可能撤的是书名
       return null;
     } catch (e) {
       row.reason = errorText(e);

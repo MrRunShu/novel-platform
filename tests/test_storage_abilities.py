@@ -81,7 +81,7 @@ def test_predecessor_must_be_a_sibling_by_id(tmp_path, nid):
 @pytest.mark.parametrize(
     "edit, message",
     [
-        (lambda d: d["systems"][0]["layers"].extend([{"name": "四"}, {"name": "五"}]), "layers"),  # 最多 4 层
+        (lambda d: d["systems"][0]["layers"].extend([{"name": "四"}, {"name": "五"}]), "层：太长"),  # 最多 4 层
         (lambda d: d["systems"][0]["layers"][1].update(shared_items=[_item("多余")]), "不共用"),
         (lambda d: d["systems"][0]["layers"][2].update(shared=False), "不共用"),
         (lambda d: d["systems"][0]["items"][0]["children"][0].update(children=[_item("越界")]), "不能再分"),
@@ -89,7 +89,7 @@ def test_predecessor_must_be_a_sibling_by_id(tmp_path, nid):
         (lambda d: d["systems"][0]["items"][0]["children"][0].update(range={"start": 9, "end": 1}), "起点"),
         (lambda d: d["systems"][0].update(layers=[]), "还没有层"),
         (lambda d: d["systems"][0].update(extra=1), "extra"),
-        (lambda d: d["systems"].append({"name": ""}), "name"),
+        (lambda d: d["systems"].append({"name": ""}), "名字：太短或是空的"),
         (lambda d: d.update(rules=[]), "rules"),  # 规则是条目，不在这里
     ],
 )
@@ -97,9 +97,9 @@ def test_invalid_documents_are_rejected_and_nothing_is_stored(tmp_path, nid, edi
     good = abilities.put_abilities(tmp_path, nid, _doc())
     bad = copy.deepcopy(good)
     edit(bad)
-    with pytest.raises(InvalidInput, match=message):
+    with pytest.raises(InvalidInput, match=message) as caught:
         abilities.put_abilities(tmp_path, nid, bad)
-    assert abilities.get_abilities(tmp_path, nid) == good
+    assert "error" not in str(caught.value) and abilities.get_abilities(tmp_path, nid) == good
 
 
 def test_a_layer_below_a_shared_layer_must_be_shared_too(tmp_path, nid):
@@ -181,3 +181,45 @@ def test_beside_moves_to_the_sibling_with_that_name_or_number(tmp_path, nid):
         assert abilities.beside(s, at, "刚消化") == [*at[:3], fresh["id"]]
         assert abilities.beside(s, at, "序列 8 小丑") == [*at[:2], eight["id"]]  # 升了上一层，下面从头来
         assert abilities.beside(s, at, "没有的") is None
+
+
+def test_beside_follows_a_number(tmp_path, nid):
+    span = {"start": 1, "end": 69}
+    doc = {"systems": [{"name": "职业", "layers": [{"name": "职业"}], "items": [_item("法师", range=span)]}]}
+    [system] = abilities.put_abilities(tmp_path, nid, doc)["systems"]
+    at = [system["id"], system["items"][0]["id"]]
+    with novels.session(tmp_path, nid) as s:
+        assert abilities.beside(s, [*at, 3], "5") == [*at, 5]
+
+
+def _ops(system):
+    path = system["items"][0]
+    layer = system["layers"][1]
+    return {
+        "已经有同名的": {"op": "add", "parent": path["id"], "kind": "item", "data": _item("序列 9 占卜家")},
+        "不能碰": {"op": "set", "id": path["id"], "fields": {"children": []}},
+        "不要带 id": {"op": "add", "parent": path["id"], "kind": "item", "data": _item("新", id=path["id"])},
+        "只能由作者": {"op": "remove", "id": system["id"]},
+        "挂在上一层的某一项下面": {"op": "add", "parent": layer["id"], "kind": "item", "data": _item("新")},
+        "不能加在这个 parent": {"op": "add", "parent": path["id"], "kind": "layer", "data": _item("新")},
+        "parent 是 root": {"op": "add", "parent": "root", "kind": "item", "data": _item("新")},
+        "找不到要改的对象": {"op": "remove", "id": "aaaaaaaaaaaa"},
+        "层：格式不对": {"op": "add", "parent": "root", "kind": "system", "data": {"name": "新", "layers": "三层"}},
+    }
+
+
+@pytest.mark.parametrize("message", _ops({"id": "s", "items": [{"id": "i"}], "layers": [{"id": "a"}, {"id": "b"}]}))
+def test_ops_that_would_break_the_system_are_refused_in_plain_words(tmp_path, nid, message):
+    saved = abilities.put_abilities(tmp_path, nid, _doc())
+    with novels.session(tmp_path, nid) as s:
+        with pytest.raises(InvalidInput, match=message):
+            abilities.apply(s, [_ops(saved["systems"][0])[message]])
+        assert abilities.read(s) == saved
+
+
+def test_the_same_new_system_proposed_twice_waits_only_once(tmp_path, nid):
+    with novels.session(tmp_path, nid) as s:
+        for text in ("一", "二"):
+            data = {"name": "非凡", "text": text}
+            abilities.propose(s, "加一套", [{"op": "add", "parent": "root", "kind": "system", "data": data}])
+        assert [p["system"]["text"] for p in abilities.proposals(s)] == ["二"]

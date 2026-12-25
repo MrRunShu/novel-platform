@@ -268,7 +268,8 @@ def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
 def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
     nid = novels.create(tmp_path, "旧名")
     before = novels.get_meta(tmp_path, nid)
-    novels.rename(tmp_path, nid, "  新名  ")
+    with novels.session(tmp_path, nid) as s:
+        novels.rename(s, "  新名  ")
     after = novels.get_meta(tmp_path, nid)
     assert after == {**before, "title": "新名"}
     assert [n["title"] for n in novels.list_all(tmp_path)] == ["新名"]
@@ -277,15 +278,16 @@ def test_rename_changes_title_only_and_keeps_created_at(tmp_path):
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])
 def test_rename_blank_title_clears_it(tmp_path, blank):
     nid = novels.create(tmp_path, "旧名")
-    novels.rename(tmp_path, nid, blank)
+    with novels.session(tmp_path, nid) as s:
+        novels.rename(s, blank)
     assert novels.get_meta(tmp_path, nid)["title"] == ""
 
 
 def test_rename_missing_or_bad_id(tmp_path):
-    with pytest.raises(NotFound):
-        novels.rename(tmp_path, "0" * 32, "名")
-    with pytest.raises(InvalidInput):
-        novels.rename(tmp_path, "../x", "名")
+    with pytest.raises(NotFound), novels.session(tmp_path, "0" * 32) as s:
+        novels.rename(s, "名")
+    with pytest.raises(InvalidInput), novels.session(tmp_path, "../x") as s:
+        novels.rename(s, "名")
 
 
 def test_delete_removes_whole_novel_dir_only(tmp_path):

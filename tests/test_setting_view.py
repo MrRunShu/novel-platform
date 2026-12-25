@@ -394,7 +394,9 @@ def test_marks_in_the_text_become_current_names_for_ai_and_stay_for_the_page(boo
             "links"
         ] == [{"ref": town, "name": "新名"}]
     mine = book.one(road, AUTHOR, LATEST)
-    assert f"[[{town}|旧名]]" in mine["intro"] and mine["links"][1] == {"ref": gone, "name": ""}
+    assert f"[[{town}|旧名]]" in mine["intro"] and mine["links"] == [
+        {"ref": town, "name": "新名"}
+    ]  # 没了的不带出来，整份存回去才不会被拒
 
 
 def test_a_mark_pointing_at_something_the_writer_cannot_see_does_not_give_its_name_away(book):

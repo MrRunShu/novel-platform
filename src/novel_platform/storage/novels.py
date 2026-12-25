@@ -63,10 +63,8 @@ def create(root: Path, title: str) -> str:
     return novel_id
 
 
-def rename(root: Path, novel_id: str, title: str) -> None:
-    with session(root, novel_id) as s:
-        book = get_book(s, novel_id)
-        book.title = title.strip()
+def rename(s: Session, title: str) -> None:
+    s.scalars(select(Book)).one().title = title.strip()
 
 
 TAGS = ("genre", "power", "tone")  # 流派、力量的路数、基调

@@ -18,7 +18,7 @@ from novel_platform.chat.running import RunningReply
 from novel_platform.errors import LLMError, describe_errors
 from novel_platform.llm import trace
 
-# 一次回复最多调这么多次模型：原来用的 LangGraph 默认步数上限 10007 步，一次调用连工具占 3 步
+# 一次回复最多调这么多次模型，防它调工具停不下来
 MAX_MODEL_CALLS = 3335
 _THINK_EVENTS = ("thought", "think_failed")  # 想过不算回复过
 

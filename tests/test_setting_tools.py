@@ -57,6 +57,26 @@ def test_what_the_author_asked_for_counts_as_his_and_can_be_undone(chat):
     assert chat.view().entries == [town]
 
 
+def test_what_ai_proposed_earlier_is_not_taken_along_silently(chat):
+    town = builders.entry(chat.root, chat.nid, kinds.PLACE, "灰河镇", intro="小镇")
+    chat.do("save_setting", target=town, cells={"intro": "鬼镇"}, idea=True)
+    text, _ = chat.tools["save_setting"](target=town, cells={"name": "黑河镇"}, summary="改名")
+    [entry] = chat.view().entries
+    assert "收下" not in text and "pending" in entry and entry["prev"]["name"] == "黑河镇"
+    new = builders.entry(chat.root, chat.nid, kinds.PLACE, "港口", intro="AI 写的", pending=True)
+    text, _ = chat.tools["save_setting"](target=new, cells={"name": "旧港"}, summary="改名")
+    assert "也算他收下了，告诉他：港口" in text  # 全新的一条没法只要一半，说清楚
+
+
+def test_the_book_is_his_too(chat):
+    text, [event] = chat.tools["set_book"](title="夜班", genre="悬疑")
+    [change] = changes.read_changes(chat.root, chat.nid)
+    assert (change["who"], change["change_id"]) == ("user", event["data"]["change_id"])
+    changes.undo(chat.root, chat.nid, change["change_id"])
+    meta = novels.get_meta(chat.root, chat.nid)
+    assert meta["title"] != "夜班" and meta["tags"] == ["", "", ""]
+
+
 def test_the_ais_own_idea_waits_for_him(chat):
     town = builders.entry(chat.root, chat.nid, kinds.PLACE, "灰河镇", intro="小镇")
     event, data = chat.do("save_setting", target="人物", cells={"name": "掌柜"}, idea=True, summary="加个掌柜")
@@ -123,6 +143,9 @@ def test_bad_arguments_change_nothing(chat):
     town = builders.entry(chat.root, chat.nid, kinds.PLACE)
     chat.fails("save_setting", target="entry:aaaaaaaaaaaa", cells={"intro": "x"})
     chat.fails("save_setting", target=town, cells={"没有的格子": "x"})
+    for rules in ("天黑关门", [{"text": "天黑关门"}]):  # 一句话当成一组，会拆成一个字一条
+        chat.fails("save_setting", target=town, cells={"rules": rules})
+    chat.fails("save_setting", target=town, cells={})
     chat.fails("save_setting", target=town, cells={"rules": ["x"]}, chapter="card:aaaaaaaaaaaa")
     chat.fails("save_item", person=town, column=fields.STATE, name="中毒")
     chat.fails("save_system", ops=[{"op": "remove", "id": "aaaaaaaaaaaa"}])

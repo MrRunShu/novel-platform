@@ -309,7 +309,8 @@ def test_the_think_input_shows_the_latest_unsaved_draft(tmp_path):
 
 def test_the_think_input_shows_the_powers_the_pending_proposal_and_the_book(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("想"), ai_message("好")])
-    novels.rename(svc.root, nid, "手册多三页")
+    with novels.session(svc.root, nid) as s:
+        novels.rename(s, "手册多三页")
 
     def system(name, text):
         return [{"op": "add", "parent": "root", "kind": "system", "data": {"name": name, "text": text}}]

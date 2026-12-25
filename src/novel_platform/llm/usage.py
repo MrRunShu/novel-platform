@@ -14,7 +14,7 @@ UNCLASSIFIED = "未分类"
 _log = logging.getLogger(__name__)
 
 
-# LangGraph 会往节点里的调用上塞自己的标签（如 seq:step:1），所以块名要带前缀才认得出来
+# LangChain 也往标签里塞自己的（如 seq:step:1），所以块名要带前缀才认得出来
 _TAG_PREFIX = "块:"
 
 

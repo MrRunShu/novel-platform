@@ -1,6 +1,7 @@
 """世界观页的数据和存储的格子互相换：页面的叫法（one、way、relations……）只在这里认。全是纯函数。"""
 
-from novel_platform.storage import kinds
+from novel_platform.errors import InvalidInput
+from novel_platform.storage import ids, kinds, setting_text
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.setting_changes import OPENING, UNSET
 
@@ -101,7 +102,7 @@ def _item(i: dict) -> dict:
     return {
         "id": i["id"],
         "column": COLUMNS[i["column"]],
-        "name": _shown_name(i),
+        "name": setting_text.item_name(i["column"], i["name"], i["value"], i["grade"]),
         "ref": ref or (i["link"] or {}).get("ref", ""),
         "value": i["amount"] if i["amount"] is not None else number,
         "unit": i["unit"],
@@ -109,16 +110,8 @@ def _item(i: dict) -> dict:
         "status": STATUSES.get(i["status"]),
         **_marks(i),
         "pending": "pending" in i,
-        "proposal": waiting
-        and {"id": waiting["id"], "to": waiting["value"] or waiting["status"] or f"{waiting['delta']:+g}"},
+        "proposal": waiting and {"id": waiting["id"], "to": waiting["text"]},
     }
-
-
-def _shown_name(i: dict) -> str:
-    """能力、状态显示现在的样子（升到了哪一级、伤成什么样），资源显示它自己的名字。"""
-    if i["column"] == fields.RESOURCE:
-        return i["name"]
-    return i["value"] or i["grade"].split(" › ")[-1].split(" · ")[0] or i["name"]
 
 
 def _power_ref(path: list | None) -> tuple[str, float | None]:
@@ -157,23 +150,23 @@ def _node(i: dict) -> dict:
     }
 
 
+# ---- 一次变化 ----
+
+_CELL_TRACKS = {"one": "intro", **{f"text:{key}": key for key in TEXTS}}  # 页面上能记、能改字的那几格
+
+
 def change(row: dict, target: str) -> dict | None:
     """变化记录里的一行（setting_history）-> 页面的一次变化；没填章的先不给，是 None。"""
     if row["place"] == UNSET:
         return None
-    kind_, item_id = row["ref"].split(":")
     now = row["now"]
-    if kind_ == fields.ITEM:
-        track = f"{'relation' if row['column'] == fields.RELATION else 'item'}:{item_id}"
-    else:
-        track = _track(kind_, item_id, row["field"])
     chapter = None
     if row["place"] != OPENING:
         chapter = {"id": row["chapter_id"], "number": row["chapter_no"], "deleted": row["chapter_gone"]}
     return {
         "id": row["id"],
         "target": target,
-        "track": track,
+        "track": track(row["ref"], row["column"], row["field"]),
         "chapter": chapter,
         "to": row["text"],
         "ended": bool(now.get("ended")),
@@ -185,12 +178,49 @@ def change(row: dict, target: str) -> dict | None:
     }
 
 
-def _track(kind_: str, obj_id: str, field: str) -> str:
+def track(ref: str, column: str, field: str) -> str:
+    """说的是哪一栏：ref 是变化挂着的那样东西，column 是人物的一样属于哪一栏，field 是条目、人物的格子。"""
+    kind_, _, obj_id = ref.partition(":")
+    if kind_ == fields.ITEM:
+        return ids.make_ref("relation" if column == fields.RELATION else "item", obj_id)
     if kind_ == fields.RULE:
-        return f"rule:{obj_id}"
-    if field in TEXTS:
-        return f"text:{field}"
-    return {"intro": "one", "main": "affiliation", "others": "affiliation"}.get(field, field)
+        return ref
+    named = {cell: shown for shown, cell in _CELL_TRACKS.items()} | {"main": "affiliation", "others": "affiliation"}
+    return named.get(field, field)
+
+
+def read_track(shown: str) -> tuple[str, str]:
+    """track 反过来，页面要记变化时说的是哪一栏：("cell", 格子)、("rule" 或 "item", 它的 id)、
+    ("new", 哪一栏)：还没有的一样能力、状态、资源、("with", 对方的 id)：还没有的一条关系。"""
+    what, _, rest = shown.partition(":")
+    if shown in _CELL_TRACKS:
+        return "cell", _CELL_TRACKS[shown]
+    if what == "new" and rest in COLUMN_OF:
+        return what, COLUMN_OF[rest]
+    if what in ("item", "relation"):
+        return "item", rest
+    if what in ("rule", "with"):
+        return what, rest
+    raise InvalidInput("这一栏不能这样记变化")
+
+
+def became(column: str, body: dict) -> dict:
+    """页面说的变成什么（to、ended、good、status，没给的不算）-> 小规则（column 是空串）、人物的一样变成什么。
+    资源的 to 是数字时是一共有多少，放在 amount。"""
+    out = {"value": body.get("to"), **{cell: body.get(cell) for cell in ("ended", "good")}}
+    if column == fields.RESOURCE:
+        out["status"] = STATUS_OF.get(body.get("status"))
+        try:
+            out["amount"] = float(out["value"] or "")
+            out["value"] = None
+        except ValueError:
+            pass
+    return {cell: x for cell, x in out.items() if x is not None and x != ""}
+
+
+def rewritten(field: str) -> bool:
+    """条目、人物的这一格能不能在变化记录里改字。归属、标签、从哪一章起才有，那里只能改章、原因和原文。"""
+    return field in _CELL_TRACKS.values()
 
 
 # ---- 从页面来 ----
@@ -204,7 +234,7 @@ def person_cells(body: dict) -> dict:
     cells = {cell: body[shown] for shown, cell in _PERSON_CELLS.items() if shown in body}
     cells |= {t["key"]: t["text"] for t in body.get("texts", [])}
     if "tier" in body:
-        cells["tier"] = TIER_OF.get(body["tier"], "")
+        cells["tier"] = TIER_OF[body["tier"]] if body["tier"] else ""
     if "main_affiliation" in body:
         cells["main"] = f"entry:{body['main_affiliation']}" if body["main_affiliation"] else None
     if "other_affiliations" in body:
@@ -213,15 +243,13 @@ def person_cells(body: dict) -> dict:
 
 
 def item_cells(x: dict) -> dict:
-    """页面上人物的一样 -> characters.save_items 收的。"""
+    """页面上人物的一样 -> characters.save_items 收的。ref 是空串是不指着什么，没给是不管它。"""
     out = {"id": x.get("id"), "column": COLUMN_OF[x["column"]], "name": x["name"], "unit": x.get("unit") or ""}
     out |= {"good": x.get("good"), "status": STATUS_OF.get(x.get("status"))}
-    ref, value = x.get("ref") or "", x.get("value")
-    if ref.startswith("system:"):
-        out["power"] = [*_id(ref).split("/"), *([] if value is None else [value])]
-    else:
-        out |= {"link": ref or None, "amount": value}
-    return out
+    ref, value = x.get("ref"), x.get("value")
+    if (ref or "").startswith("system:"):
+        return out | {"power": [*_id(ref).split("/"), *([] if value is None else [value])]}
+    return out | {"amount": value} | ({} if ref is None else {"link": ref or None, "power": None})
 
 
 def system_cells(x: dict, stored: dict | None) -> dict:
@@ -237,6 +265,11 @@ def system_cells(x: dict, stored: dict | None) -> dict:
         for n, layer in enumerate(x["layers"])
     ]
     items = [_node_cells(i) for i in x["items"]]
+    if stored:  # 前身是怎么来的，页面上没有这一格，照原来的带回去
+        notes = {i["id"]: i["predecessor"]["note"] for i in _nodes(stored) if i["predecessor"]}
+        for node in _nodes({"layers": layers, "items": items}):
+            if node["predecessor"]:
+                node["predecessor"]["note"] = notes.get(node["id"], "")
     return {
         "id": x.get("id") or "",
         "name": x["name"],
@@ -258,3 +291,12 @@ def _node_cells(i: dict) -> dict:
         "predecessor": {"item_id": i["before"]} if i.get("before") else None,
         "children": [_node_cells(c) for c in i.get("items") or []],
     }
+
+
+def _nodes(system: dict) -> list[dict]:
+    """一套体系里的每一项。"""
+    out, todo = [], [*system["items"], *(i for layer in system["layers"] for i in layer["shared_items"])]
+    while todo:
+        out.append(node := todo.pop())
+        todo += node["children"]
+    return out

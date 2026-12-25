@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import InvalidInput, NotFound, describe_errors
 from novel_platform.storage import ids, novels
 from novel_platform.storage.files import now
 from novel_platform.storage.models import Book
@@ -166,66 +166,76 @@ def _shown(number: float) -> str:
     return str(int(number)) if float(number).is_integer() else str(number)
 
 
+def walk(systems: list[dict], path: list) -> tuple[dict | None, list[tuple[list, dict | None]]]:
+    """顺着 [体系 id, 各层的项 id…, 末位可带一个数字] 往下走：(那套体系, 每一步的 (这一层的各项, 走到的那一项))，数字不算一步。
+    体系没了是 None；哪一步的项没了，那一步是 None，到那里为止。
+    第 1 层是体系的 items，共用层看 shared_items，其余看上一项的 children。"""
+    system = next((x for x in systems if x["id"] == path[0]), None)
+    steps, items = [], system["items"] if system else []
+    for depth, part in enumerate(path[1:] if system else [], 1):
+        if not isinstance(part, str):
+            break
+        node = next((i for i in items if i["id"] == part), None)
+        steps.append((items, node))
+        if node is None:
+            break
+        below = system["layers"][depth] if depth < len(system["layers"]) else {}
+        items = below["shared_items"] if below.get("shared") else node["children"]
+    return system, steps
+
+
 def check_ref(stored: dict | None, ref) -> list:
-    """人物等级引用 [体系 id, 各层条目 id…, 末位可带一个数字] 对着这本书现在的力量体系校验，合格原样返回。
-    只在写入时调用：已经存下的旧引用（体系后来被删）读出时不查，界面显示"已失效"。
-    路径的走法和前端 abilityTree.listAt 一致：第 1 层是体系的 items，共用层看 shared_items，其余看上一项的 children。"""
+    """人物等级的引用（路径，见 walk）对着这本书现在的力量体系校验，合格原样返回。
+    只在写入时调用：已经存下的旧引用（体系后来被删）读出时不查。"""
     if not isinstance(ref, list) or not ref:
         raise InvalidInput("等级引用必须是列表：[体系 id, 各层条目 id…, 数字（可选）]")
-    system = next((x for x in (stored or {}).get("systems", []) if x.get("id") == ref[0]), None)
+    *head, last = ref
+    number = last if isinstance(last, (int, float)) and not isinstance(last, bool) and math.isfinite(last) else None
+    if any(not isinstance(x, str) for x in head) or (number is None and not isinstance(last, str)):
+        raise InvalidInput("引用里只能是条目 id（字符串）或末尾的一个数字")
+    system, steps = walk((stored or {}).get("systems", []), ref)
     if system is None:
         raise InvalidInput("引用的体系已经不存在")
-    layers = system.get("layers", [])
-    items, node = system.get("items", []), None
-    for at, part in enumerate(ref[1:], start=1):
-        if isinstance(part, str):
-            node = next((i for i in items if i.get("id") == part), None)
-            if node is None:
-                raise InvalidInput("引用的条目已经不存在")
-            below = layers[at] if at < len(layers) else None
-            items = below.get("shared_items", []) if below and below.get("shared") else node.get("children", [])
-        elif isinstance(part, (int, float)) and not isinstance(part, bool) and math.isfinite(part):
-            span = node.get("range") if node else None
-            if span is None:
-                raise InvalidInput("引用末尾的数字必须跟在一个有数字范围的条目后面")
-            if at != len(ref) - 1:
-                raise InvalidInput("引用里数字之后不能再有别的")
-            if not span["start"] <= part <= span["end"]:
-                unit = span.get("unit") or DEFAULT_UNIT
-                raise InvalidInput(
-                    f"等级 {_shown(part)} 不在 {_shown(span['start'])}～{_shown(span['end'])} {unit}的范围内"
-                )
-        else:
-            raise InvalidInput("引用里只能是条目 id（字符串）或末尾的数字")
+    node = steps[-1][1] if steps else None
+    if steps and node is None:
+        raise InvalidInput("引用的条目已经不存在")
+    if number is not None:
+        span = node["range"] if node else None
+        if span is None:
+            raise InvalidInput("引用末尾的数字必须跟在一个有数字范围的条目后面")
+        if not span["start"] <= number <= span["end"]:
+            unit = span.get("unit") or DEFAULT_UNIT
+            raise InvalidInput(
+                f"等级 {_shown(number)} 不在 {_shown(span['start'])}～{_shown(span['end'])} {unit}的范围内"
+            )
     return ref
 
 
 def beside(s: Session, path: list, name: str) -> list | None:
     """path 指着的那一项变成了同一层里叫 name 的另一项时，新的路径；末尾是数字的，name 是几就换成几。找不到是 None。
     从最后一层往上找：升了上一层的，下面那一层（消化到几成）就从头来。"""
-    system = next((x for x in read(s)["systems"] if x["id"] == path[0]), None)
-    if system is None:
-        return None
-    if not isinstance(path[-1], str) and name.replace(".", "", 1).isdigit():
+    system, steps = walk(read(s)["systems"], path)
+    if system and not isinstance(path[-1], str) and name.replace(".", "", 1).isdigit():
         return [*path[:-1], float(name)]
-    levels, items = [], system["items"]
-    for depth, part in enumerate(path[1:], 1):
-        levels.append((depth, items))
-        node = next((x for x in items if x["id"] == part), {"children": []})
-        below = system["layers"][depth] if depth < len(system["layers"]) else {}
-        items = below["shared_items"] if below.get("shared") else node["children"]
-    for depth, items in reversed(levels):
+    for depth, (items, _) in reversed(list(enumerate(steps, 1))):
         if found := next((x["id"] for x in items if x["name"] == name), None):
             return [*path[:depth], found]
     return None
+
+
+# 报错里的叫法
+_LABELS = {
+    "systems": "体系", "layers": "层", "items": "条目", "children": "下一层", "shared_items": "共用的条目",
+    "name": "名字", "text": "说明", "later": "以后的打算", "applies_to": "用在", "range": "数字范围", "start": "起点",
+    "end": "终点", "unit": "单位", "predecessor": "前身", "data": "内容", "fields": "要改的格子",
+}  # fmt: skip
 
 
 def _validated(data) -> Abilities:
     try:
         return Abilities.model_validate(data)
     except ValidationError as exc:
-        first = exc.errors()[0]
-        raise InvalidInput(f"力量体系的格式不对：{first['msg']}（{'.'.join(map(str, first['loc']))}）") from exc
+        raise InvalidInput(f"力量体系的格式不对：{describe_errors(exc, _LABELS)}") from exc
 
 
 def put(s: Session, data) -> dict:
@@ -297,6 +307,7 @@ class RemoveOp(_Model):
     id: str
 
 
+_KINDS = {"system": System, "layer": Layer, "item": Item}
 _OPS = TypeAdapter(
     Annotated[
         list[Annotated[AddOp | SetOp | RemoveOp, Field(discriminator="op")]], Field(min_length=1, max_length=MAX_OPS)
@@ -306,10 +317,13 @@ _OPS = TypeAdapter(
 
 def _parsed(ops) -> list[dict]:
     try:
-        return _OPS.dump_python(_OPS.validate_python(ops), mode="json")
+        parsed = _OPS.dump_python(_OPS.validate_python(ops), mode="json")
+        for op in parsed:
+            if op["op"] == "add":  # 套上去之前就查：形状不对的会让后面顺着往下找时出错
+                _KINDS[op["kind"]].model_validate(op["data"])
+        return parsed
     except ValidationError as exc:
-        first = exc.errors()[0]
-        raise InvalidInput(f"改动的格式不对：{first['msg']}（{'.'.join(map(str, first['loc']))}）") from exc
+        raise InvalidInput(f"改动的格式不对：{describe_errors(exc, _LABELS)}") from exc
 
 
 def _items(items: list, system: dict):
@@ -422,13 +436,14 @@ def proposals(s: Session) -> list[dict]:
 
 
 def propose(s: Session, summary: str, ops) -> list[str]:
-    """AI 提一次改动，先套上去查一遍，不合格当场报错。动到的每套体系各存一份，同一套还没点头的旧的那份被盖掉。返回动到的体系的名字。"""
+    """AI 提一次改动，先套上去查一遍，不合格当场报错。动到的每套体系各存一份，同一套（新加的看名字）还没点头的旧的那份被盖掉。返回动到的体系的名字。"""
     before = read(s)
     old = {x["id"]: x for x in before["systems"]}
     touched = [x for x in _merged(before, ops)["systems"] if x != old.get(x["id"])]
     if not touched:
         raise InvalidInput("这些改动和现在的内容一样")
-    kept = [p for p in proposals(s) if not p["was"] or p["was"]["id"] not in {x["id"] for x in touched}]
+    known, names = {x["id"] for x in touched if x["id"] in old}, {x["name"] for x in touched if x["id"] not in old}
+    kept = [p for p in proposals(s) if (p["was"]["id"] not in known if p["was"] else p["system"]["name"] not in names)]
     made = [
         {"id": ids.new_id(s), "summary": summary, "created": now(), "system": x, "was": old.get(x["id"])}
         for x in touched
