@@ -75,6 +75,15 @@ def delete(s: Session, ref: str) -> None:
     s.delete(fields.target(s, ref))
 
 
+def throw_away(s: Session, ref: str) -> None:
+    """作者在页面上删一条。不是他自己写的条目和人物标成拒绝：看不到了，AI 也知道他不要，不会再写回来。别的直接删。"""
+    found = fields.target(s, ref)
+    if isinstance(found, (Entry, Character)) and found.source != "self":
+        found.state, found.prev = fields.REJECTED, None
+    else:
+        s.delete(found)
+
+
 # ---- 待确认 ----
 
 

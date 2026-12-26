@@ -401,6 +401,8 @@ _UNRELATED = {
     ("PUT", _PROVIDER + "/models"),
     ("DELETE", _PROVIDER + "/models"),
     ("PUT", _PROVIDER + "/favorites"),
+    ("POST", _PROVIDER + "/models/refresh"),
+    ("POST", "/api/settings/look-up"),
     *(("PUT", "/api/settings/" + x) for x in ("tasks/{task}", "default", "compact-at")),
     ("PUT", "/api/test-input/{role}"),
     ("DELETE", "/api/test-input/{role}"),

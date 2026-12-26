@@ -741,13 +741,16 @@ def test_mixing_swaps_a_kind_but_leaves_what_the_author_touched(tmp_path):
         setting_edit.edit(s, capital, {"intro": "我改的王都"})
     fresh = build.mix(tmp_path, run.nid, "lord", [kinds.PLACE, kinds.LAW, build.POWERS])
     places = {x["name"] for x in run.view().entries if x["kind_id"] == kinds.PLACE}
-    assert places == {"王都", "我的小镇", "主角的领地", "资源点", "野外", "遗迹", "最近的大城"}
+    lord = library.get(tmp_path, "lord").choose()
+    assert places == {"王都", "我的小镇", *(e.name for e in lord.entries["地点"])}
     assert "勇者" not in {x["name"] for x in run.view().entries} and run.entry("魔王")
-    assert [x["name"] for x in abilities.get_abilities(tmp_path, run.nid)["systems"]] == ["领地等级", "兵种"]
+    assert [x["name"] for x in abilities.get_abilities(tmp_path, run.nid)["systems"]] == [
+        x["name"] for x in lord.systems
+    ]
     with run.session() as s:
         assert kinds.row(s, kinds.PLACE).template_id == "lord" and kinds.row(s, kinds.THREAT).template_id == "jp"
         assert build.mixed(s, run.nid) == {kinds.PLACE: "lord", kinds.LAW: "lord", build.POWERS: "lord"}
-    assert len(fresh) == 5 + len(library.get(tmp_path, "lord").choose().entries["力量与规则"])
+    assert len(fresh) == len(lord.entries["地点"]) + len(lord.entries["力量与规则"])
     build.mix(tmp_path, run.nid, "jp", [kinds.PLACE, kinds.LAW, build.POWERS])
     with run.session() as s:
         assert build.mixed(s, run.nid) == {}, "换回来就不算换过"
@@ -855,6 +858,17 @@ def test_what_makes_him_special_is_a_resource_and_levels_point_into_the_system(t
         "一天三次，用完要还",
         "魔法",
     )
+
+
+def test_the_hero_writer_is_told_what_readers_of_this_genre_expect(tmp_path):
+    run = Run(tmp_path)
+    run.do("use", "lord")
+    run.pick("hero")
+    run.pick("classic")
+    [call] = run.ai.asked("hero")
+    assert library.get(tmp_path, "lord").about.hero in call
+    assert "主角的领地" not in {x["name"] for x in run.view().entries}  # 英雄开法没有领地
+    assert {"英雄", "人族联盟", "主角成了英雄"} <= {x["name"] for x in run.view().entries}
 
 
 def test_a_wrong_level_is_asked_about_once_and_then_left_empty(tmp_path):

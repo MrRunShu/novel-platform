@@ -459,6 +459,12 @@ def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
 # ---- 主角 ----
 
 
+def _usual_hero(book: Book) -> str:
+    """这类书的主角通常是谁；没用模板是空串。"""
+    template = _template(book)
+    return template.about.hero if template else ""
+
+
 def _hero(book: Book) -> Save:
     """头一次写；底子、特化改过以后再走到这里，就重写。他亲手动过的主角不重写，留着并在交代里说一声。"""
     before = book.done.get(HERO_BEFORE)
@@ -466,7 +472,7 @@ def _hero(book: Book) -> Save:
         before = before if hero.find(s, before) else None
         if before and hero.touched(s, before):
             return lambda s: {**before, "kept": True}
-    cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet())
+    cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet(), usual=_usual_hero(book))
     resorts = [twist.with_cost(x.does, x.cost) for x in cast.last_resorts]
     leave_open = book.mode != "auto"
     return lambda s: {**hero.save(s, cast, leave_open=leave_open, before=before), "last_resorts": resorts}
@@ -490,7 +496,9 @@ def _hero_confirm(book: Book) -> list[Slot]:
 def _accept_hero(book: Book) -> Save:
     slot = book.done["last_resort"].get("last_resort")
     if wish := _his_changes(book.done["hero_ok"].get("hero_ok")):
-        cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet(), wish=wish)
+        cast = hero.write(
+            book.model_for(Task.WORLD), book.background(), book.sheet(), usual=_usual_hero(book), wish=wish
+        )
 
         def rewrite(s: Session) -> dict:
             author_notes.add(s, author_notes.WANT, wish)

@@ -180,7 +180,7 @@ class _Reading:
         self.exists = {
             ids.make_ref(kind, obj_id): name
             for kind, model in ((fields.ENTRY, Entry), (fields.PERSON, Character))
-            for obj_id, name in self.s.execute(select(model.id, model.name))
+            for obj_id, name in self.s.execute(select(model.id, model.name).where(model.state != fields.REJECTED))
         }
         stored = {
             ids.make_ref(fields.SYSTEM, x["id"]): x

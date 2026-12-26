@@ -6,8 +6,9 @@ from conftest import make_service
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.storage import abilities, changes, kinds, novels, setting_changes
+from novel_platform.storage import abilities, changes, entries, kinds, novels, setting_changes
 from novel_platform.storage import setting_fields as fields
+from novel_platform.world import sheet
 
 
 class World:
@@ -335,3 +336,28 @@ def test_things_of_someone_else_and_unknown_tiers_are_refused(world):
     assert world.read() == before
     world.go("PUT", f"/people/{other}", {"tier": ""})
     assert world.read()["people"][1]["tier"] == ""
+
+
+def test_what_came_with_the_template_and_is_deleted_is_not_written_back(tmp_path):
+    """用户碰到过：删掉模板带来的「主角的领地」，AI 不知道是故意的，写主角时又给了他一块。"""
+    world = World(tmp_path)
+    with novels.session(tmp_path, world.nid) as s:
+        home = entries.create(s, kinds.FACTION, "主角的领地", source="template")
+        entries.create(s, kinds.PLACE, "资源点", source="template", links=[f"entry:{home}"])
+    who = world.person(main_affiliation=home)
+    own = world.entry(name="我自己写的")
+    before = world.read()
+
+    gone = world.go("DELETE", f"/entries/{home}")["change_id"]
+    world.go("DELETE", f"/entries/{own}")
+    shown = str(world.read())
+    assert "主角的领地" not in shown and home not in shown and "我自己写的" not in shown
+    with novels.session(tmp_path, world.nid) as s:
+        told = sheet.background(s, world.nid)
+        assert "他不要的条目，别再提：主角的领地" in told and "我自己写的" not in told
+        assert "主角的领地" not in sheet.Sheet(s).text()
+    world.undo(gone)
+    assert [x for x in world.read()["entries"] if x["id"] == home] == [x for x in before["entries"] if x["id"] == home]
+    world.go("DELETE", f"/entries/{home}")
+    assert world.entry(kinds.FACTION, "主角的领地") != home  # 他自己可以再写一条同名的
+    assert who

@@ -288,7 +288,7 @@ def move_entry(novel_id: str, entry_id: str, body: MoveIn, svc: Svc):
 def _delete(svc, novel_id: str, ref: str) -> dict:
     with _edit(svc, novel_id, "", ref) as (s, change):
         change.summary = f"删除了「{_name(s, ref)}」"
-        setting_edit.delete(s, ref)
+        setting_edit.throw_away(s, ref)
     return {"change_id": change.id}
 
 

@@ -61,8 +61,9 @@ class Cast(Reply):
     others: list[_Person] = Field([])
 
 
-def write(model: BaseChatModel, background: str, now: Sheet, *, wish: str = "") -> Cast:
-    """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。wish 是作者看过以后说要改的。"""
+def write(model: BaseChatModel, background: str, now: Sheet, *, usual: str = "", wish: str = "") -> Cast:
+    """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。usual 是这类书的主角通常是谁；
+    wish 是作者看过以后说要改的。"""
 
     def link(cast: Cast) -> list[str]:
         """把编号、等级换成引用。对不上的留空，返回哪里对不上。"""
@@ -100,6 +101,8 @@ def write(model: BaseChatModel, background: str, now: Sheet, *, wish: str = "") 
 
     already = "\n".join(setting_text.whole({**p, "pending": False}) for p in now.people) or "没有"
     text = f"{background}\n\n## 世界设定\n{now.text()}\n\n## 已经有的人物，作者写过的照着来\n{already}"
+    if usual:
+        text += f"\n\n## 这类书的主角通常是谁\n{usual}"
     if wish:
         text += f"\n\n## 作者看过主角，说要改\n{wish}\n照他说的改，没说到的保持原样。"
     return ask(model, "hero", text, parse, format_retries=1, block=BLOCK)

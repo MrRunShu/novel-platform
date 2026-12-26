@@ -212,7 +212,7 @@ def test_adopting_writes_only_the_mixed_kinds_and_one_undo_takes_it_all_back(tmp
     assert "诡异每晚攻城" in run.ai.asked("world_base")[0]
     by_kind = {k: [x for x in run.view().entries if x["kind"] == k] for k in KINDS}
     assert [x["name"] for x in by_kind["威胁"]] == ["新威胁"] and by_kind["威胁"][0]["pending"]
-    lord = [e.name for e in library.get(tmp_path, "lord").entries["地点"]]
+    lord = [e.name for e in library.get(tmp_path, "lord").choose().entries["地点"]]
     assert [x["name"] for x in by_kind["地点"]] == lord and all(x["pending"] for x in by_kind["地点"])
     same = [x for x in before[0].entries if x["kind"] not in ("威胁", "地点")]
     assert [x["intro"] for x in run.view().entries if x["kind"] not in ("威胁", "地点")] == [x["intro"] for x in same]
