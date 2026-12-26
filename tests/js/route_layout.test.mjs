@@ -199,3 +199,11 @@ test("和画布算法跑出来的数字一样", () => {
   assert.equal(layout.nodes[1].path, "M364 227.7C422.6666666666667 227.7 481.3333333333333 136.3 540 136.3");
   assert.deepEqual(layout.tail.captionBox, { x: 2903, y: 183, width: 72, height: 44 });
 });
+
+test("结果写得再长，也不把两步撑开", () => {
+  const steps = (text) => ["a", "b"].map((id) => ({ id, stageId: "s", event: "", choice: "走", result: { ok: true, text, tone: null } }));
+  const [short, long] = ["过了河，又走了好远的一段路", "过了河，又走了好远的一段路。" + "后面还有很多话。".repeat(60)].map((text) => layoutRoute(steps(text)));
+  assert.equal(long.width, short.width);
+  assert.equal(long.nodes[1].roadCaption.result.text, "过了河，又走了好远的一段路");
+  assert.ok(layoutRoute(steps("字".repeat(99))).nodes[1].roadCaption.result.text.endsWith("…"));
+});

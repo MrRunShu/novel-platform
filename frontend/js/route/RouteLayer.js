@@ -55,7 +55,7 @@ export default {
     <button v-for="c in draw.caps" :key="'c' + c.owner.id" type="button" class="rt-cap" :data-cap="c.owner.id"
             :class="{ 'rt-cap--new': fresh.has(c.grow), 'rt-dim rt-dim--text': dimmed.has(c.grow) }"
             :style="{ left: c.box.x + 'px', top: c.box.y + 'px', width: c.box.width + 'px', height: c.box.height + 'px' }"
-            :title="(c.owner.choice || '') + (c.cap.result ? ' → ' + c.cap.result.text : '')" @click="$emit('step', c.owner.id, $event)">
+            :title="(c.owner.choice || '') + (c.cap.result ? ' → ' + c.owner.result.text : '')" @click="$emit('step', c.owner.id, $event)">
       <span v-if="c.cap.choice" class="rt-cap__l1"><Glyph name="bent" :size="14" />{{ c.cap.choice }}</span>
       <span v-if="c.cap.result" class="rt-cap__l2"><ResultMark :kind="c.cap.result.ok ? 'ok' : 'bad'" />{{ c.cap.result.text }}</span>
     </button>

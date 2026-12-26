@@ -126,7 +126,8 @@ const PushCard = {
     }
     // AI 替他填的、他还没动过的几格：说一声，免得他以为是自己定的
     const byAi = computed(() => Object.keys(props.draft.byAi).filter((key) => props.draft.byAi[key] === props.draft.push[key]).map((key) => PUSH[key]));
-    return { missing, filling, yes, byAi, lines: computed(() => changeLines(props.card)), COMMON, PUSH };
+    const onlyPart = computed(() => props.card.id.startsWith("relay:") && props.draft.push.until !== "end");
+    return { missing, filling, yes, byAi, onlyPart, lines: computed(() => changeLines(props.card)), COMMON, PUSH };
   },
   template: `
     <div class="ch-leaf__body">
@@ -140,6 +141,7 @@ const PushCard = {
         <textarea v-model="draft.push.ending" v-auto-grow rows="1" class="ch-quiet" :class="{ 'ch-quiet--blank': !draft.push.ending.trim() }" :placeholder="PUSH.endingHint" :disabled="busy"></textarea></label>
       <div v-if="card.push.needs_pace" class="ch-kv ch-kv--seg"><span class="ch-kv__k">{{ PUSH.pace }}</span><Segmented v-model="draft.push.pace" :options="PUSH.paces" :label="PUSH.pace" small /></div>
       <div class="ch-kv ch-kv--seg"><span class="ch-kv__k">{{ PUSH.mode }}</span><Segmented v-model="draft.push.mode" :options="PUSH.modes" :label="PUSH.mode" small /></div>
+      <div v-if="onlyPart" class="ch-byai">{{ PUSH.onlyPart }}</div>
       <Lines :rows="lines" />
       <div v-if="filling.busy" class="ch-dots" role="status">{{ PUSH.filling }}<i></i><i></i><i></i></div>
       <div v-else-if="filling.error" class="ch-fail" role="alert"><Reason :text="filling.error" /></div>

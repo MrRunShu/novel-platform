@@ -4,7 +4,7 @@ import { ConfirmDialog, Glyph } from "../ui/index.js";
 import ChatDock from "./ChatDock.js";
 import ChatLog from "./ChatLog.js";
 import Composer from "./Composer.js";
-import { COMPOSER, PANEL, REWIND } from "./labels.js";
+import { COMPOSER, PANEL, REASK, REWIND } from "./labels.js";
 import { providePanel } from "./panelContext.js";
 import SessionSwitcher from "./SessionSwitcher.js";
 
@@ -50,8 +50,10 @@ export default {
 
     // 退回会丢掉后面的对话，先问一句；退回、分叉之后，那句话放回输入框
     const rewinding = ref(null); // 要退回到哪一句
+    const reasking = ref(null); // 要回到哪一问重选
     async function rowAction(row, name) {
       if (name === "rewind") return (rewinding.value = row);
+      if (name === "reask") return (reasking.value = row);
       await props.actions.row(row, name);
       if (name === "fork") composerBox.value.fill(row.text);
     }
@@ -67,7 +69,7 @@ export default {
       if (props.cards.some((c) => !c.canWait)) return COMPOSER.blockedByCard;
       return props.reply ? COMPOSER.blockedByReply : "";
     });
-    return { composerBox, foldTick, target, pinned, rewinding, rewound, blocked, PANEL, REWIND };
+    return { composerBox, foldTick, target, pinned, rewinding, reasking, rewound, blocked, PANEL, REASK, REWIND };
   },
   template: `
     <section class="ui-card ch" :aria-label="PANEL.label">
@@ -83,6 +85,8 @@ export default {
                 @drop-note="$emit('drop-note', $event)" @drop-quote="$emit('drop-quote', $event)" />
       <ChatStatusBar v-if="status" :settings="status.settings" :used-tokens="status.usedTokens" :compacting="status.compacting" @model="$emit('model', $event)"
                      @effort="$emit('effort', $event)" @more="$emit('more')" @fill-context="$emit('fill-context')" @compact="$emit('compact')" @new-chat="$emit('new-session')" />
+      <ConfirmDialog v-if="reasking" :title="REASK.title(reasking.text)" :gone="REASK.gone" :gone-label="REWIND.goneLabel" :kept="REASK.kept" :action="REASK.submit" plain
+                     :work="() => actions.row(reasking, 'reask')" @done="reasking = null" @cancel="reasking = null" />
       <ConfirmDialog v-if="rewinding" :title="REWIND.title" :gone="REWIND.gone" :gone-label="REWIND.goneLabel" :kept="REWIND.kept" :note="REWIND.note" :action="REWIND.submit" plain
                      :work="() => actions.row(rewinding, 'rewind')" @done="rewound" @cancel="rewinding = null" />
     </section>`,

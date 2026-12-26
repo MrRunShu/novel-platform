@@ -40,7 +40,7 @@ from novel_platform.storage.models import Card, Chapter, ChapterPlan
 from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
 from novel_platform.world.blend import READY
-from novel_platform.world.steps import BASE, SCRATCH
+from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH
 from novel_platform.writing import mismatch, rework, write_chapter
 
 if TYPE_CHECKING:
@@ -176,9 +176,9 @@ def _hand_over(service: "Service", novel_id: str, card_id: str, reply: Reply) ->
 
 
 def push(service: "Service", novel_id: str, card_id: str, reply: Reply, onward: str = "") -> dict:
-    """onward 是推完接着往下做时中途问不问，空着是推完就停。"""
-    if onward and (reply.steps or reply.stop_at):
-        raise InvalidInput("要一路写到写完，就不能只推一段")
+    """onward 是推完接着往下做时中途问不问，空着是推完就停。他只要推一段的，也是推完就停。"""
+    if reply.steps or reply.stop_at.strip():
+        onward = ""
     given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
     now = deduce.look(service, novel_id, card_id)["aims"]
     aims = {k: v for k, v in given.items() if v and v != now[k]}  # 没改的不算作者定过
@@ -442,10 +442,11 @@ def _tell_opening(now: _Now, item: dict, reply: Reply) -> dict:
         return {}
     if item["type"] == "template" and key == "no":
         key = SCRATCH
+    step, slot = now.opening["step"], now.opening_form and now.opening_form["question"]["slot"]
     if ask_id == "start":
         ask_id = opening.start(novel_id)["question"]["question"]["ask_id"]
     opening.answer(novel_id, ask_id, **asking.picked(key, reply.text))
-    return {}
+    return {"reask": slot} if step in CAN_CHANGE and slot else {}  # 以后还能回到这一问重选
 
 
 # ---- 卷纲：建卷以后问的三件，过时了的几格 ----

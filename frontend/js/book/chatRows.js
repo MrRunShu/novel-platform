@@ -10,7 +10,7 @@ const EVENTS = {
   started: ({ label }) => ({ kind: "done", mark: "yes", text: CHAT.started(label) }),
   skill_read: ({ names }) => ({ kind: "hint", text: CHAT.skills(names) }),
   asked: ({ title, answer }) => ({ kind: "done", mark: answer ? "yes" : "no", text: title, answer: answer || CHAT.unanswered }),
-  done: ({ title, answer, declined, link, change_id, undone }) => ({ kind: "done", mark: declined ? "no" : "yes", text: title, answer, link: linkOf(link), change_id, undone }),
+  done: ({ title, answer, declined, link, change_id, undone, reask }) => ({ kind: "done", mark: declined ? "no" : "yes", text: title, answer, link: linkOf(link), change_id, undone, reask }),
   rule: ({ text }) => ({ kind: "done", mark: "yes", text }),
   report: ({ title, body, link, sections = [], next, change_id, undone }) => ({
     kind: "report", title, body, link: linkOf(link), sections, change_id, undone, step: next, next: next && { text: next.text, action: next.label },

@@ -98,7 +98,7 @@ def test_a_new_book_from_first_words_to_a_title(page):
         asked.append(now["step"])
         page.pick_first()
     assert now["done"] and now["state"] == "done", now
-    assert asked == ["branch", "twist", "clash", "world_ok", "last_resort", "hero_ok", "title"]
+    assert asked == ["branch", "twist", "clash", "world_ok", "who", "last_resort", "hero_ok", "title"]
     world = page.world
     assert (world["blueprint"]["main"], world["blueprint"]["mix"]) == ("jp", {})
     assert not any(x["pending"] for x in world["entries"]) and world["people"][0]["name"] == "陆小满"

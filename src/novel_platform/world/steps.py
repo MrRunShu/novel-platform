@@ -22,15 +22,16 @@ from novel_platform.world.sheet import Sheet
 STEPS = (
     "base", "branch", "five", "build",
     "ideas", "twist", "rewrite", "check", "clash", "fix", "recheck", "leftover", "drop_leftover", "world_ok", "accept_world",
-    "hero", "last_resort", "hero_ok", "accept_hero", "titles", "title", "name_book",
+    "who", "hero", "last_resort", "hero_ok", "accept_hero", "titles", "title", "name_book",
 )  # fmt: skip
 
 
 BASE = "base"
 UP_TO_BUILD = STEPS[: STEPS.index("build") + 1]
 CONFIRMS = ("world_ok", "hero_ok")
-CAN_CHANGE = (BASE, "branch", "five", "twist", "last_resort", "title")  # 答过以后还能改主意的
-_FROM_TWIST = STEPS[STEPS.index("rewrite") :]  # 把特化改进世界，和后面照着世界写的主角、书名
+CAN_CHANGE = (BASE, "branch", "five", "twist", "who", "last_resort", "title")  # 答过以后还能改主意的
+# 把特化改进世界，和后面照着世界写的主角、书名。想要什么样的主角他答过就算数，不重问
+_FROM_TWIST = tuple(x for x in STEPS[STEPS.index("rewrite") :] if x != "who")
 HERO = STEPS[STEPS.index("hero") : STEPS.index("accept_hero") + 1]
 NAMING = STEPS[STEPS.index("titles") :]
 _WORKED_IN = ("rewrite", "check", "fix", "recheck")  # 把点子改进世界、再把世界改顺的几步
@@ -57,7 +58,9 @@ def redo_after(key: str, done: dict[str, dict]) -> set[str]:
         agreed = any(x["choice"] == YES.id for x in done.get("hero_ok", {}).values()) and _he_answered(done, "hero_ok")
         named = _he_answered(done, "title")
         return set(_FROM_TWIST) - {*(HERO if agreed else ()), *(NAMING if named else ())}
-    return {"last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[key]  # 只重写自己那一处
+    return {"who": {*HERO, *NAMING}, "last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[
+        key
+    ]  # 只重写自己那一处
 
 
 def _he_answered(done: dict[str, dict], key: str) -> bool:
@@ -73,7 +76,8 @@ def brought_by_twist(done: dict[str, dict]) -> list[str]:
 
 def next_step(done: dict[str, dict]) -> str:
     """第一个还没走过的；都走过了是空。"""
-    return next((key for key in STEPS if key not in done), "")
+    written = "hero" in done  # 主角已经写好的，不倒回去问想要什么样的
+    return next((key for key in STEPS if key not in done and not (key == "who" and written)), "")
 
 
 @dataclass
@@ -496,6 +500,19 @@ def _usual_hero(book: Book) -> str:
     return template.about.hero if template else ""
 
 
+_ANY_HERO = Option("没想好，AI 先写一版", "写好了给你看，再说要改什么", "any")
+
+
+def _who_question(book: Book) -> list[Slot]:
+    again = "名字、性格、来历，想到什么说什么，没说到的 AI 来补。"
+    return [Slot("who", "想写什么样的主角？", again, (_ANY_HERO,), how="key")]
+
+
+def _said_of_hero(book: Book) -> str:
+    slot = book.done.get("who", {}).get("who")
+    return slot["value"] if slot and slot["choice"] != _ANY_HERO.id else ""
+
+
 def _hero(book: Book) -> Save:
     """头一次写；底子、特化改过以后再走到这里，就重写。他亲手动过的主角不重写，留着并在交代里说一声。"""
     before = book.done.get(HERO_BEFORE)
@@ -504,7 +521,12 @@ def _hero(book: Book) -> Save:
         if before and hero.touched(s, before):
             return lambda s: {**before, "kept": True}
     cast = hero.write(
-        book.model_for(Task.WORLD), book.background(), book.sheet(), said=book.said(), usual=_usual_hero(book)
+        book.model_for(Task.WORLD),
+        book.background(),
+        book.sheet(),
+        said=book.said(),
+        asked=_said_of_hero(book),
+        usual=_usual_hero(book),
     )
     resorts = [twist.with_cost(x.does, x.cost) for x in cast.last_resorts]
     return lambda s: {**hero.save(s, cast, before=before), "last_resorts": resorts}
@@ -533,6 +555,7 @@ def _accept_hero(book: Book) -> Save:
             book.background(),
             book.sheet(),
             said=book.said(),
+            asked=_said_of_hero(book),
             usual=_usual_hero(book),
             wish=wish,
         )
@@ -622,6 +645,7 @@ QUESTIONS = {
     "clash": Question("设定里互相打架的地方怎么改", _clash_question),
     "leftover": Question("旧特化加的几条设定还要不要", _leftover_question, lambda book, need: {}),
     "world_ok": Question("整套世界观要不要确认", _world_confirm),
+    "who": Question("想要什么样的主角", _who_question, lambda book, need: {"who": [_ANY_HERO]}),
     "last_resort": Question("主角走投无路时的底牌", _last_resort_question),
     "hero_ok": Question("主角要不要确认", _hero_confirm),
     "title": Question(
@@ -674,7 +698,16 @@ def report(done: dict[str, dict]) -> dict:
         "template": done.get("build", {}).get("template", ""),
         "decided": [
             {**{k: x[k] for k in ("title", "value", "by")}, "why": why.get(x["key"], "") if x["by"] == "ai" else ""}
-            for x in [*asked, *(x for k in QUESTIONS if k not in CONFIRMS for x in _slots(done.get(k, {})))]
+            for x in [
+                *asked,
+                *(
+                    x
+                    for k in QUESTIONS
+                    if k not in CONFIRMS
+                    for x in _slots(done.get(k, {}))
+                    if x["choice"] != _ANY_HERO.id
+                ),
+            ]
         ],
         "changed": [{k: x[k] for k in ("ref", "name", "note", "mine")} for w in works for x in w.get("changed", [])],
         "clashes": [x for w in works for x in w.get("clashes", [])],

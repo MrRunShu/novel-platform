@@ -236,6 +236,13 @@ def test_stopped_while_waiting_the_question_is_asked_again(tale):
     assert t.steps[0]["choice_by"] == "ai"
 
 
+def test_one_way_only_is_not_a_choice_to_ask_about(tale):
+    """AI 只想出一条路，却说走向会不同：没什么可选的，直接往下推。"""
+    t = tale({("deduce_think", 1): thought("", ways=("跟着去营地",), 走向不同=True)})
+    assert t.push("ask", steps=1)["state"] == "done"
+    assert t.steps[0]["choice"] == "跟着去营地"
+
+
 def test_switching_to_never_asking_picks_for_the_author(tale):
     t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)})
     t.stop(t.push("ask", steps=1))

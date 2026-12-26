@@ -171,7 +171,6 @@ export function crowded() {
   hero.items.push(...Array.from({ length: 12 }, (_, i) => item("ability", "闭气", { ref: "system:2/w1", value: i, unit: "分", changes: i })));
   hero.items.push(...Array.from({ length: 20 }, (_, i) => item("resource", "零碎", { ref: "entry:" + (300 + i), value: i % 2 ? i * 3 : null, unit: "件", status: ["held", "selling", "upgraded", "used"][i % 4], changes: i % 5, last_chapter: i })));
   hero.items.push(item("state", LONG.slice(0, 40), { good: false, changes: 2 }), item("state", "被灯塔会记了名字", { good: false, changes: 1 }));
-  hero.items[0].proposal = { to: "四级 海灯" };
   hero.texts[0].text = LONG + "。" + LONG + "。";
   hero.lines = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, name: i % 4 ? `第 ${i + 1} 条线` : LONG.slice(0, 40), done: i > 8, last_chapter: i * 4 }));
   for (let i = 0; i < 30; i++) {
@@ -179,6 +178,7 @@ export function crowded() {
     hero.relations.push(relation(500 + i, 400 + i, i % 3 ? "点头之交" : LONG, i % 4, i));
   }
   changes.push(change("person:1", "item:1", 63, "四级 海灯", { pending: true, why: "灯在海面上亮起来，方圆十里没有雾", quote: "那盏灯浮在水上，没有人托着它。" }));
+  hero.items[0].proposal = { id: changes.at(-1).id, to: "四级 海灯" };
   for (let i = 1; i <= 20; i++) changes.push(change("person:1", "item:6", i * 3, String(100 - i), { why: i % 3 ? "" : LONG }));
   return { world, changes };
 }

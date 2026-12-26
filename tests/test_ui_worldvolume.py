@@ -663,6 +663,18 @@ def test_a_template_chosen_but_not_laid_yet_counts_as_the_main_one(show):
     assert "t-sea" in s.log()
 
 
+def test_what_the_ai_gave_a_person_is_turned_down_right_beside_it(show):
+    """人物卡上「AI 提出」的那一项，旁边就能留下、删除，不用先点进变化记录。"""
+    s = show("world-crowded")
+    s.hero()
+    tile = s(".wp-tile.wp-prop").first
+    assert tile.locator(".wp-itd button").all_inner_texts() == ["留下", "删除"]
+    s.clean("人物_AI提出的旁边就能删")
+    tile.locator(".wp-itd button", has_text="删除").click()
+    tile.locator(".wp-itd").wait_for(state="detached")
+    assert '请求 decide ["reject",["change:' in s.log()
+
+
 def test_a_chosen_template_can_be_taken_back(show):
     """点错了模板，还没写进书：能取消，回到没选的样子。"""
     s = show("world-empty")

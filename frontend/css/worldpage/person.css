@@ -314,3 +314,7 @@ button.wp-quote:hover { background: var(--wp-mint); color: var(--ui-deep); }
 .wp-rh1 .wp-ref { min-width: 0; }
 @media (hover: none) { .wp-hvr .wp-ra { display: flex; } }
 @keyframes wp-slide { from { opacity: 0; transform: translateX(24px); } }
+
+/* AI 提的一项旁边的「留下」「删除」 */
+.wp-itd { display: inline-flex; align-items: center; gap: 12px; }
+.wp-tile .wp-itd { padding: 0 10px 8px; }

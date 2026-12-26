@@ -40,6 +40,7 @@ READ = {
         _part("ask", "还有印记是啥"),
     ],
     "行就这样，都要": [_part("answer", "行就这样，都要", slot="world_ok", choice="yes")],
+    "主角你先写一个我看看，随便": [_part("leave", "主角你先写一个我看看，随便", slot="who")],
     "底牌那个随便，你定": [_part("leave", "底牌那个随便，你定", slot="last_resort")],
     "嗯行。你说老赵那辆皮卡要不要有个名字啊，我就爱给车起名": [
         _part("answer", "嗯行", slot="hero_ok", choice="yes"),
@@ -154,12 +155,12 @@ def talk(tmp_path, monkeypatch):
     return Talk(tmp_path, monkeypatch)
 
 
-def test_thirty_two_lines_with_an_author(talk):
+def test_thirty_three_lines_with_an_author(talk):
     _opening_the_book(talk)
     _first_card(talk)
     _pushing(talk)
     _chapters_and_text(talk)
-    assert talk.count == 32
+    assert talk.count == 33
     # 从头到尾一份系统提示词，历史只往后加
     assert len({request[0].content for request in talk.sent}) == 1
     for earlier, later in zip(talk.sent, talk.sent[1:]):
@@ -206,6 +207,7 @@ def _opening_the_book(talk):
 
     heard = talk.say("行就这样，都要", "好，世界就按这个来。")
     assert "他点头了" in _to_do(heard) and "采纳" not in _to_do(heard)
+    talk.say("主角你先写一个我看看，随便", "行，我先写一版。")
     resorts = talk.inbox("open:")[0]["options"]
     heard = talk.say("底牌那个随便，你定", "那就第一个。")
     assert talk.slot("last_resort")["by"] == "ai" and resorts[0]["text"] in _to_do(heard)  # 替他定了哪个，说得出来

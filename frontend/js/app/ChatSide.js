@@ -52,6 +52,7 @@ export default {
         if (left.length) say(DESK.left(left.length));
       },
       fork: (row) => chat.fork(row),
+      reask: (row) => book.change("POST", "/opening/reask", { slot: row.reask }),
     };
     const actions = {
       send: desk.say,

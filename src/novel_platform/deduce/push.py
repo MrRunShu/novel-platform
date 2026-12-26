@@ -206,7 +206,7 @@ class Push:
                 p.was = stretch.dropped.pop(0) if stretch.dropped else {}
                 p.steps.append(p.step_id)
             self._bring(d.s, m, p.step_id, t.new)
-            p.fork, p.note, p.heard = t.fork, "", max(p.heard, m.told)
+            p.fork, p.note, p.heard = t.fork and len(t.ways) > 1, "", max(p.heard, m.told)
 
     def _line(self, d: Desk, m: Material, t: replies.Thought) -> str | None:
         if not t.line or t.line in m.lines:
@@ -241,7 +241,7 @@ class Push:
 
     def _choose(self, now: _Now) -> Ask | None:
         with self._saving() as d:
-            if now.asks and d.p.fork:
+            if now.asks and d.p.fork and len(now.step["options"]) > 1:  # 只有一条路，没什么可选的
                 return answers.ask_way(d)
             answers.pick(d.s, now.step, now.step["options"][0]["text"], AI)
             if d.p.fork:

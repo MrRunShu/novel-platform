@@ -623,6 +623,15 @@ def test_asking_nothing_covers_one_job_and_the_report_offers_the_next(book):
     assert book.said("report")[-1]["next"]["kind"] == "write"
 
 
+def test_handing_it_over_but_only_one_stretch_stops_after_the_push(book):
+    """「交给 AI」那张卡上选了一个阶段：就推这一段，不接着分章、写正文，也不报错。"""
+    card = book.card()
+    _begin(book, _next(book, card)["relay"], **OPENED, mode="auto", until="event", stop_at="过河以前")
+    _until_idle(book, card)
+    assert [x["kind"] for x in book.said("report")] == ["push"]
+    assert chapterstore.chapter_index(book.root, book.nid, card) == []
+
+
 def test_handing_it_over_goes_on_to_the_last_chapter_and_says_so_first(book):
     card = book.card()
     confirm = _next(book, card)["relay"]
@@ -677,12 +686,6 @@ def test_stopping_the_relay_stops_everything_after_it_and_resuming_keeps_going(b
     book.svc.resume_job(book.nid, job["id"])
     _until_idle(book, card)
     assert {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)} == {chapterstore.DONE}
-
-
-def test_only_a_few_steps_cannot_be_handed_over(book):
-    card = book.card()
-    body = {**OPENED, "until": "steps", "steps": 2}
-    assert book.client.post(f"{book.url}/inbox/relay:{card}/act", json=body).status_code == 400
 
 
 # ---- 第一次用的作者撞上的 ----

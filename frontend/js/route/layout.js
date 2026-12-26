@@ -90,7 +90,8 @@ export function layoutRoute(steps, options = {}) {
   const isEmpty = (id) => !used.has(id);
   const caption = (s) => {
     const choice = s.pending ? "" : cut(s.choiceShort || s.choice || "", 14);
-    const result = s.pending ? null : s.result || null;
+    // 结果是一整段话：图上只写头一句，不然两步之间会被它撑开；全文在鼠标停上去和点开的地方看
+    const result = s.pending || !s.result ? null : { ...s.result, text: cut((s.result.text || "").split(/[。！？\n]/)[0], 14) };
     const w = Math.max(choice ? measure(choice, 13) + 20 : 0, result ? measure(result.text || "", 13) + 20 : 0);
     return { choice, result, width: Math.ceil(w) + 10 };
   };

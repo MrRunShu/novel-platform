@@ -222,6 +222,11 @@ class Opening:
             opening_steps.put(s, key, {})
         opening_steps.put(s, "build", {"template": name})
 
+    def reask(self, novel_id: str, slot: str) -> dict:
+        """作者要重选以前答过的一格：回到那一问，后面跟着它的都撤掉重来。"""
+        self._revise_all(novel_id, [{"kind": "his", "slot": slot, "words": ""}])
+        return self.resume(novel_id)
+
     def set_mode(self, novel_id: str, mode: str) -> dict:
         """中途换问法。作者已经答过的不动。"""
         with novels.session(self.root, novel_id) as s:

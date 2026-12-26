@@ -25,6 +25,8 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    opening_steps,
+    pending,
     setting_edit,
     setting_view,
     timeline,
@@ -123,6 +125,8 @@ def usual(**more):
 
 
 class Run:
+    skips_who = True  # 问想要什么样的主角时替他跳过，专门测它的才关掉
+
     def __init__(self, root, ai=None):
         self.root, self.nid, self.ai = root, builders.book(root, ""), ai or usual()
         self.boot()
@@ -139,6 +143,8 @@ class Run:
     def settle(self):
         for job in self.jobs.snapshot(self.nid)["jobs"]:
             assert self.jobs.wait(job["id"], 30)
+        if self.skips_who and self.now["step"] == "who" and self.now["question"]:
+            return self.pick(leave="this")
         return self.now
 
     @property
@@ -1822,3 +1828,61 @@ def test_what_he_only_agreed_to_is_not_called_his_own_words(tmp_path):
         entries.create(s, kinds.PLACE, "他写的地方", intro="一句")
         text = sheet.Sheet(s).text()
     assert "作者改过或同意的] 王都" in text and "作者写的] 他写的地方" in text
+
+
+# ---- 想要什么样的主角、回头重选 ----
+
+
+def _to_who(tmp_path, **replies):
+    run = Run(tmp_path, usual(**replies))
+    run.skips_who = False
+    _to_twist(run)
+    run.pick("classic")
+    return run
+
+
+def test_he_is_asked_what_kind_of_hero_he_wants_before_one_is_written(tmp_path):
+    run = _to_who(tmp_path)
+    assert run.now["step"] == "who" and run.ai.asked("hero") == [], "先问，再写"
+    run.pick(text="叫陈平，懒散嘴贫，他有个妹妹")
+    [call] = run.ai.asked("hero")
+    assert "## 作者想要的主角，照着写\n叫陈平，懒散嘴贫，他有个妹妹" in call
+    run.pick("o1")
+    run.pick(text="再改狠一点")
+    assert "叫陈平，懒散嘴贫" in run.ai.asked("hero")[-1], "回头改的时候也记得"
+
+
+def test_skipping_that_question_just_writes_one(tmp_path):
+    run = _to_who(tmp_path)
+    run.pick(leave="this")
+    [call] = run.ai.asked("hero")
+    assert "作者想要的主角" not in call and "slot_options" not in [r for r in ROLES if run.ai.asked(r)]
+
+
+def test_a_book_whose_hero_is_written_is_not_asked_again(tmp_path):
+    run = Run(tmp_path)
+    _to_hero(run)
+    with run.session() as s:
+        opening_steps.clear(s, ("who",))
+    assert run.do("resume")["step"] == "hero_ok"
+
+
+def test_going_back_to_a_question_asks_it_again_and_redoes_what_followed(tmp_path):
+    run = _to_who(tmp_path)
+    run.pick(text="叫陈平")
+    assert run.view().people
+    now = run.do("reask", "who")
+    assert now["step"] == "who" and now["question"]["question"]
+    run.pick(text="叫林默")
+    assert "叫林默" in run.ai.asked("hero")[-1] and "叫陈平" not in run.ai.asked("hero")[-1]
+    now = run.do("reask", "twist")
+    assert now["step"] == "twist" and [o["id"] for o in now["question"]["question"]["options"]][-1] == "classic"
+
+
+def test_one_ability_the_ai_gave_him_can_be_turned_down_alone(tmp_path):
+    """人物卡上点「删除」：只去掉这一项，人还在等他点头。"""
+    run = Run(tmp_path)
+    _to_hero(run)
+    [item] = _hero_of(run)["items"]
+    pending.decide(tmp_path, run.nid, "reject", [item["proposals"][-1]["id"]])
+    assert _hero_of(run)["items"] == [] and _hero_of(run)["pending"]

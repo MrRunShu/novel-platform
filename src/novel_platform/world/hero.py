@@ -74,10 +74,17 @@ class Cast(Reply):
 
 
 def write(
-    model: BaseChatModel, background: str, now: Sheet, *, said: str = "", usual: str = "", wish: str = ""
+    model: BaseChatModel,
+    background: str,
+    now: Sheet,
+    *,
+    said: str = "",
+    asked: str = "",
+    usual: str = "",
+    wish: str = "",
 ) -> Cast:
     """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。said 是作者说过的话，
-    别的人要在里面找得到原话才算他提过，找不到的不收；usual 是这类书的主角通常是谁；
+    别的人要在里面找得到原话才算他提过，找不到的不收；asked 是问他想要什么样的主角时他答的；usual 是这类书的主角通常是谁；
     wish 是作者看过以后说要改的。"""
 
     def link(cast: Cast) -> list[str]:
@@ -116,12 +123,14 @@ def write(
 
     already = "\n".join(setting_text.whole({**p, "pending": False}) for p in now.people) or "没有"
     text = f"{background}\n\n## 世界设定\n{now.text()}\n\n## 已经有的人物，作者写过的照着来\n{already}"
+    if asked:
+        text += f"\n\n## 作者想要的主角，照着写\n{asked}"
     if usual:
         text += f"\n\n## 这类书的主角通常是谁\n{usual}"
     if wish:
         text += f"\n\n## 作者看过主角，说要改\n{wish}\n照他说的改，没说到的保持原样。"
     cast = ask(model, "hero", text, parse, format_retries=1, block=BLOCK)
-    cast.others = [p for p in cast.others if original(p.words, f"{said}\n{wish}")]
+    cast.others = [p for p in cast.others if original(p.words, f"{said}\n{asked}\n{wish}")]
     return cast
 
 

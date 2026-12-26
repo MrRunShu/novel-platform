@@ -37,6 +37,8 @@ export const ROW = {
   more: "更多操作",
   tools: { rewind: "退回到这里", fork: "从这里分叉" },
   undone: "已撤销",
+  reask: "重选",
+  reaskTip: "回到这一问，重新选",
   undoAll: "全部撤销",
   before: "改前",
   after: "改后",
@@ -49,6 +51,13 @@ export const REPORT = {
   sections: { changed: "已更改", picked: "AI 代选", solved: "AI 已处理", added: "已入库", kept: "未更改" },
   allOf: "查看全部",
   all: (n) => `共 ${n} 处，查看全部`,
+};
+
+export const REASK = {
+  title: (text) => `回到「${text}」重新选？`,
+  gone: "这一问的答案，和它后面 AI 跟着写的、改的",
+  kept: "你亲手写的、改过的，和「我的要求」",
+  submit: "回去重选",
 };
 
 export const REWIND = {
@@ -119,6 +128,7 @@ export const PUSH = {
   until: "推演范围",
   untils: optionsOf({ end: "整张卡", event: "一个阶段", steps: "指定步数" }),
   stopAt: "阶段内容",
+  onlyPart: "只推这一段，推完就停下，不接着分章、写正文",
   stopAtHint: "这个阶段发生哪些事，写到哪里为止。例：营地被攻破，他趁乱逃出去，路上靠打猎过活，遇到新的同伴之前为止",
   ending: "终点",
   endingHint: "写到什么，这张卡就讲完了",

@@ -23,7 +23,8 @@ export const DoneRow = {
   setup(props) {
     const changed = props.row.kind === "change";
     const foldable = computed(() => !!(props.row.details?.length || props.row.diff?.length));
-    return { ...useRowAction(props), go: usePanel().go, open: ref(false), changed, foldable, COMMON, ROW };
+    const { go, rowAction } = usePanel();
+    return { ...useRowAction(props), go, reask: () => rowAction(props.row, "reask"), open: ref(false), changed, foldable, COMMON, ROW };
   },
   template: `
     <div :class="[changed ? 'ch-cg' : 'ch-n', { 'ch-cg--undone': changed && row.undone }]">
@@ -34,6 +35,7 @@ export const DoneRow = {
         <Glyph v-if="foldable" name="down" class="ch-cv" :class="{ 'ch-cv--up': open }" />
       </component>
       <button v-if="row.link && !(changed && row.undone)" type="button" class="ch-x" :class="{ 'ch-x--go': !changed }" @click="go(row.link)">{{ COMMON.see }}</button>
+      <button v-if="row.reask" type="button" class="ch-x" :title="ROW.reaskTip" @click="reask">{{ ROW.reask }}</button>
       <span v-if="row.undone" class="ch-was">{{ ROW.undone }}</span>
       <button v-else-if="row.change_id" type="button" class="ch-x" :disabled="busy" @click="run('undo')">{{ busy ? COMMON.busy : COMMON.undo }}</button>
     </div>

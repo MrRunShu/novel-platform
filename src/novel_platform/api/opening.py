@@ -78,6 +78,10 @@ class ReviseIn(Body):
     text: str = ""
 
 
+class SlotIn(Body):
+    slot: str
+
+
 class ModeIn(Body):
     mode: Literal[tuple(MODES)]
 
@@ -277,6 +281,12 @@ def remove_requirement(novel_id: str, note_id: str, svc: Svc):
 @router.post(_OPENING + "/revise")
 def revise(novel_id: str, body: ReviseIn, svc: Svc):
     return shapes.opening(svc.opening.revise(novel_id, body.slot, option=body.key, text=body.text))
+
+
+@router.post(_OPENING + "/reask")
+def reask(novel_id: str, body: SlotIn, svc: Svc):
+    """回到以前答过的那一问，重新选。"""
+    return shapes.opening(svc.opening.reask(novel_id, body.slot))
 
 
 @router.put(_OPENING + "/mode")
