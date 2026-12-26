@@ -15,10 +15,9 @@
 - abilities：会的本事。now 写现在到什么程度，几个字。在力量体系里有位置的，grade 从体系的名字开始一层一层写下去，最后可以是一个数，比如 ["等级", "等级", 3]；没有就空着。
 - edges：他独有、别人没有的依仗，也就是金手指，比如一个系统、一件奇物。limit 写它能做什么、受什么限制。它已经是一条设定的，entry 写编号。没有就空着。
 - secret：说出来会改变剧情的事。写正文的 AI 看不到这一格，别的格子里也不要露出来。没有就空着。
-- last_resorts：走投无路时的底牌，给两个走向不同的让作者挑。does 是能做到什么，cost 是要付出什么。这本书用不上底牌就写空列表。
 
 faction 写他所属的「势力与种族」条目的编号，没有就空着。名字作者没给，就起一个好记、合这个世界的。
 
 只输出一个 JSON 对象：
 
-{"hero": {"name": "", "intro": "", "tags": [""], "manner": "", "identity": "", "stance": "", "abilities": [{"name": "", "now": "", "grade": []}], "edges": [{"name": "", "limit": "", "entry": ""}], "secret": "", "faction": "e1", "told": []}, "last_resorts": [{"does": "", "cost": ""}], "others": [{"name": "", "intro": "", "faction": ""}]}
+{"hero": {"name": "", "intro": "", "tags": [""], "manner": "", "identity": "", "stance": "", "abilities": [{"name": "", "now": "", "grade": []}], "edges": [{"name": "", "limit": "", "entry": ""}], "secret": "", "faction": "e1", "told": []}, "others": [{"name": "", "intro": "", "faction": ""}]}

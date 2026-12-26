@@ -871,6 +871,16 @@ def test_the_hero_writer_is_told_what_readers_of_this_genre_expect(tmp_path):
     assert {"英雄", "人族联盟", "主角成了英雄"} <= {x["name"] for x in run.view().entries}
 
 
+def test_opening_does_not_ask_for_a_last_resort(tmp_path):
+    """故事还没开始，不问他走投无路时用什么：提示词不要，写完主角直接请他确认。"""
+    assert "last_resort" not in load_prompt("hero") and "底牌" not in load_prompt("hero")
+    run = Run(tmp_path, usual(hero={"hero": HERO["hero"], "others": []}))
+    run.do("use", "jp")
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    run.pick("classic")
+    assert run.now["step"] == "hero_ok" or run.pick("yes")["step"] == "hero_ok"
+
+
 def test_a_wrong_level_is_asked_about_once_and_then_left_empty(tmp_path):
     """真模型碰到过：等级写错两次，整个主角就没了。"""
     hero = {**HERO["hero"], "abilities": [{"name": "领兵", "now": "能带三十人", "grade": ["职业", "英雄等级", 1]}]}
