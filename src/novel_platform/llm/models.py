@@ -262,13 +262,14 @@ class Models:
             tail = None
         own = [m.name for m in entry.models] if entry else []
         built_in = [name for name, _ in provider.models]
+        connected = entry is not None and (tail is not None or not provider.needs_key)
         return {
             "id": provider.id,
             "label": provider.label,
             "needs_key": provider.needs_key,
             "default_url": provider.default_url,
             "missing_package": provider.missing_package,
-            "connected": entry is not None and (tail is not None or not provider.needs_key),
+            "connected": connected,
             "has_key": tail is not None,
             "key_tail": tail or "",
             "base_url": entry.base_url if entry else "",
@@ -277,8 +278,9 @@ class Models:
                 {
                     "name": name,
                     "own": name not in built_in,
-                    "context": _context(settings, provider, name),
-                    "efforts": provider.facts(name).efforts,
+                    # 没连的不查资料：查一次要加载那家的库，最慢的三秒多，刚启动就点设置的人在等
+                    "context": _context(settings, provider, name) if connected else None,
+                    "efforts": provider.facts(name).efforts if connected else (),
                 }
                 for name in built_in + [n for n in own if n not in built_in]
             ],

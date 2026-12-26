@@ -58,8 +58,8 @@ export default {
   },
   template: `
     <RouterView v-slot="{ Component }"><component :is="Component" :key="route.params.book || ''" /></RouterView>
-    <SettingsDialog v-if="open === 'settings' && settings.data && storage.data" :settings="settings.data" :storage="storage.data" :change="change" :busy="doing.busy" :outcome="doing.outcome"
-                    v-on="{ ...settingsEvents, ...storageEvents }" @close="closeSettings" />
+    <SettingsDialog v-if="open === 'settings'" :settings="settings.data" :storage="storage.data" :change="change" :failed="settings.error || storage.error" :busy="doing.busy" :outcome="doing.outcome"
+                    v-on="{ ...settingsEvents, ...storageEvents }" @close="closeSettings" @reload="settings.load(), storage.load()" />
     <Dialog v-if="open === 'new-book'" :title="CREATE.book.title" :dirty="isDirty(draft)" @close="closeNew">
       <CreateForm v-model="draft" kind="book" :names="names" :busy="!!busy" :error="error" @submit="create" @cancel="closeNew" /></Dialog>
     <ConfirmDialog v-if="notice.asking" v-bind="notice.asking.words" @done="notice.asking.answer(true)" @cancel="notice.asking.answer(false)" />

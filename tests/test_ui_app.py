@@ -483,6 +483,32 @@ def test_two_windows_on_the_same_book_and_a_dropped_connection(start):
     assert here.locator(".app-lost").count() == 0
 
 
+def test_settings_open_at_once_even_when_they_are_slow_to_read(start):
+    """刚启动时设置要读几秒：点了窗口马上出来，写着正在读取，读到了自己换上；没读到能重试。"""
+    app = start()
+    app.page.add_init_script("""
+        const send = window.fetch;
+        window.__settings = "slow";
+        window.fetch = async (url, options) => {
+          if (String(url).endsWith("/api/settings") && window.__settings) {
+            await new Promise((go) => (window.__go = go));
+            if (window.__settings === "broken") throw new TypeError("断了");
+          }
+          return send(url, options);
+        };
+    """)
+    app.go("/")
+    app.page.reload()
+    app.button("设置", exact=False).last.click()
+    dialog = app.page.locator("dialog[open]")
+    dialog.get_by_text("正在读取").wait_for(timeout=1000)
+    app.page.evaluate("() => { __settings = 'broken'; __go(); }")
+    dialog.get_by_role("button", name="重试").click()
+    app.page.wait_for_function("__settings === 'broken'")
+    app.page.evaluate("() => { __settings = ''; __go(); }")
+    dialog.locator(".st-prov").first.wait_for()
+
+
 def test_words_said_before_the_new_book_has_its_conversation_are_kept(start):
     """一进新书就说话：那个空对话还没开好，这句话和回复也不能不见，也不多开一个。"""
     app = start()
