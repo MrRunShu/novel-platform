@@ -234,25 +234,38 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-steps .ui-in { width: 64px; flex: none; min-height: 34px; }
 .ch-diff { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ui-r-10); background: var(--ui-ai-wash); }
 .ch-grp { display: flex; flex-direction: column; }
-.ch-grp__name { padding: 2px 0 0 2px; font-size: var(--ui-fs-12); font-weight: 700; color: var(--ui-muted); }
-.ch-it { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px; min-height: 34px; }
-.ch-ck { flex: none; width: 34px; height: 34px; margin-left: -7px; padding: 0; border: 0; border-radius: var(--ui-r-8); background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.ch-grp__name { align-self: flex-start; padding: 2px 0 0; border: 0; background: transparent; font-size: var(--ui-fs-12); font-weight: 700; color: var(--ui-muted); text-align: left; }
+button.ch-grp__name { cursor: pointer; }
+button.ch-grp__name:hover { color: var(--ui-deep); }
+.ch-it__lead { font-size: var(--ui-fs-12); color: var(--ui-muted); }
+/* 一样东西：左边一个勾，右边名字一行、内容在下面 */
+.ch-it { display: grid; grid-template-columns: 34px minmax(0, 1fr); column-gap: 2px; margin-left: -7px; padding: 5px 0; }
+.ch-ck { width: 34px; height: 34px; margin-top: -5px; padding: 0; border: 0; border-radius: var(--ui-r-8); background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .ch-ck:hover { background: var(--ui-hover); }
-.ch-ck i { width: 18px; height: 18px; box-sizing: border-box; border: 1.5px solid #B9B4A7; border-radius: 5px; background: var(--ui-surface); display: flex; align-items: center; justify-content: center; color: #FFFFFF; font-size: 11px; font-style: normal; line-height: 1; }
-.ch-ck[aria-checked="true"] i { border-color: var(--ui-deep); background: var(--ui-deep); }
+.ch-ck i { width: 20px; height: 20px; box-sizing: border-box; border: 1.5px solid var(--ui-dashed); border-radius: 6px; display: flex; align-items: center; justify-content: center; color: var(--ui-deep); font-size: 13px; font-style: normal; line-height: 1; }
+.ch-ck[aria-checked="true"] i { border-color: var(--ui-mid-green); }
 .ch-ck[aria-checked="true"] i::after { content: '✓'; }
-.ch-it__main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 2px; padding-top: 4px; }
-.ch-it__name { flex: 0 1 auto; max-width: 55%; padding: 1px 6px; border: 0; border-radius: var(--ui-r-8); background: transparent; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.ch-it__main { min-width: 0; }
+.ch-it__say { display: block; width: calc(100% + 8px); box-sizing: border-box; margin: 0 -8px 0 0; padding: 0 8px 2px; border: 0; border-radius: var(--ui-r-10); background: transparent; text-align: left; }
+button.ch-it__say { cursor: pointer; }
+button.ch-it__say:hover:enabled { background: color-mix(in srgb, var(--ui-soft) 50%, transparent); }
+.ch-it__head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; line-height: 1.7; }
+.ch-it__name { min-width: 0; font-weight: 600; overflow-wrap: anywhere; color: var(--ui-ink); }
 .ch .ch-it__name { font-family: var(--ui-font-work); font-size: var(--ui-fs-14); }
-/* 一样东西下面写意见的一行：和名字对齐 */
-.ch-it__note { flex: 0 0 calc(100% - 35px); margin: 2px 0 8px 35px; box-sizing: border-box; min-height: var(--ui-hit-2); }
-button.ch-it__name { cursor: pointer; }
-button.ch-it__name:hover { background: var(--ui-soft); }
-.ch-it__text { flex: 1; min-width: 0; white-space: pre-line; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-muted); overflow-wrap: anywhere; }
-.ch-it--off .ch-it__name { color: var(--ui-muted); font-weight: 400; text-decoration: line-through; }
+.ch-it__cue { flex: none; font-size: var(--ui-fs-12); color: var(--ui-deep); opacity: 0; }
+.ch-it__say:hover .ch-it__cue, .ch-it__say:focus-visible .ch-it__cue { opacity: 1; }
+.ch-it__text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; white-space: pre-line; font-size: var(--ui-fs-14); line-height: 1.7; color: var(--ui-ink-2); overflow-wrap: anywhere; }
+.ch-it--open .ch-it__text { -webkit-line-clamp: unset; }
+.ch-it--off .ch-it__name { font-weight: 400; text-decoration: line-through; }
+.ch-it--off .ch-it__name, .ch-it--off .ch-it__text { color: var(--ui-muted); }
+.ch-it--off .ch-it__text { -webkit-line-clamp: 1; }
+/* 给它写的意见。打字时的样子设计线还要再画，换的话只动这两条 */
+.ch-note { display: block; width: calc(100% - 8px); box-sizing: border-box; margin: 5px 0 2px 8px; padding: 1px 0 1px 10px; border: 0; border-left: 3px solid var(--ui-mid-green); background: transparent; color: var(--ui-deep); font-size: var(--ui-fs-14); line-height: 1.7; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ch .ch-note__input { display: block; width: calc(100% - 8px); box-sizing: border-box; margin: 4px 0 2px 8px; padding: 4px 0; border: 0; border-bottom: 1.5px solid var(--ui-mid-green); border-radius: 0; background: transparent; color: var(--ui-deep); font-size: var(--ui-fs-14); outline: none; box-shadow: none; }
 /* 按钮一直看得见：卡很长时贴在下边 */
 .ch-acts { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 -14px; padding: 4px 14px 8px; background: var(--ch-leaf-bg); }
 .ch-acts .ui-b1, .ch-acts .ui-b2, .ch-fill .ui-b1, .ch-fill .ui-b2 { min-height: var(--ui-hit-2); padding: 0 16px; }
+.ch-acts--ruled { padding-top: 10px; border-top: 1px solid var(--ui-line-soft); }
 .ch-acts__left { margin-left: -10px; }
 .ch-need { font-size: var(--ui-fs-12); color: var(--ui-muted); white-space: nowrap; }
 .ch-slip { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: var(--ui-hit); box-sizing: border-box; padding: 0 12px 0 10px; border: 1px solid #DCE6DF; border-radius: var(--ui-r-14); background: var(--ui-surface); box-shadow: 0 4px 14px rgba(31, 42, 36, 0.08); text-align: left; cursor: pointer; }

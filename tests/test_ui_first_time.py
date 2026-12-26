@@ -607,13 +607,22 @@ def test_an_ability_shows_its_name_beside_how_good_he_is(start, width):
 
 
 def test_he_says_what_he_does_not_like_under_each_one_and_hands_in_once(start):
-    """每一样下面写意见，一次交上去：意见一起说给 AI，AI 改的时候这张卡不催他；说完没改，还是要他定。"""
+    """平时没有框；点那段字就在下面写，写完收成一句批注；一次交上去，意见一起说给 AI；说完没改，还是要他定。"""
     app = start()
     app.go(f"/n/{app.made['novel_id']}/world")
     name = app.leaf.locator(".ch-it__name").first.inner_text()
     app.button("采纳 1 样", app.leaf).wait_for()
-    app.leaf.get_by_label(f"对「{name}」的意见").fill("太平了，换一个")
-    app.shot("意见_写在每一样下面")
+    assert app.leaf.locator("input").count() == 0
+    app.leaf.locator(".ch-it__say").first.click()
+    box = app.leaf.get_by_label(f"对「{name}」的意见")
+    box.fill("太平了，换一个")
+    app.shot("意见_正在写")
+    box.press("Enter")
+    app.leaf.locator(".ch-note", has_text="太平了，换一个").wait_for()
+    app.shot("意见_收成批注")
+    app.leaf.get_by_role("checkbox").first.click()
+    app.button("都不要", app.leaf).wait_for()
+    app.leaf.locator(".ch-it__say").first.click()  # 点一下要回来，写过的还在
     app.button("1 样让 AI 改", app.leaf).click()
     said = app.chat.locator("[data-kind=author]").last
     said.get_by_text(f"{name}：太平了，换一个").wait_for()
