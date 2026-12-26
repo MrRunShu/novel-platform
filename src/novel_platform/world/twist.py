@@ -1,5 +1,6 @@
 """特化：想出和别人不一样的那一处，先替作者筛一遍，选定后把整套设定改顺。"""
 
+import re
 from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
@@ -85,11 +86,18 @@ def think(
         review = _review(reviewer, background, numbered)
         passed = {v.id for v in review.verdicts if v.ok}
         good = [*(numbered[i] for i in sorted(passed, key=lambda i: i != review.best)), *good]
-        why = review.best_why or why
+        why = _by_name(review.best_why, numbered) or why
         if len(good) >= _ENOUGH:
             break
         bad += [f"{numbered[v.id].one}（{v.why}）" for v in review.verdicts if not v.ok]
     return good, why, style if with_style else None
+
+
+def _by_name(why: str, ideas: dict[str, Idea]) -> str:
+    """作者没见过编号，换成点子的名字。"""
+    return re.sub(
+        r"(?<![A-Za-z0-9])i\d+(?![A-Za-z0-9])", lambda m: f"「{ideas[m[0]].name}」" if m[0] in ideas else m[0], why
+    )
 
 
 def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) -> _Review:

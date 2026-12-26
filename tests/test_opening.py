@@ -1768,3 +1768,8 @@ def test_a_line_opened_along_the_way_is_told_when_it_is_all_done(tmp_path):
     told = report_of(SimpleNamespace(opening=run.opening), run.nid, {"kind": "opening"})
     [added] = [x for x in told["sections"] if x["kind"] == "added"]
     assert [x["text"] for x in added["rows"]] == ["故事线「爹去哪了」，先放在线库里当候选"]
+
+
+def test_the_reason_names_the_idea_instead_of_its_number():
+    idea = twist.Idea(name="多头契约", one="挂多份契约", play="接活", cost="多树敌", size="small")
+    assert twist._by_name("i2巧妙利用了世界观，比 i1 新", {"i2": idea}) == "「多头契约」巧妙利用了世界观，比 i1 新"
