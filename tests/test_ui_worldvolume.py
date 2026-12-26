@@ -472,9 +472,13 @@ def test_template_preview_is_readonly_and_use_stays_on_blueprint(show):
     assert s.text(".wp-next.wp-just .wp-nt") == "接下来可以："
     s.clean("用上模板")
     s.click(".wp-tab", "我的要求")
-    s(".wp-reqc").first.locator(".wp-rt").fill("要有冬天")
-    s(".wp-reqc").first.locator(".ui-b1").click()
+    want = s(".wp-reqc").first
+    want.locator(".wp-rt").fill("要有冬天")
+    assert want.locator(".wp-rt").evaluate("(el) => getComputedStyle(el).outlineStyle") == "none"  # 外面已有一圈
+    s.clean("我的要求")
+    want.get_by_role("button", name="添加", exact=True).click()
     s(".wp-reqi", "要有冬天").wait_for()
+    s.clean("我的要求_写了一条")
 
 
 def test_groups_come_from_the_data_and_intro_sits_beside_the_list(show):

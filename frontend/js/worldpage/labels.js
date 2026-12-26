@@ -4,6 +4,7 @@ import { COMMON, optionsOf } from "../labels/base.js";
 export const PAGE = {
   ...COMMON, // 每一页都一样的说法（保存、取消、修改……）
   title: "世界观",
+  add: "添加",
   close: "收起世界观",
   quoteTip: "带进右边输入框，和 AI 说它",
   dropTip: "从这本书里拿掉，可以撤销",
@@ -455,7 +456,7 @@ export const BLUEPRINT = {
   want: "想要",
   no: "不要",
   requirementsLead: "AI 起草设定、推演剧情、写正文时都会遵守。在对话里提的要求也会记到这里。",
-  wantPlaceholder: "例：每个城市都有自己的节日",
+  wantPlaceholder: "例：每座城都有节日",
   noPlaceholder: "例：不要会说话的动物",
 };
 

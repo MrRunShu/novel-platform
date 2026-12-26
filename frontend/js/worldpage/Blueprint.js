@@ -78,11 +78,11 @@ export default {
       <div class="wp-hint">{{ BLUEPRINT.requirementsLead }}</div>
       <div class="wp-req"><div v-for="c in columns" :key="c.side" class="wp-reqc" :class="{ 'wp-no': c.side === 'no' }">
         <div class="wp-rq">{{ c.title }}</div>
+        <div class="wp-erow wp-reqadd"><RefInput v-model="draft[c.side]" :label="c.title" :placeholder="c.placeholder" @enter="add(c.side)" />
+          <button type="button" class="ui-b1" :disabled="busyRef || !draft[c.side].trim()" @click="add(c.side)">{{ PAGE.add }}</button></div>
         <div v-for="x in c.items" :key="x.id" class="wp-reqi"><span class="wp-grow"><RefText :text="x.text" /></span>
           <button type="button" class="ui-icon ui-icon--s" :disabled="busyRef" :title="SHEET.removeRule" :aria-label="SHEET.removeRule" @click="drop(x)"><Glyph name="close" /></button></div>
-        <div v-if="!c.items.length" class="wp-hint">{{ PAGE.nothing }}</div>
-        <div class="wp-erow wp-reqadd"><RefInput v-model="draft[c.side]" :label="c.title" :placeholder="c.placeholder" @enter="add(c.side)" />
-          <button type="button" class="ui-b1" :disabled="busyRef || !draft[c.side].trim()" @click="add(c.side)">{{ PAGE.add }}</button></div></div></div>
+        <div v-if="!c.items.length" class="wp-hint">{{ PAGE.nothing }}</div></div></div>
       </template>
     </div>`,
 };
