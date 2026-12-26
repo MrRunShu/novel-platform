@@ -11,7 +11,6 @@ from fake_story import fault, outcome, thought
 from test_ui_app import Gate
 
 start, teller = test_ui_app.start, test_ui_app.teller  # 两个夹具
-BLANK = "（待定）"
 WIDTHS = pytest.mark.parametrize("width", sorted(ui_kit.SIZES))
 
 
@@ -43,7 +42,7 @@ def clear_loose(app) -> None:
 
 @WIDTHS
 def test_a_new_book_shows_what_it_asks_him_to_agree_to(start, monkeypatch, width):
-    """问「可以吗」时看得到内容、左边翻到那里；说清开书到第几件；点子有名字和推荐理由；主角待定的能让 AI 写；写第一张卡由 AI 先填。"""
+    """问「可以吗」时看得到内容、左边翻到那里；说清开书到第几件；点子有名字和推荐理由；主角写了什么全摆出来，每一栏都能改能清空；写第一张卡由 AI 先填。"""
     app = start(width)
     page, leaf = app.page, app.leaf
     gate = Gate(monkeypatch)
@@ -103,14 +102,26 @@ def test_a_new_book_shows_what_it_asks_him_to_agree_to(start, monkeypatch, width
     app.button("势力与种族", exact=False).first.click()
     app.button("未分配").first.click()
     page.locator("[data-card^='person:'] .wp-pb").first.click()
-    assert BLANK in sheet.inner_text()
-    app.button("剩下的 AI 来写").click()
-    page.wait_for_function("(x) => !document.querySelector('.wp-pc').innerText.includes(x)", arg=BLANK)
-    assert "AI 改过" in sheet.inner_text() and "欠的钱一定还" in sheet.inner_text()
-    assert app.button("剩下的 AI 来写").count() == 0
-    app.shot("主角_AI写好")
+    assert "待定" not in sheet.inner_text() and "欠的钱一定还" in sheet.inner_text()
+    app.shot("主角_全摆出来")
+    app.button("修改", sheet).click()  # 清空一栏、改一栏、删一个标签，别的不动
+    form = page.locator(".wp-pe")
+    cell = lambda name: form.locator(".wp-el").filter(has=page.locator(".wp-l", has_text=name))  # noqa: E731
+    cell("立场").locator("textarea, [contenteditable]").first.fill("")
+    cell("身份").locator("textarea, [contenteditable]").first.fill("我改的身份")
+    cell("性格").locator(".wp-x").first.click()
+    app.button("保存", page.locator(".wp-oact--form")).click()
+    form.wait_for(state="detached")
+    page.reload()
+    page.locator(".wp-pc").or_(app.button("势力与种族", exact=False)).first.wait_for()
+    if not sheet.count():
+        app.button("势力与种族", exact=False).first.click()
+        app.button("未分配").first.click()
+        page.locator("[data-card^='person:'] .wp-pb").first.click()
+    now = sheet.inner_text()
+    assert "欠的钱一定还" not in now and "我改的身份" in now and "抠门" not in now and "讲信用" in now, now
+    app.shot("主角_改过")
 
-    app.press("收下所选 1 样")
     app.button("交给 AI").click()
     premise = page.locator(".fm-pop textarea")
     page.wait_for_function("document.querySelector('.fm-pop textarea')?.value === '点子1'")

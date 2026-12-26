@@ -283,10 +283,3 @@ def stop(novel_id: str, svc: Svc):
 @router.post(_OPENING + "/resume")
 def resume(novel_id: str, svc: Svc):
     return shapes.opening(svc.opening.resume(novel_id))
-
-
-@router.post(_OPENING + "/fill-hero")
-def fill_hero(novel_id: str, svc: Svc):
-    """「剩下的 AI 来写」：主角还待定的几格都写上，等作者点头。"""
-    now = svc.opening.fill_hero(novel_id)
-    return {**shapes.opening(now), "change_id": now["change_id"]}

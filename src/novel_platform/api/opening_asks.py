@@ -51,7 +51,13 @@ def _hero(s: Session, _) -> dict:
         return {}
     asked = steps.get("last_resort", {}).get("form_id")  # 选好的底牌要等他点头才写到人物上
     chosen = asking.look(s, asked)["slots"][0]["value"] if asked else hero["last_resort"]
-    told = (("名字", hero["name"]), ("介绍", hero["intro"]), ("底牌", chosen))
+    told = [
+        ("名字", hero["name"]),
+        ("介绍", hero["intro"]),
+        ("性格", "、".join(hero["tags"])),
+        ("身份", hero["identity"]),
+    ]
+    told += [("办事方式", hero["manner"]), ("立场", hero["stance"]), ("秘密", hero["secret"]), ("底牌", chosen)]
     return {"details": [{"label": k, "text": v} for k, v in told if v]}
 
 

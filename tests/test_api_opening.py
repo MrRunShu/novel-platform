@@ -103,11 +103,8 @@ def test_a_new_book_from_first_words_to_a_title(page):
     assert (world["blueprint"]["main"], world["blueprint"]["mix"]) == ("jp", {})
     assert not any(x["pending"] for x in world["entries"]) and world["people"][0]["name"] == "陆小满"
     assert world["title"] == "我在异界收破烂" and [x["name"] for x in world["entries"] if x["name"] == "旧货市场1"]
-    filled = page.post("opening/fill-hero")
     page.post("opening/revise", slot="last_resort", key="o2")
-    assert page.opening["step"] == "hero_ok", "补上的几格还没点头，再请他确认"
-    page.pick_first()
-    assert filled["change_id"] and page.opening["done"]
+    assert page.opening["done"], "主角早就点过头了，改选底牌不用再确认"
 
 
 def test_saying_things_stopping_and_undoing(page):

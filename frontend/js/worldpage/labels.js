@@ -218,8 +218,6 @@ export const TIERS = optionsOf({ lead: "主角", main: "主要人物", minor: "�
 export const STATUSES = optionsOf({ held: "持有", selling: "待卖", upgraded: "已升级", used: "已用完" });
 
 export const PERSON = {
-  fill: "剩下的 AI 来写",
-  fillTip: "写着「待定」的几格由 AI 写上，你再看要不要改",
   tile: { resource: (status) => `资源 · ${status}`, own: "自己写的", gone: "已删除" }, // 能力、资源小牌顶上那几个字
   // 下面三样整份交给 book.js 的 tileOf，那边拆开用
   label: "人物卡",

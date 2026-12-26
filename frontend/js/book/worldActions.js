@@ -22,7 +22,6 @@ export function worldActions(book, undoBlend) {
     createPerson: post("/world/people"),
     savePerson: put("/world/people"),
     removePerson: remove("/world/people"),
-    fillHero: () => change("POST", "/opening/fill-hero"),
     createRelation: post("/world/relations"),
     saveRelation: (id, now) => change("PUT", `/world/relations/${id}`, { now }),
     removeRelation: remove("/world/relations"),

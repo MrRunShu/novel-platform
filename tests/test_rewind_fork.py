@@ -381,7 +381,7 @@ _AUTHOR = {
     ("PUT", "/requirements/{note_id}"),
     ("DELETE", "/requirements/{note_id}"),
     ("PUT", "/opening/mode"),
-    *(("POST", "/opening/" + x) for x in ("revise", "stop", "resume", "fill-hero")),
+    *(("POST", "/opening/" + x) for x in ("revise", "stop", "resume")),
     # 推演整次一次改动，用单独的撤销，不跟聊天退回
     ("POST", "/cards/{card_id}/push/reroute"),
     ("POST", "/card-ideas"),

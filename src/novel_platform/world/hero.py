@@ -16,9 +16,15 @@ from novel_platform.world.build import BLOCK
 from novel_platform.world.sheet import Sheet
 
 _LEAD = "主角"
-OPEN = "（待定）"
-_MAY_WAIT = ("tags", "manner", "identity", "stance", "secret")  # 作者没说到时，这几格先不替他定
-_BY_HAND = ("name", "intro", *_MAY_WAIT)  # 归属会跟着势力换，底牌是问出来的，看这几格就知道他动没动过
+_BY_HAND = (
+    "name",
+    "intro",
+    "tags",
+    "manner",
+    "identity",
+    "stance",
+    "secret",
+)  # 归属会跟着势力换，底牌是问出来的，看这几格就知道他动没动过
 
 
 class _Person(Reply):
@@ -108,10 +114,10 @@ def write(model: BaseChatModel, background: str, now: Sheet, *, usual: str = "",
     return ask(model, "hero", text, parse, format_retries=1, block=BLOCK)
 
 
-def save(s: Session, cast: Cast, *, leave_open: bool, before: dict | None = None, wish: str = "") -> dict:
-    """存成待确认的，返回这一步的结果 {hero: 引用, people: [名字], open: {格子: AI 想好的}, wrote: {格子: AI 写成的}}。
+def save(s: Session, cast: Cast, *, before: dict | None = None, wish: str = "") -> dict:
+    """存成待确认的，返回这一步的结果 {hero: 引用, people: [名字], wrote: {格子: AI 写成的}}。
     书里已经有主角的，只写空着的、和上一次 AI 写了没人动过的格子；作者加的、改过的各项留着。人一个也不删。
-    leave_open：作者没说到的几格先写「（待定）」，AI 想好的放在 open 里，他要了再用 fill_open 填上。
+    写了的都摆出来等他点头，不留着不说。
     before 是上一次写主角的结果。wish 是作者看过以后说要改的：他点了名的几格，自己写过的也照改，等他点头。"""
     here = {p.name: p for p in s.scalars(select(Character).where(Character.state != setting_fields.REJECTED))}
     lead = find(s, before) or next((p for p in here.values() if p.tier == _LEAD), None) or here.get(cast.hero.name)
@@ -120,15 +126,9 @@ def save(s: Session, cast: Cast, *, leave_open: bool, before: dict | None = None
         "main": cast.hero.faction or None,
         "tier": _LEAD,
     }
-    waiting = {c: cells[c] for c in _MAY_WAIT if leave_open and c not in cast.hero.told and cells[c]}
     if lead:
         named = set(cast.hero.told) if wish else set()
         cells = {c: value for c, value in cells.items() if _free(getattr(lead, c), wrote.get(c)) or c in named}
-        waiting = {c: value for c, value in waiting.items() if c in cells}
-    if wrote or not lead:  # 作者自己建的人，没说到的就空着，不替他写上「（待定）」
-        cells |= {c: [OPEN] if c == "tags" else OPEN for c in waiting}
-    else:
-        cells = {c: value for c, value in cells.items() if c not in waiting}
     if lead:
         ref = ids.make_ref("person", lead.id)
         if wrote and lead.last_resort in before["last_resorts"]:
@@ -144,7 +144,7 @@ def save(s: Session, cast: Cast, *, leave_open: bool, before: dict | None = None
         characters.create(s, p.name, source="ai", pending=True, intro=p.intro, main=p.faction or None)
     name = setting_fields.target(s, ref).name
     people = list(dict.fromkeys([name, *(before["people"][1:] if wrote else ()), *(p.name for p in others)]))
-    return {"hero": ref, "people": people, "open": waiting, "wrote": {**wrote, **cells}}
+    return {"hero": ref, "people": people, "wrote": {**wrote, **cells}}
 
 
 def _write_items(s: Session, person_id: str, hero: _Hero) -> None:
@@ -183,16 +183,8 @@ def touched(s: Session, written: dict) -> bool:
 
 
 def _free(value, wrote) -> bool:
-    """这一格能不能由 AI 写：空着、待定，或者还是它上一次写的样子。"""
-    return value in ("", None, [], OPEN, [OPEN]) or value == wrote
-
-
-def fill_open(s: Session, ref: str, waiting: dict) -> None:
-    """「剩下的 AI 来写」：还待定的几格用 AI 想好的填上，等作者点头。他后来自己写了的不动。"""
-    now = setting_fields.target(s, ref)
-    still = {c: value for c, value in waiting.items() if getattr(now, c) in ("", [], OPEN, [OPEN])}
-    if still:
-        setting_edit.propose(s, ref, still)
+    """这一格能不能由 AI 写：空着，或者还是它上一次写的样子。"""
+    return value in ("", None, []) or value == wrote
 
 
 def set_last_resort(s: Session, ref: str, text: str, offered: list[str]) -> None:

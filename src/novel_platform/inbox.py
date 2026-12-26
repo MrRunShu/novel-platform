@@ -659,7 +659,8 @@ def _waiting(now: _Now) -> Iterator[dict]:
             "yes": "收下",
         }
         mark = _mark([(x["id"], x["text"]) for x in mine])
-        yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样新内容，收下吗？", **more)
+        what = "改动" if all(x["revised"] for x in mine) else "新内容"
+        yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样{what}，收下吗？", **more)
 
 
 def _tell_waiting(now: _Now, item: dict, reply: Reply) -> dict:

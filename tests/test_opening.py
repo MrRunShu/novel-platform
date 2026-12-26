@@ -845,7 +845,7 @@ def test_what_makes_him_special_is_a_resource_and_levels_point_into_the_system(t
     }
     cast = hero_module.write(run.ai, "", now)
     with run.session() as s:
-        hero_module.save(s, cast, leave_open=False)
+        hero_module.save(s, cast)
         sheet.accept_all(s, sheet.PEOPLE, but_authors=False)
     (who,) = [p for p in run.view().people if p["tier"] == "主角"]
     items = {i["name"]: i for i in who["items"]}
@@ -1040,7 +1040,7 @@ def test_from_scratch_the_style_comes_with_the_base(tmp_path):
     assert run.now["report"]["style"][0]["value"] == "第一人称"
 
 
-# ---- 主角待定 ----
+# ---- 主角全摆出来 ----
 
 
 def _to_hero(run):
@@ -1049,35 +1049,14 @@ def _to_hero(run):
     return run.pick("o1")
 
 
-def test_what_he_did_not_say_about_the_hero_waits_for_him(tmp_path):
+def test_everything_written_about_the_hero_is_shown_and_waits_for_a_nod(tmp_path):
+    """AI 写了什么就摆出来什么，标着待确认；没有藏着不说的。"""
     run = Run(tmp_path)
     run.ai.replies["hero"] = {**HERO, "hero": {**HERO["hero"], "stance": "钟不能停", "told": ["identity"]}}
-    now = _to_hero(run)
-    assert now["report"]["open"] == ["性格标签", "立场", "秘密"]
+    _to_hero(run)
     (who,) = [p for p in run.view().people if p["tier"] == "主角"]
-    assert (who["tags"], who["stance"], who["secret"]) == (["（待定）"], "（待定）", "（待定）")
-    assert (who["name"], who["identity"], who["manner"]) == ("阿岚", "铜级冒险者", "")
-    person = who["ref"]
-    with changes.recording(tmp_path, run.nid, who="user"), run.session() as s:
-        setting_edit.edit(s, person, {"stance": "我写的立场"})
-    calls = len(run.ai.seen)
-    now = run.do("fill_hero")
-    assert now["report"]["open"] == [] and len(run.ai.seen) == calls
-    (who,) = [p for p in run.view().people if p["tier"] == "主角"]
-    assert (who["tags"], who["stance"], who["secret"]) == (["嘴硬"], "我写的立场", "雷是借来的")
-    with pytest.raises(InvalidInput, match="没有待定"):
-        run.opening.fill_hero(run.nid)
-
-
-def test_nothing_waits_when_everything_is_left_to_ai(tmp_path):
-    run = Run(tmp_path)
-    run.do("start", mode="auto")
-    assert "（待定）" not in str(run.view().people)
-    halfway = Run(tmp_path)
-    _to_hero(halfway)
-    assert "（待定）" in str(halfway.view().people)
-    halfway.do("said", "后面都你来")
-    assert "（待定）" not in str(halfway.view().people)
+    assert (who["tags"], who["stance"], who["secret"]) == (["嘴硬"], "钟不能停", "雷是借来的")
+    assert who["pending"] and "待定" not in str(run.now) + str(run.view().people)
 
 
 # ---- 审阅出来的 ----
@@ -1560,15 +1539,6 @@ def test_undoing_a_swap_after_going_on_does_not_leave_a_stray_question_in_the_wa
     run.do("resume")
     _finish(run)
     assert run.now["step"] == "" and run.now["job"]["state"] == "done"
-
-
-def test_filling_a_hero_that_is_gone_says_so(tmp_path):
-    run = Run(tmp_path)
-    _to_hero(run)
-    wrote = next(x for x in changes.read_changes(tmp_path, run.nid) if x["summary"] == "写了主角和点名的人物")
-    changes.undo(tmp_path, run.nid, wrote["change_id"], confirm=True)
-    with pytest.raises(InvalidInput, match="没有待定"):
-        run.opening.fill_hero(run.nid)
 
 
 def test_a_title_picked_from_the_given_ones_is_thought_again_after_the_world_changes(tmp_path):

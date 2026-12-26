@@ -83,7 +83,7 @@ class App:
 
     def new_card(self, name: str, premise: str) -> None:
         self.page.locator(".side-plus").first.click()
-        self.button("新故事卡").click()
+        self.button("新故事卡", self.page.get_by_label("故事", exact=True)).click()
         self.page.locator(".fm-pop textarea").fill(premise)
         self.page.locator(".fm-pop input").fill(name)
         self.button("创建").click()

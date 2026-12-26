@@ -16,7 +16,6 @@ from novel_platform.asking import Option, Slot
 from novel_platform.llm.models import Task
 from novel_platform.storage import author_notes, book_style, kinds, novels, setting_edit
 from novel_platform.storage.book_style import Style
-from novel_platform.storage.setting_fields import PersonCells
 from novel_platform.world import build, check, hero, library, sheet, twist
 from novel_platform.world.sheet import Sheet
 
@@ -474,8 +473,7 @@ def _hero(book: Book) -> Save:
             return lambda s: {**before, "kept": True}
     cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet(), usual=_usual_hero(book))
     resorts = [twist.with_cost(x.does, x.cost) for x in cast.last_resorts]
-    leave_open = book.mode != "auto"
-    return lambda s: {**hero.save(s, cast, leave_open=leave_open, before=before), "last_resorts": resorts}
+    return lambda s: {**hero.save(s, cast, before=before), "last_resorts": resorts}
 
 
 def _last_resort_question(book: Book) -> list[Slot]:
@@ -503,21 +501,19 @@ def _accept_hero(book: Book) -> Save:
         def rewrite(s: Session) -> dict:
             author_notes.add(s, author_notes.WANT, wish)
             before = book.done["hero"]
-            written = hero.save(s, cast, leave_open=book.mode != "auto", before=before, wish=wish)
+            written = hero.save(s, cast, before=before, wish=wish)
             return {"again": ("hero_ok",), "also": {"hero": {**before, **written}}}
 
         return rewrite
     accept = _accept(book.done["hero_ok"].get("hero_ok"), sheet.PEOPLE)
 
     def save(s: Session) -> dict:
-        if book.mode == "auto":  # 中途说了「后面都你来」：待定的也替他写上
-            hero.fill_open(s, book.done["hero"]["hero"], book.done["hero"]["open"])
         if slot and not book.done["hero_ok"]:  # 主角早就确认过了，这一回只是他改选了底牌
             setting_edit.edit(s, book.done["hero"]["hero"], {"last_resort": slot["value"]})
         elif slot:
             hero.set_last_resort(s, book.done["hero"]["hero"], slot["value"], book.done["hero"]["last_resorts"])
         accept(s)
-        return {"filled": book.mode == "auto"}
+        return {}
 
     return save
 
@@ -630,12 +626,10 @@ def report(done: dict[str, dict]) -> dict:
     """到现在定了什么、为什么、改了哪几处，给确认卡和最后的交代用。
     decided [{title, value, by, why}]，by 同 asking；changed [{ref, name, note, mine}]，mine 是动了作者自己写的；
     clashes [{what, did}]；lines 存下的故事线候选；people 写了哪些人；
-    hero_kept 为真是世界改过，但主角他亲手动过，所以没有重写，要跟他说一声；
-    open 是主角身上还待定的几格的名字，作者要「剩下的 AI 来写」就调 Opening.fill_hero。"""
+    hero_kept 为真是世界改过，但主角他亲手动过，所以没有重写，要跟他说一声。"""
     base, why = done.get(BASE), {"twist": done.get("ideas", {}).get("why", "")}
     asked = [{"title": _BASE_TITLE, "key": BASE, "value": base["value"], "by": base["by"]}] if base else []
     why[BASE] = base.get("why", "") if base else ""
-    waiting = {} if done.get("accept_hero", {}).get("filled") else done.get("hero", {}).get("open", {})
     works = [done.get(key, {}) for key in ("rewrite", "check", "fix", "recheck", ASKED)]
     return {
         "template": done.get("build", {}).get("template", ""),
@@ -648,5 +642,4 @@ def report(done: dict[str, dict]) -> dict:
         "lines": [x for w in works for x in w.get("lines", [])],
         "people": done.get("hero", {}).get("people", []),
         "hero_kept": done.get("hero", {}).get("kept", False),
-        "open": [PersonCells.model_fields[c].title for c in waiting],
     }

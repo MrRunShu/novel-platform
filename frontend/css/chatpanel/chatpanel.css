@@ -246,7 +246,7 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch .ch-it__name { font-family: var(--ui-font-work); font-size: var(--ui-fs-14); }
 button.ch-it__name { cursor: pointer; }
 button.ch-it__name:hover { background: var(--ui-soft); }
-.ch-it__text { flex: 1; min-width: 0; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-muted); overflow-wrap: anywhere; }
+.ch-it__text { flex: 1; min-width: 0; white-space: pre-line; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-muted); overflow-wrap: anywhere; }
 .ch-it--off .ch-it__name { color: var(--ui-muted); font-weight: 400; text-decoration: line-through; }
 /* 按钮一直看得见：卡很长时贴在下边 */
 .ch-acts { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 -14px; padding: 4px 14px 8px; background: var(--ch-leaf-bg); }

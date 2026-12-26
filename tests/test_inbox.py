@@ -31,6 +31,7 @@ from novel_platform.storage import (
     pending,
     reworks,
     route,
+    setting_edit,
     setting_view,
     tiers,
     timeline,
@@ -699,6 +700,26 @@ def test_everything_new_in_one_chapter_is_asked_in_one_card(book):
     item = book.only("pending")
     assert item["title"] == "3 样新内容，收下吗？" and item["card_id"] == card
     book.act(item, "yes")
+
+
+def test_what_he_nods_to_is_all_written_on_the_card(book):
+    """新写的人每一栏都写出来；改过的只写改了的几格。没写在卡上的，不能让他点头。"""
+    with book.session() as s:
+        old = characters.create(s, "岑野", tier="主角", intro="守夜人", stance="钟不能停")
+        setting_edit.propose(s, f"person:{old}", {"tags": ["嘴硬"], "identity": "普通年轻人", "stance": ""})
+    item = book.only("pending")
+    [[told]] = [g["items"] for g in item["groups"]]
+    assert item["title"] == "1 样改动，收下吗？"
+    assert told["text"].split("\n") == ["性格标签：嘴硬", "身份和经历：普通年轻人", "立场：（清空）"]
+    book.act(item, "yes")
+    with book.session() as s:
+        characters.create(s, "老周", intro="看门的", manner="先问价钱", pending=True, source="ai")
+        place = entries.create(s, kinds.PLACE, "渡口", rules=["夜里不开船"], intro="老渡口")
+        setting_edit.propose(s, f"entry:{place}", {"intro": "新渡口"}, rules=["夜里也开船"])
+    item = book.only("pending")
+    texts = {x["name"]: x["text"] for g in item["groups"] for x in g["items"]}
+    assert item["title"] == "2 样新内容，收下吗？"
+    assert texts == {"老周": "看门的\n办事方式：先问价钱", "渡口": "介绍：新渡口\n加上：夜里也开船\n去掉：夜里不开船"}
 
 
 def test_a_question_is_remembered_with_its_card_and_step(tmp_path):

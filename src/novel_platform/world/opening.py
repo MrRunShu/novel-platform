@@ -185,21 +185,6 @@ class Opening:
             opening_steps.put(s, key, {})
         opening_steps.put(s, "build", {"template": name})
 
-    def fill_hero(self, novel_id: str) -> dict:
-        """「剩下的 AI 来写」：主角还待定的几格都写上，等作者点头。不调模型，写主角那次已经想好了。"""
-        written = self._read(novel_id)[0].get("hero")
-        with novels.session(self.root, novel_id) as s:
-            there = hero.find(s, written) is not None
-        if not there or not written["open"]:
-            raise InvalidInput("主角没有待定的内容")
-        self.jobs.ensure_free(novel_id, novel_id)
-        with novels.session_with_files(self.root, novel_id):
-            with changes.editing(self.root, novel_id, by_author=False, summary="补全了主角") as (s, change):
-                hero.fill_open(s, written["hero"], written["open"])
-            with novels.session(self.root, novel_id) as s:
-                opening_steps.put(s, "hero", {**written, "open": {}})
-        return {**self.look(novel_id), "change_id": change.id}
-
     def set_mode(self, novel_id: str, mode: str) -> dict:
         """中途换问法。作者已经答过的不动。"""
         with novels.session(self.root, novel_id) as s:

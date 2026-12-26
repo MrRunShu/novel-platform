@@ -4,7 +4,6 @@ from novel_platform.errors import InvalidInput
 from novel_platform.storage import ids, kinds, setting_text
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.setting_changes import OPENING, UNSET
-from novel_platform.world.hero import OPEN
 from novel_platform.world.library import TemplateEntry
 
 BUILTIN = {
@@ -98,7 +97,6 @@ def person(x: dict, lines: list[dict]) -> dict:
         "tier": TIERS.get(x["tier"], ""),
         "pending": "pending" in x,
         "revised": x.get("revised", False),
-        "to_fill": x["tags"] == [OPEN] or OPEN in (x[cell] for cell in ("manner", *TEXTS)),  # AI 想好了、等作者来要的
         "main_affiliation": x["main"] and _id(x["main"]["ref"]),
         "other_affiliations": [_id(o["ref"]) for o in x["others"]],
         "affiliation_changes": times("main")["changes"] + times("others")["changes"],
