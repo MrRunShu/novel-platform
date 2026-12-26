@@ -180,7 +180,7 @@ const BatchCard = {
   },
   template: `
     <div class="ch-leaf__body">
-      <div v-for="g in card.groups" :key="g.kind" class="ch-grp"><span class="ch-grp__name">{{ CARD.group[g.kind] }}</span>
+      <div v-for="g in card.groups" :key="g.kind + g.of" class="ch-grp"><span class="ch-grp__name">{{ CARD.group[g.kind] }}{{ g.of && ' · ' + g.of }}</span>
         <div v-for="it in g.items" :key="it.id" class="ch-it" :class="{ 'ch-it--off': draft.off[it.id] }">
           <button type="button" class="ch-ck" role="checkbox" :aria-checked="!draft.off[it.id]" :aria-label="it.name" :disabled="busy" @click="toggle(it)"><i aria-hidden="true"></i></button>
           <div class="ch-it__main"><component :is="it.link ? 'button' : 'span'" :type="it.link ? 'button' : null" class="ch-it__name" @click="it.link && go(it.link)">{{ it.name }}</component>

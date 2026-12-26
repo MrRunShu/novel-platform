@@ -36,6 +36,7 @@ from novel_platform.storage import (
     tiers,
     timeline,
 )
+from novel_platform.storage.models import Character, Entry
 
 
 class Book:
@@ -702,24 +703,55 @@ def test_everything_new_in_one_chapter_is_asked_in_one_card(book):
     book.act(item, "yes")
 
 
-def test_what_he_nods_to_is_all_written_on_the_card(book):
-    """新写的人每一栏都写出来；改过的只写改了的几格。没写在卡上的，不能让他点头。"""
+def _cells(item) -> dict:
+    return {(g["of"], x["name"]): x["text"] for g in item["groups"] for x in g["items"]}
+
+
+def _pick(item, *names) -> list[str]:
+    return [x["id"] for g in item["groups"] for x in g["items"] if x["name"] in names]
+
+
+def test_what_ai_changed_on_a_person_is_decided_cell_by_cell(book):
+    """改了的每一格各占一样：勾了的收下，没勾的接着等，全忽略就退回原样。"""
     with book.session() as s:
         old = characters.create(s, "岑野", tier="主角", intro="守夜人", stance="钟不能停")
         setting_edit.propose(s, f"person:{old}", {"tags": ["嘴硬"], "identity": "普通年轻人", "stance": ""})
     item = book.only("pending")
-    [[told]] = [g["items"] for g in item["groups"]]
-    assert item["title"] == "1 样改动，收下吗？"
-    assert told["text"].split("\n") == ["性格标签：嘴硬", "身份和经历：普通年轻人", "立场：（清空）"]
-    book.act(item, "yes")
+    assert item["title"] == "3 样改动，收下吗？"
+    assert _cells(item) == {
+        ("岑野", "性格标签"): "嘴硬",
+        ("岑野", "身份和经历"): "普通年轻人",
+        ("岑野", "立场"): "（清空）",
+    }
+    book.act(item, "yes", picks=_pick(item, "身份和经历"))
+    item = book.only("pending")
+    assert [name for _, name in _cells(item)] == ["性格标签", "立场"]
+    book.act(item, "no")
     with book.session() as s:
-        characters.create(s, "老周", intro="看门的", manner="先问价钱", pending=True, source="ai")
+        now = s.get(Character, old)
+        assert (now.identity, now.tags, now.stance, now.state) == ("普通年轻人", [], "钟不能停", "") and now.mine
+    assert not [x for x in book.inbox() if x["id"].startswith("pending:")]
+
+
+def test_a_new_person_can_be_taken_in_part_and_a_changed_place_too(book):
+    with book.session() as s:
+        new = characters.create(s, "老周", intro="看门的", manner="先问价钱", pending=True, source="ai")
         place = entries.create(s, kinds.PLACE, "渡口", rules=["夜里不开船"], intro="老渡口")
         setting_edit.propose(s, f"entry:{place}", {"intro": "新渡口"}, rules=["夜里也开船"])
     item = book.only("pending")
-    texts = {x["name"]: x["text"] for g in item["groups"] for x in g["items"]}
-    assert item["title"] == "2 样新内容，收下吗？"
-    assert texts == {"老周": "看门的\n办事方式：先问价钱", "渡口": "介绍：新渡口\n加上：夜里也开船\n去掉：夜里不开船"}
+    assert _cells(item) == {
+        ("渡口", "介绍"): "新渡口",
+        ("渡口", "规则"): "加上：夜里也开船\n去掉：夜里不开船",
+        ("老周", "一句话"): "看门的",
+        ("老周", "办事方式"): "先问价钱",
+    }
+    book.act(item, "yes", picks=_pick(item, "一句话", "介绍"))
+    item = book.only("pending")
+    assert [name for _, name in _cells(item)] == ["渡口", "老周"]  # 只剩一格的，不再拆开
+    book.act(item, "no")
+    with book.session() as s:
+        assert (s.get(Character, new).intro, s.get(Character, new).manner) == ("看门的", "")
+        assert s.get(Entry, place).intro == "新渡口" and [r.text for r in entries.rules_of(s, place)] == ["夜里不开船"]
 
 
 def test_a_question_is_remembered_with_its_card_and_step(tmp_path):

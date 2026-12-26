@@ -39,23 +39,31 @@ def reject(root: Path, novel_id: str, obj_id: str) -> None:
 
 
 def decide(root: Path, novel_id: str, verb: Literal["accept", "reject"], obj_ids: list[str]) -> None:
-    """几样一次收下或忽略：要么都算，要么都不算；一样东西和它的变化一起给也行。"""
+    """几样一次收下或忽略：要么都算，要么都不算；一样东西和它的变化一起给也行。
+    「id.格子」是一个人、一条设定上的某一格，见 waiting；单给 id 是整个人、整条。"""
     with novels.session_with_files(root, novel_id) as (s, _):  # 线那边自己开事务，这样才并得进来
         systems = {p["id"] for p in abilities.proposals(s)}
-        settings = []
+        settings, cells = [], {}
         for obj_id in obj_ids:
-            if obj_id in systems:
+            whole, _, field = obj_id.partition(".")
+            if field:
+                cells.setdefault(whole, set()).add(field)
+            elif obj_id in systems:
                 getattr(abilities, verb)(s, obj_id)
             elif _is_line(s, obj_id):
                 getattr(lines, verb)(root, novel_id, obj_id)
             else:
                 settings.append(obj_id)
         getattr(setting_edit, verb)(s, *settings)
+        for obj_id, chosen in cells.items():
+            row = s.get(Entry, obj_id) or s.get(Character, obj_id)
+            setting_edit.decide_cells(s, obj_id, verb == "accept", chosen, set(_parts(s, row)))
 
 
 def waiting(s: Session) -> list[dict]:
     """全书等作者点头的，每样 {id, kind: setting | person | line, name, text, link, card_id 哪张卡带出来的（说不清是空串）,
-    revised 是不是原来就有、AI 改过的}。text 把写了、改了的每一格都说出来：他点头的就是他看到的。"""
+    revised 是不是原来就有、AI 改过的，of 这一格是谁的}。写了、改了的每一格各算一样，id 是「id.格子」，name 是格子的名字：
+    他能一格一格地定，点头的就是他看到的。"""
     of_step = dict(s.execute(select(Step.id, Step.card_id)).all())
     of_chapter = dict(s.execute(select(Chapter.id, Chapter.card_id)).all())
     came_in = {  # 正文里写到才有的，是哪一章
@@ -71,12 +79,20 @@ def waiting(s: Session) -> list[dict]:
 
     def add(row, kind: str, name: str, text: str, link: str, card_id: str | None = "", revised=False) -> None:
         told = {"id": row.id, "kind": kind, "name": name, "text": text, "link": link}
-        out.append(told | {"card_id": card_id or "", "revised": revised})
+        out.append(told | {"card_id": card_id or "", "revised": revised, "of": ""})
 
     for model, kind in ((Entry, "setting"), (Character, "person")):
         for x in s.scalars(select(model).where(model.state == PENDING).order_by(model.created)):
             card_id = of_step.get(x.from_step) or of_chapter.get(came_in.get(x.id))
-            add(x, kind, x.name, _told(s, x), ref_of(x), card_id, revised=x.prev is not None)
+            parts, revised = _parts(s, x), x.prev is not None
+            if len(parts) > 1:
+                same = {"kind": kind, "link": ref_of(x), "card_id": card_id or "", "revised": revised, "of": x.name}
+                out += [
+                    {"id": f"{x.id}.{k}", "name": title, "text": text, **same} for k, (title, text) in parts.items()
+                ]
+            else:
+                told = "" if x.prev is None else "：".join(next(iter(parts.values()), ()))
+                add(x, kind, x.name, told or x.intro, ref_of(x), card_id, revised=revised)
     for x in s.scalars(select(EntryRule).where(EntryRule.state == PENDING)):
         entry = s.get(Entry, x.entry_id)
         if entry.state != PENDING:  # 跟着整条一起来的，收下那一条就收下了
@@ -106,6 +122,7 @@ def waiting(s: Session) -> list[dict]:
                 "link": link,
                 "card_id": "",
                 "revised": p["was"] is not None,
+                "of": "",
             }
         )
     of_line = proposals.cards_of_lines(s)
@@ -118,23 +135,25 @@ _UNSAID = ("name", "spare", "hinders", "change_note")  # 名字另外写着；�
 _REFS = ("main", "others", "links")
 
 
-def _told(s: Session, row: Entry | Character) -> str:
-    """新写的说有什么，改过的只说改了的几格。新条目只说介绍：别的在它自己的页面上，点名字就看到。"""
+def _parts(s: Session, row: Entry | Character) -> dict[str, tuple[str, str]]:
+    """这一条上等他点头的几格 {格子: (名字, 写了什么)}：改过的是改了的那几格，新写的人是写了的那几格。
+    新条目是整条一样，这里是空的：别的在它自己的页面上，点名字就看到。"""
     if row.prev is None and isinstance(row, Entry):
-        return row.intro
-    before, lines = row.prev or {}, []
+        return {}
+    before, out = row.prev or {}, {}
     for field, cell in CELLS[type(row)].model_fields.items():
         value = getattr(row, field)
         if field in _UNSAID or value == before.get(field, cell.get_default(call_default_factory=True)):
             continue
         if row.prev is None and field in ("tier", *_REFS):
             continue
-        shown = _shown(s, field, value)
-        lines.append(shown if field == "intro" and row.prev is None else f"{cell.title}：{shown or '（清空）'}")
+        out[field] = (cell.title, _shown(s, field, value) or "（清空）")
     if "rules" in before:
         old, new = ([x["text"] for x in rules] for rules in (before["rules"], entries.rules_snapshot(s, row.id)))
-        lines += [f"加上：{x}" for x in new if x not in old] + [f"去掉：{x}" for x in old if x not in new]
-    return "\n".join(lines) or row.intro
+        said = [f"加上：{x}" for x in new if x not in old] + [f"去掉：{x}" for x in old if x not in new]
+        if said:
+            out["rules"] = ("规则", "\n".join(said))
+    return out
 
 
 def _shown(s: Session, field: str, value) -> str:

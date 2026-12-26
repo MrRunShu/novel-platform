@@ -283,12 +283,12 @@ def _mark(what) -> str:
 
 
 def _grouped(things: list[dict]) -> list[dict]:
-    """批量卡里按设定、人物、线分组。"""
+    """批量卡里按设定、人物、线分组；同一个人、同一条的几格自成一组，of 是他的名字。"""
     cells = ("id", "name", "text", "link")
-    return [
-        {"kind": kind, "items": [{k: x[k] for k in cells} for x in things if x["kind"] == kind]}
-        for kind in dict.fromkeys(x["kind"] for x in things)
-    ]
+    groups = {}
+    for x in things:
+        groups.setdefault((x["kind"], x.get("of", "")), []).append({k: x[k] for k in cells})
+    return [{"kind": kind, "of": of, "items": items} for (kind, of), items in groups.items()]
 
 
 # ---- 出错、中断，能接着来的 ----

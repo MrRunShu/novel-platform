@@ -186,6 +186,30 @@ def reject(s: Session, *obj_ids: str) -> None:
             _reject(s, found)
 
 
+def decide_cells(s: Session, obj_id: str, take: bool, chosen: set[str], offered: set[str]) -> None:
+    """条目或人物上等点头的几格，只定 chosen 这几格；offered 是摆出来的全部几格（小规则整组算一格 rules）。
+    没定的接着等他点头；全定完了，这一条就不再等。"""
+    if chosen >= offered:
+        (accept if take else reject)(s, obj_id)
+        return
+    found = _pending(s, obj_id)
+    if found.prev is None:  # 新写的人：摆出来的几格当作还没有，才能只要一半
+        found.prev = _snapshot(s, found) | {c: _blank(found, c) for c in offered}
+    if take:
+        now = {c: entries.rules_snapshot(s, found.id) if c == "rules" else getattr(found, c) for c in chosen}
+        fields.settle(s, found, now)
+        return
+    for field in chosen:
+        if field == "rules":
+            entries.restore_rules(s, found.id, found.prev[field])
+        else:
+            setattr(found, field, found.prev[field])
+
+
+def _blank(found: Entry | Character, field: str):
+    return fields.CELLS[type(found)].model_fields[field].get_default(call_default_factory=True)
+
+
 def _reject(s: Session, found) -> None:
     if isinstance(found, SettingChange):
         setting_changes.delete(s, found.id)
