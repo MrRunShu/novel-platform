@@ -25,7 +25,7 @@ class Idea(Reply):
     name: str = Field(min_length=1)
     one: str = Field(min_length=1)
     play: str = Field(min_length=1)
-    cost: str = ""  # 只有白得来又无视规则的能力才有
+    cost: str = ""  # 只有白得来、什么都难不住他的能力才有
     size: Literal["small", "big"]
 
     def told(self) -> str:
