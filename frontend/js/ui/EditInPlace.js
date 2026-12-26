@@ -62,7 +62,7 @@ export default {
     return { draft, input, need, edit, commit, cancel, onKey, COMMON };
   },
   template: `
-    <span v-if="draft" class="ui-edit" v-bind="$attrs">
+    <span v-if="draft" class="ui-edit" :class="{ 'ui-edit--line': buttons && !multiline }" v-bind="$attrs">
       <component :is="multiline ? 'textarea' : 'input'" ref="input" :value="draft.now" class="ui-in ui-in--s" :class="{ 'ui-in--work': work }"
                  :type="multiline ? null : 'text'" :rows="multiline ? 3 : null" :maxlength="max || null" :placeholder="placeholder" :aria-label="label"
                  :disabled="draft.busy" @input="draft.now = $event.target.value" @keydown="onKey" @blur="!buttons && commit()" />

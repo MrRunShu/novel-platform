@@ -252,6 +252,11 @@ button.ui-linechip--pill:hover { border-color: var(--ui-ring); background: var(-
 /* 原地改字 */
 .ui-edit { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ui-edit__row { display: flex; }
+/* 一行字的：「保存」「取消」在输入框右边，不在下面冒出来把框顶上去；原因写在下一行 */
+.ui-edit--line { flex: 1; flex-flow: row wrap; align-items: center; }
+.ui-edit--line .ui-in { flex: 1 1 60px; width: 0; }
+.ui-edit--line .ui-edit__row { flex: none; }
+.ui-edit--line .ui-edit__err { flex: 1 1 100%; }
 .ui-edit__err { font-size: var(--ui-fs-12); line-height: 1.5; color: var(--ui-warn-ink); }
 .ui-edit__view { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: text; text-align: left; font: inherit; }
 .ui-edit__view:hover { box-shadow: 0 0 0 6px var(--ui-tray-2); background: var(--ui-tray-2); border-radius: var(--ui-r-10); }

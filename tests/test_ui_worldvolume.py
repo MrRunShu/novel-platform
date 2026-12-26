@@ -343,6 +343,20 @@ def test_what_the_ai_rewrote_is_either_kept_or_deleted_whole(show):
     assert "removeEntry" in s.log()
 
 
+def test_renaming_a_layer_keeps_everything_in_its_place(show):
+    """点开改一层的名字：保存、取消在输入框右边，表头不变高、下面的不挪。"""
+    s = show("world")
+    s.kind("力量体系")
+    head = s(".wp-colh").first
+    before = head.bounding_box()
+    s(".wp-layername").first.click()
+    after, box = head.bounding_box(), head.locator("input").bounding_box()
+    save = head.get_by_role("button", name="保存").bounding_box()
+    assert after["height"] == before["height"]
+    assert save["x"] >= box["x"] + box["width"] and abs(save["y"] + save["height"] / 2 - box["y"] - box["height"] / 2) < 3
+    s.clean("改一层的名字")
+
+
 def test_proposed_change_is_accepted_in_the_drawer(show):
     s = show("world-crowded")
     s.hero()
