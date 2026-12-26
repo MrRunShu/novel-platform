@@ -161,13 +161,13 @@ def test_a_book_written_from_scratch_says_so_and_asks_before_swapping(start, wid
 
 @WIDTHS
 def test_a_card_without_a_name_from_push_to_chapters(start, teller, width):
-    """没起名的卡从推演到分章：停在问题上时右边直接摆着；到处叫「第 N 张卡」；完全不问时不说会暂停；写章点一次就开始。"""
+    """没起名的卡从推演到分章：停在问题上时右边直接摆着；到处叫「故事一」；完全不问时不说会暂停；写章点一次就开始。"""
     app = start(width)
     page, leaf, bar = app.page, app.leaf, app.page.locator(".cp-next")
     app.new_book("送货的")
     app.new_card("", "阿吉接了送货的活，货是一只会说话的箱子")
     name = page.locator(".cp-head__name").inner_text()
-    assert name.startswith("第 ") and name.endswith(" 张卡")
+    assert name.startswith("故事")
     assert name in page.locator(".side-row--on").inner_text()
 
     # 交给 AI：起点终点它先填好，他改过再开始

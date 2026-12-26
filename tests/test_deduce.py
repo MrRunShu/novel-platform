@@ -88,6 +88,14 @@ def test_pushing_to_something_he_named_stops_there_without_ending_the_card(tale)
     assert t.look["aims"]["recap"]
 
 
+def test_changing_course_halfway_still_stops_where_he_said(tale):
+    t = tale({("deduce_think", 2): thought("桥断了", 走向不同=True)}, ends_at=3)
+    t.stop(t.push("ask", until="快遇见精灵领主时停"))
+    t.reroute(1)
+    assert len(t.steps) == 3 and "快遇见精灵领主时停" in t.teller.heard("deduce_think", 3)
+    assert t.look["aims"]["recap"] == ""
+
+
 def test_a_card_never_grows_past_the_limit(tale):
     t = tale(ends_at=99)
     t.push()
@@ -1127,7 +1135,7 @@ def test_a_card_without_a_name_is_named_when_it_is_done_and_old_records_follow(t
     card = builders.card(t.root, t.nid, body="# \n\n## 核心\n他要上岸")
     chat_session(t.svc, t.nid, f"card:{card}")
     job = deduce.start(t.svc, t.nid, card, mode="auto", steps=1, aims=AIMS)
-    assert job["label"] == "推演「第 2 张卡」" and calls("deduce_recap") == 0
+    assert job["label"] == "推演「故事二」" and calls("deduce_recap") == 0
     assert t.wait(job)["state"] == "done"
     assert t.wait(deduce.start(t.svc, t.nid, card, mode="auto"))["label"] == "推演「夜渡寒江」"
     assert calls("deduce_recap") == 1, "和收尾那次一起写，不多问"

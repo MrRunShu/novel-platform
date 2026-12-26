@@ -43,7 +43,7 @@ export function mainCard() {
     card: { id: "k1", name: "欠债三亿的冒险者", bookName: "为美好的世界献上祝福！", phase: "writing", prevId: "", nextId: "k2", canPromote: true, origin: "身无分文，连冒险者登记费都交不起。",
       premise: "和真死后把嘲笑他的女神阿克娅一起拖进异世界，想像打游戏一样冒险，结果队友全是问题人物；一路靠运气和小聪明凑合，最后打赢了魔王军干部，却欠下三亿四千万。",
       settings: [{ ref: "person:e1", head: "人物", name: "和真" }, { ref: "person:e2", head: "人物", name: "阿克娅" }, { ref: "entry:e3", head: "地点", name: "阿克塞尔" }, { ref: "entry:e4", head: "规则", name: "冒险者卡" }] },
-    cards: [{ id: "k1", name: "欠债三亿的冒险者", phase: "writing" }, { id: "k2", name: "第 2 张卡", phase: "empty" }, { id: "k3", name: "一张名字特别特别特别特别特别特别特别特别长的故事卡", phase: "review" }],
+    cards: [{ id: "k1", name: "欠债三亿的冒险者", phase: "writing" }, { id: "k2", name: "故事二", phase: "empty" }, { id: "k3", name: "一张名字特别特别特别特别特别特别特别特别长的故事卡", phase: "review" }],
     stages, steps, chapters, lines: LINES, run: null, draft: null, chapterDetail: null, inbox: mainInbox(),
     settingOptions: [{ ref: "person:e5", head: "人物", name: "惠惠" }, { ref: "person:e6", head: "人物", name: "达克妮丝" }, { ref: "entry:e7", head: "道具", name: "魔王军戒指" }, ...Array.from({ length: 12 }, (_, i) => ({ ref: "entry:x" + i, head: "设定", name: "第 " + (i + 1) + " 条设定" }))],
   };
@@ -65,7 +65,7 @@ export function mainInbox() {
 // 空白卡
 export function blankCard() {
   const m = mainCard();
-  return { ...m, card: { ...m.card, id: "k2", name: "", label: "第 2 张卡", premise: "", settings: [], phase: "empty", prevId: "k1", nextId: "", canPromote: false, origin: "" }, stages: [], steps: [], chapters: [], inbox: [] };
+  return { ...m, card: { ...m.card, id: "k2", name: "", label: "故事二", premise: "", settings: [], phase: "empty", prevId: "k1", nextId: "", canPromote: false, origin: "" }, stages: [], steps: [], chapters: [], inbox: [] };
 }
 
 // 推完了、还没分章、整张等确认

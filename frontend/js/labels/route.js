@@ -27,7 +27,7 @@ export const ROUTE = {
   badge: { changed: "调整了走向", rejoined: "接回原剧情", mine: "你改的", ai: "AI 重推的" },
   stepTip: (n, event) => `第 ${n} 步${event ? "。变故：" + event : ""}`,
   multiHint: "按住 Shift 或 Ctrl 多选",
-  empty: "这张卡还没有推演。",
+  empty: "还没有剧情，推演出来的每一步会画在这里。",
   end: "终点",
   endSub: "完结条件",
   redo: (n) => (n > 0 ? `这一段重推 · ${n} 步` : "这一段重推"),

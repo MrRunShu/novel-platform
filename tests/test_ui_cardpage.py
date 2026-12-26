@@ -68,7 +68,7 @@ def test_header_switches_cards_and_renames_in_place(show):
     # 点卡名：故事卡列表；没起名的写第几张
     case.locator(".cp-head__name").click()
     rows = case.locator(".cp-head__cards .ui-row")
-    assert rows.nth(1).inner_text().split() == ["第", "2", "张卡", "新卡", "·", "还是空的"]
+    assert rows.nth(1).inner_text().split() == ["故事二", "新卡", "·", "还是空的"]
     assert fits(g.page, "[data-case='main'] .g-frame", "[data-case='main'] .ui-pop")
     rows.nth(2).click()
     assert last(g) == {"how": "go", "value": "card:k3"}
@@ -500,7 +500,7 @@ def test_ignoring_a_draft_closes_it(show):
 
 def test_blank_card_starts_with_the_premise_box(show):
     g, case = show("blank")
-    assert case.locator(".cp-head__name").inner_text().strip() == "第 2 张卡"
+    assert case.locator(".cp-head__name").inner_text().strip() == "故事二"
     assert case.locator(".cp-outline__text").inner_text() == "故事梗概？可留空，AI 将根据阶段卡自动生成。"
     assert case.locator(".cp-tile--ghost").count() == 1 and case.locator(".cp-add").count() == 0
     assert case.locator(".cp-switch").count() == 0 and case.get_by_role("button", name="升级为卷").count() == 0
@@ -875,7 +875,7 @@ def test_text_stays_with_its_own_card_when_the_card_is_switched(show):
     assert unsaved(g)
 
     case.locator("[data-act='other-card']").click()
-    assert case.locator(".cp-head__name").inner_text().strip() == "第 2 张卡"
+    assert case.locator(".cp-head__name").inner_text().strip() == "故事二"
     assert case.locator(".cp-outline__edit").count() == 0
     assert box.input_value() == ""
     box.fill("第二张卡的梗概")

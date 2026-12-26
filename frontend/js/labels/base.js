@@ -1,6 +1,10 @@
 // 八页共用小件的界面文字。换说法只改这里；用词照《界面用词表_第7轮》。
 
 // 每一页都会说的话：同一件事只有这一种说法
+const DIGITS = ["", ..."一二三四五六七八九"];
+// 一、十二、二十三；上百的写数字。后端的同一个写法在 storage/card_names.py
+const inWords = (n) => (n > 99 ? ` ${n}` : (n < 10 ? "" : n < 20 ? "十" : DIGITS[Math.floor(n / 10)] + "十") + DIGITS[n % 10]);
+
 export const COMMON = {
   aiWrote: "AI 写的",
   all: "全部",
@@ -54,7 +58,7 @@ export const COMMON = {
   more: (n) => `还有 ${n} 条，请搜索`,
   step: (n) => `第 ${n} 步`,
   chapter: (n) => `第 ${n} 章`,
-  nthCard: (n) => `第 ${n} 张卡`,
+  nthCard: (n) => `故事${inWords(n)}`,
   nthVolume: (n) => `第 ${n} 卷`,
   chapters: (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}–${to} 章`),
   chaptersShort: (from, to) => (from === to ? `章 ${from}` : `章 ${from}–${to}`),

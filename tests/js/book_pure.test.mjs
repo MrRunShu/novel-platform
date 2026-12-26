@@ -6,6 +6,7 @@ import { stepBody, toCardPage, toChapterDetail, toRun } from "../../frontend/js/
 import { countInbox, homeOf, inboxAt, toItem } from "../../frontend/js/book/inbox.js";
 import { jobText, nodeName } from "../../frontend/js/labels/base.js";
 import { toOverview, toTree, withWork } from "../../frontend/js/book/shapes.js";
+import { COMMON } from "../../frontend/js/labels/base.js";
 
 const step = (id, n, more = {}) => ({ id, n, stage_id: "z", event: "", choice: "绕路", options: [], done: true, result: "过去了", situation: "", situation_good: null, uses: [], new: [], relations: [], ...more });
 const chapter = (id, no, status, stepIds = [], more = {}) => ({ id, no, title: "", story: "", status, step_ids: stepIds, out_of_date: false, ...more });
@@ -121,8 +122,8 @@ test("聊天：摆出来的确认卡，他说了别的、事情办完了就不�
 test("没起名的卡、卷按排第几叫", () => {
   const card = (id, title) => ({ kind: "card", id, title, preview: "想躺平", progress: "not_started", chapters: 0, partial_chapters: 0, planned_chapters: 0 });
   const tree = toTree([card("a", "起过名"), { kind: "volume", id: "v", name: "", cards: [card("b", "")] }, card("c", "")]);
-  assert.deepEqual([tree[0].label, tree[1].label, tree[1].children[0].label, tree[2].label], ["起过名", "第 1 卷", "第 2 张卡", "第 3 张卡"]);
-  assert.deepEqual([nodeName(tree[0]), nodeName(tree[2])], ["起过名", "第 3 张卡 · 想躺平"]);
+  assert.deepEqual([tree[0].label, tree[1].label, tree[1].children[0].label, tree[2].label], ["起过名", "第 1 卷", "故事二", "故事三"]);
+  assert.deepEqual([nodeName(tree[0]), nodeName(tree[2])], ["起过名", "故事三 · 想躺平"]);
 });
 
 test("待处理的一件：说明拆成哪里不对、原文、改法；写清哪张卡第几步；停下来问的要先答", () => {
@@ -141,4 +142,8 @@ test("开书写清第几件、一共几件；推完收尾时不写成第几步",
   assert.equal(opening("想几个选项"), "正在定世界观和主角");
   const push = (step) => jobText(toRun({ id: "j", kind: "push", state: "running", step, detail: { n: 5 } }));
   assert.deepEqual([push("result"), push("writing")], ["第 5 步 · 正在构思结果", "推演收尾 · 正在写这张卡的回顾"]);
+});
+
+test("没起名的故事按先后叫：故事一、故事十、故事二十三", () => {
+  assert.deepEqual([1, 10, 12, 20, 23, 100].map(COMMON.nthCard), ["故事一", "故事十", "故事十二", "故事二十", "故事二十三", "故事 100"]);
 });

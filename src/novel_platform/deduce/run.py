@@ -212,6 +212,9 @@ def _take_over(s: Session, p: Progress, last: Deduction) -> None:
     left = progress_of(s, last)
     answers.drop_form(s, left)
     p.lines, p.refused = left.lines, left.refused
+    onward = p.stretch and not (p.stretch.rejoin_id or p.stretch.fixing)
+    if onward and left.stretch and not p.stretch.until:  # 推到一半改走向：还是推到他说的那里为止
+        p.stretch.until = left.stretch.until
     repush.drop_lines(s, p)
 
 
