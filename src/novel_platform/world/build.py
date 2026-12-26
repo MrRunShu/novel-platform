@@ -106,6 +106,18 @@ def mix(root: Path, novel_id: str, template_id: str, kind_ids: list[str]) -> lis
     return lay(root, novel_id, {name: template for name in wanted}, systems=systems)
 
 
+def with_picks(s: Session, template: Template, picks: dict[str, Template]) -> tuple[dict[str, Template], Template]:
+    """整份铺 template，picks 里的几类 {种类 id 或 POWERS: 模板} 换成别的：(每一类从哪一份拿, 力量体系从哪一份拿)，交给 lay。"""
+    names = {k["id"]: k["name"] for k in kinds.list_kinds(s)}
+    parts, systems = dict.fromkeys(template.entries, template), template
+    for part, other in picks.items():
+        if part == POWERS:
+            systems = other
+        else:
+            parts[names[part]] = other.choose()
+    return parts, systems
+
+
 def mixed(s: Session, novel_id: str) -> dict[str, str]:
     """内置的九类和 POWERS 里，不是来自主模板的那几类 {种类 id 或 POWERS: 模板 id}；AI 写的是空串。"""
     book = novels.get_book(s, novel_id)

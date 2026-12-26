@@ -181,6 +181,7 @@ export function fakeWorld(make, templates, log) {
       const t = templates.byId(templateId);
       Object.assign(world(), { entries, systems, blueprint: { main: t.id, name: t.name, one: t.one, mix: {}, blend: null, clashes: [] }, tags: ["群岛求生", "守灯", "正剧"] });
     }),
+    unuseTemplate: answer("unuseTemplate", () => void (world().blueprint.chosen = null)),
     // 和后端一样：有待确认的就不让存
     saveTemplate: answer("saveTemplate", ({ name, one, groups }) => {
       const waiting = world().entries.filter((e) => e.pending).length;

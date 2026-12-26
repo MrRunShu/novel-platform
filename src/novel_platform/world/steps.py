@@ -38,6 +38,7 @@ _WORKED_IN = ("rewrite", "check", "fix", "recheck")  # 把点子改进世界、�
 ASKED = "asked"  # 确认世界观时他说要改、改了哪几处
 HERO_BEFORE = "hero_before"  # 要重写的主角，上一次写成什么样
 WISHES = "wishes"  # 他写在「想要」里的，哪几条已经改进世界了
+EARLY_MIX = "early_mix"  # 选了模板、还没铺进书时他先挑好的 {main 那时选的模板, parts {种类 id 或 POWERS: 模板 id}}
 OLD_TWIST = "old_twist"  # 他换掉的那个特化加过哪几条
 
 
@@ -224,6 +225,12 @@ def _five_questions(book: Book) -> list[Slot]:
     return [Slot(*x) for x in _FIVE] if book.done[BASE]["choice"] == SCRATCH else []
 
 
+def early_mix(done: dict[str, dict]) -> dict[str, str]:
+    """铺进书以前他先挑好的 {种类 id 或 POWERS: 模板 id}。换了主模板就不算了。"""
+    early = done.get(EARLY_MIX, {})
+    return early["parts"] if early and f"t:{early['main']}" == done.get(BASE, {}).get("choice") else {}
+
+
 def _build(book: Book) -> Save:
     template = _template(book)
     base = book.done[BASE]
@@ -243,15 +250,21 @@ def _build(book: Book) -> Save:
             with_style=book.done[BASE]["choice"] == SCRATCH,
         )
     tags = {key: base.get(key, "") for key in ("genre", "power", "tone")}
+    picks = {part: library.get(book.root, i) for part, i in early_mix(book.done).items()}
 
     def save(s: Session) -> dict:
         build.set_main(s, book.novel_id, template, tags)
         if template.style:
             book_style.guess(s, book.novel_id, template.style)
         s.flush()
-        parts = dict.fromkeys(template.entries, template)
-        build.lay(book.root, book.novel_id, parts, systems=template)
-        return {"template": template.name, "also": {WISHES: {"told": written_in}}}
+        parts, systems = build.with_picks(s, template, picks)
+        build.lay(book.root, book.novel_id, parts, systems=systems)
+        other = {name for name, t in parts.items() if t is not template}
+        return {
+            "template": template.name,
+            "mixed": [x["ref"] for x in Sheet(s).entries.values() if x["kind"] in other],
+            "also": {WISHES: {"told": written_in}},
+        }
 
     return save
 
@@ -322,10 +335,13 @@ _KEEP = Option(check.KEPT, "两条都不动", check.KEEP)
 
 
 def _check(book: Book) -> Save:
-    changed = book.done["rewrite"].get("changed")
+    now, changed = book.sheet(), book.done["rewrite"].get("changed") or []
+    seen = {x["ref"] for x in changed}
+    mixed = [ref for ref in book.done["build"].get("mixed", []) if ref not in seen and now.number_of(ref)]
+    changed = [*changed, *({"ref": ref} for ref in mixed)]
     if not changed:
         return _nothing
-    clashes = check.find(book.model_for(Task.WORLD), book.background(), book.sheet(), changed)
+    clashes = check.find(book.model_for(Task.WORLD), book.background(), now, changed)
     to_ask = [x for x in clashes if len(x["fixes"]) > 1][:_ASK_AT_MOST]
     settled = [(x, x["fixes"][0]) for x in clashes if x not in to_ask]
     return lambda s: {**_settle(s, book.novel_id, settled, clashes), "ask": to_ask}

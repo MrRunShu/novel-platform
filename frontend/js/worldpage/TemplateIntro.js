@@ -6,7 +6,7 @@ import { BLUEPRINT, PAGE } from "./labels.js";
 
 // 一份模板的简介：先写和相近的有什么不同，再写世界、主角、力量、看点。预览和使用都在这里
 export default {
-  props: { template: { type: Object, required: true }, badge: { type: Object, default: null }, useText: { type: String, required: true }, inUse: Boolean, locked: Boolean },
+  props: { template: { type: Object, required: true }, badge: { type: Object, default: null }, useText: { type: String, required: true }, inUse: Boolean, chosen: Boolean, locked: Boolean },
   emits: ["preview", "use", "group"],
   setup(props) {
     const rows = computed(() => Object.entries(ABOUT).map(([key, name]) => ({ key, name, text: props.template.about[key] })).filter((r) => r.text));
@@ -21,7 +21,7 @@ export default {
     <div class="wt-io">{{ template.one }}</div>
     <div class="wt-ia"><span>{{ size }}</span>
       <button type="button" class="ui-b2" :disabled="busyRef" @click="$emit('preview')">{{ busyRef === 'preview:' + template.id ? PAGE.loading : TEMPLATES.preview }}</button>
-      <button v-if="!locked" type="button" class="ui-b1" :disabled="busyRef || inUse" @click="$emit('use')">{{ useText }}</button></div>
+      <button v-if="!locked" type="button" :class="chosen ? 'ui-b2' : 'ui-b1'" :title="chosen ? BLUEPRINT.unuseTip : null" :disabled="busyRef || inUse" @click="$emit('use')">{{ useText }}</button></div>
     <div class="wt-cap">{{ locked ? BLUEPRINT.lockedIntro : BLUEPRINT.introHint }}</div>
     <div v-if="rows.length" class="wt-about"><div v-for="r in rows" :key="r.key" :class="{ 'wt-diff': r.key === 'differs' }"><span>{{ r.name }}</span><span>{{ r.text }}</span></div></div>`,
 };

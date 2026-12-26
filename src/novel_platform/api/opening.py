@@ -134,9 +134,12 @@ def read_blueprint(svc: Service, novel_id: str) -> tuple[dict, dict, dict[str, s
     with novels.session(svc.root, novel_id) as s:
         main, mixed = novels.get_book(s, novel_id).world_template, build.mixed(s, novel_id)
         wishes = {side: list(map(shapes.requirement, author_notes.alive(s, kind))) for side, kind in _SIDES.items()}
-    shown = shapes.blueprint(now, main, mixed, library.templates(svc.root))
     used = svc.opening.template(novel_id)
-    shown["chosen"] = {k: used[k] for k in ("id", "name")} if used and not used["laid"] else None  # 选好了，还没写进书
+    chosen = used if used and not used["laid"] else None  # 选好了，还没写进书：这时的 mix 是他先挑好的
+    if chosen:
+        mixed = svc.opening.early_mix(novel_id)
+    shown = shapes.blueprint(now, main, mixed, library.templates(svc.root))
+    shown["chosen"] = {k: chosen[k] for k in ("id", "name")} if chosen else None
     return shown, wishes, shapes.clash_of(now["clashes"])
 
 
@@ -148,6 +151,12 @@ def _shown(svc: Service, novel_id: str, **more) -> dict:
 def use(novel_id: str, body: TemplateIn, svc: Svc):
     """用这一份开始。铺设定、问它自带的问题都由开书往下走，所以和开书返回同一种样子。已经有世界的用 replace。"""
     return shapes.opening(svc.opening.use(novel_id, body.id))
+
+
+@router.delete(_BOOK + "/blueprint/use")
+def unuse(novel_id: str, svc: Svc):
+    """选了一份、还没写进书，不要了。"""
+    return shapes.opening(svc.opening.unuse(novel_id))
 
 
 @router.get(_BOOK + "/blueprint/replace")

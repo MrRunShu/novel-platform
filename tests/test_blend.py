@@ -467,14 +467,6 @@ def test_blending_while_a_question_is_out_is_not_washed_away_by_the_answer(tmp_p
     assert [x["name"] for x in run.view().entries] == before
 
 
-def test_picking_a_kind_before_the_world_is_laid_settles_the_world_too(tmp_path):
-    run = Mixer(tmp_path, template=None)
-    run.do("use", "jp")
-    run.go("pick", "lord", [kinds.PLACE])
-    assert run.do("resume")["step"] == "twist"
-    assert {x["kind"] for x in run.view().entries} == {"地点"}
-
-
 def test_a_check_that_failed_after_a_pick_can_be_run_again(tmp_path):
     run = Mixer(tmp_path)
     run.ai.replies["world_check"] = "写坏了"
@@ -530,3 +522,60 @@ def test_a_failed_or_finished_plan_lets_him_start_another(tmp_path):
         run.blend.adopt(run.nid)
     assert run.go("drop")["plan"] is None
     assert run.plan()["state"] == "ready"
+
+
+# ---- 选了模板、还没写进书 ----
+
+
+def test_parts_picked_before_the_template_is_laid_are_used_when_it_is(tmp_path):
+    """右边的问题还没答，就先挑好几类：书先不动，答完一起写进去，对不上的照样查。"""
+    run = Mixer(tmp_path, template="")
+    run.do("use", "lord")
+    assert run.now["step"] == "branch"
+    now = run.blend.pick(run.nid, "road", [kinds.PLACE])
+    run.blend.pick(run.nid, "road", [build.POWERS])
+    assert now["change_id"] == "" and run.view().entries == [] and run.now["step"] == "branch", "问题接着等他答"
+    assert run.opening.early_mix(run.nid) == {kinds.PLACE: "road", build.POWERS: "road"}
+    with pytest.raises(InvalidInput):
+        run.blend.pick(run.nid, "road", ["没有这一类"])
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    road, lord = library.get(tmp_path, "road").choose(), library.get(tmp_path, "lord")
+    places = {x["name"] for x in run.view().entries if x["kind"] == "地点"}
+    assert {e.name for e in road.entries["地点"]} <= places
+    assert {x["name"] for x in run.view().systems} == {x["name"] for x in road.systems}
+    assert run.entry(lord.choose().entries["威胁"][0].name)["kind"] == "威胁"
+    with run.session() as s:
+        assert build.mixed(s, run.nid) == {kinds.PLACE: "road", build.POWERS: "road"}
+
+
+def test_an_early_pick_can_go_back_and_does_not_follow_another_template(tmp_path):
+    run = Mixer(tmp_path, template="")
+    run.do("use", "lord")
+    run.blend.pick(run.nid, "road", [kinds.PLACE])
+    run.blend.pick(run.nid, "lord", [kinds.PLACE])
+    assert run.opening.early_mix(run.nid) == {}, "换回主模板就等于没挑"
+    run.blend.pick(run.nid, "road", [kinds.PLACE])
+    run.do("use", "jp")
+    assert run.opening.early_mix(run.nid) == {}
+
+
+def test_a_template_chosen_by_mistake_can_be_taken_back(tmp_path):
+    run = Mixer(tmp_path, template="")
+    before = run.now
+    run.do("use", "lord")
+    run.blend.pick(run.nid, "road", [kinds.PLACE])
+    run.do("unuse")
+    assert {**run.now, "job": None} == before and before["fresh"] and run.opening.template(run.nid) is None
+    with pytest.raises(InvalidInput):
+        run.opening.unuse(run.nid)
+    run.do("use", "jp")
+    assert run.now["step"] == "branch" and run.opening.early_mix(run.nid) == {}
+
+
+def test_taking_the_template_back_asks_again_when_he_began_with_words(tmp_path):
+    run = Mixer(tmp_path, template="", world_match={"choice": "t:jp"})
+    run.do("start", "想写勇者")
+    if run.now["step"] == "base":
+        run.do("use", "jp")
+    run.do("unuse")
+    assert run.now["step"] == "base" and run.now["question"]

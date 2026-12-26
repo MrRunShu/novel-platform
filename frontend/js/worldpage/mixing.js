@@ -6,7 +6,7 @@ const TONES = 4; // 来源有几种颜色，见 templates.css
 // parts：[{ part, name, items, from: { id, name } }]，from.id 空 = AI 合写的；sources：用到的几份，主模板在最前，各带了哪几类
 export function mixingOf(book) {
   const { blueprint, kinds, systems } = book.world;
-  const main = { id: blueprint.main, name: blueprint.name };
+  const main = blueprint.chosen || { id: blueprint.main, name: blueprint.name }; // 选好了还没写进书的，也能先挑
   const cell = (part, name, items) => {
     const from = blueprint.mix[part] || main;
     return { part, name, items, from: { id: from.id, name: from.name || BLUEPRINT.byAi } };

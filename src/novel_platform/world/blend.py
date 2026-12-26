@@ -138,8 +138,11 @@ class Blending:
         return changes.undo(self.root, novel_id, done["change_id"], confirm=confirm)
 
     def pick(self, novel_id: str, template_id: str, kind_ids: list[str]) -> dict:
-        """这几类（种类的 id 或 POWERS）换成另一份模板的，马上就换；接着在后台查对不上的地方。返回里多一个 change_id。"""
+        """这几类（种类的 id 或 POWERS）换成另一份模板的，马上就换；接着在后台查对不上的地方。返回里多一个 change_id。
+        模板选好了还没写进书的，先记着，写的时候照着用，书没变，change_id 是空的。"""
         self.jobs.ensure_free(novel_id, novel_id)
+        if self.opening.mix_early(novel_id, template_id, kind_ids):
+            return {**self.look(novel_id), "change_id": ""}
         summary = f"换了几类「{library.get(self.root, template_id).name}」的设定"
         with changes.recording(self.root, novel_id, who="ai", summary=summary) as change:
             refs = build.mix(self.root, novel_id, template_id, kind_ids)

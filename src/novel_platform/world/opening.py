@@ -17,7 +17,7 @@ from novel_platform import asking
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job, Jobs
 from novel_platform.llm.models import Task
-from novel_platform.storage import author_notes, book_style, changes, forms, novels, opening_steps
+from novel_platform.storage import author_notes, book_style, changes, forms, kinds, novels, opening_steps
 from novel_platform.storage.models import Book as BookRow
 from novel_platform.storage.models import Character, Entry
 from novel_platform.world import build, hero, library, sheet, steps
@@ -73,6 +73,10 @@ class Opening:
         return (
             {"id": template_id, "name": name, "why": base.get("why", ""), "laid": template_id == main} if name else None
         )
+
+    def early_mix(self, novel_id: str) -> dict[str, str]:
+        """选了模板、还没写进书时，他先挑好的几类，见 steps.early_mix。"""
+        return steps.early_mix(self._read(novel_id)[0])
 
     # ---- 作者做的 ----
 
@@ -156,6 +160,39 @@ class Opening:
             opening_steps.clear(s, STEPS)
             self._settle_base(s, f"t:{template.id}", template.name)
         return self.resume(novel_id)
+
+    def unuse(self, novel_id: str) -> dict:
+        """选了模板、还没写进书，他说不要了：回到没选的样子。开头打字说过想写什么的，重新问写哪一种。"""
+        self.jobs.ensure_free(novel_id, novel_id)
+        used = self.template(novel_id)
+        if not used or used["laid"]:
+            raise InvalidInput("现在没有可以取消的模板")
+        with novels.session(self.root, novel_id) as s:
+            sheet.refuse_if_written(s)
+            opening_steps.clear(s, (*STEPS, steps.EARLY_MIX))
+            if author_notes.alive(s, author_notes.FIRST):
+                self._ask_base(s, "")
+            else:
+                opening_steps.clear(s, (_MANNER,))
+        return self.look(novel_id)
+
+    def mix_early(self, novel_id: str, template_id: str, kind_ids: list[str]) -> bool:
+        """模板选好了、还没写进书，他先挑了几类用别的模板的：记下来，铺的时候照着用。已经写进书的什么都不做，返回 False。"""
+        used = self.template(novel_id)
+        if not used or used["laid"]:
+            return False
+        other = library.get(self.root, template_id)
+        with novels.session(self.root, novel_id) as s:
+            sheet.refuse_if_written(s)
+            names = {k["id"]: k["name"] for k in kinds.list_kinds(s)} | {build.POWERS: ""}
+            if any(
+                x not in names or not (other.entries.get(names[x]) if names[x] else other.systems) for x in kind_ids
+            ):
+                raise InvalidInput(f"「{other.name}」里没有这几类")
+            parts = steps.early_mix(self._progress(s)[0]) | dict.fromkeys(kind_ids, template_id)
+            parts = {part: i for part, i in parts.items() if i != used["id"]}
+            opening_steps.put(s, steps.EARLY_MIX, {"main": used["id"], "parts": parts})
+        return True
 
     def replace(self, novel_id: str, template_id: str) -> dict:
         """整份换成另一份模板，算一次改动。先给作者看 build.would_replace：会拿走什么、留下什么，他点了再调。

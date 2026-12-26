@@ -650,11 +650,30 @@ def test_a_template_chosen_but_not_laid_yet_counts_as_the_main_one(show):
     s.page.evaluate("__world.state.world.blueprint.chosen = { id: 't-sea', name: '群岛渡口' }")
     s.click(".wp-tab", "融合")
     assert "群岛渡口" in s.text(".wt-main") and "已选" in s.text(".wt-main")
-    assert "答完右边的问题，「群岛渡口」就写进书里" in s.text(".wt-note") and s(".wt-note button").count() == 0
+    assert s(".wp-libh", "现在就能挑").count() == 1 and s(".wt-slot").count() == 10
+    s.click("[data-card='mix:places']")
+    s(".wt-pick .wt-chip", "经营").click()
+    s(".wt-pick .wt-opt", "山谷领主").click()
+    s(".wt-pick").wait_for(state="detached")
+    assert '请求 mixPart ["places","t-lord"]' in s.log() and "山谷领主" in s.text("[data-card='mix:places']")
+    assert "群岛渡口" in s.text("[data-card='mix:threats']") and "条：" in s.text("[data-card='mix:threats']")
     s.clean("融合_选了还没写进来")
     s(SAY).fill("只有一座岛还亮着灯")
     s.click(".wt-card .ui-ai")
     assert "t-sea" in s.log()
+
+
+def test_a_chosen_template_can_be_taken_back(show):
+    """点错了模板，还没写进书：能取消，回到没选的样子。"""
+    s = show("world-empty")
+    s.page.evaluate("__world.state.world.blueprint.chosen = { id: 't-sea', name: '群岛渡口' }")
+    s.click(TEMPLATE_ROW.format("t-sea"))
+    row = s("[data-card='template:t-sea']")
+    assert "已选" in row.inner_text() and s(".wt-ia .ui-b2", "取消选择").count() == 1
+    s.clean("模板库_已选可以取消")
+    row.locator(".ui-lk", has_text="取消选择").click()
+    row.locator(".ui-lk", has_text="使用").wait_for()
+    assert "请求 unuseTemplate" in s.log() and "已选" not in row.inner_text()
 
 
 def test_requirements_offer_no_reference_while_there_is_nothing_to_refer_to(show):

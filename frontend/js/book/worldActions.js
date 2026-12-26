@@ -37,6 +37,8 @@ export function worldActions(book, undoBlend) {
     removeRequirement: remove("/requirements"),
     // 还没有世界的书从这份开始，自带的问题接着在右边问；已经有了是整份换
     applyTemplate: (id) => change("POST", hasWorld(book.world.data) ? "/blueprint/replace" : "/blueprint/use", { id }),
+    // 选了还没写进书的，不要了
+    unuseTemplate: () => change("DELETE", "/blueprint/use"),
     // 换之前先说清：会拿走什么、留下什么
     wouldReplace: (id) => get(`/blueprint/replace?id=${id}`),
     saveTemplate: post("/blueprint/save"),
