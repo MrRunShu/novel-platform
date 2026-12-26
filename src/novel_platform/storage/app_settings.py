@@ -165,6 +165,10 @@ class SettingsStore:
         self._keys = keys
         self._depth = 0  # 同一个线程里嵌套拿锁的层数，由 _lock 保护
 
+    def beside(self, name: str) -> Path:
+        """和设置放在一起的另一个文件。"""
+        return self._path.with_name(name)
+
     def read(self) -> AppSettings:
         """没有文件是全空的设置；文件坏了要报出来，当成没设置的话下一次写入会把用户的设置盖掉。"""
         if not self._path.parent.exists():  # 还没存过：不为了读去建文件夹和锁文件

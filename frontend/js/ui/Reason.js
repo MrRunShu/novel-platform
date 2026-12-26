@@ -6,5 +6,5 @@ import { COMMON } from "../labels/base.js";
 export default {
   props: { text: { type: String, required: true } },
   setup: () => ({ openSettings: inject("openSettings", null), COMMON }),
-  template: `{{ text }}<button v-if="openSettings && text.includes('「设置」')" type="button" class="ui-fix" @click.stop.prevent="openSettings">{{ COMMON.toSettings }}</button>`,
+  template: `{{ text }}<button v-if="openSettings && text.includes('「设置」')" type="button" class="ui-fix" @click.stop.prevent="openSettings('providers')">{{ COMMON.toSettings }}</button>`,
 };

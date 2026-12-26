@@ -44,6 +44,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.app_settings import SettingsStore
+from novel_platform.storage.model_lists import Listed
 
 this_copy.check()
 
@@ -406,7 +407,8 @@ def _demo_models(key: str, url: str):
     """假服务商：密钥以 demo 开头才认；还多列一个没有内置的模型。"""
     if not key.startswith("demo"):
         raise PermissionError(f"API key not valid: {key}")
-    return [("示例模型", 128_000), ("另一个模型", None)]
+    own = Listed("备用模型") if "spare" in url else Listed("示例模型", 128_000)
+    return [own, Listed("另一个模型")]
 
 
 _DEMO = Interface("langchain-core", "langchain_core", lambda *_: ScriptedChat(responses=[""]), _demo_models)

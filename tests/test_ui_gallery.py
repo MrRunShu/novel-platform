@@ -273,8 +273,19 @@ def test_settings_actions_report_what_was_chosen(gallery):
     page = gallery.page
     page.locator("[data-open='settings-full-providers']").click()
     dialog = page.locator("dialog[open]")
+    # 先是一张单子：连好的写有几个模型，不提供了的不算
+    row = dialog.locator(".st-prov--row", has_text="DeepSeek")
+    assert row.inner_text().split() == ["DeepSeek", "2", "个模型", "›"]
+    row.click()
+    back = dialog.locator(".st-back")
+    assert back.inner_text() == "‹ 全部服务商" and 'refresh "deepseek"' in gallery.log()
+    gone = dialog.locator(".st-model--gone")
+    assert "服务商已不提供" in gone.inner_text() and gone.locator(".st-model__pick").is_disabled()
+    gallery.shot("服务商_一家")
+    back.click()
     # 模型很多的一家：出搜索，几个词都要对上；点一个设为默认
     dialog.locator(".st-prov", has_text="OpenRouter").click()
+    gallery.shot("服务商_模型很多")
     assert dialog.locator(".st-model").count() == 60
     assert dialog.locator(".st-models__more").inner_text() == "其余 48 个，请搜索"
     dialog.locator(".st-search input").fill("meta 7")
@@ -286,6 +297,7 @@ def test_settings_actions_report_what_was_chosen(gallery):
     assert dialog.locator(".st-models__add").inner_text() == "未找到，添加自定义模型「没有这个模型」"
 
     # 没连上的一家：填了密钥才能验证；验证失败后填的字还在
+    back.click()
     dialog.locator(".st-prov", has_text="Kimi").click()
     verify = dialog.locator(".st-key .ui-b1")
     assert verify.is_disabled()
@@ -297,6 +309,7 @@ def test_settings_actions_report_what_was_chosen(gallery):
     assert key.input_value() == "demo-not-a-real-key"
     assert "demo-not-a-real-key" not in gallery.log()
     # 这条报错是 Kimi 的：换去看别家，不能显示在别家名下
+    back.click()
     dialog.locator(".st-prov", has_text="智谱").click()
     assert dialog.locator(".st-err").count() == 0
     # 连上了：输入框收起；点「更换」再打开，上次的密钥不在里面；取消也清空
@@ -311,6 +324,7 @@ def test_settings_actions_report_what_was_chosen(gallery):
     dialog.locator(".st-key .ui-lk", has_text="更换").click()
     assert dialog.locator(".st-key input").input_value() == ""
     dialog.locator(".st-key .ui-b2", has_text="取消").click()
+    back.click()
 
     # 模型分配：给「剧情推演」单独指定；下拉在窗口里开得下
     dialog.locator(".ui-seg__opt", has_text="模型分配").click()
@@ -414,11 +428,13 @@ def test_model_menu_is_grouped_by_provider_and_works_from_the_keyboard(gallery):
         "(e) => { const r = document.createRange(); r.selectNodeContents(e.lastChild); return r.getBoundingClientRect().left; }"
     )
     assert abs(name - word) < 1.5
-    # 一百多项：在窗口里滚，往下按到哪里都看得见
+    assert menu.locator(".ui-sel__opt").count() == 1 + 2 + 2 + 12 + 2 + 1  # 每家最多 12 个
+    assert menu.locator(".ui-sel__opt").last.inner_text().strip() == "更多模型 ›"
+    # 单子比框高：在窗口里滚，往下按到哪里都看得见
     assert inside(menu.bounding_box(), dialog.bounding_box())
     assert menu.evaluate("(e) => e.scrollHeight > e.clientHeight")
     button.focus()
-    for _ in range(30):
+    for _ in range(14):
         page.keyboard.press("ArrowDown")
     page.wait_for_timeout(200)
     active = menu.locator(".ui-sel__opt--active")
@@ -427,6 +443,12 @@ def test_model_menu_is_grouped_by_provider_and_works_from_the_keyboard(gallery):
     page.keyboard.press("Enter")
     assert menu.count() == 0
     assert f'assign {{"task":"world","provider":"openrouter","model":"{picked}","effort":""}}' in gallery.log()
+    # 选「更多模型」不改分配，是去服务商那一页
+    button.click()
+    menu.locator(".ui-sel__opt").last.click()
+    dialog.locator(".st-prov").first.wait_for()
+    assert gallery.log().count("assign") == 1
+    dialog.locator(".ui-seg__opt", has_text="模型分配").click()
     # 太长截断的，悬停看得到全名
     button.click()
     long = "my-finetune-with-a-very-long-model-name-v2"
@@ -453,7 +475,7 @@ def test_chat_status_bar_menus(gallery):
     bar.scroll_into_view_if_needed()
     bar.locator(".ctb__btn").first.click()
     options = bar.locator(".ctb__pop .ctb__opt")
-    assert options.count() == 7  # 最多 6 个模型，加「更多模型」
+    assert options.count() == 2 + 2 + 12 + 2 + 1  # 每家最多 12 个，不提供了的不列，最后是「更多模型」
     on = bar.locator(".ctb__opt--on")
     assert on.inner_text().startswith("gemini-3.6-pro") and on.locator(".pv--google").count() == 1
     assert not options.first.inner_text().startswith("gemini-3.6-pro")  # 现在用的留在原位，不跳到最前
@@ -851,7 +873,7 @@ def test_provider_icons_and_broken_book_row(gallery):
     page = gallery.page
     broken = page.locator(".ui-broken")
     assert "打不开" in broken.inner_text() and "第 22 版" in broken.inner_text()
-    page.locator("[data-open='settings-full-providers']").click()
+    page.locator("[data-open='settings-none-providers']").click()
     dialog = page.locator("dialog[open]")
     icons = dialog.locator(".st-prov .pv").evaluate_all(
         "(els) => els.map((e) => { const s = getComputedStyle(e); return [e.textContent, s.maskImage, s.backgroundColor, s.color]; })"

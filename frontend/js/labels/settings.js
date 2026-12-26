@@ -2,13 +2,17 @@
 
 export const SETTINGS = {
   title: "设置",
-  tabs: { providers: "服务商", tasks: "模型分配", storage: "存储" },
+  groups: { ai: "AI 模型", storage: "存储" }, // 左边的分类
+  pages: { tasks: "模型分配", providers: "服务商" },
+  allProviders: "‹ 全部服务商",
 };
 
 export const PROVIDER = {
   // 服务商名字后面那句说明；表里没有的就不写
   note: { openrouter: "聚合多家服务商的模型", local: "Ollama 等，无需 API 密钥", custom: "兼容 OpenAI 接口" },
   connected: "已连接",
+  addProvider: "添加服务商",
+  count: (n) => `${n} 个模型 ›`,
   url: "API 地址",
   key: "API 密钥",
   keyPlaceholder: "请输入 API 密钥",
@@ -23,6 +27,8 @@ export const PROVIDER = {
   removeAsk: (name) => `移除后将无法使用 ${name} 的模型，已写好的内容不受影响。`,
   needPackage: (name) => `需要安装 ${name}，安装后才能连接。`,
   models: "模型",
+  refreshing: "正在更新",
+  gone: "服务商已不提供",
   search: "搜索模型",
   isDefault: "默认",
   rest: (n) => `其余 ${n} 个，请搜索`,
@@ -42,6 +48,7 @@ export const TASKS = {
   defaultNote: "未单独指定的任务使用此模型",
   none: "尚未选择",
   useDefault: "使用默认模型",
+  more: "更多模型 ›",
   rows: [
     { id: "chat", name: "对话", note: "问答，按要求修改内容" },
     { id: "world", name: "世界观", note: "生成设定和人物，检查冲突" },
@@ -94,7 +101,6 @@ export const STORAGE = {
 export const CHATBAR = {
   model: "对话使用的模型",
   noModel: "未连接模型",
-  more: "更多模型 ›",
   effort: (label) => `思考强度：${label}`,
   usage: "上下文用量",
   used: (text) => `已用约 ${text}`,

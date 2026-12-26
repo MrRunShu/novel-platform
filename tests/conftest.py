@@ -20,7 +20,6 @@ from pydantic import Field
 from sqlalchemy import select
 from ui_kit import ui_site  # noqa: F401  五份浏览器检查共用的浏览器
 
-from novel_platform import app
 from novel_platform.chat import memory
 from novel_platform.chat.page import parse
 from novel_platform.chat.tools import build_tools
@@ -56,9 +55,8 @@ def tale(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _own_settings_and_keys(monkeypatch, tmp_path_factory):
-    """设置指到临时目录，系统钥匙串一碰就失败：测试绝不能碰用户的那一份。启动时后台的预热也不跑：它会动环境变量，影响后面的测试。"""
+    """设置指到临时目录，系统钥匙串一碰就失败：测试绝不能碰用户的那一份。"""
     monkeypatch.setenv("SETTINGS_DIR", str(tmp_path_factory.mktemp("settings")))
-    monkeypatch.setattr(app, "_warm_up", lambda models: None)
     keyring.set_keyring(OffLimits())
     OffLimits.touched.clear()
     yield

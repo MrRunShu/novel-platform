@@ -9,7 +9,7 @@ import os
 import signal
 import threading
 from collections.abc import Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -127,12 +127,6 @@ def _default_model(models: Models) -> str:
         return str(exc)
 
 
-def _warm_up(models: Models) -> None:
-    """先在后台把各家的包导入、模型资料查好（要几秒），免得第一次打开页面时等。"""
-    with suppress(errors.InvalidInput):  # 设置文件坏了，打开页面时会说
-        models.overview()
-
-
 def _start(s: Settings) -> tuple[Service, BookPlace]:
     trace.redact_logs()
     store = SettingsStore(s.settings_file, KeyringStore())
@@ -142,7 +136,6 @@ def _start(s: Settings) -> tuple[Service, BookPlace]:
         models.install_skill_search()
     except errors.InvalidInput:  # 设置文件坏了，或钥匙串用不了：检索不可用，写作照常
         _log.warning("读不了设置或密钥，技巧检索没装上", exc_info=True)
-    threading.Thread(target=_warm_up, args=(models,), daemon=True).start()
     root, place = locate(s, store)
     return Service(root, models), place
 

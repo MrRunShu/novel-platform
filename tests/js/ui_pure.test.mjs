@@ -1,7 +1,7 @@
 // 界面底座里不碰页面的几个纯函数：线色、设置数据里选模型。node --test 直接跑。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allModels, compactPercent, effortOf, modelKey, ownModel, parseKey, searchModels, shortTokens, usedPercent } from "../../frontend/js/settings/modelOptions.js";
+import { menuModels, compactPercent, effortOf, modelKey, ownModel, parseKey, searchModels, shortTokens, usedPercent } from "../../frontend/js/settings/modelOptions.js";
 import { bookCover, bookInitial } from "../../frontend/js/shell/bookCover.js";
 import { LINE_COLORS, NO_LINE_INK, lineInk, nextLineColor } from "../../frontend/js/ui/linePalette.js";
 
@@ -53,7 +53,19 @@ const settings = {
 };
 
 test("能选的模型：只有连上了、包也装了的服务商的", () => {
-  assert.deepEqual(allModels(settings).map((m) => [m.provider, m.model, m.providerLabel]), [["a", "a/one", "A"], ["a", "a:two", "A"], ["d", "d1", "D"]]);
+  assert.deepEqual(menuModels(settings, "").map((m) => [m.provider, m.model, m.providerLabel]), [["a", "a/one", "A"], ["a", "a:two", "A"], ["d", "d1", "D"]]);
+});
+
+test("下拉每家最多 12 个：正在用的、收藏的、手动加的、内置的先占，先后不变；不提供了的只在正选着它时列", () => {
+  const listed = Array.from({ length: 300 }, (_, i) => ({ name: "m" + i }));
+  listed[250].in_use = true;
+  listed[200].own = true;
+  const models = [{ name: "in", built_in: true }, { name: "old", built_in: true, gone: true }, ...listed];
+  const many = { providers: [provider("a", { favorites: ["m299"], models })] };
+  const names = (current) => menuModels(many, current).map((m) => m.model);
+  assert.deepEqual(names(""), ["m299", "in", "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m200", "m250"]);
+  assert.ok(names(modelKey("a", "old")).includes("old"));
+  assert.equal(names(modelKey("a", "old")).length, 12);
 });
 
 test("思考强度那一格：写实际用的那一档；认不出的服务商、模型没有的那一档都不算单独设过", () => {
@@ -66,6 +78,7 @@ test("思考强度那一格：写实际用的那一档；认不出的服务商�
   assert.deepEqual(short(at({ provider: "a", model: "a/one" }, { ...using, effort: "" })), ["自动", "", false, false, "自动"]);
   assert.deepEqual(short(at({ provider: "以后才有的", model: "m" })), ["低", "", false, true, "跟随默认"]);
   assert.deepEqual(short(at({ provider: "a", model: "a/one" }, { effort: "", efforts: [] })), ["不支持", "", false, false, undefined]);
+  assert.equal(at({ provider: "a", model: "a/one" }, { effort: "", efforts: null }).text, "—"); // 还没查过，不能说「不支持」
   assert.deepEqual(short(at({}, { effort: "", efforts: [] })), ["—", "", false, true, undefined]);
   assert.deepEqual(ownModel({ ...settings, tasks: { chat: { chosen: { provider: "以后才有的", model: "m" } } } }, "chat"), { provider: "", model: "" });
 });

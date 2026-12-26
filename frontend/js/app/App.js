@@ -51,14 +51,20 @@ export default {
         closeNew();
         router.push(`/n/${id}/world`);
       });
-    provide("openSettings", () => (open.value = "settings"));
+    // 直接开哪一页、哪一家；都不给就由设置窗口定
+    const startAt = ref({});
+    provide("openSettings", (page = "", provider = "") => {
+      startAt.value = { page, provider };
+      open.value = "settings";
+    });
     provide("newBook", () => (open.value = "new-book"));
     const names = computed(() => (books.data || []).map((b) => b.name).filter(Boolean));
-    return { route, notice, open, draft, busy, error, names, create, closeNew, isDirty, settings, doing, settingsEvents, storage, change, storageEvents, closeSettings, CREATE };
+    return { route, notice, open, startAt, draft, busy, error, names, create, closeNew, isDirty, settings, doing, settingsEvents, storage, change, storageEvents, closeSettings, CREATE };
   },
   template: `
     <RouterView v-slot="{ Component }"><component :is="Component" :key="route.params.book || ''" /></RouterView>
-    <SettingsDialog v-if="open === 'settings'" :settings="settings.data" :storage="storage.data" :change="change" :failed="settings.error || storage.error" :busy="doing.busy" :outcome="doing.outcome"
+    <SettingsDialog v-if="open === 'settings'" :settings="settings.data" :storage="storage.data" :change="change" :failed="settings.error || storage.error" :busy="doing.busy" :outcome="doing.outcome" :refreshing="doing.refreshing"
+                    :start-page="startAt.page" :start-provider="startAt.provider"
                     v-on="{ ...settingsEvents, ...storageEvents }" @close="closeSettings" @reload="settings.load(), storage.load()" />
     <Dialog v-if="open === 'new-book'" :title="CREATE.book.title" :dirty="isDirty(draft)" @close="closeNew">
       <CreateForm v-model="draft" kind="book" :names="names" :busy="!!busy" :error="error" @submit="create" @cancel="closeNew" /></Dialog>

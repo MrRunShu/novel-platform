@@ -18,8 +18,9 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import SecretStr
 
 from novel_platform.errors import InvalidInput
+from novel_platform.storage.model_lists import Listed
 
-EFFORTS = ("low", "medium", "high")  # 资料里的档位只取这三档；多出来的（minimal、xhigh…）不给选
+EFFORTS = ("low", "medium", "high")  # 资料里、服务商清单里的档位只取这三档；多出来的（minimal、xhigh…）不给选
 _NO_KEY = SecretStr("not-needed")
 _log = logging.getLogger(__name__)
 _LIMITS = {"timeout": 180, "max_retries": 1}
@@ -31,9 +32,6 @@ _ENV_PREFIXES = ("OPENAI_", "ANTHROPIC_", "DEEPSEEK_", "GOOGLE_", "GEMINI_")
 _env_lock = threading.Lock()
 # LangChain 的资料里，OpenAI 这两档写的是上下文总长；官方写明最多能输入的是后面的数（2026-12-25 核实）
 _INPUT_OF_TOTAL = {1_050_000: 922_000, 400_000: 272_000}
-
-
-Listed = tuple[str, int | None]  # 服务商列出来的一个模型：名字、最多能输入多少 token（没说是 None）
 
 
 class NotAModelService(Exception):
@@ -78,7 +76,7 @@ def _provider_env_hidden() -> Iterator[None]:
 @dataclass(frozen=True)
 class ModelFacts:
     context: int | None  # 最多能输入多少 token；None 是不知道
-    efforts: tuple[str, ...] = ()  # 能选的思考强度；空是不能选
+    efforts: tuple[str, ...] | None = ()  # 能选的思考强度；空是不能选，None 是还没查
 
 
 @dataclass(frozen=True)
@@ -89,6 +87,7 @@ class Provider:
     default_url: str  # 空是没有默认地址，要用户填
     models: tuple[tuple[str, ModelFacts], ...] = ()
     needs_key: bool = True
+    not_chat: tuple[str, ...] = ()  # 这家的清单里，名字带这些词的也不能聊天写字；通用的见 model_filter
 
     @property
     def missing_package(self) -> str:
@@ -96,8 +95,7 @@ class Provider:
         return "" if find_spec(self.interface.module) else self.interface.package
 
     def build(self, model: str, key: SecretStr | None, base_url: str = "", effort: str = "") -> BaseChatModel:
-        """建模型对象，不联网。没装包时抛 ImportError；思考强度模型不支持就不传，免得服务商拒绝整个请求。"""
-        effort = effort if effort in self.facts(model).efforts else ""
+        """建模型对象，不联网。没装包时抛 ImportError。effort 要是模型支持的，不支持的服务商会拒绝整个请求。"""
         return self.interface.build(model, key or _NO_KEY, self._address(base_url), effort)
 
     def list_models(self, key: SecretStr | None, base_url: str = "") -> list[Listed]:
@@ -209,9 +207,26 @@ def _ask_list(url: str, headers: dict[str, str], field: str, name: str) -> list[
     raise NotAModelService(url)
 
 
+def _size(tokens: object) -> int | None:
+    return tokens if isinstance(tokens, int) and tokens > 0 else None
+
+
+def _part(item: dict, name: str) -> dict:
+    """一项里的一小块；没有、是空的、不是一块都当空的：兼容 OpenAI 接口的服务各写各的。"""
+    part = item.get(name)
+    return part if isinstance(part, dict) else {}
+
+
 def _list_openai(key: str, url: str) -> list[Listed]:
+    """OpenAI 自己只给名字；Kimi、OpenRouter 还给长度，OpenRouter 还给输出类型和思考强度。"""
+
+    def one(m: dict) -> Listed:
+        levels = _part(m, "reasoning").get("supported_efforts")
+        efforts = tuple(e for e in EFFORTS if e in levels) if isinstance(levels, list) else None
+        return Listed(m["id"], _size(m.get("context_length")), efforts)
+
     items = _ask_list(f"{url}/models", {"Authorization": f"Bearer {key}"}, "data", "id")
-    return [(m["id"], m.get("context_length")) for m in items]
+    return [one(m) for m in items if "text" in (_part(m, "architecture").get("output_modalities") or ["text"])]
 
 
 def _list_openrouter(key: str, url: str) -> list[Listed]:
@@ -222,14 +237,20 @@ def _list_openrouter(key: str, url: str) -> list[Listed]:
 
 def _list_anthropic(key: str, url: str) -> list[Listed]:
     headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+
+    def one(m: dict) -> Listed:
+        levels = _part(_part(m, "capabilities"), "effort")
+        efforts = tuple(e for e in EFFORTS if _part(levels, e).get("supported")) if levels else None
+        return Listed(m["id"], _size(m.get("max_input_tokens")), efforts)
+
     items = _ask_list(f"{url}/v1/models?limit=1000", headers, "data", "id")
-    return [(m["id"], m.get("max_input_tokens")) for m in items]
+    return [one(m) for m in items if m.get("lifecycle") != "retired"]  # 停用的也还列着，但已经不能用
 
 
 def _list_google(key: str, url: str) -> list[Listed]:
     items = _ask_list(f"{url}/v1beta/models?pageSize=1000", {"x-goog-api-key": key}, "models", "name")
     chat = [m for m in items if "generateContent" in m.get("supportedGenerationMethods", [])]
-    return [(m["name"].removeprefix("models/"), m.get("inputTokenLimit")) for m in chat]
+    return [Listed(m["name"].removeprefix("models/"), _size(m.get("inputTokenLimit"))) for m in chat]
 
 
 _DEEPSEEK = Interface("langchain-deepseek", "langchain_deepseek", _make_deepseek, _list_openai)
@@ -275,6 +296,7 @@ PROVIDERS: tuple[Provider, ...] = (
             ("gpt-5.6", _IN_PACKAGE),
             ("gpt-5.4-mini", _IN_PACKAGE),
         ),
+        not_chat=("babbage", "davinci", "gpt-3.5-turbo-instruct"),
     ),
     Provider(
         "google",
@@ -286,6 +308,7 @@ PROVIDERS: tuple[Provider, ...] = (
             ("gemini-3.1-pro-preview", _IN_PACKAGE),
             ("gemini-3.5-flash-lite", _IN_PACKAGE),
         ),
+        not_chat=("live", "lyria"),
     ),
     Provider(
         "qwen",
@@ -297,6 +320,7 @@ PROVIDERS: tuple[Provider, ...] = (
             ("qwen-flash", ModelFacts(1_000_000)),
             ("qwen4-max", ModelFacts(1_000_000)),
         ),
+        not_chat=("wan", "wanx", "cosyvoice", "paraformer", "sambert"),
     ),
     Provider(
         "kimi", "Kimi", _OPENAI, "https://api.moonshot.cn/v1", (("kimi-k3.1-pro", _KIMI_K3), ("kimi-k3", _KIMI_K3))
@@ -307,6 +331,7 @@ PROVIDERS: tuple[Provider, ...] = (
         _OPENAI,
         "https://open.bigmodel.cn/api/paas/v4",
         (("glm-4.7", ModelFacts(200_000)), ("glm-4.6", ModelFacts(200_000))),
+        not_chat=("cogview", "cogvideox"),
     ),
     Provider(
         "openrouter",

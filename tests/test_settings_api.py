@@ -20,6 +20,7 @@ from novel_platform.planning import chapters
 from novel_platform.service import Service
 from novel_platform.storage import chapterstore, chat_sessions, novels
 from novel_platform.storage.app_settings import SettingsStore
+from novel_platform.storage.model_lists import Listed
 
 KEY = "good-key-1234567890-wxyz"
 BAD = "bad-key-0987654321-abcd"
@@ -59,12 +60,14 @@ class World:
 
     @staticmethod
     def _list(key, url):
-        return _refuse(key) if key.startswith("bad") else [("chat", 100_000), ("新出的", None)]
+        return _refuse(key) if key.startswith("bad") else [Listed("chat", 100_000), Listed("新出的")]
 
     def put(self, path: str, body: dict, status: int = 200) -> dict:
         answer = self.http.put(URL + path, json=body)
         assert answer.status_code == status, answer.text
-        return answer.json()
+        if status != 200:
+            return answer.json()
+        return answer.json() | self.http.post(URL + "/look-up").json()  # 页面也是接着就去查资料
 
 
 @pytest.fixture
@@ -164,12 +167,11 @@ def test_nothing_connected_then_connected_without_a_restart(world):
 
 def test_every_setting_can_be_changed_and_undone(world):
     world.put("/providers/fake", {"key": KEY})
-    assert world.http.get(URL + "/providers/fake/models").json()["models"] == [
-        {"name": "chat", "context": 100_000},
-        {"name": "新出的", "context": None},
-    ]
+    refreshed = world.http.post(URL + "/providers/fake/models/refresh").json()
+    assert refreshed["providers"][0]["models"][-1]["name"] == "新出的"
     view = world.put("/providers/fake/models", {"name": "org/新出的", "context": 8_000})
-    assert view["providers"][0]["models"][-1] == {"name": "org/新出的", "own": True, "context": 8_000, "efforts": []}
+    [added] = [m for m in view["providers"][0]["models"] if m["name"] == "org/新出的"]
+    assert (added["own"], added["context"], added["efforts"]) == (True, 8_000, [])
     view = world.put("/default", {"provider": "fake", "model": "org/新出的"})
     assert view["default"]["using"]["context"] == 8_000
     view = world.put("/default", {"provider": "fake", "model": "chat", "effort": "low"})

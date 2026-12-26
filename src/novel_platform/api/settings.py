@@ -51,6 +51,13 @@ def get_settings(models: ModelsDep):
     return models.overview()
 
 
+@router.post("/look-up")
+def look_up(models: ModelsDep):
+    """查好标着 unchecked 的模型资料。要加载那几家的库，可能要几秒：页面在后台调。"""
+    models.look_up()
+    return models.overview()
+
+
 @router.put("/providers/{provider}")
 def connect(provider: str, body: ConnectIn, models: ModelsDep):
     """联网验证密钥，能用才存。verified 为假：这家不提供模型列表，没法验证，已经照样存下。"""
@@ -64,11 +71,11 @@ def disconnect(provider: str, models: ModelsDep):
     return models.overview()
 
 
-@router.get("/providers/{provider}/models")
-def list_available(provider: str, models: ModelsDep):
-    """联网问这家有哪些模型。models 是 null：这家不提供列表。"""
-    listed = models.available(provider)
-    return {"models": None if listed is None else [{"name": name, "context": context} for name, context in listed]}
+@router.post("/providers/{provider}/models/refresh")
+def refresh_models(provider: str, models: ModelsDep):
+    """联网问这家现在有哪些模型。刚问过、问不到都照常返回，清单还是上次的。"""
+    models.refresh(provider)
+    return models.overview()
 
 
 @router.put("/providers/{provider}/models")
