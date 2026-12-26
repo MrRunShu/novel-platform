@@ -30,6 +30,6 @@ export default {
         <span class="wp-pname" :title="person.name">{{ person.name }}</span><span class="wp-pone">{{ book.plain(person.one) }}</span>
         <span v-if="best" class="wp-pst"><span class="wp-ref wp-still"><span class="wp-c1">{{ best.head }}</span><span class="wp-c2">{{ best.name }}</span></span></span>
         <span class="wp-wm" aria-hidden="true" :data-mark="person.name[0]"></span></button>
-      <SmallDecide v-if="pending" class="wp-pacts" :target="self" />
+      <SmallDecide v-if="pending" class="wp-pacts" :target="self" :revised="person.revised" />
     </div>`,
 };

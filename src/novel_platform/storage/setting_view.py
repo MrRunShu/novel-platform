@@ -215,6 +215,7 @@ class _Reading:
         if row.state and self.who in (AUTHOR, PLAN):
             out["pending"] = True
         if self.who == AUTHOR:
+            out["revised"] = bool(row.state) and row.prev is not None  # 原来就有、AI 改过的：不要的话退回原样
             return out | self._for_author(row)
         return out | self._proposed(row.id, lambda c: (shape[c.field].title, self._said(c)))
 

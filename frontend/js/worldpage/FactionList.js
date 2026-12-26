@@ -56,14 +56,14 @@ export default {
           <span class="wp-crest" aria-hidden="true">{{ r.entry ? r.name[0] : '' }}</span>
           <span class="wp-facmid">
             <span class="wp-facn"><button type="button" class="wp-facbtn ui-one" :title="r.name" :aria-expanded="opened.has(r.key)" @click.stop="$emit('toggle', r.key)">{{ r.name }}</button>
-              <span v-if="r.pending" class="wp-byai">{{ PAGE.aiPending }}</span>
+              <span v-if="r.pending" class="wp-byai">{{ r.entry.revised ? PAGE.aiRevised : PAGE.aiPending }}</span>
               <template v-for="(t, i) in r.tags" :key="i">
                 <button v-if="t.ref" type="button" class="wp-ftag wp-rel" :disabled="t.ref.gone" @click.stop="openRef(t.ref.ref, $event)"><i>{{ t.text }}</i><b>{{ t.ref.name }}</b></button>
                 <span v-else class="wp-ftag"><i>{{ t.text }}</i></span></template></span>
             <span class="wp-faco" :title="r.one">{{ r.one }}</span></span>
           <span class="wp-minis" aria-hidden="true"><template v-if="!opened.has(r.key)"><i v-for="p in r.faces" :key="p.id" :class="p.pending ? 'wp-yl' : 'wp-' + p.tier">{{ p.name[0] }}</i></template></span>
           <span class="ui-pm">{{ PAGE.people(r.members.all.length) }}</span><span class="wp-chv" :class="{ 'wp-up': opened.has(r.key) }"><Glyph name="down" :size="14" /></span>
-          <SmallDecide v-if="r.pending" class="wp-facacts" :target="refOf('entry', r.entry.id)" @click.stop />
+          <SmallDecide v-if="r.pending" class="wp-facacts" :target="refOf('entry', r.entry.id)" :revised="r.entry.revised" @click.stop />
         </div>
         <template v-if="opened.has(r.key)">
           <div v-if="r.entry" class="wp-facb">

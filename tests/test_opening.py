@@ -482,6 +482,7 @@ def test_ignoring_an_ai_edit_gives_back_every_word(tmp_path):
         ["魔王"],
     )
     assert done[0]["was"] == "勇者"
+    assert now["revised"] and not before["revised"]  # 页面靠它写「用原来的」，不写「忽略」
     with run.session() as s:
         setting_edit.reject(s, before["id"])
     assert run.entry("勇者") == before

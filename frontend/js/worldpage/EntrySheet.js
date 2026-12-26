@@ -44,7 +44,7 @@ export default {
       <button type="button" class="wp-arrow" :disabled="at <= 0" :title="SHEET.prev" :aria-label="SHEET.prev" @click="step(-1)">‹</button>
       <article ref="card" data-land class="wp-open" :class="{ 'wp-pend': pending }" :aria-label="entry.name">
         <div class="wp-oh">
-          <span class="wp-okind">{{ kind.name }}</span><span v-if="pending">· {{ PAGE.aiPending }}</span><span class="ui-sp"></span>
+          <span class="wp-okind">{{ kind.name }}</span><span v-if="pending">· {{ entry.revised ? PAGE.aiRevised : PAGE.aiPending }}</span><span class="ui-sp"></span>
           <span class="ui-num wp-pos">{{ at + 1 }} / {{ siblings.length }}</span>
           <button v-if="entry.changes && !readonly" type="button" class="ui-lk" :title="SHEET.changesTip" @click="$emit('history')">{{ SHEET.changes(entry.changes) }}</button>
           <button type="button" class="ui-lk" @click="$emit('close')">{{ PAGE.putBack }}</button></div>
@@ -70,7 +70,7 @@ export default {
             <LaterBox v-if="entry.later" :text="entry.later" />
             <NoteBox ref="note" :key="entry.id" :target="self" :notes="entry.notes" />
           </div>
-          <SheetActs v-if="!readonly" :target="self" :pending="pending" @edit="edit.open()" @note="$refs.note.open()" @remove="remove" @removed="$emit('removed')">
+          <SheetActs v-if="!readonly" :target="self" :pending="pending" :revised="entry.revised" @edit="edit.open()" @note="$refs.note.open()" @remove="remove" @removed="$emit('removed')">
             <button type="button" class="ui-lk ui-lk--gray" :disabled="busyRef" :title="SHEET.shelveTip" @click="shelve">{{ SHEET.shelve }}</button></SheetActs>
         </template>
       </article>

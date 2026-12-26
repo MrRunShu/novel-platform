@@ -58,6 +58,7 @@ def entry(x: dict) -> dict:
         "rules": [{"id": r["id"], "text": r["text"], "pending": "pending" in r} for r in x["rules"] if not r["ended"]],
         "spare": x["spare"],
         "pending": "pending" in x,
+        "revised": x.get("revised", False),
         "changes": changed["times"],
         "last_chapter": changed["last"],
     }
@@ -78,6 +79,7 @@ def template_entry(e: TemplateEntry, kind_id: str, ids_by_name: dict[str, str]) 
         "rules": [{"id": f"{entry_id}r{n}", "text": text, "pending": False} for n, text in enumerate(e.rules)],
         "spare": e.spare,
         "pending": False,
+        "revised": False,
         "clash": "",
         "changes": 0,
         "last_chapter": 0,
@@ -95,6 +97,7 @@ def person(x: dict, lines: list[dict]) -> dict:
         "id": x["id"],
         "tier": TIERS.get(x["tier"], ""),
         "pending": "pending" in x,
+        "revised": x.get("revised", False),
         "to_fill": x["tags"] == [OPEN] or OPEN in (x[cell] for cell in ("manner", *TEXTS)),  # AI 想好了、等作者来要的
         "main_affiliation": x["main"] and _id(x["main"]["ref"]),
         "other_affiliations": [_id(o["ref"]) for o in x["others"]],

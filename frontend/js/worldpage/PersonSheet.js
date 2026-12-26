@@ -70,7 +70,7 @@ export default {
       <article ref="card" data-land class="wp-pc" :class="['wp-' + person.tier, { 'wp-pend': pending }]" :aria-label="PERSON.label + ' ' + person.name">
         <div class="wp-pch">
           <b>{{ tierLabel(person.tier) }}</b><span v-if="rich && !edit.draft" class="wp-pchname ui-one">{{ person.name }}</span><Pips :tier="person.tier" />
-          <span v-if="pending">· {{ PAGE.aiPending }}</span><span class="ui-sp"></span>
+          <span v-if="pending">· {{ person.revised ? PAGE.aiRevised : PAGE.aiPending }}</span><span class="ui-sp"></span>
           <span class="ui-one">{{ chapter ? PERSON.now(chapter) : PERSON.opening }}</span>
           <button v-if="history && !readonly && !edit.draft" type="button" class="ui-lk" :title="PERSON.changesTip" @click="$emit('history')">{{ history }}</button>
           <button type="button" class="ui-lk" @click="$emit('close')">{{ PAGE.putBack }}</button></div>
@@ -80,7 +80,7 @@ export default {
             <LaterBox v-if="person.later" :text="person.later" person />
             <template #notes><NoteBox ref="note" :target="self" :notes="person.notes" /></template>
           </component>
-          <SheetActs v-if="!readonly" :target="self" :pending="pending" @edit="edit.open()" @note="$refs.note.open()" @remove="remove" @removed="$emit('removed')">
+          <SheetActs v-if="!readonly" :target="self" :pending="pending" :revised="person.revised" @edit="edit.open()" @note="$refs.note.open()" @remove="remove" @removed="$emit('removed')">
             <button v-if="person.to_fill" type="button" class="ui-ai ui-ai--s" :disabled="busyRef" :title="PERSON.fillTip" @click="fillHero">{{ busyRef === 'fill-hero' ? PAGE.busy : PERSON.fill }}</button></SheetActs>
         </template>
       </article>
