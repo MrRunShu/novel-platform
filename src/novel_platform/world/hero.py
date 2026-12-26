@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.asking import Option
+from novel_platform.asking.quote import original
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import Reply, read_reply
@@ -32,6 +33,10 @@ class _Person(Reply):
     name: Name
     intro: str = Field(min_length=1)
     faction: str = ""
+
+
+class _Mentioned(_Person):
+    words: str = ""  # 作者提到他的那句原话
 
 
 class _Ability(Reply):
@@ -65,11 +70,14 @@ class _LastResort(Reply):
 class Cast(Reply):
     hero: _Hero
     last_resorts: list[_LastResort] = Field([])
-    others: list[_Person] = Field([])
+    others: list[_Mentioned] = Field([])
 
 
-def write(model: BaseChatModel, background: str, now: Sheet, *, usual: str = "", wish: str = "") -> Cast:
-    """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。usual 是这类书的主角通常是谁；
+def write(
+    model: BaseChatModel, background: str, now: Sheet, *, said: str = "", usual: str = "", wish: str = ""
+) -> Cast:
+    """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。said 是作者说过的话，
+    别的人要在里面找得到原话才算他提过，找不到的不收；usual 是这类书的主角通常是谁；
     wish 是作者看过以后说要改的。"""
 
     def link(cast: Cast) -> list[str]:
@@ -112,7 +120,9 @@ def write(model: BaseChatModel, background: str, now: Sheet, *, usual: str = "",
         text += f"\n\n## 这类书的主角通常是谁\n{usual}"
     if wish:
         text += f"\n\n## 作者看过主角，说要改\n{wish}\n照他说的改，没说到的保持原样。"
-    return ask(model, "hero", text, parse, format_retries=1, block=BLOCK)
+    cast = ask(model, "hero", text, parse, format_retries=1, block=BLOCK)
+    cast.others = [p for p in cast.others if original(p.words, f"{said}\n{wish}")]
+    return cast
 
 
 def save(s: Session, cast: Cast, *, before: dict | None = None, wish: str = "") -> dict:

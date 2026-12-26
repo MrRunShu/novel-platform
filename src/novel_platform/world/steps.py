@@ -471,7 +471,9 @@ def _hero(book: Book) -> Save:
         before = before if hero.find(s, before) else None
         if before and hero.touched(s, before):
             return lambda s: {**before, "kept": True}
-    cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet(), usual=_usual_hero(book))
+    cast = hero.write(
+        book.model_for(Task.WORLD), book.background(), book.sheet(), said=book.said(), usual=_usual_hero(book)
+    )
     resorts = [twist.with_cost(x.does, x.cost) for x in cast.last_resorts]
     return lambda s: {**hero.save(s, cast, before=before), "last_resorts": resorts}
 
@@ -495,7 +497,12 @@ def _accept_hero(book: Book) -> Save:
     slot = book.done["last_resort"].get("last_resort")
     if wish := _his_changes(book.done["hero_ok"].get("hero_ok")):
         cast = hero.write(
-            book.model_for(Task.WORLD), book.background(), book.sheet(), usual=_usual_hero(book), wish=wish
+            book.model_for(Task.WORLD),
+            book.background(),
+            book.sheet(),
+            said=book.said(),
+            usual=_usual_hero(book),
+            wish=wish,
         )
 
         def rewrite(s: Session) -> dict:

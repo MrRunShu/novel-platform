@@ -48,7 +48,7 @@ HERO = {
         "abilities": [{"name": "修钟", "now": "城里数一数二"}], "secret": "雷是借来的", "faction": "",
     },
     "last_resorts": [{"does": "放出攒了一年的雷。", "cost": "一年用不了雷"}, {"does": "把命押给女神。", "cost": "少活十年"}],
-    "others": [{"name": "沈知秋", "intro": "总替他付房钱的公会前台", "faction": ""}],
+    "others": [{"name": "沈知秋", "intro": "总替他付房钱的公会前台", "faction": "", "words": "沈知秋替他付房钱"}],
 }  # fmt: skip
 
 
@@ -167,6 +167,12 @@ class Run:
         return next(x for x in self.view().entries if x["name"] == name)
 
 
+def _he_named(run, words="沈知秋替他付房钱"):
+    """作者提过这个人：主角那一步才会把他也写进来。"""
+    with run.session() as s:
+        author_notes.add(s, author_notes.KEEP, words)
+
+
 def said(*items):
     return {"parts": [{"kind": k, "words": w, "sure": True, **more} for k, w, more in items]}
 
@@ -182,6 +188,7 @@ def test_usual_way_from_first_words_to_the_first_card(tmp_path):
         world_match={"choice": "t:jp", "tone": "搞笑", "why": "就是勇者打魔王的世界"},
     )
     run = Run(tmp_path, ai)
+    _he_named(run)
     now = run.do("start", "我想写异世界勇者，不要后宫")
     assert now["step"] == "branch", "说了流派，就直接问这份模板里还没定的事"
     now = run.pick("many")
@@ -1093,6 +1100,7 @@ def test_a_change_written_on_the_confirm_card_is_made_and_asked_again(tmp_path, 
 
 def test_a_change_to_the_hero_rewrites_him_and_asks_again(tmp_path):
     run = Run(tmp_path)
+    _he_named(run)
     _to_hero(run)
     run.ai.replies["hero"] = {**HERO, "hero": {**HERO["hero"], "name": "阿岫"}, "others": []}
     now = run.pick(text="主角换个名字，叫阿岫")
@@ -1303,8 +1311,9 @@ def test_one_little_rule_he_changed_keeps_the_entry(tmp_path):
 
 
 def test_two_people_with_one_name_become_one(tmp_path):
-    twice = [{"name": "甲", "intro": "x"}, {"name": "甲", "intro": "y"}]
+    twice = [{"name": "甲", "intro": "x", "words": "甲"}, {"name": "甲", "intro": "y", "words": "甲"}]
     run = Run(tmp_path, usual(hero={**HERO, "others": twice}))
+    _he_named(run, "甲是他师兄")
     run.do("start", mode="auto")
     assert [p["name"] for p in run.view().people] == ["阿岚", "甲"]
 
@@ -1375,6 +1384,7 @@ def _hero_of(run):
 @pytest.mark.parametrize("what", ["add", "edit"])
 def test_what_he_put_on_the_hero_survives_a_rewrite(tmp_path, what):
     run = Run(tmp_path)
+    _he_named(run)
     _to_hero(run)
     who = _hero_of(run)
     with run.session() as s:
@@ -1436,6 +1446,7 @@ def _finish(run):
 
 def test_changing_the_world_late_voids_the_open_question_and_rewrites_hero_and_title(tmp_path):
     run = _start_in_words(tmp_path)
+    _he_named(run)
     while run.now["step"] != "title":
         run.pick(run.now["question"]["question"]["options"][0]["id"])
     now = _change_world(run)
@@ -1752,3 +1763,21 @@ def test_a_line_opened_along_the_way_is_told_when_it_is_all_done(tmp_path):
 def test_the_reason_names_the_idea_instead_of_its_number():
     idea = twist.Idea(name="多头契约", one="挂多份契约", play="接活", cost="多树敌", size="small")
     assert twist._by_name("i2巧妙利用了世界观，比 i1 新", {"i2": idea}) == "「多头契约」巧妙利用了世界观，比 i1 新"
+
+
+def test_people_he_never_mentioned_are_not_added_with_the_hero(tmp_path):
+    """AI 顺手多写的人不收：没写原话的，和原话对不上的。"""
+    made_up = [{"name": "周承", "intro": "营地的领主"}, {"name": "顾长庚", "intro": "领主", "words": "领主不是他"}]
+    run = Run(tmp_path, usual(hero={**HERO, "others": [*HERO["others"], *made_up]}))
+    _he_named(run)
+    run.do("start", mode="auto")
+    assert [p["name"] for p in run.view().people] == ["阿岚", "沈知秋"]
+
+
+def test_what_he_only_agreed_to_is_not_called_his_own_words(tmp_path):
+    run = _book_with_template(tmp_path)
+    with run.session() as s:
+        setting_edit.edit(s, run.ref("王都"), {"intro": "他改过的一句"})
+        entries.create(s, kinds.PLACE, "他写的地方", intro="一句")
+        text = sheet.Sheet(s).text()
+    assert "作者改过或同意的] 王都" in text and "作者写的] 他写的地方" in text

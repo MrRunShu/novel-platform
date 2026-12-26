@@ -70,8 +70,11 @@ _NUMBER = re.compile(r"(?<![A-Za-z0-9])[a-z]\d+(?![A-Za-z0-9])")
 class Sheet:
     def __init__(self, s: Session) -> None:
         view = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
-        mine = set(s.scalars(select(Entry.id).where(Entry.mine != "")))
-        self.entries = {f"e{n}": {**x, "mine": x["id"] in mine} for n, x in enumerate(view.entries, 1)}
+        rows = {row.id: row for row in s.scalars(select(Entry))}
+        self.entries = {
+            f"e{n}": {**x, "mine": bool(rows[x["id"]].mine), "source": rows[x["id"]].source}
+            for n, x in enumerate(view.entries, 1)
+        }
         self.systems = view.systems
         self.people = view.people
         self.kinds = {k["name"]: k for k in kinds.list_kinds(s)}
@@ -85,7 +88,8 @@ class Sheet:
 
     def _entry(self, no: str) -> str:
         x = self.entries[no]
-        marks = "".join(f" · {mark}" for mark, on in (("备用", x["spare"]), ("作者写的", x["mine"])) if on)
+        by_him = "作者写的" if x["source"] == "self" else "作者改过或同意的"  # AI 写的他点过头，不等于他说过
+        marks = "".join(f" · {mark}" for mark, on in (("备用", x["spare"]), (by_him, x["mine"])) if on)
         return f"[{no}{marks}] " + setting_text.whole({**x, "pending": False, "later": ""})
 
     def named(self, text: str) -> str:
