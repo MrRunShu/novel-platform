@@ -8,7 +8,8 @@ import { plainText, splitRefs } from "./refs.js";
 const labelOf = (list, value) => list.find((x) => x.value === value)?.label || "";
 export const tierLabel = (tier) => labelOf(TIERS, tier);
 export const statusLabel = (status) => labelOf(STATUSES, status);
-export const tierRank = (tier) => Math.max(0, TIERS.findIndex((t) => t.value === tier));
+// 没写档位的排在最后，一个菱形也不亮
+export const tierRank = (tier) => (TIERS.findIndex((t) => t.value === tier) + 1 || TIERS.length + 1) - 1;
 export const systemRef = (id, path = []) => refOf("system", [id, ...path].join("/"));
 
 const MANY_ABILITIES = 6;

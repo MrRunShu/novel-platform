@@ -41,7 +41,7 @@ export default {
         relations: (entry?.relations || []).map((r) => b.nameOf(r, PAGE.gone)),
         members,
         faces: members.all.slice(0, FACES_SHOWN),
-        sum: readonly.value ? FACTION.noPeopleInTemplate : [count.length ? count.map(([l, n]) => `${l} ${n}`).join(" · ") : FACTION.noOwn, members.guest.length ? FACTION.guests(members.guest.length) : ""].filter(Boolean).join(" · "),
+        sum: readonly.value ? FACTION.noPeopleInTemplate : [count.length ? count.map(([l, n]) => `${l} ${n}`).join(" · ") : members.own.length ? PAGE.people(members.own.length) : FACTION.noOwn, members.guest.length ? FACTION.guests(members.guest.length) : ""].filter(Boolean).join(" · "),
         pending: !!entry?.pending && !readonly.value,
         adding: props.form?.type === "person" && String(props.home) === String(entry ? entry.id : FREE),
       };

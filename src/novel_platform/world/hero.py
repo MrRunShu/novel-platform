@@ -16,6 +16,7 @@ from novel_platform.world.build import BLOCK
 from novel_platform.world.sheet import Sheet
 
 _LEAD = "主角"
+_NAMED = "次要人物"  # 作者开书时点了名的别的人
 _BY_HAND = (
     "name",
     "intro",
@@ -141,7 +142,8 @@ def save(s: Session, cast: Cast, *, before: dict | None = None, wish: str = "") 
     _write_items(s, setting_fields.parse(ref)[1], cast.hero)
     others = list({p.name: p for p in cast.others if p.name not in here and p.name != cast.hero.name}.values())
     for p in others:
-        characters.create(s, p.name, source="ai", pending=True, intro=p.intro, main=p.faction or None)
+        about = {"intro": p.intro, "main": p.faction or None, "tier": _NAMED}
+        characters.create(s, p.name, source="ai", pending=True, **about)
     name = setting_fields.target(s, ref).name
     people = list(dict.fromkeys([name, *(before["people"][1:] if wrote else ()), *(p.name for p in others)]))
     return {"hero": ref, "people": people, "wrote": {**wrote, **cells}}

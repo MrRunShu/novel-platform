@@ -1,7 +1,7 @@
 // 世界观页里不碰页面的纯函数：引用、变化怎么接、力量体系的改动、按引用找东西。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { densityOf, hasManyThings, indexWorld, pickGroups, tileOf } from "../../frontend/js/worldpage/book.js";
+import { densityOf, hasManyThings, indexWorld, pickGroups, tileOf, tierRank } from "../../frontend/js/worldpage/book.js";
 import { changeRows, findChapters, tracksOf } from "../../frontend/js/worldpage/changes.js";
 import { PERSON } from "../../frontend/js/worldpage/labels.js";
 import { draftProblem, newForm } from "../../frontend/js/worldpage/newForms.js";
@@ -148,4 +148,9 @@ test("新建：缺什么写什么；重名只提醒，同一列里重名才拦",
   assert.notEqual(draftProblem(item.fields, { ...item.start, name: "一级 提灯" }), "");
   assert.notEqual(draftProblem(item.fields, { ...item.start, name: "新的", from: "1" }), "");
   assert.equal(draftProblem(item.fields, { ...item.start, name: "新的", from: "1", to: "5" }), "");
+});
+
+test("没写档位的人排在最后，不当成主角", () => {
+  assert.equal(tierRank("lead"), 0);
+  assert.ok(tierRank("") > tierRank("tool"));
 });
