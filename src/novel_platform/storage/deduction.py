@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import cardstore, checks, lines, mdsections
+from novel_platform.storage import cardstore, checks, lines, mdsections, proposals
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Card, Deduction, Line, Step
 
@@ -67,6 +67,7 @@ def runs(s: Session, card_id: str) -> list[Deduction]:
 def let_go(s: Session, card_id: str) -> None:
     """这张卡马上要被删：它带出来、还没点头的新线跟着没；别的卡的步也在用的留着。"""
     proposed = {x for run in runs(s, card_id) for x in run.progress["lines"]}
+    proposed |= {line_id for line_id, home in proposals.cards_of_lines(s).items() if home == card_id}
     elsewhere = select(Step.line_id).where(Step.card_id != card_id, Step.line_id.is_not(None))
     for line in s.scalars(select(Line).where(Line.id.in_(proposed), Line.state == lines.PENDING)):
         if line.id not in set(s.scalars(elsewhere)):

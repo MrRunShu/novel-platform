@@ -140,31 +140,19 @@ export const LATER = {
 
 export const NOTES = { waiting: "待交给 AI", add: "添加批注", tip: "写一句意见，稍后一起交给 AI" };
 
-export const FORM = {
-  modes: { self: "自己写", ai: "AI 起草" },
-  modeLabel: "怎么写",
-  modeTip: "写一句话，让 AI 先把各栏填上；填完还要你确认才建",
-  drafting: "正在起草…",
-  drafted: "AI 起草 · 可修改",
-  say: "用一句话说你想要什么",
-  sayHint: (ok) => `AI 起草后会把各栏填上，你改完点「${ok}」才建。`,
-};
-
-// 七种新建：标题、落在哪、「AI 起草」的例子，和每一栏的名字、灰字、例子（怎么填在 newForms.js）
+// 七种新建：标题、落在哪，和每一栏的名字、灰字、例子（怎么填在 newForms.js）
 export const NEW = {
   name: { label: "名字" },
   one: { label: "一句话" },
   entry: {
     title: "新建一条",
     where: (kind) => `落在「${kind}」的最后`,
-    say: "例：一种只在傍晚出现的东西",
     one: { label: "一句话", placeholder: "一句话说清它是什么。打 @ 可以引用别的设定" },
     rule: { label: "小规则", hint: "可选，一条；更多的创建后在「修改」里加", placeholder: "例：只敲三下" },
   },
   faction: {
     title: "新建派系",
     where: "落在最后一个派系后面、「未分配」前面。教派、种族、国家也在这里建",
-    say: "例：替人守夜的一群人",
     one: { label: "一句话", placeholder: "这群人是谁、凭什么聚在一起" },
     tags: { label: "标签", hint: "可选，多个用「、」隔开", placeholder: "例：教派、同盟" },
     rule: { label: "规矩", hint: "可选，一条", placeholder: "这群人守的规矩" },
@@ -172,7 +160,6 @@ export const NEW = {
   person: {
     title: "新建人物",
     where: (faction) => `落在「${faction}」的成员里`,
-    say: "例：一个管账的女人",
     tier: { label: "档位" },
     home: { label: "主要归属", hint: "挂在哪个派系下面；其他归属创建后在「修改」里加" },
     one: { label: "一句话", placeholder: "一句话说清他是个什么人" },
@@ -180,7 +167,6 @@ export const NEW = {
   system: {
     title: "新建力量体系",
     where: "落在上面一排的最后",
-    say: "例：给铸出来的兵器分级",
     name: { label: "名字", placeholder: "例：段位" },
     target: { label: "用在谁身上", placeholder: "人、武器、物品……" },
     layer: { label: "第一层的名字", placeholder: "例：大段" },
@@ -189,7 +175,6 @@ export const NEW = {
   layer: {
     title: "新建一层",
     where: (system, n) => `「${system}」的第 ${n} 层`,
-    say: "例：每一级下面加一层熟练程度，都一样",
     submit: "创建这一层",
     name: { label: "这一层的名字", placeholder: "例：熟练程度" },
     how: { label: "怎么写" },
@@ -200,7 +185,6 @@ export const NEW = {
     title: "新建一项",
     where: (layer) => `落在「${layer}」这一列的最后`,
     whereShared: "（共用层：每一项下面都会有它）",
-    say: "例：在最高一级上面再加一级",
     draft: "新的一项",
     from: { label: "数字从", placeholder: "1" },
     to: { label: "到", placeholder: "5" },
@@ -215,7 +199,6 @@ export const NEW = {
     heading: "9 类之外，自己加一类",
     lead: "这一句「装什么」也会交给 AI：它据此知道这一类里的条目是什么、该怎么用。",
     where: "落在目录的最下面",
-    say: "例：想记民间的歌谣和暗语",
     submit: "创建这一类",
     name: { label: "名字", placeholder: "例：歌谣与暗语" },
     what: { label: "装什么", placeholder: "一句话。AI 也按这句话理解这一类" },

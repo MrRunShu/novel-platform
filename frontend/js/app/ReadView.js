@@ -11,7 +11,7 @@ const named = (items, column) => items.filter((i) => i.column === column).map(({
 export default {
   components: { ReadPage },
   setup() {
-    const { book, goTo, title } = useBook();
+    const { book, goTo, title, seek } = useBook();
     const toc = use(() => book.toc);
     const chapters = computed(() => (toc.value.data || []).flatMap((n) => (n.type === "volume" ? n.cards : [n])).flatMap((c) => c.chapters));
     // 记着翻到哪，总览上写「读到第几章」
@@ -36,10 +36,11 @@ export default {
     }
     return {
       toc, place, textOf, loadPeople, exportBook, goTo, title, size: usePref("read-size", 1), night: usePref("read-night", false),
-      record: (body) => book.change("POST", "/world/changes", body, { quiet: true }), undo: (changeId) => undoChange(book, changeId),
+      record: (body) => book.change("POST", "/world/changes", body, { quiet: true }), undo: (changeId) => undoChange(book, changeId), rev: book.rev,
+      quote: computed(() => (seek.value?.id === place.value ? seek.value.quote : "")), sought: () => (seek.value = null),
     };
   },
   template: `
     <ReadPage v-model:place="place" v-model:size="size" v-model:night="night" :book-name="title" :toc="toc.data || []" :loading="!toc.data" :error="toc.data ? '' : toc.error"
-              :load-chapter="textOf" :export-book="exportBook" :load-people="loadPeople" :record-change="record" :undo-change="undo" @go="goTo" @retry="toc.load" />`,
+              :load-chapter="textOf" :export-book="exportBook" :load-people="loadPeople" :record-change="record" :undo-change="undo" :rev="rev" :quote="quote" @sought="sought" @go="goTo" @retry="toc.load" />`,
 };

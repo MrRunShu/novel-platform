@@ -3,6 +3,7 @@
 树：user、assistant、tool_result（message 是 langchain 的 message_to_dict 原样）、system（压缩边界）、rewind
 这几种行带 uuid 和 parentUuid；文件里最后一条树上的行是当前这一支的末端。退回不删行，只追加一条
 parentUuid 指到那句话之前的 rewind 行。action 是作者在页面上让 AI 干活的一次请求。
+record 是程序放进对话的一行（做完的活的交代、答过的卡）：页面看得到，不算谁说的话。
 树外的行：derived-from（分叉自哪里）、request（一次模型调用）、tool（一次工具执行）、subtask（指向另一个文件里的一次活）、
 stop 等排查记录（见 llm/trace.py）、blob（request 里的长文字，按内容指纹存一次）。
 文件可能被手改或只写了一半：读不出的行跳过（history 会提示有几行），父行没了的接到它前面可用的那一行。
@@ -38,7 +39,7 @@ from novel_platform.storage.files import (
 DIRECTORY = "会话"  # 在这本书的目录里
 _KINDS = ((HumanMessage, "user"), (AIMessage, "assistant"), (ToolMessage, "tool_result"))
 _MESSAGE_KINDS = tuple(kind for _, kind in _KINDS)
-_TREE_KINDS = (*_MESSAGE_KINDS, "system", "action", "rewind")
+_TREE_KINDS = (*_MESSAGE_KINDS, "system", "action", "record", "rewind")
 # AI 改书可能记在这几种行的 id 头上：作者的话、对问题卡的回答、页面上让 AI 干活的按钮
 _TURN_KINDS = ("user", "tool_result", "action")
 _BOUNDARY = "compact_boundary"
@@ -49,10 +50,12 @@ _T = TypeVar("_T")
 @dataclass(frozen=True)
 class Branch:
     """当前这一支。messages 按先后，id 就是行的 uuid；compaction 是最后一条压缩边界记下的内容，没有是 None。
+    records 是程序放进来的行 {前面那条消息的 id，没有是空串: [{uuid, event, data}]}。
     unreadable 是整个文件里读不出、跳过了的行数。"""
 
     messages: list[BaseMessage]
     compaction: Optional[dict]
+    records: dict[str, list[dict]]
     unreadable: int
 
 
@@ -63,8 +66,6 @@ def shown_text(message: BaseMessage) -> str:
     if not isinstance(message, AIMessage):
         return ""
     extra = message.additional_kwargs
-    if "shown" in extra:  # 固定流程出稿的那条：content 里的稿摘要是给模型看的
-        return extra["shown"]
     stopped = extra.get("stopped")
     return message.text if stopped is None else stopped
 
@@ -84,6 +85,8 @@ def _readable(line: dict) -> bool:
     """树上的行缺没缺读它要用的东西。"""
     if not isinstance(line.get("uuid"), str) or not isinstance(line.get("parentUuid"), (str, type(None))):
         return False
+    if line["type"] == "record":
+        return isinstance(line.get("event"), str) and isinstance(line.get("data"), dict)
     if line["type"] not in _MESSAGE_KINDS:
         return True
     try:
@@ -173,6 +176,12 @@ def action(root: Path, novel_id: str, session_id: str, turn_id: str, method: str
     _append_node(path(root, novel_id, session_id), line)
 
 
+def record(root: Path, novel_id: str, session_id: str, row: dict) -> None:
+    """程序放进对话的一行 {uuid, event, data}，接在当前这一支后面。"""
+    line = lambda parent: _node("record", row["uuid"], parent, event=row["event"], data=row["data"])  # noqa: E731
+    _append_node(path(root, novel_id, session_id), line)
+
+
 def note(root: Path, novel_id: str, session_id: str, kind: str, fields: dict, blobs: dict[str, str]) -> None:
     """记一条树外的行；blobs 是它引用的长文字 {指纹: 原文}，这个文件里还没有的先写进去。"""
     file = path(root, novel_id, session_id)
@@ -203,7 +212,17 @@ def branch(root: Path, novel_id: str, session_id: str) -> Branch:
     lines = _branch_of(found)
     boundary = next((x for x in reversed(lines) if x.get("subtype") == _BOUNDARY), None)
     compaction = {k: v for k, v in boundary.items() if k not in _LINE_FIELDS} if boundary else None
-    return Branch(_messages(lines), compaction, bad + _tree(found)[1])
+    return Branch(_messages(lines), compaction, _records(lines), bad + _tree(found)[1])
+
+
+def _records(lines: list[dict]) -> dict[str, list[dict]]:
+    out, after = {}, ""
+    for line in lines:
+        if line["type"] in _MESSAGE_KINDS:
+            after = line["uuid"]
+        elif line["type"] == "record":
+            out.setdefault(after, []).append({k: line[k] for k in ("uuid", "event", "data")})
+    return out
 
 
 def _user_line(lines: list[dict], turn_id: str) -> int:

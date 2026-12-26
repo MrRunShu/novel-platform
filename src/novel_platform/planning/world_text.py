@@ -1,0 +1,62 @@
+"""给模型看的底子：这本书到某个时候为止的世界、人物、前面的卡、没完的线。推演、想点子、写卷纲共用。"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from novel_platform.skills import library, retrieve
+from novel_platform.storage import author_notes, deduction, kinds, novels, setting_view
+from novel_platform.storage.setting_view import Settings
+from novel_platform.storage.timeline import Moment
+
+MAIN_TIERS = ("主角", "主要人物")
+WHOLE_KINDS = (kinds.PREMISE, kinds.LAW)  # 这两类每次都给全文，别的只给名单
+_CARDS_TOLD = 12  # 前面的卡最多讲这么多张
+_TIPS = 3  # 每次最多带几份写作技巧
+
+
+def section(title: str, body: str) -> str:
+    return f"## {title}\n{body}" if body else ""
+
+
+def joined(*parts: str) -> str:
+    return "\n\n".join(filter(None, parts))
+
+
+@dataclass(frozen=True)
+class World:
+    """一本书到某个时候为止、写成文字的底子。"""
+
+    settings: Settings
+    text: str
+
+
+def open_lines(listed: list[dict], proposed: list[str] = ()) -> str:
+    """还没完的故事线。listed 是 lines.list_lines 的结果，proposed 是这次提出来、还没点头的。"""
+    found = [x for x in listed if (x["state"] == "" and x["open"]) or x["id"] in proposed]
+    return section("还没完的故事线", "\n".join(f"- {x['name']}：{x['role']}" for x in found))
+
+
+def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = frozenset()) -> World:
+    """before 是排在前面的卡；born 是这张卡自己带出来的设定，不放进这里：它们一步步冒出来，放进来开头就不是每次都一样了。"""
+    settings = setting_view.read(s, setting_view.PLAN, moment)
+    whole = [x["ref"] for x in settings.entries if x["kind_id"] in WHOLE_KINDS] + [x["ref"] for x in settings.systems]
+    people = [x["ref"] for x in settings.people if x["tier"] in MAIN_TIERS]
+    shown = {*whole, *people, *born}
+    roster = [f"- {x['name']}（{x['kind']}）：{x['line']}" for x in settings.roster() if x["ref"] not in shown]
+    cards = deduction.earlier_cards(s, before[-_CARDS_TOLD:])
+    text = joined(
+        section("作者不想要的", "\n".join(f"- {x.rule or x.words}" for x in author_notes.alive(s, author_notes.NO))),
+        section("世界的规矩", settings.text([x for x in whole if x not in born])),
+        section("主要人物（故事卡开头时的样子）", settings.text([x for x in people if x not in born])),
+        section("别的人和设定，只列名单", "\n".join(roster)),
+        section("前面的故事卡", "\n".join(f"- {c['name']}：{c['story']} 停在：{c['endpoint']}" for c in cards)),
+    )
+    return World(settings, text)
+
+
+def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:
+    """搜写作技巧。没启用、没搜到是空串，照常往下干。"""
+    tags = novels.get_meta(root, novel_id)["tags"]
+    return library.render(retrieve.find(retrieve.make_query(task, tags=tags, fields=list(said)))[:_TIPS])

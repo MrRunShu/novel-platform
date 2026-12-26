@@ -1,6 +1,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
 import RouteMap from "../route/RouteMap.js";
+import { cut } from "../route/layout.js";
 import { ConfirmDialog, EditInPlace, Glyph, Notice, PageHeader, Popover, StateBlock, refOf, useTask } from "../ui/index.js";
 import CardPeek from "./CardPeek.js";
 import CardStrip from "./CardStrip.js";
@@ -8,6 +9,8 @@ import { CARDS, DEMOTE, MAP, NEXT, NONE, VOLUME } from "./labels.js";
 import { countCards, currentCard, describeCards, joinRoute, layoutVolume, nextStep } from "./volumeModel.js";
 import VolumeOverview from "./VolumeOverview.js";
 import VolumePremise from "./VolumePremise.js";
+
+const NAME_MOST = 20; // 底条「下一步」里卡名最多几个字
 
 // 卷纲页的内容区，放在 TwoPane 的 main 插槽里：页头、卷纲两句、一排故事卡、下半（整卷路线图或点开的一张卡）、「下一步」。
 // 建卡、建卷、删卡用侧栏那份公共的框，这里只发事件；改字和前后挪用 actions（返回 Promise，等新的 volume 传进来才算完成，抛错的 message 给作者看）：
@@ -56,11 +59,11 @@ export default {
     const crowded = computed(() => cards.value.length > 1 && visible.value.length < cards.value.length);
     const next = computed(() => {
       const { kind, card } = nextStep(cards.value);
-      const name = card?.name || VOLUME.unnamed;
+      const name = cut(card?.name || VOLUME.unnamed, NAME_MOST);
       if (kind === "empty") return { text: NEXT.empty[0], sub: NEXT.empty[1], action: CARDS.add, go: add };
       if (kind === "done") return { text: NEXT.allDone(cards.value.length), sub: NEXT.allDoneSub, action: NEXT.addVolume, go: () => emit("add-volume"), second: NEXT.addNext };
       const go = () => emit("go", refOf("card", card.id));
-      if (kind === "push") return { text: NEXT.push(card.no, card.name), sub: card.index ? NEXT.pushSub : "", action: NEXT.start, go };
+      if (kind === "push") return { text: NEXT.push(card.no, card.name && name), sub: card.index ? NEXT.pushSub : "", action: NEXT.start, go };
       return { text: NEXT.write(card.no, name), sub: card.lastWritten ? NEXT.wrote(card.lastWritten, card.left) : NEXT.pushed, action: NEXT.open, go };
     });
 

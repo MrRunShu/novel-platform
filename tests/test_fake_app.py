@@ -5,7 +5,6 @@ import time
 
 import builders
 import fake_app
-import pytest
 from fastapi.testclient import TestClient
 
 from novel_platform.storage import (
@@ -13,14 +12,10 @@ from novel_platform.storage import (
     chapterstore,
     chat_sessions,
     lines,
-    mdsections,
     novels,
-    seeds,
-    volumestore,
+    tiers,
 )
-from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
-
-pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
+from novel_platform.writing.check import HARD_LIMIT, han_count
 
 
 def test_seed_makes_an_untitled_book_with_a_planned_two_chapter_card(tmp_path):
@@ -38,12 +33,57 @@ def test_the_app_serves_the_seeded_book(tmp_path):
     assert client.get(f"/api/novels/{made['novel_id']}").json()["tags"][0] == "悬疑"
 
 
-def test_chapter_replies_are_over_the_limit_and_the_compressed_ones_are_not_always_under_it():
-    long_first = fake_app.reply_for("plan_chapter_draft", f"{fake_app.TASKS[0]}")
-    long_second = fake_app.reply_for("plan_chapter_draft", f"{fake_app.TASKS[1]}")
-    assert han_count(long_first) > HARD_LIMIT and han_count(long_second) > HARD_LIMIT
-    assert han_count(fake_app.reply_for("chapter_compress", long_first)) <= HARD_LIMIT
-    assert han_count(fake_app.reply_for("chapter_compress", long_second)) > HARD_LIMIT
+def _finish(client, url: str, answer) -> dict:
+    """等一件后台活结束，返回它最后的样子。"""
+    assert answer.status_code == 200, answer.text
+    job = answer.json()["job"]
+    for _ in range(600):
+        [row] = [x for x in client.get(f"{url}/jobs").json()["jobs"] if x["id"] == job["id"]]
+        if row["state"] != "running":
+            assert row["state"] == "done", row
+            return row
+        time.sleep(0.05)
+    raise AssertionError("一直没结束")
+
+
+def test_the_whole_writing_chain_runs_on_the_fake_model(tmp_path):
+    """建卡、推几步、分章、写完整张卡（自己改、更新、连读）、交意见改一段、撤销，没有一个请求出错。"""
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    book = f"/api/novels/{made['novel_id']}"
+    card = f"{book}/cards/{made['route_card']}"
+    _finish(client, book, client.post(f"{card}/chapter-plan", json={}))
+    row = _finish(client, book, client.post(f"{card}/chapters/write", json={"rest": True}))
+    chapters = client.get(f"{card}/chapters").json()
+    assert row["detail"]["wrote"] == len(chapters) == 2 and all(c["status"] == "done" for c in chapters)
+    work = client.get(f"{book}/chapters/{chapters[0]['id']}/material").json()["work"]
+    assert work["thought"] and [x["scope"] for x in work["rounds"]] == ["chapter"]
+    assert [x["wrong"] for x in work["rounds"][0]["problems"]] == [True, False] and work["rounds"][0]["skills"]
+    works = [client.get(f"{book}/chapters/{c['id']}/material").json()["work"] for c in chapters]
+    scopes = {x["scope"] for w in works for x in w["rounds"]}
+    assert scopes == {"chapter"}  # 每章都改过，连读没再挑出毛病
+    assert all(c["summary"] and not c["update_error"] for c in chapters)
+
+    before = chapters[1]["body"].split("\n\n")[2]
+    note = {"chapter_id": chapters[1]["id"], "index": 2, "before": before, "text": "再短一点"}
+    done = _finish(client, book, client.post(f"{card}/rework", json={"notes": [note]}))
+    [edit] = done["detail"]["result"]["edits"]
+    said = {**{k: edit[k] for k in ("chapter_id", "index", "before")}, "value": edit["after"]}
+    saved = client.put(f"{card}/paragraphs", json={"edits": [said]})
+    assert saved.status_code == 200
+    assert client.get(f"{card}/chapters").json()[1]["body"].split("\n\n")[2] == fake_app.FIXED + before
+    assert client.post(f"{book}/changes/{saved.json()['change_id']}/undo", json={}).json()["done"]
+    assert client.get(f"{card}/chapters").json()[1]["body"] == chapters[1]["body"]
+
+
+def test_an_overlong_chapter_is_cut_and_one_of_the_two_stays_over_the_limit(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    book = f"/api/novels/{made['novel_id']}"
+    card = f"{book}/cards/{made['card_id']}"
+    _finish(client, book, client.post(f"{card}/chapters/write", json={"rest": True}))
+    lengths = [han_count(c["body"]) for c in client.get(f"{card}/chapters").json()]
+    assert lengths[0] <= HARD_LIMIT < lengths[1]
 
 
 def test_role_of_recognises_the_system_prompts():
@@ -60,36 +100,14 @@ def _lines_by_name(tmp_path, nid):
     return {r["name"]: r for r in lines.list_lines(tmp_path, nid)}
 
 
-def test_seed_has_a_main_line_a_long_line_a_reference_line_and_a_line_absent_for_six_chapters(tmp_path):
+def test_seed_has_an_open_an_ended_and_an_absent_line_and_two_seeds(tmp_path):
     _, made = fake_app.build(tmp_path)
     got = _lines_by_name(tmp_path, made["novel_id"])
-    assert [n for n, r in got.items() if r["is_main"]] == ["查清手册多出的三页"]
-    assert [n for n, r in got.items() if r["is_long"]] == ["公司的真正主人"]
-    assert [n for n, r in got.items() if r["is_reference"]] == ["二十年前的旧员工"]
-    assert got["红衣前台"]["absent_chapters"] == 6 >= got["红衣前台"]["absent_notice"]
-    assert got["公司的真正主人"]["absent_chapters"] is None and got["二十年前的旧员工"]["absent_chapters"] is None
-    assert got["同期入职的老周"]["open"] is False  # 线库「已收」分组里有一条线
-
-
-def test_seed_has_two_planted_seeds_one_closed_and_a_planned_one_without_closing_the_line(tmp_path):
-    _, made = fake_app.build(tmp_path)
-    nid = made["novel_id"]
-    status = {s["what"]: s["status"] for s in seeds.list_seeds(tmp_path, nid)}
-    assert status == {
-        "手册第十三条后面多出三页空白": "closed",
-        "前台抽屉里上了锁的名册": "planted",
-        "档案柜里少了一格": "planned",
-    }
-    assert _lines_by_name(tmp_path, nid)["查清手册多出的三页"]["open"]  # 收的是伏笔，线没完
-
-
-def test_seed_has_a_planned_card_with_plant_and_close_in_its_chapters(tmp_path):
-    _, made = fake_app.build(tmp_path)
-    first, second = (seeds.seeds_of_chapter(tmp_path, made["novel_id"], c) for c in made["reveal_chapters"])
-    assert [s["what"] for s in first["plant"]] == ["档案柜里少了一格"]
-    assert [s["what"] for s in second["close"]] == ["前台抽屉里上了锁的名册"]
-    panel = seeds.card_seeds(tmp_path, made["novel_id"], made["reveal_card"])
-    assert [(s["what"], s["close_here"]) for s in panel["unclosed"]] == [("前台抽屉里上了锁的名册", True)]
+    assert (got["红衣前台"]["absent_chapters"], got["同期入职的老周"]["open"]) == (6, False)
+    assert got["查清手册多出的三页"]["open"]
+    first, second = builders.all_seeds(tmp_path, made["novel_id"])
+    assert (first["closed_chapter_id"], second["closed_chapter_id"]) == (made["past_chapters"][4], None)
+    assert second["close_chapter_id"] == made["reveal_chapters"][1]
 
 
 def test_seed_has_a_suggested_card_without_chapters_and_an_empty_card(tmp_path):
@@ -154,27 +172,124 @@ def test_the_seeded_route_can_be_split_and_split_again(tmp_path):
     assert [len(c["step_ids"]) for c in client.get(f"{url}/route").json()["chapters"]] == [1, 1, 1, 1]
 
 
-# ---- 聊整卷的脚本（第 7 轮 ㉓）----
+# ---- 阶段卡、卷纲和升级、线和伏笔、升档，从接口走一遍 ----
 
 
-def test_the_volume_script_drafts_and_saves_an_outline_then_points_to_the_new_card_page(tmp_path):
+class Walk:
+    """一次一次发请求，一个不成就停下。"""
+
+    def __init__(self, tmp_path) -> None:
+        self.app, self.made = fake_app.build(tmp_path)
+        self.client, self.svc = TestClient(self.app), self.app.state.service
+        self.nid = self.made["novel_id"]
+        self.svc.jobs.on_done = self.svc.chat.report  # 完全不问的，推完不接着分章
+
+    def __call__(self, method: str, path: str, body=None):
+        r = self.client.request(method, f"/api/novels/{self.nid}{path}", json=body)
+        assert r.status_code == 200, (method, path, r.text)
+        builders.finish_jobs(self.svc, self.nid)
+        return r.json()
+
+    def job(self, made: dict) -> dict:
+        found = self.svc.jobs.read(self.nid, made["job"]["id"])
+        assert found["state"] in ("done", "waiting"), found["error"]
+        return found
+
+
+def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path):
+    go = Walk(tmp_path)
+    card = go("POST", "/cards", {"body": "# 十三楼\n电梯停在不该停的地方"})["id"]
+    on_card = f"/cards/{card}"
+
+    # 推完，归好阶段
+    aims = {"mode": "auto", "opening": "电梯停了", "endpoint": "回到大厅", "pace": "紧张"}
+    go.job(go("POST", on_card + "/push", aims))
+    route = go("GET", on_card + "/route")
+    assert [x["name"] for x in route["stages"]] == ["名称1"]
+    steps = [x["id"] for x in route["steps"]]
+
+    # 拆、调范围、合、归、改字、认下、撤
+    split = go("POST", on_card + "/stages/split", {"step_id": steps[4]})
+    first, second = (x["id"] for x in go("GET", on_card + "/route")["stages"])
+    go("POST", f"/stages/{first}/range", {"first": 1, "last": 6})
+    go("POST", on_card + "/stages/group", {"step_ids": steps[2:4]})
+    go("POST", f"/stages/{second}/merge")
+    go("PUT", f"/stages/{first}", {"name": "停在十三楼", "est_chapters": 3})
+    go("POST", f"/stages/{first}/confirm")
+    assert go("GET", on_card + "/route")["stages"][0]["name"] == "停在十三楼"
+    assert split["change_id"] and split["job"]
+
+    # 两个阶段之间写一件事，只记着；重推一个阶段
+    last = go("GET", on_card + "/route")["stages"][-1]["id"]
+    go("PUT", f"/stages/{last}", {"lead_in": "前台的电话响了"})
+    go("POST", f"/stages/{last}/lead-in", {"key": "note"})
+    go.job(go("POST", f"/stages/{last}/repush", {"mode": "auto", "keep_lead": False}))
+
+    # 梗概展开、改、再展开、不要、采纳
+    job = go.job(go("POST", on_card + "/stages/expand", {"premise": "他把名册带回家"}))
+    premise = job["detail"]["stage_id"]
+    draft = go("GET", on_card + "/route")["drafts"]
+    go("PUT", f"/stages/{draft['stages'][0]['id']}", {"name": "带回家"})
+    go("PUT", f"{on_card}/steps/{draft['steps'][0]['id']}", {"event": "名册在包里翻页"})
+    go("DELETE", f"/stages/{premise}/draft")
+    go.job(go("POST", on_card + "/stages/expand", {"stage_id": premise, "ask": "短一点"}))
+    go.job(go("POST", f"/stages/{premise}/draft/accept", {"mode": "auto"}))
+    assert go("GET", on_card + "/route")["drafts"] == {"stages": [], "steps": []}
+
+    # 建卷：三问
+    made = go("POST", "/volumes", {"premise": "他在公司熬过第一个月"})
+    volume = f"/volumes/{made['id']}"
+    question = made["question"]
+    for text in ("他拿到离职单", "谁在写名册", "拿到了，但不想走了"):
+        question = go("POST", volume + "/plan/answer", {"ask_id": question["ask_id"], "text": text})["question"]
+    page = go("GET", volume)
+    assert (page["ending"], page["plan"]["question"]) == ({"text": "他拿到离职单", "by": "user"}, None)
+    assert page["plan"]["job"]["detail"]["told"]
+    go("PUT", volume, {"name": "第一个月", "ending": "他撕了离职单"})
+    go("POST", "/card-ideas", {"volume_id": made["id"]})
+
+    # 升级为卷：一问，再撤销升级
+    assert go("GET", on_card + "/promote")["keeps"]
+    job = go.job(go("POST", on_card + "/promote", {"name": "十三楼"}))
+    answer = {"question_id": job["detail"]["question"]["id"], "key": "o1"}
+    job = go.job(go("POST", on_card + "/promote/answer", answer))
+    page = go("GET", f"/volumes/{job['detail']['volume_id']}")
+    assert (page["name"], page["can_demote"], page["cards"][0]["id"]) == ("十三楼", True, card)
+    go("POST", f"/volumes/{page['id']}/demote", {"confirm": True})
+
+    # 线库：预置的书里线、伏笔、候选都有
+    board = go("GET", "/lines")
+    assert [len(board[k]) for k in ("lines", "pending", "candidates", "seeds")] == [3, 1, 1, 2]
+    go("POST", f"/pending/{board['pending'][0]['id']}/accept")
+    go("POST", f"/lines/{board['candidates'][0]['id']}/use", {"where": f"card:{card}"})
+    line = go("POST", "/lines", {"name": "名册的主人", "step_ids": steps[:1]})["id"]
+    go("PUT", f"/steps/{steps[1]}/lines", {"kind": "hit", "line_id": line})
+    go("POST", f"/lines/{line}/end", {"step_id": steps[0]})
+    go("POST", f"/lines/{line}/merge", {"into": board["lines"][0]["id"]})
+    seed = go("POST", "/seeds", {"text": "电梯按钮少一个", "chapter_no": board["progress"]["last"]})["id"]
+    go("POST", f"/seeds/{seed}/close", {"chapter_no": board["progress"]["last"], "text": "找到了那个按钮"})
+
+    # 升档
+    who = f"person:{go.made['hero']}"
+    issue = builders.do(go.svc.root, go.nid, tiers.suggest, card, who, "主角", "全书都跟着他")
+    go("POST", f"/issues/{issue}/act", {"key": "raise"})
+    assert next(x for x in go("GET", "/world")["people"] if x["id"] == go.made["hero"])["tier"] == "lead"
+
+
+# ---- 聊天的脚本 ----
+
+
+def test_the_chat_script_fills_in_the_volume_plan(tmp_path):
     app, made = fake_app.build(tmp_path)
-    svc = app.state.service
-    client = TestClient(app)
+    client, svc = TestClient(app), app.state.service
     nid, volume = made["novel_id"], made["volume2"]
     scope = f"volume:{volume}"
     new = client.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": scope}).json()
     chat_sessions.set_title(tmp_path, nid, new["id"], "测试")
-
-    def say(text):
-        body = {"page_scope": scope, "text": text}
-        sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json=body)
-        return [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
-
-    names = say("就这么写")
-    assert "draft" in names and "changed" not in names
-    names = say("写进去")
-    assert {"changed", "card"} <= set(names) and "error" not in names
-    assert mdsections.section_text(volumestore.read_outline(tmp_path, nid, volume), "这一卷讲什么")
-    card = svc.chat.history(nid, new["id"])["pending"]
-    assert card["primary"]["target"] == f"#/n/{nid}/card/new?volume={volume}"
+    sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json={"page_scope": scope, "text": "补齐卷纲"})
+    names = [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
+    assert "started" in names and "error" not in names
+    builders.finish_jobs(svc, nid)
+    assert client.get(f"/api/novels/{nid}/volumes/{volume}").json()["ending"]["by"] == "ai"
+    told = [x for x in svc.chat.history(nid, new["id"])["messages"] if x.get("event") == "report"]
+    assert told[-1]["data"]["title"] == "卷纲写好了"

@@ -2,14 +2,18 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } fr
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../api.js";
 import { openBook } from "../book/book.js";
-import { use } from "../book/resource.js";
+import { openChat } from "../book/chat.js";
+import { resource, use } from "../book/resource.js";
 import { cardNodes } from "../book/shapes.js";
 import { create, remove, rename } from "../book/story.js";
-import { CREATE, REMOVE } from "../labels/base.js";
+import { COMMON, CREATE, REMOVE } from "../labels/base.js";
 import Sidebar from "../shell/Sidebar.js";
-import { CreateForm, FormPopover, StateBlock, dropDrafts, emptyDraft, isDirty, openDraftsOf, refId, refType, useDraft } from "../ui/index.js";
+import { CreateForm, FormPopover, StateBlock, TwoPane, dropDrafts, emptyDraft, isDirty, openDraftsOf, refId, refType, useDraft } from "../ui/index.js";
+import { useShelf } from "../worldtemplates/useShelf.js";
 import { provideBook, useGoTo } from "./bookContext.js";
-import { APP, REMOVING } from "./labels.js";
+import ChatSide from "./ChatSide.js";
+import { openDesk } from "./desk.js";
+import { APP, PLACES, REMOVING } from "./labels.js";
 import { ask } from "./notice.js";
 import { usePref } from "./prefs.js";
 import { defaultModel } from "./settings.js";
@@ -19,20 +23,34 @@ import { offerUndo } from "./undo.js";
 const FORM_LEFT = { open: 256, folded: 72 }; // 新建框贴着侧栏的右边
 const FORM_TOP = 150;
 
-// 打开着一本书时的外框：侧栏、新建故事卡和卷的框、断线提示，右边是现在的页。换一本书整个重来（App 里带着 key）。
+// 模板库全软件一份；自己另存过模板以后要重取
+const templates = resource(() => api("GET", "/templates"));
+
+// 打开着一本书时的外框：侧栏、右边的聊天栏、新建故事卡和卷的框、断线提示，中间是现在的页。换一本书整个重来（App 里带着 key）。
 export default {
-  components: { CreateForm, FormPopover, Sidebar, StateBlock },
+  components: { ChatSide, CreateForm, FormPopover, Sidebar, StateBlock, TwoPane },
   setup() {
     const route = useRoute();
     const router = useRouter();
     const id = route.params.book;
     openDraftsOf(id);
-    const book = openBook(id, { changed: (changeId) => offerUndo(book, changeId) });
+    const book = openBook(id, {
+      changed: (changeId) => offerUndo(book, changeId),
+      said(session) {
+        book.sessions.load();
+        if (session === chat.state.id) chat.reload();
+      },
+    });
+    const chat = openChat(book, { at: () => place.value.scope, kept: usePref(`chat:${id}`, { id: "", aside: "" }) });
     book.readAt = usePref(`read:${id}`, { key: "", no: 0 });
     const tree = use(() => book.tree);
+    const inbox = use(() => book.inbox);
     const connect = () => Promise.all([book.connect(), api("POST", `/novels/${id}/opened`)]).catch(() => {}); // 打不开时树也读不到，原因写在那里
     onMounted(connect);
-    onBeforeUnmount(() => book.close());
+    // 先让这一页出来，聊天的几样随后再读
+    const ready = computed(() => !!tree.value.data);
+    watch(ready, (now) => now && chat.start().catch(() => {}), { once: true });
+    onBeforeUnmount(() => (chat.close(), book.close()));
 
     const story = computed(() => book.story.value || []);
     const nodes = computed(() => story.value.flatMap((n) => [n, ...n.children]));
@@ -62,7 +80,7 @@ export default {
       if (!made) return;
       form.value = null;
       flash(made.id);
-      if (kind === "card") goTo("card:" + made.id);
+      goTo(`${kind}:${made.id}`);
     }
     const where = computed(() => (form.value?.volumeId ? CREATE.whereVolume(nodes.value.find((n) => n.id === form.value.volumeId)?.name || CREATE.volume.title) : CREATE.whereEnd));
 
@@ -72,16 +90,40 @@ export default {
       const isVolume = refType(target) === "volume";
       const gone = isVolume ? REMOVING.volume(node.children.length, node.chapters) : REMOVING.card(node.planned_chapters);
       const all = [node, ...node.children];
-      const leave = () => all.some((n) => n.id === route.params.card) && router.push(`/n/${id}`);
+      const leave = () => all.some((n) => n.id === nowId.value) && router.push(`/n/${id}`);
       const work = () => remove(book, target, leave);
       if (!(await ask({ title: REMOVING.title(name), gone, kept: REMOVING.kept, note: REMOVE.final, action: REMOVE.action[node.type], work }))) return;
       for (const n of all) dropDrafts(`${n.type}:${n.id}`);
     }
 
-    const { goTo, cardView, wish } = useGoTo({ router, book, openForm, nowCard: () => route.params.card });
-    provideBook({ book, goTo, cardView, wish, title, flash, flashId, cards: computed(() => cardNodes(story.value)) });
+    // ---- 现在在哪一页，右边的聊天栏 ----
+    const nowId = computed(() => route.params.card || route.params.volume || "");
+    const nameOf = (nodeId) => nodes.value.find((n) => n.id === nodeId)?.name || COMMON.unnamed;
+    const place = computed(() => {
+      const { chat: kind } = route.meta;
+      if (kind === "card" || kind === "volume") return { kind, id: nowId.value, owner: nowId.value, scope: `${kind}:${nowId.value}`, name: PLACES[kind], label: `${PLACES[kind]} · ${nameOf(nowId.value)}` };
+      return { kind: kind || "world", id: "", owner: kind === "lines" ? "" : id, scope: kind || "world", name: PLACES[kind], label: PLACES[kind] };
+    });
+    const pane = usePref("pane", "both"); // both｜main 聊天收起｜chat 内容收起
+    const ways = useGoTo({ router, book, openForm, nowCard: () => route.params.card });
+    const goTo = (ref, more) => (pane.value === "chat" && (pane.value = "both"), ways.goTo(ref, more));
+    const cardIds = () => nodes.value.find((n) => n.id === nowId.value)?.children.map((n) => n.id) || [];
+    const wake = () => pane.value === "main" && (pane.value = "both");
+    const desk = openDesk(book, { chat, place, cardIds, goTo, notes: usePref(`notes:${id}`, []), wake });
+    use(() => (route.meta.chat === "world" || inbox.value.data?.some((x) => x.type === "template") ? templates : null));
+    const shelf = useShelf(() => templates.data || { groups: [], templates: [] });
+    shelf.open();
+
+    const { cardView, lineView, wish, seek } = ways;
+    provideBook({
+      book, chat, desk, place, ready, goTo, cardView, lineView, wish, seek, title, flash, flashId, shelf, templates, openForm, removeNode, nameOf,
+      cards: computed(() => cardNodes(story.value)),
+      closable: computed(() => pane.value === "both"),
+      closePage: () => (pane.value = "chat"),
+      typing: computed(() => (form.value?.kind === "card" && draft.value ? { volumeId: form.value.volumeId, text: draft.value.now.premise } : null)), // 正在新建的故事卡，打到一半的梗概
+    });
     return {
-      id, route, router, book, tree, story, books, title, rows: computed(() => bookRows(books.data)), collapsed, form, draft, closeForm, openForm, submit, where, flashId, removeNode, goTo, isDirty,
+      id, route, router, book, tree, story, books, title, rows: computed(() => bookRows(books.data)), collapsed, form, draft, closeForm, openForm, submit, where, flashId, removeNode, goTo, isDirty, nowId, pane, place,
       left: computed(() => (collapsed.value ? FORM_LEFT.folded : FORM_LEFT.open)), renameNode: (target, name) => rename(book, target, name),
       night: usePref("read-night", false), connect, defaultModel, newBook: inject("newBook"), openSettings: inject("openSettings"), APP, CREATE, FORM_TOP,
     };
@@ -92,9 +134,11 @@ export default {
         <button type="button" class="ui-b2" @click="router.push('/')">{{ APP.toShelf }}</button></div>
       <template v-else>
         <Sidebar v-model:collapsed="collapsed" :class="{ 'ui-night': night && route.meta.page === 'read' }" :book="{ id, name: title }" :books="rows" :tree="story" :page="route.meta.page || ''"
-                 :current-id="route.params.card || ''" :default-model="defaultModel()" :draft="form && draft ? { volumeId: form.volumeId, text: draft.now.premise } : null" :flash-id="flashId" :rename="renameNode"
+                 :current-id="nowId" :default-model="defaultModel()" :draft="form && draft ? { volumeId: form.volumeId, text: draft.now.premise } : null" :flash-id="flashId" :rename="renameNode"
                  @go="goTo" @shelf="router.push('/')" @remove="removeNode" @add="openForm($event.kind, $event.volumeId)" @book="router.push('/n/' + $event)" @new-book="newBook" @settings="openSettings" />
-        <RouterView />
+        <TwoPane v-if="route.meta.chat" v-model:open="pane" :main-label="place.name">
+          <template #main><RouterView /></template><template #chat><ChatSide :closable="pane === 'both'" @close="pane = 'main'" /></template></TwoPane>
+        <RouterView v-else />
         <FormPopover v-if="form && draft" :title="CREATE[form.kind].title" :left="left" :top="FORM_TOP" :dirty="isDirty(draft.now)" @close="closeForm">
           <CreateForm v-model="draft.now" :kind="form.kind" :where="where" :names="story.map((n) => n.name)" :busy="draft.busy" :error="draft.error" @submit="submit" @cancel="closeForm" /></FormPopover>
         <div v-if="book.link.lost" class="app-lost" role="status">{{ APP.lost }}</div>

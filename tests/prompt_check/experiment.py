@@ -1,4 +1,4 @@
-"""三个花钱实验脚本（run_thinking / run_cache / run_compare）共用的部分：建真实模型、读一次回复的用量和思考、
+"""两个花钱实验脚本（run_thinking / run_cache）共用的部分：建真实模型、读一次回复的用量和思考、
 打出一次请求有哪些块、写结果文件。不单独运行。"""
 
 import argparse

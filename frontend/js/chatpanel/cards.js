@@ -45,25 +45,27 @@ const changeLines = (card) =>
     { label: CARD.keeps, text: card.keeps, tone: "keeps" },
   ].filter((r) => r.text);
 
-// 问题卡：点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框
+// 问题卡：点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框。card.note：点选项时能附一句
 const QuestionCard = {
   components: { Foot },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
     const input = ref(null);
-    const ownOpen = ref(!props.card.options?.length || !!props.draft.own); // 没有选项的、上次填过字的，直接给输入框
+    const ownOpen = ref(!props.card.options?.length || (!!props.draft.own && !props.card.note)); // 没有选项的、上次填过字的，直接给输入框
     async function toggleOwn() {
       ownOpen.value = !ownOpen.value;
       await nextTick();
       input.value?.focus();
     }
+    const pick = (key) => emit("answer", { key, ...(props.card.note && { text: props.draft.own.trim() }) });
     const own = () => props.draft.own.trim() && !props.busy && emit("answer", { key: "own", text: props.draft.own.trim() });
-    return { input, ownOpen, toggleOwn, own, onEnter, COMMON, CARD };
+    return { input, ownOpen, toggleOwn, pick, own, onEnter, COMMON, CARD };
   },
   template: `
     <div class="ch-leaf__body">
-      <button v-for="o in card.options" :key="o.key" type="button" class="ch-opt" :disabled="busy" @click="$emit('answer', { key: o.key })">
+      <input v-if="card.note" v-model="draft.own" type="text" class="ui-in" :placeholder="CARD.note" :aria-label="CARD.note" :disabled="busy">
+      <button v-for="o in card.options" :key="o.key" type="button" class="ch-opt" :disabled="busy" @click="pick(o.key)">
         <span>{{ o.text }}</span><span v-if="o.effect" class="ch-opt__effect">{{ o.effect }}</span></button>
       <button v-if="card.options?.length && card.free_text" type="button" class="ch-opt" :class="{ 'ch-opt--on': ownOpen }" :aria-expanded="ownOpen" :disabled="busy" @click="toggleOwn">{{ CARD.own }}</button>
       <div v-if="ownOpen" class="ch-fill">
@@ -71,7 +73,7 @@ const QuestionCard = {
         <button type="button" class="ui-b1" :disabled="busy || !draft.own.trim()" @click="own">{{ busy ? COMMON.busy : CARD.submit }}</button>
       </div>
     </div>
-    <Foot v-if="card.link || card.skippable" :card="card" :busy="busy" :skip="card.skippable" @skip="$emit('answer', { key: 'skip' })" />`,
+    <Foot v-if="card.link || card.skippable" :card="card" :busy="busy" :skip="card.skippable" @more="$emit('answer', { key: $event })" @skip="$emit('answer', { key: 'skip' })" />`,
 };
 
 // 确认卡：会动哪些、不会动哪些；升级时多一格卷名。按钮上的字由后端给具体动作
@@ -162,7 +164,7 @@ const BatchCard = {
   setup(props, { emit }) {
     const picks = computed(() => batchItems(props.card).filter((it) => !props.draft.off[it.id]).map((it) => it.id));
     const toggle = (it) => (props.draft.off[it.id] = !props.draft.off[it.id]);
-    return { picks, toggle, go: usePanel().go, yes: () => emit("answer", { key: "yes", picks: picks.value }), CARD };
+    return { picks, toggle, go: usePanel().go, yes: () => emit("answer", { key: "yes", picks: picks.value }), CARD, COMMON };
   },
   template: `
     <div class="ch-leaf__body">
@@ -172,7 +174,7 @@ const BatchCard = {
           <div class="ch-it__main"><component :is="it.link ? 'button' : 'span'" :type="it.link ? 'button' : null" class="ch-it__name" @click="it.link && go(it.link)">{{ it.name }}</component>
           <span class="ch-it__text">{{ it.text }}</span></div></div></div>
     </div>
-    <Foot :card="card" :busy="busy" :no="CARD.ignoreAll" :yes="CARD.adoptPicked(picks.length)" :blocked="!picks.length" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
+    <Foot :card="card" :busy="busy" :no="card.no || CARD.ignoreAll" :yes="CARD.pickedYes(card.yes || COMMON.adopt, picks.length)" :blocked="!picks.length" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 
 // 活儿断了：写明原因和前面还在不在（在 card.body 里），从断的地方接着；card.no 是另一条路（「手动处理」）
@@ -181,7 +183,7 @@ const ErrorCard = {
   props: cardProps,
   emits: ["answer"],
   setup: () => ({ COMMON }),
-  template: `<Foot :card="card" :busy="busy" :no="card.no" :yes="card.yes || COMMON.resume" @no="$emit('answer', { key: 'no' })" @yes="$emit('answer', { key: 'yes' })" />`,
+  template: `<Foot :card="card" :busy="busy" :no="card.no" :yes="card.yes || COMMON.resume" @more="$emit('answer', { key: $event })" @no="$emit('answer', { key: 'no' })" @yes="$emit('answer', { key: 'yes' })" />`,
 };
 
 // 加一种确认、提问都不用改这里：种类只管长相，写什么由后端给

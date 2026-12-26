@@ -53,7 +53,6 @@ def card_dict(c: Card) -> dict:
         "endpoint": c.endpoint,
         "pending": c.pending,
         "entered": c.entered,
-        "ai_touched": c.ai_touched,
         "title": mdsections.card_title(c.body),
         "body": c.body,
         "preview": mdsections.core_preview(c.body),
@@ -62,7 +61,6 @@ def card_dict(c: Card) -> dict:
         "why": mdsections.section_text(c.body, mdsections.WHY_SECTION),
         "idea": c.idea,
         "people": list(c.people),
-        "attached_lines": list(c.attached_lines),
     }
 
 
@@ -183,16 +181,14 @@ def _check_people(s: Session, value) -> list[str]:
 
 
 def set_card_console(root: Path, novel_id: str, card_id: str, fields: dict) -> None:
-    """卡的控制台：{idea, people, attached_lines} 里给了哪些就改哪些，都是作者亲手填的。一次全成功或全不改。"""
-    unknown = set(fields) - {"idea", "people", "attached_lines"}
+    """卡的控制台：{idea, people} 里给了哪些就改哪些，都是作者亲手填的。一次全成功或全不改。"""
+    unknown = set(fields) - {"idea", "people"}
     if unknown:
         raise InvalidInput(f"卡的控制台没有这些格子：{', '.join(sorted(unknown))}")
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
         if "people" in fields:
             card.people = _check_people(s, fields["people"])
-        if "attached_lines" in fields:
-            card.attached_lines = checks.check_line_ids(s, fields["attached_lines"])
         if "idea" in fields:
             checks.put_idea(card, fields["idea"])
 

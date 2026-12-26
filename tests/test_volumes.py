@@ -35,15 +35,15 @@ def _stale(root, nid, vol) -> list[str]:
 def test_all_cells_are_there_before_anything_is_written(tmp_path, nid, vol):
     found = _do(tmp_path, nid, volumes.read, vol)
     assert list(found["cells"]) == list(volumes.CELLS) and found["debts"] == []
-    assert found["cells"]["ending"] == {"text": "", "by": "", "why": "", "stale": False}
+    assert found["cells"]["ending"] == {"text": "", "by": "", "stale": False}
 
 
 def test_ai_skips_the_authors_cells_until_he_clears_them(tmp_path, nid, vol):
     _do(tmp_path, nid, volumes.write_cells, vol, {"premise": "新娘上了船"}, "user")
     given = {"premise": "AI 的", "ending": "船靠岸"}
-    assert _do(tmp_path, nid, volumes.write_cells, vol, given, "ai", why={"ending": "照应开头"}) == ["ending"]
+    assert _do(tmp_path, nid, volumes.write_cells, vol, given, "ai") == ["ending"]
     cells = _do(tmp_path, nid, volumes.read, vol)["cells"]
-    assert cells["premise"]["text"] == "新娘上了船" and cells["ending"]["why"] == "照应开头"
+    assert cells["premise"]["text"] == "新娘上了船"
     _do(tmp_path, nid, volumes.write_cells, vol, {"ending": "作者改的"}, "user")
     _do(tmp_path, nid, volumes.write_cells, vol, {"ending": ""}, "user")  # 清空了就当没人写过
     assert _do(tmp_path, nid, volumes.read, vol)["cells"]["ending"]["by"] == ""

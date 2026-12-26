@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import NotFound
 from novel_platform.storage import cardstore, chapterstore, ids, mdsections, novels
-from novel_platform.storage.models import Card, Chapter, LineRecord, Seed, SettingChange, Volume
+from novel_platform.storage.models import Card, Chapter, Seed, SettingChange, Volume
 
 _BOOK = "book"
 _UNCOUNTED = (cardstore.PENDING_NEW, cardstore.PENDING_REJECTED)
@@ -48,13 +48,8 @@ class Place:
         return "·".join(x for x in (self.volume_name, self.card_name, chapter) if x)
 
 
-def chapter_label(chapter_no: int) -> str:
-    """ "第 N 章"（全书章号）；没有章号是空串。"""
-    return f"第 {chapter_no} 章" if chapter_no else ""
-
-
 def book_chapter_label(chapter_no: int) -> str:
-    """ "全书第 N 章"：和卡里的"第 N 章"摆在一起看时用；没有章号是空串。"""
+    """ "全书第 N 章"；没有章号是空串。"""
     return f"全书第 {chapter_no} 章" if chapter_no else ""
 
 
@@ -142,16 +137,20 @@ class Timeline:
         place = self._chapters.get(chapter_id)
         return place.chapter_no if place else 0
 
+    def shown(self, chapter: dict) -> int:
+        """给作者看时说它是第几章：全书的号；还不能给号的，说是这张卡的第几章。chapter 要有 id、position。"""
+        return self.number(chapter["id"]) or chapter["position"]
+
     def place(self, card_id: str | None, chapter_id: str | None) -> Place | None:
         """挂在这一章上、或只挂在这张卡上（排在卡的第一章之前）的东西的位置；都对不上是 None（位置不明）。"""
         return self._chapters.get(chapter_id) or self._cards.get(card_id)
 
-    def place_of(self, row: LineRecord | Seed | SettingChange) -> Place | None:
+    def place_of(self, row: Seed | SettingChange) -> Place | None:
         """这一行说的事的位置：章还在就是章现在的位置，章删了看它接在哪后面。"""
         if row.chapter_id is None and row.lost_order:
             anchor = self._anchors[row.lost_after]
             return replace(anchor, at=(*anchor.at[:2], row.lost_order))
-        return self.place(getattr(row, "card_id", None), row.chapter_id)
+        return self.chapter(row.chapter_id)
 
     def until(self, moment: Moment) -> tuple[int, ...]:
         """到那时候为止：at 小于返回值的事都已经发生。"""
@@ -187,10 +186,6 @@ def let_go(s: Session, chapter_ids: list[str], card_id: str | None = None) -> No
                 hanging[ids.make_ref("chapter", row.chapter_id)].append(row)
             else:
                 lost[row.lost_after].append(row)
-    only_card = select(LineRecord).where(
-        LineRecord.card_id == card_id, LineRecord.chapter_id.is_(None), LineRecord.lost_order == 0
-    )
-    hanging[ids.make_ref("card", card_id or "")] += s.scalars(only_card) if card_id else []
     kept = _BOOK
     for anchor in Timeline(s)._anchors:
         if anchor not in going:
@@ -203,7 +198,7 @@ def let_go(s: Session, chapter_ids: list[str], card_id: str | None = None) -> No
             lost[kept].append(row)
 
 
-_ANCHORED = (LineRecord, Seed, SettingChange)
+_ANCHORED = (Seed, SettingChange)
 
 
 @contextmanager

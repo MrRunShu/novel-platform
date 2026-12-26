@@ -112,8 +112,8 @@ def _nothing(s: Session) -> dict:
 
 # ---- 想写什么样的世界 ----
 
-_SCRATCH = "scratch"
-_FROM_SCRATCH = Option("从零开始，一条一条搭", "先回答几个问题，世界照你的回答来写", _SCRATCH)
+SCRATCH = "scratch"
+_FROM_SCRATCH = Option("从零开始，一条一条搭", "先回答几个问题，世界照你的回答来写", SCRATCH)
 _MOST = 6  # 一次最多列这么多个，更多的请他直接说
 BASE_ABOUT = "开一本新书，定下写什么样的世界"
 _BASE_TITLE = "想写什么样的世界？"
@@ -144,7 +144,7 @@ def decide_base(book: Book, slot: dict, group: str) -> dict:
         words = book.said()
         if not words:  # 一句话都没说过，就用第一类里的第一份
             return {**said, "choice": f"t:{library.shelf(book.root)[0]['templates'][0].id}"}
-    if choice != _SCRATCH and not clicked and words and not choice.startswith("t:"):
+    if choice != SCRATCH and not clicked and words and not choice.startswith("t:"):
         found = build.match(book.model_for(Task.WORLD), library.shelf(book.root), words, he_left_it=he_left_it)
         choice = found["choice"]
     if choice.startswith("g:"):
@@ -152,7 +152,7 @@ def decide_base(book: Book, slot: dict, group: str) -> dict:
         if len(inside) > 1 and not group:
             return {"group": choice[2:]}
         choice = f"t:{inside[0].id}" if len(inside) == 1 else ""
-    return {**found, **said, "choice": choice if choice.startswith("t:") or choice == _SCRATCH else ""}
+    return {**found, **said, "choice": choice if choice.startswith("t:") or choice == SCRATCH else ""}
 
 
 # ---- 铺底子之前还要问的 ----
@@ -195,7 +195,7 @@ def _branches(book: Book) -> list[tuple[str, str]]:
 
 
 def _five_questions(book: Book) -> list[Slot]:
-    return [Slot(*x) for x in _FIVE] if book.done[BASE]["choice"] == _SCRATCH else []
+    return [Slot(*x) for x in _FIVE] if book.done[BASE]["choice"] == SCRATCH else []
 
 
 def _build(book: Book) -> Save:
@@ -213,7 +213,7 @@ def _build(book: Book) -> Save:
             book.background(),
             told,
             kind_list,
-            with_style=book.done[BASE]["choice"] == _SCRATCH,
+            with_style=book.done[BASE]["choice"] == SCRATCH,
         )
     tags = {key: base.get(key, "") for key in ("genre", "power", "tone")}
 
@@ -235,7 +235,7 @@ _CLASSIC = Option("就用经典的，不改", "先照这类书的老样子写", 
 
 
 def _ideas(book: Book) -> Save:
-    if book.done[BASE]["choice"] == _SCRATCH:  # 世界本来就是照他的回答写的
+    if book.done[BASE]["choice"] == SCRATCH:  # 世界本来就是照他的回答写的
         return _nothing
     ideas, why, style = _think(book, with_style=True)
 
@@ -347,12 +347,12 @@ def _settle(s: Session, novel_id: str, settled: list[tuple[dict, dict]], found: 
 
 # ---- 一键确认 ----
 
-_YES = Option("采纳", "AI 写的和改的全部确认", "yes")
+YES = Option("采纳", "AI 写的和改的全部确认", "yes")
 LATER = Option("逐条确认", "先往下走，稍后在世界观页一条一条看", "later")
 
 
 def _confirm(key: str, title: str) -> list[Slot]:
-    return [Slot(key, title, "有要改的直接说，没有就采纳。", (_YES, LATER), how="key")]
+    return [Slot(key, title, "有要改的直接说，没有就采纳。", (YES, LATER), how="key")]
 
 
 def _world_confirm(book: Book) -> list[Slot]:
@@ -409,7 +409,7 @@ def _accept_world(book: Book) -> Save:
 
 
 def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
-    if not slot or slot["choice"] != _YES.id:
+    if not slot or slot["choice"] != YES.id:
         return _nothing
 
     def save(s: Session) -> dict:

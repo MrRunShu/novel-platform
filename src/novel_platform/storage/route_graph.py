@@ -34,6 +34,7 @@ from novel_platform.storage.models import (
     Step,
     StepChange,
     StepChapter,
+    StepLine,
     StepUse,
 )
 from novel_platform.storage.timeline import Timeline, before_card
@@ -60,7 +61,7 @@ class Route:
     steps    route_cells.StepCells 的几格，加 id、n、stage_id、registered、touched、chapter_ids；
              uses 用到的 [{ref, name, pending}]；leans 比 uses 多出这一步才得到的，只给 affected 用；new 这一步带出来的新设定、新人物 [{ref, name, pending, hinders}]；
              changes [{ref, who, column, name, to, unit, chapter_id, 加 setting_changes.ItemContent 的几格}]；
-             plants、closes 这一步埋下的、收了的伏笔 [{id, what}]
+             plants、closes 这一步埋下的、收了的伏笔 [{id, what}]；relations 还碰上了哪几条线 [{kind, line_id}]
     chapters [{id, no, title, story, status, source, out_of_date, touched, stage_id, step_ids}]。没有步的章跟着前一章；
              no 是全书第几章，0＝还不能给号：没写的章，前面有阶段还没有章；或这张卡还没算进书里
     """
@@ -72,6 +73,8 @@ class Route:
     # 算东西用的，页面不要
     start: dict[str, list[dict]]  # 这张卡开头以前的变化 {hold 引用: [按先后的几次]}：各人手里的，和谁知道什么
     settings: dict[str, dict]  # {引用: {name, state, hinders, from_step, elsewhere}}
+    later: frozenset[str] = frozenset()  # 排在这张卡后面的卡的步带出来的设定（引用）
+    added: tuple[str, ...] = ()  # 作者手加的相关设定（引用）
 
     def step(self, step_id: str) -> dict:
         found = next((x for x in self.steps if x["id"] == step_id), None)
@@ -82,6 +85,13 @@ class Route:
     def following(self, step_id: str) -> dict | None:
         """紧跟在它后面的那一步；它是最后一步就是 None。"""
         return next(iter(self.steps[self.step(step_id)["n"] :]), None)
+
+    def steps_in(self, stage_id: str) -> list[dict]:
+        return [x for x in self.steps if x["stage_id"] == stage_id]
+
+    def undescribed(self) -> list[dict]:
+        """步变过、名称和介绍还没重写的阶段。"""
+        return [x for x in self.stages if x["describe_dirty"] and self.steps_in(x["id"])]
 
     def holdings(self, n: int) -> list[dict]:
         """第 n 步以后（0 是这张卡开头），各人有的东西、状态、关系，和谁知道了什么：
@@ -135,10 +145,11 @@ class Route:
         return replace(self, steps=kept)
 
     def needs(self, chapter_id: str) -> list[str]:
-        """这一章要用的设定：它的步用到的、带出来的，加章纲里写到名字的。作者拒绝过的、到这一章还不该露面的不在里面。"""
+        """这一章要用的设定：它的步用到的、带出来的，加章纲里写到名字的、作者手加在卡上的。作者拒绝过的、到这一章还不该露面的不在里面。"""
         chapter = self._chapter(chapter_id)
         refs = self.settings_of(chapter["step_ids"])
         refs += [ref for ref, x in self.settings.items() if _named(x["name"], chapter["story"])]
+        refs += self.added
         hidden = {ref for ref, x in self.settings.items() if x["state"] == fields.REJECTED} | set(
             self.withheld(chapter_id)
         )
@@ -149,8 +160,8 @@ class Route:
         return list(dict.fromkeys(ref for x in step_ids for ref in _settings_in(self.step(x))))
 
     def withheld(self, chapter_id: str) -> list[str]:
-        """这张卡带出来的设定里，到这一章还没露面的：不发给写章。这一章的步后面还有章接着写时，它带出来的算没露面；
-        章纲里写到了名字，就是该露面了。"""
+        """到这一章还没露面的设定：这张卡后面的步、后面的卡带出来的。不发给写章。这一章的步后面还有章接着写时，
+        它带出来的算没露面；章纲里写到了名字、前面的步用到了，就是该露面了。"""
         at = self.chapters.index(self._chapter(chapter_id))
         so_far = self.chapters[: at + 1]
         until = max((x["n"] for chapter in so_far for x in self._steps_of(chapter)), default=0)
@@ -160,8 +171,8 @@ class Route:
         for step in self.steps[:until]:
             fresh = {x["ref"] for x in step["new"]} if step["id"] in unfinished else set()
             seen |= {*_settings_in(step)} - fresh
-        fresh = [x for step in self.steps for x in step["new"]]
-        return [x["ref"] for x in fresh if x["ref"] not in seen and not _named(x["name"], told)]
+        fresh = [x["ref"] for step in self.steps for x in step["new"]] + sorted(self.later)
+        return [ref for ref in fresh if ref not in seen and not _named(self.name(ref), told)]
 
     def needed_later(self, step_ids: list[str]) -> list[tuple[str, int, int | None]]:
         """这几步起，后面的步靠着什么才说得通 [(叫什么, 第几步要用, 前面第几步里有)]：那一步以前就得让读者见过。
@@ -317,9 +328,17 @@ def span(order: list[str], first_id: str, last_id: str) -> tuple[int, int]:
 
 def read(s: Session, card_id: str) -> Route:
     """一张卡的完整路线图。"""
-    cardstore.card_row(s, card_id)
+    added = tuple(cardstore.card_row(s, card_id).settings)
     order = Timeline(s)
-    return replace(_load(s, order, [card_id])[card_id], start=_start(s, order, card_id))
+    found = _load(s, order, [card_id])[card_id]
+    return replace(found, start=_start(s, order, card_id), later=_from_later_cards(s, order, found), added=added)
+
+
+def _from_later_cards(s: Session, order: Timeline, found: Route) -> frozenset[str]:
+    after = order.card_ids[order.card_ids.index(found.card_id) + 1 :]
+    steps = set(s.scalars(select(Step.id).where(Step.card_id.in_(after)))) if after else set()
+    shown = ((ref, x) for ref, x in found.settings.items() if x["state"] != fields.REJECTED)
+    return frozenset(ref for ref, x in shown if x["from_step"] in steps)
 
 
 def volume_routes(s: Session, volume_id: str) -> list[dict]:
@@ -332,6 +351,8 @@ def volume_routes(s: Session, volume_id: str) -> list[dict]:
 
 def read_drafts(s: Session, card_id: str) -> dict:
     """AI 展开梗概得来、作者还没采纳的 {stages, steps}；每个阶段的 draft_of 是写梗概的那一张。"""
+    if s.scalar(select(Stage.id).where(Stage.card_id == card_id, Stage.draft_of.is_not(None)).limit(1)) is None:
+        return {"stages": [], "steps": []}  # 多半没有草稿，不必整张读一遍
     found = _load(s, Timeline(s), [card_id], drafts=True)[card_id]
     return {"stages": found.stages, "steps": found.steps}
 
@@ -422,6 +443,9 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
         model: _grouped(s.scalars(select(model).where(model.step_id.in_(in_cards)).order_by(sort)), "step_id")
         for model, sort in ((StepChange, StepChange.position), (StepUse, StepUse.target))
     }
+    relations = defaultdict(list)
+    for x in s.scalars(select(StepLine).where(StepLine.step_id.in_(in_cards))):
+        relations[x.step_id].append({"kind": x.kind, "line_id": x.line_id})
     links = select(StepChapter.step_id, StepChapter.chapter_id).join(Chapter).order_by(Chapter.position)
     chapters_of, steps_of = defaultdict(list), defaultdict(set)
     for step_id, chapter_id in s.execute(links.where(StepChapter.step_id.in_(in_cards))):
@@ -456,6 +480,7 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
                         "leans": leans,
                         "new": [x for x in born[row.id] if x["ref"] in refs or not row.registered],
                         "changes": [_change_dict(x) for x in parts[StepChange][row.id]],
+                        "relations": relations[row.id],
                         **planted[row.id],
                     }
                 )

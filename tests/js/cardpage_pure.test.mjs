@@ -108,8 +108,8 @@ test("调整走向：接回点至少隔一步；算出重推几步、其中几�
   assert.deepEqual(redoPlan(steps, "s5", ""), { candidates: [], redoCount: 1, writtenCount: 0 });
 });
 
-test("正文拆成段：空行不算段", () => {
-  assert.deepEqual(paragraphs("一\n\n二\n \n三"), ["一", "二", "三"]);
+test("正文拆成段：空一行才算一段，和后端一样", () => {
+  assert.deepEqual(paragraphs("一\n还是一\n\n\n二\r\n\r\n三"), ["一\n还是一", "二", "三"]);
   assert.deepEqual(paragraphs(""), []);
 });
 

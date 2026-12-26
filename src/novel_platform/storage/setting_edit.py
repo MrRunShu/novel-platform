@@ -150,13 +150,15 @@ def accept(s: Session, *obj_ids: str, by_author: bool = True) -> None:
         if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
             found.state = ""
             continue
+        if isinstance(found, SettingChange):
+            found.auto = not by_author
         by_hand = by_author and not isinstance(found, (PersonItem, SettingChange))  # 点头收下一项，不算亲手改过它
         fields.settle(s, found, by_author=by_hand)
         item = found if isinstance(found, PersonItem) else None
         if item:
             theirs = select(SettingChange).where(SettingChange.item_id == item.id)
             for change in s.scalars(theirs.where(SettingChange.state == fields.PENDING)):
-                change.state = ""
+                change.state, change.auto = "", not by_author
         elif isinstance(found, SettingChange) and found.item_id:
             item = s.get(PersonItem, found.item_id)
         if item:

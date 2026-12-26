@@ -32,6 +32,9 @@ export const LIST = {
   emptyClosed: "暂无已完结的故事线。打开一条线，选中最后一步，点「故事线在此完结」。",
   suggested: "AI 建议 · 待确认",
   suggestedNote: "采纳后加入线库；忽略则保留该问题。",
+  candidate: "候选",
+  candidateNote: "留着以后用的。选一张故事卡，就在那里用上。",
+  useIn: "用在哪张卡",
   mini: (name, status) => `${name}的剧情走向：${status}`,
 };
 

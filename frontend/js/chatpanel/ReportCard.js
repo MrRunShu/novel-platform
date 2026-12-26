@@ -38,7 +38,11 @@ export default {
   setup(props) {
     const current = computed(() => props.latest && !props.working);
     const open = ref(current.value);
-    watch(current, (now) => now || (open.value = false));
+    let shown = current.value; // 摊开过一次了。交代比「做完了」先到一步时，等活真的停下再摊开
+    watch(current, (now) => {
+      open.value = now && !shown;
+      shown ||= now;
+    });
     const action = useRowAction(props);
     const { go } = usePanel();
     const goNext = () => (props.row.next.link ? go(props.row.next.link) : action.run("next"));

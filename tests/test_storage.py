@@ -161,8 +161,7 @@ def test_add_card_twice_is_invalid_input_and_keeps_original(tmp_path, book):
 
 def test_planning_on_missing_novel_is_not_found(tmp_path):
     for call in (
-        lambda: volumestore.read_outline(tmp_path, MISSING, fake_id("aaaa")),
-        lambda: volumestore.write_outline(tmp_path, MISSING, fake_id("aaaa"), "x"),
+        lambda: volumestore.read_volume(tmp_path, MISSING, fake_id("aaaa")),
         lambda: cardstore.new_card_id(tmp_path, MISSING),
         lambda: shelf.add_card(tmp_path, MISSING, fake_id("abc"), "x", volume_id=fake_id("aaaa")),
         lambda: cardstore.write_card(tmp_path, MISSING, fake_id("abc"), "x"),

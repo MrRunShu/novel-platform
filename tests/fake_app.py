@@ -16,11 +16,11 @@ import builders
 import fake_story
 import fake_world
 import this_copy
-from conftest import FakeChat, FakeToolChat, ai_message, outline_reply, split_reply, write_skill
+from conftest import NO_PROBLEMS, FakeChat, FakeToolChat, ai_message, outline_reply, split_reply, write_skill
 from fake_embedder import FakeEmbedder
 from fake_keys import MemoryKeys
 from fake_models import FakeModels
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import SecretStr
 
 from novel_platform.app import create_app
@@ -38,6 +38,7 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    route,
     seeds,
     setting_changes,
     shelf,
@@ -47,13 +48,13 @@ from novel_platform.storage.app_settings import SettingsStore
 
 this_copy.check()
 
-ROLES = ("plan_chapter_draft", "chapter_compress", "chapter_summary", "line_update", "chapter_check", "chapter_split")
-ROLES += ("chapter_outline", "outline_sync", *fake_world.REPLIES)
-ROLES += fake_story.ROLES
-ROLES += ("chat_title", "chat_system", "draft_outline", "chat_world", "chat_think")
+ROLES = ("chapter_think", "chapter_write", "chapter_check", "chapter_revise", "chapter_update", "chapter_title")
+ROLES += ("stage_check", "card_check", "rework_check", "chapter_split", "chapter_outline", "outline_sync")
+ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
+ROLES += ("chat_title", "chat_system")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
-TASKS = ("压缩后能降到 3000 字以内的长章", "压缩后仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
+TASKS = ("改完能降到 3000 字以内的长章", "改完仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
 
 # 用到的次数：换一批、重复操作时回复要变，页面才看得出来
 _calls: dict[str, int] = {}
@@ -65,10 +66,43 @@ def _nth(role: str) -> int:
 
 
 def _han(n: int) -> str:
-    """恰好 n 个汉字的正文，每 20 字一个句号（句号不算汉字）。"""
+    """恰好 n 个汉字的正文，每 20 字一个句号（句号不算汉字），每 100 字一段。"""
     sentence = "夜里的走廊很长手册上多出来的三页写着没人读过的规则"
     pure = (sentence * (n // len(sentence) + 1))[:n]
-    return "。".join(pure[i : i + 20] for i in range(0, n, 20)) + "。"
+    lines = [pure[i : i + 20] + "。" for i in range(0, n, 20)]
+    return "\n\n".join("".join(lines[i : i + 5]) for i in range(0, len(lines), 5))
+
+
+FIXED = "（改过）"
+WRONG, WEAK = "手册不在他手上，写成放在桌上", "这一段什么都没变"
+
+
+def _check(user: str) -> str:
+    """每章自查：没改过的正文挑两处，一处写错了、一处写得不够好；改过的就没有毛病了。"""
+    body = user.split("## 要看的正文\n")[1].split("\n\n")
+    if FIXED in "".join(body) or len(body) < 3:
+        return NO_PROBLEMS
+    said = (("对不上", body[0], WRONG), ("水", body[-1], WEAK))
+    return _json({"问题": [{"类别": kind, "原句": x[:20], "毛病": why, "依据": ""} for kind, x, why in said]})
+
+
+def _revise(user: str) -> str:
+    """改稿：点了名的段落前面加上「（改过）」；太长的章删掉中间几段，第二种长章只删一段，改完仍超。"""
+    blocks = dict(re.findall(r"［(\d+)］(.+)", user.split("## 正文\n")[1]))
+    asked = user.split("## 要改的地方\n")[1]
+    named = [n for n in dict.fromkeys(re.findall(r"第 (\d+) 段「", asked)) if "（不能动）" not in blocks[n]]
+    out = [f"【第 {n} 段】照说的改了\n{FIXED}{blocks[n].removeprefix(FIXED)}" for n in named]
+    if "个汉字，要减到" in asked:
+        spare = [n for n in blocks if n not in named][: 1 if TASKS[1] in user else 9]
+        out += [f"【第 {n} 段】说得重复\n（删掉）" for n in spare]
+    return "（假模型）先看清是哪里不对，再动手。\n\n" + "\n\n".join(out)
+
+
+def _first_problem(user: str, kind: str, why: str, until: str = "\n## 出场的人") -> str:
+    """连读：在最后一章里挑一处；改过的章就不再挑。"""
+    last = user.split(until)[0].split("\n## ")[-1].split("\n", 1)[1]
+    said = [] if FIXED in last else [{"类别": kind, "原句": last[:20], "毛病": why, "依据": ""}]
+    return _json({"问题": said})
 
 
 def _chapter(title: str, han_count: int) -> str:
@@ -79,26 +113,24 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _line_update(user: str) -> str:
-    """写完后更新：在本章计划的第一条线上记一条记录，原文取正文第一句；计划里没有线就用线库里的第一条线
-    （假规划不给章挂线，页面验收要看到节点下有记录）；线库也是空的就不记。这一章提到了主角，就让他多看懂一条规则。"""
-    body = user.split("本章正文：\n", 1)[1].split("\n\n本章计划的线", 1)[0]
-    planned = re.search(r"本章计划的线（只是计划，以正文为准）：\n- ([^\n——]+)", user)
-    found = planned or re.search(r"【线库里的线】[^\n]*\n- ([^；\n]+)；", user)
-    first = re.match(r"[^。！？]*[。！？]", body.strip())
-    if first is None:
-        return _json({"线记录": [], "变化": [], "新线候选": []})
-    record = {"线": found and found[1].strip(), "原文": first[0], "说明": "这一章在这条线上写了这件事"}
-    change = {
-        "谁": HERO,
-        "哪一栏": "能力",
-        "名称": "看懂规则",
-        "变成": "第二条",
-        "为什么": "熬过一夜",
-        "原文": first[0],
-    }
-    told = HERO in user.split("【这一章提到的人物和设定】")[1].split("【其他名字】")[0]
-    return _json({"线记录": [record] if found else [], "变化": [change] if told else [], "新线候选": []})
+def _update(user: str) -> str:
+    """写后更新：打算的事都算写到了；在「这一章打算推进的线」的第一条上记一条记录，没有就用线库里的第一条，
+    没有没完的线、步都归好了就不写。这一章提到了主角，就让他多看懂一条规则。原文都取正文第一句。"""
+    parts = dict(re.findall(r"## ([^\n]+)\n(.*?)(?=\n\n## |\Z)", user, re.DOTALL))
+    quote = re.match(r"[^。！？]*[。！？]", parts["本章正文"])[0]
+    planned = re.findall(r"^(\d+)\. ", parts["打算写在这一章的事"], re.MULTILINE)
+    line = re.match(r"- ([^：\n]+)：", parts["没完的故事线"])
+    free = re.search(r"^第 (\d+) 步（还没归哪条线）", parts["这一章写的步"], re.MULTILINE)
+    change = {"谁": HERO, "哪一栏": "能力", "名称": "看懂规则", "变成": "第二条", "为什么": "熬过一夜", "原文": quote}
+    return _json(
+        {
+            "概述": "新员工在宴上发现手册多出三页。",
+            "打算对照": [{"编号": int(n), "写出来了": True, "原文": quote} for n in planned],
+            "变化": [change] if HERO in parts["这一章提到的人物和设定（这一章开始前的样子）"] else [],
+            "新出场": [{"名字": "守夜的老周", "是什么": "人物", "档位": "工具人", "一句话": "值夜班的，从不抬头"}],
+            "线": [{"第几步": int(free[1]), "线": line[1]}] if line and free else [],
+        }
+    )
 
 
 def _split(user: str) -> str:
@@ -138,7 +170,7 @@ def reply_for(role: str, user: str) -> str:
         return _outlines(user)
     if role == "outline_sync":
         return _json({"停在": "照改过的章纲停下", "不讲了": []})
-    if role == "plan_chapter_draft":
+    if role == "chapter_write":
         return (
             _chapter("入席", 3300)
             if TASKS[0] in user
@@ -146,19 +178,25 @@ def reply_for(role: str, user: str) -> str:
             if TASKS[1] in user
             else _chapter("短章", 800)
         )
-    if role == "chapter_compress":
-        return _chapter("入席", 2500) if "入席" in user else _chapter("夜谈", 3200)  # 第二章压缩后仍超限
-    if role == "chapter_summary":
-        return "新员工在宴上发现手册多出三页。"
-    if role == "line_update":
-        return _line_update(user)
-    if role == "draft_outline":  # 专门起草卷纲
-        return VOLUME_OUTLINE
+    if role == "chapter_think":
+        return "（假模型）先接住上一章，再让他翻开手册，末了听见有人敲门。"
     if role == "chapter_check":
-        return _json({"reached": True, "note": ""})
+        return _check(user)
+    if role == "chapter_revise":
+        return _revise(user)
+    if role == "chapter_update":
+        return _update(user)
+    if role == "stage_check":
+        return _first_problem(user, "重复", "和前一章的结尾是同一个样子")
+    if role == "card_check":
+        return _first_problem(user, "可以更好", "最要紧的一下写得太快")
+    if role == "rework_check":
+        return _first_problem(user, "对不上", "那一段改了，这里还照原来的说", "\n\n## 要改的几段")
+    if role == "chapter_title":
+        return "短章"
     if role == "chat_title":  # 聊天第一句话之后起名
         return f"第{n}次聊的话题"
-    if role in ("chat_system", "chat_world"):  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
+    if role == "chat_system":  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
         return f"（假模型）第{n}次收到，我听着。"
     return f"假模型不认识这个角色：{role}"
 
@@ -175,84 +213,49 @@ HERO = "林默"
 LONG_TITLE = "下班以后千万别回头因为员工手册第十三条后面多出来的那三页只有新员工看得见"
 
 
-def _draft_ids(messages: list) -> list[str]:
-    return [
-        found[1]
-        for m in messages
-        if isinstance(m, ToolMessage) and m.name == "draft_outline" and (found := re.match(r"稿号 (\w+)", m.content))
-    ]
-
-
-def think_reply(messages: list) -> AIMessage:
-    """回复前的思考：先用 find_skills 搜一次技巧（库是空的就不搜），再写下思考。"""
-    if library.load_library(library.skills_dir()) and not isinstance(messages[-1], ToolMessage):
-        return ai_message("", ("find_skills", {"query": "作者想接着聊设定"}))
-    return AIMessage(
-        content=[
-            {"type": "thinking", "thinking": "（假模型）内部思考摘要：先看作者这句话要什么。"},
-            {"type": "text", "text": "## 作者现在要什么\n（假模型）他想接着聊设定。\n\n## 结论\n- 先听他说完。"},
-        ]
-    )
-
-
-VOLUME_MARK = "## 现在在聊这一卷"
-VOLUME_OUTLINE = (
-    "## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期\n\n"
-    "## 想要、阻碍、卷末状态（✦ AI 建议）\n- **卷末他处在**：第三页上出现了他自己的名字\n\n"
-    "## 主线\n- 公司大厅：领到比别人厚的手册\n- 档案室：翻出二十年前的入职记录；管理层突然进门\n- 天台：手册自己翻到第三页"
-)
-
-
-def call(messages: list, text: str, *calls: tuple) -> AIMessage:
-    """脚本里的一条回复：tool_call 的 id 按这一轮消息数编，同一段对话里不重名。"""
-    made = ai_message(text, *calls)
-    for n, c in enumerate(made.tool_calls):
-        c["id"] = f"planning_{len(messages)}_{n}"
-    return made
-
-
-def planning_reply(messages: list) -> AIMessage | None:
-    """聊整卷的脚本，按"最后收到的是什么"现算；别的页面返回 None，走固定回复。
-    说第一句：起草卷纲；说第二句：写进去，再弹确认卡去新故事卡页。"""
-    system, last = messages[0].content, messages[-1]
-    # 卷材料随作者的消息带（变了的那一轮才带），在整段历史里找
-    material = "\n".join(m.content for m in messages if isinstance(m, HumanMessage))
-    done = last.name if isinstance(last, ToolMessage) else ""
-
-    if VOLUME_MARK in system:
-        if not done:
-            if drafted := _draft_ids(messages):
-                return call(messages, "好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
-            ref = re.findall(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[-1]  # 对话跨页面：现在这一卷的材料在最后
-            args = {"volume": ref, "brief": "按我们聊的写这一卷"}
-            return call(messages, "好，按我们聊的起草卷纲。", ("draft_outline", args))
-        if done == "draft_outline":
-            return call(messages, "稿在上面，行吗？")
-        if done == "save_draft":
-            card = {
-                "type": "confirm",
-                "text": "卷纲写好了，去开一张故事卡吗？",
-                "primary_label": "开一张故事卡",
-                "primary_action": "goto",
-                "target": re.findall(r"target 原样填它）：(#\S+)", material)[-1],
-            }
-            return call(messages, "", ("ask_user", card))
-        return call(messages, "好。")
+def _asked_for(said: str, messages: list) -> tuple | None:
+    """作者这句话里有哪个词，聊天就调哪个工具 (工具名, 参数)；都没有就只回一句话。"""
+    if said.startswith("新故事卡："):
+        name = said.removeprefix("新故事卡：")
+        return "create_card", {"text": f"# {name}\n\n## 核心\n{name}"}
+    if "一路写到写完" in said:
+        return "write_to_end", {}
+    if "开推" in said:
+        return "start_push", {"opening": "身无分文", "ending": "站在对岸", "pace": "轻松"}
+    if "补齐卷纲" in said:
+        return "save_volume", {"cells": {}, "summary": "补卷纲", "fill": True}
+    if "分章" in said:
+        return "split_chapters", {}
+    if "写下一章" in said:
+        return "write_chapter", {}
+    if said.startswith("改名："):
+        name = said.removeprefix("改名：")
+        return "save_setting", {"target": "书", "cells": {"title": name}, "summary": f"书名改成《{name}》"}
+    if said.startswith("以后都别"):
+        return "note_author", {"kind": "不要", "words": said}
+    if "给我几个选" in said:
+        return "ask_user", {"title": "往哪边写？", "options": [{"text": "更吓人"}, {"text": "更好笑"}]}
     return None
+
+
+def chat_reply(messages: list) -> AIMessage | None:
+    """聊天的脚本：刚说完话就看要不要调工具，工具做完回一句。没有要调的返回 None，走固定回复。"""
+    last = messages[-1]
+    if isinstance(last, ToolMessage):
+        return AIMessage("好了。" if not last.text.startswith("失败") else last.text)
+    wanted = _asked_for(last.additional_kwargs["chat"]["text"], messages)
+    if wanted is None:
+        return None
+    made = ai_message("", wanted)
+    made.tool_calls[0]["id"] = f"call_{len(messages)}"  # 同一段对话里不重名
+    return made
 
 
 class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
 
-    def bind_tools(self, tools, **kwargs):
-        return self  # 聊天 agent 要给模型绑工具；假模型只在世界观页的思考、聊整卷时调用工具
-
     def _scripted(self, messages) -> FakeToolChat | None:
-        system = messages[0].content
-        role = role_of(system)
-        if role == "chat_think":
-            return FakeToolChat(script=[think_reply(messages)])
-        if VOLUME_MARK in system and (reply := planning_reply(messages)):
+        if role_of(messages[0].content) == "chat_system" and (reply := chat_reply(messages)):
             return FakeToolChat(script=[reply])
         return None
 
@@ -278,11 +281,10 @@ IDEA_CARD = "# 天台上的手册\n\n## 核心\n\n主角把手册带到天台，
 PLAN_CARD = "# 揭晓\n\n## 核心\n撕掉的一页被找到\n\n## 章节安排（建议）\n1. 翻档案\n2. 对质"
 
 
-def seed_lines(svc: Service, nid: str, first_card: str) -> dict:
-    """「线和伏笔」页面要看的数据，全部走存储函数直接写库（不靠模型回复）。
-    第 2 卷：卡"前情"七章已写完，卡"揭晓"两章待写（打算埋一笔、收一笔伏笔）；第 1 卷就是上面那张卡，所以线库阶段表有"前面的卷"这一列。
-    线：主线、长线、参照线、一条停了六章没出现的线，再加一条普通线；两笔预置的伏笔：一笔已收、一笔埋下还没收，
-    加上"揭晓"第 1 章计划埋的一笔（计划中），伏笔视图共三笔；"揭晓"第 2 章计划收那笔没收的。相撞、汇流各有一处。"""
+def seed_lines(svc: Service, nid: str) -> dict:
+    """线库要看的数据，直接写库（不靠模型回复）。
+    第 2 卷：卡"前情"七步写成七章，卡"揭晓"两步两章待写。四条线：没完的主线、完结了的、六章没出现的、待确认的；
+    两笔埋下的伏笔，一笔收了、一笔打算收在"揭晓"第 2 章；还有一条留着以后用的候选。"""
     root = svc.root
     volume = shelf.create_volume(root, nid, "旧档案")
     with novels.session(root, nid) as s:
@@ -291,53 +293,46 @@ def seed_lines(svc: Service, nid: str, first_card: str) -> dict:
     done = [chapterstore.add_card_chapter(root, nid, past, f"第{n}夜", _han(200))["id"] for n in range(1, 8)]
     shelf.add_card(root, nid, reveal, PLAN_CARD, volume_id=volume)
     todo = [builders.planned_chapter(root, nid, reveal, story=t) for t in ("翻出旧档案", "当面对质")]
-
-    def line(name: str, role: str, **marks) -> dict:
-        return lines.create_line(root, nid, name, role, **marks)
-
-    def record(target: dict, text: str, **where) -> dict:
-        return lines.add_record(root, nid, target["id"], text, **where)
-
-    main = line("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见", is_main=True)
-    long_ = line("公司的真正主人", "整本书最后才揭开", is_long=True)
-    reference = line("二十年前的旧员工", "按真实发生的时间排，只给规划看", is_reference=True)
-    absent = line("红衣前台", "夜里总在前台的那个人")
-    plain = line("同期入职的老周", "和主角一起入职的同事")
-
-    # 第 1 卷只有计划章：记录挂在卡上，没有章号
-    sow_a = record(main, "手册第十三条后面多出三页空白", card_id=first_card, plants=["手册第十三条后面多出三页空白"])
-    seed_a = sow_a["plants"][0]
-    record(reference, "二十年前，第一个拿到多页手册的人失踪", card_id=first_card)
-    record(reference, "旧员工留下的工牌编号和主角只差一位", chapter_id=done[0])
-    record(absent, "前台的红衣人对主角点了点头", chapter_id=done[0])  # 之后又写完 6 章，她没再出现
-    sow_b = record(long_, "前台抽屉里上了锁的名册", chapter_id=done[1], plants=["前台抽屉里上了锁的名册"])
-    seed_b = sow_b["plants"][0]
-    clash = record(main, "主角在档案室门口撞见管理层", chapter_id=done[2])
-    lines.set_entries(root, nid, clash["id"], [(main["id"],), (long_["id"], "clash")])
-    flow = record(plain, "老周把自己的发现告诉了主角", chapter_id=done[3])
-    lines.set_entries(root, nid, flow["id"], [(plain["id"],), (main["id"], "merge")])
-    record(main, "第三页上写着主角自己的名字", chapter_id=done[4], closes_seed_id=seed_a["id"])  # 收伏笔，线还没完
-    record(long_, "名册的锁上有新鲜的划痕", chapter_id=done[5])
-    record(plain, "老周请了病假", chapter_id=done[6])
-    record(
-        plain, "老周把调查笔记交给主角，退出了这件事", chapter_id=done[6], closes_line=True
-    )  # 线库「已收」里有一条线
-    seeds.add_seed(root, nid, "档案柜里少了一格", plan_close="第 2 章", chapter_id=todo[0])
-    seeds.edit_seed(root, nid, seed_b["id"], close_chapter_id=todo[1])
+    told = (
+        "红衣人点了点头",
+        "抽屉里有本名册",
+        "撞见管理层",
+        "老周说出他的发现",
+        "第三页写着他的名字",
+        "锁上有新划痕",
+        "老周退出了",
+    )
+    steps = builders.steps(root, nid, past, *told)
+    ahead = builders.steps(root, nid, reveal, "翻出旧档案", "当面对质")
+    main, plain, absent = (
+        lines.create_line(root, nid, name, role)["id"]
+        for name, role in (
+            ("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见"),
+            ("同期入职的老周", "和主角一起入职的同事"),
+            ("红衣前台", "夜里总在前台的那个人"),
+        )
+    )
+    lines.create_line(root, nid, "公司的真正主人", "整本书最后才揭开", state=lines.PENDING)
+    lines.create_line(root, nid, "三十年前的规矩", "旧规矩里的漏洞，以后能写", state=lines.CANDIDATE)
+    with novels.session(root, nid) as s:
+        for card_id, mine, chapters in ((past, steps, done), (reveal, ahead, todo)):
+            route.set_chapters(s, card_id, {c: [x] for c, x in zip(chapters, mine, strict=True)})
+        for line_id, mine in ((absent, steps[:1]), (main, [*steps[1:3], *steps[4:6], *ahead]), (plain, steps[3::3])):
+            route.assign_line(s, mine, line_id)
+        lines.relate(s, steps[3], main, "join")
+        lines.end(s, plain, steps[6])
+        closed = seeds.add(s, "手册第十三条后面多出三页空白", done[0], main)
+        seeds.close(s, closed, done[4], "第三页上写着主角自己的名字")
+        opened = seeds.add(s, "前台抽屉里上了锁的名册", done[1], main)
+        seeds.close(s, opened, todo[1])
     return {
         "volume2": volume,
         "past_card": past,
         "reveal_card": reveal,
         "past_chapters": done,
         "reveal_chapters": todo,
-        "lines": {
-            "main": main["id"],
-            "long": long_["id"],
-            "reference": reference["id"],
-            "absent": absent["id"],
-            "plain": plain["id"],
-        },
-        "seeds": {"closed": seed_a["id"], "open": seed_b["id"]},
+        "lines": {"main": main, "plain": plain, "absent": absent},
+        "seeds": {"closed": closed, "open": opened},
     }
 
 
@@ -394,7 +389,7 @@ def seed(svc: Service) -> dict:
         chapters.append(builders.planned_chapter(svc.root, nid, card, story=story, end_state=f"章末{n}"))
     cardstore.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条")
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
-    made |= {**made_world, **seed_lines(svc, nid, card)}
+    made |= {**made_world, **seed_lines(svc, nid)}
     made["suggested_card"] = cardstore.new_card_id(svc.root, nid)
     shelf.add_card(
         svc.root, nid, made["suggested_card"], IDEA_CARD, source="ai", pending=cardstore.PENDING_NEW, volume_id=volume
@@ -441,7 +436,6 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
         query
     )  # 假向量化器、示例技巧库（build 里装好）：结果固定，和下面脚本里 find_skills 搜到的一样
     script = [
-        ai_message("作者想先聊世界观。"),  # 世界观页回复前的思考
         ai_message("好的，我们先从卷纲聊起。"),
         ai_message("", ("find_skills", {"query": query})),
         ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),
@@ -479,6 +473,7 @@ def make_demo_library(root: Path) -> Path:
 
 def build(root: Path):
     """(应用, 预置数据的 id)：测试和命令行共用。技巧库指向数据文件夹里的示例库、向量化用假的（不联网、不调真接口）。"""
+    _calls.clear()
     os.environ["SKILLS_DIR"] = str(make_demo_library(root))
     FakeEmbedder().install()
     models = Models(SettingsStore(root / "settings" / "app_settings.json", MemoryKeys()), PROVIDERS)

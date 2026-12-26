@@ -12,7 +12,7 @@ uvicorn --factory novel_platform.app:create_app
 
 打开 http://127.0.0.1:8000 ，在左边的「设置」里选服务商、填 API 密钥、选模型，填完立刻能用。密钥存在系统的钥匙串里（Windows 是凭据管理器），不写进任何文件。连上 Google Gemini 才有写作技巧检索，建索引和每次检索都会调用它的向量接口；没连，其余照常。必须用 `-e`（可编辑安装）：前端文件按源码目录的相对位置找，装进 site-packages 后找不到。
 
-前端是 `frontend/` 下的 Vue 3，不用打包、没有 npm：依赖（vue、vue-router、marked、dompurify、fetch-event-source）和字体经 CDN 加载（见 `frontend/index.html` 的 import map），所以**首次打开需要联网**。
+前端是 `frontend/` 下的 Vue 3，不用打包、没有 npm：依赖（vue、vue-router、marked、dompurify）和字体经 CDN 加载（见 `frontend/index.html` 的 import map），所以**首次打开需要联网**。
 
 环境变量（写在 `.env`，也可直接设）：
 
@@ -39,14 +39,15 @@ src/novel_platform/
     settings.py       设置：服务商、模型分配、自动压缩
     route.py、chapter_plans.py  剧情路线图（看，加、改、删一步）；分章（开始、看方案、采纳、不要）
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
-    lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
+    lines.py          线库路由：故事线（点就是路线图的步）、伏笔、待确认的采纳与拒绝
+    stages.py、volumes.py  阶段卡：调分界、改字、梗概展开成草稿；卷：建、改、问卷纲、升级
     test_input.py     测试用补充输入的路由，只在 NOVEL_TEST_INPUTS=1 时挂载
     common.py         各路由文件共用的入口字段类型和取 service 的依赖
   chat/             聊天
     agent.py          聊天 agent 与 ChatManager（进程内记忆）
-    tools.py          聊天 agent 的工具：读改内容、存设定和人物、问作者、带去写章页
-    question_card.py  聊天问题卡作者回答的形状、校验和整理
-    scope.py          scope（world / volume:<卷id> / card:<卡id>）的解析
+    tools.py、work_tools.py  聊天 agent 的工具：读改内容、存设定、卷纲、阶段卡、故事线，问作者；让 AI 在后台干活
+    page.py           作者在哪一页（world / lines / volume:<卷id> / card:<卡id>），带哪些材料
+    todo.py           正有事在问他时，这句话先由程序过一遍；reports.py 大活做完的交代
   llm/              模型与提示词
     client.py         所有角色共用的一次模型调用 ask()，调用失败的说法
     providers.py      服务商表和四种接口：建模型、列模型
@@ -57,16 +58,25 @@ src/novel_platform/
     usage.py          token 用量记录（模型回调）
     test_input.py     测试用补充输入：按角色名存补充文字、干跑开关（只在内存里，见下文）
   writing/          写章
-    write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
-    bundle.py         写章组件：这一章开写时交给模型的分段
-    chapter_check.py  写完后的程序检查：字数、还不该露面的设定、有没有写到该停的地方
-    lines_update.py   写完后更新：提线记录、设定变化、新线候选（待确认）
-  planning/         分章、起草卷纲、按批注改
+    write_chapter.py  写章的活：一章章写，写完阶段、整张卡连读，停和接着做
+    draft.py          写出一章的正文：重对停在哪、想、流式写、落笔
+    bundle.py         写章材料 Material：想、写、改能看到什么只在这里挑
+    facts.py          写到这一章为止定下的事，给检查和更新用（看得到秘密和状态）
+    check.py          找一章的毛病：能数的程序数，别的问审核模型；不让改稿的人看到秘密
+    revise.py         照毛病只改那几段：搜技巧、守住作者写过的段落和字数
+    polish.py         查和改的循环，最多两轮；三层检查都走它，改不好的进问题表
+    review.py         写完阶段、整张卡以后看什么，和整张卡的收尾（伏笔、升档）
+    chapter_update.py 写后更新：概述、对照打算、变化、新出场的人（待确认），把步归到故事线
+    rework.py         作者对正文提意见，和只改正文的几段
+    desk.py           一件写章的活里各步共用的东西
+  planning/         分章、阶段卡、卷纲
     chapters.py       分章的一条路：后台活、停和接着做、生效，作者改过章纲以后重对停在哪
     chapter_ai.py     分章问模型的三件事：步归成章、每章的章纲、重对停在哪
+    stages.py         阶段卡：调分界以后重写名称、改字、梗概展开成草稿、两个阶段之间写了一件事
+    volume_plan.py    卷纲怎么来：问三件、别的由 AI 写、用之前补一次；volume_ai.py 问模型的两件事
+    volume_text.py    卷纲写给模型看是什么样；world_text.py 这本书的底子写成文字
+    promote.py        把一张故事卡升级为卷：只问一件，别的由 AI 反推
     step_text.py      路线图上的步写成给模型看的话
-    annotate.py       按作者的批注，让 AI 改章纲、实际结尾、终点
-    drafting.py       专门起草卷纲：带对口技巧单独调一次模型出稿
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
     db.py             每本书一个 SQLite 引擎与会话、建库与按版本升级
@@ -87,6 +97,8 @@ src/novel_platform/
     refs.py           内容引用（ref）的解析，按种类读、写
     marks.py          作者标记表的存取
     authors.py        每段文字是谁写的
+    paragraphs.py     章正文的一段段：切开、谁写的、换掉几段
+    book_style.py     这本书的写法四格
     changes.py        一次改动：开、续记、撤、恢复、列出来；改全文的入口 apply_write
     turns.py          聊天的一句话：里面的改动算在它头上，整句退回
     activity.py       这本书有没有 AI 的活在跑
@@ -95,21 +107,23 @@ src/novel_platform/
     abilities.py      力量体系（每本书一份整存整取）和 AI 对它提的待确认改动
     route.py（和 route_graph、route_order、route_cells）  剧情路线图：阶段、步、步和章的对应
     chapter_plans.py  分章方案：哪些章不动、哪几段步要分，采纳时换进章表
-    card_proposals.py 一张卡、一章名下等作者确认的东西；聊天里给卡提线
-    lines.py          线、线上的记录
-    pending.py        待确认项（线、线记录、设定）的采纳与拒绝
-    proposals.py      待确认项和线引用的清理（收 Session）
+    card_proposals.py 一张卡、一章名下等作者确认的东西
+    lines.py、seeds.py  故事线（点就是路线图的步）、伏笔
+    volumes.py        卷纲的十一格和读者盼着的大事
+    pending.py        待确认项（线、设定）的采纳与拒绝
+    proposals.py      一章、一张卡名下待确认的：列出来、清理（收 Session）
     state.py          上次打开、看过的章、用量.jsonl
   prompts/          提示词和指导文件
-    plan_guide.json        卷纲、章的写法说明
-    *.md                   各角色的提示词（分章、写章、聊天、章概要、写作技巧）
+    plan_guide.json        写章的说明和目标字数
+    *.md                   各角色的提示词（分章、写章、查和改、聊天、写作技巧）；writing_style.md 是文风
+    ai_words.json          AI 爱用的套话，各自一章最多几次
 frontend/
   index.html        入口，含 import map
   css/              ui/ 公用的样式和变量，app/ 外壳，其余一页一个文件夹
   js/
     main.js、api.js  启动、发请求
-    app/            外壳：路由、侧栏和确认框、每页一个 *View（把取数层接到页面上）
-    book/           取数层：打开着的一本书、事件流、后端叫法换成页面叫法、页面动作对应哪个接口
+    app/            外壳：路由、侧栏和确认框、右边的聊天栏（desk.js 管摆在作者面前的是哪几件、下一步怎么走）、每页一个 *View（把取数层接到页面上）
+    book/           取数层：打开着的一本书、事件流、对话（chat.js）、待处理（inbox.js）、后端叫法换成页面叫法、页面动作对应哪个接口
     shell/ ui/ route/ settings/ labels/   侧栏、公用小件、剧情路线图、设置窗口、界面文字
     *page/ chatpanel/ worldtemplates/     各页的组件：只管长相和交互，不发请求
 tests/              pytest，全部用假模型
@@ -125,7 +139,7 @@ tests/              pytest，全部用假模型
 $env:NOVEL_TEST_INPUTS="1"; uvicorn --factory novel_platform.app:create_app
 ```
 
-给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `chapter_outline`、`plan_chapter_draft`）：
+给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `chapter_outline`、`chapter_write`）：
 
 ```powershell
 Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/api/test-input/chapter_outline -ContentType "application/json; charset=utf-8" -Body '{"text": "第一卷：主角入山拜师。"}'
@@ -139,7 +153,7 @@ curl -X PUT http://127.0.0.1:8000/api/test-input/chapter_outline -H "Content-Typ
 
 干跑（只返回将要发给模型的完整提示词，不调模型）：`PUT /api/test-input-dry-run`，请求体 `{"on": true}`；关掉用 `{"on": false}`。开着时，走 `ask()` 的规划类接口（如 `/plan/generate`）返回 200 和 `{"dry_run": true, "system": "...", "user": "..."}`。
 
-写章这条链上的角色（`plan_chapter_draft`、`chapter_summary`、`line_update`、`chapter_check`）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
+写章这条链上的角色（`chapter_think`、`chapter_write`、`chapter_check`、`chapter_revise`、`chapter_update` 等）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
 
 数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接调模型），贴了也不生效。
 
@@ -193,9 +207,8 @@ ruff format
 |---|---|
 | `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`；新书没有卷） |
 | `GET/PUT/DELETE /novels/{id}` | 读元数据；改书名；删除 |
-| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷，返回 `{id}` |
-| `PUT /novels/{id}/volumes/{volume}` | 改卷名（空串清除） |
-| `GET/PUT /novels/{id}/volumes/{volume}/outline` | 读写卷纲 |
+| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷（`{premise, name?, mode?}`），返回 `{id, change_id, question, job}` |
+| `GET/PUT/DELETE /novels/{id}/volumes/{volume_id}` | 卷纲页的全部；改卷名、本卷梗概、完结条件；删一卷 |
 | `GET .../volumes/{volume}/cards` | 这一卷的故事卡 |
 | `GET /novels/{id}/shelf` | 书下那一列：卷（带它的卡）和不属于任何卷的故事卡，按故事的先后 |
 | `POST /novels/{id}/cards` | 新建故事卡（`{body, volume_id?, before_id?}`，不给卷就不属于任何卷），返回 `{id, change_id}`；单张卡的接口都是 `/novels/{id}/cards/{card_id}/…` |
@@ -250,7 +263,7 @@ ruff format
 
 ## 聊天 agent
 
-聊世界观、聊整卷、聊故事卡都是直接聊，按页面换提示词、材料和工具（`chat/agent.py` 的 `_Mode`），清单见 `chat/tools.py`。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西；整份改派系时人物集合必须不变。故事引擎、大纲、世界观、人物、卷纲的头一版走起草（`draft_outline` 出稿给作者看，`save_draft` 原样写入）。开书、整卷、故事卡三种聊法的每个作者回合由程序按这句话的话题检索技巧（`skills/retrieve.py`），检索到的全文只给这一轮、不存进聊天历史。事件见 `chat/agent.py` 开头的说明。
+全书一份系统提示词、一套工具（`chat/tools.py`、`chat/work_tools.py`），换页只换随作者那句话带去的材料（`chat/page.py`）。ref 用 `类型:id`（见上）。ref 格式不对或库里找不到时，工具把原因回给模型，提示从上下文括号里原样复制 ref 重试。聊天不能删除任何东西。推演、分章、写章、展开梗概、写卷纲、升级为卷都在后台做，做完程序在对话里留交代。事件见 `chat/agent.py` 开头的说明。
 
 ## 前端的 id 约定
 

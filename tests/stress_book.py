@@ -122,19 +122,15 @@ def build(data_dir: Path) -> dict:
             }
             people.append(call("POST", W + "/people", body)["id"])
 
-    volume = call("POST", N + "/volumes")["id"]  # 新书没有自带的卷
+    volume = call("POST", N + "/volumes", {"premise": cjk(2000)})["id"]  # 新书没有自带的卷
     V = f"{N}/volumes/{volume}"
     call("PUT", V, {"name": cjk(30)})
-    outline = ["# " + cjk(60), "", cjk(800)]
-    for i in range(8):
-        outline += [f"## {cjk(30, i)}", "", cjk(600, i), ""]
-    call("PUT", V + "/outline", {"body": "\n".join(outline)})
+    call("PUT", V, {"ending": cjk(500)})
 
     lines = []
     for i in range(25):
         name = uniq(i, 60, "latin" if i % 4 == 0 else "cjk")
-        lines.append((name, call("POST", N + "/lines", {"name": name, "role": cjk(500, i)})["id"]))
-    call("PUT", V + "/console", {"idea": cjk(2000), "tone": cjk(200), "line_ids": [lid for _, lid in lines[:10]]})
+        lines.append((name, call("POST", N + "/lines", {"name": name, "intro": cjk(500, i)})["id"]))
 
     cards = []
     for i in range(12):
@@ -152,19 +148,13 @@ def build(data_dir: Path) -> dict:
         for i in range(20):
             call("POST", f"{N}/cards/{cid}/chapters", {"title": cjk(60, i), "story": cjk(2000, i)})
 
-    attached = [lid for _, lid in lines[:10]]
     for cid in cards:
-        call("PUT", f"{N}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10], "attached_lines": attached})
+        call("PUT", f"{N}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10]})
 
-    for k, (_, lid) in enumerate(lines[:10]):
-        for j in range(3):
-            record = {
-                "text": cjk(1500, k + j),
-                "note": cjk(500, j),
-                "card_id": cards[(k + j) % 12],
-                "closes_line": j == 2,
-            }
-            call("POST", f"{N}/lines/{lid}/records", record)
+    for n, cid in enumerate(planned):
+        steps = [x["id"] for x in call("GET", f"{N}/cards/{cid}/route")["steps"]]
+        for k in range(3):
+            call("POST", N + "/steps/line", {"step_ids": steps[k * 4 : k * 4 + 4], "line_id": lines[n * 3 + k][1]})
 
     # 头一个人物：30 样资源（带数量的单位取满）、10 样状态、10 样能力，每样变过两次；和 10 个人有关系
     items = [

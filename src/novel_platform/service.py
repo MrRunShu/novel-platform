@@ -1,4 +1,4 @@
-"""用户动作的编排：建书删书删卡、采纳、按批注改。不碰 HTTP，也不碰文件路径。
+"""用户动作的编排：建书删书删卡、采纳。不碰 HTTP，也不碰文件路径。
 每个方法都是"调用 storage / planning / 模型"。
 """
 
@@ -7,14 +7,13 @@ from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform import errors
+from novel_platform import deduce, errors, relay
 from novel_platform.chat.agent import ChatManager
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
-from novel_platform.planning import drafting
-from novel_platform.planning.annotate import apply_annotations
+from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
     cardstore,
     changes,
@@ -25,11 +24,11 @@ from novel_platform.storage import (
     shelf,
     state,
 )
-from novel_platform.world.blend import Blending
-from novel_platform.world.opening import Opening
-from novel_platform.writing import write_chapter
+from novel_platform.world import blend, opening
+from novel_platform.writing import rework, write_chapter
+from novel_platform.writing.desk import Desk
 
-# 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people、attached_lines 不是
+# 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people 不是
 ACCEPTING = {"idea", "core"}
 
 
@@ -39,23 +38,20 @@ class Service:
         root: Path,
         models: Models,
         plan_guide: Optional[dict] = None,
-        check_chapter_end: bool = True,
     ) -> None:
         self.root = Path(root)
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
-        # 规划指导文件按目标取：chapter 是写章的说明和目标字数，outline 是卷纲各节的写法。
+        # 规划指导文件按目标取：chapter 是写章的说明和目标字数。
         # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到时才报错
         targets = {t["id"]: t for t in plan_guide["targets"]} if plan_guide else {}
         self.chapter_task = targets.get("chapter")
-        self.outline_task = targets.get("outline")
-        self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到该停的地方
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
-        self.opening = Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
-        self.blending = Blending(
+        self.opening = opening.Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
+        self.blending = blend.Blending(
             self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
         )
-        # 聊天还没接：ChatManager.send 里，opening.look 有 question 时，作者的话先交给 opening.said
         self.chat = ChatManager(self)
+        self.jobs.on_done = lambda novel_id, job: relay.after(self, novel_id, job)
 
     # ---- 模型 ----
 
@@ -74,10 +70,6 @@ class Service:
         job = trace.Job(job) if isinstance(job, str) else job
         return model.with_config(callbacks=self.callbacks_for(novel_id, model, job, task))
 
-    def _card_label(self, novel_id: str, card_id: str) -> str:
-        """轨迹文件名里认卡用。"""
-        return cardstore.read_card(self.root, novel_id, card_id)["title"][:10]
-
     # ---- 小说和故事卡的增删 ----
 
     def create_novel(self, title: str = "") -> str:
@@ -94,23 +86,27 @@ class Service:
 
     def delete_card(self, novel_id: str, card_id: str) -> None:
         """删故事卡（连它下面的章）。聊天不跟卡走（全书一个对话列表），不清。"""
-        self.jobs.stop_and_wait(novel_id, card_id)  # 同上：先停写章再删文件
+        owners = (card_id, stages.names_owner(card_id))
+        for owner_id in owners:
+            self.jobs.stop_and_wait(novel_id, owner_id)  # 同上：先停写章再删文件
         shelf.delete_card(self.root, novel_id, card_id)
-        self.jobs.forget(novel_id, card_id)
+        for owner_id in owners:
+            self.jobs.forget(novel_id, owner_id)
 
     def demote_volume(self, novel_id: str, volume_id: str, *, confirm: bool = False) -> str:
         """撤销升格：卷里恰好一张看得见的卡时，卡回到书下，卷删掉，返回那张卡的 id。
-        卷纲、基调、想法、涉及的线有一格不空就拒绝并说明会丢什么，confirm 为真才照做（见 shelf.demote）。"""
+        有作者写的卷纲就拒绝并说明会丢什么，confirm 为真才照做（见 shelf.demote）。"""
         return shelf.demote(self.root, novel_id, volume_id, confirm=confirm)
 
     def delete_volume(self, novel_id: str, volume_id: str) -> None:
         """删一卷，连它的卷纲、故事卡、章和正文；人物、线、设定留着。先停掉这一卷里正在写的章，再删文件。"""
         cards = cardstore.read_cards(self.root, novel_id, volume_id)
-        for card in cards:
-            self.jobs.stop_and_wait(novel_id, card["id"])
+        owners = [volume_id, *(x["id"] for x in cards)]
+        for owner_id in owners:
+            self.jobs.stop_and_wait(novel_id, owner_id)
         shelf.delete_volume(self.root, novel_id, volume_id)
-        for card in cards:
-            self.jobs.forget(novel_id, card["id"])
+        for owner_id in owners:
+            self.jobs.forget(novel_id, owner_id)
 
     def delete_chat_session(self, novel_id: str, session_id: str) -> None:
         """删一个聊天对话：只从列表里拿掉；已经写进库里的东西不受影响。正在回复的对话不能删（流还在写）。
@@ -125,7 +121,7 @@ class Service:
         return cardstore.accept_card(self.root, novel_id, card_id)
 
     def accept_if_edited(self, novel_id: str, card_id: str, fields: dict) -> None:
-        """控制台这次请求改了哪些格子：碰到作者亲手写的内容（ACCEPTING）才认可；挂人挂线不算采纳。"""
+        """控制台这次请求改了哪些格子：碰到作者亲手写的内容（ACCEPTING）才认可；挂人不算采纳。"""
         if ACCEPTING & set(fields):
             self.mark_accepted(novel_id, card_id)
 
@@ -141,20 +137,32 @@ class Service:
         写章的自动存盘会把章再建出来，章纲也会在写的途中被覆盖；这条保护只在这里写一处。"""
         self.jobs.ensure_free(novel_id, card_id)
 
-    def draft_outline(self, novel_id: str, volume_id: str, *, brief: str, said: list[str], previous: str) -> str:
-        """聊天的 draft_outline 工具走这里：专门起草这一卷的卷纲，只返回稿子全文。"""
-        if self.outline_task is None:
-            raise errors.InvalidInput("未配置规划指导文件")
-        model = self.model_for(novel_id, Task.PLOT, "起草卷纲")
-        spec = self.outline_task["spec"]
-        return drafting.draft(self.root, novel_id, volume_id, model, spec, brief=brief, said=said, previous=previous)
-
-    def apply_annotations(self, novel_id: str, card_id: str, notes: list[dict]) -> dict:
-        """让 AI 按作者的批注改这张卡的章，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
-        AI 的路径，不认可这张卡。"""
-        self.ensure_card_free(novel_id, card_id)
-        model = self.model_for(novel_id, Task.PLOT, f"按批注改_{self._card_label(novel_id, card_id)}")
-        return apply_annotations(self.root, novel_id, card_id, notes, model)
+    def resume_job(self, novel_id: str, job_id: str) -> dict:
+        """从断的地方接着一件停了、出错、中断的活，返回新的那件活。"""
+        job = self.jobs.read(novel_id, job_id)
+        if job is None:
+            raise errors.NotFound("找不到这件活")
+        owner_id, kind, onward = job["owner_id"], job["kind"], job["detail"].get("relay", "")
+        if kind == deduce.KIND:
+            return deduce.resume(self, novel_id, owner_id, relay=onward)
+        if kind == chapters.KIND:
+            return chapters.start(self, novel_id, owner_id, auto=job["detail"]["auto"], relay=onward)
+        if kind == opening.KIND:
+            return self.opening.resume(novel_id)["job"]
+        if kind == blend.KIND:
+            again = {blend.RUNNING: self.blending.redo, blend.ADOPTING: self.blending.adopt}
+            return again.get(job["detail"]["doing"], self.blending.look_again)(novel_id)["job"]
+        if kind == promote.KIND:
+            return promote.resume(self, novel_id, owner_id)
+        if kind == volume_plan.KIND:
+            return volume_plan.resume(self, novel_id, owner_id)["job"]
+        if kind == stages.EXPAND:
+            return stages.expand(self, novel_id, owner_id, **job["detail"])
+        if kind == stages.DESCRIBE:
+            return stages.describe(self, novel_id, owner_id, job["detail"]["change_id"])
+        if kind == rework.KIND:
+            return rework.start(self, novel_id, owner_id, job["detail"]["notes"])
+        return write_chapter.resume_writing(self, novel_id, job_id)
 
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
         """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝。"""
@@ -171,15 +179,14 @@ class Service:
             chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
-        """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（概述、章末检查、写完后更新，
+        """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（查和改、写后更新，
         和写完时同一个函数），返回 {proposed, error}。这张卡正有别的活时拒绝；这次又失败了也不是 HTTP 错误
         （失败原因照样存在章上，error 非空）。不自动重试，只有作者点才做。"""
         chapter = chapterstore.read_card_chapter(self.root, novel_id, card_id, chapter_id)
         if chapter["status"] != chapterstore.DONE or not chapter["update_error"]:
             raise errors.InvalidInput("这一章没有失败的更新可以重试")
         with self.jobs.hold(novel_id, card_id, "update", f"更新第 {chapter['position']} 章的记录") as held:
-            job = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
-            models = write_chapter.after_models(self, novel_id, job, checked=chapter["check"] is not None)
+            call = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
             with write_chapter.same_change(self.root, novel_id, chapter_id):
-                after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, models)
+                after = write_chapter.after_landing(Desk(held, self, card_id, call), chapter_id)
         return {"proposed": after["proposed"], "error": after["error"]}

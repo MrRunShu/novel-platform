@@ -6,7 +6,7 @@ from datetime import date
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from novel_platform import overview
+from novel_platform import next_step, overview
 from novel_platform.api.common import Svc
 from novel_platform.storage import changes, novels, requests, state
 
@@ -36,7 +36,7 @@ def open_storage(body: PlaceIn, svc: Svc):
 
 @router.get("/novels/{novel_id}/overview")
 def get_overview(novel_id: str, svc: Svc):
-    return overview.overview(svc.root, novel_id, date.today())
+    return overview.overview(svc.root, novel_id, date.today()) | {"next": next_step.look(svc, novel_id)}
 
 
 @router.post("/novels/{novel_id}/opened")

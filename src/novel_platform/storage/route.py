@@ -30,6 +30,7 @@ from novel_platform.storage.models import (
     Step,
     StepChange,
     StepChapter,
+    StepLine,
     StepUse,
 )
 from novel_platform.storage.route_cells import AI, KNOWS, STORY, USER, ChangeHead, Option, StageCells, StepCells, check
@@ -37,9 +38,11 @@ from novel_platform.storage.route_graph import HOLD, Route, bare, hold_ref, read
 from novel_platform.storage.route_order import column_of, columns, keep_stage_order
 
 __all__ = [
-    "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "bare", "choose", "confirm_stage", "cut", "delete_stage",
-    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "merge", "numbered", "read", "read_drafts",
-    "register", "rename_hold", "set_chapters", "set_range", "settle", "split", "steady", "tell_what_stays",
+    "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "assign_line", "bare", "choose", "confirm_stage", "cut", "delete_stage",
+    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "link_lead_in", "merge", "numbered", "outcome_of", "read",
+    "read_drafts",
+    "register", "rename_hold", "set_chapters", "set_range", "settle", "split", "stage_card", "steady", "step_card",
+    "tell_what_stays",
     "volume_routes",
 ]  # fmt: skip
 
@@ -116,7 +119,7 @@ def add_step(
     column.put(step, before)
     steps, at = column.steps, column.steps.index(step)
     previous = steps[at - 1] if at else None
-    step.follows = [_outcome(previous)]
+    step.follows = [outcome_of(previous)]
     s.add(step)
     stage.describe_dirty = True
     s.flush()
@@ -127,7 +130,7 @@ def add_step(
     return step.id
 
 
-def _outcome(step: Step | None) -> str:
+def outcome_of(step: Step | None) -> str:
     return route_graph.outcome(step and {c.key: getattr(step, c.key) for c in Step.__table__.columns})
 
 
@@ -152,7 +155,7 @@ def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: b
     改的是故事本身时，对应的章标成跟不上，这一步要重新登记（registered 变假），下一步自然算受影响。
     只动了标点、空白不算；wording_only 是作者说只改字、意思没变，也不算。"""
     step = _step_row(s, step_id)
-    before = _outcome(step)
+    before = outcome_of(step)
     changed = _put(step, _check_step(s, cells), by)
     if "choice" in changed and "choice_by" not in cells:
         step.choice_by = by if step.choice else ""
@@ -160,13 +163,25 @@ def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: b
         steps = column_of(s, step).steps
         following = steps[steps.index(step) + 1 :][:1]
         if following and before in following[0].follows:
-            following[0].follows = [*following[0].follows, _outcome(step)]
+            following[0].follows = [*following[0].follows, outcome_of(step)]
     elif any(bare(old) != bare(getattr(step, cell)) for cell, old in changed.items() if cell in STORY):
         step.registered = False
         _outdate(s, [step_id])
         _describe_again(s, step)
     s.flush()
     return list(changed)
+
+
+def assign_line(s: Session, step_ids: list[str], line_id: str | None) -> None:
+    """作者把几步归到一条线，None 是不归任何线。以后推演不改它。"""
+    for step in [_step_row(s, x) for x in step_ids]:
+        if step.line_id == line_id:
+            continue
+        s.execute(update(Line).where(Line.end_step_id == step.id).values(end_step_id=None))
+        s.execute(delete(StepLine).where(StepLine.step_id == step.id, StepLine.line_id == line_id))
+        edit_step(s, step.id, {"line_id": line_id}, USER)
+        step.touched = list(dict.fromkeys([*step.touched, "line_id"]))  # 移出来的空着也是他定的
+    s.flush()
 
 
 def _describe_again(s: Session, step: Step) -> None:
@@ -204,7 +219,7 @@ def choose(s: Session, step_id: str, text: str, by: str, *, why: str = "") -> No
     _describe_again(s, step)
     steps = column_of(s, step).steps
     at = steps.index(step)
-    step.follows = _with(step.follows, _outcome(steps[at - 1] if at else None))
+    step.follows = _with(step.follows, outcome_of(steps[at - 1] if at else None))
     setting_edit.drop_unused(s, [step_id])
     s.flush()
 
@@ -438,6 +453,22 @@ def edit_stage(s: Session, stage_id: str, cells: dict, by: str, *, confirmed: bo
     return list(changed)
 
 
+def link_lead_in(s: Session, stage_id: str, step_id: str, *, ask: str = "") -> None:
+    """「中间的事」就是这一步；不是哪一步时 step_id 空着，ask 是 asking 等作者说怎么办、noted 只记着。"""
+    stage = _stage_row(s, stage_id)
+    stage.lead_in_step_id, stage.lead_in_ask = step_id, ask
+    s.flush()
+
+
+def stage_card(s: Session, stage_id: str) -> str:
+    """这个阶段（草稿也行）在哪张卡里。"""
+    return _stage_row(s, stage_id).card_id
+
+
+def step_card(s: Session, step_id: str) -> str:
+    return _step_row(s, step_id).card_id
+
+
 def confirm_stage(s: Session, stage_id: str) -> None:
     """作者认了 AI 重写的名称、介绍。"""
     _stage_row(s, stage_id).unconfirmed = []
@@ -584,22 +615,31 @@ def set_chapters(s: Session, card_id: str, steps_of: dict[str, list[str]]) -> No
 # ---- 删卡 ----
 
 
-def numbered(s: Session, stage_ids: list[str]) -> dict[str, dict[str, int]]:
-    """这几个阶段各在的那张卡，每一步是第几步 {阶段 id: {步 id: 第几步}}。撤销之前先记下，给 tell_what_stays 用。"""
-    cards = {x.id: x.card_id for x in s.scalars(select(Stage).where(Stage.id.in_(stage_ids)))}
-    steps = {card_id: {x["id"]: x["n"] for x in read(s, card_id).steps} for card_id in set(cards.values())}
-    return {stage_id: steps[card_id] for stage_id, card_id in cards.items()}
+def numbered(s: Session, stage_ids: list[str]) -> dict[str, dict[str, tuple[int, str]]]:
+    """这几个阶段在的那几张卡，每一步是第几步、什么时候加的 {阶段 id: {步 id: (第几步, 时间)}}，一张卡只取一个阶段。
+    撤销之前先记下，给 tell_what_stays 用。"""
+    cards = {x.card_id: x.id for x in s.scalars(select(Stage).where(Stage.id.in_(stage_ids), Stage.draft_of.is_(None)))}
+    return {
+        stage_id: {x["id"]: (x["n"], s.get(Step, x["id"]).created) for x in read(s, card_id).steps}
+        for card_id, stage_id in cards.items()
+    }
 
 
-def tell_what_stays(s: Session, kept: list[dict], before: dict[str, dict[str, int]]) -> None:
-    """撤销的清单里，阶段因为后来又接着推了几步而留下的：说清留下的是第几步，「阶段下面还挂着东西」作者看不懂。"""
-    for item in kept:
-        steps = before.get(item["key"].get("id"), {}) if item["table"] == "stages" and item["column"] is None else {}
-        left = [steps[i] for i in s.scalars(select(Step.id).where(Step.id.in_(steps)))]
-        if left:
-            item.pop("by", None)
-            which = f"第 {min(left)}～{max(left)} 步" if len(left) > 1 else f"第 {left[0]} 步"
-            item |= {"label": "剧情路线图", "name": "", "reason": f"{which}是接着这几步推的，会留在图上"}
+def tell_what_stays(s: Session, kept: list[dict], before: dict[str, dict[str, tuple[int, str]]]) -> None:
+    """撤销拿掉了几步，后来接着它们推的还在：在清单里说清留下的是第几步。"""
+    for stage_id, steps in before.items():
+        alive = set(s.scalars(select(Step.id).where(Step.id.in_(steps))))
+        held = any(x["table"] == "stages" and x["key"].get("id") == stage_id and x["column"] is None for x in kept)
+        gone = max((made for i, (_, made) in steps.items() if i not in alive), default="" if held else None)
+        left = [n for i, (n, made) in steps.items() if i in alive and gone is not None and made > gone]
+        if not left:
+            continue
+        kept[:] = [
+            x for x in kept if x["table"] != "stages" or x["column"] is not None
+        ]  # 「阶段下面还挂着东西」他看不懂
+        which = f"第 {min(left)}～{max(left)} 步" if len(left) > 1 else f"第 {left[0]} 步"
+        told = {"label": "剧情路线图", "name": "", "reason": f"{which}是接着这几步推的，会留在图上"}
+        kept.append({"table": "stages", "key": {"id": stage_id}, "column": None, **told})
 
 
 def let_go(s: Session, card_id: str) -> None:

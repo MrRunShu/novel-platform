@@ -1,4 +1,4 @@
-"""卷自己的格子：名字、卷纲、控制台里作者填的几格。建卷、删卷、卷排在哪由 shelf 管。
+"""卷自己：在不在、叫什么。卷纲在 volumes；建卷、删卷、卷排在哪由 shelf 管。
 对外一律是字典，不把 ORM 对象交给上层。
 """
 
@@ -7,7 +7,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import NotFound
 from novel_platform.storage import checks, ids, novels
 from novel_platform.storage.models import Volume
 
@@ -49,37 +49,3 @@ def set_volume_name(root: Path, novel_id: str, volume_id: str, name: str) -> Non
     name = checks.check_name(name, "卷名", NAME_MAX)
     with novels.session(root, novel_id) as s:
         volume_row(s, volume_id).name = name
-
-
-def read_outline(root: Path, novel_id: str, volume_id: str) -> str:
-    with novels.session(root, novel_id) as s:
-        return volume_row(s, volume_id).outline
-
-
-def write_outline(root: Path, novel_id: str, volume_id: str, text: str) -> None:
-    if not isinstance(text, str) or not text.strip():
-        raise InvalidInput("卷纲不能为空")
-    with novels.session(root, novel_id) as s:
-        volume_row(s, volume_id).outline = text
-
-
-def read_volume_console(root: Path, novel_id: str, volume_id: str) -> dict:
-    """卷控制台里作者填的格子 {idea, tone, line_ids}（touched 是后台标记，不出库）。"""
-    with novels.session(root, novel_id) as s:
-        row = volume_row(s, volume_id)
-        return {"idea": row.idea, "tone": row.tone, "line_ids": list(row.line_ids)}
-
-
-def set_volume_console(root: Path, novel_id: str, volume_id: str, fields: dict) -> None:
-    """卷的控制台：{idea, tone, line_ids} 里给了哪些就改哪些。一次全成功或全不改。"""
-    unknown = set(fields) - {"idea", "tone", "line_ids"}
-    if unknown:
-        raise InvalidInput(f"卷的控制台没有这些格子：{', '.join(sorted(unknown))}")
-    with novels.session(root, novel_id) as s:
-        row = volume_row(s, volume_id)
-        if "line_ids" in fields:
-            row.line_ids = checks.check_line_ids(s, fields["line_ids"])
-        if "tone" in fields:
-            row.tone = checks.check_text(fields["tone"], "基调", checks.TEXT_MAX)
-        if "idea" in fields:
-            checks.put_idea(row, fields["idea"])

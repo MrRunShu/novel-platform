@@ -4,9 +4,9 @@ import { PROCESS } from "./labels.js";
 const ORDER = ["thinking", "writing", "checking", "revising"];
 const SECTION_OF = { thinking: "thought", writing: "wrote", checking: "found", revising: "changed" };
 
-// 写章过程：正文上面一行小字，写着 AI 正在做什么（想、写、查、改，换一步字跟着换）；写完变成「想了多久，改了几处」，一直留着。
+// 写章过程：正文上面一行小字，写着 AI 正在做什么（想、写、查、改，换一步字跟着换）；写完变成「写好后改了几处」，一直留着。
 // 默认收着，点一下往下展开看具体过程：四段各一份，做到哪出到哪，正在做的那段标「进行中」；查、改有几轮就按先后接着列。
-// process：{ phase: thinking | writing | checking | revising | null（没在干）, interrupted, seconds,
+// process：{ phase: thinking | writing | checking | revising | null（没在干）, interrupted,
 //           thought: [句], wrote: 一句, found: [句], changed: [{ before, after }] }
 export default {
   props: { process: { type: Object, required: true } },
@@ -19,7 +19,7 @@ export default {
       if (p.phase === "revising") return PROCESS.running.revising(changes.value);
       if (p.phase) return PROCESS.running[p.phase];
       if (p.interrupted) return PROCESS.interrupted;
-      return PROCESS.done(PROCESS.seconds(p.seconds || 0), changes.value);
+      return PROCESS.done(changes.value);
     });
     const sections = computed(() => {
       const p = props.process;

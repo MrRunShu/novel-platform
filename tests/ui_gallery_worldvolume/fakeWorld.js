@@ -170,7 +170,6 @@ export function fakeWorld(make, templates, log) {
     }),
     addRequirement: answer("addRequirement", (side, text) => void world().requirements[side].push({ id: id(), text })),
     removeRequirement: answer("removeRequirement", (x) => void ["want", "no"].forEach((s) => (world().requirements[s] = world().requirements[s].filter((r) => r.id !== x)))),
-    draft: answer("draft", ({ type, say }) => ({ name: "守夜人", one: say + "。", rule: "天亮前不离岗", target: "灯", layer: "等级", lead: say, text: say, shared: true, 多出来的: "不该进来" })),
     loadTemplate: answer("loadTemplate", (templateId) => ({ ...templates.world(templateId) })),
     applyTemplate: answer("applyTemplate", (templateId) => {
       const { entries, systems } = templates.world(templateId);

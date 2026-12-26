@@ -99,13 +99,13 @@ export function rangeChange(original, first, last) {
 // 一段话的第一句（阶段卡上只露第一句）
 export const firstSentence = (text) => ((text || "").trim().match(/^[^。！？!?\n]*[。！？!?]?/) || [""])[0];
 
-// 正文拆成段：空行、换行都算分段
-export const paragraphs = (text) => (text || "").split(/\n+/).map((p) => p.trim()).filter(Boolean);
+// 正文拆成段：空一行是一段，和后端的分法一样（改一段、写意见都说「第几段」）
+export const paragraphs = (text) => (text || "").split(/\r?\n\r?\n/).map((p) => p.trim()).filter(Boolean);
 
 // 待处理的一条右边给哪几个按钮。回答和聊天里那张卡用同一套 key；"open" 不是回答：要细看、要填的去聊天里展开那张卡
 function inboxButtons({ type, yes, no, more = [] }) {
-  if (type === "error") return [{ key: "yes", text: yes || COMMON.resume, primary: true }, ...(no ? [{ key: "no", text: no }] : [])];
-  if (type === "proposal" || type === "batch") return [{ key: "yes", text: yes || COMMON.adopt, primary: true }, ...more, { key: "no", text: COMMON.ignore }];
+  if (type === "error") return [{ key: "yes", text: yes || COMMON.resume, primary: true }, ...more, ...(no ? [{ key: "no", text: no }] : [])];
+  if (type === "proposal" || type === "batch") return [{ key: "yes", text: yes || COMMON.adopt, primary: true }, ...more, { key: "no", text: no || COMMON.ignore }];
   return [{ key: "open", text: type === "question" ? INBOX.choose : COMMON.see, primary: true }];
 }
 

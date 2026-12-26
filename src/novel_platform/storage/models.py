@@ -5,7 +5,7 @@ position 是同一个父对象下的顺序，从 1 起、连续。卷和不属�
 卷里的卡在卷内另排。这两种 position 只由 shelf 改。全书"第几章"不存，由 timeline 按这一列的顺序现算。
 """
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, UniqueConstraint, text
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, deferred, mapped_column, relationship
 
 
@@ -57,12 +57,7 @@ class Volume(Base):
     id: Mapped[str] = mapped_column(Text, primary_key=True)
     position: Mapped[int] = mapped_column(Integer)
     name: Mapped[str] = mapped_column(Text, default="")
-    outline: Mapped[str] = mapped_column(Text, default="")
     created: Mapped[str] = mapped_column(Text, default="")
-    idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这一卷的想法
-    tone: Mapped[str] = mapped_column(Text, default="", server_default="")  # 基调
-    line_ids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 这一卷涉及的线 id
-    touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，规划不覆盖
     shape: Mapped[str] = mapped_column(Text, default="", server_default="")  # 走势是哪一种，见 volumes.SHAPES
     origin_card_id: Mapped[str] = mapped_column(Text, default="", server_default="")  # 从哪张卡升格来的；直接建的卷是空
 
@@ -89,16 +84,18 @@ class Card(Base):
     pending: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 作者进过这张卡的页面（POST …/seen 置真）；未进过的待采纳卡在整卷页有光扫
     entered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 终点被 AI 刚改
     idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这张卡的想法
     people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
-    attached_lines: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # [线 id]
+    # 作者手加的相关设定（引用）：步里没提到，写这张卡的每一章时也带上
+    settings: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，AI 不覆盖
     opening: Mapped[str] = mapped_column(Text, default="", server_default="")  # 推演从哪里起：主角这时的处境
     pace: Mapped[str] = mapped_column(Text, default="", server_default="")  # 推演的节奏，取值见 deduction.PACES
     recap: Mapped[str] = mapped_column(
         Text, default="", server_default=""
     )  # 推完后 AI 写给作者看的梗概；不动作者写的卡纲
+    # 推完以后：这张卡让它所在的那一卷往前走了哪一步，一句话；只给 AI 看
+    forward: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     volume: Mapped[Volume | None] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
@@ -128,12 +125,12 @@ class Chapter(Base):
     )  # 作者改过的格子，重新分章不动这一章
     out_of_date: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 它对应的步后来改过、换过
     summary: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章摘要，后面章的"前文"用
-    check: Mapped[dict | None] = mapped_column(JSON, default=None)  # 最近一次输出检测结果
-    # 写完后更新失败时的原因（给作者看的一句话）；空串＝没失败。成功、重试成功、重写、回到待写时清空
+    # 落笔以后的事（检查、改、写后更新）没做完或没做成的原因，给作者看的一句话；空串＝都做完了
     update_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 开写那一刻实际发给模型的写章组件快照；整份可能很大，总览和书架读章记录时不该连带读出
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
-    ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
+    # 这一章是怎么写出来的：动笔前的打算、查出过什么、改了哪几处；形状见 chapterstore.NEW_WORK
+    work: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -159,8 +156,8 @@ class SeenChapter(Base):
 
 
 class Line(Base):
-    """线：独立存在，名字全书唯一。"是否没完"不存，由记录算（lines.py 一处）。
-    state 为 "pending" 是模型提出、等作者批准的新线候选；"candidate" 是作者把一个问题留作故事线，还没真的开。"""
+    """线：独立存在，名字全书唯一。线上的点就是归它的步（Step.line_id）；完没完看有没有记着在哪一步完的。
+    state 为 "pending" 是模型提出、等作者批准的新线；"candidate" 是留着以后用的候选，还没真的开。"""
 
     __tablename__ = "lines"
 
@@ -169,19 +166,11 @@ class Line(Base):
     role: Mapped[str] = mapped_column(Text, default="")  # 作用：这条线最终要到哪里
     serial: Mapped[int] = mapped_column(Integer)  # 颜色序号，由 books.line_serial 发
     state: Mapped[str] = mapped_column(Text, default="", server_default="")
-    # 由哪条收了线的记录开启；那条记录被删了就只是不再知道来历
-    opened_by_record: Mapped[str | None] = mapped_column(
-        ForeignKey("line_records.id", ondelete="SET NULL"), default=None
-    )
+    color: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者挑的颜色；空＝按 serial 配
+    # 到哪一步完了；那一步没了、重推了，这条线就又没完
+    end_step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
+    used_in: Mapped[str] = mapped_column(Text, default="", server_default="")  # 候选用在哪一卷、哪张卡（引用）
     created: Mapped[str] = mapped_column(Text, default="")
-    # 线的类别标记：主线全书只有一条（lines.edit_line 保证）；长线和参照线不提醒"离场"
-    is_main: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    is_long: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    # 参照线不写进正文：节点按真实发生的时间排，只给规划看
-    is_reference: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    main_impact: Mapped[str] = mapped_column(Text, default="", server_default="")  # 怎么影响主线
-    planned_clash: Mapped[str] = mapped_column(Text, default="", server_default="")  # 会和哪条线相撞、大概在哪
-    people_note: Mapped[str] = mapped_column(Text, default="", server_default="")  # 涉及的主要人物，关系怎么变
 
 
 class _OnChapter:
@@ -194,41 +183,9 @@ class _OnChapter:
     lost_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
-class LineRecord(_OnChapter, Base):
-    """线上的一条记录（线上的一个节点）：原文一段。它在每条线上各有一行 line_entries（收了什么记在那里）。
-    它埋下的伏笔是 seeds.record_id 指着它的行（只有已确认的记录有）。
-    start/end 是原文在该章正文里的位置，不往正文里写标签。卡、章被删时记录留下，位置见 _OnChapter。"""
-
-    __tablename__ = "line_records"
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    card_id: Mapped[str | None] = mapped_column(ForeignKey("cards.id", ondelete="SET NULL"), default=None)
-    text: Mapped[str] = mapped_column(Text, default="")
-    note: Mapped[str] = mapped_column(Text, default="")
-    start: Mapped[int | None] = mapped_column(Integer, default=None)
-    end: Mapped[int | None] = mapped_column(Integer, default=None)
-    state: Mapped[str] = mapped_column(Text, default="", server_default="")
-    created: Mapped[str] = mapped_column(Text, default="")
-
-
-class LineEntry(Base):
-    """记录在某条线上的一行。同一条记录在几条线上各有一行（同属）；并入、移到别的线都改这张表。
-    relation 说明这一行是怎么挂上来的：空串＝同属，clash＝在这里和记录的另一条线相撞，merge＝在这里汇流。
-    closes_seed_id＝在这条线上收了那一笔伏笔，closes_line＝收了这条线，两者至多一个（同一句话可以在 A 线收线、在 B 线收伏笔）。"""
-
-    __tablename__ = "line_entries"
-    __table_args__ = (Index("ix_line_entries_line", "line_id"),)
-
-    record_id: Mapped[str] = mapped_column(ForeignKey("line_records.id", ondelete="CASCADE"), primary_key=True)
-    line_id: Mapped[str] = mapped_column(ForeignKey("lines.id", ondelete="CASCADE"), primary_key=True)
-    relation: Mapped[str] = mapped_column(Text, default="", server_default="")
-    closes_seed_id: Mapped[str | None] = mapped_column(ForeignKey("seeds.id", ondelete="SET NULL"), default=None)
-    closes_line: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-
-
 class Seed(_OnChapter, Base):
-    """伏笔：可以不挂线。"收了没"不存，由收了它的节点算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
-    planted 为假的是打算埋的（跟着章走，章被换掉或删除时一起清）。"""
+    """伏笔：可以不挂线。planted 为假的是打算埋的（跟着步、跟着章走，步拿掉、章删了时一起清）。
+    收没收只看 closed_chapter_id，见 seeds.is_closed。"""
 
     __tablename__ = "seeds"
 
@@ -237,36 +194,14 @@ class Seed(_OnChapter, Base):
     plan_close: Mapped[str] = mapped_column(Text, default="", server_default="")  # 打算在哪收
     line_id: Mapped[str | None] = mapped_column(ForeignKey("lines.id", ondelete="SET NULL"), default=None)
     close_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
-    record_id: Mapped[str | None] = mapped_column(ForeignKey("line_records.id", ondelete="SET NULL"), default=None)
     planted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # 推演时打算埋在哪一步、收在哪一步
     step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
     close_step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
+    # 真的收在哪一章：作者说的，或写后更新对着正文看出来的
+    closed_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
+    closed_text: Mapped[str] = mapped_column(Text, default="", server_default="")  # 怎么收的，一句话
     created: Mapped[str] = mapped_column(Text, default="")
-
-
-class Fact(Base):
-    """信息账本里的一件关键事实（一句话）。没有任何 Knowing 指着的事实没有意义，读的时候不列。"""
-
-    __tablename__ = "facts"
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    text: Mapped[str] = mapped_column(Text)
-    created: Mapped[str] = mapped_column(Text, default="")
-
-
-class Knowing(Base):
-    """谁（人物名或「读者」）在哪一章知道了哪件事。每人每件事最多一行，chapter_id 是第一次知道的章；
-    章没了"在这章知道"就没意义，所以随章级联删除。done 为假＝打算让他在这章知道，为真＝写完后对照确认已写出来。"""
-
-    __tablename__ = "knowings"
-    __table_args__ = (UniqueConstraint("fact_id", "who"),)
-
-    id: Mapped[str] = mapped_column(Text, primary_key=True)
-    fact_id: Mapped[str] = mapped_column(ForeignKey("facts.id", ondelete="CASCADE"))
-    who: Mapped[str] = mapped_column(Text)
-    chapter_id: Mapped[str] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"))
-    done: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
 
 # ---- 剧情路线图 ----
@@ -329,6 +264,17 @@ class Step(Base):
     follows: Mapped[list[str]] = mapped_column(JSON, default=list)
     touched: Mapped[list[str]] = mapped_column(JSON, default=list)
     created: Mapped[str] = mapped_column(Text, default="")
+
+
+class StepLine(Base):
+    """这一步除了主要的那条线，还碰上了哪几条。kind：hit 撞上、join 加入（汇进来）、spawn 引出（由这一步开启）。"""
+
+    __tablename__ = "step_lines"
+    __table_args__ = (Index("ix_step_lines_line", "line_id"),)
+
+    step_id: Mapped[str] = mapped_column(ForeignKey("steps.id", ondelete="CASCADE"), primary_key=True)
+    line_id: Mapped[str] = mapped_column(ForeignKey("lines.id", ondelete="CASCADE"), primary_key=True)
+    kind: Mapped[str] = mapped_column(Text)
 
 
 class StepChapter(Base):
@@ -443,7 +389,6 @@ class VolumeCell(Base):
     key: Mapped[str] = mapped_column(Text, primary_key=True)
     text: Mapped[str] = mapped_column(Text, default="")
     by: Mapped[str] = mapped_column(Text)  # user / ai
-    why: Mapped[str] = mapped_column(Text, default="")  # AI 为什么这么填
     based_on: Mapped[dict] = mapped_column(JSON, default=dict)  # AI 写它的时候，它靠着的那几格写的是什么 {格子: 文字}
 
 
@@ -617,12 +562,14 @@ class SettingChange(_OnChapter, Base):
     start: Mapped[int | None] = mapped_column(Integer, default=None)  # 原句在那一章正文里的起止
     end: Mapped[int | None] = mapped_column(Integer, default=None)
     state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
+    # 没问作者、程序收下的：打算里的写到了，或完全不问。那一章重写、重新更新时跟着重来；作者改过就不算了
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
     created: Mapped[str] = mapped_column(Text, default="")  # 登记时间：同一章里几次变化按它排先后
 
 
 class ChatSession(Base):
     """聊天的一个对话（只存元数据，消息在会话文件里）。title 空串表示还没起名，前端显示「新对话」。
-    started_on 是创建时所在的页面范围（world、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
+    started_on 是创建时所在的页面范围（world、lines、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
 
     __tablename__ = "chat_sessions"
 

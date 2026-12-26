@@ -1,12 +1,9 @@
 // 外壳自己要说的话。用词照《界面用词表_第7轮》。
-import { PHASES } from "../labels/base.js";
 
 export const APP = {
   title: "小说写作",
   lost: "和后台断开了，正在重连…",
   toShelf: "回到书架",
-  noVolumePage: "卷纲页还没有接上。可以先在侧栏里给这一卷加故事卡。",
-  noLinePage: "线库还没有接上。",
 };
 
 export const REMOVING = {
@@ -18,8 +15,23 @@ export const REMOVING = {
   kept: "人物、设定、故事线",
 };
 
-export const DESK = {
-  label: "等你处理的",
-  phase: (text) => text || PHASES.thinking,
+export const PROMOTE = {
+  title: (name) => `把「${name || "未命名"}」升级为卷？`,
+  input: { label: "卷名", placeholder: "可选" },
+  yes: "升级",
+  person: "人物",
 };
 
+// 聊天栏收起、展开时怎么叫这一页；也是输入框上面那个标签的前半截
+export const PLACES = { world: "世界观", lines: "线库", card: "故事卡", volume: "卷纲" };
+
+export const DESK = {
+  asNotes: "请按这几条意见修改。",
+  alsoQuoted: (label) => `引用：${label}`,
+  byNotes: (n) => `按 ${n} 条意见修改`,
+  left: (n) => `有 ${n} 处后来又改过，没有退回`,
+  premise: "卡纲",
+  paragraph: (chapter, n) => `第 ${chapter} 章 · 第 ${n} 段`,
+  text: "正文",
+  outline: "卷纲",
+};

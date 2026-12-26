@@ -11,7 +11,7 @@ import builders
 import httpx
 import pytest
 import uvicorn
-from conftest import PLAN_GUIDE, STREAM_CHUNK, FakeChat, GateChat, fake_id
+from conftest import PLAN_GUIDE, STREAM_CHUNK, UPDATE, FakeChat, GateChat, fake_id
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
@@ -24,20 +24,19 @@ from novel_platform.jobs import Ask, Jobs
 from novel_platform.llm import client as llm
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import activity, changes, chapterstore, lines, mdsections, turns
+from novel_platform.storage import activity, card_proposals, changes, chapterstore, mdsections, turns
 from novel_platform.storage import jobs as store
-from novel_platform.writing import write_chapter
-from novel_platform.writing.write_chapter import UPDATE_PENDING
+from novel_platform.writing import draft, write_chapter
+from novel_platform.writing.draft import UNFINISHED
 
 CARD = fake_id("abc")
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 LONG = "# 一个很长的章节标题\n\n" + "".join(f"这是第{i}句话。" for i in range(60))
-UPDATE = '{"线记录": [], "资源变化": [], "新线候选": []}'
 MSG = [HumanMessage("写")]
 
 
 def _book(tmp_path, model=None, planned=2):
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     nid = builders.book(tmp_path)
     builders.shelf.add_card(tmp_path, nid, CARD, "# 初见\n\n## 核心\n两人相遇")
     for n in range(planned):
@@ -83,7 +82,7 @@ def test_ask_is_cut_off_at_once_when_stopped_and_stopped_is_not_wrapped_as_a_fai
     def work():
         with stopping.stop_on(signal_):
             try:
-                outcome.append(llm.ask(model, "chapter_summary", "正文", str))
+                outcome.append(llm.ask(model, "chapter_title", "正文", str))
             except BaseException as exc:
                 outcome.append(exc)
 
@@ -108,7 +107,7 @@ def test_a_reply_that_arrives_after_the_stop_is_never_handed_over():
 
     signal_ = threading.Event()
     with stopping.stop_on(signal_), pytest.raises(Stopped):
-        llm.ask(StopThenReply(responses=["晚到的回复"], stop=signal_), "chapter_summary", "正文", str)
+        llm.ask(StopThenReply(responses=["晚到的回复"], stop=signal_), "chapter_title", "正文", str)
 
 
 def test_stream_gives_nothing_more_after_the_stop():
@@ -129,14 +128,14 @@ def test_without_a_stop_signal_calls_run_in_the_callers_own_thread():
             threads.append(threading.current_thread())
             return super()._call(messages, stop, run_manager, **kwargs)
 
-    assert llm.ask(Where(responses=["回复"]), "chapter_summary", "正文", str) == "回复"
+    assert llm.ask(Where(responses=["回复"]), "chapter_title", "正文", str) == "回复"
     assert threads == [threading.current_thread()]
 
 
 def test_errors_inside_a_stoppable_call_are_still_reported_as_failed_calls():
     with stopping.stop_on(threading.Event()):
         with pytest.raises(LLMError, match="调用模型失败"):
-            llm.ask(FakeChat(responses=[]), "chapter_summary", "正文", str)
+            llm.ask(FakeChat(responses=[]), "chapter_title", "正文", str)
         with pytest.raises(LLMError, match="调用模型失败"):
             list(llm.stream_text(FakeChat(responses=[]), MSG, tags=[]))
 
@@ -247,7 +246,7 @@ def test_stop_ends_a_job_that_is_waiting_for_the_model_and_its_late_reply_writes
     wrote = []
 
     def work(job):
-        wrote.append(llm.ask(model, "chapter_summary", "正文", str))
+        wrote.append(llm.ask(model, "chapter_title", "正文", str))
         job.progress("拿到回复了")
 
     job = _start(svc, nid, work)
@@ -345,11 +344,11 @@ def _ask_then_go_on(svc, nid):
 
 
 def test_waiting_for_the_author_keeps_the_card_without_a_thread_and_survives_a_restart(tmp_path):
-    svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, "概述", UPDATE]))
+    svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, UPDATE]))
     row, _, _ = _ask_then_go_on(svc, nid)
     assert row["state"] == "waiting" and row["detail"]["question"]["text"] == "选哪条"
     assert not activity.busy(nid)  # 等几天也不挡着聊天退回
-    again = Service(tmp_path, svc.models, plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    again = Service(tmp_path, svc.models, plan_guide=PLAN_GUIDE)
     assert _jobs(again, nid) == [row]  # 重启不变
     with pytest.raises(InvalidInput, match="推演停在第 3 步，等你选。请先回答，或先停止推演。"):
         builders.start_write(again, nid, CARD)
@@ -435,9 +434,7 @@ def test_a_new_service_sees_the_unfinished_job_as_interrupted_and_writing_can_go
     assert store.read(tmp_path, nid, job["id"])["state"] == "running"
     saved = chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]
 
-    again = Service(
-        tmp_path, FakeModels(lambda: FakeChat(responses=["接着写完。", "概述", UPDATE])), plan_guide=PLAN_GUIDE
-    )
+    again = Service(tmp_path, FakeModels(lambda: FakeChat(responses=["接着写完。", UPDATE])), plan_guide=PLAN_GUIDE)
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"], seen["label"]) == (job["id"], "interrupted", "写第 1 章")
     assert "live" not in seen  # 逐字输出只在内存里，重启就没了；已写的在章里
@@ -452,33 +449,33 @@ def test_a_new_service_sees_the_unfinished_job_as_interrupted_and_writing_can_go
 
 
 class HoldCall(FakeChat):
-    """第 at 次调用（从 0 数，流式和非流式一起数）卡住。"""
+    """轮到 role 这个角色时卡住。"""
 
-    at: int = 1
+    role: str = ""
     entered: threading.Event = None
     release: threading.Event = None
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs):
-        if len(self.calls) == self.at:
+        if messages[0].content.startswith(llm.load_prompt(self.role)):
             self.entered.set()
             self.release.wait(20)
         return super()._call(messages, stop, run_manager, **kwargs)
 
 
-@pytest.mark.parametrize("at, step", [(1, "概述"), (2, "写完后更新")])
-def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_can_be_finished(tmp_path, at, step):
-    model = HoldCall(responses=[CHAPTER, "概述", UPDATE], at=at, entered=threading.Event(), release=threading.Event())
+@pytest.mark.parametrize("role", ["chapter_check", "chapter_update"])
+def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_can_be_finished(tmp_path, role):
+    model = HoldCall(responses=[CHAPTER, UPDATE], role=role, entered=threading.Event(), release=threading.Event())
     svc, nid = _book(tmp_path, model, planned=1)
     job = builders.start_write(svc, nid, CARD)
     assert model.entered.wait(10)  # 正文已经落笔，正在做落笔之后的事
     # 这一刻软件被关掉：只看库和文件
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
     assert chapter["status"] == "done" and chapter["body"] == "第一段正文。\n\n第二段正文。"
-    assert chapter["update_error"] == UPDATE_PENDING, step  # 没做完的事标在章上
+    assert chapter["update_error"] == UNFINISHED  # 没做完的事标在章上
     [record] = changes.read_changes(tmp_path, nid)
     assert store.read(tmp_path, nid, job["id"])["detail"]["change_id"] == record["change_id"]
 
-    again = Service(tmp_path, FakeModels(lambda: FakeChat(responses=["概述", UPDATE][at - 1 :])), plan_guide=PLAN_GUIDE)
+    again = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[UPDATE])), plan_guide=PLAN_GUIDE)
     assert [j["state"] for j in _jobs(again, nid)] == ["interrupted"]
     assert again.retry_chapter_update(nid, CARD, chapter["id"])["error"] == ""  # 章页的"重试"把剩下的补齐
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
@@ -490,8 +487,8 @@ def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_
     assert chapterstore.read_card_chapters(tmp_path, nid, CARD) == []
 
 
-def _kill_when(tmp_path, monkeypatch, name, *responses, **start):
-    """写章时走到 write_chapter.<name> 就当软件被关掉。返回重启后的 (Service, 书, 那件活)。
+def _kill_when(tmp_path, monkeypatch, name, *responses, module=write_chapter, **start):
+    """写章时走到 module.<name> 就当软件被关掉。返回重启后的 (Service, 书, 那件活)。
     新的 Service 用 responses 里剩下没用过的回复。"""
     stuck, go = threading.Event(), threading.Event()
 
@@ -507,11 +504,11 @@ def _kill_when(tmp_path, monkeypatch, name, *responses, **start):
         update = {"update_error": "模型没有回应", "summary": "旧概述"}
         chapterstore.update_chapter(tmp_path, nid, CARD, start["chapter_id"], update)
     with monkeypatch.context() as patch:
-        patch.setattr(write_chapter, name, killed)
+        patch.setattr(module, name, killed)
         job = builders.start_write(svc, nid, CARD, **start)
         assert stuck.wait(10)
     left = FakeChat(responses=list(responses)[len(model.calls) :])
-    again = Service(tmp_path, FakeModels(lambda: left), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    again = Service(tmp_path, FakeModels(lambda: left), plan_guide=PLAN_GUIDE)
     [seen] = _jobs(again, nid)
     assert (seen["id"], seen["state"]) == (job["id"], "interrupted")
     go.set()
@@ -526,10 +523,10 @@ def _resume(svc, nid, job):
 
 
 def test_resuming_after_the_text_landed_only_finishes_the_update(tmp_path, monkeypatch):
-    svc, nid, job = _kill_when(tmp_path, monkeypatch, "propose_for_chapter", CHAPTER, "概述", UPDATE)
-    assert job["step"] == "after"
+    svc, nid, job = _kill_when(tmp_path, monkeypatch, "update_chapter", CHAPTER, UPDATE)
+    assert job["step"] == "updating"
     done = _resume(svc, nid, job)
-    assert (done["state"], done["label"], done["detail"]["wrote"]) == ("done", "补更新第 1 章", 1)
+    assert (done["state"], done["label"], done["detail"]["wrote"]) == ("done", "检查第 1 章", 1)
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
     assert (chapter["body"], chapter["update_error"]) == ("第一段正文。\n\n第二段正文。", "")
     assert len(changes.read_changes(tmp_path, nid)) == 1  # 没有重写
@@ -538,8 +535,8 @@ def test_resuming_after_the_text_landed_only_finishes_the_update(tmp_path, monke
 
 
 def test_resuming_a_run_finishes_the_landed_chapter_and_then_writes_the_rest(tmp_path, monkeypatch):
-    replies = [CHAPTER, "概述", UPDATE, "# 二\n\n第二章。", "概述", UPDATE]
-    svc, nid, job = _kill_when(tmp_path, monkeypatch, "_summarize", *replies, rest=True, planned=2)
+    replies = [CHAPTER, UPDATE, "# 二\n\n第二章。", UPDATE]
+    svc, nid, job = _kill_when(tmp_path, monkeypatch, "after_landing", *replies, rest=True, planned=2)
     done = _resume(svc, nid, job)
     assert (done["state"], done["detail"]["wrote"], done["detail"]["total"]) == ("done", 2, 2)
     chapters = chapterstore.read_card_chapters(tmp_path, nid, CARD)
@@ -550,28 +547,33 @@ def test_resuming_a_run_finishes_the_landed_chapter_and_then_writes_the_rest(tmp
 
 
 def test_a_rewrite_that_never_got_a_word_leaves_the_old_chapter_alone_and_resumes_as_a_rewrite(tmp_path, monkeypatch):
-    replies = ["# 新\n\n新的正文。", "新概述", UPDATE]
-    svc, nid, job = _kill_when(tmp_path, monkeypatch, "stream_text", *replies, mode="rewrite", planned=0, idea="更紧")
+    replies = ["# 新\n\n新的正文。", UPDATE]
+    svc, nid, job = _kill_when(
+        tmp_path, monkeypatch, "stream_text", *replies, module=draft, mode="rewrite", planned=0, idea="更紧"
+    )
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
     assert (chapter["body"], chapter["status"], chapter["summary"]) == ("原来的正文。", "done", "旧概述")
     assert chapter["update_error"] == "模型没有回应"  # 原章没做完的更新照样能重试
     done = _resume(svc, nid, job)
-    assert (done["state"], done["label"], done["detail"]["items"][0]["idea"]) == ("done", "重写第 1 章", "更紧")
+    assert (done["state"], done["label"]) == ("done", "重写第 1 章")
+    model = svc.models.get(None)
+    assert "## 作者的要求\n更紧" in model.calls[0][1]
+    assert model.asked("chapter_think") == []  # 停下以前想好的接着用，不再想一遍
     assert chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]["body"] == "新的正文。"
 
 
 def test_stopping_a_rewrite_before_the_first_word_keeps_its_pending_proposals(tmp_path, monkeypatch):
     svc, nid = _book(tmp_path, FakeChat(responses=[]), planned=0)
     chapter = builders.chapter(tmp_path, nid, CARD, "原来的正文。", "原")
-    line = lines.create_line(tmp_path, nid, "旧案", "作用")["id"]
-    lines.add_record(tmp_path, nid, line, "原来", chapter_id=chapter, state=lines.PENDING)
-    monkeypatch.setattr(write_chapter, "stream_text", lambda *a, **k: (_ for _ in ()).throw(Stopped))
+    who = builders.person(tmp_path, nid, "罗兰")
+    builders.change(tmp_path, nid, who, "资源", "怀表", chapter, pending=True)
+    monkeypatch.setattr(draft, "stream_text", lambda *a, **k: (_ for _ in ()).throw(Stopped))
     assert builders.write(svc, nid, CARD, mode="rewrite", chapter_id=chapter).state == "stopped"
-    assert len(lines.read_line(tmp_path, nid, line)["records"]) == 1
+    assert len(card_proposals.chapter_pending_items(tmp_path, nid, CARD, chapter)) == 1
 
 
 def test_resume_route_continues_a_half_written_chapter(tmp_path):
-    svc, nid, model, job = _write_until_held(tmp_path, LONG, "接着写完。", "概述", UPDATE)
+    svc, nid, model, job = _write_until_held(tmp_path, LONG, "接着写完。", UPDATE)
     builders.stop_card(svc, nid, CARD)
     assert svc.jobs.wait(job["id"], 10)
     half = chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]["body"]
@@ -579,7 +581,7 @@ def test_resume_route_continues_a_half_written_chapter(tmp_path):
     started = client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").json()["job"]
     assert started["label"] == "续写第 1 章" and svc.jobs.wait(started["id"], 10)
     assert chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]["body"] == half + "接着写完。"
-    assert client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").status_code == 400  # 已经接过了
+    assert client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").status_code == 404  # 已经接过了
     model.release.set()
 
 
@@ -591,7 +593,7 @@ def test_a_chapter_that_failed_midway_leaves_a_partial_and_the_next_start_contin
                     raise RuntimeError("网断了")
                 yield chunk
 
-    model = Flaky(responses=[LONG, "接着写完。", "概述", UPDATE, "# 二\n\n第二章。", "概述", UPDATE])
+    model = Flaky(responses=[LONG, "接着写完。", UPDATE, "# 二\n\n第二章。", UPDATE])
     svc, nid = _book(tmp_path, model)
     failed = builders.write(svc, nid, CARD, rest=True)
     assert failed.state == "failed" and "网断了" in failed.error and failed.detail["wrote"] == 0
@@ -607,14 +609,15 @@ def test_a_chapter_that_failed_midway_leaves_a_partial_and_the_next_start_contin
 
 
 def test_rest_writes_every_unwritten_chapter_and_stopping_keeps_the_finished_ones(tmp_path):
-    model = FakeChat(responses=[CHAPTER, "概述一", UPDATE, "# 二\n\n第二章。", "概述二", UPDATE])
+    model = FakeChat(responses=[CHAPTER, UPDATE, "# 二\n\n第二章。", UPDATE])
     svc, nid = _book(tmp_path, model)
     done = builders.write(svc, nid, CARD, rest=True)
     assert (done.state, done.job["label"], done.detail["wrote"], done.detail["total"]) == ("done", "连续写章", 2, 2)
     assert [d["position"] for d in done.detail["done"]] == [1, 2]
-    assert done.steps == ["prepare", "writing", "after"] * 2
+    one = ["preparing", "thinking", "writing", "checking", "updating"]
+    assert done.steps == [*one, *one, "checking"]  # 最后一次是整张卡
 
-    gate = GateChat(responses=[CHAPTER, "概述", UPDATE, LONG], hold_at=6, from_call=3)  # 第二章写到一半时停住
+    gate = GateChat(responses=[CHAPTER, UPDATE, LONG], hold_at=6, from_call=2)  # 第二章写到一半时停住
     svc2, nid2 = _book(tmp_path / "二", gate)
     job = builders.start_write(svc2, nid2, CARD, rest=True)
     assert gate.reached.wait(10)
@@ -626,17 +629,15 @@ def test_rest_writes_every_unwritten_chapter_and_stopping_keeps_the_finished_one
 
 
 def test_several_chapters_are_rewritten_in_the_given_order(tmp_path):
-    model = FakeChat(responses=["# 新二\n\n新二。", "概述", UPDATE, "# 新一\n\n新一。", "概述", UPDATE])
+    model = FakeChat(responses=["# 新二\n\n新二。", UPDATE, "# 新一\n\n新一。", UPDATE])
     svc, nid = _book(tmp_path, model, planned=0)
     first = builders.chapter(tmp_path, nid, CARD, "旧一。", "一")
     second = builders.chapter(tmp_path, nid, CARD, "旧二。", "二")
     items = [{"mode": "rewrite", "chapter_id": second, "idea": "更紧"}, {"mode": "rewrite", "chapter_id": first}]
     done = builders.write(svc, nid, CARD, items=items)
-    assert (done.state, done.job["label"], [i["chapter_id"] for i in done.detail["items"]]) == (
-        "done",
-        "重写第 2、1 章",
-        [second, first],
-    )
+    assert (done.state, done.job["label"], done.detail["todo"]) == ("done", "重写第 2、1 章", [])
+    assert [x["chapter_id"] for x in done.detail["done"]] == [second, first]
+    assert not model.asked("card_check")  # 重写的不再连读
     assert [c["body"] for c in chapterstore.read_card_chapters(tmp_path, nid, CARD)] == ["新一。", "新二。"]
     with pytest.raises(InvalidInput, match="每一章都要给 chapter_id"):
         builders.start_write(svc, nid, CARD, items=[{"mode": "rewrite", "chapter_id": first}, {"mode": "new"}])
@@ -705,7 +706,7 @@ def test_threads_taking_turns_to_read_never_leave_the_feed_locked():
 
 
 def test_the_snapshot_and_the_events_after_its_cursor_add_up_to_the_whole_text(tmp_path):
-    svc, nid, model, job = _write_until_held(tmp_path, LONG, "概述", UPDATE)
+    svc, nid, model, job = _write_until_held(tmp_path, LONG, UPDATE)
     _until(lambda: _jobs(svc, nid)[0].get("live", {}).get("text"))
     snapshot = svc.jobs.snapshot(nid)  # 一个页面这时才打开
     [seen] = snapshot["jobs"]
@@ -749,7 +750,7 @@ def test_a_job_that_starts_while_the_page_reads_loses_no_text(tmp_path, monkeypa
 
 
 def test_two_pages_watching_the_same_book_get_the_same_events(tmp_path):
-    svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, "概述", UPDATE]))
+    svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, UPDATE]))
     cursor = svc.jobs.snapshot(nid)["cursor"]
 
     async def watch():
@@ -770,7 +771,7 @@ def test_two_pages_watching_the_same_book_get_the_same_events(tmp_path):
 
 
 def test_a_listener_that_goes_away_does_not_disturb_the_job(tmp_path):
-    svc, nid, model, job = _write_until_held(tmp_path, LONG, "概述", UPDATE)
+    svc, nid, model, job = _write_until_held(tmp_path, LONG, UPDATE)
 
     async def leave():
         listening = asyncio.create_task(_hear(svc.jobs.feed(nid), None))
@@ -800,7 +801,7 @@ def _sse(text):
 
 
 def test_events_route_replays_from_the_cursor_and_from_last_event_id(tmp_path):
-    svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, "概述", UPDATE]))
+    svc, nid = _book(tmp_path, FakeChat(responses=[CHAPTER, UPDATE]))
     client = TestClient(create_app(svc))
     cursor = client.get(f"/api/novels/{nid}/jobs").json()["cursor"]
     started = client.post(f"/api/novels/{nid}/cards/{CARD}/chapters/write", json={"items": [{"mode": "new"}]})

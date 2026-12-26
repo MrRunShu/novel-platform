@@ -12,7 +12,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
 from novel_platform.planning import chapters
-from novel_platform.writing.write_chapter import MODES, resume_writing, start_writing
+from novel_platform.writing.write_chapter import MODES, start_writing
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _CHAPTERS = "/cards/{card_id}/chapters"
@@ -23,18 +23,21 @@ class WriteItem(BaseModel):
     mode: Literal[tuple(MODES)]
     chapter_id: str | None = None  # continue、rewrite 要写的章；new 可以不给。形状由 chapterstore 校验
     idea: str = Field("", max_length=2000)
+    keep_outline: bool = False  # 重写时：章纲是作者改过的旧剧情，他看过，说就照它写
 
 
 class WriteIn(BaseModel):
     items: list[WriteItem] = Field(default_factory=list, max_length=_ITEMS_MAX)  # 按顺序要写的章
     rest: bool = False  # items 写完后，接着把这张卡没写的章都写完
+    auto: bool = False  # 完全不问：提出来的东西直接入库，改不好的地方 AI 自己定
 
 
 @router.post(_CHAPTERS + "/write")
 def write(novel_id: str, card_id: str, body: WriteIn, request: Request):
     """在后台开始写章，马上返回这件活；进度从事件流看。请求不合法、这张卡正有别的活在干是 400。"""
-    items = [item.model_dump() for item in body.items]
-    return {"job": start_writing(request.app.state.service, novel_id, card_id, items, rest=body.rest)}
+    service, items = request.app.state.service, [item.model_dump() for item in body.items]
+    chapters.check_rewrites(service, novel_id, card_id, items)
+    return {"job": start_writing(service, novel_id, card_id, items, rest=body.rest, auto=body.auto)}
 
 
 @router.get("/jobs")
@@ -52,12 +55,8 @@ def stop(novel_id: str, job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/resume")
 def resume(novel_id: str, job_id: str, request: Request):
-    """接着一件停了、出错、中断的写章或分章，返回新的那件活。写章是接着写、重写还是只补更新由后端按章的现状定。"""
-    service = request.app.state.service
-    job = service.jobs.read(novel_id, job_id)
-    if job and job["kind"] == chapters.KIND:
-        return {"job": chapters.start(service, novel_id, job["owner_id"], auto=job["detail"]["auto"])}
-    return {"job": resume_writing(service, novel_id, job_id)}
+    """接着一件停了、出错、中断的活，返回新的那件活。"""
+    return {"job": request.app.state.service.resume_job(novel_id, job_id)}
 
 
 @router.delete("/jobs/{job_id}")

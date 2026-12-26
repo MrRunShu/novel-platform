@@ -18,7 +18,7 @@ export default {
       <div class="vp-part" :class="'vp-part--' + key">
         <div class="vp-parthead"><span class="ui-kick">{{ PREMISE[key] }}</span>
           <span v-if="volume[key].text && volume[key].by === 'ai'" class="ui-kd ui-kd--ai ui-kd--s">{{ COMMON.aiWrote }}</span><span class="ui-sp"></span>
-          <button v-if="key === 'premise'" type="button" class="ui-lk ui-lk--gray ui-lk--s" @click="$emit('quote', PREMISE[key])">{{ VOLUME.quote }}</button>
+          <button v-if="key === 'premise' && volume.premise.text" type="button" class="ui-lk ui-lk--gray ui-lk--s" @click="$emit('quote', PREMISE[key])">{{ VOLUME.quote }}</button>
           <button type="button" class="ui-lk ui-lk--gray ui-lk--s" :aria-label="VOLUME.edit + PREMISE[key]" @click="$refs[key][0].edit()">{{ volume[key].text ? VOLUME.edit : PREMISE.write }}</button></div>
         <EditInPlace :ref="key" :keep="'volume:' + volume.id + '/' + key" :value="volume[key].text" :label="PREMISE[key]" :save="(text) => save(key, text)" multiline buttons work :required="key === 'premise'">
           <template #view><div class="vp-text" :class="{ 'vp-hint': !volume[key].text }" :title="volume[key].text || null">{{ volume[key].text || PREMISE.noEnding }}</div></template></EditInPlace>

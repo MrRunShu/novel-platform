@@ -15,6 +15,10 @@ class InvalidInput(NovelPlatformError):
     """调用方给的值不合法：novel_id 的形状不对、设定文件名不认识。"""
 
 
+class Conflict(InvalidInput):
+    """这会儿做不了，什么都没改：有活占着，要改的东西已经和他看到的不一样了，或同一件事刚在别处处理过。消息说清怎么办。"""
+
+
 class Locked(InvalidInput):
     """已经开始写正文，世界的底子不能再换。"""
 

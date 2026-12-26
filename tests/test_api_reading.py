@@ -8,7 +8,7 @@ from conftest import make_service
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.storage import chapterstore, issues, kinds, novels, route, volumes
+from novel_platform.storage import chapterstore, kinds, novels, route, volumes
 
 
 @pytest.fixture
@@ -78,15 +78,45 @@ def test_the_shelf_says_how_far_each_book_is_written(env):
     assert where() == {"card": "进城", "chapter_no": 1, "chapter_title": "城门"}
 
 
-def test_a_card_counts_its_open_issues_but_not_the_mere_suggestions(env):
+def test_the_page_can_ask_which_card_a_step_a_stage_or_a_chapter_is_on(env):
     _, client, nid, root = env
     card = builders.card(root, nid)
     [step] = builders.steps(root, nid, card, "桥断了")
+    chapter = builders.chapter(root, nid, card, title="城门")
     with novels.session(root, nid) as s:
-        issues.add(s, "漏洞", "他明明会飞", step_id=step)
-        issues.add(s, "漏洞", "可以更惊险", step_id=step, weak=True)
-        assert len(route.read(s, card).steps) == 1
-    assert client.get(f"/api/novels/{nid}/shelf").json()[0]["waiting"] == 1
+        stage = route.read(s, card).stages[0]["id"]
+    for ref in (f"step:{step}", f"stage:{stage}", f"chapter:{chapter}"):
+        assert client.get(f"/api/novels/{nid}/card-of/{ref}").json() == {"card_id": card}
+    assert client.get(f"/api/novels/{nid}/card-of/line:{step}").status_code == 400
+
+
+def test_a_setting_the_author_attached_goes_into_every_chapter_of_the_card(env):
+    _, client, nid, root = env
+    card = builders.card(root, nid)
+    chapter = builders.planned_chapter(root, nid, card, story="进城")
+    entry = builders.entry(root, nid, kinds.PLACE, "夜市")
+    url = f"/api/novels/{nid}/cards/{card}"
+    assert client.get(f"/api/novels/{nid}/chapters/{chapter}/material").json()["needs"] == []
+    made = client.post(f"{url}/settings", json={"ref": entry}).json()
+    assert client.get(f"{url}/route").json()["added"] == [{"ref": entry, "name": "夜市"}]
+    [need] = client.get(f"/api/novels/{nid}/chapters/{chapter}/material").json()["needs"]
+    assert need["name"] == "夜市"
+    assert client.post(f"{url}/settings", json={"ref": "entry:000000000000"}).status_code == 400
+    client.post(f"/api/novels/{nid}/changes/{made['change_id']}/undo", json={})
+    assert client.get(f"{url}/route").json()["added"] == []
+
+
+def test_the_author_can_say_the_affected_steps_of_a_stage_are_fine(env):
+    _, client, nid, root = env
+    card = builders.card(root, nid)
+    first, _second = builders.steps(root, nid, card, "捡到钥匙", "用钥匙开门")
+    url = f"/api/novels/{nid}"
+    with novels.session(root, nid) as s:
+        stage = route.read(s, card).stages[0]["id"]
+    client.put(f"{url}/cards/{card}/steps/{first}", json={"result": "钥匙断了", "done": False})
+    touched = client.get(f"{url}/cards/{card}/route").json()["affected"]
+    client.post(f"{url}/stages/{stage}/settle").raise_for_status()
+    assert touched and client.get(f"{url}/cards/{card}/route").json()["affected"] == {}
 
 
 def test_other_windows_hear_about_a_change_but_not_about_reads_or_failures(env):

@@ -41,12 +41,12 @@ export default {
     <section v-if="view" class="ui-card cp-detail" :aria-label="view.label + ' ' + view.stage.name">
       <div class="cp-detail__head">
         <span class="cp-sno">{{ view.label }}</span>
-        <EditInPlace class="cp-detail__name" data-needs="stage" :keep="'stage:' + stageId + '/name'" :value="view.stage.name || ''" :label="STAGE.name" :placeholder="STAGE.name" :save="rename" :max="30" work />
+        <EditInPlace class="cp-detail__name" :keep="'stage:' + stageId + '/name'" :value="view.stage.name || ''" :label="STAGE.name" :placeholder="STAGE.name" :save="rename" :max="30" work />
         <span class="ui-pm">{{ rangeText }}</span>
         <span v-if="tag" class="ui-kd ui-kd--ai ui-kd--s">{{ tag }}</span>
         <span class="ui-sp"></span>
-        <button v-if="view.steps.length" type="button" class="ui-lk ui-lk--gray ui-lk--s" data-needs="stage" :aria-expanded="repushing" @click="repushing = !repushing; mode = 'steps'">{{ STAGE.repush }}</button>
-        <button v-if="view.steps.length && views.length > 1" type="button" data-needs="stage" class="ui-lk ui-lk--s" :class="{ 'ui-lk--gray': mode !== 'range' }" :aria-pressed="mode === 'range'"
+        <button v-if="view.steps.length" type="button" class="ui-lk ui-lk--gray ui-lk--s" :aria-expanded="repushing" @click="repushing = !repushing; mode = 'steps'">{{ STAGE.repush }}</button>
+        <button v-if="view.steps.length && views.length > 1" type="button" class="ui-lk ui-lk--s" :class="{ 'ui-lk--gray': mode !== 'range' }" :aria-pressed="mode === 'range'"
                 @click="mode = mode === 'range' ? 'steps' : 'range'; repushing = false">{{ STAGE.adjust }}</button>
         <button type="button" class="ui-icon" :aria-label="STAGE.close" :title="STAGE.close" @click="$emit('close')"><Glyph name="close" /></button>
       </div>
@@ -62,7 +62,7 @@ export default {
       <div class="cp-detail__body">
         <StageRange v-if="mode === 'range'" :views="views" :index="index" :apply="applyRange" @cancel="mode = 'steps'" />
         <StageSteps v-else :view="view" :chapters="chapters" :lines="lines" :perform="perform" @open-chapter="$emit('open-chapter', $event)" />
-        <StageAside data-needs="stage" :view="view" :prev="prev" :next="next" :perform="perform" @open-stage="$emit('open-stage', $event)" />
+        <StageAside :view="view" :prev="prev" :next="next" :perform="perform" @open-stage="$emit('open-stage', $event)" />
       </div>
     </section>`,
 };

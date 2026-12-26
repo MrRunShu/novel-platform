@@ -420,7 +420,12 @@ def test_add_a_stage_premise_expand_draft_accept(show):
     assert compose.locator(".cp-compose__need").count() == 0
     expand.click()
     g.page.wait_for_timeout(WAIT)
-    assert last(g) == {"how": "perform", "type": "stage-expand", "premise": "欠了一身债，和真只好去接危险的活。"}
+    assert last(g) == {
+        "how": "perform",
+        "type": "stage-expand",
+        "stageId": "",
+        "premise": "欠了一身债，和真只好去接危险的活。",
+    }
     # 展开中：原文留着，四步进度；停了梗概还在
     assert compose.locator(".cp-source").inner_text() == "欠了一身债，和真只好去接危险的活。"
     assert compose.locator(".cp-progress__step--done").count() == 1
@@ -475,28 +480,21 @@ def test_add_a_stage_premise_expand_draft_accept(show):
     assert last(g)["type"] == "stage-expand" and last(g)["ask"] == "再紧张一点"
     case.locator("[data-act='finish-expand']").click()
 
-    # 采纳：同一处变成绿框，给「分章」「前往写作」
+    # 采纳：成了正式的阶段卡，草稿这一块收起来，回到章和待处理
     case.get_by_role("button", name="采纳 3 张").click()
     g.page.wait_for_timeout(WAIT)
     assert last(g) == {"how": "perform", "type": "draft-accept"}
-    assert draft.locator(".cp-compose__title").inner_text() == "已采纳 3 张阶段卡"
-    assert draft.locator(".cp-draftcard--ok").count() == 3
     assert case.locator(".cp-cell .cp-tile").count() == 7 and case.locator(".cp-tile--draft").count() == 0
-    draft.get_by_role("button", name="分章").click()
-    g.page.wait_for_timeout(WAIT)
-    assert last(g) == {"how": "perform", "type": "plan-chapters"}
-    draft.get_by_role("button", name="前往写作 ›").click()
+    assert draft.count() == 0
     assert case.locator(".cp-low").count() == 1
 
 
-def test_ignoring_a_draft_puts_the_premise_back(show):
+def test_ignoring_a_draft_closes_it(show):
     g, case = show("draft")
     case.get_by_role("button", name="忽略").click()
     g.page.wait_for_timeout(WAIT)
     assert last(g) == {"how": "perform", "type": "draft-drop"}
-    assert case.locator(".cp-compose textarea").input_value().startswith("欠了一身债，冬天镇上又没有简单任务")
     assert case.locator(".cp-tile--draft").count() == 0
-    case.locator(".cp-compose").get_by_role("button", name="取消").click()
     assert case.locator(".cp-low").count() == 1
 
 
@@ -510,7 +508,7 @@ def test_blank_card_starts_with_the_premise_box(show):
     case.locator(".cp-compose textarea").fill("和真想躺平。")
     case.locator(".cp-compose").get_by_role("button", name="仅保存").click()
     g.page.wait_for_timeout(WAIT)
-    assert last(g) == {"how": "perform", "type": "stage-save", "premise": "和真想躺平。"}
+    assert last(g) == {"how": "perform", "type": "stage-save", "stageId": "", "premise": "和真想躺平。"}
     # 只存了梗概的一张：虚线、写着那句话；章和待处理是空的样子
     assert case.locator(".cp-tile--blank .cp-tile__line").inner_text() == "和真想躺平。"
     assert "未分章" in case.locator(".cp-chapters").inner_text()
@@ -563,9 +561,6 @@ def test_inbox_filters_and_each_action_runs_once(show):
 
     case.locator(".cp-filter", has_text="问题").click()
     assert todo.count() == 1
-    case.get_by_role("button", name="再审一轮").click()
-    g.page.wait_for_timeout(WAIT)
-    assert last(g) == {"how": "perform", "type": "review-again"}
     todo.locator(".cp-todo__title--link").click()
     assert last(g) == {"how": "go", "value": "step:s14"}
     todo.locator(".cp-todo__talk").click()
@@ -629,8 +624,11 @@ def test_chapter_text_can_be_quoted_and_edited_paragraph_by_paragraph(show):
     para.locator(".cp-cap", has_text="引用").click()
     assert last(g)["type"] == "quote" and last(g)["index"] == 1 and last(g)["chapterId"] == "c15"
     para.hover()
-    para.locator(".cp-cap", has_text="批注").click()
-    assert last(g)["type"] == "annotate"
+    para.locator(".cp-cap", has_text="批注").click()  # 在这一段下面写一句意见
+    case.locator(".cp-notebox input").fill("水太清了，怎么藏蟾蜍")
+    case.get_by_role("button", name="添加批注").click()
+    assert last(g)["type"] == "annotate" and last(g)["note"] == "水太清了，怎么藏蟾蜍" and last(g)["index"] == 1
+    assert case.locator(".cp-notebox").count() == 0
     para.hover()
     para.locator(".cp-cap", has_text="修改").click()
     area = case.locator(".cp-text__edit textarea")
@@ -700,7 +698,7 @@ def test_chapter_outline_is_one_editable_text_with_computed_lists(show):
     assert last(g) == {"how": "go", "value": "stage:z4"}
 
     case.locator(".ui-seg__opt", has_text="正文").click()
-    assert case.locator(".cp-process__line").inner_text() == "想了 2 分钟，改了 3 处"
+    assert case.locator(".cp-process__line").inner_text() == "写好后改了 3 处"
     case.locator(".cp-process__line").click()
     changed = case.locator(".cp-process__sec[data-sec='changed'] .cp-process__item")
     assert changed.count() == 3
@@ -787,21 +785,13 @@ def test_adjust_direction_form_on_the_route_map(show):
 
 def test_insert_event_form_on_the_route_map(show):
     g, case = show("route")
-    page = g.page
     case.locator(".rt-panel").get_by_role("button", name="＋ 在此插入变故").click()
     form = case.locator(".cp-form")
     assert form.locator(".rt-panel__head .ui-pm").inner_text() == "插在第 1 步后面"
-    ai = form.get_by_role("button", name="AI 生成选项")
     submit = form.get_by_role("button", name="插入")
-    assert ai.is_disabled() and submit.is_disabled()
+    assert submit.is_disabled()
     form.locator("textarea").first.fill("阿克娅掉进湖里")
-    ai.click()
-    page.wait_for_timeout(WAIT)
-    options = form.locator(".rt-opt--ai")
-    assert options.count() == 3
-    options.nth(1).click()
-    assert form.locator("textarea").nth(1).input_value() == "回镇上搬救兵"
-    form.locator("textarea").nth(1).fill("回镇上搬救兵，顺便吃个饭")  # 点了填进去还能改
+    form.locator("textarea").nth(1).fill("回镇上搬救兵，顺便吃个饭")
     g.shot("故事卡页_插入变故", case.locator(".g-frame"))
     submit.click()
     g.page.wait_for_timeout(WAIT)
@@ -863,8 +853,8 @@ def test_writing_process_says_what_ai_is_doing(show):
         "正在检查有没有前后矛盾",
         "正在修改 3 处",
         "想好了，生成中断",
-        "想了 2 分钟，改了 3 处",
-        "想了 2 分钟，没有改动",
+        "写好后改了 3 处",
+        "写好后没有改动",
     ]
 
 
@@ -893,7 +883,7 @@ def test_text_stays_with_its_own_card_when_the_card_is_switched(show):
     box.fill("第二张卡的梗概")
     case.locator(".cp-compose").get_by_role("button", name="仅保存").click()
     page.wait_for_timeout(WAIT)
-    assert last(g) == {"how": "perform", "type": "stage-save", "premise": "第二张卡的梗概"}
+    assert last(g) == {"how": "perform", "type": "stage-save", "stageId": "", "premise": "第二张卡的梗概"}
 
     case.locator("[data-act='first-card']").click()
     case.locator(".cp-add").click()

@@ -43,12 +43,12 @@ CELLS = {
 
 
 def read(s: Session, volume_id: str) -> dict:
-    """{id, name, shape, can_demote, cells: {格子: {text, by, why, stale}}, debts: [{id, text, plan, paid_card_id, by, stale}]}。
-    十一格都在，没写的 text、by 是空串。"""
+    """{id, name, shape, can_demote, cells: {格子: {text, by, stale}}, debts: [{id, text, plan, paid_card_id, by, stale}]}。
+    十一格都在，没写的都是空串。"""
     volume = volume_row(s, volume_id)
     rows = _cells(s, volume_id)
     stale, ending = _stale(rows), _text(rows, "ending")
-    empty = {"text": "", "by": "", "why": ""}
+    empty = {"text": "", "by": ""}
     shown = Card.pending != cardstore.PENDING_REJECTED
     cards = list(s.scalars(select(Card.id).where(Card.volume_id == volume_id, shown)))
     return {
@@ -65,6 +65,22 @@ def read(s: Session, volume_id: str) -> dict:
             for x in _debts(s, volume_id)
         ],
     }
+
+
+def cells_text(volume: dict, keys=tuple(CELLS)) -> str:
+    """写了的几格，写明是谁写的。volume 是 read 的结果。"""
+    who = {USER: "作者写的", AI: "AI 写的"}
+    rows = ((CELLS[k].title, volume["cells"][k]) for k in keys)
+    return "\n".join(f"- {title}（{who[x['by']]}）：{x['text']}" for title, x in rows if x["text"])
+
+
+def text(s: Session, volume_id: str) -> str:
+    """整份卷纲。"""
+    found = read(s, volume_id)
+    debts = [
+        f"- 读者盼着的事（{'这一卷兑现' if x['plan'] == PAY else '留给以后'}）：{x['text']}" for x in found["debts"]
+    ]
+    return "\n".join(filter(None, [cells_text(found), *debts]))
 
 
 def _text(rows: dict[str, VolumeCell], key: str) -> str:
@@ -96,11 +112,10 @@ def write_cells(
     texts: dict[str, str],
     by: str,
     *,
-    why: dict[str, str] | None = None,
     shape: str = "",
 ) -> list[str]:
     """写几格，返回真的写了哪几格。作者写过的，by 是 AI 时跳过；作者口述、AI 代笔的算作者写的，by 填 USER。
-    why 是 AI 每一格为什么这么填。shape 是走势属于 SHAPES 里哪一种，跟着 "shape" 那一格走，说不清就空着。"""
+    shape 是走势属于 SHAPES 里哪一种，跟着 "shape" 那一格走，说不清就空着。"""
     volume = volume_row(s, volume_id)
     if unknown := texts.keys() - CELLS.keys():
         raise InvalidInput(f"卷纲没有这几格：{'、'.join(sorted(unknown))}")
@@ -115,7 +130,7 @@ def write_cells(
     for key, text in texts.items():
         if text:
             row = rows.setdefault(key, VolumeCell(volume_id=volume_id, key=key))
-            row.text, row.by, row.why = text, by, (why or {}).get(key, "")
+            row.text, row.by = text, by
             s.add(row)
         elif key in rows:
             s.delete(rows.pop(key))

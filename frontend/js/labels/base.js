@@ -79,6 +79,8 @@ export const PHASES = {
   writing: "正在写正文",
   checking: "正在检查",
   revising: "正在修改",
+  naming: "正在给阶段起名",
+  updating: "正在更新设定",
 };
 const JOBS = {
   push: (j) => COMMON.step(j.n),
@@ -91,6 +93,8 @@ const JOBS = {
   notes: (j) => `正在按 ${j.n} 条意见修改`,
   volume: () => "正在生成卷纲",
   blend: () => "正在出融合方案",
+  opening: () => "正在定世界观和主角",
+  promote: () => "正在升级为卷",
 };
 export function jobText(job) {
   const what = JOBS[job.kind]?.(job) || "AI 正在处理";

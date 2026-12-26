@@ -1,34 +1,41 @@
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
 import { cardActions } from "../book/cardActions.js";
-import { toInbox, toPushCard } from "../book/cardInbox.js";
 import { toCardPage, toChapterDetail } from "../book/cardShapes.js";
+import { inboxAt, pushCard } from "../book/inbox.js";
 import { use } from "../book/resource.js";
+import { toLine } from "../book/shapes.js";
 import CardPage from "../cardpage/CardPage.js";
 import { COMMON, REMOVE } from "../labels/base.js";
 import { dropDrafts } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
-import { REMOVING } from "./labels.js";
+import { DESK, PROMOTE, REMOVING } from "./labels.js";
 import { ask } from "./notice.js";
-import WithDesk from "./WithDesk.js";
 
 const WRITES = ["write-chapter", "resume-chapter", "rewrite-chapter"];
 
-// 故事卡页。右边是要作者动手的那一张：开推前定起点终点、推演停下来问的、分章方案、出错停住的；别的问题列在「待处理」里，点了「选择」才拿到右边。
+// 故事卡页。要作者定的都在右边的聊天栏里办（desk），这里只说要定哪一件。
 export default {
-  components: { CardPage, WithDesk },
+  components: { CardPage },
   setup() {
     const route = useRoute();
-    const { book, goTo, cardView, cards: nodes, title } = useBook();
+    const { book, desk, goTo, cardView, cards: nodes, title, closable, closePage } = useBook();
     const cardId = computed(() => route.params.card);
     const source = use(() => cardId.value && book.card(cardId.value));
     const lines = use(() => book.lines);
+    const picking = ref(false); // 展开过卡纲才要：全部设定不小，平时不取
+    const world = use(() => (picking.value ? book.world : null));
     const view = computed({ get: () => cardView(cardId.value).value, set: (now) => (cardView(cardId.value).value = now) });
 
     const job = computed(() => book.jobOf(cardId.value));
     const raw = computed(() => source.value?.data);
     const page = computed(() => raw.value && toCardPage(raw.value, { job: job.value, nodes: nodes.value, bookName: title.value || COMMON.unnamed }));
-    const inbox = computed(() => (raw.value ? toInbox(raw.value, job.value) : []));
+    const inbox = computed(() => inboxAt(desk.inbox.value, { kind: "card", id: cardId.value }));
+    const settings = computed(() => {
+      const { kinds = [], entries = [], people = [] } = world.value?.data || {};
+      const kindName = new Map(kinds.map((k) => [k.id, k.name]));
+      return [...people.map((p) => ({ ref: `person:${p.id}`, head: PROMOTE.person, name: p.name })), ...entries.map((e) => ({ ref: `entry:${e.id}`, head: kindName.get(e.kind_id), name: e.name }))];
+    });
 
     // ---- 正在看的那一章 ----
     const chapterId = computed(() => view.value.chapterId);
@@ -40,14 +47,7 @@ export default {
     });
     const chapters = computed(() => page.value.chapters.map((c) => (c.id === detail.value?.chapterId ? { ...c, words: (detail.value.text || "").replace(/\s/g, "").length } : c)));
 
-    // ---- 右边那一张 ----
-    const starting = ref(false); // 点了「开始推演」：先定起点、终点
-    const pinned = ref(null); // 从「待处理」里点名要处理的
-    watch(cardId, () => ((starting.value = false), (pinned.value = null)));
-    const desk = computed(() => [...(starting.value ? [toPushCard(raw.value.push)] : []), ...inbox.value.filter((x) => x.from !== "issue" || x.id === pinned.value?.id)]);
-
-    const now = () => ({ ...raw.value, job: job.value, inbox: [...desk.value, ...inbox.value] });
-    const act = computed(() => cardActions(book, cardId.value, now));
+    const act = computed(() => cardActions(book, cardId.value, () => ({ ...raw.value, job: job.value })));
     // 删一章是真的删掉，先问
     async function removeChapter({ chapterId: id }) {
       const chapter = page.value.chapters.find((c) => c.id === id);
@@ -58,29 +58,39 @@ export default {
     }
     async function perform(action) {
       if (action.type === "remove-chapter") return removeChapter(action);
+      if (action.type === "inbox") return desk.answer(action.id, action.answer);
       const made = await act.value(action);
       if (WRITES.includes(action.type)) view.value = { ...view.value, chapterId: action.chapterId, tab: "text" }; // 开始写就看着它写
       return made;
     }
-    async function answer(card, reply) {
-      if (card.from === "start" && reply.key === "no") return (starting.value = false);
-      await perform({ type: "inbox", id: card.id, answer: reply });
-      if (card.from === "start") starting.value = false;
+
+    // ---- 请他在右边定一件 ----
+    async function askPromote() {
+      const url = `/cards/${cardId.value}/promote`;
+      const { name, changes, keeps } = await book.get(url);
+      const answer = ({ key, text }) => key === "yes" && book.change("POST", url, { name: text });
+      desk.offer({ id: `promote:${cardId.value}`, type: "confirm", title: PROMOTE.title(name), changes: changes.join("；"), keeps: keeps.join("、"), input: PROMOTE.input, yes: PROMOTE.yes, answer });
     }
-    function onAct({ type, id }) {
-      if (type === "new-card") return goTo("new:card");
-      if (type === "push") return (starting.value = true);
-      if (type === "discuss") return (pinned.value = { id });
-      if (type === "reload-chapter") return reading.value.load();
-    }
-    const showInbox = () => (view.value = { ...view.value, chapterId: "", stageId: "", route: "off", filter: "all" });
+    const partOf = ({ chapterId: id, index, text }) => {
+      const label = DESK.paragraph(page.value.chapters.find((c) => c.id === id).no, index + 1);
+      return { label, at: { card_id: cardId.value, chapter_id: id, index, before: text } };
+    };
+    const doing = {
+      "new-card": () => goTo("new:card"),
+      push: () => desk.offer(pushCard(cardId.value, page.value.card.name, raw.value.push)),
+      "promote-ask": askPromote,
+      "open-outline": () => (picking.value = true),
+      discuss: ({ id }) => desk.pin(id),
+      "reload-chapter": () => reading.value.load(),
+      quote: (a) => (a.what === "premise" ? desk.quote(`card:${cardId.value}`, DESK.premise, page.value.card.premise) : desk.quote(`chapter:${a.chapterId}`, partOf(a).label, a.text)),
+      annotate: ({ note, ...a }) => desk.note({ kind: DESK.text, where: partOf(a).label, text: note, link: `chapter:${a.chapterId}`, at: partOf(a).at }),
+    };
+    const onAct = ({ type, ...more }) => doing[type](more);
     const error = computed(() => (raw.value ? "" : source.value?.error || ""));
-    return { source, view, page, inbox, chapters, detail, desk, pinned, lines, perform, answer, onAct, showInbox, goTo, error };
+    return { source, view, page, inbox, chapters, detail, settings, lines: computed(() => (lines.value.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
   },
   template: `
-    <WithDesk :cards="desk" :act="answer" :pinned="pinned" :go="goTo" @inbox="showInbox">
-      <CardPage v-if="page" v-model:view="view" v-bind="page" :chapters="chapters" :lines="lines.data || []" :inbox="inbox" :chapter-detail="detail" :perform="perform" :composable="false"
-                @go="goTo" @act="onAct" />
-      <CardPage v-else :error="error" loading :perform="perform" @retry="source.load" />
-    </WithDesk>`,
+    <CardPage v-if="page" v-model:view="view" v-bind="page" :chapters="chapters" :lines="lines" :inbox="inbox" :chapter-detail="detail" :setting-options="settings" :perform="perform" :closable="closable"
+              @go="goTo" @act="onAct" @close="closePage" />
+    <CardPage v-else :error="error" loading :perform="perform" @retry="source.load" />`,
 };

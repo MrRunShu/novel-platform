@@ -20,12 +20,28 @@ def add(s: Session, kind: str, words: str, *, scope: str = "book", state: str = 
     return note
 
 
-def drop(s: Session, note_id: str) -> None:
-    """作者自己拿掉的一条，不再算数。"""
+def _row(s: Session, note_id: str) -> AuthorNote:
     note = s.get(AuthorNote, ids.check_id(note_id, "要求"))
     if note is None:
         raise NotFound("找不到这条要求")
-    note.state = OLD
+    return note
+
+
+def words(s: Session, note_id: str) -> str:
+    """他的原话。"""
+    return _row(s, note_id).words
+
+
+def rewrite(s: Session, note_id: str, rule: str) -> AuthorNote:
+    """作者改了记成的那条规则；他的原话不动。"""
+    note = _row(s, note_id)
+    note.rule, note.state = rule, ON
+    return note
+
+
+def drop(s: Session, note_id: str) -> None:
+    """作者自己拿掉的一条，不再算数。"""
+    _row(s, note_id).state = OLD
 
 
 def alive(s: Session, kind: str) -> list[AuthorNote]:

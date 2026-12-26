@@ -12,17 +12,20 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
 
-from novel_platform.deduce import answers, brought, checks, replies, repush, review
+from novel_platform.deduce import answers, brought, checks, replies, repush, review, stages, volume_step
 from novel_platform.deduce.account import account
 from novel_platform.deduce.desk import Desk, desk, progress_of
-from novel_platform.deduce.material import READER, Material, joined, mentioned, section, step_text, tips
+from novel_platform.deduce.material import READER, Material, mentioned, step_text
 from novel_platform.deduce.next_action import Do, Progress, next_action
 from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.jobs import Ask, Job
 from novel_platform.llm import trace
 from novel_platform.llm.client import ask
 from novel_platform.llm.models import Task
+from novel_platform.planning import volume_plan
+from novel_platform.planning.world_text import joined, section, tips
 from novel_platform.storage import (
+    cardstore,
     characters,
     deduction,
     entries,
@@ -42,6 +45,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "推演"
+_THIS_LINE = "这条线"  # 「收了」里写它：这一步归的那条线到这里完了
 _RETRIES = 2  # 回复不合格最多重问几次
 _LOOKS = 2  # 想一步时，最多先看几回设定、要一回意外
 # 不许没完没了地花钱：同一处同一件事做到这么多次、一口气做了这么多件还没停，就停下来说明
@@ -71,7 +75,8 @@ class _Now:
 class Push:
     def __init__(self, job: Job, service: "Service", run_id: str) -> None:
         self.job, self.root, self.novel_id, self.card_id = job, service.root, job.novel_id, job.owner_id
-        self.run_id = run_id
+        self.run_id, self.service = run_id, service
+        self.volume_id = cardstore.card_volume(self.root, self.novel_id, self.card_id)
         call = trace.Job(job.label)
         self._plot = service.model_for(self.novel_id, Task.PLOT, call)  # 现在就取：不能推到一半才发现审核用的那家没连上
         self._reviewer = service.model_for(self.novel_id, Task.REVIEW, call)
@@ -82,16 +87,22 @@ class Push:
             Do.RESULT: self._result,
             Do.REVIEW: self._review,
             Do.JOIN: self._join,
+            Do.REGISTER: self._register,
+            Do.STAGE: self._stage,
+            Do.DESCRIBE: self._describe,
             Do.ISSUE: self._issue,
             Do.SCAN: self._scan,
             Do.INGEST: self._ingest,
             Do.CLASH: self._clash,
             Do.RECAP: self._recap,
+            Do.CLOSE: self._volume_step,
             Do.DONE: self._done,
         }
 
     def go(self) -> Ask | None:
         """一直干到推完（None），或要等作者（Ask）。"""
+        if self.volume_id:
+            volume_plan.write_missing(self.service, self.novel_id, self.volume_id)
         done = Counter()
         while True:
             self.job.check()
@@ -251,17 +262,24 @@ class Push:
         )
 
     def _keep_outcome(self, d: Desk, m: Material, o: replies.Outcome) -> None:
-        """写下结果和变化。有几处不对就一次全说出来：重问的次数有限。"""
-        s, step_id = d.s, d.p.step_id
+        """写下结果和变化。"""
         good = o.good if o.situation else None
         cells = {"done": o.done, "result": o.result, "situation": o.situation, "situation_good": good}
-        route.edit_step(s, step_id, cells, AI)
+        route.edit_step(d.s, d.p.step_id, cells, AI)
+        new = self._keep_traces(d, m, o)
+        p = d.p
+        p.stretch.arrived, p.note, p.brought, p.heard = o.arrived, "", new, max(p.heard, m.told)
+
+    def _keep_traces(self, d: Desk, m: Material, o: replies.Traces) -> list[str]:
+        """登记这一步留下的，返回它带出来的新东西。有几处不对就一次全说出来：重问的次数有限。"""
+        s, step_id = d.s, d.p.step_id
         new = self._bring(s, m, step_id, o.new)
         names = m.names | new
         step = route.read(s, self.card_id).step(step_id)
 
         uses, unknown = m.recognise(o.uses, names)
-        no_seed = [x for x in o.closes if x not in m.seeds]
+        codes = [x for x in o.closes if x != _THIS_LINE]
+        no_seed = [x for x in codes if x not in m.seeds]
         wrong = [f"用到的「{'、'.join(unknown)}」此刻手里没有。手里有：{m.in_hand()}"] if unknown else []
         if no_seed:
             wrong.append(f"没有「{'、'.join(no_seed)}」这笔伏笔。没收的在「还没收的伏笔」里，写前面的编号")
@@ -279,12 +297,27 @@ class Push:
             raise AgentOutputError("；".join([*wrong, str(exc)])) from exc
         d.p.cleared += [x["name"] for x in cleared]
         route.settle(s, [step_id])
-        seeds.set_on_step(s, step_id, o.plants, [m.seeds[x]["id"] for x in o.closes if x in m.seeds])
-        wrong += checks.refuses(route.read(s, self.card_id), step_id)
+        seeds.set_on_step(s, step_id, o.plants, [m.seeds[x]["id"] for x in codes if x in m.seeds])
+        if _THIS_LINE in o.closes and step["line_id"]:
+            lines.end(s, step["line_id"], step_id)
+        wrong += checks.refuses(route.read(s, self.card_id), step_id, settled=bool(d.p.unregistered))
         if wrong:
             raise AgentOutputError("；".join(wrong))
-        p = d.p
-        p.stretch.arrived, p.note, p.brought, p.heard = o.arrived, "", list(new.values()), max(p.heard, m.told)
+        return list(new.values())
+
+    def _register(self, now: _Now) -> None:
+        """采纳来的一步：字是定好的，只登记它让什么变了。"""
+        m = now.material
+
+        def take(reply: str) -> None:
+            traces = replies.parse(replies.Traces, reply)
+            with self._saving() as d:
+                self._keep_traces(d, m, traces)
+                d.p.unregistered.pop(0)
+                d.p.step_id = d.p.unregistered[0] if d.p.unregistered else ""
+
+        user = joined(m.story(), m.now(), m.guidance(), m.look_near(now.step), section("这一步", step_text(now.step)))
+        self._ask("step_register", "checking", now, user, take)
 
     def _review(self, now: _Now) -> None:
         self.job.progress("review", n=now.material.n)
@@ -324,6 +357,26 @@ class Push:
                 p.endpoint = deduction.aims(d.s, self.card_id)["endpoint"]
             p.stretch, p.changed = None, True
 
+    # ---- 归阶段 ----
+
+    def _stage(self, now: _Now) -> None:
+        steps = stages.tail(now.route)
+        cut = None
+        if steps:
+            self.job.progress("naming")
+            cut = stages.split(self._plot, now.route, steps)
+        with self._saving() as d:
+            if cut:
+                stages.regroup(d.s, steps, *cut)
+            d.p.staged = True
+
+    def _describe(self, now: _Now) -> None:
+        self.job.progress("naming")
+        told = stages.describe(self._plot, now.route)
+        with self._saving() as d:
+            stages.write(d.s, now.route, told, confirmed=not now.asks)
+            d.p.named = True
+
     def _issue(self, now: _Now) -> Ask | None:
         with self._saving() as d:
             issue = d.s.get(Issue, d.p.queue[0])
@@ -334,7 +387,7 @@ class Push:
                 return answers.ask_issue(d)
             d.p.queue.pop(0)
             step = now.route.step(issue.step_id)
-            if step["choice_by"] != USER and not step["touched"]:  # 作者写的不替他改，留在问题表里
+            if step["choice_by"] != USER and not {*step["touched"]} - {"line_id"}:  # 作者写的不替他改，留在问题表里
                 answers.start_fix(d.s, d.p, now.route, issue.id)
         return None
 
@@ -396,6 +449,19 @@ class Push:
                 d.p.told = True
 
         self._ask("deduce_recap", "writing", now, now.material.whole(), take)
+
+    def _volume_step(self, now: _Now) -> None:
+        """在卷里的，记下它让这一卷往前走了哪一步。"""
+        with novels.session(self.root, self.novel_id) as s:
+            user, read = volume_step.ask_for(s, now.route)
+        told = None
+        if user:
+            self.job.progress("writing")
+            told = ask(self._plot, "volume_step", user, read, format_retries=_RETRIES, block=_BLOCK)
+        with self._saving() as d:
+            if told:
+                d.p.volume = volume_step.keep(d.s, self.card_id, told)
+            d.p.closed = True
 
     def _done(self, now: _Now) -> None:
         with self._saving() as d:

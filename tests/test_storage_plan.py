@@ -43,8 +43,6 @@ _PLAN_KEYS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "check",
-    "ai_touched",
     "update_error",
 )
 
@@ -118,8 +116,6 @@ def test_bad_volume_id_rejected_everywhere(tmp_path, nid, bad):
     calls = [
         lambda: volumestore.read_volume(tmp_path, nid, bad)["name"],
         lambda: volumestore.set_volume_name(tmp_path, nid, bad, "x"),
-        lambda: volumestore.read_outline(tmp_path, nid, bad),
-        lambda: volumestore.write_outline(tmp_path, nid, bad, "x"),
     ]
     if bad is not None:  # 说"哪一列"的地方，None 是书下那一列，不算错
         calls += [
@@ -133,8 +129,6 @@ def test_bad_volume_id_rejected_everywhere(tmp_path, nid, bad):
 
 def test_unknown_volume_is_not_found_everywhere(tmp_path, nid):
     for call in (
-        lambda: volumestore.read_outline(tmp_path, nid, fake_id("zzzz")),
-        lambda: volumestore.write_outline(tmp_path, nid, fake_id("zzzz"), "卷纲"),
         lambda: shelf.add_card(tmp_path, nid, fake_id("abc"), "卡", volume_id=fake_id("zzzz")),
         lambda: cardstore.read_cards(tmp_path, nid, fake_id("zzzz")),
         lambda: cardstore.latest_card(tmp_path, nid, fake_id("zzzz")),
@@ -167,24 +161,11 @@ def test_concurrent_create_volume_gives_distinct_ids_and_contiguous_positions(tm
 # ---- 卷纲 ----
 
 
-def test_outline_roundtrip_and_empty_default(tmp_path, nid, vol):
-    assert volumestore.read_outline(tmp_path, nid, vol) == ""
-    volumestore.write_outline(tmp_path, nid, vol, "# 纲\n正文\n")
-    assert volumestore.read_outline(tmp_path, nid, vol) == "# 纲\n正文\n"  # 原样存，不改动
-    for bad in ("", "  \n", 5):
-        with pytest.raises(InvalidInput):
-            volumestore.write_outline(tmp_path, nid, vol, bad)
-
-
 def test_volumes_are_independent(tmp_path, nid, vol):
     other = shelf.create_volume(tmp_path, nid)
-    volumestore.write_outline(tmp_path, nid, vol, "一卷纲")
-    volumestore.write_outline(tmp_path, nid, other, "二卷纲")
     shelf.add_card(tmp_path, nid, fake_id("abc"), "卡一", volume_id=vol)
     shelf.add_card(tmp_path, nid, fake_id("def"), "卡二", volume_id=other)
     chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "章", "文")
-    assert volumestore.read_outline(tmp_path, nid, vol) == "一卷纲"
-    assert volumestore.read_outline(tmp_path, nid, other) == "二卷纲"
     assert [c["body"] for c in cardstore.read_cards(tmp_path, nid, vol)] == ["卡一"]
     assert [c["body"] for c in cardstore.read_cards(tmp_path, nid, other)] == ["卡二"]
     shelf.delete_card(tmp_path, nid, fake_id("def"))
@@ -232,7 +213,6 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "endpoint": "",
         "pending": "",
         "entered": False,
-        "ai_touched": False,
         "title": "标题",
         "body": "# 标题\n正文",
         "preview": "正文",
@@ -241,7 +221,6 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "why": "",
         "idea": "",
         "people": [],
-        "attached_lines": [],
     }
     assert cardstore.read_card(tmp_path, nid, fake_id("abc")) == card
 
@@ -326,14 +305,12 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
         "endpoint",
         "pending",
         "entered",
-        "ai_touched",
         "preview",
         "core",
         "story",
         "why",
         "idea",
         "people",
-        "attached_lines",
     }
 
 
@@ -854,22 +831,6 @@ def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid):
     assert chapterstore.read_chapter(tmp_path, nid, planned["id"])["status"] == "planned"
 
 
-def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    a = builders.planned_chapter(tmp_path, nid, card, story="一")
-    builders.planned_chapter(tmp_path, nid, card, story="二")
-    with novels.session(tmp_path, nid) as s:
-        s.get(Card, card).ai_touched = True
-        s.get(Chapter, a).ai_touched = True
-    assert chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)[0]["ai_touched"]
-    chapterstore.clear_ai_touched(tmp_path, nid, card)
-    assert cardstore.read_card(tmp_path, nid, card)["ai_touched"] is False
-    assert not any(
-        c["ai_touched"]
-        for c in chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
-    )
-
-
 def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_path, nid):
     card = _card(tmp_path, nid)
     planned = builders.planned_chapter(tmp_path, nid, card)
@@ -891,7 +852,7 @@ def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_
         {"nope": "x"},
         {"story": "x"},  # 章纲走 edit_outline
         {"summary": "字" * (chapterstore.CHAPTER_SUMMARY_MAX + 1)},
-        {"check": "ok"},
+        {"work": "ok"},
     ],
 )
 def test_update_chapter_rejects_bad_fields_and_changes_nothing(tmp_path, nid, fields):

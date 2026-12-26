@@ -5,12 +5,11 @@ from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, outline_reply, split_reply
+from conftest import PLAN_GUIDE, UPDATE, FakeChat, chat_tools, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.chat.tools import build_tools
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.planning import chapters
 from novel_platform.service import Service
@@ -19,12 +18,11 @@ from novel_platform.storage import (
     chapterstore,
     issues,
     kinds,
-    lines,
     novels,
     route,
 )
 from novel_platform.storage.models import Chapter, ChapterPlan
-from novel_platform.writing import bundle
+from novel_platform.writing.bundle import Material
 
 CHAPTER = "# 模型起的名\n\n桥断了，他找到船家。"
 
@@ -35,7 +33,7 @@ class Book:
     def __init__(self, root, *steps, replies=()):
         self.model = FakeChat(responses=list(replies))
         self.root = root
-        self.svc = Service(root, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+        self.svc = Service(root, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE)
         self.nid = self.svc.create_novel("书")
         self.card = builders.card(root, self.nid)
         self.steps = builders.steps(root, self.nid, self.card, *steps) if steps else []
@@ -130,7 +128,7 @@ def test_a_card_without_steps_cannot_be_split_but_a_hand_made_chapter_can_be_wri
         chapters.start(b.svc, b.nid, b.card)
     assert b.client.post(f"{b.url}/chapter-plan", json={}).status_code == 400 and b.model.calls == []
     chapterstore.add_planned_chapter(b.root, b.nid, b.card, title="断桥", story="这一章要让他上船。")
-    b.refill('{"停在": "船离了岸", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill('{"停在": "船离了岸", "不讲了": []}', CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card)
     assert done.state == "done" and b.rows()[0]["title"] == "断桥"  # 章名以作者起的为准
     assert "## 这一章要写的\n这一章要让他上船。" in b.model.calls[1][1] and "## 停在\n船离了岸" in b.model.calls[1][1]
@@ -217,8 +215,9 @@ def test_the_outliner_is_told_what_later_steps_lean_on_and_the_rules_of_the_worl
         "- 「枯井」：第 4 步要用，前面的步都没提到",
     ]
     assert "## 这个世界\n- 不能复活：死了就是死了。" in asked
-    got = bundle.assemble_bundle(b.root, b.nid, b.card, b.rows()[0]["id"], guide=b.svc.chapter_task)
-    assert "不能复活" not in "".join(x["text"] for x in got["sections"])
+    got = Material(b.root, b.nid, b.card, b.rows()[0]["id"], b.svc.chapter_task).snapshot()
+    whole = "".join(x["text"] for x in got["sections"] if x["key"] != "roster")
+    assert "不能复活" not in whole  # 名单上有它一句话，不给全文
 
 
 def test_a_story_written_as_a_list_is_asked_again(tmp_path):
@@ -286,12 +285,12 @@ def test_a_chapter_with_the_same_steps_keeps_its_id_so_seeds_on_it_stay(tmp_path
     b = split_done(tmp_path, "一", "二", "三", spans=[(1, 1), (2, 3)])
     kept, gone = (x["id"] for x in b.rows())
     seed = builders.seed(b.root, b.nid)
-    builders.seeds.edit_seed(b.root, b.nid, seed, close_chapter_id=kept)
+    b.do(builders.seeds.close, seed, kept)
     b.split(split_reply([(1, 1), (2, 2), (3, 3)]), outline_reply("甲。", "乙。", "丙。"))
     chapters.adopt(b.svc, b.nid, b.card)
     now = [x["id"] for x in b.rows()]
     assert now[0] == kept and gone not in now and b.rows()[0]["story"] == "甲。"
-    assert builders.seeds.list_seeds(b.root, b.nid)[0]["close_chapter_id"] == kept
+    assert builders.all_seeds(b.root, b.nid)[0]["close_chapter_id"] == kept
 
 
 def test_the_rest_of_a_half_written_step_goes_into_the_next_chapters(tmp_path):
@@ -416,7 +415,7 @@ def test_two_splits_at_once_are_refused_and_so_is_adopting_while_the_card_is_bus
             chapters.start(b.svc, b.nid, b.card)
         for act in ("accept", "reject"):
             refused = b.client.post(f"{b.url}/chapter-plan/{act}", json={})
-            assert refused.status_code == 400 and "正在写第 1 章" in refused.json()["detail"]
+            assert refused.status_code == 409 and "正在写第 1 章" in refused.json()["detail"]
     with pytest.raises(NotFound):
         chapters.start(b.svc, b.nid, "nosuchcard00")
 
@@ -429,7 +428,7 @@ def changed_story(b, **reply) -> SimpleNamespace:
     first = b.rows()[0]["id"]
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="这一章要让他自己游过去。")
     said = json.dumps({"停在": "他爬上了岸", "不讲了": [], **reply}, ensure_ascii=False)
-    b.refill(said, CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(said, CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card)
     assert done.state == "done", done.error
     return SimpleNamespace(id=first, sync=b.model.calls[0][1], write=b.model.calls[1][1])
@@ -442,20 +441,19 @@ def test_an_edited_outline_is_resynced_once_before_writing_and_what_it_drops_bec
     assert "## 这一章要写的\n这一章要让他自己游过去。" in wrote.write and "## 停在\n他爬上了岸" in wrote.write
     [issue] = b.do(issues.unsolved, b.card)
     assert issue["chapter_id"] == wrote.id and "出的事：上了船" in issue["text"] and "桥断了" not in issue["text"]
-    b.refill(CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(CHAPTER, UPDATE)
     builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=wrote.id)
-    assert len(b.model.calls) == 3  # 没再改过，不再重对
+    assert len(b.model.calls) == 2  # 没再改过，不再重对
 
 
 def test_a_failed_resync_does_not_stop_the_writing_and_the_old_ending_is_not_used(tmp_path):
     b = split_done(tmp_path, "桥断了", spans=[(1, 1)])
-    b.svc.check_chapter_end = True
     first = b.rows()[0]["id"]
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="这一章要让他自己游过去。")
-    b.refill(*["不是 JSON"] * 3, CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(*["不是 JSON"] * 3, CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card)
     assert done.state == "done" and "## 停在" not in b.model.calls[3][1]
-    assert done.done["check"]["reached"] is None and len(b.model.calls) == 6  # 不拿旧的停在哪判错
+    assert "## 停在" not in b.model.asked("chapter_check")[0]  # 不拿旧的停在哪判错
     assert not b.rows()[0]["story_synced"]
 
 
@@ -468,12 +466,12 @@ def test_a_name_the_author_writes_into_the_outline_brings_its_setting_to_the_wri
     b = split_done(tmp_path, "一", spans=[(1, 1)])
     builders.entry(b.root, b.nid, kinds.PLACE, "灰河镇", intro="没有路灯的小镇")
     line = builders.line(b.root, b.nid, "身世之谜")
-    lines.add_record(b.root, b.nid, line, "第一次提到身世")
+    b.do(route.assign_line, b.steps, line)
     first = b.rows()[0]["id"]
 
     def text():
-        got = bundle.assemble_bundle(b.root, b.nid, b.card, first, guide=b.svc.chapter_task)
-        return "\n".join(x["text"] for x in got["sections"])
+        got = Material(b.root, b.nid, b.card, first, b.svc.chapter_task)
+        return "\n".join(x["text"] for x in got.sections("settings"))
 
     assert "没有路灯的小镇" not in text()
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="他得连夜离开灰河镇。")
@@ -490,23 +488,67 @@ def test_a_written_chapter_is_only_marked_when_its_step_changes(tmp_path):
     assert [x["out_of_date"] for x in b.route().chapters] == [True, False] and b.snapshot(first)[1] == file
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="照新的步改过。")
     assert b.rows()[0]["out_of_date"]  # 正文还是旧的
-    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, UPDATE)
     assert builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=first).state == "done"
     assert not b.rows()[0]["out_of_date"]
+
+
+def written_then_changed(tmp_path) -> tuple:
+    """两章都写完，然后第一章的步又改了。返回 (书, 第一章)。"""
+    b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
+    b.refill(CHAPTER, UPDATE, CHAPTER, UPDATE)
+    assert builders.write(b.svc, b.nid, b.card, items=[], rest=True).state == "done"
+    b.do(route.edit_step, b.steps[0], {"result": "他被抓住了"}, route.USER)
+    return b, b.rows()[0]["id"]
+
+
+def test_rewriting_a_chapter_whose_steps_changed_rewrites_its_outline_first(tmp_path):
+    b, first = written_then_changed(tmp_path)
+    b.refill(outline_reply("这一章他被抓住了。"), CHAPTER, UPDATE)
+    done = builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=first)
+    assert (done.state, done.error) == ("done", "")
+    asked, written = b.model.calls[0][1], b.model.calls[1][1]
+    assert "结果（办成了）：他被抓住了" in asked
+    assert "已经在" not in asked  # 它自己旧的那段话不算「别的章讲过了」
+    assert "## 后面接着的事" in asked
+    assert "这一章他被抓住了。" in written
+    row = b.rows()[0]
+    assert (row["story"], row["title"], row["out_of_date"]) == ("这一章他被抓住了。", "章名1", False)
+    b.svc.undo_change(b.nid, done.done["change_id"], confirm=True)
+    assert (b.rows()[0]["story"], b.rows()[0]["out_of_date"]) == ("这一章讲第 1 件事。", True)
+
+
+def test_an_old_outline_of_the_authors_is_not_touched_and_he_decides(tmp_path):
+    b, first = written_then_changed(tmp_path)
+    with novels.session(b.root, b.nid) as s:  # 步改之前他就改过这段话，那时已经对好了
+        row = s.get(Chapter, first)
+        row.story, row.touched, row.story_synced = "作者自己写的一段。", ["story"], True
+    before = b.snapshot(first)
+    url, item = f"{b.url}/chapters/write", {"mode": "rewrite", "chapter_id": first}
+    refused = b.client.post(url, json={"items": [item]})
+    assert refused.status_code == 400
+    assert "第 1 章的章纲是你改过的，讲的还是改动以前的剧情" in refused.json()["detail"]
+    assert b.snapshot(first) == before
+
+    b.refill(CHAPTER, UPDATE)
+    assert b.client.post(url, json={"items": [{**item, "keep_outline": True}]}).status_code == 200
+    builders.finish_jobs(b.svc, b.nid)
+    assert "作者自己写的一段。" in b.model.calls[0][1]
+    assert (b.rows()[0]["story"], b.rows()[0]["out_of_date"]) == ("作者自己写的一段。", False)
 
 
 def test_an_unwritten_chapter_that_fell_behind_is_not_written_until_its_outline_is_fixed(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
     b.do(route.edit_step, b.steps[1], {"result": "他被抓住了"}, route.USER)
     first, second = (x["id"] for x in b.rows())
-    b.refill(CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card, items=[], rest=True)  # 全写完：写到跟不上的那一章停下
     assert done.state == "failed" and [x["status"] for x in b.rows()] == ["done", "planned"]
     assert "剧情改过，第 2 章的章纲跟不上了" in done.error and "重新分章" in done.error
     with pytest.raises(InvalidInput, match="跟不上了"):
         builders.start_write(b.svc, b.nid, b.card)
     chapterstore.edit_outline(b.root, b.nid, b.card, second, story="这一章他被抓住了。")
-    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill('{"停在": "停", "不讲了": []}', CHAPTER, UPDATE)
     assert builders.write(b.svc, b.nid, b.card).state == "done"
 
 
@@ -558,7 +600,7 @@ def test_a_new_place_stays_hidden_until_the_chapter_that_names_it(tmp_path):
     first, second = (x["id"] for x in b.rows())
 
     def seen(chapter):
-        got = bundle.assemble_bundle(b.root, b.nid, b.card, chapter, guide=b.svc.chapter_task)
+        got = Material(b.root, b.nid, b.card, chapter, b.svc.chapter_task).snapshot()
         return "地下的河" in "".join(x["text"] for x in got["sections"]), [x["name"] for x in got["withheld"]]
 
     assert seen(first) == (False, ["暗河"]) and seen(second) == (True, [])
@@ -592,7 +634,7 @@ def test_the_writer_sees_things_as_they_were_before_this_chapter(tmp_path):
     chapterstore.write_chapter_partial(b.root, b.nid, b.card, "", "正文", chapter_id=first)
     chapterstore.finish_chapter(b.root, b.nid, b.card, first, "", "正文")
     builders.change(b.root, b.nid, hero.removeprefix("person:"), "资源", "断刀", first, value="拿在手里")
-    got = bundle.assemble_bundle(b.root, b.nid, b.card, first, guide=b.svc.chapter_task)
+    got = Material(b.root, b.nid, b.card, first, b.svc.chapter_task).snapshot()
     assert "断刀" not in "".join(x["text"] for x in got["sections"])
 
 
@@ -614,15 +656,15 @@ def test_stopping_while_the_ending_is_resynced_writes_nothing(tmp_path):
 
 def test_the_chat_tool_only_starts_the_split_and_says_so(tmp_path):
     b = Book(tmp_path, "一")
-    tools = {t.name: t for t in build_tools(b.svc.chat._tool_context(b.nid, f"card:{b.card}"))}
+    tools = chat_tools(b.svc, b.nid, f"card:{b.card}")
     b.refill(split_reply([(1, 1)]), outline_reply("一。"))
     text, events = tools["split_chapters"].func(opinion="慢一点")
-    assert "已经开始分章" in text and "还没有分好" in text and events == [{"event": "planned", "data": {}}]
+    assert "还没做完" in text and [(e["event"], e["data"]["kind"]) for e in events] == [("started", "plan")]
     builders.finish_jobs(b.svc, b.nid)
     assert "## 作者的意见\n慢一点" in b.model.calls[0][1] and len(b.spans()) == 1
     b.do(route.cut, b.steps[0], b.steps[0])
     text, events = tools["split_chapters"].func()
-    assert text.startswith("失败，库里什么都没改：没分成") and events == []  # 没有步了
+    assert text.startswith("失败，库里什么都没改：没开始分章") and events == []  # 没有步了
 
 
 # ---- 只算不问的 ----

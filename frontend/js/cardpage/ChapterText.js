@@ -1,14 +1,29 @@
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { COMMON } from "../labels/base.js";
-import { EditInPlace } from "../ui/index.js";
+import { EditInPlace, FormActs, useForm } from "../ui/index.js";
 import { CHAPTER } from "./labels.js";
 import { paragraphs } from "./model.js";
 
-// 一章的正文：一段一段排，最宽 700。鼠标移到一段上浮出「引用」「修改」「批注」；修改是原地变文字框，取消、保存。
+// 给一段写一句意见，稍后一起交给 AI
+const NoteForm = {
+  components: { FormActs },
+  props: { keep: { type: String, required: true } },
+  emits: ["cancel", "add"],
+  setup(props, { emit }) {
+    const { form, cancel, onKey, draft } = useForm(() => props.keep, () => ({ text: "" }), emit);
+    const add = () => form.value.text.trim() && (emit("add", form.value.text.trim()), cancel());
+    return { form, draft, cancel, onKey, add, COMMON, CHAPTER };
+  },
+  template: `
+    <div class="cp-notebox" @keydown="onKey($event, add)"><input v-model="form.text" class="ui-in ui-in--s" type="text" :aria-label="COMMON.note" :placeholder="CHAPTER.noteHint" autofocus>
+      <FormActs small :submit="CHAPTER.noteAdd" :need="form.text.trim() ? '' : COMMON.missing(COMMON.note)" @submit="add" @cancel="cancel" /></div>`,
+};
+
+// 一章的正文：一段一段排，最宽 700。鼠标移到一段上浮出「引用」「修改」「批注」；修改是原地变文字框，取消、保存；批注是在下面写一句意见。
 // 正在写时末尾有闪的光标；中断、没写、AI 还在想各有一句说明。
-// 改一段是 save(第几段, 新文字, 开始改时那一段的原文) => Promise；引用、批注发事件，带第几段和那段的字。
+// 改一段是 save(第几段, 新文字, 开始改时那一段的原文) => Promise；引用、批注发事件，带第几段和那段的字，批注另带写的意见 note。
 export default {
-  components: { EditInPlace },
+  components: { EditInPlace, NoteForm },
   props: {
     chapterId: { type: String, required: true },
     text: { type: String, default: "" },
@@ -23,7 +38,8 @@ export default {
       if (props.state) return "";
       return paras.value.length ? CHAPTER.hoverHint : CHAPTER.unwritten;
     });
-    return { paras, foot, COMMON, CHAPTER };
+    const noting = ref(-1); // 正在给第几段写意见
+    return { paras, foot, noting, COMMON, CHAPTER };
   },
   template: `
     <div class="cp-text">
@@ -32,10 +48,11 @@ export default {
         <EditInPlace class="cp-text__edit" :keep="'chapter:' + chapterId + '/' + i" :value="p" :label="CHAPTER.paragraph" :save="(text, before) => save(i, text, before)" multiline buttons work><template #view="{ edit }">
         <p class="cp-para cp-hover" :data-para="i">{{ p }}<span v-if="state === 'writing' && i === paras.length - 1" class="cp-cursor" aria-hidden="true"></span>
           <span v-if="!state || state === 'interrupted'" class="cp-caps">
-            <button type="button" class="cp-cap" data-needs="chat" @click="$emit('quote', { index: i, text: p })"><i>{{ COMMON.quote }}</i></button>
+            <button type="button" class="cp-cap" @click="$emit('quote', { index: i, text: p })"><i>{{ COMMON.quote }}</i></button>
             <button type="button" class="cp-cap" @click="edit"><i>{{ COMMON.edit }}</i></button>
-            <button type="button" class="cp-cap" data-needs="chat" @click="$emit('note', { index: i, text: p })"><i>{{ COMMON.note }}</i></button>
+            <button type="button" class="cp-cap" @click="noting = i"><i>{{ COMMON.note }}</i></button>
           </span></p></template></EditInPlace>
+        <NoteForm v-if="noting === i" :keep="'chapter:' + chapterId + '/note' + i" @cancel="noting = -1" @add="$emit('note', { index: i, text: p, note: $event })" />
       </template>
       <span v-if="state === 'writing' && !paras.length" class="cp-cursor" aria-hidden="true"></span>
       <div v-if="foot" class="cp-text__foot">{{ foot }}</div>

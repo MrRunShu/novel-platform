@@ -1,4 +1,0 @@
-/* 还没接上的入口先不显示，不放点了没反应的按钮。模板里标着 data-needs="缺什么"：
-   chat 聊天、批注、升级｜lines 线库、归线｜stage 阶段卡（加、改、分界、重推）｜draft 让 AI 先写一稿｜options AI 给几条选法。
-   接上哪样，就把模板里那几处的 data-needs 删掉；都接上了，删这个文件。 */
-[data-needs] { display: none !important; }

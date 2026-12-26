@@ -18,11 +18,12 @@ export default {
     bookName: { type: String, default: "" },
     view: { type: Object, required: true },
     lines: { type: Array, default: () => [] },
-    pending: { type: Array, default: () => [] }, // 待确认的新线：[{ id, name, intro, source }]，source 例：来源：第 17 章的审核问题
+    pending: { type: Array, default: () => [] }, // 待确认的新线，和留着以后用的候选（state 是 candidate）：[{ id, name, intro, source, state }]，source 例：来源：第 17 章的审核问题
     seeds: { type: Array, default: () => [] }, // 埋设那一章没写的不要给
     cards: { type: Array, default: () => [] }, // [{ id, name, premise, chapters: [起, 止] | null }]，按先后
     progress: { type: Object, default: () => ({ last: 0, ranges: [] }) },
     flashId: { type: String, default: "" },
+    query: { type: String, default: "" }, // 一打开就搜这个（例：只看谁的线）
     loading: Boolean,
     error: { type: String, default: "" },
     closable: Boolean,
@@ -32,6 +33,7 @@ export default {
   setup(props, { emit }) {
     // 列表的筛选放在这里：从一条线退回列表时还在，「上一条、下一条」也按它走
     const filter = ref({ query: "", closed: false, oldestFirst: false });
+    watch(() => props.query, (query) => query && (filter.value = { ...filter.value, query }), { immediate: true });
     const flash = ref(props.flashId);
     watch(() => props.flashId, (id) => (flash.value = id));
 
@@ -96,7 +98,7 @@ export default {
         <LineView v-else-if="current" :key="current.id" :line="current" :lines="views" :siblings="siblings" :seeds="seeds" :cards="cards" :progress="progress" :step-id="view.stepId" :perform="performHere"
                   @update:step-id="go({ stepId: $event })" @back="showInList(current.id)" @line="openLine"
                   @seeds="go({ tab: 'seeds' })" @seed="showSeed" @go="$emit('go', $event)" />
-        <LineList v-else v-model:filter="filter" :sections="sections" :lines="lines" :pending="pending" :flash-id="flash" :perform="perform" @open="openLine" @created="showInList" />
+        <LineList v-else v-model:filter="filter" :sections="sections" :lines="lines" :pending="pending" :cards="cards" :flash-id="flash" :perform="perform" @open="openLine" @created="showInList" />
       </section>
     </div>`,
 };

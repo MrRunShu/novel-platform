@@ -51,7 +51,7 @@
 
 /* 正文 */
 .cp-text { max-width: 700px; }
-.cp-para { margin: 0 0 14px; font-family: var(--ui-font-work); font-size: var(--ui-fs-15); line-height: 1.75; color: var(--ui-ink); border-radius: 8px; overflow-wrap: anywhere; }
+.cp-para { margin: 0 0 14px; font-family: var(--ui-font-work); font-size: var(--ui-fs-15); line-height: 1.75; color: var(--ui-ink); border-radius: 8px; overflow-wrap: anywhere; white-space: pre-line; }
 .cp-text__edit { display: flex; margin: 0 0 14px; }
 .cp-text__edit textarea { min-height: 120px; field-sizing: content; max-height: 420px; font-size: var(--ui-fs-15); line-height: 1.75; }
 .cp-text__wait { margin: 0; font-size: var(--ui-fs-14); line-height: 1.8; color: var(--ui-muted); }
@@ -92,3 +92,4 @@ button.cp-tech__head:hover { background: var(--ui-tray-2); }
 button.cp-kv { cursor: pointer; }
 button.cp-kv:hover { background: var(--ui-tray-2); }
 .cp-kv__text { font-family: var(--ui-font-work); font-size: var(--ui-fs-14); line-height: 1.65; color: var(--ui-ink); overflow-wrap: anywhere; }
+.cp-notebox { display: flex; flex-direction: column; gap: 8px; margin: -4px 0 16px; padding: 10px 12px; border-radius: 10px; background: var(--ui-soft); }

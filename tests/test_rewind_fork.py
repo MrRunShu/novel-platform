@@ -1,24 +1,26 @@
 """退回、分叉、搜索、查看发给模型的内容：都走页面用的接口。B4、B6 真跑 AI 动手的路由，退回后比对整库和章文件。"""
 
-import json
 import sqlite3
 import threading
 
 import builders
 import pytest
 from conftest import (
+    NO_PROBLEMS,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
     fake_id,
     outline_reply,
-    pinned_outline,
+    pinned_card,
     split_reply,
     stored_memory,
+    update_reply,
 )
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
+from novel_platform import inbox
 from novel_platform.app import create_app
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.client import load_prompt
@@ -33,7 +35,6 @@ from novel_platform.storage import (
     lines,
     novels,
     shelf,
-    volumestore,
 )
 
 DOC_ID = fake_id("dc01")
@@ -43,20 +44,8 @@ OUTLINE = (
     "## 主线（✦ AI 建议）\n- 主角在山门前：想拜入山门；守门弟子刁难；被留下\n"
 )
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
-UPDATE = json.dumps({"线记录": [{"线": "旧线", "原文": "第一段正文。"}]}, ensure_ascii=False)
-QCARD = {
-    "questions": [
-        {
-            "id": "q1",
-            "header": "出身",
-            "question": "主角什么出身？",
-            "options": [{"label": "孤儿", "description": "无依无靠"}, {"label": "贵族", "description": "锦衣玉食"}],
-            "multi": False,
-        }
-    ]
-}
-ASK = ("ask_user", {"type": "question", "card": QCARD})
-ANSWER = {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}
+UPDATE = update_reply(新出场=[{"名字": "阿蛮", "是什么": "人物", "档位": "工具人", "一句话": "船家的孙女"}])
+ASK = ("ask_user", {"title": "主角什么出身？", "options": [{"text": "孤儿"}, {"text": "贵族"}]})
 
 
 class Book:
@@ -67,14 +56,14 @@ class Book:
         self.model = model or FakeToolChat(script=[], tokens=(7, 3))
         self.restart()
         self.nid = self.svc.create_novel("书")
-        pinned_outline(root, self.nid, DOC_ID, "原来的总纲")
-        self.vol = DOC_ID
+        pinned_card(root, self.nid, DOC_ID, "原来的总纲")
+        self.vol = builders.volume(root, self.nid)
         self.line = lines.create_line(root, self.nid, "旧线")["id"]
         self.sid = self.new_session()
 
     def restart(self):
         """换一套应用对象，数据还是那个目录。"""
-        self.svc = Service(self.root, FakeModels(lambda: self.model), PLAN_GUIDE, check_chapter_end=False)
+        self.svc = Service(self.root, FakeModels(lambda: self.model), PLAN_GUIDE)
         self.client = TestClient(create_app(self.svc))
 
     # ---- 页面 ----
@@ -95,14 +84,14 @@ class Book:
         res = self.call("POST", url, body, **kwargs)
         if res.headers["content-type"].startswith("text/event-stream"):
             assert "event: done" in res.text and "event: error" not in res.text, res.text
-        if url.endswith(("/chapters/write", "/resume", "/chapter-plan")):  # 在后台跑：等它做完再往下
+        if url.endswith(("/chapters/write", "/resume", "/chapter-plan", "/rework")):  # 在后台跑：等它做完再往下
             builders.finish_jobs(self.svc, self.nid)
             job = self.svc.jobs.snapshot(self.nid)["jobs"][-1]
             assert job["state"] == "done", job
         return res
 
     def new_session(self):
-        sid = self.post(self.url("/chat-sessions"), {"started_on": "world"}, session="-").json()["id"]
+        sid = self.post(self.url("/chat-sessions"), {"started_on": "lines"}, session="-").json()["id"]
         self.call("PUT", self.url(f"/chat-sessions/{sid}"), {"title": "测试"}, session="-")  # 有名字就不另起名
         return sid
 
@@ -111,7 +100,7 @@ class Book:
         self.model.script.extend(ai_message(r) if isinstance(r, str) else r for r in replies)
 
     def say(self, text, *replies, scope=None, sid=None, **body):
-        """默认在整卷页上说：那里有问题卡；改书名之类的工具要到世界观页（scope="world"）。"""
+        """默认在整卷页上说：那里有问题卡；改书名之类的工具要到世界观页（scope="lines"）。"""
         sid, scope = sid or self.sid, scope or f"volume:{self.vol}"
         self.reply(*replies)
         self.post(self.url(f"/chat/{sid}"), {"page_scope": scope, "text": text, **body}, session=sid)
@@ -207,13 +196,12 @@ def _accept_split(b):
     return f"/cards/{cid}/chapter-plan/accept", None
 
 
-def _annotate(b):
-    cid = b.card(planned=2)
-    first = b.chapters(cid)[0]["id"]
-    changed = {"target": f"chapter:{first}", "field": "story", "value": "慢慢打听"}
-    b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
-    note = {"target": {"kind": "chapter_story", "chapter_id": first}, "text": "再慢一点"}
-    return f"/cards/{cid}/annotations/apply", {"notes": [note]}
+def _rework(b):
+    cid = b.card(done=1)
+    chapter = b.chapters(cid)[0]
+    b.reply("慢下来。\n【第 1 段】慢一点\n他慢慢打听。", NO_PROBLEMS)
+    note = {"chapter_id": chapter["id"], "index": 0, "before": chapter["body"], "text": "再慢一点"}
+    return f"/cards/{cid}/rework", {"notes": [note]}
 
 
 def _accept(b):
@@ -226,7 +214,7 @@ def _reject(b):
 
 def _write_chapter(b):
     cid = b.card(planned=1)
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     return f"/cards/{cid}/chapters/write", {"items": [{"mode": "new"}]}
 
 
@@ -236,10 +224,10 @@ def _resume(b):
     def stopped(job):
         raise Stopped
 
-    detail = {"items": [{"mode": "new", "chapter_id": None}], "rest": False, "wrote": 0, "done": []}
+    detail = {"todo": [{"mode": "new", "chapter_id": b.chapters(cid)[0]["id"]}], "rest": False, "auto": False}
     job = b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", stopped, detail)
     builders.finish_jobs(b.svc, b.nid)
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     return f"/jobs/{job['id']}/resume", None
 
 
@@ -247,7 +235,9 @@ def _retry_update(b):
     cid = b.card(done=1)
     chapter = b.chapters(cid)[0]["id"]
     chapterstore.update_chapter(b.root, b.nid, cid, chapter, {"update_error": "上次失败"})
-    b.reply(json.dumps({"线记录": [{"线": "旧线", "原文": "正文0"}]}, ensure_ascii=False))
+    b.reply(
+        NO_PROBLEMS, update_reply(新出场=[{"名字": "阿蛮", "是什么": "人物", "档位": "工具人", "一句话": "船家的孙女"}])
+    )
     return f"/cards/{cid}/chapters/{chapter}/update/retry", None
 
 
@@ -264,13 +254,19 @@ def _pending(verb):
     return case
 
 
+def _inbox(b):
+    lines.create_line(b.root, b.nid, "AI 提的线", state="pending")
+    [item] = [x for x in inbox.listing(b.svc, b.nid) if x["type"] == "batch"]  # 空书还摆着开书那张卡
+    return f"/inbox/{item['id']}/act", {"key": "yes"}
+
+
 _CARD = "/api/novels/{novel_id}/cards/{card_id}"
 _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
     _CARD + "/chapter-plan": (_split_chapters, True),
     _CARD + "/chapter-plan/accept": (_accept_split, True),
-    _CARD + "/annotations/apply": (_annotate, True),
+    _CARD + "/rework": (_rework, False),
     _CARD + "/accept": (_accept, True),
     _CARD + "/reject": (_reject, True),
     _CARD + "/chapters/write": (_write_chapter, True),
@@ -279,6 +275,7 @@ CASES = {
     _NOVEL + "/world/decide": (_decide, True),
     _NOVEL + "/pending/{obj_id}/accept": (_pending("accept"), True),
     _NOVEL + "/pending/{obj_id}/reject": (_pending("reject"), True),
+    _NOVEL + "/inbox/{item_id}/act": (_inbox, True),
 }
 
 
@@ -304,11 +301,22 @@ _AUTHOR = {
     ("PUT", ""),
     ("DELETE", ""),
     ("POST", "/volumes"),
-    ("PUT", "/volumes/{volume}"),
-    ("PUT", "/volumes/{volume}/outline"),
-    ("PUT", "/volumes/{volume}/console"),
-    ("DELETE", "/volumes/{volume}"),
-    ("POST", "/volumes/{volume}/demote"),
+    ("PUT", "/volumes/{volume_id}"),
+    ("DELETE", "/volumes/{volume_id}"),
+    ("POST", "/volumes/{volume_id}/plan/answer"),
+    ("POST", "/volumes/{volume_id}/demote"),
+    ("POST", "/cards/{card_id}/promote/answer"),
+    ("POST", "/cards/{card_id}/stages"),
+    ("POST", "/cards/{card_id}/stages/split"),
+    ("POST", "/cards/{card_id}/stages/group"),
+    ("PUT", "/stages/{stage_id}"),
+    ("DELETE", "/stages/{stage_id}"),
+    ("DELETE", "/stages/{stage_id}/draft"),
+    ("POST", "/stages/{stage_id}/confirm"),
+    ("POST", "/stages/{stage_id}/settle"),
+    ("POST", "/cards/{card_id}/settings"),
+    ("POST", "/stages/{stage_id}/range"),
+    ("POST", "/stages/{stage_id}/merge"),
     ("POST", "/shelf/move"),
     ("POST", "/cards"),
     ("POST", "/cards/{card_id}/promote"),
@@ -333,12 +341,15 @@ _AUTHOR = {
     ("PUT", "/lines/{line_id}"),
     ("DELETE", "/lines/{line_id}"),
     ("POST", "/lines/{line_id}/merge"),
-    ("POST", "/lines/{line_id}/records"),
-    ("PUT", "/records/{record_id}/entries"),
-    ("PUT", "/records/{record_id}/marks"),
-    ("PUT", "/records/{record_id}/span"),
-    ("POST", "/records/{record_id}/spawn"),
-    ("DELETE", "/records/{record_id}"),
+    ("POST", "/lines/{line_id}/end"),
+    ("DELETE", "/lines/{line_id}/end"),
+    ("POST", "/lines/{line_id}/use"),
+    ("POST", "/steps/line"),
+    ("PUT", "/steps/{step_id}/lines"),
+    ("DELETE", "/steps/{step_id}/lines/{line_id}"),
+    ("POST", "/seeds/{seed_id}/close"),
+    ("DELETE", "/seeds/{seed_id}/close"),
+    ("PUT", "/cards/{card_id}/paragraphs"),
     ("POST", "/seeds"),
     ("PUT", "/seeds/{seed_id}"),
     ("DELETE", "/seeds/{seed_id}"),
@@ -370,6 +381,7 @@ _AUTHOR = {
     ("PUT", "/blueprint/blend/source"),
     ("PUT", "/blueprint/clashes/{clash_id}"),
     ("POST", "/requirements"),
+    ("PUT", "/requirements/{note_id}"),
     ("DELETE", "/requirements/{note_id}"),
     ("POST", "/opening"),
     ("PUT", "/opening/mode"),
@@ -378,6 +390,10 @@ _AUTHOR = {
     *(("POST", "/cards/{card_id}/push" + x) for x in ("", "/reroute", "/answer", "/say", "/resume")),
     ("POST", "/issues/{issue_id}/act"),
     ("POST", "/card-ideas"),
+    # 展开梗概、采纳草稿、重推一个阶段、写卷纲、升级，同样各有自己的撤销
+    ("POST", "/cards/{card_id}/stages/expand"),
+    *(("POST", "/stages/{stage_id}/" + x) for x in ("draft/accept", "repush", "lead-in")),
+    ("POST", "/volumes/{volume_id}/plan/resume"),
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
 _CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer")}
@@ -393,6 +409,7 @@ _UNRELATED = {
     *(("PUT", "/api/settings/" + x) for x in ("tasks/{task}", "default", "compact-at")),
     ("PUT", "/api/test-input/{role}"),
     ("DELETE", "/api/test-input/{role}"),
+    ("POST", "/api/storage/open"),
     ("PUT", "/api/test-input-dry-run"),
     ("POST", _NOVEL + "/opened"),
     ("POST", _CARD + "/seen"),
@@ -430,41 +447,35 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     b = Book(tmp_path)
     accepted = b.card(planned=1, source="ai", pending="new")
     rejected = b.card(planned=1, source="ai", pending="new")
-    noted = b.card(planned=2)
     written = b.card(planned=1)
-    first_chapter = b.chapters(noted)[0]["id"]
     before = b.snapshot()
 
     b.say("开始", "好")
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
     b.say(
         "改设定、书名",
-        ai_message("", edit, ("set_book", {"title": "新书名"})),
+        ai_message("", edit, ("save_setting", {"target": "书", "cells": {"title": "新书名"}, "summary": "改书名"})),
         "好",
-        scope="world",
+        scope="lines",
     )
-    b.say("记卷基调", ai_message("", ("set_volume_notes", {"tone": "冷"})), "好", scope=f"volume:{b.vol}")
+    b.say("以后都别写恐怖片", ai_message("", ("note_author", {"kind": "不要", "words": "别写恐怖片"})), "好")
     b.say("问我", ai_message("", ASK))
     card = b.history()["pending"]
     b.reply(ai_message("", ("edit_content", {**edit[1], "new_text": "答卡后又改"})), "好")
     b.post(
         b.url(f"/chat/{b.sid}/answer"),
-        {"page_scope": "world", "answer": ANSWER, "interrupt_id": card["interrupt_id"]},
+        {"page_scope": "lines", "id": card["id"], "key": "o1"},
     )
     b.post(b.card_url(accepted, "/accept"))
     b.post(b.card_url(rejected, "/reject"))
-    changed = {"target": f"chapter:{first_chapter}", "field": "story", "value": "慢慢打听"}
-    b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
-    note = {"target": {"kind": "chapter_story", "chapter_id": first_chapter}, "text": "再慢一点"}
-    b.post(b.card_url(noted, "/annotations/apply"), {"notes": [note]})
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     b.post(b.card_url(written, "/chapters/write"), {"items": [{"mode": "new"}]})
 
     results = [m.text for m in stored_memory(b.svc, b.nid, b.sid) if m.type == "tool"]
     assert len(results) == 5 and not [x for x in results if "失败" in x or "用不了" in x], results
     after = b.snapshot()
     assert novels.get_meta(tmp_path, b.nid)["title"] == "新书名"
-    assert len(after["book"]["cards"]) == 4 and after["book"]["line_records"]
+    assert len(after["book"]["cards"]) == 4 and after["book"]["characters"]
     if restarted:
         db.dispose(tmp_path, b.nid)
         b.restart()
@@ -475,15 +486,15 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
 
 def test_hand_edits_stay_and_are_reported(tmp_path):
     b = Book(tmp_path)
-    other = builders.volume(tmp_path, b.nid, "另一卷")
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "AI 改的总纲", "summary": "换了总纲"})
+    other = b.card()
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "AI 改的总纲", "summary": "换了总纲"})
     b.say("改总纲", ai_message("", edit), "好")
-    b.call("PUT", b.url(f"/volumes/{DOC_ID}/outline"), {"body": "手改的总纲"})
-    b.call("PUT", b.url(f"/volumes/{other}/outline"), {"body": "手写的主角"})
+    cardstore.write_card(tmp_path, b.nid, DOC_ID, "手改的总纲")
+    cardstore.write_card(tmp_path, b.nid, other, "手写的主角")
     kept = b.rewind()
-    assert [(k["table"], k["key"], k["reason"]) for k in kept] == [("volumes", {"id": DOC_ID}, "后来又改过")]
-    assert volumestore.read_outline(tmp_path, b.nid, DOC_ID) == "手改的总纲"
-    assert volumestore.read_outline(tmp_path, b.nid, other) == "手写的主角"
+    assert [(k["table"], k["key"], k["reason"]) for k in kept] == [("cards", {"id": DOC_ID}, "后来又改过")]
+    assert cardstore.read_card(tmp_path, b.nid, DOC_ID)["body"] == "手改的总纲"
+    assert cardstore.read_card(tmp_path, b.nid, other)["body"] == "手写的主角"
 
 
 def test_answering_a_shared_card_in_a_fork_can_be_rewound(tmp_path):
@@ -493,9 +504,9 @@ def test_answering_a_shared_card_in_a_fork_can_be_rewound(tmp_path):
     made = b.post(b.url(f"/chat/{b.sid}/fork"), {"uuid": b.turns()[1]}).json()["id"]
     pending = b.history(made)["pending"]
     before = b.snapshot()
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "答卡后改的", "summary": "换了总纲"})
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "答卡后改的", "summary": "换了总纲"})
     b.reply(ai_message("", edit), "好")
-    body = {"page_scope": "world", "answer": ANSWER, "interrupt_id": pending["interrupt_id"]}
+    body = {"page_scope": "lines", "id": pending["id"], "key": "o1"}
     b.post(b.url(f"/chat/{made}/answer"), body, session=made)
     assert b.snapshot() != before
     # 新对话里能退的只有共有的那句话：提问不撤，回答之后写的要撤
@@ -506,12 +517,12 @@ def test_answering_a_shared_card_in_a_fork_can_be_rewound(tmp_path):
 def test_retrying_a_shared_sentence_in_a_fork_can_be_rewound(tmp_path):
     b = Book(tmp_path)
     b.reply(ai_message(""))  # 空回复：这句话记下了、没答上
-    res = b.call("POST", b.url(f"/chat/{b.sid}"), {"page_scope": "world", "text": "改总纲"})
+    res = b.call("POST", b.url(f"/chat/{b.sid}"), {"page_scope": "lines", "text": "改总纲"})
     assert "event: error" in res.text
     b.say("先聊别的", "好")
     made = b.post(b.url(f"/chat/{b.sid}/fork"), {"uuid": b.turns()[1]}).json()["id"]
     before = b.snapshot()
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "重试改的", "summary": "换了总纲"})
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "重试改的", "summary": "换了总纲"})
     b.say("改总纲", ai_message("", edit), "好", sid=made, retry=True)
     assert b.turns(made) == b.turns()[:1] and b.snapshot() != before
     assert b.rewind(sid=made) == []
@@ -523,7 +534,7 @@ def test_retrying_a_shared_sentence_in_a_fork_can_be_rewound(tmp_path):
 
 def test_fork_at_the_third_sentence(tmp_path):
     b = Book(tmp_path)
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
     b.say("一", ai_message("", edit), "回一")
     b.say("二", "回二")
     b.say("三", "回三")
@@ -568,7 +579,7 @@ def assert_positions_in_order(b):
     for card in cards:
         chapters = b.call("GET", b.card_url(card["id"], "/chapters")).json()
         assert [c["position"] for c in chapters] == list(range(1, len(chapters) + 1))
-    stored = sorted(c["position"] for c in b.snapshot()["book"].get("cards", []))
+    stored = sorted(c["position"] for c in b.snapshot()["book"]["cards"] if c["volume_id"])
     assert stored == list(range(1, len(cards) + 1))
 
 
@@ -580,7 +591,7 @@ def test_a_line_recreated_by_the_author_blocks_the_restore(tmp_path):
     mine = b.post(b.url("/lines"), {"name": "同名"}).json()["id"]
     kept = b.rewind()
     assert [(k["table"], k["key"]["id"]) for k in kept] == [("lines", proposed)]
-    assert [x["id"] for x in b.call("GET", b.url("/lines")).json() if x["name"] == "同名"] == [mine]
+    assert [x["id"] for x in b.call("GET", b.url("/lines")).json()["lines"] if x["name"] == "同名"] == [mine]
     assert_positions_in_order(b)
 
 
@@ -608,13 +619,13 @@ def test_rewind_is_refused_while_a_chapter_is_being_written(tmp_path):
     cid = b.card(planned=1)
     b.say("开始", "好")
     turn = b.turns()[0]
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     model.armed = True
     b.call("POST", b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})  # 马上返回，章在后台写
     try:
         assert model.started.wait(10)
         before, session = b.snapshot(), (tmp_path / b.nid / "会话" / f"{b.sid}.jsonl").read_bytes()
-        res = b.call("POST", b.url(f"/chat/{b.sid}/rewind"), {"uuid": turn}, status=400)
+        res = b.call("POST", b.url(f"/chat/{b.sid}/rewind"), {"uuid": turn}, status=409)
         assert "还在干活" in res.json()["detail"]
         assert b.snapshot() == before and (tmp_path / b.nid / "会话" / f"{b.sid}.jsonl").read_bytes() == session
     finally:
@@ -640,7 +651,7 @@ def _check_seen(b, request_id, sent):
 
 def test_what_the_view_shows_is_what_was_sent(tmp_path):
     b = Book(tmp_path)
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
     b.say("改总纲", ai_message("我改。", edit), "好了")
     listed = b.call("GET", b.url(f"/requests?session={b.sid}")).json()
     first, second = listed
@@ -653,40 +664,32 @@ def test_what_the_view_shows_is_what_was_sent(tmp_path):
     replies = [m["uuid"] for m in b.history()["messages"] if m["role"] == "assistant"]
     assert replies == [first["id"], second["id"]]
 
-    # 起草
-    at = len(b.model.seen)
-    draft = ("draft_outline", {"volume": f"outline:{b.vol}", "brief": "写一稿"})
-    b.say("起草", ai_message("", draft), OUTLINE, "好")
-    [row] = [x for x in b.call("GET", b.url("/requests")).json() if x["job"].startswith("起草")]
-    assert row["session"] == b.sid
-    _check_seen(b, row["id"], b.model.seen[at + 1])
-
     # 写章：按章能找到
     cid = b.card(planned=1)
     chapter = b.chapters(cid)[0]["id"]
     at = len(b.model.seen)
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     wrote = b.call("GET", b.url(f"/requests?chapter={chapter}")).json()
-    assert [x["role"] for x in wrote] == ["plan_chapter_draft", "chapter_summary", "line_update"]
+    assert [x["role"] for x in wrote] == ["chapter_think", "chapter_write", "chapter_check", "chapter_update"]
     for row, sent in zip(wrote, b.model.seen[at:]):
         _check_seen(b, row["id"], sent)
-    assert _check_seen(b, wrote[0]["id"], b.model.seen[at])["system"] == load_prompt("plan_chapter_draft")
+    assert _check_seen(b, wrote[1]["id"], b.model.seen[at + 1])["system"] == load_prompt("chapter_write")
 
 
 def test_the_test_supplement_is_shown_only_as_its_mark(tmp_path, monkeypatch):
     monkeypatch.setenv("NOVEL_TEST_INPUTS", "1")
     b = Book(tmp_path)
-    test_input.put("plan_chapter_draft", "只给开发看的补充")
+    test_input.put("chapter_write", "只给开发看的补充")
     try:
         cid = b.card(planned=1)
-        b.reply(CHAPTER, "罗兰入席。", UPDATE)
+        b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
         b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     finally:
         test_input.reset()
-    first = b.call("GET", b.url("/requests")).json()[0]
+    first = next(x for x in b.call("GET", b.url("/requests")).json() if x["role"] == "chapter_write")
     sent = b.call("GET", b.url(f"/requests/{first['id']}")).json()["messages"][0]["content"]
-    assert sent == b.model.seen[0][1].content.split(test_input.MARK)[0] + test_input.MARK
+    assert sent == b.model.seen[1][1].content.split(test_input.MARK)[0] + test_input.MARK
     assert "只给开发看的补充" not in "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.jsonl"))
 
 
@@ -697,15 +700,15 @@ def test_an_unknown_call_is_404(tmp_path):
 
 def test_shared_changes_are_listed_and_undone_once_no_branch_keeps_the_sentence(tmp_path):
     b = Book(tmp_path)
-    before = b.snapshot()["book"]["volumes"]
-    edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "AI 改的总纲", "summary": "换了总纲"})
+    before = b.snapshot()["book"]["cards"]
+    edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "AI 改的总纲", "summary": "换了总纲"})
     b.say("改总纲", ai_message("", edit), "好")
     b.say("第二句", "好")
     made = b.post(b.url(f"/chat/{b.sid}/fork"), {"uuid": b.turns()[1]}).json()["id"]
     kept = b.rewind()
-    assert [(k["table"], k["name"], k["reason"]) for k in kept if k["table"] == "volumes"] == [
-        ("volumes", "未命名的卷", "另一个对话里也有这句")
+    assert [(k["table"], k["name"], k["reason"]) for k in kept if k["table"] == "cards"] == [
+        ("cards", "AI 改的总纲", "另一个对话里也有这句")
     ]
-    assert volumestore.read_outline(tmp_path, b.nid, DOC_ID) == "AI 改的总纲"
+    assert cardstore.read_card(tmp_path, b.nid, DOC_ID)["body"] == "AI 改的总纲"
     assert b.rewind(sid=made) == []  # 原对话已经退掉了这句：不算共有
-    assert b.snapshot()["book"]["volumes"] == before
+    assert b.snapshot()["book"]["cards"] == before

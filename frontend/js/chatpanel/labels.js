@@ -35,7 +35,7 @@ export const ROW = {
   broken: "这条消息无法显示。",
   queued: "推完这一步就看",
   more: "更多操作",
-  tools: { rewind: "退回到这里", fork: "从这里分叉", request: "查看发给模型的内容" },
+  tools: { rewind: "退回到这里", fork: "从这里分叉" },
   undone: "已撤销",
   undoAll: "全部撤销",
   before: "改前",
@@ -78,9 +78,10 @@ export const CARD = {
   changes: "将更改",
   keeps: "不受影响",
   reason: "原因（可选）",
-  adoptPicked: (n) => `采纳所选 ${n} 样`,
+  note: "附一句话（可选）",
+  pickedYes: (yes, n) => `${yes}所选 ${n} 样`,
   ignoreAll: "全部忽略",
-  group: { setting: "设定", person: "人物", line: "故事线", resource: "资源" },
+  group: { setting: "设定", person: "人物", line: "故事线", resource: "资源", stage: "阶段卡", paragraph: "正文" },
   detail: { what: "内容", why: "产生原因", adopted: "采纳后", ignored: "忽略后" },
 };
 

@@ -1,237 +1,298 @@
-"""线库的路由：线、线上的记录、待确认的采纳与拒绝。都是作者在页面上手动做的事，所以只有这几处写库；
-AI 提出的东西以待确认落库，要经 /pending 才算数。校验都在 storage 的入口函数里，这里不重复。
+"""线库的路由：故事线、伏笔，和待确认的收下、不要。线上的点就是剧情路线图的步，这里只改步归哪条线。
+
+每次写入算作者的一次改动，回 {change_id}，能撤。
 """
 
+from typing import Literal
+
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import changes, lines, pending, seeds
+from novel_platform.errors import InvalidInput
+from novel_platform.storage import changes, lines, mdsections, novels, pending, route, seeds
+from novel_platform.storage.models import Card, Line
+from novel_platform.storage.timeline import Timeline
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
+Kind = Literal[tuple(lines.RELATIONS)]
 
 
-class LineIn(BaseModel):
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LineIn(_Body):
     name: NonBlank
-    role: str = ""  # 线的作用；长度由 storage 校验
-    is_main: bool = False  # 主线全书只有一条：设成主线会清掉别的线的
-    is_long: bool = False  # 长线不提醒"几章没出现"
-    is_reference: bool = False  # 参照线不写进正文，只给规划看
-    main_impact: str = ""  # 怎么影响主线
-    planned_clash: str = ""  # 会和哪条线相撞、大概在哪
-    people_note: str = ""  # 涉及的主要人物，关系怎么变
+    intro: str = ""  # 这条线最终要到哪里
+    color: str = ""  # 不给就按先后配一个
+    step_ids: list[str] = []  # 建好以后这几步就归它
+    spawn_from: str = ""  # 从哪一步引出来的
 
 
-class LineEditIn(BaseModel):
-    name: NonBlank | None = None  # 没给的不动
-    role: str | None = None
-    is_main: bool | None = None
-    is_long: bool | None = None
-    is_reference: bool | None = None
-    main_impact: str | None = None
-    planned_clash: str | None = None
-    people_note: str | None = None
+class LineEditIn(_Body):
+    name: NonBlank | None = None
+    intro: str | None = None
+    color: str | None = None
 
 
-class MergeIn(BaseModel):
-    into: str  # 并入哪一条线
+class MergeIn(_Body):
+    into: str
 
 
-class RecordIn(BaseModel):
-    text: NonBlank  # 原文一段
-    note: str = ""
-    card_id: str | None = None
-    chapter_id: str | None = None  # 给了章就以章所属的卡为准
-    start: int | None = None  # 原文在章正文里的位置，成对给
-    end: int | None = None
-    closes_seed_id: str | None = None  # 收了这一笔伏笔
-    closes_line: bool = False  # 收了这条线；和 closes_seed_id 至多一个
-    plants: list[str] = []  # 埋下了什么，每笔一句
+class EndIn(_Body):
+    step_id: str
 
 
-class EntryIn(BaseModel):
+class UseIn(_Body):
+    where: str  # card:… 或 volume:…
+
+
+class AssignIn(_Body):
+    step_ids: list[str]
+    line_id: str | None  # null 是不归任何线
+
+
+class RelationIn(_Body):
+    kind: Kind
     line_id: str
-    relation: str | None = None  # "" 同属 / clash 相撞 / merge 汇流；没给沿用这条线上现有的
-    closes_seed_id: str | None = None  # 收了的伏笔；没给沿用现有的，给 null 清空
-    closes_line: bool | None = None  # 收了这条线；没给沿用现有的
 
 
-class PlantIn(BaseModel):
-    id: str | None = None  # 已有的那笔伏笔；不给是新加的一笔
-    what: str
-
-
-class MarksIn(BaseModel):
-    """一个节点在一条线上的两个属性，一次改完：埋下了什么、收了什么。"""
-
-    line_id: str
-    plants: list[PlantIn] = []
-    closes: str | None = None  # null 不收 / "line" 收了这条线 / 伏笔 id
-
-
-class SeedIn(BaseModel):
-    what: NonBlank  # 埋了什么
-    plan_close: str = ""  # 打算在哪收
-    line_id: str | None = None  # 挂哪条线，可以不挂
-    chapter_id: str | None = None  # 埋在哪章
-    close_chapter_id: str | None = None  # 计划在哪章收
-    record_id: str | None = None  # 埋下它的那条线上记录；给了就算已埋
-
-
-class SeedEditIn(BaseModel):
-    """没给的不动；line_id 给 null 是改成不挂线。"""
-
-    what: NonBlank | None = None
-    plan_close: str | None = None
+class SeedIn(_Body):
+    text: NonBlank
+    chapter_no: int  # 全书第几章，要写完了的
     line_id: str | None = None
-    chapter_id: str | None = None
-    close_chapter_id: str | None = None
-    record_id: str | None = None
 
 
-class EntriesIn(BaseModel):
-    entries: list[EntryIn]
+class SeedEditIn(_Body):
+    """没给的不动；line_id 给 null 是不挂线。"""
+
+    text: NonBlank | None = None
+    chapter_no: int | None = None
+    line_id: str | None = None
 
 
-class SpanIn(BaseModel):
-    start: int  # 在章正文（不含标题行）里的字符位置，终点不含
-    end: int
+class CloseIn(_Body):
+    chapter_no: int  # 还没写的章也行，算打算收在那里
+    text: str = ""
 
 
-class SpawnIn(BaseModel):
-    name: str | None = None  # 新线的名字，和 line_id 二选一
-    role: str = ""
-    line_id: str | None = None  # 已有的线
+def _editing(svc, novel_id: str, summary: str):
+    return changes.editing(svc.root, novel_id, by_author=True, summary=summary)
 
 
-class AcceptIn(BaseModel):
-    line: str | None = None  # 只对线上的记录：采纳时移到这条线
+# ---- 看 ----
 
 
-def _given(model: BaseModel, name: str):
-    """请求里明确给了的字段取它的值（含 null），没给的是 lines.KEEP：沿用现有的。"""
-    return getattr(model, name) if name in model.model_fields_set else lines.KEEP
+@router.get("/lines")
+def read_lines(novel_id: str, svc: Svc):
+    """线库整页：lines 正式的线和它的步，pending 待确认的，candidates 留着以后用的，seeds 伏笔，cards 故事卡，progress 写到哪了。"""
+    with novels.session(svc.root, novel_id) as s:
+        order = Timeline(s)
+        found, people, marks = lines.points(s, order), lines.people(s), seeds.of_lines(s)
+        rows, source = list(s.scalars(select(Line).order_by(Line.serial))), lines.waiting_from(s, order)
+        waiting = [{**_line(x), "source": source.get(x.id, ""), "state": x.state} for x in rows if x.state]
+        return {
+            "lines": [
+                {
+                    **_line(x),
+                    "seeds": marks.get(x.id, []),
+                    "people": lines.names_of(s, people[x.id]),
+                    "steps": [_point(p) for p in found[x.id]],
+                }
+                for x in rows
+                if not x.state
+            ],
+            "pending": [x for x in waiting if x["state"] == lines.PENDING],
+            "candidates": [x for x in waiting if x["state"] == lines.CANDIDATE],
+            "seeds": seeds.board(s, order),
+            "cards": [_card(s, order, x) for x in order.approved],
+            "progress": _progress(lines.written(s, order)),
+        }
+
+
+def _line(row: Line) -> dict:
+    cells = ("id", "name", "serial", "color", "end_step_id", "used_in")
+    return {**{k: getattr(row, k) for k in cells}, "intro": row.role, "closed": row.end_step_id is not None}
+
+
+def _point(x: lines.Point) -> dict:
+    """没推出结果的 result 是 null，没分章的 chapters 是 null。"""
+    step = x.step
+    tone = {True: "good", False: "bad", None: None}[step.situation_good]
+    result = {"ok": step.done, "text": step.result, "tone": tone, "extra": step.situation}
+    return {
+        "id": step.id,
+        "order": x.order,
+        "n": x.n,
+        "card_id": step.card_id,
+        "chapters": [x.chapters[0], x.chapters[-1]] if x.chapters else None,
+        "event": step.event,
+        "choice": step.choice,
+        "result": None if step.done is None else result,
+        "relations": x.relations,
+    }
+
+
+def _card(s, order: Timeline, card_id: str) -> dict:
+    body = s.get(Card, card_id).body
+    mine = [n for n, (owner, _) in enumerate(order.chapters, 1) if owner == card_id]
+    told = {"id": card_id, "name": mdsections.card_title(body), "premise": mdsections.core_preview(body)}
+    return {**told, "chapters": [mine[0], mine[-1]] if mine else None}
+
+
+def _progress(written: set[int]) -> dict:
+    ranges: list[list[int]] = []
+    for n in sorted(written):
+        if ranges and ranges[-1][1] == n - 1:
+            ranges[-1][1] = n
+        else:
+            ranges.append([n, n])
+    return {"last": max(written, default=0), "ranges": ranges}
 
 
 # ---- 线 ----
 
 
-@router.get("/lines")
-def list_lines(novel_id: str, svc: Svc):
-    return lines.list_lines(svc.root, novel_id)
-
-
 @router.post("/lines")
 def create_line(novel_id: str, body: LineIn, svc: Svc):
-    return lines.create_line(svc.root, novel_id, **body.model_dump())
-
-
-@router.get("/lines/{line_id}")
-def get_line(novel_id: str, line_id: str, svc: Svc):
-    """线和它的记录。"""
-    return lines.read_line(svc.root, novel_id, line_id)
+    with _editing(svc, novel_id, f"新建了故事线「{body.name}」") as (s, change):
+        row = lines.new_line(s, novel_id, body.name, body.intro, color=body.color)
+        change.target = f"line:{row.id}"
+        route.assign_line(s, body.step_ids, row.id)
+        if body.spawn_from:
+            lines.relate(s, body.spawn_from, row.id, "spawn")
+        line_id = row.id
+    return {"id": line_id, "change_id": change.id}
 
 
 @router.put("/lines/{line_id}")
-def put_line(novel_id: str, line_id: str, body: LineEditIn, svc: Svc):
-    lines.edit_line(svc.root, novel_id, line_id, **body.model_dump(exclude_unset=True))
-    return {"ok": True}
+def edit_line(novel_id: str, line_id: str, body: LineEditIn, svc: Svc):
+    with _editing(svc, novel_id, "改了一条故事线") as (s, change):
+        lines.edit(s, line_id, name=body.name, role=body.intro, color=body.color)
+    return {"change_id": change.id}
 
 
 @router.delete("/lines/{line_id}")
 def delete_line(novel_id: str, line_id: str, svc: Svc):
-    lines.delete_line(svc.root, novel_id, line_id)
-    return {"ok": True}
+    """线没了，它的步和伏笔留着。"""
+    with _editing(svc, novel_id, "删了一条故事线") as (s, change):
+        change.summary = f"删了故事线「{lines.line_row(s, line_id).name}」"
+        lines.remove(s, line_id)
+    return {"change_id": change.id}
 
 
 @router.post("/lines/{line_id}/merge")
 def merge_line(novel_id: str, line_id: str, body: MergeIn, svc: Svc):
-    """把这条线并入 into：记录和引用都挪过去，这条线消失。"""
-    lines.merge_lines(svc.root, novel_id, line_id, body.into)
-    return {"ok": True, "into": body.into}
+    """并进另一条：步和伏笔都跟过去，这条消失。"""
+    with _editing(svc, novel_id, "合并了两条故事线") as (s, change):
+        lines.merge(s, line_id, body.into)
+    return {"change_id": change.id}
 
 
-# ---- 记录 ----
+@router.post("/lines/{line_id}/end")
+def end_line(novel_id: str, line_id: str, body: EndIn, svc: Svc):
+    with _editing(svc, novel_id, "标了一条故事线完结") as (s, change):
+        lines.end(s, line_id, body.step_id)
+    return {"change_id": change.id}
 
 
-@router.post("/lines/{line_id}/records")
-def add_record(novel_id: str, line_id: str, body: RecordIn, svc: Svc):
-    """手动加一条已确认的记录。"""
-    return lines.add_record(svc.root, novel_id, line_id, **body.model_dump())
+@router.delete("/lines/{line_id}/end")
+def reopen_line(novel_id: str, line_id: str, svc: Svc):
+    with _editing(svc, novel_id, "故事线改回进行中") as (s, change):
+        lines.reopen(s, line_id)
+    return {"change_id": change.id}
 
 
-@router.put("/records/{record_id}/entries")
-def put_entries(novel_id: str, record_id: str, body: EntriesIn, svc: Svc):
-    """记录整体属于哪些线：汇流、移到别的线都是它。至少一条。"""
-    rows = [
-        (e.line_id, _given(e, "relation"), _given(e, "closes_seed_id"), _given(e, "closes_line")) for e in body.entries
-    ]
-    lines.set_entries(svc.root, novel_id, record_id, rows)
-    return {"ok": True}
+@router.post("/lines/{line_id}/use")
+def use_line(novel_id: str, line_id: str, body: UseIn, svc: Svc):
+    """用这条候选，记下用在哪里。"""
+    with _editing(svc, novel_id, "用了一条故事线候选") as (s, change):
+        lines.use(s, line_id, body.where)
+    return {"change_id": change.id}
 
 
-@router.put("/records/{record_id}/marks")
-def put_marks(novel_id: str, record_id: str, body: MarksIn, svc: Svc):
-    """改一个节点在一条线上的「埋下了什么」「收了什么」，一个事务。"""
-    plants = [p.model_dump() for p in body.plants]
-    lines.set_marks(svc.root, novel_id, record_id, body.line_id, plants=plants, closes=body.closes)
-    return {"ok": True}
+@router.post("/steps/line")
+def assign_line(novel_id: str, body: AssignIn, svc: Svc):
+    with _editing(svc, novel_id, "改了几步归哪条故事线") as (s, change):
+        if body.line_id is not None:
+            lines.line_row(s, body.line_id)
+        route.assign_line(s, body.step_ids, body.line_id)
+    return {"change_id": change.id}
 
 
-@router.put("/records/{record_id}/span")
-def put_span(novel_id: str, record_id: str, body: SpanIn, svc: Svc):
-    """章页里改一条记录的范围：位置和原文一起改；不挂 Writable，只要这一章是写完的就行。返回 {start, end, text}。"""
-    return lines.set_span(svc.root, novel_id, record_id, body.start, body.end)
+@router.put("/steps/{step_id}/lines")
+def relate(novel_id: str, step_id: str, body: RelationIn, svc: Svc):
+    """这一步还撞上、加入、引出了哪条线。"""
+    with _editing(svc, novel_id, "加了一处故事线的关联") as (s, change):
+        lines.relate(s, step_id, body.line_id, body.kind)
+    return {"change_id": change.id}
 
 
-@router.post("/records/{record_id}/spawn")
-def spawn_line(novel_id: str, record_id: str, body: SpawnIn, svc: Svc):
-    """收了这条线的记录开启一条线（新建或已有）；返回这条线。"""
-    return lines.spawn_line(svc.root, novel_id, record_id, name=body.name, role=body.role, line_id=body.line_id)
-
-
-@router.delete("/records/{record_id}")
-def delete_record(novel_id: str, record_id: str, svc: Svc, line: str | None = None):
-    """删记录；给了 line 且记录还在别的线上，只把它从这条线上拿掉。"""
-    lines.delete_record(svc.root, novel_id, record_id, line_id=line)
-    return {"ok": True}
+@router.delete("/steps/{step_id}/lines/{line_id}")
+def unrelate(novel_id: str, step_id: str, line_id: str, svc: Svc):
+    with _editing(svc, novel_id, "去掉了一处故事线的关联") as (s, change):
+        lines.unrelate(s, step_id, line_id)
+    return {"change_id": change.id}
 
 
 # ---- 伏笔 ----
 
 
-@router.get("/seeds")
-def list_seeds(novel_id: str, svc: Svc, status: str | None = None):
-    """伏笔视图：seeds 表的行，每项带埋在哪一卷（volume_id、volume_name）；status 取 planned/planted/closed。"""
-    return seeds.list_seeds(svc.root, novel_id, status=status)
+def _chapter_at(s, chapter_no: int) -> str:
+    chapters = Timeline(s).chapters
+    if not 1 <= chapter_no <= len(chapters):
+        raise InvalidInput(f"没有第 {chapter_no} 章")
+    return chapters[chapter_no - 1][1]
 
 
 @router.post("/seeds")
 def create_seed(novel_id: str, body: SeedIn, svc: Svc):
-    return seeds.add_seed(svc.root, novel_id, **body.model_dump())
+    with _editing(svc, novel_id, "记了一笔伏笔") as (s, change):
+        seed_id = seeds.add(s, body.text, _chapter_at(s, body.chapter_no), body.line_id)
+    return {"id": seed_id, "change_id": change.id}
 
 
 @router.put("/seeds/{seed_id}")
-def put_seed(novel_id: str, seed_id: str, body: SeedEditIn, svc: Svc):
-    seeds.edit_seed(svc.root, novel_id, seed_id, **body.model_dump(exclude_unset=True))
-    return {"ok": True}
+def edit_seed(novel_id: str, seed_id: str, body: SeedEditIn, svc: Svc):
+    with _editing(svc, novel_id, "改了一笔伏笔") as (s, change):
+        cells = {"line_id": body.line_id} if "line_id" in body.model_fields_set else {}
+        cells |= {"what": body.text} if body.text else {}
+        cells |= {"chapter_id": _chapter_at(s, body.chapter_no)} if body.chapter_no is not None else {}
+        seeds.edit(s, seed_id, **cells)
+    return {"change_id": change.id}
 
 
 @router.delete("/seeds/{seed_id}")
 def delete_seed(novel_id: str, seed_id: str, svc: Svc):
-    seeds.delete_seed(svc.root, novel_id, seed_id)
-    return {"ok": True}
+    with _editing(svc, novel_id, "删了一笔伏笔") as (s, change):
+        seeds.remove(s, seed_id)
+    return {"change_id": change.id}
 
 
-# ---- 待确认：线、线上的记录、设定这边的共用 ----
+@router.post("/seeds/{seed_id}/close")
+def close_seed(novel_id: str, seed_id: str, body: CloseIn, svc: Svc):
+    with _editing(svc, novel_id, "记下伏笔收在哪里") as (s, change):
+        seeds.close(s, seed_id, _chapter_at(s, body.chapter_no), body.text)
+    return {"change_id": change.id}
+
+
+@router.delete("/seeds/{seed_id}/close")
+def reopen_seed(novel_id: str, seed_id: str, svc: Svc):
+    with _editing(svc, novel_id, "伏笔改回没收") as (s, change):
+        seeds.reopen(s, seed_id)
+    return {"change_id": change.id}
+
+
+# ---- 待确认的：线、写后更新摘的记录、设定共用 ----
 
 
 @router.post("/pending/{obj_id}/accept")
-def accept_pending(novel_id: str, obj_id: str, svc: Svc, body: AcceptIn | None = None):
-    body = body or AcceptIn()
+def accept_pending(novel_id: str, obj_id: str, svc: Svc):
     with changes.recording(svc.root, novel_id, who="user", summary="确认了 AI 写的 1 处") as change:
-        pending.accept(svc.root, novel_id, obj_id, line_id=body.line)
-    return {"change_id": change.id}
+        pending.accept(svc.root, novel_id, obj_id)
+    return {"id": obj_id, "change_id": change.id}
 
 
 @router.post("/pending/{obj_id}/reject")

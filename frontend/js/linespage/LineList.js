@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { COMMON, LINE } from "../labels/base.js";
-import { SearchBox, Segmented, isKept, nextLineColor, useTask } from "../ui/index.js";
+import { SearchBox, Segmented, SelectMenu, isKept, nextLineColor, useTask } from "../ui/index.js";
 import LineForm from "./LineForm.js";
 import LineRow from "./LineRow.js";
 import { FORM, LIST } from "./labels.js";
@@ -11,12 +11,13 @@ const NEW_LINE = "new:line/form";
 // 全部故事线：工具条、吸顶的表头、待确认的新线、一条线一行。
 // filter（v-model）：{ query, closed, oldestFirst }；sections 是按它筛好、排好的线（model.js 的 lineSections）。
 export default {
-  components: { LineForm, LineRow, SearchBox, Segmented },
+  components: { LineForm, LineRow, SearchBox, Segmented, SelectMenu },
   props: {
     filter: { type: Object, required: true },
     sections: { type: Array, required: true },
     lines: { type: Array, required: true },
-    pending: { type: Array, required: true },
+    pending: { type: Array, required: true }, // 待确认的，和候选
+    cards: { type: Array, required: true },
     flashId: { type: String, default: "" },
     perform: { type: Function, required: true },
   },
@@ -42,13 +43,19 @@ export default {
       creating.value = false;
       if (made?.id) emit("created", made.id);
     }
-    async function answer(id, accept) {
+    const isCandidate = (line) => line.state === "candidate";
+    async function answer(line, accept) {
+      answering.value = line.id;
+      const ok = await run(() => props.perform(isCandidate(line) ? { type: "line-delete", id: line.id } : { type: "line-pending", id: line.id, accept }));
+      if (ok && accept) emit("created", line.id);
+    }
+    const homes = computed(() => props.cards.map((c) => ({ value: `card:${c.id}`, label: c.name || COMMON.unnamed })));
+    async function use(id, where) {
       answering.value = id;
-      const made = await run(() => props.perform({ type: "line-pending", id, accept }));
-      if (accept && made?.id) emit("created", made.id);
+      if (await run(() => props.perform({ type: "line-use", id, where }))) emit("created", id);
     }
     useReveal(box, () => props.flashId);
-    return { box, creating, answering, busy, error, set, query, statuses, total, emptyText, create, answer, NEW_LINE, COMMON, FORM, LINE, LIST };
+    return { box, creating, answering, busy, error, set, query, statuses, total, emptyText, create, isCandidate, answer, homes, use, NEW_LINE, COMMON, FORM, LINE, LIST };
   },
   template: `
     <div class="lp-tool">
@@ -63,11 +70,12 @@ export default {
       <LineForm v-if="creating" class="lp-inline--top" :keep="NEW_LINE" :title="FORM.create" :names="lines.map((l) => l.name)" with-color
                 :submit-text="COMMON.create" :busy-text="COMMON.creating" :save="create" @cancel="creating = false" />
       <div v-for="p in query ? [] : pending" :key="p.id" class="lp-pend" :class="{ 'lp-flash': p.id === flashId }" :data-row="p.id">
-        <span class="lp-info"><span class="lp-name"><b class="ui-one">{{ p.name }}</b><span class="ui-kd ui-kd--ai">{{ LIST.suggested }}</span></span>
-          <span class="lp-intro">{{ p.intro }}</span><span class="lp-pend__why">{{ p.source ? p.source + '。' : '' }}{{ LIST.suggestedNote }}</span>
+        <span class="lp-info"><span class="lp-name"><b class="ui-one">{{ p.name }}</b><span class="ui-kd ui-kd--ai">{{ isCandidate(p) ? LIST.candidate : LIST.suggested }}</span></span>
+          <span class="lp-intro">{{ p.intro }}</span><span class="lp-pend__why">{{ p.source ? p.source + '。' : '' }}{{ isCandidate(p) ? LIST.candidateNote : LIST.suggestedNote }}</span>
           <span v-if="error && answering === p.id" class="fm-warn" role="alert">{{ error }}</span></span>
-        <button type="button" class="ui-b2 lp-pend__no" :disabled="busy" @click="answer(p.id, false)">{{ COMMON.ignore }}</button>
-        <button type="button" class="ui-b1" :disabled="busy" @click="answer(p.id, true)">{{ busy && answering === p.id ? COMMON.busy : COMMON.adopt }}</button>
+        <button type="button" class="ui-b2 lp-pend__no" :disabled="busy" @click="answer(p, false)">{{ isCandidate(p) ? COMMON.remove : COMMON.ignore }}</button>
+        <SelectMenu v-if="isCandidate(p)" model-value="" :options="homes" :label="LIST.useIn" :placeholder="LIST.useIn" align-right :disabled="busy || !homes.length" @update:model-value="use(p.id, $event)" />
+        <button v-else type="button" class="ui-b1" :disabled="busy" @click="answer(p, true)">{{ busy && answering === p.id ? COMMON.busy : COMMON.adopt }}</button>
       </div>
       <template v-for="s in sections" :key="s.closed">
         <div v-if="query && total" class="lp-sec">{{ LIST.found(s.closed, s.lines.length) }}</div>

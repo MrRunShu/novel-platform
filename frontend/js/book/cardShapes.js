@@ -9,17 +9,21 @@ const RUNS = ["running", "waiting"];
 
 // 后端说的步子 → labels/base.js 的 PHASES；没列的后半句不写
 const PHASE = {
-  push: { event: "event", result: "result", review: "review", checking: "checking" },
-  write: { prepare: "thinking", writing: "writing", compressing: "revising", after: "checking" },
+  push: { thinking: "event", event: "event", result: "result", review: "review", checking: "checking", naming: "naming" },
+  write: { preparing: "thinking", thinking: "thinking", writing: "writing", checking: "checking", revising: "revising", updating: "updating" },
+  rework: { revising: "revising", checking: "checking" },
 };
+const KINDS = { rework: "notes" };
 
-export function toRun(job, chapters) {
+// chapters 给了，写章时写的是全书第几章；没给是这张卡的第几章
+export function toRun(job, chapters = []) {
   if (!job || !RUNS.includes(job.state)) return null;
   const { detail, kind, id, state, step } = job;
-  const run = { id, kind, state, phase: PHASE[kind]?.[step] || "", stopping: false };
-  if (kind !== "write") return { ...run, n: detail.n || 1, of: detail.of };
-  const many = detail.items?.length > 1 || detail.rest;
-  return { ...run, kind: many ? "write_many" : detail.mode === "rewrite" ? "rewrite" : "write", n: chapters.find((c) => c.id === detail.chapter_id)?.no || detail.position, of: detail.total };
+  const run = { id, kind: KINDS[kind] || kind, state, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.notes?.length || 1, of: detail.of };
+  if (kind !== "write") return run;
+  const many = detail.todo.length > 1 || detail.rest;
+  const [now] = detail.todo;
+  return { ...run, kind: many ? "write_many" : now?.mode === "rewrite" ? "rewrite" : "write", n: chapters.find((c) => c.id === detail.chapter_id)?.no || detail.position || 1, of: detail.total };
 }
 
 // ---- 路线图 ----
@@ -32,7 +36,7 @@ function toResult({ done, result, situation, situation_good: good }) {
   return { ok: done, text: result, tone: situation ? (good ? "good" : "bad") : null, extra: situation };
 }
 
-function toStep(s, { affected, chapters, run }) {
+export function toStep(s, { affected = {}, chapters, run = null }) {
   const own = chapters.filter((c) => c.stepIds.includes(s.id));
   const pushing = run?.kind === "push" && run.state === "running";
   return {
@@ -40,33 +44,35 @@ function toStep(s, { affected, chapters, run }) {
     stageId: s.stage_id,
     event: s.event,
     eventShort: s.event_short,
+    choiceShort: "",
     choice: s.choice,
     options: s.options.map((o) => o.text),
     result: toResult(s),
     lineId: s.line_id || "",
-    extraLineIds: [],
+    extraLineIds: s.relations.map((r) => r.line_id),
     written: chapters.length ? own.length > 0 && own.every(isDone) : null,
     pending: s.options.length > 0 && !s.choice,
     thinking: pushing && s.n === run.n,
-    mark: affected[s.id] ? "affected" : "",
-    why: affected[s.id] || [],
+    mark: affected[s.id] ? "affected" : s.natural && !s.natural_ok ? "natural" : "",
+    why: affected[s.id] || (s.natural && !s.natural_ok ? [s.natural] : []),
     outOfDate: own.some((c) => c.outOfDate && c.status !== "none"),
     refs: s.new.map(toCapsule),
   };
 }
 
-const toStage = (g) => ({
+const toStage = (g, steps, affected) => ({
   id: g.id,
   name: g.name,
   intro: g.intro,
   premise: g.premise,
   leadIn: g.lead_in,
   estChapters: g.est_chapters,
-  rewritten: [],
-  needsCheck: false,
+  rewritten: g.unconfirmed,
+  needsCheck: steps.some((s) => s.stage_id === g.id && affected[s.id]),
+  by: g.name && !g.touched.includes("name") ? "ai" : "",
 });
 
-const toChapter = (c, i) => ({ id: c.id, no: c.no || i + 1, title: c.title, story: c.story, status: STATUS[c.status], stepIds: c.step_ids, outOfDate: c.out_of_date });
+export const toChapter = (c, i) => ({ id: c.id, no: c.no || i + 1, title: c.title, story: c.story, status: STATUS[c.status], stepIds: c.step_ids, outOfDate: c.out_of_date });
 
 function phaseOf({ run, steps, chapters, waiting }) {
   if (run?.kind === "push") return "pushing";
@@ -88,12 +94,13 @@ export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
   const run = toRun(job, chapters);
   const steps = route.steps.map((s) => toStep(s, { affected: route.affected, chapters, run }));
   const at = nodes.findIndex((n) => n.id === card.id);
-  const used = new Map(route.steps.flatMap((s) => [...s.uses, ...s.new]).filter((x) => ["entry", "person"].includes(refType(x.ref))).map((x) => [x.ref, x]));
+  const used = new Map([...route.added, ...route.steps.flatMap((s) => [...s.uses, ...s.new])].filter((x) => ["entry", "person"].includes(refType(x.ref))).map((x) => [x.ref, x]));
   return {
     run,
     steps,
     chapters,
-    stages: route.stages.map(toStage),
+    stages: route.stages.map((g) => toStage(g, route.steps, route.affected)),
+    draft: toDraft(route, job),
     cards: nodes.map((n) => ({ id: n.id, name: n.name, phase: n.id === card.id ? phaseOf({ run, steps, chapters }) : listPhase(n) })),
     card: {
       id: card.id,
@@ -103,15 +110,46 @@ export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
       settings: [...used.values()].map(toCapsule),
       prevId: nodes[at - 1]?.id || "",
       nextId: nodes[at + 1]?.id || "",
-      canPromote: false,
+      canPromote: !card.volume_id && !card.pending && !run && steps.length > 0,
       phase: phaseOf({ run, steps, chapters, waiting: route.issues.some((x) => !x.weak) }),
       origin: push.aims.opening,
     },
   };
 }
 
+// ---- 加一张阶段卡 ----
+
+// 展开成的草稿，或者正在展开、没展开成的那段梗概；都没有是 null。forStage 是写着这段梗概的那一张，还没存过是空
+function toDraft({ stages, drafts }, job) {
+  const tried = job?.kind === "expand" ? job : null;
+  if (tried?.state === "running") return { state: "expanding", premise: tried.detail.premise, forStage: tried.detail.stage_id, progress: 1 };
+  const home = drafts.stages[0]?.draft_of;
+  if (home) {
+    const own = drafts.stages.filter((g) => g.draft_of === home);
+    const stepsOf = (g) => drafts.steps.filter((s) => s.stage_id === g.id).map((s) => toStep(s, { chapters: [] }));
+    return { state: "draft", premise: stages.find((g) => g.id === home)?.premise || "", forStage: home, stages: own.map((g) => ({ id: g.id, name: g.name, intro: g.intro, estChapters: g.est_chapters || 1, steps: stepsOf(g) })) };
+  }
+  if (!tried || tried.state === "done") return null;
+  return { state: tried.state === "stopped" ? "idle" : "failed", premise: tried.detail.premise, forStage: tried.detail.stage_id, error: tried.error };
+}
+
 // ---- 看一章 ----
 
+// 动笔前的打算、查出的毛病、改了哪几处；作者手写的章没有
+function toProcess({ thought, rounds }, phase = null, interrupted = false) {
+  if (!phase && !thought && !rounds.length) return null;
+  const said = ({ quote, text }) => (quote ? `「${quote}」${text}` : text);
+  return {
+    phase,
+    interrupted,
+    thought: thought.split(/\n+/).filter(Boolean),
+    wrote: "",
+    found: rounds.flatMap((r) => r.problems.map(said)),
+    changed: rounds.flatMap((r) => r.edits.map(({ before, after }) => ({ before, after }))),
+  };
+}
+
+const DOING = { ...PHASE.write, updating: "checking" }; // 这一页上，更新设定也写成在检查
 // 正在写的这一章，正文用事件流里逐字来的那份；写之前、写之后用库里的
 export function toChapterDetail(chapter, material, job, live) {
   const writing = job?.kind === "write" && job.state === "running" && job.detail.chapter_id === chapter.id;
@@ -120,7 +158,7 @@ export function toChapterDetail(chapter, material, job, live) {
     chapterId: chapter.id,
     text: streaming ? live.text : chapter.body,
     interrupted: !writing && chapter.status === "partial",
-    process: writing ? { phase: PHASE.write[job.step] || "thinking", interrupted: false, thought: [], wrote: "", found: [], changed: [] } : null,
+    process: writing ? toProcess({ thought: job.detail.thought || "", rounds: [] }, DOING[job.step] || "thinking") : toProcess(material.work, null, chapter.status === "partial"),
     needs: material.needs,
     withheld: material.withheld,
     techniques: material.techniques.map((name) => ({ name, how: "" })),
@@ -128,15 +166,18 @@ export function toChapterDetail(chapter, material, job, live) {
   };
 }
 
-// 段落怎么分和 cardpage/model.js 的 paragraphs 一样：空行、换行都算
-export function replaceParagraph(body, index, before, value) {
-  const parts = [...body.matchAll(/[^\n]+/g)].filter((m) => m[0].trim());
-  const hit = parts[index];
-  if (!hit || hit[0].trim() !== before) throw new Error("这一段刚才在别处改过，请先看看现在的正文。你打的字还在。");
-  return body.slice(0, hit.index) + value + body.slice(hit.index + hit[0].length);
-}
-
 export const stepBody = (field, value) => {
   if (field === "result") return { done: value.ok, result: value.text, situation: value.extra, situation_good: value.tone ? value.tone === "good" : null };
   return { [{ resultText: "result", extraText: "situation" }[field] || field]: value };
 };
+
+// ---- 一卷 ----
+
+export const toVolume = (volume, toLine) => ({
+  ...volume,
+  lines: volume.lines.map(toLine),
+  cards: volume.cards.map((c) => {
+    const chapters = c.chapter_list.map(toChapter);
+    return { ...c, steps: c.steps.map((s) => toStep(s, { chapters })) };
+  }),
+});

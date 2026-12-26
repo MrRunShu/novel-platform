@@ -11,15 +11,16 @@ from novel_platform.storage import author_notes
 from novel_platform.storage.models import Form, FormSlot
 
 ASK, KEY, QUIET, ONCE = HOWS = ("ask", "key", "quiet", "once")
+HIS = "his"  # 他说过不要 AI 替他定这一格：只问，不替他填；开表单时不能这么写
 MODES = ("ask", "key", "auto")
-_MOST_ASKED = 2  # 问过这么多次还没答，就给候选；候选也给过了，就由 AI 填
+_MOST_ASKED = 2  # 他说了半句还不够填的，问过这么多次就给候选；候选也给过了，就由 AI 填
 _MANY_IDEAS = 3  # 一句话里有这么多别的想法，说明他正说在兴头上，先听
 
 
 class Part(BaseModel):
     """作者一句话里的一段。read 保证 slot、choice 都是真有的。"""
 
-    kind: Literal["answer", "change", "idea", "want", "theme", "no", "leave", "reject", "ask", "work", "off"]
+    kind: Literal["answer", "change", "idea", "want", "theme", "no", "leave", "reject", "his", "ask", "work", "off"]
     words: str  # 原话，一字不改
     sure: bool
     slot: str = ""
@@ -45,6 +46,7 @@ class Heard:
     asks: list[str] = field(default_factory=list)  # 他问 AI 的
     works: list[str] = field(default_factory=list)  # 他让 AI 去做的别的活
     left: list[str] = field(default_factory=list)  # 他说「随便、不知道」的那几格
+    returned: list[str] = field(default_factory=list)  # 他不要 AI 替他定、已经清空的那几格
     ideas: int = 0
     answered: bool = False  # 回应了正在问的那一格
 
@@ -82,7 +84,16 @@ def choices_shown(form: Form, slot: FormSlot) -> bool:
 
 
 def skipped_by_mode(form: Form, slot: FormSlot) -> bool:
+    if slot.how == HIS:
+        return slot.left_to_ai
     return form.mode == "auto" or (form.mode == "key" and slot.how == ASK)
+
+
+def hand_over(form: Form) -> None:
+    """后面全交给 AI。以前说过不要替他定的，这回也算数。"""
+    form.mode = "auto"
+    for slot in form.slots:
+        slot.left_to_ai = slot.left_to_ai or (slot.how == HIS and not slot.by)
 
 
 def _for_ai(form: Form, slot: FormSlot) -> bool:
@@ -90,7 +101,7 @@ def _for_ai(form: Form, slot: FormSlot) -> bool:
         slot.left_to_ai
         or slot.how == QUIET
         or skipped_by_mode(form, slot)
-        or (slot.how != ONCE and slot.asked >= _MOST_ASKED and choices_shown(form, slot))
+        or (slot.how not in (ONCE, HIS) and slot.asked >= _MOST_ASKED and choices_shown(form, slot))
     )
 
 
@@ -124,14 +135,11 @@ def next_move(form: Form, instead_of_asking: str = "") -> Move:
 
 
 def instead_of_asking(form: Form, heard: Heard) -> str:
-    """听完这一轮，不该接着问的时候该做什么；空是照常往下问。要在 apply 之后、往下走之前算。"""
+    """听完这一轮，不该接着问的时候该做什么；空是照常往下问。要在 apply 之后、往下走之前算。
+    他没有在答：聊别的、反问、没听懂，都不算问过一次，问题就摆在那里，不换个问法再问，更不替他填。"""
     if heard.answered:
         return ""
-    if heard.ideas >= _MANY_IDEAS:
-        return "listen"
-    slot = current(form)
-    only_asking_back = heard.asks and slot and choices_shown(form, slot)
-    return "wait" if heard.works or only_asking_back else ""
+    return "listen" if heard.ideas >= _MANY_IDEAS else "wait"
 
 
 # ---- 记 ----
@@ -148,8 +156,11 @@ def apply(form: Form, text: str, parts: list[Part], *, quoted: list[str] = ()) -
         elif part.kind in ("answer", "change"):
             heard.answered |= _take(slot, part, heard) and slot is here
         elif part.kind == "reject":
-            _refuse(slot)
+            refuse(slot)
             heard.answered |= slot is here
+        elif part.kind == "his":
+            give_back(slot)
+            heard.returned.append(slot.title)
         elif part.kind == "leave":
             _leave(form, slot, part, heard)
             heard.answered |= part.rest or slot is here
@@ -212,19 +223,27 @@ def _fill(slot: FormSlot, heard: Heard, *, value: str, words: str, by: str, choi
     slot.halves = []
 
 
-def _refuse(slot: FormSlot) -> None:
-    """眼前的候选全不要；已经填了的清空，旧的那个也不要。"""
+def give_back(slot: FormSlot) -> None:
+    """他不要 AI 替他定：清空，以后只问不填。候选留着给他挑。"""
+    slot.value = slot.words = slot.by = slot.choice = ""
+    slot.left_to_ai, slot.asked, slot.how = False, 0, HIS
+
+
+def refuse(slot: FormSlot) -> None:
+    """眼前的候选全不要；已经填了的清空，旧的那个也不要。AI 填的被他说不要，以后也只问不填。"""
     slot.candidates = [{**c, "dropped": True} for c in slot.candidates]
     if slot.by and all(c["text"] != slot.value for c in slot.candidates):
         slot.candidates = [*slot.candidates, {**new_candidates(slot, [(slot.value, "", "")])[0], "dropped": True}]
+    if slot.by == "ai":
+        slot.how = HIS
     slot.value = slot.words = slot.by = slot.choice = ""
-    slot.left_to_ai = False
+    slot.left_to_ai, slot.asked = False, 0  # 新想的他还没看过，重新算
 
 
 def _leave(form: Form, slot: FormSlot | None, part: Part, heard: Heard) -> None:
     """看过选项还说随便，就由 AI 填；还没看过选项的，马上给选项，不再开放地问一遍。"""
     if part.rest:
-        form.mode = "auto"
+        hand_over(form)
     elif slot:
         heard.left.append(slot.key)
         slot.asked = max(slot.asked, _MOST_ASKED)

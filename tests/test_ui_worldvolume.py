@@ -221,25 +221,6 @@ def test_missing_fields_block_and_duplicates_only_warn(show):
     assert card.count() == 1 and "已保存" in card.inner_text()
 
 
-def test_ai_draft_fills_the_form_without_creating(show):
-    s = show("world")
-    s.kind("势力与种族")
-    s.click(".wp-ph .ui-lk", "新建派系")
-    s.click(".wp-new .ui-seg__opt", "AI 起草")
-    s(".wp-new input").fill("替人守夜的一群人")
-    s.fail_next("模型没有回应")
-    s.click(".wp-new .ui-ai")
-    s(".wp-new .fm-warn").wait_for()
-    assert s(".wp-new input").input_value() == "替人守夜的一群人"
-    s.click(".wp-new .ui-ai")
-    s(".wp-aidr").wait_for()
-    assert s(".wp-new input").first.input_value() == "守夜人"
-    assert "请求 createEntry" not in s.log()
-    s.clean("AI 起草好了")
-    s.click(".wp-new .ui-b1")
-    s(".wp-fac.wp-opened .wp-facbtn", "守夜人").wait_for()  # 建好自动展开
-
-
 def test_secrets_are_an_ordinary_kind(show):
     """秘密与留白就是普通的一类：不分两种，也没有「待揭」「第几章揭开」。"""
     s = show("world")

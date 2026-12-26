@@ -65,7 +65,7 @@ export default {
         <template #none><div class="wt-none"><b>{{ TEMPLATES.notFound(shelf.at.q.trim()) }}</b><span>{{ BLUEPRINT.notFoundText(shelf.all.length, shelf.groups.length, locked) }}</span>
           <div><button type="button" class="ui-b2" @click="shelf.find('')">{{ BLUEPRINT.clearSearch }}</button>
             <template v-if="!main && !locked"><button type="button" class="ui-b2" @click="$emit('blank')">{{ TEMPLATES.blank }}</button>
-              <button type="button" class="ui-b2" data-needs="chat" @click="$emit('say', BLUEPRINT.wish(shelf.at.q.trim()))">{{ BLUEPRINT.tellAi }}</button></template></div></div></template>
+              <button type="button" class="ui-b2" @click="$emit('say', BLUEPRINT.wish(shelf.at.q.trim()))">{{ BLUEPRINT.tellAi }}</button></template></div></div></template>
         <aside class="wt-aside" :key="shown?.id" :aria-label="BLUEPRINT.intro" data-scroll>
           <TemplateIntro v-if="shown" :template="shown" :badge="badgeOf(shown)" :use-text="useText(shown)" :in-use="shown.id === main" :locked="locked"
                          @preview="$emit('preview', shown.id)" @use="$emit('use', shown)" @group="shelf.open" />

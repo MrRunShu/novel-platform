@@ -112,7 +112,7 @@ export default {
         </div>
       </template>
 
-      <div class="rt-field" data-needs="lines">
+      <div class="rt-field">
         <div class="rt-field__label"><span>{{ PANEL.line }}</span><span v-if="!readonly" class="rt-field__more">{{ PANEL.lineHint }}</span></div>
         <div class="rt-field__acts">
           <template v-if="readonly"><LineChip :line="lines.find((l) => l.id === step.lineId) || null" look="pill" on /></template>
@@ -132,7 +132,7 @@ export default {
 
       <div v-if="!readonly" class="rt-field">
         <div class="rt-field__label"><span>{{ PANEL.stage }}</span><span v-if="zone" class="rt-field__more ui-one">{{ zone.no }} {{ zone.name }}</span></div>
-        <div class="rt-field__acts" data-needs="stage">
+        <div class="rt-field__acts">
           <button type="button" class="ui-b2 ui-b2--s" :disabled="busy || firstInZone" @click="act('split-stage', { stepId: step.id })">{{ PANEL.split }}</button>
           <span v-if="firstInZone" class="rt-note">{{ PANEL.splitFirst }}</span>
         </div>

@@ -3,30 +3,39 @@
 _THEN = {
     "listen": "他正说在兴头上：告诉他你在听，还有要补的接着说。这一轮不要问问题。",
     "suggest": "程序在准备几个选项，马上出在下面。你不要问问题，也不要自己列选项。",
-    "done": "要问的都有了，不要再问。",
+    "done": "这一轮不要问问题。",
 }
 
 
 def brief(turn: dict) -> str:
+    """turn 是 said 的结果；另带 confirmed: True 就是他在确认卡上点了头。"""
     slots = {x["key"]: x for x in turn["slots"]}
     heard = turn["heard"]
-    lines = _catch(slots, heard)
+    lines = _catch(slots, heard, turn.get("confirmed", False))
     lines += [f"他问了：「{w}」。先用一两句答他，不确定就说不确定。" for w in heard["asks"]]
     lines += [f"他让你做：「{w}」。先把这件做好。" for w in heard["works"]]
     lines += [
         f"「{slots[k]['title']}」由你先定成「{slots[k]['value']}」：告诉他这是 AI 写的，随时能改。"
         for k in heard["by_ai"]
     ]
-    lines.append(_then(turn))
+    lines.append("这一轮不要问问题。" if heard["revised"] else _then(turn))
     return "## 这一轮要做的事（以最近一次为准）\n" + "\n".join(f"- {line}" for line in lines)
 
 
-def _catch(slots: dict, heard: dict) -> list[str]:
-    said = [n for n in heard["notes"] if n["origin"] in ("said", "unsorted")]
+def _catch(slots: dict, heard: dict, confirmed: bool) -> list[str]:
+    said = [n for n in heard["notes"] if n["origin"] == "said"]
     refused = [n["words"] for n in said if n["kind"] == "no"]
-    caught = [slots[k]["value"] for k in heard["filled"]] + heard["halves"]
+    answers = [slots[k] for k in heard["filled"] if not confirmed]
+    caught = [x["words"] or x["value"] for x in answers] + heard["halves"]
     caught += [n["words"] for n in said if n["kind"] != "no" and n["words"] not in caught]
-    lines = []
+    changed = [x for x in heard["revised"] if x["kind"] == "change"]
+    undone = heard["returned"] + [x["title"] for x in heard["revised"] if x["kind"] != "change"]
+    lines = ["他点头了，就按现在这样定。"] if confirmed else []
+    lines += [
+        f"他改了主意：「{x['title']}」换成「{x['value'] or x['words']}」。程序已经在照新的改，不用你动手。"
+        for x in changed
+    ]
+    lines += [f"「{title}」他不要这么定，已经清空，等他自己说。认下来，不催他。" for title in undone]
     if refused:
         lines.append(f"他不满意、不想要的：{_quoted(refused)}。用一句话认下，不辩解，也不要把他的话再说一遍。")
     if caught:

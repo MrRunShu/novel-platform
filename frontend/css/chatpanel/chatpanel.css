@@ -279,7 +279,7 @@ button.ch-it__name:hover { background: var(--ui-soft); }
 .ch .ch-ta:focus-visible { outline: none; }
 .ch-ta::placeholder, .ch-quiet::placeholder { color: var(--ui-muted); }
 .ch-send-row { display: flex; align-items: center; gap: 10px; }
-.ch-hint-text { flex: 1; min-width: 0; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-ink-2); overflow-wrap: anywhere; }
+.ch-hint-text { flex: 1; min-width: 0; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-ink-2); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .ch-hint-text--over { color: var(--ui-err-ink); }
 .ch-send { flex: none; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--ui-deep); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .ch .ch-send { color: #FFFFFF; }

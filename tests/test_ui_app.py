@@ -15,7 +15,6 @@ import uvicorn
 from conftest import FakeChat
 from fake_story import thought
 from test_old_books import _old_book as old_book
-from ui_kit import ui_site  # noqa: F401
 
 WAIT = 15000
 
@@ -56,8 +55,13 @@ class App:
         return (within or self.page).get_by_role("button", name=name, exact=exact)
 
     @property
-    def desk(self):
-        return self.page.locator(".app-desk")
+    def chat(self):
+        return self.page.locator(".ui-two__chat")
+
+    @property
+    def leaf(self):
+        """右边摊开着、等他动手的那一张卡。"""
+        return self.page.locator(".ch-leaf")
 
     def shot(self, name: str):
         self.page.wait_for_timeout(300 if ui_kit.SHOTS else 0)
@@ -83,27 +87,50 @@ class App:
         self.button("创建").click()
         self.page.wait_for_url("**/card/*")
 
-    def push(self, opening: str, ending: str) -> None:
-        self.button("开始推演", self.page.locator(".cp-next")).click()
-        self.desk.locator("textarea").nth(0).fill(opening)
-        self.desk.locator("textarea").nth(1).fill(ending)
-        self.desk.get_by_text("轻松").click()
-        self.button("开始推").click()
+    def push(self, opening: str = "", ending: str = "") -> None:
+        """在右边那张开推卡上填好、开始。"""
+        self.leaf.locator("textarea").first.wait_for()
+        if opening:
+            self.leaf.locator("textarea").nth(0).fill(opening)
+            self.leaf.locator("textarea").nth(1).fill(ending)
+            self.leaf.get_by_text("轻松").click()
+        self.press("开始推")
 
-    def answer_until(self, done) -> list[str]:
-        """右边问一个就点头一个选项，直到 done 出现。返回问过什么。"""
+    def say(self, text: str) -> None:
+        self.page.locator(".ch-ta").fill(text)
+        self.page.locator(".ch-send[aria-label=发送]").wait_for()  # AI 还在说上一句时不能发
+        self.page.locator(".ch-ta").press("Enter")
+
+    def press(self, name: str) -> None:
+        """点右边那张卡上的一个按钮，等它收走。"""
+        self.leaf.wait_for()
+        card = self.leaf.element_handle()
+        self.leaf.get_by_role("button", name=name, exact=True).click()
+        self.page.wait_for_function("(e) => !e.isConnected", arg=card)
+
+    def settle(self, done) -> list[str]:
+        """右边摆出一件就答一件（选头一个、都收下），直到 done 出现、也没有别的要答。返回答过什么。"""
         asked = []
-        option, title = self.desk.locator(".ch-opt"), self.desk.locator(".ch-leaf__title")
+        slip = self.page.locator(".ch-slip")
         for _ in range(60):
-            option.or_(done).first.wait_for()
-            if done.count():
+            self.leaf.or_(slip).or_(done).first.wait_for()
+            self.page.wait_for_timeout(300)  # 刚答完的那张正在收走，下一张还在路上
+            if slip.count():
+                slip.click()
+            if self.leaf.count():
+                asked.append(self.leaf.locator(".ch-leaf__title").first.inner_text())
+                card = self.leaf.element_handle()
+                if not self.leaf.locator(".ch-opt").count() and (own := self.leaf.get_by_label("自行填写")).count():
+                    own.fill("车队里谁说了算，谁就先挨饿")
+                self.leaf.locator(".ch-opt, .ui-b1").first.click()
+                self.page.wait_for_function("(e) => !e.isConnected", arg=card)
+            elif done.count():
                 return asked
-            asked.append(title.inner_text())
-            option.first.click()
-            self.page.wait_for_function(
-                "(t) => document.querySelector('.ch-leaf__title')?.innerText !== t", arg=asked[-1]
-            )
         raise AssertionError(asked)
+
+    def report(self, title: str):
+        """AI 干完一件大活留下的那份交代。"""
+        return self.chat.locator("[data-kind=report]").filter(has_text=title)
 
     def close(self):
         for page in self.pages:
@@ -121,7 +148,7 @@ def teller(monkeypatch):
 
 
 @pytest.fixture
-def start(ui_site, tmp_path, teller):  # noqa: F811
+def start(ui_site, tmp_path, teller):
     opened = []
 
     def go(width: int = 1600) -> App:
@@ -135,35 +162,187 @@ def start(ui_site, tmp_path, teller):  # noqa: F811
 
 
 class Gate:
-    """写章逐字出到一半停住，等放行。"""
+    """AI 在聊天里回一段长话，逐字出到一半停住，等放行。"""
+
+    TEXT = "".join(f"第{n}箱货送到了。" for n in range(1, 40))
 
     def __init__(self, monkeypatch, at: int = 60):
         self.reached, self.release = threading.Event(), threading.Event()
-        real = FakeChat._stream
+        real_reply, real_stream = fake_app.reply_for, FakeChat._stream
 
         def stream(model, messages, *args, **kwargs):
-            writing = fake_app.role_of(messages[0].content) == "plan_chapter_draft"
-            for n, chunk in enumerate(real(model, messages, *args, **kwargs)):
-                if writing and n == at and not self.release.is_set():
+            talking = fake_app.role_of(messages[0].content) == "chat_system"
+            for n, chunk in enumerate(real_stream(model, messages, *args, **kwargs)):
+                if talking and n == at and not self.release.is_set():
                     self.reached.set()
                     self.release.wait(20)
                 yield chunk
 
+        monkeypatch.setattr(
+            fake_app, "reply_for", lambda role, user: self.TEXT if role == "chat_system" else real_reply(role, user)
+        )
         monkeypatch.setattr(FakeChat, "_stream", stream)
 
 
 @pytest.mark.parametrize("width", sorted(ui_kit.SIZES))
-def test_a_book_from_nothing_to_its_first_chapter(start, teller, monkeypatch, width):
+def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
+    """作者全程只点页面、在右边说话：开书、主角、第一张卡、推演、分阶段、分章、写两章、收下变化、改一段、升级为卷、第二张卡、线库、撤销、退回。"""
     app = start(width)
+    page, desk = app.page, app.leaf
+    app.new_book("山里挖出一座城")
+    app.shot("流程_新书")
+
+    # 说一句就开书；问的时候说点别的，问题还摆着；有一题随便
+    app.say("我想写末日公路，跟着车队逃命")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    app.chat.locator(".ch-dots").wait_for(state="detached")
+    question = page.locator(".ch-leaf[data-card=question]")
+    question.or_(page.locator(".ch-leaf[data-card=template] .ch-opt")).first.wait_for()
+    page.wait_for_timeout(500)
+    if not question.count():  # 没认出他要哪种世界，先请他挑一份模板
+        app.press("不用模板，从零开始")
+        question.wait_for()
+    first = desk.locator(".ch-leaf__title").inner_text()
+    app.say("不要恐怖片，车队里要有个修车的老头")
+    page.locator(".ch-slip").filter(has_text=first).click()
+    app.press("跳过")
+    done = app.report("世界观和主角都定好了")
+    asked = app.settle(done)
+    assert "主角这样写，可以吗？" in asked
+    app.shot("流程_开完书")
+
+    # 第一张卡，推演停两次：他点停止，AI 停下来问
+    app.new_card("会说话的箱子", "阿吉接了送货的活，货是一只会说话的箱子")
+    teller.ends_at, teller.hold_on = 6, ("deduce_think", 2)
+    teller.odd[("deduce_think", 3)] = thought("桥断了", 走向不同=True)
+    bar = page.locator(".cp-next")
+    app.button("开始推演", bar).click()
+    app.push("欠着三天房钱", "把箱子送到塔顶")
+    assert teller.reached.wait(10)
+    app.shot("流程_正在推")
+    app.button("停止", bar).click()
+    teller.release.set()
+    app.button("继续推演", bar).click()
+    app.push()
+    desk.get_by_text("他怎么办？").wait_for()
+    app.shot("流程_等选")
+    app.say("他小时候是不是怕水")  # 聊别的，不算替他选
+    page.locator(".ch-slip").filter(has_text="他怎么办？").wait_for()
+    app.settle(app.report("推完了"))
+
+    # 改走向：换一条没选的，先看会连累谁，再接回去
+    app.button("往前看").click()
+    app.button("往前看").click()
+    page.wait_for_timeout(600)
+    page.get_by_role("button", name="第 1 步", exact=False).first.click()
+    page.locator(".rt-panel .rt-opt").nth(1).click()
+    page.get_by_text("接回以后，后面这几步会受影响：").wait_for()
+    page.locator(".rt-panel textarea").nth(1).fill("想更热闹一点")
+    page.locator(".rt-panel .ui-ai").click()
+    page.locator(".cp-form").wait_for(state="detached")
+    app.settle(app.report("改走向").or_(app.report("推完了").nth(1)))
+
+    # 推完自己归了阶段；拆成两张
+    app.button("收起剧情路线图").click()
+    tiles = page.locator(".cp-tile:not(.cp-tile--ghost)")
+    tiles.locator(".cp-tile__name").filter(has_not_text="未命名").wait_for()
+    assert tiles.count() == 1
+    tiles.first.click()
+    page.locator(".cp-step").nth(2).hover()
+    page.locator(".cp-step__split").nth(1).click()
+    tiles.nth(1).wait_for()
+    page.get_by_text("AI 重写 · 待确认").first.wait_for()  # 名字和介绍由 AI 重写，等他认
+    app.shot("流程_拆开阶段")
+    tiles.nth(1).click()
+    app.button("确认", page.locator(".cp-aside")).click()
+    page.locator(".cp-tile__tag").wait_for(state="detached")
+
+    # 分章，写第 1 章，看它是怎么写出来的；第 2 章从交代里点
+    app.button("规划章节", bar).click()
+    app.settle(app.report("分好章了"))
+    app.button("写第 1 章", bar).click()
+    app.button("写这一章", bar).click()
+    asked = app.settle(app.report("写好了第 1 章"))
+    assert any("新内容，收下吗" in x for x in asked)  # 写完带出来的变化、新出场的人
+    page.locator(".cp-process__line").click()
+    page.locator(".cp-process__sec[data-sec=changed]").wait_for()
+    app.shot("流程_写章过程")
+    app.button("写第 2 章", app.report("写好了第 1 章")).click()
+    app.settle(app.report("写好了第 2 章"))
+
+    # 交一条意见，只改那一段，看过改前改后再采用
+    para = page.locator(".cp-para").nth(1)
+    before = para.inner_text()
+    para.hover()
+    app.button("批注", para).click()
+    page.locator(".cp-notebox input").fill("写得再狼狈一点")
+    app.button("添加批注").click()
+    app.button("只改这 1 条").click()
+    desk.get_by_text("照意见改好了 1 段").wait_for()
+    app.shot("流程_改前改后")
+    assert para.inner_text() == before
+    app.press("采用")
+    page.wait_for_function("(t) => document.querySelectorAll('.cp-para')[1].innerText !== t", arg=before)
+
+    # 升级为卷，只问一件；第二张卡建在这一卷里
+    app.button("‹ 回到卡").click()
+    app.button("升级为卷").click()
+    app.press("升级")
+    desk.get_by_text("这一卷写到什么算完？").wait_for()
+    app.settle(app.report("升级为卷了"))
+    app.report("升级为卷了").get_by_role("button", name="查看 ›").click()
+    page.locator(".vp-text").first.wait_for()
+    app.shot("流程_卷纲")
+    app.button("＋ 新建故事卡").click()
+    page.locator(".fm-pop textarea").fill("塔里的人不认这只箱子")
+    page.locator(".fm-pop input").fill("塔里不收货")
+    app.button("创建").click()
+    page.locator(".cp-head__name").get_by_text("塔里不收货").wait_for()
+
+    # 线库：建一条线，到路线图上把一步归给它，再回来看
+    app.button("线库").first.click()
+    app.button("＋ 新建故事线").click()
+    page.locator(".lp-inline--top input").first.fill("箱子里是谁")
+    page.locator(".lp-inline--top textarea, .lp-inline--top input").nth(1).fill("弄清箱子里说话的是谁")
+    app.button("创建").click()
+    page.locator(".lp-name").get_by_text("箱子里是谁").wait_for()
+    page.locator(".side-row").filter(has_text="会说话的箱子").locator(".side-row__go").click()
+    page.get_by_role("button", name="第 1 步", exact=False).first.click()
+    page.locator(".rt-panel").get_by_text("箱子里是谁").click()
+    page.locator(".rt-panel [aria-pressed=true]").get_by_text("箱子里是谁").wait_for()
+    app.button("线库").first.click()
+    page.locator(".lp-row, [data-row]").filter(has_text="箱子里是谁").first.click()
+    page.locator(".lp-track, .lp-map").first.wait_for()
+    app.shot("流程_线库")
+
+    # 撤销一处；退回一句，那以后 AI 改的都还原，推演留着
+    app.say("改名：过江记")
+    changed = app.chat.locator("[data-kind=change]").last
+    page.locator(".side-book__name").get_by_text("过江记").wait_for()
+    app.button("撤销", changed).click()
+    page.locator(".side-book__name").get_by_text("山里挖出一座城").wait_for()
+    changed.get_by_text("已撤销").wait_for()
+    app.say("改名：渡口")
+    page.locator(".side-book__name").get_by_text("渡口").wait_for()
+    app.chat.locator(".ch-dots").wait_for(state="detached")
+    said = app.chat.locator("[data-kind=author]").last
+    said.hover()
+    app.button("更多操作", said).click()
+    app.button("退回到这里", said).click()
+    app.button("退回", page.locator("dialog")).click()
+    page.locator(".side-book__name").get_by_text("山里挖出一座城").wait_for()
+    page.wait_for_function("() => document.querySelector('.ch-ta').value === '改名：渡口'")  # 原话放回输入框
+
+
+def test_a_world_from_a_template_edited_blended_and_undone(start):
+    """用一份模板开书；改一条设定、建一个人物；融合一次再撤销，和没做过一样；设置里连一家、选模型；换书再回来。"""
+    app = start()
     page = app.page
     book = app.new_book("山里挖出一座城")
-
-    # 选模板，把停下来问的都答了
     page.get_by_text("使用", exact=True).first.click()
-    asked = app.answer_until(page.get_by_text("主模板", exact=True))
-    asked += app.answer_until(page.locator(".app:not(:has(.app-desk))"))
-    assert "整套世界观这样定，可以吗？" in asked and "主角这样写，可以吗？" in asked
-    app.shot("世界_选完模板")
+    asked = app.settle(app.report("世界观和主角都定好了"))
+    assert "主角这样写，可以吗？" in asked
+    page.get_by_text("主模板", exact=True).first.wait_for()
 
     # 改一条设定
     app.button("地点", exact=False).first.click()
@@ -207,56 +386,6 @@ def test_a_book_from_nothing_to_its_first_chapter(start, teller, monkeypatch, wi
     page.locator(".wt-done").wait_for(state="detached")
     assert page.evaluate(world) == before
 
-    # 建卡，推演：停一次、接着，问一次、答了
-    app.new_card("会说话的箱子", "阿吉接了送货的活，货是一只会说话的箱子")
-    app.shot("故事卡_空白")
-    teller.ends_at, teller.hold_on = 6, ("deduce_think", 2)
-    teller.odd[("deduce_think", 3)] = thought("桥断了", 走向不同=True)
-    app.push("欠着三天房钱", "把箱子送到塔顶")
-    assert teller.reached.wait(10)
-    app.button("停止", page.locator(".cp-next")).click()
-    teller.release.set()
-    app.button("从中断处继续").click()
-    app.desk.get_by_text("他怎么办？").wait_for()
-    page.wait_for_timeout(400)
-    app.shot("故事卡_等选")
-    app.desk.locator(".ch-opt").nth(1).click()
-    plan = app.button("规划章节")
-    plan.wait_for()
-    assert page.locator(".cp-head__progress").inner_text() == "6 步 · 未分章"
-
-    # 改走向：换一条没选的，先看会连累谁，再接回去
-    page.get_by_role("button", name="第 1 步", exact=False).first.click()
-    page.locator(".rt-panel .rt-opt").nth(1).click()
-    page.get_by_text("接回以后，后面这几步会受影响：").wait_for()
-    app.shot("故事卡_改走向")
-    page.locator(".rt-panel textarea").nth(1).fill("想更热闹一点")
-    page.locator(".rt-panel .ui-ai").click()
-    page.locator(".cp-form").wait_for(state="detached")
-    app.answer_until(plan)
-
-    # 分章，写第 1 章：看着它一个字一个字出来，停下，再接着写完
-    plan.click()
-    app.button("写第 1 章").click()
-    gate = Gate(monkeypatch)
-    app.button("写这一章").click()
-    assert gate.reached.wait(10)
-    page.locator(".cp-para").first.wait_for()
-    app.shot("故事卡_正在写")
-    app.button("停止", page.locator(".cp-next")).click()
-    gate.release.set()
-    app.button("继续生成").click()
-    page.locator(".cp-num--done.cp-num--cur").wait_for()
-    app.shot("故事卡_写完一章")
-
-    # 正文、总览
-    app.button("正文").first.click()
-    page.locator(".rp-p").first.wait_for()
-    app.shot("正文")
-    app.button("总览").first.click()
-    page.get_by_text("全书已写 1 章", exact=False).wait_for()
-    app.shot("总览")
-
     # 设置：填假密钥、选模型
     app.button("设置", exact=False).last.click()
     app.button("备用服务商").click()
@@ -268,7 +397,7 @@ def test_a_book_from_nothing_to_its_first_chapter(start, teller, monkeypatch, wi
     app.shot("设置_模型分配")
     page.get_by_role("button", name="默认模型").click()
     page.get_by_role("option", name="备用服务商 · 备用模型").click()
-    app.button("关闭").click()
+    app.button("关闭", page.locator("dialog")).click()
     page.locator(".side-ai__model").get_by_text("备用模型").wait_for()
 
     # 换到别的书，再回来
@@ -320,6 +449,50 @@ def test_two_windows_on_the_same_book_and_a_dropped_connection(start):
     assert here.locator(".app-lost").count() == 0
 
 
+def test_a_reply_survives_leaving_the_page_and_a_dropped_connection(start, monkeypatch):
+    """回到一半：换页、断网、再接上，一个字不漏也不重；打到一半的话跟着走；停止就停在那里。"""
+    app = start()
+    page = app.page
+    world = f"/n/{app.made['novel_id']}/world"
+    app.go(world)
+    gate = Gate(monkeypatch)
+    app.button("女骑士的悲剧", exact=False).click()
+    app.button("＋ 新对话").click()
+    app.say("货都送到了吗")
+    assert gate.reached.wait(10)
+    last = app.chat.locator("[data-kind=ai]").last
+    last.get_by_text("第1箱货送到了。", exact=False).wait_for()
+    page.locator(".ch-ta").fill("打到一半的话")
+    app.button("总览").first.click()
+    page.locator(".op-title").wait_for()
+    app.button("线库").first.click()
+    assert "第1箱货送到了。" in last.inner_text() and page.locator(".ch-ta").input_value() == "打到一半的话"
+
+    page.context.set_offline(True)
+    page.wait_for_timeout(300)
+    gate.release.set()
+    page.wait_for_timeout(1500)
+    page.context.set_offline(False)
+    page.wait_for_function(
+        "(text) => [...document.querySelectorAll('[data-kind=ai]')].at(-1).innerText.trim() === text", arg=gate.TEXT
+    )
+    app.button("发送").wait_for()
+    assert app.chat.locator("[data-kind=ai]").count() == 1 and page.locator(".ch-ta").input_value() == "打到一半的话"
+    app.problems = [p for p in app.problems if "ERR_INTERNET_DISCONNECTED" not in p]
+
+    gate.release.clear()
+    gate.reached.clear()
+    app.say("再说一遍")
+    assert gate.reached.wait(10)
+    page.wait_for_timeout(700)  # 停止钮刚出现时不认点击，免得双击发送误停
+    app.button("停止回复").click()
+    app.chat.get_by_text("已停止").wait_for()
+    gate.release.set()
+    said = app.chat.locator("[data-kind=ai]").last.inner_text()
+    page.wait_for_timeout(500)
+    assert 0 < len(said) < len(gate.TEXT) and app.chat.locator("[data-kind=ai]").last.inner_text() == said
+
+
 def test_what_changed_can_be_taken_back_and_what_is_deleted_is_gone(start):
     app = start()
     page, made = app.page, app.made
@@ -344,7 +517,7 @@ def test_what_changed_can_be_taken_back_and_what_is_deleted_is_gone(start):
     app.button("删除", page.locator(".cp-sheet__top")).click()
     page.get_by_text("删除后无法恢复。").wait_for()
     app.button("删除这一章").click()
-    page.locator(".cp-chapters__empty").wait_for()
+    page.locator(".cp-compose").wait_for()  # 一章不剩，又是一张空白卡
 
     def remove(name, action):
         row = page.locator(".side-row").filter(has_text=name)
@@ -440,6 +613,8 @@ def test_nothing_is_cut_off_or_overlapping(start, tmp_path):
         f"{plain}/read",
         f"{plain}/card/{made['route_card']}",
         f"{plain}/card/{made['past_card']}",
+        f"{plain}/lines",
+        f"{plain}/volume/{made['volume2']}",
     ]
     paths += [
         stress,
@@ -447,11 +622,13 @@ def test_nothing_is_cut_off_or_overlapping(start, tmp_path):
         f"{stress}/read",
         f"{stress}/card/{full['cards'][0]}",
         f"{stress}/card/{full['cards'][5]}",
+        f"{stress}/lines",
+        f"{stress}/volume/{full['volume']}",
     ]
     found = {}
     for path in paths:
         app.go(path)
-        app.page.locator(".sp-hero, .op-title, .wp-sheet, .rp-article, .cp-next").first.wait_for()
+        app.page.locator(".sp-hero, .op-title, .wp-sheet, .rp-article, .cp-next, .lp-scroll, .vp-foot").first.wait_for()
         app.page.wait_for_timeout(400)  # 出场的动画放完
         app.shot(
             "量一遍_"
@@ -462,11 +639,15 @@ def test_nothing_is_cut_off_or_overlapping(start, tmp_path):
                 "正文",
                 "推好的卡",
                 "写完的卡",
+                "线库",
+                "卷纲",
                 "满_总览",
                 "满_世界",
                 "满_正文",
                 "满_卡",
                 "满_写完的卡",
+                "满_线库",
+                "满_卷纲",
             ][paths.index(path)]
         )
         if bad := [x for x in app.scan() if "rp-no" not in x["el"]]:  # 大号章号的字框自带空白

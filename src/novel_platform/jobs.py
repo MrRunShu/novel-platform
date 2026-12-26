@@ -26,10 +26,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from novel_platform import stopping
-from novel_platform.errors import InvalidInput, NovelPlatformError
+from novel_platform.errors import Conflict, InvalidInput, NovelPlatformError
 from novel_platform.feed import Feed
 from novel_platform.stopping import Stopped
-from novel_platform.storage import activity, novels
+from novel_platform.storage import activity, changelog, novels
 from novel_platform.storage import jobs as store
 
 _WAIT_SECONDS = 15.0
@@ -133,6 +133,8 @@ class Jobs:
         self._books: dict[str, _Book] = {}
         self._alive: dict[str, Job] = {}  # 这个进程里有线程在跑的活
         self._closing = False
+        # 一件活做完时告诉谁 (书, 这件活)；返回的事等位放掉以后再做，没有是 None
+        self.on_done: Callable[[str, dict], Callable[[], None] | None] = lambda novel_id, row: None
 
     def _book(self, novel_id: str) -> _Book:
         novels.novel_dir(self.root, novel_id)  # 不存在的书在这里就报错，不留下东西
@@ -208,7 +210,7 @@ class Jobs:
         *,
         accept: Callable[[], None] | None = None,
     ) -> dict:
-        """占住 owner_id，在后台线程里跑 work(job)，马上返回这件活。已经有活占着就拒绝（InvalidInput，说清它在干什么）。
+        """占住 owner_id，在后台线程里跑 work(job)，马上返回这件活。已经有活占着就拒绝（Conflict，说清它在干什么）。
         accept 是开始前要写进业务表的，和占位同一个事务：没占到就不写，它抛异常就不开始。"""
         job, row = self._claim(novel_id, owner_id, kind, label, True, detail or {}, accept)
         self._launch(job, work)
@@ -223,7 +225,7 @@ class Jobs:
                 row = store.read(self.root, novel_id, job_id)
                 question = row and row["detail"].get("question")
                 if not question or question["id"] != question_id:
-                    raise InvalidInput(_ANSWERED)
+                    raise Conflict(_ANSWERED)
                 accept()
                 return self._leave_waiting(novel_id, job_id, store.RUNNING)
 
@@ -236,14 +238,16 @@ class Jobs:
 
     def _launch(self, job: Job, work: Work) -> None:
         entered = threading.Event()
-        # 空的上下文：这件活的写入不算在发起它的那句话头上；要算的由 work 自己声明
-        run = contextvars.Context().run
-        threading.Thread(target=run, args=(self._run, job, work, entered), daemon=True, name=f"job-{job.id}").start()
+        # 空的上下文，只带上作者那句话：聊天里开始的活跟着那句话退回；自己开了改动的（推演）不算在内
+        now = changelog.current()
+        turn = now if now and now.kind == changelog.TURN else None
+        args = (self._run, job, work, entered, turn)
+        threading.Thread(target=contextvars.Context().run, args=args, daemon=True, name=f"job-{job.id}").start()
         entered.wait()  # 返回时这件活已经算「在跑」：这本书从此刻起不让退回
 
-    def _run(self, job: Job, work: Work, entered: threading.Event) -> None:
-        end = {"state": store.DONE}
-        with activity.working(job.novel_id):
+    def _run(self, job: Job, work: Work, entered: threading.Event, turn: changelog.Change | None) -> None:
+        end, then = {"state": store.DONE}, None
+        with activity.working(job.novel_id), changelog.scope(turn):
             entered.set()
             try:
                 with stopping.stop_on(job.stopping):
@@ -251,6 +255,8 @@ class Jobs:
                 if ask is not None:
                     question = {**ask.question, "id": uuid.uuid4().hex, "place": ask.place}
                     end = {"state": store.WAITING, "detail": {"question": question}}
+                else:
+                    then = self._tell(job)
             except Stopped:
                 end = {"state": store.INTERRUPTED if self._closing else store.STOPPED}
             except Exception as exc:
@@ -259,6 +265,19 @@ class Jobs:
                 end = {"state": store.FAILED, "error": error}
             finally:
                 self._end(job, **end)
+        if then and not self._closing:
+            try:
+                then()
+            except Exception:
+                _log.warning("%s做完了，没接着往下做", job.label, exc_info=True)
+
+    def _tell(self, job: Job) -> Callable[[], None] | None:
+        """在报「做完了」之前告诉 on_done：页面收到事件时，它写下的交代已经在了。它出错不算这件活没做成。"""
+        try:
+            return self.on_done(job.novel_id, store.read(self.root, job.novel_id, job.id))
+        except Exception:
+            _log.warning("%s做完了，交代没写成", job.label, exc_info=True)
+            return None
 
     def _end(self, job: Job, state: str, **fields) -> None:
         with job.book.lock:
@@ -307,7 +326,7 @@ class Jobs:
     def _refuse_if_busy(self, novel_id: str, owner_id: str) -> None:
         row = store.holder(self.root, novel_id, owner_id)
         if row is not None:
-            raise InvalidInput(busy_message(row))
+            raise Conflict(busy_message(row))
 
     # ---- 停止 ----
 
@@ -329,7 +348,7 @@ class Jobs:
         jobs = [job for job in self._running(novel_id) if owner_id in (None, job.owner_id)]
         stuck = self._stop_all(jobs)
         if stuck:
-            raise InvalidInput(f"正在{stuck[0].label}，{_STILL_RUNNING}")
+            raise Conflict(f"正在{stuck[0].label}，{_STILL_RUNNING}")
 
     def _stop_all(self, jobs: list[Job]) -> list[Job]:
         """叫停这几件并等它们收尾，返回到时间还没停下的。"""
@@ -347,6 +366,12 @@ class Jobs:
     def dismiss(self, novel_id: str, job_id: str) -> None:
         """作者看过这件活的结果、不要它了：把记录拿掉。还占着位的不动（要先停）；不认识的什么都不做。"""
         self._gone(self._book(novel_id), store.remove(self.root, novel_id, job_id, finished_only=True))
+
+    def put_result(self, novel_id: str, job_id: str, result: dict) -> None:
+        """作者处理掉了一件做完的活的一部分结果：留下的换成 result。"""
+        row = store.change(self.root, novel_id, job_id, store.DONE, detail={"result": result})
+        if row is not None:
+            self._book(novel_id).feed.publish("job", row)
 
     def _gone(self, book: _Book, row: dict | None) -> None:
         if row is not None:

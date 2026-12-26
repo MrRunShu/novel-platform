@@ -5,50 +5,27 @@
 """
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from pathlib import Path
 
 from sqlalchemy.orm import Session
 
 from novel_platform.deduce.next_action import Progress, Stretch
-from novel_platform.skills import library, retrieve
+from novel_platform.planning import volume_text
+from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, joined, open_lines, section, world
 from novel_platform.storage import (
-    author_notes,
     cardstore,
     deduction,
-    kinds,
     lines,
-    novels,
     route,
     seeds,
     setting_edit,
-    setting_view,
     timeline,
-    volumes,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.setting_view import Settings
-from novel_platform.storage.timeline import Moment, Timeline
+from novel_platform.storage.timeline import Timeline
 
 READER = "读者"
-_WHOLE_KINDS = (kinds.PREMISE, kinds.LAW)  # 这两类每次都给全文，别的只给名单
 _IN_HAND = (fields.ABILITY, fields.STATE, fields.RESOURCE)
-_MAIN_TIERS = ("主角", "主要人物")
 _RECENT = 2  # 最近几步用到的设定给全文
-_TIPS = 3  # 每次最多带几份写作技巧
-_CARDS_TOLD = 12  # 前面的卡最多讲这么多张
-_VOLUME_SAYS = {
-    "premise": "讲什么", "ending": "写到什么算完", "pull": "读者盼着看什么在变", "pressure": "什么在挡、怎么越来越难",
-    "shape": "走势",
-}  # fmt: skip
-
-
-def section(title: str, body: str) -> str:
-    return f"## {title}\n{body}" if body else ""
-
-
-def joined(*parts: str) -> str:
-    return "\n\n".join(filter(None, parts))
 
 
 def step_text(step: dict) -> str:
@@ -66,55 +43,10 @@ def numbered(step: dict) -> str:
     return f"第 {step['n']} 步｜{step_text(step)}"
 
 
-@dataclass(frozen=True)
-class World:
-    """一本书到某个时候为止、写成文字的底子。"""
-
-    settings: Settings
-    text: str
-
-
-def open_lines(listed: list[dict], proposed: list[str] = ()) -> str:
-    """还没完的故事线。listed 是 lines.list_lines 的结果，proposed 是这次提出来、还没点头的。"""
-    found = [x for x in listed if (x["state"] == "" and x["open"]) or x["id"] in proposed]
-    return section("还没完的故事线", "\n".join(f"- {x['name']}：{x['role']}" for x in found))
-
-
-def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = frozenset()) -> World:
-    """before 是排在前面的卡；born 是这张卡自己带出来的设定，不放进这里：它们一步步冒出来，放进来开头就不是每次都一样了。"""
-    settings = setting_view.read(s, setting_view.PLAN, moment)
-    whole = [x["ref"] for x in settings.entries if x["kind_id"] in _WHOLE_KINDS] + [x["ref"] for x in settings.systems]
-    people = [x["ref"] for x in settings.people if x["tier"] in _MAIN_TIERS]
-    shown = {*whole, *people, *born}
-    roster = [f"- {x['name']}（{x['kind']}）：{x['line']}" for x in settings.roster() if x["ref"] not in shown]
-    cards = deduction.earlier_cards(s, before[-_CARDS_TOLD:])
-    text = joined(
-        section("作者不想要的", "\n".join(f"- {x.rule or x.words}" for x in author_notes.alive(s, author_notes.NO))),
-        section("世界的规矩", settings.text([x for x in whole if x not in born])),
-        section("主要人物（故事卡开头时的样子）", settings.text([x for x in people if x not in born])),
-        section("别的人和设定，只列名单", "\n".join(roster)),
-        section("前面的故事卡", "\n".join(f"- {c['name']}：{c['story']} 停在：{c['endpoint']}" for c in cards)),
-    )
-    return World(settings, text)
-
-
-def volume_text(s: Session, volume_id: str | None) -> str:
-    if volume_id is None:
-        return ""
-    cells = volumes.read(s, volume_id)["cells"]
-    return "\n".join(f"{title}：{cells[key]['text']}" for key, title in _VOLUME_SAYS.items() if cells[key]["text"])
-
-
 _PACE_MEANS = {
     "轻松": "麻烦来得缓，多半靠巧劲或闹笑话过去，输了也不伤筋动骨",
     "紧张": "一件逼着一件，不给他喘气，每过一关都要付出点什么",
 }
-
-
-def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:
-    """搜写作技巧。没启用、没搜到是空串，照常往下干。"""
-    tags = novels.get_meta(root, novel_id)["tags"]
-    return library.render(retrieve.find(retrieve.make_query(task, tags=tags, fields=list(said)))[:_TIPS])
 
 
 class Material:
@@ -127,7 +59,7 @@ class Material:
         before = Timeline(s).approved_before(card_id)
         self._world = world(s, timeline.before_card(card_id), before=before, born=born)
         self.aims = deduction.aims(s, card_id)
-        volume = volume_text(s, cardstore.card_row(s, card_id).volume_id)
+        volume = volume_text.for_cards(s, cardstore.card_row(s, card_id).volume_id)
         self.fixed = joined(self._world.text, section("这一卷", volume), section("这张故事卡", self._card()))
         self.lines = {x["name"]: x["id"] for x in listed if x["state"] in ("", lines.PENDING)}
         self.names = self._name_things()
@@ -217,7 +149,7 @@ class Material:
         if ref in self._born:
             return False
         found = self._world.settings.full([ref])
-        return bool(found) and (found[0].get("tier") in _MAIN_TIERS or found[0].get("kind_id") in _WHOLE_KINDS)
+        return bool(found) and (found[0].get("tier") in MAIN_TIERS or found[0].get("kind_id") in WHOLE_KINDS)
 
     def story(self, *, upto: int | None = None) -> str:
         """开头，加上到第 upto 步为止的步（不给就是正在推的这一步之前）。要接回去的，后面定好的步也给。"""
@@ -236,7 +168,7 @@ class Material:
         """第 after 步以后（不给就是正在推的这一步之前）的此刻。"""
         after = self.n - 1 if after is None else after
         new = [x for x in self._world.settings.roster() if x["ref"] in self._born]
-        rules = [x["ref"] for x in self._world.settings.entries if x["kind_id"] in _WHOLE_KINDS]
+        rules = [x["ref"] for x in self._world.settings.entries if x["kind_id"] in WHOLE_KINDS]
         told = [f"- {x['name']}（{x['kind']}）：{x['line']}" for x in new if x["ref"] not in rules]
         return joined(
             self._open_lines,
@@ -246,13 +178,13 @@ class Material:
         )
 
     def guidance(self) -> str:
-        """只给推演的：没收的伏笔、作者中途的话、为什么推这一段。"""
+        """只给推演的：没收的伏笔、作者中途的话、推这一段时要照着什么。"""
         s = self._stretch or Stretch(stage_id="", room=0)
         return joined(
             section("还没收的伏笔", "\n".join(f"- {code} {x['what']}" for code, x in self.seeds.items())),
             section("作者不要的东西，别再提", "、".join(self.refused)),
             section("作者中途说的话，照着做", "\n".join(f"- 推到第 {x['n']} 步时说：{x['text']}" for x in self._said)),
-            section("为什么重推这一段", s.guide),
+            section("推这一段时要照着的", s.guide),
             section(
                 "这一段原来是这样，已经不要了；还是同一个人、同一样东西、同一件事的，沿用原来的叫法", "\n".join(s.old)
             ),

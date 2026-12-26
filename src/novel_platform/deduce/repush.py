@@ -21,8 +21,16 @@ _BLANK = {
 def onward(s: Session, card_id: str, steps: int | None = None, *, half: bool = False) -> Stretch:
     """接着最后一步往终点推。half 是最后一步还没有结果，从它接着。"""
     found = route.read(s, card_id)
-    stage_id = found.stages[-1]["id"] if found.stages else route.add_stage(s, card_id, {}, AI)
-    stretch = Stretch(stage_id=stage_id, room=0)
+    last = found.stages[-1] if found.stages else None
+    used = last and found.steps_in(last["id"])
+    guide = ""
+    if last and not used:  # 作者先写了梗概、还没有步的那一张
+        guide = f"作者想让这一段讲：{last['intro'] or last['premise']}" if last["intro"] or last["premise"] else ""
+    if last is None or (used and last["name"] and not half):  # 归过阶段的不往里加，推完再一起归
+        stage_id = route.add_stage(s, card_id, {}, AI)
+    else:
+        stage_id = last["id"]
+    stretch = Stretch(stage_id=stage_id, room=0, guide=guide)
     reach(stretch, found, steps, half=half)
     return stretch
 
@@ -66,6 +74,9 @@ def after(found: Route, step_id: str, rejoin_id: str, guide: str) -> Stretch:
 def mend(s: Session, p: Progress, found: Route) -> None:
     """停着的时候作者可能动过图：正在推的那一步没了就重新想；要接回的那一步没了，改接它后面的，后面也没有了就往终点推。"""
     there = {x["id"]: x for x in found.steps}
+    if p.unregistered:
+        p.unregistered = [x for x in p.unregistered if x in there]
+        p.step_id = p.unregistered[0] if p.unregistered else ""
     if p.step_id not in there:
         p.next_step()
     elif waits_for_choice(there[p.step_id]):

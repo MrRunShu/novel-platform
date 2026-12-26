@@ -165,7 +165,7 @@ export default {
           </div>
         </span>
         <slot name="actions" />
-        <div v-if="barOn" class="rt-picked" data-needs="lines" role="toolbar" :aria-label="PICKED.count(picked.length)">
+        <div v-if="barOn" class="rt-picked" role="toolbar" :aria-label="PICKED.count(picked.length)">
           <span class="ui-pm">{{ PICKED.count(picked.length) }}</span><span class="rt-picked__hint">{{ PICKED.more }}</span>
           <span class="ui-popwrap">
             <button type="button" class="ui-b2 ui-b2--s" :aria-expanded="menu" @click="menu = !menu; legend = false">{{ PICKED.assign }}</button>

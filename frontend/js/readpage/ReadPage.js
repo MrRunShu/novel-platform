@@ -9,6 +9,7 @@ import { useChapterText } from "./useChapterText.js";
 
 const FONT = [16, 18, 21]; // 正文字号三档
 const SIZE_MARK = [14, 17, 21]; // 三个「字」按钮自己的大小
+const FOUND_MS = 2500;
 
 // 正文页的主区：只用来读，一次一章。不含侧栏；夜间时外面的侧栏由页面自己加 ui-night。
 // 读到哪（place）、字号（size：0｜1｜2）、夜间（night）都由外面存。place 指的章没了会回到开头，不改外面存的值，翻一页才改。
@@ -27,8 +28,10 @@ export default {
     loadPeople: { type: Function, required: true }, // (章的 id) => Promise<人和他有的项>，见 ChangeNote
     recordChange: { type: Function, required: true }, // (变化) => Promise<{ change_id }>
     undoChange: { type: Function, required: true }, // (change_id) => Promise
+    rev: { type: Number, default: 0 }, // 书变过几次：变了就把正在看的这一章重取一遍
+    quote: { type: String, default: "" }, // 要停在哪一句；停好了发 sought
   },
-  emits: ["update:place", "update:size", "update:night", "go", "retry"], // go 带引用：chapter:id｜card:id 去故事卡页写它，person:id 看人物；一本空书是 page:overview
+  emits: ["update:place", "update:size", "update:night", "go", "retry", "sought"], // go 带引用：chapter:id｜card:id 去故事卡页写它，person:id 看人物；一本空书是 page:overview
   setup(props, { emit }) {
     const main = ref(null);
     const scroller = ref(null);
@@ -44,8 +47,21 @@ export default {
     const next = computed(() => pages.value[at.value + 1] || null);
     const written = computed(() => pages.value.some((p) => p.kind === "chapter"));
     const chapterId = (p) => (p?.kind === "chapter" ? p.chapter.id : "");
-    const { state: body, retry: reload } = useChapterText(props.loadChapter, () => ({ id: chapterId(page.value), nextId: chapterId(next.value) }));
+    const { state: body, retry: reload, refresh } = useChapterText(props.loadChapter, () => ({ id: chapterId(page.value), nextId: chapterId(next.value) }));
     const paras = computed(() => paragraphs(body.text || ""));
+    watch(() => props.rev, refresh);
+    // 从变化记录、交代里点过来：停在那一句所在的一段，亮一下
+    watch([() => props.quote, paras], async ([quote]) => {
+      const hit = quote && paras.value.find((p) => p.text.includes(quote.trim()));
+      if (!hit) return quote && paras.value.length && emit("sought"); // 原文后来改掉了
+      await nextTick();
+      await nextTick(); // 换章时先滚回开头，这里要在它后面
+      const el = article.value?.querySelector(`[data-offset="${hit.offset}"]`);
+      el?.scrollIntoView({ block: "center" });
+      el?.classList.add("rp-p--found");
+      setTimeout(() => el?.classList.remove("rp-p--found"), FOUND_MS);
+      emit("sought");
+    }, { immediate: true, flush: "post" });
     const missing = computed(() => missingRanges(pages.value));
     const unfinished = computed(() => pages.value.some((p) => p.kind === "gap"));
     // 换到另一张故事卡，或者只有卡里的章号时，标题前加卡名

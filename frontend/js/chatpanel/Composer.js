@@ -94,7 +94,7 @@ export default {
       <div v-if="error" class="ch-fail" role="alert">{{ error }}</div>
       <div class="ch-send-row">
         <button v-if="context.handoff" type="button" class="ui-ai" :disabled="!!blocked || context.handoff.disabled" :title="blocked || context.handoff.hint" @click="$emit('handoff')">{{ COMPOSER.handoff }}</button>
-        <span class="ch-hint-text" :class="{ 'ch-hint-text--over': over > 0 }">{{ hint }}</span>
+        <span class="ch-hint-text" :class="{ 'ch-hint-text--over': over > 0 }" :title="hint">{{ hint }}</span>
         <button v-if="replying" type="button" class="ch-send" :disabled="stopping" :title="COMPOSER.stop" :aria-label="COMPOSER.stop" @click="stop">
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="2" y="2" width="10" height="10" rx="2" fill="currentColor" /></svg></button>
         <button v-else type="button" class="ch-send" :disabled="!canSend" :title="COMPOSER.send" :aria-label="COMPOSER.send" @click="submit">

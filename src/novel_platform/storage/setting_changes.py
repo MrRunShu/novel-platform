@@ -23,7 +23,7 @@ from novel_platform.storage.timeline import Timeline
 OPENING, UNSET = "opening", "unset"
 _IN_CHAPTER = "chapter"
 NOW = "now"  # 小规则和人物的一项只有这一栏：现在怎么样
-BORN = "born"  # 没有内容的变化：从哪一章起才有这条设定、这条小规则、这个人
+BORN = fields.BORN
 OWNER_COLUMNS = {fields.ENTRY: "entry_id", fields.RULE: "rule_id", fields.PERSON: "person_id", fields.ITEM: "item_id"}
 
 
@@ -227,6 +227,7 @@ def add(
 def edit(s: Session, change_id: str, changed: dict) -> None:
     """作者改一次变化；能改的是 place、why、quote、span 和 add 的 content，没给的不动。待确认的改了就算收下。"""
     change = _row(s, change_id)
+    change.auto = False
     owner = fields.target(s, owner_ref(change))
     if content := {k: v for k, v in changed.items() if k not in ("place", "why", "quote", "span")}:
         _set_content(s, change, owner, content)
@@ -249,8 +250,8 @@ def _fill(s: Session, change: SettingChange, owner, changed: dict) -> None:
     s.flush()
 
 
-def in_same_chapter(s: Session, change_id: str) -> tuple[bool, list[SettingChange]]:
-    """同一样东西的同一栏，这一章还记过别的吗：(有没有内容一模一样的, 已经点过头的那几次)。"""
+def in_same_chapter(s: Session, change_id: str) -> tuple[list[SettingChange], list[SettingChange]]:
+    """同一样东西的同一栏，这一章还记过别的吗：(内容一模一样的, 已经点过头的那几次)。"""
     change = _row(s, change_id)
     owner = getattr(SettingChange, next(c for c in OWNER_COLUMNS.values() if getattr(change, c)))
     others = select(SettingChange).where(
@@ -261,7 +262,7 @@ def in_same_chapter(s: Session, change_id: str) -> tuple[bool, list[SettingChang
     )
     rows = list(s.scalars(others.order_by(SettingChange.created)))
     mine = _content(change)
-    return any(_content(x) == mine for x in rows), [x for x in rows if not x.state]
+    return [x for x in rows if _content(x) == mine], [x for x in rows if not x.state]
 
 
 def _content(change: SettingChange) -> list:

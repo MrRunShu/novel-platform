@@ -4,7 +4,7 @@ import { reasonOf } from "../ui/useTask.js";
 const KEEP = 8; // 记着最近翻过的几章，来回翻不用重读
 
 // 按章取正文：现在这一章马上取，下一章提前取好。load(章的 id) => Promise<正文>。
-// wanted() 给 { id, nextId }。返回的 state：{ text: 正文 | null（还没到）, error }。翻得快时先发后到的旧结果不会盖住新的。
+// wanted() 给 { id, nextId }。refresh() 是书变了重取一遍。返回的 state：{ text: 正文 | null（还没到）, error }。翻得快时先发后到的旧结果不会盖住新的。
 export function useChapterText(load, wanted) {
   const texts = new Map(); // id → Promise<正文>
   const state = reactive({ text: null, error: "" });
@@ -32,7 +32,16 @@ export function useChapterText(load, wanted) {
       if (mine === turn) state.error = reasonOf(e);
     }
   }
+  // 书在别处变了：记着的都作废，现在这一章悄悄换成新的，不闪「正在读取」
+  async function refresh() {
+    texts.clear();
+    const { id } = wanted();
+    const mine = ++turn;
+    if (!id) return;
+    const text = await fetchText(id).catch(() => null); // 没读到就留着原来的，下次再说
+    if (mine === turn && text !== null) Object.assign(state, { text, error: "" });
+  }
   watch(() => wanted().id, show, { immediate: true });
   onBeforeUnmount(() => turn++);
-  return { state, retry: show };
+  return { state, retry: show, refresh };
 }

@@ -35,6 +35,8 @@
 .rp-title { margin: 0; font-size: 40px; line-height: 1.35; font-weight: 600; letter-spacing: 0.04em; overflow-wrap: anywhere; }
 .rp-bar { width: 48px; height: 2px; margin: 28px 0 44px; background: currentColor; }
 .rp-p { margin: 0 0 0.7em; line-height: 2; text-indent: 2em; text-align: justify; overflow-wrap: anywhere; }
+.rp-p--found { border-radius: 8px; animation: rp-found 2.5s ease-out; }
+@keyframes rp-found { 0%, 60% { background: var(--ui-flash); } 100% { background: transparent; } }
 .rp-p::selection { background: var(--ui-light-green); }
 .ui-night .rp-p::selection { background: #35493D; }
 .rp-note { margin: 0; font-family: var(--ui-font); font-size: 13px; line-height: 1.7; color: var(--ui-muted); }

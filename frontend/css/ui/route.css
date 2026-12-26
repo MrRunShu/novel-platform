@@ -19,11 +19,12 @@
 .rt-mini--dense .rt-mini__dot i { width: 6px; height: 6px; box-shadow: 0 0 0 1px var(--ui-surface); }
 
 /* 摊开 */
-.rt-card { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; }
+/* 标题行的小窗可以比这张卡高：不在这里裁，只裁下面的图；z-index 让它盖在底条上面 */
+.rt-card { position: relative; z-index: 1; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; }
 .rt-head { position: relative; flex: none; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 6px 0 22px; }
 @container (max-width: 900px) { .rt-head__meta { display: none; } }
-.rt-body { flex: 1; min-height: 0; display: flex; }
-.rt-legend-btn { height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid #DAD6CB; background: var(--ui-surface); font-size: var(--ui-fs-13); color: var(--ui-muted); cursor: pointer; }
+.rt-body { flex: 1; min-height: 0; display: flex; overflow: hidden; border-radius: 0 0 var(--ui-r-card) var(--ui-r-card); }
+.rt-legend-btn { flex: none; white-space: nowrap; height: 28px; padding: 0 12px; border-radius: 999px; border: 1px solid #DAD6CB; background: var(--ui-surface); font-size: var(--ui-fs-13); color: var(--ui-muted); cursor: pointer; }
 .rt-card .rt-legend-btn { color: var(--ui-muted); font-size: var(--ui-fs-13); }
 .rt-card .rt-legend-btn:hover, .rt-card .rt-legend-btn--on { border-color: var(--ui-deep); color: var(--ui-deep); }
 .rt-legend { left: 0; top: 36px; z-index: 59; width: 470px; padding: 14px 18px 16px; border-radius: 16px; box-shadow: 0 10px 32px rgba(31, 42, 36, 0.18); font-size: var(--ui-fs-13); line-height: 20px; color: var(--ui-ink-2); white-space: normal; }

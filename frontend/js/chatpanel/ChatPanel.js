@@ -13,7 +13,7 @@ import SessionSwitcher from "./SessionSwitcher.js";
 //
 // actions（都返回 Promise；抛错时原因显示在按下的那个地方，resolve 时外面的数据应该已经是新的）：
 //   send(文字)            收下了就 resolve，不等回复完
-//   row(row, 动作)        记录里一行上的事：undo retry go next rewind fork request
+//   row(row, 动作)        记录里一行上的事：undo retry go next rewind fork
 //   card(card, 回答)      待处理的一张卡；回答的形状见 cards.js
 //   searchSessions renameSession removeSession
 export default {
@@ -64,7 +64,7 @@ export default {
 
     const blocked = computed(() => {
       if (props.job) return COMPOSER.blockedByJob;
-      if (props.cards.length) return COMPOSER.blockedByCard;
+      if (props.cards.some((c) => !["issue", "tip"].includes(c.kind))) return COMPOSER.blockedByCard; // 问题和建议不解决也能往下做
       return props.reply ? COMPOSER.blockedByReply : "";
     });
     return { composerBox, foldTick, target, pinned, rewinding, rewound, blocked, PANEL, REWIND };

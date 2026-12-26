@@ -2,9 +2,8 @@
 
 import builders
 import pytest
-from conftest import make_service
+from conftest import chat_tools, make_service
 
-from novel_platform.chat.tools import build_tools
 from novel_platform.storage import abilities, changes, kinds, novels, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
 
@@ -13,7 +12,7 @@ class Chat:
     def __init__(self, root):
         self.svc, _ = make_service(root, [])
         self.root, self.nid = self.svc.root, builders.book(root)
-        self.tools = {t.name: t.func for t in build_tools(self.svc.chat._tool_context(self.nid, "world"))}
+        self.tools = {name: t.func for name, t in chat_tools(self.svc, self.nid).items()}
 
     def do(self, tool, /, **args):
         """调一次，返回 (事件名, 事件数据)；没做成就让测试失败。"""
@@ -69,7 +68,9 @@ def test_what_ai_proposed_earlier_is_not_taken_along_silently(chat):
 
 
 def test_the_book_is_his_too(chat):
-    text, [event] = chat.tools["set_book"](title="夜班", genre="悬疑")
+    text, [event] = chat.tools["save_setting"](
+        target="书", cells={"title": "夜班", "genre": "悬疑"}, summary="改了书名"
+    )
     [change] = changes.read_changes(chat.root, chat.nid)
     assert (change["who"], change["change_id"]) == ("user", event["data"]["change_id"])
     changes.undo(chat.root, chat.nid, change["change_id"])
@@ -131,9 +132,8 @@ def test_items_of_every_column(chat):
 
 
 def test_a_kind_can_be_added_and_unknown_ones_are_listed(chat):
-    assert "add_kind" in chat.fails("save_setting", target="歌谣", cells={"name": "摇篮曲"})
-    _, events = chat.tools["add_kind"](name="歌谣", purpose="唱的")
-    assert events[0]["event"] == "changed"
+    assert "加新种类" in chat.fails("save_setting", target="歌谣", cells={"name": "摇篮曲"})
+    chat.do("save_setting", target="种类", cells={"name": "歌谣", "purpose": "唱的"})
     chat.do("save_setting", target="歌谣", cells={"name": "摇篮曲"})
     assert [e["name"] for e in chat.view().entries] == ["摇篮曲"]
 

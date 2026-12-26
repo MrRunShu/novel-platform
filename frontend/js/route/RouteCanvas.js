@@ -152,7 +152,7 @@ export default {
     function showStep(id, pulse = false) {
       const node = nodeOf(id);
       if (!node) return;
-      centerOn(node.x);
+      centerOn(node.ask ? (node.x + node.ask.x + node.ask.width) / 2 : node.x); // 带着选项的，圆点和小窗一起放正中
       if (!pulse) return;
       hitId.value = id;
       clearTimeout(hitTimer);
@@ -189,6 +189,9 @@ export default {
       growTimer = setTimeout(() => fresh.clear(), GROW_FOR);
       showStep(added[added.length - 1]); // 图跟着新长出来的那一步走
     }, { flush: "post" });
+
+    // 步先长出来，选项后到：到了再把图挪一次，小窗才不会被右边切掉
+    watch(() => props.steps.find((s) => s.pending)?.id, (id) => id && showStep(id), { flush: "post" });
 
     // ---- 线卡 ----
     const planeTop = () => size.height / 2 - PLANE_HALF;

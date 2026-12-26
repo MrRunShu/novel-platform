@@ -2,7 +2,7 @@
 
 import pytest
 from fake_story import Teller
-from test_deduce import AIMS, Tale
+from tale import AIMS, Tale
 
 from novel_platform.deduce import checks
 from novel_platform.deduce.next_action import MAX_ROUNDS, Do, Progress, Stretch, next_action
@@ -146,9 +146,12 @@ def test_what_comes_next_inside_a_stretch():
 
 def test_what_comes_next_after_a_stretch():
     assert at(queue=["i1"], changed=True) is Do.ISSUE
-    assert at(changed=True) is Do.SCAN
-    assert at(changed=True, round=MAX_ROUNDS) is Do.INGEST
-    assert at(ingested=True, fresh=[KNIFE], ended="s1") is Do.CLASH
-    assert at(ingested=True, ended="s1") is Do.RECAP
-    assert at(ingested=True, ended="s1", told=True) is Do.DONE
-    assert at(ingested=True) is Do.DONE
+    assert at(changed=True) is Do.STAGE
+    grouped = {"staged": True, "named": True}
+    assert at(changed=True, **grouped) is Do.SCAN
+    assert at(changed=True, round=MAX_ROUNDS, **grouped) is Do.INGEST
+    assert at(ingested=True, fresh=[KNIFE], ended="s1", **grouped) is Do.CLASH
+    assert at(ingested=True, ended="s1", **grouped) is Do.RECAP
+    assert at(ingested=True, ended="s1", told=True, **grouped) is Do.CLOSE
+    assert at(ingested=True, ended="s1", told=True, closed=True, **grouped) is Do.DONE
+    assert at(ingested=True, **grouped) is Do.DONE

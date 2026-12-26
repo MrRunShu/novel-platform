@@ -136,8 +136,6 @@
 .wp-newf .wp-f3 { grid-column: span 3; }
 .wp-newf .wp-f4 { grid-column: span 4; }
 .wp-newf .wp-f6 { grid-column: span 6; }
-.wp-newf.wp-aid .wp-rtw, .wp-newf.wp-aid .ui-in { background: #FDF9E3; border-color: var(--ui-ai-line); }
-.wp-aidr { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--ui-ai-tag); color: var(--ui-ai-ink); font-size: 13px; }
 .wp-new.wp-nar .wp-newf { grid-template-columns: 1fr; }
 .wp-new.wp-nar .wp-newf>* { grid-column: 1; }
 .wp-new.wp-nar .fm-acts { flex-wrap: wrap; }
@@ -284,7 +282,6 @@
 /* 填写卡 */
 .wp-new { min-width: 0; }
 .wp-f1, .wp-f2, .wp-f3, .wp-f4, .wp-f6 { min-width: 0; }
-.wp-aid .ui-in { background: #FDF9E3; border-color: var(--ui-ai-line); }
 .wp-nar .fm-acts { flex-wrap: wrap; }
 
 /* 蓝本 */

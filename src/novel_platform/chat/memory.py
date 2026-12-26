@@ -2,23 +2,17 @@
 页面历史怎么还原。不读写任何库，输入输出都是消息列表或字典。
 """
 
-import re
 from typing import Iterator, Optional
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
-from novel_platform.llm import context
 from novel_platform.storage import transcript
 
 INTERRUPTED = "（这一步被中断了）"
 SKIPPED_BY_SAYING = "作者没有回答这张卡，直接说了别的话。"
 STOP_MARK = "（作者在这里点了停止）"
 ASK_TOOL = "ask_user"
-_SKILL_TOOLS = ("find_skills", "read_skill", "list_skills")  # 后两个是旧对话的历史里还有的旧工具
-_THOUGHT_NOTE = "（回复前想过，原文已省略）"
-# ask_user 的工具结果里，只有这几种开头说明卡真的到过作者面前（别的是"没弹出卡"之类给模型的话）
-# "作者点了「"带引号：点了停止时工具回的说明也以"作者点了"开头，那不是对卡的回答
-_ASKED_PREFIXES = ("作者的回答", "作者跳过", "作者点了「", "作者没有回答")
+_SKILL_TOOL = "find_skills"
 
 
 # ---- 半截的工具调用 ----
@@ -34,10 +28,17 @@ def closing_results(message: AIMessage, results: list[ToolMessage], ask_note: st
             tool_call_id=call["id"],
             name=call["name"],
             id=f"{message.id}:{call['id']}",  # 压缩边界按 id 记位置，补出来的每次要一样
+            artifact=_unanswered(call) if ask_note == SKIPPED_BY_SAYING else [],
         )
         for call in message.tool_calls
         if call["id"] not in answered
     ]
+
+
+def _unanswered(call: dict) -> list[dict]:
+    if call["name"] != ASK_TOOL:
+        return []
+    return [{"event": "asked", "data": {"title": call["args"].get("title", ""), "answer": ""}}]
 
 
 def messages_of(recorded: list) -> list[BaseMessage]:
@@ -95,172 +96,62 @@ def retried_message_id(messages: list, text: str) -> Optional[str]:
     return None if done else human.id
 
 
-def last_material(messages: list) -> str:
-    """最近一次随作者的话带过的材料原文（记在 additional_kwargs["material"]）；从没带过是空串。"""
-    for message in reversed(messages):
-        if isinstance(message, HumanMessage) and "material" in message.additional_kwargs:
-            return message.additional_kwargs["material"]
-    return ""
+def materials(messages: list) -> dict[str, str]:
+    """随作者的话带过的材料，每一块最近一次的全文 {哪一块: 全文}（每句带了哪几块记在 additional_kwargs["material"]）。"""
+    out: dict[str, str] = {}
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            out |= message.additional_kwargs.get("material", {})
+    return out
 
 
-# ---- 长原文用完换成占位 ----
+def told_whole(messages: list) -> set[str]:
+    """这几句里头一次带就带了整块的材料：不用再靠更早的那份。只带了变的几行的记在 additional_kwargs["changed_only"]。"""
+    first: dict[str, bool] = {}
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            partly = message.additional_kwargs.get("changed_only", ())
+            for key in message.additional_kwargs.get("material", {}):
+                first.setdefault(key, key not in partly)
+    return {key for key, whole in first.items() if whole}
 
 
-def _thought_forgotten(message):
-    """作者那一轮消息里、卡的回答后面的思考换成占位。"""
-    if isinstance(message, HumanMessage) and message.additional_kwargs.get("think", {}).get("event") == "thought":
-        content = context.without_thought(message.content, _THOUGHT_NOTE)
-    elif isinstance(message, ToolMessage) and any(e["event"] == "thought" for e in message.artifact or []):
-        content = f"{context.card_answer_part(message.content)}\n\n{_THOUGHT_NOTE}"
-    else:
+def forgotten(message: BaseMessage) -> BaseMessage:
+    """早先轮次查到的技巧原文换成一句占位：它们很长，用完就不该一直占着上下文。返回新的一份，不改传进来的。"""
+    if not isinstance(message, ToolMessage) or message.name != _SKILL_TOOL:
         return message
-    return message.model_copy(update={"content": content})
-
-
-def forgotten(message):
-    """早先轮次的长原文换成一句占位：查技巧的工具结果、作者那一轮消息里挑出的技巧、回复前的思考。
-    它们很长，用完就不该一直占着上下文。用 model_copy 生成新消息，不改传进来的那一份。"""
-    return _skills_forgotten(_thought_forgotten(message))
-
-
-def _skills_forgotten(message):
-    """技巧原文换成占位。新消息里技巧只在搜技巧的工具结果里；作者消息里的「挑出的技巧」一节是旧对话留下的。"""
-    if isinstance(message, HumanMessage) and message.additional_kwargs.get("picked"):
-        note = f"（这一轮挑过技巧「{'、'.join(message.additional_kwargs['picked'])}」，原文已省略）"
-        content = context.without_picked(message.content, note)
-        return message if content == message.content else message.model_copy(update={"content": content})
-    if not isinstance(message, ToolMessage) or message.name not in _SKILL_TOOLS:
-        return message
-    if message.name == "list_skills":
-        return message.model_copy(update={"content": "（看过技巧目录，原文已省略）"})
-    names = [n for e in message.artifact or [] if e["event"] == "skill_read" for n in e["data"]["names"]]
+    names = [n for e in message.artifact or [] for n in e["data"]["names"]]
     if not names:  # 没查到：结果本来就只有一句话
         return message
     return message.model_copy(update={"content": f"（查过技巧「{'、'.join(names)}」，原文已省略，需要时再查）"})
 
 
-# ---- 起草：作者的原话和稿子 ----
-
-
-def _card_reply(message: BaseMessage, prefixes: tuple[str, ...]) -> bool:
-    return isinstance(message, ToolMessage) and message.name == ASK_TOOL and message.text.startswith(prefixes)
-
-
-def author_words(messages: list) -> list[str]:
-    """作者在这个对话里说过的原话，按先后：说的每一句，加问题卡上的回答（连问题一起）。"""
-    words = []
-    for message in messages:
-        if isinstance(message, HumanMessage):
-            words.append(message.additional_kwargs["chat"]["text"])
-        elif _card_reply(message, ("作者的回答",)):
-            answer = context.card_answer_part(message.text)
-            words += [line[2:] for line in answer.split("\n") if line.startswith("- ")]
-    return words
-
-
-def _spoken(messages: list) -> Iterator[tuple[str, str]]:
-    """对话里双方说的话 (谁, 原文)：作者说的、问题卡的回答、AI 说的话。"""
-    for message in messages:
-        if isinstance(message, AIMessage):
-            who, text = "AI", message.text
-        else:
-            who, text = "作者", "；".join(author_words([message]))
-        if text.strip():
-            yield who, text
-
-
-def talk(messages: list) -> list[str]:
-    """整段对话的原话，一条一项，不截。"""
-    return [f"{who}：{text.strip()}" for who, text in _spoken(messages)]
-
-
-def recent_talk(messages: list, turns: int = 3, clip: int = 300) -> list[str]:
-    """最近 turns 轮对话的要点，一条一行、各截到 clip 字。"""
-    starts = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
-    if not starts:
-        return []
-    return [f"{who}：{' '.join(text.split())[:clip]}" for who, text in _spoken(messages[starts[-turns:][0] :])]
-
-
-def drafts_in(messages: list) -> dict[str, dict]:
-    """这个对话里出过的稿 {稿号: 稿子事件的数据 + replied（出稿后作者回过话没有）+ saved（写进库没有）}，按出稿先后。
-    稿子就存在出稿那次工具结果的事件里，写进库的事件带着同一个稿号，所以不另开表。"""
-    found: dict[str, dict] = {}
-    for message in messages:
-        if isinstance(message, HumanMessage) or _card_reply(message, ("作者的回答", "作者点了「")):
-            for draft in found.values():
-                draft["replied"] = True
-        if not isinstance(message, ToolMessage):
-            continue
-        for event in message.artifact or []:
-            data = event["data"]
-            if event["event"] == "draft":
-                found[data["draft_id"]] = {**data, "replied": False, "saved": False}
-            elif data.get("draft_id") in found:
-                found[data["draft_id"]]["saved"] = True
-    return found
-
-
-def open_draft(messages: list) -> dict | None:
-    """最近的那一稿，还没写进库才算。"""
-    latest = next(reversed(drafts_in(messages).values()), None)
-    return latest if latest and not latest["saved"] else None
+def asked(message: BaseMessage) -> dict | None:
+    """这条是一张问题卡的下场 {title, answer}（answer 空是没回答）；不是就是 None。"""
+    if not isinstance(message, ToolMessage) or message.name != ASK_TOOL:
+        return None
+    return next((e["data"] for e in message.artifact or [] if e["event"] == "asked"), None)
 
 
 # ---- 页面历史 ----
 
 
-def _skipped_card(args: dict) -> dict:
-    """没回答的卡原样给页面（和 card 事件同一个形状），页面才列得出问过什么、有哪些选项。"""
-    if args.get("type") != "confirm":
-        return {"type": "question", "card": args["card"]}
-    return {
-        "type": "confirm",
-        "text": args.get("text", ""),
-        "primary": {"label": args.get("primary_label", "")},
-        "secondary": {"label": args.get("secondary_label") or "先看看"},
-    }
+def history_items(messages: list, records: dict[str, list[dict]], event_names: tuple[str, ...]) -> Iterator[dict]:
+    """页面刷新后要看到的东西，按发生顺序。records 见 transcript.Branch。"""
 
+    def after(message_id: str) -> Iterator[dict]:
+        yield from ({"role": "event", **x} for x in records.get(message_id, ()) if x["event"] != "unclear")
 
-def _asked(call: dict, result: str) -> Optional[dict]:
-    """一张聊天问题卡的"问了什么、怎么答的"；卡没弹到作者面前返回 None。"""
-    if not result.startswith(_ASKED_PREFIXES):
-        return None
-    args = call["args"]
-    kind = args.get("type")
-    clicked = re.match(r"作者点了「(.*?)」", result)
-    skipped = result.startswith(("作者跳过", "作者没有回答"))
-    return {
-        **({"card": _skipped_card(args)} if skipped else {}),
-        "type": kind,
-        "text": args.get("text", "") if kind == "confirm" else "",
-        "questions": [q["question"] for q in (args.get("card") or {}).get("questions", [])],
-        "answers": [line[2:] for line in result.split("\n") if line.startswith("- ")],
-        "label": clicked[1] if clicked else "",
-        "skipped": skipped,
-    }
-
-
-def history_items(messages: list, event_names: tuple[str, ...]) -> Iterator[dict]:
-    """页面刷新后要看到的东西，按发生顺序。"""
-    calls: dict[str, dict] = {}
+    yield from after("")
     for message in messages:
         if isinstance(message, HumanMessage):
             yield {"role": "user", "uuid": message.id, **message.additional_kwargs["chat"]}
-            if shown := message.additional_kwargs.get("think"):  # 回复前想过（或没想成）：排在这句话后面
-                yield {"role": "event", **shown}
         elif isinstance(message, AIMessage):
-            calls.update({c["id"]: c for c in message.tool_calls})
-            extra = message.additional_kwargs
-            stopped = extra.get("stopped")
             text = transcript.shown_text(message)
             if text.strip():
                 yield {"role": "assistant", "uuid": message.id, "text": text}
-            if stopped is not None:
+            if "stopped" in message.additional_kwargs:
                 yield {"role": "event", "event": "stopped", "data": {}}
         elif isinstance(message, ToolMessage):
-            if message.name == ASK_TOOL and message.tool_call_id in calls:
-                data = _asked(calls[message.tool_call_id], context.card_answer_part(message.text))
-                if data is not None:
-                    yield {"role": "event", "event": "asked", "data": data}
             yield from ({"role": "event", **e} for e in message.artifact or [] if e["event"] in event_names)
+        yield from after(message.id)

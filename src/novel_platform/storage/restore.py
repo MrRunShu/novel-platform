@@ -28,21 +28,21 @@ _BOOKKEEPING = {
     "lineup", "old_names",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
-_NOT_CONTENT = {"position", "updated_at", "state", "mine", "pending", "entered", "ai_touched", *_BOOKKEEPING}
+_NOT_CONTENT = {"position", "updated_at", "state", "mine", "auto", "pending", "entered", *_BOOKKEEPING}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
 _SILENT = {
-    "position", "updated_at", "mine", "entered", "ai_touched", "marks", "lost_after", "lost_order", *_BOOKKEEPING,
+    "position", "updated_at", "mine", "auto", "entered", "marks", "lost_after", "lost_order", *_BOOKKEEPING,
 }  # fmt: skip
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 # 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“看过”、“干到哪了”、步对应哪几章、查出的问题
 _VIEW_ONLY = {"seen_chapters", "jobs", "deductions", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
-_COPIES = {"bundle", "check", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
+_COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
-_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "check", "update_error", "ai_touched")
+_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "work", "update_error")
 _CARD_WITH_BODY = ("pending", "people")
-_ROWS_WITH_BODY = ("line_records", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
+_ROWS_WITH_BODY = ("setting_changes", "seeds")  # 带 chapter_id 的整行
 
 # 阶段只是分界，撤掉以后里面的步归前一个；这张卡只剩它一个时不能撤，步会没有地方放
 _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.card_id = it.card_id
@@ -51,7 +51,8 @@ _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.ca
 
 # 一步的变化、用到的东西是它自己的一部分，重新登记、改名都会换掉：步没了就跟着没，不拦也不单问。
 # 它们提到的人和设定仍然算「还在别处用着」
-_PARTS = {"step_changes": "step_id", "step_uses": "step_id"}
+_PARTS = {"step_changes": "step_id", "step_uses": "step_id", "step_lines": "step_id"}
+_LOOSE = {("lines", "end_step_id")}  # 只是指着，不算挂在下面：步没了，这条线就又没完
 
 BODY = "正文"  # 清单里章正文那一项的 column
 CHANGED = "后来又改过"
@@ -163,7 +164,11 @@ def _user_of(conn: sqlite3.Connection, table: str, obj_id: str, mentions: bool) 
         key = row_json([c[1] for c in columns if c[5]])
         itself = f' AND "id" IS NOT {obj_id}' if other == table else ""
         keys = conn.execute(f'PRAGMA foreign_key_list("{other}")').fetchall()
-        links = [f'"{k[3]}" = {obj_id}' for k in keys if k[2] == table and _PARTS.get(other) != k[3]]
+        links = [
+            f'"{k[3]}" = {obj_id}'
+            for k in keys
+            if k[2] == table and _PARTS.get(other) != k[3] and (other, k[3]) not in _LOOSE
+        ]
         lists = [c[1] for c in columns if c[2].upper() == "JSON" and c[1] not in _COPIES]
         texts = [f'"{c}" LIKE \'%{before}{bare}"%\'' for c in lists for before in ('"', ":")]
         for tests, queries in ((links, by_key), (texts, by_mention)):
@@ -210,17 +215,13 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             cards.add((change, row["card_id"]))
 
     rows = [e for e in entries if e["op"] != "f"]
-    products, hanging = [], set()  # hanging: 这些行挂着的线、人物的一项、记录，跟着它们一起留
+    products, hanging = [], set()  # hanging: 这些行挂着的人物的一项，跟着它们一起留
     for e in rows:
         row = e["new"] or e["old"]
         if e["tbl"] in _ROWS_WITH_BODY and (e["change_id"], row["chapter_id"]) in wrote:
             products.append(e)
             hanging.add((e["change_id"], e["key"]["id"]))
             hanging.add((e["change_id"], row.get("item_id")))
-    for e in rows:
-        if e["tbl"] == "line_entries" and (e["change_id"], e["key"]["record_id"]) in hanging:
-            products.append(e)
-            hanging.add((e["change_id"], e["key"]["line_id"]))
 
     skipped = {id(e) for e in products}
     out = []
@@ -228,7 +229,7 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
         table, change, key = e["tbl"], e["change_id"], e["key"]
         if id(e) in skipped:
             continue
-        if table in ("lines", "person_items") and e["op"] != "u" and (change, key["id"]) in hanging:
+        if table == "person_items" and e["op"] != "u" and (change, key["id"]) in hanging:
             continue
         if table == "author_marks" and (change, key["ref"]) in marks:
             continue

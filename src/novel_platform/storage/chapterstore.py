@@ -51,7 +51,7 @@ def _file_name(chapter_id: str) -> str:
     return f"{_CHAPTERS_DIR}/{chapter_id}.md"
 
 
-# 章记录里随章一起读出来的格子；bundle 太大，不在内
+# 章记录里随章一起读出来的格子；bundle、work 太大，不在内
 _FIELDS = (
     "status",
     "title",
@@ -60,8 +60,6 @@ _FIELDS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "check",
-    "ai_touched",
     "update_error",
 )
 
@@ -302,6 +300,13 @@ def set_synced(s: Session, chapter_id: str, end_state: str) -> None:
     row.end_state, row.story_synced = check_text(end_state, "停在哪", TEXT_MAX), True
 
 
+def set_story(s: Session, chapter_id: str, story: str, end_state: str) -> None:
+    """AI 照现在的步重写了那段话。"""
+    row = s.get(Chapter, chapter_id)
+    row.story = check_text(story, "章纲", STORY_MAX)
+    set_synced(s, chapter_id, end_state)
+
+
 # ---- 程序写的格子 ----
 
 
@@ -317,7 +322,7 @@ def _check_dict(value, label: str) -> dict | None:
 # 写章、写完以后程序要存的格子 -> 校验并规整的函数
 _CHAPTER_FIELDS = {
     "summary": lambda value: check_text(value, "章摘要", CHAPTER_SUMMARY_MAX),
-    "check": lambda value: _check_dict(value, "检测结果"),
+    "work": lambda value: _check_dict(value, "写章过程"),
     "bundle": lambda value: _check_dict(value, "写章组件快照"),
     "update_error": lambda value: check_text(value, "更新失败原因", UPDATE_ERROR_MAX),
     "out_of_date": bool,
@@ -325,7 +330,7 @@ _CHAPTER_FIELDS = {
 
 
 def update_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict) -> None:
-    """改摘要、检测结果、快照、更新失败的原因、跟没跟上剧情，一次全成功或全不改。"""
+    """改摘要、快照、写章过程、没做完的原因、跟没跟上剧情，一次全成功或全不改。"""
     if unknown := set(fields) - set(_CHAPTER_FIELDS):
         raise InvalidInput(f"章没有这些字段可改：{', '.join(sorted(unknown))}")
     with novels.session(root, novel_id) as s:
@@ -342,6 +347,19 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
         return chapter_row(s, card_id, chapter_id).bundle
 
 
+# 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。rounds 每改一轮加一项
+# {scope: chapter 这一章 | stage 连读阶段 | card 整张卡, thought 怎么想的, skills 用到的技巧名,
+#  problems: [{kind, wrong, quote, text, against}], edits: [{index, before, after, why}], stuck: [{quote, why}]}
+NEW_WORK = {"idea": "", "thought": "", "looked": [], "checked": False, "rounds": []}
+
+
+def read_work(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
+    """这一章是怎么写出来的；作者手写的章是空的一份。"""
+    with novels.session(root, novel_id) as s:
+        cardstore.card_row(s, card_id)
+        return {**NEW_WORK, **(chapter_row(s, card_id, chapter_id).work or {})}
+
+
 def next_to_write(chapters: list[dict]) -> dict | None:
     """下一个要写的章：第一个还没写完（待写或写到一半）的章。chapters 要含待写章、按先后，每项有 status；
     写章入口和"有没有章可写"的提示共用这一处定义。"""
@@ -356,16 +374,16 @@ def chapter_index(root: Path, novel_id: str, card_id: str) -> list[dict]:
     return [{"id": r["id"], "status": r["status"]} for r in _present(novels.files(root, novel_id), rows)]
 
 
-def done_summaries(root: Path, novel_id: str, card_id: str) -> list[str]:
-    """这张卡里写完的章的摘要，按先后，空摘要的章跳过；只读库里的记录，不读章正文文件（各卡"前面概要"对每张卡都要取）。"""
+def statuses_by_card(root: Path, novel_id: str) -> dict[str, list[str]]:
+    """{卡 id: 各章的状态，按先后}，算哪些章同 chapter_index。一次读全书：侧栏每次都要数每张卡的章，不该一张卡读一回。"""
+    there = {file.stem for file in chapter_files(root, novel_id)}
+    out: dict[str, list[str]] = {}
     with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        rows = _chapter_rows(s, card_id)
-    return [
-        r["summary"]
-        for r in _present(novels.files(root, novel_id), rows)
-        if r["status"] == DONE and r["summary"].strip()
-    ]
+        cells = select(Chapter.card_id, Chapter.id, Chapter.status).order_by(Chapter.position)
+        for card_id, chapter_id, status in s.execute(cells):
+            if status == PLANNED or chapter_id in there:
+                out.setdefault(card_id, []).append(status)
+    return out
 
 
 def read_card_chapters(
@@ -393,27 +411,3 @@ def read_card_chapters(
         if end is None:
             raise NotFound("找不到这一章")
     return [_chapter_dict(files, r, i + 1) for i, r in enumerate(present[:end]) if r["status"] in statuses]
-
-
-# ---- "✦ AI 刚改"的标记：卡上一个，每章一个 ----
-
-
-def clear_ai_touched(root: Path, novel_id: str, card_id: str) -> None:
-    """作者看过了："✦ AI 刚改"的标记（这张卡和它所有章的）一起清掉。"""
-    with novels.session(root, novel_id) as s:
-        card = cardstore.card_row(s, card_id)
-        card.ai_touched = False
-        for chapter in card.chapters:
-            chapter.ai_touched = False
-
-
-def mark_ai_touched(
-    root: Path, novel_id: str, card_id: str, *, chapter_ids: list[str] = (), card: bool = False
-) -> None:
-    """AI 刚改了这些章的章纲、摘要（和/或这张卡的终点）：打上"✦ AI 刚改"，作者进聚焦页时清掉。"""
-    with novels.session(root, novel_id) as s:
-        row = cardstore.card_row(s, card_id)
-        if card:
-            row.ai_touched = True
-        for chapter_id in chapter_ids:
-            chapter_row(s, card_id, chapter_id).ai_touched = True

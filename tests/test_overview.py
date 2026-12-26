@@ -149,7 +149,7 @@ def test_card_items_follow_card_order_and_volume(tmp_path):
     assert overview.card_items(tmp_path, nid, vol)[0]["has_new"] is False
 
 
-def test_volume_list_counts_cards_finished_chapters_and_outline(tmp_path):
+def test_volume_list_counts_cards_and_finished_chapters(tmp_path):
     _, nid = book(tmp_path)
     vol = builders.volume(tmp_path, nid)
     vol2 = shelf.create_volume(tmp_path, nid)
@@ -157,13 +157,10 @@ def test_volume_list_counts_cards_finished_chapters_and_outline(tmp_path):
     cid = card(tmp_path, nid, volume=vol)
     chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")
     chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
-    volumestore.write_outline(tmp_path, nid, vol2, "# 卷纲\n\n内容")
-    volumestore.write_outline(tmp_path, nid, vol, "# 只有标题")  # 只有标题行不算有卷纲
     assert overview.volume_list(tmp_path, nid) == [
         {
             "id": vol,
             "name": "",
-            "has_outline": False,
             "cards": 1,
             "cards_done": 0,
             "cards_writing": 1,
@@ -173,12 +170,11 @@ def test_volume_list_counts_cards_finished_chapters_and_outline(tmp_path):
         {
             "id": vol2,
             "name": "风起",
-            "has_outline": True,
             "cards": 0,
             "cards_done": 0,
             "cards_writing": 0,
             "chapters": 0,
-            "status": "writing",
+            "status": "empty",
         },
     ]
 
@@ -206,15 +202,7 @@ def test_volume_status_is_done_writing_or_empty_and_counts_finished_cards(tmp_pa
         got[v_writing]["cards_done"],
         got[v_writing]["cards_writing"],
     ) == ("writing", 2, 1, 1)
-    assert (got[v_empty]["status"], got[v_empty]["cards"], got[v_empty]["has_outline"]) == ("empty", 0, False)
-
-
-def test_volume_with_outline_but_no_cards_is_writing_not_empty(tmp_path):
-    _, nid = book(tmp_path)
-    vol = builders.volume(tmp_path, nid)
-    assert overview.volume_list(tmp_path, nid)[0]["status"] == "empty"
-    volumestore.write_outline(tmp_path, nid, vol, "# 卷纲\n\n内容")
-    assert overview.volume_list(tmp_path, nid)[0]["status"] == "writing"
+    assert (got[v_empty]["status"], got[v_empty]["cards"]) == ("empty", 0)
 
 
 def test_world_block_counts_settings_and_people_and_names_the_last_changed(tmp_path):
@@ -274,7 +262,6 @@ def test_overview_collects_everything(tmp_path):
     chapterstore.add_card_chapter(tmp_path, nid, card(tmp_path, nid), "一", "字" * 1000)
     out = overview.overview(tmp_path, nid, date.today())
     assert out["title"] == "书" and out["created_at"] == novels.get_meta(tmp_path, nid)["created_at"]
-    assert out["next"]["primary"]["action"] == "goto"
     assert out["world"]["count"] == 0
     assert 1000 <= out["words"] <= 1010
     assert out["usage"] == {"today": 10, "total": 10, "by_task": {"plot": 10}}

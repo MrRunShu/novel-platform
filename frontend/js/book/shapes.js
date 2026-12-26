@@ -1,6 +1,7 @@
 // 后端的叫法换成页面的叫法：书架、侧栏的树、总览、故事线。故事卡页的在 cardShapes.js。全是纯函数。
 import { LINE_COLORS } from "../ui/linePalette.js";
-import { refOf } from "../ui/refs.js";
+import { COMMON } from "../labels/base.js";
+import { countInbox, ownInbox } from "./inbox.js";
 
 // ---- 书架 ----
 
@@ -24,7 +25,6 @@ const toCardNode = (c) => ({
   name: c.title,
   premise: c.preview,
   state: STATE[c.progress],
-  waiting: c.waiting,
   chapters: c.chapters,
   planned_chapters: c.chapters + c.partial_chapters + c.planned_chapters,
   children: [],
@@ -38,61 +38,50 @@ function volumeState(cards) {
 function toVolumeNode(v) {
   const children = v.cards.map(toCardNode);
   const chapters = children.reduce((n, c) => n + c.chapters, 0);
-  return { type: "volume", id: v.id, name: v.name, premise: "", state: volumeState(children), waiting: 0, chapters, planned_chapters: chapters, children };
+  return { type: "volume", id: v.id, name: v.name, premise: "", state: volumeState(children), chapters, planned_chapters: chapters, children };
 }
 
 export const toTree = (entries) => entries.map((x) => (x.kind === "volume" ? toVolumeNode(x) : toCardNode(x)));
 
 export const cardNodes = (tree) => tree.flatMap((n) => (n.type === "volume" ? n.children : [n]));
 
-// 停下来等作者的、出错的活也算一件待处理
-const ASKS = ["waiting", "failed", "interrupted"];
-export function withJobs(tree, jobOf) {
-  const mark = (node) => {
-    const job = jobOf(node.id);
-    return { ...node, running: job?.state === "running", waiting: node.waiting + (ASKS.includes(job?.state) ? 1 : 0), children: node.children.map(mark) };
-  };
+// 每一项上：AI 是不是正在干活、有几件待处理
+export function withWork(tree, jobOf, inbox) {
+  const mark = (node) => ({ ...node, running: jobOf(node.id)?.state === "running", waiting: countInbox(ownInbox(inbox, node)), children: node.children.map(mark) });
   return tree.map(mark);
 }
 
 // ---- 故事线 ----
 
-export const toLine = (l) => ({
-  id: l.id,
-  name: l.name,
-  intro: l.role,
-  color: LINE_COLORS[(l.serial - 1) % LINE_COLORS.length].color,
-  open: l.open,
-  chapter_no: l.last_place?.chapter_no || 0,
-  serial: l.serial,
-  seeds: [],
+const colorOf = (l) => l.color || LINE_COLORS[(l.serial - 1) % LINE_COLORS.length].color;
+const toSeed = (s) => ({ id: s.id, plantStepId: s.plant_step_id, plantText: s.what, closeStepId: s.close_step_id, closeText: s.closed_text });
+// 路线图、换线小窗、线卡上用的一条线
+export const toLine = (l) => ({ id: l.id, name: l.name, intro: l.intro, color: colorOf(l), seeds: l.seeds.map(toSeed) });
+// 线库整页，都是 LinesPage 的同名输入
+export const toLinesPage = ({ lines, pending, candidates, seeds, cards, progress }) => ({
+  lines: lines.map((l) => ({ ...l, color: colorOf(l) })),
+  pending: [...pending, ...candidates],
+  seeds,
+  cards,
+  progress,
 });
 
 // ---- 总览 ----
 
-// 后端说的去处（#/n/书/… 这种地址，或一个引用）→ 引用
-function targetOf(target) {
-  const [page, id] = target.startsWith("#/") ? target.split("?")[0].split("/").slice(3) : ["ref"];
-  if (page === "ref") return target;
-  if (page === "node") return "page:world";
-  return id === "new" ? "new:card" : refOf(page, id);
-}
-
 const TASKS = { chat: "chat", world: "world", plot: "push", review: "audit", writing: "write", after_chapter: "after" };
-const RECENT = 3;
 
-export function toOverview({ title, next, world, usage, words }, tree, lines) {
+export function toOverview({ title, next, world, usage, words, lines }, tree, inbox) {
   const cards = cardNodes(tree);
-  const open = lines.filter((l) => l.open);
+  const mark = (n) => ({ ...n, is_current: n.type === "card" && next.target === `card:${n.id}`, children: n.children.map(mark) });
   return {
     title,
     words,
     world,
-    tree,
+    tree: tree.map(mark),
     written_chapters: cards.reduce((n, c) => n + c.chapters, 0),
-    waiting: cards.reduce((n, c) => n + c.waiting, 0),
-    next: { title: next.text, button: next.primary.label, sub: next.note, at: null, target: targetOf(next.primary.target) },
-    lines: { count: lines.length, open: open.length, recent: [...open].sort((a, b) => b.chapter_no - a.chapter_no || b.serial - a.serial).slice(0, RECENT) },
+    waiting: countInbox(inbox),
+    next: { title: next.text, button: next.label || COMMON.see, sub: "", at: null, target: next.target || "new:card" },
+    lines: { count: lines.count, open: lines.open, recent: lines.recent.map((l) => ({ ...l, color: colorOf(l) })) },
     usage: { ...usage, by_task: Object.fromEntries(Object.entries(usage.by_task).map(([task, n]) => [TASKS[task], n])) },
   };
 }

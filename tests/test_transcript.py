@@ -116,7 +116,7 @@ def test_search_finds_the_sentence_and_not_what_was_rewound(tmp_path):
     first = chat_session(svc, nid)
     second = chat_session(svc, nid, volume_page(svc, nid))
     say(svc, nid, "长颈鹿")
-    list(svc.chat.send(nid, second, "world", "犀牛"))
+    list(svc.chat.send(nid, second, "lines", "犀牛"))
     everyone = [first, second]
     [found] = transcript.search(tmp_path, nid, "蓝鲸", everyone)
     assert found == {"session_id": first, "uuid": found["uuid"], "role": "assistant", "text": "蓝鲸回复"}
@@ -143,13 +143,13 @@ def test_a_waiting_card_is_an_ask_user_call_without_a_result(tmp_path):
     say(svc, nid, scope=volume_page(svc, nid))
     sid = chat_session(svc, nid, volume_page(svc, nid))
     assert [x["type"] for x in tree(svc, nid, sid)] == ["user", "assistant"]
-    assert chat_history(svc, nid, volume_page(svc, nid))["pending"]["interrupt_id"] == tree(svc, nid, sid)[1]["uuid"]
+    assert chat_history(svc, nid, volume_page(svc, nid))["pending"]["id"] == tree(svc, nid, sid)[1]["uuid"]
 
 
 @pytest.mark.parametrize("call, told", [(("read_content", {}), "参数不合格"), (("没有的工具", {}), "没有这个工具")])
 def test_a_bad_tool_call_is_told_to_the_model(tmp_path, call, told):
     svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好")], strict=True)
-    assert [e["event"] for e in chat_send(svc, nid, "world", "读")][-1] == "done"
+    assert [e["event"] for e in chat_send(svc, nid, "lines", "读")][-1] == "done"
     [result] = [m for m in fake.seen[-1] if isinstance(m, ToolMessage)]
     assert told in result.content
 

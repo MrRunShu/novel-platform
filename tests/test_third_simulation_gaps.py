@@ -7,13 +7,13 @@ from fake_models import FakeModels
 
 from novel_platform.service import Service
 from novel_platform.storage import cardstore, chapterstore, shelf
-from novel_platform.writing import bundle
+from novel_platform.writing.bundle import Material
 
 
 @pytest.fixture
 def env(tmp_path):
     model = FakeChat(responses=[])
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("书")
     return svc, nid, builders.volume(tmp_path, nid), model
 
@@ -31,7 +31,7 @@ def write_done(svc, nid, card, title, body, summary):
 
 
 def previous(svc, nid, card, chapter):
-    sections = bundle.assemble_bundle(svc.root, nid, card, chapter, guide=svc.chapter_task)["sections"]
+    sections = Material(svc.root, nid, card, chapter, svc.chapter_task).sections()
     return next((s["text"] for s in sections if s["key"] == "previous"), "")
 
 

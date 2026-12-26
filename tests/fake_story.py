@@ -18,7 +18,8 @@ from novel_platform.llm.client import load_prompt
 
 ROLES = (
     "deduce_think", "deduce_twist", "deduce_result", "deduce_recap", "review_step", "review_rejoin", "review_route",
-    "review_clash", "card_ideas",
+    "review_clash", "card_ideas", "stage_split", "stage_describe", "stage_expand", "step_register", "volume_fill",
+    "volume_options", "volume_step",
 )  # fmt: skip
 
 
@@ -38,6 +39,34 @@ def new(name, kind="人物", intro="一句话", hinders=False) -> dict:
 
 def fault(quote, why="说不通", **more) -> dict:
     return {"原话": quote, "为什么": why, "怎么改": "换个写法", **more}
+
+
+def described(user: str, **more) -> dict:
+    """问到哪几段就写哪几段。"""
+    numbers = re.findall(r"第 (\d+) 段", user.split("## 要写的几段\n")[-1])
+    return {"段": [{"第几段": int(n), "名称": f"名称{n}", "介绍": f"介绍{n}", **more} for n in numbers]}
+
+
+def filled(user: str, **cells) -> dict:
+    """要哪几格就写哪几格。"""
+    asked = re.findall(r"^- (.+?)：", user.split("## 要写的几格\n")[-1], re.MULTILINE)
+    debts = [{"事": "爹的下落", "这一卷": True}, {"事": "刀的来历", "这一卷": False}]
+    cells = {x: cells.get(x, f"AI 写的{x}") for x in asked}
+    return {
+        "格子": cells,
+        "走势是哪一种": "一路往上",
+        "读者盼着的事": debts,
+        "讲给作者": "这一卷读下来大概是一路往上。",
+    }
+
+
+def expanded(*stages: list[str]) -> dict:
+    """每个阶段给几句出了什么事。"""
+    out = []
+    for n, events in enumerate(stages, 1):
+        steps = [{"变故": x, "短句": x, "怎么办": "想办法", "办成": True, "结果": f"{x}，过去了"} for x in events]
+        out.append({"名称": f"草稿{n}", "介绍": f"草稿介绍{n}", "预计章数": 2, "步": steps})
+    return {"阶段": out}
 
 
 class Teller(FakeChat):
@@ -66,18 +95,29 @@ class Teller(FakeChat):
         given = self.odd.get((role, n))
         if isinstance(given, list):
             given = given.pop(0) if given else None
-        reply = given if given is not None else self._usual(role, n)
+        reply = given if given is not None else self._usual(role, n, user)
         if role == "deduce_result" and isinstance(reply, dict) and "原来这一步的问题" in user:
             reply = {"到了": True} | reply  # 只补一步的，补完就接上了
         return reply if isinstance(reply, str) else json.dumps(reply, ensure_ascii=False)
 
-    def _usual(self, role: str, n: int) -> dict:
+    def _usual(self, role: str, n: int, user: str) -> dict:
         if role in ("deduce_think", "deduce_twist"):
             return thought(f"第{n}件事") if n % 2 else thought(ways=[f"第{n}天照常过"])
         if role == "deduce_result":
             arrived = {"到了": True} if n >= self.ends_at else {}
             return outcome(f"第{n}步的结果", done=n % 3 != 0, **arrived)
+        if role == "stage_describe":
+            return described(user)
+        if role == "volume_fill":
+            return filled(user)
+        if role == "volume_options":
+            asked = re.findall(r"^(\d+)\. ", user.split("## 要答案的问题\n")[-1], re.MULTILINE)
+            return {"答案": {x: [f"答案{x}之{i}" for i in (1, 2, 3)] for x in asked}}
         return {
+            "stage_split": {"接着前面一段": False, "新的一段从": []},
+            "stage_expand": expanded(["赶到渡口", "上了船"]),
+            "step_register": {},
+            "volume_step": {"往前": "他过了江", "兑现": [], "接不上": ""},
             "deduce_recap": {"一句话": "岑野是个摆渡的", "经过": "他过了江。"},
             "review_step": {"问题": []},
             "review_rejoin": {"说不通": []},

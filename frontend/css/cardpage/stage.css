@@ -280,7 +280,6 @@ button.cp-chain__stage:hover { background: var(--ui-tray-2); }
 .cp-draft__right > * { flex: none; }
 .cp-draft__right--busy { opacity: 0.45; pointer-events: none; }
 .cp-draftcard { border-radius: var(--ui-r-14); border: 1px solid var(--ui-ai-line); background: #FEFCF1; padding: 8px 12px; }
-.cp-draftcard--ok { border-color: #D5E3D9; background: #F7FAF7; }
 .cp-draftcard__head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 36px; }
 .cp-draftcard__name { flex: 0 1 auto; min-width: 0; }
 .cp-draftcard__name.ui-edit__view { display: block; font-family: var(--ui-font-work); font-size: 16px; line-height: 1.5; font-weight: 600; color: var(--ui-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -294,7 +293,6 @@ button.cp-chain__stage:hover { background: var(--ui-tray-2); }
 .cp-estimate__btn::after { content: ''; position: absolute; inset: -6px -3px; }
 .cp-estimate__btn:disabled { opacity: 0.4; cursor: default; }
 .cp-draftstep { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: start; padding: 4px 0; border-top: 1px dashed #EADFA9; }
-.cp-draftcard--ok .cp-draftstep { border-top-color: #E1E9E3; }
 .cp-draftstep .cp-step__no { padding-top: 8px; }
 .cp-draft__foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px 10px 20px; border-top: 1px solid var(--ui-line-soft); }
 .cp-draft__note { flex: 1 1 200px; min-width: 0; font-size: var(--ui-fs-13); color: var(--ui-muted); }

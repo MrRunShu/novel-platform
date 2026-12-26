@@ -43,7 +43,8 @@ from novel_platform.storage import (
     seeds,
     shelf,
 )
-from novel_platform.storage.models import Chapter, Entry, Fact, Knowing
+from novel_platform.storage.models import Chapter, Entry, Seed
+from novel_platform.storage.timeline import Timeline
 from novel_platform.writing.write_chapter import KIND as WRITE_KIND
 from novel_platform.writing.write_chapter import start_writing
 
@@ -116,8 +117,9 @@ def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str
 
 
 def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
-    """一笔伏笔，还没埋。"""
-    return seeds.add_seed(root, novel_id, what)["id"]
+    """一笔只打算埋的伏笔。"""
+    with novels.session(root, novel_id) as s:
+        return seeds.new_seed(s, what).id
 
 
 def entry(root: Path, novel_id: str, kind_id: str, name: str = "灰河镇", **cells) -> str:
@@ -132,16 +134,28 @@ def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
         return f"person:{characters.create(s, name, **cells)}"
 
 
-def knowings(root: Path, novel_id: str, rows: list[tuple[str, str, str]]) -> None:
-    """登记信息账本 [(事实, 谁, 章 id)]：同一句话是同一件事实。"""
+def all_seeds(root: Path, novel_id: str) -> list[dict]:
+    """全部伏笔的各格，先建的在前，打算埋的也在内。"""
     with novels.session(root, novel_id) as s:
-        facts: dict[str, Fact] = {}
-        for n, (text, who, chapter_id) in enumerate(rows):
-            if text not in facts:
-                facts[text] = Fact(id=f"f{len(facts)}".ljust(12, "0"), text=text, created=f"{len(facts):03d}")
-                s.add(facts[text])
-                s.flush()
-            s.add(Knowing(id=f"k{n}".ljust(12, "0"), fact_id=facts[text].id, who=who, chapter_id=chapter_id))
+        rows = s.scalars(select(Seed).order_by(Seed.created))
+        return [{c.key: getattr(x, c.key) for c in Seed.__table__.columns} for x in rows]
+
+
+def seed_places(root: Path, novel_id: str) -> list[dict]:
+    """每笔伏笔现在排在哪 [{id, what, no, label, gone, at}]，按故事的先后。"""
+    with novels.session(root, novel_id) as s:
+        order, out = Timeline(s), []
+        for x in s.scalars(select(Seed)):
+            place = order.place_of(x)
+            told = {"no": place.chapter_no, "label": place.label(), "gone": place.gone, "at": place.at}
+            out.append({"id": x.id, "what": x.what, **told})
+        return sorted(out, key=lambda x: x["at"])
+
+
+def do(root: Path, novel_id: str, act, *args, **kw):
+    """在一个事务里做一件收 Session 的事：do(root, nid, lines.remove, line)。"""
+    with novels.session(root, novel_id) as s:
+        return act(s, *args, **kw)
 
 
 # ---- 后台活 ----
@@ -207,10 +221,11 @@ def finish_jobs(svc, novel_id: str) -> None:
         assert svc.jobs.wait(job["id"], _JOB_SECONDS), f"{job['label']}一直没结束"
 
 
-def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, mode="new", **kw) -> dict:
+def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, auto=False, mode="new", **kw) -> dict:
     """开始写章，不等它，返回这件活。不给 items 就是写一章：mode、chapter_id、idea 说写哪一章、怎么写。"""
     clock = {key: kw.pop(key) for key in ("autosave_every", "clock") if key in kw}
-    return start_writing(svc, novel_id, card_id, [{"mode": mode, **kw}] if items is None else items, rest=rest, **clock)
+    items = [{"mode": mode, **kw}] if items is None else items
+    return start_writing(svc, novel_id, card_id, items, rest=rest, auto=auto, **clock)
 
 
 def write(svc, novel_id: str, card_id: str, **kw) -> Written:

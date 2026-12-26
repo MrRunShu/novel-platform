@@ -5,7 +5,6 @@
 """
 
 from contextlib import contextmanager
-from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Response
@@ -14,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from novel_platform import overview
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     authors,
     booktext,
@@ -23,7 +21,6 @@ from novel_platform.storage import (
     changes,
     chapter_plans,
     chapterstore,
-    lines,
     mdsections,
     novels,
     refs,
@@ -31,10 +28,9 @@ from novel_platform.storage import (
     seeds,
     shelf,
     state,
-    volumes,
-    volumestore,
 )
-from novel_platform.writing import bundle
+from novel_platform.writing import rework
+from novel_platform.writing.bundle import Material
 
 router = APIRouter(prefix="/api")
 
@@ -47,16 +43,6 @@ class BodyIn(BaseModel):
     body: str
 
 
-class VolumeNameIn(BaseModel):
-    name: str  # 空串表示清除卷名；长度等由 storage 校验
-
-
-class VolumeIn(BaseModel):
-    name: str = ""
-    premise: str = ""  # 本卷梗概
-    before_id: str | None = None  # 排在书下那一列的哪一项前面（卡或卷的 id）；不给排最后
-
-
 class CardIn(BaseModel):
     body: NonBlank
 
@@ -64,10 +50,6 @@ class CardIn(BaseModel):
 class NewCardIn(CardIn):
     volume_id: str | None = None  # 建在哪一卷里；不给就不属于任何卷
     before_id: str | None = None  # 排在那一列的哪一项前面；不给排最后
-
-
-class DemoteIn(BaseModel):
-    confirm: bool = False  # 作者看过"会丢掉卷纲、基调…"的说明、确定要撤销
 
 
 class MoveIn(BaseModel):
@@ -95,39 +77,36 @@ class OutlineIn(BaseModel):
     step_ids: list[str] | None = None
 
 
-class VolumeConsoleIn(BaseModel):
-    """卷的控制台；没给的格子不动，各格的合法性由 volumestore 校验。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    idea: str | None = None
-    tone: str | None = None
-    line_ids: list[str] | None = None
-
-
 class CardConsoleIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     idea: str | None = None
     people: list[str] | None = None  # 对应的人物 id
-    attached_lines: list[str] | None = None  # [线 id]
     core: str | None = None  # 卡纲正文里的"核心"段，经写入口记改动
 
 
-class NoteTargetIn(BaseModel):
-    kind: Literal[TARGET_KINDS]
-    chapter_id: str | None = None  # endpoint 以外都要给；这章在不在这张卡里由 annotate 校验
+class ParagraphIn(BaseModel):
+    """正文里的一段。before 是作者看到的原文，对不上就不改。"""
+
+    chapter_id: str
+    index: int = Field(ge=0)  # 这一章第几段，从 0 数；空一行是分段
+    before: NonBlank
 
 
-class NoteIn(BaseModel):
-    """一条批注：指向哪里、作者原话。label（界面上的显示名）是前端自己的事，后端按 target 重新描述，所以不收。"""
-
-    target: NoteTargetIn
-    text: NonBlank = Field(max_length=1000)
+class ParagraphEditIn(ParagraphIn):
+    value: str  # 改成什么；空的是删掉这一段
 
 
-class AnnotationsIn(BaseModel):
-    notes: list[NoteIn] = Field(min_length=1, max_length=20)
+class ParagraphsIn(BaseModel):
+    edits: list[ParagraphEditIn] = Field(min_length=1, max_length=50)
+
+
+class OpinionIn(ParagraphIn):
+    text: NonBlank = Field(max_length=1000)  # 作者对这一段的意见
+
+
+class OpinionsIn(BaseModel):
+    notes: list[OpinionIn] = Field(min_length=1, max_length=20)
 
 
 def _user_write(svc, novel_id: str, ref: str, text: str) -> dict:
@@ -223,60 +202,6 @@ def list_volumes(novel_id: str, svc: Svc):
     return overview.volume_list(svc.root, novel_id)
 
 
-@router.post("/novels/{novel_id}/volumes")
-def create_volume(novel_id: str, svc: Svc, body: VolumeIn | None = None):
-    body = body or VolumeIn()
-    with novels.session(svc.root, novel_id) as s:
-        volume_id = shelf.create_volume(svc.root, novel_id, body.name, before_id=body.before_id)
-        if body.premise.strip():
-            volumes.write_cells(s, volume_id, {"premise": body.premise}, volumes.USER)
-    return {"id": volume_id}
-
-
-@router.put("/novels/{novel_id}/volumes/{volume}")
-def rename_volume(novel_id: str, volume: str, body: VolumeNameIn, svc: Svc):
-    volumestore.set_volume_name(svc.root, novel_id, volume, body.name)
-    return {"ok": True}
-
-
-@router.delete("/novels/{novel_id}/volumes/{volume}")
-def delete_volume(novel_id: str, volume: str, svc: Svc):
-    """删一卷，连它的故事卡、章和正文；人物、线、设定留着。不能撤销。"""
-    svc.delete_volume(novel_id, volume)
-    return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/volumes/{volume}/demote")
-def demote_volume(novel_id: str, volume: str, svc: Svc, body: DemoteIn | None = None):
-    """撤销升格：卷里恰好一张看得见的卡时，卡回到书下、占卷原来的位置，卷删掉。返回 {card_id}。
-    卷纲、基调、想法、涉及的线有一格不空：不带 confirm 回 400，说明会丢什么；带 {confirm: true} 才执行。"""
-    return {"card_id": svc.demote_volume(novel_id, volume, confirm=bool(body and body.confirm))}
-
-
-@router.get("/novels/{novel_id}/volumes/{volume}/outline")
-def get_outline(novel_id: str, volume: str, svc: Svc):
-    """卷页加载时调：卷纲全文、作者填的几格、预览、每段是谁写的。"""
-    text = volumestore.read_outline(svc.root, novel_id, volume)
-    return {
-        "text": text,
-        **volumestore.read_volume_console(svc.root, novel_id, volume),
-        "preview": mdsections.core_preview(text),
-        "authors": authors.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
-    }
-
-
-@router.put("/novels/{novel_id}/volumes/{volume}/outline")
-def put_volume_outline(novel_id: str, volume: str, body: BodyIn, svc: Svc):
-    return _user_write(svc, novel_id, refs.outline_ref(volume), body.body)
-
-
-@router.put("/novels/{novel_id}/volumes/{volume}/console")
-def put_volume_console(novel_id: str, volume: str, body: VolumeConsoleIn, svc: Svc):
-    """卷控制台里作者填的格子：想法、基调、涉及的线。"""
-    volumestore.set_volume_console(svc.root, novel_id, volume, body.model_dump(exclude_unset=True))
-    return {"ok": True}
-
-
 # ---- 故事卡 ----
 
 _CARDS = "/novels/{novel_id}/cards"  # 单张卡的接口不带卷：卡可以不属于任何卷
@@ -288,16 +213,9 @@ def list_cards(novel_id: str, volume: str, svc: Svc):
     return overview.card_items(svc.root, novel_id, volume)
 
 
-@router.get("/novels/{novel_id}/suggestions")
-def list_suggestions(novel_id: str, svc: Svc, volume: str | None = None):
-    """聊天里的建议项：待采纳的卡、等确认的新线（形状见 overview.suggestion_feed）。volume 给了只看这一卷，不给看全书。
-    卡页的聊天只显示这张卡自己的，由前端过滤。"""
-    return overview.suggestion_feed(svc.root, novel_id, volume)
-
-
 @router.get(_CARDS + "/{card_id}/proposals")
 def list_card_proposals(novel_id: str, card_id: str, svc: Svc):
-    """这张卡名下模型提的、等作者确认的线记录、设定的变化、新线候选各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""
+    """这张卡名下模型提的、等作者确认的设定的变化、新线各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""
     return card_proposals.pending_proposals(svc.root, novel_id, card_id)
 
 
@@ -363,19 +281,10 @@ def accept_card(novel_id: str, card_id: str, svc: Svc):
     return overview.card_item(svc.root, novel_id, svc.accept(novel_id, card_id))
 
 
-@router.post(_CARDS + "/{card_id}/promote")
-def promote_card(novel_id: str, card_id: str, svc: Svc, body: VolumeNameIn | None = None):
-    """升格：把一张不属于任何卷的故事卡变成一卷的第一张卡，新卷占它原来的位置。返回 {volume_id}。"""
-    return {"volume_id": shelf.promote(svc.root, novel_id, card_id, body.name if body else "")}
-
-
 @router.post(_CARDS + "/{card_id}/seen")
-def mark_seen(novel_id: str, card_id: str, svc: Svc, focus: bool = False):
-    """作者进了这张卡：把现在所有写完的章记为看过，并记下这张卡进过（不存在的卡 404，不记）。
-    focus=true 是进了聚焦页：卡和各章的"✦ AI 刚改"一起清掉。"""
+def mark_seen(novel_id: str, card_id: str, svc: Svc):
+    """作者进了这张卡：把现在所有写完的章记为看过，并记下这张卡进过（不存在的卡 404，不记）。"""
     cardstore.mark_entered(svc.root, novel_id, card_id)
-    if focus:
-        chapterstore.clear_ai_touched(svc.root, novel_id, card_id)
     done = chapterstore.read_card_chapters(svc.root, novel_id, card_id, statuses=(chapterstore.DONE,))
     state.set_seen(svc.root, novel_id, card_id, [c["id"] for c in done])
     return {"ok": True}
@@ -428,17 +337,25 @@ def put_endpoint(novel_id: str, card_id: str, body: EndpointIn, svc: Svc):
     return {"ok": True}
 
 
-@router.post(_CARDS + "/{card_id}/annotations/apply", dependencies=Writable)
-def apply_annotations(novel_id: str, card_id: str, body: AnnotationsIn, svc: Svc):
-    """让 AI 按批注改这张卡的章；AI 的路径，不认可这张卡。返回 {change_id, summary, touched}。"""
-    return svc.apply_annotations(novel_id, card_id, [n.model_dump() for n in body.notes])
+@router.post(_CARDS + "/{card_id}/rework")
+def rework_paragraphs(novel_id: str, card_id: str, body: OpinionsIn, svc: Svc):
+    """让 AI 照作者的意见改点了名的那几段，马上返回这件活。改完不写进正文：活的 detail.result 里有改前改后和别处对不上的，
+    作者要的用 PUT paragraphs 存；别处要改的勾上，当意见再交一次。"""
+    return {"job": rework.start(svc, novel_id, card_id, [x.model_dump() for x in body.notes])}
+
+
+@router.put(_CARDS + "/{card_id}/paragraphs", dependencies=Writable + UserEdit)
+def put_paragraphs(novel_id: str, card_id: str, body: ParagraphsIn, svc: Svc):
+    """只改正文的某几段，别的一字不动，算作者改的。有一段和 before 对不上就都不改，回 409。"""
+    return {"change_id": rework.put_paragraphs(svc.root, novel_id, card_id, [x.model_dump() for x in body.edits])}
 
 
 @router.get(_CARDS + "/{card_id}/chapters")
 def list_chapters(novel_id: str, card_id: str, svc: Svc):
     """含待写章（status 是 planned/partial/done，前端以它为准；partial 布尔是旧写法）。"""
     rows = chapterstore.read_card_chapters(svc.root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
-    by_chapter = seeds.seeds_of_card_chapters(svc.root, novel_id, [c["id"] for c in rows])
+    with novels.session(svc.root, novel_id) as s:
+        by_chapter = seeds.seeds_of_chapters(s, [c["id"] for c in rows])
     return [_chapter_item(svc, novel_id, c, by_chapter[c["id"]]) for c in rows]
 
 
@@ -477,21 +394,15 @@ def _put_steps(svc, novel_id: str, card_id: str, chapter_id: str, step_ids: list
             route.set_chapters(s, card_id, {chapter_id: step_ids})
 
 
-@router.get(_CARDS + "/{card_id}/seeds")
-def get_card_seeds(novel_id: str, card_id: str, svc: Svc):
-    """卡纲控制台的"伏笔 N"：全书没收的伏笔（标出计划在这张卡收的）和这张卡计划收的伏笔。"""
-    return seeds.card_seeds(svc.root, novel_id, card_id)
-
-
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/proposals")
 def chapter_proposals(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章写完后模型提的、等作者确认的东西（线记录、新线候选、设定的变化），章页下方的"待确认"条用。"""
+    """这一章写完后模型提的、等作者确认的东西（新线、设定的变化），章页下方的"待确认"条用。"""
     return card_proposals.chapter_pending_items(svc.root, novel_id, card_id, chapter_id)
 
 
 @router.post(_CARDS + "/{card_id}/chapters/{chapter_id}/update/retry")
 def retry_chapter_update(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """写完后更新失败的章再试一次（作者点了才做，不自动重试）。返回 {proposed: {records, changes, lines}, error}；
+    """写完后更新失败的章再试一次（作者点了才做，不自动重试）。返回 {proposed: {settings, lines}, error}；
     这一章没有失败的更新、卡正在写章、这一章正在更新都是 400。"""
     return svc.retry_chapter_update(novel_id, card_id, chapter_id)
 
@@ -505,19 +416,12 @@ def get_chapter_bundle(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     if chapter["status"] == chapterstore.PLANNED:
         if svc.chapter_task is None:
             raise InvalidInput("未配置规划指导文件")
-        live = bundle.assemble_bundle(svc.root, novel_id, card_id, chapter_id, guide=svc.chapter_task)
-        return {**live, "source": "preview"}
+        live = Material(svc.root, novel_id, card_id, chapter_id, svc.chapter_task)
+        return {**live.snapshot(), "source": "preview"}
     snapshot = chapterstore.read_bundle(svc.root, novel_id, card_id, chapter_id)
     if snapshot is None:
         raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")
     return {**snapshot, "source": "snapshot"}
-
-
-@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/marks")
-def get_chapter_marks(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章里线的标记：{record_id, line_id, line_name, serial, closes_seed, closes_line, plants, text, start, end, status}；位置只读不改。"""
-    chapter = chapterstore.read_card_chapter(svc.root, novel_id, card_id, chapter_id)
-    return lines.chapter_marks(svc.root, novel_id, chapter["id"], chapter["body"])
 
 
 @router.put(_CARDS + "/{card_id}/chapters/{chapter_id}")

@@ -34,7 +34,7 @@ function demo(name, title, data, view = {}, more = {}) {
     "edit-draft-step": (a) => editStep(step(a.stepId), a.field, a.value),
     "edit-chapter": (a) => (s.chapters.find((c) => c.id === a.chapterId)[a.field] = a.value),
     "edit-paragraph": (a) => {
-      const paras = s.chapterDetail.text.split(/\n+/).filter((p) => p.trim());
+      const paras = s.chapterDetail.text.split(/\n\n+/).filter((p) => p.trim());
       paras[a.index] = a.value;
       s.chapterDetail.text = paras.join("\n\n");
     },
@@ -57,7 +57,6 @@ function demo(name, title, data, view = {}, more = {}) {
       }
       s.inbox = s.inbox.filter((x) => x.id !== a.id);
     },
-    "suggest-choices": () => ["跳进湖里捞阿克娅", "回镇上搬救兵", "假装没看见"],
     "add-setting": (a) => s.card.settings.push(s.settingOptions.find((o) => o.ref === a.ref)),
     "assign-line": (a) => a.stepIds.forEach((id) => (step(id).lineId = a.lineId || "")),
     "create-line": (a) => {
@@ -77,13 +76,13 @@ function demo(name, title, data, view = {}, more = {}) {
     },
     "stage-expand": (a) => (s.draft = { state: "expanding", premise: a.premise, progress: 1 }),
     stop: () => (s.draft = null),
-    "draft-drop": () => (s.draft = { state: "idle", premise: s.draft.premise }),
+    "draft-drop": () => (s.draft = null),
     "draft-accept": () => {
       s.draft.stages.forEach((g) => {
         s.stages.push({ id: g.id, name: g.name, intro: g.intro, estChapters: g.estChapters, leadIn: "", by: "ai" });
         g.steps.forEach((x) => s.steps.push({ ...x, stageId: g.id, written: null }));
       });
-      s.draft.state = "accepted";
+      s.draft = null;
     },
   };
   // 等一会儿才有结果；带「错」字的、或者测试点名要失败的（__failNext = 原因）就失败
