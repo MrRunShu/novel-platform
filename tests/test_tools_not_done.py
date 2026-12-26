@@ -2,14 +2,12 @@
 存稿时这一稿是同一条回复里刚起草的（作者还没看过），另说明不要对作者说已保存。"""
 
 import re
-from dataclasses import replace
 
 import builders
-from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send
+from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_tools
 from fake_models import FakeModels
 from langchain_core.messages import ToolMessage
 
-from novel_platform.chat.tools import build_tools
 from novel_platform.service import Service
 from novel_platform.storage import novels, volumestore
 
@@ -48,7 +46,7 @@ def test_saving_a_draft_the_author_has_not_seen_fails_with_the_fixed_opening(tmp
         save_the_new_draft,
         ai_message("稿在上面，行吗？"),
     ]
-    list(chat_send(svc, nid, "world", "起草卷纲"))
+    list(chat_send(svc, nid, "lines", "起草卷纲"))
     saved = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage) and m.name == "save_draft"]
     assert len(saved) == 1
     assert saved[0].startswith(NOT_DONE) and "不要对作者说已保存" in saved[0]
@@ -57,18 +55,17 @@ def test_saving_a_draft_the_author_has_not_seen_fails_with_the_fixed_opening(tmp
 
 def test_a_failed_tool_and_a_stopped_tool_start_with_the_fixed_opening(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-    context = svc.chat._tool_context(nid, "world")
-    tools = {t.name: t for t in build_tools(context)}
+    tools = chat_tools(svc, nid)
     text, events = tools["read_content"].func(ref="entry:abc")
     assert text.startswith(f"{NOT_DONE}读不了 entry:abc：") and events == []
-    stopped = {t.name: t for t in build_tools(replace(context, may_act=lambda: False))}
+    stopped = chat_tools(svc, nid, may_act=lambda: False)
     text, _ = stopped["edit_content"].func(ref=f"outline:{builders.volume(svc.root, nid)}", new_text="x", summary="改")
     assert text.startswith(f"{NOT_DONE}作者点了停止")
 
 
 def test_set_book_with_a_bad_tag_changes_nothing(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-    set_book = {t.name: t for t in build_tools(svc.chat._tool_context(nid, "world"))}["set_book"].func
+    set_book = chat_tools(svc, nid)["set_book"].func
     text, events = set_book(title="新书名", genre="悬" * 31)
     assert text.startswith(NOT_DONE) and events == []
     assert novels.get_meta(svc.root, nid)["title"] == ""

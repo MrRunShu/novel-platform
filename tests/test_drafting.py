@@ -8,12 +8,12 @@ from conftest import (
     ai_message,
     chat_history,
     chat_send,
+    chat_tools,
     write_skill,
 )
 from fake_models import FakeModels
 from langchain_core.messages import AIMessage, ToolMessage
 
-from novel_platform.chat.tools import build_tools
 from novel_platform.llm import context
 from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
@@ -30,7 +30,7 @@ def make(tmp_path, script=()):
     return svc, nid, f"outline:{builders.volume(tmp_path, nid, '风起')}", fake
 
 
-def say(svc, nid, fake, text, *script, scope="world"):
+def say(svc, nid, fake, text, *script, scope="lines"):
     fake.script += script
     return list(chat_send(svc, nid, scope, text))
 
@@ -84,7 +84,7 @@ def test_the_draft_call_gets_the_authors_words_and_the_found_skills_and_searches
 
 def test_an_empty_outline_is_refused_but_a_filled_one_is_not(tmp_path):
     svc, nid, ref, _ = make(tmp_path)
-    edit = {t.name: t for t in build_tools(svc.chat._tool_context(nid, "world"))}["edit_content"].func
+    edit = chat_tools(svc, nid)["edit_content"].func
     text, events = edit(ref=ref, new_text=OUTLINE, summary="写")
     assert events == [] and "draft_outline" in text and stored(svc, nid, ref) == ""
     volumestore.write_outline(svc.root, nid, ref.split(":")[1], OUTLINE)
@@ -105,7 +105,7 @@ def test_a_draft_is_saved_verbatim_once_and_can_be_undone(tmp_path):
     events = say(svc, nid, fake, "再写一次", save_call(draft["draft_id"]), ai_message("好"))
     assert "changed" not in [e["event"] for e in events] and "已经写进去过" in tool_texts(fake)[-1]
 
-    kept = [m["data"] for m in chat_history(svc, nid, "world")["messages"] if m.get("event") == "draft"]
+    kept = [m["data"] for m in chat_history(svc, nid, "lines")["messages"] if m.get("event") == "draft"]
     assert kept == [draft]  # 刷新页面后稿子还在
     changes.undo(svc.root, nid, changed["change_id"])
     assert stored(svc, nid, ref) == ""
@@ -115,9 +115,9 @@ def test_a_draft_cannot_be_saved_before_the_author_replies(tmp_path):
     svc, nid, ref, fake = make(tmp_path)
     fake.script += [draft_call(ref), ai_message(OUTLINE), ai_message("", ("save_draft", {"draft_id": "x"}))]
     fake.script += [ai_message("好")]
-    draft = drafted(list(chat_send(svc, nid, "world", "起草吧")))
+    draft = drafted(list(chat_send(svc, nid, "lines", "起草吧")))
     # 稿号要到出稿后才知道：用出稿那一轮结束时的记忆直接调工具
-    tools = {t.name: t for t in build_tools(svc.chat._tool_context(nid, "world"))}
+    tools = chat_tools(svc, nid)
     outcome = ToolMessage("", tool_call_id="1", artifact=[{"event": "draft", "data": draft}])
     text, saved = tools["save_draft"].func(state={"messages": [AIMessage(""), outcome]}, draft_id=draft["draft_id"])
     assert text.startswith("失败，库里什么都没改：") and "不要对作者说已保存" in text

@@ -3,6 +3,7 @@
 import re
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,7 +14,6 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
-    volume_page,
 )
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
@@ -25,7 +25,9 @@ from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, say
 from novel_platform.app import create_app
 from novel_platform.chat import agent as chat_agent
 from novel_platform.chat import tools as chat_tools
+from novel_platform.chat.page import Page
 from novel_platform.chat.running import RunningReply
+from novel_platform.chat.work_tools import ToolContext
 from novel_platform.errors import InvalidInput
 from novel_platform.stopping import Stopped
 from novel_platform.storage import abilities, changelog, changes, novels, state
@@ -42,7 +44,7 @@ def wait_until(check, timeout=10.0):
 
 
 def idle(svc, nid):
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     wait_until(lambda: not svc.chat.is_busy(nid, sid))
 
 
@@ -55,8 +57,7 @@ def users(history):
 
 
 def names(events):
-    """事件名；世界观页回复前的"在想"提示不算（思考本身在 test_chat_thinking.py 里测）。"""
-    return [e["event"] for e in events if e["event"] != "thinking"]
+    return [e["event"] for e in events]
 
 
 class Gated(FakeToolChat):
@@ -87,9 +88,8 @@ def gated(tmp_path, script):
 
 def test_stop_while_the_model_is_talking_frees_the_session_at_once_and_changes_nothing(tmp_path):
     svc, nid, fake = gated(tmp_path, [ai_message("我先说一段很长的话", EDIT), ai_message("第二句的回复")])
-    sid = chat_session(svc, nid, "world")
-    events = chat_send(svc, nid, "world", "改总纲")
-    assert next(events)["event"] == "thinking"
+    sid = chat_session(svc, nid, "lines")
+    events = chat_send(svc, nid, "lines", "改总纲")
     first = next(events)
     assert first["event"] == "token" and fake.reached.wait(5)
     assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": False}
@@ -107,7 +107,7 @@ def test_stop_while_the_model_is_talking_frees_the_session_at_once_and_changes_n
 
 def test_stop_while_a_tool_is_working_waits_for_it_and_then_ends(tmp_path, monkeypatch):
     svc, nid, fake = make(tmp_path, [ai_message("", EDIT), ai_message("改好了", SECOND_EDIT)], strict=True)
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     working, release = threading.Event(), threading.Event()
     real = changes.apply_write
 
@@ -117,8 +117,7 @@ def test_stop_while_a_tool_is_working_waits_for_it_and_then_ends(tmp_path, monke
         return real(*args, **kwargs)
 
     monkeypatch.setattr(changes, "apply_write", slow)
-    events = chat_send(svc, nid, "world", "改总纲")
-    assert next(events)["event"] == "thinking"
+    events = chat_send(svc, nid, "lines", "改总纲")
     next(events)  # working
     assert working.wait(5)
     assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": True}
@@ -130,7 +129,7 @@ def test_stop_while_a_tool_is_working_waits_for_it_and_then_ends(tmp_path, monke
 
 
 def test_no_tool_runs_after_stop():
-    ctx = chat_tools.ChatToolContext(None, "n", {}, frozenset({"s1"}), may_act=lambda: False)
+    ctx = ToolContext(SimpleNamespace(root=None), "n", Page("lines"), may_act=lambda: False)
     for tool in chat_tools.build_tools(ctx):
         text, events = tool.func()
         assert "没有执行" in text and events == []
@@ -138,8 +137,7 @@ def test_no_tool_runs_after_stop():
 
 def test_disconnecting_does_not_stop_the_reply(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("我来改一下总纲", EDIT), ai_message("改好了")], strict=True)
-    events = chat_send(svc, nid, "world", "改总纲")
-    assert next(events)["event"] == "thinking"
+    events = chat_send(svc, nid, "lines", "改总纲")
     next(events)
     events.close()  # 客户端换页面
     idle(svc, nid)
@@ -149,7 +147,7 @@ def test_disconnecting_does_not_stop_the_reply(tmp_path):
 
 def test_stop_over_http_and_when_nothing_is_running(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     response = TestClient(create_app(svc)).post(f"/api/novels/{nid}/chat/{sid}/stop")
     assert response.json() == {"stopped": False, "busy": False}
 
@@ -159,33 +157,31 @@ def test_stop_over_http_and_when_nothing_is_running(tmp_path):
 
 def test_only_one_card_per_turn(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", ASK_QUESTION, ASK_QUESTION), ai_message("好")], strict=True)
-    assert names(say(svc, nid, scope=volume_page(svc, nid)))[-2:] == ["card", "done"]
-    done = list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True}))
+    assert names(say(svc, nid))[-2:] == ["card", "done"]
+    done = list(chat_answer(svc, nid, "lines", "skip"))
     assert names(done)[-1] == "done"
     results = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage)]
-    assert (
-        any("一次只能弹一张" in r for r in results) and chat_history(svc, nid, volume_page(svc, nid))["pending"] is None
-    )
+    assert any("一次只能弹一张" in r for r in results) and chat_history(svc, nid)["pending"] is None
 
 
 def test_a_session_already_stuck_with_two_cards_can_be_answered(tmp_path, monkeypatch):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION, ASK_QUESTION), ai_message("好")], strict=True)
     with monkeypatch.context() as old:  # 旧代码没有"一轮一张"：两张卡同时停住
         old.setattr(chat_tools, "_first_ask", lambda messages, call_id: True)
-        say(svc, nid, scope=volume_page(svc, nid))
-    assert names(list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True})))[-1] == "done"
-    assert chat_history(svc, nid, volume_page(svc, nid))["pending"] is None
+        say(svc, nid)
+    assert names(list(chat_answer(svc, nid, "lines", "skip")))[-1] == "done"
+    assert chat_history(svc, nid)["pending"] is None
 
 
 def test_saying_something_while_a_card_waits_skips_the_card(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("", EDIT, ASK_QUESTION), ai_message("好，聊别的")], strict=True)
-    say(svc, nid, scope=volume_page(svc, nid))
-    events = say(svc, nid, "不理你的卡，说点别的", scope=volume_page(svc, nid))
+    say(svc, nid)
+    events = say(svc, nid, "不理你的卡，说点别的")
     assert names(events)[-1] == "done"
-    history = chat_history(svc, nid, volume_page(svc, nid))
+    history = chat_history(svc, nid)
     assert history["pending"] is None
     assert roles(history) == ["user", "changed", "asked", "user", "assistant"]
-    assert history["messages"][2]["data"]["skipped"] is True
+    assert history["messages"][2]["data"] == {"title": "主角什么出身？", "answer": ""}
 
 
 def test_a_card_tool_skipped_by_stop_leaves_no_asked_line(tmp_path, monkeypatch):
@@ -197,11 +193,10 @@ def test_a_card_tool_skipped_by_stop_leaves_no_asked_line(tmp_path, monkeypatch)
 
 def test_history_keeps_the_question_and_the_answer(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("好")])
-    say(svc, nid, scope=volume_page(svc, nid))
-    list(chat_answer(svc, nid, volume_page(svc, nid), {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}))
-    [asked] = [m for m in chat_history(svc, nid, volume_page(svc, nid))["messages"] if m.get("event") == "asked"]
-    assert asked["data"]["questions"] == ["主角什么出身？"]
-    assert asked["data"]["answers"] == ["主角什么出身？：孤儿"] and asked["data"]["skipped"] is False
+    say(svc, nid)
+    list(chat_answer(svc, nid, "lines", "o1"))
+    [asked] = [m for m in chat_history(svc, nid)["messages"] if m.get("event") == "asked"]
+    assert asked["data"] == {"title": "主角什么出身？", "answer": "孤儿"}
 
 
 # ---- 重试、空回复、撤销状态 ----
@@ -237,12 +232,12 @@ def test_history_says_whether_a_change_can_still_be_undone(tmp_path):
         return next(m for m in chat_history(svc, nid)["messages"] if m.get("event") == "changed")["data"]
 
     change_id = change()["change_id"]
-    assert (change()["undoable"], change()["undone"]) == (True, False)
+    assert "undone" not in change()
     changes.undo(tmp_path, nid, change_id)
-    assert (change()["undoable"], change()["undone"]) == (True, True)  # 撤掉的样子，还能恢复
+    assert change()["change_id"] == change_id and change()["undone"] is True  # 撤掉的样子，还能恢复
     with novels.session(tmp_path, nid) as s:
         changelog.forget(novels.raw_connection(s), [change_id])  # 太早，清理掉了
-    assert (change()["undoable"], change()["undone"]) == (False, False)
+    assert "change_id" not in change()
 
 
 # ---- 力量体系三层 ----
@@ -299,15 +294,14 @@ def dripping(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     fake = Drip(script=[])
     svc.models = FakeModels(lambda: fake)
-    events = chat_send(svc, nid, "world", "说长一点")
-    assert next(events)["event"] == "thinking"
+    events = chat_send(svc, nid, "lines", "说长一点")
     assert next(events)["event"] == "token"
     return svc, nid, fake, events
 
 
 def test_stop_cuts_the_model_off_instead_of_letting_it_generate_to_the_end(tmp_path, caplog):
     svc, nid, fake, events = dripping(tmp_path)
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     wait_until(lambda: fake.produced >= 20)
     assert svc.chat.stop(nid, sid) == {"stopped": True, "busy": False}
     at_stop = fake.produced
@@ -333,11 +327,10 @@ def test_stopped_reply_still_records_the_usage_that_arrived(tmp_path):
     svc, nid, _ = make(tmp_path, [])
     fake = MeteredDrip(script=[])
     svc.models = FakeModels(lambda: fake)
-    events = chat_send(svc, nid, "world", "说长一点")
-    assert next(events)["event"] == "thinking"
+    events = chat_send(svc, nid, "lines", "说长一点")
     next(events)
     wait_until(lambda: fake.produced >= 5)
-    svc.chat.stop(nid, chat_session(svc, nid, "world"))
+    svc.chat.stop(nid, chat_session(svc, nid, "lines"))
     assert fake.closed.wait(2)
     wait_until(lambda: state.read_usage(tmp_path, nid))
     time.sleep(0.2)
@@ -372,8 +365,8 @@ def test_a_reply_that_will_not_end_blocks_deletion_with_a_message(tmp_path, monk
     working, release = threading.Event(), threading.Event()
     real = changes.apply_write
     monkeypatch.setattr(changes, "apply_write", lambda *a, **k: (working.set(), release.wait(10), real(*a, **k))[2])
-    events = chat_send(svc, nid, "world", "改总纲")
-    assert next(events)["event"] == "thinking"
+    running = chat_send(svc, nid, "lines", "改总纲")
+    next(running)
     assert working.wait(5)  # 工具正在写库，打断不了
     for _ in range(2):
         with pytest.raises(InvalidInput, match="还在回复，稍后再删"):
@@ -387,54 +380,23 @@ def test_a_reply_that_will_not_end_blocks_deletion_with_a_message(tmp_path, monk
 
 def test_an_empty_reply_after_answering_a_card_is_reported(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message(""), ai_message("在的")], strict=True)
-    say(svc, nid, scope=volume_page(svc, nid))
-    events = list(chat_answer(svc, nid, volume_page(svc, nid), {"skip": True}))
-    assert names(events) == ["error"] and "回答已经记下" in events[0]["data"]["message"]
-    history = chat_history(svc, nid, volume_page(svc, nid))
+    say(svc, nid)
+    events = list(chat_answer(svc, nid, "lines", "skip"))
+    assert names(events) == ["asked", "error"] and "回答已经记下" in events[-1]["data"]["message"]
+    history = chat_history(svc, nid)
     assert history["pending"] is None and not history["busy"]
-    assert names(say(svc, nid, "还在吗", scope=volume_page(svc, nid)))[-1] == "done"
+    assert names(say(svc, nid, "还在吗"))[-1] == "done"
 
 
 def test_an_answer_for_an_old_card_is_refused(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION), ai_message("", ASK_QUESTION), ai_message("好")])
-    first = say(svc, nid, scope=volume_page(svc, nid))[-2]["data"]
-    sid = chat_session(svc, nid, volume_page(svc, nid))
-    assert chat_history(svc, nid, volume_page(svc, nid))["pending"] == first
-    second = say(svc, nid, "换个问法", scope=volume_page(svc, nid))[-2]["data"]  # 另一个标签页里这时又弹了一张
-    assert second["interrupt_id"] != first["interrupt_id"]
+    first = say(svc, nid)[-2]["data"]
+    sid = chat_session(svc, nid)
+    assert chat_history(svc, nid)["pending"] == first
+    second = say(svc, nid, "换个问法")[-2]["data"]  # 另一个标签页里这时又弹了一张
+    assert second["id"] != first["id"]
     with pytest.raises(InvalidInput, match="过时"):
-        svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=first["interrupt_id"])
-    assert chat_history(svc, nid, volume_page(svc, nid))["pending"] == second
-    done = list(svc.chat.answer(nid, sid, "world", {"skip": True}, interrupt_id=second["interrupt_id"]))
+        svc.chat.answer(nid, sid, "lines", card_id=first["id"], key="skip")
+    assert chat_history(svc, nid)["pending"] == second
+    done = list(svc.chat.answer(nid, sid, "lines", card_id=second["id"], key="skip"))
     assert names(done)[-1] == "done"
-
-
-def test_cards_passed_by_a_message_are_kept_in_history_and_hidden_from_the_model(tmp_path):
-    svc, nid, fake = make(tmp_path, [ai_message("好")])
-    record = {"key": "card:1", "title": "AI 建议了一张卡", "lines": ["入山：拜师", "选项：采纳"]}
-    client = TestClient(create_app(svc))
-    url = f"/api/novels/{nid}/chat/{chat_session(svc, nid, 'world')}"
-    body = {"page_scope": "world", "text": "先聊别的", "passed": [record]}
-    assert client.post(url, json=body).status_code == 200
-    assert client.get(url).json()["messages"][0]["passed"] == [record]
-    assert "入山：拜师" not in str([m.content for m in fake.seen[-1]])
-    too_long = {**record, "lines": ["长" * 2001]}
-    assert client.post(url, json={**body, "passed": [too_long]}).status_code == 422
-
-
-@pytest.mark.parametrize(
-    "asked, shown",
-    [
-        (ASK_QUESTION, lambda card: card["card"]["questions"][0]["options"]),
-        (
-            ("ask_user", {"type": "confirm", "text": "进整卷？", "primary_label": "进", "primary_action": "dismiss"}),
-            lambda card: [card["primary"]["label"], card["secondary"]["label"]] == ["进", "先看看"],
-        ),
-    ],
-)
-def test_a_card_passed_by_talking_keeps_its_choices_in_history(tmp_path, asked, shown):
-    svc, nid, _ = make(tmp_path, [ai_message("", asked), ai_message("好")], strict=True)
-    say(svc, nid, scope=volume_page(svc, nid))
-    say(svc, nid, "说点别的", scope=volume_page(svc, nid))
-    [found] = [m for m in chat_history(svc, nid, volume_page(svc, nid))["messages"] if m.get("event") == "asked"]
-    assert shown(found["data"]["card"])

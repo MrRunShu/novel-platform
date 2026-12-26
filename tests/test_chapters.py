@@ -5,12 +5,11 @@ from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, UPDATE, FakeChat, outline_reply, split_reply
+from conftest import PLAN_GUIDE, UPDATE, FakeChat, chat_tools, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.chat.tools import build_tools
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.planning import chapters
 from novel_platform.service import Service
@@ -315,6 +314,7 @@ def test_new_steps_after_written_chapters_are_split_without_asking_since_nothing
 
 def test_auto_takes_effect_without_asking_and_says_what_it_did(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
+    b.svc.jobs.on_done = b.svc.chat.report  # 只看分章：完全不问的分好不接着写
     job = b.split(split_reply([(1, 2)]), outline_reply("都讲。"), auto=True)
     assert job["detail"]["summary"] == "重新分章：2 章换成 1 章" and b.spans() == [("章名1", 1, 2)]
 
@@ -417,7 +417,7 @@ def test_two_splits_at_once_are_refused_and_so_is_adopting_while_the_card_is_bus
             chapters.start(b.svc, b.nid, b.card)
         for act in ("accept", "reject"):
             refused = b.client.post(f"{b.url}/chapter-plan/{act}", json={})
-            assert refused.status_code == 400 and "正在写第 1 章" in refused.json()["detail"]
+            assert refused.status_code == 409 and "正在写第 1 章" in refused.json()["detail"]
     with pytest.raises(NotFound):
         chapters.start(b.svc, b.nid, "nosuchcard00")
 
@@ -614,15 +614,15 @@ def test_stopping_while_the_ending_is_resynced_writes_nothing(tmp_path):
 
 def test_the_chat_tool_only_starts_the_split_and_says_so(tmp_path):
     b = Book(tmp_path, "一")
-    tools = {t.name: t for t in build_tools(b.svc.chat._tool_context(b.nid, f"card:{b.card}"))}
+    tools = chat_tools(b.svc, b.nid, f"card:{b.card}")
     b.refill(split_reply([(1, 1)]), outline_reply("一。"))
     text, events = tools["split_chapters"].func(opinion="慢一点")
-    assert "已经开始分章" in text and "还没有分好" in text and events == [{"event": "planned", "data": {}}]
+    assert "还没做完" in text and [(e["event"], e["data"]["kind"]) for e in events] == [("started", "plan")]
     builders.finish_jobs(b.svc, b.nid)
     assert "## 作者的意见\n慢一点" in b.model.calls[0][1] and len(b.spans()) == 1
     b.do(route.cut, b.steps[0], b.steps[0])
     text, events = tools["split_chapters"].func()
-    assert text.startswith("失败，库里什么都没改：没分成") and events == []  # 没有步了
+    assert text.startswith("失败，库里什么都没改：没开始分章") and events == []  # 没有步了
 
 
 # ---- 只算不问的 ----

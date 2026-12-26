@@ -277,7 +277,6 @@ def test_overview_collects_everything_and_limits_changes(tmp_path):
         changes.apply_write(tmp_path, nid, f"outline:{vol}", f"第{i}版", "ai")
     out = overview.overview(tmp_path, nid, date.today())
     assert out["title"] == "书" and out["created_at"] == novels.get_meta(tmp_path, nid)["created_at"]
-    assert out["next"]["primary"]["action"] == "goto"
     assert out["world"]["count"] == 0
     assert out["volumes"][0]["id"] == vol
     assert len(out["changes"]) == overview.RECENT_CHANGES and out["changes"][0]["who"] == "ai"

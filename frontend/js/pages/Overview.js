@@ -2,7 +2,6 @@ import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import InlineName from "../components/InlineName.js";
 import ErrorNotice from "../components/ErrorNotice.js";
-import NextStepBanner from "../components/NextStepBanner.js";
 import VolumeShelf from "../components/VolumeShelf.js";
 import LinesCard from "../components/lines/LinesCard.js";
 import UsageCard from "../components/UsageCard.js";
@@ -14,7 +13,7 @@ import { cardRoute, newCardRoute, worldRoute } from "../nodes.js";
 import { renameNovel, bookTitle, isUntitled } from "../stores/novel.js";
 
 export default {
-  components: { InlineName, ErrorNotice, NextStepBanner, VolumeShelf, LinesCard, UsageCard, SoonCard },
+  components: { InlineName, ErrorNotice, VolumeShelf, LinesCard, UsageCard, SoonCard },
   setup() {
     const route = useRoute();
     const data = ref(null);
@@ -50,13 +49,6 @@ export default {
     // 侧栏换书时本页不会重建，得自己重新拉
     watch(() => route.params.id, () => { data.value = null; load(); }, { immediate: true });
 
-    // 建议位的来源。这轮只有系统算出的"下一步"：阶段交接时给一条，进入写作循环后不给（由写作卡上的按钮承接）
-    const suggestions = computed(() => {
-      const next = data.value?.next;
-      if (!next || next.stage !== "handoff") return [];
-      return [{ tag: "下一步", title: next.text, note: next.note, primary: next.primary, priority: 1 }];
-    });
-
     const shownTitle = computed(() => (data.value ? bookTitle(data.value) : ""));
 
     // 空串是合法的书名（回到未命名）；保存后侧栏和路径栏随书列表刷新
@@ -69,7 +61,7 @@ export default {
     const newCardTo = computed(() => newCardRoute(route.params.id));
     const cardTo = (cardId) => cardRoute(route.params.id, cardId);
 
-    return { data, error, adding, load, addVolume, suggestions, shownTitle, isUntitled, rename, newCardTo, cardTo, worldTo: computed(() => worldRoute(route.params.id)), W: WORLD, B: BOOK, LC: LOOSE_CARDS };
+    return { data, error, adding, load, addVolume, shownTitle, isUntitled, rename, newCardTo, cardTo, worldTo: computed(() => worldRoute(route.params.id)), W: WORLD, B: BOOK, LC: LOOSE_CARDS };
   },
   template: `
     <div class="page page--tight page--fit">
@@ -86,7 +78,7 @@ export default {
       <p v-else-if="!data" class="page__hint">加载中…</p>
 
       <template v-if="data">
-        <NextStepBanner :items="suggestions" :novel-id="$route.params.id" />
+        <p v-if="data.next?.text" class="suggest">{{ data.next.text }}</p>
         <div class="ov-row">
           <VolumeShelf :novel-id="$route.params.id" :volumes="data.volumes" :adding="adding" @add="addVolume" />
         </div>

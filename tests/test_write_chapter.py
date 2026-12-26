@@ -787,7 +787,7 @@ def test_two_starts_at_the_same_moment_write_the_chapter_once(tmp_path):
         thread.join(10)
     builders.finish_jobs(svc, nid)
     # 没抢到的那个：对方还在写就是「正在写」，对方已经写完就是「没有可写的章」；不管哪种，章只写了一次
-    assert sorted(type(r).__name__ for r in results) == ["InvalidInput", "str"]
+    assert sorted(type(r).__name__ for r in results) == ["Conflict", "str"]
     assert [c["body"] for c in _chapters(svc, nid)] == ["第一段正文。\n\n第二段正文。"]
     assert len(_changes(svc, nid)) == 1 and len(fake.calls) == 2
 

@@ -625,7 +625,7 @@ class SettingChange(_OnChapter, Base):
 
 class ChatSession(Base):
     """聊天的一个对话（只存元数据，消息在会话文件里）。title 空串表示还没起名，前端显示「新对话」。
-    started_on 是创建时所在的页面范围（world、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
+    started_on 是创建时所在的页面范围（world、lines、volume:<卷id>、card:<卡id>），只用来在列表里写「在哪个页面开始的」。"""
 
     __tablename__ = "chat_sessions"
 

@@ -9,7 +9,6 @@ import json
 from typing import Annotated, Literal, Optional
 
 from pydantic import (
-    AfterValidator,
     BaseModel,
     BeforeValidator,
     Field,
@@ -49,34 +48,6 @@ def extract_json(text: str, kind: type = dict) -> dict | list:
 
 # 去首尾空白后非空的字符串
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
-def _check_unique_ids(questions: list) -> list:
-    """问题 id 不能重复。"""
-    ids = [q.id for q in questions]
-    dup = sorted({i for i in ids if ids.count(i) > 1})
-    if dup:
-        raise ValueError(f"重复的问题 id：{dup}")
-    return questions
-
-
-class Option(BaseModel):
-    label: str
-    description: str
-
-
-class Question(BaseModel):
-    id: NonEmptyStr
-    header: Annotated[NonEmptyStr, Field(max_length=12)]
-    question: NonEmptyStr
-    options: Annotated[list[Option], Field(max_length=5)] = []  # 卷纲的框架题要五项：推荐加四个备选
-    multi: StrictBool
-
-
-class Card(BaseModel):
-    """聊天问题卡：1~4 个问题，id 不重复。"""
-
-    questions: Annotated[list[Question], Field(min_length=1, max_length=4), AfterValidator(_check_unique_ids)]
 
 
 class PlanTarget(BaseModel):

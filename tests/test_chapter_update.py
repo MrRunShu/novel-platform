@@ -5,11 +5,11 @@ from typing import Any
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, UPDATE, FakeChat, fake_id, update_reply
+from conftest import PLAN_GUIDE, UPDATE, FakeChat, chat_tools, fake_id, update_reply
 from fake_models import FakeModels
 from sqlalchemy import select
 
-from novel_platform.chat.tools import build_tools
+from novel_platform.chat import page
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm import context, trace
 from novel_platform.llm.client import load_prompt
@@ -629,26 +629,18 @@ def test_chat_directory_lists_confirmed_lines_and_settings(svc, nid, world):
     done_line = lines.create_line(svc.root, nid, "收了的线", "了结作用")
     _record(svc, nid, done_line, world[CA][0], "收了", closes_line=True)
     lines.create_line(svc.root, nid, "候选线", "待批准", state=lines.PENDING)
-    prompt = svc.chat._turn_material(nid, "world", svc.chat._mode("world"), svc.chat._settings(nid))
+    prompt = "\n".join(page.material(svc, nid, page.Page(page.LINES)).values())
     assert f"- 没完的线（line:{open_line['id']}）：要到哪里；没完" in prompt
     assert "收了的线" in prompt and "了结作用；已收" in prompt
     assert f"- 罗兰（person:{PER}，人物）：一个做买卖的商人。" in prompt
     assert "候选线" not in prompt
 
 
-def test_chat_directory_is_absent_in_a_book_without_lines_or_people(svc, nid):
-    assert svc.chat._system_prompt(nid) == load_prompt("chat_system")
-
-
-def _tool(svc, nid, name):
-    return next(t for t in build_tools(svc.chat._tool_context(nid, "world")) if t.name == name)
-
-
 def test_read_content_gives_a_line_with_its_confirmed_records_only(svc, nid, world):
     line = lines.create_line(svc.root, nid, "盗笔记", "拿到晋升信息")
     _record(svc, nid, line, world[CA][0], "已确认的伏笔")
     _record(svc, nid, line, world[CA][1], "待确认的记录", state=lines.PENDING)
-    read = _tool(svc, nid, "read_content")
+    read = chat_tools(svc, nid)["read_content"]
     out = read.invoke({"ref": f"line:{line['id']}"})
     assert "拿到晋升信息" in out and "已确认的伏笔" in out and "待确认的记录" not in out
     candidate = lines.create_line(svc.root, nid, "候选", "x", state=lines.PENDING)
@@ -846,7 +838,7 @@ def test_retry_is_refused_for_unfinished_chapters_chapters_without_an_error_and_
 
         s.get(Chapter, chapter).update_error = "更新失败，请稍后重试"
     with builders.busy_card(svc, nid, CA):  # 这张卡正在写章
-        assert _retry(svc, nid, chapter).status_code == 400
+        assert _retry(svc, nid, chapter).status_code == 409
 
 
 def test_a_second_click_while_the_update_is_running_proposes_only_once(tmp_path):
@@ -854,7 +846,7 @@ def test_a_second_click_while_the_update_is_running_proposes_only_once(tmp_path)
     calls_before = len(model.calls)
     with builders.busy_card(svc, nid, CA, "更新第 1 章的记录"):  # 第一次点击还在跑
         got = _retry(svc, nid, chapter)
-        assert got.status_code == 400 and "正在更新第 1 章的记录" in got.json()["detail"]
+        assert got.status_code == 409 and "正在更新第 1 章的记录" in got.json()["detail"]
         with pytest.raises(InvalidInput):  # 重试期间点重写也挡住
             builders.start_write(svc, nid, CA, mode="rewrite", chapter_id=chapter)
     assert len(model.calls) == calls_before
@@ -1219,7 +1211,7 @@ def test_chat_directory_marks_main_long_reference_and_absent_lines(svc, nid, wor
     _record(svc, nid, gone, chapters[0], "最后一次出现")
     for line in (main, reference):
         _record(svc, nid, line, chapters[0], "出现")
-    directory = context.chat_directory([{**x, "ref": f"line:{x['id']}"} for x in lines.list_lines(svc.root, nid)], [])
+    directory = context.line_roster(lines.list_lines(svc.root, nid))
     assert "；没完（主线）（长线）" in directory and "；没完（参照线）" in directory
     assert f"- 离场丙（line:{gone['id']}）：作用；没完；5 章没出现" in directory
     assert directory.count("没出现") == 1  # 长线、参照线不提醒

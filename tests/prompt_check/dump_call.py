@@ -29,13 +29,15 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform.chat import compress, memory
+from novel_platform.chat.page import WORLD, Page
 from novel_platform.chat.tools import build_tools
+from novel_platform.chat.work_tools import ToolContext
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.storage import chat_sessions, state, transcript
 
-CHAT_ROLES = ("chat_system", "chat_world")  # 轨迹里聊天回复调用的角色（世界观页是后者）
+CHAT_ROLE = "chat_system"  # 轨迹里聊天回复调用的角色
 USAGE_NOTE = "缓存数是输入数的一部分，思考数是输出数的一部分，不要相加"
 _TYPES = {"human": HumanMessage, "ai": AIMessage, "system": SystemMessage}
 
@@ -134,26 +136,6 @@ def _chat_history(root: Path, novel_id: str, row: dict, notes: list[str]) -> lis
     return sent
 
 
-def _page_of(rows: list[dict], line: int) -> str:
-    """这一行之前最近一条页面操作的请求体里的 page_scope。"""
-    for row in reversed(rows[: line - 1]):
-        if row.get("type") != "page":
-            continue
-        try:
-            body = json.loads(row.get("body") or "")
-        except json.JSONDecodeError:
-            continue
-        if isinstance(body, dict) and body.get("page_scope"):
-            return body["page_scope"]
-    raise LookupError("这一行之前没有带 page_scope 的页面操作")
-
-
-def rebuild_tools(svc: Service, novel_id: str, page_scope: str) -> list[BaseTool]:
-    """按现在的代码和副本里书现在的状态，重建作者在这个页面时聊天拿到的工具。"""
-    mode = svc.chat._mode(novel_id, page_scope)
-    return build_tools(svc.chat._tool_context(novel_id, page_scope, mode))
-
-
 def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call:
     """轨迹第 line 行（从 1 数）那次模型调用发出去的系统提示、消息和工具。"""
     rows = read_trace(trace_path)
@@ -166,7 +148,7 @@ def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call
     texts = {r["sha256"]: r["text"] for r in rows if (r.get("type") or r.get("kind")) == "blob"}
     system = texts[row["system"]]
     recorded = [json.loads(texts[d]) for d in row["messages"]]
-    if row.get("role") not in CHAT_ROLES:
+    if row.get("role") != CHAT_ROLE:
         new = [_TYPES.get(m["type"], HumanMessage)(m["content"]) for m in recorded]
         return Call(line, row, system, [], new, notes=["非聊天调用：系统提示和消息都取自记录"])
     notes: list[str] = []
@@ -176,12 +158,8 @@ def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call
     if not 0 < count <= len(sent):
         raise LookupError(f"记录里这次新加了 {count} 条消息，重建出的消息只有 {len(sent)} 条，对不上")
     call = Call(line, row, system, sent[:-count], sent[-count:], notes=notes)
-    try:
-        scope = _page_of(rows, line)
-        call.tools = rebuild_tools(make_service(root), novel_id, scope)
-        call.notes.append(f"工具说明按现在的代码、副本里书现在的状态重建（页面 {scope}）")
-    except Exception as exc:  # noqa: BLE001  重建失败只记一行原因，全文照打
-        call.notes.append(f"工具说明没重建成：{type(exc).__name__}: {exc}")
+    call.tools = build_tools(ToolContext(make_service(root), novel_id, Page(WORLD)))  # 哪一页都是同一套
+    call.notes.append("工具说明按现在的代码重建")
     return call
 
 
@@ -278,7 +256,7 @@ def print_usage(root: Path, novel_id: str) -> None:
 def _model_of(root: Path, novel_id: str, session_id: str) -> str:
     """对话当时的型号：轨迹里最后一次聊天调用的 model。"""
     rows = transcript.rows(root, novel_id, session_id)
-    found = [r["model"] for r in rows if r["type"] == "request" and r.get("role") in CHAT_ROLES and r.get("model")]
+    found = [r["model"] for r in rows if r["type"] == "request" and r.get("role") == CHAT_ROLE and r.get("model")]
     if not found:
         raise LookupError(f"对话 {session_id} 的轨迹里没有型号")
     return found[-1]

@@ -606,7 +606,7 @@ def test_a_stale_or_busy_request_is_refused_and_changes_nothing(tmp_path):
     assert b.body(1) == "他摸了摸腰间的刀。" and len(changes.read_changes(tmp_path, b.nid)) == records
     with builders.busy_card(b.svc, b.nid, b.card):
         busy = b.client().put(url, json={"edits": both[:1]})
-        assert busy.status_code == 400 and "正在写第 1 章" in busy.json()["detail"]
+        assert busy.status_code == 409 and "正在写第 1 章" in busy.json()["detail"]
 
 
 def test_a_stopped_rework_can_be_started_again(tmp_path, monkeypatch):

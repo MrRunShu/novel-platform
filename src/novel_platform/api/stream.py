@@ -1,12 +1,11 @@
 """聊天的流式路由：发话、回答（SSE）、停止和历史。校验都在 ChatManager 里。"""
 
-import json
 from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from novel_platform.errors import InvalidInput
 
@@ -23,7 +22,6 @@ def _relay(events: Iterator[dict]) -> Iterator[ServerSentEvent]:
 
 
 _REF_MAX = 200
-_ANSWER_MAX = 20000  # 序列化后的字符数：问题卡的回答再长也长不到这里
 _NOTES_MAX = 10
 
 
@@ -43,18 +41,12 @@ class NoteIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
-class PassedIn(BaseModel):
-    """作者发这句话时被越过的一张待处理卡的灰色记录：只存进聊天记录给页面画，模型看不到。"""
-
-    key: str = Field(max_length=100)
-    title: str = Field(max_length=300)
-    lines: list[Annotated[str, StringConstraints(max_length=2000)]] = Field(max_length=80)
-
-
 class _PageIn(BaseModel):
     """这一次请求时作者面前的页面。"""
 
-    page_scope: str = Field(max_length=_REF_MAX)  # world / volume:<卷id> / card:<卡id>；形状在 ChatManager 校验
+    page_scope: str = Field(
+        max_length=_REF_MAX
+    )  # world / lines / volume:<卷id> / card:<卡id>；形状在 chat/page.py 校验
 
 
 class ChatIn(_PageIn):
@@ -63,7 +55,6 @@ class ChatIn(_PageIn):
     quote: QuoteIn | None = None
     modifier: ModifierIn | None = None
     notes: list[NoteIn] = Field(default_factory=list)
-    passed: list[PassedIn] = Field(default_factory=list, max_length=30)
 
     @field_validator("text")
     @classmethod
@@ -73,16 +64,12 @@ class ChatIn(_PageIn):
         return text
 
 
-class AnswerIn(_PageIn):  # 恢复要重建 agent，工具随回答时的页面定
-    answer: dict | str  # 问题卡的回答是对象，确认卡的是 "primary" / "secondary"；具体校验在 ChatManager.answer
-    interrupt_id: str = Field(max_length=_REF_MAX)  # 答的是哪张卡（card 事件和历史里带的那个）
+class AnswerIn(_PageIn):
+    """对停着的那张问题卡的回答，和待处理是同一种；具体校验在 ChatManager.answer。"""
 
-    @field_validator("answer")
-    @classmethod
-    def _not_huge(cls, answer: dict | str) -> dict | str:
-        if len(json.dumps(answer, ensure_ascii=False)) > _ANSWER_MAX:
-            raise ValueError(f"回答太长（上限 {_ANSWER_MAX} 字符）")
-        return answer
+    id: str = Field(max_length=_REF_MAX)  # 答的是哪张卡（card 事件和历史里带的那个）
+    key: str = Field(max_length=_REF_MAX)  # 选项的 key、own 或 skip
+    text: str = Field("", max_length=4000)
 
 
 def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) -> Iterator[dict]:
@@ -100,19 +87,13 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
         quote=quote,
         modifier=modifier,
         notes=notes,
-        passed=[p.model_dump() for p in body.passed],
         retry=body.retry,
     )
 
 
 def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
-    return request.app.state.service.chat.answer(
-        novel_id,
-        session_id,
-        body.page_scope,
-        body.answer,
-        interrupt_id=body.interrupt_id,
-    )
+    chat = request.app.state.service.chat
+    return chat.answer(novel_id, session_id, body.page_scope, card_id=body.id, key=body.key, text=body.text)
 
 
 @router_chat.post("", response_class=EventSourceResponse)
@@ -142,7 +123,7 @@ class TurnIn(BaseModel):
 
 @router_chat.post("/rewind")
 def rewind(novel_id: str, session_id: str, body: TurnIn, request: Request):
-    """退回到这一句之前。kept 是没退的 [{table, key, column, reason}]；还有 AI 的活在跑是 400。"""
+    """退回到这一句之前。kept 是没退的 [{table, key, column, reason}]；还有 AI 的活在跑是 409。"""
     return {"kept": request.app.state.service.chat.rewind(novel_id, session_id, body.uuid)}
 
 
@@ -153,5 +134,5 @@ def fork(novel_id: str, session_id: str, body: TurnIn, request: Request):
 
 
 @router_chat.get("")
-def history(novel_id: str, session_id: str, request: Request, scope: str | None = None):
-    return request.app.state.service.chat.history(novel_id, session_id, page_scope=scope)
+def history(novel_id: str, session_id: str, request: Request):
+    return request.app.state.service.chat.history(novel_id, session_id)

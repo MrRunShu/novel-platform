@@ -72,6 +72,10 @@ class RequirementIn(_Body):
     text: NonBlank
 
 
+class RewriteIn(_Body):
+    text: NonBlank
+
+
 class StartIn(_Body):
     words: str = ""
     mode: Literal[tuple(MODES)] = "ask"
@@ -255,6 +259,14 @@ def add_requirement(novel_id: str, body: RequirementIn, svc: Svc):
     return {**shown, "change_id": change.id}
 
 
+@router.put(_BOOK + "/requirements/{note_id}")
+def rewrite_requirement(novel_id: str, note_id: str, body: RewriteIn, svc: Svc):
+    """改一条要求；聊天里「我记成：……」那一行的修改也走这里，拿掉用下面的 DELETE。"""
+    with changes.editing(svc.root, novel_id, by_author=True, summary="改了一条要求") as (s, change):
+        shown = shapes.requirement(author_notes.rewrite(s, note_id, body.text))
+    return {**shown, "change_id": change.id}
+
+
 @router.delete(_BOOK + "/requirements/{note_id}")
 def remove_requirement(novel_id: str, note_id: str, svc: Svc):
     with changes.editing(svc.root, novel_id, by_author=True, summary="拿掉了一条要求") as (s, change):
@@ -277,7 +289,7 @@ def start(novel_id: str, body: StartIn, svc: Svc):
 
 @router.post(_OPENING + "/said")
 def said(novel_id: str, body: SaidIn, svc: Svc):
-    """问着问题时作者打了一句话。聊天接上以后由聊天调，不走这里。"""
+    """问着问题时作者在页面上打了一句话。聊天里说的由聊天自己转过来，不走这里。"""
     return shapes.opening(svc.opening.said(novel_id, body.text, last_reply=body.last_reply))
 
 

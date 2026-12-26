@@ -8,7 +8,6 @@ import NameForm from "../components/NameForm.js";
 import PageFrame from "../components/PageFrame.js";
 import PageToc from "../components/PageToc.js";
 import { api, errorText } from "../api.js";
-import { changeRow } from "../chatSession.js";
 import { WORLD } from "../labels.js";
 import { latestOnly } from "../latest.js";
 import { overviewRoute, worldRoute } from "../nodes.js";
@@ -54,7 +53,7 @@ export default {
     async function act(what, method, path, body) {
       try {
         const { change_id } = await write(method, path, body);
-        postToChat(id.value, "world", changeRow("已改", what, change_id));
+        postToChat(id.value, "world", { role: "event", event: "changed", data: { change_id, summary: what } });
       } catch (e) {
         error.value = errorText(e);
       }

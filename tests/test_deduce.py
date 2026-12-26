@@ -57,6 +57,7 @@ class Tale:
         """开（或重开）软件。"""
         self.models = FakeModels(lambda: self.teller)
         self.svc = Service(self.root, self.models, plan_guide=PLAN_GUIDE)
+        self.svc.jobs.on_done = self.svc.chat.report  # 只看推演：完全不问的推完不接着分章
 
     def session(self):
         return novels.session(self.root, self.nid)
@@ -817,7 +818,7 @@ def test_the_whole_way_through_the_web_interface(tale):
     push = f"{base}/cards/{t.card}/push"
     assert web.post(push, json={"mode": "ask"}).status_code == 400
     job = web.post(push, json={"mode": "ask", **AIMS}).json()["job"]
-    assert web.post(push, json={"mode": "ask", **AIMS}).status_code == 400
+    assert web.post(push, json={"mode": "ask", **AIMS}).status_code == 409
     for _ in range(4):
         question = t.wait(job)["detail"]["question"]
         reply = web.post(f"{push}/answer", json={"question_id": question["id"], "key": question["options"][0]["key"]})

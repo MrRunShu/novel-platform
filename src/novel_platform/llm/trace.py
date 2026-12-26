@@ -166,6 +166,7 @@ AI_ROUTES = (
     _NOVEL + "/pending/{obj_id}/accept",
     _NOVEL + "/pending/{obj_id}/reject",
     _NOVEL + "/world/decide",
+    _NOVEL + "/inbox/{item_id}/act",
 )
 _AI_PATH = re.compile("|".join(re.sub(r"\{\w+\}", "[^/]+", path) for path in AI_ROUTES))
 

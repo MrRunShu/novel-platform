@@ -20,6 +20,7 @@ from conftest import (
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
+from novel_platform import inbox
 from novel_platform.app import create_app
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.client import load_prompt
@@ -45,19 +46,7 @@ OUTLINE = (
 )
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 UPDATE = update_reply(线记录=[{"线": "旧线", "原文": "第一段正文。"}])
-QCARD = {
-    "questions": [
-        {
-            "id": "q1",
-            "header": "出身",
-            "question": "主角什么出身？",
-            "options": [{"label": "孤儿", "description": "无依无靠"}, {"label": "贵族", "description": "锦衣玉食"}],
-            "multi": False,
-        }
-    ]
-}
-ASK = ("ask_user", {"type": "question", "card": QCARD})
-ANSWER = {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}
+ASK = ("ask_user", {"title": "主角什么出身？", "options": [{"text": "孤儿"}, {"text": "贵族"}]})
 
 
 class Book:
@@ -103,7 +92,7 @@ class Book:
         return res
 
     def new_session(self):
-        sid = self.post(self.url("/chat-sessions"), {"started_on": "world"}, session="-").json()["id"]
+        sid = self.post(self.url("/chat-sessions"), {"started_on": "lines"}, session="-").json()["id"]
         self.call("PUT", self.url(f"/chat-sessions/{sid}"), {"title": "测试"}, session="-")  # 有名字就不另起名
         return sid
 
@@ -112,7 +101,7 @@ class Book:
         self.model.script.extend(ai_message(r) if isinstance(r, str) else r for r in replies)
 
     def say(self, text, *replies, scope=None, sid=None, **body):
-        """默认在整卷页上说：那里有问题卡；改书名之类的工具要到世界观页（scope="world"）。"""
+        """默认在整卷页上说：那里有问题卡；改书名之类的工具要到世界观页（scope="lines"）。"""
         sid, scope = sid or self.sid, scope or f"volume:{self.vol}"
         self.reply(*replies)
         self.post(self.url(f"/chat/{sid}"), {"page_scope": scope, "text": text, **body}, session=sid)
@@ -264,6 +253,12 @@ def _pending(verb):
     return case
 
 
+def _inbox(b):
+    lines.create_line(b.root, b.nid, "AI 提的线", state="pending")
+    [item] = [x for x in inbox.listing(b.svc, b.nid) if x["type"] == "batch"]  # 空书还摆着开书那张卡
+    return f"/inbox/{item['id']}/act", {"key": "yes"}
+
+
 _CARD = "/api/novels/{novel_id}/cards/{card_id}"
 _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
@@ -279,6 +274,7 @@ CASES = {
     _NOVEL + "/world/decide": (_decide, True),
     _NOVEL + "/pending/{obj_id}/accept": (_pending("accept"), True),
     _NOVEL + "/pending/{obj_id}/reject": (_pending("reject"), True),
+    _NOVEL + "/inbox/{item_id}/act": (_inbox, True),
 }
 
 
@@ -371,6 +367,7 @@ _AUTHOR = {
     ("PUT", "/blueprint/blend/source"),
     ("PUT", "/blueprint/clashes/{clash_id}"),
     ("POST", "/requirements"),
+    ("PUT", "/requirements/{note_id}"),
     ("DELETE", "/requirements/{note_id}"),
     ("POST", "/opening"),
     ("PUT", "/opening/mode"),
@@ -440,15 +437,15 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
         "改设定、书名",
         ai_message("", edit, ("set_book", {"title": "新书名"})),
         "好",
-        scope="world",
+        scope="lines",
     )
-    b.say("记卷基调", ai_message("", ("set_volume_notes", {"tone": "冷"})), "好", scope=f"volume:{b.vol}")
+    b.say("以后都别写恐怖片", ai_message("", ("note_author", {"kind": "不要", "words": "别写恐怖片"})), "好")
     b.say("问我", ai_message("", ASK))
     card = b.history()["pending"]
     b.reply(ai_message("", ("edit_content", {**edit[1], "new_text": "答卡后又改"})), "好")
     b.post(
         b.url(f"/chat/{b.sid}/answer"),
-        {"page_scope": "world", "answer": ANSWER, "interrupt_id": card["interrupt_id"]},
+        {"page_scope": "lines", "id": card["id"], "key": "o1"},
     )
     b.post(b.card_url(accepted, "/accept"))
     b.post(b.card_url(rejected, "/reject"))
@@ -490,7 +487,7 @@ def test_answering_a_shared_card_in_a_fork_can_be_rewound(tmp_path):
     before = b.snapshot()
     edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "答卡后改的", "summary": "换了总纲"})
     b.reply(ai_message("", edit), "好")
-    body = {"page_scope": "world", "answer": ANSWER, "interrupt_id": pending["interrupt_id"]}
+    body = {"page_scope": "lines", "id": pending["id"], "key": "o1"}
     b.post(b.url(f"/chat/{made}/answer"), body, session=made)
     assert b.snapshot() != before
     # 新对话里能退的只有共有的那句话：提问不撤，回答之后写的要撤
@@ -501,7 +498,7 @@ def test_answering_a_shared_card_in_a_fork_can_be_rewound(tmp_path):
 def test_retrying_a_shared_sentence_in_a_fork_can_be_rewound(tmp_path):
     b = Book(tmp_path)
     b.reply(ai_message(""))  # 空回复：这句话记下了、没答上
-    res = b.call("POST", b.url(f"/chat/{b.sid}"), {"page_scope": "world", "text": "改总纲"})
+    res = b.call("POST", b.url(f"/chat/{b.sid}"), {"page_scope": "lines", "text": "改总纲"})
     assert "event: error" in res.text
     b.say("先聊别的", "好")
     made = b.post(b.url(f"/chat/{b.sid}/fork"), {"uuid": b.turns()[1]}).json()["id"]
@@ -609,7 +606,7 @@ def test_rewind_is_refused_while_a_chapter_is_being_written(tmp_path):
     try:
         assert model.started.wait(10)
         before, session = b.snapshot(), (tmp_path / b.nid / "会话" / f"{b.sid}.jsonl").read_bytes()
-        res = b.call("POST", b.url(f"/chat/{b.sid}/rewind"), {"uuid": turn}, status=400)
+        res = b.call("POST", b.url(f"/chat/{b.sid}/rewind"), {"uuid": turn}, status=409)
         assert "还在干活" in res.json()["detail"]
         assert b.snapshot() == before and (tmp_path / b.nid / "会话" / f"{b.sid}.jsonl").read_bytes() == session
     finally:

@@ -64,16 +64,16 @@ def what_of(file):
 def test_a_chat_turn_goes_into_the_sessions_own_file(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("我改。", EDIT), ai_message("好了")], tokens=(7, 3))
     say(svc, nid, "改总纲")
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     assert files(tmp_path, nid) == []
     first, tool, second = session_rows(tmp_path, nid, sid)
     assert kinds([first, tool, second]) == ["request", "tool", "request"]
-    assert first["session"] == sid and first["role"] == "chat_world"
+    assert first["session"] == sid and first["role"] == "chat_system"
     assert first["block"] == "聊天" and first["tokens_in"] == 7 and first["time"]
     assert first["tool_calls"][0]["name"] == "edit_content" and first["reply"] == "我改。"
     assert tool["tool"] == "edit_content" and "已改" in tool["result"] and tool["args"]["new_text"] == "改后的总纲"
     sent = requests.detail(tmp_path, nid, first["id"])
-    assert sent["system"] == load_prompt("chat_world") and "改总纲" in sent["messages"][0]["content"]
+    assert sent["system"] == load_prompt("chat_system") and "改总纲" in sent["messages"][0]["content"]
     assert [m["type"] for m in requests.detail(tmp_path, nid, second["id"])["messages"]] == ["human", "ai", "tool"]
 
 
@@ -88,8 +88,8 @@ def test_work_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
     [task] = files(tmp_path, nid)
     assert task.startswith(f"{sid}/") and what_of(task) == "起草卷纲"
     said = session_rows(tmp_path, nid, sid)
-    assert kinds(said) == ["skills_picked", "request", "subtask", "tool", "request"]
-    assert said[2]["file"] == task and said[2]["what"] == "起草卷纲"
+    assert kinds(said) == ["request", "subtask", "tool", "request"]
+    assert said[1]["file"] == task and said[1]["what"] == "起草卷纲"
     head, call = rows(tmp_path, nid, task)
     assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "起草卷纲"
     # 工具里的这次调用上挂着两个轨迹回调（继承来的和模型自带的）：只记一次，记在任务文件里
@@ -115,8 +115,8 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
 
 def test_stop_is_recorded(tmp_path):
     svc, nid, fake = gated(tmp_path, [ai_message("说到一半就停")])
-    sid = chat_session(svc, nid, "world")
-    events = chat_send(svc, nid, "world", "嗨")
+    sid = chat_session(svc, nid, "lines")
+    events = chat_send(svc, nid, "lines", "嗨")
     next(events)
     svc.chat.stop(nid, sid)
     fake.gate.set()
@@ -182,15 +182,15 @@ def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, mon
 def test_deleting_a_session_keeps_its_trace(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("好")])
     say(svc, nid)
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     svc.delete_chat_session(nid, sid)
     assert session_file(tmp_path, nid, sid).is_file()
 
 
 def test_naming_a_chat_is_recorded_in_that_chats_folder(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("在的"), ai_message("改总纲")])
-    sid = svc.chat.create_session(nid, started_on="world")["id"]
-    list(svc.chat.send(nid, sid, "world", "帮我改总纲"))
+    sid = svc.chat.create_session(nid, started_on="lines")["id"]
+    list(svc.chat.send(nid, sid, "lines", "帮我改总纲"))
     wait_until(lambda: any("聊天起名" in f and len(rows(tmp_path, nid, f)) == 2 for f in files(tmp_path, nid)))
     [named] = [f for f in files(tmp_path, nid) if "聊天起名" in f]
     assert named.startswith(f"{sid}/")
@@ -229,7 +229,7 @@ def _client(tmp_path, replies=()):
 
 def test_page_actions_go_into_the_chat_named_by_the_header(tmp_path):
     svc, nid, client = _client(tmp_path)
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     head = {"X-Chat-Session": sid}
     assert client.put(f"/api/novels/{nid}", json={"title": "改过的名字"}, headers=head).status_code == 200
     assert client.get(f"/api/novels/{nid}", headers=head).status_code == 200  # 读请求不记
@@ -290,9 +290,9 @@ def test_a_failing_action_log_does_not_break_the_request(tmp_path, monkeypatch):
 
 def test_a_streamed_reply_still_streams_and_its_request_is_recorded(tmp_path):
     svc, nid, client = _client(tmp_path, [ai_message("流式回复的内容很长很长")])
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     res = client.post(
-        f"/api/novels/{nid}/chat/{sid}", json={"page_scope": "world", "text": "你好"}, headers={"X-Chat-Session": sid}
+        f"/api/novels/{nid}/chat/{sid}", json={"page_scope": "lines", "text": "你好"}, headers={"X-Chat-Session": sid}
     )
     assert res.status_code == 200 and res.text.count("event: token") > 1 and "event: done" in res.text
     first, second = session_rows(tmp_path, nid, sid)
@@ -306,7 +306,7 @@ def test_a_streamed_reply_still_streams_and_its_request_is_recorded(tmp_path):
 def test_deleting_a_book_keeps_its_traces_in_the_archive(tmp_path, title, shown):
     svc, nid, client = _client(tmp_path, [ai_message("好")])
     say(svc, nid)
-    sid = chat_session(svc, nid, "world")
+    sid = chat_session(svc, nid, "lines")
     with novels.session(tmp_path, nid) as s:
         novels.rename(s, title)
     assert client.delete(f"/api/novels/{nid}", headers={"X-Chat-Session": sid}).status_code == 200
@@ -337,5 +337,5 @@ def test_a_failed_delete_leaves_the_book_and_its_traces_alone(tmp_path, monkeypa
     monkeypatch.setattr(Path, "rename", locked)
     with pytest.raises(PermissionError):
         svc.delete_novel(nid)
-    assert session_file(tmp_path, nid, chat_session(svc, nid, "world")).is_file()
+    assert session_file(tmp_path, nid, chat_session(svc, nid, "lines")).is_file()
     assert not (tmp_path / "轨迹归档").exists()

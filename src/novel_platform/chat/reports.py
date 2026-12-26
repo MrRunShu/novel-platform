@@ -1,0 +1,101 @@
+"""一件后台活做完以后留在对话里的交代：做了什么、替作者定了什么、能不能整次撤。写了什么由程序算，不靠模型自己说。"""
+
+from typing import TYPE_CHECKING
+
+from novel_platform import deduce
+from novel_platform.planning import chapters
+from novel_platform.storage import refs
+from novel_platform.world import blend, opening
+from novel_platform.writing import rework, write_chapter
+
+if TYPE_CHECKING:
+    from novel_platform.service import Service
+
+
+def report_of(service: "Service", novel_id: str, job: dict) -> dict | None:
+    """{title, body, link, change_id 能整次撤才有, sections: [{kind, rows: [{text, link?, change_id?}]}]}；
+    没有要说的（还等着作者定、只是中间一步）是 None。"""
+    make = {
+        deduce.KIND: _push,
+        chapters.KIND: _plan,
+        write_chapter.KIND: _write,
+        opening.KIND: _opening,
+        blend.KIND: _blend,
+        rework.KIND: _rework,
+    }.get(job["kind"])
+    found = make and make(service, novel_id, job)
+    return found and {k: v for k, v in found.items() if v}
+
+
+def _section(kind: str, rows: list[dict]) -> list[dict]:
+    return [{"kind": kind, "rows": rows}] if rows else []
+
+
+def _push(service: "Service", novel_id: str, job: dict) -> dict:
+    run = deduce.look(service, novel_id, job["owner_id"])["run"]
+    account = run["account"]
+    picked = [{"text": f"第 {x['n']} 步，{x['event']}：{x['choice']}"} for x in account["picked"]]
+    fixed = [{"text": f"第 {x['n']} 步：{x['text']}"} for x in account["fixed"]]
+    return {
+        "title": f"{job['label']}推完了",
+        "body": account["text"],
+        "link": refs.card_ref(job["owner_id"]),
+        "change_id": run["id"],
+        "sections": [
+            *_section("picked", picked),
+            *_section("solved", fixed),
+            *_section("added", [{"text": x} for x in account["kept"]]),
+        ],
+    }
+
+
+def _plan(service: "Service", novel_id: str, job: dict) -> dict | None:
+    detail = job["detail"]
+    if "change_id" not in detail:  # 分好了，等作者采用
+        return None
+    body = "\n".join([detail["summary"], *detail.get("notes", [])])
+    link = refs.card_ref(job["owner_id"])
+    return {"title": "分好章了", "body": body, "link": link, "change_id": detail["change_id"]}
+
+
+def _write(service: "Service", novel_id: str, job: dict) -> dict | None:
+    done = job["detail"]["done"]
+    if not done:
+        return None
+    rows = [
+        {
+            "text": f"第 {x['position']} 章「{x['title']}」，{x['chars']} 字",
+            "link": f"read:{x['chapter_id']}",
+            "change_id": x["change_id"],
+        }
+        for x in done
+    ]
+    title = f"写好了{rows[0]['text']}" if len(rows) == 1 else f"写好了 {len(rows)} 章"
+    body = "\n".join(filter(None, [done[-1]["summary"], *job["detail"]["notes"]]))
+    return {"title": title, "body": body, "sections": _section("changed", rows)}
+
+
+def _opening(service: "Service", novel_id: str, job: dict) -> dict | None:
+    now = service.opening.look(novel_id)
+    if now["step"] != "":
+        return None
+    by_ai = [{"text": f"{x['title']}{x['value']}"} for x in now["report"]["decided"] if x["by"] == "ai"]
+    return {"title": "世界观和主角都定好了", "link": "page:world", "sections": _section("picked", by_ai)}
+
+
+def _blend(service: "Service", novel_id: str, job: dict) -> dict | None:
+    done = (service.blending.look(novel_id)["plan"] or {}).get("done")
+    if not done or job["detail"]["doing"] != blend.ADOPTING:
+        return None
+    body = f"写进 {done['entries']} 条设定，都等你点头" + (
+        f"；你写的、改过的 {done['kept']} 条没动" if done["kept"] else ""
+    )
+    return {"title": "融合好了", "body": f"{body}。", "link": "page:world", "change_id": done["change_id"]}
+
+
+def _rework(service: "Service", novel_id: str, job: dict) -> dict | None:
+    """改好了的在待处理里等他点头；一段都没改成才在这里说一声。"""
+    result = job["detail"]["result"]
+    if result["edits"]:
+        return None
+    return {"title": "这几段没有改", "body": "\n".join(x["why"] for x in result["stuck"])}

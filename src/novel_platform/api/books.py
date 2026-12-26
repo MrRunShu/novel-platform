@@ -289,13 +289,6 @@ def list_cards(novel_id: str, volume: str, svc: Svc):
     return overview.card_items(svc.root, novel_id, volume)
 
 
-@router.get("/novels/{novel_id}/suggestions")
-def list_suggestions(novel_id: str, svc: Svc, volume: str | None = None):
-    """聊天里的建议项：待采纳的卡、等确认的新线（形状见 overview.suggestion_feed）。volume 给了只看这一卷，不给看全书。
-    卡页的聊天只显示这张卡自己的，由前端过滤。"""
-    return overview.suggestion_feed(svc.root, novel_id, volume)
-
-
 @router.get(_CARDS + "/{card_id}/proposals")
 def list_card_proposals(novel_id: str, card_id: str, svc: Svc):
     """这张卡名下模型提的、等作者确认的线记录、设定的变化、新线候选各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""

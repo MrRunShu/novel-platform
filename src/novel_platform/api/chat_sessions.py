@@ -14,7 +14,7 @@ router = APIRouter(prefix="/api/novels/{novel_id}/chat-sessions")
 
 
 class SessionIn(BaseModel):
-    started_on: str  # 作者此刻所在的页面范围：world / volume:<卷id> / card:<卡id>
+    started_on: str  # 作者此刻所在的页面范围：world / lines / volume:<卷id> / card:<卡id>
 
 
 class TitleIn(BaseModel):

@@ -178,7 +178,9 @@ def wrap_up(root: Path, novel_id: str, card_id: str, last_id: str, raised: list[
                 setting_changes.add(s, x["ref"], "tier", last_id, value=x["tier"], why=x["why"])
                 notes.append(text.replace("可以从", "从") + "。" * (not text.endswith("。")))
             else:
-                issues.add(s, PROMOTE, text, card_id=card.id, about=[x["ref"]], weak=True)
+                issues.add(
+                    s, PROMOTE, text, card_id=card.id, about=[x["ref"]], weak=True, suggestion=f"升为{x['tier']}"
+                )
         found = route.read(s, card_id)
         steps = {x["id"]: x["step_ids"] for x in found.chapters}
         for chapter_id, step_ids in steps.items():

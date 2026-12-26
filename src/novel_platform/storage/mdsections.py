@@ -102,7 +102,7 @@ def with_core(body: str, new_core: str) -> str:
     return "\n\n".join(x for x in (title, rest.strip()) if x) + "\n"
 
 
-STORY_SECTION, WHY_SECTION = "故事介绍", "为什么这样写"  # 卡纲里这两节的标题（提示词 chat_card.md 里写的同名）
+STORY_SECTION, WHY_SECTION = "故事介绍", "为什么这样写"  # 卡纲里这两节的标题（聊天工具 create_card 的说明里写的同名）
 _STORY_PREVIEW_MAX = 400  # 预览框最多四行，再长界面也只显示前四行
 
 

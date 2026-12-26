@@ -20,7 +20,7 @@ from conftest import NO_PROBLEMS, FakeChat, FakeToolChat, ai_message, outline_re
 from fake_embedder import FakeEmbedder
 from fake_keys import MemoryKeys
 from fake_models import FakeModels
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import SecretStr
 
 from novel_platform.app import create_app
@@ -50,7 +50,7 @@ this_copy.check()
 ROLES = ("chapter_think", "chapter_write", "chapter_check", "chapter_revise", "chapter_update", "chapter_title")
 ROLES += ("stage_check", "card_check", "rework_check", "chapter_split", "chapter_outline", "outline_sync")
 ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
-ROLES += ("chat_title", "chat_system", "draft_outline", "chat_world", "chat_think")
+ROLES += ("chat_title", "chat_system", "draft_outline")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
 TASKS = ("改完能降到 3000 字以内的长章", "改完仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
@@ -197,7 +197,7 @@ def reply_for(role: str, user: str) -> str:
         return VOLUME_OUTLINE
     if role == "chat_title":  # 聊天第一句话之后起名
         return f"第{n}次聊的话题"
-    if role in ("chat_system", "chat_world"):  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
+    if role == "chat_system":  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
         return f"（假模型）第{n}次收到，我听着。"
     return f"假模型不认识这个角色：{role}"
 
@@ -222,19 +222,6 @@ def _draft_ids(messages: list) -> list[str]:
     ]
 
 
-def think_reply(messages: list) -> AIMessage:
-    """回复前的思考：先用 find_skills 搜一次技巧（库是空的就不搜），再写下思考。"""
-    if library.load_library(library.skills_dir()) and not isinstance(messages[-1], ToolMessage):
-        return ai_message("", ("find_skills", {"query": "作者想接着聊设定"}))
-    return AIMessage(
-        content=[
-            {"type": "thinking", "thinking": "（假模型）内部思考摘要：先看作者这句话要什么。"},
-            {"type": "text", "text": "## 作者现在要什么\n（假模型）他想接着聊设定。\n\n## 结论\n- 先听他说完。"},
-        ]
-    )
-
-
-VOLUME_MARK = "## 现在在聊这一卷"
 VOLUME_OUTLINE = (
     "## 这一卷讲什么\n新员工靠多出来的三页手册熬过试用期\n\n"
     "## 想要、阻碍、卷末状态（✦ AI 建议）\n- **卷末他处在**：第三页上出现了他自己的名字\n\n"
@@ -242,53 +229,51 @@ VOLUME_OUTLINE = (
 )
 
 
-def call(messages: list, text: str, *calls: tuple) -> AIMessage:
-    """脚本里的一条回复：tool_call 的 id 按这一轮消息数编，同一段对话里不重名。"""
-    made = ai_message(text, *calls)
-    for n, c in enumerate(made.tool_calls):
-        c["id"] = f"planning_{len(messages)}_{n}"
-    return made
-
-
-def planning_reply(messages: list) -> AIMessage | None:
-    """聊整卷的脚本，按"最后收到的是什么"现算；别的页面返回 None，走固定回复。
-    说第一句：起草卷纲；说第二句：写进去，再弹确认卡去新故事卡页。"""
-    system, last = messages[0].content, messages[-1]
-    # 卷材料随作者的消息带（变了的那一轮才带），在整段历史里找
-    material = "\n".join(m.content for m in messages if isinstance(m, HumanMessage))
-    done = last.name if isinstance(last, ToolMessage) else ""
-
-    if VOLUME_MARK in system:
-        if not done:
-            if drafted := _draft_ids(messages):
-                return call(messages, "好，写进卷纲。", ("save_draft", {"draft_id": drafted[-1]}))
-            ref = re.findall(r"本卷卷纲全文（(outline:[0-9a-z]+)）", material)[-1]  # 对话跨页面：现在这一卷的材料在最后
-            args = {"volume": ref, "brief": "按我们聊的写这一卷"}
-            return call(messages, "好，按我们聊的起草卷纲。", ("draft_outline", args))
-        if done == "draft_outline":
-            return call(messages, "稿在上面，行吗？")
-        if done == "save_draft":
-            card = {
-                "type": "confirm",
-                "text": "卷纲写好了，去开一张故事卡吗？",
-                "primary_label": "开一张故事卡",
-                "primary_action": "goto",
-                "target": re.findall(r"target 原样填它）：(#\S+)", material)[-1],
-            }
-            return call(messages, "", ("ask_user", card))
-        return call(messages, "好。")
+def _asked_for(said: str, messages: list) -> tuple | None:
+    """作者这句话里有哪个词，聊天就调哪个工具 (工具名, 参数)；都没有就只回一句话。"""
+    if said.startswith("新故事卡："):
+        name = said.removeprefix("新故事卡：")
+        return "create_card", {"text": f"# {name}\n\n## 核心\n{name}"}
+    if "开推" in said:
+        return "start_push", {"opening": "身无分文", "ending": "站在对岸", "pace": "轻松"}
+    if "写进去" in said and (drafted := _draft_ids(messages)):
+        return "save_draft", {"draft_id": drafted[-1]}
+    if "起草卷纲" in said:
+        return "draft_outline", {
+            "volume": re.findall(r"（(outline:[0-9a-z]+)）", messages[-1].content)[0],
+            "brief": said,
+        }
+    if "分章" in said:
+        return "split_chapters", {}
+    if "写下一章" in said:
+        return "write_chapter", {}
+    if said.startswith("改名："):
+        return "set_book", {"title": said.removeprefix("改名：")}
+    if said.startswith("以后都别"):
+        return "note_author", {"kind": "不要", "words": said}
+    if "给我几个选" in said:
+        return "ask_user", {"title": "往哪边写？", "options": [{"text": "更吓人"}, {"text": "更好笑"}]}
     return None
+
+
+def chat_reply(messages: list) -> AIMessage | None:
+    """聊天的脚本：刚说完话就看要不要调工具，工具做完回一句。没有要调的返回 None，走固定回复。"""
+    last = messages[-1]
+    if isinstance(last, ToolMessage):
+        return AIMessage("好了。" if not last.text.startswith("失败") else last.text)
+    wanted = _asked_for(last.additional_kwargs["chat"]["text"], messages)
+    if wanted is None:
+        return None
+    made = ai_message("", wanted)
+    made.tool_calls[0]["id"] = f"call_{len(messages)}"  # 同一段对话里不重名
+    return made
 
 
 class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
 
     def _scripted(self, messages) -> FakeToolChat | None:
-        system = messages[0].content
-        role = role_of(system)
-        if role == "chat_think":
-            return FakeToolChat(script=[think_reply(messages)])
-        if VOLUME_MARK in system and (reply := planning_reply(messages)):
+        if role_of(messages[0].content) == "chat_system" and (reply := chat_reply(messages)):
             return FakeToolChat(script=[reply])
         return None
 
@@ -477,7 +462,6 @@ def seed_chat_sessions(svc: Service, nid: str, volume: str) -> dict:
         query
     )  # 假向量化器、示例技巧库（build 里装好）：结果固定，和下面脚本里 find_skills 搜到的一样
     script = [
-        ai_message("作者想先聊世界观。"),  # 世界观页回复前的思考
         ai_message("好的，我们先从卷纲聊起。"),
         ai_message("", ("find_skills", {"query": query})),
         ai_message("先问一个大问题：你设计这场悲剧，核心是什么？"),

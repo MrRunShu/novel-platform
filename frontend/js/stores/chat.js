@@ -6,11 +6,9 @@ import { nextTick, reactive } from "vue";
 // 所以先放这里，由对应对话加载完后自己取走。
 // notes 是随下一条消息一起发给 AI 的补充说明条 [{id, novelId, scope, label, text}]（比如拒绝建议卡时说的原因），发出去就清掉，服务端不存。
 // ideas 是卷纲页存下、还没发给 AI 的想法 {对话: 文字}（见 ideaDraft.js）。
-// handled 是这次页面会话里作者处理过的建议卡 {novelId:kind:key: {novelId, volume, item, phase: accepted|rejected}}（目前只有 kind=card 会进来）：刷新后消失，
-// 放这里是因为拒绝新建的卡会换页，"已拒绝…撤销"那一行要在整卷页的聊天里接着显示。
 // asks 是页面想以作者的名义对 AI 说的话 [{novelId, scope, text, notes, onRejected}]：对应对话的面板空下来（加载完、不忙）后替作者发出去；onRejected(原因) 在服务器开流前就拒绝时调用，让页面把字和草稿放回去。
-// fill 是退回、分叉之后放回输入框的那一句 {novelId, text, quote}，quote 是它原来带的引用；只在内存里，不自动发。rewound 是退回后没退掉的清单 {novelId, kept}，等聊天面板显示。
-// jump 是搜索点中的那一句 {sessionId, uuid}，对话还原完后滚过去。pageTick 加一就把当前页面整个重画（退回改了书里的内容）。
+// fill 是退回、分叉之后放回输入框的那一句 {novelId, text, quote}，quote 是它原来带的引用；只在内存里，不自动发。
+// pageTick 加一就把当前页面整个重画（退回改了书里的内容）。
 // suggestTick 加一，所有聊天面板就重取建议卡（页面上别处采纳、拒绝了时用）。
 export const chat = reactive({
   book: "",
@@ -19,11 +17,8 @@ export const chat = reactive({
   outbox: [],
   notes: [],
   ideas: {},
-  handled: {},
   asks: [],
   fill: null,
-  rewound: null,
-  jump: null,
   pageTick: 0,
   suggestTick: 0,
 });
@@ -35,7 +30,6 @@ export const refillComposer = (text, quote = null) => {
 };
 // 书里的内容被退回了：当前页面整个重画（各页、各组件都重取）
 export async function redrawPage() {
-  chat.handled = {}; // "已拒绝…撤销"这类行说的是退回前的事
   chat.pageTick++;
   await nextTick();
 }

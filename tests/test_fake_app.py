@@ -5,7 +5,6 @@ import time
 
 import builders
 import fake_app
-import pytest
 from fastapi.testclient import TestClient
 
 from novel_platform.storage import (
@@ -19,8 +18,6 @@ from novel_platform.storage import (
     volumestore,
 )
 from novel_platform.writing.check import HARD_LIMIT, han_count
-
-pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
 
 
 def test_seed_makes_an_untitled_book_with_a_planned_two_chapter_card(tmp_path):
@@ -198,12 +195,11 @@ def test_the_seeded_route_can_be_split_and_split_again(tmp_path):
     assert [len(c["step_ids"]) for c in client.get(f"{url}/route").json()["chapters"]] == [1, 1, 1, 1]
 
 
-# ---- 聊整卷的脚本（第 7 轮 ㉓）----
+# ---- 聊天的脚本 ----
 
 
-def test_the_volume_script_drafts_and_saves_an_outline_then_points_to_the_new_card_page(tmp_path):
+def test_the_chat_script_drafts_and_saves_an_outline(tmp_path):
     app, made = fake_app.build(tmp_path)
-    svc = app.state.service
     client = TestClient(app)
     nid, volume = made["novel_id"], made["volume2"]
     scope = f"volume:{volume}"
@@ -215,10 +211,8 @@ def test_the_volume_script_drafts_and_saves_an_outline_then_points_to_the_new_ca
         sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json=body)
         return [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
 
-    names = say("就这么写")
+    names = say("起草卷纲")
     assert "draft" in names and "changed" not in names
     names = say("写进去")
-    assert {"changed", "card"} <= set(names) and "error" not in names
+    assert "changed" in names and "error" not in names
     assert mdsections.section_text(volumestore.read_outline(tmp_path, nid, volume), "这一卷讲什么")
-    card = svc.chat.history(nid, new["id"])["pending"]
-    assert card["primary"]["target"] == f"#/n/{nid}/card/new?volume={volume}"

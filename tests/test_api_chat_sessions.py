@@ -20,12 +20,12 @@ def _url(nid, tail=""):
 
 
 def _create(client, nid, **body):
-    response = client.post(_url(nid), json={"started_on": "world", **body})
+    response = client.post(_url(nid), json={"started_on": "lines", **body})
     assert response.status_code == 200
     return response.json()
 
 
-def _send(client, nid, sid, text="你好", page_scope="world"):
+def _send(client, nid, sid, text="你好", page_scope="lines"):
     with client.stream(
         "POST", f"/api/novels/{nid}/chat/{sid}", json={"page_scope": page_scope, "text": text}
     ) as response:
@@ -63,7 +63,7 @@ def test_create_checks_started_on(tmp_path):
     assert client.post(_url(nid), json={"started_on": f"volume:{fake_id('zzzz')}"}).status_code == 404
     assert client.post(_url(nid), json={}).status_code == 422
     assert client.get(_url(nid)).json() == []  # 失败的不留下空对话
-    assert client.post(_url("0" * 32), json={"started_on": "world"}).status_code == 404
+    assert client.post(_url("0" * 32), json={"started_on": "lines"}).status_code == 404
 
 
 def test_rename(tmp_path):
@@ -103,7 +103,7 @@ def test_delete_busy_session_is_rejected(tmp_path):
     svc, nid, _, client = _setup(tmp_path, [ai_message("好")])
     sid = _create(client, nid)["id"]
     client.put(_url(nid, f"/{sid}"), json={"title": "x"})
-    events = svc.chat.send(nid, sid, "world", "嗨")  # 占着位，还没开始迭代
+    events = svc.chat.send(nid, sid, "lines", "嗨")  # 占着位，还没开始迭代
     response = client.delete(_url(nid, f"/{sid}"))
     assert response.status_code == 400 and "正在回复" in response.json()["detail"]
     list(events)

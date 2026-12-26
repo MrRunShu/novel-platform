@@ -3,11 +3,10 @@
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, usable_tools
+from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, chat_tools
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
-from novel_platform import overview
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service
@@ -114,36 +113,29 @@ def test_propose_needs_the_card_to_be_in_that_volume(tmp_path):
 # ---- 聊天工具 ----
 
 
-def tools_of(svc, nid, scope):
-    return {t.name: t for t in usable_tools(svc.chat._tool_context(nid, scope))}
-
-
-def test_the_tool_exists_only_in_card_chats(tmp_path):
-    svc, nid, vol, card, _ = book(tmp_path)
-    assert "propose_lines" in tools_of(svc, nid, f"card:{card}")
-    assert "propose_lines" not in tools_of(svc, nid, f"volume:{vol}")
-    assert "propose_lines" not in tools_of(svc, nid, "world")
-
-
-def test_the_tool_reports_what_was_done_and_tells_the_model_not_to_call_it_adopted(tmp_path):
+def test_the_tool_reports_what_was_done(tmp_path):
     svc, nid, _, card, _ = book(tmp_path)
     lines.create_line(tmp_path, nid, "旧线", "作用")
-    tool = tools_of(svc, nid, f"card:{card}")["propose_lines"]
-    text, events = tool.func(
-        summary="引入红祭司",
-        new_lines=[{"name": "红祭司", "role": "查清仪式"}],
-        attach=["旧线"],
-    )
-    assert "红祭司" in text and "已挂到这张卡：红祭司、旧线" in text and "不要说已经加入线库" in text
+    tool = chat_tools(svc, nid, f"card:{card}")["propose_lines"]
+    text, events = tool.func(new_lines=[{"name": "红祭司", "role": "查清仪式"}], attach=["旧线"])
+    assert "待作者确认的）：红祭司" in text and "已挂到这张卡：红祭司、旧线" in text
     assert events[0]["event"] == "proposed"
-    again, _ = tool.func(summary="x", attach=["旧线"])
+    again, _ = tool.func(attach=["旧线"])
     assert "本来就挂在这张卡上：旧线" in again
-    bad, events = tool.func(summary="x", new_lines=[{"name": "红祭司", "role": ""}])
+    bad, events = tool.func(new_lines=[{"name": "红祭司", "role": ""}])
     assert bad.startswith("失败，库里什么都没改：没提成：") and events == []
 
 
+def test_the_tool_works_from_any_page_once_the_card_is_named(tmp_path):
+    svc, nid, _, card, _ = book(tmp_path)
+    tool = chat_tools(svc, nid, "lines")["propose_lines"]
+    assert "要写明是哪张故事卡" in tool.func(new_lines=[{"name": "红祭司", "role": ""}])[0]
+    tool.func(new_lines=[{"name": "红祭司", "role": ""}], card=f"card:{card}")
+    assert attached(tmp_path, nid, card) == [line_row(tmp_path, nid, "红祭司")["id"]]
+
+
 def test_a_fake_model_can_drive_the_tool_through_a_real_chat(tmp_path):
-    call = ("propose_lines", {"summary": "引入红祭司", "new_lines": [{"name": "红祭司", "role": "查清仪式"}]})
+    call = ("propose_lines", {"new_lines": [{"name": "红祭司", "role": "查清仪式"}]})
     model = FakeToolChat(script=[ai_message("", call), ai_message("提了一条线。")])
     svc, nid, _, card, _ = book(tmp_path, model=model)
     events = list(chat_send(svc, nid, f"card:{card}", "这一章要引入红祭司这条线"))
@@ -152,28 +144,7 @@ def test_a_fake_model_can_drive_the_tool_through_a_real_chat(tmp_path):
     assert attached(tmp_path, nid, card) == [line_row(tmp_path, nid, "红祭司")["id"]]
 
 
-# ---- 聊天建议卡（feed）、采纳、拒绝 ----
-
-
-def test_feed_lists_attached_pending_lines_and_adopting_or_rejecting_goes_through_pending(tmp_path):
-    svc, nid, vol, card, _ = book(tmp_path)
-    propose(tmp_path, nid, card, [{"name": "甲", "role": "作用甲"}, {"name": "乙", "role": "作用乙"}])
-    client = TestClient(create_app(svc))
-    feed = [i for i in client.get(f"/api/novels/{nid}/suggestions").json() if i["kind"] == "lines"]
-    assert [(i["name"], i["one_line"], i["card_id"], i["target"]) for i in feed] == [
-        ("甲", "作用甲", card, "card"),
-        ("乙", "作用乙", card, "card"),
-    ]
-    assert all("act" not in i for i in feed)
-    a, b = (line_row(tmp_path, nid, n)["id"] for n in "甲乙")
-    assert [i["key"] for i in feed] == [a, b]
-    base = f"/api/novels/{nid}/pending"
-    assert client.post(f"{base}/{a}/accept").json()["change_id"]
-    assert client.post(f"{base}/{b}/reject").json()["change_id"]
-    assert not [i for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"]
-    assert line_row(tmp_path, nid, "甲")["state"] == ""  # 采纳：成了线库里的线，仍挂在卡上
-    assert attached(tmp_path, nid, card) == [a]  # 拒绝：线和引用都清掉
-    assert client.post(f"{base}/{a}/accept").status_code == 400  # 重复采纳
+# ---- 采纳、拒绝 ----
 
 
 def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
@@ -182,9 +153,8 @@ def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
     a = line_row(tmp_path, nid, "甲")["id"]
     client = TestClient(create_app(svc))
     assert client.put(f"/api/novels/{nid}/lines/{a}", json={"role": "改后的作用"}).json() == {"ok": True}
-    assert [i["one_line"] for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"] == [
-        "改后的作用"
-    ]
+    [waiting] = client.get(f"/api/novels/{nid}/inbox", params={"card": card}).json()
+    assert [(x["name"], x["text"]) for x in waiting["groups"][0]["items"]] == [("甲", "改后的作用")]
     assert client.post(f"/api/novels/{nid}/pending/{a}/accept").json()["change_id"]
     row = line_row(tmp_path, nid, "甲")
     assert (row["state"], row["role"]) == ("", "改后的作用")

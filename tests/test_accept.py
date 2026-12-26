@@ -118,7 +118,7 @@ def test_a_structure_edit_refused_because_the_card_is_being_written_does_not_acc
     set_pending(tmp_path, nid, cid, "new")
     with builders.busy_card(svc, nid, cid):
         refused = client.put(url(nid, cid, "/endpoint"), json={"text": "终点"})
-    assert refused.status_code == 400
+    assert refused.status_code == 409
     assert pending_of(tmp_path, nid, cid) == "new"
 
 

@@ -3,30 +3,30 @@
 """
 
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform import errors
+from novel_platform import deduce, errors, next_step
 from novel_platform.chat.agent import ChatManager
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
-from novel_platform.planning import drafting
+from novel_platform.planning import chapters, drafting
 from novel_platform.storage import (
     cardstore,
     changes,
     chapter_plans,
     chapterstore,
     chat_sessions,
+    deduction,
     novels,
     shelf,
     state,
 )
-from novel_platform.world.blend import Blending
-from novel_platform.world.opening import Opening
-from novel_platform.writing import write_chapter
+from novel_platform.world import blend, opening
+from novel_platform.writing import rework, write_chapter
 from novel_platform.writing.desk import Desk
 
 # 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people、attached_lines 不是
@@ -48,12 +48,34 @@ class Service:
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
-        self.opening = Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
-        self.blending = Blending(
+        self.opening = opening.Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
+        self.blending = blend.Blending(
             self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
         )
-        # 聊天还没接：ChatManager.send 里，opening.look 有 question 时，作者的话先交给 opening.said
         self.chat = ChatManager(self)
+        self.jobs.on_done = self._after_job
+
+    def _after_job(self, novel_id: str, job: dict) -> Callable[[], None] | None:
+        """一件大活做完：在对话里留一份交代。作者说了完全不问的，接着往下做：推到终点就分章，分好就把章都写完。"""
+        self.chat.report(novel_id, job)
+        card_id, kind, detail = job["owner_id"], job["kind"], job["detail"]
+        if kind == deduce.KIND:
+            with novels.session(self.root, novel_id) as s:
+                run = deduction.row(s, detail["run_id"])
+                go_on = run.mode == deduction.AUTO and run.progress["ended"]
+        else:
+            go_on = kind == chapters.KIND and detail["auto"] and "change_id" in detail
+        if not go_on:
+            return None
+
+        def then() -> None:
+            following = next_step.look(self, novel_id, card_id)["kind"]
+            if following == "plan" and kind == deduce.KIND:
+                chapters.start(self, novel_id, card_id, auto=True)
+            elif following == "write":
+                write_chapter.start_writing(self, novel_id, card_id, [], rest=True, auto=True)
+
+        return then
 
     # ---- 模型 ----
 
@@ -132,6 +154,25 @@ class Service:
         """改这张卡的步、章、终点之前调：卡上正有大活（写章、分章）时拒绝，并说清在干什么。
         写章的自动存盘会把章再建出来，章纲也会在写的途中被覆盖；这条保护只在这里写一处。"""
         self.jobs.ensure_free(novel_id, card_id)
+
+    def resume_job(self, novel_id: str, job_id: str) -> dict:
+        """从断的地方接着一件停了、出错、中断的活，返回新的那件活。"""
+        job = self.jobs.read(novel_id, job_id)
+        if job is None:
+            raise errors.NotFound("找不到这件活")
+        owner_id, kind = job["owner_id"], job["kind"]
+        if kind == deduce.KIND:
+            return deduce.resume(self, novel_id, owner_id)
+        if kind == chapters.KIND:
+            return chapters.start(self, novel_id, owner_id, auto=job["detail"]["auto"])
+        if kind == opening.KIND:
+            return self.opening.resume(novel_id)["job"]
+        if kind == blend.KIND:
+            again = {blend.RUNNING: self.blending.redo, blend.ADOPTING: self.blending.adopt}
+            return again.get(job["detail"]["doing"], self.blending.look_again)(novel_id)["job"]
+        if kind == rework.KIND:
+            return rework.start(self, novel_id, owner_id, job["detail"]["notes"])
+        return write_chapter.resume_writing(self, novel_id, job_id)
 
     def draft_outline(self, novel_id: str, volume_id: str, *, brief: str, said: list[str], previous: str) -> str:
         """聊天的 draft_outline 工具走这里：专门起草这一卷的卷纲，只返回稿子全文。"""

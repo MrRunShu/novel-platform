@@ -1,127 +1,20 @@
-"""解析：聊天问题卡（Card）、卷纲草稿和 parse_plan_guide（指导文件，坏了抛 InvalidInput）。
+"""解析：卷纲草稿和 parse_plan_guide（指导文件，坏了抛 InvalidInput）。
 
 只测 parsing.py，不依赖别的模块：
   python -m pytest tests/test_parsing.py -q
 坏输入都用「改一处」的办法从合法样例生成，保证每个反例只坏一个地方。
 """
 
-import copy
 import json
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.parsing import (
-    Card,
     parse_outline_draft,
     parse_plan_guide,
 )
-
-# ---- 构造函数 ----
-
-
-def make_question(qid="q1", **over):
-    q = {
-        "id": qid,
-        "header": "题材",
-        "question": "你想写什么题材？",
-        "options": [{"label": "玄幻", "description": "修炼体系"}],
-        "multi": False,
-    }
-    q.update(over)
-    return q
-
-
-def make_card(**over):
-    card = {"questions": [make_question("q1"), make_question("q2")]}
-    card.update(over)
-    return card
-
-
-# ---- 聊天问题卡 ----
-
-
-def card_of(data):
-    """校验后的卡；卡不合格抛 ValidationError。"""
-    return Card.model_validate(data).model_dump()
-
-
-def test_card_valid_returns_questions():
-    card = make_card()
-    assert card_of(card) == {"questions": card["questions"]}
-
-
-def test_card_options_may_be_omitted():
-    q = make_question()
-    del q["options"]
-    # 校验后补成统一的形状：缺省的 options 变成空列表，使用方（前端、追问节点）不用再判断有没有这个键
-    assert card_of({"questions": [q]})["questions"][0]["options"] == []
-
-
-def test_card_four_questions_and_four_options_pass():
-    q = make_question("q1", options=[{"label": str(i), "description": "d"} for i in range(4)])
-    card = {"questions": [make_question(f"x{i}") for i in range(3)] + [q]}
-    assert len(card_of(card)["questions"]) == 4
-
-
-def test_card_header_exactly_12_chars_passes():
-    assert card_of({"questions": [make_question(header="一" * 12)]})
-
-
-def bad_card(mutate):
-    card = make_card()
-    mutate(card)
-    return card
-
-
-def set_q(i, **kv):
-    def f(card):
-        card["questions"][i].update(kv)
-
-    return f
-
-
-def del_q(i, key):
-    def f(card):
-        del card["questions"][i][key]
-
-    return f
-
-
-BAD_CARDS = {
-    "not_dict_list": [],
-    "not_dict_str": "x",
-    "not_dict_none": None,
-    "missing_questions": {},
-    "questions_not_list": {"questions": "x"},
-    "zero_questions": {"questions": []},
-    "five_questions": {"questions": [make_question(f"q{i}") for i in range(5)]},
-    "question_not_dict": {"questions": ["x"]},
-    "header_13_chars": bad_card(set_q(0, header="一" * 13)),
-    "header_empty": bad_card(set_q(0, header="")),
-    "header_missing": bad_card(del_q(0, "header")),
-    "id_empty": bad_card(set_q(0, id="")),
-    "id_missing": bad_card(del_q(0, "id")),
-    "question_blank": bad_card(set_q(0, question="  ")),
-    "duplicate_id": bad_card(set_q(1, id="q1")),
-    "six_options": bad_card(set_q(0, options=[{"label": str(i), "description": "d"} for i in range(6)])),
-    "options_not_list": bad_card(set_q(0, options="x")),
-    "option_missing_description": bad_card(set_q(0, options=[{"label": "a"}])),
-    "option_missing_label": bad_card(set_q(0, options=[{"description": "a"}])),
-    "option_not_dict": bad_card(set_q(0, options=["a"])),
-    "multi_string": bad_card(set_q(0, multi="true")),
-    "multi_int": bad_card(set_q(0, multi=1)),
-    "multi_missing": bad_card(del_q(0, "multi")),
-}
-
-
-@pytest.mark.parametrize("data", list(BAD_CARDS.values()), ids=list(BAD_CARDS))
-def test_card_invalid_is_rejected(data):
-    with pytest.raises(ValidationError):
-        card_of(copy.deepcopy(data))
-
 
 # ---- parse_plan_guide ----
 

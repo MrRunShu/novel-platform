@@ -34,8 +34,8 @@ def make_query(task: str, *, tags: list[str] | None = None, fields: list[tuple[s
     return "\n".join(lines)[:QUERY_CHARS]
 
 
-def find_scored(query: str) -> list[tuple[library.Skill, float]]:
-    """和 query 最相关的 MIN_FOUND 到 MAX_FOUND 个文件，连同各自的相似度（余弦值），按相似度从高到低。
+def find(query: str) -> list[library.Skill]:
+    """和 query 最相关的 MIN_FOUND 到 MAX_FOUND 个文件，按相似度从高到低。
     库空、query 是空的、没配向量化器、索引还在建、接口调不通或返回了奇怪的东西，都是空列表，不抛异常。"""
     if not query.strip():  # 空 query 去问接口没有意义，万一接口报错还会让全站停 RETRY_AFTER 秒
         return []
@@ -58,12 +58,7 @@ def find_scored(query: str) -> list[tuple[library.Skill, float]]:
     scores = _normalized(matrix) @ _normalized(vector)
     top = np.argsort(-scores, kind="stable")[:MAX_FOUND]  # stable：同分时按库里的顺序，同一个 query 结果永远一样
     near = int(np.sum(scores[top] >= scores[top[0]] - MARGIN))
-    return [(skills[i], float(scores[i])) for i in top[: max(near, MIN_FOUND)]]
-
-
-def find(query: str) -> list[library.Skill]:
-    """find_scored 的结果只取技巧，不要分数。"""
-    return [skill for skill, _ in find_scored(query)]
+    return [skills[i] for i in top[: max(near, MIN_FOUND)]]
 
 
 def skills_text(query: str) -> str:

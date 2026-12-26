@@ -21,8 +21,9 @@ from sqlalchemy import select, update
 
 from novel_platform import app
 from novel_platform.chat import memory
-from novel_platform.chat.agent import ChatManager
-from novel_platform.chat.tools import build_tools, unusable_here
+from novel_platform.chat.page import parse
+from novel_platform.chat.tools import build_tools
+from novel_platform.chat.work_tools import ToolContext
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
@@ -62,16 +63,6 @@ def fake_embedder():
     embedder = FakeEmbedder().install()
     yield embedder
     index.clear_embedder()
-
-
-@pytest.fixture(autouse=True)
-def _no_thinking(request, monkeypatch):
-    """世界观页回复前的思考默认跳过：它多调一次模型，会吃掉按顺序放回复的假模型的脚本。
-    要测思考的测试标上 @pytest.mark.thinking。"""
-    if request.node.get_closest_marker("thinking"):
-        return
-    monkeypatch.setattr(ChatManager, "_think", lambda *a, **k: ("", None))
-    monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
 
 
 NO_PROBLEMS = '{"问题": []}'
@@ -148,11 +139,9 @@ class GateChat(FakeChat):
             yield chunk
 
 
-def usable_tools(ctx) -> list:
-    """这个页面能用的工具。工具清单不管在哪个页面都给全套，页面用不了的调了只回一句"用不了"：这里把它们去掉，
-    测"哪个页面能用哪个工具"时用它。"""
-    blocked = unusable_here(ctx)
-    return [t for t in build_tools(ctx) if t.name not in blocked]
+def chat_tools(svc, nid: str, scope: str = "lines", **said) -> dict:
+    """作者在 scope 这一页时聊天的工具 {名字: 工具}。said 是 said（他这句话）、quoted、may_act。"""
+    return {t.name: t for t in build_tools(ToolContext(svc, nid, parse(scope), **said))}
 
 
 def usage_of(tokens_in: int, tokens_out: int, cache: int | None = None, think: int | None = None) -> dict:
@@ -206,7 +195,7 @@ class UsageChat(BaseChatModel):
 _SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围): 对话 id}
 
 
-def chat_session(svc, nid: str, scope: str = "world") -> str:
+def chat_session(svc, nid: str, scope: str = "lines") -> str:
     """测试用：给 (书, 页面范围) 建一个对话并取好名字，返回它的 id；同一个范围再调用拿到同一个。
     取了名字就不会触发自动起名（起名会多调一次模型，吃掉假模型的脚本、污染 fake.seen）。"""
     known = _SESSIONS.setdefault(svc, {})
@@ -226,22 +215,22 @@ def volume_page(svc, nid: str) -> str:
 
 def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
     """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。
-    世界观页的普通对话没有问题卡：要测问题卡就在 volume_page 上说。"""
+    平常聊天的测试都在线库页说：在世界观页对一本空书说话，是在开书。"""
     return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
 
 
-def chat_answer(svc, nid: str, scope: str, answer):
-    """像页面一样回答现在停着的那张卡；没有卡时 id 给空串，由被测代码报错。"""
+def chat_answer(svc, nid: str, scope: str, key: str, text: str = ""):
+    """像页面一样回答现在停着的那张问题卡；没有卡时 id 给空串，由被测代码报错。"""
     sid = chat_session(svc, nid, scope)
     pending = svc.chat.history(nid, sid)["pending"]
-    return svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"] if pending else "")
+    return svc.chat.answer(nid, sid, scope, card_id=pending["id"] if pending else "", key=key, text=text)
 
 
-def chat_history(svc, nid: str, scope: str = "world") -> dict:
+def chat_history(svc, nid: str, scope: str = "lines") -> dict:
     return svc.chat.history(nid, chat_session(svc, nid, scope))
 
 
-def chat_memory(svc, nid: str, scope: str = "world") -> list:
+def chat_memory(svc, nid: str, scope: str = "lines") -> list:
     """这个范围专用的对话记在会话文件里的消息（模型看到的那份记忆）。"""
     return stored_memory(svc, nid, chat_session(svc, nid, scope))
 

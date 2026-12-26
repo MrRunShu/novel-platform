@@ -581,7 +581,7 @@ def test_resume_route_continues_a_half_written_chapter(tmp_path):
     started = client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").json()["job"]
     assert started["label"] == "续写第 1 章" and svc.jobs.wait(started["id"], 10)
     assert chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]["body"] == half + "接着写完。"
-    assert client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").status_code == 400  # 已经接过了
+    assert client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").status_code == 404  # 已经接过了
     model.release.set()
 
 

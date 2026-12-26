@@ -67,7 +67,6 @@ export default {
     const shownName = computed(() => (volume.value ? volumeTitle(volume.value) : ""));
 
     const loading = computed(() => !loaded.value && !error.value);
-    const opener = computed(() => (loaded.value && !hasOutline.value ? CHAT_SESSIONS.openingVolume : ""));
     const chatModifier = computed(() =>
       hasOutline.value ? { ref: `outline:${vol.value}`, label: `${shownName.value} · 卷纲` } : null,
     );
@@ -112,7 +111,7 @@ export default {
     }
 
     return {
-      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, opener, chatModifier, crumbs, shownName,
+      UNTITLED, id, vol, volumes, outline, cards, error, loaded, hasOutline, loading, chatModifier, crumbs, shownName,
       volume, outlineOpen, libOpen, adding, volConsole: computed(() => volPath() + "/console"), back: computed(() => nodePath(id.value, "world")),
       load, saveOutline, saveTone, renameVolume, removeCard, acceptCard, addVolume,
     };
@@ -127,7 +126,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" :opener="opener" suggest :suggest-volume="vol" @changed="load" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" :modifier="chatModifier" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

@@ -90,7 +90,7 @@ export default {
 
       <PageFrame kind="lines" no-toc :loading="!list && !error">
         <template #chat>
-          <ChatPanel :novel-id="id" scope="world" :modifier="modifier" @changed="load" />
+          <ChatPanel :novel-id="id" scope="lines" :modifier="modifier" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

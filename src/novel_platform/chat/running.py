@@ -50,8 +50,7 @@ class RunningReply:
             return True
 
     def before_model(self) -> None:
-        """每次调模型前（此时之前的结果都已经记下）：停止了就到此为止。
-        工具里的思考开始前也调它：思考没有副作用，从这里起点停止可以当场掐断，不用等工具做完。"""
+        """每次调模型前（此时之前的结果都已经记下）：停止了就到此为止。"""
         with self._lock:
             self.acting = False
             if self.stopped:

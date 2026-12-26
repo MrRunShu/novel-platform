@@ -10,6 +10,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from novel_platform.asking.quote import original
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
@@ -35,6 +36,15 @@ def start(service: "Service", novel_id: str, card_id: str, notes: list[dict]) ->
         _work(Desk(job, service, card_id, trace.Job(_LABEL)), notes)
 
     return service.jobs.start(novel_id, card_id, KIND, _LABEL, work, {"notes": notes, "result": None})
+
+
+def note_on(root: Path, novel_id: str, chapter_id: str, sentence: str, text: str) -> dict:
+    """对正文里某一句的意见 -> start 收的一项。sentence 是照抄的一句，标点不一样也认得。"""
+    blocks = paragraphs.split(chapterstore.read_chapter(root, novel_id, chapter_id)["body"])
+    index = next((n for n, block in enumerate(blocks) if original(sentence, block)), None)
+    if index is None:
+        raise InvalidInput(f"正文里找不到「{sentence}」这一句，可能已经改过了")
+    return {"chapter_id": chapter_id, "index": index, "before": blocks[index], "text": text}
 
 
 def _by_chapter(items: list[dict]) -> list[tuple[str, list[dict]]]:

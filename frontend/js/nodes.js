@@ -25,28 +25,4 @@ export const cardRoute = (novelId, card) => `/n/${encodeURIComponent(novelId)}/c
 export const newCardRoute = (novelId, volume = "") =>
   `/n/${encodeURIComponent(novelId)}/card/new${volume ? `?volume=${encodeURIComponent(volume)}` : ""}`;
 
-export const IDEA_MAX = 2000; // 和"本章要求"输入框的上限一致：地址里带过去的不能比输入框能写的更长
-
-// 写章动作（确认卡主按钮、聊天的 open_write）的统一落点：到卡页，卡页看到 chapter=new 就自动开始写下一章。
-// cardRef 是 card:<卡id>；不是卡的引用返回 null。
-// idea 是这一章的要求，随地址带过去，卡页读完就从地址里去掉。
-export function writeRoute(novelId, cardRef, idea = "") {
-  const [kind, cardId] = cardRef.split(":");
-  if (kind !== "card" || !cardId) return null;
-  const query = new URLSearchParams({ chapter: "new", ...(idea ? { idea: idea.slice(0, IDEA_MAX) } : {}) });
-  return `${cardRoute(novelId, cardId)}?${query}`;
-}
-
 export const worldRoute = (novelId) => nodePath(novelId, "world");
-
-// 后端给的下一步动作（总览横幅、聊天确认卡）对应的前端路由；没有目标或认不得的动作（dismiss 等）返回 null
-export async function actionRoute({ action, target }, novelId) {
-  switch (action) {
-    case "goto":
-      return target?.replace(/^#/, "") || null; // 后端给的是 "#/n/..."，router 要不带 # 的
-    case "write_chapter":
-      return target ? writeRoute(novelId, target) : null;
-    default:
-      return null;
-  }
-}

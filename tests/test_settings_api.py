@@ -88,9 +88,9 @@ def test_each_task_calls_only_its_own_model(world):
         return fresh
 
     nid = svc.create_novel("书")
-    session = svc.chat.create_session(nid, started_on="world")["id"]
+    session = svc.chat.create_session(nid, started_on="lines")["id"]
     chat_sessions.set_title(root, nid, session, "测试")
-    assert "done" in [e["event"] for e in svc.chat.send(nid, session, "world", "你好")]
+    assert "done" in [e["event"] for e in svc.chat.send(nid, session, "lines", "你好")]
     assert newly_called() == {"chat"}
     card = builders.card(root, nid)
     builders.steps(root, nid, card, "桥断了", "上了船")
@@ -151,9 +151,9 @@ def test_nothing_connected_then_connected_without_a_restart(world):
     view = world.http.get(URL).json()
     assert view["tasks"]["chat"]["using"] is None and "设置" in view["tasks"]["chat"]["problem"]
     nid = world.svc.create_novel("书")
-    session = world.http.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": "world"}).json()["id"]
+    session = world.http.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": "lines"}).json()["id"]
     chat_sessions.set_title(world.svc.root, nid, session, "测试")
-    say = {"page_scope": "world", "text": "你好"}
+    say = {"page_scope": "lines", "text": "你好"}
     assert "请在「设置」的「服务商」里连接一家" in _error(
         world.http.post(f"/api/novels/{nid}/chat/{session}", json=say)
     )
@@ -238,12 +238,12 @@ def test_the_stored_key_is_in_no_file(world, caplog, capsys):
         object.__setattr__(world.made[name], "_stream", boom)
         object.__setattr__(world.made[name], "_generate", boom)
     nid = world.svc.create_novel("书")
-    session = world.svc.chat.create_session(nid, started_on="world")["id"]
+    session = world.svc.chat.create_session(nid, started_on="lines")["id"]
     card = builders.card(world.svc.root, nid)
     builders.planned_chapter(world.svc.root, nid, card, story="开席")
     app_module.trace.redact_logs()
     try:
-        said = world.http.post(f"/api/novels/{nid}/chat/{session}", json={"page_scope": "world", "text": "你好"})
+        said = world.http.post(f"/api/novels/{nid}/chat/{session}", json={"page_scope": "lines", "text": "你好"})
         written = builders.write(world.svc, nid, card)
     finally:
         logging.setLogRecordFactory(logging.LogRecord)
