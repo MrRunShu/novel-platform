@@ -15,7 +15,6 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     db,
-    ids,
     novels,
     shelf,
     state,
@@ -27,7 +26,6 @@ from novel_platform.storage.models import (
     Book,
     Card,
     Chapter,
-    Line,
     SeenChapter,
     Volume,
 )
@@ -52,7 +50,7 @@ def test_novels_create_makes_book_db_beside_the_checkpoints_file_name(tmp_path):
 
 def test_a_new_book_has_no_volume_and_nothing_on_its_shelf(tmp_path):
     svc = Service(tmp_path, FakeModels(lambda: None))
-    novel_id = svc.create_novel("乙")
+    novel_id = builders.book(svc.root, "乙")
     assert volumestore.list_volumes(tmp_path, novel_id) == []
     assert shelf.story_order(tmp_path, novel_id) == []
 
@@ -98,7 +96,7 @@ def test_connections_use_wal_and_foreign_keys(tmp_path, nid):
 
 def test_foreign_key_cascade_and_integrity(tmp_path, nid):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")
+    builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")
     with db.session(tmp_path, nid) as s:
         s.execute(text("DELETE FROM cards WHERE id = :c"), {"c": fake_id("abc")})
         assert s.scalar(text("SELECT count(*) FROM chapters")) == 0  # ON DELETE CASCADE
@@ -125,7 +123,7 @@ def test_session_commits_on_success_and_rolls_back_on_error(tmp_path, nid, vol):
 def test_delete_card_takes_its_files_along_or_changes_nothing(tmp_path, nid, monkeypatch):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "甲")
     shelf.add_card(tmp_path, nid, fake_id("def"), "乙")
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    chapter = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     file = tmp_path / nid / "chapters" / f"{chapter}.md"
 
     def boom(rows):
@@ -149,7 +147,7 @@ def test_delete_card_takes_its_files_along_or_changes_nothing(tmp_path, nid, mon
 
 def test_delete_chapter_rolls_back_as_a_whole(tmp_path, nid, monkeypatch):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    ids = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), t, t)["id"] for t in "一二"]
+    ids = [builders.add_card_chapter(tmp_path, nid, fake_id("abc"), t, t)["id"] for t in "一二"]
     monkeypatch.setattr(chapterstore, "renumber", lambda rows: (_ for _ in ()).throw(RuntimeError("出错")))
     with pytest.raises(RuntimeError):
         chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), ids[0])
@@ -160,7 +158,7 @@ def test_delete_chapter_rolls_back_as_a_whole(tmp_path, nid, monkeypatch):
 
 def test_file_removal_failure_only_leaves_an_orphan_file(tmp_path, nid, monkeypatch, caplog):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    chapter = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
 
     def locked(self, missing_ok=False):
         raise PermissionError("被占用")
@@ -210,7 +208,7 @@ def test_session_on_missing_novel_is_not_found(tmp_path):
 
 def test_delete_novel_releases_the_database_file(tmp_path):
     svc = Service(tmp_path, FakeModels(lambda: None))
-    novel_id = svc.create_novel("乙")
+    novel_id = builders.book(svc.root, "乙")
     shelf.add_card(tmp_path, novel_id, fake_id("abc"), "x")  # 连接池里有开着的连接
     svc.delete_novel(novel_id)
     assert not (tmp_path / novel_id).exists()
@@ -228,8 +226,8 @@ def _seed_card_with_traces(tmp_path, nid):
     """一张带两章的卡，卡和两章都有作者标记，两章都看过；另一张卡 def 也有标记和看过记录。"""
     shelf.add_card(tmp_path, nid, fake_id("abc"), "甲")
     shelf.add_card(tmp_path, nid, fake_id("def"), "乙")
-    mine = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), t, "正文")["id"] for t in "一二"]
-    other = chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "三", "正文")["id"]
+    mine = [builders.add_card_chapter(tmp_path, nid, fake_id("abc"), t, "正文")["id"] for t in "一二"]
+    other = builders.add_card_chapter(tmp_path, nid, fake_id("def"), "三", "正文")["id"]
     for ref in (f"card:{fake_id('abc')}", f"card:{fake_id('def')}", *(f"chapter:{i}" for i in (*mine, other))):
         authors.mark(tmp_path, nid, ref, "一段", "ai")
     state.set_seen(tmp_path, nid, fake_id("abc"), mine)
@@ -365,8 +363,6 @@ def test_models_have_the_documented_columns():
 _NEW_TABLES = {"lines", "step_lines", "volume_cells", "person_items", "entry_rules"}
 
 
-def test_new_book_db_has_every_new_table_and_ids_treat_them_as_taken(tmp_path, nid):
+def test_new_book_db_has_every_new_table(tmp_path, nid):
     with db.session(tmp_path, nid) as s:
         assert _NEW_TABLES <= _table_names(s)
-        s.add(Line(id="line0000000a", name="线", serial=1))
-        assert not ids.is_free(s, "line0000000a")

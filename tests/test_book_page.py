@@ -16,7 +16,7 @@ from novel_platform.storage import booktext, cardstore, chapterstore, db, shelf
 @pytest.fixture
 def env(tmp_path):
     svc, _ = make_service(tmp_path, [])
-    nid = svc.create_novel("夜航记")
+    nid = builders.book(svc.root, "夜航记")
     vol = builders.volume(tmp_path, nid)
     return SimpleNamespace(nid=nid, vol=vol, root=tmp_path, client=TestClient(create_app(svc)))
 
@@ -25,7 +25,7 @@ def _card(env, title, *, chapters=3, **kwargs) -> str:
     card_id = cardstore.new_card_id(env.root, env.nid)
     shelf.add_card(env.root, env.nid, card_id, f"# {title}\n正文", volume_id=env.vol, **kwargs)
     for n in range(1, chapters + 1):
-        chapterstore.add_card_chapter(env.root, env.nid, card_id, f"{title}{n}", f"{title}的正文{n}")
+        builders.add_card_chapter(env.root, env.nid, card_id, f"{title}{n}", f"{title}的正文{n}")
     return card_id
 
 
@@ -55,8 +55,8 @@ def test_every_finished_chapter_is_listed_and_an_unfinished_card_leaves_one_line
     first = _card(env, "甲", chapters=1)
     for task in ("二", "三"):
         builders.planned_chapter(env.root, env.nid, first, story=task)
-    chapterstore.write_chapter_partial(env.root, env.nid, first, "甲4", "半截")
-    chapterstore.add_card_chapter(env.root, env.nid, first, "甲5", "后写的先写完了")
+    builders.write_partial(env.root, env.nid, first, "甲4", "半截")
+    builders.add_card_chapter(env.root, env.nid, first, "甲5", "后写的先写完了")
     empty = _card(env, "乙", chapters=0)
     last = _card(env, "丙", chapters=1)
     builders.planned_chapter(env.root, env.nid, last, story="还没写")  # 最后一章正文之后不放说明

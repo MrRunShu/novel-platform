@@ -8,6 +8,11 @@ _PREVIEW_MAX = 120
 UNNAMED_VOLUME = "未命名的卷"
 
 
+def bare(said):
+    """比两段话是不是一个意思时用：只留字，标点、空白不算。不是文字的原样。"""
+    return "".join(ch for ch in said if ch.isalnum()) if isinstance(said, str) else said
+
+
 def card_title(body: str) -> str:
     """正文第一个非空行去掉行首 # 和空白。标题的约定只在这一处定义，模型提示和前端列表都用它，别处不要各写一份。"""
     for line in body.split("\n"):

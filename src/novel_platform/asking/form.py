@@ -15,7 +15,7 @@ from novel_platform.asking import ledger
 from novel_platform.asking.ledger import Heard, Move, Part
 from novel_platform.asking.read import read, whole_sentence
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import author_notes, forms, ids, novels
+from novel_platform.storage import author_notes, ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Form, FormSlot
 
@@ -172,6 +172,17 @@ def answer(s: Session, form_id: str, ask_id: str, *, option: str = "", text: str
     return _advance(s, form, ledger.apply(form, "", [part]))
 
 
+def choices(question: dict) -> list[dict]:
+    """问题卡上摆的几项 [{key, text, effect}]。question 是 answer、look 这些返回的那一样。"""
+    return [{"key": x["id"], "text": x["text"], "effect": x["effect"]} for x in question["options"]]
+
+
+def picked(key: str, text: str = "") -> dict:
+    """他在卡上点的那一项 -> answer 收的参数：own 自己写，skip 这一件你来定，rest 后面都你来，别的是选项。"""
+    said = {"own": {"text": text}, "skip": {"leave": "this"}, "rest": {"leave": "rest"}}
+    return said.get(key, {"option": key})
+
+
 def offer(s: Session, form_id: str, options: dict[str, list[Option]]) -> dict:
     """交上想好的候选 {格子 key: 候选}，推荐的排前面。交了哪几格收哪几格，还缺的在返回的 need 里继续要。
     作者不要过的、重复的会去掉。正问着的那一格一个新的都没有，就把他不要的重新摆出来，让他挑或自己说，总比卡住强。
@@ -197,11 +208,6 @@ def offer(s: Session, form_id: str, options: dict[str, list[Option]]) -> dict:
 def look(s: Session, form_id: str) -> dict:
     """现在到哪了，什么都不改。"""
     return _as_it_stands(_get(s, form_id))
-
-
-def unfinished(s: Session) -> list[dict]:
-    """没问完的表单，停着的也在内，先开的在前。"""
-    return [_as_it_stands(form) for form in forms.unfinished(s)]
 
 
 def adjust(s: Session, form_id: str, *, paused: bool | None = None, mode: str | None = None) -> dict:

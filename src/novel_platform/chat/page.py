@@ -35,7 +35,6 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 WORLD, LINES, VOLUME, CARD = "world", "lines", "volume", "card"
-_AIMS = {"opening": "起点", "endpoint": "终点", "pace": "节奏"}
 _WAITING_MOST = 5  # 等他定的事最多说这么多件
 _ITEMS_MOST = 30  # 一批里最多写出这么多样
 
@@ -140,15 +139,9 @@ def material(service: "Service", novel_id: str, page: Page, waiting: list[dict])
 
 
 def _wishes(s: Session) -> str:
-    labels = {
-        author_notes.WANT: "想要",
-        author_notes.NO: "不要",
-        author_notes.THEME: "想表达",
-        author_notes.KEEP: "以后用",
-    }
     return "\n".join(
         f"- {label}：{x.rule or x.words}"
-        for kind, label in labels.items()
+        for kind, label in author_notes.LABELS.items()
         for x in author_notes.alive(s, kind)
         if x.origin == "said"  # 没归到类的、他没选的、换掉的旧答案，都不是他的要求
     )
@@ -158,9 +151,9 @@ def _card(service: "Service", novel_id: str, card_id: str) -> dict[str, str]:
     root, held = service.root, service.jobs.holder(novel_id, card_id)
     card = cardstore.read_card(root, novel_id, card_id)
     with novels.session(root, novel_id) as s:
-        aims, found = deduction.aims(s, card_id), route.read(s, card_id)
+        aims, found = deduction.aims(s, card_id), route.look(s, card_id)
     told = [card["body"], ""]
-    told += [f"{label}：{aims[key]}" for key, label in _AIMS.items() if aims[key]]
+    told += [f"{label}：{aims[key]}" for key, label in deduction.AIMS.items() if aims[key]]
     if volume_id := card["volume_id"]:
         told.append(f"它在卷「{_volume_name(service, novel_id, volume_id)}」里（{refs.volume_ref(volume_id)}）")
     name = card["title"]

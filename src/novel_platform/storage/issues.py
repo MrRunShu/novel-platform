@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import checks, ids, lines
+from novel_platform.storage import checks, ids, lines, mdsections
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Issue, Step
 
@@ -56,11 +56,7 @@ def add(
 def _same(one: Issue, other: Issue) -> bool:
     if one.about or other.about:
         return one.about == other.about
-    return _bare(one.text) == _bare(other.text)
-
-
-def _bare(text: str) -> str:
-    return "".join(ch for ch in text if ch.isalnum())
+    return mdsections.bare(one.text) == mdsections.bare(other.text)
 
 
 def unsolved(s: Session, card_id: str | None = None) -> list[dict]:

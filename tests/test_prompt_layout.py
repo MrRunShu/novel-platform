@@ -8,7 +8,6 @@ from itertools import pairwise
 import builders
 import pytest
 from conftest import (
-    PLAN_GUIDE,
     FakeToolChat,
     UsageChat,
     ai_message,
@@ -47,8 +46,8 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("")
+    svc = Service(tmp_path, FakeModels(lambda: fake))
+    nid = builders.book(svc.root, "")
     return svc, nid, fake
 
 
@@ -101,8 +100,8 @@ class _Bound(FakeToolChat):
 def test_switching_pages_changes_neither_the_system_prompt_nor_the_tools(tmp_path):
     """B15：同一个对话依次在四页说话，中间还开了推演。"""
     fake = _Bound(script=[ai_message("一"), ai_message("二"), ai_message("", ASK), ai_message("三"), ai_message("四")])
-    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: fake))
+    nid = builders.book(svc.root, "书")
     builders.entry(tmp_path, nid, kinds.PLACE, "灰河镇")
     volume = builders.volume(tmp_path, nid)
     card = builders.card(tmp_path, nid, volume)

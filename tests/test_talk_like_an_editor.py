@@ -68,7 +68,7 @@ class Talk:
     def __init__(self, root, monkeypatch) -> None:
         fake_app._calls.clear()
         ways = ("先修车，手上留一颗螺丝不拧紧", "把车钥匙扔了")
-        oil = new("过路油", kind="规矩", intro="过路口要交一桶油", hinders=True)
+        oil = new("过路油", kind="规则", intro="过路口要交一桶油", hinders=True)
         fake_app._teller = Teller(
             {
                 ("deduce_think", 1): thought("光头拿枪顶着他修车", 走向不同=True, ways=ways),

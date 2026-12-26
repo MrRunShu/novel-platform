@@ -8,12 +8,12 @@ from sqlalchemy.orm import Session
 from novel_platform.asking import Option
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import characters, ids, kinds, setting_changes, setting_edit, setting_fields, setting_text
 from novel_platform.storage.models import Character, PersonItem
 from novel_platform.storage.setting_fields import Name
 from novel_platform.world.build import BLOCK
-from novel_platform.world.sheet import Reply, Sheet
+from novel_platform.world.sheet import Sheet
 
 _LEAD = "主角"
 OPEN = "（待定）"
@@ -65,7 +65,7 @@ def write(model: BaseChatModel, background: str, now: Sheet, *, wish: str = "") 
     """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。wish 是作者看过以后说要改的。"""
 
     def parse(reply: str) -> Cast:
-        cast = validate(Cast, extract_json(reply), "主角")
+        cast = read_reply(Cast, reply, "主角")
         for person in (cast.hero, *cast.others):
             if person.faction:
                 faction = now.entries.get(person.faction)
@@ -194,7 +194,7 @@ def titles(model: BaseChatModel, background: str, now: Sheet, refused: list[str]
     """想几个书名，推荐的在前。混进来的他不要过的，由 asking.offer 去掉。"""
 
     def parse(reply: str) -> list[Option]:
-        found = validate(_Titles, extract_json(reply), "书名").titles
+        found = read_reply(_Titles, reply, "书名").titles
         named = {x.title.strip("《》 "): x.why for x in found}
         return [Option(title, why) for title, why in named.items()]
 

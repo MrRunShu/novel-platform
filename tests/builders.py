@@ -36,11 +36,14 @@ from novel_platform.storage import (
     chapterstore,
     characters,
     entries,
+    ids,
     kinds,
     lines,
     novels,
     route,
     seeds,
+    setting_changes,
+    setting_fields,
     shelf,
 )
 from novel_platform.storage.models import Chapter, Entry, Seed
@@ -68,7 +71,32 @@ def card(root: Path, novel_id: str, volume_id: str | None = None, body: str = "#
 
 def chapter(root: Path, novel_id: str, card_id: str, body: str = "正文。", title: str = "章") -> str:
     """一章写完的正文，排在卡末。"""
-    return chapterstore.add_card_chapter(root, novel_id, card_id, title, body)["id"]
+    return add_card_chapter(root, novel_id, card_id, title, body)["id"]
+
+
+def add_card_chapter(root: Path, novel_id: str, card_id: str, title: str, body: str, *, source: str = "self") -> dict:
+    """同 chapter，返回 {id, position}。source 是谁写的：self 或 ai。"""
+    chapter_id = _new_id(root, novel_id)
+    done = (title, body, chapterstore.DONE, source)
+    return {"id": chapter_id, "position": chapterstore._put_chapter(root, novel_id, card_id, chapter_id, *done)}
+
+
+def write_partial(root: Path, novel_id: str, card_id: str, title: str, body: str) -> str:
+    """写到一半的一章，排在卡末。"""
+    chapter_id = _new_id(root, novel_id)
+    chapterstore.write_chapter_partial(root, novel_id, card_id, title, body, chapter_id=chapter_id)
+    return chapter_id
+
+
+def chapter_place(root: Path, novel_id: str, chapter_id: str) -> tuple[str, int]:
+    """(在哪张卡, 卡里第几章)。"""
+    found = chapterstore.read_chapter(root, novel_id, chapter_id)
+    return found["card_id"], found["position"]
+
+
+def _new_id(root: Path, novel_id: str) -> str:
+    with novels.session(root, novel_id) as s:
+        return ids.new_id(s)
 
 
 def planned_chapter(
@@ -113,7 +141,13 @@ def change(root: Path, novel_id: str, person_id: str, column: str, name: str, pl
 
 def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str:
     """一条线。"""
-    return lines.create_line(root, novel_id, name, role)["id"]
+    return create_line(root, novel_id, name, role)["id"]
+
+
+def create_line(root: Path, novel_id: str, name: str, role: str = "", **more) -> dict:
+    """同 line，返回整条。more 原样交给 lines.new_line（state、used_in、color）。"""
+    with novels.session(root, novel_id) as s:
+        return lines.line_dict(lines.new_line(s, novel_id, name, role, **more))
 
 
 def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
@@ -126,6 +160,18 @@ def entry(root: Path, novel_id: str, kind_id: str, name: str = "灰河镇", **ce
     """一条设定，返回引用 "entry:<id>"。cells 原样交给 entries.create。"""
     with novels.session(root, novel_id) as s:
         return f"entry:{entries.create(s, kind_id, name, **cells)}"
+
+
+def rule(s, entry_id: str, text: str, *, born: str | None = None, pending: bool = False) -> str:
+    """一条小规则，返回它的 id。born 是从哪一章起才有；pending 是 AI 补的、等作者点头。"""
+    if pending:
+        made = entries._add_rule(s, entry_id, text)
+        made.state = setting_fields.PENDING
+        return made.id
+    rule_id = entries.add_rule(s, entry_id, text)
+    if born:
+        setting_changes.add(s, f"rule:{rule_id}", setting_changes.BORN, born)
+    return rule_id
 
 
 def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:

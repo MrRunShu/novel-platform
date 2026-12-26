@@ -4,7 +4,7 @@ from datetime import date
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, UsageChat, outline_reply, split_reply
+from conftest import FakeChat, UsageChat, outline_reply, split_reply
 from fake_models import FakeModels
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -134,8 +134,8 @@ def test_a_service_action_records_usage_for_this_book_by_task_including_the_retr
     fake = UsageChat(
         responses=["不是 JSON", split_reply([(1, 1)]), outline_reply("桥断了。")], tokens_in=10, tokens_out=5
     )
-    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: fake))
+    nid = builders.book(svc.root, "书")
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 题\n\n## 核心\n有")
     builders.steps(tmp_path, nid, card, "桥断了")

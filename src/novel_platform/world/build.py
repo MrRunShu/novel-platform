@@ -10,14 +10,14 @@ from sqlalchemy.orm import Session
 from novel_platform.asking import Option
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.client import ask, load_prompt
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import abilities, entries, ids, kinds, novels, setting_edit, setting_fields
 from novel_platform.storage.book_style import Style
 from novel_platform.storage.models import Character, Entry
 from novel_platform.storage.setting_fields import PENDING, REJECTED
 from novel_platform.world import library, sheet
 from novel_platform.world.library import Template, TemplateEntry
-from novel_platform.world.sheet import PowerItem, PowerSystem, Reply
+from novel_platform.world.sheet import PowerItem, PowerSystem
 
 BLOCK = "开书"  # 用量统计里算在这一块
 POWERS = "力量体系"  # 和九类并排的那一行叫什么
@@ -42,7 +42,7 @@ def match(model: BaseChatModel, shelf: list[dict], said: str, *, he_left_it: boo
             known.add(f"t:{t.id}")
 
     def parse(reply: str) -> dict:
-        found = validate(_Match, extract_json(reply), "配模板的回复")
+        found = read_reply(_Match, reply, "配模板的回复")
         if found.choice not in known:
             raise AgentOutputError(f"没有编号「{found.choice}」，照抄列出来的，或者留空")
         names = {f"t:{t.id}": f"「{t.name}」" for group in shelf for t in group["templates"]}
@@ -247,7 +247,7 @@ def write(
     names = [k["name"] for k in kind_list]
 
     def parse(reply: str) -> Template:
-        base = validate(_Base, extract_json(reply), "世界的底子")
+        base = read_reply(_Base, reply, "世界的底子")
         if missing := [n for n in names if not base.entries.get(n)]:
             raise AgentOutputError(f"这几类一条都没有：{'、'.join(missing)}")
         if extra := base.entries.keys() - set(names):
@@ -308,7 +308,7 @@ def answers(model: BaseChatModel, background: str, material: str, need: list[dic
     """need 是表单要的那几格（asking 返回的 need），给每一格想两三个候选。混进来的他不要过的，由 asking.offer 去掉。"""
 
     def parse(reply: str) -> dict[str, list[Option]]:
-        found = validate(_Answers, extract_json(reply), "候选").options
+        found = read_reply(_Answers, reply, "候选").options
         if missing := [x["key"] for x in need if not found.get(x["key"])]:
             raise AgentOutputError(f"这几件没有给答案：{'、'.join(missing)}")
         return {x["key"]: [Option(a.text, a.effect) for a in found[x["key"]]] for x in need}

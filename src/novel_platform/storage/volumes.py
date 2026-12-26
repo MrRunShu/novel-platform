@@ -67,10 +67,10 @@ def read(s: Session, volume_id: str) -> dict:
     }
 
 
-def cells_text(volume: dict, keys=tuple(CELLS)) -> str:
+def cells_text(volume: dict) -> str:
     """写了的几格，写明是谁写的。volume 是 read 的结果。"""
     who = {USER: "作者写的", AI: "AI 写的"}
-    rows = ((CELLS[k].title, volume["cells"][k]) for k in keys)
+    rows = ((cell.title, volume["cells"][k]) for k, cell in CELLS.items())
     return "\n".join(f"- {title}（{who[x['by']]}）：{x['text']}" for title, x in rows if x["text"])
 
 

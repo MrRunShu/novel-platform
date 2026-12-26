@@ -78,7 +78,7 @@ def card(root, nid, body="# 卡\n\n内容", **kwargs):
 
 
 def chapter(root, nid, cid, body="原文"):
-    return chapterstore.add_card_chapter(root, nid, cid, "章", body)["id"]
+    return builders.add_card_chapter(root, nid, cid, "章", body)["id"]
 
 
 def rewrite(root, nid, cid, chid, body):
@@ -118,7 +118,7 @@ def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, v
     chid = chapter(tmp_path, nid, cid)
     doomed = card(tmp_path, nid, body="# 要删的\n\n内容")
     chapter(tmp_path, nid, doomed, body="要删的正文")
-    line = lines.create_line(tmp_path, nid, "旧线")["id"]
+    line = builders.create_line(tmp_path, nid, "旧线")["id"]
     seed = builders.do(tmp_path, nid, seeds.new_seed, "墙上的猎枪", line_id=line).id
     before = snapshot(tmp_path, nid)
 
@@ -209,7 +209,7 @@ def test_new_card_holding_a_hand_written_chapter_is_kept(tmp_path, nid):
 
 
 def test_deleted_row_is_not_inserted_over_an_existing_one(tmp_path, nid):
-    line = lines.create_line(tmp_path, nid, "线")["id"]
+    line = builders.create_line(tmp_path, nid, "线")["id"]
     with ai(nid):
         builders.do(tmp_path, nid, lines.remove, line)
     with db.session(tmp_path, nid) as s:
@@ -333,10 +333,10 @@ def test_restored_row_takes_its_old_place_among_new_ones(tmp_path, nid):
 
 
 def test_unique_conflict_is_skipped_and_reported(tmp_path, nid):
-    line = lines.create_line(tmp_path, nid, "同名")["id"]
+    line = builders.create_line(tmp_path, nid, "同名")["id"]
     with ai(nid):
         builders.do(tmp_path, nid, lines.remove, line)
-    other = lines.create_line(tmp_path, nid, "同名")["id"]
+    other = builders.create_line(tmp_path, nid, "同名")["id"]
     kept = turns.rewind(tmp_path, nid, ["t1"])
     assert [(k["table"], k["key"]) for k in kept] == [("lines", {"id": line})]
     assert [x["id"] for x in lines.list_lines(tmp_path, nid)] == [other]
@@ -366,7 +366,7 @@ def test_row_still_referenced_inside_json_is_kept(tmp_path, nid, as_ref):
 
 def test_serial_numbers_do_not_go_back(tmp_path, nid):
     with ai(nid):
-        lines.create_line(tmp_path, nid, "线")
+        builders.create_line(tmp_path, nid, "线")
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
     assert lines.list_lines(tmp_path, nid) == []
     assert value(tmp_path, nid, Book, nid, "line_serial") == 1

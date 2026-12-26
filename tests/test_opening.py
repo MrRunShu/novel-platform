@@ -869,7 +869,7 @@ def test_his_wants_and_nos_go_into_every_call_but_not_raw_complaints(tmp_path):
         author_notes.add(s, author_notes.NO, "不要后宫")
         author_notes.add(s, author_notes.NO, "太水了", state=author_notes.RAW)
         text = sheet.background(s, run.nid)
-    assert "一定要有：车队要分三六九等" in text and "不要：不要后宫" in text and "太水了" not in text
+    assert "想要：车队要分三六九等" in text and "不要：不要后宫" in text and "太水了" not in text
 
 
 # ---- 整份换模板 ----
@@ -1019,7 +1019,7 @@ def test_a_change_written_on_the_confirm_card_is_made_and_asked_again(tmp_path, 
     assert (now["step"], run.entry("魔王")["intro"]) == ("world_ok", "一位女王"), "改完再请他确认"
     assert "魔王" in [x["name"] for x in now["report"]["changed"]]
     run.pick("yes")
-    assert not run.entry("魔王").get("pending") and "一定要有：魔王改成女的" in run.ai.asked("hero")[0]
+    assert not run.entry("魔王").get("pending") and "想要：魔王改成女的" in run.ai.asked("hero")[0]
 
 
 def test_a_change_to_the_hero_rewrites_him_and_asks_again(tmp_path):

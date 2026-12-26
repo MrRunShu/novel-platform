@@ -5,13 +5,13 @@ from pydantic import Field
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import setting_text
 from novel_platform.storage.setting_fields import Name
 from novel_platform.world import library
 from novel_platform.world.build import BLOCK, POWERS
 from novel_platform.world.library import Template, TemplateEntry
-from novel_platform.world.sheet import Reply, without_numbers
+from novel_platform.world.sheet import without_numbers
 
 BOTH = "both"
 _BOTH_SAID = "合写"
@@ -65,7 +65,7 @@ def think(model: BaseChatModel, background: str, templates: dict[str, Template],
     his = {kind: row["from"] for kind, row in plan["rows"].items() if row["by"] == "author"}
 
     def parse(reply: str) -> dict:
-        got = validate(_Plan, extract_json(reply), "融合方案")
+        got = read_reply(_Plan, reply, "融合方案")
         if missing := [kind for kind in listed if kind not in got.rows]:
             raise AgentOutputError(f"rows 里缺这几类：{'、'.join(missing)}")
         rows = {}
@@ -127,7 +127,7 @@ def spell_out(
     others = [*taken, *(e.name for k, row in plan["rows"].items() if k not in both for e in _rows(templates, row, k))]
 
     def parse(reply: str) -> dict:
-        got = validate(_Items, extract_json(reply), "合写的几条")
+        got = read_reply(_Items, reply, "合写的几条")
         if missing := [kind for kind in listed if not got.items.get(kind)]:
             raise AgentOutputError(f"items 里缺：{'、'.join(missing)}")
         names = [x.name for kind in listed for x in got.items[kind]]

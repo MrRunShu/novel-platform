@@ -11,11 +11,12 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from novel_platform.llm.client import load_prompt
+from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
 from novel_platform.skills.switches import derived_switches
 from novel_platform.storage import book_style, chapterstore, novels, route, seeds, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
-from novel_platform.writing.check import HARD_LIMIT
+from novel_platform.writing.check import HARD_LIMIT, LENGTH
 
 # 分段的标题
 _TITLES = {
@@ -40,19 +41,18 @@ class Material:
         novel_id: str,
         card_id: str,
         chapter_id: str,
-        guide: dict,
         *,
         idea: str = "",
         thought: str = "",
         looked: list[dict] = (),
     ) -> None:
-        """guide 是 plan_guide.json 里 chapter 目标；idea 是作者这次的要求；thought、looked 是动笔前想好的打算、
+        """idea 是作者这次的要求；thought、looked 是动笔前想好的打算、
         那时查过全文的设定 [{ref, name}]。"""
-        self._book, self._card_id, self._guide = (root, novel_id), card_id, guide
+        self._book, self._card_id = (root, novel_id), card_id
         self.idea, self.thought, self.looked = idea, thought, list(looked)
         self.chapter = chapterstore.read_card_chapter(root, novel_id, card_id, chapter_id)
         with novels.session(root, novel_id) as s:
-            self._route = route.read(s, card_id)
+            self._route = route.look(s, card_id)
             self._withheld = self._route.withheld(chapter_id)
             self._needs = self._route.needs(chapter_id)
             self._style = book_style.text(s, novel_id)
@@ -79,7 +79,7 @@ class Material:
         return [{"key": key, "title": _TITLES[key], "text": text} for key, text in texts.items() if text]
 
     def text(self, *keys: str) -> str:
-        return "\n\n".join(f"## {x['title']}\n{x['text']}" for x in self.sections(*keys))
+        return joined(*(section(x["title"], x["text"]) for x in self.sections(*keys)))
 
     def for_writing(self) -> str:
         """动笔时给的。技巧不给：想的时候看过，用得上的已经化进打算里了。"""
@@ -108,7 +108,7 @@ class Material:
                 _roster_line(x, self._previous) for x in self._settings.roster() if x["ref"] not in self._chosen
             ),
             "previous": lambda: self._previous,
-            "spec": lambda: f"{self._guide['spec']}，最多不超过 {HARD_LIMIT}。",
+            "spec": lambda: f"{LENGTH}，最多不超过 {HARD_LIMIT}。",
             "title": lambda: chapter["title"],
             "story": lambda: chapter["story"].strip(),
             "end_state": lambda: self.end_state,

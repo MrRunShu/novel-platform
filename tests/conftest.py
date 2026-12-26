@@ -26,7 +26,6 @@ from novel_platform.chat.page import parse
 from novel_platform.chat.tools import build_tools
 from novel_platform.chat.work_tools import ToolContext
 from novel_platform.llm.client import load_prompt
-from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import index
 from novel_platform.storage import chat_sessions, db, shelf, transcript, volumestore
@@ -348,11 +347,6 @@ class FakeToolChat(BaseChatModel):
         )
 
 
-# 真实的规划指导文件
-PLAN_GUIDE_PATH = Path(__file__).resolve().parents[1] / "src" / "novel_platform" / "prompts" / "plan_guide.json"
-PLAN_GUIDE = parse_plan_guide(PLAN_GUIDE_PATH.read_text(encoding="utf-8"))
-
-
 def split_reply(*pieces: list[tuple]) -> str:
     """步归成章的合格回复：每段一个列表，每章 (从, 到) 或 (从, 到, 写什么)。"""
 
@@ -380,9 +374,9 @@ def outline_reply(*stories: str, first: int = 1) -> str:
     return json.dumps({"章": body}, ensure_ascii=False)
 
 
-def make_service(tmp_path, responses, plan_guide=PLAN_GUIDE):
+def make_service(tmp_path, responses):
     fake = FakeChat(responses=list(responses))
-    return Service(tmp_path, FakeModels(lambda: fake), plan_guide=plan_guide), fake
+    return Service(tmp_path, FakeModels(lambda: fake)), fake
 
 
 def all_marks(root, novel_id) -> dict[str, list[dict]]:

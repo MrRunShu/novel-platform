@@ -2,7 +2,6 @@
 
 import logging
 from contextlib import closing
-from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from langchain_core.language_models import BaseChatModel
@@ -11,12 +10,12 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform import stopping
+from novel_platform.config import PROMPTS_DIR
 from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.usage import block_tag
 
 _log = logging.getLogger(__name__)
-PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 
 
 def load_prompt(name: str) -> str:
@@ -157,14 +156,12 @@ def ask(
     *,
     block: str = "",
     system: str | None = None,
-    on_retry: Callable[[int], None] | None = None,
     tool: BaseTool | None = None,
     lenient: Callable[[str], Any] | None = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
-    on_retry(n) 在每次重问前调用（n 从 1 起），给要向作者显示进度的调用方用。
     tool 是回答之前能用来查资料的一样工具，每查一回就多一次调用。
     lenient 是最后一次回复改用它来读：再问也没有机会了，不合规矩的那几处丢掉，别的照收。
     所在的活被叫停时，正在等的这次调用当场断开，抛 Stopped。"""
@@ -183,6 +180,4 @@ def ask(
             if attempt == format_retries:
                 raise
             _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
-            if on_retry:
-                on_retry(attempt + 1)
             message = f"{user}\n\n上次输出不合格：{exc}\n请改正后重新输出，格式不变。"

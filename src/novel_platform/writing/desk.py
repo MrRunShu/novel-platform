@@ -50,4 +50,4 @@ class Desk:
         if not thinking:
             work = chapterstore.read_work(*self.at, chapter_id)
             thinking = {key: work[key] for key in ("idea", "thought", "looked")}
-        return Material(*self.at, chapter_id, self.service.chapter_task, **thinking)
+        return Material(*self.at, chapter_id, **thinking)

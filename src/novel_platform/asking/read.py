@@ -2,6 +2,7 @@
 
 import logging
 import re
+from functools import partial
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -12,7 +13,8 @@ from novel_platform.asking.ledger import Part
 from novel_platform.asking.quote import original
 from novel_platform.errors import AgentOutputError, LLMError
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.context import joined, section
+from novel_platform.llm.parsing import read_reply, validate
 from novel_platform.storage.models import Form, FormSlot
 
 _log = logging.getLogger(__name__)
@@ -36,14 +38,15 @@ def read(
     """作者这句话拆成的段；没读懂（调用失败，或两次都不成形）是 None。before 是别的表单里他已经答过的格子，改主意时只能 change。"""
     if part := whole_sentence(form, text):
         return [part]
-    strict = iter((True, False))  # 有不合格的段先重问一次；还有就只丢那几段，别的照用
+    take = partial(_parse, form=form, text=text, before=before)
     try:
         return ask(
             model,
             "read_author",
             _input(form, text, last_reply, before),
-            lambda reply: _parse(reply, form, text, before, strict=next(strict)),
+            partial(take, strict=True),
             format_retries=1,
+            lenient=partial(take, strict=False),  # 重问过还有不合格的段，就只丢那几段，别的照用
             block="读懂作者的话",
         )
     except (AgentOutputError, LLMError) as exc:
@@ -65,7 +68,7 @@ def whole_sentence(form: Form, text: str) -> Part | None:
 
 def _parse(reply: str, form: Form, text: str, before: list[FormSlot], *, strict: bool) -> list[Part]:
     parts, problems = [], []
-    for data in validate(_Reply, extract_json(reply), "拆段").parts:
+    for data in read_reply(_Reply, reply, "拆段").parts:
         try:
             parts.append(_checked(validate(Part, data, "这一段"), form, text, before))
         except AgentOutputError as exc:
@@ -107,14 +110,12 @@ def _input(form: Form, text: str, last_reply: str, before: list[FormSlot]) -> st
         slots.append(f"- {slot.key}：{slot.title}（{f'已填：{slot.value}' if slot.by else '还没填'}）")
         if not slot.by or slot in before:
             slots += [f"  - 选项 {c['id']}：{c['text']}{c['effect'] and '，' + c['effect']}" for c in ledger.live(slot)]
-    return "\n\n".join(
-        (
-            f"## 在问什么事\n{form.about}",
-            "## 各格\n" + "\n".join(slots),
-            f"## 正在等他回答的\n{_waiting(form)}",
-            f"## AI 上一句话\n{last_reply or '没有'}",
-            f"## 作者这句话\n{text}",
-        )
+    return joined(
+        section("在问什么事", form.about),
+        section("各格", "\n".join(slots)),
+        section("正在等他回答的", _waiting(form)),
+        section("AI 上一句话", last_reply or "没有"),
+        section("作者这句话", text),
     )
 
 

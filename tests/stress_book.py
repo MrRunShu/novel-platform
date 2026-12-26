@@ -8,10 +8,11 @@ import os
 import tempfile
 from pathlib import Path
 
+import builders
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.storage import chapterstore, db
+from novel_platform.storage import db
 
 POOL = (
     "潮声在档案馆最底层的书架之间回荡，守夜人沿着铁梯一级一级往下走，手里的煤油灯把无数封存的卷宗照得忽明忽暗。"
@@ -168,7 +169,7 @@ def build(data_dir: Path) -> dict:
     ]
     items += [{"column": column, "name": uniq(i, 60)} for column in ("state", "ability") for i in range(10)]
     call("PUT", f"{W}/people/{people[0]}", {"items": items})
-    written = [chapterstore.add_card_chapter(data_dir, nid, cards[5], cjk(60, i), cjk(3000, i))["id"] for i in range(2)]
+    written = [builders.add_card_chapter(data_dir, nid, cards[5], cjk(60, i), cjk(3000, i))["id"] for i in range(2)]
     who = f"person:{people[0]}"
     for item in next(x for x in call("GET", W)["people"] if x["id"] == people[0])["items"]:
         for n, chapter in enumerate(written):

@@ -1,7 +1,6 @@
 """亲手改想法、核心才算采纳；改故事介绍记成作者的；报错不带英文前缀。模型一律是假的。"""
 
 import pytest
-from conftest import PLAN_GUIDE
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError, field_validator
@@ -15,7 +14,7 @@ from novel_platform.storage.models import Card
 
 @pytest.fixture
 def pending_card(tmp_path):
-    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None))))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     card_id = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card_id, "# 新卡\n\n## 核心\n\n旧核心\n\n正文", source="ai", pending="new")

@@ -40,7 +40,7 @@ def carried(s: Session, before: list[str]) -> str:
     if not before:
         return ""
     card = s.get(Card, before[-1])
-    steps = route.read(s, card.id).steps
+    steps = route.look(s, card.id).steps
     told = [f"上一个故事「{mdsections.card_title(card.body)}」：{deduction.earlier_cards(s, [card.id])[0]['story']}"]
     if steps:
         told.append(f"最后一步：{steps[-1]['result']}{'。' + steps[-1]['situation'] if steps[-1]['situation'] else ''}")

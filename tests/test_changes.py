@@ -95,7 +95,7 @@ def lost(outcome):
 
 def test_an_edit_can_be_undone_after_closing_and_reopening_the_app(tmp_path):
     svc = Service(tmp_path, FakeModels(lambda: None))
-    nid = svc.create_novel("书")
+    nid = builders.book(svc.root, "书")
     doc = "card:" + builders.card(tmp_path, nid, body="原文")
     change_id = changes.apply_write(tmp_path, nid, doc, "改过", "ai")
     db.dispose(tmp_path, nid)
@@ -192,14 +192,12 @@ def test_an_unfinished_change_is_not_undone(tmp_path, nid, doc):
 # ---- 推演：后台线程里跑，聊天退回不动它。推演还没做，用一类假的改动代替 ----
 
 
-def _deduce(root, nid, write, session_id=""):
+def _deduce(root, nid, write):
     """在后台线程里跑一段"推演"。线程带着发起它的那句话的上下文，和 langchain 的线程池一样。"""
     out = []
 
     def run():
-        with changes.recording(
-            root, nid, who="ai", kind=changes.DEDUCE, summary="推演", detached=True, session_id=session_id
-        ) as change:
+        with changes.recording(root, nid, who="ai", kind=changes.DEDUCE, summary="推演", detached=True) as change:
             write()
         out.append(change.id)
 
@@ -213,7 +211,7 @@ def _deduce(root, nid, write, session_id=""):
 def test_rewinding_the_chat_leaves_a_background_deduction_alone(tmp_path, nid, vol, doc):
     with turns.during("sess", "t1"):
         changes.apply_write(tmp_path, nid, doc, "聊天改的", "ai")
-        run = _deduce(tmp_path, nid, lambda: volumestore.set_volume_name(tmp_path, nid, vol, "推出来的"), "sess")
+        run = _deduce(tmp_path, nid, lambda: volumestore.set_volume_name(tmp_path, nid, vol, "推出来的"))
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
     assert text_of(tmp_path, nid, doc) == FIRST
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == "推出来的"
@@ -261,13 +259,13 @@ def test_a_change_over_many_tables_and_files_goes_back_and_forth_exactly(tmp_pat
     cards = [cardstore.new_card_id(tmp_path, nid) for _ in range(3)]
     for card in cards:
         shelf.add_card(tmp_path, nid, card, "# 卡\n\n内容")
-    old = chapterstore.add_card_chapter(tmp_path, nid, cards[0], "旧章", "旧正文")["id"]
-    line = lines.create_line(tmp_path, nid, "线")["id"]
+    old = builders.add_card_chapter(tmp_path, nid, cards[0], "旧章", "旧正文")["id"]
+    line = builders.create_line(tmp_path, nid, "线")["id"]
     builders.do(tmp_path, nid, seeds.new_seed, "猎枪", line_id=line)
     before = book(tmp_path, nid)
     with changes.recording(tmp_path, nid, who="ai", summary="一大件") as change:
         chapterstore.finish_chapter(tmp_path, nid, cards[0], old, "旧章", "新正文")
-        chapterstore.add_card_chapter(tmp_path, nid, cards[1], "新章", "正文")
+        builders.add_card_chapter(tmp_path, nid, cards[1], "新章", "正文")
         shelf.delete_card(tmp_path, nid, cards[2])
         builders.do(tmp_path, nid, lines.remove, line)  # 伏笔的 line_id 由外键置空
         shelf.promote(tmp_path, nid, cards[1], "升成卷")
@@ -341,7 +339,7 @@ def test_rewinding_after_one_of_its_changes_was_undone_alone(tmp_path, nid, doc)
 def chapter(tmp_path, nid):
     card = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, card, "# 卡")
-    return card, chapterstore.add_card_chapter(tmp_path, nid, card, "章", "原文")["id"]
+    return card, builders.add_card_chapter(tmp_path, nid, card, "章", "原文")["id"]
 
 
 def test_autosaving_one_file_many_times_is_logged_once_unless_someone_else_wrote_in_between(tmp_path, nid, chapter):
@@ -470,7 +468,7 @@ def test_a_power_cut_while_undoing_leaves_the_book_all_old_or_all_new(
     tmp_path, nid, chapter, monkeypatch, moment, kind
 ):
     card, first = chapter
-    second = chapterstore.add_card_chapter(tmp_path, nid, card, "章二", "原文二")["id"]
+    second = builders.add_card_chapter(tmp_path, nid, card, "章二", "原文二")["id"]
     new = builders.planned_chapter(tmp_path, nid, card, story="任务")
     before = book(tmp_path, nid)
     with turns.during("s", "t1"), changes.recording(tmp_path, nid, who="ai") as change:

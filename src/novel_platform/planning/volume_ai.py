@@ -8,11 +8,13 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import NonEmptyStr, extract_json, validate
+from novel_platform.llm.context import joined, section
+from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.planning import volume_text
 from novel_platform.planning.step_text import step_text
-from novel_platform.planning.world_text import joined, section, world
+from novel_platform.planning.world_text import world
 from novel_platform.storage import author_notes, deduction, route, timeline, volumes
+from novel_platform.storage.mdsections import bare
 
 _BLOCK = "卷纲"
 _RETRIES = 2
@@ -39,11 +41,15 @@ _COUNTS = re.compile(r"第\s*[\d一二三四五六七八九十]+\s*[张章]|[\d�
 def material(s: Session, volume: dict, before: list[str], first_card: str | None = None) -> str:
     """volume 是 volumes.read 的样子（升级时卷还没建，是空的一份），before 是排在前面的卡，first_card 是正要升级的那张。"""
     moment = timeline.before_card(first_card) if first_card else timeline.so_far(s)
-    wants = [f"- {x.words}" for kind in (author_notes.WANT, author_notes.KEEP) for x in author_notes.alive(s, kind)]
+    said = [
+        f"- {author_notes.LABELS[kind]}：{x.words}"
+        for kind in (author_notes.WANT, author_notes.KEEP)
+        for x in author_notes.alive(s, kind)
+    ]
     return joined(
         world(s, moment, before=before).text,
         section("前面留下的", volume_text.carried(s, before)),
-        section("作者说过想要的", "\n".join(wants)),
+        section("作者说过的", "\n".join(said)),
         section("这一卷的头一个故事", _card_text(s, first_card) if first_card else ""),
         section("这一卷定了的", volumes.cells_text(volume)),
     )
@@ -52,7 +58,7 @@ def material(s: Session, volume: dict, before: list[str], first_card: str | None
 def _card_text(s: Session, card_id: str) -> str:
     aims = deduction.aims(s, card_id)
     head = {"讲什么": aims["recap"] or aims["outline"], "从哪里开始": aims["opening"], "到哪里结束": aims["endpoint"]}
-    steps = [f"第 {x['n']} 步　{step_text(x)}" for x in route.read(s, card_id).steps]
+    steps = [f"第 {x['n']} 步　{step_text(x)}" for x in route.look(s, card_id).steps]
     return "\n".join([f"「{aims['name']}」", *(f"{k}：{v}" for k, v in head.items() if v), *steps])
 
 
@@ -77,7 +83,7 @@ def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = ""
     user = joined(text, section("要写的几格", "\n".join(f"- {title}：{ASKED[k]}" for title, k in titles.items())))
 
     def read(reply: str) -> dict:
-        x = validate(_Filled, extract_json(reply), "卷纲")
+        x = read_reply(_Filled, reply, "卷纲")
         cells = {titles[t]: said.strip() for t, said in x.cells.items() if t in titles}
         wrong = [f"「{t}」没有写" for t, k in titles.items() if not cells.get(k) and k != "turn"]
         wrong += [f"「{volumes.CELLS[k].title}」太长了" for k, v in cells.items() if len(v) > volumes.CELLS[k].limit]
@@ -86,7 +92,7 @@ def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = ""
             wrong.append(f"走势只能是{'、'.join(volumes.SHAPES)}")
         if len({d.here for d in x.debts}) < 2:
             wrong.append("读者盼着的事，这一卷兑现的和留给以后的都要有")
-        if not_this and route.bare(cells.get("ending", "")) == route.bare(not_this):
+        if not_this and bare(cells.get("ending", "")) == bare(not_this):
             wrong.append("完结条件不能就是头一个故事的结尾，要比它走得更远")
         if wrong:
             raise AgentOutputError("；".join(wrong))
@@ -111,7 +117,7 @@ def options(model: BaseChatModel, text: str, questions: list[tuple[str, list[str
     ]
 
     def read(reply: str) -> list[list[str]]:
-        said = validate(_Answers, extract_json(reply), "答案").answers
+        said = read_reply(_Answers, reply, "答案").answers
         out = []
         for n, (_, _, refused) in enumerate(questions, 1):
             fresh = [x for x in dict.fromkeys(said.get(str(n), [])) if x not in refused][:_CHOICES]

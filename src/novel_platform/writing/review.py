@@ -34,7 +34,7 @@ def due(root: Path, novel_id: str, card_id: str, chapter_id: str) -> tuple[str |
     """刚写完这一章以后该看什么：(整个写完了的阶段 id, 整张卡是不是写完了)。还有步没分到章里的，不算写完。
     阶段只有一章的不用连起来读。"""
     with novels.session(root, novel_id) as s:
-        found = route.read(s, card_id)
+        found = route.look(s, card_id)
 
     def finished(stage_id: str | None) -> bool:
         """不给阶段就是整张卡。"""
@@ -50,7 +50,7 @@ def due(root: Path, novel_id: str, card_id: str, chapter_id: str) -> tuple[str |
 def finished_chapters(root: Path, novel_id: str, card_id: str) -> list[dict]:
     """这张卡写完的章，按先后；比 chapterstore 的多一格 stage_id。"""
     with novels.session(root, novel_id) as s:
-        stage_of = {x["id"]: x["stage_id"] for x in route.read(s, card_id).chapters}
+        stage_of = {x["id"]: x["stage_id"] for x in route.look(s, card_id).chapters}
     chapters = chapterstore.read_card_chapters(root, novel_id, card_id, statuses=(chapterstore.DONE,))
     return [{**x, "stage_id": stage_of[x["id"]]} for x in chapters]
 
@@ -170,7 +170,7 @@ def wrap_up(root: Path, novel_id: str, card_id: str, raised: list[dict], *, auto
             if auto and issue_id:
                 tiers.raise_tier(s, issue_id)
                 notes.append(f"{x['name']}升为{x['tier']}：{x['why'].rstrip('。')}。")
-        for chapter in route.read(s, card_id).chapters:
+        for chapter in route.look(s, card_id).chapters:
             for seed in seeds.planned_in(s, chapter["id"]):
                 if not seed["closes"] or seed["closed"]:
                     continue

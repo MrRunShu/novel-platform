@@ -14,7 +14,7 @@ from novel_platform.storage import chapterstore, kinds, novels, route, volumes
 @pytest.fixture
 def env(tmp_path):
     svc, _ = make_service(tmp_path, [])
-    nid = svc.create_novel("书")
+    nid = novels.create(tmp_path, "书")
     return svc, TestClient(create_app(svc)), nid, tmp_path
 
 

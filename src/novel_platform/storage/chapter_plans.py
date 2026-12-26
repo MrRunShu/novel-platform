@@ -72,7 +72,7 @@ def _dict(row: ChapterPlan) -> dict:
 def report_untold(s: Session, card_id: str, chapter_id: str, left: list[str] = ()) -> None:
     """作者要删这一章，或不让它写某几步了（left 是还留着的）。和别的章合写的步，剩下的章要是都不能重新分，
     它讲的那一截就再也没有章写，记成一个问题。"""
-    found = route.read(s, card_id)
+    found = route.look(s, card_id)
     chapter = next((x for x in found.chapters if x["id"] == chapter_id), None)
     for step_id in chapter["step_ids"] if chapter else []:
         others = [x for x in found.chapters if x is not chapter and step_id in x["step_ids"]]
@@ -86,7 +86,7 @@ def begin(s: Session, card_id: str, ask: str = "") -> dict:
     没采纳的那一份的意见（含不要它的原因）接着算数。
     notes 说清哪几章跟不上剧情、又因为作者改过没有动。items 每项是 open_pieces 的一段加 chapters
     [{step_ids, about, title, story, end_state}]，还没归好的是空的。"""
-    found = route.read(s, card_id)
+    found = route.look(s, card_id)
     base, last, ask = _base(found), _last(s, card_id), checks.check_text(ask, "意见", checks.IDEA_MAX)
     if last and last.state == WORKING and last.base == base and ask in ("", last.ask):
         return _dict(last)
@@ -123,7 +123,7 @@ def look(s: Session, card_id: str) -> dict | None:
     plan = _last(s, card_id)
     if plan is None or plan.state in (USED, DROPPED):
         return None
-    found = route.read(s, card_id)
+    found = route.look(s, card_id)
     number = {x["id"]: x["n"] for x in found.steps}
     old = [{**{k: x[k] for k in ("id", "no", "title", "story")}, "locked": locked(x)} for x in found.chapters]
     return {
@@ -154,7 +154,7 @@ def drop(s: Session, card_id: str, reason: str = "") -> None:
 
 def replaces(s: Session, card_id: str) -> bool:
     """采纳会不会换掉已有的章。不会的话做完就能直接生效。"""
-    return any(not locked(x) for x in route.read(s, card_id).chapters)
+    return any(not locked(x) for x in route.look(s, card_id).chapters)
 
 
 def adopt(s: Session, files: FileWrites, card_id: str) -> str:
@@ -163,7 +163,7 @@ def adopt(s: Session, files: FileWrites, card_id: str) -> str:
     plan = _last(s, card_id)
     if plan is None or plan.state != READY:
         raise InvalidInput(_NOT_READY)
-    found = route.read(s, card_id)
+    found = route.look(s, card_id)
     changed = [say for key, say in (("steps", "剧情的步"), ("chapters", "章")) if plan.base[key] != _base(found)[key]]
     if changed:
         raise InvalidInput(f"这份分章做好以后，{'和'.join(changed)}又改过，对不上了，章没有动。请重新分一次")

@@ -43,7 +43,7 @@ def test_create_puts_the_book_row_in_book_db_and_writes_no_json(tmp_path):
 def test_invalid_id_rejected_everywhere(tmp_path, bad):
     for call in (
         lambda: novels.get_meta(tmp_path, bad),
-        lambda: chapterstore.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B"),
+        lambda: builders.add_card_chapter(tmp_path, bad, fake_id("abc"), "T", "B"),
         lambda: chapterstore.read_card_chapters(tmp_path, bad, fake_id("abc")),
         lambda: volumestore.list_volumes(tmp_path, bad),
     ):
@@ -55,7 +55,7 @@ def test_invalid_id_rejected_everywhere(tmp_path, bad):
 def test_missing_novel_is_not_found_and_creates_nothing(tmp_path):
     for call in (
         lambda: novels.get_meta(tmp_path, MISSING),
-        lambda: chapterstore.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B"),
+        lambda: builders.add_card_chapter(tmp_path, MISSING, fake_id("abc"), "T", "B"),
         lambda: chapterstore.read_card_chapters(tmp_path, MISSING, fake_id("abc")),
         lambda: volumestore.list_volumes(tmp_path, MISSING),
     ):
@@ -113,7 +113,7 @@ def test_read_card_chapters_gbk_file_raises_invalid_input(tmp_path):
     nid = novels.create(tmp_path, "甲")
     vol = shelf.create_volume(tmp_path, nid)
     shelf.add_card(tmp_path, nid, fake_id("abc"), "卡", volume_id=vol)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_bytes("# 标题\n\n正文内容".encode("gbk"))
     with pytest.raises(InvalidInput, match="UTF-8"):
         chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
@@ -212,9 +212,9 @@ def test_card_chapter_positions_follow_order_and_body_roundtrips_exactly(tmp_pat
     nid, _ = book
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     body = "第一段\n\n第二段\n"
-    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", body)
-    second = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "# 小标题开头的正文")
-    third = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "空章", "")
+    first = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", body)
+    second = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "# 小标题开头的正文")
+    third = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "空章", "")
     assert [first["position"], second["position"], third["position"]] == [1, 2, 3]
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert [(c["id"], c["position"], c["title"], c["body"]) for c in got] == [
@@ -228,23 +228,23 @@ def test_card_chapters_are_per_card(tmp_path, book):
     nid, _ = book
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     shelf.add_card(tmp_path, nid, fake_id("def"), "y")
-    chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")
-    assert chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "一", "b")["position"] == 1
+    builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")
+    assert builders.add_card_chapter(tmp_path, nid, fake_id("def"), "一", "b")["position"] == 1
     assert [c["body"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("def"))] == ["b"]
 
 
 def test_newline_in_card_chapter_title_becomes_a_space(tmp_path, book):
     nid, _ = book
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    ch = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一行\n第二行", "正文")
-    assert ch["title"] == "第一行 第二行"
+    ch = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一行\n第二行", "正文")
+    assert ch["position"] == 1
     assert chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]["title"] == "第一行 第二行"
 
 
 def test_hand_edited_card_chapter_without_title_line_is_all_body_and_does_not_raise(tmp_path, book):
     nid, _ = book
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{chapter_id}.md").write_text("没有标题行的正文\n第二行", encoding="utf-8")
     [got] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert (got["title"], got["body"]) == ("T", "没有标题行的正文\n第二行")  # 章名以记录里的为准
@@ -253,8 +253,8 @@ def test_hand_edited_card_chapter_without_title_line_is_all_body_and_does_not_ra
 def test_card_chapter_blank_line_after_title_is_not_body(tmp_path, book):
     nid, _ = book
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
-    a = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
-    b = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    a = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
+    b = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")["id"]
     (tmp_path / nid / "chapters" / f"{a}.md").write_text("# 标题\n\n正文", encoding="utf-8")
     (tmp_path / nid / "chapters" / f"{b}.md").write_text("# 无空行\n正文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
@@ -294,7 +294,7 @@ def test_delete_removes_whole_novel_dir_only(tmp_path):
     b = novels.create(tmp_path, "乙")
     vol = shelf.create_volume(tmp_path, a)
     shelf.add_card(tmp_path, a, fake_id("abc"), "卡", volume_id=vol)
-    chapterstore.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文")
+    builders.add_card_chapter(tmp_path, a, fake_id("abc"), "章", "正文")
     builders.entry(tmp_path, a, kinds.LAW, "总纲")
     (tmp_path / "other.txt").write_text("别动", encoding="utf-8")
     novels.delete(tmp_path, a)

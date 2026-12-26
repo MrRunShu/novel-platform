@@ -53,12 +53,14 @@ def create(
 
 
 def edit(service: "Service", novel_id: str, volume_id: str, cells: dict, by: str = volumes.USER) -> str:
-    """改卷名（name）和卷纲的几格，返回改动的 id。by 是 AI 时作者写过的格子不动。"""
+    """改卷名（name）和卷纲的几格，返回改动的 id。by 是 AI 时作者写过的格子不动，起过的卷名不许换。"""
     root, texts = service.root, dict(cells)
     who = "user" if by == volumes.USER else "ai"
     record = changes.recording(root, novel_id, who=who, summary="改了卷纲", target=_scope(volume_id))
     with record as change, novels.session_with_files(root, novel_id) as (s, _):
         if "name" in texts:
+            if by == volumes.AI and volumestore.volume_row(s, volume_id).name:
+                raise InvalidInput("这一卷已经有名字了，他说了要换才能换")
             volumestore.set_volume_name(root, novel_id, volume_id, texts.pop("name"))
         volumes.write_cells(s, volume_id, texts, by)
     return change.id
@@ -130,7 +132,7 @@ def resume(service: "Service", novel_id: str, volume_id: str) -> dict:
 def look(service: "Service", novel_id: str, volume_id: str) -> dict:
     """{question, job}。question 是正问着的那一件（asking 的 {ask_id, title, options, …}），没有是 None；
     job 是这一卷现在或上一次的活，写完时 detail 有 told（讲给作者听的几句）和 change_id。"""
-    held = next((x for x in service.jobs.snapshot(novel_id)["jobs"] if x["owner_id"] == volume_id), None)
+    held = service.jobs.latest(novel_id, volume_id)
     with novels.session(service.root, novel_id) as s:
         turn = _turn(s, volume_id)
     return {"question": turn and turn["question"], "job": held}

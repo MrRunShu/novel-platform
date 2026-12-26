@@ -24,6 +24,7 @@
   route    剧情路线图：阶段、步、每步的变化、步对应哪几章；手里有什么、哪几步受影响由它算。
            route_graph 读和算、route_order 先后、route_cells 格子，只给它用
   issues   查出来的问题和作者怎么处理的
+  reworks  照作者意见改好、等他定要不要的正文
   mdsections  卡、卷、章的文字怎么读怎么改、怎么称呼（纯函数）
   checks   几种对象共用的格子校验
   refs     内容引用（ref）的解析，按种类读、写

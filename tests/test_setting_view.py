@@ -191,7 +191,7 @@ def _plant_everything_hidden(book: Book) -> None:
     book.entry(name="天机新镇", born=book.ch[2])
     book.entry(kinds.SECRET, "天机真相", intro="天机：列车没有终点", rules=["天机细节"])
     book.entry(kinds.SECRET, "天机留白", intro="天机：为什么爆发", rules=["天机"], later="天机")
-    book.do(entries.add_rule, town.partition(":")[2], "天机：AI 补的", pending=True)
+    book.do(builders.rule, town.partition(":")[2], "天机：AI 补的", pending=True)
     book.change(town, "intro", 3, value="天机：烧掉了", why="天机", quote="天机")
     book.change(town, "tags", 1, value=["天机"], pending=True)
     refused = book.entry(name="天机被拒", pending=True)
@@ -362,12 +362,12 @@ def test_each_rule_changes_ends_and_begins_on_its_own_and_stays_editable(book):
     tax, night = (r["ref"] for r in book.one(town, AUTHOR, LATEST)["rules"])
     book.change(tax, "now", 2, value="每周交税")
     book.change(night, "now", 2, ended=True)
-    book.do(entries.add_rule, town[6:], "进城要搜身", born=book.ch[2])
+    book.do(builders.rule, town[6:], "进城要搜身", born=book.ch[2])
     here = [r["text"] for r in book.one(town, WRITE, before_chapter(book.ch[1]))["rules"]]
     later = [r["text"] for r in book.one(town, WRITE, before_chapter(book.ch[2]))["rules"]]
     assert (here, later) == (["每月交税", "夜里禁行"], ["每周交税", "进城要搜身"])
     book.do(entries.add_rule, town[6:], "作者后来补的")
-    book.do(entries.add_rule, town[6:], "AI 补的", pending=True)
+    book.do(builders.rule, town[6:], "AI 补的", pending=True)
     book.do(entries.edit_rule, tax[5:], "每天交税")
     shown = book.one(town, AUTHOR, LATEST)["rules"]
     assert [(r["text"], r["ended"], "pending" in r) for r in shown] == [

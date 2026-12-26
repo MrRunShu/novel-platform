@@ -20,7 +20,7 @@ MODELS = {ENTRY: Entry, RULE: EntryRule, PERSON: Character, ITEM: PersonItem}
 _LABELS = {ENTRY: "设定", RULE: "小规则", PERSON: "人物", ITEM: "一项"}
 
 PENDING, REJECTED = "pending", "rejected"
-ABILITY, STATE, RESOURCE, RELATION = "能力", "状态", "资源", "关系"
+ABILITY, STATE, RESOURCE, RELATION = ITEM_COLUMNS = ("能力", "状态", "资源", "关系")  # 人物的各项分这四栏
 HELD = "持有"
 TIERS = ("工具人", "次要人物", "主要人物", "主角")  # 人物的档位，从轻到重
 BORN = "born"  # 没有内容的变化：从哪一章起才有这条设定、这条小规则、这个人

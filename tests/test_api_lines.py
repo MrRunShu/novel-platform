@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, fake_id, update_reply
+from conftest import FakeChat, fake_id, update_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -21,7 +21,7 @@ MISSING = fake_id("zzzz")
 @pytest.fixture
 def env(tmp_path):
     """一本书：有个人物罗兰；卡 A（甲卡，三个待写章）、卡 B（乙卡，两个待写章）。"""
-    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)))
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None))))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
     base = f"/api/novels/{nid}"
     person = builders.person(tmp_path, nid, "罗兰")
@@ -116,8 +116,8 @@ def test_line_routes_reject_bad_input(env):
 
 def test_candidates_are_listed_apart_and_one_can_be_used(env):
     c = env.client
-    made = lines.create_line(env.root, env.nid, "旧规矩的漏洞", state=lines.CANDIDATE)["id"]
-    lines.create_line(env.root, env.nid, "AI 提的", state=lines.PENDING)
+    made = builders.create_line(env.root, env.nid, "旧规矩的漏洞", state=lines.CANDIDATE)["id"]
+    builders.create_line(env.root, env.nid, "AI 提的", state=lines.PENDING)
     got = board(env)
     assert [[x["name"] for x in got[k]] for k in ("lines", "pending", "candidates")] == [
         [],
@@ -180,7 +180,7 @@ def test_pending_accept_and_reject_for_lines_and_settings(env):
     make_line(env)
 
     def proposed(suffix):
-        candidate = lines.create_line(env.root, env.nid, f"候选{suffix}", "作用", state="pending")["id"]
+        candidate = builders.create_line(env.root, env.nid, f"候选{suffix}", "作用", state="pending")["id"]
         return candidate, propose_watch(env, name=f"怀表{suffix}")
 
     first, second = proposed("一"), proposed("二")
@@ -282,7 +282,7 @@ def test_overview_lines_block_counts_open_lines_and_lists_the_latest_three(env):
     [step] = builders.steps(env.root, env.nid, CA, "桥断了")
     c.post(f"{env.base}/steps/line", json={"step_ids": [step], "line_id": made[4]})
     c.post(f"{env.base}/lines/{made[4]}/end", json={"step_id": step})
-    lines.create_line(env.root, env.nid, "候选", "作用", state="pending")
+    builders.create_line(env.root, env.nid, "候选", "作用", state="pending")
     block = c.get(f"{env.base}/overview").json()["lines"]
     assert (block["count"], block["open"], block["pending"]) == (5, 4, 1)  # 完结的和待确认的不算没完
     assert [x["id"] for x in block["recent"]] == [made[3], made[2], made[1]]
@@ -294,19 +294,19 @@ def test_overview_lines_block_counts_open_lines_and_lists_the_latest_three(env):
 # ---- 写章这件活的结果里带着提议的条数 ----
 
 PROPOSAL = update_reply(
-    变化=[{"谁": "罗兰", "哪一栏": "资源", "名称": "怀表", "变成": "停在七点", "原文": "罗兰卖掉了股份。"}],
+    变化=[{"谁": "罗兰", "栏": "资源", "什么": "怀表", "变成": "停在七点", "原文": "罗兰卖掉了股份。"}],
 )
 
 
 def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
     model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", PROPOSAL])
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model))
     client = TestClient(create_app(svc))
-    nid = svc.create_novel("书")
+    nid = builders.book(svc.root, "书")
     builders.person(tmp_path, nid, "罗兰")
     shelf.add_card(tmp_path, nid, CA, "# 卡\n\n正文")
     builders.planned_chapter(tmp_path, nid, CA, story="功能", end_state="章末")
-    lines.create_line(tmp_path, nid, "盗笔记", "作用")
+    builders.create_line(tmp_path, nid, "盗笔记", "作用")
 
     started = client.post(f"/api/novels/{nid}/cards/{CA}/chapters/write", json={"items": [{"mode": "new"}]})
     assert started.status_code == 200

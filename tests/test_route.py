@@ -222,6 +222,17 @@ def test_changing_a_step_names_the_steps_it_reaches_and_why(story):
     assert story.read().affected() == {}
 
 
+def test_a_quick_look_shows_the_same_steps_and_refuses_to_say_what_is_in_hand(story):
+    ids = _knife_road(story)
+    seen, full = story.do(route.look, story.card), story.read()
+    assert (seen.stages, seen.steps, seen.chapters) == (full.stages, full.steps, full.chapters)
+    assert seen.settings == full.settings and full.holdings(0) and full.affected() == {}
+    for ask in (lambda: seen.holdings(0), seen.affected, lambda: seen.footing(ids[0])):
+        with pytest.raises(AttributeError):
+            ask()
+    assert story.do(route.step_numbers, [story.card]) == {x["id"]: x["n"] for x in full.steps}
+
+
 def test_only_what_a_step_leans_on_counts_as_used(story):
     stage = story.stage()
     step = story.step(stage, changes=[story.gain("猎刀"), story.gain("银币", delta=5)])

@@ -44,19 +44,18 @@ def recording(
     summary: str = "",
     target: str = "",
     detached: bool = False,
-    session_id: str = "",
 ) -> Iterator[Change]:
     """里面的写入算一次改动。给出 Change：id 是以后撤它用的编号；summary、target 可以在里面再填。
     里面什么都没写就不留记录。里面抛异常时已经写进去的照样记着，能撤。
 
     外面已经开着一次改动时并进那一次（给出的 id 就是外面那次的，summary、target 归外面定）；在聊天的一句话里，这次改动算在那句话头上，退回那句话就一起退。
-    detached：不并进去，也不算在任何一句话头上，聊天退回不动它。推演用这个；session_id 只说明它显示在哪个对话里。"""
+    detached：不并进去，也不算在任何一句话头上，聊天退回不动它。推演用这个。"""
     authors.check_who(who)
     outer = changelog.current()
     if outer is not None and outer.kind != TURN and not detached:
         yield replace(outer)  # 给一份抄本：里面填的 summary、target 不算数
         return
-    turn_id = ""
+    session_id = turn_id = ""
     if outer is not None and not detached:
         session_id, turn_id = outer.session_id, outer.turn_id
     change = Change(kind=kind, who=who, summary=summary, target=target, session_id=session_id, turn_id=turn_id)

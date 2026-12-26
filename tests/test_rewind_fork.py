@@ -7,7 +7,6 @@ import builders
 import pytest
 from conftest import (
     NO_PROBLEMS,
-    PLAN_GUIDE,
     FakeToolChat,
     ai_message,
     fake_id,
@@ -32,7 +31,6 @@ from novel_platform.storage import (
     chapterstore,
     db,
     kinds,
-    lines,
     novels,
     shelf,
 )
@@ -55,15 +53,15 @@ class Book:
         self.root = root
         self.model = model or FakeToolChat(script=[], tokens=(7, 3))
         self.restart()
-        self.nid = self.svc.create_novel("书")
+        self.nid = builders.book(self.svc.root, "书")
         pinned_card(root, self.nid, DOC_ID, "原来的总纲")
         self.vol = builders.volume(root, self.nid)
-        self.line = lines.create_line(root, self.nid, "旧线")["id"]
+        self.line = builders.create_line(root, self.nid, "旧线")["id"]
         self.sid = self.new_session()
 
     def restart(self):
         """换一套应用对象，数据还是那个目录。"""
-        self.svc = Service(self.root, FakeModels(lambda: self.model), PLAN_GUIDE)
+        self.svc = Service(self.root, FakeModels(lambda: self.model))
         self.client = TestClient(create_app(self.svc))
 
     # ---- 页面 ----
@@ -134,7 +132,8 @@ class Book:
                     "file_token",
                     "jobs",
                     "chapter_plans",
-                ):  # 后台活干到哪一步、分章的方案不跟着退回
+                    "reworks",
+                ):  # 后台活干到哪一步、分章的方案、改好等他定的正文不跟着退回
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
                 rows = [
@@ -170,7 +169,7 @@ class Book:
         for n in range(planned):
             builders.planned_chapter(self.root, self.nid, cid, story=f"任务{n + 1}", end_state=f"章末{n + 1}")
         for n in range(done):
-            chapterstore.add_card_chapter(self.root, self.nid, cid, f"第{n}章", f"正文{n}")
+            builders.add_card_chapter(self.root, self.nid, cid, f"第{n}章", f"正文{n}")
         return cid
 
     def chapters(self, card):
@@ -224,7 +223,8 @@ def _resume(b):
     def stopped(job):
         raise Stopped
 
-    detail = {"todo": [{"mode": "new", "chapter_id": b.chapters(cid)[0]["id"]}], "rest": False, "auto": False}
+    todo = [{"mode": "new", "chapter_id": b.chapters(cid)[0]["id"]}]
+    detail = {"todo": todo, "rest": False, "auto": False, "done": [], "notes": []}
     job = b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", stopped, detail)
     builders.finish_jobs(b.svc, b.nid)
     b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
@@ -248,14 +248,14 @@ def _decide(b):
 
 def _pending(verb):
     def case(b):
-        line = lines.create_line(b.root, b.nid, "AI 提的线", state="pending")["id"]
+        line = builders.create_line(b.root, b.nid, "AI 提的线", state="pending")["id"]
         return f"/pending/{line}/{verb}", None
 
     return case
 
 
 def _inbox(b):
-    lines.create_line(b.root, b.nid, "AI 提的线", state="pending")
+    builders.create_line(b.root, b.nid, "AI 提的线", state="pending")
     [item] = [x for x in inbox.listing(b.svc, b.nid) if x["type"] == "batch"]  # 空书还摆着开书那张卡
     return f"/inbox/{item['id']}/act", {"key": "yes"}
 
@@ -422,7 +422,7 @@ _UNRELATED = {
 
 def test_every_write_route_is_sorted_into_one_kind(tmp_path, monkeypatch):
     monkeypatch.setenv("NOVEL_TEST_INPUTS", "1")
-    app = create_app(Service(tmp_path, FakeModels(lambda: None), PLAN_GUIDE))
+    app = create_app(Service(tmp_path, FakeModels(lambda: None)))
     found = {
         (method.upper(), path)
         for path, methods in app.openapi()["paths"].items()
@@ -585,7 +585,7 @@ def assert_positions_in_order(b):
 
 def test_a_line_recreated_by_the_author_blocks_the_restore(tmp_path):
     b = Book(tmp_path)
-    proposed = lines.create_line(tmp_path, b.nid, "同名", state="pending")["id"]
+    proposed = builders.create_line(tmp_path, b.nid, "同名", state="pending")["id"]
     b.say("开始", "好")
     b.post(b.url(f"/pending/{proposed}/reject"))
     mine = b.post(b.url("/lines"), {"name": "同名"}).json()["id"]
@@ -686,7 +686,7 @@ def test_the_test_supplement_is_shown_only_as_its_mark(tmp_path, monkeypatch):
         b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
         b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     finally:
-        test_input.reset()
+        test_input.remove("chapter_write")
     first = next(x for x in b.call("GET", b.url("/requests")).json() if x["role"] == "chapter_write")
     sent = b.call("GET", b.url(f"/requests/{first['id']}")).json()["messages"][0]["content"]
     assert sent == b.model.seen[1][1].content.split(test_input.MARK)[0] + test_input.MARK

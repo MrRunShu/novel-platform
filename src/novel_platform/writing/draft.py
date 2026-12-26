@@ -20,7 +20,7 @@ from novel_platform.planning.chapters import sync_outline
 from novel_platform.stopping import Stopped
 from novel_platform.storage import authors, cardstore, changelog, chapterstore, mdsections, novels, proposals, refs
 from novel_platform.writing.bundle import Material
-from novel_platform.writing.check import BLOCK
+from novel_platform.writing.check import BLOCK, TARGET_WORDS
 from novel_platform.writing.desk import Desk
 
 UNFINISHED = "写完后的检查和更新还没做完。"  # 落笔时先记在章上，都做完才清掉
@@ -62,9 +62,8 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
             desk.model(task)
         sync_outline(desk.job, desk.service, desk.card_id, order.chapter_id, desk.call)
         draft.material = _think(desk, order)
-        guide = desk.service.chapter_task
         thinking = {"thought": draft.material.thought, "looked": draft.material.looked}
-        desk.job.progress("writing", target_words=guide.get("target_words"), **thinking)
+        desk.job.progress("writing", target_words=TARGET_WORDS, **thinking)
         _stream(desk, order, draft, pace)
         title, body = draft.parts()
         title = title or _new_title(desk, order, body)

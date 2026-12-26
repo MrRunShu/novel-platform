@@ -43,8 +43,8 @@ def fault(quote, why="说不通", **more) -> dict:
 
 def described(user: str, **more) -> dict:
     """问到哪几段就写哪几段。"""
-    numbers = re.findall(r"第 (\d+) 段", user.split("## 要写的几段\n")[-1])
-    return {"段": [{"第几段": int(n), "名称": f"名称{n}", "介绍": f"介绍{n}", **more} for n in numbers]}
+    numbers = re.findall(r"第 (\d+) 个", user.split("## 要写的阶段\n")[-1])
+    return {"阶段": [{"第几个": int(n), "名称": f"名称{n}", "介绍": f"介绍{n}", **more} for n in numbers]}
 
 
 def filled(user: str, **cells) -> dict:
@@ -114,7 +114,7 @@ class Teller(FakeChat):
             asked = re.findall(r"^(\d+)\. ", user.split("## 要答案的问题\n")[-1], re.MULTILINE)
             return {"答案": {x: [f"答案{x}之{i}" for i in (1, 2, 3)] for x in asked}}
         return {
-            "stage_split": {"接着前面一段": False, "新的一段从": []},
+            "stage_split": {"接着前一个阶段": False, "新阶段从": []},
             "stage_expand": expanded(["赶到渡口", "上了船"]),
             "step_register": {},
             "volume_step": {"往前": "他过了江", "兑现": [], "接不上": ""},

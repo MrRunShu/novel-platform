@@ -7,7 +7,6 @@ import builders
 import pytest
 from conftest import (
     NO_PROBLEMS,
-    PLAN_GUIDE,
     STREAM_CHUNK,
     UPDATE,
     FakeToolChat,
@@ -55,8 +54,8 @@ EDIT = ("edit_content", {"ref": DOC, "new_text": "改后的总纲", "summary": "
 
 def make(tmp_path, script, **kwargs):
     fake = FakeToolChat(script=list(script), **kwargs)
-    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: fake))
+    nid = builders.book(svc.root, "书")
     pinned_card(tmp_path, nid, DOC_ID, "原来的总纲")
     return svc, nid, fake
 
@@ -243,8 +242,8 @@ def test_read_content_returns_the_text_and_explains_failures(tmp_path):
 
 def edit_failures(tmp_path, nid):
     cid = new_card(tmp_path, nid)
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")
-    partial = chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
+    builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")
+    partial = builders.write_partial(tmp_path, nid, cid, "二", "半截")
     return {
         "bad kind": "bad:x",
         "bad name": "entry:../x",
@@ -291,7 +290,7 @@ def test_edit_content_failure_writes_nothing_and_the_model_can_continue(tmp_path
 def test_edit_content_refuses_to_blank_out_a_chapter(tmp_path, new_text):
     svc, nid, fake = make(tmp_path, [])
     cid = new_card(tmp_path, nid)
-    ref = f"chapter:{chapterstore.add_card_chapter(tmp_path, nid, cid, '一', '旧正文')['id']}"
+    ref = f"chapter:{builders.add_card_chapter(tmp_path, nid, cid, '一', '旧正文')['id']}"
     fake.script[:] = [
         ai_message("", ("edit_content", {"ref": ref, "new_text": new_text, "summary": "清空"})),
         ai_message("好"),
@@ -305,7 +304,7 @@ def test_edit_content_refuses_to_blank_out_a_chapter(tmp_path, new_text):
 def test_unfinished_chapter_message_points_to_the_write_flow(tmp_path):
     svc, nid, fake = make(tmp_path, [])
     cid = new_card(tmp_path, nid)
-    partial = chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
+    partial = builders.write_partial(tmp_path, nid, cid, "二", "半截")
     args = {"ref": f"chapter:{partial}", "new_text": "y", "summary": "z"}
     fake.script[:] = [ai_message("", ("edit_content", args)), ai_message("好")]
     say(svc, nid)
@@ -316,7 +315,7 @@ def test_edit_content_on_a_finished_chapter(tmp_path):
     svc, nid, fake = make(tmp_path, [])
     vol = builders.volume(tmp_path, nid)
     cid = new_card(tmp_path, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "旧正文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "一", "旧正文")["id"]
     chapter = (
         "edit_content",
         {"ref": f"chapter:{chapter_id}", "new_text": mdsections.chapter_text("一", "新正文"), "summary": "改章"},
@@ -413,7 +412,7 @@ def test_write_chapter_starts_the_next_chapter_in_the_background(tmp_path):
     cid = new_card(tmp_path, nid)
     add_planned(tmp_path, nid, cid, count=1)
     fake.script[:] = [
-        ai_message("", ("write_chapter", {"card": f"card:{cid}", "idea": "写冷一点"})),
+        ai_message("", ("write_chapter", {"card": f"card:{cid}", "wish": "写冷一点"})),
         ai_message("开始了"),
     ]
     fake.script += [ai_message("# 开席\n\n村长举杯。"), ai_message("概述"), ai_message("{}")]
@@ -450,7 +449,7 @@ def test_user_message_contains_scope_quote_modifier_and_related_content(tmp_path
     assert isinstance(system, SystemMessage) and "编辑" in system.content  # 系统提示词是 chat_system.md
     assert isinstance(human, HumanMessage)
     text = human.content
-    assert "不是指令" in text
+    assert "不是命令" in text
     assert "## 现在\n他在线库页。" in text
     assert f"## 作者选中的：{DOC}\n原来的总纲" in text
     assert f"## 作者引用的一段：来自 {DOC}\n被引用的那一段" in text
@@ -461,8 +460,8 @@ def test_each_page_brings_its_own_material(tmp_path):
     svc, nid, fake = make(tmp_path, [ai_message("好"), ai_message("好")])
     vol = builders.volume(tmp_path, nid, "风起")
     cid = builders.card(tmp_path, nid, vol, "# 村长的晚宴\n\n一顿饭")
-    first = chapterstore.add_card_chapter(tmp_path, nid, cid, "开席", "正文")["id"]
-    second = chapterstore.write_chapter_partial(tmp_path, nid, cid, "上菜", "半截")
+    first = builders.add_card_chapter(tmp_path, nid, cid, "开席", "正文")["id"]
+    second = builders.write_partial(tmp_path, nid, cid, "上菜", "半截")
     third = builders.planned_chapter(tmp_path, nid, cid, story="这一章要让他逃出去。", title="出逃")
     [step] = builders.steps(tmp_path, nid, cid, "桥断了")
     builders.do(tmp_path, nid, volumes.write_cells, vol, {"premise": "这一卷讲村子的秘密"}, "user")
@@ -563,14 +562,14 @@ def test_history_survives_restart(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("记着呢")])
     sid = chat_session(svc, nid, "lines")
     say(svc, nid, "别忘了我")
-    restarted = Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)  # 新进程：内存里什么都没有
+    restarted = Service(tmp_path, FakeModels(lambda: None))  # 新进程：内存里什么都没有
     messages = restarted.chat.history(nid, sid)["messages"]
     assert [(m["role"], m["text"]) for m in messages] == [("user", "别忘了我"), ("assistant", "记着呢")]
 
 
 def test_delete_session_removes_only_its_history(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("好")] * 3)
-    other_nid = svc.create_novel("另一本")
+    other_nid = builders.book(svc.root, "另一本")
     first = chat_session(svc, nid, "lines")
     second = chat_session(svc, nid, volume_page(svc, nid))
     say(svc, nid, "嗨")
@@ -706,8 +705,8 @@ def test_model_factory_errors_are_reported_as_error_events(tmp_path):
     def no_key():
         raise LLMError("还没有可用的模型")
 
-    svc = Service(tmp_path, FakeModels(no_key), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(no_key))
+    nid = builders.book(svc.root, "书")
     assert say(svc, nid) == [{"event": "error", "data": {"message": "还没有可用的模型"}}]
 
 

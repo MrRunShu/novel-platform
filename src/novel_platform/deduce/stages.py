@@ -12,7 +12,7 @@ from novel_platform.deduce import replies
 from novel_platform.deduce.material import numbered
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
-from novel_platform.planning.world_text import joined, section
+from novel_platform.llm.context import joined, section
 from novel_platform.storage import route
 from novel_platform.storage.route import AI, Route
 
@@ -25,8 +25,8 @@ _WRITTEN = ("name", "intro", "lead_in")  # AI 写的几格
 
 
 class _Split(replies.Reply):
-    joins: bool = Field(False, alias="接着前面一段")
-    starts: list[int] = Field([], alias="新的一段从")
+    joins: bool = Field(False, alias="接着前一个阶段")
+    starts: list[int] = Field([], alias="新阶段从")
 
 
 def tail(found: Route) -> list[dict]:
@@ -48,12 +48,12 @@ def split(model: BaseChatModel, found: Route, steps: list[dict]) -> tuple[bool, 
         return False, []
     stage = next((x for x in found.stages if before and x["id"] == before["stage_id"]), None)
     told = stage and f"「{stage['name']}」{stage['intro']}\n它的最后一步：{numbered(before)}"
-    user = joined(section("前面一段", told or ""), section("要分的步", "\n".join(map(numbered, steps))))
+    user = joined(section("前一个阶段", told or ""), section("要分的步", "\n".join(map(numbered, steps))))
 
     def read(reply: str) -> tuple[bool, list[int]]:
         x = replies.parse(_Split, reply)
         if x.starts != sorted(set(x.starts)) or any(not first < n <= last for n in x.starts):
-            raise AgentOutputError(f"「新的一段从」要从小到大，只能是第 {first + 1} 到 {last} 步里的")
+            raise AgentOutputError(f"「新阶段从」要从小到大，只能是第 {first + 1} 到 {last} 步里的")
         return x.joins and stage is not None, x.starts
 
     return ask(model, "stage_split", user, read, _RETRIES, block=_BLOCK)
@@ -73,7 +73,7 @@ def regroup(s: Session, steps: list[dict], joins: bool, starts: list[int]) -> No
 
 
 class _Told(replies.Reply):
-    n: int = Field(alias="第几段")
+    n: int = Field(alias="第几个")
     name: replies.Name = Field(alias="名称", max_length=20)
     intro: replies.Said = Field(alias="介绍")
     lead_in: replies.Maybe = Field("", alias="中间的事")
@@ -81,7 +81,7 @@ class _Told(replies.Reply):
 
 
 class _Described(replies.Reply):
-    stages: list[_Told] = Field(alias="段")
+    stages: list[_Told] = Field(alias="阶段")
 
 
 def describe(model: BaseChatModel, found: Route) -> dict[str, dict]:
@@ -93,13 +93,13 @@ def describe(model: BaseChatModel, found: Route) -> dict[str, dict]:
         return out
     user = joined(
         section("整个故事", "\n\n".join(_stage_text(found, x) for x in found.stages if found.steps_in(x["id"]))),
-        section("要写的几段", "、".join(f"第 {n} 段" for n in wanted)),
+        section("要写的阶段", "、".join(f"第 {n} 个" for n in wanted)),
     )
 
     def read(reply: str) -> dict[str, dict]:
         said = {x.n: x for x in replies.parse(_Described, reply).stages}
         if missing := wanted.keys() - said.keys():
-            raise AgentOutputError(f"还没有写第 {'、'.join(map(str, sorted(missing)))} 段")
+            raise AgentOutputError(f"还没有写第 {'、'.join(map(str, sorted(missing)))} 个阶段")
         cells = {}
         for n, stage in wanted.items():
             x = said[n]
@@ -113,7 +113,7 @@ def describe(model: BaseChatModel, found: Route) -> dict[str, dict]:
 
 def _stage_text(found: Route, stage: dict) -> str:
     mine = [(label, stage[k]) for k, label in zip(_WRITTEN, ("名称", "介绍", "中间的事")) if k in stage["touched"]]
-    lines = [f"### 第 {stage['n']} 段", *(f"作者写的{label}：{text or '（他清空了）'}" for label, text in mine)]
+    lines = [f"### 第 {stage['n']} 个阶段", *(f"作者写的{label}：{text or '（他清空了）'}" for label, text in mine)]
     return "\n".join([*lines, *map(numbered, found.steps_in(stage["id"]))])
 
 

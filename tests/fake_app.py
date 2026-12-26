@@ -24,9 +24,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import SecretStr
 
 from novel_platform.app import create_app
-from novel_platform.llm.client import PROMPTS_DIR, load_prompt
+from novel_platform.llm.client import load_prompt
 from novel_platform.llm.models import Models
-from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.llm.providers import Interface, ModelFacts, Provider
 from novel_platform.service import Service
 from novel_platform.skills import library, retrieve
@@ -121,7 +120,7 @@ def _update(user: str) -> str:
     planned = re.findall(r"^(\d+)\. ", parts["打算写在这一章的事"], re.MULTILINE)
     line = re.match(r"- ([^：\n]+)：", parts["没完的故事线"])
     free = re.search(r"^第 (\d+) 步（还没归哪条线）", parts["这一章写的步"], re.MULTILINE)
-    change = {"谁": HERO, "哪一栏": "能力", "名称": "看懂规则", "变成": "第二条", "为什么": "熬过一夜", "原文": quote}
+    change = {"谁": HERO, "栏": "能力", "什么": "看懂规则", "变成": "第二条", "为什么": "熬过一夜", "原文": quote}
     return _json(
         {
             "概述": "新员工在宴上发现手册多出三页。",
@@ -290,7 +289,7 @@ def seed_lines(svc: Service, nid: str) -> dict:
     with novels.session(root, nid) as s:
         past, reveal = ids.new_id(s), ids.new_id(s)
     shelf.add_card(root, nid, past, PAST_CARD, volume_id=volume)
-    done = [chapterstore.add_card_chapter(root, nid, past, f"第{n}夜", _han(200))["id"] for n in range(1, 8)]
+    done = [builders.add_card_chapter(root, nid, past, f"第{n}夜", _han(200))["id"] for n in range(1, 8)]
     shelf.add_card(root, nid, reveal, PLAN_CARD, volume_id=volume)
     todo = [builders.planned_chapter(root, nid, reveal, story=t) for t in ("翻出旧档案", "当面对质")]
     told = (
@@ -305,15 +304,15 @@ def seed_lines(svc: Service, nid: str) -> dict:
     steps = builders.steps(root, nid, past, *told)
     ahead = builders.steps(root, nid, reveal, "翻出旧档案", "当面对质")
     main, plain, absent = (
-        lines.create_line(root, nid, name, role)["id"]
+        builders.create_line(root, nid, name, role)["id"]
         for name, role in (
             ("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见"),
             ("同期入职的老周", "和主角一起入职的同事"),
             ("红衣前台", "夜里总在前台的那个人"),
         )
     )
-    lines.create_line(root, nid, "公司的真正主人", "整本书最后才揭开", state=lines.PENDING)
-    lines.create_line(root, nid, "三十年前的规矩", "旧规矩里的漏洞，以后能写", state=lines.CANDIDATE)
+    builders.create_line(root, nid, "公司的真正主人", "整本书最后才揭开", state=lines.PENDING)
+    builders.create_line(root, nid, "三十年前的规矩", "旧规矩里的漏洞，以后能写", state=lines.CANDIDATE)
     with novels.session(root, nid) as s:
         for card_id, mine, chapters in ((past, steps, done), (reveal, ahead, todo)):
             route.set_chapters(s, card_id, {c: [x] for c, x in zip(chapters, mine, strict=True)})
@@ -351,7 +350,7 @@ def seed_written_chapter(svc: Service, nid: str, before: str) -> dict:
     with novels.session(svc.root, nid) as s:
         card = ids.new_id(s)
     shelf.add_card(svc.root, nid, card, "# 已写过的卡\n\n## 核心\n一章已经写完", before_id=before)
-    chapter = chapterstore.add_card_chapter(svc.root, nid, card, "带快照的一章", _han(300))
+    chapter = builders.add_card_chapter(svc.root, nid, card, "带快照的一章", _han(300))
     bundle = {
         "sections": [{"key": "story", "title": "这一章要写的", "text": "这一章已经写完了"}],
         "withheld": [],
@@ -376,7 +375,7 @@ def seed_world(svc: Service, nid: str) -> dict:
 
 def seed(svc: Service) -> dict:
     """预置一本书：有几条设定和主角、书名为空；一张分好两章的卡；再加第 2 卷的"线和伏笔"数据（seed_lines）。返回各个 id，测试和人看页面时用。"""
-    nid = svc.create_novel("")
+    nid = builders.book(svc.root, "")
     volume = shelf.create_volume(svc.root, nid, "入职")  # 预置书有两卷，另有两张不属于任何卷的卡
     with novels.session(svc.root, nid) as s:
         novels.set_tags(s, ["悬疑", "", ""])
@@ -419,8 +418,7 @@ PROVIDERS = (
 
 
 def make_service(root: Path, models) -> Service:
-    plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return Service(root, models, plan_guide)
+    return Service(root, models)
 
 
 WORLD_SESSION, VOLUME_SESSION = "示例对话", "女骑士的悲剧"

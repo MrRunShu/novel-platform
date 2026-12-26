@@ -18,6 +18,8 @@ export function openChat(book, { at, kept }) {
   let listening = null; // 正听着的那一次回复
   let timer = 0;
   let count = 0;
+  let started = null; // 正在找该看哪个对话的那一次
+  let making = null; // 正在开新对话的那一次
   const newId = () => `r${++count}`;
   const url = (tail = "", id = state.id) => `/chat/${id}${tail}`;
 
@@ -57,7 +59,8 @@ export function openChat(book, { at, kept }) {
       else Object.assign(state, { state: "error", error: e.message });
     }
   }
-  async function start() {
+  const start = () => (started = findFirst());
+  async function findFirst() {
     await book.sessions.load();
     const all = book.sessions.data || [];
     if (!all.length) await ensure(); // 他也许只点页面、不说话：先开一个，AI 干完活的交代才有地方放
@@ -69,8 +72,8 @@ export function openChat(book, { at, kept }) {
     await book.sessions.load();
     return made;
   }
-  async function ensure() {
-    if (state.id) return;
+  const ensure = () => (state.id ? null : (making ||= make().finally(() => (making = null)))); // 几处同时要，只开一个
+  async function make() {
     const { id } = await listed(book.change("POST", "/chat-sessions", { started_on: at() }));
     enter(id);
   }
@@ -144,6 +147,7 @@ export function openChat(book, { at, kept }) {
   }
 
   async function say(text, { quote = null, notes = [], retry = false, queued = false } = {}) {
+    await started?.catch(() => {}); // 刚打开书就说话：等它定下看哪个对话，不然这句会被换掉
     await ensure();
     const receive = await post("", { text, quote, notes, retry });
     if (!receive) return;

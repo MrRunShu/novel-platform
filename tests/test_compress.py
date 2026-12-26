@@ -11,9 +11,9 @@ import uuid
 from dataclasses import replace
 from typing import Any
 
+import builders
 import pytest
 from conftest import (
-    PLAN_GUIDE,
     ai_message,
     chat_history,
     chat_send,
@@ -92,11 +92,11 @@ class Talk:
         facts = tuple((name, ModelFacts(m.capacity)) for name, m in models.items())
         home = Provider("home", "本地", interface, "http://127.0.0.1:1", facts, needs_key=False)
         store = SettingsStore(tmp_path / "set" / "s.json", MemoryKeys())
-        self.svc = Service(tmp_path / "书", Models(store, (home,)), PLAN_GUIDE)
+        self.svc = Service(tmp_path / "书", Models(store, (home,)))
         self.settings = store
         store.connect("home", None)
         self.use(next(iter(models)))
-        self.nid = self.svc.create_novel("书")
+        self.nid = builders.book(self.svc.root, "书")
         self.sid = chat_session(self.svc, self.nid, "lines")
 
     def use(self, name: str) -> None:

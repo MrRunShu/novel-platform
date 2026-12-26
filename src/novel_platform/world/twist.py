@@ -7,13 +7,14 @@ from pydantic import Field
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask, load_prompt
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.context import bulleted
+from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.skills import library as skill_library
 from novel_platform.skills import retrieve
 from novel_platform.storage.book_style import Style
 from novel_platform.world import sheet
 from novel_platform.world.build import BLOCK, need_style
-from novel_platform.world.sheet import Op, PowerSystem, Reply, Sheet
+from novel_platform.world.sheet import Op, PowerSystem, Sheet
 
 _SKILLS = 3
 _ENOUGH = 2  # 筛完剩不到这么多个，就带着原因再想一次
@@ -63,13 +64,13 @@ def think(
         material += "\n\n" + load_prompt("book_style")
 
     def parse(reply: str) -> _Ideas:
-        found = validate(_Ideas, extract_json(reply), "点子")
+        found = read_reply(_Ideas, reply, "点子")
         need_style(found.style, wanted=with_style)
         return found
 
     bad, good, why, style = [f"{x}（作者不要）" for x in refused], [], "", None
     for _ in range(2):
-        text = material + (f"\n\n## 不行的\n{_listed(bad)}" if bad else "")
+        text = material + (f"\n\n## 不行的\n{bulleted(bad)}" if bad else "")
         found = ask(writer, "twist_ideas", text, parse, format_retries=1, block=BLOCK)
         style = style or found.style
         numbered = {f"i{n}": idea for n, idea in enumerate(found.ideas, 1)}
@@ -85,7 +86,7 @@ def think(
 
 def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) -> _Review:
     def parse(reply: str) -> _Review:
-        review = validate(_Review, extract_json(reply), "筛点子的回复")
+        review = read_reply(_Review, reply, "筛点子的回复")
         if sorted(v.id for v in review.verdicts) != sorted(ideas):
             raise AgentOutputError(f"{'、'.join(ideas)} 每个都要有一个结论，编号照抄")
         if any(v.ok for v in review.verdicts) and not any(v.ok and v.id == review.best for v in review.verdicts):
@@ -94,10 +95,6 @@ def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) ->
 
     listed = "\n".join(f"- {no}（{x.size}）：{x.name}。{x.one}{x.play}；代价：{x.cost}" for no, x in ideas.items())
     return ask(reviewer, "idea_review", f"{background}\n\n## 点子\n{listed}", parse, format_retries=1, block=BLOCK)
-
-
-def _listed(lines: list[str]) -> str:
-    return "\n".join(f"- {line}" for line in lines)
 
 
 # ---- 改条目 ----
@@ -115,7 +112,7 @@ def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str
     size 是 small、big，或空（作者自己说的点子，由模型判断）。大改动漏看了一条就重问。"""
 
     def parse(reply: str) -> dict:
-        got = validate(_Rewrite, extract_json(reply), "改设定的回复")
+        got = read_reply(_Rewrite, reply, "改设定的回复")
         if size and got.size != size:
             raise AgentOutputError(f"size 写 {size}")
         ops = now.resolve(got.ops)
@@ -135,7 +132,7 @@ def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str
             background,
             f"## 现在的设定\n{now.text()}",
             f"## 类别\n{'、'.join(now.kinds)}",
-            f"## 作者定了要改的\n{_listed(changes)}",
+            f"## 作者定了要改的\n{bulleted(changes)}",
             f"## 改多大\n{size or '由你判断'}",
         )
     )

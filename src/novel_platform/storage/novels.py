@@ -1,4 +1,3 @@
-import logging
 import re
 import shutil
 import sqlite3
@@ -16,7 +15,6 @@ from novel_platform.storage import checks, db, filewrites, kinds
 from novel_platform.storage.files import file_lock, now
 from novel_platform.storage.models import Book
 
-_log = logging.getLogger(__name__)
 _DELETING = ".deleting-"  # 删除中的书目录前缀；不是 32 位十六进制，list_all 看不到它
 _ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex 的形状：斜杠、点、盘符、大写都进不来
 

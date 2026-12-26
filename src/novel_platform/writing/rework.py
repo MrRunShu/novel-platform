@@ -1,9 +1,10 @@
 """作者对写好的正文提意见：只改他点了名的那几段，给他看改前改后，要不要由他定；顺带列出别处因此对不上的。
 
-结果放在活的 detail.result：
+结果放在活的 detail.result，有改好的另存一份到 storage/reworks，等他定，这张卡接着干别的活也不会丢：
   edits  [{chapter_id, index, before, after, why}] 改好、还没写进正文的
   others [{chapter_id, index, before, text}] 别处对不上的；作者勾了的，当意见再交一次
   stuck  [{chapter_id, index, why}] 改不了的
+  adopted 采用了 edits 的那次改动的 id，这时 edits 空了，只剩 others 等他定（只在 storage/reworks 里有）
 """
 
 from itertools import groupby
@@ -15,7 +16,7 @@ from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.llm.models import Task
-from novel_platform.storage import changes, chapterstore, mdsections, novels, paragraphs, refs
+from novel_platform.storage import changes, chapterstore, mdsections, novels, paragraphs, refs, reworks
 from novel_platform.writing import review
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.revise import revise
@@ -67,7 +68,10 @@ def _work(desk: Desk, notes: list[dict]) -> None:
         ]
     desk.job.progress("checking")
     others = review.knock_on(desk.model(Task.REVIEW), *desk.at, edits) if edits else []
-    desk.job.progress(result={"edits": edits, "others": others, "stuck": stuck})
+    result = {"edits": edits, "others": others, "stuck": stuck}
+    with desk.job.saving(result=result), novels.session(desk.root, desk.novel_id) as s:
+        if edits:
+            reworks.keep(s, desk.job.id, desk.card_id, notes, result)
 
 
 def put_paragraphs(root: Path, novel_id: str, card_id: str, edits: list[dict]) -> str:

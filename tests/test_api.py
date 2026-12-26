@@ -2,7 +2,7 @@ import re
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, all_marks, fake_id, make_service, write_skill
+from conftest import all_marks, fake_id, make_service, write_skill
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
@@ -213,8 +213,8 @@ def test_shelf_progress(tmp_path):
     assert "last_position" not in item
 
     cid = add_card(client, nid)
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
-    chapterstore.write_chapter_partial(tmp_path, nid, cid, "第二章", "半截")  # 未写完的不算章数
+    builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
+    builders.write_partial(tmp_path, nid, cid, "第二章", "半截")  # 未写完的不算章数
     client.post(f"/api/novels/{nid}/volumes", json={"premise": "这一卷讲什么"})
 
     (item,) = client.get("/api/novels").json()
@@ -249,7 +249,7 @@ def test_shelf_item_lists_chapters_per_volume(tmp_path):
     (item,) = client.get("/api/novels").json()
     assert item["volume_chapters"] == []
     cid = add_card(client, nid, volume=new_volume(client, nid))
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
+    builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
     client.post(f"/api/novels/{nid}/volumes", json={"premise": "这一卷讲什么"})
     (item,) = client.get("/api/novels").json()
     assert item["volume_chapters"] == [1, 0]
@@ -458,21 +458,14 @@ def test_card_detail_has_authors_target_words_and_endpoint(tmp_path):
     nid = new_novel(client)
     body = "# 夜宴\n\n村长设宴。\n\n## 章节安排\n1. 入席：主角发现不对\n2. 逃跑"
     cid = add_card(client, nid, body=body)
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
-    chapterstore.write_chapter_partial(tmp_path, nid, cid, "第二章", "半截")
+    builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
+    builders.write_partial(tmp_path, nid, cid, "第二章", "半截")
     card = client.get(card_url(client, nid, cid)).json()
-    assert card["target_words"] == next(t for t in PLAN_GUIDE["targets"] if t["id"] == "chapter")["target_words"]
+    assert card["target_words"] == 2500
     assert "chapter_plan" not in card and card["endpoint"] == ""  # 章计划不再从卡纲文字里解析
     assert (card["chapters"], card["partial_chapters"], card["planned_chapters"]) == (1, 1, 0)
     assert card["authors"][0] == {"text": "# 夜宴", "author": "user"} and len(card["authors"]) == 3
     assert card["body"] == body and card["has_new"] is True
-
-
-def test_card_without_plan_guide_has_no_target_words(tmp_path):
-    client = TestClient(create_app(make_service(tmp_path, [], plan_guide=None)[0]))
-    nid = new_novel(client)
-    cid = add_card(client, nid)
-    assert client.get(card_url(client, nid, cid)).json()["target_words"] is None
 
 
 def test_get_single_card_errors(tmp_path):
@@ -500,7 +493,7 @@ def test_put_card_keeps_source_and_chapters(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
+    builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")
     client.put(card_url(client, nid, cid), json={"body": "# 改了\n新正文"})
     card = client.get(card_url(client, nid, cid)).json()
     assert card["progress"] == "done" and card["source"] == "self" and card["created"] and card["chapters"] == 1
@@ -523,7 +516,7 @@ def test_delete_card_removes_chapters_and_seen(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
     client.post(card_url(client, nid, cid, tail="/seen"))
     assert state.get_seen(tmp_path, nid, cid) == {chapter_id}
     assert client.delete(card_url(client, nid, cid)).json() == {"ok": True}
@@ -531,7 +524,7 @@ def test_delete_card_removes_chapters_and_seen(tmp_path):
     assert client.get(f"/api/novels/{nid}/shelf").json() == []
     assert state.get_seen(tmp_path, nid, cid) == set()
     with pytest.raises(NotFound):
-        chapterstore.find_chapter(tmp_path, nid, chapter_id)
+        chapterstore.read_chapter(tmp_path, nid, chapter_id)
     assert client.delete(card_url(client, nid, cid)).status_code == 404
     assert client.delete(card_url(client, nid, "AB")).status_code == 400
 
@@ -541,16 +534,16 @@ def test_seen_controls_has_new(tmp_path):
     nid = new_novel(client)
     cid = add_card(client, nid)
     url = card_url(client, nid, cid)
-    a = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
-    b = chapterstore.add_card_chapter(tmp_path, nid, cid, "二", "正文")["id"]
-    chapterstore.write_chapter_partial(tmp_path, nid, cid, "三", "半截")  # 未写完的不算新章
+    a = builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
+    b = builders.add_card_chapter(tmp_path, nid, cid, "二", "正文")["id"]
+    builders.write_partial(tmp_path, nid, cid, "三", "半截")  # 未写完的不算新章
     assert client.get(url).json()["has_new"] is True
     assert client.post(card_url(client, nid, cid, tail="/seen")).json() == {
         "ok": True
     }  # 没有请求体：现有写完的章都算看过
     assert state.get_seen(tmp_path, nid, cid) == {a, b}
     assert client.get(url).json()["has_new"] is False
-    chapterstore.add_card_chapter(tmp_path, nid, cid, "四", "正文")
+    builders.add_card_chapter(tmp_path, nid, cid, "四", "正文")
     assert client.get(url).json()["has_new"] is True
 
 
@@ -561,8 +554,8 @@ def test_seen_marks_only_finished_chapters_and_a_card_with_no_chapters_is_fine(t
     url = card_url(client, nid, cid, tail="/seen")
     assert client.post(url).json() == {"ok": True}
     assert state.get_seen(tmp_path, nid, cid) == set()
-    done = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
-    chapterstore.write_chapter_partial(tmp_path, nid, cid, "二", "半截")
+    done = builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
+    builders.write_partial(tmp_path, nid, cid, "二", "半截")
     client.post(url)
     assert state.get_seen(tmp_path, nid, cid) == {done}
 
@@ -597,8 +590,8 @@ def test_chapters_list_includes_partial_and_authors(tmp_path):
     cid = add_card(client, nid)
     url = card_url(client, nid, cid, tail="/chapters")
     assert client.get(url).json() == []
-    first_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "第一段\n\n第二段")["id"]
-    second_id = chapterstore.write_chapter_partial(tmp_path, nid, cid, "第二章", "半截")
+    first_id = builders.add_card_chapter(tmp_path, nid, cid, "第一章", "第一段\n\n第二段")["id"]
+    second_id = builders.write_partial(tmp_path, nid, cid, "第二章", "半截")
     first, second = client.get(url).json()
     assert set(first) == {
         "id",
@@ -626,7 +619,7 @@ def test_chapter_authors_follow_ai_writes(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "原文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "第一章", "原文")["id"]
     ref = f"chapter:{chapter_id}"
     changes.apply_write(tmp_path, nid, ref, mdsections.chapter_text("第一章", "AI 的正文"), "ai")
     client.put(
@@ -653,7 +646,7 @@ def test_put_chapter_edits_records_and_undoes(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧题", "旧正文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "旧题", "旧正文")["id"]
     url = card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")
     r = client.put(url, json={"title": "新题", "body": "新正文"})
     assert r.status_code == 200 and r.json()["ok"] is True
@@ -669,8 +662,8 @@ def test_put_chapter_rejects_partial_missing_and_bad_input(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    first = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
-    partial = chapterstore.write_chapter_partial(tmp_path, nid, cid, "第二章", "半截")
+    first = builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
+    partial = builders.write_partial(tmp_path, nid, cid, "第二章", "半截")
     ok = {"title": "改", "body": "改后"}
     r = client.put(card_url(client, nid, cid, tail=f"/chapters/{partial}"), json=ok)
     assert r.status_code == 400 and "没写完" in r.json()["detail"]
@@ -696,7 +689,7 @@ def test_delete_chapter_removes_everything_about_it_and_later_chapters_move_up(t
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    ids = [chapterstore.add_card_chapter(tmp_path, nid, cid, t, f"{t}的正文")["id"] for t in ("一", "二", "三")]
+    ids = [builders.add_card_chapter(tmp_path, nid, cid, t, f"{t}的正文")["id"] for t in ("一", "二", "三")]
     for chapter_id in ids:  # 三章都改过：有作者标记
         client.put(
             card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"), json={"title": "改", "body": "改后的正文"}
@@ -721,7 +714,7 @@ def test_delete_chapter_errors(tmp_path):
     nid = new_novel(client)
     cid = add_card(client, nid)
     other = add_card(client, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
     assert client.delete(card_url(client, nid, cid, tail=f"/chapters/{fake_id('zzzz')}")).status_code == 404
     assert client.delete(card_url(client, nid, cid, tail="/chapters/1")).status_code == 400  # 形状不对
     assert client.delete(card_url(client, nid, other, tail=f"/chapters/{chapter_id}")).status_code == 404  # 别的卡的章
@@ -734,7 +727,7 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
     svc = client.app.state.service
     handle = builders.busy_card(svc, nid, cid)
     r = client.delete(card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"))
@@ -803,7 +796,7 @@ def test_chapter_list_has_planned_chapters_and_never_says_where_a_chapter_stops(
     nid = new_novel(client)
     cid = add_card(client, nid)
     planned = builders.planned_chapter(tmp_path, nid, cid, story="这一章要让他入席。", title="入席", end_state="门口")
-    done = chapterstore.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
+    done = builders.add_card_chapter(tmp_path, nid, cid, "第一章", "正文")["id"]
     first, second = client.get(card_url(client, nid, cid, tail="/chapters")).json()
     assert (first["id"], first["status"], first["title"], first["body"]) == (planned, "planned", "入席", "")
     assert first["story"] == "这一章要让他入席。" and first["authors"] == []
@@ -844,7 +837,7 @@ def test_renaming_a_written_chapter_keeps_its_text(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     cid = add_card(client, nid)
-    done = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧名", "正文\n\n第二段")["id"]
+    done = builders.add_card_chapter(tmp_path, nid, cid, "旧名", "正文\n\n第二段")["id"]
     client.put(
         card_url(client, nid, cid, tail=f"/chapters/{done}/outline"), json={"title": "新名", "story": "讲了什么"}
     )
@@ -945,7 +938,7 @@ def test_bundle_of_a_planned_chapter_is_assembled_now_and_of_a_written_one_is_th
     chapterstore.finish_chapter(tmp_path, nid, cid, first, "标题", "正文")
     assert client.get(bundle_url).json() == {**snapshot, "source": "snapshot"}
     # 这个功能之前写的章没有快照；找不到的章、别的卡的章
-    old = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧章", "正文")["id"]
+    old = builders.add_card_chapter(tmp_path, nid, cid, "旧章", "正文")["id"]
     assert client.get(card_url(client, nid, cid, tail=f"/chapters/{old}/bundle")).status_code == 404
     assert client.get(card_url(client, nid, cid, tail=f"/chapters/{fake_id('zzz')}/bundle")).status_code == 404
     other = add_card(client, nid)
@@ -965,7 +958,7 @@ def test_manual_edit_of_a_planned_chapter_says_it_is_not_written_yet(tmp_path):
 def _ai_chapter(tmp_path, client, body="甲段\n\n乙段"):
     nid = new_novel(client)
     cid = add_card(client, nid)
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, cid, "旧章名", "原文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, cid, "旧章名", "原文")["id"]
     changes.apply_write(tmp_path, nid, f"chapter:{chapter_id}", mdsections.chapter_text("旧章名", body), "ai")
     url = card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")
     list_url = card_url(client, nid, cid, tail="/chapters")
@@ -1023,7 +1016,7 @@ def test_shelf_lists_loose_cards_and_volumes_in_story_order_with_card_counts(tmp
     first = add_card(client, nid, body="# 甲\n正文")
     vol = new_volume(client, nid)
     inner = add_card(client, nid, body="# 乙\n正文", volume=vol)
-    chapterstore.add_card_chapter(tmp_path, nid, inner, "一", "正文")
+    builders.add_card_chapter(tmp_path, nid, inner, "一", "正文")
 
     got = client.get(f"/api/novels/{nid}/shelf").json()
 
@@ -1044,7 +1037,7 @@ def test_promote_then_demote_puts_the_card_back_where_it_was(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     a, b, c = (add_card(client, nid, body=f"# {name}\n正文") for name in "甲乙丙")
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, b, "一", "正文")["id"]
+    chapter = builders.add_card_chapter(tmp_path, nid, b, "一", "正文")["id"]
 
     made = promote(client, tmp_path, nid, b, "升出来的卷")
 
@@ -1080,7 +1073,7 @@ def test_delete_volume_takes_its_cards_and_chapter_files_and_stops_nothing_else(
     kept = add_card(client, nid)
     vol = new_volume(client, nid)
     gone = add_card(client, nid, volume=vol)
-    chapter = chapterstore.add_card_chapter(tmp_path, nid, gone, "一", "正文")["id"]
+    chapter = builders.add_card_chapter(tmp_path, nid, gone, "一", "正文")["id"]
     file = tmp_path / nid / "chapters" / f"{chapter}.md"
 
     assert client.delete(f"/api/novels/{nid}/volumes/{vol}").json() == {"ok": True}

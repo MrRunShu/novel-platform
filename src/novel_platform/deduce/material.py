@@ -1,6 +1,6 @@
 """推演、审核的模型看到的材料。不变的排在前面，每推一步只往后接，会变的放最后：连着调用时前面一大截逐字相同，服务商能用缓存。
 
-开头（fixed）：不要的、这一卷、前面的卡、世界的规矩、主要人物、名单、线、这张卡。
+开头（fixed）：不要的、这一卷、前面的卡、世界的规则、主要人物、名单、线、这张卡。
 接着是步，一步一行，写了就不变。最后（now）是这时候才有的：冒出来的新东西、各人手里的、没收的伏笔、作者中途的话。
 """
 
@@ -9,8 +9,9 @@ from collections import Counter, defaultdict
 from sqlalchemy.orm import Session
 
 from novel_platform.deduce.next_action import Progress, Stretch
+from novel_platform.llm.context import joined, section
 from novel_platform.planning import volume_text
-from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, joined, open_lines, section, world
+from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, open_lines, world
 from novel_platform.storage import (
     cardstore,
     deduction,
@@ -172,7 +173,7 @@ class Material:
         told = [f"- {x['name']}（{x['kind']}）：{x['line']}" for x in new if x["ref"] not in rules]
         return joined(
             self._open_lines,
-            section("这张卡里新立的规矩", self._world.settings.text([x for x in rules if x in self._born])),
+            section("这张卡里新立的规则", self._world.settings.text([x for x in rules if x in self._born])),
             section("这张卡里新冒出来的", "\n".join(told)),
             section("此刻各人手里有什么、知道什么", _holdings(self.route.holdings(after), self.route)),
         )

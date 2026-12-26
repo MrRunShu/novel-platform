@@ -10,7 +10,7 @@ from collections.abc import Callable
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.models import Task
 from novel_platform.storage import authors, chapterstore, issues, mdsections, novels, paragraphs, refs
-from novel_platform.storage.route_graph import bare
+from novel_platform.storage.mdsections import bare
 from novel_platform.writing import bundle, check, review
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.facts import Facts

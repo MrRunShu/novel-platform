@@ -133,8 +133,6 @@ def _fill_ids(s: Session, data: Abilities) -> None:
             ids.check_id(node.id, "条目")
         else:
             node.id = ids.new_id(s)
-            while node.id in seen:  # new_id 只躲库里的对象，躲不开这份文档里刚发的
-                node.id = ids.new_id(s)
         if node.id in seen:
             raise InvalidInput("力量体系里有重复的 id")
         seen.add(node.id)

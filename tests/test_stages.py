@@ -2,12 +2,15 @@
 
 import builders
 import pytest
+from fake_keys import MemoryKeys
 from fake_story import expanded, outcome, thought
 
 from novel_platform import deduce
 from novel_platform.errors import InvalidInput
+from novel_platform.llm.models import Models
 from novel_platform.planning import stages
 from novel_platform.storage import lines, route
+from novel_platform.storage.app_settings import SettingsStore
 
 NAMES = "stage_describe"
 
@@ -22,12 +25,12 @@ def spans(t) -> list[list[int]]:
 
 
 def told(*numbers, **more) -> dict:
-    return {"段": [{"第几段": n, "名称": f"新名{n}", "介绍": f"新介绍{n}", **more} for n in numbers]}
+    return {"阶段": [{"第几个": n, "名称": f"新名{n}", "介绍": f"新介绍{n}", **more} for n in numbers]}
 
 
 def push_in_two(tale, **kw):
     """推完一张六步的卡，分成两段。"""
-    t = tale({("stage_split", 0): {"新的一段从": [4]}}, ends_at=6, **kw)
+    t = tale({("stage_split", 0): {"新阶段从": [4]}}, ends_at=6, **kw)
     t.push()
     return t
 
@@ -57,18 +60,18 @@ def test_only_the_steps_not_yet_grouped_are_shown_to_the_model_and_the_first_can
         route.edit_stage(s, t.route.stages[0]["id"], {"name": "我起的名"}, "user")
     before = t.route.stages[0]
     t.teller.ends_at = 9
-    t.teller.odd[("stage_split", 0)] = {"接着前面一段": True, "新的一段从": [8]}
+    t.teller.odd[("stage_split", 0)] = {"接着前一个阶段": True, "新阶段从": [8]}
     t.wait(deduce.start(t.svc, t.nid, t.card, mode="ask", aims={"endpoint": "回到老家"}))
     asked = t.teller.heard("stage_split", 0).split("## 要分的步\n")[1]
     assert [x.split("｜")[0] for x in asked.splitlines()] == ["第 7 步", "第 8 步", "第 9 步"]
     assert spans(t) == [[1, 2, 3], [4, 5, 6, 7], [8, 9]]
     assert t.route.stages[0] == before
     assert t.route.stages[1]["unconfirmed"] == []  # 名称还是「名称2」，没有换字
-    assert "第 1 段" not in t.teller.heard(NAMES, 0).split("## 要写的几段\n")[1]
+    assert "第 1 个" not in t.teller.heard(NAMES, 0).split("## 要写的阶段\n")[1]
 
 
 def test_a_push_stopped_while_naming_goes_on_from_there(tale):
-    t = tale({("stage_split", 0): {"新的一段从": [4]}}, ends_at=6, hold_on=(NAMES, 0))
+    t = tale({("stage_split", 0): {"新阶段从": [4]}}, ends_at=6, hold_on=(NAMES, 0))
     job = deduce.start(t.svc, t.nid, t.card, mode="auto", aims={"opening": "a", "endpoint": "b", "pace": "轻松"})
     assert t.teller.reached.wait(20)
     t.svc.jobs.stop(t.nid, job["id"])
@@ -81,14 +84,14 @@ def test_a_push_stopped_while_naming_goes_on_from_there(tale):
 
 
 def test_a_wrong_split_is_sent_back(tale):
-    t = tale({("stage_split", 0): [{"新的一段从": [9]}, {"新的一段从": [3]}]}, ends_at=4)
+    t = tale({("stage_split", 0): [{"新阶段从": [9]}, {"新阶段从": [3]}]}, ends_at=4)
     t.push()
     assert spans(t) == [[1, 2], [3, 4]]
     assert "第 2 到 4 步" in t.teller.heard("stage_split", 0)
 
 
 def test_undoing_the_push_takes_the_stages_back_too(tale):
-    t = tale({("stage_split", 0): {"新的一段从": [4]}}, ends_at=6)
+    t = tale({("stage_split", 0): {"新阶段从": [4]}}, ends_at=6)
     before = t.dump()
     t.push()
     assert t.svc.undo_change(t.nid, t.look["run"]["id"], confirm=True)["done"]
@@ -100,7 +103,7 @@ def test_undoing_the_push_takes_the_stages_back_too(tale):
 
 
 def test_moving_a_border_rewrites_only_the_stages_that_changed_and_waits_for_the_authors_nod(tale):
-    t = tale({("stage_split", 0): {"新的一段从": [3, 5]}}, ends_at=6)
+    t = tale({("stage_split", 0): {"新阶段从": [3, 5]}}, ends_at=6)
     t.push()
     ids, untouched = [x["id"] for x in t.route.steps], t.route.stages[2]
     t.teller.odd[(NAMES, 0)] = told(1, 2)
@@ -144,10 +147,7 @@ def test_dragging_again_while_the_model_is_writing_keeps_only_the_last(tale):
 def test_without_a_model_the_border_still_moves(tale):
     t = push_in_two(tale)
 
-    def none(*_):
-        raise InvalidInput("还没有连接服务商")
-
-    t.svc.model_for = none
+    t.svc.models = Models(SettingsStore(t.root / "settings.json", MemoryKeys()))  # 真的模型层，一家服务商都没连
     second = t.route.stages[1]["id"]
     out = stages.adjust(t.svc, t.nid, t.card, "合并", lambda s: route.merge(s, second))
     assert out["job"] is None
@@ -259,7 +259,7 @@ def test_a_premise_without_steps_guides_the_next_push(tale):
 
 
 def test_repushing_one_stage_keeps_the_others_and_starts_from_what_lies_between(tale):
-    t = tale({("stage_split", 0): {"新的一段从": [3, 5]}}, ends_at=6)
+    t = tale({("stage_split", 0): {"新阶段从": [3, 5]}}, ends_at=6)
     t.push()
     old, middle = t.steps, t.route.stages[1]
     stages.edit(t.svc, t.nid, middle["id"], {"intro": "他得装成船夫"})

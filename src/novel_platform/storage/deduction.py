@@ -10,7 +10,7 @@ from novel_platform.storage.models import Card, Deduction, Line, Step
 
 ASK, AUTO = MODES = ("ask", "auto")
 PACES = ("轻松", "紧张")
-_AIMS = {"opening": "起点", "endpoint": "终点", "pace": "节奏"}
+AIMS = {"opening": "起点", "endpoint": "终点", "pace": "节奏"}
 
 
 # ---- 开推前要定的 ----
@@ -19,7 +19,7 @@ _AIMS = {"opening": "起点", "endpoint": "终点", "pace": "节奏"}
 def aims(s: Session, card_id: str) -> dict:
     """{name, outline 卡纲, opening, endpoint, pace, recap}，没填的是空串。"""
     card = cardstore.card_row(s, card_id)
-    cells = {k: getattr(card, k) for k in (*_AIMS, "recap")}
+    cells = {k: getattr(card, k) for k in (*AIMS, "recap")}
     return {"name": mdsections.card_title(card.body), "outline": mdsections.core_text(card.body), **cells}
 
 
@@ -29,7 +29,7 @@ def set_aims(s: Session, card_id: str, given: dict) -> None:
     if given.get("pace") and given["pace"] not in PACES:
         raise InvalidInput(f"节奏只能是{'、'.join(PACES)}")
     for key, text in given.items():
-        setattr(card, key, checks.check_text(text, _AIMS[key], checks.TEXT_MAX))
+        setattr(card, key, checks.check_text(text, AIMS[key], checks.TEXT_MAX))
         checks.touch(card, key)
     s.flush()
 

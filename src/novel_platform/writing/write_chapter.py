@@ -25,7 +25,7 @@ from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.stopping import Stopped
-from novel_platform.storage import changelog, changes, chapterstore, novels, refs
+from novel_platform.storage import cardstore, changelog, changes, chapterstore, novels, refs
 from novel_platform.storage import jobs as store
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import polish, review
@@ -53,8 +53,6 @@ def _order(service: "Service", novel_id: str, card_id: str, item: dict) -> Order
     mode, chapter_id = item["mode"], item.get("chapter_id")
     if mode not in (*MODES, FINISH):
         raise InvalidInput(f"mode 必须是 {' / '.join(MODES)}：{mode!r}")
-    if service.chapter_task is None:
-        raise InvalidInput("未配置规划指导文件")
     at = service.root, novel_id, card_id
     chapters = chapterstore.read_card_chapters(*at, statuses=chapterstore.CHAPTER_STATUSES)
     if chapter_id is not None:
@@ -227,6 +225,7 @@ def start_writing(
     rest: bool = False,
     auto: bool = False,
     relay: str = "",
+    before: dict | None = None,
     autosave_every: float = 2.0,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
@@ -234,7 +233,8 @@ def start_writing(
     都当场报错，不留下一件注定失败的活。
     items 是按顺序要写的章 [{mode, chapter_id, idea}]：new 写下一个要写的章（chapter_id 可以不给），
     continue 接着写未写完的那一章，rewrite 重写它。rest 为真：items 写完后接着把这张卡没写的章一章章写完。
-    auto 是完全不问：提出来的东西直接入库，改不好的地方 AI 自己定。relay 见 relay.py，在接力时每写完一章在聊天里留一行。"""
+    auto 是完全不问：提出来的东西直接入库，改不好的地方 AI 自己定。relay 见 relay.py，在接力时每写完一章在聊天里留一行。
+    before 是接着的那一件的 detail：它写完的几章、要说的话都算进这一件。"""
     if not items and not rest:
         raise InvalidInput("没有要写的章")
     todo = [dict(x) for x in items] or [{"mode": "new"}]
@@ -253,20 +253,20 @@ def start_writing(
     chapters = chapterstore.read_card_chapters(*at, statuses=chapterstore.CHAPTER_STATUSES)
     named = {x["chapter_id"] for x in writes}
     unwritten = [x for x in chapters if x["status"] != chapterstore.DONE and x["id"] not in named]
+    done, notes = (before["done"], before["notes"]) if before else ([], [])
     turn = changelog.current()  # 这次请求是聊天里哪一句话起的头：写入记在那一句头上，能跟着退回
 
     def work(job: Job) -> None:
         with changelog.scope(turn):
             with job.saving():
-                service.mark_accepted(novel_id, card_id)  # 开始写就是认可；被拒绝的请求到不了这里
+                cardstore.accept_card(service.root, novel_id, card_id)  # 开始写就是认可；被拒绝的请求到不了这里
             _work_through(job, service, card_id, todo, rest, auto, bool(relay), Pace(autosave_every, clock))
 
-    total = len(writes) + (len(unwritten) if rest else 0)
     detail = {
-        "wrote": 0,
-        "total": total,
-        "done": [],
-        "notes": [],
+        "wrote": len(done),
+        "total": len(done) + len(writes) + (len(unwritten) if rest else 0),
+        "done": done,
+        "notes": notes,
         "rest": rest,
         "auto": auto,
         "relay": relay,
@@ -286,7 +286,8 @@ def _label(writes: list[dict], positions: list[int], rest: bool) -> str:
 def _work_through(
     job: Job, service: "Service", card_id: str, todo: list[dict], rest: bool, auto: bool, tell: bool, pace: Pace
 ) -> None:
-    done, notes = [], []
+    detail = service.jobs.read(job.novel_id, job.id)["detail"]  # 接着上一件的，已经带着那一件写完的几章
+    done, notes = detail["done"], detail["notes"]
     at = service.root, job.novel_id, card_id
     while True:
         job.check()
@@ -337,6 +338,5 @@ def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
         elif chapter["story_synced"]:
             now = {**now, "thought": detail.get("thought", ""), "looked": detail.get("looked", [])}
     todo = [now, *later] if now else []
-    return start_writing(
-        service, novel_id, card_id, todo, rest=detail["rest"], auto=detail["auto"], relay=detail.get("relay", "")
-    )
+    same = {"rest": detail["rest"], "auto": detail["auto"], "relay": detail.get("relay", "")}
+    return start_writing(service, novel_id, card_id, todo, **same, before=detail)

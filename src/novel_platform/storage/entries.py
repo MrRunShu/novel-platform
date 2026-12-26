@@ -108,23 +108,19 @@ def _rule_text(text) -> str:
     return text
 
 
-def _add_rule(s: Session, entry_id: str, text: str, state: str = "") -> EntryRule:
+def _add_rule(s: Session, entry_id: str, text: str) -> EntryRule:
     position = _next(s, EntryRule.position, EntryRule.entry_id == entry_id)
-    rule = EntryRule(id=ids.new_id(s), entry_id=entry_id, position=position, text=_rule_text(text), state=state)
+    rule = EntryRule(id=ids.new_id(s), entry_id=entry_id, position=position, text=_rule_text(text), state="")
     s.add(rule)
     s.flush()
     return rule
 
 
-def add_rule(s: Session, entry_id: str, text: str, *, born: str | None = None, pending: bool = False) -> str:
-    """给条目加一条小规则，返回它的 id。born 是从哪一章起才有，不给就是开场就有。
-    pending 是 AI 补的、等作者点头，条目本身不受影响。"""
+def add_rule(s: Session, entry_id: str, text: str) -> str:
+    """作者给条目加一条小规则，开场就有；返回它的 id。"""
     fields.target(s, ids.make_ref(fields.ENTRY, entry_id))
-    rule = _add_rule(s, entry_id, text, fields.PENDING if pending else "")
-    if not pending:
-        _settle(s, entry_id)
-    if born:
-        setting_changes.add(s, fields.ref_of(rule), setting_changes.BORN, born)
+    rule = _add_rule(s, entry_id, text)
+    _settle(s, entry_id)
     return rule.id
 
 

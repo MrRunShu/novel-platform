@@ -17,11 +17,11 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from novel_platform.config import PROMPTS_DIR
 from novel_platform.errors import InvalidInput
 
 _log = logging.getLogger(__name__)
 
-PROMPTS_DIR = Path(__file__).resolve().parents[1] / "prompts"
 DEFAULT_SKILLS_DIR = PROMPTS_DIR / "skills"
 
 _HEADING = re.compile(r"^(#+) ", re.MULTILINE)

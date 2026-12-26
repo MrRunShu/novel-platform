@@ -5,13 +5,15 @@
 
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput, Locked, describe_errors
+from novel_platform.llm.context import bulleted
+from novel_platform.llm.parsing import Reply
 from novel_platform.storage import (
     abilities,
     author_notes,
@@ -28,15 +30,6 @@ from novel_platform.storage import (
 from novel_platform.storage.models import Chapter, Character, Entry, EntryRule, PersonItem
 from novel_platform.storage.setting_fields import PENDING, REJECTED, Name
 from novel_platform.world import library
-
-
-class Reply(BaseModel):
-    """模型回复里的一块。写成 null 的格子当没写。"""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _null_is_missing(cls, data: Any) -> Any:
-        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
 
 
 class Op(Reply):
@@ -69,6 +62,7 @@ class PowerSystem(Reply):
         return {**self.model_dump(), "layers": [{"name": name} for name in self.layers]}
 
 
+_LATER = (author_notes.WANT, author_notes.KEEP, author_notes.THEME)  # 开书第一句以后又说的
 _NUMBER = re.compile(r"(?<![A-Za-z0-9])[a-z]\d+(?![A-Za-z0-9])")
 
 
@@ -161,27 +155,26 @@ def background(s: Session, novel_id: str) -> str:
     tags = novels.get_book(s, novel_id).tags
     labels = (("genre", "流派"), ("power", "力量的路数"), ("tone", "基调"))
     fixed = [f"{label}：{tags[key]}" for key, label in labels if tags.get(key)]
-    return "## 作者说过的\n" + _listed([flat(x) for x in said]) + "\n\n## 已经定下的\n" + _listed(fixed)
+    return (
+        "## 作者说过的\n" + bulleted([flat(x) for x in said], "没有") + "\n\n## 已经定下的\n" + bulleted(fixed, "没有")
+    )
 
 
 def author_words(s: Session, *, labelled: bool = True) -> list[str]:
     """作者说过、还算数的话。他改了主意，被换掉的那几句从第一句话里也去掉。"""
-    notes = {kind: author_notes.alive(s, kind) for kind in (author_notes.FIRST, *_LABELS)}
+    notes = {kind: author_notes.alive(s, kind) for kind in (author_notes.FIRST, *_LATER)}
     dropped = [n.words for n in notes[author_notes.KEEP] if n.origin == "replaced"]
     first = [n.words for n in notes[author_notes.FIRST]]
     for old in dropped:
         first = [x.replace(old, "") for x in first]
     later = [
-        (label, n.words)
-        for kind, label in _LABELS.items()
+        (author_notes.LABELS[kind], n.words)
+        for kind in _LATER
         for n in notes[kind]
         if n.origin in ("said", "unsorted") and not any(n.words in x for x in first)
     ]
     said = [*(("开书时说", x) for x in first if x.strip(" ，。,.")), *later]
     return [f"{label}：{words}" if labelled else words for label, words in said]
-
-
-_LABELS = {author_notes.WANT: "一定要有", author_notes.KEEP: "想到过", author_notes.THEME: "想表达"}
 
 
 def flat(text: str) -> str:
@@ -196,10 +189,6 @@ def without_numbers(node, names: dict[str, str]):
     if isinstance(node, list):
         return [without_numbers(x, names) for x in node]
     return _NUMBER.sub(lambda m: names.get(m[0], m[0]), node) if isinstance(node, str) else node
-
-
-def _listed(lines: list[str]) -> str:
-    return "\n".join(f"- {line}" for line in lines) or "没有"
 
 
 # ---- 写进书 ----
@@ -234,7 +223,7 @@ def apply(s: Session, ops: list[dict]) -> list[dict]:
             ref, was = ids.make_ref("entry", made), ""
         else:
             ref = op["ref"]
-            row = s.get(Entry, _id_of(ref))
+            row = s.get(Entry, ids.id_of(ref))
             if row is None or row.state == REJECTED:
                 continue
             was, mine = row.name, bool(row.mine)
@@ -248,12 +237,8 @@ def apply(s: Session, ops: list[dict]) -> list[dict]:
     named = refs_by_name(s)  # 都建好了再连：互相指着的两条都要先在
     for ref, links in to_link:
         found = [named.get(x, x) for x in links]
-        entries.link(s, _id_of(ref), [x for x in found if x in named.values()])
+        entries.link(s, ids.id_of(ref), [x for x in found if x in named.values()])
     return done
-
-
-def _id_of(ref: str) -> str:
-    return ref.partition(":")[2]
 
 
 def put_systems(root: Path, novel_id: str, new: list[dict], *, clear: bool = False) -> None:

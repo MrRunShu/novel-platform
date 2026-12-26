@@ -1,9 +1,9 @@
-"""认可：清 pending 的只有 plan.accept_card，经 Service.mark_accepted；
+"""认可：清 pending 的只有 cardstore.accept_card；
 只有作者自己的动作触发（采纳、亲手改、开始写），AI 改的路径不触发。"""
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send
+from conftest import FakeChat, FakeToolChat, ai_message, chat_send
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -17,8 +17,8 @@ CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
 
 
 def make(tmp_path, model=None):
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: model))
+    nid = builders.book(svc.root, "书")
     cid = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, cid, "# 初见\n卡的正文", source="ai")
     chapters = [builders.planned_chapter(tmp_path, nid, cid, story=f"任务{n}") for n in (1, 2)]

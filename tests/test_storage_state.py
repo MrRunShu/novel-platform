@@ -4,6 +4,7 @@ import json
 import threading
 from datetime import date
 
+import builders
 import pytest
 from conftest import fake_id
 from sqlalchemy import select
@@ -24,7 +25,7 @@ def cards(tmp_path, nid):
     out = {}
     for card in (fake_id("abc"), fake_id("def")):
         shelf.add_card(tmp_path, nid, card, "x")
-        out[card] = [chapterstore.add_card_chapter(tmp_path, nid, card, t, "正文")["id"] for t in "一二"]
+        out[card] = [builders.add_card_chapter(tmp_path, nid, card, t, "正文")["id"] for t in "一二"]
     return out
 
 
@@ -111,7 +112,7 @@ def test_seen_rows_disappear_when_the_chapter_or_card_is_deleted(tmp_path, nid, 
 
 def test_has_new_chapter_is_a_finished_chapter_outside_the_seen_set(tmp_path, nid, cards):
     state.set_seen(tmp_path, nid, fake_id("abc"), cards[fake_id("abc")])
-    new = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "正文")["id"]
+    new = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "正文")["id"]
     done = {
         c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), statuses=(chapterstore.DONE,))
     }

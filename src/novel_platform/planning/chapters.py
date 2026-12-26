@@ -33,7 +33,7 @@ def start(service: "Service", novel_id: str, card_id: str, ask: str = "", auto: 
     """开始分章，或接着上次没做完的，马上返回这件活。ask 是作者的意见；auto 是完全不问，做完直接生效；relay 见 relay.py。
     没有要分的步、这张卡正有别的活，当场报错。"""
     with novels.session(service.root, novel_id) as s:
-        chapter_plans.open_pieces(route.read(s, card_id))
+        chapter_plans.open_pieces(route.look(s, card_id))
     model = service.model_for(novel_id, Task.PLOT, _LABEL)
 
     def work(job: Job) -> None:
@@ -46,7 +46,7 @@ def _work(job: Job, service: "Service", card_id: str, model: BaseChatModel, ask:
     root, novel_id = service.root, job.novel_id
     with job.saving("split"), novels.session(root, novel_id) as s:
         plan = chapter_plans.begin(s, card_id, ask)
-        found = route.read(s, card_id)
+        found = route.look(s, card_id)
     job.progress(notes=plan["notes"])
     items = plan["items"]
     if not items[0]["chapters"]:
@@ -127,7 +127,7 @@ def _rewriting(job: Job, service: "Service") -> bool:
 def _outdated(service: "Service", novel_id: str, card_id: str, chapter_id: str) -> bool:
     """写过正文、步又改过，那段话还是旧剧情，要先重写。是作者以前改的就不替他改，报错让他定；步改了以后他又改过，就照他的。"""
     with novels.session(service.root, novel_id) as s:
-        chapter = next((x for x in route.read(s, card_id).chapters if x["id"] == chapter_id), None)
+        chapter = next((x for x in route.look(s, card_id).chapters if x["id"] == chapter_id), None)
         if chapter is None:
             raise NotFound("找不到这一章")
         just_edited = not chapterstore.outline_of(s, chapter_id)["synced"]
@@ -153,7 +153,7 @@ def check_rewrites(service: "Service", novel_id: str, card_id: str, items: list[
 def _rewrite_story(job: Job, service: "Service", card_id: str, chapter_id: str, call: trace.Job) -> None:
     novel_id = job.novel_id
     with novels.session(service.root, novel_id) as s:
-        found = route.read(s, card_id)
+        found = route.look(s, card_id)
         at = next(n for n, x in enumerate(found.chapters) if x["id"] == chapter_id)
         mine = {"step_ids": found.chapters[at]["step_ids"], "about": "照现在的剧情写这一章"}
         after = found.chapters[at - 1]["id"] if at else None
@@ -181,7 +181,7 @@ def sync_outline(job: Job, service: "Service", card_id: str, chapter_id: str, ca
     if old["story_synced"] or not old["story"]:
         return
     with novels.session(service.root, novel_id) as s:
-        found = route.read(s, card_id)
+        found = route.look(s, card_id)
     chapter = {**old, "step_ids": next(x["step_ids"] for x in found.chapters if x["id"] == chapter_id)}
     try:
         end_state, dropped = chapter_ai.sync(service.model_for(novel_id, Task.PLOT, call), found, chapter)

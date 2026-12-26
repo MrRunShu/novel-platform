@@ -370,7 +370,7 @@ def test_thought_is_folded_and_retry_and_resume_work(show):
     g, area = show("talk")
     thought = area.locator(".ch-think")
     assert area.locator(".ch-think__body").count() == 0
-    assert thought.inner_text().strip() == "已思考 12 秒"
+    assert thought.text_content().strip() == "已思考 12 秒"  # 还没滚到的行先不画，inner_text 会是空的
     thought.click()
     assert "惠惠只会一招" in area.locator(".ch-think__body").inner_text()
     area.get_by_role("button", name="接着推 ›").click()

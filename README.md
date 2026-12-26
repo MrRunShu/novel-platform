@@ -107,6 +107,7 @@ src/novel_platform/
     abilities.py      力量体系（每本书一份整存整取）和 AI 对它提的待确认改动
     route.py（和 route_graph、route_order、route_cells）  剧情路线图：阶段、步、步和章的对应
     chapter_plans.py  分章方案：哪些章不动、哪几段步要分，采纳时换进章表
+    reworks.py        照作者意见改好、等他定要不要的正文
     card_proposals.py 一张卡、一章名下等作者确认的东西
     lines.py、seeds.py  故事线（点就是路线图的步）、伏笔
     volumes.py        卷纲的十一格和读者盼着的大事
@@ -114,7 +115,6 @@ src/novel_platform/
     proposals.py      一章、一张卡名下待确认的：列出来、清理（收 Session）
     state.py          上次打开、看过的章、用量.jsonl
   prompts/          提示词和指导文件
-    plan_guide.json        写章的说明和目标字数
     *.md                   各角色的提示词（分章、写章、查和改、聊天、写作技巧）；writing_style.md 是文风
     ai_words.json          AI 爱用的套话，各自一章最多几次
 frontend/

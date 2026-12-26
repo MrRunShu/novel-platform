@@ -145,16 +145,16 @@ def test_deleting_a_line_keeps_its_steps_and_seeds(b):
 
 def test_names_are_unique_and_colours_are_never_handed_out_twice(b):
     with pytest.raises(InvalidInput, match="已经有一条"):
-        lines.create_line(b.root, b.nid, "刀的来历")
+        builders.create_line(b.root, b.nid, "刀的来历")
     b.do(lines.remove, b.father)
-    assert lines.create_line(b.root, b.nid, "新线")["serial"] == 3
+    assert builders.create_line(b.root, b.nid, "新线")["serial"] == 3
 
 
 # ---- 候选 ----
 
 
 def test_a_candidate_is_used_once_and_remembers_where(b):
-    made = lines.create_line(b.root, b.nid, "旧规矩的漏洞", state=lines.CANDIDATE)["id"]
+    made = builders.create_line(b.root, b.nid, "旧规矩的漏洞", state=lines.CANDIDATE)["id"]
     b.do(lines.use, made, f"card:{b.two}")
     assert (b.line(made)["state"], b.line(made)["used_in"]) == ("", f"card:{b.two}")
     with pytest.raises(InvalidInput, match="不是候选"):

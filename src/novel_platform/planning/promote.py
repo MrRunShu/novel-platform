@@ -53,7 +53,7 @@ def start(service: "Service", novel_id: str, card_id: str, *, name: str = "", mo
 
 def resume(service: "Service", novel_id: str, card_id: str, *, mode: str | None = None) -> dict:
     """接着停了、出错的那一次。mode 给 plain 就是不等 AI 了，先升级。"""
-    held = next((x for x in service.jobs.snapshot(novel_id)["jobs"] if x["owner_id"] == card_id), None)
+    held = service.jobs.latest(novel_id, card_id)
     if held is None or held["kind"] != KIND or held["state"] == store.DONE:
         raise InvalidInput("没有做到一半的升级")
     _check(service, novel_id, card_id)

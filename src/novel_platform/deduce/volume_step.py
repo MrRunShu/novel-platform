@@ -9,8 +9,8 @@ from sqlalchemy.orm import Session
 from novel_platform.deduce import replies
 from novel_platform.deduce.material import numbered
 from novel_platform.errors import AgentOutputError
+from novel_platform.llm.context import joined, section
 from novel_platform.planning import volume_text
-from novel_platform.planning.world_text import joined, section
 from novel_platform.storage import cardstore, deduction, ids, issues, volumes
 from novel_platform.storage.models import VolumeDebt
 from novel_platform.storage.route import Route

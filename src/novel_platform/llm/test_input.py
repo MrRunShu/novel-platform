@@ -66,11 +66,6 @@ def set_dry_run(on: bool) -> None:
     _dry_run = on
 
 
-def reset() -> None:
-    _texts.clear()
-    set_dry_run(False)
-
-
 def apply(role: str, messages: list) -> list:
     """发给模型之前调用：有补充就拼到最后一条用户消息末尾；干跑开着就抛 DryRun。功能关闭时原样返回同一个列表。"""
     if not enabled():

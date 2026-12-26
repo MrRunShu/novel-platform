@@ -96,19 +96,6 @@ def read_cards(root: Path, novel_id: str, volume_id: str | None) -> list[dict]:
         return [card_dict(c) for c in rows]
 
 
-def latest_card(root: Path, novel_id: str, volume_id: str | None) -> dict | None:
-    """这一列（同 read_cards）里正文最后被写的一张；没有卡返回 None。时间相同按 id 取大的，结果才稳定。"""
-    with novels.session(root, novel_id) as s:
-        _check_column(s, volume_id)
-        card = s.scalars(
-            select(Card)
-            .where(Card.volume_id == volume_id, Card.pending != PENDING_REJECTED)
-            .order_by(Card.updated_at.desc(), Card.id.desc())
-            .limit(1)
-        ).first()
-        return card_dict(card) if card else None
-
-
 def write_card(root: Path, novel_id: str, card_id: str, body: str, *, by_author: bool = False) -> None:
     """改卡纲；不动来源、创建日期。by_author 为真（作者亲手改）且"故事介绍"这一节确实变了，才记"作者改过"：
     AI 不再覆盖它。"""
@@ -121,18 +108,18 @@ def write_card(root: Path, novel_id: str, card_id: str, body: str, *, by_author:
         card.body, card.updated_at = body, stamp()
 
 
-def set_card_endpoint(root: Path, novel_id: str, card_id: str, text: str, *, by_author: bool = True) -> None:
-    """卡的终点；空串表示清除。by_author 为假（AI 按批注改、撤销）时不记"作者改过"。"""
+def set_card_endpoint(root: Path, novel_id: str, card_id: str, text: str) -> None:
+    """作者定的终点；空串表示清除。"""
     text = checks.check_text(text, "终点", checks.TEXT_MAX)
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
         card.endpoint = text
-        if by_author:
-            checks.touch(card, "endpoint")
+        checks.touch(card, "endpoint")
 
 
 def accept_card(root: Path, novel_id: str, card_id: str) -> dict:
-    """认可：把"待采纳"清成普通卡，返回最新的卡。已经是普通卡或被拒绝的不动（不报错）。"""
+    """认可：把"待采纳"清成普通卡，返回最新的卡。已经是普通卡或被拒绝的不动（不报错）。
+    只由作者自己的动作触发：采纳、开始写、亲手改卡纲或章；AI 改的路径（聊天 edit_content、分章）不调它。"""
     with novels.session(root, novel_id) as s:
         card = card_row(s, card_id)
         if card.pending == PENDING_NEW:

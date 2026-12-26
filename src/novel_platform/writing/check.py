@@ -12,14 +12,18 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from novel_platform.config import PROMPTS_DIR
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.client import PROMPTS_DIR, ask, load_prompt
+from novel_platform.llm.client import ask, load_prompt
+from novel_platform.llm.context import bulleted, joined, section
 from novel_platform.llm.parsing import NonEmptyStr, extract_json, validate
 from novel_platform.storage import paragraphs
-from novel_platform.storage.route_graph import bare
+from novel_platform.storage.mdsections import bare
 from novel_platform.writing.facts import Facts
 
 BLOCK = "写章"
+TARGET_WORDS = 2500  # 一章想写到多少个汉字
+LENGTH = f"正文 2000 到 {TARGET_WORDS} 个汉字"  # 对写章的模型怎么说
 HARD_LIMIT = 3000  # 一章的汉字数硬上限
 _CUT_TO = 2800
 _HAN = re.compile(r"[㐀-䶿一-鿿]")  # CJK 统一表意文字和扩展 A
@@ -137,17 +141,17 @@ def chapter_problems(
     """刚写好的一章里的毛病，要紧的在前。previous 是上一章；earlier 是这张卡前面各章的概述；
     seen 是写章的人看得到的全部文字：交出去的毛病里不会有他没看过的秘密。"""
     chapter_id = facts.chapter["id"]
-    user = _joined(
-        ("这一章要写的", facts.chapter["story"]),
-        ("停在", end_state),
-        ("这一章里会发生的变化", _listed(facts.planned())),
-        ("前面几章讲了什么", _listed(earlier)),
-        ("上一章", f"{previous['title']}\n\n{previous['body'].strip()}" if previous else ""),
-        ("人物和设定（这一章开始前的样子）", facts.settings),
-        ("谁知道什么", _listed(facts.known())),
-        ("读者还不知道的秘密", facts.secrets),
-        ("这时还不该露面的", "、".join(facts.withheld)),
-        ("要看的正文", body),
+    user = joined(
+        section("这一章要写的", facts.chapter["story"].strip()),
+        section("停在", end_state),
+        section("这一章里会发生的变化", bulleted(facts.planned())),
+        section("前面几章讲了什么", bulleted(earlier)),
+        section("上一章", f"{previous['title']}\n\n{previous['body']}".strip() if previous else ""),
+        section("人物和设定（这一章开始前的样子）", facts.settings),
+        section("谁知道什么", bulleted(facts.known())),
+        section("读者还不知道的秘密", facts.secrets),
+        section("这时还不该露面的", "、".join(facts.withheld)),
+        section("要看的正文", body.strip()),
     )
     found, _ = ask_review(model, "chapter_check", user, {chapter_id: body})
     return [_hushed(x, facts.hidden, seen + body) for x in found] + counted(chapter_id, body, facts.withheld)
@@ -163,11 +167,3 @@ def _hushed(problem: dict, hidden: list[str], seen: str) -> dict:
     if not told and not any(x in said and x not in known for x in secrets):
         return problem
     return {**problem, "text": _HUSHED, "against": f"{problem['text']} {problem['against']}".strip()}
-
-
-def _listed(lines: list[str]) -> str:
-    return "\n".join(f"- {x}" for x in lines)
-
-
-def _joined(*parts: tuple[str, str]) -> str:
-    return "\n\n".join(f"## {title}\n{text.strip()}" for title, text in parts if text.strip())

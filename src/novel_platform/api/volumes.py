@@ -18,6 +18,7 @@ from novel_platform.storage import (
     novels,
     route,
     seeds,
+    shelf,
     volumes,
 )
 from novel_platform.storage.models import Card, Line
@@ -173,5 +174,5 @@ def demote(novel_id: str, volume_id: str, svc: Svc, body: DemoteIn | None = None
     """撤销升级：卡回到书下、占卷原来的位置，卷和卷纲删掉。作者写过卷纲的，不带 confirm 回 400，说明会丢什么。"""
     target = ids.make_ref("volume", volume_id)
     with changes.recording(svc.root, novel_id, who="user", summary="撤销升级", target=target) as change:
-        card_id = svc.demote_volume(novel_id, volume_id, confirm=bool(body and body.confirm))
+        card_id = shelf.demote(svc.root, novel_id, volume_id, confirm=bool(body and body.confirm))
     return {"card_id": card_id, "change_id": change.id}

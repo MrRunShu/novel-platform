@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, outline_reply, split_reply
+from conftest import FakeChat, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -160,7 +160,7 @@ def test_a_book_without_any_volume_can_split_a_card_write_a_chapter_and_read_it(
     model = FakeChat(
         responses=[split_reply([(1, 1), (2, 2)]), outline_reply("桥断了。", "上了船。"), CHAPTER, "罗兰入席。"]
     )
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: model))
     client = TestClient(create_app(svc))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
 
@@ -181,15 +181,15 @@ def test_a_book_without_any_volume_can_split_a_card_write_a_chapter_and_read_it(
 
 def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_holds_it(tmp_path, fake_embedder):
     """「全书第一章」按全书章号判断：书下的卡的第一章算，卷里的卡排在它后面就不算。"""
-    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])))
+    nid = builders.book(svc.root, "书")
     loose = builders.card(tmp_path, nid)
     in_volume = builders.card(tmp_path, nid, builders.volume(tmp_path, nid))
     first = builders.planned_chapter(tmp_path, nid, loose, story="开场")
     later = builders.planned_chapter(tmp_path, nid, in_volume, story="进卷")
 
     def switches(card_id, chapter_id):
-        made = Material(tmp_path, nid, card_id, chapter_id, svc.chapter_task).snapshot()
+        made = Material(tmp_path, nid, card_id, chapter_id).snapshot()
         return made["derived_switches"]
 
     assert "全书第一章" in switches(loose, first)

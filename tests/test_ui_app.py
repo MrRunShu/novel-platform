@@ -449,6 +449,30 @@ def test_two_windows_on_the_same_book_and_a_dropped_connection(start):
     assert here.locator(".app-lost").count() == 0
 
 
+def test_words_said_before_the_new_book_has_its_conversation_are_kept(start):
+    """一进新书就说话：那个空对话还没开好，这句话和回复也不能不见，也不多开一个。"""
+    app = start()
+    app.page.add_init_script("""
+        const send = window.fetch;
+        window.fetch = async (url, options) => {
+          const got = await send(url, options);
+          if (options?.method === "POST" && String(url).endsWith("/chat-sessions")) await new Promise((done) => setTimeout(done, 1500));
+          return got;
+        };
+    """)
+    book = app.new_book("刚开的书")
+    app.say("我想写末日公路，跟着车队逃命")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    app.page.wait_for_timeout(1500)
+    assert app.chat.locator("[data-kind=author]").count() == 1 and app.chat.locator("[data-kind=ai]").count() == 1
+    assert (
+        app.page.evaluate(
+            "(id) => fetch(`/api/novels/${id}/chat-sessions`).then((r) => r.json()).then((x) => x.length)", book
+        )
+        == 1
+    )
+
+
 def test_a_reply_survives_leaving_the_page_and_a_dropped_connection(start, monkeypatch):
     """回到一半：换页、断网、再接上，一个字不漏也不重；打到一半的话跟着走；停止就停在那里。"""
     app = start()
