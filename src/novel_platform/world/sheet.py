@@ -110,7 +110,8 @@ class Sheet:
                 continue
             node = next((x for x in items if x["name"] == part), None)
             if node is None:
-                raise AgentOutputError(f"「{names[0]}」的这一层没有「{part}」")
+                there = "、".join(x["name"] for x in items) or "空的"
+                raise AgentOutputError(f"「{names[0]}」的这一层没有「{part}」，这一层是：{there}")
             path.append(node["id"])
             below = system["layers"][depth] if depth < len(system["layers"]) else {}
             items = below["shared_items"] if below.get("shared") else node["children"]

@@ -64,20 +64,38 @@ class Cast(Reply):
 def write(model: BaseChatModel, background: str, now: Sheet, *, wish: str = "") -> Cast:
     """想好主角和点名的人；faction、entry 已经换成引用，grade 换成力量体系里的路径。wish 是作者看过以后说要改的。"""
 
-    def parse(reply: str) -> Cast:
-        cast = read_reply(Cast, reply, "主角")
+    def link(cast: Cast) -> list[str]:
+        """把编号、等级换成引用。对不上的留空，返回哪里对不上。"""
+        wrong = []
         for person in (cast.hero, *cast.others):
             if person.faction:
                 faction = now.entries.get(person.faction)
                 if faction is None or faction["kind_id"] != kinds.FACTION:
-                    raise AgentOutputError(f"「{person.faction}」不是「势力与种族」里的编号，没有归属就留空")
-                person.faction = faction["ref"]
+                    wrong.append(f"「{person.faction}」不是「势力与种族」里的编号，没有归属就留空")
+                    faction = None
+                person.faction = faction["ref"] if faction else ""
         for ability in cast.hero.abilities:
-            ability.grade = now.power(ability.grade)
+            try:
+                ability.grade = now.power(ability.grade)
+            except AgentOutputError as exc:
+                wrong.append(f"{exc}，对不上就留空")
+                ability.grade = []
         for edge in cast.hero.edges:
             if edge.entry and edge.entry not in now.entries:
-                raise AgentOutputError(f"没有编号「{edge.entry}」，不是设定里的就留空")
+                wrong.append(f"没有编号「{edge.entry}」，不是设定里的就留空")
+                edge.entry = ""
             edge.entry = now.entries[edge.entry]["ref"] if edge.entry else ""
+        return wrong
+
+    told = False
+
+    def parse(reply: str) -> Cast:
+        """连到哪条设定、哪一级写错了，请它改一次；再错就空着，不为这个丢掉整个主角。"""
+        nonlocal told
+        cast = read_reply(Cast, reply, "主角")
+        if (wrong := link(cast)) and not told:
+            told = True
+            raise AgentOutputError("；".join(wrong))
         return cast
 
     already = "\n".join(setting_text.whole({**p, "pending": False}) for p in now.people) or "没有"

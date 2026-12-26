@@ -857,6 +857,26 @@ def test_what_makes_him_special_is_a_resource_and_levels_point_into_the_system(t
     )
 
 
+def test_a_wrong_level_is_asked_about_once_and_then_left_empty(tmp_path):
+    """真模型碰到过：等级写错两次，整个主角就没了。"""
+    hero = {**HERO["hero"], "abilities": [{"name": "领兵", "now": "能带三十人", "grade": ["职业", "英雄等级", 1]}]}
+    hero |= {"faction": "e999", "edges": [{"name": "系统", "limit": "一天一次", "entry": "e999"}]}
+    run = _book_with_template(tmp_path)
+    run.ai.replies["hero"] = {**HERO, "hero": hero}
+    with run.session() as s:
+        cast = hero_module.write(run.ai, "", sheet.Sheet(s))
+    asked = run.ai.asked("hero")
+    assert len(asked) == 2 and "没有「英雄等级」，这一层是：战士" in asked[1]
+    [ability], [edge] = cast.hero.abilities, cast.hero.edges
+    assert (ability.now, ability.grade, cast.hero.faction, edge.limit, edge.entry) == (
+        "能带三十人",
+        [],
+        "",
+        "一天一次",
+        "",
+    )
+
+
 @pytest.mark.parametrize("grade", [["没有的"], ["职业", "厨子"], ["等级", "等级", 500], ["等级", 3]])
 def test_a_level_that_is_not_in_the_system_is_sent_back(tmp_path, grade):
     run = _book_with_template(tmp_path)

@@ -353,7 +353,9 @@ def test_renaming_a_layer_keeps_everything_in_its_place(show):
     after, box = head.bounding_box(), head.locator("input").bounding_box()
     save = head.get_by_role("button", name="保存").bounding_box()
     assert after["height"] == before["height"]
-    assert save["x"] >= box["x"] + box["width"] and abs(save["y"] + save["height"] / 2 - box["y"] - box["height"] / 2) < 3
+    assert (
+        save["x"] >= box["x"] + box["width"] and abs(save["y"] + save["height"] / 2 - box["y"] - box["height"] / 2) < 3
+    )
     s.clean("改一层的名字")
 
 
