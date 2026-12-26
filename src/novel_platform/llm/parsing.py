@@ -186,7 +186,7 @@ class _Arrival(BaseModel):
 
     name: Annotated[NonEmptyStr, Field(max_length=60)] = Field(alias="名字")
     kind: Literal["人物", "势力", "地点", "物品"] = Field(alias="是什么")
-    tier: Literal["", "主角", "主要人物", "次要人物", "工具人"] = Field("", alias="档位")
+    tier: Literal[("", *fields.TIERS)] = Field("", alias="档位")
     intro: _Text = Field("", alias="一句话")
 
 

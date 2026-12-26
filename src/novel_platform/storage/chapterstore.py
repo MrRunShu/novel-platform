@@ -60,7 +60,6 @@ _FIELDS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "ai_touched",
     "update_error",
 )
 
@@ -388,15 +387,3 @@ def read_card_chapters(
         if end is None:
             raise NotFound("找不到这一章")
     return [_chapter_dict(files, r, i + 1) for i, r in enumerate(present[:end]) if r["status"] in statuses]
-
-
-# ---- "✦ AI 刚改"的标记：卡上一个，每章一个 ----
-
-
-def clear_ai_touched(root: Path, novel_id: str, card_id: str) -> None:
-    """作者看过了："✦ AI 刚改"的标记（这张卡和它所有章的）一起清掉。"""
-    with novels.session(root, novel_id) as s:
-        card = cardstore.card_row(s, card_id)
-        card.ai_touched = False
-        for chapter in card.chapters:
-            chapter.ai_touched = False

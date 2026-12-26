@@ -28,7 +28,6 @@ from novel_platform.storage.models import SettingChange
 from novel_platform.writing.check import ask_review
 
 _WHOLE_MAX = 40_000  # 整张卡的正文不超过这么多字就全给；再长给每章的概述，要引原句再取那一章
-_TIERS = ("工具人", "次要人物", "主要人物", "主角")  # 从轻到重
 PROMOTE, SEED_OPEN = "promote", "seed_open"  # 问题表里的种类
 
 
@@ -143,7 +142,7 @@ def _people(root: Path, novel_id: str, chapters: list[dict], bodies: dict[str, s
     out = {}
     for x in view.people:
         where = [str(c["position"]) for c in chapters if x["name"] in bodies[c["id"]]]
-        if where and x["tier"] != _TIERS[-1] and names.count(x["name"]) == 1:
+        if where and x["tier"] != fields.TIERS[-1] and names.count(x["name"]) == 1:
             out[x["name"]] = {"ref": x["ref"], "name": x["name"], "tier": x["tier"], "where": "、".join(where)}
     return out
 
@@ -157,13 +156,13 @@ def _raised(said, people: dict[str, dict]) -> list[dict]:
         except AgentOutputError:
             continue
         person = people.get(x.who)
-        if person and x.tier in _TIERS and _TIERS.index(x.tier) > _rank(person["tier"]):
+        if person and x.tier in fields.TIERS and fields.TIERS.index(x.tier) > _rank(person["tier"]):
             out.append({"ref": person["ref"], "name": x.who, "was": person["tier"], "tier": x.tier, "why": x.why})
     return out
 
 
 def _rank(tier: str) -> int:
-    return _TIERS.index(tier) if tier in _TIERS else -1
+    return fields.TIERS.index(tier) if tier in fields.TIERS else -1
 
 
 def wrap_up(root: Path, novel_id: str, card_id: str, last_id: str, raised: list[dict], *, auto: bool) -> list[str]:

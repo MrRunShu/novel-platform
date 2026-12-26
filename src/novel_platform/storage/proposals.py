@@ -209,13 +209,18 @@ def pending_counts(s: Session, card_id: str) -> dict:
 
 
 def drop_proposals(
-    s: Session, chapter_ids: list[str], card_id: str | None = None, *, clear_positions: bool = False
+    s: Session, chapter_ids: list[str], card_id: str | None = None, *, clear_positions: bool = False, redo: bool = False
 ) -> None:
     """这些章（和这张卡）要重写、回到待写或被删：模型对它们提出的待确认东西清掉——待确认的线记录和因此没人用的新线候选、
-    待确认的设定变化和因此一次变化都没有了的那一项、这些章里新出现的人和设定；clear_positions（重写、回到待写）时已确认的线记录、变化的原文位置清空，
-    只对旧正文有意义，记录本身留着，章被删则位置照留。只动这些章、这张卡涉及的，
-    全书别处的待确认项不碰。调用时章、卡还在库里（删之前调）。"""
+    待确认的设定变化和因此一次变化都没有了的那一项、这些章里新出现的人和设定。只动这些章、这张卡涉及的，全书别处的待确认项不碰。
+    redo（重新更新）时，没问作者就收下的线记录、变化也清掉；clear_positions（重写、回到待写）时也清，
+    并且清空作者点过头的那些的原文位置：只对旧正文有意义，记录本身留着，章被删则位置照留。
+    调用时章、卡还在库里（删之前调）。"""
     pending, touched, changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
+    if clear_positions or redo:
+        pending += s.scalars(select(LineRecord.id).where(LineRecord.chapter_id.in_(chapter_ids), LineRecord.auto))
+        mine = SettingChange.chapter_id.in_(chapter_ids), SettingChange.auto, SettingChange.field != fields.BORN
+        changes += s.scalars(select(SettingChange).where(*mine))
     s.execute(delete(LineRecord).where(LineRecord.id.in_(pending)))
     if clear_positions:
         for model in (LineRecord, SettingChange):

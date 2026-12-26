@@ -227,6 +227,7 @@ def add(
 def edit(s: Session, change_id: str, changed: dict) -> None:
     """作者改一次变化；能改的是 place、why、quote、span 和 add 的 content，没给的不动。待确认的改了就算收下。"""
     change = _row(s, change_id)
+    change.auto = False
     owner = fields.target(s, owner_ref(change))
     if content := {k: v for k, v in changed.items() if k not in ("place", "why", "quote", "span")}:
         _set_content(s, change, owner, content)

@@ -43,7 +43,6 @@ _PLAN_KEYS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "ai_touched",
     "update_error",
 )
 
@@ -231,7 +230,6 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "endpoint": "",
         "pending": "",
         "entered": False,
-        "ai_touched": False,
         "title": "标题",
         "body": "# 标题\n正文",
         "preview": "正文",
@@ -325,7 +323,6 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
         "endpoint",
         "pending",
         "entered",
-        "ai_touched",
         "preview",
         "core",
         "story",
@@ -851,22 +848,6 @@ def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid):
     ]
     assert chapterstore.find_chapter(tmp_path, nid, planned["id"]) == (card, 2)
     assert chapterstore.read_chapter(tmp_path, nid, planned["id"])["status"] == "planned"
-
-
-def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    a = builders.planned_chapter(tmp_path, nid, card, story="一")
-    builders.planned_chapter(tmp_path, nid, card, story="二")
-    with novels.session(tmp_path, nid) as s:
-        s.get(Card, card).ai_touched = True
-        s.get(Chapter, a).ai_touched = True
-    assert chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)[0]["ai_touched"]
-    chapterstore.clear_ai_touched(tmp_path, nid, card)
-    assert cardstore.read_card(tmp_path, nid, card)["ai_touched"] is False
-    assert not any(
-        c["ai_touched"]
-        for c in chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
-    )
 
 
 def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_path, nid):

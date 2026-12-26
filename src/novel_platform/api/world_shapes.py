@@ -17,7 +17,7 @@ BUILTIN = {
     kinds.SECRET: "secrets",
     kinds.HISTORY: "history",
 }
-TIERS = {"主角": "lead", "主要人物": "main", "次要人物": "minor", "工具人": "tool"}
+TIERS = dict(zip(fields.TIERS, ("tool", "minor", "main", "lead"), strict=True))
 COLUMNS = {fields.ABILITY: "ability", fields.STATE: "state", fields.RESOURCE: "resource"}
 STATUSES = {"持有": "held", "已用完": "used", "待卖": "selling", "已升级": "upgraded"}
 TEXTS = {"identity": "身份", "secret": "秘密", "last_resort": "底牌", "stance": "立场"}

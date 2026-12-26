@@ -1426,10 +1426,11 @@ def test_a_suggested_card_ahead_does_not_take_the_first_chapter_number(tmp_path,
     assert "全书第一章" in fake_embedder.queries[-1]
 
 
-def test_the_found_skills_go_into_the_prompt_and_their_names_into_the_snapshot(tmp_path, skill_lib):
+def test_the_found_skills_are_for_thinking_only_and_their_names_go_into_the_snapshot(tmp_path, skill_lib):
     svc, fake, nid = _setup_fake(tmp_path, CHAPTER, UPDATE, planned=2)
     _run(svc, nid)
-    user = fake.calls[0][1]
+    assert "## 写作技巧" not in fake.calls[0][1]  # 想的时候已经化进打算里了，动笔时不再给
+    [user] = fake.asked("chapter_think")
     assert "## 写作技巧" in user and "### 开头套路加钩子" in user and "全书第一章标志文字" in user
     names = _bundle(svc, nid, _cid(svc, nid))["skill_names"]
     assert "开头套路加钩子" in names and 2 <= len(names) <= 3

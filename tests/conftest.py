@@ -89,7 +89,7 @@ class FakeChat(FakeListChatModel):
         return [user for name, user in self.side_calls if name == role]
 
     def _side(self, messages) -> str | None:
-        role = next((x for x in self.sides if messages[0].content == load_prompt(x)), None)
+        role = next((x for x in self.sides if messages[0].content.startswith(load_prompt(x))), None)
         if role is None:
             return None
         self.side_calls.append((role, messages[-1].content))
