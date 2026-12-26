@@ -12,7 +12,6 @@ from novel_platform.storage import (
     changes,
     chapterstore,
     lines,
-    mdsections,
     novels,
     shelf,
     state,
@@ -26,14 +25,18 @@ RECENT_LINES = 3
 
 
 def lines_block(root: Path, novel_id: str) -> dict:
-    """总览"故事线"卡：{open: 没完的线有几条, recent: 最近建的三条没完的线 [{id, name, serial, is_main, is_long, is_reference}]（后三个是线名旁的标签）, pending: 待确认的新线候选数}。
-    待确认的线不算进 open / recent。"""
-    open_lines = [x for x in lines.list_lines(root, novel_id) if x["state"] == "" and x["open"]]
-    recent = sorted(open_lines, key=lambda x: x["serial"], reverse=True)[:RECENT_LINES]
+    """总览的故事线：{count 一共几条, open 没完的几条, recent 最近写到的三条没完的 [{id, name, color, serial, chapter_no}], pending 几条新线等确认}。"""
+    listed = lines.list_lines(root, novel_id)
+    mine = [x for x in listed if x["state"] == ""]
+    open_lines = [x for x in mine if x["open"]]
+    recent = sorted(open_lines, key=lambda x: (x["last_chapter"], x["serial"]), reverse=True)[:RECENT_LINES]
     return {
+        "count": len(mine),
         "open": len(open_lines),
-        "recent": [{k: x[k] for k in ("id", "name", "serial", *lines.FLAG_FIELDS)} for x in recent],
-        "pending": lines.pending_count(root, novel_id),
+        "recent": [
+            {**{k: x[k] for k in ("id", "name", "color", "serial")}, "chapter_no": x["last_chapter"]} for x in recent
+        ],
+        "pending": sum(x["state"] == lines.PENDING for x in listed),
     }
 
 
@@ -131,38 +134,18 @@ def suggestion_feed(root: Path, novel_id: str, volume_id: str | None = None) -> 
     return feed
 
 
-def _volume_status(has_outline: bool, cards: int, cards_writing: int) -> str:
-    """书脊的三种状态：
-    done    所有故事卡都完成，且至少有一张卡；
-    writing 还有没写完的卡；
-    empty   没有卷纲也没有任何故事卡（还没开始）；
-    其余（有卷纲、还没有卡）算 writing：已经动手了，只是卡还没拆出来。"""
-    if cards and not cards_writing:
-        return "done"
-    if cards or has_outline:
-        return "writing"
-    return "empty"
-
-
 def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
+    """status 是书脊的三种状态：done 有卡而且全写完了；empty 一张卡都没有；其余是 writing。"""
     cards = card_items(root, novel_id, volume["id"])
-    has_outline = mdsections.has_content(volumestore.read_outline(root, novel_id, volume["id"]))
-    cards_done = sum(1 for c in cards if c["progress"] == "done")
-    cards_writing = len(cards) - cards_done
-    return {
-        **volume,
-        "has_outline": has_outline,
-        "cards": len(cards),
-        "cards_done": cards_done,
-        "cards_writing": cards_writing,
-        "chapters": sum(c["chapters"] for c in cards),
-        "status": _volume_status(has_outline, len(cards), cards_writing),
-    }
+    done = sum(c["progress"] == "done" for c in cards)
+    status = "empty" if not cards else "done" if done == len(cards) else "writing"
+    counts = {"cards": len(cards), "cards_done": done, "cards_writing": len(cards) - done}
+    return {**volume, **counts, "chapters": sum(c["chapters"] for c in cards), "status": status}
 
 
 def volume_list(root: Path, novel_id: str) -> list[dict]:
-    """[{id, name, has_outline, cards, cards_done, cards_writing, chapters, status}]，按故事的先后；
-    chapters 只数写完的；cards_writing 是没完成的卡数；status 见 _volume_status。"""
+    """[{id, name, cards, cards_done, cards_writing, chapters, status}]，按故事的先后；
+    chapters 只数写完的；cards_writing 是没完成的卡数；status 见 _volume_summary。"""
     return [_volume_summary(root, novel_id, v) for v in volumestore.list_volumes(root, novel_id)]
 
 

@@ -13,7 +13,7 @@ from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
-from novel_platform.planning import drafting
+from novel_platform.planning import drafting, stages
 from novel_platform.planning.annotate import apply_annotations
 from novel_platform.storage import (
     cardstore,
@@ -92,23 +92,27 @@ class Service:
 
     def delete_card(self, novel_id: str, card_id: str) -> None:
         """删故事卡（连它下面的章）。聊天不跟卡走（全书一个对话列表），不清。"""
-        self.jobs.stop_and_wait(novel_id, card_id)  # 同上：先停写章再删文件
+        owners = (card_id, stages.names_owner(card_id))
+        for owner_id in owners:
+            self.jobs.stop_and_wait(novel_id, owner_id)  # 同上：先停写章再删文件
         shelf.delete_card(self.root, novel_id, card_id)
-        self.jobs.forget(novel_id, card_id)
+        for owner_id in owners:
+            self.jobs.forget(novel_id, owner_id)
 
     def demote_volume(self, novel_id: str, volume_id: str, *, confirm: bool = False) -> str:
         """撤销升格：卷里恰好一张看得见的卡时，卡回到书下，卷删掉，返回那张卡的 id。
-        卷纲、基调、想法、涉及的线有一格不空就拒绝并说明会丢什么，confirm 为真才照做（见 shelf.demote）。"""
+        有作者写的卷纲就拒绝并说明会丢什么，confirm 为真才照做（见 shelf.demote）。"""
         return shelf.demote(self.root, novel_id, volume_id, confirm=confirm)
 
     def delete_volume(self, novel_id: str, volume_id: str) -> None:
         """删一卷，连它的卷纲、故事卡、章和正文；人物、线、设定留着。先停掉这一卷里正在写的章，再删文件。"""
         cards = cardstore.read_cards(self.root, novel_id, volume_id)
-        for card in cards:
-            self.jobs.stop_and_wait(novel_id, card["id"])
+        owners = [volume_id, *(x["id"] for x in cards)]
+        for owner_id in owners:
+            self.jobs.stop_and_wait(novel_id, owner_id)
         shelf.delete_volume(self.root, novel_id, volume_id)
-        for card in cards:
-            self.jobs.forget(novel_id, card["id"])
+        for owner_id in owners:
+            self.jobs.forget(novel_id, owner_id)
 
     def delete_chat_session(self, novel_id: str, session_id: str) -> None:
         """删一个聊天对话：只从列表里拿掉；已经写进库里的东西不受影响。正在回复的对话不能删（流还在写）。

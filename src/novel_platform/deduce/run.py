@@ -58,7 +58,7 @@ def start(
     with novels.session(service.root, novel_id) as s:
         run = _unfinished(s, card_id)
     if run is None:
-        return _launch(service, novel_id, card_id, mode, prepare, "推演")
+        return launch(service, novel_id, card_id, mode, prepare, "推演")
 
     def again(d: Desk) -> None:  # 上一次没推完，就是接着那一次
         aim(d.s)
@@ -126,7 +126,7 @@ def reroute(
             p.stretch.room += 1
         return p
 
-    return _launch(service, novel_id, card_id, mode, prepare, "改走向重推")
+    return launch(service, novel_id, card_id, mode, prepare, "改走向重推")
 
 
 def solve(service: "Service", novel_id: str, issue_id: str, *, mode: str, wish: str = "") -> dict:
@@ -142,11 +142,11 @@ def solve(service: "Service", novel_id: str, issue_id: str, *, mode: str, wish: 
         answers.start_fix(s, p, route.read(s, card_id), issue_id, wish)
         return p
 
-    return _launch(service, novel_id, card_id, mode, prepare, "解决问题重推")
+    return launch(service, novel_id, card_id, mode, prepare, "解决问题重推")
 
 
 def settle_issue(root: Path, novel_id: str, issue_id: str, key: str, note: str = "") -> str:
-    """忽略一个问题，或留作故事线；返回改动的 id。"""
+    """忽略一个问题、留作故事线，或照建议给人升档；返回改动的 id。"""
     with (
         changes.recording(root, novel_id, who="user", summary="处理了一个问题") as change,
         novels.session(root, novel_id) as s,
@@ -155,7 +155,7 @@ def settle_issue(root: Path, novel_id: str, issue_id: str, key: str, note: str =
     return change.id
 
 
-def _launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, what: str) -> dict:
+def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, what: str) -> dict:
     """占住这张卡，同一个事务里把要推的那一段准备好，然后在后台推。"""
     root = service.root
     deduction.check_mode(mode)

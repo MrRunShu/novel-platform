@@ -64,18 +64,23 @@ class Change(Reply):
     ended: bool = Field(False, alias="没了")
 
 
-class Outcome(Reply):
+class Traces(Reply):
+    """一步留下了什么：让什么变了，靠什么成立，埋下、收了什么。"""
+
+    changes: list[Change] = Field([], alias="变化")
+    uses: list[str] = Field([], alias="用到")
+    new: list[NewThing] = Field([], alias="新东西")
+    plants: list[Said] = Field([], alias="埋下")
+    closes: list[str] = Field([], alias="收了")
+
+
+class Outcome(Traces):
     """写结果：选了以后怎么样，带来什么变化。"""
 
     done: bool = Field(alias="办成")
     result: Said = Field(alias="结果")
     situation: Maybe = Field("", alias="新情况")
     good: bool | None = Field(None, alias="有利")
-    changes: list[Change] = Field([], alias="变化")
-    uses: list[str] = Field([], alias="用到")
-    new: list[NewThing] = Field([], alias="新东西")
-    plants: list[Said] = Field([], alias="埋下")
-    closes: list[str] = Field([], alias="收了")
     arrived: bool = Field(False, alias="到了")
 
 

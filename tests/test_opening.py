@@ -624,7 +624,7 @@ def test_one_way_to_fix_is_just_done(tmp_path):
     assert run.entry("魔王")["intro"] == "改法甲" and run.entry("魔王")["pending"]
     assert now["report"]["clashes"] == [{"what": "撞了", "did": "改法甲"}] and now["report"]["lines"] == ["魔王的旧账"]
     (kept,) = lines.list_lines(tmp_path, run.nid)
-    assert kept["state"] == lines.CANDIDATE and lines.pending_count(tmp_path, run.nid) == 0
+    assert kept["state"] == lines.CANDIDATE
     assert "改了魔王" in run.ai.asked("world_check")[1], "再查一次，看的是刚动过的"
 
 

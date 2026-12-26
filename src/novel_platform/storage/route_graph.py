@@ -34,6 +34,7 @@ from novel_platform.storage.models import (
     Step,
     StepChange,
     StepChapter,
+    StepLine,
     StepUse,
 )
 from novel_platform.storage.timeline import Timeline, before_card
@@ -60,7 +61,7 @@ class Route:
     steps    route_cells.StepCells 的几格，加 id、n、stage_id、registered、touched、chapter_ids；
              uses 用到的 [{ref, name, pending}]；leans 比 uses 多出这一步才得到的，只给 affected 用；new 这一步带出来的新设定、新人物 [{ref, name, pending, hinders}]；
              changes [{ref, who, column, name, to, unit, chapter_id, 加 setting_changes.ItemContent 的几格}]；
-             plants、closes 这一步埋下的、收了的伏笔 [{id, what}]
+             plants、closes 这一步埋下的、收了的伏笔 [{id, what}]；relations 还碰上了哪几条线 [{kind, line_id}]
     chapters [{id, no, title, story, status, source, out_of_date, touched, stage_id, step_ids}]。没有步的章跟着前一章；
              no 是全书第几章，0＝还不能给号：没写的章，前面有阶段还没有章；或这张卡还没算进书里
     """
@@ -82,6 +83,13 @@ class Route:
     def following(self, step_id: str) -> dict | None:
         """紧跟在它后面的那一步；它是最后一步就是 None。"""
         return next(iter(self.steps[self.step(step_id)["n"] :]), None)
+
+    def steps_in(self, stage_id: str) -> list[dict]:
+        return [x for x in self.steps if x["stage_id"] == stage_id]
+
+    def undescribed(self) -> list[dict]:
+        """步变过、名称和介绍还没重写的阶段。"""
+        return [x for x in self.stages if x["describe_dirty"] and self.steps_in(x["id"])]
 
     def holdings(self, n: int) -> list[dict]:
         """第 n 步以后（0 是这张卡开头），各人有的东西、状态、关系，和谁知道了什么：
@@ -422,6 +430,9 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
         model: _grouped(s.scalars(select(model).where(model.step_id.in_(in_cards)).order_by(sort)), "step_id")
         for model, sort in ((StepChange, StepChange.position), (StepUse, StepUse.target))
     }
+    relations = defaultdict(list)
+    for x in s.scalars(select(StepLine).where(StepLine.step_id.in_(in_cards))):
+        relations[x.step_id].append({"kind": x.kind, "line_id": x.line_id})
     links = select(StepChapter.step_id, StepChapter.chapter_id).join(Chapter).order_by(Chapter.position)
     chapters_of, steps_of = defaultdict(list), defaultdict(set)
     for step_id, chapter_id in s.execute(links.where(StepChapter.step_id.in_(in_cards))):
@@ -456,6 +467,7 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
                         "leans": leans,
                         "new": [x for x in born[row.id] if x["ref"] in refs or not row.registered],
                         "changes": [_change_dict(x) for x in parts[StepChange][row.id]],
+                        "relations": relations[row.id],
                         **planted[row.id],
                     }
                 )

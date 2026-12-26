@@ -30,9 +30,6 @@ export const formatNumber = (n) => Number(n).toLocaleString("en-US");
 // 卷在界面上的名字：只显示名字，不写"第几卷"；没起名的显示"未命名的卷"
 export const volumeTitle = (volume) => volume.name || VOLUME_SHELF.unnamed;
 
-// 新增一卷前的确认说明（总览书架和整卷页目录共用）；volumes 是现有各卷
-export const addVolumeMessage = (volumes) => (volumes.length ? VOLUME_SHELF.addMessage : VOLUME_SHELF.addFirstMessage);
-
 // 去掉标题行和 Markdown 记号后的第一行文字，做摘要和引用片段
 function firstLine(text) {
   const line = text.split("\n").find((l) => l.trim() && !/^\s*#/.test(l)) ?? "";

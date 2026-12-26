@@ -4,6 +4,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 
 from novel_platform.api.common import Svc
+from novel_platform.errors import NotFound
 from novel_platform.storage import changes, issues, novels, refs, route
 
 router = APIRouter(prefix="/api/novels/{novel_id}/cards/{card_id}")
@@ -18,6 +19,9 @@ class StepIn(BaseModel):
     choice: str | None = None
     done: bool | None = None
     result: str | None = None
+    situation: str | None = None  # 结果带出来的新情况
+    situation_good: bool | None = None
+    natural_ok: bool | None = None  # 被判成自然后果的变故，他说就这样
 
 
 @router.get("/route")
@@ -53,8 +57,10 @@ def add_step(novel_id: str, card_id: str, body: StepIn, svc: Svc):
 
 @router.put("/steps/{step_id}")
 def edit_step(novel_id: str, card_id: str, step_id: str, body: StepIn, svc: Svc):
+    """正式的、草稿里的都行。"""
     with _editing(svc, novel_id, card_id, "改了一步剧情") as change, novels.session(svc.root, novel_id) as s:
-        route.read(s, card_id).step(step_id)
+        if route.step_card(s, step_id) != card_id:
+            raise NotFound("找不到这一步")
         route.edit_step(s, step_id, body.model_dump(exclude_unset=True), route.USER)
     return {"change_id": change.id}
 

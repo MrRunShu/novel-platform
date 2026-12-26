@@ -48,13 +48,8 @@ class Place:
         return "·".join(x for x in (self.volume_name, self.card_name, chapter) if x)
 
 
-def chapter_label(chapter_no: int) -> str:
-    """ "第 N 章"（全书章号）；没有章号是空串。"""
-    return f"第 {chapter_no} 章" if chapter_no else ""
-
-
 def book_chapter_label(chapter_no: int) -> str:
-    """ "全书第 N 章"：和卡里的"第 N 章"摆在一起看时用；没有章号是空串。"""
+    """ "全书第 N 章"；没有章号是空串。"""
     return f"全书第 {chapter_no} 章" if chapter_no else ""
 
 

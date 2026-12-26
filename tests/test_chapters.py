@@ -286,12 +286,12 @@ def test_a_chapter_with_the_same_steps_keeps_its_id_so_seeds_on_it_stay(tmp_path
     b = split_done(tmp_path, "一", "二", "三", spans=[(1, 1), (2, 3)])
     kept, gone = (x["id"] for x in b.rows())
     seed = builders.seed(b.root, b.nid)
-    builders.seeds.edit_seed(b.root, b.nid, seed, close_chapter_id=kept)
+    b.do(builders.seeds.close, seed, kept)
     b.split(split_reply([(1, 1), (2, 2), (3, 3)]), outline_reply("甲。", "乙。", "丙。"))
     chapters.adopt(b.svc, b.nid, b.card)
     now = [x["id"] for x in b.rows()]
     assert now[0] == kept and gone not in now and b.rows()[0]["story"] == "甲。"
-    assert builders.seeds.list_seeds(b.root, b.nid)[0]["close_chapter_id"] == kept
+    assert builders.all_seeds(b.root, b.nid)[0]["close_chapter_id"] == kept
 
 
 def test_the_rest_of_a_half_written_step_goes_into_the_next_chapters(tmp_path):
@@ -493,6 +493,50 @@ def test_a_written_chapter_is_only_marked_when_its_step_changes(tmp_path):
     b.refill('{"停在": "停", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
     assert builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=first).state == "done"
     assert not b.rows()[0]["out_of_date"]
+
+
+def written_then_changed(tmp_path) -> tuple:
+    """两章都写完，然后第一章的步又改了。返回 (书, 第一章)。"""
+    b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
+    b.refill(CHAPTER, "摘要。", '{"线记录": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    assert builders.write(b.svc, b.nid, b.card, items=[], rest=True).state == "done"
+    b.do(route.edit_step, b.steps[0], {"result": "他被抓住了"}, route.USER)
+    return b, b.rows()[0]["id"]
+
+
+def test_rewriting_a_chapter_whose_steps_changed_rewrites_its_outline_first(tmp_path):
+    b, first = written_then_changed(tmp_path)
+    b.refill(outline_reply("这一章他被抓住了。"), CHAPTER, "摘要。", '{"线记录": []}')
+    done = builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=first)
+    assert (done.state, done.error) == ("done", "")
+    asked, written = b.model.calls[0][1], b.model.calls[1][1]
+    assert "结果（办成了）：他被抓住了" in asked
+    assert "已经在" not in asked  # 它自己旧的那段话不算「别的章讲过了」
+    assert "## 后面接着的事" in asked
+    assert "这一章他被抓住了。" in written
+    row = b.rows()[0]
+    assert (row["story"], row["title"], row["out_of_date"]) == ("这一章他被抓住了。", "章名1", False)
+    b.svc.undo_change(b.nid, done.done["change_id"], confirm=True)
+    assert (b.rows()[0]["story"], b.rows()[0]["out_of_date"]) == ("这一章讲第 1 件事。", True)
+
+
+def test_an_old_outline_of_the_authors_is_not_touched_and_he_decides(tmp_path):
+    b, first = written_then_changed(tmp_path)
+    with novels.session(b.root, b.nid) as s:  # 步改之前他就改过这段话，那时已经对好了
+        row = s.get(Chapter, first)
+        row.story, row.touched, row.story_synced = "作者自己写的一段。", ["story"], True
+    before = b.snapshot(first)
+    url, item = f"{b.url}/chapters/write", {"mode": "rewrite", "chapter_id": first}
+    refused = b.client.post(url, json={"items": [item]})
+    assert refused.status_code == 400
+    assert "第 1 章的章纲是你改过的，讲的还是改动以前的剧情" in refused.json()["detail"]
+    assert b.snapshot(first) == before
+
+    b.refill(CHAPTER, "摘要。", '{"线记录": []}')
+    assert b.client.post(url, json={"items": [{**item, "keep_outline": True}]}).status_code == 200
+    builders.finish_jobs(b.svc, b.nid)
+    assert "作者自己写的一段。" in b.model.calls[0][1]
+    assert (b.rows()[0]["story"], b.rows()[0]["out_of_date"]) == ("作者自己写的一段。", False)
 
 
 def test_an_unwritten_chapter_that_fell_behind_is_not_written_until_its_outline_is_fixed(tmp_path):

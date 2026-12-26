@@ -1,12 +1,10 @@
 import { computed } from "vue";
-import LineTags from "./LineTags.js";
 import { LINES } from "../../labels.js";
 import { lineVars } from "../../lines/lineColors.js";
 import { linesPath } from "../../nodes.js";
 
 // 总览最下一排的"故事线"卡：没完的线条数加最近三条，整张卡点进线库页（版式同 UsageCard）
 export default {
-  components: { LineTags },
   props: {
     novelId: { type: String, required: true },
     lines: { type: Object, required: true }, // /overview 的 lines：{open, recent: [{id, name, serial}], pending}
@@ -25,7 +23,7 @@ export default {
       </div>
       <div v-if="lines.pending > 0" class="lines-card__pending">{{ LINES.pendingNote(lines.pending) }}</div>
       <div class="lines-card__list">
-        <span v-for="l in recent" :key="l.id" class="lines-card__item" :style="l.vars"><span class="lines-card__dot"></span><span class="lines-card__name">{{ l.name }}</span><LineTags :line="l" /></span>
+        <span v-for="l in recent" :key="l.id" class="lines-card__item" :style="l.vars"><span class="lines-card__dot"></span><span class="lines-card__name">{{ l.name }}</span></span>
         <span v-if="!recent.length" class="lines-card__none">{{ LINES.none }}</span>
       </div>
     </router-link>`,

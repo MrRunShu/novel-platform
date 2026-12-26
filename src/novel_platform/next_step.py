@@ -9,7 +9,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from novel_platform.storage import cardstore, chapterstore, mdsections, novels, refs, shelf, volumestore
+from novel_platform.storage import cardstore, chapterstore, novels, refs, shelf
 from novel_platform.storage.models import Character, Entry
 
 ACTIONS = ("goto", "write_chapter", "dismiss")  # 确认卡主按钮能触发的动作；聊天的 ask_user 也按它校验
@@ -35,8 +35,7 @@ NO_PLANNED_CHAPTERS = "这张卡没有待写的章。请先分章，或加一章
 # 总览"建议位"：按钮字是具体动作，note 是一行说明；handoff 是阶段交接（出现建议），loop 是写作循环（不出现）
 _OVERVIEW_COPY = {
     "world": {"label": "前往世界观", "note": "先定下世界和主角，AI 写故事卡和章时才有依据"},
-    "outline": {"label": "立卷纲", "note": "有了卷纲，AI 写故事卡和章时才知道这一卷要去哪"},
-    "card": {"label": "新增故事卡", "note": "卷纲有了，把第一段情节拆成一张故事卡"},
+    "card": {"label": "新增故事卡", "note": "把这一卷的头一个故事写成一张故事卡"},
     "first_card": {"label": "新故事卡", "note": "先写一张故事卡，章都写在卡里；以后可以把它升级为卷"},
     "chapter": {"label": "写第一章", "note": "故事卡已经建好，让 AI 照着它写出第一章"},
     "plan": {"label": "去分章", "note": "先把剧情分到各章，再开始写"},
@@ -79,7 +78,7 @@ def _card_step(root: Path, novel_id: str, card: dict) -> dict:
 
 def next_step(root: Path, novel_id: str) -> dict:
     """总览的建议位。按创作的先后顺序找第一件还没做的事，都做了就接着最近动过的卡。什么都没有的书先去定世界观。
-    书可以一卷都没有：故事排在最后的是一卷，就照这一卷走（卷纲、卷里的卡）；
+    书可以一卷都没有：故事排在最后的是一卷，就照这一卷里的卡走；
     否则看不属于任何卷的故事卡，一张都没有就引导去建第一张。"""
     order = shelf.story_order(root, novel_id)
     if not order and _no_settings(root, novel_id):
@@ -89,10 +88,6 @@ def next_step(root: Path, novel_id: str) -> dict:
     if order[-1]["kind"] == "card":
         return _card_step(root, novel_id, cardstore.latest_card(root, novel_id, None))
     volume = order[-1]["id"]
-    if not mdsections.has_content(volumestore.read_outline(root, novel_id, volume)):
-        return _overview_step(
-            "outline", "该立这一卷的卷纲了", {"action": "goto", "target": _route(novel_id, "volume", volume)}
-        )
     card = cardstore.latest_card(root, novel_id, volume)
     if card is None:
         return _overview_step("card", "新增一张故事卡", {"action": "goto", "target": new_card_route(novel_id, volume)})

@@ -5,12 +5,10 @@ import { refreshSuggestions } from "../stores/chat.js";
 
 // 待确认的东西（线、线上的记录、设定的变化）后面的"采纳 / 拒绝"：id 全书唯一，共用一对接口，所以这里只认 id。
 // done 带上 {verb, result}（接口的返回）。
-// 采纳时可以带 {kind, line}（只对线上的记录：改种类、移到别的线）。
 export default {
   props: {
     novelId: { type: String, required: true },
     objId: { type: String, required: true },
-    payload: { type: Object, default: null },
   },
   emits: ["done"],
   setup(props, { emit }) {
@@ -21,7 +19,7 @@ export default {
       error.value = "";
       try {
         const path = `/novels/${encodeURIComponent(props.novelId)}/pending/${encodeURIComponent(props.objId)}/${verb}`;
-        const result = await api("POST", path, verb === "accept" && props.payload ? props.payload : undefined);
+        const result = await api("POST", path);
         emit("done", { verb, result });
         refreshSuggestions(); // 卡页聊天里"等你确认"那一句的条数跟着变
       } catch (e) {

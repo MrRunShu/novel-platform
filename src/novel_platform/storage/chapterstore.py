@@ -297,6 +297,13 @@ def set_synced(s: Session, chapter_id: str, end_state: str) -> None:
     row.end_state, row.story_synced = check_text(end_state, "停在哪", TEXT_MAX), True
 
 
+def set_story(s: Session, chapter_id: str, story: str, end_state: str) -> None:
+    """AI 照现在的步重写了那段话。"""
+    row = s.get(Chapter, chapter_id)
+    row.story = check_text(story, "章纲", STORY_MAX)
+    set_synced(s, chapter_id, end_state)
+
+
 # ---- 程序写的格子 ----
 
 

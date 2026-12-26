@@ -6,7 +6,6 @@
 from sqlalchemy import Text, cast, delete, or_, select, update
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput
 from novel_platform.storage import setting_text
 from novel_platform.storage.models import (
     Card,
@@ -21,7 +20,6 @@ from novel_platform.storage.models import (
 )
 
 PENDING = "pending"  # 线、记录、设定的变化共用：模型提出、等作者确认
-PLANT_CLOSED = "这条记录埋下的伏笔已经被收了，先改收它的那个节点"
 
 # 存着一串线 id 的 JSON 列。删线时清引用只此一处
 _LINE_REFS = (
@@ -40,57 +38,11 @@ def remap_refs(s: Session, old_id: str, new_id: str | None = None) -> None:
             setattr(row, column, [x for x in dict.fromkeys(renamed) if x is not None])
 
 
-def split_plants(s: Session, record_ids: list[str]) -> tuple[list[Seed], list[Seed]]:
-    """seeds.record_id 指着这些记录的伏笔分成两种：(节点自己埋下的, 规划里计划的)。
-    节点自己埋下的是记录有了以后才建的（add_record / set_marks 的 plants、手动给记录记一笔、升级时伏笔记录转的行，created 不早于记录）；
-    规划时建的计划伏笔早在章写出来之前就有，写完后更新确认「写出来了」时才指向记录（seeds.mark_planted），created 早于记录。
-    区分只在这一处：删记录、删线、改埋下时，自己埋下的跟着走，计划伏笔只解除指向、留在作者的计划里。"""
-    rows = s.execute(
-        select(Seed, LineRecord.created)
-        .join(LineRecord, LineRecord.id == Seed.record_id)
-        .where(Seed.record_id.in_(record_ids))
-    ).all()
-    own = [seed for seed, record_created in rows if seed.created >= record_created]
-    planned = [seed for seed, record_created in rows if seed.created < record_created]
-    return own, planned
-
-
-def closed_among(s: Session, seed_ids: list[str], *, besides: list[str] = ()) -> set[str]:
-    """这些伏笔里被节点收了的（besides 里的记录收的不算：它们自己也要删了）。"""
-    return set(
-        s.scalars(
-            select(LineEntry.closes_seed_id).where(
-                LineEntry.closes_seed_id.in_(seed_ids), LineEntry.record_id.not_in(list(besides))
-            )
-        )
-    )
-
-
-def drop_plants(s: Session, record_ids: list[str], *, keep_closed: bool) -> None:
-    """这些记录要删了：它们自己埋下的伏笔跟着走；计划伏笔（split_plants）只解除指向，留着。
-    自己埋下的里有被别的节点收了的：keep_closed 时留着（伏笔仍是已埋、带位置快照），否则报 PLANT_CLOSED、什么都不删。"""
-    own, planned = split_plants(s, record_ids)
-    closed = closed_among(s, [p.id for p in own], besides=record_ids)
-    if closed and not keep_closed:
-        raise InvalidInput(PLANT_CLOSED)
-    for seed in planned:
-        seed.record_id = None
-    s.flush()
-    s.execute(delete(Seed).where(Seed.id.in_([p.id for p in own if p.id not in closed])))
-
-
 def remove_line(s: Session, line: Line) -> None:
-    """删线：只属于这条线的记录一起删；汇流在别的线上的记录留着。删掉的记录埋下的伏笔：没被收的一并删，
-    被收了的留着（删线是更大的动作，不为它挡住；线删了它就成了不挂线的伏笔）。
-    引用它的 JSON 在同一事务里清掉（并入时引用已先改指，这里无事可清）。"""
-    in_line = set(s.scalars(select(LineEntry.record_id).where(LineEntry.line_id == line.id)))
-    elsewhere = set(
-        s.scalars(
-            select(LineEntry.record_id).where(LineEntry.record_id.in_(list(in_line)), LineEntry.line_id != line.id)
-        )
-    )
-    drop_plants(s, list(in_line - elsewhere), keep_closed=True)
-    s.execute(delete(LineRecord).where(LineRecord.id.in_(list(in_line - elsewhere))))
+    """删线：只属于这条线的记录一起删，引用它的 JSON 在同一事务里清掉。步和伏笔由外键变成不归任何线。"""
+    in_line = select(LineEntry.record_id).where(LineEntry.line_id == line.id)
+    elsewhere = select(LineEntry.record_id).where(LineEntry.line_id != line.id)
+    s.execute(delete(LineRecord).where(LineRecord.id.in_(in_line), LineRecord.id.not_in(elsewhere)))
     s.execute(delete(Line).where(Line.id == line.id))
     remap_refs(s, line.id)
 

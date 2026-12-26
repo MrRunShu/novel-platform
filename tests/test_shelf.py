@@ -13,10 +13,10 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
-    seeds,
     setting_fields,
     shelf,
     turns,
+    volumes,
     volumestore,
 )
 from novel_platform.storage.models import Card, Volume
@@ -279,7 +279,7 @@ def test_delete_volume_removes_its_cards_chapters_and_files_but_keeps_people_lin
         assert setting_fields.names(s, {f"person:{who}", law}) == {f"person:{who}": "林默", law: "灵气"}
     [kept_record] = lines.read_line(tmp_path, nid, line)["records"]
     assert kept_record["id"] == record["id"] and kept_record["chapter_gone"]
-    assert [x["id"] for x in seeds.list_seeds(tmp_path, nid)] == [seed]
+    assert [x["id"] for x in builders.all_seeds(tmp_path, nid)] == [seed]
 
 
 def test_promote_demote_and_delete_volume_each_leave_the_column_numbered_1_to_n(tmp_path):
@@ -319,28 +319,13 @@ def test_rewinding_an_ai_turn_renumbers_loose_cards_and_volumes_together(tmp_pat
 # ---- 撤销升格：会丢东西要先确认；藏着的被拒卡不算数 ----
 
 
-@pytest.mark.parametrize(
-    "fill, lost",
-    [
-        (lambda root, nid, vol: volumestore.write_outline(root, nid, vol, "## 核心\n卷纲"), "卷纲"),
-        (lambda root, nid, vol: volumestore.set_volume_console(root, nid, vol, {"tone": "压抑"}), "基调"),
-        (lambda root, nid, vol: volumestore.set_volume_console(root, nid, vol, {"idea": "想写成悬疑"}), "想法"),
-        (
-            lambda root, nid, vol: volumestore.set_volume_console(
-                root, nid, vol, {"line_ids": [builders.line(root, nid, "求生")]}
-            ),
-            "涉及的线",
-        ),
-    ],
-    ids=["outline", "tone", "idea", "lines"],
-)
-def test_demote_refuses_to_throw_away_what_the_volume_holds_unless_confirmed(tmp_path, fill, lost):
+def test_demote_refuses_to_throw_away_what_the_author_wrote_unless_confirmed(tmp_path):
     nid = builders.book(tmp_path)
     card = builders.card(tmp_path, nid)
     volume = shelf.promote(tmp_path, nid, card)
-    fill(tmp_path, nid, volume)
+    builders.do(tmp_path, nid, volumes.write_cells, volume, {"ending": "他回到老家"}, "user")
 
-    with pytest.raises(InvalidInput, match=lost):
+    with pytest.raises(InvalidInput, match="完结条件"):
         shelf.demote(tmp_path, nid, volume)
     assert _column(tmp_path, nid) == [(volume, 1)] and _inside(tmp_path, nid, volume) == [(card, 1)]
 

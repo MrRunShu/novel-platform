@@ -39,7 +39,8 @@ src/novel_platform/
     settings.py       设置：服务商、模型分配、自动压缩
     route.py、chapter_plans.py  剧情路线图（看，加、改、删一步）；分章（开始、看方案、采纳、不要）
     stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
-    lines.py          线库路由：线、线上的记录、待确认的采纳与拒绝
+    lines.py          线库路由：故事线（点就是路线图的步）、伏笔、待确认的采纳与拒绝
+    stages.py、volumes.py  阶段卡：调分界、改字、梗概展开成草稿；卷：建、改、问卷纲、升级
     test_input.py     测试用补充输入的路由，只在 NOVEL_TEST_INPUTS=1 时挂载
     common.py         各路由文件共用的入口字段类型和取 service 的依赖
   chat/             聊天
@@ -64,6 +65,10 @@ src/novel_platform/
   planning/         分章、起草卷纲、按批注改
     chapters.py       分章的一条路：后台活、停和接着做、生效，作者改过章纲以后重对停在哪
     chapter_ai.py     分章问模型的三件事：步归成章、每章的章纲、重对停在哪
+    stages.py         阶段卡：调分界以后重写名称、改字、梗概展开成草稿、两个阶段之间写了一件事
+    volume_plan.py    卷纲怎么来：问三件、别的由 AI 写、用之前补一次；volume_ai.py 问模型的两件事
+    volume_text.py    卷纲写给模型看是什么样；world_text.py 这本书的底子写成文字
+    promote.py        把一张故事卡升级为卷：只问一件，别的由 AI 反推
     step_text.py      路线图上的步写成给模型看的话
     annotate.py       按作者的批注，让 AI 改章纲、实际结尾、终点
     drafting.py       专门起草卷纲：带对口技巧单独调一次模型出稿
@@ -194,9 +199,8 @@ ruff format
 |---|---|
 | `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`；新书没有卷） |
 | `GET/PUT/DELETE /novels/{id}` | 读元数据；改书名；删除 |
-| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷，返回 `{id}` |
-| `PUT /novels/{id}/volumes/{volume}` | 改卷名（空串清除） |
-| `GET/PUT /novels/{id}/volumes/{volume}/outline` | 读写卷纲 |
+| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷（`{premise, name?, mode?}`），返回 `{id, change_id, question, job}` |
+| `GET/PUT/DELETE /novels/{id}/volumes/{volume_id}` | 卷纲页的全部；改卷名、本卷梗概、完结条件；删一卷 |
 | `GET .../volumes/{volume}/cards` | 这一卷的故事卡 |
 | `GET /novels/{id}/shelf` | 书下那一列：卷（带它的卡）和不属于任何卷的故事卡，按故事的先后 |
 | `POST /novels/{id}/cards` | 新建故事卡（`{body, volume_id?, before_id?}`，不给卷就不属于任何卷），返回 `{id, change_id}`；单张卡的接口都是 `/novels/{id}/cards/{card_id}/…` |

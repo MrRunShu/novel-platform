@@ -19,7 +19,7 @@ class Stretch(BaseModel):
     room: int  # 最多还能推几步
     limited: bool = False  # 作者说推这么几步就停，没到终点也算推完
     arrived: bool = False  # 接上了，或到终点了
-    guide: str = ""  # 为什么要推这一段：作者的话，或要解决的问题
+    guide: str = ""  # 推这一段时要照着的：作者的话，或要解决的问题
     old: list[str] = []  # 原来的几步，给模型沿用叫法
     dropped: list[dict] = []  # 原来的几步走过的选择，新的步按先后各顶替一步
     fixing: str = ""  # 在解决哪个漏洞
@@ -36,6 +36,12 @@ class Progress(BaseModel):
     asking: dict | None = None  # 停下来问的是什么 {about, ref, form_id, ask_id}
     lines: list[str] = []  # 这张卡里提出来、还没点头的新线；读出来时已经去掉作者在别处处理过的（desk.progress_of）
     refused: list[str] = []  # 作者说过不要的叫什么
+
+    unregistered: list[str] = []  # 采纳来的步里，还没登记变化的；排头的就是 step_id
+    taken: bool = False  # 这几步是采纳的梗概草稿，不是推出来的
+    staged: bool = False  # 归过阶段了
+    named: bool = False  # 归完以后起过名了
+    closed: bool = False  # 它让这一卷往前走了哪一步，记过了
 
     whole: bool = True  # 推的是整张卡；只改中间一段的不审整张图
     ended: str = ""  # 到了终点的那一步；空＝还没到
@@ -57,6 +63,7 @@ class Progress(BaseModel):
     kept: list[str] = []  # 收进来的东西叫什么
     cleared: list[str] = []  # 提过、后来用不上拿掉了的
     short: str = ""  # 没推到该到的地方
+    volume: list[str] = []  # 它让这一卷往前走了哪一步、兑现了哪几件事
 
     def next_step(self) -> None:
         """正在推的这一步放下，该想下一步了。"""
@@ -70,27 +77,42 @@ class Do(Enum):
     RESULT = "写结果"
     REVIEW = "审这一步"
     JOIN = "这一段推完了，看后面还说得通吗"
+    REGISTER = "记下采纳的这一步让什么变了"
+    STAGE = "归成阶段"
+    DESCRIBE = "给阶段起名、写介绍"
     ISSUE = "处理一个漏洞"
     SCAN = "查整张图"
     INGEST = "新东西收进设定"
     CLASH = "新东西和前面的卡打不打架"
     RECAP = "写梗概"
+    CLOSE = "这张卡让这一卷往前走了哪一步"
     DONE = "写交代"
 
 
 def next_action(route: Route, p: Progress, *, asks: bool) -> Do:
     """asks 是关键的地方要停下来问作者。"""
+    if p.unregistered:
+        return Do.REGISTER
     if p.stretch:
         return _in_stretch(route, p, asks)
     if p.queue:
         return Do.ISSUE
+    if not p.staged:
+        return Do.STAGE
+    undescribed = bool(route.undescribed())
+    if undescribed and not p.named:
+        return Do.DESCRIBE
     if p.changed and p.round < MAX_ROUNDS:
         return Do.SCAN
+    if undescribed:  # 审完又重推过几步
+        return Do.DESCRIBE
     if not p.ingested:
         return Do.INGEST
     if p.fresh:
         return Do.CLASH
-    return Do.RECAP if p.ended and not p.told else Do.DONE
+    if p.ended and not p.told:
+        return Do.RECAP
+    return Do.CLOSE if p.ended and not p.closed else Do.DONE
 
 
 def _in_stretch(route: Route, p: Progress, asks: bool) -> Do:

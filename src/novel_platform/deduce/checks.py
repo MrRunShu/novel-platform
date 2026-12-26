@@ -151,9 +151,10 @@ def not_ready(aims: dict) -> list[str]:
     return [title for key, title in (("opening", "起点"), ("endpoint", "终点"), ("pace", "节奏")) if not aims[key]]
 
 
-def refuses(route: Route, step_id: str) -> list[str]:
-    """这一步过不过得去：说清哪里不对；空＝没问题。"""
-    found = [x for check in (unfilled, overspent, mixed_units) for x in check(route) if x.step_id == step_id]
+def refuses(route: Route, step_id: str, *, settled: bool = False) -> list[str]:
+    """这一步过不过得去：说清哪里不对；空＝没问题。settled 是字已经定好、只登记变化的：不查该填的填了没有。"""
+    checks = (overspent, mixed_units) if settled else (unfilled, overspent, mixed_units)
+    found = [x for check in checks for x in check(route) if x.step_id == step_id]
     return [x.text for x in found]
 
 

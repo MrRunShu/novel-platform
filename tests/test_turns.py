@@ -119,7 +119,7 @@ def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, v
     doomed = card(tmp_path, nid, body="# 要删的\n\n内容")
     chapter(tmp_path, nid, doomed, body="要删的正文")
     line = lines.create_line(tmp_path, nid, "旧线")["id"]
-    seed = seeds.add_seed(tmp_path, nid, "墙上的猎枪", line_id=line)["id"]
+    seed = builders.do(tmp_path, nid, seeds.new_seed, "墙上的猎枪", line_id=line).id
     before = snapshot(tmp_path, nid)
 
     with ai(nid, "t1"):
@@ -127,10 +127,10 @@ def test_rewind_restores_insert_update_delete_cascade_and_files(tmp_path, nid, v
         rewrite(tmp_path, nid, cid, chid, "AI 重写")
         new_card = card(tmp_path, nid, source="ai", pending="new")
         chapter(tmp_path, nid, new_card, body="AI 写的章")
-        seeds.edit_seed(tmp_path, nid, seed, plan_close="卷末")
+        builders.do(tmp_path, nid, seeds.edit, seed, what="墙上的老猎枪")
     with ai(nid, "t2"):
         shelf.delete_card(tmp_path, nid, doomed)  # 级联删章
-        lines.delete_line(tmp_path, nid, line)  # 伏笔的 line_id 置空
+        builders.do(tmp_path, nid, lines.remove, line)  # 伏笔的 line_id 置空
         rewrite(tmp_path, nid, cid, chid, "AI 又写")
 
     assert turns.rewind(tmp_path, nid, ["t1", "t2"]) == []
@@ -211,7 +211,7 @@ def test_new_card_holding_a_hand_written_chapter_is_kept(tmp_path, nid):
 def test_deleted_row_is_not_inserted_over_an_existing_one(tmp_path, nid):
     line = lines.create_line(tmp_path, nid, "线")["id"]
     with ai(nid):
-        lines.delete_line(tmp_path, nid, line)
+        builders.do(tmp_path, nid, lines.remove, line)
     with db.session(tmp_path, nid) as s:
         s.add(Line(id=line, name="别的内容", serial=9))
     kept = turns.rewind(tmp_path, nid, ["t1"])
@@ -336,7 +336,7 @@ def test_restored_row_takes_its_old_place_among_new_ones(tmp_path, nid):
 def test_unique_conflict_is_skipped_and_reported(tmp_path, nid):
     line = lines.create_line(tmp_path, nid, "同名")["id"]
     with ai(nid):
-        lines.delete_line(tmp_path, nid, line)
+        builders.do(tmp_path, nid, lines.remove, line)
     other = lines.create_line(tmp_path, nid, "同名")["id"]
     kept = turns.rewind(tmp_path, nid, ["t1"])
     assert [(k["table"], k["key"]) for k in kept] == [("lines", {"id": line})]

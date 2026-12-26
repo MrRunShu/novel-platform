@@ -18,7 +18,7 @@ LABELS = {
     "kinds": "设定的种类", "entries": "设定", "entry_rules": "设定里的规则", "characters": "人物",
     "person_items": "人物的能力、资源或关系", "setting_changes": "设定的变化",
     "stages": "阶段", "steps": "剧情路线图的一步", "step_chapters": "步和章的对应", "step_changes": "一步带来的变化",
-    "step_uses": "一步用到的东西", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
+    "step_uses": "一步用到的东西", "step_lines": "一步碰上的线", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
     "opening_steps": "开书走到哪一步",
 }  # fmt: skip
@@ -51,6 +51,7 @@ _OWNED = {
     "step_chapters": ([("step_id", "steps"), ("chapter_id", "chapters")], None),
     "step_changes": ([("step_id", "steps")], "name"),
     "step_uses": ([("step_id", "steps")], None),
+    "step_lines": ([("step_id", "steps"), ("line_id", "lines")], None),
     "volume_cells": ([("volume_id", "volumes")], None),
 }
 _REF_TABLES = {
@@ -63,6 +64,8 @@ _REF_TABLES = {
     "step": "steps",
     "card": "cards",
     "chapter": "chapters",
+    "line": "lines",
+    "seed": "seeds",
 }
 
 

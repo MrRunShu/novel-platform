@@ -327,6 +327,7 @@ def test_models_have_the_documented_columns():
         "opening",
         "pace",
         "recap",
+        "forward",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",

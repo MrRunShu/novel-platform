@@ -43,6 +43,15 @@ def _empty_skill_library(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("SKILLS_DIR", str(empty))
 
 
+@pytest.fixture
+def tale(tmp_path):
+    """make(某几步的回复, 别的 Teller 参数) -> tale.Tale。"""
+    from fake_story import Teller  # 它们要用这个文件里的 FakeChat，放在顶部会成环
+    from tale import Tale
+
+    return lambda odd=None, **kw: Tale(tmp_path, Teller(odd, **kw))
+
+
 @pytest.fixture(autouse=True)
 def _own_settings_and_keys(monkeypatch, tmp_path_factory):
     """设置指到临时目录，系统钥匙串一碰就失败：测试绝不能碰用户的那一份。启动时后台的预热也不跑：它会动环境变量，影响后面的测试。"""

@@ -259,13 +259,13 @@ def test_a_change_over_many_tables_and_files_goes_back_and_forth_exactly(tmp_pat
         shelf.add_card(tmp_path, nid, card, "# 卡\n\n内容")
     old = chapterstore.add_card_chapter(tmp_path, nid, cards[0], "旧章", "旧正文")["id"]
     line = lines.create_line(tmp_path, nid, "线")["id"]
-    seeds.add_seed(tmp_path, nid, "猎枪", line_id=line)
+    builders.do(tmp_path, nid, seeds.new_seed, "猎枪", line_id=line)
     before = book(tmp_path, nid)
     with changes.recording(tmp_path, nid, who="ai", summary="一大件") as change:
         chapterstore.finish_chapter(tmp_path, nid, cards[0], old, "旧章", "新正文")
         chapterstore.add_card_chapter(tmp_path, nid, cards[1], "新章", "正文")
         shelf.delete_card(tmp_path, nid, cards[2])
-        lines.delete_line(tmp_path, nid, line)  # 伏笔的 line_id 由外键置空
+        builders.do(tmp_path, nid, lines.remove, line)  # 伏笔的 line_id 由外键置空
         shelf.promote(tmp_path, nid, cards[1], "升成卷")
         shelf.add_card(tmp_path, nid, cardstore.new_card_id(tmp_path, nid), "# 新卡", before_id=cards[0])
     after = book(tmp_path, nid)
@@ -729,8 +729,7 @@ def test_redoing_a_chapter_removal_after_its_neighbour_went_too(tmp_path, nid):
     """恢复“删掉第 3 章”时，它上面的记录要接的第 2 章已经删了：改接在第 1 章后面，位置读得出，撤回去还在第 3 章。"""
     card = builders.card(tmp_path, nid)
     one, two, three, _four = (builders.chapter(tmp_path, nid, card) for _ in range(4))
-    line = builders.line(tmp_path, nid)
-    lines.add_record(tmp_path, nid, line, "第三章的事", chapter_id=three)
+    seed = builders.do(tmp_path, nid, seeds.add, "第三章的事", three)
     with changes.recording(tmp_path, nid, who="user") as gone:
         chapterstore.delete_chapter(tmp_path, nid, card, three)
     changes.undo(tmp_path, nid, gone.id)
@@ -738,8 +737,8 @@ def test_redoing_a_chapter_removal_after_its_neighbour_went_too(tmp_path, nid):
 
     assert changes.redo(tmp_path, nid, gone.id) == DONE
 
-    [record] = lines.read_line(tmp_path, nid, line)["records"]
-    assert (record["chapter_no"], record["chapter_gone"]) == (1, True)
+    [place] = builders.seed_places(tmp_path, nid)
+    assert (place["id"], place["no"], place["gone"]) == (seed, 1, True)
     assert changes.undo(tmp_path, nid, gone.id) == DONE
-    [record] = lines.read_line(tmp_path, nid, line)["records"]
-    assert (record["chapter_id"], record["chapter_gone"]) == (three, False) and one
+    assert builders.all_seeds(tmp_path, nid)[0]["chapter_id"] == three and one
+    assert not builders.seed_places(tmp_path, nid)[0]["gone"]

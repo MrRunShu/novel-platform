@@ -1,9 +1,9 @@
 import { computed, ref, watch } from "vue";
 import Icon from "./Icon.js";
-import ConfirmDialog from "./ConfirmDialog.js";
+import NameForm from "./NameForm.js";
 import { UNTITLED } from "../stores/novel.js";
-import { addVolumeMessage, formatNumber, volumeTitle } from "../format.js";
-import { VOLUME_SHELF } from "../labels.js";
+import { formatNumber, volumeTitle } from "../format.js";
+import { VOLUME_PAGE, VOLUME_SHELF } from "../labels.js";
 
 const spineHeight = (v) => (v.status === "empty" ? 104 : 104 + Math.round(v.chapters * 1.1)); // 画布：104 + 章数 × 1.1，没开始的卷固定最矮
 const SLOTS = 7; // 卷少时书架上凑到约这么多个槽位（卷 + 虚线空位）
@@ -12,14 +12,13 @@ const ghostStyle = (g) => ({ height: 92 + ((g * 23) % 40) + "px", opacity: 1 - g
 
 // 书脊书架：每卷一根书脊，点一下抽出来，下面显示这一卷的概况；最后一根"＋"虚线书脊是新增一卷
 export default {
-  components: { Icon, ConfirmDialog },
+  components: { Icon, NameForm },
   props: {
     novelId: { type: String, required: true },
     volumes: { type: Array, required: true },
-    adding: Boolean,
+    add: { type: Function, required: true }, // (梗概, 卷名) => Promise
   },
-  emits: ["add"],
-  setup(props, { emit }) {
+  setup(props) {
     const last = computed(() => props.volumes.length - 1);
     const sel = ref(last.value);
     // 新增一卷后刷新，自动抽出新卷
@@ -46,7 +45,7 @@ export default {
       const v = current.value;
       if (!v) return "";
       const total = `共 ${items.value.length} 卷 · 已写 ${formatNumber(totalChapters.value)} 章`;
-      return [`卷纲 ${v.has_outline ? "已立" : "未立"}`, STATUS_TEXT[v.status], total].join(" · ");
+      return [STATUS_TEXT[v.status], total].join(" · ");
     });
     const cardsText = computed(() => {
       const v = current.value;
@@ -62,16 +61,8 @@ export default {
     const href = computed(() => (empty.value ? "" : `#/n/${encodeURIComponent(props.novelId)}/volume/${encodeURIComponent(current.value.id)}`));
     const step = (d) => (sel.value = Math.max(0, Math.min(last.value, sel.value + d)));
 
-    // 点"＋"先确认，免得误触；确认后才通知父级新增
-    const asking = ref(false);
-    const addMessage = computed(() => addVolumeMessage(props.volumes));
-    const confirmAdd = () => {
-      if (!asking.value) return; // 对话框关闭前的重复确认不再新增
-      asking.value = false;
-      emit("add");
-    };
-
-    return { UNTITLED, VS: VOLUME_SHELF, empty, asking, addMessage, confirmAdd, items, ghosts, sel, last, current, pager, meta, cardsText, segments, href, step, formatNumber };
+    const adding = ref(false);
+    return { UNTITLED, VS: VOLUME_SHELF, V: VOLUME_PAGE, empty, adding, items, ghosts, sel, last, current, pager, meta, cardsText, segments, href, step, formatNumber };
   },
   template: `
     <section class="writing" aria-label="写作">
@@ -93,7 +84,7 @@ export default {
                   :style="v.style" :aria-label="v.label" :title="v.label" :aria-pressed="v.i === sel" @click="sel = v.i">
             <span class="spine__name" :class="{ 'spine__name--no': !v.name }">{{ v.shown }}</span>
           </button>
-          <button type="button" class="spine-add" aria-label="新增一卷" title="新增一卷" :disabled="adding" @click="asking = true">＋</button>
+          <button type="button" class="spine-add" aria-label="新增一卷" title="新增一卷" :disabled="adding" @click="adding = true">＋</button>
           <span v-for="(g, n) in ghosts" :key="n" class="spine-ghost" :style="g" aria-hidden="true"></span>
         </div>
         <div class="niche__board" aria-hidden="true"></div>
@@ -101,7 +92,7 @@ export default {
 
       <div v-if="empty" class="pulled pulled--none">
         <span class="pulled__none">{{ VS.none }}</span>
-        <button type="button" class="btn" :disabled="adding" @click="asking = true">{{ VS.addFirst }}</button>
+        <button type="button" class="btn" :disabled="adding" @click="adding = true">{{ VS.addFirst }}</button>
       </div>
       <div v-else class="pulled" :class="'pulled--in' + (sel % 2)">
         <div class="pulled__top">
@@ -129,6 +120,6 @@ export default {
         </div>
       </div>
 
-      <ConfirmDialog v-if="asking" title="新增一卷？" :message="addMessage" confirm-label="新增" @confirm="confirmAdd" @cancel="asking = false" />
+      <NameForm v-if="adding" :name-placeholder="V.premiseHolder" :body-placeholder="V.nameHolder" :submit-label="V.add" :submit="add" @done="adding = false" @cancel="adding = false" />
     </section>`,
 };

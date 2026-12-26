@@ -165,7 +165,7 @@ def get_world(novel_id: str, svc: Svc):
         view = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
         order = timeline.Timeline(s)
         written = [n for n, (_, c) in enumerate(order.chapters, 1) if order.chapter(c).at in order.written]
-        lines_of = lines.lines_by_person(s)
+        lines_of = lines.by_person(s)
         meta = novels.get_book(s, novel_id)
         return {
             "title": meta.title,

@@ -29,13 +29,15 @@ def account(d: Desk) -> dict:
         "chapters": [x["no"] for x in d.route.chapters if x["out_of_date"] and x["status"] == chapterstore.DONE],
         "unread": unread,
         "short": p.short,
+        "volume": p.volume,
     }
     said = [
-        f"推好了 {len(pushed)} 步" if pushed else "没有新的步",
+        f"{'采纳' if p.taken else '推好'}了 {len(pushed)} 步" if pushed else "没有新的步",
         p.short,
         picked and f"替你选了 {len(picked)} 处走向",
         p.fixed and f"有问题重推了 {len(p.fixed)} 处" + (f"，其中 {unchecked} 处改完没再审" if unchecked else ""),
         p.kept and f"收进设定：{'、'.join(p.kept)}",
+        *p.volume,
         out["pending"] and f"还等你定：{'、'.join(out['pending'])}",
         out["cleared"] and f"用不上、拿掉了：{'、'.join(out['cleared'])}",
         here and f"还有 {len(here)} 个问题等你看",

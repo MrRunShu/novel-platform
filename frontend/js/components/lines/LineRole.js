@@ -14,7 +14,7 @@ export default {
   emits: ["saved"],
   setup(props, { emit }) {
     const save = async (role) => {
-      await api("PUT", `/novels/${encodeURIComponent(props.novelId)}/lines/${encodeURIComponent(props.lineId)}`, { role });
+      await api("PUT", `/novels/${encodeURIComponent(props.novelId)}/lines/${encodeURIComponent(props.lineId)}`, { intro: role });
       emit("saved", role);
     };
     return { save, L: LINES.roleEdit };

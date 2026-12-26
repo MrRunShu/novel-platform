@@ -38,6 +38,7 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    route,
     seeds,
     setting_changes,
     shelf,
@@ -278,11 +279,10 @@ IDEA_CARD = "# 天台上的手册\n\n## 核心\n\n主角把手册带到天台，
 PLAN_CARD = "# 揭晓\n\n## 核心\n撕掉的一页被找到\n\n## 章节安排（建议）\n1. 翻档案\n2. 对质"
 
 
-def seed_lines(svc: Service, nid: str, first_card: str) -> dict:
-    """「线和伏笔」页面要看的数据，全部走存储函数直接写库（不靠模型回复）。
-    第 2 卷：卡"前情"七章已写完，卡"揭晓"两章待写（打算埋一笔、收一笔伏笔）；第 1 卷就是上面那张卡，所以线库阶段表有"前面的卷"这一列。
-    线：主线、长线、参照线、一条停了六章没出现的线，再加一条普通线；两笔预置的伏笔：一笔已收、一笔埋下还没收，
-    加上"揭晓"第 1 章计划埋的一笔（计划中），伏笔视图共三笔；"揭晓"第 2 章计划收那笔没收的。相撞、汇流各有一处。"""
+def seed_lines(svc: Service, nid: str) -> dict:
+    """线库要看的数据，直接写库（不靠模型回复）。
+    第 2 卷：卡"前情"七步写成七章，卡"揭晓"两步两章待写。四条线：没完的主线、完结了的、六章没出现的、待确认的；
+    两笔埋下的伏笔，一笔收了、一笔打算收在"揭晓"第 2 章；还有一条留着以后用的候选。"""
     root = svc.root
     volume = shelf.create_volume(root, nid, "旧档案")
     with novels.session(root, nid) as s:
@@ -291,53 +291,46 @@ def seed_lines(svc: Service, nid: str, first_card: str) -> dict:
     done = [chapterstore.add_card_chapter(root, nid, past, f"第{n}夜", _han(200))["id"] for n in range(1, 8)]
     shelf.add_card(root, nid, reveal, PLAN_CARD, volume_id=volume)
     todo = [builders.planned_chapter(root, nid, reveal, story=t) for t in ("翻出旧档案", "当面对质")]
-
-    def line(name: str, role: str, **marks) -> dict:
-        return lines.create_line(root, nid, name, role, **marks)
-
-    def record(target: dict, text: str, **where) -> dict:
-        return lines.add_record(root, nid, target["id"], text, **where)
-
-    main = line("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见", is_main=True)
-    long_ = line("公司的真正主人", "整本书最后才揭开", is_long=True)
-    reference = line("二十年前的旧员工", "按真实发生的时间排，只给规划看", is_reference=True)
-    absent = line("红衣前台", "夜里总在前台的那个人")
-    plain = line("同期入职的老周", "和主角一起入职的同事")
-
-    # 第 1 卷只有计划章：记录挂在卡上，没有章号
-    sow_a = record(main, "手册第十三条后面多出三页空白", card_id=first_card, plants=["手册第十三条后面多出三页空白"])
-    seed_a = sow_a["plants"][0]
-    record(reference, "二十年前，第一个拿到多页手册的人失踪", card_id=first_card)
-    record(reference, "旧员工留下的工牌编号和主角只差一位", chapter_id=done[0])
-    record(absent, "前台的红衣人对主角点了点头", chapter_id=done[0])  # 之后又写完 6 章，她没再出现
-    sow_b = record(long_, "前台抽屉里上了锁的名册", chapter_id=done[1], plants=["前台抽屉里上了锁的名册"])
-    seed_b = sow_b["plants"][0]
-    clash = record(main, "主角在档案室门口撞见管理层", chapter_id=done[2])
-    lines.set_entries(root, nid, clash["id"], [(main["id"],), (long_["id"], "clash")])
-    flow = record(plain, "老周把自己的发现告诉了主角", chapter_id=done[3])
-    lines.set_entries(root, nid, flow["id"], [(plain["id"],), (main["id"], "merge")])
-    record(main, "第三页上写着主角自己的名字", chapter_id=done[4], closes_seed_id=seed_a["id"])  # 收伏笔，线还没完
-    record(long_, "名册的锁上有新鲜的划痕", chapter_id=done[5])
-    record(plain, "老周请了病假", chapter_id=done[6])
-    record(
-        plain, "老周把调查笔记交给主角，退出了这件事", chapter_id=done[6], closes_line=True
-    )  # 线库「已收」里有一条线
-    seeds.add_seed(root, nid, "档案柜里少了一格", plan_close="第 2 章", chapter_id=todo[0])
-    seeds.edit_seed(root, nid, seed_b["id"], close_chapter_id=todo[1])
+    told = (
+        "红衣人点了点头",
+        "抽屉里有本名册",
+        "撞见管理层",
+        "老周说出他的发现",
+        "第三页写着他的名字",
+        "锁上有新划痕",
+        "老周退出了",
+    )
+    steps = builders.steps(root, nid, past, *told)
+    ahead = builders.steps(root, nid, reveal, "翻出旧档案", "当面对质")
+    main, plain, absent = (
+        lines.create_line(root, nid, name, role)["id"]
+        for name, role in (
+            ("查清手册多出的三页", "弄明白那三页是谁加的、为什么只有新员工看得见"),
+            ("同期入职的老周", "和主角一起入职的同事"),
+            ("红衣前台", "夜里总在前台的那个人"),
+        )
+    )
+    lines.create_line(root, nid, "公司的真正主人", "整本书最后才揭开", state=lines.PENDING)
+    lines.create_line(root, nid, "三十年前的规矩", "旧规矩里的漏洞，以后能写", state=lines.CANDIDATE)
+    with novels.session(root, nid) as s:
+        for card_id, mine, chapters in ((past, steps, done), (reveal, ahead, todo)):
+            route.set_chapters(s, card_id, {c: [x] for c, x in zip(chapters, mine, strict=True)})
+        for line_id, mine in ((absent, steps[:1]), (main, [*steps[1:3], *steps[4:6], *ahead]), (plain, steps[3::3])):
+            route.assign_line(s, mine, line_id)
+        lines.relate(s, steps[3], main, "join")
+        lines.end(s, plain, steps[6])
+        closed = seeds.add(s, "手册第十三条后面多出三页空白", done[0], main)
+        seeds.close(s, closed, done[4], "第三页上写着主角自己的名字")
+        opened = seeds.add(s, "前台抽屉里上了锁的名册", done[1], main)
+        seeds.close(s, opened, todo[1])
     return {
         "volume2": volume,
         "past_card": past,
         "reveal_card": reveal,
         "past_chapters": done,
         "reveal_chapters": todo,
-        "lines": {
-            "main": main["id"],
-            "long": long_["id"],
-            "reference": reference["id"],
-            "absent": absent["id"],
-            "plain": plain["id"],
-        },
-        "seeds": {"closed": seed_a["id"], "open": seed_b["id"]},
+        "lines": {"main": main, "plain": plain, "absent": absent},
+        "seeds": {"closed": closed, "open": opened},
     }
 
 
@@ -394,7 +387,7 @@ def seed(svc: Service) -> dict:
         chapters.append(builders.planned_chapter(svc.root, nid, card, story=story, end_state=f"章末{n}"))
     cardstore.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条")
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
-    made |= {**made_world, **seed_lines(svc, nid, card)}
+    made |= {**made_world, **seed_lines(svc, nid)}
     made["suggested_card"] = cardstore.new_card_id(svc.root, nid)
     shelf.add_card(
         svc.root, nid, made["suggested_card"], IDEA_CARD, source="ai", pending=cardstore.PENDING_NEW, volume_id=volume

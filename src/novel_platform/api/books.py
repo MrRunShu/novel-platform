@@ -23,7 +23,6 @@ from novel_platform.storage import (
     changes,
     chapter_plans,
     chapterstore,
-    lines,
     mdsections,
     novels,
     refs,
@@ -31,7 +30,6 @@ from novel_platform.storage import (
     seeds,
     shelf,
     state,
-    volumestore,
 )
 from novel_platform.writing import bundle
 
@@ -46,15 +44,6 @@ class BodyIn(BaseModel):
     body: str
 
 
-class VolumeNameIn(BaseModel):
-    name: str  # 空串表示清除卷名；长度等由 storage 校验
-
-
-class VolumeIn(BaseModel):
-    name: str = ""
-    before_id: str | None = None  # 排在书下那一列的哪一项前面（卡或卷的 id）；不给排最后
-
-
 class CardIn(BaseModel):
     body: NonBlank
 
@@ -62,10 +51,6 @@ class CardIn(BaseModel):
 class NewCardIn(CardIn):
     volume_id: str | None = None  # 建在哪一卷里；不给就不属于任何卷
     before_id: str | None = None  # 排在那一列的哪一项前面；不给排最后
-
-
-class DemoteIn(BaseModel):
-    confirm: bool = False  # 作者看过"会丢掉卷纲、基调…"的说明、确定要撤销
 
 
 class MoveIn(BaseModel):
@@ -91,16 +76,6 @@ class OutlineIn(BaseModel):
     title: str | None = None
     story: str | None = None
     step_ids: list[str] | None = None
-
-
-class VolumeConsoleIn(BaseModel):
-    """卷的控制台；没给的格子不动，各格的合法性由 volumestore 校验。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    idea: str | None = None
-    tone: str | None = None
-    line_ids: list[str] | None = None
 
 
 class CardConsoleIn(BaseModel):
@@ -221,56 +196,6 @@ def list_volumes(novel_id: str, svc: Svc):
     return overview.volume_list(svc.root, novel_id)
 
 
-@router.post("/novels/{novel_id}/volumes")
-def create_volume(novel_id: str, svc: Svc, body: VolumeIn | None = None):
-    body = body or VolumeIn()
-    return {"id": shelf.create_volume(svc.root, novel_id, body.name, before_id=body.before_id)}
-
-
-@router.put("/novels/{novel_id}/volumes/{volume}")
-def rename_volume(novel_id: str, volume: str, body: VolumeNameIn, svc: Svc):
-    volumestore.set_volume_name(svc.root, novel_id, volume, body.name)
-    return {"ok": True}
-
-
-@router.delete("/novels/{novel_id}/volumes/{volume}")
-def delete_volume(novel_id: str, volume: str, svc: Svc):
-    """删一卷，连它的故事卡、章和正文；人物、线、设定留着。不能撤销。"""
-    svc.delete_volume(novel_id, volume)
-    return {"ok": True}
-
-
-@router.post("/novels/{novel_id}/volumes/{volume}/demote")
-def demote_volume(novel_id: str, volume: str, svc: Svc, body: DemoteIn | None = None):
-    """撤销升格：卷里恰好一张看得见的卡时，卡回到书下、占卷原来的位置，卷删掉。返回 {card_id}。
-    卷纲、基调、想法、涉及的线有一格不空：不带 confirm 回 400，说明会丢什么；带 {confirm: true} 才执行。"""
-    return {"card_id": svc.demote_volume(novel_id, volume, confirm=bool(body and body.confirm))}
-
-
-@router.get("/novels/{novel_id}/volumes/{volume}/outline")
-def get_outline(novel_id: str, volume: str, svc: Svc):
-    """卷页加载时调：卷纲全文、作者填的几格、预览、每段是谁写的。"""
-    text = volumestore.read_outline(svc.root, novel_id, volume)
-    return {
-        "text": text,
-        **volumestore.read_volume_console(svc.root, novel_id, volume),
-        "preview": mdsections.core_preview(text),
-        "authors": authors.paragraph_authors(svc.root, novel_id, refs.outline_ref(volume), text),
-    }
-
-
-@router.put("/novels/{novel_id}/volumes/{volume}/outline")
-def put_volume_outline(novel_id: str, volume: str, body: BodyIn, svc: Svc):
-    return _user_write(svc, novel_id, refs.outline_ref(volume), body.body)
-
-
-@router.put("/novels/{novel_id}/volumes/{volume}/console")
-def put_volume_console(novel_id: str, volume: str, body: VolumeConsoleIn, svc: Svc):
-    """卷控制台里作者填的格子：想法、基调、涉及的线。"""
-    volumestore.set_volume_console(svc.root, novel_id, volume, body.model_dump(exclude_unset=True))
-    return {"ok": True}
-
-
 # ---- 故事卡 ----
 
 _CARDS = "/novels/{novel_id}/cards"  # 单张卡的接口不带卷：卡可以不属于任何卷
@@ -357,12 +282,6 @@ def accept_card(novel_id: str, card_id: str, svc: Svc):
     return overview.card_item(svc.root, novel_id, svc.accept(novel_id, card_id))
 
 
-@router.post(_CARDS + "/{card_id}/promote")
-def promote_card(novel_id: str, card_id: str, svc: Svc, body: VolumeNameIn | None = None):
-    """升格：把一张不属于任何卷的故事卡变成一卷的第一张卡，新卷占它原来的位置。返回 {volume_id}。"""
-    return {"volume_id": shelf.promote(svc.root, novel_id, card_id, body.name if body else "")}
-
-
 @router.post(_CARDS + "/{card_id}/seen")
 def mark_seen(novel_id: str, card_id: str, svc: Svc, focus: bool = False):
     """作者进了这张卡：把现在所有写完的章记为看过，并记下这张卡进过（不存在的卡 404，不记）。
@@ -432,7 +351,8 @@ def apply_annotations(novel_id: str, card_id: str, body: AnnotationsIn, svc: Svc
 def list_chapters(novel_id: str, card_id: str, svc: Svc):
     """含待写章（status 是 planned/partial/done，前端以它为准；partial 布尔是旧写法）。"""
     rows = chapterstore.read_card_chapters(svc.root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
-    by_chapter = seeds.seeds_of_card_chapters(svc.root, novel_id, [c["id"] for c in rows])
+    with novels.session(svc.root, novel_id) as s:
+        by_chapter = seeds.seeds_of_chapters(s, [c["id"] for c in rows])
     return [_chapter_item(svc, novel_id, c, by_chapter[c["id"]]) for c in rows]
 
 
@@ -471,12 +391,6 @@ def _put_steps(svc, novel_id: str, card_id: str, chapter_id: str, step_ids: list
             route.set_chapters(s, card_id, {chapter_id: step_ids})
 
 
-@router.get(_CARDS + "/{card_id}/seeds")
-def get_card_seeds(novel_id: str, card_id: str, svc: Svc):
-    """卡纲控制台的"伏笔 N"：全书没收的伏笔（标出计划在这张卡收的）和这张卡计划收的伏笔。"""
-    return seeds.card_seeds(svc.root, novel_id, card_id)
-
-
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/proposals")
 def chapter_proposals(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     """这一章写完后模型提的、等作者确认的东西（线记录、新线候选、设定的变化），章页下方的"待确认"条用。"""
@@ -505,13 +419,6 @@ def get_chapter_bundle(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     if snapshot is None:
         raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")
     return {**snapshot, "source": "snapshot"}
-
-
-@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/marks")
-def get_chapter_marks(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章里线的标记：{record_id, line_id, line_name, serial, closes_seed, closes_line, plants, text, start, end, status}；位置只读不改。"""
-    chapter = chapterstore.read_card_chapter(svc.root, novel_id, card_id, chapter_id)
-    return lines.chapter_marks(svc.root, novel_id, chapter["id"], chapter["body"])
 
 
 @router.put(_CARDS + "/{card_id}/chapters/{chapter_id}")

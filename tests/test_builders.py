@@ -8,7 +8,6 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
-    seeds,
     setting_view,
     shelf,
     timeline,
@@ -43,4 +42,4 @@ def test_builders_make_a_book_with_volumes_cards_chapters_people_lines_and_seeds
     [faction] = [e for e in view.entries if e["kind_id"] == kinds.FACTION]
     assert [(p["id"], p["main"]["ref"]) for p in view.people] == [(who, faction["ref"]), (other, faction["ref"])]
     assert [x["id"] for x in lines.list_lines(tmp_path, nid)] == [line]
-    assert [x["id"] for x in seeds.list_seeds(tmp_path, nid)] == [seed]
+    assert [x["id"] for x in builders.all_seeds(tmp_path, nid)] == [seed]

@@ -51,7 +51,8 @@ _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.ca
 
 # 一步的变化、用到的东西是它自己的一部分，重新登记、改名都会换掉：步没了就跟着没，不拦也不单问。
 # 它们提到的人和设定仍然算「还在别处用着」
-_PARTS = {"step_changes": "step_id", "step_uses": "step_id"}
+_PARTS = {"step_changes": "step_id", "step_uses": "step_id", "step_lines": "step_id"}
+_LOOSE = {("lines", "end_step_id")}  # 只是指着，不算挂在下面：步没了，这条线就又没完
 
 BODY = "正文"  # 清单里章正文那一项的 column
 CHANGED = "后来又改过"
@@ -163,7 +164,11 @@ def _user_of(conn: sqlite3.Connection, table: str, obj_id: str, mentions: bool) 
         key = row_json([c[1] for c in columns if c[5]])
         itself = f' AND "id" IS NOT {obj_id}' if other == table else ""
         keys = conn.execute(f'PRAGMA foreign_key_list("{other}")').fetchall()
-        links = [f'"{k[3]}" = {obj_id}' for k in keys if k[2] == table and _PARTS.get(other) != k[3]]
+        links = [
+            f'"{k[3]}" = {obj_id}'
+            for k in keys
+            if k[2] == table and _PARTS.get(other) != k[3] and (other, k[3]) not in _LOOSE
+        ]
         lists = [c[1] for c in columns if c[2].upper() == "JSON" and c[1] not in _COPIES]
         texts = [f'"{c}" LIKE \'%{before}{bare}"%\'' for c in lists for before in ('"', ":")]
         for tests, queries in ((links, by_key), (texts, by_mention)):

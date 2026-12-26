@@ -25,12 +25,13 @@ from novel_platform.api import chapter_plans as api_chapter_plans
 from novel_platform.api import chat_sessions as api_chat_sessions
 from novel_platform.api import deduce as api_deduce
 from novel_platform.api import jobs as api_jobs
-from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
 from novel_platform.api import opening as api_opening
 from novel_platform.api import route as api_route
 from novel_platform.api import settings as api_settings
+from novel_platform.api import stages as api_stages
+from novel_platform.api import volumes as api_volumes
 from novel_platform.api import world as api_world
 from novel_platform.api.stream import router_chat
 from novel_platform.config import Settings, load_settings
@@ -144,8 +145,9 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.state.service = service
     app.add_middleware(trace.ActionTrace, root=service.root)
     app.include_router(api_books.router)
+    app.include_router(api_volumes.router)
+    app.include_router(api_stages.router)
     app.include_router(api_lines.router)
-    app.include_router(api_ledger.router)
     app.include_router(api_chat_sessions.router)
     app.include_router(api_world.router)
     app.include_router(api_opening.router)

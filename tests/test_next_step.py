@@ -44,31 +44,13 @@ def test_a_blank_book_points_at_the_world_page_until_there_is_a_setting_a_person
     assert next_step(tmp_path, third)["text"] != "先定下世界观"
 
 
-def test_overview_without_outline_goes_to_current_volume(tmp_path, nid, vol):
-    out = next_step(tmp_path, nid)
-    assert out["text"] == "该立这一卷的卷纲了"
-    assert out["stage"] == "handoff"
-    assert out["primary"] == {"label": "立卷纲", "action": "goto", "target": f"#/n/{nid}/volume/{vol}"}
-
-    last = shelf.create_volume(tmp_path, nid)  # 当前卷是最后一卷：第一卷有卷纲也要看最后一卷
-    volumestore.write_outline(tmp_path, nid, vol, "卷一的卷纲")
-    assert next_step(tmp_path, nid)["primary"]["target"] == f"#/n/{nid}/volume/{last}"
-
-
-def test_overview_outline_with_only_a_title_counts_as_no_outline(tmp_path, nid, vol):
-    volumestore.write_outline(tmp_path, nid, vol, "# 卷纲\n")  # 和总览的"有内容"同一个判断：只有标题行不算
-    assert next_step(tmp_path, nid)["text"] == "该立这一卷的卷纲了"
-
-
 def test_overview_without_cards_goes_to_new_card(tmp_path, nid, vol):
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
     out = next_step(tmp_path, nid)
     assert out["text"] == "新增一张故事卡" and out["stage"] == "handoff"
     assert out["primary"] == {"label": "新增故事卡", "action": "goto", "target": f"#/n/{nid}/card/new?volume={vol}"}
 
 
 def _ready_card(tmp_path, nid, vol):
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 第一张卡\n正文", volume_id=vol)
 
 
@@ -88,7 +70,6 @@ def test_overview_card_without_planned_chapter_goes_to_the_card_page_instead_of_
 
 
 def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, monkeypatch):
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
     for card_id, stamp in ((fake_id("aaa"), "01"), (fake_id("bbb"), "03"), (fake_id("ccc"), "02")):
         monkeypatch.setattr(shelf, "stamp", lambda stamp=stamp: f"2026-01-01T00:00:{stamp}.000000+00:00")
         shelf.add_card(tmp_path, nid, card_id, f"# 卡{card_id}\n正文", volume_id=vol)
@@ -100,10 +81,8 @@ def test_overview_with_cards_continues_latest_modified_card(tmp_path, nid, vol, 
 
 
 def test_overview_only_looks_at_the_current_volume(tmp_path, nid, vol):
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 旧卡\n正文", volume_id=vol)
     last = shelf.create_volume(tmp_path, nid)
-    volumestore.write_outline(tmp_path, nid, last, "卷二纲")
     assert next_step(tmp_path, nid)["primary"]["target"] == f"#/n/{nid}/card/new?volume={last}"
 
 
@@ -136,7 +115,7 @@ def test_overview_with_a_card_outside_any_volume_writes_its_first_chapter_then_c
 def test_overview_follows_whatever_comes_last_in_the_story_a_volume_or_a_loose_card(tmp_path, nid):
     builders.card(tmp_path, nid)
     volume = builders.volume(tmp_path, nid)
-    assert next_step(tmp_path, nid)["primary"]["target"] == f"#/n/{nid}/volume/{volume}"  # 最后是卷：先立卷纲
+    assert next_step(tmp_path, nid)["primary"]["target"] == f"#/n/{nid}/card/new?volume={volume}"
     after = builders.card(tmp_path, nid, body="# 卷后的卡\n正文")
     assert next_step(tmp_path, nid)["primary"]["target"] == card_page(nid, after)
 
@@ -145,12 +124,7 @@ def add_idea(tmp_path, nid, name, volume, pending="new"):
     return builders.card(tmp_path, nid, volume, f"# {name}\n\n## 核心\n\n一个点子", source="ai", pending=pending)
 
 
-def _outlined_volume(tmp_path, nid, vol):
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
-
-
 def test_overview_with_only_a_suggested_card_without_chapters_goes_to_that_card(tmp_path, nid, vol):
-    _outlined_volume(tmp_path, nid, vol)
     idea = add_idea(tmp_path, nid, "初到小镇", vol)
     out = next_step(tmp_path, nid)
     assert out["primary"] == {"label": "去分章", "action": "goto", "target": card_page(nid, idea)}

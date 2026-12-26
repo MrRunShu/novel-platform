@@ -19,7 +19,6 @@ export default {
     const route = useRoute();
     const data = ref(null);
     const error = ref("");
-    const adding = ref(false);
     const path = () => `/novels/${encodeURIComponent(route.params.id)}`;
 
     const beginLoad = latestOnly(); // 换书时慢的旧请求不能盖掉新的
@@ -34,17 +33,9 @@ export default {
       }
     }
 
-    // 新卷的名字到整卷页再起，这里只建
-    async function addVolume() {
-      adding.value = true;
-      try {
-        await api("POST", path() + "/volumes");
-        await load();
-      } catch (e) {
-        error.value = errorText(e);
-      } finally {
-        adding.value = false;
-      }
+    async function addVolume(premise, name) {
+      await api("POST", path() + "/volumes", { premise, name: name.trim() });
+      await load();
     }
 
     // 侧栏换书时本页不会重建，得自己重新拉
@@ -69,7 +60,7 @@ export default {
     const newCardTo = computed(() => newCardRoute(route.params.id));
     const cardTo = (cardId) => cardRoute(route.params.id, cardId);
 
-    return { data, error, adding, load, addVolume, suggestions, shownTitle, isUntitled, rename, newCardTo, cardTo, worldTo: computed(() => worldRoute(route.params.id)), W: WORLD, B: BOOK, LC: LOOSE_CARDS };
+    return { data, error, load, addVolume, suggestions, shownTitle, isUntitled, rename, newCardTo, cardTo, worldTo: computed(() => worldRoute(route.params.id)), W: WORLD, B: BOOK, LC: LOOSE_CARDS };
   },
   template: `
     <div class="page page--tight page--fit">
@@ -88,7 +79,7 @@ export default {
       <template v-if="data">
         <NextStepBanner :items="suggestions" :novel-id="$route.params.id" />
         <div class="ov-row">
-          <VolumeShelf :novel-id="$route.params.id" :volumes="data.volumes" :adding="adding" @add="addVolume" />
+          <VolumeShelf :novel-id="$route.params.id" :volumes="data.volumes" :add="addVolume" />
         </div>
         <div class="aux">
           <router-link class="aux__card reader-entry lit" :to="worldTo">

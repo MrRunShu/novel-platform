@@ -304,11 +304,20 @@ _AUTHOR = {
     ("PUT", ""),
     ("DELETE", ""),
     ("POST", "/volumes"),
-    ("PUT", "/volumes/{volume}"),
-    ("PUT", "/volumes/{volume}/outline"),
-    ("PUT", "/volumes/{volume}/console"),
-    ("DELETE", "/volumes/{volume}"),
-    ("POST", "/volumes/{volume}/demote"),
+    ("PUT", "/volumes/{volume_id}"),
+    ("DELETE", "/volumes/{volume_id}"),
+    ("POST", "/volumes/{volume_id}/plan/answer"),
+    ("POST", "/volumes/{volume_id}/demote"),
+    ("POST", "/cards/{card_id}/promote/answer"),
+    ("POST", "/cards/{card_id}/stages"),
+    ("POST", "/cards/{card_id}/stages/split"),
+    ("POST", "/cards/{card_id}/stages/group"),
+    ("PUT", "/stages/{stage_id}"),
+    ("DELETE", "/stages/{stage_id}"),
+    ("DELETE", "/stages/{stage_id}/draft"),
+    ("POST", "/stages/{stage_id}/confirm"),
+    ("POST", "/stages/{stage_id}/range"),
+    ("POST", "/stages/{stage_id}/merge"),
     ("POST", "/shelf/move"),
     ("POST", "/cards"),
     ("POST", "/cards/{card_id}/promote"),
@@ -333,12 +342,14 @@ _AUTHOR = {
     ("PUT", "/lines/{line_id}"),
     ("DELETE", "/lines/{line_id}"),
     ("POST", "/lines/{line_id}/merge"),
-    ("POST", "/lines/{line_id}/records"),
-    ("PUT", "/records/{record_id}/entries"),
-    ("PUT", "/records/{record_id}/marks"),
-    ("PUT", "/records/{record_id}/span"),
-    ("POST", "/records/{record_id}/spawn"),
-    ("DELETE", "/records/{record_id}"),
+    ("POST", "/lines/{line_id}/end"),
+    ("DELETE", "/lines/{line_id}/end"),
+    ("POST", "/lines/{line_id}/use"),
+    ("POST", "/steps/line"),
+    ("PUT", "/steps/{step_id}/lines"),
+    ("DELETE", "/steps/{step_id}/lines/{line_id}"),
+    ("POST", "/seeds/{seed_id}/close"),
+    ("DELETE", "/seeds/{seed_id}/close"),
     ("POST", "/seeds"),
     ("PUT", "/seeds/{seed_id}"),
     ("DELETE", "/seeds/{seed_id}"),
@@ -378,6 +389,10 @@ _AUTHOR = {
     *(("POST", "/cards/{card_id}/push" + x) for x in ("", "/reroute", "/answer", "/say", "/resume")),
     ("POST", "/issues/{issue_id}/act"),
     ("POST", "/card-ideas"),
+    # 展开梗概、采纳草稿、重推一个阶段、写卷纲、升级，同样各有自己的撤销
+    ("POST", "/cards/{card_id}/stages/expand"),
+    *(("POST", "/stages/{stage_id}/" + x) for x in ("draft/accept", "repush", "lead-in")),
+    ("POST", "/volumes/{volume_id}/plan/resume"),
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
 _CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer")}
@@ -478,8 +493,8 @@ def test_hand_edits_stay_and_are_reported(tmp_path):
     other = builders.volume(tmp_path, b.nid, "另一卷")
     edit = ("edit_content", {"ref": f"outline:{DOC_ID}", "new_text": "AI 改的总纲", "summary": "换了总纲"})
     b.say("改总纲", ai_message("", edit), "好")
-    b.call("PUT", b.url(f"/volumes/{DOC_ID}/outline"), {"body": "手改的总纲"})
-    b.call("PUT", b.url(f"/volumes/{other}/outline"), {"body": "手写的主角"})
+    volumestore.write_outline(tmp_path, b.nid, DOC_ID, "手改的总纲")
+    volumestore.write_outline(tmp_path, b.nid, other, "手写的主角")
     kept = b.rewind()
     assert [(k["table"], k["key"], k["reason"]) for k in kept] == [("volumes", {"id": DOC_ID}, "后来又改过")]
     assert volumestore.read_outline(tmp_path, b.nid, DOC_ID) == "手改的总纲"
@@ -580,7 +595,7 @@ def test_a_line_recreated_by_the_author_blocks_the_restore(tmp_path):
     mine = b.post(b.url("/lines"), {"name": "同名"}).json()["id"]
     kept = b.rewind()
     assert [(k["table"], k["key"]["id"]) for k in kept] == [("lines", proposed)]
-    assert [x["id"] for x in b.call("GET", b.url("/lines")).json() if x["name"] == "同名"] == [mine]
+    assert [x["id"] for x in b.call("GET", b.url("/lines")).json()["lines"] if x["name"] == "同名"] == [mine]
     assert_positions_in_order(b)
 
 

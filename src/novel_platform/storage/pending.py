@@ -5,20 +5,17 @@ from typing import Literal
 
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput
 from novel_platform.storage import abilities, ids, lines, novels, setting_edit
 from novel_platform.storage.models import Line, LineRecord
 
 
-def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None) -> None:
-    """采纳。line_id（移到别的线）只有线上的记录接受，别的收到就报错。"""
+def accept(root: Path, novel_id: str, obj_id: str) -> None:
+    """采纳。"""
     with novels.session(root, novel_id) as s:
         if _on_line(s, obj_id) is None:
-            if line_id is not None:
-                raise InvalidInput(lines.RETARGET_ONLY_RECORDS)
             _settings(s, obj_id).accept(s, obj_id)
             return
-    lines.accept(root, novel_id, obj_id, line_id=line_id)
+    lines.accept(root, novel_id, obj_id)
 
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:

@@ -72,14 +72,11 @@ def parse_ref(ref: str) -> Ref:
 
 
 def _line_text(line: dict) -> str:
-    parts = [line["name"]]
-    if line["role"]:
-        parts.append("作用：" + line["role"])
-    for r in line["records"]:
-        if r["state"] == "":
-            note = lines.node_note(r)
-            parts.append(r["text"] + (f"（{note}）" if note else ""))
-    return "\n\n".join(parts)
+    told = [line["name"], f"最终要到哪里：{line['role']}" if line["role"] else ""]
+    for step in line["steps"]:
+        where = f"第 {step['chapters'][0]} 章" if step["chapters"] else "还没写成章"
+        told.append(f"{where}：" + "；".join(filter(None, (step["event"], step["choice"], step["result"]))))
+    return "\n\n".join(filter(None, [*told, "" if line["open"] else "这条线已经完结"]))
 
 
 # ---- 读 ----

@@ -8,11 +8,12 @@ from collections.abc import Callable
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform.deduce.material import Material, joined, numbered, section, step_text
+from novel_platform.deduce.material import Material, numbered, step_text
 from novel_platform.deduce.replies import Fault, parse
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
 from novel_platform.llm.parsing import extract_json
+from novel_platform.planning.world_text import joined, section
 from novel_platform.storage.route import bare
 
 _BLOCK = "推演审核"

@@ -10,9 +10,13 @@ replies      推演模型的回复是什么形状
 review       审核 agent
 checks       程序能查的十条
 ideas        建卡前的几个点子
+stages       把推好的步归成阶段、起名
+by_stage     照阶段卡开的几次推演：采纳草稿、重推一个阶段、加一件事
+volume_step  推完以后，它让这一卷往前走了哪一步
 """
 
 from novel_platform.deduce.answers import Answer
+from novel_platform.deduce.by_stage import add_lead_in, adopt, repush_stage
 from novel_platform.deduce.ideas import card_ideas
 from novel_platform.deduce.run import (
     KIND,
@@ -28,6 +32,6 @@ from novel_platform.deduce.run import (
 )
 
 __all__ = [
-    "KIND", "Answer", "answer", "card_ideas", "look", "preview", "reroute", "resume", "say", "settle_issue", "solve",
-    "start",
+    "KIND", "Answer", "add_lead_in", "adopt", "answer", "card_ideas", "look", "preview", "repush_stage", "reroute", "resume", "say",
+    "settle_issue", "solve", "start",
 ]  # fmt: skip

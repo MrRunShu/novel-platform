@@ -21,11 +21,11 @@ from novel_platform.deduce.desk import Desk
 from novel_platform.deduce.next_action import Progress, to_approve
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Ask
-from novel_platform.storage import ids, issues, route
+from novel_platform.storage import ids, issues, route, tiers
 from novel_platform.storage.models import Form, Issue, Line
 from novel_platform.storage.route import AI, USER, Route
 
-YES, NO, FIX, LINE, IGNORE = "yes", "no", "fix", "line", "ignore"
+YES, NO, FIX, LINE, RAISE, IGNORE = "yes", "no", "fix", "line", "raise", "ignore"
 OWN, SKIP = "own", "skip"
 _LINE_NAME = 20
 _AGAIN = Option("换一件事", "这些都不要，重新想这一步", NO)
@@ -181,9 +181,12 @@ def _take_issue(desk: Desk, answer: Answer, slot: dict) -> None:
 
 
 def settle_issue(s: Session, novel_id: str, issue_id: str, key: str, note: str = "") -> None:
-    """不重推的两种处理：留作故事线、忽略。"""
+    """不重推的几种处理：留作故事线、照建议给人升档、忽略。"""
     if key == IGNORE:
         issues.ignore(s, issue_id)
+        return
+    if key == RAISE:
+        tiers.raise_tier(s, issue_id)
         return
     line_id = issues.keep_as_line(s, novel_id, issue_id, issues.open_one(s, issue_id).text[:_LINE_NAME])
     if note:

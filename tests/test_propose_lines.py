@@ -181,7 +181,7 @@ def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
     propose(tmp_path, nid, card, [{"name": "甲", "role": "作用甲"}])
     a = line_row(tmp_path, nid, "甲")["id"]
     client = TestClient(create_app(svc))
-    assert client.put(f"/api/novels/{nid}/lines/{a}", json={"role": "改后的作用"}).json() == {"ok": True}
+    assert client.put(f"/api/novels/{nid}/lines/{a}", json={"intro": "改后的作用"}).json()["change_id"]
     assert [i["one_line"] for i in overview.suggestion_feed(tmp_path, nid, vol) if i["kind"] == "lines"] == [
         "改后的作用"
     ]
@@ -283,7 +283,7 @@ def test_a_record_on_several_lines_is_listed_once(tmp_path):
     ch1, *_ = pending_world(tmp_path, nid, card)
     a, b = lines.create_line(tmp_path, nid, "丙", ""), lines.create_line(tmp_path, nid, "丁", "")
     rec = lines.add_record(tmp_path, nid, a["id"], "汇流的原文", card_id=card, chapter_id=ch1, state="pending")
-    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"],), (b["id"],)])
+    lines.set_entries(tmp_path, nid, rec["id"], [(a["id"], None, None, False), (b["id"], None, None, False)])
     items = card_proposals.chapter_pending_items(tmp_path, nid, card, ch1)
     assert [i["id"] for i in items].count(rec["id"]) == 1
     assert card_proposals.pending_proposals(tmp_path, nid, card)["records"] == 3
