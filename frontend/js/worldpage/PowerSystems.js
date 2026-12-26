@@ -1,10 +1,10 @@
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { isKept, peekDraft, refOf } from "../ui/index.js";
 import { useWorld } from "./context.js";
 import DraftForm from "./DraftForm.js";
 import { ASK, NAV, POWER } from "./labels.js";
 import { draftKey, newForm } from "./newForms.js";
-import { MAX_LAYERS, addItem, addLayer, columnOf, itemAt, removeLayer, renameLayer, toggleShared } from "./power.js";
+import { MAX_LAYERS, addItem, addLayer, columnOf, itemAt, opened, removeLayer, renameLayer, toggleShared } from "./power.js";
 import PowerColumn from "./PowerColumn.js";
 import PowerDetail from "./PowerDetail.js";
 import RefText from "./RefText.js";
@@ -29,9 +29,10 @@ export default {
       }
       return out;
     });
+    const shown = computed(() => (system.value ? opened(system.value, path.value) : [])); // 列出来的；真选中的只有 path
     const columns = computed(() => {
       const s = system.value;
-      const column = (_, depth) => ({ depth, items: columnOf(s, path.value, depth), parent: depth ? itemAt(s, path.value.slice(0, depth)) : null });
+      const column = (_, depth) => ({ depth, items: columnOf(s, shown.value, depth), parent: depth ? itemAt(s, shown.value.slice(0, depth)) : null });
       return s ? s.layers.map(column).filter((c) => c.items) : [];
     });
     const full = computed(() => system.value.layers.length >= MAX_LAYERS);
@@ -40,7 +41,7 @@ export default {
       unfold.value = { depth: next.length, from: e.currentTarget.offsetTop + e.currentTarget.offsetHeight / 2 };
       go(system.value.id, next);
     }
-    const share = (depth) => attempt("system", () => actions.saveSystem(toggleShared(system.value, path.value, depth)));
+    const share = (depth) => attempt("system", () => actions.saveSystem(toggleShared(system.value, shown.value, depth)));
     const rename = (depth, name) => actions.saveSystem(renameLayer(system.value, depth, name));
     function dropLayer(depth) {
       const now = system.value;
@@ -51,7 +52,7 @@ export default {
     const homeOf = (type, depth) => (type === "system" ? "" : [system.value.id, type === "layer" ? "" : [depth, ...path.value.slice(0, depth)].join("/")].join("@"));
     const adding = ref(null); // { type: "system" | "layer" | "item", depth }
     function resume() {
-      const options = [{ type: "system" }, ...(system.value ? [{ type: "layer" }, ...columns.value.map((c) => ({ type: "item", depth: c.depth }))] : [])];
+      const options = [{ type: "system" }, ...(system.value ? [{ type: "layer" }, ...columns.value.filter((c) => c.depth <= path.value.length).map((c) => ({ type: "item", depth: c.depth }))] : [])];
       adding.value = readonly.value ? null : options.find(({ type, depth }) => isKept(draftKey(type, homeOf(type, depth)))) || null;
     }
     watch(() => [system.value?.id, path.value.join("/")].join("/"), resume, { immediate: true });
@@ -61,6 +62,12 @@ export default {
       return newForm(type, { book: book.value, system: system.value, path: path.value, depth, home: homeOf(type, depth) });
     });
     const draftName = computed(() => (adding.value?.type === "item" ? peekDraft(spec.value.keep)?.fields.name || "" : null));
+    // 在还没选到的那一列里新建：先选中它上面的，新项才有地方放
+    async function addTo(depth) {
+      if (path.value.length < depth) go(system.value.id, shown.value.slice(0, depth));
+      await nextTick();
+      adding.value = { type: "item", depth };
+    }
     async function save(draft) {
       const { type, depth } = adding.value;
       const { item, body } = spec.value;
@@ -75,7 +82,7 @@ export default {
       }
       flash("", draft.name);
     }
-    return { systems, system, path, columns, full, adding, spec, draftName, unfold, readonly, go, select, share, rename, dropLayer, save, POWER, NAV };
+    return { systems, system, path, shown, columns, full, adding, spec, draftName, unfold, readonly, go, select, share, rename, dropLayer, addTo, save, POWER, NAV };
   },
   template: `
     <div class="wp-ph"><span class="wp-title">{{ NAV.systems }}</span><span class="ui-pm">{{ POWER.meta(systems.length) }}</span><span class="ui-sp"></span>
@@ -91,9 +98,9 @@ export default {
       <template v-if="system">
         <div v-if="system.text && path.length" class="wp-sysd"><RefText :text="system.text" /></div>
         <div class="wp-strip" data-scroll>
-          <PowerColumn v-for="c in columns" :key="system.id + ':' + c.depth" :system="system" :depth="c.depth" :items="c.items" :path="path" :parent="c.parent" :rename="rename"
+          <PowerColumn v-for="c in columns" :key="system.id + ':' + c.depth" :system="system" :depth="c.depth" :items="c.items" :path="path" :shown="shown" :parent="c.parent" :rename="rename"
                        :draft-name="adding && adding.depth === c.depth ? draftName : null" :unfold="unfold.depth === c.depth ? unfold.from : 0"
-                       @select="select" @add="adding = { type: 'item', depth: $event }" @share="share" @remove="dropLayer" />
+                       @select="select" @add="addTo" @share="share" @remove="dropLayer" />
           <div v-if="adding && adding.type === 'layer'" class="wp-col wp-coldraft"><DraftForm :key="spec.keep" :spec="spec" :save="save" @cancel="adding = null" /></div>
           <button v-else-if="!readonly" type="button" class="wp-ghost" :disabled="full" @click="adding = { type: 'layer' }">{{ full ? POWER.full : POWER.addLayer }}</button>
         </div>

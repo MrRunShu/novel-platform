@@ -428,7 +428,7 @@ def test_no_changes_before_the_first_chapter(show):
 def test_power_system_unfolds_and_grows(show):
     s = show("world")
     s.kind("力量体系")
-    assert s(".wp-col").count() == 1
+    assert s(".wp-col").count() == 3 and s(".wp-ci.wp-on").count() == 0  # 没选也看得见下面几层
     s.click(".wp-ci", "引路灯")
     s.click(".wp-ci", "三级 塔灯")
     assert s(".wp-col").count() == 3

@@ -13,7 +13,8 @@ export default {
     system: { type: Object, required: true },
     depth: { type: Number, required: true },
     items: { type: Array, required: true },
-    path: { type: Array, required: true },
+    path: { type: Array, required: true }, // 选中的
+    shown: { type: Array, required: true }, // 这几列是从哪几项展开的
     parent: { type: Object, default: null },
     draftName: { type: String, default: null }, // 正在这一列里新建一项
     unfold: { type: Number, default: 0 }, // 从上一列多高的地方展开；0 = 不放动画
@@ -26,7 +27,7 @@ export default {
     const chained = computed(() => props.items.some((x) => x.before != null));
     const rows = computed(() =>
       props.items.map((item) => {
-        const path = [...props.path.slice(0, props.depth), item.id];
+        const path = [...props.shown.slice(0, props.depth), item.id];
         const people = book.value.onItem(props.system.id, path).map((x) => x.person);
         return { item, path, ref: systemRef(props.system.id, path), people, range: item.range ? `${item.range[0]}–${item.range[1]}${item.unit || ""}` : "" };
       }),

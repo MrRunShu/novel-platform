@@ -21,6 +21,17 @@ export function itemAt(system, path) {
   return (columnOf(system, path, path.length - 1) || []).find((x) => x.id === path[path.length - 1]) || null;
 }
 
+// 还没选到底的，一路接着看第一项：一打开就看得见下面几层写了什么
+export function opened(system, path) {
+  const out = [...path];
+  while (out.length < system.layers.length) {
+    const first = (columnOf(system, out, out.length) || [])[0];
+    if (!first) break;
+    out.push(first.id);
+  }
+  return out;
+}
+
 // 能挑给人用的项，路径都是完整的。共用层要跟着上一层选中的走，所以每个上一层的项各列一次
 export function placesIn(system) {
   const out = [];

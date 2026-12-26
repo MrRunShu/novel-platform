@@ -5,7 +5,7 @@ import { densityOf, hasManyThings, indexWorld, pickGroups, tileOf } from "../../
 import { changeRows, findChapters, tracksOf } from "../../frontend/js/worldpage/changes.js";
 import { PERSON } from "../../frontend/js/worldpage/labels.js";
 import { draftProblem, newForm } from "../../frontend/js/worldpage/newForms.js";
-import { addItem, addLayer, changeItem, columnOf, itemAt, placesIn, removeItem, removeLayer, toggleShared } from "../../frontend/js/worldpage/power.js";
+import { addItem, addLayer, changeItem, columnOf, itemAt, opened, placesIn, removeItem, removeLayer, toggleShared } from "../../frontend/js/worldpage/power.js";
 import { plainText, refToken, splitRefs } from "../../frontend/js/worldpage/refs.js";
 import { normal } from "../ui_gallery_worldvolume/worldData.js";
 
@@ -130,6 +130,13 @@ test("挑引用：资源只列物品，已经挑过的不再列", () => {
   const book = indexWorld(normal().world);
   assert.deepEqual(pickGroups(book, "resource", ["entry:24"]).flatMap((g) => g.options.map((o) => o.name)), ["黄铜哨", "旧航图", "桐油"]);
   assert.ok(pickGroups(book, "text").some((g) => g.people));
+});
+
+test("没选到底时一路接着列第一项；空的那一层停住", () => {
+  const s = system();
+  assert.deepEqual(opened(s, []).slice(0, 1), [s.items[0].id]);
+  assert.deepEqual(opened(s, ["a", "a5"]).slice(0, 2), ["a", "a5"]);
+  assert.deepEqual(opened({ layers: [{ name: "一" }], items: [] }, []), []);
 });
 
 test("新建：缺什么写什么；重名只提醒，同一列里重名才拦", () => {
