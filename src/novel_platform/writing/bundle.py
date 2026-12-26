@@ -14,6 +14,8 @@ from novel_platform.llm.client import load_prompt
 from novel_platform.skills import library, retrieve
 from novel_platform.skills.switches import derived_switches
 from novel_platform.storage import book_style, chapterstore, novels, route, seeds, setting_view, timeline
+from novel_platform.storage import setting_fields as fields
+from novel_platform.writing.check import HARD_LIMIT
 
 # 分段的标题
 _TITLES = {
@@ -79,6 +81,10 @@ class Material:
     def text(self, *keys: str) -> str:
         return "\n\n".join(f"## {x['title']}\n{x['text']}" for x in self.sections(*keys))
 
+    def for_writing(self) -> str:
+        """动笔时给的。技巧不给：想的时候看过，用得上的已经化进打算里了。"""
+        return self.text(*(key for key in _TITLES if key != "skill"))
+
     def snapshot(self) -> dict:
         """存在章上、给页面看的一份：{sections, withheld, is_last, skill_names, derived_switches}。withheld 是到这一章还不该露面的。"""
         return {
@@ -99,13 +105,13 @@ class Material:
             "skill": lambda: library.render(self._skills),
             "settings": lambda: self._settings.text(self._chosen),
             "roster": lambda: "\n".join(
-                _roster_line(x) for x in self._settings.roster() if x["ref"] not in self._chosen
+                _roster_line(x, self._previous) for x in self._settings.roster() if x["ref"] not in self._chosen
             ),
-            "previous": lambda: _whole(previous(*self._book, self._card_id, chapter["id"])),
-            "spec": lambda: self._guide["spec"],
+            "previous": lambda: self._previous,
+            "spec": lambda: f"{self._guide['spec']}，最多不超过 {HARD_LIMIT}。",
             "title": lambda: chapter["title"],
             "story": lambda: chapter["story"].strip(),
-            "end_state": lambda: self._end_state,
+            "end_state": lambda: self.end_state,
             "thought": lambda: self.thought,
             "idea": lambda: self.idea,
         }
@@ -116,9 +122,13 @@ class Material:
         return [*self._needs, *(x["ref"] for x in self.looked)]
 
     @property
-    def _end_state(self) -> str:
+    def end_state(self) -> str:
         """作者改过那段话、还没重对上的，旧的停在哪不作数。"""
         return self.chapter["end_state"].strip() if self.chapter["story_synced"] else ""
+
+    @cached_property
+    def _previous(self) -> str:
+        return _whole(previous(*self._book, self._card_id, self.chapter["id"]))
 
     # ---- 技巧 ----
 
@@ -143,14 +153,16 @@ class Material:
         fields = [
             ("这章有什么戏", "、".join(self._switches)),
             ("章纲", self.chapter["story"]),
-            ("停在", self._end_state),
+            ("停在", self.end_state),
         ]
         tags = novels.get_meta(*self._book)["tags"]
         return retrieve.find(retrieve.make_query("写章", tags=tags, fields=fields))
 
 
-def _roster_line(x: dict) -> str:
-    return f"- {x['name']}（{x['kind']}）" + (f"：{x['line']}" if x["line"] else "")
+def _roster_line(x: dict, before: str) -> str:
+    """before 是上一章：那里在场的人多半还在，标出来，要写到他就去查全文。"""
+    here = "，上一章在场" if x["ref"].startswith(f"{fields.PERSON}:") and x["name"] in before else ""
+    return f"- {x['name']}（{x['kind']}{here}）" + (f"：{x['line']}" if x["line"] else "")
 
 
 def _whole(chapter: dict | None) -> str:

@@ -4,12 +4,13 @@ import json
 
 import builders
 import pytest
-from conftest import NO_PROBLEMS, PLAN_GUIDE, UPDATE, FakeChat, ai_message, write_skill
+from conftest import NO_PROBLEMS, PLAN_GUIDE, UPDATE, FakeChat, ai_message, update_reply, write_skill
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from novel_platform.app import create_app
+from novel_platform.errors import Conflict
 from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
@@ -20,8 +21,10 @@ from novel_platform.storage import (
     chapterstore,
     issues,
     kinds,
+    lines,
     mdsections,
     novels,
+    paragraphs,
     refs,
     route,
     seeds,
@@ -30,7 +33,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import jobs as store
 from novel_platform.writing import polish, write_chapter
-from novel_platform.writing.check import HARD_LIMIT, counted, han_count
+from novel_platform.writing.check import HARD_LIMIT, _hushed, counted, han_count
 
 BODY = "他推开门。\n\n左手接住了刀。\n\n他站在那里，想了很久。"
 CHAPTER = f"# 入席\n\n{BODY}"
@@ -141,6 +144,54 @@ def test_it_stops_after_two_rounds_and_leaves_the_rest_to_the_author(tmp_path):
     assert b.issues() == []  # 重写以后查不出来了，原来那条就了结
 
 
+def _revised(b, *replies) -> str:
+    """改稿这样回，改完是什么样（段落之间用 / 隔开）。"""
+    b.model.sides |= {"chapter_check": [found(flaw()), NO_PROBLEMS], "chapter_revise": list(replies)}
+    b.write()
+    return b.body().replace("\n\n", "/")
+
+
+@pytest.mark.parametrize("said", ["(删掉)", "（删掉）。", "删掉", "［2］（删掉）"])
+def test_a_paragraph_is_dropped_however_the_mark_is_written(tmp_path, said):
+    assert _revised(Book(tmp_path), fixed((2, said))) == "他推开门。/他站在那里，想了很久。"
+
+
+def test_the_number_of_a_paragraph_never_gets_into_the_text(tmp_path):
+    assert _revised(Book(tmp_path), fixed((2, "［2］他换了右手。\n\n[3] 刀很沉。"))).split("/")[1:3] == [
+        "他换了右手。",
+        "刀很沉。",
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "换只手就行。",  # 没有标题
+        fixed((2, "他换了右手。\n说到这里【第 3 段】他走了。")),
+        fixed((1, "（删掉）"), (2, "（删掉）"), (3, "（删掉）")),
+    ],
+)
+def test_an_unusable_revision_is_asked_once_more_and_then_left_alone(tmp_path, bad):
+    b = Book(tmp_path)
+    assert _revised(b, bad, fixed((2, "他换了右手。"))).split("/")[1] == "他换了右手。"
+    b.model.side_calls.clear()
+    b.model.sides |= {"chapter_check": found(flaw()), "chapter_revise": bad}
+    b.write(mode="rewrite", chapter_id=b.ids[0])
+    assert b.body() == BODY and len(b.model.asked("chapter_revise")) == 2
+    assert "改了两次都不能用" in b.rounds()[0]["stuck"][0]["why"] and len(b.issues()) == 1
+
+
+def test_rewriting_the_whole_chapter_for_one_flaw_is_sent_back(tmp_path):
+    b = Book(tmp_path)
+    many = "\n\n".join(["左手接住了刀。", *(f"第{n}句。" for n in range(8))])
+    b.model.sides |= {
+        "chapter_check": [found(flaw()), NO_PROBLEMS],
+        "chapter_revise": [fixed(*((n, f"新的{n}。") for n in range(1, 10))), fixed((1, "他换了右手。"))],
+    }
+    b.write(f"# 入席\n\n{many}", UPDATE)
+    assert b.body() == many.replace("左手接住了刀。", "他换了右手。")
+
+
 def test_what_cannot_be_fixed_without_changing_the_story_goes_straight_to_the_author(tmp_path):
     b = Book(tmp_path, chapter_check=found(flaw()), chapter_revise=fixed(cannot=(1, "他没拿到刀后面就进不了门")))
     b.write()
@@ -230,6 +281,13 @@ def test_the_checker_sees_the_secrets_and_the_reviser_never_does(tmp_path):
     for role in ("chapter_think",):
         assert "放火" not in b.model.asked(role)[0] and "逃犯" not in b.model.asked(role)[0]
     assert "放火" not in b.model.calls[0][1] and "逃犯" not in b.model.calls[0][1]
+
+
+def test_a_secret_named_only_in_the_grounds_hides_the_flaw_too():
+    problem = {"text": "他不会这样说话", "against": "他其实是失踪的二皇子"}
+    told = _hushed(problem, ["失踪的二皇子"], "他推开门。")
+    assert "不会这样说话" not in told["text"] and "二皇子" in told["against"]
+    assert _hushed(problem, ["失踪的二皇子"], "他是失踪的二皇子。") == problem
 
 
 def test_what_the_checker_is_given(tmp_path):
@@ -386,6 +444,49 @@ def test_reading_a_stage_fixes_the_chapter_that_has_the_flaw_as_a_change_of_its_
     assert b.svc.undo_change(b.nid, newest["change_id"])["done"] and b.body(1) == "他又愣了一下。"
 
 
+def _recorded(b, line, *rows):
+    """第二章记下的线记录 [原文]，按先后。"""
+    return [r["text"] for r in lines.read_line(b.root, b.nid, line)["records"]]
+
+
+@pytest.mark.parametrize(("author_agreed", "auto"), [(False, False), (True, False), (False, True)])
+def test_a_chapter_changed_by_a_stage_read_is_updated_again_only_if_its_quotes_are_gone(tmp_path, author_agreed, auto):
+    says = update_reply(线记录=[{"线": "旧怨", "原文": "他又愣了一下。"}])
+    says_now = update_reply(线记录=[{"线": "旧怨", "原文": "他转身就走。"}])
+    read = found(flaw("他又愣了一下", "重复", "两章都这样收尾"))
+    b = _staged(tmp_path, stage_check=[read, NO_PROBLEMS], chapter_revise=fixed((1, "他转身就走。")))
+    line = lines.create_line(tmp_path, b.nid, "旧怨", "作用")["id"]
+    b.write("# x\n\n他愣了一下。", UPDATE, auto=auto)
+    if author_agreed:  # 连读开始以前他就点了头
+        look = polish.polish_stage
+
+        def agreed(*args):
+            [record] = lines.read_line(tmp_path, b.nid, line)["records"]
+            lines.accept(tmp_path, b.nid, record["id"])
+            return look(*args)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(polish, "polish_stage", agreed)
+            b.write("# x\n\n他又愣了一下。\n\n天黑了。", says, says_now)
+    else:
+        b.write("# x\n\n他又愣了一下。\n\n天黑了。", says, says_now, auto=auto)
+    assert b.body(1) == "他转身就走。\n\n天黑了。"
+    assert sorted(_recorded(b, line)) == sorted((["他又愣了一下。"] if author_agreed else []) + ["他转身就走。"])
+    assert [x["quote"] for x in b.issues()] == (["他又愣了一下。"] if author_agreed else [])
+    assert chapterstore.read_card_chapter(*b.at, b.ids[1])["update_error"] == ""
+    assert len(b.model.calls) == 5  # 两章各写一次、更新一次，第二章又更新一次
+
+
+def test_a_stage_read_that_leaves_every_quote_in_place_does_not_update_again(tmp_path):
+    says = update_reply(线记录=[{"线": "旧怨", "原文": "天黑了。"}])
+    read = found(flaw("他又愣了一下", "重复", "两章都这样收尾"))
+    b = _staged(tmp_path, stage_check=[read, NO_PROBLEMS], chapter_revise=fixed((1, "他转身就走。")))
+    lines.create_line(tmp_path, b.nid, "旧怨", "作用")
+    b.write("# x\n\n他愣了一下。", UPDATE)
+    b.write("# x\n\n他又愣了一下。\n\n天黑了。", says)
+    assert b.body(1) == "他转身就走。\n\n天黑了。" and len(b.model.calls) == 4
+
+
 def test_a_long_card_is_read_by_summaries_and_chapters_can_be_opened(tmp_path, monkeypatch):
     from novel_platform.writing import review
 
@@ -442,7 +543,7 @@ class Cut(FakeChat):
     stop: object = None
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs):
-        if messages[0].content == load_prompt(self.role):
+        if messages[0].content.startswith(load_prompt(self.role)):
             self.nth -= 1
             if self.nth == 0:
                 if self.stop:
@@ -592,10 +693,34 @@ def test_an_opinion_may_touch_the_authors_own_paragraph_when_he_names_it(tmp_pat
     assert [x["after"] for x in job["detail"]["result"]["edits"]] == ["刀掉进了河里。"]
 
 
+def test_an_opinion_finds_its_paragraph_after_others_moved_it(tmp_path):
+    b = _written(tmp_path)
+    url = f"/api/novels/{b.nid}/cards/{b.card}/paragraphs"
+    edits = [{"chapter_id": b.ids[0], "index": 0, "before": "他推开门。", "value": "他推开门。\n\n屋里没人。"}]
+    b.client().put(url, json={"edits": edits})
+    edits = [{"chapter_id": b.ids[0], "index": 1, "before": "左手接住了刀。", "value": "刀掉了。"}]
+    assert b.client().put(url, json={"edits": edits}).status_code == 200
+    assert b.body() == "他推开门。\n\n屋里没人。\n\n刀掉了。\n\n他站在那里，想了很久。"
+    with pytest.raises(Conflict):  # 有两段一模一样，说不准是哪一段
+        paragraphs.swap("甲\n\n乙\n\n甲", [{"index": 1, "before": "甲", "after": "丙"}])
+
+
+def test_an_opinion_on_a_chapter_already_too_long_is_still_taken_and_a_failure_says_why(tmp_path):
+    b = _written(tmp_path, rework_check=NO_PROBLEMS)
+    text = "字" * (HARD_LIMIT + 50)
+    edit = {"chapter_id": b.ids[0], "index": 2, "before": "他站在那里，想了很久。", "value": text}
+    b.client().put(f"/api/novels/{b.nid}/cards/{b.card}/paragraphs", json={"edits": [edit]})
+    b.model.sides["chapter_revise"] = fixed((2, "右手接住了刀。"))  # 一样长
+    note = _note(b, 0, 1, "左手接住了刀。", "换成右手")
+    assert [x["after"] for x in _rework(b, note)["detail"]["result"]["edits"]] == ["右手接住了刀。"]
+    b.model.sides["chapter_revise"] = fixed((2, "右手接住了又长又沉的刀。"))
+    result = _rework(b, note)["detail"]["result"]
+    assert result["edits"] == [] and str(HARD_LIMIT) in result["stuck"][0]["why"]
+
+
 def test_a_stale_or_busy_request_is_refused_and_changes_nothing(tmp_path):
     b = _written(tmp_path)
     assert _rework(b, _note(b, 0, 1, "早就改掉的一句")).status_code == 409
-    assert _rework(b, _note(b, 0, 9, "左手接住了刀。")).status_code == 409
     both = [
         {"chapter_id": b.ids[1], "index": 0, "before": "他摸了摸腰间的刀。", "value": "甲"},
         {"chapter_id": b.ids[0], "index": 1, "before": "早就改掉的一句", "value": "乙"},

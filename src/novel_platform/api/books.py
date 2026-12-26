@@ -371,12 +371,9 @@ def promote_card(novel_id: str, card_id: str, svc: Svc, body: VolumeNameIn | Non
 
 
 @router.post(_CARDS + "/{card_id}/seen")
-def mark_seen(novel_id: str, card_id: str, svc: Svc, focus: bool = False):
-    """作者进了这张卡：把现在所有写完的章记为看过，并记下这张卡进过（不存在的卡 404，不记）。
-    focus=true 是进了聚焦页：卡和各章的"✦ AI 刚改"一起清掉。"""
+def mark_seen(novel_id: str, card_id: str, svc: Svc):
+    """作者进了这张卡：把现在所有写完的章记为看过，并记下这张卡进过（不存在的卡 404，不记）。"""
     cardstore.mark_entered(svc.root, novel_id, card_id)
-    if focus:
-        chapterstore.clear_ai_touched(svc.root, novel_id, card_id)
     done = chapterstore.read_card_chapters(svc.root, novel_id, card_id, statuses=(chapterstore.DONE,))
     state.set_seen(svc.root, novel_id, card_id, [c["id"] for c in done])
     return {"ok": True}

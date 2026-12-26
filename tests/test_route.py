@@ -1201,6 +1201,22 @@ def test_which_settings_a_chapter_needs_and_which_it_must_not_mention(story):
     assert (set(found.needs(ch[0])), found.withheld(ch[0])) == ({named, town}, [])
 
 
+def test_what_a_later_card_brings_up_must_not_be_mentioned_before_it(story):
+    first = story.card
+    story.stage(steps=1)
+    [a] = story.ids()
+    chapter = builders.planned_chapter(story.root, story.nid, first)
+    story.do(route.set_chapters, first, {chapter: [a]})
+    later = builders.card(story.root, story.nid)
+    [step] = builders.steps(story.root, story.nid, later, "二")
+    town = _emerged(story, step)
+    following = builders.planned_chapter(story.root, story.nid, later)
+    with story.session() as s:
+        assert route.read(s, first).withheld(chapter) == [town]
+        route.set_chapters(s, later, {following: [step]})
+        assert route.read(s, later).withheld(following) == []
+
+
 @pytest.mark.parametrize(
     "bad",
     [

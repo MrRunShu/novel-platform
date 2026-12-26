@@ -203,7 +203,7 @@ class _Draft:
 
 
 def _stream(desk: Desk, order: Order, draft: _Draft, pace: Pace) -> None:
-    user, splitter = draft.material.text(), _TitleSplitter()
+    user, splitter = draft.material.for_writing(), _TitleSplitter()
     if order.mode == "continue":
         user, splitter = f"{user}\n\n## 接着写\n{_GO_ON}\n\n{order.chapter['body']}", None
 

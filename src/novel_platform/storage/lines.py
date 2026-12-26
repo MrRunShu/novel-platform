@@ -659,7 +659,7 @@ def set_entries(root: Path, novel_id: str, record_id: str, entries: list[tuple])
     if len(set(line_ids)) != len(line_ids):
         raise InvalidInput("同一条记录在同一条线上只能挂一次")
     with novels.session(root, novel_id) as s:
-        _record_row(s, record_id)
+        _record_row(s, record_id).auto = False
         current = {
             e.line_id: (e.relation, e.closes_seed_id, e.closes_line)
             for e in s.scalars(select(LineEntry).where(LineEntry.record_id == record_id))
@@ -818,7 +818,7 @@ def set_span(root: Path, novel_id: str, record_id: str, start, end) -> dict:
         raise InvalidInput(f"一条记录的原文最长 {RECORD_TEXT_MAX} 字，选的范围太长了")
     with novels.session(root, novel_id) as s:
         rec = _record_row(s, record_id)
-        rec.start, rec.end, rec.text = first, last, body[first:last]
+        rec.start, rec.end, rec.text, rec.auto = first, last, body[first:last], False
     return {"start": first, "end": last, "text": body[first:last]}
 
 
@@ -845,8 +845,8 @@ def _retarget(s: Session, rec: LineRecord, line_id: str) -> None:
     s.execute(update(LineEntry).where(LineEntry.record_id == rec.id).values(line_id=line_id))
 
 
-def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None) -> None:
-    """采纳待确认的线或记录：变成正式的。line_id 只对记录有用：采纳时移到别的线。"""
+def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None, by_author: bool = True) -> None:
+    """采纳待确认的线或记录：变成正式的。line_id 只对记录有用：采纳时移到别的线。by_author 为假是程序自己收的。"""
     with novels.session(root, novel_id) as s:
         row = pending_row(s, obj_id, (Line, LineRecord))
         if line_id is not None:
@@ -854,6 +854,8 @@ def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None
                 raise InvalidInput(RETARGET_ONLY_RECORDS)
             _retarget(s, row, line_id)
         row.state = ""
+        if isinstance(row, LineRecord):
+            row.auto = not by_author
         if isinstance(row, Line):
             if row.is_main and s.scalar(
                 select(Line.id).where(Line.is_main.is_(True), Line.state == "", Line.id != row.id).limit(1)

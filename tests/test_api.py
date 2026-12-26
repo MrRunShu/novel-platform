@@ -20,7 +20,6 @@ from novel_platform.storage import (
     shelf,
     state,
 )
-from novel_platform.storage.models import Card, Chapter
 
 CHAPTER_CELLS = (
     "status",
@@ -28,7 +27,6 @@ CHAPTER_CELLS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "ai_touched",
     "update_error",
 )
 
@@ -619,21 +617,6 @@ def test_seen_controls_has_new(tmp_path):
     assert client.get(card_url(client, nid, cid)).json()["has_new"] is False
     chapterstore.add_card_chapter(tmp_path, nid, cid, "四", "正文")
     assert client.get(list_url).json()[0]["has_new"] is True
-
-
-def test_seen_with_focus_clears_ai_touched_of_the_card_and_its_chapters(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    cid, (first, _) = planned_card(client, nid)
-    with novels.session(tmp_path, nid) as s:
-        s.get(Card, cid).ai_touched = True
-        s.get(Chapter, first).ai_touched = True
-    url = card_url(client, nid, cid, tail="/seen")
-    client.post(url)  # 只是进了卡页：标记还在
-    assert client.get(card_url(client, nid, cid)).json()["ai_touched"] is True
-    assert client.post(url, params={"focus": "true"}).json() == {"ok": True}
-    assert client.get(card_url(client, nid, cid)).json()["ai_touched"] is False
-    assert not any(c["ai_touched"] for c in client.get(card_url(client, nid, cid, tail="/chapters")).json())
 
 
 def test_seen_marks_only_finished_chapters_and_a_card_with_no_chapters_is_fine(tmp_path):

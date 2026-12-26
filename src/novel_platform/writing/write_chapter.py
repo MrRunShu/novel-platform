@@ -28,10 +28,10 @@ from novel_platform.stopping import Stopped
 from novel_platform.storage import changelog, changes, chapterstore, refs
 from novel_platform.storage import jobs as store
 from novel_platform.writing import polish, review
-from novel_platform.writing.chapter_update import update_chapter
+from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
 from novel_platform.writing.check import HARD_LIMIT, han_count
 from novel_platform.writing.desk import Desk
-from novel_platform.writing.draft import Order, Pace, write_draft
+from novel_platform.writing.draft import UNFINISHED, Order, Pace, write_draft
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -188,8 +188,25 @@ def _review(desk: Desk, item: dict) -> list[str]:
     desk.job.progress(scope=item["mode"], round=done, chapter_id=None, change_id=None)
     with changes.recording(desk.root, desk.novel_id, who="ai", kind=changes.WRITE, summary=summary, target=target):
         if item["mode"] == polish.STAGE:
-            return polish.polish_stage(desk, item["stage_id"], done)
-        return polish.polish_card(desk, done)
+            notes = polish.polish_stage(desk, item["stage_id"], done)
+        else:
+            notes = polish.polish_card(desk, done)
+        for chapter in review.finished_chapters(*desk.at):
+            if any(
+                x["edits"]
+                for x in chapterstore.read_work(*desk.at, chapter["id"])["rounds"]
+                if x["scope"] == item["mode"]
+            ):
+                _update_again(desk, chapter["id"])
+        return notes
+
+
+def _update_again(desk: Desk, chapter_id: str) -> None:
+    """连读改过的一章，记下的变化引的原文没有了，就照现在的正文重新更新。先标上没做完：断在哪里都补得回来。"""
+    with desk.job.saving():
+        if clear_if_gone(desk, chapter_id):
+            chapterstore.update_chapter(*desk.at, chapter_id, {"update_error": UNFINISHED})
+    after_landing(desk, chapter_id)
 
 
 # ---- 开始、接着来 ----

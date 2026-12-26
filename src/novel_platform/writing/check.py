@@ -6,14 +6,14 @@ wrong 是写错了；不是就是写得不够好。引不出原句的不要：�
 
 import json
 import re
-from functools import cache
+from functools import cache, partial
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.client import PROMPTS_DIR, ask
+from novel_platform.llm.client import PROMPTS_DIR, ask, load_prompt
 from novel_platform.llm.parsing import NonEmptyStr, extract_json, validate
 from novel_platform.storage import paragraphs
 from novel_platform.storage.route_graph import bare
@@ -24,10 +24,9 @@ HARD_LIMIT = 3000  # 一章的汉字数硬上限
 _CUT_TO = 2800
 _HAN = re.compile(r"[㐀-䶿一-鿿]")  # CJK 统一表意文字和扩展 A
 # 模型写的类别：写错了的，和写得不够好的
-_WRONG = ("对不上", "没停对", "接不上", "缺前提")
-_WEAK = ("不像他", "水", "重复", "出戏", "可以更好")
+_WRONG = ("对不上", "没停对", "不像他", "接不上", "缺前提")
+_WEAK = ("水", "重复", "出戏", "可以更好")
 CLICHE, TOO_LONG, TOO_EARLY = "套话", "太长", "露面太早"  # 程序数出来的几类
-_RETRIES = 2
 _SECRET_RUN = 3  # 连着几个字和秘密里的一样，就算说破了
 _HUSHED = "这一句碰到了读者还不该知道的事，或者和它对不上。只写看得见的动作和说出口的话，别下结论。"
 
@@ -112,17 +111,17 @@ def _find(quote: str, bodies: dict[str, str]) -> tuple[str, int] | None:
     return places[-1] if places else None
 
 
-def ask_review(model: BaseChatModel, role: str, user: str, bodies: dict[str, str], tool: BaseTool | None = None):
+def ask_review(
+    model: BaseChatModel, role: str, user: str, bodies: dict[str, str], tool: BaseTool | None = None
+) -> tuple[list[dict], dict]:
     """问一次审核，返回 (问题, 整份回复)。原句引不到的重问一次，还引不到就丢掉那一条。"""
-    first = True
 
-    def parse(reply: str) -> tuple[list[dict], dict]:
-        nonlocal first
-        strict, first = first, False
+    def parse(reply: str, *, strict: bool = True) -> tuple[list[dict], dict]:
         data = extract_json(reply)
         return read_problems(data, bodies, strict=strict), data
 
-    return ask(model, role, user, parse, _RETRIES, block=BLOCK, tool=tool)
+    system = f"{load_prompt(role)}{load_prompt('check_rules')}"
+    return ask(model, role, user, parse, 1, block=BLOCK, system=system, tool=tool, lenient=partial(parse, strict=False))
 
 
 def chapter_problems(
@@ -155,9 +154,10 @@ def chapter_problems(
 
 
 def _hushed(problem: dict, hidden: list[str], seen: str) -> dict:
-    """毛病里带出了写章的人没看过的秘密，就换成一句不说破的；原话留在依据里，给作者看。"""
+    """毛病或它的依据里有写章的人没看过的秘密，就整句换成不说破的：依据碰到了秘密，毛病里多半换个说法也说了。
+    原话留在依据里，给作者看。"""
     secrets, known = {bare(x) for x in hidden if x}, bare(seen)
-    said = bare(problem["text"])
+    said = bare(f"{problem['text']}。{problem['against']}")
     runs = {said[i : i + _SECRET_RUN] for i in range(len(said) - _SECRET_RUN + 1)}
     told = any(run in x for run in runs if run not in known for x in secrets)
     if not told and not any(x in said and x not in known for x in secrets):

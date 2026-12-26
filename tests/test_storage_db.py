@@ -319,7 +319,6 @@ def test_models_have_the_documented_columns():
         "endpoint",
         "pending",
         "entered",
-        "ai_touched",
         "idea",
         "people",
         "attached_lines",
@@ -362,7 +361,6 @@ def test_models_have_the_documented_columns():
         "update_error",
         "bundle",
         "work",
-        "ai_touched",
     ]
 
 
