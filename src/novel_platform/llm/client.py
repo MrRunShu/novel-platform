@@ -147,6 +147,10 @@ def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: 
         raise LLMError(EMPTY_REPLY)
 
 
+_LAST = "\n\n## 你上次的输出\n{reply}"
+_AGAIN = "先找出错在哪里，只改这几处，别的原样照抄，重新输出完整的一份，格式不变。"
+
+
 def ask(
     model: BaseChatModel,
     role: str,
@@ -160,7 +164,7 @@ def ask(
     lenient: Callable[[str], Any] | None = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
-    重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
+    重问时把它上次写的原样还给它，指出哪几处不对，让它只改那几处：不给它看，它只能从头另编一份。原因也记一条日志。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
     tool 是回答之前能用来查资料的一样工具，每查一回就多一次调用。
     lenient 是最后一次回复改用它来读：再问也没有机会了，不合规矩的那几处丢掉，别的照收。
@@ -180,4 +184,4 @@ def ask(
             if attempt == format_retries:
                 raise
             _log.warning("%s 的回复不合格，第 %d 次重问：%s", role, attempt + 1, exc)
-            message = f"{user}\n\n上次输出不合格：{exc}\n请改正后重新输出，格式不变。"
+            message = f"{user}{_LAST.format(reply=reply.strip())}\n\n上次输出不合格：{exc}\n{_AGAIN}"

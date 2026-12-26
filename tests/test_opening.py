@@ -561,6 +561,11 @@ def test_what_cannot_be_read_is_dropped_alone_and_the_rest_is_kept(tmp_path):
         now = sheet.Sheet(s)
     got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big")
     assert len(run.ai.asked("world_rewrite")) == 2, "先请它改一次"
+    first, second = run.ai.asked("world_rewrite")
+    assert "你上次的输出" not in first
+    assert "不知道是谁" in second and "没有编号「e998」" not in first and "只改这几处" in second, (
+        "看得到自己写的，才能只改错的"
+    )
     assert [x["ref"] for x in got["ops"]] == [run.ref("魔王")]
     [ladder] = got["systems"]
     assert (
