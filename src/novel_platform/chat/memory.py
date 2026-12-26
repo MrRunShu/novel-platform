@@ -97,12 +97,23 @@ def retried_message_id(messages: list, text: str) -> Optional[str]:
 
 
 def materials(messages: list) -> dict[str, str]:
-    """随作者的话带过的材料，每一块最近一次的原文 {哪一块: 原文}（每句带了哪几块记在 additional_kwargs["material"]）。"""
+    """随作者的话带过的材料，每一块最近一次的全文 {哪一块: 全文}（每句带了哪几块记在 additional_kwargs["material"]）。"""
     out: dict[str, str] = {}
     for message in messages:
         if isinstance(message, HumanMessage):
             out |= message.additional_kwargs.get("material", {})
     return out
+
+
+def told_whole(messages: list) -> set[str]:
+    """这几句里头一次带就带了整块的材料：不用再靠更早的那份。只带了变的几行的记在 additional_kwargs["changed_only"]。"""
+    first: dict[str, bool] = {}
+    for message in messages:
+        if isinstance(message, HumanMessage):
+            partly = message.additional_kwargs.get("changed_only", ())
+            for key in message.additional_kwargs.get("material", {}):
+                first.setdefault(key, key not in partly)
+    return {key for key, whole in first.items() if whole}
 
 
 def forgotten(message: BaseMessage) -> BaseMessage:
@@ -169,7 +180,7 @@ def history_items(messages: list, records: dict[str, list[dict]], event_names: t
     """页面刷新后要看到的东西，按发生顺序。records 见 transcript.Branch。"""
 
     def after(message_id: str) -> Iterator[dict]:
-        yield from ({"role": "event", **x} for x in records.get(message_id, ()))
+        yield from ({"role": "event", **x} for x in records.get(message_id, ()) if x["event"] != "unclear")
 
     yield from after("")
     for message in messages:

@@ -16,7 +16,7 @@ from novel_platform.api.opening import read_blueprint
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _TEXT_MAX = 2000
-_PACES = {"": "", "light": "轻松", "tense": "紧张"}
+_PACES = {"light": "轻松", "tense": "紧张"}  # 页面的叫法；开推卡上写好的 pace 原样带回来也行
 
 
 class ActIn(BaseModel):
@@ -32,7 +32,7 @@ class ActIn(BaseModel):
     ending: str = Field("", max_length=_TEXT_MAX)
     until: Literal["end", "steps"] = "end"
     steps: int | None = Field(None, ge=1)
-    pace: Literal[tuple(_PACES)] = ""
+    pace: Literal[("", *_PACES, *_PACES.values())] = ""
     mode: Literal["ask", "auto"] = "ask"
 
 
@@ -50,7 +50,7 @@ def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
         **body.model_dump(include={"key", "text", "reason", "picks", "mode"}),
         opening=body.origin,
         endpoint=body.ending,
-        pace=_PACES[body.pace],
+        pace=_PACES.get(body.pace, body.pace),
         steps=body.steps if body.until == "steps" else None,
     )
     return inbox.act(svc, novel_id, item_id, reply)

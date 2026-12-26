@@ -26,9 +26,8 @@ this_copy.check()
 from fake_models import FakeModels
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
-from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from novel_platform.chat import compress, memory
+from novel_platform.chat import compress, loop, memory
 from novel_platform.chat.page import WORLD, Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.chat.work_tools import ToolContext
@@ -186,7 +185,7 @@ def render(message: BaseMessage) -> str:
 
 def tool_specs(tools: list[BaseTool]) -> list[dict]:
     """和 ChatGoogleGenerativeAI.bind_tools 同一个转换：每个工具的名字、说明、参数 JSON schema。"""
-    return [convert_to_openai_tool(t)["function"] for t in tools]
+    return [x["function"] for x in loop.defined(tools)]
 
 
 def block(name: str, text: str) -> str:

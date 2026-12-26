@@ -629,7 +629,7 @@ def test_chat_directory_lists_confirmed_lines_and_settings(svc, nid, world):
     done_line = lines.create_line(svc.root, nid, "收了的线", "了结作用")
     _record(svc, nid, done_line, world[CA][0], "收了", closes_line=True)
     lines.create_line(svc.root, nid, "候选线", "待批准", state=lines.PENDING)
-    prompt = "\n".join(page.material(svc, nid, page.Page(page.LINES)).values())
+    prompt = "\n".join(page.material(svc, nid, page.Page(page.LINES), []).values())
     assert f"- 没完的线（line:{open_line['id']}）：要到哪里；没完" in prompt
     assert "收了的线" in prompt and "了结作用；已收" in prompt
     assert f"- 罗兰（person:{PER}，人物）：一个做买卖的商人。" in prompt

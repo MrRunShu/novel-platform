@@ -33,24 +33,23 @@ def tidy_no(
     model: BaseChatModel,
     passage: str = "",
     *,
-    told: str = "",
     session_id: str,
     turn_id: str,
 ) -> dict | None:
     """整理刚记下的那条「不要」。passage 是他嫌的那一段文字；session_id、turn_id 是他说这话的那一句，退回它时规则一起退；model 取 Task.AFTER 的。
-    返回两种之一：{id, rule, why, edge}，告诉作者「我记成：……」；{id, question}，找不出是哪一处，拿它问作者一句，
-    他答了再调一次、放在 told 里。不用整理（「不要恐怖片」照原话就行，以前也没说过同一件事）、那句话已经退回了，是 None。
+    返回两种之一：{id, rule, why, edge}，告诉作者「我记成：……」；{id, question}，找不出是哪一处，可以这样问他，
+    他说清了是新的一条「不要」，和这条合成一条。不用整理（「不要恐怖片」照原话就行，以前也没说过同一件事）、那句话已经退回了，是 None。
     要等模型，适合放在后台。"""
     with novels.session(root, novel_id) as s:
         note = s.get(AuthorNote, note_id)
         earlier = {f"n{i}": n for i, n in enumerate(_before(s, note), 1)} if note else {}
     if note is None or (note.state == author_notes.ON and not earlier):
         return None
-    source = "\n".join([passage, note.words, told, *(n.words for n in earlier.values())])
+    source = "\n".join([passage, note.words, *(n.words for n in earlier.values())])
     result = ask(
         model,
         "tidy_no",
-        _input(note, earlier, passage, told),
+        _input(note, earlier, passage),
         lambda reply: _parse(reply, note, earlier, source),
         format_retries=1,
         block="整理不要",
@@ -91,7 +90,7 @@ def _parse(reply: str, note: AuthorNote, earlier: dict[str, AuthorNote], source:
     return result
 
 
-def _input(note: AuthorNote, earlier: dict[str, AuthorNote], passage: str, told: str) -> str:
+def _input(note: AuthorNote, earlier: dict[str, AuthorNote], passage: str) -> str:
     before = "\n".join(
         f"- {key}：{n.words}" + (f"（已整理成：{n.rule}；边界：{n.edge}）" if n.rule else "")
         for key, n in earlier.items()
@@ -101,6 +100,4 @@ def _input(note: AuthorNote, earlier: dict[str, AuthorNote], passage: str, told:
         ("他嫌的那一段", passage or "没有指明"),
         ("他以前说过的「不要」", before or "没有"),
     ]
-    if told:
-        parts.append(("问过他是哪一处，他说", told))
     return "\n\n".join(f"## {title}\n{text}" for title, text in parts)

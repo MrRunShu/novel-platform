@@ -84,18 +84,18 @@ def test_find_cuts_a_long_query_to_query_chars(lib, fake_embedder):
 # ---- 失败不拖垮写作 ----
 
 
-def test_empty_library_returns_nothing_and_with_skills_leaves_the_text_alone(tmp_path, monkeypatch, caplog):
+def test_empty_library_returns_nothing(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("SKILLS_DIR", str(tmp_path))
     with caplog.at_level(logging.WARNING):
         assert retrieve.find("灯塔") == []
-    assert retrieve.with_skills("任务文字", query="灯塔") == "任务文字"
+    assert retrieve.skills_text("灯塔") == ""
     assert retrieve.skills_text("灯塔") == ""
 
 
 def test_a_missing_library_directory_returns_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("SKILLS_DIR", str(tmp_path / "不存在"))
     assert retrieve.find("灯塔") == []
-    assert retrieve.with_skills("任务文字", query="灯塔") == "任务文字"
+    assert retrieve.skills_text("灯塔") == ""
 
 
 def test_no_embedder_returns_nothing_with_a_warning(lib, caplog):
@@ -103,7 +103,7 @@ def test_no_embedder_returns_nothing_with_a_warning(lib, caplog):
     with caplog.at_level(logging.WARNING):
         assert retrieve.find("灯塔") == []
     assert [r for r in caplog.records if r.levelno == logging.WARNING and "不加技巧" in r.getMessage()]
-    assert retrieve.with_skills("任务文字", query="灯塔") == "任务文字"
+    assert retrieve.skills_text("灯塔") == ""
 
 
 def test_an_embedder_that_raises_returns_nothing_with_a_warning(lib, fake_embedder, caplog):
@@ -111,7 +111,7 @@ def test_an_embedder_that_raises_returns_nothing_with_a_warning(lib, fake_embedd
     with caplog.at_level(logging.WARNING):
         assert retrieve.find("灯塔") == []
     assert [r for r in caplog.records if r.levelno == logging.WARNING and "不加技巧" in r.getMessage()]
-    assert retrieve.with_skills("任务文字", query="灯塔") == "任务文字"
+    assert retrieve.skills_text("灯塔") == ""
 
 
 def test_after_a_failure_five_finds_call_the_embedder_once_and_after_the_wait_it_calls_again(
@@ -158,7 +158,7 @@ def test_malformed_vectors_from_the_embedder_return_nothing_and_no_bad_matrix_is
     with caplog.at_level(logging.WARNING):
         assert retrieve.find("灯塔") == []
     assert [r for r in caplog.records if r.levelno == logging.WARNING and "不加技巧" in r.getMessage()]
-    assert retrieve.with_skills("任务文字", query="灯塔") == "任务文字"
+    assert retrieve.skills_text("灯塔") == ""
     if (lib / index.CACHE_NAME).exists():  # 只有「文档向量自己没问题」的才会被缓存
         with np.load(lib / index.CACHE_NAME, allow_pickle=False) as saved:
             assert saved["vectors"].ndim == 2 and saved["vectors"].shape[0] == len(TOPICS)
@@ -203,12 +203,6 @@ def test_skills_text_is_the_rendered_full_text_of_the_found_files(lib):
     text = retrieve.skills_text("守灯塔的人")
     assert text == library.render(found)
     assert text.startswith("### ") and "#### 主旨" in text
-
-
-def test_with_skills_puts_the_skills_before_the_task_text(lib):
-    got = retrieve.with_skills("任务文字在最后", query="守灯塔的人")
-    assert got.startswith("## 可用的写作技巧\n### ")
-    assert got.endswith("\n\n任务文字在最后")
 
 
 # ---- make_query ----

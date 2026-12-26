@@ -16,6 +16,7 @@ from novel_platform.asking.form import (
     offer,
     open_form,
     recall,
+    reopen,
     said,
     unfinished,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "offer",
     "open_form",
     "recall",
+    "reopen",
     "said",
     "unfinished",
 ]

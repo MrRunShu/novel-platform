@@ -64,10 +64,3 @@ def find(query: str) -> list[library.Skill]:
 def skills_text(query: str) -> str:
     """find 的结果拼成给模型看的文本；没找到是空串。"""
     return library.render(find(query))
-
-
-def with_skills(text: str, *, query: str) -> str:
-    """找到了就返回「## 可用的写作技巧」一节加 text，没找到原样返回 text。
-    技巧在前、会变的任务文字在后：和之前一致，前面不变的部分模型服务才缓存得上。"""
-    found = skills_text(query)
-    return f"## 可用的写作技巧\n{found}\n\n{text}" if found else text

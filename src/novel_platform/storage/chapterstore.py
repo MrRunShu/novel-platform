@@ -363,18 +363,6 @@ def chapter_index(root: Path, novel_id: str, card_id: str) -> list[dict]:
     return [{"id": r["id"], "status": r["status"]} for r in _present(novels.files(root, novel_id), rows)]
 
 
-def done_summaries(root: Path, novel_id: str, card_id: str) -> list[str]:
-    """这张卡里写完的章的摘要，按先后，空摘要的章跳过；只读库里的记录，不读章正文文件（各卡"前面概要"对每张卡都要取）。"""
-    with novels.session(root, novel_id) as s:
-        cardstore.card_row(s, card_id)
-        rows = _chapter_rows(s, card_id)
-    return [
-        r["summary"]
-        for r in _present(novels.files(root, novel_id), rows)
-        if r["status"] == DONE and r["summary"].strip()
-    ]
-
-
 def read_card_chapters(
     root: Path,
     novel_id: str,

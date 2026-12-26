@@ -1,14 +1,14 @@
-"""聊天里给卡提线（propose_lines）：校验、一个事务、聊天建议卡（feed）、采纳拒绝，
+"""聊天里加一条故事线、采纳拒绝，
 以及待确认明细（proposals.pending_items）和章页的 /proposals 与清理、条数共用同一个选取口径。"""
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, chat_send, chat_tools
+from conftest import PLAN_GUIDE, FakeChat, chat_tools
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import NotFound
 from novel_platform.service import Service
 from novel_platform.storage import card_proposals, cardstore, chapterstore, db, lines, novels, proposals
 from novel_platform.storage import setting_fields as fields
@@ -28,120 +28,28 @@ def attached(tmp_path, nid, card):
         return list(s.get(Card, card).attached_lines)
 
 
-def propose(tmp_path, nid, card, new_lines=(), attach=()):
-    return card_proposals.propose_lines(tmp_path, nid, card, list(new_lines), list(attach))
+def propose(tmp_path, nid, card, name, role):
+    """一条等他点头、挂在这张卡上的新线。"""
+    line = lines.create_line(tmp_path, nid, name, role, state="pending")
+    cardstore.set_card_console(tmp_path, nid, card, {"attached_lines": [line["id"]]})
 
 
 def line_row(tmp_path, nid, name):
     return next(x for x in lines.list_lines(tmp_path, nid) if x["name"] == name)
 
 
-# ---- 存储：propose_lines ----
+# ---- 聊天里加一条线 ----
 
 
-def test_new_lines_become_pending_lines_attached_to_the_card(tmp_path):
-    _, nid, _, card, _ = book(tmp_path)
-    done = propose(tmp_path, nid, card, [{"name": "红祭司", "role": "查清仪式"}])
-    assert done == {
-        "created": ["红祭司"],
-        "attached": ["红祭司"],
-        "kept": [],
-    }
+def test_a_line_asked_for_in_chat_waits_for_his_nod(tmp_path):
+    svc, nid, *_ = book(tmp_path)
+    save = chat_tools(svc, nid, "lines")["save_setting"].func
+    text, [proposed] = save(target="故事线", cells={"name": "红祭司", "role": "查清仪式"}, summary="加一条线")
+    assert proposed["event"] == "proposed" and "点头才算数" in text
     row = line_row(tmp_path, nid, "红祭司")
     assert (row["state"], row["role"]) == ("pending", "查清仪式")
-    assert attached(tmp_path, nid, card) == [row["id"]]
-
-
-def test_attach_resolves_names_and_refs_and_keeps_lines_already_attached(tmp_path):
-    _, nid, _, card, _ = book(tmp_path)
-    a = lines.create_line(tmp_path, nid, "甲线", "作用")
-    b = lines.create_line(tmp_path, nid, "乙线", "作用")
-    propose(tmp_path, nid, card, attach=["甲线"])
-    done = propose(tmp_path, nid, card, attach=["甲线", f"line:{b['id']}"])
-    assert done["kept"] == ["甲线"]  # 已挂着：不重复挂
-    assert done["attached"] == ["乙线"]
-    assert attached(tmp_path, nid, card) == [a["id"], b["id"]]
-
-
-def test_attach_takes_plain_names_and_stores_ids(tmp_path):
-    _, nid, _, card, _ = book(tmp_path)
-    main = lines.create_line(tmp_path, nid, "主线", "作用")
-    other = lines.create_line(tmp_path, nid, "另一条线", "作用")
-    done = propose(tmp_path, nid, card, attach=["主线", f"line:{other['id']}"])
-    assert done["attached"] == ["主线", "另一条线"]
-    assert cardstore.read_card(tmp_path, nid, card)["attached_lines"] == [main["id"], other["id"]]
-    with pytest.raises(InvalidInput):
-        propose(tmp_path, nid, card, attach=[{"line": "主线", "kind": "伏笔"}])
-
-
-@pytest.mark.parametrize(
-    ("new_lines", "attach", "message"),
-    [
-        ([{"name": "", "role": "x"}], [], "线名不能为空"),
-        ([{"name": "已有线", "role": "x"}], [], "已有一条叫「已有线」"),  # 重名：已确认的
-        ([{"name": "候选线", "role": "x"}], [], "已有一条叫「候选线」"),  # 重名：待确认的也算
-        ([{"name": "新线", "role": "x"}, {"name": "新线", "role": "y"}], [], "已有一条叫「新线」"),  # 同一次调用里重名
-        ([], ["不存在"], "没有已确认的线「不存在」"),
-        ([], ["候选线"], "没有已确认的线「候选线」"),  # 待确认的线不能 attach
-        ([], [{"line": "已有线"}], "attach 的每一项"),
-        ([{"name": "x" * 61, "role": ""}], [], "线名"),
-    ],
-)
-def test_bad_proposals_are_refused_and_change_nothing(tmp_path, new_lines, attach, message):
-    _, nid, _, card, _ = book(tmp_path)
-    lines.create_line(tmp_path, nid, "已有线", "作用")
-    lines.create_line(tmp_path, nid, "候选线", "作用", state="pending")
-    before = lines.list_lines(tmp_path, nid)
-    with pytest.raises(InvalidInput, match=message):
-        # 前一条合格、后一条不合格：整个调用都不能留下痕迹
-        propose(tmp_path, nid, card, [{"name": "先建的", "role": "x"}, *new_lines], attach)
-    assert lines.list_lines(tmp_path, nid) == before and attached(tmp_path, nid, card) == []
-
-
-def test_an_empty_proposal_is_refused(tmp_path):
-    _, nid, _, card, _ = book(tmp_path)
-    with pytest.raises(InvalidInput, match="至少要给一条"):
-        propose(tmp_path, nid, card)
-
-
-def test_propose_needs_the_card_to_be_in_that_volume(tmp_path):
-    _, nid, _, _, _ = book(tmp_path)
-    with pytest.raises(NotFound):
-        propose(tmp_path, nid, cardstore.new_card_id(tmp_path, nid), [{"name": "新线", "role": ""}])
-
-
-# ---- 聊天工具 ----
-
-
-def test_the_tool_reports_what_was_done(tmp_path):
-    svc, nid, _, card, _ = book(tmp_path)
-    lines.create_line(tmp_path, nid, "旧线", "作用")
-    tool = chat_tools(svc, nid, f"card:{card}")["propose_lines"]
-    text, events = tool.func(new_lines=[{"name": "红祭司", "role": "查清仪式"}], attach=["旧线"])
-    assert "待作者确认的）：红祭司" in text and "已挂到这张卡：红祭司、旧线" in text
-    assert events[0]["event"] == "proposed"
-    again, _ = tool.func(attach=["旧线"])
-    assert "本来就挂在这张卡上：旧线" in again
-    bad, events = tool.func(new_lines=[{"name": "红祭司", "role": ""}])
-    assert bad.startswith("失败，库里什么都没改：没提成：") and events == []
-
-
-def test_the_tool_works_from_any_page_once_the_card_is_named(tmp_path):
-    svc, nid, _, card, _ = book(tmp_path)
-    tool = chat_tools(svc, nid, "lines")["propose_lines"]
-    assert "要写明是哪张故事卡" in tool.func(new_lines=[{"name": "红祭司", "role": ""}])[0]
-    tool.func(new_lines=[{"name": "红祭司", "role": ""}], card=f"card:{card}")
-    assert attached(tmp_path, nid, card) == [line_row(tmp_path, nid, "红祭司")["id"]]
-
-
-def test_a_fake_model_can_drive_the_tool_through_a_real_chat(tmp_path):
-    call = ("propose_lines", {"new_lines": [{"name": "红祭司", "role": "查清仪式"}]})
-    model = FakeToolChat(script=[ai_message("", call), ai_message("提了一条线。")])
-    svc, nid, _, card, _ = book(tmp_path, model=model)
-    events = list(chat_send(svc, nid, f"card:{card}", "这一章要引入红祭司这条线"))
-    assert "proposed" in [e["event"] for e in events]
-    assert line_row(tmp_path, nid, "红祭司")["state"] == "pending"
-    assert attached(tmp_path, nid, card) == [line_row(tmp_path, nid, "红祭司")["id"]]
+    again, events = save(target="故事线", cells={"name": "红祭司"}, summary="又一条")
+    assert again.startswith("失败，库里什么都没改") and events == []
 
 
 # ---- 采纳、拒绝 ----
@@ -149,7 +57,7 @@ def test_a_fake_model_can_drive_the_tool_through_a_real_chat(tmp_path):
 
 def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
     svc, nid, vol, card, _ = book(tmp_path)
-    propose(tmp_path, nid, card, [{"name": "甲", "role": "作用甲"}])
+    propose(tmp_path, nid, card, "甲", "作用甲")
     a = line_row(tmp_path, nid, "甲")["id"]
     client = TestClient(create_app(svc))
     assert client.put(f"/api/novels/{nid}/lines/{a}", json={"role": "改后的作用"}).json() == {"ok": True}
@@ -162,7 +70,7 @@ def test_a_pending_lines_role_can_be_edited_before_adopting(tmp_path):
 
 def test_card_detail_tells_attached_pending_lines_from_unattached_candidates_and_reject_unattaches(tmp_path):
     svc, nid, _, card, _ = book(tmp_path)
-    propose(tmp_path, nid, card, [{"name": "甲", "role": "作用甲"}])
+    propose(tmp_path, nid, card, "甲", "作用甲")
     cand = lines.create_line(tmp_path, nid, "写完后提的", "作用", state="pending")
     lines.add_record(tmp_path, nid, cand["id"], "正文里的一句", card_id=card, state="pending")
     client = TestClient(create_app(svc))

@@ -181,16 +181,47 @@ def test_only_an_explicit_change_replaces_what_the_author_said(tmp_path):
 # ---- 下一步 ----
 
 
-def test_wandering_is_caught_then_asked_another_way(tmp_path):
-    """B16 前半"""
+def test_wandering_never_counts_as_being_asked(tmp_path):
+    """B16 前半：聊别的、反问、没听懂都接住，问题就摆在那里；聊多久都不换个问法催，也不替他填。"""
     talk = Talk(tmp_path, START)
-    first = talk.turn["question"]["title"]
-    turn = talk.say("沈知秋早点出场", part("idea", "沈知秋早点出场"))
-    assert turn["move"] == "ask"
-    assert turn["question"]["title"] == START.again != first
-    text = asking.brief(turn)
-    assert text.index("沈知秋早点出场") < text.index(START.again)
-    assert "正题" not in text
+    before = talk.turn["question"]
+    for n, kind in enumerate(["idea", "off", "ask", "want", "theme", "no"] * 3):
+        turn = talk.say(f"别的事情{n}", part(kind, f"别的事情{n}"))
+        assert (turn["move"], turn["question"]) == ("wait", before)
+    assert talk.slot("start")["by"] == ""
+    assert "这一轮不催" in asking.brief(turn) and "正题" not in asking.brief(turn)
+
+
+def test_when_he_says_he_never_let_ai_decide_it_is_emptied_and_only_asked_from_then_on(tmp_path):
+    talk = Talk(tmp_path, START, END)
+    talk.say("随便"), talk.offer(start=ABC), talk.say("随便")
+    assert talk.slot("start")["by"] == "ai"
+    turn = talk.say("我没说要定这个啊，先放着", part("his", "我没说要定这个啊，先放着"))  # 没写是哪一格，就是 AI 刚定的
+    assert talk.slot("start")["by"] == "" and talk.notes("keep") == []
+    assert (turn["move"], turn["question"]["slot"], len(turn["question"]["options"])) == ("ask", "start", 3)
+    assert "已经清空" in asking.brief(turn)
+    for n in range(4):
+        talk.say(f"和新娘有关{n}", part("answer", f"和新娘有关{n}", slot="start", enough=False))
+        talk.offer(start=[Option(f"候选{n}")])
+    assert (talk.turn["move"], talk.slot("start")["by"]) == ("ask", "")
+    talk.say("后面都你来")  # 他改口了才算
+    assert talk.slot("start")["by"] == "ai"
+
+
+def test_disliking_what_ai_filled_in_an_earlier_form_asks_it_again(tmp_path):
+    talk = Talk(tmp_path, START)
+    talk.say("随便"), talk.offer(start=ABC), talk.say("随便")
+    first = talk.turn["form_id"]
+    with talk.session() as s:
+        later = asking.open_form(s, "主角", "写主角", [END])["form_id"]
+    model = FakeChat(responses=[parts(part("his", "别替我定开头", slot="start"))])
+    turn = asking.said(tmp_path, talk.nid, later, "别替我定开头", model, earlier=[first])
+    [revised] = turn["heard"]["revised"]
+    assert (revised["kind"], revised["title"]) == ("his", START.title) and turn["heard"]["notes"] == []
+    with talk.session() as s:
+        asking.reopen(s, first, "start", refused=False)
+        now = asking.look(s, first)
+    assert now["slots"][0]["by"] == "" and now["question"]["slot"] == "start"
 
 
 def test_whatever_twice_ends_with_an_ai_answer(tmp_path):
@@ -215,26 +246,8 @@ def test_refused_options_never_come_back(tmp_path):
     turn = talk.say("都不要")
     assert turn["need"][0]["refused"] == [o.text for o in ABC]
     talk.offer(start=[ABC[0], Option("去参加自己的葬礼")])
-    assert (talk.turn["move"], talk.slot("start")["value"]) == ("done", "去参加自己的葬礼")
-    assert talk.slot("start")["by"] == "ai"
-
-
-def test_no_slot_is_asked_more_than_three_times(tmp_path):
-    """问两次加给一次候选。作者每次都说别的，也能走完。"""
-    talk = Talk(tmp_path, START, END, WATCH)
-    asked = {START.key: 1}
-    for n in range(20):
-        if talk.turn["move"] == "done":
-            break
-        if talk.turn["move"] == "suggest":
-            talk.offer(**{x["key"]: ABC for x in talk.turn["need"]})
-        else:
-            talk.say(f"别的想法{n}", part("idea", f"别的想法{n}"))
-        if talk.turn["move"] == "ask":
-            key = talk.turn["question"]["slot"]
-            asked[key] = asked.get(key, 0) + 1
-    assert talk.turn["move"] == "done"
-    assert asked == {"start": 3, "end": 3, "watch": 3}
+    assert [o["text"] for o in talk.turn["question"]["options"]] == ["去参加自己的葬礼"]
+    assert talk.slot("start")["by"] == "", "新想的他还没看过，不替他定"
 
 
 def test_halves_are_handed_over_to_be_completed_by_ai(tmp_path):
@@ -319,7 +332,8 @@ def test_he_can_change_an_answer_in_an_earlier_form(tmp_path):
     text = "开头改成新郎上船"
     earlier = [first.turn["form_id"]]
     turn = asking.said(tmp_path, first.nid, now["form_id"], text, FakeChat(responses=[change]), earlier=earlier)
-    assert turn["heard"]["revised"] == [{"slot": "start", "value": "新郎上了船", "words": text, "choice": ""}]
+    told = {"kind": "change", "slot": "start", "title": START.title, "value": "新郎上了船", "words": text, "choice": ""}
+    assert turn["heard"]["revised"] == [told]
     assert (turn["question"]["slot"], turn["heard"]["notes"]) == ("end", [])
     with first.session() as s:
         asking.change(s, earlier[0], "start", value="新郎上了船", words=text)
@@ -392,7 +406,7 @@ def test_flood_of_ideas_is_listened_to(tmp_path):
     talk = Talk(tmp_path, START)
     turn = talk.say("想法甲甲，想法乙乙，想法丙丙", *(part("idea", f"想法{c}{c}") for c in "甲乙丙"))
     assert (turn["move"], turn["question"]["title"]) == ("listen", START.title)
-    assert talk.say("想法丁丁", part("idea", "想法丁丁"))["question"]["title"] == START.again  # 听的那轮不计次
+    assert talk.say("想法丁丁", part("idea", "想法丁丁"))["move"] == "wait"
 
 
 def test_other_work_leaves_the_question_standing(tmp_path):
@@ -576,10 +590,9 @@ def test_when_nobody_can_tell_what_bothered_him_he_is_asked(tmp_path):
     result, _ = complain(tmp_path, nid, "太水了", {"question": "是心思反复写，还是没推进事？"}, passage="")
     assert result["question"] == "是心思反复写，还是没推进事？" and "rule" not in result
     assert nos(tmp_path, nid) == [("太水了", "raw")], "还没问清，先不当规则用"
-    model = FakeChat(responses=[json.dumps({**RULE, "where": "心思反复写"}, ensure_ascii=False)])
-    told = {"told": "心思反复写", "session_id": "s1", "turn_id": "t10"}
-    assert tidy_no(tmp_path, nid, result["id"], model, **told)["rule"] == RULE["rule"]
-    assert "心思反复写" in model.calls[0][1]
+    clear = {**RULE, "where": "心思反复写", "same": ["n1"]}  # 他说清了，是新的一条，和上一条合成一条
+    result, _ = complain(tmp_path, nid, "心思反复写", clear, passage="")
+    assert result["rule"] == RULE["rule"] and nos(tmp_path, nid) == [(RULE["rule"], "on")]
 
 
 def test_a_concrete_no_stands_as_he_said_it(tmp_path):

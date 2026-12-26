@@ -97,7 +97,7 @@ def said(
         ask_id = _ask_id(form)
         before = [slot for i in earlier for slot in _get(s, i).slots]
     parts = read(form, text, model, last_reply, before)
-    revised = [p for p in parts or [] if p.slot in {x.key for x in before}]
+    revised = [p for p in parts or [] if p.sure and p.slot in {x.key for x in before}]
     with novels.session(root, novel_id) as s:
         form = _running(s, form_id)
         if parts is None:
@@ -110,7 +110,9 @@ def said(
         moved_on = _ask_id(form) != ask_id
         stay = "wait" if parts is None or moved_on else ledger.instead_of_asking(form, heard)
         turn = _advance(s, form, heard, stay)
-        turn["heard"]["revised"] = [p.model_dump(include={"slot", "value", "words", "choice"}) for p in revised]
+        titles = {x.key: x.title for x in before}
+        shown = {"kind", "slot", "value", "words", "choice"}
+        turn["heard"]["revised"] = [{**p.model_dump(include=shown), "title": titles[p.slot]} for p in revised]
         return turn
 
 
@@ -134,6 +136,13 @@ def change(s: Session, form_id: str, key: str, *, value: str, words: str, choice
         raise InvalidInput("没有这个选项")
     part = Part(kind="change", slot=key, words=words, value=value or options.get(choice, ""), choice=choice, sure=True)
     _advance(s, form, ledger.apply(form, "", [part]))
+
+
+def reopen(s: Session, form_id: str, key: str, *, refused: bool) -> None:
+    """以前定过的一格清空重新问，那张表单可以已经问完。refused 是他嫌定的那个不好；不是就只是不要 AI 替他定。"""
+    form = _get(s, form_id)
+    (ledger.refuse if refused else ledger.give_back)(_slot(form, key))
+    _advance(s, form)
 
 
 def _slot(form: Form, key: str) -> FormSlot:
@@ -202,6 +211,8 @@ def adjust(s: Session, form_id: str, *, paused: bool | None = None, mode: str | 
         form.paused = paused
     if mode is not None:
         _check_mode(mode)
+        if mode == "auto":
+            ledger.hand_over(form)
         form.mode = mode
     if form.paused:
         return _as_it_stands(form)
@@ -287,6 +298,7 @@ def _turn(form: Form, move: Move, heard: Heard, by_ai=(), notes=()) -> dict:
             "asks": heard.asks,
             "works": heard.works,
             "left": heard.left,
+            "returned": heard.returned,
             "revised": [],
         },
     }

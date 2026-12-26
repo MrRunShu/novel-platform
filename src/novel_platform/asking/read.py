@@ -81,12 +81,14 @@ def _checked(part: Part, form: Form, text: str, before: list[FormSlot]) -> Part:
     if not words:
         raise AgentOutputError(f"words 要从作者这句话里逐字照抄，这一段不是：「{part.words}」")
     here = ledger.current(form)
+    if part.kind == "his":  # 没写是哪一格，就是 AI 最近替他定的那一格
+        here = next((x for x in reversed((*before, *form.slots)) if x.by == "ai"), here)
     key = part.slot or (here.key if here else "")
     part = part.model_copy(update={"words": words, "slot": key})
-    if part.kind not in ("answer", "change", "reject"):
+    if part.kind not in ("answer", "change", "reject", "his"):
         return part
     slot = next((x for x in (*form.slots, *before) if x.key == key), None)
-    if slot in before and part.kind != "change":
+    if slot in before and part.kind == "answer":
         return part.model_copy(update={"kind": "idea", "slot": ""})  # 说的还是以前那件事，没说要改成别的
     if slot is None:
         raise AgentOutputError(f"slot 没有「{key}」，只能是：{'、'.join(x.key for x in form.slots)}")

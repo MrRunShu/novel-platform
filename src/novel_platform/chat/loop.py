@@ -44,6 +44,24 @@ def _execute(
     return tool.invoke({**call, "args": args, "type": "tool_call"}, config)
 
 
+def defined(tools: list[BaseTool]) -> list[dict]:
+    """工具发给模型的样子，去掉不说明问题的：每格的默认值、可以是空的、换行后的缩进。"""
+    return [_plain(convert_to_openai_tool(x)) for x in tools]
+
+
+def _plain(node):
+    if isinstance(node, list):
+        return [_plain(x) for x in node]
+    if isinstance(node, str):
+        return "\n".join(line.strip() for line in node.split("\n"))
+    if not isinstance(node, dict):
+        return node
+    kinds = [x for x in node.get("anyOf", ()) if x != {"type": "null"}]
+    if len(kinds) == 1:
+        node = {**{k: v for k, v in node.items() if k != "anyOf"}, **kinds[0]}
+    return {k: _plain(v) for k, v in node.items() if k != "default" or isinstance(v, dict)}
+
+
 def run(
     model: BaseChatModel,
     tools: list[BaseTool],
@@ -59,14 +77,14 @@ def run(
     window(全部消息) 返回 (交给模型的消息, 这次是否刚做了压缩)。
     返回 (停着等作者的卡或 None, 有没有任何产出)；什么都没产出时，模型的空回复不记。
     作者点了停止抛 Stopped；模型和工具的异常原样抛出。"""
-    bound = model.bind_tools(tools)
+    shown = defined(tools)
+    bound = model.bind_tools(shown)
     by_name = {tool.name: tool for tool in tools}
     for tool in tools:
         tool.handle_validation_error = _invalid_arguments
     produced = False
     # 绑了什么工具只有这里知道；只随模型调用的配置走，工具里面的调用拿不到
-    defined = list(map(convert_to_openai_tool, tools))
-    called = {**config, "metadata": {**config.get("metadata", {}), trace.TOOLS_KEY: defined}}
+    called = {**config, "metadata": {**config.get("metadata", {}), trace.TOOLS_KEY: shown}}
     for _ in range(MAX_MODEL_CALLS):
         reply.before_model()
         messages, summarized = window(history())

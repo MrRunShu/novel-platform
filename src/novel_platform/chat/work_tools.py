@@ -1,4 +1,4 @@
-"""聊天里的另一半工具：让 AI 在后台干活（推演、改走向、分章、写章、融合）、替作者答推演停下来的问题、记下他的要求。
+"""聊天里的另一半工具：让 AI 在后台干活（推演、改走向、分章、写章、融合）、把他说的话转给推演、记下他的要求。
 
 这些活都由专门的调用去做，这里只负责开始。能不能开始、先后对不对由各自的模块管，拒绝的原因原样回给模型。
 """
@@ -99,13 +99,16 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         steps: int = 0,
         auto: bool = False,
     ):
-        """开始推演一张故事卡的剧情，或接着没推完的往下推。要先定好 opening（开头主角的处境）、ending（推到哪算完）、pace（节奏）；
-        卡上已经有的不用填，缺哪样问他。steps 推几步就停，0 是推到终点。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
+        """开始推演一张故事卡的剧情，或接着没推完的往下推。要先定好 opening（开头主角的处境）、ending（推到哪算完）、pace（节奏）：
+        卡上已经有的不填。缺的你先替他想好，合成一句话问他行不行，不要一样一样问。他要换掉卡上写好的才填那一格，会先请他点头。steps 推几步就停，0 是推到终点。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
         reply = inbox.Reply(
             "yes", opening=opening, endpoint=ending, pace=pace, steps=steps or None, mode="auto" if auto else "ask"
         )
         try:
-            return _started(inbox.push(service, novel_id, ctx.card(card), reply)["job"])
+            card_id = ctx.card(card)
+            if shown := inbox.swap_card(service, novel_id, card_id, reply):
+                return f"{shown['body']}。给他看了，等他点头，还没开始。", [event("confirm", card=shown)]
+            return _started(inbox.push(service, novel_id, card_id, reply)["job"])
         except (InvalidInput, NotFound) as exc:
             return failed("没开始推演", exc)
 
@@ -126,36 +129,46 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         """改推好的剧情。step 是哪一步（step:…）。choice：这一步改成这样选；event：在这一步后面加一件事；都不填就从这一步起重想。
         why 写他的理由。rejoin：改到哪一步接回去（step:…），不填就一直重推到终点。"""
         try:
+            card_id, rejoin_id = ctx.card(card), ids.id_of(rejoin) if rejoin else ""
+            written = deduce.preview(service.root, novel_id, card_id, ids.id_of(step), rejoin_id)["chapters"]
             job = deduce.reroute(
                 service,
                 novel_id,
-                ctx.card(card),
+                card_id,
                 ids.id_of(step),
                 mode="ask",
                 choice=choice,
                 event=event,
                 why=why,
-                rejoin_id=ids.id_of(rejoin) if rejoin else "",
+                rejoin_id=rejoin_id,
             )
         except (InvalidInput, NotFound) as exc:
             return failed("没改成", exc)
-        return _started(job)
+        text, events = _started(job)
+        if written:
+            text += f"告诉他：第 {'、'.join(map(str, written))} 章已经写了，改完会对不上。"
+        return text, events
 
     @tool(response_format=_RESPONSE)
-    def answer_question(key: str, words: str):
-        """推演停下来等他选路时，他这句话已经说明选哪条，就替他答上。key 是那个选项的；words 照抄他说选它的那几个字。"""
+    def tell_push(words: str, key: str = ""):
+        """把他说的话转给推演。推演正跑着，他说到剧情该怎么走时用：words 照抄他那几个字，想下一步时会照着来；闲聊不转。
+        推演停下来等他选路，他这句话已经说明选哪条时也用：key 填那个选项的，words 照抄他说选它的那几个字。"""
         try:
-            job = service.jobs.holder(novel_id, ctx.card(""))
+            card_id = ctx.card("")
+            job = service.jobs.holder(novel_id, card_id)
+            if not original(words, ctx.said):
+                raise InvalidInput("他没有说过这句话，words 要照抄")
             question = job and job["detail"].get("question")
             if not question:
-                raise InvalidInput("现在没有在等他回答的问题")
+                deduce.say(service, novel_id, card_id, words)
+                return "转过去了，想下一步时会照着来。", []
             if not todo.can_answer_by_words(question):
                 raise InvalidInput("这一问要他自己点，不能替他定")
-            if key not in [x["key"] for x in question["options"]] or not original(words, ctx.said):
-                raise InvalidInput("没有这个选项，或他没有说过这句话。没明说就别替他选")
+            if key not in [x["key"] for x in question["options"]]:
+                raise InvalidInput("推演停着等他选，key 要填他选的那一项；没明说选哪个就别替他选")
             inbox.act(service, novel_id, f"ask:{question['id']}", inbox.Reply(key, reason=ctx.said))
         except (InvalidInput, NotFound) as exc:
-            return failed("没答上", exc)
+            return failed("没转成", exc)
         return "已经替他答上，剧情接着往下推了。", []
 
     @tool(response_format=_RESPONSE)
@@ -215,7 +228,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
     @tool(response_format=_RESPONSE)
     def note_author(kind: Literal[tuple(_KINDS)], words: str):
         """记下他对这本书的要求，以后写的时候都会照着。kind：想要（这本书一定要有的）、不要（这本书不要的）、
-        写得不好（嫌已经写出来的哪里不好）、以后用（先留着的想法）。words 照抄他的原话。"""
+        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）。words 照抄他的原话。"""
         if not (said := original(words, ctx.said)):
             return failed("没记下", InvalidInput("words 要从他这句话里照抄"))
         note_kind, state = _KINDS[kind]
@@ -224,13 +237,13 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
             note_id = author_notes.add(s, note_kind, said, scope=scope, state=state).id
         if note_kind == author_notes.NO:
             todo.tidy(service, novel_id, note_id, passage=ctx.quoted)
-        return "记下了。不用告诉他你记了什么。", []
+        return "记下了。", []
 
     return [
         start_push,
         write_to_end,
         reroute,
-        answer_question,
+        tell_push,
         split_chapters,
         write_chapter,
         revise_text,

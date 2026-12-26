@@ -250,7 +250,8 @@ def _asked_for(said: str, messages: list) -> tuple | None:
     if "写下一章" in said:
         return "write_chapter", {}
     if said.startswith("改名："):
-        return "set_book", {"title": said.removeprefix("改名：")}
+        name = said.removeprefix("改名：")
+        return "save_setting", {"target": "书", "cells": {"title": name}, "summary": f"书名改成《{name}》"}
     if said.startswith("以后都别"):
         return "note_author", {"kind": "不要", "words": said}
     if "给我几个选" in said:

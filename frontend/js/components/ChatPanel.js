@@ -25,7 +25,6 @@ const AiText = {
 // 程序放进对话里的行（event -> 一句话）；没列的不显示
 const SAID = {
   changed: (d) => `已改：${hideRefs(d.summary)}`,
-  book_changed: (d) => `${d.verb}：${d.what}`,
   skill_read: (d) => CHAT_SESSIONS.skillRead(d.names),
   started: (d) => `已开始：${d.label}`,
   draft: (d) => `${d.title}\n\n${d.text}`,
@@ -34,7 +33,6 @@ const SAID = {
   done: (d) => `${d.title}：${d.answer}`,
   report: (d) => [d.title, d.body].filter(Boolean).join("\n"),
   rule: (d) => d.text,
-  ask_no: (d) => d.text,
   stopped: () => "已停止",
 };
 
@@ -140,7 +138,7 @@ export default {
     const stop = () => api("POST", `${base()}/stop`).catch(fail);
     const act = (item, key) => run(() => api("POST", `${book()}/inbox/${encodeURIComponent(item.id)}/act`, { key }));
     // 开推卡上现成的起点、终点原样带回去
-    const begin = ({ id, push }) => run(() => api("POST", `${book()}/inbox/${encodeURIComponent(id)}/act`, { key: "yes", ...(push ? { origin: push.origin ?? "", ending: push.ending ?? "" } : {}) }));
+    const begin = ({ id, push }) => run(() => api("POST", `${book()}/inbox/${encodeURIComponent(id)}/act`, { key: "yes", ...(push ? { origin: push.origin ?? "", ending: push.ending ?? "", pace: push.pace ?? "", mode: push.mode ?? "ask", ...(push.steps ? { until: "steps", steps: push.steps } : {}) } : {}) }));
     const choices = (item) => [
       ...(item.options ?? (item.type === "question" ? [] : [...(item.type === "template" ? [] : [{ key: "yes", text: item.yes }]), { key: "no", text: item.no ?? "不要" }])),
       ...(item.skippable ? [{ key: "skip", text: "你来定" }] : []),

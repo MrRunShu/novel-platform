@@ -12,10 +12,9 @@ from test_deduce import AIMS, Tale
 
 from novel_platform import deduce, inbox
 from novel_platform.app import create_app
-from novel_platform.errors import Conflict
+from novel_platform.errors import Conflict, InvalidInput
 from novel_platform.storage import (
     abilities,
-    card_proposals,
     cardstore,
     changes,
     chapterstore,
@@ -26,6 +25,7 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    pending,
     route,
     setting_view,
     timeline,
@@ -207,7 +207,8 @@ def filled(book) -> str:
         entries.create(s, kinds.PLACE, "渡口", intro="没人敢去", pending=True)
         data = {"name": "营地", "layers": [{"name": "级"}], "items": [{"name": "一级"}]}
         abilities.propose(s, "搭了一套等级", [{"op": "add", "parent": "root", "kind": "system", "data": data}])
-    card_proposals.propose_lines(book.root, book.nid, card, [{"name": "爹的下落", "role": "找到爹"}], [])
+    line = lines.create_line(book.root, book.nid, "爹的下落", "找到爹", state="pending")
+    cardstore.set_card_console(book.root, book.nid, card, {"attached_lines": [line["id"]]})
     return card
 
 
@@ -373,6 +374,43 @@ def test_refusing_the_rewrite_leaves_the_text_and_the_flaw(book):
     book.act(book.only("issue"), "fix")
     book.act(book.only("rework"), "no")
     assert _body(book, card) == BODY and book.only("issue")
+
+
+def test_what_no_longer_fits_the_text_goes_away_by_itself(book):
+    card = book.card()
+    chapter = builders.chapter(book.root, book.nid, card, body=BODY)
+    url = f"{book.url}/cards/{card}"
+    note = {"chapter_id": chapter, "index": 1, "before": "灯灭了。", "text": "写慢一点"}
+
+    def rework():
+        assert book.client.post(f"{url}/rework", json={"notes": [note]}).status_code == 200
+        book.wait()
+
+    rework()
+    assert book.only("rework")
+    edit = {"chapter_id": chapter, "index": 1, "before": "灯灭了。", "value": "灯一盏盏灭了。"}
+    book.client.put(f"{url}/paragraphs", json={"edits": [edit]})  # 他自己改过那一段
+    assert book.inbox(card) == []
+
+    book.client.put(f"{url}/paragraphs", json={"edits": [{**edit, "before": edit["value"], "value": "灯灭了。"}]})
+    change_id = book.act(book.only("rework"), "yes")["change_id"]  # 又改回原样，这一件还作数
+    assert book.only("others")
+    changes.undo(book.root, book.nid, change_id)
+    assert [x for x in book.inbox(card) if x["id"].startswith("others:")] == []
+
+
+def test_the_window_that_answers_second_is_told_it_is_done_whatever_went_wrong(book, monkeypatch):
+    builders.entry(book.root, book.nid, kinds.PLACE, "灰河镇", pending=True)
+    item = book.only("pending")
+
+    def beaten(root, novel_id, verb, chosen):
+        monkeypatch.undo()
+        pending.decide(root, novel_id, verb, chosen)  # 另一个窗口抢先一步
+        raise InvalidInput("这一项不是待确认的")
+
+    monkeypatch.setattr(inbox.pending, "decide", beaten)
+    with pytest.raises(Conflict, match="处理过"):
+        inbox.act(book.svc, book.nid, item["id"], inbox.Reply("yes"))
 
 
 def test_a_rewrite_of_a_deleted_chapter_is_no_longer_offered(book):

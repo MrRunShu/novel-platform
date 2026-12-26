@@ -2,6 +2,7 @@
 存稿时这一稿是同一条回复里刚起草的（作者还没看过），另说明不要对作者说已保存。"""
 
 import re
+from functools import partial
 
 import builders
 from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_tools
@@ -63,13 +64,13 @@ def test_a_failed_tool_and_a_stopped_tool_start_with_the_fixed_opening(tmp_path)
     assert text.startswith(f"{NOT_DONE}作者点了停止")
 
 
-def test_set_book_with_a_bad_tag_changes_nothing(tmp_path):
+def test_the_book_with_a_bad_tag_changes_nothing(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-    set_book = chat_tools(svc, nid)["set_book"].func
-    text, events = set_book(title="新书名", genre="悬" * 31)
+    save = partial(chat_tools(svc, nid)["save_setting"].func, target="书", summary="改了书名")
+    text, events = save(cells={"title": "新书名", "genre": "悬" * 31})
     assert text.startswith(NOT_DONE) and events == []
     assert novels.get_meta(svc.root, nid)["title"] == ""
-    text, events = set_book(title="新书名", tone="冷")
-    assert events[0]["data"]["what"] == "书名《新书名》；冷"
+    text, events = save(cells={"title": "新书名", "tone": "冷"})
+    assert events[0]["event"] == "changed" and text == "已改：改了书名"
     meta = novels.get_meta(svc.root, nid)
     assert (meta["title"], meta["tags"]) == ("新书名", ["", "", "冷"])

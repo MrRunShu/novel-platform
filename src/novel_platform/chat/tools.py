@@ -30,7 +30,6 @@ from novel_platform.skills import library, retrieve
 from novel_platform.storage import (
     abilities,
     authors,
-    card_proposals,
     cardstore,
     changes,
     chapterstore,
@@ -54,7 +53,7 @@ _RESPONSE = "content_and_artifact"
 _STOPPED = f"{NOT_DONE}作者点了停止，这一步没有执行。"
 _ONE_CARD = f"{NOT_DONE}没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
 _DRAFT_FIRST = "这一卷还没有卷纲，头一版要专门起草：用 draft_outline 出稿给作者看，他认可后用 save_draft 写进去。"
-_PERSON_KIND, _NEW_KIND = "人物", "种类"
+_PERSON_KIND, _NEW_KIND, _BOOK, _LINE_KIND = "人物", "种类", "书", "故事线"
 _MOST_OPTIONS = 6
 _IDEA_SAVED = "已存成待确认的，作者点头才算数：告诉他你提了什么，不要说已经改了。"
 
@@ -172,6 +171,8 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         """建或改一条设定、一个人物。target：要改的 ref；新建填种类的名字，人物填「人物」。cells 只写要变的格子，没写的不动。
         一条设定只说一件事。说破就没意思的真相放「秘密与留白」一类，人物的放 secret，以后才发生的放 later：写正文的 AI 看不到这几处。
         想加一类现有种类装不下的设定（例：歌谣），target 填「种类」，cells 填 name 和 purpose（一句话说它装什么）。
+        改书名、流派、力量的路数、基调，target 填「书」，cells 填 title、genre、power、tone 里他定了的。
+        他要加一条故事线，target 填「故事线」，cells 填 name 和 role（最终要到哪里，一句话）；等他点头才算数。
         设定的格子：name、intro（一句话）、rules（小规则，一组短句，整组换）、tags、links（关联的 ref）、later（以后的打算）、
         happened（发生在什么时候，历史用）、spare（备用，true 就先收起来）。
         人物的格子：name、tier（主角、主要人物、次要人物、工具人）、intro（一句话名片）、main（主要归属，势力的 ref）、others（其他归属）、
@@ -199,9 +200,14 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
                     entries.save_rules(s, ids.id_of(target), entries.matched(s, ids.id_of(target), rules))
             return target
 
-        return save(summary, idea, work)
+        return save(summary, idea or target == _LINE_KIND, work)
 
     def _create(s: Session, kind: str, cells: dict, rules: list | None, born: str | None, idea: bool) -> str:
+        if kind == _BOOK:
+            return _change_book(s, cells, idea)
+        if kind == _LINE_KIND:
+            line = lines.new_line(s, novel_id, cells.get("name", ""), cells.get("role", ""), state=lines.PENDING)
+            return ids.make_ref("line", line.id)
         if kind == _NEW_KIND:
             return ids.make_ref("kind", kinds.create(s, cells.get("name", ""), cells.get("purpose", "")))
         made = {**cells, "born": born, "pending": idea, "source": "ai" if idea else "self"}
@@ -216,6 +222,17 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
             )
         entry_id = entries.create(s, known[kind], made.pop("name", ""), rules=rules or [], **made)
         return ids.make_ref(fields.ENTRY, entry_id)
+
+    def _change_book(s: Session, cells: dict, idea: bool) -> str:
+        if idea:
+            raise InvalidInput("书名、流派这几样先说给他听，他定了再改")
+        if unknown := set(cells) - {"title", *novels.TAGS}:
+            raise InvalidInput(f"书上没有这几格：{'、'.join(sorted(unknown))}")
+        now = novels.get_book(s, novel_id).tags
+        novels.set_tags(s, [cells.get(key) or now.get(key, "") for key in novels.TAGS])
+        if cells.get("title", "").strip():
+            novels.rename(s, cells["title"])
+        return ""
 
     @tool(response_format=_RESPONSE)
     def save_item(
@@ -353,27 +370,6 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         ]
 
     @tool(response_format=_RESPONSE)
-    def propose_lines(new_lines: list[dict] | None = None, attach: list[str] | None = None, card: str = ""):
-        """给一张故事卡挂故事线：他说这张卡要引入、推进哪条线时用。线库里没有的放 new_lines
-        （每条 {"name": 线名, "role": 这条线最终要到哪里，一句话}），等他点头才算数；已有的放 attach（线名或 line:…），直接挂上。
-        要么全做要么全不做。card 是哪张故事卡（card:…），不填就是他现在看的这张。"""
-        try:
-            done = card_proposals.propose_lines(root, novel_id, ctx.card(card), new_lines or [], attach or [])
-        except (InvalidInput, NotFound) as exc:
-            return failed("没提成", exc)
-        notes = []
-        if done["created"]:
-            notes.append(f"新线（存成待作者确认的）：{'、'.join(done['created'])}，已挂到这张卡")
-        if done["attached"]:
-            notes.append("已挂到这张卡：" + "、".join(done["attached"]))
-        if done["kept"]:
-            notes.append("这些线本来就挂在这张卡上：" + "、".join(done["kept"]))
-        return (
-            "。".join(notes) + "。",
-            [event("proposed", points=[*done["created"], *done["attached"]])],
-        )
-
-    @tool(response_format=_RESPONSE)
     def find_skills(query: str):
         """他问写网文的方法、习惯、资料时，按话题搜写作技巧，返回最相关的几条的全文；没问就不用。query 写成一句话，说清要问的事。
         读完用自己的话回答，不照搬原文，不提技巧的名字。"""
@@ -381,24 +377,6 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         if not found:
             return "没有找到合适的技巧", []
         return library.render(found), [event("skill_read", names=[s.name for s in found])]
-
-    @tool(response_format=_RESPONSE)
-    def set_book(title: str = "", genre: str = "", power: str = "", tone: str = ""):
-        """改这本书的书名、流派（genre）、力量的路数（power，例：序列、等级）、基调（tone），立刻存下。作者定了才调，不改的不填。"""
-        given = [genre.strip(), power.strip(), tone.strip()]
-        done = [*([f"书名《{title.strip()}》"] if title.strip() else []), *filter(None, given)]
-        if not done:
-            return "什么都没改", []
-        try:
-            with changes.editing(root, novel_id, by_author=True, summary=f"改了{'；'.join(done)}") as (s, change):
-                now = novels.get_book(s, novel_id).tags
-                novels.set_tags(s, [new or now.get(key, "") for key, new in zip(novels.TAGS, given)])
-                if title.strip():
-                    novels.rename(s, title)
-        except (InvalidInput, NotFound) as exc:
-            return failed("没改成", exc)
-        what = "；".join(done)
-        return f"已改：{what}", [event("book_changed", verb="已改", what=what, change_id=change.id)]
 
     # ---- 问作者 ----
 
@@ -425,9 +403,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         save_setting,
         save_item,
         save_system,
-        set_book,
         create_card,
-        propose_lines,
         draft_outline,
         save_draft,
         *work_tools(ctx),
