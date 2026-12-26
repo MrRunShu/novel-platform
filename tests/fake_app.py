@@ -386,7 +386,7 @@ def seed(svc: Service) -> dict:
     chapters = []
     for n, story in enumerate(TASKS, start=1):
         chapters.append(builders.planned_chapter(svc.root, nid, card, story=story, end_state=f"章末{n}"))
-    cardstore.set_card_endpoint(svc.root, nid, card, "终点：新员工读到第十三条")
+    builders.endpoint(svc.root, nid, card, "终点：新员工读到第十三条")
     made = {"novel_id": nid, "volume": volume, "card_id": card, "chapter_ids": chapters}
     made |= {**made_world, **seed_lines(svc, nid)}
     made["suggested_card"] = cardstore.new_card_id(svc.root, nid)

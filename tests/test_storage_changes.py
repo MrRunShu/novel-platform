@@ -168,7 +168,7 @@ def test_write_ref_card_chapter(tmp_path, nid, card, chap):
     assert (c["body"], c["title"]) == ("# 新标题\n\n新内容", "新标题")
     refs.write_ref(tmp_path, nid, chap, "# 改名\n\n新正文")
     ch = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]
-    assert (ch["title"], ch["body"], ch["partial"]) == ("改名", "新正文", False)
+    assert (ch["title"], ch["body"], ch["status"]) == ("改名", "新正文", "done")
 
 
 def test_settings_and_volumes_cannot_be_rewritten_as_one_text(tmp_path, nid, hero, vol):
@@ -425,7 +425,7 @@ def test_write_ref_chapter_keeps_the_text_free_of_status_and_makes_the_chapter_d
     ref = refs.chapter_ref(chapter_id)
     assert refs.read_ref(tmp_path, nid, ref) == "# 半\n\n半截"  # 文本里没有状态
     refs.write_ref(tmp_path, nid, ref, "# 全\n\n完整")  # 落笔 = 写完
-    assert chapterstore.read_chapter(tmp_path, nid, chapter_id)["partial"] is False
+    assert chapterstore.read_chapter(tmp_path, nid, chapter_id)["status"] == "done"
 
 
 def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, chap):

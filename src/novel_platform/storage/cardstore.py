@@ -1,4 +1,4 @@
-"""故事卡自己的格子：卡纲、终点、控制台里作者填的几格、待采纳的状态。
+"""故事卡自己的格子：卡纲、出场的人物、待采纳的状态。
 建卡、删卡、卡排在哪、属于哪一卷由 shelf 管；卡下面的章由 chapterstore 管。
 对外一律是字典，不把 ORM 对象交给上层。
 """
@@ -52,14 +52,10 @@ def card_dict(c: Card) -> dict:
         "created": c.created,
         "endpoint": c.endpoint,
         "pending": c.pending,
-        "entered": c.entered,
         "title": mdsections.card_title(c.body),
         "body": c.body,
         "preview": mdsections.core_preview(c.body),
         "core": mdsections.core_text(c.body),
-        "story": mdsections.story_preview(c.body),
-        "why": mdsections.section_text(c.body, mdsections.WHY_SECTION),
-        "idea": c.idea,
         "people": list(c.people),
     }
 
@@ -108,15 +104,6 @@ def write_card(root: Path, novel_id: str, card_id: str, body: str, *, by_author:
         card.body, card.updated_at = body, stamp()
 
 
-def set_card_endpoint(root: Path, novel_id: str, card_id: str, text: str) -> None:
-    """作者定的终点；空串表示清除。"""
-    text = checks.check_text(text, "终点", checks.TEXT_MAX)
-    with novels.session(root, novel_id) as s:
-        card = card_row(s, card_id)
-        card.endpoint = text
-        checks.touch(card, "endpoint")
-
-
 def accept_card(root: Path, novel_id: str, card_id: str) -> dict:
     """认可：把"待采纳"清成普通卡，返回最新的卡。已经是普通卡或被拒绝的不动（不报错）。
     只由作者自己的动作触发：采纳、开始写、亲手改卡纲或章；AI 改的路径（聊天 edit_content、分章）不调它。"""
@@ -134,50 +121,6 @@ def reject_card(root: Path, novel_id: str, card_id: str) -> None:
         if card.pending != PENDING_NEW:
             raise InvalidInput("这张卡已经认可或开始写了，不能再拒绝")
         card.pending = PENDING_REJECTED
-
-
-def restore_rejected(root: Path, novel_id: str, card_id: str) -> None:
-    """撤销拒绝：被拒绝的卡变回待采纳。"""
-    with novels.session(root, novel_id) as s:
-        card = card_row(s, card_id)
-        if card.pending != PENDING_REJECTED:
-            raise InvalidInput("这张卡没有被拒绝，不需要撤销")
-        card.pending = PENDING_NEW
-
-
-def mark_entered(root: Path, novel_id: str, card_id: str) -> None:
-    """作者进过这张卡的页面。"""
-    with novels.session(root, novel_id) as s:
-        card_row(s, card_id).entered = True
-
-
-# ---- 控制台：卡纲页上作者自己填的几格 ----
-
-
-def _check_people(s: Session, value) -> list[str]:
-    if not isinstance(value, list):
-        raise InvalidInput("对应的人物必须是列表")
-    out = []
-    for person_id in value:
-        ids.check_id(person_id, "人物")
-        if s.get(Character, person_id) is None:
-            raise NotFound("找不到对应的人物")
-        if person_id not in out:
-            out.append(person_id)
-    return out
-
-
-def set_card_console(root: Path, novel_id: str, card_id: str, fields: dict) -> None:
-    """卡的控制台：{idea, people} 里给了哪些就改哪些，都是作者亲手填的。一次全成功或全不改。"""
-    unknown = set(fields) - {"idea", "people"}
-    if unknown:
-        raise InvalidInput(f"卡的控制台没有这些格子：{', '.join(sorted(unknown))}")
-    with novels.session(root, novel_id) as s:
-        card = card_row(s, card_id)
-        if "people" in fields:
-            card.people = _check_people(s, fields["people"])
-        if "idea" in fields:
-            checks.put_idea(card, fields["idea"])
 
 
 def add_people_named_in(root: Path, novel_id: str, card_id: str, text: str) -> list[str]:

@@ -18,7 +18,7 @@ from conftest import (
 from fake_models import FakeModels
 from fake_story import filled
 from fastapi.testclient import TestClient
-from test_chat import EDIT, make, new_card, say
+from test_chat import EDIT, make, say
 from test_chat_control import gated, wait_until
 from test_write_chapter import CHAPTER, UPDATE, _run, _setup_fake
 
@@ -279,8 +279,6 @@ def test_action_bodies_are_clipped_and_keys_hidden(tmp_path):
 def test_automatic_requests_and_missing_books_leave_nothing(tmp_path, monkeypatch):
     _, nid, client = _client(tmp_path)
     assert client.post(f"/api/novels/{nid}/opened").status_code == 200
-    card = new_card(tmp_path, nid)
-    assert client.post(f"/api/novels/{nid}/cards/{card}/seen").status_code == 200
     gone = "0" * 32
     assert client.put(f"/api/novels/{gone}", json={"title": "x"}).status_code == 404
     assert not (tmp_path / gone).exists()

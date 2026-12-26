@@ -10,9 +10,8 @@ from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.service import Service
-from novel_platform.storage import db, lines, setting_changes, shelf
+from novel_platform.storage import lines, setting_changes, shelf
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Card
 
 CA, CB = fake_id("carda"), fake_id("cardb")
 MISSING = fake_id("zzzz")
@@ -215,20 +214,6 @@ def test_pending_errors_unknown_id_not_pending_and_bad_shape(env):
 # ---- 控制台 ----
 
 
-def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
-    c = env.client
-    url = f"{env.base}/cards/{CA}/console"
-    body = {"idea": "我的想法", "people": [env.person]}
-    assert c.put(url, json=body).json() == {"ok": True}
-    card = c.get(f"{env.base}/cards/{CA}").json()
-    assert card["idea"] == "我的想法" and card["people"] == [env.person]
-    assert "touched" not in card
-    listed = next(x for x in c.get(f"{env.base}/shelf").json() if x["id"] == CA)
-    assert listed["idea"] == "我的想法"
-    with db.session(env.root, env.nid) as s:
-        assert s.get(Card, CA).touched == ["idea"]  # 作者亲手改的想法
-
-
 def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
     c = env.client
     url = f"{env.base}/cards/{CA}"
@@ -238,9 +223,9 @@ def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
     assert c.get(new_url).json()["core"] == "旧核心"
     assert c.put(f"{new_url}/console", json={"core": "  "}).status_code == 400
     assert c.get(new_url).json()["pending"] == "new"  # 被拒的不算认可
-    assert c.put(f"{new_url}/console", json={"core": "新核心", "idea": "想法"}).status_code == 200
+    assert c.put(f"{new_url}/console", json={"core": "新核心"}).status_code == 200
     got = c.get(new_url).json()
-    assert got["core"] == "新核心" and "## 故事介绍" in got["body"] and got["idea"] == "想法"
+    assert got["core"] == "新核心" and "## 故事介绍" in got["body"]
     assert got["pending"] == ""  # 改核心算作者改
     assert c.get(url).json()["core"] == "正文"
 
@@ -248,28 +233,11 @@ def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
 def test_card_console_rejects_bad_fields_and_changes_nothing(env):
     c = env.client
     url = f"{env.base}/cards/{CA}/console"
-    assert c.put(url, json={"idea": "好", "people": [MISSING]}).status_code == 404
-    assert c.put(url, json={"touched": ["idea"]}).status_code == 422
-    assert c.put(f"{env.base}/cards/{MISSING}/console", json={"idea": "x"}).status_code == 404
-    card = c.get(f"{env.base}/cards/{CA}").json()
-    assert card["idea"] == "" and card["people"] == []
-    with db.session(env.root, env.nid) as s:
-        assert s.get(Card, CA).touched == []
-
-
-def test_card_console_counts_as_the_author_approving_the_card_but_a_rejected_one_does_not(env):
-    c = env.client
-    shelf.add_card(env.root, env.nid, fake_id("cardn"), "# 新卡\n正文", source="ai", pending="new")
-    url = f"{env.base}/cards/{fake_id('cardn')}"
-
-    def pending():
-        return c.get(url).json()["pending"]
-
-    assert pending() == "new"
-    assert c.put(f"{url}/console", json={"people": [MISSING]}).status_code == 404
-    assert pending() == "new"  # 被拒绝的修改没改到任何东西，不算认可
-    assert c.put(f"{url}/console", json={"idea": "我来定"}).status_code == 200
-    assert pending() == ""
+    before = c.get(f"{env.base}/cards/{CA}").json()
+    assert c.put(url, json={"core": "好", "touched": ["story"]}).status_code == 422
+    assert c.put(url, json={}).status_code == 422
+    assert c.put(f"{env.base}/cards/{MISSING}/console", json={"core": "x"}).status_code == 404
+    assert c.get(f"{env.base}/cards/{CA}").json() == before
 
 
 # ---- 总览 ----

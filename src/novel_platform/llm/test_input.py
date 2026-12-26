@@ -12,7 +12,7 @@ MARK = "【测试补充，不属于这本书】"
 
 # 在后台跑的角色（写章、分章）：补充文字照样拼进去，但干跑时仍照常调模型。
 # 原因：后台活中途抛 DryRun 没有请求可以回，还会留下做了一半的东西。
-# 想看写章的提示词，用已有的 GET .../chapters/{id}/bundle 预览。
+# 想看写章的提示词，写完用 GET .../requests?chapter=<章id> 看真发出去的那一份。
 NO_DRY_RUN_ROLES = frozenset(
     {
         "chapter_think",

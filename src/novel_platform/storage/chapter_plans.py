@@ -18,6 +18,7 @@ WORKING, READY, USED, DROPPED = "working", "ready", "used", "dropped"
 LEFT_OUT = "left_out"  # 步里有的事没有章讲到：issues 里问题的种类
 _NOTHING = "没有要分的步：剧情路线图还是空的，或步都在写好的、你改过的章里了"
 _NOT_READY = "没有等你采纳的分章方案"
+_SAID_MAX = 2000  # 作者的意见、不要的原因最多多少字
 
 
 def locked(chapter: dict) -> bool:
@@ -87,7 +88,7 @@ def begin(s: Session, card_id: str, ask: str = "") -> dict:
     notes 说清哪几章跟不上剧情、又因为作者改过没有动。items 每项是 open_pieces 的一段加 chapters
     [{step_ids, about, title, story, end_state}]，还没归好的是空的。"""
     found = route.look(s, card_id)
-    base, last, ask = _base(found), _last(s, card_id), checks.check_text(ask, "意见", checks.IDEA_MAX)
+    base, last, ask = _base(found), _last(s, card_id), checks.check_text(ask, "意见", _SAID_MAX)
     if last and last.state == WORKING and last.base == base and ask in ("", last.ask):
         return _dict(last)
     items = [{**piece, "chapters": []} for piece in open_pieces(found)]
@@ -148,7 +149,7 @@ def drop(s: Session, card_id: str, reason: str = "") -> None:
     plan = _last(s, card_id)
     if plan is None or plan.state in (USED, DROPPED):
         raise InvalidInput(_NOT_READY)
-    reason = checks.check_text(reason, "原因", checks.IDEA_MAX)
+    reason = checks.check_text(reason, "原因", _SAID_MAX)
     plan.state, plan.ask = DROPPED, "\n".join(filter(None, [plan.ask, reason]))
 
 

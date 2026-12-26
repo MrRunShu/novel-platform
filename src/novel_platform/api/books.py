@@ -8,15 +8,13 @@ from contextlib import contextmanager
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from novel_platform import overview
-from novel_platform.api.common import NonBlank, Svc
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.storage import (
     authors,
     booktext,
-    card_proposals,
     cardstore,
     changes,
     chapter_plans,
@@ -25,23 +23,15 @@ from novel_platform.storage import (
     novels,
     refs,
     route,
-    seeds,
     shelf,
-    state,
 )
 from novel_platform.writing import rework
-from novel_platform.writing.bundle import Material
-from novel_platform.writing.check import TARGET_WORDS
 
 router = APIRouter(prefix="/api")
 
 
 class TitleIn(BaseModel):
     title: str = ""  # 书名只是显示名，可为空、可重复；strip 在 storage 里做
-
-
-class BodyIn(BaseModel):
-    body: str
 
 
 class CardIn(BaseModel):
@@ -59,31 +49,16 @@ class MoveIn(BaseModel):
     before_id: str | None = None  # 排在那一列的哪一项前面；不给排最后
 
 
-class ChapterIn(BaseModel):
-    title: str
-    body: NonBlank
-
-
-class EndpointIn(BaseModel):
-    text: str  # 空串清除终点；长度由 storage 校验
-
-
-class OutlineIn(BaseModel):
+class OutlineIn(Body):
     """一章的章名、章纲、写哪几步；没给的不动。内容由 chapterstore、route 校验。"""
-
-    model_config = ConfigDict(extra="forbid")
 
     title: str | None = None
     story: str | None = None
     step_ids: list[str] | None = None
 
 
-class CardConsoleIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    idea: str | None = None
-    people: list[str] | None = None  # 对应的人物 id
-    core: str | None = None  # 卡纲正文里的"核心"段，经写入口记改动
+class CardConsoleIn(Body):
+    core: str  # 卡纲正文里的「核心」段
 
 
 class ParagraphIn(BaseModel):
@@ -116,7 +91,7 @@ def _user_write(svc, novel_id: str, ref: str, text: str) -> dict:
 
 
 def _user_edit(novel_id: str, card_id: str, svc: Svc):
-    """作者亲手改这张卡（卡纲、终点、章纲、加章删章）就是认可它。只挂在用户的写路由上；
+    """作者亲手改这张卡（卡纲、章纲、加章删章）就是认可它。只挂在用户的写路由上；
     AI 改的路径不经过路由，所以不会触发。
     认可放在处理函数成功返回之后：被拒绝的修改（如卡纲格式不对的 400）没有改到任何东西，不该认可。处理函数抛错时异常会从 yield 处抛进来，
     后面的认可就不执行。scope="function" 让这段收尾在响应发出之前跑完：默认的 request 范围是响应发出之后，
@@ -165,12 +140,6 @@ def delete_novel(novel_id: str, svc: Svc):
 # ---- 正文：从头读到尾、导出 ----
 
 
-@router.get("/novels/{novel_id}/book")
-def get_book(novel_id: str, svc: Svc):
-    """全书写完的章，按现有先后，带全书章号（形状见 booktext.read_book）。"""
-    return booktext.read_book(svc.root, novel_id)
-
-
 @router.get("/novels/{novel_id}/book.txt")
 def download_book(novel_id: str, svc: Svc):
     data = booktext.read_book(svc.root, novel_id)
@@ -198,26 +167,9 @@ def move_on_shelf(novel_id: str, body: MoveIn, svc: Svc):
     return {"ok": True}
 
 
-@router.get("/novels/{novel_id}/volumes")
-def list_volumes(novel_id: str, svc: Svc):
-    return overview.volume_list(svc.root, novel_id)
-
-
 # ---- 故事卡 ----
 
 _CARDS = "/novels/{novel_id}/cards"  # 单张卡的接口不带卷：卡可以不属于任何卷
-
-
-@router.get("/novels/{novel_id}/volumes/{volume}/cards")
-def list_cards(novel_id: str, volume: str, svc: Svc):
-    """这一卷的故事卡，按先后。不属于任何卷的卡在 GET …/shelf 里。"""
-    return overview.card_items(svc.root, novel_id, volume)
-
-
-@router.get(_CARDS + "/{card_id}/proposals")
-def list_card_proposals(novel_id: str, card_id: str, svc: Svc):
-    """这张卡名下模型提的、等作者确认的设定的变化、新线各几条，加明细 items。聊天里那一句"等你确认"从条数现算。"""
-    return card_proposals.pending_proposals(svc.root, novel_id, card_id)
 
 
 @router.post(_CARDS)
@@ -235,16 +187,7 @@ def create_card(novel_id: str, body: NewCardIn, svc: Svc):
 
 @router.get(_CARDS + "/{card_id}")
 def get_card(novel_id: str, card_id: str, svc: Svc):
-    card = cardstore.read_card(svc.root, novel_id, card_id)
-    return {
-        **overview.card_item(svc.root, novel_id, card),
-        "body_shown": mdsections.without_section(
-            card["body"], mdsections.WHY_SECTION
-        ),  # 展开页正文：why 有独立小块，不重复
-        "authors": authors.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
-        "target_words": TARGET_WORDS,
-        "pending_lines": card_proposals.pending_lines(svc.root, novel_id, card_id),
-    }
+    return cardstore.read_card(svc.root, novel_id, card_id)
 
 
 @router.put(_CARDS + "/{card_id}", dependencies=UserEdit)
@@ -260,82 +203,22 @@ def delete_card(novel_id: str, card_id: str, svc: Svc):
     return {"ok": True}
 
 
-@router.put(_CARDS + "/{card_id}/console")
-def put_card_console(novel_id: str, card_id: str, body: CardConsoleIn, svc: Svc):
-    """卡控制台里作者填的格子：想法、对应的人物、挂的线、核心。
-    只有亲手改了想法或核心才认可这张卡；挂人挂线不算（Service.accept_if_edited）。"""
-    fields = body.model_dump(exclude_unset=True)
-    core = fields.pop("core", None)
-    new_body = None
-    if core is not None:  # 核心先算好：不合法就在任何改动之前报错
-        new_body = mdsections.with_core(cardstore.read_card(svc.root, novel_id, card_id)["body"], core)
-    cardstore.set_card_console(svc.root, novel_id, card_id, fields)
-    if new_body is not None:
-        _user_write(svc, novel_id, refs.card_ref(card_id), new_body)
-    svc.accept_if_edited(novel_id, card_id, body.model_dump(exclude_unset=True))
-    return {"ok": True}
+@router.put(_CARDS + "/{card_id}/console", dependencies=UserEdit)
+def put_card_core(novel_id: str, card_id: str, body: CardConsoleIn, svc: Svc):
+    """只改卡纲里的「核心」段，别的不动。"""
+    text = mdsections.with_core(cardstore.read_card(svc.root, novel_id, card_id)["body"], body.core)
+    return _user_write(svc, novel_id, refs.card_ref(card_id), text)
 
 
-@router.post(_CARDS + "/{card_id}/accept")
-def accept_card(novel_id: str, card_id: str, svc: Svc):
-    """采纳：认可这张卡，返回最新的卡。不是结构修改，写章期间也允许。"""
-    return overview.card_item(svc.root, novel_id, svc.accept(novel_id, card_id))
-
-
-@router.post(_CARDS + "/{card_id}/seen")
-def mark_seen(novel_id: str, card_id: str, svc: Svc):
-    """作者进了这张卡：把现在所有写完的章记为看过，并记下这张卡进过（不存在的卡 404，不记）。"""
-    cardstore.mark_entered(svc.root, novel_id, card_id)
-    done = chapterstore.read_card_chapters(svc.root, novel_id, card_id, statuses=(chapterstore.DONE,))
-    state.set_seen(svc.root, novel_id, card_id, [c["id"] for c in done])
-    return {"ok": True}
-
-
-# ---- 章（流式写章在 api_stream）----
-
-
-def _chapter_item(svc, novel_id: str, c: dict, chapter_seeds: dict | None = None) -> dict:
-    """章列表里的一项。待写章没有正文，也就没有作者标记；停在哪（end_state）是后台的东西，不给页面。
-    chapter_seeds 是这一章的伏笔 {plant, close}：列章时调用方一次查好整张卡的再分发；不给就现查。"""
-    paragraphs = []
-    if c["status"] != chapterstore.PLANNED:
-        # 传 ref 的整段文本（含标题行）；authors 自己把标题行排除在作者标记之外
-        paragraphs = authors.paragraph_authors(
-            svc.root, novel_id, refs.chapter_ref(c["id"]), mdsections.chapter_text(c["title"], c["body"])
-        )
-    return {
-        **{k: v for k, v in c.items() if k != "end_state"},
-        "seeds": chapter_seeds or seeds.seeds_of_chapter(svc.root, novel_id, c["id"]),
-        "authors": paragraphs,
-    }
+# ---- 章（写章在 jobs.py）----
 
 
 def _structure_writable(novel_id: str, card_id: str, svc: Svc) -> None:
-    """改章结构（加章、章纲、终点）的路由共用：这张卡正在写章就拒绝。保护只在 Service.ensure_card_free 一处。"""
+    """改章结构（加章、章纲）的路由共用：这张卡正在写章就拒绝。保护只在 Service.ensure_card_free 一处。"""
     svc.ensure_card_free(novel_id, card_id)
 
 
 Writable = [Depends(_structure_writable)]
-
-
-@router.post(_CARDS + "/{card_id}/reject", dependencies=Writable)
-def reject_card(novel_id: str, card_id: str, svc: Svc):
-    """拒绝建议卡（只有待采纳的卡能拒绝）。"""
-    cardstore.reject_card(svc.root, novel_id, card_id)
-    return {"ok": True}
-
-
-@router.post(_CARDS + "/{card_id}/restore", dependencies=Writable)
-def restore_card(novel_id: str, card_id: str, svc: Svc):
-    """撤销拒绝。"""
-    cardstore.restore_rejected(svc.root, novel_id, card_id)
-    return {"ok": True}
-
-
-@router.put(_CARDS + "/{card_id}/endpoint", dependencies=Writable + UserEdit)
-def put_endpoint(novel_id: str, card_id: str, body: EndpointIn, svc: Svc):
-    cardstore.set_card_endpoint(svc.root, novel_id, card_id, body.text)
-    return {"ok": True}
 
 
 @router.post(_CARDS + "/{card_id}/rework")
@@ -351,23 +234,14 @@ def put_paragraphs(novel_id: str, card_id: str, body: ParagraphsIn, svc: Svc):
     return {"change_id": rework.put_paragraphs(svc.root, novel_id, card_id, [x.model_dump() for x in body.edits])}
 
 
-@router.get(_CARDS + "/{card_id}/chapters")
-def list_chapters(novel_id: str, card_id: str, svc: Svc):
-    """含待写章（status 是 planned/partial/done，前端以它为准；partial 布尔是旧写法）。"""
-    rows = chapterstore.read_card_chapters(svc.root, novel_id, card_id, statuses=chapterstore.CHAPTER_STATUSES)
-    with novels.session(svc.root, novel_id) as s:
-        by_chapter = seeds.seeds_of_chapters(s, [c["id"] for c in rows])
-    return [_chapter_item(svc, novel_id, c, by_chapter[c["id"]]) for c in rows]
-
-
 @router.post(_CARDS + "/{card_id}/chapters", dependencies=Writable + UserEdit)
 def add_chapter(novel_id: str, card_id: str, body: OutlineIn, svc: Svc):
     """作者在卡末尾加一个待写章；step_ids 说它写哪几步。"""
     said = {"title": body.title or "", "story": body.story or ""}
     with _recording(svc, novel_id, card_id, "加了一章") as change:
-        chapter = chapterstore.add_planned_chapter(svc.root, novel_id, card_id, **said)
-        _put_steps(svc, novel_id, card_id, chapter["id"], body.step_ids)
-    return {**_chapter_item(svc, novel_id, chapter), "change_id": change.id}
+        chapter_id = chapterstore.add_planned_chapter(svc.root, novel_id, card_id, **said)["id"]
+        _put_steps(svc, novel_id, card_id, chapter_id, body.step_ids)
+    return {"id": chapter_id, "change_id": change.id}
 
 
 @router.put(_CARDS + "/{card_id}/chapters/{chapter_id}/outline", dependencies=Writable + UserEdit)
@@ -395,42 +269,11 @@ def _put_steps(svc, novel_id: str, card_id: str, chapter_id: str, step_ids: list
             route.set_chapters(s, card_id, {chapter_id: step_ids})
 
 
-@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/proposals")
-def chapter_proposals(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章写完后模型提的、等作者确认的东西（新线、设定的变化），章页下方的"待确认"条用。"""
-    return card_proposals.chapter_pending_items(svc.root, novel_id, card_id, chapter_id)
-
-
 @router.post(_CARDS + "/{card_id}/chapters/{chapter_id}/update/retry")
 def retry_chapter_update(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     """写完后更新失败的章再试一次（作者点了才做，不自动重试），返回 {job}；又失败了，原因还记在章上。
     这一章没有失败的更新是 400，卡正在写章、这一章正在更新是 409。"""
     return {"job": svc.retry_chapter_update(novel_id, card_id, chapter_id)}
-
-
-@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/bundle")
-def get_chapter_bundle(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """这一章的写章组件：写过的章是开写时存下的快照（当时真发出去的），待写章现拼（将要发的）。
-    快照的 {sections, withheld, is_last} 之外带 source：snapshot / preview。"""
-    chapterstore.check_chapter_id(chapter_id)  # 格式错报 400；put_chapter 沿用旧行为，格式错的章号按"找不到"
-    chapter = chapterstore.read_card_chapter(svc.root, novel_id, card_id, chapter_id)
-    if chapter["status"] == chapterstore.PLANNED:
-        live = Material(svc.root, novel_id, card_id, chapter_id)
-        return {**live.snapshot(), "source": "preview"}
-    snapshot = chapterstore.read_bundle(svc.root, novel_id, card_id, chapter_id)
-    if snapshot is None:
-        raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")
-    return {**snapshot, "source": "snapshot"}
-
-
-@router.put(_CARDS + "/{card_id}/chapters/{chapter_id}")
-def put_chapter(novel_id: str, card_id: str, chapter_id: str, body: ChapterIn, svc: Svc):
-    chapter = chapterstore.read_card_chapter(svc.root, novel_id, card_id, chapter_id)
-    if chapter["status"] == chapterstore.PLANNED:
-        raise InvalidInput(refs.NOT_WRITTEN)
-    if chapter["status"] == chapterstore.PARTIAL:  # 手改会把它变成"写完"，先让作者接着写或重写
-        raise InvalidInput("这一章还没写完，请先接着写或重写")
-    return _user_write(svc, novel_id, refs.chapter_ref(chapter["id"]), mdsections.chapter_text(body.title, body.body))
 
 
 @router.delete(_CARDS + "/{card_id}/chapters/{chapter_id}", dependencies=UserEdit)

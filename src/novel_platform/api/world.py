@@ -6,11 +6,11 @@
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from novel_platform.api import world_shapes as shapes
-from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.api.opening import read_blueprint
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import (
@@ -36,9 +36,7 @@ from novel_platform.storage.models import Character, EntryRule, SettingChange
 router = APIRouter(prefix="/api/novels/{novel_id}/world")
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class _Body(Body):
     def given(self) -> dict:
         return self.model_dump(exclude_unset=True)
 

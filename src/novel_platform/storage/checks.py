@@ -5,7 +5,6 @@ from novel_platform.errors import InvalidInput
 SOURCES = ("self", "ai")  # 卡或章是作者自己写的、还是 AI 起草的；默认第一个
 AUTHOR_SOURCE = SOURCES[0]  # 来源是它的章是作者亲手加的，重新分章不动它
 TEXT_MAX = 500  # 停在哪、卡的终点这类一句话的格子的字数上限
-IDEA_MAX = 2000  # 作者对一张卡的想法，和聊天里"写这一章"的要求同一个上限
 
 
 def check_source(source) -> str:
@@ -37,12 +36,6 @@ def check_name(value, label: str, limit: int) -> str:
 
 
 def touch(row, cell: str) -> None:
-    """记下作者亲手改过这一格，AI 不再覆盖它（卡上记 idea、endpoint、story 三格，卷上记 idea）。"""
+    """记下作者亲手改过这一格，AI 不再覆盖它。"""
     if cell not in row.touched:
         row.touched = [*row.touched, cell]
-
-
-def put_idea(row, text) -> None:
-    """卡的"我的想法"：空串表示清除；记成作者改过，AI 不再覆盖。"""
-    row.idea = check_text(text, "想法", IDEA_MAX)
-    touch(row, "idea")

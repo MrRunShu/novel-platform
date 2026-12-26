@@ -1,4 +1,4 @@
-"""亲手改想法、核心才算采纳；改故事介绍记成作者的；报错不带英文前缀。模型一律是假的。"""
+"""亲手改核心就算采纳；改故事介绍记成作者的；报错不带英文前缀。模型一律是假的。"""
 
 import pytest
 from fake_models import FakeModels
@@ -8,7 +8,7 @@ from pydantic import BaseModel, ValidationError, field_validator
 from novel_platform.app import create_app
 from novel_platform.errors import describe_errors
 from novel_platform.service import Service
-from novel_platform.storage import cardstore, changes, checks, novels, shelf
+from novel_platform.storage import cardstore, changes, novels, shelf
 from novel_platform.storage.models import Card
 
 
@@ -26,17 +26,12 @@ def _pending(client, url):
     return client.get(url).json()["pending"]
 
 
-@pytest.mark.parametrize("fields", [{"idea": "我来定"}, {"core": "新核心"}])
-def test_editing_the_idea_or_the_core_accepts_the_card(pending_card, fields):
+def test_editing_the_core_accepts_the_card_unless_it_is_refused(pending_card):
     client, url, *_ = pending_card
-    assert client.put(f"{url}/console", json=fields).status_code == 200
-    assert _pending(client, url) == ""
-
-
-def test_a_refused_idea_edit_does_not_accept_the_card(pending_card):
-    client, url, *_ = pending_card
-    assert client.put(f"{url}/console", json={"idea": "字" * (checks.IDEA_MAX + 1)}).status_code == 400
+    assert client.put(f"{url}/console", json={"core": "  "}).status_code == 400
     assert _pending(client, url) == "new"
+    assert client.put(f"{url}/console", json={"core": "新核心"}).status_code == 200
+    assert _pending(client, url) == ""
 
 
 def test_only_a_real_change_to_the_story_section_marks_it_as_the_authors(pending_card):

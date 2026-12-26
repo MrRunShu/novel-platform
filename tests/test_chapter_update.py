@@ -18,12 +18,9 @@ from novel_platform.llm.parsing import parse_chapter_update
 from novel_platform.service import Service
 from novel_platform.storage import (
     abilities,
-    card_proposals,
-    cardstore,
     changes,
     chapterstore,
     characters,
-    checks,
     db,
     issues,
     kinds,
@@ -39,7 +36,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Card, Character, Line, PersonItem, Seed, SettingChange
+from novel_platform.storage.models import Character, Line, PersonItem, Seed, SettingChange
 from novel_platform.writing import write_chapter
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
@@ -78,7 +75,7 @@ def world(svc, nid):
         for n in range(1, count + 1):
             chapter_id = builders.planned_chapter(svc.root, nid, card, story=f"功能{n}", end_state=f"章末{n}")
             out[card].append(chapter_id)
-    cardstore.set_card_endpoint(svc.root, nid, CA, "终点")
+    builders.endpoint(svc.root, nid, CA, "终点")
     return out
 
 
@@ -348,7 +345,7 @@ def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, w
     following = builders.planned_chapter(svc.root, nid, CA, story="罗兰接着往前走")
     chapterstore.edit_outline(svc.root, nid, CA, world[CA][0], story="罗兰上路")
     _propose(svc, nid, chapter, _reply(变化=[_change(栏="能力", 什么="序列", 变成="序列 8", 为什么="喝了魔药")]))
-    [item] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
+    [item] = builders.waiting_in(svc.root, nid, chapter)
     assert item == {
         "id": item["id"],
         "kind": "setting",
@@ -361,7 +358,7 @@ def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, w
     pending.accept(svc.root, nid, item["id"])
     assert "序列：序列 8" in _sections(svc, nid, following)["settings"]
     assert "序列：序列 9" in _sections(svc, nid, world[CA][0])["settings"]
-    assert card_proposals.chapter_pending_items(svc.root, nid, CA, chapter) == []
+    assert builders.waiting_in(svc.root, nid, chapter) == []
 
 
 def test_something_gained_can_be_used_up_later_in_the_same_reply(svc, nid, world):
@@ -378,7 +375,7 @@ def test_rewriting_a_chapter_does_not_count_an_accepted_change_twice(svc, nid, w
     chapter = _chapter(svc, nid)
     again = _reply(变化=[_change(增减=-1), _change(增减=-1)])  # 一模一样的也只算一次
     assert _propose(svc, nid, chapter, again)[0]["settings"] == 1
-    [item] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
+    [item] = builders.waiting_in(svc.root, nid, chapter)
     pending.accept(svc.root, nid, item["id"])
     with db.session(svc.root, nid) as s:
         assert s.scalar(select(SettingChange.start).where(SettingChange.id == item["id"])) is not None
@@ -386,7 +383,7 @@ def test_rewriting_a_chapter_does_not_count_an_accepted_change_twice(svc, nid, w
         assert s.scalar(select(SettingChange.start).where(SettingChange.id == item["id"])) is None
     assert _propose(svc, nid, chapter, again)[0]["settings"] == 0
     _propose(svc, nid, chapter, _reply(变化=[_change(增减=-2, 为什么="还债")]))
-    [item] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
+    [item] = builders.waiting_in(svc.root, nid, chapter)
     assert item["note"] == "还债；这一章已经记过：少了 1"
 
 
@@ -602,23 +599,6 @@ def test_read_content_gives_a_line_with_its_steps(svc, nid, world):
     assert "拿到晋升信息" in out and "他偷到了笔记" in out
     candidate = builders.create_line(svc.root, nid, "候选", "x", state=lines.PENDING)
     assert read.invoke({"ref": f"line:{candidate['id']}"}).startswith("失败，库里什么都没改：读不了")
-
-
-# ---- 卡的「我的想法」 ----
-
-
-def test_the_authors_idea_is_stored_and_marked(svc, nid, world):
-    def write(text):
-        cardstore.set_card_console(svc.root, nid, CA, {"idea": text})
-
-    write("  改成一场审判  ")
-    write("再改一次")
-    with db.session(svc.root, nid) as s:
-        assert s.get(Card, CA).idea == "再改一次" and s.get(Card, CA).touched.count("idea") == 1
-    write("")  # 空串清除
-    assert cardstore.read_card(svc.root, nid, CA)["idea"] == ""
-    with pytest.raises(InvalidInput):
-        write("长" * (checks.IDEA_MAX + 1))
 
 
 # ---- 第二刀审阅后的修正 ----
@@ -1021,7 +1001,7 @@ def test_an_accepted_record_whose_sentence_is_gone_can_be_dropped(svc, nid, worl
     chapter = _chapter(svc, nid)
     _give(svc, nid, fields.RESOURCE, "股份", setting_changes.OPENING, delta=3, unit="份")
     _propose(svc, nid, chapter, _reply(变化=[_change(增减=-1)]))
-    [waiting] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
+    [waiting] = builders.waiting_in(svc.root, nid, chapter)
     pending.accept(svc.root, nid, waiting["id"])
     chapterstore.finish_chapter(svc.root, nid, CA, chapter, "入席", "他走了。")
     with svc.jobs.hold(nid, CA, "update", "更新") as job:
@@ -1045,7 +1025,7 @@ def test_new_people_and_things_wait_for_the_author_and_go_with_a_rewrite(svc, ni
     chapter = _chapter(svc, nid)
     counts, _ = _propose(svc, nid, chapter, _reply(新出场=ARRIVED))
     assert counts["settings"] == 2
-    items = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
+    items = builders.waiting_in(svc.root, nid, chapter)
     assert [(x["name"], x["tag"], x["text"], x["note"]) for x in items] == [
         ("阿蛮", "新人物", "船家的孙女", "工具人"),
         ("灰河渡", "新设定", "两岸只有这一个渡口", ""),
@@ -1059,7 +1039,7 @@ def test_new_people_and_things_wait_for_the_author_and_go_with_a_rewrite(svc, ni
     assert "- 阿蛮（人物，上一章在场）：" in _material(svc, nid, following).text("roster")
     with db.session(svc.root, nid) as s:
         proposals.drop_proposals(s, [chapter], clear_positions=True)
-    assert card_proposals.chapter_pending_items(svc.root, nid, CA, chapter) == []
+    assert builders.waiting_in(svc.root, nid, chapter) == []
 
 
 def test_without_asking_everything_goes_straight_in(svc, nid, world):
@@ -1073,7 +1053,7 @@ def test_without_asking_everything_goes_straight_in(svc, nid, world):
         新出场=ARRIVED,
     )
     _update(svc, nid, chapter, FakeChat(responses=[reply]), auto=True)
-    assert card_proposals.chapter_pending_items(svc.root, nid, CA, chapter) == []
+    assert builders.waiting_in(svc.root, nid, chapter) == []
     assert {x["name"]: x["state"] for x in lines.list_lines(svc.root, nid)} == {"盗笔记": "", "新线": ""}
     following = builders.planned_chapter(svc.root, nid, CA, story="罗兰看了一眼")
     assert "怀表：停在七点" in _material(svc, nid, following).text("settings")

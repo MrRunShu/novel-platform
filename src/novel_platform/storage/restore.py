@@ -28,14 +28,14 @@ _BOOKKEEPING = {
     "lineup", "old_names",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
-_NOT_CONTENT = {"position", "updated_at", "state", "mine", "auto", "pending", "entered", *_BOOKKEEPING}
+_NOT_CONTENT = {"position", "updated_at", "state", "mine", "auto", "pending", *_BOOKKEEPING}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
 _SILENT = {
-    "position", "updated_at", "mine", "auto", "entered", "marks", "lost_after", "lost_order", *_BOOKKEEPING,
+    "position", "updated_at", "mine", "auto", "marks", "lost_after", "lost_order", *_BOOKKEEPING,
 }  # fmt: skip
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
-# 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“看过”、“干到哪了”、步对应哪几章、查出的问题
-_VIEW_ONLY = {"seen_chapters", "jobs", "deductions", "step_chapters", "issues"}
+# 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“干到哪了”、步对应哪几章、查出的问题
+_VIEW_ONLY = {"jobs", "deductions", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
 _COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果

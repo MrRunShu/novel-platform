@@ -112,36 +112,12 @@ def with_core(body: str, new_core: str) -> str:
     return "\n\n".join(x for x in (title, rest.strip()) if x) + "\n"
 
 
-STORY_SECTION, WHY_SECTION = "故事介绍", "为什么这样写"  # 卡纲里这两节的标题（聊天工具 create_card 的说明里写的同名）
-_STORY_PREVIEW_MAX = 400  # 预览框最多四行，再长界面也只显示前四行
-
-
-AI_SUGGESTED = "（✦ AI 建议）"  # 卷纲里 AI 自己补写的节，标题后面带这个后缀；程序按标题找节时先去掉它（前端渲染成小标）
-
-
-def _heading_name(heading: str) -> str:
-    """ "## 标题（✦ AI 建议）" 的标题名：去掉 ## 和 AI 建议的后缀。"""
-    return heading[3:].strip().removesuffix(AI_SUGGESTED).strip()
+STORY_SECTION = "故事介绍"  # 卡纲里这一节的标题
 
 
 def section_text(body: str, title: str) -> str:
-    """卡纲、卷纲里名为 title 的那一节的正文（去首尾空白）；标题后带"（✦ AI 建议）"也算；没有这一节是空串。"""
+    """卡纲里名为 title 的那一节的正文（去首尾空白）；没有这一节是空串。"""
     for heading, text in _split_sections(_without_title(body))[1]:
-        if _heading_name(heading) == title:
+        if heading[3:].strip() == title:
             return text.strip()
     return ""
-
-
-def story_preview(body: str) -> str:
-    """ "故事介绍"节压成单行的预览；旧卡没有这一节是空串。"""
-    return _squash(section_text(body, STORY_SECTION), _STORY_PREVIEW_MAX)
-
-
-def without_section(body: str, title: str) -> str:
-    """卡纲去掉名为 title 的那一节（连标题行）；没有这一节原样返回。展开页另有独立小块显示"为什么这样写"，
-    正文里就不再重复它。"""
-    lead, sections = _split_sections(body)
-    kept = [(h, t) for h, t in sections if h[3:].strip() != title]
-    if len(kept) == len(sections):
-        return body
-    return (lead + "".join(h + t for h, t in kept)).strip()

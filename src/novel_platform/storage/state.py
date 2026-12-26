@@ -1,4 +1,4 @@
-"""运行记录：最近一次打开、看过的章（都在 book.db），以及 用量.jsonl（token 用量）。
+"""运行记录：最近一次打开（在 book.db），以及 用量.jsonl（token 用量）。
 
 不是作品内容；缺了都按缺省处理，不影响写作。
 """
@@ -10,14 +10,9 @@ from datetime import date, datetime
 from itertools import count
 from pathlib import Path
 
-from sqlalchemy import delete, select
-
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import InvalidInput
 from novel_platform.storage import novels
-from novel_platform.storage.cardstore import check_card_id
-from novel_platform.storage.chapterstore import check_chapter_id
 from novel_platform.storage.files import append_jsonl, append_with_blobs, file_lock, read_jsonl, stamp
-from novel_platform.storage.models import Card, Chapter, SeenChapter
 from novel_platform.storage.transcript import DIRECTORY
 
 _USAGE_FILE = "用量.jsonl"
@@ -36,32 +31,6 @@ def mark_opened(root: Path, novel_id: str) -> None:
 def get_last_opened(root: Path, novel_id: str) -> str | None:
     with novels.session(root, novel_id) as s:
         return novels.get_book(s, novel_id).last_opened
-
-
-# ---- 看过的章：删卡、删章时由外键级联清掉，这里没有"忘记"的函数 ----
-
-
-def set_seen(root: Path, novel_id: str, card_id: str, chapter_ids: list[str]) -> None:
-    """这张卡看过的章整个换成给定的。已经不在这张卡里的章（刚被删）直接略过：看没看过对它们没有意义。"""
-    check_card_id(card_id)
-    if not isinstance(chapter_ids, (list, tuple, set, frozenset)):
-        raise InvalidInput(f"看过的章要给章 id 的列表：{chapter_ids!r}")
-    wanted = set(chapter_ids)
-    for chapter_id in wanted:
-        check_chapter_id(chapter_id)
-    with novels.session(root, novel_id) as s:
-        if s.get(Card, card_id) is None:
-            raise NotFound("找不到这张故事卡")
-        present = set(s.scalars(select(Chapter.id).where(Chapter.card_id == card_id, Chapter.id.in_(wanted))))
-        s.execute(delete(SeenChapter).where(SeenChapter.card_id == card_id))
-        s.add_all(SeenChapter(card_id=card_id, chapter_id=i) for i in sorted(present))
-
-
-def get_seen(root: Path, novel_id: str, card_id: str) -> set[str]:
-    """作者看过的章 id；卡没记录过（或不存在）就是空集。"""
-    check_card_id(card_id)
-    with novels.session(root, novel_id) as s:
-        return set(s.scalars(select(SeenChapter.chapter_id).where(SeenChapter.card_id == card_id)))
 
 
 # ---- 用量.jsonl ----

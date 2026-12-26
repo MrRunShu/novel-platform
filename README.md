@@ -27,24 +27,31 @@ uvicorn --factory novel_platform.app:create_app
 ```
 src/novel_platform/
   app.py            应用工厂（入口 novel_platform.app:create_app）、异常到状态码的映射、挂载 frontend/
-  service.py        用户动作的编排：建书删书删卡、采纳、按批注改
+  service.py        把各部分装到一起：删书删卡删卷删章、接着断了的活、撤销
+  inbox.py          待处理：等作者动手的每一件，页面和聊天看同一份、用同一种回答
+  relay.py          「交给 AI」：推演 → 分章 → 写正文，一件做完接下一件
+  jobs.py、feed.py、stopping.py  后台活（占位、停止、等作者回答、中断了接着做）、一本书的事件流、停止信号
   overview.py       总览页和书架要的聚合数据（只读）
   next_step.py      下一步该做什么：用规则算，不调模型
   config.py         读 .env 与环境变量
-  errors.py         自定义异常（NotFound、InvalidInput、LLMError、AgentOutputError）
-  api/              HTTP 路由，只做入口字段校验和转交 service
-    books.py          书的内容路由：书架、卷、故事卡、章
-    world.py          世界观页的路由：种类、设定、人物、力量体系、变化记录、待确认的；world_shapes.py 是页面的叫法和存储的格子互换
-    meta.py           总览、撤销
-    settings.py       设置：服务商、模型分配、自动压缩
-    route.py、chapter_plans.py  剧情路线图（看，加、改、删一步）；分章（开始、看方案、采纳、不要）
-    stream.py         流式路由：写章（SSE）、停止，聊天的发话、回答、历史
-    lines.py          线库路由：故事线（点就是路线图的步）、伏笔、待确认的采纳与拒绝
-    stages.py、volumes.py  阶段卡：调分界、改字、梗概展开成草稿；卷：建、改、问卷纲、升级
+  errors.py         自定义异常；各对应哪个状态码在 app.py
+  api/              HTTP 路由，只做入口字段校验和转交
+    books.py          书架、故事卡、章、导出全书
+    volumes.py        卷：看、建、改、删，升级和撤销升级
+    route.py、stages.py、chapter_plans.py  剧情路线图的步；阶段卡；开始分章
+    deduce.py         推演：现状、替他填开推卡、改走向、建卡前的点子
+    inbox.py          待处理和下一步。开推、回答、采纳、接着做都从 POST inbox/{编号}/act 进来；opening_asks.py 是开书那几张卡另带的内容
+    world.py、lines.py  世界观页；线库（故事线、伏笔、待确认的线）。world_shapes.py 把页面的叫法和存储的格子互换
+    opening.py        模板库、蓝本（用模板、融合、我的要求）、开书；opening_shapes.py 是数据的样子
+    reading.py        正文目录、一章的正文、写这一章带了什么
+    jobs.py           开始写章、停止，后台活的现状和事件流（SSE）
+    stream.py、chat_sessions.py  聊天的发话、回答、历史、退回、分叉；对话列表
+    meta.py、settings.py  总览、撤销、看发给模型的内容；服务商、模型分配、自动压缩
+    telling.py        改了书就在事件流里说一声，别的窗口听到就重读
     test_input.py     测试用补充输入的路由，只在 NOVEL_TEST_INPUTS=1 时挂载
-    common.py         各路由文件共用的入口字段类型和取 service 的依赖
+    common.py         各路由文件共用的小件
   chat/             聊天
-    agent.py          聊天 agent 与 ChatManager（进程内记忆）
+    agent.py          聊天 agent 与 ChatManager；loop.py 一轮里调模型、跑工具
     tools.py、work_tools.py  聊天 agent 的工具：读改内容、存设定、卷纲、阶段卡、故事线，问作者；让 AI 在后台干活
     page.py           作者在哪一页（world / lines / volume:<卷id> / card:<卡id>），带哪些材料
     todo.py           正有事在问他时，这句话先由程序过一遍；reports.py 大活做完的交代
@@ -53,10 +60,15 @@ src/novel_platform/
     providers.py      服务商表和四种接口：建模型、列模型
     models.py         六项任务各用哪个模型、容量、压缩点
     skill_search.py   技巧检索的向量接口，跟着 Google 的密钥走
-    parsing.py        解析模型回复，验收指导文件
+    parsing.py        解析模型回复
     context.py        把设定、卷纲、故事卡整理成给模型的文本（纯函数）
     usage.py          token 用量记录（模型回调）
+    trace.py          记下发给模型什么；AI_ROUTES 是哪些请求算 AI 动手的唯一名单
     test_input.py     测试用补充输入：按角色名存补充文字、干跑开关（只在内存里，见下文）
+  asking/           向作者问清几件事：问到了哪几格、下一步问什么，由程序记着
+  world/            新开书：模板、特化、主角、融合
+  deduce/           推演：一步一步推出一张故事卡的剧情（先看 __init__.py 里的分工）
+  skills/           写作技巧库：读文件、向量索引、检索
   writing/          写章
     write_chapter.py  写章的活：一章章写，写完阶段、整张卡连读，停和接着做
     draft.py          写出一章的正文：重对停在哪、想、流式写、落笔
@@ -93,7 +105,7 @@ src/novel_platform/
     shelf.py          卷和故事卡的排列：建、删、挪、升格、撤销升格（只有它改先后；卡可以不属于任何卷）
     timeline.py       故事的先后和全书第几章（只读，现算）
     volumestore.py、cardstore.py、chapterstore.py  卷、故事卡、章各自的格子（章正文在 chapters/<章id>.md）
-    mdsections.py     卡纲、卷纲分节文字的纯函数；checks.py 共用的格子校验
+    mdsections.py     卡纲分节文字的纯函数；checks.py 共用的格子校验
     refs.py           内容引用（ref）的解析，按种类读、写
     marks.py          作者标记表的存取
     authors.py        每段文字是谁写的
@@ -108,15 +120,19 @@ src/novel_platform/
     route.py（和 route_graph、route_order、route_cells）  剧情路线图：阶段、步、步和章的对应
     chapter_plans.py  分章方案：哪些章不动、哪几段步要分，采纳时换进章表
     reworks.py        照作者意见改好、等他定要不要的正文
-    card_proposals.py 一张卡、一章名下等作者确认的东西
     lines.py、seeds.py  故事线（点就是路线图的步）、伏笔
     volumes.py        卷纲的十一格和读者盼着的大事
     pending.py        待确认项（线、设定）的采纳与拒绝
-    proposals.py      一章、一张卡名下待确认的：列出来、清理（收 Session）
-    state.py          上次打开、看过的章、用量.jsonl
+    proposals.py      一章名下待确认的：列出来，重写、删掉时清理
+    deduction.py      推演记录，和开推前要定的起点、终点、节奏
+    transcript.py、chat_sessions.py  聊天的会话文件；对话的名字等
+    requests.py       从会话和轨迹文件里读出每一次模型调用
+    state.py          上次打开、用量.jsonl、轨迹/
   prompts/          提示词和指导文件
     *.md                   各角色的提示词（分章、写章、查和改、聊天、写作技巧）；writing_style.md 是文风
     ai_words.json          AI 爱用的套话，各自一章最多几次
+    worlds/*.json          自带的世界模板；world_groups.json 是模板的大类
+    skills/                写作技巧库，不上传（.gitignore）
 frontend/
   index.html        入口，含 import map
   css/              ui/ 公用的样式和变量，app/ 外壳，其余一页一个文件夹
@@ -151,9 +167,9 @@ curl -X PUT http://127.0.0.1:8000/api/test-input/chapter_outline -H "Content-Typ
 
 之后这个角色的每次模型调用，最后一条用户消息末尾会多出一行 `【测试补充，不属于这本书】` 和你贴的文字。`GET /api/test-input` 看现有补充，`DELETE /api/test-input/{role}` 删掉一条。
 
-干跑（只返回将要发给模型的完整提示词，不调模型）：`PUT /api/test-input-dry-run`，请求体 `{"on": true}`；关掉用 `{"on": false}`。开着时，走 `ask()` 的规划类接口（如 `/plan/generate`）返回 200 和 `{"dry_run": true, "system": "...", "user": "..."}`。
+干跑（只返回将要发给模型的完整提示词，不调模型）：`PUT /api/test-input-dry-run`，请求体 `{"on": true}`；关掉用 `{"on": false}`。开着时，当场等结果的接口（如 `POST .../push/aims`、`POST .../card-ideas`）返回 200 和 `{"dry_run": true, "system": "...", "user": "..."}`。
 
-写章这条链上的角色（`chapter_think`、`chapter_write`、`chapter_check`、`chapter_revise`、`chapter_update` 等）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
+写章、分章的角色（名单是 `llm/test_input.py` 的 `NO_DRY_RUN_ROLES`）不参与干跑：补充文字照样拼进去，但模型照常调用。因为它们在后台跑，中途停下没有请求可以回，还会留下做了一半的东西；想看写章的提示词，写完用 `GET .../requests?chapter=<章id>` 看真发出去的那份。
 
 数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接调模型），贴了也不生效。
 
@@ -172,21 +188,24 @@ python -m pytest tests/test_ui_app.py
 ```
 book.db                             SQLite（SQLAlchemy ORM），作品内容都在这里：
                                       books（书名、创建时间、流派和基调、力量体系）
-                                      volumes（含卷纲）、cards（含卡纲、建议位置、状态、来源）
-                                      chapters（元数据：所属卡、顺序、partial/done、来源）
+                                      volumes、volume_cells（卷纲的格子）、cards（含卡纲、起点、终点、来源、采纳没有）
+                                      stages、steps（剧情路线图）、lines（故事线）、seeds（伏笔）
+                                      chapters（章名、章纲、所属卡、顺序、planned/partial/done、来源）
                                       kinds（种类）、entries（设定）、entry_rules（小规则）
                                       characters（人物）、person_items（能力、状态、资源、关系）、setting_changes（变化）
-                                      author_marks（每段是 ai 还是 user 写的）、seen_chapters（卡页看过的章）
+                                      author_marks（每段是 ai 还是 user 写的）
+                                      jobs、deductions、chapter_plans、reworks（后台活、推演、分章方案、改好等他定的正文）
                                       changes、change_log（每次改动和它改的每一格，撤销靠它）
                                       schema_info（结构版本号，升级步在 storage/upgrades.py）
 chapters/<章id>.md                  章正文，第一行是 “# 标题”
 会话/<会话id>.jsonl                  聊天记录，一个会话一个文件，一行一条
+轨迹/                               单独的活发给模型的全部内容，和排查记录
 用量.jsonl                           每次模型调用的 token 数，带“块”名
 ```
 
-卷、故事卡、章、设定、人物各有 12 位小写字母数字的随机 id（`storage/ids.py` 的 `ID_LEN`），全书唯一、不变；界面不显示，网址和引用里用。“第 N 卷”“第 N 章”是顺序算出来的，不存。引用统一写成 `类型:id`：`entry:`、`person:`、`system:`、`outline:<卷id>`、`card:`、`chapter:`（解析在 `storage/refs.py`）。
+卷、故事卡、章、设定、人物各有 12 位小写字母数字的随机 id（`storage/ids.py` 的 `ID_LEN`），全书唯一、不变；界面不显示，网址和引用里用。“第 N 卷”“第 N 章”是顺序算出来的，不存。引用统一写成 `类型:id`：`entry:`、`person:`、`system:`、`volume:`、`card:`、`stage:`、`step:`、`chapter:`、`line:`（拼法在 `storage/ids.py`，读写内容的几种在 `storage/refs.py`）。
 
-旧版软件的书（`book.db` 版本低于 30）不搬过来：书架上列出来、写明原因，点不开，文件夹里什么都不动。
+旧版软件的书（`book.db` 版本低于 31）不搬过来：书架上列出来、写明原因，点不开，文件夹里什么都不动。
 
 ## 测试与格式化
 
@@ -195,71 +214,16 @@ python -m pytest
 ruff format
 ```
 
-测试全部使用假模型，不需要 key、不花钱。前端没有自动化测试，靠手点验证。
+测试全部使用假模型，不需要 key、不花钱。`tests/test_ui_*.py` 在无头浏览器里点真页面和各页组件，要能取到 vue；`tests/js/` 是前端纯函数的测试，用 node 跑。
 
 ## API 概览
 
-都在 `/api` 下；`{id}` 是小说 id（32 位十六进制），`{volume}`、`{card_id}`、`{chapter_id}`、`{doc_id}` 等是 12 位对象 id。错误体是 `{error: 异常类名, detail}`。
+都在 `/api` 下，一条条的参数看各路由文件，文件怎么分见上面的目录结构。`{id}` 是小说 id（32 位十六进制），别的 id 是 12 位。错误体是 `{error: 异常类名, detail: 给作者看的话}`。几条通用的规矩：
 
-**api/books.py**
-
-| 方法与路径 | 说明 |
-|---|---|
-| `GET /novels`、`POST /novels` | 书架列表；新建一本（`{title}`；新书没有卷） |
-| `GET/PUT/DELETE /novels/{id}` | 读元数据；改书名；删除 |
-| `GET/POST /novels/{id}/volumes` | 卷列表；新建一卷（`{premise, name?, mode?}`），返回 `{id, change_id, question, job}` |
-| `GET/PUT/DELETE /novels/{id}/volumes/{volume_id}` | 卷纲页的全部；改卷名、本卷梗概、完结条件；删一卷 |
-| `GET .../volumes/{volume}/cards` | 这一卷的故事卡 |
-| `GET /novels/{id}/shelf` | 书下那一列：卷（带它的卡）和不属于任何卷的故事卡，按故事的先后 |
-| `POST /novels/{id}/cards` | 新建故事卡（`{body, volume_id?, before_id?}`，不给卷就不属于任何卷），返回 `{id, change_id}`；单张卡的接口都是 `/novels/{id}/cards/{card_id}/…` |
-| `GET/PUT/DELETE .../cards/{card_id}` | 读、写、删一张卡（删卡连带删它下面的章，不能撤销；读带 `target_words`、`chapter_plan`） |
-| `POST .../cards/{card_id}/seen` | 把这张卡现在所有写完的章记为看过 |
-| `GET .../cards/{card_id}/chapters` | 这张卡下全部章（带 `id`、顺序、`partial`、作者） |
-| `PUT .../cards/{card_id}/chapters/{chapter_id}` | 手改一章（没写完的章不能改） |
-| `DELETE .../cards/{card_id}/chapters/{chapter_id}` | 删一章，直接删、不能撤销；这张卡正在写章时 400 |
-
-**api/world.py**（都在 `/novels/{id}/world` 下；写接口都返回 `change_id`，撤销靠它；页面数据的样子见 `api/world_shapes.py`）
-
-| 方法与路径 | 说明 |
-|---|---|
-| `GET ""` | 世界观页要的全部：种类、设定、人物、力量体系、AI 对力量体系提的改动 |
-| `PUT /tags` | 流派、力量的路数、基调三格 |
-| `POST /kinds`、`PUT/DELETE /kinds/{id}` | 种类；删种类连里面的设定一起删 |
-| `POST /entries`、`PUT/DELETE /entries/{id}`、`PUT .../spare`、`POST .../move` | 设定；收进备用；换先后 |
-| `POST /people`、`PUT/DELETE /people/{id}` | 人物；带 `items` 就是能力、状态、资源整组换 |
-| `POST /relations`、`PUT/DELETE /relations/{id}` | 两个人物的关系 |
-| `GET /changes?target=`、`POST /changes`、`PUT/DELETE /changes/{id}` | 从哪一章起变成什么样 |
-| `POST /decide` | 确认或忽略 AI 写的（`{verb, refs}`），能一次好几样 |
-| `PUT /systems`、`DELETE /systems/{id}` | 一套力量体系 |
-
-**api/settings.py**（改动都返回改完以后的整份设置；返回里没有密钥）
-
-| 方法与路径 | 说明 |
-|---|---|
-| `GET /settings` | 服务商、默认模型、六项任务用的模型、自动压缩、技巧检索有没有启用 |
-| `PUT/DELETE /settings/providers/{provider}` | 联网验证密钥后存下（`{key, base_url}`）；移除 |
-| `GET/PUT/DELETE /settings/providers/{provider}/models` | 联网问有哪些模型；加一个模型或改它的上下文长度（`{name, context}`）；移除（`?name=`） |
-| `PUT /settings/providers/{provider}/favorites` | 收藏或取消（`{name, on}`） |
-| `PUT /settings/default`、`PUT /settings/tasks/{task}` | 选模型（`{provider, model}`，任务另有 `effort`）；都空是取消 |
-| `PUT /settings/compact-at` | 自动压缩对话（`{value}`：20／40／60／70／80／90、`"off"`、null 是跟着模型走） |
-
-**api/meta.py**
-
-| 方法与路径 | 说明 |
-|---|---|
-| `GET /novels/{id}/overview` | 总览：进度、最近改动、用量、下一步确认卡 |
-| `POST /novels/{id}/changes/{change_id}/undo`、`.../redo` | 撤销一次改动、恢复撤销过的；返回 `{done, lost, kept}`，`done` 为假时什么都没动，确认后带 `{confirm: true}` 再来 |
-
-**api/stream.py**（流式接口返回 SSE）
-
-| 方法与路径 | 说明 |
-|---|---|
-| `POST /novels/{id}/cards/{card_id}/chapters/write` | 流式写章：`{mode: new\|continue\|rewrite, chapter_id?, idea}`；continue、rewrite 要带 `chapter_id` |
-| `POST .../chapters/stop` | 停止这张卡正在写的章 |
-| `POST /novels/{id}/chat/{session_id}` | 聊天发话：`{page_scope, text, quote?, modifier?, notes?, retry?}`，SSE 事件流；page_scope 是作者此刻的页面：`world`、`volume:<卷id>` 或 `card:<卡id>` |
-| `POST /novels/{id}/chat/{session_id}/answer` | 回答聊天里等着的问题卡或确认卡 |
-| `GET /novels/{id}/chat/{session_id}` | 读聊天历史 |
-| `POST /novels/{id}/chat/{session_id}/compact` | 现在就把较早的对话压缩成摘要 |
+- **作者改了书的接口**多半返回 `change_id`，撤销用 `POST /novels/{id}/changes/{change_id}/undo`；返回 `{done, lost, kept}`，`done` 为假是什么都没动，给作者看过清单再带 `{confirm: true}` 来一次。删卷、删卡、删章不能撤。
+- **让 AI 干活的接口**马上返回 `{job}`，活在后台做；先 `GET /novels/{id}/jobs` 拿现状和 `cursor`，再听 `GET /novels/{id}/events?after=<cursor>`。停止是 `POST .../jobs/{job_id}/stop`。
+- **等作者定的事**都在 `GET /novels/{id}/inbox`，回答都用 `POST .../inbox/{编号}/act`（`{key, text?, reason?, picks?}`）：开推、选走向、采纳故事卡和分章方案、收下新设定、处理问题、从中断处继续。`GET .../next` 说下一步该做什么。
+- **聊天**：`POST /novels/{id}/chat/{session_id}`，体是 `{page_scope, text, quote?, modifier?, notes?, retry?}`，返回 SSE；`page_scope` 是作者此刻的页面：`world`、`lines`、`volume:<卷id>` 或 `card:<卡id>`。
 
 ## 聊天 agent
 
@@ -267,10 +231,10 @@ ruff format
 
 ## 前端的 id 约定
 
-界面不显示任何 id。`js/nodes.js` 管各处路由，`hideRefs` 把后端改动说明里的 ref 换成对象种类的名称；聊天事件和确认卡只给卡 id，而卡页路由要卷 id，由 `js/cardVolume.js` 的 `findCardVolume` 查（扫各卷的卡并缓存）。
+界面不显示任何 id。页面之间跳转用引用（`card:<id>`、`chapter:<id>`、`step:<id>`……），怎么去都在 `js/app/bookContext.js` 的 `useGoTo`；只知道步、阶段在哪、不知道是哪张卡时，问 `GET /novels/{id}/card-of/{引用}`。
 
 ## 已知限制
 
-- RAG 下一轮做；全书章号下一轮做。
-- 没有删卷。
-- DeepSeek 流式调用的 token 用量没有验证过。
+- 全部功能只用假模型测过，提示词在真模型上的效果没有验证。
+- DeepSeek 关着「思考」：带工具的对话要把思考内容发回去，现用的库不会发。
+- 没有连 Google Gemini 就没有写作技巧检索。

@@ -169,11 +169,11 @@ def test_a_book_without_any_volume_can_split_a_card_write_a_chapter_and_read_it(
     assert client.post(f"/api/novels/{nid}/cards/{card}/chapter-plan", json={}).status_code == 200
     builders.finish_jobs(svc, nid)
     assert builders.write(svc, nid, card).state == "done"
-    assert client.get(f"/api/novels/{nid}/volumes").json() == []  # 一路上没有建出卷
+    assert [x["kind"] for x in client.get(f"/api/novels/{nid}/shelf").json()] == ["card"]  # 一路上没有建出卷
     first, second = chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
     assert (first["status"], second["status"]) == ("done", "planned")
     assert timeline.chapter_numbers(tmp_path, nid) == {first["id"]: 1, second["id"]: 2}
-    [group] = client.get(f"/api/novels/{nid}/book").json()["groups"]
+    [group] = booktext.read_book(tmp_path, nid)["groups"]
     assert group["volume"] is None
     assert [(x["kind"], x.get("number")) for x in group["items"]] == [("chapter", 1)]  # 最后一章写完的正文之后不留空缺
     assert group["items"][0]["body"].startswith("第一段正文。")

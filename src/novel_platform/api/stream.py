@@ -3,10 +3,11 @@
 from collections.abc import Iterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, field_validator
 
+from novel_platform.api.common import Svc
 from novel_platform.errors import InvalidInput
 
 router_chat = APIRouter(prefix="/api/novels/{novel_id}/chat/{session_id}")
@@ -72,14 +73,14 @@ class AnswerIn(_PageIn):
     text: str = Field("", max_length=4000)
 
 
-def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) -> Iterator[dict]:
+def _start_chat(novel_id: str, session_id: str, body: ChatIn, svc: Svc) -> Iterator[dict]:
     """放在依赖里：占位和校验失败在开始流之前就抛出，走普通的 400/404；进了流函数再抛，页面只会看到空的 200。"""
     if len(body.notes) > _NOTES_MAX:  # 不用 Field(max_length)：它的报错是英文
         raise InvalidInput(f"批注和补充说明一次最多带 {_NOTES_MAX} 条（现在 {len(body.notes)} 条），请先删掉几条再发")
     quote = body.quote.model_dump() if body.quote else None
     modifier = body.modifier.model_dump() if body.modifier else None
     notes = [(n.label, n.text) for n in body.notes]
-    return request.app.state.service.chat.send(
+    return svc.chat.send(
         novel_id,
         session_id,
         body.page_scope,
@@ -91,9 +92,8 @@ def _start_chat(novel_id: str, session_id: str, body: ChatIn, request: Request) 
     )
 
 
-def _start_answer(novel_id: str, session_id: str, body: AnswerIn, request: Request) -> Iterator[dict]:
-    chat = request.app.state.service.chat
-    return chat.answer(novel_id, session_id, body.page_scope, card_id=body.id, key=body.key, text=body.text)
+def _start_answer(novel_id: str, session_id: str, body: AnswerIn, svc: Svc) -> Iterator[dict]:
+    return svc.chat.answer(novel_id, session_id, body.page_scope, card_id=body.id, key=body.key, text=body.text)
 
 
 @router_chat.post("", response_class=EventSourceResponse)
@@ -107,14 +107,14 @@ def answer(events: Annotated[Iterator[dict], Depends(_start_answer)]):
 
 
 @router_chat.post("/stop")
-def stop_reply(novel_id: str, session_id: str, request: Request):
-    return request.app.state.service.chat.stop(novel_id, session_id)
+def stop_reply(novel_id: str, session_id: str, svc: Svc):
+    return svc.chat.stop(novel_id, session_id)
 
 
 @router_chat.post("/compact")
-def compact(novel_id: str, session_id: str, request: Request):
+def compact(novel_id: str, session_id: str, svc: Svc):
     """现在就把较早的对话压缩成摘要，返回压缩后的用量。"""
-    return request.app.state.service.chat.compact(novel_id, session_id)
+    return svc.chat.compact(novel_id, session_id)
 
 
 class TurnIn(BaseModel):
@@ -122,17 +122,17 @@ class TurnIn(BaseModel):
 
 
 @router_chat.post("/rewind")
-def rewind(novel_id: str, session_id: str, body: TurnIn, request: Request):
+def rewind(novel_id: str, session_id: str, body: TurnIn, svc: Svc):
     """退回到这一句之前。kept 是没退的 [{table, key, column, reason}]；还有 AI 的活在跑是 409。"""
-    return {"kept": request.app.state.service.chat.rewind(novel_id, session_id, body.uuid)}
+    return {"kept": svc.chat.rewind(novel_id, session_id, body.uuid)}
 
 
 @router_chat.post("/fork")
-def fork(novel_id: str, session_id: str, body: TurnIn, request: Request):
+def fork(novel_id: str, session_id: str, body: TurnIn, svc: Svc):
     """从这一句分叉，返回新对话。"""
-    return request.app.state.service.chat.fork(novel_id, session_id, body.uuid)
+    return svc.chat.fork(novel_id, session_id, body.uuid)
 
 
 @router_chat.get("")
-def history(novel_id: str, session_id: str, request: Request):
-    return request.app.state.service.chat.history(novel_id, session_id)
+def history(novel_id: str, session_id: str, svc: Svc):
+    return svc.chat.history(novel_id, session_id)

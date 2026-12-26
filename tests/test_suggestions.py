@@ -1,4 +1,4 @@
-"""聊天里的建议卡：接口数据从库现算、拒绝与撤销的路由、补充说明（notes）的通路、被拒绝的卡不进 AI 的上下文。"""
+"""聊天里的建议卡：什么时候能拒绝、补充说明（notes）的通路、被拒绝的卡不进 AI 的上下文。"""
 
 from unittest.mock import ANY
 
@@ -11,6 +11,7 @@ from test_chat import make as make_chat
 from test_chat import new_card, say
 
 from novel_platform.app import create_app
+from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.llm.context import chat_input
 from novel_platform.service import Service
 from novel_platform.storage import cardstore, shelf
@@ -27,37 +28,17 @@ def add(tmp_path, nid, body, pending="", chapters=("任务一", "任务二"), en
     shelf.add_card(tmp_path, nid, cid, body, source="ai", pending=pending)
     for task in chapters:
         builders.planned_chapter(tmp_path, nid, cid, title=task)
-    cardstore.set_card_endpoint(tmp_path, nid, cid, endpoint)
+    builders.endpoint(tmp_path, nid, cid, endpoint)
     return cid
 
 
-def url(nid, tail):
-    return f"/api/novels/{nid}{tail}"
-
-
-# ---- GET suggestions ----
-
-
-def test_reject_and_restore_routes_say_why_they_refuse(tmp_path):
-    svc, nid = make(tmp_path)
+def test_only_a_card_still_waiting_can_be_refused(tmp_path):
+    _, nid = make(tmp_path)
     plain = add(tmp_path, nid, "# 普通卡")
-    client = TestClient(create_app(svc))
-    refused = client.post(url(nid, f"/cards/{plain}/reject"))
-    assert refused.status_code == 400 and "已经认可或开始写" in refused.text
-    assert client.post(url(nid, f"/cards/{plain}/restore")).status_code == 400
-    assert client.post(url(nid, f"/cards/{'0' * 12}/reject")).status_code == 404
-
-
-def test_reject_and_restore_are_refused_while_the_card_is_being_written(tmp_path):
-    svc, nid = make(tmp_path)
-    cid = add(tmp_path, nid, "# 卡", "new")
-    client = TestClient(create_app(svc))
-    handle = builders.busy_card(svc, nid, cid)
-    try:
-        assert client.post(url(nid, f"/cards/{cid}/reject")).status_code == 409
-    finally:
-        handle.close()
-    assert cardstore.read_card(tmp_path, nid, cid)["pending"] == "new"
+    with pytest.raises(InvalidInput, match="已经认可或开始写"):
+        cardstore.reject_card(tmp_path, nid, plain)
+    with pytest.raises(NotFound):
+        cardstore.reject_card(tmp_path, nid, "0" * 12)
 
 
 # ---- notes ----

@@ -14,7 +14,6 @@ from novel_platform.storage import (
     setting_edit,
     shelf,
     state,
-    volumestore,
 )
 from novel_platform.storage.models import Card
 
@@ -30,13 +29,18 @@ def card(tmp_path, nid, volume=None, body="# 卡\n正文"):
     return cid
 
 
-def test_card_item_counts_finished_and_partial_chapters_without_reading_bodies(tmp_path, monkeypatch):
+def listed(tmp_path, nid, cid) -> dict:
+    """侧栏那棵树里的这张卡。"""
+    tree = overview.story_list(tmp_path, nid)
+    return next(c for x in tree for c in x.get("cards", [x]) if c["id"] == cid)
+
+
+def test_chapters_are_counted_without_reading_bodies(tmp_path, monkeypatch):
     _, nid = book(tmp_path)
     cid = card(tmp_path, nid)
-    stored = cardstore.read_card(tmp_path, nid, cid)
 
     def counts():
-        item = overview.card_item(tmp_path, nid, stored)
+        item = listed(tmp_path, nid, cid)
         return item["chapters"], item["partial_chapters"]
 
     assert counts() == (0, 0)
@@ -52,13 +56,13 @@ def test_card_item_counts_finished_and_partial_chapters_without_reading_bodies(t
 
 
 def set_pending(tmp_path, nid, cid, pending):
-    """没有对外的拒绝函数（后面的步骤才做）：测试直接写库里的字段。"""
+    """直接写库里的字段。"""
     with novels.session(tmp_path, nid) as s:
         s.get(Card, cid).pending = pending
 
 
 def progress_of(tmp_path, nid, cid):
-    return overview.card_item(tmp_path, nid, cardstore.read_card(tmp_path, nid, cid))["progress"]
+    return listed(tmp_path, nid, cid)["progress"]
 
 
 def test_card_progress_has_three_states_decided_only_here(tmp_path):
@@ -78,129 +82,17 @@ def test_card_progress_has_three_states_decided_only_here(tmp_path):
     assert progress_of(tmp_path, nid, cid) == "working"
 
 
-def test_card_item_carries_pending_and_entered_for_the_list(tmp_path):
-    _, nid = book(tmp_path)
-    vol = builders.volume(tmp_path, nid)
-    cid = card(tmp_path, nid, volume=vol)
-    set_pending(tmp_path, nid, cid, "new")
-    item = overview.card_items(tmp_path, nid, vol)[0]
-    assert (item["pending"], item["entered"], item["progress"]) == ("new", False, "not_started")
-
-
-def test_rejected_cards_are_hidden_from_lists_and_counts(tmp_path):
+def test_rejected_cards_are_hidden_and_waiting_ones_say_so(tmp_path):
     _, nid = book(tmp_path)
     vol = builders.volume(tmp_path, nid)
     kept, hidden = card(tmp_path, nid, volume=vol), card(tmp_path, nid, volume=vol)
+    set_pending(tmp_path, nid, kept, "new")
     set_pending(tmp_path, nid, hidden, "rejected")
     assert [c["id"] for c in cardstore.read_cards(tmp_path, nid, vol)] == [kept]
-    assert [c["id"] for c in overview.card_items(tmp_path, nid, vol)] == [kept]
-    summary = overview.volume_list(tmp_path, nid)[0]
-    assert (summary["cards"], summary["cards_writing"]) == (1, 1)
-    set_pending(tmp_path, nid, kept, "rejected")
-    assert overview.volume_list(tmp_path, nid)[0]["cards"] == 0
-
-
-def test_card_item_has_new_compares_finished_chapters_with_seen(tmp_path):
-    _, nid = book(tmp_path)
-    cid = card(tmp_path, nid)
-    first = builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
-    builders.write_partial(tmp_path, nid, cid, "二", "半截")
-    item = overview.card_item(tmp_path, nid, cardstore.read_card(tmp_path, nid, cid))
-    assert (item["chapters"], item["partial_chapters"], item["has_new"]) == (1, 1, True)
-    assert item["id"] == cid and item["source"] == "self"  # 卡本身的字段都在
-    state.set_seen(tmp_path, nid, cid, [first])
-    assert (
-        overview.card_item(tmp_path, nid, cardstore.read_card(tmp_path, nid, cid))["has_new"] is False
-    )  # 未写完的不算新章
-
-
-def test_has_new_means_a_finished_chapter_not_in_the_seen_set(tmp_path):
-    _, nid = book(tmp_path)
-    cid = card(tmp_path, nid)
-
-    def has_new():
-        return overview.card_item(tmp_path, nid, cardstore.read_card(tmp_path, nid, cid))["has_new"]
-
-    assert has_new() is False  # 没有章
-    a = builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")["id"]
-    b = builders.add_card_chapter(tmp_path, nid, cid, "二", "正文")["id"]
-    state.set_seen(tmp_path, nid, cid, [a, b])
-    assert has_new() is False
-    c = builders.add_card_chapter(tmp_path, nid, cid, "三", "正文")["id"]
-    assert has_new() is True  # 多了一章
-    chapterstore.delete_chapter(tmp_path, nid, cid, a)  # 删掉看过的章：看过的集合里有多余的 id 也无妨
-    assert has_new() is True
-    state.set_seen(tmp_path, nid, cid, [a, b, c])
-    assert has_new() is False
-    chapterstore.delete_chapter(tmp_path, nid, cid, c)
-    assert has_new() is False
-
-
-def test_card_items_follow_card_order_and_volume(tmp_path):
-    _, nid = book(tmp_path)
-    vol = builders.volume(tmp_path, nid)
-    vol2 = shelf.create_volume(tmp_path, nid)
-    a = card(tmp_path, nid, volume=vol)
-    card(tmp_path, nid, volume=vol2)
-    assert [c["id"] for c in overview.card_items(tmp_path, nid, vol)] == [a]
-    assert len(overview.card_items(tmp_path, nid, vol2)) == 1
-    assert overview.card_items(tmp_path, nid, vol)[0]["has_new"] is False
-
-
-def test_volume_list_counts_cards_and_finished_chapters(tmp_path):
-    _, nid = book(tmp_path)
-    vol = builders.volume(tmp_path, nid)
-    vol2 = shelf.create_volume(tmp_path, nid)
-    volumestore.set_volume_name(tmp_path, nid, vol2, "风起")
-    cid = card(tmp_path, nid, volume=vol)
-    builders.add_card_chapter(tmp_path, nid, cid, "一", "正文")
-    builders.write_partial(tmp_path, nid, cid, "二", "半截")
-    assert overview.volume_list(tmp_path, nid) == [
-        {
-            "id": vol,
-            "name": "",
-            "cards": 1,
-            "cards_done": 0,
-            "cards_writing": 1,
-            "chapters": 1,
-            "status": "writing",
-        },
-        {
-            "id": vol2,
-            "name": "风起",
-            "cards": 0,
-            "cards_done": 0,
-            "cards_writing": 0,
-            "chapters": 0,
-            "status": "empty",
-        },
-    ]
-
-
-def test_volume_status_is_done_writing_or_empty_and_counts_finished_cards(tmp_path):
-    _, nid = book(tmp_path)
-    v_done = builders.volume(tmp_path, nid)
-    v_writing = shelf.create_volume(tmp_path, nid)
-    v_empty = shelf.create_volume(tmp_path, nid)
-    a = card(tmp_path, nid, v_done)
-    builders.add_card_chapter(tmp_path, nid, a, "一", "正文")
-    card(tmp_path, nid, v_writing)
-    b = card(tmp_path, nid, v_writing)
-    builders.add_card_chapter(tmp_path, nid, b, "一", "正文")
-    got = {v["id"]: v for v in overview.volume_list(tmp_path, nid)}
-    assert (got[v_done]["status"], got[v_done]["cards"], got[v_done]["cards_done"], got[v_done]["cards_writing"]) == (
-        "done",
-        1,
-        1,
-        0,
-    )
-    assert (
-        got[v_writing]["status"],
-        got[v_writing]["cards"],
-        got[v_writing]["cards_done"],
-        got[v_writing]["cards_writing"],
-    ) == ("writing", 2, 1, 1)
-    assert (got[v_empty]["status"], got[v_empty]["cards"]) == ("empty", 0)
+    [volume] = overview.story_list(tmp_path, nid)
+    assert [(c["id"], c["pending"]) for c in volume["cards"]] == [(kept, "new")]
+    [entry] = novels.list_all(tmp_path)
+    assert overview.shelf_item(tmp_path, entry)["progress"] == {"volumes": 1, "cards": 1, "chapters": 0}
 
 
 def test_world_block_counts_settings_and_people_and_names_the_last_changed(tmp_path):
@@ -272,21 +164,20 @@ def test_overview_usage_today_uses_the_given_date(tmp_path):
     assert out["usage"]["today"] == 0 and out["usage"]["total"] == 2
 
 
-def test_card_item_counts_planned_chapters_apart_and_they_are_never_new(tmp_path):
+def test_planned_chapters_are_counted_apart(tmp_path):
     _, nid = book(tmp_path)
     cid = card(tmp_path, nid)
 
     def item():
-        return overview.card_item(tmp_path, nid, cardstore.read_card(tmp_path, nid, cid))
+        got = listed(tmp_path, nid, cid)
+        return got["chapters"], got["partial_chapters"], got["planned_chapters"]
 
     for task in ("一", "二", "三"):
         builders.planned_chapter(tmp_path, nid, cid, story=task)
-    got = item()
-    assert (got["chapters"], got["partial_chapters"], got["planned_chapters"], got["has_new"]) == (0, 0, 3, False)
+    assert item() == (0, 0, 3)
 
     first = chapterstore.read_card_chapters(tmp_path, nid, cid, statuses=(chapterstore.PLANNED,))[0]["id"]
     chapterstore.write_chapter_partial(tmp_path, nid, cid, "标题", "半截", chapter_id=first)
-    assert (item()["partial_chapters"], item()["planned_chapters"], item()["has_new"]) == (1, 2, False)
+    assert item() == (0, 1, 2)
     chapterstore.finish_chapter(tmp_path, nid, cid, first, "标题", "正文")
-    got = item()
-    assert (got["chapters"], got["partial_chapters"], got["planned_chapters"], got["has_new"]) == (1, 0, 2, True)
+    assert item() == (1, 0, 2)

@@ -3,13 +3,11 @@
 改的都回 {change_id}；要在后台接着做的回 {job}，停止、进度用现成的 jobs 接口。
 """
 
-from typing import Literal
-
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from novel_platform import deduce
-from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.common import Body, Mode, NonBlank, Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.planning import stages
 from novel_platform.storage import changes, ids, novels, route
@@ -17,24 +15,19 @@ from novel_platform.storage import changes, ids, novels, route
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _STAGE = "/stages/{stage_id}"
 _TEXT_MAX = 5000
-Mode = Literal["ask", "auto"]
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class PremiseIn(_Body):
+class PremiseIn(Body):
     premise: NonBlank = Field(max_length=_TEXT_MAX)
 
 
-class ExpandIn(_Body):
+class ExpandIn(Body):
     premise: str = Field("", max_length=_TEXT_MAX)  # 新写的一段；再展开一次可以不给
     stage_id: str = ""  # 再展开哪一张
     ask: str = Field("", max_length=_TEXT_MAX)  # 这次的要求
 
 
-class StageIn(_Body):
+class StageIn(Body):
     """没给的不动；长度由存储校验。"""
 
     name: str | None = None
@@ -44,29 +37,25 @@ class StageIn(_Body):
     est_chapters: int | None = None
 
 
-class RangeIn(_Body):
+class RangeIn(Body):
     first: int  # 第几步到第几步
     last: int
 
 
-class GroupIn(_Body):
+class GroupIn(Body):
     step_ids: list[str] = Field(min_length=1)  # 连着的几步，按先后
 
 
-class SplitIn(_Body):
+class SplitIn(Body):
     step_id: str  # 从这一步起另起一张
 
 
-class ModeIn(_Body):
+class ModeIn(Body):
     mode: Mode = "ask"
 
 
 class RepushIn(ModeIn):
     keep_lead: bool = True  # 从「中间的事」开始
-
-
-class LeadIn(ModeIn):
-    key: Literal["step", "repush", "note"]
 
 
 def _card(svc, novel_id: str, stage_id: str) -> str:
@@ -134,12 +123,6 @@ def remove(novel_id: str, stage_id: str, svc: Svc):
 @router.post(_STAGE + "/repush")
 def repush(novel_id: str, stage_id: str, body: RepushIn, svc: Svc):
     return {"job": deduce.repush_stage(svc, novel_id, stage_id, mode=body.mode, keep_lead=body.keep_lead)}
-
-
-@router.post(_STAGE + "/lead-in")
-def settle_lead_in(novel_id: str, stage_id: str, body: LeadIn, svc: Svc):
-    """回答「剧情里还没有这件事，怎么办」。"""
-    return stages.settle(svc, novel_id, stage_id, body.key, mode=body.mode)
 
 
 # ---- 调分界：回 {change_id, job}，job 是 AI 重写名称的那件小活 ----

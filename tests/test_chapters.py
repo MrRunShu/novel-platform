@@ -40,6 +40,15 @@ class Book:
         self.client = TestClient(create_app(self.svc))
         self.url = f"/api/novels/{self.nid}/cards/{self.card}"
 
+    def act(self, item_id: str, key: str, **more):
+        """答待处理里的一件。"""
+        return self.client.post(f"/api/novels/{self.nid}/inbox/{item_id}/act", json={"key": key, **more})
+
+    def decide(self, key: str, **more):
+        """采用（yes）、不要（no）摆在待处理里的分章方案。"""
+        [plan] = [x for x in self.client.get(f"/api/novels/{self.nid}/inbox").json() if x["id"].startswith("plan:")]
+        return self.act(plan["id"], key, **more)
+
     def refill(self, *replies) -> None:
         """接下来模型依次回这些；收到过什么从头记。"""
         self.model.refill(*replies)
@@ -331,8 +340,8 @@ def test_adopting_is_refused_when_the_author_changed_something_meanwhile(tmp_pat
     else:
         b.do(route.edit_step, b.steps[2], {"result": "掉进河里"}, route.USER)
     before = b.rows()
-    refused = b.client.post(f"{b.url}/chapter-plan/accept")
-    assert refused.status_code == 400 and f"{who[:1] if who == '章纲' else who}又改过" in refused.json()["detail"]
+    with pytest.raises(InvalidInput, match=f"{who[:1] if who == '章纲' else who}又改过"):
+        chapters.adopt(b.svc, b.nid, b.card)
     assert b.rows() == before and b.plan()["stale"]
     b.split(split_reply([(2, 3)]), outline_reply("再来。"))  # 重新分一次就对得上了
     chapters.adopt(b.svc, b.nid, b.card)
@@ -342,10 +351,12 @@ def test_adopting_is_refused_when_the_author_changed_something_meanwhile(tmp_pat
 def test_why_a_plan_was_refused_is_told_to_the_next_one(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
     b.split(split_reply([(1, 2)]), outline_reply("都讲。"), ask="慢一点")
-    assert b.client.post(f"{b.url}/chapter-plan/reject", json={"reason": "第 1 章太赶"}).status_code == 200
+    assert b.decide("no", reason="第 1 章太赶").status_code == 200
     assert b.plan() is None and len(b.spans()) == 2
-    assert b.client.post(f"{b.url}/chapter-plan/reject", json={}).status_code == 400
-    assert b.client.post(f"{b.url}/chapter-plan/accept").status_code == 400
+    with pytest.raises(InvalidInput, match="没有等你采纳"):
+        b.do(chapter_plans.drop, b.card)
+    with pytest.raises(InvalidInput, match="没有等你采纳"):
+        chapters.adopt(b.svc, b.nid, b.card)
     b.split(split_reply([(1, 1), (2, 2)]), outline_reply("甲。", "乙。"))
     assert "## 作者的意见\n慢一点\n第 1 章太赶" in b.model.calls[0][1]
 
@@ -363,10 +374,9 @@ def test_a_failed_split_keeps_what_was_done_and_goes_on_from_there(tmp_path):
     b = two_stages(tmp_path)
     failed = b.split(split_reply([(1, 1)], [(2, 2)]), outline_reply("甲。"), "坏", "坏", "坏")  # 第二段一直没写成
     assert failed["state"] == "failed" and b.spans() == [] and b.plan()["state"] == "working"
-    assert [x["story"] for x in b.client.get(f"{b.url}/chapter-plan").json()["chapters"]] == ["甲。", ""]
+    assert [x["story"] for x in b.plan()["chapters"]] == ["甲。", ""]
     b.refill(outline_reply("乙。", first=2))
-    resumed = b.client.post(f"/api/novels/{b.nid}/jobs/{failed['id']}/resume")
-    assert resumed.status_code == 200
+    assert b.act(f"job:{failed['id']}", "yes").status_code == 200
     builders.finish_jobs(b.svc, b.nid)
     assert b.spans() == [("章名1", 1, 1), ("章名2", 2, 2)] and len(b.model.calls) == 1  # 只补了没写的那一段
 
@@ -393,7 +403,7 @@ def test_resuming_remembers_that_the_author_asked_not_to_be_asked(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
     failed = b.split(split_reply([(1, 2)]), "坏", "坏", "坏", auto=True)
     b.refill(outline_reply("都讲。"))
-    assert b.client.post(f"/api/novels/{b.nid}/jobs/{failed['id']}/resume").status_code == 200
+    assert b.act(f"job:{failed['id']}", "yes").status_code == 200
     builders.finish_jobs(b.svc, b.nid)
     assert b.spans() == [("章名1", 1, 2)] and b.plan() is None
 
@@ -410,11 +420,12 @@ def test_a_half_done_plan_starts_over_when_the_steps_changed_or_there_is_a_new_o
 
 def test_two_splits_at_once_are_refused_and_so_is_adopting_while_the_card_is_busy(tmp_path):
     b = split_done(tmp_path, "一", spans=[(1, 1)])
+    b.split(split_reply([(1, 1)]), outline_reply("再来。"))  # 摆在待处理里等他定
     with builders.busy_card(b.svc, b.nid, b.card):
         with pytest.raises(InvalidInput, match="正在写第 1 章"):
             chapters.start(b.svc, b.nid, b.card)
-        for act in ("accept", "reject"):
-            refused = b.client.post(f"{b.url}/chapter-plan/{act}", json={})
+        for key in ("yes", "no"):
+            refused = b.decide(key)
             assert refused.status_code == 409 and "正在写第 1 章" in refused.json()["detail"]
     with pytest.raises(NotFound):
         chapters.start(b.svc, b.nid, "nosuchcard00")

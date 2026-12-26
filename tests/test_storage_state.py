@@ -1,17 +1,14 @@
-"""storage/state.py：书对象上的进度（book.db）、看过的章、用量.jsonl。"""
+"""storage/state.py：书对象上的进度（book.db）、用量.jsonl。"""
 
 import json
 import threading
 from datetime import date
 
-import builders
 import pytest
-from conftest import fake_id
-from sqlalchemy import select
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import chapterstore, db, novels, shelf, state
-from novel_platform.storage.models import Book, SeenChapter
+from novel_platform.storage import db, novels, state
+from novel_platform.storage.models import Book
 
 
 @pytest.fixture
@@ -19,21 +16,10 @@ def nid(tmp_path):
     return novels.create(tmp_path, "甲")
 
 
-@pytest.fixture
-def cards(tmp_path, nid):
-    """两张卡 abc、def，各有两章；返回 {卡 id: [章 id…]}。"""
-    out = {}
-    for card in (fake_id("abc"), fake_id("def")):
-        shelf.add_card(tmp_path, nid, card, "x")
-        out[card] = [builders.add_card_chapter(tmp_path, nid, card, t, "正文")["id"] for t in "一二"]
-    return out
-
-
 def test_missing_novel_is_not_found(tmp_path):
     for call in (
         lambda: state.mark_opened(tmp_path, "0" * 32),
         lambda: state.get_last_opened(tmp_path, "0" * 32),
-        lambda: state.get_seen(tmp_path, "0" * 32, fake_id("abc")),
         lambda: state.append_usage(tmp_path, "0" * 32, "b", "m", 1, 1),
     ):
         with pytest.raises(NotFound):
@@ -57,66 +43,6 @@ def test_mark_opened_records_a_time_that_orders_consecutive_opens(tmp_path, nid,
     state.mark_opened(tmp_path, nid)
     second = state.get_last_opened(tmp_path, nid)
     assert "T" in first and second > first  # 微秒精度：同一秒里连开两次也分得出先后
-
-
-def test_seen_chapters_are_per_card_sets_of_chapter_ids(tmp_path, nid, cards):
-    a, b = cards[fake_id("abc")]
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == set()
-    state.set_seen(tmp_path, nid, fake_id("abc"), [a, b, a])
-    state.set_seen(tmp_path, nid, fake_id("def"), cards[fake_id("def")][:1])
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == {a, b}
-    assert state.get_seen(tmp_path, nid, fake_id("def")) == set(cards[fake_id("def")][:1])
-    state.set_seen(tmp_path, nid, fake_id("abc"), [b])  # 整个换掉，不是追加
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == {b}
-    state.set_seen(tmp_path, nid, fake_id("abc"), [])
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == set()
-    assert state.get_seen(tmp_path, nid, fake_id("def")) == set(cards[fake_id("def")][:1])
-
-
-def test_set_seen_validates_ids_and_the_card(tmp_path, nid, cards):
-    for args in (
-        ("../x", []),
-        ("abc", ["bad"]),
-        ("abc", "ab12"),  # 不是列表
-        (fake_id("abc"), 3),  # 旧的章数不再认
-        (fake_id("abc"), [True]),
-    ):
-        with pytest.raises(InvalidInput):
-            state.set_seen(tmp_path, nid, *args)
-    with pytest.raises(NotFound):
-        state.set_seen(tmp_path, nid, fake_id("zzz"), [])
-    with pytest.raises(InvalidInput):
-        state.get_seen(tmp_path, nid, "A")
-    assert state.get_seen(tmp_path, nid, fake_id("zzz")) == set()  # 没有这张卡：没看过
-
-
-def test_set_seen_skips_chapters_that_are_not_in_this_card(tmp_path, nid, cards):
-    foreign = cards[fake_id("def")][0]
-    state.set_seen(
-        tmp_path, nid, fake_id("abc"), [cards[fake_id("abc")][0], foreign, fake_id("zz99")]
-    )  # 别的卡的章、已被删的章：略过
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == {cards[fake_id("abc")][0]}
-
-
-def test_seen_rows_disappear_when_the_chapter_or_card_is_deleted(tmp_path, nid, cards):
-    for card, chapter_ids in cards.items():
-        state.set_seen(tmp_path, nid, card, chapter_ids)
-    chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), cards[fake_id("abc")][0])
-    assert state.get_seen(tmp_path, nid, fake_id("abc")) == {cards[fake_id("abc")][1]}
-    assert state.get_seen(tmp_path, nid, fake_id("def")) == set(cards[fake_id("def")])
-    shelf.delete_card(tmp_path, nid, fake_id("def"))
-    assert state.get_seen(tmp_path, nid, fake_id("def")) == set()
-    with db.session(tmp_path, nid) as s:
-        assert [r.chapter_id for r in s.scalars(select(SeenChapter))] == [cards[fake_id("abc")][1]]
-
-
-def test_has_new_chapter_is_a_finished_chapter_outside_the_seen_set(tmp_path, nid, cards):
-    state.set_seen(tmp_path, nid, fake_id("abc"), cards[fake_id("abc")])
-    new = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "正文")["id"]
-    done = {
-        c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), statuses=(chapterstore.DONE,))
-    }
-    assert done - state.get_seen(tmp_path, nid, fake_id("abc")) == {new}
 
 
 # ---- 用量 ----
@@ -185,28 +111,3 @@ def test_concurrent_append_usage(tmp_path, nid):
         t.join()
     assert len(state.read_usage(tmp_path, nid)) == 20
     assert state.usage_summary(tmp_path, nid, date.today())["today"] == 40
-
-
-def test_concurrent_seen_writes_and_reads_do_not_fail(tmp_path, nid, cards):
-    errors = []
-
-    def writer():
-        try:
-            for _ in range(20):
-                state.set_seen(tmp_path, nid, fake_id("abc"), cards[fake_id("abc")])
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    def reader():
-        try:
-            for _ in range(40):
-                assert state.get_seen(tmp_path, nid, fake_id("abc")) in (set(), set(cards[fake_id("abc")]))
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    threads = [threading.Thread(target=writer) for _ in range(4)] + [threading.Thread(target=reader) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []

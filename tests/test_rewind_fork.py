@@ -21,11 +21,11 @@ from fastapi.testclient import TestClient
 
 from novel_platform import inbox
 from novel_platform.app import create_app
+from novel_platform.errors import InvalidInput
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.client import load_prompt
 from novel_platform.planning import chapters
 from novel_platform.service import Service
-from novel_platform.stopping import Stopped
 from novel_platform.storage import (
     cardstore,
     chapterstore,
@@ -82,9 +82,7 @@ class Book:
         res = self.call("POST", url, body, **kwargs)
         if res.headers["content-type"].startswith("text/event-stream"):
             assert "event: done" in res.text and "event: error" not in res.text, res.text
-        if url.endswith(
-            ("/chapters/write", "/resume", "/chapter-plan", "/rework", "/update/retry")
-        ):  # 在后台跑：等它做完再往下
+        elif (res.json() or {}).get("job"):  # 在后台跑：等它做完再往下
             builders.finish_jobs(self.svc, self.nid)
             job = self.svc.jobs.snapshot(self.nid)["jobs"][-1]
             assert job["state"] == "done", job
@@ -188,15 +186,6 @@ def _split_chapters(b):
     return f"/cards/{cid}/chapter-plan", {}
 
 
-def _accept_split(b):
-    cid = b.card(planned=1)
-    builders.steps(b.root, b.nid, cid, "桥断了")
-    b.reply(split_reply([(1, 1)]), outline_reply("桥断了。"))
-    chapters.start(b.svc, b.nid, cid)
-    builders.finish_jobs(b.svc, b.nid)
-    return f"/cards/{cid}/chapter-plan/accept", None
-
-
 def _rework(b):
     cid = b.card(done=1)
     chapter = b.chapters(cid)[0]
@@ -205,32 +194,10 @@ def _rework(b):
     return f"/cards/{cid}/rework", {"notes": [note]}
 
 
-def _accept(b):
-    return f"/cards/{b.card(planned=1, source='ai', pending='new')}/accept", None
-
-
-def _reject(b):
-    return f"/cards/{b.card(planned=1, source='ai', pending='new')}/reject", None
-
-
 def _write_chapter(b):
     cid = b.card(planned=1)
     b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     return f"/cards/{cid}/chapters/write", {"items": [{"mode": "new"}]}
-
-
-def _resume(b):
-    cid = b.card(planned=1)
-
-    def stopped(job):
-        raise Stopped
-
-    todo = [{"mode": "new", "chapter_id": b.chapters(cid)[0]["id"]}]
-    detail = {"todo": todo, "rest": False, "auto": False, "done": [], "notes": []}
-    job = b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", stopped, detail)
-    builders.finish_jobs(b.svc, b.nid)
-    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
-    return f"/jobs/{job['id']}/resume", None
 
 
 def _retry_update(b):
@@ -256,10 +223,40 @@ def _pending(verb):
     return case
 
 
-def _inbox(b):
-    builders.create_line(b.root, b.nid, "AI 提的线", state="pending")
-    [item] = [x for x in inbox.listing(b.svc, b.nid) if x["type"] == "batch"]  # 空书还摆着开书那张卡
-    return f"/inbox/{item['id']}/act", {"key": "yes"}
+def _inbox(kind, make, key="yes"):
+    """先造出一件待处理（make），再答它。kind 是编号冒号前面那一截。"""
+
+    def case(b):
+        make(b)
+        [item] = [x for x in inbox.listing(b.svc, b.nid) if x["id"].startswith(f"{kind}:")]
+        return f"/inbox/{item['id']}/act", {"key": key}
+
+    return case
+
+
+def _new_card(b):
+    b.card(planned=1, source="ai", pending="new")
+
+
+def _plan(b):
+    cid = b.card(planned=1)
+    builders.steps(b.root, b.nid, cid, "桥断了")
+    b.reply(split_reply([(1, 1)]), outline_reply("桥断了。"))
+    chapters.start(b.svc, b.nid, cid)
+    builders.finish_jobs(b.svc, b.nid)
+
+
+def _failed_writing(b):
+    cid = b.card(planned=1)
+
+    def fail(job):
+        raise InvalidInput("断了")
+
+    todo = [{"mode": "new", "chapter_id": b.chapters(cid)[0]["id"]}]
+    detail = {"todo": todo, "rest": False, "auto": False, "done": [], "notes": []}
+    b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", fail, detail)
+    builders.finish_jobs(b.svc, b.nid)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
 
 
 _CARD = "/api/novels/{novel_id}/cards/{card_id}"
@@ -267,29 +264,33 @@ _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
     _CARD + "/chapter-plan": (_split_chapters, True),
-    _CARD + "/chapter-plan/accept": (_accept_split, True),
     _CARD + "/rework": (_rework, False),
-    _CARD + "/accept": (_accept, True),
-    _CARD + "/reject": (_reject, True),
     _CARD + "/chapters/write": (_write_chapter, True),
     _CARD + "/chapters/{chapter_id}/update/retry": (_retry_update, True),
-    _NOVEL + "/jobs/{job_id}/resume": (_resume, True),
     _NOVEL + "/world/decide": (_decide, True),
     _NOVEL + "/pending/{obj_id}/accept": (_pending("accept"), True),
     _NOVEL + "/pending/{obj_id}/reject": (_pending("reject"), True),
-    _NOVEL + "/inbox/{item_id}/act": (_inbox, True),
+}
+_ACT = _NOVEL + "/inbox/{item_id}/act"
+# 同一个接口答不同的事，各跑一次
+ANSWERS = {
+    "收下新线": _inbox("pending", lambda b: builders.create_line(b.root, b.nid, "AI 提的线", state="pending")),
+    "采纳故事卡": _inbox("card", _new_card),
+    "不要故事卡": _inbox("card", _new_card, "no"),
+    "采用分章": _inbox("plan", _plan),
+    "接着写": _inbox("job", _failed_writing),
 }
 
 
 def test_every_ai_route_has_a_case():
-    assert set(CASES) == set(trace.AI_ROUTES)
+    assert {*CASES, _ACT} == set(trace.AI_ROUTES)
 
 
-@pytest.mark.parametrize("route", CASES)
-def test_rewinding_undoes_what_each_ai_route_wrote(tmp_path, route):
+@pytest.mark.parametrize("what", [*CASES, *ANSWERS])
+def test_rewinding_undoes_what_each_ai_route_wrote(tmp_path, what):
     b = Book(tmp_path)
     b.say("开始", "好")
-    case, writes = CASES[route]
+    case, writes = CASES.get(what) or (ANSWERS[what], True)
     tail, body = case(b)
     before = b.snapshot()
     b.post(b.url(tail), body)
@@ -305,9 +306,7 @@ _AUTHOR = {
     ("POST", "/volumes"),
     ("PUT", "/volumes/{volume_id}"),
     ("DELETE", "/volumes/{volume_id}"),
-    ("POST", "/volumes/{volume_id}/plan/answer"),
     ("POST", "/volumes/{volume_id}/demote"),
-    ("POST", "/cards/{card_id}/promote/answer"),
     ("POST", "/cards/{card_id}/stages"),
     ("POST", "/cards/{card_id}/stages/split"),
     ("POST", "/cards/{card_id}/stages/group"),
@@ -325,15 +324,11 @@ _AUTHOR = {
     ("PUT", "/cards/{card_id}"),
     ("DELETE", "/cards/{card_id}"),
     ("PUT", "/cards/{card_id}/console"),
-    ("POST", "/cards/{card_id}/restore"),
-    ("PUT", "/cards/{card_id}/endpoint"),
     ("POST", "/cards/{card_id}/chapters"),
     ("PUT", "/cards/{card_id}/chapters/{chapter_id}/outline"),
-    ("POST", "/cards/{card_id}/chapter-plan/reject"),
     ("POST", "/cards/{card_id}/steps"),
     ("PUT", "/cards/{card_id}/steps/{step_id}"),
     ("DELETE", "/cards/{card_id}/steps/{step_id}"),
-    ("PUT", "/cards/{card_id}/chapters/{chapter_id}"),
     ("DELETE", "/cards/{card_id}/chapters/{chapter_id}"),
     ("POST", "/jobs/{job_id}/stop"),
     ("DELETE", "/jobs/{job_id}"),
@@ -385,18 +380,15 @@ _AUTHOR = {
     ("POST", "/requirements"),
     ("PUT", "/requirements/{note_id}"),
     ("DELETE", "/requirements/{note_id}"),
-    ("POST", "/opening"),
     ("PUT", "/opening/mode"),
-    *(("POST", "/opening/" + x) for x in ("said", "answer", "revise", "stop", "resume", "fill-hero")),
+    *(("POST", "/opening/" + x) for x in ("revise", "stop", "resume", "fill-hero")),
     # 推演整次一次改动，用单独的撤销，不跟聊天退回
-    *(("POST", "/cards/{card_id}/push" + x) for x in ("", "/reroute", "/answer", "/say", "/resume")),
-    ("POST", "/issues/{issue_id}/act"),
+    ("POST", "/cards/{card_id}/push/reroute"),
     ("POST", "/card-ideas"),
     ("POST", "/cards/{card_id}/push/aims"),  # 只想给他看，不写书
     # 展开梗概、采纳草稿、重推一个阶段、写卷纲、升级，同样各有自己的撤销
     ("POST", "/cards/{card_id}/stages/expand"),
-    *(("POST", "/stages/{stage_id}/" + x) for x in ("draft/accept", "repush", "lead-in")),
-    ("POST", "/volumes/{volume_id}/plan/resume"),
+    *(("POST", "/stages/{stage_id}/" + x) for x in ("draft/accept", "repush")),
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
 _CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer")}
@@ -415,7 +407,6 @@ _UNRELATED = {
     ("POST", "/api/storage/open"),
     ("PUT", "/api/test-input-dry-run"),
     ("POST", _NOVEL + "/opened"),
-    ("POST", _CARD + "/seen"),
     ("POST", _NOVEL + "/chat-sessions"),
     ("PUT", _NOVEL + "/chat-sessions/{session_id}"),
     ("DELETE", _NOVEL + "/chat-sessions/{session_id}"),
@@ -469,8 +460,8 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
         b.url(f"/chat/{b.sid}/answer"),
         {"page_scope": "lines", "id": card["id"], "key": "o1"},
     )
-    b.post(b.card_url(accepted, "/accept"))
-    b.post(b.card_url(rejected, "/reject"))
+    b.post(b.url(f"/inbox/card:{accepted}/act"), {"key": "yes"})
+    b.post(b.url(f"/inbox/card:{rejected}/act"), {"key": "no"})
     b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     b.post(b.card_url(written, "/chapters/write"), {"items": [{"mode": "new"}]})
 
@@ -578,10 +569,9 @@ def test_search_returns_the_session_and_sentence(tmp_path):
 
 
 def assert_positions_in_order(b):
-    cards = b.call("GET", b.url(f"/volumes/{b.vol}/cards")).json()
+    cards = cardstore.read_cards(b.root, b.nid, b.vol)
     for card in cards:
-        chapters = b.call("GET", b.card_url(card["id"], "/chapters")).json()
-        assert [c["position"] for c in chapters] == list(range(1, len(chapters) + 1))
+        assert [c["position"] for c in b.chapters(card["id"])] == list(range(1, len(b.chapters(card["id"])) + 1))
     stored = sorted(c["position"] for c in b.snapshot()["book"]["cards"] if c["volume_id"])
     assert stored == list(range(1, len(cards) + 1))
 

@@ -47,6 +47,11 @@ def _finish(client, url: str, answer) -> dict:
     raise AssertionError("一直没结束")
 
 
+def _chapters(app, made: dict, card_id: str) -> list[dict]:
+    root, every = app.state.service.root, chapterstore.CHAPTER_STATUSES
+    return chapterstore.read_card_chapters(root, made["novel_id"], card_id, statuses=every)
+
+
 def test_the_whole_writing_chain_runs_on_the_fake_model(tmp_path):
     """建卡、推几步、分章、写完整张卡（自己改、更新、连读）、交意见改一段、撤销，没有一个请求出错。"""
     app, made = fake_app.build(tmp_path)
@@ -55,7 +60,7 @@ def test_the_whole_writing_chain_runs_on_the_fake_model(tmp_path):
     card = f"{book}/cards/{made['route_card']}"
     _finish(client, book, client.post(f"{card}/chapter-plan", json={}))
     row = _finish(client, book, client.post(f"{card}/chapters/write", json={"rest": True}))
-    chapters = client.get(f"{card}/chapters").json()
+    chapters = _chapters(app, made, made["route_card"])
     assert row["detail"]["wrote"] == len(chapters) == 2 and all(c["status"] == "done" for c in chapters)
     work = client.get(f"{book}/chapters/{chapters[0]['id']}/material").json()["work"]
     assert work["thought"] and [x["scope"] for x in work["rounds"]] == ["chapter"]
@@ -72,9 +77,9 @@ def test_the_whole_writing_chain_runs_on_the_fake_model(tmp_path):
     said = {**{k: edit[k] for k in ("chapter_id", "index", "before")}, "value": edit["after"]}
     saved = client.put(f"{card}/paragraphs", json={"edits": [said]})
     assert saved.status_code == 200
-    assert client.get(f"{card}/chapters").json()[1]["body"].split("\n\n")[2] == fake_app.FIXED + before
+    assert _chapters(app, made, made["route_card"])[1]["body"].split("\n\n")[2] == fake_app.FIXED + before
     assert client.post(f"{book}/changes/{saved.json()['change_id']}/undo", json={}).json()["done"]
-    assert client.get(f"{card}/chapters").json()[1]["body"] == chapters[1]["body"]
+    assert _chapters(app, made, made["route_card"])[1]["body"] == chapters[1]["body"]
 
 
 def test_an_overlong_chapter_is_cut_and_one_of_the_two_stays_over_the_limit(tmp_path):
@@ -83,7 +88,7 @@ def test_an_overlong_chapter_is_cut_and_one_of_the_two_stays_over_the_limit(tmp_
     book = f"/api/novels/{made['novel_id']}"
     card = f"{book}/cards/{made['card_id']}"
     _finish(client, book, client.post(f"{card}/chapters/write", json={"rest": True}))
-    lengths = [han_count(c["body"]) for c in client.get(f"{card}/chapters").json()]
+    lengths = [han_count(c["body"]) for c in _chapters(app, made, made["card_id"])]
     assert lengths[0] <= HARD_LIMIT < lengths[1]
 
 
@@ -168,8 +173,9 @@ def test_the_seeded_route_can_be_split_and_split_again(tmp_path):
     split()
     assert [len(c["step_ids"]) for c in client.get(f"{url}/route").json()["chapters"]] == [2, 2]
     split()
-    assert client.get(f"{url}/chapter-plan").json()["state"] == "ready"
-    assert client.post(f"{url}/chapter-plan/accept").status_code == 200
+    book = f"/api/novels/{made['novel_id']}"
+    [plan] = [x for x in client.get(f"{book}/inbox").json() if x["id"].startswith("plan:")]
+    assert client.post(f"{book}/inbox/{plan['id']}/act", json={"key": "yes"}).status_code == 200
     assert [len(c["step_ids"]) for c in client.get(f"{url}/route").json()["chapters"]] == [1, 1, 1, 1]
 
 
@@ -192,6 +198,11 @@ class Walk:
         builders.finish_jobs(self.svc, self.nid)
         return r.json()
 
+    def answer(self, kind: str, body: dict) -> dict:
+        """答待处理里那一类（编号冒号前面那一截）的头一件。"""
+        item = next(x for x in self("GET", "/inbox") if x["id"].startswith(f"{kind}:"))
+        return self("POST", f"/inbox/{item['id']}/act", body)
+
     def job(self, made: dict) -> dict:
         found = self.svc.jobs.read(self.nid, made["job"]["id"])
         assert found["state"] in ("done", "waiting"), found["error"]
@@ -204,8 +215,8 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     on_card = f"/cards/{card}"
 
     # 推完，归好阶段
-    aims = {"mode": "auto", "opening": "电梯停了", "endpoint": "回到大厅", "pace": "紧张"}
-    go.job(go("POST", on_card + "/push", aims))
+    aims = {"key": "yes", "mode": "auto", "origin": "电梯停了", "ending": "回到大厅", "pace": "tense"}
+    go.job(go("POST", f"/inbox/push:{card}/act", aims))
     route = go("GET", on_card + "/route")
     assert [x["name"] for x in route["stages"]] == ["名称1"]
     steps = [x["id"] for x in route["steps"]]
@@ -224,7 +235,7 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     # 两个阶段之间写一件事，只记着；重推一个阶段
     last = go("GET", on_card + "/route")["stages"][-1]["id"]
     go("PUT", f"/stages/{last}", {"lead_in": "前台的电话响了"})
-    go("POST", f"/stages/{last}/lead-in", {"key": "note"})
+    go.answer("between", {"key": "note"})
     go.job(go("POST", f"/stages/{last}/repush", {"mode": "auto", "keep_lead": False}))
 
     # 梗概展开、改、再展开、不要、采纳
@@ -241,9 +252,8 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     # 建卷：三问
     made = go("POST", "/volumes", {"premise": "他在公司熬过第一个月"})
     volume = f"/volumes/{made['id']}"
-    question = made["question"]
     for text in ("他拿到离职单", "谁在写名册", "拿到了，但不想走了"):
-        question = go("POST", volume + "/plan/answer", {"ask_id": question["ask_id"], "text": text})["question"]
+        go.answer("volume", {"key": "own", "text": text})
     page = go("GET", volume)
     assert (page["ending"], page["plan"]["question"]) == ({"text": "他拿到离职单", "by": "user"}, None)
     assert page["plan"]["job"]["detail"]["told"]
@@ -253,8 +263,7 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     # 升级为卷：一问，再撤销升级
     assert go("GET", on_card + "/promote")["keeps"]
     job = go.job(go("POST", on_card + "/promote", {"name": "十三楼"}))
-    answer = {"question_id": job["detail"]["question"]["id"], "key": "o1"}
-    job = go.job(go("POST", on_card + "/promote/answer", answer))
+    job = go.job(go("POST", f"/inbox/ask:{job['detail']['question']['id']}/act", {"key": "o1"}))
     page = go("GET", f"/volumes/{job['detail']['volume_id']}")
     assert (page["name"], page["can_demote"], page["cards"][0]["id"]) == ("十三楼", True, card)
     go("POST", f"/volumes/{page['id']}/demote", {"confirm": True})
@@ -274,7 +283,7 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     # 升档
     who = f"person:{go.made['hero']}"
     issue = builders.do(go.svc.root, go.nid, tiers.suggest, card, who, "主角", "全书都跟着他")
-    go("POST", f"/issues/{issue}/act", {"key": "raise"})
+    go("POST", f"/inbox/issue:{issue}/act", {"key": "raise"})
     assert next(x for x in go("GET", "/world")["people"] if x["id"] == go.made["hero"])["tier"] == "lead"
 
 

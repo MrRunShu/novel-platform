@@ -80,7 +80,7 @@ def _order(service: "Service", novel_id: str, card_id: str, item: dict) -> Order
         chapter = chapterstore.read_card_chapter(*at, chapter_id)
         if chapter["status"] == chapterstore.PLANNED:
             raise InvalidInput("这一章还没写，请用写这一章，不是续写或重写")
-        if mode == "continue" and not chapter["partial"]:
+        if mode == "continue" and chapter["status"] != chapterstore.PARTIAL:
             raise InvalidInput("这一章已经写完，不能接着写")
     thinking = {key: item[key] for key in ("thought", "looked") if item.get(key)}
     return Order(mode, chapter, (item.get("idea") or "").strip(), **thinking)
@@ -351,7 +351,7 @@ def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
         chapter = chapterstore.read_card_chapter(service.root, novel_id, card_id, now["chapter_id"])
         if job["step"] in _AFTER_LANDING:
             now = {"mode": FINISH, "was": now.get("was", now["mode"]), "chapter_id": chapter["id"]}
-        elif chapter["partial"]:
+        elif chapter["status"] == chapterstore.PARTIAL:
             now = {**now, "mode": "continue"}
         elif chapter["story_synced"]:
             now = {**now, "thought": detail.get("thought", ""), "looked": detail.get("looked", [])}

@@ -7,14 +7,12 @@ from sqlalchemy import select
 
 from novel_platform.storage import (
     booktext,
-    cardstore,
     chapterstore,
     lines,
     novels,
     shelf,
     state,
     timeline,
-    volumestore,
 )
 from novel_platform.storage.models import Chapter, Character, Entry
 from novel_platform.storage.setting_fields import PENDING, REJECTED
@@ -59,19 +57,6 @@ def _counted(card: dict, statuses: list[str]) -> dict:
     }
 
 
-def card_item(root: Path, novel_id: str, card: dict) -> dict:
-    """_counted 再加上"有新章"：有写完的章不在作者看过的集合里。"""
-    chapters = chapterstore.chapter_index(root, novel_id, card["id"])
-    done = {c["id"] for c in chapters if c["status"] == chapterstore.DONE}
-    has_new = bool(done - state.get_seen(root, novel_id, card["id"]))
-    return {**_counted(card, [c["status"] for c in chapters]), "has_new": has_new}
-
-
-def card_items(root: Path, novel_id: str, volume_id: str | None) -> list[dict]:
-    """一列里的卡：volume_id 是卷就是这一卷的卡，None 是不属于任何卷的卡。"""
-    return [card_item(root, novel_id, c) for c in cardstore.read_cards(root, novel_id, volume_id)]
-
-
 def story_list(root: Path, novel_id: str) -> list[dict]:
     """书下那一列，按故事的先后：卷是 {kind: "volume", id, name, cards: [卡]}，不属于任何卷的卡是 {kind: "card", **卡}。
     卡带着章数和进度（见 _counted）。"""
@@ -84,21 +69,6 @@ def story_list(root: Path, novel_id: str) -> list[dict]:
         {**x, "cards": [counted(c) for c in x["cards"]]} if x["kind"] == "volume" else counted(x)
         for x in shelf.story_order(root, novel_id)
     ]
-
-
-def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
-    """status 是书脊的三种状态：done 有卡而且全写完了；empty 一张卡都没有；其余是 writing。"""
-    cards = card_items(root, novel_id, volume["id"])
-    done = sum(c["progress"] == "done" for c in cards)
-    status = "empty" if not cards else "done" if done == len(cards) else "writing"
-    counts = {"cards": len(cards), "cards_done": done, "cards_writing": len(cards) - done}
-    return {**volume, **counts, "chapters": sum(c["chapters"] for c in cards), "status": status}
-
-
-def volume_list(root: Path, novel_id: str) -> list[dict]:
-    """[{id, name, cards, cards_done, cards_writing, chapters, status}]，按故事的先后；
-    chapters 只数写完的；cards_writing 是没完成的卡数；status 见 _volume_summary。"""
-    return [_volume_summary(root, novel_id, v) for v in volumestore.list_volumes(root, novel_id)]
 
 
 def world_block(root: Path, novel_id: str) -> dict:

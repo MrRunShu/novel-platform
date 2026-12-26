@@ -6,7 +6,7 @@ from conftest import make_service
 
 from novel_platform import next_step
 from novel_platform.next_step import CardNow, decide
-from novel_platform.storage import cardstore, changes, chapterstore, deduction, kinds, novels
+from novel_platform.storage import changes, chapterstore, deduction, kinds, novels
 
 CARD = {"id": "a" * 12, "title": "过江"}
 
@@ -67,7 +67,7 @@ def test_a_real_book_goes_from_the_world_to_the_next_card(tmp_path):
         route.set_chapters(s, card, {chapter: [route.read(s, card).steps[0]["id"]]})
     assert kind() == "push"  # 还没推到终点
     with changes.recording(tmp_path, nid, who="ai") as change:
-        cardstore.set_card_endpoint(tmp_path, nid, card, "")
+        builders.endpoint(tmp_path, nid, card, "")
     with novels.session(tmp_path, nid) as s:
         deduction.create(s, change.id, card, "ask", {"ended": True})
         deduction.row(s, change.id).account = {"text": "推好了"}

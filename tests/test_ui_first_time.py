@@ -564,7 +564,8 @@ def test_half_pushed_leads_back_to_the_push_and_the_form_is_filled_in(start, tel
     leaf.get_by_text("完全不问").click()
     app.press("开始推")
     assert teller.reached.wait(20)
-    app.button("停止", bar).click()
+    with page.expect_response(lambda r: r.url.endswith("/stop")):  # 后台收到了再放 AI 往下写，不然会多推一步
+        app.button("停止", bar).click()
     teller.release.set()
     bar.get_by_text("推到一半，停下了").wait_for()
     assert "推好了 2 步，还没到终点" in bar.inner_text()
@@ -584,7 +585,9 @@ def test_an_ability_shows_its_name_beside_how_good_he_is(start, width):
     app.shot("能力_带着名字")
     app.button("修改", page.locator(".wp-pc")).click()
     page.locator(".wp-pe").get_by_text("看懂规则：第一条").wait_for()
-    page.locator(".wp-pe").get_by_role("textbox", name="一句话").first.fill("说话慢半拍的新员工")  # 预置的人物没写这一格
+    page.locator(".wp-pe").get_by_role("textbox", name="一句话").first.fill(
+        "说话慢半拍的新员工"
+    )  # 预置的人物没写这一格
     app.button("保存", page.locator(".wp-pc")).click()  # 原样存回去，名字和现状都不变
     page.locator(".wp-pe").wait_for(state="detached")
     page.locator(".wp-pc").get_by_text("看懂规则：第一条").wait_for()

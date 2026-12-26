@@ -6,10 +6,10 @@
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict
+from pydantic import Field
 from sqlalchemy import select
 
-from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import changes, lines, mdsections, novels, pending, route, seeds
 from novel_platform.storage.models import Card, Line
@@ -19,53 +19,49 @@ router = APIRouter(prefix="/api/novels/{novel_id}")
 Kind = Literal[tuple(lines.RELATIONS)]
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class LineIn(_Body):
+class LineIn(Body):
     name: NonBlank
     intro: str = ""  # 这条线最终要到哪里
     color: str = ""  # 不给就按先后配一个
-    step_ids: list[str] = []  # 建好以后这几步就归它
+    step_ids: list[str] = Field(default_factory=list)  # 建好以后这几步就归它
     spawn_from: str = ""  # 从哪一步引出来的
 
 
-class LineEditIn(_Body):
+class LineEditIn(Body):
     name: NonBlank | None = None
     intro: str | None = None
     color: str | None = None
 
 
-class MergeIn(_Body):
+class MergeIn(Body):
     into: str
 
 
-class EndIn(_Body):
+class EndIn(Body):
     step_id: str
 
 
-class UseIn(_Body):
+class UseIn(Body):
     where: str  # card:… 或 volume:…
 
 
-class AssignIn(_Body):
+class AssignIn(Body):
     step_ids: list[str]
     line_id: str | None  # null 是不归任何线
 
 
-class RelationIn(_Body):
+class RelationIn(Body):
     kind: Kind
     line_id: str
 
 
-class SeedIn(_Body):
+class SeedIn(Body):
     text: NonBlank
     chapter_no: int  # 全书第几章，要写完了的
     line_id: str | None = None
 
 
-class SeedEditIn(_Body):
+class SeedEditIn(Body):
     """没给的不动；line_id 给 null 是不挂线。"""
 
     text: NonBlank | None = None
@@ -73,7 +69,7 @@ class SeedEditIn(_Body):
     line_id: str | None = None
 
 
-class CloseIn(_Body):
+class CloseIn(Body):
     chapter_no: int  # 还没写的章也行，算打算收在那里
     text: str = ""
 

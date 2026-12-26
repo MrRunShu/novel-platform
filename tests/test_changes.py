@@ -288,7 +288,7 @@ def test_things_used_elsewhere_stay_and_are_listed_before_anything_moves(tmp_pat
         builders.character(tmp_path, nid, "没人用的")
     other = cardstore.new_card_id(tmp_path, nid)
     shelf.add_card(tmp_path, nid, other, "# 别的卡")
-    cardstore.set_card_console(tmp_path, nid, other, {"people": [used]})
+    builders.people_on(tmp_path, nid, other, [used])
 
     asked = changes.undo(tmp_path, nid, change.id)
     assert not asked["done"] and asked["lost"] == []
@@ -602,7 +602,7 @@ def test_refusals_name_the_chapter_by_its_recorded_title_and_say_who_still_uses_
     with changes.recording(tmp_path, nid, who="ai") as made:
         person = builders.person(tmp_path, nid, "阿甲")
         made.target = f"person:{person}"
-    cardstore.set_card_console(tmp_path, nid, card, {"people": [person]})
+    builders.people_on(tmp_path, nid, card, [person])
     with pytest.raises(InvalidInput, match="不能撤销：人物「阿甲」还在别处用着（故事卡「卡」）"):
         changes.undo(tmp_path, nid, made.id, confirm=True)
 
@@ -634,7 +634,7 @@ def test_undoing_the_plan_of_a_chapter_written_since_takes_its_text_along_and_re
 def test_redoing_the_removal_of_a_person_a_card_still_mentions(tmp_path, nid):
     person = builders.person(tmp_path, nid, "阿甲", "山门")
     card = builders.card(tmp_path, nid)
-    cardstore.set_card_console(tmp_path, nid, card, {"people": [person]})
+    builders.people_on(tmp_path, nid, card, [person])
     with changes.recording(tmp_path, nid, who="user") as change, novels.session(tmp_path, nid) as s:
         setting_edit.delete(s, f"person:{person}")
     after = book(tmp_path, nid)
@@ -722,7 +722,7 @@ def test_writes_inside_session_with_files_land_together_and_read_their_own_chapt
         with pytest.raises(RuntimeError), novels.session_with_files(tmp_path, nid) as (_, files):
             files.put(f"chapters/{chapter}.md", "这一步不算")
             raise RuntimeError("只有这一步出错，被接住了")
-        cardstore.set_card_endpoint(tmp_path, nid, card, "终点")
+        builders.endpoint(tmp_path, nid, card, "终点")
     assert chapterstore.read_chapter(tmp_path, nid, chapter)["body"] == "第一稿。"
     assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == "终点"
 
