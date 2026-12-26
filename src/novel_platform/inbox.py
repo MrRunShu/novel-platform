@@ -13,19 +13,21 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from novel_platform import deduce
+from novel_platform import deduce, relay
 from novel_platform.deduce import volume_step
-from novel_platform.errors import Conflict, InvalidInput
+from novel_platform.errors import Conflict, InvalidInput, NotFound
 from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
     cardstore,
     changes,
     chapter_plans,
+    chapterstore,
     deduction,
     ids,
     issues,
     mdsections,
     novels,
+    paragraphs,
     pending,
     refs,
     route,
@@ -36,13 +38,14 @@ from novel_platform.storage.models import Card, Chapter, ChapterPlan
 from novel_platform.world import library
 from novel_platform.world.blend import READY
 from novel_platform.world.steps import BASE, SCRATCH
-from novel_platform.writing import rework
+from novel_platform.writing import mismatch, rework
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _WORLD = "page:world"
 _SNIPPET = 20
+_AIMS = {"opening": "起点", "endpoint": "终点", "pace": "节奏"}
 _GONE = "这件事已经处理过了，或刚刚又变了，请看现在的。"
 
 
@@ -73,11 +76,20 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
     kind, _, rest = item_id.partition(":")
     if kind == "push":
         return push(service, novel_id, rest, reply) if reply.key == "yes" else {}
+    if kind == "relay":
+        return _hand_over(service, novel_id, rest, reply) if reply.key == "yes" else {}
     now = _Now(service, novel_id)
     item = next((x for x in _everything(now) if x["id"] == item_id), None)
     if item is None:
         raise Conflict(_GONE)
-    done = _SOURCES[kind][1](now, item, reply)
+    try:
+        done = _SOURCES[kind][1](now, item, reply)
+    except Conflict:
+        raise
+    except (InvalidInput, NotFound) as exc:
+        if any(x["id"] == item_id for x in listing(service, novel_id)):
+            raise
+        raise Conflict(_GONE) from exc  # 另一个窗口刚抢先答了
     told = {"title": item["title"], "answer": _said(item, reply), "link": item.get("link"), **done}
     service.chat.tell(novel_id, "done", {k: v for k, v in told.items() if v and k != "job"})
     return done
@@ -96,11 +108,57 @@ def push_card(service: "Service", novel_id: str, card_id: str) -> dict:
     return _item(f"push:{card_id}", "decision", "push", "推演", f"推演「{aims['name']}」", **more)
 
 
-def push(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict:
+def swap_card(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict | None:
+    """聊天 AI 要开推，可是会换掉卡上已经写好的起点、终点、节奏：先给他看原来的和要换成的，他点了才换、才推。
+    只是补空着的格就不用，返回 None。"""
+    with novels.session(service.root, novel_id) as s:
+        now = deduction.aims(s, card_id)
+    given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
+    swapped = [f"{_AIMS[k]}原来是「{now[k]}」，换成「{v}」" for k, v in given.items() if v and now[k] and v != now[k]]
+    if not swapped:
+        return None
+    shown = push_card(service, novel_id, card_id)
+    want = {k: given[k] or now[k] for k in given}
+    asked = {
+        "origin": want["opening"],
+        "ending": want["endpoint"],
+        "pace": want["pace"],
+        "needs_pace": not want["pace"],
+    }
+    return shown | {"body": "；".join(swapped), "push": {**asked, "mode": reply.mode, "steps": reply.steps}}
+
+
+def relay_card(service: "Service", novel_id: str, card_id: str) -> dict | None:
+    """「交给 AI」开始前的确认：会做到哪、大约写几章。从推演开始的，同时是一张开推卡。现在接不了是 None。"""
+    if (ahead := relay.plan(service, novel_id, card_id)) is None:
+        return None
+    first, text = ahead
+    more = {"card_id": card_id, "body": text, "yes": "开始", "no": "先不用"}
+    if first == deduce.KIND:
+        more["push"] = push_card(service, novel_id, card_id)["push"]
+    card_type = "push" if first == deduce.KIND else "confirm"
+    return _item(f"relay:{card_id}", "decision", card_type, "交给 AI", "一路写到写完", **more)
+
+
+def _hand_over(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict:
+    ahead = relay.plan(service, novel_id, card_id)
+    if ahead is None:
+        raise Conflict(_GONE)
+    if ahead[0] == deduce.KIND:
+        return push(service, novel_id, card_id, reply, onward=reply.mode)
+    return {"job": relay.go(service, novel_id, card_id, ahead[0], reply.mode)}
+
+
+def push(service: "Service", novel_id: str, card_id: str, reply: Reply, onward: str = "") -> dict:
+    """onward 是推完接着往下做时中途问不问，空着是推完就停。"""
+    if onward and reply.steps:
+        raise InvalidInput("要一路写到写完，就不能只推几步")
     given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
     now = deduce.look(service, novel_id, card_id)["aims"]
     aims = {k: v for k, v in given.items() if v and v != now[k]}  # 没改的不算作者定过
-    return {"job": deduce.start(service, novel_id, card_id, mode=reply.mode, steps=reply.steps, aims=aims)}
+    return {
+        "job": deduce.start(service, novel_id, card_id, mode=reply.mode, steps=reply.steps, aims=aims, relay=onward)
+    }
 
 
 # ---- 公用的 ----
@@ -130,12 +188,24 @@ class _Now:
         """在照意见改正文的、改好了等他看的。"""
         return [x for x in self.jobs if x["kind"] == rework.KIND and x["state"] in (job_store.RUNNING, job_store.DONE)]
 
-    def numbers_of(self, places: list[dict]) -> dict[str, int]:
-        """这几处各在第几章 {章 id: 第几章}；有一章已经删掉就是空的，那份结果用不上了。"""
-        wanted = {x["chapter_id"] for x in places}
+    def still_there(self, places: list[dict]) -> list[dict]:
+        """这几段里正文没再动过的，每项多一格 no 第几章；章删了、那一段改了，照着旧样子得来的结果就用不上了。"""
         with self.session() as s:
-            found = dict(s.execute(select(Chapter.id, Chapter.position).where(Chapter.id.in_(wanted))).all())
-        return found if len(found) == len(wanted) else {}
+            wanted = select(Chapter.id, Chapter.position).where(Chapter.id.in_({x["chapter_id"] for x in places}))
+            number = dict(s.execute(wanted).all())
+        root, novel_id = self.service.root, self.novel_id
+        text = {i: paragraphs.split(chapterstore.read_chapter(root, novel_id, i)["body"]) for i in number}
+        return [
+            {**x, "no": number[x["chapter_id"]]}
+            for x in places
+            if text.get(x["chapter_id"], [])[x["index"] : x["index"] + 1] == [x["before"].strip()]
+        ]
+
+    def revised(self, job: dict) -> list[dict]:
+        """照意见改好、还等他点头的几段；有一段对不上了，整件就过时了。"""
+        edits = job["detail"]["result"]["edits"] if job["state"] == job_store.DONE else []
+        there = self.still_there(edits) if edits else []
+        return there if len(there) == len(edits) else []
 
     @cached_property
     def opening(self) -> dict:
@@ -555,12 +625,9 @@ def _tell_waiting(now: _Now, item: dict, reply: Reply) -> dict:
 def _revised(now: _Now) -> Iterator[dict]:
     for job in now.reworks:
         result = job["detail"]["result"]
-        if job["state"] != job_store.DONE or not (where := now.numbers_of(result["edits"])):
+        if not (edits := now.revised(job)):
             continue
-        diff = [
-            {"name": f"第 {where[x['chapter_id']]} 章：{x['why']}", "before": x["before"], "after": x["after"]}
-            for x in result["edits"]
-        ]
+        diff = [{"name": f"第 {x['no']} 章：{x['why']}", "before": x["before"], "after": x["after"]} for x in edits]
         more = {
             "card_id": job["owner_id"],
             "link": refs.chapter_ref(result["edits"][0]["chapter_id"]),
@@ -588,7 +655,9 @@ def _tell_revised(now: _Now, item: dict, reply: Reply) -> dict:
             for note in detail["notes"]:
                 if note.get("issue_id") in waiting and (note["chapter_id"], note["index"]) in changed:
                     issues.solve(s, note["issue_id"])
-    service.jobs.put_result(novel_id, job_id, {**detail["result"], "edits": []})  # 别处对不上的还要他看
+    service.jobs.put_result(
+        novel_id, job_id, {**detail["result"], "edits": [], "adopted": change.id}
+    )  # 别处对不上的还要他看
     return {"change_id": change.id}
 
 
@@ -596,17 +665,23 @@ def _disagreeing(now: _Now) -> Iterator[dict]:
     """改过那几段以后，别处因此对不上的。先定了那几段要不要，才轮到这些。"""
     for job in now.reworks:
         result = job["detail"]["result"]
-        if job["state"] != job_store.DONE or result["edits"] or not (where := now.numbers_of(result["others"])):
+        if job["state"] != job_store.DONE or result["edits"] or not result["others"]:
+            continue
+        adopted = result.get("adopted", "")
+        if changes.undone_among(now.service.root, now.novel_id, [adopted]).get(adopted, True):
+            continue  # 采用的那次撤了，别处就没有对不上了
+        others = now.still_there(result["others"])
+        if not others:
             continue
         places = [
             {
                 "id": f"{x['chapter_id']}:{x['index']}",
                 "kind": "paragraph",
-                "name": f"第 {where[x['chapter_id']]} 章：{x['before'][:_SNIPPET]}",
+                "name": f"第 {x['no']} 章：{x['before'][:_SNIPPET]}",
                 "text": x["text"],
                 "link": refs.chapter_ref(x["chapter_id"]),
             }
-            for x in result["others"]
+            for x in others
         ]
         more = {"card_id": job["owner_id"], "groups": _grouped(places), "yes": "跟着改", "no": "不用改"}
         title = f"改了那几段以后，别处有 {len(places)} 段对不上"
@@ -629,16 +704,21 @@ def _tell_disagreeing(now: _Now, item: dict, reply: Reply) -> dict:
 
 
 _IGNORE = {"key": "ignore", "text": "忽略", "effect": "以后不再提"}
-_OTHERWISE = [{"key": "line", "text": "留作故事线", "effect": "线库里多一条候选"}, _IGNORE]
-_ABOUT_PERSON = [_IGNORE]  # 人物的档位和细节，留不成故事线
-_TITLES = {tiers.RAISE: "有人该升档了", tiers.DETAILS: "把他的细节补上", volume_step.LOOSE_START: "和前面可能接不上"}
+_OTHERS = [{"key": "line", "text": "留作故事线", "effect": "线库里多一条候选"}, _IGNORE]
+_TITLES = {
+    tiers.RAISE: "有人该升档了",
+    tiers.DETAILS: "把他的细节补上",
+    volume_step.LOOSE_START: "和前面可能接不上",
+    mismatch.OTHERWISE: "没照打算写",
+    mismatch.GONE: "记过的一处，原文改掉了",
+}
 
 
 def _issues(now: _Now) -> Iterator[dict]:
     in_hand = {
         note.get("issue_id")
         for job in now.reworks
-        if job["state"] == job_store.RUNNING or job["detail"]["result"]["edits"]
+        if job["state"] == job_store.RUNNING or now.revised(job)
         for note in job["detail"]["notes"]
     }
     with now.session() as s:
@@ -654,7 +734,17 @@ def _issues(now: _Now) -> Iterator[dict]:
                 place, link = f"第 {numbers[card_id][x['step_id']]} 步", f"step:{x['step_id']}"
             elif x["chapter_id"]:
                 place, link = f"第 {s.get(Chapter, x['chapter_id']).position} 章", refs.chapter_ref(x["chapter_id"])
-            if x["step_id"]:
+            others = _OTHERS
+            if x["kind"] == mismatch.OTHERWISE:
+                fix = [
+                    {"key": "fix", "text": "照正文改剧情", "effect": f"{place}改成正文写的那样，正文不动"},
+                    {"key": "text", "text": "照剧情改正文", "effect": "只改这一段，改好先给你看"},
+                ]
+                others = [_IGNORE]
+            elif x["kind"] == mismatch.GONE:
+                fix = [{"key": "fix", "text": "不算了", "effect": "去掉这一处记录，后面的章不再照着它"}]
+                others = [{"key": "ignore", "text": "还算数", "effect": "记录留着，以后不再提"}]
+            elif x["step_id"]:
                 fix = [{"key": "fix", "text": "解决", "effect": f"重新推演{place}，再接回后面"}]
             elif x["chapter_id"] and x["quote"]:
                 fix = [{"key": "fix", "text": "解决", "effect": "只改这一段，改好先给你看"}]
@@ -664,14 +754,13 @@ def _issues(now: _Now) -> Iterator[dict]:
                 fix = []
             said = x["suggestion"]
             if x["kind"] in (tiers.RAISE, tiers.DETAILS):
-                place, link, said = "", x["about"][0], ""
-            kind, label, title = (
-                ("tip", "建议", _TITLES.get(x["kind"], "可以更好")) if x["weak"] else ("issue", "问题", "有个问题")
-            )
+                place, link, said, others = "", x["about"][0], "", [_IGNORE]  # 留不成故事线
+            kind, label, title = ("tip", "建议", "可以更好") if x["weak"] else ("issue", "问题", "有个问题")
+            title = _TITLES.get(x["kind"], title)
             more = {
                 "body": _lines(x["text"], x["quote"] and f"原文：「{x['quote']}」", said),
                 "link": link,
-                "options": [*fix, *(_ABOUT_PERSON if x["kind"] in (tiers.RAISE, tiers.DETAILS) else _OTHERWISE)],
+                "options": [*fix, *others],
                 "note": True,
             }
             yield _item(f"issue:{x['id']}", kind, "question", label, f"{place}{title}", card_id=card_id, **more)
@@ -681,15 +770,36 @@ def _tell_issue(now: _Now, item: dict, reply: Reply) -> dict:
     if reply.key not in [x["key"] for x in item["options"]]:
         raise InvalidInput("请点一个选项，想说的写在后面")
     service, novel_id, issue_id = now.service, now.novel_id, _own_id(item)
-    if reply.key != "fix":
-        return {"change_id": deduce.settle_issue(service.root, novel_id, issue_id, reply.key, reply.text)}
-    with now.session() as s:
-        issue = next(x for x in issues.unsolved(s) if x["id"] == issue_id)
-    if issue["step_id"]:
-        return {"job": deduce.solve(service, novel_id, issue_id, mode=reply.mode, wish=reply.text)}
-    wish = _lines(issue["text"], issue["suggestion"], reply.text)
-    note = rework.note_on(service.root, novel_id, issue["chapter_id"], issue["quote"], wish)
-    return {"job": rework.start(service, novel_id, item["card_id"], [note | {"issue_id": issue_id}])}
+    if reply.key == "fix":
+        return fix_issue(service, novel_id, issue_id, mode=reply.mode, wish=reply.text)
+    if reply.key == "text":
+        return {"job": _fix_text(service, novel_id, issue_id, reply.text)}
+    return {"change_id": deduce.settle_issue(service.root, novel_id, issue_id, reply.key, reply.text)}
+
+
+def fix_issue(service: "Service", novel_id: str, issue_id: str, *, mode: str, wish: str = "") -> dict:
+    """作者点了「解决」，返回 {job} 或 {change_id}。剧情的毛病重推那一步，正文的毛病改那一段；
+    正文没照打算写的，默认照正文改剧情；记录引的原文没了的，去掉那处记录。"""
+    with novels.session(service.root, novel_id) as s:
+        issue = issues.open_one(s, issue_id)
+        kind, step_id, card_id = issue.kind, issue.step_id, issue.card_id
+    if kind in mismatch.SETTLE:
+        service.ensure_card_free(novel_id, card_id)
+        return {"change_id": mismatch.settle(service.root, novel_id, issue_id)}
+    if step_id:
+        return {"job": deduce.solve(service, novel_id, issue_id, mode=mode, wish=wish)}
+    return {"job": _fix_text(service, novel_id, issue_id, wish)}
+
+
+def _fix_text(service: "Service", novel_id: str, issue_id: str, wish: str) -> dict:
+    with novels.session(service.root, novel_id) as s:
+        issue = issues.open_one(s, issue_id)
+        card_id, chapter_id, quote, said = issue.card_id, issue.chapter_id, issue.quote, issue.text
+        wish = _lines(said, issue.suggestion, wish)
+    if not chapter_id or not quote:
+        raise InvalidInput("这个问题说不出是哪一段，没法直接改")
+    note = rework.note_on(service.root, novel_id, chapter_id, quote, wish)
+    return rework.start(service, novel_id, card_id, [note | {"issue_id": issue_id}])
 
 
 # 先后就是给作者看的先后：出错 → 等回答的 → 等点头的 → 问题

@@ -68,7 +68,9 @@ def test_what_ai_proposed_earlier_is_not_taken_along_silently(chat):
 
 
 def test_the_book_is_his_too(chat):
-    text, [event] = chat.tools["set_book"](title="夜班", genre="悬疑")
+    text, [event] = chat.tools["save_setting"](
+        target="书", cells={"title": "夜班", "genre": "悬疑"}, summary="改了书名"
+    )
     [change] = changes.read_changes(chat.root, chat.nid)
     assert (change["who"], change["change_id"]) == ("user", event["data"]["change_id"])
     changes.undo(chat.root, chat.nid, change["change_id"])

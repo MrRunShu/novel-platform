@@ -218,6 +218,8 @@ def _asked_for(said: str, messages: list) -> tuple | None:
     if said.startswith("新故事卡："):
         name = said.removeprefix("新故事卡：")
         return "create_card", {"text": f"# {name}\n\n## 核心\n{name}"}
+    if "一路写到写完" in said:
+        return "write_to_end", {}
     if "开推" in said:
         return "start_push", {"opening": "身无分文", "ending": "站在对岸", "pace": "轻松"}
     if "补齐卷纲" in said:
@@ -227,7 +229,8 @@ def _asked_for(said: str, messages: list) -> tuple | None:
     if "写下一章" in said:
         return "write_chapter", {}
     if said.startswith("改名："):
-        return "set_book", {"title": said.removeprefix("改名：")}
+        name = said.removeprefix("改名：")
+        return "save_setting", {"target": "书", "cells": {"title": name}, "summary": f"书名改成《{name}》"}
     if said.startswith("以后都别"):
         return "note_author", {"kind": "不要", "words": said}
     if "给我几个选" in said:

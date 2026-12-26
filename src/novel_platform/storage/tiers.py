@@ -11,12 +11,11 @@ from novel_platform.storage.models import Chapter, Character, StepChapter, StepU
 from novel_platform.storage.timeline import Timeline
 
 RAISE, DETAILS = "该升档", "补细节"  # issues 里问题的种类
-TIERS = ("工具人", "次要人物", "主要人物", "主角")  # 从轻到重
 _CELLS = {"identity": "身份和经历", "manner": "办事方式", "stance": "立场", "last_resort": "底牌", "secret": "秘密"}
 
 
 def rank(tier: str) -> int:
-    return TIERS.index(tier) if tier in TIERS else -1
+    return fields.TIERS.index(tier) if tier in fields.TIERS else -1
 
 
 def suggest(s: Session, card_id: str, person_ref: str, tier: str, why: str) -> str | None:

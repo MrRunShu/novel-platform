@@ -73,6 +73,7 @@ class Route:
     # 算东西用的，页面不要
     start: dict[str, list[dict]]  # 这张卡开头以前的变化 {hold 引用: [按先后的几次]}：各人手里的，和谁知道什么
     settings: dict[str, dict]  # {引用: {name, state, hinders, from_step, elsewhere}}
+    later: frozenset[str] = frozenset()  # 排在这张卡后面的卡的步带出来的设定（引用）
 
     def step(self, step_id: str) -> dict:
         found = next((x for x in self.steps if x["id"] == step_id), None)
@@ -157,8 +158,8 @@ class Route:
         return list(dict.fromkeys(ref for x in step_ids for ref in _settings_in(self.step(x))))
 
     def withheld(self, chapter_id: str) -> list[str]:
-        """这张卡带出来的设定里，到这一章还没露面的：不发给写章。这一章的步后面还有章接着写时，它带出来的算没露面；
-        章纲里写到了名字，就是该露面了。"""
+        """到这一章还没露面的设定：这张卡后面的步、后面的卡带出来的。不发给写章。这一章的步后面还有章接着写时，
+        它带出来的算没露面；章纲里写到了名字、前面的步用到了，就是该露面了。"""
         at = self.chapters.index(self._chapter(chapter_id))
         so_far = self.chapters[: at + 1]
         until = max((x["n"] for chapter in so_far for x in self._steps_of(chapter)), default=0)
@@ -168,8 +169,8 @@ class Route:
         for step in self.steps[:until]:
             fresh = {x["ref"] for x in step["new"]} if step["id"] in unfinished else set()
             seen |= {*_settings_in(step)} - fresh
-        fresh = [x for step in self.steps for x in step["new"]]
-        return [x["ref"] for x in fresh if x["ref"] not in seen and not _named(x["name"], told)]
+        fresh = [x["ref"] for step in self.steps for x in step["new"]] + sorted(self.later)
+        return [ref for ref in fresh if ref not in seen and not _named(self.name(ref), told)]
 
     def needed_later(self, step_ids: list[str]) -> list[tuple[str, int, int | None]]:
         """这几步起，后面的步靠着什么才说得通 [(叫什么, 第几步要用, 前面第几步里有)]：那一步以前就得让读者见过。
@@ -327,7 +328,15 @@ def read(s: Session, card_id: str) -> Route:
     """一张卡的完整路线图。"""
     cardstore.card_row(s, card_id)
     order = Timeline(s)
-    return replace(_load(s, order, [card_id])[card_id], start=_start(s, order, card_id))
+    found = _load(s, order, [card_id])[card_id]
+    return replace(found, start=_start(s, order, card_id), later=_from_later_cards(s, order, found))
+
+
+def _from_later_cards(s: Session, order: Timeline, found: Route) -> frozenset[str]:
+    after = order.card_ids[order.card_ids.index(found.card_id) + 1 :]
+    steps = set(s.scalars(select(Step.id).where(Step.card_id.in_(after)))) if after else set()
+    shown = ((ref, x) for ref, x in found.settings.items() if x["state"] != fields.REJECTED)
+    return frozenset(ref for ref, x in shown if x["from_step"] in steps)
 
 
 def volume_routes(s: Session, volume_id: str) -> list[dict]:

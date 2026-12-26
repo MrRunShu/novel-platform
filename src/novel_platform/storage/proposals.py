@@ -102,13 +102,16 @@ def pending_counts(s: Session, card_id: str) -> dict:
 
 
 def drop_proposals(
-    s: Session, chapter_ids: list[str], card_id: str | None = None, *, clear_positions: bool = False
+    s: Session, chapter_ids: list[str], card_id: str | None = None, *, clear_positions: bool = False, redo: bool = False
 ) -> None:
     """这些章要重写、回到待写或被删（给了 card_id 是整张卡要删）：模型对它们提出的待确认东西清掉——待确认的设定变化和
     因此一次变化都没有了的那一项、这些章里新出现的人和设定。新线跟着步走，不在这里清（删卡见 deduction.let_go）。
-    clear_positions（重写、回到待写）时已确认的变化的原文位置清空，只对旧正文有意义。只动这些章、这张卡涉及的。
-    调用时章、卡还在库里（删之前调）。"""
+    只动这些章、这张卡涉及的。redo（重新更新）时，没问作者就收下的变化也清掉；clear_positions（重写、回到待写）时也清，
+    并且清空作者点过头的那些的原文位置：只对旧正文有意义。调用时章、卡还在库里（删之前调）。"""
     _, changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
+    if clear_positions or redo:
+        mine = SettingChange.chapter_id.in_(chapter_ids), SettingChange.auto, SettingChange.field != fields.BORN
+        changes += s.scalars(select(SettingChange).where(*mine))
     if clear_positions:
         s.execute(update(SettingChange).where(SettingChange.chapter_id.in_(chapter_ids)).values(start=None, end=None))
     item_ids = [c.item_id for c in changes if c.item_id]

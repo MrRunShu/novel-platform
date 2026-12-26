@@ -25,15 +25,14 @@ const AiText = {
 // 程序放进对话里的行（event -> 一句话）；没列的不显示
 const SAID = {
   changed: (d) => `已改：${hideRefs(d.summary)}`,
-  book_changed: (d) => `${d.verb}：${d.what}`,
   skill_read: (d) => CHAT_SESSIONS.skillRead(d.names),
   started: (d) => `已开始：${d.label}`,
   draft: (d) => `${d.title}\n\n${d.text}`,
+  confirm: (d) => `${d.card.title}\n${d.card.body}`,
   asked: (d) => `${d.title}：${d.answer || "没有回答"}`,
   done: (d) => `${d.title}：${d.answer}`,
   report: (d) => [d.title, d.body].filter(Boolean).join("\n"),
   rule: (d) => d.text,
-  ask_no: (d) => d.text,
   stopped: () => "已停止",
 };
 
@@ -138,6 +137,8 @@ export default {
     };
     const stop = () => api("POST", `${base()}/stop`).catch(fail);
     const act = (item, key) => run(() => api("POST", `${book()}/inbox/${encodeURIComponent(item.id)}/act`, { key }));
+    // 开推卡上现成的起点、终点原样带回去
+    const begin = ({ id, push }) => run(() => api("POST", `${book()}/inbox/${encodeURIComponent(id)}/act`, { key: "yes", ...(push ? { origin: push.origin ?? "", ending: push.ending ?? "", pace: push.pace ?? "", mode: push.mode ?? "ask", ...(push.steps ? { until: "steps", steps: push.steps } : {}) } : {}) }));
     const choices = (item) => [
       ...(item.options ?? (item.type === "question" ? [] : [...(item.type === "template" ? [] : [{ key: "yes", text: item.yes }]), { key: "no", text: item.no ?? "不要" }])),
       ...(item.skippable ? [{ key: "skip", text: "你来定" }] : []),
@@ -167,7 +168,7 @@ export default {
       },
       { immediate: true },
     );
-    return { rows, pending, inbox, saying, busy, error, list, send, answer, stop, act, choices, flip, rewind };
+    return { rows, pending, inbox, saying, busy, error, list, send, answer, stop, act, begin, choices, flip, rewind };
   },
   template: `
     <section class="chat" aria-label="和 AI 对话">
@@ -182,6 +183,7 @@ export default {
           <div v-else class="row row--note" :class="{ 'row--undone': m.data.undone }">
             <div class="row__line">
               <span class="row__text">{{ m.text }}</span>
+              <button v-if="m.event === 'confirm'" type="button" class="row__undo" @click="begin(m.data.card)">{{ m.data.card.yes }}</button>
               <button v-if="m.data.change_id" type="button" class="row__undo" @click="flip(m.data)">{{ m.data.undone ? '恢复' : '撤销' }}</button>
             </div>
           </div>

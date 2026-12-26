@@ -141,7 +141,7 @@ def _people(root: Path, novel_id: str, chapters: list[dict], bodies: dict[str, s
     out = {}
     for x in view.people:
         where = [str(c["position"]) for c in chapters if x["name"] in bodies[c["id"]]]
-        if where and x["tier"] != tiers.TIERS[-1] and names.count(x["name"]) == 1:
+        if where and x["tier"] != fields.TIERS[-1] and names.count(x["name"]) == 1:
             out[x["name"]] = {"ref": x["ref"], "name": x["name"], "tier": x["tier"], "where": "、".join(where)}
     return out
 
@@ -155,7 +155,7 @@ def _raised(said, people: dict[str, dict]) -> list[dict]:
         except AgentOutputError:
             continue
         person = people.get(x.who)
-        if person and x.tier in tiers.TIERS and tiers.TIERS.index(x.tier) > tiers.rank(person["tier"]):
+        if person and tiers.rank(x.tier) > tiers.rank(person["tier"]):
             out.append({"ref": person["ref"], "name": x.who, "tier": x.tier, "why": x.why})
     return out
 

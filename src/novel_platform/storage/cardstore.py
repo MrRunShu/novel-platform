@@ -53,7 +53,6 @@ def card_dict(c: Card) -> dict:
         "endpoint": c.endpoint,
         "pending": c.pending,
         "entered": c.entered,
-        "ai_touched": c.ai_touched,
         "title": mdsections.card_title(c.body),
         "body": c.body,
         "preview": mdsections.core_preview(c.body),

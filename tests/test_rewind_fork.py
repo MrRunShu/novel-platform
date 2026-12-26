@@ -451,7 +451,7 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     edit = ("edit_content", {"ref": f"card:{DOC_ID}", "new_text": "改后的总纲", "summary": "换了总纲"})
     b.say(
         "改设定、书名",
-        ai_message("", edit, ("set_book", {"title": "新书名"})),
+        ai_message("", edit, ("save_setting", {"target": "书", "cells": {"title": "新书名"}, "summary": "改书名"})),
         "好",
         scope="lines",
     )

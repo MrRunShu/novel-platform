@@ -66,8 +66,6 @@ def shown_text(message: BaseMessage) -> str:
     if not isinstance(message, AIMessage):
         return ""
     extra = message.additional_kwargs
-    if "shown" in extra:  # 固定流程出稿的那条：content 里的稿摘要是给模型看的
-        return extra["shown"]
     stopped = extra.get("stopped")
     return message.text if stopped is None else stopped
 
@@ -178,9 +176,9 @@ def action(root: Path, novel_id: str, session_id: str, turn_id: str, method: str
     _append_node(path(root, novel_id, session_id), line)
 
 
-def record(root: Path, novel_id: str, session_id: str, event: str, data: dict) -> None:
-    """程序放进对话的一行，接在当前这一支后面。"""
-    line = lambda parent: _node("record", str(uuid.uuid4()), parent, event=event, data=data)  # noqa: E731
+def record(root: Path, novel_id: str, session_id: str, row: dict) -> None:
+    """程序放进对话的一行 {uuid, event, data}，接在当前这一支后面。"""
+    line = lambda parent: _node("record", row["uuid"], parent, event=row["event"], data=row["data"])  # noqa: E731
     _append_node(path(root, novel_id, session_id), line)
 
 

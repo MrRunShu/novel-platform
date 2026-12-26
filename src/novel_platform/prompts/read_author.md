@@ -12,6 +12,7 @@
 - no：不想要的东西，或者嫌哪里写得不好。
 - leave：让 AI 替他定。说的是后面全部，加 "rest": true。
 - reject：眼前的选项一个都不要，或者嫌某一格已填的不好、没说改成什么。
+- his：他不要 AI 替他定某一格（「不要你替我定」「我没说要定这个」）。
 - ask：在问 AI 问题，或没听懂。
 - work：让 AI 去做别的事，比如改一条设定。
 - off：和这本书无关。
@@ -20,7 +21,7 @@
 
 - words：从作者这句话里逐字照抄的一段。
 - sure：归类拿不拿得准，true 或 false。
-- answer、change、reject 再加 slot：「各格」里冒号前面的英文名，照抄。
+- answer、change、reject、his 再加 slot：「各格」里冒号前面的英文名，照抄。
 - answer、change 再加：value 是把他的意思写成能直接填的一句，不添他没说的；选了某个选项，choice 写选项编号；只说了个大概，还不够填，enough 写 false。
 - no 再加 for_book：说这本书不要某样东西（「不要恐怖片」）写 true，嫌哪一段写得不好（「太水了」）写 false。
 

@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from novel_platform import deduce
+from novel_platform import deduce, inbox
 from novel_platform.api.common import NonBlank, Svc
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
@@ -102,9 +102,9 @@ def say(novel_id: str, card_id: str, body: SayIn, svc: Svc):
 
 @router.post("/issues/{issue_id}/act")
 def act_on_issue(novel_id: str, issue_id: str, body: IssueIn, svc: Svc):
-    """解决是重新推演那一步，回 {job}；留作故事线、升档（建议说谁该升档时）、忽略当场做完，回 {change_id}。"""
+    """解决见 inbox.fix_issue，回 {job} 或 {change_id}；留作故事线、升档（建议说谁该升档时）、忽略当场做完，回 {change_id}。"""
     if body.key == "fix":
-        return {"job": deduce.solve(svc, novel_id, issue_id, mode=body.mode, wish=body.text)}
+        return inbox.fix_issue(svc, novel_id, issue_id, mode=body.mode, wish=body.text)
     return {"change_id": deduce.settle_issue(svc.root, novel_id, issue_id, body.key, body.text)}
 
 

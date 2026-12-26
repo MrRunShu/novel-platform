@@ -135,12 +135,12 @@ class _View(NamedTuple):
         return sum(map(size, self.messages()))
 
     def without(self, cut: int) -> "_View":
-        """前 cut 条并进摘要以后的样子，摘要还空着。被并掉的材料接在摘要后面；留下的里又带过的那几块（更新）不接。"""
+        """前 cut 条并进摘要以后的样子，摘要还空着。被并掉的材料接在摘要后面；留下的里又带过整块的不接。"""
         if not cut:
             return self
         dropped, rest = self.rest[:cut], self.rest[cut:]
         said = None if isinstance(rest[0], HumanMessage) else _last_human([self.said, *dropped])
-        newer = memory.materials([said, *rest])
+        newer = memory.told_whole([said, *rest])
         older = {**self.material, **memory.materials(dropped)}
         return _View("", {k: text for k, text in older.items() if k not in newer}, said, rest)
 

@@ -65,9 +65,15 @@ class Settings:
     systems: list[dict]
 
     def roster(self) -> list[dict]:
-        """名单，每样一句话：[{ref, kind, name, line}]。"""
+        """名单，每样一句话：[{ref, kind, name, line, pending}]，pending 是还没点头。"""
         return [
-            {"ref": x["ref"], "kind": x["kind"], "name": x["name"], "line": setting_text.brief(x)}
+            {
+                "ref": x["ref"],
+                "kind": x["kind"],
+                "name": x["name"],
+                "line": setting_text.brief(x),
+                "pending": x.get("pending", False),
+            }
             for x in [*self.entries, *self.people, *self.systems]
         ]
 

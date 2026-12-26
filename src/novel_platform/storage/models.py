@@ -84,7 +84,6 @@ class Card(Base):
     pending: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 作者进过这张卡的页面（POST …/seen 置真）；未进过的待采纳卡在整卷页有光扫
     entered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 终点被 AI 刚改
     idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这张卡的想法
     people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，AI 不覆盖
@@ -130,7 +129,6 @@ class Chapter(Base):
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
     # 这一章是怎么写出来的：动笔前的打算、查出过什么、改了哪几处；形状见 chapterstore.NEW_WORK
     work: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
-    ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
 
     card: Mapped[Card] = relationship(back_populates="chapters")
 
@@ -562,6 +560,8 @@ class SettingChange(_OnChapter, Base):
     start: Mapped[int | None] = mapped_column(Integer, default=None)  # 原句在那一章正文里的起止
     end: Mapped[int | None] = mapped_column(Integer, default=None)
     state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
+    # 没问作者、程序收下的：打算里的写到了，或完全不问。那一章重写、重新更新时跟着重来；作者改过就不算了
+    auto: Mapped[bool] = mapped_column(Boolean, default=False)
     created: Mapped[str] = mapped_column(Text, default="")  # 登记时间：同一章里几次变化按它排先后
 
 

@@ -87,15 +87,18 @@ class Opening:
         heard = self._hear(novel_id, text, last_reply)
         with novels.session(self.root, novel_id) as s:
             for part in heard["heard"]["revised"]:
-                self._revise(s, novel_id, part["slot"], part["value"], part["words"], part["choice"])
+                again = "" if part["kind"] == "change" else part["kind"]
+                self._revise(s, novel_id, part["slot"], part["value"], part["words"], part["choice"], again)
             told = any(heard["heard"][x] for x in ("works", "notes", "halves"))
             if key in CONFIRMS and heard["move"] != "done" and told and not heard["heard"]["revised"]:
                 form = asking.offer(s, heard["form_id"], {})  # 只说了半句的，把卡重新摆好才能替他答上
                 done = asking.answer(s, form["form_id"], form["question"]["ask_id"], text=text)
                 heard = {**done, "heard": {**heard["heard"], "works": []}}  # 这件活开书自己做，聊天不用再做
+            slots = {x["key"]: x for x in heard["slots"]}
+            confirmed = key in CONFIRMS and any(slots[k]["choice"] == steps.YES.id for k in heard["heard"]["filled"])
         hand_over = self._count_left(novel_id, key, heard)
         self._go(novel_id)
-        return {**self.look(novel_id), "question": heard, "hand_over": hand_over}
+        return {**self.look(novel_id), "question": {**heard, "confirmed": confirmed}, "hand_over": hand_over}
 
     def answer(self, novel_id: str, ask_id: str, **reply) -> dict:
         """作者在问题卡上答。reply 是 option、text、leave 里的一样，见 asking.answer。"""
@@ -312,7 +315,10 @@ class Opening:
 
     # ---- 改主意 ----
 
-    def _revise(self, s: Session, novel_id: str, slot: str, value: str, words: str, choice: str) -> None:
+    def _revise(
+        self, s: Session, novel_id: str, slot: str, value: str = "", words: str = "", choice: str = "", reopen: str = ""
+    ) -> None:
+        """以前答过的一格换成 value，跟着它的都重做。reopen 给了就是清空重新问：reject 他嫌定的不好，his 他不要 AI 替他定。"""
         sheet.refuse_if_written(s)
         rows = opening_steps.read(s)
         forms = ((key, rows[key]["form_id"]) for key in steps.CAN_CHANGE if rows.get(key, {}).get("form_id"))
@@ -321,7 +327,10 @@ class Opening:
         if form is None:
             raise InvalidInput("找不到以前答过的这一格")
         old = next(x for x in form["slots"] if x["key"] == slot)
-        asking.change(s, form["form_id"], slot, value=value, words=words or value, choice=choice)
+        if reopen:
+            asking.reopen(s, form["form_id"], slot, refused=reopen == "reject")
+        else:
+            asking.change(s, form["form_id"], slot, value=value, words=words or value, choice=choice)
         done, waiting = self._progress(s)
         if key == "title" and novels.get_book(s, novel_id).title == steps.as_title(old["value"]):
             novels.get_book(s, novel_id).title = ""

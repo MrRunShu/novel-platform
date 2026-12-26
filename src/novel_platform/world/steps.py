@@ -347,12 +347,12 @@ def _settle(s: Session, novel_id: str, settled: list[tuple[dict, dict]], found: 
 
 # ---- 一键确认 ----
 
-_YES = Option("采纳", "AI 写的和改的全部确认", "yes")
+YES = Option("采纳", "AI 写的和改的全部确认", "yes")
 LATER = Option("逐条确认", "先往下走，稍后在世界观页一条一条看", "later")
 
 
 def _confirm(key: str, title: str) -> list[Slot]:
-    return [Slot(key, title, "有要改的直接说，没有就采纳。", (_YES, LATER), how="key")]
+    return [Slot(key, title, "有要改的直接说，没有就采纳。", (YES, LATER), how="key")]
 
 
 def _world_confirm(book: Book) -> list[Slot]:
@@ -409,7 +409,7 @@ def _accept_world(book: Book) -> Save:
 
 
 def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
-    if not slot or slot["choice"] != _YES.id:
+    if not slot or slot["choice"] != YES.id:
         return _nothing
 
     def save(s: Session) -> dict:

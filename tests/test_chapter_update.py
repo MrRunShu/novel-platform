@@ -9,6 +9,7 @@ from conftest import PLAN_GUIDE, UPDATE, FakeChat, chat_tools, fake_id, update_r
 from fake_models import FakeModels
 from sqlalchemy import select
 
+from novel_platform import inbox
 from novel_platform.chat import page
 from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.llm import trace
@@ -24,6 +25,7 @@ from novel_platform.storage import (
     characters,
     checks,
     db,
+    issues,
     kinds,
     lines,
     novels,
@@ -40,7 +42,7 @@ from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Card, Character, Line, PersonItem, Seed, SettingChange
 from novel_platform.writing import write_chapter
 from novel_platform.writing.bundle import Material
-from novel_platform.writing.chapter_update import update_chapter
+from novel_platform.writing.chapter_update import clear_if_gone, update_chapter
 from novel_platform.writing.desk import Desk
 from novel_platform.writing.draft import UNFINISHED
 
@@ -584,7 +586,7 @@ def test_chat_directory_lists_confirmed_lines_and_settings(svc, nid, world):
     builders.do(svc.root, nid, route.assign_line, [step], done_line["id"])
     builders.do(svc.root, nid, lines.end, done_line["id"], step)
     lines.create_line(svc.root, nid, "候选线", "待批准", state=lines.PENDING)
-    prompt = "\n".join(page.material(svc, nid, page.Page(page.LINES)).values())
+    prompt = "\n".join(page.material(svc, nid, page.Page(page.LINES), []).values())
     assert f"- 没完的线（line:{open_line['id']}）：要到哪里；没完" in prompt
     assert "收了的线" in prompt and "了结作用；已收" in prompt
     assert f"- 罗兰（person:{PER}，人物）：一个做买卖的商人。" in prompt
@@ -895,6 +897,13 @@ def _shares(svc, nid) -> tuple[int, list[str]]:
     return item["amount"], [x["text"] for x in item["proposals"]]
 
 
+def _again(svc, nid, chapter, reply):
+    """重写以后的更新：上一稿自动记下的先清掉。"""
+    with novels.session(svc.root, nid) as s:
+        proposals.drop_proposals(s, [chapter], clear_positions=True)
+    return _propose(svc, nid, chapter, reply)
+
+
 def test_a_planned_change_counts_when_written_and_is_not_proposed_again(svc, nid, world):
     chapter = _chapter(svc, nid)
     _sell(svc, nid, chapter)
@@ -902,7 +911,7 @@ def test_a_planned_change_counts_when_written_and_is_not_proposed_again(svc, nid
     counts, model = _propose(svc, nid, chapter, said)
     assert "1. 罗兰的资源「股份」少了 1" in model.calls[0][1]
     assert counts["settings"] == 0 and _shares(svc, nid) == (2, [])
-    _propose(svc, nid, chapter, said)  # 重写以后又写到：不算两遍
+    _again(svc, nid, chapter, said)  # 重写以后又写到：不算两遍
     assert _shares(svc, nid) == (2, [])
 
 
@@ -912,7 +921,7 @@ def test_a_planned_change_the_text_does_not_have_stays_a_plan(svc, nid, world):
     _propose(svc, nid, chapter, _reply(打算对照=_written(None)))
     assert _shares(svc, nid) == (3, [])
     _propose(svc, nid, chapter, _reply(打算对照=_written(SOLD)))
-    _propose(svc, nid, chapter, _reply(打算对照=_written(None)))  # 重写以后没有了，上一稿记下的跟着去掉
+    _again(svc, nid, chapter, _reply(打算对照=_written(None)))  # 重写以后没有了，上一稿记下的跟着去掉
     assert _shares(svc, nid) == (3, [])
     with novels.session(svc.root, nid) as s:
         assert route.read(s, CA).steps[0]["changes"]  # 路线图上的打算还在
@@ -934,6 +943,74 @@ def test_a_planned_change_that_does_not_add_up_waits_for_the_author(svc, nid, wo
         had.delta = 1  # 推演以后，作者把原来有的改少了
     _propose(svc, nid, chapter, _reply(打算对照=_written(SOLD)))
     assert _shares(svc, nid) == (1, ["少了 2 份"])
+
+
+def test_a_planned_state_that_only_says_whether_it_is_good_survives_rewrites(svc, nid, world):
+    """登记时只写了「什么」和「不利」：记得下来，不利不丢，重写几次都不坏、不重。"""
+    chapter = _chapter(svc, nid)
+    hurt = {"who": f"person:{PER}", "column": fields.STATE, "name": "被通缉", "good": False}
+    steps = builders.steps(svc.root, nid, CA, {"event": "出城", "changes": [hurt]})
+    with novels.session(svc.root, nid) as s:
+        route.set_chapters(s, CA, {chapter: steps})
+
+    def recorded():
+        with novels.session(svc.root, nid) as s:
+            return [(x.value, x.good, x.state) for x in s.scalars(select(SettingChange))]
+
+    before = recorded()
+    _propose(svc, nid, chapter, _reply(打算对照=_written(SOLD)))
+    once = recorded()
+    assert len(once) == len(before) + 1 and ("被通缉", False, "") in once
+    _again(svc, nid, chapter, _reply(打算对照=_written(SOLD)))
+    assert sorted(recorded(), key=str) == sorted(once, key=str)
+    _again(svc, nid, chapter, _reply(打算对照=_written(None)))
+    assert recorded() == before
+
+
+def test_a_plan_that_came_out_differently_is_recorded_as_written_and_marked_on_its_step(svc, nid, world):
+    chapter = _chapter(svc, nid)
+    _sell(svc, nid, chapter)
+    spent = _change(数量增减=-3, 为什么="全卖了")
+    _propose(svc, nid, chapter, _reply(打算对照=_written(None), 变化=[spent]))
+    assert _shares(svc, nid) == (3, ["少了 3 份"])
+    with novels.session(svc.root, nid) as s:
+        [issue], [step] = issues.unsolved(s, CA), route.read(s, CA).steps
+    assert issue["step_id"] == step["id"] and "少了 1" in issue["text"] and "全卖了" in issue["text"]
+    _again(svc, nid, chapter, _reply(打算对照=_written(SOLD)))
+    with novels.session(svc.root, nid) as s:
+        assert issues.unsolved(s, CA) == []
+
+
+def test_a_plan_told_otherwise_is_settled_by_following_the_text(svc, nid, world):
+    """照正文改剧情：那一步登记的换成正文写的，正文记下的算他点了头，这一章不会因此算过时；能整件撤。"""
+    chapter = _chapter(svc, nid)
+    _sell(svc, nid, chapter)
+    _propose(svc, nid, chapter, _reply(打算对照=_written(None), 变化=[_change(数量增减=-3, 为什么="全卖了")]))
+    [item] = [x for x in inbox.listing(svc, nid) if x["id"].startswith("issue:")]
+    assert (item["title"], [x["key"] for x in item["options"]]) == ("第 1 步没照打算写", ["fix", "text", "ignore"])
+    done = inbox.act(svc, nid, item["id"], inbox.Reply("fix"))
+    with novels.session(svc.root, nid) as s:
+        found = route.read(s, CA)
+        assert issues.unsolved(s, CA) == []
+    [step] = found.steps
+    assert [x["delta"] for x in step["changes"]] == [-3] and "正文里写的是：全卖了" in step["result"]
+    assert not any(x["out_of_date"] for x in found.chapters) and _shares(svc, nid) == (0, [])
+    assert svc.undo_change(nid, done["change_id"])["done"] and _shares(svc, nid) == (3, ["少了 3 份"])
+
+
+def test_an_accepted_record_whose_sentence_is_gone_can_be_dropped(svc, nid, world):
+    chapter = _chapter(svc, nid)
+    _give(svc, nid, fields.RESOURCE, "股份", setting_changes.OPENING, delta=3, unit="份")
+    _propose(svc, nid, chapter, _reply(变化=[_change(数量增减=-1)]))
+    [waiting] = card_proposals.chapter_pending_items(svc.root, nid, CA, chapter)
+    pending.accept(svc.root, nid, waiting["id"])
+    chapterstore.finish_chapter(svc.root, nid, CA, chapter, "入席", "他走了。")
+    with svc.jobs.hold(nid, CA, "update", "更新") as job:
+        assert clear_if_gone(Desk(job, svc, CA, trace.Job("更新"), False), chapter)
+    [item] = [x for x in inbox.listing(svc, nid) if x["id"].startswith("issue:")]
+    assert "记过的一处，原文改掉了" in item["title"] and _shares(svc, nid) == (2, [])
+    assert inbox.act(svc, nid, item["id"], inbox.Reply("fix"))["change_id"]
+    assert _shares(svc, nid) == (3, [])
 
 
 # ---- 新出场的人和东西 ----
@@ -959,6 +1036,8 @@ def test_new_people_and_things_wait_for_the_author_and_go_with_a_rewrite(svc, ni
     pending.accept(svc.root, nid, items[0]["id"])
     assert "- 阿蛮（人物）：工具人。船家的孙女" in _material(svc, nid, following).text("roster")
     assert "阿蛮" not in _material(svc, nid, world[CA][0]).text()  # 他从那一章起才有
+    chapterstore.finish_chapter(svc.root, nid, CA, chapter, "入席", "阿蛮撑着船。")
+    assert "- 阿蛮（人物，上一章在场）：" in _material(svc, nid, following).text("roster")
     with db.session(svc.root, nid) as s:
         proposals.drop_proposals(s, [chapter], clear_positions=True)
     assert card_proposals.chapter_pending_items(svc.root, nid, CA, chapter) == []

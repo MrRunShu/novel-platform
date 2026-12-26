@@ -33,10 +33,17 @@ KIND = "push"
 
 
 def start(
-    service: "Service", novel_id: str, card_id: str, *, mode: str, steps: int | None = None, aims: dict | None = None
+    service: "Service",
+    novel_id: str,
+    card_id: str,
+    *,
+    mode: str,
+    steps: int | None = None,
+    aims: dict | None = None,
+    relay: str = "",
 ) -> dict:
     """从现有的最后一步往终点推，返回这件活。steps 是推几步就停。aims 是作者在开推卡上定的 opening、endpoint、pace，给了哪样改哪样；
-    三样缺一样就不开始。"""
+    三样缺一样就不开始。relay 见 relay.py。"""
 
     def aim(s: Session) -> None:
         deduction.set_aims(s, card_id, aims or {})
@@ -58,14 +65,14 @@ def start(
     with novels.session(service.root, novel_id) as s:
         run = _unfinished(s, card_id)
     if run is None:
-        return launch(service, novel_id, card_id, mode, prepare, "推演")
+        return launch(service, novel_id, card_id, mode, prepare, "推演", relay)
 
     def again(d: Desk) -> None:  # 上一次没推完，就是接着那一次
         aim(d.s)
         if d.p.stretch and not d.p.stretch.rejoin_id and not d.p.stretch.fixing:
             repush.reach(d.p.stretch, d.route, steps, half=bool(d.p.step_id))
 
-    return _carry_on(service, novel_id, card_id, run.id, mode, again)
+    return _carry_on(service, novel_id, card_id, run.id, mode, again, relay)
 
 
 def _ended_at(run: Deduction, step_id: str, s: Session) -> bool:
@@ -155,7 +162,7 @@ def settle_issue(root: Path, novel_id: str, issue_id: str, key: str, note: str =
     return change.id
 
 
-def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, what: str) -> dict:
+def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, what: str, relay: str = "") -> dict:
     """占住这张卡，同一个事务里把要推的那一段准备好，然后在后台推。"""
     root = service.root
     deduction.check_mode(mode)
@@ -181,7 +188,7 @@ def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, 
                     _take_over(s, p, run)
                 deduction.create(s, change.id, card_id, mode, p.model_dump())
 
-        detail = {"run_id": change.id}
+        detail = {"run_id": change.id, "relay": relay}
         return service.jobs.start(
             novel_id, card_id, KIND, f"推演「{name}」", _work(service, change.id), detail, accept=accept
         )
@@ -217,13 +224,13 @@ def _span(root: Path, novel_id: str, run_id: str) -> str:
 # ---- 推到一半 ----
 
 
-def resume(service: "Service", novel_id: str, card_id: str, *, mode: str | None = None) -> dict:
+def resume(service: "Service", novel_id: str, card_id: str, *, mode: str | None = None, relay: str = "") -> dict:
     """停了、出错了、软件重启以后，从断的地方接着推。mode 给了就换成那一种。"""
     with novels.session(service.root, novel_id) as s:
         run = _unfinished(s, card_id)
     if run is None:
         raise InvalidInput("没有推到一半的推演")
-    return _carry_on(service, novel_id, card_id, run.id, mode or run.mode)
+    return _carry_on(service, novel_id, card_id, run.id, mode or run.mode, relay=relay)
 
 
 def _carry_on(
@@ -233,6 +240,7 @@ def _carry_on(
     run_id: str,
     mode: str,
     change: Callable[[Desk], None] | None = None,
+    relay: str = "",
 ) -> dict:
     """接着 run_id 这一次推。change 是接着之前要先改的。"""
     deduction.check_mode(mode)
@@ -247,7 +255,7 @@ def _carry_on(
                 change(d)
 
     with changes.continuing(service.root, novel_id, run_id):
-        work, detail = _work(service, run_id), {"run_id": run_id}
+        work, detail = _work(service, run_id), {"run_id": run_id, "relay": relay}
         return service.jobs.start(novel_id, card_id, KIND, f"推演「{name}」", work, detail, accept=accept)
 
 

@@ -3,11 +3,11 @@
 """
 
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform import deduce, errors, next_step
+from novel_platform import deduce, errors, relay
 from novel_platform.chat.agent import ChatManager
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
@@ -20,7 +20,6 @@ from novel_platform.storage import (
     chapter_plans,
     chapterstore,
     chat_sessions,
-    deduction,
     novels,
     shelf,
     state,
@@ -52,29 +51,7 @@ class Service:
             self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
         )
         self.chat = ChatManager(self)
-        self.jobs.on_done = self._after_job
-
-    def _after_job(self, novel_id: str, job: dict) -> Callable[[], None] | None:
-        """一件大活做完：在对话里留一份交代。作者说了完全不问的，接着往下做：推到终点就分章，分好就把章都写完。"""
-        self.chat.report(novel_id, job)
-        card_id, kind, detail = job["owner_id"], job["kind"], job["detail"]
-        if kind == deduce.KIND:
-            with novels.session(self.root, novel_id) as s:
-                run = deduction.row(s, detail["run_id"])
-                go_on = run.mode == deduction.AUTO and run.progress["ended"]
-        else:
-            go_on = kind == chapters.KIND and detail["auto"] and "change_id" in detail
-        if not go_on:
-            return None
-
-        def then() -> None:
-            following = next_step.look(self, novel_id, card_id)["kind"]
-            if following == "plan" and kind == deduce.KIND:
-                chapters.start(self, novel_id, card_id, auto=True)
-            elif following == "write":
-                write_chapter.start_writing(self, novel_id, card_id, [], rest=True, auto=True)
-
-        return then
+        self.jobs.on_done = lambda novel_id, job: relay.after(self, novel_id, job)
 
     # ---- 模型 ----
 
@@ -163,11 +140,11 @@ class Service:
         job = self.jobs.read(novel_id, job_id)
         if job is None:
             raise errors.NotFound("找不到这件活")
-        owner_id, kind = job["owner_id"], job["kind"]
+        owner_id, kind, onward = job["owner_id"], job["kind"], job["detail"].get("relay", "")
         if kind == deduce.KIND:
-            return deduce.resume(self, novel_id, owner_id)
+            return deduce.resume(self, novel_id, owner_id, relay=onward)
         if kind == chapters.KIND:
-            return chapters.start(self, novel_id, owner_id, auto=job["detail"]["auto"])
+            return chapters.start(self, novel_id, owner_id, auto=job["detail"]["auto"], relay=onward)
         if kind == opening.KIND:
             return self.opening.resume(novel_id)["job"]
         if kind == blend.KIND:

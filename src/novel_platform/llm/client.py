@@ -159,12 +159,14 @@ def ask(
     system: str | None = None,
     on_retry: Callable[[int], None] | None = None,
     tool: BaseTool | None = None,
+    lenient: Callable[[str], Any] | None = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
     on_retry(n) 在每次重问前调用（n 从 1 起），给要向作者显示进度的调用方用。
     tool 是回答之前能用来查资料的一样工具，每查一回就多一次调用。
+    lenient 是最后一次回复改用它来读：再问也没有机会了，不合规矩的那几处丢掉，别的照收。
     所在的活被叫停时，正在等的这次调用当场断开，抛 Stopped。"""
     system = load_prompt(role) if system is None else system
     message = user
@@ -175,7 +177,7 @@ def ask(
         else:
             reply = _with_tool(model, messages, tool, tags=tags, role=role)
         try:
-            return parse(reply)
+            return (lenient if lenient and attempt == format_retries else parse)(reply)
         except AgentOutputError as exc:
             # 只重试"格式不对"。调用失败（LLMError）不会走到这里：网络或鉴权问题，再试也没用。
             if attempt == format_retries:

@@ -17,11 +17,6 @@ def card_title(body: str) -> str:
     return ""
 
 
-def has_content(text: str) -> bool:
-    """去掉标题行（以 # 开头）和空白后还有文字。"""
-    return any(line.strip() and not line.lstrip().startswith("#") for line in text.splitlines())
-
-
 def volume_label(name: str) -> str:
     """要单独称呼一卷时怎么叫：只用名字，不写"第几卷"；没起名的叫"未命名的卷"。"""
     return name or UNNAMED_VOLUME

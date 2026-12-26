@@ -22,6 +22,7 @@ _LABELS = {ENTRY: "设定", RULE: "小规则", PERSON: "人物", ITEM: "一项"}
 PENDING, REJECTED = "pending", "rejected"
 ABILITY, STATE, RESOURCE, RELATION = "能力", "状态", "资源", "关系"
 HELD = "持有"
+TIERS = ("工具人", "次要人物", "主要人物", "主角")  # 人物的档位，从轻到重
 BORN = "born"  # 没有内容的变化：从哪一章起才有这条设定、这条小规则、这个人
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\r\n]*$")]
@@ -47,7 +48,7 @@ class EntryCells(_Cells):
 
 class PersonCells(_Cells):
     name: Name = Field(title="名字")
-    tier: Literal["", "主角", "主要人物", "次要人物", "工具人"] = Field("", title="档位")
+    tier: Literal[("", *TIERS)] = Field("", title="档位")
     intro: Text = Field("", title="一句话")
     main: str | None = Field(None, title="主要归属")
     others: list[str] = Field([], title="其他归属")

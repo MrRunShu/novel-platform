@@ -27,6 +27,11 @@ def _row(s: Session, note_id: str) -> AuthorNote:
     return note
 
 
+def words(s: Session, note_id: str) -> str:
+    """他的原话。"""
+    return _row(s, note_id).words
+
+
 def rewrite(s: Session, note_id: str, rule: str) -> AuthorNote:
     """作者改了记成的那条规则；他的原话不动。"""
     note = _row(s, note_id)

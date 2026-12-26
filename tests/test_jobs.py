@@ -456,7 +456,7 @@ class HoldCall(FakeChat):
     release: threading.Event = None
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs):
-        if messages[0].content == llm.load_prompt(self.role):
+        if messages[0].content.startswith(llm.load_prompt(self.role)):
             self.entered.set()
             self.release.wait(20)
         return super()._call(messages, stop, run_manager, **kwargs)

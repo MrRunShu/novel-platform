@@ -15,6 +15,7 @@ from conftest import (
     chat_history,
     chat_send,
     chat_session,
+    chat_tools,
     session_rows,
     stored_memory,
     usage_of,
@@ -23,16 +24,15 @@ from conftest import (
 from fake_models import ROOMY, FakeModels
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGenerationChunk
-from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
-from novel_platform.chat import compress, memory
+from novel_platform.chat import compress, loop, memory
 from novel_platform.chat.running import RunningReply
 from novel_platform.llm import client
 from novel_platform.llm.client import load_prompt
 from novel_platform.llm.usage import UsageHandler, block_tag
 from novel_platform.service import Service
-from novel_platform.storage import kinds, novels, state
+from novel_platform.storage import changes, kinds, novels, setting_edit, state
 
 ASK = ("ask_user", {"title": "怎么收？", "options": [{"text": "死"}, {"text": "活"}]})
 
@@ -94,7 +94,7 @@ class _Bound(FakeToolChat):
     bound: list = Field(default_factory=list)
 
     def bind_tools(self, tools, **kwargs):
-        self.bound.append(json.dumps(list(map(convert_to_openai_tool, tools)), ensure_ascii=False))
+        self.bound.append(json.dumps(tools, ensure_ascii=False))
         return self
 
 
@@ -135,6 +135,43 @@ def test_a_block_of_material_comes_again_only_when_it_changes(tmp_path):
     changed = says(here)  # 换回来，也只带变了的那块
     assert "灰河镇" in changed and "## 故事卡「过江」" not in changed and "## 故事线的目录" not in changed
     assert "他在故事卡「过江」的页面" in changed
+
+
+def test_a_long_directory_comes_again_only_with_the_lines_that_changed(tmp_path):
+    svc, nid, fake = make(tmp_path, [ai_message("好")] * 5)
+    refs = [builders.entry(tmp_path, nid, kinds.PLACE, f"第{n}处", intro="一处地方") for n in range(200)]
+
+    def says() -> str:
+        list(chat_send(svc, nid, "lines", "说一句"))
+        return said_of(fake.seen[-1])
+
+    assert says().count("一处地方") == 200
+    with changes.editing(tmp_path, nid, by_author=True, summary="改") as (s, _):
+        setting_edit.edit(s, refs[7], {"intro": "塌了"})
+    builders.entry(tmp_path, nid, kinds.PLACE, "新来的", intro="AI 想的", pending=True)
+    again = says()
+    assert "（只写变了的，别的照旧）" in again and "一处地方" not in again and len(again) < 1000
+    assert f"- 第7处（{refs[7]}，地点）：塌了" in again and "地点，等他点头）：AI 想的" in again
+    assert "目录" not in says()
+    with changes.editing(tmp_path, nid, by_author=True, summary="删") as (s, _):
+        setting_edit.delete(s, refs[8])
+    assert "没有了的：\n- 第8处" in says()
+
+
+def test_changed_lines_kept_after_compressing_still_have_the_whole_block_before_them(monkeypatch):
+    monkeypatch.setattr(compress, "KEEP_SHARE", 0)
+    whole, later = "## 目录\n- 甲\n- 乙", "## 目录\n- 甲\n- 乙\n- 丙"
+    now = _human(3, "## 目录（只写变了的，别的照旧）\n- 丙", material={"settings": later}, changed_only=["settings"])
+    messages = [*_turns(0, 3, material={"settings": whole}), now]
+    out, cache = compress.fit(messages, None, lambda *_: "摘要", compress.Budget(600, 1000))
+    assert cache["material"] == {"settings": whole}
+    assert out[0].content.index(whole) < out[0].content.index("只写变了的")
+
+
+def test_the_tool_definitions_carry_nothing_that_explains_nothing(tmp_path):
+    svc, nid, _ = make(tmp_path, [])
+    shown = json.dumps(loop.defined(list(chat_tools(svc, nid).values())), ensure_ascii=False)
+    assert '"default"' not in shown and '"null"' not in shown and "\\n " not in shown
 
 
 def test_requests_after_a_compression_continue_each_other_and_keep_the_material(tmp_path, monkeypatch):

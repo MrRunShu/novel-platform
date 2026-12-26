@@ -16,7 +16,7 @@ from novel_platform.api.opening import read_blueprint
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _TEXT_MAX = 2000
-_PACES = {"": "", "light": "轻松", "tense": "紧张"}
+_PACES = {"light": "轻松", "tense": "紧张"}  # 页面的叫法；开推卡上写好的 pace 原样带回来也行
 
 
 class ActIn(BaseModel):
@@ -32,7 +32,7 @@ class ActIn(BaseModel):
     ending: str = Field("", max_length=_TEXT_MAX)
     until: Literal["end", "steps"] = "end"
     steps: int | None = Field(None, ge=1)
-    pace: Literal[tuple(_PACES)] = ""
+    pace: Literal[("", *_PACES, *_PACES.values())] = ""
     mode: Literal["ask", "auto"] = "ask"
 
 
@@ -50,7 +50,7 @@ def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
         **body.model_dump(include={"key", "text", "reason", "picks", "mode"}),
         opening=body.origin,
         endpoint=body.ending,
-        pace=_PACES[body.pace],
+        pace=_PACES.get(body.pace, body.pace),
         steps=body.steps if body.until == "steps" else None,
     )
     return inbox.act(svc, novel_id, item_id, reply)
@@ -58,8 +58,11 @@ def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
 
 @router.get("/next")
 def get_next(novel_id: str, svc: Svc, card: str | None = None, notes: bool = False):
-    """「交给 AI」接下来做什么。notes 是作者有没处理的意见。要推演时另带 card：给作者看的开推卡。"""
+    """接下来做什么。notes 是作者有没处理的意见。要推演时另带 card：只推演这一件的开推卡。
+    能一路往下做时另带 relay：点「交给 AI」先给他看的确认卡，回答也走 inbox/{id}/act。"""
     step = next_step.look(svc, novel_id, card, notes=notes)
     if step["kind"] == "push":
         step["card"] = inbox.push_card(svc, novel_id, step["target"].partition(":")[2])
+    if step["kind"] in ("push", "plan", "write"):
+        step["relay"] = inbox.relay_card(svc, novel_id, step["target"].partition(":")[2])
     return step

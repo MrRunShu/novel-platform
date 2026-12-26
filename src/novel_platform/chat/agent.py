@@ -10,14 +10,14 @@
 
 事件 {'event': 名, 'data': {...}}：
   token {text}；working {tool}（模型刚开始产出某个工具调用，只带工具名，每个调用一次，在工具结果事件之前）；changed {change_id, ref, summary}；
-  book_changed {verb, what, change_id}（改了书名、流派）；proposed {points}（提了要作者点头的东西：刷新待处理）；
+  proposed {points}（提了要作者点头的东西：刷新待处理）；
   started {job_id, kind, label}（一件大活开始了，进度从后台活的事件流看）；
   card {type, title, options, ..., id}（问作者一件事，回答时带上 id；随后是 done）；
   skill_read {names}（搜过写作技巧：历史里只显示一行小字，不含技巧原文）；
   stopped {}（作者点了停止，随后是 done）；context_summarized {}（较早的对话刚被压缩成摘要）；
   done {pending}；error {message}（出错就以它结束，没有 done）。
 不在回复里、由程序随时放进历史的几种（tell）：report（一件大活做完的交代，见 reports）、done（答过的一件待处理）、
-rule（作者说的「不要」记成了什么）、ask_no（问他嫌的是哪一处）。放进去时这本书的事件流里有一个 chat {session_id}。
+rule（作者说的「不要」记成了什么）；unclear（看不出他嫌的是哪一处，只给 AI 看）。放进去时这本书的事件流里有一个 chat {session_id}。
 
 回复在后台线程里跑（见 running.py）：事件流断开不等于停止，停止只走 stop()。对话太长时怎么压缩见 compress.py，记忆怎么还原成页面历史见 memory.py。
 """
@@ -29,18 +29,19 @@ import time
 import uuid
 import weakref
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import ValidationError
 
+from novel_platform import inbox
 from novel_platform.chat import compress, loop, memory, todo
 from novel_platform.chat import page as pages
 from novel_platform.chat.page import Page
-from novel_platform.chat.reports import report_of
+from novel_platform.chat.reports import chapter_row, report_of
 from novel_platform.chat.running import RunningReply
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
@@ -58,7 +59,7 @@ if TYPE_CHECKING:
 
 _BLOCK = "聊天"
 _PROMPT = "chat_system"
-_HISTORY_EVENTS = ("changed", "book_changed", "started", "skill_read", "asked")  # 刷新页面后还要看到的事件
+_HISTORY_EVENTS = ("changed", "started", "skill_read", "asked", "confirm")  # 刷新页面后还要看到的事件
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
 _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
@@ -120,6 +121,7 @@ class ChatManager:
         self._lock = threading.Lock()
         self._busy: dict[str, RunningReply] = {}  # 正在发送或恢复的 thread id -> 这次回复（也就是占位）
         # 回复 -> thread id。当场停掉的回复占位已经放了，后台线程却可能还没退出，删书时要靠这份账等它
+        self._held: dict[str, list[dict]] = {}  # 正在拼作者那句话的对话 -> 这期间要放进去的行，等那句话记下再放
         self._replies: "weakref.WeakKeyDictionary[RunningReply, str]" = weakref.WeakKeyDictionary()
 
     # ---- 对话 ----
@@ -171,21 +173,37 @@ class ChatManager:
         if not sessions:
             return
         session_id = sessions[0]["id"]  # 最近用过的排最前
-        transcript.record(self._service.root, novel_id, session_id, event, data)
+        row = {"uuid": str(uuid.uuid4()), "event": event, "data": data}
+        with self._lock:
+            held = self._held.get(self._thread_id(novel_id, session_id))
+            if held is not None:
+                held.append(row)
+                return
+        self._put(novel_id, session_id, row)
+
+    def _put(self, novel_id: str, session_id: str, row: dict) -> None:
+        transcript.record(self._service.root, novel_id, session_id, row)
         self._service.jobs.feed(novel_id).publish("chat", {"session_id": session_id})
 
-    def report(self, novel_id: str, job: dict) -> None:
-        """一件大活做完了，把交代放进对话。"""
+    def report(self, novel_id: str, job: dict, following: dict | None = None) -> None:
+        """一件大活做完了，把交代放进对话。following 是下一步（见 next_step），写在交代后面，等作者点。"""
         if said := report_of(self._service, novel_id, job):
-            self.tell(novel_id, "report", {"kind": job["kind"], **said})
+            onward = {"next": following} if following else {}
+            self.tell(novel_id, "report", {"kind": job["kind"], **said, **onward})
+
+    def chapter_written(self, novel_id: str, done: dict) -> None:
+        """一路往下写的时候，每写完一章留一行。done 是写章的活 detail.done 里的一项。"""
+        row = chapter_row(done)
+        self.tell(novel_id, "report", {"kind": "write", "title": f"写好了{row.pop('text')}", **row})
 
     # ---- 给模型的 ----
 
     @cached_property
     def _fixed_tokens(self) -> int:
         """每次调用在对话以外占多少 token：系统提示词和工具说明，全书都一样。"""
-        tools = build_tools(ToolContext(self._service, "", Page(pages.WORLD)))
-        shown = json.dumps(list(map(convert_to_openai_tool, tools)), ensure_ascii=False)
+        shown = json.dumps(
+            loop.defined(build_tools(ToolContext(self._service, "", Page(pages.WORLD)))), ensure_ascii=False
+        )
         return estimate_tokens(load_prompt(_PROMPT)) + estimate_tokens(shown)
 
     def _budget(self) -> compress.Budget:
@@ -194,33 +212,66 @@ class ChatManager:
         name = f"{limits.provider}/{limits.model}"
         return compress.Budget(limits.compact_at, limits.full_at, self._fixed_tokens, name)
 
+    @contextmanager
+    def _his_words_first(self, novel_id: str, session_id: str) -> Iterator[list[dict]]:
+        """作者那句话要过一遍、拼好才记下。这期间程序要放进这个对话的行（替他答上的、刚做完的）先攒着，
+        等出去时再放，排在他那句话后面。给出攒着的那几行。"""
+        thread_id, held = self._thread_id(novel_id, session_id), []
+        with self._lock:
+            self._held[thread_id] = held
+        try:
+            yield held
+        finally:
+            with self._lock:
+                del self._held[thread_id]
+            for row in held:
+                self._put(novel_id, session_id, row)
+
     def _compose(
-        self, novel_id: str, page: Page, said: _Said, earlier: list, records: dict[str, list[dict]], reply: RunningReply
+        self,
+        novel_id: str,
+        page: Page,
+        said: _Said,
+        earlier: list,
+        records: dict[str, list[dict]],
+        held: list[dict],
+        reply: RunningReply,
     ) -> None:
         """程序先把这句话过一遍，再把这一轮要带的东西拼进去，原地改 said.message（停止时记下的也是改过的这一份）。
         存进记忆后不再变：之后每次请求都是这一次原样在后面接新内容。"""
-        spoke = max((i for i, m in enumerate(earlier) if isinstance(m, HumanMessage)), default=0)
-        since = [x for m in earlier[spoke:] for x in records.get(m.id, ())]
-        asked_no = next((x["data"]["note_id"] for x in reversed(since) if x["event"] == "ask_no"), None)
-        if asked_no:
-            todo.tidy(self._service, novel_id, asked_no, told=said.text)
         last_reply = next((m.text for m in reversed(earlier) if isinstance(m, AIMessage) and m.text.strip()), "")
         to_do = todo.before_reply(self._service, novel_id, page, said.text, last_reply)
+        waiting = inbox.listing(self._service, novel_id)
         had = memory.materials(earlier)
-        fresh = {k: v for k, v in pages.material(self._service, novel_id, page).items() if v != had.get(k)}
+        now = pages.material(self._service, novel_id, page, waiting)
+        fresh = {k: v for k, v in now.items() if v != had.get(k)}
+        shown = {k: context.changed_rows(had[k], v) if k in had else v for k, v in fresh.items()}
+        # 过这句话的时候程序又放进来的也算：刚替他答上的、刚做完的
+        spoke = max((i for i, m in enumerate(earlier) if isinstance(m, HumanMessage)), default=0)
+        told = earlier[spoke].additional_kwargs.get("told", ()) if earlier else ()
+        before = [] if any(isinstance(m, HumanMessage) for m in earlier) else records.get("", [])
+        since = [*before, *(x for m in earlier[spoke:] for x in records.get(m.id, ()) if x["uuid"] not in told), *held]
+        if question := todo.unclear(since):
+            to_do = f"{to_do}\n{question}" if to_do else todo.HEAD + question
         content = context.chat_input(
-            where=pages.where(self._service, novel_id, page),
-            blocks=list(fresh.values()),
+            where=pages.where(self._service, novel_id, page, waiting),
+            blocks=list(shown.values()),
             picked=said.picked,
             quote=said.quote,
             notes=said.notes,
-            since=[f"{x['data']['title']}：{x['data'].get('body', '')}" for x in since if x["event"] == "report"],
+            since=list(filter(None, map(_happened, since))),
             text=said.text,
             todo=to_do,
         )
         reply.before_model()  # 期间作者点了停止：不改，停止记下的是原样的这句话
         message = said.message  # 算好了一起换上，和停止之间的空档尽量小
-        message.content, message.additional_kwargs = content, {**message.additional_kwargs, "material": fresh}
+        message.content = content
+        message.additional_kwargs = {
+            **message.additional_kwargs,
+            "material": fresh,
+            "changed_only": [k for k in fresh if shown[k] != fresh[k]],
+            "told": [x["uuid"] for x in held],
+        }
 
     def _window(
         self,
@@ -333,8 +384,9 @@ class ChatManager:
             record(turn.message)
             yield from turn.message.artifact
         elif all(m.id != turn.message.id for m in earlier):  # 重试时那句话已经在记忆里，照原样接着
-            self._compose(novel_id, page, turn, earlier, before.records, reply)
-            record(turn.message)
+            with self._his_words_first(novel_id, session_id) as held:
+                self._compose(novel_id, page, turn, earlier, before.records, held, reply)
+                record(turn.message)
 
         def record_reply(message) -> None:
             if isinstance(message, AIMessage):
@@ -612,6 +664,16 @@ class ChatManager:
             chat_sessions.delete(root, novel_id, made["id"])
             raise
         return made
+
+
+def _happened(row: dict) -> str:
+    """程序放进对话的一行，说给 AI 听；不用说的是空串。"""
+    data = row["data"]
+    if row["event"] == "done":
+        return f"他点了：{data['title']} → {data['answer']}"
+    if row["event"] == "rule":
+        return data["text"]
+    return f"{data['title']}：{data.get('body', '')}".rstrip("：") if row["event"] == "report" else ""
 
 
 def _change_ids(node: object) -> Iterator[str]:

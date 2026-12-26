@@ -8,6 +8,7 @@ from conftest import chat_tools
 from fake_models import FakeModels
 from fake_story import Teller
 
+from novel_platform import inbox
 from novel_platform.chat import page, todo
 from novel_platform.llm.client import load_prompt
 from novel_platform.planning import volume_plan
@@ -43,7 +44,9 @@ class Book:
         return found["text"], found["by"]
 
     def material(self, scope: str) -> str:
-        return "\n".join(page.material(self.svc, self.nid, page.parse(scope)).values())
+        return "\n".join(
+            page.material(self.svc, self.nid, page.parse(scope), inbox.listing(self.svc, self.nid)).values()
+        )
 
     def said(self, scope: str, text: str) -> str:
         with turns.during("s", "t"):
@@ -85,9 +88,9 @@ def test_a_card_is_promoted_and_his_own_words_answer_the_question(book):
     card = builders.card(book.root, book.nid, body="# 过江\n他要过江")
     book.tool("save_volume", volume=f"card:{card}", cells={"name": "渡江"}, summary="升级")
     brief = book.said(f"card:{card}", "就写到他站在对岸吧")
-    assert "这一卷写到什么算完？" in brief and "answer_question" in brief
+    assert "这一卷写到什么算完？" in brief and "tell_push" in brief
     args = {"key": "own", "words": "他站在对岸"}
-    text, _ = book.tool("answer_question", f"card:{card}", said="就写到他站在对岸吧", **args)
+    text, _ = book.tool("tell_push", f"card:{card}", said="就写到他站在对岸吧", **args)
     assert text.startswith("已经替他答上")
     [volume] = volumestore.list_volumes(book.root, book.nid)
     assert book.cell(volume["id"], "ending") == ("他站在对岸", "user")
@@ -135,6 +138,7 @@ def test_a_line_is_opened_given_steps_ended_and_a_candidate_is_used(book):
 def test_what_he_says_on_the_volume_page_fills_the_question_on_the_table(book):
     volume_id = volume_plan.create(book.svc, book.nid, {"premise": "他要过江"})["id"]
     book.teller = Reader()
+    assert "卷纲：这一卷写到什么算完？" in book.material(f"volume:{volume_id}")  # 问他的那件写在材料里
     brief = book.said(f"volume:{volume_id}", "他站在对岸")
     assert brief.startswith("## 这一轮要做的事") and "他站在对岸" in brief
     with novels.session(book.root, book.nid) as s:

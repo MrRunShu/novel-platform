@@ -28,7 +28,6 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
     seen = material.text("settings", "roster", "previous", "story", "thought", "idea")
     before = bundle.previous(*desk.at, chapter_id)
     earlier = chapterstore.read_card_chapters(*desk.at, before_id=chapter_id)
-    end_state = next((x["text"] for x in material.sections("end_state")), "")
 
     def look(bodies: dict[str, str]) -> list[dict]:
         body = bodies[chapter_id]
@@ -38,7 +37,7 @@ def polish_chapter(desk: Desk, chapter_id: str) -> list[str]:
             body,
             previous=before,
             earlier=[x["summary"] for x in earlier if x["summary"]],
-            end_state=end_state,
+            end_state=material.end_state,
             seen=seen,
         )
 
@@ -142,7 +141,8 @@ def _apply(desk: Desk, chapter_id: str, edits: list[dict]) -> list[dict]:
     """写进正文，返回真的写进去的几处。模型想的这段时间里作者可能手改过：他动过的段落以他的为准。"""
     chapter = chapterstore.read_chapter(desk.root, desk.novel_id, chapter_id)
     now, who = paragraphs.split(chapter["body"]), paragraphs.written_by(desk.root, desk.novel_id, chapter)
-    edits = [x for x in edits if x["index"] < len(now) and now[x["index"]] == x["before"] and who[x["index"]] == "ai"]
+    found = [{**x, "index": paragraphs.locate(now, x["index"], x["before"])} for x in edits]
+    edits = [x for x in found if x["index"] is not None and who[x["index"]] == "ai"]
     if edits:
         body = paragraphs.swap(chapter["body"], edits)
         chapterstore.finish_chapter(*desk.at, chapter_id, chapter["title"], body)

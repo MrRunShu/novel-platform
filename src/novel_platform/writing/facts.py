@@ -19,7 +19,8 @@ class Facts:
     def __init__(self, root: Path, novel_id: str, card_id: str, chapter_id: str, body: str) -> None:
         with novels.session(root, novel_id) as s:
             self.route = route.read(s, card_id)
-            view = setting_view.read(s, setting_view.CHECK, timeline.before_chapter(chapter_id))
+            withheld = self.route.withheld(chapter_id)
+            view = setting_view.read(s, setting_view.CHECK, timeline.before_chapter(chapter_id), hide=withheld)
         self.chapter = next(x for x in self.route.chapters if x["id"] == chapter_id)
         self.steps = [self.route.step(x) for x in self.chapter["step_ids"]]
         people = cardstore.read_card(root, novel_id, card_id)["people"]
@@ -37,7 +38,7 @@ class Facts:
         }
         secrets = [e["ref"] for e in view.entries if e["kind_id"] == kinds.SECRET]
         self.secrets = view.text(secrets)
-        self.withheld = [self.route.name(ref) for ref in self.route.withheld(chapter_id)]
+        self.withheld = [self.route.name(ref) for ref in withheld]
         kept = [things[ref]["secret"] for ref in told if things[ref].get("secret")]
         self.hidden = [self.secrets, *kept, *self.withheld]  # 写和改不该知道的文字
 
