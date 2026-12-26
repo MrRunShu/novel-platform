@@ -1,7 +1,9 @@
 import { computed, onBeforeUnmount, shallowReactive, watch } from "vue";
 import { reasonOf } from "../ui/useTask.js";
 
-// 从后端读来的一样东西：data（还没到是 null）、error（读取失败的原因；读到过的话 data 还留着）、users（几个组件正在用）。
+const GONE = 404;
+
+// 从后端读来的一样东西：data（还没到是 null）、error（读取失败的原因；读到过的话 data 还留着，除非那样东西已经没了）、users（几个组件正在用）。
 // load() 重新读，读完才算完。几次读同时在路上时只认最后发出的那次，晚到的旧结果不会盖住新的。
 export function resource(read) {
   let latest = null;
@@ -9,7 +11,7 @@ export function resource(read) {
 
   function load() {
     const mine = (async () => {
-      const got = await read().then((data) => ({ data, error: "" }), (e) => ({ error: reasonOf(e) }));
+      const got = await read().then((data) => ({ data, error: "" }), (e) => ({ error: reasonOf(e), ...(e.status === GONE && { data: null }) }));
       if (latest !== mine) return latest;
       Object.assign(it, got);
     })();

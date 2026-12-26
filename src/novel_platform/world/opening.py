@@ -41,9 +41,10 @@ class Opening:
         self.root, self.jobs, self.model_for = root, jobs, model_for
 
     def look(self, novel_id: str) -> dict:
-        """现在到哪了 {fresh, step, question, job, report, hand_over}。
+        """现在到哪了 {fresh, step, question, about, job, report, hand_over}。
         fresh：没开始，书里也还没有设定。step：没开始是 None；全走完是空串，这时出「写第一张故事卡？」和 report 里的交代。
         question：正等着作者的表单，形状同 asking.look（刚说完话、刚答完时带着 heard）；没有是 None。
+        about：答这一问该去看哪里（引用，见 steps.about），没有可看的是空串。
         job：最近一次后台的活（jobs 的一行）；没在问、它又不在跑，就是停了或出错了，用 resume 接着。
         hand_over：他连着两格都说随便，该问一句「后面都交给 AI 吗？」；只在那一次的返回里是真的。"""
         with novels.session(self.root, novel_id) as s:
@@ -56,10 +57,22 @@ class Opening:
             "fresh": fresh,
             "step": steps.next_step(done) if started else None,
             "question": waiting and waiting["form"],
+            "about": steps.about(done, waiting["key"], waiting["form"]["question"]) if waiting else "",
             "job": rows[-1] if rows else None,
             "report": {**steps.report(done), "style": style},
             "hand_over": False,
         }
+
+    def template(self, novel_id: str) -> dict | None:
+        """这本书照哪份模板建 {id, name, why 软件替他选的理由, laid 设定写进书里没有}；没用模板是 None。"""
+        with novels.session(self.root, novel_id) as s:
+            main, base = novels.get_book(s, novel_id).world_template, opening_steps.read(s).get(BASE, {})
+        kind, _, picked = base.get("choice", "").partition(":")
+        template_id = picked if kind == "t" else main
+        name = next((t.name for t in library.templates(self.root) if t.id == template_id), "") if template_id else ""
+        return (
+            {"id": template_id, "name": name, "why": base.get("why", ""), "laid": template_id == main} if name else None
+        )
 
     # ---- 作者做的 ----
 
@@ -99,20 +112,20 @@ class Opening:
         self._go(novel_id)
         return {**self.look(novel_id), "question": {**heard, "confirmed": confirmed}, "hand_over": hand_over}
 
-    def changed_mind(self, novel_id: str, text: str, *, last_reply: str = "") -> list[dict]:
+    def changed_mind(self, novel_id: str, text: str, *, last_reply: str = "") -> dict | None:
         """没有问题在等他的时候（活正在干、停着、出错了）他说了一句。听出他要改以前答过的，就停下手里那件、照新的重做；
-        返回改了哪几格，形状同 said 的 heard.revised。没听出来是空的，什么都不动。"""
+        他顺带说的不要什么、想要什么也记下。返回形状同 said 的 heard。开书都走完了是 None，什么都不看。"""
         done, waiting = self._read(novel_id)
         if not steps.next_step(done):
-            return []
+            return None
         with novels.session(self.root, novel_id) as s:
             answered = _answered(s, but=waiting["key"] if waiting else "")
         model = self.model_for(novel_id, Task.CHAT)
-        revised = asking.changed_mind(self.root, novel_id, answered, flat(text), model, last_reply=last_reply)
-        if revised:
-            self._revise_all(novel_id, revised)
+        heard = asking.changed_mind(self.root, novel_id, answered, flat(text), model, last_reply=last_reply)
+        if heard["revised"]:
+            self._revise_all(novel_id, heard["revised"])
             self.resume(novel_id)
-        return revised
+        return heard
 
     def answer(self, novel_id: str, ask_id: str, **reply) -> dict:
         """作者在问题卡上答。reply 是 option、text、leave 里的一样，见 asking.answer。"""

@@ -20,7 +20,7 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from novel_platform.errors import InvalidInput, NovelPlatformError
+from novel_platform.errors import AgentOutputError, InvalidInput, NovelPlatformError
 from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 MODES = ("new", "continue", "rewrite")
 KIND = "write"  # 这种活在 jobs 表里的名字
+UPDATE = "update"  # 只补写完以后的更新，detail 有 result（同 done 的一项）
 FINISH = "finish"  # 正文已经落笔、只做剩下的：只由 resume_writing 排进来，不是作者能点的
 _VERBS = {"new": "写", "continue": "续写", "rewrite": "重写", FINISH: "检查"}
 _SCOPES = {polish.STAGE: "写完的阶段", polish.CARD: "整张卡"}
@@ -139,8 +140,9 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
             raise
         except Exception as exc:
             _log.warning("写完后的检查或更新失败", exc_info=True)
-            # 别的异常的文字可能带内部细节，不给作者看
-            error = str(exc) if isinstance(exc, NovelPlatformError) and str(exc) else _UNKNOWN_ERROR
+            # 不合格的回复，原因是说给模型听的；别的异常的文字可能带内部细节：都不给作者看
+            known = isinstance(exc, NovelPlatformError) and not isinstance(exc, AgentOutputError)
+            error = str(exc) if known and str(exc) else _UNKNOWN_ERROR
             _note_error(desk, chapter_id, error)
         chapter = chapterstore.read_card_chapter(*desk.at, chapter_id)
     return {
@@ -154,6 +156,22 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
         "error": error,
         "notes": notes,
     }
+
+
+def start_update(service: "Service", novel_id: str, card_id: str, chapter_id: str) -> dict:
+    """在后台补齐一章落笔之后没做完的，正文不重写，返回这件活。又失败了不算活出错：原因照样记在章上，待处理里还摆着。"""
+    chapter = chapterstore.read_card_chapter(service.root, novel_id, card_id, chapter_id)
+    if chapter["status"] != chapterstore.DONE or not chapter["update_error"]:
+        raise InvalidInput("这一章没有失败的更新可以重试")
+    position = _shown(service.root, novel_id, chapter)
+    call = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
+
+    def work(job: Job) -> None:
+        with same_change(service.root, novel_id, chapter_id):
+            job.progress(result=after_landing(Desk(job, service, card_id, call), chapter_id))
+
+    detail = {"chapter_id": chapter_id, "position": position, "result": None}
+    return service.jobs.start(novel_id, card_id, UPDATE, f"更新第 {position} 章的记录", work, detail)
 
 
 def _note_error(desk: Desk, chapter_id: str, error: str) -> None:

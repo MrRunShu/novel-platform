@@ -408,7 +408,7 @@ def test_message_during_a_push_is_marked_as_queued(show):
     _, area = show("pushing")
     area.locator(".ch-ta").fill("队友要有毛病")
     area.locator(".ch-ta").press("Enter")
-    assert area.locator(".ch-u-sub").inner_text() == "推完这一步就看"
+    area.locator(".ch-u-sub").get_by_text("推完这一步就看", exact=True).wait_for()
     # 进度行一直在最后
     assert area.locator(".ch-row").last.locator(".ch-pg").count() == 1
 
@@ -496,7 +496,7 @@ def test_switch_rename_and_remove_a_conversation(show):
     row.hover()
     row.get_by_label("删除").click()
     asked = g.page.locator("dialog[open]")
-    assert "已写入书中的内容" in asked.inner_text() and "可以撤销" in asked.inner_text()
+    assert "已写入书中的内容" in asked.inner_text() and "无法恢复" in asked.inner_text()
     asked.get_by_role("button", name="取消").click()
     assert pop.locator(".ch-ses__row").count() == 4
     row.hover()

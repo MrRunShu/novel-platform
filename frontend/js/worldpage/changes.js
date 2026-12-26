@@ -47,12 +47,12 @@ export function tracksOf(book, ref) {
     const tile = tileOf(book, item, PERSON.tile);
     if (item.column === "resource") return { label: tile.name, current: tile.value == null ? statusLabel(item.status) : `${tile.value} ${tile.unit}`.trim() };
     const current = tile.value == null ? tile.name : `${tile.name} ${tile.value} ${tile.unit}`.trim();
-    return { label: item.ref ? tile.head : `${CHANGE.texts.ability} · ${tile.name}`, current };
+    return { label: item.called || !item.ref ? `${CHANGE.texts.ability} · ${item.called || tile.name}` : tile.head, current };
   };
   return [
     ...person.items.map((item) =>
       item.column === "state"
-        ? { key: "item:" + item.id, label: `${CHANGE.texts.state} · ${item.name}`, current: item.name, kind: "state", good: item.good }
+        ? { key: "item:" + item.id, label: `${CHANGE.texts.state} · ${item.called || item.name}`, current: item.name, kind: "state", good: item.good }
         : { key: "item:" + item.id, ...words(item), kind: item.value != null ? "number" : item.column === "resource" ? "status" : "text", value: item.value, status: item.status || null },
     ),
     ...person.relations.map((r) => ({ key: "relation:" + r.id, label: RELATION.with(book.nameOf(refOf("person", r.to), r.to_name)), current: r.now, kind: "relation", relation: r })),

@@ -195,7 +195,7 @@ export default {
         <div class="vp-foot"><span class="ui-kick">{{ COMMON.nextStep }}</span><span class="vp-nexttext" :title="next.text + next.sub">{{ next.text }}<span>{{ next.sub }}</span></span>
           <button v-if="next.second" type="button" class="ui-b2" @click="add">{{ next.second }}</button><button type="button" class="ui-b1" @click="next.go()">{{ next.action }}</button></div>
         <VolumeCells v-if="unfolded" :volume="volume" :save="saveCell" @close="unfolded = false" />
-        <ConfirmDialog v-if="demoting" :title="DEMOTE.title(volume.name || volume.label)" :gone="DEMOTE.gone" :kept="DEMOTE.kept" :action="VOLUME.demote" :work="actions.demote" @done="demoting = false" @cancel="demoting = false" />
+        <ConfirmDialog v-if="demoting" :title="DEMOTE.title(volume.name || volume.label)" :gone="DEMOTE.gone" :kept="DEMOTE.kept" :note="DEMOTE.note" :action="VOLUME.demote" :work="actions.demote" @done="demoting = false" @cancel="demoting = false" />
       </template>
     </div>`,
 };

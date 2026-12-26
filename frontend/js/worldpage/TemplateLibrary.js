@@ -17,6 +17,7 @@ export default {
     const { book, busyRef } = useWorld();
     const top = ref(null);
     const main = computed(() => book.value.world.blueprint.main);
+    const chosen = computed(() => book.value.world.blueprint.chosen);
     const settled = computed(() => hasWorld(book.value.world)); // 换一份要先说清换掉什么
     const locked = computed(() => book.value.world.has_written);
     const folded = computed(() => !!main.value && !props.open);
@@ -24,10 +25,11 @@ export default {
     const words = computed(() => {
       if (locked.value) return { hint: BLUEPRINT.libraryLocked, unfold: BLUEPRINT.lookOthers, guide: BLUEPRINT.library };
       if (main.value) return { hint: BLUEPRINT.librarySwap, unfold: BLUEPRINT.swapOther, guide: BLUEPRINT.swapTitle };
-      return settled.value ? { hint: BLUEPRINT.librarySwap, unfold: "", guide: BLUEPRINT.scratch } : { hint: BLUEPRINT.libraryHint, unfold: "", guide: BLUEPRINT.none };
+      return settled.value ? { hint: BLUEPRINT.librarySwap, unfold: "", guide: BLUEPRINT.scratch } : { hint: BLUEPRINT.libraryHint, unfold: "", guide: chosen.value ? BLUEPRINT.chosen(chosen.value.name) : BLUEPRINT.none };
     });
     function badgeOf(t) {
       if (t.id === main.value) return { text: BLUEPRINT.current, look: "wt-now" };
+      if (t.id === chosen.value?.id) return { text: BLUEPRINT.chosenBadge, look: "wt-now" };
       if (t.id === props.seen) return { text: BLUEPRINT.seen, look: "wt-seen" };
       const own = t.groups.find((g) => g.id === OWN);
       return own ? { text: own.name, look: "" } : null;

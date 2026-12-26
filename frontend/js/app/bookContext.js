@@ -20,6 +20,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
   const views = new Map();
   const cardView = (id) => views.get(id) || views.set(id, shallowRef(emptyCard())).get(id);
   const lineView = shallowRef({ view: emptyLines(), flashId: "", query: "" });
+  let seeks = 0;
   const wish = shallowRef(null);
   const seek = shallowRef(null);
   const at = (path = "") => router.push(`/n/${book.id}${path}`);
@@ -58,7 +59,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     card: (id, more) => toCard(id, more?.fresh && book.card(id).data ? whole(id) : {}),
     volume: (id) => at(`/volume/${id}`),
     stage: (id, _, ref) => onCard(ref, { stageId: id, route: "off" }),
-    step: (id, _, ref) => onCard(ref, { stepId: id, route: "open" }),
+    step: (id, _, ref) => onCard(ref, { stepId: id, route: "open", seek: ++seeks }), // 图也许已经被他拖到别处：每次都挪回来、闪几下
     async chapter(id) {
       const { card_id: cardId, status } = await book.get(`/chapters/${id}`);
       return toCard(cardId, { chapterId: id, tab: status === "planned" ? "outline" : "text" });

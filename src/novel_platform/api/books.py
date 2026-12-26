@@ -403,9 +403,9 @@ def chapter_proposals(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
 
 @router.post(_CARDS + "/{card_id}/chapters/{chapter_id}/update/retry")
 def retry_chapter_update(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
-    """写完后更新失败的章再试一次（作者点了才做，不自动重试）。返回 {proposed: {settings, lines}, error}；
-    这一章没有失败的更新、卡正在写章、这一章正在更新都是 400。"""
-    return svc.retry_chapter_update(novel_id, card_id, chapter_id)
+    """写完后更新失败的章再试一次（作者点了才做，不自动重试），返回 {job}；又失败了，原因还记在章上。
+    这一章没有失败的更新是 400，卡正在写章、这一章正在更新是 409。"""
+    return {"job": svc.retry_chapter_update(novel_id, card_id, chapter_id)}
 
 
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/bundle")

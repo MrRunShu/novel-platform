@@ -140,7 +140,7 @@ def test_only_a_promoted_volume_can_be_demoted_and_it_says_what_the_author_loses
     _do(tmp_path, nid, volumes.write_cells, made, {"ending": "作者的"}, "user")
     _do(tmp_path, nid, volumes.set_debts, made, [{"text": "报仇", "plan": "pay"}], "user")
     volumestore.set_volume_name(tmp_path, nid, made, "过江")
-    with pytest.raises(InvalidInput, match="这一卷的卷名、完结条件、读者盼着的事，"):
+    with pytest.raises(InvalidInput, match="这一卷的卷名、完结条件、读者盼着的事。"):
         shelf.demote(tmp_path, nid, made)
     assert shelf.demote(tmp_path, nid, made, confirm=True) == card
     assert [x["id"] for x in _do(tmp_path, nid, route.read, card).stages] == [stage] and inside

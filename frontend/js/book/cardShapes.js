@@ -11,6 +11,7 @@ const RUNS = ["running", "waiting"];
 const PHASE = {
   push: { thinking: "event", event: "event", result: "result", review: "review", checking: "checking", naming: "naming", writing: "recap" },
   write: { preparing: "thinking", thinking: "thinking", writing: "writing", checking: "checking", revising: "revising", updating: "updating" },
+  update: { checking: "checking", revising: "revising", updating: "updating" },
   rework: { revising: "revising", checking: "checking" },
 };
 const KINDS = { rework: "notes" };
@@ -19,7 +20,7 @@ const KINDS = { rework: "notes" };
 export function toRun(job, chapters = []) {
   if (!job || !RUNS.includes(job.state)) return null;
   const { detail, kind, id, state, step } = job;
-  const run = { id, kind: KINDS[kind] || kind, state, step, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.notes?.length || 1, of: detail.of };
+  const run = { id, kind: KINDS[kind] || kind, state, step, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.position || detail.notes?.length || 1, of: detail.of };
   if (kind !== "write") return run;
   const many = detail.todo.length > 1 || detail.rest;
   const [now] = detail.todo;
@@ -115,6 +116,7 @@ export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
       canPromote: !card.volume_id && !card.pending && !run && steps.length > 0,
       phase: phaseOf({ run, steps, chapters, waiting: route.issues.some((x) => !x.weak) }),
       origin: push.aims.opening,
+      halfway: !!push.run?.unfinished,
     },
   };
 }

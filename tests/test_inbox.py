@@ -367,7 +367,9 @@ def test_a_flaw_in_the_text_is_fixed_by_rewriting_that_paragraph_only_and_he_see
     assert others["type"] == "batch" and len(others["groups"][0]["items"]) == 1
     book.act(others, "no")
     assert changes.undo(book.root, book.nid, change_id)["done"]
-    assert _body(book, card) == BODY and book.only("issue")["id"] == flaw["id"]
+    assert _body(book, card) == BODY and book.only("rework")["id"] == revised["id"]  # 改好的又等他定
+    book.act(book.only("rework"), "no")
+    assert book.only("issue")["id"] == flaw["id"]
 
 
 def test_refusing_the_rewrite_leaves_the_text_and_the_flaw(book):
@@ -401,6 +403,12 @@ def test_what_no_longer_fits_the_text_goes_away_by_itself(book):
     assert book.only("others")
     changes.undo(book.root, book.nid, change_id)
     assert [x for x in book.inbox(card) if x["id"].startswith("others:")] == []
+    again = book.only("rework")  # 撤了采用，改好的那几段又等他定，不用重新花钱改
+    assert again["diff"][0]["before"] == "灯灭了。"
+    declined = book.act(again, "no")["change_id"]
+    assert book.inbox(card) == []
+    changes.undo(book.root, book.nid, declined)
+    assert book.only("rework")["id"] == again["id"]
 
 
 def test_a_rewrite_he_has_not_answered_survives_the_next_job_on_the_same_card(book):
@@ -426,7 +434,7 @@ def test_a_rewrite_he_has_not_answered_survives_the_next_job_on_the_same_card(bo
     book.act(first, "yes")
     assert "（改过）灯灭了。" in _body(book, card) and "\n\n他没有动。" in _body(book, card)
     with book.session() as s:
-        assert [x["id"] for x in reworks.waiting(s)] == [first["id"].partition(":")[2]]  # 只剩别处对不上的
+        assert [bool(x["result"]["edits"]) for x in reworks.waiting(s)] == [False]  # 只剩别处对不上的
     book.act(book.only("others"), "no")
     with book.session() as s:
         assert reworks.waiting(s) == []

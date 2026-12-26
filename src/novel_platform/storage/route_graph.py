@@ -140,10 +140,10 @@ class Route:
         previous = self.steps[step["n"] - 2] if step["n"] > 1 else None
         return outcome(previous), {x["ref"]: self._state(x, step, held) for x in step["leans"]}
 
-    def without(self, first_id: str, last_id: str) -> "Route":
-        """拿掉这一段以后的图，不碰库。动手之前先看会连累谁：route.without(4, 8).affected()。"""
+    def without(self, first_id: str, last_id: str, *, still: list[dict] = ()) -> "Route":
+        """拿掉这一段以后的图，不碰库；still 是那里还留着的步。动手之前先看会连累谁：route.without(4, 8).affected()。"""
         first, last = span([x["id"] for x in self.steps], first_id, last_id)
-        kept = [{**x, "n": n} for n, x in enumerate(self.steps[:first] + self.steps[last + 1 :], 1)]
+        kept = [{**x, "n": n} for n, x in enumerate([*self.steps[:first], *still, *self.steps[last + 1 :]], 1)]
         return replace(self, steps=kept)
 
     def needs(self, chapter_id: str) -> list[str]:
@@ -383,7 +383,13 @@ def _start(s: Session, order: Timeline, card_id: str) -> dict[str, list[dict]]:
             out[hold_ref(who, column, to or name)] = [{**thing, **now, "good": item["good"], "ended": False}]
     for change in _unwritten(s, order.approved_before(card_id)):
         out.setdefault(change["ref"], []).append({**change, "n": 0})
-    return out
+    return {ref: _countable(changes) for ref, changes in out.items()}
+
+
+def _countable(changes: list[dict]) -> list[dict]:
+    """减到了负数，说明前面有几笔正文没写到、没算进来：还剩多少就是不知道，不写成负数。"""
+    left = (_standing(changes) or {}).get("amount") or 0
+    return changes if left >= 0 else [{**x, "delta": None} for x in changes]
 
 
 def _unwritten(s: Session, card_ids: list[str]) -> list[dict]:

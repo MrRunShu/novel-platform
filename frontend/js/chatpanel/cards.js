@@ -97,7 +97,7 @@ const ConfirmCard = {
 };
 
 // 开推的小卡：起点、推到哪、节奏（只第一次）、中途。缺一样就不能开始，旁边写缺什么。
-// card.fill 是「交给 AI」来的：先由 AI 想好空着的几格填上，他改过再开始；他已经打了字的不盖
+// card.fill 是请 AI 想好空着的几格：一摆出来就先填上，他改过再开始；他已经打了字的不盖
 const PushCard = {
   components: { Foot, Lines, Reason, Segmented },
   directives: { autoGrow },

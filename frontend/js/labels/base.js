@@ -117,6 +117,7 @@ const JOBS = {
   write: (j) => COMMON.chapter(j.n),
   write_many: (j) => `第 ${j.n} 章（共 ${j.of} 章）`,
   rewrite: (j) => `重写第 ${j.n} 章`,
+  update: (j) => `补记第 ${j.n} 章的变化`,
   notes: (j) => `正在按 ${j.n} 条意见修改`,
   volume: () => "正在生成卷纲",
   blend: () => "正在出融合方案",
@@ -182,11 +183,11 @@ export const CREATE = {
   whereVolume: (name) => `放在「${name}」这一卷的最后`,
 };
 
-// 删书、卷、故事卡、章是真的删掉，写 final；别的删除、合并、撤销升级都能撤，写 undo
+// 删书、卷、故事卡、章是真的删掉，写 final；别的删除、合并做完时底下会出来一个「撤销」（停多久见 app/notice.js），写 undo
 export const REMOVE = {
   gone: "将同时删除",
   kept: "不受影响",
-  undo: "可以撤销。",
+  undo: "做完以后 8 秒内可以撤销。",
   final: "删除后无法恢复。",
   action: { card: "删除故事卡", volume: "删除这一卷", chapter: "删除这一章", book: "删除小说" },
 };

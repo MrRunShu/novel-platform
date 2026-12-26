@@ -134,7 +134,15 @@ def _preview(t: library.Template) -> dict:
         "people": [],
         "systems": [world_shapes.system(x) for x in library.numbered(t.systems)],
         "proposals": [],
-        "blueprint": {"main": t.id, "name": t.name, "one": t.one, "mix": {}, "blend": None, "clashes": []},
+        "blueprint": {
+            "main": t.id,
+            "name": t.name,
+            "one": t.one,
+            "chosen": None,
+            "mix": {},
+            "blend": None,
+            "clashes": [],
+        },
         "requirements": {side: [] for side in _SIDES},
     }
 
@@ -149,6 +157,8 @@ def read_blueprint(svc: Service, novel_id: str) -> tuple[dict, dict, dict[str, s
         main, mixed = novels.get_book(s, novel_id).world_template, build.mixed(s, novel_id)
         wishes = {side: list(map(shapes.requirement, author_notes.alive(s, kind))) for side, kind in _SIDES.items()}
     shown = shapes.blueprint(now, main, mixed, library.templates(svc.root))
+    used = svc.opening.template(novel_id)
+    shown["chosen"] = {k: used[k] for k in ("id", "name")} if used and not used["laid"] else None  # 选好了，还没写进书
     return shown, wishes, shapes.clash_of(now["clashes"])
 
 

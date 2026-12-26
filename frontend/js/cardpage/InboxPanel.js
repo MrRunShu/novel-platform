@@ -58,7 +58,7 @@ export default {
     return { count, tabs, shown, emptyText, COMMON, INBOX };
   },
   template: `
-    <section class="ui-card cp-pan cp-inbox" :aria-label="INBOX.title">
+    <section class="ui-card cp-pan cp-inbox" data-land="inbox" :aria-label="INBOX.title">
       <div class="cp-pan__head cp-inbox__head">
         <span class="ui-kick">{{ INBOX.title }}</span><span v-if="count" class="ui-pm">{{ INBOX.count(count) }}</span>
         <span class="ui-sp"></span>

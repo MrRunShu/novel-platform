@@ -164,17 +164,10 @@ def background(s: Session, novel_id: str) -> str:
 
 def author_words(s: Session, *, labelled: bool = True) -> list[str]:
     """作者说过、还算数的话。他改了主意，被换掉的那几句从第一句话里也去掉。"""
-    notes = {kind: author_notes.alive(s, kind) for kind in (author_notes.FIRST, *_LATER)}
-    dropped = [n.words for n in notes[author_notes.KEEP] if n.origin == "replaced"]
-    first = [n.words for n in notes[author_notes.FIRST]]
-    for old in dropped:
+    first = [n.words for n in author_notes.alive(s, author_notes.FIRST)]
+    for old in author_notes.replaced(s):
         first = [x.replace(old, "") for x in first]
-    later = [
-        (author_notes.LABELS[kind], n.words)
-        for kind in _LATER
-        for n in notes[kind]
-        if n.origin in ("said", "unsorted") and not any(n.words in x for x in first)
-    ]
+    later = [(label, x) for label, x in author_notes.told(s, *_LATER) if not any(x in y for y in first)]
     said = [*(("开书时说", x) for x in first if x.strip(" ，。,.")), *later]
     return [f"{label}：{words}" if labelled else words for label, words in said]
 

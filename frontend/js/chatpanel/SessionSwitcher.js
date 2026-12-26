@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { latestOnly } from "../latest.js";
 import { ConfirmDialog, dropDrafts, EditInPlace, Glyph, SearchBox, StateBlock, reasonOf, useDismiss } from "../ui/index.js";
-import { COMMON } from "../labels/base.js";
+import { COMMON, REMOVE } from "../labels/base.js";
 import { SESSIONS, snippet, sessionSub } from "./labels.js";
 
 const SEARCH_WAIT = 250; // 停手这么久才搜
@@ -78,7 +78,7 @@ export default {
       if (!title) return Promise.resolve(); // 清空等于没改
       return props.actions.renameSession(id, title);
     };
-    return { root, open, removing, error, query, hits, current, searching, rows, toggle, go, add, rename, dropWords, byId, NAME_MAX, BIN, COMMON, SESSIONS };
+    return { root, open, removing, error, query, hits, current, searching, rows, toggle, go, add, rename, dropWords, byId, NAME_MAX, BIN, COMMON, REMOVE, SESSIONS };
   },
   template: `
     <div ref="root" class="ch-ses">
@@ -102,7 +102,7 @@ export default {
           <div v-else-if="!rows.length && !error" class="ch-ses__none">{{ searching ? COMMON.noMatch : SESSIONS.none }}</div>
         </div>
       </div>
-      <ConfirmDialog v-if="removing" :title="SESSIONS.removeTitle(removing.name)" :gone="SESSIONS.removeGone" :kept="SESSIONS.removeKept" :action="COMMON.remove"
+      <ConfirmDialog v-if="removing" :title="SESSIONS.removeTitle(removing.name)" :gone="SESSIONS.removeGone" :kept="SESSIONS.removeKept" :note="REMOVE.final" :action="COMMON.remove"
                      :work="() => actions.removeSession(removing.id)" @done="dropWords" @cancel="removing = null" />
     </div>`,
 };

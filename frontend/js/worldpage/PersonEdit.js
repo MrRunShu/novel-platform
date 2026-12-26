@@ -1,6 +1,6 @@
 import { computed } from "vue";
 import { FormActs, ResultMark, refId, refOf } from "../ui/index.js";
-import { itemsIn, statusLabel, tileOf } from "./book.js";
+import { itemText, itemsIn, statusLabel, tileOf } from "./book.js";
 import { isEnter, useWorld } from "./context.js";
 import GoodPick from "./GoodPick.js";
 import { LATER, PAGE, PEDIT, PERSON, SHEET, STATUSES, TIERS } from "./labels.js";
@@ -12,7 +12,7 @@ let keys = 0;
 
 export function personForm(p) {
   const copy = (column) =>
-    itemsIn(p, column).map((x) => ({ key: ++keys, id: x.id, column, name: x.name, ref: x.ref, value: x.value ?? null, unit: x.unit || "", good: x.good ?? null, status: x.status || null }));
+    itemsIn(p, column).map((x) => ({ key: ++keys, id: x.id, column, name: x.name, called: x.called, ref: x.ref, value: x.value ?? null, unit: x.unit || "", good: x.good ?? null, status: x.status || null }));
   return {
     name: p.name, tier: p.tier, one: p.one, way: p.way || "", later: p.later || "",
     main: p.main_affiliation || "", others: [...p.other_affiliations], tags: [...p.tags], tag: "",
@@ -81,7 +81,7 @@ export default {
       );
       if (ok) flash(self, name);
     }
-    return { form, column, tile, missing, duplicate, nameOf, drop, cycle, addWritten, pick, setMain, dropMain, save, statusLabel, isEnter, LATER, PAGE, PEDIT, PERSON, SHEET, TIERS };
+    return { form, column, tile, itemText, missing, duplicate, nameOf, drop, cycle, addWritten, pick, setMain, dropMain, save, statusLabel, isEnter, LATER, PAGE, PEDIT, PERSON, SHEET, TIERS };
   },
   template: `
     <div class="wp-pe" data-scroll>
@@ -118,18 +118,18 @@ export default {
         <div class="wp-el"><span class="wp-l">{{ PERSON.abilities }}<span>{{ PEDIT.abilitiesHint }}</span></span>
           <div class="wp-caps wp-grid2">
             <span v-for="x in column('ability').filter((a) => a.ref)" :key="x.key" class="wp-cap">
-              <span class="wp-ref wp-big wp-still" :title="tile(x).head + ' ' + tile(x).name"><span class="wp-c1">{{ tile(x).head }}</span><span class="wp-c2">{{ tile(x).name }}</span></span>
+              <span class="wp-ref wp-big wp-still" :title="tile(x).head + ' ' + tile(x).name"><span class="wp-c1">{{ tile(x).head }}</span><span class="wp-c2">{{ tile(x).called && tile(x).called + '：' }}{{ tile(x).name }}</span></span>
               <NumberBox v-if="x.value !== null" v-model="x.value" :unit="tile(x).unit" />
               <button type="button" class="wp-x" :title="PEDIT.drop" :aria-label="PEDIT.drop" @click="drop(x)">×</button></span>
             <button type="button" class="wp-plus" @click="pick('ability', $event)">{{ PEDIT.pickAbility }}</button></div>
           <div class="wp-chips">
-            <span v-for="x in column('ability').filter((a) => !a.ref)" :key="x.key" class="wp-chip wp-round wp-abil"><span class="wp-tt">{{ x.name }}</span>
+            <span v-for="x in column('ability').filter((a) => !a.ref)" :key="x.key" class="wp-chip wp-round wp-abil"><span class="wp-tt">{{ itemText(x) }}</span>
               <button type="button" class="wp-x" :title="PEDIT.drop" :aria-label="PEDIT.drop" @click="drop(x)">×</button></span>
             <span class="wp-addin"><input v-model="form.ability" type="text" class="ui-in ui-in--s" :placeholder="PEDIT.abilityPlaceholder" :aria-label="PEDIT.abilityPlaceholder" maxlength="40" @keydown="isEnter($event) && addWritten('ability')">
               <button type="button" class="wp-plus" @click="addWritten('ability')">{{ PAGE.add }}</button></span></div></div>
         <div class="wp-el"><span class="wp-l">{{ PERSON.states }}<span>{{ PEDIT.statesHint }}</span></span><div class="wp-chips">
           <span v-for="x in column('state')" :key="x.key" class="wp-chip wp-round" :class="x.good ? 'wp-good' : 'wp-bad'">
-            <button type="button" class="wp-tt" :title="PEDIT.flipTip" @click="x.good = !x.good"><ResultMark :kind="x.good ? 'up' : 'down'" /> {{ x.name }}</button>
+            <button type="button" class="wp-tt" :title="PEDIT.flipTip" @click="x.good = !x.good"><ResultMark :kind="x.good ? 'up' : 'down'" /> {{ itemText(x) }}</button>
             <button type="button" class="wp-x" :title="PEDIT.drop" :aria-label="PEDIT.drop" @click="drop(x)">×</button></span>
           <span class="wp-addin"><input v-model="form.state" type="text" class="ui-in ui-in--s" :placeholder="PEDIT.statePlaceholder" :aria-label="PEDIT.statePlaceholder" maxlength="40" @keydown="isEnter($event) && addWritten('state')">
             <GoodPick v-model="form.stateGood" /><button type="button" class="wp-plus" @click="addWritten('state')">{{ PAGE.add }}</button></span></div></div>

@@ -558,8 +558,8 @@ def test_stopping_during_the_update_leaves_the_chapter_written_undoable_and_mark
     assert lines.read_line(svc.root, nid, line["id"])["steps"] == []  # 更新的结果回来得晚，没人收
     record = changes.read_changes(svc.root, nid)[0]  # 最新一条是写章
     assert record["change_id"] == events.detail["change_id"]
-    got = _retry(svc, nid, chapter)  # 补做：查过了，只做写后更新
-    assert got.json() == {"proposed": {"settings": 1, "lines": 1}, "error": ""}
+    got = builders.retry_update(svc, nid, CA, chapter)  # 补做：查过了，只做写后更新
+    assert got == {"proposed": {"settings": 1, "lines": 1}, "error": ""}
     assert _error_of(svc, nid, chapter) == "" and len(model.calls) == 3
     assert svc.undo_change(nid, record["change_id"])["done"]  # 撤掉写章，补做时提的也一起撤
     assert lines.read_line(svc.root, nid, line["id"])["steps"] == []
@@ -703,8 +703,7 @@ def test_the_error_text_is_the_platform_errors_own_words_and_anything_else_is_a_
 def test_retrying_success_clears_the_error_and_creates_the_pending_items(tmp_path):
     svc, model, nid, chapter, line, _ = _failed_chapter(tmp_path)
     model.refill(PROPOSAL)
-    got = _retry(svc, nid, chapter)
-    assert got.status_code == 200 and got.json() == {
+    assert builders.retry_update(svc, nid, CA, chapter) == {
         "proposed": {"settings": 1, "lines": 1},
         "error": "",
     }
@@ -715,8 +714,8 @@ def test_retrying_success_clears_the_error_and_creates_the_pending_items(tmp_pat
 def test_retrying_that_fails_again_keeps_the_error_and_is_not_an_http_error(tmp_path):
     svc, model, nid, chapter, _, _ = _failed_chapter(tmp_path)
     model.refill(BAD, BAD, BAD)
-    got = _retry(svc, nid, chapter)
-    assert got.status_code == 200 and got.json()["error"] != "" and _error_of(svc, nid, chapter) == got.json()["error"]
+    got = builders.retry_update(svc, nid, CA, chapter)
+    assert got["error"] != "" and _error_of(svc, nid, chapter) == got["error"]
 
 
 def test_retry_is_refused_for_unfinished_chapters_chapters_without_an_error_and_a_card_that_is_writing(tmp_path):
@@ -925,6 +924,26 @@ def test_a_planned_change_the_text_does_not_have_stays_a_plan(svc, nid, world):
     assert _shares(svc, nid) == (3, [])
     with novels.session(svc.root, nid) as s:
         assert route.read(s, CA).steps[0]["changes"]  # 路线图上的打算还在
+
+
+def test_a_number_the_text_never_mentions_is_pointed_out_once_the_step_is_written(svc, nid, world):
+    """得到、用掉多少，正文一句没提：提醒他一声；那一步还有章没写时先不说。"""
+    chapter = _chapter(svc, nid)
+    _sell(svc, nid, chapter)
+    for reply, listed in ((_written(None), 1), (_written(SOLD), 0)):
+        _propose(svc, nid, chapter, _reply(打算对照=reply))
+        found = [x for x in inbox.listing(svc, nid) if x["title"] == "第 4 章有数目没写到"]
+        assert len(found) == listed
+        if found:
+            assert "「股份」少了 1" in found[0]["body"] and found[0]["kind"] == "tip"
+            assert [x["key"] for x in found[0]["options"]] == ["ignore"]
+
+
+def test_a_number_that_may_still_come_in_the_next_chapter_is_not_pointed_out(svc, nid, world):
+    [first] = _done(svc, nid, BODY)
+    _sell(svc, nid, first, world[CA][0])
+    _propose(svc, nid, first, _reply(打算对照=_written(None)))
+    assert [x for x in inbox.listing(svc, nid) if "数目" in x["title"]] == []
 
 
 def test_a_change_of_a_step_told_over_two_chapters_counts_only_once(svc, nid, world):

@@ -11,15 +11,27 @@ def brief(turn: dict) -> str:
     """turn 是 said 的结果；另带 confirmed: True 就是他在确认卡上点了头。"""
     slots = {x["key"]: x for x in turn["slots"]}
     heard = turn["heard"]
-    lines = _catch(slots, heard, turn.get("confirmed", False))
-    lines += [f"他问了：「{w}」。先用一两句答他，不确定就说不确定。" for w in heard["asks"]]
-    lines += [f"他让你做：「{w}」。先把这件做好。" for w in heard["works"]]
+    lines = _catch(slots, heard, turn.get("confirmed", False)) or ["先接他刚说的话。"]
+    lines += _to_do(heard)
     lines += [
         f"「{slots[k]['title']}」由你先定成「{slots[k]['value']}」：告诉他这是 AI 写的，随时能改。"
         for k in heard["by_ai"]
     ]
     lines.append("这一轮不要问问题。" if heard["revised"] else _then(turn))
     return "## 这一轮要做的事（以最近一次为准）\n" + "\n".join(f"- {line}" for line in lines)
+
+
+def beside(heard: dict) -> list[str]:
+    """没有在问他时他说了一句（form.changed_mind 的返回）：这一轮要做的几条，没有是空的。"""
+    lines = _catch({}, heard, False) + _to_do(heard)
+    return [*lines, "这一轮不要问问题。"] if heard["revised"] else lines
+
+
+def _to_do(heard: dict) -> list[str]:
+    return [
+        *(f"他问了：「{w}」。先用一两句答他，不确定就说不确定。" for w in heard["asks"]),
+        *(f"他让你做：「{w}」。先把这件做好。" for w in heard["works"]),
+    ]
 
 
 def _catch(slots: dict, heard: dict, confirmed: bool) -> list[str]:
@@ -29,17 +41,17 @@ def _catch(slots: dict, heard: dict, confirmed: bool) -> list[str]:
     caught = [x["words"] or x["value"] for x in answers] + heard["halves"]
     caught += [n["words"] for n in said if n["kind"] != "no" and n["words"] not in caught]
     lines = ["他点头了，就按现在这样定。"] if confirmed else []
-    lines += [_cleared(title) for title in heard["returned"]] + changed(heard["revised"])
+    lines += [_cleared(title) for title in heard["returned"]] + _changed(heard["revised"])
     if refused:
         lines.append(f"他不满意、不想要的：{_quoted(refused)}。用一句话认下，不辩解，也不要把他的话再说一遍。")
     if caught:
         lines.append(f"先用一句话接住他说的：{_quoted(caught)}。")
     if refused or caught:
         lines.append("这些已经记下了，不用再存，也不用报给他听。")
-    return lines or ["先接他刚说的话。"]
+    return lines
 
 
-def changed(revised: list[dict]) -> list[str]:
+def _changed(revised: list[dict]) -> list[str]:
     """他改了以前答过的哪几格。"""
     return [
         f"他改了主意：「{x['title']}」换成「{x['value'] or x['words']}」。程序已经在照新的改，不用你动手。"

@@ -230,8 +230,8 @@ def test_what_the_author_says_meanwhile_reaches_the_next_step(tale):
     t.wait(job)
     assert "别让他受伤" not in t.teller.heard("deduce_think", 2)
     assert "推到第 2 步时说：别让他受伤" in t.teller.heard("deduce_think", 3)
-    with pytest.raises(InvalidInput, match="没有在推演"):
-        deduce.say(t.svc, t.nid, t.card, "再来")
+    with pytest.raises(InvalidInput, match="还没有推演过"):
+        deduce.say(t.svc, t.nid, builders.card(t.root, t.nid), "再来")
 
 
 def test_another_card_is_free_while_this_one_waits(tale):
@@ -273,7 +273,7 @@ def test_never_asking_takes_everything_in_and_accounts_for_it(tale):
     assert [(x["n"], x["choice"]) for x in t.account["picked"]] == [(3, "绕路")]
     assert (
         t.account["text"]
-        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落；另有 3 条可以更好的，在「待处理」里。"
+        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落；另有 2 条可以更好的，在「待处理」里。"
     )
 
 

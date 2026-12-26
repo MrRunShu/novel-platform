@@ -27,7 +27,6 @@ from novel_platform.storage import (
 )
 from novel_platform.world import blend, opening
 from novel_platform.writing import rework, write_chapter
-from novel_platform.writing.desk import Desk
 
 # 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people 不是
 ACCEPTING = {"idea", "core"}
@@ -160,14 +159,5 @@ class Service:
             chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
-        """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（查和改、写后更新，
-        和写完时同一个函数），返回 {proposed, error}。这张卡正有别的活时拒绝；这次又失败了也不是 HTTP 错误
-        （失败原因照样存在章上，error 非空）。不自动重试，只有作者点才做。"""
-        chapter = chapterstore.read_card_chapter(self.root, novel_id, card_id, chapter_id)
-        if chapter["status"] != chapterstore.DONE or not chapter["update_error"]:
-            raise errors.InvalidInput("这一章没有失败的更新可以重试")
-        with self.jobs.hold(novel_id, card_id, "update", f"更新第 {chapter['position']} 章的记录") as held:
-            call = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
-            with write_chapter.same_change(self.root, novel_id, chapter_id):
-                after = write_chapter.after_landing(Desk(held, self, card_id, call), chapter_id)
-        return {"proposed": after["proposed"], "error": after["error"]}
+        """写完的章，落笔之后的事没做完或失败了：在后台补齐，返回这件活。只有作者点才做，见 write_chapter.start_update。"""
+        return write_chapter.start_update(self, novel_id, card_id, chapter_id)

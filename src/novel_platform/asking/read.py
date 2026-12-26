@@ -108,8 +108,8 @@ def _input(form: Form, text: str, last_reply: str, before: list[FormSlot]) -> st
     slots = []
     for slot in (*before, *form.slots):
         slots.append(f"- {slot.key}：{slot.title}（{f'已填：{slot.value}' if slot.by else '还没填'}）")
-        if not slot.by or slot in before:
-            slots += [f"  - 选项 {c['id']}：{c['text']}{c['effect'] and '，' + c['effect']}" for c in ledger.live(slot)]
+        # 答过的也列：他刚选完就说「换成另一个」
+        slots += [f"  - 选项 {c['id']}：{c['text']}{c['effect'] and '，' + c['effect']}" for c in ledger.live(slot)]
     return joined(
         section("在问什么事", form.about),
         section("各格", "\n".join(slots)),

@@ -24,15 +24,13 @@ from novel_platform.storage.models import (
     Deduction,
     FileToken,
     Job,
-    Rework,
     SchemaInfo,
 )
 
 _LOG, _CHANGES = ChangeLog.__tablename__, ChangeRecord.__tablename__
-# 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活和推演进行到哪、分章的方案、改好还没采用的正文）
+# 不记的表：记账自己用的，和撤销时不该跟着变的（对话列表、后台活和推演进行到哪、分章的方案）
 _NOT_RECORDED = {
-    t.__tablename__
-    for t in (ChangeLog, ChangeRecord, FileToken, SchemaInfo, ChatSession, Job, Deduction, ChapterPlan, Rework)
+    t.__tablename__ for t in (ChangeLog, ChangeRecord, FileToken, SchemaInfo, ChatSession, Job, Deduction, ChapterPlan)
 }
 UNDONE = "这次改动已经撤销了，不能再接着改"
 

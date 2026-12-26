@@ -9,6 +9,8 @@ import { PLACES } from "./labels.js";
 import { say } from "./notice.js";
 import { undoBlend } from "./undo.js";
 
+const WISH_FOR = 10_000; // 毫秒
+
 export default {
   components: { WorldPage },
   setup() {
@@ -42,13 +44,14 @@ export default {
     const error = computed(() => (ready.value ? "" : source.value.error || templates.error || toc.value.error));
     const retry = () => [source.value, toc.value, templates].forEach((r) => r.load());
 
-    // 别处说要看哪一样：数据到了、页面在了就翻开
+    // 别处说要看哪一样：数据到了、页面在了就翻开。刚写出来的，问他的那张卡可能比世界观先到：没找到的，几秒里来了新的再试
     const fulfil = () => {
-      if (!wish.value || !ready.value || !page.value) return;
-      page.value.open(wish.value.ref);
-      wish.value = null;
+      const now = wish.value;
+      if (!now || !ready.value || !page.value) return;
+      now.until ||= Date.now() + WISH_FOR;
+      if (page.value.open(now.ref) !== false || Date.now() > now.until) wish.value = null;
     };
-    watch([wish, ready, page], fulfil, { flush: "post" });
+    watch([wish, ready, world, page], fulfil, { flush: "post" });
     onMounted(fulfil);
 
     // 从零开始，就是右边那张选模板的卡上的「不用模板」

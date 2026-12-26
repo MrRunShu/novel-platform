@@ -15,7 +15,11 @@ async function confirmed(send) {
 export const undoChange = (book, changeId) => confirmed((confirm) => book.change("POST", `/changes/${changeId}/undo`, { confirm }, { quiet: true }));
 export const undoBlend = (book) => confirmed((confirm) => book.change("POST", "/blueprint/blend/undo", { confirm }));
 
-// 一次改动存好以后，底下说一句，给一个「撤销」
-export function offerUndo(book, changeId) {
-  say(SAID.changed, async () => (await undoChange(book, changeId)) && say(SAID.undone));
+// 一次改动存好以后，底下说一句，给一个「撤销」。undone 是撤完以后做的
+export function offerUndo(book, changeId, undone) {
+  say(SAID.changed, async () => {
+    if (!(await undoChange(book, changeId))) return;
+    say(SAID.undone);
+    undone();
+  });
 }

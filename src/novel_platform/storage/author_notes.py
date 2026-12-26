@@ -10,10 +10,12 @@ from novel_platform.storage.models import AuthorNote
 
 FIRST, WANT, NO, KEEP, THEME = "first", "want", "no", "keep", "theme"
 LABELS = {WANT: "想要", NO: "不要", THEME: "想表达", KEEP: "以后用"}  # 写给模型看时怎么叫：聊天、开书、卷纲都用这几个
+_SAID = "还说过"  # 没归到哪一类的原话
 ON, RAW, OLD = "on", "raw", "old"
+SAID, REPLACED, UNSORTED = "said", "replaced", "unsorted"  # origin：他说的、换掉的旧答案、没归类的
 
 
-def add(s: Session, kind: str, words: str, *, scope: str = "book", state: str = ON, origin: str = "said") -> AuthorNote:
+def add(s: Session, kind: str, words: str, *, scope: str = "book", state: str = ON, origin: str = SAID) -> AuthorNote:
     note = AuthorNote(
         id=ids.new_id(s), kind=kind, words=words, scope=scope, state=state, origin=origin, created=stamp()
     )
@@ -49,3 +51,18 @@ def alive(s: Session, kind: str) -> list[AuthorNote]:
     """还算数的这一类，先说的在前；并进别的规则的不在内。"""
     query = select(AuthorNote).where(AuthorNote.kind == kind, AuthorNote.state != OLD)
     return list(s.scalars(query.order_by(AuthorNote.created, AuthorNote.id)))
+
+
+def told(s: Session, *kinds: str) -> list[tuple[str, str]]:
+    """写给模型看的 [(怎么叫, 他的话)]。只有他自己说过、还算数的：没选的候选、换掉的旧答案都不在内。"""
+    return [
+        (_SAID if x.origin == UNSORTED else LABELS[kind], x.rule or x.words)
+        for kind in kinds
+        for x in alive(s, kind)
+        if x.origin in (SAID, UNSORTED)
+    ]
+
+
+def replaced(s: Session) -> list[str]:
+    """他改了主意，被换掉的那几句。"""
+    return list(s.scalars(select(AuthorNote.words).where(AuthorNote.origin == REPLACED)))

@@ -159,7 +159,7 @@ def test_the_ai_may_answer_a_fork_only_with_his_own_words(tmp_path):
     key = job["detail"]["question"]["options"][1]["key"]
     tool = chat_tools(t.svc, t.nid, f"card:{t.card}", said="他脾气急，肯定直接冲过去")["tell_push"].func
     assert tool(key=key, words="就硬闯")[0].startswith("失败")  # 他没说过这几个字
-    assert tool(key="o9", words="直接冲过去")[0].startswith("失败")
+    assert "没有替他选" in tool(key="o9", words="直接冲过去")[0]
     assert not tool(key=key, words="肯定直接冲过去")[0].startswith("失败")
     t.wait(job)
     assert t.steps[0]["choice"] == "硬闯"

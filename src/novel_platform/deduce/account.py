@@ -26,6 +26,7 @@ def account(d: Desk) -> dict:
         "left": [{"id": x["id"], "text": x["text"]} for x in here],
         "elsewhere": [{"id": x["id"], "text": x["text"], "card_id": x["card_id"]} for x in elsewhere],
         "better": better + natural,
+        "to_see": better + len(here),  # 摆在待处理里的几件
         "chapters": [x["no"] for x in d.route.chapters if x["out_of_date"] and x["status"] == chapterstore.DONE],
         "unread": unread,
         "short": p.short,

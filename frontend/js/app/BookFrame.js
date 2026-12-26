@@ -36,7 +36,7 @@ export default {
     const id = route.params.book;
     openDraftsOf(id);
     const book = openBook(id, {
-      changed: (changeId) => offerUndo(book, changeId),
+      changed: (changeId) => offerUndo(book, changeId, () => chat.reload()), // 对话里那一行也要变成「已撤销」
       said(session) {
         book.sessions.load();
         if (session === chat.state.id) chat.reload();
@@ -125,10 +125,14 @@ export default {
     // 聊天里的「查看 ›」：人已经在那一页时，也翻到那一处、亮一下，不能像没点着
     async function show(ref) {
       const was = route.fullPath;
-      await goTo(ref === "page:world" ? "kind:" : ref, { fresh: true });
+      try {
+        await goTo(ref === "page:world" ? "kind:" : ref, { fresh: true });
+      } catch (e) {
+        return say(reasonOf(e)); // 那样东西已经没了
+      }
       if (route.fullPath !== was) return;
       await nextTick();
-      requestAnimationFrame(() => landHere(document.querySelector(".ui-two__main")));
+      requestAnimationFrame(() => landHere(document.querySelector(".ui-two__main"), refType(ref)));
     }
     const cardIds = () => nodes.value.find((n) => n.id === nowId.value)?.children.map((n) => n.id) || [];
     const wake = () => pane.value === "main" && (pane.value = "both");

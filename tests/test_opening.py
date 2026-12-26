@@ -1527,7 +1527,8 @@ def test_changing_his_mind_while_it_works_stops_that_at_once(tmp_path, how):
     run.ai.replies["world_rewrite"] = good
     run.ai.replies["read_author"] = _switch("twist", "换成欠条那个", value="主角能收欠条", choice="small:欠条")
     if how == "说话":
-        assert [x["value"] for x in run.opening.changed_mind(run.nid, "等下，换成欠条那个")] == ["主角能收欠条"]
+        heard = run.opening.changed_mind(run.nid, "等下，换成欠条那个")
+        assert [x["value"] for x in heard["revised"]] == ["主角能收欠条"]
     else:
         run.opening.revise(run.nid, "twist", option="small:欠条")
     now = run.settle()
@@ -1544,7 +1545,7 @@ def test_a_word_that_changes_nothing_leaves_the_work_alone(tmp_path):
     run.opening.answer(run.nid, run.now["question"]["question"]["ask_id"], option="small:雷")
     assert gate.reached.wait(10)
     run.ai.replies["read_author"] = said(("idea", "雷要是紫色的就好了", {}))
-    assert run.opening.changed_mind(run.nid, "雷要是紫色的就好了") == []
+    assert run.opening.changed_mind(run.nid, "雷要是紫色的就好了")["revised"] == []
     gate.release.set()
     assert run.settle()["step"] == "world_ok" and run.entry("雷塔") and good
 

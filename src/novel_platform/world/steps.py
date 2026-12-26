@@ -584,6 +584,17 @@ WORKS = {
 # ---- 交代 ----
 
 
+def about(done: dict[str, dict], key: str, question: dict | None) -> str:
+    """答 key 这一步的问题时该去看哪里：页面上的一处（引用），「kind:」是头一类有内容的设定。没有可看的是空串。"""
+    if key == "clash" and question:
+        return done["check"]["ask"][int(question["slot"][1:])]["refs"][0]
+    if key == "branch":
+        return f"template:{done[BASE]['choice'].partition(':')[2]}"
+    if key in ("last_resort", "hero_ok"):
+        return done["hero"]["hero"]
+    return {BASE: "template:", "twist": "kind:", "leftover": "kind:", "world_ok": "kind:"}.get(key, "")
+
+
 def report(done: dict[str, dict]) -> dict:
     """到现在定了什么、为什么、改了哪几处，给确认卡和最后的交代用。
     decided [{title, value, by, why}]，by 同 asking；changed [{ref, name, note, mine}]，mine 是动了作者自己写的；

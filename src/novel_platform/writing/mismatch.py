@@ -1,4 +1,4 @@
-"""正文和记下的对不上时留的两种问题，作者点了「解决」怎么办。查出来的在 chapter_update。
+"""正文和记下的对不上时留的几种问题，作者点了「解决」怎么办。查出来的在 chapter_update。
 
 OTHERWISE 没照打算写：照正文改路线图那一步，正文不动。GONE 作者点过头的一处记录，引的原文后来改掉了：去掉那处记录。
 """
@@ -14,6 +14,7 @@ from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Issue, SettingChange, Step, StepChange, StepUse
 
 OTHERWISE, GONE = "没照打算写", "原文没了"  # issues 里问题的种类
+UNTOLD = "没写到数目"  # 只提醒：打算里得到、用掉的，正文一句没提，后面就不知道还剩多少
 
 
 def settle(root: Path, novel_id: str, issue_id: str) -> str:

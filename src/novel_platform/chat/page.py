@@ -128,7 +128,9 @@ def material(service: "Service", novel_id: str, page: Page, waiting: list[dict])
         settings = setting_view.read(s, setting_view.PLAN, timeline.so_far(s), items_of=[]).roster()
         wishes = _wishes(s)
     blocks = {
-        "book": context.titled("这本书", context.book_line(novels.get_meta(root, novel_id))),
+        "book": context.titled(
+            "这本书", "\n".join([context.book_line(novels.get_meta(root, novel_id)), *_template(service, novel_id)])
+        ),
         "settings": context.titled("设定和人物的目录", context.roster(settings)),
         "lines": context.titled("故事线的目录", context.line_roster(lines.list_lines(root, novel_id))),
         "seeds": context.titled("没收的伏笔", context.seed_lines(seeds.unclosed_seeds(root, novel_id))),
@@ -139,13 +141,17 @@ def material(service: "Service", novel_id: str, page: Page, waiting: list[dict])
     return blocks | (more(service, novel_id, page.id) if more else {})
 
 
+def _template(service: "Service", novel_id: str) -> list[str]:
+    """用的是哪份世界模板：他会问「你给我用了哪个」。"""
+    found = service.opening.template(novel_id)
+    if found is None:
+        return []
+    why = f"，选它是因为：{found['why']}" if found["why"] else ""
+    return [f"世界模板：{found['name']}（{'设定已经写进书里' if found['laid'] else '选好了，设定还没写进书里'}{why}）"]
+
+
 def _wishes(s: Session) -> str:
-    return "\n".join(
-        f"- {label}：{x.rule or x.words}"
-        for kind, label in author_notes.LABELS.items()
-        for x in author_notes.alive(s, kind)
-        if x.origin == "said"  # 没归到类的、他没选的、换掉的旧答案，都不是他的要求
-    )
+    return "\n".join(f"- {label}：{x}" for label, x in author_notes.told(s, *author_notes.LABELS))
 
 
 def _card(service: "Service", novel_id: str, card_id: str) -> dict[str, str]:

@@ -41,7 +41,7 @@ from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
 from novel_platform.world.blend import READY
 from novel_platform.world.steps import BASE, SCRATCH
-from novel_platform.writing import mismatch, rework
+from novel_platform.writing import mismatch, rework, write_chapter
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -294,9 +294,12 @@ def _grouped(things: list[dict]) -> list[dict]:
 # ---- 出错、中断，能接着来的 ----
 
 
+_BROKE = (job_store.FAILED, job_store.INTERRUPTED)
+
+
 def _broken(now: _Now) -> Iterator[dict]:
     for job in now.jobs:
-        if job["state"] not in (job_store.FAILED, job_store.INTERRUPTED):
+        if job["state"] not in _BROKE or job["kind"] == write_chapter.UPDATE:  # 补更新断了的，见 _not_recorded
             continue
         card_id, link = _whose(now, job)
         more = {
@@ -323,6 +326,35 @@ def _mend(now: _Now, item: dict, reply: Reply) -> dict:
         return {"job": now.service.resume_job(now.novel_id, _own_id(item))}
     now.service.jobs.dismiss(now.novel_id, _own_id(item))
     return {}
+
+
+def _not_recorded(now: _Now) -> Iterator[dict]:
+    """写完了、可是人物和设定的变化没记上的章。"""
+    resumable = {
+        x["detail"].get("chapter_id") for x in now.jobs if x["kind"] == write_chapter.KIND and x["state"] in _BROKE
+    }
+    busy = {x["owner_id"] for x in now.jobs if x["state"] in (job_store.RUNNING, job_store.WAITING)}
+    with now.session() as s:
+        cells = select(Chapter).where(Chapter.status == chapterstore.DONE, Chapter.update_error != "")
+        found = [x for x in s.scalars(cells.order_by(Chapter.position)) if x.id not in resumable]
+        order = Timeline(s) if found else None
+        for x in found:
+            if x.card_id in busy:
+                continue
+            no = order.shown({"id": x.id, "position": x.position})
+            more = {
+                "body": _lines(
+                    "正文写好了，可是这一章里人物、设定的变化还没有记下来，后面的章会不知道。", x.update_error
+                ),
+                "link": refs.chapter_ref(x.id),
+                "yes": "重试",
+            }
+            title = f"第 {no} 章的变化没记上"
+            yield _item(f"update:{x.id}", "error", "error", "没做完", title, card_id=x.card_id, **more)
+
+
+def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
+    return {"job": now.service.retry_chapter_update(now.novel_id, item["card_id"], _own_id(item))}
 
 
 # ---- 推演、升级停下来问的 ----
@@ -382,7 +414,7 @@ def _opening_asks(now: _Now) -> Iterator[dict]:
             "options": asking.choices(question),
             "free_text": True,
             "skippable": True,
-            "link": _WORLD,
+            "link": now.opening["about"],
             "more": _REST,
         }
         yield _item(f"open:{question['ask_id']}", "decision", "question", "开书", question["title"], **more)
@@ -390,7 +422,7 @@ def _opening_asks(now: _Now) -> Iterator[dict]:
 
 def _which_world(ask_id: str) -> dict:
     """从模板库里挑一份，或从零开始。"""
-    more = {"link": _WORLD, "yes": "用这份模板", "no": "从零开始"}
+    more = {"link": "template:", "yes": "用这份模板", "no": "从零开始"}
     return _item(f"open:{ask_id}", "decision", "template", "开书", "想写什么样的世界？", **more)
 
 
@@ -676,31 +708,30 @@ def _tell_revised(now: _Now, item: dict, reply: Reply) -> dict:
             for note in found["notes"]:
                 if note.get("issue_id") in waiting and (note["chapter_id"], note["index"]) in changed:
                     issues.solve(s, note["issue_id"])
+            reworks.drop(s, rework_id)  # 算在这次改动里：撤销采用，改好的这几段就又等他定
             if found["result"]["others"]:  # 别处对不上的还要他看
-                reworks.update(s, rework_id, {**found["result"], "edits": [], "adopted": change.id})
-            else:
-                reworks.drop(s, rework_id)
+                left = {"edits": [], "others": found["result"]["others"], "stuck": []}
+                reworks.keep(s, ids.new_id(s), item["card_id"], [], left)
     return {"change_id": change.id}
 
 
 def _let_go(now: _Now, item: dict) -> dict:
-    """他不要了，或定完了。"""
-    with now.session() as s:
+    """他不要了，或定完了。能撤，撤了就又摆出来。"""
+    with (
+        now.deciding("没要改好的正文" if item["type"] == "proposal" else "别处的正文不跟着改") as change,
+        now.session() as s,
+    ):
         reworks.drop(s, _own_id(item))
     now.service.jobs.dismiss(now.novel_id, _own_id(item))
-    return {}
+    return {"change_id": change.id}
 
 
 def _disagreeing(now: _Now) -> Iterator[dict]:
     """改过那几段以后，别处因此对不上的。先定了那几段要不要，才轮到这些。"""
     for found in now.reworks:
-        result = found["result"]
-        if result["edits"]:
+        if found["result"]["edits"]:
             continue
-        adopted = result["adopted"]
-        if changes.undone_among(now.service.root, now.novel_id, [adopted]).get(adopted, True):
-            continue  # 采用的那次撤了，别处就没有对不上了
-        others = now.still_there(result["others"])
+        others = now.still_there(found["result"]["others"])
         if not others:
             continue
         places = [
@@ -727,7 +758,8 @@ def _tell_disagreeing(now: _Now, item: dict, reply: Reply) -> dict:
     if not chosen:
         raise InvalidInput("请勾上要跟着改的，或选不用改")
     job = rework.start(now.service, now.novel_id, item["card_id"], chosen)
-    _let_go(now, item)
+    with now.session() as s:
+        reworks.drop(s, _own_id(item))
     return {"job": job}
 
 
@@ -742,6 +774,7 @@ _TITLES = {
     volume_step.LOOSE_START: "和前面可能接不上",
     mismatch.OTHERWISE: "没照打算写",
     mismatch.GONE: "记过的一处，原文改掉了",
+    mismatch.UNTOLD: "有数目没写到",
 }
 
 
@@ -773,8 +806,10 @@ def _issues(now: _Now) -> Iterator[dict]:
             elif x["kind"] == mismatch.GONE:
                 fix = [{"key": "fix", "text": "不算了", "effect": "去掉这一处记录，后面的章不再照着它"}]
                 others = [{"key": "ignore", "text": "还算数", "effect": "记录留着，以后不再提"}]
+            elif x["kind"] == mismatch.UNTOLD:
+                fix, others = [], [_IGNORE]
             elif x["step_id"]:
-                fix = [{"key": "fix", "text": "解决", "effect": f"重新推演{place}，再接回后面"}]
+                fix = [{"key": "fix", "text": "解决", "effect": f"只重新推演{place}"}]
             elif x["chapter_id"] and x["quote"]:
                 fix = [{"key": "fix", "text": "解决", "effect": "只改这一段，改好先给你看"}]
             elif x["kind"] == tiers.RAISE:
@@ -834,6 +869,7 @@ def _fix_text(service: "Service", novel_id: str, issue_id: str, wish: str) -> di
 # 先后就是给作者看的先后：出错 → 等回答的 → 等点头的 → 问题
 _SOURCES: dict[str, tuple[Callable, Callable]] = {
     "job": (_broken, _mend),
+    "update": (_not_recorded, _record_again),
     "ask": (_asked, _tell_asked),
     "open": (_opening_asks, _tell_opening),
     "volume": (_volume_asks, _tell_volume),

@@ -55,7 +55,7 @@ def _opening(service: "Service", novel_id: str, text: str, last_reply: str) -> s
     heard = now["question"]
     if heard is None:
         return ""
-    _tidy_heard(service, novel_id, heard)
+    _tidy_heard(service, novel_id, heard["heard"])
     offer = "\n- 他连着两回说随便了：顺便问一句，后面的要不要都由你来定。" if now["hand_over"] else ""
     return asking.brief(heard) + offer
 
@@ -63,19 +63,24 @@ def _opening(service: "Service", novel_id: str, text: str, last_reply: str) -> s
 def _mind(service: "Service", novel_id: str, text: str, last_reply: str) -> str:
     """开书没有在等他答（多半正干着活）：这句话要是改主意，当场照新的做；没做成的，不让聊天 AI 说成做了。"""
     try:
-        revised = service.opening.changed_mind(novel_id, text, last_reply=last_reply)
+        heard = service.opening.changed_mind(novel_id, text, last_reply=last_reply)
     except InvalidInput as exc:
         return f"{HEAD}- 他想改以前定下的，这一回没有改成：{exc} 照实告诉他，不要说已经改了。"
-    if revised:
-        return HEAD + "\n".join(f"- {line}" for line in [*asking.changed(revised), "这一轮不要问问题。"])
-    return (
-        f"{HEAD}- 世界观和主角还没定完，由程序接着做，照常聊就行。他这句话要是想换世界、换点子，程序没听出换成哪一样，"
-        "什么都还没换：请他说清楚要换成什么，不要说已经换了，也不要自己动手去改那些设定。"
-    )
+    if heard is None:  # 刚好走完了
+        return ""
+    _tidy_heard(service, novel_id, heard)
+    lines = asking.beside(heard)
+    if not heard["revised"]:
+        lines.append(
+            "世界观和主角还没定完，由程序接着做，照常聊就行。他这句话要是想换世界、换点子，程序没听出换成哪一样，"
+            "什么都还没换：请他说清楚要换成什么，不要说已经换了，也不要自己动手去改那些设定。"
+        )
+    return HEAD + "\n".join(f"- {line}" for line in lines)
 
 
 def _tidy_heard(service: "Service", novel_id: str, heard: dict) -> None:
-    for note in heard["heard"]["notes"]:
+    """heard 见 asking.said。"""
+    for note in heard["notes"]:
         if note["kind"] == author_notes.NO:
             tidy(service, novel_id, note["id"])
 
@@ -87,7 +92,7 @@ def _volume(service: "Service", novel_id: str, volume_id: str, text: str, last_r
     if volume_plan.look(service, novel_id, volume_id)["question"] is None:
         return ""
     heard = volume_plan.said(service, novel_id, volume_id, text, last_reply)["heard"]
-    _tidy_heard(service, novel_id, heard)
+    _tidy_heard(service, novel_id, heard["heard"])
     return asking.brief(heard)
 
 
@@ -109,6 +114,8 @@ def _push(service: "Service", novel_id: str, card_id: str, text: str, last_reply
         return f"{HEAD}- {job['label']}停下来问他「{question['title']}」，他选了「{chosen}」，已经替他答上，后台接着往下做了。用一句话接住就行。"
     options = "\n".join(f"  - {x['key']}：{x['text']}{x['effect'] and '，' + x['effect']}" for x in question["options"])
     told = f"{HEAD}- {job['label']}停在{question['place']}，在等他定：{question['title']}{question.get('body', '')}\n{options}\n"
+    if job["kind"] == deduce.KIND:
+        told += "- 他要是在说剧情该怎么走、哪里不要怎样，用 tell_push 记下，key 不填：接着推时会照着来。\n"
     if can_answer_by_words(question):
         return (
             told

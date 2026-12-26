@@ -41,6 +41,7 @@ export default {
     // 给了它：两头之间的步变淡、铺淡黄底；点带黄圈的圆点发 rejoin；不能选步、不出线卡、不能拖分界线
     redo: { type: Object, default: null },
     selected: { type: String, default: "" }, // 右侧面板开着的那一步
+    seek: { type: Number, default: 0 }, // 变一次，就把图挪到 selected 那一步、闪几下
     activeZoneId: { type: String, default: "" }, // 亮哪个分区；不给就亮选中那一步所在的
     meta: { type: String, default: "" }, // 标题旁的统计字；不给就数「N 个变故 · N 个未选选项」
     readonly: Boolean, // 卷纲页：只看不改，不用给 perform
@@ -124,6 +125,7 @@ export default {
       ownChoice = null;
       if (id && mode === "open" && !own) nextTick(() => canvas.value?.showStep(id));
     }, { flush: "post" });
+    watch(() => props.seek, () => props.selected && nextTick(() => canvas.value?.showStep(props.selected, true)), { flush: "post" });
     function openAt(stepId) {
       emit("update:mode", "open");
       emit("update:selected", stepId);

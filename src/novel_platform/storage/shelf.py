@@ -233,7 +233,7 @@ def demote(root: Path, novel_id: str, volume_id: str, *, confirm: bool = False) 
             raise InvalidInput("这一卷不是从这张故事卡升格来的，没有升格可以撤销")
         filled = volumes.by_author(s, volume_id)
         if filled and not confirm:
-            raise InvalidInput(f"撤销升格会删掉这一卷的{'、'.join(filled)}，删了找不回来。确定要撤销，请再确认一次")
+            raise InvalidInput(f"撤销升格会删掉这一卷的{'、'.join(filled)}。确定要撤销，请再确认一次")
         moved = [shown[0], *(c for c in inside if not _shown(c))]
         column = _column(s, None)
         at = column.index(volume)

@@ -20,7 +20,7 @@ LABELS = {
     "stages": "阶段", "steps": "剧情路线图的一步", "step_chapters": "步和章的对应", "step_changes": "一步带来的变化",
     "step_uses": "一步用到的东西", "step_lines": "一步碰上的线", "issues": "问题", "volume_cells": "卷纲", "volume_debts": "读者盼着的事",
     "forms": "正在问的事", "form_slots": "问的一格", "author_notes": "作者说过的话",
-    "opening_steps": "开书走到哪一步",
+    "opening_steps": "开书走到哪一步", "reworks": "改好的正文",
 }  # fmt: skip
 # 自己带名字的表：表 -> 名字那一列
 _NAME_COLUMNS = {

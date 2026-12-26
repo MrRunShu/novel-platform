@@ -22,7 +22,7 @@
 - words：从作者这句话里逐字照抄的一段。
 - sure：归类拿不拿得准，true 或 false。
 - answer、change、reject、his 再加 slot：「各格」里冒号前面的英文名，照抄。
-- answer、change 再加：value 是把他的意思写成能直接填的一句，不添他没说的；选了某个选项，choice 写选项编号；只说了个大概，还不够填，enough 写 false。
+- answer、change 再加：value 是把他的意思写成能直接填的一句，不添他没说的；选了某个选项，choice 写选项编号，value 只写他另外加的，没加就空着；只说了个大概，还不够填，enough 写 false。
 - no 再加 for_book：说这本书不要某样东西（「不要恐怖片」）写 true，嫌哪一段写得不好（「太水了」）写 false。
 
 一句话里有几样就拆几段，每个字都归到某一段。

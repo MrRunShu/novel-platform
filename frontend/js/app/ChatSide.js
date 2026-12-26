@@ -2,7 +2,7 @@ import { computed, inject, ref, watch } from "vue";
 import { toRun } from "../book/cardShapes.js";
 import { use } from "../book/resource.js";
 import ChatPanel from "../chatpanel/ChatPanel.js";
-import { reasonOf } from "../ui/index.js";
+import { reasonOf, refType } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
 import { DESK } from "./labels.js";
 import { say } from "./notice.js";
@@ -70,7 +70,7 @@ export default {
     }
     // 问「主角这样写，可以吗」：左边自己翻到要他看的那一处，一件只翻一次
     const flipped = new Set();
-    const toShow = computed(() => place.value.kind === "world" && desk.cards.value.find((c) => c.id.startsWith("open:") && c.details));
+    const toShow = computed(() => place.value.kind === "world" && desk.cards.value.find((c) => c.id.startsWith("open:") && c.details && refType(c.link) !== "template"));
     watch(toShow, (card) => {
       if (!card || flipped.has(card.id) || wish.value) return;
       flipped.add(card.id);

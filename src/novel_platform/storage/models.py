@@ -340,11 +340,11 @@ class ChapterPlan(Base):
 
 
 class Rework(Base):
-    """照作者意见改好、等他定要不要的几段正文，读写在 reworks.py。改动记录不记这张表：撤掉采用的那一次，它不会又摆出来。"""
+    """照作者意见改好、等他定要不要的几段正文，读写在 reworks.py。采用时拿掉，撤销采用就又摆出来。"""
 
     __tablename__ = "reworks"
 
-    id: Mapped[str] = mapped_column(Text, primary_key=True)  # 改它的那件活的 id
+    id: Mapped[str] = mapped_column(Text, primary_key=True)  # 改它的那件活的 id；只剩别处对不上的，是另起的一份
     card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
     notes: Mapped[list[dict]] = mapped_column(JSON)  # 作者的意见
     result: Mapped[dict] = mapped_column(JSON)  # 改好的、对不上的、改不了的，形状见 writing/rework.py

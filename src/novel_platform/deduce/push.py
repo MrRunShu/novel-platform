@@ -335,7 +335,7 @@ class Push:
 
     def _join(self, now: _Now) -> None:
         rejoin_id = now.p.stretch.rejoin_id
-        affected, faults, short = {}, {}, []
+        affected, faults, short = {}, [], []
         if rejoin_id:
             first = now.route.step(rejoin_id)["n"]
             affected = {i: why for i, why in now.route.affected().items() if now.route.step(i)["n"] >= first}
@@ -345,13 +345,13 @@ class Push:
             faults = review.after_rejoin(self._reviewer, now.material, first, changed, affected)
         with self._saving() as d:
             p, stretch = d.p, d.p.stretch
-            for step_id, fault in faults.items():
+            for step_id, fault in faults:
                 _add_issue(d, step_id, "接回以后说不通", fault, p.later)
             for x in short:  # 钱不够是算出来的，审核没挑也不能当它说得通
                 issue_id = issues.add(d.s, x.rule, x.text, step_id=x.step_id, about=x.about)
                 _found(d, issue_id)
                 p.later += [issue_id] if issue_id else []
-            wrong = {*faults, *(x.step_id for x in short)}
+            wrong = {*(step_id for step_id, _ in faults), *(x.step_id for x in short)}
             route.settle(d.s, [x for x in affected if x not in wrong])
             if not stretch.arrived and not stretch.limited:
                 p.short = f"还没接上第 {first} 步" if rejoin_id else f"推到第 {len(now.route.steps)} 步还没到终点"
@@ -489,32 +489,35 @@ class Push:
             deduction.row(d.s, self.run_id).account = account(d)
 
 
-def _redo(d: Desk, now: _Now, faults: dict[str, replies.Fault]) -> bool:
-    """照审核的意见把这一步重来一次；不用重来，或重来也改不了的（作者写的）是 False。"""
-    step = now.step
-    said = {k: f"「{x.quote}」{x.why}{'。' + x.fix if x.fix else ''}" for k, x in faults.items()}
+def _redo(d: Desk, now: _Now, faults: list[replies.Fault]) -> bool:
+    """照审核的意见把这一步重来一次，每一条都告诉它；不用重来，或重来也改不了的（作者写的）是 False。"""
+    step, about = now.step, {x.about for x in faults}
+    said = "；".join(f"「{x.quote}」{x.why}{'。' + x.fix if x.fix else ''}" for x in faults)
     by_author = step["choice_by"] == USER or "event" in step["touched"]
-    wrong = [said[k] for k in ("结果", "规则") if k in said]
-    if not by_author and ("选择" in said or ("变故" in said and not now.asks)):
-        repush.rethink(d.s, d.p, step["id"], "；".join(said.values()))
-    elif wrong:
-        repush.rewrite(d.s, d.p, step, "；".join(wrong))
+    if not by_author and ("选择" in about or ("变故" in about and not now.asks)):
+        repush.rethink(d.s, d.p, step["id"], said)
+    elif about & {"结果", "规则"}:
+        repush.rewrite(d.s, d.p, step, said)
     else:
         return False
     d.p.redone = True
     return True
 
 
-def _close(d: Desk, step: dict, faults: dict[str, replies.Fault]) -> None:
-    """这一步定了。料得到的变故标出来给作者看；改过一次还说不通的记成问题。"""
+_WRONG = {"选择": "选择对不上", "结果": "结果对不上", "规则": "违反了规则"}  # {哪一问: 问题表里的种类}
+
+
+def _close(d: Desk, step: dict, faults: list[replies.Fault]) -> None:
+    """这一步定了。料得到的变故标出来给作者看；改过一次还说不通的，一处记一个问题。"""
     p, stretch = d.p, d.p.stretch
-    if natural := faults.get("变故"):
-        route.edit_step(d.s, step["id"], {"natural": natural.why}, AI)
-    for key, kind in (("选择", "选择对不上"), ("结果", "结果对不上"), ("规则", "违反了规则")):
-        if key in faults:
-            _add_issue(d, step["id"], kind, faults[key], p.later)
-    if goal := faults.get("终点"):
-        stretch.arrived, p.note = False, f"还没到：{goal.why}"
+    why = {key: "；".join(x.why for x in faults if x.about == key) for key in ("变故", "终点")}
+    if why["变故"]:
+        route.edit_step(d.s, step["id"], {"natural": why["变故"]}, AI)
+    for fault in faults:
+        if fault.about in _WRONG:
+            _add_issue(d, step["id"], _WRONG[fault.about], fault, p.later)
+    if why["终点"]:
+        stretch.arrived, p.note = False, f"还没到：{why['终点']}"
     if p.was.get("choice") and p.was["choice"] not in [step["choice"], *(x["text"] for x in step["options"])]:
         old = next(x for x in reversed(p.was["options"]) if x["text"] == p.was["choice"])
         why = f"原来的变故：{p.was['event']}" if p.was["event"] else old["why"]

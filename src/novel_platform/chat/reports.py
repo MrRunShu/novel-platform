@@ -19,6 +19,7 @@ def report_of(service: "Service", novel_id: str, job: dict) -> dict | None:
         deduce.KIND: _push,
         chapters.KIND: _plan,
         write_chapter.KIND: _write,
+        write_chapter.UPDATE: _update,
         opening.KIND: _opening,
         blend.KIND: _blend,
         rework.KIND: _rework,
@@ -41,7 +42,8 @@ def _push(service: "Service", novel_id: str, job: dict) -> dict:
     return {
         "title": f"推演{card_names.mark(job['owner_id'])}推完了",
         "body": account["text"],
-        "link": refs.card_ref(job["owner_id"]),
+        # 说了「在待处理里」，点「查看」就去那里
+        "link": f"inbox:{job['owner_id']}" if account["to_see"] else refs.card_ref(job["owner_id"]),
         "change_id": run["id"],
         "sections": [
             *_section("picked", picked),
@@ -77,6 +79,18 @@ def _write(service: "Service", novel_id: str, job: dict) -> dict | None:
     title = f"写好了{rows[0]['text']}" if len(rows) == 1 else f"写好了 {len(rows)} 章"
     body = "\n".join(filter(None, [done[-1]["summary"], *job["detail"]["notes"]]))
     return {"title": title, "body": body, "sections": _section("changed", rows)}
+
+
+def _update(service: "Service", novel_id: str, job: dict) -> dict | None:
+    """补更新。又没成的还在待处理里，那里写着原因。"""
+    done = job["detail"]["result"]
+    if done["error"]:
+        return None
+    return {
+        "title": f"第 {done['position']} 章的变化记上了",
+        "body": done["summary"],
+        "link": refs.chapter_ref(done["chapter_id"]),
+    }
 
 
 def _opening(service: "Service", novel_id: str, job: dict) -> dict | None:

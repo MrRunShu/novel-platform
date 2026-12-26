@@ -16,6 +16,7 @@ export const DEMOTE = {
   title: (name) => `撤销升级「${name}」？`,
   gone: "这一卷的卷名、本卷梗概、完结条件，和 AI 写的卷纲",
   kept: "卷里那张故事卡，它的剧情路线图和写好的章；它回到这本书的列表里",
+  note: "改主意了，随时能从右边对话里的那一行撤销，卷和卷纲都会回来。",
 };
 
 export const PREMISE = {

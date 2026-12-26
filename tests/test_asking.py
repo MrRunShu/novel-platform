@@ -175,7 +175,9 @@ def test_only_an_explicit_change_replaces_what_the_author_said(tmp_path):
     assert talk.slot("start")["value"] == "新娘上了船"
     talk.say("开头改成沉船", part("change", "开头改成沉船", slot="start", value="沉船"))
     assert talk.slot("start")["value"] == "沉船"
-    assert ("新娘上了船", "on") in talk.notes("keep")  # 换掉的旧答案不丢
+    with talk.session() as s:
+        assert author_notes.replaced(s) == ["新娘上了船"]  # 记着，可是不再当成他的主意
+        assert "新娘上了船" not in [x for _, x in author_notes.told(s, author_notes.KEEP)]
 
 
 # ---- 下一步 ----

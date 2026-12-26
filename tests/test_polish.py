@@ -222,7 +222,7 @@ def test_the_authors_own_paragraph_is_never_touched(tmp_path):
         fixed((2, "再来一次。")),
     ]
     b.model.refill(UPDATE)
-    assert b.svc.retry_chapter_update(b.nid, b.card, b.ids[0])["error"] == ""
+    assert builders.retry_update(b.svc, b.nid, b.card, b.ids[0])["error"] == ""
     assert b.body() == "门开着，他进去了。\n\n左手，接住了刀！\n\n他站在那里，想了很久。"
     assert "［2］（不能动）左手，接住了刀！" in b.model.asked("chapter_revise")[0]
     assert "第 2 段不能动" in b.model.asked("chapter_revise")[1]
@@ -286,11 +286,34 @@ def test_the_checker_sees_the_secrets_and_the_reviser_never_does(tmp_path):
     assert "放火" not in b.model.calls[0][1] and "逃犯" not in b.model.calls[0][1]
 
 
-def test_a_secret_named_only_in_the_grounds_hides_the_flaw_too():
-    problem = {"text": "他不会这样说话", "against": "他其实是失踪的二皇子"}
-    told = _hushed(problem, ["失踪的二皇子"], "他推开门。")
-    assert "不会这样说话" not in told["text"] and "二皇子" in told["against"]
-    assert _hushed(problem, ["失踪的二皇子"], "他是失踪的二皇子。") == problem
+ROAD_SECRET = "诡异从哪来：书里的人各有各的说法。\n- 每种说法都解释得了一部分，也都有对不上的地方"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "写成十五个，和后面的数对不上，改成十来个",
+        "前后有对不上的地方，统一成三天",
+        "他不会这样说话",
+        "镇长这时在城外，不该出现",
+    ],
+)
+def test_ordinary_words_are_not_taken_for_a_secret(text):
+    """「末日车队」的秘密里就有「对不上」三个字：碰巧用了一样的平常话，毛病要原样交给改稿的。"""
+    problem = {"kind": "对不上", "text": text, "against": "他其实是失踪的二皇子"}
+    assert _hushed(problem, [ROAD_SECRET, "失踪的二皇子", "镇长就是当年放火的人"], "他推开门。") == problem
+
+
+def test_only_the_words_that_give_a_secret_away_are_taken_out():
+    hidden = ["失踪的二皇子", "镇长就是当年放火的人", "他是逃犯"]
+    problem = {"kind": "对不上", "text": "镇长就是放火的人，左手上一章断了，换成右手", "against": ""}
+    told = _hushed(problem, hidden, "他推开门。")
+    assert "放火" not in told["text"] and "左手上一章断了，换成右手" in told["text"] and "放火" in told["against"]
+    for text in ("失踪的二皇子不会来", "他其实是逃犯"):
+        told = _hushed({**problem, "text": text}, hidden, "他推开门。")["text"]
+        assert "皇子" not in told and "逃犯" not in told and "毛病是「对不上」" in told
+    known = {**problem, "text": "失踪的二皇子不会来"}
+    assert _hushed(known, hidden, "他是失踪的二皇子。") == known
 
 
 def test_what_the_checker_is_given(tmp_path):
@@ -595,7 +618,7 @@ def test_cut_at_any_step_it_goes_on_from_there_and_undoes_completely(tmp_path, r
         assert changes.last_done(tmp_path, b.nid, changes.WRITE, refs.chapter_ref(b.ids[0]))
     if cut.state == "done":  # 落笔以后断线：不算写章失败，章上标着，点重试补齐
         assert not stopped and "断线" in cut.done["error"]
-        assert b.svc.retry_chapter_update(b.nid, b.card, b.ids[0])["error"] == ""
+        assert builders.retry_update(b.svc, b.nid, b.card, b.ids[0])["error"] == ""
     else:
         assert cut.state == ("stopped" if stopped else "failed")
         row = write_chapter.resume_writing(b.svc, b.nid, cut.job["id"])

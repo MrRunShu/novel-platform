@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { PageHeader, Popover, useDraft } from "../ui/index.js";
-import { originOf } from "./book.js";
+import { hasWorld, originOf } from "./book.js";
 import { isEscape, useWorld } from "./context.js";
 import { HEAD, PAGE } from "./labels.js";
 
@@ -29,7 +29,7 @@ export default {
         { key: HEAD.never, text: HEAD.neverText(entries.length - used.length), no: true },
       ];
     });
-    const status = computed(() => (props.previewing ? HEAD.preview : props.justSaved ? HEAD.justSaved(props.justSaved) : HEAD.synced));
+    const status = computed(() => (props.previewing ? HEAD.preview : props.justSaved ? (hasWorld(book.value.world) ? HEAD.justSaved : HEAD.chosen)(props.justSaved) : HEAD.synced));
     return { open, draft, edit, drop, tags, save, reads, status, book, isEscape, HEAD, PAGE };
   },
   template: `

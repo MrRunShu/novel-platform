@@ -27,6 +27,7 @@ export const emptyView = () => ({
   stageId: "", // 展开着哪张阶段卡；"new" = 正在加一张
   route: "off", // 剧情路线图：off｜mini｜open
   stepId: "", // 路线图上选中的那一步
+  seek: 0, // 从别处点名要看这一步：变一次，图就挪过去、闪几下
   filter: "all", // 待处理的筛选
 });
 
@@ -221,7 +222,7 @@ export default {
                         @update:route="setRoute" @line="$emit('go', refOf('line', $event))" @locate="locate" />
           </section>
 
-          <RouteMap ref="map" :mode="view.route" :selected="view.stepId" :route-id="card.id" :steps="routeSteps" :zones="zones" :lines="lines"
+          <RouteMap ref="map" :mode="view.route" :selected="view.stepId" :seek="view.seek" :route-id="card.id" :steps="routeSteps" :zones="zones" :lines="lines"
                     :origin="{ text: card.origin || '' }" :now="now" :redo="redo" :active-zone-id="view.stageId" :perform="perform"
                     @update:mode="setRoute" @update:selected="go({ stepId: $event })" @zone="openStage" @go="$emit('go', $event)"
                     @insert="form = { kind: 'insert', afterStepId: $event.afterStepId }" @switch="startRepush" @add-option="startRepush"

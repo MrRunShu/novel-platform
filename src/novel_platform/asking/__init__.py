@@ -5,7 +5,7 @@ ask 问 question / wait 问题还摆着，这一轮不问 / listen 让他接着�
 一张表单同时只跑一次想候选：跑着的时候又收到 suggest，不再开第二次，等它交上 offer，再看返回的 move。
 """
 
-from novel_platform.asking.brief import brief, changed
+from novel_platform.asking.brief import beside, brief
 from novel_platform.asking.form import (
     Option,
     Slot,
@@ -30,9 +30,9 @@ __all__ = [
     "Slot",
     "adjust",
     "answer",
+    "beside",
     "brief",
     "change",
-    "changed",
     "changed_mind",
     "choices",
     "drop",

@@ -31,8 +31,11 @@ _HAN = re.compile(r"[㐀-䶿一-鿿]")  # CJK 统一表意文字和扩展 A
 _WRONG = ("对不上", "没停对", "不像他", "接不上", "缺前提")
 _WEAK = ("水", "重复", "出戏", "可以更好")
 CLICHE, TOO_LONG, TOO_EARLY = "套话", "太长", "露面太早"  # 程序数出来的几类
-_SECRET_RUN = 3  # 连着几个字和秘密里的一样，就算说破了
-_HUSHED = "这一句碰到了读者还不该知道的事，或者和它对不上。只写看得见的动作和说出口的话，别下结论。"
+_HUSHED = "这一句牵涉读者还不该知道的事，别说破：只写看得见的动作和说出口的话，不下结论。"
+_CLAUSE = re.compile(r"[^，。！？；：:;,!?\n]+")
+# 哪句话里都有的字词：秘密里有、毛病里也有，不等于说破了
+_PLAIN = r"(?:对不上|接不上|说不通|地方|[的了是在有都也就不没和与又还只这那个一些着过上下里他她它们])"
+_TOLD = 0.5  # 秘密的一小句，说出了一半以上才算说破
 
 
 def han_count(text: str) -> int:
@@ -158,12 +161,36 @@ def chapter_problems(
 
 
 def _hushed(problem: dict, hidden: list[str], seen: str) -> dict:
-    """毛病或它的依据里有写章的人没看过的秘密，就整句换成不说破的：依据碰到了秘密，毛病里多半换个说法也说了。
-    原话留在依据里，给作者看。"""
-    secrets, known = {bare(x) for x in hidden if x}, bare(seen)
-    said = bare(f"{problem['text']}。{problem['against']}")
-    runs = {said[i : i + _SECRET_RUN] for i in range(len(said) - _SECRET_RUN + 1)}
-    told = any(run in x for run in runs if run not in known for x in secrets)
-    if not told and not any(x in said and x not in known for x in secrets):
+    """毛病里把写章的人没看过的秘密说了出来，就拿掉说破的那几小句，别的照旧交给他；原话留在依据里，给作者看。
+    依据他看不到，里面有秘密不要紧。"""
+    clauses = _CLAUSE.findall(problem["text"])
+    kept = [x for x in clauses if not _tells(x, hidden, bare(seen))]
+    if len(kept) == len(clauses):
         return problem
-    return {**problem, "text": _HUSHED, "against": f"{problem['text']} {problem['against']}".strip()}
+    left = "，".join(kept) or f"它的毛病是「{problem['kind']}」，写不圆就拿掉。"
+    return {**problem, "text": _HUSHED + left, "against": f"{problem['text']} {problem['against']}".strip()}
+
+
+def _tells(clause: str, hidden: list[str], known: str) -> bool:
+    """这一小句说出了秘密没有：一字不差说了整样（名字、短的一句），或者说出了秘密里一小句的大半。平常的字词、他看得到的都不算。"""
+    said = bare(clause)
+    if any(x in said and x not in known for x in map(_core, hidden) if x):
+        return True
+    for secret in (x for text in hidden for x in _CLAUSE.findall(text)):
+        parts = {x for x in _pairs(secret) if x not in known}
+        told = parts & _pairs(clause)
+        if len(told) > 1 and len(told) >= len(parts) * _TOLD:
+            return True
+    return False
+
+
+def _core(text: str) -> str:
+    """去掉头尾的平常字词；只剩一个字的不算。"""
+    core = re.sub(f"^{_PLAIN}+|{_PLAIN}+$", "", bare(text))
+    return core if len(core) > 1 else ""
+
+
+def _pairs(text: str) -> set[str]:
+    """去掉平常字词以后，挨着的两个字两个字一组。"""
+    said = bare(re.sub(_PLAIN, "", text))
+    return {said[i : i + 2] for i in range(len(said) - 1)}

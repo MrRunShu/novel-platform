@@ -175,22 +175,21 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
 
     @ctx.tool("没转成")
     def tell_push(words: str, key: str = ""):
-        """把他说的话转给后台正在推的剧情。推演正跑着，他说到剧情该怎么走时用：words 照抄他那几个字，想下一步时会照着来；闲聊不转。
-        做到一半停下来问他，他这句话已经说明选哪条时也用：key 填那个选项的，words 照抄他说选它的那几个字；
+        """把他说的话转给这张故事卡的推演，正推着、停下来问他、停了都行。他说到剧情该怎么走：words 照抄他那几个字，key 不填，接着推时会照着来；闲聊不转。
+        停下来问他，他这句话已经说明选哪条：key 填那个选项的，words 照抄他说选它的那几个字；
         问的是写到什么算完、他用自己的话说的，key 填 own。"""
         card_id = ctx.card("")
         job = service.jobs.holder(novel_id, card_id)
         if not original(words, ctx.said):
             raise InvalidInput("他没有说过这句话，words 要照抄")
-        question = job and job["detail"].get("question")
-        if not question:
+        question = (job and job["detail"].get("question")) or {"about": "", "options": []}
+        own = key == "own" and question["about"] == "ending"
+        if not own and key not in [x["key"] for x in question["options"]]:  # 没说选哪个，就是在提要求
             deduce.say(service, novel_id, card_id, words)
-            return "转过去了，想下一步时会照着来，这张故事卡以后重推、写正文也都照着。", []
+            still = "那一问没有替他选，还等着他。" if question["options"] else ""
+            return f"记在这张故事卡上了，接着推、重推、写正文都照着。{still}", []
         if not todo.can_answer_by_words(question):
             raise InvalidInput("这一问要他自己点，不能替他定")
-        own = key == "own" and question["about"] == "ending"
-        if not own and key not in [x["key"] for x in question["options"]]:
-            raise InvalidInput("停着等他选，key 要填他选的那一项；没明说选哪个就别替他选")
         reply = inbox.Reply(key, text=words) if own else inbox.Reply(key, reason=ctx.said)
         inbox.act(service, novel_id, f"ask:{question['id']}", reply)
         return "已经替他答上，后台接着往下做了。", []

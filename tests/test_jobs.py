@@ -477,7 +477,7 @@ def test_killed_after_the_text_landed_the_chapter_is_done_undoable_and_the_rest_
 
     again = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[UPDATE])))
     assert [j["state"] for j in _jobs(again, nid)] == ["interrupted"]
-    assert again.retry_chapter_update(nid, CARD, chapter["id"])["error"] == ""  # 章页的"重试"把剩下的补齐
+    assert builders.retry_update(again, nid, CARD, chapter["id"])["error"] == ""  # 章页的"重试"把剩下的补齐
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
     assert (chapter["summary"], chapter["update_error"]) == ("概述", "")
     model.release.set()

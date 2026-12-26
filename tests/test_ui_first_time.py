@@ -1,5 +1,8 @@
 """第一次用的作者会撞上的：该看见的没摆出来、点了没反应、打的字没了、说的和做的不一样。真服务加无头浏览器，假模型。"""
 
+import re
+from pathlib import Path
+
 import fake_app
 import pytest
 import test_ui_app
@@ -414,3 +417,174 @@ def test_every_cell_of_the_volume_plan_can_be_read_and_changed(start, width):
     page.reload()
     app.button("展开卷纲").click()
     pull.get_by_text("船能开多远").wait_for()
+
+
+def test_see_lands_somewhere_for_every_kind_of_thing(start):
+    """「查看 ›」：每一种指得到的东西都点两回。头一回去到那里；第二回人已经在那儿了，也要翻到、亮一下。"""
+    app = start()
+    page, made, svc = app.page, app.made, app.svc
+    nid = made["novel_id"]
+    from novel_platform.storage import abilities, novels, route
+
+    with novels.session(svc.root, nid) as s:
+        found = route.look(s, made["route_card"])
+        marks = {"name": "印记", "layers": [{"name": "几道印", "shared": False}], "items": [{"name": "一道印"}]}
+        system = abilities.put_system(s, marks)["id"]
+    first_entry = page.locator(".wp-pane [data-card^='entry:']").first
+    places = {
+        "card": (f"card:{made['card_id']}", page.locator(".cp-chrow").first),
+        "inbox": (f"inbox:{made['route_card']}", page.locator(".cp-inbox")),
+        "step": (f"step:{found.steps[2]['id']}", page.locator(".rt-panel").get_by_text("名册自己翻开").first),
+        "stage": (f"stage:{found.stages[0]['id']}", page.locator(".cp-detail")),
+        "chapter": (f"chapter:{made['past_chapters'][0]}", page.locator(".cp-sheet")),
+        "volume": (f"volume:{made['volume2']}", page.locator(".vp-upper")),
+        "line": (f"line:{made['lines']['main']}", page.get_by_text("弄明白那三页是谁加的").first),
+        "seed": (f"seed:{made['seeds']['open']}", page.get_by_text("前台抽屉里上了锁的名册").first),
+        "kind": ("kind:", first_entry),
+        "entry": (made["place"], page.locator(".wp-open").get_by_text("公司大厅").first),
+        "person": (f"person:{made['hero']}", page.locator(".wp-pc")),
+        "system": (f"system:{system}", page.locator(".wp-pane").get_by_text("一道印").first),
+        "template": ("template:road", page.locator(".wp-pvbar").get_by_text("末日车队")),
+        "blend": ("blend:", page.locator(".wp-tab.wp-on").get_by_text("融合")),
+        "page": ("page:world", first_entry),
+        "read": ("", None),  # 正文页没有对话栏，点了就离开这里，不会在同一页再点一回
+    }
+    source = (Path(__file__).parents[1] / "frontend/js/book/chatRows.js").read_text(encoding="utf-8")
+    listed = re.search(r"const PLACES = \[(.*?)\]", source)[1].replace('"', "").split(", ")
+    assert set(places) == set(listed), "加了一种引用，这里也要试一遍"
+    app.go(f"/n/{nid}/world")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    for kind, (ref, there) in places.items():
+        if not ref:
+            continue
+        svc.chat.tell(nid, "done", {"title": f"看{kind}", "answer": "好", "link": ref})
+        see = app.button("查看 ›", app.chat.locator("[data-kind=done]").filter(has_text=f"看{kind}"))
+        see.click()
+        there.wait_for()
+        page.wait_for_timeout(1500)  # 头一回亮的圈灭掉
+        see.click()
+        landed(page)
+        there.wait_for()
+
+
+@WIDTHS
+def test_a_volume_that_is_gone_says_so_and_can_still_be_brought_back(start, width):
+    """撤销升级以后，从对话里点「查看」那一卷：说找不到了，不摆出一页改不了的旧东西；那一行还能把它要回来。"""
+    app = start(width)
+    page, svc, nid = app.page, app.svc, app.made["novel_id"]
+    from novel_platform.planning import promote
+
+    card = app.made["written_card"]
+    job = promote.start(svc, nid, card, name="渡口", mode="plain")
+    assert svc.jobs.wait(job["id"], 20)
+    volume = svc.jobs.read(nid, job["id"])["detail"]["volume_id"]
+    app.go(f"/n/{nid}/volume/{volume}")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    svc.chat.tell(nid, "done", {"title": "看这一卷", "answer": "好", "link": f"volume:{volume}"})
+    page.locator(".vp-upper").wait_for()
+    app.button("撤销升级").first.click()
+    asked = page.locator("dialog[open]")
+    assert "右边对话" in asked.inner_text()
+    app.shot("撤销升级_先问")
+    app.button("撤销升级", asked).click()
+    page.wait_for_url(f"**/card/{card}")
+    app.button("关闭", page.locator(".app-said")).click()  # 底下那条「撤销」没了
+    app.button("查看 ›", app.chat.locator("[data-kind=done]").filter(has_text="看这一卷")).click()
+    page.locator(".ui-two__main").get_by_text("找不到").first.wait_for()
+    assert page.locator(".vp-upper").count() == 0
+    app.shot("没了的卷")
+    row = app.chat.locator("[data-kind=done]").filter(has_text="撤销升级「渡口」")
+    app.button("撤销", row).click()
+    row.get_by_text("已撤销").wait_for()
+    page.locator(".vp-upper").wait_for()
+    app.shot("要回来的卷")
+    app.problems.clear()  # 找不到就是 404
+
+
+@WIDTHS
+def test_a_chapter_whose_changes_were_not_recorded_asks_him_to_retry(start, monkeypatch, width):
+    """写完以后的更新没成：右边说清是哪一章，点「重试」只补更新，正文一个字不动。"""
+    app = start(width)
+    svc, made = app.svc, app.made
+    nid, card = made["novel_id"], made["card_id"]
+    from novel_platform.storage import chapterstore
+
+    real, bad = fake_app.reply_for, [True]
+    monkeypatch.setattr(
+        fake_app, "reply_for", lambda role, user: "不是 JSON" if role == "chapter_update" and bad else real(role, user)
+    )
+    fake_app.builders.write(svc, nid, card)
+    chapter = made["chapter_ids"][0]
+    body = chapterstore.read_chapter(svc.root, nid, chapter)["body"]
+    app.go(f"/n/{nid}/card/{card}")
+    title = app.leaf.locator(".ch-leaf__title")
+    title.get_by_text("的变化没记上").wait_for()
+    assert re.search(r"第 \d+ 章", title.inner_text()) and "没做完" in app.leaf.inner_text()
+    app.shot("变化没记上")
+    bad.clear()
+    app.press("重试")
+    app.report("的变化记上了").wait_for()
+    now = chapterstore.read_chapter(svc.root, nid, chapter)
+    assert (now["update_error"], now["body"]) == ("", body)
+
+
+@WIDTHS
+def test_the_template_and_the_hero_are_shown_before_he_is_asked_about_them(start, width):
+    app = start(width)
+    page, leaf = app.page, app.leaf
+    app.new_book("公路")
+    page.locator("[data-card='template:road']").get_by_text("使用", exact=True).click()
+    leaf.locator(".ch-kv").get_by_text("末日车队").wait_for()
+    page.locator(".wp-page").get_by_text("已选「末日车队」· 还没写进来").first.wait_for()
+    assert "已能用到" not in page.locator(".wp-head").inner_text()
+    assert page.get_by_text("未选模板").count() == 0 and page.get_by_text("这本书还没有蓝本").count() == 0
+    app.shot("选好模板_还没写进来")
+    app.button("查看 ›", leaf).click()
+    page.locator(".wp-pvbar").get_by_text("末日车队").wait_for()
+    settle_until(app, "主角的底牌")
+    body = leaf.locator(".ch-leaf__body").inner_text()
+    assert "陆小满" in body and "从不吃亏的旧货贩子" in body
+    page.locator(".wp-pc").get_by_text("陆小满").first.wait_for()  # 左边也翻开了
+    app.shot("底牌_先看主角")
+
+
+@WIDTHS
+def test_half_pushed_leads_back_to_the_push_and_the_form_is_filled_in(start, teller, width):
+    """点「开始推演」，起点终点节奏 AI 先填好；推到一半停下，主按钮是接着推，不是去分章。"""
+    app = start(width)
+    page, leaf, bar = app.page, app.leaf, app.page.locator(".cp-next")
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活")
+    app.button("开始推演", bar).click()
+    page.wait_for_function("document.querySelector('.ch-leaf textarea')?.value.includes('答案')")
+    app.button("开始推", leaf).wait_for()
+    assert "缺少" not in leaf.inner_text()
+    app.shot("开始推演_AI填好")
+    teller.hold_on = ("deduce_result", 3)
+    leaf.get_by_text("完全不问").click()
+    app.press("开始推")
+    assert teller.reached.wait(20)
+    app.button("停止", bar).click()
+    teller.release.set()
+    bar.get_by_text("推到一半，停下了").wait_for()
+    assert "推好了 2 步，还没到终点" in bar.inner_text()
+    assert bar.locator(".ui-b1").all_inner_texts() == ["继续推演"]
+    app.shot("推到一半")
+
+
+@WIDTHS
+def test_an_ability_shows_its_name_beside_how_good_he_is(start, width):
+    app = start(width)
+    page, made = app.page, app.made
+    app.go(f"/n/{made['novel_id']}/world")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    app.svc.chat.tell(made["novel_id"], "done", {"title": "看主角", "answer": "好", "link": f"person:{made['hero']}"})
+    app.button("查看 ›", app.chat.locator("[data-kind=done]").filter(has_text="看主角")).click()
+    page.locator(".wp-pc").get_by_text("看懂规则：第一条").wait_for()
+    app.shot("能力_带着名字")
+    app.button("修改", page.locator(".wp-pc")).click()
+    page.locator(".wp-pe").get_by_text("看懂规则：第一条").wait_for()
+    page.locator(".wp-pe").get_by_role("textbox", name="一句话").first.fill("说话慢半拍的新员工")  # 预置的人物没写这一格
+    app.button("保存", page.locator(".wp-pc")).click()  # 原样存回去，名字和现状都不变
+    page.locator(".wp-pe").wait_for(state="detached")
+    page.locator(".wp-pc").get_by_text("看懂规则：第一条").wait_for()

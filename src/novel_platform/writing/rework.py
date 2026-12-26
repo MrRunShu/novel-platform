@@ -4,7 +4,7 @@
   edits  [{chapter_id, index, before, after, why}] 改好、还没写进正文的
   others [{chapter_id, index, before, text}] 别处对不上的；作者勾了的，当意见再交一次
   stuck  [{chapter_id, index, why}] 改不了的
-  adopted 采用了 edits 的那次改动的 id，这时 edits 空了，只剩 others 等他定（只在 storage/reworks 里有）
+采用以后别处还有对不上的，另存一份只有 others 的等他定。
 """
 
 from itertools import groupby

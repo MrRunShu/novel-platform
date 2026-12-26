@@ -10,8 +10,9 @@ export function landOn(el) {
   el.animate([ring(0.9, 0), ring(0, 6)], { id: LANDED, duration: 1100, easing: "ease-out" });
 }
 
-// 每一页在「现在看着的那一块」上写 data-land；几块叠着时，后写的在上面。已经亮过哪一处的不再亮
-export function landHere(page) {
+// 每一页在「现在看着的那一块」上写 data-land；几块叠着时，后写的在上面。写了是哪一种引用的（data-land="inbox"），只有去看那一种才亮它。
+// 已经亮过哪一处的不再亮
+export function landHere(page, type) {
   if (!page || page.getAnimations({ subtree: true }).some((a) => a.id === LANDED)) return;
-  landOn([...page.querySelectorAll("[data-land]")].at(-1));
+  landOn(page.querySelector(`[data-land="${type}"]`) || [...page.querySelectorAll("[data-land='']")].at(-1));
 }

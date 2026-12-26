@@ -42,11 +42,7 @@ _COUNTS = re.compile(r"第\s*[\d一二三四五六七八九十]+\s*[张章]|[\d�
 def material(s: Session, volume: dict, before: list[str], first_card: str | None = None) -> str:
     """volume 是 volumes.read 的样子（升级时卷还没建，是空的一份），before 是排在前面的卡，first_card 是正要升级的那张。"""
     moment = timeline.before_card(first_card) if first_card else timeline.so_far(s)
-    said = [
-        f"- {author_notes.LABELS[kind]}：{x.words}"
-        for kind in (author_notes.WANT, author_notes.KEEP)
-        for x in author_notes.alive(s, kind)
-    ]
+    said = [f"- {label}：{x}" for label, x in author_notes.told(s, author_notes.WANT, author_notes.KEEP)]
     return joined(
         world(s, moment, before=before).text,
         section("前面留下的", volume_text.carried(s, before)),

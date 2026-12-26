@@ -82,7 +82,9 @@ class Book:
         res = self.call("POST", url, body, **kwargs)
         if res.headers["content-type"].startswith("text/event-stream"):
             assert "event: done" in res.text and "event: error" not in res.text, res.text
-        if url.endswith(("/chapters/write", "/resume", "/chapter-plan", "/rework")):  # 在后台跑：等它做完再往下
+        if url.endswith(
+            ("/chapters/write", "/resume", "/chapter-plan", "/rework", "/update/retry")
+        ):  # 在后台跑：等它做完再往下
             builders.finish_jobs(self.svc, self.nid)
             job = self.svc.jobs.snapshot(self.nid)["jobs"][-1]
             assert job["state"] == "done", job

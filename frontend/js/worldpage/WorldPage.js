@@ -24,7 +24,7 @@ const NOT_KINDS = ["blueprint", "systems", "new-kind"];
 // 约定：actions 里每个函数返回 Promise，**等新的 world 传进来以后才算完成**；抛错时 message 是给作者看的原因。
 // 要去别的页都发 go，带引用：
 //   line:id｜read:章 id（第二个参数 { quote } 是要找的原文）｜page:lines（第二个参数 { person } 是只看谁的线）
-// 对外的方法：open(引用) 翻开它（kind:id 是看那一类，kind: 是头一类有内容的，template:id 是预览那份模板，template: 是打开模板库，blend: 是打开融合）｜addChange(引用, track, 原文) 打开填写变化的抽屉（正文页「记为变化」过来）。
+// 对外的方法：open(引用) 翻开它，没有这一样是 false（kind:id 是看那一类，kind: 是头一类有内容的，template:id 是预览那份模板，template: 是打开模板库，blend: 是打开融合）｜addChange(引用, track, 原文) 打开填写变化的抽屉（正文页「记为变化」过来）。
 export default {
   components: { Blueprint, ChangeDrawer, ConfirmDialog, EntrySheet, KindNav, KindPane, NewKind, Notice, PersonSheet, PowerSystems, RefPicker, StateBlock, WorldHeader },
   props: {
@@ -106,7 +106,7 @@ export default {
     const openPerson = (target, back) => (opened.value = { ref: target, factionId: book.value.personOf(refId(target))?.main_affiliation || "", back });
     // 点一处引用：条目翻开，人物打开大卡（记着从谁来），力量体系选中那一项
     function openRef(target, event) {
-      if (book.value.resolve(target).gone) return;
+      if (book.value.resolve(target).gone) return false;
       const type = refType(target);
       const from = opened.value && refType(opened.value.ref) === "person" ? opened.value.ref : "";
       if (type === "person") {
@@ -195,9 +195,11 @@ export default {
         if (!props.world) return;
         if (refType(target) === "kind") openKind(refId(target));
         else if (refType(target) === "blend") openBlueprint("mix");
-        else if (refType(target) !== "template") openRef(target);
-        else if (refId(target)) openPreview(refId(target));
-        else openBlueprint("templates");
+        else if (refType(target) === "template") refId(target) ? openPreview(refId(target)) : openBlueprint("templates");
+        else {
+          preview.value = null; // 正预览着别的模板时，要看的是这本书里的
+          return openRef(target);
+        }
       },
       addChange: async (target, track, text = "") => {
         openRef(target);

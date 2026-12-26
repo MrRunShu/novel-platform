@@ -9,7 +9,7 @@ const NOTES_MOST = 10; // 一句话最多带这么多条意见，和后端一样
  *   place 他在哪一页 { kind, id, scope, label, owner }（ref）；cardIds() 是这一卷里的卡；nameOf(卡 id) 是现在怎么叫它
  *   cards      要他动手的几张：刚请他定的、AI 停下来问的、这一页的待处理。能等的先只列在左边，点了「选择」（pin）才拿过来
  *   offer(卡)  请他定一件（开推、升级……）；卡自己带 answer 的就用它，没带的和待处理同一种回答
- *   proceed()  照后端说的下一步走；whole 是「交给 AI」：要填的先由 AI 填好给他改，一路做下去的先给确认卡
+ *   proceed()  照后端说的下一步走；whole 是「交给 AI」：一路做下去的先给确认卡
  *   notes      还没交给 AI 的意见（{ id, kind, where, text, link, at }，at 是正文哪一段），记在浏览器里
  *   say        出了事、旁边没有地方写原因时说一句
  */
@@ -40,8 +40,10 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, notes, wake
     if (["stopped", "failed"].includes(now)) onward.value = false;
   });
 
+  // 开推卡上空着的起点、终点、节奏由 AI 先想好填上，他改过、点了才开始推
+  const filled = (card) => (card.type === "push" ? { ...card, fill: () => post(card.card_id, "/push/aims") } : card);
   function offer(card) {
-    offered.value = card;
+    offered.value = filled(card);
     request.value = { card: card.id };
     wake();
   }
@@ -73,13 +75,11 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, notes, wake
   // ---- 下一步 ----
 
   const post = (cardId, path, body = {}) => book.change("POST", `/cards/${cardId}${path}`, body);
-  // 起点、终点、节奏由 AI 先想好填上，他改过、点了才开始推
-  const filled = (card, cardId) => ({ ...card, fill: () => post(cardId, "/push/aims") });
   const ways = {
     answer: () => {},
     busy: () => {},
     world: () => book.change("POST", "/opening/resume"),
-    push: (step, whole, cardId) => offer(whole ? filled(step.relay || step.card, cardId) : step.card),
+    push: (step, whole) => offer((whole && step.relay) || step.card),
     plan: (step, whole, cardId) => (whole && step.relay ? offer(step.relay) : post(cardId, "/chapter-plan")),
     write: (step, whole, cardId) => (whole && step.relay ? offer(step.relay) : post(cardId, "/chapters/write", { items: [{ mode: "new" }] })),
   };

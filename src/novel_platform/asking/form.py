@@ -17,7 +17,7 @@ from novel_platform.asking.read import read, whole_sentence
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import author_notes, ids, novels
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Form, FormSlot
+from novel_platform.storage.models import AuthorNote, Form, FormSlot
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ def said(
         form = _running(s, form_id)
         if parts is None:
             heard = Heard()
-            heard.keep(text, "unsorted")
+            heard.keep(text, author_notes.UNSORTED)
         else:
             heard = ledger.apply(form, text, [p for p in parts if p not in revised], quoted=[p.words for p in revised])
             heard.answered |= bool(revised)
@@ -121,16 +121,22 @@ def _revised(parts: list[Part], slots: list[FormSlot]) -> list[dict]:
 
 def changed_mind(
     root: Path, novel_id: str, form_ids: list[str], text: str, model: BaseChatModel, *, last_reply: str = ""
-) -> list[dict]:
-    """没有问题在等他时他说了一句：听出他要改以前答过的哪几格，形状同 said 的 heard.revised；没有就是空的。只听，什么都不记。"""
+) -> dict:
+    """没有问题在等他时他说了一句。返回形状同 said 的 heard：revised 是他要改以前答过的哪几格，由调用方去改；
+    同一句里别的话（不要什么、想要什么、随口想到的）在这里就记下。"""
     with novels.session(root, novel_id) as s:
         forms = [_get(s, i) for i in form_ids]
         slots = [slot for form in forms for slot in form.slots]
     if not forms:
-        return []
+        return _heard_shape(Heard())
     *_, latest = forms
-    parts = read(latest, text, model, last_reply, [x for x in slots if x not in latest.slots]) or []
-    return _revised([p for p in parts if p.sure and p.kind in ("change", "reject", "his")], slots)
+    parts = read(latest, text, model, last_reply, [x for x in slots if x not in latest.slots])
+    if parts is None:
+        return _heard_shape(Heard())
+    revised = [p for p in parts if p.sure and p.kind in ("change", "reject", "his")]
+    heard = ledger.beside(text, [p for p in parts if p not in revised], quoted=[p.words for p in revised])
+    with novels.session(root, novel_id) as s:
+        return _heard_shape(heard, _keep(s, heard, latest.scope), revised=_revised(revised, slots))
 
 
 def recall(root: Path, novel_id: str, form_id: str, words: str, model: BaseChatModel) -> dict:
@@ -157,9 +163,10 @@ def change(s: Session, form_id: str, key: str, *, value: str, words: str, choice
 
 def reopen(s: Session, form_id: str, key: str, *, refused: bool) -> None:
     """以前定过的一格清空重新问，那张表单可以已经问完。refused 是他嫌定的那个不好；不是就只是不要 AI 替他定。"""
-    form = _get(s, form_id)
+    form, heard = _get(s, form_id), Heard()
+    heard.let_go(_slot(form, key))
     (ledger.refuse if refused else ledger.give_back)(_slot(form, key))
-    _advance(s, form)
+    _advance(s, form, heard)
 
 
 def _slot(form: Form, key: str) -> FormSlot:
@@ -275,12 +282,15 @@ def _advance(s: Session, form: Form, heard: Heard | None = None, stay: str = "")
     if move.kind == "ask":
         _put_question(form, move.slots[0])
     form.state = {"suggest": "suggesting", "done": "done"}.get(move.kind, "asking")
-    # 想要、不要和道理管整本书；别的想法记下是聊哪一处时说的
-    notes = [
-        author_notes.add(s, scope=form.scope if note["kind"] == author_notes.KEEP else "book", **note)
+    return _turn(form, move, heard, by_ai, _keep(s, heard, form.scope))
+
+
+def _keep(s: Session, heard: Heard, scope: str) -> list[AuthorNote]:
+    """他说的存下来。想要、不要和道理管整本书；别的想法记下是聊哪一处（scope）时说的。"""
+    return [
+        author_notes.add(s, scope=scope if note["kind"] == author_notes.KEEP else "book", **note)
         for note in heard.notes
     ]
-    return _turn(form, move, heard, by_ai, notes)
 
 
 def _put_question(form: Form, slot: FormSlot) -> None:
@@ -313,15 +323,17 @@ def _turn(form: Form, move: Move, heard: Heard, by_ai=(), notes=()) -> dict:
             for x in (move.slots if move.kind == "suggest" else ())
         ],
         "slots": [{k: getattr(x, k) for k in ("key", "title", "value", "choice", "words", "by")} for x in form.slots],
-        "heard": {
-            "filled": heard.filled,
-            "halves": heard.halves,
-            "by_ai": list(by_ai),
-            "notes": [{"id": n.id, "kind": n.kind, "words": n.words, "origin": n.origin} for n in notes],
-            "asks": heard.asks,
-            "works": heard.works,
-            "left": heard.left,
-            "returned": heard.returned,
-            "revised": [],
-        },
+        "heard": _heard_shape(heard, notes, by_ai=list(by_ai)),
+    }
+
+
+def _heard_shape(
+    heard: Heard, notes: list[AuthorNote] = (), *, by_ai: list[str] = (), revised: list[dict] = ()
+) -> dict:
+    """revised 是他改了主意的几格，见 _revised。"""
+    return {
+        **{k: getattr(heard, k) for k in ("filled", "halves", "asks", "works", "left", "returned")},
+        "by_ai": by_ai,
+        "notes": [{"id": n.id, "kind": n.kind, "words": n.words, "origin": n.origin} for n in notes],
+        "revised": revised,
     }

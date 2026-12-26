@@ -6,7 +6,7 @@ import { useBook } from "./bookContext.js";
 import { usePref } from "./prefs.js";
 import { undoChange } from "./undo.js";
 
-const named = (items, column) => items.filter((i) => i.column === column).map(({ id, name }) => ({ id, name }));
+const named = (items, column) => items.filter((i) => i.column === column).map(({ id, called, name }) => ({ id, name: called || name }));
 
 export default {
   components: { ReadPage },

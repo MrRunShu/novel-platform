@@ -7,11 +7,13 @@ from typing import Literal
 from novel_platform.asking.quote import left_out, says_nothing
 from novel_platform.llm.parsing import Reply
 from novel_platform.storage import author_notes
+from novel_platform.storage.mdsections import bare
 from novel_platform.storage.models import Form, FormSlot
 
 ASK, KEY, QUIET, ONCE = HOWS = ("ask", "key", "quiet", "once")
 HIS = "his"  # 他说过不要 AI 替他定这一格：只问，不替他填；开表单时不能这么写
 MODES = ("ask", "key", "auto")
+_HIS_OWN = ("author", "picked")  # 一格是他自己答的，不是 AI 填的
 _MOST_ASKED = 2  # 他说了半句还不够填的，问过这么多次就给候选；候选也给过了，就由 AI 填
 _MANY_IDEAS = 3  # 一句话里有这么多别的想法，说明他正说在兴头上，先听
 
@@ -44,9 +46,15 @@ class Heard:
     ideas: int = 0
     answered: bool = False  # 回应了正在问的那一格
 
-    def keep(self, words: str, origin: str = "said") -> None:
+    def keep(self, words: str, origin: str = author_notes.SAID) -> None:
         if not says_nothing(words):
             self.notes.append({"kind": author_notes.KEEP, "words": words, "origin": origin})
+
+    def let_go(self, slot: FormSlot) -> None:
+        """他自己定过的这一格不要了：记成换掉的，不再当成他的主意。"""
+        if slot.by in _HIS_OWN:
+            old = {"kind": author_notes.KEEP, "words": slot.words or slot.value, "origin": author_notes.REPLACED}
+            self.notes.append(old | {"state": author_notes.OLD})
 
     def idea(self, words: str) -> None:
         self.keep(words)
@@ -151,6 +159,7 @@ def apply(form: Form, text: str, parts: list[Part], *, quoted: list[str] = ()) -
         elif part.kind in ("answer", "change"):
             heard.answered |= _take(slot, part, heard) and slot is here
         elif part.kind == "reject":
+            heard.let_go(slot)
             refuse(slot)
             heard.answered |= slot is here
         elif part.kind == "his":
@@ -159,29 +168,46 @@ def apply(form: Form, text: str, parts: list[Part], *, quoted: list[str] = ()) -
         elif part.kind == "leave":
             _leave(form, slot, part, heard)
             heard.answered |= part.rest or slot is here
-        elif part.kind == "idea":
-            heard.idea(part.words)
-        elif part.kind == "want":
-            heard.notes.append({"kind": author_notes.WANT, "words": part.words})
-            heard.ideas += 1
-        elif part.kind == "theme":
-            heard.notes.append({"kind": author_notes.THEME, "words": part.words})
-        elif part.kind == "no":
-            state = author_notes.ON if part.for_book else author_notes.RAW
-            heard.notes.append({"kind": author_notes.NO, "words": part.words, "state": state})
-        elif part.kind == "ask":
-            heard.asks.append(part.words)
-        elif part.kind == "work":
-            heard.works.append(part.words)
+        else:
+            _jot(part, heard)
     for piece in left_out(text, [*quoted, *(p.words for p in parts)]):
-        heard.keep(piece, "unsorted")
+        heard.keep(piece, author_notes.UNSORTED)
     return heard
+
+
+def beside(text: str, parts: list[Part], *, quoted: list[str]) -> Heard:
+    """没有在问哪一格时，他这句话里除了改主意以外还说了什么；quoted 是改主意的几段。"""
+    heard = Heard()
+    for part in parts:
+        _jot(part.model_copy(update={"kind": "idea"}) if part.kind == "answer" else part, heard)
+    if quoted:  # 一段都没改的是平常聊天，没归类的不用留
+        for piece in left_out(text, [*quoted, *(p.words for p in parts)]):
+            heard.keep(piece, author_notes.UNSORTED)
+    return heard
+
+
+def _jot(part: Part, heard: Heard) -> None:
+    """不是说哪一格的一段。"""
+    if part.kind == "idea" or not part.sure:
+        heard.idea(part.words)
+    elif part.kind == "want":
+        heard.notes.append({"kind": author_notes.WANT, "words": part.words})
+        heard.ideas += 1
+    elif part.kind == "theme":
+        heard.notes.append({"kind": author_notes.THEME, "words": part.words})
+    elif part.kind == "no":
+        state = author_notes.ON if part.for_book else author_notes.RAW
+        heard.notes.append({"kind": author_notes.NO, "words": part.words, "state": state})
+    elif part.kind == "ask":
+        heard.asks.append(part.words)
+    elif part.kind == "work":
+        heard.works.append(part.words)
 
 
 def _take(slot: FormSlot, part: Part, heard: Heard) -> bool:
     """作者说的填进这一格，返回收没收下。"""
     option = next((c for c in slot.candidates if c["id"] == part.choice), None) if part.choice else None
-    his_own = slot.by in ("author", "picked")
+    his_own = slot.by in _HIS_OWN
     half = not part.enough and option is None and part.kind == "answer"
     # 顺口提到的不改他自己定过的；半句不盖掉整句，只问一次的也不为半句再问
     if (his_own and part.kind == "answer") or (half and (slot.by or slot.how == ONCE)):
@@ -194,15 +220,22 @@ def _take(slot: FormSlot, part: Part, heard: Heard) -> bool:
         heard.halves.append(part.words)
         return True
     if his_own:
-        heard.keep(slot.words or slot.value, "replaced")
+        heard.let_go(slot)
     if option:
         for other in live(slot):
             if other is not option and not other["ready"]:
                 heard.keep(other["text"], "unpicked")
-    value = part.value or (option["text"] if option else part.words)
+    value = _picked(option["text"], part.value) if option else part.value or part.words
     _fill(slot, heard, value=value, words=part.words, by="picked" if option else "author", choice=part.choice)
     heard.filled.append(slot.key)
     return True
+
+
+def _picked(option: str, more: str) -> str:
+    """选了现成的一项，照那一项的原文记，代价这些才不会丢；他另外加的接在后面。"""
+    if not more or bare(more) in bare(option):
+        return option
+    return more if bare(option) in bare(more) else f"{option}（{more}）"
 
 
 def fill_by_ai(slot: FormSlot, heard: Heard) -> None:

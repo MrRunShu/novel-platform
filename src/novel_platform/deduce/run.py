@@ -286,14 +286,15 @@ def answer(service: "Service", novel_id: str, card_id: str, question_id: str, gi
 
 
 def say(service: "Service", novel_id: str, card_id: str, text: str) -> None:
-    """推演的时候作者说了一句：不打断，想下一步时读到。以后重推、接回、写这张卡的正文也都带着，说不要了用 deduction.drop_wish。"""
-    text = text.strip()
-    job = service.jobs.holder(novel_id, card_id)
-    if job is None or job["kind"] != KIND:
-        raise InvalidInput("这张卡现在没有在推演")
-    if not text:
+    """作者对这张卡的剧情提了一句要求，记在卡上：正推着的不打断，想下一步时读到；停着等他选、停了、推完了的，接着推、重推、
+    接回、写这张卡的正文时都带着。说不要了用 deduction.drop_wish。"""
+    if not (text := text.strip()):
         raise InvalidInput("还没有写内容")
-    with desk(service.root, novel_id, job["detail"]["run_id"]) as d:
+    with novels.session(service.root, novel_id) as s:
+        last = next(iter(deduction.runs(s, card_id)), None)
+    if last is None:
+        raise InvalidInput("这张卡还没有推演过")
+    with desk(service.root, novel_id, last.id) as d:
         d.said(text)
 
 

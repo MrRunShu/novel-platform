@@ -253,6 +253,8 @@ export const NEXT = {
   waitingHint: "在右边选",
   todo: (n) => `有 ${n} 件待处理`,
   todoHint: "可在「待处理」中确认",
+  halfway: "推到一半，停下了",
+  halfwayHint: (steps) => `推好了 ${steps} 步，还没到终点`,
   needPlan: (steps) => `把 ${steps} 步分成章`,
   needPlanHint: "AI 先分，可再修改",
   nextChapter: (n, title) => (title ? `写第 ${n} 章「${title}」` : `写第 ${n} 章`),

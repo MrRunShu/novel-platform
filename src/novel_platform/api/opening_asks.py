@@ -10,17 +10,26 @@ _NAMED = 2  # 每一类说出头几条的名字
 
 
 def more(svc: Service, novel_id: str, ask_id: str) -> dict:
-    """这一问（编号 ask_id）另带的 {details: [{label, text}], link 看它去哪, options, why 推荐第一个的理由}，用得着的才有。
+    """这一问（编号 ask_id）另带的 {details: [{label, text}], options, why 推荐第一个的理由}，用得着的才有。
     读清单到这里的一会儿里，它也许已经答过、换成下一问了：那就什么都不带，页面马上会重读。"""
-    form = svc.opening.look(novel_id)["question"]
-    question = form and form["question"]
+    now = svc.opening.look(novel_id)
+    question = now["question"] and now["question"]["question"]
     if not question or question["ask_id"] != ask_id:
         return {}
-    make = {"world_ok": _world, "hero_ok": _hero, "twist": _ideas}.get(question["slot"])
+    if now["step"] == "branch":
+        return _template(svc.opening.template(novel_id))
+    # 先让他看看主角是谁，再问底牌
+    make = {"world_ok": _world, "last_resort": _hero, "hero_ok": _hero, "twist": _ideas}.get(now["step"])
     if make is None:
         return {}
     with novels.session(svc.root, novel_id) as s:
         return make(s, question)
+
+
+def _template(found: dict) -> dict:
+    """这几问是模板自带的：说一声用的是哪一份，软件替他挑的说为什么。"""
+    told = (("模板", found["name"]), ("为什么选它", found["why"]))
+    return {"details": [{"label": k, "text": v} for k, v in told if v]}
 
 
 def _world(s: Session, _) -> dict:
@@ -28,9 +37,7 @@ def _world(s: Session, _) -> dict:
     names = {k["id"]: [x["name"] for x in view.entries if x["kind_id"] == k["id"] and not x["spare"]] for k in listed}
     groups = [(k["name"], names[k["id"]], "条") for k in listed]
     groups.append(("力量体系", [x["name"] for x in view.systems], "套"))
-    details = [{"label": name, "text": _count(own, unit)} for name, own, unit in groups if own]
-    first = next((f"kind:{kind_id}" for kind_id, own in names.items() if own), "page:world")
-    return {"details": details, "link": first}
+    return {"details": [{"label": name, "text": _count(own, unit)} for name, own, unit in groups if own]}
 
 
 def _count(names: list[str], unit: str) -> str:
@@ -45,7 +52,7 @@ def _hero(s: Session, _) -> dict:
     asked = steps.get("last_resort", {}).get("form_id")  # 选好的底牌要等他点头才写到人物上
     chosen = asking.look(s, asked)["slots"][0]["value"] if asked else hero["last_resort"]
     told = (("名字", hero["name"]), ("介绍", hero["intro"]), ("底牌", chosen))
-    return {"details": [{"label": k, "text": v} for k, v in told if v], "link": hero["ref"]}
+    return {"details": [{"label": k, "text": v} for k, v in told if v]}
 
 
 def _ideas(s: Session, question: dict) -> dict:

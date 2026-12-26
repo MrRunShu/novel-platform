@@ -6,6 +6,7 @@
 """
 
 import logging
+from collections.abc import Iterable
 from contextlib import suppress
 
 from sqlalchemy import select
@@ -171,12 +172,28 @@ def _store(
                 text = f"打算里是{plan['text']}，正文写成了别的样子：{x['why'] or x['quote']}"
                 where = {"step_id": plan["step_id"], "chapter_id": chapter_id}
                 issues.add(s, mismatch.OTHERWISE, text, quote=x["quote"], **where)
+        _tell_untold(s, chapter_id, missed.values(), facts)
         settings += sum(_arrive(s, chapter_id, x) for x in result["arrived"])
         _put_on_lines(s, desk.novel_id, result, names["线"], {x["n"]: x["id"] for x in facts.steps})
         lines.use_on_steps(s, desk.card_id)
     if desk.auto:
         _accept_all(desk, chapter_id)
     return {"settings": settings, "lines": len(result["new_lines"])}
+
+
+def _tell_untold(s: Session, chapter_id: str, missed: Iterable[dict], facts: Facts) -> None:
+    """资源的增减正文一句没写：记成一条提醒。那一步后面还有章要写的先不说，也许下一章就写到了。"""
+    done = {x["id"] for x in facts.route.chapters if x["status"] == chapterstore.DONE} | {chapter_id}
+    lost = [
+        x["text"]
+        for x in missed
+        if x["change"]["column"] == fields.RESOURCE
+        and x["change"]["delta"]
+        and done >= {*facts.route.step(x["step_id"])["chapter_ids"]}
+    ]
+    if lost:
+        text = f"正文没写到：{'；'.join(lost)}。后面写到它时，只当不知道还剩多少"
+        issues.add(s, mismatch.UNTOLD, text, chapter_id=chapter_id, weak=True, suggestion="想让它算数，在正文里提一句")
 
 
 def _span(body: str, text: str) -> tuple[int | None, int | None]:
@@ -188,7 +205,7 @@ def _span(body: str, text: str) -> tuple[int | None, int | None]:
 def _solve_old(s: Session, chapter_id: str) -> None:
     """上一次更新这一章时留下的问题，这一次重新看。"""
     for old in issues.unsolved(s):
-        if old["kind"] == mismatch.OTHERWISE and old["chapter_id"] == chapter_id:
+        if old["kind"] in (mismatch.OTHERWISE, mismatch.UNTOLD) and old["chapter_id"] == chapter_id:
             issues.solve(s, old["id"])
 
 

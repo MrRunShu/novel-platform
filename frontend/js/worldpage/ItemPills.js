@@ -1,4 +1,5 @@
 import { ResultMark } from "../ui/index.js";
+import { itemText } from "./book.js";
 import { useWorld } from "./context.js";
 import { CHANGE } from "./labels.js";
 
@@ -6,11 +7,11 @@ import { CHANGE } from "./labels.js";
 export default {
   components: { ResultMark },
   props: { items: { type: Array, required: true }, states: Boolean },
-  setup: () => ({ ...useWorld(), CHANGE }),
+  setup: () => ({ ...useWorld(), itemText, CHANGE }),
   template: `
     <div class="wp-ones">
       <button v-for="x in items" :key="x.id" type="button" class="wp-pillb" :class="states && ['wp-cd', x.good ? 'wp-good' : 'wp-bad']" :data-track="'item:' + x.id"
               :disabled="readonly" :title="CHANGE.markTip" @click="openChanges('item:' + x.id)">
-        <ResultMark v-if="states" :kind="x.good ? 'up' : 'down'" /><span class="wp-pilln">{{ x.name }}</span>
+        <ResultMark v-if="states" :kind="x.good ? 'up' : 'down'" /><span class="wp-pilln">{{ itemText(x) }}</span>
         <span v-if="x.changes || x.proposal" class="wp-mark" :class="{ 'wp-aim': x.proposal }">{{ x.proposal ? CHANGE.proposed : CHANGE.mark(x.changes) }}</span></button></div>`,
 };

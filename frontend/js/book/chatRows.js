@@ -2,7 +2,7 @@
 import { refType } from "../ui/refs.js";
 import { CHAT } from "./labels.js";
 
-const PLACES = ["card", "volume", "stage", "step", "chapter", "read", "line", "seed", "entry", "person", "system", "blend", "page"];
+const PLACES = ["card", "volume", "stage", "step", "chapter", "read", "line", "seed", "entry", "person", "system", "kind", "template", "blend", "inbox", "page"];
 const linkOf = (ref) => (ref && PLACES.includes(refType(ref)) ? ref : "");
 
 const EVENTS = {

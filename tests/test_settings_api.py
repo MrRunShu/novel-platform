@@ -135,7 +135,7 @@ def test_the_reviewer_is_not_needed_when_there_is_nothing_to_review(world):
     assert written.state == "done" and chapter["update_error"]
     world.put("/tasks/review", {"provider": "other", "model": "chat"})
     world.keys.delete("other")
-    assert svc.retry_chapter_update(nid, card, chapter["id"])["error"] == ""
+    assert builders.retry_update(svc, nid, card, chapter["id"])["error"] == ""
 
 
 # ---- 接口 ----

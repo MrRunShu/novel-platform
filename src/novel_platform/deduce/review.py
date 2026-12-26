@@ -20,8 +20,8 @@ from novel_platform.storage.mdsections import bare
 _BLOCK = "推演审核"
 
 
-def one_step(model: BaseChatModel, m: Material, *, arrived: bool) -> dict[str, Fault]:
-    """刚推出来的一步 {哪一问: 意见}：变故、选择、结果、规则，说到了的另有终点。"""
+def one_step(model: BaseChatModel, m: Material, *, arrived: bool) -> list[Fault]:
+    """刚推出来的一步的意见，about 是哪一问：变故、选择、结果、规则，说到了的另有终点。同一问可以有几条。"""
     step = m.route.steps[m.n - 1]
     claim = f"它说到这里就到了。{m.goal()}" if arrived else ""
     user = joined(
@@ -29,17 +29,17 @@ def one_step(model: BaseChatModel, m: Material, *, arrived: bool) -> dict[str, F
     )
     asked = {"变故", "选择", "结果", "规则", *(["终点"] if arrived else [])}
 
-    def read(reply: str, strict: bool) -> dict[str, Fault]:
-        faults = [x for x in _faults(reply, "问题", lambda x: step_text(step), strict) if x.quote]
-        return {x.about: x for x in faults if x.about in asked}
+    def read(reply: str, strict: bool) -> list[Fault]:
+        faults = _faults(reply, "问题", lambda x: step_text(step), strict)
+        return [x for x in faults if x.quote and x.about in asked]
 
     return _ask(model, "review_step", user, read)
 
 
 def after_rejoin(
     model: BaseChatModel, m: Material, first: int, changed: list[int], affected: dict[str, list[str]]
-) -> dict[str, Fault]:
-    """换过中间一段以后，从第 first 步起说不通的 {步 id: 意见}。changed 是换过第几步，affected 是程序找到的线索 {步 id: [原因]}。"""
+) -> list[tuple[str, Fault]]:
+    """换过中间一段以后，从第 first 步起说不通的 [(步 id, 意见)]。changed 是换过第几步，affected 是程序找到的线索 {步 id: [原因]}。"""
     clues = [f"- 第 {x['n']} 步：{'；'.join(affected[x['id']])}" for x in m.route.steps if x["id"] in affected]
     user = joined(
         m.whole(),
@@ -49,8 +49,8 @@ def after_rejoin(
         section("程序对出来的变化", "\n".join(clues)),
     )
 
-    def read(reply: str, strict: bool) -> dict[str, Fault]:
-        return {s["id"]: x for s, x in _on_steps(m, reply, "说不通", strict) if s["n"] >= first}
+    def read(reply: str, strict: bool) -> list[tuple[str, Fault]]:
+        return [(s["id"], x) for s, x in _on_steps(m, reply, "说不通", strict) if s["n"] >= first]
 
     return _ask(model, "review_rejoin", user, read)
 

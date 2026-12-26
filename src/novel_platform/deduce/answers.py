@@ -90,7 +90,7 @@ def ask_issue(desk: Desk) -> Ask:
     issue = desk.s.get(Issue, desk.p.queue[0])
     n = desk.route.step(issue.step_id)["n"]
     options = (
-        Option("解决", f"重新推演第 {n} 步，再接回后面", FIX),
+        Option("解决", f"只重新推演第 {n} 步", FIX),
         Option("留作故事线", "线库里多一条候选", LINE),
         Option("忽略", "以后不再提", IGNORE),
     )
@@ -196,11 +196,17 @@ def settle_issue(s: Session, novel_id: str, issue_id: str, key: str, note: str =
 
 def start_fix(s: Session, p: Progress, found: Route, issue_id: str, wish: str = "") -> None:
     """解决一个问题：重推它说的那一步，再接回下一步。"""
-    issue = issues.open_one(s, issue_id)
-    told = [f"原来这一步的问题：{issue.text}", issue.suggestion and f"可以这样改：{issue.suggestion}", wish]
-    rejoin = found.following(issue.step_id)
-    guide, rejoin_id = "\n".join(filter(None, told)), rejoin["id"] if rejoin else ""
-    p.stretch = repush.replace(s, found, issue.step_id, rejoin_id, guide, fixing=issue.text)
+    step_id = issues.open_one(s, issue_id).step_id
+    # 这一步要整个换掉：它身上别的毛病也得一起说，不然跟着旧的一步没了
+    here = [x for x in issues.unsolved(s, found.card_id) if x["step_id"] == step_id]
+    here = [x for x in here if x["id"] == issue_id or not x["weak"]]
+    told = []
+    for x in here:
+        told += [f"原来这一步的问题：{x['text']}", x["suggestion"] and f"可以这样改：{x['suggestion']}"]
+    rejoin = found.following(step_id)
+    guide, rejoin_id = "\n".join(filter(None, [*told, wish])), rejoin["id"] if rejoin else ""
+    fixing = "；".join(x["text"] for x in here)
+    p.stretch = repush.replace(s, found, step_id, rejoin_id, guide, fixing=fixing)
     p.next_step()
 
 

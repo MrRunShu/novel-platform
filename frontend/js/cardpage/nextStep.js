@@ -4,7 +4,7 @@ import { NEXT } from "./labels.js";
 import { nextChapter, span } from "./model.js";
 
 // 底条「下一步」写哪句话、给哪几个按钮。纯函数；写章的入口只有这一条。
-// 输入：card.phase（后端算的阶段）、stages、steps、chapters、run（AI 正在干的活，没有就是 null；asks 是推演中途会停下来问他）、
+// 输入：card.phase（后端算的阶段）、card.halfway（推演推到一半停了）、stages、steps、chapters、run（AI 正在干的活，没有就是 null；asks 是推演中途会停下来问他）、
 //      todoCount（待处理件数，不算优化建议）、viewing（正在看的那一章，没在看就是 null）。
 // 输出：{ busy（前面画金点）, text, hint, actions: [{ key, label, primary, chapterId? }] }
 // key：push 开始推演｜add-step 自己写第一步｜stop 停下正在干的活｜plan 规划章节｜open-prev 看上一章｜write 写下一章、写这一章｜resume 继续生成｜rewrite 重写这一章
@@ -29,6 +29,12 @@ export function nextStep({ card, stages, steps, chapters, run, todoCount, viewin
     }
   }
 
+  if (card.halfway) {
+    const next = nextChapter(chapters);
+    const other = next ? { key: next.status === "half" ? "resume" : "write", label: next.status === "half" ? NEXT.resume : NEXT.write(next.no), chapterId: next.id } : { key: "plan", label: NEXT.plan };
+    const done = steps.filter((s) => s.result).length;
+    return say(NEXT.halfway, NEXT.halfwayHint(done), [...(done ? [other] : []), { key: "push", label: NEXT.pushOn, primary: true }]);
+  }
   if (!steps.length && !chapters.length) {
     const saved = stages.findIndex((s) => (s.premise || "").trim());
     if (saved >= 0) return say(NEXT.hasPremise(saved + 1), NEXT.hasPremiseHint, [{ key: "push", label: NEXT.push, primary: true }]);

@@ -123,10 +123,12 @@ def _marks(i: dict) -> dict:
 def _item(i: dict) -> dict:
     ref, number = _power_ref(i["power"])
     waiting = i["proposals"][-1] if i["proposals"] else None
+    now = setting_text.item_name(i["column"], i["name"], i["value"], i["grade"])
     return {
         "id": i["id"],
         "column": COLUMNS[i["column"]],
-        "name": setting_text.item_name(i["column"], i["name"], i["value"], i["grade"]),
+        "name": now,
+        "called": i["name"] if i["name"] != now else "",  # name 写的是现在的样子时，它本来叫什么
         "ref": ref or (i["link"] or {}).get("ref", ""),
         "value": i["amount"] if i["amount"] is not None else number,
         "unit": i["unit"],

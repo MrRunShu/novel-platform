@@ -84,8 +84,8 @@ export function indexWorld(world) {
 
 // 世界已经有了：用着一份模板，或者从零写出来的
 export const hasWorld = ({ blueprint, entries }) => !!blueprint.main || entries.length > 0;
-// 蓝本这一栏写什么：模板的名字、从零写的、还没有
-export const originOf = (world) => world.blueprint.name || (hasWorld(world) ? HEAD.fromScratch : HEAD.noTemplate);
+// 蓝本这一栏写什么：模板的名字（选好还没写进来的说明白）、从零写的、还没有
+export const originOf = (world) => (world.blueprint.chosen && HEAD.chosen(world.blueprint.chosen.name)) || world.blueprint.name || (hasWorld(world) ? HEAD.fromScratch : HEAD.noTemplate);
 
 export const itemsIn = (person, column) => person.items.filter((x) => x.column === column);
 export const hasManyThings = (person) =>
@@ -94,24 +94,29 @@ export const hasManyThings = (person) =>
   person.lines.length > MANY_LINES ||
   (person.other_affiliations || []).length > MANY_AFFILIATIONS;
 
-// 一张能力牌或资源牌上写什么。{ head, name, value, unit, ladder: { size, at } | null, bar: 百分比 | null, gone }
+// 能力、状态的一项写成一句：「打冰淇淋：一分钟八支」。只写现在的样子，看不出是哪一样
+export const itemText = (item) => (item.called ? `${item.called}：${item.name}` : item.name);
+
+// 一张能力牌或资源牌上写什么。{ head, called（和 name 不一样才有）, name, value, unit, ladder: { size, at } | null, bar: 百分比 | null, gone }
 export function tileOf(book, item, words) {
   const value = item.value ?? null;
   if (item.column === "resource") {
     const target = item.ref ? book.resolve(item.ref, item.name) : null;
     return { head: words.resource(statusLabel(item.status)), name: target ? target.name : item.name, value, unit: item.unit || "", ladder: null, bar: null, gone: !!target?.gone };
   }
-  if (!item.ref) return { head: words.own, name: item.name, value, unit: item.unit || "", ladder: null, bar: null, gone: false };
+  const called = item.called || "";
+  if (!item.ref) return { head: words.own, called, name: item.name, value, unit: item.unit || "", ladder: null, bar: null, gone: false };
   const [id, ...path] = refId(item.ref).split("/");
   const system = book.systemOf(id);
   const power = system && itemAt(system, path);
-  if (!power) return { head: system ? system.name : words.gone, name: item.name, value, unit: item.unit || "", ladder: null, bar: null, gone: true };
+  if (!power) return { head: system ? system.name : words.gone, called, name: item.name, value, unit: item.unit || "", ladder: null, bar: null, gone: true };
   const layer = system.layers[path.length - 1];
   const siblings = path.length ? columnSiblings(system, path) : [];
   const chained = value == null && siblings.length > 1 && siblings.some((x) => x.before != null);
   const range = power.range;
   return {
     head: value == null && layer.name !== system.name ? `${system.name} · ${layer.name}` : system.name,
+    called: called === power.name ? "" : called,
     name: power.name,
     value,
     unit: power.unit || item.unit || "",

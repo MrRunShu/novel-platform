@@ -1120,9 +1120,7 @@ def test_demote_over_http_asks_for_confirmation_before_dropping_the_outline(tmp_
     url = f"/api/novels/{nid}/volumes/{vol}/demote"
 
     refused = client.post(url)
-    assert (
-        refused.status_code == 400 and "完结条件" in refused.json()["detail"] and "找不回来" in refused.json()["detail"]
-    )
+    assert refused.status_code == 400 and "完结条件" in refused.json()["detail"]
     assert client.post(url, json={"confirm": False}).status_code == 400
     assert client.get(f"/api/novels/{nid}/volumes/{vol}").json()["ending"] == {"text": "他回到老家", "by": "user"}
 
