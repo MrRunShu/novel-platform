@@ -19,7 +19,7 @@ from pydantic import SecretStr
 
 from novel_platform.errors import InvalidInput
 
-EFFORTS = ("low", "medium", "high")  # 界面只有这三档；模型多出来的档位（minimal、xhigh…）不给选
+EFFORTS = ("low", "medium", "high")  # 资料里的档位只取这三档；多出来的（minimal、xhigh…）不给选
 _NO_KEY = SecretStr("not-needed")
 _log = logging.getLogger(__name__)
 _LIMITS = {"timeout": 180, "max_retries": 1}
@@ -116,9 +116,9 @@ class Provider:
         if self.missing_package:
             return own
         profile = _profile(self.interface, model)
-        levels = profile.get("reasoning_effort_levels") or own.efforts
+        efforts = tuple(e for e in EFFORTS if e in profile.get("reasoning_effort_levels", ())) or own.efforts
         size = profile.get("max_input_tokens")
-        return ModelFacts(_INPUT_OF_TOTAL.get(size, size) or own.context, tuple(e for e in EFFORTS if e in levels))
+        return ModelFacts(_INPUT_OF_TOTAL.get(size, size) or own.context, efforts)
 
 
 @lru_cache(maxsize=512)
@@ -132,11 +132,10 @@ def _profile(interface: Interface, model: str) -> dict:
 
 
 def _make_deepseek(model: str, key: SecretStr, url: str, effort: str) -> BaseChatModel:
-    from langchain_deepseek import ChatDeepSeek
+    from novel_platform.llm.deepseek import ThinkingDeepSeek
 
-    # 关掉思考：官方要求带工具的对话把 reasoning_content 原样发回，否则返回 400，而 ChatDeepSeek 不会发回（2026-12-25 核实）
-    extra = {"extra_body": {"thinking": {"type": "disabled"}}, **({"reasoning_effort": effort} if effort else {})}
-    return ChatDeepSeek(model=model, api_key=key, base_url=url, stream_usage=True, **_LIMITS, **extra)
+    extra = {"reasoning_effort": effort} if effort else {}
+    return ThinkingDeepSeek(model=model, api_key=key, base_url=url, stream_usage=True, **_LIMITS, **extra)
 
 
 def _make_google(model: str, key: SecretStr, url: str, effort: str) -> BaseChatModel:
@@ -241,6 +240,7 @@ _ANTHROPIC = Interface("langchain-anthropic", "langchain_anthropic", _make_anthr
 
 _IN_PACKAGE = ModelFacts(None)  # 上下文长度和档位在 LangChain 的模型资料里有，不另写
 _CLAUDE = ModelFacts(1_000_000, EFFORTS)
+_DEEPSEEK_V4 = ModelFacts(None, ("low", "high", "max"))  # 官方没有「中」
 _KIMI_K3 = ModelFacts(1_048_576, ("low", "high"))
 
 # 核实过没有（2026-12-25 对着各家公开文档查的）：
@@ -253,8 +253,8 @@ PROVIDERS: tuple[Provider, ...] = (
         _DEEPSEEK,
         "https://api.deepseek.com",
         (
-            ("deepseek-flash", _IN_PACKAGE),
-            ("deepseek-v4-pro", _IN_PACKAGE),
+            ("deepseek-flash", _DEEPSEEK_V4),
+            ("deepseek-v4-pro", _DEEPSEEK_V4),
         ),
     ),
     Provider(

@@ -42,7 +42,7 @@ class ChoiceIn(BaseModel):
 
 
 class TaskChoiceIn(ChoiceIn):
-    effort: Literal["", "low", "medium", "high"] = ""
+    effort: Literal["", "low", "medium", "high", "max"] = ""
 
 
 class CompactAtIn(BaseModel):

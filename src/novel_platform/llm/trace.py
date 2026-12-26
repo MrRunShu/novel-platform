@@ -304,10 +304,11 @@ def _sent(message) -> dict:
 
 
 def thinking_of(message) -> str:
-    """回复里的思考摘要（Gemini 开 include_thoughts 后 content 是一串块，思考块 type 为 thinking）。"""
+    """回复里的思考摘要：Gemini 开 include_thoughts 后 content 是一串块，思考块 type 为 thinking；
+    DeepSeek 的不在 content 里。"""
     content = getattr(message, "content", None)
     if not isinstance(content, list):
-        return ""
+        return getattr(message, "additional_kwargs", {}).get("reasoning_content") or ""
     return "".join(b.get("thinking", "") for b in content if isinstance(b, dict) and b.get("type") == "thinking")
 
 
