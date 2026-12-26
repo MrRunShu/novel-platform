@@ -23,16 +23,16 @@ import this_copy
 
 this_copy.check()
 
+from fake_models import FakeModels
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform.chat import compress, memory
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
 from novel_platform.config import load_settings
 from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide, parse_plan_guide
+from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.storage import chat_sessions, state, transcript
 
@@ -65,11 +65,10 @@ def _no_model():
     raise RuntimeError("这里只重建请求，不该调模型")
 
 
-def make_service(root: Path, get_model=_no_model, service_class=Service) -> Service:
+def make_service(root: Path, models=None, service_class=Service) -> Service:
     """照 app.py 建 Service，数据根目录是 root（临时目录）。不给模型时，任何模型调用都会报错。"""
-    guide = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return service_class(root, get_model, guide, plan_guide, load_settings().check_chapter_end)
+    return service_class(root, models or FakeModels(_no_model), plan_guide, load_settings().check_chapter_end)
 
 
 def chat_ids(root: Path, novel_id: str) -> list[str]:
@@ -128,24 +127,16 @@ def _chat_history(root: Path, novel_id: str, row: dict, notes: list[str]) -> lis
     cache = transcript.branch(root, novel_id, row["session"]).compaction
     if cache and cache.get("upto") not in {m.id for m in earlier}:
         cache = None  # 那次调用之后才做的压缩
-    wanted = []
-
-    def summarize(text: str) -> str:
-        # 只为重建、不为总结：真要总结说明按现在的逻辑这次会压缩，当时未必
-        wanted.append(len(text))
-        raise RuntimeError("重建不总结")
-
-    sent, _ = compress.context_for(earlier, cache, summarize)
-    notes.append("更早的历史按现在的压缩逻辑、最后一条压缩边界重建：查过技巧、或压缩过，会和当时不同")
+    never = float("inf")
+    sent, _ = compress.fit(earlier, cache, None, compress.Budget(never, never))
+    notes.append("更早的历史按最后一条压缩边界重建：查过技巧、或压缩过，会和当时不同")
     if cache:
         notes.append(f"当时已有摘要缓存（总结到消息 {cache.get('upto')}）")
-    if wanted:
-        notes.append(f"按现在的逻辑这次会触发压缩（要总结 {len(wanted[0])} 字）；重建时没有总结，只带了最近几轮")
     return sent
 
 
-def _page_of(rows: list[dict], line: int) -> tuple[str, bool]:
-    """这一行之前最近一条页面操作的请求体里的 (page_scope, new_card_page)。"""
+def _page_of(rows: list[dict], line: int) -> str:
+    """这一行之前最近一条页面操作的请求体里的 page_scope。"""
     for row in reversed(rows[: line - 1]):
         if row.get("type") != "page":
             continue
@@ -154,16 +145,14 @@ def _page_of(rows: list[dict], line: int) -> tuple[str, bool]:
         except json.JSONDecodeError:
             continue
         if isinstance(body, dict) and body.get("page_scope"):
-            return body["page_scope"], bool(body.get("new_card_page"))
+            return body["page_scope"]
     raise LookupError("这一行之前没有带 page_scope 的页面操作")
 
 
-def rebuild_tools(svc: Service, novel_id: str, session_id: str, page_scope: str, new_card: bool) -> list[BaseTool]:
+def rebuild_tools(svc: Service, novel_id: str, page_scope: str) -> list[BaseTool]:
     """按现在的代码和副本里书现在的状态，重建作者在这个页面时聊天拿到的工具。"""
-    page = Page(page_scope, new_card)
-    deduce = chat_sessions.get(svc.root, novel_id, session_id)["deduce"]
-    mode = svc.chat._mode(novel_id, page, deduce)
-    return build_tools(svc.chat._tool_context(novel_id, page, mode))
+    mode = svc.chat._mode(novel_id, page_scope)
+    return build_tools(svc.chat._tool_context(novel_id, page_scope, mode))
 
 
 def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call:
@@ -189,11 +178,9 @@ def rebuild_call(root: Path, novel_id: str, trace_path: Path, line: int) -> Call
         raise LookupError(f"记录里这次新加了 {count} 条消息，重建出的消息只有 {len(sent)} 条，对不上")
     call = Call(line, row, system, sent[:-count], sent[-count:], notes=notes)
     try:
-        scope, new_card = _page_of(rows, line)
-        call.tools = rebuild_tools(make_service(root), novel_id, row["session"], scope, new_card)
-        call.notes.append(
-            f"工具说明按现在的代码、副本里书现在的状态重建（页面 {scope}{'，新故事卡页' if new_card else ''}）"
-        )
+        scope = _page_of(rows, line)
+        call.tools = rebuild_tools(make_service(root), novel_id, scope)
+        call.notes.append(f"工具说明按现在的代码、副本里书现在的状态重建（页面 {scope}）")
     except Exception as exc:  # noqa: BLE001  重建失败只记一行原因，全文照打
         call.notes.append(f"工具说明没重建成：{type(exc).__name__}: {exc}")
     return call
@@ -290,10 +277,12 @@ def print_usage(root: Path, novel_id: str) -> None:
 
 
 def _model_of(root: Path, novel_id: str, session_id: str) -> str:
-    """对话当时的型号：轨迹里最后一次聊天调用的 model；取不到用 .env 的 GOOGLE_MODEL。"""
+    """对话当时的型号：轨迹里最后一次聊天调用的 model。"""
     rows = transcript.rows(root, novel_id, session_id)
     found = [r["model"] for r in rows if r["type"] == "request" and r.get("role") in CHAT_ROLES and r.get("model")]
-    return found[-1] if found else load_settings().google_model
+    if not found:
+        raise LookupError(f"对话 {session_id} 的轨迹里没有型号")
+    return found[-1]
 
 
 def signature_counts(messages: list[BaseMessage], model: str) -> dict[str, int]:

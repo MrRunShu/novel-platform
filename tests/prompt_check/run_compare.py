@@ -24,10 +24,11 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import dump_call
 import experiment
+from fake_models import FakeModels
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage, ToolMessage
@@ -36,8 +37,8 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 
 from novel_platform.chat import memory
 from novel_platform.chat.agent import ChatManager
-from novel_platform.config import load_settings
 from novel_platform.llm import client, trace
+from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import block_tag
 from novel_platform.service import Service
 
@@ -154,18 +155,13 @@ class CapturingService(Service):
 # ---- 各配置换掉的函数 ----
 
 
-def patch_models(main_extra: dict) -> None:
-    """建 Gemini 模型时都开 include_thoughts，再多带 main_extra。
-    make_model 按 PROVIDERS 里的 factory 建模型，所以连那里的引用一起换。"""
-    original = client.gemini
+class WithExtra(Models):
+    """实验用的模型，都开 include_thoughts，再多带 extra。"""
 
-    def gemini(api_key: str, model: str):
-        return original(api_key, model).model_copy(update={"include_thoughts": True, **main_extra})
+    extra: ClassVar[dict] = {}
 
-    client.gemini = gemini
-    for provider in client.PROVIDERS:
-        if provider["factory"] is original:
-            provider["factory"] = gemini
+    def get(self, task: Task):
+        return super().get(task).model_copy(update={"include_thoughts": True, **self.extra})
 
 
 def patch_think_first(session: dict) -> None:
@@ -178,7 +174,7 @@ def patch_think_first(session: dict) -> None:
         recorded = memory.messages_of(self._recorded(novel_id, session["id"]))
         talk = "\n".join(memory.recent_talk(recorded)) or "（无）"
         asked = [SystemMessage(THINK_SYSTEM), HumanMessage(f"## 最近的对话\n{talk}\n\n## 作者这句话\n{text.strip()}")]
-        model = self._service.model_for(novel_id, THINK_BLOCK)
+        model = self._service.model_for(novel_id, Task.CHAT, THINK_BLOCK)
         analysis = client.invoke_text(model, asked, tags=[block_tag(THINK_BLOCK)], role="think_points")
         message.content = f"{message.content}\n\n{THINK_HEADER}\n{analysis}"
         return message
@@ -379,18 +375,17 @@ def main() -> None:
         folder.mkdir(exist_ok=True)
     if args.dry_run:
         main_model = DryChat()
-        get_model = lambda: main_model  # noqa: E731
+        models = FakeModels(lambda: main_model)
     else:
-        patch_models({"reasoning_effort": "high"} if args.config == "A" else {})
-        models = client.ModelSelector(load_settings(), root)
-        print(f"模型：{models.describe()}")
-        get_model = models.get_model
+        models = experiment.real_models(WithExtra)
+        models.extra = {"reasoning_effort": "high"} if args.config == "A" else {}
+        print(f"对话用的模型：{models.info(Task.CHAT).model}")
     session: dict = {}
     if args.config == "C":
         patch_think_first(session)
-    svc = dump_call.make_service(root, get_model, service_class=CapturingService)
+    svc = dump_call.make_service(root, models, service_class=CapturingService)
     novel_id = svc.create_novel(BOOK_TITLE)
-    session["id"] = svc.chat.create_session(novel_id, deduce=False, started_on=PAGE)["id"]
+    session["id"] = svc.chat.create_session(novel_id, started_on=PAGE)["id"]
     log = drive(svc, novel_id, session["id"], args.turns)
     print(f"走了 {len(log)} 个回合、{len(CALLS)} 次模型调用" + ("（假模型，没发请求）" if args.dry_run else ""))
     if folder is None:

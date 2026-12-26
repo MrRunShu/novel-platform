@@ -3,7 +3,7 @@ import { useRouter } from "vue-router";
 import { errorText } from "../api.js";
 import { FILTERS, TAG_GROUPS, applyFilters, countBy } from "../cardFilter.js";
 import { LABELS } from "../labels.js";
-import { cardRoute } from "../nodes.js";
+import { cardRoute, newCardRoute } from "../nodes.js";
 import ConfirmDialog from "./ConfirmDialog.js";
 import Icon from "./Icon.js";
 import PopMenu from "./PopMenu.js";
@@ -60,19 +60,19 @@ export default {
     const activeTags = computed(() => activeNames.value.map((n) => ({ name: n, text: `${TAG_GROUPS.find((g) => g.key === FILTERS[n].group).label}：${FILTERS[n].label}` })));
     // 有"AI 创建、等你认可"的卡时，列表上方说一声（pending 为 new 的卡）
     const pendingNew = computed(() => props.cards.filter((c) => c.pending === "new").length);
-    const open = (id, query = "") => router.push(cardRoute(props.novelId, props.volume, id) + query);
+    const open = (id) => router.push(cardRoute(props.novelId, id));
     const menuError = ref("");
-    const planningId = ref(""); // 正在采纳的那张卡：点子卡采纳时才规划，要等一会，期间行菜单不能再点
+    const busyId = ref(""); // 正在采纳的那张卡：期间行菜单不能再点
     // 行菜单里的动作：失败时在列表上方说一句，不进卡页
     async function run(action, card) {
       menuError.value = "";
-      planningId.value = card.id;
+      busyId.value = card.id;
       try {
         await action();
       } catch (e) {
         menuError.value = errorText(e);
       } finally {
-        planningId.value = "";
+        busyId.value = "";
       }
     }
     const adopt = (card) => run(() => props.accept(card), card);
@@ -99,10 +99,10 @@ export default {
     }
 
     return {
-      on, query, newestFirst, rows, deleting, busy, error, tagQuery, tagGroups, activeTags, pendingNew, menuError, planningId, LABELS, adopt, startWrite,
+      on, query, newestFirst, rows, deleting, busy, error, tagQuery, tagGroups, activeTags, pendingNew, menuError, busyId, LABELS, adopt, startWrite,
       toggle: (name) => (on[name] = !on[name]),
       open, ask, confirmDelete,
-      add: () => open("new"),
+      add: () => router.push(newCardRoute(props.novelId, props.volume)), // 在这一卷里建卡
     };
   },
   template: `
@@ -112,7 +112,7 @@ export default {
         <button type="button" class="board__add lit" @click="add">＋ 新增故事卡</button>
       </div>
 
-      <p v-if="pendingNew" class="board__note"><span class="board__notedot" aria-hidden="true"></span><span>AI 根据卷纲和世界观，先放了 {{ pendingNew }} 张它觉得可能合适的卡，用虚线框标出来；质量不一定好，你来判断。点卡右边“⋯”里的“{{ LABELS.accept }}”，或者开始写，它就变成普通的卡（保留“{{ LABELS.aiCreated }}”的标记）；不想要的直接删。</span></p>
+      <p v-if="pendingNew" class="board__note"><span class="board__notedot" aria-hidden="true"></span><span>{{ pendingNew }} 张 AI 创建的故事卡待确认，以虚线框标出。在卡右侧“⋯”中选择“{{ LABELS.accept }}”或直接开始写作即为采纳；不需要的可删除。</span></p>
 
       <p v-if="menuError" class="form-error" role="alert">{{ menuError }}</p>
 
@@ -152,8 +152,6 @@ export default {
             <span class="card-row__meta">
               <span class="badge" :class="c.progress === 'done' ? 'badge--done' : 'badge--wip'">{{ c.progressText }}</span>
               <span v-if="c.isAi" class="badge" :class="c.unaccepted ? 'badge--ai' : 'badge--ai-mini'">{{ LABELS.aiCreated }}</span>
-              <span v-if="c.position" class="badge badge--pos">{{ c.position }}</span>
-              <span v-if="planningId === c.id" class="card-row__plan" role="status">{{ LABELS.planning }}</span>
             </span>
           </button>
           <div class="card-row__menu">
@@ -164,15 +162,15 @@ export default {
                 </button>
               </template>
               <template #default="{ close }">
-                <button v-if="c.unaccepted" type="button" class="pop__item pop__item--deep lit" :disabled="!!planningId" @click="close(); adopt(c)">{{ LABELS.accept }}</button>
-                <button type="button" class="pop__item pop__item--deep lit" :disabled="!!planningId" @click="close(); startWrite(c)">{{ LABELS.startWrite }}</button>
-                <button type="button" class="pop__item lit" @click="close(); open(c.id, '?edit=1')">{{ LABELS.edit }}</button>
+                <button v-if="c.unaccepted" type="button" class="pop__item pop__item--deep lit" :disabled="!!busyId" @click="close(); adopt(c)">{{ LABELS.accept }}</button>
+                <button type="button" class="pop__item pop__item--deep lit" :disabled="!!busyId" @click="close(); startWrite(c)">{{ LABELS.startWrite }}</button>
+                <button type="button" class="pop__item lit" @click="close(); open(c.id)">{{ LABELS.edit }}</button>
                 <button type="button" class="pop__item pop__item--delete lit" @click="close(); ask(c)">{{ LABELS.remove }}</button>
               </template>
             </PopMenu>
           </div>
         </div>
-        <p v-if="!cards.length" class="board__none">还没有故事卡。点右上角“＋ 新增故事卡”，<br>或者直接对右边的 AI 说你想写什么。</p>
+        <p v-if="!cards.length" class="board__none">还没有故事卡。点右上角“＋ 新增故事卡”。</p>
         <p v-else-if="!rows.length" class="board__none board__none--short">没有符合条件的故事卡。放宽一下筛选试试。</p>
       </div>
       <div class="board__foot">显示 {{ rows.length }} / {{ cards.length }} 张 · 双击打开一张卡</div>

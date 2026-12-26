@@ -6,7 +6,6 @@ import ErrorNotice from "../components/ErrorNotice.js";
 import Icon from "../components/Icon.js";
 import LineDetail from "../components/lines/LineDetail.js";
 import LineList from "../components/lines/LineList.js";
-import LineStages from "../components/lines/LineStages.js";
 import PageFrame from "../components/PageFrame.js";
 import SeedList from "../components/lines/SeedList.js";
 import { api, errorText } from "../api.js";
@@ -15,23 +14,23 @@ import { latestOnly } from "../latest.js";
 import { linesPath, overviewRoute } from "../nodes.js";
 import { novels } from "../stores/novel.js";
 
-const VIEWS = ["list", "stage", "seed"];
+const VIEWS = ["list", "seed"];
 
 // 进页动画（细线从左描出、节点点亮）只在这一页第一次出现时播；之后在列表和展开之间来回不再重播
 let introPlayed = false;
 
-// 线库页：全书的线，三种看法：列表（没完的／已收的折起、搜索、双击一行就地展开）、阶段（线 × 阶段的表）、伏笔（全书伏笔一行一笔）。
-// 待确认的新线候选在列表里，待确认的记录在展开的线里。看法记在地址的 ?view=list|stage|seed 上，展开的是哪条线记在 ?open= 上，
+// 线库页：全书的线，两种看法：列表（没完的／已收的折起、搜索、双击一行就地展开）、伏笔（全书伏笔一行一笔）。
+// 待确认的新线候选在列表里，待确认的记录在展开的线里。看法记在地址的 ?view=list|seed 上，展开的是哪条线记在 ?open= 上，
 // 所以"同时属于 X ›"这种跳转、浏览器的后退都是正常的换地址。
 export default {
-  components: { ChatPanel, CrumbBar, ErrorNotice, Icon, LineDetail, LineList, LineStages, PageFrame, SeedList },
+  components: { ChatPanel, CrumbBar, ErrorNotice, Icon, LineDetail, LineList, PageFrame, SeedList },
   setup() {
     const route = useRoute();
     const router = useRouter();
     const list = ref(null);
     const detail = ref(null);
     const error = ref("");
-    const version = ref(0); // 每次重取加一：阶段、伏笔两种看法自己取数据，靠它知道要重取
+    const version = ref(0); // 每次重取加一：伏笔自己取数据，靠它知道要重取
     const intro = !introPlayed;
     introPlayed = true;
 
@@ -111,7 +110,6 @@ export default {
             <span class="lines__sum">{{ LINES.summary(confirmed.length, openCount, confirmed.length - openCount) }}</span>
           </div>
           <LineList v-if="view === 'list'" :novel-id="id" :lines="list" @open="open" @changed="load" />
-          <LineStages v-else-if="view === 'stage'" :novel-id="id" :tick="version" />
           <SeedList v-else :novel-id="id" :tick="version" />
         </div>
       </PageFrame>

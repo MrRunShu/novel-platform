@@ -1,48 +1,50 @@
-"""待确认的东西（线、线记录、资源、资源变化、节拍）的采纳与拒绝：id 全书唯一，所以前端只给 id，
-这里按"哪张表里有这个 id"分发给各自的模块。要加新一种待确认的东西，只在 _OWNERS 加一行。
-"""
+"""待确认的东西的采纳与拒绝：id 全书唯一，所以页面只给 id，这里按哪张表里有这个 id 交给管它的模块。"""
 
 from pathlib import Path
+from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import beats, ids, lines, novels, proposals, resources
+from novel_platform.errors import InvalidInput
+from novel_platform.storage import abilities, ids, lines, novels, setting_edit
 from novel_platform.storage.models import Line, LineRecord
-
-# 模块 -> 它管的表；模块要有 accept、reject 两个函数
-_OWNERS = {lines: (Line, LineRecord), resources: resources.PENDING_MODELS, beats: beats.PENDING_MODELS}
-
-
-def _owner(root: Path, novel_id: str, obj_id: str):
-    ids.check_id(obj_id, "待确认的项")
-    with novels.session(root, novel_id) as s:
-        for module, models in _OWNERS.items():
-            if any(s.scalar(select(m.id).where(m.id == obj_id)) for m in models):
-                return module
-    raise NotFound("找不到这一项")
 
 
 def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None) -> None:
     """采纳。line_id（移到别的线）只有线上的记录接受，别的收到就报错。"""
-    owner = _owner(root, novel_id, obj_id)
-    if owner is lines:
-        lines.accept(root, novel_id, obj_id, line_id=line_id)
-    elif line_id is not None:
-        raise InvalidInput(lines.RETARGET_ONLY_RECORDS)
-    else:
-        owner.accept(root, novel_id, obj_id)
+    with novels.session(root, novel_id) as s:
+        if _on_line(s, obj_id) is None:
+            if line_id is not None:
+                raise InvalidInput(lines.RETARGET_ONLY_RECORDS)
+            _settings(s, obj_id).accept(s, obj_id)
+            return
+    lines.accept(root, novel_id, obj_id, line_id=line_id)
 
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:
-    """拒绝。拒绝待确认的新线（或它上面的记录）时，先把线记进卡的 rejected_lines：拒绝后引用就清掉了，再也查不到是哪些卡。
-    只在这里记：写完后更新落库失败时回滚新线走的是 lines.reject，那不是作者的拒绝。"""
-    owner = _owner(root, novel_id, obj_id)
-    if owner is lines:
-        with novels.session(root, novel_id) as s:
-            row = s.get(Line, obj_id) or s.get(LineRecord, obj_id)
-            if isinstance(row, Line) and row.state == proposals.PENDING:
-                proposals.remember_rejected_line(s, row)
-            elif isinstance(row, LineRecord) and row.state == proposals.PENDING:
-                proposals.remember_rejected_record(s, row)
-    owner.reject(root, novel_id, obj_id)
+    """拒绝。"""
+    with novels.session(root, novel_id) as s:
+        if _on_line(s, obj_id) is None:
+            _settings(s, obj_id).reject(s, obj_id)
+            return
+    lines.reject(root, novel_id, obj_id)
+
+
+def decide(root: Path, novel_id: str, verb: Literal["accept", "reject"], obj_ids: list[str]) -> None:
+    """设定这边的几样一次收下或忽略：要么都算，要么都不算；一样东西和它的变化一起给也行。"""
+    with novels.session(root, novel_id) as s:
+        systems = {p["id"] for p in abilities.proposals(s)}
+        for obj_id in obj_ids:
+            if obj_id in systems:
+                getattr(abilities, verb)(s, obj_id)
+        getattr(setting_edit, verb)(s, *(obj_id for obj_id in obj_ids if obj_id not in systems))
+
+
+def _on_line(s: Session, obj_id: str) -> Line | LineRecord | None:
+    ids.check_id(obj_id, "待确认的项")
+    return s.get(Line, obj_id) or s.get(LineRecord, obj_id)
+
+
+def _settings(s: Session, obj_id: str):
+    """设定这边的：力量体系的提议存在一格里，其余的在各自的表里。"""
+    return abilities if any(p["id"] == obj_id for p in abilities.proposals(s)) else setting_edit

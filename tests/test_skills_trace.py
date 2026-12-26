@@ -4,16 +4,14 @@ import importlib.util
 import json
 from pathlib import Path
 
+import builders
 import pytest
-from conftest import session_rows, PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_session, write_skill
+from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, chat_session, session_rows, write_skill
+from fake_models import FakeModels
 
-from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.skills import retrieve
-from novel_platform.storage import plan
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 TITLES = [f"技巧{n}" for n in range(8)]
 
 
@@ -35,9 +33,9 @@ def library(tmp_path_factory, monkeypatch):
 
 def chat_rows(tmp_path, said="聊聊技巧3"):
     chat = FakeToolChat(script=[ai_message("好")])
-    svc = Service(tmp_path, lambda: chat, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: chat), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
-    scope = f"volume:{plan.first_volume(tmp_path, nid)}"
+    scope = f"volume:{builders.volume(tmp_path, nid)}"
     list(chat_send(svc, nid, scope, said))
     rows = session_rows(svc.root, nid, chat_session(svc, nid, scope))
     return [r for r in rows if r["kind"] == "skills_picked"]
@@ -100,7 +98,7 @@ def test_show_skills_tasks_lists_the_skills_each_non_chat_model_call_was_given(t
         "kind": "request",
         "time": "2026-12-11T21:10:23+01:00",
         "block": "故事卡",
-        "role": "plan_chapters",
+        "role": "chapter_outline",
         "messages": ["with"],
     }
     without = {"kind": "request", "time": "2026-12-11T21:11:00+01:00", "messages": ["without"]}
@@ -112,7 +110,11 @@ def test_show_skills_tasks_lists_the_skills_each_non_chat_model_call_was_given(t
         json.dumps({"kind": "action"}),
     ]
     script = load_script()
-    assert script.render_tasks(lines).splitlines() == ["21:10:23 故事卡（plan_chapters）", "  1. 技巧甲", "  2. 技巧乙"]
+    assert script.render_tasks(lines).splitlines() == [
+        "21:10:23 故事卡（chapter_outline）",
+        "  1. 技巧甲",
+        "  2. 技巧乙",
+    ]
     book = tmp_path / "书" / "轨迹" / "页面任务"
     book.mkdir(parents=True)
     (book / "一.jsonl").write_text("\n".join(lines), encoding="utf-8")

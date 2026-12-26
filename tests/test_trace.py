@@ -7,33 +7,27 @@ from pathlib import Path
 
 import pytest
 from conftest import (
-    GUIDE,
     PLAN_GUIDE,
+    FakeToolChat,
     ai_message,
     chat_send,
     chat_session,
     fake_id,
-    FakeToolChat,
-    plan_reply,
     session_rows,
 )
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
-from test_chat import EDIT, make, new_card, say
+from test_chat import DOC_ID, EDIT, make, new_card, say
 from test_chat_control import gated, wait_until
+from test_drafting import OUTLINE, draft_call
 from test_write_chapter import CHAPTER, UPDATE, _run, _setup_fake
 
 from novel_platform.app import create_app
 from novel_platform.errors import LLMError
 from novel_platform.llm.client import ask, call_failed, load_prompt
+from novel_platform.llm.models import Task
 from novel_platform.service import Service
-from novel_platform.storage import novels, plan, requests, state, transcript, undo
-
-
-@pytest.fixture(autouse=True)
-def _clean_undo():
-    undo._store.clear()
-    yield
-    undo._store.clear()
+from novel_platform.storage import chapterstore, novels, requests, state, transcript
 
 
 def folder(root, nid):
@@ -83,24 +77,24 @@ def test_a_chat_turn_goes_into_the_sessions_own_file(tmp_path):
     assert [m["type"] for m in requests.detail(tmp_path, nid, second["id"])["messages"]] == ["human", "ai", "tool"]
 
 
-def test_planning_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
-    script = [ai_message("", ("plan_card_chapters", {})), ai_message(plan_reply(2)), ai_message("规划好了")]
+def test_work_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
+    script = [draft_call(f"outline:{DOC_ID}"), ai_message(OUTLINE), ai_message("稿在上面")]
     svc, nid, _ = make(tmp_path, script)
     cid = new_card(tmp_path, nid)
     scope = f"card:{cid}"
-    list(chat_send(svc, nid, scope, "帮我拆章"))
+    list(chat_send(svc, nid, scope, "起草卷纲"))
     sid = chat_session(svc, nid, scope)
 
     [task] = files(tmp_path, nid)
-    assert task.startswith(f"{sid}/") and what_of(task) == "规划卡_村长的晚宴"
+    assert task.startswith(f"{sid}/") and what_of(task) == "起草卷纲"
     said = session_rows(tmp_path, nid, sid)
     assert kinds(said) == ["skills_picked", "request", "subtask", "tool", "request"]
-    assert said[2]["file"] == task and said[2]["what"] == "规划卡_村长的晚宴"
+    assert said[2]["file"] == task and said[2]["what"] == "起草卷纲"
     head, call = rows(tmp_path, nid, task)
-    assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "规划卡_村长的晚宴"
+    assert head["kind"] == "task" and head["from_session"] == sid and head["what"] == "起草卷纲"
     # 工具里的这次调用上挂着两个轨迹回调（继承来的和模型自带的）：只记一次，记在任务文件里
-    assert call["kind"] == "request" and call["role"] == "plan_chapters" and call["session"] == sid
-    assert call["block"] == "故事卡"
+    assert call["kind"] == "request" and call["role"] == "draft_outline" and call["session"] == sid
+    assert call["block"] == "起草"
 
 
 def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path):
@@ -115,8 +109,7 @@ def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path
     assert [c["role"] for c in calls][:2] == ["plan_chapter_draft", "chapter_summary"]
 
     fake.refill(CHAPTER, "又入席了。", reached, UPDATE)  # 重写是另一次活
-    card = {"volume": plan.first_volume(tmp_path, nid)}
-    [chapter] = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), **card)
+    [chapter] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     _run(svc, nid, mode="rewrite", chapter_id=chapter["id"])
     assert sorted(map(what_of, files(tmp_path, nid))) == ["写章_第1章", "重写_第1章"]
 
@@ -134,7 +127,7 @@ def test_stop_is_recorded(tmp_path):
 
 def test_failed_calls_are_recorded_with_role_and_error(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("书名")])
-    model = svc.model_for(nid, "聊天起名")
+    model = svc.model_for(nid, Task.CHAT, "聊天起名")
     ask(model, "chat_title", "第一句话", str, block="聊天起名")
     with pytest.raises(Exception):
         ask(model, "chat_title", "第二句话", str, block="聊天起名")
@@ -160,11 +153,11 @@ def test_illegal_characters_are_dropped_and_same_names_get_a_number(tmp_path, mo
 
 
 def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, monkeypatch):
-    script = [ai_message("", ("plan_card_chapters", {})), ai_message(plan_reply(2)), ai_message("一")]
+    script = [draft_call(f"outline:{DOC_ID}"), ai_message(OUTLINE), ai_message("一")]
     svc, nid, _ = make(tmp_path, [*script, ai_message("二")])
     cid = new_card(tmp_path, nid)
     monkeypatch.setenv("NOVEL_TRACE", "0")
-    list(chat_send(svc, nid, f"card:{cid}", "拆章"))
+    list(chat_send(svc, nid, f"card:{cid}", "起草卷纲"))
     # 发给模型什么一直记（页面要看），只给排查的不记
     said = session_rows(tmp_path, nid, chat_session(svc, nid, f"card:{cid}"))
     assert kinds(said) == ["request", "subtask", "tool", "request"]
@@ -183,7 +176,7 @@ def test_trace_can_be_turned_off_rotates_and_never_breaks_the_chat(tmp_path, mon
 
     monkeypatch.setattr(state, "append_trace", boom)
     monkeypatch.setattr(transcript, "note", boom)
-    fresh = Service(tmp_path, lambda: FakeToolChat(script=[ai_message("照常")]), GUIDE, plan_guide=PLAN_GUIDE)
+    fresh = Service(tmp_path, FakeModels(lambda: FakeToolChat(script=[ai_message("照常")])), plan_guide=PLAN_GUIDE)
     assert [e["event"] for e in say(fresh, nid)][-1] == "done"
 
 
@@ -197,7 +190,7 @@ def test_deleting_a_session_keeps_its_trace(tmp_path):
 
 def test_naming_a_chat_is_recorded_in_that_chats_folder(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("在的"), ai_message("改总纲")])
-    sid = svc.chat.create_session(nid, deduce=False, started_on="world")["id"]
+    sid = svc.chat.create_session(nid, started_on="world")["id"]
     list(svc.chat.send(nid, sid, "world", "帮我改总纲"))
     wait_until(lambda: any("聊天起名" in f and len(rows(tmp_path, nid, f)) == 2 for f in files(tmp_path, nid)))
     [named] = [f for f in files(tmp_path, nid) if "聊天起名" in f]
@@ -218,10 +211,10 @@ def test_key_like_strings_are_hidden_from_error_text(tmp_path, key):
         def _next(self, messages):
             raise exc
 
-    svc = Service(tmp_path, lambda: Broken(script=[]), GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: Broken(script=[])))
     nid = svc.create_novel("书")
     with pytest.raises(LLMError):
-        ask(svc.model_for(nid, "聊天起名"), "chat_title", "第一句话", str, block="聊天起名")
+        ask(svc.model_for(nid, Task.CHAT, "聊天起名"), "chat_title", "第一句话", str, block="聊天起名")
     [file] = files(tmp_path, nid)
     text = (folder(tmp_path, nid) / file).read_text(encoding="utf-8")
     assert key not in text and "密钥已隐藏" in text
@@ -241,7 +234,7 @@ def test_page_actions_go_into_the_chat_named_by_the_header(tmp_path):
     head = {"X-Chat-Session": sid}
     assert client.put(f"/api/novels/{nid}", json={"title": "改过的名字"}, headers=head).status_code == 200
     assert client.get(f"/api/novels/{nid}", headers=head).status_code == 200  # 读请求不记
-    failed = client.post(f"/api/novels/{nid}/undo/nothing?x=1", headers=head)
+    failed = client.post(f"/api/novels/{nid}/changes/nothing/undo?x=1", headers=head)
     assert failed.status_code >= 400
 
     assert files(tmp_path, nid) == []
@@ -250,7 +243,7 @@ def test_page_actions_go_into_the_chat_named_by_the_header(tmp_path):
     assert renamed["method"] == "PUT" and renamed["path"] == f"/api/novels/{nid}"
     assert json.loads(renamed["body"]) == {"title": "改过的名字"}
     assert renamed["status"] == 200 and "error" not in renamed and renamed["time"]
-    assert undone["path"] == f"/api/novels/{nid}/undo/nothing?x=1" and undone["status"] == failed.status_code
+    assert undone["path"] == f"/api/novels/{nid}/changes/nothing/undo?x=1" and undone["status"] == failed.status_code
     assert json.loads(undone["error"]) == failed.json()
 
 
@@ -276,10 +269,8 @@ def test_action_bodies_are_clipped_and_keys_hidden(tmp_path):
 def test_automatic_requests_and_missing_books_leave_nothing(tmp_path, monkeypatch):
     _, nid, client = _client(tmp_path)
     assert client.post(f"/api/novels/{nid}/opened").status_code == 200
-    assert client.put(f"/api/novels/{nid}/last-position", json={"route": "/r", "label": "页"}).status_code == 200
     card = new_card(tmp_path, nid)
-    volume = plan.first_volume(tmp_path, nid)
-    assert client.post(f"/api/novels/{nid}/volumes/{volume}/cards/{card}/seen").status_code == 200
+    assert client.post(f"/api/novels/{nid}/cards/{card}/seen").status_code == 200
     gone = "0" * 32
     assert client.put(f"/api/novels/{gone}", json={"title": "x"}).status_code == 404
     assert not (tmp_path / gone).exists()
@@ -317,7 +308,8 @@ def test_deleting_a_book_keeps_its_traces_in_the_archive(tmp_path, title, shown)
     svc, nid, client = _client(tmp_path, [ai_message("好")])
     say(svc, nid)
     sid = chat_session(svc, nid, "world")
-    novels.rename(tmp_path, nid, title)
+    with novels.session(tmp_path, nid) as s:
+        novels.rename(s, title)
     assert client.delete(f"/api/novels/{nid}", headers={"X-Chat-Session": sid}).status_code == 200
     assert not (tmp_path / nid).exists()
     archived = tmp_path / "轨迹归档" / f"{shown}_{nid}"

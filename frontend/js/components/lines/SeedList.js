@@ -39,11 +39,12 @@ export default {
     );
 
     const S = LINES.seeds;
-    const volumes = computed(() => [...new Set((items.value ?? []).map((s) => s.volume_no))].sort((a, b) => (a || 99999) - (b || 99999)));
-    const volumeLabel = (n) => (n ? LINES.volNo(n) : S.noVolume);
+    // 筛选用的卷：按伏笔出现的先后，各卷一项（卷 id 或 null：不在卷内）
+    const volumes = computed(() => [...new Map((items.value ?? []).map((s) => [s.volume_id, s.volume_name])).entries()].map(([id, name]) => ({ id, name })));
+    const chipLabel = (v) => (v.id ? v.name || LINES.unnamedVolume : S.noVolume);
     const shown = computed(() =>
       (items.value ?? [])
-        .filter((s) => (volume.value === -1 || s.volume_no === volume.value) && (state.value === "all" || (state.value === "closed") === (s.status === "closed")))
+        .filter((s) => (volume.value === -1 || s.volume_id === volume.value) && (state.value === "all" || (state.value === "closed") === (s.status === "closed")))
         .map((s) => ({
           ...s,
           at: s.chapter_label || S.undecided,
@@ -57,19 +58,19 @@ export default {
       { key: "open", label: S.open },
       { key: "closed", label: S.closed },
     ];
-    return { items, error, volume, state, volumes, volumeLabel, shown, states, goLine, load, S, LINES };
+    return { items, error, volume, state, volumes, chipLabel, shown, states, goLine, load, S, LINES };
   },
   template: `
     <section class="lseed" :aria-label="S.aria">
       <ErrorNotice v-if="error" :text="error" @retry="load" />
       <p v-else-if="!items" class="page__hint">{{ LINES.loading }}</p>
       <template v-else>
-        <p class="lstage__hint">{{ S.hint }}</p>
+        <p class="seedlist__hint">{{ S.hint }}</p>
         <div class="lseed__filters">
           <div class="lseed__group" role="group" :aria-label="S.volume">
             <span class="lseed__k">{{ S.volume }}</span>
             <button type="button" class="lseed__chip" :class="{ 'lseed__chip--on': volume === -1 }" :aria-pressed="volume === -1" @click="volume = -1">{{ S.all }}</button>
-            <button v-for="v in volumes" :key="v" type="button" class="lseed__chip" :class="{ 'lseed__chip--on': volume === v }" :aria-pressed="volume === v" @click="volume = v">{{ volumeLabel(v) }}</button>
+            <button v-for="v in volumes" :key="v.id ?? 'none'" type="button" class="lseed__chip" :class="{ 'lseed__chip--on': volume === v.id }" :aria-pressed="volume === v.id" @click="volume = v.id">{{ chipLabel(v) }}</button>
           </div>
           <div class="lseed__group" role="group" :aria-label="S.status">
             <span class="lseed__k">{{ S.status }}</span>

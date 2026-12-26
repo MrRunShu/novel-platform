@@ -6,10 +6,12 @@ import socket
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+from fake_keys import MemoryKeys
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.load import dumps
 from only_local import only_local  # noqa: F401
@@ -43,8 +45,23 @@ def _make(name, key, url, effort):
     return FakeModel(responses=["好"], name_=name, key=key, url=url, effort=effort, profile=_PROFILES.get(name))
 
 
-FAKE = Interface("langchain-core", "langchain_core", _make)
-ABSENT = Interface("langchain-nowhere", "langchain_nowhere", _make)
+class Refused(Exception):
+    def __init__(self, status_code, text=""):
+        super().__init__(text)
+        self.status_code = status_code
+
+
+def _list(key, url):
+    """假服务商：bad 开头的密钥不认，报错还带着密钥原文；地址里有 quiet 的不提供模型列表。"""
+    if key.startswith("bad"):
+        raise Refused(401, f"不认识 {key}")
+    if "quiet" in url:
+        raise Refused(404)
+    return [("big", 1_000_000), ("新出的", None)]
+
+
+FAKE = Interface("langchain-core", "langchain_core", _make, _list)
+ABSENT = Interface("langchain-nowhere", "langchain_nowhere", _make, _list)
 TABLE = (
     Provider("absent", "没装的", ABSENT, "https://absent.test", (("x", ModelFacts(5000, ("low",))),)),
     Provider("fake", "假服务商", FAKE, "https://fake.test", (("big", ModelFacts(1)), ("two", ModelFacts(None)))),
@@ -55,7 +72,7 @@ TABLE = (
 
 @pytest.fixture
 def store(tmp_path):
-    return SettingsStore(tmp_path / "app_settings.json")
+    return SettingsStore(tmp_path / "app_settings.json", MemoryKeys())
 
 
 @pytest.fixture
@@ -101,16 +118,18 @@ def test_nothing_chosen_uses_the_first_connected_provider(connected, models):
     connected.connect("home", None)
     connected.put_model("home", "own")
     assert models.get(Task.WORLD).name_ == "big"
-    connected.disconnect("fake")
+    models.disconnect("fake")
     assert models.get(Task.WORLD).name_ == "own"
 
 
 def test_nothing_usable_says_what_to_do(store, models):
     with pytest.raises(LLMError, match="还没有可用的模型.*设置"):
         models.get(Task.CHAT)
-    store.connect("absent", SecretStr(KEY))
     store.connect("home", None)  # 连上了但一个模型都没有
     with pytest.raises(LLMError, match="还没有可用的模型"):
+        models.get(Task.CHAT)
+    store.connect("absent", SecretStr(KEY))
+    with pytest.raises(LLMError, match="没装的 需要安装 langchain-nowhere"):
         models.get(Task.CHAT)
 
 
@@ -126,7 +145,7 @@ def test_effort_the_model_lacks_is_not_sent(connected, models):
 def test_chosen_model_that_cannot_run_is_reported_not_swapped(connected, models):
     connected.connect("absent", SecretStr(KEY))
     connected.assign(Task.WRITING, "absent", "x")
-    with pytest.raises(LLMError, match="没装的 需要安装 langchain-nowhere"):
+    with pytest.raises(LLMError, match="正文写作用的模型不能用：没装的 需要安装 langchain-nowhere"):
         models.get(Task.WRITING)
     assert models.get(Task.CHAT).name_ == "big"
 
@@ -156,9 +175,29 @@ def test_connect_checks_provider_key_and_address(store, models):
         with pytest.raises(InvalidInput, match=message):
             models.connect(*args)
     assert store.read().providers == {}
-    models.connect("mine", SecretStr(KEY), "https://x.test")
+    assert models.connect("mine", SecretStr(KEY), "https://x.test") is True
     models.connect("home", None)
     assert models.get(Task.CHAT).url == "https://x.test"
+
+
+def test_a_refused_key_is_not_saved_and_not_shown(store, models):
+    models.connect("fake", SecretStr(KEY))
+    with pytest.raises(LLMError, match="验证失败：密钥不正确或没有权限") as caught:
+        models.connect("fake", SecretStr("bad-key-1234567890"))
+    assert "bad-key" not in str(caught.value) and caught.value.__context__ is None
+    assert store.access("fake").tail == "abcd"  # 原来那把还在
+
+
+def test_a_provider_without_a_model_list_is_saved_unverified(store, models):
+    assert models.connect("mine", SecretStr(KEY), "https://quiet.test") is False
+    assert store.access("mine").tail == "abcd"
+    assert models.available("mine") is None
+
+
+def test_available_models_come_from_the_connected_provider(connected, models):
+    assert models.available("fake") == [("big", 1_000_000), ("新出的", None)]
+    with pytest.raises(InvalidInput, match="尚未连接"):
+        models.available("mine")
 
 
 def test_provider_not_in_the_table_is_skipped(store, models):
@@ -172,13 +211,14 @@ def test_provider_not_in_the_table_is_skipped(store, models):
     assert models.overview()["tasks"]["writing"]["using"]["model"] == "big"
 
 
-def test_settings_page_opens_when_the_key_file_is_broken(connected, models, tmp_path):
-    connected.set_default("fake", "big")
-    (tmp_path / "api_keys.json").write_text("{", encoding="utf-8")
+def test_settings_page_opens_without_a_keyring(connected, models, monkeypatch):
+    def gone(self, provider):
+        raise InvalidInput("没有可用的系统钥匙串")
+
+    monkeypatch.setattr(MemoryKeys, "get", gone)
     view = models.overview()
-    assert "重新填写" in view["tasks"]["chat"]["problem"]
-    models.connect("fake", SecretStr(KEY))
-    assert models.get(Task.CHAT).name_ == "big"
+    assert view["providers"][1]["connected"] is False
+    assert "系统钥匙串" in view["tasks"]["chat"]["problem"]
 
 
 def test_build_error_hides_the_key(connected, models):
@@ -196,6 +236,62 @@ def test_new_key_or_address_takes_effect_at_once(connected, models):
     connected.connect("fake", SecretStr("new-key-1234567890"), "https://proxy.test/v1")
     second = models.get(Task.CHAT)
     assert (second.key.get_secret_value(), second.url) == ("new-key-1234567890", "https://proxy.test/v1")
+
+
+# ---- 验证要等网络 ----
+
+
+class SlowList:
+    """假服务商的模型列表：slow 开头的密钥要等 go 才回。"""
+
+    def __init__(self):
+        self.asked, self.go = threading.Event(), threading.Event()
+
+    def __call__(self, key, url):
+        if key.startswith("slow"):
+            self.asked.set()
+            assert self.go.wait(10)
+        return [("m", None)]
+
+
+@pytest.mark.parametrize(("then", "left"), [("换一把", "new2"), ("移除", None)])
+def test_a_slow_check_never_undoes_what_came_after(tmp_path, then, left):
+    slow = SlowList()
+    table = (Provider("p", "P", Interface("langchain-core", "langchain_core", _make, slow), "https://p.test"),)
+    models, refused = Models(SettingsStore(tmp_path / "s.json", MemoryKeys()), table), []
+
+    def first():
+        try:
+            models.connect("p", SecretStr("slow-key-1234567-old1"))
+        except InvalidInput as exc:
+            refused.append(str(exc))
+
+    worker = threading.Thread(target=first)
+    worker.start()
+    assert slow.asked.wait(10)
+    if then == "换一把":
+        models.connect("p", SecretStr("key-1234567-new2"))
+    else:
+        models.disconnect("p")
+    slow.go.set()
+    worker.join(10)
+    access = models.store.access("p")
+    assert (access.tail if access else None) == left
+    assert refused and "没有保存" in refused[0]
+
+
+def test_each_key_is_read_once(tmp_path, monkeypatch):
+    store = SettingsStore(tmp_path / "s.json", MemoryKeys())
+    for provider in ("deepseek", "openai", "google", "qwen"):
+        store.connect(provider, SecretStr(KEY))
+    read, real = [], MemoryKeys.get
+    monkeypatch.setattr(MemoryKeys, "get", lambda self, p: (read.append(p), real(self, p))[1])
+    models = Models(store)
+    models.overview()
+    assert sorted(read) == ["deepseek", "google", "openai", "qwen"]
+    read.clear()
+    models.get(Task.CHAT)
+    assert read == ["deepseek"]
 
 
 # ---- 容量和压缩点 ----
@@ -270,6 +366,7 @@ def test_overview_has_everything_but_the_key(connected, models):
 def test_overview_before_any_setup(models):
     view = models.overview()
     assert view["default"]["using"] is None and "还没有可用的模型" in view["default"]["problem"]
+    assert view["skill_search"]["enabled"] is False
 
 
 # ---- 真的服务商表（只建对象，不联网）----
@@ -291,23 +388,27 @@ def test_every_built_in_model_has_a_context(provider):
 
 @pytest.fixture
 def server():
-    """本机假服务：记下收到的请求，一律回 401。"""
+    """本机假服务：记下收到的请求；replies 里没写的路径一律回 401。"""
     got = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
             got.append((self.path, dict(self.headers), body))
-            self.send_response(401)
+            status, reply = http.replies.get(self.path.split("?")[0], (401, {"error": {"message": "no", "code": 401}}))
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"error": {"message": "no", "code": 401}}')
+            self.wfile.write((reply if isinstance(reply, str) else json.dumps(reply)).encode())
+
+        do_GET = do_POST
 
         def log_message(self, *_):
             pass
 
     http = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=http.serve_forever, daemon=True).start()
-    http.got, http.url = got, f"http://127.0.0.1:{http.server_port}"
+    http.got, http.url, http.replies = got, f"http://127.0.0.1:{http.server_port}", {}
     yield http
     http.shutdown()
     http.server_close()
@@ -337,7 +438,7 @@ def poisoned(monkeypatch, server):
 
 
 _SENDS = [("openai", "gpt-6-luna"), ("deepseek", "deepseek-flash"), ("qwen", "qwen-plus"), ("custom", "随便")]
-_SENDS += [("google", "gemini-3.6-flash"), ("local", "随便")]
+_SENDS += [("google", "gemini-3.6-flash"), ("local", "随便"), ("claude", "claude-opus-5-6")]
 
 
 @pytest.mark.parametrize("effort", ["", "high"])
@@ -359,6 +460,111 @@ def test_request_carries_only_what_the_user_set(provider, model, effort, poisone
             assert sent["x-goog-api-key"] == KEY
         else:
             assert sent["authorization"] == ("Bearer not-needed" if provider == "local" else f"Bearer {KEY}")
+
+
+_LISTS = {
+    "openai": ("/models", {"object": "list", "data": [{"id": "m1", "context_length": 5000}, {"id": "m2"}]}),
+    "deepseek": ("/models", {"object": "list", "data": [{"id": "m1"}, {"id": "m2"}]}),
+    "openrouter": ("/models", {"data": [{"id": "m1", "context_length": 5000}, {"id": "m2"}]}),
+    "google": (
+        "/v1beta/models",
+        {
+            "models": [
+                {"name": "models/m1", "inputTokenLimit": 5000, "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/m2", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/向量", "supportedGenerationMethods": ["embedContent"]},
+            ]
+        },
+    ),
+    "claude": (
+        "/v1/models",
+        {
+            "data": [
+                {"id": "m1", "type": "model", "display_name": "", "created_at": "2026-01-01T00:00:00Z"}
+                | {"lifecycle": "active", "max_input_tokens": 5000},
+                {"id": "m2", "type": "model", "display_name": "", "created_at": "2026-01-01T00:00:00Z"}
+                | {"lifecycle": "active"},
+            ],
+            "has_more": False,
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("provider", _LISTS)
+def test_the_real_addresses_list_models_and_notice_a_bad_key(provider, poisoned, server, tmp_path):
+    path, reply = _LISTS[provider]
+    models = Models(SettingsStore(tmp_path / "s.json", MemoryKeys()))
+    with pytest.raises(LLMError, match="验证失败：密钥不正确或没有权限"):
+        models.connect(provider, SecretStr(KEY), server.url)
+    server.replies = {path: (200, reply)}
+    if provider == "openrouter":  # 它的列表谁都能看：列得出来不等于密钥对
+        with pytest.raises(LLMError, match="验证失败"):
+            models.connect(provider, SecretStr(KEY), server.url)
+        server.replies["/key"] = (200, {"data": {}})
+    assert models.connect(provider, SecretStr(KEY), server.url) is True
+    size = None if provider == "deepseek" else 5000
+    assert models.available(provider) == [("m1", size), ("m2", None)]
+    assert "POISON" not in str(server.got)
+    assert all(KEY in str(headers) and KEY not in path for path, headers, _ in server.got)
+
+
+def test_google_says_a_bad_key_with_400(server, tmp_path):
+    refused = {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key."}}
+    server.replies = {"/v1beta/models": (400, refused)}
+    with pytest.raises(LLMError, match="验证失败：密钥不正确或没有权限"):
+        Models(SettingsStore(tmp_path / "s.json", MemoryKeys())).connect("google", SecretStr(KEY), server.url)
+
+
+def test_only_an_address_the_user_typed_may_lack_a_model_list(server, tmp_path):
+    server.replies = {"/v1/models": (404, {"error": {"message": "not found"}})}
+    models = Models(SettingsStore(tmp_path / "s.json", MemoryKeys()))
+    assert models.connect("custom", SecretStr(KEY), server.url + "/v1") is False
+    assert models.available("custom") is None
+    usual = replace(find("openai"), default_url=server.url + "/v1")
+    with pytest.raises(LLMError, match="服务商没有返回模型列表"):
+        Models(SettingsStore(tmp_path / "t.json", MemoryKeys()), (usual,)).connect("openai", SecretStr(KEY))
+
+
+@pytest.mark.parametrize(
+    "reply", ["<html>你好</html>", {"ok": True}, {"data": "x"}, {"data": [{"name": "没有 id"}]}, []]
+)
+@pytest.mark.parametrize("provider", ["openai", "google", "claude", "custom"])
+def test_an_address_that_is_not_a_model_service_is_refused(provider, reply, server, tmp_path):
+    server.replies = dict.fromkeys(("/x/models", "/x/v1/models", "/x/v1beta/models"), (200, reply))
+    store = SettingsStore(tmp_path / "s.json", MemoryKeys())
+    with pytest.raises(LLMError, match="验证失败：这个地址不是模型接口，请检查 API 地址"):
+        Models(store).connect(provider, SecretStr(KEY), server.url + "/x")
+    assert store.read().providers == {}
+
+
+def test_a_refusal_does_not_repeat_what_the_provider_said(server, tmp_path):
+    """服务商会把密钥的一部分、改过写法的密钥放在报错里，遮不全。"""
+    said = {"error": {"message": f"Incorrect API key {KEY[:8]}...{KEY[-4:]}"}}
+    server.replies = {"/x/models": (403, said)}
+    with pytest.raises(LLMError) as caught:
+        Models(SettingsStore(tmp_path / "s.json", MemoryKeys())).connect("openai", SecretStr(KEY), server.url + "/x")
+    assert str(caught.value) == "验证失败：密钥不正确或没有权限。"
+
+
+def test_an_address_that_moved_and_an_answer_without_words(server, tmp_path):
+    server.replies = {"/moved/models": (307, ""), "/mute/models": (418, "")}
+    models = Models(SettingsStore(tmp_path / "s.json", MemoryKeys()))
+    with pytest.raises(LLMError, match="这个地址会跳到别处，请检查 API 地址"):
+        models.connect("custom", SecretStr(KEY), server.url + "/moved")
+    with pytest.raises(LLMError, match="服务商返回 418，没有说原因"):
+        models.connect("custom", SecretStr(KEY), server.url + "/mute")
+
+
+def test_nothing_listens_at_that_address(tmp_path):
+    with pytest.raises(LLMError, match="连不上这个地址"):
+        Models(SettingsStore(tmp_path / "s.json", MemoryKeys())).connect("local", None, "http://127.0.0.1:9/v1")
+
+
+def test_claude_may_write_a_whole_chapter():
+    build = find("claude").build
+    assert build("claude-opus-5-6", SecretStr(KEY)).max_tokens == 32_000  # 库不认识的新模型，不写就只有 4096
+    assert build("claude-opus-5", SecretStr(KEY)).max_tokens == 32_000
 
 
 def test_guard_blocks_the_outside(only_local):  # noqa: F811
@@ -397,7 +603,9 @@ def test_retired_models_are_gone():
     assert not names & {"deepseek-chat", "kimi-k2.5", "google/gemini-2.5-flash"}
 
 
-@pytest.mark.parametrize(("provider", "model"), [("google", "gemini-3.6-flash"), ("openai", "gpt-5.6")])
+@pytest.mark.parametrize(
+    ("provider", "model"), [("google", "gemini-3.6-flash"), ("openai", "gpt-5.6"), ("claude", "claude-opus-5-6")]
+)
 def test_real_model_takes_effort(provider, model):
     assert find(provider).build(model, SecretStr(KEY), effort="low").reasoning_effort == "low"
 

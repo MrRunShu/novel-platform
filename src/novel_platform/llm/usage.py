@@ -14,8 +14,25 @@ UNCLASSIFIED = "未分类"
 _log = logging.getLogger(__name__)
 
 
-# LangGraph 会往节点里的调用上塞自己的标签（如 seq:step:1），所以块名要带前缀才认得出来
+# LangChain 也往标签里塞自己的（如 seq:step:1），所以块名要带前缀才认得出来
 _TAG_PREFIX = "块:"
+
+
+def estimate_tokens(text: str) -> int:
+    """估一段文字占多少 token。全软件只有这一种估法。各家的分词差很多，按费得多的算：
+    汉字一个字 1.2 个，英文、数字、符号两个字符 1 个。"""
+    plain = len(text.encode("ascii", "ignore"))
+    return -(-(12 * (len(text) - plain) + 5 * plain) // 10)
+
+
+def length_for(tokens: int) -> int:
+    """这么多 token 里，不管写的是什么，多少个字一定装得下。"""
+    return max(0, tokens * 10 // 12)
+
+
+def head(text: str, tokens: int) -> str:
+    """开头这么多 token 的文字。"""
+    return text if estimate_tokens(text) <= tokens else text[: length_for(tokens)]
 
 
 def block_tag(block: str) -> str:

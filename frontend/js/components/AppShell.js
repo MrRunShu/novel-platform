@@ -1,7 +1,6 @@
 import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import Icon from "./Icon.js";
-import LeaveDialog from "./LeaveDialog.js";
 import { chat } from "../stores/chat.js";
 import { worldRoute } from "../nodes.js";
 import { readStored, writeStored } from "../storage.js";
@@ -10,7 +9,7 @@ import { novels, loadNovels, createBlankNovel, newBook, bookTitle, isUntitled } 
 const STORAGE_KEY = "novel-platform.nav-open";
 
 export default {
-  components: { Icon, LeaveDialog },
+  components: { Icon },
   setup() {
     const route = useRoute();
     const router = useRouter();
@@ -49,6 +48,11 @@ export default {
           <span v-if="open" class="nav__label">书架（回到首页）</span>
         </a>
 
+        <a class="nav__item" href="#/settings" title="设置" :aria-current="route.path === '/settings' ? 'page' : 'false'">
+          <Icon name="gear" :size="22" :stroke="1.8" />
+          <span v-if="open" class="nav__label">设置</span>
+        </a>
+
         <template v-if="open">
           <div class="nav__divider"></div>
           <span class="nav__head">我的小说</span>
@@ -66,6 +70,5 @@ export default {
       <main class="shell__main" :class="{ 'shell__main--bare': route.meta.bare }">
         <router-view :key="chat.pageTick" />
       </main>
-      <LeaveDialog />
     </div>`,
 };

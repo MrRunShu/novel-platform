@@ -1,16 +1,30 @@
-"""storage/plan.py：卷、故事卡、章的记录（book.db）与章正文文件、预览与章节安排纯函数、章 id 与 partial 状态。"""
+"""卷、故事卡、章的记录（volumestore、cardstore、chapterstore，建和删经 shelf）与章正文文件、卡纲分节的纯函数（mdsections）、
+章 id 与 partial 状态。卡默认不属于任何卷；测卷的用 vol。"""
 
 import re
 import threading
 
+import builders
 import pytest
+from conftest import fake_id
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import select
 
-from conftest import fake_id, force_card_status
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import db, ids, novels, plan
-from novel_platform.storage.models import AuthorMarks, Card, Chapter, Doc, SeenChapter
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    checks,
+    db,
+    files,
+    ids,
+    kinds,
+    mdsections,
+    novels,
+    shelf,
+    volumestore,
+)
+from novel_platform.storage.models import Card, Chapter, Entry, Volume
 
 
 def chapter_file(root, nid, chapter_id):
@@ -24,18 +38,14 @@ def positions(root, nid, model):
 
 _PLAN_KEYS = (
     "status",
-    "task",
+    "story",
     "end_state",
-    "needs",
-    "withheld",
+    "story_synced",
+    "out_of_date",
     "summary",
     "check",
     "ai_touched",
-    "unit_id",
-    "lines",
     "update_error",
-    "switches",
-    "tension",
 )
 
 
@@ -49,78 +59,73 @@ def _core(chapter):
 @pytest.fixture
 def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, novel_id)
     return novel_id
 
 
 @pytest.fixture
 def vol(tmp_path, nid):
-    return plan.first_volume(tmp_path, nid)
+    return builders.volume(tmp_path, nid)
 
 
 # ---- 卷 ----
 
 
-def test_volume_ids_are_random_id_len_ids_and_positions_start_at_one(tmp_path, nid, vol):
-    second = plan.create_volume(tmp_path, nid)
+def test_volume_ids_are_random_id_len_ids_and_volumes_list_in_story_order(tmp_path, nid, vol):
+    second = shelf.create_volume(tmp_path, nid)
     assert re.fullmatch(ids.ID_PATTERN, vol) and re.fullmatch(ids.ID_PATTERN, second) and vol != second
-    assert plan.list_volumes(tmp_path, nid) == [
-        {"id": vol, "name": "", "position": 1},
-        {"id": second, "name": "", "position": 2},
-    ]
-    assert plan.first_volume(tmp_path, nid) == vol
+    assert volumestore.list_volumes(tmp_path, nid) == [{"id": vol, "name": ""}, {"id": second, "name": ""}]
+    assert positions(tmp_path, nid, Volume) == [1, 2]
 
 
-def test_first_volume_of_a_book_without_volumes_is_not_found(tmp_path):
-    empty = novels.create(tmp_path, "空")
-    assert plan.list_volumes(tmp_path, empty) == []
-    with pytest.raises(NotFound):
-        plan.first_volume(tmp_path, empty)
+def test_a_new_book_has_no_volumes(tmp_path, nid):
+    assert volumestore.list_volumes(tmp_path, nid) == []
 
 
 def test_list_volumes_on_missing_novel_is_not_found(tmp_path):
     with pytest.raises(NotFound):
-        plan.list_volumes(tmp_path, "0" * 32)
+        volumestore.list_volumes(tmp_path, "0" * 32)
 
 
 def test_read_volume_checks_shape_then_existence(tmp_path, nid, vol):
-    assert plan.read_volume(tmp_path, nid, vol) == {"id": vol, "name": "", "position": 1}
+    assert volumestore.read_volume(tmp_path, nid, vol) == {"id": vol, "name": ""}
     with pytest.raises(NotFound):
-        plan.read_volume(tmp_path, nid, fake_id("zzzz"))
+        volumestore.read_volume(tmp_path, nid, fake_id("zzzz"))
     for bad in ("01", "abc", "abcde", "ABCD", "../ab", "０１０１", "", None, 1):
         with pytest.raises(InvalidInput):
-            plan.read_volume(tmp_path, nid, bad)
+            volumestore.read_volume(tmp_path, nid, bad)
 
 
 def test_volume_name_roundtrip_strip_and_clear(tmp_path, nid, vol):
-    assert plan.read_volume_name(tmp_path, nid, volume=vol) == ""
-    plan.set_volume_name(tmp_path, nid, "  风起  ", volume=vol)
-    assert plan.read_volume_name(tmp_path, nid, volume=vol) == "风起"
-    assert plan.list_volumes(tmp_path, nid) == [{"id": vol, "name": "风起", "position": 1}]
-    plan.set_volume_name(tmp_path, nid, "  ", volume=vol)
-    assert plan.read_volume_name(tmp_path, nid, volume=vol) == ""
-    plan.set_volume_name(tmp_path, nid, "", volume=vol)  # 本来就没有也不报错
+    assert volumestore.read_volume(tmp_path, nid, vol)["name"] == ""
+    volumestore.set_volume_name(tmp_path, nid, vol, "  风起  ")
+    assert volumestore.read_volume(tmp_path, nid, vol)["name"] == "风起"
+    assert volumestore.list_volumes(tmp_path, nid) == [{"id": vol, "name": "风起"}]
+    volumestore.set_volume_name(tmp_path, nid, vol, "  ")
+    assert volumestore.read_volume(tmp_path, nid, vol)["name"] == ""
+    volumestore.set_volume_name(tmp_path, nid, vol, "")  # 本来就没有也不报错
 
 
 def test_volume_name_limits(tmp_path, nid, vol):
-    plan.set_volume_name(tmp_path, nid, "字" * 30, volume=vol)
+    volumestore.set_volume_name(tmp_path, nid, vol, "字" * 30)
     for bad in ["字" * 31, "a\nb", "a\rb", 5]:
         with pytest.raises(InvalidInput):
-            plan.set_volume_name(tmp_path, nid, bad, volume=vol)
-    assert plan.read_volume_name(tmp_path, nid, volume=vol) == "字" * 30
+            volumestore.set_volume_name(tmp_path, nid, vol, bad)
+    assert volumestore.read_volume(tmp_path, nid, vol)["name"] == "字" * 30
 
 
 @pytest.mark.parametrize("bad", ["01", "abc", "abcde", "ABCD", "../ab", "０１０１", "", None, 1])
 def test_bad_volume_id_rejected_everywhere(tmp_path, nid, bad):
     calls = [
-        lambda: plan.read_volume_name(tmp_path, nid, volume=bad),
-        lambda: plan.set_volume_name(tmp_path, nid, "x", volume=bad),
-        lambda: plan.read_outline(tmp_path, nid, volume=bad),
-        lambda: plan.write_outline(tmp_path, nid, "x", volume=bad),
-        lambda: plan.read_cards(tmp_path, nid, volume=bad),
-        lambda: plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=bad),
-        lambda: plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=bad),
+        lambda: volumestore.read_volume(tmp_path, nid, bad)["name"],
+        lambda: volumestore.set_volume_name(tmp_path, nid, bad, "x"),
+        lambda: volumestore.read_outline(tmp_path, nid, bad),
+        lambda: volumestore.write_outline(tmp_path, nid, bad, "x"),
     ]
+    if bad is not None:  # 说"哪一列"的地方，None 是书下那一列，不算错
+        calls += [
+            lambda: cardstore.read_cards(tmp_path, nid, bad),
+            lambda: shelf.add_card(tmp_path, nid, fake_id("abc"), "x", volume_id=bad),
+        ]
     for call in calls:
         with pytest.raises(InvalidInput):
             call()
@@ -128,14 +133,13 @@ def test_bad_volume_id_rejected_everywhere(tmp_path, nid, bad):
 
 def test_unknown_volume_is_not_found_everywhere(tmp_path, nid):
     for call in (
-        lambda: plan.read_outline(tmp_path, nid, volume=fake_id("zzzz")),
-        lambda: plan.write_outline(tmp_path, nid, "卷纲", volume=fake_id("zzzz")),
-        lambda: plan.delete_outline(tmp_path, nid, volume=fake_id("zzzz")),
-        lambda: plan.add_card(tmp_path, nid, fake_id("abc"), "", "卡", volume=fake_id("zzzz")),
-        lambda: plan.read_cards(tmp_path, nid, volume=fake_id("zzzz")),
-        lambda: plan.latest_card(tmp_path, nid, volume=fake_id("zzzz")),
-        lambda: plan.set_volume_name(tmp_path, nid, "名", volume=fake_id("zzzz")),
-        lambda: plan.read_volume_name(tmp_path, nid, volume=fake_id("zzzz")),
+        lambda: volumestore.read_outline(tmp_path, nid, fake_id("zzzz")),
+        lambda: volumestore.write_outline(tmp_path, nid, fake_id("zzzz"), "卷纲"),
+        lambda: shelf.add_card(tmp_path, nid, fake_id("abc"), "卡", volume_id=fake_id("zzzz")),
+        lambda: cardstore.read_cards(tmp_path, nid, fake_id("zzzz")),
+        lambda: cardstore.latest_card(tmp_path, nid, fake_id("zzzz")),
+        lambda: volumestore.set_volume_name(tmp_path, nid, fake_id("zzzz"), "名"),
+        lambda: volumestore.read_volume(tmp_path, nid, fake_id("zzzz")),
     ):
         with pytest.raises(NotFound):
             call()
@@ -146,7 +150,7 @@ def test_concurrent_create_volume_gives_distinct_ids_and_contiguous_positions(tm
 
     def work():
         try:
-            got.append(plan.create_volume(tmp_path, nid))
+            got.append(shelf.create_volume(tmp_path, nid))
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -156,60 +160,56 @@ def test_concurrent_create_volume_gives_distinct_ids_and_contiguous_positions(tm
     for t in threads:
         t.join()
     assert errors == [] and len(set(got)) == 10
-    assert [v["position"] for v in plan.list_volumes(tmp_path, nid)] == list(range(1, 12))
+    assert sorted(v["id"] for v in volumestore.list_volumes(tmp_path, nid)) == sorted(got)
+    assert positions(tmp_path, nid, Volume) == list(range(1, 11))
 
 
 # ---- 卷纲 ----
 
 
-def test_outline_roundtrip_empty_default_and_delete(tmp_path, nid, vol):
-    assert plan.read_outline(tmp_path, nid, volume=vol) == ""
-    plan.write_outline(tmp_path, nid, "# 纲\n正文\n", volume=vol)
-    assert plan.read_outline(tmp_path, nid, volume=vol) == "# 纲\n正文\n"  # 原样存，不改动
+def test_outline_roundtrip_and_empty_default(tmp_path, nid, vol):
+    assert volumestore.read_outline(tmp_path, nid, vol) == ""
+    volumestore.write_outline(tmp_path, nid, vol, "# 纲\n正文\n")
+    assert volumestore.read_outline(tmp_path, nid, vol) == "# 纲\n正文\n"  # 原样存，不改动
     for bad in ("", "  \n", 5):
         with pytest.raises(InvalidInput):
-            plan.write_outline(tmp_path, nid, bad, volume=vol)
-    plan.delete_outline(tmp_path, nid, volume=vol)
-    plan.delete_outline(tmp_path, nid, volume=vol)  # 本来就没有不算错
-    assert plan.read_outline(tmp_path, nid, volume=vol) == ""
+            volumestore.write_outline(tmp_path, nid, vol, bad)
 
 
 def test_volumes_are_independent(tmp_path, nid, vol):
-    other = plan.create_volume(tmp_path, nid)
-    plan.write_outline(tmp_path, nid, "一卷纲", volume=vol)
-    plan.write_outline(tmp_path, nid, "二卷纲", volume=other)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "卡一", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "开头", "卡二", volume=other)
-    plan.add_card_chapter(tmp_path, nid, fake_id("def"), "章", "文", volume=other)
-    assert plan.read_outline(tmp_path, nid, volume=vol) == "一卷纲"
-    assert plan.read_outline(tmp_path, nid, volume=other) == "二卷纲"
-    assert [c["body"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == ["卡一"]
-    assert [c["body"] for c in plan.read_cards(tmp_path, nid, volume=other)] == ["卡二"]
-    plan.delete_card(tmp_path, nid, fake_id("def"), volume=other)
-    assert [c["body"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == ["卡一"]
+    other = shelf.create_volume(tmp_path, nid)
+    volumestore.write_outline(tmp_path, nid, vol, "一卷纲")
+    volumestore.write_outline(tmp_path, nid, other, "二卷纲")
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "卡一", volume_id=vol)
+    shelf.add_card(tmp_path, nid, fake_id("def"), "卡二", volume_id=other)
+    chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "章", "文")
+    assert volumestore.read_outline(tmp_path, nid, vol) == "一卷纲"
+    assert volumestore.read_outline(tmp_path, nid, other) == "二卷纲"
+    assert [c["body"] for c in cardstore.read_cards(tmp_path, nid, vol)] == ["卡一"]
+    assert [c["body"] for c in cardstore.read_cards(tmp_path, nid, other)] == ["卡二"]
+    shelf.delete_card(tmp_path, nid, fake_id("def"))
+    assert [c["body"] for c in cardstore.read_cards(tmp_path, nid, vol)] == ["卡一"]
     with pytest.raises(NotFound):
-        plan.read_card(tmp_path, nid, fake_id("def"), volume=other)
+        cardstore.read_card(tmp_path, nid, fake_id("def"))
 
 
 # ---- 故事卡 ----
 
 
 def test_card_ids_are_unique_across_the_whole_book(tmp_path, nid, vol):
-    other = plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "卡", volume=vol)
+    other = shelf.create_volume(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "卡", volume_id=vol)
     with pytest.raises(InvalidInput):  # 别的卷也不能再用这个 id
-        plan.add_card(tmp_path, nid, fake_id("abc"), "", "又一张", volume=other)
-    assert plan.card_volume(tmp_path, nid, fake_id("abc")) == vol
+        shelf.add_card(tmp_path, nid, fake_id("abc"), "又一张", volume_id=other)
+    assert cardstore.card_volume(tmp_path, nid, fake_id("abc")) == vol
     with pytest.raises(NotFound):
-        plan.read_card(tmp_path, nid, fake_id("abc"), volume=other)  # 卡在别的卷里：找不到
-    with pytest.raises(NotFound):
-        plan.card_volume(tmp_path, nid, fake_id("zzz"))
+        cardstore.card_volume(tmp_path, nid, fake_id("zzz"))
     with pytest.raises(InvalidInput):
-        plan.card_volume(tmp_path, nid, "../x")
+        cardstore.card_volume(tmp_path, nid, "../x")
 
 
-def test_new_card_id_is_id_len_and_skips_taken_ids(tmp_path, nid, vol, monkeypatch):
-    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "卡", volume=vol)
+def test_new_card_id_is_id_len_and_skips_taken_ids(tmp_path, nid, monkeypatch):
+    shelf.add_card(tmp_path, nid, fake_id("aaa"), "卡")
     letters = iter(fake_id("aaa") + "b" * ids.ID_LEN)  # 第一次抽到已被占用的，第二次是空的
 
     class Fake:
@@ -218,17 +218,15 @@ def test_new_card_id_is_id_len_and_skips_taken_ids(tmp_path, nid, vol, monkeypat
             return next(letters)
 
     monkeypatch.setattr(ids, "secrets", Fake)
-    assert plan.new_card_id(tmp_path, nid) == "b" * ids.ID_LEN
+    assert cardstore.new_card_id(tmp_path, nid) == "b" * ids.ID_LEN
 
 
-def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, vol, monkeypatch):
-    monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
-    card = plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "# 标题\n正文", source="ai", volume=vol)
+def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, monkeypatch):
+    monkeypatch.setattr(files, "now", lambda: "2026-11-15T08:00:00+00:00")
+    card = shelf.add_card(tmp_path, nid, fake_id("abc"), "# 标题\n正文", source="ai")
     assert card == {
         "id": fake_id("abc"),
-        "position": "开头",
-        "status": "施工中",
-        "was_merged": False,
+        "volume_id": None,
         "source": "ai",
         "created": "2026-11-15",
         "endpoint": "",
@@ -244,110 +242,85 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, vo
         "idea": "",
         "people": [],
         "attached_lines": [],
-        "questions": [],
-        "planned_inputs": "",
-        "planned_at": "",
     }
-    assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol) == card
+    assert cardstore.read_card(tmp_path, nid, fake_id("abc")) == card
 
 
-def test_add_card_default_source_is_self_and_bad_input_rejected(tmp_path, nid, vol):
-    assert plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)["source"] == "self"
+def test_add_card_default_source_is_self_and_bad_input_rejected(tmp_path, nid):
+    assert shelf.add_card(tmp_path, nid, fake_id("abc"), "x")["source"] == "self"
     with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, fake_id("def"), "", "x", source="robot", volume=vol)
+        shelf.add_card(tmp_path, nid, fake_id("def"), "x", source="robot")
     with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, fake_id("def"), "乱写", "x", volume=vol)
+        shelf.add_card(tmp_path, nid, fake_id("def"), "  ")
     with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, fake_id("def"), "", "  ", volume=vol)
-    with pytest.raises(InvalidInput):
-        plan.add_card(tmp_path, nid, "../x", "", "x", volume=vol)
-    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [fake_id("abc")]
+        shelf.add_card(tmp_path, nid, "../x", "x")
+    assert [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)] == [fake_id("abc")]
 
 
-def test_body_is_stored_without_surrounding_whitespace(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "\n  正文  \n\n", volume=vol)
-    assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)["body"] == "正文"
+def test_body_is_stored_without_surrounding_whitespace(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "\n  正文  \n\n")
+    assert cardstore.read_card(tmp_path, nid, fake_id("abc"))["body"] == "正文"
 
 
-def test_write_card_keeps_source_created_and_status(tmp_path, nid, vol, monkeypatch):
-    monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
-    plan.add_card(tmp_path, nid, fake_id("abc"), "开头", "旧", source="ai", volume=vol)
-    monkeypatch.setattr(plan, "now", lambda: "2030-01-01T00:00:00+00:00")
-    plan.write_card(tmp_path, nid, fake_id("abc"), "卷末尾", "新", volume=vol)
-    force_card_status(tmp_path, nid, fake_id("abc"), plan.MERGED)
-    card = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", plan.MERGED, "新")
-    force_card_status(tmp_path, nid, fake_id("abc"), plan.WORKING)
-    plan.write_card(tmp_path, nid, fake_id("abc"), "", "更新", volume=vol)
-    card = plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert (card["source"], card["created"], card["status"], card["body"]) == ("ai", "2026-11-15", "施工中", "更新")
+def test_write_card_keeps_source_and_created(tmp_path, nid, monkeypatch):
+    monkeypatch.setattr(files, "now", lambda: "2026-11-15T08:00:00+00:00")
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "旧", source="ai")
+    monkeypatch.setattr(files, "now", lambda: "2030-01-01T00:00:00+00:00")
+    cardstore.write_card(tmp_path, nid, fake_id("abc"), "新")
+    card = cardstore.read_card(tmp_path, nid, fake_id("abc"))
+    assert (card["source"], card["created"], card["body"]) == ("ai", "2026-11-15", "新")
 
 
-def test_card_write_errors(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+def test_card_write_errors(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     with pytest.raises(NotFound):
-        plan.write_card(tmp_path, nid, fake_id("zzz"), "", "x", volume=vol)
+        cardstore.write_card(tmp_path, nid, fake_id("zzz"), "x")
     with pytest.raises(InvalidInput):
-        plan.write_card(tmp_path, nid, fake_id("abc"), "乱写", "x", volume=vol)
-    with pytest.raises(InvalidInput):
-        plan.write_card(tmp_path, nid, fake_id("abc"), "", " ", volume=vol)
-    assert plan.read_card(tmp_path, nid, fake_id("abc"), volume=vol)["body"] == "x"
+        cardstore.write_card(tmp_path, nid, fake_id("abc"), " ")
+    assert cardstore.read_card(tmp_path, nid, fake_id("abc"))["body"] == "x"
 
 
-def test_new_cards_join_the_end_of_their_position_group_and_orders_stay_contiguous(tmp_path, nid, vol):
-    for card_id, slot in (
-        (fake_id("bbb"), ""),
-        (fake_id("aaa"), "卷末尾"),
-        (fake_id("ccc"), "开头"),
-        (fake_id("ddd"), ""),
-        (fake_id("eee"), "开头"),
-    ):
-        plan.add_card(tmp_path, nid, card_id, slot, card_id, volume=vol)
-    ids = lambda: [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)]  # noqa: E731
-    assert ids() == [fake_id("ccc"), fake_id("eee"), fake_id("aaa"), fake_id("bbb"), fake_id("ddd")]
-    plan.write_card(tmp_path, nid, fake_id("ddd"), "", "ddd 改", volume=vol)  # 位置没变：排位不动
-    assert ids() == [fake_id("ccc"), fake_id("eee"), fake_id("aaa"), fake_id("bbb"), fake_id("ddd")]
-    plan.write_card(tmp_path, nid, fake_id("bbb"), "开头", "bbb 改", volume=vol)  # 换了位置：排到新组末尾
-    assert ids() == [fake_id("ccc"), fake_id("eee"), fake_id("bbb"), fake_id("aaa"), fake_id("ddd")]
+def test_new_cards_join_the_end_and_orders_stay_contiguous(tmp_path, nid):
+    made = [fake_id(x) for x in ("bbb", "aaa", "ccc", "ddd", "eee")]
+    for card_id in made:
+        shelf.add_card(tmp_path, nid, card_id, card_id)
+    ids = lambda: [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)]  # noqa: E731
+    assert ids() == made
+    cardstore.write_card(tmp_path, nid, fake_id("ddd"), "ddd 改")  # 改内容：排位不动
+    assert ids() == made
     assert positions(tmp_path, nid, Card) == [1, 2, 3, 4, 5]
-    plan.delete_card(tmp_path, nid, fake_id("eee"), volume=vol)
-    assert ids() == [fake_id("ccc"), fake_id("bbb"), fake_id("aaa"), fake_id("ddd")] and positions(
-        tmp_path, nid, Card
-    ) == [1, 2, 3, 4]
+    shelf.delete_card(tmp_path, nid, fake_id("ccc"))
+    assert ids() == [fake_id("bbb"), fake_id("aaa"), fake_id("ddd"), fake_id("eee")]
+    assert positions(tmp_path, nid, Card) == [1, 2, 3, 4]
 
 
-def test_delete_card_removes_its_chapters_and_their_files(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "甲", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "", "乙", volume=vol)
-    chapter = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "章", "文", volume=vol)["id"]
-    partial = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截", volume=vol)
-    backup = plan.backup_chapter(tmp_path, nid, fake_id("abc"), chapter, volume=vol)
-    keep = plan.add_card_chapter(tmp_path, nid, fake_id("def"), "留", "留", volume=vol)["id"]
-    assert backup.is_file()
-    plan.delete_card(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert [c["id"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [fake_id("def")]
+def test_delete_card_removes_its_chapters_and_their_files(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "甲")
+    shelf.add_card(tmp_path, nid, fake_id("def"), "乙")
+    chapter = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "章", "文")["id"]
+    partial = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截")
+    keep = chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "留", "留")["id"]
+    shelf.delete_card(tmp_path, nid, fake_id("abc"))
+    assert [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)] == [fake_id("def")]
     for gone in (chapter, partial):
         assert not chapter_file(tmp_path, nid, gone).exists()
         with pytest.raises(NotFound):
-            plan.find_chapter(tmp_path, nid, gone)
-    assert not backup.exists()
+            chapterstore.find_chapter(tmp_path, nid, gone)
     assert chapter_file(tmp_path, nid, keep).is_file()
     assert positions(tmp_path, nid, Chapter) == [1]
     with pytest.raises(NotFound):
-        plan.delete_card(tmp_path, nid, fake_id("abc"), volume=vol)
+        shelf.delete_card(tmp_path, nid, fake_id("abc"))
 
 
-def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid, vol):
-    card = plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 标题\n核心句。\n\n## 小节\n别的", volume=vol)
+def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
+    card = shelf.add_card(tmp_path, nid, fake_id("abc"), "# 标题\n核心句。\n\n## 小节\n别的")
     assert card["preview"] == "核心句。"
-    assert plan.read_cards(tmp_path, nid, volume=vol)[0]["preview"] == "核心句。"
+    assert cardstore.read_cards(tmp_path, nid, None)[0]["preview"] == "核心句。"
     assert set(card) == {
         "id",
-        "position",
+        "volume_id",
         "title",
         "body",
-        "status",
-        "was_merged",
         "source",
         "created",
         "endpoint",
@@ -361,34 +334,32 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid, vol
         "idea",
         "people",
         "attached_lines",
-        "questions",
-        "planned_inputs",
-        "planned_at",
     }
 
 
-def test_latest_card_picks_the_most_recently_written_and_ties_go_to_larger_id(tmp_path, nid, vol, monkeypatch):
-    assert plan.latest_card(tmp_path, nid, volume=vol) is None
+def test_latest_card_picks_the_most_recently_written_and_ties_go_to_larger_id(tmp_path, nid, monkeypatch):
+    assert cardstore.latest_card(tmp_path, nid, None) is None
     stamps = iter(f"2026-01-01T00:00:{n:02d}.000000+00:00" for n in range(1, 30))
-    monkeypatch.setattr(plan, "_stamp", lambda: next(stamps))
+    monkeypatch.setattr(shelf, "stamp", lambda: next(stamps))
+    monkeypatch.setattr(cardstore, "stamp", lambda: next(stamps))
     for card_id in (fake_id("aaa"), fake_id("bbb"), fake_id("ccc")):
-        plan.add_card(tmp_path, nid, card_id, "", f"# 卡{card_id}\n正文", volume=vol)
-    assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("ccc")
-    plan.write_card(tmp_path, nid, fake_id("aaa"), "", "# 改过\n新正文", volume=vol)  # 写正文才算更新
-    assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("aaa")
-    force_card_status(tmp_path, nid, fake_id("ccc"), plan.MERGED)  # 改状态不算
-    assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("aaa")
-    monkeypatch.setattr(plan, "_stamp", lambda: "2030-01-01T00:00:00.000000+00:00")
-    plan.write_card(tmp_path, nid, fake_id("bbb"), "", "同一时刻", volume=vol)
-    plan.write_card(tmp_path, nid, fake_id("ccc"), "", "同一时刻", volume=vol)
-    assert plan.latest_card(tmp_path, nid, volume=vol)["id"] == fake_id("ccc")
+        shelf.add_card(tmp_path, nid, card_id, f"# 卡{card_id}\n正文")
+    assert cardstore.latest_card(tmp_path, nid, None)["id"] == fake_id("ccc")
+    cardstore.write_card(tmp_path, nid, fake_id("aaa"), "# 改过\n新正文")  # 写正文才算更新
+    assert cardstore.latest_card(tmp_path, nid, None)["id"] == fake_id("aaa")
+    cardstore.set_card_console(tmp_path, nid, fake_id("ccc"), {"idea": "想法"})  # 改别的格子不算
+    assert cardstore.latest_card(tmp_path, nid, None)["id"] == fake_id("aaa")
+    monkeypatch.setattr(cardstore, "stamp", lambda: "2030-01-01T00:00:00.000000+00:00")
+    cardstore.write_card(tmp_path, nid, fake_id("bbb"), "同一时刻")
+    cardstore.write_card(tmp_path, nid, fake_id("ccc"), "同一时刻")
+    assert cardstore.latest_card(tmp_path, nid, None)["id"] == fake_id("ccc")
 
 
-def test_latest_card_is_per_volume(tmp_path, nid, vol):
-    other = plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, fake_id("aaa"), "", "# 甲\n正文", volume=other)
-    assert plan.latest_card(tmp_path, nid, volume=vol) is None
-    assert plan.latest_card(tmp_path, nid, volume=other)["id"] == fake_id("aaa")
+def test_latest_card_is_per_column(tmp_path, nid):
+    other = shelf.create_volume(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文", volume_id=other)
+    assert cardstore.latest_card(tmp_path, nid, None) is None
+    assert cardstore.latest_card(tmp_path, nid, other)["id"] == fake_id("aaa")
 
 
 # ---- core_preview ----
@@ -413,14 +384,14 @@ def test_latest_card_is_per_volume(tmp_path, nid, vol):
     ],
 )
 def test_core_preview(body, expected):
-    assert plan.core_preview(body) == expected
+    assert mdsections.core_preview(body) == expected
 
 
 def test_core_preview_truncates_with_ellipsis():
-    assert plan.core_preview("字" * 120) == "字" * 120
-    assert plan.core_preview("字" * 121) == "字" * 120 + "…"
-    assert plan.core_preview("# 标题\n" + "a b " * 100) == "a b " * 30 + "…"
-    assert plan.core_preview("# 标题\n" + "x\n" * 200).endswith("…")
+    assert mdsections.core_preview("字" * 120) == "字" * 120
+    assert mdsections.core_preview("字" * 121) == "字" * 120 + "…"
+    assert mdsections.core_preview("# 标题\n" + "a b " * 100) == "a b " * 30 + "…"
+    assert mdsections.core_preview("# 标题\n" + "x\n" * 200).endswith("…")
 
 
 # ---- 卡纲的节：故事介绍、为什么这样写 ----
@@ -432,9 +403,9 @@ NEW_BODY = (
 
 
 def test_story_and_why_from_the_new_format():
-    assert plan.core_preview(NEW_BODY) == "主角只想躺平。"  # 核心是第一节，预览取它
-    assert plan.story_preview(NEW_BODY) == "他穿越到异世界， 只想找个地方躺平。"
-    assert plan.section_text(NEW_BODY, plan.WHY_SECTION) == "先让读者看清处境。"
+    assert mdsections.core_preview(NEW_BODY) == "主角只想躺平。"  # 核心是第一节，预览取它
+    assert mdsections.story_preview(NEW_BODY) == "他穿越到异世界， 只想找个地方躺平。"
+    assert mdsections.section_text(NEW_BODY, mdsections.WHY_SECTION) == "先让读者看清处境。"
 
 
 def test_story_and_why_are_empty_for_old_cards():
@@ -444,37 +415,37 @@ def test_story_and_why_are_empty_for_old_cards():
         "# 只有标题",
         "",
     ):
-        assert plan.story_preview(body) == ""
-        assert plan.section_text(body, plan.WHY_SECTION) == ""
-        assert plan.without_section(body, plan.WHY_SECTION) == body
+        assert mdsections.story_preview(body) == ""
+        assert mdsections.section_text(body, mdsections.WHY_SECTION) == ""
+        assert mdsections.without_section(body, mdsections.WHY_SECTION) == body
 
 
 def test_card_with_only_a_core_section():
     body = "# 标题\n## 核心\n只有核心。"
-    assert plan.core_preview(body) == "只有核心。"
-    assert plan.story_preview(body) == ""
+    assert mdsections.core_preview(body) == "只有核心。"
+    assert mdsections.story_preview(body) == ""
 
 
 def test_story_preview_is_not_cut_at_core_length_but_has_its_own_limit():
     story = "字" * 300
-    assert plan.story_preview(f"## 核心\n甲\n## 故事介绍\n{story}") == story
-    assert plan.story_preview(f"## 核心\n甲\n## 故事介绍\n{'字' * 401}") == "字" * 400 + "…"
+    assert mdsections.story_preview(f"## 核心\n甲\n## 故事介绍\n{story}") == story
+    assert mdsections.story_preview(f"## 核心\n甲\n## 故事介绍\n{'字' * 401}") == "字" * 400 + "…"
 
 
 def test_without_section_removes_only_that_section():
-    shown = plan.without_section(NEW_BODY, plan.WHY_SECTION)
+    shown = mdsections.without_section(NEW_BODY, mdsections.WHY_SECTION)
     assert "为什么这样写" not in shown and "先让读者看清处境" not in shown
     assert shown.startswith("# 初到小镇\n## 核心") and shown.endswith("- 热情过头")
     assert (
-        plan.without_section("## 核心\n甲\n## 为什么这样写\n乙\n## 冲突\n丙", plan.WHY_SECTION)
+        mdsections.without_section("## 核心\n甲\n## 为什么这样写\n乙\n## 冲突\n丙", mdsections.WHY_SECTION)
         == "## 核心\n甲\n## 冲突\n丙"
     )
 
 
-def test_card_dict_carries_story_and_why(tmp_path, nid, vol):
-    card = plan.add_card(tmp_path, nid, fake_id("abc"), "", NEW_BODY, source="ai", volume=vol)
+def test_card_dict_carries_story_and_why(tmp_path, nid):
+    card = shelf.add_card(tmp_path, nid, fake_id("abc"), NEW_BODY, source="ai")
     assert card["story"] == "他穿越到异世界， 只想找个地方躺平。" and card["why"] == "先让读者看清处境。"
-    assert plan.read_cards(tmp_path, nid, volume=vol)[0]["why"] == card["why"]
+    assert cardstore.read_cards(tmp_path, nid, None)[0]["why"] == card["why"]
 
 
 # ---- 章：id、记录、partial 状态 ----
@@ -482,7 +453,7 @@ def test_card_dict_carries_story_and_why(tmp_path, nid, vol):
 
 def test_chapter_id_shape_and_bad_ids():
     for ok in (fake_id("abcd"), fake_id("0a1b"), "z" * ids.ID_LEN):
-        plan.check_chapter_id(ok)
+        chapterstore.check_chapter_id(ok)
     for bad in (
         "abcd",
         "a" * (ids.ID_LEN - 1),
@@ -497,28 +468,28 @@ def test_chapter_id_shape_and_bad_ids():
         "１" * ids.ID_LEN,
     ):
         with pytest.raises(InvalidInput):
-            plan.check_chapter_id(bad)
+            chapterstore.check_chapter_id(bad)
 
 
-def test_partial_chapter_is_plain_md_and_recorded_as_partial(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "初入山门", "林风走进", volume=vol)
+def test_partial_chapter_is_plain_md_and_recorded_as_partial(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "初入山门", "林风走进")
     assert re.fullmatch(ids.ID_PATTERN, chapter_id)
     assert chapter_file(tmp_path, nid, chapter_id).read_bytes() == "# 初入山门\n\n林风走进".encode()
     with db.session(tmp_path, nid) as s:
         row = s.get(Chapter, chapter_id)
         assert (row.card_id, row.status, row.source, row.position) == (fake_id("abc"), "partial", "ai", 1)
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", row.created)
-    assert _core(plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)) == [
+    assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
         {"id": chapter_id, "position": 1, "title": "初入山门", "body": "林风走进", "partial": True}
     ]
 
 
-def test_add_card_chapter_registers_a_done_chapter(tmp_path, nid, vol, monkeypatch):
-    monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", source="ai", volume=vol)
-    second = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b", volume=vol)
+def test_add_card_chapter_registers_a_done_chapter(tmp_path, nid, monkeypatch):
+    monkeypatch.setattr(files, "now", lambda: "2026-11-15T08:00:00+00:00")
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", source="ai")
+    second = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b")
     assert (first["position"], second["position"]) == (1, 2)
     with db.session(tmp_path, nid) as s:
         rows = [(c.id, c.status, c.source, c.created) for c in s.get(Card, fake_id("abc")).chapters]
@@ -527,85 +498,84 @@ def test_add_card_chapter_registers_a_done_chapter(tmp_path, nid, vol, monkeypat
         (second["id"], "done", "self", "2026-11-15"),
     ]
     with pytest.raises(InvalidInput):
-        plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "c", source="robot", volume=vol)
+        chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "c", source="robot")
     with pytest.raises(NotFound):
-        plan.add_card_chapter(tmp_path, nid, fake_id("zzz"), "三", "c", volume=vol)
+        chapterstore.add_card_chapter(tmp_path, nid, fake_id("zzz"), "三", "c")
 
 
-def test_partial_chapter_overwrites_same_id_and_new_ids_append(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)["id"]
-    second = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半", volume=vol)
+def test_partial_chapter_overwrites_same_id_and_new_ids_append(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")["id"]
+    second = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半")
     assert (
-        plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半截更长", chapter_id=second, volume=vol)
-        == second
+        chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半截更长", chapter_id=second) == second
     )
-    third = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "三", "又一章", volume=vol)
-    chapters = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+    third = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "三", "又一章")
+    chapters = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert [(c["id"], c["position"], c["body"], c["partial"]) for c in chapters] == [
         (first, 1, "a", False),
         (second, 2, "半截更长", True),
         (third, 3, "又一章", True),
     ]
     assert not [p for p in chapter_file(tmp_path, nid, first).parent.iterdir() if p.suffix == ".tmp"]
-    pre_made = plan.new_chapter_id(tmp_path, nid)  # 先取 id、写第一笔时才登记（写章 new 模式的用法）
-    assert [c["id"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)] == [
+    pre_made = chapterstore.new_chapter_id(tmp_path, nid)  # 先取 id、写第一笔时才登记（写章 new 模式的用法）
+    assert [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))] == [
         first,
         second,
         third,
     ]
-    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "四", "新", chapter_id=pre_made, volume=vol)
-    ids = [c["id"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)]
+    chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "四", "新", chapter_id=pre_made)
+    ids = [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))]
     assert ids == [first, second, third, pre_made]
 
 
-def test_partial_chapter_title_newline_and_empty_body(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "甲\n乙", "", volume=vol)
-    assert _core(plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)) == [
+def test_partial_chapter_title_newline_and_empty_body(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "甲\n乙", "")
+    assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
         {"id": chapter_id, "position": 1, "title": "甲 乙", "body": "", "partial": True}
     ]
 
 
-def test_partial_chapter_errors_leave_nothing_behind(tmp_path, nid, vol):
+def test_partial_chapter_errors_leave_nothing_behind(tmp_path, nid):
     with pytest.raises(NotFound):
-        plan.write_chapter_partial(tmp_path, nid, fake_id("zzz"), "T", "B", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+        chapterstore.write_chapter_partial(tmp_path, nid, fake_id("zzz"), "T", "B")
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     for bad in [0, "1", "ABCD", "abcde", "../ab", 1.5, True]:
         with pytest.raises(InvalidInput):
-            plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "T", "B", chapter_id=bad, volume=vol)
+            chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "T", "B", chapter_id=bad)
     with pytest.raises(InvalidInput):
-        plan.write_chapter_partial(tmp_path, nid, "../x", "T", "B", volume=vol)
+        chapterstore.write_chapter_partial(tmp_path, nid, "../x", "T", "B")
     assert positions(tmp_path, nid, Chapter) == []
     assert not (tmp_path / nid / "chapters").exists()
 
 
-def test_chapter_id_of_another_card_is_rejected(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "", "x", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)["id"]
+def test_chapter_id_of_another_card_is_rejected(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    shelf.add_card(tmp_path, nid, fake_id("def"), "x")
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")["id"]
     with pytest.raises(InvalidInput):
-        plan.write_chapter_partial(tmp_path, nid, fake_id("def"), "T", "B", chapter_id=chapter_id, volume=vol)
-    assert plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]["body"] == "a"
+        chapterstore.write_chapter_partial(tmp_path, nid, fake_id("def"), "T", "B", chapter_id=chapter_id)
+    assert chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]["body"] == "a"
 
 
-def test_finish_chapter_replaces_partial_with_plain_chapter(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标", "半", volume=vol)
-    plan.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "新标", "完整正文\n\n第二段\n", volume=vol)
+def test_finish_chapter_replaces_partial_with_plain_chapter(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标", "半")
+    chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "新标", "完整正文\n\n第二段\n")
     assert chapter_file(tmp_path, nid, chapter_id).read_bytes() == "# 新标\n\n完整正文\n\n第二段\n".encode()
-    assert _core(plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)) == [
+    assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
         {"id": chapter_id, "position": 1, "title": "新标", "body": "完整正文\n\n第二段\n", "partial": False}
     ]
 
 
-def test_finish_chapter_also_edits_a_finished_chapter_and_keeps_source_and_created(tmp_path, nid, vol, monkeypatch):
-    monkeypatch.setattr(plan, "now", lambda: "2026-11-15T08:00:00+00:00")
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "旧", "旧文", source="ai", volume=vol)["id"]
-    monkeypatch.setattr(plan, "now", lambda: "2030-01-01T00:00:00+00:00")
-    plan.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "新\n标", "新文", volume=vol)
-    assert _core(plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]) == {
+def test_finish_chapter_also_edits_a_finished_chapter_and_keeps_source_and_created(tmp_path, nid, monkeypatch):
+    monkeypatch.setattr(files, "now", lambda: "2026-11-15T08:00:00+00:00")
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "旧", "旧文", source="ai")["id"]
+    monkeypatch.setattr(files, "now", lambda: "2030-01-01T00:00:00+00:00")
+    chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "新\n标", "新文")
+    assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]) == {
         "id": chapter_id,
         "position": 1,
         "title": "新 标",
@@ -617,61 +587,59 @@ def test_finish_chapter_also_edits_a_finished_chapter_and_keeps_source_and_creat
         assert (row.source, row.created) == ("ai", "2026-11-15")
 
 
-def test_finish_chapter_errors(tmp_path, nid, vol):
+def test_finish_chapter_errors(tmp_path, nid):
     with pytest.raises(NotFound):
-        plan.finish_chapter(tmp_path, nid, fake_id("zzz"), "abcd", "T", "B", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)["id"]
+        chapterstore.finish_chapter(tmp_path, nid, fake_id("zzz"), "abcd", "T", "B")
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")["id"]
     with pytest.raises(NotFound):
-        plan.finish_chapter(
-            tmp_path, nid, fake_id("abc"), fake_id("zzzz"), "T", "B", volume=vol
-        )  # 没有这一章：不凭空建
+        chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), fake_id("zzzz"), "T", "B")  # 没有这一章：不凭空建
     with pytest.raises(InvalidInput):
-        plan.finish_chapter(tmp_path, nid, fake_id("abc"), "1", "T", "B", volume=vol)
-    assert [c["id"] for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)] == [chapter_id]
-    assert plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]["body"] == "a"
+        chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), "1", "T", "B")
+    assert [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))] == [chapter_id]
+    assert chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]["body"] == "a"
 
 
-def test_read_card_chapters_include_partial_and_before_id(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    a = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)["id"]
-    b = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b", volume=vol)["id"]
-    c = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "三", "c", volume=vol)
-    d = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "四", "d", volume=vol)["id"]
+def test_read_card_chapters_include_partial_and_before_id(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    a = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")["id"]
+    b = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b")["id"]
+    c = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "三", "c")
+    d = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "四", "d")["id"]
 
     def ids(**kw):
-        return [x["id"] for x in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol, **kw)]
+        return [x["id"] for x in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), **kw)]
 
     assert ids() == [a, b, c, d]
-    assert ids(statuses=(plan.DONE,)) == [a, b, d]
+    assert ids(statuses=(chapterstore.DONE,)) == [a, b, d]
     assert ids(before_id=c) == [a, b]
     assert ids(before_id=a) == []
-    assert ids(before_id=d, statuses=(plan.DONE,)) == [a, b]
+    assert ids(before_id=d, statuses=(chapterstore.DONE,)) == [a, b]
     with pytest.raises(NotFound):
-        plan.read_card_chapters(tmp_path, nid, fake_id("abc"), before_id=fake_id("zzzz"), volume=vol)
+        chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), before_id=fake_id("zzzz"))
     with pytest.raises(InvalidInput):
-        plan.read_card_chapters(tmp_path, nid, fake_id("abc"), before_id=3, volume=vol)
+        chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), before_id=3)
     with pytest.raises(NotFound):
-        plan.read_card_chapters(tmp_path, nid, fake_id("zzz"), before_id=a, volume=vol)
-    got = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), statuses=(plan.DONE,), volume=vol)
+        chapterstore.read_card_chapters(tmp_path, nid, fake_id("zzz"), before_id=a)
+    got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"), statuses=(chapterstore.DONE,))
     assert [x["position"] for x in got] == [1, 2, 4]  # 位置是真实位置，过滤掉未写完的也不变
 
 
-def test_chapter_md_is_pure_text_a_status_header_is_just_body(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    a = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "占位", "占位", volume=vol)["id"]
-    b = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "占位", "占位", volume=vol)["id"]
+def test_chapter_md_is_pure_text_a_status_header_is_just_body(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    a = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "占位", "占位")["id"]
+    b = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "占位", "占位")["id"]
     chapter_file(tmp_path, nid, a).write_text("---\nstatus: 未写完\n---\n# 标\n\n文", encoding="utf-8")
     chapter_file(tmp_path, nid, b).write_text("---\n没有收尾的横线\n# 标\n文", encoding="utf-8")
-    got = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
-    assert [(c["title"], c["partial"]) for c in got] == [("", False), ("", False)]  # 状态只认库里的
+    got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
+    assert [(c["status"], c["partial"]) for c in got] == [("done", False), ("done", False)]  # 状态只认库里的
     assert got[0]["body"] == "---\nstatus: 未写完\n---\n# 标\n\n文"
 
 
-def test_chapter_body_starting_with_dashes_after_title_is_untouched(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "标", "---\n分隔线开头\n---\n", volume=vol)
-    assert _core(plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]) == {
+def test_chapter_body_starting_with_dashes_after_title_is_untouched(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "标", "---\n分隔线开头\n---\n")
+    assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]) == {
         "id": chapter["id"],
         "position": 1,
         "title": "标",
@@ -680,40 +648,40 @@ def test_chapter_body_starting_with_dashes_after_title_is_untouched(tmp_path, ni
     }
 
 
-def test_chapter_without_a_file_is_skipped_and_does_not_take_a_position(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)["id"]
-    second = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b", volume=vol)["id"]
+def test_chapter_without_a_file_is_skipped_and_does_not_take_a_position(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")["id"]
+    second = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "二", "b")["id"]
     chapter_file(tmp_path, nid, first).unlink()
-    got = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+    got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert [(c["id"], c["position"]) for c in got] == [(second, 1)]
     with pytest.raises(NotFound):
-        plan.find_chapter(tmp_path, nid, first)
+        chapterstore.find_chapter(tmp_path, nid, first)
     with pytest.raises(NotFound):
-        plan.read_chapter(tmp_path, nid, first)
+        chapterstore.read_chapter(tmp_path, nid, first)
     with pytest.raises(NotFound):
-        plan.finish_chapter(tmp_path, nid, fake_id("abc"), first, "T", "B", volume=vol)
-    third = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "c", volume=vol)
+        chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), first, "T", "B")
+    third = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "三", "c")
     assert third["position"] == 2
     assert positions(tmp_path, nid, Chapter) == [1, 2, 3]  # 库里的记录还在
-    plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), first)  # 记录能删：不留删不掉的孤儿记录
+    chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), first)  # 记录能删：不留删不掉的孤儿记录
     assert positions(tmp_path, nid, Chapter) == [1, 2]
 
 
-def test_hand_editing_chapter_md_leaves_the_status_alone(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标", "半", volume=vol)
+def test_hand_editing_chapter_md_leaves_the_status_alone(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "标", "半")
     chapter_file(tmp_path, nid, chapter_id).write_text("# 手改的标题\n\n手改的正文", encoding="utf-8")
-    got = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)[0]
-    assert (got["title"], got["body"], got["partial"]) == ("手改的标题", "手改的正文", True)
+    got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]
+    assert (got["title"], got["body"], got["partial"]) == ("标", "手改的正文", True)  # 章名以记录里的为准
 
 
-def test_new_chapter_id_is_unique_across_the_whole_book(tmp_path, nid, vol, monkeypatch):
-    other = plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "", "x", volume=other)
-    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "T", "B", chapter_id=fake_id("aaaa"), volume=vol)
-    plan.write_chapter_partial(tmp_path, nid, fake_id("def"), "T", "B", chapter_id=fake_id("aaab"), volume=other)
+def test_new_chapter_id_is_unique_across_the_whole_book(tmp_path, nid, monkeypatch):
+    other = shelf.create_volume(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    shelf.add_card(tmp_path, nid, fake_id("def"), "x", volume_id=other)
+    chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "T", "B", chapter_id=fake_id("aaaa"))
+    chapterstore.write_chapter_partial(tmp_path, nid, fake_id("def"), "T", "B", chapter_id=fake_id("aaab"))
     letters = iter(
         fake_id("aaaa") + fake_id("aaab") + "c" * ids.ID_LEN
     )  # 先抽到两个已被别的卷、别的卡占用的 id，才轮到空的
@@ -724,16 +692,16 @@ def test_new_chapter_id_is_unique_across_the_whole_book(tmp_path, nid, vol, monk
             return next(letters)
 
     monkeypatch.setattr(ids, "secrets", Fake)
-    assert plan.new_chapter_id(tmp_path, nid) == "c" * ids.ID_LEN
+    assert chapterstore.new_chapter_id(tmp_path, nid) == "c" * ids.ID_LEN
 
 
-def test_chapter_ids_and_positions_are_unique_when_many_are_added_concurrently(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
+def test_chapter_ids_and_positions_are_unique_when_many_are_added_concurrently(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     errors = []
 
     def work():
         try:
-            plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B", volume=vol)
+            chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "T", "B")
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -743,22 +711,22 @@ def test_chapter_ids_and_positions_are_unique_when_many_are_added_concurrently(t
     for t in threads:
         t.join()
     assert errors == []
-    chapters = plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+    chapters = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     assert len({c["id"] for c in chapters}) == 20
     assert [c["position"] for c in chapters] == list(range(1, 21))
     assert positions(tmp_path, nid, Chapter) == list(range(1, 21))
 
 
-def test_writes_to_different_cards_from_many_threads_all_land(tmp_path, nid, vol):
+def test_writes_to_different_cards_from_many_threads_all_land(tmp_path, nid):
     for n in range(5):
-        plan.add_card(tmp_path, nid, fake_id(f"c{n}x"), "", f"卡{n}", volume=vol)
+        shelf.add_card(tmp_path, nid, fake_id(f"c{n}x"), f"卡{n}")
     errors = []
 
     def work(n):
         try:
             for i in range(5):
-                plan.write_card(tmp_path, nid, fake_id(f"c{n}x"), "", f"卡{n} 第{i}版", volume=vol)
-                plan.write_chapter_partial(tmp_path, nid, fake_id(f"c{n}x"), "T", f"{n}-{i}", volume=vol)
+                cardstore.write_card(tmp_path, nid, fake_id(f"c{n}x"), f"卡{n} 第{i}版")
+                chapterstore.write_chapter_partial(tmp_path, nid, fake_id(f"c{n}x"), "T", f"{n}-{i}")
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -768,101 +736,87 @@ def test_writes_to_different_cards_from_many_threads_all_land(tmp_path, nid, vol
     for t in threads:
         t.join()
     assert errors == []
-    assert [c["body"] for c in plan.read_cards(tmp_path, nid, volume=vol)] == [f"卡{n} 第4版" for n in range(5)]
+    assert [c["body"] for c in cardstore.read_cards(tmp_path, nid, None)] == [f"卡{n} 第4版" for n in range(5)]
     for n in range(5):
-        chapters = plan.read_card_chapters(tmp_path, nid, fake_id(f"c{n}x"), volume=vol)
+        chapters = chapterstore.read_card_chapters(tmp_path, nid, fake_id(f"c{n}x"))
         assert [c["position"] for c in chapters] == [1, 2, 3, 4, 5]
 
 
 def test_delete_middle_chapter_shifts_positions_and_keeps_other_ids(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    ids = [plan.add_card_chapter(tmp_path, nid, fake_id("abc"), t, t, volume=vol)["id"] for t in "一二三"]
-    backup = plan.backup_chapter(tmp_path, nid, fake_id("abc"), ids[1], volume=vol)
-    plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), ids[1])
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x", volume_id=vol)
+    ids = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), t, t)["id"] for t in "一二三"]
+    chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), ids[1])
     assert [
-        (c["id"], c["position"], c["title"]) for c in plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)
+        (c["id"], c["position"], c["title"]) for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     ] == [
         (ids[0], 1, "一"),
         (ids[2], 2, "三"),
     ]
     assert positions(tmp_path, nid, Chapter) == [1, 2]
-    assert not chapter_file(tmp_path, nid, ids[1]).exists() and not backup.exists()  # 章文件和 .bak 都清了
-    assert plan.find_chapter(tmp_path, nid, ids[2]) == (vol, fake_id("abc"), 2)
+    assert not chapter_file(tmp_path, nid, ids[1]).exists()
+    assert chapterstore.find_chapter(tmp_path, nid, ids[2]) == (fake_id("abc"), 2)
 
 
-def test_delete_chapter_errors(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "", "x", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a", volume=vol)["id"]
+def test_delete_chapter_errors(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
+    shelf.add_card(tmp_path, nid, fake_id("def"), "x")
+    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "一", "a")["id"]
     for call in (
-        lambda: plan.delete_chapter(tmp_path, nid, vol, fake_id("def"), chapter_id),  # 章不属于这张卡
-        lambda: plan.delete_chapter(tmp_path, nid, vol, fake_id("zzz"), chapter_id),  # 卡不存在
-        lambda: plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), fake_id("zzzz")),  # 没有这一章
+        lambda: chapterstore.delete_chapter(tmp_path, nid, fake_id("def"), chapter_id),  # 章不属于这张卡
+        lambda: chapterstore.delete_chapter(tmp_path, nid, fake_id("zzz"), chapter_id),  # 卡不存在
+        lambda: chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), fake_id("zzzz")),  # 没有这一章
     ):
         with pytest.raises(NotFound):
             call()
     assert chapter_file(tmp_path, nid, chapter_id).is_file()
-    plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), chapter_id)
+    chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), chapter_id)
     with pytest.raises(NotFound):
-        plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), chapter_id)  # 删过了
+        chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), chapter_id)  # 删过了
     with pytest.raises(InvalidInput):
-        plan.delete_chapter(tmp_path, nid, vol, fake_id("abc"), "1")
-    with pytest.raises(InvalidInput):
-        plan.delete_chapter(tmp_path, nid, "1", fake_id("abc"), chapter_id)
+        chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), "1")
 
 
 def test_find_chapter_and_read_chapter_look_across_volumes_and_cards(tmp_path, nid, vol):
-    other = plan.create_volume(tmp_path, nid)
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    plan.add_card(tmp_path, nid, fake_id("def"), "", "x", volume=other)
-    plan.add_card_chapter(tmp_path, nid, fake_id("def"), "一", "a", volume=other)
-    target = plan.add_card_chapter(tmp_path, nid, fake_id("def"), "二", "b", volume=other)["id"]
-    first = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "甲", "c", volume=vol)["id"]
-    assert plan.find_chapter(tmp_path, nid, target) == (other, fake_id("def"), 2)
-    assert plan.find_chapter(tmp_path, nid, first) == (vol, fake_id("abc"), 1)
-    assert _core(plan.read_chapter(tmp_path, nid, target)) == {
+    other = shelf.create_volume(tmp_path, nid)
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "x", volume_id=vol)
+    shelf.add_card(tmp_path, nid, fake_id("def"), "x", volume_id=other)
+    chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "一", "a")
+    target = chapterstore.add_card_chapter(tmp_path, nid, fake_id("def"), "二", "b")["id"]
+    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "甲", "c")["id"]
+    assert chapterstore.find_chapter(tmp_path, nid, target) == (fake_id("def"), 2)
+    assert chapterstore.find_chapter(tmp_path, nid, first) == (fake_id("abc"), 1)
+    assert _core(chapterstore.read_chapter(tmp_path, nid, target)) == {
         "id": target,
         "position": 2,
         "title": "二",
         "body": "b",
         "partial": False,
-        "volume": other,
         "card_id": fake_id("def"),
     }
     with pytest.raises(NotFound):
-        plan.find_chapter(tmp_path, nid, fake_id("zzzz"))
+        chapterstore.find_chapter(tmp_path, nid, fake_id("zzzz"))
     with pytest.raises(NotFound):
-        plan.read_chapter(tmp_path, nid, fake_id("zzzz"))
+        chapterstore.read_chapter(tmp_path, nid, fake_id("zzzz"))
     with pytest.raises(InvalidInput):
-        plan.find_chapter(tmp_path, nid, "02:def:2")
-
-
-def test_backup_chapter_uses_the_chapter_id_and_never_overwrites_an_older_backup(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "x", volume=vol)
-    chapter_id = plan.add_card_chapter(tmp_path, nid, fake_id("abc"), "旧", "旧文", volume=vol)["id"]
-    backup = plan.backup_chapter(tmp_path, nid, fake_id("abc"), chapter_id, volume=vol)
-    assert backup == chapter_file(tmp_path, nid, chapter_id).with_name(f"{chapter_id}.md.bak")
-    assert backup.read_text(encoding="utf-8") == "# 旧\n\n旧文"
-    plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截", chapter_id=chapter_id, volume=vol)
-    assert plan.backup_chapter(tmp_path, nid, fake_id("abc"), chapter_id, volume=vol) is None  # 已有的 .bak 里才是原章
-    assert backup.read_text(encoding="utf-8") == "# 旧\n\n旧文"
-    with pytest.raises(NotFound):
-        plan.backup_chapter(tmp_path, nid, fake_id("abc"), fake_id("zzzz"), volume=vol)
+        chapterstore.find_chapter(tmp_path, nid, "02:def:2")
 
 
 def test_chapter_text_and_parse_chapter_text_are_inverse(tmp_path):
-    assert plan.parse_chapter_text(plan.chapter_text("标题", "正文\n第二行")) == ("标题", "正文\n第二行")
-    assert plan.parse_chapter_text("没有标题行") == ("", "没有标题行")
-    assert plan.parse_chapter_text("---\nstatus: 未写完\n---\n# 标") == ("", "---\nstatus: 未写完\n---\n# 标")
+    assert mdsections.parse_chapter_text(mdsections.chapter_text("标题", "正文\n第二行")) == (
+        "标题",
+        "正文\n第二行",
+    )
+    assert mdsections.parse_chapter_text("没有标题行") == ("", "没有标题行")
+    assert mdsections.parse_chapter_text("---\nstatus: 未写完\n---\n# 标") == ("", "---\nstatus: 未写完\n---\n# 标")
 
 
-def test_empty_partial_chapter_reads_back_empty(tmp_path, nid, vol):
-    plan.add_card(tmp_path, nid, fake_id("abc"), "", "# 卡", volume=vol)
-    chapter_id = plan.write_chapter_partial(tmp_path, nid, fake_id("abc"), "", "", volume=vol)
-    assert _core(plan.read_card_chapters(tmp_path, nid, fake_id("abc"), volume=vol)) == [
+def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
+    shelf.add_card(tmp_path, nid, fake_id("abc"), "# 卡")
+    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "", "")
+    assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
         {"id": chapter_id, "position": 1, "title": "", "body": "", "partial": True}
     ]
-    assert plan.parse_chapter_text(plan.chapter_text("", "")) == ("", "")
+    assert mdsections.parse_chapter_text(mdsections.chapter_text("", "")) == ("", "")
 
 
 # ---- 待写章（planned）与章计划 ----
@@ -870,21 +824,21 @@ def test_empty_partial_chapter_reads_back_empty(tmp_path, nid, vol):
 
 def _doc(tmp_path, nid, doc_id, name="魔法"):
     with db.session(tmp_path, nid) as s:
-        s.add(Doc(id=doc_id, name=name, category="世界设定"))
-    return f"doc:{doc_id}"
+        s.add(Entry(id=doc_id, kind_id=kinds.LAW, position=1, name=name))
+    return f"entry:{doc_id}"
 
 
-def _card(tmp_path, nid, vol, card_id=None):
+def _card(tmp_path, nid, card_id=None):
     card_id = card_id or fake_id("abc")
-    plan.add_card(tmp_path, nid, card_id, "", "# 卡\n正文", volume=vol)
+    shelf.add_card(tmp_path, nid, card_id, "# 卡\n正文")
     return card_id
 
 
-def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    done = plan.add_card_chapter(tmp_path, nid, card, "一", "正文", volume=vol)["id"]
-    planned = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="入席")
-    assert (planned["status"], planned["position"], planned["task"], planned["title"], planned["body"]) == (
+def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    done = chapterstore.add_card_chapter(tmp_path, nid, card, "一", "正文")["id"]
+    planned = chapterstore.add_planned_chapter(tmp_path, nid, card, story="入席")
+    assert (planned["status"], planned["position"], planned["story"], planned["title"], planned["body"]) == (
         "planned",
         2,
         "入席",
@@ -892,226 +846,114 @@ def test_a_planned_chapter_has_no_file_but_counts_as_a_chapter(tmp_path, nid, vo
         "",
     )
     assert not chapter_file(tmp_path, nid, planned["id"]).exists()
-    assert plan.chapter_index(tmp_path, nid, card, volume=vol) == [
+    assert chapterstore.chapter_index(tmp_path, nid, card) == [
         {"id": done, "status": "done"},
         {"id": planned["id"], "status": "planned"},
     ]
-    assert plan.find_chapter(tmp_path, nid, planned["id"]) == (vol, card, 2)
-    assert plan.read_chapter(tmp_path, nid, planned["id"])["status"] == "planned"
+    assert chapterstore.find_chapter(tmp_path, nid, planned["id"]) == (card, 2)
+    assert chapterstore.read_chapter(tmp_path, nid, planned["id"])["status"] == "planned"
 
 
-def test_adding_a_chapter_keeps_the_endpoint_as_the_old_last_chapters_end_and_reopens_a_finished_card(
-    tmp_path, nid, vol
-):
-    card = _card(tmp_path, nid, vol)
-    first = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="一")["id"]
-    plan.update_chapter(tmp_path, nid, card, first, {"end_state": "自己的章末"}, volume=vol)
-    # 终点还空着：原最后一章自己的章末不动
-    second = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="二")["id"]
-    assert (
-        plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)[0]["end_state"]
-        == "自己的章末"
-    )
-    plan.set_card_endpoint(tmp_path, nid, card, "逃进黑森林", volume=vol)
-    force_card_status(tmp_path, nid, card, plan.MERGED)
-    plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="三")
-    rows = plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)
-    assert [(c["id"], c["end_state"]) for c in rows[:2]] == [(first, "自己的章末"), (second, "逃进黑森林")]
-    assert rows[2]["end_state"] == "" and plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == "逃进黑森林"
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["status"] == plan.WORKING  # 有了没写的章，自动回到施工中
-
-
-def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    a = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="一")["id"]
-    plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="二")
+def test_clear_ai_touched_clears_the_card_and_all_its_chapters(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    a = builders.planned_chapter(tmp_path, nid, card, story="一")
+    builders.planned_chapter(tmp_path, nid, card, story="二")
     with novels.session(tmp_path, nid) as s:
         s.get(Card, card).ai_touched = True
         s.get(Chapter, a).ai_touched = True
-    assert plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)[0]["ai_touched"]
-    plan.clear_ai_touched(tmp_path, nid, card, volume=vol)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["ai_touched"] is False
+    assert chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)[0]["ai_touched"]
+    chapterstore.clear_ai_touched(tmp_path, nid, card)
+    assert cardstore.read_card(tmp_path, nid, card)["ai_touched"] is False
     assert not any(
         c["ai_touched"]
-        for c in plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)
+        for c in chapterstore.read_card_chapters(tmp_path, nid, card, statuses=chapterstore.CHAPTER_STATUSES)
     )
 
 
-def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    planned = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    partial = plan.write_chapter_partial(tmp_path, nid, card, "二", "半", volume=vol)
-    done = plan.add_card_chapter(tmp_path, nid, card, "三", "正文", volume=vol)["id"]
+def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    planned = builders.planned_chapter(tmp_path, nid, card)
+    partial = chapterstore.write_chapter_partial(tmp_path, nid, card, "二", "半")
+    done = chapterstore.add_card_chapter(tmp_path, nid, card, "三", "正文")["id"]
 
     def got(**kw):
-        return [(c["id"], c["position"]) for c in plan.read_card_chapters(tmp_path, nid, card, volume=vol, **kw)]
+        return [(c["id"], c["position"]) for c in chapterstore.read_card_chapters(tmp_path, nid, card, **kw)]
 
     assert got() == [(partial, 2), (done, 3)]  # 默认只要有正文的：待写章不会混进写章取前文
-    assert got(statuses=plan.CHAPTER_STATUSES) == [(planned, 1), (partial, 2), (done, 3)]
-    assert got(statuses=(plan.PLANNED,)) == [(planned, 1)]
-    assert got(statuses=(plan.DONE,)) == [(done, 3)]
-
-
-def test_add_planned_chapter_stops_at_the_limit_counting_every_record(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    plan.add_card_chapter(tmp_path, nid, card, "旧章", "正文", volume=vol)
-    for _ in range(plan.MAX_CHAPTERS - 1):
-        plan.add_planned_chapter(tmp_path, nid, card, volume=vol)
-    with pytest.raises(InvalidInput, match="最多"):
-        plan.add_planned_chapter(tmp_path, nid, card, volume=vol)
-    assert len(plan.chapter_index(tmp_path, nid, card, volume=vol)) == plan.MAX_CHAPTERS
-    with pytest.raises(InvalidInput):
-        plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="字" * (plan.TEXT_MAX + 1))
-
-
-def test_check_chapter_count_is_the_one_range_check():
-    plan.check_chapter_count(plan.MIN_CHAPTERS)
-    plan.check_chapter_count(plan.MAX_CHAPTERS)
-    for bad in (0, 1, plan.MAX_CHAPTERS + 1):
-        with pytest.raises(InvalidInput):
-            plan.check_chapter_count(bad)
-    plan.check_chapter_count(1, floor=1)  # 加一章只管上限
-
-
-def test_update_chapter_saves_plan_fields_and_normalises_them(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    ref = _doc(tmp_path, nid, fake_id("d1"))
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    plan.update_chapter(
-        tmp_path,
-        nid,
-        card,
-        chapter,
-        {
-            "task": "  入席  ",
-            "end_state": "被赶出门",
-            "needs": [ref, ref],
-            "withheld": [{"name": " 叛徒 ", "type": "情节", "keywords": [" 内鬼 "]}],
-        },
-        volume=vol,
-    )
-    got = plan.read_card_chapters(tmp_path, nid, card, statuses=plan.CHAPTER_STATUSES, volume=vol)[0]
-    assert (got["task"], got["end_state"], got["needs"]) == ("入席", "被赶出门", [ref])  # 去空白、去重
-    assert got["withheld"] == [{"name": "叛徒", "type": "情节", "keywords": ["内鬼"]}]
+    assert got(statuses=chapterstore.CHAPTER_STATUSES) == [(planned, 1), (partial, 2), (done, 3)]
+    assert got(statuses=(chapterstore.PLANNED,)) == [(planned, 1)]
+    assert got(statuses=(chapterstore.DONE,)) == [(done, 3)]
 
 
 @pytest.mark.parametrize(
     "fields",
     [
         {"nope": "x"},
-        {"task": 5},
-        {"task": "字" * (plan.TEXT_MAX + 1)},
-        {"summary": "字" * (plan.CHAPTER_SUMMARY_MAX + 1)},
-        {"needs": "doc:x"},
-        {"needs": ["not-a-ref"]},
-        {"needs": ["doc:短"]},
-        {"needs": [f"card:{fake_id('abc')}"]},  # 种类只能是设定、派系、人物
-        {"withheld": [{"name": "甲"}]},
-        {"withheld": [{"name": "甲", "type": "人物", "keywords": [1]}]},
+        {"story": "x"},  # 章纲走 edit_outline
+        {"summary": "字" * (chapterstore.CHAPTER_SUMMARY_MAX + 1)},
         {"check": "ok"},
     ],
 )
-def test_update_chapter_rejects_bad_fields_and_changes_nothing(tmp_path, nid, vol, fields):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="原任务")["id"]
+def test_update_chapter_rejects_bad_fields_and_changes_nothing(tmp_path, nid, fields):
+    card = _card(tmp_path, nid)
+    chapter = builders.planned_chapter(tmp_path, nid, card)
     with pytest.raises(InvalidInput):
-        plan.update_chapter(tmp_path, nid, card, chapter, {"task": "新任务", **fields}, volume=vol)
-    assert plan.read_chapter(tmp_path, nid, chapter)["task"] == "原任务"
+        chapterstore.update_chapter(tmp_path, nid, card, chapter, {"update_error": "新的", **fields})
+    assert chapterstore.read_chapter(tmp_path, nid, chapter)["update_error"] == ""
 
 
-def test_update_chapter_needs_must_exist(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    with pytest.raises(NotFound):
-        plan.update_chapter(tmp_path, nid, card, chapter, {"needs": [f"person:{fake_id('zzz')}"]}, volume=vol)
+def test_editing_the_outline_marks_it_as_the_authors_and_asks_for_a_resync(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    chapter = builders.planned_chapter(tmp_path, nid, card, story="旧的", title="旧名", end_state="门口")
+
+    def cells():
+        with db.session(tmp_path, nid) as s:
+            row = s.get(Chapter, chapter)
+            return row.title, row.story, row.touched, row.story_synced, row.end_state
+
+    chapterstore.edit_outline(tmp_path, nid, card, chapter, title="旧名", story="旧的")
+    assert cells() == ("旧名", "旧的", [], True, "门口")  # 没改就不算改过
+    chapterstore.edit_outline(tmp_path, nid, card, chapter, title=" 新名 ")
+    assert cells() == ("新名", "旧的", ["title"], True, "门口")
+    chapterstore.edit_outline(tmp_path, nid, card, chapter, story="新的")
+    assert cells() == ("新名", "新的", ["title", "story"], False, "门口")
 
 
-def test_a_finished_chapter_only_accepts_summary_check_and_bundle(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_card_chapter(tmp_path, nid, card, "一", "正文", volume=vol)["id"]
-    for field, value in (("task", "x"), ("end_state", "x"), ("needs", []), ("withheld", [])):
-        with pytest.raises(InvalidInput, match="写完"):
-            plan.update_chapter(tmp_path, nid, card, chapter, {field: value}, volume=vol)
-    fields = {"summary": "摘要", "check": {"words": 3}, "bundle": {"sections": []}}
-    plan.update_chapter(tmp_path, nid, card, chapter, fields, volume=vol)
-    got = plan.read_chapter(tmp_path, nid, chapter)
-    assert (got["summary"], got["check"]) == ("摘要", {"words": 3})
-    assert plan.read_bundle(tmp_path, nid, card, chapter, volume=vol) == {"sections": []}
-
-
-def test_bundle_is_not_loaded_with_chapter_records(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    plan.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"big": "x" * 100}}, volume=vol)
-    assert "bundle" not in plan.read_chapter(tmp_path, nid, chapter)
-    assert "bundle" not in plan.chapter_index(tmp_path, nid, card, volume=vol)[0]
+def test_bundle_is_not_loaded_with_chapter_records(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    chapter = builders.planned_chapter(tmp_path, nid, card)
+    chapterstore.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"big": "x" * 100}})
+    assert "bundle" not in chapterstore.read_chapter(tmp_path, nid, chapter)
+    assert "bundle" not in chapterstore.chapter_index(tmp_path, nid, card)[0]
     with db.session(tmp_path, nid) as s:
         row = s.scalars(select(Chapter)).one()
         assert "bundle" in sa_inspect(row).unloaded  # deferred：没人要就不读出来
 
 
-def test_writing_into_a_planned_chapter_keeps_the_plan_and_takes_the_writers_source(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="入席")["id"]
-    assert plan.write_chapter_partial(tmp_path, nid, card, "标题", "半截", chapter_id=chapter, volume=vol) == chapter
-    got = plan.read_chapter(tmp_path, nid, chapter)
-    assert (got["status"], got["position"], got["task"], got["body"]) == ("partial", 1, "入席", "半截")
+def test_writing_into_a_planned_chapter_keeps_the_plan_and_takes_the_writers_source(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    chapter = builders.planned_chapter(tmp_path, nid, card, story="入席")
+    assert chapterstore.write_chapter_partial(tmp_path, nid, card, "标题", "半截", chapter_id=chapter) == chapter
+    got = chapterstore.read_chapter(tmp_path, nid, chapter)
+    assert (got["status"], got["position"], got["story"], got["body"]) == ("partial", 1, "入席", "半截")
     with db.session(tmp_path, nid) as s:
         assert s.get(Chapter, chapter).source == "ai"  # 待写章是作者建的行，第一次落笔的是 AI
-    plan.finish_chapter(tmp_path, nid, card, chapter, "标题", "全文", volume=vol)
-    assert plan.read_chapter(tmp_path, nid, chapter)["status"] == "done"
+    chapterstore.finish_chapter(tmp_path, nid, card, chapter, "标题", "全文")
+    assert chapterstore.read_chapter(tmp_path, nid, chapter)["status"] == "done"
 
 
-def test_reset_to_planned_removes_the_text_but_keeps_the_plan(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol, task="入席")["id"]
-    plan.update_chapter(tmp_path, nid, card, chapter, {"end_state": "出门"}, volume=vol)
-    plan.write_chapter_partial(tmp_path, nid, card, "标题", "正文", chapter_id=chapter, volume=vol)
-    plan.finish_chapter(tmp_path, nid, card, chapter, "标题", "正文", volume=vol)
-    fields = {"summary": "摘要", "check": {"w": 1}, "bundle": {"b": 1}}
-    plan.update_chapter(tmp_path, nid, card, chapter, fields, volume=vol)
-    backup = chapter_file(tmp_path, nid, chapter).with_name(f"{chapter}.md.bak")
-    backup.write_text("旧", encoding="utf-8")
-    with db.session(tmp_path, nid) as s:
-        s.add(AuthorMarks(ref=f"chapter:{chapter}", marks=[{"h": "x", "a": "ai"}]))
-        s.add(SeenChapter(card_id=card, chapter_id=chapter))
-
-    plan.reset_to_planned(tmp_path, nid, card, chapter, volume=vol)
-
-    assert not chapter_file(tmp_path, nid, chapter).exists() and not backup.exists()
-    got = plan.read_chapter(tmp_path, nid, chapter)
-    assert (got["status"], got["task"], got["end_state"]) == ("planned", "入席", "出门")  # 计划留着
-    assert (got["summary"], got["check"], got["body"]) == ("", None, "")
-    assert plan.read_bundle(tmp_path, nid, card, chapter, volume=vol) is None
-    with db.session(tmp_path, nid) as s:
-        assert s.get(AuthorMarks, f"chapter:{chapter}") is None
-        assert s.get(SeenChapter, (card, chapter)) is None  # 再写出来时要重新算"新章"
-
-
-def test_restore_chapter_puts_the_old_bundle_back(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    chapter = plan.add_card_chapter(tmp_path, nid, card, "一", "旧文", volume=vol)["id"]
-    plan.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"old": 1}}, volume=vol)
-    plan.update_chapter(tmp_path, nid, card, chapter, {"bundle": {"new": 1}}, volume=vol)  # 重写开写时换了新快照
-    plan.restore_chapter(
-        tmp_path, nid, card, chapter, plan.chapter_text("一", "旧文"), partial=False, bundle={"old": 1}, volume=vol
-    )
-    assert plan.read_bundle(tmp_path, nid, card, chapter, volume=vol) == {"old": 1}
-    assert plan.read_chapter(tmp_path, nid, chapter)["body"] == "旧文"
-
-
-def test_card_endpoint_roundtrip_and_validation(tmp_path, nid, vol):
-    card = _card(tmp_path, nid, vol)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == ""
-    plan.set_card_endpoint(tmp_path, nid, card, "  主角逃进黑森林  ", volume=vol)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == "主角逃进黑森林"
-    plan.set_card_endpoint(tmp_path, nid, card, "", volume=vol)
-    assert plan.read_card(tmp_path, nid, card, volume=vol)["endpoint"] == ""
-    for bad in (5, "字" * (plan.TEXT_MAX + 1)):
+def test_card_endpoint_roundtrip_and_validation(tmp_path, nid):
+    card = _card(tmp_path, nid)
+    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == ""
+    cardstore.set_card_endpoint(tmp_path, nid, card, "  主角逃进黑森林  ")
+    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == "主角逃进黑森林"
+    cardstore.set_card_endpoint(tmp_path, nid, card, "")
+    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == ""
+    for bad in (5, "字" * (checks.TEXT_MAX + 1)):
         with pytest.raises(InvalidInput):
-            plan.set_card_endpoint(tmp_path, nid, card, bad, volume=vol)
+            cardstore.set_card_endpoint(tmp_path, nid, card, bad)
     with pytest.raises(NotFound):
-        plan.set_card_endpoint(tmp_path, nid, fake_id("zzz"), "x", volume=vol)
+        cardstore.set_card_endpoint(tmp_path, nid, fake_id("zzz"), "x")
 
 
 # ---- 卷纲的节：AI 建议后缀 ----
@@ -1141,20 +983,13 @@ AI 为这一卷放了几张点子。
 
 
 def test_section_text_ignores_the_ai_suggested_suffix():
-    assert plan.section_text(OUTLINE_SECTIONS, "关键故事卡").startswith("AI 为这一卷放了几张点子")
-    assert plan.section_text(OUTLINE_SECTIONS, "这一卷讲什么") == "主角入山拜师。"
-    assert plan.section_text(OUTLINE_SECTIONS, "不存在的节") == ""
+    assert mdsections.section_text(OUTLINE_SECTIONS, "关键故事卡").startswith("AI 为这一卷放了几张点子")
+    assert mdsections.section_text(OUTLINE_SECTIONS, "这一卷讲什么") == "主角入山拜师。"
+    assert mdsections.section_text(OUTLINE_SECTIONS, "不存在的节") == ""
 
 
 def test_core_preview_is_the_first_section_even_when_later_headings_carry_the_suffix():
-    assert plan.core_preview(OUTLINE_SECTIONS) == "主角入山拜师。"
-
-
-def test_idea_card_body_is_only_a_title_and_a_core():
-    body = plan.idea_card_body("初到小镇", "引入。")
-    assert body == "# 初到小镇\n\n## 核心\n\n引入。"
-    assert plan.card_title(body) == "初到小镇" and plan.core_preview(body) == "引入。"
-    assert plan.idea_card_body("初到小镇", "") == "# 初到小镇"
+    assert mdsections.core_preview(OUTLINE_SECTIONS) == "主角入山拜师。"
 
 
 _CORE_BODIES = [
@@ -1166,55 +1001,19 @@ _CORE_BODIES = [
 
 def test_core_text_is_whole_and_not_truncated():
     long = "长" * 300
-    assert plan.core_text(f"# 卡\n\n## 核心\n\n{long}") == long
-    assert len(plan.core_preview(f"# 卡\n\n## 核心\n\n{long}")) < 300
-    assert plan.core_text(_CORE_BODIES[0]) == "核心第一行 续行"
+    assert mdsections.core_text(f"# 卡\n\n## 核心\n\n{long}") == long
+    assert len(mdsections.core_preview(f"# 卡\n\n## 核心\n\n{long}")) < 300
+    assert mdsections.core_text(_CORE_BODIES[0]) == "核心第一行 续行"
 
 
 @pytest.mark.parametrize("body", _CORE_BODIES)
 def test_with_core_replaces_only_the_core(body):
-    new = plan.with_core(body, "新的\n\n核心 ## 别切节")
-    assert plan.core_text(new) == "新的 核心 ## 别切节"
+    new = mdsections.with_core(body, "新的\n\n核心 ## 别切节")
+    assert mdsections.core_text(new) == "新的 核心 ## 别切节"
     assert new.startswith("# 卡")
     assert ("介绍" in new) == ("介绍" in body) and ("第二段" in new) == ("第二段" in body)
 
 
 def test_with_core_rejects_empty():
     with pytest.raises(InvalidInput):
-        plan.with_core(_CORE_BODIES[0], "  ")
-
-
-def test_update_chapter_saves_switches_dedupes_them_and_rejects_bad_ones(tmp_path, nid, vol):
-    card = fake_id("card")
-    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    plan.update_chapter(tmp_path, nid, card, chapter, {"switches": ["打斗戏", "打斗戏", "谈判戏"]}, volume=vol)
-    assert plan.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]
-    for bad in (["没有这种戏"], "打斗戏", [1], [f"x{n}" for n in range(9)]):
-        with pytest.raises(InvalidInput):
-            plan.update_chapter(tmp_path, nid, card, chapter, {"switches": bad}, volume=vol)
-    assert plan.read_chapter(tmp_path, nid, chapter)["switches"] == ["打斗戏", "谈判戏"]
-
-
-def test_update_chapter_saves_a_tension_score_from_0_to_5_and_a_done_chapter_can_change_it(tmp_path, nid, vol):
-    card = fake_id("card")
-    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    assert plan.read_chapter(tmp_path, nid, chapter)["tension"] == 0
-    for score in (5, 1, 0):
-        plan.update_chapter(tmp_path, nid, card, chapter, {"tension": score}, volume=vol)
-        assert plan.read_chapter(tmp_path, nid, chapter)["tension"] == score
-    done = plan.add_card_chapter(tmp_path, nid, card, "写完的", "正文", volume=vol)["id"]
-    plan.update_chapter(tmp_path, nid, card, done, {"tension": 4}, volume=vol)
-    assert plan.read_chapter(tmp_path, nid, done)["tension"] == 4
-
-
-@pytest.mark.parametrize("bad", [True, False, 6, -1, "高", "3", 3.0, None])
-def test_update_chapter_rejects_a_bad_tension_score_and_keeps_the_old_one(tmp_path, nid, vol, bad):
-    card = fake_id("card")
-    plan.add_card(tmp_path, nid, card, "", "# 卡\n正文", volume=vol)
-    chapter = plan.add_planned_chapter(tmp_path, nid, card, volume=vol)["id"]
-    plan.update_chapter(tmp_path, nid, card, chapter, {"tension": 3}, volume=vol)
-    with pytest.raises(InvalidInput):
-        plan.update_chapter(tmp_path, nid, card, chapter, {"tension": bad}, volume=vol)
-    assert plan.read_chapter(tmp_path, nid, chapter)["tension"] == 3
+        mdsections.with_core(_CORE_BODIES[0], "  ")

@@ -4,20 +4,17 @@
 import re
 from dataclasses import replace
 
-from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send, leave_opening
+import builders
+from conftest import PLAN_GUIDE, FakeToolChat, ai_message, chat_send
+from fake_models import FakeModels
 from langchain_core.messages import ToolMessage
 
-from novel_platform.chat.agent import Page
 from novel_platform.chat.tools import build_tools
-from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
-from novel_platform.errors import InvalidInput
-from novel_platform.storage import docs, novels, refs
+from novel_platform.storage import novels, volumestore
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 NOT_DONE = "失败，库里什么都没改："
-ENGINE = "爽点来源：靠读懂规则翻盘"
+OUTLINE = "## 这一卷讲什么\n靠读懂规则翻盘"
 
 
 class ReactingChat(FakeToolChat):
@@ -30,64 +27,52 @@ class ReactingChat(FakeToolChat):
 
 def make(tmp_path, script):
     fake = ReactingChat(script=list(script))
-    svc = Service(tmp_path, lambda: fake, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
-    leave_opening(svc, nid)
     return svc, nid, fake
-
-
-def engine_ref(svc, nid):
-    found = docs.find_by_name(svc.root, nid, "故事引擎", svc.categories)
-    return refs.make_ref(found["kind"], found["id"])
 
 
 def save_the_new_draft(messages):
     """同一轮里、作者还没回话，就拿刚出的稿号存稿。"""
-    drafted = next(m for m in reversed(messages) if isinstance(m, ToolMessage) and m.name == "draft_content")
+    drafted = next(m for m in reversed(messages) if isinstance(m, ToolMessage) and m.name == "draft_outline")
     draft_id = re.match(r"稿号 (\w+)", drafted.content)[1]
     return ai_message("", ("save_draft", {"draft_id": draft_id}))
 
 
 def test_saving_a_draft_the_author_has_not_seen_fails_with_the_fixed_opening(tmp_path):
     svc, nid, fake = make(tmp_path, [])
-    ref = engine_ref(svc, nid)
+    volume = builders.volume(svc.root, nid)
     fake.script += [
-        ai_message("", ("draft_content", {"target": ref, "brief": "写吧"})),
-        ai_message(ENGINE),  # 起草调用的回复
+        ai_message("", ("draft_outline", {"volume": f"outline:{volume}", "brief": "写吧"})),
+        ai_message(OUTLINE),  # 起草调用的回复
         save_the_new_draft,
         ai_message("稿在上面，行吗？"),
     ]
-    list(chat_send(svc, nid, "world", "起草故事引擎"))
+    list(chat_send(svc, nid, "world", "起草卷纲"))
     saved = [m.content for m in fake.seen[-1] if isinstance(m, ToolMessage) and m.name == "save_draft"]
     assert len(saved) == 1
     assert saved[0].startswith(NOT_DONE) and "不要对作者说已保存" in saved[0]
-    assert refs.read_ref(svc.root, nid, ref, svc.categories) == ""
+    assert volumestore.read_outline(svc.root, nid, volume) == ""
 
 
 def test_a_failed_tool_and_a_stopped_tool_start_with_the_fixed_opening(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-    context = svc.chat._tool_context(nid, Page("world"))
+    context = svc.chat._tool_context(nid, "world")
     tools = {t.name: t for t in build_tools(context)}
-    text, events = tools["read_content"].func(ref="doc:abc")
-    assert text.startswith(f"{NOT_DONE}读不了 doc:abc：") and events == []
+    text, events = tools["read_content"].func(ref="entry:abc")
+    assert text.startswith(f"{NOT_DONE}读不了 entry:abc：") and events == []
     stopped = {t.name: t for t in build_tools(replace(context, may_act=lambda: False))}
-    text, _ = stopped["edit_content"].func(ref=engine_ref(svc, nid), new_text="x", summary="改")
+    text, _ = stopped["edit_content"].func(ref=f"outline:{builders.volume(svc.root, nid)}", new_text="x", summary="改")
     assert text.startswith(f"{NOT_DONE}作者点了停止")
 
 
-def _world_tools(svc, nid):
-    page = Page("world")
-    return {t.name: t for t in build_tools(svc.chat._tool_context(nid, page, svc.chat._mode(nid, page, False)))}
-
-
-def test_set_book_that_fails_halfway_says_what_was_already_changed(tmp_path, monkeypatch):
+def test_set_book_with_a_bad_tag_changes_nothing(tmp_path):
     svc, nid, _ = make(tmp_path, [])
-
-    def broken(*args, **kwargs):
-        raise InvalidInput("写不进去")
-
-    monkeypatch.setattr(novels, "set_genres", broken)
-    text, events = _world_tools(svc, nid)["set_book"].func(title="新书名", genres=["悬疑"])
-    assert text.startswith("只做成了一部分：已改书名《新书名》") and "写不进去" in text
-    assert not text.startswith(NOT_DONE) and events[0]["data"]["what"] == "书名《新书名》"
-    assert novels.get_meta(svc.root, nid)["title"] == "新书名"
+    set_book = {t.name: t for t in build_tools(svc.chat._tool_context(nid, "world"))}["set_book"].func
+    text, events = set_book(title="新书名", genre="悬" * 31)
+    assert text.startswith(NOT_DONE) and events == []
+    assert novels.get_meta(svc.root, nid)["title"] == ""
+    text, events = set_book(title="新书名", tone="冷")
+    assert events[0]["data"]["what"] == "书名《新书名》；冷"
+    meta = novels.get_meta(svc.root, nid)
+    assert (meta["title"], meta["tags"]) == ("新书名", ["", "", "冷"])

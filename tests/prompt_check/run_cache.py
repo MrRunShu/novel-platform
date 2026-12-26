@@ -4,19 +4,20 @@
 用法（在仓库根目录跑）：
   python tests/prompt_check/run_cache.py --out <文件夹>     真跑，结果写 缓存命中.md 和 缓存命中.jsonl
   python tests/prompt_check/run_cache.py --dry-run          只打出要发什么（块名和字数），不发
-默认请求同 run_thinking.py；模型照 .env 原样建（思考档位、思考摘要都不改）。
+默认请求同 run_thinking.py；模型见 experiment.real_models（思考档位、思考摘要都不改）。
 """
 
 import argparse
 import sys
 from pathlib import Path
 
+import builders
 import dump_call
 import experiment
 from experiment import outcome, real_model
 
 from novel_platform.errors import NotFound
-from novel_platform.storage import plan
+from novel_platform.storage import shelf
 
 SAME_TIMES, VOLUME_TIMES = 3, 2
 
@@ -24,9 +25,9 @@ SAME_TIMES, VOLUME_TIMES = 3, 2
 def volume_scope(root: Path, novel_id: str) -> str:
     """副本里第一卷的整卷页范围；没有卷就在副本里建一卷。"""
     try:
-        volume = plan.first_volume(root, novel_id)
+        volume = builders.volume(root, novel_id)
     except NotFound:
-        volume = plan.create_volume(root, novel_id)
+        volume = shelf.create_volume(root, novel_id)
     return f"volume:{volume}"
 
 

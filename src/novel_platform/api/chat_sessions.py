@@ -14,7 +14,6 @@ router = APIRouter(prefix="/api/novels/{novel_id}/chat-sessions")
 
 
 class SessionIn(BaseModel):
-    deduce: bool = False  # 推演对话
     started_on: str  # 作者此刻所在的页面范围：world / volume:<卷id> / card:<卡id>
 
 
@@ -36,7 +35,7 @@ def search_sessions(novel_id: str, q: Annotated[str, Query(max_length=200)], svc
 
 @router.post("")
 def create_session(novel_id: str, body: SessionIn, svc: Svc):
-    return svc.chat.create_session(novel_id, deduce=body.deduce, started_on=body.started_on)
+    return svc.chat.create_session(novel_id, started_on=body.started_on)
 
 
 @router.put("/{session_id}")

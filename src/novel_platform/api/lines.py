@@ -6,7 +6,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from novel_platform.api.common import NonBlank, Svc
-from novel_platform.storage import beats, lines, pending, seeds, stages
+from novel_platform.storage import changes, lines, pending, seeds
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 
@@ -126,20 +126,10 @@ def create_line(novel_id: str, body: LineIn, svc: Svc):
     return lines.create_line(svc.root, novel_id, **body.model_dump())
 
 
-@router.get("/lines/stages")
-def get_line_stages(novel_id: str, svc: Svc):
-    """线库的阶段视图：{columns, rows}。要写在 /lines/{line_id} 前面，否则 stages 会被当成线 id。"""
-    return stages.stage_table(svc.root, novel_id)
-
-
 @router.get("/lines/{line_id}")
 def get_line(novel_id: str, line_id: str, svc: Svc):
-    """线和它的记录，再加 nodes：挂在线上的全部已确认节拍，每个带节点状态 node 和分到的 record_ids
-    （beats 引用 lines、lines 不引用 beats，所以在这里拼）。"""
-    return {
-        **lines.read_line(svc.root, novel_id, line_id),
-        "nodes": beats.nodes_on_line(svc.root, novel_id, line_id),
-    }
+    """线和它的记录。"""
+    return lines.read_line(svc.root, novel_id, line_id)
 
 
 @router.put("/lines/{line_id}")
@@ -211,9 +201,9 @@ def delete_record(novel_id: str, record_id: str, svc: Svc, line: str | None = No
 
 
 @router.get("/seeds")
-def list_seeds(novel_id: str, svc: Svc, volume: int | None = None, status: str | None = None):
-    """伏笔视图：seeds 表的行；volume 是埋在第几卷，status 取 planned/planted/closed。"""
-    return seeds.list_seeds(svc.root, novel_id, volume=volume, status=status)
+def list_seeds(novel_id: str, svc: Svc, status: str | None = None):
+    """伏笔视图：seeds 表的行，每项带埋在哪一卷（volume_id、volume_name）；status 取 planned/planted/closed。"""
+    return seeds.list_seeds(svc.root, novel_id, status=status)
 
 
 @router.post("/seeds")
@@ -233,17 +223,19 @@ def delete_seed(novel_id: str, seed_id: str, svc: Svc):
     return {"ok": True}
 
 
-# ---- 待确认：线、线上的记录、资源、资源变化共用 ----
+# ---- 待确认：线、线上的记录、设定这边的共用 ----
 
 
 @router.post("/pending/{obj_id}/accept")
 def accept_pending(novel_id: str, obj_id: str, svc: Svc, body: AcceptIn | None = None):
     body = body or AcceptIn()
-    pending.accept(svc.root, novel_id, obj_id, line_id=body.line)
-    return {"ok": True}
+    with changes.recording(svc.root, novel_id, who="user", summary="确认了 AI 写的 1 处") as change:
+        pending.accept(svc.root, novel_id, obj_id, line_id=body.line)
+    return {"change_id": change.id}
 
 
 @router.post("/pending/{obj_id}/reject")
 def reject_pending(novel_id: str, obj_id: str, svc: Svc):
-    pending.reject(svc.root, novel_id, obj_id)
-    return {"ok": True}
+    with changes.recording(svc.root, novel_id, who="user", summary="忽略了 AI 写的 1 处") as change:
+        pending.reject(svc.root, novel_id, obj_id)
+    return {"change_id": change.id}

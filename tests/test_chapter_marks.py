@@ -1,13 +1,15 @@
 """章页里线的标记：resolve_span 三种状态、chapter_marks、set_span，以及两个 HTTP 路由。"""
 
+import builders
 import pytest
-from conftest import CAST_GUIDE, PLAN_GUIDE, fake_id
+from conftest import PLAN_GUIDE, fake_id
+from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.service import Service
-from novel_platform.storage import lines, novels, plan
+from novel_platform.storage import chapterstore, lines, novels, shelf
 
 CA = fake_id("carda")
 BODY = "第一段，伦纳德来了。\n\n\n第二段，唐泰斯走了。\n \n第三段，没有人说话。"
@@ -23,20 +25,14 @@ def span_of(text, body=BODY):
 @pytest.fixture
 def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, novel_id)
     return novel_id
 
 
 @pytest.fixture
-def vol(tmp_path, nid):
-    return plan.first_volume(tmp_path, nid)
-
-
-@pytest.fixture
-def chap(tmp_path, nid, vol):
+def chap(tmp_path, nid):
     """卡 CA 里一个写完的章，正文是 BODY（含 \\n\\n\\n 和 \\n \\n）。"""
-    plan.add_card(tmp_path, nid, CA, "", "# 甲卡\n正文", volume=vol)
-    return plan.add_card_chapter(tmp_path, nid, CA, "标题", BODY, volume=vol)["id"]
+    shelf.add_card(tmp_path, nid, CA, "# 甲卡\n正文")
+    return chapterstore.add_card_chapter(tmp_path, nid, CA, "标题", BODY)["id"]
 
 
 def _mark(tmp_path, nid, chap, name="线甲", text=SENT, span=True, **kw):
@@ -131,8 +127,8 @@ def test_pending_records_and_pending_lines_are_not_marks(tmp_path, nid, chap):
     assert marks(tmp_path, nid, chap) == []
 
 
-def test_records_of_other_chapters_are_not_included(tmp_path, nid, vol, chap):
-    other = plan.add_card_chapter(tmp_path, nid, CA, "另一章", BODY, volume=vol)["id"]
+def test_records_of_other_chapters_are_not_included(tmp_path, nid, chap):
+    other = chapterstore.add_card_chapter(tmp_path, nid, CA, "另一章", BODY)["id"]
     _mark(tmp_path, nid, other)
     assert marks(tmp_path, nid, chap) == []
 
@@ -157,9 +153,9 @@ def test_no_body_means_no_marks(tmp_path, nid, chap):
     assert marks(tmp_path, nid, chap, " \n ") == []
 
 
-def test_a_deleted_chapter_leaves_no_marks_for_it(tmp_path, nid, vol, chap):
+def test_a_deleted_chapter_leaves_no_marks_for_it(tmp_path, nid, chap):
     _mark(tmp_path, nid, chap)
-    plan.delete_chapter(tmp_path, nid, vol, CA, chap)
+    chapterstore.delete_chapter(tmp_path, nid, CA, chap)
     assert marks(tmp_path, nid, chap) == []
 
 
@@ -197,10 +193,10 @@ def test_set_span_rejects_bad_ranges(tmp_path, nid, chap):
         lines.set_span(tmp_path, nid, rec["id"], blank, blank + 3)
 
 
-def test_set_span_rejects_text_over_the_record_limit(tmp_path, nid, vol):
+def test_set_span_rejects_text_over_the_record_limit(tmp_path, nid):
     long = "字" * (lines.RECORD_TEXT_MAX + 5)
-    plan.add_card(tmp_path, nid, CA, "", "# 甲卡\n正文", volume=vol)
-    chap = plan.add_card_chapter(tmp_path, nid, CA, "长章", long, volume=vol)["id"]
+    shelf.add_card(tmp_path, nid, CA, "# 甲卡\n正文")
+    chap = chapterstore.add_card_chapter(tmp_path, nid, CA, "长章", long)["id"]
     line = lines.create_line(tmp_path, nid, "线")
     rec = lines.add_record(tmp_path, nid, line["id"], "字字", chapter_id=chap, start=0, end=2)
     with pytest.raises(InvalidInput, match="最长"):
@@ -208,15 +204,15 @@ def test_set_span_rejects_text_over_the_record_limit(tmp_path, nid, vol):
     assert lines.set_span(tmp_path, nid, rec["id"], 0, lines.RECORD_TEXT_MAX)["end"] == lines.RECORD_TEXT_MAX
 
 
-def test_set_span_needs_a_chapter_that_is_done(tmp_path, nid, vol, chap):
+def test_set_span_needs_a_chapter_that_is_done(tmp_path, nid, chap):
     no_chapter = lines.add_record(tmp_path, nid, lines.create_line(tmp_path, nid, "乙")["id"], "原文")
     with pytest.raises(InvalidInput, match="归属"):
         lines.set_span(tmp_path, nid, no_chapter["id"], 0, 2)
     rec = _mark(tmp_path, nid, chap)
-    plan.write_chapter_partial(tmp_path, nid, CA, "标题", BODY, chapter_id=chap, volume=vol)
+    chapterstore.write_chapter_partial(tmp_path, nid, CA, "标题", BODY, chapter_id=chap)
     with pytest.raises(InvalidInput, match="没写完"):
         lines.set_span(tmp_path, nid, rec["id"], 0, 3)
-    plan.delete_chapter(tmp_path, nid, vol, CA, chap)
+    chapterstore.delete_chapter(tmp_path, nid, CA, chap)
     with pytest.raises(InvalidInput):  # 章被删后记录的 chapter_id 置空
         lines.set_span(tmp_path, nid, rec["id"], 0, 3)
     with pytest.raises(NotFound):
@@ -236,27 +232,27 @@ def test_set_span_moves_the_record_on_every_line_it_belongs_to(tmp_path, nid, ch
 
 
 @pytest.fixture
-def api(tmp_path, nid, vol, chap):
-    client = TestClient(create_app(Service(tmp_path, lambda: None, CAST_GUIDE, plan_guide=PLAN_GUIDE)))
+def api(tmp_path, nid, chap):
+    client = TestClient(create_app(Service(tmp_path, FakeModels(lambda: None), plan_guide=PLAN_GUIDE)))
     base = f"/api/novels/{nid}"
-    return client, base, f"{base}/volumes/{vol}/cards/{CA}/chapters/{chap}/marks"
+    return client, base, f"{base}/cards/{CA}/chapters/{chap}/marks"
 
 
-def test_marks_route_returns_marks_and_checks_the_chapter_belongs_to_the_card(tmp_path, nid, vol, chap, api):
+def test_marks_route_returns_marks_and_checks_the_chapter_belongs_to_the_card(tmp_path, nid, chap, api):
     client, _, url = api
     rec = _mark(tmp_path, nid, chap)
     got = client.get(url).json()
     assert [m["record_id"] for m in got] == [rec["id"]] and got[0]["status"] == "ok"
     other_card = fake_id("cardb")
-    plan.add_card(tmp_path, nid, other_card, "", "# 乙\n正文", volume=vol)
+    shelf.add_card(tmp_path, nid, other_card, "# 乙\n正文")
     wrong = url.replace(CA, other_card)
     assert client.get(wrong).status_code == 404
 
 
-def test_marks_route_of_a_planned_chapter_is_empty(tmp_path, nid, vol, api):
+def test_marks_route_of_a_planned_chapter_is_empty(tmp_path, nid, api):
     client, base, _ = api
-    planned = plan.add_planned_chapter(tmp_path, nid, CA, volume=vol)["id"]
-    assert client.get(f"{base}/volumes/{vol}/cards/{CA}/chapters/{planned}/marks").json() == []
+    planned = builders.planned_chapter(tmp_path, nid, CA)
+    assert client.get(f"{base}/cards/{CA}/chapters/{planned}/marks").json() == []
 
 
 def test_span_route_updates_and_reports_errors(tmp_path, nid, chap, api):

@@ -4,7 +4,7 @@
 from typing import Optional
 
 from novel_platform import errors
-from novel_platform.storage import plan
+from novel_platform.storage import cardstore, volumestore
 
 WORLD = "world"  # 世界观页，也是开书流程的 scope
 _VOLUME_PREFIX = "volume:"
@@ -18,10 +18,10 @@ def parse_chat_scope(scope: str) -> tuple[str, Optional[str], Optional[str]]:
         return WORLD, None, None
     if isinstance(scope, str) and scope.startswith(_VOLUME_PREFIX):
         volume = scope[len(_VOLUME_PREFIX) :]
-        plan.check_volume_id(volume)
+        volumestore.check_volume_id(volume)
         return "volume", volume, None
     if isinstance(scope, str) and scope.startswith(_CARD_PREFIX):
         card_id = scope[len(_CARD_PREFIX) :]
-        plan.check_card_id(card_id)
+        cardstore.check_card_id(card_id)
         return "card", None, card_id
     raise errors.InvalidInput(f"scope 必须是 world、volume:<卷id> 或 card:<卡id>：{scope!r}")

@@ -1,0 +1,596 @@
+"""开书的每一步做什么：先后在 STEPS，问作者的在 QUESTIONS，交给模型的在 WORKS。怎么一步步走、怎么停和接着在 opening。
+
+一步要不要做由它自己看前面的结果定：用不着的，问题返回空的，活返回空的结果，都算走过了。
+每一步的结果（done[步]）：问作者的是 {格子: asking 返回的那一格}，干活的是它自己写的那个字典；页面要看的由 report 整理。
+BASE（定底子）自成一样：可能问一次、两次，中间要认他说的是哪一份，最后只留下选了什么。
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from langchain_core.language_models import BaseChatModel
+from sqlalchemy.orm import Session
+
+from novel_platform.asking import Option, Slot
+from novel_platform.llm.models import Task
+from novel_platform.storage import author_notes, book_style, kinds, novels, setting_edit
+from novel_platform.storage.book_style import Style
+from novel_platform.storage.setting_fields import PersonCells
+from novel_platform.world import build, check, hero, library, sheet, twist
+from novel_platform.world.sheet import Sheet
+
+STEPS = (
+    "base", "branch", "five", "build",
+    "ideas", "twist", "rewrite", "check", "clash", "fix", "recheck", "leftover", "drop_leftover", "world_ok", "accept_world",
+    "hero", "last_resort", "hero_ok", "accept_hero", "titles", "title", "name_book",
+)  # fmt: skip
+
+
+BASE = "base"
+UP_TO_BUILD = STEPS[: STEPS.index("build") + 1]
+CONFIRMS = ("world_ok", "hero_ok")
+CAN_CHANGE = (BASE, "branch", "five", "twist", "last_resort", "title")  # 答过以后还能改主意的
+_FROM_TWIST = STEPS[STEPS.index("rewrite") :]  # 把特化改进世界，和后面照着世界写的主角、书名
+HERO = STEPS[STEPS.index("hero") : STEPS.index("accept_hero") + 1]
+# opening_steps 里不是一步的几行：
+ASKED = "asked"  # 确认世界观时他说要改、改了哪几处
+HERO_BEFORE = "hero_before"  # 要重写的主角，上一次写成什么样
+OLD_TWIST = "old_twist"  # 他换掉的那个特化加过哪几条
+
+
+def redo_after_base(done: dict[str, dict]) -> set[str]:
+    """底子换了，后面要重走的。他答过的特化不重问，照原话改进新的世界；没答的按新的世界另想。"""
+    return {*_FROM_TWIST, *(() if done.get("twist") else ("ideas", "twist"))}
+
+
+def redo_after(key: str, done: dict[str, dict]) -> set[str]:
+    """作者改了 key 那一步的答案，后面要重走的。"""
+    if key == BASE:
+        return {"branch", "five", "build", *redo_after_base(done)}
+    if key in ("branch", "five"):
+        return {"build", *redo_after_base(done)}
+    # 特化改了要从干净的底子重来；底牌和书名只重写自己那一处
+    return {"twist": {"build", *_FROM_TWIST}, "last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[key]
+
+
+def next_step(done: dict[str, dict]) -> str:
+    """第一个还没走过的；都走过了是空。"""
+    return next((key for key in STEPS if key not in done), "")
+
+
+@dataclass
+class Book:
+    """走到某一步时手里有的。"""
+
+    root: Path
+    novel_id: str
+    model_for: Callable[[Task], BaseChatModel]
+    done: dict[str, dict]
+    mode: str = "ask"  # 见 asking：ask / key / auto
+
+    def session(self):
+        return novels.session(self.root, self.novel_id)
+
+    def background(self) -> str:
+        with self.session() as s:
+            return sheet.background(s, self.novel_id)
+
+    def said(self) -> str:
+        """作者到现在说过的话，拼成一段。"""
+        with self.session() as s:
+            return "。".join(sheet.author_words(s, labelled=False))
+
+    def sheet(self) -> Sheet:
+        with self.session() as s:
+            return Sheet(s)
+
+
+# 和「这一步走过了」同一个事务里写库，返回这一步的结果。结果里 again 是要重走的几步，这一步也就不算走过；
+# also 是顺带要改的别的步的结果 {步: 结果}
+Save = Callable[[Session], dict]
+
+
+@dataclass(frozen=True)
+class Question:
+    about: str  # 这件事是什么，给读作者话的模型看
+    slots: Callable[[Book], list[Slot]]
+    suggest: Callable[[Book, list[dict]], dict[str, list[Option]]] | None = None  # 他都不要时另想；不给就用通用的
+    may_have_said: bool = False  # 问之前先看他以前说过没有
+
+
+@dataclass(frozen=True)
+class Work:
+    label: str  # 正在做什么，给作者看
+    summary: str  # 做完以后改动列表里那一行
+    run: Callable[[Book], Save]
+
+
+def _nothing(s: Session) -> dict:
+    return {}
+
+
+# ---- 想写什么样的世界 ----
+
+_SCRATCH = "scratch"
+_FROM_SCRATCH = Option("从零开始，一条一条搭", "先回答几个问题，世界照你的回答来写", _SCRATCH)
+_MOST = 6  # 一次最多列这么多个，更多的请他直接说
+BASE_ABOUT = "开一本新书，定下写什么样的世界"
+_BASE_TITLE = "想写什么样的世界？"
+
+
+def base_slot(root: Path, group: str) -> Slot:
+    """先问大类；group 是已经说定的大类，这回问是里面的哪一份。"""
+    shelf = library.shelf(root)
+    if not group:
+        options = [Option(g["name"], g["lead"], f"g:{g['id']}") for g in shelf[:_MOST]]
+        again = "先挑一类打底，后面都能改。没有合适的，直接说你想写的。"
+        return Slot(BASE, _BASE_TITLE, again, (*options, _FROM_SCRATCH), how="key")
+    found = next(g for g in shelf if g["id"] == group)
+    options = [Option(t.name, t.one, f"t:{t.id}") for t in found["templates"][:_MOST]]
+    title, again = f"「{found['name']}」里，写哪一种？", "哪一种最接近你想的？都不像就直接说。"
+    return Slot(BASE, title, again, (*options, _FROM_SCRATCH), how="key")
+
+
+def decide_base(book: Book, slot: dict, group: str) -> dict:
+    """作者答了以后。要接着问是哪一种就返回 {group}；定下来了返回 {choice, value, by, genre, power, tone, why}，
+    choice 是 "t:<模板>"、_SCRATCH，或空（没有这种模板，照他的话现写）。打字说的都让模型认一遍：读话的那次会把
+    「某某类里的某一种」也认成那一类。"""
+    said = {"value": slot["value"], "by": slot["by"]}
+    clicked = slot["by"] == "picked" and slot["words"] == slot["value"]
+    choice, words, he_left_it = slot["choice"], slot["words"], slot["by"] == "ai"
+    found = {}
+    if he_left_it and choice.startswith("g:"):
+        words = book.said()
+        if not words:  # 一句话都没说过，就用第一类里的第一份
+            return {**said, "choice": f"t:{library.shelf(book.root)[0]['templates'][0].id}"}
+    if choice != _SCRATCH and not clicked and words and not choice.startswith("t:"):
+        found = build.match(book.model_for(Task.WORLD), library.shelf(book.root), words, he_left_it=he_left_it)
+        choice = found["choice"]
+    if choice.startswith("g:"):
+        inside = next(g["templates"] for g in library.shelf(book.root) if f"g:{g['id']}" == choice)
+        if len(inside) > 1 and not group:
+            return {"group": choice[2:]}
+        choice = f"t:{inside[0].id}" if len(inside) == 1 else ""
+    return {**found, **said, "choice": choice if choice.startswith("t:") or choice == _SCRATCH else ""}
+
+
+# ---- 铺底子之前还要问的 ----
+
+
+def _template(book: Book) -> library.Template | None:
+    kind, _, template_id = book.done[BASE]["choice"].partition(":")
+    return library.get(book.root, template_id) if kind == "t" else None
+
+
+def _branch_question(book: Book) -> list[Slot]:
+    template = _template(book)
+    return [
+        Slot(q.key, q.title, q.again, tuple(Option(o.text, o.effect, o.id) for o in q.options))
+        for q in (template.questions if template else ())
+    ]
+
+
+_FIVE = (
+    ("differs", "这个世界和现实差在哪一点？", "有什么事在那里天天发生，在我们这里不可能？"),
+    ("scarce", "什么东西不够分，攥在谁手里？", "那里的人为了什么会翻脸？"),
+    ("price", "用特别的本事，要付出什么？", "为什么不是人人都用、时时都用？"),
+    ("rub", "主角和这个世界的哪条规矩合不来？", "哪条规矩偏偏让他过不下去？"),
+    ("powers", "有哪几股势力，各自想要什么？", "眼下有谁正在动手做一件大事？"),
+)
+
+
+def _branches(book: Book) -> list[tuple[str, str]]:
+    """模板的每个问题：(用哪个选项的条目, 他另外说的)。他没选现成的，就先铺推荐的那一种，再照他说的改。"""
+    out = []
+    for question in template.questions if (template := _template(book)) else ():
+        slot = book.done["branch"].get(question.key)
+        if slot is None:  # 换过模板，新的这份没问过他
+            out.append((question.options[0].id, ""))
+        elif slot["choice"] in {o.id for o in question.options}:
+            out.append((slot["choice"], ""))
+        else:
+            out.append((question.options[0].id, f"{question.title}{slot['value']}"))
+    return out
+
+
+def _five_questions(book: Book) -> list[Slot]:
+    return [Slot(*x) for x in _FIVE] if book.done[BASE]["choice"] == _SCRATCH else []
+
+
+def _build(book: Book) -> Save:
+    template = _template(book)
+    base = book.done[BASE]
+    if template:
+        template = template.choose([option for option, _ in _branches(book)])
+    else:
+        with book.session() as s:
+            kind_list = kinds.list_kinds(s)
+        told = f"- {_BASE_TITLE}{base['value']}"
+        told += "".join(f"\n- {x['title']}{x['value']}" for x in book.done["five"].values())
+        template = build.write(
+            book.model_for(Task.WORLD),
+            book.background(),
+            told,
+            kind_list,
+            with_style=book.done[BASE]["choice"] == _SCRATCH,
+        )
+    tags = {key: base.get(key, "") for key in ("genre", "power", "tone")}
+
+    def save(s: Session) -> dict:
+        build.set_main(s, book.novel_id, template, tags)
+        if template.style:
+            book_style.guess(s, book.novel_id, template.style)
+        s.flush()
+        parts = dict.fromkeys(template.entries, template)
+        build.lay(book.root, book.novel_id, parts, systems=template)
+        return {"template": template.name}
+
+    return save
+
+
+# ---- 和别人不一样的那一处 ----
+
+_CLASSIC = Option("就用经典的，不改", "先照这类书的老样子写", "classic")
+
+
+def _ideas(book: Book) -> Save:
+    if book.done[BASE]["choice"] == _SCRATCH:  # 世界本来就是照他的回答写的
+        return _nothing
+    ideas, why, style = _think(book, with_style=True)
+
+    def save(s: Session) -> dict:
+        book_style.guess(s, book.novel_id, style)
+        return {"ideas": [vars(x) for x in ideas], "why": why}
+
+    return save
+
+
+def _think(book: Book, **how) -> tuple[list[Option], str, Style | None]:
+    """how 见 twist.think。选项的 id 是「大小:名字」，改设定时靠它知道要不要逐条过一遍。"""
+    writer, reviewer = book.model_for(Task.WORLD), book.model_for(Task.REVIEW)
+    ideas, why, style = twist.think(writer, reviewer, book.background(), book.sheet().text(), **how)
+    return [Option(f"{x.one}代价：{x.cost}", x.play, f"{x.size}:{x.name}") for x in ideas], why, style
+
+
+def _twist_question(book: Book) -> list[Slot]:
+    if not book.done["ideas"]:
+        return []
+    options = [Option(**x) for x in book.done["ideas"]["ideas"]]
+    again = "挑一处动手就够了，别的照经典来。也可以说说你自己的点子。"
+    return [Slot("twist", "想在哪一处和别人不一样？", again, (*options, _CLASSIC), how="key")]
+
+
+def _other_ideas(book: Book, need: list[dict]) -> dict[str, list[Option]]:
+    ideas, _, _ = _think(book, refused=need[0]["refused"])
+    return {"twist": ideas}
+
+
+def _rewrite(book: Book) -> Save:
+    changes, size = [said for _, said in _branches(book) if said], ""
+    slot = book.done["twist"].get("twist")
+    if slot and slot["choice"] != _CLASSIC.id:
+        size = "" if changes else slot["choice"].partition(":")[0]
+        changes.append(slot["value"])
+    if not changes:
+        return _nothing
+    got = twist.rewrite(book.model_for(Task.WORLD), book.background(), book.sheet(), changes, size)
+
+    return lambda s: {"changed": _apply_rewrite(s, book, got)}
+
+
+def _apply_rewrite(s: Session, book: Book, got: dict) -> list[dict]:
+    changed = sheet.apply(s, got["ops"])
+    s.flush()
+    sheet.put_systems(book.root, book.novel_id, got["systems"])
+    return changed
+
+
+# ---- 查打架 ----
+
+_ASK_AT_MOST = 2  # 一次最多拿这么多处去问作者，别的用推荐的改法
+_KEEP = Option(check.KEPT, "两条都不动", check.KEEP)
+
+
+def _check(book: Book) -> Save:
+    changed = book.done["rewrite"].get("changed")
+    if not changed:
+        return _nothing
+    clashes = check.find(book.model_for(Task.WORLD), book.background(), book.sheet(), changed)
+    to_ask = [x for x in clashes if len(x["fixes"]) > 1][:_ASK_AT_MOST]
+    settled = [(x, x["fixes"][0]) for x in clashes if x not in to_ask]
+    return lambda s: {**_settle(s, book.novel_id, settled, clashes), "ask": to_ask}
+
+
+def _clash_question(book: Book) -> list[Slot]:
+    return [
+        Slot(
+            f"c{n}",
+            clash["what"],
+            f"这一处怎么办？{clash['what']}",
+            (*(Option(f["text"], f["effect"], f"f{i}") for i, f in enumerate(clash["fixes"])), _KEEP),
+            how="key",
+        )
+        for n, clash in enumerate(book.done["check"].get("ask", []))
+    ]
+
+
+def _fix(book: Book) -> Save:
+    settled, said, touched = [], [], []
+    for clash, slot in zip(book.done["check"].get("ask", []), book.done["clash"].values()):
+        if slot["choice"].startswith("f"):
+            settled.append((clash, clash["fixes"][int(slot["choice"][1:])]))
+        elif slot["choice"] != _KEEP.id:  # 他自己说了怎么办，交给下一次查的时候照着改
+            said.append(f"{clash['what']}：{slot['value']}")
+            touched += [{"ref": ref, "note": "作者说了怎么改"} for ref in clash["refs"]]
+    return lambda s: {**_settle(s, book.novel_id, settled, []), "said": said, "touched": touched}
+
+
+def _recheck(book: Book) -> Save:
+    """再查一次，只看刚动过的。不再问作者：都用推荐的改法，列在后面那张确认卡上。"""
+    before, fixed = book.done["check"], book.done["fix"]
+    focus = [*before.get("changed", []), *fixed["changed"], *fixed["touched"]]
+    if not focus:
+        return _nothing
+    clashes = check.find(book.model_for(Task.WORLD), book.background(), book.sheet(), focus, fixed["said"])
+    return lambda s: _settle(s, book.novel_id, [(x, x["fixes"][0]) for x in clashes], clashes)
+
+
+def _settle(s: Session, novel_id: str, settled: list[tuple[dict, dict]], found: list[dict]) -> dict:
+    """照选定的改法改设定；found 里能长成故事线的存成候选。"""
+    return {
+        "changed": [x for _, fix in settled for x in sheet.apply(s, fix["ops"])],
+        "clashes": [{"what": x["what"], "did": fix["text"]} for x, fix in settled],
+        "lines": check.keep_lines(s, novel_id, found),
+    }
+
+
+# ---- 一键确认 ----
+
+_YES = Option("采纳", "AI 写的和改的全部确认", "yes")
+LATER = Option("逐条确认", "先往下走，稍后在世界观页一条一条看", "later")
+
+
+def _confirm(key: str, title: str) -> list[Slot]:
+    return [Slot(key, title, "有要改的直接说，没有就采纳。", (_YES, LATER), how="key")]
+
+
+def _world_confirm(book: Book) -> list[Slot]:
+    with book.session() as s:
+        waiting = sheet.waiting(s, sheet.WORLD)
+    return _confirm("world_ok", "整套世界观这样定，可以吗？") if waiting else []
+
+
+def _leftover_question(book: Book) -> list[Slot]:
+    """换过特化、旧的又已经点头收下过：问他旧特化加的那几条还要不要。推荐留着：他点过头、可能还改过，
+    他说随便时不能替他删。"""
+    names = [name for _, name in _leftover(book)]
+    if not names:
+        return []
+    title = f"以前那个特化加过这几条，现在还要吗？{'、'.join(names)}"
+    options = (Option("留着", "和新的特化一起用", "keep"), Option("拿掉", "它们是跟着旧特化来的", "drop"))
+    return [Slot("leftover", title, f"拿掉还是留着：{'、'.join(names)}", options, how="key")]
+
+
+def _leftover(book: Book) -> list[tuple[str, str]]:
+    refs = book.done.get(OLD_TWIST, {}).get("refs", [])
+    return [(x["ref"], x["name"]) for x in book.sheet().entries.values() if x["ref"] in refs]
+
+
+def _drop_leftover(book: Book) -> Save:
+    slot = book.done["leftover"].get("leftover")
+    going = [ref for ref, _ in _leftover(book)] if slot and slot["choice"] == "drop" else []
+
+    def save(s: Session) -> dict:
+        for ref in going:
+            setting_edit.delete(s, ref)
+        return {"also": {OLD_TWIST: {}}}
+
+    return save
+
+
+def _his_changes(slot: dict | None) -> str:
+    """他在确认卡上没点，写的是要改什么。"""
+    return slot["value"] if slot and not slot["choice"] else ""
+
+
+def _accept_world(book: Book) -> Save:
+    slot = book.done["world_ok"].get("world_ok")
+    if wish := _his_changes(slot):
+        got = twist.rewrite(book.model_for(Task.WORLD), book.background(), book.sheet(), [wish], "")
+
+        def change(s: Session) -> dict:
+            changed = [*book.done.get(ASKED, {}).get("changed", []), *_apply_rewrite(s, book, got)]
+            author_notes.add(s, author_notes.WANT, wish)
+            return {"again": ("world_ok",), "also": {ASKED: {"changed": changed}}}
+
+        return change
+    return _accept(slot, sheet.WORLD)
+
+
+def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:
+    if not slot or slot["choice"] != _YES.id:
+        return _nothing
+
+    def save(s: Session) -> dict:
+        sheet.accept_all(s, what, but_authors=slot["by"] == "ai")
+        return {}
+
+    return save
+
+
+# ---- 主角 ----
+
+
+def _hero(book: Book) -> Save:
+    """头一次写；底子、特化改过以后再走到这里，就重写。他亲手动过的主角不重写，留着并在交代里说一声。"""
+    before = book.done.get(HERO_BEFORE)
+    with book.session() as s:
+        before = before if hero.find(s, before) else None
+        if before and hero.touched(s, before):
+            return lambda s: {**before, "kept": True}
+    cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet())
+    resorts = [f"{x.does}代价：{x.cost}" for x in cast.last_resorts]
+    leave_open = book.mode != "auto"
+    return lambda s: {**hero.save(s, cast, leave_open=leave_open, before=before), "last_resorts": resorts}
+
+
+def _last_resort_question(book: Book) -> list[Slot]:
+    with book.session() as s:
+        if hero.find(s, book.done["hero"]).last_resort:  # 主角是留下来的，底牌早就选过了
+            return []
+    options = tuple(Option(x) for x in book.done["hero"]["last_resorts"])
+    title, again = "主角的底牌，选哪一个？", "走到绝路时，他能拿出什么？"
+    return [Slot("last_resort", title, again, options)] if options else []
+
+
+def _hero_confirm(book: Book) -> list[Slot]:
+    with book.session() as s:
+        waiting = sheet.waiting(s, sheet.PEOPLE)
+    return _confirm("hero_ok", "主角这样写，可以吗？") if waiting else []
+
+
+def _accept_hero(book: Book) -> Save:
+    slot = book.done["last_resort"].get("last_resort")
+    if wish := _his_changes(book.done["hero_ok"].get("hero_ok")):
+        cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet(), wish=wish)
+
+        def rewrite(s: Session) -> dict:
+            author_notes.add(s, author_notes.WANT, wish)
+            before = book.done["hero"]
+            written = hero.save(s, cast, leave_open=book.mode != "auto", before=before, wish=wish)
+            return {"again": ("hero_ok",), "also": {"hero": {**before, **written}}}
+
+        return rewrite
+    accept = _accept(book.done["hero_ok"].get("hero_ok"), sheet.PEOPLE)
+
+    def save(s: Session) -> dict:
+        if book.mode == "auto":  # 中途说了「后面都你来」：待定的也替他写上
+            hero.fill_open(s, book.done["hero"]["hero"], book.done["hero"]["open"])
+        if slot and not book.done["hero_ok"]:  # 主角早就确认过了，这一回只是他改选了底牌
+            setting_edit.edit(s, book.done["hero"]["hero"], {"last_resort": slot["value"]})
+        elif slot:
+            hero.set_last_resort(s, book.done["hero"]["hero"], slot["value"], book.done["hero"]["last_resorts"])
+        accept(s)
+        return {"filled": book.mode == "auto"}
+
+    return save
+
+
+# ---- 书名 ----
+
+_NO_TITLE = Option("先不起名", "以后随时能改", "none")
+
+
+def _titles(book: Book) -> Save:
+    with book.session() as s:
+        named = novels.get_book(s, book.novel_id).title
+    if named:
+        return _nothing
+    options = [vars(x) for x in _think_titles(book)]
+    return lambda s: {"options": options}
+
+
+def _think_titles(book: Book, refused: list[str] = ()) -> list[Option]:
+    return hero.titles(book.model_for(Task.WORLD), book.background(), book.sheet(), refused)
+
+
+def _title_question(book: Book) -> list[Slot]:
+    options = [Option(**x) for x in book.done["titles"].get("options", [])]
+    if not options:
+        return []
+    return [Slot("title", "书名用哪一个？", "想好了直接写，没想好可以先不起。", (*options, _NO_TITLE), how="key")]
+
+
+def _name_book(book: Book) -> Save:
+    slot = book.done["title"].get("title")
+    if not slot or slot["choice"] == _NO_TITLE.id:
+        return _nothing
+
+    def save(s: Session) -> dict:
+        row = novels.get_book(s, book.novel_id)
+        row.title = row.title or as_title(slot["value"])
+        return {}
+
+    return save
+
+
+def as_title(value: str) -> str:
+    return value.strip("《》 ")
+
+
+# ---- 两张表 ----
+
+
+def suggest(book: Book, key: str, need: list[dict]) -> dict[str, list[Option]]:
+    """作者没答上来、或都不要的那几格，另想几个候选。"""
+    if own := QUESTIONS[key].suggest:
+        return own(book, need)
+    answered = [f"{x['title']}{x['value']}" for step in book.done.values() for x in _slots(step)]
+    material = "\n".join([*answered, book.sheet().roster()])
+    return build.answers(book.model_for(Task.WORLD), book.background(), material, need)
+
+
+def _slots(step: dict) -> list[dict]:
+    return [x for x in step.values() if isinstance(x, dict) and "by" in x]
+
+
+QUESTIONS = {
+    "branch": Question("这类世界里还没定的事", _branch_question, may_have_said=True),
+    "five": Question("从零搭一个世界，问清它的底子", _five_questions, may_have_said=True),
+    "twist": Question("这本书在哪一处和同类书不一样", _twist_question, _other_ideas, may_have_said=True),
+    "clash": Question("设定里互相打架的地方怎么改", _clash_question),
+    "leftover": Question("旧特化加的几条设定还要不要", _leftover_question, lambda book, need: {}),
+    "world_ok": Question("整套世界观要不要确认", _world_confirm),
+    "last_resort": Question("主角走投无路时的底牌", _last_resort_question),
+    "hero_ok": Question("主角要不要确认", _hero_confirm),
+    "title": Question(
+        "给这本书起名",
+        _title_question,
+        lambda book, need: {"title": _think_titles(book, need[0]["refused"])},
+        may_have_said=True,
+    ),
+}
+WORKS = {
+    "build": Work("搭世界的底子", "搭好了世界的底子", _build),
+    "ideas": Work("想不一样的地方", "先定了一份写法", _ideas),
+    "rewrite": Work("改设定", "把不一样的地方改进了设定", _rewrite),
+    "check": Work("检查设定有没有冲突", "改了互相冲突的设定", _check),
+    "fix": Work("改有冲突的设定", "按选定的办法改了冲突的设定", _fix),
+    "recheck": Work("再检查一遍", "改了互相冲突的设定", _recheck),
+    "drop_leftover": Work("处理旧特化加的设定", "拿掉了旧特化加的设定", _drop_leftover),
+    "accept_world": Work("处理世界观的确认", "确认了整套世界观", _accept_world),
+    "hero": Work("写主角", "写了主角和点名的人物", _hero),
+    "accept_hero": Work("处理主角的确认", "确认了主角", _accept_hero),
+    "titles": Work("想书名", "", _titles),
+    "name_book": Work("定书名", "定了书名", _name_book),
+}
+
+
+# ---- 交代 ----
+
+
+def report(done: dict[str, dict]) -> dict:
+    """到现在定了什么、为什么、改了哪几处，给确认卡和最后的交代用。
+    decided [{title, value, by, why}]，by 同 asking；changed [{ref, name, note, mine}]，mine 是动了作者自己写的；
+    clashes [{what, did}]；lines 存下的故事线候选；people 写了哪些人；
+    hero_kept 为真是世界改过，但主角他亲手动过，所以没有重写，要跟他说一声；
+    open 是主角身上还待定的几格的名字，作者要「剩下的 AI 来写」就调 Opening.fill_hero。"""
+    base, why = done.get(BASE), {"twist": done.get("ideas", {}).get("why", "")}
+    asked = [{"title": _BASE_TITLE, "key": BASE, "value": base["value"], "by": base["by"]}] if base else []
+    why[BASE] = base.get("why", "") if base else ""
+    waiting = {} if done.get("accept_hero", {}).get("filled") else done.get("hero", {}).get("open", {})
+    works = [done.get(key, {}) for key in ("rewrite", "check", "fix", "recheck", ASKED)]
+    return {
+        "template": done.get("build", {}).get("template", ""),
+        "decided": [
+            {**{k: x[k] for k in ("title", "value", "by")}, "why": why.get(x["key"], "") if x["by"] == "ai" else ""}
+            for x in [*asked, *(x for k in QUESTIONS if k not in CONFIRMS for x in _slots(done.get(k, {})))]
+        ],
+        "changed": [{k: x[k] for k in ("ref", "name", "note", "mine")} for w in works for x in w.get("changed", [])],
+        "clashes": [x for w in works for x in w.get("clashes", [])],
+        "lines": [x for w in works for x in w.get("lines", [])],
+        "people": done.get("hero", {}).get("people", []),
+        "hero_kept": done.get("hero", {}).get("kept", False),
+        "open": [PersonCells.model_fields[c].title for c in waiting],
+    }

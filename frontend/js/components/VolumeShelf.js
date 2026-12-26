@@ -2,7 +2,7 @@ import { computed, ref, watch } from "vue";
 import Icon from "./Icon.js";
 import ConfirmDialog from "./ConfirmDialog.js";
 import { UNTITLED } from "../stores/novel.js";
-import { addVolumeMessage, formatNumber, volumeLabel, volumeTitle } from "../format.js";
+import { addVolumeMessage, formatNumber, volumeTitle } from "../format.js";
 import { VOLUME_SHELF } from "../labels.js";
 
 const spineHeight = (v) => (v.status === "empty" ? 104 : 104 + Math.round(v.chapters * 1.1)); // 画布：104 + 章数 × 1.1，没开始的卷固定最矮
@@ -32,9 +32,8 @@ export default {
       props.volumes.map((v, i) => ({
         ...v,
         i,
-        no: volumeLabel(v.position),
         shown: volumeTitle(v),
-        label: `${volumeLabel(v.position)}${v.name ? " " + v.name : ""}，${v.chapters} 章`,
+        label: `${volumeTitle(v)}，${v.chapters} 章`,
         style: { height: spineHeight(v) + "px", animationDelay: i * 40 + "ms" },
       })),
     );
@@ -42,7 +41,7 @@ export default {
     const current = computed(() => items.value[sel.value]); // 零卷时是 undefined：下面读它的都先看 empty
     const empty = computed(() => props.volumes.length === 0);
     const totalChapters = computed(() => props.volumes.reduce((n, v) => n + v.chapters, 0));
-    const pager = computed(() => (empty.value ? "" : `${current.value.position} / ${items.value.length}`));
+    const pager = computed(() => (empty.value ? "" : `${sel.value + 1} / ${items.value.length}`));
     const meta = computed(() => {
       const v = current.value;
       if (!v) return "";

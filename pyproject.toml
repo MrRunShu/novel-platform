@@ -10,34 +10,33 @@ dependencies = [
     "fastapi>=0.135",
     "uvicorn>=0.29",
     "pydantic>=2",
+    "httpx>=0.27",
+    "keyring>=25",
+    "langchain-anthropic>=1.0",
     "langchain-core>=1.0",
-    "langgraph>=1.0",
     "langchain-deepseek>=1.0",
     "langchain-google-genai>=4.0",
-    "langgraph-checkpoint-sqlite>=3.0",
+    "langchain-openai>=1.0",
     "python-dotenv>=1.0",
-    "pathvalidate>=3.0",
-    "python-frontmatter>=1.1",
-    "sqlalchemy>=2.0",
+    "platformdirs>=4.0",
+    "sqlalchemy>=2.0.22",
     "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-xdist>=3", "httpx>=0.27", "ruff>=0.6", "playwright>=1.40"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "playwright>=1.40"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-novel_platform = ["prompts/*.md", "prompts/*.json"]
+novel_platform = ["prompts/*.md", "prompts/*.json", "prompts/worlds/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "thinking: 真的跑世界观页回复前的思考（默认跳过，见 tests/conftest.py）",
-    "volume_flow: 真的走卷页的固定流程（主线、卷纲），默认跳过（见 tests/conftest.py）",
-    "no_auto_volume: 新书零卷（默认测试里新书自带一卷，见 tests/conftest.py）",
 ]
 
 [tool.ruff]

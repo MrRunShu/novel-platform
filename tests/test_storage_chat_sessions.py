@@ -1,26 +1,25 @@
-"""storage/chat_sessions.py：聊天对话的元数据（名字、推演标记、最后使用时间）。"""
+"""storage/chat_sessions.py：聊天对话的元数据（名字、最后使用时间）。"""
 
 import pytest
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import chat_sessions, ids, novels, plan
+from novel_platform.storage import chat_sessions, ids, novels
 
 
 @pytest.fixture
 def nid(tmp_path):
     novel_id = novels.create(tmp_path, "甲")
-    plan.create_volume(tmp_path, novel_id)
     return novel_id
 
 
 def make(tmp_path, nid, **kwargs):
-    return chat_sessions.create(tmp_path, nid, **{"deduce": False, "started_on": "world", **kwargs})
+    return chat_sessions.create(tmp_path, nid, **{"started_on": "world", **kwargs})
 
 
 def test_create_gives_an_unnamed_session_with_a_fresh_id(tmp_path, nid):
-    made = make(tmp_path, nid, deduce=True, started_on="volume:abc")
+    made = make(tmp_path, nid, started_on="volume:abc")
     assert len(made["id"]) == ids.ID_LEN and made["title"] == ""
-    assert made["deduce"] is True and made["started_on"] == "volume:abc"
+    assert made["started_on"] == "volume:abc"
     assert made["created"] == made["last_used"] != ""
     assert chat_sessions.get(tmp_path, nid, made["id"]) == made
 

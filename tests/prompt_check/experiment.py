@@ -3,14 +3,19 @@
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 
 import dump_call
+from fake_keys import MemoryKeys
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
+from pydantic import SecretStr
 
 from novel_platform.config import load_settings
-from novel_platform.llm.client import make_model
+from novel_platform.llm.models import Models, Task
+from novel_platform.storage.app_settings import SettingsStore
 
 REPO = Path(__file__).resolve().parents[2]
 # T5、T6 默认用的请求：12-08 测试书第 4 次聊天调用
@@ -19,14 +24,22 @@ DEFAULT_TRACE = DEFAULT_BOOK / "轨迹" / "cdi97mii8l96.jsonl"
 DEFAULT_LINE = 21
 
 
-def real_model(**update):
-    """按 .env 建主模型（和 llm/client.py 同一个读法），再改几个字段（如 reasoning_effort、include_thoughts）。
-    只支持 Gemini：思考档位、思考摘要、缓存命中这几样是 Gemini 的。"""
-    from langchain_google_genai import ChatGoogleGenerativeAI
+def real_models(cls=Models) -> Models:
+    """只给花钱的实验用：密钥取环境变量（或 .env）里的 GOOGLE_API_KEY，模型用 Google 那家的第一个。
+    设置和密钥都是临时的，不碰用户在软件里存的那一份。"""
+    load_settings()  # 顺带读进 .env
+    key = os.environ.get("GOOGLE_API_KEY")
+    if not key:
+        raise SystemExit("真跑要设环境变量 GOOGLE_API_KEY")
+    store = SettingsStore(Path(tempfile.mkdtemp(prefix="prompt_check_set_")) / "s.json", MemoryKeys())
+    store.connect("google", SecretStr(key))
+    return cls(store)
 
-    model = make_model(load_settings())
-    if not isinstance(model, ChatGoogleGenerativeAI):
-        raise SystemExit(f"这个实验只支持 LLM_PROVIDER=google，现在是 {type(model).__name__}")
+
+def real_model(**update):
+    """实验用的模型，再改几个字段（如 reasoning_effort、include_thoughts）。
+    只支持 Gemini：思考档位、思考摘要、缓存命中这几样是 Gemini 的。"""
+    model = real_models().get(Task.CHAT)
     return model.model_copy(update=update)
 
 

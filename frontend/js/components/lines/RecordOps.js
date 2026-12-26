@@ -1,5 +1,4 @@
 import PopMenu from "../PopMenu.js";
-import { findCardVolume } from "../../cardVolume.js";
 import { LINES } from "../../labels.js";
 import { cardRoute } from "../../nodes.js";
 import { useRouter } from "vue-router";
@@ -15,12 +14,10 @@ export default {
   emits: ["act"],
   setup(props, { emit }) {
     const router = useRouter();
-    // 记录只记着卡和章的 id，卡页的路由要卷 id：查一次
-    async function goChapter() {
+    function goChapter() {
       const { card_id: card, chapter_id: chapter } = props.record;
-      const vol = await findCardVolume(props.novelId, card).catch(() => null);
-      if (!vol) return; // 卡已经删了：记录里只剩快照，没有地方可去
-      router.push(`${cardRoute(props.novelId, vol, card)}${chapter ? `?chapter=${encodeURIComponent(chapter)}` : ""}`);
+      if (!card) return; // 卡已经删了：记录里只剩当时记下的位置，没有地方可去
+      router.push(`${cardRoute(props.novelId, card)}${chapter ? `?chapter=${encodeURIComponent(chapter)}` : ""}`);
     }
     const pick = (close, type) => {
       close();

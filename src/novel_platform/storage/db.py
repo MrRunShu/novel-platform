@@ -1,42 +1,40 @@
-"""每本书一个 SQLite 库（<书目录>/book.db），SQLAlchemy 2.0 ORM。storage 里只依赖 models 和给连接装触发器的 turns；
-书存不存在由 novels.session 先查。
+"""每本书一个 SQLite 库（<书目录>/book.db），SQLAlchemy 2.0 ORM。storage 里只依赖 models、升级步，
+给连接装触发器的 changelog 和收拾没写完的文件的 filewrites；书存不存在由 novels.session 先查。
 
 写事务一开始就拿写锁（BEGIN IMMEDIATE）：先读后写的操作（取下一个序号、重排顺序）才不会和别的线程交叉。
 
-库的结构有版本号。一本书在进程里第一次被打开时对一次版本：新库按当前模型建全；版本落后的先备份再升级；
-版本对不上的（太旧、太新）报 BookVersionError，不碰文件。
+库的结构有版本号。一本书在进程里第一次被打开时对一次版本：版本落后的先备份再升级；
+版本对不上的（太旧、太新）、坏的、空的报 BookVersionError，不碰文件。新库只由 create 建。
 """
 
 import logging
+import shutil
 import sqlite3
+import tempfile
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event, inspect, select
+from sqlalchemy import Connection, Engine, create_engine, event
+from sqlalchemy.exc import DatabaseError
 from sqlalchemy.orm import Session, sessionmaker
 
 from novel_platform.errors import BookVersionError
-from novel_platform.storage import turns
+from novel_platform.storage import changelog, filewrites, upgrades
+from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import Base, SchemaInfo
 
 DB_FILE = "book.db"
 _BUSY_SECONDS = 30  # 别的线程、别的进程在写时最多等这么久
-_BASE_VERSION = 27  # 更早的升级步已经删了：低于它的书要先用旧版软件打开一次
-
-# _UPGRADES[n] 把结构从 _BASE_VERSION + n 升到下一版；每加一条，新库的版本号随之变化，不需要别的登记。
-# 每一步拿到的是关了外键、已经在事务里的 sqlite3 连接。写法上的规矩：
-# - 只用 conn.execute 手写 SQL，不引用模型类：模型以后还会变，旧的升级步要一直跑得出当年的结果。
-# - 不提交、不回滚，不用 executescript（它会先提交）：整次升级是一个事务，出错才能整个退回。写了会被拦下报错。
-# - 搬数据（INSERT … SELECT）两边都写明列名，不写 SELECT *：老书是一版版升上来的，列的先后和新库不一样。
-# - 建出来的表要和模型建的一致：新库不跑升级步，直接按模型建。
-_UPGRADES: list[Callable[[sqlite3.Connection], None]] = []
+BASE_VERSION = 30  # 低于它的是旧版软件的书，不搬过来，只在书架上列出来。之后的升级步在 upgrades.STEPS
 
 _log = logging.getLogger(__name__)
 _engines: dict[str, Engine] = {}
 _lock = threading.Lock()
+_open: ContextVar[Connection | None] = ContextVar("transaction", default=None)  # transaction 正开着的连接
 
 
 def _db_path(root: Path, novel_id: str) -> Path:
@@ -67,34 +65,58 @@ def _read_only(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_SECONDS)
 
 
-def _stored_version(path: Path) -> int | None:
-    """库里记的版本；没有库文件、库里还没有书（没有 books 表）是 None，按新库建。
-    有 books 表却读不到版本号：不知道是哪一版，不能当新库，也不能照某一版升级，拒绝打开。
-    只读打开：版本对不上的书不能被这一眼改动。"""
-    if not path.is_file():
-        return None
-    conn = _read_only(path)
-    try:
-        tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        row = conn.execute("SELECT version FROM schema_info").fetchone() if "schema_info" in tables else None
-    finally:
-        conn.close()
-    if row is None and "books" in tables:
-        raise BookVersionError("这本书的库里没有记版本号，不知道是哪一版，现在的软件不打开它。书没有被改动。")
-    return row[0] if row else None
+@contextmanager
+def _peek(path: Path) -> Iterator[sqlite3.Connection]:
+    """看一眼库里有什么，这个文件夹里什么都不动、也不多出文件：不归现在的软件管的书，一个字节都不能变。
+    普通的只读打开会留下 -wal、-shm，所以用 immutable；它看不到还在 -wal 里的写入，有那样的写入就抄一份到别处再看。"""
+    wal = path.with_name(f"{path.name}-wal")
+    with tempfile.TemporaryDirectory() if wal.is_file() and wal.stat().st_size else nullcontext() as elsewhere:
+        if elsewhere:
+            shutil.copyfile(wal, Path(elsewhere) / wal.name)
+            path = Path(shutil.copyfile(path, Path(elsewhere) / path.name))
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?{'mode=rw' if elsewhere else 'immutable=1'}", uri=True)
+        try:
+            yield conn
+        finally:
+            conn.close()
 
 
-def _create(path: Path, latest: int) -> None:
-    """新库按当前模型一次建全，写上当前版本号。"""
-    engine = _make_engine(path)
+_BROKEN = "这本书的库坏了，打不开。书没有被改动。"
+
+
+def _stored_version(path: Path) -> int:
+    """库里记的版本。库坏了、是空的、缺了书或版本号的，都不能当新库建，也不知道照哪一版升级：拒绝打开。"""
     try:
-        with engine.begin() as conn:
-            # 进到这里是因为刚才没读到版本号。拿到写锁后再读一次：另一个进程可能刚好建完同一个库，
-            # 那就不再建，也不再写第二行版本号
-            if inspect(conn).has_table(SchemaInfo.__tablename__) and conn.scalar(select(SchemaInfo.version)):
-                return
-            Base.metadata.create_all(conn)
-            conn.execute(SchemaInfo.__table__.insert().values(version=latest))
+        with _peek(path) as conn:
+            tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            version = conn.execute("SELECT version FROM schema_info").fetchone() if "schema_info" in tables else None
+            has_book = "books" in tables and conn.execute("SELECT 1 FROM books").fetchone()
+    except sqlite3.DatabaseError as exc:
+        raise BookVersionError(_BROKEN) from exc
+    if version is None:
+        raise BookVersionError("这本书的库是空的，或者没有记版本号，现在的软件不打开它。书没有被改动。")
+    if not has_book and version[0] >= BASE_VERSION:
+        raise BookVersionError("这本书的库里没有书的信息，打不开。书没有被改动。")
+    return version[0]
+
+
+def peek_title(root: Path, novel_id: str) -> str:
+    """打不开的书叫什么；没起名、读不出来是空串。"""
+    try:
+        with _peek(_db_path(root, novel_id)) as conn:
+            return conn.execute("SELECT title FROM books").fetchone()[0]
+    except (sqlite3.Error, OSError, TypeError):  # TypeError：库里没有书那一行
+        return ""
+
+
+def create(root: Path, novel_id: str, first_rows: Callable[[Session], None]) -> None:
+    """建一本新书的库：按当前模型一次建全，写上版本号，再由 first_rows 放进书那一行和开头就有的东西。只有 novels.create 用它，别处遇到没有库的一律不建。"""
+    engine = _make_engine(_db_path(root, novel_id))
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as s, s.begin():
+            s.add(SchemaInfo(version=BASE_VERSION + len(upgrades.STEPS)))
+            first_rows(s)
     finally:
         engine.dispose()
 
@@ -108,7 +130,7 @@ def _discard(file: Path) -> None:
 
 
 def _backup(path: Path, version: int) -> Path:
-    """在书旁边存一份 book.v<版本>.db，返回它的路径。已有同名的就往后排号（book.v27.2.db），旧备份一份不丢。
+    """在书旁边存一份 book.v<版本>.db，返回它的路径。已有同名的就往后排号（book.v30.2.db），旧备份一份不丢。
     用 SQLite 的 backup 接口：库是 WAL 模式，直接复制文件会漏掉还在 -wal 里的写入。"""
     target = path.with_name(f"{path.stem}.v{version}.db")
     number = 1
@@ -165,7 +187,7 @@ def _upgrade(path: Path, latest: int) -> None:
             before = _dangling(conn)  # 升级前就悬空的不算这次的错，否则这本书永远升不上去
             conn.set_authorizer(_no_transaction_control)
             try:
-                for step in _UPGRADES[version - _BASE_VERSION :]:
+                for step in upgrades.STEPS[version - BASE_VERSION :]:
                     step(conn)
             finally:
                 conn.set_authorizer(_anything)  # Python 3.10 不能传 None 来撤掉
@@ -193,45 +215,68 @@ def _upgrade(path: Path, latest: int) -> None:
 
 
 def _bring_up_to_date(path: Path) -> None:
-    latest = _BASE_VERSION + len(_UPGRADES)
+    latest = BASE_VERSION + len(upgrades.STEPS)
     version = _stored_version(path)
-    if version is None:
-        _create(path, latest)
-    elif version < _BASE_VERSION:
-        raise BookVersionError(
-            f"这本书的版本太旧（第 {version} 版），现在的软件打不开。"
-            f"要先用旧版软件打开一次，让它升到第 {_BASE_VERSION} 版。书没有被改动。"
-        )
-    elif version > latest:
+    if version < BASE_VERSION:
+        raise BookVersionError("这是旧版的书，请用旧版软件打开")
+    if version > latest:
         raise BookVersionError(
             f"这本书是更新的软件存的（第 {version} 版），现在的软件只认到第 {latest} 版。"
             "请用新版软件打开。书没有被改动。"
         )
-    elif version < latest:
+    if version < latest:
         _upgrade(path, latest)
 
 
 def engine_for(root: Path, novel_id: str) -> Engine:
-    """这本书的引擎，进程内只建一个；库文件不存在就建出空库，版本落后就先升级。
-    版本对不上或升级失败抛 BookVersionError，不留引擎。"""
+    """这本书的引擎，进程内只建一个；版本落后就先升级，不建库。
+    库坏了、版本对不上、升级失败抛 BookVersionError，不留引擎。"""
     path = _db_path(root, novel_id)
     key = str(path)
-    with _lock:  # 两个线程同时第一次打开同一本书，后到的等前一个对完版本
+    if engine := _engines.get(key):
+        return engine
+    # 两个线程同时第一次打开同一本书，后到的等前一个收拾完。收拾文件要用 file_lock，
+    # 而拿着 file_lock 的线程也会来开书：所以先拿它再拿 _lock，反过来会互相等死
+    with file_lock, _lock:
         engine = _engines.get(key)
         if engine is None:
             _bring_up_to_date(path)
             engine = _make_engine(path)
+            with engine.begin() as conn:  # 上次写到一半断了：别的代码读到这本书之前先收拾好
+                filewrites.settle(path.parent, conn.connection.driver_connection)
+            engine.dispose()  # 这个连接还没装触发器，不能留在池里
             # 触发器只能给已有的表装，所以排在建表、升级之后
-            event.listen(engine, "connect", lambda dbapi_conn, _record: turns.arm(dbapi_conn))
+            event.listen(engine, "connect", lambda dbapi_conn, _record: changelog.arm(dbapi_conn))
             _engines[key] = engine
         return engine
 
 
 @contextmanager
 def session(root: Path, novel_id: str) -> Iterator[Session]:
-    """一次调用一个 Session：成功提交，抛异常回滚。"""
-    with sessionmaker(engine_for(root, novel_id), expire_on_commit=False).begin() as s:
-        yield s
+    """一次调用一个 Session：成功提交，抛异常回滚。用到一半才发现库坏了，也报 BookVersionError。
+    在 transaction 里面时并进那个事务，出错只退回自己这一次。"""
+    engine = engine_for(root, novel_id)
+    outer = _open.get()
+    bind = outer if outer is not None and outer.engine is engine else engine
+    make = sessionmaker(bind, expire_on_commit=False, join_transaction_mode="create_savepoint")
+    try:
+        with make.begin() as s:
+            yield s
+    except DatabaseError as exc:
+        if "malformed" in str(exc.orig) or "not a database" in str(exc.orig):
+            raise BookVersionError(_BROKEN) from exc
+        raise
+
+
+@contextmanager
+def transaction(root: Path, novel_id: str) -> Iterator[Connection]:
+    """里面对这本书的每一次 session 都落在这一个事务里。只给 novels.session_with_files 用。"""
+    with engine_for(root, novel_id).begin() as conn:
+        token = _open.set(conn)
+        try:
+            yield conn
+        finally:
+            _open.reset(token)
 
 
 def dispose(root: Path, novel_id: str) -> None:

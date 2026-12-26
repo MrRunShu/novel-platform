@@ -2,7 +2,7 @@
 记到哪个文件：属于某一次活（Job，比如写一章）的记进这次活自己的文件（轨迹/，见 storage/state.py）；其余的是聊天对话本身，
 记进对话的会话文件（见 storage/transcript.py）。聊天里发起的活放在那个对话名下，会话文件里有一行 subtask 指过去。
 模型调用（request：系统提示词、全部消息、工具定义、回复、用量；长内容按指纹存一次）和工具执行（tool）页面要看（见
-storage/requests.py），一直记。其余的（停止、技巧检索、页面操作、流程暂停……）只给排查，环境变量 NOVEL_TRACE=0 关掉。
+storage/requests.py），一直记。其余的（停止、技巧检索、页面操作……）只给排查，环境变量 NOVEL_TRACE=0 关掉。
 写失败只记日志，不影响功能。
 
 模型和工具这两种靠 langchain 回调记，和用量统计挂在同一处（Service.callbacks_for），各调用点不用管。
@@ -23,10 +23,11 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.runnables import ensure_config
 from starlette.concurrency import run_in_threadpool
 
-from novel_platform.errors import InvalidInput, NotFound
+from novel_platform.errors import BookVersionError, InvalidInput, NotFound
 from novel_platform.llm import test_input
 from novel_platform.llm.usage import block_of, details
-from novel_platform.storage import chat_sessions, ids, novels, state, transcript, turns
+from novel_platform.storage import activity, changelog, chat_sessions, ids, novels, state, transcript, turns
+from novel_platform.storage.app_settings import hide_keys
 from novel_platform.storage.files import file_lock
 
 SESSION_KEY = "chat_session"  # 运行配置 metadata 里放对话 id 的键
@@ -49,8 +50,26 @@ _KEY_LIKE = re.compile(
 
 
 def redact(text: str) -> str:
-    """错误原文落盘、给页面看之前过一遍，把像 key 的串换掉。"""
-    return _KEY_LIKE.sub("（密钥已隐藏）", text)
+    """错误原文落盘、给页面看之前过一遍：去掉用着的密钥，再去掉长得像密钥的串。"""
+    return _KEY_LIKE.sub("（密钥已隐藏）", hide_keys(text))
+
+
+def redact_logs() -> None:
+    """让这个程序的日志里不出现密钥：带异常的记录，异常原文可能是服务商的报错。对全部日志生效，启动时调一次。"""
+    logging.setLogRecordFactory(_safe_record)
+
+
+def _safe_record(*args, **kwargs) -> logging.LogRecord:
+    record = logging.LogRecord(*args, **kwargs)
+    if record.levelno < logging.WARNING and not record.exc_info:
+        return record  # 平常的一行（每个请求都有）里没有报错原文
+    try:
+        record.msg, record.args = redact(record.getMessage()), None
+    except (TypeError, ValueError):  # 参数和格式对不上：留给日志库照它的办法报，不能在这里打断干活的代码
+        return record
+    if record.exc_info:
+        record.exc_text = redact(logging.Formatter().formatException(record.exc_info))  # 已经有文字，各处不再自己写
+    return record
 
 
 def labels(role: str, tags: list[str]) -> dict:
@@ -65,9 +84,9 @@ def enabled() -> bool:
 
 def current_session() -> str:
     """现在是哪个聊天对话在干活；认不出是空串（没带对话的页面请求、后台线程）。
-    聊天工具里从 langchain 放在上下文变量里的运行配置认，固定步骤和页面按钮从 turns 认。"""
-    turn = turns.current()
-    return ensure_config().get("metadata", {}).get(SESSION_KEY, "") or (turn[0] if turn else "")
+    聊天工具里从 langchain 放在上下文变量里的运行配置认，页面按钮从正在记的那次改动认。"""
+    change = changelog.current()
+    return ensure_config().get("metadata", {}).get(SESSION_KEY, "") or (change.session_id if change else "")
 
 
 class Job:
@@ -82,8 +101,8 @@ class Job:
 
 
 def _turn() -> str:
-    turn = turns.current()
-    return turn[1] if turn else ""
+    change = changelog.current()
+    return change.turn_id if change else ""
 
 
 def _given(fields: dict) -> dict:
@@ -129,31 +148,24 @@ def record(
 # ---- 页面操作 ----
 
 _NOVEL_PATH = re.compile(r"/api/novels/([^/]+)(?:/.*)?")
-# 页面自己发的、不是作者的操作：进书记一次、每次换页记位置、打开卡片记看过的章
-_AUTOMATIC = re.compile(r"/api/novels/[^/]+/(?:opened|last-position|volumes/[^/]+/cards/[^/]+/seen)")
+# 页面自己发的、不是作者的操作：进书记一次、打开卡片记看过的章
+_AUTOMATIC = re.compile(r"/api/novels/[^/]+/(?:opened|cards/[^/]+/seen)")
 _ACTION_TEXT_MAX = 20000
 # 分叉、退回的请求不记进会话文件：分叉时原会话文件一个字节都不变
 _NOT_IN_SESSION = re.compile(r"/api/novels/[^/]+/chat/[^/]+/(?:rewind|fork)")
 
 _NOVEL = "/api/novels/{novel_id}"
-_VOLUME = _NOVEL + "/volumes/{volume}"
-_CARD = _VOLUME + "/cards/{card_id}"
+_CARD = _NOVEL + "/cards/{card_id}"
 # AI 动手的页面请求（都是 POST），全部只列在这里：这些请求里的写入能随聊天退回，跑着的时候这本书不让退回。
 # 聊天的发话、回答、按钮不在内：回复在后台线程里跑，由 chat/agent.py 自己登记。
 AI_ROUTES = (
-    *(_VOLUME + "/outline/" + x for x in ("directions", "directions/clear", "propose", "accept", "reject")),
-    _VOLUME + "/beats/check",
-    *(_CARD + "/" + x for x in ("plan/generate", "directions", "directions/pick", "directions/clear")),
-    *(_CARD + "/" + x for x in ("annotations/apply", "merge-check", "merge", "accept", "reject")),
-    _CARD + "/review/insert-card",
+    *(_CARD + "/" + x for x in ("chapter-plan", "chapter-plan/accept", "annotations/apply", "accept", "reject")),
     _CARD + "/chapters/write",
     _CARD + "/chapters/{chapter_id}/update/retry",
-    _NOVEL + "/abilities/proposal/accept",
-    _NOVEL + "/abilities/proposal/reject",
+    _NOVEL + "/jobs/{job_id}/resume",
     _NOVEL + "/pending/{obj_id}/accept",
     _NOVEL + "/pending/{obj_id}/reject",
-    _NOVEL + "/flows/start",
-    _NOVEL + "/flows/reply",
+    _NOVEL + "/world/decide",
 )
 _AI_PATH = re.compile("|".join(re.sub(r"\{\w+\}", "[^/]+", path) for path in AI_ROUTES))
 
@@ -171,7 +183,7 @@ def _known_session(root: Path, novel_id: str, header: str) -> str:
         return ""
     try:
         chat_sessions.get(root, novel_id, header)
-    except (NotFound, InvalidInput):
+    except (NotFound, InvalidInput, BookVersionError):
         return ""
     return header
 
@@ -180,8 +192,8 @@ def _record_action(root: Path, novel_id: str, session: str, **fields) -> None:
     try:
         try:
             novels.novel_dir(root, novel_id)
-        except (NotFound, InvalidInput):
-            return  # 没有这本书（含刚删掉的）：没地方记
+        except (NotFound, InvalidInput, BookVersionError):
+            return  # 没有这本书（含刚删掉的），或不归现在的软件管：不往里记
         if session and not _NOT_IN_SESSION.fullmatch(fields["path"].split("?")[0]):
             transcript.note(root, novel_id, session, "page", _given(fields), {})
         else:
@@ -192,8 +204,8 @@ def _record_action(root: Path, novel_id: str, session: str, **fields) -> None:
 
 class ActionTrace:
     """ASGI 中间件，管某本书的写请求。
-    AI 动手的请求（AI_ROUTES）整个包在 turns 里：请求头认得出对话的，在那个会话文件里记一行 action，写入记在它头上、能退回；
-    认不出的只算一件在跑的活。流式的响应整段都包在里面。
+    AI 动手的请求（AI_ROUTES）算一件在跑的活；请求头认得出对话的，另在那个会话文件里记一行 action，写入记在它头上、能退回。
+    流式的响应整段都包在里面。
     每个写请求另记一行排查记录（方法、路径、请求体、状态码、失败时的响应体）：只旁听收发的消息、原样转交。
     成功的在响应开头记，失败的等错误文字收齐再记；都在发给页面之前。"""
 
@@ -214,10 +226,10 @@ class ActionTrace:
         if scope["method"] != "POST" or not _AI_PATH.fullmatch(scope["path"]):
             return await self._logged(scope, receive, send, novel_id, session)
         if not session:
-            with turns.working(novel_id):
+            with activity.working(novel_id):
                 return await self._logged(scope, receive, send, novel_id, session)
         turn_id = str(uuid.uuid4())
-        with turns.during(novel_id, session, turn_id):
+        with activity.working(novel_id), turns.during(session, turn_id):
             await run_in_threadpool(
                 transcript.action, self.root, novel_id, session, turn_id, scope["method"], scope["path"]
             )

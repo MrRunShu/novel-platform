@@ -3,13 +3,13 @@
 import json
 
 import pytest
-from conftest import FakeToolChat, ai_message, chat_history, chat_send, chat_session, leave_opening
+from conftest import FakeToolChat, ai_message, chat_history, chat_send, chat_session, volume_page
 from langchain_core.messages import HumanMessage, ToolMessage
 from test_chat import ASK_QUESTION, DOC, EDIT, doc_text, make, say
 
 from novel_platform.chat import loop
 from novel_platform.errors import InvalidInput
-from novel_platform.storage import transcript, turns
+from novel_platform.storage import activity, transcript
 
 
 def session_path(svc, nid, sid):
@@ -81,7 +81,7 @@ def test_rewind_is_refused_while_ai_work_is_running(tmp_path):
     sid = chat_session(svc, nid)
     say(svc, nid)
     before = session_path(svc, nid, sid).read_bytes()
-    with turns.working(nid), pytest.raises(InvalidInput, match="还在干活"):
+    with activity.working(nid), pytest.raises(InvalidInput, match="还在干活"):
         svc.chat.rewind(nid, sid, turn_ids(svc, nid, sid)[0])
     assert session_path(svc, nid, sid).read_bytes() == before and doc_text(tmp_path, nid) == "改后的总纲"
 
@@ -114,7 +114,7 @@ def test_fork_from_an_unknown_sentence_leaves_no_session_behind(tmp_path):
 def test_search_finds_the_sentence_and_not_what_was_rewound(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("蓝鲸回复"), ai_message("好")])
     first = chat_session(svc, nid)
-    second = chat_session(svc, nid, deduce=True)
+    second = chat_session(svc, nid, volume_page(svc, nid))
     say(svc, nid, "长颈鹿")
     list(svc.chat.send(nid, second, "world", "犀牛"))
     everyone = [first, second]
@@ -140,16 +140,15 @@ def test_long_texts_are_stored_once_by_their_digest(tmp_path):
 
 def test_a_waiting_card_is_an_ask_user_call_without_a_result(tmp_path):
     svc, nid, _ = make(tmp_path, [ai_message("", ASK_QUESTION)])
-    say(svc, nid, deduce=True)
-    sid = chat_session(svc, nid, deduce=True)
+    say(svc, nid, scope=volume_page(svc, nid))
+    sid = chat_session(svc, nid, volume_page(svc, nid))
     assert [x["type"] for x in tree(svc, nid, sid)] == ["user", "assistant"]
-    assert chat_history(svc, nid, deduce=True)["pending"]["interrupt_id"] == tree(svc, nid, sid)[1]["uuid"]
+    assert chat_history(svc, nid, volume_page(svc, nid))["pending"]["interrupt_id"] == tree(svc, nid, sid)[1]["uuid"]
 
 
 @pytest.mark.parametrize("call, told", [(("read_content", {}), "参数不合格"), (("没有的工具", {}), "没有这个工具")])
 def test_a_bad_tool_call_is_told_to_the_model(tmp_path, call, told):
     svc, nid, fake = make(tmp_path, [ai_message("", call), ai_message("好")], strict=True)
-    leave_opening(svc, nid)
     assert [e["event"] for e in chat_send(svc, nid, "world", "读")][-1] == "done"
     [result] = [m for m in fake.seen[-1] if isinstance(m, ToolMessage)]
     assert told in result.content

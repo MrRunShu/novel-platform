@@ -8,32 +8,44 @@
     import builders
 
     nid = builders.book(tmp_path)                    # 空书，没有卷
-    vol = builders.volume(tmp_path, nid)             # 新卷，排在最后
-    card = builders.card(tmp_path, nid)              # 卡，放进最后一卷；一卷都没有就先建一卷
-    card2 = builders.card(tmp_path, nid, vol, body="# 卡名\n卡纲")
+    card = builders.card(tmp_path, nid)              # 卡，不属于任何卷，排在书下那一列的最后
+    vol = builders.volume(tmp_path, nid)             # 新卷，排在书下那一列的最后
+    card2 = builders.card(tmp_path, nid, vol, body="# 卡名\n卡纲")   # 要测卷里的卡，写明是哪一卷
     ch = builders.chapter(tmp_path, nid, card)       # 写完的一章
-    todo = builders.planned_chapter(tmp_path, nid, card, task="本章任务")
-    who = builders.person(tmp_path, nid, "林默")      # 派系按名字找，没有就建
+    todo = builders.planned_chapter(tmp_path, nid, card, story="这一章要写的")
+    steps = builders.steps(tmp_path, nid, card, "桥断了", "上了船")      # 路线图上的几步，返回步 id
+    who = builders.person(tmp_path, nid, "林默")      # 人物的 id；势力按名字找，没有就建
     line = builders.line(tmp_path, nid, "主线")
     seed = builders.seed(tmp_path, nid, "墙上的猎枪")
+    place = builders.entry(tmp_path, nid, kinds.PLACE, "灰河镇", intro="一座小镇")   # 一条设定的引用
+    hero = builders.character(tmp_path, nid, "岑野", tier="主角")                      # 一个人物的引用
 
-    old = builders.book_v27(tmp_path, volumes=2, cards=3, chapters=5)   # 一本 27 版的旧书，测升级用
-    older = builders.book_v27(tmp_path, upgraded=True)                   # 同是 27 版，但是从更早的版本升上来的结构
+    done = builders.write(svc, nid, card)            # 在后台写下一章并等它结束，看 done.state / done.text / done.done
+    with builders.busy_card(svc, nid, card): ...     # 这张卡正有一件大活占着
 
-以前写 plan.first_volume(root, nid) 再把卷传给 add_card 的测试，改成 builders.card(root, nid) 就不用再碰卷。
+卡默认不属于任何卷：书可以一卷都没有，这是平常的样子。测试要卷，就自己建卷、把卷传给 card。
 """
 
-import sqlite3
-import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
-from novel_platform.storage import docs, lines, novels, plan, seeds
+from sqlalchemy import select
 
-# 27 版的建表语句，两份都固定不改。同是 27 版，表和列一样，列的先后和默认值的写法不同：
-SCHEMA_V27 = Path(__file__).with_name("schema_v27.sql")  # 新建的库：按模型一次建全
-SCHEMA_V27_UPGRADED = Path(__file__).with_name(
-    "schema_v27_upgraded.sql"
-)  # 老书：从早先的版本一版版升上来，后加的列排在末尾
+from novel_platform.storage import (
+    cardstore,
+    chapterstore,
+    characters,
+    entries,
+    kinds,
+    lines,
+    novels,
+    route,
+    seeds,
+    shelf,
+)
+from novel_platform.storage.models import Chapter, Entry, Fact, Knowing
+from novel_platform.writing.write_chapter import KIND as WRITE_KIND
+from novel_platform.writing.write_chapter import start_writing
 
 
 def book(root: Path, title: str = "测试书") -> str:
@@ -41,39 +53,61 @@ def book(root: Path, title: str = "测试书") -> str:
     return novels.create(root, title)
 
 
-def volume(root: Path, novel_id: str) -> str:
-    """排在最后的新卷。"""
-    return plan.create_volume(root, novel_id)
+def volume(root: Path, novel_id: str, name: str = "") -> str:
+    """一卷，排在书下那一列的最后。"""
+    return shelf.create_volume(root, novel_id, name)
 
 
-def card(root: Path, novel_id: str, volume_id: str | None = None, body: str = "# 卡\n卡纲") -> str:
-    """一张故事卡，排在卷末。不说哪一卷就放进最后一卷，一卷都没有就先建一卷。"""
-    if volume_id is None:
-        existing = plan.list_volumes(root, novel_id)
-        volume_id = existing[-1]["id"] if existing else volume(root, novel_id)
-    card_id = plan.new_card_id(root, novel_id)
-    plan.add_card(root, novel_id, card_id, "", body, volume=volume_id)
+def card(root: Path, novel_id: str, volume_id: str | None = None, body: str = "# 卡\n卡纲", **fields) -> str:
+    """一张故事卡，排在那一列的最后。不说哪一卷就不属于任何卷。fields 原样交给 shelf.add_card（source、pending）。"""
+    card_id = cardstore.new_card_id(root, novel_id)
+    shelf.add_card(root, novel_id, card_id, body, volume_id=volume_id, **fields)
     return card_id
 
 
 def chapter(root: Path, novel_id: str, card_id: str, body: str = "正文。", title: str = "章") -> str:
     """一章写完的正文，排在卡末。"""
-    volume_id = plan.card_volume(root, novel_id, card_id)
-    return plan.add_card_chapter(root, novel_id, card_id, title, body, volume=volume_id)["id"]
+    return chapterstore.add_card_chapter(root, novel_id, card_id, title, body)["id"]
 
 
-def planned_chapter(root: Path, novel_id: str, card_id: str, task: str = "") -> str:
-    """一章还没写的（只有计划），排在卡末。"""
-    volume_id = plan.card_volume(root, novel_id, card_id)
-    return plan.add_planned_chapter(root, novel_id, card_id, volume=volume_id, task=task)["id"]
+def planned_chapter(
+    root: Path, novel_id: str, card_id: str, story: str = "", title: str = "", end_state: str = ""
+) -> str:
+    """一章还没写的，和 AI 分出来的一样：停在哪已经定了，重新分章会换掉它。排在卡末。要作者加的用 chapterstore.add_planned_chapter。"""
+    chapter_id = chapterstore.add_planned_chapter(root, novel_id, card_id, title=title, story=story)["id"]
+    with novels.session(root, novel_id) as s:
+        row = s.get(Chapter, chapter_id)
+        row.source, row.touched = "ai", []
+        chapterstore.set_synced(s, chapter_id, end_state)
+    return chapter_id
+
+
+def steps(root: Path, novel_id: str, card_id: str, *events: str | dict) -> list[str]:
+    """在路线图最后加几步（没有阶段就先建一个），返回步 id。每步给一句出了什么事，或 {route.StepCells 的几格, changes, uses}。"""
+    out = []
+    with novels.session(root, novel_id) as s:
+        found = route.read(s, card_id)
+        stage = found.stages[-1]["id"] if found.stages else route.add_stage(s, card_id, {}, route.USER)
+        for event in events:
+            cells = {"event": event} if isinstance(event, str) else dict(event)
+            more = {k: cells.pop(k) for k in ("changes", "uses") if k in cells}
+            cells = {"choice": "想办法", "done": True, "result": f"{cells['event']}，过去了", **cells}
+            out.append(route.add_step(s, stage, cells, route.AI, changes=more.pop("changes", []), **more))
+    return out
 
 
 def person(root: Path, novel_id: str, name: str = "林默", faction: str = "主角一方", body: str = "") -> str:
-    """一个人物。派系按名字找，没有就建。"""
-    listed = docs.list_docs(root, novel_id, {})
-    found = next((d for d in listed if d["kind"] == docs.FACTION and d["name"] == faction), None)
-    faction_id = (found or docs.create_faction(root, novel_id, faction, {}))["id"]
-    return docs.add_person(root, novel_id, faction_id, {"name": name, "tags": [], "body": body})["id"]
+    """一个人物，返回 id（要引用用 character）。势力按名字找，没有就建；body 是身份和经历。"""
+    with novels.session(root, novel_id) as s:
+        found = s.scalar(select(Entry.id).where(Entry.kind_id == kinds.FACTION, Entry.name == faction))
+        main = f"entry:{found or entries.create(s, kinds.FACTION, faction)}"
+        return characters.create(s, name, main=main, identity=body)
+
+
+def change(root: Path, novel_id: str, person_id: str, column: str, name: str, place: str, **more) -> str:
+    """这个人的一样能力、状态、资源、关系从 place 起变成什么，返回这次变化的 id。place 是章 id 或 setting_changes.OPENING。"""
+    with novels.session(root, novel_id) as s:
+        return characters.record(s, person_id, column, name, place, **more)
 
 
 def line(root: Path, novel_id: str, name: str = "主线", role: str = "") -> str:
@@ -86,55 +120,118 @@ def seed(root: Path, novel_id: str, what: str = "墙上的猎枪") -> str:
     return seeds.add_seed(root, novel_id, what)["id"]
 
 
-def v27_chapter_text(number: int) -> str:
-    """book_v27 给全书第 number 章（从 1 起）写的章文件内容。"""
-    return f"# 第 {number} 章\n\n第 {number} 章的正文。"
+def entry(root: Path, novel_id: str, kind_id: str, name: str = "灰河镇", **cells) -> str:
+    """一条设定，返回引用 "entry:<id>"。cells 原样交给 entries.create。"""
+    with novels.session(root, novel_id) as s:
+        return f"entry:{entries.create(s, kind_id, name, **cells)}"
 
 
-def book_v27(root: Path, volumes: int = 1, cards: int = 1, chapters: int = 1, *, upgraded: bool = False) -> str:
-    """一本库版本是 27 的旧书，返回书 id。用固定的建表语句和手写 SQL 造，不经过模型和存储函数：
-    模型以后怎么变，造出来的都是 27 版当年的样子。造完没有打开过，第一次用存储函数读它才会触发升级。
+def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
+    """一个人物，返回引用 "person:<id>"。cells 原样交给 characters.create。"""
+    with novels.session(root, novel_id) as s:
+        return f"person:{characters.create(s, name, **cells)}"
 
-    upgraded=False 是 27 版时新建的书的结构，True 是更早建的、一路升到 27 的老书的结构（用户手里的书多是这种）。
-    测升级步要两种都跑：列的先后不同，搬数据时没写明列名的升级步只在老书上出错。
 
-    卡轮流放进各卷（第 i 张卡进第 i % volumes 卷），章轮流放进各卡，同一个父对象下的 position 从 1 起连续。
-    id 是固定的：卷 vol000000001、卡 card00000001、章 chap00000001，依次加一；章文件内容见 v27_chapter_text。"""
-    novel_id = uuid.uuid4().hex
-    folder = Path(root) / novel_id
-    (folder / "chapters").mkdir(parents=True)
-    conn = sqlite3.connect(folder / "book.db")
-    try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.executescript((SCHEMA_V27_UPGRADED if upgraded else SCHEMA_V27).read_text(encoding="utf-8"))
-        conn.execute(
-            "INSERT INTO books (id, title, created, world_done) VALUES (?, '旧书', '2026-12-01T00:00:00+00:00', '[]')",
-            (novel_id,),
-        )
-        volume_ids = [f"vol{n:09d}" for n in range(1, volumes + 1)]
-        card_ids = [f"card{n:08d}" for n in range(1, cards + 1)]
-        for n, volume_id in enumerate(volume_ids, 1):
-            conn.execute(
-                "INSERT INTO volumes (id, position, name, outline, created) VALUES (?, ?, ?, '', '2026-12-01')",
-                (volume_id, n, f"第 {n} 卷"),
-            )
-        for i, card_id in enumerate(card_ids):
-            conn.execute(
-                "INSERT INTO cards (id, volume_id, position, slot, status, source, created, body, updated_at)"
-                " VALUES (?, ?, ?, '', '施工中', 'self', '2026-12-01', ?, '2026-12-01T00:00:00+00:00')",
-                (card_id, volume_ids[i % volumes], i // volumes + 1, f"# 第 {i + 1} 张卡\n卡纲"),
-            )
-        for i in range(chapters):
-            chapter_id = f"chap{i + 1:08d}"
-            conn.execute(
-                "INSERT INTO chapters (id, card_id, position, status, source, created)"
-                " VALUES (?, ?, ?, 'done', 'self', '2026-12-01')",
-                (chapter_id, card_ids[i % cards], i // cards + 1),
-            )
-            (folder / "chapters" / f"{chapter_id}.md").write_text(
-                v27_chapter_text(i + 1), encoding="utf-8", newline="\n"
-            )
-        conn.commit()
-    finally:
-        conn.close()
-    return novel_id
+def knowings(root: Path, novel_id: str, rows: list[tuple[str, str, str]]) -> None:
+    """登记信息账本 [(事实, 谁, 章 id)]：同一句话是同一件事实。"""
+    with novels.session(root, novel_id) as s:
+        facts: dict[str, Fact] = {}
+        for n, (text, who, chapter_id) in enumerate(rows):
+            if text not in facts:
+                facts[text] = Fact(id=f"f{len(facts)}".ljust(12, "0"), text=text, created=f"{len(facts):03d}")
+                s.add(facts[text])
+                s.flush()
+            s.add(Knowing(id=f"k{n}".ljust(12, "0"), fact_id=facts[text].id, who=who, chapter_id=chapter_id))
+
+
+# ---- 后台活 ----
+
+_JOB_SECONDS = 30  # 等一件活结束最多这么久：假模型下几十毫秒就完，等满就是卡死了
+
+
+class Written:
+    """一件写章的活结束后的样子：最后的那一行（job）和它从开始到结束发过的事件（events，[(事件名, 数据)]）。"""
+
+    def __init__(self, job: dict, events: list[tuple[str, dict]]) -> None:
+        self.job = job
+        self.events = events
+
+    @property
+    def state(self) -> str:
+        return self.job["state"]
+
+    @property
+    def error(self) -> str:
+        return self.job["error"]
+
+    @property
+    def detail(self) -> dict:
+        return self.job["detail"]
+
+    @property
+    def done(self) -> dict:
+        """最后写完的那一章的结果。"""
+        return self.detail["done"][-1]
+
+    @property
+    def rows(self) -> list[dict]:
+        """这件活每一次变化后的整行，按先后。"""
+        return [data for name, data in self.events if name == "job"]
+
+    @property
+    def steps(self) -> list[str]:
+        """走过的步，按先后，相邻重复的只留一个。"""
+        steps = [row["step"] for row in self.rows if row["step"]]
+        return [step for n, step in enumerate(steps) if n == 0 or steps[n - 1] != step]
+
+    @property
+    def started(self) -> dict:
+        """第一次进到「正在写」那一刻，说的是哪一章、什么模式、目标字数。"""
+        row = next(row for row in self.rows if row["step"] == "writing")
+        return {key: row["detail"][key] for key in ("chapter_id", "position", "mode", "target_words")}
+
+    @property
+    def titles(self) -> list[str]:
+        """逐字输出里发过的章名（每章开头清空的那一次不算）。"""
+        return [d["title"] for name, d in self.events if name == "live" and "title" in d and "chapter_id" not in d]
+
+    @property
+    def text(self) -> str:
+        """逐字输出的正文。"""
+        return "".join(data["text"] for name, data in self.events if name == "token")
+
+
+def finish_jobs(svc, novel_id: str) -> None:
+    """等这本书所有在跑的活结束。"""
+    for job in svc.jobs.snapshot(novel_id)["jobs"]:
+        assert svc.jobs.wait(job["id"], _JOB_SECONDS), f"{job['label']}一直没结束"
+
+
+def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, mode="new", **kw) -> dict:
+    """开始写章，不等它，返回这件活。不给 items 就是写一章：mode、chapter_id、idea 说写哪一章、怎么写。"""
+    clock = {key: kw.pop(key) for key in ("autosave_every", "clock") if key in kw}
+    return start_writing(svc, novel_id, card_id, [{"mode": mode, **kw}] if items is None else items, rest=rest, **clock)
+
+
+def write(svc, novel_id: str, card_id: str, **kw) -> Written:
+    """写章并等它结束。参数同 start_write。"""
+    cursor = svc.jobs.snapshot(novel_id)["cursor"]
+    job = start_write(svc, novel_id, card_id, **kw)
+    assert svc.jobs.wait(job["id"], _JOB_SECONDS), "写章一直没结束"
+    events = [event[1:] for event in svc.jobs.feed(novel_id).since(cursor)]
+    final = next(row for row in svc.jobs.snapshot(novel_id)["jobs"] if row["id"] == job["id"])
+    return Written(final, [(name, data) for name, data in events if data.get("id", data.get("job_id")) == job["id"]])
+
+
+def stop_card(svc, novel_id: str, card_id: str) -> None:
+    """点「停止」：叫停这张卡上正在干的活，不等它。"""
+    holder = svc.jobs.holder(novel_id, card_id)
+    if holder is not None:
+        svc.jobs.stop(novel_id, holder["id"])
+
+
+def busy_card(svc, novel_id: str, card_id: str, label: str = "写第 1 章") -> ExitStack:
+    """让这张卡正有一件大活占着（默认装成在写章），返回时已经占上。用 with 包着，或者用完调 close() 放掉。"""
+    stack = ExitStack()
+    stack.enter_context(svc.jobs.hold(novel_id, card_id, WRITE_KIND, label))
+    return stack

@@ -1,8 +1,7 @@
 """整卷、故事卡页作者每说一句新话由程序搜一次写作技巧：技巧全文只放进这一轮交给模型的消息（只在当次调用里），
 不存进检查点（聊天历史）；一轮之内前后一致；答卡恢复那次调用也带技巧。"""
 
-import json
-
+import builders
 import pytest
 from conftest import (
     PLAN_GUIDE,
@@ -12,18 +11,16 @@ from conftest import (
     chat_memory,
     chat_send,
     chat_session,
-    write_skill,
     session_rows,
+    write_skill,
 )
+from fake_models import FakeModels
 
 from novel_platform.llm import context
-from novel_platform.llm.client import PROMPTS_DIR
-from novel_platform.llm.parsing import parse_guide
 from novel_platform.service import Service
 from novel_platform.skills import retrieve
-from novel_platform.storage import plan
+from novel_platform.storage import shelf, volumestore
 
-GUIDE = parse_guide((PROMPTS_DIR / "worldbuild_guide.json").read_text(encoding="utf-8"))
 HEADER = context.PICKED_HEADER  # 「## 按这一轮话题挑出的写作技巧（全文）」
 TITLES = [f"技巧{n}" for n in range(8)]
 
@@ -39,9 +36,9 @@ def library(tmp_path_factory, monkeypatch):
 
 def make(tmp_path, script):
     chat = FakeToolChat(script=list(script))
-    svc = Service(tmp_path, lambda: chat, GUIDE, plan_guide=PLAN_GUIDE)
+    svc = Service(tmp_path, FakeModels(lambda: chat), plan_guide=PLAN_GUIDE)
     nid = svc.create_novel("")
-    return svc, nid, f"volume:{plan.first_volume(tmp_path, nid)}", chat
+    return svc, nid, f"volume:{builders.volume(tmp_path, nid)}", chat
 
 
 def said_of(messages) -> str:
@@ -81,7 +78,7 @@ def test_skills_go_only_into_this_calls_message_and_never_into_the_checkpoint(tm
 
 
 def test_every_model_call_of_one_turn_gets_the_same_skill_section(tmp_path, library):
-    script = [ai_message("", ("read_content", {"ref": "doc:x"})), ai_message("答完")]
+    script = [ai_message("", ("read_content", {"ref": "entry:x"})), ai_message("答完")]
     svc, nid, scope, chat = make(tmp_path, script)
     list(chat_send(svc, nid, scope, "聊聊技巧3"))
     first, again = (said_of(seen) for seen in chat.seen)  # 工具调用后的续调
@@ -92,7 +89,7 @@ def test_every_model_call_of_one_turn_gets_the_same_skill_section(tmp_path, libr
 def test_the_search_runs_once_per_new_message_and_its_query_puts_the_authors_words_first(
     tmp_path, library, fake_embedder
 ):
-    script = [ai_message("", ("read_content", {"ref": "doc:x"})), ai_message("第一轮"), ai_message("第二轮")]
+    script = [ai_message("", ("read_content", {"ref": "entry:x"})), ai_message("第一轮"), ai_message("第二轮")]
     svc, nid, scope, chat = make(tmp_path, script)
     list(chat_send(svc, nid, scope, "聊聊这一卷"))
     assert len(fake_embedder.queries) == 1  # 工具调用后的续调不再搜
@@ -135,11 +132,10 @@ def test_finding_nothing_or_failing_to_search_still_answers_without_a_skill_sect
     assert HEADER not in said_of(chat.seen[0])
 
 
-def test_plain_and_deduce_chats_do_not_search_every_turn(tmp_path, library, fake_embedder):
-    svc, nid, scope, chat = make(tmp_path, [ai_message("好"), ai_message("好")])
-    plan.write_outline(svc.root, nid, "## 这一卷讲什么\n有", volume=scope.split(":")[1])  # 开书结束
+def test_the_world_chat_does_not_search_every_turn(tmp_path, library, fake_embedder):
+    svc, nid, scope, chat = make(tmp_path, [ai_message("好")])
+    volumestore.write_outline(svc.root, nid, scope.split(":")[1], "## 这一卷讲什么\n有")  # 开书结束
     list(chat_send(svc, nid, "world", "聊聊"))
-    list(svc.chat.send(nid, chat_session(svc, nid, scope, deduce=True), scope, "推演"))
     assert fake_embedder.queries == []
     assert all(HEADER not in said_of(seen) for seen in chat.seen)
 
@@ -150,7 +146,7 @@ def test_a_card_page_also_searches_every_turn_and_a_failure_is_written_to_the_tr
     """故事卡页的 scope 里没有卷 id：以前这里查卡时报错，被吞掉，卡页从来没搜过技巧。"""
     svc, nid, scope, chat = make(tmp_path, [ai_message("好"), ai_message("好")])
     volume = scope.split(":")[1]
-    plan.add_card(svc.root, nid, "abcd1234efgh", "", "# 一张卡\n聊聊技巧3", volume=volume)
+    shelf.add_card(svc.root, nid, "abcd1234efgh", "# 一张卡\n聊聊技巧3", volume_id=volume)
     card_scope = "card:abcd1234efgh"
     list(chat_send(svc, nid, card_scope, "聊聊技巧3"))
     assert len(fake_embedder.queries) == 1 and "### 技巧3\n" in said_of(chat.seen[0])
