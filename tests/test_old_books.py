@@ -66,7 +66,7 @@ def test_nothing_in_an_old_book_changes_whatever_the_new_software_does(tmp_path,
     for method, path, body in (
         ("GET", "", None),
         ("GET", "/overview", None),
-        ("GET", "/volumes", None),
+        ("GET", "/shelf", None),
         ("GET", "/requests", None),
         ("GET", "/chat-sessions", None),
         ("GET", "/chat/sess00000001?scope=world", None),
@@ -144,5 +144,5 @@ def test_a_book_found_broken_only_while_reading_says_so(tmp_path, client):
     data = bytearray(path.read_bytes())
     data[(page - 1) * size : page * size] = b"\xff" * size
     path.write_bytes(data)
-    got = client.get(f"/api/novels/{novel_id}/volumes")
+    got = client.get(f"/api/novels/{novel_id}/shelf")
     assert got.status_code == 409 and "库坏了" in got.json()["detail"]

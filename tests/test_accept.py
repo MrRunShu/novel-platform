@@ -34,19 +34,6 @@ def pending_of(tmp_path, nid, cid):
     return cardstore.read_card(tmp_path, nid, cid)["pending"]
 
 
-# ---- Service.accept ----
-
-
-def test_accept_is_idempotent_and_refuses_rejected_cards(tmp_path):
-    svc, nid, cid, _ = make(tmp_path)
-    assert svc.accept(nid, cid)["pending"] == ""  # 本来就是普通卡：不报错
-    assert svc.accept(nid, cid)["pending"] == ""
-    set_pending(tmp_path, nid, cid, "rejected")
-    with pytest.raises(InvalidInput, match="这张卡已经被拒绝了，先撤销拒绝。"):
-        svc.accept(nid, cid)
-    assert pending_of(tmp_path, nid, cid) == "rejected"  # 软删除的卡不会被"认可"回来
-
-
 # ---- 路由 ----
 
 
@@ -59,21 +46,13 @@ def url(nid, cid, tail=""):
     return f"/api/novels/{nid}/cards/{cid}{tail}"
 
 
-def test_accept_route_returns_the_card_and_is_allowed_while_writing(tmp_path):
+def test_accepting_from_the_inbox_is_allowed_while_writing(tmp_path):
     client, svc, nid, cid, _ = make_client(tmp_path)
     set_pending(tmp_path, nid, cid, "new")
     with builders.busy_card(svc, nid, cid):  # 正在写章：结构修改被拒，采纳不是结构修改
-        response = client.post(url(nid, cid, "/accept"))
-    assert response.status_code == 200
-    body = response.json()
-    assert (body["id"], body["pending"], body["source"]) == (cid, "", "ai")
+        response = client.post(f"/api/novels/{nid}/inbox/card:{cid}/act", json={"key": "yes"})
+    assert response.status_code == 200 and response.json()["change_id"]
     assert pending_of(tmp_path, nid, cid) == ""
-
-
-def test_accept_route_404_for_a_missing_card_and_400_for_a_bad_id(tmp_path):
-    client, _, nid, *_ = make_client(tmp_path)
-    assert client.post(url(nid, "a" * 12, "/accept")).status_code == 404
-    assert client.post(url(nid, "AB", "/accept")).status_code == 400
 
 
 def _calls(client, nid, cid, chapters):
@@ -81,7 +60,7 @@ def _calls(client, nid, cid, chapters):
     first = chapters[0]
     return {
         "put_card": lambda: client.put(url(nid, cid), json={"position": "开头", "body": "改过的卡纲"}),
-        "put_endpoint": lambda: client.put(url(nid, cid, "/endpoint"), json={"text": "终点"}),
+        "put_core": lambda: client.put(url(nid, cid, "/console"), json={"core": "新核心"}),
         "add_chapter": lambda: client.post(url(nid, cid, "/chapters"), json={"story": "新章"}),
         "put_outline": lambda: client.put(url(nid, cid, f"/chapters/{first}/outline"), json={"story": "改了"}),
         "delete_chapter": lambda: client.delete(url(nid, cid, f"/chapters/{first}")),
@@ -92,7 +71,7 @@ def _calls(client, nid, cid, chapters):
     "name",
     [
         "put_card",
-        "put_endpoint",
+        "put_core",
         "add_chapter",
         "put_outline",
         "delete_chapter",
@@ -106,28 +85,21 @@ def test_every_user_edit_route_accepts_the_card(tmp_path, name):
     assert pending_of(tmp_path, nid, cid) == ""
 
 
-def test_editing_the_idea_of_a_new_pending_card_still_accepts_it(tmp_path):
-    client, _, nid, cid, _ = make_client(tmp_path)
-    set_pending(tmp_path, nid, cid, "new")
-    assert client.put(url(nid, cid, "/console"), json={"idea": "我的想法"}).status_code == 200
-    assert pending_of(tmp_path, nid, cid) == ""
-
-
 def test_a_structure_edit_refused_because_the_card_is_being_written_does_not_accept(tmp_path):
     client, svc, nid, cid, _ = make_client(tmp_path)
     set_pending(tmp_path, nid, cid, "new")
     with builders.busy_card(svc, nid, cid):
-        refused = client.put(url(nid, cid, "/endpoint"), json={"text": "终点"})
+        refused = client.post(url(nid, cid, "/chapters"), json={"story": "新章"})
     assert refused.status_code == 409
     assert pending_of(tmp_path, nid, cid) == "new"
 
 
-def test_read_routes_and_seen_do_not_accept(tmp_path):
+def test_read_routes_do_not_accept(tmp_path):
     client, _, nid, cid, chapters = make_client(tmp_path)
     set_pending(tmp_path, nid, cid, "new")
-    for tail in ("", "/route", "/chapter-plan", "/chapters", f"/chapters/{chapters[0]}/bundle", "/seen"):
-        call = client.post if tail == "/seen" else client.get
-        assert call(url(nid, cid, tail)).status_code == 200
+    for tail in ("", "/route", "/push"):
+        assert client.get(url(nid, cid, tail)).status_code == 200
+    assert client.get(f"/api/novels/{nid}/chapters/{chapters[0]}/material").status_code == 200
     assert pending_of(tmp_path, nid, cid) == "new"
 
 
@@ -165,10 +137,3 @@ def test_a_refused_write_does_not_accept(tmp_path):
     with builders.busy_card(svc, nid, cid, "分章"), pytest.raises(InvalidInput, match="正在分章"):
         builders.start_write(svc, nid, cid)  # 请求没毛病，但卡上正有别的活
     assert pending_of(tmp_path, nid, cid) == "new"
-
-
-def test_accept_route_refuses_a_rejected_card_with_400(tmp_path):
-    svc, nid, cid, _ = make(tmp_path)
-    set_pending(tmp_path, nid, cid, "rejected")
-    res = TestClient(create_app(svc)).post(url(nid, cid, "/accept"))
-    assert res.status_code == 400

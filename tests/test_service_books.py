@@ -16,7 +16,6 @@ from novel_platform.storage import (
     refs,
     setting_view,
     shelf,
-    state,
     timeline,
 )
 
@@ -69,8 +68,6 @@ def test_delete_card_removes_chapters_and_marks(tmp_path):
     changes.apply_write(tmp_path, nid, ref_b, "# 第二章\n\n改过", "ai")
     changes.apply_write(tmp_path, nid, ref_other, "# 乙的章\n\n改过", "user")
     changes.apply_write(tmp_path, nid, f"card:{fake_id('bbb')}", "# 乙\n改过", "user")
-    state.set_seen(tmp_path, nid, fake_id("aaa"), [first, second])
-    state.set_seen(tmp_path, nid, fake_id("bbb"), [other])
     files = [tmp_path / nid / "chapters" / f"{i}.md" for i in (first, second)]
     assert all(f.is_file() for f in files)
 
@@ -83,8 +80,6 @@ def test_delete_card_removes_chapters_and_marks(tmp_path):
         with pytest.raises(NotFound):
             chapterstore.read_chapter(tmp_path, nid, chapter_id)
     assert set(all_marks(tmp_path, nid)) == {f"card:{fake_id('bbb')}", ref_other}
-    assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
-    assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {other}  # 别的卡不受影响
     assert builders.chapter_place(tmp_path, nid, other) == (fake_id("bbb"), 1)
     for c in changes.read_changes(tmp_path, nid):  # 删掉的东西不能再撤，说清原因；别的照样能撤
         if c["ref"] in (f"card:{fake_id('bbb')}", ref_other):
@@ -101,7 +96,6 @@ def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
     refs_ = [refs.chapter_ref(i) for i in ids]
     for ref in refs_:
         changes.apply_write(tmp_path, nid, ref, "# 改\n\n过", "ai")
-    state.set_seen(tmp_path, nid, fake_id("aaa"), ids)
 
     svc.delete_chapter(nid, fake_id("aaa"), ids[1])
     assert [(c["id"], c["position"]) for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("aaa"))] == [
@@ -109,7 +103,6 @@ def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
         (ids[2], 2),
     ]
     assert set(all_marks(tmp_path, nid)) == {refs_[0], refs_[2]}
-    assert state.get_seen(tmp_path, nid, fake_id("aaa")) == {ids[0], ids[2]}
     for call in (
         lambda: svc.delete_chapter(nid, fake_id("aaa"), ids[1]),  # 已经删了
         lambda: svc.delete_chapter(nid, fake_id("zzz"), ids[0]),  # 没有这张卡
@@ -157,16 +150,3 @@ def test_delete_card_in_a_volume_and_errors(tmp_path):
         svc.delete_card(nid, fake_id("zzz"))
     with pytest.raises(InvalidInput):
         svc.delete_card(nid, "AB")
-
-
-def test_delete_card_forgets_its_seen_chapters(tmp_path):
-    svc, nid = make(tmp_path)
-    shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文")
-    shelf.add_card(tmp_path, nid, fake_id("bbb"), "# 乙\n正文")
-    mine = [builders.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "正文")["id"] for t in "一二"]
-    theirs = builders.add_card_chapter(tmp_path, nid, fake_id("bbb"), "三", "正文")["id"]
-    state.set_seen(tmp_path, nid, fake_id("aaa"), mine)
-    state.set_seen(tmp_path, nid, fake_id("bbb"), [theirs])
-    svc.delete_card(nid, fake_id("aaa"))
-    assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
-    assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {theirs}

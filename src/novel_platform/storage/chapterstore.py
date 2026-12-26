@@ -107,11 +107,10 @@ def read_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
 
 
 def _chapter_dict(files: BookFiles, row: dict, position: int) -> dict:
-    """partial 是前端和写章现在还在用的旧写法，等价于 status == PARTIAL。"""
     body = ""
     if row["status"] != PLANNED:
         _, body = mdsections.parse_chapter_text(files.read(_file_name(row["id"])) or "")
-    return {**row, "position": position, "body": body, "partial": row["status"] == PARTIAL}
+    return {**row, "position": position, "body": body}
 
 
 def read_card_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
@@ -357,7 +356,7 @@ def read_card_chapters(
     statuses: tuple[str, ...] = WRITTEN,
     before_id: str | None = None,
 ) -> list[dict]:
-    """这张卡下的章，按先后；每项 {id, position(1 起), title, body, partial, _FIELDS 的几格}，position 是真实位置
+    """这张卡下的章，按先后；每项 {id, position(1 起), title, body, _FIELDS 的几格}，position 是真实位置
     （过滤掉别的状态也不变）。statuses 默认只要有正文的章：写章取前文、看过记录这些调用方不会误拿到空的待写章；
     章列表要显示待写章就把 PLANNED 也传进来。
     before_id 只要在这一章之前的章（重写某章只带前文）。卡不存在要报错，免得和"还没有章"分不清。"""

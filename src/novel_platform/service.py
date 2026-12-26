@@ -1,4 +1,4 @@
-"""用户动作的编排：建书删书删卡、采纳。不碰 HTTP，也不碰文件路径。
+"""用户动作的编排：删书删卡删卷删章、接着断了的活、撤销。不碰 HTTP，也不碰文件路径。
 每个方法都是"调用 storage / planning / 模型"。
 """
 
@@ -28,9 +28,6 @@ from novel_platform.storage import (
 from novel_platform.world import blend, opening
 from novel_platform.writing import rework, write_chapter
 from novel_platform.writing.desk import Desk
-
-# 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people 不是
-ACCEPTING = {"idea", "core"}
 
 
 class Service:
@@ -100,18 +97,6 @@ class Service:
         if self.chat.is_busy(novel_id, session_id):
             raise errors.InvalidInput("这个对话正在回复")
         chat_sessions.delete(self.root, novel_id, session_id)
-
-    def accept_if_edited(self, novel_id: str, card_id: str, fields: dict) -> None:
-        """控制台这次请求改了哪些格子：碰到作者亲手写的内容（ACCEPTING）才认可；挂人不算采纳。"""
-        if ACCEPTING & set(fields):
-            cardstore.accept_card(self.root, novel_id, card_id)
-
-    def accept(self, novel_id: str, card_id: str) -> dict:
-        """作者点"采纳"：认可这张卡，返回最新的卡。"""
-        card = cardstore.read_card(self.root, novel_id, card_id)
-        if card["pending"] == cardstore.PENDING_REJECTED:
-            raise errors.InvalidInput("这张卡已经被拒绝了，先撤销拒绝。")
-        return cardstore.accept_card(self.root, novel_id, card_id)
 
     def ensure_card_free(self, novel_id: str, card_id: str) -> None:
         """改这张卡的步、章、终点之前调：卡上正有大活（写章、分章）时拒绝，并说清在干什么。

@@ -568,7 +568,7 @@ def test_a_promotion_that_stops_to_ask_is_not_taken_for_a_push(book):
     asked = book.only("ask")
     assert (asked["label"], asked["title"], asked["card_id"]) == ("卷纲", "这一卷写到什么算完？", card)
     assert book.act(asked, "own", text="他站在对岸")["job"]["kind"] == "promote"
-    [volume] = book.client.get(f"{book.url}/volumes").json()
+    [volume] = [x for x in book.client.get(f"{book.url}/shelf").json() if x["kind"] == "volume"]
     assert book.client.get(f"{book.url}/volumes/{volume['id']}").json()["ending"]["text"] == "他站在对岸"
     assert [x["title"] for x in book.said("report")] == ["升级为卷了"]
 
@@ -666,7 +666,7 @@ def test_stopping_the_relay_stops_everything_after_it_and_resuming_keeps_going(b
     assert book.said("report") == []
     [job] = [x for x in book.svc.jobs.snapshot(book.nid)["jobs"] if x["owner_id"] == card]
     assert job["state"] == "stopped"
-    assert book.client.post(f"{book.url}/jobs/{job['id']}/resume").status_code == 200
+    book.svc.resume_job(book.nid, job["id"])
     _until_idle(book, card)
     assert {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)} == {chapterstore.DONE}
 

@@ -82,9 +82,6 @@ class Card(Base):
     )  # 卡的终点：推演推到哪里算完；写章不知道它
     # 建议卡状态，取值和含义见 cardstore.PENDING_STATES；"" 是普通卡
     pending: Mapped[str] = mapped_column(Text, default="", server_default="")
-    # 作者进过这张卡的页面（POST …/seen 置真）；未进过的待采纳卡在整卷页有光扫
-    entered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
-    idea: Mapped[str] = mapped_column(Text, default="", server_default="")  # 作者对这张卡的想法
     people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
     # 作者手加的相关设定（引用）：步里没提到，写这张卡的每一章时也带上
     settings: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
@@ -143,16 +140,6 @@ class AuthorMarks(Base):
 
     ref: Mapped[str] = mapped_column(Text, primary_key=True)
     marks: Mapped[list[dict]] = mapped_column(JSON, default=list)
-
-
-class SeenChapter(Base):
-    """作者在故事卡页看过的章。两个外键都级联：删卡、删章时记录自动消失。"""
-
-    __tablename__ = "seen_chapters"
-    __table_args__ = (Index("ix_seen_chapters_chapter", "chapter_id"),)  # 删章时按章级联要用
-
-    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"), primary_key=True)
-    chapter_id: Mapped[str] = mapped_column(ForeignKey("chapters.id", ondelete="CASCADE"), primary_key=True)
 
 
 class Line(Base):

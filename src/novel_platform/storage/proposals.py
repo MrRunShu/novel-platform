@@ -42,18 +42,14 @@ def drop_for_chapters(s: Session, chapter_ids: list[str]) -> None:
 
 
 def _pending_in_scope(
-    s: Session, chapter_ids: list[str], card_id: str | None
-) -> tuple[list[Line], list[SettingChange], list[Entry | Character]]:
-    """这些章（和这张卡）名下待确认的东西：(线, 设定的变化, 正文里新出现的人和设定)。
-    清理（drop_proposals）、数条数（pending_counts）和列明细（pending_items）共用这一个选取条件，几处才不会对不上。"""
+    s: Session, chapter_ids: list[str], card_id: str | None = None
+) -> tuple[list[SettingChange], list[Entry | Character]]:
+    """这些章（和这张卡）名下待确认的设定：(设定的变化, 正文里新出现的人和设定)。
+    清理（drop_proposals）和列明细（pending_items）共用这一个选取条件，两处才不会对不上。"""
     change_scope = SettingChange.chapter_id.in_(chapter_ids)
-    in_chapters = select(StepChapter.step_id).where(StepChapter.chapter_id.in_(chapter_ids))
-    line_scope = Line.id.in_(select(Step.line_id).where(Step.id.in_(in_chapters)))
     if card_id is not None:
         in_card = select(Chapter.id).where(Chapter.card_id == card_id)
         change_scope = or_(change_scope, SettingChange.chapter_id.in_(in_card))
-        line_scope = Line.id.in_([i for i, home in cards_of_lines(s).items() if home == card_id])
-    lines = list(s.scalars(select(Line).where(line_scope, Line.state == PENDING).order_by(Line.serial)))
     waiting = select(SettingChange).where(change_scope, SettingChange.state == PENDING)
     changes = list(s.scalars(waiting.order_by(SettingChange.created)))
     born = select(SettingChange.person_id, SettingChange.entry_id).where(
@@ -66,16 +62,18 @@ def _pending_in_scope(
         for row in s.scalars(select(model).where(model.state == PENDING, model.from_step == "").order_by(model.created))
         if row.id in here and row.prev is None
     ]
-    return lines, changes, arrived
+    return changes, arrived
 
 
-def pending_items(s: Session, chapter_ids: list[str], card_id: str | None = None) -> list[dict]:
-    """_pending_in_scope 选出的东西，列成给界面的明细（采纳、拒绝都只需要 id，走 /pending）：
-    {id, kind: line | setting, name, tag, text, note}。
-      line     新线：name 线名，text 它最终要到哪里；
-      setting  设定的变化：name「人物 · 哪一样」，tag 哪一栏，text 变成什么，note 为什么；
-               正文里新出现的：name 名字，tag「新人物」「新设定」，text 一句话，note 人物是档位。"""
-    lines, changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
+def pending_items(s: Session, chapter_ids: list[str]) -> list[dict]:
+    """这些章名下待确认的，每样 {id, kind: line | setting, name, tag, text, note}：
+    line     新线：name 线名，text 它最终要到哪里；
+    setting  设定的变化：name「人物 · 哪一样」，tag 哪一栏，text 变成什么，note 为什么；
+             正文里新出现的：name 名字，tag「新人物」「新设定」，text 一句话，note 人物是档位。"""
+    in_chapters = select(StepChapter.step_id).where(StepChapter.chapter_id.in_(chapter_ids))
+    theirs = Line.id.in_(select(Step.line_id).where(Step.id.in_(in_chapters)))
+    lines = s.scalars(select(Line).where(theirs, Line.state == PENDING).order_by(Line.serial))
+    changes, arrived = _pending_in_scope(s, chapter_ids)
     items = [{"id": x.id, "kind": "line", "name": x.name, "tag": "", "text": x.role, "note": ""} for x in lines]
     items += [
         {"id": c.id, "kind": "setting", **dict(zip(("name", "tag", "text"), setting_text.told(s, c))), "note": c.why}
@@ -95,12 +93,6 @@ def pending_items(s: Session, chapter_ids: list[str], card_id: str | None = None
     return items
 
 
-def pending_counts(s: Session, card_id: str) -> dict:
-    """这张卡名下待作者确认的 {settings, lines} 各几条。"""
-    kinds = [item["kind"] for item in pending_items(s, [], card_id)]
-    return {"settings": kinds.count("setting"), "lines": kinds.count("line")}
-
-
 def drop_proposals(
     s: Session, chapter_ids: list[str], card_id: str | None = None, *, clear_positions: bool = False, redo: bool = False
 ) -> None:
@@ -108,7 +100,7 @@ def drop_proposals(
     因此一次变化都没有了的那一项、这些章里新出现的人和设定。新线跟着步走，不在这里清（删卡见 deduction.let_go）。
     只动这些章、这张卡涉及的。redo（重新更新）时，没问作者就收下的变化也清掉；clear_positions（重写、回到待写）时也清，
     并且清空作者点过头的那些的原文位置：只对旧正文有意义。调用时章、卡还在库里（删之前调）。"""
-    _, changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
+    changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
     if clear_positions or redo:
         mine = SettingChange.chapter_id.in_(chapter_ids), SettingChange.auto, SettingChange.field != fields.BORN
         changes += s.scalars(select(SettingChange).where(*mine))

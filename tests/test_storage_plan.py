@@ -14,7 +14,6 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import (
     cardstore,
     chapterstore,
-    checks,
     db,
     files,
     ids,
@@ -37,7 +36,6 @@ def positions(root, nid, model):
 
 
 _PLAN_KEYS = (
-    "status",
     "story",
     "end_state",
     "story_synced",
@@ -198,14 +196,10 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "created": "2026-11-15",
         "endpoint": "",
         "pending": "",
-        "entered": False,
         "title": "标题",
         "body": "# 标题\n正文",
         "preview": "正文",
         "core": "正文",
-        "story": "",
-        "why": "",
-        "idea": "",
         "people": [],
     }
     assert cardstore.read_card(tmp_path, nid, fake_id("abc")) == card
@@ -290,12 +284,8 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
         "created",
         "endpoint",
         "pending",
-        "entered",
         "preview",
         "core",
-        "story",
-        "why",
-        "idea",
         "people",
     }
 
@@ -332,7 +322,7 @@ def test_core_preview_truncates_with_ellipsis():
     assert mdsections.core_preview("# 标题\n" + "x\n" * 200).endswith("…")
 
 
-# ---- 卡纲的节：故事介绍、为什么这样写 ----
+# ---- 卡纲的节 ----
 
 NEW_BODY = (
     "# 初到小镇\n## 核心\n主角只想躺平。\n\n## 故事介绍\n他穿越到异世界，\n只想找个地方躺平。\n\n"
@@ -340,50 +330,25 @@ NEW_BODY = (
 )
 
 
-def test_story_and_why_from_the_new_format():
+def test_core_and_story_are_read_from_their_sections():
     assert mdsections.core_preview(NEW_BODY) == "主角只想躺平。"  # 核心是第一节，预览取它
-    assert mdsections.story_preview(NEW_BODY) == "他穿越到异世界， 只想找个地方躺平。"
-    assert mdsections.section_text(NEW_BODY, mdsections.WHY_SECTION) == "先让读者看清处境。"
+    assert mdsections.section_text(NEW_BODY, mdsections.STORY_SECTION) == "他穿越到异世界，\n只想找个地方躺平。"
 
 
-def test_story_and_why_are_empty_for_old_cards():
+def test_the_story_is_empty_when_the_card_has_no_such_section():
     for body in (
         "# 标题\n只有一段文字",
         "# 标题\n## 这几章想讲什么问题\n老写法\n\n## 拦着他们的\n阻碍",
         "# 只有标题",
         "",
     ):
-        assert mdsections.story_preview(body) == ""
-        assert mdsections.section_text(body, mdsections.WHY_SECTION) == ""
-        assert mdsections.without_section(body, mdsections.WHY_SECTION) == body
+        assert mdsections.section_text(body, mdsections.STORY_SECTION) == ""
 
 
 def test_card_with_only_a_core_section():
     body = "# 标题\n## 核心\n只有核心。"
     assert mdsections.core_preview(body) == "只有核心。"
-    assert mdsections.story_preview(body) == ""
-
-
-def test_story_preview_is_not_cut_at_core_length_but_has_its_own_limit():
-    story = "字" * 300
-    assert mdsections.story_preview(f"## 核心\n甲\n## 故事介绍\n{story}") == story
-    assert mdsections.story_preview(f"## 核心\n甲\n## 故事介绍\n{'字' * 401}") == "字" * 400 + "…"
-
-
-def test_without_section_removes_only_that_section():
-    shown = mdsections.without_section(NEW_BODY, mdsections.WHY_SECTION)
-    assert "为什么这样写" not in shown and "先让读者看清处境" not in shown
-    assert shown.startswith("# 初到小镇\n## 核心") and shown.endswith("- 热情过头")
-    assert (
-        mdsections.without_section("## 核心\n甲\n## 为什么这样写\n乙\n## 冲突\n丙", mdsections.WHY_SECTION)
-        == "## 核心\n甲\n## 冲突\n丙"
-    )
-
-
-def test_card_dict_carries_story_and_why(tmp_path, nid):
-    card = shelf.add_card(tmp_path, nid, fake_id("abc"), NEW_BODY, source="ai")
-    assert card["story"] == "他穿越到异世界， 只想找个地方躺平。" and card["why"] == "先让读者看清处境。"
-    assert cardstore.read_cards(tmp_path, nid, None)[0]["why"] == card["why"]
+    assert mdsections.section_text(body, mdsections.STORY_SECTION) == ""
 
 
 # ---- 章：id、记录、partial 状态 ----
@@ -419,7 +384,7 @@ def test_partial_chapter_is_plain_md_and_recorded_as_partial(tmp_path, nid):
         assert (row.card_id, row.status, row.source, row.position) == (fake_id("abc"), "partial", "ai", 1)
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", row.created)
     assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
-        {"id": chapter_id, "position": 1, "title": "初入山门", "body": "林风走进", "partial": True}
+        {"id": chapter_id, "position": 1, "title": "初入山门", "body": "林风走进", "status": "partial"}
     ]
 
 
@@ -446,7 +411,7 @@ def test_partial_chapter_overwrites_same_id_and_new_ids_append(tmp_path, nid):
     chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "二", "半截更长", chapter_id=second)
     third = builders.write_partial(tmp_path, nid, fake_id("abc"), "三", "又一章")
     chapters = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert [(c["id"], c["position"], c["body"], c["partial"]) for c in chapters] == [
+    assert [(c["id"], c["position"], c["body"], c["status"] == "partial") for c in chapters] == [
         (first, 1, "a", False),
         (second, 2, "半截更长", True),
         (third, 3, "又一章", True),
@@ -467,7 +432,7 @@ def test_partial_chapter_title_newline_and_empty_body(tmp_path, nid):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "x")
     chapter_id = builders.write_partial(tmp_path, nid, fake_id("abc"), "甲\n乙", "")
     assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
-        {"id": chapter_id, "position": 1, "title": "甲 乙", "body": "", "partial": True}
+        {"id": chapter_id, "position": 1, "title": "甲 乙", "body": "", "status": "partial"}
     ]
 
 
@@ -499,7 +464,7 @@ def test_finish_chapter_replaces_partial_with_plain_chapter(tmp_path, nid):
     chapterstore.finish_chapter(tmp_path, nid, fake_id("abc"), chapter_id, "新标", "完整正文\n\n第二段\n")
     assert chapter_file(tmp_path, nid, chapter_id).read_bytes() == "# 新标\n\n完整正文\n\n第二段\n".encode()
     assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
-        {"id": chapter_id, "position": 1, "title": "新标", "body": "完整正文\n\n第二段\n", "partial": False}
+        {"id": chapter_id, "position": 1, "title": "新标", "body": "完整正文\n\n第二段\n", "status": "done"}
     ]
 
 
@@ -514,7 +479,7 @@ def test_finish_chapter_also_edits_a_finished_chapter_and_keeps_source_and_creat
         "position": 1,
         "title": "新 标",
         "body": "新文",
-        "partial": False,
+        "status": "done",
     }
     with db.session(tmp_path, nid) as s:
         row = s.get(Chapter, chapter_id)
@@ -566,7 +531,7 @@ def test_chapter_md_is_pure_text_a_status_header_is_just_body(tmp_path, nid):
     chapter_file(tmp_path, nid, a).write_text("---\nstatus: 未写完\n---\n# 标\n\n文", encoding="utf-8")
     chapter_file(tmp_path, nid, b).write_text("---\n没有收尾的横线\n# 标\n文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
-    assert [(c["status"], c["partial"]) for c in got] == [("done", False), ("done", False)]  # 状态只认库里的
+    assert [c["status"] for c in got] == ["done", "done"]  # 状态只认库里的
     assert got[0]["body"] == "---\nstatus: 未写完\n---\n# 标\n\n文"
 
 
@@ -578,7 +543,7 @@ def test_chapter_body_starting_with_dashes_after_title_is_untouched(tmp_path, ni
         "position": 1,
         "title": "标",
         "body": "---\n分隔线开头\n---\n",
-        "partial": False,
+        "status": "done",
     }
 
 
@@ -607,7 +572,7 @@ def test_hand_editing_chapter_md_leaves_the_status_alone(tmp_path, nid):
     chapter_id = builders.write_partial(tmp_path, nid, fake_id("abc"), "标", "半")
     chapter_file(tmp_path, nid, chapter_id).write_text("# 手改的标题\n\n手改的正文", encoding="utf-8")
     got = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))[0]
-    assert (got["title"], got["body"], got["partial"]) == ("标", "手改的正文", True)  # 章名以记录里的为准
+    assert (got["title"], got["body"], got["status"]) == ("标", "手改的正文", "partial")  # 章名以记录里的为准
 
 
 def test_chapter_ids_and_positions_are_unique_when_many_are_added_concurrently(tmp_path, nid):
@@ -705,7 +670,7 @@ def test_find_chapter_and_read_chapter_look_across_volumes_and_cards(tmp_path, n
         "position": 2,
         "title": "二",
         "body": "b",
-        "partial": False,
+        "status": "done",
         "card_id": fake_id("def"),
     }
     with pytest.raises(NotFound):
@@ -729,7 +694,7 @@ def test_empty_partial_chapter_reads_back_empty(tmp_path, nid):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "# 卡")
     chapter_id = builders.write_partial(tmp_path, nid, fake_id("abc"), "", "")
     assert _core(chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))) == [
-        {"id": chapter_id, "position": 1, "title": "", "body": "", "partial": True}
+        {"id": chapter_id, "position": 1, "title": "", "body": "", "status": "partial"}
     ]
     assert mdsections.parse_chapter_text(mdsections.chapter_text("", "")) == ("", "")
 
@@ -841,55 +806,7 @@ def test_writing_into_a_planned_chapter_keeps_the_plan_and_takes_the_writers_sou
     assert chapterstore.read_chapter(tmp_path, nid, chapter)["status"] == "done"
 
 
-def test_card_endpoint_roundtrip_and_validation(tmp_path, nid):
-    card = _card(tmp_path, nid)
-    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == ""
-    cardstore.set_card_endpoint(tmp_path, nid, card, "  主角逃进黑森林  ")
-    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == "主角逃进黑森林"
-    cardstore.set_card_endpoint(tmp_path, nid, card, "")
-    assert cardstore.read_card(tmp_path, nid, card)["endpoint"] == ""
-    for bad in (5, "字" * (checks.TEXT_MAX + 1)):
-        with pytest.raises(InvalidInput):
-            cardstore.set_card_endpoint(tmp_path, nid, card, bad)
-    with pytest.raises(NotFound):
-        cardstore.set_card_endpoint(tmp_path, nid, fake_id("zzz"), "x")
-
-
-# ---- 卷纲的节：AI 建议后缀 ----
-
-OUTLINE_SECTIONS = """## 这一卷讲什么
-
-主角入山拜师。
-
-## 所用框架：起承转合（✦ AI 建议）
-
-1. **起**（初到小镇）：入山。
-
-## 关键故事卡（✦ AI 建议）
-
-AI 为这一卷放了几张点子。
-
-1. **初到小镇**（开头）：引入，不推进主线。
-2. 村长的晚宴：推进主线，开头要看清村子的态度
-- 《第一次回溯》（卷中部）：转折。
-* 女骑士的剑 (卷中部): 副线，主角第一次站出来。
-- 反杀村长：收束
-- 初到小镇（卷末尾）：同名只取第一个
-- 没有冒号的一行
-- 一个名字特别特别特别特别特别特别特别特别长长长长长长长长长长长的点子：不要
-- 第六张（卷末尾）：超出上限的不要
-"""
-
-
-def test_section_text_ignores_the_ai_suggested_suffix():
-    assert mdsections.section_text(OUTLINE_SECTIONS, "关键故事卡").startswith("AI 为这一卷放了几张点子")
-    assert mdsections.section_text(OUTLINE_SECTIONS, "这一卷讲什么") == "主角入山拜师。"
-    assert mdsections.section_text(OUTLINE_SECTIONS, "不存在的节") == ""
-
-
-def test_core_preview_is_the_first_section_even_when_later_headings_carry_the_suffix():
-    assert mdsections.core_preview(OUTLINE_SECTIONS) == "主角入山拜师。"
-
+# ---- 核心 ----
 
 _CORE_BODIES = [
     "# 卡\n\n核心第一行\n续行\n\n## 故事介绍\n\n介绍",  # ## 之前有文字

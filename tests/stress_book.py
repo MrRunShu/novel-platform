@@ -150,7 +150,7 @@ def build(data_dir: Path) -> dict:
             call("POST", f"{N}/cards/{cid}/chapters", {"title": cjk(60, i), "story": cjk(2000, i)})
 
     for cid in cards:
-        call("PUT", f"{N}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10]})
+        builders.people_on(data_dir, nid, cid, people[:10])
 
     for n, cid in enumerate(planned):
         steps = [x["id"] for x in call("GET", f"{N}/cards/{cid}/route")["steps"]]

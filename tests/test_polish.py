@@ -768,7 +768,7 @@ def test_a_stopped_rework_can_be_started_again(tmp_path, monkeypatch):
         patch.setattr(rework, "revise", lambda *a, **k: (_ for _ in ()).throw(Stopped))
         job = _rework(b, _note(b, 0, 1, "左手接住了刀。"))
     assert job["state"] == "stopped"
-    b.client().post(f"/api/novels/{b.nid}/jobs/{job['id']}/resume")
+    b.svc.resume_job(b.nid, job["id"])
     builders.finish_jobs(b.svc, b.nid)
     [row] = [x for x in b.svc.jobs.snapshot(b.nid)["jobs"] if x["kind"] == "rework"]
     assert row["state"] == "done" and row["detail"]["result"]["edits"]

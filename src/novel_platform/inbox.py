@@ -602,7 +602,7 @@ def _tell_card(now: _Now, item: dict, reply: Reply) -> dict:
     taken = reply.key == "yes"
     with now.deciding(f"{'采纳' if taken else '没要'}了故事卡{card_names.mark(item['card_id'])}") as change:
         if taken:
-            now.service.accept(now.novel_id, item["card_id"])
+            cardstore.accept_card(now.service.root, now.novel_id, item["card_id"])
         else:
             cardstore.reject_card(now.service.root, now.novel_id, item["card_id"])
     return {"change_id": change.id}
@@ -800,13 +800,13 @@ def _tell_issue(now: _Now, item: dict, reply: Reply) -> dict:
         raise InvalidInput("请点一个选项，想说的写在后面")
     service, novel_id, issue_id = now.service, now.novel_id, _own_id(item)
     if reply.key == "fix":
-        return fix_issue(service, novel_id, issue_id, mode=reply.mode, wish=reply.text)
+        return _fix_issue(service, novel_id, issue_id, mode=reply.mode, wish=reply.text)
     if reply.key == "text":
         return {"job": _fix_text(service, novel_id, issue_id, reply.text)}
     return {"change_id": deduce.settle_issue(service.root, novel_id, issue_id, reply.key, reply.text)}
 
 
-def fix_issue(service: "Service", novel_id: str, issue_id: str, *, mode: str, wish: str = "") -> dict:
+def _fix_issue(service: "Service", novel_id: str, issue_id: str, *, mode: str, wish: str = "") -> dict:
     """作者点了「解决」，返回 {job} 或 {change_id}。剧情的毛病重推那一步，正文的毛病改那一段；
     正文没照打算写的，默认照正文改剧情；记录引的原文没了的，去掉那处记录。"""
     with novels.session(service.root, novel_id) as s:

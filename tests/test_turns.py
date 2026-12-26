@@ -176,7 +176,7 @@ def test_cell_changed_again_is_kept_and_earlier_turns_do_not_override_it(tmp_pat
 def test_new_row_is_deleted_when_only_status_cells_changed(tmp_path, nid):
     with ai(nid):
         cid = card(tmp_path, nid, source="ai", pending="new")
-    change(tmp_path, nid, Card, cid, pending="", entered=True)
+    change(tmp_path, nid, Card, cid, pending="")
     assert turns.rewind(tmp_path, nid, ["t1"]) == []
     assert places(tmp_path, nid, Card) == []
 

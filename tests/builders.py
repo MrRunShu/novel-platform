@@ -35,11 +35,13 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     characters,
+    deduction,
     entries,
     ids,
     kinds,
     lines,
     novels,
+    proposals,
     route,
     seeds,
     setting_changes,
@@ -109,6 +111,22 @@ def planned_chapter(
         row.source, row.touched = "ai", []
         chapterstore.set_synced(s, chapter_id, end_state)
     return chapter_id
+
+
+def endpoint(root: Path, novel_id: str, card_id: str, text: str) -> None:
+    """作者给这张卡定的终点。"""
+    do(root, novel_id, deduction.set_aims, card_id, {"endpoint": text})
+
+
+def people_on(root: Path, novel_id: str, card_id: str, people: list[str]) -> None:
+    """这张卡上记着的出场人物。"""
+    with novels.session(root, novel_id) as s:
+        cardstore.card_row(s, card_id).people = people
+
+
+def waiting_in(root: Path, novel_id: str, chapter_id: str) -> list[dict]:
+    """这一章名下等作者点头的（形状见 proposals.pending_items）。"""
+    return do(root, novel_id, proposals.pending_items, [chapter_id])
 
 
 def steps(root: Path, novel_id: str, card_id: str, *events: str | dict) -> list[str]:

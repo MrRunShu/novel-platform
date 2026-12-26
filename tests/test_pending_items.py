@@ -1,4 +1,4 @@
-"""一章、一张卡名下等作者确认的明细（proposals.pending_items）：条数、清理和它用同一个口径；新线点头前能改。"""
+"""一章名下等作者确认的明细（proposals.pending_items）：条数、清理和它用同一个口径；新线点头前能改。"""
 
 import builders
 import pytest
@@ -6,9 +6,8 @@ from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
 from novel_platform.app import create_app
-from novel_platform.errors import NotFound
 from novel_platform.service import Service
-from novel_platform.storage import card_proposals, lines, novels, proposals, route
+from novel_platform.storage import lines, novels, proposals, route
 from novel_platform.storage import setting_fields as fields
 
 
@@ -34,21 +33,22 @@ def book(tmp_path, svc):
 
 
 def test_each_chapter_lists_its_own(tmp_path, book):
-    nid, card, first, second = book
-    told = [card_proposals.chapter_pending_items(tmp_path, nid, card, x) for x in (first, second)]
+    nid, _, first, second = book
+    told = [builders.waiting_in(tmp_path, nid, x) for x in (first, second)]
     assert [[(i["kind"], i["name"], i["tag"], i["text"]) for i in x] for x in told] == [
         [("setting", "罗兰 · 怀表", "资源", "持有")],
         [("line", "新线", "", "新线的作用")],
     ]
-    with pytest.raises(NotFound):
-        card_proposals.chapter_pending_items(tmp_path, nid, card, "nosuchchap00")
 
 
 def test_rewriting_a_chapter_drops_its_changes_but_the_line_stays_with_its_step(tmp_path, book):
-    nid, card, first, second = book
+    nid, _, first, second = book
     with novels.session(tmp_path, nid) as s:
         proposals.drop_proposals(s, [first, second])
-        assert [x["name"] for x in proposals.pending_items(s, [], card)] == ["新线"]
+    assert (
+        builders.waiting_in(tmp_path, nid, first),
+        [x["name"] for x in builders.waiting_in(tmp_path, nid, second)],
+    ) == ([], ["新线"])
 
 
 def test_deleting_the_card_takes_its_line_and_leaves_the_others(tmp_path, svc, book):
@@ -57,13 +57,10 @@ def test_deleting_the_card_takes_its_line_and_leaves_the_others(tmp_path, svc, b
     assert [x["name"] for x in lines.list_lines(tmp_path, nid)] == ["别卡的线"]
 
 
-def test_the_routes_agree_and_a_pending_line_can_be_edited_before_it_is_taken(tmp_path, svc, book):
-    nid, card, first, _ = book
+def test_a_pending_line_can_be_edited_before_it_is_taken(tmp_path, svc, book):
+    nid, card, _, second = book
     client, base = TestClient(create_app(svc)), f"/api/novels/{nid}"
-    got = client.get(f"{base}/cards/{card}/proposals").json()
-    assert (got["settings"], got["lines"], len(got["items"])) == (1, 1, 2)
-    assert len(client.get(f"{base}/cards/{card}/chapters/{first}/proposals").json()) == 1
-    [line] = client.get(f"{base}/cards/{card}").json()["pending_lines"]
+    [line] = builders.waiting_in(tmp_path, nid, second)
     assert client.put(f"{base}/lines/{line['id']}", json={"intro": "改后的作用"}).json()["change_id"]
     [waiting] = client.get(f"{base}/inbox", params={"card": card}).json()
     assert [(x["name"], x["text"]) for g in waiting["groups"] for x in g["items"]] == [
@@ -71,4 +68,4 @@ def test_the_routes_agree_and_a_pending_line_can_be_edited_before_it_is_taken(tm
         ("新线", "改后的作用"),
     ]
     assert client.post(f"{base}/pending/{line['id']}/accept").json()["change_id"]
-    assert client.get(f"{base}/cards/{card}").json()["pending_lines"] == []
+    assert builders.waiting_in(tmp_path, nid, second) == []

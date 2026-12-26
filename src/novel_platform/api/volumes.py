@@ -1,4 +1,4 @@
-"""卷的路由：建、看、改、删，问卷纲那三件事，升级和撤销升级。
+"""卷的路由：建、看、改、删，升级和撤销升级。
 
 premise、ending 是页面最上面的两格；整份十一格在 cells，每一格都能改。
 """
@@ -6,9 +6,9 @@ premise、ending 是页面最上面的两格；整份十一格在 cells，每一
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.common import TEXT_MAX, Body, Mode, NonBlank, Svc
 from novel_platform.planning import promote, volume_plan
 from novel_platform.storage import (
     changes,
@@ -27,49 +27,31 @@ from novel_platform.storage.timeline import Timeline
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _VOLUME = "/volumes/{volume_id}"
 _PROMOTE = "/cards/{card_id}/promote"
-_TEXT_MAX = 2000
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class VolumeIn(_Body):
-    premise: NonBlank = Field(max_length=_TEXT_MAX)
+class VolumeIn(Body):
+    premise: NonBlank = Field(max_length=TEXT_MAX)
     name: str = ""
     before_id: str | None = None  # 排在书下那一列的哪一项前面（卡或卷的 id）；不给排最后
-    mode: Literal["ask", "auto"] = "ask"  # auto：一件不问，全由 AI 写
+    mode: Mode = "ask"  # auto：一件不问，全由 AI 写
 
 
-class VolumeEditIn(_Body):
+class VolumeEditIn(Body):
     """没给的不动。"""
 
     name: str | None = None
     premise: str | None = None
     ending: str | None = None  # 可以清空
-    cells: dict[str, str] = {}  # 卷纲的任何一格，名字同 GET 里 cells 的；清空就当没人写过
+    cells: dict[str, str] = Field(default_factory=dict)  # 卷纲的任何一格，名字同 GET 里 cells 的；清空就当没人写过
 
 
-class AnswerIn(_Body):
-    ask_id: str
-    option: str = ""
-    text: str = Field("", max_length=_TEXT_MAX)
-    leave: Literal["", "this", "rest"] = ""  # 这一件你来 / 后面都你来
-
-
-class DemoteIn(_Body):
+class DemoteIn(Body):
     confirm: bool = False  # 作者看过会丢掉什么、确定要撤销
 
 
-class PromoteIn(_Body):
+class PromoteIn(Body):
     name: str = ""
     mode: Literal["ask", "auto", "plain"] = "ask"  # plain：先升级，卷纲以后再写
-
-
-class PromoteAnswerIn(_Body):
-    question_id: str
-    key: str
-    text: str = Field("", max_length=_TEXT_MAX)
 
 
 # ---- 看 ----
@@ -139,20 +121,6 @@ def delete_volume(novel_id: str, volume_id: str, svc: Svc):
     return {"ok": True}
 
 
-# ---- 卷纲那三件事 ----
-
-
-@router.post(_VOLUME + "/plan/answer")
-def answer(novel_id: str, volume_id: str, body: AnswerIn, svc: Svc):
-    given = body.model_dump(exclude={"ask_id"})
-    return volume_plan.answer(svc, novel_id, volume_id, body.ask_id, **given)
-
-
-@router.post(_VOLUME + "/plan/resume")
-def resume(novel_id: str, volume_id: str, svc: Svc):
-    return volume_plan.resume(svc, novel_id, volume_id)
-
-
 # ---- 升级、撤销升级 ----
 
 
@@ -165,11 +133,6 @@ def preview_promote(novel_id: str, card_id: str, svc: Svc):
 @router.post(_PROMOTE)
 def start_promote(novel_id: str, card_id: str, body: PromoteIn, svc: Svc):
     return {"job": promote.start(svc, novel_id, card_id, name=body.name, mode=body.mode)}
-
-
-@router.post(_PROMOTE + "/answer")
-def answer_promote(novel_id: str, card_id: str, body: PromoteAnswerIn, svc: Svc):
-    return {"job": promote.answer(svc, novel_id, card_id, body.question_id, body.key, body.text)}
 
 
 @router.post(_VOLUME + "/demote")

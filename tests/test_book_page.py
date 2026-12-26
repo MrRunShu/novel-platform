@@ -1,4 +1,4 @@
-"""从头读到尾的正文页和导出：写完的章都在、章号顺延、没写完的卡留一行、建议卡不占号、txt 内容。"""
+"""导出全书：写完的章都在、章号顺延、没写完的卡留一行、建议卡不占号、txt 内容。"""
 
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -30,7 +30,7 @@ def _card(env, title, *, chapters=3, **kwargs) -> str:
 
 
 def _items(env) -> list[dict]:
-    got = env.client.get(f"/api/novels/{env.nid}/book").json()
+    got = booktext.read_book(env.root, env.nid)
     return [x for group in got["groups"] for x in group["items"]]
 
 

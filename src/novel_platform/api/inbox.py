@@ -1,40 +1,37 @@
 """待处理和下一步的路由。规矩在 inbox.py 和 next_step.py，这里只管页面的叫法。
 
 下一步的 kind 对应的动作：answer 去看待处理、busy 等它做完、notes 照意见改（rework）、
-world 开书（POST opening；停过的用 opening/resume）、first_card 和 next_card 新建故事卡、
+world 接着开书（opening/resume；还没开始的，走待处理里选模板的那张卡）、first_card 和 next_card 新建故事卡、
 push 出 card 那张开推卡（回答走 inbox/{id}/act）、plan 分章（chapter-plan）、write 写下一章（chapters/write）。
 """
 
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
 from novel_platform import inbox, next_step
 from novel_platform.api import opening_asks
-from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.common import TEXT_MAX, Body, Mode, NonBlank, Svc
 from novel_platform.api.opening import read_blueprint
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
-_TEXT_MAX = 2000
 _PACES = {"light": "轻松", "tense": "紧张"}  # 页面的叫法；开推卡上写好的 pace 原样带回来也行
 
 
-class ActIn(BaseModel):
+class ActIn(Body):
     """作者的回答，左边和聊天里同一种。origin 起的几格只有开推卡用。"""
 
-    model_config = ConfigDict(extra="forbid")
-
     key: NonBlank
-    text: str = Field("", max_length=_TEXT_MAX)
-    reason: str = Field("", max_length=_TEXT_MAX)
+    text: str = Field("", max_length=TEXT_MAX)
+    reason: str = Field("", max_length=TEXT_MAX)
     picks: list[str] | None = None  # 批量里勾上的；不带就是全部
-    origin: str = Field("", max_length=_TEXT_MAX)
-    ending: str = Field("", max_length=_TEXT_MAX)
+    origin: str = Field("", max_length=TEXT_MAX)
+    ending: str = Field("", max_length=TEXT_MAX)
     until: Literal["end", "steps"] = "end"
     steps: int | None = Field(None, ge=1)
     pace: Literal[("", *_PACES, *_PACES.values())] = ""
-    mode: Literal["ask", "auto"] = "ask"
+    mode: Mode = "ask"
 
 
 @router.get("/inbox")

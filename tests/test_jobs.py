@@ -18,13 +18,13 @@ from langchain_core.messages import HumanMessage
 
 from novel_platform import stopping
 from novel_platform.app import close_streams_on_exit, create_app
-from novel_platform.errors import InvalidInput, LLMError
+from novel_platform.errors import InvalidInput, LLMError, NotFound
 from novel_platform.feed import Feed
 from novel_platform.jobs import Ask, Jobs
 from novel_platform.llm import client as llm
 from novel_platform.service import Service
 from novel_platform.stopping import Stopped
-from novel_platform.storage import activity, card_proposals, changes, chapterstore, mdsections, turns
+from novel_platform.storage import activity, changes, chapterstore, mdsections, turns
 from novel_platform.storage import jobs as store
 from novel_platform.writing import draft, write_chapter
 from novel_platform.writing.draft import UNFINISHED
@@ -423,7 +423,7 @@ def test_shutdown_stops_running_jobs_saves_what_was_written_and_marks_them_inter
     [final] = [j for j in store.list_jobs(tmp_path, nid) if j["id"] == job["id"]]
     assert final["state"] == "interrupted" and final["detail"]["chars"] > 0
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
-    assert chapter["partial"] and len(chapter["body"]) == final["detail"]["chars"]
+    assert chapter["status"] == "partial" and len(chapter["body"]) == final["detail"]["chars"]
     with pytest.raises(InvalidInput, match="软件正在退出"):
         builders.start_write(svc, nid, CARD)
 
@@ -442,7 +442,7 @@ def test_a_new_service_sees_the_unfinished_job_as_interrupted_and_writing_can_go
     done = builders.write(again, nid, CARD, mode="continue", chapter_id=saved["id"])  # 从中断处继续
     assert done.state == "done"
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, CARD)
-    assert not chapter["partial"] and chapter["body"] == saved["body"] + "接着写完。"
+    assert chapter["status"] != "partial" and chapter["body"] == saved["body"] + "接着写完。"
     assert [j["id"] for j in _jobs(again, nid)] == [done.job["id"]]  # 中断的那件换掉了
     model.release.set()
     svc.jobs.shutdown()
@@ -569,19 +569,19 @@ def test_stopping_a_rewrite_before_the_first_word_keeps_its_pending_proposals(tm
     builders.change(tmp_path, nid, who, "资源", "怀表", chapter, pending=True)
     monkeypatch.setattr(draft, "stream_text", lambda *a, **k: (_ for _ in ()).throw(Stopped))
     assert builders.write(svc, nid, CARD, mode="rewrite", chapter_id=chapter).state == "stopped"
-    assert len(card_proposals.chapter_pending_items(tmp_path, nid, CARD, chapter)) == 1
+    assert len(builders.waiting_in(tmp_path, nid, chapter)) == 1
 
 
-def test_resume_route_continues_a_half_written_chapter(tmp_path):
+def test_resuming_continues_a_half_written_chapter(tmp_path):
     svc, nid, model, job = _write_until_held(tmp_path, LONG, "接着写完。", UPDATE)
     builders.stop_card(svc, nid, CARD)
     assert svc.jobs.wait(job["id"], 10)
     half = chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]["body"]
-    client = TestClient(create_app(svc))
-    started = client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").json()["job"]
+    started = svc.resume_job(nid, job["id"])
     assert started["label"] == "续写第 1 章" and svc.jobs.wait(started["id"], 10)
     assert chapterstore.read_card_chapters(tmp_path, nid, CARD)[0]["body"] == half + "接着写完。"
-    assert client.post(f"/api/novels/{nid}/jobs/{job['id']}/resume").status_code == 404  # 已经接过了
+    with pytest.raises(NotFound):  # 已经接过了
+        svc.resume_job(nid, job["id"])
     model.release.set()
 
 
@@ -597,7 +597,7 @@ def test_a_chapter_that_failed_midway_leaves_a_partial_and_the_next_start_contin
     svc, nid = _book(tmp_path, model)
     failed = builders.write(svc, nid, CARD, rest=True)
     assert failed.state == "failed" and "网断了" in failed.error and failed.detail["wrote"] == 0
-    assert [c["partial"] for c in chapterstore.read_card_chapters(tmp_path, nid, CARD)] == [True]
+    assert [c["status"] for c in chapterstore.read_card_chapters(tmp_path, nid, CARD)] == ["partial"]
     model.__class__ = FakeChat  # 网好了
     done = builders.write(svc, nid, CARD, rest=True)  # 接着来：和开始是同一个动作
     assert done.state == "done" and done.detail["wrote"] == 2

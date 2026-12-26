@@ -393,7 +393,8 @@ def test_report_folds_when_new_work_starts_and_stays_folded(show):
     assert area.locator(".ch-rp").count() == 1
     g.page.evaluate("__cases.auto.job = { kind: 'write', n: 1, phase: 'writing' }")
     area.locator(".ch-rp").wait_for(state="detached")
-    assert area.locator(".ch-pg__text").inner_text() == "第 1 章 · 正在写正文"
+    # 刚出来的一行，浏览器排过以后才读得到字（content-visibility），所以等到字对上
+    area.locator(".ch-pg__text", has_text=re.compile("^第 1 章 · 正在写正文$")).wait_for()
     assert area.get_by_role("button", name="交给 AI").is_disabled()
     area.locator(".ch-stop").click()
     assert "stop-job" in g.log()
@@ -408,7 +409,7 @@ def test_message_during_a_push_is_marked_as_queued(show):
     _, area = show("pushing")
     area.locator(".ch-ta").fill("队友要有毛病")
     area.locator(".ch-ta").press("Enter")
-    assert area.locator(".ch-u-sub").inner_text() == "推完这一步就看"
+    area.locator(".ch-u-sub", has_text=re.compile("^推完这一步就看$")).wait_for()
     # 进度行一直在最后
     assert area.locator(".ch-row").last.locator(".ch-pg").count() == 1
 

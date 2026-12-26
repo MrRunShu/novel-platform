@@ -7,11 +7,11 @@
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict
+from pydantic import Field
 
 from novel_platform.api import opening_shapes as shapes
 from novel_platform.api import world_shapes
-from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.common import Body, NonBlank, Svc
 from novel_platform.asking.ledger import MODES
 from novel_platform.errors import InvalidInput
 from novel_platform.service import Service
@@ -25,82 +25,60 @@ _OPENING = _BOOK + "/opening"
 _SIDES = {"want": author_notes.WANT, "no": author_notes.NO}
 
 
-class _Body(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class TemplateIn(_Body):
+class TemplateIn(Body):
     id: str
 
 
-class SaveIn(_Body):
+class SaveIn(Body):
     name: NonBlank
     one: str = ""
-    groups: list[str] = []
+    groups: list[str] = Field(default_factory=list)
 
 
-class MixIn(_Body):
+class MixIn(Body):
     part: str  # 内置种类或 systems
     id: str
 
 
-class BlendIn(_Body):
+class BlendIn(Body):
     main: str
-    aids: list[str] = []
+    aids: list[str] = Field(default_factory=list)
     say: str = ""
 
 
-class SayIn(_Body):
+class SayIn(Body):
     text: str = ""  # 出错、停了要重试就不给
 
 
-class SourceIn(_Body):
+class SourceIn(Body):
     part: str
     source: str  # main、某份辅模板的 id 或 both
 
 
-class UndoIn(_Body):
+class UndoIn(Body):
     confirm: bool = False
 
 
-class ClashIn(_Body):
+class ClashIn(Body):
     key: str  # 空串是重选
 
 
-class RequirementIn(_Body):
+class RequirementIn(Body):
     side: Literal[tuple(_SIDES)]
     text: NonBlank
 
 
-class RewriteIn(_Body):
+class RewriteIn(Body):
     text: NonBlank
 
 
-class StartIn(_Body):
-    words: str = ""
-    mode: Literal[tuple(MODES)] = "ask"
-
-
-class SaidIn(_Body):
-    text: NonBlank
-    last_reply: str = ""
-
-
-class AnswerIn(_Body):
-    """key 是选项；own 是自己写，字在 text；skip 是这一格 AI 来，rest 是后面都 AI 来。和别的卡同一种回答。"""
-
-    id: str
-    key: NonBlank
-    text: str = ""
-
-
-class ReviseIn(_Body):
+class ReviseIn(Body):
     slot: str
     key: str = ""
     text: str = ""
 
 
-class ModeIn(_Body):
+class ModeIn(Body):
     mode: Literal[tuple(MODES)]
 
 
@@ -275,28 +253,6 @@ def remove_requirement(novel_id: str, note_id: str, svc: Svc):
 
 
 # ---- 开书 ----
-
-
-@router.get(_OPENING)
-def look(novel_id: str, svc: Svc):
-    return shapes.opening(svc.opening.look(novel_id))
-
-
-@router.post(_OPENING)
-def start(novel_id: str, body: StartIn, svc: Svc):
-    return shapes.opening(svc.opening.start(novel_id, body.words, mode=body.mode))
-
-
-@router.post(_OPENING + "/said")
-def said(novel_id: str, body: SaidIn, svc: Svc):
-    """问着问题时作者在页面上打了一句话。聊天里说的由聊天自己转过来，不走这里。"""
-    return shapes.opening(svc.opening.said(novel_id, body.text, last_reply=body.last_reply))
-
-
-@router.post(_OPENING + "/answer")
-def answer(novel_id: str, body: AnswerIn, svc: Svc):
-    reply = {"own": {"text": body.text}, "skip": {"leave": "this"}, "rest": {"leave": "rest"}}
-    return shapes.opening(svc.opening.answer(novel_id, body.id, **reply.get(body.key, {"option": body.key})))
 
 
 @router.post(_OPENING + "/revise")

@@ -148,8 +148,8 @@ def record(
 # ---- 页面操作 ----
 
 _NOVEL_PATH = re.compile(r"/api/novels/([^/]+)(?:/.*)?")
-# 页面自己发的、不是作者的操作：进书记一次、打开卡片记看过的章
-_AUTOMATIC = re.compile(r"/api/novels/[^/]+/(?:opened|cards/[^/]+/seen)")
+# 页面自己发的、不是作者的操作：进书记一次
+_AUTOMATIC = re.compile(r"/api/novels/[^/]+/opened")
 _ACTION_TEXT_MAX = 20000
 # 分叉、退回的请求不记进会话文件：分叉时原会话文件一个字节都不变
 _NOT_IN_SESSION = re.compile(r"/api/novels/[^/]+/chat/[^/]+/(?:rewind|fork)")
@@ -159,10 +159,9 @@ _CARD = _NOVEL + "/cards/{card_id}"
 # AI 动手的页面请求（都是 POST），全部只列在这里：这些请求里的写入能随聊天退回，跑着的时候这本书不让退回。
 # 聊天的发话、回答、按钮不在内：回复在后台线程里跑，由 chat/agent.py 自己登记。
 AI_ROUTES = (
-    *(_CARD + "/" + x for x in ("chapter-plan", "chapter-plan/accept", "rework", "accept", "reject")),
+    *(_CARD + "/" + x for x in ("chapter-plan", "rework")),
     _CARD + "/chapters/write",
     _CARD + "/chapters/{chapter_id}/update/retry",
-    _NOVEL + "/jobs/{job_id}/resume",
     _NOVEL + "/pending/{obj_id}/accept",
     _NOVEL + "/pending/{obj_id}/reject",
     _NOVEL + "/world/decide",

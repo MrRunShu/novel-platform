@@ -714,17 +714,19 @@ def test_the_start_of_what_is_sent_stays_the_same_step_after_step(tale):
 
 
 def test_the_whole_way_through_the_web_interface(tale):
-    """接口一整条：开推、现状、路线图、回答、撤销。"""
+    """接口一整条：开推、现状、路线图、回答、撤销。开推和回答都走待处理。"""
     t = tale(STOPS)
     web = TestClient(create_app(t.svc), raise_server_exceptions=False)
     base = f"/api/novels/{t.nid}"
     push = f"{base}/cards/{t.card}/push"
-    assert web.post(push, json={"mode": "ask"}).status_code == 400
-    job = web.post(push, json={"mode": "ask", **AIMS}).json()["job"]
-    assert web.post(push, json={"mode": "ask", **AIMS}).status_code == 409
+    start = f"{base}/inbox/push:{t.card}/act"
+    assert web.post(start, json={"key": "yes"}).status_code == 400  # 起点、终点、节奏还没有
+    aims = {"key": "yes", "origin": AIMS["opening"], "ending": AIMS["endpoint"], "pace": AIMS["pace"]}
+    job = web.post(start, json=aims).json()["job"]
+    assert web.post(start, json=aims).status_code == 409
     for _ in range(4):
         question = t.wait(job)["detail"]["question"]
-        reply = web.post(f"{push}/answer", json={"question_id": question["id"], "key": question["options"][0]["key"]})
+        reply = web.post(f"{base}/inbox/ask:{question['id']}/act", json={"key": question["options"][0]["key"]})
         assert reply.status_code == 200
     t.wait(job)
     look = web.get(push).json()

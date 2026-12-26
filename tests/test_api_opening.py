@@ -5,6 +5,7 @@ import fake_app
 import pytest
 from fastapi.testclient import TestClient
 
+from novel_platform.api import opening_shapes as shapes
 from novel_platform.storage import changes, kinds
 from novel_platform.world import library
 
@@ -26,9 +27,12 @@ class Page:
         url = path if path.startswith("/api") else f"/api/novels/{self.nid}/{path}"
         got = self.http.request(method, url, **({"json": body} if method != "GET" else {}))
         assert got.status_code == expect, (method, url, got.text)
+        self.settle()
+        return got.json()
+
+    def settle(self):
         for job in self.svc.jobs.snapshot(self.nid)["jobs"]:
             assert self.svc.jobs.wait(job["id"], 20)
-        return got.json()
 
     def post(self, path, **body):
         return self.call("POST", path, **body)
@@ -39,11 +43,23 @@ class Page:
 
     @property
     def opening(self):
-        return self.call("GET", "opening")
+        return shapes.opening(self.svc.opening.look(self.nid))
+
+    def say(self, text):
+        """他在聊天里说一句：聊天拿到这句话，先交给开书。"""
+        opening = self.svc.opening
+        if opening.look(self.nid)["fresh"]:
+            opening.start(self.nid, text)
+        else:
+            opening.said(self.nid, text)
+        self.settle()
+
+    def answer(self, key, **more):
+        [asked] = [x for x in self.call("GET", "inbox") if x["id"].startswith("open:")]
+        return self.post(f"inbox/{asked['id']}/act", key=key, **more)
 
     def pick_first(self):
-        card = self.opening["card"]
-        return self.post("opening/answer", id=card["id"], key=card["options"][0]["key"])
+        return self.answer(self.opening["card"]["options"][0]["key"])
 
 
 @pytest.fixture
@@ -75,7 +91,7 @@ def test_a_preview_looks_like_a_world_and_writes_nothing(page):
 
 def test_a_new_book_from_first_words_to_a_title(page):
     assert (page.opening["started"], page.opening["state"]) == (False, "")
-    page.post("opening", words="我想写日式西幻")
+    page.say("我想写日式西幻")
     asked = []
     while (now := page.opening)["state"] == "asking":
         assert now["card"]["type"] == "question" and now["card"]["options"], now
@@ -95,20 +111,20 @@ def test_a_new_book_from_first_words_to_a_title(page):
 
 
 def test_saying_things_stopping_and_undoing(page):
-    page.post("opening")
+    page.say("")
     assert page.opening["step"] == "base"
-    assert page.post("opening/said", text="都不要")["state"]
+    page.say("都不要")
     assert page.opening["card"], "大类重新摆出来"
-    page.post("opening/said", text="末日车队")
+    page.say("末日车队")
     assert page.opening["step"] == "branch"
     assert page.post("opening/stop")["state"] == "paused"
     page.post("opening/resume")
-    page.post("opening/answer", id=page.opening["card"]["id"], key="skip")
+    page.answer("skip")
     laid = next(x for x in changes.read_changes(page.svc.root, page.nid) if x["summary"] == "搭好了世界的底子")
     assert page.post(f"changes/{laid['change_id']}/undo", confirm=True)["done"]
     assert page.world["entries"] == []
     page.post("opening/resume")
-    page.post("opening/answer", id=page.opening["card"]["id"], key="own", text="领主流")
+    page.answer("own", text="领主流")
     page.call("PUT", "opening/mode", mode="auto")
     assert page.opening["state"] == "done"
 

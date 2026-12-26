@@ -17,7 +17,6 @@ from novel_platform.storage import (
     db,
     novels,
     shelf,
-    state,
     upgrades,
     volumestore,
 )
@@ -26,7 +25,6 @@ from novel_platform.storage.models import (
     Book,
     Card,
     Chapter,
-    SeenChapter,
     Volume,
 )
 
@@ -78,7 +76,6 @@ def test_tables_and_schema_version(tmp_path, nid):
             "characters",
             "setting_changes",
             "author_marks",
-            "seen_chapters",
         } <= tables
         assert s.scalar(text("SELECT version FROM schema_info")) == db.BASE_VERSION + len(upgrades.STEPS)
         assert s.scalar(text("SELECT count(*) FROM schema_info")) == 1
@@ -215,7 +212,7 @@ def test_delete_novel_releases_the_database_file(tmp_path):
     assert str(tmp_path / novel_id / "book.db") not in db._engines
 
 
-# ---- 删除：库里的行、作者标记、看过记录在同一个事务里 ----
+# ---- 删除：库里的行、作者标记在同一个事务里 ----
 
 
 def _boom(*args, **kwargs):
@@ -223,15 +220,13 @@ def _boom(*args, **kwargs):
 
 
 def _seed_card_with_traces(tmp_path, nid):
-    """一张带两章的卡，卡和两章都有作者标记，两章都看过；另一张卡 def 也有标记和看过记录。"""
+    """一张带两章的卡，卡和两章都有作者标记；另一张卡 def 也有。"""
     shelf.add_card(tmp_path, nid, fake_id("abc"), "甲")
     shelf.add_card(tmp_path, nid, fake_id("def"), "乙")
     mine = [builders.add_card_chapter(tmp_path, nid, fake_id("abc"), t, "正文")["id"] for t in "一二"]
     other = builders.add_card_chapter(tmp_path, nid, fake_id("def"), "三", "正文")["id"]
     for ref in (f"card:{fake_id('abc')}", f"card:{fake_id('def')}", *(f"chapter:{i}" for i in (*mine, other))):
         authors.mark(tmp_path, nid, ref, "一段", "ai")
-    state.set_seen(tmp_path, nid, fake_id("abc"), mine)
-    state.set_seen(tmp_path, nid, fake_id("def"), [other])
     return mine, other
 
 
@@ -241,20 +236,18 @@ def _traces(tmp_path, nid):
             set(s.scalars(select(Card.id))),
             set(s.scalars(select(Chapter.id))),
             set(s.scalars(select(AuthorMarks.ref))),
-            set(s.execute(select(SeenChapter.card_id, SeenChapter.chapter_id)).all()),
         )
 
 
-def test_delete_card_clears_rows_marks_and_seen_in_one_go(tmp_path, nid):
+def test_delete_card_clears_rows_and_marks_in_one_go(tmp_path, nid):
     mine, other = _seed_card_with_traces(tmp_path, nid)
     assert shelf.delete_card(tmp_path, nid, fake_id("abc")) == mine
-    cards, chapters, marks, seen = _traces(tmp_path, nid)
+    cards, chapters, marks = _traces(tmp_path, nid)
     assert (cards, chapters) == ({fake_id("def")}, {other})
     assert marks == {f"card:{fake_id('def')}", f"chapter:{other}"}
-    assert seen == {(fake_id("def"), other)}
 
 
-def test_delete_card_rolls_back_marks_and_seen_with_everything_else(tmp_path, nid, monkeypatch):
+def test_delete_card_rolls_back_marks_with_everything_else(tmp_path, nid, monkeypatch):
     mine, other = _seed_card_with_traces(tmp_path, nid)
     before = _traces(tmp_path, nid)
     monkeypatch.setattr(chapterstore, "renumber", _boom)  # 提交之前的最后一步
@@ -264,32 +257,21 @@ def test_delete_card_rolls_back_marks_and_seen_with_everything_else(tmp_path, ni
     assert all((tmp_path / nid / "chapters" / f"{i}.md").is_file() for i in mine)
 
 
-def test_delete_chapter_clears_its_marks_and_seen_only(tmp_path, nid):
+def test_delete_chapter_clears_its_marks_only(tmp_path, nid):
     mine, other = _seed_card_with_traces(tmp_path, nid)
     chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), mine[0])
-    cards, chapters, marks, seen = _traces(tmp_path, nid)
+    cards, chapters, marks = _traces(tmp_path, nid)
     assert chapters == {mine[1], other}
     assert f"chapter:{mine[0]}" not in marks and f"card:{fake_id('abc')}" in marks and f"chapter:{mine[1]}" in marks
-    assert seen == {(fake_id("abc"), mine[1]), (fake_id("def"), other)}
 
 
-def test_delete_chapter_rolls_back_marks_and_seen_too(tmp_path, nid, monkeypatch):
+def test_delete_chapter_rolls_back_marks_too(tmp_path, nid, monkeypatch):
     mine, _ = _seed_card_with_traces(tmp_path, nid)
     before = _traces(tmp_path, nid)
     monkeypatch.setattr(chapterstore, "renumber", _boom)
     with pytest.raises(RuntimeError):
         chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), mine[0])
     assert _traces(tmp_path, nid) == before
-
-
-def test_seen_rows_follow_cards_and_chapters_through_foreign_key_cascade(tmp_path, nid):
-    mine, _ = _seed_card_with_traces(tmp_path, nid)
-    with db.session(tmp_path, nid) as s:
-        s.execute(text("DELETE FROM chapters WHERE id = :i"), {"i": mine[0]})
-        assert s.scalar(text("SELECT count(*) FROM seen_chapters WHERE chapter_id = :i"), {"i": mine[0]}) == 0
-        s.execute(text("DELETE FROM cards WHERE id = :c"), {"c": fake_id("abc")})
-        assert s.scalar(text("SELECT count(*) FROM seen_chapters WHERE card_id = :c"), {"c": fake_id("abc")}) == 0
-        assert s.scalar(text("SELECT count(*) FROM seen_chapters")) == 1  # 另一张卡的不受影响
 
 
 def test_models_have_the_documented_columns():
@@ -311,8 +293,6 @@ def test_models_have_the_documented_columns():
         "updated_at",
         "endpoint",
         "pending",
-        "entered",
-        "idea",
         "people",
         "settings",
         "touched",
@@ -337,7 +317,6 @@ def test_models_have_the_documented_columns():
         "world_clashes",
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
-    assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]
     assert [c.name for c in Chapter.__table__.columns] == [
         "id",
         "card_id",
