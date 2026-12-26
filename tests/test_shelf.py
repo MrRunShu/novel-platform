@@ -13,6 +13,7 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    seeds,
     setting_fields,
     shelf,
     turns,
@@ -256,14 +257,13 @@ def test_delete_volume_removes_its_cards_chapters_and_files_but_keeps_people_lin
     keep = builders.card(tmp_path, nid)
     kept_chapter = builders.chapter(tmp_path, nid, keep)
     volume = builders.volume(tmp_path, nid, "要删的卷")
-    volumestore.write_outline(tmp_path, nid, volume, "## 核心\n卷纲")
+    builders.do(tmp_path, nid, volumes.write_cells, volume, {"ending": "他回到老家"}, "user")
     gone_cards = [builders.card(tmp_path, nid, volume), builders.card(tmp_path, nid, volume)]
     gone_chapters = [builders.chapter(tmp_path, nid, gone_cards[0]), builders.chapter(tmp_path, nid, gone_cards[1])]
     after = builders.card(tmp_path, nid)
     who = builders.person(tmp_path, nid, "林默")
     line = builders.line(tmp_path, nid, "求生")
-    record = lines.add_record(tmp_path, nid, line, "他推开门", chapter_id=gone_chapters[0])
-    seed = builders.seed(tmp_path, nid)
+    seed = builders.do(tmp_path, nid, seeds.add, "他推开门", gone_chapters[0], line)
     law = builders.entry(tmp_path, nid, kinds.LAW, "灵气", intro="稀薄")
 
     assert sorted(shelf.delete_volume(tmp_path, nid, volume)) == sorted(gone_chapters)
@@ -277,9 +277,8 @@ def test_delete_volume_removes_its_cards_chapters_and_files_but_keeps_people_lin
     assert (tmp_path / nid / "chapters" / f"{kept_chapter}.md").is_file()
     with novels.session(tmp_path, nid) as s:
         assert setting_fields.names(s, {f"person:{who}", law}) == {f"person:{who}": "林默", law: "灵气"}
-    [kept_record] = lines.read_line(tmp_path, nid, line)["records"]
-    assert kept_record["id"] == record["id"] and kept_record["chapter_gone"]
-    assert [x["id"] for x in builders.all_seeds(tmp_path, nid)] == [seed]
+    assert [x["id"] for x in lines.list_lines(tmp_path, nid)] == [line]
+    assert [(x["id"], x["gone"]) for x in builders.seed_places(tmp_path, nid)] == [(seed, True)]
 
 
 def test_promote_demote_and_delete_volume_each_leave_the_column_numbered_1_to_n(tmp_path):

@@ -299,12 +299,7 @@ def test_models_have_the_documented_columns():
         "id",
         "position",
         "name",
-        "outline",
         "created",
-        "idea",
-        "tone",
-        "line_ids",
-        "touched",
         "shape",
         "origin_card_id",
     ]
@@ -322,7 +317,6 @@ def test_models_have_the_documented_columns():
         "ai_touched",
         "idea",
         "people",
-        "attached_lines",
         "touched",
         "opening",
         "pace",
@@ -360,16 +354,16 @@ def test_models_have_the_documented_columns():
         "touched",
         "out_of_date",
         "summary",
-        "check",
         "update_error",
         "bundle",
+        "work",
         "ai_touched",
     ]
 
 
 # ---- 线、设定的表 ----
 
-_NEW_TABLES = {"lines", "line_records", "line_entries", "person_items", "entry_rules"}
+_NEW_TABLES = {"lines", "step_lines", "volume_cells", "person_items", "entry_rules"}
 
 
 def test_new_book_db_has_every_new_table_and_ids_treat_them_as_taken(tmp_path, nid):
@@ -377,11 +371,3 @@ def test_new_book_db_has_every_new_table_and_ids_treat_them_as_taken(tmp_path, n
         assert _NEW_TABLES <= _table_names(s)
         s.add(Line(id="line0000000a", name="线", serial=1))
         assert not ids.is_free(s, "line0000000a")
-
-
-def test_ledger_tables_are_registered_for_ids_and_have_the_expected_columns(tmp_path, nid):
-    from novel_platform.storage.models import Fact, Knowing
-
-    assert Fact in ids._MODELS and Knowing in ids._MODELS
-    assert [c.name for c in Fact.__table__.columns] == ["id", "text", "created"]
-    assert [c.name for c in Knowing.__table__.columns] == ["id", "fact_id", "who", "chapter_id", "done"]

@@ -424,7 +424,8 @@ def test_each_piece_can_be_undone_and_rewinding_takes_the_steps_back(tmp_path):
     _to_twist(run)
     before = run.view()
     question = run.now["question"]["question"]
-    run.do("answer", question["ask_id"], option="small:雷", turn=("s1", "t1"))
+    with turns.during("s1", "t1"):
+        run.do("answer", question["ask_id"], option="small:雷")
     assert [x["summary"] for x in changes.read_changes(tmp_path, run.nid)] == [
         "把不一样的地方改进了设定",
         "先定了一份写法",

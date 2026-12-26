@@ -67,6 +67,22 @@ def read(s: Session, volume_id: str) -> dict:
     }
 
 
+def cells_text(volume: dict, keys=tuple(CELLS)) -> str:
+    """写了的几格，写明是谁写的。volume 是 read 的结果。"""
+    who = {USER: "作者写的", AI: "AI 写的"}
+    rows = ((CELLS[k].title, volume["cells"][k]) for k in keys)
+    return "\n".join(f"- {title}（{who[x['by']]}）：{x['text']}" for title, x in rows if x["text"])
+
+
+def text(s: Session, volume_id: str) -> str:
+    """整份卷纲。"""
+    found = read(s, volume_id)
+    debts = [
+        f"- 读者盼着的事（{'这一卷兑现' if x['plan'] == PAY else '留给以后'}）：{x['text']}" for x in found["debts"]
+    ]
+    return "\n".join(filter(None, [cells_text(found), *debts]))
+
+
 def _text(rows: dict[str, VolumeCell], key: str) -> str:
     return rows[key].text if key in rows else ""
 

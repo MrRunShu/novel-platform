@@ -20,7 +20,6 @@ from novel_platform.llm import trace
 
 # 一次回复最多调这么多次模型，防它调工具停不下来
 MAX_MODEL_CALLS = 3335
-_THINK_EVENTS = ("thought", "think_failed")  # 想过不算回复过
 
 
 def _event(name: str, **data) -> dict:
@@ -55,7 +54,6 @@ def run(
     record: Callable[[BaseMessage], None],
     reply: RunningReply,
     config: RunnableConfig,
-    max_calls: int | None = None,
 ) -> Generator[dict, None, tuple[dict | None, bool]]:
     """发出事件 token、working、context_summarized 和工具产生的事件。
     window(全部消息) 返回 (交给模型的消息, 这次是否刚做了压缩)。
@@ -66,11 +64,10 @@ def run(
     for tool in tools:
         tool.handle_validation_error = _invalid_arguments
     produced = False
-    max_calls = max_calls or MAX_MODEL_CALLS
     # 绑了什么工具只有这里知道；只随模型调用的配置走，工具里面的调用拿不到
     defined = list(map(convert_to_openai_tool, tools))
     called = {**config, "metadata": {**config.get("metadata", {}), trace.TOOLS_KEY: defined}}
-    for _ in range(max_calls):
+    for _ in range(MAX_MODEL_CALLS):
         reply.before_model()
         messages, summarized = window(history())
         if summarized:
@@ -106,12 +103,12 @@ def run(
             events = result.artifact or []
             asked = next((e["data"] for e in events if e["event"] == "card"), None)
             if asked is not None:  # 这个调用先不记结果：作者答了才有
-                card = card or {**asked, "interrupt_id": line_id}
+                card = card or {**asked, "id": line_id}
                 continue
             record(result)
             for event in events:
-                produced = produced or event["event"] not in _THINK_EVENTS
+                produced = True
                 yield event
         if card is not None:
             return card, produced
-    raise LLMError(f"这次回复调用模型的次数到了上限（{max_calls}），已停下")
+    raise LLMError(f"这次回复调用模型的次数到了上限（{MAX_MODEL_CALLS}），已停下")

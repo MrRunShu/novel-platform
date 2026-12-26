@@ -5,7 +5,6 @@ import time
 
 import builders
 import fake_app
-import pytest
 from fastapi.testclient import TestClient
 
 from novel_platform.storage import (
@@ -13,14 +12,10 @@ from novel_platform.storage import (
     chapterstore,
     chat_sessions,
     lines,
-    mdsections,
     novels,
     tiers,
-    volumestore,
 )
-from novel_platform.writing.chapter_check import HARD_LIMIT, han_count
-
-pytestmark = pytest.mark.thinking  # 假页面服务要和真实页面一样：世界观页先想后答
+from novel_platform.writing.check import HARD_LIMIT, han_count
 
 
 def test_seed_makes_an_untitled_book_with_a_planned_two_chapter_card(tmp_path):
@@ -38,12 +33,56 @@ def test_the_app_serves_the_seeded_book(tmp_path):
     assert client.get(f"/api/novels/{made['novel_id']}").json()["tags"][0] == "悬疑"
 
 
-def test_chapter_replies_are_over_the_limit_and_the_compressed_ones_are_not_always_under_it():
-    long_first = fake_app.reply_for("plan_chapter_draft", f"{fake_app.TASKS[0]}")
-    long_second = fake_app.reply_for("plan_chapter_draft", f"{fake_app.TASKS[1]}")
-    assert han_count(long_first) > HARD_LIMIT and han_count(long_second) > HARD_LIMIT
-    assert han_count(fake_app.reply_for("chapter_compress", long_first)) <= HARD_LIMIT
-    assert han_count(fake_app.reply_for("chapter_compress", long_second)) > HARD_LIMIT
+def _finish(client, url: str, answer) -> dict:
+    """等一件后台活结束，返回它最后的样子。"""
+    assert answer.status_code == 200, answer.text
+    job = answer.json()["job"]
+    for _ in range(600):
+        [row] = [x for x in client.get(f"{url}/jobs").json()["jobs"] if x["id"] == job["id"]]
+        if row["state"] != "running":
+            assert row["state"] == "done", row
+            return row
+        time.sleep(0.05)
+    raise AssertionError("一直没结束")
+
+
+def test_the_whole_writing_chain_runs_on_the_fake_model(tmp_path):
+    """建卡、推几步、分章、写完整张卡（自己改、更新、连读）、交意见改一段、撤销，没有一个请求出错。"""
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    book = f"/api/novels/{made['novel_id']}"
+    card = f"{book}/cards/{made['route_card']}"
+    _finish(client, book, client.post(f"{card}/chapter-plan", json={}))
+    row = _finish(client, book, client.post(f"{card}/chapters/write", json={"rest": True}))
+    chapters = client.get(f"{card}/chapters").json()
+    assert row["detail"]["wrote"] == len(chapters) == 2 and all(c["status"] == "done" for c in chapters)
+    work = client.get(f"{card}/chapters/{chapters[0]['id']}/work").json()
+    assert work["thought"] and [x["scope"] for x in work["rounds"]] == ["chapter"]
+    assert [x["wrong"] for x in work["rounds"][0]["problems"]] == [True, False] and work["rounds"][0]["skills"]
+    scopes = {x["scope"] for c in chapters for x in client.get(f"{card}/chapters/{c['id']}/work").json()["rounds"]}
+    assert scopes == {"chapter"}  # 每章都改过，连读没再挑出毛病
+    assert all(c["summary"] and not c["update_error"] for c in chapters)
+
+    before = chapters[1]["body"].split("\n\n")[2]
+    note = {"chapter_id": chapters[1]["id"], "index": 2, "before": before, "text": "再短一点"}
+    done = _finish(client, book, client.post(f"{card}/rework", json={"notes": [note]}))
+    [edit] = done["detail"]["result"]["edits"]
+    said = {**{k: edit[k] for k in ("chapter_id", "index", "before")}, "value": edit["after"]}
+    saved = client.put(f"{card}/paragraphs", json={"edits": [said]})
+    assert saved.status_code == 200
+    assert client.get(f"{card}/chapters").json()[1]["body"].split("\n\n")[2] == fake_app.FIXED + before
+    assert client.post(f"{book}/changes/{saved.json()['change_id']}/undo", json={}).json()["done"]
+    assert client.get(f"{card}/chapters").json()[1]["body"] == chapters[1]["body"]
+
+
+def test_an_overlong_chapter_is_cut_and_one_of_the_two_stays_over_the_limit(tmp_path):
+    app, made = fake_app.build(tmp_path)
+    client = TestClient(app)
+    book = f"/api/novels/{made['novel_id']}"
+    card = f"{book}/cards/{made['card_id']}"
+    _finish(client, book, client.post(f"{card}/chapters/write", json={"rest": True}))
+    lengths = [han_count(c["body"]) for c in client.get(f"{card}/chapters").json()]
+    assert lengths[0] <= HARD_LIMIT < lengths[1]
 
 
 def test_role_of_recognises_the_system_prompts():
@@ -142,6 +181,7 @@ class Walk:
         self.app, self.made = fake_app.build(tmp_path)
         self.client, self.svc = TestClient(self.app), self.app.state.service
         self.nid = self.made["novel_id"]
+        self.svc.jobs.on_done = self.svc.chat.report  # 完全不问的，推完不接着分章
 
     def __call__(self, method: str, path: str, body=None):
         r = self.client.request(method, f"/api/novels/{self.nid}{path}", json=body)
@@ -235,27 +275,20 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     assert next(x for x in go("GET", "/world")["people"] if x["id"] == go.made["hero"])["tier"] == "lead"
 
 
-# ---- 聊整卷的脚本（第 7 轮 ㉓）----
+# ---- 聊天的脚本 ----
 
 
-def test_the_volume_script_drafts_and_saves_an_outline_then_points_to_the_new_card_page(tmp_path):
+def test_the_chat_script_fills_in_the_volume_plan(tmp_path):
     app, made = fake_app.build(tmp_path)
-    svc = app.state.service
-    client = TestClient(app)
+    client, svc = TestClient(app), app.state.service
     nid, volume = made["novel_id"], made["volume2"]
     scope = f"volume:{volume}"
     new = client.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": scope}).json()
     chat_sessions.set_title(tmp_path, nid, new["id"], "测试")
-
-    def say(text):
-        body = {"page_scope": scope, "text": text}
-        sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json=body)
-        return [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
-
-    names = say("就这么写")
-    assert "draft" in names and "changed" not in names
-    names = say("写进去")
-    assert {"changed", "card"} <= set(names) and "error" not in names
-    assert mdsections.section_text(volumestore.read_outline(tmp_path, nid, volume), "这一卷讲什么")
-    card = svc.chat.history(nid, new["id"])["pending"]
-    assert card["primary"]["target"] == f"#/n/{nid}/card/new?volume={volume}"
+    sent = client.post(f"/api/novels/{nid}/chat/{new['id']}", json={"page_scope": scope, "text": "补齐卷纲"})
+    names = [b.split("\n", 1)[0].removeprefix("event: ") for b in sent.text.split("\n\n") if b]
+    assert "started" in names and "error" not in names
+    builders.finish_jobs(svc, nid)
+    assert client.get(f"/api/novels/{nid}/volumes/{volume}").json()["ending"]["by"] == "ai"
+    told = [x for x in svc.chat.history(nid, new["id"])["messages"] if x.get("event") == "report"]
+    assert told[-1]["data"]["title"] == "卷纲写好了"

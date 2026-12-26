@@ -15,17 +15,15 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import checks, ids, line_records, novels, proposals, seeds
+from novel_platform.storage import checks, ids, novels, proposals
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
-from novel_platform.storage.line_records import KEEP, add_record, node_note, set_entries  # noqa: F401 写后更新从这里取
 from novel_platform.storage.models import (
     Card,
     Chapter,
     Character,
     Issue,
     Line,
-    LineRecord,
     Seed,
     Step,
     StepChapter,
@@ -41,7 +39,6 @@ RELATIONS = {"hit": "撞上", "join": "加入", "spawn": "引出"}
 NAME_MAX = 60
 _COLOR_MAX = 20
 ABSENT_NOTICE = 5  # 一条线隔了这么多章没出现就提醒
-_FOR_UPDATE = ("is_main", "is_long", "is_reference", "main_impact", "planned_clash", "people_note")  # 只有写后更新在用
 _HOMES = {"card": Card, "volume": Volume}  # 候选能用在哪里
 
 
@@ -110,7 +107,7 @@ def _summary(line: Line, mine: list[Point], written: list[tuple]) -> dict:
 
 def line_dict(row: Line) -> dict:
     cells = ("id", "name", "role", "serial", "color", "state", "end_step_id", "used_in", "created")
-    return {k: getattr(row, k) for k in (*cells, *_FOR_UPDATE)}
+    return {k: getattr(row, k) for k in cells}
 
 
 def list_lines(root: Path, novel_id: str) -> list[dict]:
@@ -123,7 +120,7 @@ def list_lines(root: Path, novel_id: str) -> list[dict]:
 
 
 def read_line(root: Path, novel_id: str, line_id: str) -> dict:
-    """一条线：list_lines 的一项，加 steps 它的点 [{n, event, choice, result, chapters}]；records 只给写后更新。"""
+    """一条线：list_lines 的一项，加 steps 它的点 [{n, event, choice, result, chapters}]。"""
     with novels.session(root, novel_id) as s:
         row, order = line_row(s, line_id), Timeline(s)
         mine = points(s, order)[line_id]
@@ -131,8 +128,7 @@ def read_line(root: Path, novel_id: str, line_id: str) -> dict:
             {**{k: getattr(x.step, k) for k in ("event", "choice", "result")}, "n": x.n, "chapters": x.chapters}
             for x in mine
         ]
-        records = line_records.of_line(s, order, line_id)
-        return {**line_dict(row), **_summary(row, mine, order.written), "steps": steps, "records": records}
+        return {**line_dict(row), **_summary(row, mine, order.written), "steps": steps}
 
 
 def by_person(s: Session) -> dict[str, list[dict]]:
@@ -180,13 +176,13 @@ def _check_name(s: Session, name, *, own_id: str | None = None) -> str:
 
 
 def new_line(
-    s: Session, novel_id: str, name: str, role: str = "", *, state: str = "", color: str = "", **for_update
+    s: Session, novel_id: str, name: str, role: str = "", *, state: str = "", color: str = "", used_in: str = ""
 ) -> Line:
-    """加一条线。role 是它最终要到哪里。颜色序号取书上的计数器再加一，删线不回退，所以颜色不会换人。"""
+    """加一条线。role 是它最终要到哪里，used_in 是说好写进哪一卷、哪张卡（引用），还没有步的时候看它。颜色序号取书上的计数器再加一，删线不回退，所以颜色不会换人。"""
     if state not in ("", PENDING, CANDIDATE):
         raise InvalidInput(f"线的状态只能是空、{PENDING} 或 {CANDIDATE}")
     book = novels.get_book(s, novel_id)
-    row = Line(id=ids.new_id(s), name=_check_name(s, name), state=state, created=stamp(), **for_update)
+    row = Line(id=ids.new_id(s), name=_check_name(s, name), state=state, used_in=used_in, created=stamp())
     book.line_serial += 1
     row.serial = book.line_serial
     s.add(row)
@@ -216,7 +212,8 @@ def edit(
 
 def remove(s: Session, line_id: str) -> None:
     """删线。它的步、伏笔留着，只是不再归它。"""
-    proposals.remove_line(s, line_row(s, line_id))
+    s.delete(line_row(s, line_id))
+    s.flush()
 
 
 def merge(s: Session, from_id: str, into_id: str) -> None:
@@ -236,9 +233,8 @@ def merge(s: Session, from_id: str, into_id: str) -> None:
         s.delete(row)
     own = select(Step.id).where(Step.line_id == into_id)
     s.execute(delete(StepLine).where(StepLine.line_id == into_id, StepLine.step_id.in_(own)))
-    line_records.move(s, from_id, into_id)
-    proposals.remap_refs(s, from_id, into_id)
-    proposals.remove_line(s, source)
+    s.delete(source)
+    s.flush()
 
 
 # ---- 步归哪条线、碰上哪条线 ----
@@ -292,45 +288,22 @@ def use(s: Session, line_id: str, where: str) -> None:
     s.flush()
 
 
-def _waiting(s: Session, obj_id: str) -> Line | LineRecord:
-    ids.check_id(obj_id, "待确认的项")
-    row = s.get(Line, obj_id) or s.get(LineRecord, obj_id)
-    if row is None:
-        raise NotFound("找不到这一项")
+def _waiting(s: Session, line_id: str) -> Line:
+    row = line_row(s, line_id)
     if row.state != PENDING:
         raise InvalidInput("这一项不是待确认的")
     return row
 
 
-def accept(root: Path, novel_id: str, obj_id: str) -> None:
-    """采纳待确认的线，或写后更新摘的一条记录。"""
+def accept(root: Path, novel_id: str, line_id: str) -> None:
     with novels.session(root, novel_id) as s:
-        row = _waiting(s, obj_id)
-        row.state = ""
-        if isinstance(row, LineRecord):
-            _settle_record(s, row)
+        _waiting(s, line_id).state = ""
 
 
-def _settle_record(s: Session, rec: LineRecord) -> None:
-    """记录说收了一笔伏笔、收了这条线的，记到伏笔和线自己身上。"""
-    for entry in line_records.entries_of(s, rec.id):
-        if entry.closes_seed_id and rec.chapter_id:
-            seeds.close(s, entry.closes_seed_id, rec.chapter_id)
-        if entry.closes_line:
-            here = select(Step).join(StepChapter).where(StepChapter.chapter_id == rec.chapter_id)
-            last = s.scalars(here.where(Step.line_id == entry.line_id).order_by(Step.position.desc())).first()
-            if last:
-                end(s, entry.line_id, last.id)
-
-
-def reject(root: Path, novel_id: str, obj_id: str) -> None:
+def reject(root: Path, novel_id: str, line_id: str) -> None:
     """不要：整个删掉。"""
     with novels.session(root, novel_id) as s:
-        row = _waiting(s, obj_id)
-        if isinstance(row, Line):
-            proposals.remove_line(s, row)
-        else:
-            s.delete(row)
+        s.delete(_waiting(s, line_id))
 
 
 def waiting_from(s: Session, order: Timeline) -> dict[str, str]:

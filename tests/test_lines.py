@@ -207,7 +207,7 @@ def test_a_seed_planned_on_steps_shows_up_once_written_and_plans_its_closing_cha
     assert [x["what"] for x in chapter["plant"]] == ["刀柄上的字"]
     assert [x["what"] for x in seeds.seeds_of_chapter(b.root, b.nid, b.chapters[1])["close"]] == ["刀柄上的字"]
     with novels.session(b.root, b.nid) as s:
-        seeds.mark_planted(s, s.get(seeds.Seed, seed), b.chapters[0])
+        seeds.check_off(s, b.chapters[0], {"id": seed, "closes": False}, True)
     assert (board(b)[0]["planted"]["no"], board(b)[0]["planned_close"]["no"]) == (1, 2)
 
 

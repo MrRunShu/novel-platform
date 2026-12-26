@@ -29,7 +29,7 @@ from novel_platform.world.blend_plan import BOTH
 from novel_platform.world.build import POWERS
 from novel_platform.world.library import Template
 from novel_platform.world.opening import Opening
-from novel_platform.world.running import Turn, during, readable
+from novel_platform.world.running import readable
 from novel_platform.world.sheet import Sheet, flat
 
 KIND = "blend"
@@ -41,7 +41,7 @@ _AT_ONCE = 3  # 一次最多写这么多类，再多回复容易写不完
 
 
 class Blending:
-    """每个函数都返回 look 的结果。turn 同 opening：作者哪句话引出来的，在页面上点的就不给。"""
+    """每个函数都返回 look 的结果。"""
 
     def __init__(
         self, root: Path, jobs: Jobs, model_for: Callable[[str, Task], BaseChatModel], opening: Opening
@@ -65,7 +65,7 @@ class Blending:
 
     # ---- 方案 ----
 
-    def propose(self, novel_id: str, main: str, aux: list[str], words: str, *, turn: Turn | None = None) -> dict:
+    def propose(self, novel_id: str, main: str, aux: list[str], words: str) -> dict:
         """出一份方案。辅模板和那句话至少要有一样。"""
         aux, say = [x for x in dict.fromkeys(aux) if x != main], flat(words)
         for template_id in (main, *aux):
@@ -73,15 +73,15 @@ class Blending:
         if not aux and not say:
             raise InvalidInput("请再选一份辅模板，或写一句想要的样子")
         self.jobs.ensure_free(novel_id, novel_id)
-        with during(turn), novels.session(self.root, novel_id) as s:
+        with novels.session(self.root, novel_id) as s:
             sheet.refuse_if_written(s)
             book = novels.get_book(s, novel_id)
             if book.blend_plan and book.blend_plan["at"] == READY:
                 raise InvalidInput("已经有一份融合方案，请先采纳或放弃")
             book.blend_plan = {"main": main, "aux": aux, "say": say, "notes": [], **_BLANK}
-        return self._start(novel_id, RUNNING, "出融合方案", self._plan, turn)
+        return self._start(novel_id, RUNNING, "出融合方案", self._plan)
 
-    def redo(self, novel_id: str, words: str = "", *, turn: Turn | None = None) -> dict:
+    def redo(self, novel_id: str, words: str = "") -> dict:
         """补一句话重来，作者改过的来源留着。停了、出错了要重试，不给 words。"""
 
         def change(plan: dict) -> dict:
@@ -89,10 +89,10 @@ class Blending:
                 raise InvalidInput(_NO_PLAN)
             return {**plan, "at": DRAFT, "notes": [*plan["notes"], *filter(None, [flat(words)])]}
 
-        self._change(novel_id, turn, change)
-        return self._start(novel_id, RUNNING, "出融合方案", self._plan, turn)
+        self._change(novel_id, change)
+        return self._start(novel_id, RUNNING, "出融合方案", self._plan)
 
-    def set_source(self, novel_id: str, kind: str, source: str, *, turn: Turn | None = None) -> dict:
+    def set_source(self, novel_id: str, kind: str, source: str) -> dict:
         """作者改某一类从哪来：主或某份辅的模板 id，或 BOTH。"""
 
         def change(plan: dict) -> dict:
@@ -103,14 +103,13 @@ class Blending:
             row = {**plan["rows"][kind], "from": source, "by": "author"}
             return {**plan, "rows": {**plan["rows"], kind: row}}
 
-        return self._change(novel_id, turn, change)
+        return self._change(novel_id, change)
 
-    def drop(self, novel_id: str, *, turn: Turn | None = None) -> dict:
+    def drop(self, novel_id: str) -> dict:
         """不要这份方案了，他填的主、辅和那句话留着；已经写进书的是收起那一行。"""
         filled = ("main", "aux", "say")
         return self._change(
             novel_id,
-            turn,
             lambda plan: None if plan["at"] == DONE else {**{k: plan[k] for k in filled}, "notes": [], **_BLANK},
         )
 
@@ -122,13 +121,13 @@ class Blending:
 
     # ---- 写进书 ----
 
-    def adopt(self, novel_id: str, *, turn: Turn | None = None) -> dict:
+    def adopt(self, novel_id: str) -> dict:
         """照方案写进书，都是待确认的，算一次改动。写到一半停下、出错，书和方案都不变，能再采纳。"""
         with novels.session(self.root, novel_id) as s:
             sheet.refuse_if_written(s)
         if self._read(novel_id)["at"] != READY:
             raise InvalidInput(_NO_PLAN)
-        return self._start(novel_id, ADOPTING, "照方案融合", self._adopt, turn)
+        return self._start(novel_id, ADOPTING, "照方案融合", self._adopt)
 
     def undo(self, novel_id: str, *, confirm: bool = False) -> dict:
         """撤销写进书的那一次，返回 changes.undo 的 {done, lost, kept}。"""
@@ -138,25 +137,25 @@ class Blending:
         self.jobs.ensure_free(novel_id, novel_id)
         return changes.undo(self.root, novel_id, done["change_id"], confirm=confirm)
 
-    def pick(self, novel_id: str, template_id: str, kind_ids: list[str], *, turn: Turn | None = None) -> dict:
+    def pick(self, novel_id: str, template_id: str, kind_ids: list[str]) -> dict:
         """这几类（种类的 id 或 POWERS）换成另一份模板的，马上就换；接着在后台查对不上的地方。返回里多一个 change_id。"""
         self.jobs.ensure_free(novel_id, novel_id)
         summary = f"换了几类「{library.get(self.root, template_id).name}」的设定"
-        with during(turn), changes.recording(self.root, novel_id, who="ai", summary=summary) as change:
+        with changes.recording(self.root, novel_id, who="ai", summary=summary) as change:
             refs = build.mix(self.root, novel_id, template_id, kind_ids)
-        with during(turn), novels.session(self.root, novel_id) as s:
+        with novels.session(self.root, novel_id) as s:
             self.opening.world_made(s, "自己挑的几类", unless="build")
-        now = self._look_over(novel_id, refs, change.id, turn) if refs else self.look(novel_id)
+        now = self._look_over(novel_id, refs, change.id) if refs else self.look(novel_id)
         return {**now, "change_id": change.id}
 
-    def look_again(self, novel_id: str, *, turn: Turn | None = None) -> dict:
+    def look_again(self, novel_id: str) -> dict:
         """换过一类以后查对不上的地方，没查成时再查一次。"""
         job = self.look(novel_id)["job"]
         if not job or not job["detail"].get("refs"):
             raise InvalidInput("没有要再查的")
-        return self._look_over(novel_id, job["detail"]["refs"], job["detail"]["cause"], turn)
+        return self._look_over(novel_id, job["detail"]["refs"], job["detail"]["cause"])
 
-    def _look_over(self, novel_id: str, refs: list[str], cause: str, turn: Turn | None) -> dict:
+    def _look_over(self, novel_id: str, refs: list[str], cause: str) -> dict:
         def work(job: Job) -> None:
             job.progress(refs=refs, cause=cause)
             with novels.session(self.root, novel_id) as s:
@@ -166,27 +165,22 @@ class Blending:
                 check.put_open(s, novel_id, found, cause)
                 check.keep_lines(s, novel_id, found)
 
-        return self._start(novel_id, "", "检查换上的设定", work, turn)
+        return self._start(novel_id, "", "检查换上的设定", work)
 
-    def settle(self, novel_id: str, clash_id: str, answer: str, *, turn: Turn | None = None) -> dict:
+    def settle(self, novel_id: str, clash_id: str, answer: str) -> dict:
         """作者定一处对不上的，或重选，见 check.settle。返回里多一个 change_id。"""
         with novels.session(self.root, novel_id) as s:
             sheet.refuse_if_written(s)
         self.jobs.ensure_free(novel_id, novel_id)
-        with during(turn):
-            change_id = check.settle(self.root, novel_id, clash_id, answer)
+        change_id = check.settle(self.root, novel_id, clash_id, answer)
         return {**self.look(novel_id), "change_id": change_id}
 
     # ---- 后台 ----
 
-    def _start(self, novel_id: str, doing: str, label: str, work: Callable[[Job], None], turn: Turn | None) -> dict:
+    def _start(self, novel_id: str, doing: str, label: str, work: Callable[[Job], None]) -> dict:
         """doing 是干活时方案算哪种状态，和方案无关的是空串。"""
 
-        def run(job: Job) -> None:
-            with during(turn):
-                work(job)
-
-        self.jobs.start(novel_id, novel_id, KIND, label, run, {"doing": doing})
+        self.jobs.start(novel_id, novel_id, KIND, label, work, {"doing": doing})
         return self.look(novel_id)
 
     def _plan(self, job: Job) -> None:
@@ -323,10 +317,10 @@ class Blending:
             raise InvalidInput(_NO_PLAN)
         return plan
 
-    def _change(self, novel_id: str, turn: Turn | None, change: Callable[[dict], dict | None]) -> dict:
+    def _change(self, novel_id: str, change: Callable[[dict], dict | None]) -> dict:
         self.jobs.ensure_free(novel_id, novel_id)
         plan = change(self._read(novel_id))
-        with during(turn), novels.session(self.root, novel_id) as s:
+        with novels.session(self.root, novel_id) as s:
             novels.get_book(s, novel_id).blend_plan = plan
         return self.look(novel_id)
 

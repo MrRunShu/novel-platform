@@ -11,24 +11,12 @@ from fastapi import APIRouter, Depends, Header, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
-from novel_platform import deduce
-from novel_platform.planning import chapters, promote, stages, volume_plan
-from novel_platform.writing.write_chapter import MODES, resume_writing, start_writing
+from novel_platform.planning import chapters
+from novel_platform.writing.write_chapter import MODES, start_writing
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _CHAPTERS = "/cards/{card_id}/chapters"
 _ITEMS_MAX = 50
-
-
-# 每种活怎么接着做：(服务, 书, 占着谁, 活的 detail) -> 新的那件活。写章按章的现状接，另走 resume_writing
-_AGAIN = {
-    chapters.KIND: lambda svc, nid, owner, d: chapters.start(svc, nid, owner, auto=d["auto"]),
-    deduce.KIND: lambda svc, nid, owner, d: deduce.resume(svc, nid, owner),
-    promote.KIND: lambda svc, nid, owner, d: promote.resume(svc, nid, owner),
-    volume_plan.KIND: lambda svc, nid, owner, d: volume_plan.resume(svc, nid, owner)["job"],
-    stages.DESCRIBE: lambda svc, nid, owner, d: stages.describe(svc, nid, owner, d["change_id"]),
-    stages.EXPAND: lambda svc, nid, owner, d: stages.expand(svc, nid, owner, **d),
-}
 
 
 class WriteItem(BaseModel):
@@ -41,6 +29,7 @@ class WriteItem(BaseModel):
 class WriteIn(BaseModel):
     items: list[WriteItem] = Field(default_factory=list, max_length=_ITEMS_MAX)  # 按顺序要写的章
     rest: bool = False  # items 写完后，接着把这张卡没写的章都写完
+    auto: bool = False  # 完全不问：提出来的东西直接入库，改不好的地方 AI 自己定
 
 
 @router.post(_CHAPTERS + "/write")
@@ -48,7 +37,7 @@ def write(novel_id: str, card_id: str, body: WriteIn, request: Request):
     """在后台开始写章，马上返回这件活；进度从事件流看。请求不合法、这张卡正有别的活在干是 400。"""
     service, items = request.app.state.service, [item.model_dump() for item in body.items]
     chapters.check_rewrites(service, novel_id, card_id, items)
-    return {"job": start_writing(service, novel_id, card_id, items, rest=body.rest)}
+    return {"job": start_writing(service, novel_id, card_id, items, rest=body.rest, auto=body.auto)}
 
 
 @router.get("/jobs")
@@ -66,13 +55,8 @@ def stop(novel_id: str, job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/resume")
 def resume(novel_id: str, job_id: str, request: Request):
-    """接着一件停了、出错、中断的活，返回新的那件活。写章是接着写、重写还是只补更新由后端按章的现状定。"""
-    service = request.app.state.service
-    job = service.jobs.read(novel_id, job_id)
-    again = _AGAIN.get(job["kind"]) if job else None
-    if again:
-        return {"job": again(service, novel_id, job["owner_id"], job["detail"])}
-    return {"job": resume_writing(service, novel_id, job_id)}
+    """接着一件停了、出错、中断的活，返回新的那件活。"""
+    return {"job": request.app.state.service.resume_job(novel_id, job_id)}
 
 
 @router.delete("/jobs/{job_id}")

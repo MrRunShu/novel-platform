@@ -9,7 +9,6 @@ from novel_platform.app import create_app
 from novel_platform.errors import NotFound
 from novel_platform.storage import (
     authors,
-    cardstore,
     changes,
     chapterstore,
     ids,
@@ -17,7 +16,6 @@ from novel_platform.storage import (
     marks,
     mdsections,
     novels,
-    shelf,
     state,
 )
 from novel_platform.storage.models import Card, Chapter
@@ -28,7 +26,6 @@ CHAPTER_CELLS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "check",
     "ai_touched",
     "update_error",
 )
@@ -279,7 +276,7 @@ def test_overview_has_every_field(tmp_path):
         "lines",
     }
     assert out["title"] == "总览书"
-    assert out["next"]["primary"]["target"] == f"#/n/{nid}/node/world"
+    assert out["next"]["kind"] == "world" and out["next"]["target"] == "page:world"
     assert out["world"] == {"count": 0, "pending": 0, "last_changed": ""}
     assert out["volumes"] == [] and out["loose_cards"] == []  # 新书没有卷，也没有故事卡
     assert out["changes"] == []
@@ -297,7 +294,7 @@ def test_overview_reflects_work_and_keeps_only_ten_changes(tmp_path):
     out = client.get(f"/api/novels/{nid}/overview").json()
     assert out["world"]["count"] == 12
     assert out["usage"]["total"] == 10 and out["usage"]["by_block"] == {"写章": 10}
-    assert out["next"]["text"] == "新增一张故事卡"
+    assert out["next"]["kind"] == "first_card"
     assert len(out["changes"]) == 10
     assert out["changes"][0]["ref"] == f"volume:{vol}" and out["changes"][0]["who"] == "user"  # 新到旧
     assert out["changes"][0]["change_id"] == change_id
@@ -765,7 +762,7 @@ def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
     svc = client.app.state.service
     handle = builders.busy_card(svc, nid, cid)
     r = client.delete(card_url(client, nid, cid, tail=f"/chapters/{chapter_id}"))
-    assert r.status_code == 400 and "正在写" in r.json()["detail"]
+    assert r.status_code == 409 and "正在写" in r.json()["detail"]
     assert [c["id"] for c in chapterstore.read_card_chapters(tmp_path, nid, cid)] == [chapter_id]
     handle.close()
     assert client.delete(card_url(client, nid, cid, tail=f"/chapters/{chapter_id}")).json() == {"ok": True}
@@ -896,7 +893,7 @@ def test_structure_writes_are_refused_while_the_card_is_being_written(tmp_path):
     with builders.busy_card(client.app.state.service, nid, cid):
         for method, tail, body in calls:
             r = client.request(method, card_url(client, nid, cid, tail=tail), json=body)
-            assert r.status_code == 400 and "正在写" in r.json()["detail"], (method, tail)
+            assert r.status_code == 409 and "正在写" in r.json()["detail"], (method, tail)
         assert client.get(card_url(client, nid, cid, tail="/route")).status_code == 200  # 读不受影响
         other = add_card(client, nid)  # 别的卡不受影响
         assert client.post(card_url(client, nid, other, tail="/chapters"), json={}).status_code == 200
@@ -1144,19 +1141,6 @@ def test_new_volume_can_be_named_and_placed_before_something(tmp_path):
     ).json()["id"]
     assert _shelf(client, nid) == [("volume", vol), ("card", card)]
     assert client.get(f"/api/novels/{nid}/volumes").json()[0]["name"] == "序卷"
-
-
-def test_suggestions_cover_the_whole_book_or_one_volume(tmp_path):
-    client = make_client(tmp_path)
-    nid = new_novel(client)
-    vol = new_volume(client, nid)
-    loose, inner = cardstore.new_card_id(tmp_path, nid), cardstore.new_card_id(tmp_path, nid)
-    shelf.add_card(tmp_path, nid, loose, "# 书下的建议\n正文", source="ai", pending="new")
-    shelf.add_card(tmp_path, nid, inner, "# 卷里的建议\n正文", source="ai", pending="new", volume_id=vol)
-    base = f"/api/novels/{nid}/suggestions"
-    assert {x["card_id"] for x in client.get(base).json()} == {loose, inner}
-    assert [x["card_id"] for x in client.get(base, params={"volume": vol}).json()] == [inner]
-    assert client.get(base, params={"volume": fake_id("zzzz")}).status_code == 404
 
 
 def test_demote_over_http_asks_for_confirmation_before_dropping_the_outline(tmp_path):

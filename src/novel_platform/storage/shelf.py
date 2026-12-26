@@ -142,7 +142,6 @@ def _drop_card(s: Session, card: Card) -> list[str]:
 
 def _drop_volume(s: Session, volume: Volume) -> None:
     """删卷自己这一行和指着它的东西；里面的卡先由调用方处理好。"""
-    marks.drop(s, [ids.make_ref("outline", volume.id)])
     forms.drop(s, ids.make_ref("volume", volume.id))
     s.delete(volume)
 

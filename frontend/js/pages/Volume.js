@@ -99,7 +99,7 @@ export default {
         </template>
 
         <template #chat>
-          <ChatPanel :novel-id="id" :scope="'volume:' + vol" suggest :suggest-volume="vol" @changed="load" />
+          <ChatPanel :novel-id="id" :scope="'volume:' + vol" @changed="load" />
         </template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />

@@ -18,7 +18,7 @@ from novel_platform.llm import trace
 from novel_platform.llm.models import Task
 from novel_platform.planning import chapter_ai
 from novel_platform.stopping import Stopped
-from novel_platform.storage import changelog, changes, chapter_plans, chapterstore, issues, novels, refs, route
+from novel_platform.storage import changes, chapter_plans, chapterstore, issues, novels, refs, route
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -35,11 +35,9 @@ def start(service: "Service", novel_id: str, card_id: str, ask: str = "", auto: 
     with novels.session(service.root, novel_id) as s:
         chapter_plans.open_pieces(route.read(s, card_id))
     model = service.model_for(novel_id, Task.PLOT, _LABEL)
-    turn = changelog.current()  # 聊天里哪一句话起的头：跟着那一句退回
 
     def work(job: Job) -> None:
-        with changelog.scope(turn):
-            _work(job, service, card_id, model, ask, auto)
+        _work(job, service, card_id, model, ask, auto)
 
     return service.jobs.start(novel_id, card_id, KIND, _LABEL, work, {"n": 0, "of": 0, "auto": auto})
 

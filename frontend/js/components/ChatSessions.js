@@ -120,7 +120,6 @@ export default {
       close();
     };
     const go = (hit) => {
-      chat.jump = { sessionId: hit.session_id, uuid: hit.uuid };
       pick({ id: hit.session_id });
     };
     const jobs = () => {

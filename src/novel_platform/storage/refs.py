@@ -1,8 +1,8 @@
 """内容引用（ref）：一处定义格式、一处解析，再按种类读、写。
 
-  entry:<条目id>  person:<人物id>  system:<体系id>  outline:<卷id>  card:<卡id>  chapter:<章id>  line:<线id>
+  entry:<条目id>  person:<人物id>  system:<体系id>  volume:<卷id>  card:<卡id>  chapter:<章id>  line:<线id>
 
-设定、人物、力量体系和线这里只读：设定的改动一格一格走 setting_edit 那几个模块，线由线库管。
+设定、人物、力量体系和线和卷纲这里只读：设定和卷纲一格一格改（setting_edit、volumes），线由线库管。
 id 全书唯一（见 ids），改名不影响引用。
 
 这里的写是"直接写"：不开改动、不标作者，要能撤的写入走 changes.py。
@@ -22,10 +22,11 @@ from novel_platform.storage import (
     setting_fields,
     setting_view,
     timeline,
+    volumes,
     volumestore,
 )
 
-LINE = "line"
+LINE, VOLUME = "line", "volume"
 SETTINGS = (setting_fields.ENTRY, setting_fields.PERSON, setting_fields.SYSTEM)
 READ_ONLY = "这种内容不能整份改写"
 NOT_WRITTEN = "这一章还没写"  # 待写章只有计划，没有内容可读可改；聊天工具也用这句话提示模型
@@ -47,8 +48,8 @@ def card_ref(card_id: str) -> str:
     return make_ref("card", card_id)
 
 
-def outline_ref(volume: str) -> str:
-    return make_ref("outline", volume)
+def volume_ref(volume_id: str) -> str:
+    return make_ref(VOLUME, volume_id)
 
 
 def parse_ref(ref: str) -> Ref:
@@ -57,7 +58,7 @@ def parse_ref(ref: str) -> Ref:
     kind, _, rest = ref.partition(":")
     if kind in SETTINGS:
         return Ref(kind, (ids.check_id(rest, "设定"),))
-    if kind == "outline":
+    if kind == VOLUME:
         volumestore.check_volume_id(rest)
         return Ref(kind, (rest,))
     if kind == "card":
@@ -93,8 +94,9 @@ def read_ref(root: Path, novel_id: str, ref: str) -> str:
         return text
     if r.kind == LINE:
         return _line_text(lines.read_line(root, novel_id, r.parts[0]))
-    if r.kind == "outline":
-        return volumestore.read_outline(root, novel_id, r.parts[0])
+    if r.kind == VOLUME:
+        with novels.session(root, novel_id) as s:
+            return volumes.text(s, r.parts[0])
     if r.kind == "card":
         return cardstore.read_card(root, novel_id, r.parts[0])["body"]
     chapter = chapterstore.read_chapter(root, novel_id, r.parts[0])
@@ -104,10 +106,8 @@ def read_ref(root: Path, novel_id: str, ref: str) -> str:
 
 
 def ref_exists(root: Path, novel_id: str, ref: str) -> bool:
-    r = parse_ref(ref)
+    parse_ref(ref)
     try:
-        if r.kind == "outline":
-            return bool(volumestore.read_outline(root, novel_id, r.parts[0]).strip())
         read_ref(root, novel_id, ref)
     except (NotFound, InvalidInput):  # 引用形状上面已经查过；这里的 InvalidInput 只会是"待写章还没有内容"
         return False
@@ -118,14 +118,12 @@ def ref_exists(root: Path, novel_id: str, ref: str) -> bool:
 
 
 def write_ref(root: Path, novel_id: str, ref: str, text: str, *, by_author: bool = False) -> None:
-    """直接写，不记录。只管卷纲、故事卡、章，对象必须已存在：新卡由调用方用 shelf.add_card 建（那里才有来源）。
+    """直接写，不记录。只管故事卡、章，对象必须已存在：新卡由调用方用 shelf.add_card 建（那里才有来源）。
     写章等于整章落笔（状态变成写完）。by_author：作者亲手写（卡正文里作者改过的格子 AI 不再覆盖）。"""
     r = parse_ref(ref)
-    if r.kind == LINE or r.kind in SETTINGS:
+    if r.kind in (LINE, VOLUME, *SETTINGS):
         raise InvalidInput(READ_ONLY)
-    if r.kind == "outline":
-        volumestore.write_outline(root, novel_id, r.parts[0], text)
-    elif r.kind == "card":
+    if r.kind == "card":
         cardstore.write_card(root, novel_id, r.parts[0], text, by_author=by_author)
     else:
         if chapterstore.read_chapter(root, novel_id, r.parts[0])["status"] == chapterstore.PLANNED:

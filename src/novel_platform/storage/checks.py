@@ -1,10 +1,6 @@
 """几种对象共用的格子校验和标记：文字格、名字、来源、涉及的线、"作者改过"。各模块自己独有的校验留在各自那里。"""
 
-from sqlalchemy.orm import Session
-
-from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import ids
-from novel_platform.storage.models import Line
+from novel_platform.errors import InvalidInput
 
 SOURCES = ("self", "ai")  # 卡或章是作者自己写的、还是 AI 起草的；默认第一个
 AUTHOR_SOURCE = SOURCES[0]  # 来源是它的章是作者亲手加的，重新分章不动它
@@ -47,20 +43,6 @@ def touch(row, cell: str) -> None:
 
 
 def put_idea(row, text) -> None:
-    """卡和卷的"我的想法"共用：空串表示清除；记成作者改过，AI 不再覆盖。"""
+    """卡的"我的想法"：空串表示清除；记成作者改过，AI 不再覆盖。"""
     row.idea = check_text(text, "想法", IDEA_MAX)
     touch(row, "idea")
-
-
-def check_line_ids(s: Session, value) -> list[str]:
-    """涉及的线：线要存在；重复的去掉。"""
-    if not isinstance(value, list):
-        raise InvalidInput("涉及的线必须是列表")
-    out = []
-    for line_id in value:
-        ids.check_id(line_id, "线")
-        if s.get(Line, line_id) is None:
-            raise NotFound("找不到涉及的线")
-        if line_id not in out:
-            out.append(line_id)
-    return out

@@ -51,7 +51,7 @@ def _file_name(chapter_id: str) -> str:
     return f"{_CHAPTERS_DIR}/{chapter_id}.md"
 
 
-# 章记录里随章一起读出来的格子；bundle 太大，不在内
+# 章记录里随章一起读出来的格子；bundle、work 太大，不在内
 _FIELDS = (
     "status",
     "title",
@@ -60,7 +60,6 @@ _FIELDS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "check",
     "ai_touched",
     "update_error",
 )
@@ -319,7 +318,7 @@ def _check_dict(value, label: str) -> dict | None:
 # 写章、写完以后程序要存的格子 -> 校验并规整的函数
 _CHAPTER_FIELDS = {
     "summary": lambda value: check_text(value, "章摘要", CHAPTER_SUMMARY_MAX),
-    "check": lambda value: _check_dict(value, "检测结果"),
+    "work": lambda value: _check_dict(value, "写章过程"),
     "bundle": lambda value: _check_dict(value, "写章组件快照"),
     "update_error": lambda value: check_text(value, "更新失败原因", UPDATE_ERROR_MAX),
     "out_of_date": bool,
@@ -327,7 +326,7 @@ _CHAPTER_FIELDS = {
 
 
 def update_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, fields: dict) -> None:
-    """改摘要、检测结果、快照、更新失败的原因、跟没跟上剧情，一次全成功或全不改。"""
+    """改摘要、快照、写章过程、没做完的原因、跟没跟上剧情，一次全成功或全不改。"""
     if unknown := set(fields) - set(_CHAPTER_FIELDS):
         raise InvalidInput(f"章没有这些字段可改：{', '.join(sorted(unknown))}")
     with novels.session(root, novel_id) as s:
@@ -342,6 +341,19 @@ def read_bundle(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dic
     with novels.session(root, novel_id) as s:
         cardstore.card_row(s, card_id)
         return chapter_row(s, card_id, chapter_id).bundle
+
+
+# 写章过程。looked 是动笔前查过全文的设定 [{ref, name}]；checked 是这一章自己的检查和修改做完了没有。rounds 每改一轮加一项
+# {scope: chapter 这一章 | stage 连读阶段 | card 整张卡, thought 怎么想的, skills 用到的技巧名,
+#  problems: [{kind, wrong, quote, text, against}], edits: [{index, before, after, why}], stuck: [{quote, why}]}
+NEW_WORK = {"idea": "", "thought": "", "looked": [], "checked": False, "rounds": []}
+
+
+def read_work(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
+    """这一章是怎么写出来的；作者手写的章是空的一份。"""
+    with novels.session(root, novel_id) as s:
+        cardstore.card_row(s, card_id)
+        return {**NEW_WORK, **(chapter_row(s, card_id, chapter_id).work or {})}
 
 
 def next_to_write(chapters: list[dict]) -> dict | None:
@@ -407,15 +419,3 @@ def clear_ai_touched(root: Path, novel_id: str, card_id: str) -> None:
         card.ai_touched = False
         for chapter in card.chapters:
             chapter.ai_touched = False
-
-
-def mark_ai_touched(
-    root: Path, novel_id: str, card_id: str, *, chapter_ids: list[str] = (), card: bool = False
-) -> None:
-    """AI 刚改了这些章的章纲、摘要（和/或这张卡的终点）：打上"✦ AI 刚改"，作者进聚焦页时清掉。"""
-    with novels.session(root, novel_id) as s:
-        row = cardstore.card_row(s, card_id)
-        if card:
-            row.ai_touched = True
-        for chapter_id in chapter_ids:
-            chapter_row(s, card_id, chapter_id).ai_touched = True

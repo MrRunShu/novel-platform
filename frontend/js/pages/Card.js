@@ -12,7 +12,7 @@ import PageFrame from "../components/PageFrame.js";
 import { useBusyAction } from "../busyAction.js";
 import { CARD_PAGE, LABELS } from "../labels.js";
 import { latestOnly } from "../latest.js";
-import { IDEA_MAX, cardRoute, overviewRoute, volumePath } from "../nodes.js";
+import { cardRoute, overviewRoute, volumePath } from "../nodes.js";
 import { cardJob, dismissJob, liveOf, resumeJob, startWrite, stopJob, useBookJobs } from "../stores/jobs.js";
 import { novels } from "../stores/novel.js";
 
@@ -69,16 +69,6 @@ export default {
     const writeItems = (items, rest = false) => run(async () => (await startWrite(id.value, cardId.value, items, rest), await load()));
     const write = (chapter, mode) => writeItems([{ mode, chapter_id: chapter.id }]);
     const next = computed(() => chapters.value.find((c) => c.status !== "done"));
-    watch(
-      [() => route.query.chapter, card],
-      ([wanted, ready]) => {
-        if (wanted !== "new" || !ready) return;
-        const idea = String(route.query.idea ?? "").slice(0, IDEA_MAX);
-        router.replace({ path: route.path });
-        if (!running.value) writeItems([{ mode: "new", idea }]);
-      },
-      { immediate: true },
-    );
 
     // ---- 作者改 ----
     const save = async (method, path, body) => (await api(method, base() + path, body), await load());
@@ -124,7 +114,7 @@ export default {
       <CrumbBar :crumbs="crumbs" />
       <PageFrame kind="card" no-toc :no-chat="!cardId">
         <template v-if="cardId" #chat>
-          <ChatPanel :novel-id="id" :scope="'card:' + cardId" :modifier="card && { ref: 'card:' + cardId, label: card.title }" suggest :suggest-volume="volume" @changed="load" @leave="leave" />
+          <ChatPanel :novel-id="id" :scope="'card:' + cardId" :modifier="card && { ref: 'card:' + cardId, label: card.title }" @changed="load" />
         </template>
 
         <section v-if="!cardId" class="new-card">

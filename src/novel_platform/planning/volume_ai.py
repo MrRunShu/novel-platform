@@ -45,7 +45,7 @@ def material(s: Session, volume: dict, before: list[str], first_card: str | None
         section("前面留下的", volume_text.carried(s, before)),
         section("作者说过想要的", "\n".join(wants)),
         section("这一卷的头一个故事", _card_text(s, first_card) if first_card else ""),
-        section("这一卷定了的", volume_text.cells(volume)),
+        section("这一卷定了的", volumes.cells_text(volume)),
     )
 
 

@@ -5,9 +5,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from novel_platform.next_step import next_step
 from novel_platform.storage import (
-    card_proposals,
     cardstore,
     changes,
     chapterstore,
@@ -69,17 +67,6 @@ def card_items(root: Path, novel_id: str, volume_id: str | None) -> list[dict]:
     return [card_item(root, novel_id, c) for c in cardstore.read_cards(root, novel_id, volume_id)]
 
 
-def _cards(root: Path, novel_id: str, volume_id: str | None) -> list[dict]:
-    """volume_id 给了：这一卷的卡；没给：全书的卡，按故事的先后（不属于任何卷的也在内）。"""
-    if volume_id is not None:
-        return cardstore.read_cards(root, novel_id, volume_id)
-    return [
-        c
-        for entry in shelf.story_order(root, novel_id)
-        for c in (entry["cards"] if entry["kind"] == "volume" else [entry])
-    ]
-
-
 def story_list(root: Path, novel_id: str) -> list[dict]:
     """书下那一列，按故事的先后：卷是 {kind: "volume", id, name, cards: [卡]}，不属于任何卷的卡是 {kind: "card", **卡}。
     卡的形状同 card_item（带章数和进度）。"""
@@ -90,48 +77,6 @@ def story_list(root: Path, novel_id: str) -> list[dict]:
         else:
             out.append(card_item(root, novel_id, entry))
     return out
-
-
-def suggestions(root: Path, novel_id: str, volume_id: str | None = None) -> list[dict]:
-    """待采纳的卡，聊天里的建议卡从它现算。volume_id 给了只看这一卷，没给看全书：
-    {card_id, title, one_line, chapters: [每章一行：章名], endpoint}。"""
-    out = []
-    for card in _cards(root, novel_id, volume_id):
-        if card["pending"] != cardstore.PENDING_NEW:
-            continue
-        chapters = chapterstore.read_card_chapters(root, novel_id, card["id"], statuses=chapterstore.CHAPTER_STATUSES)
-        out.append(
-            {
-                "card_id": card["id"],
-                "title": card["title"],
-                "one_line": card["story"] or card["preview"],
-                "chapters": [c["title"] for c in chapters],
-                "endpoint": card["endpoint"],
-            }
-        )
-    return out
-
-
-def suggestion_feed(root: Path, novel_id: str, volume_id: str | None = None) -> list[dict]:
-    """聊天里所有的建议项，从库现算：{kind, key, …}。volume_id 给了只看这一卷，没给看全书。
-    kind 是 card（待采纳的卡，见 suggestions）、
-    lines（聊天里提的、已挂在某张卡上等作者确认的新线，一条线一项：{target: card, card_id, name, one_line: 作用}，key 是线 id）。
-    key 在同一种 kind 里唯一。"""
-    feed = [{**item, "kind": "card", "key": item["card_id"]} for item in suggestions(root, novel_id, volume_id)]
-    for card in _cards(root, novel_id, volume_id):
-        for line in card_proposals.pending_lines(root, novel_id, card["id"]):
-            if line["attached"]:  # 没挂在卡上的候选线（写完后提的）在章页确认，不在聊天里
-                feed.append(
-                    {
-                        "kind": "lines",
-                        "key": line["id"],
-                        "target": "card",
-                        "card_id": card["id"],
-                        "name": line["name"],
-                        "one_line": line["role"],
-                    }
-                )
-    return feed
 
 
 def _volume_summary(root: Path, novel_id: str, volume: dict) -> dict:
@@ -193,7 +138,6 @@ def shelf_item(root: Path, entry: dict) -> dict:
 def overview(root: Path, novel_id: str, today: date) -> dict:
     return {
         **novels.get_meta(root, novel_id),  # title（可为空串）和 created_at
-        "next": next_step(root, novel_id),
         "world": world_block(root, novel_id),
         "volumes": volume_list(root, novel_id),
         "loose_cards": card_items(root, novel_id, None),  # 不属于任何卷的故事卡，按先后

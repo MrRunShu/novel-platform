@@ -7,7 +7,7 @@ import pytest
 from conftest import all_marks, fake_id
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import authors, cardstore, changes, chapterstore, novels, refs, shelf, volumestore
+from novel_platform.storage import authors, cardstore, changes, chapterstore, novels, refs, shelf, volumes
 
 DONE = {"done": True, "lost": [], "kept": []}
 
@@ -20,13 +20,13 @@ def nid(tmp_path):
 
 @pytest.fixture
 def doc(tmp_path, nid):
-    """一份随便改改的整份文字：一卷「总纲」的卷纲"""
-    return refs.outline_ref(builders.volume(tmp_path, nid, "总纲"))
+    """一份随便改改的整份文字：一张故事卡"""
+    return refs.card_ref(builders.card(tmp_path, nid, body="# 总纲"))
 
 
 @pytest.fixture
 def other_doc(tmp_path, nid):
-    return refs.outline_ref(builders.volume(tmp_path, nid, "外传"))
+    return refs.card_ref(builders.card(tmp_path, nid, body="# 外传"))
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def who_wrote(tmp_path, nid, ref):
         (f"entry:{fake_id('ab12')}", ("entry", (fake_id("ab12"),))),
         (f"system:{fake_id('ab12')}", ("system", (fake_id("ab12"),))),
         (f"person:{fake_id('0a9z')}", ("person", (fake_id("0a9z"),))),
-        (f"outline:{fake_id('ab12')}", ("outline", (fake_id("ab12"),))),
+        (f"volume:{fake_id('ab12')}", ("volume", (fake_id("ab12"),))),
         (f"card:{fake_id('abc')}", ("card", (fake_id("abc"),))),
         (f"chapter:{fake_id('ab12')}", ("chapter", (fake_id("ab12"),))),
         (f"chapter:{fake_id('0a9z')}", ("chapter", (fake_id("0a9z"),))),
@@ -93,10 +93,10 @@ def test_parse_ref_valid(ref, expected):
         "person:势力甲:林风",  # 旧格式不再认
         "person:",
         "person:ab1",
-        "outline:not-an-id",
-        "outline:ab1",
-        "outline:０１０１",
-        "outline:ab12:cd34",
+        "volume:not-an-id",
+        "volume:ab1",
+        "volume:０１０１",
+        "volume:ab12:cd34",
         "card:ab",
         "card:../x",
         "card:abc:extra",
@@ -109,7 +109,7 @@ def test_parse_ref_valid(ref, expected):
         "chapter:ab1²",
         "chapter:01:abc:3",  # 旧格式不再认
         "chapter:ab1.",
-        f"volume:{fake_id('ab12')}",
+        f"outline:{fake_id('ab12')}",  # 旧存法的种类不再认
         None,
         3,
     ],
@@ -123,8 +123,8 @@ def test_parse_ref_invalid(ref):
 
 
 def test_read_ref_each_kind(tmp_path, nid, card, chap, vol, hero):
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲正文")
-    assert refs.read_ref(tmp_path, nid, f"outline:{vol}") == "卷纲正文"
+    builders.do(tmp_path, nid, volumes.write_cells, vol, {"ending": "他回到老家"}, "user")
+    assert refs.read_ref(tmp_path, nid, f"volume:{vol}") == "- 完结条件（作者写的）：他回到老家"
     assert refs.read_ref(tmp_path, nid, f"card:{fake_id('abc')}") == "# 初遇\n\n两人在山门相见"
     assert refs.read_ref(tmp_path, nid, chap) == "# 第一章\n\n正文一"
     assert refs.read_ref(tmp_path, nid, hero) == "林风\n性格：剑修\n秘密：真正的身世"  # 规划看得到秘密
@@ -147,9 +147,7 @@ def test_ref_exists(tmp_path, nid, card, chap, vol, hero):
         return refs.ref_exists(tmp_path, nid, ref)
 
     assert exists(hero) and not exists(hero.replace("person:", "entry:"))  # 种类和 id 要对得上
-    assert not exists(f"outline:{vol}")
-    volumestore.write_outline(tmp_path, nid, vol, "卷纲")
-    assert exists(f"outline:{vol}")
+    assert exists(f"volume:{vol}") and not exists(f"volume:{fake_id('zzzz')}")
     assert exists(f"card:{fake_id('abc')}") and not exists(f"card:{fake_id('zzz')}")
     assert exists(chap) and not exists(f"chapter:{fake_id('zzzz')}")
 
@@ -164,9 +162,7 @@ def test_write_ref_does_not_record(tmp_path, nid, doc):
     assert all_marks(tmp_path, nid) == {}
 
 
-def test_write_ref_outline_card_chapter(tmp_path, nid, card, chap, vol):
-    refs.write_ref(tmp_path, nid, f"outline:{vol}", "卷纲")
-    assert volumestore.read_outline(tmp_path, nid, vol) == "卷纲"
+def test_write_ref_card_chapter(tmp_path, nid, card, chap):
     refs.write_ref(tmp_path, nid, f"card:{fake_id('abc')}", "# 新标题\n\n新内容")
     c = cardstore.read_card(tmp_path, nid, fake_id("abc"))
     assert (c["body"], c["title"]) == ("# 新标题\n\n新内容", "新标题")
@@ -175,7 +171,9 @@ def test_write_ref_outline_card_chapter(tmp_path, nid, card, chap, vol):
     assert (ch["title"], ch["body"], ch["partial"]) == ("改名", "新正文", False)
 
 
-def test_settings_cannot_be_rewritten_as_one_text(tmp_path, nid, hero):
+def test_settings_and_volumes_cannot_be_rewritten_as_one_text(tmp_path, nid, hero, vol):
+    with pytest.raises(InvalidInput, match="不能整份改写"):
+        refs.write_ref(tmp_path, nid, f"volume:{vol}", "整份")
     with pytest.raises(InvalidInput, match="不能整份改写"):
         refs.write_ref(tmp_path, nid, hero, "整份")
     with pytest.raises(InvalidInput, match="不能整份改写"):
@@ -193,10 +191,8 @@ def test_write_ref_card_and_chapter_must_exist(tmp_path, nid, card):
 # ---- apply_write ----
 
 
-def test_apply_write_modify_each_kind(tmp_path, nid, card, chap, vol):
-    volumestore.write_outline(tmp_path, nid, vol, "旧卷纲")
+def test_apply_write_modify_each_kind(tmp_path, nid, card, chap):
     texts = {
-        f"outline:{vol}": "新卷纲",
         f"card:{fake_id('abc')}": "# 初遇改\n\n新内容",
         chap: "# 第一章改\n\n新正文",
     }
@@ -208,25 +204,23 @@ def test_apply_write_modify_each_kind(tmp_path, nid, card, chap, vol):
 
 
 def test_apply_write_of_an_object_that_does_not_exist_is_not_found_and_records_nothing(tmp_path, nid):
-    for ref in (f"outline:{fake_id('zzzz')}", f"card:{fake_id('zzzz')}"):
+    for ref in (f"chapter:{fake_id('zzzz')}", f"card:{fake_id('zzzz')}"):
         with pytest.raises(NotFound):
             changes.apply_write(tmp_path, nid, ref, "x", "ai")
     assert changes.read_changes(tmp_path, nid) == []
 
 
-def test_apply_write_doc_and_custom_summary(tmp_path, nid, vol, doc):
+def test_apply_write_doc_and_custom_summary(tmp_path, nid, doc, other_doc):
     changes.apply_write(tmp_path, nid, doc, "内容", "ai")
-    changes.apply_write(tmp_path, nid, f"outline:{vol}", "卷纲", "ai", summary="AI 写了卷纲")
+    changes.apply_write(tmp_path, nid, other_doc, "卡纲", "ai", summary="AI 写了卡纲")
     log = changes.read_changes(tmp_path, nid)
-    assert log[0]["summary"] == "AI 写了卷纲"
-    assert log[1]["summary"] == f"新建了 {doc}"
+    assert log[0]["summary"] == "AI 写了卡纲"
+    assert log[1]["summary"] == f"修改了 {doc}"
 
 
 def test_apply_write_failure_records_nothing(tmp_path, nid, vol):
-    with pytest.raises(NotFound):
-        changes.apply_write(tmp_path, nid, f"card:{fake_id('zzz')}", "# x\n\ny", "ai")
     with pytest.raises(InvalidInput):
-        changes.apply_write(tmp_path, nid, f"outline:{vol}", "   ", "ai")
+        changes.apply_write(tmp_path, nid, f"volume:{vol}", "整份", "ai")
     assert changes.read_changes(tmp_path, nid) == []
 
 
@@ -251,7 +245,7 @@ def test_read_changes_empty(tmp_path, nid):
 
 
 def test_ai_write_marks_every_paragraph_ai(tmp_path, nid, doc):
-    changes.apply_write(tmp_path, nid, doc, "# 总纲\n\n甲段\n\n乙段", "ai")
+    changes.apply_write(tmp_path, nid, doc, "# 新的\n\n甲段\n\n乙段", "ai")
     assert who_wrote(tmp_path, nid, doc) == ["ai", "ai", "ai"]
     marks = all_marks(tmp_path, nid)[doc]
     assert [m["a"] for m in marks] == ["ai", "ai", "ai"]
@@ -312,9 +306,9 @@ def test_marks_are_per_ref(tmp_path, nid, doc, other_doc):
 
 def test_marks_on_a_missing_novel_are_not_found(tmp_path):
     with pytest.raises(NotFound):
-        authors.mark(tmp_path, "0" * 32, f"outline:{fake_id('abcd')}", "x", "ai")
+        authors.mark(tmp_path, "0" * 32, f"card:{fake_id('abcd')}", "x", "ai")
     with pytest.raises(NotFound):
-        authors.paragraph_authors(tmp_path, "0" * 32, f"outline:{fake_id('abcd')}", "x")
+        authors.paragraph_authors(tmp_path, "0" * 32, f"card:{fake_id('abcd')}", "x")
 
 
 # ---- 撤销 ----
@@ -334,10 +328,10 @@ def test_undo_restores_text_and_authors_and_logs(tmp_path, nid, doc):
         changes.undo(tmp_path, nid, cid)
 
 
-def test_undo_of_the_first_write_to_an_empty_registered_doc_restores_empty_text(tmp_path, nid, doc):
+def test_undo_of_the_first_write_drops_the_marks_too(tmp_path, nid, doc):
     cid = changes.apply_write(tmp_path, nid, doc, "内容", "ai")
     changes.undo(tmp_path, nid, cid)
-    assert refs.read_ref(tmp_path, nid, doc) == ""
+    assert refs.read_ref(tmp_path, nid, doc) == "# 总纲"
     assert doc not in all_marks(tmp_path, nid)
 
 
@@ -348,7 +342,7 @@ def test_undo_asks_first_after_a_hand_edit(tmp_path, nid, doc):
     asked = changes.undo(tmp_path, nid, cid)
     assert (asked["done"], [(k["name"], k["column"], k["reason"]) for k in asked["lost"]]) == (
         False,
-        [("总纲", "outline", "后来又改过")],
+        [("用户又改了", "body", "后来又改过")],
     )
     assert refs.read_ref(tmp_path, nid, doc) == "用户又改了"
     assert len(changes.read_changes(tmp_path, nid)) == 1
@@ -378,14 +372,6 @@ def test_undo_creation_deletes_object_each_kind(tmp_path, nid, card, chap):
     assert [refs.chapter_ref(c["id"]) for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))] == [chap]
 
 
-def test_undo_first_creation_of_outline_deletes_it(tmp_path, nid, vol):
-    cid = changes.apply_write(tmp_path, nid, f"outline:{vol}", "卷纲", "ai")
-    changes.undo(tmp_path, nid, cid)
-    assert not refs.ref_exists(tmp_path, nid, f"outline:{vol}")
-    assert volumestore.read_outline(tmp_path, nid, vol) == ""
-    assert f"outline:{vol}" not in all_marks(tmp_path, nid)
-
-
 def test_undo_chapter_modification(tmp_path, nid, card, chap):
     cid = changes.apply_write(tmp_path, nid, chap, "# 改\n\n新", "ai")
     changes.undo(tmp_path, nid, cid)
@@ -397,17 +383,17 @@ def test_undo_chapter_modification(tmp_path, nid, card, chap):
 
 
 def test_concurrent_apply_write_on_different_refs(tmp_path, nid):
-    volumes = [builders.volume(tmp_path, nid, f"卷{i}") for i in range(10)]
+    cards = [builders.card(tmp_path, nid) for _ in range(10)]
 
     def work(i):
-        changes.apply_write(tmp_path, nid, f"outline:{volumes[i]}", f"卷纲{i}", "ai")
+        changes.apply_write(tmp_path, nid, f"card:{cards[i]}", f"卡纲{i}", "ai")
 
     threads = [threading.Thread(target=work, args=(i,)) for i in range(10)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert [volumestore.read_outline(tmp_path, nid, v) for v in volumes] == [f"卷纲{i}" for i in range(10)]
+    assert [cardstore.read_card(tmp_path, nid, x)["body"] for x in cards] == [f"卡纲{i}" for i in range(10)]
     assert len(changes.read_changes(tmp_path, nid, limit=100)) == 10
 
 

@@ -4,12 +4,12 @@ import json
 import threading
 
 import pytest
-from conftest import ai_message, fake_id, volume_page
+from conftest import ai_message, fake_id
 from fastapi.testclient import TestClient
-from test_chat import ASK_QUESTION, CONFIRM, DOC, DOC_ID, EDIT, QCARD, make, new_card
+from test_chat import ASK_QUESTION, DOC, DOC_ID, EDIT, make, new_card
 
 from novel_platform.app import create_app
-from novel_platform.storage import files, volumestore
+from novel_platform.storage import cardstore, files
 
 
 def _url(nid, session_id, tail=""):
@@ -18,12 +18,12 @@ def _url(nid, session_id, tail=""):
 
 def _sid(client, nid):
     """走真实接口建一个对话并取好名字（有名字就不会触发自动起名，不多调一次模型）。"""
-    made = client.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": "world"}).json()
+    made = client.post(f"/api/novels/{nid}/chat-sessions", json={"started_on": "lines"}).json()
     client.put(f"/api/novels/{nid}/chat-sessions/{made['id']}", json={"title": "测试"})
     return made["id"]
 
 
-def _with_scope(body, page_scope="world"):
+def _with_scope(body, page_scope="lines"):
     return {"page_scope": page_scope, **body}
 
 
@@ -37,7 +37,7 @@ def _sse(response):
     return events
 
 
-def _post(client, url, body, page_scope="world"):
+def _post(client, url, body, page_scope="lines"):
     with client.stream("POST", url, json=_with_scope(body, page_scope)) as response:
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
@@ -57,7 +57,7 @@ def test_send_streams_tokens_then_done(tmp_path):
     _, nid, _, client = _setup(tmp_path, [ai_message("你好，想聊哪一部分？")])
     sid = _sid(client, nid)
     events = _post(client, _url(nid, sid), {"text": "你好"})
-    assert {n for n, _ in events} == {"thinking", "token", "done"} and events[-1] == ("done", {"pending": False})
+    assert {n for n, _ in events} == {"token", "done"} and events[-1] == ("done", {"pending": False})
     assert _tokens(events) == "你好，想聊哪一部分？"
 
 
@@ -70,32 +70,20 @@ def test_edit_shows_up_as_changed_in_overview_and_can_be_undone(tmp_path):
     listed = client.get(f"/api/novels/{nid}/overview").json()["changes"]
     assert changed["change_id"] in [c["change_id"] for c in listed]
     assert client.post(f"/api/novels/{nid}/changes/{changed['change_id']}/undo").status_code == 200
-    assert volumestore.read_outline(tmp_path, nid, DOC_ID) == "原来的总纲"
+    assert cardstore.read_card(tmp_path, nid, DOC_ID)["body"] == "原来的总纲"
 
 
 def test_question_card_then_answer_continues_the_stream(tmp_path):
-    svc, nid, _, client = _setup(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
-    sid, page = _sid(client, nid), volume_page(svc, nid)  # 世界观页没有问题卡
-    first = _post(client, _url(nid, sid), {"text": "开始"}, page)
-    assert [n for n, _ in first][-2:] == ["card", "done"] and first[-1][1] == {"pending": True}
-    card = first[-2][1]
-    assert card["card"] == QCARD
-    assert client.get(_url(nid, sid)).json()["pending"] == card
-
-    answer = {"answers": {"q1": {"choices": ["孤儿"], "text": ""}}}
-    second = _post(client, _url(nid, sid, "/answer"), {"answer": answer, "interrupt_id": card["interrupt_id"]}, page)
-    assert _tokens(second) == "好，按孤儿来。" and second[-1] == ("done", {"pending": False})
-    assert client.get(_url(nid, sid)).json()["pending"] is None
-
-
-def test_confirm_card_answer(tmp_path):
-    _, nid, _, client = _setup(tmp_path, [ai_message("", ("ask_user", CONFIRM)), ai_message("收到")])
+    _, nid, _, client = _setup(tmp_path, [ai_message("先问你一个。", ASK_QUESTION), ai_message("好，按孤儿来。")])
     sid = _sid(client, nid)
     first = _post(client, _url(nid, sid), {"text": "开始"})
-    assert first[-2][1]["type"] == "confirm"
-    body = {"answer": "primary", "interrupt_id": first[-2][1]["interrupt_id"]}
-    second = _post(client, _url(nid, sid, "/answer"), body)
-    assert _tokens(second) == "收到"
+    assert [n for n, _ in first][-2:] == ["card", "done"] and first[-1][1] == {"pending": True}
+    card = first[-2][1]
+    assert client.get(_url(nid, sid)).json()["pending"] == card
+
+    second = _post(client, _url(nid, sid, "/answer"), {"id": card["id"], "key": "o1"})
+    assert _tokens(second) == "好，按孤儿来。" and second[-1] == ("done", {"pending": False})
+    assert client.get(_url(nid, sid)).json()["pending"] is None
 
 
 def test_history_returns_messages(tmp_path):
@@ -128,7 +116,7 @@ def test_bad_page_scope_fails_before_the_stream_as_json(tmp_path, scope, status,
     new_card(tmp_path, nid)
     for response in (
         client.post(_url(nid, sid), json=_with_scope({"text": "hi"}, scope)),
-        client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": "primary", "interrupt_id": "x"}, scope)),
+        client.post(_url(nid, sid, "/answer"), json=_with_scope({"id": "x", "key": "skip"}, scope)),
     ):
         assert response.status_code == status
         assert response.headers["content-type"].startswith("application/json")
@@ -140,7 +128,7 @@ def test_bad_session_fails_before_the_stream_as_json(tmp_path, session_id, statu
     _, nid, _, client = _setup(tmp_path, [ai_message("x")])
     for response in (
         client.post(_url(nid, session_id), json=_with_scope({"text": "hi"})),
-        client.post(_url(nid, session_id, "/answer"), json=_with_scope({"answer": "primary", "interrupt_id": "x"})),
+        client.post(_url(nid, session_id, "/answer"), json=_with_scope({"id": "x", "key": "skip"})),
         client.get(_url(nid, session_id)),
     ):
         assert response.status_code == status
@@ -176,34 +164,22 @@ def test_send_requires_page_scope(tmp_path):
     assert client.post(_url(nid, sid), json={"text": "hi"}).status_code == 422
 
 
-def test_answer_requires_page_scope(tmp_path):
-    svc, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
-    sid, page = _sid(client, nid), volume_page(svc, nid)  # 世界观页没有问题卡
-    card = _post(client, _url(nid, sid), {"text": "开始"}, page)[-2][1]
-    body = {"answer": {"skip": True}, "interrupt_id": card["interrupt_id"]}
-    assert client.post(_url(nid, sid, "/answer"), json=body).status_code == 422
-    assert client.post(_url(nid, sid, "/answer"), json=_with_scope(body, page)).status_code == 200
-
-
-def test_answer_without_a_card_and_bad_answers_are_400(tmp_path):
-    svc, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
-    sid, page = _sid(client, nid), volume_page(svc, nid)  # 世界观页没有问题卡
-    skip = {"answer": {"skip": True}, "interrupt_id": "x"}
-    assert client.post(_url(nid, sid, "/answer"), json=_with_scope(skip, page)).status_code == 400
-    card = _post(client, _url(nid, sid), {"text": "开始"}, page)[-2][1]
-    bad = {"answer": {"bad": 1}, "interrupt_id": card["interrupt_id"]}
-    assert client.post(_url(nid, sid, "/answer"), json=_with_scope(bad, page)).status_code == 400
-    stale = client.post(_url(nid, sid, "/answer"), json=_with_scope(skip, page))
-    assert stale.status_code == 400 and "过时" in stale.json()["detail"]
-    unnamed = _with_scope({"answer": {"skip": True}}, page)
-    assert client.post(_url(nid, sid, "/answer"), json=unnamed).status_code == 422
-
-
-def test_answer_body_has_a_size_limit(tmp_path):
-    _, nid, _, client = _setup(tmp_path, [])
+def test_answers_are_checked_before_the_stream(tmp_path):
+    _, nid, _, client = _setup(tmp_path, [ai_message("", ASK_QUESTION)])
     sid = _sid(client, nid)
-    for answer in ("字" * 20001, {"answers": {"q1": {"choices": [], "text": "字" * 20000}}}):
-        assert client.post(_url(nid, sid, "/answer"), json=_with_scope({"answer": answer})).status_code == 422
+
+    def answer(**body):
+        return client.post(_url(nid, sid, "/answer"), json=body)
+
+    assert answer(page_scope="lines", id="x", key="skip").status_code == 409  # 没有卡
+    card = _post(client, _url(nid, sid), {"text": "开始"})[-2][1]
+    stale = answer(page_scope="lines", id="x", key="skip")
+    assert stale.status_code == 409 and "过时" in stale.json()["detail"]
+    assert answer(page_scope="lines", id=card["id"], key="o9").status_code == 400
+    assert answer(page_scope="lines", key="skip").status_code == 422
+    assert answer(id=card["id"], key="skip").status_code == 422
+    assert answer(page_scope="lines", id=card["id"], key="own", text="字" * 4001).status_code == 422
+    assert answer(page_scope="lines", id=card["id"], key="skip").status_code == 200
 
 
 def test_quote_and_modifier_reach_the_model(tmp_path):

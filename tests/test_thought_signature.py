@@ -31,7 +31,7 @@ def _history() -> list:
 def _through_session_file(root, messages: list) -> list:
     """记进会话文件再读出来（聊天记忆就是这样存的）。"""
     nid = novels.create(root, "书")
-    sid = chat_sessions.create(root, nid, started_on="world")["id"]
+    sid = chat_sessions.create(root, nid, started_on="lines")["id"]
     for message in messages:
         transcript.append(root, nid, sid, message)
     return transcript.branch(root, nid, sid).messages

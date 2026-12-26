@@ -148,9 +148,8 @@ def build(data_dir: Path) -> dict:
         for i in range(20):
             call("POST", f"{N}/cards/{cid}/chapters", {"title": cjk(60, i), "story": cjk(2000, i)})
 
-    attached = [lid for _, lid in lines[:10]]
     for cid in cards:
-        call("PUT", f"{N}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10], "attached_lines": attached})
+        call("PUT", f"{N}/cards/{cid}/console", {"idea": cjk(2000), "people": people[:10]})
 
     for n, cid in enumerate(planned):
         steps = [x["id"] for x in call("GET", f"{N}/cards/{cid}/route")["steps"]]

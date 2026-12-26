@@ -1,11 +1,10 @@
 """线库、伏笔、待确认、控制台、总览的 HTTP 接口（设定的在 test_api_world）。每个路由一个正常用例加一个错误用例，假模型。"""
 
-import json
 from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, fake_id
+from conftest import PLAN_GUIDE, FakeChat, fake_id, update_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -176,25 +175,22 @@ def items_of(env):
     return [(i["name"], i["pending"]) for i in person["items"]]
 
 
-def test_pending_accept_and_reject_for_lines_records_and_settings(env):
+def test_pending_accept_and_reject_for_lines_and_settings(env):
     c = env.client
-    line = make_line(env)
+    make_line(env)
 
     def proposed(suffix):
         candidate = lines.create_line(env.root, env.nid, f"候选{suffix}", "作用", state="pending")["id"]
-        record = lines.add_record(env.root, env.nid, line["id"], f"待确认{suffix}", state="pending")["id"]
-        return candidate, record, propose_watch(env, name=f"怀表{suffix}")
+        return candidate, propose_watch(env, name=f"怀表{suffix}")
 
     first, second = proposed("一"), proposed("二")
     for obj_id in first:
         assert c.post(f"{env.base}/pending/{obj_id}/accept").json()["change_id"]
-    assert c.post(f"{env.base}/pending/{first[2]}/accept").status_code == 400  # 已经不是待确认
+    assert c.post(f"{env.base}/pending/{first[1]}/accept").status_code == 400  # 已经不是待确认
     for obj_id in second:
         assert c.post(f"{env.base}/pending/{obj_id}/reject").json()["change_id"]
     got = board(env)
     assert ([x["name"] for x in got["lines"]], got["pending"]) == (["线甲", "候选一"], [])
-    records = lines.read_line(env.root, env.nid, line["id"])["records"]
-    assert [(x["text"], x["state"]) for x in records] == [("待确认一", "")]
     assert items_of(env) == [("怀表一", False)]
 
 
@@ -205,45 +201,13 @@ def test_accepting_a_setting_change_can_be_undone(env):
     assert items_of(env) == [("怀表", True)]
 
 
-def test_card_proposals_count_what_waits_for_confirmation_and_shrink_as_it_is_handled(env):
-    c = env.client
-    url = f"{env.base}/cards/{CA}/proposals"
-    zero = {"records": 0, "settings": 0, "lines": 0}
-
-    def counts(card=CA):  # 明细 items 另有测试，这里只数条数
-        got = c.get(url.replace(CA, card)).json()
-        assert len(got["items"]) == sum(v for k, v in got.items() if k != "items")
-        return {k: v for k, v in got.items() if k != "items"}
-
-    assert counts() == zero
-    line = make_line(env)
-    chapter = env.chapters[CA][0]
-    cand = lines.create_line(env.root, env.nid, "候选线", "作用", state="pending")
-    rec = lines.add_record(env.root, env.nid, line["id"], "原文", card_id=CA, chapter_id=chapter, state="pending")
-    lines.add_record(env.root, env.nid, cand["id"], "候选的记录", card_id=CA, chapter_id=chapter, state="pending")
-    chg = propose_watch(env, builders.chapter(env.root, env.nid, CA))
-    other = lines.add_record(env.root, env.nid, line["id"], "别的卡", card_id=CB, state="pending")
-    assert counts() == {"records": 2, "settings": 1, "lines": 1}  # 别的卡的待确认不算
-    assert counts(CB) == {**zero, "records": 1}
-
-    c.post(f"{env.base}/pending/{rec['id']}/accept")
-    c.post(f"{env.base}/pending/{chg}/reject")
-    assert counts() == {"records": 1, "settings": 0, "lines": 1}
-    c.post(f"{env.base}/pending/{cand['id']}/accept")
-    assert counts() == {"records": 1, "settings": 0, "lines": 0}
-    c.delete(f"{env.base}/cards/{CA}/chapters/{chapter}")  # 删章：它名下待确认的一并清掉
-    assert counts() == zero
-    assert other["id"] and c.get(f"{env.base}/cards/{MISSING}/proposals").status_code == 404
-
-
 def test_pending_errors_unknown_id_not_pending_and_bad_shape(env):
     c = env.client
     line = make_line(env)
-    rec = lines.add_record(env.root, env.nid, line["id"], "原文")  # 已确认
     assert c.post(f"{env.base}/pending/{MISSING}/accept").status_code == 404
     assert c.post(f"{env.base}/pending/{MISSING}/reject").status_code == 404
     assert c.post(f"{env.base}/pending/BAD-ID/accept").status_code == 400
-    assert "待确认" in error(c.post(f"{env.base}/pending/{rec['id']}/accept"), 400)
+    assert "待确认" in error(c.post(f"{env.base}/pending/{line['id']}/accept"), 400)
     assert c.post(f"{env.base}/pending/{line['id']}/reject").status_code == 400
     assert len(board(env)["lines"]) == 1  # 已确认的没被拒绝掉
 
@@ -253,17 +217,11 @@ def test_pending_errors_unknown_id_not_pending_and_bad_shape(env):
 
 def test_card_console_roundtrip_shows_in_card_detail_and_list(env):
     c = env.client
-    line = make_line(env)
     url = f"{env.base}/cards/{CA}/console"
-    body = {
-        "idea": "我的想法",
-        "people": [env.person],
-        "attached_lines": [line["id"]],
-    }
+    body = {"idea": "我的想法", "people": [env.person]}
     assert c.put(url, json=body).json() == {"ok": True}
     card = c.get(f"{env.base}/cards/{CA}").json()
     assert card["idea"] == "我的想法" and card["people"] == [env.person]
-    assert card["attached_lines"] == [line["id"]]
     assert "touched" not in card
     listed = next(x for x in c.get(f"{env.base}/shelf").json() if x["id"] == CA)
     assert listed["idea"] == "我的想法"
@@ -289,11 +247,8 @@ def test_card_console_writes_core_back_into_the_body_as_an_author_edit(env):
 
 def test_card_console_rejects_bad_fields_and_changes_nothing(env):
     c = env.client
-    line = make_line(env)
     url = f"{env.base}/cards/{CA}/console"
     assert c.put(url, json={"idea": "好", "people": [MISSING]}).status_code == 404
-    assert c.put(url, json={"attached_lines": [{"line_id": line["id"]}]}).status_code == 422
-    assert c.put(url, json={"attached_lines": [MISSING]}).status_code == 404
     assert c.put(url, json={"touched": ["idea"]}).status_code == 422
     assert c.put(f"{env.base}/cards/{MISSING}/console", json={"idea": "x"}).status_code == 404
     card = c.get(f"{env.base}/cards/{CA}").json()
@@ -338,19 +293,14 @@ def test_overview_lines_block_counts_open_lines_and_lists_the_latest_three(env):
 
 # ---- 写章这件活的结果里带着提议的条数 ----
 
-PROPOSAL = json.dumps(
-    {
-        "线记录": [{"线": "盗笔记", "原文": "罗兰卖掉了股份。", "说明": "卖股份"}],
-        "变化": [{"谁": "罗兰", "哪一栏": "资源", "名称": "怀表", "变成": "停在七点", "原文": "罗兰卖掉了股份。"}],
-        "新线候选": [],
-    },
-    ensure_ascii=False,
+PROPOSAL = update_reply(
+    变化=[{"谁": "罗兰", "哪一栏": "资源", "名称": "怀表", "变成": "停在七点", "原文": "罗兰卖掉了股份。"}],
 )
 
 
 def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
-    model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", "概述", PROPOSAL])
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", PROPOSAL])
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     client = TestClient(create_app(svc))
     nid = svc.create_novel("书")
     builders.person(tmp_path, nid, "罗兰")
@@ -363,4 +313,4 @@ def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
     builders.finish_jobs(svc, nid)
     [job] = client.get(f"/api/novels/{nid}/jobs").json()["jobs"]
     proposed = job["detail"]["done"][0]["proposed"]
-    assert job["state"] == "done" and proposed == {"records": 1, "settings": 1, "lines": 0}
+    assert job["state"] == "done" and proposed == {"settings": 1, "lines": 0}

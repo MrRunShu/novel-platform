@@ -2,7 +2,7 @@
 
 planted 为假的只是打算埋的：推演记在步上（step_id），那一步拿掉、重推了就跟着没。写进正文以后 planted 为真，位置看章。
 收没收只看 closed_chapter_id（is_closed）；close_step_id、close_chapter_id 是打算收在哪。写进这几格的有三处：推演（set_on_step）、
-写后更新对着正文（mark_planted、close），和作者自己（add、edit、close、reopen）。
+写后更新对着正文（check_off），和作者自己（add、edit、close、reopen）。
 
 收 Session 的函数在调用方的事务里做。
 """
@@ -24,9 +24,6 @@ _NOT_WRITTEN = "这一章还没写。伏笔要写进正文才算埋下，等写�
 
 def is_closed(seed: Seed) -> bool:
     return seed.closed_chapter_id is not None
-
-
-# ---- 读 ----
 
 
 def _row(s: Session, seed_id: str) -> Seed:
@@ -196,11 +193,33 @@ def open_for(s: Session, card_id: str, step_ids: list[str]) -> list[dict]:
 # ---- 写后更新，和作者自己 ----
 
 
-def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None = None) -> None:
-    """对着正文看过，真的写出来了：位置取这一章。"""
-    seed.planted, seed.chapter_id = True, chapter_id
-    if record_id is not None:
-        seed.record_id = record_id
+def planned_in(s: Session, chapter_id: str) -> list[dict]:
+    """这一章打算埋、打算收的伏笔 [{id, what, closes 是收, closed 收掉了}]，写完以后对着正文看。
+    已经在别的章埋下、收掉的不在里面：一步跨几章时，每章都会列到它。"""
+    here = seeds_of_chapters(s, [chapter_id])[chapter_id]
+    out = [
+        {"id": x["id"], "what": x["what"], "closes": False, "closed": x["closed"]}
+        for x in here["plant"]
+        if not x["planted"] or x["chapter_id"] == chapter_id
+    ]
+    out += [
+        {"id": x["id"], "what": x["what"], "closes": True, "closed": x["closed"]}
+        for x in here["close"]
+        if x["closed_chapter_id"] in (None, chapter_id)
+    ]
+    return out
+
+
+def check_off(s: Session, chapter_id: str, planned: dict, written: bool) -> None:
+    """planned_in 的一笔在这一章写出来了没有。没写出来的退回打算：这一章重写过，上一稿里也许有过。"""
+    seed = s.get_one(Seed, planned["id"])
+    if planned["closes"]:
+        seed.closed_chapter_id = chapter_id if written else None
+        seed.closed_text = seed.closed_text if written else ""
+    elif written:
+        seed.planted, seed.chapter_id = True, chapter_id
+    else:
+        seed.planted = False
 
 
 def _check_what(what) -> str:

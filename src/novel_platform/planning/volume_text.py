@@ -1,4 +1,4 @@
-"""卷纲写给模型看是什么样：推卡、想点子、补卷纲、聊天都从这里拿。只有补卷纲的看得到格子的名字，推卡只看到几句平常话。"""
+"""卷纲写给模型看是什么样：推卡和想点子只看到几句平常话。要看得到格子名字的（补卷纲、聊天）用 volumes.text。"""
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,7 +13,6 @@ _FOR_CARDS = {
     "pressure": "什么在挡、怎么越来越难",
     "shape": "走势",
 }
-_WHO = {volumes.USER: "作者写的", volumes.AI: "AI 写的"}
 
 
 def for_cards(s: Session, volume_id: str | None) -> str:
@@ -34,22 +33,6 @@ def for_cards(s: Session, volume_id: str | None) -> str:
 def owed(volume: dict) -> list[dict]:
     """这一卷答应兑现、还没兑现的几件事。volume 是 volumes.read 的结果。"""
     return [x for x in volume["debts"] if x["plan"] == volumes.PAY and not x["paid_card_id"]]
-
-
-def cells(volume: dict, keys=tuple(volumes.CELLS)) -> str:
-    """卷纲写了的几格，写明是谁写的。"""
-    rows = ((volumes.CELLS[k].title, volume["cells"][k]) for k in keys)
-    return "\n".join(f"- {title}（{_WHO[x['by']]}）：{x['text']}" for title, x in rows if x["text"])
-
-
-def whole(s: Session, volume_id: str) -> str:
-    """整份卷纲，聊天里用。"""
-    found = volumes.read(s, volume_id)
-    debts = [
-        f"- 读者盼着的事（{'这一卷兑现' if x['plan'] == volumes.PAY else '留给以后'}）：{x['text']}"
-        for x in found["debts"]
-    ]
-    return "\n".join(filter(None, [cells(found), *debts]))
 
 
 def carried(s: Session, before: list[str]) -> str:

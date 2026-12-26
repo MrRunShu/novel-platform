@@ -23,7 +23,7 @@ from novel_platform.storage import (
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.timeline import Timeline
-from novel_platform.writing import bundle as bundle_mod
+from novel_platform.writing.bundle import Material
 
 
 def _mixed(root):
@@ -160,7 +160,7 @@ def test_a_book_without_any_volume_can_split_a_card_write_a_chapter_and_read_it(
     model = FakeChat(
         responses=[split_reply([(1, 1), (2, 2)]), outline_reply("桥断了。", "上了船。"), CHAPTER, "罗兰入席。"]
     )
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     client = TestClient(create_app(svc))
     nid = client.post("/api/novels", json={"title": "书"}).json()["novel_id"]
 
@@ -189,7 +189,7 @@ def test_only_the_very_first_chapter_of_the_book_is_the_first_chapter_whatever_h
     later = builders.planned_chapter(tmp_path, nid, in_volume, story="进卷")
 
     def switches(card_id, chapter_id):
-        made = bundle_mod.assemble_bundle(tmp_path, nid, card_id, chapter_id, guide=svc.chapter_task)
+        made = Material(tmp_path, nid, card_id, chapter_id, svc.chapter_task).snapshot()
         return made["derived_switches"]
 
     assert "全书第一章" in switches(loose, first)

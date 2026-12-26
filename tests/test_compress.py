@@ -9,13 +9,11 @@ import threading
 import time
 import uuid
 from dataclasses import replace
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from conftest import (
     PLAN_GUIDE,
-    FakeToolChat,
     ai_message,
     chat_history,
     chat_send,
@@ -35,7 +33,7 @@ from test_chat import make, say
 from test_chat_control import names, roles, users, wait_until
 
 from novel_platform.app import create_app
-from novel_platform.chat import compress, thinking
+from novel_platform.chat import compress
 from novel_platform.chat.compress import Budget
 from novel_platform.errors import LLMError
 from novel_platform.llm.models import Models, Task
@@ -65,11 +63,7 @@ class Cap(BaseChatModel):
 
     def _answer(self, messages) -> AIMessage:
         size = self.tools_size + sum(estimate_tokens(m.text) for m in messages)
-        kind = (
-            "总结"
-            if "要并进摘要的对话" in messages[-1].text
-            else ("想" if len(messages) == 2 and self.thinks(messages) else "聊")
-        )
+        kind = "总结" if "要并进摘要的对话" in messages[-1].text else "聊"
         self.log.append((kind, size, messages))
         if self.slow:
             time.sleep(self.slow)
@@ -80,10 +74,6 @@ class Cap(BaseChatModel):
         text = "摘" * 300 if kind == "总结" else self.reply
         usage = {"真数": usage_of(size, estimate_tokens(text)), "0": usage_of(0, 0), "不报": None}[self.reports]
         return AIMessage(text, usage_metadata=usage)
-
-    @staticmethod
-    def thinks(messages) -> bool:
-        return "## 这本书现在的设定" in messages[-1].text
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
         return ChatResult(generations=[ChatGeneration(message=self._answer(messages))])
@@ -107,7 +97,7 @@ class Talk:
         store.connect("home", None)
         self.use(next(iter(models)))
         self.nid = self.svc.create_novel("书")
-        self.sid = chat_session(self.svc, self.nid, "world")
+        self.sid = chat_session(self.svc, self.nid, "lines")
 
     def use(self, name: str) -> None:
         self.model = self.models[name]
@@ -214,7 +204,7 @@ def test_what_cannot_fit_says_what_really_helps():
 
 
 def _fixed(talk: Talk) -> int:
-    return talk.svc.chat._fixed_tokens(talk.nid, "world", talk.svc.chat._mode("world"))
+    return talk.svc.chat._fixed_tokens
 
 
 def test_fixed_costs_above_the_chosen_share_do_not_cause_a_compression_every_turn(tmp_path):
@@ -333,8 +323,8 @@ def test_a_long_chat_is_compressed_but_history_stays_complete(tmp_path):
     last = fake.seen[-1]
     assert len(last) == 2 and "更早的对话（已压缩成摘要）" in last[1].content and "主角叫罗兰" in last[1].content
     assert "作者：主角叫罗兰" in fake.seen[1][-1].content  # 总结用的是作者原话
-    traced = session_rows(tmp_path, nid, chat_session(svc, nid, "world"))  # 压缩那次也记在对话自己的会话文件里
-    assert [x["role"] for x in traced] == ["chat_world", "chat_summary", "chat_world"]
+    traced = session_rows(tmp_path, nid, chat_session(svc, nid, "lines"))  # 压缩那次也记在对话自己的会话文件里
+    assert [x["role"] for x in traced] == ["chat_system", "chat_summary", "chat_system"]
     history = chat_history(svc, nid)
     assert history["context_summarized"] is True and len(users(history)) == 2
     assert roles(history) == ["user", "assistant", "user", "assistant"]
@@ -368,21 +358,6 @@ def test_a_failed_summary_is_not_tried_again_within_the_same_turn():
     assert len(model.log) == 1
 
 
-# ---- 回复前想一次 ----
-
-
-@pytest.mark.thinking
-def test_thinking_uses_the_compressed_talk_too(tmp_path):
-    talk = Talk(tmp_path, big=Cap(capacity=1_000_000, reply="答" * 2_000), small=Cap(capacity=32_000))
-    for _ in range(20):
-        talk.say("字" * 2_000)
-    talk.use("small")
-    events = talk.say()
-    assert "thought" in events and "think_failed" not in events and events[-1] == "done"
-    [thinking] = [m for k, _, m in talk.model.log if k == "想"]
-    assert "摘摘摘" in thinking[-1].text
-
-
 # ---- 手动压缩、停止 ----
 
 
@@ -401,7 +376,7 @@ def test_compressing_by_hand_is_immediate_and_refused_when_there_is_nothing_or_i
     talk.say("第三句")
     last = talk.model.log[-1][2]
     assert "摘摘摘" in last[1].content and "只有一句" not in last[1].content
-    waiting = chat_send(talk.svc, talk.nid, "world", "占着")
+    waiting = chat_send(talk.svc, talk.nid, "lines", "占着")
     assert "正在回复" in client.post(url).json()["detail"]
     waiting.close()
 
@@ -467,11 +442,11 @@ def test_every_task_has_a_name_for_error_messages():
     assert set(_TASK_NAMES) == set(Task)
 
 
-# ---- 换到小模型后的旧摘要、想一次搜到的技巧 ----
+# ---- 换到小模型后的旧摘要 ----
 
 
 def test_an_old_summary_too_long_for_the_new_model_is_shortened_first():
-    old = {"text": "旧" * 8_000, "upto": "a0", "material": "", "forget_upto": "h0", "seen_upto": "a0", "clip": None}
+    old = {"text": "旧" * 8_000, "upto": "a0", "material": {}, "forget_upto": "h0", "seen_upto": "a0", "clip": None}
     messages = [
         *_said(0),
         HumanMessage("字" * 3_000, id="h1"),
@@ -497,17 +472,6 @@ def test_a_sixteen_thousand_model_can_keep_talking(tmp_path):
         assert talk.say()[-1] == "done"
 
 
-def test_skills_found_while_thinking_are_given_whole_and_only_as_many_as_fit(monkeypatch):
-    skills = [SimpleNamespace(name=n, text=f"# {n}\n" + n * 3_000) for n in "甲乙丙"]
-    monkeypatch.setattr(thinking.retrieve, "find", lambda query: skills)
-    ask = ai_message("", ("find_skills", {"query": "打斗"}))
-    model = FakeToolChat(script=[ask, ask, ai_message("想好了")])
-    thought = thinking.think(model, "要想的事", {}, full_at=thinking.tokens_for("要想的事") + 7_800)
-    first, second = (m.text for m in model.seen[-1] if isinstance(m, ToolMessage))
-    assert "甲" * 3_000 in first and "乙" * 3_000 in first and "丙" not in first
-    assert second == "没有找到合适的技巧" and thought.skills == ["甲", "乙"]
-
-
 # ---- 随机对话 ----
 
 
@@ -526,7 +490,7 @@ def _random_talk(seed: int) -> None:
         budget = Budget(capacity * r.choice([20, 60, 90]) // 100, full, r.choice([500, 2_000, 4_000]), str(which))
         said = f"「第{turn}句」" + "话" * r.choice([5, 300, 1_500])
         content = "材" * 500 + said if r.random() < 0.2 else said
-        extra = {"chat": {"text": said}} | ({"material": "材" * 500} if content != said else {})
+        extra = {"chat": {"text": said}} | ({"material": {"book": "材" * 500}} if content != said else {})
         messages.append(HumanMessage(content, id=f"h{turn}", additional_kwargs=extra))
         for _ in range(r.choice([1, 2, 5])):
             try:

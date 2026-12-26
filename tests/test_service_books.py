@@ -38,8 +38,8 @@ def test_a_new_novel_has_the_built_in_kinds_and_nothing_else(tmp_path):
 def test_delete_novel_removes_that_book_only(tmp_path):
     svc, nid = make(tmp_path)
     other = svc.create_novel("乙")
-    changes.apply_write(tmp_path, nid, f"outline:{builders.volume(tmp_path, nid)}", "内容", "user")
-    changes.apply_write(tmp_path, other, f"outline:{builders.volume(tmp_path, other)}", "内容", "user")
+    changes.apply_write(tmp_path, nid, f"card:{builders.card(tmp_path, nid)}", "内容", "user")
+    changes.apply_write(tmp_path, other, f"card:{builders.card(tmp_path, other)}", "内容", "user")
 
     svc.delete_novel(nid)
     assert not (tmp_path / nid).exists()

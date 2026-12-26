@@ -10,7 +10,6 @@ from platformdirs import user_config_path
 class Settings:
     data_dir: Path
     settings_file: Path  # 服务商、模型分配这些在页面里改的设置；全软件一份，所以不放在书的目录里
-    check_chapter_end: bool = True  # 每章写完后让模型判断一次有没有写到计划章末；关掉就不多花这一次调用
 
 
 def load_settings() -> Settings:
@@ -19,5 +18,4 @@ def load_settings() -> Settings:
     return Settings(
         data_dir=Path(os.getenv("DATA_DIR", "data/novels")),
         settings_file=Path(settings_dir) / "app_settings.json",
-        check_chapter_end=os.getenv("CHECK_CHAPTER_END", "1").strip().lower() not in ("0", "false", "off", "no"),
     )

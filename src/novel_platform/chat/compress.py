@@ -3,8 +3,8 @@
 对话一直累积；用到一定的 token（多少由 llm.models 按模型的容量定），就把较早的轮次总结成一段摘要，之后发
 "摘要 + 最近若干完整轮次"；本轮自己就装不下时，摘要连本轮前几步一起收，太长的工具结果截短。交给模型的永远装得下，
 装不下就报错。会话文件里的原始消息一条不动，页面历史仍然看得到全部。
-摘要缓存在会话文件的压缩边界行里（{'text': 摘要, 'upto': 已总结到的消息 id, 'material': 被压进摘要的最近一份材料,
-'forget_upto': 技巧原文和回复前的思考换成占位换到哪一条, 'seen_upto': 压缩时最后一条是哪条, 'clip': 到那一条为止的工具结果每条最多留多少字，None 是不截}），读最后一条。
+摘要缓存在会话文件的压缩边界行里（{'text': 摘要, 'upto': 已总结到的消息 id, 'material': 被压进摘要的几块材料 {哪一块: 原文}（后面又带过的不在内）,
+'forget_upto': 查到的技巧原文换成占位换到哪一条, 'seen_upto': 压缩时最后一条是哪条, 'clip': 到那一条为止的工具结果每条最多留多少字，None 是不截}），读最后一条。
 "一轮"从作者的一句话开始，"一步"是一次模型回复连同它调的工具的返回，不会被拆开。
 """
 
@@ -53,9 +53,9 @@ def _transcript(messages: list) -> str:
     return "\n".join(lines)
 
 
-def _with_summary(summary: str, material: str, messages: list) -> list:
-    """摘要和被压进摘要的那份材料接在第一句话前面：消息序列仍然从作者的话开始，不用另加一条系统消息。"""
-    head = [p for p in (f"{_HEADER}\n{summary}" if summary else "", material) if p]
+def _with_summary(summary: str, material: dict[str, str], messages: list) -> list:
+    """摘要和被压进摘要的那几块材料接在第一句话前面：消息序列仍然从作者的话开始，不用另加一条系统消息。"""
+    head = [p for p in (f"{_HEADER}\n{summary}" if summary else "", *material.values()) if p]
     if not head or not messages:
         return messages
     first = messages[0].model_copy(update={"content": "\n\n".join([*head, messages[0].content])})
@@ -80,7 +80,7 @@ def _clipped(message: BaseMessage, most: int | None) -> BaseMessage:
 
 @dataclass(frozen=True)
 class Budget:
-    """一次调用能用多少 token。fixed 是对话以外的开销：系统提示、工具说明、这一轮另带的技巧。"""
+    """一次调用能用多少 token。fixed 是对话以外的开销：系统提示和工具说明。"""
 
     compact_at: int  # 用到这么多就压缩
     full_at: int  # 最多用这么多
@@ -121,7 +121,7 @@ class _View(NamedTuple):
     """交给模型的样子：摘要、材料，然后是对话的后一段 rest。从一轮的中间切开时，said 是那一轮作者的话：它总要在。"""
 
     summary: str
-    material: str
+    material: dict[str, str]
     said: HumanMessage | None
     rest: list
 
@@ -135,13 +135,14 @@ class _View(NamedTuple):
         return sum(map(size, self.messages()))
 
     def without(self, cut: int) -> "_View":
-        """前 cut 条并进摘要以后的样子，摘要还空着。被并掉的材料接在摘要后面；留下的里有材料（那份更新）就不接。"""
+        """前 cut 条并进摘要以后的样子，摘要还空着。被并掉的材料接在摘要后面；留下的里又带过的那几块（更新）不接。"""
         if not cut:
             return self
         dropped, rest = self.rest[:cut], self.rest[cut:]
         said = None if isinstance(rest[0], HumanMessage) else _last_human([self.said, *dropped])
-        newer = memory.last_material([said, *rest])
-        return _View("", "" if newer else memory.last_material(dropped) or self.material, said, rest)
+        newer = memory.materials([said, *rest])
+        older = {**self.material, **memory.materials(dropped)}
+        return _View("", {k: text for k, text in older.items() if k not in newer}, said, rest)
 
 
 def _view(messages: list, cache: dict | None) -> _View:
@@ -155,16 +156,10 @@ def _view(messages: list, cache: dict | None) -> _View:
     for i in range(0 if seen_upto is None else seen_upto + 1):
         shown[i] = _clipped(shown[i], cache.get("clip"))
     if at is None:
-        return _View("", "", None, shown)
+        return _View("", {}, None, shown)
     rest = shown[at + 1 :]
     said = _last_human(shown[: at + 1]) if rest and not isinstance(rest[0], HumanMessage) else None
-    return _View(cache["text"], cache.get("material", ""), said, rest)
-
-
-def words(messages: list, cache: dict | None) -> list[str]:
-    """这段对话双方说过的话，一条一项；压缩过的那一段换成摘要。"""
-    view = _view(messages, cache)
-    return [f"{_HEADER.strip('# ')}：{view.summary}"] * bool(view.summary) + memory.talk(view.talk())
+    return _View(cache["text"], cache.get("material", {}), said, rest)
 
 
 def used_tokens(messages: list, cache: dict | None, budget: Budget) -> int:
@@ -218,7 +213,8 @@ def _start(view: _View, budget: Budget) -> int:
     turns = [i for i, m in enumerate(view.rest) if isinstance(m, HumanMessage)]
     now = turns[-1] if turns else 0
     steps = [i for i, m in enumerate(view.rest) if isinstance(m, AIMessage) and i >= now][1:]
-    material = estimate_tokens(memory.last_material(view.rest) or view.material)  # 不管从哪里下刀它都在
+    everything = {**view.material, **memory.materials(view.rest)}  # 不管从哪里下刀它们都在
+    material = estimate_tokens("".join(everything.values()))
     comfortable = min(budget.wanted, view.size()) * KEEP_SHARE + material
     if view.without(now).size() + (budget.summary if now else 0) <= budget.most:
         # 往前走，不从头试：留下的总是少数，长对话不用把每一轮都量一遍

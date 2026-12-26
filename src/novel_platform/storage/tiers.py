@@ -15,14 +15,14 @@ TIERS = ("工具人", "次要人物", "主要人物", "主角")  # 从轻到重
 _CELLS = {"identity": "身份和经历", "manner": "办事方式", "stance": "立场", "last_resort": "底牌", "secret": "秘密"}
 
 
-def _rank(tier: str) -> int:
+def rank(tier: str) -> int:
     return TIERS.index(tier) if tier in TIERS else -1
 
 
 def suggest(s: Session, card_id: str, person_ref: str, tier: str, why: str) -> str | None:
     """这个人在这张卡里担的事，该升到 tier 了，why 是一句理由。不是往上升的、他忽略过的不提，返回 None。"""
     person = fields.target(s, person_ref)
-    if _rank(tier) <= _rank(person.tier):
+    if rank(tier) <= rank(person.tier):
         return None
     text = f"{person.name}可以从{person.tier or '没定档'}升为{tier}：{why}"
     return issues.add(s, RAISE, text, card_id=card_id, about=[person_ref], weak=True, suggestion=tier)

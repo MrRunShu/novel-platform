@@ -15,8 +15,8 @@ from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
 from novel_platform.llm.models import Task
 from novel_platform.planning import volume_ai, volume_text
-from novel_platform.storage import changes, forms, ids, novels, volumes, volumestore
-from novel_platform.storage.models import Form
+from novel_platform.storage import changes, forms, ids, novels, shelf, volumes, volumestore
+from novel_platform.storage.models import Form, Volume
 from novel_platform.storage.timeline import Timeline
 
 if TYPE_CHECKING:
@@ -34,6 +34,36 @@ _SLOTS = (
 )
 
 
+# ---- 建、改 ----
+
+
+def create(
+    service: "Service", novel_id: str, cells: dict, *, name: str = "", before_id: str | None = None, mode: str = ASK
+) -> dict:
+    """建一卷，接着问作者那三件里他还没说的（或全由 AI 写）。cells 是他已经说了的几格，要有 premise。返回 {id, change_id} 加 look 的样子。"""
+    if not cells.get("premise", "").strip():
+        raise InvalidInput("本卷梗概不能空着")
+    root = service.root
+    record = changes.recording(root, novel_id, who="user", summary="新建了一卷")
+    with record as change, novels.session_with_files(root, novel_id) as (s, _):
+        volume_id = shelf.create_volume(root, novel_id, name, before_id=before_id)
+        change.target = _scope(volume_id)
+        volumes.write_cells(s, volume_id, cells, volumes.USER)
+    return {"id": volume_id, "change_id": change.id, **begin(service, novel_id, volume_id, mode)}
+
+
+def edit(service: "Service", novel_id: str, volume_id: str, cells: dict, by: str = volumes.USER) -> str:
+    """改卷名（name）和卷纲的几格，返回改动的 id。by 是 AI 时作者写过的格子不动。"""
+    root, texts = service.root, dict(cells)
+    who = "user" if by == volumes.USER else "ai"
+    record = changes.recording(root, novel_id, who=who, summary="改了卷纲", target=_scope(volume_id))
+    with record as change, novels.session_with_files(root, novel_id) as (s, _):
+        if "name" in texts:
+            volumestore.set_volume_name(root, novel_id, volume_id, texts.pop("name"))
+        volumes.write_cells(s, volume_id, texts, by)
+    return change.id
+
+
 # ---- 问作者 ----
 
 
@@ -41,6 +71,9 @@ def begin(service: "Service", novel_id: str, volume_id: str, mode: str = ASK) ->
     if mode not in (ASK, AUTO):
         raise InvalidInput("没有这种问法")
     with novels.session(service.root, novel_id) as s:
+        turn = _turn(s, volume_id)
+        if mode == AUTO and turn and turn["question"]:  # 问到一半说后面都你来：答过的留着
+            asking.answer(s, turn["form_id"], turn["question"]["ask_id"], leave="rest")
         cells = volumes.read(s, volume_id)["cells"]
         slots = [x for x in _SLOTS if cells[x.key]["by"] != volumes.USER]
         if mode == ASK and slots:
@@ -66,6 +99,27 @@ def said(service: "Service", novel_id: str, volume_id: str, text: str, last_repl
     model = service.model_for(novel_id, Task.CHAT, "读作者的话")
     turn = asking.said(service.root, novel_id, form_id, text, model, last_reply=last_reply)
     return _go_on(service, novel_id, volume_id, turn) | {"heard": turn}
+
+
+def questions(s: Session) -> list[dict]:
+    """正在问作者的，一卷一件 [{volume_id, name 卷名, 加 look 的 question 的几格}]。"""
+    out = []
+    for form in s.scalars(select(Form).where(Form.name == _FORM).order_by(Form.created)):
+        question, volume_id = asking.look(s, form.id)["question"], ids.id_of(form.scope)
+        if question:
+            out.append({"volume_id": volume_id, "name": volumestore.volume_row(s, volume_id).name, **question})
+    return out
+
+
+def outdated(s: Session) -> list[dict]:
+    """AI 写的里有过时的卷 [{volume_id, name, cells: [格子的叫法]}]。推这一卷的卡之前会自己重写，作者也可以现在就要。"""
+    out = []
+    for volume in s.scalars(select(Volume).order_by(Volume.position)):
+        cells = volumes.read(s, volume.id)["cells"]
+        stale = [volumes.CELLS[k].title for k, x in cells.items() if x["stale"]]
+        if stale:
+            out.append({"volume_id": volume.id, "name": volume.name, "cells": stale})
+    return out
 
 
 def resume(service: "Service", novel_id: str, volume_id: str) -> dict:

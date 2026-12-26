@@ -1,17 +1,8 @@
-"""开书和融合在后台干活时共用的两样。"""
+"""开书和融合在后台调模型时共用的一样。"""
 
 from collections.abc import Callable
-from contextlib import nullcontext
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.storage import turns
-
-Turn = tuple[str, str]  # 作者哪个对话的哪句话引出来的 (session_id, turn_id)，退回它就一起退
-
-
-def during(turn: Turn | None):
-    """里面的写入算在作者那句话头上。"""
-    return turns.during(*turn) if turn else nullcontext()
 
 
 def readable(label: str, call: Callable):

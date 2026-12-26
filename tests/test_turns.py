@@ -22,7 +22,7 @@ from novel_platform.storage import (
     turns,
     volumestore,
 )
-from novel_platform.storage.models import Book, Card, ChangeLog, ChangeRecord, Line, LineRecord, Volume
+from novel_platform.storage.models import Book, Card, ChangeLog, ChangeRecord, Character, Line, SettingChange, Volume
 
 SKIP = {"change_log", "changes", "file_token", "schema_info", "chat_sessions"}
 
@@ -153,7 +153,7 @@ def test_rewind_only_touches_the_given_turns(tmp_path, nid, vol):
 
 def test_cell_changed_again_is_kept_and_earlier_turns_do_not_override_it(tmp_path, nid, vol):
     with ai(nid, "t1"):
-        change(tmp_path, nid, Volume, vol, name="AI一", tone="AI调")
+        change(tmp_path, nid, Volume, vol, name="AI一", shape="轻松")
     change(tmp_path, nid, Volume, vol, name="手改")
     with ai(nid, "t2"):
         change(tmp_path, nid, Volume, vol, name="AI二")
@@ -170,7 +170,7 @@ def test_cell_changed_again_is_kept_and_earlier_turns_do_not_override_it(tmp_pat
         }
     ]
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == "又手改"
-    assert value(tmp_path, nid, Volume, vol, "tone") == ""  # 同一行没动过的格子照退
+    assert value(tmp_path, nid, Volume, vol, "shape") == ""  # 同一行没动过的格子照退
 
 
 def test_new_row_is_deleted_when_only_status_cells_changed(tmp_path, nid):
@@ -264,16 +264,16 @@ def test_new_chapter_that_the_author_retouched_keeps_its_text(tmp_path, nid):
 def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
     cid = card(tmp_path, nid, source="ai", pending="new")
     chid = builders.planned_chapter(tmp_path, nid, cid, story="任务")
-    line = lines.create_line(tmp_path, nid, "旧线")["id"]
+    who = builders.person(tmp_path, nid, "罗兰")
     with ai(nid):
         cardstore.accept_card(tmp_path, nid, cid)
         chapterstore.update_chapter(tmp_path, nid, cid, chid, {"bundle": {"sections": []}})
         # 写章接口的顺序：快照、正文、标记、摘要和检查、写完后的提议
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "开宴", "AI 写", chapter_id=chid)
         authors.mark(tmp_path, nid, f"chapter:{chid}", "AI 写", "ai")
-        chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "摘要", "check": {"words": 3}})
-        new_line = lines.create_line(tmp_path, nid, "新线", state=lines.PENDING)["id"]
-        record = lines.add_record(tmp_path, nid, new_line, "AI 写", chapter_id=chid, state=lines.PENDING)["id"]
+        chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "摘要", "update_error": "没成"})
+        chapterstore.finish_chapter(tmp_path, nid, cid, chid, "开宴", "AI 写")
+        made = builders.change(tmp_path, nid, who, "资源", "怀表", chid, pending=True)
         volumestore.set_volume_name(tmp_path, nid, vol, "和正文无关")
     rewrite(tmp_path, nid, cid, chid, "手改")
 
@@ -282,10 +282,9 @@ def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
     assert [(k["table"], k["column"], k["name"]) for k in kept] == [("chapters", "正文", "第 1 章 · 章（卡）")]
     assert chapterstore.read_bundle(tmp_path, nid, cid, chid) == {"sections": []}
     chapter_now = chapterstore.read_chapter(tmp_path, nid, chid)
-    assert (chapter_now["status"], chapter_now["summary"], chapter_now["check"]) == ("done", "摘要", {"words": 3})
+    assert (chapter_now["status"], chapter_now["summary"], chapter_now["update_error"]) == ("done", "摘要", "没成")
     assert value(tmp_path, nid, Card, cid, "pending") == ""
-    assert value(tmp_path, nid, LineRecord, record, "chapter_id") == chid
-    assert {line, new_line} == {x["id"] for x in lines.list_lines(tmp_path, nid)}
+    assert value(tmp_path, nid, SettingChange, made, "chapter_id") == chid
     assert volumestore.read_volume(tmp_path, nid, vol)["name"] == ""  # 和正文无关的照退
 
 
@@ -355,13 +354,14 @@ def test_missing_parent_is_skipped_and_reported(tmp_path, nid):
 
 
 @pytest.mark.parametrize("as_ref", [False, True])
-def test_row_still_referenced_inside_json_is_kept(tmp_path, nid, vol, as_ref):
+def test_row_still_referenced_inside_json_is_kept(tmp_path, nid, as_ref):
+    cid = card(tmp_path, nid)
     with ai(nid):
-        line = lines.create_line(tmp_path, nid, "AI 的线")["id"]
-    change(tmp_path, nid, Volume, vol, line_ids=[f"line:{line}" if as_ref else line])
+        who = builders.character(tmp_path, nid, "AI 的人")[7:]
+    change(tmp_path, nid, Card, cid, people=[f"person:{who}" if as_ref else who])
     kept = turns.rewind(tmp_path, nid, ["t1"])
-    assert [(k["table"], k["reason"]) for k in kept] == [("lines", "还在别处用着")]
-    assert value(tmp_path, nid, Line, line, "name") == "AI 的线"
+    assert [(k["table"], k["reason"]) for k in kept] == [("characters", "还在别处用着")]
+    assert value(tmp_path, nid, Character, who, "name") == "AI 的人"
 
 
 def test_serial_numbers_do_not_go_back(tmp_path, nid):

@@ -17,18 +17,20 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Sys
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from novel_platform import app
 from novel_platform.chat import memory
-from novel_platform.chat.agent import ChatManager
-from novel_platform.chat.tools import build_tools, unusable_here
+from novel_platform.chat.page import parse
+from novel_platform.chat.tools import build_tools
+from novel_platform.chat.work_tools import ToolContext
+from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import index
-from novel_platform.storage import chat_sessions, db, transcript, volumestore
+from novel_platform.storage import chat_sessions, db, shelf, transcript, volumestore
 from novel_platform.storage.ids import ID_LEN
-from novel_platform.storage.models import AuthorMarks, Volume
+from novel_platform.storage.models import AuthorMarks
 
 this_copy.check()
 
@@ -72,22 +74,42 @@ def fake_embedder():
     index.clear_embedder()
 
 
-@pytest.fixture(autouse=True)
-def _no_thinking(request, monkeypatch):
-    """世界观页回复前的思考默认跳过：它多调一次模型，会吃掉按顺序放回复的假模型的脚本。
-    要测思考的测试标上 @pytest.mark.thinking。"""
-    if request.node.get_closest_marker("thinking"):
-        return
-    monkeypatch.setattr(ChatManager, "_think", lambda *a, **k: ("", None))
-    monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
+NO_PROBLEMS = '{"问题": []}'
+# 写章前后陪着的几次调用默认怎么答：想好了、没有毛病。测的不是它们的测试，就不用把它们的回复排进 responses
+SIDES = {"chapter_think": "先接住上一章，再往下走。"} | dict.fromkeys(
+    ("chapter_check", "stage_check", "card_check"), NO_PROBLEMS
+)
 
 
 class FakeChat(FakeListChatModel):
-    """按顺序返回预设文本（用完即抛错，不循环），并记下每次收到的 (系统提示词, 用户消息)。"""
+    """按顺序返回预设文本（用完即抛错，不循环），并记下每次收到的 (系统提示词, 用户消息)。
+    sides 里的角色不占 responses，也不记进 calls：{提示词名: 回复}，回复是一串时一次用一个，最后一个一直用；
+    它们收到的用户消息记在 side_calls [(提示词名, 用户消息)]。"""
 
     calls: list = Field(default_factory=list)
+    sides: dict = Field(default_factory=lambda: dict(SIDES))
+    side_calls: list = Field(default_factory=list)
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def asked(self, role: str) -> list[str]:
+        """sides 里这个角色每次收到的用户消息。"""
+        return [user for name, user in self.side_calls if name == role]
+
+    def _side(self, messages) -> str | None:
+        role = next((x for x in self.sides if messages[0].content == load_prompt(x)), None)
+        if role is None:
+            return None
+        self.side_calls.append((role, messages[-1].content))
+        reply = self.sides[role]
+        if isinstance(reply, list):
+            reply = reply.pop(0) if len(reply) > 1 else reply[0]
+        return reply
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs: Any) -> str:
+        if (side := self._side(messages)) is not None:
+            return side
         self.calls.append((messages[0].content, messages[-1].content))
         if self.i >= len(self.responses):
             raise RuntimeError("预设响应已用完")
@@ -126,11 +148,9 @@ class GateChat(FakeChat):
             yield chunk
 
 
-def usable_tools(ctx) -> list:
-    """这个页面能用的工具。工具清单不管在哪个页面都给全套，页面用不了的调了只回一句"用不了"：这里把它们去掉，
-    测"哪个页面能用哪个工具"时用它。"""
-    blocked = unusable_here(ctx)
-    return [t for t in build_tools(ctx) if t.name not in blocked]
+def chat_tools(svc, nid: str, scope: str = "lines", **said) -> dict:
+    """作者在 scope 这一页时聊天的工具 {名字: 工具}。said 是 said（他这句话）、quoted、may_act。"""
+    return {t.name: t for t in build_tools(ToolContext(svc, nid, parse(scope), **said))}
 
 
 def usage_of(tokens_in: int, tokens_out: int, cache: int | None = None, think: int | None = None) -> dict:
@@ -159,6 +179,9 @@ class UsageChat(BaseChatModel):
     def _llm_type(self) -> str:
         return "usage-fake"
 
+    def bind_tools(self, tools, **kwargs):
+        return self
+
     def _next(self) -> str:
         text = self.responses[self.i]
         self.i += 1
@@ -181,7 +204,7 @@ class UsageChat(BaseChatModel):
 _SESSIONS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()  # 测试用：服务 -> {(书, 页面范围): 对话 id}
 
 
-def chat_session(svc, nid: str, scope: str = "world") -> str:
+def chat_session(svc, nid: str, scope: str = "lines") -> str:
     """测试用：给 (书, 页面范围) 建一个对话并取好名字，返回它的 id；同一个范围再调用拿到同一个。
     取了名字就不会触发自动起名（起名会多调一次模型，吃掉假模型的脚本、污染 fake.seen）。"""
     known = _SESSIONS.setdefault(svc, {})
@@ -201,22 +224,22 @@ def volume_page(svc, nid: str) -> str:
 
 def chat_send(svc, nid: str, scope: str, text: str, **kwargs):
     """测试用：在页面范围 scope 上、对这个范围专用的对话发一句话（返回事件迭代器）。
-    世界观页的普通对话没有问题卡：要测问题卡就在 volume_page 上说。"""
+    平常聊天的测试都在线库页说：在世界观页对一本空书说话，是在开书。"""
     return svc.chat.send(nid, chat_session(svc, nid, scope), scope, text, **kwargs)
 
 
-def chat_answer(svc, nid: str, scope: str, answer):
-    """像页面一样回答现在停着的那张卡；没有卡时 id 给空串，由被测代码报错。"""
+def chat_answer(svc, nid: str, scope: str, key: str, text: str = ""):
+    """像页面一样回答现在停着的那张问题卡；没有卡时 id 给空串，由被测代码报错。"""
     sid = chat_session(svc, nid, scope)
     pending = svc.chat.history(nid, sid)["pending"]
-    return svc.chat.answer(nid, sid, scope, answer, interrupt_id=pending["interrupt_id"] if pending else "")
+    return svc.chat.answer(nid, sid, scope, card_id=pending["id"] if pending else "", key=key, text=text)
 
 
-def chat_history(svc, nid: str, scope: str = "world") -> dict:
+def chat_history(svc, nid: str, scope: str = "lines") -> dict:
     return svc.chat.history(nid, chat_session(svc, nid, scope))
 
 
-def chat_memory(svc, nid: str, scope: str = "world") -> list:
+def chat_memory(svc, nid: str, scope: str = "lines") -> list:
     """这个范围专用的对话记在会话文件里的消息（模型看到的那份记忆）。"""
     return stored_memory(svc, nid, chat_session(svc, nid, scope))
 
@@ -339,6 +362,14 @@ def split_reply(*pieces: list[tuple]) -> str:
     return json.dumps({"段": body}, ensure_ascii=False)
 
 
+def update_reply(summary: str = "概述", **parts) -> str:
+    """写后更新的合格回复；不给 parts 就是只有概述，什么都没提。"""
+    return json.dumps({"概述": summary, **parts}, ensure_ascii=False)
+
+
+UPDATE = update_reply()
+
+
 def outline_reply(*stories: str, first: int = 1) -> str:
     """每章那段话的合格回复。first 只管章名从几起，免得几次回复重名。"""
     body = [
@@ -364,14 +395,11 @@ def fake_id(name: str) -> str:
     return name.ljust(ID_LEN, "0")
 
 
-def pinned_outline(root, novel_id, volume_id: str, text: str) -> str:
-    """一卷，id 固定成给的值，卷纲写好；返回卷纲的引用。脚本化的测试数据（假模型的工具调用、写死的 ref）要在建书之前写好，
+def pinned_card(root, novel_id, card_id: str, text: str) -> str:
+    """一张故事卡，id 固定成给的值；返回它的引用。脚本化的测试数据（假模型的工具调用、写死的 ref）要在建书之前写好，
     等不到随机 id。"""
-    made = builders.volume(root, novel_id)
-    with db.session(root, novel_id) as s:
-        s.execute(update(Volume).where(Volume.id == made).values(id=volume_id))
-    volumestore.write_outline(root, novel_id, volume_id, text)
-    return f"outline:{volume_id}"
+    shelf.add_card(root, novel_id, card_id, text)
+    return f"card:{card_id}"
 
 
 def write_skill(

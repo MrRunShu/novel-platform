@@ -43,7 +43,7 @@ from novel_platform.storage import (
     seeds,
     shelf,
 )
-from novel_platform.storage.models import Chapter, Entry, Fact, Knowing, Seed
+from novel_platform.storage.models import Chapter, Entry, Seed
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing.write_chapter import KIND as WRITE_KIND
 from novel_platform.writing.write_chapter import start_writing
@@ -134,15 +134,6 @@ def character(root: Path, novel_id: str, name: str = "岑野", **cells) -> str:
         return f"person:{characters.create(s, name, **cells)}"
 
 
-def knowings(root: Path, novel_id: str, rows: list[tuple[str, str, str]]) -> None:
-    """旧账本的条目 [(事实, 谁, 章 id)]，只有写后更新的测试用；跟着 ledger 一起删。"""
-    with novels.session(root, novel_id) as s:
-        for n, (text, who, chapter_id) in enumerate(rows):
-            s.add(Fact(id=f"f{n}".ljust(12, "0"), text=text, created=f"{n:03d}"))
-            s.flush()
-            s.add(Knowing(id=f"k{n}".ljust(12, "0"), fact_id=f"f{n}".ljust(12, "0"), who=who, chapter_id=chapter_id))
-
-
 def all_seeds(root: Path, novel_id: str) -> list[dict]:
     """全部伏笔的各格，先建的在前，打算埋的也在内。"""
     with novels.session(root, novel_id) as s:
@@ -230,10 +221,11 @@ def finish_jobs(svc, novel_id: str) -> None:
         assert svc.jobs.wait(job["id"], _JOB_SECONDS), f"{job['label']}一直没结束"
 
 
-def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, mode="new", **kw) -> dict:
+def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, auto=False, mode="new", **kw) -> dict:
     """开始写章，不等它，返回这件活。不给 items 就是写一章：mode、chapter_id、idea 说写哪一章、怎么写。"""
     clock = {key: kw.pop(key) for key in ("autosave_every", "clock") if key in kw}
-    return start_writing(svc, novel_id, card_id, [{"mode": mode, **kw}] if items is None else items, rest=rest, **clock)
+    items = [{"mode": mode, **kw}] if items is None else items
+    return start_writing(svc, novel_id, card_id, items, rest=rest, auto=auto, **clock)
 
 
 def write(svc, novel_id: str, card_id: str, **kw) -> Written:

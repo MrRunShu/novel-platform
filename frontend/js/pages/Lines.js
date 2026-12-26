@@ -57,7 +57,7 @@ export default {
     <div class="node">
       <CrumbBar :crumbs="crumbs" />
       <PageFrame kind="lines" no-toc :loading="!data && !error">
-        <template #chat><ChatPanel :novel-id="id" scope="world" @changed="load" /></template>
+        <template #chat><ChatPanel :novel-id="id" scope="lines" @changed="load" /></template>
 
         <ErrorNotice v-if="error" :text="error" @retry="load" />
         <p v-else-if="!data" class="page__hint">{{ L.loading }}</p>

@@ -3,7 +3,6 @@
 页面只看得到卷名、本卷梗概、完结条件；别的几格是给 AI 用的，不返回。
 """
 
-from contextlib import contextmanager
 from typing import Literal
 
 from fastapi import APIRouter
@@ -19,9 +18,7 @@ from novel_platform.storage import (
     novels,
     route,
     seeds,
-    shelf,
     volumes,
-    volumestore,
 )
 from novel_platform.storage.models import Card, Line
 from novel_platform.storage.timeline import Timeline
@@ -119,32 +116,16 @@ def _card(s, found: dict) -> dict:
 # ---- 建、改、删 ----
 
 
-@contextmanager
-def _editing(svc, novel_id: str, summary: str, target: str = ""):
-    """作者的一次改动，里面调的几个函数同一个事务。"""
-    record = changes.recording(svc.root, novel_id, who="user", summary=summary, target=target)
-    with record as change, novels.session_with_files(svc.root, novel_id) as (s, _):
-        yield s, change
-
-
 @router.post("/volumes")
 def create_volume(novel_id: str, body: VolumeIn, svc: Svc):
     """建好以后问三件事（mode=ask），别的由 AI 写。返回 {id, change_id, question, job}。"""
-    with _editing(svc, novel_id, "新建了一卷") as (s, change):
-        volume_id = shelf.create_volume(svc.root, novel_id, body.name, before_id=body.before_id)
-        change.target = ids.make_ref("volume", volume_id)
-        volumes.write_cells(s, volume_id, {"premise": body.premise}, volumes.USER)
-    return {"id": volume_id, "change_id": change.id, **volume_plan.begin(svc, novel_id, volume_id, body.mode)}
+    cells = {"premise": body.premise}
+    return volume_plan.create(svc, novel_id, cells, name=body.name, before_id=body.before_id, mode=body.mode)
 
 
 @router.put(_VOLUME)
 def edit_volume(novel_id: str, volume_id: str, body: VolumeEditIn, svc: Svc):
-    given = body.model_dump(exclude_none=True)
-    with _editing(svc, novel_id, "改了卷纲", ids.make_ref("volume", volume_id)) as (s, change):
-        if "name" in given:
-            volumestore.set_volume_name(svc.root, novel_id, volume_id, given.pop("name"))
-        volumes.write_cells(s, volume_id, given, volumes.USER)
-    return {"change_id": change.id}
+    return {"change_id": volume_plan.edit(svc, novel_id, volume_id, body.model_dump(exclude_none=True))}
 
 
 @router.delete(_VOLUME)

@@ -151,6 +151,33 @@ def questions(s: Session) -> list[dict]:
     return out
 
 
+def drafts(s: Session) -> list[dict]:
+    """展开好、等作者看的草稿 [{stage_id 写梗概的那一张, card_id, premise, stages: [{id, name, intro, steps: [一步一句]}]}]。"""
+    out = []
+    homes = select(Stage.draft_of).where(Stage.draft_of.is_not(None))
+    for home in s.scalars(select(Stage).where(Stage.id.in_(homes)).order_by(Stage.position)):
+        found = route.read_drafts(s, home.card_id)
+        told = [
+            {
+                **{k: x[k] for k in ("id", "name", "intro")},
+                "steps": [numbered(y) for y in found["steps"] if y["stage_id"] == x["id"]],
+            }
+            for x in found["stages"]
+            if x["draft_of"] == home.id
+        ]
+        out.append({"stage_id": home.id, "card_id": home.card_id, "premise": home.premise, "stages": told})
+    return out
+
+
+def rewritten(s: Session) -> dict[str, list[dict]]:
+    """{卡 id: AI 重写了名称、介绍，等作者认的阶段 [{id, name, intro}]}。"""
+    out: dict[str, list[dict]] = {}
+    for x in s.scalars(select(Stage).where(Stage.draft_of.is_(None)).order_by(Stage.position)):
+        if x.unconfirmed:
+            out.setdefault(x.card_id, []).append({"id": x.id, "name": x.name, "intro": x.intro})
+    return out
+
+
 def settle(service: "Service", novel_id: str, stage_id: str, key: str, *, mode: str) -> dict:
     """返回 {job}，只记着的是 {change_id}。"""
     if key == STEP:

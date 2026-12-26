@@ -38,11 +38,11 @@ _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 _VIEW_ONLY = {"seen_chapters", "jobs", "deductions", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
-_COPIES = {"bundle", "check", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
+_COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
-_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "check", "update_error", "ai_touched")
+_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "work", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "people")
-_ROWS_WITH_BODY = ("line_records", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
+_ROWS_WITH_BODY = ("setting_changes", "seeds")  # 带 chapter_id 的整行
 
 # 阶段只是分界，撤掉以后里面的步归前一个；这张卡只剩它一个时不能撤，步会没有地方放
 _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.card_id = it.card_id
@@ -215,17 +215,13 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
             cards.add((change, row["card_id"]))
 
     rows = [e for e in entries if e["op"] != "f"]
-    products, hanging = [], set()  # hanging: 这些行挂着的线、人物的一项、记录，跟着它们一起留
+    products, hanging = [], set()  # hanging: 这些行挂着的人物的一项，跟着它们一起留
     for e in rows:
         row = e["new"] or e["old"]
         if e["tbl"] in _ROWS_WITH_BODY and (e["change_id"], row["chapter_id"]) in wrote:
             products.append(e)
             hanging.add((e["change_id"], e["key"]["id"]))
             hanging.add((e["change_id"], row.get("item_id")))
-    for e in rows:
-        if e["tbl"] == "line_entries" and (e["change_id"], e["key"]["record_id"]) in hanging:
-            products.append(e)
-            hanging.add((e["change_id"], e["key"]["line_id"]))
 
     skipped = {id(e) for e in products}
     out = []
@@ -233,7 +229,7 @@ def _without_body_products(conn: sqlite3.Connection, entries: list[dict], bodies
         table, change, key = e["tbl"], e["change_id"], e["key"]
         if id(e) in skipped:
             continue
-        if table in ("lines", "person_items") and e["op"] != "u" and (change, key["id"]) in hanging:
+        if table == "person_items" and e["op"] != "u" and (change, key["id"]) in hanging:
             continue
         if table == "author_marks" and (change, key["ref"]) in marks:
             continue

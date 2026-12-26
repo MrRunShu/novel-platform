@@ -1,0 +1,243 @@
+"""写后更新：一章查完改完以后读一遍，写下概述，对一对打算写的事写出来没有，提出人物和设定的变化、新出场的人和东西，看这一章的步推进了哪条线。
+
+打算写的（步上登记的变化、要埋要收的伏笔）作者早就点过头：正文写到了就直接算数，没写到的还是打算。
+别的都是模型新提的，存成待确认；完全不问时直接收下。要么全落库，要么一条都不留。
+"""
+
+import logging
+from contextlib import suppress
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from novel_platform.errors import InvalidInput
+from novel_platform.llm import context
+from novel_platform.llm.client import ask
+from novel_platform.llm.models import Task
+from novel_platform.llm.parsing import ENTRY_CELLS, ITEM_COLUMNS, PERSON_CELLS, parse_chapter_update
+from novel_platform.planning.step_text import change_text, step_text
+from novel_platform.storage import (
+    chapterstore,
+    characters,
+    entries,
+    ids,
+    kinds,
+    lines,
+    novels,
+    proposals,
+    route,
+    seeds,
+    setting_changes,
+    setting_edit,
+    setting_text,
+)
+from novel_platform.storage import setting_fields as fields
+from novel_platform.storage.models import Character, Entry, SettingChange, Step
+from novel_platform.writing.desk import Desk
+from novel_platform.writing.facts import Facts
+
+_BLOCK = "写后更新"
+_NEW_KINDS = {"势力": kinds.FACTION, "地点": kinds.PLACE, "物品": kinds.THING}  # 正文里能新冒出来的几类设定
+_log = logging.getLogger(__name__)
+
+
+def update_chapter(desk: Desk, chapter_id: str) -> dict:
+    """更新写完的一章，返回这次提了几条 {settings, lines}。概述写进章里，「没做完」的标记同时清掉。
+    格式不合格重问最多 2 次；调用失败、落库失败向上抛。"""
+    body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
+    facts = Facts(*desk.at, chapter_id, body)
+    listed = lines.list_lines(desk.root, desk.novel_id)
+    open_lines = [x for x in listed if x["open"] or x["state"] == lines.PENDING]
+    line_ids, line_names = {x["name"]: x["id"] for x in open_lines}, {x["id"]: x["name"] for x in open_lines}
+    with novels.session(desk.root, desk.novel_id) as s:
+        planned = _planned(s, facts)
+    free = [x for x in facts.steps if x["line_id"] in (None, *line_names)]  # 归着完结了的线的，不用再看
+    on_line = {x["n"]: line_names.get(x["line_id"], "") for x in free}
+    names = {**facts.names, "打算": len(planned), "线": line_ids, "旧线": {x["name"] for x in listed}, "步": on_line}
+    text = context.chapter_update_input(
+        body=body,
+        planned=[x["text"] for x in planned],
+        steps=[f"第 {x['n']} 步（{_belongs(on_line[x['n']])}）{step_text(x)}" for x in free],
+        lines=open_lines,
+        settings=facts.settings,
+        others=facts.others,
+    )
+    result = ask(
+        desk.model(Task.AFTER),
+        "chapter_update",
+        text,
+        lambda reply: parse_chapter_update(reply, body, names),
+        format_retries=2,
+        block=_BLOCK,
+    )
+    with desk.job.saving(), novels.session_with_files(desk.root, desk.novel_id):
+        counts = _store(desk, chapter_id, body, result, names, planned, facts)
+        done = {"summary": _short(result["summary"]), "update_error": ""}
+        chapterstore.update_chapter(*desk.at, chapter_id, done)
+    return counts
+
+
+def _short(summary: str) -> str:
+    """模型常守不住字数：超过上限就截到最近的句号，没有句号就硬截。"""
+    if len(summary) <= chapterstore.CHAPTER_SUMMARY_MAX:
+        return summary
+    cut = summary[: chapterstore.CHAPTER_SUMMARY_MAX]
+    return cut[: cut.rfind("。") + 1] or cut
+
+
+# ---- 给模型看的 ----
+
+
+def _belongs(line: str) -> str:
+    return f"归「{line}」" if line else "还没归哪条线"
+
+
+def _planned(s: Session, facts: Facts) -> list[dict]:
+    """打算写在这一章的事 [{text, change 步上登记的变化和 why, seed 伏笔}]，后两样有其一。
+    谁知道什么不在里面：它一直从步上看，没有别处要记。"""
+    chapter_id = facts.chapter["id"]
+    out = [
+        {"text": change_text(facts.route, x), "change": {**x, "why": step["result"]}}
+        for step in facts.steps
+        for x in step["changes"]
+        if x["column"] != route.KNOWS
+        and x["who"].startswith(f"{fields.PERSON}:")
+        and x["chapter_id"] in (None, chapter_id)
+        and not _told_in(s, x, [c for c in step["chapter_ids"] if c != chapter_id])
+    ]
+    for seed in seeds.planned_in(s, chapter_id):
+        out.append({"text": f"{'收掉' if seed['closes'] else '埋下'}伏笔：{seed['what']}", "seed": seed})
+    return out
+
+
+def _told_in(s: Session, change: dict, chapter_ids: list[str]) -> bool:
+    """一步跨几章时，这样变化是不是已经写在别的那几章里了。"""
+    item = characters.find_item(s, *_item_key(change))
+    if item is None:
+        return False
+    told = SettingChange.item_id == item.id, SettingChange.chapter_id.in_(chapter_ids), SettingChange.state == ""
+    return s.scalar(select(SettingChange.id).where(*told).limit(1)) is not None
+
+
+def _item_key(change: dict) -> tuple[str, str, str]:
+    """步上登记的一样变化说的是谁的哪一样：(人物 id, 哪一栏, 名字；关系是对方的 id)。"""
+    return ids.id_of(change["who"]), change["column"], ids.id_of(change["to"]) if change["to"] else change["name"]
+
+
+# ---- 落库 ----
+
+
+def _store(
+    desk: Desk, chapter_id: str, body: str, result: dict, names: dict, planned: list[dict], facts: Facts
+) -> dict:
+    with novels.session(desk.root, desk.novel_id) as s:
+        for check in result["planned"]:
+            item, span = planned[check["number"] - 1], _span(body, check["text"])
+            if "seed" in item:
+                seeds.check_off(s, chapter_id, item["seed"], check["written"])
+            else:
+                _settle(s, chapter_id, item["change"], check, span)
+        mine = {_item_key(x["change"]) for x in planned if "change" in x}
+        said = [x for x in result["changes"] if _named_key(x, names) not in mine]
+        settings = sum(_record_change(s, x, chapter_id, names, _span(body, x["quote"])) for x in said)
+        settings += sum(_arrive(s, chapter_id, x) for x in result["arrived"])
+        _put_on_lines(s, desk.novel_id, result, names["线"], {x["n"]: x["id"] for x in facts.steps})
+    if desk.auto:
+        _accept_all(desk, chapter_id)
+    return {"settings": settings, "lines": len(result["new_lines"])}
+
+
+def _span(body: str, text: str) -> tuple[int | None, int | None]:
+    """原文在正文里第一次出现的位置（正文不含标题行）；找不到就没有位置，记录照存。"""
+    start = body.find(text)
+    return (start, start + len(text)) if text and start >= 0 else (None, None)
+
+
+def _settle(s: Session, chapter_id: str, change: dict, check: dict, span: tuple) -> None:
+    """步上登记的一样变化，写到了就算真的，没写到就还只是打算。这一章重写过时，上一稿记下的那一次先去掉。
+    先当待确认的记，再收下：数量不够这类收不下的，留给作者看。"""
+    person_id, column, name = _item_key(change)
+    said = {
+        cell: x for cell in setting_changes.ItemContent.model_fields if (x := change[cell]) not in (None, "", False)
+    }
+    why = {"why": change["why"], "quote": check["text"], "span": span}
+    change_id = characters.record(
+        s, person_id, column, name, chapter_id, unit=change["unit"], pending=True, **said, **why
+    )
+    for old in setting_changes.in_same_chapter(s, change_id)[0]:
+        setting_changes.delete(s, old.id)
+    if not check["written"]:
+        setting_changes.delete(s, change_id)
+        return
+    with suppress(InvalidInput), s.begin_nested():
+        setting_edit.accept(s, change_id, by_author=False)
+
+
+def _named_key(c: dict, names: dict) -> tuple[str, str, str] | None:
+    """模型提的一次变化说的是谁的哪一样，形状同 _item_key；不是人物的某一样是 None。"""
+    if c["column"] not in ITEM_COLUMNS:
+        return None
+    name = ids.id_of(names["人物"][c["name"]]) if c["column"] == fields.RELATION else c["name"]
+    return ids.id_of(names["人物"][c["who"]]), c["column"], name
+
+
+def _record_change(s: Session, c: dict, chapter_id: str, names: dict, span: tuple) -> bool:
+    """模型提的一次变化记成待确认的；这一章已经记过一样的就不记，返回假（重写一章，点过头的变化还在）。"""
+    why = {"why": c["why"], "quote": c["quote"], "span": span}
+    if key := _named_key(c, names):
+        said = {"value": c["to"] or None, "delta": c["delta"], "good": c["good"], "ended": c["ended"] or None}
+        said = {cell: x for cell, x in said.items() if x is not None}
+        change_id = characters.record(s, *key, chapter_id, pending=True, **said, **why)
+    else:
+        entry = c["column"] in ENTRY_CELLS
+        ref, cell = names["设定" if entry else "人物"][c["who"]], (ENTRY_CELLS if entry else PERSON_CELLS)[c["column"]]
+        value = names["势力"][c["to"]] if cell == "main" else c["to"]
+        change_id = setting_changes.add(s, ref, cell, chapter_id, pending=True, value=value, **why)
+    same, others = setting_changes.in_same_chapter(s, change_id)
+    if same:
+        setting_changes.delete(s, change_id)
+        return False
+    if others:
+        before = "、".join(setting_text.told(s, x)[2] for x in others)
+        setting_changes.note(s, change_id, f"这一章已经记过：{before}")
+    return True
+
+
+def _arrive(s: Session, chapter_id: str, x: dict) -> bool:
+    """正文里新出场的人和东西，从这一章起才有。已经有同名的（推演带出来的、作者不要过的都算）就不提，返回假。"""
+    if any(s.scalar(select(m.id).where(m.name == x["name"]).limit(1)) for m in (Character, Entry)):
+        return False
+    new = {"source": "ai", "born": chapter_id, "pending": True, "intro": x["intro"]}
+    if x["kind"] == "人物":
+        characters.create(s, x["name"], tier=x["tier"], **new)
+    else:
+        entries.create(s, _NEW_KINDS[x["kind"]], x["name"], **new)
+    return True
+
+
+def _put_on_lines(s: Session, novel_id: str, result: dict, line_ids: dict[str, str], step_ids: dict[int, str]) -> None:
+    """还没归线的步归上，有了结果的线记上完在哪一步。新开的线等作者点头；作者定过不归哪条线的步不动。"""
+    made = {
+        x["name"]: lines.new_line(s, novel_id, x["name"], x["role"], state=lines.PENDING).id
+        for x in result["new_lines"]
+    }
+    for x in result["on_lines"]:
+        step_id, line_id = step_ids[x["number"]], (line_ids | made)[x["line"]]
+        route.edit_step(s, step_id, {"line_id": line_id}, route.AI)
+        if x["ended"] and s.get_one(Step, step_id).line_id == line_id:
+            lines.end(s, line_id, step_id)
+
+
+def _accept_all(desk: Desk, chapter_id: str) -> None:
+    """完全不问：这一章提的全部收下。收不下的（例：数量会变成负的）留着待确认。"""
+    with novels.session(desk.root, desk.novel_id) as s:
+        waiting = proposals.pending_items(s, [chapter_id])
+    for item in waiting:
+        try:
+            if item["kind"] == "setting":  # 不是作者点的头，不能算他动过
+                with novels.session(desk.root, desk.novel_id) as s:
+                    setting_edit.accept(s, item["id"], by_author=False)
+            else:
+                lines.accept(desk.root, desk.novel_id, item["id"])
+        except InvalidInput:
+            _log.warning("有一条变化收不下，留给作者看", exc_info=True)

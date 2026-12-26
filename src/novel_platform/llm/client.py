@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform import stopping
 from novel_platform.errors import AgentOutputError, LLMError
@@ -86,16 +88,45 @@ def invoke_text(model: BaseChatModel, messages: list, *, tags: list[str], role: 
     """调用一次模型，返回回复文本。tags 交给回调（用量统计按它归块）；调用失败和空回复都包成 LLMError。
     role 是提示词名：排查轨迹记它，测试补充输入按它找该角色的补充文字（见 test_input.py）。
     所在的活被叫停时抛 Stopped（见 stopping.py），不算调用失败。"""
-    messages = test_input.apply(role, messages)
+    reply = _invoke(model, test_input.apply(role, messages), _config(tags, role)).text
+    if not reply:
+        raise LLMError(EMPTY_REPLY)
+    return reply
+
+
+def _invoke(model: BaseChatModel, messages: list, config: dict) -> AIMessage:
     try:
-        reply = stopping.invoke(model, messages, _config(tags, role)).text
+        return stopping.invoke(model, messages, config)
     except stopping.Stopped:
         raise
     except Exception as exc:
         raise call_failed(exc) from exc
-    if not reply:
-        raise LLMError(EMPTY_REPLY)
-    return reply
+
+
+_LOOK_UPS = 4  # 一次提问里最多让模型查几回资料，一回可以查好几样
+_ENOUGH = "查得够多了，不再给你看。照手上有的直接写出回答。"
+
+
+def _with_tool(model: BaseChatModel, messages: list, tool: BaseTool, *, tags: list[str], role: str) -> str:
+    """同 invoke_text，只是模型回答之前能用 tool 查资料。"""
+    messages, config = test_input.apply(role, messages), _config(tags, role)
+    config["metadata"][trace.TOOLS_KEY] = [convert_to_openai_tool(tool)]
+    # 给模型绑工具会丢掉它身上带的回调，用量和轨迹靠那些回调
+    bound = model.bind_tools([tool]).with_config(getattr(model, "config", {}))
+    for turn in range(_LOOK_UPS + 2):
+        reply = _invoke(bound, messages, config)
+        if not reply.tool_calls:
+            if not reply.text:
+                raise LLMError(EMPTY_REPLY)
+            return reply.text
+        messages = [*messages, reply, *(_look_up(tool, call, turn) for call in reply.tool_calls)]
+    raise LLMError("模型一直在查资料，没有写出回答，请重试")
+
+
+def _look_up(tool: BaseTool, call: dict, turn: int) -> ToolMessage:
+    if turn < _LOOK_UPS and call["name"] == tool.name:
+        return tool.invoke({**call, "type": "tool_call"})
+    return ToolMessage(_ENOUGH, tool_call_id=call["id"], name=call["name"])
 
 
 def stream_text(model: BaseChatModel, messages: list, *, tags: list[str], role: str = "") -> Iterator[str]:
@@ -127,21 +158,22 @@ def ask(
     block: str = "",
     system: str | None = None,
     on_retry: Callable[[int], None] | None = None,
+    tool: BaseTool | None = None,
 ):
     """用 prompts/{role}.md 作系统提示词问一次模型，把回复交给 parse。parse 抛 AgentOutputError 时再问 format_retries 次，
     重问的用户消息末尾带上上一次不合格的原因（不带上次的回复），原因也记一条日志：原样重问只能靠运气。
     block 是用量统计的块名，空则记为"未分类"。提示词里有 {{占位符}} 要先填的，调用方自己填好传 system。
     on_retry(n) 在每次重问前调用（n 从 1 起），给要向作者显示进度的调用方用。
+    tool 是回答之前能用来查资料的一样工具，每查一回就多一次调用。
     所在的活被叫停时，正在等的这次调用当场断开，抛 Stopped。"""
     system = load_prompt(role) if system is None else system
     message = user
     for attempt in range(format_retries + 1):
-        reply = invoke_text(
-            model,
-            [SystemMessage(system), HumanMessage(message)],
-            tags=[block_tag(block)] if block else [],
-            role=role,
-        )
+        messages, tags = [SystemMessage(system), HumanMessage(message)], [block_tag(block)] if block else []
+        if tool is None:
+            reply = invoke_text(model, messages, tags=tags, role=role)
+        else:
+            reply = _with_tool(model, messages, tool, tags=tags, role=role)
         try:
             return parse(reply)
         except AgentOutputError as exc:
