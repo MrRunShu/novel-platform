@@ -13,9 +13,7 @@ export const PAGE = {
   gone: "已删除",
   aiPending: "AI 写的 · 待确认",
   aiRevised: "AI 改过 · 待确认",
-  useNew: "用改后的",
-  useOld: "用原来的",
-  useOldTip: "不要 AI 改的，退回原来的样子；这条还在。整条不要，点开它再点「删除」",
+  keep: "留下",
   notYet: "未创建 · 落在这里",
   free: "未分配",
   people: (n) => `${n} 人`,
@@ -63,7 +61,7 @@ export const NAV = {
 
 export const LIST = {
   meta: (n, people, pending) => [`${n} 条`, people == null ? "" : `${people} 人`, pending ? `${pending} 条待确认` : ""].filter(Boolean).join(" · "),
-  confirmAll: (n) => `全部确认（${n}）`,
+  confirmAll: (n) => `全部留下（${n}）`,
   removeKind: "删除这一类",
   kindName: "种类的名字",
   kindLead: "一句话：这一类装什么",

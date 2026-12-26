@@ -237,14 +237,14 @@ def test_secrets_are_an_ordinary_kind(show):
 def test_confirm_drop_shelve_and_delete(show):
     s = show("world")
     s.kind("势力与种族")
-    s.click(".wp-ph button", "全部确认（2）")
-    s(".wp-ph button", "全部确认").wait_for(state="detached")
+    s.click(".wp-ph button", "全部留下（2）")
+    s(".wp-ph button", "全部留下").wait_for(state="detached")
     assert '["accept",["entry:16","person:6"]]' in s.log()
     s.kind("物品与资源")
     s.click("[data-card='entry:25'] .wp-cb")
-    s.click(".wp-sugi button", "确认")
+    s.click(".wp-sugi button", "留下")
     s.page.wait_for_function("document.querySelectorAll('.wp-sugi').length === 1")
-    s.click(".wp-sugi button", "忽略")
+    s.click(".wp-sugi button", "删除")
     s(".wp-sugi").wait_for(state="detached")
     assert s(".wp-bl").count() == 2
     # 收进备用，再启用回来
@@ -328,11 +328,26 @@ def test_changes_are_chained_by_chapter(show):
     assert s(".wp-hvr").nth(2).locator(".wp-ra").count() == 0  # 开场那一行不能改不能删
 
 
+def test_what_the_ai_rewrote_is_either_kept_or_deleted_whole(show):
+    """只有两个键：留下、删除。原来就有、AI 改过的，点删除也是整条没了，不是退回原样。"""
+    s = show("world")
+    s.page.evaluate(
+        "Object.assign(__world.state.world.entries.find((e) => String(e.id) === '26'), { pending: true, revised: true })"
+    )
+    s.kind("物品与资源")
+    card = s("[data-card='entry:26']")
+    assert "AI 改过" in card.inner_text()
+    assert card.locator(".wp-acts button").all_inner_texts() == ["留下", "删除"]
+    card.get_by_role("button", name="删除").click()
+    card.wait_for(state="detached")
+    assert "removeEntry" in s.log()
+
+
 def test_proposed_change_is_accepted_in_the_drawer(show):
     s = show("world-crowded")
     s.hero()
     s.click(".wp-tile.wp-prop .wp-mark")
-    s.click(".wp-hvr.wp-ai button", "确认")
+    s.click(".wp-hvr.wp-ai button", "留下")
     s(".wp-hvr.wp-ai").wait_for(state="detached")
     assert s.text(".wp-hvr .wp-to") == "四级 海灯"
     assert s(".wp-tile.wp-prop").count() == 0

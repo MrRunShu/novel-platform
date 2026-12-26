@@ -60,8 +60,8 @@ export default {
               <div><div v-for="r in rules" :key="r.id" class="wp-bl"><span><RefText :text="r.text" /></span></div></div></div>
             <div v-if="waiting.length" class="wp-ol"><span class="wp-l wp-ailabel">{{ SHEET.aiAdded }}</span><div class="wp-notes">
               <div v-for="r in waiting" :key="r.id" class="wp-sugi"><span class="wp-grow"><RefText :text="r.text" /></span>
-                <button type="button" class="ui-lk ui-lk--s wp-gold" :disabled="busyRef" @click="decide('accept', ['rule:' + r.id])">{{ PAGE.confirm }}</button>
-                <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busyRef" @click="decide('reject', ['rule:' + r.id])">{{ PAGE.ignore }}</button></div></div></div>
+                <button type="button" class="ui-lk ui-lk--s wp-gold" :disabled="busyRef" @click="decide('accept', ['rule:' + r.id])">{{ PAGE.keep }}</button>
+                <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busyRef" @click="decide('reject', ['rule:' + r.id])">{{ PAGE.remove }}</button></div></div></div>
             <div v-if="entry.clash" class="wp-sugi wp-clashbox"><span><RefText :text="entry.clash" /><span class="wp-ailabel">{{ SHEET.clashHint }}</span></span></div>
             <div v-if="entry.relations.length" class="wp-ol"><span class="wp-l">{{ SHEET.relations }}</span><div class="wp-chips"><RefChip v-for="r in entry.relations" :key="r" :ref-id="r" /></div></div>
             <div v-if="members && members.all.length" class="wp-ol"><span class="wp-l">{{ SHEET.members }}</span><div class="wp-chips">

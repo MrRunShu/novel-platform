@@ -124,8 +124,8 @@ export default {
           <template v-else>
             <ChangeRow v-for="r in view.proposed" :key="r.change.id" class="wp-ai" :row="r" :what="person ? labelOf(r.change.track) : ''" @chapter="goChapter(r.change)">
               <div class="wp-pa"><span>{{ CHANGE.proposal }}</span><span class="ui-sp"></span>
-                <button type="button" class="ui-lk ui-lk--s wp-gold" :disabled="busyRef" @click="judge('accept', r.change)">{{ PAGE.confirm }}</button>
-                <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busyRef" @click="judge('reject', r.change)">{{ PAGE.ignore }}</button></div></ChangeRow>
+                <button type="button" class="ui-lk ui-lk--s wp-gold" :disabled="busyRef" @click="judge('accept', r.change)">{{ PAGE.keep }}</button>
+                <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busyRef" @click="judge('reject', r.change)">{{ PAGE.remove }}</button></div></ChangeRow>
             <ChangeRow v-for="r in view.rows" :key="r.change.id" :class="{ 'wp-same': r.sameChapter, 'wp-freshrow': r.change.id === freshId, 'wp-org': !r.change.chapter }"
                        :row="r" :what="person && !track ? labelOf(r.change.track) : ''" @chapter="goChapter(r.change)">
               <div v-if="r.change.chapter" class="wp-ra"><button type="button" :disabled="busyRef" @click="form = { change: r.change }">{{ PAGE.edit }}</button>

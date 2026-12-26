@@ -149,6 +149,12 @@ export default {
       book, readonly, actions: props.actions, chapters: computed(() => props.chapters), drawer, opened, busyRef,
       openRef, pickRef, ask, askRemove, attempt, flash, openChanges,
       decide: (verb, refs) => attempt(refs[0], () => props.actions.decide(verb, refs)),
+      // 待确认的一条不要了，能撤销。AI 新写的按「忽略」办，以后不再提；原来就有、AI 改过的，连原来那条一起删
+      discard(ref, revised) {
+        if (!revised) return attempt(ref, () => props.actions.decide("reject", [ref]));
+        const [kind, id] = ref.split(":");
+        return attempt(ref, () => (kind === "person" ? props.actions.removePerson(id) : props.actions.removeEntry(id)));
+      },
       quote: (target) => emit("quote", { ref: target, ...book.value.resolve(target) }),
     });
 

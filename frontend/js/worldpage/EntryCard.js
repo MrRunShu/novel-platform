@@ -45,7 +45,7 @@ export default {
     });
     const self = computed(() => refOf("entry", props.entry.id));
     const pending = computed(() => props.entry.pending && !readonly.value);
-    return { view, self, pending, opened, LIST, COMMON };
+    return { view, self, pending, opened, LIST, COMMON, PAGE };
   },
   template: `
     <div class="wp-card" :class="{ 'wp-pend': pending, 'wp-out': opened && opened.ref === self }" :data-card="self">
