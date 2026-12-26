@@ -13,6 +13,7 @@ from novel_platform import deduce, next_step
 from novel_platform.errors import Conflict, NovelPlatformError
 from novel_platform.planning import chapters
 from novel_platform.storage import chapterstore, deduction, novels, route
+from novel_platform.world import opening
 from novel_platform.writing import write_chapter
 
 if TYPE_CHECKING:
@@ -69,6 +70,8 @@ def after(service: "Service", novel_id: str, job: dict) -> Callable[[], None] | 
     if job["kind"] in _KINDS:
         now = next_step.card_now(service, novel_id, job["owner_id"], but=job["id"])
         following = next_step.decide(now)
+    elif job["kind"] == opening.KIND:  # 开完书接着写第一张故事卡
+        following = next_step.decide(next_step.card_now(service, novel_id, None))
     mode = job["detail"].get("relay")
     # 做完还是同一步，就是没做到底：停下来让他看，不原地打转
     if not mode or following["kind"] not in _KINDS or following["kind"] == job["kind"]:

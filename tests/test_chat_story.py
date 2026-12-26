@@ -408,6 +408,7 @@ def test_an_author_writes_a_chapter_without_leaving_the_chat(tmp_path):
         [item] = waiting
         a.answer(item, item["options"][0]["key"])
     assert svc.opening.look(nid)["step"] == "" and a.reports()[-1]["title"] == "世界观和主角都定好了"
+    assert a.reports()[-1]["next"]["kind"] == "first_card"  # 说清接下来做什么
 
     # 第一张卡 → 开推，停两次：一次打字选，一次点卡；推的时候没停过的地方说一句
     a.say("新故事卡：过江")

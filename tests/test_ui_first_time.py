@@ -93,6 +93,8 @@ def test_a_new_book_shows_what_it_asks_him_to_agree_to(start, monkeypatch, width
     leaf.locator(".ch-opt").first.click()
     page.wait_for_function("(e) => !e.isConnected", arg=card)
     app.settle(app.report("世界观和主角都定好了"))
+    app.chat.locator(".ch-sec--next").get_by_text("写第一张故事卡").wait_for()  # 说清接下来做什么
+    app.shot("开书_定好了")
 
     page.get_by_text("放回", exact=True).click()
     sheet.wait_for(state="detached")
@@ -104,7 +106,7 @@ def test_a_new_book_shows_what_it_asks_him_to_agree_to(start, monkeypatch, width
     assert BLANK in sheet.inner_text()
     app.button("剩下的 AI 来写").click()
     page.wait_for_function("(x) => !document.querySelector('.wp-pc').innerText.includes(x)", arg=BLANK)
-    assert "AI 写的" in sheet.inner_text() and "欠的钱一定还" in sheet.inner_text()
+    assert "AI 改过" in sheet.inner_text() and "欠的钱一定还" in sheet.inner_text()
     assert app.button("剩下的 AI 来写").count() == 0
     app.shot("主角_AI写好")
 
