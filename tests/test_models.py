@@ -114,6 +114,33 @@ def test_effort_alone_can_be_set_on_a_task_using_the_default(connected, models):
     assert models.get(Task.PLOT).effort == ""
 
 
+def _used(models, task: Task) -> str:
+    """真正建模型时传的强度；顺便确认页面上显示的是同一档。"""
+    shown = models.overview()["tasks"][task.value]["using"]["effort"]
+    assert models.get(task).effort == shown == models.info(task).effort
+    return shown
+
+
+def test_a_task_on_the_default_model_follows_its_effort(connected, models):
+    connected.set_default("fake", "big", "medium")
+    assert models.overview()["default"]["using"]["effort"] == "medium"
+    connected.assign(Task.REVIEW, effort="high")  # 只单独设了强度
+    connected.assign(Task.CHAT, "fake", "big")  # 单独选了模型，哪怕和默认的是同一个，也是自动
+    assert [_used(models, t) for t in (Task.PLOT, Task.REVIEW, Task.CHAT)] == ["medium", "high", ""]
+    connected.set_default("fake", "big", "low")
+    assert [_used(models, t) for t in (Task.PLOT, Task.REVIEW, Task.CHAT)] == ["low", "high", ""]
+    connected.set_default("fake", "big")
+    assert _used(models, Task.PLOT) == ""
+
+
+def test_an_effort_the_default_model_lacks_falls_back_to_the_default_one(connected, models):
+    connected.set_default("fake", "two", "low")
+    connected.assign(Task.CHAT, effort="medium")  # two 没有「中」
+    assert _used(models, Task.CHAT) == "low"
+    connected.set_default("fake", "two", "medium")
+    assert _used(models, Task.PLOT) == ""
+
+
 def test_nothing_chosen_uses_the_first_connected_provider(connected, models):
     connected.connect("home", None)
     connected.put_model("home", "own")
@@ -358,7 +385,7 @@ def test_overview_has_everything_but_the_key(connected, models):
     assert view["tasks"]["world"]["using"]["model"] == "two"
     assert view["tasks"]["after_chapter"]["using"] is None
     assert "需要安装" in view["tasks"]["after_chapter"]["problem"]
-    assert view["default"]["chosen"] == {"provider": "fake", "model": "two"}
+    assert view["default"]["chosen"] == {"provider": "fake", "model": "two", "effort": ""}
     assert view["default"]["using"]["model"] == "two"
     assert view["tasks"]["chat"]["using"]["model"] == "自己的"
 

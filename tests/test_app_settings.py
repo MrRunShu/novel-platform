@@ -1,5 +1,6 @@
 """设置文件和密钥的存取。"""
 
+import json
 import logging
 import os
 import subprocess
@@ -23,7 +24,6 @@ from novel_platform.storage.app_settings import (
     KeyringStore,
     ModelChoice,
     SettingsStore,
-    TaskChoice,
     checked_access,
     hide_keys,
 )
@@ -61,17 +61,32 @@ def test_everything_survives_reopening(store, path, keys):
     _connected(store, url="https://example.test/v1/")
     store.put_model("fake", "大模型", 500_000)
     store.assign("writing", "fake", "大模型", "high")
-    store.set_default("fake", "小模型")
+    store.set_default("fake", "小模型", "low")
     store.set_compact_at(40)
 
     again = SettingsStore(path, keys)
     s = again.read()
     assert s.providers["fake"].base_url == "https://example.test/v1"
     assert [(m.name, m.context) for m in s.providers["fake"].models] == [("大模型", 500_000)]
-    assert s.tasks == {"writing": TaskChoice(provider="fake", model="大模型", effort="high")}
-    assert s.default == ModelChoice(provider="fake", model="小模型")
+    assert s.tasks == {"writing": ModelChoice(provider="fake", model="大模型", effort="high")}
+    assert s.default == ModelChoice(provider="fake", model="小模型", effort="low")
     assert s.compact_at == 40
     assert again.access("fake").key.get_secret_value() == KEY
+
+
+def test_settings_saved_before_the_default_had_an_effort_still_open(store, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    old = {
+        "providers": {"fake": {}},
+        "default": {"provider": "fake", "model": "m"},
+        "tasks": {"chat": {"effort": "high"}},
+    }
+    path.write_text(json.dumps(old), encoding="utf-8")
+    s = store.read()
+    assert s.default == ModelChoice(provider="fake", model="m")
+    assert s.tasks["chat"] == ModelChoice(effort="high")
+    store.set_default("fake", "n")  # 只换模型时文件里不多出一格，旧一点的软件也照样能读
+    assert json.loads(path.read_text(encoding="utf-8"))["default"] == {"provider": "fake", "model": "n"}
 
 
 def test_key_is_not_in_the_settings_or_the_log(store, path, caplog):
@@ -361,11 +376,11 @@ def test_disconnect_clears_key_and_choices_that_used_it(store, keys):
     _connected(store, "other")
     store.assign("writing", "fake", "m", "high")
     store.assign("review", "other", "n")
-    store.set_default("fake", "m")
+    store.set_default("fake", "m", "low")
     store.disconnect("fake")
     s = store.read()
     assert list(s.providers) == ["other"]
-    assert s.tasks["writing"] == TaskChoice(effort="high")
+    assert s.tasks["writing"] == ModelChoice(effort="high")
     assert s.tasks["review"].model == "n"
     assert s.default == ModelChoice()
     assert list(keys.keys) == ["other"]
@@ -390,6 +405,7 @@ def test_own_model_context_can_be_changed_and_removal_clears_choices(store):
     [
         lambda s: s.assign("chat", "没连的", "m"),
         lambda s: s.set_default("没连的", "m"),
+        lambda s: s.set_default("fake", "m", "xhigh"),
         lambda s: s.put_model("没连的", "m"),
         lambda s: s.assign("chat", "fake", ""),
         lambda s: s.assign("chat", "fake", "m", "xhigh"),

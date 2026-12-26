@@ -51,7 +51,10 @@ export const TASKS = {
     { id: "after_chapter", name: "章后更新", note: "更新人物、资源、故事线" },
   ],
   effort: "思考强度",
-  effortShort: "思考",
+  model: "模型",
+  followDefault: "跟随默认",
+  effortUnsupported: "不支持",
+  noEffort: "—",
   efforts: { "": "自动", low: "低", medium: "中", high: "高" },
   effortNote: { "": "由服务商决定", low: "响应快，费用低", medium: "兼顾速度与质量", high: "考虑更充分，响应较慢" },
   compact: "自动压缩对话",
@@ -63,7 +66,6 @@ export const TASKS = {
   lockedNone: "尚未连接服务商。",
   goProviders: "前往服务商 ›",
   free: "可为每项任务单独指定模型。",
-  modelLabel: (provider, model) => `${provider} · ${model}`,
 };
 
 export const STORAGE = {

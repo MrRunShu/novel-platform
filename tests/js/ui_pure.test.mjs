@@ -1,7 +1,7 @@
 // 界面底座里不碰页面的几个纯函数：线色、设置数据里选模型。node --test 直接跑。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { allModels, compactPercent, modelKey, parseKey, searchModels, shortTokens, usedPercent } from "../../frontend/js/settings/modelOptions.js";
+import { allModels, compactPercent, effortOf, modelKey, ownModel, parseKey, searchModels, shortTokens, usedPercent } from "../../frontend/js/settings/modelOptions.js";
 import { bookCover, bookInitial } from "../../frontend/js/shell/bookCover.js";
 import { LINE_COLORS, NO_LINE_INK, lineInk, nextLineColor } from "../../frontend/js/ui/linePalette.js";
 
@@ -54,6 +54,20 @@ const settings = {
 
 test("能选的模型：只有连上了、包也装了的服务商的", () => {
   assert.deepEqual(allModels(settings).map((m) => [m.provider, m.model, m.providerLabel]), [["a", "a/one", "A"], ["a", "a:two", "A"], ["d", "d1", "D"]]);
+});
+
+test("思考强度那一格：写实际用的那一档；认不出的服务商、模型没有的那一档都不算单独设过", () => {
+  const using = { effort: "low", efforts: ["low", "high"] };
+  const at = (chosen, now = using) => effortOf({ ...settings, default: { chosen: {}, using }, tasks: { chat: { chosen: { provider: "", model: "", effort: "", ...chosen }, using: now } } }, "chat");
+  const short = ({ text, value, own, follows, options }) => [text, value, own, follows, options[0]?.label];
+  assert.deepEqual(short(at({})), ["低", "", false, true, "跟随默认"]);
+  assert.deepEqual(short(at({ effort: "medium" })), ["低", "", false, true, "跟随默认"]);
+  assert.deepEqual(short(at({ effort: "low" })), ["低", "low", true, true, "跟随默认"]);
+  assert.deepEqual(short(at({ provider: "a", model: "a/one" }, { ...using, effort: "" })), ["自动", "", false, false, "自动"]);
+  assert.deepEqual(short(at({ provider: "以后才有的", model: "m" })), ["低", "", false, true, "跟随默认"]);
+  assert.deepEqual(short(at({ provider: "a", model: "a/one" }, { effort: "", efforts: [] })), ["不支持", "", false, false, undefined]);
+  assert.deepEqual(short(at({}, { effort: "", efforts: [] })), ["—", "", false, true, undefined]);
+  assert.deepEqual(ownModel({ ...settings, tasks: { chat: { chosen: { provider: "以后才有的", model: "m" } } } }, "chat"), { provider: "", model: "" });
 });
 
 test("服务商和模型拼成一个值再拆开：模型名里有斜杠、冒号也不乱", () => {

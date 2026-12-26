@@ -6,6 +6,7 @@ import { reasonOf, refType } from "../ui/index.js";
 import { useBook } from "./bookContext.js";
 import { DESK } from "./labels.js";
 import { say } from "./notice.js";
+import { ownModel } from "../settings/modelOptions.js";
 import { settings, settingsEvents } from "./settings.js";
 import { undoChange } from "./undo.js";
 
@@ -77,11 +78,10 @@ export default {
       show(card.link);
     }, { immediate: true });
     const onChat = (choice) => settingsEvents.assign({ task: "chat", ...choice });
-    const using = () => settings.data.tasks.chat.using;
     return {
       book, chat, desk, shelf, show, conversation, status, running, composer, actions, request, openSession, stopJob, soft, openSettings,
       setModel: (picked) => onChat({ ...picked, effort: "" }),
-      setEffort: (effort) => onChat({ provider: using().provider, model: using().model, effort }),
+      setEffort: (effort) => onChat({ ...ownModel(settings.data, "chat"), effort }), // 没单独选模型的，不能因此写死成现在这个
       toInbox: () => goTo(place.value.kind === "card" ? "inbox:" : place.value.kind === "volume" ? `volume:${place.value.id}` : "page:world"),
     };
   },

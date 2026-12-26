@@ -6,7 +6,7 @@ import ProviderPane from "./ProviderPane.js";
 import StoragePane from "./StoragePane.js";
 import TaskModels from "./TaskModels.js";
 
-// 设置窗口：居中 860×664，三个标签。哪一页都能开（挂在外壳上）。
+// 设置窗口：居中 860×690，三个标签。哪一页都能开（挂在外壳上）。
 // settings 就是 GET /api/settings 的返回；这里不发请求，改了什么往外抛，外面存好以后把新的 settings 传回来。
 export default {
   components: { Glyph, ProviderPane, Segmented, StoragePane, TaskModels },

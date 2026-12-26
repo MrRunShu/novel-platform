@@ -137,7 +137,8 @@ export const BOOKS = [
 const model = (name, context, efforts = [], own = false) => ({ name, own, context, efforts });
 const provider = (id, label, extra = {}) => ({ id, label, needs_key: true, default_url: "https://example.invalid/v1", base_url: "", missing_package: "", connected: false, has_key: false, key_tail: "", models: [], ...extra });
 
-function settingsWith(providers, defaultModel, chat) {
+// own：单独设过的任务，{ 任务: [服务商, 模型, 强度] }；没设过的跟着默认模型，强度也跟
+function settingsWith(providers, defaultModel, own = {}) {
   const using = (p, m, effort = "") => {
     const prov = providers.find((x) => x.id === p);
     const mod = prov?.models.find((x) => x.name === m);
@@ -145,18 +146,19 @@ function settingsWith(providers, defaultModel, chat) {
     return { provider: p, provider_label: prov.label, model: m, effort, efforts: mod.efforts, context: mod.context, compact_at: mod.context ? Math.round(mod.context * 0.8) : null, recommended_percent: mod.context ? 80 : null };
   };
   const base = defaultModel ? using(...defaultModel) : null;
-  const task = (own) => ({ chosen: own ? { provider: own[0], model: own[1], effort: own[2] || "" } : { provider: "", model: "", effort: "" }, using: own ? using(...own) : base, problem: "" });
+  const chosen = ([provider, model, effort = ""] = ["", ""]) => ({ provider, model, effort });
+  const task = (id) => ({ chosen: chosen(own[id]), using: own[id] ? using(...own[id]) : base, problem: "" });
   return {
     providers,
-    default: { chosen: defaultModel ? { provider: defaultModel[0], model: defaultModel[1] } : { provider: "", model: "" }, using: base, problem: "" },
-    tasks: { chat: task(chat), world: task(), plot: task(), review: task(), writing: task(), after_chapter: task() },
+    default: { chosen: chosen(defaultModel || undefined), using: base, problem: "" },
+    tasks: Object.fromEntries(["chat", "world", "plot", "review", "writing", "after_chapter"].map((id) => [id, task(id)])),
     compact_at: null,
   };
 }
 
 const ALL = (over = {}) => [
   provider("deepseek", "DeepSeek", over.deepseek),
-  provider("anthropic", "Claude", over.anthropic),
+  provider("claude", "Claude", over.claude),
   provider("openai", "OpenAI", over.openai),
   provider("google", "Google Gemini", over.google),
   provider("qwen", "通义千问", over.qwen),
@@ -171,9 +173,9 @@ const MANY_MODELS = Array.from({ length: 108 }, (_, i) => model(["openai", "goog
 
 export const SETTINGS_CASES = {
   // 一家都没连
-  none: settingsWith(ALL({ anthropic: { missing_package: "langchain-anthropic" } }), null, null),
+  none: settingsWith(ALL({ claude: { missing_package: "langchain-anthropic" } }), null),
   // 只连了一家、只有一个模型：模型分配锁住
-  one: settingsWith(ALL({ deepseek: { connected: true, has_key: true, key_tail: "3f9a", models: [model("deepseek-chat", 128000)] } }), ["deepseek", "deepseek-chat"], null),
+  one: settingsWith(ALL({ deepseek: { connected: true, has_key: true, key_tail: "3f9a", models: [model("deepseek-chat", 128000)] } }), ["deepseek", "deepseek-chat"]),
   // 连了几家：有思考强度的、模型很多的、没有模型列表的、自己加的模型
   full: settingsWith(
     ALL({
@@ -183,10 +185,14 @@ export const SETTINGS_CASES = {
       local: { connected: true, base_url: "http://localhost:11434/v1", models: [] },
       custom: { connected: true, has_key: true, key_tail: "ab12", base_url: "https://llm.example.invalid/v1", models: [model("my-finetune-with-a-very-long-model-name-v2", null, [], true), model("my-small", 32000, [], true)] },
     }),
-    ["google", "gemini-3.6-flash"],
-    ["google", "gemini-3.6-pro", "high"],
+    ["google", "gemini-3.6-flash", "medium"],
+    { chat: ["google", "gemini-3.6-pro", "high"], writing: ["deepseek", "deepseek-chat"] },
   ),
 };
+// 默认模型不支持思考强度，「对话」单独选了支持的
+SETTINGS_CASES.plain = settingsWith(SETTINGS_CASES.full.providers, ["deepseek", "deepseek-reasoner"], { chat: ["google", "gemini-3.6-pro"] });
+// 对话也用默认模型，只跟着它的强度
+export const SETTINGS_FOLLOWING = settingsWith(SETTINGS_CASES.full.providers, ["google", "gemini-3.6-flash", "medium"]);
 // 对话用的模型不知道上下文长度
 // 存储页的三种样子，借用上面三个名字：full 选好了、问书要不要带走；one 启动时指定了位置；none 找不到文件夹、又弹不出窗口
 const NO_CHANGE = { busy: "", paste: false, target: null, error: "", done: null };
@@ -197,4 +203,6 @@ export const STORAGE_CASES = {
   none: { storage: { dir: "E:\\小说", fixed: false, problem: `找不到放书的文件夹：${DEEP}。` }, change: { ...NO_CHANGE, paste: true, error: "这是某一本书的文件夹，请选它外面的那一层。" } },
 };
 
-export const SETTINGS_NO_CONTEXT = settingsWith(SETTINGS_CASES.full.providers, ["google", "gemini-3.6-flash"], ["custom", "my-finetune-with-a-very-long-model-name-v2"]);
+STORAGE_CASES.plain = STORAGE_CASES.one;
+
+export const SETTINGS_NO_CONTEXT = settingsWith(SETTINGS_CASES.full.providers, ["google", "gemini-3.6-flash"], { chat: ["custom", "my-finetune-with-a-very-long-model-name-v2"] });

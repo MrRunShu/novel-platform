@@ -39,9 +39,6 @@ class ChoiceIn(BaseModel):
 
     provider: str = ""
     model: str = ""
-
-
-class TaskChoiceIn(ChoiceIn):
     effort: Literal["", "low", "medium", "high"] = ""
 
 
@@ -94,14 +91,14 @@ def set_favorite(provider: str, body: FavoriteIn, models: ModelsDep):
 
 
 @router.put("/tasks/{task}")
-def assign(task: Task, body: TaskChoiceIn, models: ModelsDep):
+def assign(task: Task, body: ChoiceIn, models: ModelsDep):
     models.store.assign(task.value, body.provider, body.model, body.effort)
     return models.overview()
 
 
 @router.put("/default")
 def set_default(body: ChoiceIn, models: ModelsDep):
-    models.store.set_default(body.provider, body.model)
+    models.store.set_default(body.provider, body.model, body.effort)
     return models.overview()
 
 

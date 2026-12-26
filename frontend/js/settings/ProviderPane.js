@@ -3,19 +3,15 @@ import { COMMON } from "../labels/base.js";
 import { PROVIDER } from "../labels/settings.js";
 import { ResultMark } from "../ui/index.js";
 import { searchModels } from "./modelOptions.js";
+import ProviderIcon from "./ProviderIcon.js";
 
 const SEARCH_OVER = 8; // 模型多于这么多才出搜索框
 const LIST_MAX = 60; // 一次最多列这么多，其余请搜索
-// 服务商名字前的小方块：上面的字和底色。表里没有的（以后新加的服务商）用名字的第一个字、灰底
-const SQUARES = {
-  deepseek: ["D", "#4E6E8E"], claude: ["C", "#B5714E"], openai: ["O", "#3F4A44"], google: ["G", "#5E8B70"], qwen: ["千", "#6E6A5C"],
-  kimi: ["K", "#34413A"], zhipu: ["智", "#4E8C84"], openrouter: ["R", "#A9713F"], local: ["本", "#8A8A35"], custom: ["＋", "#8D978F"],
-};
 
 // 「服务商」一页：左边十家的单子，右边是选中那家的连接状态和模型。
 // 密钥只在这个组件里停留到按下「验证并保存」，交出去以后就清掉；已保存的密钥只显示末四位。
 export default {
-  components: { ResultMark },
+  components: { ProviderIcon, ResultMark },
   props: {
     providers: { type: Array, required: true }, // 设置数据里的 providers
     defaultUsing: { type: Object, default: null }, // 设置数据里的 default.using：现在的默认模型是哪家的哪个
@@ -72,17 +68,16 @@ export default {
       asking.value = false;
       emit("disconnect", provider.value.id);
     };
-    const square = (p) => SQUARES[p.id] || [[...p.label][0], "#8D978F"];
     return {
       currentId, provider, changing, asking, key, url, visible, query, newName, typing, needsUrl, canConnect, connect, isDefault, isFavorite, found, shown, addModel, setContext,
-      remove, square, cancelChange, waiting, failed, PROVIDER, SEARCH_OVER, LIST_MAX, COMMON,
+      remove, cancelChange, waiting, failed, PROVIDER, SEARCH_OVER, LIST_MAX, COMMON,
     };
   },
   template: `
     <div class="st-body">
       <div class="st-list" role="list" data-scroll="list">
         <button v-for="p in providers" :key="p.id" type="button" class="st-prov" :class="{ 'st-prov--on': p.id === currentId }" :aria-current="p.id === currentId"
-                @click="currentId = p.id"><i class="st-ini" :style="{ background: square(p)[1] }" aria-hidden="true">{{ square(p)[0] }}</i><span class="ui-one">{{ p.label }}</span>
+                @click="currentId = p.id"><ProviderIcon :id="p.id" :name="p.label" /><span class="ui-one">{{ p.label }}</span>
           <ResultMark v-if="p.connected" kind="ok" :title="PROVIDER.connected" /></button>
       </div>
       <div class="st-pane" data-scroll="list">

@@ -17,7 +17,6 @@ from novel_platform.storage.app_settings import (
     AppSettings,
     ModelChoice,
     SettingsStore,
-    TaskChoice,
     checked_access,
 )
 
@@ -57,7 +56,7 @@ class ModelInfo:
     provider: str
     provider_label: str
     model: str
-    effort: str  # 空是没选，或这个模型不支持
+    effort: str  # 实际用的那一档；空是由服务商决定，或这个模型不支持
     efforts: tuple[str, ...]
     context: int | None  # 最多能输入多少 token
     compact_at: int  # 用到多少 token 自动压缩
@@ -156,7 +155,7 @@ class Models:
 
     def default_name(self) -> str:
         """默认模型叫什么；没有能用的抛 LLMError。启动时要用，所以不查模型资料。"""
-        choice = self._choice(_Now(self.store), None)
+        choice = self._picked(_Now(self.store), ModelChoice())
         return f"{find(choice.provider, self._providers).label} · {choice.model}"
 
     def info(self, task: Task) -> ModelInfo:
@@ -174,16 +173,24 @@ class Models:
             "skill_search": {"enabled": not self._skill_search.problem, "problem": self._skill_search.problem},
         }
 
-    def _choice(self, now: _Now, task: Task | None) -> TaskChoice:
-        """定下用哪家、哪个模型、多大的思考强度。task=None 是问默认模型。表里没有的服务商（新版软件写的设置）当没选。"""
-        settings, known = now.settings, {p.id: p for p in self._providers}
-        own = settings.tasks.get(task.value, TaskChoice()) if task else TaskChoice()
-        picked = next((c for c in (own, settings.default) if c.provider in known), None)
-        if picked is None:
-            picked = self._first_usable(now, known)
+    def _choice(self, now: _Now, task: Task | None) -> ModelChoice:
+        """定下用哪家、哪个模型、多大的思考强度。task=None 是问默认模型。
+
+        强度先看任务自己的；没设（或模型没有那一档）又用默认模型的，跟着默认模型的。
+        """
+        own = now.settings.tasks.get(task.value, ModelChoice()) if task else ModelChoice()
+        picked = self._picked(now, own)
+        wanted = [own.effort] if picked is own else [own.effort, now.settings.default.effort]
         # 没选强度就不查资料：第一次查要导入那家的包，要一两秒
-        fits = own.effort and own.effort in known[picked.provider].facts(picked.model).efforts
-        return TaskChoice(provider=picked.provider, model=picked.model, effort=own.effort if fits else "")
+        provider = find(picked.provider, self._providers)
+        effort = next((e for e in wanted if e and e in provider.facts(picked.model).efforts), "")
+        return picked.model_copy(update={"effort": effort})
+
+    def _picked(self, now: _Now, own: ModelChoice) -> ModelChoice:
+        """自己选的、默认的、最先能用的，依次看。表里没有的服务商（新版软件写的设置）当没选。"""
+        known = {p.id: p for p in self._providers}
+        picked = next((c for c in (own, now.settings.default) if c.provider in known), None)
+        return picked or self._first_usable(now, known)
 
     def _first_usable(self, now: _Now, known: dict[str, Provider]) -> ModelChoice:
         """最先连上的、能用的那家的第一个模型。一家都不能用时，说第一家缺什么。"""
@@ -210,7 +217,7 @@ class Models:
             return f"尚未填写 {provider.label} 的 API 地址，请在「设置」的「服务商」里填写。"
         return ""
 
-    def _build(self, provider: Provider, choice: TaskChoice, access: Access) -> BaseChatModel:
+    def _build(self, provider: Provider, choice: ModelChoice, access: Access) -> BaseChatModel:
         try:
             return provider.build(choice.model, access.key, access.base_url, choice.effort)
         except Exception as exc:  # noqa: BLE001 各家的异常种类不可数
@@ -218,7 +225,7 @@ class Models:
         # 在 except 外面抛：原来的异常里可能带着密钥
         raise LLMError(f"{provider.label} 的模型 {choice.model} 用不了：{reason}")
 
-    def _info(self, settings: AppSettings, choice: TaskChoice) -> ModelInfo:
+    def _info(self, settings: AppSettings, choice: ModelChoice) -> ModelInfo:
         provider = find(choice.provider, self._providers)
         context, efforts = _context(settings, provider, choice.model), provider.facts(choice.model).efforts
         return ModelInfo(
@@ -235,7 +242,7 @@ class Models:
 
     def _choice_view(self, now: _Now, task: Task | None) -> dict:
         """chosen 是用户选的原样（可能全空），using 是实际用的；用不了时 using 是 None，problem 说原因。"""
-        chosen = now.settings.tasks.get(task.value, TaskChoice()) if task else now.settings.default
+        chosen = now.settings.tasks.get(task.value, ModelChoice()) if task else now.settings.default
         view = {"chosen": chosen.model_dump(), "using": None, "problem": ""}
         try:
             choice = self._choice(now, task)

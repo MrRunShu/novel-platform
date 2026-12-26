@@ -29,7 +29,7 @@ import TwoPane from "../../frontend/js/ui/TwoPane.js";
 import { hasDrafts, openDraftsOf, useDraft } from "../../frontend/js/ui/drafts.js";
 import { LINE_COLORS, nextLineColor } from "../../frontend/js/ui/linePalette.js";
 import { installUiScale } from "../../frontend/js/uiScale.js";
-import { BOOKS, LINES, LONG_TREE, MANY_LINES, SETTINGS_CASES, SETTINGS_NO_CONTEXT, STORAGE_CASES, TREE, makeRoute, showcaseRoute, thinkingRoute, volumeRoute } from "./fixtures.js";
+import { BOOKS, LINES, LONG_TREE, MANY_LINES, SETTINGS_CASES, SETTINGS_FOLLOWING, SETTINGS_NO_CONTEXT, STORAGE_CASES, TREE, makeRoute, showcaseRoute, thinkingRoute, volumeRoute } from "./fixtures.js";
 
 const SWATCHES = ["bg", "surface", "paper", "ink", "ink-2", "muted", "faint", "deep", "mid-green", "soft", "soft-2", "ring", "line", "dashed", "ai-bg", "ai-tag", "honey", "delete", "ok", "bad", "err-bg", "warn-ink"];
 
@@ -203,7 +203,7 @@ const App = {
     };
     return {
       demo, saveDemo, drop, log, note, open, seg, sel, pop, name, pane, side, drafts, saveName, renameNode, refreshTree, maps, mapRefs, origin, settings, openSettings, STORAGE_CASES, fakeConnect, isDirty,
-      SWATCHES, LINE_COLORS, LINES, MANY_LINES, TREE, LONG_TREE, BOOKS, SETTINGS_CASES, SETTINGS_NO_CONTEXT, CREATE, REMOVE,
+      SWATCHES, LINE_COLORS, LINES, MANY_LINES, TREE, LONG_TREE, BOOKS, SETTINGS_CASES, SETTINGS_FOLLOWING, SETTINGS_NO_CONTEXT, CREATE, REMOVE,
       OPTS: [{ value: "a", label: "甲" }, { value: "b", label: "乙" }, { value: "c", label: "丙", disabled: true }],
       SEL: [{ value: "a", label: "gemini-3.6-flash", note: "Google Gemini" }, { value: "b", label: "deepseek-chat", note: "DeepSeek" }, { value: "c", label: "一个名字特别特别特别长的模型名称用来看省略号", note: "自定义" }],
       MANY: Array.from({ length: 30 }, (_, i) => ({ value: i, label: "第 " + (i + 1) + " 项" })),
@@ -375,16 +375,18 @@ const App = {
         <div class="g-case"><h3>没连模型</h3><div class="g-box" style="width:396px"><ChatStatusBar :settings="SETTINGS_CASES.none" @more="note('more')" /></div></div>
         <div class="g-case"><h3>有思考强度，用了 62%</h3><div class="g-box" style="width:396px" data-test="chatbar"><ChatStatusBar :settings="SETTINGS_CASES.full" :used-tokens="650000"
           @model="note('model', $event)" @effort="note('effort', $event)" @more="note('more')" @compact="note('compact')" @new-chat="note('new-chat')" /></div></div>
-        <div class="g-case"><h3>用了 90%；只有一个模型</h3><div class="g-box" style="width:396px"><ChatStatusBar :settings="SETTINGS_CASES.one" :used-tokens="115200" /></div></div>
+        <div class="g-case"><h3>对话跟着默认模型</h3><div class="g-box" style="width:396px" data-test="chatbar-follow"><ChatStatusBar :settings="SETTINGS_FOLLOWING" :used-tokens="650000"
+          @model="note('model', $event)" @effort="note('effort', $event)" /></div></div>
+        <div class="g-case"><h3>用了 90%；只有一个模型</h3><div class="g-box" style="width:396px" data-test="chatbar-plain"><ChatStatusBar :settings="SETTINGS_CASES.one" :used-tokens="115200" /></div></div>
         <div class="g-case"><h3>不知道上下文长度；模型名很长</h3><div class="g-box" style="width:396px"><ChatStatusBar :settings="SETTINGS_NO_CONTEXT" :used-tokens="79000" @fill-context="note('fill-context')" /></div></div>
       </div>
     </section>
 
     <section class="g-sec" data-sec="settings"><h2>设置窗口（SettingsDialog）</h2>
       <div class="g-row"><div class="g-box">
-        <template v-for="which in ['full', 'one', 'none']" :key="which">
+        <template v-for="which in ['full', 'plain', 'one', 'none']" :key="which">
           <button v-for="tab in ['providers', 'tasks', 'storage']" :key="tab" type="button" class="ui-b2 ui-b2--s" :data-open="'settings-' + which + '-' + tab" @click="openSettings(which, tab)">
-            {{ { full: '连了几家', one: '只有一个模型', none: '一家都没连' }[which] }} · {{ { providers: '服务商', tasks: '模型分配', storage: '存储' }[tab] }}</button>
+            {{ { full: '连了几家', plain: '默认模型不支持强度', one: '只有一个模型', none: '一家都没连' }[which] }} · {{ { providers: '服务商', tasks: '模型分配', storage: '存储' }[tab] }}</button>
         </template>
       </div></div>
     </section>

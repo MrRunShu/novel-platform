@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 import { CHATBAR, TASKS } from "../labels/settings.js";
 import { Glyph, useDismiss } from "../ui/index.js";
-import { allModels, compactPercent, modelKey, shortTokens, usedPercent } from "../settings/modelOptions.js";
+import { allModels, compactPercent, effortOf, modelKey, shortTokens, usedPercent } from "../settings/modelOptions.js";
 
 const LIST_MAX = 6; // 模型单子最多列几个
 const HIGH_AT = 85; // 用量到这个百分比变橙
@@ -29,7 +29,9 @@ export default {
       const all = allModels(props.settings);
       return [...all.filter((m) => m.value === now), ...all.filter((m) => m.value !== now)].slice(0, LIST_MAX).map((m) => ({ ...m, on: m.value === now }));
     });
-    const efforts = computed(() => (using.value?.efforts || []).map((e) => ({ value: e, label: TASKS.efforts[e], note: TASKS.effortNote[e] })));
+    const effort = computed(() => effortOf(props.settings, "chat"));
+    // 「跟随默认」后面写默认模型现在是哪一档
+    const effortNote = (value) => (value || !effort.value.follows ? TASKS.effortNote[value] : TASKS.efforts[props.settings.default.using?.effort || ""]);
     const percent = computed(() => usedPercent(props.usedTokens, using.value?.context));
     const usageText = computed(() => (percent.value == null ? CHATBAR.used(shortTokens(props.usedTokens)) : percent.value + "%"));
     const auto = computed(() => {
@@ -40,8 +42,10 @@ export default {
       popup.value = "";
       emit(event, payload);
     };
+    // 点正在用的那个只收起来：再存一次就成了单独选过，不再跟着默认模型
+    const pickModel = (m) => (m.on ? toggle("model") : pick("model", { provider: m.provider, model: m.model }));
     const openModels = () => (using.value ? toggle("model") : emit("more"));
-    return { root, popup, using, toggle, models, efforts, percent, usageText, auto, pick, openModels, CHATBAR, TASKS, HIGH_AT, RING };
+    return { root, popup, using, toggle, models, effort, effortNote, percent, usageText, auto, pick, pickModel, openModels, CHATBAR, TASKS, HIGH_AT, RING };
   },
   template: `
     <div ref="root" class="ctb">
@@ -51,16 +55,16 @@ export default {
         <div v-if="popup === 'model'" class="ctb__pop" role="menu" :aria-label="CHATBAR.model">
           <div class="ctb__hint">{{ CHATBAR.model }}</div>
           <button v-for="m in models" :key="m.value" type="button" role="menuitemradio" :aria-checked="m.on" class="ctb__opt" :class="{ 'ctb__opt--on': m.on }"
-                  @click="pick('model', { provider: m.provider, model: m.model })"><span class="ui-one">{{ m.model }}</span><small>{{ m.providerLabel }}</small><em>{{ m.on ? '✓' : '' }}</em></button>
+                  @click="pickModel(m)"><span class="ui-one">{{ m.model }}</span><small>{{ m.providerLabel }}</small><em>{{ m.on ? '✓' : '' }}</em></button>
           <button type="button" role="menuitem" class="ctb__opt ctb__opt--more" @click="pick('more')">{{ CHATBAR.more }}</button>
         </div>
       </span>
-      <span v-if="efforts.length" class="ctb__wrap">
-        <button type="button" class="ctb__btn" :class="{ 'ctb__btn--on': popup === 'effort' }" :title="TASKS.effort" :aria-expanded="popup === 'effort'" @click="toggle('effort')">
-          <span>{{ CHATBAR.effort(TASKS.efforts[using.effort || '']) }}</span><Glyph name="down" :size="10" /></button>
+      <span v-if="using" class="ctb__wrap">
+        <button type="button" class="ctb__btn" :class="{ 'ctb__btn--on': popup === 'effort' }" :title="TASKS.effort" :aria-expanded="popup === 'effort'" :disabled="!effort.options.length" @click="toggle('effort')">
+          <span>{{ CHATBAR.effort(effort.text) }}</span><Glyph v-if="effort.options.length" name="down" :size="10" /></button>
         <div v-if="popup === 'effort'" class="ctb__pop" role="menu" :aria-label="TASKS.effort">
-          <button v-for="e in efforts" :key="e.value" type="button" role="menuitemradio" :aria-checked="e.value === using.effort" class="ctb__opt"
-                  :class="{ 'ctb__opt--on': e.value === using.effort }" @click="pick('effort', e.value)"><span>{{ e.label }}</span><small>{{ e.note }}</small><em>{{ e.value === using.effort ? '✓' : '' }}</em></button>
+          <button v-for="e in effort.options" :key="e.value" type="button" role="menuitemradio" :aria-checked="e.value === effort.value" class="ctb__opt"
+                  :class="{ 'ctb__opt--on': e.value === effort.value }" @click="pick('effort', e.value)"><span>{{ e.label }}</span><small>{{ effortNote(e.value) }}</small><em>{{ e.value === effort.value ? '✓' : '' }}</em></button>
         </div>
       </span>
       <span class="ui-sp"></span>

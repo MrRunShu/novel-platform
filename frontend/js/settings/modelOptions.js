@@ -1,4 +1,5 @@
 // 设置数据（GET /api/settings 的返回）里和「选模型」有关的几个纯函数。设置窗口和聊天输入框下面一栏共用。
+import { TASKS } from "../labels/settings.js";
 
 const SEP = "\u0000"; // 模型名里会有 /、:，用一个不会出现的字符把服务商和模型拼成一个值
 
@@ -15,6 +16,24 @@ export const usableProviders = (settings) => settings.providers.filter((p) => p.
 export function allModels(settings) {
   const all = usableProviders(settings).flatMap((p) => p.models.map((m) => ({ value: modelKey(p.id, m.name), provider: p.id, providerLabel: p.label, model: m.name, favorite: !!p.favorites?.includes(m.name) })));
   return all.sort((a, b) => b.favorite - a.favorite);
+}
+
+// 一项任务自己选的模型；两个都空是用默认模型。单子里没有的服务商（新版软件写的设置）不算选过，后端也这样看
+export function ownModel(settings, task) {
+  const { provider, model } = settings.tasks[task].chosen;
+  return settings.providers.some((p) => p.id === provider) ? { provider, model } : { provider: "", model: "" };
+}
+
+// 思考强度那一格：text 是上面写的（实际用的那一档），value 是选中的那一项，own 是单独设过；
+// options 空着是不能选；follows 是没设时跟着默认模型的强度。不给 task 是问默认模型
+export function effortOf(settings, task) {
+  const { chosen, using } = task ? settings.tasks[task] : settings.default;
+  const efforts = using?.efforts || [];
+  const follows = !!task && !ownModel(settings, task).model;
+  const own = efforts.includes(chosen.effort);
+  if (!efforts.length) return { text: follows || !using ? TASKS.noEffort : TASKS.effortUnsupported, value: "", own, follows, options: [] };
+  const options = [{ value: "", label: follows ? TASKS.followDefault : TASKS.efforts[""] }, ...efforts.map((e) => ({ value: e, label: TASKS.efforts[e] }))];
+  return { text: TASKS.efforts[using.effort], value: own ? chosen.effort : "", own, follows, options };
 }
 
 // 搜索：空格隔开的几个词都要对上，不分大小写

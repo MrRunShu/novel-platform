@@ -172,6 +172,10 @@ def test_every_setting_can_be_changed_and_undone(world):
     assert view["providers"][0]["models"][-1] == {"name": "org/新出的", "own": True, "context": 8_000, "efforts": []}
     view = world.put("/default", {"provider": "fake", "model": "org/新出的"})
     assert view["default"]["using"]["context"] == 8_000
+    view = world.put("/default", {"provider": "fake", "model": "chat", "effort": "low"})
+    assert view["default"]["chosen"]["effort"] == view["tasks"]["world"]["using"]["effort"] == "low"
+    view = world.put("/default", {"provider": "fake", "model": "org/新出的"})  # 换模型不带强度，就清掉
+    assert view["default"]["chosen"]["effort"] == ""
     view = world.put("/tasks/plot", {"provider": "fake", "model": "plot", "effort": "high"})
     assert (view["tasks"]["plot"]["using"]["model"], view["tasks"]["plot"]["using"]["effort"]) == ("plot", "high")
     assert view["tasks"]["chat"]["using"]["model"] == "org/新出的"
@@ -180,7 +184,7 @@ def test_every_setting_can_be_changed_and_undone(world):
     assert world.put("/compact-at", {"value": "off"})["compact_at"] == "off"
     assert world.put("/compact-at", {"value": None})["compact_at"] is None
     view = world.http.delete(URL + "/providers/fake/models", params={"name": "org/新出的"}).json()
-    assert view["default"]["chosen"] == {"provider": "", "model": ""}
+    assert view["default"]["chosen"] == {"provider": "", "model": "", "effort": ""}
     view = world.http.delete(URL + "/providers/fake").json()
     assert view["providers"][0]["connected"] is False and view["tasks"]["plot"]["using"] is None
 
@@ -194,6 +198,7 @@ def test_every_setting_can_be_changed_and_undone(world):
         ("/tasks/chat", {"provider": "fake", "model": "chat"}, 400),
         ("/tasks/没有", {}, 422),
         ("/tasks/chat", {"effort": "max"}, 422),
+        ("/default", {"effort": "max"}, 422),
         ("/compact-at", {"value": 33}, 400),
     ],
 )

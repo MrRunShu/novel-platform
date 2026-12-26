@@ -16,6 +16,8 @@ from conftest import FakeChat
 from fake_story import thought
 from test_old_books import _old_book as old_book
 
+sync_api = pytest.importorskip("playwright.sync_api")
+
 WAIT = 15000
 
 
@@ -401,8 +403,34 @@ def test_a_world_from_a_template_edited_blended_and_undone(start):
     page.get_by_role("button", name="收藏", exact=False).first.click()
     page.get_by_role("radio", name="模型分配").click()
     app.shot("设置_模型分配")
-    page.get_by_role("button", name="默认模型").click()
-    page.get_by_role("option", name="备用服务商 · 备用模型").click()
+
+    # 选什么都不挪位置；没单独设的跟着默认模型的强度
+    def places():
+        return page.locator(".st-row, .st-row .ui-sel").evaluate_all(
+            "(all) => all.map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); })"
+        )
+
+    def choose(row: str, column: str, option: str):
+        cell = page.locator(".st-row", has_text=row).locator(f".st-row__{column}")
+        cell.get_by_role("button").click()
+        cell.get_by_role("option", name=option).click()
+
+    def effort_of(row: str):
+        return page.locator(".st-row", has_text=row).locator(".st-row__effort .ui-sel__btn")
+
+    before = places()
+    choose("未单独指定", "model", "备用模型")
+    sync_api.expect(effort_of("世界观")).to_have_text("自动")
+    choose("未单独指定", "effort", "中")
+    sync_api.expect(effort_of("世界观")).to_have_text("中")
+    assert places() == before
+    choose("正文写作", "effort", "高")
+    choose("审核", "model", "示例模型")
+    sync_api.expect(effort_of("正文写作")).to_have_text("高")
+    sync_api.expect(effort_of("审核")).to_have_text("不支持")
+    sync_api.expect(effort_of("世界观")).to_have_text("中")
+    assert places() == before
+    app.shot("设置_模型分配_选好以后")
     app.button("关闭", page.locator("dialog")).click()
     page.locator(".side-ai__model").get_by_text("备用模型").wait_for()
 

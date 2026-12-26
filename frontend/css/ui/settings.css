@@ -1,10 +1,10 @@
 /* 设置窗口（服务商、模型分配、存储）。照定稿画布的 aik- 一组，类名换成 st-，颜色换成变量。 */
-.st-dialog { width: 860px; height: 664px; border-radius: var(--ui-r-window); box-shadow: var(--ui-sh-window); overflow: hidden; }
+.st-dialog { width: 860px; height: 690px; border-radius: var(--ui-r-window); box-shadow: var(--ui-sh-window); overflow: hidden; }
 .st-dialog[open] { display: flex; flex-direction: column; }
 .st-head { flex: none; display: flex; align-items: center; gap: 20px; padding: 16px 18px 14px 28px; border-bottom: 1px solid #ECEAE3; }
 .st-head > b { font-size: 18px; color: var(--ui-ink); }
 .st-body { flex: 1; min-height: 0; display: flex; }
-.st-body--one { flex-direction: column; padding: 20px 30px; gap: 12px; }
+.st-body--one { flex-direction: column; padding: 20px 30px; gap: 14px; }
 .st-list { flex: none; width: 228px; box-sizing: border-box; padding: 12px; overflow: auto; background: var(--ui-tray-2); display: flex; flex-direction: column; gap: 2px; }
 .st-list > * { flex: none; }
 .st-prov { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 12px; border: 0; border-radius: var(--ui-r-14); background: transparent; font-size: var(--ui-fs-14); color: var(--ui-ink); text-align: left; cursor: pointer; }
@@ -12,7 +12,7 @@
 .st-prov:hover { background: #EFEDE6; }
 .st-dialog .st-prov--on { background: #E3EDE6; color: var(--ui-deep-ink); font-weight: 700; }
 .st-prov .ui-mk { margin-left: auto; }
-.st-ini { flex: none; width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-style: normal; font-size: var(--ui-fs-12); font-weight: 700; color: #FFFFFF; }
+.st-prov .pv { width: 20px; height: 20px; }
 .st-pane { flex: 1; min-width: 0; overflow: auto; padding: 24px 30px; display: flex; flex-direction: column; gap: 20px; }
 .st-pane > * { flex: none; }
 .st-title { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
@@ -60,27 +60,33 @@
 .st-dialog .st-models__add { color: var(--ui-deep); font-size: var(--ui-fs-14); }
 .st-models__add:first-child { border-top: 0; }
 .st-nolist { padding: 10px 14px; border-radius: var(--ui-r-12); background: var(--ui-tray-2); font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink-2); }
-.st-note { font-size: var(--ui-fs-13); line-height: 1.7; color: var(--ui-muted); }
-.st-block { display: flex; align-items: center; gap: 12px; padding: 14px 18px; border-radius: var(--ui-r-16); background: var(--ui-tray-2); }
-.st-block__text { min-width: 0; display: flex; flex-direction: column; }
-.st-block__text b { font-size: var(--ui-fs-15); color: var(--ui-ink); }
-.st-block__text span { font-size: var(--ui-fs-13); color: var(--ui-muted); }
-.st-block .ui-sel, .st-job .st-job__model { flex: none; width: 310px; } /* 三块的模型框一样宽、右边对齐，旁边多出什么都不挪 */
+.st-note { font-size: 12.5px; line-height: 1.7; color: var(--ui-muted); }
+/* 「模型分配」：每一行都是同样的三列（名字、模型、思考强度），后两列定宽，选什么都不挪 */
+.st-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 244px 104px; align-items: center; column-gap: 8px; box-sizing: border-box; padding: 0 12px 0 19px; }
+.st-row--head { margin: 3px 0 -6px; font-size: 12.5px; color: var(--ui-muted); }
+.st-row--head > span { padding-left: 13px; }
+.st-row__text { min-width: 0; display: flex; flex-direction: column; }
+.st-row__text b { font-size: var(--ui-fs-14); color: var(--ui-ink); }
+.st-row__text span { font-size: var(--ui-fs-13); color: var(--ui-muted); }
+.st-row__model .ui-sel__list { width: max-content; max-width: 356px; } /* 比框宽时往右盖住强度那一列，不伸出这一行 */
+.st-row .ui-sel__btn:disabled .ui-sel__chev { visibility: hidden; }
+.st-block { min-height: 62px; border-radius: var(--ui-r-16); background: var(--ui-soft-2); }
+.st-block .st-row__text b { font-size: var(--ui-fs-15); }
+.st-block .ui-sel .ui-sel__btn { min-height: 42px; } /* 「不支持」没有框，也占一样高 */
 .st-jobs { border: 1px solid var(--ui-line); border-radius: var(--ui-r-16); }
-.st-job { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 0 18px; border-top: 1px solid #ECEAE3; }
+.st-job { min-height: 55px; padding: 0 11px 0 18px; border-top: 1px solid #ECEAE3; }
 .st-job:first-child { border-top: 0; }
-.st-job > b { flex: none; width: 92px; font-size: var(--ui-fs-14); color: var(--ui-ink); }
-.st-job__note { flex: 1; min-width: 0; font-size: var(--ui-fs-13); color: var(--ui-muted); }
-.st-job__effort { flex: none; display: flex; align-items: center; font-size: var(--ui-fs-13); color: var(--ui-muted); }
-.st-job__effort .ui-sel { width: 86px; }
-.st-job__lock { flex: none; margin-left: -34px; color: var(--ui-faint-2); pointer-events: none; }
+.st-job .st-row__text span { font-size: 12.5px; }
+.st-job .ui-sel__btn { min-height: 38px; }
+.st-job__lock { position: absolute; right: 136px; color: var(--ui-faint-2); pointer-events: none; }
 
 /* 聊天输入框下面一栏：模型、思考强度、上下文用量 */
 .ctb { position: relative; flex: none; display: flex; align-items: center; gap: 2px; width: 100%; max-width: 760px; margin: 6px auto 0; box-sizing: border-box; padding: 0 4px; }
 .ctb__wrap { position: relative; min-width: 0; display: inline-flex; }
 .ctb__btn { min-width: 0; max-width: 168px; min-height: var(--ui-hit-min); display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 0; border-radius: var(--ui-r-10); background: transparent; font-size: var(--ui-fs-13); color: #5C655E; white-space: nowrap; cursor: pointer; }
 .ctb .ctb__btn { color: #5C655E; font-size: var(--ui-fs-13); }
-.ctb .ctb__btn:hover, .ctb .ctb__btn--on { background: var(--ui-bg); color: var(--ui-ink); }
+.ctb .ctb__btn:disabled { cursor: default; }
+.ctb .ctb__btn:hover:not(:disabled), .ctb .ctb__btn--on { background: var(--ui-bg); color: var(--ui-ink); }
 .ctb__btn svg { color: var(--ui-faint); }
 .ctb__pop { position: absolute; z-index: var(--ui-z-chat-pop); left: 0; bottom: 40px; width: 272px; box-sizing: border-box; padding: 8px; border-radius: var(--ui-r-16); background: var(--ui-surface); border: 1px solid var(--ui-line); box-shadow: var(--ui-sh-menu); animation: ui-in var(--ui-t-pop) ease-out; }
 .ctb__pop--usage { left: auto; right: 0; width: 290px; padding: 14px 16px; }
@@ -100,4 +106,3 @@
 .ctb__acts { display: flex; gap: 8px; margin-top: 12px; }
 .st-model__star { flex: none; order: -1; width: 40px; padding: 0; border: 0; border-top: 1px solid #ECEAE3; background: var(--ui-surface); color: var(--ui-faint-2); font-size: 16px; cursor: pointer; }
 .st-model__star:hover, .st-dialog .st-model__star--on { color: var(--ui-honey); }
-.st-job .ui-sel__btn:disabled .ui-sel__chev { visibility: hidden; } /* 这一格放锁 */

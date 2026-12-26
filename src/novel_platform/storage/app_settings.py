@@ -45,15 +45,10 @@ class _Part(BaseModel):
 
 
 class ModelChoice(_Part):
-    """都空是没选。"""
+    """都空是没选。没选模型时 effort 仍然算数：用默认模型，只改思考强度。"""
 
     provider: str = ""
     model: str = ""
-
-
-class TaskChoice(ModelChoice):
-    """没选模型时 effort 仍然算数：用默认模型，只改思考强度。"""
-
     effort: Effort = ""
 
 
@@ -75,7 +70,7 @@ class AppSettings(_Part):
     books_dir: str = ""  # 放书的文件夹，在设置里换过才有
     providers: dict[str, ProviderEntry] = {}  # 按连接的先后排
     default: ModelChoice = ModelChoice()
-    tasks: dict[str, TaskChoice] = {}  # 有哪些任务由 llm.models.Task 定
+    tasks: dict[str, ModelChoice] = {}  # 有哪些任务由 llm.models.Task 定
     compact_at: Literal[20, 40, 60, 70, 80, 90, "off"] | None = None  # 用到容量的百分之几；空是没选过
 
 
@@ -271,14 +266,14 @@ class SettingsStore:
 
         self._change(change)
 
-    def set_default(self, provider: str = "", model: str = "") -> None:
+    def set_default(self, provider: str = "", model: str = "", effort: Effort = "") -> None:
         """没单独选模型的任务用它；都不给就是取消。"""
-        choice = _choice(ModelChoice, provider, model)
+        choice = _choice(provider, model, effort)
         self._change(lambda s: {"default": choice}, needs=provider)
 
     def assign(self, task: str, provider: str = "", model: str = "", effort: Effort = "") -> None:
         """给一项任务选模型和思考强度；都不给就是取消选择。"""
-        choice = _choice(TaskChoice, provider, model, effort=effort)
+        choice = _choice(provider, model, effort)
         self._change(lambda s: {"tasks": {**s.tasks, task: choice}}, needs=provider)
 
     def set_books_dir(self, path: Path) -> None:
@@ -326,19 +321,18 @@ def _entry(settings: AppSettings, provider: str) -> ProviderEntry:
     return settings.providers[provider]
 
 
-def _choice(cls: type[T], provider: str, model: str, **more) -> T:
+def _choice(provider: str, model: str, effort: str) -> ModelChoice:
     if bool(provider) != bool(model):
         raise InvalidInput("服务商和模型要一起选。")
-    return _checked(cls, provider=provider, model=model, **more)
+    return _checked(ModelChoice, provider=provider, model=model, effort=effort)
 
 
 def _without(settings: AppSettings, gone: Callable[[ModelChoice], bool]) -> dict:
-    """去掉不能再用的模型选择，思考强度留着。"""
-
-    def clear(choice: T) -> T:
-        return choice.model_copy(update={"provider": "", "model": ""}) if gone(choice) else choice
-
-    return {"tasks": {t: clear(c) for t, c in settings.tasks.items()}, "default": clear(settings.default)}
+    """去掉不能再用的模型选择。任务改用默认模型，单独设的思考强度留着；默认模型的强度是给那个模型设的，一起去掉。"""
+    return {
+        "tasks": {t: ModelChoice(effort=c.effort) if gone(c) else c for t, c in settings.tasks.items()},
+        "default": ModelChoice() if gone(settings.default) else settings.default,
+    }
 
 
 def _checked(cls: type[T], **data) -> T:

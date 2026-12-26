@@ -254,7 +254,7 @@ def test_create_form_keeps_typed_text_and_ignores_ime_enter(gallery):
     assert gallery.all_problems() == []
 
 
-@pytest.mark.parametrize("which", ["full", "one", "none"])
+@pytest.mark.parametrize("which", ["full", "plain", "one", "none"])
 @pytest.mark.parametrize("tab", ["providers", "tasks", "storage"])
 def test_settings_window_fits_and_has_no_overflow(gallery, which, tab):
     page = gallery.page
@@ -315,23 +315,122 @@ def test_settings_actions_report_what_was_chosen(gallery):
     # 模型分配：给「剧情推演」单独指定；下拉在窗口里开得下
     dialog.locator(".ui-seg__opt", has_text="模型分配").click()
     row = dialog.locator(".st-job", has_text="剧情推演")
-    row.locator(".st-job__model .ui-sel__btn").click()
+    row.locator(".st-row__model .ui-sel__btn").click()
     listbox = row.locator(".ui-sel__list")
     settle(page)
     assert inside(listbox.bounding_box(), dialog.bounding_box())
     gallery.shot("设置_下拉")
-    assert listbox.locator(".ui-sel__opt").nth(2).inner_text().strip() == "DeepSeek · deepseek-reasoner"
+    assert listbox.locator(".ui-sel__opt").nth(2).inner_text().strip() == "deepseek-reasoner"
     listbox.locator(".ui-sel__opt", has_text="deepseek-reasoner").click()
     assert 'assign {"task":"plot","provider":"deepseek","model":"deepseek-reasoner","effort":""}' in gallery.log()
     # 「对话」原来单独选了「高」：换模型时强度要清掉（新模型不一定有那一档）
     chat = dialog.locator(".st-job", has_text="对话")
-    chat.locator(".st-job__model .ui-sel__btn").click()
+    chat.locator(".st-row__model .ui-sel__btn").click()
     chat.locator(".ui-sel__opt", has_text="gemini-3.6-flash").click()
     assert 'assign {"task":"chat","provider":"google","model":"gemini-3.6-flash","effort":""}' in gallery.log()
     # 只改强度时带着已经选的家和模型
-    dialog.locator(".st-job", has_text="对话").locator(".st-job__effort .ui-sel__btn").click()
+    dialog.locator(".st-job", has_text="对话").locator(".st-row__effort .ui-sel__btn").click()
     dialog.locator(".st-job", has_text="对话").locator(".ui-sel__opt", has_text="低").click()
     assert 'assign {"task":"chat","provider":"google","model":"gemini-3.6-pro","effort":"low"}' in gallery.log()
+    assert gallery.all_problems() == []
+
+
+def _cells(dialog) -> dict[str, list]:
+    """模型分配每一行：[模型, 强度, 模型单独设过, 强度单独设过, 强度能点]。"""
+    return dialog.locator(".st-row:not(.st-row--head)").evaluate_all(
+        """(rows) => Object.fromEntries(rows.map((r) => {
+          const [model, effort] = [".st-row__model", ".st-row__effort"].map((c) => r.querySelector(c));
+          const own = (e) => e.classList.contains("ui-sel--own");
+          const text = (e) => e.querySelector(".ui-sel__btn").textContent.trim();
+          return [r.querySelector("b").textContent, effort && [text(model), text(effort), own(model), own(effort), !effort.querySelector("button").disabled]];
+        }))"""
+    )
+
+
+def test_effort_shows_what_is_really_used_and_whether_it_was_set(gallery):
+    page = gallery.page
+    page.locator("[data-open='settings-full-tasks']").click()
+    dialog = page.locator("dialog[open]")
+    cells = _cells(dialog)
+    assert cells["默认模型"] == ["gemini-3.6-flash", "中", False, False, True]
+    assert cells["对话"] == ["gemini-3.6-pro", "高", True, True, True]
+    assert cells["世界观"] == ["使用默认模型", "中", False, False, True]
+    assert cells["正文写作"] == ["deepseek-chat", "不支持", True, False, False]
+
+    def tiers(name: str) -> list[str]:
+        cell = dialog.locator(".st-row", has_text=name).locator(".st-row__effort")
+        cell.locator(".ui-sel__btn").click()
+        found = [t.replace("✓", "").strip() for t in cell.locator(".ui-sel__opt").all_inner_texts()]
+        page.keyboard.press("Escape")
+        return found
+
+    assert tiers("世界观") == ["跟随默认", "低", "中", "高"]
+    assert tiers("对话") == ["自动", "低", "高"]
+    # 默认模型的强度也能选，带着它是哪个模型；换默认模型时清掉
+    default = dialog.locator(".st-row", has_text="未单独指定")
+    default.locator(".st-row__effort .ui-sel__btn").click()
+    default.locator(".ui-sel__opt", has_text="高").click()
+    assert 'default {"provider":"google","model":"gemini-3.6-flash","effort":"high"}' in gallery.log()
+    default.locator(".st-row__model .ui-sel__btn").click()
+    default.locator(".ui-sel__opt", has_text="deepseek-chat").click()
+    assert 'default {"provider":"deepseek","model":"deepseek-chat","effort":""}' in gallery.log()
+    # 只改强度，不把「用默认模型」写死
+    world = dialog.locator(".st-job", has_text="世界观")
+    world.locator(".st-row__effort .ui-sel__btn").click()
+    world.locator(".ui-sel__opt", has_text="低").click()
+    assert 'assign {"task":"world","provider":"","model":"","effort":"low"}' in gallery.log()
+
+    page.keyboard.press("Escape")
+    page.locator("[data-open='settings-plain-tasks']").click()
+    cells = _cells(page.locator("dialog[open]"))
+    assert cells["默认模型"] == ["deepseek-reasoner", "不支持", False, False, False]
+    assert cells["世界观"] == ["使用默认模型", "—", False, False, False]
+    assert cells["对话"] == ["gemini-3.6-pro", "自动", True, False, True]
+    assert gallery.all_problems() == []
+
+
+def test_model_menu_is_grouped_by_provider_and_works_from_the_keyboard(gallery):
+    page = gallery.page
+    page.locator("[data-open='settings-full-tasks']").click()
+    dialog = page.locator("dialog[open]")
+    # 三块的模型框、两列列名都对齐
+    lefts = dialog.locator(".st-row__model").evaluate_all("(e) => e.map((x) => x.getBoundingClientRect().left)")
+    assert len(lefts) == 8 and max(lefts) - min(lefts) < 0.5
+    assert dialog.locator(".st-row--head").inner_text().split() == ["模型", "思考强度"]
+
+    cell = dialog.locator(".st-job", has_text="世界观").locator(".st-row__model")
+    button, menu = cell.locator(".ui-sel__btn"), cell.locator(".ui-sel__list")
+    button.click()
+    settle(page)
+    groups = menu.locator(".ui-sel__group")
+    assert [g.strip().split()[-1] for g in groups.all_inner_texts()] == ["DeepSeek", "Gemini", "OpenRouter", "自定义"]
+    assert "deepseek" in groups.first.locator(".pv").get_attribute("class")
+    assert menu.locator("[aria-selected=true]").inner_text().split() == ["使用默认模型", "✓"]
+    groups.first.click()  # 组名不能选
+    assert menu.is_visible() and "assign" not in gallery.log()
+    # 模型名和组名的字左边对齐
+    name = menu.locator(".ui-sel__opt--in .ui-one").first.bounding_box()["x"]
+    word = groups.first.evaluate(
+        "(e) => { const r = document.createRange(); r.selectNodeContents(e.lastChild); return r.getBoundingClientRect().left; }"
+    )
+    assert abs(name - word) < 1.5
+    # 一百多项：在窗口里滚，往下按到哪里都看得见
+    assert inside(menu.bounding_box(), dialog.bounding_box())
+    assert menu.evaluate("(e) => e.scrollHeight > e.clientHeight")
+    button.focus()
+    for _ in range(30):
+        page.keyboard.press("ArrowDown")
+    page.wait_for_timeout(200)
+    active = menu.locator(".ui-sel__opt--active")
+    assert inside(active.bounding_box(), menu.bounding_box(), slack=2)
+    picked = active.inner_text().strip()
+    page.keyboard.press("Enter")
+    assert menu.count() == 0
+    assert f'assign {{"task":"world","provider":"openrouter","model":"{picked}","effort":""}}' in gallery.log()
+    # 太长截断的，悬停看得到全名
+    button.click()
+    long = "my-finetune-with-a-very-long-model-name-v2"
+    assert menu.locator(".ui-sel__opt", has_text=long).locator(".ui-one").get_attribute("title") == long
     assert gallery.all_problems() == []
 
 
@@ -367,6 +466,32 @@ def test_chat_status_bar_menus(gallery):
     assert gallery.all_problems() == []
 
 
+def test_chat_status_bar_follows_the_same_effort_rule(gallery):
+    page = gallery.page
+    bar = page.locator("[data-test='chatbar-follow'] .ctb")
+    bar.scroll_into_view_if_needed()
+    effort = bar.locator(".ctb__btn").nth(1)
+    assert effort.inner_text().strip() == "思考强度：中"
+    effort.click()
+    options = bar.locator(".ctb__pop .ctb__opt")
+    assert [o.split()[0] for o in options.all_inner_texts()] == ["跟随默认", "低", "中", "高"]
+    assert options.first.get_attribute("aria-checked") == "true"
+    gallery.shot("聊天下面一栏_强度", bar.locator(".ctb__pop"))
+    options.nth(3).click()
+    assert 'effort "high"' in gallery.log()
+    # 点正在用的模型不算单独选：不然它就不再跟着默认模型
+    bar.locator(".ctb__btn").first.click()
+    bar.locator(".ctb__opt--on").click()
+    assert bar.locator(".ctb__pop").count() == 0 and "model {" not in gallery.log()
+
+    own = page.locator("[data-test='chatbar'] .ctb")
+    own.locator(".ctb__btn").nth(1).click()
+    assert [o.split()[0] for o in own.locator(".ctb__pop .ctb__opt").all_inner_texts()] == ["自动", "低", "高"]
+    plain = page.locator("[data-test='chatbar-plain'] .ctb__btn").nth(1)
+    assert plain.inner_text().strip() == "思考强度：—" and plain.is_disabled()
+    assert gallery.all_problems() == []
+
+
 def in_view(dot, view, margin: float = 0) -> bool:
     x, _ = center(dot)
     box = view.bounding_box()
@@ -381,7 +506,7 @@ def test_escape_closes_only_the_innermost_layer(gallery):
     page = gallery.page
     page.locator("[data-open='settings-full-tasks']").click()
     dialog = page.locator("dialog[open]")
-    dialog.locator(".st-job", has_text="审核").locator(".st-job__model .ui-sel__btn").click()
+    dialog.locator(".st-job", has_text="审核").locator(".st-row__model .ui-sel__btn").click()
     assert dialog.locator(".ui-sel__list").count() == 1
     page.keyboard.press("Escape")
     assert dialog.locator(".ui-sel__list").count() == 0
@@ -718,20 +843,20 @@ def test_select_menu_keyboard_keeps_active_option_visible(gallery):
     assert button.inner_text().strip() == "第 25 项"
 
 
-def test_provider_squares_and_broken_book_row(gallery):
+def test_provider_icons_and_broken_book_row(gallery):
     page = gallery.page
     broken = page.locator(".ui-broken")
     assert "打不开" in broken.inner_text() and "第 22 版" in broken.inner_text()
     page.locator("[data-open='settings-full-providers']").click()
     dialog = page.locator("dialog[open]")
-    squares = dialog.locator(".st-ini").evaluate_all(
-        "(els) => els.map((e) => [e.textContent, getComputedStyle(e).backgroundColor])"
+    icons = dialog.locator(".st-prov .pv").evaluate_all(
+        "(els) => els.map((e) => { const s = getComputedStyle(e); return [e.textContent, s.maskImage, s.backgroundColor, s.color]; })"
     )
-    assert (
-        squares[0] == ["D", "rgb(78, 110, 142)"]
-        and squares[4][0] == "千"
-        and squares[9] == ["＋", "rgb(141, 151, 143)"]
-    )
+    green = "rgb(47, 93, 67)"
+    drawn, custom = icons[:9], icons[9]
+    assert len({shape for _, shape, _, _ in drawn}) == 9  # 九家九个不同的图形
+    assert all((text, shape[:9], fill) == ("", 'url("data', green) for text, shape, fill, _ in drawn)
+    assert (custom[0], custom[1], custom[3]) == ("自", "none", green)
 
 
 # ---- 没存的字、等结果 ----

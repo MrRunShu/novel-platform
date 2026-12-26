@@ -418,7 +418,7 @@ PROVIDERS = (
         "备用服务商",
         _DEMO,
         "https://spare.test",
-        (("备用模型", ModelFacts(1_000_000)), ("另一个模型", ModelFacts(None))),
+        (("备用模型", ModelFacts(1_000_000, ("low", "medium", "high"))), ("另一个模型", ModelFacts(None))),
     ),
 )
 

@@ -7,7 +7,8 @@ let instances = 0;
 const MIN_ROOM = 120;
 
 // 自己画的下拉：下面放不下就往上开。键盘：上下键移动，回车选，Esc 收起。
-// options：[{ value, label, note }]，note 是右边的灰色小字。
+// options：[{ value, label, note, group }]，note 是右边的灰色小字；group 相同的要挨着，前面写一次组名。
+// text：按钮上写的字，不给就写选中那一项的。icon 插槽（收到 option）画在按钮和组名前面。
 // look：""（带框）｜quiet（平时不画框，用在一排设置里）｜own（已经单独指定过：浅绿底）。
 export default {
   components: { Glyph },
@@ -16,6 +17,7 @@ export default {
     modelValue: { default: null },
     label: { type: String, required: true },
     placeholder: { type: String, default: "" },
+    text: { type: String, default: "" },
     disabled: Boolean,
     look: { type: String, default: "" },
     alignRight: Boolean,
@@ -29,6 +31,7 @@ export default {
     const room = ref(0); // 单子最多能有多高；0 = 还没量
     const active = ref(-1);
     const current = computed(() => props.options.find((o) => o.value === props.modelValue) || null);
+    const shown = computed(() => props.text || (current.value ? current.value.label : props.placeholder));
     const close = () => (open.value = false);
     const uid = "ui-sel-" + ++instances;
     // 用键盘挪到的那一项要滚到看得见
@@ -65,20 +68,23 @@ export default {
         pick(props.options[active.value]);
       }
     }
-    return { root, list, open, up, room, active, current, uid, toggle, pick, onKey };
+    return { root, list, open, up, room, active, current, shown, uid, toggle, pick, onKey };
   },
   template: `
     <span ref="root" class="ui-sel" :class="look ? 'ui-sel--' + look : ''" @keydown="onKey">
       <button type="button" class="ui-sel__btn" :class="{ 'ui-sel__btn--open': open }" :disabled="disabled" aria-haspopup="listbox"
               :aria-expanded="open" :aria-label="label" :aria-activedescendant="open && active >= 0 ? uid + '-' + active : null" @click="toggle">
-        <span class="ui-one">{{ current ? current.label : placeholder }}</span><Glyph name="down" class="ui-sel__chev" />
+        <slot v-if="current" name="icon" :option="current" /><span class="ui-one" :title="shown">{{ shown }}</span><Glyph name="down" class="ui-sel__chev" />
       </button>
       <div v-if="open" ref="list" class="ui-sel__list" :class="{ 'ui-sel__list--up': up, 'ui-sel__list--right': alignRight }" role="listbox" :aria-label="label"
            :style="room ? { maxHeight: Math.min(340, room) + 'px' } : null" data-scroll="list">
-        <button v-for="(o, i) in options" :id="uid + '-' + i" :key="o.value" type="button" role="option" tabindex="-1" class="ui-sel__opt"
-                :class="{ 'ui-sel__opt--on': o.value === modelValue, 'ui-sel__opt--active': i === active }" :aria-selected="o.value === modelValue"
-                @click="pick(o)"><span class="ui-one">{{ o.label }}</span><span v-if="o.note" class="ui-sel__note">{{ o.note }}</span>
-          <span class="ui-sel__tick" aria-hidden="true">{{ o.value === modelValue ? '✓' : '' }}</span></button>
+        <template v-for="(o, i) in options" :key="o.value">
+          <div v-if="o.group && o.group !== options[i - 1]?.group" class="ui-sel__group" role="presentation"><slot name="icon" :option="o" />{{ o.group }}</div>
+          <button :id="uid + '-' + i" type="button" role="option" tabindex="-1" class="ui-sel__opt"
+                  :class="{ 'ui-sel__opt--in': o.group, 'ui-sel__opt--on': o.value === modelValue, 'ui-sel__opt--active': i === active }" :aria-selected="o.value === modelValue"
+                  @click="pick(o)"><span class="ui-one" :title="o.label">{{ o.label }}</span><span v-if="o.note" class="ui-sel__note">{{ o.note }}</span>
+            <span class="ui-sel__tick" aria-hidden="true">{{ o.value === modelValue ? '✓' : '' }}</span></button>
+        </template>
       </div>
     </span>`,
 };
