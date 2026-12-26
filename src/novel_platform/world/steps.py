@@ -38,6 +38,7 @@ _WORKED_IN = ("rewrite", "check", "fix", "recheck")  # 把点子改进世界、�
 # opening_steps 里不是一步的几行：
 ASKED = "asked"  # 确认世界观时他说要改、改了哪几处
 HERO_BEFORE = "hero_before"  # 要重写的主角，上一次写成什么样
+WISHES = "wishes"  # 他写在「想要」里的，哪几条已经改进世界了
 OLD_TWIST = "old_twist"  # 他换掉的那个特化加过哪几条
 
 
@@ -91,6 +92,16 @@ class Book:
     def background(self) -> str:
         with self.session() as s:
             return sheet.background(s, self.novel_id)
+
+    def wishes(self) -> list[str]:
+        """他写在「想要」里、还没改进世界的。按话记，不按编号：他改了哪句，就再照新的改一次。"""
+        landed = self.done.get(WISHES, {}).get("told", [])
+        with self.session() as s:
+            return [x for _, x in author_notes.told(s, author_notes.WANT) if x not in landed]
+
+    def landed(self, wishes: list[str]) -> dict:
+        """这几条「想要」也改进世界了：放进这一步结果的 also。"""
+        return {WISHES: {"told": [*self.done.get(WISHES, {}).get("told", []), *wishes]}}
 
     def said(self) -> str:
         """作者到现在说过的话，拼成一段。"""
@@ -217,6 +228,7 @@ def _five_questions(book: Book) -> list[Slot]:
 def _build(book: Book) -> Save:
     template = _template(book)
     base = book.done[BASE]
+    written_in = [] if template else book.wishes()  # 从零写的，写的时候就照着他想要的
     if template:
         template = template.choose([option for option, _ in _branches(book)])
     else:
@@ -240,7 +252,7 @@ def _build(book: Book) -> Save:
         s.flush()
         parts = dict.fromkeys(template.entries, template)
         build.lay(book.root, book.novel_id, parts, systems=template)
-        return {"template": template.name}
+        return {"template": template.name, "also": {WISHES: {"told": written_in}}}
 
     return save
 
@@ -288,11 +300,15 @@ def _rewrite(book: Book) -> Save:
     if slot and slot["choice"] != _CLASSIC.id:
         size = "" if changes else slot["choice"].partition(":")[0]
         changes.append(slot["value"])
-    if not changes:
+    wishes = book.wishes()
+    if not changes and not wishes:
         return _nothing
-    got = twist.rewrite(book.model_for(Task.WORLD), book.background(), book.sheet(), changes, size)
+    if wishes:
+        size = ""
+    world = (book.model_for(Task.WORLD), book.background(), book.sheet())
+    got = twist.rewrite(*world, changes, size, wishes)
 
-    return lambda s: {"changed": _apply_rewrite(s, book, got)}
+    return lambda s: {"changed": _apply_rewrite(s, book, got), "also": book.landed(wishes)}
 
 
 def _apply_rewrite(s: Session, book: Book, got: dict) -> list[dict]:
@@ -409,17 +425,24 @@ def _his_changes(slot: dict | None) -> str:
 
 
 def _accept_world(book: Book) -> Save:
+    """他在卡上写了要改的，或问的时候又在「想要」里添了几条：改好再问一遍。"""
     slot = book.done["world_ok"].get("world_ok")
-    if wish := _his_changes(slot):
-        got = twist.rewrite(book.model_for(Task.WORLD), book.background(), book.sheet(), [wish], "")
+    wish, wishes = _his_changes(slot), book.wishes()
+    if not wish and not wishes:
+        return _accept(slot, sheet.WORLD)
+    world = (book.model_for(Task.WORLD), book.background(), book.sheet())
+    got = twist.rewrite(*world, [wish] if wish else [], "", wishes)
 
-        def change(s: Session) -> dict:
-            changed = [*book.done.get(ASKED, {}).get("changed", []), *_apply_rewrite(s, book, got)]
+    def change(s: Session) -> dict:
+        if wish:
             author_notes.add(s, author_notes.WANT, wish)
-            return {"again": ("world_ok",), "also": {ASKED: {"changed": changed}}}
+        told = book.landed([*wishes, *filter(None, [wish])])
+        if not (wish or got["ops"] or got["systems"]):  # 添的那几条不用动设定
+            return {**_accept(slot, sheet.WORLD)(s), "also": told}
+        changed = [*book.done.get(ASKED, {}).get("changed", []), *_apply_rewrite(s, book, got)]
+        return {"again": ("world_ok",), "also": {ASKED: {"changed": changed}, **told}}
 
-        return change
-    return _accept(slot, sheet.WORLD)
+    return change
 
 
 def _accept(slot: dict | None, what: tuple[type, ...]) -> Save:

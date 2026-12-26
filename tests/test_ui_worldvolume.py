@@ -478,7 +478,14 @@ def test_template_preview_is_readonly_and_use_stays_on_blueprint(show):
     s.clean("我的要求")
     want.get_by_role("button", name="添加", exact=True).click()
     s(".wp-reqi", "要有冬天").wait_for()
-    s.clean("我的要求_写了一条")
+    want.get_by_role("button", name="修改").first.click()
+    want.locator(".wp-reqi .wp-rt").fill("要有很长的冬天")
+    s.clean("我的要求_正在改")
+    want.get_by_role("button", name="保存").click()
+    s(".wp-reqi", "要有很长的冬天").wait_for()
+    want.locator(".wp-reqadd .wp-rt").fill("很长的要求。" * 120)
+    assert want.locator(".wp-reqadd .wp-rtw").bounding_box()["height"] < 260  # 再长也只在框里滚
+    s.g.shot("我的要求_很长")
 
 
 def test_groups_come_from_the_data_and_intro_sits_beside_the_list(show):
@@ -604,6 +611,19 @@ def test_mixing_picks_a_part_with_the_same_finder(show):
     s.click(".wp-tab", "模板")
     s.click(".wt-fold")
     assert s.text(".wt-chip.wt-on .ui-one") == "全部"
+
+
+def test_a_template_chosen_but_not_laid_yet_counts_as_the_main_one(show):
+    """选了模板、右边的问题还没答完：融合页不能当他没选。"""
+    s = show("world-empty")
+    s.page.evaluate("__world.state.world.blueprint.chosen = { id: 't-sea', name: '群岛渡口' }")
+    s.click(".wp-tab", "融合")
+    assert "群岛渡口" in s.text(".wt-main") and "已选" in s.text(".wt-main")
+    assert "答完右边的问题，「群岛渡口」就写进书里" in s.text(".wt-note") and s(".wt-note button").count() == 0
+    s.clean("融合_选了还没写进来")
+    s(SAY).fill("只有一座岛还亮着灯")
+    s.click(".wt-card .ui-ai")
+    assert "t-sea" in s.log()
 
 
 def test_mixing_needs_a_main_template(show):

@@ -875,6 +875,48 @@ def test_his_wants_and_nos_go_into_every_call_but_not_raw_complaints(tmp_path):
     assert "想要：车队要分三六九等" in text and "不要：不要后宫" in text and "太水了" not in text
 
 
+def _wants(run, text):
+    with run.session() as s:
+        return author_notes.add(s, author_notes.WANT, text).id
+
+
+def _asked_for(call):
+    return call.split("## 作者还想要的")[1].split("\n## ")[0].strip()
+
+
+def test_what_he_wants_is_worked_into_a_template_even_when_he_keeps_it_classic(tmp_path):
+    run = Run(tmp_path)
+    run.do("use", "jp")
+    _wants(run, "每个种族的领主带自己种族的兵")
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    assert run.pick("classic")["step"] == "world_ok"
+    [call] = run.ai.asked("world_rewrite")
+    assert _asked_for(call) == "- 每个种族的领主带自己种族的兵"
+    run.pick("yes")
+    assert len(run.ai.asked("world_rewrite")) == 1  # 已经写进去的不再写一遍
+
+
+def test_a_want_added_or_reworded_before_he_agrees_is_worked_in_and_asked_again(tmp_path):
+    run = Run(tmp_path)
+    run.do("use", "jp")
+    old = _wants(run, "要有各个种族")
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    run.pick("classic")
+    with run.session() as s:
+        author_notes.rewrite(s, old, "要有八个种族")
+    assert run.pick("yes")["step"] == "world_ok"
+    assert _asked_for(run.ai.asked("world_rewrite")[-1]) == "- 要有八个种族"
+    assert run.pick("yes")["step"] != "world_ok"
+
+
+def test_a_want_that_changes_nothing_in_the_world_does_not_stop_it(tmp_path):
+    run = Run(tmp_path, usual(world_rewrite={"size": "small", "ops": []}))
+    run.do("use", "jp")
+    _wants(run, "对话多一点")
+    run.pick(run.now["question"]["question"]["options"][0]["id"])
+    assert run.pick("classic")["step"] == "last_resort"  # 没有要他点头的，接着往下走
+
+
 # ---- 整份换模板 ----
 
 

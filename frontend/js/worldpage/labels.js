@@ -438,6 +438,7 @@ export const BLUEPRINT = {
   mixNone: "一类一类挑",
   mixNoneHint: "要先有主模板",
   mixNoneText: "这本书还没有主模板，所以还没有格子可以挑。可以在上面说一句话融合，采纳后主模板就定了；也可以先去选一份。",
+  mixSoon: (name) => `答完右边的问题，「${name}」就写进书里，那时这里就能一类一类换成别的模板的。`,
   toLibrary: "去选主模板",
   mixTitle: "每一类用哪份模板的",
   mixHint: (name) => `主模板：${name}。点一格，从别的模板里挑这一类；颜色就是它来自哪份模板`,

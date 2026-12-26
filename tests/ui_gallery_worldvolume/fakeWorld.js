@@ -169,6 +169,7 @@ export function fakeWorld(make, templates, log) {
       byId(type === "entry" ? world().entries : world().people, key).notes.push({ id: id(), text });
     }),
     addRequirement: answer("addRequirement", (side, text) => void world().requirements[side].push({ id: id(), text })),
+    editRequirement: answer("editRequirement", (x, text) => void (x.text = text)),
     removeRequirement: answer("removeRequirement", (x) => void ["want", "no"].forEach((s) => (world().requirements[s] = world().requirements[s].filter((r) => r.id !== x)))),
     loadTemplate: answer("loadTemplate", (templateId) => ({ ...templates.world(templateId) })),
     wouldReplace: answer("wouldReplace", () => {

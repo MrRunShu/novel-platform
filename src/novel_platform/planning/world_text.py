@@ -44,6 +44,7 @@ def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = fro
     cards = deduction.earlier_cards(s, before[-_CARDS_TOLD:])
     text = joined(
         section("作者不想要的", "\n".join(f"- {x.rule or x.words}" for x in author_notes.alive(s, author_notes.NO))),
+        section("作者想要的", "\n".join(f"- {x}" for _, x in author_notes.told(s, author_notes.WANT))),
         section("世界的规则", settings.text([x for x in whole if x not in born])),
         section("主要人物（故事卡开头时的样子）", settings.text([x for x in people if x not in born])),
         section("别的人和设定，只列名单", "\n".join(roster)),

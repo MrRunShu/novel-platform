@@ -21,7 +21,7 @@ export default {
   emits: ["update:tab", "update:libraryOpen", "preview", "use", "blank", "say", "world"],
   setup(props, { emit }) {
     const { book, actions, attempt, busyRef, flash } = useWorld();
-    const { draft: form } = useDraft(() => "world:requirements/both", () => ({ want: "", no: "" }), { always: true });
+    const { draft: form } = useDraft(() => "world:requirements/both", () => ({ want: "", no: "", editing: "", text: "" }), { always: true, saved: true });
     const draft = computed(() => form.value.now);
     const world = computed(() => book.value.world);
     const current = computed(() => world.value.blueprint);
@@ -42,10 +42,18 @@ export default {
       const text = draft.value[side].trim();
       if (text && (await attempt("requirement:" + side, () => actions.addRequirement(side, text)))) draft.value[side] = "";
     }
+    // 改写好的一条：一次改一条
+    const edit = (item) => Object.assign(draft.value, { editing: item.id, text: item.text });
+    const cancel = () => Object.assign(draft.value, { editing: "", text: "" });
+    async function save(item) {
+      const text = draft.value.text.trim();
+      if (!text) return;
+      if (text === item.text || (await attempt("requirement:" + item.id, () => actions.editRequirement(item, text)))) cancel();
+    }
     const drop = (item) => attempt("requirement:" + item.id, () => actions.removeRequirement(item.id));
     // 标签上的数：还没定的对不上的地方、写了几条要求
     const counts = computed(() => ({ mix: current.value.clashes.filter((c) => !c.answer).length, requirements: world.value.requirements.want.length + world.value.requirements.no.length }));
-    return { draft, world, current, mixing, canSave, saving, saved, columns, add, drop, counts, busyRef, originOf, BLUEPRINT, PAGE, SHEET, NAV };
+    return { draft, world, current, mixing, canSave, saving, saved, columns, add, edit, cancel, save, drop, counts, busyRef, originOf, BLUEPRINT, PAGE, SHEET, NAV };
   },
   template: `
     <div class="wp-ph"><span class="wp-title wp-title--dark">{{ NAV.blueprint }}</span><span class="ui-pm ui-one">{{ originOf(world) }}</span><span class="ui-sp"></span>
@@ -80,8 +88,13 @@ export default {
         <div class="wp-rq">{{ c.title }}</div>
         <div class="wp-erow wp-reqadd"><RefInput v-model="draft[c.side]" :label="c.title" :placeholder="c.placeholder" @enter="add(c.side)" />
           <button type="button" class="ui-b1" :disabled="busyRef || !draft[c.side].trim()" @click="add(c.side)">{{ PAGE.add }}</button></div>
-        <div v-for="x in c.items" :key="x.id" class="wp-reqi"><span class="wp-grow"><RefText :text="x.text" /></span>
-          <button type="button" class="ui-icon ui-icon--s" :disabled="busyRef" :title="SHEET.removeRule" :aria-label="SHEET.removeRule" @click="drop(x)"><Glyph name="close" /></button></div>
+        <div v-for="x in c.items" :key="x.id" class="wp-reqi">
+          <div v-if="draft.editing === x.id" class="wp-grow wp-reqedit"><RefInput v-model="draft.text" :label="PAGE.edit" @enter="save(x)" @escape="cancel" />
+            <div class="wp-erow"><button type="button" class="ui-b1" :disabled="busyRef || !draft.text.trim()" @click="save(x)">{{ PAGE.save }}</button>
+              <button type="button" class="ui-b2" @click="cancel">{{ PAGE.cancel }}</button></div></div>
+          <template v-else><span class="wp-grow"><RefText :text="x.text" /></span>
+          <button type="button" class="ui-icon ui-icon--s" :disabled="busyRef" :title="PAGE.edit" :aria-label="PAGE.edit" @click="edit(x)"><Glyph name="edit" /></button>
+          <button type="button" class="ui-icon ui-icon--s" :disabled="busyRef" :title="SHEET.removeRule" :aria-label="SHEET.removeRule" @click="drop(x)"><Glyph name="close" /></button></template></div>
         <div v-if="!c.items.length" class="wp-hint">{{ PAGE.nothing }}</div></div></div>
       </template>
     </div>`,

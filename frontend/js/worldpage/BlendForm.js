@@ -2,7 +2,7 @@ import { computed, ref } from "vue";
 import { useDraft } from "../ui/index.js";
 import { useShelf } from "../worldtemplates/useShelf.js";
 import { isEnter, isEscape, useWorld } from "./context.js";
-import { BLENDING, PAGE } from "./labels.js";
+import { BLENDING, BLUEPRINT, PAGE } from "./labels.js";
 import TemplateFinder from "./TemplateFinder.js";
 
 // 融合前填的三样：主一份、辅可以几份也可以不选、一句话。上次停下或没要的那几样由后端记着，再打开还在。
@@ -14,19 +14,23 @@ export default {
     const blueprint = computed(() => book.value.world.blueprint);
     const { draft, save } = useDraft(() => "world:blend/form", () => {
       const last = blueprint.value.blend;
-      if (!last || last.state === "done") return { main: blueprint.value.main || "", aids: [], say: "" };
+      if (!last || last.state === "done") return { main: "", aids: [], say: "" };
       return { main: last.main.id, aids: last.aids.map((t) => t.id), say: last.say };
     }, { always: true });
     const form = computed(() => draft.value.now);
-    const main = computed(() => props.shelf.byId(form.value.main));
+    // 没另外挑，就是书正用着的；选了还没写进书的那份也算
+    const mainId = computed(() => form.value.main || blueprint.value.main || blueprint.value.chosen?.id || "");
+    const main = computed(() => props.shelf.byId(mainId.value));
     const aids = computed(() => form.value.aids.map(props.shelf.byId).filter(Boolean));
     const failed = computed(() => (blueprint.value.blend?.state === "failed" ? blueprint.value.blend.error : ""));
     const mainNote = computed(() => {
-      if (form.value.main === blueprint.value.main) return BLENDING.inUse;
+      if (!mainId.value) return "";
+      if (mainId.value === blueprint.value.main) return BLENDING.inUse;
+      if (!blueprint.value.main && mainId.value === blueprint.value.chosen?.id) return BLUEPRINT.chosenBadge;
       return blueprint.value.main ? BLENDING.willReplace : "";
     });
     const need = computed(() => (main.value ? (aids.value.length || form.value.say.trim() ? "" : BLENDING.needOne) : PAGE.missing(BLENDING.main)));
-    const start = () => !need.value && save(({ main: id, say }) => actions.startBlend({ main: id, aids: aids.value.map((t) => t.id), say: say.trim() }));
+    const start = () => !need.value && save(({ say }) => actions.startBlend({ main: mainId.value, aids: aids.value.map((t) => t.id), say: say.trim() }));
 
     // ---- 挑主、挑辅 ----
     const finder = useShelf(() => props.shelf.library);
@@ -36,7 +40,7 @@ export default {
       finder.open(main.value?.groups[0]?.id);
     }
     const drop = (id) => (form.value.aids = form.value.aids.filter((x) => x !== id));
-    const markOf = (t) => (t.id === form.value.main ? BLENDING.main : form.value.aids.includes(t.id) ? BLENDING.aid : "");
+    const markOf = (t) => (t.id === mainId.value ? BLENDING.main : form.value.aids.includes(t.id) ? BLENDING.aid : "");
     function pick(t) {
       const had = form.value.aids.includes(t.id);
       if (had) drop(t.id);
@@ -44,7 +48,7 @@ export default {
       form.value.main = t.id;
       picking.value = "";
     }
-    return { draft, form, main, aids, failed, mainNote, need, start, finder, picking, open, drop, markOf, pick, isEnter, isEscape, BLENDING, PAGE };
+    return { draft, form, main, mainId, aids, failed, mainNote, need, start, finder, picking, open, drop, markOf, pick, isEnter, isEscape, BLENDING, PAGE };
   },
   template: `
     <div class="wt-card" role="group" :aria-label="BLENDING.title">
@@ -58,7 +62,7 @@ export default {
         <TemplateFinder :shelf="finder" small>
           <template #lead><b>{{ BLENDING.pick[picking] }}</b></template>
           <template #acts><button type="button" class="ui-b2 ui-b2--s" @click="picking = ''">{{ picking === 'aids' ? BLENDING.picked : PAGE.fold }}</button></template>
-          <template #row="{ t }"><button type="button" class="wt-opt wt-plain" :class="{ 'wt-on': markOf(t) }" :disabled="picking === 'aids' && t.id === form.main" :aria-pressed="!!markOf(t)" :title="t.one" @click="pick(t)">
+          <template #row="{ t }"><button type="button" class="wt-opt wt-plain" :class="{ 'wt-on': markOf(t) }" :disabled="picking === 'aids' && t.id === mainId" :aria-pressed="!!markOf(t)" :title="t.one" @click="pick(t)">
             <span><b class="ui-one">{{ t.name }}</b><span class="ui-one">{{ t.one }}</span></span><span v-if="markOf(t)" class="wt-mark">{{ markOf(t) }}</span></button></template>
           <template #none><div class="wt-cap">{{ BLENDING.notFound(finder.at.q.trim()) }}</div></template>
         </TemplateFinder></div>

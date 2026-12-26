@@ -5,7 +5,7 @@ import { useShelf } from "../worldtemplates/useShelf.js";
 import BlendBox from "./BlendBox.js";
 import Clashes from "./Clashes.js";
 import { isEscape, useWorld } from "./context.js";
-import { BLUEPRINT, PAGE } from "./labels.js";
+import { BLUEPRINT, HEAD, PAGE } from "./labels.js";
 import { mixingOf } from "./mixing.js";
 import TemplateFinder from "./TemplateFinder.js";
 
@@ -37,12 +37,12 @@ export default {
       close();
       if (t.id !== slot.from.id) flash("mix:" + slot.part, slot.name);
     }
-    return { root, finder, opened, locked, main, mixing, slots, toggle, close, pick, isEscape, busyRef, BLUEPRINT, PAGE, TEMPLATES };
+    return { root, finder, opened, locked, main, mixing, slots, toggle, close, pick, isEscape, busyRef, BLUEPRINT, HEAD, PAGE, TEMPLATES };
   },
   template: `
     <BlendBox v-if="!locked" :shelf="shelf" @world="$emit('world')" />
-    <template v-if="!main.main"><div class="wp-libh"><b>{{ BLUEPRINT.mixNone }}</b><span>{{ BLUEPRINT.mixNoneHint }}</span></div>
-      <div class="wt-note"><span>{{ BLUEPRINT.mixNoneText }}</span><button v-if="!locked" type="button" class="ui-b2" @click="$emit('library')">{{ BLUEPRINT.toLibrary }}</button></div></template>
+    <template v-if="!main.main"><div class="wp-libh"><b>{{ BLUEPRINT.mixNone }}</b><span>{{ main.chosen ? HEAD.chosen(main.chosen.name) : BLUEPRINT.mixNoneHint }}</span></div>
+      <div class="wt-note"><span>{{ main.chosen ? BLUEPRINT.mixSoon(main.chosen.name) : BLUEPRINT.mixNoneText }}</span><button v-if="!locked && !main.chosen" type="button" class="ui-b2" @click="$emit('library')">{{ BLUEPRINT.toLibrary }}</button></div></template>
     <template v-else>
       <div class="wp-libh"><b>{{ BLUEPRINT.mixTitle }}</b><span>{{ locked ? BLUEPRINT.mixLocked : BLUEPRINT.mixHint(main.name) }}</span></div>
       <div ref="root" class="wt-slots"><template v-for="s in slots" :key="s.part">

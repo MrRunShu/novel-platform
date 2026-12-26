@@ -115,8 +115,11 @@ class _Rewrite(Reply):
     systems: list[PowerSystem] = Field([])
 
 
-def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str], size: str) -> dict:
+def rewrite(
+    model: BaseChatModel, background: str, now: Sheet, changes: list[str], size: str, wishes: list[str] = ()
+) -> dict:
     """把 changes（作者定下的几处改动）落到设定里，返回 {ops, systems}，ops 交给 sheet.apply。
+    wishes 是他写在「想要」里的：设定里已经有的、和世界无关的不用动，所以只有它们时可以一处都不改。
     size 是 small、big，或空（作者自己说的点子，由模型判断）。大改动漏看了一条就重问。"""
 
     def parse(reply: str) -> dict:
@@ -131,7 +134,7 @@ def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str
         everything = got.size == "big" or len(moved) * 3 > len(now.entries)
         if everything and (missed := [no for no in now.entries if no not in moved and no not in got.same]):
             raise AgentOutputError(f"这几条还没看过，改了的写进 ops，不用改的写进 same：{'、'.join(missed)}")
-        if not (ops or got.systems):
+        if changes and not (ops or got.systems):
             raise AgentOutputError("一处都没改，改动没有落到设定里")
         return {"ops": ops, "systems": sheet.check_systems(got.systems)}
 
@@ -140,7 +143,8 @@ def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str
             background,
             f"## 现在的设定\n{now.text()}",
             f"## 类别\n{'、'.join(now.kinds)}",
-            f"## 作者定了要改的\n{bulleted(changes)}",
+            f"## 作者定了要改的\n{bulleted(changes, '没有')}",
+            f"## 作者还想要的\n{bulleted(wishes, '没有')}",
             f"## 改多大\n{size or '由你判断'}",
         )
     )

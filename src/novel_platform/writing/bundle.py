@@ -14,7 +14,17 @@ from novel_platform.llm.client import load_prompt
 from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
 from novel_platform.skills.switches import derived_switches
-from novel_platform.storage import book_style, chapterstore, deduction, novels, route, seeds, setting_view, timeline
+from novel_platform.storage import (
+    author_notes,
+    book_style,
+    chapterstore,
+    deduction,
+    novels,
+    route,
+    seeds,
+    setting_view,
+    timeline,
+)
 from novel_platform.storage import setting_fields as fields
 from novel_platform.writing.check import HARD_LIMIT, LENGTH
 
@@ -30,6 +40,7 @@ _TITLES = {
     "story": "这一章要写的",
     "end_state": "停在",
     "thought": "你的打算",
+    "asked": "作者对整本书的要求（和这一章有关的照着写）",
     "wishes": "作者对这张故事卡的要求（和这一章有关的照着写，后面才会发生的先不写）",
     "idea": "作者的要求",
 }
@@ -57,6 +68,8 @@ class Material:
             self._withheld = self._route.withheld(chapter_id)
             self._needs = self._route.needs(chapter_id)
             self._style = book_style.text(s, novel_id)
+            told = author_notes.told(s, author_notes.WANT, author_notes.NO)
+            self._asked = "\n".join(f"- {label}：{x}" for label, x in told)
             self._wishes = "\n".join(f"- {x['text']}" for x in deduction.wishes(s, card_id))
             self._settings = self._read_settings(s)
 
@@ -115,6 +128,7 @@ class Material:
             "story": lambda: chapter["story"].strip(),
             "end_state": lambda: self.end_state,
             "thought": lambda: self.thought,
+            "asked": lambda: self._asked,
             "wishes": lambda: self._wishes,
             "idea": lambda: self.idea,
         }

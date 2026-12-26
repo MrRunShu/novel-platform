@@ -34,6 +34,7 @@ export function worldActions(book, undoBlend) {
     saveSystem: (system) => change("PUT", "/world/systems", system),
     removeSystem: remove("/world/systems"),
     addRequirement: (side, text) => change("POST", "/requirements", { side, text }),
+    editRequirement: (item, text) => change("PUT", `/requirements/${item.id}`, { text }),
     removeRequirement: remove("/requirements"),
     // 还没有世界的书从这份开始，自带的问题接着在右边问；已经有了是整份换
     applyTemplate: (id) => change("POST", hasWorld(book.world.data) ? "/blueprint/replace" : "/blueprint/use", { id }),

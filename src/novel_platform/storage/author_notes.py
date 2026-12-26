@@ -59,7 +59,7 @@ def told(s: Session, *kinds: str) -> list[tuple[str, str]]:
         (_SAID if x.origin == UNSORTED else LABELS[kind], x.rule or x.words)
         for kind in kinds
         for x in alive(s, kind)
-        if x.origin in (SAID, UNSORTED)
+        if x.origin in (SAID, UNSORTED) and x.state == ON
     ]
 
 
