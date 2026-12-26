@@ -363,6 +363,22 @@ _AUTHOR = {
     ("DELETE", "/world/changes/{change_id}"),
     ("PUT", "/world/systems"),
     ("DELETE", "/world/systems/{system_id}"),
+    # 蓝本和开书页面上点的：后台那一段不在这次请求里，算在对话头上就只退得回一半，所以都用单独的撤销。
+    # 聊天里做的由聊天把那句话交给 Opening、Blending，整件一起退
+    *(("POST", "/blueprint/" + x) for x in ("use", "replace", "save", "mix", "check", "blend")),
+    *(("POST", "/blueprint/blend/" + x) for x in ("stop", "redo", "adopt", "undo")),
+    ("DELETE", "/blueprint/blend"),
+    ("PUT", "/blueprint/blend/source"),
+    ("PUT", "/blueprint/clashes/{clash_id}"),
+    ("POST", "/requirements"),
+    ("DELETE", "/requirements/{note_id}"),
+    ("POST", "/opening"),
+    ("PUT", "/opening/mode"),
+    *(("POST", "/opening/" + x) for x in ("said", "answer", "revise", "stop", "resume", "fill-hero")),
+    # 推演整次一次改动，用单独的撤销，不跟聊天退回
+    *(("POST", "/cards/{card_id}/push" + x) for x in ("", "/reroute", "/answer", "/say", "/resume")),
+    ("POST", "/issues/{issue_id}/act"),
+    ("POST", "/card-ideas"),
 }
 # 回复在后台线程里跑，由 chat/agent.py 自己登记
 _CHAT = {("POST", "/chat/{session_id}" + x) for x in ("", "/answer")}

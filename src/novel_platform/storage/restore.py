@@ -28,15 +28,17 @@ _BOOKKEEPING = {
     "lineup", "old_names",
 }  # fmt: skip
 # 新建的行判断“改过内容没有”时不看：待确认／采纳一类的状态，和跟着别的东西自动变的格子
-_NOT_CONTENT = {"position", "updated_at", "state", "pending", "entered", "ai_touched", *_BOOKKEEPING}
+_NOT_CONTENT = {"position", "updated_at", "state", "mine", "pending", "entered", "ai_touched", *_BOOKKEEPING}
 # 这些格子退不回去时不写进清单：作者看不懂，也不是他的内容
-_SILENT = {"position", "updated_at", "entered", "ai_touched", "marks", "lost_after", "lost_order", *_BOOKKEEPING}
+_SILENT = {
+    "position", "updated_at", "mine", "entered", "ai_touched", "marks", "lost_after", "lost_order", *_BOOKKEEPING,
+}  # fmt: skip
 _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 # 只是附注，不算挂在章、卡、步下面的东西，跟着一起没：“看过”、“干到哪了”、步对应哪几章、查出的问题
-_VIEW_ONLY = {"seen_chapters", "jobs", "step_chapters", "issues"}
+_VIEW_ONLY = {"seen_chapters", "jobs", "deductions", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
-_COPIES = {"bundle", "work", "marks"}
+_COPIES = {"bundle", "work", "marks", "world_clashes", "result"}  # result 是开书每一步的结果
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
 _CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "work", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "people")

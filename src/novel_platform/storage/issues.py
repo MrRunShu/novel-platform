@@ -72,7 +72,8 @@ def unsolved(s: Session, card_id: str | None = None) -> list[dict]:
     return [{k: getattr(row, k) for k in cells} for row in s.scalars(rows)]
 
 
-def _open(s: Session, issue_id: str) -> Issue:
+def open_one(s: Session, issue_id: str) -> Issue:
+    """还没处理的这一个；处理过了、不在了就报错。"""
     issue = s.get(Issue, ids.check_id(issue_id, "问题"))
     if issue is None:
         raise NotFound("找不到这个问题")
@@ -83,16 +84,16 @@ def _open(s: Session, issue_id: str) -> Issue:
 
 def solve(s: Session, issue_id: str) -> None:
     """解决了。以后又查出来会再记。"""
-    _open(s, issue_id).state = SOLVED
+    open_one(s, issue_id).state = SOLVED
 
 
 def ignore(s: Session, issue_id: str) -> None:
-    _open(s, issue_id).state = IGNORED
+    open_one(s, issue_id).state = IGNORED
 
 
 def keep_as_line(s: Session, novel_id: str, issue_id: str, name: str) -> str:
     """留作故事线：线库里多一条候选（lines.CANDIDATE），作用就是这个问题那句话。返回线的 id。"""
-    issue = _open(s, issue_id)
+    issue = open_one(s, issue_id)
     line = lines.new_line(s, novel_id, name, issue.text[: checks.TEXT_MAX], state=lines.CANDIDATE)
     issue.state, issue.line_id = LINE, line.id
     s.flush()

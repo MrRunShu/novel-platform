@@ -42,6 +42,7 @@ def create(
         template_text=template_text,
         from_step=from_step,
         state=fields.PENDING if pending else "",
+        mine=now if source == "self" else "",
         created=now,
         updated_at=now,
         **fields.check(s, Entry, {"name": name, **cells}),
@@ -53,6 +54,12 @@ def create(
     if born:
         setting_changes.add(s, fields.ref_of(entry), setting_changes.BORN, born)
     return entry.id
+
+
+def link(s: Session, entry_id: str, refs: list[str]) -> None:
+    """程序给刚铺好的条目连上关联：不算谁改过它，待确认的仍然待确认。"""
+    entry = fields.target(s, ids.make_ref(fields.ENTRY, entry_id))
+    entry.links = fields.check(s, Entry, {"links": refs})["links"]
 
 
 def _next(s: Session, position, where) -> int:

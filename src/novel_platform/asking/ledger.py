@@ -19,7 +19,7 @@ _MANY_IDEAS = 3  # 一句话里有这么多别的想法，说明他正说在兴�
 class Part(BaseModel):
     """作者一句话里的一段。read 保证 slot、choice 都是真有的。"""
 
-    kind: Literal["answer", "change", "idea", "theme", "no", "leave", "reject", "ask", "work", "off"]
+    kind: Literal["answer", "change", "idea", "want", "theme", "no", "leave", "reject", "ask", "work", "off"]
     words: str  # 原话，一字不改
     sure: bool
     slot: str = ""
@@ -44,6 +44,7 @@ class Heard:
     halves: list[str] = field(default_factory=list)
     asks: list[str] = field(default_factory=list)  # 他问 AI 的
     works: list[str] = field(default_factory=list)  # 他让 AI 去做的别的活
+    left: list[str] = field(default_factory=list)  # 他说「随便、不知道」的那几格
     ideas: int = 0
     answered: bool = False  # 回应了正在问的那一格
 
@@ -136,8 +137,8 @@ def instead_of_asking(form: Form, heard: Heard) -> str:
 # ---- 记 ----
 
 
-def apply(form: Form, text: str, parts: list[Part]) -> Heard:
-    """把作者的话记进格子；要另存的放进返回值。text 是整句原话，哪一段都没引到的也留着。"""
+def apply(form: Form, text: str, parts: list[Part], *, quoted: list[str] = ()) -> Heard:
+    """把作者的话记进格子；要另存的放进返回值。text 是整句原话，哪一段都没引到的也留着；quoted 是别处已经收下的几段。"""
     heard, here = Heard(), current(form)
     slots = {x.key: x for x in form.slots}
     for part in parts:
@@ -150,20 +151,23 @@ def apply(form: Form, text: str, parts: list[Part]) -> Heard:
             _refuse(slot)
             heard.answered |= slot is here
         elif part.kind == "leave":
-            _leave(form, slot, part)
+            _leave(form, slot, part, heard)
             heard.answered |= part.rest or slot is here
         elif part.kind == "idea":
             heard.idea(part.words)
+        elif part.kind == "want":
+            heard.notes.append({"kind": author_notes.WANT, "words": part.words})
+            heard.ideas += 1
         elif part.kind == "theme":
             heard.notes.append({"kind": author_notes.THEME, "words": part.words})
         elif part.kind == "no":
-            state = author_notes.ON if part.for_book else author_notes.ONCE
+            state = author_notes.ON if part.for_book else author_notes.RAW
             heard.notes.append({"kind": author_notes.NO, "words": part.words, "state": state})
         elif part.kind == "ask":
             heard.asks.append(part.words)
         elif part.kind == "work":
             heard.works.append(part.words)
-    for piece in left_out(text, [p.words for p in parts]):
+    for piece in left_out(text, [*quoted, *(p.words for p in parts)]):
         heard.keep(piece, "unsorted")
     return heard
 
@@ -184,7 +188,7 @@ def _take(slot: FormSlot, part: Part, heard: Heard) -> bool:
         heard.halves.append(part.words)
         return True
     if his_own:
-        heard.keep(slot.value, "replaced")
+        heard.keep(slot.words or slot.value, "replaced")
     if option:
         for other in live(slot):
             if other is not option and not other["ready"]:
@@ -217,11 +221,15 @@ def _refuse(slot: FormSlot) -> None:
     slot.left_to_ai = False
 
 
-def _leave(form: Form, slot: FormSlot | None, part: Part) -> None:
+def _leave(form: Form, slot: FormSlot | None, part: Part, heard: Heard) -> None:
+    """看过选项还说随便，就由 AI 填；还没看过选项的，马上给选项，不再开放地问一遍。"""
     if part.rest:
         form.mode = "auto"
-    elif slot and (slot.how == ONCE or choices_shown(form, slot)):
-        slot.left_to_ai = True
+    elif slot:
+        heard.left.append(slot.key)
+        slot.asked = max(slot.asked, _MOST_ASKED)
+        if slot.how == ONCE or choices_shown(form, slot):
+            slot.left_to_ai = True
 
 
 def new_candidates(slot: FormSlot, options: list[tuple[str, str, str]], *, ready: bool = False) -> list[dict]:

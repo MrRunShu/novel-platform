@@ -76,6 +76,7 @@ class System(_Model):
     name: str = Field(min_length=1)
     text: str = ""
     applies_to: str = ""  # 适用对象：人、物品、势力……
+    mine: bool = False  # 作者写的或改过的，由 put 记，传进来的不算数
     layers: list[Layer] = Field(default=[], max_length=MAX_LAYERS)
     items: list[Item] = []  # 第 1 层的条目
 
@@ -238,18 +239,32 @@ def _validated(data) -> Abilities:
         raise InvalidInput(f"力量体系的格式不对：{describe_errors(exc, _LABELS)}") from exc
 
 
-def put(s: Session, data) -> dict:
-    """整份校验后存下，返回补好 id 的整份。不合格报 InvalidInput，一个字也不存。"""
+def put(s: Session, data, *, by_author: bool = True) -> dict:
+    """整份校验后存下，返回补好 id 的整份。不合格报 InvalidInput，一个字也不存。by_author 为假是程序铺的、AI 写的。
+    没了的体系，AI 对它还没点头的改动也作废。"""
     doc = _validated(data)
     _fill_ids(s, doc)
+    _mark_mine(doc, Abilities.model_validate(read(s)), by_author)
     saved = doc.model_dump(mode="json")
-    _book(s).abilities = saved
+    book, here = _book(s), {x.id for x in doc.systems}
+    book.abilities = saved
+    book.ability_proposals = [p for p in book.ability_proposals if not p["was"] or p["was"]["id"] in here]
     return saved
 
 
-def put_abilities(root: Path, novel_id: str, data) -> dict:
+def put_abilities(root: Path, novel_id: str, data, *, by_author: bool = True) -> dict:
     with novels.session(root, novel_id) as s:
-        return put(s, data)
+        return put(s, data, by_author=by_author)
+
+
+def _mark_mine(doc: Abilities, before: Abilities, by_author: bool) -> None:
+    """哪几套是作者的：以前就是的，和这次他加的、动过的。"""
+    old = {x.id: x for x in before.systems}
+    for system in doc.systems:
+        was = old.get(system.id)
+        system.mine = was.mine if was else False
+        if by_author and system != was:
+            system.mine = True
 
 
 # ---- 一套体系 ----
@@ -275,7 +290,6 @@ def delete_system(s: Session, system_id: str) -> None:
     if len(left) == len(systems):
         raise NotFound("找不到这套力量体系")
     put(s, {"systems": left})
-    _forget_proposal(s, system_id)
 
 
 # ---- 模型的局部修改（ops）：一组“增／改／删”，按 id 指到对象 ----

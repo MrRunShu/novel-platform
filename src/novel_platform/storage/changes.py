@@ -168,6 +168,8 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             taken_back = None if back else Change(UNDO, "user", f"撤销：{row.summary}", row.target)
             source = row.undone_by if back else change_id
             entries = changelog.entries(conn, [source])
+            stages = [e["key"]["id"].strip("'") for e in entries if e["tbl"] == "stages" and e["op"] == "i"]
+            before = route.numbered(s, stages)
             with changelog.scope(taken_back):
                 if taken_back:
                     changelog.ensure_row(conn)
@@ -176,6 +178,7 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
                     kept = restore.put_back(conn, files, entries, overwrite=confirm, again=back)
                 kept += notes
             kept = restore.named(conn, files, kept, entries)
+            route.tell_what_stays(s, kept, before)
             _check_target(row.target, kept, verb)
             if kept and not confirm:
                 raise _Ask(kept)
@@ -239,16 +242,21 @@ def last_done(root: Path, novel_id: str, kind: str, target: str) -> str | None:
 def undone_among(root: Path, novel_id: str, change_ids: Iterable[str]) -> dict[str, bool]:
     """{改动 id: 撤了没有}；已经清理掉、不能再撤的不在里面。"""
     with novels.session(root, novel_id) as s:
-        wanted = select(ChangeRecord.id, ChangeRecord.undone_by).where(ChangeRecord.id.in_(list(change_ids)))
-        return {change_id: bool(undone_by) for change_id, undone_by in s.execute(wanted)}
+        return undone_in(s, change_ids)
+
+
+def undone_in(s: Session, change_ids: Iterable[str]) -> dict[str, bool]:
+    """同 undone_among，在调用方的事务里查。"""
+    wanted = select(ChangeRecord.id, ChangeRecord.undone_by).where(ChangeRecord.id.in_(list(change_ids)))
+    return {change_id: bool(undone_by) for change_id, undone_by in s.execute(wanted)}
 
 
 def touched_cards(root: Path, novel_id: str, change_id: str) -> set[str]:
-    """这次改动碰过哪些卡（含碰过它下面的章）：撤之前要查它们是不是正在写章。"""
+    """这次改动碰过哪些卡（含碰过它下面的章、阶段、步）：撤之前要查它们是不是正有活在干。"""
     with novels.session(root, novel_id) as s:
         found = set()
         for e in changelog.entries(novels.raw_connection(s), [change_id]):
-            if e["op"] != "f" and e["tbl"] in ("cards", "chapters"):
+            if e["op"] != "f" and e["tbl"] in ("cards", "chapters", "stages", "steps"):
                 found.add((e["new"] or e["old"])["id" if e["tbl"] == "cards" else "card_id"].strip("'"))
         return found
 

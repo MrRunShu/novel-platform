@@ -108,15 +108,16 @@ def names(s: Session, refs) -> dict[str, str]:
     return {ref: found[ref] for ref in refs if ref in found}
 
 
-def settle(s: Session, row, given: dict | None = None) -> None:
+def settle(s: Session, row, given: dict | None = None, *, by_author: bool = True) -> None:
     """作者亲手动了 AI 提的一样东西（条目、人物、人物的一项、一次变化），就算收下：不然他之后点「忽略」，会把自己改的也丢掉。
-    变化说的那一项或小规则跟着收下。
+    变化说的那一项或小规则跟着收下。顺带记下他动过（mine）；by_author 为假是程序自己收的，不记。
     given 是他这次给了条目、人物的哪几格，值已经写到行上了（条目的整组小规则也算一格 rules，见 entries.rules_snapshot）：
     AI 改过的一条只收下这几格，别的格子还等着，退回时也不动这几格。AI 新写的一条没法只要一半，整条算收下。"""
     if isinstance(row, (Entry, Character)):
         row.updated_at = stamp()
+        row.mine = stamp() if by_author else row.mine
         if row.state == PENDING and row.prev and given is not None:
-            row.prev = row.prev | given
+            row.prev = row.prev | given | {"mine": row.mine}  # 退回 AI 的那几格以后，仍然记得他动过
             if _waiting(s, row):
                 return
         if row.state == PENDING:
@@ -126,6 +127,10 @@ def settle(s: Session, row, given: dict | None = None) -> None:
     if isinstance(row, SettingChange) and (row.item_id or row.rule_id):
         holder = s.get(PersonItem, row.item_id) if row.item_id else s.get(EntryRule, row.rule_id)
         holder.state = ""
+        if isinstance(holder, PersonItem):
+            settle(s, holder, by_author=by_author)
+    elif isinstance(row, PersonItem) and by_author:
+        row.mine = s.get(Character, row.person_id).mine = stamp()
 
 
 def _waiting(s: Session, row: Entry | Character) -> bool:

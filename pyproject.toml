@@ -30,7 +30,7 @@ dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "playwright>=1.40"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-novel_platform = ["prompts/*.md", "prompts/*.json"]
+novel_platform = ["prompts/*.md", "prompts/*.json", "prompts/worlds/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

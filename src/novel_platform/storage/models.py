@@ -37,13 +37,18 @@ class Book(Base):
     ability_proposals: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
     # 线的颜色序号发到几了：只增不减，删线后新线也不会拿到旧序号，颜色才不会"换人"
     line_serial: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
-    # 蓝本：主模板。每一类来自哪份在 kinds.template_id
+    # 蓝本：主模板，和力量体系来自哪份。别的每一类来自哪份在 kinds.template_id
     world_template: Mapped[str] = mapped_column(Text, default="", server_default="")
+    systems_template: Mapped[str] = mapped_column(Text, default="", server_default="")
     tags: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # {genre 流派, power 力量的路数, tone 基调}
     # 写法四格 {person, distance, romance, limits}，读写在 book_style.py
     style: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # 一句话融合的方案，还没写进书，一本书一份；形状见 world/blend.py。没有是 None
+    blend_plan: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
+    # 融合以后对不上、等作者一条条定的地方；形状见 world/check.py
+    world_clashes: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
 
 
 class Volume(Base):
@@ -89,6 +94,12 @@ class Card(Base):
     people: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 对应的人物 id
     attached_lines: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # [线 id]
     touched: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # 作者改过的格子，AI 不覆盖
+    opening: Mapped[str] = mapped_column(Text, default="", server_default="")  # 推演从哪里起：主角这时的处境
+    pace: Mapped[str] = mapped_column(Text, default="", server_default="")  # 推演的节奏，取值见 deduction.PACES
+    recap: Mapped[str] = mapped_column(
+        Text, default="", server_default=""
+    )  # 推完后 AI 写给作者看的梗概；不动作者写的卡纲
+
     volume: Mapped[Volume | None] = relationship(back_populates="cards")
     chapters: Mapped[list["Chapter"]] = relationship(
         back_populates="card", order_by="Chapter.position", cascade="all, delete-orphan", passive_deletes=True
@@ -407,6 +418,22 @@ class Issue(Base):
     created: Mapped[str] = mapped_column(Text, default="")
 
 
+class Deduction(Base):
+    """一次推演。谁在跑、停没停在 jobs 表；这里只存接着推要知道的。id 就是它那次改动的 id（changes）。
+    改动记录不记这张表：撤掉一次推演，留下的这一行只说明有过这么一次。"""
+
+    __tablename__ = "deductions"
+    __table_args__ = (Index("ix_deductions_card", "card_id"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    mode: Mapped[str] = mapped_column(Text)  # ask 关键的地方停下来问 / auto 完全不问
+    progress: Mapped[dict] = mapped_column(JSON)  # 推到哪了，形状见 deduce.next_action.Progress
+    said: Mapped[list[dict]] = mapped_column(JSON, default=list)  # 作者中途说的话 [{n 说的时候在推第几步, text}]
+    account: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 推完的交代；空＝还没推完
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
 # ---- 卷纲 ----
 
 
@@ -481,6 +508,9 @@ class Entry(Base):
     template_id: Mapped[str] = mapped_column(Text, default="")
     template_text: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 模板里的原样
     change_note: Mapped[str] = mapped_column(Text, default="")  # 本书改了它的什么
+    # 作者写的、亲手改过的、点头收下的：换模板、融合都留着它。由存取它的函数记，见 setting_fields.settle。
+    # 记的是最近一次动它的时间，空＝没动过：只记真假的话，点头以后他又改过，再撤那次点头，就认不出他改过了
+    mine: Mapped[str] = mapped_column(Text, default="", server_default="")
     from_step: Mapped[str] = mapped_column(Text, default="")  # 推演到哪一步冒出来的（步的 id）
     state: Mapped[str] = mapped_column(Text, default="")
     # AI 改了已有的条目、等作者点头时：改之前的样子（形状见 setting_edit）。空＝这一条是新写的
@@ -523,6 +553,7 @@ class Character(Base):
     spare: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str] = mapped_column(Text, default="self")  # self / ai
     from_step: Mapped[str] = mapped_column(Text, default="")
+    mine: Mapped[str] = mapped_column(Text, default="", server_default="")  # 同 Entry.mine
     state: Mapped[str] = mapped_column(Text, default="")
     prev: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)
     created: Mapped[str] = mapped_column(Text, default="")
@@ -549,6 +580,8 @@ class PersonItem(Base):
     # 是哪一条设定（"entry:<id>"），或力量体系里的哪一项（路径，见 abilities.check_ref）
     link: Mapped[str | list | None] = mapped_column(JSON(none_as_null=True), default=None)
     from_step: Mapped[str] = mapped_column(Text, default="")
+    # 作者加的、亲手改过的；点头收下的不算。重写主角时留着它
+    mine: Mapped[str] = mapped_column(Text, default="", server_default="")
     state: Mapped[str] = mapped_column(Text, default="")  # 空 / pending
     created: Mapped[str] = mapped_column(Text, default="")
 
@@ -653,16 +686,29 @@ class AuthorNote(Base):
     __tablename__ = "author_notes"
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    kind: Mapped[str] = mapped_column(Text)  # no 不要 / keep 留着 / theme 想表达的道理
+    kind: Mapped[str] = mapped_column(
+        Text
+    )  # first 开书时说的第一句 / want 想要 / no 不要 / keep 留着 / theme 想表达的道理
     words: Mapped[str] = mapped_column(Text)  # 原话，一字不改
     scope: Mapped[str] = mapped_column(Text)  # 说的是哪一处：book / volume:<卷id> / card:<卡id>
-    state: Mapped[str] = mapped_column(Text)  # on 照着做 / once 只记了一笔，先不带给 AI / old 并进别的规则了
+    state: Mapped[str] = mapped_column(
+        Text
+    )  # on 照着做 / raw 嫌写得不好，还没整理成规则，先不带给 AI / old 并进别的规则了
     # said 他说的 / unpicked 没选的候选 / replaced 被换掉的旧答案 / unsorted 没归类
     origin: Mapped[str] = mapped_column(Text)
     rule: Mapped[str] = mapped_column(Text, default="")  # 「不要」整理成的一条规则；没整理过是空，照原话
     why: Mapped[str] = mapped_column(Text, default="")
     edge: Mapped[str] = mapped_column(Text, default="")  # 规则管到哪为止
     created: Mapped[str] = mapped_column(Text, default="")
+
+
+class OpeningStep(Base):
+    """开书走过的一步。先后在 world/steps.py，读写在 opening_steps.py。"""
+
+    __tablename__ = "opening_steps"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    result: Mapped[dict] = mapped_column(JSON)  # 问作者的一步是 {form_id}；干活的一步是干出来的东西，形状由那一步定
 
 
 class ChangeRecord(Base):

@@ -4,6 +4,7 @@ from novel_platform.errors import InvalidInput
 from novel_platform.storage import ids, kinds, setting_text
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.setting_changes import OPENING, UNSET
+from novel_platform.world.library import TemplateEntry
 
 BUILTIN = {
     kinds.PREMISE: "premise",
@@ -58,6 +59,27 @@ def entry(x: dict) -> dict:
         "pending": "pending" in x,
         "changes": changed["times"],
         "last_chapter": changed["last"],
+    }
+
+
+def template_entry(e: TemplateEntry, kind_id: str, ids_by_name: dict[str, str]) -> dict:
+    """预览时，模板里的一条照书里的样子给。id 只在这一次预览里有意义。"""
+    entry_id = ids_by_name[e.name]
+    return {
+        "id": entry_id,
+        "kind_id": kind_id,
+        "name": e.name,
+        "one": e.intro,
+        "when": e.happened,
+        "tags": [],
+        "later": "",
+        "relations": [f"entry:{ids_by_name[name]}" for name in e.links if name in ids_by_name],
+        "rules": [{"id": f"{entry_id}r{n}", "text": text, "pending": False} for n, text in enumerate(e.rules)],
+        "spare": e.spare,
+        "pending": False,
+        "clash": "",
+        "changes": 0,
+        "last_chapter": 0,
     }
 
 

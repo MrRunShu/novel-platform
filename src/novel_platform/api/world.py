@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.api import world_shapes as shapes
 from novel_platform.api.common import NonBlank, Svc
+from novel_platform.api.opening import read_blueprint
 from novel_platform.errors import InvalidInput
 from novel_platform.storage import (
     abilities,
@@ -159,6 +160,7 @@ def _name(s: Session, ref: str) -> str:
 @router.get("")
 def get_world(novel_id: str, svc: Svc):
     """世界观页要的全部。proposals 是 AI 对力量体系提的、还没点头的改动。"""
+    blueprint, requirements, clash = read_blueprint(svc, novel_id)
     with novels.session(svc.root, novel_id) as s:
         view = setting_view.read(s, setting_view.AUTHOR, timeline.LATEST)
         order = timeline.Timeline(s)
@@ -168,10 +170,12 @@ def get_world(novel_id: str, svc: Svc):
         return {
             "title": meta.title,
             "tags": [meta.tags.get(key, "") for key in novels.TAGS],
+            "blueprint": blueprint,
+            "requirements": requirements,
             "has_written": bool(written),
             "last_chapter": max(written, default=0),
             "kinds": [shapes.kind(k) for k in kinds.list_kinds(s)],
-            "entries": [shapes.entry(x) for x in view.entries],
+            "entries": [{**shapes.entry(x), "clash": clash.get(x["ref"], "")} for x in view.entries],
             "people": [shapes.person(x, lines_of.get(x["id"], [])) for x in view.people],
             "systems": [shapes.system(x) for x in view.systems],
             "proposals": [

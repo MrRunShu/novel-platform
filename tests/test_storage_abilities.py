@@ -223,3 +223,15 @@ def test_the_same_new_system_proposed_twice_waits_only_once(tmp_path, nid):
             data = {"name": "非凡", "text": text}
             abilities.propose(s, "加一套", [{"op": "add", "parent": "root", "kind": "system", "data": data}])
         assert [p["system"]["text"] for p in abilities.proposals(s)] == ["二"]
+
+
+def test_only_the_systems_he_touched_are_his_and_a_gone_system_takes_its_proposal_with_it(tmp_path, nid):
+    two = {"systems": [{"name": "甲", "layers": []}, {"name": "乙", "layers": []}]}
+    one, other = abilities.put_abilities(tmp_path, nid, two, by_author=False)["systems"]
+    with novels.session(tmp_path, nid) as s:
+        abilities.put_system(s, {**one, "text": "我写的"})
+        assert [x["mine"] for x in abilities.read(s)["systems"]] == [True, False]
+        abilities.propose(s, "改乙", [{"op": "set", "id": other["id"], "fields": {"text": "AI 改的"}}])
+        assert len(abilities.proposals(s)) == 1
+        abilities.put(s, {"systems": abilities.read(s)["systems"][:1]}, by_author=False)
+        assert abilities.proposals(s) == [] and abilities.read(s)["systems"][0]["mine"]

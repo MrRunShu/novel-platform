@@ -60,7 +60,7 @@ def write_draft(desk: Desk, order: Order, change: changelog.Change, pace: Pace) 
     try:
         for task in (Task.WRITING, Task.REVIEW, Task.AFTER):  # 不能写完了才发现审核用的那家没连上
             desk.model(task)
-        sync_outline(desk.service, desk.novel_id, desk.card_id, order.chapter_id, desk.call)
+        sync_outline(desk.job, desk.service, desk.card_id, order.chapter_id, desk.call)
         draft.material = _think(desk, order)
         guide = desk.service.chapter_task
         thinking = {"thought": draft.material.thought, "looked": draft.material.looked}
@@ -182,6 +182,8 @@ class _Draft:
         desk, material = self._desk, self.material
         work = {"idea": material.idea, "thought": material.thought, "looked": material.looked}
         fields = {"update_error": "", "bundle": material.snapshot(), "work": {**chapterstore.NEW_WORK, **work}}
+        if self._order.mode == "rewrite":  # 换成新写的正文了，不再是跟不上剧情的那一份
+            fields["out_of_date"] = False
         chapterstore.update_chapter(*desk.at, self._order.chapter_id, fields)
         if self._order.mode != "new":  # 旧正文的待确认提议作废，已确认记录的位置也对不上新正文了
             with novels.session(desk.root, desk.novel_id) as s:

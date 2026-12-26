@@ -1,6 +1,6 @@
 """改条目和人物：作者直接改、AI 改了等点头、收下、拒绝、删除。条目和人物同一套做法，所以都给引用（"entry:…"、"person:…"）。
 
-prev 的形状：改之前行上每一格的样子 {格子: 值}，条目另有 rules（那时的整组小规则）。
+prev 的形状：改之前行上每一格的样子 {格子: 值}，和那时的 mine；条目另有 rules（那时的整组小规则）。
 """
 
 from sqlalchemy import inspect, select
@@ -66,7 +66,8 @@ def propose(s: Session, ref: str, changed: dict, *, rules: list[str] | None = No
 
 
 def _snapshot(s: Session, found: Entry | Character) -> dict:
-    return _cells_of(found) | ({"rules": entries.rules_snapshot(s, found.id)} if isinstance(found, Entry) else {})
+    out = _cells_of(found) | {"mine": found.mine}
+    return out | ({"rules": entries.rules_snapshot(s, found.id)} if isinstance(found, Entry) else {})
 
 
 def delete(s: Session, ref: str) -> None:
@@ -139,7 +140,7 @@ def waiting(s: Session) -> dict[str, str]:
     return out
 
 
-def accept(s: Session, *obj_ids: str) -> None:
+def accept(s: Session, *obj_ids: str, by_author: bool = True) -> None:
     """收下几样待确认的东西（条目、人物、小规则、人物的一项、一次变化），要么都收下，要么都不。人物的一项连它待确认的变化一起收下；
     收下一次变化时，它说的那一项、那条小规则要是还没收下，也一起收下。"""
     items = {}
@@ -149,11 +150,12 @@ def accept(s: Session, *obj_ids: str) -> None:
         if isinstance(found, EntryRule):  # 单条点头，条目上 AI 改的别处不跟着收下
             found.state = ""
             continue
-        fields.settle(s, found)
+        by_hand = by_author and not isinstance(found, (PersonItem, SettingChange))  # 点头收下一项，不算亲手改过它
+        fields.settle(s, found, by_author=by_hand)
         item = found if isinstance(found, PersonItem) else None
         if item:
-            mine = select(SettingChange).where(SettingChange.item_id == item.id, SettingChange.state == fields.PENDING)
-            for change in s.scalars(mine):
+            theirs = select(SettingChange).where(SettingChange.item_id == item.id)
+            for change in s.scalars(theirs.where(SettingChange.state == fields.PENDING)):
                 change.state = ""
         elif isinstance(found, SettingChange) and found.item_id:
             item = s.get(PersonItem, found.item_id)
@@ -186,7 +188,7 @@ def _reject(s: Session, found) -> None:
             entries.restore_rules(s, found.id, before.pop("rules"))
         for field, value in before.items():
             setattr(found, field, value)
-        fields.settle(s, found)
+        fields.settle(s, found, by_author=False)
 
 
 def rejected(s: Session) -> list[dict]:

@@ -23,10 +23,12 @@ from novel_platform import errors
 from novel_platform.api import books as api_books
 from novel_platform.api import chapter_plans as api_chapter_plans
 from novel_platform.api import chat_sessions as api_chat_sessions
+from novel_platform.api import deduce as api_deduce
 from novel_platform.api import jobs as api_jobs
 from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
+from novel_platform.api import opening as api_opening
 from novel_platform.api import route as api_route
 from novel_platform.api import settings as api_settings
 from novel_platform.api import world as api_world
@@ -60,6 +62,7 @@ class NoCacheStaticFiles(StaticFiles):
 _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
     errors.InvalidInput: 400,
     errors.NotFound: 404,
+    errors.Locked: 409,
     errors.BookVersionError: 409,
     errors.Conflict: 409,
     errors.LLMError: 502,
@@ -146,11 +149,13 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_ledger.router)
     app.include_router(api_chat_sessions.router)
     app.include_router(api_world.router)
+    app.include_router(api_opening.router)
     app.include_router(api_meta.router)
     app.include_router(api_settings.router)
     app.include_router(api_jobs.router)
     app.include_router(api_route.router)
     app.include_router(api_chapter_plans.router)
+    app.include_router(api_deduce.router)
     app.include_router(router_chat)
 
     @app.exception_handler(errors.NovelPlatformError)

@@ -69,6 +69,11 @@ def _order(service: "Service", novel_id: str, card_id: str, item: dict) -> Order
             mode = "continue"
         elif not chapter["story"]:
             raise InvalidInput("这一章还没有写要讲什么，请先写一段，或先分章")
+        elif chapter["out_of_date"]:
+            raise InvalidInput(
+                f"剧情改过，第 {chapter['position']} 章的章纲跟不上了，先不写。请重新分章；"
+                "这一章要是你改过的，重新分章不会动它，请自己改一下章纲"
+            )
     else:
         if chapter_id is None:
             raise InvalidInput(f"{mode} 要给 chapter_id")

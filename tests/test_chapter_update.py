@@ -1169,6 +1169,8 @@ def test_without_asking_everything_goes_straight_in(svc, nid, world):
     following = builders.planned_chapter(svc.root, nid, CA, story="罗兰看了一眼")
     assert "怀表：停在七点" in _material(svc, nid, following).text("settings")
     assert "阿蛮" in _material(svc, nid, following).text("roster")
+    with novels.session(svc.root, nid) as s:  # AI 自己收下的，不能算作者动过
+        assert [x.mine for x in s.scalars(select(Character).where(Character.name == "阿蛮"))] == [""]
 
 
 # ---- 线上的记录 ----

@@ -17,12 +17,15 @@ from novel_platform.planning import drafting
 from novel_platform.storage import (
     cardstore,
     changes,
+    chapter_plans,
     chapterstore,
     chat_sessions,
     novels,
     shelf,
     state,
 )
+from novel_platform.world.blend import Blending
+from novel_platform.world.opening import Opening
 from novel_platform.writing import write_chapter
 from novel_platform.writing.desk import Desk
 
@@ -45,8 +48,11 @@ class Service:
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
-        # 新开书、融合接在这里：Opening(self.root, self.jobs, self.models.get)、Blending(同样三个, 上一个)；
-        # 聊天的口子是 ChatManager.send：opening.look 里有 question 时，作者的话先交给 opening.said
+        self.opening = Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
+        self.blending = Blending(
+            self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
+        )
+        # 聊天还没接：ChatManager.send 里，opening.look 有 question 时，作者的话先交给 opening.said
         self.chat = ChatManager(self)
 
     # ---- 模型 ----
@@ -145,7 +151,9 @@ class Service:
     def delete_chapter(self, novel_id: str, card_id: str, chapter_id: str) -> None:
         """删一章：直接删，不留撤销。这张卡正在写章时拒绝。"""
         self.ensure_card_free(novel_id, card_id)
-        chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
+        with novels.session_with_files(self.root, novel_id) as (s, _):
+            chapter_plans.report_untold(s, card_id, chapter_id)
+            chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
         """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（查和改、写后更新，

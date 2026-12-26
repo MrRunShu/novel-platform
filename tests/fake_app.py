@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 
 import builders
+import fake_story
+import fake_world
 import this_copy
 from conftest import NO_PROBLEMS, FakeChat, FakeToolChat, ai_message, outline_reply, split_reply, write_skill
 from fake_embedder import FakeEmbedder
@@ -47,6 +49,7 @@ this_copy.check()
 
 ROLES = ("chapter_think", "chapter_write", "chapter_check", "chapter_revise", "chapter_update", "chapter_title")
 ROLES += ("stage_check", "card_check", "rework_check", "chapter_split", "chapter_outline", "outline_sync")
+ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
 ROLES += ("chat_title", "chat_system", "draft_outline", "chat_world", "chat_think")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
@@ -150,9 +153,16 @@ def _outlines(user: str) -> str:
     return outline_reply(*told, first=_calls["chapter_outline"])
 
 
+_teller = fake_story.Teller()
+
+
 def reply_for(role: str, user: str) -> str:
     """假模型按"谁在问"回复。role 是系统提示词对应的提示词名；认不出的角色回一句说明，页面会把它当格式错误报出来。"""
+    if role in fake_story.ROLES:  # 推演
+        return _teller.reply(role, user)
     n = _nth(role)
+    if role in fake_world.REPLIES:
+        return _json(fake_world.REPLIES[role](user, n))
     if role == "chapter_split":
         return _split(user)
     if role == "chapter_outline":

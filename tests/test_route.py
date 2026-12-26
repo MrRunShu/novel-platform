@@ -342,7 +342,7 @@ def test_a_stage_that_is_the_only_home_of_later_steps_cannot_be_undone(story):
     with changes.recording(story.root, story.nid, who="ai") as change:
         stage = story.stage("甲")
     step = story.step(stage)
-    assert [(x["label"], x["by"]) for x in _undo(story, change)["kept"]] == [("阶段", "剧情路线图的一步「S1出事」")]
+    assert [x["reason"] for x in _undo(story, change)["kept"]] == ["第 1 步是接着这几步推的，会留在图上"]
     assert story.ids() == [step]
 
 
@@ -1188,12 +1188,17 @@ def test_which_settings_a_chapter_needs_and_which_it_must_not_mention(story):
     ch = [builders.planned_chapter(story.root, story.nid, story.card) for _ in range(2)]
     story.do(route.set_chapters, story.card, {ch[0]: [a], ch[1]: [b]})
     with story.session() as s:
-        s.get(route.Chapter, ch[0]).story = "他走到老码头，等船去灰河镇，不去黑风寨。"
+        s.get(route.Chapter, ch[0]).story = "他走到老码头等船，不去黑风寨。"
 
     found = story.read()
 
     assert (found.needs(ch[0]), found.withheld(ch[0])) == ([named], [town])
     assert (set(found.needs(ch[1])), found.withheld(ch[1])) == ({town, friend}, [])
+
+    with story.session() as s:
+        s.get(route.Chapter, ch[0]).story = "他走到老码头，等船去灰河镇。"  # 章纲写了名字，就是这一章该露面
+    found = story.read()
+    assert (set(found.needs(ch[0])), found.withheld(ch[0])) == ({named, town}, [])
 
 
 @pytest.mark.parametrize(

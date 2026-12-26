@@ -25,7 +25,6 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
-    pending,
     proposals,
     route,
     seeds,
@@ -203,7 +202,7 @@ def _settle(s: Session, chapter_id: str, change: dict, check: dict, span: tuple)
         setting_changes.delete(s, change_id)
         return
     with suppress(InvalidInput), s.begin_nested():
-        setting_edit.accept(s, change_id)
+        setting_edit.accept(s, change_id, by_author=False)
 
 
 def _named_key(c: dict, names: dict) -> tuple[str, str, str] | None:
@@ -284,9 +283,13 @@ def _candidate_ids(desk: Desk, specs: list[dict]) -> tuple[dict[str, str], int]:
 def _accept_all(desk: Desk, chapter_id: str) -> None:
     """完全不问：这一章提的全部收下。收不下的（例：数量会变成负的）留着待确认。"""
     with novels.session(desk.root, desk.novel_id) as s:
-        waiting = [x["id"] for x in proposals.pending_items(s, [chapter_id])]
-    for obj_id in waiting:
+        waiting = proposals.pending_items(s, [chapter_id])
+    for item in waiting:
         try:
-            pending.accept(desk.root, desk.novel_id, obj_id)
+            if item["kind"] == "setting":  # 不是作者点的头，不能算他动过
+                with novels.session(desk.root, desk.novel_id) as s:
+                    setting_edit.accept(s, item["id"], by_author=False)
+            else:
+                lines.accept(desk.root, desk.novel_id, item["id"])
         except InvalidInput:
             _log.warning("有一条变化收不下，留给作者看", exc_info=True)

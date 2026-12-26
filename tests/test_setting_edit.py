@@ -492,3 +492,26 @@ def test_what_a_change_came_from_skips_changes_not_yet_accepted_or_without_a_pla
     do(setting_changes.add, town, "intro", two, value="第2章")
     rows = {r["value"]: r["was"] for r in do(setting_history.history, town)}
     assert rows == {k: {"value": "开场"} for k in ("没点头", "第2章")} | {"没填位置": {"value": "第2章"}, "开场": None}
+
+
+def test_taking_some_cells_of_an_ai_edit_is_remembered_as_his_even_after_the_rest_is_refused(do):
+    """两条规矩一起：作者动哪几格就只收下哪几格；他动过这一条也要记下，退回 AI 别的格子以后仍然记得。"""
+    entry = do(entries.create, kinds.PLACE, "灰河镇", intro="小镇", source="ai")
+    ref = f"entry:{entry}"
+
+    def mine(s):
+        return fields.target(s, ref).mine
+
+    do(setting_edit.propose, ref, {"intro": "AI 的话", "happened": "AI 的时间"})
+    assert do(mine) == ""
+    do(setting_edit.edit, ref, {"intro": "我的话"})
+    assert _one(do, ref)["pending"] and do(mine), "另一格还等着，可是已经记下他动过"
+    do(setting_edit.reject, entry)
+    now = _one(do, ref)
+    assert (now["intro"], now["happened"]) == ("我的话", "") and do(mine)
+
+
+def test_accepting_for_him_is_not_remembered_as_his(do):
+    entry = do(entries.create, kinds.PLACE, "灰河镇", source="ai", pending=True)
+    do(setting_edit.accept, entry, by_author=False)
+    assert do(lambda s: (fields.target(s, f"entry:{entry}").state, fields.target(s, f"entry:{entry}").mine)) == ("", "")

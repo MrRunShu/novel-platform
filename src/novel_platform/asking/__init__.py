@@ -6,7 +6,19 @@ ask 问 question / wait 问题还摆着，这一轮不问 / listen 让他接着�
 """
 
 from novel_platform.asking.brief import brief
-from novel_platform.asking.form import Option, Slot, adjust, answer, look, offer, open_form, said, unfinished
+from novel_platform.asking.form import (
+    Option,
+    Slot,
+    adjust,
+    answer,
+    change,
+    look,
+    offer,
+    open_form,
+    recall,
+    said,
+    unfinished,
+)
 from novel_platform.storage.forms import drop
 
 __all__ = [
@@ -15,10 +27,12 @@ __all__ = [
     "adjust",
     "answer",
     "brief",
+    "change",
     "drop",
     "look",
     "offer",
     "open_form",
+    "recall",
     "said",
     "unfinished",
 ]

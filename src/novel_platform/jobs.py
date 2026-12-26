@@ -187,18 +187,30 @@ class Jobs:
             book.feed.publish("job", row)
         return job, row
 
-    def _claim(self, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict):
+    def _claim(self, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict, accept=None):
         def take() -> dict:
-            self._refuse_if_busy(novel_id, owner_id)
-            return store.claim(self.root, novel_id, owner_id, kind, label, can_stop, detail)
+            with novels.session_with_files(self.root, novel_id):
+                self._refuse_if_busy(novel_id, owner_id)
+                if accept:
+                    accept()
+                return store.claim(self.root, novel_id, owner_id, kind, label, can_stop, detail)
 
         return self._occupy(novel_id, take)
 
     def start(
-        self, novel_id: str, owner_id: str, kind: str, label: str, work: Work, detail: dict | None = None
+        self,
+        novel_id: str,
+        owner_id: str,
+        kind: str,
+        label: str,
+        work: Work,
+        detail: dict | None = None,
+        *,
+        accept: Callable[[], None] | None = None,
     ) -> dict:
-        """占住 owner_id，在后台线程里跑 work(job)，马上返回这件活。已经有活占着就拒绝（InvalidInput，说清它在干什么）。"""
-        job, row = self._claim(novel_id, owner_id, kind, label, True, detail or {})
+        """占住 owner_id，在后台线程里跑 work(job)，马上返回这件活。已经有活占着就拒绝（InvalidInput，说清它在干什么）。
+        accept 是开始前要写进业务表的，和占位同一个事务：没占到就不写，它抛异常就不开始。"""
+        job, row = self._claim(novel_id, owner_id, kind, label, True, detail or {}, accept)
         self._launch(job, work)
         return row
 

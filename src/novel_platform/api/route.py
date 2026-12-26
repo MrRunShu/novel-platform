@@ -4,7 +4,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict
 
 from novel_platform.api.common import Svc
-from novel_platform.storage import changes, novels, refs, route
+from novel_platform.storage import changes, issues, novels, refs, route
 
 router = APIRouter(prefix="/api/novels/{novel_id}/cards/{card_id}")
 
@@ -22,10 +22,18 @@ class StepIn(BaseModel):
 
 @router.get("/route")
 def read_route(novel_id: str, card_id: str, svc: Svc):
-    """{stages, steps, chapters, affected}，形状见 route_graph.Route。"""
+    """这张卡的剧情路线图：阶段、步、章，受影响的步和原因，最后各人手里有什么，还没处理的问题。"""
     with novels.session(svc.root, novel_id) as s:
         found = route.read(s, card_id)
-    return {**{k: getattr(found, k) for k in ("stages", "steps", "chapters")}, "affected": found.affected()}
+        problems = issues.unsolved(s, card_id)
+    return {
+        "stages": found.stages,
+        "steps": found.steps,
+        "chapters": found.chapters,
+        "affected": found.affected(),
+        "holdings": found.holdings(len(found.steps)),
+        "issues": problems,
+    }
 
 
 def _editing(svc, novel_id: str, card_id: str, summary: str):

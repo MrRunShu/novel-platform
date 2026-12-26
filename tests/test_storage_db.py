@@ -324,6 +324,9 @@ def test_models_have_the_documented_columns():
         "people",
         "attached_lines",
         "touched",
+        "opening",
+        "pace",
+        "recap",
     ]
     assert [c.name for c in Book.__table__.columns] == [
         "id",
@@ -334,8 +337,11 @@ def test_models_have_the_documented_columns():
         "ability_proposals",
         "line_serial",
         "world_template",
+        "systems_template",
         "tags",
         "style",
+        "blend_plan",
+        "world_clashes",
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]

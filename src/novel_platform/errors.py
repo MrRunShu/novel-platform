@@ -19,6 +19,10 @@ class Conflict(NovelPlatformError):
     """要改的东西和调用方看到的已经不一样了，什么都没改。"""
 
 
+class Locked(InvalidInput):
+    """已经开始写正文，世界的底子不能再换。"""
+
+
 class BookVersionError(NovelPlatformError):
     """这本书打不开：库坏了或是空的，版本太旧、太新，或升级没做成。消息给作者看，写清是哪一种。"""
 
