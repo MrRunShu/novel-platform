@@ -4,13 +4,14 @@ import json
 
 import builders
 import pytest
-from conftest import NO_PROBLEMS, PLAN_GUIDE, UPDATE, FakeChat, ai_message, update_reply, write_skill
+from conftest import NO_PROBLEMS, UPDATE, FakeChat, ai_message, update_reply, write_skill
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 from langchain_core.outputs import ChatGeneration, ChatResult
 from sqlalchemy import select
 
 from novel_platform.app import create_app
+from novel_platform.chat.reports import report_of
 from novel_platform.errors import Conflict
 from novel_platform.llm.client import load_prompt
 from novel_platform.service import Service
@@ -61,7 +62,7 @@ class Book:
         self.root = root
         self.model = model or FakeChat(responses=[])
         self.model.sides |= {"chapter_revise": fixed((2, "他用右手接住了刀。")), **sides}
-        self.svc = Service(root, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE)
+        self.svc = Service(root, FakeModels(lambda: self.model))
         self.nid = builders.book(root)
         self.card = builders.card(root, self.nid)
         self.ids = [
@@ -448,7 +449,7 @@ def test_reading_a_stage_fixes_the_chapter_that_has_the_flaw_as_a_change_of_its_
 
 def _state(quote: str) -> str:
     """写后更新记下船家的一样状态，引的是这一句。"""
-    return update_reply(变化=[{"谁": "船家", "哪一栏": "状态", "名称": quote[:4], "有利": False, "原文": quote}])
+    return update_reply(变化=[{"谁": "船家", "栏": "状态", "什么": quote[:4], "有利": False, "原文": quote}])
 
 
 def _recorded(b) -> list[tuple[str, str]]:
@@ -588,7 +589,7 @@ def test_cut_at_any_step_it_goes_on_from_there_and_undoes_completely(tmp_path, r
     b = Book(tmp_path, model=model, chapter_check=checks, chapter_revise=fixes)
     model.stop = (lambda: builders.stop_card(b.svc, b.nid, b.card)) if stopped else None
     cut = b.write(CHAPTER, UPDATE)
-    b.svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)  # 软件重开
+    b.svc = Service(tmp_path, FakeModels(lambda: model))  # 软件重开
     if role not in ("chapter_think", "chapter_write"):  # 正文落了笔就是写完的，也一定撤得掉
         assert chapterstore.read_card_chapter(*b.at, b.ids[0])["status"] == "done"
         assert changes.last_done(tmp_path, b.nid, changes.WRITE, refs.chapter_ref(b.ids[0]))
@@ -639,6 +640,20 @@ def test_a_card_read_that_never_began_still_has_both_rounds_after_a_stop(tmp_pat
     assert (stopped.detail["wrote"], stopped.detail["round"]) == (1, 0)  # 那一章改过一轮，不算在整张卡头上
     row = write_chapter.resume_writing(b.svc, b.nid, stopped.job["id"])
     assert b.svc.jobs.wait(row["id"], 20) and len(b.model.asked("card_check")) == 1
+
+
+def test_going_on_after_a_break_counts_the_chapters_written_before_it(tmp_path):
+    b = Book(tmp_path, planned=3, model=Cut(responses=[], role="chapter_write", nth=2))
+    cut = b.write(CHAPTER, UPDATE, rest=True)  # 写第二章时断线
+    assert (cut.state, cut.detail["wrote"], cut.detail["total"]) == ("failed", 1, 3)
+    b.model.refill(CHAPTER, UPDATE, CHAPTER, UPDATE)
+    row = write_chapter.resume_writing(b.svc, b.nid, cut.job["id"])
+    assert (row["detail"]["wrote"], row["detail"]["total"]) == (1, 3)
+    assert b.svc.jobs.wait(row["id"], 20)
+    job = b.svc.jobs.read(b.nid, row["id"])
+    assert (job["state"], job["detail"]["wrote"], job["detail"]["total"]) == ("done", 3, 3)
+    assert [x["chapter_id"] for x in job["detail"]["done"]] == b.ids
+    assert report_of(b.svc, b.nid, job)["title"] == "写好了 3 章"
 
 
 # ---- 作者交意见、只改一段 ----

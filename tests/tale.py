@@ -3,7 +3,6 @@
 import sqlite3
 
 import builders
-from conftest import PLAN_GUIDE
 from fake_models import FakeModels
 from fake_story import Teller
 
@@ -31,7 +30,7 @@ class Tale:
     def open(self) -> None:
         """开（或重开）软件。"""
         self.models = FakeModels(lambda: self.teller)
-        self.svc = Service(self.root, self.models, plan_guide=PLAN_GUIDE)
+        self.svc = Service(self.root, self.models)
         self.svc.jobs.on_done = self.svc.chat.report  # 只看推演：完全不问的推完不接着分章
 
     def session(self):

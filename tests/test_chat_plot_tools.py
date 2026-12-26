@@ -68,11 +68,14 @@ def test_a_volume_is_made_edited_and_filled_in_without_touching_his_words(book):
     volume_id = made["data"]["ref"].removeprefix("volume:")
     scope = f"volume:{volume_id}"
     book.tool("save_volume", scope, cells={"ending": "他站在对岸"}, summary="定了完结条件")
-    book.tool("save_volume", scope, cells={"ending": "AI 想的", "pull": "钱越来越多"}, summary="想了想", idea=True)
+    book.tool("save_volume", scope, cells={"ending": "AI 想的", "pull": "钱越来越多"}, summary="想了想", ai_wrote=True)
     assert (book.cell(volume_id, "ending"), book.cell(volume_id, "pull")) == (
         ("他站在对岸", "user"),
         ("钱越来越多", "ai"),
     )
+    refused, events = book.tool("save_volume", scope, cells={"name": "AI 起的"}, summary="换个名", ai_wrote=True)
+    assert "已经有名字了" in refused and not events
+    assert volumestore.list_volumes(book.root, book.nid) == [{"id": volume_id, "name": "渡江"}]
     text, [started] = book.tool("save_volume", scope, cells={}, summary="补齐", fill=True)
     assert started["event"] == "started" and "已经开始" in text
     assert book.cell(volume_id, "ending") == ("他站在对岸", "user") and book.cell(volume_id, "shape")[1] == "ai"
@@ -82,6 +85,12 @@ def test_a_volume_is_made_edited_and_filled_in_without_touching_his_words(book):
     text, _ = book.tool("save_volume", volume="新", cells={"premise": "回乡", "ending": "他到了家"}, summary="又一卷")
     assert "写到什么算完" not in text and "读者一路盼着看什么在变？" in text  # 说过的不再问
     assert "要写明是哪一卷" in book.tool("save_volume", cells={"ending": "x"}, summary="x")[0]
+
+
+def test_a_volume_without_a_name_can_be_named_by_ai(book):
+    volume_id = builders.volume(book.root, book.nid)
+    text, _ = book.tool("save_volume", f"volume:{volume_id}", cells={"name": "渡江"}, summary="起个名", ai_wrote=True)
+    assert text.startswith("已改") and volumestore.list_volumes(book.root, book.nid)[0]["name"] == "渡江"
 
 
 def test_a_card_is_promoted_and_his_own_words_answer_the_question(book):
@@ -128,7 +137,7 @@ def test_a_line_is_opened_given_steps_ended_and_a_candidate_is_used(book):
     )
     assert event["event"] == "proposed"
     assert [x["state"] for x in lines.list_lines(book.root, book.nid)] == ["", lines.PENDING]  # 他点头才算
-    kept = lines.create_line(book.root, book.nid, "旧规矩", "漏洞", state=lines.CANDIDATE)["id"]
+    kept = builders.create_line(book.root, book.nid, "旧规矩", "漏洞", state=lines.CANDIDATE)["id"]
     assert f"- 旧规矩（line:{kept}）：漏洞；候选，还没用上" in book.material("lines")
     book.tool("save_line", line=f"line:{kept}", card=f"card:{card}", summary="用上了")
     assert lines.read_line(book.root, book.nid, kept)["used_in"] == f"card:{card}"

@@ -5,6 +5,7 @@
 """
 
 from collections.abc import Callable
+from functools import partial
 
 from langchain_core.language_models import BaseChatModel
 
@@ -12,21 +13,21 @@ from novel_platform.deduce.material import Material, numbered, step_text
 from novel_platform.deduce.replies import Fault, parse
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
+from novel_platform.llm.context import joined, section
 from novel_platform.llm.parsing import extract_json
-from novel_platform.planning.world_text import joined, section
-from novel_platform.storage.route import bare
+from novel_platform.storage.mdsections import bare
 
 _BLOCK = "推演审核"
 
 
 def one_step(model: BaseChatModel, m: Material, *, arrived: bool) -> dict[str, Fault]:
-    """刚推出来的一步 {哪一问: 意见}：变故、选择、结果、规矩，说到了的另有终点。"""
+    """刚推出来的一步 {哪一问: 意见}：变故、选择、结果、规则，说到了的另有终点。"""
     step = m.route.steps[m.n - 1]
     claim = f"它说到这里就到了。{m.goal()}" if arrived else ""
     user = joined(
         m.story(), m.now(), m.look_near(step), section("要看的这一步", numbered(step)), section("终点", claim)
     )
-    asked = {"变故", "选择", "结果", "规矩", *(["终点"] if arrived else [])}
+    asked = {"变故", "选择", "结果", "规则", *(["终点"] if arrived else [])}
 
     def read(reply: str, strict: bool) -> dict[str, Fault]:
         faults = [x for x in _faults(reply, "问题", lambda x: step_text(step), strict) if x.quote]
@@ -79,8 +80,9 @@ def clashes(model: BaseChatModel, new: str, steps: list[dict]) -> list[tuple[str
 
 
 def _ask(model: BaseChatModel, role: str, user: str, read: Callable):
-    strict = iter((True, False))
-    return ask(model, role, user, lambda reply: read(reply, next(strict)), format_retries=1, block=_BLOCK)
+    """read 收 (回复, strict)：重问过一次还有对不上的，就照能用的收。"""
+    strict, lenient = partial(read, strict=True), partial(read, strict=False)
+    return ask(model, role, user, strict, format_retries=1, block=_BLOCK, lenient=lenient)
 
 
 def _on_steps(m: Material, reply: str, key: str, strict: bool) -> list[tuple[dict, Fault]]:

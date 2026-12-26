@@ -31,6 +31,7 @@ from novel_platform.storage import (
 )
 from novel_platform.writing import rework
 from novel_platform.writing.bundle import Material
+from novel_platform.writing.check import TARGET_WORDS
 
 router = APIRouter(prefix="/api")
 
@@ -121,7 +122,7 @@ def _user_edit(novel_id: str, card_id: str, svc: Svc):
     后面的认可就不执行。scope="function" 让这段收尾在响应发出之前跑完：默认的 request 范围是响应发出之后，
     前端收到响应立刻重取列表，会抢在认可之前读到旧的"待采纳"。"""
     yield
-    svc.mark_accepted(novel_id, card_id)
+    cardstore.accept_card(svc.root, novel_id, card_id)
 
 
 UserEdit = [Depends(_user_edit, scope="function")]
@@ -140,7 +141,7 @@ def list_novels(svc: Svc):
 
 @router.post("/novels")
 def create_novel(body: TitleIn, svc: Svc):
-    return {"novel_id": svc.create_novel(body.title)}
+    return {"novel_id": novels.create(svc.root, body.title)}
 
 
 @router.get("/novels/{novel_id}")
@@ -241,7 +242,7 @@ def get_card(novel_id: str, card_id: str, svc: Svc):
             card["body"], mdsections.WHY_SECTION
         ),  # 展开页正文：why 有独立小块，不重复
         "authors": authors.paragraph_authors(svc.root, novel_id, refs.card_ref(card_id), card["body"]),
-        "target_words": (svc.chapter_task or {}).get("target_words"),
+        "target_words": TARGET_WORDS,
         "pending_lines": card_proposals.pending_lines(svc.root, novel_id, card_id),
     }
 
@@ -414,9 +415,7 @@ def get_chapter_bundle(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     chapterstore.check_chapter_id(chapter_id)  # 格式错报 400；put_chapter 沿用旧行为，格式错的章号按"找不到"
     chapter = chapterstore.read_card_chapter(svc.root, novel_id, card_id, chapter_id)
     if chapter["status"] == chapterstore.PLANNED:
-        if svc.chapter_task is None:
-            raise InvalidInput("未配置规划指导文件")
-        live = Material(svc.root, novel_id, card_id, chapter_id, svc.chapter_task)
+        live = Material(svc.root, novel_id, card_id, chapter_id)
         return {**live.snapshot(), "source": "preview"}
     snapshot = chapterstore.read_bundle(svc.root, novel_id, card_id, chapter_id)
     if snapshot is None:

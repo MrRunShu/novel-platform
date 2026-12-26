@@ -46,9 +46,10 @@ def _ask(desk: Desk, about: str, title: str, options: tuple[Option, ...], place:
     turn = asking.open_form(desk.s, "推演", "推演停下来，等作者定", [slot], scope=scope)
     question = turn["question"]
     desk.p.asking = {"about": about, "form_id": turn["form_id"], "ask_id": question["ask_id"]}
-    told = [{"key": x["id"], "text": x["text"], "effect": x["effect"]} for x in question["options"]]
     own = {"free_text": about == "way", "skippable": about == "way", "note": about in ("new", "issue")}
-    return Ask(place, {"type": "question", "about": about, "title": title, "options": told, **own, **shown})
+    return Ask(
+        place, {"type": "question", "about": about, "title": title, "options": asking.choices(question), **own, **shown}
+    )
 
 
 def drop_form(s: Session, p: Progress) -> None:

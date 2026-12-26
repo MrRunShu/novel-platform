@@ -16,6 +16,7 @@ from novel_platform.storage import (
     cardstore,
     chapterstore,
     ids,
+    mdsections,
     route_cells,
     route_order,
     seeds,
@@ -71,7 +72,8 @@ class Route:
     steps: list[dict]
     chapters: list[dict]
     # 算东西用的，页面不要
-    start: dict[str, list[dict]]  # 这张卡开头以前的变化 {hold 引用: [按先后的几次]}：各人手里的，和谁知道什么
+    # 这张卡开头以前的变化 {hold 引用: [按先后的几次]}：各人手里的，和谁知道什么。只有 read 算它
+    start: dict[str, list[dict]] | None
     settings: dict[str, dict]  # {引用: {name, state, hinders, from_step, elsewhere}}
     later: frozenset[str] = frozenset()  # 排在这张卡后面的卡的步带出来的设定（引用）
 
@@ -288,16 +290,11 @@ def fits(lean: dict, now: dict | bool | None) -> bool:
     return now in lean["seen"] or (now is True and any(lean["seen"]))
 
 
-def bare(said):
-    """比两段话是不是一个意思时用：只留字，标点、空白不算。不是文字的原样。"""
-    return "".join(ch for ch in said if ch.isalnum()) if isinstance(said, str) else said
-
-
 def outcome(step: dict | None) -> str:
     """一步最后怎么样的指纹：下一步是接着它写的。没有前一步是空串。"""
     if step is None:
         return ""
-    said = [bare(step[k]) for k in ("id", "choice", "done", "result", "situation", "situation_good")]
+    said = [mdsections.bare(step[k]) for k in ("id", "choice", "done", "result", "situation", "situation_good")]
     return sha1(repr(said).encode()).hexdigest()[:16]
 
 
@@ -325,11 +322,26 @@ def span(order: list[str], first_id: str, last_id: str) -> tuple[int, int]:
 
 
 def read(s: Session, card_id: str) -> Route:
-    """一张卡的完整路线图。"""
-    cardstore.card_row(s, card_id)
+    """一张卡的完整路线图。要问手里有什么、哪几步受影响才用它：那一样占读图时间的七成。"""
     order = Timeline(s)
+    return replace(_look(s, order, card_id), start=_start(s, order, card_id))
+
+
+def look(s: Session, card_id: str) -> Route:
+    """只看阶段、步、章和用到的设定。start 是 None：拿它去问手里有什么会当场报错，不会当成什么都没有。"""
+    return _look(s, Timeline(s), card_id)
+
+
+def _look(s: Session, order: Timeline, card_id: str) -> Route:
+    cardstore.card_row(s, card_id)
     found = _load(s, order, [card_id])[card_id]
-    return replace(found, start=_start(s, order, card_id), later=_from_later_cards(s, order, found))
+    return replace(found, later=_from_later_cards(s, order, found))
+
+
+def step_numbers(s: Session, card_ids: list[str]) -> dict[str, int]:
+    """这几张卡的每一步是第几步 {步 id: n}。"""
+    cards = route_order.columns(s, card_ids).values()
+    return {step.id: n for [column] in cards for n, step in enumerate(column.steps, 1)}
 
 
 def _from_later_cards(s: Session, order: Timeline, found: Route) -> frozenset[str]:
@@ -340,7 +352,7 @@ def _from_later_cards(s: Session, order: Timeline, found: Route) -> frozenset[st
 
 
 def volume_routes(s: Session, volume_id: str) -> list[dict]:
-    """一卷里每张卡的图 [{card_id, stages, steps, chapters}]，按卡的先后，只给看。要算手里有什么、谁受影响，逐张 read。"""
+    """一卷里每张卡的图 [{card_id, stages, steps, chapters}]，按卡的先后，只给看。"""
     shown = Card.pending != cardstore.PENDING_REJECTED
     cards = list(s.scalars(select(Card.id).where(Card.volume_id == volume_id, shown).order_by(Card.position)))
     routes = _load(s, Timeline(s), cards)
@@ -431,7 +443,7 @@ def _grouped(rows, key: str) -> dict[str, list]:
 
 
 def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = False) -> dict[str, Route]:
-    """几张卡的图；各人开头手里的不在里面（start 空着）。"""
+    """几张卡的图；各人开头手里的不在里面（start 是 None）。"""
     columns = route_order.columns(s, card_ids, drafts=drafts)
     own = {step.id for each in columns.values() for column in each for step in column.steps}
     in_cards = select(Step.id).where(Step.card_id.in_(card_ids))
@@ -459,7 +471,7 @@ def _load(s: Session, order: Timeline, card_ids: list[str], *, drafts: bool = Fa
 
     out = {}
     for card_id in card_ids:
-        route = Route(card_id, [], [], [], {}, settings)
+        route = Route(card_id, [], [], [], None, settings)
         for stage, steps in (pair for column in columns[card_id] for pair in column.by_stage()):
             route.stages.append(_stage_dict(stage, len(route.stages) + 1, own))
             for row in steps:

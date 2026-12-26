@@ -20,7 +20,7 @@ def svc(tmp_path):
 @pytest.fixture
 def book(tmp_path, svc):
     """一张卡两章，第一章提了一样变化，第二章的步带出一条新线；另一张卡也有一条线，不该混进来。"""
-    nid = svc.create_novel("书")
+    nid = builders.book(svc.root, "书")
     card, other = builders.card(tmp_path, nid), builders.card(tmp_path, nid)
     first, second = builders.chapter(tmp_path, nid, card), builders.chapter(tmp_path, nid, card)
     who = builders.person(tmp_path, nid, "罗兰")
@@ -28,7 +28,7 @@ def book(tmp_path, svc):
     steps, theirs = builders.steps(tmp_path, nid, card, "一", "二"), builders.steps(tmp_path, nid, other, "别处")
     builders.do(tmp_path, nid, route.set_chapters, card, {first: steps[:1], second: steps[1:]})
     for name, step in (("新线", steps[1]), ("别卡的线", theirs[0])):
-        made = lines.create_line(tmp_path, nid, name, f"{name}的作用", state=lines.PENDING)["id"]
+        made = builders.create_line(tmp_path, nid, name, f"{name}的作用", state=lines.PENDING)["id"]
         builders.do(tmp_path, nid, route.assign_line, [step], made)
     return nid, card, first, second
 

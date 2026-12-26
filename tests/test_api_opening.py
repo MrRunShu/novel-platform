@@ -20,7 +20,7 @@ class Page:
         self.app, _ = fake_app.build(root)
         self.svc = self.app.state.service
         self.http = TestClient(self.app)
-        self.nid = self.svc.create_novel("")
+        self.nid = builders.book(self.svc.root, "")
 
     def call(self, method, path, expect=200, **body):
         url = path if path.startswith("/api") else f"/api/novels/{self.nid}/{path}"

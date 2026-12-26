@@ -168,6 +168,10 @@ class Jobs:
             "jobs": [{**row, "live": live[row["id"]]} if live.get(row["id"]) else row for row in rows],
         }
 
+    def latest(self, novel_id: str, owner_id: str) -> dict | None:
+        """owner_id 上现在的、没有就是上一次的活，和 snapshot 里的一样；没有是 None。"""
+        return next((x for x in self.snapshot(novel_id)["jobs"] if x["owner_id"] == owner_id), None)
+
     def feed(self, novel_id: str) -> Feed:
         return self._book(novel_id).feed
 
@@ -366,12 +370,6 @@ class Jobs:
     def dismiss(self, novel_id: str, job_id: str) -> None:
         """作者看过这件活的结果、不要它了：把记录拿掉。还占着位的不动（要先停）；不认识的什么都不做。"""
         self._gone(self._book(novel_id), store.remove(self.root, novel_id, job_id, finished_only=True))
-
-    def put_result(self, novel_id: str, job_id: str, result: dict) -> None:
-        """作者处理掉了一件做完的活的一部分结果：留下的换成 result。"""
-        row = store.change(self.root, novel_id, job_id, store.DONE, detail={"result": result})
-        if row is not None:
-            self._book(novel_id).feed.publish("job", row)
 
     def _gone(self, book: _Book, row: dict | None) -> None:
         if row is not None:

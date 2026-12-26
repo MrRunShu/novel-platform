@@ -2,11 +2,10 @@
 
 from dataclasses import dataclass, field
 from itertools import takewhile
-from typing import Any, Literal
-
-from pydantic import BaseModel, model_validator
+from typing import Literal
 
 from novel_platform.asking.quote import left_out
+from novel_platform.llm.parsing import Reply
 from novel_platform.storage import author_notes
 from novel_platform.storage.models import Form, FormSlot
 
@@ -17,7 +16,7 @@ _MOST_ASKED = 2  # 他说了半句还不够填的，问过这么多次就给候�
 _MANY_IDEAS = 3  # 一句话里有这么多别的想法，说明他正说在兴头上，先听
 
 
-class Part(BaseModel):
+class Part(Reply):
     """作者一句话里的一段。read 保证 slot、choice 都是真有的。"""
 
     kind: Literal["answer", "change", "idea", "want", "theme", "no", "leave", "reject", "his", "ask", "work", "off"]
@@ -29,11 +28,6 @@ class Part(BaseModel):
     enough: bool = True  # 说得够不够填这一格
     for_book: bool = False  # 「不要」说的是这本书要不要某样东西，不是嫌哪一段写得不好
     rest: bool = False  # 要 AI 代劳的是不是后面全部
-
-    @model_validator(mode="before")
-    @classmethod
-    def _null_is_blank(cls, data: Any) -> Any:
-        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
 
 
 @dataclass

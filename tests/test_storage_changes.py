@@ -42,7 +42,7 @@ def vol(tmp_path, nid):
 @pytest.fixture
 def card(tmp_path, nid):
     shelf.add_card(tmp_path, nid, fake_id("abc"), "# 初遇\n\n两人在山门相见")
-    chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一章", "正文一")
+    builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "第一章", "正文一")
     return fake_id("abc")
 
 
@@ -366,7 +366,7 @@ def test_undo_creation_deletes_object_each_kind(tmp_path, nid, card, chap):
     assert [c["id"] for c in cardstore.read_cards(tmp_path, nid, None)] == [fake_id("abc")]
 
     with changes.recording(tmp_path, nid, who="ai") as change:
-        made = chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二")
+        made = builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二")
         change.target = refs.chapter_ref(made["id"])
     changes.undo(tmp_path, nid, change.id)
     assert [refs.chapter_ref(c["id"]) for c in chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))] == [chap]
@@ -421,7 +421,7 @@ def test_parse_ref_rejects_dot_names():
 
 
 def test_write_ref_chapter_keeps_the_text_free_of_status_and_makes_the_chapter_done(tmp_path, nid, card):
-    chapter_id = chapterstore.write_chapter_partial(tmp_path, nid, fake_id("abc"), "半", "半截")
+    chapter_id = builders.write_partial(tmp_path, nid, fake_id("abc"), "半", "半截")
     ref = refs.chapter_ref(chapter_id)
     assert refs.read_ref(tmp_path, nid, ref) == "# 半\n\n半截"  # 文本里没有状态
     refs.write_ref(tmp_path, nid, ref, "# 全\n\n完整")  # 落笔 = 写完
@@ -429,11 +429,11 @@ def test_write_ref_chapter_keeps_the_text_free_of_status_and_makes_the_chapter_d
 
 
 def test_chapter_ref_survives_deleting_an_earlier_chapter(tmp_path, nid, card, chap):
-    later = refs.chapter_ref(chapterstore.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二")["id"])
-    assert chapterstore.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[1] == 2
+    later = refs.chapter_ref(builders.add_card_chapter(tmp_path, nid, fake_id("abc"), "第二章", "正文二")["id"])
+    assert builders.chapter_place(tmp_path, nid, later.removeprefix("chapter:"))[1] == 2
     chapterstore.delete_chapter(tmp_path, nid, fake_id("abc"), chap.removeprefix("chapter:"))
     assert refs.read_ref(tmp_path, nid, later) == "# 第二章\n\n正文二"  # 引用不随位置变
-    assert chapterstore.find_chapter(tmp_path, nid, later.removeprefix("chapter:"))[1] == 1
+    assert builders.chapter_place(tmp_path, nid, later.removeprefix("chapter:"))[1] == 1
     assert not refs.ref_exists(tmp_path, nid, chap)
 
 

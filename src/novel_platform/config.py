@@ -5,6 +5,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from platformdirs import user_config_path
 
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"  # 提示词、世界模板、写作技巧
+
 
 @dataclass(frozen=True)
 class Settings:

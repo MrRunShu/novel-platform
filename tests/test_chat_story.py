@@ -9,7 +9,6 @@ import fake_app
 import fake_world
 import pytest
 from conftest import (
-    PLAN_GUIDE,
     FakeChat,
     FakeToolChat,
     ai_message,
@@ -167,7 +166,7 @@ def test_the_ai_may_answer_a_fork_only_with_his_own_words(tmp_path):
 
 
 def test_a_new_rule_is_never_guessed_even_by_the_tool(tmp_path):
-    rule = new("路引", kind="规矩", hinders=True)
+    rule = new("路引", kind="规则", hinders=True)
     t, chat, job = _stopped(tmp_path, ai_message("嗯。"), odd={FORK: thought("关口要路引", 新东西=[rule])})
     question = job["detail"]["question"]
     assert question["about"] == "new"
@@ -292,8 +291,8 @@ def _with_tidy(tmp_path, chat: FakeToolChat, reply: dict):
     after = FakeChat(responses=[json.dumps(reply, ensure_ascii=False)])
     models = FakeModels(lambda: chat)
     models.get = lambda task: after if task is Task.AFTER else chat
-    svc = Service(tmp_path, models, plan_guide=PLAN_GUIDE)
-    return svc, svc.create_novel("书"), after
+    svc = Service(tmp_path, models)
+    return svc, builders.book(svc.root, "书"), after
 
 
 def _recorded(svc, nid) -> str:

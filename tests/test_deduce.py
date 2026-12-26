@@ -243,7 +243,7 @@ def test_another_card_is_free_while_this_one_waits(tale):
 
 STOPS = {
     ("deduce_think", 1): thought("有人打听他爹", 线="爹的下落", 新线="找到他爹", 新东西=[new("老葛")]),
-    ("deduce_think", 2): thought("关口要路引", 新东西=[new("路引", "规矩", "没有路引不能过关", hinders=True)]),
+    ("deduce_think", 2): thought("关口要路引", 新东西=[new("路引", "规则", "没有路引不能过关", hinders=True)]),
     ("deduce_think", 3): thought("桥断了", 走向不同=True),
 }
 
@@ -669,7 +669,7 @@ def test_new_settings_are_held_against_earlier_cards(tale):
     t.push(steps=2)
     first, plain = t.steps
     t.card = builders.card(t.root, t.nid, body="# 第二张\n回镇上")
-    curfew = new("宵禁", "规矩", "灰河镇入夜不许进出")
+    curfew = new("宵禁", "规则", "灰河镇入夜不许进出")
     t.teller.odd |= {
         ("deduce_result", 1): outcome("赶上宵禁", 新东西=[curfew]),
         ("review_clash", 0): {"对不上": [fault("他进了灰河镇", "那时已经入夜", 步="A1")]},
@@ -741,7 +741,7 @@ BOTH = thought(
     走向不同=True,
     线="爹的下落",
     新线="找到他爹",
-    新东西=[new("路引", "规矩", "没有不能过", hinders=True)],
+    新东西=[new("路引", "规则", "没有不能过", hinders=True)],
 )
 
 
@@ -908,7 +908,7 @@ def test_an_event_from_the_author_needs_two_ways(tale):
 
 def test_the_last_reviews_see_the_rules_this_card_made(tale):
     rule = "离了身的影子只有本人能认出来，哪怕是至亲站在跟前，伸手去摸，摸到的也只是一片凉，谁都不例外"
-    t = tale({("deduce_think", 1): thought("a", 新东西=[new("认影", "规矩", rule)])}, ends_at=3)
+    t = tale({("deduce_think", 1): thought("a", 新东西=[new("认影", "规则", rule)])}, ends_at=3)
     builders.entry(t.root, t.nid, kinds.PLACE, "灰河镇", intro="一座小镇", rules=["夜里点灯会死"])
     t.teller.odd["deduce_result", 2] = outcome("他在灰河镇点了灯")
     t.push()
@@ -922,7 +922,7 @@ def test_the_last_reviews_see_the_rules_this_card_made(tale):
 
 
 def test_breaking_a_rule_rewrites_the_result(tale):
-    broke = {"问题": [fault("第1步的结果", "规矩说只有本人认得", 哪一问="规矩")]}
+    broke = {"问题": [fault("第1步的结果", "规矩说只有本人认得", 哪一问="规则")]}
     t = tale({("review_step", 1): [broke, broke]})
     question = t.push("ask", steps=1)["detail"]["question"]
     assert t.teller.count("deduce_result") == 2  # 重写一次；还是违反，就问作者

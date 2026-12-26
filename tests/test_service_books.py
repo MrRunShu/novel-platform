@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, all_marks, fake_id
+from conftest import FakeChat, all_marks, fake_id
 from fake_models import FakeModels
 
 from novel_platform.errors import InvalidInput, NotFound
@@ -22,8 +22,8 @@ from novel_platform.storage import (
 
 
 def make(tmp_path):
-    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])), plan_guide=PLAN_GUIDE)
-    return svc, svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: FakeChat(responses=[])))
+    return svc, builders.book(svc.root, "书")
 
 
 def test_a_new_novel_has_the_built_in_kinds_and_nothing_else(tmp_path):
@@ -37,7 +37,7 @@ def test_a_new_novel_has_the_built_in_kinds_and_nothing_else(tmp_path):
 
 def test_delete_novel_removes_that_book_only(tmp_path):
     svc, nid = make(tmp_path)
-    other = svc.create_novel("乙")
+    other = builders.book(svc.root, "乙")
     changes.apply_write(tmp_path, nid, f"card:{builders.card(tmp_path, nid)}", "内容", "user")
     changes.apply_write(tmp_path, other, f"card:{builders.card(tmp_path, other)}", "内容", "user")
 
@@ -60,9 +60,9 @@ def test_delete_card_removes_chapters_and_marks(tmp_path):
     vol = builders.volume(tmp_path, nid)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文", volume_id=vol)
     shelf.add_card(tmp_path, nid, fake_id("bbb"), "# 乙\n正文", volume_id=vol)
-    first = chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第一章", "章正文")["id"]
-    second = chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第二章", "章正文")["id"]
-    other = chapterstore.add_card_chapter(tmp_path, nid, fake_id("bbb"), "乙的章", "章正文")["id"]
+    first = builders.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第一章", "章正文")["id"]
+    second = builders.add_card_chapter(tmp_path, nid, fake_id("aaa"), "第二章", "章正文")["id"]
+    other = builders.add_card_chapter(tmp_path, nid, fake_id("bbb"), "乙的章", "章正文")["id"]
     ref_a, ref_b, ref_other = (refs.chapter_ref(i) for i in (first, second, other))
     changes.apply_write(tmp_path, nid, f"card:{fake_id('aaa')}", "# 甲\n改过", "user")
     changes.apply_write(tmp_path, nid, ref_a, "# 第一章\n\n改过", "user")
@@ -81,11 +81,11 @@ def test_delete_card_removes_chapters_and_marks(tmp_path):
     assert not any(f.exists() for f in files)  # 章文件都没了
     for chapter_id in (first, second):
         with pytest.raises(NotFound):
-            chapterstore.find_chapter(tmp_path, nid, chapter_id)
+            chapterstore.read_chapter(tmp_path, nid, chapter_id)
     assert set(all_marks(tmp_path, nid)) == {f"card:{fake_id('bbb')}", ref_other}
     assert state.get_seen(tmp_path, nid, fake_id("aaa")) == set()
     assert state.get_seen(tmp_path, nid, fake_id("bbb")) == {other}  # 别的卡不受影响
-    assert chapterstore.find_chapter(tmp_path, nid, other) == (fake_id("bbb"), 1)
+    assert builders.chapter_place(tmp_path, nid, other) == (fake_id("bbb"), 1)
     for c in changes.read_changes(tmp_path, nid):  # 删掉的东西不能再撤，说清原因；别的照样能撤
         if c["ref"] in (f"card:{fake_id('bbb')}", ref_other):
             assert changes.undo(tmp_path, nid, c["change_id"])["done"]
@@ -97,7 +97,7 @@ def test_delete_card_removes_chapters_and_marks(tmp_path):
 def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
     svc, nid = make(tmp_path)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文")
-    ids = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "章正文")["id"] for t in ("一", "二", "三")]
+    ids = [builders.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "章正文")["id"] for t in ("一", "二", "三")]
     refs_ = [refs.chapter_ref(i) for i in ids]
     for ref in refs_:
         changes.apply_write(tmp_path, nid, ref, "# 改\n\n过", "ai")
@@ -123,7 +123,7 @@ def test_delete_chapter_removes_it_and_its_traces_only(tmp_path):
 def test_delete_chapter_is_refused_while_the_card_is_being_written(tmp_path):
     svc, nid = make(tmp_path)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文")
-    chapter_id = chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), "一", "正文")["id"]
+    chapter_id = builders.add_card_chapter(tmp_path, nid, fake_id("aaa"), "一", "正文")["id"]
     handle = builders.busy_card(svc, nid, fake_id("aaa"))
     with pytest.raises(InvalidInput):
         svc.delete_chapter(nid, fake_id("aaa"), chapter_id)
@@ -163,8 +163,8 @@ def test_delete_card_forgets_its_seen_chapters(tmp_path):
     svc, nid = make(tmp_path)
     shelf.add_card(tmp_path, nid, fake_id("aaa"), "# 甲\n正文")
     shelf.add_card(tmp_path, nid, fake_id("bbb"), "# 乙\n正文")
-    mine = [chapterstore.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "正文")["id"] for t in "一二"]
-    theirs = chapterstore.add_card_chapter(tmp_path, nid, fake_id("bbb"), "三", "正文")["id"]
+    mine = [builders.add_card_chapter(tmp_path, nid, fake_id("aaa"), t, "正文")["id"] for t in "一二"]
+    theirs = builders.add_card_chapter(tmp_path, nid, fake_id("bbb"), "三", "正文")["id"]
     state.set_seen(tmp_path, nid, fake_id("aaa"), mine)
     state.set_seen(tmp_path, nid, fake_id("bbb"), [theirs])
     svc.delete_card(nid, fake_id("aaa"))

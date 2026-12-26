@@ -10,66 +10,17 @@ import string
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
-from novel_platform.storage.models import (
-    AuthorNote,
-    Card,
-    Chapter,
-    ChapterPlan,
-    Character,
-    ChatSession,
-    Entry,
-    EntryRule,
-    Form,
-    Issue,
-    Kind,
-    Line,
-    PersonItem,
-    Seed,
-    SettingChange,
-    Stage,
-    Step,
-    Volume,
-    VolumeDebt,
-)
 
 ID_LEN = 12  # 所有对象 id 的位数，全项目只在这里定义
 _CHARS = string.ascii_lowercase + string.digits
 ID_PATTERN = rf"[0-9a-z]{{{ID_LEN}}}"  # 给别的正则拼用
 _SHAPE = re.compile(ID_PATTERN)
-_MODELS = (
-    Volume,
-    Card,
-    Chapter,
-    ChapterPlan,
-    Line,
-    Seed,
-    ChatSession,
-    Kind,
-    Entry,
-    EntryRule,
-    Character,
-    PersonItem,
-    SettingChange,
-    Form,
-    AuthorNote,
-    Stage,
-    Step,
-    Issue,
-    VolumeDebt,
-)
-
-
-def is_free(s: Session, obj_id: str) -> bool:
-    """只查现存的行：删掉的对象的 id 可能再被用到，无所谓。先 flush，同一事务里刚加还没落库的对象也算占用。"""
-    s.flush()
-    return not any(s.get(model, obj_id) for model in _MODELS)
 
 
 def new_id(s: Session) -> str:
-    while True:
-        new = "".join(secrets.choice(_CHARS) for _ in range(ID_LEN))
-        if is_free(s, new):
-            return new
+    """三十六种字符、十二位，撞不上。先把加进来还没落库的写进去：拿到 id 就去找它们的地方不少。"""
+    s.flush()
+    return "".join(secrets.choice(_CHARS) for _ in range(ID_LEN))
 
 
 def make_ref(kind: str, obj_id: str) -> str:

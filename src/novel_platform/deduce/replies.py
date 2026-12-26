@@ -2,10 +2,10 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
+from pydantic import Field, StringConstraints, ValidationError, model_validator
 
 from novel_platform.errors import AgentOutputError
-from novel_platform.llm.parsing import extract_json
+from novel_platform.llm.parsing import Reply, extract_json
 from novel_platform.storage import kinds
 
 Said = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -14,19 +14,12 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 PERSON = "人物"
 KINDS = {
-    "规矩": kinds.LAW, "地方": kinds.PLACE, "东西": kinds.THING, "势力": kinds.FACTION, "威胁": kinds.THREAT,
+    "规则": kinds.LAW, "地点": kinds.PLACE, "物品": kinds.THING, "势力": kinds.FACTION, "威胁": kinds.THREAT,
 }  # fmt: skip
 
 
-class Reply(BaseModel):
-    @model_validator(mode="before")
-    @classmethod
-    def _null_is_blank(cls, data):
-        return {k: v for k, v in data.items() if v is not None} if isinstance(data, dict) else data
-
-
 class NewThing(Reply):
-    kind: Literal["人物", "规矩", "地方", "东西", "势力", "威胁"] = Field(alias="类")
+    kind: Literal["人物", "规则", "地点", "物品", "势力", "威胁"] = Field(alias="类")
     name: Name = Field(alias="名字")
     intro: Said = Field(alias="一句话")
     hinders: bool = Field(False, alias="拦路")

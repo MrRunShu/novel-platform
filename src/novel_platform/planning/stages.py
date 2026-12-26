@@ -16,15 +16,16 @@ from novel_platform import deduce
 from novel_platform.deduce import stages as naming
 from novel_platform.deduce.material import Material, numbered
 from novel_platform.deduce.next_action import Progress
-from novel_platform.errors import AgentOutputError, InvalidInput
+from novel_platform.errors import AgentOutputError, InvalidInput, LLMError
 from novel_platform.jobs import Job
 from novel_platform.llm.client import ask
+from novel_platform.llm.context import joined, section
 from novel_platform.llm.models import Task
-from novel_platform.llm.parsing import NonEmptyStr, extract_json, validate
-from novel_platform.planning.world_text import joined, section
+from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.storage import changes, ids, lines, novels, route, route_drafts
+from novel_platform.storage.mdsections import bare
 from novel_platform.storage.models import Stage
-from novel_platform.storage.route import AI, USER, Route, bare
+from novel_platform.storage.route import AI, USER, Route
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -65,17 +66,17 @@ def _describe_later(service: "Service", novel_id: str, card_id: str, change_id: 
     root, owner = service.root, names_owner(card_id)
     service.jobs.stop_and_wait(novel_id, owner)  # 作者连着拖了几次：前一次写的已经作废，只写最后的样子
     with novels.session(root, novel_id) as s:
-        if not route.read(s, card_id).undescribed():
+        if not route.look(s, card_id).undescribed():
             return None
     try:
         model = service.model_for(novel_id, Task.PLOT, "写阶段介绍")
-    except InvalidInput:  # 分界已经调好了，名称欠着，下次推演、调分界时再写
+    except (InvalidInput, LLMError):  # 分界已经调好了，名称欠着，下次推演、调分界时再写
         _log.warning("没有能用的模型，阶段的名称和介绍先不重写", exc_info=True)
         return None
 
     def work(job: Job) -> None:
         with novels.session(root, novel_id) as s:
-            found = route.read(s, card_id)
+            found = route.look(s, card_id)
         told = naming.describe(model, found)
         if changes.undone_among(root, novel_id, [change_id]).get(change_id) is not False:
             return  # 等模型的时候他撤了，分界已经回去了
@@ -117,7 +118,7 @@ def _of(service: "Service", novel_id: str, stage_id: str, summary: str):
 
 def _look_for(s: Session, stage_id: str) -> None:
     """「中间的事」说的是不是前一个阶段最后两步、或这个阶段里的哪一步。只比字：换了说法的会多问一句，不为它调模型。"""
-    found = route.read(s, route.stage_card(s, stage_id))
+    found = route.look(s, route.stage_card(s, stage_id))
     stage = next(x for x in found.stages if x["id"] == stage_id)
     said, mine = bare(stage["lead_in"]), found.steps_in(stage_id)
     if not said or not mine:
@@ -272,7 +273,7 @@ def _material(m: Material, premise: str, stage_id: str, old: dict, wish: str) ->
 def _parse(reply: str, line_ids: dict[str, str]) -> list[dict]:
     """route_drafts.put 要的样子。"""
     out = []
-    for stage in validate(_Expanded, extract_json(reply), "展开梗概").stages:
+    for stage in read_reply(_Expanded, reply, "展开梗概").stages:
         cells = stage.model_dump(include={"name", "intro", "lead_in", "est_chapters"})
         steps = []
         for x in stage.steps:

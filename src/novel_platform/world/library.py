@@ -14,8 +14,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
+from novel_platform.config import PROMPTS_DIR
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.storage import kinds, novels, setting_view, timeline
 from novel_platform.storage.abilities import Abilities, get_abilities
 from novel_platform.storage.book_style import Style

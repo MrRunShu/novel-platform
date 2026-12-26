@@ -2,8 +2,9 @@
 每个方法都是"调用 storage / planning / 模型"。
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
 
 from langchain_core.language_models import BaseChatModel
 
@@ -33,18 +34,9 @@ ACCEPTING = {"idea", "core"}
 
 
 class Service:
-    def __init__(
-        self,
-        root: Path,
-        models: Models,
-        plan_guide: Optional[dict] = None,
-    ) -> None:
+    def __init__(self, root: Path, models: Models) -> None:
         self.root = Path(root)
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
-        # 规划指导文件按目标取：chapter 是写章的说明和目标字数。
-        # 缺省为 None 是为了不改动直接构造 Service 的代码和测试；用到时才报错
-        targets = {t["id"]: t for t in plan_guide["targets"]} if plan_guide else {}
-        self.chapter_task = targets.get("chapter")
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
         self.opening = opening.Opening(self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "开书"))
         self.blending = blend.Blending(
@@ -70,9 +62,6 @@ class Service:
 
     # ---- 小说和故事卡的增删 ----
 
-    def create_novel(self, title: str = "") -> str:
-        return novels.create(self.root, title)
-
     def delete_novel(self, novel_id: str) -> None:
         """删除整本小说。书目录改名失败（Windows 上文件被占用等）原样抛出，书不动。排查记录搬到归档目录留着。"""
         novels.get_meta(self.root, novel_id)  # id 不合法或不存在先报错
@@ -84,25 +73,22 @@ class Service:
 
     def delete_card(self, novel_id: str, card_id: str) -> None:
         """删故事卡（连它下面的章）。聊天不跟卡走（全书一个对话列表），不清。"""
-        owners = (card_id, stages.names_owner(card_id))
-        for owner_id in owners:
-            self.jobs.stop_and_wait(novel_id, owner_id)  # 同上：先停写章再删文件
-        shelf.delete_card(self.root, novel_id, card_id)
-        for owner_id in owners:
-            self.jobs.forget(novel_id, owner_id)
-
-    def demote_volume(self, novel_id: str, volume_id: str, *, confirm: bool = False) -> str:
-        """撤销升格：卷里恰好一张看得见的卡时，卡回到书下，卷删掉，返回那张卡的 id。
-        有作者写的卷纲就拒绝并说明会丢什么，confirm 为真才照做（见 shelf.demote）。"""
-        return shelf.demote(self.root, novel_id, volume_id, confirm=confirm)
+        with self._stopped(novel_id, [], [card_id]):
+            shelf.delete_card(self.root, novel_id, card_id)
 
     def delete_volume(self, novel_id: str, volume_id: str) -> None:
-        """删一卷，连它的卷纲、故事卡、章和正文；人物、线、设定留着。先停掉这一卷里正在写的章，再删文件。"""
-        cards = cardstore.read_cards(self.root, novel_id, volume_id)
-        owners = [volume_id, *(x["id"] for x in cards)]
+        """删一卷，连它的卷纲、故事卡、章和正文；人物、线、设定留着。"""
+        cards = [x["id"] for x in cardstore.read_cards(self.root, novel_id, volume_id)]
+        with self._stopped(novel_id, [volume_id], cards):
+            shelf.delete_volume(self.root, novel_id, volume_id)
+
+    @contextmanager
+    def _stopped(self, novel_id: str, owners: list[str], card_ids: list[str]) -> Iterator[None]:
+        """在里面删这几张卡（和 owners 说的别的东西）：先停掉它们的活再删，不然活的存盘会把刚删掉的又建出来；删完清掉活的记录。"""
+        owners = [*owners, *(owner for x in card_ids for owner in (x, stages.names_owner(x)))]
         for owner_id in owners:
             self.jobs.stop_and_wait(novel_id, owner_id)
-        shelf.delete_volume(self.root, novel_id, volume_id)
+        yield
         for owner_id in owners:
             self.jobs.forget(novel_id, owner_id)
 
@@ -113,22 +99,17 @@ class Service:
             raise errors.InvalidInput("这个对话正在回复")
         chat_sessions.delete(self.root, novel_id, session_id)
 
-    def mark_accepted(self, novel_id: str, card_id: str) -> dict:
-        """只做"认可"这一步（清掉"待采纳"），不查卡有没有被拒绝；作者点"采纳"走 accept。
-        认可只由作者自己的动作触发：采纳、开始写、亲手改卡纲或章；AI 改的路径（聊天 edit_content、分章）不调它。"""
-        return cardstore.accept_card(self.root, novel_id, card_id)
-
     def accept_if_edited(self, novel_id: str, card_id: str, fields: dict) -> None:
         """控制台这次请求改了哪些格子：碰到作者亲手写的内容（ACCEPTING）才认可；挂人不算采纳。"""
         if ACCEPTING & set(fields):
-            self.mark_accepted(novel_id, card_id)
+            cardstore.accept_card(self.root, novel_id, card_id)
 
     def accept(self, novel_id: str, card_id: str) -> dict:
         """作者点"采纳"：认可这张卡，返回最新的卡。"""
         card = cardstore.read_card(self.root, novel_id, card_id)
         if card["pending"] == cardstore.PENDING_REJECTED:
             raise errors.InvalidInput("这张卡已经被拒绝了，先撤销拒绝。")
-        return self.mark_accepted(novel_id, card_id)
+        return cardstore.accept_card(self.root, novel_id, card_id)
 
     def ensure_card_free(self, novel_id: str, card_id: str) -> None:
         """改这张卡的步、章、终点之前调：卡上正有大活（写章、分章）时拒绝，并说清在干什么。

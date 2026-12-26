@@ -126,13 +126,6 @@ def forgotten(message: BaseMessage) -> BaseMessage:
     return message.model_copy(update={"content": f"（查过技巧「{'、'.join(names)}」，原文已省略，需要时再查）"})
 
 
-def asked(message: BaseMessage) -> dict | None:
-    """这条是一张问题卡的下场 {title, answer}（answer 空是没回答）；不是就是 None。"""
-    if not isinstance(message, ToolMessage) or message.name != ASK_TOOL:
-        return None
-    return next((e["data"] for e in message.artifact or [] if e["event"] == "asked"), None)
-
-
 # ---- 页面历史 ----
 
 

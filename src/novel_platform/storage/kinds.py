@@ -30,7 +30,7 @@ PLACE, THING, DAILY, SECRET, HISTORY = map(_fixed_id, ("place", "thing", "daily"
 _FACTION_STYLE = "fac"  # 势力那一类的版面是专门画的，作者自己建的种类不能选
 BUILTIN = {
     PREMISE: _Builtin("世界前提", "slab", "前", "时代、和现实差在哪、世界怎么变成这样的。所有条目的根。"),
-    THREAT: _Builtin("威胁", "file", "胁", "主角这一方要对付的东西，和它们的规矩：怎么杀人、人怎么躲。"),
+    THREAT: _Builtin("威胁", "file", "胁", "主角这一方要对付的东西，和它们的规则：怎么杀人、人怎么躲。"),
     LAW: _Builtin("力量与规则", "law", "力", "世界的铁律，和读者默认的规则。一条一条，写章时 AI 不能写破。"),
     FACTION: _Builtin("势力与种族", _FACTION_STYLE, "势", "国家、组织、教派、种族都是这里的一条；人物挂在它们下面。"),
     PLACE: _Builtin("地点", "place", "地", "典型的地点，路怎么走、有多远。"),

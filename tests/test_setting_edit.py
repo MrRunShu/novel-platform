@@ -9,7 +9,6 @@ from novel_platform.storage import (
     chapterstore,
     characters,
     entries,
-    ids,
     kinds,
     novels,
     setting_changes,
@@ -20,7 +19,6 @@ from novel_platform.storage import (
     turns,
 )
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import SettingChange
 from novel_platform.storage.setting_changes import OPENING, UNSET
 from novel_platform.storage.setting_view import AUTHOR, WRITE
 from novel_platform.storage.timeline import LATEST
@@ -98,7 +96,7 @@ def test_bad_cells_are_refused_and_nothing_is_stored(do, cells):
 
 def test_rules_are_added_changed_and_confirmed_one_by_one(tmp_path, nid, do):
     town = builders.entry(tmp_path, nid, kinds.PLACE, rules=["一"])
-    first, second = (do(entries.add_rule, town[6:], t, pending=True) for t in ("二", "三"))
+    first, second = (do(builders.rule, town[6:], t, pending=True) for t in ("二", "三"))
     do(setting_edit.accept, first)
     do(setting_edit.reject, second)
     assert [(r["text"], "pending" in r) for r in _one(do, town)["rules"]] == [("一", False), ("二", False)]
@@ -379,17 +377,6 @@ def test_things_the_author_built_on_are_kept_and_named_when_rewinding(tmp_path, 
     assert _one(do, north) is not None and _one(do, hero)["items"][0]["note"] == "作者写的"
 
 
-def test_ids_of_the_new_objects_are_taken(tmp_path, nid, do):
-    hero = builders.character(tmp_path, nid)[7:]
-    town = builders.entry(tmp_path, nid, kinds.PLACE, rules=["一"])
-    item = do(characters.add_item, hero, "状态", "断手", OPENING)
-    rule = _one(do, town)["rules"][0]["id"]
-    change = do(lambda s: s.query(SettingChange).one().id)
-    for used in (hero, town[6:], item, rule, change, kinds.PLACE):
-        assert do(ids.is_free, used) is False
-    assert fields.parse(town) == ("entry", town[6:])
-
-
 def test_a_change_stays_with_the_chapter_text_the_author_edited(tmp_path, nid, do):
     """AI 写完一章顺带提的变化：作者改过正文，退回时正文留着，这次变化也留着。"""
     hero = builders.character(tmp_path, nid)
@@ -420,7 +407,7 @@ def test_the_authors_edit_of_a_pending_change_and_a_formal_change_on_a_pending_i
 def test_accepting_one_rule_does_not_accept_what_ai_did_to_the_rest_of_the_entry(tmp_path, nid, do):
     town = _town(tmp_path, nid)
     do(setting_edit.propose, town, {"name": "新名"})
-    do(setting_edit.accept, do(entries.add_rule, town[6:], "补的", pending=True))
+    do(setting_edit.accept, do(builders.rule, town[6:], "补的", pending=True))
     assert _one(do, town, WRITE, timeline.OPENING)["name"] == "旧名"
 
 

@@ -126,8 +126,8 @@ def write_ref(root: Path, novel_id: str, ref: str, text: str, *, by_author: bool
     if r.kind == "card":
         cardstore.write_card(root, novel_id, r.parts[0], text, by_author=by_author)
     else:
-        if chapterstore.read_chapter(root, novel_id, r.parts[0])["status"] == chapterstore.PLANNED:
+        chapter = chapterstore.read_chapter(root, novel_id, r.parts[0])
+        if chapter["status"] == chapterstore.PLANNED:
             raise InvalidInput(NOT_WRITTEN)
-        card_id, _ = chapterstore.find_chapter(root, novel_id, r.parts[0])
         title, body = mdsections.parse_chapter_text(text)
-        chapterstore.finish_chapter(root, novel_id, card_id, r.parts[0], title, body)
+        chapterstore.finish_chapter(root, novel_id, chapter["card_id"], chapter["id"], title, body)

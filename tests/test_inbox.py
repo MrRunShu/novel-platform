@@ -27,6 +27,7 @@ from novel_platform.storage import (
     lines,
     novels,
     pending,
+    reworks,
     route,
     setting_view,
     tiers,
@@ -44,7 +45,7 @@ class Book:
         app, _ = fake_app.build(root)
         self.svc = app.state.service
         self.client = TestClient(app)
-        self.nid = self.svc.create_novel("")
+        self.nid = builders.book(self.svc.root, "")
         self.sid = chat_session(self.svc, self.nid, "world")
         self.url = f"/api/novels/{self.nid}"
 
@@ -209,7 +210,7 @@ def filled(book) -> str:
         entries.create(s, kinds.PLACE, "渡口", intro="没人敢去", pending=True)
         data = {"name": "营地", "layers": [{"name": "级"}], "items": [{"name": "一级"}]}
         abilities.propose(s, "搭了一套等级", [{"op": "add", "parent": "root", "kind": "system", "data": data}])
-    lines.create_line(book.root, book.nid, "爹的下落", "找到爹", state=lines.PENDING, used_in=f"card:{card}")
+    builders.create_line(book.root, book.nid, "爹的下落", "找到爹", state=lines.PENDING, used_in=f"card:{card}")
     return card
 
 
@@ -400,6 +401,35 @@ def test_what_no_longer_fits_the_text_goes_away_by_itself(book):
     assert [x for x in book.inbox(card) if x["id"].startswith("others:")] == []
 
 
+def test_a_rewrite_he_has_not_answered_survives_the_next_job_on_the_same_card(book):
+    card = book.card()
+    chapter = builders.chapter(book.root, book.nid, card, body=BODY)
+    url = f"{book.url}/cards/{card}"
+
+    def rework(index, before):
+        note = {"chapter_id": chapter, "index": index, "before": before, "text": "写慢一点"}
+        assert book.client.post(f"{url}/rework", json={"notes": [note]}).status_code == 200
+        book.wait()
+
+    rework(1, "灯灭了。")
+    first = book.only("rework")
+    builders.steps(book.root, book.nid, card, "桥断了")
+    assert book.client.post(f"{url}/chapter-plan", json={"auto": True}).status_code == 200  # 不拦他干别的
+    book.wait()
+    rework(3, "他没有动。")
+    both = [x for x in book.inbox(card) if x["id"].startswith("rework:")]
+    assert both[0] == first and [x["diff"][0]["before"] for x in both] == ["灯灭了。", "他没有动。"]
+
+    book.act(both[1], "no")
+    book.act(first, "yes")
+    assert "（改过）灯灭了。" in _body(book, card) and "\n\n他没有动。" in _body(book, card)
+    with book.session() as s:
+        assert [x["id"] for x in reworks.waiting(s)] == [first["id"].partition(":")[2]]  # 只剩别处对不上的
+    book.act(book.only("others"), "no")
+    with book.session() as s:
+        assert reworks.waiting(s) == []
+
+
 def test_the_window_that_answers_second_is_told_it_is_done_whatever_went_wrong(book, monkeypatch):
     builders.entry(book.root, book.nid, kinds.PLACE, "灰河镇", pending=True)
     item = book.only("pending")
@@ -422,6 +452,23 @@ def test_a_rewrite_of_a_deleted_chapter_is_no_longer_offered(book):
     book.act(book.only("issue"), "fix")
     book.svc.delete_chapter(book.nid, card, chapter)
     assert book.inbox(card) == []
+    with book.session() as s:
+        assert reworks.waiting(s) == []
+
+
+def test_deleting_a_volume_takes_the_failed_jobs_of_its_cards_along(book):
+    volume = builders.volume(book.root, book.nid)
+    card = builders.card(book.root, book.nid, volume)
+
+    def broken(job):
+        raise InvalidInput("写不出来")
+
+    for owner in (volume, card, stages.names_owner(card)):
+        book.svc.jobs.start(book.nid, owner, stages.DESCRIBE, "写阶段介绍", broken)
+    book.wait()
+    assert len([x for x in book.inbox() if x["id"].startswith("job:")]) == 3
+    book.svc.delete_volume(book.nid, volume)
+    assert [x for x in book.inbox() if x["id"].startswith("job:")] == []
 
 
 def _body(book, card: str) -> str:

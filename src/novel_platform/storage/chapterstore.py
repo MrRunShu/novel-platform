@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, checks, ids, marks, mdsections, novels, proposals
+from novel_platform.storage import cardstore, checks, ids, marks, mdsections, novels, proposals, reworks
 from novel_platform.storage.checks import TEXT_MAX, check_text
 from novel_platform.storage.files import today
 from novel_platform.storage.filewrites import BookFiles, FileWrites
@@ -85,13 +85,8 @@ def drop_chapter_files(files: FileWrites, chapter_ids: list[str]) -> None:
         files.drop(_file_name(chapter_id))
 
 
-def new_chapter_id(root: Path, novel_id: str) -> str:
-    with novels.session(root, novel_id) as s:
-        return ids.new_id(s)
-
-
-def _locate(root: Path, novel_id: str, chapter_id: str) -> tuple[str, list[dict], int]:
-    """(卡, 这张卡正文还在的章, 这一章在其中的下标)。"""
+def read_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
+    """按 id 读一章：read_card_chapters 的一项再加 card_id。"""
     check_chapter_id(chapter_id)
     with novels.session(root, novel_id) as s:
         row = s.get(Chapter, chapter_id)
@@ -99,17 +94,11 @@ def _locate(root: Path, novel_id: str, chapter_id: str) -> tuple[str, list[dict]
             raise NotFound("找不到这一章")
         card_id = row.card_id
         rows = _chapter_rows(s, card_id)
-    present = _present(novels.files(root, novel_id), rows)
-    for i, r in enumerate(present):
+    files = novels.files(root, novel_id)
+    for position, r in enumerate(_present(files, rows), 1):
         if r["id"] == chapter_id:
-            return card_id, present, i
+            return {**_chapter_dict(files, r, position), "card_id": card_id}
     raise NotFound("找不到这一章")
-
-
-def find_chapter(root: Path, novel_id: str, chapter_id: str) -> tuple[str, int]:
-    """(卡, 卡里第几章)。引用里的章只带 id，卡由库查出来。"""
-    card_id, _, i = _locate(root, novel_id, chapter_id)
-    return card_id, i + 1
 
 
 def _chapter_dict(files: BookFiles, row: dict, position: int) -> dict:
@@ -118,12 +107,6 @@ def _chapter_dict(files: BookFiles, row: dict, position: int) -> dict:
     if row["status"] != PLANNED:
         _, body = mdsections.parse_chapter_text(files.read(_file_name(row["id"])) or "")
     return {**row, "position": position, "body": body, "partial": row["status"] == PARTIAL}
-
-
-def read_chapter(root: Path, novel_id: str, chapter_id: str) -> dict:
-    """按 id 读一章：read_card_chapters 的一项再加 card_id。"""
-    card_id, present, i = _locate(root, novel_id, chapter_id)
-    return {**_chapter_dict(novels.files(root, novel_id), present[i], i + 1), "card_id": card_id}
 
 
 def read_card_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str) -> dict:
@@ -170,23 +153,6 @@ def _add_row(s: Session, card_id: str, chapter_id: str, **cells) -> Chapter:
     return row
 
 
-def add_card_chapter(
-    root: Path,
-    novel_id: str,
-    card_id: str,
-    title: str,
-    body: str,
-    *,
-    source: str = checks.AUTHOR_SOURCE,
-) -> dict:
-    """给这张卡新增一章（写完的），内容是 "# 标题"、空行、正文，原样写入。"""
-    checks.check_source(source)
-    title = mdsections.one_line(title)
-    chapter_id = new_chapter_id(root, novel_id)
-    position = _put_chapter(root, novel_id, card_id, chapter_id, title, body, DONE, source)
-    return {"id": chapter_id, "position": position, "title": title, "body": body}
-
-
 def write_chapter_partial(
     root: Path,
     novel_id: str,
@@ -194,14 +160,10 @@ def write_chapter_partial(
     title: str,
     body: str,
     *,
-    chapter_id: str | None = None,
-) -> str:
-    """把写到一半的章存成 partial，返回章 id。chapter_id 为 None 就新开一章（加在这张卡末尾），
-    否则覆盖那一章（流式写作时反复存同一章；id 是新的就登记成新章）。"""
-    if chapter_id is None:
-        chapter_id = new_chapter_id(root, novel_id)
+    chapter_id: str,
+) -> None:
+    """把写到一半的章存成 partial（流式写作时反复存同一章）；id 是新的就登记成新章，加在这张卡末尾。"""
     _put_chapter(root, novel_id, card_id, chapter_id, title, body, PARTIAL, "ai")
-    return chapter_id
 
 
 def finish_chapter(root: Path, novel_id: str, card_id: str, chapter_id: str, title: str, body: str) -> None:
@@ -230,6 +192,7 @@ def drop_chapters(s: Session, files: FileWrites, card_id: str, chapter_ids: list
     timeline.let_go(s, chapter_ids)
     proposals.drop_proposals(s, chapter_ids)  # 先清：章一删外键就把记录的归属置空，按章就找不到了
     proposals.drop_for_chapters(s, chapter_ids)
+    reworks.drop_for_chapters(s, chapter_ids)
     marks.drop(s, [ids.make_ref("chapter", x) for x in chapter_ids])
     for chapter_id in chapter_ids:
         s.delete(chapter_row(s, card_id, chapter_id))

@@ -1,7 +1,7 @@
 """测试用补充输入（NOVEL_TEST_INPUTS）：关闭时不改任何东西；开启时补充文字拼进用户消息、干跑不调模型。"""
 
 import pytest
-from conftest import PLAN_GUIDE, FakeChat
+from conftest import FakeChat
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -17,14 +17,15 @@ PASTED = "前面各卷概要：第一卷主角入山。"
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    test_input.reset()
     yield
-    test_input.reset()
+    test_input.set_dry_run(False)
+    for role in test_input.all_texts():
+        test_input.remove(role)
 
 
 def client_and_url(tmp_path, fake):
     """带一个当场调模型的接口的应用。环境变量要在调用本函数之前设好：create_app 按它决定挂不挂路由。"""
-    app = create_app(Service(tmp_path, FakeModels(lambda: fake), plan_guide=PLAN_GUIDE))
+    app = create_app(Service(tmp_path, FakeModels(lambda: fake)))
     app.router.add_api_route("/probe", lambda: ask(fake, ROLE, "写卷纲", str), methods=["POST"])
     app.router.routes.insert(0, app.router.routes.pop())  # 静态文件挂在最后、什么路径都收，要排在它前面
     return TestClient(app), "/probe"

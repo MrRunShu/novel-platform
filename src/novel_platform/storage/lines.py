@@ -191,11 +191,6 @@ def new_line(
     return row
 
 
-def create_line(root: Path, novel_id: str, name: str, role: str = "", **more) -> dict:
-    with novels.session(root, novel_id) as s:
-        return line_dict(new_line(s, novel_id, name, role, **more))
-
-
 def edit(
     s: Session, line_id: str, *, name: str | None = None, role: str | None = None, color: str | None = None
 ) -> None:

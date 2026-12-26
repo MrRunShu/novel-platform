@@ -38,9 +38,7 @@ from novel_platform.api.stream import router_chat
 from novel_platform.config import Settings, load_settings
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
-from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.models import Models
-from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.llm.test_input import DryRun
 from novel_platform.service import Service
 from novel_platform.storage.app_settings import KeyringStore, SettingsStore
@@ -136,8 +134,7 @@ def _make_service(s: Settings) -> Service:
     except errors.InvalidInput:  # 设置文件坏了，或钥匙串用不了：检索不可用，写作照常
         _log.warning("读不了设置或密钥，技巧检索没装上", exc_info=True)
     threading.Thread(target=_warm_up, args=(models,), daemon=True).start()
-    plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return Service(s.data_dir, models, plan_guide)
+    return Service(s.data_dir, models)
 
 
 def create_app(service: Optional[Service] = None) -> FastAPI:

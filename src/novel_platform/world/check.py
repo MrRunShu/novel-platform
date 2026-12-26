@@ -11,13 +11,14 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.context import bulleted
+from novel_platform.llm.parsing import Reply, read_reply
 from novel_platform.storage import changes, checks, lines, novels
 from novel_platform.storage.models import ChangeRecord
 from novel_platform.storage.setting_fields import Name
 from novel_platform.world import sheet
 from novel_platform.world.build import BLOCK
-from novel_platform.world.sheet import Op, Reply, Sheet
+from novel_platform.world.sheet import Op, Sheet
 
 KEEP, KEPT = "keep", "保留，我是故意的"  # 两条都不动，也是一种定法
 
@@ -59,17 +60,17 @@ def find(
     sheet.apply；只有一种的不用问作者。line 是这处打架能长成的故事线。"""
 
     def parse(reply: str) -> list[dict]:
-        return [_resolved(x, now) for x in validate(_Clashes, extract_json(reply), "查打架的回复").clashes]
+        return [_resolved(x, now) for x in read_reply(_Clashes, reply, "查打架的回复").clashes]
 
     parts = [
         background,
         f"## 全部设定\n{now.text()}",
         f"## 类别\n{'、'.join(now.kinds)}",
-        "## 刚改过的\n" + _listed([_changed(x, now) for x in changed]),
-        "## 程序看到的\n" + _listed([*_clues(now, changed), *hints]),
+        "## 刚改过的\n" + bulleted([_changed(x, now) for x in changed], "没有"),
+        "## 程序看到的\n" + bulleted([*_clues(now, changed), *hints], "没有"),
     ]
     if said:
-        parts.append("## 作者定了要这样改，照着改\n" + _listed(said))
+        parts.append("## 作者定了要这样改，照着改\n" + bulleted(said))
     return ask(model, "world_check", "\n\n".join(parts), parse, format_retries=1, block=BLOCK)
 
 
@@ -157,7 +158,3 @@ def settle(root: Path, novel_id: str, clash_id: str, answer: str) -> str:
             book, now = novels.get_book(s, novel_id), {"answer": answer, "change_id": change_id}
             book.world_clashes = [{**x, **now} if x["id"] == clash_id else x for x in book.world_clashes]
     return change_id
-
-
-def _listed(rows: list[str]) -> str:
-    return "\n".join(f"- {row}" for row in rows) or "没有"

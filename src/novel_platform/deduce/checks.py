@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from itertools import groupby
 
+from novel_platform.storage import deduction
 from novel_platform.storage.route import AI, Route
 from novel_platform.storage.setting_fields import PERSON
 
@@ -147,8 +148,8 @@ def lucky(route: Route) -> list[Found]:
 
 
 def not_ready(aims: dict) -> list[str]:
-    """十、开推前还差哪几样。"""
-    return [title for key, title in (("opening", "起点"), ("endpoint", "终点"), ("pace", "节奏")) if not aims[key]]
+    """十、开推前还差哪几样。aims 见 deduction.aims。"""
+    return [title for key, title in deduction.AIMS.items() if not aims[key]]
 
 
 def refuses(route: Route, step_id: str, *, settled: bool = False) -> list[str]:

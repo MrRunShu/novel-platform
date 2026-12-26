@@ -7,9 +7,10 @@ from pydantic import Field
 from novel_platform.deduce import replies
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
+from novel_platform.llm.context import joined, section
 from novel_platform.llm.models import Task
 from novel_platform.planning import volume_plan, volume_text
-from novel_platform.planning.world_text import joined, open_lines, section, tips, world
+from novel_platform.planning.world_text import open_lines, tips, world
 from novel_platform.storage import lines, novels, timeline
 from novel_platform.storage.timeline import OPENING, Timeline
 

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, UPDATE, FakeChat, chat_tools, outline_reply, split_reply
+from conftest import UPDATE, FakeChat, chat_tools, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -33,8 +33,8 @@ class Book:
     def __init__(self, root, *steps, replies=()):
         self.model = FakeChat(responses=list(replies))
         self.root = root
-        self.svc = Service(root, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE)
-        self.nid = self.svc.create_novel("书")
+        self.svc = Service(root, FakeModels(lambda: self.model))
+        self.nid = builders.book(self.svc.root, "书")
         self.card = builders.card(root, self.nid)
         self.steps = builders.steps(root, self.nid, self.card, *steps) if steps else []
         self.client = TestClient(create_app(self.svc))
@@ -215,7 +215,7 @@ def test_the_outliner_is_told_what_later_steps_lean_on_and_the_rules_of_the_worl
         "- 「枯井」：第 4 步要用，前面的步都没提到",
     ]
     assert "## 这个世界\n- 不能复活：死了就是死了。" in asked
-    got = Material(b.root, b.nid, b.card, b.rows()[0]["id"], b.svc.chapter_task).snapshot()
+    got = Material(b.root, b.nid, b.card, b.rows()[0]["id"]).snapshot()
     whole = "".join(x["text"] for x in got["sections"] if x["key"] != "roster")
     assert "不能复活" not in whole  # 名单上有它一句话，不给全文
 
@@ -384,7 +384,7 @@ def test_a_stopped_split_leaves_the_old_chapters_and_a_restart_can_go_on(tmp_pat
     b.model = Stopping(responses=[split_reply([(1, 2)]), outline_reply("不会用到。")])
     assert b.split()["state"] == "stopped" and b.rows() == before
     b.model = FakeChat(responses=[outline_reply("接着写。")])
-    b.svc = Service(b.root, FakeModels(lambda: b.model), plan_guide=PLAN_GUIDE)  # 软件重开
+    b.svc = Service(b.root, FakeModels(lambda: b.model))  # 软件重开
     b.split()
     assert len(b.model.calls) == 1 and b.plan()["chapters"][0]["story"] == "接着写。" and b.rows() == before
 
@@ -470,7 +470,7 @@ def test_a_name_the_author_writes_into_the_outline_brings_its_setting_to_the_wri
     first = b.rows()[0]["id"]
 
     def text():
-        got = Material(b.root, b.nid, b.card, first, b.svc.chapter_task)
+        got = Material(b.root, b.nid, b.card, first)
         return "\n".join(x["text"] for x in got.sections("settings"))
 
     assert "没有路灯的小镇" not in text()
@@ -600,7 +600,7 @@ def test_a_new_place_stays_hidden_until_the_chapter_that_names_it(tmp_path):
     first, second = (x["id"] for x in b.rows())
 
     def seen(chapter):
-        got = Material(b.root, b.nid, b.card, chapter, b.svc.chapter_task).snapshot()
+        got = Material(b.root, b.nid, b.card, chapter).snapshot()
         return "地下的河" in "".join(x["text"] for x in got["sections"]), [x["name"] for x in got["withheld"]]
 
     assert seen(first) == (False, ["暗河"]) and seen(second) == (True, [])
@@ -634,7 +634,7 @@ def test_the_writer_sees_things_as_they_were_before_this_chapter(tmp_path):
     chapterstore.write_chapter_partial(b.root, b.nid, b.card, "", "正文", chapter_id=first)
     chapterstore.finish_chapter(b.root, b.nid, b.card, first, "", "正文")
     builders.change(b.root, b.nid, hero.removeprefix("person:"), "资源", "断刀", first, value="拿在手里")
-    got = Material(b.root, b.nid, b.card, first, b.svc.chapter_task).snapshot()
+    got = Material(b.root, b.nid, b.card, first).snapshot()
     assert "断刀" not in "".join(x["text"] for x in got["sections"])
 
 

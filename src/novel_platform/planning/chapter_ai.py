@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import NonEmptyStr, extract_json, validate
+from novel_platform.llm.context import joined, section
+from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.planning.step_text import change_text, step_text
 from novel_platform.storage import chapter_plans, chapterstore, checks, kinds, setting_text, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
@@ -20,10 +21,6 @@ _BLOCK = "分章"
 _RETRIES = 2
 _TITLE_MAX = 20
 _LIST_ITEM = re.compile(r"^\s*(?:[-*•#]|\d+[.、）)])", re.MULTILINE)
-
-
-def _sections(*pairs: tuple[str, str]) -> str:
-    return "\n\n".join(f"## {title}\n{text}" for title, text in pairs if text)
 
 
 # ---- 步怎么归成章 ----
@@ -47,10 +44,10 @@ class _Split(BaseModel):
 def split(model: BaseChatModel, found: Route, items: list[dict], opinion: str) -> list[dict]:
     """每一段的步归成章，返回补上 chapters 的 items；每章只有 step_ids 和 about（写什么，给下一次调用看）。"""
     wanted = _wanted(found, items)
-    text = _sections(
-        ("要分的步", "\n\n".join(_piece_text(found, item, n, wanted) for n, item in enumerate(items, 1))),
-        ("已经定下来的章", "\n".join(_fixed_line(found, x) for x in found.chapters if chapter_plans.locked(x))),
-        ("作者的意见", opinion),
+    text = joined(
+        section("要分的步", "\n\n".join(_piece_text(found, item, n, wanted) for n, item in enumerate(items, 1))),
+        section("已经定下来的章", "\n".join(_fixed_line(found, x) for x in found.chapters if chapter_plans.locked(x))),
+        section("作者的意见", opinion),
     )
     return ask(
         model, "chapter_split", text, lambda reply: _checked_split(reply, found, items, wanted), _RETRIES, block=_BLOCK
@@ -98,7 +95,7 @@ def _fixed_line(found: Route, chapter: dict) -> str:
 
 
 def _checked_split(reply: str, found: Route, items: list[dict], wanted: dict) -> list[dict]:
-    pieces = validate(_Split, extract_json(reply), "分章").pieces
+    pieces = read_reply(_Split, reply, "分章").pieces
     if [x.number for x in pieces] != list(range(1, len(items) + 1)):
         raise AgentOutputError(f"要分的是第 1 到 {len(items)} 段，每段恰好写一项，按先后")
     problems, out = [], []
@@ -162,7 +159,7 @@ def write_outlines(
 
     def parse(reply: str) -> list[dict]:
         nonlocal asked
-        said = validate(_Outlines, extract_json(reply), "章纲").chapters
+        said = read_reply(_Outlines, reply, "章纲").chapters
         if [x.number for x in said] != list(range(1, len(chapters) + 1)):
             raise AgentOutputError(f"要写的是第 1 到 {len(chapters)} 章，每章恰好写一项，按先后")
         if listed := [x.title for x in said if _LIST_ITEM.search(x.story)]:
@@ -191,16 +188,19 @@ def outline_material(
     if before and before["end_state"]:
         before_text += f"\n停在：{before['end_state']}"
     asked = [f"### 第 {n} 章：{x['about']}\n写第 {_range(found, x)} 步" for n, x in enumerate(chapters, 1)]
-    return _sections(
-        ("这几章各写什么", "\n".join(asked)),
-        ("这几步里发生的事", "\n".join(_step_whole(found, x, after) for x in step_ids)),
-        ("这几步在讲", "\n".join(filter(None, [stage["intro"], stage["lead_in"] and f"起头的事：{stage['lead_in']}"]))),
-        ("前一章", before_text),
-        ("后面接着的事", step_text(found.steps[last]) if last < len(found.steps) else ""),
-        ("后面的步要靠着的东西", "\n".join(_later_line(*x) for x in found.needed_later(step_ids))),
-        ("用到的人物和设定", settings.text(used)),
-        ("这个世界", "\n".join(f"- {x['name']}：{setting_text.brief(x)}" for x in world)),
-        ("作者的意见", opinion),
+    return joined(
+        section("这几章各写什么", "\n".join(asked)),
+        section("这几步里发生的事", "\n".join(_step_whole(found, x, after) for x in step_ids)),
+        section(
+            "这几步在讲",
+            "\n".join(filter(None, [stage["intro"], stage["lead_in"] and f"起头的事：{stage['lead_in']}"])),
+        ),
+        section("前一章", before_text),
+        section("后面接着的事", step_text(found.steps[last]) if last < len(found.steps) else ""),
+        section("后面的步要靠着的东西", "\n".join(_later_line(*x) for x in found.needed_later(step_ids))),
+        section("用到的人物和设定", settings.text(used)),
+        section("这个世界", "\n".join(f"- {x['name']}：{setting_text.brief(x)}" for x in world)),
+        section("作者的意见", opinion),
     )
 
 
@@ -248,14 +248,14 @@ def sync(model: BaseChatModel, found: Route, chapter: dict) -> tuple[str, list[s
     几章合写的步不查：这一章没讲的，可能讲在另一章里。"""
     steps = [x for x in map(found.step, chapter["step_ids"]) if len(x["chapter_ids"]) == 1]
     planned = [y for x in steps for y in (step_text(x), *(change_text(found, c) for c in x["changes"]))]
-    text = _sections(
-        ("改过的章纲", chapter["story"]),
-        ("改之前停在哪里", chapter["end_state"]),
-        ("原来安排在这一章的事", "\n".join(f"{n}. {x}" for n, x in enumerate(planned, 1))),
+    text = joined(
+        section("改过的章纲", chapter["story"]),
+        section("改之前停在哪里", chapter["end_state"]),
+        section("原来安排在这一章的事", "\n".join(f"{n}. {x}" for n, x in enumerate(planned, 1))),
     )
 
     def parse(reply: str) -> tuple[str, list[str]]:
-        said = validate(_Synced, extract_json(reply), "重对章纲")
+        said = read_reply(_Synced, reply, "重对章纲")
         if any(not 1 <= n <= len(planned) for n in said.dropped):
             raise AgentOutputError("「不讲了」只能写清单里有的编号")
         return said.end_state, [planned[n - 1] for n in dict.fromkeys(said.dropped)]

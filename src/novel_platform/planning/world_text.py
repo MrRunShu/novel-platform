@@ -5,6 +5,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import author_notes, deduction, kinds, novels, setting_view
 from novel_platform.storage.setting_view import Settings
@@ -14,14 +15,6 @@ MAIN_TIERS = ("主角", "主要人物")
 WHOLE_KINDS = (kinds.PREMISE, kinds.LAW)  # 这两类每次都给全文，别的只给名单
 _CARDS_TOLD = 12  # 前面的卡最多讲这么多张
 _TIPS = 3  # 每次最多带几份写作技巧
-
-
-def section(title: str, body: str) -> str:
-    return f"## {title}\n{body}" if body else ""
-
-
-def joined(*parts: str) -> str:
-    return "\n\n".join(filter(None, parts))
 
 
 @dataclass(frozen=True)
@@ -48,7 +41,7 @@ def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = fro
     cards = deduction.earlier_cards(s, before[-_CARDS_TOLD:])
     text = joined(
         section("作者不想要的", "\n".join(f"- {x.rule or x.words}" for x in author_notes.alive(s, author_notes.NO))),
-        section("世界的规矩", settings.text([x for x in whole if x not in born])),
+        section("世界的规则", settings.text([x for x in whole if x not in born])),
         section("主要人物（故事卡开头时的样子）", settings.text([x for x in people if x not in born])),
         section("别的人和设定，只列名单", "\n".join(roster)),
         section("前面的故事卡", "\n".join(f"- {c['name']}：{c['story']} 停在：{c['endpoint']}" for c in cards)),

@@ -12,9 +12,10 @@ from langchain_core.language_models import BaseChatModel
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
+from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import paragraphs
-from novel_platform.storage.route_graph import bare
+from novel_platform.storage.mdsections import bare
 from novel_platform.writing.bundle import Material
 from novel_platform.writing.check import BLOCK, HARD_LIMIT, TOO_LONG, han_count
 
@@ -42,12 +43,12 @@ def revise(
     blocks = paragraphs.split(body)
     listed = [f"{n}. {_where(x)}{x['text']}" for n, x in enumerate(problems, 1)]
     numbered = [f"［{i + 1}］{'' if i in allowed else '（不能动）'}{x}" for i, x in enumerate(blocks)]
-    parts = [
-        ("可以参考的写法", library.render(skills)),
-        ("正文", "\n\n".join(numbered)),
-        ("要改的地方", "\n".join(listed)),
-    ]
-    user = "\n\n".join([material.text(*_GIVEN), *(f"## {title}\n{text}" for title, text in parts if text)])
+    user = joined(
+        material.text(*_GIVEN),
+        section("可以参考的写法", library.render(skills)),
+        section("正文", "\n\n".join(numbered)),
+        section("要改的地方", "\n".join(listed)),
+    )
     whole = any(x.get("kind") == TOO_LONG for x in problems)  # 压短整章，动多少段都行
     most = len(blocks) if whole else len(problems) * 3 + 2
     parse = partial(_read, body=body, blocks=blocks, allowed=allowed, asked=len(problems), most=most)

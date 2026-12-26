@@ -9,8 +9,6 @@ from novel_platform.planning.step_text import change_text
 from novel_platform.storage import cardstore, ids, kinds, novels, route, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
 
-ITEM_COLUMNS = (fields.ABILITY, fields.STATE, fields.RESOURCE, fields.RELATION)
-
 
 class Facts:
     """settings 是正文提到的、这一章要用的人物和设定在这一章开始前的全文；others 是其余的名字；
@@ -71,7 +69,7 @@ def _labels(things: list[dict]) -> dict[str, str]:
 
 
 def _items_of(person: dict, named: dict[str, str]) -> dict[str, list[str]]:
-    out = {column: [] for column in ITEM_COLUMNS}
+    out = {column: [] for column in fields.ITEM_COLUMNS}
     for item in person["items"]:
         out[item["column"]].append(named[item["to"]["ref"]] if "to" in item else item["name"])
     return out

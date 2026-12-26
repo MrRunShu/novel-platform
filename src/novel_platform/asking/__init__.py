@@ -12,13 +12,14 @@ from novel_platform.asking.form import (
     adjust,
     answer,
     change,
+    choices,
     look,
     offer,
     open_form,
+    picked,
     recall,
     reopen,
     said,
-    unfinished,
 )
 from novel_platform.storage.forms import drop
 
@@ -29,12 +30,13 @@ __all__ = [
     "answer",
     "brief",
     "change",
+    "choices",
     "drop",
     "look",
     "offer",
     "open_form",
+    "picked",
     "recall",
     "reopen",
     "said",
-    "unfinished",
 ]

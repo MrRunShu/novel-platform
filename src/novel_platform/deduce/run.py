@@ -293,7 +293,7 @@ def look(service: "Service", novel_id: str, card_id: str) -> dict:
     """{aims, missing, job, run}。aims 是起点、终点、节奏、梗概，missing 是开推前还差哪几样；job 是这张卡现在占着的或上一次的活；
     run 是最近一次推演 {id, mode, said, account, undone, unfinished}：unfinished 为真能接着推，再点开推也是接着它。"""
     root = service.root
-    held = next((x for x in service.jobs.snapshot(novel_id)["jobs"] if x["owner_id"] == card_id), None)
+    held = service.jobs.latest(novel_id, card_id)
     with novels.session(root, novel_id) as s:
         aims, runs = deduction.aims(s, card_id), deduction.runs(s, card_id)
         if not aims["opening"] and (before := Timeline(s).approved_before(card_id)):

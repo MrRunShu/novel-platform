@@ -5,6 +5,7 @@ import time
 
 import builders
 import fake_app
+from fake_story import Teller
 from fastapi.testclient import TestClient
 
 from novel_platform.storage import (
@@ -178,6 +179,7 @@ class Walk:
     """一次一次发请求，一个不成就停下。"""
 
     def __init__(self, tmp_path) -> None:
+        fake_app._teller = Teller()  # 同一个进程里，别的测试可能换过它
         self.app, self.made = fake_app.build(tmp_path)
         self.client, self.svc = TestClient(self.app), self.app.state.service
         self.nid = self.made["novel_id"]

@@ -10,7 +10,7 @@ from novel_platform import asking
 from novel_platform.asking import Option, Slot
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.planning.tidy_no import tidy_no
-from novel_platform.storage import author_notes, changes, novels, shelf, turns
+from novel_platform.storage import author_notes, changes, forms, novels, shelf, turns
 from novel_platform.storage.models import AuthorNote
 
 START = Slot("start", "这一卷开头出了什么事？", "先不管全貌：第一个撞上来的麻烦是什么？")
@@ -458,7 +458,7 @@ def test_stop_and_go_on_with_the_same_question(tmp_path):
     with pytest.raises(InvalidInput):
         talk.say("新娘上了船")
     with talk.session() as s:
-        assert [t["paused"] for t in asking.unfinished(s)] == [True]
+        assert [t.paused for t in forms.unfinished(s)] == [True]
         turn = asking.adjust(s, talk.turn["form_id"], paused=False)
     assert (turn["move"], turn["question"]) == ("wait", before)
 
@@ -480,7 +480,7 @@ def test_a_form_goes_with_its_card_and_comes_back_with_it(tmp_path):
 
     def scopes():
         with talk.session() as s:
-            return [t["scope"] for t in asking.unfinished(s)]
+            return [t.scope for t in forms.unfinished(s)]
 
     with changes.recording(tmp_path, talk.nid, who="user") as change:
         shelf.delete_card(tmp_path, talk.nid, card)
@@ -494,7 +494,7 @@ def test_a_form_goes_with_its_card_and_comes_back_with_it(tmp_path):
 def test_a_form_whose_card_is_gone_is_not_waiting(tmp_path):
     talk = Talk(tmp_path, START, scope="card:gone")
     with talk.session() as s:
-        assert asking.unfinished(s) == []
+        assert forms.unfinished(s) == []
 
 
 def test_a_click_while_the_model_reads_is_not_overwritten(tmp_path):
@@ -517,7 +517,7 @@ def test_same_thing_is_not_asked_twice_at_once(tmp_path):
         asking.open_form(s, "卷的胚胎", "想清楚一卷讲什么", [START])
     talk.say("新娘上了船", part("answer", "新娘上了船", slot="start"))
     with talk.session() as s:
-        assert asking.unfinished(s) == []
+        assert forms.unfinished(s) == []
         asking.open_form(s, "卷的胚胎", "想清楚一卷讲什么", [START])
 
 

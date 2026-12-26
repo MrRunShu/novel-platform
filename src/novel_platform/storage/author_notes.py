@@ -9,6 +9,7 @@ from novel_platform.storage.files import stamp
 from novel_platform.storage.models import AuthorNote
 
 FIRST, WANT, NO, KEEP, THEME = "first", "want", "no", "keep", "theme"
+LABELS = {WANT: "想要", NO: "不要", THEME: "想表达", KEEP: "以后用"}  # 写给模型看时怎么叫：聊天、开书、卷纲都用这几个
 ON, RAW, OLD = "on", "raw", "old"
 
 

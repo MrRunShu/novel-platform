@@ -30,7 +30,7 @@ def plan(service: "Service", novel_id: str, card_id: str) -> tuple[str, str] | N
     if first not in _KINDS:
         return None
     with novels.session(service.root, novel_id) as s:
-        found = route.read(s, card_id)
+        found = route.look(s, card_id)
     unsplit = [x for x in found.steps if not x["chapter_ids"]]
     does = [not now.ended and "推演剧情", (not now.ended or unsplit) and "分章", "写正文"]
     count = _estimate(found, len(unsplit), now.ended)

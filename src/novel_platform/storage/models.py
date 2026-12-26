@@ -76,7 +76,7 @@ class Card(Base):
     source: Mapped[str] = mapped_column(Text, default="self")
     created: Mapped[str] = mapped_column(Text, default="")
     body: Mapped[str] = mapped_column(Text, default="")
-    updated_at: Mapped[str] = mapped_column(Text, default="")  # 正文最后一次被写的时间，latest_card 用
+    updated_at: Mapped[str] = mapped_column(Text, default="")  # 正文最后一次被写的时间，找最近动过的一张用
     endpoint: Mapped[str] = mapped_column(
         Text, default="", server_default=""
     )  # 卡的终点：推演推到哪里算完；写章不知道它
@@ -334,6 +334,18 @@ class ChapterPlan(Base):
     base: Mapped[dict] = mapped_column(JSON)  # 分的时候步和章是什么样，采纳前比一遍
     items: Mapped[list[dict]] = mapped_column(JSON)  # 一段段步和分出来的章，形状见 chapter_plans.begin
     notes: Mapped[list[str]] = mapped_column(JSON, default=list)  # 要告诉作者的话
+    created: Mapped[str] = mapped_column(Text, default="")
+
+
+class Rework(Base):
+    """照作者意见改好、等他定要不要的几段正文，读写在 reworks.py。改动记录不记这张表：撤掉采用的那一次，它不会又摆出来。"""
+
+    __tablename__ = "reworks"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)  # 改它的那件活的 id
+    card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
+    notes: Mapped[list[dict]] = mapped_column(JSON)  # 作者的意见
+    result: Mapped[dict] = mapped_column(JSON)  # 改好的、对不上的、改不了的，形状见 writing/rework.py
     created: Mapped[str] = mapped_column(Text, default="")
 
 

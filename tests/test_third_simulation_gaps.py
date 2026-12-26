@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat
+from conftest import FakeChat
 from fake_models import FakeModels
 
 from novel_platform.service import Service
@@ -13,8 +13,8 @@ from novel_platform.writing.bundle import Material
 @pytest.fixture
 def env(tmp_path):
     model = FakeChat(responses=[])
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
-    nid = svc.create_novel("书")
+    svc = Service(tmp_path, FakeModels(lambda: model))
+    nid = builders.book(svc.root, "书")
     return svc, nid, builders.volume(tmp_path, nid), model
 
 
@@ -25,13 +25,13 @@ def add_card(svc, nid, body, slot="", pending_state=""):
 
 
 def write_done(svc, nid, card, title, body, summary):
-    chapter = chapterstore.add_card_chapter(svc.root, nid, card, title, body)
+    chapter = builders.add_card_chapter(svc.root, nid, card, title, body)
     chapterstore.update_chapter(svc.root, nid, card, chapter["id"], {"summary": summary})
     return chapter["id"]
 
 
 def previous(svc, nid, card, chapter):
-    sections = Material(svc.root, nid, card, chapter, svc.chapter_task).sections()
+    sections = Material(svc.root, nid, card, chapter).sections()
     return next((s["text"] for s in sections if s["key"] == "previous"), "")
 
 
@@ -90,7 +90,7 @@ def test_a_half_written_previous_card_gives_its_last_done_chapter_and_a_pending_
     svc, nid, _, _ = env
     a = add_card(svc, nid, "# 甲\n\n正文")
     write_done(svc, nid, a, "一", "甲一正文", "甲一摘要")
-    chapterstore.write_chapter_partial(svc.root, nid, a, "二", "写到一半")
+    builders.write_partial(svc.root, nid, a, "二", "写到一半")
     suggested = add_card(svc, nid, "# 建议\n\n正文", pending_state=cardstore.PENDING_NEW)
     write_done(svc, nid, suggested, "建一", "建议卡的正文", "建议卡摘要")
     c = add_card(svc, nid, "# 丙\n\n正文")

@@ -44,7 +44,7 @@ def test_before_any_card_the_world_comes_first(world, kind):
 
 def test_a_real_book_goes_from_the_world_to_the_next_card(tmp_path):
     svc, _ = make_service(tmp_path, [])
-    nid = svc.create_novel("")
+    nid = builders.book(svc.root, "")
 
     def kind(**kw):
         return next_step.look(svc, nid, **kw)["kind"]

@@ -4,7 +4,7 @@ import builders
 import pytest
 from conftest import chat_tools, make_service
 
-from novel_platform.storage import abilities, changes, kinds, novels, setting_view, timeline
+from novel_platform.storage import abilities, book_style, changes, kinds, novels, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
 
 
@@ -76,6 +76,19 @@ def test_the_book_is_his_too(chat):
     changes.undo(chat.root, chat.nid, change["change_id"])
     meta = novels.get_meta(chat.root, chat.nid)
     assert meta["title"] != "夜班" and meta["tags"] == ["", "", ""]
+
+
+def test_he_can_change_how_the_book_is_written(chat):
+    chat.do("save_setting", target="书", cells={"person": "第一人称", "tone": "冷"}, summary="改成第一人称")
+    with novels.session(chat.root, chat.nid) as s:
+        assert book_style.read(s, chat.nid) == {"person": "第一人称"}
+        assert novels.get_book(s, chat.nid).tags["tone"] == "冷"
+    assert "第几人称" in chat.fails("save_setting", target="书", cells={"person": ""})
+    assert "先说给他听" in chat.fails("save_setting", target="书", cells={"romance": "无"}, idea=True)
+    [change] = changes.read_changes(chat.root, chat.nid)
+    changes.undo(chat.root, chat.nid, change["change_id"])
+    with novels.session(chat.root, chat.nid) as s:
+        assert book_style.read(s, chat.nid) == {}
 
 
 def test_the_ais_own_idea_waits_for_him(chat):

@@ -1,8 +1,8 @@
 """剧情路线图：一张故事卡的阶段、步、每步的变化，和步对应哪几章。别的模块读写都只经过这里。
 
-读：read 给一份完整的图（Route，见 route_graph），手里有什么、谁知道什么、哪几步受影响、一章要用哪些设定，都从它现算。
+读：read 给一份完整的图（Route，见 route_graph），手里有什么、谁知道什么、哪几步受影响，都从它现算；只看阶段、步、章用 look，快得多。
 写：每个函数收 Session，在调用方的事务里做；by 说是谁写的（USER 或 AI）。先后怎么排、步属于哪个阶段见 route_order。
-AI 展开梗概得来的草稿不在 read 里，另用 read_drafts。
+AI 展开梗概得来的草稿不在这两个里，另用 read_drafts。
 
 受影响不存成标记。一步写下的时候记住它靠着的东西当时是什么样，以后和现在的比，对不上就是受影响。标记只有三种方式消失：
 真的恢复了（改回去、撤销、接回来又有了）；这一步真的重推了（choose，或 cut 以后 add_step）；作者或审核说没关系（settle）。
@@ -16,7 +16,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, ids, route_graph, seeds, setting_changes, setting_edit
+from novel_platform.storage import cardstore, ids, mdsections, route_graph, seeds, setting_changes, setting_edit
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import (
@@ -34,14 +34,24 @@ from novel_platform.storage.models import (
     StepUse,
 )
 from novel_platform.storage.route_cells import AI, KNOWS, STORY, USER, ChangeHead, Option, StageCells, StepCells, check
-from novel_platform.storage.route_graph import HOLD, Route, bare, hold_ref, read, read_drafts, volume_routes
+from novel_platform.storage.route_graph import (
+    HOLD,
+    Route,
+    hold_ref,
+    look,
+    read,
+    read_drafts,
+    step_numbers,
+    volume_routes,
+)
 from novel_platform.storage.route_order import column_of, columns, keep_stage_order
 
 __all__ = [
-    "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "assign_line", "bare", "choose", "confirm_stage", "cut", "delete_stage",
-    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "link_lead_in", "merge", "numbered", "outcome_of", "read",
+    "AI", "HOLD", "KNOWS", "USER", "Route", "add_stage", "add_step", "assign_line", "choose", "confirm_stage", "cut", "delete_stage",
+    "edit_stage", "edit_step", "group", "hold_ref", "let_go", "link_lead_in", "look", "merge", "numbered", "outcome_of", "read",
     "read_drafts",
     "register", "rename_hold", "set_chapters", "set_range", "settle", "split", "stage_card", "steady", "step_card",
+    "step_numbers",
     "tell_what_stays",
     "volume_routes",
 ]  # fmt: skip
@@ -164,7 +174,9 @@ def edit_step(s: Session, step_id: str, cells: dict, by: str, *, wording_only: b
         following = steps[steps.index(step) + 1 :][:1]
         if following and before in following[0].follows:
             following[0].follows = [*following[0].follows, outcome_of(step)]
-    elif any(bare(old) != bare(getattr(step, cell)) for cell, old in changed.items() if cell in STORY):
+    elif any(
+        mdsections.bare(old) != mdsections.bare(getattr(step, cell)) for cell, old in changed.items() if cell in STORY
+    ):
         step.registered = False
         _outdate(s, [step_id])
         _describe_again(s, step)
@@ -598,7 +610,7 @@ def group(s: Session, first_id: str, last_id: str) -> str:
 
 def set_chapters(s: Session, card_id: str, steps_of: dict[str, list[str]]) -> None:
     """这几章各写哪几步 {章 id: [步 id]}，没提到的章不动。全卡合起来，章的先后不能和步的先后倒过来。"""
-    route = read(s, card_id)
+    route = look(s, card_id)
     step_no = {x["id"]: x["n"] for x in route.steps}
     chapter_no = {x["id"]: n for n, x in enumerate(route.chapters)}
     if not steps_of.keys() <= chapter_no.keys() or any(x not in step_no for xs in steps_of.values() for x in xs):
@@ -620,7 +632,7 @@ def numbered(s: Session, stage_ids: list[str]) -> dict[str, dict[str, tuple[int,
     撤销之前先记下，给 tell_what_stays 用。"""
     cards = {x.card_id: x.id for x in s.scalars(select(Stage).where(Stage.id.in_(stage_ids), Stage.draft_of.is_(None)))}
     return {
-        stage_id: {x["id"]: (x["n"], s.get(Step, x["id"]).created) for x in read(s, card_id).steps}
+        stage_id: {x["id"]: (x["n"], s.get(Step, x["id"]).created) for x in look(s, card_id).steps}
         for card_id, stage_id in cards.items()
     }
 

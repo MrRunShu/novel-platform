@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from novel_platform.asking.quote import original
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask
-from novel_platform.llm.parsing import extract_json, validate
+from novel_platform.llm.context import joined, section
+from novel_platform.llm.parsing import read_reply
 from novel_platform.storage import author_notes, novels, turns
 from novel_platform.storage.models import AuthorNote
 
@@ -74,7 +75,7 @@ def _before(s: Session, note: AuthorNote) -> list[AuthorNote]:
 
 
 def _parse(reply: str, note: AuthorNote, earlier: dict[str, AuthorNote], source: str) -> _Tidied:
-    result = validate(_Tidied, extract_json(reply), "整理「不要」的回复")
+    result = read_reply(_Tidied, reply, "整理「不要」的回复")
     if unknown := [key for key in result.same if key not in earlier]:
         raise AgentOutputError(f"same 里有不存在的编号：{'、'.join(unknown)}")
     if result.question or (note.state == author_notes.ON and not result.same):
@@ -95,9 +96,8 @@ def _input(note: AuthorNote, earlier: dict[str, AuthorNote], passage: str) -> st
         f"- {key}：{n.words}" + (f"（已整理成：{n.rule}；边界：{n.edge}）" if n.rule else "")
         for key, n in earlier.items()
     )
-    parts = [
-        ("他刚说的", note.words),
-        ("他嫌的那一段", passage or "没有指明"),
-        ("他以前说过的「不要」", before or "没有"),
-    ]
-    return "\n\n".join(f"## {title}\n{text}" for title, text in parts)
+    return joined(
+        section("他刚说的", note.words),
+        section("他嫌的那一段", passage or "没有指明"),
+        section("他以前说过的「不要」", before or "没有"),
+    )

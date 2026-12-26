@@ -15,7 +15,7 @@ from novel_platform.errors import InvalidInput
 from novel_platform.llm import context
 from novel_platform.llm.client import ask
 from novel_platform.llm.models import Task
-from novel_platform.llm.parsing import ENTRY_CELLS, ITEM_COLUMNS, PERSON_CELLS, parse_chapter_update
+from novel_platform.llm.parsing import ENTRY_CELLS, PERSON_CELLS, parse_chapter_update
 from novel_platform.planning.step_text import change_text, step_text
 from novel_platform.storage import (
     chapterstore,
@@ -213,7 +213,7 @@ def _settle(s: Session, chapter_id: str, change: dict, check: dict, span: tuple)
 
 def _named_key(c: dict, names: dict) -> tuple[str, str, str] | None:
     """模型提的一次变化说的是谁的哪一样，形状同 _item_key；不是人物的某一样是 None。"""
-    if c["column"] not in ITEM_COLUMNS:
+    if c["column"] not in fields.ITEM_COLUMNS:
         return None
     name = ids.id_of(names["人物"][c["name"]]) if c["column"] == fields.RELATION else c["name"]
     return ids.id_of(names["人物"][c["who"]]), c["column"], name

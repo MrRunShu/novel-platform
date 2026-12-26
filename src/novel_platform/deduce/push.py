@@ -21,9 +21,10 @@ from novel_platform.errors import AgentOutputError, InvalidInput, NotFound
 from novel_platform.jobs import Ask, Job
 from novel_platform.llm import trace
 from novel_platform.llm.client import ask
+from novel_platform.llm.context import joined, section
 from novel_platform.llm.models import Task
 from novel_platform.planning import volume_plan
-from novel_platform.planning.world_text import joined, section, tips
+from novel_platform.planning.world_text import tips
 from novel_platform.storage import (
     cardstore,
     characters,
@@ -275,7 +276,7 @@ class Push:
         s, step_id = d.s, d.p.step_id
         new = self._bring(s, m, step_id, o.new)
         names = m.names | new
-        step = route.read(s, self.card_id).step(step_id)
+        step = route.look(s, self.card_id).step(step_id)
 
         uses, unknown = m.recognise(o.uses, names)
         codes = [x for x in o.closes if x != _THIS_LINE]
@@ -429,7 +430,7 @@ class Push:
         """新收进来的设定，和前面的卡里用到相关设定的步对一遍；没有相关的步就不调模型。"""
         with novels.session(self.root, self.novel_id) as s:
             before = timeline.Timeline(s).approved_before(self.card_id)
-            steps = [x for card_id in before for x in route.read(s, card_id).steps]
+            steps = [x for card_id in before for x in route.look(s, card_id).steps]
         new, related = now.material.related(now.p.fresh)
         near = [x for x in steps if related & {y["ref"] for y in x["uses"]}]
         faults = []
@@ -473,7 +474,7 @@ def _redo(d: Desk, now: _Now, faults: dict[str, replies.Fault]) -> bool:
     step = now.step
     said = {k: f"「{x.quote}」{x.why}{'。' + x.fix if x.fix else ''}" for k, x in faults.items()}
     by_author = step["choice_by"] == USER or "event" in step["touched"]
-    wrong = [said[k] for k in ("结果", "规矩") if k in said]
+    wrong = [said[k] for k in ("结果", "规则") if k in said]
     if not by_author and ("选择" in said or ("变故" in said and not now.asks)):
         repush.rethink(d.s, d.p, step["id"], "；".join(said.values()))
     elif wrong:
@@ -489,7 +490,7 @@ def _close(d: Desk, step: dict, faults: dict[str, replies.Fault]) -> None:
     p, stretch = d.p, d.p.stretch
     if natural := faults.get("变故"):
         route.edit_step(d.s, step["id"], {"natural": natural.why}, AI)
-    for key, kind in (("选择", "选择对不上"), ("结果", "结果对不上"), ("规矩", "违反了规矩")):
+    for key, kind in (("选择", "选择对不上"), ("结果", "结果对不上"), ("规则", "违反了规则")):
         if key in faults:
             _add_issue(d, step["id"], kind, faults[key], p.later)
     if goal := faults.get("终点"):
@@ -533,7 +534,7 @@ def _change(x: replies.Change, names: dict[str, str]) -> dict:
 
     def ref_of(name: str) -> str:
         if name in names and not names[name].startswith(f"{fields.PERSON}:"):
-            raise AgentOutputError(f"「{name}」不是人物；地方、势力的变化写进「新情况」")
+            raise AgentOutputError(f"「{name}」不是人物；地点、势力的变化写进「新情况」")
         if name not in names:
             raise AgentOutputError(f"没有「{name}」这个人物；新出场的先写进「新东西」")
         return names[name]
