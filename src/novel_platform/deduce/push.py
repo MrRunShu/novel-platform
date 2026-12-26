@@ -212,8 +212,8 @@ class Push:
         if not t.line or t.line in m.lines:
             return m.lines.get(t.line)
         _not_refused(m, t.line)
-        if not t.line_role:
-            raise AgentOutputError(f"没有「{t.line}」这条故事线；要开新线，在「新线」里写它最终要到哪里")
+        if not t.line_role:  # 线名没抄对，这一步就不归线：不为一格填错把故事打回去重想
+            return None
         line = lines.new_line(d.s, self.novel_id, t.line, t.line_role, state=lines.PENDING)
         d.p.lines.append(line.id)
         return line.id
