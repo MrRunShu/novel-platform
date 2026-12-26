@@ -1706,6 +1706,15 @@ def test_the_cost_is_a_sentence_of_its_own(tmp_path):
     assert texts[0] == "他都听，只有一次。代价：一天三次" and texts[1] == "主角能收欠条。代价：不能催"
 
 
+def test_an_idea_without_a_cost_says_nothing_about_it(tmp_path):
+    run = Run(tmp_path)
+    run.ai.replies["twist_ideas"] = {"ideas": [{**SMALL, "cost": ""}, OTHER], "style": STYLE}
+    now = _to_twist(run)
+    assert now["question"]["question"]["options"][0]["text"] == "主角只会一招雷。"
+    [asked] = run.ai.asked("idea_review")
+    assert "主角只会一招雷。把雷用在想不到的地方\n" in asked
+
+
 def test_chat_is_told_what_really_happened_when_he_changes_his_mind(tmp_path):
     """开书正干着活：听出来了就说已经在照新的改；没听出来，说明什么都没换；换不了，说为什么。"""
     run = _two_worlds(tmp_path)

@@ -25,7 +25,7 @@ class Idea(Reply):
     name: str = Field(min_length=1)
     one: str = Field(min_length=1)
     play: str = Field(min_length=1)
-    cost: str = Field(min_length=1)
+    cost: str = ""  # 只有白得来又无视规则的能力才有
     size: Literal["small", "big"]
 
     def told(self) -> str:
@@ -33,7 +33,9 @@ class Idea(Reply):
 
 
 def with_cost(what: str, cost: str) -> str:
-    """给作者看的一句，代价另起一句。"""
+    """给作者看的一句，有代价的另起一句。"""
+    if not cost:
+        return what
     return f"{what}{'' if what.endswith(('。', '！', '？', '…', '”', '」')) else '。'}代价：{cost}"
 
 
@@ -109,7 +111,7 @@ def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) ->
             raise AgentOutputError("best 要写一个 ok 为 true 的编号")
         return review
 
-    listed = "\n".join(f"- {no}（{x.size}）：{x.name}。{x.one}{x.play}；代价：{x.cost}" for no, x in ideas.items())
+    listed = "\n".join(f"- {no}（{x.size}）：{x.name}。{with_cost(x.one + x.play, x.cost)}" for no, x in ideas.items())
     return ask(reviewer, "idea_review", f"{background}\n\n## 点子\n{listed}", parse, format_retries=1, block=BLOCK)
 
 
