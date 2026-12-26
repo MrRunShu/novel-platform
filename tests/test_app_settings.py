@@ -60,7 +60,7 @@ def test_empty_when_no_file(store, path):
 def test_everything_survives_reopening(store, path, keys):
     _connected(store, url="https://example.test/v1/")
     store.put_model("fake", "大模型", 500_000)
-    store.assign("writing", "fake", "大模型", "high")
+    store.assign("writing", "fake", "大模型", "max")
     store.set_default("fake", "小模型", "low")
     store.set_compact_at(40)
 
@@ -68,7 +68,7 @@ def test_everything_survives_reopening(store, path, keys):
     s = again.read()
     assert s.providers["fake"].base_url == "https://example.test/v1"
     assert [(m.name, m.context) for m in s.providers["fake"].models] == [("大模型", 500_000)]
-    assert s.tasks == {"writing": ModelChoice(provider="fake", model="大模型", effort="high")}
+    assert s.tasks == {"writing": ModelChoice(provider="fake", model="大模型", effort="max")}
     assert s.default == ModelChoice(provider="fake", model="小模型", effort="low")
     assert s.compact_at == 40
     assert again.access("fake").key.get_secret_value() == KEY

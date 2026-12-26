@@ -197,8 +197,8 @@ def test_every_setting_can_be_changed_and_undone(world):
         ("/providers/fake/models", {"name": "m"}, 400),
         ("/tasks/chat", {"provider": "fake", "model": "chat"}, 400),
         ("/tasks/没有", {}, 422),
-        ("/tasks/chat", {"effort": "max"}, 422),
-        ("/default", {"effort": "max"}, 422),
+        ("/tasks/chat", {"effort": "ultra"}, 422),
+        ("/default", {"effort": "ultra"}, 422),
         ("/compact-at", {"value": 33}, 400),
     ],
 )

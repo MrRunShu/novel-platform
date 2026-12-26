@@ -83,7 +83,7 @@
 /* 聊天输入框下面一栏：模型、思考强度、上下文用量 */
 .ctb { position: relative; flex: none; display: flex; align-items: center; gap: 2px; width: 100%; max-width: 760px; margin: 6px auto 0; box-sizing: border-box; padding: 0 4px; }
 .ctb__wrap { position: relative; min-width: 0; display: inline-flex; }
-.ctb__btn { min-width: 0; max-width: 168px; min-height: var(--ui-hit-min); display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 0; border-radius: var(--ui-r-10); background: transparent; font-size: var(--ui-fs-13); color: #5C655E; white-space: nowrap; cursor: pointer; }
+.ctb__btn { min-width: 0; max-width: 196px; min-height: var(--ui-hit-min); display: inline-flex; align-items: center; gap: 5px; padding: 0 9px; border: 0; border-radius: var(--ui-r-10); background: transparent; font-size: var(--ui-fs-13); color: #5C655E; white-space: nowrap; cursor: pointer; }
 .ctb .ctb__btn { color: #5C655E; font-size: var(--ui-fs-13); }
 .ctb .ctb__btn:disabled { cursor: default; }
 .ctb .ctb__btn:hover:not(:disabled), .ctb .ctb__btn--on { background: var(--ui-bg); color: var(--ui-ink); }
@@ -96,7 +96,7 @@
 .ctb__opt:hover { background: var(--ui-tray); }
 .ctb .ctb__opt--on { background: var(--ui-soft-3); font-weight: 700; color: var(--ui-deep-ink); }
 .ctb__opt small { flex: none; margin-left: auto; font-size: var(--ui-fs-12); font-weight: 400; color: var(--ui-muted); }
-.ctb__opt em { flex: none; width: 14px; font-style: normal; color: var(--ui-deep); }
+.ctb__opt em { flex: none; width: 14px; margin-left: auto; font-style: normal; color: var(--ui-deep); }
 .ctb .ctb__opt--more { margin-top: 4px; border-top: 1px solid #ECEAE3; border-radius: 0 0 10px 10px; color: var(--ui-deep); font-weight: 700; }
 .ctb__usage-head { display: flex; justify-content: space-between; font-size: var(--ui-fs-14); color: var(--ui-ink); }
 .ctb__bar { height: 6px; margin: 10px 0; border-radius: 3px; background: #ECEAE3; overflow: hidden; }

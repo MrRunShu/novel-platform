@@ -36,7 +36,7 @@ _SECRET_MIN = 8  # 比这短的不是真的密钥（本地服务随手填的 oll
 _lock = threading.RLock()  # 放模块级：同一个文件可能有两个实例
 _seen: set[str] = set()  # 这次运行里经手过的密钥，给 hide_keys 用
 
-Effort = Literal["", "low", "medium", "high"]
+Effort = Literal["", "low", "medium", "high", "max"]
 
 
 class _Part(BaseModel):

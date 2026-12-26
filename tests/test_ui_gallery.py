@@ -454,9 +454,11 @@ def test_chat_status_bar_menus(gallery):
     bar.locator(".ctb__btn").first.click()
     options = bar.locator(".ctb__pop .ctb__opt")
     assert options.count() == 7  # 最多 6 个模型，加「更多模型」
-    assert options.first.inner_text().startswith("gemini-3.6-pro")  # 现在用的排最前
+    on = bar.locator(".ctb__opt--on")
+    assert on.inner_text().startswith("gemini-3.6-pro") and on.locator(".pv--google").count() == 1
+    assert not options.first.inner_text().startswith("gemini-3.6-pro")  # 现在用的留在原位，不跳到最前
     gallery.shot("聊天下面一栏", page.locator("[data-test='chatbar']"))
-    options.nth(1).click()
+    options.filter(has_text="deepseek-chat").click()
     assert 'model {"provider":"deepseek","model":"deepseek-chat"}' in gallery.log()
     bar.locator(".ctb__btn", has_text="62%").click()
     popup = bar.locator(".ctb__pop--usage")
@@ -487,8 +489,10 @@ def test_chat_status_bar_follows_the_same_effort_rule(gallery):
     own = page.locator("[data-test='chatbar'] .ctb")
     own.locator(".ctb__btn").nth(1).click()
     assert [o.split()[0] for o in own.locator(".ctb__pop .ctb__opt").all_inner_texts()] == ["自动", "低", "高"]
-    plain = page.locator("[data-test='chatbar-plain'] .ctb__btn").nth(1)
-    assert plain.inner_text().strip() == "思考强度：—" and plain.is_disabled()
+    plain = page.locator("[data-test='chatbar-plain'] .ctb__btn")
+    assert plain.count() == 2 and "思考强度" not in " ".join(
+        plain.all_inner_texts()
+    )  # 模型不支持就不出现，只剩模型和用量
     assert gallery.all_problems() == []
 
 

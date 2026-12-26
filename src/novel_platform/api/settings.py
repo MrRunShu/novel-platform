@@ -39,7 +39,7 @@ class ChoiceIn(BaseModel):
 
     provider: str = ""
     model: str = ""
-    effort: Literal["", "low", "medium", "high"] = ""
+    effort: Literal["", "low", "medium", "high", "max"] = ""
 
 
 class CompactAtIn(BaseModel):

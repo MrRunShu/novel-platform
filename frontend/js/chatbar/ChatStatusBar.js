@@ -2,6 +2,7 @@ import { computed, ref } from "vue";
 import { CHATBAR, TASKS } from "../labels/settings.js";
 import { Glyph, useDismiss } from "../ui/index.js";
 import { allModels, compactPercent, effortOf, modelKey, shortTokens, usedPercent } from "../settings/modelOptions.js";
+import ProviderIcon from "../settings/ProviderIcon.js";
 
 const LIST_MAX = 6; // 模型单子最多列几个
 const HIGH_AT = 85; // 用量到这个百分比变橙
@@ -10,7 +11,7 @@ const RING = 37.7; // 小圆环的周长（半径 6）
 // 聊天输入框下面一栏：对话用的模型、思考强度、上下文用量。只管「对话」这一项，不动推演和写章用的模型。
 // settings 是 GET /api/settings 的返回；这里不发请求。
 export default {
-  components: { Glyph },
+  components: { Glyph, ProviderIcon },
   props: {
     settings: { type: Object, required: true },
     usedTokens: { type: Number, default: 0 }, // 这个对话已经用了多少
@@ -23,11 +24,10 @@ export default {
     useDismiss(root, () => !!popup.value, () => (popup.value = ""));
     const using = computed(() => props.settings.tasks.chat.using);
     const toggle = (name) => (popup.value = popup.value === name ? "" : name);
-    // 现在用的排最前，一共最多 6 个
+    // 选中哪个，哪个就留在原位；单子长只列前几个，再加上现在用的
     const models = computed(() => {
       const now = using.value ? modelKey(using.value.provider, using.value.model) : "";
-      const all = allModels(props.settings);
-      return [...all.filter((m) => m.value === now), ...all.filter((m) => m.value !== now)].slice(0, LIST_MAX).map((m) => ({ ...m, on: m.value === now }));
+      return allModels(props.settings).map((m) => ({ ...m, on: m.value === now })).filter((m, i) => m.on || i < LIST_MAX);
     });
     const effort = computed(() => effortOf(props.settings, "chat"));
     // 「跟随默认」后面写默认模型现在是哪一档
@@ -51,17 +51,17 @@ export default {
     <div ref="root" class="ctb">
       <span class="ctb__wrap">
         <button type="button" class="ctb__btn" :class="{ 'ctb__btn--on': popup === 'model' }" :title="CHATBAR.model" :aria-expanded="popup === 'model'" @click="openModels">
-          <span class="ui-one">{{ using ? using.model : CHATBAR.noModel }}</span><Glyph name="down" :size="10" /></button>
+          <ProviderIcon v-if="using" :id="using.provider" :name="using.provider_label" /><span class="ui-one">{{ using ? using.model : CHATBAR.noModel }}</span><Glyph name="down" :size="10" /></button>
         <div v-if="popup === 'model'" class="ctb__pop" role="menu" :aria-label="CHATBAR.model">
           <div class="ctb__hint">{{ CHATBAR.model }}</div>
           <button v-for="m in models" :key="m.value" type="button" role="menuitemradio" :aria-checked="m.on" class="ctb__opt" :class="{ 'ctb__opt--on': m.on }"
-                  @click="pickModel(m)"><span class="ui-one">{{ m.model }}</span><small>{{ m.providerLabel }}</small><em>{{ m.on ? '✓' : '' }}</em></button>
+                  :title="m.providerLabel" @click="pickModel(m)"><ProviderIcon :id="m.provider" :name="m.providerLabel" /><span class="ui-one">{{ m.model }}</span><em>{{ m.on ? '✓' : '' }}</em></button>
           <button type="button" role="menuitem" class="ctb__opt ctb__opt--more" @click="pick('more')">{{ CHATBAR.more }}</button>
         </div>
       </span>
-      <span v-if="using" class="ctb__wrap">
-        <button type="button" class="ctb__btn" :class="{ 'ctb__btn--on': popup === 'effort' }" :title="TASKS.effort" :aria-expanded="popup === 'effort'" :disabled="!effort.options.length" @click="toggle('effort')">
-          <span>{{ CHATBAR.effort(effort.text) }}</span><Glyph v-if="effort.options.length" name="down" :size="10" /></button>
+      <span v-if="using && effort.options.length" class="ctb__wrap">
+        <button type="button" class="ctb__btn" :class="{ 'ctb__btn--on': popup === 'effort' }" :title="TASKS.effort" :aria-expanded="popup === 'effort'" @click="toggle('effort')">
+          <span>{{ CHATBAR.effort(effort.text) }}</span><Glyph name="down" :size="10" /></button>
         <div v-if="popup === 'effort'" class="ctb__pop" role="menu" :aria-label="TASKS.effort">
           <button v-for="e in effort.options" :key="e.value" type="button" role="menuitemradio" :aria-checked="e.value === effort.value" class="ctb__opt"
                   :class="{ 'ctb__opt--on': e.value === effort.value }" @click="pick('effort', e.value)"><span>{{ e.label }}</span><small>{{ effortNote(e.value) }}</small><em>{{ e.value === effort.value ? '✓' : '' }}</em></button>
