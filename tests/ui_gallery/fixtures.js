@@ -134,7 +134,7 @@ export const BOOKS = [
   { id: "b4", name: "一本书名特别特别特别特别特别特别特别长的小说", sub: "3 天前" },
 ];
 
-const model = (name, context, efforts = [], own = false) => ({ name, own, context, efforts });
+const model = (name, context, efforts = [], own = false) => ({ name, own, context, efforts, built_in: !own, in_use: false, gone: false, unchecked: false });
 const provider = (id, label, extra = {}) => ({ id, label, needs_key: true, default_url: "https://example.invalid/v1", base_url: "", missing_package: "", connected: false, has_key: false, key_tail: "", models: [], ...extra });
 
 // own：单独设过的任务，{ 任务: [服务商, 模型, 强度] }；没设过的跟着默认模型，强度也跟
@@ -148,8 +148,9 @@ function settingsWith(providers, defaultModel, own = {}) {
   const base = defaultModel ? using(...defaultModel) : null;
   const chosen = ([provider, model, effort = ""] = ["", ""]) => ({ provider, model, effort });
   const task = (id) => ({ chosen: chosen(own[id]), using: own[id] ? using(...own[id]) : base, problem: "" });
+  const uses = (p, m) => [defaultModel, ...Object.values(own)].some((x) => x?.[0] === p.id && x[1] === m.name);
   return {
-    providers,
+    providers: providers.map((p) => ({ ...p, models: p.models.map((m) => ({ ...m, in_use: uses(p, m) })) })),
     default: { chosen: chosen(defaultModel || undefined), using: base, problem: "" },
     tasks: Object.fromEntries(["chat", "world", "plot", "review", "writing", "after_chapter"].map((id) => [id, task(id)])),
     compact_at: null,
@@ -169,7 +170,7 @@ const ALL = (over = {}) => [
   provider("custom", "自定义", { default_url: "", ...over.custom }),
 ];
 
-const MANY_MODELS = Array.from({ length: 108 }, (_, i) => model(["openai", "google", "meta", "mistral"][i % 4] + "/demo-model-" + (i + 1), 128000));
+const MANY_MODELS = Array.from({ length: 108 }, (_, i) => model(["openai", "google", "meta", "mistral"][i % 4] + "/demo-model-" + (i + 1), 128000)).map((m) => ({ ...m, built_in: false }));
 
 export const SETTINGS_CASES = {
   // 一家都没连
@@ -179,7 +180,7 @@ export const SETTINGS_CASES = {
   // 连了几家：有思考强度的、模型很多的、没有模型列表的、自己加的模型
   full: settingsWith(
     ALL({
-      deepseek: { connected: true, has_key: true, key_tail: "3f9a", models: [model("deepseek-chat", 128000), model("deepseek-reasoner", 128000)] },
+      deepseek: { connected: true, has_key: true, key_tail: "3f9a", models: [model("deepseek-chat", 128000), model("deepseek-reasoner", 128000), { ...model("deepseek-coder", 128000), gone: true }] },
       google: { connected: true, has_key: true, key_tail: "", models: [model("gemini-3.6-flash", 1048576, ["low", "medium", "high"]), model("gemini-3.6-pro", 1048576, ["low", "high"])] },
       openrouter: { connected: true, has_key: true, key_tail: "9c21", models: MANY_MODELS },
       local: { connected: true, base_url: "http://localhost:11434/v1", models: [] },

@@ -392,6 +392,7 @@ def test_a_world_from_a_template_edited_blended_and_undone(start):
 
     # 设置：填假密钥、选模型
     app.button("设置", exact=False).last.click()
+    page.get_by_role("radio", name="服务商").click()
     app.button("备用服务商").click()
     page.get_by_label("API 密钥").fill("demo-second-key")
     app.button("验证并保存").click()
@@ -401,6 +402,7 @@ def test_a_world_from_a_template_edited_blended_and_undone(start):
     page.locator(".st-model__pick--on", has_text=names[-1]).wait_for()
     assert len(names) > 1 and page.locator(".st-model__name").all_inner_texts() == names  # 选中的留在原位，不跳到第一行
     page.get_by_role("button", name="收藏", exact=False).first.click()
+    app.button("‹ 全部服务商").click()
     page.get_by_role("radio", name="模型分配").click()
     app.shot("设置_模型分配")
 
@@ -502,11 +504,12 @@ def test_settings_open_at_once_even_when_they_are_slow_to_read(start):
     app.button("设置", exact=False).last.click()
     dialog = app.page.locator("dialog[open]")
     dialog.get_by_text("正在读取").wait_for(timeout=1000)
+    dialog.get_by_role("button", name="存储").wait_for()  # 左边的分类照常在
     app.page.evaluate("() => { __settings = 'broken'; __go(); }")
     dialog.get_by_role("button", name="重试").click()
     app.page.wait_for_function("__settings === 'broken'")
     app.page.evaluate("() => { __settings = ''; __go(); }")
-    dialog.locator(".st-prov").first.wait_for()
+    dialog.get_by_text("默认模型", exact=True).wait_for()
 
 
 def test_words_said_before_the_new_book_has_its_conversation_are_kept(start):

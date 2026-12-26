@@ -1,10 +1,9 @@
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { CHATBAR, TASKS } from "../labels/settings.js";
 import { Glyph, useDismiss } from "../ui/index.js";
-import { allModels, compactPercent, effortOf, modelKey, shortTokens, usedPercent } from "../settings/modelOptions.js";
+import { compactPercent, effortOf, menuModels, modelKey, shortTokens, usedPercent } from "../settings/modelOptions.js";
 import ProviderIcon from "../settings/ProviderIcon.js";
 
-const LIST_MAX = 6; // 模型单子最多列几个
 const HIGH_AT = 85; // 用量到这个百分比变橙
 const RING = 37.7; // 小圆环的周长（半径 6）
 
@@ -24,10 +23,10 @@ export default {
     useDismiss(root, () => !!popup.value, () => (popup.value = ""));
     const using = computed(() => props.settings.tasks.chat.using);
     const toggle = (name) => (popup.value = popup.value === name ? "" : name);
-    // 选中哪个，哪个就留在原位；单子长只列前几个，再加上现在用的
+    // 选中哪个，哪个就留在原位
     const models = computed(() => {
       const now = using.value ? modelKey(using.value.provider, using.value.model) : "";
-      return allModels(props.settings).map((m) => ({ ...m, on: m.value === now })).filter((m, i) => m.on || i < LIST_MAX);
+      return menuModels(props.settings, now).map((m) => ({ ...m, on: m.value === now }));
     });
     const effort = computed(() => effortOf(props.settings, "chat"));
     // 「跟随默认」后面写默认模型现在是哪一档
@@ -44,7 +43,12 @@ export default {
     };
     // 点正在用的那个只收起来：再存一次就成了单独选过，不再跟着默认模型
     const pickModel = (m) => (m.on ? toggle("model") : pick("model", { provider: m.provider, model: m.model }));
-    const openModels = () => (using.value ? toggle("model") : emit("more"));
+    async function openModels() {
+      if (!using.value) return emit("more");
+      toggle("model");
+      await nextTick();
+      root.value.querySelector(".ctb__list .ctb__opt--on")?.scrollIntoView({ block: "nearest" }); // 单子长要滚，打开就看得到现在用的
+    }
     return { root, popup, using, toggle, models, effort, effortNote, percent, usageText, auto, pick, pickModel, openModels, CHATBAR, TASKS, HIGH_AT, RING };
   },
   template: `
@@ -54,9 +58,9 @@ export default {
           <ProviderIcon v-if="using" :id="using.provider" :name="using.provider_label" /><span class="ui-one">{{ using ? using.model : CHATBAR.noModel }}</span><Glyph name="down" :size="10" /></button>
         <div v-if="popup === 'model'" class="ctb__pop" role="menu" :aria-label="CHATBAR.model">
           <div class="ctb__hint">{{ CHATBAR.model }}</div>
-          <button v-for="m in models" :key="m.value" type="button" role="menuitemradio" :aria-checked="m.on" class="ctb__opt" :class="{ 'ctb__opt--on': m.on }"
-                  :title="m.providerLabel" @click="pickModel(m)"><ProviderIcon :id="m.provider" :name="m.providerLabel" /><span class="ui-one">{{ m.model }}</span><em>{{ m.on ? '✓' : '' }}</em></button>
-          <button type="button" role="menuitem" class="ctb__opt ctb__opt--more" @click="pick('more')">{{ CHATBAR.more }}</button>
+          <div class="ctb__list" data-scroll="list"><button v-for="m in models" :key="m.value" type="button" role="menuitemradio" :aria-checked="m.on" class="ctb__opt" :class="{ 'ctb__opt--on': m.on }"
+                  :title="m.providerLabel" @click="pickModel(m)"><ProviderIcon :id="m.provider" :name="m.providerLabel" /><span class="ui-one">{{ m.model }}</span><em>{{ m.on ? '✓' : '' }}</em></button></div>
+          <button type="button" role="menuitem" class="ctb__opt ctb__opt--more" @click="pick('more')">{{ TASKS.more }}</button>
         </div>
       </span>
       <span v-if="using && effort.options.length" class="ctb__wrap">

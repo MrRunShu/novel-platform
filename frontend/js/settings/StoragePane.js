@@ -13,7 +13,7 @@ export default {
   emits: ["open-folder", "pick-folder", "give-folder", "move-books", "keep-folder"],
   setup: () => ({ path: ref(""), COMMON, STORAGE }),
   template: `
-    <div class="st-body st-body--one">
+    <div class="st-body">
       <div class="st-f"><span class="st-f__label">{{ STORAGE.dir }}</span>
         <div class="st-key st-key--saved"><code class="st-key__path" :title="storage.dir">{{ storage.dir }}</code><span class="ui-sp"></span>
           <button type="button" class="ui-lk" :disabled="!!storage.problem" @click="$emit('open-folder')">{{ COMMON.openFolder }}</button>

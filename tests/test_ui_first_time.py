@@ -373,7 +373,7 @@ def test_a_reply_that_needs_a_model_leads_to_the_settings(start, width):
     app.button("去设置 ›", app.chat).first.wait_for()
     app.shot("没连模型")
     app.button("去设置 ›", app.chat).first.click()
-    page.locator("dialog").get_by_text("服务商").first.wait_for()
+    page.locator("dialog").get_by_text("添加服务商").wait_for()
     app.shot("没连模型_设置")
     app.problems.clear()  # 没连模型那一句本来就发不成
 

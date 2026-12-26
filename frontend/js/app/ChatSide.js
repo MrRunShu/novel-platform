@@ -89,5 +89,5 @@ export default {
     <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :status="status" :request="request"
                :shelf="shelf" :closable="closable" :actions="actions" @close="$emit('close')" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
                @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
-               @model="setModel" @effort="setEffort" @more="openSettings" @fill-context="openSettings" @compact="soft(chat.compact())" />`,
+               @model="setModel" @effort="setEffort" @more="openSettings('providers')" @fill-context="openSettings('providers', status.settings.tasks.chat.using.provider)" @compact="soft(chat.compact())" />`,
 };

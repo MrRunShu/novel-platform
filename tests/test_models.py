@@ -22,6 +22,7 @@ from novel_platform.llm import providers
 from novel_platform.llm.models import Models, Task, compact_tokens, recommended_percent
 from novel_platform.llm.providers import PROVIDERS, Interface, ModelFacts, Provider, find
 from novel_platform.storage.app_settings import SettingsStore
+from novel_platform.storage.model_lists import Listed
 
 KEY = "sk-test-1234567890-abcd"
 
@@ -57,7 +58,7 @@ def _list(key, url):
         raise Refused(401, f"不认识 {key}")
     if "quiet" in url:
         raise Refused(404)
-    return [("big", 1_000_000), ("新出的", None)]
+    return [Listed("big", 1_000_000), Listed("新出的")]
 
 
 FAKE = Interface("langchain-core", "langchain_core", _make, _list)
@@ -116,6 +117,7 @@ def test_effort_alone_can_be_set_on_a_task_using_the_default(connected, models):
 
 def _used(models, task: Task) -> str:
     """真正建模型时传的强度；顺便确认页面上显示的是同一档。"""
+    models.look_up()
     shown = models.overview()["tasks"][task.value]["using"]["effort"]
     assert models.get(task).effort == shown == models.info(task).effort
     return shown
@@ -123,6 +125,7 @@ def _used(models, task: Task) -> str:
 
 def test_a_task_on_the_default_model_follows_its_effort(connected, models):
     connected.set_default("fake", "big", "medium")
+    models.look_up()
     assert models.overview()["default"]["using"]["effort"] == "medium"
     connected.assign(Task.REVIEW, effort="high")  # 只单独设了强度
     connected.assign(Task.CHAT, "fake", "big")  # 单独选了模型，哪怕和默认的是同一个，也是自动
@@ -218,13 +221,7 @@ def test_a_refused_key_is_not_saved_and_not_shown(store, models):
 def test_a_provider_without_a_model_list_is_saved_unverified(store, models):
     assert models.connect("mine", SecretStr(KEY), "https://quiet.test") is False
     assert store.access("mine").tail == "abcd"
-    assert models.available("mine") is None
-
-
-def test_available_models_come_from_the_connected_provider(connected, models):
-    assert models.available("fake") == [("big", 1_000_000), ("新出的", None)]
-    with pytest.raises(InvalidInput, match="尚未连接"):
-        models.available("mine")
+    assert [m["name"] for m in models.overview()["providers"][3]["models"]] == ["any"]
 
 
 def test_provider_not_in_the_table_is_skipped(store, models):
@@ -278,7 +275,7 @@ class SlowList:
         if key.startswith("slow"):
             self.asked.set()
             assert self.go.wait(10)
-        return [("m", None)]
+        return [Listed("m")]
 
 
 @pytest.mark.parametrize(("then", "left"), [("换一把", "new2"), ("移除", None)])
@@ -368,14 +365,19 @@ def test_overview_has_everything_but_the_key(connected, models):
     connected.assign(Task.AFTER, "absent", "x")
     connected.set_default("fake", "two")
     connected.assign(Task.CHAT, "fake", "自己的")
+    models.look_up()
     view = models.overview()
     assert KEY not in json.dumps(view, ensure_ascii=False)
 
     absent, fake, home, mine = view["providers"]
     assert absent["missing_package"] == "langchain-nowhere"
-    assert absent["models"] == [{"name": "x", "own": False, "context": 5000, "efforts": ("low",)}]
+    kind = {"built_in": True, "own": False, "in_use": True, "gone": False, "unchecked": False}
+    assert absent["models"] == [{"name": "x", "context": 5000, "efforts": ("low",)} | kind]
     assert (fake["connected"], fake["key_tail"], fake["missing_package"]) == (True, "abcd", "")
-    assert fake["models"][-1] == {"name": "自己的", "own": True, "context": 64_000, "efforts": ()}
+    assert fake["models"][-1] == {"name": "自己的", "context": 64_000, "efforts": ()} | kind | {
+        "built_in": False,
+        "own": True,
+    }
     assert (home["connected"], home["needs_key"]) == (False, False)
     assert (mine["connected"], mine["default_url"]) == (False, "")
 
@@ -531,7 +533,9 @@ def test_the_real_addresses_list_models_and_notice_a_bad_key(provider, poisoned,
         server.replies["/key"] = (200, {"data": {}})
     assert models.connect(provider, SecretStr(KEY), server.url) is True
     size = None if provider == "deepseek" else 5000
-    assert models.available(provider) == [("m1", size), ("m2", None)]
+    [view] = [p for p in models.overview()["providers"] if p["id"] == provider]
+    rows = view["models"][len(find(provider).models) :]
+    assert [(m["name"], m["context"]) for m in rows] == [("m1", size), ("m2", None)]
     assert "POISON" not in str(server.got)
     assert all(KEY in str(headers) and KEY not in path for path, headers, _ in server.got)
 
@@ -547,7 +551,6 @@ def test_only_an_address_the_user_typed_may_lack_a_model_list(server, tmp_path):
     server.replies = {"/v1/models": (404, {"error": {"message": "not found"}})}
     models = Models(SettingsStore(tmp_path / "s.json", MemoryKeys()))
     assert models.connect("custom", SecretStr(KEY), server.url + "/v1") is False
-    assert models.available("custom") is None
     usual = replace(find("openai"), default_url=server.url + "/v1")
     with pytest.raises(LLMError, match="服务商没有返回模型列表"):
         Models(SettingsStore(tmp_path / "t.json", MemoryKeys()), (usual,)).connect("openai", SecretStr(KEY))
@@ -635,10 +638,6 @@ def test_retired_models_are_gone():
 )
 def test_real_model_takes_effort(provider, model):
     assert find(provider).build(model, SecretStr(KEY), effort="low").reasoning_effort == "low"
-
-
-def test_effort_is_not_sent_to_a_model_without_levels():
-    assert find("qwen").build("qwen-plus", SecretStr(KEY), effort="low").reasoning_effort is None
 
 
 def test_app_loads_without_provider_packages():

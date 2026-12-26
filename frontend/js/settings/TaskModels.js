@@ -1,11 +1,12 @@
 import { computed } from "vue";
-import { TASKS } from "../labels/settings.js";
+import { PROVIDER, TASKS } from "../labels/settings.js";
 import { Glyph, SelectMenu } from "../ui/index.js";
-import { allModels, effortOf, modelKey, ownModel, parseKey } from "./modelOptions.js";
+import { effortOf, menuModels, modelKey, ownModel, parseKey } from "./modelOptions.js";
 import ProviderIcon from "./ProviderIcon.js";
 
 const COMPACT_STEPS = [20, 40, 60, 70, 80, 90];
 const RECOMMENDED = "auto"; // 下拉里「推荐」那一项的值；存的时候是 null
+const MORE = { value: "more", label: TASKS.more }; // 不是模型，选它是去「服务商」一页
 
 // 「模型分配」一页：默认模型、六项任务各用哪个模型和思考强度、自动压缩对话。
 // 可选的模型不足两个时六行锁住：分开指定没有意义。
@@ -15,49 +16,50 @@ export default {
   emits: ["default", "assign", "compact", "go-providers"],
   setup(props, { emit }) {
     // 收藏的在各家自己那一组里排前面
-    const models = computed(() => {
-      const all = allModels(props.settings).map((m) => ({ value: m.value, label: m.model, group: m.providerLabel, provider: m.provider }));
+    const optionsWith = (current) => {
+      const all = menuModels(props.settings, current).map((m) => ({ value: m.value, label: m.model, note: m.gone ? PROVIDER.gone : "", group: m.providerLabel, provider: m.provider }));
       return props.settings.providers.flatMap((p) => all.filter((m) => m.provider === p.id));
-    });
-    const locked = computed(() => models.value.length < 2);
+    };
     const defaultModel = computed(() => {
       const { chosen, using } = props.settings.default;
       const { provider, model } = chosen.model ? chosen : using || chosen;
       return { provider, model };
     });
     const defaultValue = computed(() => modelKey(defaultModel.value.provider, defaultModel.value.model));
+    const models = computed(() => optionsWith(defaultValue.value));
+    const locked = computed(() => models.value.length < 2);
     const defaultEffort = computed(() => effortOf(props.settings));
     const rows = computed(() =>
       TASKS.rows.map((row) => {
         const own = ownModel(props.settings, row.id);
-        return { ...row, own, value: modelKey(own.provider, own.model), effort: effortOf(props.settings, row.id) };
+        const value = modelKey(own.provider, own.model);
+        return { ...row, own, value, options: [{ value: "", label: TASKS.useDefault }, ...optionsWith(value), MORE], effort: effortOf(props.settings, row.id) };
       }),
     );
-    const taskOptions = computed(() => [{ value: "", label: TASKS.useDefault }, ...models.value]);
     const compactOptions = computed(() => [
       { value: RECOMMENDED, label: TASKS.recommended(props.settings.tasks.chat.using?.recommended_percent) },
       ...COMPACT_STEPS.map((n) => ({ value: n, label: n + "%" })),
       { value: "off", label: TASKS.off },
     ]);
     // 换模型时强度清掉（新模型不一定有那一档）；只改强度时带上已经选的家和模型，不能把「用默认」变成写死
-    const setDefault = (key) => emit("default", { ...parseKey(key), effort: "" });
+    const setDefault = (key) => (key === MORE.value ? emit("go-providers") : emit("default", { ...parseKey(key), effort: "" }));
     const setDefaultEffort = (effort) => emit("default", { ...defaultModel.value, effort });
-    const setModel = (row, key) => emit("assign", { task: row.id, ...parseKey(key), effort: "" });
+    const setModel = (row, key) => (key === MORE.value ? emit("go-providers") : emit("assign", { task: row.id, ...parseKey(key), effort: "" }));
     const setEffort = (row, effort) => emit("assign", { task: row.id, ...row.own, effort });
     const setCompact = (value) => emit("compact", value === RECOMMENDED ? null : value);
-    return { models, locked, defaultValue, defaultEffort, rows, taskOptions, compactOptions, setDefault, setDefaultEffort, setModel, setEffort, setCompact, TASKS, RECOMMENDED };
+    return { models, locked, defaultValue, defaultEffort, rows, compactOptions, setDefault, setDefaultEffort, setModel, setEffort, setCompact, TASKS, RECOMMENDED, MORE };
   },
   template: `
-    <div class="st-body st-body--one">
+    <div class="st-body">
       <div class="st-row st-row--head" aria-hidden="true"><span></span><span>{{ TASKS.model }}</span><span>{{ TASKS.effort }}</span></div>
       <div class="st-row st-block"><div class="st-row__text"><b>{{ TASKS.default }}</b><span>{{ TASKS.defaultNote }}</span></div>
-        <SelectMenu class="st-row__model" :options="models" :model-value="defaultValue" :label="TASKS.default" :placeholder="TASKS.none" :disabled="!models.length" @update:model-value="setDefault">
+        <SelectMenu class="st-row__model st-more" :options="[...models, MORE]" :model-value="defaultValue" :label="TASKS.default" :placeholder="TASKS.none" :disabled="!models.length" @update:model-value="setDefault">
           <template #icon="{ option }"><ProviderIcon :id="option.provider" :name="option.group" /></template></SelectMenu>
         <SelectMenu class="st-row__effort" :options="defaultEffort.options" :model-value="defaultEffort.value" :text="defaultEffort.text" :label="TASKS.default + ' · ' + TASKS.effort"
                     :disabled="!defaultEffort.options.length" :look="defaultEffort.options.length ? '' : 'quiet'" align-right @update:model-value="setDefaultEffort" /></div>
       <div class="st-jobs">
         <div v-for="r in rows" :key="r.id" class="st-row st-job"><div class="st-row__text"><b>{{ r.name }}</b><span>{{ r.note }}</span></div>
-          <SelectMenu class="st-row__model" :options="taskOptions" :model-value="r.value" :label="r.name" :disabled="locked" :look="r.own.model ? 'own' : 'quiet'" @update:model-value="setModel(r, $event)">
+          <SelectMenu class="st-row__model st-more" :options="r.options" :model-value="r.value" :label="r.name" :disabled="locked" :look="r.own.model ? 'own' : 'quiet'" @update:model-value="setModel(r, $event)">
             <template #icon="{ option }"><ProviderIcon v-if="option.provider" :id="option.provider" :name="option.group" /></template></SelectMenu>
           <SelectMenu class="st-row__effort" :options="r.effort.options" :model-value="r.effort.value" :text="r.effort.text" :label="r.name + ' · ' + TASKS.effort"
                       :disabled="locked || !r.effort.options.length" :look="r.effort.own ? 'own' : 'quiet'" align-right @update:model-value="setEffort(r, $event)" />

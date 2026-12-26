@@ -12,9 +12,19 @@ export const parseKey = (key) => {
 // 现在能用的服务商：连上了，而且要的包装了
 export const usableProviders = (settings) => settings.providers.filter((p) => p.connected && !p.missing_package);
 
-// 所有能选的模型：收藏的在前，其余按服务商的顺序
-export function allModels(settings) {
-  const all = usableProviders(settings).flatMap((p) => p.models.map((m) => ({ value: modelKey(p.id, m.name), provider: p.id, providerLabel: p.label, model: m.name, favorite: !!p.favorites?.includes(m.name) })));
+// 下拉里一家列哪几个：不超过 PER_PROVIDER 个，先保正在用的，再是收藏的、手动加的、内置的，还有空位才列清单上别的。先后不变
+const PER_PROVIDER = 12;
+function shortlist(provider, models) {
+  const rank = (m) => [m.in_use, provider.favorites?.includes(m.name), m.own, m.built_in, true].findIndex(Boolean);
+  const kept = new Set([...models].sort((a, b) => rank(a) - rank(b)).slice(0, PER_PROVIDER));
+  return models.filter((m) => kept.has(m));
+}
+
+// 下拉里能选的模型：收藏的在前，其余按服务商的顺序。没列全，别的在「服务商」一页。
+// current 是这个下拉现在选中的（modelKey 的值）：服务商已不提供的不列，除非正选着它
+export function menuModels(settings, current) {
+  const offered = (p) => p.models.filter((m) => !m.gone || modelKey(p.id, m.name) === current);
+  const all = usableProviders(settings).flatMap((p) => shortlist(p, offered(p)).map((m) => ({ value: modelKey(p.id, m.name), provider: p.id, providerLabel: p.label, model: m.name, gone: !!m.gone, favorite: !!p.favorites?.includes(m.name) })));
   return all.sort((a, b) => b.favorite - a.favorite);
 }
 
@@ -31,7 +41,7 @@ export function effortOf(settings, task) {
   const efforts = using?.efforts || [];
   const follows = !!task && !ownModel(settings, task).model;
   const own = efforts.includes(chosen.effort);
-  if (!efforts.length) return { text: follows || !using ? TASKS.noEffort : TASKS.effortUnsupported, value: "", own, follows, options: [] };
+  if (!efforts.length) return { text: follows || !using?.efforts ? TASKS.noEffort : TASKS.effortUnsupported, value: "", own, follows, options: [] };
   const options = [{ value: "", label: follows ? TASKS.followDefault : TASKS.efforts[""] }, ...efforts.map((e) => ({ value: e, label: TASKS.efforts[e] }))];
   return { text: TASKS.efforts[using.effort], value: own ? chosen.effort : "", own, follows, options };
 }
