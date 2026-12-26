@@ -114,7 +114,7 @@ def test_the_writer_gets_the_needed_settings_and_nothing_from_later(svc, nid, wo
     _give(svc, nid, fields.ABILITY, "序列", setting_changes.OPENING, value="序列 9")
     _give(svc, nid, fields.ABILITY, "序列", after, value="序列 7")  # 先记后面的
     _give(svc, nid, fields.ABILITY, "序列", before, value="序列 8")  # 再补前面的
-    _give(svc, nid, fields.ABILITY, "序列", before, value="序列 6", pending=True)
+    _give(svc, nid, fields.ABILITY, "序列", after, value="序列 6", pending=True)
     _give(svc, nid, fields.STATE, "左臂断了", before, good=False)
     _give(svc, nid, fields.STATE, "中毒", after, good=False)
     _give(svc, nid, fields.RESOURCE, "股份", setting_changes.OPENING, delta=3, unit="份")
@@ -338,8 +338,8 @@ def test_everything_is_stored_pending_with_positions_that_slice_the_body(svc, ni
         assert view.full([town])[0]["intro"] == "安静的小镇"
 
 
-def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, world):
-    """B24：写后更新提一条能力变化，作者点收下，下一章按位置取得到；这一章和更早的章还是原来的。"""
+def test_an_ability_change_is_seen_by_the_next_chapter_until_he_refuses_it(svc, nid, world):
+    """B24：写后更新提一条能力变化，不等作者点头，下一章就接着写；更早的章还是原来的；他不要，就退回去。"""
     _give(svc, nid, fields.ABILITY, "序列", setting_changes.OPENING, value="序列 9")
     chapter = _chapter(svc, nid)
     following = builders.planned_chapter(svc.root, nid, CA, story="罗兰接着往前走")
@@ -354,11 +354,52 @@ def test_an_ability_change_is_seen_by_the_next_chapter_once_accepted(svc, nid, w
         "text": "序列 8",
         "note": "喝了魔药",
     }
-    assert "序列：序列 9" in _sections(svc, nid, following)["settings"]
-    pending.accept(svc.root, nid, item["id"])
     assert "序列：序列 8" in _sections(svc, nid, following)["settings"]
     assert "序列：序列 9" in _sections(svc, nid, world[CA][0])["settings"]
+    pending.reject(svc.root, nid, item["id"])
+    assert "序列：序列 9" in _sections(svc, nid, following)["settings"]
     assert builders.waiting_in(svc.root, nid, chapter) == []
+
+
+def _stage_of_three(svc, nid) -> list[str]:
+    """一个阶段三步，一步一章，都还没写。"""
+    chapters = [builders.planned_chapter(svc.root, nid, CA, story="罗兰往前走") for _ in range(3)]
+    steps = builders.steps(svc.root, nid, CA, "遇袭", "装死", "反杀")
+    with novels.session(svc.root, nid) as s:
+        route.set_chapters(s, CA, {c: [step] for c, step in zip(chapters, steps)})
+    return chapters
+
+
+def _write(svc, nid, chapter, *changes) -> None:
+    chapterstore._put_chapter(svc.root, nid, CA, chapter, "一章", BODY, chapterstore.DONE, "ai")
+    _propose(svc, nid, chapter, _reply(变化=list(changes)))
+
+
+def _asked(svc, nid) -> list[dict]:
+    return [x for x in inbox.listing(svc, nid) if x["id"].startswith("pending:")]
+
+
+def test_he_is_asked_once_when_the_stage_ends_and_not_about_what_went_back(svc, nid, world):
+    """胳膊断了又长回来，阶段末等于没变：不问。中间几章照样知道它断着。"""
+    first, second, third = _stage_of_three(svc, nid)
+    _write(svc, nid, first, _change(栏="状态", 什么="左臂", 变成="断了", 有利=False), _change(什么="油", 增减=5))
+    assert _asked(svc, nid) == []
+    assert "左臂：断了" in _sections(svc, nid, second)["settings"]
+    _write(svc, nid, second, _change(什么="油", 增减=-2))
+    assert _asked(svc, nid) == []
+    _write(svc, nid, third, _change(栏="状态", 什么="左臂", 变成="长回来了", 没了=True))
+    [item] = _asked(svc, nid)
+    [oil] = [x for g in item["groups"] for x in g["items"]]
+    assert oil["name"] == "罗兰 · 油" and " → " in oil["text"] and oil["text"].count("第 ") == 2
+    with novels.session(svc.root, nid) as s:
+        arm = s.scalars(select(SettingChange).join(PersonItem, PersonItem.id == SettingChange.item_id))
+        assert [x.auto for x in arm if s.get(PersonItem, x.item_id).name == "左臂"] == [True, True]
+    said = []
+    svc.chat.tell = lambda novel_id, event, data: said.append((event, data))
+    inbox.act(svc, nid, item["id"], inbox.Reply("no"))
+    assert _asked(svc, nid) == []
+    [report] = [data for event, data in said if event == "report"]
+    assert [x["link"] for x in report["sections"][0]["rows"]] == [f"read:{c}" for c in (first, second, third)]
 
 
 def test_something_gained_can_be_used_up_later_in_the_same_reply(svc, nid, world):
@@ -1031,7 +1072,7 @@ def test_new_people_and_things_wait_for_the_author_and_go_with_a_rewrite(svc, ni
         ("灰河渡", "新设定", "两岸只有这一个渡口", ""),
     ]
     following = builders.planned_chapter(svc.root, nid, CA, story="接着走")
-    assert "阿蛮" not in _material(svc, nid, following).text()  # 没点头的写章看不到
+    assert "阿蛮" in _material(svc, nid, following).text("roster")  # 正文里来过了，不等他点头
     pending.accept(svc.root, nid, items[0]["id"])
     assert "- 阿蛮（人物）：工具人。船家的孙女" in _material(svc, nid, following).text("roster")
     assert "阿蛮" not in _material(svc, nid, world[CA][0]).text()  # 他从那一章起才有

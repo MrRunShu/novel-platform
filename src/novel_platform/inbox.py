@@ -56,12 +56,13 @@ _GONE = "这件事已经处理过了，或刚刚又变了，请看现在的。"
 @dataclass(frozen=True)
 class Reply:
     """作者的回答：key 是 yes / no / own（自己写，字在 text）/ skip，或某个选项的 key。选了选项时 text 是附的一句话；
-    reason 是不要的原因，picks 是批量里勾上的。后面几格只有开推卡用，steps 是推几步就停。"""
+    reason 是不要的原因，picks 是批量里勾上的，held 是他写了意见、交给 AI 去改的，先不定。后面几格只有开推卡用，steps 是推几步就停。"""
 
     key: str
     text: str = ""
     reason: str = ""
     picks: list[str] | None = None
+    held: list[str] = field(default_factory=list)
     opening: str = ""
     endpoint: str = ""
     pace: str = ""
@@ -94,9 +95,12 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
         if any(x["id"] == item_id for x in listing(service, novel_id)):
             raise
         raise Conflict(_GONE) from exc  # 另一个窗口刚抢先答了
+    after = done.pop("after", None)
     told = {"title": _recorded(now, item), "answer": _said(item, reply), "link": item.get("link"), **done}
     told["declined"] = reply.key == "no"
     service.chat.tell(novel_id, "done", {k: v for k, v in told.items() if v and k != "job"})
+    if after:
+        service.chat.tell(novel_id, "report", after)
     return done
 
 
@@ -656,22 +660,39 @@ def _waiting(now: _Now) -> Iterator[dict]:
             "card_id": card_id,
             "link": refs.card_ref(card_id) if card_id else _WORLD,
             "groups": _grouped(mine),
-            "yes": "收下",
+            "yes": "采纳",
+            "talk": True,
         }
         mark = _mark([(x["id"], x["text"]) for x in mine])
         what = "改动" if all(x["revised"] for x in mine) else "新内容"
-        yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样{what}，收下吗？", **more)
+        yield _item(f"pending:{mark}", "new", "batch", "等你点头", f"{len(mine)} 样{what}，采纳吗？", **more)
 
 
 def _tell_waiting(now: _Now, item: dict, reply: Reply) -> dict:
     listed = [x["id"] for group in item["groups"] for x in group["items"]]
-    chosen = [x for x in listed if reply.picks is None or x in reply.picks]
-    if not chosen or reply.key not in ("yes", "no"):
-        raise InvalidInput("请勾上要收下的，或选不要")
+    chosen = [x for x in listed if x not in reply.held and (reply.picks is None or x in reply.picks)]
+    if not (chosen or reply.held) or reply.key not in ("yes", "no"):
+        raise InvalidInput("请勾上要采纳的，或全部忽略")
     taken = reply.key == "yes"
-    with now.deciding(f"{'收下了' if taken else '没要'} {len(chosen)} 样新内容") as change:
-        pending.decide(now.service.root, now.novel_id, "accept" if taken else "reject", chosen)
-    return {"change_id": change.id}
+    refused = (
+        [x for x in listed if x not in [*chosen, *reply.held]] if taken else chosen
+    )  # 没勾的就是不要，不再问第二遍
+    after = _still_told(pending.written_on(now.service.root, now.novel_id, refused))
+    with now.deciding(f"{'采纳了' if taken else '没要'} {len(chosen)} 样新内容") as change:
+        if taken:
+            pending.decide(now.service.root, now.novel_id, "accept", chosen)
+        pending.decide(now.service.root, now.novel_id, "reject", refused)
+    return {"change_id": change.id, "after": after}
+
+
+def _still_told(chapters: list[tuple[int, str, str]]) -> dict | None:
+    """不要的那几样，正文里已经写了：说出是哪几章，改不改由他。"""
+    if not chapters:
+        return None
+    rows = [{"text": f"第 {no} 章，写到了{name}", "link": f"read:{chapter_id}"} for no, chapter_id, name in chapters]
+    body = "设定已经照你说的退回去了，正文没有动。不对的地方，打开那一章写条意见，AI 就去改那一段。"
+    title = f"有 {len(rows)} 章可能是照不要的内容写的"
+    return {"kind": "waiting", "title": title, "body": body, "sections": [{"kind": "kept", "rows": rows}]}
 
 
 # ---- 照意见改好的正文 ----

@@ -6,7 +6,19 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import abilities, entries, ids, lines, novels, proposals, setting_edit, setting_text
+from novel_platform.storage import (
+    abilities,
+    chapterstore,
+    entries,
+    ids,
+    lines,
+    novels,
+    proposals,
+    setting_changes,
+    setting_edit,
+    setting_text,
+    stage_end,
+)
 from novel_platform.storage.models import (
     Chapter,
     Character,
@@ -18,6 +30,7 @@ from novel_platform.storage.models import (
     Step,
 )
 from novel_platform.storage.setting_fields import BORN, CELLS, PENDING, parse, ref_of
+from novel_platform.storage.timeline import Timeline
 
 
 def accept(root: Path, novel_id: str, obj_id: str) -> None:
@@ -46,7 +59,9 @@ def decide(root: Path, novel_id: str, verb: Literal["accept", "reject"], obj_ids
         settings, cells = [], {}
         for obj_id in obj_ids:
             whole, _, field = obj_id.partition(".")
-            if field:
+            if "+" in obj_id:  # 同一样东西在几章里变了几次，一起定
+                settings += obj_id.split("+")
+            elif field:
                 cells.setdefault(whole, set()).add(field)
             elif obj_id in systems:
                 getattr(abilities, verb)(s, obj_id)
@@ -61,9 +76,10 @@ def decide(root: Path, novel_id: str, verb: Literal["accept", "reject"], obj_ids
 
 
 def waiting(s: Session) -> list[dict]:
-    """全书等作者点头的，每样 {id, kind: setting | person | line, name, text, link, card_id 哪张卡带出来的（说不清是空串）,
+    """全书等作者点头的。正文里写出来的，要等那个阶段写完才列（见 stage_end）。每样 {id, kind: setting | person | line, name, text, link, card_id 哪张卡带出来的（说不清是空串）,
     revised 是不是原来就有、AI 改过的，of 这一格是谁的}。写了、改了的每一格各算一样，id 是「id.格子」，name 是格子的名字：
     他能一格一格地定，点头的就是他看到的。"""
+    held = stage_end.unfinished(s)
     of_step = dict(s.execute(select(Step.id, Step.card_id)).all())
     of_chapter = dict(s.execute(select(Chapter.id, Chapter.card_id)).all())
     came_in = {  # 正文里写到才有的，是哪一章
@@ -84,6 +100,8 @@ def waiting(s: Session) -> list[dict]:
     for model, kind in ((Entry, "setting"), (Character, "person")):
         for x in s.scalars(select(model).where(model.state == PENDING).order_by(model.created)):
             card_id = of_step.get(x.from_step) or of_chapter.get(came_in.get(x.id))
+            if x.prev is None and came_in.get(x.id) in held:
+                continue
             parts, revised = _parts(s, x), x.prev is not None
             if len(parts) > 1:
                 same = {"kind": kind, "link": ref_of(x), "card_id": card_id or "", "revised": revised, "of": x.name}
@@ -97,20 +115,16 @@ def waiting(s: Session) -> list[dict]:
         entry = s.get(Entry, x.entry_id)
         if entry.state != PENDING:  # 跟着整条一起来的，收下那一条就收下了
             add(x, "setting", entry.name, x.text, ref_of(entry))
-    for x in s.scalars(select(SettingChange).where(SettingChange.state == PENDING).order_by(SettingChange.created)):
-        name, tag, text = setting_text.told(s, x)
+    for changes in _by_thing(s, held):
+        x = changes[0]
+        name, tag, _ = setting_text.told(s, x)
         person_id = x.person_id or (s.get(PersonItem, x.item_id).person_id if x.item_id else None)
         entry_id = x.entry_id or (s.get(EntryRule, x.rule_id).entry_id if x.rule_id else None)
         holder = s.get(Character, person_id) if person_id else s.get(Entry, entry_id)
-        kind = "person" if person_id else "setting"
-        add(
-            x,
-            kind,
-            name,
-            "：".join(filter(None, (tag, text))),
-            ref_of(holder),
-            of_chapter.get(x.chapter_id),
-        )
+        same = {"kind": "person" if person_id else "setting", "link": ref_of(holder), "revised": True, "of": ""}
+        text = "：".join(filter(None, (tag, _course(s, changes))))
+        card_id = of_chapter.get(x.chapter_id) or ""
+        out.append({"id": "+".join(c.id for c in changes), "name": name, "text": text, "card_id": card_id, **same})
     for p in abilities.proposals(s):
         link = ids.make_ref("system", p["was"]["id"]) if p["was"] else ""
         out.append(
@@ -128,6 +142,61 @@ def waiting(s: Session) -> list[dict]:
     of_line = proposals.cards_of_lines(s)
     for x in s.scalars(select(Line).where(Line.state == PENDING).order_by(Line.serial)):
         add(x, "line", x.name, x.role, ids.make_ref("line", x.id), of_line.get(x.id))
+    return out
+
+
+def _by_thing(s: Session, held: set[str]) -> list[list[SettingChange]]:
+    """等点头的变化，同一张卡里同一样东西变了几次的放在一起，按先后。阶段还没写完的不在里面。"""
+    order, out = Timeline(s), {}
+    rows = list(s.scalars(select(SettingChange).where(SettingChange.state == PENDING).order_by(SettingChange.created)))
+    placed = setting_changes.in_order(order, rows)
+    for x in [*placed, *(x for x in rows if x not in placed)]:
+        if x.chapter_id in held:
+            continue
+        place = order.place_of(x) if x in placed and x.chapter_id else None
+        key = (setting_changes.owner_ref(x), x.field, place.card_id) if place else x.id
+        out.setdefault(key, []).append(x)
+    return list(out.values())
+
+
+def _course(s: Session, changes: list[SettingChange]) -> str:
+    """写成了什么；变了几次的，说清哪一章变成什么。"""
+    said = [setting_text.told(s, x)[2] for x in changes]
+    if len(said) == 1:
+        return said[0]
+    order = Timeline(s)
+    return " → ".join(f"第 {order.place_of(x).chapter_no} 章{text}" for x, text in zip(changes, said))
+
+
+def written_on(root: Path, novel_id: str, obj_ids: list[str]) -> list[tuple[int, str, str]]:
+    """作者不要这几样了：正文里已经照着写的是哪几章 [(第几章, 章 id, 照着谁写的)]。从变的那一章起，提到了他（它）名字的都算。"""
+    with novels.session(root, novel_id) as s:
+        order, since = Timeline(s), _since(s, obj_ids)
+    out = []
+    for card_id, chapter_id in order.chapters if since else []:
+        place = order.chapter(chapter_id)
+        if place.at < min(since.values()) or place.at not in order.written:
+            continue
+        body = chapterstore.read_card_chapter(root, novel_id, card_id, chapter_id)["body"]
+        if names := [x for x, at in since.items() if place.at >= at and x in body]:
+            out.append((place.chapter_no, chapter_id, "、".join(names)))
+    return out
+
+
+def _since(s: Session, obj_ids: list[str]) -> dict[str, tuple]:
+    """这几样说的是谁、从故事的哪里起 {名字: at}。"""
+    order, out = Timeline(s), {}
+    for obj_id in [x for one in obj_ids for x in one.partition(".")[0].split("+")]:
+        change = s.get(SettingChange, obj_id)
+        row = s.get(Character, obj_id) or s.get(Entry, obj_id)
+        if row and row.prev is None:
+            born = (SettingChange.person_id == obj_id) | (SettingChange.entry_id == obj_id)
+            change = s.scalar(select(SettingChange).where(born, SettingChange.field == BORN))
+        if change is None or change.chapter_id is None:
+            continue
+        name = setting_text.told(s, change)[0].partition(" · ")[0]
+        at = setting_changes.happened_at(order, change)
+        out[name] = min(at, out.get(name, at))
     return out
 
 

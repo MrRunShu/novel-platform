@@ -2,7 +2,7 @@
 
 打算写的（步上登记的变化、要埋要收的伏笔）作者早就点过头：正文写到了就直接算数，没写到的还是打算；
 写成了别的样子，照正文记成待确认的，在路线图那一步上留个问题。
-别的都是模型新提的，存成待确认；完全不问时直接收下。要么全落库，要么一条都不留。
+别的都是模型新提的，存成待确认，写完一个阶段才一起问作者（见 storage/stage_end.py）；完全不问时直接收下。要么全落库，要么一条都不留。
 """
 
 import logging
@@ -33,6 +33,7 @@ from novel_platform.storage import (
     setting_changes,
     setting_edit,
     setting_text,
+    stage_end,
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Character, Entry, SettingChange, Step
@@ -176,6 +177,8 @@ def _store(
         settings += sum(_arrive(s, chapter_id, x) for x in result["arrived"])
         _put_on_lines(s, desk.novel_id, result, names["线"], {x["n"]: x["id"] for x in facts.steps})
         lines.use_on_steps(s, desk.card_id)
+        if not desk.auto:
+            stage_end.let_pass(s, desk.card_id)
     if desk.auto:
         _accept_all(desk, chapter_id)
     return {"settings": settings, "lines": len(result["new_lines"])}

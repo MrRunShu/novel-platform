@@ -265,7 +265,7 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     app.settle(app.report("分好章了"))
     app.button("写第 1 章", bar).click()
     asked = app.settle(app.report("写好了第 1 章"))
-    assert any("新内容，收下吗" in x for x in asked)  # 写完带出来的变化、新出场的人
+    assert any("新内容，采纳吗" in x for x in asked)  # 写完带出来的变化、新出场的人
     page.locator(".cp-process__line").click()
     page.locator(".cp-process__sec[data-sec=changed]").wait_for()
     app.shot("流程_写章过程")

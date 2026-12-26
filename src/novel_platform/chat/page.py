@@ -108,8 +108,8 @@ def _facing(waiting: list[dict], page: Page) -> str:
     rows += [f"- {o['text']}" + (f"：{o['effect']}" if o["effect"] else "") for o in x.get("options", [])]
     rows += [f"- {d['label']}：{d['text']}" for d in x.get("details", [])]
     rows += [f"- {d['name']}\n  改前：{d['before']}\n  改后：{d['after'] or '（删掉）'}" for d in x.get("diff", [])]
-    items = [i for group in x.get("groups", []) for i in group["items"]]
-    rows += [f"- {i['name']}：{i['text']}" for i in items[:_ITEMS_MOST]]
+    items = [(g.get("of", ""), i) for g in x.get("groups", []) for i in g["items"]]
+    rows += [f"- {of and of + '的'}{i['name']}：{i['text']}" for of, i in items[:_ITEMS_MOST]]
     if len(items) > _ITEMS_MOST:
         rows.append(f"- 还有 {len(items) - _ITEMS_MOST} 样")
     buttons = [x.get("yes"), x.get("no"), x.get("skippable") and "跳过（由你来定）"]

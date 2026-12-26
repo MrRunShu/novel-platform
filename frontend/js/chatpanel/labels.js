@@ -80,8 +80,12 @@ export const CARD = {
   reason: "原因（可选）",
   why: (text) => `推荐：${text}`,
   note: "附一句话（可选）",
-  pickedYes: (yes, n) => `${yes}所选 ${n} 样`,
+  pickedYes: (yes, n, m = 0) => [(n || !m) && `${yes} ${n} 样`, m && `${m} 样让 AI 改`].filter(Boolean).join("，"),
   ignoreAll: "全部忽略",
+  note1: "有意见写这里，没有就空着",
+  noteFor: (name) => `对「${name}」的意见`,
+  noteOn: (of, name, text) => `${of ? `${of}的` : ""}${name}：${text}`,
+  revise: (said) => `下面这几样请按我的意见改，改好再给我看：\n${said.map((x) => `- ${x}`).join("\n")}`,
   group: { setting: "设定", person: "人物", line: "故事线", resource: "资源", stage: "阶段卡", paragraph: "正文" },
   detail: { what: "内容", why: "产生原因", adopted: "采纳后", ignored: "忽略后" },
 };

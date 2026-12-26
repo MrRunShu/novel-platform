@@ -26,6 +26,7 @@ class ActIn(Body):
     text: str = Field("", max_length=TEXT_MAX)
     reason: str = Field("", max_length=TEXT_MAX)
     picks: list[str] | None = None  # 批量里勾上的；不带就是全部
+    held: list[str] = []  # 批量里写了意见、让 AI 去改的：这一次不定
     origin: str = Field("", max_length=TEXT_MAX)
     ending: str = Field("", max_length=TEXT_MAX)
     until: Literal["end", "steps"] = "end"
@@ -53,7 +54,7 @@ def _shown(svc: Svc, novel_id: str, item: dict) -> dict:
 def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
     """回 {change_id} 或 {job}，都没有是 {}。答过的、过时的是 409。"""
     reply = inbox.Reply(
-        **body.model_dump(include={"key", "text", "reason", "picks", "mode"}),
+        **body.model_dump(include={"key", "text", "reason", "picks", "held", "mode"}),
         opening=body.origin,
         endpoint=body.ending,
         pace=_PACES.get(body.pace, body.pace),

@@ -235,7 +235,7 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-diff { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--ui-r-10); background: var(--ui-ai-wash); }
 .ch-grp { display: flex; flex-direction: column; }
 .ch-grp__name { padding: 2px 0 0 2px; font-size: var(--ui-fs-12); font-weight: 700; color: var(--ui-muted); }
-.ch-it { display: flex; align-items: flex-start; gap: 2px; min-height: 34px; }
+.ch-it { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px; min-height: 34px; }
 .ch-ck { flex: none; width: 34px; height: 34px; margin-left: -7px; padding: 0; border: 0; border-radius: var(--ui-r-8); background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .ch-ck:hover { background: var(--ui-hover); }
 .ch-ck i { width: 18px; height: 18px; box-sizing: border-box; border: 1.5px solid #B9B4A7; border-radius: 5px; background: var(--ui-surface); display: flex; align-items: center; justify-content: center; color: #FFFFFF; font-size: 11px; font-style: normal; line-height: 1; }
@@ -244,6 +244,8 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-it__main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 2px; padding-top: 4px; }
 .ch-it__name { flex: 0 1 auto; max-width: 55%; padding: 1px 6px; border: 0; border-radius: var(--ui-r-8); background: transparent; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
 .ch .ch-it__name { font-family: var(--ui-font-work); font-size: var(--ui-fs-14); }
+/* 一样东西下面写意见的一行：和名字对齐 */
+.ch-it__note { flex: 0 0 calc(100% - 35px); margin: 2px 0 8px 35px; box-sizing: border-box; min-height: var(--ui-hit-2); }
 button.ch-it__name { cursor: pointer; }
 button.ch-it__name:hover { background: var(--ui-soft); }
 .ch-it__text { flex: 1; min-width: 0; white-space: pre-line; font-size: var(--ui-fs-13); line-height: 1.45; color: var(--ui-muted); overflow-wrap: anywhere; }

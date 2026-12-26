@@ -285,13 +285,13 @@ def test_batch_takes_everything_in_one_click_or_only_the_ticked(show):
     g, area = show("batch")
     area.locator(".ch-it__name", has_text="窃盗").click()
     assert calls(g, "go") == ["step:s6"]
-    area.get_by_role("button", name="采纳所选 9 样").click()
+    area.get_by_role("button", name="采纳 9 样").click()
     area.locator(".ch-leaf").wait_for(state="detached")
     assert calls(g, "card")[-1]["picks"] == [f"n{i}" for i in range(1, 10)]
 
     g, area = show("batch")
     area.get_by_role("checkbox", name="飞行高丽菜").click()
-    area.get_by_role("button", name="采纳所选 8 样").click()
+    area.get_by_role("button", name="采纳 8 样").click()
     area.locator(".ch-leaf").wait_for(state="detached")
     assert "n3" not in calls(g, "card")[-1]["picks"]
 
@@ -346,7 +346,7 @@ def test_buttons_stay_reachable_when_a_card_is_very_long(show):
     _, area = show("long")
     leaf, yes = (
         area.locator(".ch-leaf").bounding_box(),
-        area.get_by_role("button", name=re.compile("采纳所选")).bounding_box(),
+        area.get_by_role("button", name=re.compile("采纳 ")).bounding_box(),
     )
     assert ui_kit.inside(yes, leaf)
     assert area.locator(".ch-box").bounding_box()["height"] >= 70, "记录被卡挤没了"

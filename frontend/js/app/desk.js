@@ -1,5 +1,6 @@
 import { computed, nextTick, ref, shallowReactive, shallowRef, watch } from "vue";
 import { inboxAt, toItem } from "../book/inbox.js";
+import { batchItems } from "../chatpanel/cardQueue.js";
 import { DESK } from "./labels.js";
 
 const NOTES_MOST = 10; // 一句话最多带这么多条意见，和后端一样
@@ -20,13 +21,16 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, notes, wake
   const aside = shallowReactive(new Set()); // 他说先放着的，这次打开软件里不再摆出来
   const opening = ref(false); // 他刚答了开书的一问，后台还没接着干起来
   const quotes = shallowRef([]);
+  const revising = shallowRef([]); // 他写了意见、AI 正在改的那几样是谁身上的
+  const ownerOf = (id) => id.split(".")[0]; // 剩一格时 id 只有人的那一截
+  const beingRevised = (x) => x.type === "batch" && batchItems(x).every((it) => revising.value.some((id) => ownerOf(id) === ownerOf(it.id)));
   const request = shallowRef(null); // 见 ChatPanel 的 request
   let count = Date.now();
 
   watch(() => place.value.scope, () => ((offered.value = null), (pinnedId.value = ""), (onward.value = false)), { flush: "sync" });
 
   const stepNo = (cardId) => (stepId) => book.card(cardId).data?.route.steps.find((s) => s.id === stepId)?.n || 0;
-  const all = computed(() => (book.inbox.data || []).filter((x) => !aside.has(x.id)).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id) })));
+  const all = computed(() => (book.inbox.data || []).filter((x) => !aside.has(x.id) && !beingRevised(x)).map((x) => toItem(x, { nameOf, stepNo: stepNo(x.card_id) })));
   // 开书问到确认那一步才收这批新设定。刚答完一问的一瞬间后台会把它们先列出来，别闪给他看：点了也收不下
   const early = (x) => opening.value && x.kind === "new" && !x.card_id;
   const here = computed(() => inboxAt(all.value, place.value, cardIds()).filter((x) => !early(x)));
@@ -54,6 +58,7 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, notes, wake
   }
 
   async function act(card, reply) {
+    if (reply.held?.length) return revise(card, reply);
     if (card.id === chat.state.question?.id) return chat.answer(card, reply);
     const asked = card.id === chat.confirm.value?.id;
     opening.value = card.id.startsWith("open:");
@@ -70,6 +75,18 @@ export function openDesk(book, { chat, place, cardIds, nameOf, goTo, notes, wake
     if (asked) chat.putAside();
     if (reply.key === "no" && book.inbox.data.some((x) => x.id === card.id)) aside.add(card.id);
   }
+  // 有几样他写了意见：先把别的定下来，再把意见一起说给 AI。AI 改的时候，那几样先不摆出来催他
+  async function revise(card, { text, ...reply }) {
+    if (batchItems(card).length > reply.held.length) await book.change("POST", `/inbox/${card.id}/act`, reply);
+    revising.value = reply.held;
+    try {
+      await say(text);
+    } catch (e) {
+      revising.value = [];
+      tell(e); // 卡可能已经换了一张，写在它上面他看不到
+    }
+  }
+  watch(() => chat.state.reply, (now) => now || (revising.value = []));
   const answer = (id, reply) => act(all.value.find((x) => x.id === id), reply);
 
   // ---- 下一步 ----

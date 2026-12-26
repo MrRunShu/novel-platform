@@ -6,15 +6,16 @@
 |---|---|---|---|---|
 | 以后的打算 | 有 | 有 | 没有 | 没有 |
 | 备用的 | 有，标 spare | 没有 | 没有 | 没有 |
-| AI 新写、没点头的条目、人物、小规则 | 有，标 pending | 同左 | 没有 | 没有 |
+| AI 新写、没点头的条目、人物、小规则 | 有，标 pending | 同左 | 写完的章里出场的才有 | 同左 |
 | AI 改过、没点头的 | 改之后的，标 pending | 同左 | 改之前的 | 改之前的 |
-| 没点头的变化 | 单列在 proposals | 写进了写完的章、或开场就有的，单列在 proposed | 写进了写完的章的，单列在 proposed | 没有 |
+| 没点头的变化 | 单列在 proposals | 写进了写完的章、或开场就有的，单列在 proposed | 写进了写完的章的，单列在 proposed | 写进了写完的章的，先当真 |
 | 那时还没有的东西、之后的变化 | 没有 | 没有 | 没有 | 没有 |
 | 已经结束的状态、没有了的小规则 | 有，标 ended | 没有 | 没有 | 没有 |
 | 「秘密与留白」一类、人物的「秘密」一栏 | 有 | 有 | 有 | 没有，名单里也没有 |
 | 拒绝过的 | 没有（见 setting_edit.rejected） | 没有 | 没有 | 没有 |
 
-现在的样子只由点过头的变化算出来。写章要知道的（哪一章揭开什么、什么事不解释），由规划写进那一章的那段话，不从这里给。
+现在的样子只由点过头的变化算出来；只有写章例外：正文已经写出来的，作者还没来得及看，后面几章也得接着它写，
+作者不要了再撤（见 stage_end）。写章要知道的（哪一章揭开什么、什么事不解释），由规划写进那一章的那段话，不从这里给。
 看不到的在这里就去掉了，返回的东西里没有这些键，调用方不用、也不该再过滤。没填位置的变化不算进任何人看到的样子，
 只在 AUTHOR 那里数出有几条（unplaced）。
 """
@@ -133,6 +134,7 @@ class _Reading:
         self.changes = defaultdict(list)  # (谁的 id, 哪一栏) -> 那时候已经发生、点过头的变化，按先后
         self.waiting = defaultdict(list)  # 谁的 id -> 没点头的、没填位置的变化里他该看到的
         self.unborn = set()  # 那时候还没有的条目、小规则、人物的 id
+        self.arrived = set()  # 写完的章里已经出场的
         rows = list(self.s.execute(said.order_by(SettingChange.created)))
         if self.who == AUTHOR:
             for change in rows:
@@ -143,7 +145,9 @@ class _Reading:
             if change.field == setting_changes.BORN:
                 if at >= appeared:
                     self.unborn.add(_owner_id(change))
-            elif at < until and not change.state:
+                elif at in self.order.written:
+                    self.arrived.add(_owner_id(change))
+            elif at < until and (not change.state or self.who == WRITE and at in self.order.written):
                 self.changes[_owner_id(change), change.field].append(change)
             elif at < until and self._told(change, at):
                 self.waiting[_owner_id(change)].append(change)
@@ -191,11 +195,16 @@ class _Reading:
         self.systems = [{"ref": ref, "kind": "力量体系", **self._system(x)} for ref, x in stored.items()]
 
     def _visible(self, statement) -> list[tuple[Entry | Character, dict]]:
-        """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，写章和检查看到的是改之前的。"""
+        """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，写章和检查看到的是改之前的；
+        AI 新写的他们看不到，除非正文里已经出场了。"""
         out = []
         for row in self.s.scalars(statement):
             cells = {field: getattr(row, field) for field in fields.CELLS[type(row)].model_fields}
-            if self.who in (WRITE, CHECK) and row.state == fields.PENDING:
+            if (
+                self.who in (WRITE, CHECK)
+                and row.state == fields.PENDING
+                and not (row.prev is None and row.id in self.arrived)
+            ):
                 cells = row.prev
             hidden = row.state == fields.REJECTED or row.id in self.unborn or cells is None
             hidden = hidden or fields.ref_of(row) in self.hide

@@ -37,7 +37,7 @@ def settle_until(app, title: str) -> None:
 
 def clear_loose(app) -> None:
     """预置的书里有一条等点头的新线，在哪一页都摆着：先收下，不挡着后面。"""
-    app.press("收下所选 1 样")
+    app.press("采纳 1 样")
 
 
 @WIDTHS
@@ -604,3 +604,17 @@ def test_an_ability_shows_its_name_beside_how_good_he_is(start, width):
     app.button("保存", page.locator(".wp-pc")).click()  # 原样存回去，名字和现状都不变
     page.locator(".wp-pe").wait_for(state="detached")
     page.locator(".wp-pc").get_by_text("看懂规则：第一条").wait_for()
+
+
+def test_he_says_what_he_does_not_like_under_each_one_and_hands_in_once(start):
+    """每一样下面写意见，一次交上去：意见一起说给 AI，AI 改的时候这张卡不催他；说完没改，还是要他定。"""
+    app = start()
+    app.go(f"/n/{app.made['novel_id']}/world")
+    name = app.leaf.locator(".ch-it__name").first.inner_text()
+    app.button("采纳 1 样", app.leaf).wait_for()
+    app.leaf.get_by_label(f"对「{name}」的意见").fill("太平了，换一个")
+    app.shot("意见_写在每一样下面")
+    app.button("1 样让 AI 改", app.leaf).click()
+    said = app.chat.locator("[data-kind=author]").last
+    said.get_by_text(f"{name}：太平了，换一个").wait_for()
+    app.button("采纳 1 样", app.leaf).wait_for()

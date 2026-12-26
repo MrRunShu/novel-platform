@@ -242,13 +242,11 @@ def test_new_things_are_grouped_by_card_and_taken_in_one_go(book, filled):
     assert "老葛" in book.waiting()
 
 
-def test_picking_some_leaves_the_others_waiting(book, filled):
+def test_what_he_leaves_unpicked_is_refused_and_not_asked_again(book, filled):
     mine = _batch(book, filled)
     person = next(x["id"] for g in mine["groups"] for x in g["items"] if x["name"] == "老葛")
     book.act(mine, "yes", picks=[person])
-    left = _batch(book, filled)
-    assert "老葛" not in _names(left)
-    book.act(left, "no")
+    assert "老葛" not in book.waiting()
     assert lines.list_lines(book.root, book.nid) == [] and book.inbox(filled) == []
 
 
@@ -699,7 +697,7 @@ def test_everything_new_in_one_chapter_is_asked_in_one_card(book):
         characters.create(s, "守夜的老周", born=chapter, pending=True, source="ai")
         entries.create(s, kinds.PLACE, "渡口", born=chapter, pending=True, source="ai")
     item = book.only("pending")
-    assert item["title"] == "3 样新内容，收下吗？" and item["card_id"] == card
+    assert item["title"] == "3 样新内容，采纳吗？" and item["card_id"] == card
     book.act(item, "yes")
 
 
@@ -712,25 +710,34 @@ def _pick(item, *names) -> list[str]:
 
 
 def test_what_ai_changed_on_a_person_is_decided_cell_by_cell(book):
-    """改了的每一格各占一样：勾了的收下，没勾的接着等，全忽略就退回原样。"""
+    """改了的每一格各占一样：勾了的收下，没勾的就是不要，退回原样，不再问。"""
     with book.session() as s:
         old = characters.create(s, "岑野", tier="主角", intro="守夜人", stance="钟不能停")
         setting_edit.propose(s, f"person:{old}", {"tags": ["嘴硬"], "identity": "普通年轻人", "stance": ""})
     item = book.only("pending")
-    assert item["title"] == "3 样改动，收下吗？"
+    assert item["title"] == "3 样改动，采纳吗？"
     assert _cells(item) == {
         ("岑野", "性格标签"): "嘴硬",
         ("岑野", "身份和经历"): "普通年轻人",
         ("岑野", "立场"): "（清空）",
     }
     book.act(item, "yes", picks=_pick(item, "身份和经历"))
-    item = book.only("pending")
-    assert [name for _, name in _cells(item)] == ["性格标签", "立场"]
-    book.act(item, "no")
     with book.session() as s:
         now = s.get(Character, old)
         assert (now.identity, now.tags, now.stance, now.state) == ("普通年轻人", [], "钟不能停", "") and now.mine
     assert not [x for x in book.inbox() if x["id"].startswith("pending:")]
+
+
+def test_what_he_has_an_opinion_on_is_left_for_ai_while_the_rest_is_settled(book):
+    with book.session() as s:
+        old = characters.create(s, "岑野", stance="钟不能停")
+        setting_edit.propose(s, f"person:{old}", {"tags": ["嘴硬"], "identity": "普通年轻人", "stance": "钟可以停"})
+    item = book.only("pending")
+    book.act(item, "yes", picks=_pick(item, "身份和经历"), held=_pick(item, "性格标签"))
+    [[left]] = [g["items"] for g in book.only("pending")["groups"]]
+    assert left["text"] == "性格标签：嘴硬"
+    with book.session() as s:
+        assert (s.get(Character, old).identity, s.get(Character, old).stance) == ("普通年轻人", "钟不能停")
 
 
 def test_a_new_person_can_be_taken_in_part_and_a_changed_place_too(book):
@@ -746,9 +753,6 @@ def test_a_new_person_can_be_taken_in_part_and_a_changed_place_too(book):
         ("老周", "办事方式"): "先问价钱",
     }
     book.act(item, "yes", picks=_pick(item, "一句话", "介绍"))
-    item = book.only("pending")
-    assert [name for _, name in _cells(item)] == ["渡口", "老周"]  # 只剩一格的，不再拆开
-    book.act(item, "no")
     with book.session() as s:
         assert (s.get(Character, new).intro, s.get(Character, new).manner) == ("看门的", "")
         assert s.get(Entry, place).intro == "新渡口" and [r.text for r in entries.rules_of(s, place)] == ["夜里不开船"]

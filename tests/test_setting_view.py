@@ -193,7 +193,7 @@ def _plant_everything_hidden(book: Book) -> None:
     book.entry(kinds.SECRET, "天机留白", intro="天机：为什么爆发", rules=["天机"], later="天机")
     book.do(builders.rule, town.partition(":")[2], "天机：AI 补的", pending=True)
     book.change(town, "intro", 3, value="天机：烧掉了", why="天机", quote="天机")
-    book.change(town, "tags", 1, value=["天机"], pending=True)
+    book.change(town, "tags", 3, value=["天机"], pending=True)
     refused = book.entry(name="天机被拒", pending=True)
     book.do(setting_edit.reject, refused.partition(":")[2])
     edited = book.entry(name="明面旧名", intro="明面旧样子", rules=["明面旧规矩"], later="天机")
@@ -301,7 +301,8 @@ def test_planning_and_checking_are_told_both_the_accepted_value_and_the_one_alre
     level = book.item(hero, "能力", "等级", value="序列 9")
     book.change(level, "now", 1, value="序列 8", pending=True)
     here = before_chapter(book.ch[1])
-    assert book.holds(hero, WRITE, here)["等级"]["value"] == "序列 9"
+    assert book.holds(hero, WRITE, here)["等级"]["value"] == "序列 8", "正文已经写了，后面几章接着它写"
+    assert book.holds(hero, WRITE, before_chapter(book.ch[0]))["等级"]["value"] == "序列 9"
     for who in (PLAN, CHECK):
         shown = book.holds(hero, who, here)["等级"]
         assert shown["value"] == "序列 9"

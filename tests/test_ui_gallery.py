@@ -374,7 +374,7 @@ def test_effort_shows_what_is_really_used_and_whether_it_was_set(gallery):
     def tiers(name: str) -> list[str]:
         cell = dialog.locator(".st-row", has_text=name).locator(".st-row__effort")
         cell.locator(".ui-sel__btn").click()
-        found = [t.replace("✓", "").strip() for t in cell.locator(".ui-sel__opt").all_inner_texts()]
+        found = [t.replace("✓", "").strip().split("\n")[0] for t in cell.locator(".ui-sel__opt").all_inner_texts()]
         page.keyboard.press("Escape")
         return found
 

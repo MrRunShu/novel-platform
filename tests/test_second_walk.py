@@ -193,7 +193,7 @@ def test_he_sees_the_hero_before_being_asked_for_the_last_resort(tmp_path):
     run.pick("classic")
     card = _shown(run)
     assert card["title"] == "主角的底牌，选哪一个？"
-    assert [x["label"] for x in card["details"]] == ["名字", "介绍"] and card["details"][0]["text"] == "阿岚"
+    assert [x["label"] for x in card["details"]][:2] == ["名字", "介绍"] and card["details"][0]["text"] == "阿岚"
     assert card["link"].startswith("person:")
 
 

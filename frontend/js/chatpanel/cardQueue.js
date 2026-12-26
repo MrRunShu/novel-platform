@@ -19,6 +19,7 @@ export function newDraft(card) {
     own: "",
     reason: "",
     off: {}, // 批量卡里去掉勾的
+    notes: {}, // 批量卡里对哪一样写了什么意见
     value: card.input?.value || "",
     push: card.push ? { origin: card.push.origin || "", ending: card.push.ending || "", until: "end", steps: card.push.steps || 5, pace: "", mode: card.push.mode || "ask" } : null,
   };

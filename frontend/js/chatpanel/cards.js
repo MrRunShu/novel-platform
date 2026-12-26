@@ -168,15 +168,22 @@ const ProposalCard = {
     <Foot :card="card" :busy="busy" :no="reasonOpen ? '' : COMMON.ignore" :yes="card.yes || COMMON.adopt" @more="$emit('answer', { key: $event })" @no="askReason" @yes="$emit('answer', { key: 'yes' })" />`,
 };
 
-// 批量建议卡：分组、每样一个勾、先全勾上，所以一下就能全收；点名字去看它用在哪
+// 批量建议卡：每样一个勾、先全勾上，一次交上去。勾着的原样采纳，没勾的不要；能写意见的（card.talk），写了意见的那几样交给 AI 改
 const BatchCard = {
   components: { Foot },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
-    const picks = computed(() => batchItems(props.card).filter((it) => !props.draft.off[it.id]).map((it) => it.id));
+    const ticked = computed(() => batchItems(props.card).filter((it) => !props.draft.off[it.id]));
+    const noteOf = (it) => (props.card.talk && props.draft.notes[it.id]?.trim()) || "";
+    const held = computed(() => ticked.value.filter(noteOf).map((it) => it.id));
+    const picks = computed(() => ticked.value.filter((it) => !noteOf(it)).map((it) => it.id));
     const toggle = (it) => (props.draft.off[it.id] = !props.draft.off[it.id]);
-    return { picks, toggle, go: usePanel().go, yes: () => emit("answer", { key: "yes", picks: picks.value }), CARD, COMMON };
+    function yes() {
+      const said = props.card.groups.flatMap((g) => g.items.filter((it) => held.value.includes(it.id)).map((it) => CARD.noteOn(g.of, it.name, noteOf(it))));
+      emit("answer", { key: "yes", picks: picks.value, ...(said.length && { held: held.value, text: CARD.revise(said) }) });
+    }
+    return { held, picks, toggle, go: usePanel().go, yes, CARD, COMMON };
   },
   template: `
     <div class="ch-leaf__body">
@@ -184,9 +191,10 @@ const BatchCard = {
         <div v-for="it in g.items" :key="it.id" class="ch-it" :class="{ 'ch-it--off': draft.off[it.id] }">
           <button type="button" class="ch-ck" role="checkbox" :aria-checked="!draft.off[it.id]" :aria-label="it.name" :disabled="busy" @click="toggle(it)"><i aria-hidden="true"></i></button>
           <div class="ch-it__main"><component :is="it.link ? 'button' : 'span'" :type="it.link ? 'button' : null" class="ch-it__name" @click="it.link && go(it.link)">{{ it.name }}</component>
-          <span class="ch-it__text">{{ it.text }}</span></div></div></div>
+          <span class="ch-it__text">{{ it.text }}</span></div>
+          <input v-if="card.talk && !draft.off[it.id]" v-model="draft.notes[it.id]" type="text" class="ui-in ui-in--s ch-it__note" :placeholder="CARD.note1" :aria-label="CARD.noteFor(it.name)" :disabled="busy"></div></div>
     </div>
-    <Foot :card="card" :busy="busy" :no="card.no || CARD.ignoreAll" :yes="CARD.pickedYes(card.yes || COMMON.adopt, picks.length)" :blocked="!picks.length" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
+    <Foot :card="card" :busy="busy" :no="card.no || CARD.ignoreAll" :yes="CARD.pickedYes(card.yes || COMMON.adopt, picks.length, held.length)" :blocked="!picks.length && !held.length" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 
 // 活儿断了：写明原因和前面还在不在（在 card.body 里），从断的地方接着；card.no 是另一条路（「手动处理」）
