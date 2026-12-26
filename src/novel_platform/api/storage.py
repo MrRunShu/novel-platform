@@ -1,7 +1,7 @@
 """放书的文件夹的路由：在哪、打开、换一个。规矩都在 bookplace.py；HoldWhileMoving 在换的时候把别的请求挡在外面。"""
 
+import os
 import re
-import webbrowser
 
 from fastapi import APIRouter, Request
 from starlette.responses import JSONResponse
@@ -36,7 +36,8 @@ def open_storage(body: OpenIn, svc: Svc, place: Place):
     """在资源管理器里打开放书的文件夹。打不开的书也能看它的文件夹。"""
     place.check(svc.root)
     folder = novels.any_dir(svc.root, body.novel_id) if body.novel_id else svc.root
-    webbrowser.open(folder.resolve().as_uri())
+    folder.mkdir(parents=True, exist_ok=True)  # 一本书都没建过时，文件夹还不存在
+    os.startfile(folder.resolve())  # 不用 webbrowser：中文路径会被浏览器当成要搜索的字
     return {"ok": True}
 
 

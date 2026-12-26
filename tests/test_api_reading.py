@@ -1,7 +1,7 @@
 """正文页的目录、一章的正文和它带了什么、书架上写到哪、开着的别的窗口知道书改过了、放书的文件夹。"""
 
 import json
-import webbrowser
+import os
 
 import builders
 import pytest
@@ -135,12 +135,21 @@ def test_other_windows_hear_about_a_change_but_not_about_reads_or_failures(env):
 def test_the_folder_of_the_books_can_be_opened(env, monkeypatch):
     _, client, nid, root = env
     opened = []
-    monkeypatch.setattr(webbrowser, "open", opened.append)
+    monkeypatch.setattr(os, "startfile", opened.append)
     assert client.get("/api/storage").json() == {"dir": str(root.resolve()), "fixed": False, "problem": ""}
     client.post("/api/storage/open", json={})
     client.post("/api/storage/open", json={"novel_id": nid})
-    assert opened == [root.resolve().as_uri(), (root / nid).resolve().as_uri()]
+    assert opened == [root.resolve(), (root / nid).resolve()]
     assert client.post("/api/storage/open", json={"novel_id": "../x"}).status_code == 400
+
+
+def test_a_folder_that_is_not_there_yet_is_made_before_it_is_opened(tmp_path, monkeypatch):
+    books = tmp_path / "我的小说"
+    svc, _ = make_service(books, [])
+    opened = []
+    monkeypatch.setattr(os, "startfile", lambda folder: opened.append((folder, folder.is_dir())))
+    assert TestClient(create_app(svc)).post("/api/storage/open", json={}).json() == {"ok": True}
+    assert opened == [(books.resolve(), True)]
 
 
 def test_a_volume_starts_with_its_premise_and_a_step_can_say_what_else_happened(env):
