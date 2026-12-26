@@ -1,15 +1,17 @@
 """特化：想出和别人不一样的那一处，先替作者筛一遍，选定后把整套设定改顺。"""
 
+import logging
 import re
-from typing import Literal
+from functools import partial
+from typing import Any, Literal
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import Field, ValidationError, field_validator
+from pydantic import Field
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask, load_prompt
 from novel_platform.llm.context import bulleted
-from novel_platform.llm.parsing import Reply, read_reply
+from novel_platform.llm.parsing import Reply, read_reply, validate
 from novel_platform.skills import library as skill_library
 from novel_platform.skills import retrieve
 from novel_platform.storage.book_style import Style
@@ -17,6 +19,7 @@ from novel_platform.world import sheet
 from novel_platform.world.build import BLOCK, need_style
 from novel_platform.world.sheet import Op, PowerSystem, Sheet
 
+_log = logging.getLogger(__name__)
 _SKILLS = 3
 _ENOUGH = 2  # 筛完剩不到这么多个，就带着原因再想一次
 
@@ -119,18 +122,24 @@ def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) ->
 
 
 class _Rewrite(Reply):
-    ops: list[Op] = Field([])
-    systems: list[PowerSystem] = Field([])
-    style: Style | None = None
+    ops: list[Any] = Field([])
+    systems: list[Any] = Field([])
+    style: Any = None
 
-    @field_validator("style", mode="wrap")
-    @classmethod
-    def _bad_style_is_none(cls, value, check):
-        """写法是顺带猜的，写坏了就当没猜，不为它丢掉改好的设定。"""
+
+def _each(kind: type[Reply], rows: list, *, lenient: bool) -> list:
+    """一样一样查。lenient 时写坏的那几样丢掉，别的照收。"""
+    good, wrong = [], []
+    for row in rows:
         try:
-            return check(value)
-        except ValidationError:
-            return None
+            good.append(validate(kind, row, "其中一处"))
+        except AgentOutputError as exc:
+            wrong.append(str(exc))
+    if wrong and not lenient:
+        raise AgentOutputError("；".join(wrong))
+    if wrong:
+        _log.warning("改设定有几处写坏了，没有收：%s", "；".join(wrong))
+    return good
 
 
 def rewrite(
@@ -147,12 +156,24 @@ def rewrite(
     wishes 是他写在「想要」里的：设定里已经有的、和世界无关的不用动，所以只有它们时可以一处都不改。
     size 是 small、big，或空（作者自己说的点子，由模型判断）。with_style：顺带猜这本书的写法，它没写就是 None。"""
 
-    def parse(reply: str) -> dict:
+    def parse(reply: str, *, lenient: bool) -> dict:
         got = read_reply(_Rewrite, reply, "改设定的回复")
-        ops = now.resolve(got.ops, got.systems)
-        if changes and not (ops or got.systems):
+        systems = now.fit_layers(_each(PowerSystem, got.systems, lenient=lenient))
+        ops = now.resolve(_each(Op, got.ops, lenient=lenient), systems, lenient=lenient)
+        try:
+            stored = sheet.check_systems(systems)
+        except AgentOutputError as exc:
+            if not lenient:
+                raise
+            _log.warning("力量体系写坏了，没有收：%s", exc)
+            stored = []
+        if changes and not (ops or stored):
             raise AgentOutputError("一处都没改，改动没有落到设定里")
-        return {"ops": ops, "systems": sheet.check_systems(got.systems), "style": got.style}
+        try:
+            style = validate(Style, got.style, "写法") if got.style else None
+        except AgentOutputError:  # 顺带猜的，写坏了就当没猜
+            style = None
+        return {"ops": ops, "systems": stored, "style": style}
 
     text = "\n\n".join(
         (
@@ -166,4 +187,5 @@ def rewrite(
     )
     if with_style:
         text += "\n\n" + load_prompt("book_style")
-    return ask(model, "world_rewrite", text, parse, format_retries=1, block=BLOCK)
+    first, last = partial(parse, lenient=False), partial(parse, lenient=True)
+    return ask(model, "world_rewrite", text, first, format_retries=1, lenient=last, block=BLOCK)

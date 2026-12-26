@@ -3,11 +3,12 @@
 给模型看时每条编一个短号（e1、e2……），不让它抄随机的 id；resolve 把编号对回引用并查一遍，apply 落库。
 """
 
+import logging
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,6 +33,8 @@ from novel_platform.storage.models import Chapter, Character, Entry, EntryRule, 
 from novel_platform.storage.setting_fields import PENDING, REJECTED, Name
 from novel_platform.world import library
 
+_log = logging.getLogger(__name__)
+
 
 class Op(Reply):
     """对设定的一处改动。edit 里没写的格子不变。"""
@@ -43,13 +46,22 @@ class Op(Reply):
     intro: str = ""
     rules: list[str] | None = None
     links: list[str] | None = None
-    note: str = Field(min_length=1)
+    note: str = ""
 
 
 class PowerItem(Reply):
     name: str = Field(min_length=1)
     text: str = ""
     children: list["PowerItem"] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_a_sentence(cls, data: Any) -> Any:
+        """模型常把一级写成一句「名字：说明」。"""
+        if not isinstance(data, str):
+            return data
+        name, _, text = data.partition("：")
+        return {"name": name.strip(), "text": text.strip()}
 
 
 class PowerSystem(Reply):
@@ -124,26 +136,42 @@ class Sheet:
         except InvalidInput as exc:
             raise AgentOutputError(f"grade 不对：{exc}") from exc
 
-    def resolve(self, ops: list[Op], systems: list[PowerSystem] = ()) -> list[dict]:
+    def resolve(self, ops: list[Op], systems: list[PowerSystem] = (), *, lenient: bool = False) -> list[dict]:
         """查一遍并把编号换成引用，得到 apply 收的改动；能存起来，等作者选了再用。systems 是这次一起写的力量体系，links 能连到它们。
-        写重了、关联指空了这些小错自己收拾，不为它丢掉整份；不知道要动哪一条、要加什么的才退回去重写。"""
+        写重了、关联指空了这些小错自己收拾，不为它丢掉整份；不知道要动哪一条、要加什么的才退回去重写。
+        lenient 是没有机会再重写了：只丢掉那几处，别的照收。"""
         ops = self._tidy(ops)
         names = {x["name"] for x in (*self.entries.values(), *self.systems)}
         known = names | {op.name for op in ops if op.name} | {x.name for x in systems}
         problems, out = [], []
         for op in ops:
-            target = self.entries.get(op.id)
+            target, wrong = self.entries.get(op.id), ""
+            if op.op == "off" and target is None:  # 本来就没有，不用拿掉
+                continue
             if op.op == "add":
                 if op.kind not in self.kinds or not op.name or not op.intro:
-                    problems.append(f"新加的「{op.name}」要写 kind（{'、'.join(self.kinds)} 之一）、name 和 intro")
+                    wrong = f"新加的「{op.name}」要写 kind（{'、'.join(self.kinds)} 之一）、name 和 intro"
             elif target is None:
-                problems.append(f"没有编号「{op.id}」")
+                wrong = f"没有编号「{op.id}」"
+            if wrong:
+                problems.append(wrong)
+                continue
             links = [self.entries[x]["ref"] if x in self.entries else x for x in op.links or []]
             links = [x for x in links if x in known or x.startswith("entry:")]
             rules = [r for r in op.rules or [] if r]
             ref = target["ref"] if target else ""
-            out.append({**op.model_dump(), "ref": ref, "links": links, "rules": rules, "note": self.named(op.note)})
-        if problems:
+            out.append(
+                {
+                    **op.model_dump(),
+                    "ref": ref,
+                    "links": links,
+                    "rules": rules,
+                    "note": self.named(op.note) or f"改了「{op.name or target['name']}」",
+                }
+            )
+        if problems and lenient:
+            _log.warning("改设定有几处看不懂，没有收：%s", "；".join(problems))
+        elif problems:
             raise AgentOutputError("；".join(problems))
         return out
 
@@ -159,12 +187,28 @@ class Sheet:
             key = op.id or op.name
             if before := merged.get(key):
                 wrote = {k: v for k, v in op.model_dump().items() if v not in ("", None)}
-                op = before.model_copy(update={**wrote, "note": "；".join(dict.fromkeys((before.note, op.note)))})
+                op = before.model_copy(
+                    update={**wrote, "note": "；".join(dict.fromkeys(filter(None, (before.note, op.note))))}
+                )
             merged[key] = op
         return list(merged.values())
 
+    def fit_layers(self, systems: list[PowerSystem]) -> list[PowerSystem]:
+        """重写一套体系时，层的名字常被写成说明，和实际有几层对不上：用原来那一套的。"""
+        before = {x["name"]: [layer["name"] for layer in x["layers"]] for x in self.systems}
+        return [
+            x
+            if len(x.layers) == _depth(x.items) or x.name not in before
+            else x.model_copy(update={"layers": before[x.name]})
+            for x in systems
+        ]
+
     def _kind_of(self, op: Op) -> str:
         return op.kind or self.entries.get(op.id, {}).get("kind", "")
+
+
+def _depth(items: list[PowerItem]) -> int:
+    return 1 + max(_depth(x.children) for x in items) if items else 0
 
 
 def background(s: Session, novel_id: str) -> str:

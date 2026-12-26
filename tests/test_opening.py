@@ -545,6 +545,30 @@ def test_small_slips_in_a_rewrite_are_tidied_instead_of_sent_back(tmp_path):
     assert (city["op"], city["ref"], casino["name"], goddess["name"]) == ("edit", run.ref("王都"), "赌城", "")
 
 
+def test_what_cannot_be_read_is_dropped_alone_and_the_rest_is_kept(tmp_path):
+    """力量体系的一级写成了一句话、要拿掉一条不存在的：自己认得。真看不懂的重写一次，还不行就只丢那一处。"""
+    run = _book_with_template(tmp_path)
+    level = "见习（1～10 级）：会一招"
+
+    def reply(text):
+        good = [edit(text, "魔王", intro="最会打牌的人"), {"op": "off", "id": "e999", "note": "拿掉"}]
+        bad = [{"op": "edit", "id": "e998", "intro": "不知道是谁"}, {"op": "add", "name": "没写类别"}, "一句话"]
+        ladder = {"name": "牌技", "layers": ["职业", "阶位"], "items": [{"name": "赌徒", "children": [level]}]}
+        return {"ops": [*good, *bad], "systems": [ladder, {"name": "写坏了"}]}
+
+    run.ai.replies["world_rewrite"] = reply
+    with run.session() as s:
+        now = sheet.Sheet(s)
+    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big")
+    assert len(run.ai.asked("world_rewrite")) == 2, "先请它改一次"
+    assert [x["ref"] for x in got["ops"]] == [run.ref("魔王")]
+    [ladder] = got["systems"]
+    assert (
+        ladder["items"][0]["children"][0] | {"name": "见习（1～10 级）", "text": "会一招"}
+        == ladder["items"][0]["children"][0]
+    )
+
+
 def test_a_twist_replaces_the_system_it_names_and_never_the_authors(tmp_path):
     run = Run(tmp_path)
     _to_twist(run)
