@@ -314,7 +314,6 @@ def test_new_steps_after_written_chapters_are_split_without_asking_since_nothing
 
 def test_auto_takes_effect_without_asking_and_says_what_it_did(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
-    b.svc.jobs.on_done = b.svc.chat.report  # 只看分章：完全不问的分好不接着写
     job = b.split(split_reply([(1, 2)]), outline_reply("都讲。"), auto=True)
     assert job["detail"]["summary"] == "重新分章：2 章换成 1 章" and b.spans() == [("章名1", 1, 2)]
 

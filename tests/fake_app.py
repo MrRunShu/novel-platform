@@ -234,6 +234,8 @@ def _asked_for(said: str, messages: list) -> tuple | None:
     if said.startswith("新故事卡："):
         name = said.removeprefix("新故事卡：")
         return "create_card", {"text": f"# {name}\n\n## 核心\n{name}"}
+    if "一路写到写完" in said:
+        return "write_to_end", {}
     if "开推" in said:
         return "start_push", {"opening": "身无分文", "ending": "站在对岸", "pace": "轻松"}
     if "写进去" in said and (drafted := _draft_ids(messages)):

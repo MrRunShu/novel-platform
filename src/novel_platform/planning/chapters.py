@@ -28,8 +28,8 @@ _AT_ONCE = 8  # 一次最多写几章的话：再多，后面几章会越写越�
 _log = logging.getLogger(__name__)
 
 
-def start(service: "Service", novel_id: str, card_id: str, ask: str = "", auto: bool = False) -> dict:
-    """开始分章，或接着上次没做完的，马上返回这件活。ask 是作者的意见；auto 是完全不问，做完直接生效。
+def start(service: "Service", novel_id: str, card_id: str, ask: str = "", auto: bool = False, relay: str = "") -> dict:
+    """开始分章，或接着上次没做完的，马上返回这件活。ask 是作者的意见；auto 是完全不问，做完直接生效；relay 见 relay.py。
     没有要分的步、这张卡正有别的活，当场报错。"""
     with novels.session(service.root, novel_id) as s:
         chapter_plans.open_pieces(route.read(s, card_id))
@@ -38,7 +38,7 @@ def start(service: "Service", novel_id: str, card_id: str, ask: str = "", auto: 
     def work(job: Job) -> None:
         _work(job, service, card_id, model, ask, auto)
 
-    return service.jobs.start(novel_id, card_id, KIND, _LABEL, work, {"n": 0, "of": 0, "auto": auto})
+    return service.jobs.start(novel_id, card_id, KIND, _LABEL, work, {"n": 0, "of": 0, "auto": auto, "relay": relay})
 
 
 def _work(job: Job, service: "Service", card_id: str, model: BaseChatModel, ask: str, auto: bool) -> None:

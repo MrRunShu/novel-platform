@@ -58,18 +58,20 @@ def _plan(service: "Service", novel_id: str, job: dict) -> dict | None:
     return {"title": "分好章了", "body": body, "link": link, "change_id": detail["change_id"]}
 
 
+def chapter_row(done: dict) -> dict:
+    """写完的一章占一行。"""
+    text = f"第 {done['position']} 章「{done['title']}」，{done['chars']} 字"
+    return {"text": text, "link": f"read:{done['chapter_id']}", "change_id": done["change_id"]}
+
+
 def _write(service: "Service", novel_id: str, job: dict) -> dict | None:
     done = job["detail"]["done"]
     if not done:
         return None
-    rows = [
-        {
-            "text": f"第 {x['position']} 章「{x['title']}」，{x['chars']} 字",
-            "link": f"read:{x['chapter_id']}",
-            "change_id": x["change_id"],
-        }
-        for x in done
-    ]
+    if job["detail"].get("relay"):  # 每一章写完时都说过了
+        body = "\n".join(job["detail"]["notes"])
+        return {"title": f"写完了，一共 {len(done)} 章", "body": body, "link": refs.card_ref(job["owner_id"])}
+    rows = [chapter_row(x) for x in done]
     title = f"写好了{rows[0]['text']}" if len(rows) == 1 else f"写好了 {len(rows)} 章"
     body = "\n".join(filter(None, [done[-1]["summary"], *job["detail"]["notes"]]))
     return {"title": title, "body": body, "sections": _section("changed", rows)}

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from novel_platform import deduce
+from novel_platform import deduce, relay
 from novel_platform.errors import Conflict, InvalidInput
 from novel_platform.planning import chapters
 from novel_platform.storage import (
@@ -71,6 +71,8 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
     kind, _, rest = item_id.partition(":")
     if kind == "push":
         return push(service, novel_id, rest, reply) if reply.key == "yes" else {}
+    if kind == "relay":
+        return _hand_over(service, novel_id, rest, reply) if reply.key == "yes" else {}
     now = _Now(service, novel_id)
     item = next((x for x in _everything(now) if x["id"] == item_id), None)
     if item is None:
@@ -94,11 +96,37 @@ def push_card(service: "Service", novel_id: str, card_id: str) -> dict:
     return _item(f"push:{card_id}", "decision", "push", "推演", f"推演「{aims['name']}」", **more)
 
 
-def push(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict:
+def relay_card(service: "Service", novel_id: str, card_id: str) -> dict | None:
+    """「交给 AI」开始前的确认：会做到哪、大约写几章。从推演开始的，同时是一张开推卡。现在接不了是 None。"""
+    if (ahead := relay.plan(service, novel_id, card_id)) is None:
+        return None
+    first, text = ahead
+    more = {"card_id": card_id, "body": text, "yes": "开始", "no": "先不用"}
+    if first == deduce.KIND:
+        more["push"] = push_card(service, novel_id, card_id)["push"]
+    card_type = "push" if first == deduce.KIND else "confirm"
+    return _item(f"relay:{card_id}", "decision", card_type, "交给 AI", "一路写到写完", **more)
+
+
+def _hand_over(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict:
+    ahead = relay.plan(service, novel_id, card_id)
+    if ahead is None:
+        raise Conflict(_GONE)
+    if ahead[0] == deduce.KIND:
+        return push(service, novel_id, card_id, reply, onward=reply.mode)
+    return {"job": relay.go(service, novel_id, card_id, ahead[0], reply.mode)}
+
+
+def push(service: "Service", novel_id: str, card_id: str, reply: Reply, onward: str = "") -> dict:
+    """onward 是推完接着往下做时中途问不问，空着是推完就停。"""
+    if onward and reply.steps:
+        raise InvalidInput("要一路写到写完，就不能只推几步")
     given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
     now = deduce.look(service, novel_id, card_id)["aims"]
     aims = {k: v for k, v in given.items() if v and v != now[k]}  # 没改的不算作者定过
-    return {"job": deduce.start(service, novel_id, card_id, mode=reply.mode, steps=reply.steps, aims=aims)}
+    return {
+        "job": deduce.start(service, novel_id, card_id, mode=reply.mode, steps=reply.steps, aims=aims, relay=onward)
+    }
 
 
 # ---- 公用的 ----

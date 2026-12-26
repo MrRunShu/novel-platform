@@ -57,7 +57,6 @@ class Tale:
         """开（或重开）软件。"""
         self.models = FakeModels(lambda: self.teller)
         self.svc = Service(self.root, self.models, plan_guide=PLAN_GUIDE)
-        self.svc.jobs.on_done = self.svc.chat.report  # 只看推演：完全不问的推完不接着分章
 
     def session(self):
         return novels.session(self.root, self.nid)

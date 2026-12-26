@@ -7,7 +7,7 @@
 没干完的活用 resume_writing 接着来：接着写、重新写还是只做剩下的，按停下的那一章的现状定。
 
 活的 detail：
-  todo 是还要做的 [{mode, chapter_id, idea}]，头一项是正在做的；rest 是做完它们还接不接着写剩下的；auto 是完全不问
+  todo 是还要做的 [{mode, chapter_id, idea}]，头一项是正在做的；rest 是做完它们还接不接着写剩下的；auto 是完全不问；relay 是写完接不接着往下做
   chapter_id、position、mode、target_words 是正在写的那一章；thought、looked 是它动笔前想好的；scope、round 是在查哪一层、改过几轮
   wrote / total 是写完几章、一共几章；notes 是要告诉作者的话
   done 是写完的每一章 [{chapter_id, position, title, chars, change_id, proposed, summary, over_limit}]
@@ -203,6 +203,7 @@ def start_writing(
     *,
     rest: bool = False,
     auto: bool = False,
+    relay: str = "",
     autosave_every: float = 2.0,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict:
@@ -210,7 +211,7 @@ def start_writing(
     都当场报错，不留下一件注定失败的活。
     items 是按顺序要写的章 [{mode, chapter_id, idea}]：new 写下一个要写的章（chapter_id 可以不给），
     continue 接着写未写完的那一章，rewrite 重写它。rest 为真：items 写完后接着把这张卡没写的章一章章写完。
-    auto 是完全不问：提出来的东西直接入库，改不好的地方 AI 自己定。"""
+    auto 是完全不问：提出来的东西直接入库，改不好的地方 AI 自己定。relay 见 relay.py，在接力时每写完一章在聊天里留一行。"""
     if not items and not rest:
         raise InvalidInput("没有要写的章")
     todo = [dict(x) for x in items] or [{"mode": "new"}]
@@ -235,10 +236,19 @@ def start_writing(
         with changelog.scope(turn):
             with job.saving():
                 service.mark_accepted(novel_id, card_id)  # 开始写就是认可；被拒绝的请求到不了这里
-            _work_through(job, service, card_id, todo, rest, auto, Pace(autosave_every, clock))
+            _work_through(job, service, card_id, todo, rest, auto, bool(relay), Pace(autosave_every, clock))
 
     total = len(writes) + (len(unwritten) if rest else 0)
-    detail = {"wrote": 0, "total": total, "done": [], "notes": [], "rest": rest, "auto": auto, "todo": todo}
+    detail = {
+        "wrote": 0,
+        "total": total,
+        "done": [],
+        "notes": [],
+        "rest": rest,
+        "auto": auto,
+        "relay": relay,
+        "todo": todo,
+    }
     return service.jobs.start(novel_id, card_id, KIND, _label(writes, positions, rest), work, detail)
 
 
@@ -251,7 +261,7 @@ def _label(writes: list[dict], positions: list[int], rest: bool) -> str:
 
 
 def _work_through(
-    job: Job, service: "Service", card_id: str, todo: list[dict], rest: bool, auto: bool, pace: Pace
+    job: Job, service: "Service", card_id: str, todo: list[dict], rest: bool, auto: bool, tell: bool, pace: Pace
 ) -> None:
     done, notes = [], []
     at = service.root, job.novel_id, card_id
@@ -277,6 +287,8 @@ def _work_through(
             result = _write_one(desk, order, pace)
             notes += result.pop("notes")
             done.append(result)
+            if tell:
+                service.chat.chapter_written(job.novel_id, result)
             later = [*_reviews_after(desk, item, order.chapter_id), *later]
         todo = later
         job.progress(wrote=len(done), done=done, notes=notes, todo=todo, round=0)
@@ -302,4 +314,6 @@ def resume_writing(service: "Service", novel_id: str, job_id: str) -> dict:
         elif chapter["story_synced"]:
             now = {**now, "thought": detail.get("thought", ""), "looked": detail.get("looked", [])}
     todo = [now, *later] if now else []
-    return start_writing(service, novel_id, card_id, todo, rest=detail["rest"], auto=detail["auto"])
+    return start_writing(
+        service, novel_id, card_id, todo, rest=detail["rest"], auto=detail["auto"], relay=detail.get("relay", "")
+    )

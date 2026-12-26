@@ -79,7 +79,7 @@ def _step(kind: str, label: str, text: str, target: str) -> dict:
 
 def look(service: "Service", novel_id: str, card_id: str | None = None, *, notes: bool = False) -> dict:
     """card_id 不给就看最近动过的那张故事卡。"""
-    card = _card_now(service, novel_id, card_id)
+    card = card_now(service, novel_id, card_id)
     return decide(card, world="done" if card else _world(service, novel_id), notes=notes)
 
 
@@ -88,7 +88,8 @@ def _latest(s: Session) -> Card | None:
     return s.scalar(shown.order_by(Card.updated_at.desc(), Card.id.desc()).limit(1))
 
 
-def _card_now(service: "Service", novel_id: str, card_id: str | None) -> CardNow | None:
+def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str = "") -> CardNow | None:
+    """but 是一件正要收尾的活，当它已经不占着这张卡了。"""
     root = service.root
     with novels.session(root, novel_id) as s:
         card = cardstore.card_row(s, card_id) if card_id else _latest(s)
@@ -110,6 +111,8 @@ def _card_now(service: "Service", novel_id: str, card_id: str | None) -> CardNow
     undone = changes.undone_among(root, novel_id, [run_id for run_id, _, _ in runs])
     alive = [(half, ended) for run_id, half, ended in runs if not undone.get(run_id)]
     held = service.jobs.holder(novel_id, card_id)
+    if held and held["id"] == but:
+        held = None
     chapters = chapterstore.chapter_index(root, novel_id, card_id)
     following = chapterstore.next_to_write(chapters)
     return CardNow(

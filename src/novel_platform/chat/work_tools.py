@@ -100,7 +100,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         auto: bool = False,
     ):
         """开始推演一张故事卡的剧情，或接着没推完的往下推。要先定好 opening（开头主角的处境）、ending（推到哪算完）、pace（节奏）；
-        卡上已经有的不用填，缺哪样问他。steps 推几步就停，0 是推到终点。auto：他说了中途不用问他才填 true。card 不填就是他现在看的这张。"""
+        卡上已经有的不用填，缺哪样问他。steps 推几步就停，0 是推到终点。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
         reply = inbox.Reply(
             "yes", opening=opening, endpoint=ending, pace=pace, steps=steps or None, mode="auto" if auto else "ask"
         )
@@ -108,6 +108,18 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
             return _started(inbox.push(service, novel_id, ctx.card(card), reply)["job"])
         except (InvalidInput, NotFound) as exc:
             return failed("没开始推演", exc)
+
+    @tool(response_format=_RESPONSE)
+    def write_to_end(card: str = ""):
+        """他要把一张故事卡剩下的全交给你、一路写到写完时用（推演、分章、写正文接着做）。只说推演、只说写某几章的不算。
+        先给他一张确认卡，写着会做到哪、大约几章，他点了才开始。"""
+        try:
+            shown = inbox.relay_card(service, novel_id, ctx.card(card))
+            if shown is None:
+                raise InvalidInput("这张故事卡现在接不下去：已经写完，或有别的事在等他、正在做")
+        except (InvalidInput, NotFound) as exc:
+            return failed("没给出确认卡", exc)
+        return "确认卡已经给他看了，等他自己点，还没开始。", [event("confirm", card=shown)]
 
     @tool(response_format=_RESPONSE)
     def reroute(step: str, choice: str = "", event: str = "", why: str = "", rejoin: str = "", card: str = ""):
@@ -216,6 +228,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
 
     return [
         start_push,
+        write_to_end,
         reroute,
         answer_question,
         split_chapters,

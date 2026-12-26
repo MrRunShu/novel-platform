@@ -58,8 +58,11 @@ def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
 
 @router.get("/next")
 def get_next(novel_id: str, svc: Svc, card: str | None = None, notes: bool = False):
-    """「交给 AI」接下来做什么。notes 是作者有没处理的意见。要推演时另带 card：给作者看的开推卡。"""
+    """接下来做什么。notes 是作者有没处理的意见。要推演时另带 card：只推演这一件的开推卡。
+    能一路往下做时另带 relay：点「交给 AI」先给他看的确认卡，回答也走 inbox/{id}/act。"""
     step = next_step.look(svc, novel_id, card, notes=notes)
     if step["kind"] == "push":
         step["card"] = inbox.push_card(svc, novel_id, step["target"].partition(":")[2])
+    if step["kind"] in ("push", "plan", "write"):
+        step["relay"] = inbox.relay_card(svc, novel_id, step["target"].partition(":")[2])
     return step

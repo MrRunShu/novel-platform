@@ -41,7 +41,7 @@ from pydantic import ValidationError
 from novel_platform.chat import compress, loop, memory, todo
 from novel_platform.chat import page as pages
 from novel_platform.chat.page import Page
-from novel_platform.chat.reports import report_of
+from novel_platform.chat.reports import chapter_row, report_of
 from novel_platform.chat.running import RunningReply
 from novel_platform.chat.tools import build_tools, question_card
 from novel_platform.chat.work_tools import ToolContext
@@ -59,7 +59,15 @@ if TYPE_CHECKING:
 
 _BLOCK = "聊天"
 _PROMPT = "chat_system"
-_HISTORY_EVENTS = ("changed", "book_changed", "started", "skill_read", "draft", "asked")  # 刷新页面后还要看到的事件
+_HISTORY_EVENTS = (
+    "changed",
+    "book_changed",
+    "started",
+    "skill_read",
+    "draft",
+    "asked",
+    "confirm",
+)  # 刷新页面后还要看到的事件
 _TITLE_SOURCE_MAX = 500  # 起名只看第一句话的前这么多字
 _STOP_WAIT = 10.0  # 删书前最多等正在进行的回复这么多秒
 _EMPTY_AFTER_ANSWER = "模型返回了空内容。你的回答已经记下了，接着说一句就能继续"
@@ -175,10 +183,16 @@ class ChatManager:
         transcript.record(self._service.root, novel_id, session_id, event, data)
         self._service.jobs.feed(novel_id).publish("chat", {"session_id": session_id})
 
-    def report(self, novel_id: str, job: dict) -> None:
-        """一件大活做完了，把交代放进对话。"""
+    def report(self, novel_id: str, job: dict, following: dict | None = None) -> None:
+        """一件大活做完了，把交代放进对话。following 是下一步（见 next_step），写在交代后面，等作者点。"""
         if said := report_of(self._service, novel_id, job):
-            self.tell(novel_id, "report", {"kind": job["kind"], **said})
+            onward = {"next": following} if following else {}
+            self.tell(novel_id, "report", {"kind": job["kind"], **said, **onward})
+
+    def chapter_written(self, novel_id: str, done: dict) -> None:
+        """一路往下写的时候，每写完一章留一行。done 是写章的活 detail.done 里的一项。"""
+        row = chapter_row(done)
+        self.tell(novel_id, "report", {"kind": "write", "title": f"写好了{row.pop('text')}", **row})
 
     # ---- 给模型的 ----
 

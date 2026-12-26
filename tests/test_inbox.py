@@ -26,6 +26,7 @@ from novel_platform.storage import (
     kinds,
     lines,
     novels,
+    route,
     setting_view,
     timeline,
 )
@@ -402,36 +403,105 @@ def test_a_person_who_grew_is_moved_up_in_one_click(book):
     assert [x["tier"] for x in people] == ["次要人物"]
 
 
-# ---- 完全不问 ----
+# ---- 完全不问、一路写到写完 ----
+
+OPENED = {"key": "yes", "origin": "身无分文", "ending": "站在对岸", "pace": "light"}
 
 
-def test_asking_nothing_goes_on_from_the_push_to_the_last_chapter(book):
-    card = book.card()
-    step = book.client.get(f"{book.url}/next", params={"card": card}).json()
-    body = {"key": "yes", "origin": "身无分文", "ending": "站在对岸", "pace": "light", "mode": "auto"}
-    assert book.client.post(f"{book.url}/inbox/{step['card']['id']}/act", json=body).status_code == 200
+def _next(book, card: str) -> dict:
+    return book.client.get(f"{book.url}/next", params={"card": card}).json()
 
-    def finished() -> bool:
-        book.wait()
-        states = {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)}
-        return states == {chapterstore.DONE}
 
-    deadline = time.monotonic() + 60
-    while not finished():
+def _begin(book, item: dict, **body) -> None:
+    done = book.client.post(f"{book.url}/inbox/{item['id']}/act", json={"key": "yes", **body})
+    assert done.status_code == 200, done.text
+
+
+def _until_idle(book, card: str) -> None:
+    """接力的两件之间有一小会儿没有活，要连着几次都没有才算停了。"""
+    idle, deadline = 0, time.monotonic() + 60
+    while idle < 5:
         assert time.monotonic() < deadline, book.svc.jobs.snapshot(book.nid)["jobs"]
+        book.wait()
+        idle = 0 if book.svc.jobs.holder(book.nid, card) else idle + 1
         time.sleep(0.05)
-    book.wait()
-    assert [x["kind"] for x in book.said("report")] == ["push", "plan", "write"]
-    assert book.client.get(f"{book.url}/next", params={"card": card}).json()["kind"] == "next_card"
 
 
-def test_pushing_a_few_steps_stops_there_even_when_asking_nothing(book):
+def test_asking_nothing_covers_one_job_and_the_report_offers_the_next(book):
     card = book.card()
-    url = f"{book.url}/inbox/push:{card}/act"
-    body = {"key": "yes", "origin": "身无分文", "ending": "站在对岸", "pace": "light", "mode": "auto"}
-    book.client.post(url, json={**body, "until": "steps", "steps": 2})
+    _begin(book, _next(book, card)["card"], **OPENED, mode="auto")
+    _until_idle(book, card)
+    [push] = book.said("report")
+    assert push["next"]["kind"] == "plan" and chapterstore.chapter_index(book.root, book.nid, card) == []
+
+    url = f"{book.url}/cards/{card}"
+    assert book.client.post(f"{url}/chapter-plan", json={"auto": True}).status_code == 200
+    _until_idle(book, card)
+    assert [x["next"]["kind"] for x in book.said("report")] == ["plan", "write"]
+    assert book.client.post(f"{url}/chapters/write", json={"items": [{"mode": "new"}], "auto": True}).status_code == 200
+    _until_idle(book, card)
+    states = [x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)]
+    assert states.count(chapterstore.DONE) == 1 and len(states) > 1
+    assert book.said("report")[-1]["next"]["kind"] == "write"
+
+
+def test_handing_it_over_goes_on_to_the_last_chapter_and_says_so_first(book):
+    card = book.card()
+    confirm = _next(book, card)["relay"]
+    assert confirm["type"] == "push" and "推演剧情、分章、写正文" in confirm["body"] and "几章" in confirm["body"]
+    _begin(book, confirm, **OPENED, mode="auto")
+    _until_idle(book, card)
+    states = [x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)]
+    assert set(states) == {chapterstore.DONE}
+    said = book.said("report")
+    assert [x["kind"] for x in said] == ["push", "plan", *["write"] * len(states), "write"]
+    assert [x.get("next", {}).get("kind") for x in said] == [None] * (len(said) - 1) + ["next_card"]
+    assert said[2]["title"].startswith("写好了第 1 章") and said[2]["change_id"]
+    assert said[-1]["title"] == f"写完了，一共 {len(states)} 章"
+    assert book.client.post(f"{book.url}/inbox/{confirm['id']}/act", json=OPENED).status_code == 409
+
+
+def test_handing_over_still_stops_at_questions_and_goes_on_after_the_answer(book):
+    fake_app._teller.odd["deduce_think", 3] = thought("桥断了", 走向不同=True)
+    card = book.card()
+    _begin(book, _next(book, card)["relay"], **OPENED)
     book.wait()
-    time.sleep(0.3)
-    book.wait()
-    assert [x["kind"] for x in book.said("report")] == ["push"]
-    assert chapterstore.chapter_index(book.root, book.nid, card) == []
+    assert book.only("ask") and book.said("report") == []
+    for _ in range(6):
+        if not (asked := [x for x in book.inbox() if x["id"].startswith("ask:")]):
+            break
+        _begin(book, asked[0], key="yes" if asked[0]["type"] == "batch" else asked[0]["options"][0]["key"])
+        book.wait()
+    _until_idle(book, card)
+    assert {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)} == {chapterstore.DONE}
+
+
+def test_the_confirmation_counts_the_chapters_when_they_are_known(book):
+    card = book.card()
+    builders.steps(book.root, book.nid, card, "桥断了")
+    for n in range(3):
+        builders.planned_chapter(book.root, book.nid, card, story=f"第{n}件事")
+    with book.session() as s:
+        for stage in route.read(s, card).stages:
+            route.edit_stage(s, stage["id"], {"est_chapters": 5}, route.USER)
+    confirm = _next(book, card)["relay"]
+    assert "大约 5 章" in confirm["body"]
+
+
+def test_stopping_the_relay_stops_everything_after_it_and_resuming_keeps_going(book):
+    card = book.card()
+    _begin(book, _next(book, card)["relay"], **OPENED, mode="auto")
+    book.svc.jobs.stop(book.nid, book.svc.jobs.holder(book.nid, card)["id"])
+    _until_idle(book, card)
+    assert book.said("report") == []
+    [job] = [x for x in book.svc.jobs.snapshot(book.nid)["jobs"] if x["owner_id"] == card]
+    assert job["state"] == "stopped"
+    assert book.client.post(f"{book.url}/jobs/{job['id']}/resume").status_code == 200
+    _until_idle(book, card)
+    assert {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)} == {chapterstore.DONE}
+
+
+def test_only_a_few_steps_cannot_be_handed_over(book):
+    card = book.card()
+    body = {**OPENED, "until": "steps", "steps": 2}
+    assert book.client.post(f"{book.url}/inbox/relay:{card}/act", json=body).status_code == 400

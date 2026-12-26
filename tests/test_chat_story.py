@@ -219,6 +219,16 @@ def test_the_chat_rewrites_a_paragraph_he_dislikes_but_only_after_he_agrees(tmp_
     assert "找不到" in tool.func(remarks=[Remark(**{**remark, "sentence": "没有这一句"})])[0]
 
 
+def test_asking_in_chat_to_write_to_the_end_shows_a_confirmation_and_starts_nothing(tmp_path):
+    a = Author(tmp_path)
+    card = builders.card(tmp_path, a.nid)
+    a.page = f"card:{card}"
+    a.say("后面都交给你，一路写到写完")
+    [confirm] = [m["data"]["card"] for m in a.history() if m.get("event") == "confirm"]
+    assert confirm["id"] == f"relay:{card}" and "最后一章" in confirm["body"]
+    assert a.svc.jobs.holder(a.nid, card) is None and a.reports() == []
+
+
 def _wait_for(check, seconds: float = 10):
     deadline = time.monotonic() + seconds
     while not (found := check()):
