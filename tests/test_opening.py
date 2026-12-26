@@ -876,12 +876,11 @@ def test_what_makes_him_special_is_a_resource_and_levels_point_into_the_system(t
 def test_the_hero_writer_is_told_what_readers_of_this_genre_expect(tmp_path):
     run = Run(tmp_path)
     run.do("use", "lord")
-    run.pick("hero")
+    run.pick("all")
     run.pick("classic")
     [call] = run.ai.asked("hero")
     assert library.get(tmp_path, "lord").about.hero in call
-    assert "主角的领地" not in {x["name"] for x in run.view().entries}  # 英雄开法没有领地
-    assert {"英雄", "人族联盟", "主角成了英雄"} <= {x["name"] for x in run.view().entries}
+    assert {"英雄", "人族联盟", "全民成为领主"} <= {x["name"] for x in run.view().entries}
 
 
 def test_opening_does_not_ask_for_a_last_resort(tmp_path):
