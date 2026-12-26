@@ -1,0 +1,126 @@
+"""正文页的目录、一章的正文和它带了什么、书架上写到哪、开着的别的窗口知道书改过了、放书的文件夹。"""
+
+import webbrowser
+
+import builders
+import pytest
+from conftest import make_service
+from fastapi.testclient import TestClient
+
+from novel_platform.app import create_app
+from novel_platform.storage import chapterstore, issues, kinds, novels, route, volumes
+
+
+@pytest.fixture
+def env(tmp_path):
+    svc, _ = make_service(tmp_path, [])
+    nid = svc.create_novel("书")
+    return svc, TestClient(create_app(svc)), nid, tmp_path
+
+
+def test_toc_numbers_the_written_chapters_and_lists_what_is_missing(env):
+    _, client, nid, root = env
+    volume = builders.volume(root, nid, "第一卷")
+    inside = builders.card(root, nid, volume, "# 进城\n\n## 核心\n他进了城")
+    one = builders.chapter(root, nid, inside, title="城门")
+    for _ in range(2):
+        builders.planned_chapter(root, nid, inside, story="待写")
+    four = builders.chapter(root, nid, inside, title="酒馆")
+    builders.card(root, nid, body="# 还没分章的")
+
+    shown, loose = client.get(f"/api/novels/{nid}/toc").json()
+
+    assert (shown["type"], shown["name"]) == ("volume", "第一卷")
+    [card] = shown["cards"]
+    assert (card["name"], card["premise"]) == ("进城", "他进了城")
+    assert card["chapters"] == [
+        {"id": one, "no": 1, "card_no": 1, "title": "城门"},
+        {"id": four, "no": 4, "card_no": 4, "title": "酒馆"},
+    ]
+    assert card["missing"] == [{"from": 2, "to": 3}]
+    assert (loose["type"], loose["chapters"], loose["missing"]) == ("card", [], [{"from": None, "to": None}])
+
+
+def test_a_chapter_comes_with_its_text_and_what_it_was_given(env):
+    _, client, nid, root = env
+    card = builders.card(root, nid)
+    place = builders.entry(root, nid, kinds.PLACE, "灰河镇")
+    chapter = builders.planned_chapter(root, nid, card, story="他到了灰河镇")
+    url = f"/api/novels/{nid}/chapters/{chapter}"
+    assert client.get(url).json() == {
+        "id": chapter, "card_id": card, "title": "", "status": "planned", "body": "", "update_error": "",
+    }  # fmt: skip
+    got = client.get(f"{url}/material").json()
+    assert got["needs"] == [{"ref": place, "head": "地点", "name": "灰河镇"}]
+    assert (got["withheld"], got["techniques"], got["materials"]) == ([], [], [])
+
+    snapshot = {
+        "sections": [{"key": "story", "title": "这一章要写的", "text": "他到了"}],
+        "skill_names": ["开头先给钩子"],
+    }
+    chapterstore.update_chapter(root, nid, card, chapter, {"bundle": snapshot})
+    got = client.get(f"{url}/material").json()
+    assert got["techniques"] == ["开头先给钩子"] and got["materials"] == [{"label": "这一章要写的", "text": "他到了"}]
+    assert client.get(f"/api/novels/{nid}/chapters/{'z' * 12}").status_code == 404
+
+
+def test_the_shelf_says_how_far_each_book_is_written(env):
+    _, client, nid, root = env
+
+    def where():
+        return client.get("/api/novels").json()[0]["where"]
+
+    assert where() is None
+    card = builders.card(root, nid, body="# 进城")
+    assert where() == {"card": "进城", "chapter_no": 0, "chapter_title": ""}
+    builders.chapter(root, nid, card, title="城门")
+    builders.planned_chapter(root, nid, card, story="待写")
+    assert where() == {"card": "进城", "chapter_no": 1, "chapter_title": "城门"}
+
+
+def test_a_card_counts_its_open_issues_but_not_the_mere_suggestions(env):
+    _, client, nid, root = env
+    card = builders.card(root, nid)
+    [step] = builders.steps(root, nid, card, "桥断了")
+    with novels.session(root, nid) as s:
+        issues.add(s, "漏洞", "他明明会飞", step_id=step)
+        issues.add(s, "漏洞", "可以更惊险", step_id=step, weak=True)
+        assert len(route.read(s, card).steps) == 1
+    assert client.get(f"/api/novels/{nid}/shelf").json()[0]["waiting"] == 1
+
+
+def test_other_windows_hear_about_a_change_but_not_about_reads_or_failures(env):
+    svc, client, nid, _ = env
+    start = client.get(f"/api/novels/{nid}/jobs").json()["cursor"]
+    client.get(f"/api/novels/{nid}/world")
+    client.put(f"/api/novels/{nid}/world/kinds/bad", json={"name": "坏"})
+    assert svc.jobs.feed(nid).since(start) == []
+    client.put(f"/api/novels/{nid}", json={"title": "新名字"}, headers={"X-Window": "w1"})
+    assert [(name, data) for _, name, data in svc.jobs.feed(nid).since(start)] == [("changed", {"by": "w1"})]
+    assert client.delete(f"/api/novels/{nid}").status_code == 200  # 书没了，没有人可以告诉
+
+
+def test_the_folder_of_the_books_can_be_opened(env, monkeypatch):
+    _, client, nid, root = env
+    opened = []
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    assert client.get("/api/storage").json() == {"dir": str(root.resolve())}
+    client.post("/api/storage/open", json={})
+    client.post("/api/storage/open", json={"novel_id": nid})
+    assert opened == [root.resolve().as_uri(), (root / nid).resolve().as_uri()]
+    assert client.post("/api/storage/open", json={"novel_id": "../x"}).status_code == 400
+
+
+def test_a_volume_starts_with_its_premise_and_a_step_can_say_what_else_happened(env):
+    _, client, nid, root = env
+    made = client.post(f"/api/novels/{nid}/volumes", json={"name": "进城", "premise": "他要在城里站住脚"}).json()["id"]
+    with novels.session(root, nid) as s:
+        premise = volumes.read(s, made)["cells"]["premise"]
+    assert (premise["text"], premise["by"]) == ("他要在城里站住脚", "user")
+
+    card = builders.card(root, nid)
+    url = f"/api/novels/{nid}/cards/{card}"
+    step = client.post(f"{url}/steps", json={"choice": "翻窗", "done": True, "result": "进去了"}).json()["id"]
+    client.put(f"{url}/steps/{step}", json={"situation": "狗醒了", "situation_good": False})
+    [shown] = client.get(f"{url}/route").json()["steps"]
+    assert (shown["result"], shown["situation"], shown["situation_good"]) == ("进去了", "狗醒了", False)

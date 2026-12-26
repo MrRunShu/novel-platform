@@ -13,6 +13,7 @@ export const entryForm = (entry) => ({
   when: entry.when || "",
   one: entry.one,
   rules: entry.rules.filter((r) => !r.pending).map((r) => ({ key: "r" + ++keys, id: r.id, text: r.text })),
+  seen: entry.rules.filter((r) => !r.pending).map((r) => r.id), // 打开时见过的：不在里面的是待确认的、别处刚加的，保存时不能当成删了
   tags: [...entry.tags],
   tag: "",
   relations: [...entry.relations],
@@ -48,7 +49,7 @@ export default {
         actions.saveEntry(id, {
           name, when: d.when.trim(), one: d.one.trim(), later: d.later.trim(),
           rules: d.rules.filter((r) => r.text.trim()).map((r) => ({ id: r.id, text: r.text.trim() })),
-          tags: d.tags, relations: d.relations,
+          rules_seen: d.seen, tags: d.tags, relations: d.relations,
         }),
       );
       if (ok) flash(self, name);

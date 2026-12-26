@@ -66,6 +66,13 @@ def list_kinds(s: Session) -> list[dict]:
     ]
 
 
+def names_of(s: Session, refs: list[str]) -> dict[str, str]:
+    """这几条设定、几个人物各是哪一类 {引用: 种类的名字}，人物是「人物」。"""
+    names = select(Entry.id, Kind.name).join(Kind, Kind.id == Entry.kind_id)
+    of_entry = {ids.make_ref("entry", entry_id): name for entry_id, name in s.execute(names)}
+    return {ref: of_entry.get(ref, "人物") for ref in refs}
+
+
 def row(s: Session, kind_id) -> Kind:
     found = s.get(Kind, ids.check_id(kind_id, "种类"))
     if found is None:

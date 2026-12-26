@@ -32,9 +32,9 @@ export default {
         <EditInPlace class="cp-text__edit" :keep="'chapter:' + chapterId + '/' + i" :value="p" :label="CHAPTER.paragraph" :save="(text, before) => save(i, text, before)" multiline buttons work><template #view="{ edit }">
         <p class="cp-para cp-hover" :data-para="i">{{ p }}<span v-if="state === 'writing' && i === paras.length - 1" class="cp-cursor" aria-hidden="true"></span>
           <span v-if="!state || state === 'interrupted'" class="cp-caps">
-            <button type="button" class="cp-cap" @click="$emit('quote', { index: i, text: p })"><i>{{ COMMON.quote }}</i></button>
+            <button type="button" class="cp-cap" data-needs="chat" @click="$emit('quote', { index: i, text: p })"><i>{{ COMMON.quote }}</i></button>
             <button type="button" class="cp-cap" @click="edit"><i>{{ COMMON.edit }}</i></button>
-            <button type="button" class="cp-cap" @click="$emit('note', { index: i, text: p })"><i>{{ COMMON.note }}</i></button>
+            <button type="button" class="cp-cap" data-needs="chat" @click="$emit('note', { index: i, text: p })"><i>{{ COMMON.note }}</i></button>
           </span></p></template></EditInPlace>
       </template>
       <span v-if="state === 'writing' && !paras.length" class="cp-cursor" aria-hidden="true"></span>

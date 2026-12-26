@@ -1,11 +1,7 @@
 import { createApp } from "vue";
-import { router } from "./router.js";
-import { trackBook } from "./stores/chat.js";
-import { trackOpened } from "./stores/novel.js";
-import AppShell from "./components/AppShell.js";
+import App from "./app/App.js";
+import { router } from "./app/router.js";
 import { installUiScale } from "./uiScale.js";
 
 installUiScale();
-trackOpened(router);
-trackBook(router);
-createApp(AppShell).use(router).mount("#app");
+createApp(App).use(router).mount("#app");

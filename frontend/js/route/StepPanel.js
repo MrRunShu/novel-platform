@@ -53,7 +53,7 @@ export default {
       </div>
 
       <div v-if="step.mark && !readonly" class="rt-notice">
-        <span>{{ PANEL[step.mark] }}</span>
+        <span>{{ PANEL[step.mark] }}</span><span v-for="x in step.why" :key="x">{{ x }}</span>
         <div v-if="step.mark === 'natural'" class="rt-field__acts">
           <button type="button" class="ui-b2 ui-b2--s" :disabled="busy" @click="act('mark-step', { stepId: step.id, action: 'replace' })">{{ PANEL.replaceEvent }}</button>
           <button type="button" class="ui-lk ui-lk--s ui-lk--gray" :disabled="busy" @click="act('mark-step', { stepId: step.id, action: 'keep' })">{{ PANEL.keep }}</button>
@@ -112,7 +112,7 @@ export default {
         </div>
       </template>
 
-      <div class="rt-field">
+      <div class="rt-field" data-needs="lines">
         <div class="rt-field__label"><span>{{ PANEL.line }}</span><span v-if="!readonly" class="rt-field__more">{{ PANEL.lineHint }}</span></div>
         <div class="rt-field__acts">
           <template v-if="readonly"><LineChip :line="lines.find((l) => l.id === step.lineId) || null" look="pill" on /></template>
@@ -132,7 +132,7 @@ export default {
 
       <div v-if="!readonly" class="rt-field">
         <div class="rt-field__label"><span>{{ PANEL.stage }}</span><span v-if="zone" class="rt-field__more ui-one">{{ zone.no }} {{ zone.name }}</span></div>
-        <div class="rt-field__acts">
+        <div class="rt-field__acts" data-needs="stage">
           <button type="button" class="ui-b2 ui-b2--s" :disabled="busy || firstInZone" @click="act('split-stage', { stepId: step.id })">{{ PANEL.split }}</button>
           <span v-if="firstInZone" class="rt-note">{{ PANEL.splitFirst }}</span>
         </div>
@@ -140,6 +140,7 @@ export default {
           <button type="button" class="ui-b2 ui-b2--s" :title="PANEL.insertAfterTip" @click="$emit('insert', { afterStepId: step.id })">{{ LINE_CARD.insert }}</button>
           <span class="rt-note">{{ PANEL.insertAfter }}</span>
         </div>
+        <div class="rt-field__acts"><button type="button" class="ui-lk ui-lk--s ui-lk--del" :disabled="busy" @click="act('delete-step', { stepId: step.id })">{{ PANEL.removeStep }}</button></div>
       </div>
 
       <div class="rt-foot">

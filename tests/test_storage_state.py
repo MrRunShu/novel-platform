@@ -123,8 +123,8 @@ def test_has_new_chapter_is_a_finished_chapter_outside_the_seen_set(tmp_path, ni
 
 def write_usage(tmp_path, nid, rows):
     with open(tmp_path / nid / "用量.jsonl", "a", encoding="utf-8") as f:
-        for time, block, tin, tout in rows:
-            record = {"time": time, "block": block, "model": "m", "tokens_in": tin, "tokens_out": tout}
+        for time, task, tin, tout in rows:
+            record = {"time": time, "task": task, "model": "m", "tokens_in": tin, "tokens_out": tout}
             f.write(json.dumps(record) + "\n")
 
 
@@ -145,20 +145,20 @@ def test_append_and_read_usage(tmp_path, nid):
 
 
 def test_read_usage_skips_bad_lines(tmp_path, nid):
-    write_usage(tmp_path, nid, [("2026-11-15T10:00:00+08:00", "写章", 1, 1)])
+    write_usage(tmp_path, nid, [("2026-11-15T10:00:00+08:00", "writing", 1, 1)])
     with open(tmp_path / nid / "用量.jsonl", "a", encoding="utf-8") as f:
         f.write("坏行\n[1]\n\n")
     assert len(state.read_usage(tmp_path, nid)) == 1
 
 
-def test_usage_summary_by_day_and_block(tmp_path, nid):
+def test_usage_summary_by_day_and_task(tmp_path, nid):
     write_usage(
         tmp_path,
         nid,
         [
-            ("2026-11-14T23:59:00+08:00", "写章", 100, 50),
-            ("2026-11-15T00:01:00+08:00", "写章", 10, 5),
-            ("2026-11-15T09:00:00+08:00", "聊天", 3, 2),
+            ("2026-11-14T23:59:00+08:00", "writing", 100, 50),
+            ("2026-11-15T00:01:00+08:00", "writing", 10, 5),
+            ("2026-11-15T09:00:00+08:00", "chat", 3, 2),
         ],
     )
     with open(tmp_path / nid / "用量.jsonl", "a", encoding="utf-8") as f:
@@ -166,14 +166,14 @@ def test_usage_summary_by_day_and_block(tmp_path, nid):
     assert state.usage_summary(tmp_path, nid, date(2026, 11, 15)) == {
         "today": 20,
         "total": 170,
-        "by_block": {"写章": 165, "聊天": 5},
+        "by_task": {"writing": 165, "chat": 5},
     }
     assert state.usage_summary(tmp_path, nid, date(2026, 11, 14))["today"] == 150
     assert state.usage_summary(tmp_path, nid, date(2026, 1, 1))["today"] == 0
 
 
 def test_usage_summary_empty(tmp_path, nid):
-    assert state.usage_summary(tmp_path, nid, date(2026, 11, 15)) == {"today": 0, "total": 0, "by_block": {}}
+    assert state.usage_summary(tmp_path, nid, date(2026, 11, 15)) == {"today": 0, "total": 0, "by_task": {}}
 
 
 def test_concurrent_append_usage(tmp_path, nid):

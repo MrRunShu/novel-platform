@@ -67,25 +67,6 @@ def test_nothing_sticks_out_of_the_panel(show):
     assert out == []
 
 
-def test_old_styles_loaded_together_change_nothing(ui_site):
-    probe = """() => [".ch", ".ch-u", ".ch-a", ".ch-md", ".ch-cg", ".ch-x", ".ch-ta", ".ch-send", ".ch-tag", ".ch-n__main", ".ch-md li"].map((c) => {
-      const el = document.querySelector(c), cs = getComputedStyle(el), r = el.getBoundingClientRect();
-      return [c, cs.color, cs.backgroundColor, cs.fontSize, cs.fontFamily, cs.margin, Math.round(r.width), Math.round(r.height)];
-    })"""
-    alone, both = (
-        ui_kit.Gallery(ui_site, PAGE, 1600, "?case=talk"),
-        ui_kit.Gallery(ui_site, PAGE, 1600, "?case=talk&old=1"),
-    )
-    try:
-        assert both.page.evaluate(
-            "[...document.styleSheets].some((s) => (s.href || '').endsWith('/css/components.css'))"
-        )
-        assert both.page.evaluate(probe) == alone.page.evaluate(probe)
-    finally:
-        alone.close()
-        both.close()
-
-
 # ---- 说话 ----
 
 

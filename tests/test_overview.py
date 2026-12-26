@@ -8,7 +8,6 @@ from conftest import make_service
 from novel_platform import overview
 from novel_platform.storage import (
     cardstore,
-    changes,
     chapterstore,
     kinds,
     novels,
@@ -269,19 +268,16 @@ def test_shelf_item_counts_even_when_a_chapter_file_cannot_be_decoded(tmp_path):
     assert progress["volumes"] == 0
 
 
-def test_overview_collects_everything_and_limits_changes(tmp_path):
+def test_overview_collects_everything(tmp_path):
     svc, nid = book(tmp_path)
-    vol = builders.volume(tmp_path, nid)
-    state.append_usage(tmp_path, nid, "卷纲", "m", 4, 6)
-    for i in range(overview.RECENT_CHANGES + 3):
-        changes.apply_write(tmp_path, nid, f"outline:{vol}", f"第{i}版", "ai")
+    state.append_usage(tmp_path, nid, "卷纲", "m", 4, 6, task="plot")
+    chapterstore.add_card_chapter(tmp_path, nid, card(tmp_path, nid), "一", "字" * 1000)
     out = overview.overview(tmp_path, nid, date.today())
     assert out["title"] == "书" and out["created_at"] == novels.get_meta(tmp_path, nid)["created_at"]
     assert out["next"]["primary"]["action"] == "goto"
     assert out["world"]["count"] == 0
-    assert out["volumes"][0]["id"] == vol
-    assert len(out["changes"]) == overview.RECENT_CHANGES and out["changes"][0]["who"] == "ai"
-    assert out["usage"] == {"today": 10, "total": 10, "by_block": {"卷纲": 10}}
+    assert 1000 <= out["words"] <= 1010
+    assert out["usage"] == {"today": 10, "total": 10, "by_task": {"plot": 10}}
 
 
 def test_overview_usage_today_uses_the_given_date(tmp_path):

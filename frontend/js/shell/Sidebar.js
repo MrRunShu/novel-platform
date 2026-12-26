@@ -57,7 +57,7 @@ export default {
                 @click="$emit('go', 'page:' + p)"><Glyph :name="p" />{{ NAV.pages[p] }}</button>
         <StoryTree :tree="tree" :current-id="currentId" :draft="draft" :flash-id="flashId" :rename="rename"
                    @go="$emit('go', $event)" @remove="$emit('remove', $event)" @add="$emit('add', $event)" />
-        <button v-for="p in PAGES_BOTTOM" :key="p" type="button" class="side-pg" :class="{ 'side-pg--on': page === p }" :aria-current="page === p ? 'page' : null"
+        <button v-for="p in PAGES_BOTTOM" :key="p" type="button" :data-needs="p === 'lines' ? p : null" class="side-pg" :class="{ 'side-pg--on': page === p }" :aria-current="page === p ? 'page' : null"
                 @click="$emit('go', 'page:' + p)"><Glyph :name="p" />{{ NAV.pages[p] }}</button>
         <span class="side-gap"></span>
         <div class="side-hr"></div>
@@ -77,7 +77,7 @@ export default {
         <button type="button" class="side-ic" :class="{ 'side-ic--on': popup === 'story' || inStory }" :aria-label="NAV.story"
                 :title="waiting ? NAV.story + ' · ' + NAV.waiting(waiting) : NAV.story" :aria-expanded="popup === 'story'" @click="toggle('story')">
           <Glyph name="story" /><i v-if="running" class="side-ic__dot" aria-hidden="true"></i><i v-else-if="waiting" class="side-ic__n ui-num">{{ waiting }}</i></button>
-        <button v-for="p in PAGES_BOTTOM" :key="p" type="button" class="side-ic" :class="{ 'side-ic--on': page === p }" :aria-label="NAV.pages[p]" :title="NAV.pages[p]"
+        <button v-for="p in PAGES_BOTTOM" :key="p" type="button" :data-needs="p === 'lines' ? p : null" class="side-ic" :class="{ 'side-ic--on': page === p }" :aria-label="NAV.pages[p]" :title="NAV.pages[p]"
                 :aria-current="page === p ? 'page' : null" @click="$emit('go', 'page:' + p)"><Glyph :name="p" /></button>
         <span class="side-gap"></span>
         <button type="button" class="side-ic" :aria-label="NAV.settings" :title="NAV.settings + ' · ' + (defaultModel || NAV.noModel)" @click="$emit('settings')"><Glyph name="settings" /></button>

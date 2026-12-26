@@ -82,6 +82,11 @@ def _present(files: BookFiles, rows: list[dict]) -> list[dict]:
     return [r for r in rows if r["status"] == PLANNED or files.exists(_file_name(r["id"]))]
 
 
+def chapter_files(root: Path, novel_id: str) -> list[Path]:
+    """这本书全部章的正文文件。"""
+    return list((novels.novel_dir(root, novel_id) / _CHAPTERS_DIR).glob("*.md"))
+
+
 def drop_chapter_files(files: FileWrites, chapter_ids: list[str]) -> None:
     for chapter_id in chapter_ids:
         files.drop(_file_name(chapter_id))

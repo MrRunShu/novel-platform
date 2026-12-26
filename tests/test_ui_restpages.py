@@ -66,33 +66,6 @@ def test_nothing_sticks_out_of_the_page(show):
     assert out == []
 
 
-def test_old_styles_loaded_together_change_nothing(ui_site):
-    selectors = {
-        "lines": [".lp-row", ".lp-name b", ".lp-tab--on", ".ui-search input"],
-        "seeds": [".lp-seed__main", ".lp-half", ".lp-group__head"],
-        "read": [".rp-p", ".rp-title", ".rp-no", ".rp-tool"],
-        "shelf": [".sp-hero", ".sp-name", ".sp-go"],
-        "overview": [".op-title", ".op-next__title", ".op-row__go", ".op-big b"],
-    }
-    probe = """(names) => names.map((c) => {
-      const el = document.querySelector(c), cs = getComputedStyle(el), r = el.getBoundingClientRect();
-      return [c, cs.color, cs.backgroundColor, cs.fontSize, cs.fontFamily, cs.margin, cs.lineHeight, Math.round(r.width), Math.round(r.height)];
-    })"""
-    for case, names in selectors.items():
-        alone, both = (
-            ui_kit.Gallery(ui_site, PAGE, 1600, f"?case={case}"),
-            ui_kit.Gallery(ui_site, PAGE, 1600, f"?case={case}&old=1"),
-        )
-        try:
-            assert both.page.evaluate(
-                "[...document.styleSheets].some((s) => (s.href || '').endsWith('/css/components.css'))"
-            )
-            assert both.page.evaluate(probe, names) == alone.page.evaluate(probe, names)
-        finally:
-            alone.close()
-            both.close()
-
-
 # ---- 线库 · 故事线 ----
 
 

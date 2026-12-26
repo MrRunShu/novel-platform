@@ -18,6 +18,8 @@ class StepIn(BaseModel):
     choice: str | None = None
     done: bool | None = None
     result: str | None = None
+    situation: str | None = None
+    situation_good: bool | None = None
 
 
 @router.get("/route")

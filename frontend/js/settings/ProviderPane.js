@@ -24,7 +24,7 @@ export default {
     // 连接成功靠它知道（ok 为真就收起输入框、清掉密钥），失败的原因只显示在它说的那一家名下
     outcome: { type: Object, default: null },
   },
-  emits: ["connect", "disconnect", "add-model", "remove-model", "default", "open-site"],
+  emits: ["connect", "disconnect", "add-model", "remove-model", "default", "favorite", "open-site"],
   setup(props, { emit }) {
     const currentId = ref((props.providers.find((p) => p.connected) || props.providers[0])?.id || "");
     const provider = computed(() => props.providers.find((p) => p.id === currentId.value) || props.providers[0]);
@@ -53,10 +53,12 @@ export default {
     );
     const connect = () => canConnect.value && emit("connect", { provider: provider.value.id, key: key.value.trim(), base_url: url.value.trim() });
     const isDefault = (m) => props.defaultUsing?.provider === provider.value.id && props.defaultUsing?.model === m.name;
+    const isFavorite = (m) => (provider.value.favorites || []).includes(m.name);
     const found = computed(() => {
       const hits = searchModels(provider.value.models, query.value);
-      // 默认的排最前
-      return [...hits.filter(isDefault), ...hits.filter((m) => !isDefault(m))];
+      // 默认的排最前，再是收藏的
+      const rank = (m) => (isDefault(m) ? 0 : isFavorite(m) ? 1 : 2);
+      return [...hits].sort((a, b) => rank(a) - rank(b));
     });
     const addModel = (name) => {
       const text = name.trim();
@@ -73,7 +75,7 @@ export default {
     };
     const square = (p) => SQUARES[p.id] || [[...p.label][0], "#8D978F"];
     return {
-      currentId, provider, changing, asking, key, url, visible, query, newName, typing, needsUrl, canConnect, connect, isDefault, found, addModel, setContext,
+      currentId, provider, changing, asking, key, url, visible, query, newName, typing, needsUrl, canConnect, connect, isDefault, isFavorite, found, addModel, setContext,
       remove, square, cancelChange, waiting, failed, PROVIDER, SEARCH_OVER, LIST_MAX, COMMON,
     };
   },
@@ -133,6 +135,8 @@ export default {
                 <button type="button" class="st-model__pick" :class="{ 'st-model__pick--on': isDefault(m) }" :title="m.name" :aria-pressed="isDefault(m)"
                         @click="!isDefault(m) && $emit('default', { provider: provider.id, model: m.name })">
                   <i class="st-model__radio"></i><span class="st-model__name">{{ m.name }}</span><small v-if="isDefault(m)" class="st-model__tag">{{ PROVIDER.isDefault }}</small></button>
+                <button type="button" class="st-model__star" :class="{ 'st-model__star--on': isFavorite(m) }" :aria-pressed="isFavorite(m)" :aria-label="PROVIDER.favorite" :title="PROVIDER.favorite"
+                        @click="$emit('favorite', { provider: provider.id, name: m.name, on: !isFavorite(m) })">{{ isFavorite(m) ? '★' : '☆' }}</button>
                 <template v-if="m.own">
                   <input class="st-model__ctx" type="text" inputmode="numeric" :aria-label="PROVIDER.contextLabel" :placeholder="PROVIDER.context" :value="m.context || ''"
                          @change="setContext(m, $event.target.value)">

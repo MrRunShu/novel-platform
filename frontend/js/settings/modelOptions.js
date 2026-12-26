@@ -11,9 +11,10 @@ export const parseKey = (key) => {
 // 现在能用的服务商：连上了，而且要的包装了
 export const usableProviders = (settings) => settings.providers.filter((p) => p.connected && !p.missing_package);
 
-// 所有能选的模型，按服务商的顺序
+// 所有能选的模型：收藏的在前，其余按服务商的顺序
 export function allModels(settings) {
-  return usableProviders(settings).flatMap((p) => p.models.map((m) => ({ value: modelKey(p.id, m.name), provider: p.id, providerLabel: p.label, model: m.name })));
+  const all = usableProviders(settings).flatMap((p) => p.models.map((m) => ({ value: modelKey(p.id, m.name), provider: p.id, providerLabel: p.label, model: m.name, favorite: !!p.favorites?.includes(m.name) })));
+  return all.sort((a, b) => b.favorite - a.favorite);
 }
 
 // 搜索：空格隔开的几个词都要对上，不分大小写

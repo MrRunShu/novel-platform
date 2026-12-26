@@ -81,10 +81,11 @@ class UsageHandler(BaseCallbackHandler):
     # 回调默认可能被丢到线程池里异步跑；就地执行才能保证 invoke 和 stream 返回之前用量已经写完
     run_inline = True
 
-    def __init__(self, root: Path, novel_id: str, model_name: str = "") -> None:
+    def __init__(self, root: Path, novel_id: str, model_name: str = "", task: str = "") -> None:
         self.root = Path(root)
         self.novel_id = novel_id
         self.model_name = model_name
+        self.task = task
         # 还没结束的流式调用已经收到的用量，按 run_id
         self._received: dict = {}
 
@@ -115,6 +116,7 @@ class UsageHandler(BaseCallbackHandler):
                 usage["input_tokens"],
                 usage["output_tokens"],
                 *details(usage),
+                task=self.task,
             )
         except Exception:
             _log.warning("记录 token 用量失败", exc_info=True)

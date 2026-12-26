@@ -15,9 +15,9 @@ export default {
       <template v-if="pending">
         <button type="button" class="ui-lk wp-gold" :disabled="busyRef" @click="decide('accept', [target])">{{ PAGE.confirm }}</button>
         <button type="button" class="ui-lk ui-lk--gray" :disabled="busyRef" :title="PAGE.dropTip" @click="ignore">{{ PAGE.ignore }}</button><span class="wp-dv"></span></template>
-      <button type="button" class="ui-lk ui-lk--gray" :title="PAGE.quoteTip" @click="quote(target)">{{ PAGE.quote }}</button>
+      <button type="button" class="ui-lk ui-lk--gray" data-needs="chat" :title="PAGE.quoteTip" @click="quote(target)">{{ PAGE.quote }}</button>
       <button type="button" class="ui-lk ui-lk--gray" @click="$emit('edit')">{{ PAGE.edit }}</button>
-      <button type="button" class="ui-lk ui-lk--gray" :title="NOTES.tip" @click="$emit('note')">{{ PAGE.note }}</button>
+      <button type="button" class="ui-lk ui-lk--gray" data-needs="chat" :title="NOTES.tip" @click="$emit('note')">{{ PAGE.note }}</button>
       <span class="ui-sp"></span><slot />
       <button type="button" class="ui-lk ui-lk--gray" @click="$emit('remove')">{{ PAGE.remove }}</button>
     </div>`,

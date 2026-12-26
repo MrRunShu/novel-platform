@@ -2,7 +2,7 @@
 // 1. 文字出框：文字比自己的盒子大（故意截断的不算：省略号、限行），或者整个元素伸出了会裁切的祖先。
 // 2. 文字重叠：同一格里两段文字压在一起。
 // 3. 多余的滚动条：能滚的容器里内容比框高，而它没有标 data-scroll（只有数量没上限的列表才许滚）。
-// 做法参照 tests/overflow_check/scan.js；那一份的阈值是给旧页面定的，这里只留通用的部分。
+// 演示页和真页面（tests/test_ui_app.py）都用它量。
 (() => {
   const TOLERANCE = 3;
   const out = new Map();
@@ -49,7 +49,7 @@
     return null;
   };
 
-  const root = document.querySelector("dialog[open]") || document.querySelector(".g-page");
+  const root = document.querySelector("dialog[open]") || document.querySelector(".g-page, .app");
   const leaves = [];
   for (const e of root.querySelectorAll("*")) {
     if (e.closest(".g-log") || e.closest("svg") || /^(TEXTAREA|INPUT|OPTION)$/.test(e.tagName) || !shown(e) || !hasOwnText(e)) continue;

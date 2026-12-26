@@ -85,7 +85,7 @@ export default {
     return { root, cut, menu, preview, onDown, onMove, onUp, onKey, merge, DIVIDER };
   },
   template: `
-    <div ref="root" class="rt-div" :class="{ 'rt-div--drag': cut != null }" :style="{ left: divider.x + 'px' }">
+    <div ref="root" class="rt-div" data-needs="stage" :class="{ 'rt-div--drag': cut != null }" :style="{ left: divider.x + 'px' }">
       <button type="button" class="rt-div__handle" :title="DIVIDER.handle" :aria-label="DIVIDER.handle" :aria-expanded="menu"
               @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="cut = null" @keydown="onKey" @blur="cut = null"><i></i><i></i></button>
       <div v-if="menu" class="rt-div__menu" :class="{ 'rt-div__menu--left': flip }" role="dialog" :aria-label="DIVIDER.merge">

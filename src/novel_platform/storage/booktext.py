@@ -1,8 +1,12 @@
 """从头读到尾的正文：全书写完的章按故事的先后现拼，章号现算（timeline），不复制、不落库。"""
 
+from itertools import groupby
 from pathlib import Path
 
+from sqlalchemy import select
+
 from novel_platform.storage import cardstore, chapterstore, novels, shelf, timeline
+from novel_platform.storage.models import Chapter
 
 CHAPTER, GAP = "chapter", "gap"  # 正文页里的一项是什么
 
@@ -46,6 +50,48 @@ def read_book(root: Path, novel_id: str) -> dict:
             groups.append({"volume": volume, "items": []})
         groups[-1]["items"].append(item)
     return {"title": title, "groups": groups}
+
+
+def toc(root: Path, novel_id: str) -> list[dict]:
+    """正文页的目录，按故事的先后：卷是 {type: "volume", id, name, cards}，卡是 {type: "card", id, name, premise, chapters, missing}。
+    chapters 是写完的章 [{id, no 全书章号, card_no 卡里第几章, title}]；missing 是没写完的几段 [{from, to}]，
+    两头是全书章号，还没分章的卡两个都是 None。等采纳的新建议卡不算。"""
+    with novels.session(root, novel_id) as s:
+        number = timeline.Timeline(s).number
+        columns = select(Chapter.id, Chapter.card_id, Chapter.title, Chapter.status).order_by(Chapter.position)
+        rows = s.execute(columns).all()
+        numbers = {row.id: number(row.id) for row in rows}
+    of_card: dict[str, list] = {}
+    for row in rows:
+        of_card.setdefault(row.card_id, []).append(row)
+
+    def card_entry(card: dict) -> dict:
+        mine = of_card.get(card["id"], [])
+        done = [
+            {"id": x.id, "no": numbers[x.id], "card_no": n, "title": x.title}
+            for n, x in enumerate(mine, 1)
+            if x.status == chapterstore.DONE
+        ]
+        runs = [list(run) for written, run in groupby(mine, lambda x: x.status == chapterstore.DONE) if not written]
+        missing = [{"from": numbers[run[0].id], "to": numbers[run[-1].id]} for run in runs]
+        about = {"type": "card", "id": card["id"], "name": card["title"], "premise": card["preview"]}
+        return {**about, "chapters": done, "missing": missing if mine else [{"from": None, "to": None}]}
+
+    def cards(rows: list[dict]) -> list[dict]:
+        return [card_entry(c) for c in rows if c["pending"] != cardstore.PENDING_NEW]
+
+    out = []
+    for entry in shelf.story_order(root, novel_id):
+        if entry["kind"] == "volume":
+            out.append({"type": "volume", "id": entry["id"], "name": entry["name"], "cards": cards(entry["cards"])})
+        else:
+            out += cards([entry])
+    return out
+
+
+def about_words(root: Path, novel_id: str) -> int:
+    """全书大约多少字：看章文件有多大，不读内容（一个汉字三个字节）。"""
+    return sum(x.stat().st_size for x in chapterstore.chapter_files(root, novel_id)) // 3
 
 
 def book_txt(data: dict) -> str:

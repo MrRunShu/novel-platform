@@ -33,6 +33,7 @@ export const PROVIDER = {
   adding: "添加中…",
   context: "上下文长度，选填",
   contextLabel: "上下文长度",
+  favorite: "收藏，排在前面",
   foot: "API 密钥仅保存在本机。费用由服务商收取。",
 };
 

@@ -1061,19 +1061,6 @@ def test_events_for_the_rest_of_the_app(show):
     assert s.text(".wp-af .wp-quote") == "她把钥匙扔过来。"
 
 
-def test_old_styles_change_nothing(ui_site):
-    probe = """() => [".wp-cr", ".wp-cname", ".wp-ph", ".wp-title", ".wp-addt", ".ui-b1, .ui-lk"].map((q) => {
-      const el = document.querySelector(q), cs = getComputedStyle(el), r = el.getBoundingClientRect();
-      return [q, cs.color, cs.backgroundColor, cs.fontSize, cs.fontFamily, cs.borderRadius, Math.round(r.width), Math.round(r.height)];
-    })"""
-    seen = []
-    for query in ["?scene=world", "?scene=world&old=1"]:
-        g = ui_kit.Gallery(ui_site, PAGE, 1600, query)
-        seen.append(g.page.evaluate(probe))
-        g.close()
-    assert seen[0] == seen[1]
-
-
 # ---- 卷纲页 ----
 
 

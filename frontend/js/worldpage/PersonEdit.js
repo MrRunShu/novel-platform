@@ -17,6 +17,7 @@ export function personForm(p) {
     name: p.name, tier: p.tier, one: p.one, way: p.way || "", later: p.later || "",
     main: p.main_affiliation || "", others: [...p.other_affiliations], tags: [...p.tags], tag: "",
     texts: p.texts.map((t) => ({ key: t.key, label: t.label, text: t.text || "" })), // 给了几栏就是几栏，全部原样交回去
+    seen: p.items.map((x) => x.id), // 打开时见过的：不在里面的是别处刚加的，保存时不能当成删了
     items: [...copy("ability"), ...copy("state"), ...copy("resource")],
     ability: "", state: "", stateGood: false,
   };
@@ -75,7 +76,7 @@ export default {
           name, tier: d.tier, one: d.one.trim(), way: d.way.trim(), later: d.later.trim(), tags: d.tags,
           main_affiliation: d.main || null, other_affiliations: d.others,
           texts: d.texts.map((t) => ({ key: t.key, text: t.text.trim() })),
-          items: d.items.map(({ key, ...item }) => item),
+          items: d.items.map(({ key, ...item }) => item), items_seen: d.seen,
         }),
       );
       if (ok) flash(self, name);

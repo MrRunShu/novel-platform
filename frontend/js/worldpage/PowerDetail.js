@@ -77,7 +77,7 @@ export default {
               <i>{{ h.person.name[0] }}</i>{{ h.person.name }}{{ h.item.value != null ? ' · ' + h.item.value + (item.unit || '') : '' }}</button></div>
           <LaterBox v-if="item && item.later" :text="item.later" /></div>
         <div v-if="!readonly" class="wp-oact">
-          <button type="button" class="ui-lk ui-lk--gray" @click="quote(self)">{{ PAGE.quote }}</button>
+          <button type="button" class="ui-lk ui-lk--gray" data-needs="chat" @click="quote(self)">{{ PAGE.quote }}</button>
           <button type="button" class="ui-lk ui-lk--gray" @click="open">{{ PAGE.edit }}</button><span class="ui-sp"></span>
           <button type="button" class="ui-lk ui-lk--gray" @click="remove">{{ item ? PAGE.remove : POWER.removeSystem }}</button></div>
       </template>

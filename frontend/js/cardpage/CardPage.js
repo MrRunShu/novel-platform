@@ -15,7 +15,8 @@ import StageCompose from "./StageCompose.js";
 import StageDetail from "./StageDetail.js";
 import StageDraft from "./StageDraft.js";
 import StageStrip from "./StageStrip.js";
-import { HEAD, STRIP } from "./labels.js";
+import StepForm from "./StepForm.js";
+import { HEAD, STEP_FORM, STRIP } from "./labels.js";
 import { chaptersOfStep, nextChapter, redoPlan, span, stageViews, todoCount } from "./model.js";
 import { nextStep } from "./nextStep.js";
 
@@ -37,7 +38,7 @@ export const emptyView = () => ({
 //   不会失败的意图发 act 事件，带 { type, … }：new-card promote-ask quote annotate push discuss reload-chapter；
 //   「正在看什么」是 v-model:view。还有没有没存的字：ui/drafts.js 的 hasDrafts()。
 export default {
-  components: { CardHeader, CardOutline, ChapterList, ChapterPane, InboxPanel, InsertForm, NextBar, RepushForm, RouteMap, StageCompose, StageDetail, StageDraft, StageStrip, StateBlock },
+  components: { CardHeader, CardOutline, ChapterList, ChapterPane, InboxPanel, InsertForm, NextBar, RepushForm, RouteMap, StageCompose, StageDetail, StageDraft, StageStrip, StateBlock, StepForm },
   props: {
     card: { type: Object, default: null }, // { id, name, bookName, premise, settings, prevId, nextId, canPromote, phase, origin }
     cards: { type: Array, default: () => [] }, // 页头列表里的故事卡：[{ id, name, phase }]
@@ -53,6 +54,7 @@ export default {
     view: { type: Object, default: emptyView },
     loading: Boolean,
     error: { type: String, default: "" },
+    composable: { type: Boolean, default: true }, // 能不能加阶段卡（写梗概让 AI 展开）
     closable: Boolean, // 聊天栏开着：页头有「×」能收起内容区
     perform: { type: Function, required: true },
   },
@@ -61,10 +63,13 @@ export default {
     const root = ref(null);
     const map = ref(null);
     const outlineOpen = ref(false);
-    // 路线图右侧开着的表单，一张卡一份，换卡、关上路线图都不丢：{ kind: "repush", stepId, choice, rejoinId } 或 { kind: "insert", afterStepId }
+    // 路线图右侧开着的表单，一张卡一份，换卡、关上路线图都不丢：{ kind: "repush", stepId, choice, rejoinId } { kind: "insert", afterStepId } 或 { kind: "add" }
     const forms = reactive({});
     const form = computed({ get: () => forms[props.card.id] || null, set: (now) => (forms[props.card.id] = now) });
-    const go = (patch) => emit("update:view", { ...props.view, ...patch });
+    // 一下子改两样时（点细路上的一步：摊开图、选中它），第二次要接着第一次的，不能等外面传回来
+    let looking = props.view;
+    watch(() => props.view, (now) => (looking = now), { flush: "sync" });
+    const go = (patch) => emit("update:view", (looking = { ...looking, ...patch }));
     const act = (type, more = {}) => emit("act", { type, ...more });
 
     // 草稿还没采纳时也排进那一排和小图里（淡黄、虚线），步号接着往下数
@@ -98,7 +103,7 @@ export default {
     });
 
     // 下半区放什么
-    const composing = computed(() => !props.stages.length || props.view.stageId === "new");
+    const composing = computed(() => props.composable && (!props.stages.length || props.view.stageId === "new"));
     const lower = computed(() => {
       if (props.view.route === "open") return "route";
       if (composing.value) return props.draft && (props.draft.state === "draft" || props.draft.state === "accepted") ? "draft" : "compose";
@@ -159,7 +164,14 @@ export default {
       if (a.key === "open-next") return openChapter(a.chapterId, "outline");
       if (a.key === "open-prev") return openChapter(a.chapterId, "text");
       if (a.key === "push") return act("push");
+      if (a.key === "stop") return props.perform({ type: "stop" });
+      if (a.key === "add-step") return addStep();
       return props.perform({ type: { plan: "plan-chapters", write: "write-chapter", resume: "resume-chapter", rewrite: "rewrite-chapter" }[a.key], ...(a.chapterId && { chapterId: a.chapterId }) });
+    }
+    // 作者自己写一步，排在最后
+    function addStep() {
+      form.value = { kind: "add" };
+      setRoute("open");
     }
     async function savePremise(premise) {
       await props.perform({ type: "stage-save", premise });
@@ -169,7 +181,7 @@ export default {
 
     return {
       root, map, outlineOpen, form, pushing, go, act, views, stripViews, layout, routeSteps, zones, stepNumbers, chapter, todo, progress, plan, now, lower, compact, draftLabels, lastView, redo, insertAfterNo,
-      toggleOutline, locate, pickStage, openStage, openChapter, setRoute, startRepush, submitForm, onNext, savePremise, editCard, circled, refOf, HEAD,
+      toggleOutline, locate, pickStage, openStage, openChapter, setRoute, startRepush, submitForm, onNext, savePremise, addStep, editCard, circled, refOf, HEAD, STEP_FORM,
     };
   },
   template: `
@@ -200,9 +212,11 @@ export default {
                     @update:mode="setRoute" @update:selected="go({ stepId: $event })" @zone="openStage" @go="$emit('go', $event)"
                     @insert="form = { kind: 'insert', afterStepId: $event.afterStepId }" @switch="startRepush" @add-option="startRepush"
                     @rejoin="form && (form.rejoinId = $event.stepId)">
+            <template #actions><button type="button" class="ui-lk ui-lk--s" :disabled="!!run" @click="addStep">{{ STEP_FORM.open }}</button></template>
             <template v-if="form" #panel>
               <RepushForm v-if="form.kind === 'repush'" :key="form.stepId" v-model:rejoin-id="form.rejoinId" :steps="steps" :step-id="form.stepId"
-                          :start-choice="form.choice" :save="submitForm" @cancel="form = null" />
+                          :start-choice="form.choice" :perform="perform" :save="submitForm" @cancel="form = null" />
+              <StepForm v-else-if="form.kind === 'add'" :card-id="card.id" :no="steps.length + 1" :save="submitForm" @cancel="form = null" />
               <InsertForm v-else :key="form.afterStepId || 'start'" :card-id="card.id" :after-step-id="form.afterStepId" :after-no="insertAfterNo"
                           :perform="perform" :save="submitForm" @cancel="form = null" />
             </template>

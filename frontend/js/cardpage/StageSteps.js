@@ -81,14 +81,14 @@ export default {
           <i class="cp-step__bar" :class="{ 'cp-step__bar--line': s.line, 'cp-step__bar--start': s.barStart, 'cp-step__bar--end': s.barEnd }" aria-hidden="true"></i>
           <div class="cp-step__top">
             <span class="cp-step__no">{{ s.label }}</span>
-            <Popover class="cp-step__linewrap" :open="menuFor === s.step.id" :width="236" menu :label="STAGE.changeLine" @close="menuFor = ''">
+            <Popover class="cp-step__linewrap" data-needs="lines" :open="menuFor === s.step.id" :width="236" menu :label="STAGE.changeLine" @close="menuFor = ''">
               <template #trigger><button type="button" class="cp-step__line" :class="{ 'cp-step__line--none': !s.line }" :title="STAGE.changeLine" :aria-expanded="menuFor === s.step.id"
                                          @click="toggleMenu(s.step.id)">{{ s.line ? s.line.name : STAGE.addLine }}</button></template>
               <LinePicker :lines="lines" :exclude="s.line ? [s.line.id] : []" :allow-none="!!s.line" allow-new :busy="busy" @pick="assign(s.step.id, $event)" @create="createLine(s.step.id, $event)" />
             </Popover>
             <span class="ui-sp"></span>
             <span v-if="s.step.outOfDate" class="ui-kd ui-kd--s ui-kd--off">{{ STAGE.stale }}</span>
-            <button v-if="s.index > 0" type="button" class="cp-step__split" :disabled="busy" @click="split(s.step.id)">{{ STAGE.splitHere }}</button>
+            <button v-if="s.index > 0" type="button" class="cp-step__split" data-needs="stage" :disabled="busy" @click="split(s.step.id)">{{ STAGE.splitHere }}</button>
           </div>
           <span v-if="error && doing === s.step.id" class="fm-warn" role="alert">{{ error }}</span>
           <StepCells :step="s.step" :save="saveStep(s.step)" />

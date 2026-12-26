@@ -31,6 +31,7 @@ from novel_platform.storage import (
     seeds,
     shelf,
     state,
+    volumes,
     volumestore,
 )
 from novel_platform.writing import bundle
@@ -52,6 +53,7 @@ class VolumeNameIn(BaseModel):
 
 class VolumeIn(BaseModel):
     name: str = ""
+    premise: str = ""  # 本卷梗概
     before_id: str | None = None  # 排在书下那一列的哪一项前面（卡或卷的 id）；不给排最后
 
 
@@ -224,7 +226,11 @@ def list_volumes(novel_id: str, svc: Svc):
 @router.post("/novels/{novel_id}/volumes")
 def create_volume(novel_id: str, svc: Svc, body: VolumeIn | None = None):
     body = body or VolumeIn()
-    return {"id": shelf.create_volume(svc.root, novel_id, body.name, before_id=body.before_id)}
+    with novels.session(svc.root, novel_id) as s:
+        volume_id = shelf.create_volume(svc.root, novel_id, body.name, before_id=body.before_id)
+        if body.premise.strip():
+            volumes.write_cells(s, volume_id, {"premise": body.premise}, volumes.USER)
+    return {"id": volume_id}
 
 
 @router.put("/novels/{novel_id}/volumes/{volume}")

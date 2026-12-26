@@ -1,5 +1,6 @@
 """总览页和书架要的聚合数据：只读 storage、只做汇总，不碰 HTTP，也不写任何东西。"""
 
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
@@ -7,21 +8,22 @@ from sqlalchemy import select
 
 from novel_platform.next_step import next_step
 from novel_platform.storage import (
+    booktext,
     card_proposals,
     cardstore,
-    changes,
     chapterstore,
+    issues,
     lines,
     mdsections,
     novels,
     shelf,
     state,
+    timeline,
     volumestore,
 )
-from novel_platform.storage.models import Character, Entry
+from novel_platform.storage.models import Chapter, Character, Entry
 from novel_platform.storage.setting_fields import PENDING, REJECTED
 
-RECENT_CHANGES = 10
 RECENT_LINES = 3
 
 
@@ -61,6 +63,12 @@ def card_item(root: Path, novel_id: str, card: dict) -> dict:
     }
 
 
+def _waiting(root: Path, novel_id: str) -> Counter:
+    """每张卡有几个没处理的问题；写得不够好的只是建议，不数。"""
+    with novels.session(root, novel_id) as s:
+        return Counter(x["card_id"] for x in issues.unsolved(s) if not x["weak"])
+
+
 def card_items(root: Path, novel_id: str, volume_id: str | None) -> list[dict]:
     """一列里的卡：volume_id 是卷就是这一卷的卡，None 是不属于任何卷的卡。"""
     return [card_item(root, novel_id, c) for c in cardstore.read_cards(root, novel_id, volume_id)]
@@ -79,13 +87,17 @@ def _cards(root: Path, novel_id: str, volume_id: str | None) -> list[dict]:
 
 def story_list(root: Path, novel_id: str) -> list[dict]:
     """书下那一列，按故事的先后：卷是 {kind: "volume", id, name, cards: [卡]}，不属于任何卷的卡是 {kind: "card", **卡}。
-    卡的形状同 card_item（带章数和进度）。"""
-    out = []
+    卡的形状同 card_item（带章数和进度），另有 waiting（几个没处理的问题）。"""
+    out, waiting = [], _waiting(root, novel_id)
+
+    def item(card: dict) -> dict:
+        return {**card_item(root, novel_id, card), "waiting": waiting[card["id"]]}
+
     for entry in shelf.story_order(root, novel_id):
         if entry["kind"] == "volume":
-            out.append({**entry, "cards": [card_item(root, novel_id, c) for c in entry["cards"]]})
+            out.append({**entry, "cards": [item(c) for c in entry["cards"]]})
         else:
-            out.append(card_item(root, novel_id, entry))
+            out.append(item(entry))
     return out
 
 
@@ -191,6 +203,16 @@ def _book_totals(root: Path, novel_id: str) -> tuple[int, int, list[int]]:
     return cards, chapters, [v["chapters"] for v in volumes]
 
 
+def _written_to(root: Path, novel_id: str) -> dict | None:
+    """写到哪：故事里排在最后的、写完的那一章 {card, chapter_no, chapter_title}。一章都没写完，后两样是空的；没有卡是 None。"""
+    with novels.session(root, novel_id) as s:
+        order = timeline.Timeline(s)
+        names = dict(s.execute(select(Chapter.id, Chapter.title).where(Chapter.status == chapterstore.DONE)).all())
+    last = next((chapter for _, chapter in reversed(order.chapters) if chapter in names), None)
+    place = order.chapter(last) if last else order.place(next(iter(order.approved), None), None)
+    return place and {"card": place.card_name, "chapter_no": place.chapter_no, "chapter_title": names.get(last, "")}
+
+
 def shelf_item(root: Path, entry: dict) -> dict:
     """书架上的一本书。entry 是 novels.list_all 的一项 {novel_id, title, created_at}。"""
     novel_id = entry["novel_id"]
@@ -203,6 +225,7 @@ def shelf_item(root: Path, entry: dict) -> dict:
             "chapters": chapters,
         },
         "volume_chapters": volume_chapters,  # 按卷顺序，书架书卡上的迷你书脊用
+        "where": _written_to(root, novel_id),
         "last_opened": state.get_last_opened(root, novel_id),
     }
 
@@ -212,9 +235,7 @@ def overview(root: Path, novel_id: str, today: date) -> dict:
         **novels.get_meta(root, novel_id),  # title（可为空串）和 created_at
         "next": next_step(root, novel_id),
         "world": world_block(root, novel_id),
-        "volumes": volume_list(root, novel_id),
-        "loose_cards": card_items(root, novel_id, None),  # 不属于任何卷的故事卡，按先后
-        "changes": changes.read_changes(root, novel_id, RECENT_CHANGES),
+        "words": booktext.about_words(root, novel_id),
         "usage": state.usage_summary(root, novel_id, today),
         "lines": lines_block(root, novel_id),
     }

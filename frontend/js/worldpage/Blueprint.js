@@ -52,7 +52,7 @@ export default {
     <div class="wp-tabs" role="tablist">
       <button v-for="(name, key) in BLUEPRINT.tabs" :key="key" type="button" class="wp-tab" :class="{ 'wp-on': tab === key }" role="tab" :aria-selected="tab === key"
               @click="$emit('update:tab', key)">{{ name }}<span v-if="counts[key]" class="wp-n">{{ counts[key] }}</span></button>
-      <span class="ui-sp"></span><span class="wp-syncnote" :title="BLUEPRINT.syncTip"><i></i>{{ BLUEPRINT.sync }}</span></div>
+      <span class="ui-sp"></span><span class="wp-syncnote" data-needs="chat" :title="BLUEPRINT.syncTip"><i></i>{{ BLUEPRINT.sync }}</span></div>
     <div :key="tab" class="wp-lb" :class="{ 'wt-room': tab === 'templates' }" data-scroll>
       <TemplateSave v-if="saving" :shelf="shelf" @saved="saved" @cancel="saving = false" />
       <template v-if="tab === 'templates'">

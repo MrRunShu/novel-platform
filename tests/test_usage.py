@@ -130,7 +130,7 @@ def test_invoke_text_wraps_errors_and_empty_reply():
         llm.invoke_text(FakeChat(responses=[""]), [], tags=[])
 
 
-def test_a_service_action_records_usage_for_this_book_by_block_including_the_retry(tmp_path):
+def test_a_service_action_records_usage_for_this_book_by_task_including_the_retry(tmp_path):
     fake = UsageChat(
         responses=["不是 JSON", split_reply([(1, 1)]), outline_reply("桥断了。")], tokens_in=10, tokens_out=5
     )
@@ -144,4 +144,4 @@ def test_a_service_action_records_usage_for_this_book_by_block_including_the_ret
     rows = state.read_usage(tmp_path, nid)
     assert [r["block"] for r in rows] == ["分章"] * 3 and {r["model"] for r in rows} == {"usage-fake"}
     summary = state.usage_summary(tmp_path, nid, date.today())
-    assert summary["by_block"] == {"分章": 45} and summary["total"] == 45
+    assert summary["by_task"] == {"plot": 45} and summary["total"] == 45

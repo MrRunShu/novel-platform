@@ -76,9 +76,7 @@ def test_removed_routes_are_gone(tmp_path):
         ("POST", "goals"),
         ("PUT", "characters"),
         ("POST", "chapters/generate"),
-        ("GET", "chapters/pending"),
         ("POST", "chapters/review"),
-        ("GET", "chapters/1"),
     ):
         assert client.request(method, f"/api/novels/{nid}/{path}", json={}).status_code in (404, 405)
 
@@ -165,11 +163,11 @@ def test_delete_keeps_unrelated_files_in_data_root(tmp_path):
 
 def test_static_files_are_revalidated_every_time(tmp_path):
     c = make_client(tmp_path)
-    for path in ("/", "/index.html", "/css/tokens.css"):
+    for path in ("/", "/index.html", "/css/ui/tokens.css"):
         r = c.get(path)
         assert r.status_code == 200 and r.headers["Cache-Control"] == "no-cache"
     etag = r.headers["ETag"]
-    r304 = c.get("/css/tokens.css", headers={"If-None-Match": etag})
+    r304 = c.get("/css/ui/tokens.css", headers={"If-None-Match": etag})
     assert r304.status_code == 304 and r304.headers["Cache-Control"] == "no-cache"
     assert c.get("/api/novels").status_code == 200
 
@@ -202,7 +200,7 @@ def loose_cards(client, nid):
 
 
 def recent_changes(client, nid):
-    return client.get(f"/api/novels/{nid}/overview").json()["changes"]
+    return changes.read_changes(client.app.state.service.root, nid)
 
 
 def test_get_novel_returns_title_and_created_at(tmp_path):
@@ -272,36 +270,28 @@ def test_overview_has_every_field(tmp_path):
         "tags",
         "next",
         "world",
-        "volumes",
-        "loose_cards",
-        "changes",
+        "words",
         "usage",
         "lines",
     }
     assert out["title"] == "总览书"
     assert out["next"]["primary"]["target"] == f"#/n/{nid}/node/world"
     assert out["world"] == {"count": 0, "pending": 0, "last_changed": ""}
-    assert out["volumes"] == [] and out["loose_cards"] == []  # 新书没有卷，也没有故事卡
-    assert out["changes"] == []
-    assert out["usage"] == {"today": 0, "total": 0, "by_block": {}}
+    assert out["usage"] == {"today": 0, "total": 0, "by_task": {}}
 
 
-def test_overview_reflects_work_and_keeps_only_ten_changes(tmp_path):
+def test_overview_reflects_work(tmp_path):
     client = make_client(tmp_path)
     nid = new_novel(client)
     vol = builders.volume(tmp_path, nid)
-    state.append_usage(tmp_path, nid, "写章", "m", 7, 3)
+    state.append_usage(tmp_path, nid, "写章", "m", 7, 3, task="writing")
     for i in range(12):
         client.post(f"/api/novels/{nid}/world/entries", json={"kind_id": kinds.PLACE, "name": f"第{i}处"})
     client.put(f"/api/novels/{nid}/volumes/{vol}/outline", json={"body": "卷纲"})
     out = client.get(f"/api/novels/{nid}/overview").json()
     assert out["world"]["count"] == 12
-    assert out["volumes"][0]["has_outline"] is True
-    assert out["usage"]["total"] == 10 and out["usage"]["by_block"] == {"写章": 10}
+    assert out["usage"]["total"] == 10 and out["usage"]["by_task"] == {"writing": 10}
     assert out["next"]["text"] == "新增一张故事卡"
-    assert len(out["changes"]) == 10
-    assert out["changes"][0]["ref"] == f"outline:{vol}" and out["changes"][0]["who"] == "user"  # 新到旧
-    assert out["changes"][0]["change_id"]
 
 
 def test_overview_missing_and_invalid_novel(tmp_path):
@@ -1122,7 +1112,7 @@ def test_shelf_lists_loose_cards_and_volumes_in_story_order_with_card_counts(tmp
     assert [(x["kind"], x["id"]) for x in got] == [("card", first), ("volume", vol)]
     assert (got[0]["title"], got[0]["chapters"], got[0]["progress"]) == ("甲", 0, "not_started")
     assert [(c["id"], c["chapters"], c["progress"]) for c in got[1]["cards"]] == [(inner, 1, "done")]
-    assert client.get(f"/api/novels/{nid}/overview").json()["loose_cards"][0]["id"] == first
+    assert got[0]["waiting"] == 0
     assert client.get(f"/api/novels/{'0' * 32}/shelf").status_code == 404
 
 

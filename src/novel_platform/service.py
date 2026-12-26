@@ -59,10 +59,12 @@ class Service:
 
     # ---- 模型 ----
 
-    def callbacks_for(self, novel_id: str, model: BaseChatModel, job: trace.Job | None = None) -> list:
-        """这本书的模型回调：用量记录（型号名取自 model）和排查轨迹。job 不给的只有聊天回复本身（记进对话的轨迹）。"""
+    def callbacks_for(
+        self, novel_id: str, model: BaseChatModel, job: trace.Job | None = None, task: Task = Task.CHAT
+    ) -> list:
+        """这本书的模型回调：用量记录（型号名取自 model，算在 task 名下）和排查轨迹。job 不给的只有聊天回复本身（记进对话的轨迹）。"""
         name = getattr(model, "model_name", None) or getattr(model, "model", None) or ""
-        return [UsageHandler(self.root, novel_id, str(name)), trace.TraceHandler(self.root, novel_id, job)]
+        return [UsageHandler(self.root, novel_id, str(name), task.value), trace.TraceHandler(self.root, novel_id, job)]
 
     def model_for(self, novel_id: str, task: Task, job: str | trace.Job) -> BaseChatModel:
         """这项任务用的模型，挂上这本书的用量和轨迹回调。job 说这些调用是在干什么：一个动作取一次模型、全程用它，
@@ -70,7 +72,7 @@ class Service:
         只对直接调用有效：给模型绑工具时会丢掉 with_config 带的回调，绑了工具的调用要把回调放进运行配置（见 chat/agent.py）。"""
         model = self.models.get(task)
         job = trace.Job(job) if isinstance(job, str) else job
-        return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
+        return model.with_config(callbacks=self.callbacks_for(novel_id, model, job, task))
 
     def _card_label(self, novel_id: str, card_id: str) -> str:
         """轨迹文件名里认卡用。"""

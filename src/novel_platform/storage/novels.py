@@ -28,6 +28,14 @@ def _dir(root: Path, novel_id: str) -> Path:
     return root / novel_id
 
 
+def any_dir(root: Path, novel_id: str) -> Path:
+    """这本书的文件夹，打不开的书（太旧、坏了）也给；里面的东西不碰。"""
+    d = _dir(root, novel_id)
+    if not d.is_dir():
+        raise NotFound("找不到这本小说")
+    return d
+
+
 def novel_dir(root: Path, novel_id: str) -> Path:
     """检查这本小说存在（目录里有 book.db）、现在的软件打得开，并返回目录。
     读写这个目录都要先过这一关：版本对不上的书报 BookVersionError，里面任何文件都不碰。"""

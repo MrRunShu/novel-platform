@@ -119,7 +119,7 @@ const keys = (plan) => plan.actions.map((a) => a.key);
 
 test("下一步：空白卡", () => {
   const plan = ask({ stages: [], steps: [], chapters: [] });
-  assert.deepEqual([plan.text, plan.hint, keys(plan), plan.busy], [NEXT.empty, NEXT.emptyHint, ["push"], false]);
+  assert.deepEqual([plan.text, plan.hint, keys(plan), plan.busy], [NEXT.empty, NEXT.emptyHint, ["add-step", "push"], false]);
 });
 
 test("下一步：只存了梗概", () => {
@@ -129,19 +129,19 @@ test("下一步：只存了梗概", () => {
 
 test("下一步：正在推演、等作者选时没有按钮；等选时不写「正在推演」", () => {
   const pushing = ask({ run: { kind: "push", state: "running" } });
-  assert.deepEqual([pushing.text, pushing.busy, pushing.actions], [NEXT.pushing, true, []]);
+  assert.deepEqual([pushing.text, pushing.busy, keys(pushing)], [NEXT.pushing, true, ["stop"]]);
   const waiting = ask({ run: { kind: "push", state: "waiting" } });
-  assert.deepEqual([waiting.text, waiting.busy, waiting.actions], [NEXT.waiting, false, []]);
+  assert.deepEqual([waiting.text, waiting.busy, keys(waiting)], [NEXT.waiting, false, ["stop"]]);
 });
 
 test("下一步：推完、有没处理的 → 说有几件，也能直接规划章节", () => {
   const plan = ask({ card: { phase: "review" }, chapters: [], todoCount: 9 });
-  assert.deepEqual([plan.text, keys(plan), plan.actions[0].label], [NEXT.todo(9), ["plan"], "规划章节"]);
+  assert.deepEqual([plan.text, keys(plan), plan.actions[1].label], [NEXT.todo(9), ["push", "plan"], "规划章节"]);
 });
 
 test("下一步：没分章 → 规划章", () => {
   const plan = ask({ chapters: [] });
-  assert.deepEqual([plan.text, keys(plan)], [NEXT.needPlan(6), ["plan"]]);
+  assert.deepEqual([plan.text, keys(plan)], [NEXT.needPlan(6), ["push", "plan"]]);
 });
 
 test("下一步：该写下一章 → 先去那一章的章纲，不直接开写；带「查看上一章」和来源", () => {
@@ -169,7 +169,7 @@ test("下一步：看着写完的章 → 还是指向下一章；正在看上一
 
 test("下一步：正在写", () => {
   const plan = ask({ run: { kind: "write", state: "running", n: 15, phase: "checking" }, viewing: chapters[2] });
-  assert.deepEqual([plan.text, plan.busy, plan.actions], ["第 15 章 · 正在检查", true, []]);
+  assert.deepEqual([plan.text, plan.busy, keys(plan)], ["第 15 章 · 正在检查", true, ["stop"]]);
 });
 
 test("下一步：全写完了", () => {

@@ -54,6 +54,7 @@ export const COMMON = {
   chapters: (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}–${to} 章`),
   chaptersShort: (from, to) => (from === to ? `章 ${from}` : `章 ${from}–${to}`),
   steps: (n) => `${n} 步`,
+  stepsShort: (from, to) => (from === to ? `步 ${from}` : `步 ${from}–${to}`),
   today: "今天",
   yesterday: "昨天",
 };

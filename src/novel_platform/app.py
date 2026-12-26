@@ -29,10 +29,12 @@ from novel_platform.api import ledger as api_ledger
 from novel_platform.api import lines as api_lines
 from novel_platform.api import meta as api_meta
 from novel_platform.api import opening as api_opening
+from novel_platform.api import reading as api_reading
 from novel_platform.api import route as api_route
 from novel_platform.api import settings as api_settings
 from novel_platform.api import world as api_world
 from novel_platform.api.stream import router_chat
+from novel_platform.api.telling import TellChanges
 from novel_platform.config import Settings, load_settings
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
@@ -143,6 +145,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app = FastAPI(title="网文自动生成平台", lifespan=_lifespan)
     app.state.service = service
     app.add_middleware(trace.ActionTrace, root=service.root)
+    app.add_middleware(TellChanges, jobs=service.jobs)
     app.include_router(api_books.router)
     app.include_router(api_lines.router)
     app.include_router(api_ledger.router)
@@ -155,6 +158,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_route.router)
     app.include_router(api_chapter_plans.router)
     app.include_router(api_deduce.router)
+    app.include_router(api_reading.router)
     app.include_router(router_chat)
 
     @app.exception_handler(errors.NovelPlatformError)

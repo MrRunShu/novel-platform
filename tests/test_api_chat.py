@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from test_chat import ASK_QUESTION, CONFIRM, DOC, DOC_ID, EDIT, QCARD, make, new_card
 
 from novel_platform.app import create_app
-from novel_platform.storage import files, volumestore
+from novel_platform.storage import changes, files, volumestore
 
 
 def _url(nid, session_id, tail=""):
@@ -67,7 +67,7 @@ def test_edit_shows_up_as_changed_in_overview_and_can_be_undone(tmp_path):
     events = _post(client, _url(nid, sid), {"text": "改一下"})
     [changed] = [d for n, d in events if n == "changed"]
     assert changed["ref"] == DOC
-    listed = client.get(f"/api/novels/{nid}/overview").json()["changes"]
+    listed = changes.read_changes(tmp_path, nid)
     assert changed["change_id"] in [c["change_id"] for c in listed]
     assert client.post(f"/api/novels/{nid}/changes/{changed['change_id']}/undo").status_code == 200
     assert volumestore.read_outline(tmp_path, nid, DOC_ID) == "原来的总纲"

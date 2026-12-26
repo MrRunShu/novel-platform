@@ -16,7 +16,7 @@ export default {
     busy: { type: Object, default: null }, // { where: "connect" | "model", provider }
     outcome: { type: Object, default: null }, // { where, provider, ok, text }：上一个动作的结果，见 ProviderPane
   },
-  emits: ["close", "connect", "disconnect", "add-model", "remove-model", "default", "assign", "compact", "open-site", "open-folder"],
+  emits: ["close", "connect", "disconnect", "add-model", "remove-model", "favorite", "default", "assign", "compact", "open-site", "open-folder"],
   setup(props, { emit }) {
     const dialog = ref(null);
     const tab = ref(props.startTab);
@@ -31,7 +31,7 @@ export default {
         <button type="button" class="ui-icon ui-icon--s" :aria-label="COMMON.close" @click="$emit('close')"><Glyph name="close" :size="13" /></button></div>
       <ProviderPane v-if="tab === 'providers'" :providers="settings.providers" :default-using="settings.default.using" :busy="busy" :outcome="outcome"
                     @connect="$emit('connect', $event)" @disconnect="$emit('disconnect', $event)" @add-model="$emit('add-model', $event)"
-                    @remove-model="$emit('remove-model', $event)" @default="$emit('default', $event)" @open-site="$emit('open-site', $event)" />
+                    @remove-model="$emit('remove-model', $event)" @favorite="$emit('favorite', $event)" @default="$emit('default', $event)" @open-site="$emit('open-site', $event)" />
       <TaskModels v-else-if="tab === 'tasks'" :settings="settings" @default="$emit('default', $event)" @assign="$emit('assign', $event)"
                   @compact="$emit('compact', $event)" @go-providers="tab = 'providers'" />
       <div v-else class="st-body st-body--one">

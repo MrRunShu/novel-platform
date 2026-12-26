@@ -39,7 +39,7 @@ export default {
   template: `
     <div ref="root" class="wp-new" :class="{ 'wp-nar': spec.narrow }" role="group" :aria-label="spec.title" @keydown="isEscape($event) && !busy && cancel()">
       <div class="wp-newh"><span class="wp-t">{{ spec.title }}</span><span class="wp-w" :title="where">{{ where }}</span><span class="ui-sp"></span>
-        <Segmented v-model="now.mode" :options="MODES" :label="FORM.modeLabel" :title="FORM.modeTip" small /></div>
+        <Segmented v-model="now.mode" data-needs="draft" :options="MODES" :label="FORM.modeLabel" :title="FORM.modeTip" small /></div>
       <label v-if="byAi" class="fm-f"><span class="fm-lb">{{ FORM.say }}<span class="fm-lb__req">{{ PAGE.required }}</span></span>
         <input v-model="now.say" type="text" class="ui-in ui-in--work" :placeholder="spec.say" :disabled="busy" @keydown="isEnter($event) && submit()">
         <span class="fm-hint">{{ FORM.sayHint(spec.submit || PAGE.create) }}</span></label>

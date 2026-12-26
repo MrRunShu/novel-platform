@@ -35,7 +35,7 @@ export default {
       <div class="rt-field">
         <label class="rt-field"><span class="rt-field__label"><span>{{ INSERT.choice }}</span><em class="cp-form__req">{{ COMMON.required }}</em></span>
           <textarea v-model="form.choice" :disabled="draft.busy" class="ui-in" rows="2"></textarea></label>
-        <div><button type="button" class="ui-lk ui-lk--s" :disabled="!form.event.trim() || !!asking" @click="ask">{{ asking ? INSERT.aiBusy : INSERT.ai }}</button></div>
+        <div data-needs="options"><button type="button" class="ui-lk ui-lk--s" :disabled="!form.event.trim() || !!asking" @click="ask">{{ asking ? INSERT.aiBusy : INSERT.ai }}</button></div>
         <span v-if="askError" class="fm-warn" role="alert">{{ askError }}</span>
         <div v-if="options.length" class="rt-opts">
           <button v-for="(o, k) in options" :key="k" type="button" class="rt-opt rt-opt--ai" @click="form.choice = o"><i class="rt-opt__dot"></i><span class="rt-opt__text">{{ o }}</span>

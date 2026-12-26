@@ -76,8 +76,10 @@ def append_usage(
     tokens_out: int,
     tokens_cache: int = 0,
     tokens_think: int = 0,
+    *,
+    task: str = "",
 ) -> None:
-    """tokens_cache（缓存命中）是 tokens_in 的一部分，tokens_think（思考）是 tokens_out 的一部分
+    """task 是六项任务（llm.models.Task）里的哪一项。tokens_cache（缓存命中）是 tokens_in 的一部分，tokens_think（思考）是 tokens_out 的一部分
     （langchain_google_genai 的 chat_models.py 就是这样算的），不要相加。"""
     for n in (tokens_in, tokens_out, tokens_cache, tokens_think):
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
@@ -87,6 +89,7 @@ def append_usage(
     record = {
         "time": stamp,
         "block": block,
+        "task": task,
         "model": model,
         "tokens_in": tokens_in,
         "tokens_out": tokens_out,
@@ -101,8 +104,8 @@ def read_usage(root: Path, novel_id: str) -> list[dict]:
 
 
 def usage_summary(root: Path, novel_id: str, today: date) -> dict:
-    """token 数＝输入＋输出；"今日"按记录里本地时间的日期部分比较。"""
-    total, today_total, by_block = 0, 0, {}
+    """{today, total, by_task: {任务: 累计}}。token 数＝输入＋输出；"今日"按记录里本地时间的日期部分比较。"""
+    total, today_total, by_task = 0, 0, {}
     for r in read_usage(root, novel_id):
         tin, tout = r.get("tokens_in"), r.get("tokens_out")
         if not (isinstance(tin, int) and isinstance(tout, int)):
@@ -111,9 +114,9 @@ def usage_summary(root: Path, novel_id: str, today: date) -> dict:
         total += n
         if str(r.get("time", ""))[:10] == today.isoformat():
             today_total += n
-        block = str(r.get("block", ""))
-        by_block[block] = by_block.get(block, 0) + n
-    return {"today": today_total, "total": total, "by_block": by_block}
+        task = str(r.get("task", ""))
+        by_task[task] = by_task.get(task, 0) + n
+    return {"today": today_total, "total": total, "by_task": by_task}
 
 
 # ---- 轨迹/（见 llm/trace.py）----

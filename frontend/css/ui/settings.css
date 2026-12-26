@@ -39,7 +39,7 @@
 .st-model { position: relative; display: flex; }
 .st-model__pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 46px; padding: 0 16px; border: 0; border-top: 1px solid #ECEAE3; background: var(--ui-surface); font-size: var(--ui-fs-14); color: var(--ui-ink); text-align: left; cursor: pointer; }
 .st-dialog .st-model__pick { color: var(--ui-ink); font-size: var(--ui-fs-14); }
-.st-model:first-child .st-model__pick { border-top: 0; }
+.st-model:first-child .st-model__pick, .st-model:first-child .st-model__star { border-top: 0; }
 .st-model__pick:hover { background: var(--ui-tray-2); }
 .st-model__pick--on { background: var(--ui-soft-2); }
 .st-model__radio { flex: none; width: 14px; height: 14px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid #B9BDB5; }
@@ -95,3 +95,6 @@
 .ctb__bar--high i { background: #C77B30; }
 .ctb__note { font-size: var(--ui-fs-13); line-height: 1.65; color: #5C655E; }
 .ctb__acts { display: flex; gap: 8px; margin-top: 12px; }
+.st-model__star { flex: none; order: -1; width: 40px; padding: 0; border: 0; border-top: 1px solid #ECEAE3; background: var(--ui-surface); color: var(--ui-faint-2); font-size: 16px; cursor: pointer; }
+.st-model__star:hover, .st-dialog .st-model__star--on { color: var(--ui-honey); }
+.st-job .ui-sel__btn:disabled .ui-sel__chev { visibility: hidden; } /* 这一格放锁 */

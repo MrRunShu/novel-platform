@@ -1,6 +1,6 @@
-import { computed } from "vue";
+import { computed, reactive } from "vue";
 import { COMMON, PHASES, optionsOf } from "../labels/base.js";
-import { EditInPlace, Glyph, Segmented, StateBlock } from "../ui/index.js";
+import { EditInPlace, Glyph, Segmented, StateBlock, useTask } from "../ui/index.js";
 import ChapterOutline from "./ChapterOutline.js";
 import ChapterText from "./ChapterText.js";
 import WritingProcess from "./WritingProcess.js";
@@ -54,7 +54,8 @@ export default {
     const edit = (field) => (text) => props.perform({ type: "edit-chapter", chapterId: props.chapter.id, field, value: text });
     const saveParagraph = (index, value, before) => props.perform({ type: "edit-paragraph", chapterId: props.chapter.id, index, before, value });
     const act = (type, more = {}) => emit("act", { type, chapterId: props.chapter.id, ...more });
-    return { own, sorted, at, nearby, status, source, tabs, textState, edit, saveParagraph, act, COMMON, CHAPTER };
+    const removing = reactive(useTask());
+    return { own, phase, removing, sorted, at, nearby, status, source, tabs, textState, edit, saveParagraph, act, COMMON, CHAPTER };
   },
   template: `
     <section class="ui-card cp-sheet" :aria-label="COMMON.chapter(chapter.no)">
@@ -65,6 +66,7 @@ export default {
                 :aria-current="c.id === chapter.id ? 'true' : null" :aria-label="COMMON.chapter(c.no)" :title="c.title" @click="c.id !== chapter.id && $emit('open-chapter', c.id)"><i>{{ c.no }}</i></button>
         <button type="button" class="ui-arr" :disabled="at >= sorted.length - 1" :aria-label="CHAPTER.next" :title="CHAPTER.next" @click="$emit('open-chapter', sorted[at + 1].id)">›</button>
         <span class="ui-sp"></span>
+        <button type="button" class="ui-lk ui-lk--s ui-lk--del" :disabled="!!phase || !!removing.busy" @click="removing.run(() => perform({ type: 'remove-chapter', chapterId: chapter.id }))">{{ COMMON.remove }}</button>
         <Segmented :model-value="tab" :options="tabs" :label="CHAPTER.tabLabel" @update:model-value="$emit('update:tab', $event)" />
       </div>
       <div class="cp-sheet__body" data-scroll="list">

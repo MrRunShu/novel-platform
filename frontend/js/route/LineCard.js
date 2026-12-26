@@ -17,7 +17,7 @@ export default {
          :style="line ? { '--rt-lc': line.color, '--rt-ink': line.ink } : null">
       <template v-if="editable">
         <button type="button" class="rt-linecard__act" :tabindex="pinned ? 0 : -1" @click="$emit('insert')">{{ LINE_CARD.insert }}</button>
-        <button type="button" class="rt-linecard__act" :tabindex="pinned ? 0 : -1" @click="$emit('join')">{{ line ? LINE_CARD.change : LINE_CARD.join }}</button>
+        <button type="button" class="rt-linecard__act" data-needs="lines" :tabindex="pinned ? 0 : -1" @click="$emit('join')">{{ line ? LINE_CARD.change : LINE_CARD.join }}</button>
       </template>
       <div class="rt-linecard__head"><i class="rt-linecard__sw"></i>
         <button v-if="line" type="button" class="rt-linecard__name" :tabindex="pinned ? 0 : -1" @click="$emit('view')"><b>{{ line.name }}</b><span>{{ COMMON.see }}</span></button>

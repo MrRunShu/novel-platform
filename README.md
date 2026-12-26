@@ -105,14 +105,13 @@ src/novel_platform/
     *.md                   各角色的提示词（分章、写章、聊天、章概要、写作技巧）
 frontend/
   index.html        入口，含 import map
-  css/              tokens.css（设计变量）、components.css
+  css/              ui/ 公用的样式和变量，app/ 外壳，其余一页一个文件夹
   js/
-    main.js、router.js、api.js、stream.js   启动、路由、请求、SSE
-    pages/          Shelf（书架）、Overview（总览）、Node（世界观）、Volume（整卷）、Card（故事卡）
-    components/     页面框架、纲块、聊天面板与输入框、问题卡和确认卡等通用组件
-    stores/         novel.js（当前书的数据）、chat.js
-    chatSession.js   一个对话的状态
-    其余小模块：nodes（节点页和各处的路由、ref）、markdown、format、cardFilter、ideaDraft、navigation、autogrow、uiScale
+    main.js、api.js  启动、发请求
+    app/            外壳：路由、侧栏和确认框、每页一个 *View（把取数层接到页面上）
+    book/           取数层：打开着的一本书、事件流、后端叫法换成页面叫法、页面动作对应哪个接口
+    shell/ ui/ route/ settings/ labels/   侧栏、公用小件、剧情路线图、设置窗口、界面文字
+    *page/ chatpanel/ worldtemplates/     各页的组件：只管长相和交互，不发请求
 tests/              pytest，全部用假模型
 ```
 
@@ -144,13 +143,13 @@ curl -X PUT http://127.0.0.1:8000/api/test-input/chapter_outline -H "Content-Typ
 
 数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接调模型），贴了也不生效。
 
-## 溢出检查
+## 页面检查
 
 ```bash
-python tests/overflow_check/run_overflow_check.py
+python -m pytest tests/test_ui_app.py
 ```
 
-退出码：0 = 没有溢出，1 = 发现溢出，2 = 检查没跑成。大约 1 到 2 分钟。
+在无头浏览器里把真页面接着假模型走一遍，再把每页量一遍：有没有切字、出框、重叠。大约 1 到 2 分钟；取不到 vue（断网）时标成跳过。
 
 ## 数据目录
 

@@ -57,24 +57,6 @@ def test_every_case_renders_and_the_fixed_frame_holds(show):
         g.shot("故事卡页_" + name, page.locator(f"[data-case='{name}'] .g-frame"))
 
 
-def test_old_styles_loaded_together_change_nothing(ui_site):
-    probe = """() => ["cp-head__name", "cp-tile__name", "cp-chrow", "cp-filter", "cp-todo__title", "cp-next", "cp-switch"].map((c) => {
-      const el = document.querySelector("." + c);
-      const cs = getComputedStyle(el);
-      const r = el.getBoundingClientRect();
-      return [c, cs.color, cs.backgroundColor, cs.fontSize, cs.fontFamily, cs.borderRadius, Math.round(r.width), Math.round(r.height)];
-    })"""
-    alone = ui_kit.Gallery(ui_site, PAGE, 1600, "?case=main")
-    both = ui_kit.Gallery(ui_site, PAGE, 1600, "?case=main&old=1")
-    try:
-        assert both.page.evaluate(probe) == alone.page.evaluate(probe)
-        assert both.scan() == []
-        assert both.all_problems() == []
-    finally:
-        alone.close()
-        both.close()
-
-
 def test_header_switches_cards_and_renames_in_place(show):
     g, case = show("main")
     assert case.locator(".cp-head__phase").inner_text() == "写作中"
@@ -630,7 +612,7 @@ def test_chapter_view_process_text_and_outline(show):
         case.locator(".cp-cursor").count() == 0 and case.locator(".cp-caps").count() == 0
     )  # 正在检查：不能改，也没有打字光标
     assert case.locator(".cp-next__text").inner_text().startswith("第 15 章 · 正在检查")
-    assert case.locator(".cp-next button").count() == 0
+    assert case.locator(".cp-next button").all_inner_texts() == ["停止"]
     g.shot("故事卡页_写章过程", case.locator(".g-frame"))
     line.click()
     assert case.locator(".cp-process__body").count() == 0
@@ -840,7 +822,7 @@ def test_route_map_opens_by_itself_when_ai_starts_pushing(show):
     assert case.locator(".cp-tile__meta").first.inner_text() == "①\n3 步"
     assert case.locator(".rt-mini").count() == 1
     assert case.locator(".cp-next__text").inner_text().startswith("有 7 件待处理")
-    assert case.locator(".cp-next button").all_inner_texts() == ["规划章节"]
+    assert case.locator(".cp-next button").all_inner_texts() == ["继续推演", "规划章节"]
     case.locator("[data-act='start-push']").click()
     assert case.locator(".rt-card").count() == 1
     assert case.locator(".cp-next__text").inner_text().startswith("AI 正在推演")
@@ -952,6 +934,7 @@ def test_half_filled_route_forms_survive_closing_the_map(show):
     form.get_by_role("button", name="取消").click()
 
     # 调整走向写到一半，去看别的步再回来
+    case.locator(".rt-dot[data-step='s1']").dispatch_event("click")  # 收起图时选中的那一步也放开了
     case.locator("button.rt-opt", has_text="让阿克娅去讨钱").click()
     form.locator("textarea").nth(1).fill("写到一半的原因")
     case.locator(".rt-card button[aria-label='收起剧情路线图']").click()
@@ -993,6 +976,7 @@ def test_a_failed_repush_keeps_the_form_and_a_failed_expand_keeps_the_text(show)
     case.locator("button.rt-opt", has_text="让阿克娅去讨钱").click()
     form = case.locator(".cp-form")
     form.locator("textarea").nth(1).fill("让她出点力")
+    g.page.wait_for_timeout(WAIT)  # 一打开先去问会连累谁，别让它把失败领走
     g.page.evaluate("window.__failNext = '推演没有开始：模型没连上。'")
     form.get_by_role("button", name="重新推演", exact=True).last.click()
     g.page.wait_for_timeout(WAIT)

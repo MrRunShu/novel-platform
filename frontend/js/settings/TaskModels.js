@@ -66,6 +66,7 @@ export default {
         <SelectMenu :options="compactOptions" :model-value="settings.compact_at == null ? RECOMMENDED : settings.compact_at" :label="TASKS.compact" align-right
                     @update:model-value="setCompact" /></div>
       <div class="st-note">{{ !locked ? TASKS.free : models.length ? TASKS.lockedOne : TASKS.lockedNone }}
-        <button v-if="locked" type="button" class="st-link st-link--inline" @click="$emit('go-providers')">{{ TASKS.goProviders }}</button></div>
+        <button v-if="locked" type="button" class="st-link st-link--inline" @click="$emit('go-providers')">{{ TASKS.goProviders }}</button>
+        <span v-if="settings.skill_search && !settings.skill_search.enabled"> {{ settings.skill_search.problem }}</span></div>
     </div>`,
 };

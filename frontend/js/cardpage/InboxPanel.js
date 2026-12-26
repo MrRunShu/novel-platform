@@ -24,7 +24,7 @@ const Row = {
         <button v-if="row.link" type="button" class="cp-todo__title cp-todo__title--link" @click="$emit('go', row.link)">{{ row.title }}</button>
         <span v-else class="cp-todo__title">{{ row.title }}</span>
         <span class="cp-todo__sub"><span v-if="row.sub">{{ row.sub }}</span>
-          <button v-if="row.discuss" type="button" class="cp-todo__talk" :class="{ 'cp-todo__talk--first': !row.sub }" @click="$emit('discuss', row.id)">{{ INBOX.discuss }}</button></span>
+          <button v-if="row.discuss" type="button" data-needs="chat" class="cp-todo__talk" :class="{ 'cp-todo__talk--first': !row.sub }" @click="$emit('discuss', row.id)">{{ INBOX.discuss }}</button></span>
         <span v-if="error" class="cp-todo__error" role="alert">{{ error }}</span>
       </span>
       <span class="cp-todo__acts">
@@ -62,7 +62,7 @@ export default {
     <section class="ui-card cp-pan cp-inbox" :aria-label="INBOX.title">
       <div class="cp-pan__head cp-inbox__head">
         <span class="ui-kick">{{ INBOX.title }}</span><span v-if="count" class="ui-pm">{{ INBOX.count(count) }}</span>
-        <button v-if="filter === 'issue'" type="button" class="ui-lk ui-lk--s" :disabled="busy" @click="reviewAgain">{{ busy ? COMMON.busy : INBOX.again }}</button>
+        <button v-if="filter === 'issue'" type="button" class="ui-lk ui-lk--s" data-needs="chat" :disabled="busy" @click="reviewAgain">{{ busy ? COMMON.busy : INBOX.again }}</button>
         <span class="ui-sp"></span>
         <span class="cp-filters" role="radiogroup" :aria-label="INBOX.filterLabel">
           <button v-for="t in ['all', ...tabs]" :key="t" type="button" class="cp-filter" :class="{ 'cp-filter--on': t === filter }" role="radio" :aria-checked="t === filter"

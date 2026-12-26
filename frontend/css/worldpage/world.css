@@ -240,7 +240,7 @@
 
 /* 页头 */
 .wp-head.ui-head { min-height: 44px; }
-.wp-head .ui-head__title { font-size: 22px; }
+.wp-head .ui-head__title { flex: none; font-size: 22px; white-space: nowrap; }
 .wp-head .ui-popwrap { min-width: 0; }
 .wp-tagl.wp-tagl { position: relative; min-width: 0; flex: 0 1 auto; height: 28px; line-height: 28px; }
 .wp-tagl.wp-tagl:disabled { cursor: default; }

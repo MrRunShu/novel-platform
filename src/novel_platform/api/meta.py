@@ -1,5 +1,6 @@
 """和书的内容无关的辅助路由：总览、最近打开、撤销。"""
 
+import webbrowser
 from datetime import date
 
 from fastapi import APIRouter
@@ -7,13 +8,30 @@ from pydantic import BaseModel
 
 from novel_platform import overview
 from novel_platform.api.common import Svc
-from novel_platform.storage import changes, requests, state
+from novel_platform.storage import changes, novels, requests, state
 
 router = APIRouter(prefix="/api")
 
 
+class PlaceIn(BaseModel):
+    novel_id: str = ""  # 不给是放全部书的那个文件夹
+
+
 class ConfirmIn(BaseModel):
     confirm: bool = False  # 作者看过清单、点了确定
+
+
+@router.get("/storage")
+def get_storage(svc: Svc):
+    return {"dir": str(svc.root.resolve())}
+
+
+@router.post("/storage/open")
+def open_storage(body: PlaceIn, svc: Svc):
+    """在资源管理器里打开放书的文件夹。打不开的书也能看它的文件夹。"""
+    place = novels.any_dir(svc.root, body.novel_id) if body.novel_id else svc.root
+    webbrowser.open(place.resolve().as_uri())
+    return {"ok": True}
 
 
 @router.get("/novels/{novel_id}/overview")

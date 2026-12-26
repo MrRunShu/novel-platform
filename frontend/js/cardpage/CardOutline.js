@@ -47,7 +47,7 @@ export default {
         <div v-if="text" class="cp-outline__text" :class="{ 'cp-outline__text--all': expanded }">{{ text }}</div>
         <div v-else class="cp-outline__text cp-outline__text--empty">{{ emptyText }}</div>
         <span class="cp-caps">
-          <button v-if="text" type="button" class="cp-cap" @click="$emit('quote')"><i>{{ COMMON.quote }}</i></button>
+          <button v-if="text" type="button" class="cp-cap" data-needs="chat" @click="$emit('quote')"><i>{{ COMMON.quote }}</i></button>
           <button type="button" class="cp-cap" @click="edit"><i>{{ COMMON.edit }}</i></button>
         </span>
       </div></template></EditInPlace>
@@ -55,7 +55,7 @@ export default {
         <span class="cp-lab">{{ OUTLINE.settings }}</span>
         <Capsule v-for="s in card.settings || []" :key="s.ref" :head="s.head" :name="s.name" @click="$emit('go', s.ref)" />
         <span v-if="!(card.settings || []).length" class="cp-lab">{{ OUTLINE.noSettings }}</span>
-        <Popover :open="picking" :width="260" menu :label="OUTLINE.addSetting" @close="picking = false">
+        <Popover data-needs="stage" :open="picking" :width="260" menu :label="OUTLINE.addSetting" @close="picking = false">
           <template #trigger><button type="button" class="ui-lk ui-lk--gray ui-lk--s" :aria-label="OUTLINE.addSetting" :title="OUTLINE.addSetting" :aria-expanded="picking" @click="picking = !picking">＋</button></template>
           <input v-model="query" class="ui-in ui-in--s" type="search" :aria-label="OUTLINE.searchSetting" :placeholder="OUTLINE.searchSetting">
           <div class="cp-outline__options" data-scroll="list">

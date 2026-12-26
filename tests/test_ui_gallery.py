@@ -50,27 +50,6 @@ def test_scan_does_report_a_broken_box(gallery):
     assert kinds == {("文字比自己的盒子大", "x-small"), ("文字重叠", "x-a"), ("固定的块出现滚动条", "x-scroll")}
 
 
-def test_old_styles_loaded_together_change_nothing(ui_site):
-    """旧的 tokens.css、components.css 和新样式同时载入，新组件的样子不能变。"""
-    probe = """() => ["ui-b1", "ui-b2", "ui-lk", "ui-in", "side-nav", "side-pg", "rt-label", "rt-zone__name", "ui-seg__opt", "ctb__btn"].map((c) => {
-      const cs = getComputedStyle(document.querySelector("." + c));
-      const r = document.querySelector("." + c).getBoundingClientRect();
-      return [c, cs.color, cs.backgroundColor, cs.fontSize, cs.fontFamily, cs.borderRadius, Math.round(r.width), Math.round(r.height)];
-    })"""
-    alone = ui_kit.Gallery(ui_site, PAGE, 1600)
-    both = ui_kit.Gallery(ui_site, PAGE, 1600, "?old=1")
-    try:
-        assert both.page.evaluate(
-            "[...document.styleSheets].some((s) => (s.href || '').endsWith('/css/components.css'))"
-        )
-        assert both.page.evaluate(probe) == alone.page.evaluate(probe)
-        assert both.scan() == []
-        assert both.all_problems() == []
-    finally:
-        alone.close()
-        both.close()
-
-
 def test_route_step_panel_selection_and_line_card(gallery):
     page = gallery.page
     area = gallery.map("r36")

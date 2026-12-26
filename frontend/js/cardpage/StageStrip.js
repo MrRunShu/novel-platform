@@ -90,7 +90,7 @@ export default {
     <div ref="root" class="cp-strip" :class="{ 'cp-strip--compact': compact, 'cp-strip--merged': merged, ['cp-strip--' + motion]: !!motion, 'cp-strip--few': views.length < 3 }">
       <div class="cp-strip__head">
         <span class="ui-kick">{{ STRIP.title }}</span>
-        <span v-if="blankCard" class="ui-pm">{{ STRIP.start }}</span>
+        <span v-if="blankCard" class="ui-pm" data-needs="stage">{{ STRIP.start }}</span>
         <span v-if="review" class="ui-kd ui-kd--ai">{{ STRIP.review }}</span>
         <span class="ui-sp"></span>
         <button v-if="!blankCard || pushing" type="button" class="cp-switch" role="switch" :aria-checked="route !== 'off'" :class="{ 'cp-switch--on': route !== 'off' }"
@@ -124,7 +124,7 @@ export default {
               <span v-if="merged && c.gap && c.gap.event" class="cp-flag" :style="{ '--cp-flag': c.flagRoom }">{{ c.gap.event }}</span>
             </div>
           </template>
-          <div v-if="blankCard || selectedId === 'new'" class="cp-cell cp-cell--new">
+          <div v-if="blankCard || selectedId === 'new'" class="cp-cell cp-cell--new" data-needs="stage">
             <div class="cp-bar"></div>
             <div class="cp-tile cp-tile--blank cp-tile--on cp-tile--ghost">
               <span class="cp-tile__meta"><span class="cp-tile__no">{{ nextLabel }}</span><span class="ui-sp"></span><span>{{ STRIP.blank }}</span></span>
@@ -132,7 +132,7 @@ export default {
               <span class="cp-tile__name cp-tile__name--empty">{{ STRIP.blankName }}</span>
             </div>
           </div>
-          <div v-if="!blankCard" class="cp-cell cp-cell--add">
+          <div v-if="!blankCard" class="cp-cell cp-cell--add" data-needs="stage">
             <div class="cp-bar"></div>
             <button type="button" class="cp-add" :class="{ 'cp-add--on': selectedId === 'new' }" :title="STRIP.addTip" :aria-label="STRIP.addTip" @click="$emit('add')">
               <span class="cp-add__box" aria-hidden="true">＋</span><span class="cp-add__text">{{ STRIP.add }}</span></button>
