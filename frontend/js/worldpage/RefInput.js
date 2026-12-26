@@ -17,6 +17,7 @@ export default {
     tall: Boolean, // 多行：回车换行；不是多行时回车抛 enter
     later: Boolean, // 「以后的打算」的样子：虚线框
     disabled: Boolean,
+    plain: Boolean, // 还没有东西可引用：不出「＋ 引用」，打 @ 就是 @
   },
   emits: ["update:modelValue", "enter", "escape"],
   setup(props, { emit, expose }) {
@@ -103,7 +104,7 @@ export default {
       const sel = window.getSelection();
       const node = sel.anchorNode;
       const at = sel.anchorOffset;
-      if (!e.isComposing && sel.isCollapsed && node?.nodeType === Node.TEXT_NODE && at > 0 && /[@＠]/.test(node.nodeValue[at - 1])) {
+      if (!props.plain && !e.isComposing && sel.isCollapsed && node?.nodeType === Node.TEXT_NODE && at > 0 && /[@＠]/.test(node.nodeValue[at - 1])) {
         node.deleteData(at - 1, 1);
         sync();
         pick();
@@ -156,6 +157,6 @@ export default {
     <div class="wp-rtw" :class="{ 'wp-rtw--later': later }">
       <div ref="box" class="wp-rt" :class="{ 'wp-tall': tall }" :contenteditable="disabled ? 'false' : 'true'" spellcheck="false" role="textbox" :aria-multiline="tall" :aria-label="label" :data-ph="placeholder"
            @input="onInput" @compositionend="onInput" @keydown="onKey" @paste="onPaste" @click="onClick"></div>
-      <button type="button" class="wp-rtb" :title="PICK.insertTip" :disabled="disabled" @mousedown.prevent @click="pick">{{ PICK.insert }}</button>
+      <button v-if="!plain" type="button" class="wp-rtb" :title="PICK.insertTip" :disabled="disabled" @mousedown.prevent @click="pick">{{ PICK.insert }}</button>
     </div>`,
 };

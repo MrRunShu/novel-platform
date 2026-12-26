@@ -484,7 +484,7 @@ def test_template_preview_is_readonly_and_use_stays_on_blueprint(show):
     want.get_by_role("button", name="保存").click()
     s(".wp-reqi", "要有很长的冬天").wait_for()
     want.locator(".wp-reqadd .wp-rt").fill("很长的要求。" * 120)
-    assert want.locator(".wp-reqadd .wp-rtw").bounding_box()["height"] < 260  # 再长也只在框里滚
+    assert want.locator(".wp-reqadd .wp-rtw").bounding_box()["height"] < 190  # 再长也只在框里滚
     s.g.shot("我的要求_很长")
 
 
@@ -624,6 +624,15 @@ def test_a_template_chosen_but_not_laid_yet_counts_as_the_main_one(show):
     s(SAY).fill("只有一座岛还亮着灯")
     s.click(".wt-card .ui-ai")
     assert "t-sea" in s.log()
+
+
+def test_requirements_offer_no_reference_while_there_is_nothing_to_refer_to(show):
+    s = show("world-empty")
+    s.click(".wp-tab", "我的要求")
+    assert s(".wp-rtb").count() == 0
+    s(".wp-reqc").first.locator(".wp-rt").press_sequentially("发到 a@b")
+    assert s(".wp-pk").count() == 0 and s(".wp-reqc").first.locator(".wp-rt").inner_text() == "发到 a@b"
+    s.clean("我的要求_新书")
 
 
 def test_mixing_needs_a_main_template(show):

@@ -86,10 +86,10 @@ export default {
       <div class="wp-hint">{{ BLUEPRINT.requirementsLead }}</div>
       <div class="wp-req"><div v-for="c in columns" :key="c.side" class="wp-reqc" :class="{ 'wp-no': c.side === 'no' }">
         <div class="wp-rq">{{ c.title }}</div>
-        <div class="wp-erow wp-reqadd"><RefInput v-model="draft[c.side]" :label="c.title" :placeholder="c.placeholder" @enter="add(c.side)" />
+        <div class="wp-erow wp-reqadd"><RefInput v-model="draft[c.side]" :plain="!canSave" :label="c.title" :placeholder="c.placeholder" @enter="add(c.side)" />
           <button type="button" class="ui-b1" :disabled="busyRef || !draft[c.side].trim()" @click="add(c.side)">{{ PAGE.add }}</button></div>
         <div v-for="x in c.items" :key="x.id" class="wp-reqi">
-          <div v-if="draft.editing === x.id" class="wp-grow wp-reqedit"><RefInput v-model="draft.text" :label="PAGE.edit" @enter="save(x)" @escape="cancel" />
+          <div v-if="draft.editing === x.id" class="wp-grow wp-reqedit"><RefInput v-model="draft.text" :plain="!canSave" :label="PAGE.edit" @enter="save(x)" @escape="cancel" />
             <div class="wp-erow"><button type="button" class="ui-b1" :disabled="busyRef || !draft.text.trim()" @click="save(x)">{{ PAGE.save }}</button>
               <button type="button" class="ui-b2" @click="cancel">{{ PAGE.cancel }}</button></div></div>
           <template v-else><span class="wp-grow"><RefText :text="x.text" /></span>

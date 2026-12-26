@@ -110,7 +110,7 @@
 /* 外面那一圈已经画了，里面不再画一圈 */
 .ui-root .wp-rt:focus-visible, .ui-root .wp-pkq input:focus-visible { outline: none; }
 .wp-rt.wp-tall { min-height: 76px; }
-.wp-rtw .wp-rt { max-height: 240px; overflow-y: auto; }
+.wp-rtw .wp-rt { max-height: 176px; overflow-y: auto; }
 .wp-rt:empty:before { content: attr(data-ph); color: var(--ui-faint-2); pointer-events: none; }
 .wp-rtb { flex: none; align-self: flex-end; display: inline-flex; align-items: center; gap: 3px; height: 32px; margin: 0 5px 5px 0; padding: 0 9px; border: 0; border-radius: 8px; background: var(--ui-hover-card); color: var(--ui-deep); font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .wp-rtb:hover { background: var(--ui-soft); }
