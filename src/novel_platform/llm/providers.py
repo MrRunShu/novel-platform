@@ -20,7 +20,15 @@ from pydantic import SecretStr
 from novel_platform.errors import InvalidInput
 from novel_platform.storage.model_lists import Listed
 
-EFFORTS = ("low", "medium", "high")  # 资料里、服务商清单里的档位只取这三档；多出来的（minimal、xhigh…）不给选
+EFFORTS = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)  # 从不思考到最高；每个模型有哪几档照官方的，不增不减
 _NO_KEY = SecretStr("not-needed")
 _log = logging.getLogger(__name__)
 _LIMITS = {"timeout": 180, "max_retries": 1}
@@ -77,6 +85,7 @@ def _provider_env_hidden() -> Iterator[None]:
 class ModelFacts:
     context: int | None  # 最多能输入多少 token；None 是不知道
     efforts: tuple[str, ...] | None = ()  # 能选的思考强度；空是不能选，None 是还没查
+    default_effort: str = ""  # 没选时实际是哪一档；空是不知道
 
 
 @dataclass(frozen=True)
@@ -116,7 +125,8 @@ class Provider:
         profile = _profile(self.interface, model)
         efforts = tuple(e for e in EFFORTS if e in profile.get("reasoning_effort_levels", ())) or own.efforts
         size = profile.get("max_input_tokens")
-        return ModelFacts(_INPUT_OF_TOTAL.get(size, size) or own.context, efforts)
+        default = profile.get("reasoning_effort_default") or own.default_effort
+        return ModelFacts(_INPUT_OF_TOTAL.get(size, size) or own.context, efforts, default)
 
 
 @lru_cache(maxsize=512)
@@ -260,8 +270,10 @@ _OPENROUTER = Interface("langchain-openai", "langchain_openai", _make_openai, _l
 _ANTHROPIC = Interface("langchain-anthropic", "langchain_anthropic", _make_anthropic, _list_anthropic)
 
 _IN_PACKAGE = ModelFacts(None)  # 上下文长度和档位在 LangChain 的模型资料里有，不另写
-_CLAUDE = ModelFacts(1_000_000, EFFORTS)
-_DEEPSEEK_V4 = ModelFacts(None, ("low", "high", "max"))  # 官方没有「中」
+_CLAUDE = ModelFacts(1_000_000, ("low", "medium", "high"))
+_DEEPSEEK_V4 = ModelFacts(
+    None, ("none", "low", "high", "max"), "none"
+)  # 官方没选时是「高」；这里没选就不思考，见 deepseek.py
 _KIMI_K3 = ModelFacts(1_048_576, ("low", "high"))
 
 # 核实过没有（2026-12-25 对着各家公开文档查的）：

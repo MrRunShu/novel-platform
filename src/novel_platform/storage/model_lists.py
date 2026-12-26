@@ -23,6 +23,7 @@ class Listed:
     name: str
     context: int | None = None  # 最多能输入多少 token
     efforts: tuple[str, ...] | None = None  # 能选的思考强度；空是不能选
+    default_effort: str = ""  # 没选时实际是哪一档；空是不知道
 
 
 _Models = dict[str, dict[str, Listed]]  # 服务商 -> 模型名 -> 模型

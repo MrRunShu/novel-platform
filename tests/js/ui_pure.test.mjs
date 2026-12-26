@@ -111,21 +111,26 @@ test("自动压缩在哪一档：选了用选的，没选用推荐的，关了�
   assert.equal(compactPercent({ ...settings, tasks: { chat: { using: null } } }), null);
 });
 
-test("没选思考强度时各家不一样：DeepSeek 是不思考，Gemini 自己会思考，跟着默认的写默认是哪一档", () => {
-  const using = (provider, efforts, effort = "") => ({ provider, model: "m", efforts, effort });
+test("思考强度照官方的档位列，没选时写官方默认的那一档；不知道默认的才写自动", () => {
+  const using = (provider, efforts, default_effort, effort = "") => ({ provider, model: "m", efforts, default_effort, effort });
   const none = { provider: "", model: "", effort: "" };
+  const own = (provider) => ({ provider, model: "m", effort: "" });
+  const deepseek = using("deepseek", ["none", "low", "high", "max"], "none");
   const settings = {
-    providers: [{ id: "deepseek" }, { id: "google" }],
-    default: { chosen: { provider: "deepseek", model: "m", effort: "" }, using: using("deepseek", ["low", "high", "max"]) },
+    providers: ["deepseek", "google", "claude"].map((id) => ({ id })),
+    default: { chosen: own("deepseek"), using: deepseek },
     tasks: {
-      chat: { chosen: none, using: using("deepseek", ["low", "high", "max"]) },
-      review: { chosen: { provider: "google", model: "m", effort: "" }, using: using("google", ["low", "medium", "high"]) },
+      chat: { chosen: none, using: deepseek },
+      review: { chosen: own("google"), using: using("google", ["minimal", "low", "medium", "high"], "medium") },
+      writing: { chosen: own("claude"), using: using("claude", ["low", "high"], "") },
     },
   };
-  assert.equal(effortOf(settings).text, "不思考");
-  assert.deepEqual(effortOf(settings).options.map((o) => o.label), ["不思考", "低", "高", "最高"]);
-  assert.equal(effortOf(settings, "chat").text, "不思考");
-  assert.deepEqual(effortOf(settings, "chat").options[0], { value: "", label: "跟随默认", note: "不思考" });
-  assert.equal(effortOf(settings, "review").text, "自动");
-  assert.equal(effortOf(settings, "review").options[0].note, "由 Google 决定，会思考");
+  const shown = (task) => {
+    const { text, value, options } = effortOf(settings, task);
+    return [text, value, options.map((o) => o.label)];
+  };
+  assert.deepEqual(shown(), ["不思考", "none", ["不思考", "低", "高", "最高"]]);
+  assert.deepEqual(shown("chat"), ["不思考", "", ["跟随默认", "不思考", "低", "高", "最高"]]);
+  assert.deepEqual(shown("review"), ["中", "medium", ["极低", "低", "中", "高"]]);
+  assert.deepEqual(shown("writing"), ["自动", "", ["自动", "低", "高"]]);
 });

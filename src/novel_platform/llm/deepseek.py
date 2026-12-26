@@ -7,11 +7,13 @@ from langchain_deepseek import ChatDeepSeek
 
 
 class ThinkingDeepSeek(ChatDeepSeek):
-    """选了 reasoning_effort 才思考，没选就关着（DeepSeek 自己默认是开的）。"""
+    """选了 reasoning_effort 才思考；没选和选了 none 都关着（DeepSeek 自己默认是开的，none 它也不认，关要用另一个开关）。"""
 
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
-        thinks = bool(self.reasoning_effort)
+        thinks = self.reasoning_effort not in (None, "none")
+        if not thinks:
+            payload.pop("reasoning_effort", None)
         payload["extra_body"] = {"thinking": {"type": "enabled" if thinks else "disabled"}}
         if payload.get("tools"):  # 官方规矩：带工具时以前每一轮的思考都要发回，少了返回 400；不带工具的不用发
             for message, sent in zip(self._convert_input(input_).to_messages(), payload["messages"], strict=True):

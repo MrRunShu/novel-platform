@@ -61,7 +61,8 @@ class ModelInfo:
     provider: str
     provider_label: str
     model: str
-    effort: str  # 实际用的那一档；空是由服务商决定，或这个模型不支持
+    effort: str  # 选好的那一档；空是没选，或这个模型不支持
+    default_effort: str  # 没选时实际是哪一档；空是不知道
     efforts: tuple[str, ...] | None  # 能选哪几档；None 是还没查
     context: int | None  # 最多能输入多少 token
     compact_at: int  # 用到多少 token 自动压缩
@@ -169,7 +170,9 @@ class Models:
             names = [m["name"] for m in view["models"] if m["unchecked"]]
             if names:
                 facts = {name: provider.facts(name) for name in names}
-                self._lists.add_looked_up(provider.id, [Listed(n, f.context, f.efforts) for n, f in facts.items()])
+                self._lists.add_looked_up(
+                    provider.id, [Listed(n, f.context, f.efforts, f.default_effort) for n, f in facts.items()]
+                )
                 self._checked.update((provider.id, name) for name in names)
 
     def install_skill_search(self) -> None:
@@ -287,6 +290,7 @@ class Models:
             provider_label=provider.label,
             model=choice.model,
             effort=choice.effort,
+            default_effort=facts.default_effort,
             efforts=facts.efforts,
             context=facts.context,
             compact_at=compact_tokens(facts.context, settings.compact_at),
@@ -315,13 +319,16 @@ class Models:
         entry = settings.providers.get(provider.id)
         typed = next((m.context for m in entry.models if m.name == model), None) if entry else None
         said = self._lists.listed(provider.id).get(model, Listed(model))
-        context, efforts = typed or said.context, said.efforts
+        context, efforts, default = typed or said.context, said.efforts, ""
         if context is None or efforts is None:
             own = dict(provider.models).get(model, ModelFacts(None))
-            saved = self._lists.looked_up(provider.id).get(model, Listed(model, own.context, own.efforts or None))
+            saved = self._lists.looked_up(provider.id).get(
+                model, Listed(model, own.context, own.efforts or None, own.default_effort)
+            )
             known = provider.facts(model) if look_up else saved
             context, efforts = context or known.context, known.efforts if efforts is None else efforts
-        return ModelFacts(context, efforts)
+            default = known.default_effort
+        return ModelFacts(context, efforts, default)
 
     def _provider_view(self, now: _Now, provider: Provider, in_use: list[str]) -> dict:
         entry = now.settings.providers.get(provider.id)

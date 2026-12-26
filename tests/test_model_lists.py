@@ -133,7 +133,7 @@ def test_the_last_list_is_there_after_a_restart_without_asking(home, fake):
     home.start().connect("custom", KEY, fake.url)
     again = home.start()
     row = rows(again, "custom")["a"]
-    assert (row["context"], row["efforts"], fake.asked) == (5000, ("low", "high"), 1)
+    assert (row["context"], row["efforts"], fake.asked) == (5000, ("low", "high", "xhigh"), 1)
     assert '"a"' not in (home.folder / "s.json").read_text(encoding="utf-8")  # 没混进设置文件
 
 
@@ -354,5 +354,5 @@ def test_claude_says_length_effort_and_what_is_retired(home, fake):
     models = home.start(replace(find("claude"), default_url=fake.url))
     models.connect("claude", KEY)
     row = rows(models, "claude")
-    assert (row["claude-new"]["context"], row["claude-new"]["efforts"]) == (7, ("low", "high"))
+    assert (row["claude-new"]["context"], row["claude-new"]["efforts"]) == (7, ("low", "high", "max"))
     assert row["claude-opus-5-6"]["gone"]

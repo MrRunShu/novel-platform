@@ -8,6 +8,7 @@ from pydantic import BaseModel, SecretStr
 
 from novel_platform.api.common import NonBlank
 from novel_platform.llm.models import Models, Task
+from novel_platform.storage.app_settings import Effort
 
 router = APIRouter(prefix="/api/settings")
 
@@ -39,7 +40,7 @@ class ChoiceIn(BaseModel):
 
     provider: str = ""
     model: str = ""
-    effort: Literal["", "low", "medium", "high", "max"] = ""
+    effort: Effort = ""
 
 
 class CompactAtIn(BaseModel):

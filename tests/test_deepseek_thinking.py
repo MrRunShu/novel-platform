@@ -144,7 +144,8 @@ def test_every_old_reply_carries_the_field_when_tools_are_sent(server):
     assert [thoughts(b) for b in server.got] == [["先看设定", "", ""], [None, None, None]]
 
 
-def test_not_thinking_sends_exactly_what_the_library_sends(server):
+@pytest.mark.parametrize("effort", ["", "none"])
+def test_not_thinking_sends_exactly_what_the_library_sends(server, effort):
     plain = ChatDeepSeek(
         model="deepseek-flash",
         api_key=KEY,
@@ -153,7 +154,7 @@ def test_not_thinking_sends_exactly_what_the_library_sends(server):
         extra_body={"thinking": {"type": "disabled"}},
     )
     never_thought = [m for m in history() if "reasoning_content" not in m.additional_kwargs and m.type != "tool"]
-    for model in (plain, deepseek(server, "")):
+    for model in (plain, deepseek(server, effort)):
         model.invoke(never_thought)
         model.bind_tools([TOOL]).invoke(never_thought)
         list(model.bind_tools([TOOL]).stream(never_thought))
@@ -188,4 +189,4 @@ def test_thinking_tokens_count_as_output(tmp_path, server):
 
 @pytest.mark.parametrize("model", ["deepseek-flash", "deepseek-v4-pro"])
 def test_the_levels_are_the_official_ones(model):
-    assert find("deepseek").facts(model).efforts == ("low", "high", "max")
+    assert find("deepseek").facts(model).efforts == ("none", "low", "high", "max")

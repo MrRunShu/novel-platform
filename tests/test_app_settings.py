@@ -405,10 +405,10 @@ def test_own_model_context_can_be_changed_and_removal_clears_choices(store):
     [
         lambda s: s.assign("chat", "没连的", "m"),
         lambda s: s.set_default("没连的", "m"),
-        lambda s: s.set_default("fake", "m", "xhigh"),
+        lambda s: s.set_default("fake", "m", "ultra"),
         lambda s: s.put_model("没连的", "m"),
         lambda s: s.assign("chat", "fake", ""),
-        lambda s: s.assign("chat", "fake", "m", "xhigh"),
+        lambda s: s.assign("chat", "fake", "m", "ultra"),
         lambda s: s.put_model("fake", " "),
         lambda s: s.put_model("fake", "m", 0),
         lambda s: s.set_compact_at(50),
