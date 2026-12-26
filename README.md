@@ -19,7 +19,7 @@ uvicorn --factory novel_platform.app:create_app
 | 变量 | 含义 |
 |---|---|
 | `SKILLS_DIR` | 可选。写作技巧库的文件夹，默认是源码里的 `prompts/skills`；向量索引缓存 `.index.npz` 也存在这里面 |
-| `DATA_DIR` | 小说目录，默认 `data/novels`，相对启动时的工作目录 |
+| `DATA_DIR` | 可选。写了就固定用它，设置里不能改；没写就用「设置 → 存储」里选的，都没有用 `data/novels`（相对启动时的工作目录） |
 | `SETTINGS_DIR` | 可选。设置放的文件夹，默认在系统的用户目录下（Windows 是 `%LOCALAPPDATA%\novel-platform`） |
 
 ## 目录结构
@@ -183,7 +183,7 @@ python -m pytest tests/test_ui_app.py
 
 ## 数据目录
 
-`DATA_DIR`（默认 `data/novels`）下每本小说一个目录 `<id>/`，id 是 32 位小写十六进制：
+放书的文件夹（默认 `data/novels`，见上面的 `DATA_DIR`）下每本小说一个目录 `<id>/`，id 是 32 位小写十六进制：
 
 ```
 book.db                             SQLite（SQLAlchemy ORM），作品内容都在这里：

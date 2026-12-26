@@ -394,6 +394,10 @@ def test_a_world_from_a_template_edited_blended_and_undone(start):
     page.get_by_label("API 密钥").fill("demo-second-key")
     app.button("验证并保存").click()
     page.get_by_text("•••• ••••", exact=False).wait_for()
+    names = page.locator(".st-model__name").all_inner_texts()
+    page.locator(".st-model__pick").last.click()
+    page.locator(".st-model__pick--on", has_text=names[-1]).wait_for()
+    assert len(names) > 1 and page.locator(".st-model__name").all_inner_texts() == names  # 选中的留在原位，不跳到第一行
     page.get_by_role("button", name="收藏", exact=False).first.click()
     page.get_by_role("radio", name="模型分配").click()
     app.shot("设置_模型分配")

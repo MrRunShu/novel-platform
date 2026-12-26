@@ -51,6 +51,7 @@ export const TASKS = {
     { id: "after_chapter", name: "章后更新", note: "更新人物、资源、故事线" },
   ],
   effort: "思考强度",
+  effortShort: "思考",
   efforts: { "": "自动", low: "低", medium: "中", high: "高" },
   effortNote: { "": "由服务商决定", low: "响应快，费用低", medium: "兼顾速度与质量", high: "考虑更充分，响应较慢" },
   compact: "自动压缩对话",
@@ -67,6 +68,25 @@ export const TASKS = {
 
 export const STORAGE = {
   dir: "书籍保存位置",
+  change: "更改",
+  fixed: "启动时指定了位置（DATA_DIR），所以这里不能改。去掉它再重新打开软件，就能在这里改。",
+  paste: "弹不出选文件夹的窗口，请把文件夹的路径粘贴到这里",
+  path: "文件夹路径",
+  example: "例如 D:\\我的小说",
+  use: "用这个",
+  ask: ({ dir, books }) => `换到 ${dir}。现在的位置里有 ${books} 本书，怎么处理？`,
+  copy: "把书复制过去",
+  leave: "只换位置，书留在原处",
+  busy: {
+    pick: "请在弹出的窗口里选文件夹…",
+    look: "正在检查这个文件夹…",
+    copy: "正在复制并核对，书多时要等几分钟，请不要关掉软件…",
+    move: "正在换位置…",
+  },
+  done: ({ old, copied, books }) => {
+    if (copied) return `已经换好，书都复制过来了。原来的那份没有删，还在 ${old}`;
+    return books ? `已经换好。原来的 ${books} 本书没有动，还在 ${old}` : "已经换好。";
+  },
   note: "书籍、设定和对话都保存在此文件夹。复制整个文件夹即可备份。",
 };
 

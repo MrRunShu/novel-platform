@@ -5,7 +5,7 @@
 import contextvars
 import logging
 import re
-import threading
+from functools import partial
 from typing import TYPE_CHECKING
 
 from novel_platform import asking, deduce, inbox
@@ -183,7 +183,7 @@ def tidy(service: "Service", novel_id: str, note_id: str, *, passage: str = "") 
             _log.warning("「不要」没理成", exc_info=True)
 
     # 空的上下文：和这一轮回复脱开，他点停止也不停它
-    threading.Thread(target=contextvars.Context().run, args=(work,), daemon=True, name=f"tidy-{note_id}").start()
+    activity.start(novel_id, partial(contextvars.Context().run, work), f"tidy-{note_id}")
 
 
 def unclear(records: list[dict]) -> str:

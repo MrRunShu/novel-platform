@@ -209,9 +209,8 @@ class ActionTrace:
     每个写请求另记一行排查记录（方法、路径、请求体、状态码、失败时的响应体）：只旁听收发的消息、原样转交。
     成功的在响应开头记，失败的等错误文字收齐再记；都在发给页面之前。"""
 
-    def __init__(self, app, root: Path) -> None:
+    def __init__(self, app) -> None:
         self.app = app
-        self.root = Path(root)
 
     async def __call__(self, scope, receive, send) -> None:
         found = None
@@ -220,22 +219,21 @@ class ActionTrace:
         if not found or _AUTOMATIC.fullmatch(scope["path"]):
             return await self.app(scope, receive, send)
 
+        root = scope["app"].state.service.root  # 每次现取：放书的文件夹能在设置里换
         novel_id = found[1]
         header = dict(scope["headers"]).get(b"x-chat-session", b"").decode("latin-1")
-        session = await run_in_threadpool(_known_session, self.root, novel_id, header)
+        session = await run_in_threadpool(_known_session, root, novel_id, header)
         if scope["method"] != "POST" or not _AI_PATH.fullmatch(scope["path"]):
-            return await self._logged(scope, receive, send, novel_id, session)
+            return await self._logged(scope, receive, send, root, novel_id, session)
         if not session:
             with activity.working(novel_id):
-                return await self._logged(scope, receive, send, novel_id, session)
+                return await self._logged(scope, receive, send, root, novel_id, session)
         turn_id = str(uuid.uuid4())
         with activity.working(novel_id), turns.during(session, turn_id):
-            await run_in_threadpool(
-                transcript.action, self.root, novel_id, session, turn_id, scope["method"], scope["path"]
-            )
-            await self._logged(scope, receive, send, novel_id, session)
+            await run_in_threadpool(transcript.action, root, novel_id, session, turn_id, scope["method"], scope["path"])
+            await self._logged(scope, receive, send, root, novel_id, session)
 
-    async def _logged(self, scope, receive, send, novel_id: str, session: str) -> None:
+    async def _logged(self, scope, receive, send, root: Path, novel_id: str, session: str) -> None:
         if not enabled():
             return await self.app(scope, receive, send)
 
@@ -248,7 +246,7 @@ class ActionTrace:
             query = scope.get("query_string", b"").decode("latin-1")
             await run_in_threadpool(  # 写文件要等锁，不能占着事件循环
                 _record_action,
-                self.root,
+                root,
                 novel_id,
                 session,
                 method=scope["method"],

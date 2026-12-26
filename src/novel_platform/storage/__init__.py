@@ -35,6 +35,7 @@
   activity 这本书有没有 AI 的活在跑
   changelog、restore、change_names  记账的触发器、倒着还原、清单里的名字（只给上面几个用）
   filewrites  章文件和 book.db 一起成、一起退，断电也一样
+  relocate 把全部的书复制到另一个文件夹
   transcript  会话文件：追加、当前这一支、退回、分叉、搜索
   state    最近打开、看过的章（book.db）和 用量.jsonl
 

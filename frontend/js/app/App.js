@@ -1,13 +1,14 @@
-import { computed, onMounted, provide, ref } from "vue";
+import { computed, provide, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api } from "../api.js";
 import { use } from "../book/resource.js";
 import { COMMON, CREATE } from "../labels/base.js";
+import { STORAGE } from "../labels/settings.js";
 import SettingsDialog from "../settings/SettingsDialog.js";
 import { ConfirmDialog, CreateForm, Dialog, Glyph, emptyDraft, isDirty, useTask } from "../ui/index.js";
-import { hush, notice } from "./notice.js";
-import { books, createBook, openFolder } from "./shelf.js";
+import { hush, notice, say } from "./notice.js";
+import { books, createBook } from "./shelf.js";
 import { doing, settings, settingsEvents } from "./settings.js";
+import { change, storage, storageEvents } from "./storage.js";
 
 // 底下说的一句，能带一个「撤销」。
 const Said = {
@@ -32,8 +33,13 @@ export default {
     use(() => books);
     use(() => settings);
     const open = ref(""); // settings｜new-book
-    const place = ref("");
-    onMounted(async () => (place.value = (await api("GET", "/storage")).dir));
+    use(() => (open.value === "settings" ? storage : null));
+    watch(() => change.done, (done) => done && router.push("/")); // 书换了地方，开着的那本先收起来
+    watch(() => change.busy, (busy) => {
+      if (!busy && open.value !== "settings" && (change.error || change.done)) say(change.error || STORAGE.done(change.done));
+    });
+    // 换到一半可以关掉窗口；没在换的话，上一次的结果和问到一半的不留到下次打开
+    const closeSettings = () => ((open.value = ""), change.busy || storageEvents["keep-folder"]());
 
     const draft = ref(emptyDraft());
     const { busy, error, run, clear } = useTask();
@@ -48,12 +54,12 @@ export default {
     provide("openSettings", () => (open.value = "settings"));
     provide("newBook", () => (open.value = "new-book"));
     const names = computed(() => (books.data || []).map((b) => b.name).filter(Boolean));
-    return { route, notice, open, place, draft, busy, error, names, create, closeNew, isDirty, settings, doing, settingsEvents, openFolder, CREATE };
+    return { route, notice, open, draft, busy, error, names, create, closeNew, isDirty, settings, doing, settingsEvents, storage, change, storageEvents, closeSettings, CREATE };
   },
   template: `
     <RouterView v-slot="{ Component }"><component :is="Component" :key="route.params.book || ''" /></RouterView>
-    <SettingsDialog v-if="open === 'settings' && settings.data" :settings="settings.data" :data-dir="place" :busy="doing.busy" :outcome="doing.outcome"
-                    v-on="settingsEvents" @open-folder="openFolder()" @close="open = ''" />
+    <SettingsDialog v-if="open === 'settings' && settings.data && storage.data" :settings="settings.data" :storage="storage.data" :change="change" :busy="doing.busy" :outcome="doing.outcome"
+                    v-on="{ ...settingsEvents, ...storageEvents }" @close="closeSettings" />
     <Dialog v-if="open === 'new-book'" :title="CREATE.book.title" :dirty="isDirty(draft)" @close="closeNew">
       <CreateForm v-model="draft" kind="book" :names="names" :busy="!!busy" :error="error" @submit="create" @cancel="closeNew" /></Dialog>
     <ConfirmDialog v-if="notice.asking" v-bind="notice.asking.words" @done="notice.asking.answer(true)" @cancel="notice.asking.answer(false)" />

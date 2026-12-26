@@ -1,4 +1,4 @@
-"""全软件一份的设置：连了哪些服务商、默认模型和各项任务用什么模型、聊天什么时候自动压缩。
+"""全软件一份的设置：连了哪些服务商、默认模型和各项任务用什么模型、聊天什么时候自动压缩、书放在哪。
 
 设置文件里没有密钥。密钥单独放在 KeyStore 后面：软件用系统的钥匙串，测试用内存里的。
 """
@@ -72,6 +72,7 @@ class ProviderEntry(_Part):
 
 
 class AppSettings(_Part):
+    books_dir: str = ""  # 放书的文件夹，在设置里换过才有
     providers: dict[str, ProviderEntry] = {}  # 按连接的先后排
     default: ModelChoice = ModelChoice()
     tasks: dict[str, TaskChoice] = {}  # 有哪些任务由 llm.models.Task 定
@@ -280,6 +281,9 @@ class SettingsStore:
         choice = _choice(TaskChoice, provider, model, effort=effort)
         self._change(lambda s: {"tasks": {**s.tasks, task: choice}}, needs=provider)
 
+    def set_books_dir(self, path: Path) -> None:
+        self._change(lambda s: {"books_dir": str(path)})
+
     def set_compact_at(self, value: int | str | None) -> None:
         """20／40／60／70／80／90、"off"，或 None（跟着模型走）。"""
         checked = _checked(AppSettings, compact_at=value).compact_at
@@ -292,7 +296,8 @@ class SettingsStore:
             if needs:
                 _entry(settings, needs)
             new = AppSettings.model_validate({**dict(settings), **change(settings)})
-            _write_durably(self._path, new.model_dump_json(indent=2) + "\n")
+            # 没动过的不写：多出一格，这台电脑上旧一点的软件会把整份设置当成坏的
+            _write_durably(self._path, new.model_dump_json(indent=2, exclude_defaults=True) + "\n")
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

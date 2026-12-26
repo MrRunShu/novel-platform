@@ -865,7 +865,7 @@ def test_the_exit_signal_closes_the_event_streams_first_and_then_goes_to_the_old
     try:
 
         async def server():
-            restore = close_streams_on_exit(svc.jobs, asyncio.get_running_loop())
+            restore = close_streams_on_exit(svc.jobs.close_streams, asyncio.get_running_loop())
             listening = asyncio.create_task(_hear(svc.jobs.feed(nid), None))
             await asyncio.sleep(0.01)
             signal.raise_signal(signal.SIGINT)

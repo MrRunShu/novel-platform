@@ -136,7 +136,7 @@ def test_the_folder_of_the_books_can_be_opened(env, monkeypatch):
     _, client, nid, root = env
     opened = []
     monkeypatch.setattr(webbrowser, "open", opened.append)
-    assert client.get("/api/storage").json() == {"dir": str(root.resolve())}
+    assert client.get("/api/storage").json() == {"dir": str(root.resolve()), "fixed": False, "problem": ""}
     client.post("/api/storage/open", json={})
     client.post("/api/storage/open", json={"novel_id": nid})
     assert opened == [root.resolve().as_uri(), (root / nid).resolve().as_uri()]

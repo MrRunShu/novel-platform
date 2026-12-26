@@ -29,9 +29,12 @@
 .st-key code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--ui-font-num), monospace; font-size: var(--ui-fs-14); letter-spacing: 1px; color: var(--ui-ink); }
 .st-key code.st-key__path { letter-spacing: 0; }
 .st-ok { flex: none; display: inline-flex; align-items: center; gap: 6px; margin-left: 14px; font-size: var(--ui-fs-13); color: var(--ui-ok); white-space: nowrap; }
-.st-err { font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-err-text); }
+.st-err { font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-err-text); overflow-wrap: anywhere; }
 .st-ask { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: var(--ui-r-14); background: #F7F0EC; font-size: var(--ui-fs-13); line-height: 1.6; color: #4A3A32; }
 .st-ask > span { flex: 1; }
+.st-ask--wrap { flex-wrap: wrap; }
+.st-ask--wrap > span { flex: 1 0 100%; overflow-wrap: anywhere; }
+.st-done { display: flex; align-items: center; gap: 8px; font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ok); overflow-wrap: anywhere; }
 .st-search { display: flex; gap: 8px; }
 .st-search .ui-in { flex: 1; min-width: 0; }
 .st-models { display: flex; flex-direction: column; max-height: 250px; overflow: auto; border: 1px solid var(--ui-line); border-radius: var(--ui-r-16); }
@@ -62,14 +65,14 @@
 .st-block__text { min-width: 0; display: flex; flex-direction: column; }
 .st-block__text b { font-size: var(--ui-fs-15); color: var(--ui-ink); }
 .st-block__text span { font-size: var(--ui-fs-13); color: var(--ui-muted); }
-.st-block .ui-sel { flex: none; width: 270px; }
+.st-block .ui-sel, .st-job .st-job__model { flex: none; width: 310px; } /* 三块的模型框一样宽、右边对齐，旁边多出什么都不挪 */
 .st-jobs { border: 1px solid var(--ui-line); border-radius: var(--ui-r-16); }
 .st-job { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 0 18px; border-top: 1px solid #ECEAE3; }
 .st-job:first-child { border-top: 0; }
 .st-job > b { flex: none; width: 92px; font-size: var(--ui-fs-14); color: var(--ui-ink); }
 .st-job__note { flex: 1; min-width: 0; font-size: var(--ui-fs-13); color: var(--ui-muted); }
-.st-job .ui-sel { flex: none; width: 230px; }
-.st-job .ui-sel.st-job__effort { width: 86px; }
+.st-job__effort { flex: none; display: flex; align-items: center; font-size: var(--ui-fs-13); color: var(--ui-muted); }
+.st-job__effort .ui-sel { width: 86px; }
 .st-job__lock { flex: none; margin-left: -34px; color: var(--ui-faint-2); pointer-events: none; }
 
 /* 聊天输入框下面一栏：模型、思考强度、上下文用量 */

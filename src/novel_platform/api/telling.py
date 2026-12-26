@@ -15,9 +15,8 @@ _BOOK_PATH = re.compile(r"/api/novels/([0-9a-f]{32})(?:/.*)?")
 class TellChanges:
     """ASGI 中间件。请求头 x-window 是哪个窗口发的：它自己已经重读过，不用再读一遍。"""
 
-    def __init__(self, app, jobs: Jobs) -> None:
+    def __init__(self, app) -> None:
         self.app = app
-        self.jobs = jobs
 
     async def __call__(self, scope, receive, send) -> None:
         writes = scope["type"] == "http" and scope["method"] in ("POST", "PUT", "PATCH", "DELETE")
@@ -35,8 +34,9 @@ class TellChanges:
         await self.app(scope, receive, watch)
         if status < 400:
             by = dict(scope["headers"]).get(b"x-window", b"").decode("latin-1")
-            await run_in_threadpool(self._tell, found[1], by)
+            await run_in_threadpool(self._tell, scope["app"].state.service.jobs, found[1], by)
 
-    def _tell(self, novel_id: str, by: str) -> None:
+    @staticmethod
+    def _tell(jobs: Jobs, novel_id: str, by: str) -> None:
         with suppress(NovelPlatformError):  # 刚删掉的书没有人要听了
-            self.jobs.feed(novel_id).publish(CHANGED, {"by": by})
+            jobs.feed(novel_id).publish(CHANGED, {"by": by})

@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, Request
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from novel_platform.bookplace import BookPlace
 from novel_platform.service import Service
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]  # 空串和纯空白一律 422
@@ -22,4 +23,9 @@ def _service(request: Request) -> Service:
     return request.app.state.service
 
 
+def _place(request: Request) -> BookPlace:
+    return request.app.state.place
+
+
 Svc = Annotated[Service, Depends(_service)]
+Place = Annotated[BookPlace, Depends(_place)]

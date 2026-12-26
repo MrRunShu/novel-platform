@@ -11,11 +11,13 @@
   job    一件活的整行（开始、换步、进度、结束都发）；带 gone 的是这一行没了
   live   {job_id, ...}：这件活正在输出的东西里，这几样换成新的（比如章名、已有的正文）
   token  {job_id, text}：接在正在输出的正文后面
+  moved  放书的文件夹换了，这本书不一定还在
   reset  位置接不上了，重新读现状
 事件流断了不影响活；软件关掉时还在跑的活，下次打开是「中断了」（interrupted），不自动接着跑，免得悄悄花钱。
 """
 
 import contextvars
+import functools
 import logging
 import threading
 import time
@@ -146,7 +148,7 @@ class Jobs:
                 book.checked = True
         return book
 
-    def _running(self, novel_id: str | None = None) -> list[Job]:
+    def running(self, novel_id: str | None = None) -> list[Job]:
         with self._lock:
             return [job for job in self._alive.values() if novel_id in (None, job.novel_id)]
 
@@ -160,7 +162,7 @@ class Jobs:
         """现状：{cursor, jobs}。cursor 交给 listen；正在输出的活带 live。"""
         book = self._book(novel_id)
         with book.lock:  # 这时没有活在开始：「谁在跑」和位置才对得上，不会漏掉一件刚开始的活已经输出的字
-            running = self._running(novel_id)
+            running = self.running(novel_id)
             cursor, live = book.feed.snapshot(lambda: {job.id: dict(job.live_state) for job in running})
         rows = store.list_jobs(self.root, novel_id)  # 比位置晚一点没关系：多出来的变化还会以事件再来一次
         return {
@@ -245,8 +247,8 @@ class Jobs:
         # 空的上下文，只带上作者那句话：聊天里开始的活跟着那句话退回；自己开了改动的（推演）不算在内
         now = changelog.current()
         turn = now if now and now.kind == changelog.TURN else None
-        args = (self._run, job, work, entered, turn)
-        threading.Thread(target=contextvars.Context().run, args=args, daemon=True, name=f"job-{job.id}").start()
+        run = functools.partial(contextvars.Context().run, self._run, job, work, entered, turn)
+        activity.start(job.novel_id, run, f"job-{job.id}")
         entered.wait()  # 返回时这件活已经算「在跑」：这本书从此刻起不让退回
 
     def _run(self, job: Job, work: Work, entered: threading.Event, turn: changelog.Change | None) -> None:
@@ -339,7 +341,7 @@ class Jobs:
         在等作者的没有线程，直接改成停了。已经结束的、别的书的、不认识的什么都不做。"""
         book = self._book(novel_id)
         with book.lock:
-            for job in self._running(novel_id):
+            for job in self.running(novel_id):
                 if job.id == job_id:
                     return job.stopping.set()
             row = self._leave_waiting(novel_id, job_id, store.STOPPED)
@@ -349,7 +351,7 @@ class Jobs:
     def stop_and_wait(self, novel_id: str, owner_id: str | None = None) -> None:
         """叫停 owner_id 上在跑的活（不给就是这本书所有的）并等它们收尾完。
         删卡、删书前先调：否则活的存盘会把刚删掉的东西又建出来。等不到就报错，什么都别删。"""
-        jobs = [job for job in self._running(novel_id) if owner_id in (None, job.owner_id)]
+        jobs = [job for job in self.running(novel_id) if owner_id in (None, job.owner_id)]
         stuck = self._stop_all(jobs)
         if stuck:
             raise Conflict(f"正在{stuck[0].label}，{_STILL_RUNNING}")
@@ -394,9 +396,16 @@ class Jobs:
         for book in self._all_books():
             with book.lock:  # 正在占位的先占完：不然它刚好漏在外面
                 pass
-        for job in self._stop_all(self._running()):
+        for job in self._stop_all(self.running()):
             _log.warning("%s没能在退出前停下，记成中断", job.label)
             self._end(job, store.INTERRUPTED)
+        self.close_streams()
+
+    def retire(self) -> None:
+        """放书的文件夹换了，这一份不再用：不接新活，告诉每个开着的页面书搬走了（moved），再关掉事件流。调之前没有活在跑。"""
+        self._closing = True
+        for book in self._all_books():
+            book.feed.publish("moved", {})
         self.close_streams()
 
     def close_streams(self) -> None:

@@ -37,6 +37,7 @@ export default {
     openDraftsOf(id);
     const book = openBook(id, {
       changed: (changeId) => offerUndo(book, changeId, () => chat.reload()), // 对话里那一行也要变成「已撤销」
+      moved: () => router.push("/"),
       said(session) {
         book.sessions.load();
         if (session === chat.state.id) chat.reload();

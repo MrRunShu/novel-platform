@@ -31,7 +31,7 @@ import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, Optional
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -356,7 +356,7 @@ class ChatManager:
         if pending is not None:
             yield {"event": "card", "data": pending}
         if name_from is not None:
-            threading.Thread(target=self._name, args=(novel_id, session["id"], name_from), daemon=True).start()
+            activity.start(novel_id, partial(self._name, novel_id, session["id"], name_from), "chat-title")
         yield _event("done", pending=pending is not None)
 
     def _turn(self, novel_id: str, page: Page, session: dict, turn: _Said | _Answer, reply: RunningReply):
@@ -456,7 +456,7 @@ class ChatManager:
         thread_id = self._thread_id(novel_id, session["id"])
         reply = self._claim(thread_id)
         reply.answered, reply.human = answered, human
-        events = reply.follow(self._run(novel_id, page, session, thread_id, turn, reply, name_from))
+        events = reply.follow(novel_id, self._run(novel_id, page, session, thread_id, turn, reply, name_from))
         reply.finalizer = weakref.finalize(events, self._release, thread_id, reply)
         reply.finalizer.atexit = False
         return events

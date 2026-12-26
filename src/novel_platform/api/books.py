@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
 from novel_platform import overview
-from novel_platform.api.common import Body, NonBlank, Svc
+from novel_platform.api.common import Body, NonBlank, Place, Svc
 from novel_platform.storage import (
     authors,
     booktext,
@@ -107,15 +107,17 @@ UserEdit = [Depends(_user_edit, scope="function")]
 
 
 @router.get("/novels")
-def list_novels(svc: Svc):
-    """书架。打不开的书原样给出 {novel_id, title, created_at, problem}，没有进度那些项。"""
+def list_novels(svc: Svc, place: Place):
+    """书架。打不开的书原样给出 {novel_id, title, created_at, problem}，没有进度那些项。找不到放书的文件夹是 404。"""
+    place.check(svc.root)
     return [
         entry if "problem" in entry else overview.shelf_item(svc.root, entry) for entry in novels.list_all(svc.root)
     ]
 
 
 @router.post("/novels")
-def create_novel(body: TitleIn, svc: Svc):
+def create_novel(body: TitleIn, svc: Svc, place: Place):
+    place.check(svc.root)
     return {"novel_id": novels.create(svc.root, body.title)}
 
 

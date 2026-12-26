@@ -188,4 +188,13 @@ export const SETTINGS_CASES = {
   ),
 };
 // 对话用的模型不知道上下文长度
+// 存储页的三种样子，借用上面三个名字：full 选好了、问书要不要带走；one 启动时指定了位置；none 找不到文件夹、又弹不出窗口
+const NO_CHANGE = { busy: "", paste: false, target: null, error: "", done: null };
+const DEEP = "D:\\我的小说\\" + "名字特别长的文件夹\\".repeat(8) + "novels";
+export const STORAGE_CASES = {
+  full: { storage: { dir: DEEP, fixed: false, problem: "" }, change: { ...NO_CHANGE, target: { dir: DEEP + "\\新的", books: 12 } } },
+  one: { storage: { dir: "D:\\我的小说\\novels", fixed: true, problem: "" }, change: { ...NO_CHANGE, done: { dir: "D:\\我的小说\\novels", old: DEEP, copied: true, books: 3 } } },
+  none: { storage: { dir: "E:\\小说", fixed: false, problem: `找不到放书的文件夹：${DEEP}。` }, change: { ...NO_CHANGE, paste: true, error: "这是某一本书的文件夹，请选它外面的那一层。" } },
+};
+
 export const SETTINGS_NO_CONTEXT = settingsWith(SETTINGS_CASES.full.providers, ["google", "gemini-3.6-flash"], ["custom", "my-finetune-with-a-very-long-model-name-v2"]);

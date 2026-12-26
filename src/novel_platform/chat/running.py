@@ -14,6 +14,7 @@ from typing import Iterator
 from langchain_core.callbacks import BaseCallbackHandler
 
 from novel_platform.stopping import Stopped, stop_on
+from novel_platform.storage import activity
 
 
 class RunningReply:
@@ -82,8 +83,8 @@ class RunningReply:
             self.finished = True
             return True
 
-    def follow(self, work: Iterator[dict]) -> Iterator[dict]:
-        """在后台线程里跑完 work，这里把它的事件交给调用方；调用方半路不读了，work 照样跑完。"""
+    def follow(self, novel_id: str, work: Iterator[dict]) -> Iterator[dict]:
+        """在后台线程里替 novel_id 这本书跑完 work，这里把它的事件交给调用方；调用方半路不读了，work 照样跑完。"""
         if self.finalizer is not None:
             self.finalizer.detach()  # 从这里起占位归运行线程管
 
@@ -99,7 +100,7 @@ class RunningReply:
                 self._ended.set()
 
         self._ended.clear()
-        threading.Thread(target=pump, daemon=True).start()
+        activity.start(novel_id, pump, "chat-reply")
         while (event := self.events.get()) is not None:
             yield event
 

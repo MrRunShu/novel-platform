@@ -279,6 +279,27 @@ def transaction(root: Path, novel_id: str) -> Iterator[Connection]:
             _open.reset(token)
 
 
+def copy_to(source: Path, target: Path) -> None:
+    """把一个库抄成另一个新文件并核对：页数一样、查得出没坏，不对就抛 sqlite3 的错。
+    用 SQLite 的 backup 接口：库是 WAL 模式，直接复制文件会漏掉还在 -wal 里的写入。"""
+    old, new = sqlite3.connect(source, timeout=_BUSY_SECONDS), sqlite3.connect(target)
+    try:
+        old.backup(new)
+        pages, copied = (c.execute("PRAGMA page_count").fetchone()[0] for c in (old, new))
+        if pages != copied or new.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise sqlite3.DatabaseError(f"抄出来的库和原来的不一样：{target}")
+    finally:
+        old.close()
+        new.close()
+
+
+def dispose_all(root: Path) -> None:
+    """放掉这个文件夹里所有书的连接。"""
+    for key in list(_engines):
+        if Path(key).parent.parent == Path(root):
+            dispose(root, Path(key).parent.name)
+
+
 def dispose(root: Path, novel_id: str) -> None:
     """放掉这本书的连接。Windows 上连接还开着，库文件删不掉。"""
     with _lock:

@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from novel_platform import errors
+from novel_platform import errors, folder_dialog
 from novel_platform.api import books as api_books
 from novel_platform.api import chapter_plans as api_chapter_plans
 from novel_platform.api import chat_sessions as api_chat_sessions
@@ -33,12 +33,14 @@ from novel_platform.api import reading as api_reading
 from novel_platform.api import route as api_route
 from novel_platform.api import settings as api_settings
 from novel_platform.api import stages as api_stages
+from novel_platform.api import storage as api_storage
 from novel_platform.api import volumes as api_volumes
 from novel_platform.api import world as api_world
+from novel_platform.api.storage import HoldWhileMoving
 from novel_platform.api.stream import router_chat
 from novel_platform.api.telling import TellChanges
+from novel_platform.bookplace import BookPlace, locate
 from novel_platform.config import Settings, load_settings
-from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
 from novel_platform.llm.models import Models
 from novel_platform.llm.test_input import DryRun
@@ -72,9 +74,9 @@ _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
 }
 
 
-def close_streams_on_exit(jobs: Jobs, loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
-    """收到退出信号（Ctrl+C）时先关掉所有事件流，再交给原来的处理。返回一个函数，调用它就恢复原来的处理。
-    事件流是一直开着的连接：不关，服务器会一直等它结束，退不出去，后面的收场也轮不到。
+def close_streams_on_exit(close: Callable[[], None], loop: asyncio.AbstractEventLoop) -> Callable[[], None]:
+    """收到退出信号（Ctrl+C）时先调 close 关掉一直开着的连接，再交给原来的处理。返回一个函数，调用它就恢复原来的处理。
+    事件流、开着的选文件夹窗口都是这样的连接：不关，服务器会一直等它结束，退不出去，后面的收场也轮不到。
     信号只能在主线程里接；不在主线程（测试里的应用）就什么都不装。"""
     if threading.current_thread() is not threading.main_thread():
         return lambda: None
@@ -82,7 +84,7 @@ def close_streams_on_exit(jobs: Jobs, loop: asyncio.AbstractEventLoop) -> Callab
 
     def on_exit(number, frame) -> None:
         # 排到事件循环里做：信号会打断主线程正在跑的任何一句，当场做可能去等它自己拿着的锁
-        loop.call_soon_threadsafe(jobs.close_streams)
+        loop.call_soon_threadsafe(close)
         handler = previous[number]
         if callable(handler):
             handler(number, frame)
@@ -102,13 +104,17 @@ def close_streams_on_exit(jobs: Jobs, loop: asyncio.AbstractEventLoop) -> Callab
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """软件退出时的收场：叫停还在干的后台活，让它们把写到一半的存下；它们在库里记成「中断了」，下次打开可以接着来。"""
-    jobs = app.state.service.jobs
-    restore = close_streams_on_exit(jobs, asyncio.get_running_loop())
+
+    def close() -> None:
+        app.state.service.jobs.close_streams()  # 现取：放书的文件夹换过的话，service 已经是新的一份
+        folder_dialog.close()
+
+    restore = close_streams_on_exit(close, asyncio.get_running_loop())
     try:
         yield
     finally:
         restore()
-        await run_in_threadpool(jobs.shutdown)
+        await run_in_threadpool(app.state.service.jobs.shutdown)
 
 
 def _default_model(models: Models) -> str:
@@ -127,25 +133,31 @@ def _warm_up(models: Models) -> None:
         models.overview()
 
 
-def _make_service(s: Settings) -> Service:
+def _start(s: Settings) -> tuple[Service, BookPlace]:
     trace.redact_logs()
-    models = Models(SettingsStore(s.settings_file, KeyringStore()))
+    store = SettingsStore(s.settings_file, KeyringStore())
+    models = Models(store)
     logging.getLogger("uvicorn.error").info(_default_model(models))  # uvicorn 默认把这个 logger 打到终端
     try:
         models.install_skill_search()
     except errors.InvalidInput:  # 设置文件坏了，或钥匙串用不了：检索不可用，写作照常
         _log.warning("读不了设置或密钥，技巧检索没装上", exc_info=True)
     threading.Thread(target=_warm_up, args=(models,), daemon=True).start()
-    return Service(s.data_dir, models)
+    root, place = locate(s, store)
+    return Service(root, models), place
 
 
 def create_app(service: Optional[Service] = None) -> FastAPI:
     """测试时传入用假模型的 Service；运行时不传，按设置文件和 .env 创建。"""
-    service = service or _make_service(load_settings())
+    place = BookPlace()
+    if service is None:
+        service, place = _start(load_settings())
     app = FastAPI(title="网文自动生成平台", lifespan=_lifespan)
-    app.state.service = service
-    app.add_middleware(trace.ActionTrace, root=service.root)
-    app.add_middleware(TellChanges, jobs=service.jobs)
+    app.state.service = service  # 放书的文件夹换了就整份换新的，用的地方每次现取
+    app.state.place = place
+    app.add_middleware(trace.ActionTrace)
+    app.add_middleware(TellChanges)
+    app.add_middleware(HoldWhileMoving)  # 最后加的在最外面：上面两样也往书里写，要一起算
     app.include_router(api_books.router)
     app.include_router(api_volumes.router)
     app.include_router(api_stages.router)
@@ -155,6 +167,7 @@ def create_app(service: Optional[Service] = None) -> FastAPI:
     app.include_router(api_opening.router)
     app.include_router(api_meta.router)
     app.include_router(api_settings.router)
+    app.include_router(api_storage.router)
     app.include_router(api_jobs.router)
     app.include_router(api_route.router)
     app.include_router(api_chapter_plans.router)

@@ -413,7 +413,13 @@ _DEMO = Interface("langchain-core", "langchain_core", lambda *_: ScriptedChat(re
 # 设置页里能走一遍连接、选模型的假服务商：前一家启动时已经连上，后一家留着填密钥
 PROVIDERS = (
     Provider("demo", "示例服务商", _DEMO, "https://demo.test", (("示例模型", ModelFacts(128_000)),)),
-    Provider("spare", "备用服务商", _DEMO, "https://spare.test", (("备用模型", ModelFacts(1_000_000)),)),
+    Provider(
+        "spare",
+        "备用服务商",
+        _DEMO,
+        "https://spare.test",
+        (("备用模型", ModelFacts(1_000_000)), ("另一个模型", ModelFacts(None))),
+    ),
 )
 
 

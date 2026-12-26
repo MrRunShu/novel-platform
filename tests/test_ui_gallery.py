@@ -315,7 +315,7 @@ def test_settings_actions_report_what_was_chosen(gallery):
     # 模型分配：给「剧情推演」单独指定；下拉在窗口里开得下
     dialog.locator(".ui-seg__opt", has_text="模型分配").click()
     row = dialog.locator(".st-job", has_text="剧情推演")
-    row.locator(".ui-sel__btn").first.click()
+    row.locator(".st-job__model .ui-sel__btn").click()
     listbox = row.locator(".ui-sel__list")
     settle(page)
     assert inside(listbox.bounding_box(), dialog.bounding_box())
@@ -325,7 +325,7 @@ def test_settings_actions_report_what_was_chosen(gallery):
     assert 'assign {"task":"plot","provider":"deepseek","model":"deepseek-reasoner","effort":""}' in gallery.log()
     # 「对话」原来单独选了「高」：换模型时强度要清掉（新模型不一定有那一档）
     chat = dialog.locator(".st-job", has_text="对话")
-    chat.locator(".ui-sel__btn").first.click()
+    chat.locator(".st-job__model .ui-sel__btn").click()
     chat.locator(".ui-sel__opt", has_text="gemini-3.6-flash").click()
     assert 'assign {"task":"chat","provider":"google","model":"gemini-3.6-flash","effort":""}' in gallery.log()
     # 只改强度时带着已经选的家和模型
@@ -381,7 +381,7 @@ def test_escape_closes_only_the_innermost_layer(gallery):
     page = gallery.page
     page.locator("[data-open='settings-full-tasks']").click()
     dialog = page.locator("dialog[open]")
-    dialog.locator(".st-job", has_text="审核").locator(".ui-sel__btn").first.click()
+    dialog.locator(".st-job", has_text="审核").locator(".st-job__model .ui-sel__btn").click()
     assert dialog.locator(".ui-sel__list").count() == 1
     page.keyboard.press("Escape")
     assert dialog.locator(".ui-sel__list").count() == 0

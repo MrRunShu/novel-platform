@@ -17,10 +17,11 @@ const CALM = 200; // 毫秒：事件一个接一个来时，最多隔这么久�
  *   link.lost                               和后台断开了
  *   rev                                     书变过几次，自己取正文的页面照着它重取
  *   refreshSoon()                           书在后台变了（聊天里 AI 改的），重读一遍；said(对话 id) 是程序往对话里放了一行
+ *   moved()                                 放书的文件夹换了，这本书不一定还在
  *   get(路径)  change(方法, 路径, 内容)       后者等页面上的东西都重读过才算完；能撤的改动会告诉 changed(改动的 id)，
  *                                           quiet 不告诉；done 是存好以后、重读以前要做的（例：东西删了，先离开它那一页）
  */
-export function openBook(id, { changed, said = () => {} }) {
+export function openBook(id, { changed, moved, said = () => {} }) {
   const at = (path) => `/novels/${id}${path}`;
   const get = (path) => api("GET", at(path));
   const jobs = shallowReactive({});
@@ -135,6 +136,7 @@ export function openBook(id, { changed, said = () => {} }) {
       },
       changed: ({ by }) => isOwnChange(by) || refreshSoon(),
       chat: ({ session_id: session }) => (busy ? heard.add(session) : said(session)),
+      moved,
       reset: again,
       lost: () => (link.lost = true),
       back: () => {

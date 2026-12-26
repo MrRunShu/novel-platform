@@ -54,10 +54,11 @@ export default {
                     @update:model-value="setDefault" /></div>
       <div class="st-jobs">
         <div v-for="r in rows" :key="r.id" class="st-job"><b>{{ r.name }}</b><span class="st-job__note ui-one">{{ r.note }}</span>
-          <SelectMenu :options="taskOptions" :model-value="r.value" :label="r.name" :disabled="locked" :look="r.own ? 'own' : 'quiet'" align-right
+          <label v-if="r.efforts.length" class="st-job__effort">{{ TASKS.effortShort }}
+            <SelectMenu :options="r.efforts" :model-value="r.effort" :label="r.name + ' · ' + TASKS.effort" :disabled="locked" look="quiet" align-right
+                        @update:model-value="setEffort(r, $event)" /></label>
+          <SelectMenu class="st-job__model" :options="taskOptions" :model-value="r.value" :label="r.name" :disabled="locked" :look="r.own ? 'own' : 'quiet'" align-right
                       @update:model-value="setModel(r, $event)" />
-          <SelectMenu v-if="r.efforts.length" class="st-job__effort" :options="r.efforts" :model-value="r.effort" :label="r.name + ' · ' + TASKS.effort" :disabled="locked"
-                      look="quiet" align-right @update:model-value="setEffort(r, $event)" />
           <Glyph v-if="locked" name="lock" class="st-job__lock" />
         </div>
       </div>

@@ -56,10 +56,9 @@ export default {
     const isFavorite = (m) => (provider.value.favorites || []).includes(m.name);
     const found = computed(() => {
       const hits = searchModels(provider.value.models, query.value);
-      // 默认的排最前，再是收藏的
-      const rank = (m) => (isDefault(m) ? 0 : isFavorite(m) ? 1 : 2);
-      return [...hits].sort((a, b) => rank(a) - rank(b));
+      return [...hits].sort((a, b) => isFavorite(b) - isFavorite(a)); // 选中的留在原位，不往前跳
     });
+    const shown = computed(() => found.value.filter((m, i) => i < LIST_MAX || isDefault(m))); // 单子太长时，选中的那个也总看得到
     const addModel = (name) => {
       const text = name.trim();
       if (text) emit("add-model", { provider: provider.value.id, name: text, context: null });
@@ -75,7 +74,7 @@ export default {
     };
     const square = (p) => SQUARES[p.id] || [[...p.label][0], "#8D978F"];
     return {
-      currentId, provider, changing, asking, key, url, visible, query, newName, typing, needsUrl, canConnect, connect, isDefault, isFavorite, found, addModel, setContext,
+      currentId, provider, changing, asking, key, url, visible, query, newName, typing, needsUrl, canConnect, connect, isDefault, isFavorite, found, shown, addModel, setContext,
       remove, square, cancelChange, waiting, failed, PROVIDER, SEARCH_OVER, LIST_MAX, COMMON,
     };
   },
@@ -131,7 +130,7 @@ export default {
             </template>
             <div v-if="failed('model')" class="st-err" role="alert">{{ failed('model') }}</div>
             <div v-if="provider.models.length" class="st-models" data-scroll="list">
-              <div v-for="m in found.slice(0, LIST_MAX)" :key="m.name" class="st-model" :class="{ 'st-model--own': m.own }">
+              <div v-for="m in shown" :key="m.name" class="st-model" :class="{ 'st-model--own': m.own }">
                 <button type="button" class="st-model__pick" :class="{ 'st-model__pick--on': isDefault(m) }" :title="m.name" :aria-pressed="isDefault(m)"
                         @click="!isDefault(m) && $emit('default', { provider: provider.id, model: m.name })">
                   <i class="st-model__radio"></i><span class="st-model__name">{{ m.name }}</span><small v-if="isDefault(m)" class="st-model__tag">{{ PROVIDER.isDefault }}</small></button>
@@ -145,7 +144,7 @@ export default {
                 </template>
               </div>
               <button v-if="query.trim() && !found.length" type="button" class="st-models__add" @click="addModel(query)">{{ PROVIDER.addFound(query.trim()) }}</button>
-              <div v-if="found.length > LIST_MAX" class="st-models__more">{{ PROVIDER.rest(found.length - LIST_MAX) }}</div>
+              <div v-if="found.length > shown.length" class="st-models__more">{{ PROVIDER.rest(found.length - shown.length) }}</div>
             </div>
           </div>
         </template>
