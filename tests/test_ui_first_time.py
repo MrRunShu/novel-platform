@@ -194,6 +194,7 @@ def test_a_card_without_a_name_from_push_to_chapters(start, teller, width):
     assert any(x.startswith("原文") for x in rows) and any(x.startswith("改法") for x in rows), rows
     app.shot("推演_停在问题上")
     card = leaf.element_handle()
+    page.locator(".rt-panel, .rt-dot--hit").first.wait_for()  # 左边的路线图自己挪到有问题的那一步
     leaf.get_by_role("button", name="忽略").click()
     page.wait_for_function("(e) => !e.isConnected", arg=card)
     app.settle(app.report("推完了"))

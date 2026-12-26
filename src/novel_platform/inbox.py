@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from novel_platform import asking, deduce, relay
 from novel_platform.deduce import volume_step
+from novel_platform.deduce.answers import how_to_fix
 from novel_platform.errors import Conflict, InvalidInput, NotFound
 from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
@@ -793,7 +794,7 @@ def _tell_disagreeing(now: _Now, item: dict, reply: Reply) -> dict:
 
 
 _IGNORE = {"key": "ignore", "text": "忽略", "effect": "以后不再提"}
-_OTHERS = [{"key": "line", "text": "留作故事线", "effect": "线库里多一条候选"}, _IGNORE]
+_OTHERS = [{"key": "line", "text": "留作悬念", "effect": "有意留着的谜才选它：放进线库，以后再揭开"}, _IGNORE]
 _TITLES = {
     tiers.RAISE: "有人该升档了",
     tiers.DETAILS: "把他的细节补上",
@@ -835,7 +836,8 @@ def _issues(now: _Now) -> Iterator[dict]:
             elif x["kind"] == mismatch.UNTOLD:
                 fix, others = [], [_IGNORE]
             elif x["step_id"]:
-                fix = [{"key": "fix", "text": "解决", "effect": f"只重新推演{place}"}]
+                text, effect = how_to_fix(place, x["suggestion"])
+                fix = [{"key": "fix", "text": text, "effect": effect}]
             elif x["chapter_id"] and x["quote"]:
                 fix = [{"key": "fix", "text": "解决", "effect": "只改这一段，改好先给你看"}]
             elif x["kind"] == tiers.RAISE:

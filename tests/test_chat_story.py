@@ -34,7 +34,7 @@ from novel_platform.storage import author_notes, chapterstore, chat_sessions, de
 FORK = ("deduce_think", 1)
 WAYS = [{"key": "o1", "text": "绕路", "effect": ""}, {"key": "o2", "text": "硬闯", "effect": ""}]
 YES_NO = [{"key": "yes", "text": "要", "effect": ""}, {"key": "no", "text": "换一件事", "effect": ""}]
-ISSUE = [{"key": k, "text": x, "effect": ""} for k, x in (("fix", "解决"), ("line", "留作故事线"), ("ignore", "忽略"))]
+ISSUE = [{"key": k, "text": x, "effect": ""} for k, x in (("fix", "照这个改法改"), ("line", "留作悬念"), ("ignore", "忽略"))]
 
 
 # ---- 他打的字算不算选了 ----
