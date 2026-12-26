@@ -94,7 +94,7 @@ def test_copied_books_open_in_the_new_place_and_the_old_ones_stay_as_they_were(w
 
     made = world.move(copy=True)
     assert made.json() == {"dir": str(world.new), "old": str(world.old)}
-    assert world.http.get("/api/storage").json() == {"dir": str(world.new), "fixed": False, "problem": ""}
+    assert world.http.get("/api/storage").json() == {"dir": str(world.new), "problem": ""}
     assert (world.new / nid / "chapters" / "多出来的.md").read_text(encoding="utf-8") == "# 一章\n\n正文"
     assert (world.new / "world_templates" / "我的.json").is_file()
     assert not list(world.new.glob(".copying-*"))
@@ -139,14 +139,15 @@ def test_the_next_start_uses_the_new_place(world):
     assert world.http.get(f"/api/novels/{nid}").json()["title"] == "夜航船"
 
 
-def test_a_place_given_at_start_wins_and_cannot_be_changed(world, monkeypatch, tmp_path):
-    world.move(copy=False)
-    monkeypatch.setenv("DATA_DIR", str(tmp_path / "指定的"))
+def test_a_place_given_at_start_is_used_until_he_picks_another_on_the_page(world, monkeypatch, tmp_path):
+    given = tmp_path / "启动时写的"
+    monkeypatch.setenv("DATA_DIR", str(given))
     world.start()
     world.book("夜航船")
-    assert world.http.get("/api/storage").json() == {"dir": str(tmp_path / "指定的"), "fixed": True, "problem": ""}
-    for answer in (world.http.post("/api/storage/pick"), world.look(world.old.parent), world.move(copy=False)):
-        assert answer.status_code == 400 and "启动时指定了位置" in answer.json()["detail"]
+    assert world.http.get("/api/storage").json() == {"dir": str(given), "problem": ""}
+    assert world.move(copy=True).status_code == 200
+    world.start()  # 启动的那句话还在，也听页面上选的
+    assert world.svc.root == world.new and world.titles() == ["夜航船"]
 
 
 def test_a_settings_file_nobody_moved_books_in_has_no_new_field(world):

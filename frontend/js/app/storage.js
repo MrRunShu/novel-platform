@@ -4,7 +4,7 @@ import { resource } from "../book/resource.js";
 import { reasonOf } from "../ui/index.js";
 import { books, openFolder } from "./shelf.js";
 
-// 放书的文件夹：{ dir, fixed 启动时指定的、不能改, problem 找不到时的原因 }
+// 放书的文件夹：{ dir, problem 找不到时的原因 }
 export const storage = resource(() => api("GET", "/storage"));
 
 // 换到哪一步了，页面照着画（settings/StoragePane.js）：

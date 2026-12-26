@@ -198,9 +198,9 @@ export const SETTINGS_FOLLOWING = settingsWith(SETTINGS_CASES.full.providers, ["
 const NO_CHANGE = { busy: "", paste: false, target: null, error: "", done: null };
 const DEEP = "D:\\我的小说\\" + "名字特别长的文件夹\\".repeat(8) + "novels";
 export const STORAGE_CASES = {
-  full: { storage: { dir: DEEP, fixed: false, problem: "" }, change: { ...NO_CHANGE, target: { dir: DEEP + "\\新的", books: 12 } } },
-  one: { storage: { dir: "D:\\我的小说\\novels", fixed: true, problem: "" }, change: { ...NO_CHANGE, done: { dir: "D:\\我的小说\\novels", old: DEEP, copied: true, books: 3 } } },
-  none: { storage: { dir: "E:\\小说", fixed: false, problem: `找不到放书的文件夹：${DEEP}。` }, change: { ...NO_CHANGE, paste: true, error: "这是某一本书的文件夹，请选它外面的那一层。" } },
+  full: { storage: { dir: DEEP, problem: "" }, change: { ...NO_CHANGE, target: { dir: DEEP + "\\新的", books: 12 } } },
+  one: { storage: { dir: "D:\\我的小说\\novels", problem: "" }, change: { ...NO_CHANGE, done: { dir: "D:\\我的小说\\novels", old: DEEP, copied: true, books: 3 } } },
+  none: { storage: { dir: "E:\\小说", problem: `找不到放书的文件夹：${DEEP}。` }, change: { ...NO_CHANGE, paste: true, error: "这是某一本书的文件夹，请选它外面的那一层。" } },
 };
 
 STORAGE_CASES.plain = STORAGE_CASES.one;

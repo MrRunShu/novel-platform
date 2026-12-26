@@ -208,16 +208,3 @@ def test_without_a_window_he_pastes_the_path_and_a_lost_folder_is_said(software,
     app.button("重试").click()
     page.locator(".sp-hero--new").wait_for()
     app.problems.clear()  # 上面那几次 400、404 是故意的
-
-
-def test_a_place_given_at_start_cannot_be_changed_here(software, tmp_path, monkeypatch):
-    app = software
-    app.stop()
-    monkeypatch.setenv("DATA_DIR", str(tmp_path / "指定的"))
-    app.start()
-    app.shelf()
-    dialog = app.settings()
-    assert app.button("更改", dialog).is_disabled()
-    dialog.get_by_text("启动时指定了位置").wait_for()
-    app.fits()
-    app.shot("启动时指定了位置")

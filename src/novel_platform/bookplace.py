@@ -23,9 +23,7 @@ _OWN_CODE = (Path(__file__).resolve().parents[1], Path(__file__).resolve().paren
 
 
 def locate(settings: Settings, store: SettingsStore) -> tuple[Path, "BookPlace"]:
-    """启动时用哪个文件夹：写了 DATA_DIR 就是它，没写用设置里存的，都没有用默认的。"""
-    if settings.data_dir_fixed:
-        return settings.data_dir, BookPlace(fixed=True)
+    """启动时用哪个文件夹：在设置里换过就用换的那个，没换过用 DATA_DIR，都没有用默认的。"""
     try:
         chosen = store.read().books_dir
     except InvalidInput as exc:  # 不知道他换过没有：不能拿默认的充数
@@ -34,8 +32,7 @@ def locate(settings: Settings, store: SettingsStore) -> tuple[Path, "BookPlace"]
 
 
 class BookPlace:
-    def __init__(self, *, fixed: bool = False, chosen: bool = False, problem: str = "") -> None:
-        self.fixed = fixed  # 启动时指定的，不能在设置里换
+    def __init__(self, *, chosen: bool = False, problem: str = "") -> None:
         self._chosen = chosen  # 在设置里换过的：不见了就是出事了；默认的那个还没有，建第一本书时才建
         self._problem = problem
         self._turn = threading.Condition()  # 护着下面两样
@@ -54,12 +51,12 @@ class BookPlace:
             )
 
     def view(self, root: Path) -> dict:
-        """{dir, fixed: 启动时指定的, problem: 找不到时的原因}。"""
+        """{dir, problem: 找不到时的原因}。"""
         try:
             self.check(root)
         except NotFound as exc:
-            return {"dir": str(root.absolute()), "fixed": self.fixed, "problem": str(exc)}
-        return {"dir": str(root.resolve()), "fixed": self.fixed, "problem": ""}
+            return {"dir": str(root.absolute()), "problem": str(exc)}
+        return {"dir": str(root.resolve()), "problem": ""}
 
     # ---- 碰书的请求进出（见 api/storage.py 的 HoldWhileMoving）----
 
@@ -79,8 +76,6 @@ class BookPlace:
     # ---- 换 ----
 
     def ensure_movable(self, service: Service) -> None:
-        if self.fixed:
-            raise InvalidInput("启动时指定了位置，这里不能换。")
         for novel_id in activity.at_work():
             if (service.root / novel_id).is_dir():
                 job = next((x for x in service.jobs.running() if x.novel_id == novel_id), None)

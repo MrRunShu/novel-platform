@@ -17,8 +17,7 @@ export default {
       <div class="st-f"><span class="st-f__label">{{ STORAGE.dir }}</span>
         <div class="st-key st-key--saved"><code class="st-key__path" :title="storage.dir">{{ storage.dir }}</code><span class="ui-sp"></span>
           <button type="button" class="ui-lk" :disabled="!!storage.problem" @click="$emit('open-folder')">{{ COMMON.openFolder }}</button>
-          <button type="button" class="ui-lk" :disabled="storage.fixed || !!change.busy" @click="$emit('pick-folder')">{{ STORAGE.change }}</button></div></div>
-      <div v-if="storage.fixed" class="st-note">{{ STORAGE.fixed }}</div>
+          <button type="button" class="ui-lk" :disabled="!!change.busy" @click="$emit('pick-folder')">{{ STORAGE.change }}</button></div></div>
       <div v-if="storage.problem" class="st-err" role="alert">{{ storage.problem }}</div>
 
       <form v-if="change.paste" class="st-f" @submit.prevent="$emit('give-folder', path)"><span class="st-f__label">{{ STORAGE.paste }}</span>

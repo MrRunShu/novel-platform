@@ -71,7 +71,6 @@ export const TASKS = {
 export const STORAGE = {
   dir: "书籍保存位置",
   change: "更改",
-  fixed: "启动时指定了位置（DATA_DIR），所以这里不能改。去掉它再重新打开软件，就能在这里改。",
   paste: "弹不出选文件夹的窗口，请把文件夹的路径粘贴到这里",
   path: "文件夹路径",
   example: "例如 D:\\我的小说",
