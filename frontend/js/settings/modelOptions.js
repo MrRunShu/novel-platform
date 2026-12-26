@@ -34,6 +34,9 @@ export function ownModel(settings, task) {
   return settings.providers.some((p) => p.id === provider) ? { provider, model } : { provider: "", model: "" };
 }
 
+// 一档强度叫什么、说明是什么；没选（空）时各家不一样
+const tier = (provider, value) => (!value && TASKS.unset[provider]) || { name: TASKS.efforts[value], note: TASKS.effortNote[value] };
+
 // 思考强度那一格：text 是上面写的（实际用的那一档），value 是选中的那一项，own 是单独设过；
 // options 空着是不能选；follows 是没设时跟着默认模型的强度。不给 task 是问默认模型
 export function effortOf(settings, task) {
@@ -42,8 +45,10 @@ export function effortOf(settings, task) {
   const follows = !!task && !ownModel(settings, task).model;
   const own = efforts.includes(chosen.effort);
   if (!efforts.length) return { text: follows || !using?.efforts ? TASKS.noEffort : TASKS.effortUnsupported, value: "", own, follows, options: [] };
-  const options = [{ value: "", label: follows ? TASKS.followDefault : TASKS.efforts[""] }, ...efforts.map((e) => ({ value: e, label: TASKS.efforts[e] }))];
-  return { text: TASKS.efforts[using.effort], value: own ? chosen.effort : "", own, follows, options };
+  const of = (value) => tier(using.provider, value);
+  const unset = follows ? { label: TASKS.followDefault, note: of(settings.default.using?.effort || "").name } : { label: of("").name, note: of("").note };
+  const options = [{ value: "", ...unset }, ...efforts.map((e) => ({ value: e, label: of(e).name, note: of(e).note }))];
+  return { text: of(using.effort).name, value: own ? chosen.effort : "", own, follows, options };
 }
 
 // 搜索：空格隔开的几个词都要对上，不分大小写

@@ -29,8 +29,6 @@ export default {
       return menuModels(props.settings, now).map((m) => ({ ...m, on: m.value === now }));
     });
     const effort = computed(() => effortOf(props.settings, "chat"));
-    // 「跟随默认」后面写默认模型现在是哪一档
-    const effortNote = (value) => (value || !effort.value.follows ? TASKS.effortNote[value] : TASKS.efforts[props.settings.default.using?.effort || ""]);
     const percent = computed(() => usedPercent(props.usedTokens, using.value?.context));
     const usageText = computed(() => (percent.value == null ? CHATBAR.used(shortTokens(props.usedTokens)) : percent.value + "%"));
     const auto = computed(() => {
@@ -49,7 +47,7 @@ export default {
       await nextTick();
       root.value.querySelector(".ctb__list .ctb__opt--on")?.scrollIntoView({ block: "nearest" }); // 单子长要滚，打开就看得到现在用的
     }
-    return { root, popup, using, toggle, models, effort, effortNote, percent, usageText, auto, pick, pickModel, openModels, CHATBAR, TASKS, HIGH_AT, RING };
+    return { root, popup, using, toggle, models, effort, percent, usageText, auto, pick, pickModel, openModels, CHATBAR, TASKS, HIGH_AT, RING };
   },
   template: `
     <div ref="root" class="ctb">
@@ -68,7 +66,7 @@ export default {
           <span>{{ CHATBAR.effort(effort.text) }}</span><Glyph name="down" :size="10" /></button>
         <div v-if="popup === 'effort'" class="ctb__pop" role="menu" :aria-label="TASKS.effort">
           <button v-for="e in effort.options" :key="e.value" type="button" role="menuitemradio" :aria-checked="e.value === effort.value" class="ctb__opt"
-                  :class="{ 'ctb__opt--on': e.value === effort.value }" @click="pick('effort', e.value)"><span>{{ e.label }}</span><small>{{ effortNote(e.value) }}</small><em>{{ e.value === effort.value ? '✓' : '' }}</em></button>
+                  :class="{ 'ctb__opt--on': e.value === effort.value }" @click="pick('effort', e.value)"><span>{{ e.label }}</span><small>{{ e.note }}</small><em>{{ e.value === effort.value ? '✓' : '' }}</em></button>
         </div>
       </span>
       <span class="ui-sp"></span>

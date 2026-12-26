@@ -63,6 +63,8 @@ export const TASKS = {
   effortUnsupported: "不支持",
   noEffort: "—",
   efforts: { "": "自动", low: "低", medium: "中", high: "高", max: "最高" },
+  // 没选强度时：DeepSeek 是关着思考的（后端 llm/deepseek.py），别家交给服务商，Gemini 自己会思考
+  unset: { deepseek: { name: "不思考", note: "响应最快，费用最低" }, google: { name: "自动", note: "由 Google 决定，会思考" } },
   effortNote: { "": "由服务商决定", low: "响应快，费用低", medium: "兼顾速度与质量", high: "考虑更充分，响应较慢", max: "考虑最充分，响应最慢" },
   compact: "自动压缩对话",
   compactNote: "用量越大，每次对话的费用越高",

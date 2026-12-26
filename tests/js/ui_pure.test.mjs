@@ -110,3 +110,22 @@ test("自动压缩在哪一档：选了用选的，没选用推荐的，关了�
   assert.equal(compactPercent({ ...settings, compact_at: "off" }), "off");
   assert.equal(compactPercent({ ...settings, tasks: { chat: { using: null } } }), null);
 });
+
+test("没选思考强度时各家不一样：DeepSeek 是不思考，Gemini 自己会思考，跟着默认的写默认是哪一档", () => {
+  const using = (provider, efforts, effort = "") => ({ provider, model: "m", efforts, effort });
+  const none = { provider: "", model: "", effort: "" };
+  const settings = {
+    providers: [{ id: "deepseek" }, { id: "google" }],
+    default: { chosen: { provider: "deepseek", model: "m", effort: "" }, using: using("deepseek", ["low", "high", "max"]) },
+    tasks: {
+      chat: { chosen: none, using: using("deepseek", ["low", "high", "max"]) },
+      review: { chosen: { provider: "google", model: "m", effort: "" }, using: using("google", ["low", "medium", "high"]) },
+    },
+  };
+  assert.equal(effortOf(settings).text, "不思考");
+  assert.deepEqual(effortOf(settings).options.map((o) => o.label), ["不思考", "低", "高", "最高"]);
+  assert.equal(effortOf(settings, "chat").text, "不思考");
+  assert.deepEqual(effortOf(settings, "chat").options[0], { value: "", label: "跟随默认", note: "不思考" });
+  assert.equal(effortOf(settings, "review").text, "自动");
+  assert.equal(effortOf(settings, "review").options[0].note, "由 Google 决定，会思考");
+});
