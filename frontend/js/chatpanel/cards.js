@@ -110,17 +110,23 @@ const PushCard = {
     async function fill() {
       const { push } = props.draft;
       const made = await props.card.fill();
-      for (const key of ["origin", "ending", "pace"]) push[key] ||= made[key];
+      for (const key of ["origin", "ending", "pace"]) {
+        if (push[key] || !made[key]) continue;
+        push[key] = props.draft.byAi[key] = made[key];
+      }
     }
     if (props.card.fill && missing.value) filling.run(fill);
     function yes() {
-      const { until, steps, pace, mode, origin, ending } = props.draft.push;
+      const { until, steps, stop_at, pace, mode, origin, ending } = props.draft.push;
       const answer = { key: "yes", origin: origin.trim(), ending: ending.trim(), until, mode };
       if (until === "steps") answer.steps = steps;
+      if (until === "event") answer.stop_at = stop_at.trim();
       if (props.card.push.needs_pace) answer.pace = pace;
       emit("answer", answer);
     }
-    return { missing, filling, yes, lines: computed(() => changeLines(props.card)), COMMON, PUSH };
+    // AI 替他填的、他还没动过的几格：说一声，免得他以为是自己定的
+    const byAi = computed(() => Object.keys(props.draft.byAi).filter((key) => props.draft.byAi[key] === props.draft.push[key]).map((key) => PUSH[key]));
+    return { missing, filling, yes, byAi, lines: computed(() => changeLines(props.card)), COMMON, PUSH };
   },
   template: `
     <div class="ch-leaf__body">
@@ -129,6 +135,7 @@ const PushCard = {
       <div class="ch-kv ch-kv--seg"><span class="ch-kv__k">{{ PUSH.until }}</span><div class="ch-seg">
         <Segmented v-model="draft.push.until" :options="PUSH.untils" :label="PUSH.until" small />
         <label v-if="draft.push.until === 'steps'" class="ch-steps"><input v-model.number="draft.push.steps" type="number" min="1" max="99" class="ui-in ui-in--s" :aria-label="PUSH.steps" :disabled="busy">{{ PUSH.stepUnit }}</label></div></div>
+      <textarea v-if="draft.push.until === 'event'" v-model="draft.push.stop_at" v-auto-grow rows="3" class="ch-written" :placeholder="PUSH.stopAtHint" :aria-label="PUSH.stopAt" :disabled="busy"></textarea>
       <label class="ch-kv ch-kv--mid"><span class="ch-kv__k">{{ PUSH.ending }}</span>
         <textarea v-model="draft.push.ending" v-auto-grow rows="1" class="ch-quiet" :class="{ 'ch-quiet--blank': !draft.push.ending.trim() }" :placeholder="PUSH.endingHint" :disabled="busy"></textarea></label>
       <div v-if="card.push.needs_pace" class="ch-kv ch-kv--seg"><span class="ch-kv__k">{{ PUSH.pace }}</span><Segmented v-model="draft.push.pace" :options="PUSH.paces" :label="PUSH.pace" small /></div>
@@ -136,6 +143,7 @@ const PushCard = {
       <Lines :rows="lines" />
       <div v-if="filling.busy" class="ch-dots" role="status">{{ PUSH.filling }}<i></i><i></i><i></i></div>
       <div v-else-if="filling.error" class="ch-fail" role="alert"><Reason :text="filling.error" /></div>
+      <div v-else-if="byAi.length" class="ch-byai">{{ PUSH.byAi(byAi) }}</div>
     </div>
     <Foot :card="card" :busy="busy" :need="!filling.busy && missing ? COMMON.missing(PUSH[missing]) : ''" :no="COMMON.cancel" :yes="PUSH.submit" :busy-text="PUSH.busy" :blocked="!!missing"
           @no="$emit('answer', { key: 'no' })" @yes="yes" />`,

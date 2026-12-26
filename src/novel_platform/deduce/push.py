@@ -354,11 +354,12 @@ class Push:
             wrong = {*(step_id for step_id, _ in faults), *(x.step_id for x in short)}
             route.settle(d.s, [x for x in affected if x not in wrong])
             if not stretch.arrived and not stretch.limited:
-                p.short = f"还没接上第 {first} 步" if rejoin_id else f"推到第 {len(now.route.steps)} 步还没到终点"
+                far = "你说的地方" if stretch.until else "终点"
+                p.short = f"还没接上第 {first} 步" if rejoin_id else f"推到第 {len(now.route.steps)} 步还没到{far}"
             elif stretch.fixing:
                 _fixed(d, first - 1 if rejoin_id else len(now.route.steps), stretch.fixing)
             if not rejoin_id:
-                p.ended = now.route.steps[-1]["id"] if stretch.arrived else ""
+                p.ended = now.route.steps[-1]["id"] if stretch.arrived and not stretch.until else ""
                 p.endpoint = deduction.aims(d.s, self.card_id)["endpoint"]
             p.stretch, p.changed = None, True
 

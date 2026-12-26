@@ -74,6 +74,20 @@ def test_pushing_a_few_steps_stops_there_and_can_go_on(tale):
     assert len(t.steps) == 12
 
 
+def test_pushing_to_something_he_named_stops_there_without_ending_the_card(tale):
+    """他说推到哪件事，每一步都照着那段话想、审；到了就停，这张卡还没到终点，接着能往后推。"""
+    t = tale(ends_at=3)
+    t.push(until="营地被灭，他逃出去，快遇见精灵领主时停")
+    assert len(t.steps) == 3 and t.account["short"] == ""
+    for role in ("deduce_think", "deduce_result", "review_step"):
+        assert "快遇见精灵领主时停" in t.teller.heard(role, 3)
+    assert t.look["aims"]["recap"] == "" and t.look["aims"]["endpoint"] == AIMS["endpoint"]
+    t.teller.ends_at = 5
+    t.push()
+    assert len(t.steps) == 5 and "精灵领主" not in t.teller.heard("deduce_think", 5)
+    assert t.look["aims"]["recap"]
+
+
 def test_a_card_never_grows_past_the_limit(tale):
     t = tale(ends_at=99)
     t.push()

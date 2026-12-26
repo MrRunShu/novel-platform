@@ -226,6 +226,11 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-kv .ui-in, .ch-fill .ui-in { flex: 1; min-width: 0; min-height: var(--ui-hit-2); }
 /* 开推小卡里 AI 已经填好的起点、终点：平时像一段字，点进去才像输入框；空着时就画成输入框 */
 .ch-quiet { flex: 1; min-width: 0; box-sizing: border-box; padding: 4px 8px; border: 1px solid transparent; border-radius: var(--ui-r-8); background: var(--ui-tray); outline: none; resize: none; font-size: var(--ui-fs-13); line-height: 1.6; color: var(--ui-ink); max-height: 96px; }
+.ch-byai { font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-ai-ink); }
+/* 他自己写的一段：左边一道绿线，和确认卡上的批注一个样子，不画框 */
+.ch .ch-written { flex: none; width: 100%; box-sizing: border-box; margin: 2px 0 6px; padding: 2px 0 2px 12px; border: 0; border-left: 3px solid var(--ui-mid-green); border-radius: 0 var(--ui-r-10) var(--ui-r-10) 0; background: transparent; outline: none; box-shadow: none; resize: none; max-height: 220px; font-size: var(--ui-fs-14); line-height: 1.7; color: var(--ui-deep-ink); }
+.ch .ch-written::placeholder { color: var(--ui-muted); }
+.ch .ch-written:focus-visible { background: color-mix(in srgb, var(--ui-soft) 50%, transparent); }
 .ch-quiet:hover { border-color: var(--ui-dashed); }
 .ch-quiet--blank { border-color: var(--ui-dashed); background: var(--ui-surface); }
 .ch .ch-quiet:focus { outline: none; border-color: var(--ui-mid-green); background: var(--ui-surface); }

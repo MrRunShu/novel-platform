@@ -56,7 +56,7 @@ _GONE = "这件事已经处理过了，或刚刚又变了，请看现在的。"
 @dataclass(frozen=True)
 class Reply:
     """作者的回答：key 是 yes / no / own（自己写，字在 text）/ skip，或某个选项的 key。选了选项时 text 是附的一句话；
-    reason 是不要的原因，picks 是批量里勾上的，held 是他写了意见、交给 AI 去改的，先不定。后面几格只有开推卡用，steps 是推几步就停。"""
+    reason 是不要的原因，picks 是批量里勾上的，held 是他写了意见、交给 AI 去改的，先不定。后面几格只有开推卡用，steps 是推几步就停，stop_at 是推到哪件事就停。"""
 
     key: str
     text: str = ""
@@ -67,6 +67,7 @@ class Reply:
     endpoint: str = ""
     pace: str = ""
     steps: int | None = None
+    stop_at: str = ""
     mode: str = deduction.ASK
 
 
@@ -147,7 +148,10 @@ def swap_card(service: "Service", novel_id: str, card_id: str, reply: Reply) -> 
         "pace": want["pace"],
         "needs_pace": not want["pace"],
     }
-    return shown | {"body": "；".join(swapped), "push": {**asked, "mode": reply.mode, "steps": reply.steps}}
+    return shown | {
+        "body": "；".join(swapped),
+        "push": {**asked, "mode": reply.mode, "steps": reply.steps, "stop_at": reply.stop_at},
+    }
 
 
 def relay_card(service: "Service", novel_id: str, card_id: str) -> dict | None:
@@ -173,14 +177,13 @@ def _hand_over(service: "Service", novel_id: str, card_id: str, reply: Reply) ->
 
 def push(service: "Service", novel_id: str, card_id: str, reply: Reply, onward: str = "") -> dict:
     """onward 是推完接着往下做时中途问不问，空着是推完就停。"""
-    if onward and reply.steps:
-        raise InvalidInput("要一路写到写完，就不能只推几步")
+    if onward and (reply.steps or reply.stop_at):
+        raise InvalidInput("要一路写到写完，就不能只推一段")
     given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
     now = deduce.look(service, novel_id, card_id)["aims"]
     aims = {k: v for k, v in given.items() if v and v != now[k]}  # 没改的不算作者定过
-    return {
-        "job": deduce.start(service, novel_id, card_id, mode=reply.mode, steps=reply.steps, aims=aims, relay=onward)
-    }
+    far = {"steps": reply.steps, "until": reply.stop_at.strip()}
+    return {"job": deduce.start(service, novel_id, card_id, mode=reply.mode, aims=aims, relay=onward, **far)}
 
 
 # ---- 公用的 ----

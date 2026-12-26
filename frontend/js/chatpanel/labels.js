@@ -116,8 +116,10 @@ export const MIX = { adoptHint: "写进去的先是待确认，可以撤销", se
 export const PUSH = {
   origin: "起点",
   originHint: "主角一开始面临的问题",
-  until: "推到哪",
-  untils: optionsOf({ end: "这张卡的终点", steps: "推几步就停" }),
+  until: "推演范围",
+  untils: optionsOf({ end: "整张卡", event: "一个阶段", steps: "指定步数" }),
+  stopAt: "阶段内容",
+  stopAtHint: "这个阶段发生哪些事，写到哪里为止。例：营地被攻破，他趁乱逃出去，路上靠打猎过活，遇到新的同伴之前为止",
   ending: "终点",
   endingHint: "写到什么，这张卡就讲完了",
   steps: "步数",
@@ -128,6 +130,7 @@ export const PUSH = {
   modes: optionsOf({ ask: "关键处停下来问我", auto: "完全不问" }),
   missing: (what) => `缺少「${what}」`,
   filling: "AI 正在想起点和终点",
+  byAi: (names) => `「${names.join("」「")}」是 AI 照卡纲填的，不合适直接改。终点说的是整张卡讲到哪算完`,
   submit: "开始推",
   busy: "正在开始…",
 };

@@ -20,8 +20,9 @@ export function newDraft(card) {
     reason: "",
     off: {}, // 批量卡里去掉勾的
     notes: {}, // 批量卡里对哪一样写了什么意见
+    byAi: {}, // 开推卡上 AI 替他填的几格
     value: card.input?.value || "",
-    push: card.push ? { origin: card.push.origin || "", ending: card.push.ending || "", until: "end", steps: card.push.steps || 5, pace: "", mode: card.push.mode || "ask" } : null,
+    push: card.push ? { origin: card.push.origin || "", ending: card.push.ending || "", until: card.push.stop_at ? "event" : card.push.steps ? "steps" : "end", steps: card.push.steps || 5, stop_at: card.push.stop_at || "", pace: "", mode: card.push.mode || "ask" } : null,
   };
 }
 
@@ -29,6 +30,7 @@ export function newDraft(card) {
 export function pushMissing(card, push) {
   if (!push.origin.trim()) return "origin";
   if (!push.ending.trim()) return "ending";
+  if (push.until === "event" && !push.stop_at.trim()) return "stopAt";
   if (push.until === "steps" && !(Number.isInteger(push.steps) && push.steps > 0)) return "steps";
   if (card.push.needs_pace && !push.pace) return "pace";
   return "";

@@ -197,6 +197,11 @@ class Material:
             needed = _needed(self.route, step["n"])
             needs = f"后面还要用到：{'、'.join(needed)}，别弄没了。" if needed else ""
             return f"要接上后面定好的这一步：{step['event'] or step['choice']}。它的前提都有了，就算到了。{needs}"
+        if self._stretch and self._stretch.until:
+            return (
+                f"作者说了这一段要推什么、停在哪：{self._stretch.until}\n"
+                "里面说的事照他的先后来，一步推一件，不漏也不提前；都推出来了、停在他说的地方，就算到了。再往后的先不推。"
+            )
         return f"要走到：{self.aims['endpoint']}"
 
 

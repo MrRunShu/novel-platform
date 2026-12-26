@@ -29,6 +29,8 @@ test("开推缺一样就说是哪一样", () => {
   assert.equal(pushMissing(c, { ...p, pace: "light", origin: " " }), "origin");
   assert.equal(pushMissing(c, { ...p, pace: "light", ending: "" }), "ending");
   for (const steps of ["", 0, 1.5]) assert.equal(pushMissing(c, { ...p, pace: "light", until: "steps", steps }), "steps");
+  assert.equal(pushMissing(c, { ...p, pace: "light", until: "event" }), "stopAt");
+  assert.equal(pushMissing(c, { ...p, pace: "light", until: "event", stop_at: "营地被灭" }), "");
   assert.equal(pushMissing({ push: {} }, p), ""); // 不是第一次推，不问节奏
 });
 

@@ -49,10 +49,11 @@ def start(
     *,
     mode: str,
     steps: int | None = None,
+    until: str = "",
     aims: dict | None = None,
     relay: str = "",
 ) -> dict:
-    """从现有的最后一步往终点推，返回这件活。steps 是推几步就停。aims 是作者在开推卡上定的 opening、endpoint、pace，给了哪样改哪样；
+    """从现有的最后一步往终点推，返回这件活。steps 是推几步就停，until 是推到哪件事就停。aims 是作者在开推卡上定的 opening、endpoint、pace，给了哪样改哪样；
     三样缺一样就不开始。relay 见 relay.py。"""
 
     def aim(s: Session) -> None:
@@ -69,7 +70,7 @@ def start(
         if last and any(_ended_at(run, last["id"], s) for run in _alive(s, card_id)):
             raise InvalidInput("已经推到终点了。想接着往后推，先改终点")
         half = bool(last) and last["done"] is None
-        stretch = repush.onward(s, card_id, steps, half=half)
+        stretch = repush.onward(s, card_id, steps, until=until, half=half)
         return Progress(
             stretch=stretch, step_id=last["id"] if half else "", fork=half and repush.waits_for_choice(last)
         )
@@ -82,7 +83,7 @@ def start(
     def again(d: Desk) -> None:  # 上一次没推完，就是接着那一次
         aim(d.s)
         if d.p.stretch and not d.p.stretch.rejoin_id and not d.p.stretch.fixing:
-            repush.reach(d.p.stretch, d.route, steps, half=bool(d.p.step_id))
+            repush.reach(d.p.stretch, d.route, steps, until=until, half=bool(d.p.step_id))
 
     return _carry_on(service, novel_id, card_id, run.id, mode, again, relay)
 

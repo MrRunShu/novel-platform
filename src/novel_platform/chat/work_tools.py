@@ -128,13 +128,15 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         ending: str = "",
         pace: Literal["", "轻松", "紧张"] = "",
         steps: int = 0,
+        stop_at: str = "",
         auto: bool = False,
     ):
         """开始推演一张故事卡的剧情，或接着没推完的往下推。要先定好 opening（开头主角的处境）、ending（推到哪算完）、pace（节奏）：
-        卡上已经有的不填，他要换掉才填，会先请他点头；缺的你先替他想好，合成一句话问他行不行。steps 推几步就停，0 是推到终点。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
-        reply = inbox.Reply(
-            "yes", opening=opening, endpoint=ending, pace=pace, steps=steps or None, mode="auto" if auto else "ask"
-        )
+        卡上已经有的不填，他要换掉才填，会先请他点头；缺的你先替他想好，合成一句话问他行不行。steps 推几步就停，0 是推到终点。
+        stop_at：他说了这一次推哪些事、推到哪件事为止，照抄他那段话；ending 是整张卡讲到哪算完，两样别混。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
+        far = {"steps": steps or None, "stop_at": stop_at}
+        mode = "auto" if auto else "ask"
+        reply = inbox.Reply("yes", opening=opening, endpoint=ending, pace=pace, mode=mode, **far)
         card_id = ctx.card(card)
         if shown := inbox.swap_card(service, novel_id, card_id, reply):
             return f"{shown['body']}。给他看了，等他点头，还没开始。", [event("confirm", card=shown)]

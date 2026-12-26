@@ -18,7 +18,7 @@ _BLANK = {
 }  # fmt: skip
 
 
-def onward(s: Session, card_id: str, steps: int | None = None, *, half: bool = False) -> Stretch:
+def onward(s: Session, card_id: str, steps: int | None = None, *, until: str = "", half: bool = False) -> Stretch:
     """接着最后一步往终点推。half 是最后一步还没有结果，从它接着。"""
     found = route.read(s, card_id)
     last = found.stages[-1] if found.stages else None
@@ -31,15 +31,16 @@ def onward(s: Session, card_id: str, steps: int | None = None, *, half: bool = F
     else:
         stage_id = last["id"]
     stretch = Stretch(stage_id=stage_id, room=0, guide=guide)
-    reach(stretch, found, steps, half=half)
+    reach(stretch, found, steps, until=until, half=half)
     return stretch
 
 
-def reach(stretch: Stretch, found: Route, steps: int | None, *, half: bool) -> None:
-    """定这一段推多远：steps 是推几步就停，不给就一直推到终点。"""
+def reach(stretch: Stretch, found: Route, steps: int | None, *, until: str = "", half: bool) -> None:
+    """定这一段推多远：steps 是推几步就停，until 是作者说的推到哪件事，都不给就一直推到终点。"""
     left = MAX_STEPS - len(found.steps) + half
     if left <= 0:
         raise InvalidInput(f"这张卡已经有 {len(found.steps)} 步了，不能再往后推")
+    stretch.until = until
     stretch.limited = steps is not None and steps <= left
     stretch.room = steps if stretch.limited else left
 

@@ -262,7 +262,7 @@ def test_push_card_says_what_is_missing(show):
     ending.fill("")
     assert area.locator(".ch-need").inner_text() == "缺少「终点」" and start.is_disabled()
     ending.fill("还清欠债")
-    area.get_by_text("推几步就停").click()
+    area.get_by_text("指定步数").click()
     area.get_by_label("步数").fill("3")
     area.get_by_text("完全不问").click()
     start.click()
@@ -279,6 +279,21 @@ def test_push_card_says_what_is_missing(show):
             "pace": "tense",
         }
     ]
+
+
+def test_push_card_can_stop_at_something_he_describes(show):
+    g, area = show("push")
+    area.get_by_text("紧张").click()
+    area.get_by_text("一个阶段", exact=True).click()
+    assert area.locator(".ch-need").inner_text() == "缺少「阶段内容」"
+    g.shot("开推_一个阶段_空着", area)
+    area.get_by_label("阶段内容").fill("营地被灭，他逃出去")
+    g.shot("开推_一个阶段", area)
+    assert area.locator(".ch-leaf").evaluate("(e) => e.scrollWidth <= e.clientWidth")  # 三个选项放得下，不把卡挤歪
+    area.get_by_role("button", name="开始推").click()
+    area.locator(".ch-leaf").wait_for(state="detached")
+    sent = calls(g, "card")[-1]
+    assert (sent["until"], sent["stop_at"]) == ("event", "营地被灭，他逃出去") and "steps" not in sent
 
 
 def test_batch_takes_everything_in_one_click_or_only_the_ticked(show):

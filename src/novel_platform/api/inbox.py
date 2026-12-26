@@ -29,7 +29,8 @@ class ActIn(Body):
     held: list[str] = []  # 批量里写了意见、让 AI 去改的：这一次不定
     origin: str = Field("", max_length=TEXT_MAX)
     ending: str = Field("", max_length=TEXT_MAX)
-    until: Literal["end", "steps"] = "end"
+    until: Literal["end", "steps", "event"] = "end"
+    stop_at: str = Field("", max_length=TEXT_MAX)  # until 是 event 时：这一段推哪些事、停在哪
     steps: int | None = Field(None, ge=1)
     pace: Literal[("", *_PACES, *_PACES.values())] = ""
     mode: Mode = "ask"
@@ -59,6 +60,7 @@ def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
         endpoint=body.ending,
         pace=_PACES.get(body.pace, body.pace),
         steps=body.steps if body.until == "steps" else None,
+        stop_at=body.stop_at if body.until == "event" else "",
     )
     return inbox.act(svc, novel_id, item_id, reply)
 

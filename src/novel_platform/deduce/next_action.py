@@ -18,7 +18,8 @@ class Stretch(BaseModel):
     rejoin_id: str = ""  # 推完要接上哪一步；空＝往这张卡的终点推
     room: int  # 最多还能推几步
     limited: bool = False  # 作者说推这么几步就停，没到终点也算推完
-    arrived: bool = False  # 接上了，或到终点了
+    until: str = ""  # 作者说的：这一次推哪些事、停在哪；空＝往这张卡的终点推
+    arrived: bool = False  # 接上了、到终点了，或到了 until 说的地方
     guide: str = ""  # 推这一段时要照着的：作者的话，或要解决的问题
     old: list[str] = []  # 原来的几步，给模型沿用叫法
     dropped: list[dict] = []  # 原来的几步走过的选择，新的步按先后各顶替一步
