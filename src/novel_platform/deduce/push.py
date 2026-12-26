@@ -27,12 +27,15 @@ from novel_platform.planning import volume_plan
 from novel_platform.planning.world_text import tips
 from novel_platform.storage import (
     cardstore,
+    changelog,
+    changes,
     characters,
     deduction,
     entries,
     ids,
     issues,
     lines,
+    mdsections,
     novels,
     route,
     seeds,
@@ -46,6 +49,7 @@ if TYPE_CHECKING:
     from novel_platform.service import Service
 
 _BLOCK = "推演"
+_NAME_IT = "这张故事卡还没有名字。JSON 里多写一格「卡名」：四到八个字，一看就知道是哪段故事。"
 _THIS_LINE = "这条线"  # 「收了」里写它：这一步归的那条线到这里完了
 _RETRIES = 2  # 回复不合格最多重问几次
 _LOOKS = 2  # 想一步时，最多先看几回设定、要一回意外
@@ -404,7 +408,8 @@ class Push:
             holes, better = review.whole(self._reviewer, now.material, found)
         with self._saving() as d:
             for x in reminders:
-                _found(d, issues.add(d.s, x.rule, x.text, step_id=x.step_id, about=x.about, weak=True))
+                where = {"step_id": x.step_id, "about": x.about, "suggestion": x.fix}
+                _found(d, issues.add(d.s, x.rule, x.text, weak=True, **where))
             if reviewed:
                 d.p.fixed = [x | {"checked": True} for x in d.p.fixed]
             for step_id, fault in better:
@@ -443,13 +448,27 @@ class Push:
             d.p.fresh = []
 
     def _recap(self, now: _Now) -> None:
+        unnamed = not now.material.aims["name"]
+
         def take(reply: str) -> None:
             told = replies.parse(replies.Recap, reply)
             with self._saving() as d:
                 deduction.set_recap(d.s, self.card_id, f"{told.short}\n\n{told.whole}")
                 d.p.told = True
+                if unnamed and told.name:
+                    self._name_card(told.name)
 
-        self._ask("deduce_recap", "writing", now, now.material.whole(), take)
+        also = section("还要起个名", _NAME_IT) if unnamed else ""
+        self._ask("deduce_recap", "writing", now, joined(now.material.whole(), also), take)
+
+    def _name_card(self, name: str) -> None:
+        """作者没起过名才写。单独算一次改动：撤掉推演，名字还在，他后来改的卡纲也不会跟着退。"""
+        body = cardstore.read_card(self.root, self.novel_id, self.card_id)["body"]
+        if mdsections.card_title(body):
+            return
+        with changelog.scope(None):
+            named, ref = mdsections.with_title(body, name), ids.make_ref("card", self.card_id)
+            changes.apply_write(self.root, self.novel_id, ref, named, "ai", summary="给故事卡起了名字")
 
     def _volume_step(self, now: _Now) -> None:
         """在卷里的，记下它让这一卷往前走了哪一步。"""
@@ -466,6 +485,7 @@ class Push:
 
     def _done(self, now: _Now) -> None:
         with self._saving() as d:
+            lines.use_on_steps(d.s, self.card_id)
             deduction.row(d.s, self.run_id).account = account(d)
 
 

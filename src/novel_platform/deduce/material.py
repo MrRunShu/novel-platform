@@ -15,7 +15,6 @@ from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, open_lin
 from novel_platform.storage import (
     cardstore,
     deduction,
-    lines,
     route,
     seeds,
     setting_edit,
@@ -62,12 +61,12 @@ class Material:
         self.aims = deduction.aims(s, card_id)
         volume = volume_text.for_cards(s, cardstore.card_row(s, card_id).volume_id)
         self.fixed = joined(self._world.text, section("这一卷", volume), section("这张故事卡", self._card()))
-        self.lines = {x["name"]: x["id"] for x in listed if x["state"] in ("", lines.PENDING)}
+        self.lines = {x["name"]: x["id"] for x in listed}
         self.names = self._name_things()
         self._born, self._said, self._stretch = born, said, p.stretch
         self.told = len(said)  # 作者中途的话，这份材料里有几句
         self.refused = list(dict.fromkeys([*(x["name"] for x in setting_edit.rejected(s)), *p.refused]))
-        self._open_lines = open_lines(listed, p.lines)
+        self._open_lines = open_lines(listed, p.lines, candidates=True)
         self.n = self._at(p)  # 正在推第几步
         so_far = [x["id"] for x in found.steps[: self.n - 1]]
         self.seeds = {f"F{n}": x for n, x in enumerate(seeds.open_for(s, card_id, so_far), 1)}
@@ -184,7 +183,7 @@ class Material:
         return joined(
             section("还没收的伏笔", "\n".join(f"- {code} {x['what']}" for code, x in self.seeds.items())),
             section("作者不要的东西，别再提", "、".join(self.refused)),
-            section("作者中途说的话，照着做", "\n".join(f"- 推到第 {x['n']} 步时说：{x['text']}" for x in self._said)),
+            section("作者中途说的话，照着做", "\n".join(map(_told, self._said))),
             section("推这一段时要照着的", s.guide),
             section(
                 "这一段原来是这样，已经不要了；还是同一个人、同一样东西、同一件事的，沿用原来的叫法", "\n".join(s.old)
@@ -205,6 +204,10 @@ def mentioned(step: dict, names: dict[str, str]) -> list[str]:
     """这一步的文字里提到的人和设定：模型不用另外报，漏不掉。一个字的名字太容易误中，不认。"""
     text = "".join(step[k] for k in ("event", "choice", "result", "situation"))
     return [ref for name, ref in names.items() if len(name) > 1 and name in text]
+
+
+def _told(x: dict) -> str:
+    return f"- 推到第 {x['n']} 步时说：{x['text']}" if x["n"] else f"- 以前说：{x['text']}"
 
 
 def _whose(held: dict) -> str:

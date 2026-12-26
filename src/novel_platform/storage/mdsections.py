@@ -22,6 +22,16 @@ def card_title(body: str) -> str:
     return ""
 
 
+def with_title(body: str, title: str) -> str:
+    """换上标题；原来没有标题行就加在最前面。"""
+    return f"# {one_line(title)}\n\n{_without_title(body)}"
+
+
+def count_chars(text: str) -> int:
+    """给作者看的字数：标点算，空格和换行不算。页面上数正文也是这样数。"""
+    return len("".join(text.split()))
+
+
 def volume_label(name: str) -> str:
     """要单独称呼一卷时怎么叫：只用名字，不写"第几卷"；没起名的叫"未命名的卷"。"""
     return name or UNNAMED_VOLUME

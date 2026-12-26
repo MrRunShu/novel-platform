@@ -8,8 +8,9 @@ import uuid
 from pathlib import Path
 
 from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
 
-from novel_platform.storage import novels
+from novel_platform.storage import card_names, novels
 from novel_platform.storage.files import now
 from novel_platform.storage.models import Job
 
@@ -19,8 +20,9 @@ _OCCUPYING = (RUNNING, WAITING)
 _COLUMNS = ("id", "owner_id", "kind", "label", "can_stop", "state", "step", "detail", "error", "rev")
 
 
-def _as_dict(row: Job) -> dict:
-    return {column: getattr(row, column) for column in _COLUMNS}
+def _as_dict(s: Session, row: Job) -> dict:
+    told = {column: getattr(row, column) for column in _COLUMNS}
+    return told | {"label": card_names.shown(s, row.label)}
 
 
 def claim(root: Path, novel_id: str, owner_id: str, kind: str, label: str, can_stop: bool, detail: dict) -> dict:
@@ -41,7 +43,7 @@ def claim(root: Path, novel_id: str, owner_id: str, kind: str, label: str, can_s
             created=now(),
         )
         s.add(row)
-        return _as_dict(row)
+        return _as_dict(s, row)
 
 
 def change(root: Path, novel_id: str, job_id: str, was: str, *, detail: dict | None = None, **fields) -> dict | None:
@@ -56,7 +58,7 @@ def change(root: Path, novel_id: str, job_id: str, was: str, *, detail: dict | N
         if detail:
             row.detail = {**row.detail, **detail}
         row.rev += 1
-        return _as_dict(row)
+        return _as_dict(s, row)
 
 
 def remove(root: Path, novel_id: str, job_id: str, *, finished_only: bool = False) -> dict | None:
@@ -65,8 +67,9 @@ def remove(root: Path, novel_id: str, job_id: str, *, finished_only: bool = Fals
         row = s.get(Job, job_id)
         if row is None or (finished_only and row.state in _OCCUPYING):
             return None
+        told = _as_dict(s, row)
         s.delete(row)
-        return _as_dict(row)
+        return told
 
 
 def forget(root: Path, novel_id: str, owner_id: str) -> None:
@@ -78,19 +81,19 @@ def forget(root: Path, novel_id: str, owner_id: str) -> None:
 def read(root: Path, novel_id: str, job_id: str) -> dict | None:
     with novels.session(root, novel_id) as s:
         row = s.get(Job, job_id)
-        return None if row is None else _as_dict(row)
+        return None if row is None else _as_dict(s, row)
 
 
 def holder(root: Path, novel_id: str, owner_id: str) -> dict | None:
     """现在占着 owner_id 的活；没有是 None。"""
     with novels.session(root, novel_id) as s:
         row = s.scalar(select(Job).where(Job.owner_id == owner_id, Job.state.in_(_OCCUPYING)))
-        return None if row is None else _as_dict(row)
+        return None if row is None else _as_dict(s, row)
 
 
 def list_jobs(root: Path, novel_id: str) -> list[dict]:
     with novels.session(root, novel_id) as s:
-        return [_as_dict(row) for row in s.scalars(select(Job).order_by(Job.created, Job.id))]
+        return [_as_dict(s, row) for row in s.scalars(select(Job).order_by(Job.created, Job.id)).all()]
 
 
 def interrupt_orphans(root: Path, novel_id: str) -> None:

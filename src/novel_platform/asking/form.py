@@ -110,10 +110,27 @@ def said(
         moved_on = _ask_id(form) != ask_id
         stay = "wait" if parts is None or moved_on else ledger.instead_of_asking(form, heard)
         turn = _advance(s, form, heard, stay)
-        titles = {x.key: x.title for x in before}
-        shown = {"kind", "slot", "value", "words", "choice"}
-        turn["heard"]["revised"] = [{**p.model_dump(include=shown), "title": titles[p.slot]} for p in revised]
+        turn["heard"]["revised"] = _revised(revised, before)
         return turn
+
+
+def _revised(parts: list[Part], slots: list[FormSlot]) -> list[dict]:
+    titles, shown = {x.key: x.title for x in slots}, {"kind", "slot", "value", "words", "choice"}
+    return [{**p.model_dump(include=shown), "title": titles[p.slot]} for p in parts]
+
+
+def changed_mind(
+    root: Path, novel_id: str, form_ids: list[str], text: str, model: BaseChatModel, *, last_reply: str = ""
+) -> list[dict]:
+    """没有问题在等他时他说了一句：听出他要改以前答过的哪几格，形状同 said 的 heard.revised；没有就是空的。只听，什么都不记。"""
+    with novels.session(root, novel_id) as s:
+        forms = [_get(s, i) for i in form_ids]
+        slots = [slot for form in forms for slot in form.slots]
+    if not forms:
+        return []
+    *_, latest = forms
+    parts = read(latest, text, model, last_reply, [x for x in slots if x not in latest.slots]) or []
+    return _revised([p for p in parts if p.sure and p.kind in ("change", "reject", "his")], slots)
 
 
 def recall(root: Path, novel_id: str, form_id: str, words: str, model: BaseChatModel) -> dict:

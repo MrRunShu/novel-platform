@@ -28,14 +28,8 @@ def _catch(slots: dict, heard: dict, confirmed: bool) -> list[str]:
     answers = [slots[k] for k in heard["filled"] if not confirmed]
     caught = [x["words"] or x["value"] for x in answers] + heard["halves"]
     caught += [n["words"] for n in said if n["kind"] != "no" and n["words"] not in caught]
-    changed = [x for x in heard["revised"] if x["kind"] == "change"]
-    undone = heard["returned"] + [x["title"] for x in heard["revised"] if x["kind"] != "change"]
     lines = ["他点头了，就按现在这样定。"] if confirmed else []
-    lines += [
-        f"他改了主意：「{x['title']}」换成「{x['value'] or x['words']}」。程序已经在照新的改，不用你动手。"
-        for x in changed
-    ]
-    lines += [f"「{title}」他不要这么定，已经清空，等他自己说。认下来，不催他。" for title in undone]
+    lines += [_cleared(title) for title in heard["returned"]] + changed(heard["revised"])
     if refused:
         lines.append(f"他不满意、不想要的：{_quoted(refused)}。用一句话认下，不辩解，也不要把他的话再说一遍。")
     if caught:
@@ -43,6 +37,20 @@ def _catch(slots: dict, heard: dict, confirmed: bool) -> list[str]:
     if refused or caught:
         lines.append("这些已经记下了，不用再存，也不用报给他听。")
     return lines or ["先接他刚说的话。"]
+
+
+def changed(revised: list[dict]) -> list[str]:
+    """他改了以前答过的哪几格。"""
+    return [
+        f"他改了主意：「{x['title']}」换成「{x['value'] or x['words']}」。程序已经在照新的改，不用你动手。"
+        if x["kind"] == "change"
+        else _cleared(x["title"])
+        for x in revised
+    ]
+
+
+def _cleared(title: str) -> str:
+    return f"「{title}」他不要这么定，已经清空，等他自己说。认下来，不催他。"
 
 
 def _quoted(words: list[str]) -> str:

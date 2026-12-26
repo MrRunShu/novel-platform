@@ -52,7 +52,7 @@ from novel_platform.llm.models import Task
 from novel_platform.llm.parsing import parse_title
 from novel_platform.llm.usage import block_tag, estimate_tokens
 from novel_platform.stopping import Stopped, stop_on
-from novel_platform.storage import activity, changes, chat_sessions, refs, transcript, turns
+from novel_platform.storage import activity, card_names, changes, chat_sessions, novels, refs, transcript, turns
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -259,7 +259,7 @@ class ChatManager:
             picked=said.picked,
             quote=said.quote,
             notes=said.notes,
-            since=list(filter(None, map(_happened, since))),
+            since=list(filter(None, map(_happened, self._named(novel_id, since)))),
             text=said.text,
             todo=to_do,
         )
@@ -536,7 +536,7 @@ class ChatManager:
             f"作者的回答：{words}" if words else "作者没有选，让你定。",
             tool_call_id=call_id,
             name=memory.ASK_TOOL,
-            artifact=[_event("asked", title=card["title"], answer=words or "你来定")],
+            artifact=[_event("asked", title=card["title"], answer=words or inbox.SKIPPED)],
             id=str(uuid.uuid4()),
         )
         return self._start(novel_id, page, session, _Answer(note), answered=(card_id, note))
@@ -588,7 +588,7 @@ class ChatManager:
         root = self._service.root
         recorded = transcript.branch(root, novel_id, session_id)
         messages = memory.messages_of(recorded.messages)
-        items = list(memory.history_items(messages, recorded.records, _HISTORY_EVENTS))
+        items = self._named(novel_id, list(memory.history_items(messages, recorded.records, _HISTORY_EVENTS)))
         undone = changes.undone_among(root, novel_id, set(_change_ids(items)))
         waiting = self._waiting_card(recorded.messages)
         found = {
@@ -599,6 +599,16 @@ class ChatManager:
             "used_tokens": self._used(messages, recorded.compaction),
         }
         return {**found, "unreadable_lines": recorded.unreadable} if recorded.unreadable else found
+
+    def _named(self, novel_id: str, rows: list[dict]) -> list[dict]:
+        """程序放进对话的几行，标题里的故事卡写成现在的名字。"""
+        with novels.session(self._service.root, novel_id) as s:
+            return [
+                {**x, "data": {**x["data"], "title": card_names.shown(s, x["data"]["title"])}}
+                if x.get("event") in ("report", "done")
+                else x
+                for x in rows
+            ]
 
     def _used(self, messages: list, cache: Optional[dict]) -> int:
         """这个对话占着多少上下文；还没说过话是 0。"""

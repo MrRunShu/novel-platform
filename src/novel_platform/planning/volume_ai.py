@@ -13,12 +13,13 @@ from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.planning import volume_text
 from novel_platform.planning.step_text import step_text
 from novel_platform.planning.world_text import world
-from novel_platform.storage import author_notes, deduction, route, timeline, volumes
+from novel_platform.storage import author_notes, deduction, route, timeline, volumes, volumestore
 from novel_platform.storage.mdsections import bare
 
 _BLOCK = "卷纲"
 _RETRIES = 2
 _CHOICES = 3
+_NAME_IT = "这一卷还没有名字。JSON 里多写一格「卷名」：四到八个字，一看就知道是哪件大事。"
 # 每一格写什么；作者不会看到这些话
 ASKED = {
     "premise": "这一卷开头出了什么事，主角为什么非管不可",
@@ -75,12 +76,16 @@ class _Filled(BaseModel):
     shape: str = Field("", alias="走势是哪一种")
     debts: list[_Debt] = Field(alias="读者盼着的事")
     told: NonEmptyStr = Field(alias="讲给作者")
+    name: str = Field("", alias="卷名", max_length=volumestore.NAME_MAX, pattern=r"^[^\r\n]*$")
 
 
-def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = "") -> dict:
-    """补上 keys 这几格：{cells, shape, debts [{text, plan}], told 讲给作者听的几句}。not_this 是完结条件不能照抄的那句话。"""
+def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = "", unnamed: bool = False) -> dict:
+    """补上 keys 这几格：{cells, shape, debts [{text, plan}], told 讲给作者听的几句, name}。not_this 是完结条件不能照抄的那句话；
+    unnamed 是这一卷还没有名字，顺带起一个，写在 name 里。"""
     titles = {volumes.CELLS[k].title: k for k in keys}
     user = joined(text, section("要写的几格", "\n".join(f"- {title}：{ASKED[k]}" for title, k in titles.items())))
+    if unnamed:
+        user = joined(user, section("还要起个名", _NAME_IT))
 
     def read(reply: str) -> dict:
         x = read_reply(_Filled, reply, "卷纲")
@@ -97,7 +102,13 @@ def fill(model: BaseChatModel, text: str, keys: list[str], *, not_this: str = ""
         if wrong:
             raise AgentOutputError("；".join(wrong))
         debts = [{"text": d.text, "plan": volumes.PAY if d.here else volumes.KEEP} for d in x.debts]
-        return {"cells": cells, "shape": x.shape if "shape" in keys else "", "debts": debts, "told": x.told}
+        return {
+            "cells": cells,
+            "shape": x.shape if "shape" in keys else "",
+            "debts": debts,
+            "told": x.told,
+            "name": x.name if unnamed else "",
+        }
 
     return ask(model, "volume_fill", user, read, _RETRIES, block=_BLOCK)
 

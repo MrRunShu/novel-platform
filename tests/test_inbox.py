@@ -12,7 +12,9 @@ from tale import AIMS, Tale
 
 from novel_platform import deduce, inbox
 from novel_platform.app import create_app
+from novel_platform.chat import page
 from novel_platform.errors import Conflict, InvalidInput
+from novel_platform.llm.client import load_prompt
 from novel_platform.planning import promote, stages, volume_plan
 from novel_platform.storage import (
     abilities,
@@ -673,3 +675,48 @@ def test_only_a_few_steps_cannot_be_handed_over(book):
     card = book.card()
     body = {**OPENED, "until": "steps", "steps": 2}
     assert book.client.post(f"{book.url}/inbox/relay:{card}/act", json=body).status_code == 400
+
+
+# ---- 第一次用的作者撞上的 ----
+
+
+def test_everything_new_in_one_chapter_is_asked_in_one_card(book):
+    card = book.card()
+    chapter = builders.chapter(book.root, book.nid, card, "正文。")
+    with book.session() as s:
+        hero = characters.create(s, "岑野", tier="主角")
+        characters.record(s, hero, "状态", "左臂断了", chapter, value="断了", pending=True)
+        characters.create(s, "守夜的老周", born=chapter, pending=True, source="ai")
+        entries.create(s, kinds.PLACE, "渡口", born=chapter, pending=True, source="ai")
+    item = book.only("pending")
+    assert item["title"] == "3 样新内容，收下吗？" and item["card_id"] == card
+    book.act(item, "yes")
+
+
+def test_a_question_is_remembered_with_its_card_and_step(tmp_path):
+    odd = {("deduce_think", 1): thought("桥断了", 走向不同=True)}
+    t = Tale(tmp_path, Teller(odd, ends_at=2))
+    sid = chat_session(t.svc, t.nid, "world")
+    job = t.push("ask")
+    question = f"ask:{job['detail']['question']['id']}"
+    done = inbox.act(t.svc, t.nid, question, inbox.Reply("skip"))
+    t.wait(done["job"])
+    cardstore.write_card(t.root, t.nid, t.card, "# 夜渡\n他要过江")
+    [row] = [x["data"] for x in t.svc.chat.history(t.nid, sid)["messages"] if x.get("event") == "done"]
+    assert (row["title"], row["answer"]) == ("「夜渡」第 1 步：他怎么办？", "跳过，由 AI 来定")
+
+
+def test_a_failure_says_so_once(tmp_path):
+    t = Tale(tmp_path, Teller({("deduce_think", 1): ["不是 JSON"] * 3}))
+    assert t.push()["state"] == "failed"
+    [item] = [x for x in inbox.listing(t.svc, t.nid) if x["type"] == "error"]
+    assert (item["label"], item["title"]) == ("没做完", "推演「过江」") and item["body"]
+    assert "出错" not in item["label"] + item["title"]
+
+
+def test_the_ai_is_told_the_name_of_the_button_on_the_card(tmp_path):
+    t = Tale(tmp_path, Teller({("deduce_think", 1): thought("桥断了", 走向不同=True)}))
+    t.push("ask")
+    told = page.material(t.svc, t.nid, page.parse(f"card:{t.card}"), inbox.listing(t.svc, t.nid))["facing"]
+    assert "跳过" in told
+    assert "你来定”" not in load_prompt("chat_system")

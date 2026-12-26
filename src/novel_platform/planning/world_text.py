@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
-from novel_platform.storage import author_notes, deduction, kinds, novels, setting_view
+from novel_platform.storage import author_notes, deduction, kinds, lines, novels, setting_view
 from novel_platform.storage.setting_view import Settings
 from novel_platform.storage.timeline import Moment
 
@@ -25,10 +25,13 @@ class World:
     text: str
 
 
-def open_lines(listed: list[dict], proposed: list[str] = ()) -> str:
-    """还没完的故事线。listed 是 lines.list_lines 的结果，proposed 是这次提出来、还没点头的。"""
+def open_lines(listed: list[dict], proposed: list[str] = (), *, candidates: bool = False) -> str:
+    """还没完的故事线。listed 是 lines.list_lines 的结果，proposed 是这次提出来、还没点头的。candidates：留着以后用的候选也列上。"""
     found = [x for x in listed if (x["state"] == "" and x["open"]) or x["id"] in proposed]
-    return section("还没完的故事线", "\n".join(f"- {x['name']}：{x['role']}" for x in found))
+    waiting = [x for x in listed if x["state"] == lines.CANDIDATE] if candidates else []
+    told = [f"- {x['name']}：{x['role']}" for x in found]
+    told += [f"- {x['name']}（候选，还没开始写，合适就用上，名字照抄）：{x['role']}" for x in waiting]
+    return section("还没完的故事线", "\n".join(told))
 
 
 def world(s: Session, moment: Moment, *, before: list[str], born: set[str] = frozenset()) -> World:

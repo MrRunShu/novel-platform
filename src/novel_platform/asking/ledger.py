@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from itertools import takewhile
 from typing import Literal
 
-from novel_platform.asking.quote import left_out
+from novel_platform.asking.quote import left_out, says_nothing
 from novel_platform.llm.parsing import Reply
 from novel_platform.storage import author_notes
 from novel_platform.storage.models import Form, FormSlot
@@ -45,7 +45,8 @@ class Heard:
     answered: bool = False  # 回应了正在问的那一格
 
     def keep(self, words: str, origin: str = "said") -> None:
-        self.notes.append({"kind": author_notes.KEEP, "words": words, "origin": origin})
+        if not says_nothing(words):
+            self.notes.append({"kind": author_notes.KEEP, "words": words, "origin": origin})
 
     def idea(self, words: str) -> None:
         self.keep(words)

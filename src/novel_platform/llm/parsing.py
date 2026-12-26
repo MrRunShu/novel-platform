@@ -185,6 +185,7 @@ class ChapterUpdate(BaseModel):
         for x in self.planned:
             if x.written and (not x.text or x.text not in body):
                 problems.append(f"打算第 {x.number} 条的原文必须是正文里的原句，正文里找不到：「{x.text[:30]}」")
+        self.new_lines = [x for x in self.new_lines if x.name not in names["线"]]  # 说的就是那一条，当成接着写它
         new = {x.name for x in self.new_lines}
         problems += [f"「{x}」已经在故事线里了，不是新开的" for x in new & names["旧线"]]
         problems += [f"新开的线「{x}」要写明这一章哪一步是它的" for x in new - {x.line for x in self.on_lines}]

@@ -169,7 +169,7 @@ def _another(desk: Desk, refs: list[str], wish: str) -> None:
     note = f"作者不要{names or '这件事'}，换一件事。{wish}"
     for ref in refs:
         brought.refuse(desk, ref)
-    desk.said(note)
+    desk.said(note, once=True)
     repush.rethink(desk.s, desk.p, desk.p.step_id, note)
 
 

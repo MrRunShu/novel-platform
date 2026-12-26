@@ -74,7 +74,7 @@ class Route:
     # 算东西用的，页面不要
     # 这张卡开头以前的变化 {hold 引用: [按先后的几次]}：各人手里的，和谁知道什么。只有 read 算它
     start: dict[str, list[dict]] | None
-    settings: dict[str, dict]  # {引用: {name, state, hinders, from_step, elsewhere}}
+    settings: dict[str, dict]  # {引用: {name, state, hinders, from_step, elsewhere, kind_id 设定才有}}
     later: frozenset[str] = frozenset()  # 排在这张卡后面的卡的步带出来的设定（引用）
     added: tuple[str, ...] = ()  # 作者手加的相关设定（引用）
 
@@ -426,13 +426,15 @@ def _settings(s: Session, own_steps: set[str]) -> dict[str, dict]:
     out = {}
     for kind, model in ((fields.ENTRY, Entry), (fields.PERSON, Character)):
         in_the_way = Entry.hinders if model is Entry else literal(False)
-        rows = select(model.id, model.name, model.state, model.from_step, in_the_way, Step.id)
+        kind_id = Entry.kind_id if model is Entry else literal("")
+        rows = select(model.id, model.name, model.state, model.from_step, in_the_way, kind_id, Step.id)
         rows = rows.outerjoin(Step, Step.id == model.from_step).order_by(model.created)
-        for obj_id, name, state, origin, hinders, alive in s.execute(rows):
+        for obj_id, name, state, origin, hinders, entry_kind, alive in s.execute(rows):
             out[ids.make_ref(kind, obj_id)] = {
                 "name": name,
                 "state": state,
                 "hinders": bool(hinders),
+                "kind_id": entry_kind,
                 "from_step": origin,
                 "elsewhere": alive is not None and alive not in own_steps,  # 别的卡的步带出来的
             }

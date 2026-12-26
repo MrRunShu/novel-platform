@@ -50,7 +50,7 @@ def update_chapter(desk: Desk, chapter_id: str) -> dict:
     body = chapterstore.read_card_chapter(*desk.at, chapter_id)["body"]
     facts = Facts(*desk.at, chapter_id, body)
     listed = lines.list_lines(desk.root, desk.novel_id)
-    open_lines = [x for x in listed if x["open"] or x["state"] == lines.PENDING]
+    open_lines = [x for x in listed if x["open"] or x["state"] in (lines.PENDING, lines.CANDIDATE)]
     line_ids, line_names = {x["name"]: x["id"] for x in open_lines}, {x["id"]: x["name"] for x in open_lines}
     with novels.session(desk.root, desk.novel_id) as s:
         planned = _planned(s, facts)
@@ -173,6 +173,7 @@ def _store(
                 issues.add(s, mismatch.OTHERWISE, text, quote=x["quote"], **where)
         settings += sum(_arrive(s, chapter_id, x) for x in result["arrived"])
         _put_on_lines(s, desk.novel_id, result, names["线"], {x["n"]: x["id"] for x in facts.steps})
+        lines.use_on_steps(s, desk.card_id)
     if desk.auto:
         _accept_all(desk, chapter_id)
     return {"settings": settings, "lines": len(result["new_lines"])}

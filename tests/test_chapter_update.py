@@ -467,7 +467,9 @@ def test_steps_go_on_their_lines_and_a_line_ends_where_the_text_ends_it(svc, nid
     counts, model = _propose(svc, nid, chapter, _reply(线=told))
     asked = model.calls[0][1]
     assert "第 1 步（归「盗笔记」）" in asked and "- 红祭司：查清仪式" in asked
-    assert "第 3 步" not in asked and "收了的线" not in asked and "以后再说" not in asked  # 完结了的、候选不用看
+    assert (
+        "第 3 步" not in asked and "收了的线" not in asked and "- 以后再说（候选，还没开始写）：x" in asked
+    )  # 完结了的不用看
     assert counts == {"settings": 0, "lines": 0}
     assert [_line_of(svc, nid, x) for x in (a, b, c, d)] == [old, waiting, done, None]
     assert _line(svc, nid, "盗笔记")["end_step_id"] == a
@@ -1059,3 +1061,16 @@ def test_without_asking_everything_goes_straight_in(svc, nid, world):
     assert "阿蛮" in _material(svc, nid, following).text("roster")
     with novels.session(svc.root, nid) as s:  # AI 自己收下的，不能算作者动过
         assert [x.mine for x in s.scalars(select(Character).where(Character.name == "阿蛮"))] == [""]
+
+
+def test_opening_a_line_that_is_already_a_candidate_just_uses_it(svc, nid, world):
+    """开书时放下的候选，写章时 AI 又想开同名的：就是那一条，不打回，也不多出一条。"""
+    kept = builders.create_line(svc.root, nid, "爹去哪了", "找到爹", state=lines.CANDIDATE)["id"]
+    chapter = _chapter(svc, nid)
+    [step] = _steps_in(svc, nid, chapter, "收到一封信")
+    reply = _reply(线=[{"第几步": 1, "线": "爹去哪了"}], 新开的线=[{"名称": "爹去哪了", "作用": "找到爹"}])
+    _, model = _propose(svc, nid, chapter, reply)
+    assert len(model.calls) == 1
+    [line] = lines.list_lines(svc.root, nid)
+    assert (line["id"], line["state"], line["used_in"]) == (kept, "", f"card:{CA}")
+    assert builders.do(svc.root, nid, route.read, CA).step(step)["line_id"] == kept

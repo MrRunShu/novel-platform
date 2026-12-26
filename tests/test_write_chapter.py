@@ -185,7 +185,7 @@ def test_new_chapter_events_file_changes_next_and_usage(tmp_path):
         _cid(svc, nid),
         1,
         "入席",
-        len("第一段正文。\n\n第二段正文。"),
+        len("第一段正文。第二段正文。"),  # 和页面上一样，空行不算
     )
     assert (done["error"], done["proposed"]) == ("", {"settings": 0, "lines": 0})
     written = _chapters(svc, nid)[0]

@@ -65,7 +65,7 @@ class Opening:
 
     def start(self, novel_id: str, words: str = "", *, mode: str = "ask") -> dict:
         """开始。words 是作者的第一句话，说了流派就不再问；mode 同 asking：ask 照常问、key 只问关键处、auto 完全不问。"""
-        words = flat(words)
+        words = "" if asking.says_nothing(words) else flat(words)
         with novels.session(self.root, novel_id) as s:
             if opening_steps.read(s):
                 raise InvalidInput("这本书已经开始了")
@@ -85,10 +85,9 @@ class Opening:
             return self.resume(novel_id)
         text, key = flat(text), self._waiting(novel_id)["key"]
         heard = self._hear(novel_id, text, last_reply)
+        if heard["heard"]["revised"]:
+            self._revise_all(novel_id, heard["heard"]["revised"])
         with novels.session(self.root, novel_id) as s:
-            for part in heard["heard"]["revised"]:
-                again = "" if part["kind"] == "change" else part["kind"]
-                self._revise(s, novel_id, part["slot"], part["value"], part["words"], part["choice"], again)
             told = any(heard["heard"][x] for x in ("works", "notes", "halves"))
             if key in CONFIRMS and heard["move"] != "done" and told and not heard["heard"]["revised"]:
                 form = asking.offer(s, heard["form_id"], {})  # 只说了半句的，把卡重新摆好才能替他答上
@@ -99,6 +98,21 @@ class Opening:
         hand_over = self._count_left(novel_id, key, heard)
         self._go(novel_id)
         return {**self.look(novel_id), "question": {**heard, "confirmed": confirmed}, "hand_over": hand_over}
+
+    def changed_mind(self, novel_id: str, text: str, *, last_reply: str = "") -> list[dict]:
+        """没有问题在等他的时候（活正在干、停着、出错了）他说了一句。听出他要改以前答过的，就停下手里那件、照新的重做；
+        返回改了哪几格，形状同 said 的 heard.revised。没听出来是空的，什么都不动。"""
+        done, waiting = self._read(novel_id)
+        if not steps.next_step(done):
+            return []
+        with novels.session(self.root, novel_id) as s:
+            answered = _answered(s, but=waiting["key"] if waiting else "")
+        model = self.model_for(novel_id, Task.CHAT)
+        revised = asking.changed_mind(self.root, novel_id, answered, flat(text), model, last_reply=last_reply)
+        if revised:
+            self._revise_all(novel_id, revised)
+            self.resume(novel_id)
+        return revised
 
     def answer(self, novel_id: str, ask_id: str, **reply) -> dict:
         """作者在问题卡上答。reply 是 option、text、leave 里的一样，见 asking.answer。"""
@@ -114,9 +128,8 @@ class Opening:
 
     def revise(self, novel_id: str, slot: str, *, option: str = "", text: str = "") -> dict:
         """作者回头改以前答过的一格（slot 是那一格的 key），写正文以前都行；后面跟着它的都重做，别的答案不重问。"""
-        self.jobs.ensure_free(novel_id, novel_id)
-        with novels.session(self.root, novel_id) as s:
-            self._revise(s, novel_id, slot, flat(text), flat(text), option)
+        text = flat(text)
+        self._revise_all(novel_id, [{"kind": "change", "slot": slot, "value": text, "words": text, "choice": option}])
         return self.resume(novel_id)
 
     def use(self, novel_id: str, template_id: str) -> dict:
@@ -304,8 +317,10 @@ class Opening:
         job.progress(work.label)
         save = readable(work.label, lambda: work.run(book))
         with job.saving():
-            with changes.recording(self.root, job.novel_id, who="ai", summary=work.summary), book.session() as s:
+            recording = changes.recording(self.root, job.novel_id, who="ai", summary=work.summary)
+            with recording as change, book.session() as s:
                 result = save(s)
+            result |= {"change_id": change.id} if result else {}
             with book.session() as s:
                 again = result.pop("again", ())  # 这几步要重走，这一步也就不算走过
                 opening_steps.clear(s, again)
@@ -315,11 +330,21 @@ class Opening:
 
     # ---- 改主意 ----
 
-    def _revise(
-        self, s: Session, novel_id: str, slot: str, value: str = "", words: str = "", choice: str = "", reopen: str = ""
-    ) -> None:
-        """以前答过的一格换成 value，跟着它的都重做。reopen 给了就是清空重新问：reject 他嫌定的不好，his 他不要 AI 替他定。"""
-        sheet.refuse_if_written(s)
+    def _revise_all(self, novel_id: str, parts: list[dict]) -> None:
+        """正在做的先停下，再一样样改。parts 的形状同 asking 的 heard.revised。"""
+        with novels.session(self.root, novel_id) as s:
+            sheet.refuse_if_written(s)
+        holder = self.jobs.holder(novel_id, novel_id)
+        if holder and holder["kind"] == KIND:
+            self.jobs.stop_and_wait(novel_id, novel_id)
+        self.jobs.ensure_free(novel_id, novel_id)
+        with novels.session_with_files(self.root, novel_id) as (s, _):
+            for part in parts:
+                self._revise(s, novel_id, part)
+
+    def _revise(self, s: Session, novel_id: str, part: dict) -> None:
+        """以前答过的一格改掉，跟着它的都重做。kind 是 change 就换成新的；reject 他嫌定的不好、his 他不要 AI 替他定，都是清空重新问。"""
+        slot, words = part["slot"], part["words"]
         rows = opening_steps.read(s)
         forms = ((key, rows[key]["form_id"]) for key in steps.CAN_CHANGE if rows.get(key, {}).get("form_id"))
         looked = ((key, asking.look(s, form_id)) for key, form_id in forms)
@@ -327,18 +352,25 @@ class Opening:
         if form is None:
             raise InvalidInput("找不到以前答过的这一格")
         old = next(x for x in form["slots"] if x["key"] == slot)
-        if reopen:
-            asking.reopen(s, form["form_id"], slot, refused=reopen == "reject")
+        if part["kind"] == "change":
+            asking.change(s, form["form_id"], slot, value=part["value"], words=words, choice=part["choice"])
         else:
-            asking.change(s, form["form_id"], slot, value=value, words=words or value, choice=choice)
+            asking.reopen(s, form["form_id"], slot, refused=part["kind"] == "reject")
         done, waiting = self._progress(s)
         if key == "title" and novels.get_book(s, novel_id).title == steps.as_title(old["value"]):
             novels.get_book(s, novel_id).title = ""
-        if key == "twist" and (added := [x["ref"] for x in done.get("rewrite", {}).get("changed", []) if not x["was"]]):
+        redo = steps.redo_after(key, done)
+        if key == "twist":
+            brought = steps.brought_by_twist(done)
+            changes.take_back(self.root, novel_id, brought, summary="拿掉了原来那个点子带来的设定")
+            # 他点过头的还在，要问一声留不留
+            added = [x["ref"] for x in done.get("rewrite", {}).get("changed", []) if not x["was"]]
             opening_steps.put(s, steps.OLD_TWIST, {"refs": [*done.get(steps.OLD_TWIST, {}).get("refs", []), *added]})
+            if "hero" in done and "hero" not in redo:
+                opening_steps.put(s, "hero", {**done["hero"], "kept": True})
         # 后面正问着的，是照旧答案问的
         stale = {waiting["key"]} if waiting and STEPS.index(waiting["key"]) > STEPS.index(key) else set()
-        self._redo(s, done, steps.redo_after(key, done) | stale)
+        self._redo(s, done, redo | stale)
         if key == BASE:
             opening_steps.put(s, BASE, {"form_id": form["form_id"], "group": ""})
 
@@ -390,8 +422,7 @@ class Opening:
     def _hear(self, novel_id: str, text: str, last_reply: str) -> dict:
         waiting = self._waiting(novel_id)
         with novels.session(self.root, novel_id) as s:
-            rows = opening_steps.read(s)
-        earlier = [i for key in steps.CAN_CHANGE if (i := rows.get(key, {}).get("form_id")) and key != waiting["key"]]
+            earlier = _answered(s, but=waiting["key"])
         return asking.said(
             self.root,
             novel_id,
@@ -425,6 +456,12 @@ def _manner(s: Session) -> dict:
     if found is None:
         raise InvalidInput(_NOT_STARTED)
     return found
+
+
+def _answered(s: Session, *, but: str) -> list[str]:
+    """他答过、还能改主意的那几张表单，按问的先后；but 是正问着的那一步，不算。"""
+    rows = opening_steps.read(s)
+    return [i for key in steps.CAN_CHANGE if key != but and (i := rows.get(key, {}).get("form_id"))]
 
 
 def _needs_author(waiting: dict | None) -> bool:

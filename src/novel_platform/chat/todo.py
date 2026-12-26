@@ -48,7 +48,9 @@ def _opening(service: "Service", novel_id: str, text: str, last_reply: str) -> s
         now = opening.start(novel_id, text)
     elif now["question"] and not now["question"]["paused"]:
         now = opening.said(novel_id, text, last_reply=last_reply)
-    else:
+    elif now["step"]:
+        return _mind(service, novel_id, text, last_reply)
+    else:  # 没走开书，或都走完了
         return ""
     heard = now["question"]
     if heard is None:
@@ -56,6 +58,20 @@ def _opening(service: "Service", novel_id: str, text: str, last_reply: str) -> s
     _tidy_heard(service, novel_id, heard)
     offer = "\n- 他连着两回说随便了：顺便问一句，后面的要不要都由你来定。" if now["hand_over"] else ""
     return asking.brief(heard) + offer
+
+
+def _mind(service: "Service", novel_id: str, text: str, last_reply: str) -> str:
+    """开书没有在等他答（多半正干着活）：这句话要是改主意，当场照新的做；没做成的，不让聊天 AI 说成做了。"""
+    try:
+        revised = service.opening.changed_mind(novel_id, text, last_reply=last_reply)
+    except InvalidInput as exc:
+        return f"{HEAD}- 他想改以前定下的，这一回没有改成：{exc} 照实告诉他，不要说已经改了。"
+    if revised:
+        return HEAD + "\n".join(f"- {line}" for line in [*asking.changed(revised), "这一轮不要问问题。"])
+    return (
+        f"{HEAD}- 世界观和主角还没定完，由程序接着做，照常聊就行。他这句话要是想换世界、换点子，程序没听出换成哪一样，"
+        "什么都还没换：请他说清楚要换成什么，不要说已经换了，也不要自己动手去改那些设定。"
+    )
 
 
 def _tidy_heard(service: "Service", novel_id: str, heard: dict) -> None:
@@ -85,7 +101,7 @@ def _push(service: "Service", novel_id: str, card_id: str, text: str, last_reply
     if job["state"] == job_store.RUNNING:
         if job["kind"] == promote.KIND:
             return ""
-        return f"{HEAD}- 剧情正在后台推。他这句话要是在说剧情该怎么走，用 tell_push 转过去；闲聊就照常聊。"
+        return f"{HEAD}- 剧情正在后台推。他这句话要是在说剧情该怎么走，用 tell_push 转过去；说以前的哪条要求不算了，用 note_author 去掉；闲聊就照常聊。"
     question = job["detail"]["question"]
     if key := picked_in(question, text, last_reply):
         inbox.act(service, novel_id, f"ask:{question['id']}", inbox.Reply(key))

@@ -17,7 +17,7 @@ from novel_platform.storage.models import (
     SettingChange,
     Step,
 )
-from novel_platform.storage.setting_fields import PENDING, ref_of
+from novel_platform.storage.setting_fields import BORN, PENDING, ref_of
 
 
 def accept(root: Path, novel_id: str, obj_id: str) -> None:
@@ -57,6 +57,15 @@ def waiting(s: Session) -> list[dict]:
     """全书等作者点头的，每样 {id, kind: setting | person | line, name, text, link, card_id 哪张卡带出来的（说不清是空串）}。"""
     of_step = dict(s.execute(select(Step.id, Step.card_id)).all())
     of_chapter = dict(s.execute(select(Chapter.id, Chapter.card_id)).all())
+    came_in = {  # 正文里写到才有的，是哪一章
+        obj_id: chapter_id
+        for person_id, entry_id, chapter_id in s.execute(
+            select(SettingChange.person_id, SettingChange.entry_id, SettingChange.chapter_id).where(
+                SettingChange.field == BORN
+            )
+        )
+        for obj_id in (person_id, entry_id)
+    }
     out = []
 
     def add(row, kind: str, name: str, text: str, link: str, card_id: str | None = "") -> None:
@@ -64,7 +73,7 @@ def waiting(s: Session) -> list[dict]:
 
     for model, kind in ((Entry, "setting"), (Character, "person")):
         for x in s.scalars(select(model).where(model.state == PENDING).order_by(model.created)):
-            add(x, kind, x.name, x.intro, ref_of(x), of_step.get(x.from_step))
+            add(x, kind, x.name, x.intro, ref_of(x), of_step.get(x.from_step) or of_chapter.get(came_in.get(x.id)))
     for x in s.scalars(select(EntryRule).where(EntryRule.state == PENDING)):
         entry = s.get(Entry, x.entry_id)
         if entry.state != PENDING:  # 跟着整条一起来的，收下那一条就收下了

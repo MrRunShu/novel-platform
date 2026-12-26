@@ -97,8 +97,8 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
 
     @ctx.tool("没改成 {ref}")
     def edit_content(ref: str, new_text: str, summary: str):
-        """改一张已有的故事卡或一章并立刻存下，作者可撤销。new_text 是改完后的完整全文；summary 一句话说清改了什么。
-        他没提到的地方原样保留。没写完的章不能改，要接着写用 write_chapter。设定、人物用 save_setting，卷纲用 save_volume。"""
+        """改一张已有的故事卡或一章。new_text 是改完后的完整全文，他没提到的地方原样保留；summary 一句话说清改了什么。
+        没写完的章用 write_chapter 接着写，设定、人物用 save_setting，卷纲用 save_volume。"""
         kind, parts = refs.parse_ref(ref)
         if kind == "chapter":
             status = chapterstore.read_chapter(root, novel_id, parts[0])["status"]
@@ -134,7 +134,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
 
     @ctx.tool("没存成")
     def save_setting(target: str, cells: dict, summary: str, chapter: str = "", idea: bool = False):
-        """建或改一条设定、一个人物。target：要改的 ref；新建填种类的名字，人物填「人物」。cells 只写要变的格子，没写的不动。
+        """建或改一条设定、一个人物。target：要改的 ref；新建填种类的名字，人物填「人物」。cells 只写要变的格子。
         一条设定只说一件事。说破就没意思的真相放「秘密与留白」一类，人物的放 secret，以后才发生的放 later：写正文的 AI 看不到这几处。
         想加一类现有种类装不下的设定（例：歌谣），target 填「种类」，cells 填 name 和 purpose（一句话说它装什么）。
         改书名、流派、力量的路数、基调，target 填「书」，cells 填 title、genre、power、tone 里他定了的；写法填 person 第几人称、distance 贴主角多近、romance 感情路线、limits 尺度。
@@ -143,7 +143,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         人物的格子：name、tier（主角、主要人物、次要人物、工具人）、intro（一句话名片）、main（主要归属，势力的 ref）、others（其他归属）、
         tags（性格）、manner（办事方式）、identity（身份和经历）、stance（立场）、last_resort（底牌）、secret（秘密）、later。
         chapter：故事写到某一章才变成这样的，填那一章的 ref；本来就是这样、或原来写错了，不填。
-        idea：内容是你自己的主意填 true，等他点头；他说了内容的不填。"""
+        idea：内容是你自己的主意填 true，等他点头。"""
 
         def work(s: Session) -> str:
             rules = cells.get("rules")
@@ -269,11 +269,11 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
     @ctx.tool("没存成")
     def save_volume(cells: dict, summary: str, volume: str = "", fill: bool = False, ai_wrote: bool = False):
         """改卷纲、新建一卷、把故事卡升级为卷。volume：要改的 volume:…，不填就是他现在看的这一卷；填「新」是新建一卷，cells 里要有 premise；
-        填 card:… 是把那张故事卡升级为卷，cells 只收 name。cells 只写要变的格子，没写的不动：name（卷名）、premise（本卷梗概）、
+        填 card:… 是把那张故事卡升级为卷，cells 只收 name。cells 只写要变的：name（卷名）、premise（本卷梗概）、
         ending（写到什么算完）、pull（读者盼着看什么在变）、promise（读者冲着哪种乐趣来）、question（主角能不能做到）、result（做成了没有）、
         choice（卷末的选择）、shape（走势）、turn（转折）、pressure（什么在挡）、deep（更深的问题）。
-        fill：没写的、过时的几格让 AI 在后台补上，他写过的不动；他让你起草、补齐卷纲时填 true，不用自己编。
-        ai_wrote：内容是你写的填 true：空着的格子直接写上，标明是 AI 写的，他能撤；他写过的格子、起过的卷名不会被盖掉。他说了内容的不填。"""
+        fill：他让你起草、补齐卷纲时填 true，不用自己编：没写的、过时的几格由 AI 在后台补上，他写过的不动。
+        ai_wrote：内容是你写的填 true，只写得进空着的格子。"""
         mode = volume_plan.AUTO if fill else volume_plan.ASK
         by = volumes.AI if ai_wrote else volumes.USER
         if volume.startswith("card:"):
@@ -298,9 +298,9 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
 
     @ctx.tool("没存成")
     def save_stage(cells: dict, summary: str, stage: str = "", expand: bool = False, wish: str = "", card: str = ""):
-        """改一张阶段卡，或在后面加一段剧情梗概。stage：阶段的 stage:…，不填就是加一段，cells 里要有 premise。
+        """改一张阶段卡，或在后面加一段剧情梗概。stage：哪个阶段（stage:…），不填就是加一段，cells 里要有 premise。
         cells 只写要变的：name（名称）、intro（介绍）、lead_in（前一阶段到它之间的一件事）、est_chapters（预计几章）、premise（梗概，照他说的写）。
-        expand：让 AI 在后台把这段梗概展开成一步步的草稿，他看过采纳了才算进剧情；对草稿不满意要重来也用它，wish 写他这次的要求。
+        expand：让 AI 在后台把这段梗概展开成一步步的草稿，他采纳了才算进剧情；对草稿不满意要重来也用它，wish 写他这次的要求。
         card 是哪张故事卡，不填就是他现在看的这张。"""
         card_id, stage_id = ctx.card(card), ids.id_of(stage) if stage else ""
         if expand:
@@ -324,7 +324,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
     ):
         """开一条故事线、改它，或把剧情里的步归进去。line：要改的 line:…，不填就是新开一条，要有 name 和 intro（最终要到哪里）。
         steps：归到这条线的步（step:…）。ended_at：这条线到哪一步有了结果。card：新开的、候选的线说好用在哪张故事卡时填 card:…。
-        idea：线是你自己的主意填 true，等他点头。"""
+        idea 同 save_setting。"""
 
         home = refs.card_ref(ctx.card(card)) if card else ""
 
@@ -349,7 +349,7 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
     @ctx.tool("没建成")
     def create_card(text: str, volume: str = "", idea: bool = False):
         """新建一张故事卡，排在最后。text：第一行「# 卡名」；下面「## 核心」一两句，说清这张卡讲什么、结束时什么变了；
-        「## 故事介绍」一小段。只写他说过的，没说的不编，不写成一章一章的细纲。volume：放进哪一卷（volume:…），不填就不属于任何卷。idea 同 save_setting。"""
+        「## 故事介绍」一小段。只写他说过的，不写成一章一章的细纲。volume：放进哪一卷（volume:…），不填就不属于任何卷。idea 同 save_setting。"""
         volume_id = refs.parse_ref(volume).parts[0] if volume else None
         card_id = cardstore.new_card_id(root, novel_id)
         ref, title = refs.card_ref(card_id), mdsections.card_title(text)

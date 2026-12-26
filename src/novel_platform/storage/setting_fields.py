@@ -166,8 +166,8 @@ def check(s: Session, model: type, changed: dict, before: dict | None = None) ->
         if field in out:
             out[field] = list(dict.fromkeys(out[field]))
     old = before or {}
-    if any(not isinstance(target(s, ref), (Entry, Character)) for ref in _added(out, old, "links")):
-        raise InvalidInput("关联只能指着设定或人物")
+    if set(added := _added(out, old, "links")) - names(s, added).keys():
+        raise NotFound("关联指着的东西不在了")
     main = [out["main"]] if out.get("main") and out["main"] != old.get("main") else []
     for ref in [*_added(out, old, "others"), *main]:
         if getattr(target(s, ref), "kind_id", None) != kinds.FACTION:

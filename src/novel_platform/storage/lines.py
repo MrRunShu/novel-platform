@@ -283,6 +283,13 @@ def use(s: Session, line_id: str, where: str) -> None:
     s.flush()
 
 
+def use_on_steps(s: Session, card_id: str) -> None:
+    """这张卡的步归进了候选：算真的开了，用在这张卡。"""
+    mine = select(Step.line_id).where(Step.card_id == card_id, Step.draft_of.is_(None))
+    for line_id in s.scalars(select(Line.id).where(Line.id.in_(mine), Line.state == CANDIDATE)).all():
+        use(s, line_id, ids.make_ref("card", card_id))
+
+
 def _waiting(s: Session, line_id: str) -> Line:
     row = line_row(s, line_id)
     if row.state != PENDING:

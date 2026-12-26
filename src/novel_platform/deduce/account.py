@@ -13,7 +13,7 @@ def account(d: Desk) -> dict:
     open_now = issues.unsolved(d.s)
     here = [x for x in open_now if x["card_id"] == d.route.card_id and not x["weak"]]
     elsewhere = [x for x in open_now if x["card_id"] != d.route.card_id and x["id"] in p.found]
-    better = sum(x["weak"] and x["id"] in p.found for x in open_now) + sum(bool(x["natural"]) for x in pushed)
+    better, natural = sum(x["weak"] and x["id"] in p.found for x in open_now), sum(bool(x["natural"]) for x in pushed)
     unread = [x["text"] for x in d.words[p.heard :]]
     unchecked = sum(not x["checked"] for x in p.fixed) if p.whole else 0
     out = {
@@ -25,7 +25,7 @@ def account(d: Desk) -> dict:
         "cleared": list(dict.fromkeys(p.cleared)),
         "left": [{"id": x["id"], "text": x["text"]} for x in here],
         "elsewhere": [{"id": x["id"], "text": x["text"], "card_id": x["card_id"]} for x in elsewhere],
-        "better": better,
+        "better": better + natural,
         "chapters": [x["no"] for x in d.route.chapters if x["out_of_date"] and x["status"] == chapterstore.DONE],
         "unread": unread,
         "short": p.short,
@@ -44,6 +44,7 @@ def account(d: Desk) -> dict:
         elsewhere and f"前面的故事卡有 {len(elsewhere)} 处和新设定对不上",
         out["chapters"] and f"第 {'、'.join(map(str, out['chapters']))} 章正文没动，但它对应的步改了",
         unread and f"你最后说的「{unread[-1]}」没用上",
-        better and f"另有 {better} 条可以更好的，在图上",
+        better and f"另有 {better} 条可以更好的，在「待处理」里",
+        natural and f"有 {natural} 处变故读者可能猜得到，图上标出来了",
     ]
     return out | {"text": "；".join(x for x in said if x) + "。"}

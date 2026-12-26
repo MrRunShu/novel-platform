@@ -44,16 +44,21 @@ def chapter_update_input(
     *, body: str, planned: list[str], steps: list[str], lines: list[dict], settings: str, others: list[str]
 ) -> str:
     """写后更新的用户消息。body 是本章正文；planned 是打算写在这一章的事，一句一条，编上号给模型对照；steps 是这一章写的几步，
-    写明归哪条线；lines 是没完的线 [{name, role}]；settings 是这一章提到的人物和设定在这一章开始前的全文，others 是其余的名字。"""
+    写明归哪条线；lines 是没完的线和候选 [{name, role, state}]；settings 是这一章提到的人物和设定在这一章开始前的全文，others 是其余的名字。"""
     parts = [
         ("本章正文", body.strip()),
         ("打算写在这一章的事", "\n".join(f"{n}. {x}" for n, x in enumerate(planned, 1))),
         ("这一章提到的人物和设定（这一章开始前的样子）", settings),
         ("其他名字", "、".join(others)),
         ("这一章写的步", "\n".join(steps)),
-        ("没完的故事线", "\n".join(f"- {x['name']}：{x['role'] or _EMPTY}" for x in lines)),
+        ("没完的故事线", "\n".join(map(_open_line, lines))),
     ]
     return "\n\n".join(f"## {title}\n{text or _NONE}" for title, text in parts)
+
+
+def _open_line(line: dict) -> str:
+    waiting = "（候选，还没开始写）" if line["state"] == "candidate" else ""
+    return f"- {line['name']}{waiting}：{line['role'] or _EMPTY}"
 
 
 def _directory_state(line: dict) -> str:

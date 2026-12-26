@@ -18,6 +18,7 @@ from novel_platform.deduce import volume_step
 from novel_platform.errors import Conflict, InvalidInput, NotFound
 from novel_platform.planning import chapters, promote, stages, volume_plan
 from novel_platform.storage import (
+    card_names,
     cardstore,
     changes,
     chapter_plans,
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 _WORLD = "page:world"
 _SNIPPET = 20
 _REST = [{"key": "rest", "text": "后面都你来"}]
+SKIPPED = "跳过，由 AI 来定"
 _GONE = "这件事已经处理过了，或刚刚又变了，请看现在的。"
 
 
@@ -92,15 +94,26 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
         if any(x["id"] == item_id for x in listing(service, novel_id)):
             raise
         raise Conflict(_GONE) from exc  # 另一个窗口刚抢先答了
-    told = {"title": item["title"], "answer": _said(item, reply), "link": item.get("link"), **done}
+    told = {"title": _recorded(now, item), "answer": _said(item, reply), "link": item.get("link"), **done}
     told["declined"] = reply.key == "no"
     service.chat.tell(novel_id, "done", {k: v for k, v in told.items() if v and k != "job"})
     return done
 
 
+def _recorded(now: "_Now", item: dict) -> str:
+    """留在对话里的标题。问题带上是哪张卡、停在第几步：过后只看「他怎么办？」认不出是哪一回。"""
+    if item["type"] != "question" or not item["card_id"]:
+        return item["title"]
+    asked = (x["detail"].get("question") or {} for x in now.jobs)
+    place = next((q["place"] for q in asked if q.get("id") == _own_id(item)), "")
+    where = "" if place and place in item["title"] else place
+    return f"{card_names.mark(item['card_id'])}{where}：{item['title']}"
+
+
 def push_card(service: "Service", novel_id: str, card_id: str) -> dict:
     """作者要推演时给他看的那张卡：不在清单里，回答也走 act。"""
-    aims = deduce.look(service, novel_id, card_id)["aims"]
+    with novels.session(service.root, novel_id) as s:
+        aims, name = deduction.starting_aims(s, card_id), card_names.name_of(s, card_id)
     asked = {
         "origin": aims["opening"],
         "ending": aims["endpoint"],
@@ -108,14 +121,14 @@ def push_card(service: "Service", novel_id: str, card_id: str) -> dict:
         "mode": deduction.ASK,
     }
     more = {"card_id": card_id, "push": asked, "yes": "开始", "no": "先不推"}
-    return _item(f"push:{card_id}", "decision", "push", "推演", f"推演「{aims['name']}」", **more)
+    return _item(f"push:{card_id}", "decision", "push", "推演", f"推演「{name}」", **more)
 
 
 def swap_card(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict | None:
     """聊天 AI 要开推，可是会换掉卡上已经写好的起点、终点、节奏：先给他看原来的和要换成的，他点了才换、才推。
     只是补空着的格就不用，返回 None。"""
     with novels.session(service.root, novel_id) as s:
-        now = deduction.aims(s, card_id)
+        now = deduction.starting_aims(s, card_id)
     given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
     swapped = [
         f"{deduction.AIMS[k]}原来是「{now[k]}」，换成「{v}」" for k, v in given.items() if v and now[k] and v != now[k]
@@ -249,7 +262,7 @@ def _said(item: dict, reply: Reply) -> str:
         "yes": item.get("yes", "好"),
         "no": item.get("no", "不要"),
         "own": "",
-        "skip": "你来定",
+        "skip": SKIPPED,
         "rest": "后面都你来",
     }
     words |= {x["key"]: x["text"] for x in item.get("options", [])}
@@ -285,7 +298,6 @@ def _broken(now: _Now) -> Iterator[dict]:
     for job in now.jobs:
         if job["state"] not in (job_store.FAILED, job_store.INTERRUPTED):
             continue
-        what = "出错" if job["state"] == job_store.FAILED else "中断"
         card_id, link = _whose(now, job)
         more = {
             "body": job["error"] or "软件关掉时还没做完，做好的都在。",
@@ -293,7 +305,7 @@ def _broken(now: _Now) -> Iterator[dict]:
             "yes": "从中断处继续",
             "more": [{"key": "no", "text": "不用了"}],
         }
-        yield _item(f"job:{job['id']}", "error", "error", what, f"{job['label']}{what}了", card_id=card_id, **more)
+        yield _item(f"job:{job['id']}", "error", "error", "没做完", job["label"], card_id=card_id, **more)
 
 
 def _whose(now: _Now, job: dict) -> tuple[str, str]:
@@ -588,7 +600,7 @@ def _cards(now: _Now) -> Iterator[dict]:
 
 def _tell_card(now: _Now, item: dict, reply: Reply) -> dict:
     taken = reply.key == "yes"
-    with now.deciding(f"{'采纳' if taken else '没要'}了故事卡「{item['title']}」") as change:
+    with now.deciding(f"{'采纳' if taken else '没要'}了故事卡{card_names.mark(item['card_id'])}") as change:
         if taken:
             now.service.accept(now.novel_id, item["card_id"])
         else:
@@ -830,8 +842,8 @@ _SOURCES: dict[str, tuple[Callable, Callable]] = {
     "blend": (_blended, _tell_blend),
     "plan": (_plans, _tell_plan),
     "card": (_cards, _tell_card),
-    "pending": (_waiting, _tell_waiting),
     "rework": (_revised, _tell_revised),
+    "pending": (_waiting, _tell_waiting),
     "others": (_disagreeing, _tell_disagreeing),
     "issue": (_issues, _tell_issue),
     "stages": (_rewritten, _tell_rewritten),

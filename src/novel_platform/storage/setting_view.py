@@ -182,10 +182,13 @@ class _Reading:
             for kind, model in ((fields.ENTRY, Entry), (fields.PERSON, Character))
             for obj_id, name in self.s.execute(select(model.id, model.name))
         }
-        stored = self.s.scalar(select(Book.abilities)) or {}
-        self.systems = [
-            {"ref": f"system:{x['id']}", "kind": "力量体系", **self._system(x)} for x in stored.get("systems", [])
-        ]
+        stored = {
+            ids.make_ref(fields.SYSTEM, x["id"]): x
+            for x in (self.s.scalar(select(Book.abilities)) or {}).get("systems", [])
+        }
+        for known in (self.names, self.exists):
+            known |= {ref: x["name"] for ref, x in stored.items()}
+        self.systems = [{"ref": ref, "kind": "力量体系", **self._system(x)} for ref, x in stored.items()]
 
     def _visible(self, statement) -> list[tuple[Entry | Character, dict]]:
         """这一方看得到的行，和行上那几格。AI 改过、作者还没点头的，写章和检查看到的是改之前的。"""

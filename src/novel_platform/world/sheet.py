@@ -23,6 +23,7 @@ from novel_platform.storage import (
     kinds,
     novels,
     setting_edit,
+    setting_fields,
     setting_text,
     setting_view,
     timeline,
@@ -118,10 +119,11 @@ class Sheet:
         except InvalidInput as exc:
             raise AgentOutputError(f"grade 不对：{exc}") from exc
 
-    def resolve(self, ops: list[Op]) -> list[dict]:
-        """查一遍并把编号换成引用，得到 apply 收的改动；能存起来，等作者选了再用。"""
+    def resolve(self, ops: list[Op], systems: list[PowerSystem] = ()) -> list[dict]:
+        """查一遍并把编号换成引用，得到 apply 收的改动；能存起来，等作者选了再用。systems 是这次一起写的力量体系，links 能连到它们。"""
         names = {x["name"] for x in self.entries.values()}
         known = names | {op.name for op in ops if op.name}
+        known |= {x["name"] for x in self.systems} | {x.name for x in systems}
         problems, seen, out = [], set(), []
         for op in ops:
             what = op.id or op.name
@@ -199,6 +201,12 @@ def refs_by_name(s: Session) -> dict[str, str]:
     return {name: ids.make_ref("entry", entry_id) for name, entry_id in rows}
 
 
+def linkable(s: Session) -> dict[str, str]:
+    """关联能连到的 {名字: 引用}：设定，和力量体系；同名的算设定。"""
+    systems = {x["name"]: ids.make_ref(setting_fields.SYSTEM, x["id"]) for x in abilities.read(s)["systems"]}
+    return systems | refs_by_name(s)
+
+
 def apply(s: Session, ops: list[dict]) -> list[dict]:
     """把 resolve 过的改动写成待确认的，返回真的动了的 [{ref, name, was, note, mine}]，was 是改名前的名字，
     mine 是动了作者自己写的。已经删了的、作者不要过的跳过。"""
@@ -234,7 +242,7 @@ def apply(s: Session, ops: list[dict]) -> list[dict]:
         if links:
             to_link.append((ref, links))
         done.append({"ref": ref, "name": op["name"] or was, "was": was, "note": op["note"], "mine": mine})
-    named = refs_by_name(s)  # 都建好了再连：互相指着的两条都要先在
+    named = linkable(s)  # 都建好了再连：互相指着的两条都要先在
     for ref, links in to_link:
         found = [named.get(x, x) for x in links]
         entries.link(s, ids.id_of(ref), [x for x in found if x in named.values()])

@@ -77,14 +77,14 @@ def lay(
         kind_ids = _kind_ids(s, parts)
         gone = _clear(s, kind_ids.values())
         made = [x for name, t in parts.items() for x in _put_entries(s, t, name, kind_ids[name], pending)]
-        here = sheet.refs_by_name(s)
-        for ref, links in made:  # 都建好了再连：互相指着的两条都要先在
-            entries.link(s, setting_fields.parse(ref)[1], [here[name] for name in links if name in here])
-        _relink(s, {ref: here[name] for ref, name in gone.items() if name in here})
         if systems is not None:
             novels.get_book(s, novel_id).systems_template = systems.id
             s.flush()
             sheet.put_systems(root, novel_id, systems.systems, clear=True)
+        here = sheet.linkable(s)
+        for ref, links in made:  # 都建好了再连：互相指着的两条都要先在
+            entries.link(s, setting_fields.parse(ref)[1], [here[name] for name in links if name in here])
+        _relink(s, {ref: here[name] for ref, name in gone.items() if name in here})
     return [ref for ref, _ in made]
 
 
@@ -265,7 +265,8 @@ def write(
             raise AgentOutputError(f"书里已经有这几条，换个名字：{'、'.join(taken)}")
         if blank := [e.name for e in written if not e.name or not e.intro]:
             raise AgentOutputError(f"每条都要有 name 和 intro，这几条不全：{'、'.join(blank)}")
-        if lost := {x for e in written for x in e.links if x} - {*titles, *known}:
+        there = {*titles, *known, *(x.name for x in base.systems)}
+        if lost := {x for e in written for x in e.links if x} - there:
             raise AgentOutputError(f"links 指着不存在的：{'、'.join(lost)}")
         if powers and not base.systems:
             raise AgentOutputError("这次要写 systems")

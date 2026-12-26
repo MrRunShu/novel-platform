@@ -95,6 +95,7 @@ class Fault(Reply):
 class Recap(Reply):
     short: Said = Field(alias="一句话")
     whole: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] = Field(alias="经过")
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] = Field("", alias="卡名")
 
 
 class Idea(Reply):

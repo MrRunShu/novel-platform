@@ -1,6 +1,6 @@
 """卷的路由：建、看、改、删，问卷纲那三件事，升级和撤销升级。
 
-页面只看得到卷名、本卷梗概、完结条件；别的几格是给 AI 用的，不返回。
+premise、ending 是页面最上面的两格；整份十一格在 cells，每一格都能改。
 """
 
 from typing import Literal
@@ -47,6 +47,7 @@ class VolumeEditIn(_Body):
     name: str | None = None
     premise: str | None = None
     ending: str | None = None  # 可以清空
+    cells: dict[str, str] = {}  # 卷纲的任何一格，名字同 GET 里 cells 的；清空就当没人写过
 
 
 class AnswerIn(_Body):
@@ -76,8 +77,8 @@ class PromoteAnswerIn(_Body):
 
 @router.get(_VOLUME)
 def read_volume(novel_id: str, volume_id: str, svc: Svc):
-    """卷纲页：{id, name, premise, ending, opening, can_demote, lines, cards, plan}。cards 每张带整张图的 stages、steps、chapter_list，
-    和 GET /cards/{卡}/route 里的一样；plan 是问作者的那件事和写卷纲的活（volume_plan.look）。"""
+    """卷纲页：{id, name, premise, ending, cells, opening, can_demote, lines, cards, plan}。cards 每张带整张图的 stages、steps、chapter_list，
+    和 GET /cards/{卡}/route 里的一样；cells 是 {格子: {title 叫什么, text, by 谁写的, stale 旧了没有}}；plan 是问作者的那件事和写卷纲的活（volume_plan.look）。"""
     plan = volume_plan.look(svc, novel_id, volume_id)
     with novels.session(svc.root, novel_id) as s:
         found, theirs = volumes.read(s, volume_id), seeds.of_lines(s)
@@ -88,6 +89,7 @@ def read_volume(novel_id: str, volume_id: str, svc: Svc):
         return {
             **{k: found[k] for k in ("id", "name", "can_demote")},
             **cells,
+            "cells": {k: {"title": volumes.CELLS[k].title, **x} for k, x in found["cells"].items()},
             "opening": deduction.aims(s, cards[0]["id"])["opening"] if cards else "",
             "lines": [
                 {
@@ -126,7 +128,8 @@ def create_volume(novel_id: str, body: VolumeIn, svc: Svc):
 
 @router.put(_VOLUME)
 def edit_volume(novel_id: str, volume_id: str, body: VolumeEditIn, svc: Svc):
-    return {"change_id": volume_plan.edit(svc, novel_id, volume_id, body.model_dump(exclude_none=True))}
+    told = body.model_dump(exclude_none=True)
+    return {"change_id": volume_plan.edit(svc, novel_id, volume_id, told.pop("cells") | told)}
 
 
 @router.delete(_VOLUME)

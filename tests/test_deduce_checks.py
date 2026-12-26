@@ -6,7 +6,7 @@ from tale import AIMS, Tale
 
 from novel_platform.deduce import checks
 from novel_platform.deduce.next_action import MAX_ROUNDS, Do, Progress, Stretch, next_action
-from novel_platform.storage import route
+from novel_platform.storage import kinds, route
 from novel_platform.storage.route import Route
 
 HERO, KNIFE = "person:hero", "entry:knife"
@@ -14,7 +14,11 @@ COINS = route.hold_ref(HERO, "资源", "银币")
 SETTINGS = {
     HERO: {"name": "岑野", "state": "", "hinders": False, "from_step": "", "elsewhere": False},
     KNIFE: {"name": "断刀", "state": "pending", "hinders": False, "from_step": "s1", "elsewhere": False},
-}
+    "entry:boat": {
+        "name": "红星号", "state": "pending", "hinders": False, "from_step": "s1", "elsewhere": False,
+        "kind_id": kinds.PLACE,
+    },
+}  # fmt: skip
 
 
 def coins(delta: float) -> dict:
@@ -37,10 +41,11 @@ def card(*steps: dict, coins_at_start: float = 30) -> Route:
 
 
 def using(ref: str) -> dict:
-    return {"uses": [{"ref": ref, "name": "", "pending": False}]}
+    return {"uses": [{"ref": ref, "name": SETTINGS[ref]["name"], "pending": False}]}
 
 
 BORN = {"new": [{"ref": KNIFE, "name": "断刀", "pending": True, "hinders": False}]}
+BOAT = {"new": [{"ref": "entry:boat", "name": "红星号", "pending": True, "hinders": False}]}
 FLAT = step(event="", options=[])
 GOOD = step(situation="有人搭话", situation_good=True)
 
@@ -53,6 +58,12 @@ CASES = {
     "一 没有结果": (checks.unfilled, [step(done=None, result="")], [step()]),
     "一 新情况没说好坏": (checks.unfilled, [step(situation="天黑了")], [GOOD]),
     "三 后面没用上": (checks.unused, [step(**BORN), step()], [step(**BORN), step(**using(KNIFE))]),
+    "三 地点不算": (checks.unused, [step(**BORN), step()], [step(**BOAT), step()]),
+    "四 就是这一步的意外": (
+        checks.sudden,
+        [step(), step(**BORN, **using(KNIFE))],
+        [step(), step(event="老葛掏出断刀", **BORN, **using(KNIFE))],
+    ),
     "四 前面没见过": (
         checks.sudden,
         [step(), step(**BORN, **using(KNIFE)), FLAT],
@@ -80,6 +91,7 @@ def test_each_check_catches_the_bad_card_and_passes_the_good_one(name):
     found = check(card(*bad))
     assert found
     assert all(x.step_id and x.text for x in found)
+    assert all(x.fix for x in found if check in (checks.unused, checks.sudden)), "说清怎么改"
     assert check(card(*good)) == []
 
 

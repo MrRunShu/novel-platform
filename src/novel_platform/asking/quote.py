@@ -4,6 +4,7 @@ import re
 
 _CLAUSE = re.compile(r"[^，,。.！!？?；;、…\n]+")
 _FILLER = {"还有", "然后", "对了", "不过", "但是", "而且", "所以", "哈哈", "好吧", "那个", "就是", "其实", "另外"}
+_JUST_GO = {"开始", "开始吧", "继续", "继续吧", "接着", "接着来", "接着做", "下一步", "往下", "往下走"}
 _REST_OF_CLAUSE = 4  # 半句已经归了类，剩下的字少于这么多，多半是「开头是」「吧」
 
 
@@ -18,6 +19,11 @@ def _spans(words: str, text: str) -> list[tuple[int, int]]:
     if not wanted:
         return []
     return [(at[m.start()], at[m.start() + len(wanted) - 1] + 1) for m in re.finditer(re.escape(wanted), bare)]
+
+
+def says_nothing(text: str) -> bool:
+    """「开始」「继续」这种只是叫我们往下走的话，不是他对这本书的要求。"""
+    return _bare(text)[0] in _JUST_GO
 
 
 def original(words: str, text: str) -> str:

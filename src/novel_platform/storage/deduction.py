@@ -3,10 +3,12 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import InvalidInput
+from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardstore, checks, lines, mdsections, proposals
 from novel_platform.storage.files import stamp
+from novel_platform.storage.mdsections import bare
 from novel_platform.storage.models import Card, Deduction, Line, Step
+from novel_platform.storage.timeline import Timeline
 
 ASK, AUTO = MODES = ("ask", "auto")
 PACES = ("轻松", "紧张")
@@ -21,6 +23,14 @@ def aims(s: Session, card_id: str) -> dict:
     card = cardstore.card_row(s, card_id)
     cells = {k: getattr(card, k) for k in (*AIMS, "recap")}
     return {"name": mdsections.card_title(card.body), "outline": mdsections.core_text(card.body), **cells}
+
+
+def starting_aims(s: Session, card_id: str) -> dict:
+    """同 aims；起点还没写的，接着前面那张卡停下的地方。给作者看的、判断还缺哪几样的、真的开推用的，都是它。"""
+    now = aims(s, card_id)
+    if not now["opening"] and (before := Timeline(s).approved_before(card_id)):
+        now["opening"] = cardstore.card_row(s, before[-1]).endpoint
+    return now
 
 
 def set_aims(s: Session, card_id: str, given: dict) -> None:
@@ -41,9 +51,9 @@ def set_recap(s: Session, card_id: str, text: str) -> None:
 # ---- 推演记录 ----
 
 
-def create(s: Session, run_id: str, card_id: str, mode: str, progress: dict) -> None:
+def create(s: Session, run_id: str, card_id: str, mode: str, progress: dict, said: list[dict] = ()) -> None:
     check_mode(mode)
-    s.add(Deduction(id=run_id, card_id=card_id, mode=mode, progress=progress, said=[], created=stamp()))
+    s.add(Deduction(id=run_id, card_id=card_id, mode=mode, progress=progress, said=list(said), created=stamp()))
     s.flush()
 
 
@@ -62,6 +72,28 @@ def runs(s: Session, card_id: str) -> list[Deduction]:
     cardstore.card_row(s, card_id)
     mine = select(Deduction).where(Deduction.card_id == card_id)
     return list(s.scalars(mine.order_by(Deduction.created.desc())))
+
+
+def _last(s: Session, card_id: str) -> Deduction | None:
+    mine = select(Deduction).where(Deduction.card_id == card_id)
+    return s.scalar(mine.order_by(Deduction.created.desc()).limit(1))
+
+
+def wishes(s: Session, card_id: str) -> list[dict]:
+    """作者推这张卡时说过、现在还算数的要求 [{n: 0, text}]。每开一次推演就抄进新的那一次，所以看最近一次就全了，撤掉的也算。"""
+    last = _last(s, card_id)
+    return [{"n": 0, "text": x["text"]} for x in last.said if not x.get("once")] if last else []
+
+
+def drop_wish(s: Session, card_id: str, text: str) -> None:
+    """这一条他说不要了。"""
+    last = _last(s, card_id)
+    left = [x for x in last.said if bare(x["text"]) != bare(text)] if last else []
+    if last is None or len(left) == len(last.said):
+        raise NotFound("他没有对这张故事卡说过这条要求")
+    heard = last.progress["heard"]
+    gone = sum(x not in left for x in last.said[:heard])
+    last.said, last.progress = left, {**last.progress, "heard": heard - gone}
 
 
 def let_go(s: Session, card_id: str) -> None:

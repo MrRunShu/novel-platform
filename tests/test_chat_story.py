@@ -151,7 +151,7 @@ def test_a_plain_choice_goes_straight_to_the_push(tmp_path):
     t.wait(job)
     assert t.steps[0]["choice"] == "硬闯" and "他选了「硬闯」" in _heard(chat)
     [done] = [m["data"] for m in _history(t) if m.get("event") == "done"]
-    assert done["title"] == "他怎么办？" and done["answer"].startswith("硬闯")
+    assert done["title"] == "「过江」第 1 步：他怎么办？" and done["answer"].startswith("硬闯")
 
 
 def test_the_ai_may_answer_a_fork_only_with_his_own_words(tmp_path):

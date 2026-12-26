@@ -19,7 +19,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import authors, change_names, changelog, novels, refs, restore, route, timeline, transcript
+from novel_platform.storage import (
+    authors,
+    card_names,
+    change_names,
+    changelog,
+    novels,
+    refs,
+    restore,
+    route,
+    timeline,
+    transcript,
+)
 from novel_platform.storage.changelog import TURN, UNDO, Change
 from novel_platform.storage.files import file_lock
 from novel_platform.storage.models import ChangeRecord, ChatSession
@@ -151,6 +162,16 @@ def redo(root: Path, novel_id: str, change_id: str, *, confirm: bool = False) ->
     return _reverse(root, novel_id, change_id, confirm, back=True)
 
 
+def take_back(root: Path, novel_id: str, change_ids: Iterable[str], *, summary: str) -> None:
+    """把这几次改动写进去的拿出来，算一次新的改动。和撤销不同：不问，后来又动过的（点过头也算）留着，一条设定里动过一处就整条留着。
+    已经撤了的、清理掉了的跳过。"""
+    with recording(root, novel_id, who="ai", summary=summary), novels.session_with_files(root, novel_id) as (s, files):
+        conn = novels.raw_connection(s)
+        there = [change_id for change_id, undone in undone_in(s, change_ids).items() if not undone]
+        entries = restore.untouched_since(conn, changelog.entries(conn, there))
+        restore.put_back(conn, files, entries, again=True)
+
+
 def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: bool) -> dict:
     verb = "恢复" if back else "撤销"
     if changelog.is_open(change_id):
@@ -162,7 +183,9 @@ def _reverse(root: Path, novel_id: str, change_id: str, confirm: bool, *, back: 
             if back != bool(row.undone_by):
                 raise InvalidInput("这次改动没有撤销过" if back else "这次改动已经撤销过了")
             if other := changelog.out_of_turn(conn, change_id, back=back):
-                raise InvalidInput(f"先{verb}{'前' if back else '后'}面那次「{other}」：两次动的是同样几步")
+                raise InvalidInput(
+                    f"先{verb}{'前' if back else '后'}面那次「{card_names.shown(s, other)}」：两次动的是同样几步"
+                )
             # 撤销自己也记成一次改动；恢复就是把那次撤销倒回去，倒完它就没用了
             taken_back = None if back else Change(UNDO, "user", f"撤销：{row.summary}", row.target)
             source = row.undone_by if back else change_id
@@ -224,7 +247,7 @@ def read_changes(root: Path, novel_id: str, limit: int = 20) -> list[dict]:
                 "who": r.who,
                 "kind": r.kind,
                 "ref": r.target,
-                "summary": r.summary,
+                "summary": card_names.shown(s, r.summary),
                 "undone": bool(r.undone_by),
             }
             for r in rows

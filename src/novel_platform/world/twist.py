@@ -27,6 +27,14 @@ class Idea(Reply):
     cost: str = Field(min_length=1)
     size: Literal["small", "big"]
 
+    def told(self) -> str:
+        return with_cost(self.one, self.cost)
+
+
+def with_cost(what: str, cost: str) -> str:
+    """给作者看的一句，代价另起一句。"""
+    return f"{what}{'' if what.endswith(('。', '！', '？', '…', '”', '」')) else '。'}代价：{cost}"
+
 
 class _Ideas(Reply):
     ideas: list[Idea] = Field(min_length=1)
@@ -115,7 +123,7 @@ def rewrite(model: BaseChatModel, background: str, now: Sheet, changes: list[str
         got = read_reply(_Rewrite, reply, "改设定的回复")
         if size and got.size != size:
             raise AgentOutputError(f"size 写 {size}")
-        ops = now.resolve(got.ops)
+        ops = now.resolve(got.ops, got.systems)
         moved = {op.id for op in got.ops if op.id}
         if both := moved & set(got.same):
             raise AgentOutputError(f"这几条既在 ops 又在 same 里：{'、'.join(sorted(both))}")

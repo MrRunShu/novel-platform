@@ -17,7 +17,7 @@ from novel_platform.chat import todo
 from novel_platform.chat.page import CARD, VOLUME, Page
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
 from novel_platform.planning import chapters
-from novel_platform.storage import author_notes, cardstore, chapterstore, ids, novels, refs
+from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, ids, novels, refs
 from novel_platform.world import library
 from novel_platform.writing import rework
 from novel_platform.writing.write_chapter import start_writing
@@ -34,6 +34,7 @@ _KINDS = {
     "写得不好": (author_notes.NO, author_notes.RAW),
     "以后用": (author_notes.KEEP, author_notes.ON),
 }
+_NO_MORE = "不算了"
 
 
 @dataclass(frozen=True)
@@ -130,7 +131,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         auto: bool = False,
     ):
         """开始推演一张故事卡的剧情，或接着没推完的往下推。要先定好 opening（开头主角的处境）、ending（推到哪算完）、pace（节奏）：
-        卡上已经有的不填。缺的你先替他想好，合成一句话问他行不行，不要一样一样问。他要换掉卡上写好的才填那一格，会先请他点头。steps 推几步就停，0 是推到终点。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
+        卡上已经有的不填，他要换掉才填，会先请他点头；缺的你先替他想好，合成一句话问他行不行。steps 推几步就停，0 是推到终点。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
         reply = inbox.Reply(
             "yes", opening=opening, endpoint=ending, pace=pace, steps=steps or None, mode="auto" if auto else "ask"
         )
@@ -141,8 +142,8 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
 
     @ctx.tool("没给出确认卡")
     def write_to_end(card: str = ""):
-        """他要把一张故事卡剩下的全交给你、一路写到写完时用（推演、分章、写正文接着做）。只说推演、只说写某几章的不算。
-        先给他一张确认卡，写着会做到哪、大约几章，他点了才开始。"""
+        """他要把一张故事卡剩下的全交给你、一路写到写完时用（推演、分章、写正文接着做）；只说推演、只说写某几章的不算。
+        先给他一张确认卡，他点了才开始。"""
         shown = inbox.relay_card(service, novel_id, ctx.card(card))
         if shown is None:
             raise InvalidInput("这张故事卡现在接不下去：已经写完，或有别的事在等他、正在做")
@@ -184,7 +185,7 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         question = job and job["detail"].get("question")
         if not question:
             deduce.say(service, novel_id, card_id, words)
-            return "转过去了，想下一步时会照着来。", []
+            return "转过去了，想下一步时会照着来，这张故事卡以后重推、写正文也都照着。", []
         if not todo.can_answer_by_words(question):
             raise InvalidInput("这一问要他自己点，不能替他定")
         own = key == "own" and question["about"] == "ending"
@@ -237,9 +238,14 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         return found
 
     @ctx.tool("没记下")
-    def note_author(kind: Literal[tuple(_KINDS)], words: str):
+    def note_author(kind: Literal[(*_KINDS, _NO_MORE)], words: str):
         """记下他对这本书的要求，以后写的时候都会照着。kind：想要（这本书一定要有的）、不要（这本书不要的）、
-        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）。words 照抄他的原话。"""
+        写得不好（嫌已经写出来的哪里不好；他后来说清了嫌的是哪一处，再记一次）、以后用（先留着的想法）。words 照抄他的原话。
+        不算了：他对这张故事卡的要求里有一条不要了，words 照抄材料里的那一条。"""
+        if kind == _NO_MORE:
+            with novels.session(service.root, novel_id) as s:
+                deduction.drop_wish(s, ctx.card(""), words)
+            return "去掉了，以后不照着这一条了。", []
         if not (said := original(words, ctx.said)):
             raise InvalidInput("words 要从他这句话里照抄")
         note_kind, state = _KINDS[kind]

@@ -5,7 +5,7 @@ from itertools import pairwise
 
 import builders
 import pytest
-from conftest import write_skill
+from conftest import chat_history, chat_session, chat_tools, write_skill
 from fake_story import fault, new, outcome, thought
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -13,12 +13,14 @@ from tale import AIMS
 
 from novel_platform import deduce
 from novel_platform.app import create_app
+from novel_platform.chat import page
 from novel_platform.deduce import Answer
 from novel_platform.deduce.push import Push
 from novel_platform.errors import InvalidInput
 from novel_platform.llm.models import Task
 from novel_platform.storage import (
     author_notes,
+    cardstore,
     changes,
     deduction,
     issues,
@@ -31,7 +33,8 @@ from novel_platform.storage import (
     turns,
 )
 from novel_platform.storage import setting_changes as sc
-from novel_platform.storage.models import ChangeRecord
+from novel_platform.storage.models import Card, ChangeRecord
+from novel_platform.writing.bundle import Material
 
 # ---- 从空卡推完 ----
 
@@ -270,7 +273,7 @@ def test_never_asking_takes_everything_in_and_accounts_for_it(tale):
     assert [(x["n"], x["choice"]) for x in t.account["picked"]] == [(3, "绕路")]
     assert (
         t.account["text"]
-        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落；另有 3 条可以更好的，在图上。"
+        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落；另有 3 条可以更好的，在「待处理」里。"
     )
 
 
@@ -1030,3 +1033,114 @@ def test_undoing_an_earlier_push_says_which_steps_stay(tale):
     t.push(steps=3)
     asked = t.svc.undo_change(t.nid, first)
     assert [x["reason"] for x in asked["kept"]] == ["第 4～6 步是接着这几步推的，会留在图上"]
+
+
+# ---- 第一次用的作者撞上的 ----
+
+
+def _next_card(t, body="# 上岸\n他上了岸") -> str:
+    """推完第一张，再建一张排在后面的。"""
+    assert t.push()["state"] == "done"
+    return builders.card(t.root, t.nid, body=body)
+
+
+@pytest.mark.parametrize("given", [{}, {"opening": "站在对岸"}])
+def test_the_start_taken_from_the_card_before_counts_as_filled(tale, given):
+    """自动补的起点，原样交回来、或干脆不交，都推得动；推的 AI 也看得到它。"""
+    t = tale(ends_at=2)
+    second = _next_card(t)
+    client = TestClient(create_app(t.svc))
+    url = f"/api/novels/{t.nid}"
+    assert client.get(f"{url}/cards/{second}/push").json()["missing"] == ["终点", "节奏"]
+    body = {"key": "yes", "origin": given.get("opening", ""), "ending": "进了城", "pace": "轻松", "mode": "auto"}
+    done = client.post(f"{url}/inbox/push:{second}/act", json=body)
+    assert done.status_code == 200, done.text
+    assert t.wait(done.json()["job"])["state"] == "done"
+    assert "从哪里开始：站在对岸" in t.teller.heard("deduce_think", 1)
+    with t.session() as s:
+        assert "opening" not in s.get_one(Card, second).touched, "不是他写的，不算他定过"
+
+
+def test_rejoining_the_very_next_step_keeps_it_and_says_what_goes(tale):
+    t = tale(ends_at=6)
+    t.push()
+    ids = [x["id"] for x in t.steps]
+    look = deduce.preview(t.root, t.nid, t.card, ids[2], ids[3])
+    assert look["dropped"] == [] and look["steps"] == [3]
+    look = deduce.preview(t.root, t.nid, t.card, ids[2], ids[4])
+    assert look["dropped"] == [{"id": ids[3], "n": 4, "name": "第4天照常过"}]
+    assert [x["n"] for x in deduce.preview(t.root, t.nid, t.card, ids[3])["dropped"]] == [5, 6]
+    t.teller.odd["deduce_result", 3] = outcome("改了走法", 到了=True)
+    assert t.reroute(3, 4, choice="硬闯", why="他胆子大")["state"] == "done"
+    assert [x["id"] for x in t.steps] == ids and t.steps[2]["choice"] == "硬闯"
+
+
+def test_what_he_asked_for_midway_holds_for_every_later_push_and_the_text(tale):
+    t = tale(hold_on=("deduce_result", 2), ends_at=6)
+    job = deduce.start(t.svc, t.nid, t.card, mode="auto", aims=AIMS)
+    assert t.teller.reached.wait(10)
+    deduce.say(t.svc, t.nid, t.card, "多让他俩斗嘴")
+    t.teller.release.set()
+    t.wait(job)
+    t.reroute(3, 5, why="没劲")
+    assert "- 以前说：多让他俩斗嘴" in t.teller.heard("deduce_think", 3)
+    assert t.account["unread"] == []
+    chapter = builders.chapter(t.root, t.nid, t.card)
+    assert "- 多让他俩斗嘴" in Material(t.root, t.nid, t.card, chapter).for_writing()
+
+    note = chat_tools(t.svc, t.nid, f"card:{t.card}", said="斗嘴那条不要了")["note_author"].func
+    assert "多让他俩斗嘴" in page.material(t.svc, t.nid, page.parse(f"card:{t.card}"), [])[f"card:{t.card}"]
+    assert note(kind="不算了", words="多让他俩斗嘴")[0].startswith("去掉了")
+    assert "没有对这张故事卡说过" in note(kind="不算了", words="多让他俩斗嘴")[0]
+    t.reroute(3, 5, why="还是没劲")
+    assert "斗嘴" not in t.teller.heard("deduce_think", 3)
+    assert "斗嘴" not in Material(t.root, t.nid, t.card, chapter).for_writing()
+
+
+def test_what_he_refused_for_one_step_is_not_repeated_in_later_pushes(tale):
+    odd = {("deduce_think", 2): [thought("关口要路引", 新东西=[new("路引", "规则", hinders=True)])]}
+    t = tale(odd, ends_at=4)
+    t.answer(t.push("ask"), "no", text="别搞这些")
+    t.reroute(3, 4)
+    assert "换一件事" not in t.teller.heard("deduce_think", 3)
+
+
+def test_a_card_without_a_name_is_named_when_it_is_done_and_old_records_follow(tale):
+    t = tale({("deduce_recap", 0): {"一句话": "过了江", "经过": "他过了江。", "卡名": "夜渡寒江"}}, ends_at=2)
+    calls = t.teller.count
+    card = builders.card(t.root, t.nid, body="# \n\n## 核心\n他要上岸")
+    chat_session(t.svc, t.nid, f"card:{card}")
+    job = deduce.start(t.svc, t.nid, card, mode="auto", steps=1, aims=AIMS)
+    assert job["label"] == "推演「第 2 张卡」" and calls("deduce_recap") == 0
+    assert t.wait(job)["state"] == "done"
+    assert t.wait(deduce.start(t.svc, t.nid, card, mode="auto"))["label"] == "推演「夜渡寒江」"
+    assert calls("deduce_recap") == 1, "和收尾那次一起写，不多问"
+    card_now = cardstore.read_card(t.root, t.nid, card)
+    assert (card_now["title"], card_now["core"]) == ("夜渡寒江", "他要上岸")
+
+    def said():
+        rows = chat_history(t.svc, t.nid, f"card:{card}")["messages"]
+        return {x["data"]["title"] for x in rows if x.get("event") == "report"}
+
+    assert said() == {"推演「夜渡寒江」推完了"}, "起名以前那一条也跟着变"
+    cardstore.write_card(t.root, t.nid, card, "# 我起的名\n\n## 核心\n他要上岸", by_author=True)
+    assert said() == {"推演「我起的名」推完了"}
+    told = [x["summary"] for x in changes.read_changes(t.root, t.nid) if x["kind"] == changes.DEDUCE]
+    assert told and all("「我起的名」" in x for x in told)
+
+
+def test_a_name_he_gave_is_never_replaced(tale):
+    t = tale({("deduce_recap", 0): {"一句话": "x", "经过": "y", "卡名": "AI 起的"}}, ends_at=1)
+    t.push()
+    assert cardstore.read_card(t.root, t.nid, t.card)["title"] == "过江"
+    assert "卡名" not in t.teller.heard("deduce_recap", 0)
+
+
+def test_a_candidate_line_is_seen_and_opened_only_when_a_step_uses_it(tale):
+    t = tale({("deduce_think", 1): thought("有人打听他爹", 线="爹的下落")}, ends_at=2)
+    for name in ("爹的下落", "旧规矩"):
+        builders.create_line(t.root, t.nid, name, "以后再说", state=lines.CANDIDATE)
+    assert t.push("ask")["state"] == "done"
+    assert "- 爹的下落（候选" in t.teller.heard("deduce_think", 1)
+    found = {x["name"]: (x["state"], x["used_in"]) for x in lines.list_lines(t.root, t.nid)}
+    assert found == {"爹的下落": ("", f"card:{t.card}"), "旧规矩": ("candidate", "")}

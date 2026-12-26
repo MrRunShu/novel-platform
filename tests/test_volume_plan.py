@@ -3,9 +3,11 @@
 import builders
 import pytest
 from fake_story import filled
+from fastapi.testclient import TestClient
 from tale import AIMS
 
 from novel_platform import deduce
+from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput
 from novel_platform.planning import promote, volume_plan, volume_text
 from novel_platform.storage import cardstore, issues, shelf, volumes, volumestore
@@ -293,3 +295,41 @@ def test_the_ending_may_not_be_where_the_first_story_already_stops(tale):
     )
     assert start(t, mode="auto")["state"] == "done"
     assert "要比它走得更远" in t.teller.heard("volume_fill", 0)
+
+
+def test_a_promoted_volume_without_a_name_gets_one_in_the_same_call(tale):
+    t = tale()
+    usual = t.teller._usual
+    more = lambda role, n, user: usual(role, n, user) | ({"卷名": "一路往北"} if role == "volume_fill" else {})
+    object.__setattr__(t.teller, "_usual", more)
+    job = start(t, mode="auto")
+    assert read(t, job["detail"]["volume_id"])["name"] == "一路往北"
+    assert t.teller.count("volume_fill") == 1
+    shelf.demote(t.root, t.nid, job["detail"]["volume_id"], confirm=True)
+    job = start(t, name="我起的", mode="auto")
+    assert read(t, job["detail"]["volume_id"])["name"] == "我起的"
+
+
+def test_every_cell_of_the_plan_is_shown_and_can_be_changed(tale):
+    t = tale()
+    volume_id = start(t, mode="auto")["detail"]["volume_id"]
+    client = TestClient(create_app(t.svc))
+    url = f"/api/novels/{t.nid}/volumes/{volume_id}"
+    cells = client.get(url).json()["cells"]
+    assert list(cells) == list(volumes.CELLS)
+    assert cells["pressure"] == {
+        "title": "什么在挡、怎么越来越难",
+        "text": cells["pressure"]["text"],
+        "by": "ai",
+        "stale": False,
+    }
+    assert cells["pressure"]["text"]
+    done = client.put(url, json={"cells": {"pressure": "水越来越急", "deep": "他到底欠谁的"}}).json()
+    now = client.get(url).json()["cells"]
+    assert [(now[k]["text"], now[k]["by"]) for k in ("pressure", "deep")] == [
+        ("水越来越急", "user"),
+        ("他到底欠谁的", "user"),
+    ]
+    assert client.put(url, json={"cells": {"没有的格": "x"}}).status_code == 400
+    t.svc.undo_change(t.nid, done["change_id"])
+    assert client.get(url).json()["cells"]["pressure"] == cells["pressure"]

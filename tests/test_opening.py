@@ -3,12 +3,15 @@
 import json
 import re
 import threading
+from types import SimpleNamespace
 
 import builders
 import pytest
 from conftest import FakeChat
 from pydantic import Field
 
+from novel_platform.chat import page, todo
+from novel_platform.chat.reports import report_of
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.jobs import Jobs
 from novel_platform.llm.client import load_prompt
@@ -1490,3 +1493,190 @@ def test_a_title_picked_from_the_given_ones_is_thought_again_after_the_world_cha
     run.do("revise", "base", text="末日车队")
     _finish(run)
     assert novels.get_meta(tmp_path, run.nid)["title"] == "末班车队"
+
+
+# ---- 改主意：停下手里的活，只换点子带来的 ----
+
+
+def _switch(slot, words, **more):
+    """他说了 words，读话的模型听成把 slot 这一格改掉。"""
+    return lambda t: said(*([("change", words, {"slot": slot, **more})] if t.rstrip().endswith(words) else []))
+
+
+def _two_worlds(tmp_path):
+    """世界是照他的话现写的，两个点子各带来一条新设定，都改了「地点一」。"""
+
+    def rewrite(t):
+        name = "雷塔" if "一招雷" in t.split("## 作者定了")[1] else "欠条行"
+        new = {"op": "add", "kind": "地点", "name": name, "intro": "一句话", "rules": ["天黑关门"], "note": "新加"}
+        return {"size": "small", "ops": [edit(t, "地点一", intro=f"{name}旁边", rules=[f"离{name}十步"]), new]}
+
+    ai = usual(read_author=said(("answer", "都市豪门", {"slot": "base", "value": "都市豪门"})), world_rewrite=rewrite)
+    run = Run(tmp_path, ai)
+    assert run.do("start", "都市豪门")["step"] == "twist"
+    return run
+
+
+@pytest.mark.parametrize("how", ["说话", "页面"])
+def test_changing_his_mind_while_it_works_stops_that_at_once(tmp_path, how):
+    run = _two_worlds(tmp_path)
+    good, gate = run.ai.replies["world_rewrite"], Gate("用不上了")
+    run.ai.replies["world_rewrite"] = gate
+    run.opening.answer(run.nid, run.now["question"]["question"]["ask_id"], option="small:雷")
+    assert gate.reached.wait(10)
+    run.ai.replies["world_rewrite"] = good
+    run.ai.replies["read_author"] = _switch("twist", "换成欠条那个", value="主角能收欠条", choice="small:欠条")
+    if how == "说话":
+        assert [x["value"] for x in run.opening.changed_mind(run.nid, "等下，换成欠条那个")] == ["主角能收欠条"]
+    else:
+        run.opening.revise(run.nid, "twist", option="small:欠条")
+    now = run.settle()
+    gate.release.set()
+    names = [x["name"] for x in run.view().entries]
+    assert now["step"] == "world_ok" and "欠条行" in names and "雷塔" not in names
+
+
+def test_a_word_that_changes_nothing_leaves_the_work_alone(tmp_path):
+    run = _two_worlds(tmp_path)
+    good, gate = run.ai.replies["world_rewrite"], Gate("")
+    gate.reply = {"size": "small", "ops": [{"op": "add", "kind": "地点", "name": "雷塔", "intro": "一", "note": "n"}]}
+    run.ai.replies["world_rewrite"] = gate
+    run.opening.answer(run.nid, run.now["question"]["question"]["ask_id"], option="small:雷")
+    assert gate.reached.wait(10)
+    run.ai.replies["read_author"] = said(("idea", "雷要是紫色的就好了", {}))
+    assert run.opening.changed_mind(run.nid, "雷要是紫色的就好了") == []
+    gate.release.set()
+    assert run.settle()["step"] == "world_ok" and run.entry("雷塔") and good
+
+
+def test_another_twist_swaps_only_what_the_old_one_brought(tmp_path):
+    run = _two_worlds(tmp_path)
+    before = {x["name"]: x for x in run.view().entries}
+    run.pick("small:雷")
+    assert run.entry("地点一")["intro"] == "雷塔旁边"
+    run.do("revise", "twist", option="small:欠条")
+    now = {x["name"]: x for x in run.view().entries}
+    assert len(run.ai.asked("world_base")) == 1, "世界不重写"
+    assert "雷塔" not in run.ai.asked("world_rewrite")[-1], "旧点子写的，改新点子时已经不在了"
+    assert now["地点一"]["intro"] == "欠条行旁边" and [r["text"] for r in now["地点一"]["rules"]] == ["离欠条行十步"]
+    assert set(now) == {*before, "欠条行"}
+    for name in before.keys() - {"地点一"}:
+        assert now[name] == before[name], "别的原样，连是不是等他点头都没变"
+
+
+@pytest.mark.parametrize("what", ["收下", "改过"])
+def test_what_he_took_or_touched_never_moves_when_the_twist_changes(tmp_path, what):
+    run = _two_worlds(tmp_path)
+    run.pick("small:雷")
+    place = run.entry("地点一")
+    with run.session() as s:
+        if what == "收下":
+            setting_edit.accept(s, place["id"], run.entry("雷塔")["id"])
+        else:
+            entries.edit_rule(s, place["rules"][0]["id"], "我改的规则")
+    kept = run.entry("地点一")
+    run.ai.replies["world_rewrite"] = lambda t: {
+        "size": "small",
+        "ops": [{"op": "add", "kind": "地点", "name": "欠条行", "intro": "一句话", "note": "新加"}],
+    }
+    now = run.do("revise", "twist", option="small:欠条")
+    assert run.entry("地点一") == kept
+    if what == "收下":
+        assert now["step"] == "leftover" and "雷塔" in now["question"]["question"]["title"], "收下过的问一声"
+    else:
+        assert "雷塔" not in [x["name"] for x in run.view().entries]
+
+
+def test_undoing_the_swap_brings_the_old_ones_back(tmp_path):
+    run = _two_worlds(tmp_path)
+    run.pick("small:雷")
+    question = run.now
+    with turns.during("s1", "t1"):
+        run.do("revise", "twist", option="small:欠条")
+    assert turns.rewind(tmp_path, run.nid, ["t1"]) == []
+    names = [x["name"] for x in run.view().entries]
+    assert "雷塔" in names and "欠条行" not in names and run.now["step"] == question["step"]
+
+
+def test_a_hero_and_title_he_agreed_to_stay_when_only_the_twist_changes(tmp_path):
+    run = _two_worlds(tmp_path)
+    _finish(run)
+    heroes, titles = len(run.ai.asked("hero")), len(run.ai.asked("book_titles"))
+    hero, title = _hero_of(run), novels.get_meta(tmp_path, run.nid)["title"]
+    run.do("revise", "twist", option="small:欠条")
+    _finish(run)
+    assert _hero_of(run) == hero and novels.get_meta(tmp_path, run.nid)["title"] == title
+    assert (len(run.ai.asked("hero")), len(run.ai.asked("book_titles"))) == (heroes, titles)
+    assert run.now["step"] == "" and run.now["report"]["hero_kept"], "交代里说一声没跟着改"
+
+
+# ---- 小处 ----
+
+
+def test_a_link_to_the_ladder_is_connected_not_sent_back(tmp_path):
+    ladder = {"name": "下潜证", "layers": ["级"], "items": [{"name": "一级"}]}
+    rows = base_reply()["entries"]
+    rows["地点"][0]["links"] = ["下潜证"]
+    ai = usual(
+        read_author=said(("answer", "都市豪门", {"slot": "base", "value": "都市豪门"})),
+        world_base=base_reply(entries=rows, systems=[ladder]),
+    )
+    run = Run(tmp_path, ai)
+    assert run.do("start", "都市豪门")["step"] == "twist"
+    assert len(ai.asked("world_base")) == 1 and [x["name"] for x in run.entry("地点一")["links"]] == ["下潜证"]
+    run.ai.replies["world_rewrite"] = lambda t: {"size": "small", "ops": [edit(t, "威胁一", links=["下潜证"])]}
+    run.pick("small:雷")
+    assert [x["name"] for x in run.entry("威胁一")["links"]] == ["下潜证"]
+
+
+def test_just_go_is_not_a_wish(tmp_path):
+    run = Run(tmp_path)
+    run.do("start", "开始")
+    assert run.ai.asked("read_author") == []
+    run.pick("g:mr")
+    run.pick("none")
+    run.do("said", "继续")
+    run.pick("small:雷")
+    assert "## 作者说过的\n没有" in run.ai.asked("world_rewrite")[0]
+
+
+def test_the_cost_is_a_sentence_of_its_own(tmp_path):
+    run = Run(tmp_path)
+    run.ai.replies["twist_ideas"] = {"ideas": [{**SMALL, "one": "他都听，只有一次"}, OTHER], "style": STYLE}
+    now = _to_twist(run)
+    texts = [o["text"] for o in now["question"]["question"]["options"]]
+    assert texts[0] == "他都听，只有一次。代价：一天三次" and texts[1] == "主角能收欠条。代价：不能催"
+
+
+def test_chat_is_told_what_really_happened_when_he_changes_his_mind(tmp_path):
+    """开书正干着活：听出来了就说已经在照新的改；没听出来，说明什么都没换；换不了，说为什么。"""
+    run = _two_worlds(tmp_path)
+    good, gate = run.ai.replies["world_rewrite"], Gate("用不上了")
+    run.ai.replies["world_rewrite"] = gate
+    run.opening.answer(run.nid, run.now["question"]["question"]["ask_id"], option="small:雷")
+    assert gate.reached.wait(10)
+    run.ai.replies["world_rewrite"] = good
+
+    def told(text):
+        return todo.before_reply(SimpleNamespace(opening=run.opening), run.nid, page.Page(page.WORLD), text, "")
+
+    run.ai.replies["read_author"] = said()
+    assert "什么都还没换" in told("怎么还是这个啊")
+    run.ai.replies["read_author"] = _switch("twist", "换成欠条", value="主角能收欠条", choice="small:欠条")
+    assert "换成「主角能收欠条」。程序已经在照新的改" in told("换成欠条")
+    assert run.settle()["step"] == "world_ok"
+    gate.release.set()
+    run.opening.stop(run.nid)
+    card = builders.card(tmp_path, run.nid)
+    builders.chapter(tmp_path, run.nid, card, "写好的正文")
+    assert "没有改成：已经开始写正文" in told("换成欠条")
+
+
+def test_a_line_opened_along_the_way_is_told_when_it_is_all_done(tmp_path):
+    line = {"name": "爹去哪了", "role": "找到爹"}
+    run = Run(tmp_path, usual(world_check=lambda t: {"clashes": [{**clash(t, "撞了", ["改法甲"]), "line": line}]}))
+    _to_twist(run)
+    _finish(run)
+    told = report_of(SimpleNamespace(opening=run.opening), run.nid, {"kind": "opening"})
+    [added] = [x for x in told["sections"] if x["kind"] == "added"]
+    assert [x["text"] for x in added["rows"]] == ["故事线「爹去哪了」，先放在线库里当候选"]

@@ -14,6 +14,7 @@ from novel_platform.llm import context
 from novel_platform.planning.step_text import step_text
 from novel_platform.storage import (
     author_notes,
+    card_names,
     cardstore,
     chapterstore,
     deduction,
@@ -89,8 +90,8 @@ def _name(service: "Service", novel_id: str, page: Page) -> str:
         return "线库页"
     if page.kind == VOLUME:
         return f"卷「{_volume_name(service, novel_id, page.id)}」的卷纲页（{refs.volume_ref(page.id)}）"
-    card = cardstore.read_card(service.root, novel_id, page.id)
-    return f"故事卡「{card['title']}」的页面（{refs.card_ref(page.id)}）"
+    with novels.session(service.root, novel_id) as s:
+        return f"故事卡「{card_names.name_of(s, page.id)}」的页面（{refs.card_ref(page.id)}）"
 
 
 def _volume_name(service: "Service", novel_id: str, volume_id: str) -> str:
@@ -111,7 +112,7 @@ def _facing(waiting: list[dict], page: Page) -> str:
     rows += [f"- {i['name']}：{i['text']}" for i in items[:_ITEMS_MOST]]
     if len(items) > _ITEMS_MOST:
         rows.append(f"- 还有 {len(items) - _ITEMS_MOST} 样")
-    buttons = [x.get("yes"), x.get("no"), x.get("skippable") and "你来定"]
+    buttons = [x.get("yes"), x.get("no"), x.get("skippable") and "跳过（由你来定）"]
     if any(buttons):
         rows.append(f"他还可以点：{'、'.join(filter(None, buttons))}")
     return "\n".join(filter(None, rows))
@@ -151,12 +152,14 @@ def _card(service: "Service", novel_id: str, card_id: str) -> dict[str, str]:
     root, held = service.root, service.jobs.holder(novel_id, card_id)
     card = cardstore.read_card(root, novel_id, card_id)
     with novels.session(root, novel_id) as s:
-        aims, found = deduction.aims(s, card_id), route.look(s, card_id)
+        aims, found = deduction.starting_aims(s, card_id), route.look(s, card_id)
+        name, wishes = card_names.name_of(s, card_id), deduction.wishes(s, card_id)
     told = [card["body"], ""]
     told += [f"{label}：{aims[key]}" for key, label in deduction.AIMS.items() if aims[key]]
     if volume_id := card["volume_id"]:
         told.append(f"它在卷「{_volume_name(service, novel_id, volume_id)}」里（{refs.volume_ref(volume_id)}）")
-    name = card["title"]
+    if wishes:
+        told += ["他对这张故事卡的要求（推演、写正文都照着）：", *(f"- {x['text']}" for x in wishes)]
     out = {
         f"card:{card_id}": context.titled(f"故事卡「{name}」", "\n".join(told)),
         f"chapters:{card_id}": context.titled(

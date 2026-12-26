@@ -1,7 +1,7 @@
 """开书的每一步做什么：先后在 STEPS，问作者的在 QUESTIONS，交给模型的在 WORKS。怎么一步步走、怎么停和接着在 opening。
 
 一步要不要做由它自己看前面的结果定：用不着的，问题返回空的，活返回空的结果，都算走过了。
-每一步的结果（done[步]）：问作者的是 {格子: asking 返回的那一格}，干活的是它自己写的那个字典；页面要看的由 report 整理。
+每一步的结果（done[步]）：问作者的是 {格子: asking 返回的那一格}，干活的是它自己写的那个字典，写过书的另有 change_id；页面要看的由 report 整理。
 BASE（定底子）自成一样：可能问一次、两次，中间要认他说的是哪一份，最后只留下选了什么。
 """
 
@@ -33,6 +33,8 @@ CONFIRMS = ("world_ok", "hero_ok")
 CAN_CHANGE = (BASE, "branch", "five", "twist", "last_resort", "title")  # 答过以后还能改主意的
 _FROM_TWIST = STEPS[STEPS.index("rewrite") :]  # 把特化改进世界，和后面照着世界写的主角、书名
 HERO = STEPS[STEPS.index("hero") : STEPS.index("accept_hero") + 1]
+NAMING = STEPS[STEPS.index("titles") :]
+_WORKED_IN = ("rewrite", "check", "fix", "recheck")  # 把点子改进世界、再把世界改顺的几步
 # opening_steps 里不是一步的几行：
 ASKED = "asked"  # 确认世界观时他说要改、改了哪几处
 HERO_BEFORE = "hero_before"  # 要重写的主角，上一次写成什么样
@@ -45,13 +47,27 @@ def redo_after_base(done: dict[str, dict]) -> set[str]:
 
 
 def redo_after(key: str, done: dict[str, dict]) -> set[str]:
-    """作者改了 key 那一步的答案，后面要重走的。"""
+    """作者改了 key 那一步的答案，后面要重走的。只换点子时世界的底子不动，他点过头的主角、选过的书名也留着。"""
     if key == BASE:
         return {"branch", "five", "build", *redo_after_base(done)}
     if key in ("branch", "five"):
         return {"build", *redo_after_base(done)}
-    # 特化改了要从干净的底子重来；底牌和书名只重写自己那一处
-    return {"twist": {"build", *_FROM_TWIST}, "last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[key]
+    if key == "twist":
+        agreed = any(x["choice"] == YES.id for x in done.get("hero_ok", {}).values()) and _he_answered(done, "hero_ok")
+        named = _he_answered(done, "title")
+        return set(_FROM_TWIST) - {*(HERO if agreed else ()), *(NAMING if named else ())}
+    return {"last_resort": {"hero_ok", "accept_hero"}, "title": {"name_book"}}[key]  # 只重写自己那一处
+
+
+def _he_answered(done: dict[str, dict], key: str) -> bool:
+    """这一问是他自己答的，不是由 AI 定的。"""
+    return any(slot["by"] != "ai" for slot in done.get(key, {}).values())
+
+
+def brought_by_twist(done: dict[str, dict]) -> list[str]:
+    """定下的点子改进世界时，写了哪几次改动。由 AI 点的头也算在内；他自己点过头的不能动。"""
+    works = [*_WORKED_IN, *(["accept_world"] if not _he_answered(done, "world_ok") else [])]
+    return [done[key]["change_id"] for key in works if done.get(key, {}).get("change_id")]
 
 
 def next_step(done: dict[str, dict]) -> str:
@@ -250,7 +266,7 @@ def _think(book: Book, **how) -> tuple[list[Option], str, Style | None]:
     """how 见 twist.think。选项的 id 是「大小:名字」，改设定时靠它知道要不要逐条过一遍。"""
     writer, reviewer = book.model_for(Task.WORLD), book.model_for(Task.REVIEW)
     ideas, why, style = twist.think(writer, reviewer, book.background(), book.sheet().text(), **how)
-    return [Option(f"{x.one}代价：{x.cost}", x.play, f"{x.size}:{x.name}") for x in ideas], why, style
+    return [Option(x.told(), x.play, f"{x.size}:{x.name}") for x in ideas], why, style
 
 
 def _twist_question(book: Book) -> list[Slot]:
@@ -280,10 +296,8 @@ def _rewrite(book: Book) -> Save:
 
 
 def _apply_rewrite(s: Session, book: Book, got: dict) -> list[dict]:
-    changed = sheet.apply(s, got["ops"])
-    s.flush()
-    sheet.put_systems(book.root, book.novel_id, got["systems"])
-    return changed
+    sheet.put_systems(book.root, book.novel_id, got["systems"])  # 先放：设定的关联可能连到它们
+    return sheet.apply(s, got["ops"])
 
 
 # ---- 查打架 ----
@@ -430,7 +444,7 @@ def _hero(book: Book) -> Save:
         if before and hero.touched(s, before):
             return lambda s: {**before, "kept": True}
     cast = hero.write(book.model_for(Task.WORLD), book.background(), book.sheet())
-    resorts = [f"{x.does}代价：{x.cost}" for x in cast.last_resorts]
+    resorts = [twist.with_cost(x.does, x.cost) for x in cast.last_resorts]
     leave_open = book.mode != "auto"
     return lambda s: {**hero.save(s, cast, leave_open=leave_open, before=before), "last_resorts": resorts}
 

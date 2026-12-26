@@ -25,7 +25,7 @@ from novel_platform.jobs import Job
 from novel_platform.llm import trace
 from novel_platform.next_step import NO_PLANNED_CHAPTERS
 from novel_platform.stopping import Stopped
-from novel_platform.storage import cardstore, changelog, changes, chapterstore, novels, refs
+from novel_platform.storage import cardstore, changelog, changes, chapterstore, mdsections, novels, refs
 from novel_platform.storage import jobs as store
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import polish, review
@@ -147,7 +147,7 @@ def after_landing(desk: Desk, chapter_id: str) -> dict:
         "chapter_id": chapter_id,
         "position": _shown(desk.root, desk.novel_id, chapter),
         "title": chapter["title"],
-        "chars": len(chapter["body"]),
+        "chars": mdsections.count_chars(chapter["body"]),
         "over_limit": han_count(chapter["body"]) > HARD_LIMIT,
         "summary": chapter["summary"],
         "proposed": proposed,

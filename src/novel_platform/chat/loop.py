@@ -45,7 +45,7 @@ def _execute(
 
 
 def defined(tools: list[BaseTool]) -> list[dict]:
-    """工具发给模型的样子，去掉不说明问题的：每格的默认值、可以是空的、换行后的缩进。"""
+    """工具发给模型的样子，去掉不说明问题的：每格的默认值、可以是空的、格子不限（本来就不限）、换行后的缩进。"""
     return [_plain(convert_to_openai_tool(x)) for x in tools]
 
 
@@ -59,7 +59,11 @@ def _plain(node):
     kinds = [x for x in node.get("anyOf", ()) if x != {"type": "null"}]
     if len(kinds) == 1:
         node = {**{k: v for k, v in node.items() if k != "anyOf"}, **kinds[0]}
-    return {k: _plain(v) for k, v in node.items() if k != "default" or isinstance(v, dict)}
+    return {k: _plain(v) for k, v in node.items() if not _says_nothing(k, v)}
+
+
+def _says_nothing(key: str, value) -> bool:
+    return (key == "default" and not isinstance(value, dict)) or (key == "additionalProperties" and value is True)
 
 
 def run(

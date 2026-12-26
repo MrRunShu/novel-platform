@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from itertools import groupby
 
-from novel_platform.storage import deduction
+from novel_platform.storage import deduction, kinds
 from novel_platform.storage.route import AI, Route
 from novel_platform.storage.setting_fields import PERSON
 
@@ -24,10 +24,11 @@ class Found:
     text: str
     step_id: str = ""
     about: list[str] = field(default_factory=list)  # 牵涉哪几样东西（引用）
+    fix: str = ""  # 可以怎么改
 
 
-def _here(step: dict, rule: str, text: str, *about: str) -> Found:
-    return Found(rule, f"第 {step['n']} 步{text}", step["id"], list(about))
+def _here(step: dict, rule: str, text: str, *about: str, fix: str = "") -> Found:
+    return Found(rule, f"第 {step['n']} 步{text}", step["id"], list(about), fix)
 
 
 def unfilled(route: Route) -> list[Found]:
@@ -45,28 +46,40 @@ def unfilled(route: Route) -> list[Found]:
 
 
 def unused(route: Route) -> list[Found]:
-    """三、带出来的新东西，后面再没用上的。刚带出来的（最后一步）不算。"""
+    """三、带出来的新东西，后面再没用上的。刚带出来的（最后一步）不算；地点也不算：后面几步可能都在那里面，只是不再提它的名字。"""
     out = []
     for step in route.steps[:-1]:
         later = {x["ref"] for other in route.steps[step["n"] :] for x in other["uses"]}
         out += [
-            _here(step, "后面没用上", f"带出来的「{x['name']}」后面再没用上", x["ref"])
+            _here(
+                step,
+                "后面没用上",
+                f"带出来的「{x['name']}」后面再没用上",
+                x["ref"],
+                fix="让后面哪一步靠它成事、或被它拖累；用不上就换成已经有的东西",
+            )
             for x in step["new"]
-            if x["ref"] not in later
+            if x["ref"] not in later and route.settings.get(x["ref"], {}).get("kind_id") != kinds.PLACE
         ]
     return out
 
 
 def sudden(route: Route) -> list[Found]:
-    """四、最高潮那一步（离终点最近的变故）靠的东西，是不是到了那一步才冒出来。"""
+    """四、最高潮那一步（离终点最近的变故）靠的东西，是不是到了那一步才冒出来。变故里就写着的不算：那是这一步的意外，不是他靠它脱身。"""
     peak = next((x for x in reversed(route.steps) if x["event"]), None)
     if peak is None:
         return []
     fresh = {x["ref"] for x in peak["new"] if not x["ref"].startswith(f"{PERSON}:")}
     return [
-        _here(peak, "前面没见过", f"靠的「{x['name']}」前面从没出现过", x["ref"])
+        _here(
+            peak,
+            "前面没见过",
+            f"靠的「{x['name']}」前面从没出现过",
+            x["ref"],
+            fix="在前面哪一步先让他见过它、或顺口提一句",
+        )
         for x in peak["uses"]
-        if x["ref"] in fresh
+        if x["ref"] in fresh and x["name"] not in peak["event"]
     ]
 
 

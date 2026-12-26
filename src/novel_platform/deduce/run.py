@@ -18,10 +18,20 @@ from novel_platform.deduce.next_action import Progress
 from novel_platform.deduce.push import Push
 from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Job
-from novel_platform.storage import changelog, changes, chapterstore, deduction, ids, issues, novels, route
+from novel_platform.storage import (
+    card_names,
+    cardstore,
+    changelog,
+    changes,
+    chapterstore,
+    deduction,
+    ids,
+    issues,
+    novels,
+    route,
+)
 from novel_platform.storage.models import Deduction
 from novel_platform.storage.route import USER
-from novel_platform.storage.timeline import Timeline
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -47,8 +57,10 @@ def start(
 
     def aim(s: Session) -> None:
         deduction.set_aims(s, card_id, aims or {})
-        if lacks := checks.not_ready(deduction.aims(s, card_id)):
+        now = deduction.starting_aims(s, card_id)
+        if lacks := checks.not_ready(now):
             raise InvalidInput(f"开始推演前还差：{'、'.join(lacks)}")
+        cardstore.card_row(s, card_id).opening = now["opening"]  # 接着前一张卡的，从这里起就定下来
 
     def prepare(s: Session) -> Progress:
         aim(s)
@@ -164,16 +176,14 @@ def settle_issue(root: Path, novel_id: str, issue_id: str, key: str, note: str =
 
 def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, what: str, relay: str = "") -> dict:
     """占住这张卡，同一个事务里把要推的那一段准备好，然后在后台推。"""
-    root = service.root
+    root, name = service.root, card_names.mark(card_id)
     deduction.check_mode(mode)
-    with novels.session(root, novel_id) as s:
-        name = deduction.aims(s, card_id)["name"]
     recording = changes.recording(
         root,
         novel_id,
         who="ai",
         kind=changes.DEDUCE,
-        summary=f"{what}「{name}」",
+        summary=f"{what}{name}",
         target=ids.make_ref("card", card_id),
         detached=True,
     )
@@ -186,11 +196,13 @@ def launch(service: "Service", novel_id: str, card_id: str, mode: str, prepare, 
                 p = prepare(s)
                 for run in before:
                     _take_over(s, p, run)
-                deduction.create(s, change.id, card_id, mode, p.model_dump())
+                said = deduction.wishes(s, card_id)
+                p.heard = len(said)
+                deduction.create(s, change.id, card_id, mode, p.model_dump(), said)
 
         detail = {"run_id": change.id, "relay": relay}
         return service.jobs.start(
-            novel_id, card_id, KIND, f"推演「{name}」", _work(service, change.id), detail, accept=accept
+            novel_id, card_id, KIND, f"推演{name}", _work(service, change.id), detail, accept=accept
         )
 
 
@@ -244,8 +256,6 @@ def _carry_on(
 ) -> dict:
     """接着 run_id 这一次推。change 是接着之前要先改的。"""
     deduction.check_mode(mode)
-    with novels.session(service.root, novel_id) as s:
-        name = deduction.aims(s, card_id)["name"]
 
     def accept() -> None:
         with desk(service.root, novel_id, run_id) as d:
@@ -256,7 +266,8 @@ def _carry_on(
 
     with changes.continuing(service.root, novel_id, run_id):
         work, detail = _work(service, run_id), {"run_id": run_id, "relay": relay}
-        return service.jobs.start(novel_id, card_id, KIND, f"推演「{name}」", work, detail, accept=accept)
+        label = f"推演{card_names.mark(card_id)}"
+        return service.jobs.start(novel_id, card_id, KIND, label, work, detail, accept=accept)
 
 
 def answer(service: "Service", novel_id: str, card_id: str, question_id: str, given: Answer) -> dict:
@@ -275,7 +286,7 @@ def answer(service: "Service", novel_id: str, card_id: str, question_id: str, gi
 
 
 def say(service: "Service", novel_id: str, card_id: str, text: str) -> None:
-    """推演的时候作者说了一句：不打断，想下一步时读到。"""
+    """推演的时候作者说了一句：不打断，想下一步时读到。以后重推、接回、写这张卡的正文也都带着，说不要了用 deduction.drop_wish。"""
     text = text.strip()
     job = service.jobs.holder(novel_id, card_id)
     if job is None or job["kind"] != KIND:
@@ -295,9 +306,7 @@ def look(service: "Service", novel_id: str, card_id: str) -> dict:
     root = service.root
     held = service.jobs.latest(novel_id, card_id)
     with novels.session(root, novel_id) as s:
-        aims, runs = deduction.aims(s, card_id), deduction.runs(s, card_id)
-        if not aims["opening"] and (before := Timeline(s).approved_before(card_id)):
-            aims["opening"] = deduction.earlier_cards(s, before[-1:])[0]["endpoint"]
+        aims, runs = deduction.starting_aims(s, card_id), deduction.runs(s, card_id)
         half = _unfinished(s, card_id)
         run = half or next(iter(runs), None)
         seen = run and {k: getattr(run, k) for k in ("id", "mode", "said", "account")}
@@ -308,8 +317,8 @@ def look(service: "Service", novel_id: str, card_id: str) -> dict:
 
 
 def preview(root: Path, novel_id: str, card_id: str, step_id: str, rejoin_id: str = "") -> dict:
-    """重推以前先看会连累谁，什么都不改：steps 会重推第几步，affected 后面哪几步受影响、为什么，
-    chapters 动到的步里已经写成正文的是全书第几章。"""
+    """重推以前先看会连累谁，什么都不改：steps 会重推第几步，dropped 其中除了 step_id 自己、会拿掉的是哪几步 [{id, n, name}]，
+    affected 后面哪几步受影响、为什么，chapters 动到的步里已经写成正文的是全书第几章。"""
     with novels.session(root, novel_id) as s:
         found = route.read(s, card_id)
     first = found.step(step_id)["n"]
@@ -321,6 +330,10 @@ def preview(root: Path, novel_id: str, card_id: str, step_id: str, rejoin_id: st
     done = [x for x in found.chapters if x["status"] == chapterstore.DONE and touched & set(x["step_ids"])]
     return {
         "steps": list(range(first, last + 1)),
+        "dropped": [
+            {"id": x["id"], "n": x["n"], "name": x["event_short"] or x["event"] or x["choice"]}
+            for x in found.steps[first:last]
+        ],
         "affected": [{"id": x.step_id, "text": x.text} for x in hit],
         "chapters": [x["no"] for x in done],
     }

@@ -10,7 +10,18 @@ from novel_platform.errors import InvalidInput
 from novel_platform.jobs import Ask, Job
 from novel_platform.llm.models import Task
 from novel_platform.planning import volume_ai, volume_plan
-from novel_platform.storage import cardstore, changes, checks, deduction, ids, novels, shelf, volumes, volumestore
+from novel_platform.storage import (
+    card_names,
+    cardstore,
+    changes,
+    checks,
+    deduction,
+    ids,
+    novels,
+    shelf,
+    volumes,
+    volumestore,
+)
 from novel_platform.storage import jobs as store
 from novel_platform.storage.timeline import Timeline
 
@@ -106,7 +117,7 @@ def _work(service: "Service", card_id: str):
             return Ask("卷纲", {**question, "free_text": True, "skippable": True, "note": False, "link": link})
         job.progress("writing")
         keys = [k for k in volume_ai.ASKED if not volume["cells"][k]["text"]]
-        made = volume_ai.fill(model, text, keys, not_this=aims["endpoint"])
+        made = volume_ai.fill(model, text, keys, not_this=aims["endpoint"], unnamed=not now["name"])
         job.check()
         _put(job, service, card_id, now, made)
         return None
@@ -123,9 +134,9 @@ def _put(job: Job, service: "Service", card_id: str, now: dict, made: dict | Non
     """建卷、写卷纲，一次改动、一个事务。made 是空的就只抄一份梗概，别的等用到时再写。"""
     root, novel_id = service.root, job.novel_id
     card = _check(service, novel_id, card_id)
-    record = changes.recording(root, novel_id, who="ai", summary=f"「{card['title']}」升级为卷")
+    record = changes.recording(root, novel_id, who="ai", summary=f"{card_names.mark(card_id)}升级为卷")
     with record as change, job.saving() as detail:
-        volume_id = shelf.promote(root, novel_id, card_id, now["name"])
+        volume_id = shelf.promote(root, novel_id, card_id, now["name"] or (made or {}).get("name", ""))
         change.target = ids.make_ref("volume", volume_id)
         with novels.session(root, novel_id) as s:
             if now["ending"]:

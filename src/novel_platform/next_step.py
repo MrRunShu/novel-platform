@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import cardstore, changes, chapter_plans, chapterstore, mdsections, novels, refs
+from novel_platform.storage import card_names, cardstore, changes, chapter_plans, chapterstore, novels, refs
 from novel_platform.storage.jobs import WAITING
 from novel_platform.storage.models import Card, ChapterPlan, Deduction, Step, StepChapter
 from novel_platform.storage.timeline import Timeline
@@ -96,7 +96,7 @@ def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str
         card = cardstore.card_row(s, card_id) if card_id else _latest(s)
         if card is None:
             return None
-        card_id, title, endpoint = card.id, mdsections.card_title(card.body), card.endpoint
+        card_id, title, endpoint = card.id, card_names.name_of(s, card.id), card.endpoint
         plan = s.scalar(select(ChapterPlan.state).where(ChapterPlan.card_id == card_id))
         split = select(StepChapter.step_id)
         unsplit = select(Step.id).where(Step.card_id == card_id, Step.draft_of.is_(None), Step.id.not_in(split))

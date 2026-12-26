@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from novel_platform import deduce
 from novel_platform.planning import chapters, promote, volume_plan
-from novel_platform.storage import refs
+from novel_platform.storage import card_names, refs
 from novel_platform.world import blend, opening
 from novel_platform.writing import rework, write_chapter
 
@@ -39,7 +39,7 @@ def _push(service: "Service", novel_id: str, job: dict) -> dict:
     picked = [{"text": f"第 {x['n']} 步，{x['event']}：{x['choice']}"} for x in account["picked"]]
     fixed = [{"text": f"第 {x['n']} 步：{x['text']}"} for x in account["fixed"]]
     return {
-        "title": f"{job['label']}推完了",
+        "title": f"推演{card_names.mark(job['owner_id'])}推完了",
         "body": account["text"],
         "link": refs.card_ref(job["owner_id"]),
         "change_id": run["id"],
@@ -84,7 +84,10 @@ def _opening(service: "Service", novel_id: str, job: dict) -> dict | None:
     if now["step"] != "":
         return None
     by_ai = [{"text": f"{x['title']}{x['value']}"} for x in now["report"]["decided"] if x["by"] == "ai"]
-    return {"title": "世界观和主角都定好了", "link": "page:world", "sections": _section("picked", by_ai)}
+    opened = [{"text": f"故事线「{name}」，先放在线库里当候选"} for name in now["report"]["lines"]]
+    kept = "你点过头、改过的主角没有跟着世界重写，有对不上的请直接改。" if now["report"]["hero_kept"] else ""
+    sections = [*_section("picked", by_ai), *_section("added", opened)]
+    return {"title": "世界观和主角都定好了", "body": kept, "link": "page:world", "sections": sections}
 
 
 def _blend(service: "Service", novel_id: str, job: dict) -> dict | None:

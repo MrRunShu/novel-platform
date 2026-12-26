@@ -54,6 +54,8 @@ _ONLY_STAGE = """SELECT quote(steps.id) FROM stages AS it JOIN steps ON steps.ca
 _PARTS = {"step_changes": "step_id", "step_uses": "step_id", "step_lines": "step_id"}
 _LOOSE = {("lines", "end_step_id")}  # 只是指着，不算挂在下面：步没了，这条线就又没完
 
+_WHOLE = {"entries": "id", "entry_rules": "entry_id"}  # 一条设定连它的小规则算一样东西：哪一格说的是哪一条
+
 BODY = "正文"  # 清单里章正文那一项的 column
 CHANGED = "后来又改过"
 GONE = "后来已经删掉了"
@@ -88,6 +90,25 @@ def put_back(
         else:
             note(kept, "chapters", {"id": chapter[path]}, BODY, CHANGED if row else GONE)
     return kept
+
+
+def untouched_since(conn: sqlite3.Connection, entries: list[dict]) -> list[dict]:
+    """从要还原的记录里去掉后来又动过的设定：有一处和这几次改动写成的不一样，整条连小规则都不还原。"""
+    left: dict[tuple[str, str], dict | None] = {}  # 这几次改动写完时每一行的样子；删掉的是 None
+    owner = {}
+    for e in entries:  # 新的在前；没变的大格子不在新的那一笔里，往旧的里补
+        if e["tbl"] not in _WHOLE:
+            continue
+        row = e["tbl"], e["key"]["id"]
+        owner[row] = (e["new"] or e["old"])[_WHOLE[e["tbl"]]]
+        if left.setdefault(row, e["new"] and {}) is not None:
+            left[row] = {**(e["new"] or {}), **left[row]}
+    touched = {owner[row] for row, was in left.items() if was and _differs(read_row(conn, row[0], {"id": row[1]}), was)}
+    return [e for e in entries if owner.get((e["tbl"], e["key"].get("id") if e["op"] != "f" else "")) not in touched]
+
+
+def _differs(now: dict | None, was: dict) -> bool:
+    return now is None or any(now[c] != v for c, v in was.items() if c not in ("position", "updated_at"))
 
 
 def still_there(conn: sqlite3.Connection, files: FileWrites, entries: list[dict], reason: str) -> list[dict]:

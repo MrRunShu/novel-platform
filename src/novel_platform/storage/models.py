@@ -375,7 +375,8 @@ class Issue(Base):
 
 class Deduction(Base):
     """一次推演。谁在跑、停没停在 jobs 表；这里只存接着推要知道的。id 就是它那次改动的 id（changes）。
-    改动记录不记这张表：撤掉一次推演，留下的这一行只说明有过这么一次。"""
+    改动记录不记这张表：撤掉一次推演，留下的这一行只说明有过这么一次。
+    said 是作者中途说的话：n 是说的时候在推第几步，0 是前几次推演时说的；once 是只管那一步的，再推就不带了。"""
 
     __tablename__ = "deductions"
     __table_args__ = (Index("ix_deductions_card", "card_id"),)
@@ -384,7 +385,7 @@ class Deduction(Base):
     card_id: Mapped[str] = mapped_column(ForeignKey("cards.id", ondelete="CASCADE"))
     mode: Mapped[str] = mapped_column(Text)  # ask 关键的地方停下来问 / auto 完全不问
     progress: Mapped[dict] = mapped_column(JSON)  # 推到哪了，形状见 deduce.next_action.Progress
-    said: Mapped[list[dict]] = mapped_column(JSON, default=list)  # 作者中途说的话 [{n 说的时候在推第几步, text}]
+    said: Mapped[list[dict]] = mapped_column(JSON, default=list)  # [{n, text, once}]，见类说明
     account: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), default=None)  # 推完的交代；空＝还没推完
     created: Mapped[str] = mapped_column(Text, default="")
 
@@ -454,7 +455,7 @@ class Entry(Base):
     intro: Mapped[str] = mapped_column(Text, default="")  # 介绍，平常是一句话
     happened: Mapped[str] = mapped_column(Text, default="")  # 发生在什么时候，只有历史用
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
-    links: Mapped[list[str]] = mapped_column(JSON, default=list)  # 关联的条目、人物
+    links: Mapped[list[str]] = mapped_column(JSON, default=list)  # 关联的条目、人物、力量体系
     later: Mapped[str] = mapped_column(Text, default="")  # 以后的打算：推演看得到，写章看不到
     spare: Mapped[bool] = mapped_column(Boolean, default=False)  # 备用：AI 不读
     hinders: Mapped[bool] = mapped_column(Boolean, default=False)  # 是会拦住主角的规矩
