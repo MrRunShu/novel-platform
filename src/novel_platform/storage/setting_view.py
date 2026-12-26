@@ -21,6 +21,7 @@
 
 import re
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from sqlalchemy import or_, select
@@ -86,11 +87,13 @@ def _columns(model):
     return select(*model.__table__.columns)
 
 
-def read(s: Session, who: str, moment: Moment, items_of: list[str] | None = None) -> Settings:
+def read(
+    s: Session, who: str, moment: Moment, items_of: list[str] | None = None, *, hide: Collection[str] = ()
+) -> Settings:
     """who 是 AUTHOR、PLAN、CHECK、WRITE；moment 是 timeline 的 OPENING、before_chapter(章)、after_chapter(章)，
     页面另可用 LATEST（不截断）。写第 N 章用 before_chapter：那一章才出场的人和东西看得到，那一章里的变化还没发生。
     items_of 是要看哪几个人物的能力、状态、资源、关系（引用），其余人物的 items 是空的；不给是全部。书写长了，变化大半都在这里，
-    只要名单、只要几个人的就别全读。"""
+    只要名单、只要几个人的就别全读。hide 是另外要瞒住的几样（引用），当成没有，别处提到它的名字也去掉。"""
     if who not in _HIDDEN_CELLS:
         raise InvalidInput("不知道是给谁看的")
     if moment == LATEST and who != AUTHOR:
@@ -100,7 +103,7 @@ def read(s: Session, who: str, moment: Moment, items_of: list[str] | None = None
         items = items.where(PersonItem.person_id.in_([ids.id_of(ref) for ref in items_of]))
         wanted = items.with_only_columns(PersonItem.id)
         said = said.where(or_(SettingChange.item_id.is_(None), SettingChange.item_id.in_(wanted)))
-    return _Reading(s, who, moment, Timeline(s), said, items).settings()
+    return _Reading(s, who, moment, Timeline(s), said, items, hide).settings()
 
 
 def in_hand(s: Session, order: Timeline, moment: Moment) -> dict[str, list[dict]]:
@@ -112,9 +115,9 @@ def in_hand(s: Session, order: Timeline, moment: Moment) -> dict[str, list[dict]
 
 
 class _Reading:
-    def __init__(self, s: Session, who: str, moment: Moment, order: Timeline, said, items) -> None:
+    def __init__(self, s: Session, who: str, moment: Moment, order: Timeline, said, items, hide=()) -> None:
         """said、items 是要读哪些变化、人物的哪些项的查询。"""
-        self.s, self.who, self.moment, self.order, self.items = s, who, moment, order, items
+        self.s, self.who, self.moment, self.order, self.items, self.hide = s, who, moment, order, items, hide
         self._sort_changes(said)
 
     def _sort_changes(self, said) -> None:
@@ -186,6 +189,7 @@ class _Reading:
             if self.who in (WRITE, CHECK) and row.state == fields.PENDING:
                 cells = row.prev
             hidden = row.state == fields.REJECTED or row.id in self.unborn or cells is None
+            hidden = hidden or fields.ref_of(row) in self.hide
             if not hidden and (self.who == AUTHOR or not cells["spare"]):
                 out.append((row, cells))
         return out

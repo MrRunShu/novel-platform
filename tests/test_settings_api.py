@@ -5,7 +5,7 @@ import logging
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, FakeToolChat, ai_message, outline_reply, split_reply
+from conftest import NO_PROBLEMS, PLAN_GUIDE, UPDATE, FakeChat, FakeToolChat, ai_message, outline_reply, split_reply
 from fake_keys import MemoryKeys
 from fastapi.testclient import TestClient
 from only_local import only_local  # noqa: F401
@@ -24,14 +24,13 @@ from novel_platform.storage.app_settings import SettingsStore
 KEY = "good-key-1234567890-wxyz"
 BAD = "bad-key-0987654321-abcd"
 URL = "/api/settings"
-UPDATE = '{"线记录": [], "变化": [], "新线候选": []}'
 _ORDINARY = {
     Task.CHAT: lambda: FakeToolChat(script=[ai_message("好")]),
     Task.WORLD: lambda: FakeChat(responses=["【总纲】\n一个小故事"]),
     Task.PLOT: lambda: FakeChat(responses=[split_reply([(1, 1), (2, 2)]), outline_reply("桥断了。", "上了船。")]),
     Task.WRITING: lambda: FakeChat(responses=["# 入席\n\n第一段正文。"]),
-    Task.REVIEW: lambda: FakeChat(responses=['{"写到章末": true, "说明": "写到了"}']),
-    Task.AFTER: lambda: FakeChat(responses=["概述", UPDATE]),
+    Task.REVIEW: lambda: FakeChat(responses=[NO_PROBLEMS], sides={}),
+    Task.AFTER: lambda: FakeChat(responses=[UPDATE]),
 }
 
 
@@ -102,7 +101,8 @@ def test_each_task_calls_only_its_own_model(world):
     written = builders.write(svc, nid, card)
     assert written.state == "done", written
     assert newly_called() == {"writing", "review", "after_chapter"}
-    assert [len(world.made[t].calls) for t in ("writing", "review", "after_chapter")] == [1, 1, 2]
+    assert [len(world.made[t].calls) for t in ("writing", "review", "after_chapter")] == [1, 1, 1]
+    assert world.made["writing"].asked("chapter_think")  # 想和写用同一个
     done = chapterstore.read_card_chapter(root, nid, card, chapter["id"])
     assert (done["summary"], done["update_error"]) == ("概述", "")
 
@@ -129,19 +129,13 @@ def test_the_reviewer_is_not_needed_when_there_is_nothing_to_review(world):
     nid = svc.create_novel("书")
     card = builders.card(root, nid)
     builders.planned_chapter(root, nid, card, story="开席")
-    world.made["after_chapter"].refill("概述", "不是 JSON", "不是 JSON", "不是 JSON", UPDATE)
+    world.made["after_chapter"].refill("不是 JSON", "不是 JSON", "不是 JSON", UPDATE)
     written = builders.write(svc, nid, card)  # 检查做完了，更新没成
     [chapter] = chapterstore.read_card_chapters(root, nid, card)
-    assert written.state == "done" and chapter["check"] is not None and chapter["update_error"]
+    assert written.state == "done" and chapter["update_error"]
     world.put("/tasks/review", {"provider": "other", "model": "chat"})
     world.keys.delete("other")
     assert svc.retry_chapter_update(nid, card, chapter["id"])["error"] == ""
-
-    svc.check_chapter_end = False
-    builders.planned_chapter(root, nid, card, story="第二章")
-    world.made["writing"].refill("# 夜谈\n\n第二段正文。")
-    world.made["after_chapter"].refill("概述", UPDATE)
-    assert builders.write(svc, nid, card).state == "done"
 
 
 # ---- 接口 ----

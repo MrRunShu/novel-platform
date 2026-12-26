@@ -1,4 +1,4 @@
-"""用户动作的编排：建书删书删卡、采纳、按批注改。不碰 HTTP，也不碰文件路径。
+"""用户动作的编排：建书删书删卡、采纳。不碰 HTTP，也不碰文件路径。
 每个方法都是"调用 storage / planning / 模型"。
 """
 
@@ -14,7 +14,6 @@ from novel_platform.llm import trace
 from novel_platform.llm.models import Models, Task
 from novel_platform.llm.usage import UsageHandler
 from novel_platform.planning import drafting
-from novel_platform.planning.annotate import apply_annotations
 from novel_platform.storage import (
     cardstore,
     changes,
@@ -25,6 +24,7 @@ from novel_platform.storage import (
     state,
 )
 from novel_platform.writing import write_chapter
+from novel_platform.writing.desk import Desk
 
 # 控制台里哪些格子是作者亲手写的内容：改了它们就是认可这张卡。people、attached_lines 不是
 ACCEPTING = {"idea", "core"}
@@ -36,7 +36,6 @@ class Service:
         root: Path,
         models: Models,
         plan_guide: Optional[dict] = None,
-        check_chapter_end: bool = True,
     ) -> None:
         self.root = Path(root)
         self.models = models  # 没连服务商时应用也能启动，调用模型时才报错
@@ -45,7 +44,6 @@ class Service:
         targets = {t["id"]: t for t in plan_guide["targets"]} if plan_guide else {}
         self.chapter_task = targets.get("chapter")
         self.outline_task = targets.get("outline")
-        self.check_chapter_end = check_chapter_end  # 每章写完后是否让模型判断一次有没有写到该停的地方
         self.jobs = Jobs(self.root)  # 写章、分章这些大活的占位和后台线程：同一张卡同一时间只干一件
         # 新开书、融合接在这里：Opening(self.root, self.jobs, self.models.get)、Blending(同样三个, 上一个)；
         # 聊天的口子是 ChatManager.send：opening.look 里有 question 时，作者的话先交给 opening.said
@@ -65,10 +63,6 @@ class Service:
         model = self.models.get(task)
         job = trace.Job(job) if isinstance(job, str) else job
         return model.with_config(callbacks=self.callbacks_for(novel_id, model, job))
-
-    def _card_label(self, novel_id: str, card_id: str) -> str:
-        """轨迹文件名里认卡用。"""
-        return cardstore.read_card(self.root, novel_id, card_id)["title"][:10]
 
     # ---- 小说和故事卡的增删 ----
 
@@ -141,13 +135,6 @@ class Service:
         spec = self.outline_task["spec"]
         return drafting.draft(self.root, novel_id, volume_id, model, spec, brief=brief, said=said, previous=previous)
 
-    def apply_annotations(self, novel_id: str, card_id: str, notes: list[dict]) -> dict:
-        """让 AI 按作者的批注改这张卡的章，返回 {change_id, summary, touched}。这张卡正在写章时拒绝。
-        AI 的路径，不认可这张卡。"""
-        self.ensure_card_free(novel_id, card_id)
-        model = self.model_for(novel_id, Task.PLOT, f"按批注改_{self._card_label(novel_id, card_id)}")
-        return apply_annotations(self.root, novel_id, card_id, notes, model)
-
     def undo_change(self, novel_id: str, change_id: str, *, confirm: bool = False, back: bool = False) -> dict:
         """撤销一次改动，back 为真是把撤销过的恢复回来；返回值见 changes.undo。它碰过的卡上正有大活时拒绝。"""
         for card_id in changes.touched_cards(self.root, novel_id, change_id):
@@ -161,15 +148,14 @@ class Service:
         chapterstore.delete_chapter(self.root, novel_id, card_id, chapter_id)
 
     def retry_chapter_update(self, novel_id: str, card_id: str, chapter_id: str) -> dict:
-        """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（概述、章末检查、写完后更新，
+        """章页上"更新失败"的重试：对写完的、记着没做完或失败的章，把落笔之后的事补齐（查和改、写后更新，
         和写完时同一个函数），返回 {proposed, error}。这张卡正有别的活时拒绝；这次又失败了也不是 HTTP 错误
         （失败原因照样存在章上，error 非空）。不自动重试，只有作者点才做。"""
         chapter = chapterstore.read_card_chapter(self.root, novel_id, card_id, chapter_id)
         if chapter["status"] != chapterstore.DONE or not chapter["update_error"]:
             raise errors.InvalidInput("这一章没有失败的更新可以重试")
         with self.jobs.hold(novel_id, card_id, "update", f"更新第 {chapter['position']} 章的记录") as held:
-            job = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
-            models = write_chapter.after_models(self, novel_id, job, checked=chapter["check"] is not None)
+            call = trace.Job(f"重试写后更新_第{chapter['position']}章", chapter=chapter_id)
             with write_chapter.same_change(self.root, novel_id, chapter_id):
-                after = write_chapter.finish_after(held, self, novel_id, card_id, chapter_id, models)
+                after = write_chapter.after_landing(Desk(held, self, card_id, call), chapter_id)
         return {"proposed": after["proposed"], "error": after["error"]}

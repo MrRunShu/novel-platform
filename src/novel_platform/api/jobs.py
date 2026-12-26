@@ -12,6 +12,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
 from novel_platform.planning import chapters
+from novel_platform.writing import rework
 from novel_platform.writing.write_chapter import MODES, resume_writing, start_writing
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
@@ -28,13 +29,15 @@ class WriteItem(BaseModel):
 class WriteIn(BaseModel):
     items: list[WriteItem] = Field(default_factory=list, max_length=_ITEMS_MAX)  # 按顺序要写的章
     rest: bool = False  # items 写完后，接着把这张卡没写的章都写完
+    auto: bool = False  # 完全不问：提出来的东西直接入库，改不好的地方 AI 自己定
 
 
 @router.post(_CHAPTERS + "/write")
 def write(novel_id: str, card_id: str, body: WriteIn, request: Request):
     """在后台开始写章，马上返回这件活；进度从事件流看。请求不合法、这张卡正有别的活在干是 400。"""
     items = [item.model_dump() for item in body.items]
-    return {"job": start_writing(request.app.state.service, novel_id, card_id, items, rest=body.rest)}
+    service = request.app.state.service
+    return {"job": start_writing(service, novel_id, card_id, items, rest=body.rest, auto=body.auto)}
 
 
 @router.get("/jobs")
@@ -52,11 +55,13 @@ def stop(novel_id: str, job_id: str, request: Request):
 
 @router.post("/jobs/{job_id}/resume")
 def resume(novel_id: str, job_id: str, request: Request):
-    """接着一件停了、出错、中断的写章或分章，返回新的那件活。写章是接着写、重写还是只补更新由后端按章的现状定。"""
+    """接着一件停了、出错、中断的写章、分章或按意见改，返回新的那件活。写章是接着写、重写还是只做剩下的由后端按章的现状定。"""
     service = request.app.state.service
     job = service.jobs.read(novel_id, job_id)
     if job and job["kind"] == chapters.KIND:
         return {"job": chapters.start(service, novel_id, job["owner_id"], auto=job["detail"]["auto"])}
+    if job and job["kind"] == rework.KIND:
+        return {"job": rework.start(service, novel_id, job["owner_id"], job["detail"]["notes"])}
     return {"job": resume_writing(service, novel_id, job_id)}
 
 

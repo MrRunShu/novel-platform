@@ -51,7 +51,7 @@ def test_find_scored_agrees_with_find(library, fake_embedder):
 
 def test_a_chat_turn_records_names_query_and_matching_scores(tmp_path, library, fake_embedder):
     (row,) = chat_rows(tmp_path)
-    assert 3 <= len(row["names"]) <= 5 and len(row["scores"]) == len(row["names"])
+    assert 2 <= len(row["names"]) <= 3 and len(row["scores"]) == len(row["names"])
     assert row["query"].startswith("## 作者这句话\n聊聊技巧3") and len(row["query"]) <= retrieve.QUERY_CHARS
     assert all(score == round(score, 3) for score in row["scores"])
 

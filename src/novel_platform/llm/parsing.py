@@ -1,7 +1,7 @@
 """把模型的回复解析成结构化结果，以及验收规则：统一放在这里。
 
 模型回复解析失败抛 AgentOutputError；规划指导文件（配置）不合格抛 InvalidInput。
-具体到模型回复：parse_outline_draft、parse_check 等不合格都抛 AgentOutputError。
+具体到模型回复：parse_outline_draft 等不合格都抛 AgentOutputError。
 结果都是字典/列表。
 """
 
@@ -15,11 +15,10 @@ from pydantic import (
     Field,
     FiniteFloat,
     StrictBool,
-    StrictStr,
+    StrictInt,
     StringConstraints,
     ValidationError,
     ValidationInfo,
-    field_validator,
     model_validator,
 )
 
@@ -145,17 +144,6 @@ def parse_outline_draft(reply: str) -> str:
     return body
 
 
-class ChapterCheck(BaseModel):
-    reached: StrictBool
-    note: StrictStr = ""
-
-
-def parse_check(reply: str) -> dict:
-    """一章写完后的章末检查结果：{"reached", "note"}。找不到 JSON 或结构不合格抛 AgentOutputError。"""
-    result = validate(ChapterCheck, extract_json(reply), "章检查结果")
-    return {"reached": result.reached, "note": result.note.strip()}
-
-
 _Text = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=checks.TEXT_MAX)
 ]  # 和 checks.check_text 同一个上限
@@ -204,75 +192,34 @@ def _new_line_dicts(new_lines: list[_NewLine]) -> list[dict]:
     return list(out.values())
 
 
-# ---- 按批注改 ----
-
-
-class _Change(BaseModel):
-    target: StrictStr
-    field: StrictStr
-    value: StrictStr
-
-
-class AnnotationReply(BaseModel):
-    changes: list[_Change] = Field(min_length=1)
-    reply: NonEmptyStr
-
-    @model_validator(mode="after")
-    def _within_whitelist(self, info: ValidationInfo):
-        """每一处修改都必须是 annotate 允许的格子，字数不超上限，同一格不改两次；问题一起报，重问时能一次改全。"""
-        cells, problems, seen = info.context["cells"], [], set()
-        for c in self.changes:
-            limit = cells.get((c.target, c.field))
-            if limit is None:
-                problems.append(f"「{c.target} / {c.field}」不是可改的格子，只能改标了「可改」的格子")
-            elif len(c.value.strip()) > limit:
-                problems.append(f"「{c.target} / {c.field}」最长 {limit} 字")
-            if (c.target, c.field) in seen:
-                problems.append(f"「{c.target} / {c.field}」改了不止一次")
-            seen.add((c.target, c.field))
-        if problems:
-            raise ValueError("；".join(problems))
-        return self
-
-
-def parse_annotation(reply: str, cells: dict) -> dict:
-    """按批注改的回复 -> {changes: [{target, field, value}], reply}。cells 是能改的格子；
-    改了白名单外的格子、字数超限、没有任何修改都抛 AgentOutputError，原因写全。"""
-    result = validate(AnnotationReply, extract_json(reply), "按批注改的回复", context={"cells": cells})
-    return {
-        "changes": [{"target": c.target, "field": c.field, "value": c.value.strip()} for c in result.changes],
-        "reply": result.reply,
-    }
-
-
-# ---- 写完后更新：线上的记录、设定的变化、新线候选（prompts/line_update.md） ----
+# ---- 写后更新（prompts/chapter_update.md） ----
 
 
 class _RecordCandidate(BaseModel):
     line: NonEmptyStr = Field(alias="线")
     text: NonEmptyStr = Field(alias="原文")
     note: _Text = Field("", alias="说明")
-    closes_seed: _Text = Field("", alias="收的伏笔")  # 收了清单里的那一笔伏笔（照抄内容）；空＝没收伏笔
     closes_line: StrictBool = Field(False, alias="收了这条线")
 
 
-class _SeedCheck(BaseModel):
-    """对照这一章伏笔清单里的一笔：内容照抄清单；写出来了就把正文里对应的原句放在"原文"（没写出来留空）。"""
+class _PlannedCheck(BaseModel):
+    """打算写在这一章的一件事写出来没有；写出来了就给出原文。"""
 
-    what: NonEmptyStr = Field(alias="内容")
+    number: StrictInt = Field(alias="编号")
     written: StrictBool = Field(alias="写出来了")
     text: _Text = Field("", alias="原文")
 
 
-class _KnowingCheck(BaseModel):
-    """对照这一章信息账本里登记的一条：事实和谁照抄登记的，写出来了就是正文里真的让他知道了。"""
+class _Arrival(BaseModel):
+    """正文里新出场的人和东西。档位只有人物有。"""
 
-    fact: NonEmptyStr = Field(alias="事实")
-    who: NonEmptyStr = Field(alias="谁")
-    written: StrictBool = Field(alias="写出来了")
+    name: Annotated[NonEmptyStr, Field(max_length=60)] = Field(alias="名字")
+    kind: Literal["人物", "势力", "地点", "物品"] = Field(alias="是什么")
+    tier: Literal["", "主角", "主要人物", "次要人物", "工具人"] = Field("", alias="档位")
+    intro: _Text = Field("", alias="一句话")
 
 
-# 写完后更新能改的栏：人物的各项、人物的格子、设定的格子
+# 写后更新能改的栏：人物的各项、人物的格子、设定的格子
 ITEM_COLUMNS = (fields.ABILITY, fields.STATE, fields.RESOURCE, fields.RELATION)
 PERSON_CELLS = {fields.PersonCells.model_fields[cell].title: cell for cell in ("identity", "stance")} | {"归属": "main"}
 ENTRY_CELLS = {fields.EntryCells.model_fields["intro"].title: "intro"}
@@ -295,7 +242,7 @@ class _ChangeCandidate(BaseModel):
     quote: NonEmptyStr = Field(alias="原文")
 
     def problem(self, body: str, names: dict, has: set[tuple[str, str, str]]) -> str:
-        """names 见 LineUpdate._cross_checks；has 是到这一条为止谁的哪一栏有哪几样，这一条的结果也记进去。没有问题是空串。"""
+        """names 见 ChapterUpdate._cross_checks；has 是到这一条为止谁的哪一栏有哪几样，这一条的结果也记进去。没有问题是空串。"""
         what = f"变化「{self.who} · {self.name or self.column}」"
         if self.who not in names["设定" if self.column in ENTRY_CELLS else "人物"]:
             return f"{what}：「{self.who}」不在名单里，或没有「{self.column}」这一栏"
@@ -318,61 +265,40 @@ class _ChangeCandidate(BaseModel):
         return ""
 
 
-class LineUpdate(BaseModel):
-    records: list[_RecordCandidate] = Field(default_factory=list, alias="线记录")
+class ChapterUpdate(BaseModel):
+    summary: NonEmptyStr = Field(alias="概述")
+    planned: list[_PlannedCheck] = Field(default_factory=list, alias="打算对照")
     changes: list[_ChangeCandidate] = Field(default_factory=list, alias="变化")
+    arrived: list[_Arrival] = Field(default_factory=list, alias="新出场")
+    records: list[_RecordCandidate] = Field(default_factory=list, alias="线记录")
     new_lines: list[_NewLine] = Field(default_factory=list, alias="新线候选")
-    seed_check: list[_SeedCheck] = Field(default_factory=list, alias="伏笔对照")
-    knowing_check: list[_KnowingCheck] = Field(default_factory=list, alias="知情对照")
-
-    @field_validator("knowing_check", mode="before")
-    @classmethod
-    def _ignored_without_ledger(cls, value, info: ValidationInfo):
-        """names 里没有"知情"（书里没有参照线）时账本不启用：模型写了「知情对照」也整个丢掉，不报错。"""
-        return value if "知情" in (info.context or {}).get("names", {}) else []
 
     @model_validator(mode="after")
     def _cross_checks(self, info: ValidationInfo):
         """body 是本章正文；names 是 {"人物": {名字: ref}, "设定": {名字: ref}, "势力": {名字: ref}, "线": {已确认的线名: id}，
-        "各项": {人物名: {能力、状态、资源、关系: 现在有的几样的名字}}，
-        可选 "待批线": {这张卡上提的、仍待确认的线名: id}，
-        可选 "伏笔": {"plant": [本章计划埋的伏笔内容], "close": [本章计划收的、已经埋下的伏笔内容]}，
-        可选 "知情": [(事实, 谁)]（本章信息账本里计划的条目；没有这个键就是账本没启用，「知情对照」被丢掉）}。所有问题一起报。"""
+        "各项": {人物名: {能力、状态、资源、关系: 现在有的几样的名字}}，"待批线": {这张卡上提的、仍待确认的线名: id}，
+        "打算": 打算写的事有几件}。所有问题一起报。"""
         body, names, problems = info.context["body"], info.context["names"], []
-        seeds = names.get("伏笔", {"plant": [], "close": []})
-        candidates = {n.name for n in self.new_lines}
+        if sorted(x.number for x in self.planned) != list(range(1, names["打算"] + 1)):
+            problems.append(
+                f"「打算对照」要把 1 到 {names['打算']} 每一条都写一次" if names["打算"] else "没有打算要对照"
+            )
+        for x in self.planned:
+            if x.written and (not x.text or x.text not in body):
+                problems.append(f"打算第 {x.number} 条的原文必须是正文里的原句，正文里找不到：「{x.text[:30]}」")
+        candidates, used = {n.name for n in self.new_lines}, {r.line for r in self.records}
         for n in self.new_lines:
             if n.name in names["线"]:
                 problems.append(f"新线候选「{n.name}」和线库里已有的线重名")
             if not n.role:
                 problems.append(f"新线候选「{n.name}」的作用不能是空的")
-        used = {r.line for r in self.records}
-        for n in self.new_lines:
             if n.name not in used:
                 problems.append(f"新线候选「{n.name}」没有对应的记录：新线要从一条记录开始")
         for r in self.records:
             if r.text not in body:
                 problems.append(f"记录的原文必须是正文里的原句，正文里找不到：「{r.text[:30]}」")
-            if r.line not in names["线"] and r.line not in names.get("待批线", {}) and r.line not in candidates:
+            if r.line not in {*names["线"], *names["待批线"], *candidates}:
                 problems.append(f"记录的线「{r.line}」既不在线库里，也不在新线候选里")
-        for r in self.records:
-            if r.closes_seed and r.closes_line:
-                problems.append(f"线「{r.line}」的记录同时写了「收的伏笔」和「收了这条线」：一个节点只能收一样")
-            elif r.closes_seed and r.closes_seed not in seeds["close"]:
-                problems.append(f"记录「收的伏笔」里的「{r.closes_seed[:20]}」不在本章计划收的伏笔清单里")
-        for c in self.seed_check:
-            if c.what not in seeds["plant"]:
-                problems.append(
-                    f"伏笔对照里的「{c.what[:20]}」不在本章计划埋的伏笔清单里：只对照清单，不要从正文里另找"
-                )
-            elif c.written and c.text and c.text not in body:
-                problems.append(f"伏笔对照「{c.what[:20]}」的原文必须是正文里的原句，正文里找不到：「{c.text[:30]}」")
-        planned = names.get("知情", [])
-        for c in self.knowing_check:
-            if (c.fact, c.who) not in planned:
-                problems.append(
-                    f"知情对照里的「{c.who}知道{c.fact[:20]}」不在本章计划让谁知道的清单里：只对照清单，不要从正文里另找"
-                )
         had = names["各项"].items() if self.changes else ()
         has = {(who, column, name) for who, columns in had for column, mine in columns.items() for name in mine}
         problems += filter(None, [c.problem(body, names, has) for c in self.changes])
@@ -381,25 +307,9 @@ class LineUpdate(BaseModel):
         return self
 
 
-def parse_line_update(reply: str, body: str, names: dict) -> dict:
-    """写完后更新的回复 -> {records: [{line, text, note, closes_seed(收的伏笔内容，空＝没收伏笔), closes_line}],
-    changes: [{who, column, name, to, delta, good, ended, why, quote}], new_lines: [{name, role, main_impact, planned_clash, people_note, is_main, is_long}],
-    seed_check: [{what, written, text}], knowing_check: [{fact, who, written}]}；线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、
-    线名不认识……）抛 AgentOutputError，原因写全。三样都可以是空的。"""
-    result = validate(LineUpdate, extract_json(reply), "写完后更新的回复", context={"body": body, "names": names})
-    return {
-        "records": [
-            {
-                "line": r.line,
-                "text": r.text,
-                "note": r.note,
-                "closes_seed": r.closes_seed,
-                "closes_line": r.closes_line,
-            }
-            for r in result.records
-        ],
-        "changes": [c.model_dump() for c in result.changes],
-        "new_lines": _new_line_dicts(result.new_lines),
-        "seed_check": [{"what": c.what, "written": c.written, "text": c.text} for c in result.seed_check],
-        "knowing_check": [{"fact": c.fact, "who": c.who, "written": c.written} for c in result.knowing_check],
-    }
+def parse_chapter_update(reply: str, body: str, names: dict) -> dict:
+    """写后更新的回复 -> {summary, planned: [{number, written, text}], changes: [{who, column, name, to, delta, good, ended, why, quote}],
+    arrived: [{name, kind, tier, intro}], records: [{line, text, note, closes_line}], new_lines: [形状见 _new_line_dicts]}；
+    线、人物仍是名字，落库时才对成 id。不合格（原文不在正文里、人物不在名单、线名不认识……）抛 AgentOutputError，原因写全。"""
+    result = validate(ChapterUpdate, extract_json(reply), "写后更新的回复", context={"body": body, "names": names})
+    return {**result.model_dump(), "new_lines": _new_line_dicts(result.new_lines)}

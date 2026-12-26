@@ -12,8 +12,8 @@ from novel_platform.skills import index, library
 
 _log = logging.getLogger(__name__)
 
-MAX_FOUND = 5  # 每次最多返回几个文件
-MIN_FOUND = 3  # 至少返回几个：第一名之外分数差太多的会被丢掉，但留够这么多
+MAX_FOUND = 3  # 每次最多返回几个文件：带多了，写的人会忙着照做
+MIN_FOUND = 2  # 至少返回几个：第一名之外分数差太多的会被丢掉，但留够这么多
 MARGIN = 0.05  # 比第一名低超过这个分数就丢掉。这三个数没实测过，看效果再调
 QUERY_CHARS = 600  # query 字数上限，所有调用点共用；向量接口对输入长度有限制，由 find 统一截断
 FIELD_CHARS = 200  # make_query 里每个字段最多留多少字：一两个长字段不能把别的挤出 QUERY_CHARS

@@ -57,15 +57,21 @@ src/novel_platform/
     usage.py          token 用量记录（模型回调）
     test_input.py     测试用补充输入：按角色名存补充文字、干跑开关（只在内存里，见下文）
   writing/          写章
-    write_chapter.py  流式写一章：新写、续写、重写，边写边自动存盘，可停
-    bundle.py         写章组件：这一章开写时交给模型的分段
-    chapter_check.py  写完后的程序检查：字数、还不该露面的设定、有没有写到该停的地方
-    lines_update.py   写完后更新：提线记录、设定变化、新线候选（待确认）
-  planning/         分章、起草卷纲、按批注改
+    write_chapter.py  写章的活：一章章写，写完阶段、整张卡连读，停和接着做
+    draft.py          写出一章的正文：重对停在哪、想、流式写、落笔
+    bundle.py         写章材料 Material：想、写、改能看到什么只在这里挑
+    facts.py          写到这一章为止定下的事，给检查和更新用（看得到秘密和状态）
+    check.py          找一章的毛病：能数的程序数，别的问审核模型；不让改稿的人看到秘密
+    revise.py         照毛病只改那几段：搜技巧、守住作者写过的段落和字数
+    polish.py         查和改的循环，最多两轮；三层检查都走它，改不好的进问题表
+    review.py         写完阶段、整张卡以后看什么，和整张卡的收尾（伏笔、升档）
+    chapter_update.py 写后更新：概述、对照打算、变化、新出场的人、线记录（待确认）
+    rework.py         作者对正文提意见，和只改正文的几段
+    desk.py           一件写章的活里各步共用的东西
+  planning/         分章、起草卷纲
     chapters.py       分章的一条路：后台活、停和接着做、生效，作者改过章纲以后重对停在哪
     chapter_ai.py     分章问模型的三件事：步归成章、每章的章纲、重对停在哪
     step_text.py      路线图上的步写成给模型看的话
-    annotate.py       按作者的批注，让 AI 改章纲、实际结尾、终点
     drafting.py       专门起草卷纲：带对口技巧单独调一次模型出稿
   storage/          所有文件和库的访问都在这里，别的模块不碰路径
     files.py          读写文本、jsonl、全局文件锁
@@ -87,6 +93,8 @@ src/novel_platform/
     refs.py           内容引用（ref）的解析，按种类读、写
     marks.py          作者标记表的存取
     authors.py        每段文字是谁写的
+    paragraphs.py     章正文的一段段：切开、谁写的、换掉几段
+    book_style.py     这本书的写法四格
     changes.py        一次改动：开、续记、撤、恢复、列出来；改全文的入口 apply_write
     turns.py          聊天的一句话：里面的改动算在它头上，整句退回
     activity.py       这本书有没有 AI 的活在跑
@@ -102,7 +110,8 @@ src/novel_platform/
     state.py          上次打开、看过的章、用量.jsonl
   prompts/          提示词和指导文件
     plan_guide.json        卷纲、章的写法说明
-    *.md                   各角色的提示词（分章、写章、聊天、章概要、写作技巧）
+    *.md                   各角色的提示词（分章、写章、查和改、聊天、写作技巧）；writing_style.md 是文风
+    ai_words.json          AI 爱用的套话，各自一章最多几次
 frontend/
   index.html        入口，含 import map
   css/              tokens.css（设计变量）、components.css
@@ -126,7 +135,7 @@ tests/              pytest，全部用假模型
 $env:NOVEL_TEST_INPUTS="1"; uvicorn --factory novel_platform.app:create_app
 ```
 
-给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `chapter_outline`、`plan_chapter_draft`）：
+给某个角色贴文字（角色名取 `src/novel_platform/prompts/*.md` 的文件名，如 `chapter_outline`、`chapter_write`）：
 
 ```powershell
 Invoke-RestMethod -Method Put -Uri http://127.0.0.1:8000/api/test-input/chapter_outline -ContentType "application/json; charset=utf-8" -Body '{"text": "第一卷：主角入山拜师。"}'
@@ -140,7 +149,7 @@ curl -X PUT http://127.0.0.1:8000/api/test-input/chapter_outline -H "Content-Typ
 
 干跑（只返回将要发给模型的完整提示词，不调模型）：`PUT /api/test-input-dry-run`，请求体 `{"on": true}`；关掉用 `{"on": false}`。开着时，走 `ask()` 的规划类接口（如 `/plan/generate`）返回 200 和 `{"dry_run": true, "system": "...", "user": "..."}`。
 
-写章这条链上的角色（`plan_chapter_draft`、`chapter_summary`、`line_update`、`chapter_check`）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
+写章这条链上的角色（`chapter_think`、`chapter_write`、`chapter_check`、`chapter_revise`、`chapter_update` 等）不参与干跑：补充文字照样拼进去，但模型照常调用。因为写章走 SSE，调用前后会改库、清状态，干跑会留下副作用；想看写章的提示词，请用 `GET .../chapters/{id}/bundle` 预览。
 
 数据只在进程内存里，不写库、不写书的目录，重启即清。聊天 agent 不走这条路（它直接调模型），贴了也不生效。
 

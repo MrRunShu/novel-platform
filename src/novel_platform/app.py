@@ -61,6 +61,7 @@ _STATUS = {  # 异常类型 -> HTTP 状态码；路由里不写 try/except
     errors.InvalidInput: 400,
     errors.NotFound: 404,
     errors.BookVersionError: 409,
+    errors.Conflict: 409,
     errors.LLMError: 502,
     errors.AgentOutputError: 502,
 }
@@ -131,7 +132,7 @@ def _make_service(s: Settings) -> Service:
         _log.warning("读不了设置或密钥，技巧检索没装上", exc_info=True)
     threading.Thread(target=_warm_up, args=(models,), daemon=True).start()
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return Service(s.data_dir, models, plan_guide, s.check_chapter_end)
+    return Service(s.data_dir, models, plan_guide)
 
 
 def create_app(service: Optional[Service] = None) -> FastAPI:

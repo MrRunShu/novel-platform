@@ -7,7 +7,6 @@ from novel_platform.llm import client as llm
 
 _VARS = [
     "DATA_DIR",
-    "CHECK_CHAPTER_END",
 ]
 
 
@@ -26,15 +25,6 @@ def test_settings_file_is_in_the_users_folder_unless_told_otherwise(clean_env, t
     usual = load_settings().settings_file
     assert usual.parent.name == "novel-platform" and usual.name == "app_settings.json"
     assert load_settings().data_dir not in usual.parents
-
-
-def test_check_chapter_end_is_on_by_default_and_can_be_turned_off(clean_env):
-    assert load_settings().check_chapter_end is True
-    for off in ("0", "false", "OFF"):
-        clean_env.setenv("CHECK_CHAPTER_END", off)
-        assert load_settings().check_chapter_end is False
-    clean_env.setenv("CHECK_CHAPTER_END", "1")
-    assert load_settings().check_chapter_end is True
 
 
 # ---- 调用失败的说法 ----

@@ -98,20 +98,19 @@ def test_work_started_from_chat_gets_its_own_file_under_the_session(tmp_path):
 
 
 def test_writing_a_chapter_from_the_page_puts_all_its_calls_in_one_file(tmp_path):
-    reached = '{"reached": true, "note": ""}'
-    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, "罗兰入席。", reached, UPDATE, planned=1, check_chapter_end=True)
+    svc, fake, nid = _setup_fake(tmp_path, CHAPTER, UPDATE, planned=1)
     _run(svc, nid)
-    [file] = files(tmp_path, nid)
-    assert file.startswith("页面任务/") and what_of(file) == "写章_第1章"
+    [file, whole] = sorted(files(tmp_path, nid), key=what_of)
+    assert file.startswith("页面任务/") and (what_of(file), what_of(whole)) == ("写_第1章", "连读整张卡")
     head, *calls = rows(tmp_path, nid, file)
     assert head["kind"] == "task" and "from_session" not in head
-    assert len(calls) == len(fake.calls) >= 3 and set(kinds(calls)) == {"request"}
-    assert [c["role"] for c in calls][:2] == ["plan_chapter_draft", "chapter_summary"]
+    assert len(calls) == 4 and set(kinds(calls)) == {"request"}
+    assert [c["role"] for c in calls] == ["chapter_think", "chapter_write", "chapter_check", "chapter_update"]
 
-    fake.refill(CHAPTER, "又入席了。", reached, UPDATE)  # 重写是另一次活
+    fake.refill(CHAPTER, UPDATE)  # 重写是另一次活
     [chapter] = chapterstore.read_card_chapters(tmp_path, nid, fake_id("abc"))
     _run(svc, nid, mode="rewrite", chapter_id=chapter["id"])
-    assert sorted(map(what_of, files(tmp_path, nid))) == ["写章_第1章", "重写_第1章"]
+    assert sorted(map(what_of, files(tmp_path, nid))) == ["写_第1章", "连读整张卡", "重写_第1章"]
 
 
 def test_stop_is_recorded(tmp_path):

@@ -7,10 +7,13 @@ from sqlalchemy import Text, cast, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from novel_platform.errors import InvalidInput
+from novel_platform.storage import setting_fields as fields
 from novel_platform.storage import setting_text
 from novel_platform.storage.models import (
     Card,
     Chapter,
+    Character,
+    Entry,
     Line,
     LineEntry,
     LineRecord,
@@ -43,7 +46,7 @@ def remap_refs(s: Session, old_id: str, new_id: str | None = None) -> None:
 def split_plants(s: Session, record_ids: list[str]) -> tuple[list[Seed], list[Seed]]:
     """seeds.record_id 指着这些记录的伏笔分成两种：(节点自己埋下的, 规划里计划的)。
     节点自己埋下的是记录有了以后才建的（add_record / set_marks 的 plants、手动给记录记一笔、升级时伏笔记录转的行，created 不早于记录）；
-    规划时建的计划伏笔早在章写出来之前就有，写完后更新确认「写出来了」时才指向记录（seeds.mark_planted），created 早于记录。
+    规划时建的计划伏笔早在章写出来之前就有，写完后更新确认「写出来了」时才指向记录（seeds.check_off），created 早于记录。
     区分只在这一处：删记录、删线、改埋下时，自己埋下的跟着走，计划伏笔只解除指向、留在作者的计划里。"""
     rows = s.execute(
         select(Seed, LineRecord.created)
@@ -113,8 +116,10 @@ def _drop_unused_lines(s: Session, line_ids: set[str]) -> None:
             remove_line(s, line)
 
 
-def _pending_in_scope(s: Session, chapter_ids: list[str], card_id: str | None) -> tuple[list[str], set[str], list]:
-    """这些章（和这张卡）名下待确认的东西：(线记录 id, 这些记录挂着的线 id, 设定的变化)。
+def _pending_in_scope(
+    s: Session, chapter_ids: list[str], card_id: str | None
+) -> tuple[list[str], set[str], list[SettingChange], list[Entry | Character]]:
+    """这些章（和这张卡）名下待确认的东西：(线记录 id, 这些记录挂着的线 id, 设定的变化, 正文里新出现的人和设定)。
     清理（drop_proposals）、数条数（pending_counts）和列明细（pending_items）共用这一个选取条件，几处才不会对不上。"""
     rec_scope, change_scope = LineRecord.chapter_id.in_(chapter_ids), SettingChange.chapter_id.in_(chapter_ids)
     if card_id is not None:
@@ -124,7 +129,18 @@ def _pending_in_scope(s: Session, chapter_ids: list[str], card_id: str | None) -
     pending = list(s.scalars(select(LineRecord.id).where(rec_scope, LineRecord.state == PENDING)))
     touched = set(s.scalars(select(LineEntry.line_id).where(LineEntry.record_id.in_(pending)))) if pending else set()
     waiting = select(SettingChange).where(change_scope, SettingChange.state == PENDING)
-    return pending, touched, list(s.scalars(waiting.order_by(SettingChange.created)))
+    changes = list(s.scalars(waiting.order_by(SettingChange.created)))
+    born = select(SettingChange.person_id, SettingChange.entry_id).where(
+        change_scope, SettingChange.field == fields.BORN
+    )
+    here = {obj_id for pair in s.execute(born) for obj_id in pair}
+    arrived = [
+        row
+        for model in (Character, Entry)
+        for row in s.scalars(select(model).where(model.state == PENDING, model.from_step == "").order_by(model.created))
+        if row.id in here and row.prev is None
+    ]
+    return pending, touched, changes, arrived
 
 
 def pending_items(s: Session, chapter_ids: list[str], card_id: str | None = None) -> list[dict]:
@@ -132,9 +148,10 @@ def pending_items(s: Session, chapter_ids: list[str], card_id: str | None = None
     {id, kind: line | record | setting, name, tag, text, note}。
       line     新线候选：name 线名，tag 空串，attached 挂没挂在这张卡上，text 作用；
       record   线上的记录：name 所属线，tag 空串，text 原文，note 说明；
-      setting  设定的变化：name「人物 · 哪一样」，tag 哪一栏，text 变成什么，note 为什么。
+      setting  设定的变化：name「人物 · 哪一样」，tag 哪一栏，text 变成什么，note 为什么；
+               正文里新出现的：name 名字，tag「新人物」「新设定」，text 一句话，note 人物是档位。
     顺序：线、记录、设定。"""
-    record_ids, touched, changes = _pending_in_scope(s, chapter_ids, card_id)
+    record_ids, touched, changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
     attached: set[str] = set()
     line_ids = set(touched)
     if card_id is not None and (card := s.get(Card, card_id)) is not None:
@@ -170,6 +187,17 @@ def pending_items(s: Session, chapter_ids: list[str], card_id: str | None = None
         {"id": c.id, "kind": "setting", **dict(zip(("name", "tag", "text"), setting_text.told(s, c))), "note": c.why}
         for c in changes
     ]
+    items += [
+        {
+            "id": x.id,
+            "kind": "setting",
+            "name": x.name,
+            "tag": "新人物" if isinstance(x, Character) else "新设定",
+            "text": x.intro,
+            "note": getattr(x, "tier", ""),
+        }
+        for x in arrived
+    ]
     return items
 
 
@@ -184,18 +212,18 @@ def drop_proposals(
     s: Session, chapter_ids: list[str], card_id: str | None = None, *, clear_positions: bool = False
 ) -> None:
     """这些章（和这张卡）要重写、回到待写或被删：模型对它们提出的待确认东西清掉——待确认的线记录和因此没人用的新线候选、
-    待确认的设定变化和因此一次变化都没有了的那一项；clear_positions（重写、回到待写）时已确认的线记录、变化的原文位置清空，
+    待确认的设定变化和因此一次变化都没有了的那一项、这些章里新出现的人和设定；clear_positions（重写、回到待写）时已确认的线记录、变化的原文位置清空，
     只对旧正文有意义，记录本身留着，章被删则位置照留。只动这些章、这张卡涉及的，
     全书别处的待确认项不碰。调用时章、卡还在库里（删之前调）。"""
-    pending, touched, changes = _pending_in_scope(s, chapter_ids, card_id)
+    pending, touched, changes, arrived = _pending_in_scope(s, chapter_ids, card_id)
     s.execute(delete(LineRecord).where(LineRecord.id.in_(pending)))
     if clear_positions:
         for model in (LineRecord, SettingChange):
             s.execute(update(model).where(model.chapter_id.in_(chapter_ids)).values(start=None, end=None))
     _drop_unused_lines(s, touched)
     item_ids = [c.item_id for c in changes if c.item_id]
-    for change in changes:
-        s.delete(change)
+    for row in [*changes, *arrived]:
+        s.delete(row)
     s.flush()
     with_change = select(SettingChange.item_id).where(SettingChange.item_id.is_not(None))
     s.execute(delete(PersonItem).where(PersonItem.id.in_(item_ids), PersonItem.id.not_in(with_change)))

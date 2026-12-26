@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from novel_platform import overview
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.planning.annotate import TARGET_KINDS
 from novel_platform.storage import (
     authors,
     booktext,
@@ -32,7 +31,8 @@ from novel_platform.storage import (
     state,
     volumestore,
 )
-from novel_platform.writing import bundle
+from novel_platform.writing import rework
+from novel_platform.writing.bundle import Material
 
 router = APIRouter(prefix="/api")
 
@@ -111,20 +111,28 @@ class CardConsoleIn(BaseModel):
     core: str | None = None  # 卡纲正文里的"核心"段，经写入口记改动
 
 
-class NoteTargetIn(BaseModel):
-    kind: Literal[TARGET_KINDS]
-    chapter_id: str | None = None  # endpoint 以外都要给；这章在不在这张卡里由 annotate 校验
+class ParagraphIn(BaseModel):
+    """正文里的一段。before 是作者看到的原文，对不上就不改。"""
+
+    chapter_id: str
+    index: int = Field(ge=0)  # 这一章第几段，从 0 数；空一行是分段
+    before: NonBlank
 
 
-class NoteIn(BaseModel):
-    """一条批注：指向哪里、作者原话。label（界面上的显示名）是前端自己的事，后端按 target 重新描述，所以不收。"""
-
-    target: NoteTargetIn
-    text: NonBlank = Field(max_length=1000)
+class ParagraphEditIn(ParagraphIn):
+    value: str  # 改成什么；空的是删掉这一段
 
 
-class AnnotationsIn(BaseModel):
-    notes: list[NoteIn] = Field(min_length=1, max_length=20)
+class ParagraphsIn(BaseModel):
+    edits: list[ParagraphEditIn] = Field(min_length=1, max_length=50)
+
+
+class OpinionIn(ParagraphIn):
+    text: NonBlank = Field(max_length=1000)  # 作者对这一段的意见
+
+
+class OpinionsIn(BaseModel):
+    notes: list[OpinionIn] = Field(min_length=1, max_length=20)
 
 
 def _user_write(svc, novel_id: str, ref: str, text: str) -> dict:
@@ -421,10 +429,17 @@ def put_endpoint(novel_id: str, card_id: str, body: EndpointIn, svc: Svc):
     return {"ok": True}
 
 
-@router.post(_CARDS + "/{card_id}/annotations/apply", dependencies=Writable)
-def apply_annotations(novel_id: str, card_id: str, body: AnnotationsIn, svc: Svc):
-    """让 AI 按批注改这张卡的章；AI 的路径，不认可这张卡。返回 {change_id, summary, touched}。"""
-    return svc.apply_annotations(novel_id, card_id, [n.model_dump() for n in body.notes])
+@router.post(_CARDS + "/{card_id}/rework")
+def rework_paragraphs(novel_id: str, card_id: str, body: OpinionsIn, svc: Svc):
+    """让 AI 照作者的意见改点了名的那几段，马上返回这件活。改完不写进正文：活的 detail.result 里有改前改后和别处对不上的，
+    作者要的用 PUT paragraphs 存；别处要改的勾上，当意见再交一次。"""
+    return {"job": rework.start(svc, novel_id, card_id, [x.model_dump() for x in body.notes])}
+
+
+@router.put(_CARDS + "/{card_id}/paragraphs", dependencies=Writable + UserEdit)
+def put_paragraphs(novel_id: str, card_id: str, body: ParagraphsIn, svc: Svc):
+    """只改正文的某几段，别的一字不动，算作者改的。有一段和 before 对不上就都不改，回 409。"""
+    return {"change_id": rework.put_paragraphs(svc.root, novel_id, card_id, [x.model_dump() for x in body.edits])}
 
 
 @router.get(_CARDS + "/{card_id}/chapters")
@@ -497,12 +512,18 @@ def get_chapter_bundle(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
     if chapter["status"] == chapterstore.PLANNED:
         if svc.chapter_task is None:
             raise InvalidInput("未配置规划指导文件")
-        live = bundle.assemble_bundle(svc.root, novel_id, card_id, chapter_id, guide=svc.chapter_task)
-        return {**live, "source": "preview"}
+        live = Material(svc.root, novel_id, card_id, chapter_id, svc.chapter_task)
+        return {**live.snapshot(), "source": "preview"}
     snapshot = chapterstore.read_bundle(svc.root, novel_id, card_id, chapter_id)
     if snapshot is None:
         raise NotFound("这一章没有写章组件的记录（它是这个功能出现之前写的）")
     return {**snapshot, "source": "snapshot"}
+
+
+@router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/work")
+def get_chapter_work(novel_id: str, card_id: str, chapter_id: str, svc: Svc):
+    """这一章是怎么写出来的：动笔前的打算、查过的设定、每一轮查出什么、改了哪几处（形状见 chapterstore.NEW_WORK）。"""
+    return chapterstore.read_work(svc.root, novel_id, card_id, chapter_id)
 
 
 @router.get(_CARDS + "/{card_id}/chapters/{chapter_id}/marks")

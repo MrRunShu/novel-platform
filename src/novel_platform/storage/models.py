@@ -42,6 +42,8 @@ class Book(Base):
     tags: Mapped[dict] = mapped_column(
         JSON, default=dict, server_default="{}"
     )  # {genre 流派, power 力量的路数, tone 基调}
+    # 写法四格 {person, distance, romance, limits}，读写在 book_style.py
+    style: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class Volume(Base):
@@ -115,11 +117,12 @@ class Chapter(Base):
     )  # 作者改过的格子，重新分章不动这一章
     out_of_date: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # 它对应的步后来改过、换过
     summary: Mapped[str] = mapped_column(Text, default="", server_default="")  # 章摘要，后面章的"前文"用
-    check: Mapped[dict | None] = mapped_column(JSON, default=None)  # 最近一次输出检测结果
-    # 写完后更新失败时的原因（给作者看的一句话）；空串＝没失败。成功、重试成功、重写、回到待写时清空
+    # 落笔以后的事（检查、改、写后更新）没做完或没做成的原因，给作者看的一句话；空串＝都做完了
     update_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 开写那一刻实际发给模型的写章组件快照；整份可能很大，总览和书架读章记录时不该连带读出
     bundle: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
+    # 这一章是怎么写出来的：动笔前的打算、查出过什么、改了哪几处；形状见 chapterstore.NEW_WORK
+    work: Mapped[dict | None] = deferred(mapped_column(JSON, default=None))
     ai_touched: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")  # "✦ AI 刚改"
 
     card: Mapped[Card] = relationship(back_populates="chapters")
@@ -214,7 +217,7 @@ class LineEntry(Base):
 
 
 class Seed(_OnChapter, Base):
-    """伏笔：可以不挂线。"收了没"不存，由收了它的节点算（seeds.seed_status 一处）；"已埋"＝planted 为真或有 record_id。
+    """伏笔：可以不挂线。收了没由 seeds.seed_status 一处算；"已埋"＝planted 为真或有 record_id。
     planted 为假的是打算埋的（跟着章走，章被换掉或删除时一起清）。"""
 
     __tablename__ = "seeds"
@@ -226,6 +229,11 @@ class Seed(_OnChapter, Base):
     close_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     record_id: Mapped[str | None] = mapped_column(ForeignKey("line_records.id", ondelete="SET NULL"), default=None)
     planted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # 推演时打算埋在哪一步、收在哪一步
+    step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
+    close_step_id: Mapped[str | None] = mapped_column(ForeignKey("steps.id", ondelete="SET NULL"), default=None)
+    # 写后更新对过正文，打算收的这一笔真的收在哪一章；手动收的看线上的节点（LineEntry.closes_seed_id）
+    closed_chapter_id: Mapped[str | None] = mapped_column(ForeignKey("chapters.id", ondelete="SET NULL"), default=None)
     created: Mapped[str] = mapped_column(Text, default="")
 
 

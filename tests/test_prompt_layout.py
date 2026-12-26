@@ -461,15 +461,6 @@ def test_the_draft_call_puts_its_skills_before_the_material(tmp_path, tmp_path_f
     assert sent.startswith("## 要照做的写作技巧\n") and sent.index("《中段燃料》的做法正文") < sent.index("起草卷纲")
 
 
-def test_the_chapter_bundle_text_starts_with_the_skills_but_the_page_order_stays():
-    from test_units import SECTION_ORDER, _sections
-
-    sections = _sections()
-    assert [s["key"] for s in sections] == SECTION_ORDER  # 页面上的段顺序不动
-    text = context.chapter_bundle(sections)
-    assert text.startswith("## 写作技巧\n技巧全文")
-
-
 # ---- 工具清单固定 ----
 
 

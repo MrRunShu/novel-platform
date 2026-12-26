@@ -70,7 +70,7 @@ def test_skills_go_only_into_this_calls_message_and_never_into_the_checkpoint(tm
     # 第 2 次调用交给模型的：最后一条作者消息带这一节（3 到 5 个技巧），第 1 句作者消息不带
     second = chat.seen[1]
     last = said_of(second)
-    assert HEADER in last and 3 <= len(titles_in(last)) <= 5 and "### 技巧5\n" in last
+    assert HEADER in last and 2 <= len(titles_in(last)) <= 3 and "### 技巧5\n" in last
     assert last.endswith("## 作者说的话\n接着聊技巧5")
     assert HEADER not in humans_of(second)[0]
     # 第 1 次调用：同样带着这一轮的技巧
@@ -100,7 +100,7 @@ def test_the_search_runs_once_per_new_message_and_its_query_puts_the_authors_wor
     assert "聊聊这一卷" in second and second.index("## 在做什么") < second.index("## 最近的对话")
     rows = trace_rows(svc, nid, scope)
     names = [r["names"] for r in rows if r["kind"] == "skills_picked"]
-    assert len(names) == 2 and all(3 <= len(n) <= 5 and all(isinstance(x, str) for x in n) for n in names)
+    assert len(names) == 2 and all(2 <= len(n) <= 3 and all(isinstance(x, str) for x in n) for n in names)
 
 
 def test_answering_a_question_card_also_gives_the_resumed_call_the_skills(tmp_path, library, fake_embedder):

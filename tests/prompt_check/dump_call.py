@@ -30,7 +30,6 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from novel_platform.chat import compress, memory
 from novel_platform.chat.tools import build_tools
-from novel_platform.config import load_settings
 from novel_platform.llm.client import PROMPTS_DIR
 from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
@@ -68,7 +67,7 @@ def _no_model():
 def make_service(root: Path, models=None, service_class=Service) -> Service:
     """照 app.py 建 Service，数据根目录是 root（临时目录）。不给模型时，任何模型调用都会报错。"""
     plan_guide = parse_plan_guide((PROMPTS_DIR / "plan_guide.json").read_text(encoding="utf-8"))
-    return service_class(root, models or FakeModels(_no_model), plan_guide, load_settings().check_chapter_end)
+    return service_class(root, models or FakeModels(_no_model), plan_guide)
 
 
 def chat_ids(root: Path, novel_id: str) -> list[str]:

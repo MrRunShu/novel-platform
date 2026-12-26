@@ -271,7 +271,7 @@ def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
         # 写章接口的顺序：快照、正文、标记、摘要和检查、写完后的提议
         chapterstore.write_chapter_partial(tmp_path, nid, cid, "开宴", "AI 写", chapter_id=chid)
         authors.mark(tmp_path, nid, f"chapter:{chid}", "AI 写", "ai")
-        chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "摘要", "check": {"words": 3}})
+        chapterstore.update_chapter(tmp_path, nid, cid, chid, {"summary": "摘要", "update_error": "没成"})
         new_line = lines.create_line(tmp_path, nid, "新线", state=lines.PENDING)["id"]
         record = lines.add_record(tmp_path, nid, new_line, "AI 写", chapter_id=chid, state=lines.PENDING)["id"]
         volumestore.set_volume_name(tmp_path, nid, vol, "和正文无关")
@@ -282,7 +282,7 @@ def test_what_was_written_with_a_kept_body_stays(tmp_path, nid, vol):
     assert [(k["table"], k["column"], k["name"]) for k in kept] == [("chapters", "正文", "第 1 章 · 章（卡）")]
     assert chapterstore.read_bundle(tmp_path, nid, cid, chid) == {"sections": []}
     chapter_now = chapterstore.read_chapter(tmp_path, nid, chid)
-    assert (chapter_now["status"], chapter_now["summary"], chapter_now["check"]) == ("done", "摘要", {"words": 3})
+    assert (chapter_now["status"], chapter_now["summary"], chapter_now["update_error"]) == ("done", "摘要", "没成")
     assert value(tmp_path, nid, Card, cid, "pending") == ""
     assert value(tmp_path, nid, LineRecord, record, "chapter_id") == chid
     assert {line, new_line} == {x["id"] for x in lines.list_lines(tmp_path, nid)}

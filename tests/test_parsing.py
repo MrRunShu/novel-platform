@@ -15,7 +15,6 @@ from pydantic import ValidationError
 from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.parsing import (
     Card,
-    parse_check,
     parse_outline_draft,
     parse_plan_guide,
 )
@@ -204,22 +203,3 @@ def test_outline_draft_is_stripped_and_kept_whole():
 def test_outline_draft_without_its_first_section_raises(reply):
     with pytest.raises(AgentOutputError, match="这一卷讲什么"):
         parse_outline_draft(reply)
-
-
-# ---- 最后一章的检查结果 ----
-
-
-def test_parse_check_reads_reached_and_note():
-    assert parse_check('好的 {"reached": false, "note": "  还差村长败露  "}') == {
-        "reached": False,
-        "note": "还差村长败露",
-    }
-    assert parse_check('{"reached": true}') == {"reached": True, "note": ""}
-
-
-@pytest.mark.parametrize(
-    "reply", ["没有 json", '{"note": "只有说明"}', '{"reached": "是", "note": "x"}', '{"reached": 1}']
-)
-def test_parse_check_rejects_unusable_replies(reply):
-    with pytest.raises(AgentOutputError):
-        parse_check(reply)

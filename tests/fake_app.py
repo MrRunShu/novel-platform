@@ -14,7 +14,7 @@ from pathlib import Path
 
 import builders
 import this_copy
-from conftest import FakeChat, FakeToolChat, ai_message, outline_reply, split_reply, write_skill
+from conftest import NO_PROBLEMS, FakeChat, FakeToolChat, ai_message, outline_reply, split_reply, write_skill
 from fake_embedder import FakeEmbedder
 from fake_keys import MemoryKeys
 from fake_models import FakeModels
@@ -45,12 +45,12 @@ from novel_platform.storage.app_settings import SettingsStore
 
 this_copy.check()
 
-ROLES = ("plan_chapter_draft", "chapter_compress", "chapter_summary", "line_update", "chapter_check", "chapter_split")
-ROLES += ("chapter_outline", "outline_sync")
+ROLES = ("chapter_think", "chapter_write", "chapter_check", "chapter_revise", "chapter_update", "chapter_title")
+ROLES += ("stage_check", "card_check", "rework_check", "chapter_split", "chapter_outline", "outline_sync")
 ROLES += ("chat_title", "chat_system", "draft_outline", "chat_world", "chat_think")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
-TASKS = ("压缩后能降到 3000 字以内的长章", "压缩后仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
+TASKS = ("改完能降到 3000 字以内的长章", "改完仍超过 3000 字的长章")  # 章纲里的标记决定假模型回哪种稿
 
 # 用到的次数：换一批、重复操作时回复要变，页面才看得出来
 _calls: dict[str, int] = {}
@@ -62,10 +62,43 @@ def _nth(role: str) -> int:
 
 
 def _han(n: int) -> str:
-    """恰好 n 个汉字的正文，每 20 字一个句号（句号不算汉字）。"""
+    """恰好 n 个汉字的正文，每 20 字一个句号（句号不算汉字），每 100 字一段。"""
     sentence = "夜里的走廊很长手册上多出来的三页写着没人读过的规则"
     pure = (sentence * (n // len(sentence) + 1))[:n]
-    return "。".join(pure[i : i + 20] for i in range(0, n, 20)) + "。"
+    lines = [pure[i : i + 20] + "。" for i in range(0, n, 20)]
+    return "\n\n".join("".join(lines[i : i + 5]) for i in range(0, len(lines), 5))
+
+
+FIXED = "（改过）"
+WRONG, WEAK = "手册不在他手上，写成放在桌上", "这一段什么都没变"
+
+
+def _check(user: str) -> str:
+    """每章自查：没改过的正文挑两处，一处写错了、一处写得不够好；改过的就没有毛病了。"""
+    body = user.split("## 要看的正文\n")[1].split("\n\n")
+    if FIXED in "".join(body) or len(body) < 3:
+        return NO_PROBLEMS
+    said = (("对不上", body[0], WRONG), ("水", body[-1], WEAK))
+    return _json({"问题": [{"类别": kind, "原句": x[:20], "毛病": why, "依据": ""} for kind, x, why in said]})
+
+
+def _revise(user: str) -> str:
+    """改稿：点了名的段落前面加上「（改过）」；太长的章删掉中间几段，第二种长章只删一段，改完仍超。"""
+    blocks = dict(re.findall(r"［(\d+)］(.+)", user.split("## 正文\n")[1]))
+    asked = user.split("## 要改的地方\n")[1]
+    named = [n for n in dict.fromkeys(re.findall(r"第 (\d+) 段「", asked)) if "（不能动）" not in blocks[n]]
+    out = [f"【第 {n} 段】照说的改了\n{FIXED}{blocks[n].removeprefix(FIXED)}" for n in named]
+    if "个汉字，要减到" in asked:
+        spare = [n for n in blocks if n not in named][: 1 if TASKS[1] in user else 9]
+        out += [f"【第 {n} 段】说得重复\n（删掉）" for n in spare]
+    return "（假模型）先看清是哪里不对，再动手。\n\n" + "\n\n".join(out)
+
+
+def _first_problem(user: str, kind: str, why: str, until: str = "\n## 出场的人") -> str:
+    """连读：在最后一章里挑一处；改过的章就不再挑。"""
+    last = user.split(until)[0].split("\n## ")[-1].split("\n", 1)[1]
+    said = [] if FIXED in last else [{"类别": kind, "原句": last[:20], "毛病": why, "依据": ""}]
+    return _json({"问题": said})
 
 
 def _chapter(title: str, han_count: int) -> str:
@@ -76,26 +109,24 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _line_update(user: str) -> str:
-    """写完后更新：在本章计划的第一条线上记一条记录，原文取正文第一句；计划里没有线就用线库里的第一条线
-    （假规划不给章挂线，页面验收要看到节点下有记录）；线库也是空的就不记。这一章提到了主角，就让他多看懂一条规则。"""
-    body = user.split("本章正文：\n", 1)[1].split("\n\n本章计划的线", 1)[0]
-    planned = re.search(r"本章计划的线（只是计划，以正文为准）：\n- ([^\n——]+)", user)
-    found = planned or re.search(r"【线库里的线】[^\n]*\n- ([^；\n]+)；", user)
-    first = re.match(r"[^。！？]*[。！？]", body.strip())
-    if first is None:
-        return _json({"线记录": [], "变化": [], "新线候选": []})
-    record = {"线": found and found[1].strip(), "原文": first[0], "说明": "这一章在这条线上写了这件事"}
-    change = {
-        "谁": HERO,
-        "哪一栏": "能力",
-        "名称": "看懂规则",
-        "变成": "第二条",
-        "为什么": "熬过一夜",
-        "原文": first[0],
-    }
-    told = HERO in user.split("【这一章提到的人物和设定】")[1].split("【其他名字】")[0]
-    return _json({"线记录": [record] if found else [], "变化": [change] if told else [], "新线候选": []})
+def _update(user: str) -> str:
+    """写后更新：打算的事都算写到了；在「这一章打算推进的线」的第一条上记一条记录，没有就用线库里的第一条，
+    线库也是空的就不记。这一章提到了主角，就让他多看懂一条规则。原文都取正文第一句。"""
+    parts = dict(re.findall(r"## ([^\n]+)\n(.*?)(?=\n\n## |\Z)", user, re.DOTALL))
+    quote = re.match(r"[^。！？]*[。！？]", parts["本章正文"])[0]
+    planned = re.findall(r"^(\d+)\. ", parts["打算写在这一章的事"], re.MULTILINE)
+    found = re.match(r"- (.+?)——", parts["这一章打算推进的线"]) or re.match(r"- ([^；\n]+)；", parts["线库里没完的线"])
+    record = found and {"线": found[1], "原文": quote, "说明": "这一章在这条线上写了这件事"}
+    change = {"谁": HERO, "哪一栏": "能力", "名称": "看懂规则", "变成": "第二条", "为什么": "熬过一夜", "原文": quote}
+    return _json(
+        {
+            "概述": "新员工在宴上发现手册多出三页。",
+            "打算对照": [{"编号": int(n), "写出来了": True, "原文": quote} for n in planned],
+            "变化": [change] if HERO in parts["这一章提到的人物和设定（这一章开始前的样子）"] else [],
+            "新出场": [{"名字": "守夜的老周", "是什么": "人物", "档位": "工具人", "一句话": "值夜班的，从不抬头"}],
+            "线记录": [record] if record else [],
+        }
+    )
 
 
 def _split(user: str) -> str:
@@ -128,7 +159,7 @@ def reply_for(role: str, user: str) -> str:
         return _outlines(user)
     if role == "outline_sync":
         return _json({"停在": "照改过的章纲停下", "不讲了": []})
-    if role == "plan_chapter_draft":
+    if role == "chapter_write":
         return (
             _chapter("入席", 3300)
             if TASKS[0] in user
@@ -136,16 +167,24 @@ def reply_for(role: str, user: str) -> str:
             if TASKS[1] in user
             else _chapter("短章", 800)
         )
-    if role == "chapter_compress":
-        return _chapter("入席", 2500) if "入席" in user else _chapter("夜谈", 3200)  # 第二章压缩后仍超限
-    if role == "chapter_summary":
-        return "新员工在宴上发现手册多出三页。"
-    if role == "line_update":
-        return _line_update(user)
+    if role == "chapter_think":
+        return "（假模型）先接住上一章，再让他翻开手册，末了听见有人敲门。"
+    if role == "chapter_check":
+        return _check(user)
+    if role == "chapter_revise":
+        return _revise(user)
+    if role == "chapter_update":
+        return _update(user)
+    if role == "stage_check":
+        return _first_problem(user, "重复", "和前一章的结尾是同一个样子")
+    if role == "card_check":
+        return _first_problem(user, "可以更好", "最要紧的一下写得太快")
+    if role == "rework_check":
+        return _first_problem(user, "对不上", "那一段改了，这里还照原来的说", "\n\n## 要改的几段")
+    if role == "chapter_title":
+        return "短章"
     if role == "draft_outline":  # 专门起草卷纲
         return VOLUME_OUTLINE
-    if role == "chapter_check":
-        return _json({"reached": True, "note": ""})
     if role == "chat_title":  # 聊天第一句话之后起名
         return f"第{n}次聊的话题"
     if role in ("chat_system", "chat_world"):  # 聊天里作者说的话：回一句固定的，页面上看得出是假模型
@@ -233,9 +272,6 @@ def planning_reply(messages: list) -> AIMessage | None:
 
 class ScriptedChat(FakeChat):
     """不按顺序用完回复，而是每次按调用角色现算，页面可以反复操作。"""
-
-    def bind_tools(self, tools, **kwargs):
-        return self  # 聊天 agent 要给模型绑工具；假模型只在世界观页的思考、聊整卷时调用工具
 
     def _scripted(self, messages) -> FakeToolChat | None:
         system = messages[0].content
@@ -469,6 +505,7 @@ def make_demo_library(root: Path) -> Path:
 
 def build(root: Path):
     """(应用, 预置数据的 id)：测试和命令行共用。技巧库指向数据文件夹里的示例库、向量化用假的（不联网、不调真接口）。"""
+    _calls.clear()
     os.environ["SKILLS_DIR"] = str(make_demo_library(root))
     FakeEmbedder().install()
     models = Models(SettingsStore(root / "settings" / "app_settings.json", MemoryKeys()), PROVIDERS)

@@ -22,6 +22,7 @@ _LABELS = {ENTRY: "设定", RULE: "小规则", PERSON: "人物", ITEM: "一项"}
 PENDING, REJECTED = "pending", "rejected"
 ABILITY, STATE, RESOURCE, RELATION = "能力", "状态", "资源", "关系"
 HELD = "持有"
+BORN = "born"  # 没有内容的变化：从哪一章起才有这条设定、这条小规则、这个人
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60, pattern=r"^[^\r\n]*$")]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=5000)]

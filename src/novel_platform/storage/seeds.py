@@ -1,7 +1,7 @@
 """伏笔（seeds 表）的存取：埋了什么、在哪章、打算在哪收、挂哪条线（可以不挂）。
 
 伏笔有三种状态，都不存、由别的数据算（seed_status 只此一处）：计划中（规划时写下、还没写出来，planted 为假、也没有线上的记录）、
-已埋（planted 为真，或有 record_id 指向埋下它的那条线上记录）、已收（有一条已确认的节点指着它收）。
+已埋（planted 为真，或有 record_id 指向埋下它的那条线上记录）、已收（有一条已确认的节点指着它收，或写后更新对出正文里收了）。
 伏笔视图（list_seeds）＝ seeds 表的行：伏笔只有这一处来源，和规划的「没收的伏笔」清单口径一致。
 
 对外一律是字典；root/novel_id 开头的函数各开一个事务，收 Session 的函数给别的存储模块在自己的事务里用。
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardstore, checks, ids, novels
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed
+from novel_platform.storage.models import Chapter, Line, LineEntry, LineRecord, Seed, Step
 from novel_platform.storage.timeline import Place, Timeline
 
 PLANNED, PLANTED, CLOSED = "planned", "planted", "closed"
@@ -28,14 +28,13 @@ CODE_PREFIX = "S"  # 给规划看的没收伏笔清单里的短编号 S1、S2…
 
 
 def _closed_ids(s: Session) -> set[str]:
-    """已收的伏笔 id：有一条已确认的记录，在某条线上收了它。"""
-    return set(
-        s.scalars(
-            select(LineEntry.closes_seed_id)
-            .join(LineRecord, LineRecord.id == LineEntry.record_id)
-            .where(LineEntry.closes_seed_id.is_not(None), LineRecord.state == "")
-        )
+    """已收的伏笔 id：有一条已确认的记录，在某条线上收了它；或正文里收了它。"""
+    by_node = (
+        select(LineEntry.closes_seed_id)
+        .join(LineRecord, LineRecord.id == LineEntry.record_id)
+        .where(LineEntry.closes_seed_id.is_not(None), LineRecord.state == "")
     )
+    return {*s.scalars(by_node), *s.scalars(select(Seed.id).where(Seed.closed_chapter_id.is_not(None)))}
 
 
 def is_planted(seed: Seed) -> bool:
@@ -137,6 +136,54 @@ def new_seed(s: Session, *, planted: bool = False, **fields) -> Seed:
     s.add(row)
     s.flush()
     return row
+
+
+# ---- 推演：打算埋在哪一步、收在哪一步 ----
+
+
+def on_steps(s: Session, step_ids: list[str]) -> dict[str, dict]:
+    """{步 id: {plants: 这一步埋下的, closes: 这一步收了的}}，每笔 {id, what}。"""
+    out = {i: {"plants": [], "closes": []} for i in step_ids}
+    mine = Seed.step_id.in_(step_ids) | Seed.close_step_id.in_(step_ids)
+    for seed in s.scalars(select(Seed).where(mine).order_by(Seed.created)):
+        for column, key in ((seed.step_id, "plants"), (seed.close_step_id, "closes")):
+            if column in out:
+                out[column][key].append({"id": seed.id, "what": seed.what})
+    return out
+
+
+def set_on_step(s: Session, step_id: str, plants: list[str], closes: list[str]) -> None:
+    """这一步埋下哪几笔（几句话）、收了哪几笔（伏笔 id），整组换掉。"""
+    let_go_steps(s, [step_id])
+    for what in plants:
+        new_seed(s, what=what).step_id = step_id
+    for seed_id in closes:
+        _seed_row(s, seed_id).close_step_id = step_id
+    s.flush()
+
+
+def let_go_steps(s: Session, step_ids: list[str]) -> None:
+    """这几步要拿掉或重写：只打算埋、还没写进正文的伏笔跟着没，在这里收的又算没收。"""
+    for seed in s.scalars(select(Seed).where(Seed.close_step_id.in_(step_ids))):
+        seed.close_step_id = None
+    for seed in s.scalars(select(Seed).where(Seed.step_id.in_(step_ids))):
+        if is_planted(seed):
+            seed.step_id = None
+        else:
+            s.delete(seed)
+    s.flush()
+
+
+def open_for(s: Session, card_id: str, step_ids: list[str]) -> list[dict]:
+    """这张卡推到这里还没收的伏笔 [{id, what}]，先埋的在前：正文里埋下的、别的卡打算埋的，和 step_ids（到现在为止的步）埋的。"""
+    later = select(Step.id).where(Step.card_id == card_id, Step.id.not_in(step_ids))
+    rows = select(Seed).where(Seed.close_step_id.is_(None) | Seed.close_step_id.in_(later)).order_by(Seed.created)
+    closed, hidden = _closed_ids(s), set(s.scalars(later))
+    return [
+        {"id": x.id, "what": x.what}
+        for x in s.scalars(rows)
+        if x.id not in closed and x.step_id not in hidden and (is_planted(x) or x.step_id)
+    ]
 
 
 # ---- 读 ----
@@ -264,8 +311,40 @@ def delete_seed(root: Path, novel_id: str, seed_id: str) -> None:
         s.delete(row)
 
 
-def mark_planted(s: Session, seed: Seed, chapter_id: str, record_id: str | None = None) -> None:
-    """写完这一章后确认伏笔真的写出来了：置已埋、位置取这一章；对得上线上的记录时一并记下 record_id（成为那条记录埋下的伏笔）。"""
-    seed.planted, seed.chapter_id = True, chapter_id
-    if record_id is not None:
-        seed.record_id = record_id
+# ---- 写完一章以后，对着正文 ----
+
+
+def planned_in(s: Session, chapter_id: str, step_ids: list[str]) -> list[dict]:
+    """这一章打算埋、打算收的伏笔 [{id, what, closes}]，closes 真是收。埋、收记在步上，或直接记在章上。
+    已经在别的章埋下、收掉的不在里面：一步跨几章时，每章都会列到它。"""
+    steps, chapters = on_steps(s, step_ids).values(), seeds_of_chapters(s, [chapter_id])[chapter_id]
+    plants = [x["id"] for x in chapters["plant"] if not x["planted"]]
+    plants += [x["id"] for step in steps for x in step["plants"]]
+    closes = [x["id"] for x in chapters["close"]] + [x["id"] for step in steps for x in step["closes"]]
+    by_node, out = _closed_ids(s), []
+    for seed_id in dict.fromkeys(plants):
+        seed = s.get(Seed, seed_id)
+        if not is_planted(seed) or seed.chapter_id == chapter_id:
+            out.append({"id": seed_id, "what": seed.what, "closes": False})
+    for seed_id in dict.fromkeys(closes):
+        seed = s.get(Seed, seed_id)
+        if seed.closed_chapter_id == chapter_id or seed_id not in by_node:
+            out.append({"id": seed_id, "what": seed.what, "closes": True})
+    return out
+
+
+def check_off(s: Session, chapter_id: str, planned: dict, written: bool, record_id: str | None = None) -> None:
+    """planned_in 的一笔在这一章写出来了没有。没写出来的退回打算：这一章重写过，上一稿里也许有过。
+    record_id 是同一处原文的线上记录，埋下的伏笔就指着它。"""
+    seed = s.get(Seed, planned["id"])
+    if planned["closes"]:
+        seed.closed_chapter_id = chapter_id if written else None
+    elif written:
+        seed.planted, seed.chapter_id = True, chapter_id
+        seed.record_id = record_id or seed.record_id
+    else:
+        seed.planted, seed.record_id = False, None
+
+
+def is_closed(s: Session, seed_id: str) -> bool:
+    return seed_id in _closed_ids(s)

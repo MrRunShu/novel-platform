@@ -335,6 +335,7 @@ def test_models_have_the_documented_columns():
         "line_serial",
         "world_template",
         "tags",
+        "style",
     ]
     assert [c.name for c in AuthorMarks.__table__.columns] == ["ref", "marks"]
     assert [c.name for c in SeenChapter.__table__.columns] == ["card_id", "chapter_id"]
@@ -352,9 +353,9 @@ def test_models_have_the_documented_columns():
         "touched",
         "out_of_date",
         "summary",
-        "check",
         "update_error",
         "bundle",
+        "work",
         "ai_touched",
     ]
 

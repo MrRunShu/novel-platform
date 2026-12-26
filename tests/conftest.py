@@ -23,6 +23,7 @@ from novel_platform import app
 from novel_platform.chat import memory
 from novel_platform.chat.agent import ChatManager
 from novel_platform.chat.tools import build_tools, unusable_here
+from novel_platform.llm.client import load_prompt
 from novel_platform.llm.parsing import parse_plan_guide
 from novel_platform.service import Service
 from novel_platform.skills import index
@@ -73,12 +74,42 @@ def _no_thinking(request, monkeypatch):
     monkeypatch.setattr(ChatManager, "_card_thinker", lambda *a, **k: None)
 
 
+NO_PROBLEMS = '{"问题": []}'
+# 写章前后陪着的几次调用默认怎么答：想好了、没有毛病。测的不是它们的测试，就不用把它们的回复排进 responses
+SIDES = {"chapter_think": "先接住上一章，再往下走。"} | dict.fromkeys(
+    ("chapter_check", "stage_check", "card_check"), NO_PROBLEMS
+)
+
+
 class FakeChat(FakeListChatModel):
-    """按顺序返回预设文本（用完即抛错，不循环），并记下每次收到的 (系统提示词, 用户消息)。"""
+    """按顺序返回预设文本（用完即抛错，不循环），并记下每次收到的 (系统提示词, 用户消息)。
+    sides 里的角色不占 responses，也不记进 calls：{提示词名: 回复}，回复是一串时一次用一个，最后一个一直用；
+    它们收到的用户消息记在 side_calls [(提示词名, 用户消息)]。"""
 
     calls: list = Field(default_factory=list)
+    sides: dict = Field(default_factory=lambda: dict(SIDES))
+    side_calls: list = Field(default_factory=list)
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def asked(self, role: str) -> list[str]:
+        """sides 里这个角色每次收到的用户消息。"""
+        return [user for name, user in self.side_calls if name == role]
+
+    def _side(self, messages) -> str | None:
+        role = next((x for x in self.sides if messages[0].content == load_prompt(x)), None)
+        if role is None:
+            return None
+        self.side_calls.append((role, messages[-1].content))
+        reply = self.sides[role]
+        if isinstance(reply, list):
+            reply = reply.pop(0) if len(reply) > 1 else reply[0]
+        return reply
 
     def _call(self, messages, stop=None, run_manager=None, **kwargs: Any) -> str:
+        if (side := self._side(messages)) is not None:
+            return side
         self.calls.append((messages[0].content, messages[-1].content))
         if self.i >= len(self.responses):
             raise RuntimeError("预设响应已用完")
@@ -149,6 +180,9 @@ class UsageChat(BaseChatModel):
     @property
     def _llm_type(self) -> str:
         return "usage-fake"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
 
     def _next(self) -> str:
         text = self.responses[self.i]
@@ -328,6 +362,14 @@ def split_reply(*pieces: list[tuple]) -> str:
 
     body = [{"第几段": n, "章": [chapter(*x) for x in piece]} for n, piece in enumerate(pieces, 1)]
     return json.dumps({"段": body}, ensure_ascii=False)
+
+
+def update_reply(summary: str = "概述", **parts) -> str:
+    """写后更新的合格回复；不给 parts 就是只有概述，什么都没提。"""
+    return json.dumps({"概述": summary, **parts}, ensure_ascii=False)
+
+
+UPDATE = update_reply()
 
 
 def outline_reply(*stories: str, first: int = 1) -> str:

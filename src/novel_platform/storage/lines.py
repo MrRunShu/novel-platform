@@ -863,7 +863,7 @@ def accept(root: Path, novel_id: str, obj_id: str, *, line_id: str | None = None
 
 def reject(root: Path, novel_id: str, obj_id: str) -> None:
     """拒绝待确认的线或记录：整个删掉。拒绝候选线要清引用，和删线是同一条路。
-    待确认的记录不能手动带埋下；指着它的只会是写完后更新确认「写出来了」的计划伏笔（_mark_planted_seeds），
+    待确认的记录不能手动带埋下；指着它的只会是写完后更新确认「写出来了」的计划伏笔（seeds.check_off），
     那是作者计划里的伏笔、已经写进正文，拒绝这条记录不删它：外键把 record_id 置空，它仍是已埋。"""
     with novels.session(root, novel_id) as s:
         row = pending_row(s, obj_id, (Line, LineRecord))

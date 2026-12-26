@@ -60,127 +60,32 @@ def _seed_lines(seeds: list[dict]) -> str:
     return "\n".join(rows) or _NONE
 
 
-def line_update_input(
+def chapter_update_input(
     *,
     body: str,
+    planned: list[str],
     planned_lines: list[dict],
-    planned_changes: list[str],
     library: list[dict],
     settings: str,
     others: list[str],
-    pending_lines: list[dict] = (),
-    planned_seeds: dict | None = None,
-    planned_knowings: list[dict] | None = None,
+    pending_lines: list[dict],
 ) -> str:
-    """写完后更新的用户消息，按 prompts/line_update.md 约定的模板拼。body 是本章正文；
-    pending_lines 是这张卡上提出、等待作者批准的新线 [{name, role}]，可直接记录；
-    planned_lines 是本章的步属于的线 [{name, note}]，planned_changes 是这几步打算带来的变化，一句一条；
-    library 是线库里没完的线 [{name, role, records}]（见 _library_lines），计划涉及的线才列出已有记录；
-    settings 是这一章提到的人物和设定在这一章开始前的全文，others 是其余的名字。
-    planned_seeds 是这一章计划里的伏笔 {plant: [{what, plan_close}], close: [{what}]}（seeds.seeds_of_chapter 取出的样子，close 只给已埋下、能收的）；
-    planned_knowings 是这一章信息账本里计划让谁知道什么 [{fact, who}]，只在账本启用时给（None 就没有这一段，[] 写"（无）"）；
-    计划三项没有就写"（无）"，线库为空同。"""
-    planned = {p["name"] for p in planned_lines}
-    seeds = planned_seeds or {"plant": [], "close": []}
-    plant_lines = [
-        f"- {x['what']}" + (f"（打算在哪收：{x['plan_close']}）" if x["plan_close"] else "") for x in seeds["plant"]
+    """写后更新的用户消息。body 是本章正文；planned 是打算写在这一章的事，一句一条，编上号给模型对照；
+    planned_lines 是本章的步属于的线 [{name, note}]，library 是线库里没完的线 [{name, role, records}]（见 _library_lines），
+    打算涉及的线才列出已有记录；pending_lines 是这张卡上等作者批准的新线 [{name, role}]，可以直接给它们记录；
+    settings 是这一章提到的人物和设定在这一章开始前的全文，others 是其余的名字。没有的写「（无）」。"""
+    wanted = {p["name"] for p in planned_lines}
+    parts = [
+        ("本章正文", body.strip()),
+        ("打算写在这一章的事", "\n".join(f"{n}. {x}" for n, x in enumerate(planned, 1))),
+        ("这一章提到的人物和设定（这一章开始前的样子）", settings),
+        ("其他名字", "、".join(others)),
+        ("线库里没完的线", "\n".join(f"- {x['name']}；作用：{x['role'] or _EMPTY}" for x in library)),
+        ("等作者批准的新线", "\n".join(f"- {x['name']}；作用：{x['role'] or _EMPTY}" for x in pending_lines)),
+        ("这一章打算推进的线", "\n".join(f"- {p['name']}——{p['note']}" for p in planned_lines)),
+        ("这几条线已有的记录", _library_lines([x for x in library if x["name"] in wanted])),
     ]
-    close_lines = [f"- {x['what']}" for x in seeds["close"]]
-    plan_lines = [f"- {p['name']}" + (f"——{p['note']}" if p["note"] else "") for p in planned_lines]
-    names = [f"- {x['name']}；作用：{x['role'] or _EMPTY}" for x in library]
-    lines = [
-        "本章正文：",
-        body.strip(),
-        "",
-        "本章计划的线（只是计划，以正文为准）：",
-        "\n".join(plan_lines) or _NONE,
-        "本章计划的变化（只是计划，以正文为准）：",
-        "\n".join(f"- {x}" for x in planned_changes) or _NONE,
-        "本章计划埋的伏笔（伏笔清单：只对照这一份，看写出来没有，不要从正文里另找伏笔）：",
-        "\n".join(plant_lines) or _NONE,
-        "本章计划收的伏笔（一条记录收了其中某一笔时，在记录的「收的伏笔」里照抄内容）：",
-        "\n".join(close_lines) or _NONE,
-        *(
-            [
-                "本章计划让谁知道什么（只对照这一份，看正文里有没有真的写到他知道，不要从正文里另找）：",
-                "\n".join(f"- {k['who']}知道：{k['fact']}" for k in planned_knowings) or _NONE,
-            ]
-            if planned_knowings is not None
-            else []
-        ),
-        "",
-        "【线库里的线】（没完的线：名字；作用）",
-        "\n".join(names) or _NONE,
-        "",
-        "【这张卡上提出、等待作者批准的新线】（可以直接给它们记录，不必再列进新线候选）",
-        "\n".join(f"- {x['name']}；作用：{x['role'] or _EMPTY}" for x in pending_lines) or _NONE,
-        "",
-        "【本章计划涉及的线已有的记录】",
-        _library_lines([x for x in library if x["name"] in planned]),
-        "",
-        "【这一章提到的人物和设定】（这一章开始前的样子）",
-        settings or _NONE,
-        "",
-        "【其他名字】",
-        "、".join(others) or _NONE,
-    ]
-    return "\n".join(lines)
-
-
-def annotate_input(notes: list[dict], endpoint: str, chapters: list[dict], cells: dict) -> str:
-    """按批注改的用户消息，按 prompts/annotate_plan.md 约定的模板拼。notes 是 [{where, text}]；chapters 是这张卡的章
-    （chapterstore.read_card_chapters 的结果）；cells 是能改的格子（带"可改"和格子代号的才能改）。"""
-
-    def cell(target: str, field: str) -> str:
-        return f"　[可改：{target} / {field}]" if (target, field) in cells else "（只读）"
-
-    lines = ["作者的批注："]
-    lines += [f"{n}. 对「{note['where']}」：{note['text']}" for n, note in enumerate(notes, 1)]
-    lines += ["", "这张卡现在的章：", f"终点：{_or_empty(endpoint)}{cell('card', 'endpoint')}"]
-    for c in chapters:
-        key = f"chapter:{c['id']}"
-        lines.append(
-            f"第 {c['position']} 章 {c['title']}（{'已写完' if c['status'] == 'done' else '还没写完'}，{key}）"
-        )
-        lines.append(f"  章纲：{_or_empty(c['story'])}{cell(key, 'story')}")
-        if c["status"] == "done":
-            lines.append(f"  实际结尾：{_or_empty(c['summary'])}{cell(key, 'summary')}")
-    return "\n".join(lines)
-
-
-def partial_section(text: str) -> dict:
-    """接着写时的一段：这一章已经写出的部分。它不属于组件快照（快照记的是开写时的分段），所以单独给。"""
-    return {"key": "partial", "title": "你上一版写到这里", "text": text}
-
-
-def chapter_bundle_sections(
-    guide: dict, *, chapter: dict, settings: str, previous: dict | None, skill: str, idea: str
-) -> list[dict]:
-    """写章组件的分段 [{key, title, text}]：界面按段显示，chapter_bundle 拼成文本交给模型，同一份逻辑。内容为空的段不出现。
-    guide 是 plan_guide.json 里 chapter 目标的 {'title', 'spec', 'target_words'}；chapter 是这一章 {title, story, end_state}；
-    settings 是这一章要用的设定的全文；previous 是上一章 {title, body}，全书第一章没有。
-    线、伏笔、状态和资源的变化都不单列：要紧的已经讲在 story 里。"""
-    spec = [f"要写的东西：{guide['title']}", "说明：", guide["spec"]]
-    if guide.get("target_words"):
-        spec.append(f"目标字数：约 {guide['target_words']} 字")
-    slots = [
-        ("spec", "本次要生成", "\n".join(spec)),
-        ("title", "章名", chapter["title"]),
-        ("story", "这一章要写的", chapter["story"].strip()),
-        ("end_state", "停在", chapter["end_state"].strip()),
-        ("settings", "相关设定", settings),
-        ("previous", "上一章", f"{previous['title']}\n\n{previous['body'].strip()}" if previous else ""),
-        ("skill", "写作技巧", skill.strip()),
-        ("idea", "作者的要求", idea.strip()),
-    ]
-    return [{"key": key, "title": title, "text": text} for key, title, text in slots if text]
-
-
-def chapter_bundle(sections: list[dict]) -> str:
-    """写章组件分段 -> 交给模型的文本。写作技巧那一段排第一个（和别处「技巧在前」一致），
-    其余照原顺序；页面上的段顺序不变（按 chapter_bundle_sections）。"""
-    ordered = sorted(sections, key=lambda s: s["key"] != "skill")  # sorted 是稳定的：其余段相对顺序不变
-    return "\n\n".join(f"## {s['title']}\n{s['text']}" for s in ordered)
+    return "\n\n".join(f"## {title}\n{text or _NONE}" for title, text in parts)
 
 
 def _directory_state(line: dict) -> str:

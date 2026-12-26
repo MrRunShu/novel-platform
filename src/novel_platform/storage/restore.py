@@ -36,9 +36,9 @@ _COUNTERS = {("books", "line_serial")}  # 发号用的流水号只增不减
 _VIEW_ONLY = {"seen_chapters", "jobs", "step_chapters", "issues"}
 _LOGS = {"change_log", "changes"}
 # 当时抄下来的样子、段落标记：里面提到一样东西不算"还在用它"，而且可能很大
-_COPIES = {"bundle", "check", "marks"}
+_COPIES = {"bundle", "work", "marks"}
 # 章正文保留时，和正文一起写的格子也保留：章自己的，和开写、写完时顺带改的卡上的
-_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "check", "update_error", "ai_touched")
+_CHAPTER_WITH_BODY = ("status", "source", "title", "bundle", "summary", "work", "update_error", "ai_touched")
 _CARD_WITH_BODY = ("pending", "people")
 _ROWS_WITH_BODY = ("line_records", "setting_changes", "seeds", "knowings")  # 带 chapter_id 的整行
 

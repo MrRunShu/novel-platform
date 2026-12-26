@@ -207,10 +207,11 @@ def finish_jobs(svc, novel_id: str) -> None:
         assert svc.jobs.wait(job["id"], _JOB_SECONDS), f"{job['label']}一直没结束"
 
 
-def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, mode="new", **kw) -> dict:
+def start_write(svc, novel_id: str, card_id: str, *, items=None, rest=False, auto=False, mode="new", **kw) -> dict:
     """开始写章，不等它，返回这件活。不给 items 就是写一章：mode、chapter_id、idea 说写哪一章、怎么写。"""
     clock = {key: kw.pop(key) for key in ("autosave_every", "clock") if key in kw}
-    return start_writing(svc, novel_id, card_id, [{"mode": mode, **kw}] if items is None else items, rest=rest, **clock)
+    items = [{"mode": mode, **kw}] if items is None else items
+    return start_writing(svc, novel_id, card_id, items, rest=rest, auto=auto, **clock)
 
 
 def write(svc, novel_id: str, card_id: str, **kw) -> Written:

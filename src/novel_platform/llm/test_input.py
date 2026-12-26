@@ -15,11 +15,15 @@ MARK = "【测试补充，不属于这本书】"
 # 想看写章的提示词，用已有的 GET .../chapters/{id}/bundle 预览。
 NO_DRY_RUN_ROLES = frozenset(
     {
-        "plan_chapter_draft",
-        "chapter_summary",
-        "line_update",
+        "chapter_think",
+        "chapter_write",
+        "chapter_title",
         "chapter_check",
-        "chapter_compress",
+        "chapter_revise",
+        "chapter_update",
+        "stage_check",
+        "card_check",
+        "rework_check",
         "chat_title",
         "chapter_split",
         "chapter_outline",

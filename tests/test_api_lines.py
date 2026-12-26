@@ -1,11 +1,10 @@
 """线库、记录、待确认、控制台、总览的 HTTP 接口（设定的在 test_api_world）。每个路由一个正常用例加一个错误用例，假模型。"""
 
-import json
 from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, fake_id
+from conftest import PLAN_GUIDE, FakeChat, fake_id, update_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -489,19 +488,15 @@ def test_overview_recent_lines_carry_the_tags_shown_next_to_the_name(env):
 
 # ---- 写章这件活的结果里带着提议的条数 ----
 
-PROPOSAL = json.dumps(
-    {
-        "线记录": [{"线": "盗笔记", "原文": "罗兰卖掉了股份。", "说明": "卖股份"}],
-        "变化": [{"谁": "罗兰", "哪一栏": "资源", "名称": "怀表", "变成": "停在七点", "原文": "罗兰卖掉了股份。"}],
-        "新线候选": [],
-    },
-    ensure_ascii=False,
+PROPOSAL = update_reply(
+    线记录=[{"线": "盗笔记", "原文": "罗兰卖掉了股份。", "说明": "卖股份"}],
+    变化=[{"谁": "罗兰", "哪一栏": "资源", "名称": "怀表", "变成": "停在七点", "原文": "罗兰卖掉了股份。"}],
 )
 
 
 def test_the_write_job_tells_the_client_how_many_items_were_proposed(tmp_path):
-    model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", "概述", PROPOSAL])
-    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+    model = FakeChat(responses=["# 入席\n\n第一段正文。罗兰卖掉了股份。", PROPOSAL])
+    svc = Service(tmp_path, FakeModels(lambda: model), plan_guide=PLAN_GUIDE)
     client = TestClient(create_app(svc))
     nid = svc.create_novel("书")
     builders.person(tmp_path, nid, "罗兰")

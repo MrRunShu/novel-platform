@@ -28,7 +28,6 @@ CHAPTER_CELLS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "check",
     "ai_touched",
     "update_error",
 )

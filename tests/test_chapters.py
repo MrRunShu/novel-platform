@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import PLAN_GUIDE, FakeChat, outline_reply, split_reply
+from conftest import PLAN_GUIDE, UPDATE, FakeChat, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -24,7 +24,7 @@ from novel_platform.storage import (
     route,
 )
 from novel_platform.storage.models import Chapter, ChapterPlan
-from novel_platform.writing import bundle
+from novel_platform.writing.bundle import Material
 
 CHAPTER = "# 模型起的名\n\n桥断了，他找到船家。"
 
@@ -35,7 +35,7 @@ class Book:
     def __init__(self, root, *steps, replies=()):
         self.model = FakeChat(responses=list(replies))
         self.root = root
-        self.svc = Service(root, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE, check_chapter_end=False)
+        self.svc = Service(root, FakeModels(lambda: self.model), plan_guide=PLAN_GUIDE)
         self.nid = self.svc.create_novel("书")
         self.card = builders.card(root, self.nid)
         self.steps = builders.steps(root, self.nid, self.card, *steps) if steps else []
@@ -130,7 +130,7 @@ def test_a_card_without_steps_cannot_be_split_but_a_hand_made_chapter_can_be_wri
         chapters.start(b.svc, b.nid, b.card)
     assert b.client.post(f"{b.url}/chapter-plan", json={}).status_code == 400 and b.model.calls == []
     chapterstore.add_planned_chapter(b.root, b.nid, b.card, title="断桥", story="这一章要让他上船。")
-    b.refill('{"停在": "船离了岸", "不讲了": []}', CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill('{"停在": "船离了岸", "不讲了": []}', CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card)
     assert done.state == "done" and b.rows()[0]["title"] == "断桥"  # 章名以作者起的为准
     assert "## 这一章要写的\n这一章要让他上船。" in b.model.calls[1][1] and "## 停在\n船离了岸" in b.model.calls[1][1]
@@ -390,7 +390,7 @@ def changed_story(b, **reply) -> SimpleNamespace:
     first = b.rows()[0]["id"]
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="这一章要让他自己游过去。")
     said = json.dumps({"停在": "他爬上了岸", "不讲了": [], **reply}, ensure_ascii=False)
-    b.refill(said, CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(said, CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card)
     assert done.state == "done", done.error
     return SimpleNamespace(id=first, sync=b.model.calls[0][1], write=b.model.calls[1][1])
@@ -403,20 +403,19 @@ def test_an_edited_outline_is_resynced_once_before_writing_and_what_it_drops_bec
     assert "## 这一章要写的\n这一章要让他自己游过去。" in wrote.write and "## 停在\n他爬上了岸" in wrote.write
     [issue] = b.do(issues.unsolved, b.card)
     assert issue["chapter_id"] == wrote.id and "出的事：上了船" in issue["text"] and "桥断了" not in issue["text"]
-    b.refill(CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(CHAPTER, UPDATE)
     builders.write(b.svc, b.nid, b.card, mode="rewrite", chapter_id=wrote.id)
-    assert len(b.model.calls) == 3  # 没再改过，不再重对
+    assert len(b.model.calls) == 2  # 没再改过，不再重对
 
 
 def test_a_failed_resync_does_not_stop_the_writing_and_the_old_ending_is_not_used(tmp_path):
     b = split_done(tmp_path, "桥断了", spans=[(1, 1)])
-    b.svc.check_chapter_end = True
     first = b.rows()[0]["id"]
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="这一章要让他自己游过去。")
-    b.refill(*["不是 JSON"] * 3, CHAPTER, "摘要。", '{"线记录": []}')
+    b.refill(*["不是 JSON"] * 3, CHAPTER, UPDATE)
     done = builders.write(b.svc, b.nid, b.card)
     assert done.state == "done" and "## 停在" not in b.model.calls[3][1]
-    assert done.done["check"]["reached"] is None and len(b.model.calls) == 6  # 不拿旧的停在哪判错
+    assert "## 停在" not in b.model.asked("chapter_check")[0]  # 不拿旧的停在哪判错
     assert not b.rows()[0]["story_synced"]
 
 
@@ -433,8 +432,8 @@ def test_a_name_the_author_writes_into_the_outline_brings_its_setting_to_the_wri
     first = b.rows()[0]["id"]
 
     def text():
-        got = bundle.assemble_bundle(b.root, b.nid, b.card, first, guide=b.svc.chapter_task)
-        return "\n".join(x["text"] for x in got["sections"])
+        got = Material(b.root, b.nid, b.card, first, b.svc.chapter_task)
+        return "\n".join(x["text"] for x in got.sections("settings"))
 
     assert "没有路灯的小镇" not in text()
     chapterstore.edit_outline(b.root, b.nid, b.card, first, story="他得连夜离开灰河镇。")

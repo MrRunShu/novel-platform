@@ -43,7 +43,6 @@ _PLAN_KEYS = (
     "story_synced",
     "out_of_date",
     "summary",
-    "check",
     "ai_touched",
     "update_error",
 )
@@ -891,7 +890,7 @@ def test_read_card_chapters_filters_by_statuses_and_keeps_the_real_position(tmp_
         {"nope": "x"},
         {"story": "x"},  # 章纲走 edit_outline
         {"summary": "字" * (chapterstore.CHAPTER_SUMMARY_MAX + 1)},
-        {"check": "ok"},
+        {"work": "ok"},
     ],
 )
 def test_update_chapter_rejects_bad_fields_and_changes_nothing(tmp_path, nid, fields):

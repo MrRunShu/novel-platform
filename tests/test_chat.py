@@ -6,8 +6,10 @@ from unittest.mock import ANY
 import builders
 import pytest
 from conftest import (
+    NO_PROBLEMS,
     PLAN_GUIDE,
     STREAM_CHUNK,
+    UPDATE,
     FakeToolChat,
     ai_message,
     chat_answer,
@@ -832,7 +834,8 @@ def test_chat_usage_is_recorded_under_the_chat_block(tmp_path):
 
 def test_chat_text_never_reaches_the_chapter_input(tmp_path):
     marker = "只在聊天里说过的暗号蓝莓派"
-    script = [ai_message("收到"), ai_message("# 开席\n\n村长举杯。"), ai_message("村长举杯。")]
+    replies = ("收到", "先敬酒。", "# 开席\n\n村长举杯。", NO_PROBLEMS, UPDATE)
+    script = [ai_message(x) for x in replies]
     svc, nid, fake = make(tmp_path, script)
     cid = new_card(tmp_path, nid)
     add_planned(tmp_path, nid, cid)
@@ -841,7 +844,7 @@ def test_chat_text_never_reaches_the_chapter_input(tmp_path):
 
     assert builders.write(svc, nid, cid).state == "done"
     writing_calls = fake.seen[1:]
-    assert len(writing_calls) == 3  # 写章、概述、写完后更新
+    assert len(writing_calls) == 4  # 想、写、查、更新
     assert not any(marker in str(m.content) for call in writing_calls for m in call)
 
 
@@ -935,7 +938,7 @@ def test_find_skills_returns_the_found_files_in_full_and_an_event_with_their_tit
     assert "### 资料条" in text and "资料条的原文" in text  # 全文，标题降了两级
     [event] = events
     assert event["event"] == "skill_read" and event["data"]["names"][0] == "资料条"
-    assert all(isinstance(name, str) for name in event["data"]["names"]) and 3 <= len(event["data"]["names"]) <= 5
+    assert all(isinstance(name, str) for name in event["data"]["names"]) and 2 <= len(event["data"]["names"]) <= 3
 
 
 def test_find_skills_with_nothing_to_find_says_so_and_sends_no_event(tmp_path, monkeypatch, tmp_path_factory):

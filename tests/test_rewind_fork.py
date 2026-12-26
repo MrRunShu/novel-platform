@@ -1,12 +1,12 @@
 """退回、分叉、搜索、查看发给模型的内容：都走页面用的接口。B4、B6 真跑 AI 动手的路由，退回后比对整库和章文件。"""
 
-import json
 import sqlite3
 import threading
 
 import builders
 import pytest
 from conftest import (
+    NO_PROBLEMS,
     PLAN_GUIDE,
     FakeToolChat,
     ai_message,
@@ -15,6 +15,7 @@ from conftest import (
     pinned_outline,
     split_reply,
     stored_memory,
+    update_reply,
 )
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
@@ -43,7 +44,7 @@ OUTLINE = (
     "## 主线（✦ AI 建议）\n- 主角在山门前：想拜入山门；守门弟子刁难；被留下\n"
 )
 CHAPTER = "# 入席\n\n第一段正文。\n\n第二段正文。"
-UPDATE = json.dumps({"线记录": [{"线": "旧线", "原文": "第一段正文。"}]}, ensure_ascii=False)
+UPDATE = update_reply(线记录=[{"线": "旧线", "原文": "第一段正文。"}])
 QCARD = {
     "questions": [
         {
@@ -74,7 +75,7 @@ class Book:
 
     def restart(self):
         """换一套应用对象，数据还是那个目录。"""
-        self.svc = Service(self.root, FakeModels(lambda: self.model), PLAN_GUIDE, check_chapter_end=False)
+        self.svc = Service(self.root, FakeModels(lambda: self.model), PLAN_GUIDE)
         self.client = TestClient(create_app(self.svc))
 
     # ---- 页面 ----
@@ -95,7 +96,7 @@ class Book:
         res = self.call("POST", url, body, **kwargs)
         if res.headers["content-type"].startswith("text/event-stream"):
             assert "event: done" in res.text and "event: error" not in res.text, res.text
-        if url.endswith(("/chapters/write", "/resume", "/chapter-plan")):  # 在后台跑：等它做完再往下
+        if url.endswith(("/chapters/write", "/resume", "/chapter-plan", "/rework")):  # 在后台跑：等它做完再往下
             builders.finish_jobs(self.svc, self.nid)
             job = self.svc.jobs.snapshot(self.nid)["jobs"][-1]
             assert job["state"] == "done", job
@@ -207,13 +208,12 @@ def _accept_split(b):
     return f"/cards/{cid}/chapter-plan/accept", None
 
 
-def _annotate(b):
-    cid = b.card(planned=2)
-    first = b.chapters(cid)[0]["id"]
-    changed = {"target": f"chapter:{first}", "field": "story", "value": "慢慢打听"}
-    b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
-    note = {"target": {"kind": "chapter_story", "chapter_id": first}, "text": "再慢一点"}
-    return f"/cards/{cid}/annotations/apply", {"notes": [note]}
+def _rework(b):
+    cid = b.card(done=1)
+    chapter = b.chapters(cid)[0]
+    b.reply("慢下来。\n【第 1 段】慢一点\n他慢慢打听。", NO_PROBLEMS)
+    note = {"chapter_id": chapter["id"], "index": 0, "before": chapter["body"], "text": "再慢一点"}
+    return f"/cards/{cid}/rework", {"notes": [note]}
 
 
 def _accept(b):
@@ -226,7 +226,7 @@ def _reject(b):
 
 def _write_chapter(b):
     cid = b.card(planned=1)
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     return f"/cards/{cid}/chapters/write", {"items": [{"mode": "new"}]}
 
 
@@ -236,10 +236,10 @@ def _resume(b):
     def stopped(job):
         raise Stopped
 
-    detail = {"items": [{"mode": "new", "chapter_id": None}], "rest": False, "wrote": 0, "done": []}
+    detail = {"todo": [{"mode": "new", "chapter_id": b.chapters(cid)[0]["id"]}], "rest": False, "auto": False}
     job = b.svc.jobs.start(b.nid, cid, "write", "写第 1 章", stopped, detail)
     builders.finish_jobs(b.svc, b.nid)
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     return f"/jobs/{job['id']}/resume", None
 
 
@@ -247,7 +247,7 @@ def _retry_update(b):
     cid = b.card(done=1)
     chapter = b.chapters(cid)[0]["id"]
     chapterstore.update_chapter(b.root, b.nid, cid, chapter, {"update_error": "上次失败"})
-    b.reply(json.dumps({"线记录": [{"线": "旧线", "原文": "正文0"}]}, ensure_ascii=False))
+    b.reply(NO_PROBLEMS, update_reply(线记录=[{"线": "旧线", "原文": "正文0"}]))
     return f"/cards/{cid}/chapters/{chapter}/update/retry", None
 
 
@@ -270,7 +270,7 @@ _NOVEL = "/api/novels/{novel_id}"
 CASES = {
     _CARD + "/chapter-plan": (_split_chapters, True),
     _CARD + "/chapter-plan/accept": (_accept_split, True),
-    _CARD + "/annotations/apply": (_annotate, True),
+    _CARD + "/rework": (_rework, False),
     _CARD + "/accept": (_accept, True),
     _CARD + "/reject": (_reject, True),
     _CARD + "/chapters/write": (_write_chapter, True),
@@ -339,6 +339,7 @@ _AUTHOR = {
     ("PUT", "/records/{record_id}/span"),
     ("POST", "/records/{record_id}/spawn"),
     ("DELETE", "/records/{record_id}"),
+    ("PUT", "/cards/{card_id}/paragraphs"),
     ("POST", "/seeds"),
     ("PUT", "/seeds/{seed_id}"),
     ("DELETE", "/seeds/{seed_id}"),
@@ -414,9 +415,7 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     b = Book(tmp_path)
     accepted = b.card(planned=1, source="ai", pending="new")
     rejected = b.card(planned=1, source="ai", pending="new")
-    noted = b.card(planned=2)
     written = b.card(planned=1)
-    first_chapter = b.chapters(noted)[0]["id"]
     before = b.snapshot()
 
     b.say("开始", "好")
@@ -437,18 +436,14 @@ def test_rewinding_to_the_first_sentence_undoes_everything_together(tmp_path, re
     )
     b.post(b.card_url(accepted, "/accept"))
     b.post(b.card_url(rejected, "/reject"))
-    changed = {"target": f"chapter:{first_chapter}", "field": "story", "value": "慢慢打听"}
-    b.reply(json.dumps({"changes": [changed], "reply": "改了"}, ensure_ascii=False))
-    note = {"target": {"kind": "chapter_story", "chapter_id": first_chapter}, "text": "再慢一点"}
-    b.post(b.card_url(noted, "/annotations/apply"), {"notes": [note]})
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     b.post(b.card_url(written, "/chapters/write"), {"items": [{"mode": "new"}]})
 
     results = [m.text for m in stored_memory(b.svc, b.nid, b.sid) if m.type == "tool"]
     assert len(results) == 5 and not [x for x in results if "失败" in x or "用不了" in x], results
     after = b.snapshot()
     assert novels.get_meta(tmp_path, b.nid)["title"] == "新书名"
-    assert len(after["book"]["cards"]) == 4 and after["book"]["line_records"]
+    assert len(after["book"]["cards"]) == 3 and after["book"]["line_records"]
     if restarted:
         db.dispose(tmp_path, b.nid)
         b.restart()
@@ -592,7 +587,7 @@ def test_rewind_is_refused_while_a_chapter_is_being_written(tmp_path):
     cid = b.card(planned=1)
     b.say("开始", "好")
     turn = b.turns()[0]
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     model.armed = True
     b.call("POST", b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})  # 马上返回，章在后台写
     try:
@@ -649,28 +644,28 @@ def test_what_the_view_shows_is_what_was_sent(tmp_path):
     cid = b.card(planned=1)
     chapter = b.chapters(cid)[0]["id"]
     at = len(b.model.seen)
-    b.reply(CHAPTER, "罗兰入席。", UPDATE)
+    b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
     b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     wrote = b.call("GET", b.url(f"/requests?chapter={chapter}")).json()
-    assert [x["role"] for x in wrote] == ["plan_chapter_draft", "chapter_summary", "line_update"]
+    assert [x["role"] for x in wrote] == ["chapter_think", "chapter_write", "chapter_check", "chapter_update"]
     for row, sent in zip(wrote, b.model.seen[at:]):
         _check_seen(b, row["id"], sent)
-    assert _check_seen(b, wrote[0]["id"], b.model.seen[at])["system"] == load_prompt("plan_chapter_draft")
+    assert _check_seen(b, wrote[1]["id"], b.model.seen[at + 1])["system"] == load_prompt("chapter_write")
 
 
 def test_the_test_supplement_is_shown_only_as_its_mark(tmp_path, monkeypatch):
     monkeypatch.setenv("NOVEL_TEST_INPUTS", "1")
     b = Book(tmp_path)
-    test_input.put("plan_chapter_draft", "只给开发看的补充")
+    test_input.put("chapter_write", "只给开发看的补充")
     try:
         cid = b.card(planned=1)
-        b.reply(CHAPTER, "罗兰入席。", UPDATE)
+        b.reply("先入席。", CHAPTER, NO_PROBLEMS, UPDATE, NO_PROBLEMS)
         b.post(b.card_url(cid, "/chapters/write"), {"items": [{"mode": "new"}]})
     finally:
         test_input.reset()
-    first = b.call("GET", b.url("/requests")).json()[0]
+    first = next(x for x in b.call("GET", b.url("/requests")).json() if x["role"] == "chapter_write")
     sent = b.call("GET", b.url(f"/requests/{first['id']}")).json()["messages"][0]["content"]
-    assert sent == b.model.seen[0][1].content.split(test_input.MARK)[0] + test_input.MARK
+    assert sent == b.model.seen[1][1].content.split(test_input.MARK)[0] + test_input.MARK
     assert "只给开发看的补充" not in "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.jsonl"))
 
 
