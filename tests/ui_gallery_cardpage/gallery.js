@@ -57,6 +57,7 @@ function demo(name, title, data, view = {}, more = {}) {
       }
       s.inbox = s.inbox.filter((x) => x.id !== a.id);
     },
+    "preview-repush": () => ({ dropped: [], affected: [] }),
     "add-setting": (a) => s.card.settings.push(s.settingOptions.find((o) => o.ref === a.ref)),
     "assign-line": (a) => a.stepIds.forEach((id) => (step(id).lineId = a.lineId || "")),
     "create-line": (a) => {

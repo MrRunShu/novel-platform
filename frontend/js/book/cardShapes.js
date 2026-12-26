@@ -9,7 +9,7 @@ const RUNS = ["running", "waiting"];
 
 // 后端说的步子 → labels/base.js 的 PHASES；没列的后半句不写
 const PHASE = {
-  push: { thinking: "event", event: "event", result: "result", review: "review", checking: "checking", naming: "naming" },
+  push: { thinking: "event", event: "event", result: "result", review: "review", checking: "checking", naming: "naming", writing: "recap" },
   write: { preparing: "thinking", thinking: "thinking", writing: "writing", checking: "checking", revising: "revising", updating: "updating" },
   rework: { revising: "revising", checking: "checking" },
 };
@@ -19,7 +19,7 @@ const KINDS = { rework: "notes" };
 export function toRun(job, chapters = []) {
   if (!job || !RUNS.includes(job.state)) return null;
   const { detail, kind, id, state, step } = job;
-  const run = { id, kind: KINDS[kind] || kind, state, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.notes?.length || 1, of: detail.of };
+  const run = { id, kind: KINDS[kind] || kind, state, step, phase: PHASE[kind]?.[step] || "", n: detail.n || detail.notes?.length || 1, of: detail.of };
   if (kind !== "write") return run;
   const many = detail.todo.length > 1 || detail.rest;
   const [now] = detail.todo;
@@ -92,6 +92,7 @@ const listPhase = (n) => ({ done: "done", half: "writing" })[n.state] || (n.plan
 export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
   const chapters = route.chapters.map(toChapter);
   const run = toRun(job, chapters);
+  if (run) run.asks = push.run?.mode !== "auto";
   const steps = route.steps.map((s) => toStep(s, { affected: route.affected, chapters, run }));
   const at = nodes.findIndex((n) => n.id === card.id);
   const used = new Map([...route.added, ...route.steps.flatMap((s) => [...s.uses, ...s.new])].filter((x) => ["entry", "person"].includes(refType(x.ref))).map((x) => [x.ref, x]));
@@ -101,10 +102,11 @@ export function toCardPage({ card, route, push }, { job, nodes, bookName }) {
     chapters,
     stages: route.stages.map((g) => toStage(g, route.steps, route.affected)),
     draft: toDraft(route, job),
-    cards: nodes.map((n) => ({ id: n.id, name: n.name, phase: n.id === card.id ? phaseOf({ run, steps, chapters }) : listPhase(n) })),
+    cards: nodes.map((n) => ({ id: n.id, name: n.name || n.label, phase: n.id === card.id ? phaseOf({ run, steps, chapters }) : listPhase(n) })),
     card: {
       id: card.id,
       name: card.title,
+      label: nodes[at]?.label,
       bookName,
       premise: card.core,
       settings: [...used.values()].map(toCapsule),
@@ -173,11 +175,12 @@ export const stepBody = (field, value) => {
 
 // ---- 一卷 ----
 
-export const toVolume = (volume, toLine) => ({
+export const toVolume = (volume, toLine, nameOf) => ({
   ...volume,
+  label: nameOf(volume.id),
   lines: volume.lines.map(toLine),
   cards: volume.cards.map((c) => {
     const chapters = c.chapter_list.map(toChapter);
-    return { ...c, steps: c.steps.map((s) => toStep(s, { chapters })) };
+    return { ...c, label: nameOf(c.id), steps: c.steps.map((s) => toStep(s, { chapters })) };
   }),
 });

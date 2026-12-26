@@ -7,7 +7,6 @@ export const HEAD = {
   noNext: "后面没有卡了",
   cards: "故事卡",
   newCard: "＋ 新故事卡",
-  unnamed: "新故事卡",
   close: "收起内容区",
   todo: (n) => `待处理 ${n} 件 ›`,
   phase: {
@@ -182,6 +181,7 @@ export const DRAFT = {
 export const CHAPTER = {
   noteHint: "写一句意见，稍后一起交给 AI",
   noteAdd: "添加批注",
+  noted: (text) => `你的批注：${text}`,
   back: "‹ 回到卡",
   prev: "前一章",
   next: "后一章",
@@ -250,7 +250,7 @@ export const NEXT = {
   pushing: "AI 正在推演",
   pushingHint: "需要选择时会暂停",
   waiting: "AI 等待选择",
-  waitingHint: "可在右边或剧情路线图中选择",
+  waitingHint: "在右边选",
   todo: (n) => `有 ${n} 件待处理`,
   todoHint: "可在「待处理」中确认",
   needPlan: (steps) => `把 ${steps} 步分成章`,
@@ -259,7 +259,7 @@ export const NEXT = {
   chapterNone: (n) => `第 ${n} 章未写`,
   chapterHalf: (n) => `第 ${n} 章未写完`,
   chapterDone: (n) => `第 ${n} 章已写`,
-  source: (n) => `来源：第 ${n} 步`,
+  source: ({ from, to }) => `来源：第 ${from === to ? from : `${from}–${to}`} 步`,
   allDone: "这张卡的章都写完了",
   allDoneHint: "可以再加几步，或新建一张故事卡",
 };
@@ -278,6 +278,7 @@ export const STEP_FORM = {
 };
 
 export const REPUSH = {
+  dropped: "这几步会被拿掉，重新推：",
   affected: "接回以后，后面这几步会受影响：",
   title: (n) => `第 ${n} 步 · 调整走向`,
   was: "原选择：",
@@ -293,7 +294,7 @@ export const REPUSH = {
   later: "接回晚一点",
   rejoinAt: (n, event) => `第 ${n} 步${event ? " · " + event : ""}`,
   onMap: "也可在图上点选",
-  cannotRejoin: "后面的步骤不够，无法接回。",
+  cannotRejoin: "这是最后一步，后面没有可以接回的。",
   note: (redo, written) => `将重新推演 ${redo} 步` + (written ? `，其中 ${written} 步已写成章，正文不会自动修改。` : "。"),
   noteNone: "只换这一步的选择和结果，后面不重推。",
   submit: "重新推演",

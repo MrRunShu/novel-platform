@@ -15,6 +15,7 @@
 .fm-lb__ai { margin: -8px -8px -8px 0; }
 .fm-hint { font-size: var(--ui-fs-13); line-height: 1.5; color: var(--ui-muted); }
 .fm-hint--where { margin-top: -6px; font-size: var(--ui-fs-12); }
+.ui-fix { padding: 0 2px 0 6px; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; white-space: nowrap; cursor: pointer; }
 .fm-warn { font-size: var(--ui-fs-12); line-height: 1.5; color: var(--ui-warn-ink); }
 .fm-acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .fm-need { font-size: var(--ui-fs-13); color: var(--ui-muted); }

@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeRows, waitingCard } from "../../frontend/js/book/chatRows.js";
-import { stepBody, toCardPage, toChapterDetail } from "../../frontend/js/book/cardShapes.js";
-import { countInbox, homeOf, inboxAt } from "../../frontend/js/book/inbox.js";
+import { stepBody, toCardPage, toChapterDetail, toRun } from "../../frontend/js/book/cardShapes.js";
+import { countInbox, homeOf, inboxAt, toItem } from "../../frontend/js/book/inbox.js";
+import { jobText, nodeName } from "../../frontend/js/labels/base.js";
 import { toOverview, toTree, withWork } from "../../frontend/js/book/shapes.js";
 
 const step = (id, n, more = {}) => ({ id, n, stage_id: "z", event: "", choice: "绕路", options: [], done: true, result: "过去了", situation: "", situation_good: null, uses: [], new: [], relations: [], ...more });
@@ -115,4 +116,29 @@ test("聊天：摆出来的确认卡，他说了别的、事情办完了就不�
   assert.equal(waitingCard([{ kind: "author" }, card, { kind: "ai" }]).id, "relay:c");
   assert.equal(waitingCard([card, { kind: "author" }]), null);
   assert.equal(waitingCard([card, { kind: "report" }]), null);
+});
+
+test("没起名的卡、卷按排第几叫", () => {
+  const card = (id, title) => ({ kind: "card", id, title, preview: "想躺平", progress: "not_started", chapters: 0, partial_chapters: 0, planned_chapters: 0 });
+  const tree = toTree([card("a", "起过名"), { kind: "volume", id: "v", name: "", cards: [card("b", "")] }, card("c", "")]);
+  assert.deepEqual([tree[0].label, tree[1].label, tree[1].children[0].label, tree[2].label], ["起过名", "第 1 卷", "第 2 张卡", "第 3 张卡"]);
+  assert.deepEqual([nodeName(tree[0]), nodeName(tree[2])], ["起过名", "第 3 张卡 · 想躺平"]);
+});
+
+test("待处理的一件：说明拆成哪里不对、原文、改法；写清哪张卡第几步；停下来问的要先答", () => {
+  const names = { nameOf: () => "送箱子", stepNo: () => 3 };
+  const item = { id: "ask:1", kind: "issue", card_id: "c", link: "step:s3", title: "他哪来的船？", body: "没说过他有船\n原文：「上了船」\n让他借一条" };
+  const shown = toItem(item, names);
+  assert.deepEqual(shown.points.map((p) => [p.label, p.text]), [["", "没说过他有船"], ["原文", "「上了船」"], ["改法", "让他借一条"]]);
+  assert.deepEqual([shown.from, shown.canWait], ["送箱子 · 第 3 步", false]);
+  const later = toItem({ ...item, id: "issue:1", title: "第 3 步有个问题" }, names);
+  assert.deepEqual([later.from, later.canWait], ["送箱子", true]); // 标题里写过第几步了
+});
+
+test("开书写清第几件、一共几件；推完收尾时不写成第几步", () => {
+  const opening = (step) => jobText(toRun({ id: "j", kind: "opening", state: "running", step, detail: {} }));
+  assert.equal(opening("想不一样的地方"), "开书第 2 件，共 6 件：想哪里和别人不一样");
+  assert.equal(opening("想几个选项"), "正在定世界观和主角");
+  const push = (step) => jobText(toRun({ id: "j", kind: "push", state: "running", step, detail: { n: 5 } }));
+  assert.deepEqual([push("result"), push("writing")], ["第 5 步 · 正在构思结果", "推演收尾 · 正在写这张卡的回顾"]);
 });

@@ -1,5 +1,5 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
-import { COMMON, CREATE } from "../labels/base.js";
+import { COMMON, CREATE, nodeName } from "../labels/base.js";
 import { CreateForm, Glyph, emptyDraft, isKept, refOf, useDraft } from "../ui/index.js";
 import { OVER, rowMeta } from "./labels.js";
 import { storyCounts, storyRows } from "./model.js";
@@ -41,7 +41,7 @@ export default {
     };
     onMounted(reveal);
     watch(() => props.flashId, reveal);
-    return { list, folded, kind, draft, rows, counts, names, toggle, start, cancel, submit, onKey, refOf, rowMeta, CREATE, OVER, COMMON };
+    return { list, folded, kind, draft, rows, counts, names, toggle, start, cancel, submit, onKey, refOf, rowMeta, nodeName, CREATE, OVER, COMMON };
   },
   template: `
     <section class="op-story" :aria-label="OVER.story">
@@ -49,8 +49,8 @@ export default {
       <div ref="list" class="op-list" data-scroll="list">
         <div v-for="{ node, inside } in rows" :key="node.id" class="op-row" :class="{ 'op-row--in': inside, 'op-row--volume': node.type === 'volume', 'op-row--un': !node.name, 'op-row--current': node.is_current, 'op-row--flash': node.id === flashId }">
           <span class="side-st" :class="'side-st--' + node.state" :title="OVER.state[node.state]"><i></i></span>
-          <button type="button" class="op-row__go" :title="node.name || node.premise" @click="$emit('go', refOf(node.type, node.id))">
-            <span class="op-row__name ui-one">{{ node.name || node.premise }}</span><span v-if="node.type === 'volume'" class="side-tag">{{ OVER.volume }}</span>
+          <button type="button" class="op-row__go" :title="nodeName(node)" @click="$emit('go', refOf(node.type, node.id))">
+            <span class="op-row__name ui-one">{{ nodeName(node) }}</span><span v-if="node.type === 'volume'" class="side-tag">{{ OVER.volume }}</span>
             <span v-if="node.is_current" class="op-here">{{ COMMON.current }}</span><span class="op-row__dots" aria-hidden="true"></span><span class="op-row__meta">{{ rowMeta(node) }}</span></button>
           <button v-if="node.type === 'volume'" type="button" class="op-row__fold" :aria-label="OVER.fold" :title="OVER.fold" :aria-expanded="!folded.has(node.id)" @click="toggle(node.id)">
             <span :class="{ 'op-row__shut': folded.has(node.id) }"><Glyph name="down" /></span></button><span v-else class="op-row__fold"></span>

@@ -12,6 +12,8 @@ export const COMMON = {
   legend: "说明",
   mergeView: "合并视图",
   nextStep: "下一步",
+  original: "原文",
+  fix: "改法",
   noChapter: "未分章",
   nothing: "暂无内容",
   openFolder: "打开文件夹",
@@ -41,6 +43,7 @@ export const COMMON = {
   clear: "清空",
   undo: "撤销",
   see: "查看 ›",
+  toSettings: "去设置 ›",
   unnamed: "未命名",
   noMatch: "无匹配结果",
   duplicate: "已存在同名的",
@@ -51,6 +54,8 @@ export const COMMON = {
   more: (n) => `还有 ${n} 条，请搜索`,
   step: (n) => `第 ${n} 步`,
   chapter: (n) => `第 ${n} 章`,
+  nthCard: (n) => `第 ${n} 张卡`,
+  nthVolume: (n) => `第 ${n} 卷`,
   chapters: (from, to) => (from === to ? `第 ${from} 章` : `第 ${from}–${to} 章`),
   chaptersShort: (from, to) => (from === to ? `章 ${from}` : `章 ${from}–${to}`),
   steps: (n) => `${n} 步`,
@@ -58,6 +63,9 @@ export const COMMON = {
   today: "今天",
   yesterday: "昨天",
 };
+
+// 侧栏、总览、正文目录里的一张卡、一卷：没起名的写排第几和梗概。label 见 book/shapes.js 的 toTree
+export const nodeName = ({ name, label, premise }) => name || [label, premise].filter(Boolean).join(" · ") || COMMON.unnamed;
 
 // { 值: 字 } → 切换条、一排胶囊要的 [{ value, label }]
 export const optionsOf = (labels) => Object.entries(labels).map(([value, label]) => ({ value, label }));
@@ -81,9 +89,28 @@ export const PHASES = {
   revising: "正在修改",
   naming: "正在给阶段起名",
   updating: "正在更新设定",
+  recap: "正在写这张卡的回顾",
 };
+// 开书要做的六件，和后端每一步的叫法（左边）对上：现在是第几件、在做什么
+const OPENING_ALL = 6;
+const OPENING = {
+  找合适的世界模板: [1, "找合适的世界"],
+  搭世界的底子: [1, "搭好这个世界"],
+  想不一样的地方: [2, "想哪里和别人不一样"],
+  改设定: [3, "把这一处写进设定"],
+  检查设定有没有冲突: [4, "检查设定有没有打架"],
+  改有冲突的设定: [4, "改打架的设定"],
+  再检查一遍: [4, "再检查一遍设定"],
+  处理旧特化加的设定: [4, "收拾换下来的设定"],
+  处理世界观的确认: [4, "照你说的定下世界"],
+  写主角: [5, "写主角"],
+  处理主角的确认: [5, "照你说的定下主角"],
+  想书名: [6, "想书名"],
+  定书名: [6, "定书名"],
+};
+const CLOSING = ["checking", "naming", "recap"]; // 推完了在收尾，不是第几步的事
 const JOBS = {
-  push: (j) => COMMON.step(j.n),
+  push: (j) => (CLOSING.includes(j.phase) ? "推演收尾" : COMMON.step(j.n)),
   repush: (j) => `重新推演第 ${j.n} 步`,
   expand: () => "正在展开阶段卡",
   plan: () => "正在规划章节",
@@ -93,7 +120,10 @@ const JOBS = {
   notes: (j) => `正在按 ${j.n} 条意见修改`,
   volume: () => "正在生成卷纲",
   blend: () => "正在出融合方案",
-  opening: () => "正在定世界观和主角",
+  opening({ step }) {
+    const [n, doing] = OPENING[step] || [];
+    return n ? `开书第 ${n} 件，共 ${OPENING_ALL} 件：${doing}` : "正在定世界观和主角";
+  },
   promote: () => "正在升级为卷",
 };
 export function jobText(job) {
@@ -143,6 +173,8 @@ export const CREATE = {
     name: "卡名",
     nameHint: "可选，AI 将自动命名",
     ai: "AI 生成",
+    aiAgain: "换一个",
+    aiBusy: "AI 正在想…",
   },
   volume: { title: "新卷", premise: "本卷梗概", name: "卷名", nameHint: "可选" },
   book: { title: "新建小说", name: "书名", nameHint: "可选" },

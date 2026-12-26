@@ -65,10 +65,10 @@ def test_header_switches_cards_and_renames_in_place(show):
     case.locator("button[aria-label='下一张卡']").click()
     assert last(g) == {"how": "go", "value": "card:k2"}
 
-    # 点卡名：故事卡列表；没起名的写「新故事卡」
+    # 点卡名：故事卡列表；没起名的写第几张
     case.locator(".cp-head__name").click()
     rows = case.locator(".cp-head__cards .ui-row")
-    assert rows.nth(1).inner_text().split() == ["新故事卡", "新卡", "·", "还是空的"]
+    assert rows.nth(1).inner_text().split() == ["第", "2", "张卡", "新卡", "·", "还是空的"]
     assert fits(g.page, "[data-case='main'] .g-frame", "[data-case='main'] .ui-pop")
     rows.nth(2).click()
     assert last(g) == {"how": "go", "value": "card:k3"}
@@ -500,7 +500,7 @@ def test_ignoring_a_draft_closes_it(show):
 
 def test_blank_card_starts_with_the_premise_box(show):
     g, case = show("blank")
-    assert case.locator(".cp-head__name").inner_text().strip() == "新故事卡"
+    assert case.locator(".cp-head__name").inner_text().strip() == "第 2 张卡"
     assert case.locator(".cp-outline__text").inner_text() == "故事梗概？可留空，AI 将根据阶段卡自动生成。"
     assert case.locator(".cp-tile--ghost").count() == 1 and case.locator(".cp-add").count() == 0
     assert case.locator(".cp-switch").count() == 0 and case.get_by_role("button", name="升级为卷").count() == 0
@@ -727,14 +727,9 @@ def test_unwritten_chapter_and_loading_and_error_states(show):
     assert last(g)["how"] == "retry"
 
 
-def test_next_bar_goes_to_the_outline_first_then_writes(show):
+def test_next_bar_writes_with_one_click(show):
     g, case = show("main")
     assert case.locator(".cp-next__text").inner_text().split("\n") == ["写第 15 章「魔剑勇者」", "· 来源：第 12 步"]
-    case.locator("[data-next='open-next']").click()
-    # 先跳到那一章的章纲，再点「写这一章」才开写
-    assert case.locator(".cp-sheet__name").inner_text() == "魔剑勇者"
-    assert case.locator(".ui-seg__opt--on").inner_text() == "章纲"
-    assert [a for a in acts(g) if a.get("type") == "write-chapter"] == []
     case.locator("[data-next='write']").click()
     g.page.wait_for_timeout(WAIT)
     assert last(g) == {"how": "perform", "type": "write-chapter", "chapterId": "c15"}
@@ -750,10 +745,13 @@ def test_adjust_direction_form_on_the_route_map(show):
     submit = form.get_by_role("button", name="重新推演")
     assert submit.is_disabled()
     assert form.locator(".fm-need").inner_text() == "缺少「原因」"
-    # 默认接回原剧情：最近能接回的是隔一步的第 3 步；图上那一段铺淡黄底
+    # 默认接回原剧情：最近能接回的是紧挨着的第 2 步，一步都不丢；接远一点，图上那一段铺淡黄底
+    assert form.locator(".cp-form__at").inner_text().startswith("第 2 步")
+    assert "只换这一步的选择和结果" in form.inner_text()
+    assert form.locator("button[aria-label='接回早一点']").is_disabled()
+    form.locator("button[aria-label='接回晚一点']").click()
     assert form.locator(".cp-form__at").inner_text().startswith("第 3 步")
     assert case.locator(".rt-redo-flag").inner_text() == "这一段重推 · 1 步"
-    assert form.locator("button[aria-label='接回早一点']").is_disabled()
     form.locator("button[aria-label='接回晚一点']").click()
     assert form.locator(".cp-form__at").inner_text().startswith("第 4 步")
     assert case.locator(".rt-redo-flag").inner_text() == "这一段重推 · 2 步"
@@ -772,7 +770,7 @@ def test_adjust_direction_form_on_the_route_map(show):
         "stepId": "s1",
         "choice": "让阿克娅去讨钱",
         "reason": "让她出点力",
-        "rejoinStepId": "s3",
+        "rejoinStepId": "s2",
     }
     assert case.locator(".cp-form").count() == 0 and case.locator(".rt-redo-flag").count() == 0
 
@@ -877,7 +875,7 @@ def test_text_stays_with_its_own_card_when_the_card_is_switched(show):
     assert unsaved(g)
 
     case.locator("[data-act='other-card']").click()
-    assert case.locator(".cp-head__name").inner_text().strip() == "新故事卡"
+    assert case.locator(".cp-head__name").inner_text().strip() == "第 2 张卡"
     assert case.locator(".cp-outline__edit").count() == 0
     assert box.input_value() == ""
     box.fill("第二张卡的梗概")
@@ -949,7 +947,6 @@ def test_actions_run_once_and_say_why_they_failed(show):
     g, case = show("main")
     page = g.page
     # 底条：连点只发一次，等的时候变灰
-    case.locator("[data-next='open-next']").click()
     write = case.locator("[data-next='write']")
     assert ui_kit.greys_out(write, clicks=2)
     page.wait_for_timeout(WAIT)

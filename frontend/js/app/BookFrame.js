@@ -1,4 +1,4 @@
-import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "../api.js";
 import { openBook } from "../book/book.js";
@@ -8,13 +8,14 @@ import { cardNodes } from "../book/shapes.js";
 import { create, remove, rename } from "../book/story.js";
 import { COMMON, CREATE, REMOVE } from "../labels/base.js";
 import Sidebar from "../shell/Sidebar.js";
-import { CreateForm, FormPopover, StateBlock, TwoPane, dropDrafts, emptyDraft, isDirty, openDraftsOf, refId, refType, useDraft } from "../ui/index.js";
+import { CreateForm, FormPopover, StateBlock, TwoPane, dropDrafts, emptyDraft, isDirty, openDraftsOf, reasonOf, refId, refType, useDraft, useTask } from "../ui/index.js";
+import { landHere } from "../ui/land.js";
 import { useShelf } from "../worldtemplates/useShelf.js";
 import { provideBook, useGoTo } from "./bookContext.js";
 import ChatSide from "./ChatSide.js";
 import { openDesk } from "./desk.js";
 import { APP, PLACES, REMOVING } from "./labels.js";
-import { ask } from "./notice.js";
+import { ask, say } from "./notice.js";
 import { usePref } from "./prefs.js";
 import { defaultModel } from "./settings.js";
 import { bookRows, books } from "./shelf.js";
@@ -64,12 +65,26 @@ export default {
     const form = ref(null); // { kind, volumeId }
     const flashId = ref("");
     const { draft, open, save, drop } = useDraft(() => (form.value ? `new:${form.value.kind}/form` : "new:/form"), emptyDraft);
-    async function openForm(kind, volumeId = null) {
+    // byAi：梗概先由 AI 填上，他改过再建
+    async function openForm(kind, { volumeId = null, byAi = false } = {}) {
       form.value = { kind, volumeId };
       await nextTick();
       open();
+      if (byAi && !draft.value.now.premise.trim()) thinkOf();
     }
-    const closeForm = () => (drop(), (form.value = null));
+    // AI 想一个梗概填进来，再点一次换一个。他自己打了字就不盖
+    const idea = reactive({ ...useTask(), given: [] });
+    const byHand = computed(() => !!draft.value?.now.premise.trim() && !idea.given.includes(draft.value.now.premise));
+    function thinkOf() {
+      const it = draft.value;
+      return idea.run(async () => {
+        const { ideas } = await book.change("POST", "/card-ideas", { volume_id: form.value.volumeId, given: idea.given });
+        if (byHand.value) return;
+        it.now.premise = ideas[0].text;
+        idea.given.push(ideas[0].text);
+      });
+    }
+    const closeForm = () => (drop(), idea.clear(), (form.value = null));
     const flash = (madeId) => {
       flashId.value = madeId;
       setTimeout(() => flashId.value === madeId && (flashId.value = ""), 2500);
@@ -82,7 +97,7 @@ export default {
       flash(made.id);
       goTo(`${kind}:${made.id}`);
     }
-    const where = computed(() => (form.value?.volumeId ? CREATE.whereVolume(nodes.value.find((n) => n.id === form.value.volumeId)?.name || CREATE.volume.title) : CREATE.whereEnd));
+    const where = computed(() => (form.value?.volumeId ? CREATE.whereVolume(nodes.value.find((n) => n.id === form.value.volumeId)?.label || CREATE.volume.title) : CREATE.whereEnd));
 
     // ---- 删故事卡、卷：真的删掉，不能撤 ----
     async function removeNode({ ref: target, name }) {
@@ -98,7 +113,7 @@ export default {
 
     // ---- 现在在哪一页，右边的聊天栏 ----
     const nowId = computed(() => route.params.card || route.params.volume || "");
-    const nameOf = (nodeId) => nodes.value.find((n) => n.id === nodeId)?.name || COMMON.unnamed;
+    const nameOf = (nodeId) => nodes.value.find((n) => n.id === nodeId)?.label || COMMON.unnamed;
     const place = computed(() => {
       const { chat: kind } = route.meta;
       if (kind === "card" || kind === "volume") return { kind, id: nowId.value, owner: nowId.value, scope: `${kind}:${nowId.value}`, name: PLACES[kind], label: `${PLACES[kind]} · ${nameOf(nowId.value)}` };
@@ -107,16 +122,24 @@ export default {
     const pane = usePref("pane", "both"); // both｜main 聊天收起｜chat 内容收起
     const ways = useGoTo({ router, book, openForm, nowCard: () => route.params.card });
     const goTo = (ref, more) => (pane.value === "chat" && (pane.value = "both"), ways.goTo(ref, more));
+    // 聊天里的「查看 ›」：人已经在那一页时，也翻到那一处、亮一下，不能像没点着
+    async function show(ref) {
+      const was = route.fullPath;
+      await goTo(ref === "page:world" ? "kind:" : ref, { fresh: true });
+      if (route.fullPath !== was) return;
+      await nextTick();
+      requestAnimationFrame(() => landHere(document.querySelector(".ui-two__main")));
+    }
     const cardIds = () => nodes.value.find((n) => n.id === nowId.value)?.children.map((n) => n.id) || [];
     const wake = () => pane.value === "main" && (pane.value = "both");
-    const desk = openDesk(book, { chat, place, cardIds, goTo, notes: usePref(`notes:${id}`, []), wake });
+    const desk = openDesk(book, { chat, place, cardIds, nameOf, goTo, notes: usePref(`notes:${id}`, []), wake, say: (e) => say(reasonOf(e)) });
     use(() => (route.meta.chat === "world" || inbox.value.data?.some((x) => x.type === "template") ? templates : null));
     const shelf = useShelf(() => templates.data || { groups: [], templates: [] });
     shelf.open();
 
     const { cardView, lineView, wish, seek } = ways;
     provideBook({
-      book, chat, desk, place, ready, goTo, cardView, lineView, wish, seek, title, flash, flashId, shelf, templates, openForm, removeNode, nameOf,
+      book, chat, desk, place, ready, goTo, show, cardView, lineView, wish, seek, title, flash, flashId, shelf, templates, openForm, removeNode, nameOf,
       cards: computed(() => cardNodes(story.value)),
       closable: computed(() => pane.value === "both"),
       closePage: () => (pane.value = "chat"),
@@ -124,7 +147,7 @@ export default {
     });
     return {
       id, route, router, book, tree, story, books, title, rows: computed(() => bookRows(books.data)), collapsed, form, draft, closeForm, openForm, submit, where, flashId, removeNode, goTo, isDirty, nowId, pane, place,
-      left: computed(() => (collapsed.value ? FORM_LEFT.folded : FORM_LEFT.open)), renameNode: (target, name) => rename(book, target, name),
+      idea, byHand, thinkOf, left: computed(() => (collapsed.value ? FORM_LEFT.folded : FORM_LEFT.open)), renameNode: (target, name) => rename(book, target, name),
       night: usePref("read-night", false), connect, defaultModel, newBook: inject("newBook"), openSettings: inject("openSettings"), APP, CREATE, FORM_TOP,
     };
   },
@@ -135,12 +158,13 @@ export default {
       <template v-else>
         <Sidebar v-model:collapsed="collapsed" :class="{ 'ui-night': night && route.meta.page === 'read' }" :book="{ id, name: title }" :books="rows" :tree="story" :page="route.meta.page || ''"
                  :current-id="nowId" :default-model="defaultModel()" :draft="form && draft ? { volumeId: form.volumeId, text: draft.now.premise } : null" :flash-id="flashId" :rename="renameNode"
-                 @go="goTo" @shelf="router.push('/')" @remove="removeNode" @add="openForm($event.kind, $event.volumeId)" @book="router.push('/n/' + $event)" @new-book="newBook" @settings="openSettings" />
+                 @go="goTo" @shelf="router.push('/')" @remove="removeNode" @add="openForm($event.kind, $event)" @book="router.push('/n/' + $event)" @new-book="newBook" @settings="openSettings" />
         <TwoPane v-if="route.meta.chat" v-model:open="pane" :main-label="place.name">
           <template #main><RouterView /></template><template #chat><ChatSide :closable="pane === 'both'" @close="pane = 'main'" /></template></TwoPane>
         <RouterView v-else />
         <FormPopover v-if="form && draft" :title="CREATE[form.kind].title" :left="left" :top="FORM_TOP" :dirty="isDirty(draft.now)" @close="closeForm">
-          <CreateForm v-model="draft.now" :kind="form.kind" :where="where" :names="story.map((n) => n.name)" :busy="draft.busy" :error="draft.error" @submit="submit" @cancel="closeForm" /></FormPopover>
+          <CreateForm v-model="draft.now" :kind="form.kind" :where="where" :names="story.map((n) => n.name)" :busy="draft.busy" :error="draft.error || idea.error || ''"
+                      :can-ai="form.kind === 'card' && !byHand" :thinking="!!idea.busy" @ai="thinkOf" @submit="submit" @cancel="closeForm" /></FormPopover>
         <div v-if="book.link.lost" class="app-lost" role="status">{{ APP.lost }}</div>
       </template>
     </div>`,

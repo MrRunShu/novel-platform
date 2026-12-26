@@ -1,5 +1,6 @@
 import { computed, ref } from "vue";
 import { PageHeader, Popover, useDraft } from "../ui/index.js";
+import { originOf } from "./book.js";
 import { isEscape, useWorld } from "./context.js";
 import { HEAD, PAGE } from "./labels.js";
 
@@ -15,7 +16,7 @@ export default {
     const open = ref(false);
     const tagsNow = () => HEAD.tagFields.map((_, i) => book.value.world.tags[i] || "");
     const { draft, open: edit, save: store, drop } = useDraft(() => "world:tags/three", tagsNow);
-    const tags = computed(() => tagsNow().filter(Boolean).join(" · ") || HEAD.noTemplate);
+    const tags = computed(() => tagsNow().filter(Boolean).join(" · ") || originOf(book.value.world));
     const save = () => store((three) => actions.saveTags(three.map((t) => t.trim())));
     // 三行数字照统一读取口的规矩数：备用的谁都读不到，以后的打算写章读不到
     const reads = computed(() => {

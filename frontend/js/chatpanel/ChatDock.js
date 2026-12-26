@@ -1,17 +1,19 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { COMMON } from "../labels/base.js";
-import { dropDrafts, useDraft } from "../ui/index.js";
+import { Reason, dropDrafts, useDraft } from "../ui/index.js";
 import { countCards, newDraft, queueCards } from "./cardQueue.js";
 import { CARDS } from "./cards.js";
 import { DOCK } from "./labels.js";
+import Lines from "./Lines.js";
 
 // 摊开的一张。填到一半的内容、正在提交、没成的原因都按卡记着（ui/drafts.js）：收起、换到下一张再回来都还在
 const Leaf = {
+  components: { Lines, Reason },
   props: { card: { type: Object, required: true }, act: { type: Function, required: true } },
   emits: ["fold"],
   setup(props) {
     const { card, act } = props;
-    const { draft, save } = useDraft(() => `inbox:${card.id}/answer`, () => newDraft(card), true);
+    const { draft, save } = useDraft(() => `inbox:${card.id}/answer`, () => newDraft(card), { always: true });
     const leaf = ref(null);
     async function answer(reply) {
       if (await save(() => act(card, reply))) return;
@@ -25,12 +27,13 @@ const Leaf = {
       <div class="ch-leaf__head">
         <span class="ch-tab"><svg v-if="card.type === 'error'" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
           <path d="M6 1.5 11 10.5H1L6 1.5zM6 5v2.6M6 9.1v.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" /></svg>{{ card.type === 'error' ? DOCK.errorTab : DOCK.tab }}</span>
-        <span class="ch-leaf__kind ui-one">{{ label }}</span><span v-if="card.progress" class="ch-leaf__kind">{{ DOCK.progress(card.progress.n, card.progress.of) }}</span>
+        <span class="ch-leaf__kind ui-one" :title="card.from || null">{{ [label, card.from].filter(Boolean).join(' · ') }}</span><span v-if="card.progress" class="ch-leaf__kind">{{ DOCK.progress(card.progress.n, card.progress.of) }}</span>
         <span class="ui-sp"></span><button type="button" class="ch-leaf__fold" @click="$emit('fold')">{{ COMMON.fold }}</button></div>
       <div v-if="card.title" class="ch-leaf__title" :class="{ 'ch-leaf__title--work': card.work }">{{ card.title }}</div>
-      <div v-if="card.body" class="ch-leaf__text">{{ card.body }}</div>
+      <Lines v-if="card.points" :rows="card.points" />
+      <div v-else-if="card.body" class="ch-leaf__text"><Reason :text="card.body" /></div>
       <component :is="view" :card="card" :draft="draft.now" :busy="draft.busy" @answer="answer" />
-      <div v-if="draft.error" class="ch-fail" role="alert">{{ draft.error }}</div>
+      <div v-if="draft.error" class="ch-fail" role="alert"><Reason :text="draft.error" /></div>
     </div>`,
 };
 

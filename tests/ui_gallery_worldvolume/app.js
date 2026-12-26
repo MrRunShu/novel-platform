@@ -95,7 +95,7 @@ const Volume = {
       work(...args);
     };
     const actions = {
-      saveVolume: answer("saveVolume", (body) => Object.entries(body).forEach(([k, v]) => (state.volume[k] = k === "name" ? v : { text: v, by: "user" }))),
+      saveVolume: answer("saveVolume", ({ name = state.volume.name, cells = {} }) => Object.assign(state.volume, { name }, Object.fromEntries(Object.entries(cells).map(([k, text]) => [k, { text, by: "user" }])))),
       renameCard: answer("renameCard", (id, name) => (state.volume.cards.find((c) => c.id === id).name = name)),
       moveCard: answer("moveCard", (id, d) => {
         const list = state.volume.cards;

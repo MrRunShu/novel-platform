@@ -1,5 +1,6 @@
 """正文页的目录、一章的正文和它带了什么、书架上写到哪、开着的别的窗口知道书改过了、放书的文件夹。"""
 
+import json
 import webbrowser
 
 import builders
@@ -7,8 +8,9 @@ import pytest
 from conftest import make_service
 from fastapi.testclient import TestClient
 
+from novel_platform.api import opening_asks
 from novel_platform.app import create_app
-from novel_platform.storage import chapterstore, kinds, novels, route, volumes
+from novel_platform.storage import chapterstore, deduction, kinds, novels, route, volumes
 
 
 @pytest.fixture
@@ -154,3 +156,28 @@ def test_a_volume_starts_with_its_premise_and_a_step_can_say_what_else_happened(
     client.put(f"{url}/steps/{step}", json={"situation": "狗醒了", "situation_good": False})
     [shown] = client.get(f"{url}/route").json()["steps"]
     assert (shown["result"], shown["situation"], shown["situation_good"]) == ("进去了", "狗醒了", False)
+
+
+def test_the_push_form_is_filled_by_the_ai_and_keeps_what_he_decided(tmp_path):
+    reply = {"options": {"endpoint": [{"text": "箱子送到塔顶"}], "pace": [{"text": "紧张"}]}}
+    svc, model = make_service(tmp_path, [json.dumps(reply, ensure_ascii=False)])
+    nid = novels.create(tmp_path, "书")
+    card = builders.card(tmp_path, nid, body="# 送箱子\n\n## 核心\n货是一只会说话的箱子")
+    with novels.session(tmp_path, nid) as s:
+        deduction.set_aims(s, card, {"opening": "欠着三天房钱"})
+    client = TestClient(create_app(svc))
+
+    made = client.post(f"/api/novels/{nid}/cards/{card}/push/aims").json()
+
+    assert made == {"origin": "欠着三天房钱", "ending": "箱子送到塔顶", "pace": "tense"}
+    sent = model.calls[0][1]
+    assert "货是一只会说话的箱子" in sent and "- opening：" not in sent  # 他定过的不再问
+    with novels.session(tmp_path, nid) as s:
+        assert deduction.aims(s, card)["endpoint"] == ""  # 只给他看，没写进书
+
+
+def test_a_question_answered_while_the_list_is_read_brings_nothing_more(env):
+    svc, _, nid, _ = env
+    assert opening_asks.more(svc, nid, "answered") == {}  # 一问都没有了
+    asked = svc.opening.start(nid)["question"]["question"]
+    assert opening_asks.more(svc, nid, "answered") == {} != asked  # 已经是下一问了

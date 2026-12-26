@@ -1,4 +1,5 @@
 import { nextTick } from "vue";
+import { landOn } from "../ui/land.js";
 import { scaleOf } from "../ui/zoom.js";
 
 // 「拿起来」和「放回去」：翻开的卡从小卡的位置长出来，放回时缩回去。
@@ -24,14 +25,10 @@ export async function putBack(el, target) {
   await el.animate([{ transform: "none", opacity: 1 }, { transform: between(el, box), opacity: 0.3 }], { duration: 200, easing: "ease-in", fill: "forwards" }).finished.catch(() => {});
 }
 
-// 刚落位、刚改过、刚跳过来的那张卡：滚到看得见，绿圈亮一下
+// 刚落位、刚改过、刚跳过来的那张卡
 export async function land(root, card) {
   await nextTick();
-  const el = root?.querySelector(cardSelector(card));
-  if (!el) return;
-  el.scrollIntoView({ block: "nearest" });
-  if (still()) return;
-  el.animate([{ outline: "3px solid rgba(94, 139, 112, 0.9)", outlineOffset: "0px" }, { outline: "3px solid rgba(94, 139, 112, 0)", outlineOffset: "6px" }], { duration: 1100, easing: "ease-out" });
+  landOn(root?.querySelector(cardSelector(card)));
 }
 export const cardSelector = (card) => `[data-card="${CSS.escape(card)}"]`;
 

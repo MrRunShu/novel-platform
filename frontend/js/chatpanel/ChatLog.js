@@ -46,7 +46,7 @@ export default {
     const box = ref(null);
     const content = ref(null);
     const { arriving } = usePanel();
-    const { stuck, toEnd, release, onScroll } = useStickToBottom(box, content);
+    const { stuck, toEnd, release, onScroll, onHand, onGrab } = useStickToBottom(box, content);
     const rows = computed(() => props.conversation.rows);
     const latestReport = computed(() => rows.value.findLast((r) => r.kind === "report")?.id);
     const working = computed(() => !!props.job || props.broken);
@@ -79,11 +79,11 @@ export default {
     watch(() => rows.value.findLast((r) => r.kind === "author")?.id, () => !props.target && nextTick(toEnd));
     // 作者点开、收起记录里的一段时，别跟着拉到底
     const onClick = (e) => e.target.closest("[aria-expanded]") && release();
-    return { box, content, stuck, toEnd, onScroll, onClick, rows, latestReport, working, waiting, found, PANEL, ROW, jobText, COMMON };
+    return { box, content, stuck, toEnd, onScroll, onHand, onGrab, onClick, rows, latestReport, working, waiting, found, PANEL, ROW, jobText, COMMON };
   },
   template: `
     <div class="ch-logwrap">
-      <div ref="box" class="ch-box" role="log" :aria-label="PANEL.log" tabindex="0" data-scroll @scroll.passive="onScroll">
+      <div ref="box" class="ch-box" role="log" :aria-label="PANEL.log" tabindex="0" data-scroll @scroll.passive="onScroll" @wheel.passive="onHand" @touchmove.passive="onHand" @keydown="onHand" @pointerdown="onGrab">
         <div ref="content" class="ch-log" :class="{ 'ch-log--empty': !rows.length && !job && !reply }" @click.capture="onClick">
           <StateBlock v-if="conversation.state === 'loading'" kind="loading" />
           <StateBlock v-else-if="conversation.state === 'error'" kind="error" :text="conversation.error" @retry="$emit('reload')" />

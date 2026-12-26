@@ -28,6 +28,7 @@ export default {
     chapterId: { type: String, required: true },
     text: { type: String, default: "" },
     state: { type: String, default: "" }, // "" 平常｜writing 正在写｜locked AI 正在检查、修改，先不能改｜waiting AI 还在想｜interrupted 中断
+    notes: { type: Array, default: () => [] }, // 这一章里还没交给 AI 的意见：[{ index 第几段, text }]
     save: { type: Function, required: true },
   },
   emits: ["quote", "note"],
@@ -38,15 +39,16 @@ export default {
       if (props.state) return "";
       return paras.value.length ? CHAPTER.hoverHint : CHAPTER.unwritten;
     });
+    const notesOn = (i) => props.notes.filter((n) => n.index === i).map((n) => n.text).join("\n");
     const noting = ref(-1); // 正在给第几段写意见
-    return { paras, foot, noting, COMMON, CHAPTER };
+    return { paras, foot, noting, notesOn, COMMON, CHAPTER };
   },
   template: `
     <div class="cp-text">
       <p v-if="state === 'waiting'" class="cp-text__wait">{{ CHAPTER.waiting }}</p>
       <template v-for="(p, i) in paras" :key="i">
         <EditInPlace class="cp-text__edit" :keep="'chapter:' + chapterId + '/' + i" :value="p" :label="CHAPTER.paragraph" :save="(text, before) => save(i, text, before)" multiline buttons work><template #view="{ edit }">
-        <p class="cp-para cp-hover" :data-para="i">{{ p }}<span v-if="state === 'writing' && i === paras.length - 1" class="cp-cursor" aria-hidden="true"></span>
+        <p class="cp-para cp-hover" :class="{ 'cp-para--noted': notesOn(i) }" :title="notesOn(i) ? CHAPTER.noted(notesOn(i)) : null" :data-para="i">{{ p }}<span v-if="state === 'writing' && i === paras.length - 1" class="cp-cursor" aria-hidden="true"></span>
           <span v-if="!state || state === 'interrupted'" class="cp-caps">
             <button type="button" class="cp-cap" @click="$emit('quote', { index: i, text: p })"><i>{{ COMMON.quote }}</i></button>
             <button type="button" class="cp-cap" @click="edit"><i>{{ COMMON.edit }}</i></button>

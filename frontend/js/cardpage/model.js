@@ -110,12 +110,12 @@ function inboxButtons({ type, yes, no, more = [] }) {
 }
 
 // 待处理（和聊天的 cards 同一份）→ 一行一样：批量的一条展开成一样一行，优化建议排最后。
-// → [{ rowId, id, kind, title, sub, link, buttons, discuss（能不能「在对话中讨论」）, pick（批量里的哪一样；不是批量就没有） }]
+// → [{ rowId, id, kind, title, sub, points（说明拆成的几行，见 book/inbox.js）, link, buttons, discuss（能不能「在对话中讨论」）, pick（批量里的哪一样；不是批量就没有） }]
 export function inboxRows(items) {
   return items
     .flatMap((item) => {
       const row = { id: item.id, kind: item.kind, buttons: inboxButtons(item), discuss: item.type === "proposal" || item.type === "batch" };
-      if (item.type !== "batch") return [{ ...row, rowId: item.id, title: item.title || item.body, sub: item.title ? item.body : "", link: item.link }];
+      if (item.type !== "batch") return [{ ...row, rowId: item.id, title: item.title || item.body, sub: item.title && !item.points ? item.body : "", points: item.points, link: item.link }];
       return item.groups.flatMap((g) => g.items.map((it) => ({ ...row, rowId: `${item.id}:${it.id}`, title: it.name, sub: [INBOX.group[g.kind], it.text].filter(Boolean).join(" · "), link: it.link, pick: it.id })));
     })
     .sort((a, b) => (a.kind === "tip") - (b.kind === "tip"));
@@ -124,10 +124,10 @@ export function inboxRows(items) {
 // 「待处理 N 件」：优化建议不算
 export const todoCount = (items) => inboxRows(items).filter((r) => r.kind !== "tip").length;
 
-// 调整走向：从哪一步改、能接回哪几步（至少隔一步）、会重推几步、其中几步已经写成章
+// 调整走向：从哪一步改、能接回哪几步、会重推几步、其中几步已经写成章
 export function redoPlan(steps, fromStepId, toStepId) {
   const from = steps.findIndex((s) => s.id === fromStepId);
-  const candidates = steps.slice(from + 2).map((s) => s.id);
+  const candidates = steps.slice(from + 1).map((s) => s.id);
   const to = toStepId ? steps.findIndex((s) => s.id === toStepId) : steps.length;
   const redone = steps.slice(from + 1, to);
   return { candidates, redoCount: redone.length, writtenCount: redone.filter((s) => s.written === true).length };

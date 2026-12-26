@@ -457,7 +457,7 @@ def test_quotes_and_notes_can_be_dropped_and_notes_visited(show):
     area.get_by_label("删除这条").first.click()
     assert area.locator(".ch-tag--notes").inner_text().startswith("要交给 AI 的 2 条")
     area.get_by_role("button", name="只改这 2 条").click()
-    area.get_by_role("button", name="交给 AI", exact=True).click()
+    area.get_by_role("button", name="改完接着做").click()
     assert g.log().splitlines()[-2:] == ["only-notes", "handoff"]
 
 

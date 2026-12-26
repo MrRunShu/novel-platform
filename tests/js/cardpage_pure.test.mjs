@@ -102,10 +102,10 @@ test("待处理的按钮：和聊天里那张卡同一套回答；要细看、�
   for (const type of ["question", "confirm", "push"]) assert.deepEqual(keys({ type }), ["open"]);
 });
 
-test("调整走向：接回点至少隔一步；算出重推几步、其中几步已写成章", () => {
-  assert.deepEqual(redoPlan(steps, "s1", ""), { candidates: ["s3", "s4", "s5", "s6"], redoCount: 5, writtenCount: 2 });
-  assert.deepEqual(redoPlan(steps, "s1", "s3"), { candidates: ["s3", "s4", "s5", "s6"], redoCount: 1, writtenCount: 1 });
-  assert.deepEqual(redoPlan(steps, "s5", ""), { candidates: [], redoCount: 1, writtenCount: 0 });
+test("调整走向：能接回紧挨着的下一步；算出重推几步、其中几步已写成章", () => {
+  assert.deepEqual(redoPlan(steps, "s1", ""), { candidates: ["s2", "s3", "s4", "s5", "s6"], redoCount: 5, writtenCount: 2 });
+  assert.deepEqual(redoPlan(steps, "s1", "s3"), { candidates: ["s2", "s3", "s4", "s5", "s6"], redoCount: 1, writtenCount: 1 });
+  assert.deepEqual(redoPlan(steps, "s5", "s6"), { candidates: ["s6"], redoCount: 0, writtenCount: 0 });
 });
 
 test("正文拆成段：空一行才算一段，和后端一样", () => {
@@ -130,6 +130,7 @@ test("下一步：只存了梗概", () => {
 test("下一步：正在推演、等作者选时没有按钮；等选时不写「正在推演」", () => {
   const pushing = ask({ run: { kind: "push", state: "running" } });
   assert.deepEqual([pushing.text, pushing.busy, keys(pushing)], [NEXT.pushing, true, ["stop"]]);
+  assert.deepEqual([pushing.hint, ask({ run: { kind: "push", state: "running", asks: true } }).hint], ["", NEXT.pushingHint]); // 选了完全不问，不说会暂停
   const waiting = ask({ run: { kind: "push", state: "waiting" } });
   assert.deepEqual([waiting.text, waiting.busy, keys(waiting)], [NEXT.waiting, false, ["stop"]]);
 });
@@ -144,10 +145,12 @@ test("下一步：没分章 → 规划章", () => {
   assert.deepEqual([plan.text, keys(plan)], [NEXT.needPlan(6), ["push", "plan"]]);
 });
 
-test("下一步：该写下一章 → 先去那一章的章纲，不直接开写；带「查看上一章」和来源", () => {
+test("下一步：该写下一章 → 点一次就写；带「查看上一章」，来源是全部几步", () => {
   const plan = ask({});
-  assert.deepEqual([plan.text, plan.hint, keys(plan)], [NEXT.nextChapter(3, "章3"), NEXT.source(4), ["open-prev", "open-next"]]);
+  assert.deepEqual([plan.text, plan.hint, keys(plan)], [NEXT.nextChapter(3, "章3"), NEXT.source({ from: 4, to: 4 }), ["open-prev", "write"]]);
   assert.deepEqual(plan.actions.map((a) => a.chapterId), ["c2", "c3"]);
+  const wide = ask({ chapters: chapters.map((c) => (c.no === 3 ? { ...c, stepIds: ["s5", "s4"] } : c)) });
+  assert.equal(wide.hint, "来源：第 4–5 步");
 });
 
 test("下一步：看着没写的章 → 写这一章；看着没写完的 → 继续生成，另给重写", () => {
@@ -163,8 +166,8 @@ test("下一步：下一章写到一半 → 底条直接「继续生成」", () 
 });
 
 test("下一步：看着写完的章 → 还是指向下一章；正在看上一章时不再给「查看上一章」", () => {
-  assert.deepEqual(keys(ask({ viewing: chapters[0] })), ["open-prev", "open-next"]);
-  assert.deepEqual(keys(ask({ viewing: chapters[1] })), ["open-next"]);
+  assert.deepEqual(keys(ask({ viewing: chapters[0] })), ["open-prev", "write"]);
+  assert.deepEqual(keys(ask({ viewing: chapters[1] })), ["write"]);
 });
 
 test("下一步：正在写", () => {

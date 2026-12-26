@@ -41,7 +41,16 @@ function toVolumeNode(v) {
   return { type: "volume", id: v.id, name: v.name, premise: "", state: volumeState(children), chapters, planned_chapters: chapters, children };
 }
 
-export const toTree = (entries) => entries.map((x) => (x.kind === "volume" ? toVolumeNode(x) : toCardNode(x)));
+// 没起名的按它在全书排第几叫，页面上到处都用这一个叫法（label）；name 还是空的，改名时才知道没起过
+export function toTree(entries) {
+  let cards = 0;
+  let volumes = 0;
+  const called = (node) => {
+    const nth = node.type === "volume" ? COMMON.nthVolume(++volumes) : COMMON.nthCard(++cards);
+    return { ...node, label: node.name || nth, children: node.children.map(called) };
+  };
+  return entries.map((x) => called(x.kind === "volume" ? toVolumeNode(x) : toCardNode(x)));
+}
 
 export const cardNodes = (tree) => tree.flatMap((n) => (n.type === "volume" ? n.children : [n]));
 
@@ -58,11 +67,11 @@ const toSeed = (s) => ({ id: s.id, plantStepId: s.plant_step_id, plantText: s.wh
 // 路线图、换线小窗、线卡上用的一条线
 export const toLine = (l) => ({ id: l.id, name: l.name, intro: l.intro, color: colorOf(l), seeds: l.seeds.map(toSeed) });
 // 线库整页，都是 LinesPage 的同名输入
-export const toLinesPage = ({ lines, pending, candidates, seeds, cards, progress }) => ({
+export const toLinesPage = ({ lines, pending, candidates, seeds, cards, progress }, nameOf) => ({
   lines: lines.map((l) => ({ ...l, color: colorOf(l) })),
   pending: [...pending, ...candidates],
   seeds,
-  cards,
+  cards: cards.map((c) => ({ ...c, name: nameOf(c.id) })),
   progress,
 });
 

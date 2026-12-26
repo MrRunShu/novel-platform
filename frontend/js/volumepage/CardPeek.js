@@ -43,7 +43,7 @@ export default {
     <section class="ui-card vp-peek" :aria-label="PEEK.label">
       <div class="vp-peekhead"><span class="vp-no vp-no--big">{{ card.no }}</span>
         <EditInPlace class="vp-rename" :keep="refOf('card', card.id) + '/name'" :value="card.name" :label="COMMON.cardName" :placeholder="VOLUME.unnamed" :save="rename" :max="40" buttons work><template #view="{ edit }">
-          <span class="vp-peekname ui-one" :class="{ 'vp-unnamed': !card.name }" :title="card.name">{{ card.name || VOLUME.unnamed }}</span>
+          <span class="vp-peekname ui-one" :class="{ 'vp-unnamed': !card.name }" :title="card.name">{{ card.name || card.label }}</span>
           <button type="button" class="ui-icon ui-icon--s" :title="VOLUME.rename" :aria-label="VOLUME.rename" @click="edit"><Glyph name="edit" /></button></template></EditInPlace>
         <span class="ui-sp"></span>
         <button type="button" class="ui-lk ui-lk--gray ui-lk--s" :disabled="busy || !card.index" @click="$emit('move', -1)">{{ PEEK.back }}</button>

@@ -236,6 +236,7 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     page.wait_for_timeout(600)
     page.get_by_role("button", name="第 1 步", exact=False).first.click()
     page.locator(".rt-panel .rt-opt").nth(1).click()
+    app.button("接回晚一点").click()
     page.get_by_text("接回以后，后面这几步会受影响：").wait_for()
     page.locator(".rt-panel textarea").nth(1).fill("想更热闹一点")
     page.locator(".rt-panel .ui-ai").click()
@@ -261,7 +262,6 @@ def test_a_book_from_the_first_word_to_the_second_card(start, teller, width):
     app.button("规划章节", bar).click()
     app.settle(app.report("分好章了"))
     app.button("写第 1 章", bar).click()
-    app.button("写这一章", bar).click()
     asked = app.settle(app.report("写好了第 1 章"))
     assert any("新内容，收下吗" in x for x in asked)  # 写完带出来的变化、新出场的人
     page.locator(".cp-process__line").click()
@@ -342,6 +342,8 @@ def test_a_world_from_a_template_edited_blended_and_undone(start):
     page.get_by_text("使用", exact=True).first.click()
     asked = app.settle(app.report("世界观和主角都定好了"))
     assert "主角这样写，可以吗？" in asked
+    page.locator(".wp-pc").get_by_text("陆小满").first.wait_for()  # 问主角行不行时，左边自己翻到他
+    app.button("蓝本", exact=False).first.click()
     page.get_by_text("主模板", exact=True).first.wait_for()
 
     # 改一条设定

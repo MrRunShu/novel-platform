@@ -1,7 +1,7 @@
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, reactive, ref } from "vue";
 import { autoGrow } from "../autogrow.js";
 import { COMMON } from "../labels/base.js";
-import { Segmented } from "../ui/index.js";
+import { Reason, Segmented, useTask } from "../ui/index.js";
 import BlendCard from "./BlendCard.js";
 import { batchItems, pushMissing } from "./cardQueue.js";
 import { CARD, PUSH } from "./labels.js";
@@ -45,9 +45,9 @@ const changeLines = (card) =>
     { label: CARD.keeps, text: card.keeps, tone: "keeps" },
   ].filter((r) => r.text);
 
-// 问题卡：点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框。card.note：点选项时能附一句
+// 问题卡：要他看过再答的摆在前面（card.details），点子带名字（选项的 name），第一个是推荐的（card.why 是理由）。点一个选项就是回答；最后一行「自行填写」。没有选项的（开放问）直接给输入框。card.note：点选项时能附一句
 const QuestionCard = {
-  components: { Foot },
+  components: { Foot, Lines },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
@@ -64,9 +64,11 @@ const QuestionCard = {
   },
   template: `
     <div class="ch-leaf__body">
+      <Lines v-if="card.details" :rows="card.details" />
       <input v-if="card.note" v-model="draft.own" type="text" class="ui-in" :placeholder="CARD.note" :aria-label="CARD.note" :disabled="busy">
-      <button v-for="o in card.options" :key="o.key" type="button" class="ch-opt" :disabled="busy" @click="pick(o.key)">
-        <span>{{ o.text }}</span><span v-if="o.effect" class="ch-opt__effect">{{ o.effect }}</span></button>
+      <button v-for="(o, i) in card.options" :key="o.key" type="button" class="ch-opt" :disabled="busy" @click="pick(o.key)">
+        <b v-if="o.name" class="ch-opt__name">{{ o.name }}</b><span>{{ o.text }}</span><span v-if="o.effect" class="ch-opt__effect">{{ o.effect }}</span>
+        <span v-if="card.why && !i" class="ch-opt__why">{{ CARD.why(card.why) }}</span></button>
       <button v-if="card.options?.length && card.free_text" type="button" class="ch-opt" :class="{ 'ch-opt--on': ownOpen }" :aria-expanded="ownOpen" :disabled="busy" @click="toggleOwn">{{ CARD.own }}</button>
       <div v-if="ownOpen" class="ch-fill">
         <input ref="input" v-model="draft.own" type="text" class="ui-in" :placeholder="CARD.ownHint" :aria-label="CARD.own" :disabled="busy" @keydown.enter="onEnter($event, own)">
@@ -94,14 +96,22 @@ const ConfirmCard = {
     <Foot :card="card" :busy="busy" :no="card.no || COMMON.cancel" :yes="card.yes" :busy-text="card.busy_text" @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 
-// 开推的小卡：起点、推到哪、节奏（只第一次）、中途。缺一样就不能开始，旁边写缺什么
+// 开推的小卡：起点、推到哪、节奏（只第一次）、中途。缺一样就不能开始，旁边写缺什么。
+// card.fill 是「交给 AI」来的：先由 AI 想好空着的几格填上，他改过再开始；他已经打了字的不盖
 const PushCard = {
-  components: { Foot, Lines, Segmented },
+  components: { Foot, Lines, Reason, Segmented },
   directives: { autoGrow },
   props: cardProps,
   emits: ["answer"],
   setup(props, { emit }) {
     const missing = computed(() => pushMissing(props.card, props.draft.push));
+    const filling = reactive(useTask());
+    async function fill() {
+      const { push } = props.draft;
+      const made = await props.card.fill();
+      for (const key of ["origin", "ending", "pace"]) push[key] ||= made[key];
+    }
+    if (props.card.fill && missing.value) filling.run(fill);
     function yes() {
       const { until, steps, pace, mode, origin, ending } = props.draft.push;
       const answer = { key: "yes", origin: origin.trim(), ending: ending.trim(), until, mode };
@@ -109,7 +119,7 @@ const PushCard = {
       if (props.card.push.needs_pace) answer.pace = pace;
       emit("answer", answer);
     }
-    return { missing, yes, lines: computed(() => changeLines(props.card)), COMMON, PUSH };
+    return { missing, filling, yes, lines: computed(() => changeLines(props.card)), COMMON, PUSH };
   },
   template: `
     <div class="ch-leaf__body">
@@ -123,8 +133,10 @@ const PushCard = {
       <div v-if="card.push.needs_pace" class="ch-kv ch-kv--seg"><span class="ch-kv__k">{{ PUSH.pace }}</span><Segmented v-model="draft.push.pace" :options="PUSH.paces" :label="PUSH.pace" small /></div>
       <div class="ch-kv ch-kv--seg"><span class="ch-kv__k">{{ PUSH.mode }}</span><Segmented v-model="draft.push.mode" :options="PUSH.modes" :label="PUSH.mode" small /></div>
       <Lines :rows="lines" />
+      <div v-if="filling.busy" class="ch-dots" role="status">{{ PUSH.filling }}<i></i><i></i><i></i></div>
+      <div v-else-if="filling.error" class="ch-fail" role="alert"><Reason :text="filling.error" /></div>
     </div>
-    <Foot :card="card" :busy="busy" :need="missing && COMMON.missing(PUSH[missing])" :no="COMMON.cancel" :yes="PUSH.submit" :busy-text="PUSH.busy" :blocked="!!missing"
+    <Foot :card="card" :busy="busy" :need="!filling.busy && missing ? COMMON.missing(PUSH[missing]) : ''" :no="COMMON.cancel" :yes="PUSH.submit" :busy-text="PUSH.busy" :blocked="!!missing"
           @no="$emit('answer', { key: 'no' })" @yes="yes" />`,
 };
 

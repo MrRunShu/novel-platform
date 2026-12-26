@@ -1,0 +1,416 @@
+"""第一次用的作者会撞上的：该看见的没摆出来、点了没反应、打的字没了、说的和做的不一样。真服务加无头浏览器，假模型。"""
+
+import fake_app
+import pytest
+import test_ui_app
+import ui_kit
+from fake_story import fault, outcome, thought
+from test_ui_app import Gate
+
+start, teller = test_ui_app.start, test_ui_app.teller  # 两个夹具
+BLANK = "（待定）"
+WIDTHS = pytest.mark.parametrize("width", sorted(ui_kit.SIZES))
+
+
+def landed(page) -> None:
+    """有一处正亮着绿圈。"""
+    page.wait_for_function("document.getAnimations().some((a) => a.id === 'landed')")
+
+
+def settle_until(app, title: str) -> None:
+    """一件件答下去，直到右边摆出这一件。"""
+    for _ in range(80):
+        app.leaf.wait_for()
+        app.page.wait_for_timeout(250)
+        card = app.leaf.element_handle()  # 看的和点的是同一张：中间换了下一张，不能替他答掉
+        if title in card.inner_text():
+            return
+        way = card.query_selector(".ch-opt:enabled, .ui-b1:enabled")
+        if way is None or not card.evaluate("(e) => e.isConnected"):
+            continue  # 答过的那张正在收走
+        way.click()
+        app.page.wait_for_function("(e) => !e.isConnected", arg=card)
+    raise AssertionError(title)
+
+
+def clear_loose(app) -> None:
+    """预置的书里有一条等点头的新线，在哪一页都摆着：先收下，不挡着后面。"""
+    app.press("收下所选 1 样")
+
+
+@WIDTHS
+def test_a_new_book_shows_what_it_asks_him_to_agree_to(start, monkeypatch, width):
+    """问「可以吗」时看得到内容、左边翻到那里；说清开书到第几件；点子有名字和推荐理由；主角待定的能让 AI 写；写第一张卡由 AI 先填。"""
+    app = start(width)
+    page, leaf = app.page, app.leaf
+    gate = Gate(monkeypatch)
+    real = fake_app.reply_for
+
+    def slow(role, user):
+        if role == "twist_ideas" and not gate.release.is_set():
+            gate.reached.set()
+            gate.release.wait(20)
+        return real(role, user)
+
+    monkeypatch.setattr(fake_app, "reply_for", slow)
+    app.new_book("捡破烂的")
+    page.get_by_text("使用", exact=True).first.click()
+    page.wait_for_function("document.querySelector('.ch-opt')")  # 模板自带的几个问题
+    while not gate.reached.is_set():
+        if (ways := leaf.locator(".ch-opt:enabled")).count():
+            ways.first.click()
+        page.wait_for_timeout(300)
+    app.chat.get_by_text("开书第 2 件，共 6 件：想哪里和别人不一样").wait_for()
+    app.shot("开书_第几件")
+    gate.release.set()
+
+    settle_until(app, "想在哪一处和别人不一样")
+    first = leaf.locator(".ch-opt").first.inner_text().split("\n")
+    assert first[0] == "旧货" and first[-1] == "推荐：改动最小"
+    assert page.locator(".ch-pg").count() == 0  # 在等他，不写「正在……」
+    app.shot("开书_点子")
+
+    settle_until(app, "整套世界观这样定")
+    details = leaf.locator(".ch-kv").all_inner_texts()
+    assert len(details) > 3 and all("条：" in x or "套：" in x for x in details), details
+    page.locator(".wp-pane [data-card^='entry:']").first.wait_for()  # 左边不再停在模板库
+    app.shot("开书_看世界")
+    app.button("蓝本", exact=False).first.click()
+    app.button("查看 ›", leaf).click()
+    landed(page)
+    page.locator(".wp-pane [data-card^='entry:']").first.wait_for()
+
+    settle_until(app, "主角这样写")
+    told = leaf.locator(".ch-leaf__body").inner_text()
+    assert all(x in told for x in ("陆小满", "什么都捡、从不吃亏的旧货贩子", "把全部家当一次退掉")), told
+    sheet = page.locator(".wp-pc")
+    sheet.get_by_text("陆小满").first.wait_for()  # 左边翻开的就是他
+    app.shot("开书_看主角")
+    card = leaf.element_handle()
+    leaf.locator(".ch-opt").first.click()
+    page.wait_for_function("(e) => !e.isConnected", arg=card)
+    app.settle(app.report("世界观和主角都定好了"))
+
+    page.get_by_text("放回", exact=True).click()
+    sheet.wait_for(state="detached")
+    app.button("查看 ›", app.chat.locator("[data-kind=done]").filter(has_text="主角这样写")).click()
+    landed(page)
+    app.button("势力与种族", exact=False).first.click()
+    app.button("未分配").first.click()
+    page.locator("[data-card^='person:'] .wp-pb").first.click()
+    assert BLANK in sheet.inner_text()
+    app.button("剩下的 AI 来写").click()
+    page.wait_for_function("(x) => !document.querySelector('.wp-pc').innerText.includes(x)", arg=BLANK)
+    assert "AI 写的" in sheet.inner_text() and "欠的钱一定还" in sheet.inner_text()
+    assert app.button("剩下的 AI 来写").count() == 0
+    app.shot("主角_AI写好")
+
+    app.press("收下所选 1 样")
+    app.button("交给 AI").click()
+    premise = page.locator(".fm-pop textarea")
+    page.wait_for_function("document.querySelector('.fm-pop textarea')?.value === '点子1'")
+    app.shot("新故事卡_AI填好")
+    page.locator(".fm-lb__ai").click()  # 换一个
+    page.wait_for_function("document.querySelector('.fm-pop textarea').value !== '点子1'")
+    premise.fill("我自己写的")
+    assert page.locator(".fm-lb__ai").count() == 0  # 他写了自己的，不给盖掉的机会
+
+
+@WIDTHS
+def test_a_book_written_from_scratch_says_so_and_asks_before_swapping(start, width):
+    app = start(width)
+    page, book = app.page, app.new_book("从零来的")
+    fake_app.builders.entry(
+        app.svc.root, book, fake_app.kinds.PLACE, "公司大厅", intro="夜里灯不灭", source="ai", pending=True
+    )
+    page.reload()
+    world = f"fetch('/api/novels/{book}/world').then((r) => r.json()).then((w) => JSON.stringify([w.entries, w.blueprint.main]))"
+    app.button("蓝本", exact=False).first.click()
+    assert "从零写的" in page.locator(".wp-ph").inner_text() and "从零写的" in page.locator(".wp-bp").inner_text()
+    assert page.get_by_text("这本书还没有蓝本").count() == 0
+    app.shot("蓝本_从零写的")
+    before = page.evaluate(world)
+    app.button("换成这份").first.click()
+    asked = page.locator("dialog")
+    asked.get_by_text("将换掉").wait_for()
+    assert "公司大厅" in asked.inner_text()
+    app.shot("蓝本_先问")
+    app.button("取消", asked).click()
+    assert page.evaluate(world) == before
+    app.button("换成这份").first.click()
+    app.button("换成这份", asked).click()
+    asked.wait_for(state="detached")
+    page.get_by_text("主模板", exact=True).first.wait_for()
+
+
+@WIDTHS
+def test_a_card_without_a_name_from_push_to_chapters(start, teller, width):
+    """没起名的卡从推演到分章：停在问题上时右边直接摆着；到处叫「第 N 张卡」；完全不问时不说会暂停；写章点一次就开始。"""
+    app = start(width)
+    page, leaf, bar = app.page, app.leaf, app.page.locator(".cp-next")
+    app.new_book("送货的")
+    app.new_card("", "阿吉接了送货的活，货是一只会说话的箱子")
+    name = page.locator(".cp-head__name").inner_text()
+    assert name.startswith("第 ") and name.endswith(" 张卡")
+    assert name in page.locator(".side-row--on").inner_text()
+
+    # 交给 AI：起点终点它先填好，他改过再开始
+    app.button("交给 AI").click()
+    origin = leaf.locator("textarea").first
+    page.wait_for_function("document.querySelector('.ch-leaf textarea')?.value.includes('答案')")
+    app.shot("开推_AI填好")
+    origin.fill("欠着三天房钱")
+    app.button("取消", leaf).click()
+
+    teller.ends_at = 4
+    hole = {"漏洞": [fault("第3件事", "明明可以坐船", 步=3)], "可以更好": [fault("第1件事", "对手太弱", 步=1)]}
+    teller.odd[("review_route", 0)] = [hole]
+    teller.odd[("deduce_think", 2)] = thought(
+        ways=["照常走"], 新东西=[{"类": "人物", "名字": "老周", "一句话": "守桥的"}]
+    )
+    app.button("开始推演", bar).click()
+    assert name in leaf.locator(".ch-leaf__title").inner_text()
+    app.push("欠着三天房钱", "把箱子送到塔顶")
+
+    settle_until(app, "明明可以坐船")  # 一下都不用点，就在右边
+    assert name in leaf.inner_text() and "第 3 步" in leaf.inner_text()
+    rows = leaf.locator(".ch-kv").all_inner_texts()
+    assert any(x.startswith("原文") for x in rows) and any(x.startswith("改法") for x in rows), rows
+    app.shot("推演_停在问题上")
+    card = leaf.element_handle()
+    leaf.get_by_role("button", name="忽略").click()
+    page.wait_for_function("(e) => !e.isConnected", arg=card)
+    app.settle(app.report("推完了"))
+    assert leaf.count() == 0  # 「可以更好」留在左边，不挡着他
+    page.locator(".cp-todo__point").get_by_text("对手太弱").or_(page.locator(".rt-card")).first.wait_for()
+    assert "「」" not in page.locator(".app").inner_text()
+
+    # 分章；人在章里时点「查看」，翻回章列表
+    app.button("规划章节", bar).click()
+    app.settle(app.report("分好章了"))
+    app.button("收起剧情路线图").click()
+    page.locator(".cp-chrow").first.click()
+    page.locator(".cp-sheet").wait_for()
+    app.report("分好章了").get_by_role("button", name="查看 ›").first.click()
+    landed(page)
+    page.locator(".cp-chrow").first.wait_for()
+    app.shot("章列表_来源")
+    app.button("写第 1 章", bar).click()  # 点一次就写
+    app.settle(app.report("写好了第 1 章"))
+
+
+def test_a_push_that_never_asks_does_not_say_it_will_pause(start, teller):
+    app = start()
+    bar = app.page.locator(".cp-next")
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活")
+    teller.ends_at, teller.hold_on = 3, ("deduce_think", 1)
+    app.button("开始推演", bar).click()
+    app.leaf.get_by_text("完全不问").click()
+    app.push("欠着三天房钱", "把箱子送到塔顶")
+    assert teller.reached.wait(10)
+    bar.get_by_text("AI 正在推演").wait_for()
+    assert "会暂停" not in bar.inner_text()
+    teller.release.set()
+    app.settle(app.report("推完了"))
+
+
+def test_the_push_form_goes_away_once_the_ai_has_started(start, teller):
+    app = start()
+    page, bar = app.page, app.page.locator(".cp-next")
+    app.new_book("送货的")
+    app.new_card("送箱子", "阿吉接了送货的活")
+    teller.ends_at, teller.hold_on = 3, ("deduce_think", 1)
+    app.button("开始推演", bar).click()
+    app.leaf.locator("textarea").first.wait_for()
+    app.say("开推吧")  # 他在对话里让 AI 开推
+    assert teller.reached.wait(10)
+    page.locator(".ch-dock").wait_for(state="detached")
+    teller.release.set()
+    app.settle(app.report("推完了"))
+
+
+@WIDTHS
+def test_rejoining_says_which_steps_go(start, teller, width):
+    """改一步的选择，能接到紧挨着的下一步，一步都不丢；接远一点，写明哪几步会被拿掉。"""
+    app = start(width)
+    page, made = app.page, app.made
+    route = f"fetch('/api/novels/{made['novel_id']}/cards/{made['route_card']}/route').then((r) => r.json()).then((x) => x.steps.map((s) => s.id))"
+
+    app.go(f"/n/{made['novel_id']}/card/{made['route_card']}")
+    before = page.evaluate(route)
+    clear_loose(app)
+    page.get_by_role("switch", name="剧情路线图").click()
+    page.locator(".rt-mini button").first.click()
+    page.get_by_role("button", name="第 2 步", exact=False).first.click()
+    page.locator(".rt-opt--new").click()
+    form = page.locator(".cp-form")
+    form.get_by_text("第 3 步 · 名册自己翻开").wait_for()
+    assert "会被拿掉" not in form.inner_text()
+    app.button("接回晚一点", form).click()
+    form.get_by_text("这几步会被拿掉").wait_for()
+    assert "第 3 步　名册自己翻开" in form.inner_text()
+    app.shot("接回_拿掉哪几步")
+    app.button("接回早一点", form).click()
+    form.locator("textarea").nth(0).fill("喊一声")
+    form.locator("textarea").nth(1).fill("更热闹")
+    teller.odd[("deduce_result", 2)] = outcome("有人应了", 到了=True)
+    form.locator(".ui-ai").click()
+    form.wait_for(state="detached")
+    app.settle(app.report("推完了").or_(app.report("改走向")))
+    assert page.evaluate(route) == before  # 四步都还在
+
+
+def test_words_not_sent_yet_survive_a_reload_book_by_book(start):
+    app = start()
+    page = app.page
+    stopped = []
+    page.on("dialog", lambda d: (stopped.append(d.type), d.accept()))
+    world = f"/n/{app.made['novel_id']}/world"
+    box = page.locator(".ch-ta")
+    app.go(world)
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    box.fill("还没想好的一句话")
+    page.reload()
+    page.wait_for_function("document.querySelector('.ch-ta')?.value === '还没想好的一句话'")
+    assert stopped == []
+    app.new_book("另一本")
+    page.wait_for_timeout(500)
+    assert box.input_value() == ""
+    app.go(world)
+    page.wait_for_function("document.querySelector('.ch-ta')?.value === '还没想好的一句话'")
+    box.press("Enter")
+    app.chat.locator("[data-kind=author]").get_by_text("还没想好的一句话").wait_for()
+    app.button("发送").wait_for()
+    page.reload()
+    app.chat.locator("[data-kind=author]").get_by_text("还没想好的一句话").wait_for()
+    assert box.input_value() == ""
+
+
+@WIDTHS
+def test_a_noted_paragraph_is_marked_and_the_two_ways_differ(start, width):
+    """批注过的一段左边有记号，浮出来的按钮不盖字；「只改」改完就停，「改完接着做」改完再往下。"""
+    app = start(width)
+    page, made = app.page, app.made
+    app.go(f"/n/{made['novel_id']}/card/{made['written_card']}")
+    clear_loose(app)
+    page.locator(".cp-chrow").first.click()
+    para = page.locator(".cp-para").first
+    para.hover()
+    over = para.evaluate("""(p) => {
+        const caps = p.querySelector('.cp-caps').getBoundingClientRect(), range = document.createRange();
+        range.selectNodeContents(p.firstChild);
+        return [...range.getClientRects()].some((r) => r.right > caps.left + 4 && r.bottom > caps.top && r.top < caps.bottom);
+    }""")
+    assert not over
+    app.shot("正文_悬停")
+    app.button("批注", para).click()
+    page.locator(".cp-notebox input").fill("写得再狼狈一点")
+    app.button("添加批注").click()
+    page.locator(".cp-para--noted").wait_for()
+    assert page.locator(".cp-para--noted").count() == 1 and "写得再狼狈一点" in para.get_attribute("title")
+    page.mouse.move(5, 5)
+    app.shot("正文_批注过")
+    assert app.button("只改这 1 条").count() == 1 and app.button("交给 AI").count() == 0
+    app.button("改完接着做").click()
+    app.leaf.get_by_text("照意见改好了 1 段").wait_for()
+    page.locator(".cp-para--noted").wait_for(state="detached")
+    app.press("采用")
+    # 这张卡的章都写完了：接着往下就是写下一张故事卡
+    page.locator(".fm-pop textarea").or_(app.leaf).first.wait_for()
+
+
+def test_the_log_stays_at_the_newest_line(start):
+    """下面的卡收走、「正在想」没了、又来了新的一行：还停在最新。作者自己往上翻才离开。"""
+    app = start(1280)
+    page = app.page
+    app.go(f"/n/{app.made['novel_id']}/world")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    for n in range(6):
+        app.say(f"第 {n} 句话" + "，箱子又说了一遍它不想去塔顶" * 8)
+        app.chat.locator("[data-kind=author]").get_by_text(f"第 {n} 句话").wait_for()
+        app.button("发送").wait_for()
+        app.chat.locator(".ch-dots").wait_for(state="detached")
+    box = page.locator(".ch-box")
+    gap = "(b) => b.scrollHeight - b.scrollTop - b.clientHeight"
+    # 窗口一下子变高，位置被浏览器往上挪；还没轮到页面反应，新的一行又来了
+    left = box.evaluate("""async (b) => {
+        const wait = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        b.style.overflowAnchor = 'none'; // 真出事时上面的行正好被换掉，浏览器没有东西可以靠
+        b.style.flex = '0 0 260px';
+        await wait(); await wait();
+        b.style.flex = '';
+        b.scrollTop;
+        const more = document.createElement('div');
+        more.style.cssText = 'flex:none;height:300px';
+        b.firstElementChild.append(more);
+        b.dispatchEvent(new Event('scroll')); // 两帧之间变的，浏览器就先告诉滚动、后告诉变高；这里不碰运气
+        await wait(); await wait(); await wait();
+        const left = b.scrollHeight - b.scrollTop - b.clientHeight;
+        more.remove();
+        await wait();
+        return left;
+    }""")
+    assert left < 3 and page.locator(".ch-toend").count() == 0
+    box.hover()
+    page.mouse.wheel(0, -200)
+    page.locator(".ch-toend").wait_for()
+    page.wait_for_timeout(1000)
+    assert box.evaluate(gap) > 100
+
+
+@WIDTHS
+def test_a_reply_that_needs_a_model_leads_to_the_settings(start, width):
+    app = start(width)
+    page = app.page
+    app.go(f"/n/{app.made['novel_id']}/world")
+    app.chat.locator("[data-kind=ai]").first.wait_for()
+    app.svc.models.disconnect("demo")
+    app.say("在吗")
+    app.button("去设置 ›", app.chat).first.wait_for()
+    app.shot("没连模型")
+    app.button("去设置 ›", app.chat).first.click()
+    page.locator("dialog").get_by_text("服务商").first.wait_for()
+    app.shot("没连模型_设置")
+    app.problems.clear()  # 没连模型那一句本来就发不成
+
+
+def test_a_candidate_line_is_not_an_empty_library(start):
+    app = start()
+    page = app.page
+    app.new_book("只有候选")
+    book = page.url.split("/")[-2]
+    from novel_platform.storage import lines
+
+    fake_app.builders.create_line(app.svc.root, book, "爸爸去哪了", "十一年前没回来", state=lines.CANDIDATE)
+    app.button("线库").first.click()
+    page.locator(".lp-pend").get_by_text("爸爸去哪了").wait_for()
+    assert page.get_by_text("暂无故事线").count() == 0
+
+
+@WIDTHS
+def test_every_cell_of_the_volume_plan_can_be_read_and_changed(start, width):
+    """AI 照着推的那九格平时收着；点开都看得到，改了就是他写的，刷新还在。"""
+    app = start(width)
+    page, made = app.page, app.made
+    from novel_platform.storage import novels, volumes
+
+    long = "他每过一道关，身边就少一个人。" * 12
+    with novels.session(app.svc.root, made["novel_id"]) as s:
+        volumes.write_cells(s, made["volume2"], {"shape": "先升后降", "deep": long}, "ai")
+    app.go(f"/n/{made['novel_id']}/volume/{made['volume2']}")
+    app.button("展开卷纲").click()
+    box = page.locator("dialog")
+    cells = box.locator("[data-cell]")
+    assert cells.count() == 9
+    assert "AI 写的" in box.locator("[data-cell=shape]").inner_text()
+    app.shot("卷纲_展开")
+    pull = box.locator("[data-cell=pull]")
+    pull.get_by_role("button").click()
+    pull.locator("textarea").fill("船能开多远")
+    pull.get_by_role("button", name="保存").click()
+    pull.get_by_text("船能开多远").wait_for()
+    assert "AI 写的" not in pull.inner_text()
+    page.reload()
+    app.button("展开卷纲").click()
+    pull.get_by_text("船能开多远").wait_for()

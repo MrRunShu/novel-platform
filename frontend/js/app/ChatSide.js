@@ -15,7 +15,7 @@ export default {
   props: { closable: Boolean },
   emits: ["close"],
   setup() {
-    const { book, chat, desk, place, ready, goTo, shelf } = useBook();
+    const { book, chat, desk, place, ready, goTo, show, wish, shelf } = useBook();
     const openSettings = inject("openSettings");
     const next = use(() => (ready.value ? book.next(place.value.kind === "card" ? place.value.id : "") : null));
 
@@ -25,7 +25,9 @@ export default {
     // ---- 正在干的活 ----
     const job = computed(() => book.jobOf(place.value.owner));
     const stoppingId = ref("");
-    const running = computed(() => (job.value?.state === "running" ? { ...toRun(job.value), stopping: job.value.id === stoppingId.value } : null));
+    // 开书问着他的时候就不是在干活：那件活收尾的消息晚到一步，「正在……」不能还亮着
+    const asking = computed(() => desk.cards.value.some((c) => c.id.startsWith("open:")));
+    const running = computed(() => (job.value?.state === "running" && !(job.value.kind === "opening" && asking.value) ? { ...toRun(job.value), stopping: job.value.id === stoppingId.value } : null));
     const soft = (work) => Promise.resolve(work).catch((e) => say(reasonOf(e))); // 按钮旁边没有写原因的地方，底下说一句
     function stopJob() {
       stoppingId.value = job.value.id;
@@ -66,10 +68,18 @@ export default {
       const hit = row && chat.rows.find((r) => r.uuid === row);
       if (hit) request.value = { row: hit.id };
     }
+    // 问「主角这样写，可以吗」：左边自己翻到要他看的那一处，一件只翻一次
+    const flipped = new Set();
+    const toShow = computed(() => place.value.kind === "world" && desk.cards.value.find((c) => c.id.startsWith("open:") && c.details));
+    watch(toShow, (card) => {
+      if (!card || flipped.has(card.id) || wish.value) return;
+      flipped.add(card.id);
+      show(card.link);
+    }, { immediate: true });
     const onChat = (choice) => settingsEvents.assign({ task: "chat", ...choice });
     const using = () => settings.data.tasks.chat.using;
     return {
-      book, chat, desk, shelf, goTo, conversation, status, running, composer, actions, request, openSession, stopJob, soft, openSettings,
+      book, chat, desk, shelf, show, conversation, status, running, composer, actions, request, openSession, stopJob, soft, openSettings,
       setModel: (picked) => onChat({ ...picked, effort: "" }),
       setEffort: (effort) => onChat({ provider: using().provider, model: using().model, effort }),
       toInbox: () => goTo(place.value.kind === "card" ? "inbox:" : place.value.kind === "volume" ? `volume:${place.value.id}` : "page:world"),
@@ -77,7 +87,7 @@ export default {
   },
   template: `
     <ChatPanel :sessions="book.sessions.data" :conversation="conversation" :reply="chat.state.reply" :job="running" :cards="desk.cards.value" :composer="composer" :status="status" :request="request"
-               :shelf="shelf" :closable="closable" :actions="actions" @close="$emit('close')" @go="goTo" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
+               :shelf="shelf" :closable="closable" :actions="actions" @close="$emit('close')" @go="show" @inbox="toInbox" @reload="chat.reload()" @open-session="openSession" @new-session="chat.show('')"
                @stop-reply="soft(chat.stop())" @stop-job="stopJob" @handoff="soft(desk.handOver())" @only-notes="soft(desk.submitNotes())" @drop-note="desk.dropNote" @drop-quote="desk.dropQuote"
                @model="setModel" @effort="setEffort" @more="openSettings" @fill-context="openSettings" @compact="soft(chat.compact())" />`,
 };

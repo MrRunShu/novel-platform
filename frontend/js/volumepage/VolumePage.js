@@ -5,8 +5,9 @@ import { cut } from "../route/layout.js";
 import { ConfirmDialog, EditInPlace, Glyph, Notice, PageHeader, Popover, StateBlock, refOf, useTask } from "../ui/index.js";
 import CardPeek from "./CardPeek.js";
 import CardStrip from "./CardStrip.js";
-import { CARDS, DEMOTE, MAP, NEXT, NONE, VOLUME } from "./labels.js";
+import { CARDS, CELLS, DEMOTE, MAP, NEXT, NONE, VOLUME } from "./labels.js";
 import { countCards, currentCard, describeCards, joinRoute, layoutVolume, nextStep } from "./volumeModel.js";
+import VolumeCells from "./VolumeCells.js";
 import VolumeOverview from "./VolumeOverview.js";
 import VolumePremise from "./VolumePremise.js";
 
@@ -14,10 +15,10 @@ const NAME_MOST = 20; // 底条「下一步」里卡名最多几个字
 
 // 卷纲页的内容区，放在 TwoPane 的 main 插槽里：页头、卷纲两句、一排故事卡、下半（整卷路线图或点开的一张卡）、「下一步」。
 // 建卡、建卷、删卡用侧栏那份公共的框，这里只发事件；改字和前后挪用 actions（返回 Promise，等新的 volume 传进来才算完成，抛错的 message 给作者看）：
-//   saveVolume({ name｜premise｜ending })、renameCard(卡 id, 名字)、moveCard(卡 id, -1｜1)、demote()
+//   saveVolume({ name｜cells: { 格子: 字 } })、renameCard(卡 id, 名字)、moveCard(卡 id, -1｜1)、demote()
 // 去故事卡页、线库都发 go，带引用：card:id｜stage:id｜step:id｜line:id
 export default {
-  components: { CardPeek, CardStrip, ConfirmDialog, EditInPlace, Glyph, Notice, PageHeader, Popover, RouteMap, StateBlock, VolumeOverview, VolumePremise },
+  components: { CardPeek, CardStrip, ConfirmDialog, EditInPlace, Glyph, Notice, PageHeader, Popover, RouteMap, StateBlock, VolumeCells, VolumeOverview, VolumePremise },
   props: {
     volume: { type: Object, default: null }, // null = 还在取
     error: { type: String, default: "" },
@@ -40,6 +41,8 @@ export default {
     const visible = ref([]);
     const { busy, error: notice, run, clear } = useTask();
     const demoting = ref(false);
+    const unfolded = ref(false); // 整份卷纲摊开着
+    const saveCell = (key, text) => props.actions.saveVolume({ cells: { [key]: text } });
 
     const cards = computed(() => describeCards(props.volume));
     const counts = computed(() => countCards(cards.value));
@@ -59,7 +62,7 @@ export default {
     const crowded = computed(() => cards.value.length > 1 && visible.value.length < cards.value.length);
     const next = computed(() => {
       const { kind, card } = nextStep(cards.value);
-      const name = cut(card?.name || VOLUME.unnamed, NAME_MOST);
+      const name = cut(card?.name || card?.label || "", NAME_MOST);
       if (kind === "empty") return { text: NEXT.empty[0], sub: NEXT.empty[1], action: CARDS.add, go: add };
       if (kind === "done") return { text: NEXT.allDone(cards.value.length), sub: NEXT.allDoneSub, action: NEXT.addVolume, go: () => emit("add-volume"), second: NEXT.addNext };
       const go = () => emit("go", refOf("card", card.id));
@@ -127,8 +130,8 @@ export default {
     }
     const numberOf = (id) => route.value.steps.find((s) => s.id === id)?.no ?? "";
     return {
-      strip, map, view, whole, step, merged, legend, visible, busy, notice, clear, demoting, cards, counts, current, route, layout, hasMap, shown, selectedCard, activeId, activeCard, groups, now, origin, end, crowded, next,
-      add, peek, pick, toggleMap, showMap, onZone, onWholeStep, locate, move, numberOf, refOf, CARDS, DEMOTE, MAP, NONE, VOLUME, COMMON,
+      strip, map, view, whole, step, merged, legend, visible, busy, notice, clear, demoting, unfolded, saveCell, cards, counts, current, route, layout, hasMap, shown, selectedCard, activeId, activeCard, groups, now, origin, end, crowded, next,
+      add, peek, pick, toggleMap, showMap, onZone, onWholeStep, locate, move, numberOf, refOf, CARDS, CELLS, DEMOTE, MAP, NONE, VOLUME, COMMON,
     };
   },
   template: `
@@ -139,14 +142,15 @@ export default {
           <PageHeader class="vp-head" :crumb="book" :closable="closable" :close-label="VOLUME.close" @close="$emit('close')">
             <template #title><EditInPlace ref="name" class="vp-rename" :keep="refOf('volume', volume.id) + '/name'" :value="volume.name" :label="VOLUME.name" :placeholder="VOLUME.unnamed"
                                           :save="(name) => actions.saveVolume({ name })" :max="40" buttons work><template #view="{ edit }">
-              <h1 class="vp-volname" :class="{ 'vp-unnamed': !volume.name }" :title="VOLUME.rename" @dblclick="edit"><span class="ui-one">{{ volume.name || VOLUME.unnamed }}</span>
+              <h1 class="vp-volname" :class="{ 'vp-unnamed': !volume.name }" :title="VOLUME.rename" @dblclick="edit"><span class="ui-one">{{ volume.name || volume.label }}</span>
                 <span class="ui-kd ui-kd--s">{{ VOLUME.tag }}</span></h1>
               <button type="button" class="ui-icon vp-pen" :title="VOLUME.rename" :aria-label="VOLUME.rename" @click="edit"><Glyph name="edit" /></button></template></EditInPlace></template>
+            <button type="button" class="ui-lk" @click="unfolded = true">{{ CELLS.open }}</button>
             <button v-if="volume.can_demote" type="button" class="ui-lk ui-lk--gray" :title="VOLUME.demoteTip" @click="demoting = true">{{ VOLUME.demote }}</button></PageHeader>
           <div class="vp-progress"><b>{{ VOLUME.states[counts.state] }}</b><span>{{ VOLUME.progress(counts.cards, counts.done, counts.lastChapter) }}</span></div></div>
         <Notice :text="notice" @close="clear" />
-        <section class="ui-card vp-upper">
-          <VolumePremise :volume="volume" :save="(key, text) => actions.saveVolume({ [key]: text })" @quote="$emit('quote', $event)" />
+        <section class="ui-card vp-upper" data-land>
+          <VolumePremise :volume="volume" :save="saveCell" @quote="$emit('quote', $event)" />
           <div class="vp-cardsbar">
             <span class="ui-kick">{{ CARDS.title }}</span><span class="ui-pm vp-count">{{ cards.length ? CARDS.count(counts.cards, counts.done, counts.blank) : CARDS.none }}</span>
             <span v-if="crowded && !merged" class="vp-pager">
@@ -175,14 +179,14 @@ export default {
                     @update:mode="$event === 'mini' && toggleMap()" @zone="onZone" @go="$emit('go', $event)" @go-edit="$emit('go', refOf('step', $event.stepId))">
             <template #actions>
               <template v-if="activeCard && activeCard.pushed">
-                <span class="vp-focus ui-one" :title="activeCard.name">{{ activeCard.no }} {{ activeCard.name || VOLUME.unnamed }}</span>
+                <span class="vp-focus ui-one" :title="activeCard.name">{{ activeCard.no }} {{ activeCard.name || activeCard.label }}</span>
                 <button type="button" class="ui-lk ui-lk--s" @click="peek(activeCard.id)">{{ MAP.stages }}</button>
                 <button type="button" class="ui-lk ui-lk--gray ui-lk--s" @click="$emit('go', refOf('card', activeCard.id))">{{ MAP.open }}</button></template>
               <button type="button" class="ui-lk ui-lk--gray ui-lk--s" @click="whole = true; step = ''">{{ MAP.whole }}</button></template></RouteMap>
         </template>
         <CardPeek v-else-if="shown === 'card'" :key="selectedCard.id" :card="selectedCard" :previous="cards[selectedCard.index - 1] || null" :last="selectedCard.index === cards.length - 1"
                   :lines="volume.lines" :rename="(name) => actions.renameCard(selectedCard.id, name)" :busy="busy" :closable="hasMap"
-                  @go="$emit('go', $event)" @move="move" @remove="$emit('remove-card', { ref: refOf('card', selectedCard.id), name: selectedCard.name })" @close="showMap" />
+                  @go="$emit('go', $event)" @move="move" @remove="$emit('remove-card', { ref: refOf('card', selectedCard.id), name: selectedCard.name || selectedCard.label })" @close="showMap" />
         <section v-else class="ui-card vp-none">
           <svg width="220" height="56" viewBox="0 0 220 56" aria-hidden="true">
             <path d="M14 40h60M82 40c22 0 22-22 44-22h76" fill="none" stroke="var(--ui-dashed)" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 8"></path>
@@ -190,7 +194,8 @@ export default {
           <b>{{ NONE.title }}</b><span>{{ NONE.text }}</span></section>
         <div class="vp-foot"><span class="ui-kick">{{ COMMON.nextStep }}</span><span class="vp-nexttext" :title="next.text + next.sub">{{ next.text }}<span>{{ next.sub }}</span></span>
           <button v-if="next.second" type="button" class="ui-b2" @click="add">{{ next.second }}</button><button type="button" class="ui-b1" @click="next.go()">{{ next.action }}</button></div>
-        <ConfirmDialog v-if="demoting" :title="DEMOTE.title(volume.name || VOLUME.unnamed)" :gone="DEMOTE.gone" :kept="DEMOTE.kept" :action="VOLUME.demote" :work="actions.demote" @done="demoting = false" @cancel="demoting = false" />
+        <VolumeCells v-if="unfolded" :volume="volume" :save="saveCell" @close="unfolded = false" />
+        <ConfirmDialog v-if="demoting" :title="DEMOTE.title(volume.name || volume.label)" :gone="DEMOTE.gone" :kept="DEMOTE.kept" :action="VOLUME.demote" :work="actions.demote" @done="demoting = false" @cancel="demoting = false" />
       </template>
     </div>`,
 };

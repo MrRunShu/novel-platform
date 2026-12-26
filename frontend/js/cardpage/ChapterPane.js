@@ -21,6 +21,7 @@ export default {
     detail: { type: Object, default: null },
     views: { type: Array, required: true }, // stageViews：算这一章出自哪张阶段卡、哪几步
     tab: { type: String, default: "text" }, // text | outline
+    notes: { type: Array, default: () => [] }, // 见 ChapterText
     perform: { type: Function, required: true },
   },
   emits: ["update:tab", "back", "open-chapter", "open-stage", "go", "act", "retry"],
@@ -58,7 +59,7 @@ export default {
     return { own, phase, removing, sorted, at, nearby, status, source, tabs, textState, edit, saveParagraph, act, COMMON, CHAPTER };
   },
   template: `
-    <section class="ui-card cp-sheet" :aria-label="COMMON.chapter(chapter.no)">
+    <section class="ui-card cp-sheet" data-land :aria-label="COMMON.chapter(chapter.no)">
       <div class="cp-sheet__top">
         <button type="button" class="ui-lk ui-lk--s" @click="$emit('back')">{{ CHAPTER.back }}</button><i class="cp-sheet__sep" aria-hidden="true"></i>
         <button type="button" class="ui-arr" :disabled="at <= 0" :aria-label="CHAPTER.prev" :title="CHAPTER.prev" @click="$emit('open-chapter', sorted[at - 1].id)">‹</button>
@@ -93,7 +94,7 @@ export default {
         <StateBlock v-else-if="own.error" kind="error" :text="own.error" @retry="$emit('retry')" />
         <template v-else-if="tab === 'text'">
           <WritingProcess v-if="own.process" :key="chapter.id" :process="own.process" />
-          <ChapterText :chapter-id="chapter.id" :text="own.text" :state="textState" :save="saveParagraph"
+          <ChapterText :chapter-id="chapter.id" :text="own.text" :state="textState" :notes="notes" :save="saveParagraph"
                        @quote="act('quote', { what: 'paragraph', ...$event })" @note="act('annotate', $event)" />
         </template>
         <ChapterOutline v-else :key="chapter.id" :chapter-id="chapter.id" :story="chapter.story || ''" :written="chapter.status !== 'none'" :needs="own.needs"

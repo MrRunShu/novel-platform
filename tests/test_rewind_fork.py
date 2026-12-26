@@ -390,6 +390,7 @@ _AUTHOR = {
     *(("POST", "/cards/{card_id}/push" + x) for x in ("", "/reroute", "/answer", "/say", "/resume")),
     ("POST", "/issues/{issue_id}/act"),
     ("POST", "/card-ideas"),
+    ("POST", "/cards/{card_id}/push/aims"),  # 只想给他看，不写书
     # 展开梗概、采纳草稿、重推一个阶段、写卷纲、升级，同样各有自己的撤销
     ("POST", "/cards/{card_id}/stages/expand"),
     *(("POST", "/stages/{stage_id}/" + x) for x in ("draft/accept", "repush", "lead-in")),

@@ -2,7 +2,7 @@ import { computed, ref } from "vue";
 import { COMMON } from "../labels/base.js";
 import { useTask } from "../ui/index.js";
 import { CHAPTERS, NEXT } from "./labels.js";
-import { foldChapters, nextChapter } from "./model.js";
+import { foldChapters, nextChapter, span } from "./model.js";
 
 // 章列表：一行一章。写完 3 章以上时前面的折成一行；下一章整行浅绿、多一行介绍。
 // 点一行发 open（章的 id）：写过的先看正文，没写的先看章纲，由页面定。
@@ -26,12 +26,12 @@ export default {
       if (next.value && c.id === next.value.id) return c.status === "half" ? CHAPTERS.half : CHAPTERS.next;
       if (c.status !== "none") return "";
       const nos = (c.stepIds || []).map((id) => props.stepNumbers.get(id)).filter((n) => n != null);
-      return nos.length ? NEXT.source(Math.min(...nos)) : "";
+      return nos.length ? NEXT.source(span(nos)) : "";
     };
     return { unfolded, parts, next, done, rows, side, busy, error, replan, COMMON, CHAPTERS };
   },
   template: `
-    <section class="ui-card cp-pan cp-chapters" :aria-label="CHAPTERS.title">
+    <section class="ui-card cp-pan cp-chapters" data-land :aria-label="CHAPTERS.title">
       <div class="cp-pan__head">
         <span class="ui-kick">{{ CHAPTERS.title }}</span><span v-if="chapters.length" class="ui-pm">{{ CHAPTERS.written(done, chapters.length) }}</span><span class="ui-sp"></span>
         <button v-if="chapters.length" type="button" class="ui-lk ui-lk--gray ui-lk--s" :title="CHAPTERS.replanTip" :disabled="busy" @click="replan">{{ busy ? COMMON.busy : CHAPTERS.replan }}</button>

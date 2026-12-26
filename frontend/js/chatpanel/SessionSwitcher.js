@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { latestOnly } from "../latest.js";
-import { ConfirmDialog, EditInPlace, Glyph, SearchBox, StateBlock, reasonOf, useDismiss } from "../ui/index.js";
+import { ConfirmDialog, dropDrafts, EditInPlace, Glyph, SearchBox, StateBlock, reasonOf, useDismiss } from "../ui/index.js";
 import { COMMON } from "../labels/base.js";
 import { SESSIONS, snippet, sessionSub } from "./labels.js";
 
@@ -73,11 +73,12 @@ export default {
       open.value = false;
       emit("add");
     }
+    const dropWords = () => (dropDrafts(`chat:${removing.value.id}`), (removing.value = null)); // 打到一半的话跟着对话一起不要了
     const rename = (id) => (title) => {
       if (!title) return Promise.resolve(); // 清空等于没改
       return props.actions.renameSession(id, title);
     };
-    return { root, open, removing, error, query, hits, current, searching, rows, toggle, go, add, rename, byId, NAME_MAX, BIN, COMMON, SESSIONS };
+    return { root, open, removing, error, query, hits, current, searching, rows, toggle, go, add, rename, dropWords, byId, NAME_MAX, BIN, COMMON, SESSIONS };
   },
   template: `
     <div ref="root" class="ch-ses">
@@ -102,6 +103,6 @@ export default {
         </div>
       </div>
       <ConfirmDialog v-if="removing" :title="SESSIONS.removeTitle(removing.name)" :gone="SESSIONS.removeGone" :kept="SESSIONS.removeKept" :action="COMMON.remove"
-                     :work="() => actions.removeSession(removing.id)" @done="removing = null" @cancel="removing = null" />
+                     :work="() => actions.removeSession(removing.id)" @done="dropWords" @cancel="removing = null" />
     </div>`,
 };

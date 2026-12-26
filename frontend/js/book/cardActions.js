@@ -31,10 +31,9 @@ export function cardActions(book, cardId, now) {
     return reroute({ step_id: stepId, choice: steps().find((s) => s.id === stepId).options[index].text });
   }
   async function preview({ stepId, rejoinStepId }) {
-    const next = steps().find((s, i, all) => all[i - 1]?.id === stepId);
-    if (!next || next.id === rejoinStepId) return [];
-    const { affected } = await book.get(`${url}/push/preview?step_id=${next.id}&rejoin_id=${rejoinStepId || ""}`);
-    return affected.map((x) => x.text);
+    if (!rejoinStepId) return { dropped: [], affected: [] };
+    const { dropped, affected } = await book.get(`${url}/push/preview?step_id=${stepId}&rejoin_id=${rejoinStepId}`);
+    return { dropped, affected: affected.map((x) => x.text) };
   }
   // 自然后果的变故：留着，或者从这一步起重想、接回下一步
   function markStep({ stepId, action }) {

@@ -69,15 +69,16 @@ export default {
       const url = `/cards/${cardId.value}/promote`;
       const { name, changes, keeps } = await book.get(url);
       const answer = ({ key, text }) => key === "yes" && book.change("POST", url, { name: text });
-      desk.offer({ id: `promote:${cardId.value}`, type: "confirm", title: PROMOTE.title(name), changes: changes.join("；"), keeps: keeps.join("、"), input: PROMOTE.input, yes: PROMOTE.yes, answer });
+      desk.offer({ id: `promote:${cardId.value}`, type: "confirm", title: PROMOTE.title(name || page.value.card.label), changes: changes.join("；"), keeps: keeps.join("、"), input: PROMOTE.input, yes: PROMOTE.yes, answer });
     }
     const partOf = ({ chapterId: id, index, text }) => {
       const label = DESK.paragraph(page.value.chapters.find((c) => c.id === id).no, index + 1);
       return { label, at: { card_id: cardId.value, chapter_id: id, index, before: text } };
     };
+    const notes = computed(() => desk.notes.value.filter((n) => n.at?.chapter_id === chapterId.value).map((n) => ({ index: n.at.index, text: n.text })));
     const doing = {
       "new-card": () => goTo("new:card"),
-      push: () => desk.offer(pushCard(cardId.value, page.value.card.name, raw.value.push)),
+      push: () => desk.offer(pushCard(cardId.value, page.value.card.name || page.value.card.label, raw.value.push)),
       "promote-ask": askPromote,
       "open-outline": () => (picking.value = true),
       discuss: ({ id }) => desk.pin(id),
@@ -87,10 +88,10 @@ export default {
     };
     const onAct = ({ type, ...more }) => doing[type](more);
     const error = computed(() => (raw.value ? "" : source.value?.error || ""));
-    return { source, view, page, inbox, chapters, detail, settings, lines: computed(() => (lines.value.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
+    return { source, view, page, inbox, chapters, detail, notes, settings, lines: computed(() => (lines.value.data?.lines || []).map(toLine)), perform, onAct, goTo, error, closable, closePage };
   },
   template: `
-    <CardPage v-if="page" v-model:view="view" v-bind="page" :chapters="chapters" :lines="lines" :inbox="inbox" :chapter-detail="detail" :setting-options="settings" :perform="perform" :closable="closable"
+    <CardPage v-if="page" v-model:view="view" v-bind="page" :chapters="chapters" :lines="lines" :inbox="inbox" :chapter-detail="detail" :notes="notes" :setting-options="settings" :perform="perform" :closable="closable"
               @go="goTo" @act="onAct" @close="closePage" />
     <CardPage v-else :error="error" loading :perform="perform" @retry="source.load" />`,
 };

@@ -126,7 +126,7 @@ export default {
                 <span v-if="s.starts" class="vp-linename" :class="{ 'vp-again': s.again }" :style="{ maxWidth: 'calc(' + s.room * 100 + '% - 3px)' }">{{ lineOf.get(s.lineId)?.name }}</span><i></i></component>
               <span v-if="!c.segments.length" class="vp-seg"><i></i></span></div>
             <button type="button" class="vp-card" :class="{ 'vp-cur': c.group.id === current, 'vp-sel': c.group.id === selected && !merged, 'vp-fresh': c.group.id === fresh }"
-                    :title="(c.group.name || VOLUME.unnamed) + ' · ' + (c.group.steps.length ? tip : CARDS.tipUnpushed)" :aria-pressed="c.group.id === selected" @click="$emit('pick', c.group.id)">
+                    :title="(c.group.name || c.group.label || VOLUME.unnamed) + ' · ' + (c.group.steps.length ? tip : CARDS.tipUnpushed)" :aria-pressed="c.group.id === selected" @click="$emit('pick', c.group.id)">
               <span class="vp-cardhead"><span class="vp-no">{{ c.group.no }}</span><span class="ui-sp"></span><span v-if="extent(c.group)">{{ extent(c.group) }}</span></span>
               <span class="vp-pic">
                 <template v-if="c.group.steps.length">
@@ -134,7 +134,7 @@ export default {
                   <i v-for="d in c.dividers" :key="d" class="vp-divider" :style="{ left: d + '%' }"></i><i v-for="d in c.dots" :key="d.id" class="vp-dot" :style="dotStyle(d)"></i>
                   <span v-if="c.group.id === current" class="vp-now">{{ COMMON.current }}</span></template>
                 <span v-else class="vp-blanktext">{{ STEP.unpushed }}</span></span>
-              <span class="vp-name" :class="{ 'vp-unnamed': !c.group.name }">{{ c.group.name || c.group.note || VOLUME.unnamed }}</span>
+              <span class="vp-name" :class="{ 'vp-unnamed': !c.group.name }">{{ c.group.name || c.group.note || c.group.label || VOLUME.unnamed }}</span>
               <span v-if="c.group.name && c.group.note" class="vp-note">{{ c.group.note }}</span>
               <ChapterBar v-if="c.group.chapters && c.group.chapters.total" :chapters="c.group.chapters" />
             </button>

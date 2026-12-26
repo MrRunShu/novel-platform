@@ -15,6 +15,7 @@ export { default as Notice } from "./Notice.js";
 export { default as PageHeader } from "./PageHeader.js";
 export { default as Popover } from "./Popover.js";
 export { default as ResultMark } from "./ResultMark.js";
+export { default as Reason } from "./Reason.js";
 export { default as SearchBox } from "./SearchBox.js";
 export { default as Segmented } from "./Segmented.js";
 export { default as SelectMenu } from "./SelectMenu.js";

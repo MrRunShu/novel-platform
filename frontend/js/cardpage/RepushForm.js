@@ -6,7 +6,7 @@ import { REPUSH } from "./labels.js";
 import { redoPlan } from "./model.js";
 
 // 调整走向的表单，放在剧情路线图右侧面板的位置：① 新的选择 ② 原因 ③ 后续剧情（接回原剧情／重新推演后续）。
-// 接回哪一步记在外面（rejoinId，图上也能点带黄圈的圆点改它），这里用 ‹ › 挑；接回点至少隔一步。
+// 接回哪一步记在外面（rejoinId，图上也能点带黄圈的圆点改它），这里用 ‹ › 挑。
 // 填好交给 save(动作) => Promise：存上了由外面收起这张表单。
 export default {
   components: { FormActs, Glyph, Segmented },
@@ -39,16 +39,16 @@ export default {
     const move = (d) => emit("update:rejoinId", plan.value.candidates[at.value + d]);
     const missing = computed(() => COMMON.missing(!form.value.choice.trim() && REPUSH.choiceName, !form.value.reason.trim() && REPUSH.reasonName));
     const note = computed(() => (plan.value.redoCount ? REPUSH.note(plan.value.redoCount, plan.value.writtenCount) : REPUSH.noteNone));
-    // 接回去会连累后面哪几步，后端算；读不到就不说，不挡着他改
-    const affected = ref([]);
+    // 接回去会拿掉哪几步、连累后面哪几步，后端算；读不到就不说，不挡着他改
+    const cost = ref({ dropped: [], affected: [] });
     let turn = 0;
     watch(() => [props.stepId, props.rejoinId], async () => {
       const mine = ++turn;
       const found = await props.perform({ type: "preview-repush", stepId: props.stepId, rejoinStepId: props.rejoinId || null }).catch(() => null);
-      if (mine === turn) affected.value = found || [];
+      if (mine === turn) cost.value = found || { dropped: [], affected: [] };
     }, { immediate: true });
     const submit = () => save(({ choice, reason }) => props.save({ type: "repush", stepId: props.stepId, choice: choice.trim(), reason: reason.trim(), rejoinStepId: props.rejoinId || null }));
-    return { draft, form, cancel, step, plan, mode, modes, at, rejoinText, setMode, move, missing, note, affected, submit, COMMON, REPUSH, number: computed(() => stepNumber(props.steps, index.value)) };
+    return { draft, form, cancel, step, plan, mode, modes, at, rejoinText, setMode, move, missing, note, cost, submit, COMMON, REPUSH, number: computed(() => stepNumber(props.steps, index.value)) };
   },
   template: `
     <aside class="rt-panel cp-form" :aria-label="REPUSH.title(number)" data-scroll="list">
@@ -67,12 +67,13 @@ export default {
             <span class="cp-form__at ui-one" :title="rejoinText">{{ rejoinText }}</span>
             <button type="button" class="ui-arr" :disabled="at >= plan.candidates.length - 1" :aria-label="REPUSH.later" :title="REPUSH.later" @click="move(1)">›</button>
           </div>
-          <span class="rt-note">{{ REPUSH.onMap }}</span>
+          <div v-if="cost.dropped.length" class="rt-notice" role="status"><b>{{ REPUSH.dropped }}</b><span v-for="x in cost.dropped" :key="x.id">{{ COMMON.step(x.n) }}{{ x.name && '　' + x.name }}</span></div>
+          <span v-else class="rt-note">{{ REPUSH.onMap }}</span>
         </template>
         <span v-else-if="!plan.candidates.length" class="rt-note">{{ REPUSH.cannotRejoin }}</span>
       </div>
-      <div class="rt-note">{{ note }}</div>
-      <div v-if="affected.length" class="rt-notice" role="status"><b>{{ REPUSH.affected }}</b><span v-for="x in affected" :key="x">{{ x }}</span></div>
+      <div v-if="!cost.dropped.length || plan.writtenCount" class="rt-note">{{ note }}</div>
+      <div v-if="cost.affected.length" class="rt-notice" role="status"><b>{{ REPUSH.affected }}</b><span v-for="x in cost.affected" :key="x">{{ x }}</span></div>
       <FormActs small look="ai" :submit="REPUSH.submit" :busy-text="COMMON.busy" :busy="draft.busy" :error="draft.error" :need="missing" @submit="submit" @cancel="cancel" />
     </aside>`,
 };

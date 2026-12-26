@@ -1,8 +1,7 @@
 import { computed, nextTick, reactive, ref, watch } from "vue";
-import { COMMON, NAV } from "../labels/base.js";
+import { COMMON, NAV, nodeName } from "../labels/base.js";
 import { EditInPlace, Glyph, refOf } from "../ui/index.js";
 
-const PREMISE_HEAD = 14; // 没起名的卡显示梗概开头几个字
 
 // 「故事」一组：故事卡和卷的树。只管长相和交互：点一行、展开卷、「⋯」改名删除、「＋」新建、虚线占位。
 // 改名要等结果：rename 是 (那一行的引用, 新名字) => Promise，失败就留在输入框里，原因写在下面，打的字不丢。
@@ -10,7 +9,7 @@ const PREMISE_HEAD = 14; // 没起名的卡显示梗概开头几个字
 export default {
   components: { EditInPlace, Glyph },
   props: {
-    tree: { type: Array, required: true }, // [{ type: "card" | "volume", id, name, premise, ai_named, state, running, waiting, children }]
+    tree: { type: Array, required: true }, // [{ type: "card" | "volume", id, name, label（没起名时怎么叫）, premise, ai_named, state, running, waiting, children }]
     currentId: { type: String, default: "" },
     draft: { type: Object, default: null }, // 正在填的新卡或新卷：{ volumeId: 放进哪一卷 | null, text: 现在打的字 }
     flashId: { type: String, default: "" }, // 刚建好的那一行亮一下
@@ -68,7 +67,6 @@ export default {
       if (props.draft && !props.draft.volumeId) out.push({ kind: "draft", inside: false });
       return out;
     });
-    const shown = (node) => node.name || (node.premise || "").slice(0, PREMISE_HEAD) || COMMON.unnamed;
     const tip = (node) => (node.name ? node.name : NAV.unnamedTip(node.premise || ""));
     const toggle = (id) => (opened.has(id) ? opened.delete(id) : opened.add(id));
     const toggleMenu = (id) => {
@@ -81,14 +79,14 @@ export default {
     };
     const remove = (node) => {
       menuId.value = "";
-      emit("remove", { ref: refOf(node.type, node.id), name: node.name });
+      emit("remove", { ref: refOf(node.type, node.id), name: node.name || node.label });
     };
     const add = (kind, volumeId = null) => {
       adding.value = false;
       emit("add", { kind, volumeId });
     };
     const saveName = (node) => (name) => props.rename(refOf(node.type, node.id), name);
-    return { list, shut, adding, opened, menuId, renameId, rows, shown, tip, toggle, toggleMenu, startRename, remove, add, saveName, COMMON, NAV, refOf };
+    return { list, shut, adding, opened, menuId, renameId, rows, tip, toggle, toggleMenu, startRename, remove, add, saveName, nodeName, COMMON, NAV, refOf };
   },
   template: `
     <div class="side-grp" :class="{ 'side-grp--shut': shut }" :aria-label="NAV.story">
@@ -106,7 +104,7 @@ export default {
           <div v-if="r.kind === 'row'" class="side-row" :title="tip(r.node)"
                :class="{ 'side-row--on': r.node.id === currentId, 'side-row--in': r.inside, 'side-row--vol': r.node.type === 'volume', 'side-row--un': !r.node.name, 'side-row--new': r.node.id === flashId }">
             <button type="button" class="side-row__go" :aria-current="r.node.id === currentId ? 'page' : null" @click="$emit('go', refOf(r.node.type, r.node.id))">
-              <span class="side-row__name">{{ shown(r.node) }}</span>
+              <span class="side-row__name">{{ nodeName(r.node) }}</span>
               <span v-if="r.node.type === 'volume'" class="side-tag">{{ NAV.volume }}</span>
               <span v-if="r.node.ai_named" class="side-tag side-tag--ai" :title="NAV.aiNamedTip">{{ NAV.aiNamed }}</span>
             </button>

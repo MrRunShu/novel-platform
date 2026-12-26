@@ -1,3 +1,5 @@
+import { hasWorld } from "../worldpage/book.js";
+
 // 世界观页的动作（名字和参数见 worldpage/WorldPage.js）→ 发给后端。每个都等新的世界观到了才算完，没做成就抛错。
 export function worldActions(book, undoBlend) {
   const { change, get } = book;
@@ -20,6 +22,7 @@ export function worldActions(book, undoBlend) {
     createPerson: post("/world/people"),
     savePerson: put("/world/people"),
     removePerson: remove("/world/people"),
+    fillHero: () => change("POST", "/opening/fill-hero"),
     createRelation: post("/world/relations"),
     saveRelation: (id, now) => change("PUT", `/world/relations/${id}`, { now }),
     removeRelation: remove("/world/relations"),
@@ -33,7 +36,9 @@ export function worldActions(book, undoBlend) {
     addRequirement: (side, text) => change("POST", "/requirements", { side, text }),
     removeRequirement: remove("/requirements"),
     // 还没有世界的书从这份开始，自带的问题接着在右边问；已经有了是整份换
-    applyTemplate: (id) => change("POST", book.world.data.blueprint.main ? "/blueprint/replace" : "/blueprint/use", { id }),
+    applyTemplate: (id) => change("POST", hasWorld(book.world.data) ? "/blueprint/replace" : "/blueprint/use", { id }),
+    // 换之前先说清：会拿走什么、留下什么
+    wouldReplace: (id) => get(`/blueprint/replace?id=${id}`),
     saveTemplate: post("/blueprint/save"),
     mixPart: (part, id) => change("POST", "/blueprint/mix", { part, id }),
     startBlend: post(BLEND),

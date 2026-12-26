@@ -28,7 +28,7 @@ export const PLACES = { world: "世界观", lines: "线库", card: "故事卡", 
 export const DESK = {
   asNotes: "请按这几条意见修改。",
   alsoQuoted: (label) => `引用：${label}`,
-  byNotes: (n) => `按 ${n} 条意见修改`,
+  byNotes: (n) => `先改这 ${n} 条，再往下做`,
   left: (n) => `有 ${n} 处后来又改过，没有退回`,
   premise: "卡纲",
   paragraph: (chapter, n) => `第 ${chapter} 章 · 第 ${n} 段`,

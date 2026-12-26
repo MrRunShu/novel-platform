@@ -13,10 +13,10 @@ export default {
   components: { VolumePage },
   setup() {
     const route = useRoute();
-    const { book, desk, goTo, title, flashId, openForm, removeNode, typing, closable, closePage } = useBook();
+    const { book, desk, goTo, title, nameOf, flashId, openForm, removeNode, typing, closable, closePage } = useBook();
     const id = computed(() => route.params.volume);
     const source = use(() => id.value && book.volume(id.value));
-    const volume = computed(() => source.value?.data && toVolume(source.value.data, toLine));
+    const volume = computed(() => source.value?.data && toVolume(source.value.data, toLine, nameOf));
     // 往前、往后挪一格：挪到那一张的前面；往后挪是挪到再后一张的前面，没有就排最后
     function moveCard(cardId, d) {
       const { cards } = volume.value;
@@ -37,7 +37,7 @@ export default {
       },
     };
     const quote = () => desk.quote(`volume:${id.value}`, DESK.outline, volume.value.premise.text);
-    const add = () => openForm("card", id.value);
+    const add = () => openForm("card", { volumeId: id.value });
     const draft = computed(() => (typing.value?.volumeId === id.value ? typing.value.text : null));
     return { source, volume, title, flashId, actions, quote, add, addVolume: () => openForm("volume"), removeNode, draft, goTo, closable, closePage };
   },

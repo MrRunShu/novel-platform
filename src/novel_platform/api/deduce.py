@@ -8,6 +8,11 @@ from pydantic import BaseModel, Field
 
 from novel_platform import deduce, inbox
 from novel_platform.api.common import NonBlank, Svc
+from novel_platform.llm.context import joined, section
+from novel_platform.llm.models import Task
+from novel_platform.planning.world_text import world
+from novel_platform.storage import deduction, novels, timeline
+from novel_platform.world import build, sheet
 
 router = APIRouter(prefix="/api/novels/{novel_id}")
 _PUSH = "/cards/{card_id}/push"
@@ -70,6 +75,33 @@ def look(novel_id: str, card_id: str, svc: Svc):
 def start(novel_id: str, card_id: str, body: PushIn, svc: Svc):
     aims = body.model_dump(include={"opening", "endpoint", "pace"}, exclude_none=True)
     return {"job": deduce.start(svc, novel_id, card_id, mode=body.mode, steps=body.steps, aims=aims)}
+
+
+_ASKED = {
+    "opening": "这个故事开头，主角正碰上什么麻烦？",
+    "endpoint": "写到什么事，这个故事就讲完了？",
+    "pace": "节奏是轻松还是紧张？答案只写「轻松」或「紧张」",
+}
+
+
+@router.post(_PUSH + "/aims")
+def draft_aims(novel_id: str, card_id: str, svc: Svc):
+    """「交给 AI」时替作者把开推卡先填好：{origin, ending, pace}，卡上已经定了的照旧。只给他看、让他改，不写库。"""
+    now = deduce.look(svc, novel_id, card_id)["aims"]
+    need = [{"key": k, "title": title, "halves": [], "refused": []} for k, title in _ASKED.items() if not now[k]]
+    if need:
+        with novels.session(svc.root, novel_id) as s:
+            before = timeline.Timeline(s).approved_before(card_id)
+            told = joined(
+                world(s, timeline.before_card(card_id), before=before).text,
+                section("这一个故事讲什么", deduction.aims(s, card_id)["outline"]),
+                section("已经定了的", "\n".join(f"- {_ASKED[k]}{now[k]}" for k in _ASKED if now[k])),
+            )
+            background = sheet.background(s, novel_id)
+        model = svc.model_for(novel_id, Task.PLOT, "想起点和终点")
+        now |= {k: options[0].text for k, options in build.answers(model, background, told, need).items()}
+    pace = "tense" if "紧张" in now["pace"] else "light"
+    return {"origin": now["opening"], "ending": now["endpoint"], "pace": pace}
 
 
 @router.post(_PUSH + "/reroute")

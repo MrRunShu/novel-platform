@@ -1,5 +1,5 @@
 // 正文页的界面文字。换说法只改这里；用词照《界面用词表_第7轮》。
-import { COMMON } from "../labels/base.js";
+import { COMMON, nodeName } from "../labels/base.js";
 
 export const READ = {
   toc: "目录",
@@ -30,7 +30,7 @@ export const READ = {
 
 // 一章的编号：有全书章号写「第 15 章」；没有的写卡里的第几章，外面带上卡名
 export const chapterNo = (chapter) => COMMON.chapter(chapter.no ?? chapter.card_no);
-export const cardName = (card) => card.name || card.premise || READ.unwritten;
+export const cardName = nodeName;
 
 // 一页叫什么。withNo：章名前面带编号；没起名的章只有编号
 export function pageTitle(page) {

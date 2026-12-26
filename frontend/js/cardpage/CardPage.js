@@ -46,10 +46,11 @@ export default {
     steps: { type: Array, default: () => [] }, // 步，按先后；形状同 RouteMap 的 steps，另有 outOfDate
     chapters: { type: Array, default: () => [] }, // [{ id, no, title, story, status, words, stepIds, outOfDate }]
     lines: { type: Array, default: () => [] }, // 同 RouteMap 的 lines
-    run: { type: Object, default: null }, // AI 正在干的活：{ id, kind, state: running | waiting, n, of, phase }，kind、phase 见 labels/base.js 的 jobText
+    run: { type: Object, default: null }, // AI 正在干的活：{ id, kind, state: running | waiting, n, of, phase, asks }，kind、phase 见 labels/base.js 的 jobText
     inbox: { type: Array, default: () => [] }, // 待处理，见 InboxPanel
     draft: { type: Object, default: null }, // 加一张阶段卡走到哪了，见 StageCompose、StageDraft
     chapterDetail: { type: Object, default: null }, // 正在看的那一章单独取的内容，见 ChapterPane
+    notes: { type: Array, default: () => [] }, // 正在看的那一章上还没交给 AI 的意见，见 ChapterText
     settingOptions: { type: Array, default: () => [] }, // 卡纲「相关设定」能挑的世界观条目
     view: { type: Object, default: emptyView },
     loading: Boolean,
@@ -172,7 +173,6 @@ export default {
     }
 
     function onNext(a) {
-      if (a.key === "open-next") return openChapter(a.chapterId, "outline");
       if (a.key === "open-prev") return openChapter(a.chapterId, "text");
       if (a.key === "push") return act("push");
       if (a.key === "stop") return props.perform({ type: "stop" });
@@ -207,12 +207,12 @@ export default {
                     @go="$emit('go', $event)" @new-card="act('new-card')" @close="$emit('close')"
                     @todo="go({ chapterId: '', stageId: '', route: view.route === 'open' ? 'mini' : view.route, filter: 'all' })" />
 
-        <ChapterPane v-if="chapter" :chapter="chapter" :chapters="chapters" :detail="chapterDetail" :views="views" :tab="view.tab" :perform="perform"
+        <ChapterPane v-if="chapter" :chapter="chapter" :chapters="chapters" :detail="chapterDetail" :views="views" :tab="view.tab" :notes="notes" :perform="perform"
                      @update:tab="go({ tab: $event })" @back="go({ chapterId: '' })" @open-chapter="openChapter($event)" @open-stage="openStage"
                      @go="$emit('go', $event)" @act="$emit('act', $event)" @retry="act('reload-chapter', { chapterId: chapter.id })" />
 
         <template v-else>
-          <section class="ui-card cp-top" :aria-label="card.name">
+          <section class="ui-card cp-top" data-land :aria-label="card.name">
             <CardOutline :card="card" :expanded="outlineOpen" :setting-options="settingOptions" :save="editCard('premise')" :perform="perform"
                          @update:expanded="toggleOutline" @promote="act('promote-ask')" @quote="act('quote', { what: 'premise' })" @go="$emit('go', $event)" />
             <StageStrip :views="stripViews" :layout="layout" :lines="lines" :step-numbers="stepNumbers" :selected-id="lower === 'stage' ? view.stageId : composing ? composing.id || (lower === 'draft' && draftHere.forStage) || 'new' : ''"

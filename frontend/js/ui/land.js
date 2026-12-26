@@ -1,0 +1,17 @@
+const LANDED = "landed";
+const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// 点名要看的东西：滚到看得见，绿圈亮一下，说「就是它」
+export function landOn(el) {
+  if (!el) return;
+  el.scrollIntoView({ block: "nearest" });
+  if (still()) return;
+  const ring = (alpha, offset) => ({ outline: `3px solid rgba(94, 139, 112, ${alpha})`, outlineOffset: `${offset}px` });
+  el.animate([ring(0.9, 0), ring(0, 6)], { id: LANDED, duration: 1100, easing: "ease-out" });
+}
+
+// 每一页在「现在看着的那一块」上写 data-land；几块叠着时，后写的在上面。已经亮过哪一处的不再亮
+export function landHere(page) {
+  if (!page || page.getAnimations({ subtree: true }).some((a) => a.id === LANDED)) return;
+  landOn([...page.querySelectorAll("[data-land]")].at(-1));
+}

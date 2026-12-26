@@ -171,6 +171,10 @@ export function fakeWorld(make, templates, log) {
     addRequirement: answer("addRequirement", (side, text) => void world().requirements[side].push({ id: id(), text })),
     removeRequirement: answer("removeRequirement", (x) => void ["want", "no"].forEach((s) => (world().requirements[s] = world().requirements[s].filter((r) => r.id !== x)))),
     loadTemplate: answer("loadTemplate", (templateId) => ({ ...templates.world(templateId) })),
+    wouldReplace: answer("wouldReplace", () => {
+      const list = (own) => world().entries.filter((e) => own === !e.pending).map((e) => ({ kind: "", name: e.name }));
+      return { goes: list(false), stays: list(true) };
+    }),
     applyTemplate: answer("applyTemplate", (templateId) => {
       const { entries, systems } = templates.world(templateId);
       const t = templates.byId(templateId);

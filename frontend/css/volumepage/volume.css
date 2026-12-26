@@ -31,6 +31,13 @@
 .vp-outline .ui-in { font-size: 15.5px; line-height: 1.7; }
 .vp-outline .fm-acts { margin: 6px 8px 0 0; }
 
+/* 整份卷纲 */
+.vp-planlist { display: flex; flex-direction: column; max-height: 60vh; margin: 0 -8px; padding: 0 8px; overflow-y: auto; }
+.vp-planrow { padding-bottom: 12px; border-top: 1px solid var(--ui-line-soft); }
+.vp-planrow .vp-parthead .ui-kd { margin-left: 6px; }
+.vp-plantext { font-family: var(--ui-font-work); font-size: 15px; line-height: 1.7; color: var(--ui-ink); overflow-wrap: anywhere; white-space: pre-line; }
+.vp-plantext.vp-hint { font-family: var(--ui-font); font-size: 14px; color: var(--ui-muted); }
+
 /* 故事卡标题行 */
 .vp-cardsbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-height: 48px; padding: 0 10px 0 22px; border-top: 1px solid var(--ui-line-soft); }
 @container (max-width: 920px) { .vp-count { display: none; } }

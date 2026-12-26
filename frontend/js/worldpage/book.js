@@ -1,5 +1,5 @@
 import { refId, refOf, refType } from "../ui/refs.js";
-import { PAGE, POWER, STATUSES, TIERS } from "./labels.js";
+import { HEAD, PAGE, POWER, STATUSES, TIERS } from "./labels.js";
 import { itemAt, placesIn } from "./power.js";
 import { plainText, splitRefs } from "./refs.js";
 
@@ -81,6 +81,11 @@ export function indexWorld(world) {
     world, factions, things, kindOf, entryOf, personOf, thingOf, systemOf, resolve, nameOf, plain, parts, homeName, entriesOf, spareOf, membersOf, pendingOf, holdersOf, onItem, nameTaken,
   };
 }
+
+// 世界已经有了：用着一份模板，或者从零写出来的
+export const hasWorld = ({ blueprint, entries }) => !!blueprint.main || entries.length > 0;
+// 蓝本这一栏写什么：模板的名字、从零写的、还没有
+export const originOf = (world) => world.blueprint.name || (hasWorld(world) ? HEAD.fromScratch : HEAD.noTemplate);
 
 export const itemsIn = (person, column) => person.items.filter((x) => x.column === column);
 export const hasManyThings = (person) =>

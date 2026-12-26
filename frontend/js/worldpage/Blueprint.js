@@ -2,7 +2,8 @@ import { computed, ref } from "vue";
 import { Glyph, isKept, useDraft } from "../ui/index.js";
 import { OWN } from "../worldtemplates/labels.js";
 import { useWorld } from "./context.js";
-import { BLUEPRINT, HEAD, NAV, PAGE, SHEET } from "./labels.js";
+import { BLUEPRINT, NAV, PAGE, SHEET } from "./labels.js";
+import { originOf } from "./book.js";
 import { mixingOf } from "./mixing.js";
 import RefInput from "./RefInput.js";
 import RefText from "./RefText.js";
@@ -20,7 +21,7 @@ export default {
   emits: ["update:tab", "update:libraryOpen", "preview", "use", "blank", "say", "world"],
   setup(props, { emit }) {
     const { book, actions, attempt, busyRef, flash } = useWorld();
-    const { draft: form } = useDraft(() => "world:requirements/both", () => ({ want: "", no: "" }), true);
+    const { draft: form } = useDraft(() => "world:requirements/both", () => ({ want: "", no: "" }), { always: true });
     const draft = computed(() => form.value.now);
     const world = computed(() => book.value.world);
     const current = computed(() => world.value.blueprint);
@@ -44,10 +45,10 @@ export default {
     const drop = (item) => attempt("requirement:" + item.id, () => actions.removeRequirement(item.id));
     // 标签上的数：还没定的对不上的地方、写了几条要求
     const counts = computed(() => ({ mix: current.value.clashes.filter((c) => !c.answer).length, requirements: world.value.requirements.want.length + world.value.requirements.no.length }));
-    return { draft, world, current, mixing, canSave, saving, saved, columns, add, drop, counts, busyRef, BLUEPRINT, HEAD, PAGE, SHEET, NAV };
+    return { draft, world, current, mixing, canSave, saving, saved, columns, add, drop, counts, busyRef, originOf, BLUEPRINT, PAGE, SHEET, NAV };
   },
   template: `
-    <div class="wp-ph"><span class="wp-title wp-title--dark">{{ NAV.blueprint }}</span><span class="ui-pm ui-one">{{ current.name || HEAD.noTemplate }}</span><span class="ui-sp"></span>
+    <div class="wp-ph"><span class="wp-title wp-title--dark">{{ NAV.blueprint }}</span><span class="ui-pm ui-one">{{ originOf(world) }}</span><span class="ui-sp"></span>
       <button v-if="canSave && !saving" type="button" class="ui-lk ui-lk--gray" :title="BLUEPRINT.saveTip" @click="saving = true">{{ BLUEPRINT.saveAs }}</button></div>
     <div class="wp-tabs" role="tablist">
       <button v-for="(name, key) in BLUEPRINT.tabs" :key="key" type="button" class="wp-tab" :class="{ 'wp-on': tab === key }" role="tab" :aria-selected="tab === key"

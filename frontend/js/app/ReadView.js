@@ -11,9 +11,11 @@ const named = (items, column) => items.filter((i) => i.column === column).map(({
 export default {
   components: { ReadPage },
   setup() {
-    const { book, goTo, title, seek } = useBook();
-    const toc = use(() => book.toc);
-    const chapters = computed(() => (toc.value.data || []).flatMap((n) => (n.type === "volume" ? n.cards : [n])).flatMap((c) => c.chapters));
+    const { book, goTo, title, nameOf, seek } = useBook();
+    const source = use(() => book.toc);
+    const called = (n) => (n.type === "volume" ? { ...n, cards: n.cards.map(called) } : { ...n, label: nameOf(n.id) });
+    const toc = computed(() => source.value.data?.map(called));
+    const chapters = computed(() => (toc.value || []).flatMap((n) => (n.type === "volume" ? n.cards : [n])).flatMap((c) => c.chapters));
     // 记着翻到哪，总览上写「读到第几章」
     const place = computed({
       get: () => book.readAt.value.key,
@@ -35,12 +37,12 @@ export default {
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
     }
     return {
-      toc, place, textOf, loadPeople, exportBook, goTo, title, size: usePref("read-size", 1), night: usePref("read-night", false),
+      source, toc, place, textOf, loadPeople, exportBook, goTo, title, size: usePref("read-size", 1), night: usePref("read-night", false),
       record: (body) => book.change("POST", "/world/changes", body, { quiet: true }), undo: (changeId) => undoChange(book, changeId), rev: book.rev,
       quote: computed(() => (seek.value?.id === place.value ? seek.value.quote : "")), sought: () => (seek.value = null),
     };
   },
   template: `
-    <ReadPage v-model:place="place" v-model:size="size" v-model:night="night" :book-name="title" :toc="toc.data || []" :loading="!toc.data" :error="toc.data ? '' : toc.error"
-              :load-chapter="textOf" :export-book="exportBook" :load-people="loadPeople" :record-change="record" :undo-change="undo" :rev="rev" :quote="quote" @sought="sought" @go="goTo" @retry="toc.load" />`,
+    <ReadPage v-model:place="place" v-model:size="size" v-model:night="night" :book-name="title" :toc="toc || []" :loading="!toc" :error="toc ? '' : source.error"
+              :load-chapter="textOf" :export-book="exportBook" :load-people="loadPeople" :record-change="record" :undo-change="undo" :rev="rev" :quote="quote" @sought="sought" @go="goTo" @retry="source.load" />`,
 };

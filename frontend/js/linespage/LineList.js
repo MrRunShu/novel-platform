@@ -49,7 +49,7 @@ export default {
       const ok = await run(() => props.perform(isCandidate(line) ? { type: "line-delete", id: line.id } : { type: "line-pending", id: line.id, accept }));
       if (ok && accept) emit("created", line.id);
     }
-    const homes = computed(() => props.cards.map((c) => ({ value: `card:${c.id}`, label: c.name || COMMON.unnamed })));
+    const homes = computed(() => props.cards.map((c) => ({ value: `card:${c.id}`, label: c.name })));
     async function use(id, where) {
       answering.value = id;
       if (await run(() => props.perform({ type: "line-use", id, where }))) emit("created", id);
@@ -81,6 +81,6 @@ export default {
         <div v-if="query && total" class="lp-sec">{{ LIST.found(s.closed, s.lines.length) }}</div>
         <LineRow v-for="l in s.lines" :key="l.id" :line="l" :class="{ 'lp-flash': l.id === flashId }" :data-row="l.id" @click="$emit('open', l.id)" />
       </template>
-      <div v-if="!total && !creating" class="lp-none">{{ emptyText }}</div>
+      <div v-if="!total && !creating && (query || filter.closed || !pending.length)" class="lp-none">{{ emptyText }}</div>
     </div>`,
 };

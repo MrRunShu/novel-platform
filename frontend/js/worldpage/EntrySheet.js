@@ -42,7 +42,7 @@ export default {
     <div class="wp-stage" :class="{ 'wp-hvs': historyOpen }">
       <button type="button" class="wp-dim" :title="PAGE.putBack" :aria-label="PAGE.putBack" @click="$emit('close')"></button>
       <button type="button" class="wp-arrow" :disabled="at <= 0" :title="SHEET.prev" :aria-label="SHEET.prev" @click="step(-1)">‹</button>
-      <article ref="card" class="wp-open" :class="{ 'wp-pend': pending }" :aria-label="entry.name">
+      <article ref="card" data-land class="wp-open" :class="{ 'wp-pend': pending }" :aria-label="entry.name">
         <div class="wp-oh">
           <span class="wp-okind">{{ kind.name }}</span><span v-if="pending">· {{ PAGE.aiPending }}</span><span class="ui-sp"></span>
           <span class="ui-num wp-pos">{{ at + 1 }} / {{ siblings.length }}</span>

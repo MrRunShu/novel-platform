@@ -18,6 +18,7 @@ export const PAGE = {
 
 export const HEAD = {
   noTemplate: "未选模板",
+  fromScratch: "从零写的",
   tagsTip: "流派和基调 · 点击修改",
   tagFields: ["流派", "力量的路数", "基调"],
   synced: "AI 读到的是最新的",
@@ -213,6 +214,8 @@ export const TIERS = optionsOf({ lead: "主角", main: "主要人物", minor: "�
 export const STATUSES = optionsOf({ held: "持有", selling: "待卖", upgraded: "已升级", used: "已用完" });
 
 export const PERSON = {
+  fill: "剩下的 AI 来写",
+  fillTip: "写着「待定」的几格由 AI 写上，你再看要不要改",
   tile: { resource: (status) => `资源 · ${status}`, own: "自己写的", gone: "已删除" }, // 能力、资源小牌顶上那几个字
   // 下面三样整份交给 book.js 的 tileOf，那边拆开用
   label: "人物卡",
@@ -390,6 +393,7 @@ export const BLUEPRINT = {
   locked: "已开始写正文，不能更换模板。",
   lockedText: "「我的要求」和「另存为模板」照常可用；加人物、规则、力量体系，在下面各类里照常做。",
   none: "这本书还没有蓝本",
+  scratch: "这个世界是从零写的",
   badge: (mixed) => (mixed ? `主模板 · 融合 ${mixed} 类` : "主模板"),
   sources: "每一类来自：",
   source: (name, parts) => `${name}：${parts.join("、")}`,
@@ -547,7 +551,7 @@ export const ASK = {
   item: { gone: "这一项，和它下面各层的内容", kept: "别的项；在这一项上的人（那一项会显示「已删除」）" },
   layer: { title: (n) => `删除「${n}」这一层？`, gone: "这一层，和它右边的各层", kept: "左边的各层" },
   system: { title: (n) => `删除力量体系「${n}」？`, gone: "这一整套体系，各层各项都在内", kept: "别的体系；在上面的人（那一项会显示「已删除」）" },
-  swap: { title: (n) => `换成「${n}」？`, gone: (old) => `从「${old}」带来、没有改过的设定和力量体系`, kept: "你改过的、自己加的设定，全部人物，我的要求" },
+  swap: { title: (n) => `换成「${n}」？`, gone: (names) => names.length ? `${names.slice(0, 6).join("、")}${names.length > 6 ? ` 等 ${names.length} 条设定` : ""}` : "没有", kept: (names) => `${names.length ? `你改过、确认过的 ${names.length} 条设定，` : ""}全部人物，我的要求` },
 };
 
 export const PICK = {

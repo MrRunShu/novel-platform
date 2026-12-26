@@ -12,7 +12,7 @@ export default {
   setup(props) {
     const { book, actions } = useWorld();
     const { busy, error, run } = useTask();
-    const { draft, save } = useDraft(() => "world:blend/redo", () => "", true);
+    const { draft, save } = useDraft(() => "world:blend/redo", () => "", { always: true });
     const menu = ref(""); // 正在改来源的那一类
     const isLast = (list, i) => i === list.length - 1;
     const bands = computed(() => bandsOf(props.blend).map((b) => ({ ...b, hint: b.from === "both" ? BLENDING.bothHint : b.from === "main" ? BLENDING.mainHint : BLENDING.aidHint })));

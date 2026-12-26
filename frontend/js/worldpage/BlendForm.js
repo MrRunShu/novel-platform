@@ -16,7 +16,7 @@ export default {
       const last = blueprint.value.blend;
       if (!last || last.state === "done") return { main: blueprint.value.main || "", aids: [], say: "" };
       return { main: last.main.id, aids: last.aids.map((t) => t.id), say: last.say };
-    }, true);
+    }, { always: true });
     const form = computed(() => draft.value.now);
     const main = computed(() => props.shelf.byId(form.value.main));
     const aids = computed(() => form.value.aids.map(props.shelf.byId).filter(Boolean));

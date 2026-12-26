@@ -8,7 +8,7 @@ import { HEAD } from "./labels.js";
 export default {
   components: { EditInPlace, Glyph, Popover },
   props: {
-    card: { type: Object, required: true }, // { id, name, bookName, phase, prevId, nextId }
+    card: { type: Object, required: true }, // { id, name, label（没起名时怎么叫）, bookName, phase, prevId, nextId }
     cards: { type: Array, default: () => [] }, // 列表里的故事卡：[{ id, name, phase }]
     progress: { type: String, default: "" }, // 「已写 14／20 章」
     todoCount: { type: Number, default: 0 },
@@ -18,7 +18,7 @@ export default {
   emits: ["go", "new-card", "close", "todo"],
   setup(props, { emit }) {
     const listOpen = ref(false);
-    const title = computed(() => props.card.name || HEAD.unnamed);
+    const title = computed(() => props.card.name || props.card.label);
     const pick = (id) => {
       listOpen.value = false;
       if (id !== props.card.id) emit("go", refOf("card", id));
@@ -34,7 +34,7 @@ export default {
       <div class="cp-head__row">
         <span class="cp-head__book ui-one" :title="card.bookName">{{ card.bookName }}</span><span class="cp-head__slash" aria-hidden="true">/</span>
         <button type="button" class="ui-arr" :disabled="!card.prevId" :aria-label="HEAD.prev" :title="card.prevId ? HEAD.prev : HEAD.noPrev" @click="$emit('go', refOf('card', card.prevId))">‹</button>
-        <EditInPlace ref="name" class="cp-head__rename" :keep="refOf('card', card.id) + '/name'" :value="card.name || ''" :label="COMMON.cardName" :placeholder="HEAD.unnamed" :save="rename" :max="40" work><template #view>
+        <EditInPlace ref="name" class="cp-head__rename" :keep="refOf('card', card.id) + '/name'" :value="card.name || ''" :label="COMMON.cardName" :placeholder="COMMON.unnamed" :save="rename" :max="40" work><template #view>
         <Popover class="cp-head__pick" :open="listOpen" :width="380" :max-height="420" :label="HEAD.cards" @close="listOpen = false">
           <template #trigger>
             <button type="button" class="cp-head__name" :aria-expanded="listOpen" :title="title" @click="listOpen = !listOpen"><span class="ui-one">{{ title }}</span><Glyph name="down" /></button>
@@ -42,7 +42,7 @@ export default {
           <span class="ui-pop__hint">{{ HEAD.cards }}</span>
           <div class="cp-head__cards" data-scroll="list">
             <button v-for="c in cards" :key="c.id" type="button" class="ui-row" :class="{ 'ui-row--on': c.id === card.id }" @click="pick(c.id)">
-              <span class="ui-serif ui-one">{{ c.name || HEAD.unnamed }}</span><span class="cp-head__cardphase">{{ HEAD.phase[c.phase] || '' }}</span></button>
+              <span class="ui-serif ui-one">{{ c.name }}</span><span class="cp-head__cardphase">{{ HEAD.phase[c.phase] || '' }}</span></button>
           </div>
           <button type="button" class="ui-row ui-row--act" @click="create">{{ HEAD.newCard }}</button>
         </Popover></template></EditInPlace>

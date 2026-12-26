@@ -38,7 +38,7 @@ export default {
     return { mode, repushing, keepLink, busy, error, index, view, prev, next, stepsText, rangeText, tag, keepText, rename, applyRange, startRepush, COMMON, STAGE, NEXT };
   },
   template: `
-    <section v-if="view" class="ui-card cp-detail" :aria-label="view.label + ' ' + view.stage.name">
+    <section v-if="view" class="ui-card cp-detail" data-land :aria-label="view.label + ' ' + view.stage.name">
       <div class="cp-detail__head">
         <span class="cp-sno">{{ view.label }}</span>
         <EditInPlace class="cp-detail__name" :keep="'stage:' + stageId + '/name'" :value="view.stage.name || ''" :label="STAGE.name" :placeholder="STAGE.name" :save="rename" :max="30" work />

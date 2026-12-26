@@ -20,9 +20,9 @@ function card(n, name, premise, count, { first = 0, done = 0, total = count, spl
   const id = "c" + n;
   const stages = count ? [{ id: id + "-a", name: "上路之前", intro: "把船修好、把账说清" }, { id: id + "-b", name: "雾里那一段", intro: "从旧缆绳绕过多出来的渡口" }] : [];
   const steps = Array.from({ length: count }, (_, i) => step(`${id}-${i + 1}`, T[(i + n - 1) % T.length], i, i < done, i < split ? id + "-a" : id + "-b", first));
-  return { id, name, name_by: "ai", premise, chapters: count ? { first, last: first + total - 1, done: Math.min(done, total), total } : null, stages, steps };
+  return { id, name, label: name || `第 ${n} 张卡`, name_by: "ai", premise, chapters: count ? { first, last: first + total - 1, done: Math.min(done, total), total } : null, stages, steps };
 }
-const base = (more) => ({ id: "v1", name: "没有收件人的箱子", premise: { text: "灯塔会来催油，沈渡接下一趟没人肯跑的远线抵账。船底那件三年没送出去的旧货，正好也在这条线上。", by: "user" }, ending: { text: "旧货送到了该收的人手里，灯油的账也清了。", by: "ai" }, opening: "欠灯塔会的四十升灯油到期了。", can_demote: false, lines: LINES, ...more });
+const base = (more) => ({ id: "v1", name: "没有收件人的箱子", label: "第 1 卷", premise: { text: "灯塔会来催油，沈渡接下一趟没人肯跑的远线抵账。船底那件三年没送出去的旧货，正好也在这条线上。", by: "user" }, ending: { text: "旧货送到了该收的人手里，灯油的账也清了。", by: "ai" }, opening: "欠灯塔会的四十升灯油到期了。", can_demote: false, lines: LINES, cells: {}, ...more });
 
 export const VOLUMES = {
   volume: () => base({ cards: [

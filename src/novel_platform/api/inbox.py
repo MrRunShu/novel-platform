@@ -11,6 +11,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from novel_platform import inbox, next_step
+from novel_platform.api import opening_asks
 from novel_platform.api.common import NonBlank, Svc
 from novel_platform.api.opening import read_blueprint
 
@@ -39,8 +40,16 @@ class ActIn(BaseModel):
 @router.get("/inbox")
 def list_inbox(novel_id: str, svc: Svc, card: str | None = None):
     """等作者动手的每一件；card 给了只看这张故事卡的。形状见《接线对照》0.3。"""
-    found = inbox.listing(svc, novel_id, card)
-    return [x | {"blend": read_blueprint(svc, novel_id)[0]["blend"]} if x["type"] == "blend" else x for x in found]
+    return [x | _shown(svc, novel_id, x) for x in inbox.listing(svc, novel_id, card)]
+
+
+def _shown(svc: Svc, novel_id: str, item: dict) -> dict:
+    """只有页面要看的几格。"""
+    if item["type"] == "blend":
+        return {"blend": read_blueprint(svc, novel_id)[0]["blend"]}
+    if item["type"] == "question" and item["id"].startswith("open:"):
+        return opening_asks.more(svc, novel_id, item["id"].partition(":")[2])
+    return {}
 
 
 @router.post("/inbox/{item_id}/act")

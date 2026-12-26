@@ -50,7 +50,11 @@
 .cp-process__new { color: var(--ui-ink); background: #E3EFE6; border-radius: 4px; padding: 1px 5px; }
 
 /* 正文 */
-.cp-text { max-width: 700px; }
+/* 右边留一窄条放「引用、修改、批注」：竖着排在一段的旁边，不盖住字 */
+.cp-text { max-width: 764px; box-sizing: border-box; padding-right: 64px; }
+.cp-para > .cp-caps { left: 100%; right: auto; top: -2px; flex-direction: column; padding-left: 6px; }
+.cp-para .cp-cap { height: 30px; }
+.cp-para--noted::before { content: ''; position: absolute; left: -12px; top: 3px; bottom: 3px; width: 3px; border-radius: 2px; background: var(--ui-honey); }
 .cp-para { margin: 0 0 14px; font-family: var(--ui-font-work); font-size: var(--ui-fs-15); line-height: 1.75; color: var(--ui-ink); border-radius: 8px; overflow-wrap: anywhere; white-space: pre-line; }
 .cp-text__edit { display: flex; margin: 0 0 14px; }
 .cp-text__edit textarea { min-height: 120px; field-sizing: content; max-height: 420px; font-size: var(--ui-fs-15); line-height: 1.75; }

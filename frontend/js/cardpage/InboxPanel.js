@@ -23,6 +23,7 @@ const Row = {
       <span class="cp-todo__main">
         <button v-if="row.link" type="button" class="cp-todo__title cp-todo__title--link" @click="$emit('go', row.link)">{{ row.title }}</button>
         <span v-else class="cp-todo__title">{{ row.title }}</span>
+        <span v-for="(p, i) in row.points" :key="i" class="cp-todo__point"><b v-if="p.label" :class="p.tone && 'cp-todo__fix'">{{ p.label }}</b>{{ p.text }}</span>
         <span class="cp-todo__sub"><span v-if="row.sub">{{ row.sub }}</span>
           <button v-if="row.discuss" type="button" class="cp-todo__talk" :class="{ 'cp-todo__talk--first': !row.sub }" @click="$emit('discuss', row.id)">{{ INBOX.discuss }}</button></span>
         <span v-if="error" class="cp-todo__error" role="alert">{{ error }}</span>

@@ -25,6 +25,16 @@ export const PREMISE = {
   noEnding: "未填写。例：主角达成什么，本卷即完结。",
 };
 
+// 整份卷纲那个框；每一格叫什么由后端给
+export const CELLS = {
+  open: "展开卷纲",
+  title: "卷纲",
+  about: "推演这一卷时 AI 照着这几格来。都能改；你改过的，AI 不再动。",
+  empty: "未填写",
+  stale: "过时了",
+  staleTip: "它照着写的那一格后来改了。推这一卷之前 AI 会重写它；想自己定就改一下",
+};
+
 export const CARDS = {
   title: "故事卡",
   none: "还没有",

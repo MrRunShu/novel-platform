@@ -90,7 +90,7 @@ export default {
           <button v-if="view.tab === 'lines' && pending.length" type="button" class="ui-lk ui-lk--s lp-pendlink" @click="showInList(pending[0].id)"><i aria-hidden="true"></i>{{ PAGE.pending(pending.length) }}</button>
         </template>
       </div>
-      <section class="ui-card lp-body">
+      <section class="ui-card lp-body" data-land>
         <StateBlock v-if="error" kind="error" class="lp-state" :text="error" @retry="$emit('retry')" />
         <StateBlock v-else-if="loading" kind="loading" class="lp-state" />
         <SeedList v-else-if="view.tab === 'seeds'" :seeds="seeds" :lines="lines" :cards="cards" :progress="progress" :flash-id="flash" :perform="perform"

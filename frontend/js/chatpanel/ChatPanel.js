@@ -23,7 +23,7 @@ export default {
     conversation: { type: Object, required: true }, // {id, state:"ready"|"loading"|"error", error, rows}；id 空 = 新对话
     reply: { type: Object, default: null }, // 正在回复：{text（在做什么）, stopping}
     job: { type: Object, default: null }, // 正在推演、写章……：{kind, n, of, phase, stopping}，见 labels/base.js 的 jobText
-    cards: { type: Array, default: () => [] }, // 等作者动手的，和页面上「待处理」是同一份
+    cards: { type: Array, default: () => [] }, // 等作者动手的，和页面上「待处理」是同一份；canWait 是不答也能往下做的
     composer: { type: Object, default: () => ({}) }, // {place, quotes, notes, handoff}
     status: { type: Object, default: null }, // 输入框下面一栏：{settings, usedTokens, compacting}；设置还没读出来是 null
     request: { type: Object, default: null }, // 外面请它做一件事，每次给新对象：{row} 停到那一句｜{card} 展开那张卡｜{text} 放进输入框
@@ -64,7 +64,7 @@ export default {
 
     const blocked = computed(() => {
       if (props.job) return COMPOSER.blockedByJob;
-      if (props.cards.some((c) => !["issue", "tip"].includes(c.kind))) return COMPOSER.blockedByCard; // 问题和建议不解决也能往下做
+      if (props.cards.some((c) => !c.canWait)) return COMPOSER.blockedByCard;
       return props.reply ? COMPOSER.blockedByReply : "";
     });
     return { composerBox, foldTick, target, pinned, rewinding, rewound, blocked, PANEL, REWIND };

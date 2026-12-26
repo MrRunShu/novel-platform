@@ -17,7 +17,8 @@ export default {
     names: { type: Array, default: () => [] }, // 已有的名字，重名只提醒不拦
     busy: Boolean,
     error: { type: String, default: "" },
-    canAi: Boolean, // 这一页有聊天栏，能让 AI 给几个梗概
+    canAi: Boolean, // 能让 AI 想一个梗概
+    thinking: Boolean, // 它正在想
   },
   emits: ["update:modelValue", "submit", "cancel", "ai"],
   setup(props, { emit }) {
@@ -42,7 +43,7 @@ export default {
       <div v-if="where" class="fm-hint fm-hint--where">{{ where }}</div>
       <label v-if="text.premise" class="fm-f">
         <span class="fm-lb">{{ text.premise }}<span class="fm-lb__req">{{ COMMON.required }}</span><span class="ui-sp"></span>
-          <button v-if="canAi && text.ai" type="button" class="ui-lk ui-lk--s fm-lb__ai" :disabled="busy" @click="$emit('ai')">{{ text.ai }}</button></span>
+          <button v-if="canAi && text.ai" type="button" class="ui-lk ui-lk--s fm-lb__ai" :disabled="busy || thinking" @click="$emit('ai')">{{ thinking ? text.aiBusy : modelValue.premise ? text.aiAgain : text.ai }}</button></span>
         <textarea class="ui-in ui-in--work" rows="3" :value="modelValue.premise" :aria-label="text.premise" :placeholder="text.premiseExample || null" :disabled="busy"
                   @input="set('premise', $event.target.value)" @keydown.enter="onEnter($event, true)"></textarea>
       </label>

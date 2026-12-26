@@ -48,7 +48,7 @@ export default {
   template: `
     <div class="vp-whole">
       <button v-for="b in bands" :key="b.id" type="button" class="vp-band" :class="{ 'vp-alt': b.index % 2, 'vp-bandblank': b.empty }" :style="{ left: b.left, width: b.size }"
-              :title="b.card.no + ' ' + (b.card.name || VOLUME.unnamed)" @click="$emit('zone', b.id)"><span class="ui-one"><b>{{ b.card.no }}</b>{{ b.card.name || VOLUME.unnamed }}</span></button>
+              :title="b.card.no + ' ' + (b.card.name || b.card.label)" @click="$emit('zone', b.id)"><span class="ui-one"><b>{{ b.card.no }}</b>{{ b.card.name || b.card.label }}</span></button>
       <i v-if="nowAt" class="vp-nowline" :style="{ left: nowAt }"><b>{{ now.label }}</b></i>
       <div class="vp-wholebody" :style="{ height: GEO.height + 'px' }">
         <svg :viewBox="from + ' 0 ' + width + ' ' + GEO.height" preserveAspectRatio="none" aria-hidden="true"><template v-for="r in roads" :key="r.key">

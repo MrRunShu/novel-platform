@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { COMMON } from "../labels/base.js";
-import { Glyph } from "../ui/index.js";
+import { Glyph, Reason } from "../ui/index.js";
 import { ROW } from "./labels.js";
 import Lines from "./Lines.js";
 import { useRowAction, usePanel } from "./panelContext.js";
@@ -61,10 +61,11 @@ export const PointerRow = {
 
 // 这一次回复出错。活儿出错（推演、写章）是等人动手的事，走输入框上面那张卡
 export const ErrorRow = {
+  components: { Reason },
   props: rowProps,
   setup: (props) => ({ ...useRowAction(props), COMMON }),
   template: `
-    <div class="ch-err" role="alert"><span class="ch-err__text">{{ row.text }}</span>
+    <div class="ch-err" role="alert"><span class="ch-err__text"><Reason :text="row.text" /></span>
       <button v-if="row.retry" type="button" class="ch-x" :disabled="busy" @click="run('retry')">{{ busy ? COMMON.busy : COMMON.retry }}</button></div>
     <div v-if="error" class="ch-fail" role="alert">{{ error }}</div>`,
 };

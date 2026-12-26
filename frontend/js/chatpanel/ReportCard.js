@@ -57,7 +57,7 @@ export default {
     <div v-else class="ch-rp">
       <i class="ch-mk ch-mk--ai" aria-hidden="true"></i>
       <button type="button" class="ch-rp__head" aria-expanded="true" @click="open = false"><span>{{ row.title }}</span><Glyph name="down" class="ch-cv ch-cv--up" /></button>
-      <div v-if="row.body" class="ch-rp__body">{{ row.body }}<button v-if="row.link" type="button" class="ch-x ch-x--go" @click="go(row.link)">{{ COMMON.see }}</button></div>
+      <div v-if="row.body || row.link" class="ch-rp__body">{{ row.body }}<button v-if="row.link" type="button" class="ch-x ch-x--go" @click="go(row.link)">{{ COMMON.see }}</button></div>
       <Section v-for="s in row.sections" :key="s.kind" :section="s" />
       <div v-if="current && row.next" class="ch-sec ch-sec--next">
         <span class="ch-sec__label">{{ COMMON.nextStep }}</span>

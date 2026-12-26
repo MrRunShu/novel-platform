@@ -8,9 +8,9 @@ import { useBook } from "./bookContext.js";
 export default {
   components: { LinesPage },
   setup() {
-    const { book, goTo, lineView, title, closable, closePage } = useBook();
+    const { book, goTo, lineView, title, nameOf, closable, closePage } = useBook();
     const source = use(() => book.lines);
-    const page = computed(() => source.value.data && toLinesPage(source.value.data));
+    const page = computed(() => source.value.data && toLinesPage(source.value.data, nameOf));
     const view = computed({ get: () => lineView.value.view, set: (now) => (lineView.value = { ...lineView.value, view: now }) });
     return { source, page, view, lineView, title, goTo, perform: lineActions(book), closable, closePage };
   },

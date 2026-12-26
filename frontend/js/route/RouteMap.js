@@ -147,7 +147,7 @@ export default {
   template: `
     <RouteMini v-if="mode === 'mini'" :layout="layout" :steps="steps" :zones="zones" :lines="lines" :meta="stats"
                @open="$emit('update:mode', 'open')" @step="openAt" />
-    <section v-else-if="mode === 'open'" class="ui-card rt rt-card" :aria-label="COMMON.route">
+    <section v-else-if="mode === 'open'" class="ui-card rt rt-card" data-land :aria-label="COMMON.route">
       <div ref="head" class="rt-head">
         <span class="ui-kick">{{ COMMON.route }}</span><span class="ui-pm rt-head__meta">{{ stats }}</span>
         <span class="ui-popwrap">

@@ -1,7 +1,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { ConfirmDialog, Notice, StateBlock, refId, refOf, refType, useTask } from "../ui/index.js";
 import Blueprint from "./Blueprint.js";
-import { indexWorld } from "./book.js";
+import { hasWorld, indexWorld } from "./book.js";
 import ChangeDrawer from "./ChangeDrawer.js";
 import { provideWorld } from "./context.js";
 import EntrySheet from "./EntrySheet.js";
@@ -24,7 +24,7 @@ const NOT_KINDS = ["blueprint", "systems", "new-kind"];
 // 约定：actions 里每个函数返回 Promise，**等新的 world 传进来以后才算完成**；抛错时 message 是给作者看的原因。
 // 要去别的页都发 go，带引用：
 //   line:id｜read:章 id（第二个参数 { quote } 是要找的原文）｜page:lines（第二个参数 { person } 是只看谁的线）
-// 对外的方法：open(引用) 翻开它（template:id 是预览那份模板，template: 是打开模板库，blend: 是打开融合）｜addChange(引用, track, 原文) 打开填写变化的抽屉（正文页「记为变化」过来）。
+// 对外的方法：open(引用) 翻开它（kind:id 是看那一类，kind: 是头一类有内容的，template:id 是预览那份模板，template: 是打开模板库，blend: 是打开融合）｜addChange(引用, track, 原文) 打开填写变化的抽屉（正文页「记为变化」过来）。
 export default {
   components: { Blueprint, ChangeDrawer, ConfirmDialog, EntrySheet, KindNav, KindPane, NewKind, Notice, PersonSheet, PowerSystems, RefPicker, StateBlock, WorldHeader },
   props: {
@@ -69,6 +69,12 @@ export default {
     function leave() {
       opened.value = null;
       drawer.value = null;
+    }
+    // 去看这一类；没说是哪一类就看头一类有内容的
+    function openKind(id) {
+      preview.value = null;
+      const found = props.world.kinds.find((k) => k.id === id) || props.world.kinds.find((k) => book.value.entriesOf(k.id).length);
+      select(found?.id || "blueprint");
     }
     // 改到一半也照常切走：没存的字留着，回来时还是改着的样子
     function select(key) {
@@ -167,12 +173,15 @@ export default {
       land(root.value, "template:" + id);
     }
     const previewed = computed(() => preview.value && props.shelf.byId(preview.value.id));
-    // 书里还没有模板直接用；有了先说清会换掉什么。用完留在蓝本
+    // 还没有世界就直接用；有了先说清会换掉什么。用完留在蓝本
+    const swapped = (template, work) => attempt("use:" + template.id, () => props.actions.wouldReplace(template.id)).then((found) => {
+      if (!found) return false; // 没读到，原因写在上面了
+      const [gone, kept] = [found.goes, found.stays].map((list) => list.map((x) => x.name));
+      return ask({ title: ASK.swap.title(template.name), gone: ASK.swap.gone(gone), goneLabel: ASK.swapGone, kept: ASK.swap.kept(kept), action: BLUEPRINT.swap, plain: true, work });
+    });
     async function useTemplate(template) {
       const work = () => props.actions.applyTemplate(template.id);
-      const { main, name } = props.world.blueprint;
-      const words = { title: ASK.swap.title(template.name), gone: ASK.swap.gone(name), goneLabel: ASK.swapGone, kept: ASK.swap.kept, action: BLUEPRINT.swap, plain: true, work };
-      if (!(await (main ? ask(words) : attempt("use:" + template.id, work)))) return;
+      if (!(await (hasWorld(props.world) ? swapped(template, work) : attempt("use:" + template.id, work)))) return;
       if (preview.value) exitPreview();
       props.shelf.open();
       at.libraryOpen = false;
@@ -184,7 +193,8 @@ export default {
     expose({
       open(target) {
         if (!props.world) return;
-        if (refType(target) === "blend") openBlueprint("mix");
+        if (refType(target) === "kind") openKind(refId(target));
+        else if (refType(target) === "blend") openBlueprint("mix");
         else if (refType(target) !== "template") openRef(target);
         else if (refId(target)) openPreview(refId(target));
         else openBlueprint("templates");
@@ -219,7 +229,7 @@ export default {
           <Notice class="wp-notice" :text="notice" @close="clearNotice" />
           <div class="wp-row">
             <KindNav :selected="at.selected" :preview-name="previewed?.name" @select="select" @add="select('new-kind')" />
-            <div class="wp-pane">
+            <div class="wp-pane" data-land>
               <NewKind v-if="at.selected === 'new-kind'" @made="select" @cancel="select(shown.kinds[0].id)" />
               <Blueprint v-else-if="at.selected === 'blueprint'" v-model:tab="at.tab" v-model:library-open="at.libraryOpen" :shelf="shelf" :seen="seen" :just-used="justUsed"
                          @preview="openPreview" @use="useTemplate" @blank="$emit('blank')" @say="$emit('say', $event)" @world="select(shown.kinds[0].id)" />

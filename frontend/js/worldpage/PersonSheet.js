@@ -22,7 +22,7 @@ export default {
   },
   emits: ["close", "go", "back", "history", "line", "lines", "removed"],
   setup(props, { emit, expose }) {
-    const { book, readonly, actions, askRemove } = useWorld();
+    const { book, readonly, actions, askRemove, attempt, busyRef } = useWorld();
     const card = ref(null);
     const self = computed(() => refOf("person", props.person.id));
     const edit = reactive(useDraft(() => self.value + "/edit", () => personForm(props.person)));
@@ -47,13 +47,14 @@ export default {
       const words = { ...ASK.person, title: ASK.person.title(props.person.name) };
       if (await askRemove(words, self.value, () => actions.removePerson(props.person.id))) emit("removed");
     }
+    const fillHero = () => attempt("fill-hero", actions.fillHero);
     // 一个派系几十个人时，顶上那排会比窗口宽：亮着的那张要看得见
     const faces = ref(null);
     const showFace = () => faces.value?.querySelector(".wp-on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     onMounted(showFace);
     watch(() => props.person.id, showFace, { flush: "post" });
     expose({ card });
-    return { card, faces, self, edit, mates, at, faction, backName, rich, pending, chapter, history, step, remove, readonly, refOf, tierLabel, PAGE, PERSON };
+    return { card, faces, self, edit, mates, at, faction, backName, rich, pending, chapter, history, step, remove, fillHero, busyRef, readonly, refOf, tierLabel, PAGE, PERSON };
   },
   template: `
     <div class="wp-ps">
@@ -66,7 +67,7 @@ export default {
         <span class="ui-pm">{{ at + 1 }} / {{ mates.length }}</span><span class="ui-sp"></span>
         <button type="button" class="ui-lk ui-lk--gray" :disabled="at <= 0" @click="step(-1)">{{ PERSON.prev }}</button>
         <button type="button" class="ui-lk ui-lk--gray" :disabled="at >= mates.length - 1" @click="step(1)">{{ PERSON.next }}</button></div>
-      <article ref="card" class="wp-pc" :class="['wp-' + person.tier, { 'wp-pend': pending }]" :aria-label="PERSON.label + ' ' + person.name">
+      <article ref="card" data-land class="wp-pc" :class="['wp-' + person.tier, { 'wp-pend': pending }]" :aria-label="PERSON.label + ' ' + person.name">
         <div class="wp-pch">
           <b>{{ tierLabel(person.tier) }}</b><span v-if="rich && !edit.draft" class="wp-pchname ui-one">{{ person.name }}</span><Pips :tier="person.tier" />
           <span v-if="pending">· {{ PAGE.aiPending }}</span><span class="ui-sp"></span>
@@ -79,7 +80,8 @@ export default {
             <LaterBox v-if="person.later" :text="person.later" person />
             <template #notes><NoteBox ref="note" :target="self" :notes="person.notes" /></template>
           </component>
-          <SheetActs v-if="!readonly" :target="self" :pending="pending" @edit="edit.open()" @note="$refs.note.open()" @remove="remove" @removed="$emit('removed')" />
+          <SheetActs v-if="!readonly" :target="self" :pending="pending" @edit="edit.open()" @note="$refs.note.open()" @remove="remove" @removed="$emit('removed')">
+            <button v-if="person.to_fill" type="button" class="ui-ai ui-ai--s" :disabled="busyRef" :title="PERSON.fillTip" @click="fillHero">{{ busyRef === 'fill-hero' ? PAGE.busy : PERSON.fill }}</button></SheetActs>
         </template>
       </article>
     </div>`,

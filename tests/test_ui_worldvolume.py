@@ -537,11 +537,12 @@ def test_swapping_asks_first_and_failure_changes_nothing(show):
     assert abs(s(".wt-chips").bounding_box()["y"] - top) < 2  # 份数少了，大类也不跳
     s.click(".wt-chip", "经营")
     s.click("[data-card='template:t-lord'] .ui-lk", "换成这份")
-    assert "你改过的" in s("dialog[open]").inner_text() and "applyTemplate" not in s.log()
+    assert "你改过、确认过的" in s("dialog[open]").inner_text() and "applyTemplate" not in s.log()
     s.click("dialog .ui-b2")
     assert s.text(".wp-setname .ui-one") == "群岛渡口"
     s.click(TEMPLATE_ROW.format("t-lord"))
     s.click(".wt-aside .ui-b1", "换成这份")
+    s("dialog[open]").wait_for()
     s.fail_next("模板文件打不开")
     s.click("dialog .ui-b1, dialog .ui-del")
     s("dialog", "模板文件打不开").wait_for()
@@ -1072,7 +1073,7 @@ def test_volume_name_premise_and_ending(show):
     s.click(".vp-pen")
     s(".vp-rename input").fill("")
     s.page.keyboard.press("Enter")  # 清空 = 没有名字
-    s(".vp-volname", "未命名").wait_for()
+    s(".vp-volname", "第 1 卷").wait_for()
     s.click(".vp-part--premise .ui-lk", "修改")
     area = s(".vp-part--premise textarea")
     area.fill("  ")

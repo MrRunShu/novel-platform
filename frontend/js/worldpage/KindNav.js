@@ -1,7 +1,8 @@
 import { computed } from "vue";
 import { Glyph, peekDraft } from "../ui/index.js";
+import { originOf } from "./book.js";
 import { useWorld } from "./context.js";
-import { HEAD, NAV } from "./labels.js";
+import { NAV } from "./labels.js";
 import { draftKey } from "./newForms.js";
 
 // 左边的目录：上面是蓝本（照什么建），下面是设定（有什么）。选中的是 blueprint｜systems｜种类的 id｜new-kind（正在新建一类：最下面多一行虚线）。
@@ -31,7 +32,7 @@ export default {
     const blueprint = computed(() => {
       const { world } = book.value;
       const n = world.requirements.want.length + world.requirements.no.length;
-      return { name: props.previewName ? NAV.previewing(props.previewName) : world.blueprint.name || HEAD.noTemplate, note: props.previewName ? NAV.backToLibrary : NAV.blueprintSum(Object.keys(world.blueprint.mix).length, n), locked: world.has_written && !props.previewName };
+      return { name: props.previewName ? NAV.previewing(props.previewName) : originOf(world), note: props.previewName ? NAV.backToLibrary : NAV.blueprintSum(Object.keys(world.blueprint.mix).length, n), locked: world.has_written && !props.previewName };
     });
     const newName = computed(() => peekDraft(draftKey("kind"))?.fields.name.trim() || "");
     return { rows, blueprint, readonly, newName, NAV };

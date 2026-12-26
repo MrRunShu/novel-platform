@@ -79,6 +79,7 @@ class Gallery:
         self.problems: list[str] = []
         self.width = width
         self.page = site.tab(width)
+        self.page.add_init_script("localStorage.clear()")  # 同一个环境里别的测试打到一半的字，别带过来
         self.page.on("pageerror", lambda e: self.problems.append(f"脚本报错：{e}"))
         self.page.on("console", self._console)
         self.page.on("requestfailed", lambda r: LOCAL in r.url and self.problems.append(f"文件没加载成功：{r.url}"))

@@ -220,6 +220,8 @@ button.ch-n__main:hover { background: var(--ui-tray); }
 .ch-opt--on { border-color: var(--ui-mid-green); }
 .ch-opt:disabled { opacity: 0.5; cursor: default; }
 .ch-opt__effect { font-size: var(--ui-fs-13); color: var(--ui-muted); }
+.ch-opt__name { font-weight: 700; }
+.ch-opt__why { font-size: var(--ui-fs-13); color: var(--ui-ai-ink); }
 .ch-fill { display: flex; align-items: center; gap: 6px; }
 .ch-kv .ui-in, .ch-fill .ui-in { flex: 1; min-width: 0; min-height: var(--ui-hit-2); }
 /* 开推小卡里 AI 已经填好的起点、终点：平时像一段字，点进去才像输入框；空着时就画成输入框 */

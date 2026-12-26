@@ -11,6 +11,7 @@ export const useBook = () => inject(KEY);
 /**
  * 去看某样东西只有这一处：goTo(引用, 多带的)。引用的种类见 ui/refs.js。
  * openForm(kind) 打开侧栏旁的新建框；nowCard() 是正开着的故事卡。
+ * 多带 fresh 是从头看它：那张卡里正开着的一章、一个阶段先收起来（聊天里的「查看 ›」）。
  * 各页「正在看什么」也放在这里，换到别的页再回来还在：
  *   cardView(卡 id) 是一个 ref｜lineView { view, flashId, query }
  *   wish 要世界观页翻开哪一样（{ ref }），seek 要正文页找哪一句（{ id, quote }）：到了就办，办完清空
@@ -32,6 +33,8 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     lineView.value = { view: { ...emptyLines(), ...look.view }, flashId: look.flashId || "", query: look.query || "" };
     return at("/lines");
   };
+  // 分过章的看章列表，还没分的看推出来的那些步
+  const whole = (id) => ({ chapterId: "", stageId: "", route: book.card(id).data?.route.chapters.length ? "off" : "open" });
   const toWorld = (_, more, ref) => {
     wish.value = { ref };
     return at("/world");
@@ -50,9 +53,9 @@ export function useGoTo({ router, book, openForm, nowCard }) {
   };
   const ways = {
     page: (id, more) => PAGES[id](more),
-    new: (kind) => openForm(kind),
+    new: (kind, more) => openForm(kind, more),
     inbox: (id) => toCard(id || nowCard(), { chapterId: "", stageId: "", route: "off", filter: "all" }),
-    card: (id) => toCard(id),
+    card: (id, more) => toCard(id, more?.fresh && book.card(id).data ? whole(id) : {}),
     volume: (id) => at(`/volume/${id}`),
     stage: (id, _, ref) => onCard(ref, { stageId: id, route: "off" }),
     step: (id, _, ref) => onCard(ref, { stepId: id, route: "open" }),
@@ -67,6 +70,7 @@ export function useGoTo({ router, book, openForm, nowCard }) {
     },
     line: (id) => toLines({ view: { lineId: id } }),
     seed: (id) => toLines({ view: { tab: "seeds" }, flashId: id }),
+    kind: toWorld,
     entry: toWorld,
     person: toWorld,
     system: toWorld,

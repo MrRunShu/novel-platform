@@ -53,7 +53,7 @@ export function nextStep(cards) {
 // 整卷连成一条路：步按卡的先后接起来，一张卡一个分区，步号写卡内第几步
 export function joinRoute(cards) {
   const steps = cards.flatMap((card) => card.steps.map((s, i) => ({ ...s, no: i + 1, stageId: card.id, cardStageId: s.stageId })));
-  const zones = cards.map((c) => ({ id: c.id, no: c.no, name: c.name || "", premise: c.premise }));
+  const zones = cards.map((c) => ({ id: c.id, no: c.no, name: c.name || c.label || "", premise: c.premise }));
   const first = steps.find((s) => !s.written);
   const lastDone = countCards(cards).lastChapter;
   return { steps, zones, now: first && steps.indexOf(first) > 0 ? { beforeStepId: first.id, chapter: lastDone } : null };
