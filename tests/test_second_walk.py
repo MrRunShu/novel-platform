@@ -101,8 +101,8 @@ def test_every_fault_found_in_a_step_reaches_the_rewrite(tale):
         fault("打不了二十六支", "一分钟打不了二十六支", 哪一问="规则"),
         fault("每个只买一支", "每个诡异只买一支", 哪一问="规则"),
     ]
-    wrote = outcome("打不了二十六支，每个只买一支")
-    t = tale({("deduce_result", 1): wrote, ("review_step", 1): [{"问题": two}, {"问题": two}]})
+    wrote = outcome("打不了二十六支，每个只买一支", 到了=True)
+    t = tale({("deduce_result", 1): wrote, ("review_step", 1): [{"问题": two}, {"问题": two}]}, ends_at=1)
     t.push(steps=1)
     heard = t.teller.heard("deduce_result", 1)
     assert "一分钟打不了二十六支" in heard and "每个诡异只买一支" in heard
@@ -110,8 +110,8 @@ def test_every_fault_found_in_a_step_reaches_the_rewrite(tale):
 
 def test_faults_that_survive_the_rewrite_are_all_kept(tale):
     two = [fault("一车", "车装不下", 哪一问="规则"), fault("二十六支", "打不了这么多", 哪一问="规则")]
-    wrote = outcome("一车卖了二十六支")
-    t = tale({("deduce_result", 1): [wrote, wrote], ("review_step", 1): [{"问题": two}, {"问题": two}]})
+    wrote = outcome("一车卖了二十六支", 到了=True)
+    t = tale({("deduce_result", 1): [wrote, wrote], ("review_step", 1): [{"问题": two}, {"问题": two}]}, ends_at=1)
     t.push("ask", steps=1)
     assert [x["text"] for x in t.issues()] == ["车装不下", "打不了这么多"]
 

@@ -91,10 +91,10 @@ def _revise(user: str) -> str:
     blocks = dict(re.findall(r"［(\d+)］(.+)", user.split("## 正文\n")[1]))
     asked = user.split("## 要改的地方\n")[1]
     named = [n for n in dict.fromkeys(re.findall(r"第 (\d+) 段「", asked)) if "（不能动）" not in blocks[n]]
-    out = [f"【第 {n} 段】照说的改了\n{FIXED}{blocks[n].removeprefix(FIXED)}" for n in named]
+    out = [f"【第 {n} 段】\n为什么：照说的改了\n{FIXED}{blocks[n].removeprefix(FIXED)}" for n in named]
     if "个汉字，要减到" in asked:
         spare = [n for n in blocks if n not in named][: 1 if TASKS[1] in user else 9]
-        out += [f"【第 {n} 段】说得重复\n（删掉）" for n in spare]
+        out += [f"【第 {n} 段】\n为什么：说得重复\n（删掉）" for n in spare]
     return "（假模型）先看清是哪里不对，再动手。\n\n" + "\n\n".join(out)
 
 

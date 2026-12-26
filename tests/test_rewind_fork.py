@@ -189,7 +189,7 @@ def _split_chapters(b):
 def _rework(b):
     cid = b.card(done=1)
     chapter = b.chapters(cid)[0]
-    b.reply("慢下来。\n【第 1 段】慢一点\n他慢慢打听。", NO_PROBLEMS)
+    b.reply("慢下来。\n【第 1 段】\n为什么：慢一点\n他慢慢打听。", NO_PROBLEMS)
     note = {"chapter_id": chapter["id"], "index": 0, "before": chapter["body"], "text": "再慢一点"}
     return f"/cards/{cid}/rework", {"notes": [note]}
 

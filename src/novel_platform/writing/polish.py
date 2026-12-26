@@ -160,9 +160,18 @@ def _leave(desk: Desk, scope: str, chapter_ids: list[str], left: list[dict]) -> 
     套话多用了几次不算作者要管的事。"""
     left = [x for x in left if x["kind"] != check.CLICHE]
     kind = _LEFT[scope]
+    blocks = {
+        i: paragraphs.split(chapterstore.read_chapter(*desk.at[:2], i)["body"]) for i in {x["chapter_id"] for x in left}
+    }
+    # 同一段，前一层查的时候已经留过问题：换成这一回说的，不摆两件差不多的给他
+    again = [
+        (x["chapter_id"], next((p for p in blocks[x["chapter_id"]] if x["quote"] and x["quote"] in p), ""))
+        for x in left
+    ]
     with novels.session(desk.root, desk.novel_id) as s:
         for old in issues.unsolved(s, desk.card_id):
-            if old["kind"] == kind and old["chapter_id"] in chapter_ids:
+            same = any(i == old["chapter_id"] and old["quote"] and old["quote"] in p for i, p in again)
+            if old["chapter_id"] in chapter_ids and (old["kind"] == kind or (old["kind"] in _LEFT.values() and same)):
                 issues.solve(s, old["id"])
         for x in left if not desk.auto else ():
             text = " ".join(filter(None, [x["text"], x["against"]]))

@@ -7,14 +7,9 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
-from itertools import groupby
 
-from novel_platform.storage import deduction, kinds
+from novel_platform.storage import deduction
 from novel_platform.storage.route import AI, Route
-from novel_platform.storage.setting_fields import PERSON
-
-SAME_ENDINGS = 4  # 同一种结果连着这么多步就提醒
-FLAT_STEPS = 3  # 什么都没变的步连着这么多步就提醒
 
 
 @dataclass(frozen=True)
@@ -50,52 +45,7 @@ def _mentioned(name: str, steps: list[dict]) -> bool:
     return any(name[i : i + 2] in text for i in range(max(len(name) - 1, 1)))
 
 
-_TELLABLE = (kinds.THING, kinds.THREAT)  # 用没用上看得出来的设定。地点、规则、势力常常只在背后起作用，不提名字
-
-
-def unused(route: Route) -> list[Found]:
-    """三、带出来的人、东西和威胁，后面再没提过的。刚带出来的（最后一步）不算；说不准的不说。"""
-    out = []
-    for step in route.steps[:-1]:
-        after = route.steps[step["n"] :]
-        later = {x["ref"] for other in after for x in other["uses"]}
-        out += [
-            _here(
-                step,
-                "后面没用上",
-                f"带出来的「{x['name']}」后面再没用上",
-                x["ref"],
-                fix="让后面哪一步靠它成事、或被它拖累；用不上就换成已经有的东西",
-            )
-            for x in step["new"]
-            if x["ref"] not in later
-            and (x["ref"].startswith(f"{PERSON}:") or route.settings.get(x["ref"], {}).get("kind_id") in _TELLABLE)
-            and not _mentioned(x["name"], after)
-        ]
-    return out
-
-
 _BLANK = dict.fromkeys(("event", "choice", "result", "situation"), "")
-
-
-def sudden(route: Route) -> list[Found]:
-    """四、最高潮那一步（离终点最近的变故）靠的东西，是不是到了那一步才冒出来。变故里就写着的不算：那是这一步的意外，不是他靠它脱身。"""
-    peak = next((x for x in reversed(route.steps) if x["event"]), None)
-    if peak is None:
-        return []
-    fresh = {x["ref"] for x in peak["new"] if not x["ref"].startswith(f"{PERSON}:")}
-    return [
-        _here(
-            peak,
-            "前面没见过",
-            f"靠的「{x['name']}」前面从没出现过",
-            x["ref"],
-            fix="在前面哪一步先让他见过它、或顺口提一句",
-        )
-        for x in peak["uses"]
-        if x["ref"] in fresh
-        and not _mentioned(x["name"], [*route.steps[: peak["n"] - 1], {**_BLANK, "event": peak["event"]}])
-    ]
 
 
 def orphaned(route: Route, first_id: str, last_id: str) -> list[Found]:
@@ -159,29 +109,6 @@ def mixed_units(route: Route) -> list[Found]:
     return out
 
 
-def monotonous(route: Route) -> list[Found]:
-    """八、同一种结果连着太多次，什么都没变的步连着太多步。"""
-    out = []
-    for (done, good), same in groupby(route.steps, key=lambda x: (x["done"], x["situation_good"])):
-        run = list(same)
-        if len(run) >= SAME_ENDINGS:
-            how = ("都办成了" if done else "都没办成") + {None: "", True: "、都有好事", False: "、都添了麻烦"}[good]
-            fix = "挑一步让他没办成，或者办成了却惹上新麻烦" if done else "挑一步让他办成一件，哪怕很小"
-            out.append(_here(run[0], "太像", f"到第 {run[-1]['n']} 步，连着 {len(run)} 步{how}", fix=fix))
-    for flat, same in groupby(route.steps, key=lambda x: not x["situation"] and not x["changes"]):
-        run = list(same)
-        if flat and len(run) >= FLAT_STEPS:
-            out.append(
-                _here(
-                    run[0],
-                    "太平",
-                    f"到第 {run[-1]['n']} 步，连着 {len(run)} 步什么都没变",
-                    fix="挑一步让他多了什么、少了什么，或者知道了一件新的事",
-                )
-            )
-    return out
-
-
 def not_ready(aims: dict) -> list[str]:
     """九、开推前还差哪几样。aims 见 deduction.aims。"""
     return [title for key, title in deduction.AIMS.items() if not aims[key]]
@@ -192,8 +119,3 @@ def refuses(route: Route, step_id: str, *, settled: bool = False) -> list[str]:
     checks = (overspent, mixed_units) if settled else (unfilled, overspent, mixed_units)
     found = [x for check in checks for x in check(route) if x.step_id == step_id]
     return [x.text for x in found]
-
-
-def reminders(route: Route) -> list[Found]:
-    """整张图推完以后只提醒的几条。"""
-    return [x for check in (unused, sudden, monotonous) for x in check(route)]

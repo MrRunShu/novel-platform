@@ -56,6 +56,7 @@ _LOOKS = 2  # 想一步时，最多先看几回设定、要一回意外
 # 不许没完没了地花钱：同一处同一件事做到这么多次、一口气做了这么多件还没停，就停下来说明
 _SAME_MOST = 6
 _ACTIONS_MOST = 400
+_WORTH_READING = 4  # 只推一段的，推出这么多步就从头审一遍
 
 
 @dataclass(frozen=True)
@@ -325,8 +326,11 @@ class Push:
         self._ask("step_register", "checking", now, user, take)
 
     def _review(self, now: _Now) -> None:
-        self.job.progress("review", n=now.material.n)
-        faults = review.one_step(self._reviewer, now.material, arrived=now.p.stretch.arrived)
+        """只有说到了的那一步单独看：真的到了吗。别的步等推完从头一起审，一步步拆开看，看不出故事通不通。"""
+        faults = []
+        if now.p.stretch.arrived:
+            self.job.progress("review", n=now.material.n)
+            faults = review.one_step(self._reviewer, now.material, arrived=True)
         with self._saving() as d:
             if not (faults and not d.p.redone and _redo(d, now, faults)):
                 _close(d, now.step, faults)
@@ -398,19 +402,15 @@ class Push:
         return None
 
     def _scan(self, now: _Now) -> None:
-        holes, better, reminders = [], [], []
-        reviewed = now.p.whole and bool(now.p.ended)
+        holes, better = [], []
+        reviewed = now.p.whole and (bool(now.p.ended) or len(now.p.steps) >= _WORTH_READING)
         if reviewed:
             self.job.progress("checking")
-            reminders = checks.reminders(now.route)
             found = tips(
                 self.novel_id, self.root, "推完一张故事卡，看哪里可以更精彩", ("故事", now.material.aims["outline"])
             )
             holes, better = review.whole(self._reviewer, now.material, found)
         with self._saving() as d:
-            for x in reminders:
-                where = {"step_id": x.step_id, "about": x.about, "suggestion": x.fix}
-                _found(d, issues.add(d.s, x.rule, x.text, weak=True, **where))
             if reviewed:
                 d.p.fixed = [x | {"checked": True} for x in d.p.fixed]
             for step_id, fault in better:

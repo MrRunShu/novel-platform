@@ -51,7 +51,7 @@ def test_an_empty_card_is_pushed_to_its_ending(tale, mode):
     assert t.route.affected() == {}
     assert t.look["aims"]["recap"] == "岑野是个摆渡的\n\n他过了江。"
     assert t.account["steps"] == list(range(1, 13))
-    assert t.teller.count("deduce_think", "deduce_result", "review_step") == 36
+    assert t.teller.count("deduce_think", "deduce_result", "review_step") == 25  # 每步想和写两次，只有说到了的那一步再单独看一次
 
 
 def test_pushing_needs_an_opening_an_ending_and_a_pace(tale):
@@ -107,7 +107,7 @@ def test_a_card_never_grows_past_the_limit(tale):
 
 def test_the_two_agents_use_their_own_models_and_the_reviewer_never_sees_the_reasons(tale):
     ways = [{"做法": "绕路", "会怎样": "多花两天", "为什么": "心里的盘算"}, {"做法": "硬闯"}]
-    t = tale({("deduce_think", 1): thought("桥断了") | {"怎么办": ways}})
+    t = tale({("deduce_think", 1): thought("桥断了") | {"怎么办": ways}}, ends_at=1)
     t.push(steps=1)
     assert set(t.models.asked) == {Task.PLOT, Task.REVIEW}
     seen = t.teller.heard("review_step", 1)
@@ -302,7 +302,7 @@ def test_never_asking_takes_everything_in_and_accounts_for_it(tale):
     assert [(x["n"], x["choice"]) for x in t.account["picked"]] == [(3, "绕路")]
     assert (
         t.account["text"]
-        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落；另有 2 条可以更好的，在「待处理」里。"
+        == "推好了 12 步；替你选了 1 处走向；收进设定：老葛、路引、爹的下落。"
     )
 
 
@@ -379,13 +379,13 @@ def test_the_model_can_ask_for_the_whole_text_of_a_setting(tale):
 
 def test_a_foreseeable_event_is_rethought_once_or_only_marked(tale):
     natural = {"问题": [fault("第1件事", "他早料到了", 哪一问="变故")]}
-    t = tale({("review_step", 1): [natural, natural]})
+    t = tale({("review_step", 1): [natural, natural]}, ends_at=1)
     t.push("auto", steps=1)
     assert t.teller.count("deduce_think") == 2
     assert "他早料到了" in t.teller.heard("deduce_think", 1)
     assert t.steps[0]["natural"] == "他早料到了"
 
-    other = tale({("review_step", 1): natural})
+    other = tale({("review_step", 1): natural}, ends_at=1)
     other.push("ask", steps=1)
     assert other.teller.count("deduce_think") == 1
     assert other.steps[0]["natural"] == "他早料到了"
@@ -393,7 +393,7 @@ def test_a_foreseeable_event_is_rethought_once_or_only_marked(tale):
 
 def test_a_result_that_does_not_follow_is_rewritten_once(tale):
     wrong = {"问题": [fault("第1步的结果", "和选择没关系", 哪一问="结果")]}
-    t = tale({("review_step", 1): [wrong], ("deduce_result", 1): [outcome("第1步的结果"), outcome("船家点头")]})
+    t = tale({("review_step", 1): [wrong], ("deduce_result", 1): [outcome("第1步的结果", 到了=True), outcome("船家点头", 到了=True)]}, ends_at=1)
     t.push(steps=1)
     assert t.steps[0]["result"] == "船家点头"
     assert "和选择没关系" in t.teller.heard("deduce_result", 1)
@@ -402,7 +402,7 @@ def test_a_result_that_does_not_follow_is_rewritten_once(tale):
 
 def test_an_opinion_must_quote_the_step(tale):
     made_up = {"问题": [fault("图上没有的字", 哪一问="结果")]}
-    t = tale({("review_step", 1): [made_up, made_up]})
+    t = tale({("review_step", 1): [made_up, made_up]}, ends_at=1)
     t.push(steps=1)
     assert t.teller.count("review_step") == 2
     assert t.teller.count("deduce_result") == 1
@@ -951,13 +951,12 @@ def test_the_last_reviews_see_the_rules_this_card_made(tale):
     for role in ("review_route", "deduce_recap", "review_rejoin"):
         assert rule in t.teller.heard(role, 0), role
         assert "夜里点灯会死" in t.teller.heard(role, 0), role
-    assert "夜里点灯会死" in t.teller.heard("review_step", 2)
     assert "刚换过的是第 1 步" in t.teller.heard("review_rejoin", 0)
 
 
 def test_breaking_a_rule_rewrites_the_result(tale):
     broke = {"问题": [fault("第1步的结果", "规矩说只有本人认得", 哪一问="规则")]}
-    t = tale({("review_step", 1): [broke, broke]})
+    t = tale({("review_step", 1): [broke, broke]}, ends_at=1)
     question = t.push("ask", steps=1)["detail"]["question"]
     assert t.teller.count("deduce_result") == 2  # 重写一次；还是违反，就问作者
     assert "规矩说只有本人认得" in t.teller.heard("deduce_result", 1)
@@ -1175,3 +1174,18 @@ def test_a_candidate_line_is_seen_and_opened_only_when_a_step_uses_it(tale):
     assert "- 爹的下落（候选" in t.teller.heard("deduce_think", 1)
     found = {x["name"]: (x["state"], x["used_in"]) for x in lines.list_lines(t.root, t.nid)}
     assert found == {"爹的下落": ("", f"card:{t.card}"), "旧规矩": ("candidate", "")}
+
+
+def test_a_stretch_is_read_through_once_instead_of_step_by_step(tale):
+    """只推一段：路上不停下来单审，推完从头审一遍，挑出来的照样要处理。"""
+    hole = {"漏洞": [fault("第3件事", "狼尸不是他的", 步=3)], "可以更好": []}
+    t = tale({("review_route", 0): [hole]})
+    job = t.push("ask", steps=4)
+    assert t.teller.count("review_step") == 0 and t.teller.count("review_route") == 1
+    assert job["detail"]["question"]["body"] == "狼尸不是他的"
+
+
+def test_a_step_or_two_is_too_little_to_read_through(tale):
+    t = tale()
+    t.push(steps=2)
+    assert t.teller.count("review_route") == 0

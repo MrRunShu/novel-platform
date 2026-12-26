@@ -51,7 +51,7 @@ def found(*flaws, **more) -> str:
 
 
 def fixed(*paragraphs: tuple[int, str], cannot: tuple[int, str] | None = None) -> str:
-    out = "先换手。\n" + "\n".join(f"【第 {n} 段】顺过来\n{text}\n" for n, text in paragraphs)
+    out = "先换手。\n" + "\n".join(f"【第 {n} 段】\n为什么：顺过来\n{text}\n" for n, text in paragraphs)
     return out + (f"【改不了 {cannot[0]}】{cannot[1]}\n" if cannot else "")
 
 
@@ -172,6 +172,7 @@ def test_the_number_of_a_paragraph_never_gets_into_the_text(tmp_path):
         "换只手就行。",  # 没有标题
         fixed((2, "他换了右手。\n说到这里【第 3 段】他走了。")),
         fixed((1, "（删掉）"), (2, "（删掉）"), (3, "（删掉）")),
+        "先换手。\n【第 2 段】他抬起右手，抓住了刀。\n照意见换了手，免得和上一章对不上。",  # 正文和理由写反了行
     ],
 )
 def test_an_unusable_revision_is_asked_once_more_and_then_left_alone(tmp_path, bad):
@@ -805,3 +806,16 @@ def test_deleting_a_paragraph_leaves_the_others_exactly_as_they_were(tmp_path):
     assert b.client().put(f"/api/novels/{b.nid}/cards/{b.card}/paragraphs", json={"edits": [edit]}).status_code == 200
     assert b.body() == "　　缩进的一段。\n\n\n\n最后。"
     assert cardstore.read_card(*b.at)["id"] == b.card
+
+
+def test_one_paragraph_is_not_reported_twice_by_two_readings(tmp_path):
+    """单独查第二章时留过的，连起来读又说同一段：只留后一回说的那件。"""
+    b = _staged(
+        tmp_path,
+        stage_check=found(flaw("他又愣了一下", "对不上", "狼的数目和前一章不一样")),
+        chapter_revise="【改不了 1】没办法",
+    )
+    b.model.sides["chapter_check"] = [NO_PROBLEMS, found(flaw("他又愣了", "对不上", "狼的数目不对"))]
+    b.write("# x\n\n他愣了一下。", UPDATE, "# x\n\n他又愣了一下。", UPDATE, items=[{"mode": "new"}])
+    b.write("# x\n\n他又愣了一下。", UPDATE)
+    assert [x["text"] for x in b.issues()] == ["狼的数目和前一章不一样"]

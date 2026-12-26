@@ -22,6 +22,7 @@ from novel_platform.writing.check import BLOCK, HARD_LIMIT, TOO_LONG, han_count
 _GIVEN = ("style", "settings", "story", "end_state", "thought")  # 改稿时给看写章材料里的哪几段
 _HEAD = re.compile(r"^【(第\s*(\d+)\s*段|改不了\s*(\d+))】(.*)$", re.MULTILINE)
 _NUMBER = re.compile(r"^[ \t　]*[［\[]\d+[］\]][ \t　]*", re.MULTILINE)  # 照着材料把段的编号也抄回来了
+_WHY = re.compile(r"^[ \t　]*为什么：(.*)$\n?", re.MULTILINE)
 _DROPPED = "（删掉）"
 
 
@@ -79,14 +80,17 @@ def _read(
     wrong, taken = [], set()
     ends = [*(x.start() for x in heads[1:]), len(reply)]
     for head, end in zip(heads, ends, strict=False):  # 一个标题都没有时，ends 多一个
-        text, why = _NUMBER.sub("", reply[head.end() : end]).strip(), head[4].strip()
+        text, beside = _NUMBER.sub("", reply[head.end() : end]).strip(), head[4].strip()
         if head[3]:
             if 1 <= int(head[3]) <= asked:
-                out.stuck[int(head[3])] = why or text
+                out.stuck[int(head[3])] = beside or text
             continue
-        index = int(head[2]) - 1
+        why = "；".join(x.strip() for x in _WHY.findall(text))
+        text, index = _WHY.sub("", text).strip(), int(head[2]) - 1
         if index not in allowed or index >= len(blocks):
             wrong.append(f"第 {index + 1} 段不能动")
+        elif beside:  # 分不清哪一行是正文：收错了，批注会写进书里，正文反而丢了
+            wrong.append(f"【第 {index + 1} 段】这一行后面不要写字，理由另起一行写「为什么：」")
         elif index in taken or not text:
             wrong.append(f"第 {index + 1} 段要写一次，写出改好的整段；要删就写{_DROPPED}")
         elif "【第" in text or "【改不了" in text:

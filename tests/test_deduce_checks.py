@@ -62,28 +62,6 @@ CASES = {
     ),
     "一 没有结果": (checks.unfilled, [step(done=None, result="")], [step()]),
     "一 新情况没说好坏": (checks.unfilled, [step(situation="天黑了")], [GOOD]),
-    "三 后面没用上": (checks.unused, [step(**BORN), step()], [step(**BORN), step(**using(KNIFE))]),
-    "三 地点不算": (checks.unused, [step(**BORN), step()], [step(**BOAT), step()]),
-    "三 只写了半个名字": (
-        checks.unused,
-        [step(**KID_BORN), step()],
-        [step(**KID_BORN), step(choice="抱着弟弟绕过去")],
-    ),
-    "四 前面提过没登记": (
-        checks.sudden,
-        [step(), step(**BORN, **using(KNIFE))],
-        [step(result="墙上挂着一把断刀"), step(**BORN, **using(KNIFE))],
-    ),
-    "四 就是这一步的意外": (
-        checks.sudden,
-        [step(), step(**BORN, **using(KNIFE))],
-        [step(), step(event="老葛掏出断刀", **BORN, **using(KNIFE))],
-    ),
-    "四 前面没见过": (
-        checks.sudden,
-        [step(), step(**BORN, **using(KNIFE)), FLAT],
-        [step(**BORN, **using(KNIFE)), step(**using(KNIFE))],
-    ),
     "六 花多了": (
         checks.overspent,
         [step(changes=[coins(-20)]), step(changes=[coins(-20)])],
@@ -94,8 +72,6 @@ CASES = {
         [step(changes=[coins(-3) | {"unit": "箱"}])],
         [step(changes=[coins(-3)]), step(changes=[coins(-3) | {"unit": ""}])],
     ),
-    "八 太像": (checks.monotonous, [GOOD] * 4, [GOOD, GOOD, step(done=False), GOOD]),
-    "八 太平": (checks.monotonous, [FLAT] * 3, [FLAT, FLAT, GOOD, FLAT]),
 }
 
 
@@ -105,7 +81,6 @@ def test_each_check_catches_the_bad_card_and_passes_the_good_one(name):
     found = check(card(*bad))
     assert found
     assert all(x.step_id and x.text for x in found)
-    assert all(x.fix for x in found if check in (checks.unused, checks.sudden, checks.monotonous)), "说清怎么改"
     assert check(card(*good)) == []
 
 
