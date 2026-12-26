@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import Field
+from pydantic import Field, ValidationError, field_validator
 
 from novel_platform.errors import AgentOutputError
 from novel_platform.llm.client import ask, load_prompt
@@ -119,34 +119,40 @@ def _review(reviewer: BaseChatModel, background: str, ideas: dict[str, Idea]) ->
 
 
 class _Rewrite(Reply):
-    size: Literal["small", "big"]
     ops: list[Op] = Field([])
-    same: list[str] = Field([])
     systems: list[PowerSystem] = Field([])
+    style: Style | None = None
+
+    @field_validator("style", mode="wrap")
+    @classmethod
+    def _bad_style_is_none(cls, value, check):
+        """写法是顺带猜的，写坏了就当没猜，不为它丢掉改好的设定。"""
+        try:
+            return check(value)
+        except ValidationError:
+            return None
 
 
 def rewrite(
-    model: BaseChatModel, background: str, now: Sheet, changes: list[str], size: str, wishes: list[str] = ()
+    model: BaseChatModel,
+    background: str,
+    now: Sheet,
+    changes: list[str],
+    size: str,
+    wishes: list[str] = (),
+    *,
+    with_style: bool = False,
 ) -> dict:
-    """把 changes（作者定下的几处改动）落到设定里，返回 {ops, systems}，ops 交给 sheet.apply。
+    """把 changes（作者定下的几处改动）落到设定里，返回 {ops, systems, style}，ops 交给 sheet.apply。
     wishes 是他写在「想要」里的：设定里已经有的、和世界无关的不用动，所以只有它们时可以一处都不改。
-    size 是 small、big，或空（作者自己说的点子，由模型判断）。大改动漏看了一条就重问。"""
+    size 是 small、big，或空（作者自己说的点子，由模型判断）。with_style：顺带猜这本书的写法，它没写就是 None。"""
 
     def parse(reply: str) -> dict:
         got = read_reply(_Rewrite, reply, "改设定的回复")
-        if size and got.size != size:
-            raise AgentOutputError(f"size 写 {size}")
         ops = now.resolve(got.ops, got.systems)
-        moved = {op.id for op in got.ops if op.id}
-        if both := moved & set(got.same):
-            raise AgentOutputError(f"这几条既在 ops 又在 same 里：{'、'.join(sorted(both))}")
-        # 说是小改动，却动了三分之一以上：一样要每条看过，免得顺手改掉一大片
-        everything = got.size == "big" or len(moved) * 3 > len(now.entries)
-        if everything and (missed := [no for no in now.entries if no not in moved and no not in got.same]):
-            raise AgentOutputError(f"这几条还没看过，改了的写进 ops，不用改的写进 same：{'、'.join(missed)}")
         if changes and not (ops or got.systems):
             raise AgentOutputError("一处都没改，改动没有落到设定里")
-        return {"ops": ops, "systems": sheet.check_systems(got.systems)}
+        return {"ops": ops, "systems": sheet.check_systems(got.systems), "style": got.style}
 
     text = "\n\n".join(
         (
@@ -158,4 +164,6 @@ def rewrite(
             f"## 改多大\n{size or '由你判断'}",
         )
     )
+    if with_style:
+        text += "\n\n" + load_prompt("book_style")
     return ask(model, "world_rewrite", text, parse, format_retries=1, block=BLOCK)

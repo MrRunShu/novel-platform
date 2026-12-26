@@ -99,6 +99,15 @@ class Book:
         with self.session() as s:
             return [x for _, x in author_notes.told(s, author_notes.WANT) if x not in landed]
 
+    def has_own_ideas(self) -> bool:
+        """他写过「想要」：这本书哪里不一样已经说了，不用再替他想、再问他。"""
+        with self.session() as s:
+            return bool(author_notes.told(s, author_notes.WANT))
+
+    def leaves_twist(self, slot: dict) -> bool:
+        """问哪里不一样时他跳过了，又写过自己想要的：照他写的来，替他挑的那个点子不用。"""
+        return slot["by"] == "ai" and self.has_own_ideas()
+
     def landed(self, wishes: list[str]) -> dict:
         """这几条「想要」也改进世界了：放进这一步结果的 also。"""
         return {WISHES: {"told": [*self.done.get(WISHES, {}).get("told", []), *wishes]}}
@@ -275,7 +284,7 @@ _CLASSIC = Option("就用经典的，不改", "先照这类书的老样子写", 
 
 
 def _ideas(book: Book) -> Save:
-    if book.done[BASE]["choice"] == SCRATCH:  # 世界本来就是照他的回答写的
+    if book.done[BASE]["choice"] == SCRATCH or book.has_own_ideas():  # 世界本来就是照他的回答写的，或他自己说过了
         return _nothing
     ideas, why, style = _think(book, with_style=True)
 
@@ -294,7 +303,7 @@ def _think(book: Book, **how) -> tuple[list[Option], str, Style | None]:
 
 
 def _twist_question(book: Book) -> list[Slot]:
-    if not book.done["ideas"]:
+    if not book.done["ideas"] or book.has_own_ideas():  # 后一样：替他想的那会儿，他自己写了
         return []
     options = [Option(**x) for x in book.done["ideas"]["ideas"]]
     again = "挑一处动手就够了，别的照经典来。也可以说说你自己的点子。"
@@ -309,18 +318,25 @@ def _other_ideas(book: Book, need: list[dict]) -> dict[str, list[Option]]:
 def _rewrite(book: Book) -> Save:
     changes, size = [said for _, said in _branches(book) if said], ""
     slot = book.done["twist"].get("twist")
-    if slot and slot["choice"] != _CLASSIC.id:
+    unused = {"twist": {}} if slot and book.leaves_twist(slot) else {}  # 替他挑的不用，交代里也就不提
+    if slot and slot["choice"] != _CLASSIC.id and not unused:
         size = "" if changes else slot["choice"].partition(":")[0]
         changes.append(slot["value"])
     wishes = book.wishes()
     if not changes and not wishes:
         return _nothing
+    with_style = not book.done["ideas"] and _template(book) is not None  # 没替他想点子，写法就在这里猜
     if wishes:
         size = ""
     world = (book.model_for(Task.WORLD), book.background(), book.sheet())
-    got = twist.rewrite(*world, changes, size, wishes)
+    got = twist.rewrite(*world, changes, size, wishes, with_style=with_style)
 
-    return lambda s: {"changed": _apply_rewrite(s, book, got), "also": book.landed(wishes)}
+    def save(s: Session) -> dict:
+        if got["style"]:
+            book_style.guess(s, book.novel_id, got["style"])
+        return {"changed": _apply_rewrite(s, book, got), "also": {**book.landed(wishes), **unused}}
+
+    return save
 
 
 def _apply_rewrite(s: Session, book: Book, got: dict) -> list[dict]:

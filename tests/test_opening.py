@@ -507,9 +507,7 @@ def test_ai_adds_link_to_each_other_and_wait_for_a_nod(tmp_path):
     "op, why",
     [
         ({"op": "edit", "id": "e999", "note": "x"}, "没有编号"),
-        ({"op": "add", "kind": "地点", "name": "魔王", "intro": "x", "note": "x"}, "已经有一条"),
         ({"op": "add", "kind": "天气", "name": "雨", "intro": "x", "note": "x"}, "kind"),
-        ({"op": "edit", "id": "e1", "links": ["没有的"], "note": "x"}, "指着不存在的"),
     ],
 )
 def test_bad_ops_are_refused_as_a_whole(tmp_path, op, why):
@@ -520,23 +518,31 @@ def test_bad_ops_are_refused_as_a_whole(tmp_path, op, why):
     assert run.view() == before
 
 
-def test_a_big_twist_must_look_at_every_entry(tmp_path):
+def test_small_slips_in_a_rewrite_are_tidied_instead_of_sent_back(tmp_path):
+    """改了两次的合成一次、关联指空的去掉、同名的新条目就是改原来那条、名字里带上了类别：都不值得整份重写。"""
     run = _book_with_template(tmp_path)
 
     def reply(text):
-        everything = list(numbers(text).values())
-        asked = len(run.ai.asked("world_rewrite"))
-        return {"size": "big", "ops": [edit(text, "魔王", intro="最会打牌的人")], "same": everything if asked > 2 else (
-            [n for n in everything if n != numbers(text)["魔王"]][: -1 if asked == 1 else None]
-        )}  # fmt: skip
+        return {
+            "ops": [
+                edit(text, "魔王", intro="先写的一句", links=["没有的", "e999"]),
+                edit(text, "魔王", rules=["后写的规则"], note="又改了一次"),
+                {"op": "add", "kind": "地点", "name": "王都", "intro": "新的王都", "note": "重写王都"},
+                {"op": "add", "kind": "地点", "name": "赌城（地点）", "intro": "一座城", "note": "新加"},
+                edit(text, "女神", name="王都", intro="想改成别条的名字"),
+            ],
+            "style": {"person": "第三人称"},
+        }
 
     run.ai.replies["world_rewrite"] = reply
     with run.session() as s:
         now = sheet.Sheet(s)
-    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big")
-    first, second = run.ai.asked("world_rewrite")
-    assert "这几条还没看过" in second and "上次输出不合格" not in first
-    assert len(got["ops"]) == 1
+    got = twist.rewrite(run.ai, "", now, ["胜负全看打牌"], "big", with_style=True)
+    assert len(run.ai.asked("world_rewrite")) == 1 and got["style"] is None
+    demon, city, casino, goddess = got["ops"]
+    assert (demon["intro"], demon["rules"], demon["links"]) == ("先写的一句", ["后写的规则"], [])
+    assert demon["note"] == "改了魔王；又改了一次"
+    assert (city["op"], city["ref"], casino["name"], goddess["name"]) == ("edit", run.ref("王都"), "赌城", "")
 
 
 def test_a_twist_replaces_the_system_it_names_and_never_the_authors(tmp_path):
@@ -932,6 +938,17 @@ def _wants(run, text):
         return author_notes.add(s, author_notes.WANT, text).id
 
 
+def test_skipping_the_twist_after_saying_what_he_wants_takes_no_idea_for_him(tmp_path):
+    """点子已经摆出来了他才写「想要」，再跳过：照他写的来，不替他塞一个点子。"""
+    run = Run(tmp_path)
+    _to_twist(run)
+    _wants(run, "每个种族的领主带自己种族的兵")
+    run.pick(leave="this")
+    [call] = run.ai.asked("world_rewrite")
+    assert "## 作者定了要改的\n没有" in call and "主角只会一招雷" not in call
+    assert all("雷" not in x["value"] for x in run.now["report"]["decided"]), "没用上的，交代里也不提"
+
+
 def _asked_for(call):
     return call.split("## 作者还想要的")[1].split("\n## ")[0].strip()
 
@@ -940,8 +957,15 @@ def test_what_he_wants_is_worked_into_a_template_even_when_he_keeps_it_classic(t
     run = Run(tmp_path)
     run.do("use", "jp")
     _wants(run, "每个种族的领主带自己种族的兵")
+    run.ai.replies["world_rewrite"] = (
+        {**run.ai.replies["world_rewrite"], "style": STYLE}
+        if isinstance(run.ai.replies["world_rewrite"], dict)
+        else (lambda t, before=run.ai.replies["world_rewrite"]: {**before(t), "style": STYLE})
+    )
     run.pick(run.now["question"]["question"]["options"][0]["id"])
-    assert run.pick("classic")["step"] == "world_ok"
+    assert run.now["step"] == "world_ok" and run.ai.asked("twist_ideas") == [], "他自己说过了，不再替他想、不再问"
+    with run.session() as s:
+        assert book_style.read(s, run.nid) == STYLE, "写法改在这里猜"
     [call] = run.ai.asked("world_rewrite")
     assert _asked_for(call) == "- 每个种族的领主带自己种族的兵"
     run.pick("yes")
@@ -953,7 +977,6 @@ def test_a_want_added_or_reworded_before_he_agrees_is_worked_in_and_asked_again(
     run.do("use", "jp")
     old = _wants(run, "要有各个种族")
     run.pick(run.now["question"]["question"]["options"][0]["id"])
-    run.pick("classic")
     with run.session() as s:
         author_notes.rewrite(s, old, "要有八个种族")
     assert run.pick("yes")["step"] == "world_ok"
@@ -966,7 +989,7 @@ def test_a_want_that_changes_nothing_in_the_world_does_not_stop_it(tmp_path):
     run.do("use", "jp")
     _wants(run, "对话多一点")
     run.pick(run.now["question"]["question"]["options"][0]["id"])
-    assert run.pick("classic")["step"] == "last_resort"  # 没有要他点头的，接着往下走
+    assert run.now["step"] == "last_resort"  # 没有要他点头的，接着往下走
 
 
 # ---- 整份换模板 ----
@@ -1224,16 +1247,6 @@ def test_what_he_ignored_is_not_brought_back(tmp_path):
         assert "他不要的条目，别再提：赌场" in sheet.background(s, run.nid)
     assert _apply(run, new) == []
     assert "赌场" not in [x["name"] for x in run.view().entries]
-
-
-def test_a_small_change_that_moves_a_third_must_look_at_everything(tmp_path):
-    run = _book_with_template(tmp_path)
-    with run.session() as s:
-        now = sheet.Sheet(s)
-    many = lambda t: [{"op": "off", "id": no, "note": "拿掉"} for no in list(numbers(t).values())[:20]]
-    run.ai.replies["world_rewrite"] = lambda t: {"size": "small", "ops": many(t)}
-    with pytest.raises(AgentOutputError, match="还没看过"):
-        twist.rewrite(run.ai, "", now, ["x"], "small")
 
 
 def test_numbers_never_reach_the_author(tmp_path):

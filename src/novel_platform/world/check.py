@@ -75,11 +75,12 @@ def find(
 
 
 def _resolved(clash: _Clash, now: Sheet) -> dict:
-    if unknown := [no for no in clash.ids if no not in now.entries]:
-        raise AgentOutputError(f"没有编号：{'、'.join(unknown)}")
+    ids = [no for no in clash.ids if no in now.entries]  # 写成了力量体系的名字之类的，就不指
+    if not ids:
+        raise AgentOutputError(f"没有编号：{'、'.join(clash.ids)}")
     return {
         "what": now.named(clash.what),
-        "refs": [now.entries[no]["ref"] for no in clash.ids],
+        "refs": [now.entries[no]["ref"] for no in ids],
         "fixes": [
             {"text": now.named(f.text), "effect": now.named(f.effect), "ops": now.resolve(f.ops)} for f in clash.fixes
         ],

@@ -125,33 +125,46 @@ class Sheet:
             raise AgentOutputError(f"grade 不对：{exc}") from exc
 
     def resolve(self, ops: list[Op], systems: list[PowerSystem] = ()) -> list[dict]:
-        """查一遍并把编号换成引用，得到 apply 收的改动；能存起来，等作者选了再用。systems 是这次一起写的力量体系，links 能连到它们。"""
-        names = {x["name"] for x in self.entries.values()}
-        known = names | {op.name for op in ops if op.name}
-        known |= {x["name"] for x in self.systems} | {x.name for x in systems}
-        problems, seen, out = [], set(), []
+        """查一遍并把编号换成引用，得到 apply 收的改动；能存起来，等作者选了再用。systems 是这次一起写的力量体系，links 能连到它们。
+        写重了、关联指空了这些小错自己收拾，不为它丢掉整份；不知道要动哪一条、要加什么的才退回去重写。"""
+        ops = self._tidy(ops)
+        names = {x["name"] for x in (*self.entries.values(), *self.systems)}
+        known = names | {op.name for op in ops if op.name} | {x.name for x in systems}
+        problems, out = [], []
         for op in ops:
-            what = op.id or op.name
             target = self.entries.get(op.id)
             if op.op == "add":
                 if op.kind not in self.kinds or not op.name or not op.intro:
                     problems.append(f"新加的「{op.name}」要写 kind（{'、'.join(self.kinds)} 之一）、name 和 intro")
             elif target is None:
                 problems.append(f"没有编号「{op.id}」")
-            if what in seen:
-                problems.append(f"「{what}」改了两次，合成一次")
-            seen.add(what)
-            if op.name in names and (target is None or op.name != target["name"]):
-                problems.append(f"已经有一条叫「{op.name}」，要改它就用 edit")
-            if lost := [x for x in op.links or [] if x and x not in self.entries and x not in known]:
-                problems.append(f"「{what}」的 links 指着不存在的：{'、'.join(lost)}")
-            links = [self.entries[x]["ref"] if x in self.entries else x for x in op.links or [] if x]
+            links = [self.entries[x]["ref"] if x in self.entries else x for x in op.links or []]
+            links = [x for x in links if x in known or x.startswith("entry:")]
             rules = [r for r in op.rules or [] if r]
             ref = target["ref"] if target else ""
             out.append({**op.model_dump(), "ref": ref, "links": links, "rules": rules, "note": self.named(op.note)})
         if problems:
             raise AgentOutputError("；".join(problems))
         return out
+
+    def _tidy(self, ops: list[Op]) -> list[Op]:
+        """同一条改了几次的合成一次，后写的为准；新加的和已有的同名，就是改那一条；改名改成别条的名字，就不改名。"""
+        numbers, merged = {x["name"]: no for no, x in self.entries.items()}, {}
+        for op in ops:
+            op = op.model_copy(update={"name": op.name.removesuffix(f"（{self._kind_of(op)}）")})
+            if op.op == "add" and op.name in numbers:
+                op = op.model_copy(update={"op": "edit", "id": numbers[op.name], "name": ""})
+            elif op.op == "edit" and numbers.get(op.name, op.id) != op.id:
+                op = op.model_copy(update={"name": ""})
+            key = op.id or op.name
+            if before := merged.get(key):
+                wrote = {k: v for k, v in op.model_dump().items() if v not in ("", None)}
+                op = before.model_copy(update={**wrote, "note": "；".join(dict.fromkeys((before.note, op.note)))})
+            merged[key] = op
+        return list(merged.values())
+
+    def _kind_of(self, op: Op) -> str:
+        return op.kind or self.entries.get(op.id, {}).get("kind", "")
 
 
 def background(s: Session, novel_id: str) -> str:
