@@ -62,8 +62,9 @@ class Route:
     steps    route_cells.StepCells 的几格，加 id、n、stage_id、registered、touched、chapter_ids；
              uses 用到的 [{ref, name, pending}]；leans 比 uses 多出这一步才得到的，只给 affected 用；new 这一步带出来的新设定、新人物 [{ref, name, pending, hinders}]；
              changes [{ref, who, column, name, to, unit, chapter_id, 加 setting_changes.ItemContent 的几格}]；
-             plants、closes 这一步埋下的、收了的伏笔 [{id, what}]；relations 还碰上了哪几条线 [{kind, line_id}]
-    chapters [{id, no, title, story, status, source, out_of_date, touched, stage_id, step_ids}]。没有步的章跟着前一章；
+             plants、closes、recalls 这一步埋下的、收了的、提到的伏笔 [{id, what}]；relations 还碰上了哪几条线 [{kind, line_id}]
+    chapters [{id, no, title, story, status, source, out_of_date, touched, ends_stage 写完它这个阶段就完了,
+             people 正文里出场的 [{ref, name}], stage_id, step_ids}]。没有步的章跟着前一章；
              no 是全书第几章，0＝还不能给号：没写的章，前面有阶段还没有章；或这张卡还没算进书里
     """
 
@@ -540,7 +541,9 @@ def _chapters(route: Route, rows: list[Chapter], steps_of: dict[str, set], order
     for row in rows:
         mine = [x["id"] for x in route.steps if x["id"] in steps_of[row.id]]
         stage_id = where[mine[0]] if mine else stage_id
-        cells = {k: getattr(row, k) for k in ("id", "title", "story", "status", "source", "out_of_date", "touched")}
+        kept = ("id", "title", "story", "status", "source", "out_of_date", "touched", "ends_stage")
+        cells = {k: getattr(row, k) for k in kept}
+        cells["people"] = [{"ref": x, "name": route.name(x)} for x in row.people if x in route.settings]
         out.append({**cells, "no": order.number(row.id), "stage_id": stage_id, "step_ids": mine})
     have = {x["stage_id"] for x in out}
     gap = next((x["n"] for x in route.stages if x["id"] not in have), len(route.stages))

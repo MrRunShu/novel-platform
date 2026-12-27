@@ -13,9 +13,9 @@ from novel_platform.llm.client import ask
 from novel_platform.llm.context import joined, section
 from novel_platform.llm.parsing import NonEmptyStr, read_reply
 from novel_platform.planning.step_text import change_text, step_text
+from novel_platform.planning.world_text import past_text
 from novel_platform.storage import chapter_plans, chapterstore, checks, kinds, setting_text, setting_view, timeline
 from novel_platform.storage import setting_fields as fields
-from novel_platform.storage.models import Chapter, Seed
 from novel_platform.storage.route import Route
 
 _BLOCK = "分章"
@@ -210,18 +210,12 @@ def _stage_text(stage: dict) -> str:
 
 
 def _refs_text(s: Session, settings: setting_view.Settings, refs: list[str]) -> str:
-    """作者在阶段卡上点了名的：设定和人物给全文，伏笔给一句话，写过的章给摘要。已经删掉的不出现。"""
-    out = [settings.text(refs)]
-    for kind, _, obj_id in (x.partition(":") for x in refs):
-        if kind == "seed" and (seed := s.get(Seed, obj_id)):
-            out.append(f"伏笔：{seed.what}")
-        elif kind == "chapter" and (chapter := s.get(Chapter, obj_id)):
-            out.append(f"写过的「{chapter.title}」：{chapter.summary or chapter.story}")
-    return joined(*out)
+    """作者在阶段卡上点了名的：设定和人物给全文，伏笔、写过的事各一行。已经删掉的不出现。"""
+    return joined(settings.text(refs), past_text(s, timeline.Timeline(s), refs))
 
 
 def _seeds_text(found: Route, step_ids: list[str]) -> str:
-    kinds_of = (("plants", "埋下"), ("closes", "收掉"))
+    kinds_of = (("plants", "埋下"), ("closes", "收掉"), ("recalls", "提到"))
     return "\n".join(f"- {verb}：{x['what']}" for i in step_ids for key, verb in kinds_of for x in found.step(i)[key])
 
 

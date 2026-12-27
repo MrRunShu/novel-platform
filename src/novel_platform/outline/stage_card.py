@@ -1,4 +1,4 @@
-"""阶段卡：起草一张、换一个转折点、定下来、说这个阶段写完了。
+"""阶段卡：起草一张、换一个转折点、定下来。
 
 草稿的 body：
   新的一张  {name, situation, goal, pace, end_when, refs: [引用], turns: [{text, chapter_id}], before, last_after, given}
@@ -10,15 +10,17 @@ from typing import TYPE_CHECKING, Literal
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import Field
+from sqlalchemy.orm import Session
 
 from novel_platform.errors import Conflict, InvalidInput
 from novel_platform.llm.context import joined, section
 from novel_platform.llm.parsing import NonEmptyStr, Reply, read_reply
 from novel_platform.outline import drafting, material
 from novel_platform.outline.drafting import opinions
-from novel_platform.storage import cardstore, changes, drafts, novels, refs, route
+from novel_platform.storage import changes, drafts, novels, refs, route
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.route_cells import SLOW, STAGE_PACES, StageCells, check
+from novel_platform.writing import ending
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -49,9 +51,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "") -> di
         old = drafts.of_card(s, card_id)
         old = old if old and old["kind"] == drafts.STAGE else None
         if old is None or not old["stage_id"]:
-            last = drafting.last_stage(s, card_id)
-            if last and not last["ended"]:
-                raise InvalidInput(f"「{last['name']}」这个阶段还没写完，写完再定下一张")
+            _last_ended(s, card_id)
         shown = material.stage_text(old["body"], material.names_of(s, old["body"]["refs"])) if _is_new(old) else ""
     if old and old["stage_id"]:
         return another_turn(service, novel_id, stage_id=old["stage_id"], wish=wish)
@@ -151,61 +151,66 @@ def another_turn(
     )
 
 
+def told(body: dict, names: dict[str, str]) -> str:
+    """这份草稿写给模型看。"""
+    if "goal" in body:
+        return material.stage_text(body, names)
+    return "\n".join([*(f"加一个转折点：{x['text']}" for x in body["turns"]), f"来由：{body['why']}"])
+
+
 # ---- 定下来 ----
 
 
 def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict:
-    """作者点头，返回 {change_id}。answer 是他改过的几格，没给的照草稿；{finish: true} 是不再往下写，这张故事卡到此结束。"""
+    """作者点头，返回 {change_id}。answer 是他改过的几格，没给的照草稿；{finish: true} 是不再往下写，这张故事卡到此结束，
+    另返回 job：整张卡连读的活，不用读是 None。"""
     body, answer = found["body"], dict(answer)
     finish = answer.pop("finish", False)
     if unknown := answer.keys() - (body.keys() - {"why", "given"}):
         raise InvalidInput(f"阶段卡上没有这几格：{'、'.join(sorted(unknown))}")
+    if finish:
+        return _finish(service, novel_id, found, answer)
     card_id = found["card_id"]
-    summary = "定了一个转折点" if found["stage_id"] else "结束了这张故事卡" if finish else "定了一张阶段卡"
+    summary = "定了一个转折点" if found["stage_id"] else "定了一张阶段卡"
     target = refs.card_ref(card_id)
     with changes.editing(service.root, novel_id, by_author=True, summary=summary, target=target) as (s, change):
         drafts.drop(s, found["id"])
         if found["stage_id"]:
-            _add_turns(s, found["stage_id"], answer.get("turns", body["turns"]))
-            return {"change_id": change.id}
+            added = _add_turns(s, found["stage_id"], answer.get("turns", body["turns"]))
+            return {"change_id": change.id, "said": "；".join(added)}
         cells = {k: v for k, v in body.items() if k != "given"} | answer
         if "before" not in answer:
             cells["before"] = _before(cells)
         last_after = cells.pop("last_after")
-        last = drafting.last_stage(s, card_id)
-        if last:
-            if not last["ended"]:
-                raise InvalidInput(f"「{last['name']}」这个阶段还没写完，写完再定下一张")
+        if last := _last_ended(s, card_id):
             route.edit_stage(s, last["id"], {"after": last_after}, route.USER)
-        elif finish:
-            raise InvalidInput("一个阶段都还没写，不能结束")
-        if finish:
-            cardstore.finish_card(s, card_id)
-            return {"change_id": change.id}
         cells = check(StageCells, cells)
         there = material.names_of(s, cells["refs"])  # 起草以后删掉的，不再带上
         cells["refs"] = [x for x in cells["refs"] if x in there]
         cells["turns"] = [] if cells["pace"] == SLOW else _as_turns([x["text"] for x in cells["turns"]])
         route.add_stage(s, card_id, cells, route.USER)
-    return {"change_id": change.id}
+    return {"change_id": change.id, "said": cells["name"]}
 
 
-def _add_turns(s, stage_id: str, given: list[dict]) -> None:
+def _finish(service: "Service", novel_id: str, found: dict, answer: dict) -> dict:
+    with novels.session(service.root, novel_id) as s:
+        last = _last_ended(s, found["card_id"])
+    if last is None or found["stage_id"]:
+        raise InvalidInput("还在写第一个阶段，不能结束" if last else "一个阶段都还没写，不能结束")
+    last_after = answer.get("last_after", found["body"]["last_after"])
+    return ending.end_card(service, novel_id, found["card_id"], last_after=last_after) | {"said": "结束这张故事卡"}
+
+
+def _last_ended(s: Session, card_id: str) -> dict | None:
+    """上一个阶段，写完了的；这是头一个就是 None。还没写完的报错。"""
+    last = drafting.last_stage(s, card_id)
+    if last and not last["ended"]:
+        raise InvalidInput(f"「{last['name']}」这个阶段还没写完，写完再定下一张")
+    return last
+
+
+def _add_turns(s: Session, stage_id: str, given: list[dict]) -> list[str]:
     new = _as_turns([x["text"] for x in check(StageCells, {"turns": given})["turns"]])
     stage = next(x for x in route.look(s, route.stage_card(s, stage_id)).stages if x["id"] == stage_id)
     route.edit_stage(s, stage_id, {"turns": [*stage["turns"], *new]}, route.USER)
-
-
-def end(service: "Service", novel_id: str, stage_id: str) -> str:
-    """作者说这个阶段到这里结束，返回改动的 id。正摆着的「这一章写什么」跟着作废：接下来该定下一张阶段卡了。"""
-    with novels.session(service.root, novel_id) as s:
-        card_id = route.stage_card(s, stage_id)
-    service.ensure_card_free(novel_id, card_id)
-    target = refs.card_ref(card_id)
-    record = changes.editing(service.root, novel_id, by_author=True, summary="结束了一个阶段", target=target)
-    with record as (s, change):
-        route.edit_stage(s, stage_id, {"ended": True}, route.USER)
-        waiting = drafts.of_card(s, card_id)
-        if waiting and waiting["stage_id"] == stage_id:
-            drafts.drop(s, waiting["id"])
-    return change.id
+    return [x["text"] for x in new]

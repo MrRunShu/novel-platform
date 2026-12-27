@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
 
-from novel_platform import deduce, next_step
+from novel_platform import next_step, outline
 from novel_platform.errors import InvalidInput
 from novel_platform.llm import context
 from novel_platform.planning.step_text import step_text
@@ -105,6 +105,8 @@ def _facing(waiting: list[dict], page: Page) -> str:
     if x is None:
         return ""
     rows = [f"{x['label']}：{x['title']}", x.get("body", "")]
+    if "draft" in x:
+        rows.append(outline.told(x["draft"]))
     rows += [f"- {o['text']}" + (f"：{o['effect']}" if o["effect"] else "") for o in x.get("options", [])]
     rows += [f"- {d['label']}：{d['text']}" for d in x.get("details", [])]
     rows += [f"- {d['name']}\n  改前：{d['before']}\n  改后：{d['after'] or '（删掉）'}" for d in x.get("diff", [])]
@@ -155,37 +157,38 @@ def _wishes(s: Session) -> str:
 
 
 def _card(service: "Service", novel_id: str, card_id: str) -> dict[str, str]:
-    root, held = service.root, service.jobs.holder(novel_id, card_id)
+    root = service.root
     card = cardstore.read_card(root, novel_id, card_id)
     with novels.session(root, novel_id) as s:
-        aims, found = deduction.starting_aims(s, card_id), route.look(s, card_id)
-        name, wishes = card_names.name_of(s, card_id), deduction.wishes(s, card_id)
+        found, name = route.look(s, card_id), card_names.name_of(s, card_id)
+        wishes = deduction.wishes(s, card_id)
+        rows = [row for x in found.stages for row in _stage(s, x, found.steps_in(x["id"]))]
     told = [card["body"], ""]
-    told += [f"{label}：{aims[key]}" for key, label in deduction.AIMS.items() if aims[key]]
     if volume_id := card["volume_id"]:
         told.append(f"它在卷「{_volume_name(service, novel_id, volume_id)}」里（{refs.volume_ref(volume_id)}）")
+    if card["finished"]:
+        told.append("他说这张故事卡写完了。")
     if wishes:
-        told += ["他对这张故事卡的要求（推演、写正文都照着）：", *(f"- {x['text']}" for x in wishes)]
-    out = {
+        told += ["他对这张故事卡的要求（定阶段、定这一章、写正文都照着）：", *(f"- {x['text']}" for x in wishes)]
+    if card["scenes"]:
+        told.append("他想看的场景：")
+        told += [f"- {x['text']}{'（写过了）' if x['used_in'] else ''}" for x in card["scenes"]]
+    return {
         f"card:{card_id}": context.titled(f"故事卡「{name}」", "\n".join(told)),
         f"chapters:{card_id}": context.titled(
             f"「{name}」的章", "\n".join(_chapter(n, c) for n, c in enumerate(found.chapters, 1))
         ),
+        f"steps:{card_id}": context.titled(f"「{name}」的路线图，分阶段，一件事一行", "\n".join(rows)),
     }
-    pushing = held is not None and held["kind"] == deduce.KIND and held["state"] == job_store.RUNNING
-    if not pushing:  # 正推着的时候步一直在变，停下来再带
-        rows = [row for x in found.stages for row in _stage(x, found.steps_in(x["id"]))]
-        out[f"steps:{card_id}"] = context.titled(f"「{name}」推好的剧情，分阶段，一步一行", "\n".join(rows))
-    return out
 
 
-def _stage(x: dict, steps: list[dict]) -> list[str]:
-    head = (
-        f"### 阶段「{x['name']}」（stage:{x['id']}）{x['intro']}"
-        if steps
-        else f"### 只写了梗概（stage:{x['id']}）：{x['premise']}"
-    )
-    return [head, *(f"- 第 {y['n']} 步（step:{y['id']}）{step_text(y)}" for y in steps)]
+def _stage(s: Session, x: dict, steps: list[dict]) -> list[str]:
+    head = f"### 阶段「{x['name']}」（{ids.make_ref('stage', x['id'])}，{'写完了' if x['ended'] else '还没写完'}）"
+    cells = outline.stage_text({**x, "name": ""}, outline.names_of(s, x["refs"]))
+    return [
+        *filter(None, [head, x["intro"], cells]),
+        *(f"- 第 {y['n']} 步（step:{y['id']}）{step_text(y)}" for y in steps),
+    ]
 
 
 def _chapter(n: int, c: dict) -> str:

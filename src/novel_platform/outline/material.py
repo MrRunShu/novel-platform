@@ -10,10 +10,10 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.errors import AgentOutputError
+from novel_platform.errors import AgentOutputError, InvalidInput
 from novel_platform.llm.context import joined, section
 from novel_platform.planning import volume_text
-from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, world
+from novel_platform.planning.world_text import MAIN_TIERS, WHOLE_KINDS, past_text, world
 from novel_platform.storage import (
     cardstore,
     chapterstore,
@@ -168,9 +168,11 @@ def names_of(s: Session, refs: list[str]) -> dict[str, str]:
     out = {}
     for ref in refs:
         kind, _, obj_id = ref.partition(":")
-        if kind not in ours:
+        if kind in (fields.PERSON, fields.ENTRY):
             out |= fields.names(s, [ref])
             continue
+        if kind not in ours:
+            raise InvalidInput("能引用的只有伏笔、人物、设定、写过的章和写过的一件事")
         model, cell = ours[kind]
         if row := s.get(model, ids.check_id(obj_id, "引用内容")):
             out[ref] = getattr(row, cell)
@@ -203,22 +205,10 @@ def _stage_section(s: Session, order: Timeline, settings: Settings, stage: dict 
     in_full = {x["ref"] for x in settings.people if x["tier"] in MAIN_TIERS}
     in_full |= {x["ref"] for x in settings.entries if x["kind_id"] in WHOLE_KINDS}
     whole = settings.text([ref for ref in names if ref not in in_full])
-    past = "\n".join(filter(None, (_past(s, order, ref) for ref in names)))
+    past = past_text(s, order, list(names))
     return joined(
         section("上一个阶段（写完了）" if stage["ended"] else "眼下的阶段", stage_text(stage, names)),
         section(
             "" if stage["ended"] else "这个阶段的引用内容，一定要用到", "" if stage["ended"] else joined(whole, past)
         ),
     )
-
-
-def _past(s: Session, order: Timeline, ref: str) -> str:
-    """引用的是伏笔、写过的事：说清是什么、在哪一章。人物和设定是空串。"""
-    kind, _, obj_id = ref.partition(":")
-    if kind == SEED:
-        seed = s.get(Seed, obj_id)
-        return f"- 伏笔：{seed.what}（第 {order.number(seed.chapter_id)} 章埋的）"
-    if kind == CHAPTER:
-        row = s.get(Chapter, obj_id)
-        return f"- 第 {order.number(obj_id)} 章「{row.title}」：{row.summary or row.story}"
-    return f"- 写过的事：{s.get(Step, obj_id).event}" if kind == STEP else ""

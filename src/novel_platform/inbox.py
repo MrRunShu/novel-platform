@@ -13,18 +13,18 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from novel_platform import asking, deduce, relay
+from novel_platform import asking, deduce, outline
 from novel_platform.deduce import volume_step
 from novel_platform.deduce.answers import how_to_fix
 from novel_platform.errors import Conflict, InvalidInput, NotFound
-from novel_platform.planning import chapters, promote, stages, volume_plan
+from novel_platform.planning import promote, volume_plan
 from novel_platform.storage import (
     card_names,
     cardstore,
     changes,
-    chapter_plans,
     chapterstore,
     deduction,
+    drafts,
     ids,
     issues,
     mdsections,
@@ -37,12 +37,12 @@ from novel_platform.storage import (
     tiers,
 )
 from novel_platform.storage import jobs as job_store
-from novel_platform.storage.models import Card, Chapter, ChapterPlan
+from novel_platform.storage.models import Card, Chapter
 from novel_platform.storage.timeline import Timeline
 from novel_platform.world import library
 from novel_platform.world.blend import READY
 from novel_platform.world.steps import BASE, CAN_CHANGE, SCRATCH
-from novel_platform.writing import mismatch, rework, write_chapter
+from novel_platform.writing import ending, mismatch, rework, write_chapter
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
@@ -57,13 +57,17 @@ _GONE = "这件事已经处理过了，或刚刚又变了，请看现在的。"
 @dataclass(frozen=True)
 class Reply:
     """作者的回答：key 是 yes / no / own（自己写，字在 text）/ skip，或某个选项的 key。选了选项时 text 是附的一句话；
-    reason 是不要的原因，picks 是批量里勾上的，held 是他写了意见、交给 AI 去改的，先不定。后面几格只有开推卡用，steps 是推几步就停，stop_at 是推到哪件事就停。"""
+    reason 是不要的原因，picks 是批量里勾上的，held 是他写了意见、交给 AI 去改的，先不定。
+    body、keep 只有 AI 起草的那几种用：改过的格子、挑的几条，和换一批时留着的几条，见 _tell_idea。
+    后面几格只有开推卡用，steps 是推几步就停，stop_at 是推到哪件事就停。"""
 
     key: str
     text: str = ""
     reason: str = ""
     picks: list[str] | None = None
     held: list[str] = field(default_factory=list)
+    body: dict = field(default_factory=dict)
+    keep: list[dict] = field(default_factory=list)
     opening: str = ""
     endpoint: str = ""
     pace: str = ""
@@ -83,8 +87,6 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
     kind, _, rest = item_id.partition(":")
     if kind == "push":
         return push(service, novel_id, rest, reply) if reply.key == "yes" else {}
-    if kind == "relay":
-        return _hand_over(service, novel_id, rest, reply) if reply.key == "yes" else {}
     now = _Now(service, novel_id)
     item = next((x for x in _everything(now) if x["id"] == item_id), None)
     if item is None:
@@ -97,8 +99,8 @@ def act(service: "Service", novel_id: str, item_id: str, reply: Reply) -> dict:
         if any(x["id"] == item_id for x in listing(service, novel_id)):
             raise
         raise Conflict(_GONE) from exc  # 另一个窗口刚抢先答了
-    after = done.pop("after", None)
-    told = {"title": _recorded(now, item), "answer": _said(item, reply), "link": item.get("link"), **done}
+    after, said = done.pop("after", None), done.pop("said", None) or _said(item, reply)
+    told = {"title": _recorded(now, item), "answer": said, "link": item.get("link"), **done}
     told["declined"] = reply.key == "no"
     service.chat.tell(novel_id, "done", {k: v for k, v in told.items() if v and k != "job"})
     if after:
@@ -116,75 +118,13 @@ def _recorded(now: "_Now", item: dict) -> str:
     return f"{card_names.mark(item['card_id'])}{where}：{item['title']}"
 
 
-def push_card(service: "Service", novel_id: str, card_id: str) -> dict:
-    """作者要推演时给他看的那张卡：不在清单里，回答也走 act。"""
-    with novels.session(service.root, novel_id) as s:
-        aims, name = deduction.starting_aims(s, card_id), card_names.name_of(s, card_id)
-    asked = {
-        "origin": aims["opening"],
-        "ending": aims["endpoint"],
-        "needs_pace": not aims["pace"],
-        "mode": deduction.ASK,
-    }
-    more = {"card_id": card_id, "push": asked, "yes": "开始", "no": "先不推"}
-    return _item(f"push:{card_id}", "decision", "push", "推演", f"推演「{name}」", **more)
-
-
-def swap_card(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict | None:
-    """聊天 AI 要开推，可是会换掉卡上已经写好的起点、终点、节奏：先给他看原来的和要换成的，他点了才换、才推。
-    只是补空着的格就不用，返回 None。"""
-    with novels.session(service.root, novel_id) as s:
-        now = deduction.starting_aims(s, card_id)
-    given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
-    swapped = [
-        f"{deduction.AIMS[k]}原来是「{now[k]}」，换成「{v}」" for k, v in given.items() if v and now[k] and v != now[k]
-    ]
-    if not swapped:
-        return None
-    shown = push_card(service, novel_id, card_id)
-    want = {k: given[k] or now[k] for k in given}
-    asked = {
-        "origin": want["opening"],
-        "ending": want["endpoint"],
-        "pace": want["pace"],
-        "needs_pace": not want["pace"],
-    }
-    return shown | {
-        "body": "；".join(swapped),
-        "push": {**asked, "mode": reply.mode, "steps": reply.steps, "stop_at": reply.stop_at},
-    }
-
-
-def relay_card(service: "Service", novel_id: str, card_id: str) -> dict | None:
-    """「交给 AI」开始前的确认：会做到哪、大约写几章。从推演开始的，同时是一张开推卡。现在接不了是 None。"""
-    if (ahead := relay.plan(service, novel_id, card_id)) is None:
-        return None
-    first, text = ahead
-    more = {"card_id": card_id, "body": text, "yes": "开始", "no": "先不用"}
-    if first == deduce.KIND:
-        more["push"] = push_card(service, novel_id, card_id)["push"]
-    card_type = "push" if first == deduce.KIND else "confirm"
-    return _item(f"relay:{card_id}", "decision", card_type, "交给 AI", "一路写到写完", **more)
-
-
-def _hand_over(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict:
-    ahead = relay.plan(service, novel_id, card_id)
-    if ahead is None:
-        raise Conflict(_GONE)
-    if ahead[0] == deduce.KIND:
-        return push(service, novel_id, card_id, reply, onward=reply.mode)
-    return {"job": relay.go(service, novel_id, card_id, ahead[0], reply.mode)}
-
-
-def push(service: "Service", novel_id: str, card_id: str, reply: Reply, onward: str = "") -> dict:
-    """onward 是推完接着往下做时中途问不问，空着是推完就停。他只要推一段的，也是推完就停。"""
-    if reply.steps or reply.stop_at.strip():
-        onward = ""
+def push(service: "Service", novel_id: str, card_id: str, reply: Reply) -> dict:
+    """旧页面上的开推卡：不在清单里，回答也走 act。"""
     given = {"opening": reply.opening, "endpoint": reply.endpoint, "pace": reply.pace}
     now = deduce.look(service, novel_id, card_id)["aims"]
     aims = {k: v for k, v in given.items() if v and v != now[k]}  # 没改的不算作者定过
     far = {"steps": reply.steps, "until": reply.stop_at.strip()}
-    return {"job": deduce.start(service, novel_id, card_id, mode=reply.mode, aims=aims, relay=onward, **far)}
+    return {"job": deduce.start(service, novel_id, card_id, mode=reply.mode, aims=aims, **far)}
 
 
 # ---- 公用的 ----
@@ -272,6 +212,9 @@ def _said(item: dict, reply: Reply) -> str:
         "own": "",
         "skip": SKIPPED,
         "rest": "后面都你来",
+        "redo": "重来",
+        "turn": "换一个转折点",
+        "end": "这个阶段到这里结束",
     }
     words |= {x["key"]: x["text"] for x in item.get("options", [])}
     return "，".join(dict.fromkeys(filter(None, [words.get(reply.key), reply.text, reply.reason])))
@@ -365,7 +308,7 @@ def _record_again(now: _Now, item: dict, reply: Reply) -> dict:
     return {"job": now.service.retry_chapter_update(now.novel_id, item["card_id"], _own_id(item))}
 
 
-# ---- 推演、升级停下来问的 ----
+# ---- 升级停下来问的；处理问题要重推一步的、旧页面开的推演也会来问 ----
 
 _ABOUT = {
     "way": ("decision", "选择走向"),
@@ -488,85 +431,56 @@ def _tell_outdated(now: _Now, item: dict, reply: Reply) -> dict:
     return {"job": volume_plan.resume(now.service, now.novel_id, _own_id(item))["job"]}
 
 
-# ---- 阶段卡：展开好的草稿，阶段之间多出来的一件事，AI 重写过的名称和介绍 ----
+# ---- AI 起草、等他定的：阶段卡、这一章写什么、转折点 ----
 
 
-def _drafts(now: _Now) -> Iterator[dict]:
+_IDEAS = {  # 草稿的种类 -> (画哪种卡, 标签, 点头的按钮)
+    drafts.STAGE: ("stage_card", "阶段卡", "就这样定"),
+    drafts.CHAPTER: ("chapter_ideas", "定这一章", "定下，开写"),
+    drafts.TURN: ("turning_point", "转折点", "定下，开写"),
+}
+
+
+def _ideas(now: _Now) -> Iterator[dict]:
+    """draft 是这份草稿的全部，形状见 outline.shown。卡上正干着活时照样摆着，busy 是在干什么：这时答不了，要等它做完或先停掉。"""
     with now.session() as s:
-        found = stages.drafts(s)
-    for x in found:
-        if now.service.jobs.holder(now.novel_id, x["card_id"]):
-            continue
-        more = {
-            "card_id": x["card_id"],
-            "link": ids.make_ref("stage", x["stage_id"]),
-            "body": x["premise"],
-            "work": True,
-            "details": [
-                {"label": y["name"], "text": "\n".join(filter(None, [y["intro"], *y["steps"]]))} for y in x["stages"]
-            ],
-            "yes": "采纳",
-        }
-        title = f"梗概展开成了 {len(x['stages'])} 个阶段"
-        yield _item(f"draft:{_mark(x['stages'])}", "decision", "proposal", "剧情草稿", title, **more)
+        found = [(x["card_id"], outline.shown(s, x)) for x in drafts.waiting(s)]
+    for card_id, draft in found:
+        card_type, label, yes = _IDEAS[draft["kind"]]
+        held = now.service.jobs.holder(now.novel_id, card_id)
+        more = {"card_id": card_id, "link": refs.card_ref(card_id), "draft": draft, "yes": yes, "no": "先不定"}
+        more["busy"] = held["label"] if held else ""
+        yield _item(f"idea:{draft['id']}", "decision", card_type, label, _idea_title(draft), **more)
 
 
-def _tell_draft(now: _Now, item: dict, reply: Reply) -> dict:
-    service, novel_id, stage_id = now.service, now.novel_id, ids.id_of(item["link"])
+def _idea_title(draft: dict) -> str:
+    if draft["kind"] == drafts.CHAPTER:
+        return f"第 {draft['no']} 章写什么？"
+    if draft["kind"] == drafts.TURN:
+        return f"第 {draft['no']} 章写到转折点，怎么选？"
+    if draft["stage"]:
+        return f"给「{draft['stage']['name'] or '这个阶段'}」加一个转折点"
+    return f"第 {draft['no']} 个阶段这样写，行吗？"
+
+
+def _tell_idea(now: _Now, item: dict, reply: Reply) -> dict:
+    """yes 定下（body 是他改过的格子、挑的几条，形状见 outline.settle）；redo 照 text 重来，keep 是留着的几条；
+    turn 只换阶段卡上的转折点；end 是这个阶段到这里结束；no 是丢掉。"""
+    service, novel_id, card_id, draft = now.service, now.novel_id, item["card_id"], item["draft"]
+    service.ensure_card_free(novel_id, card_id)
     if reply.key == "yes":
-        return {"job": deduce.adopt(service, novel_id, stage_id, mode=reply.mode)}
-    if reply.key == "own":  # 补一句，重来
-        return {"job": stages.expand(service, novel_id, item["card_id"], stage_id=stage_id, wish=reply.text)}
-    return {"change_id": stages.drop_draft(service, novel_id, stage_id)}
-
-
-def _between(now: _Now) -> Iterator[dict]:
+        return outline.settle(service, novel_id, draft["id"], reply.body)
+    if reply.key == "redo":
+        return {"job": outline.draft(service, novel_id, card_id, draft["kind"], reply.text, reply.keep)}
+    if reply.key == "turn" and draft["kind"] == drafts.STAGE:
+        return {"job": outline.another_turn(service, novel_id, draft_id=draft["id"], wish=reply.text)}
+    if reply.key == "end" and draft["stage"]:
+        return ending.end_stage(service, novel_id, draft["stage"]["id"])
+    if reply.key != "no":
+        raise InvalidInput("这张卡上没有这个选项")
     with now.session() as s:
-        found = stages.questions(s)
-    for x in found:
-        if now.service.jobs.holder(now.novel_id, x["card_id"]):
-            continue
-        more = {k: x[k] for k in ("body", "link", "options", "card_id")}
-        more |= {"skippable": True, "work": True}
-        yield _item(f"between:{x['id']}", "decision", "question", "阶段之间", x["title"], **more)
-
-
-def _tell_between(now: _Now, item: dict, reply: Reply) -> dict:
-    key = stages.NOTE if reply.key == "skip" else reply.key
-    if key not in (stages.STEP, stages.REPUSH, stages.NOTE):
-        raise InvalidInput("请点一个选项")
-    return stages.settle(now.service, now.novel_id, _own_id(item), key, mode=reply.mode)
-
-
-def _rewritten(now: _Now) -> Iterator[dict]:
-    with now.session() as s:
-        found = stages.rewritten(s)
-    for card_id, mine in found.items():
-        things = [
-            {"id": x["id"], "kind": "stage", "name": x["name"], "text": x["intro"], "link": f"stage:{x['id']}"}
-            for x in mine
-        ]
-        more = {
-            "card_id": card_id,
-            "link": refs.card_ref(card_id),
-            "groups": _grouped(things),
-            "work": True,
-            "yes": "就这样",
-            "no": "先放着",
-        }
-        title = f"AI 重写了 {len(mine)} 张阶段卡的名称和介绍"
-        yield _item(f"stages:{_mark(things)}", "tip", "batch", "阶段卡", title, **more)
-
-
-def _tell_rewritten(now: _Now, item: dict, reply: Reply) -> dict:
-    if reply.key != "yes":
-        return {}
-    listed = [x["id"] for group in item["groups"] for x in group["items"]]
-    with now.deciding("确认了阶段卡") as change:
-        for stage_id in listed:
-            if reply.picks is None or stage_id in reply.picks:
-                stages.confirm(now.service, now.novel_id, stage_id)
-    return {"change_id": change.id}
+        drafts.drop(s, draft["id"])
+    return {}
 
 
 # ---- 融合方案 ----
@@ -589,42 +503,6 @@ def _tell_blend(now: _Now, item: dict, reply: Reply) -> dict:
     if reply.key == "own":
         return {"job": blending.redo(now.novel_id, reply.text)["job"]}
     blending.drop(now.novel_id)
-    return {}
-
-
-# ---- 分章方案 ----
-
-
-def _plans(now: _Now) -> Iterator[dict]:
-    with now.session() as s:
-        ready = select(ChapterPlan.id, ChapterPlan.card_id).where(ChapterPlan.state == chapter_plans.READY)
-        for plan_id, card_id in s.execute(ready).all():
-            plan = chapter_plans.look(s, card_id)
-            title = f"重新分章：{len(plan['replaced'])} 章换成 {len(plan['chapters'])} 章"
-            kept = "、".join(str(x["no"]) for x in plan["kept"])
-            more = {
-                "body": _lines(kept and f"第 {kept} 章不动", *plan["notes"]),
-                "link": refs.card_ref(card_id),
-                "details": [
-                    {"label": f"{x['title']}（第 {x['first']}～{x['last']} 步）", "text": x["story"]}
-                    for x in plan["chapters"]
-                ],
-                "yes": "采用",
-            }
-            if plan["stale"]:
-                title, more["yes"], more["stale"] = "分好章以后剧情又改过，对不上了", "重新分章", True
-            yield _item(f"plan:{plan_id}", "decision", "proposal", "分章", title, card_id=card_id, **more)
-
-
-def _tell_plan(now: _Now, item: dict, reply: Reply) -> dict:
-    service, novel_id, card_id = now.service, now.novel_id, item["card_id"]
-    if reply.key == "yes" and item.get("stale"):
-        return {"job": chapters.start(service, novel_id, card_id)}
-    if reply.key == "yes":
-        return {"change_id": chapters.adopt(service, novel_id, card_id)}
-    service.ensure_card_free(novel_id, card_id)
-    with now.session() as s:
-        chapter_plans.drop(s, card_id, reply.reason)
     return {}
 
 
@@ -901,15 +779,12 @@ _SOURCES: dict[str, tuple[Callable, Callable]] = {
     "ask": (_asked, _tell_asked),
     "open": (_opening_asks, _tell_opening),
     "volume": (_volume_asks, _tell_volume),
-    "between": (_between, _tell_between),
-    "draft": (_drafts, _tell_draft),
+    "idea": (_ideas, _tell_idea),
     "blend": (_blended, _tell_blend),
-    "plan": (_plans, _tell_plan),
     "card": (_cards, _tell_card),
     "rework": (_revised, _tell_revised),
     "pending": (_waiting, _tell_waiting),
     "others": (_disagreeing, _tell_disagreeing),
     "issue": (_issues, _tell_issue),
-    "stages": (_rewritten, _tell_rewritten),
     "outdated": (_outdated, _tell_outdated),
 }

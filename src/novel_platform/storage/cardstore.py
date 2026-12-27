@@ -57,6 +57,8 @@ def card_dict(c: Card) -> dict:
         "preview": mdsections.core_preview(c.body),
         "core": mdsections.core_text(c.body),
         "people": list(c.people),
+        "scenes": [dict(x) for x in c.scenes],  # 作者想看的场景 [{text, used_in 写在了哪一章}]
+        "finished": c.finished,  # 作者说这张卡写完了
     }
 
 
@@ -121,11 +123,6 @@ def reject_card(root: Path, novel_id: str, card_id: str) -> None:
         if card.pending != PENDING_NEW:
             raise InvalidInput("这张卡已经认可或开始写了，不能再拒绝")
         card.pending = PENDING_REJECTED
-
-
-def finish_card(s: Session, card_id: str) -> None:
-    """作者说这张卡写完了。"""
-    card_row(s, card_id).finished = True
 
 
 def people_named_in(s: Session, text: str) -> list[tuple[str, str]]:

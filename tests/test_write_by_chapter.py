@@ -21,6 +21,7 @@ from novel_platform.storage import (
     pending,
     route,
     seeds,
+    timeline,
 )
 from novel_platform.storage.models import Card, Chapter, Character, Seed, SettingChange, Stage, Step, StepChapter
 from novel_platform.writing import ending, write_chapter
@@ -553,7 +554,7 @@ def test_a_noted_seed_he_plans_to_close_later_is_not_taken_away(b):
     assert b.cells(Seed, mark, "planted")
     assert b.cells(Step, b.points(second)[0]["id"], "noted") is False
     with novels.session(b.root, b.nid) as s:
-        assert [x["what"] for x in seeds.open_after(s, first)] == [MARK["一句话"]]
+        assert [x["what"] for x in seeds.open_until(s, timeline.after_chapter(first))] == [MARK["一句话"]]
 
 
 def test_undoing_a_chapter_does_not_mark_the_one_planned_after_it(b):

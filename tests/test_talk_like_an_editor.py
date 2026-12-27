@@ -1,4 +1,4 @@
-"""作者从「想开本新的」聊到写完一章，一共 32 句（真的这样聊过一遍，毛病都出在程序带的话上）。
+"""作者从「想开本新的」聊到写完一章（真的这样聊过一遍，毛病都出在程序带的话上；定阶段、定这一章那一段照现在的走法改过）。
 聊天和读话的假模型照着当时的回；只查程序的事：该带给聊天 AI 的带没带，作者没点头的动没动。"""
 
 import re
@@ -8,12 +8,10 @@ import fake_app
 import fake_world
 import pytest
 from conftest import ai_message
-from fake_story import Teller, new, thought
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage, ToolMessage
 
-from novel_platform import deduce
-from novel_platform.storage import author_notes, chapterstore, deduction, novels, setting_view, timeline
+from novel_platform.storage import author_notes, chapterstore, novels, setting_view, timeline
 
 HEAD = "## 这一轮要做的事"
 FIRST = "在吗，想开本新的，还没想好写啥，就想写那种开着破车逃命的"
@@ -68,19 +66,14 @@ class Talk:
 
     def __init__(self, root, monkeypatch) -> None:
         fake_app._calls.clear()
-        ways = ("先修车，手上留一颗螺丝不拧紧", "把车钥匙扔了")
-        oil = new("过路油", kind="规则", intro="过路口要交一桶油", hinders=True)
-        fake_app._teller = Teller(
-            {
-                ("deduce_think", 1): thought("光头拿枪顶着他修车", 走向不同=True, ways=ways),
-                ("deduce_think", 2): thought(
-                    "车厢里有小孩哭", 走向不同=True, ways=("趁停车换人，抢回老黄先跑", "跟着走")
-                ),
-                ("deduce_think", 3): thought("路口要收过路油", 新东西=[oil]),
-            },
-            ends_at=4,
-            hold_on=("deduce_think", 1),
-        )
+        self.asked: dict[str, list[str]] = {}  # {提示词名: 每次发给它的全文}
+        reply_for = fake_app.reply_for
+
+        def heard(role: str, user: str) -> str:
+            self.asked.setdefault(role, []).append(user)
+            return reply_for(role, user)
+
+        monkeypatch.setattr(fake_app, "reply_for", heard)
         monkeypatch.setitem(fake_world.REPLIES, "read_author", _read)
         monkeypatch.setitem(fake_world.REPLIES, "world_match", _match)
         monkeypatch.setitem(fake_world.REPLIES, "tidy_no", lambda user, n: {"question": "是嫌话绕，还是嫌他装？"})
@@ -123,8 +116,8 @@ class Talk:
     def inbox(self, kind: str = "") -> list[dict]:
         return [x for x in self.client.get(f"{self.url}/inbox").json() if x["id"].startswith(kind)]
 
-    def click(self, item: dict, key: str) -> None:
-        self._post(f"{self.url}/inbox/{item['id']}/act", {"key": key})
+    def click(self, item: dict, key: str, **more) -> None:
+        self._post(f"{self.url}/inbox/{item['id']}/act", {"key": key, **more})
         self.settle()
 
     def slot(self, key: str) -> dict:
@@ -155,12 +148,11 @@ def talk(tmp_path, monkeypatch):
     return Talk(tmp_path, monkeypatch)
 
 
-def test_thirty_three_lines_with_an_author(talk):
+def test_a_whole_talk_with_an_author(talk):
     _opening_the_book(talk)
     _first_card(talk)
-    _pushing(talk)
+    _planning(talk)
     _chapters_and_text(talk)
-    assert talk.count == 33
     # 从头到尾一份系统提示词，历史只往后加
     assert len({request[0].content for request in talk.sent}) == 1
     for earlier, later in zip(talk.sent, talk.sent[1:]):
@@ -229,62 +221,46 @@ def _first_card(talk):
     assert len(told) == 1, "程序刚做完的，AI 要知道，只说一次"
     [card_id] = [x["id"] for x in talk.client.get(f"{talk.url}/shelf").json()]
     talk.card, talk.page = card_id, f"card:{card_id}"
-    heard = talk.say("推吧", "推到哪算完，我先说一个：他开着老黄跑掉。你觉得对，我就开始推。")
+    heard = talk.say("然后呢", "先定这一段要办成什么，我想的是他开着老黄跑掉。你觉得对，我就起一张阶段卡。")
     assert "世界观和主角都定好了" not in heard  # 说过一次就不再说
 
 
-def _pushing(talk):
-    aims = {"opening": "枪顶上来了", "ending": "他开着老黄跑掉，丢了工具箱", "pace": "紧张"}
-    talk.say("行，不过别让他跑得太轻松，丢点啥", "开始推了。", ("start_push", aims), settle=False)
-    assert fake_app._teller.reached.wait(20)
+def _planning(talk):
+    wish = "行，不过别让他跑得太轻松，丢点啥"
+    talk.say(wish, "开始想了。", ("plan_stage", {}))
+    [stage] = talk.inbox("idea:")
+    assert wish in talk.asked["stage_card"][-1]
 
-    # 推着的时候闲聊，不会变成剧情要求
-    heard = talk.say("哈哈我先去点个外卖，你慢慢弄", "去吧，点个热的。", settle=False)
-    assert "用 tell_push 转过去" in _to_do(heard)
-    assert deduce.look(talk.svc, talk.nid, talk.card)["run"]["said"] == []
-    fake_app._teller.release.set()
-    talk.settle()
+    # 摆着卡的时候闲聊、问问题，卡还在，说的什么 AI 看得到
+    heard = talk.say("哈哈我先去点个外卖，你慢慢弄", "去吧，点个热的。")
+    assert "只是闲聊" in _to_do(heard) and talk.inbox("idea:") == [stage]
+    assert stage["draft"]["body"]["goal"] in heard
+    talk.say("外卖到了。诶怎么还有小孩哭，哪来的小孩", "还没写死。")
+    assert talk.inbox("idea:") == [stage]
 
-    [fork] = talk.inbox("ask:")
-    heard = talk.say("外卖到了。诶怎么还有小孩哭，哪来的小孩", "还没写死。")
-    assert talk.inbox("ask:") == [fork] and all(x["text"] in heard for x in fork["options"])
+    # 说了想怎么改：一字不差地带进重起的那一份
     said = "那肯定得留个螺丝不给他拧紧啊，老实人也有脾气"
-    key = fork["options"][0]["key"]
-    talk.say(said, "螺丝那条好。", ("tell_push", {"words": "留个螺丝不给他拧紧", "key": key}))
+    talk.say(said, "这就改。", ("revise_draft", {}))
+    [stage] = talk.inbox("idea:")
+    assert stage["draft"]["said"] == [wish, said] and said in talk.asked["stage_card"][-1]
+    talk.click(stage, "yes")
 
-    # 停在第 2 步时问前面的事：前面推好的都带着
-    [fork] = talk.inbox("ask:")
     heard = talk.say("等会儿，前面那颗螺丝是哪个轮子来着，会不会翻车啊", "还没写是哪个。")
-    assert "推好的剧情" in heard and "手上留一颗螺丝不拧紧" in heard and talk.inbox("ask:") == [fork]
-    talk.say("第一个", "就这么定。")
-    [rule] = talk.inbox("ask:")
-    assert rule["id"] != fork["id"] and "过路油" in rule["title"]
-
-    # 「好」后面带了别的话，不算答应
-    heard = talk.say("好，先放着，我接个电话", "去接，这条先留着。")
-    assert talk.inbox("ask:") == [rule] and "你不能替他答" in _to_do(heard)
-    for _ in range(8):  # 他自己一件件点
-        if not (waiting := talk.inbox("ask:")):
-            break
-        talk.click(waiting[0], waiting[0]["options"][0]["key"] if waiting[0]["type"] == "question" else "yes")
-    assert deduce.look(talk.svc, talk.nid, talk.card)["run"]["account"]
-    with novels.session(talk.root, talk.nid) as s:
-        assert deduction.aims(s, talk.card)["endpoint"] == aims["ending"]
-
-    heard = talk.say("我看完了，桥洞那段有点水，躲一下就过去了？没劲。你觉得咋整", "让他主动一把。")
-    assert "他点了：" in heard and "推演「加油站的枪」推完了" in heard and "推好的剧情" in heard
-    steps = talk.client.get(f"{talk.url}/cards/{talk.card}/route").json()["steps"]
-    change = {"step": f"step:{steps[-1]['id']}", "choice": "把趴窝的车打着，推下坡引开人", "why": "没劲"}
-    talk.say("可以可以，就这么改。对了那小孩后面得用上，别忘了", "这一步正在改。", ("reroute", change))
-    for item in talk.inbox("ask:"):
-        talk.click(item, "ignore" if item["type"] == "question" else "yes")
+    assert "他点了：第 1 个阶段这样写，行吗？" in heard and "路线图" in heard and _to_do(heard) == ""
+    assert "下一步是：定「加油站的枪」的第 1 章写什么" in heard
+    talk.say("那就定第一章吧", "想几条给你挑。", ("plan_chapter", {}))
+    [ideas] = talk.inbox("idea:")
+    heard = talk.say("第一个", "点一下第一条就开写。")
+    assert "请他在卡上点" in _to_do(heard) and talk.inbox("idea:") == [ideas]
+    assert all(x["text"] in heard for x in ideas["draft"]["body"]["ideas"])
+    talk.click(ideas, "yes", body={"picked": [{"n": 1}]})
 
 
 def _chapters_and_text(talk):
     note = ("note_author", {"kind": "以后用", "words": "那小孩后面得用上"})
-    talk.say("分章分章。我说那小孩后面得用上你记住没", "开始分章了。那小孩我记着呢。", note, ("split_chapters", {}))
-    heard = talk.say("写吧，先写一章我瞅瞅", "第一章开写了。", ("write_chapter", {}))
-    assert "- 以后用：那小孩后面得用上" in heard and "分好章了" in heard
+    talk.say("对了那小孩后面得用上，别忘了", "记着呢。", note)
+    heard = talk.say("写完了没，我瞅瞅", "第一章写好了。")
+    assert "- 以后用：那小孩后面得用上" in heard and "写好了第 1 章" in "".join(m.content for m in talk.sent[-1][1:])
     index = chapterstore.chapter_index(talk.root, talk.nid, talk.card)
     assert [x["status"] for x in index].count(chapterstore.DONE) == 1
     chapter = index[0]["id"]

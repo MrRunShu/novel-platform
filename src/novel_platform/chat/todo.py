@@ -8,11 +8,11 @@ import re
 from functools import partial
 from typing import TYPE_CHECKING
 
-from novel_platform import asking, deduce, inbox
+from novel_platform import asking, inbox, outline
 from novel_platform.chat.page import CARD, VOLUME, WORLD, Page
 from novel_platform.errors import InvalidInput
 from novel_platform.llm.models import Task
-from novel_platform.planning import promote, volume_plan
+from novel_platform.planning import volume_plan
 from novel_platform.planning.tidy_no import tidy_no
 from novel_platform.storage import activity, author_notes, changelog, novels
 from novel_platform.storage import jobs as job_store
@@ -32,7 +32,7 @@ def before_reply(service: "Service", novel_id: str, page: Page, text: str, last_
         if page.kind == VOLUME:
             return _volume(service, novel_id, page.id, text, last_reply)
         if page.kind == CARD:
-            return _push(service, novel_id, page.id, text, last_reply)
+            return _card(service, novel_id, page.id, text, last_reply)
     except InvalidInput as exc:  # 问题刚在别处答了、活刚做完：照平常聊
         _log.info("这句话没转成：%s", exc)
     return ""
@@ -96,37 +96,36 @@ def _volume(service: "Service", novel_id: str, volume_id: str, text: str, last_r
     return asking.brief(heard)
 
 
-# ---- 推演、升级 ----
+# ---- 故事卡：摆着的草稿，升级、重推一步停下来问的 ----
 
 
-def _push(service: "Service", novel_id: str, card_id: str, text: str, last_reply: str) -> str:
+def _card(service: "Service", novel_id: str, card_id: str, text: str, last_reply: str) -> str:
     job = service.jobs.holder(novel_id, card_id)
-    if job is None or job["kind"] not in (deduce.KIND, promote.KIND):
+    if job and job["state"] == job_store.WAITING:
+        return _asked(service, novel_id, job, text, last_reply)
+    thinking = job is not None and job["kind"] == outline.KIND
+    waiting = [x["title"] for x in inbox.listing(service, novel_id, card_id) if x.get("draft")]
+    if not (thinking or waiting):
         return ""
-    if job["state"] == job_store.RUNNING:
-        if job["kind"] == promote.KIND:
-            return ""
-        return f"{HEAD}- 剧情正在后台推。他这句话要是在说剧情该怎么走，用 tell_push 转过去；说以前的哪条要求不算了，用 note_author 去掉；闲聊就照常聊。"
+    now = f"正在后台{job['label']}" if thinking else f"摆在他面前、等他定的是「{waiting[0]}」"
+    then = "带上他这句话从头想" if thinking else "照他的话重出一份"
+    return (
+        f"{HEAD}- {now}。他这句话要是说了想怎么改、想换成什么样的，就用 revise_draft {then}，不要只在嘴上答应。\n"
+        "- 他只是闲聊、问问题，照常聊，什么都不用动，那张卡还摆着。他像是在挑其中一条，就请他在卡上点，你不能替他点。"
+    )
+
+
+def _asked(service: "Service", novel_id: str, job: dict, text: str, last_reply: str) -> str:
     question = job["detail"]["question"]
     if key := picked_in(question, text, last_reply):
         inbox.act(service, novel_id, f"ask:{question['id']}", inbox.Reply(key))
         chosen = next(x["text"] for x in question["options"] if x["key"] == key)
         return f"{HEAD}- {job['label']}停下来问他「{question['title']}」，他选了「{chosen}」，已经替他答上，后台接着往下做了。用一句话接住就行。"
     options = "\n".join(f"  - {x['key']}：{x['text']}{x['effect'] and '，' + x['effect']}" for x in question["options"])
-    told = f"{HEAD}- {job['label']}停在{question['place']}，在等他定：{question['title']}{question.get('body', '')}\n{options}\n"
-    if job["kind"] == deduce.KIND:
-        told += "- 他要是在说剧情该怎么走、哪里不要怎样，用 tell_push 记下，key 不填：接着推时会照着来。\n"
-    if can_answer_by_words(question):
-        return (
-            told
-            + "- 他这句话要是明说了选哪一条，用 tell_push 替他答上。没明说就别替他选，照他的话正常聊，问题还摆在那里，不用再问一遍。"
-        )
-    return told + "- 这一问要他自己点，你不能替他答。照他的话正常聊；他像是在答，就请他在下面点一下，有话可以写在里面。"
-
-
-def can_answer_by_words(question: dict) -> bool:
-    """能不能由聊天 AI 从他的话里认出选了哪条。要加规矩、开新线、处理漏洞、收进设定的不行，要他自己点，或整句话就是那个选项。"""
-    return question["about"] in ("way", "ending") and not question.get("adds")
+    return (
+        f"{HEAD}- {job['label']}停在{question['place']}，在等他定：{question['title']}{question.get('body', '')}\n{options}\n"
+        "- 这一问要他自己点，你不能替他答。照他的话正常聊；他像是在答，就请他在下面点一下，有话可以写在里面。"
+    )
 
 
 _FILLER = re.compile(r"^(?:那就|那|就|我选|选|我要|嗯+|哦+)|(?:吧|啊|呀|啦|了|呗|嘛|的)$")

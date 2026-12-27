@@ -8,7 +8,7 @@ from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
 
-from novel_platform import deduce, errors, relay
+from novel_platform import deduce, errors, next_step, outline
 from novel_platform.chat.agent import ChatManager
 from novel_platform.jobs import Jobs
 from novel_platform.llm import trace
@@ -29,6 +29,8 @@ from novel_platform.storage import (
 from novel_platform.world import blend, opening
 from novel_platform.writing import rework, write_chapter
 
+_ON_CARD = (write_chapter.KIND, deduce.KIND, chapters.KIND)  # 做完以后，下一步还在那张故事卡上的活
+
 
 class Service:
     def __init__(self, root: Path, models: Models) -> None:
@@ -40,7 +42,16 @@ class Service:
             self.root, self.jobs, lambda nid, task: self.model_for(nid, task, "融合"), self.opening
         )
         self.chat = ChatManager(self)
-        self.jobs.on_done = lambda novel_id, job: relay.after(self, novel_id, job)
+        self.jobs.on_done = self._tell_done
+
+    def _tell_done(self, novel_id: str, job: dict) -> None:
+        """一件活做完：在对话里留一份交代，后面写上下一步。这件活还没放掉位子，算下一步时当它已经不占着了。"""
+        following = None
+        if job["kind"] in _ON_CARD:
+            following = next_step.decide(next_step.card_now(self, novel_id, job["owner_id"], but=job["id"]))
+        elif job["kind"] == opening.KIND:  # 开完书接着写第一张故事卡
+            following = next_step.look(self, novel_id)
+        self.chat.report(novel_id, job, following)
 
     # ---- 模型 ----
 
@@ -118,6 +129,8 @@ class Service:
         if kind == blend.KIND:
             again = {blend.RUNNING: self.blending.redo, blend.ADOPTING: self.blending.adopt}
             return again.get(job["detail"]["doing"], self.blending.look_again)(novel_id)["job"]
+        if kind == outline.KIND:
+            return outline.resume(self, novel_id, job)
         if kind == promote.KIND:
             return promote.resume(self, novel_id, owner_id)
         if kind == volume_plan.KIND:

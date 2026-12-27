@@ -16,7 +16,7 @@ from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import chapterstore, checks, ids, novels
 from novel_platform.storage.files import stamp
 from novel_platform.storage.models import Chapter, Line, Seed, Step, StepChapter
-from novel_platform.storage.timeline import Moment, Timeline, after_chapter
+from novel_platform.storage.timeline import Moment, Timeline
 
 CODE_PREFIX = "S"  # 给 AI 看的没收伏笔清单里的短编号 S1、S2……
 _NOT_WRITTEN = "这一章还没写。伏笔要写进正文才算埋下，等写完再记"
@@ -143,13 +143,19 @@ def new_seed(s: Session, what: str, *, line_id: str | None = None) -> Seed:
 
 
 def on_steps(s: Session, step_ids: list[str]) -> dict[str, dict]:
-    """{步 id: {plants: 这一步埋下的, closes: 这一步收了的}}，每笔 {id, what}。"""
-    out = {i: {"plants": [], "closes": []} for i in step_ids}
+    """{步 id: {plants: 这一步埋下的, closes: 这一步收了的, recalls: 这一步提到的}}，每笔 {id, what}。"""
+    out = {i: {"plants": [], "closes": [], "recalls": []} for i in step_ids}
     mine = Seed.step_id.in_(step_ids) | Seed.close_step_id.in_(step_ids)
     for seed in s.scalars(select(Seed).where(mine).order_by(Seed.created)):
         for column, key in ((seed.step_id, "plants"), (seed.close_step_id, "closes")):
             if column in out:
                 out[column][key].append({"id": seed.id, "what": seed.what})
+    recalling = select(Step.id, Step.recalls).where(Step.id.in_(step_ids))
+    recalled = {step_id: seed_ids for step_id, seed_ids in s.execute(recalling) if seed_ids}
+    wanted = {x for seed_ids in recalled.values() for x in seed_ids}
+    what = dict(s.execute(select(Seed.id, Seed.what).where(Seed.id.in_(wanted))).all()) if wanted else {}
+    for step_id, seed_ids in recalled.items():
+        out[step_id]["recalls"] = [{"id": x, "what": what[x]} for x in seed_ids if x in what]
     return out
 
 
@@ -243,19 +249,19 @@ def untouched(s: Session, chapter_id: str) -> list[Seed]:
     ]
 
 
-def open_after(s: Session, chapter_id: str) -> list[dict]:
-    """写完这一章时，正文里埋下了、还没收的 [{id, what, label 埋在哪}]，先埋的在前。后面的章才埋的不在内，
-    打算就在这一章收的也不在内：那些由 planned_in 列。"""
+def open_until(s: Session, moment: Moment) -> list[dict]:
+    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的, label 埋在哪, closed_later}]，先埋的在前。
+    那以后才埋的不在内，那以后才收的仍算没收（closed_later）：在前面的故事卡接着写时，后面的事还没有发生。
+    只打算收、还没收的也算没收。"""
     order = Timeline(s)
-    until = order.until(after_chapter(chapter_id))
-    planned = {x["id"] for x in seeds_of_chapters(s, [chapter_id])[chapter_id]["close"]}
-    rows = s.scalars(select(Seed).where(Seed.planted, Seed.closed_chapter_id.is_(None), Seed.id.not_in(planned)))
-    placed = [(x, order.place_of(x)) for x in _sorted(s, order, rows)]
-    return [
-        {"id": x.id, "what": x.what, "label": place.label() if place else ""}
-        for x, place in placed
-        if place is None or place.at < until
-    ]
+    until = order.until(moment)
+    out = []
+    for seed in _sorted(s, order, s.scalars(select(Seed).where(Seed.planted.is_(True)))):
+        place, end = order.place_of(seed), order.chapter(seed.closed_chapter_id)
+        if place and place.at < until and not (end and end.at < until):
+            told = {"chapter_no": place.chapter_no, "label": place.label(), "closed_later": is_closed(seed)}
+            out.append({"id": seed.id, "what": seed.what, **told})
+    return out
 
 
 def _check_what(what) -> str:
@@ -328,19 +334,3 @@ def reopen(s: Session, seed_id: str) -> None:
 def remove(s: Session, seed_id: str) -> None:
     s.delete(_row(s, seed_id))
     s.flush()
-
-
-# ---- 一章一章往下定 ----
-
-
-def open_until(s: Session, moment: Moment) -> list[dict]:
-    """到那时候为止正文里埋下、还没收的 [{id, what, chapter_no 全书第几章埋的}]，先埋的在前。那以后才埋的不在内，那以后才收的仍算没收：
-    在前面的故事卡接着写时，后面的事还没有发生。只打算收、还没收的也算没收。"""
-    order = Timeline(s)
-    until = order.until(moment)
-    out = []
-    for seed in _sorted(s, order, s.scalars(select(Seed).where(Seed.planted.is_(True)))):
-        place, end = order.place_of(seed), order.chapter(seed.closed_chapter_id)
-        if place and place.at < until and not (end and end.at < until):
-            out.append({"id": seed.id, "what": seed.what, "chapter_no": place.chapter_no})
-    return out

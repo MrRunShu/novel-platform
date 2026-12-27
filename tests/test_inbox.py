@@ -1,7 +1,5 @@
 """待处理：每一种都是答一次就消失、答两次报已处理；页面和聊天拿到的是同一份，用同一种回答。"""
 
-import time
-
 import builders
 import fake_app
 import pytest
@@ -30,7 +28,6 @@ from novel_platform.storage import (
     novels,
     pending,
     reworks,
-    route,
     setting_edit,
     setting_view,
     tiers,
@@ -280,22 +277,6 @@ def test_a_card_the_ai_proposed_is_taken_or_refused_and_the_line_in_chat_knows_i
     assert taken["undone"] is True and "undone" not in refused
 
 
-def test_a_new_split_waits_for_him_and_a_stale_one_offers_to_start_over(book):
-    card = book.card()
-    builders.steps(book.root, book.nid, card, "一", "二", "三", "四")
-    for _ in range(2):
-        assert book.client.post(f"{book.url}/cards/{card}/chapter-plan", json={}).status_code == 200
-        book.wait()
-    item = book.only("plan")
-    assert item["title"] == "重新分章：2 章换成 4 章" and len(item["details"]) == 4
-    builders.steps(book.root, book.nid, card, "五")
-    stale = book.only("plan")
-    assert stale["yes"] == "重新分章" and stale["stale"]
-    book.act(stale, "yes")
-    assert book.act(book.only("plan"), "yes")["change_id"]
-    assert len(chapterstore.chapter_index(book.root, book.nid, card)) == 5
-
-
 # ---- 出错、开推、占着 ----
 
 
@@ -319,11 +300,9 @@ def test_a_failed_job_can_be_put_away(tmp_path):
     assert inbox.listing(t.svc, t.nid) == []
 
 
-def test_the_push_card_starts_the_push_and_says_what_is_missing(book):
+def test_the_push_card_of_the_old_page_still_starts_a_push(book):
     card = book.card()
-    step = book.client.get(f"{book.url}/next", params={"card": card}).json()
-    assert step["kind"] == "push" and step["card"]["push"]["needs_pace"] is True
-    url = f"{book.url}/inbox/{step['card']['id']}/act"
+    url = f"{book.url}/inbox/push:{card}/act"
     refused = book.client.post(url, json={"key": "yes", "origin": "身无分文"})
     assert refused.status_code == 400 and "终点" in refused.json()["detail"]
     body = {"key": "yes", "origin": "身无分文", "ending": "站在对岸", "pace": "light", "until": "steps", "steps": 2}
@@ -332,6 +311,7 @@ def test_the_push_card_starts_the_push_and_says_what_is_missing(book):
     with book.session() as s:
         aims = deduction.aims(s, card)
     assert (aims["opening"], aims["endpoint"], aims["pace"]) == ("身无分文", "站在对岸", "轻松")
+    assert "relay" not in book.client.get(f"{book.url}/next", params={"card": card}).json()
 
 
 def test_a_busy_card_is_refused_with_409_and_says_who_holds_it(book):
@@ -504,51 +484,6 @@ def test_a_person_who_grew_is_moved_up_in_one_click(book):
 # ---- 阶段卡、卷纲、升级 ----
 
 
-def pushed(book) -> str:
-    """推完、归好阶段的一张卡。"""
-    card = book.card()
-    aims = {"opening": "桥断了", "endpoint": "站在对岸", "pace": "轻松"}
-    deduce.start(book.svc, book.nid, card, mode="auto", aims=aims)
-    book.wait()
-    return card
-
-
-def test_a_draft_is_shown_whole_and_can_be_redone_dropped_or_taken(book):
-    card = pushed(book)
-    stages.expand(book.svc, book.nid, card, premise="他进了城")
-    book.wait()
-    draft = book.only("draft")
-    assert (draft["type"], draft["body"], draft["card_id"], draft["work"]) == ("proposal", "他进了城", card, True)
-    assert draft["details"][0]["label"] == "草稿1" and "赶到渡口" in draft["details"][0]["text"]
-    assert book.act(draft, "own", text="短一点")["job"]["kind"] == "expand"
-    again = book.only("draft")
-    assert again["id"] != draft["id"]  # 重新展开的是另一件
-    assert book.act(again, "no")["change_id"]
-    stages.expand(book.svc, book.nid, card, stage_id=again["link"][6:])
-    book.wait()
-    assert book.act(book.only("draft"), "yes", mode="auto")["job"]["kind"] == "push"
-    assert book.client.get(f"{book.url}/cards/{card}/route").json()["drafts"] == {"stages": [], "steps": []}
-
-
-def test_rewritten_names_and_a_thing_between_two_stages_wait_for_him(book):
-    card = pushed(book)
-    steps = [x["id"] for x in book.client.get(f"{book.url}/cards/{card}/route").json()["steps"]]
-    stages.adjust(book.svc, book.nid, card, "拆了", lambda s: route.split(s, steps[2]))
-    book.wait()
-    rewritten = book.only("stages")
-    assert (rewritten["kind"], rewritten["type"], rewritten["card_id"]) == ("tip", "batch", card)
-    [stage] = rewritten["groups"][0]["items"]
-    assert (stage["name"], stage["text"]) == ("名称2", "介绍2")
-    book.act(rewritten, "yes")
-
-    stages.edit(book.svc, book.nid, stage["id"], {"lead_in": "女神从井里伸出一只手"})
-    asked = book.only("between")
-    assert [x["key"] for x in asked["options"]] == ["step", "repush", "note"] and asked[
-        "body"
-    ] == "女神从井里伸出一只手"
-    assert book.act(asked, "skip")["change_id"]  # 跳过就是只记着
-
-
 def test_the_three_questions_of_a_volume_are_answered_like_any_other(book):
     made = volume_plan.create(book.svc, book.nid, {"premise": "他要过江"})["id"]
     first = book.only("volume")
@@ -579,113 +514,6 @@ def test_a_promotion_that_stops_to_ask_is_not_taken_for_a_push(book):
     [volume] = [x for x in book.client.get(f"{book.url}/shelf").json() if x["kind"] == "volume"]
     assert book.client.get(f"{book.url}/volumes/{volume['id']}").json()["ending"]["text"] == "他站在对岸"
     assert [x["title"] for x in book.said("report")] == ["升级为卷了"]
-
-
-# ---- 完全不问、一路写到写完 ----
-
-OPENED = {"key": "yes", "origin": "身无分文", "ending": "站在对岸", "pace": "light"}
-
-
-def _next(book, card: str) -> dict:
-    return book.client.get(f"{book.url}/next", params={"card": card}).json()
-
-
-def _begin(book, item: dict, **body) -> None:
-    done = book.client.post(f"{book.url}/inbox/{item['id']}/act", json={"key": "yes", **body})
-    assert done.status_code == 200, done.text
-
-
-def _until_idle(book, card: str) -> None:
-    """接力的两件之间有一小会儿没有活，要连着几次都没有才算停了。"""
-    idle, deadline = 0, time.monotonic() + 60
-    while idle < 5:
-        assert time.monotonic() < deadline, book.svc.jobs.snapshot(book.nid)["jobs"]
-        book.wait()
-        idle = 0 if book.svc.jobs.holder(book.nid, card) else idle + 1
-        time.sleep(0.05)
-
-
-def test_asking_nothing_covers_one_job_and_the_report_offers_the_next(book):
-    card = book.card()
-    _begin(book, _next(book, card)["card"], **OPENED, mode="auto")
-    _until_idle(book, card)
-    [push] = book.said("report")
-    assert push["next"]["kind"] == "plan" and chapterstore.chapter_index(book.root, book.nid, card) == []
-
-    url = f"{book.url}/cards/{card}"
-    assert book.client.post(f"{url}/chapter-plan", json={"auto": True}).status_code == 200
-    _until_idle(book, card)
-    assert [x["next"]["kind"] for x in book.said("report")] == ["plan", "write"]
-    assert book.client.post(f"{url}/chapters/write", json={"items": [{"mode": "new"}], "auto": True}).status_code == 200
-    _until_idle(book, card)
-    states = [x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)]
-    assert states.count(chapterstore.DONE) == 1 and len(states) > 1
-    assert book.said("report")[-1]["next"]["kind"] == "write"
-
-
-def test_handing_it_over_but_only_one_stretch_stops_after_the_push(book):
-    """「交给 AI」那张卡上选了一个阶段：就推这一段，不接着分章、写正文，也不报错。"""
-    card = book.card()
-    _begin(book, _next(book, card)["relay"], **OPENED, mode="auto", until="event", stop_at="过河以前")
-    _until_idle(book, card)
-    assert [x["kind"] for x in book.said("report")] == ["push"]
-    assert chapterstore.chapter_index(book.root, book.nid, card) == []
-
-
-def test_handing_it_over_goes_on_to_the_last_chapter_and_says_so_first(book):
-    card = book.card()
-    confirm = _next(book, card)["relay"]
-    assert confirm["type"] == "push" and "推演剧情、分章、写正文" in confirm["body"] and "几章" in confirm["body"]
-    _begin(book, confirm, **OPENED, mode="auto")
-    _until_idle(book, card)
-    states = [x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)]
-    assert set(states) == {chapterstore.DONE}
-    said = book.said("report")
-    assert [x["kind"] for x in said] == ["push", "plan", *["write"] * len(states), "write"]
-    assert [x.get("next", {}).get("kind") for x in said] == [None] * (len(said) - 1) + ["next_card"]
-    assert said[2]["title"].startswith("写好了第 1 章") and said[2]["change_id"]
-    assert said[-1]["title"] == f"写完了，一共 {len(states)} 章"
-    assert book.client.post(f"{book.url}/inbox/{confirm['id']}/act", json=OPENED).status_code == 409
-
-
-def test_handing_over_still_stops_at_questions_and_goes_on_after_the_answer(book):
-    fake_app._teller.odd["deduce_think", 3] = thought("桥断了", 走向不同=True)
-    card = book.card()
-    _begin(book, _next(book, card)["relay"], **OPENED)
-    book.wait()
-    assert book.only("ask") and book.said("report") == []
-    for _ in range(6):
-        if not (asked := [x for x in book.inbox() if x["id"].startswith("ask:")]):
-            break
-        _begin(book, asked[0], key="yes" if asked[0]["type"] == "batch" else asked[0]["options"][0]["key"])
-        book.wait()
-    _until_idle(book, card)
-    assert {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)} == {chapterstore.DONE}
-
-
-def test_the_confirmation_counts_the_chapters_when_they_are_known(book):
-    card = book.card()
-    builders.steps(book.root, book.nid, card, "桥断了")
-    for n in range(3):
-        builders.planned_chapter(book.root, book.nid, card, story=f"第{n}件事")
-    with book.session() as s:
-        for stage in route.read(s, card).stages:
-            route.edit_stage(s, stage["id"], {"est_chapters": 5}, route.USER)
-    confirm = _next(book, card)["relay"]
-    assert "大约 5 章" in confirm["body"]
-
-
-def test_stopping_the_relay_stops_everything_after_it_and_resuming_keeps_going(book):
-    card = book.card()
-    _begin(book, _next(book, card)["relay"], **OPENED, mode="auto")
-    book.svc.jobs.stop(book.nid, book.svc.jobs.holder(book.nid, card)["id"])
-    _until_idle(book, card)
-    assert book.said("report") == []
-    [job] = [x for x in book.svc.jobs.snapshot(book.nid)["jobs"] if x["owner_id"] == card]
-    assert job["state"] == "stopped"
-    book.svc.resume_job(book.nid, job["id"])
-    _until_idle(book, card)
-    assert {x["status"] for x in chapterstore.chapter_index(book.root, book.nid, card)} == {chapterstore.DONE}
 
 
 # ---- 第一次用的作者撞上的 ----

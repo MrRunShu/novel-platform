@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from novel_platform.errors import InvalidInput, NotFound
 from novel_platform.storage import cardstore, ids, route
 from novel_platform.storage.files import stamp
-from novel_platform.storage.models import Draft
+from novel_platform.storage.models import Card, Draft
 
 STAGE, CHAPTER, TURN = KINDS = ("stage", "chapter", "turn")
 
@@ -31,6 +31,12 @@ def of_card(s: Session, card_id: str) -> dict | None:
     """这张卡正等作者定的那一份 {id, card_id, kind, body, said, stage_id, created}；没有是 None。"""
     row = s.scalar(select(Draft).where(Draft.card_id == card_id))
     return row and _dict(row)
+
+
+def waiting(s: Session) -> list[dict]:
+    """全书正等作者定的，每项同 of_card，先提的在前。作者不要了的卡上的不算。"""
+    rows = select(Draft).join(Card).where(Card.pending != cardstore.PENDING_REJECTED).order_by(Draft.created)
+    return [_dict(x) for x in s.scalars(rows)]
 
 
 def read(s: Session, draft_id: str) -> dict:

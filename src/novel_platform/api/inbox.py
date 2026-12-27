@@ -2,7 +2,7 @@
 
 下一步的 kind 对应的动作：answer 去看待处理、busy 等它做完、notes 照意见改（rework）、
 world 接着开书（opening/resume；还没开始的，走待处理里选模板的那张卡）、first_card 和 next_card 新建故事卡、
-push 出 card 那张开推卡（回答走 inbox/{id}/act）、plan 分章（chapter-plan）、write 写下一章（chapters/write）。
+stage 起草阶段卡、chapter 起草这一章写什么（都是 cards/{id}/outline，kind 同名）、write 写下一章（chapters/write）。
 """
 
 from typing import Literal
@@ -20,13 +20,15 @@ _PACES = {"light": "轻松", "tense": "紧张"}  # 页面的叫法；开推卡�
 
 
 class ActIn(Body):
-    """作者的回答，左边和聊天里同一种。origin 起的几格只有开推卡用。"""
+    """作者的回答，左边和聊天里同一种。origin 起的几格只有旧页面的开推卡用。"""
 
     key: NonBlank
     text: str = Field("", max_length=TEXT_MAX)
     reason: str = Field("", max_length=TEXT_MAX)
     picks: list[str] | None = None  # 批量里勾上的；不带就是全部
     held: list[str] = []  # 批量里写了意见、让 AI 去改的：这一次不定
+    body: dict = Field(default_factory=dict)  # AI 起草的那几种：改过的格子、挑的几条，形状见 outline 各文件的 settle
+    keep: list[dict] = Field(default_factory=list)  # 换一批时留着的几条 [{n 第几条, text 改过才给}]
     origin: str = Field("", max_length=TEXT_MAX)
     ending: str = Field("", max_length=TEXT_MAX)
     until: Literal["end", "steps", "event"] = "end"
@@ -55,7 +57,7 @@ def _shown(svc: Svc, novel_id: str, item: dict) -> dict:
 def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
     """回 {change_id} 或 {job}，都没有是 {}。答过的、过时的是 409。"""
     reply = inbox.Reply(
-        **body.model_dump(include={"key", "text", "reason", "picks", "held", "mode"}),
+        **body.model_dump(include={"key", "text", "reason", "picks", "held", "body", "keep", "mode"}),
         opening=body.origin,
         endpoint=body.ending,
         pace=_PACES.get(body.pace, body.pace),
@@ -67,11 +69,5 @@ def act(novel_id: str, item_id: str, body: ActIn, svc: Svc):
 
 @router.get("/next")
 def get_next(novel_id: str, svc: Svc, card: str | None = None, notes: bool = False):
-    """接下来做什么。notes 是作者有没处理的意见。要推演时另带 card：只推演这一件的开推卡。
-    能一路往下做时另带 relay：点「交给 AI」先给他看的确认卡，回答也走 inbox/{id}/act。"""
-    step = next_step.look(svc, novel_id, card, notes=notes)
-    if step["kind"] == "push":
-        step["card"] = inbox.push_card(svc, novel_id, step["target"].partition(":")[2])
-    if step["kind"] in ("push", "plan", "write"):
-        step["relay"] = inbox.relay_card(svc, novel_id, step["target"].partition(":")[2])
-    return step
+    """接下来做什么。notes 是作者有没处理的意见。"""
+    return next_step.look(svc, novel_id, card, notes=notes)

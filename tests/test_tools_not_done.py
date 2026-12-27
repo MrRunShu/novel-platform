@@ -36,9 +36,9 @@ def test_a_job_that_cannot_reach_a_model_is_told_to_the_chat_not_thrown(tmp_path
 
     svc = Service(tmp_path, FakeModels(none))
     nid = builders.book(tmp_path)
-    builders.steps(tmp_path, nid, card := builders.card(tmp_path, nid), "桥断了")
-    text, events = chat_tools(svc, nid)["split_chapters"].func(card=f"card:{card}")
-    assert text == f"{NOT_DONE}没开始分章：还没有可用的模型" and events == []
+    card = builders.card(tmp_path, nid)
+    text, events = chat_tools(svc, nid)["plan_stage"].func(card=f"card:{card}")
+    assert text == f"{NOT_DONE}没开始起草：还没有可用的模型" and events == []
 
 
 def test_the_book_with_a_bad_tag_changes_nothing(tmp_path):

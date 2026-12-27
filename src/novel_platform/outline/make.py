@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from novel_platform.outline import drafting
 from novel_platform.outline.material import SEED, names_of
-from novel_platform.storage import changes, chapterstore, drafts, ids, novels, refs, route, seeds
+from novel_platform.storage import changes, chapterstore, drafts, ids, novels, refs, route
 from novel_platform.storage.timeline import Timeline
 from novel_platform.writing import write_chapter
 
@@ -44,9 +44,8 @@ def _add_point(s: Session, stage_id: str, point: dict, *, aside: bool) -> str:
     cells = {"event": point["text"], "aside": aside, **{k: point[k] for k in ("kinds", "viewpoint", "advance")}}
     if point.get("turning"):
         cells |= {"turning": True, "choice": point["choice"], "result": point["effect"], "options": point["options"]}
-    step_id = route.add_step(s, stage_id, cells, route.USER)
     there = names_of(s, point["uses"])  # 提出来以后又删掉的，不登记
-    mark = f"{SEED}:"
-    route.register(s, step_id, [], [x for x in there if not x.startswith(mark)])
-    seeds.set_on_step(s, step_id, [], [ids.id_of(x) for x in there if x.startswith(mark)])
+    recalls = [x for x in there if x.startswith(f"{SEED}:")]
+    step_id = route.add_step(s, stage_id, cells | {"recalls": [ids.id_of(x) for x in recalls]}, route.USER)
+    route.register(s, step_id, [], [x for x in there if x not in recalls])
     return step_id

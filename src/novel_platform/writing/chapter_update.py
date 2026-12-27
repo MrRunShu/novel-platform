@@ -36,6 +36,7 @@ from novel_platform.storage import (
     setting_edit,
     setting_text,
     stage_end,
+    timeline,
 )
 from novel_platform.storage import setting_fields as fields
 from novel_platform.storage.models import Character, Entry, SettingChange, Step
@@ -61,7 +62,7 @@ def update_chapter(desk: Desk, chapter_id: str) -> dict:
     line_ids, line_names = {x["name"]: x["id"] for x in open_lines}, {x["id"]: x["name"] for x in open_lines}
     with novels.session(desk.root, desk.novel_id) as s:
         planned = _planned(s, facts)
-        seeds_left = {f"{_SEED_CODE}{n}": x for n, x in enumerate(seeds.open_after(s, chapter_id), 1)}
+        seeds_left = {f"{_SEED_CODE}{n}": x for n, x in enumerate(_seeds_left(s, chapter_id, planned), 1)}
         wanted, scenes = chapter_notes.wanted_before(s, chapter_id), chapter_notes.scenes_left(s, chapter_id)
     free = [x for x in facts.steps if x["line_id"] in (None, *line_names)]
     on_line = {x["n"]: line_names.get(x["line_id"], "") for x in free}
@@ -146,6 +147,13 @@ def _planned(s: Session, facts: Facts) -> list[dict]:
     for seed in seeds.planned_in(s, chapter_id):
         out.append({"text": f"{'收掉' if seed['closes'] else '埋下'}伏笔：{seed['what']}", "seed": seed})
     return out
+
+
+def _seeds_left(s: Session, chapter_id: str, planned: list[dict]) -> list[dict]:
+    """没收的伏笔。打算就在这一章收的由 _planned 列；后面的章已经收了的不列，免得写成在这里又收一次。"""
+    closing = {x["seed"]["id"] for x in planned if "seed" in x and x["seed"]["closes"]}
+    left = seeds.open_until(s, timeline.after_chapter(chapter_id))
+    return [x for x in left if x["id"] not in closing and not x["closed_later"]]
 
 
 def _told_in(s: Session, change: dict, chapter_ids: list[str]) -> bool:

@@ -49,6 +49,7 @@ from novel_platform.storage.models import Character
 _ONE_CARD = f"{NOT_DONE}没弹出卡：一次只能弹一张卡。等作者答完前一张，再决定还要不要问。"
 _PERSON_KIND, _NEW_KIND, _BOOK, _NEW_VOLUME = "人物", "种类", "书", "新"
 _MOST_OPTIONS = 6
+_STAGE_CELLS = {"name", "situation", "goal", "pace", "end_when"}
 _IDEA_SAVED = "已存成待确认的，作者点头才算数：告诉他你提了什么，不要说已经改了。"
 
 
@@ -297,19 +298,14 @@ def build_tools(ctx: ToolContext) -> list[BaseTool]:
         return f"{done[0]}{told}", [*done[1], *events]
 
     @ctx.tool("没存成")
-    def save_stage(cells: dict, summary: str, stage: str = "", expand: bool = False, wish: str = "", card: str = ""):
-        """改一张阶段卡，或在后面加一段剧情梗概。stage：哪个阶段（stage:…），不填就是加一段，cells 里要有 premise。
-        cells 只写要变的：name（名称）、intro（介绍）、lead_in（前一阶段到它之间的一件事）、est_chapters（预计几章）、premise（梗概，照他说的写）。
-        expand：让 AI 在后台把这段梗概展开成一步步的草稿，他采纳了才算进剧情；对草稿不满意要重来也用它，wish 写他这次的要求。
-        card 是哪张故事卡，不填就是他现在看的这张。"""
-        card_id, stage_id = ctx.card(card), ids.id_of(stage) if stage else ""
-        if expand:
-            premise = cells.get("premise", "")
-            return started(stages.expand(service, novel_id, card_id, premise=premise, stage_id=stage_id, wish=wish))
-        if stage_id:
-            return changed(stages.edit(service, novel_id, stage_id, cells), stage, summary)
-        made = stages.save_premise(service, novel_id, card_id, cells.get("premise", ""))
-        return changed(made["change_id"], ids.make_ref("stage", made["id"]), summary)
+    def save_stage(stage: str, cells: dict, summary: str):
+        """改一张已经定下的阶段卡；还摆着等他定的用 revise_draft，要新的一张用 plan_stage。stage：哪个阶段（stage:…）。
+        cells 只写要变的：name（名字）、situation（处境）、goal（阶段目标）、pace（节奏：紧凑、平稳、舒缓）、end_when（写到什么算完）。"""
+        if unknown := cells.keys() - _STAGE_CELLS:
+            raise InvalidInput(f"阶段卡上不能这样改这几格：{'、'.join(sorted(unknown))}")
+        if not cells:
+            raise InvalidInput("cells 是空的，没写要改什么")
+        return changed(stages.edit(service, novel_id, ids.id_of(stage), cells), stage, summary)
 
     @ctx.tool("没存成")
     def save_line(

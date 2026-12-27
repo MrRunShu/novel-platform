@@ -201,6 +201,8 @@ def test_add_card_stores_source_and_today_and_returns_the_dict(tmp_path, nid, mo
         "preview": "正文",
         "core": "正文",
         "people": [],
+        "scenes": [],
+        "finished": False,
     }
     assert cardstore.read_card(tmp_path, nid, fake_id("abc")) == card
 
@@ -287,6 +289,8 @@ def test_card_dict_has_preview_and_only_the_documented_fields(tmp_path, nid):
         "preview",
         "core",
         "people",
+        "scenes",
+        "finished",
     }
 
 

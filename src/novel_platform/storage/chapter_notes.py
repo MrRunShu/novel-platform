@@ -38,6 +38,13 @@ def wanted_before(s: Session, chapter_id: str) -> dict[str, str]:
     }
 
 
+def last_seen(s: Session) -> dict[str, dict]:
+    """每个人物最后在哪一章出场 {人物引用: {chapter_id, no 全书第几章}}，照故事的先后，不照写的先后。没出场过的不在里面。"""
+    people = dict(s.execute(select(Chapter.id, Chapter.people)).all())
+    told = enumerate((chapter_id for _, chapter_id in Timeline(s).chapters), 1)
+    return {ref: {"chapter_id": chapter_id, "no": no} for no, chapter_id in told for ref in people[chapter_id]}
+
+
 def scenes_left(s: Session, chapter_id: str) -> list[str]:
     """作者想看、这张卡里还没写到的场景。"""
     return [x["text"] for x in _card(s, chapter_id).scenes if not x.get("used_in")]

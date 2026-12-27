@@ -19,12 +19,11 @@ from conftest import (
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
-from novel_platform import inbox
+from novel_platform import inbox, outline
 from novel_platform.app import create_app
 from novel_platform.errors import InvalidInput
 from novel_platform.llm import test_input, trace
 from novel_platform.llm.client import load_prompt
-from novel_platform.planning import chapters
 from novel_platform.service import Service
 from novel_platform.storage import (
     cardstore,
@@ -32,6 +31,7 @@ from novel_platform.storage import (
     db,
     kinds,
     novels,
+    route,
     shelf,
 )
 
@@ -133,7 +133,8 @@ class Book:
                     "jobs",
                     "chapter_plans",
                     "reworks",
-                ):  # 后台活干到哪一步、分章的方案、改好等他定的正文不跟着退回
+                    "drafts",
+                ):  # 后台活干到哪一步、分章的方案、改好等他定的正文、起草好等他定的不跟着退回
                     continue
                 columns = [c[1] for c in conn.execute(f'PRAGMA table_info("{table}")')]
                 rows = [
@@ -184,6 +185,29 @@ def _split_chapters(b):
     builders.steps(b.root, b.nid, cid, "桥断了")
     b.reply(split_reply([(1, 1)]), outline_reply("桥断了。"))
     return f"/cards/{cid}/chapter-plan", {}
+
+
+def _outline(b):
+    cid = b.card()
+    b.reply(_STAGE_CARD)
+    return f"/cards/{cid}/outline", {"kind": "stage"}
+
+
+_STAGE_CARD = '{"名字": "过江", "处境": "桥断了", "阶段目标": "过江", "节奏": "平稳"}'
+
+
+def _stage(b) -> str:
+    return builders.do(b.root, b.nid, route.add_stage, b.card(done=1), {"name": "过江"}, route.USER)
+
+
+def _another_turn(b):
+    stage = _stage(b)
+    b.reply('{"转折点": "船家认得他", "来由": ""}')
+    return f"/stages/{stage}/turn", {}
+
+
+def _end_stage(b):
+    return f"/stages/{_stage(b)}/end", None
 
 
 def _rework(b):
@@ -238,11 +262,9 @@ def _new_card(b):
     b.card(planned=1, source="ai", pending="new")
 
 
-def _plan(b):
-    cid = b.card(planned=1)
-    builders.steps(b.root, b.nid, cid, "桥断了")
-    b.reply(split_reply([(1, 1)]), outline_reply("桥断了。"))
-    chapters.start(b.svc, b.nid, cid)
+def _draft(b):
+    b.reply(_STAGE_CARD)
+    outline.draft(b.svc, b.nid, b.card(), "stage")
     builders.finish_jobs(b.svc, b.nid)
 
 
@@ -263,6 +285,9 @@ _CARD = "/api/novels/{novel_id}/cards/{card_id}"
 _NOVEL = "/api/novels/{novel_id}"
 # 路由 -> (造数据并给出请求, 书的内容该不该变)
 CASES = {
+    _CARD + "/outline": (_outline, False),
+    _NOVEL + "/stages/{stage_id}/turn": (_another_turn, False),
+    _NOVEL + "/stages/{stage_id}/end": (_end_stage, True),
     _CARD + "/chapter-plan": (_split_chapters, True),
     _CARD + "/rework": (_rework, False),
     _CARD + "/chapters/write": (_write_chapter, True),
@@ -277,7 +302,7 @@ ANSWERS = {
     "收下新线": _inbox("pending", lambda b: builders.create_line(b.root, b.nid, "AI 提的线", state="pending")),
     "采纳故事卡": _inbox("card", _new_card),
     "不要故事卡": _inbox("card", _new_card, "no"),
-    "采用分章": _inbox("plan", _plan),
+    "定阶段卡": _inbox("idea", _draft),
     "接着写": _inbox("job", _failed_writing),
 }
 

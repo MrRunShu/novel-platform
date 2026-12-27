@@ -275,6 +275,8 @@ class Step(Base):
     aside: Mapped[bool] = mapped_column(Boolean, default=False)  # 是插曲
     turning: Mapped[bool] = mapped_column(Boolean, default=False)  # 是转折点
     advance: Mapped[bool] = mapped_column(Boolean, default=False)  # 往阶段目标走了一步
+    # 这里用上、提到的旧伏笔（id）。只是提到，不算打算在这里收：收没收由写后更新看正文说
+    recalls: Mapped[list[str]] = mapped_column(JSON, default=list)
     # 写完以后程序从正文里记下的，重写那一章时清掉重记；作者改过就变假，算他定的
     noted: Mapped[bool] = mapped_column(Boolean, default=False)
     # 程序记它时抄下的正文原句：重写那一章时留下来的，再记到同一句就不重复

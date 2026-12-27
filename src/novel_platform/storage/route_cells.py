@@ -47,6 +47,7 @@ class StepCells(Cells):
     aside: StrictBool = Field(False, title="是插曲")
     turning: StrictBool = Field(False, title="是转折点")
     advance: StrictBool = Field(False, title="往阶段目标走了一步")
+    recalls: list[str] = Field([], title="提到的伏笔")
     noted: StrictBool = Field(False, title="写完以后记的")
 
     @model_validator(mode="after")

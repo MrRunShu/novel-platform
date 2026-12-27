@@ -6,7 +6,7 @@ Idea：{text, kinds, viewpoint, why, uses: [引用], advance, ends_stage}。第�
 
 import re
 from functools import partial
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import Field, StrictBool, StrictInt, model_validator
@@ -157,9 +157,23 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
     if not x.turn:
         if not points:
             raise InvalidInput("先挑一条，或者自己写一句")
-        return make.make_chapter(service, novel_id, found, points, goal=x.goal)
+        return make.make_chapter(service, novel_id, found, points, goal=x.goal) | {"said": _texts(points)}
     if x.goal:
         target = refs.card_ref(found["card_id"])
         with changes.editing(service.root, novel_id, by_author=True, summary="改了阶段目标", target=target) as (s, _):
             route.edit_stage(s, found["stage_id"], {"goal": x.goal}, route.USER)
-    return {"job": turning.draft(service, novel_id, found["card_id"], points=points)}
+    job = turning.draft(service, novel_id, found["card_id"], points=points)
+    return {"job": job, "said": "；".join(filter(None, ["写转折点", _texts(points)]))}
+
+
+def _texts(points: list[dict]) -> str:
+    return "；".join(x["text"] for x in points)
+
+
+def told(body: dict, names: dict[str, str]) -> str:
+    """这份草稿写给模型看。"""
+    lines = []
+    for n, x in enumerate(body["ideas"], 1):
+        uses = "、".join(names[ref] for ref in x["uses"] if ref in names)
+        lines.append(f"{n}. （{'、'.join(x['kinds'])}）{x['text']}" + (f"（用上：{uses}）" if uses else ""))
+    return "\n".join([*lines, *([f"也可以写转折点：{body['turn']}"] if body["turn"] else [])])

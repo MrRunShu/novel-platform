@@ -3,9 +3,10 @@
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from novel_platform import outline
 from novel_platform.api.common import Body, Svc
 from novel_platform.errors import InvalidInput, NotFound
-from novel_platform.storage import cardstore, changes, issues, novels, refs, route
+from novel_platform.storage import cardstore, changes, chapter_notes, issues, novels, refs, route
 
 router = APIRouter(prefix="/api/novels/{novel_id}/cards/{card_id}")
 
@@ -29,15 +30,20 @@ class SettingIn(BaseModel):
 @router.get("/route")
 def read_route(novel_id: str, card_id: str, svc: Svc):
     """这张卡的剧情路线图：阶段、步、章，受影响的步和原因，最后各人手里有什么，还没处理的问题。
+    names 是各阶段引用内容叫什么 {引用: 名字}；last_seen 是每个人物最后在哪一章出场 {人物引用: {chapter_id, no}}。
     drafts 是梗概展开好、还没采纳的 {stages, steps}，每个阶段的 draft_of 是写梗概的那一张。"""
     with novels.session(svc.root, novel_id) as s:
         found, drafts = route.read(s, card_id), route.read_drafts(s, card_id)
         problems = issues.unsolved(s, card_id)
+        names = outline.names_of(s, [ref for x in found.stages for ref in x["refs"]])
+        last_seen = chapter_notes.last_seen(s)
     return {
         "stages": found.stages,
         "steps": found.steps,
         "chapters": found.chapters,
         "drafts": drafts,
+        "names": names,
+        "last_seen": last_seen,
         "affected": found.affected(),
         "holdings": found.holdings(len(found.steps)),
         "issues": problems,

@@ -2,7 +2,7 @@
 
 import builders
 import pytest
-from conftest import chat_history, chat_session, chat_tools
+from conftest import chat_history, chat_session
 from fake_models import FakeModels
 from fake_story import fault, new, outcome, thought
 from fastapi.testclient import TestClient
@@ -12,7 +12,7 @@ from test_opening import Run, _switch, _to_twist, _two_worlds, clash, said, usua
 from novel_platform import deduce, inbox
 from novel_platform.api import opening_asks
 from novel_platform.app import create_app
-from novel_platform.chat import page, todo
+from novel_platform.chat import page
 from novel_platform.planning import volume_ai
 from novel_platform.service import Service
 from novel_platform.storage import (
@@ -80,10 +80,7 @@ def test_what_he_asks_for_while_the_push_waits_is_kept_on_the_card(tale):
     t = tale({("deduce_think", 1): thought("桥断了", 走向不同=True)})
     job = t.push("ask")
     words = "别写成拖油瓶，让她嘴更贱"
-    reply = todo.before_reply(t.svc, t.nid, page.Page(page.CARD, t.card), words, "")
-    assert "用 tell_push 记下" in reply
-    tell = chat_tools(t.svc, t.nid, f"card:{t.card}", said=words)["tell_push"].func
-    assert not tell(words=words)[0].startswith("失败")
+    deduce.say(t.svc, t.nid, t.card, words)
     question = t.svc.jobs.read(t.nid, job["id"])["detail"]["question"]
     assert question == job["detail"]["question"]  # 没替他选
     t.answer(job, question["options"][0]["key"])

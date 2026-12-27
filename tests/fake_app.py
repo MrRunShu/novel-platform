@@ -51,6 +51,7 @@ this_copy.check()
 ROLES = ("chapter_think", "chapter_write", "chapter_check", "chapter_revise", "chapter_update", "chapter_title")
 ROLES += ("stage_check", "card_check", "rework_check", "chapter_split", "chapter_outline", "outline_sync")
 ROLES += (*fake_world.REPLIES, *fake_story.ROLES)
+ROLES += ("stage_card", "stage_turn", "chapter_ideas", "turning_point")
 ROLES += ("chat_title", "chat_system")
 
 CARD = "# 入职第一夜\n\n## 核心\n新员工发现手册多出三页\n\n## 章节安排（建议）\n1. 入席：公司设宴\n2. 夜谈：说出真相"
@@ -154,6 +155,43 @@ def _outlines(user: str) -> str:
     return outline_reply(*told, first=_calls["chapter_outline"])
 
 
+def _stage_card(user: str, n: int) -> str:
+    """阶段卡：每次起草的名字不同，看得出换过；不是第一个阶段的，写上一阶段写完时主角什么样。"""
+    after = "他不再信那本手册" if "## 上一个阶段（写完了）" in user else ""
+    cells = {"名字": f"第{n}稿阶段", "处境": "门锁着，手册多出三页", "阶段目标": "天亮以前走出这栋楼", "节奏": "紧凑"}
+    more = {"结束条件": "他站在大门外", "引用": [], "转折点": f"第{n}稿：手册是他自己写的"}
+    return _json({**cells, **more, "上一阶段写完时": after})
+
+
+def _ideas(user: str, n: int) -> str:
+    """这一章写什么：要几条给几条，每一批的字都不同。最后一条写完，阶段就完了。"""
+    asked = re.search(r"只补 (\d+) 条", user)
+    count = int(asked[1]) if asked else 3
+    kinds = ("麻烦", "关系", "日常")
+    ideas = [
+        {
+            "写什么": f"第{n}批第{i + 1}条：{('电梯停在十三楼', '前台递来一杯水', '他把手册翻到最后一页')[i]}",
+            "类型": [kinds[i]],
+            "理由": "接得上刚才停下的地方",
+            "用上": [],
+            "走一步": i == 0,
+            "阶段完了": i == count - 1,
+        }
+        for i in range(count)
+    ]
+    return _json({"建议": ideas})
+
+
+TURNING = {
+    "出了什么事": "他认出多出来的三页是自己的笔迹",
+    "选法": [
+        {"怎么选": "烧掉手册", "会怎样": "没人再拿它要挟他，也再没人知道真相"},
+        {"怎么选": "照着手册做", "会怎样": "活得下去，但要替公司办事"},
+    ],
+    "名字": [{"名字": "老葛", "是什么": "上一任保管手册的人"}],
+}
+
+
 _teller = fake_story.Teller()
 
 
@@ -164,6 +202,14 @@ def reply_for(role: str, user: str) -> str:
     n = _nth(role)
     if role in fake_world.REPLIES:
         return _json(fake_world.REPLIES[role](user, n))
+    if role == "stage_card":
+        return _stage_card(user, n)
+    if role == "stage_turn":
+        return _json({"转折点": f"第{n}个转折点：前台认得他", "来由": "他进门时前台没有看他的证件"})
+    if role == "chapter_ideas":
+        return _ideas(user, n)
+    if role == "turning_point":
+        return _json(TURNING)
     if role == "chapter_split":
         return _split(user)
     if role == "chapter_outline":
@@ -218,14 +264,14 @@ def _asked_for(said: str, messages: list) -> tuple | None:
     if said.startswith("新故事卡："):
         name = said.removeprefix("新故事卡：")
         return "create_card", {"text": f"# {name}\n\n## 核心\n{name}"}
-    if "一路写到写完" in said:
-        return "write_to_end", {}
-    if "开推" in said:
-        return "start_push", {"opening": "身无分文", "ending": "站在对岸", "pace": "轻松"}
+    if "定阶段卡" in said:
+        return "plan_stage", {}
+    if "定下一章" in said:
+        return "plan_chapter", {}
+    if said.startswith("换一份"):
+        return "revise_draft", {}
     if "补齐卷纲" in said:
         return "save_volume", {"cells": {}, "summary": "补卷纲", "fill": True}
-    if "分章" in said:
-        return "split_chapters", {}
     if "写下一章" in said:
         return "write_chapter", {}
     if said.startswith("改名："):

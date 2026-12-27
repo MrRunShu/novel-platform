@@ -137,6 +137,11 @@ class Timeline:
         place = self._chapters.get(chapter_id)
         return place.chapter_no if place else 0
 
+    def next_no(self, card_id: str) -> int:
+        """在这张卡最后再加一章，是全书第几章。还没采纳的卡开写就算采纳，所以也照全书的号。"""
+        until = {*self.card_ids[: self.card_ids.index(card_id) + 1]}
+        return sum(card in until for card, _ in self.chapters) + 1
+
     def shown(self, chapter: dict) -> int:
         """给作者看时说它是第几章：全书的号；还不能给号的，说是这张卡的第几章。chapter 要有 id、position。"""
         return self.number(chapter["id"]) or chapter["position"]

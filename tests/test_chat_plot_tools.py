@@ -13,7 +13,7 @@ from novel_platform.chat import page, todo
 from novel_platform.llm.client import load_prompt
 from novel_platform.planning import volume_plan
 from novel_platform.service import Service
-from novel_platform.storage import lines, novels, route, turns, volumes, volumestore
+from novel_platform.storage import lines, novels, turns, volumes, volumestore
 
 
 class Reader(Teller):
@@ -93,35 +93,16 @@ def test_a_volume_without_a_name_can_be_named_by_ai(book):
     assert text.startswith("已改") and volumestore.list_volumes(book.root, book.nid)[0]["name"] == "渡江"
 
 
-def test_a_card_is_promoted_and_his_own_words_answer_the_question(book):
+def test_a_card_is_promoted_and_he_answers_the_question_himself(book):
     card = builders.card(book.root, book.nid, body="# 过江\n他要过江")
     book.tool("save_volume", volume=f"card:{card}", cells={"name": "渡江"}, summary="升级")
     brief = book.said(f"card:{card}", "就写到他站在对岸吧")
-    assert "这一卷写到什么算完？" in brief and "tell_push" in brief
-    args = {"key": "own", "words": "他站在对岸"}
-    text, _ = book.tool("tell_push", f"card:{card}", said="就写到他站在对岸吧", **args)
-    assert text.startswith("已经替他答上")
+    assert "这一卷写到什么算完？" in brief and "要他自己点" in brief
+    [asked] = inbox.listing(book.svc, book.nid, card)
+    inbox.act(book.svc, book.nid, asked["id"], inbox.Reply("own", text="他站在对岸"))
+    builders.finish_jobs(book.svc, book.nid)
     [volume] = volumestore.list_volumes(book.root, book.nid)
     assert book.cell(volume["id"], "ending") == ("他站在对岸", "user")
-
-
-def test_stages_are_edited_expanded_and_pushed_again(book):
-    card = builders.card(book.root, book.nid, body="# 过江\n他要过江")
-    scope = f"card:{card}"
-    builders.steps(book.root, book.nid, card, "桥断了", "上了船")
-    [stage] = builders.do(book.root, book.nid, route.read, card).stages
-    ref = f"stage:{stage['id']}"
-    book.tool("save_stage", scope, stage=ref, cells={"name": "找船"}, summary="改名")
-    _, [made] = book.tool("save_stage", scope, cells={"premise": "他进了城"}, summary="加了一段")
-    told = book.material(scope)
-    assert f"### 阶段「找船」（{ref}）" in told and f"### 只写了梗概（{made['data']['ref']}）：他进了城" in told
-    book.tool("save_stage", scope, stage=made["data"]["ref"], cells={}, summary="展开", expand=True, wish="短一点")
-    assert "短一点" in next(x for role, _, x in book.teller.told if role == "stage_expand")
-    assert builders.do(book.root, book.nid, route.read_drafts, card)["steps"]
-    assert book.tool("save_stage", scope, cells={}, summary="x")[0].startswith("失败")
-    before = [x["id"] for x in builders.do(book.root, book.nid, route.read, card).steps]
-    assert book.tool("reroute", scope, step=ref)[0].startswith("已经开始")
-    assert not {x["id"] for x in builders.do(book.root, book.nid, route.read, card).steps} & set(before)
 
 
 def test_a_line_is_opened_given_steps_ended_and_a_candidate_is_used(book):

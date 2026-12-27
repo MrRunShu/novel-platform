@@ -1,4 +1,4 @@
-"""聊天里的另一半工具：让 AI 在后台干活（推演、改走向、分章、写章、融合）、把他说的话转给推演、记下他的要求。
+"""聊天里的另一半工具：让 AI 在后台干活（起草阶段卡、想这一章写什么、写章、改正文、融合）、记下他的要求。
 
 这些活都由专门的调用去做，这里只负责开始。能不能开始、先后对不对由各自的模块管，拒绝的原因原样回给模型。
 """
@@ -11,13 +11,12 @@ from typing import TYPE_CHECKING, Literal
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel
 
-from novel_platform import deduce, inbox
+from novel_platform import inbox, outline
 from novel_platform.asking.quote import original
 from novel_platform.chat import todo
 from novel_platform.chat.page import CARD, VOLUME, Page
 from novel_platform.errors import InvalidInput, NotFound, NovelPlatformError
-from novel_platform.planning import chapters
-from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, ids, novels, refs
+from novel_platform.storage import author_notes, cardstore, chapterstore, deduction, drafts, ids, novels, refs
 from novel_platform.world import library
 from novel_platform.writing import rework
 from novel_platform.writing.write_chapter import start_writing
@@ -121,86 +120,33 @@ def started(job: dict) -> tuple[str, list]:
 def work_tools(ctx: ToolContext) -> list[BaseTool]:
     service, novel_id = ctx.service, ctx.novel_id
 
-    @ctx.tool("没开始推演")
-    def start_push(
-        card: str = "",
-        opening: str = "",
-        ending: str = "",
-        pace: Literal["", "轻松", "紧张"] = "",
-        steps: int = 0,
-        stop_at: str = "",
-        auto: bool = False,
-    ):
-        """开始推演一张故事卡的剧情，或接着没推完的往下推。要先定好 opening（开头主角的处境）、ending（推到哪算完）、pace（节奏）：
-        卡上已经有的不填，他要换掉才填，会先请他点头；缺的你先替他想好，合成一句话问他行不行。steps 推几步就停，0 是推到终点。
-        stop_at：他说了这一次推哪些事、推到哪件事为止，照抄他那段话；ending 是整张卡讲到哪算完，两样别混。auto：他说了这次推演中途不用问他才填 true；推完都会停下来。card 不填就是他现在看的这张。"""
-        far = {"steps": steps or None, "stop_at": stop_at}
-        mode = "auto" if auto else "ask"
-        reply = inbox.Reply("yes", opening=opening, endpoint=ending, pace=pace, mode=mode, **far)
+    def drafting(card_id: str, also: str, start: Callable[[str], dict]) -> tuple[str, list]:
+        """开始起草。他这句话由程序原样带上，不靠模型转述；原来摆着的那份就算他没有填。"""
+        waiting = [x for x in inbox.listing(service, novel_id, card_id) if x.get("draft")]
+        quoted = ctx.quoted and f"（他说的是这一段：「{ctx.quoted}」）"
+        text, events = started(start("\n".join(filter(None, [also.strip(), ctx.said.strip(), quoted]))))
+        gone = [event("asked", title=x["title"], answer="没有填") for x in waiting]
+        return f"{text}他这句话已经带上了。做好以后卡自己会摆出来，你说一句开始了就行。", [*gone, *events]
+
+    @ctx.tool("没开始起草")
+    def plan_stage(also: str = "", card: str = ""):
+        """起草下一张阶段卡：这一段主角的处境、要办成什么、节奏、转折点。故事卡刚建好，或上一个阶段写完了时用；做好给他看，他点头才算。
+        他这句话会自己带上；also：他前几句里说过、这次也要照着的，照抄，没有就不填。card 是哪张故事卡，不填就是他现在看的这张。"""
         card_id = ctx.card(card)
-        if shown := inbox.swap_card(service, novel_id, card_id, reply):
-            return f"{shown['body']}。给他看了，等他点头，还没开始。", [event("confirm", card=shown)]
-        return started(inbox.push(service, novel_id, card_id, reply)["job"])
+        return drafting(card_id, also, lambda wish: outline.draft(service, novel_id, card_id, drafts.STAGE, wish))
 
-    @ctx.tool("没给出确认卡")
-    def write_to_end(card: str = ""):
-        """他要把一张故事卡剩下的全交给你、一路写到写完时用（推演、分章、写正文接着做）；只说推演、只说写某几章的不算。
-        先给他一张确认卡，他点了才开始。"""
-        shown = inbox.relay_card(service, novel_id, ctx.card(card))
-        if shown is None:
-            raise InvalidInput("这张故事卡现在接不下去：已经写完，或有别的事在等他、正在做")
-        return "确认卡已经给他看了，等他自己点，还没开始。", [event("confirm", card=shown)]
+    @ctx.tool("没开始想")
+    def plan_chapter(also: str = "", card: str = ""):
+        """想下一章写什么，给他三条建议挑，挑好马上开写。阶段卡定了、前面的章都写完了时用。also、card 同 plan_stage。"""
+        card_id = ctx.card(card)
+        return drafting(card_id, also, lambda wish: outline.draft(service, novel_id, card_id, drafts.CHAPTER, wish))
 
-    @ctx.tool("没改成")
-    def reroute(step: str, choice: str = "", event: str = "", why: str = "", rejoin: str = "", card: str = ""):
-        """改推好的剧情。step 是哪一步（step:…），填 stage:… 是把那个阶段整个重推。choice：这一步改成这样选；event：在这一步后面加一件事；都不填就从这一步起重想。
-        why 写他的理由。rejoin：改到哪一步接回去（step:…），不填就一直重推到终点。"""
-        if step.startswith("stage:"):
-            return started(deduce.repush_stage(service, novel_id, ids.id_of(step), mode="ask"))
-        card_id, rejoin_id = ctx.card(card), ids.id_of(rejoin) if rejoin else ""
-        written = deduce.preview(service.root, novel_id, card_id, ids.id_of(step), rejoin_id)["chapters"]
-        job = deduce.reroute(
-            service,
-            novel_id,
-            card_id,
-            ids.id_of(step),
-            mode="ask",
-            choice=choice,
-            event=event,
-            why=why,
-            rejoin_id=rejoin_id,
-        )
-        text, events = started(job)
-        if written:
-            text += f"告诉他：第 {'、'.join(map(str, written))} 章已经写了，改完会对不上。"
-        return text, events
-
-    @ctx.tool("没转成")
-    def tell_push(words: str, key: str = ""):
-        """把他说的话转给这张故事卡的推演，正推着、停下来问他、停了都行。他说到剧情该怎么走：words 照抄他那几个字，key 不填，接着推时会照着来；闲聊不转。
-        停下来问他，他这句话已经说明选哪条：key 填那个选项的，words 照抄他说选它的那几个字；
-        问的是写到什么算完、他用自己的话说的，key 填 own。"""
-        card_id = ctx.card("")
-        job = service.jobs.holder(novel_id, card_id)
-        if not original(words, ctx.said):
-            raise InvalidInput("他没有说过这句话，words 要照抄")
-        question = (job and job["detail"].get("question")) or {"about": "", "options": []}
-        own = key == "own" and question["about"] == "ending"
-        if not own and key not in [x["key"] for x in question["options"]]:  # 没说选哪个，就是在提要求
-            deduce.say(service, novel_id, card_id, words)
-            still = "那一问没有替他选，还等着他。" if question["options"] else ""
-            return f"记在这张故事卡上了，接着推、重推、写正文都照着。{still}", []
-        if not todo.can_answer_by_words(question):
-            raise InvalidInput("这一问要他自己点，不能替他定")
-        reply = inbox.Reply(key, text=words) if own else inbox.Reply(key, reason=ctx.said)
-        inbox.act(service, novel_id, f"ask:{question['id']}", reply)
-        return "已经替他答上，后台接着往下做了。", []
-
-    @ctx.tool("没开始分章")
-    def split_chapters(opinion: str = "", card: str = ""):
-        """把一张故事卡推好的剧情分成章，每章写一段要写什么；重新分也用它。写好的章、他改过的章不动。
-        opinion 照抄他对怎么分的意见，没说就不填。已经有没写的章时，分好先给他看，他点头才换。"""
-        return started(chapters.start(service, novel_id, ctx.card(card), opinion))
+    @ctx.tool("没重来")
+    def revise_draft(also: str = "", card: str = ""):
+        """摆在他面前的阶段卡、这一章的建议、转折点，他说了想怎么改、想换成什么样的，照他的话重出一份；正在想的也能带上他这句话从头想。
+        他只是问问题、闲聊，不要用。also、card 同 plan_stage。"""
+        card_id = ctx.card(card)
+        return drafting(card_id, also, lambda wish: outline.redo(service, novel_id, card_id, wish))
 
     @ctx.tool("没开始写")
     def write_chapter(chapter: str = "", wish: str = "", rest: bool = False, card: str = ""):
@@ -258,11 +204,9 @@ def work_tools(ctx: ToolContext) -> list[BaseTool]:
         return "记下了。", []
 
     return [
-        start_push,
-        write_to_end,
-        reroute,
-        tell_push,
-        split_chapters,
+        plan_stage,
+        plan_chapter,
+        revise_draft,
         write_chapter,
         revise_text,
         blend_world,

@@ -20,21 +20,21 @@ from conftest import (
 from fake_models import FakeModels
 from fake_story import Teller, new, thought
 from fastapi.testclient import TestClient
-from tale import AIMS, Tale
+from tale import Tale
 
-from novel_platform import deduce, inbox
-from novel_platform.app import create_app
-from novel_platform.chat import todo
+from novel_platform import inbox
 from novel_platform.chat.todo import picked_in
 from novel_platform.chat.work_tools import Remark
 from novel_platform.llm.models import Task
 from novel_platform.service import Service
-from novel_platform.storage import author_notes, chapterstore, chat_sessions, deduction, novels, route, transcript
+from novel_platform.storage import author_notes, chapterstore, chat_sessions, issues, novels, transcript
 
 FORK = ("deduce_think", 1)
 WAYS = [{"key": "o1", "text": "绕路", "effect": ""}, {"key": "o2", "text": "硬闯", "effect": ""}]
 YES_NO = [{"key": "yes", "text": "要", "effect": ""}, {"key": "no", "text": "换一件事", "effect": ""}]
-ISSUE = [{"key": k, "text": x, "effect": ""} for k, x in (("fix", "照这个改法改"), ("line", "留作悬念"), ("ignore", "忽略"))]
+ISSUE = [
+    {"key": k, "text": x, "effect": ""} for k, x in (("fix", "照这个改法改"), ("line", "留作悬念"), ("ignore", "忽略"))
+]
 
 
 # ---- 他打的字算不算选了 ----
@@ -140,7 +140,7 @@ def test_ten_lines_about_other_things_never_answer_for_him(tmp_path):
     t, chat, job = _stopped(tmp_path, *[ai_message("嗯，说说看。")] * len(CHATTER))
     for text in CHATTER:
         _say(t, text)
-        assert "问题还摆在那里" in _heard(chat)
+        assert "你不能替他答" in _heard(chat)
     assert t.svc.jobs.read(t.nid, job["id"])["detail"]["question"] == job["detail"]["question"]
     assert t.steps[0]["choice"] == ""
 
@@ -154,83 +154,14 @@ def test_a_plain_choice_goes_straight_to_the_push(tmp_path):
     assert done["title"] == "「过江」第 1 步：他怎么办？" and done["answer"].startswith("硬闯")
 
 
-def test_the_ai_may_answer_a_fork_only_with_his_own_words(tmp_path):
-    t, _, job = _stopped(tmp_path)
-    key = job["detail"]["question"]["options"][1]["key"]
-    tool = chat_tools(t.svc, t.nid, f"card:{t.card}", said="他脾气急，肯定直接冲过去")["tell_push"].func
-    assert tool(key=key, words="就硬闯")[0].startswith("失败")  # 他没说过这几个字
-    assert "没有替他选" in tool(key="o9", words="直接冲过去")[0]
-    assert not tool(key=key, words="肯定直接冲过去")[0].startswith("失败")
-    t.wait(job)
-    assert t.steps[0]["choice"] == "硬闯"
-
-
-def test_a_new_rule_is_never_guessed_even_by_the_tool(tmp_path):
+def test_a_new_rule_is_never_guessed(tmp_path):
     rule = new("路引", kind="规则", hinders=True)
     t, chat, job = _stopped(tmp_path, ai_message("嗯。"), odd={FORK: thought("关口要路引", 新东西=[rule])})
     question = job["detail"]["question"]
     assert question["about"] == "new"
     _say(t, "这规矩听着挺有意思")
     assert "你不能替他答" in _heard(chat)
-    tool = chat_tools(t.svc, t.nid, f"card:{t.card}", said="这规矩听着挺有意思")["tell_push"].func
-    assert "要他自己点" in tool(key="yes", words="挺有意思")[0]
     assert t.svc.jobs.read(t.nid, job["id"])["detail"]["question"] == question
-    assert not todo.can_answer_by_words({"about": "way", "adds": [{"ref": "entry:x"}]})  # 选路顺带加规矩的也不行
-
-
-def test_only_what_is_about_the_story_is_passed_on_while_it_is_pushing(tmp_path):
-    told = ai_message("", ("tell_push", {"words": "后面冷一点"}))
-    chat = FakeToolChat(script=[ai_message("去吧。"), told, ai_message("好。")])
-    t = Tale(tmp_path, _Mixed(chat=chat, hold_on=("deduce_think", 3)))
-    job = deduce.start(t.svc, t.nid, t.card, mode="auto", aims=AIMS)
-    assert t.teller.reached.wait(20)
-    _say(t, "哈哈我先去点个外卖，你慢慢弄")
-    assert t.look["run"]["said"] == [] and "用 tell_push 转过去" in _heard(chat)
-    _say(t, "后面冷一点啊")
-    assert t.look["run"]["said"] == [{"n": 3, "text": "后面冷一点"}]
-    t.teller.release.set()
-    t.wait(job)
-    assert _history(t)[-1]["data"]["title"] == "推演「过江」推完了"  # 做完留一份交代，能整次撤
-    assert _history(t)[-1]["data"]["change_id"] == t.look["run"]["id"]
-
-
-def test_the_end_he_wrote_is_changed_only_after_he_clicks(tmp_path):
-    t = Tale(tmp_path, Teller())
-    with t.session() as s:
-        deduction.set_aims(s, t.card, {"endpoint": "站在对岸"})
-    push = chat_tools(t.svc, t.nid, f"card:{t.card}")["start_push"].func
-    text, [shown] = push(opening="身无分文", ending="AI 编的终点", pace="轻松")
-    card = shown["data"]["card"]
-    assert shown["event"] == "confirm" and card["body"] == "终点原来是「站在对岸」，换成「AI 编的终点」"
-    assert "还没开始" in text and t.svc.jobs.holder(t.nid, t.card) is None
-    with t.session() as s:
-        assert (deduction.aims(s, t.card)["endpoint"], deduction.aims(s, t.card)["opening"]) == ("站在对岸", "")
-    body = {"key": "yes", **{k: card["push"][k] for k in ("origin", "ending", "pace", "mode")}}
-    client = TestClient(create_app(t.svc))
-    assert client.post(f"/api/novels/{t.nid}/inbox/{card['id']}/act", json=body).status_code == 200
-    builders.finish_jobs(t.svc, t.nid)
-    assert t.look["aims"]["endpoint"] == "AI 编的终点"
-
-
-def test_filling_only_the_blanks_starts_at_once(tmp_path):
-    t = Tale(tmp_path, Teller())
-    with t.session() as s:
-        deduction.set_aims(s, t.card, {"endpoint": "站在对岸"})
-    _, [started] = chat_tools(t.svc, t.nid, f"card:{t.card}")["start_push"].func(opening="身无分文", pace="轻松")
-    assert started["event"] == "started"
-    builders.finish_jobs(t.svc, t.nid)
-
-
-def test_changing_a_step_already_written_says_which_chapters_will_not_fit(tmp_path):
-    t = Tale(tmp_path, Teller())
-    t.push("auto")
-    step = t.steps[0]["id"]
-    chapter = builders.chapter(t.root, t.nid, t.card, body="他过了桥。")
-    with t.session() as s:
-        route.set_chapters(s, t.card, {chapter: [step]})
-    text, _ = chat_tools(t.svc, t.nid, f"card:{t.card}")["reroute"].func(step=f"step:{step}", why="没劲")
-    assert "第 1 章已经写了，改完会对不上" in text
-    builders.finish_jobs(t.svc, t.nid)
 
 
 def _history(t: Tale) -> list[dict]:
@@ -307,8 +238,10 @@ def test_what_he_clicked_and_what_it_led_to_come_after_his_words_and_are_told_on
     t.wait(job)
     shown = [m.get("event") or m["role"] for m in _history(t)]
     assert shown.index("user") < shown.index("done")
-    for item in [x for x in inbox.listing(t.svc, t.nid) if x["type"] == "question"]:
-        inbox.act(t.svc, t.nid, item["id"], inbox.Reply("ignore"))
+    with t.session() as s:
+        issues.add(s, "漏洞", "桥早就断了", step_id=t.steps[1]["id"])
+    [item] = [x for x in inbox.listing(t.svc, t.nid) if x["type"] == "question"]
+    inbox.act(t.svc, t.nid, item["id"], inbox.Reply("ignore"))
     _say(t, "好了")
     assert "他点了：" in _heard(chat) and "推完了" in _heard(chat) and "他怎么办？ → 绕路" not in _heard(chat)
     _say(t, "再说一句")
@@ -330,16 +263,6 @@ def test_the_chat_rewrites_a_paragraph_he_dislikes_but_only_after_he_agrees(tmp_
     inbox.act(svc, nid, item["id"], inbox.Reply("yes"))
     assert chapterstore.read_card_chapters(tmp_path, nid, card)[0]["body"].split("\n\n")[1] != "灯灭了。"
     assert "找不到" in tool.func(remarks=[Remark(**{**remark, "sentence": "没有这一句"})])[0]
-
-
-def test_asking_in_chat_to_write_to_the_end_shows_a_confirmation_and_starts_nothing(tmp_path):
-    a = Author(tmp_path)
-    card = builders.card(tmp_path, a.nid)
-    a.page = f"card:{card}"
-    a.say("后面都交给你，一路写到写完")
-    [confirm] = [m["data"]["card"] for m in a.history() if m.get("event") == "confirm"]
-    assert confirm["id"] == f"relay:{card}" and "最后一章" in confirm["body"]
-    assert a.svc.jobs.holder(a.nid, card) is None and a.reports() == []
 
 
 def _wait_for(check, seconds: float = 10):
@@ -410,31 +333,30 @@ def test_an_author_writes_a_chapter_without_leaving_the_chat(tmp_path):
     assert svc.opening.look(nid)["step"] == "" and a.reports()[-1]["title"] == "世界观和主角都定好了"
     assert a.reports()[-1]["next"]["kind"] == "first_card"  # 说清接下来做什么
 
-    # 第一张卡 → 开推，停两次：一次打字选，一次点卡；推的时候没停过的地方说一句
+    # 第一张卡 → 阶段卡：聊别的，卡还摆着；说了想怎么改，照他的话重出一份
     a.say("新故事卡：过江")
     [card] = [x["id"] for x in a.client.get(f"{a.url}/shelf").json()]
     a.page = f"card:{card}"
-    a.say("开推吧")
-    [question] = [x for x in a.inbox() if x["id"].startswith("ask:")]
+    a.say("定阶段卡吧")
+    [stage] = [x for x in a.inbox() if x["id"].startswith("idea:")]
     a.say("他现在身上还有多少钱")
-    assert question in a.inbox()  # 聊别的，问题还摆着
-    a.say("绕路")
-    assert question not in a.inbox()
-    for item in [x for x in a.inbox() if x["id"].startswith("ask:")]:
-        a.answer(item, "yes" if item["type"] == "batch" else "ignore")
-    push = a.reports()[-1]
-    assert push["title"] == "推演「过江」推完了" and push["change_id"]
+    assert stage in a.inbox()
+    a.say("换一份，让他欠着钱")
+    [again] = [x for x in a.inbox() if x["id"].startswith("idea:")]
+    assert again["id"] != stage["id"] and again["draft"]["said"] == ["定阶段卡吧", "换一份，让他欠着钱"]
+    assert [m["data"]["answer"] for m in a.history() if m.get("event") == "asked"] == ["没有填"]
+    a.answer(again, "yes")
 
-    # 分章 → 写一章 → 收下变化
-    a.say("分章吧")
-    assert a.reports()[-1]["title"] == "分好章了"
-    a.say("写下一章")
+    # 定这一章 → 写完 → 收下变化
+    a.say("定下一章")
+    [ideas] = [x for x in a.inbox() if x["id"].startswith("idea:")]
+    a.answer(ideas, "yes", body={"picked": [{"n": 1}]})
     written = a.reports()[-1]
-    assert written["title"].startswith("写好了第 1 章")
+    assert written["title"].startswith("写好了第 1 章") and written["next"]["label"] == "定第 2 章"
     for item in [x for x in a.inbox() if x["type"] == "batch"]:
         a.answer(item, "yes")
 
-    # 撤销一处；推演不跟着退回走，别的跟着
+    # 撤销一处；退回到「定下一章」以前：章没了，阶段卡还在
     before = a.say("改名：过江记")
     assert before == "好了。" and novels.get_meta(tmp_path, nid)["title"] == "过江记"
     named = next(m["data"] for m in reversed(a.history()) if m.get("event") == "changed")
@@ -442,9 +364,9 @@ def test_an_author_writes_a_chapter_without_leaving_the_chat(tmp_path):
     assert novels.get_meta(tmp_path, nid)["title"] != "过江记"
     assert next(m["data"] for m in reversed(a.history()) if m.get("event") == "changed")["undone"] is True
 
-    split = next(m for m in a.history() if m["role"] == "user" and m["text"] == "分章吧")
-    a.post(f"{a.url}/chat/{a.sid}/rewind", {"uuid": split["uuid"]})
+    asked = next(m for m in a.history() if m["role"] == "user" and m["text"] == "定下一章")
+    a.post(f"{a.url}/chat/{a.sid}/rewind", {"uuid": asked["uuid"]})
     assert chapterstore.chapter_index(tmp_path, nid, card) == []
-    assert deduce.look(svc, nid, card)["run"]["undone"] is False
-    assert a.client.get(f"{a.url}/cards/{card}/route").json()["steps"]
+    found = a.client.get(f"{a.url}/cards/{card}/route").json()
+    assert len(found["stages"]) == 1 and found["steps"] == []
     assert chat_sessions.get(tmp_path, nid, a.sid)["title"]

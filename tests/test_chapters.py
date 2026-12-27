@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import builders
 import pytest
-from conftest import UPDATE, FakeChat, chat_tools, outline_reply, split_reply
+from conftest import UPDATE, FakeChat, outline_reply, split_reply
 from fake_models import FakeModels
 from fastapi.testclient import TestClient
 
@@ -43,11 +43,6 @@ class Book:
     def act(self, item_id: str, key: str, **more):
         """答待处理里的一件。"""
         return self.client.post(f"/api/novels/{self.nid}/inbox/{item_id}/act", json={"key": key, **more})
-
-    def decide(self, key: str, **more):
-        """采用（yes）、不要（no）摆在待处理里的分章方案。"""
-        [plan] = [x for x in self.client.get(f"/api/novels/{self.nid}/inbox").json() if x["id"].startswith("plan:")]
-        return self.act(plan["id"], key, **more)
 
     def refill(self, *replies) -> None:
         """接下来模型依次回这些；收到过什么从头记。"""
@@ -351,7 +346,7 @@ def test_adopting_is_refused_when_the_author_changed_something_meanwhile(tmp_pat
 def test_why_a_plan_was_refused_is_told_to_the_next_one(tmp_path):
     b = split_done(tmp_path, "一", "二", spans=[(1, 1), (2, 2)])
     b.split(split_reply([(1, 2)]), outline_reply("都讲。"), ask="慢一点")
-    assert b.decide("no", reason="第 1 章太赶").status_code == 200
+    b.do(chapter_plans.drop, b.card, "第 1 章太赶")
     assert b.plan() is None and len(b.spans()) == 2
     with pytest.raises(InvalidInput, match="没有等你采纳"):
         b.do(chapter_plans.drop, b.card)
@@ -424,9 +419,8 @@ def test_two_splits_at_once_are_refused_and_so_is_adopting_while_the_card_is_bus
     with builders.busy_card(b.svc, b.nid, b.card):
         with pytest.raises(InvalidInput, match="正在写第 1 章"):
             chapters.start(b.svc, b.nid, b.card)
-        for key in ("yes", "no"):
-            refused = b.decide(key)
-            assert refused.status_code == 409 and "正在写第 1 章" in refused.json()["detail"]
+        with pytest.raises(InvalidInput, match="正在写第 1 章"):
+            chapters.adopt(b.svc, b.nid, b.card)
     with pytest.raises(NotFound):
         chapters.start(b.svc, b.nid, "nosuchcard00")
 
@@ -658,19 +652,6 @@ def test_stopping_while_the_ending_is_resynced_writes_nothing(tmp_path):
     assert builders.write(b.svc, b.nid, b.card).state == "stopped"
     [row] = b.rows()
     assert (row["status"], row["story_synced"]) == ("planned", False) and len(b.model.calls) == 1
-
-
-def test_the_chat_tool_only_starts_the_split_and_says_so(tmp_path):
-    b = Book(tmp_path, "一")
-    tools = chat_tools(b.svc, b.nid, f"card:{b.card}")
-    b.refill(split_reply([(1, 1)]), outline_reply("一。"))
-    text, events = tools["split_chapters"].func(opinion="慢一点")
-    assert "还没做完" in text and [(e["event"], e["data"]["kind"]) for e in events] == [("started", "plan")]
-    builders.finish_jobs(b.svc, b.nid)
-    assert "## 作者的意见\n慢一点" in b.model.calls[0][1] and len(b.spans()) == 1
-    b.do(route.cut, b.steps[0], b.steps[0])
-    text, events = tools["split_chapters"].func()
-    assert text.startswith("失败，库里什么都没改：没开始分章") and events == []  # 没有步了
 
 
 # ---- 只算不问的 ----

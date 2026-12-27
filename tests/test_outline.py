@@ -30,7 +30,7 @@ from novel_platform.storage import (
     timeline,
 )
 from novel_platform.storage.models import Card, Chapter, Character, Draft, Seed, Step
-from novel_platform.writing import write_chapter
+from novel_platform.writing import ending, write_chapter
 
 CLEAN = {"done": True, "lost": [], "kept": []}
 STAGE = {
@@ -546,7 +546,8 @@ def test_what_an_idea_uses_is_registered_on_its_point(d):
     assert d.ask("chapter")["ideas"][0]["uses"] == [old, f"seed:{seed}"]
     made = d.settle(picked=[{"n": 1}])
     [step] = d.read().steps
-    assert ([x["ref"] for x in step["uses"]], [x["id"] for x in step["closes"]]) == ([old], [seed])
+    assert [x["ref"] for x in step["uses"]] == [old]
+    assert (step["recalls"], step["closes"]) == ([{"id": seed, "what": "刀柄上的字"}], [])  # 只是提到，不算打算收
     assert d.do(lambda s: s.get(Chapter, made["chapter_id"]).ends_stage)
     assert not builders.all_seeds(d.root, d.nid)[0]["closed_chapter_id"]
 
@@ -732,10 +733,10 @@ def test_every_kind_of_drafting_can_be_taken_up_again(d):
 def test_ending_a_stage_drops_the_question_what_to_write_next(d):
     stage = d.begin()
     d.ask("chapter")
-    change = outline.end_stage(d.svc, d.nid, stage)
-    assert (d.read().stages[0]["ended"], d.draft()) == (True, None)
+    done = ending.end_stage(d.svc, d.nid, stage)
+    assert (d.read().stages[0]["ended"], d.draft(), done["job"]) == (True, None, None)
     d.ask("stage")
-    assert changes.undo(d.root, d.nid, change) == CLEAN
+    assert changes.undo(d.root, d.nid, done["change_id"]) == CLEAN
     assert not d.read().stages[0]["ended"]
 
 
@@ -853,7 +854,8 @@ def test_open_until_counts_only_what_had_happened_by_then(b):
     b.do(seeds.close, shut, second)
     builders.seed(b.root, b.nid, "只打算埋")
     then = b.do(seeds.open_until, timeline.after_chapter(first))
-    assert then == [{"id": kept, "what": "一", "chapter_no": 1}, {"id": shut, "what": "二", "chapter_no": 1}]
+    cells = ("id", "what", "chapter_no", "closed_later")
+    assert [tuple(x[k] for k in cells) for x in then] == [(kept, "一", 1, False), (shut, "二", 1, True)]
     assert [x["what"] for x in b.do(seeds.open_until, timeline.after_chapter(second))] == ["一", "三"]
     assert b.do(seeds.open_until, timeline.before_card(b.card)) == []
 

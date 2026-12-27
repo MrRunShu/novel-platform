@@ -1,6 +1,7 @@
-"""从现在接着往下干，下一步是什么：世界观 → 第一张故事卡 → 推演 → 分章 → 写 → 下一张故事卡。
+"""从现在接着往下干，下一步是什么：世界观 → 第一张故事卡 → 阶段卡 → 这一章写什么 → 写 → 下一章，
+阶段写完了是下一张阶段卡，作者说这张故事卡结束了是下一张故事卡。
 
-decide 只看给它的现状，不碰库；look 从库里取现状。总览、聊天、「交给 AI」用的是同一个结果
+decide 只看给它的现状，不碰库；look 从库里取现状。总览、聊天、做完一件活的交代用的是同一个结果
 {kind, label 按钮的字, text 一句话, target 去哪（引用）}。kind 对应哪个动作见 api/inbox.py。
 """
 
@@ -10,15 +11,15 @@ from typing import TYPE_CHECKING, Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from novel_platform.storage import card_names, cardstore, changes, chapter_plans, chapterstore, novels, refs
+from novel_platform.storage import card_names, cardstore, chapterstore, drafts, novels, refs, route
 from novel_platform.storage.jobs import WAITING
-from novel_platform.storage.models import Card, ChapterPlan, Deduction, Step, StepChapter
+from novel_platform.storage.models import Card
 from novel_platform.storage.timeline import Timeline
 
 if TYPE_CHECKING:
     from novel_platform.service import Service
 
-NO_PLANNED_CHAPTERS = "这张卡没有待写的章。请先分章，或加一章并写明这一章要讲什么。"
+NO_PLANNED_CHAPTERS = "这张卡没有待写的章。请先定下一章写什么。"
 WORLD_PAGE = "page:world"
 
 World = Literal["done", "open", "asking", "busy"]  # 定好了 / 还没定完 / 停着等作者答 / AI 正在做
@@ -30,11 +31,14 @@ class CardNow:
     title: str
     busy: str = ""  # 占着它的活叫什么
     asking: bool = False  # 那件活停着等作者
-    plan_ready: bool = False  # 分好的章等他采纳
-    halfway: bool = False  # 推演推到一半停了
+    draft: str = ""  # 等他定的那份草稿是哪一种（drafts.KINDS），没有是空串
     to_write: int = 0  # 下一个要写的是第几章；没有是 0
-    unsplit: bool = False  # 有的步还没分进章
-    ended: bool = False  # 推到了终点
+    finished: bool = False  # 他说这张卡写完了
+    in_stage: bool = False  # 有一个阶段正写着
+    next_no: int = 1  # 再定一章，是第几章
+
+
+_DRAFTS = {drafts.STAGE: "阶段卡", drafts.CHAPTER: "这一章写什么", drafts.TURN: "转折点怎么选"}
 
 
 def decide(card: CardNow | None, *, world: World = "done", notes: bool = False) -> dict:
@@ -48,17 +52,15 @@ def decide(card: CardNow | None, *, world: World = "done", notes: bool = False) 
         return _step("busy", "", f"正在{card.busy}", here)
     if notes:
         return _step("notes", "照意见修改", "先照你写的意见改", here)
-    if card.plan_ready:
-        return _step("answer", "查看分章方案", f"{name}的分章方案等你采用", here)
-    if card.halfway:
-        return _step("push", "接着推演", f"{name}推演到一半，接着推", here)
+    if card.draft:
+        return _step("answer", "去定", f"{name}的{_DRAFTS[card.draft]}等你定", here)
     if card.to_write:
         return _step("write", f"写第 {card.to_write} 章", f"写{name}的第 {card.to_write} 章", here)
-    if card.unsplit:
-        return _step("plan", "分章", f"把{name}推好的剧情分成章", here)
-    if not card.ended:
-        return _step("push", "开始推演", f"推演{name}的剧情", here)
-    return _step("next_card", "新故事卡", f"{name}写完了，写下一张故事卡", "")
+    if card.finished:
+        return _step("next_card", "新故事卡", f"{name}写完了，写下一张故事卡", "")
+    if not card.in_stage:
+        return _step("stage", "定阶段卡", f"定{name}的阶段卡，这一段要办成什么", here)
+    return _step("chapter", f"定第 {card.next_no} 章", f"定{name}的第 {card.next_no} 章写什么", here)
 
 
 def _before_cards(world: World) -> dict:
@@ -91,44 +93,29 @@ def _latest(s: Session) -> Card | None:
 
 def card_now(service: "Service", novel_id: str, card_id: str | None, *, but: str = "") -> CardNow | None:
     """but 是一件正要收尾的活，当它已经不占着这张卡了。"""
-    root = service.root
-    with novels.session(root, novel_id) as s:
+    with novels.session(service.root, novel_id) as s:
         card = cardstore.card_row(s, card_id) if card_id else _latest(s)
         if card is None:
             return None
-        card_id, title, endpoint = card.id, card_names.name_of(s, card.id), card.endpoint
-        plan = s.scalar(select(ChapterPlan.state).where(ChapterPlan.card_id == card_id))
-        split = select(StepChapter.step_id)
-        unsplit = select(Step.id).where(Step.card_id == card_id, Step.draft_of.is_(None), Step.id.not_in(split))
-        has_unsplit = s.scalar(unsplit.limit(1)) is not None
-        runs = [
-            (
-                x.id,
-                x.account is None,
-                bool(x.progress.get("ended")) and x.progress.get("endpoint", endpoint) == endpoint,
-            )
-            for x in s.scalars(select(Deduction).where(Deduction.card_id == card_id).order_by(Deduction.created))
-        ]
-    undone = changes.undone_among(root, novel_id, [run_id for run_id, _, _ in runs])
-    alive = [(half, ended) for run_id, half, ended in runs if not undone.get(run_id)]
+        card_id, title, finished = card.id, card_names.name_of(s, card.id), card.finished
+        order, found, draft = Timeline(s), route.look(s, card_id), drafts.of_card(s, card_id)
+        positions = {x["id"]: n for n, x in enumerate(found.chapters, 1)}
+        following = chapterstore.next_to_write(found.chapters)
+        to_write = order.shown({"id": following["id"], "position": positions[following["id"]]}) if following else 0
+        next_no = order.next_no(card_id)
     held = service.jobs.holder(novel_id, card_id)
     if held and held["id"] == but:
         held = None
-    chapters = chapterstore.chapter_index(root, novel_id, card_id)
-    to_write = 0
-    if following := chapterstore.next_to_write(chapters):
-        with novels.session(root, novel_id) as s:
-            to_write = Timeline(s).shown({"id": following["id"], "position": chapters.index(following) + 1})
     return CardNow(
         id=card_id,
         title=title,
         busy=held["label"] if held else "",
         asking=bool(held) and held["state"] == WAITING,
-        plan_ready=plan == chapter_plans.READY,
-        halfway=bool(alive) and alive[-1][0],
+        draft=draft["kind"] if draft else "",
         to_write=to_write,
-        unsplit=has_unsplit,
-        ended=any(ended for _, ended in alive),
+        finished=finished,
+        in_stage=bool(found.stages) and not found.stages[-1]["ended"],
+        next_no=next_no,
     )
 
 

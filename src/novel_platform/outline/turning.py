@@ -70,7 +70,7 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", point
             m.text,
             section("这次写到的转折点", turn["text"]),
             section("同一章里还要写的", "\n".join(f"- {x['text']}" for x in together)),
-            section("你上次写的，作者想重来", _told(old["body"]) if old else ""),
+            section("你上次写的，作者想重来", told(old["body"]) if old else ""),
             section("作者的意见", "\n".join(f"- {x}" for x in said)),
         )
         found = drafting.question(model, "turning_point", m, text, lambda x: read_reply(_Turning, x, "转折点"))
@@ -83,7 +83,8 @@ def draft(service: "Service", novel_id: str, card_id: str, wish: str = "", point
     )
 
 
-def _told(body: dict) -> str:
+def told(body: dict, names: dict[str, str] | None = None) -> str:
+    """这份草稿写给模型看。"""
     return "\n".join([body["what"], *(f"- {x['text']}：{x['effect']}" for x in body["options"])])
 
 
@@ -112,4 +113,4 @@ def settle(service: "Service", novel_id: str, found: dict, answer: dict) -> dict
         "advance": False,
         "ends_stage": False,
     }
-    return make.make_chapter(service, novel_id, found, [point, *body["points"]])
+    return make.make_chapter(service, novel_id, found, [point, *body["points"]]) | {"said": chosen["text"]}

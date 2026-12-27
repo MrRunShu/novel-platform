@@ -8,6 +8,7 @@ import fake_app
 from fake_story import Teller
 from fastapi.testclient import TestClient
 
+from novel_platform.planning import chapters
 from novel_platform.storage import (
     cardstore,
     chapterstore,
@@ -173,9 +174,7 @@ def test_the_seeded_route_can_be_split_and_split_again(tmp_path):
     split()
     assert [len(c["step_ids"]) for c in client.get(f"{url}/route").json()["chapters"]] == [2, 2]
     split()
-    book = f"/api/novels/{made['novel_id']}"
-    [plan] = [x for x in client.get(f"{book}/inbox").json() if x["id"].startswith("plan:")]
-    assert client.post(f"{book}/inbox/{plan['id']}/act", json={"key": "yes"}).status_code == 200
+    chapters.adopt(app.state.service, made["novel_id"], made["route_card"])
     assert [len(c["step_ids"]) for c in client.get(f"{url}/route").json()["chapters"]] == [1, 1, 1, 1]
 
 
@@ -232,10 +231,9 @@ def test_stages_volumes_lines_and_tiers_can_be_walked_through_over_http(tmp_path
     assert go("GET", on_card + "/route")["stages"][0]["name"] == "停在十三楼"
     assert split["change_id"] and split["job"]
 
-    # 两个阶段之间写一件事，只记着；重推一个阶段
+    # 两个阶段之间写一件事；重推一个阶段
     last = go("GET", on_card + "/route")["stages"][-1]["id"]
     go("PUT", f"/stages/{last}", {"lead_in": "前台的电话响了"})
-    go.answer("between", {"key": "note"})
     go.job(go("POST", f"/stages/{last}/repush", {"mode": "auto", "keep_lead": False}))
 
     # 梗概展开、改、再展开、不要、采纳

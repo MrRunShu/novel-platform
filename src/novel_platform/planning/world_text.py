@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 from novel_platform.llm.context import joined, section
 from novel_platform.skills import library, retrieve
 from novel_platform.storage import author_notes, deduction, kinds, lines, novels, setting_view
+from novel_platform.storage.models import Chapter, Seed, Step
 from novel_platform.storage.setting_view import Settings
-from novel_platform.storage.timeline import Moment
+from novel_platform.storage.timeline import Moment, Timeline
 
 MAIN_TIERS = ("主角", "主要人物")
 WHOLE_KINDS = (kinds.PREMISE, kinds.LAW)  # 这两类每次都给全文，别的只给名单
@@ -62,6 +63,21 @@ def world(
 
 def _card_line(card: dict) -> str:
     return f"- {card['name']}：{card['story']}" + (f" 停在：{card['endpoint']}" if card["endpoint"] else "")
+
+
+def past_text(s: Session, order: Timeline, refs: list[str]) -> str:
+    """引用里的伏笔、写过的章、写过的一件事：说清是什么、在哪一章，一样一行。人物和设定不在这里，用 settings.text 看全文。"""
+    out = []
+    for kind, _, obj_id in (x.partition(":") for x in refs):
+        if kind == "seed" and (seed := s.get(Seed, obj_id)):
+            no = order.number(seed.chapter_id)
+            out.append(f"- 伏笔：{seed.what}" + (f"（第 {no} 章埋的）" if no else ""))
+        elif kind == "chapter" and (row := s.get(Chapter, obj_id)):
+            no = order.number(obj_id)
+            out.append(f"- {f'第 {no} 章' if no else '写过的'}「{row.title}」：{row.summary or row.story}")
+        elif kind == "step" and (step := s.get(Step, obj_id)):
+            out.append(f"- 写过的事：{step.event}")
+    return "\n".join(out)
 
 
 def tips(novel_id: str, root: Path, task: str, *said: tuple[str, str]) -> str:
